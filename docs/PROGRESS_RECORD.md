@@ -6,7 +6,8 @@
 - **Operating System / Hardware**: macOS `15.8.1` (`BuildVersion 24H32`), `Darwin 24.6.0 x86_64` (`darwin/amd64`), `Intel(R) Core(TM) i9-8950HK CPU @ 2.90GHz`
 - **Go Toolchain**: `go version go1.27.3 darwin/amd64` (`GOROOT=/usr/local/Cellar/go/1.27.3/libexec`)
 - **Browser Verified**: `Google Chrome 156.0.8078.74` (`/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`)
-- **Handoff Preservation**: All 6 original handoff files (`AGENTS.md`, `RAWGO_ANTIGRAVITY_ASSIGNMENT.md`, `RAWGO_ACCEPTANCE_CRITERIA.md`, `START_HERE.md`, `START_PROMPT.txt`, `CONTINUE_PROMPT.txt`, `HANDOFF_MANIFEST.json`) are preserved unmodified in the workspace root.
+- **Source Commit Identity**: `master` branch (initial implementation commit `91d76f1` + progress record update)
+- **Handoff Preservation**: All 6 original handoff files (`AGENTS.md`, `RAWGO_ANTIGRAVITY_ASSIGNMENT.md`, `RAWGO_ACCEPTANCE_CRITERIA.md`, `START_HERE.md`, `START_PROMPT.txt`, `CONTINUE_PROMPT.txt`, `HANDOFF_MANIFEST.json`) are preserved unmodified in the workspace root (verified by SHA-256 against `HANDOFF_MANIFEST.json`).
 
 ---
 
