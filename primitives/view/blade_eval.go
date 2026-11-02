@@ -1223,6 +1223,67 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		buf.WriteString(content)
 		return nil
 
+	case "persist":
+		parts := splitTopLevelCSV(node.Args)
+		persistKey := "default"
+		if len(parts) > 0 {
+			pv, _ := env.evalExpr(parts[0], scope)
+			if s := strings.TrimSpace(fmt.Sprint(pv)); s != "" {
+				persistKey = s
+			}
+		}
+		escKey := bladeEscapeString(persistKey)
+		domID := "raw-persist-" + escKey
+		buf.WriteString(`<div id="` + domID + `" data-rn-key="` + domID + `" data-rn-permanent="` + escKey + `" raw:permanent="` + escKey + `">`)
+		if err := env.evalNodes(node.Children, scope, buf); err != nil {
+			return err
+		}
+		buf.WriteString(`</div>`)
+		return nil
+
+	case "sdspa", "spa":
+		wsPath := "/ws/live"
+		if strings.TrimSpace(node.Args) != "" {
+			wv, _ := env.evalExpr(node.Args, scope)
+			if s := strings.TrimSpace(fmt.Sprint(wv)); s != "" {
+				wsPath = s
+			}
+		}
+		buf.WriteString(`data-raw-spa="true" data-rawgo-live-ws="` + bladeEscapeString(wsPath) + `"`)
+		return nil
+
+	case "spaOutlet", "outlet":
+		name := "main"
+		if strings.TrimSpace(node.Args) != "" {
+			nv, _ := env.evalExpr(node.Args, scope)
+			if s := strings.TrimSpace(fmt.Sprint(nv)); s != "" {
+				name = s
+			}
+		}
+		escName := bladeEscapeString(name)
+		buf.WriteString(`data-raw-spa-outlet="` + escName + `"`)
+		return nil
+
+	case "navigate":
+		mode := ""
+		if strings.TrimSpace(node.Args) != "" {
+			mv, _ := env.evalExpr(node.Args, scope)
+			mode = strings.ToLower(strings.TrimSpace(fmt.Sprint(mv)))
+		}
+		switch mode {
+		case "hover", "prefetch":
+			buf.WriteString(`raw:navigate.hover`)
+		case "replace":
+			buf.WriteString(`raw:navigate.replace`)
+		default:
+			buf.WriteString(`raw:navigate`)
+		}
+		return nil
+
+	case "prefetch":
+		buf.WriteString(`raw:prefetch`)
+		return nil
+
 	default:
 		if customFn, ok := env.engine.lookupDirective(node.Name); ok {
 			out, err := customFn(node.Args, func(expr string) (any, error) {

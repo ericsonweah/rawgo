@@ -445,6 +445,16 @@ func TestFullStackEndToEndAndNegativePathMatrix(t *testing.T) {
 	if !strings.Contains(dashAfterExport.Body, `<script type="importmap">`) || !strings.Contains(dashAfterExport.Body, `id="__RAWNODE_STATE__"`) {
 		t.Errorf("dashboard missing @rawgo/reactive importmap or #__RAWNODE_STATE__ envelope")
 	}
+	if !strings.Contains(dashAfterExport.Body, `data-raw-spa="true"`) || !strings.Contains(dashAfterExport.Body, `id="raw-persist-global-brand"`) || !strings.Contains(dashAfterExport.Body, `data-raw-spa-outlet="main"`) {
+		t.Errorf("dashboard missing RawGo SDSPA attributes (@sdspa, @persist, @spaOutlet)")
+	}
+	spaHeaderReq, _ := http.NewRequest(http.MethodGet, "/login", nil)
+	spaHeaderReq.Header.Set("X-RawGo-SPA", "1")
+	spaHeaderRec := httptest.NewRecorder()
+	app.ServeHTTP(spaHeaderRec, spaHeaderReq)
+	if spaHeaderRec.Header().Get("X-RawGo-SPA-URL") != "/login" || spaHeaderRec.Header().Get("X-RawGo-SPA-Title") != "Sign In — RawGo OpsBoard" {
+		t.Errorf("unexpected SDSPA response headers: URL=%q Title=%q", spaHeaderRec.Header().Get("X-RawGo-SPA-URL"), spaHeaderRec.Header().Get("X-RawGo-SPA-Title"))
+	}
 	reactiveIdx := anonClient.Get("/reactive/index.js")
 	if reactiveIdx.Code != http.StatusOK || !strings.HasPrefix(reactiveIdx.Headers.Get("Content-Type"), "text/javascript") || !strings.Contains(reactiveIdx.Body, "createReactiveRuntime") {
 		t.Errorf("GET /reactive/index.js failed: code=%d ct=%q", reactiveIdx.Code, reactiveIdx.Headers.Get("Content-Type"))
@@ -654,53 +664,89 @@ func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {
 		t.Errorf("Chrome DOM (JS disabled baseline) missing functional form or CSRF field:\n%s", htmlNoJS)
 	}
 
-	// 3. Render a rawgo-live page in real headless Chrome and verify WebSocket connection + DOM patch morphing
-	livePatchDone := make(chan struct{})
-	_ = app.Views.RegisterPage("live/browser-demo", `
+	// 3. Verify rawgo-live WebSocket + RawGo SDSPA (Server-Driven Single Page App) navigation in real headless Chrome:
+	//    Page A mounts a live driver that redirects via RawGo.SPA.navigate('/spa-page-b'),
+	//    preserving @persist elements, morphing [data-raw-spa-outlet], routing focus to <h1>,
+	//    and hydrating a brand-new @live('ops-live-triage') component on Page B over the existing WebSocket.
+	app.Live.Register("spa-nav-driver", func() realtime.LiveComponent {
+		return &spaNavDriverComponent{}
+	})
+	spaDone := make(chan struct{})
+	_ = app.Views.RegisterPage("spa/page-a", `
 @extends('layouts.app')
 @section('content')
-@live('ops-live-triage', ['id' => 'chrome-live-triage'])
-<div data-raw-patch-beacon="/live-browser-done" hidden></div>
-<img src="/live-browser-wait" hidden alt="">
+<h1>SDSPA Origin Page A</h1>
+@live('spa-nav-driver', ['id' => 'spa-driver-a'])
+<img src="/spa-browser-wait" data-rn-permanent="spa-wait-img" hidden alt="">
 @endsection`)
-	app.Router.Get("/live-browser-done", func(w http.ResponseWriter, r *http.Request) {
+	_ = app.Views.RegisterPage("spa/page-b", `
+@extends('layouts.app')
+@section('content')
+<h1 id="spa-b-heading">SDSPA Destination Page B</h1>
+@live('ops-live-triage', ['id' => 'chrome-live-triage'])
+<div data-raw-patch-beacon="/spa-browser-done" hidden></div>
+<img src="/spa-browser-wait" data-rn-permanent="spa-wait-img" hidden alt="">
+@endsection`)
+
+	app.Router.Get("/spa-browser-done", func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case <-livePatchDone:
+		case <-spaDone:
 		default:
-			close(livePatchDone)
+			close(spaDone)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	app.Router.Get("/live-browser-wait", func(w http.ResponseWriter, r *http.Request) {
+	app.Router.Get("/spa-browser-wait", func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case <-livePatchDone:
-		case <-time.After(5 * time.Second):
+		case <-spaDone:
+		case <-time.After(6 * time.Second):
 		case <-r.Context().Done():
 		}
 		w.Header().Set("Content-Type", "image/gif")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"))
 	})
-	app.Router.Get("/live-browser-demo", func(w http.ResponseWriter, r *http.Request) {
-		app.RenderView(w, r, http.StatusOK, "live/browser-demo", "RawGo Live Browser Demo", nil, nil, nil)
+	app.Router.Get("/spa-page-a", func(w http.ResponseWriter, r *http.Request) {
+		app.RenderView(w, r, http.StatusOK, "spa/page-a", "SDSPA Origin Page A", nil, nil, nil)
+	})
+	app.Router.Get("/spa-page-b", func(w http.ResponseWriter, r *http.Request) {
+		app.RenderView(w, r, http.StatusOK, "spa/page-b", "SDSPA Destination Page B", nil, nil, nil)
 	})
 
-	cmdLive := exec.Command(chromeBin, "--headless", "--disable-gpu", "--no-first-run", "--dump-dom", srv.URL+"/live-browser-demo")
-	domLive, err := cmdLive.Output()
+	cmdSPA := exec.Command(chromeBin, "--headless", "--disable-gpu", "--no-first-run", "--dump-dom", srv.URL+"/spa-page-a")
+	domSPA, err := cmdSPA.Output()
 	if err != nil {
-		t.Fatalf("Chrome --dump-dom (/live-browser-demo) failed: %v", err)
+		t.Fatalf("Chrome --dump-dom (/spa-page-a -> /spa-page-b SDSPA + rawgo-live) failed: %v", err)
 	}
-	htmlLive := string(domLive)
+	htmlSPA := string(domSPA)
 	for _, snippet := range []string{
 		`data-rawgo-reactive="ready"`,
 		`data-rawgo-live="connected"`,
+		`data-raw-spa-ready="true"`,
+		`data-raw-spa-navigations="1"`,
+		`data-raw-spa-url="/spa-page-b"`,
+		`<title>SDSPA Destination Page B</title>`,
+		`<h1 id="spa-b-heading" tabindex="-1">SDSPA Destination Page B</h1>`,
+		`Navigated to SDSPA Destination Page B`,
+		`id="raw-persist-global-brand"`,
 		`id="chrome-live-triage"`,
 		`<strong id="live-triage-pulse-count">1</strong>`,
 		`Live pulse #1 acknowledged`,
 	} {
-		if !strings.Contains(htmlLive, snippet) {
-			t.Errorf("Chrome Live DOM missing morphed snippet %q; got:\n%s", snippet, htmlLive)
+		if !strings.Contains(htmlSPA, snippet) {
+			t.Errorf("Chrome SDSPA + Live DOM missing expected snippet %q; got:\n%s", snippet, htmlSPA)
 		}
 	}
+}
+
+type spaNavDriverComponent struct{}
+
+func (c *spaNavDriverComponent) View() string {
+	return `<div raw:init="goToPageB">Navigating via RawGo SDSPA...</div>`
+}
+
+func (c *spaNavDriverComponent) GoToPageB(ctx context.Context) error {
+	realtime.RedirectLive(ctx, "/spa-page-b", true)
+	return nil
 }
 

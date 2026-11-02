@@ -66,7 +66,7 @@ func registerTemplates(eng *view.Engine) error {
 </section>`)
 
 	eng.SetLayout(`<!DOCTYPE html>
-<html lang="en">
+<html lang="en" @sdspa>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -77,19 +77,21 @@ func registerTemplates(eng *view.Engine) error {
 </head>
 <body>
   <header class="raw-nav">
-    <div>
-      <strong>RawGo OpsBoard</strong>
-      @if($User)
-        <span style="margin-inline-start:1rem;">Signed in as <strong>{{ $User->Username }}</strong> ({{ $User->Email }})</span>
-      @endif
-    </div>
+    @persist('global-brand')
+      <div id="opsboard-brand-shell">
+        <strong>RawGo OpsBoard</strong>
+        @if($User)
+          <span style="margin-inline-start:1rem;">Signed in as <strong>{{ $User->Username }}</strong> ({{ $User->Email }})</span>
+        @endif
+      </div>
+    @endpersist
     <nav style="display:flex; gap:0.75rem; align-items:center;">
       @if($User)
-        <a href="/dashboard" class="raw-btn secondary">Dashboard</a>
-        <a href="/incidents/new" class="raw-btn">Report Incident</a>
-        <a href="/metrics?format=prometheus" class="raw-btn secondary">OpenMetrics</a>
+        <a href="/dashboard" id="nav-link-dashboard" class="raw-btn secondary" @navigate('hover')>Dashboard</a>
+        <a href="/incidents/new" id="nav-link-new-incident" class="raw-btn" @navigate('hover')>Report Incident</a>
+        <a href="/metrics?format=prometheus" class="raw-btn secondary" data-raw-navigate="false">OpenMetrics</a>
         <button type="button" class="raw-btn secondary" data-raw-dialog-open="#quick-help-dialog">SLA Guide</button>
-        <form method="POST" action="/logout" style="margin:0;">
+        <form method="POST" action="/logout" style="margin:0;" data-raw-navigate="false">
           @csrf
           <button type="submit" class="raw-btn secondary">Sign Out</button>
         </form>
@@ -97,7 +99,7 @@ func registerTemplates(eng *view.Engine) error {
     </nav>
   </header>
 
-  <main class="raw-container">
+  <main class="raw-container" @spaOutlet>
     @foreach($Flashes as $flash)
       <x-flash-banner :kind="$flash->Kind">{{ $flash->Message }}</x-flash-banner>
     @endforeach

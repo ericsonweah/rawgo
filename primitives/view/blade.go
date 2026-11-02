@@ -790,6 +790,7 @@ var bladeBlockClosers = map[string][]string{
 	"docscode":       {"enddocscode"},
 	"php":            {"endphp"},
 	"fragment":       {"endfragment"},
+	"persist":        {"endpersist"},
 }
 
 // BladeParser parses BladeTokens into a BladeNode AST.

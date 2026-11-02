@@ -46,7 +46,7 @@ export class MorphCoordinator {
     if (from.nodeType !== to.nodeType || (from.nodeType === ELEMENT && from.tagName !== to.tagName)) { from.replaceWith(to.cloneNode(true)); return; }
     if (from.nodeType === TEXT) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return; }
     if (from.nodeType !== ELEMENT) return;
-    if (from.matches?.(this.ignoreSelector)) return;
+    if (from.matches?.(this.ignoreSelector) || from.matches?.(this.permanentSelector)) return;
     const ignoreSelf = from.hasAttribute?.('raw:ignore.self') || from.hasAttribute?.('wire:ignore.self') || from.hasAttribute?.('data-rn-ignore-self');
     const preserveLiveControl = isFormControl(from) && options.preserveDirty !== false && (from === operation.preservedControl || from._rnComposing || options.isComposing || from.matches?.(':focus'));
     const liveValue = preserveLiveControl ? from.value : undefined;

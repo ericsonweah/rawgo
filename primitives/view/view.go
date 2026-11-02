@@ -428,6 +428,50 @@ func (e *Engine) RegisterPage(name, pageSource string) error {
 	return nil
 }
 
+func extractPageTitle(data any) string {
+	if data == nil {
+		return ""
+	}
+	switch v := data.(type) {
+	case PageData:
+		return v.Title
+	case *PageData:
+		if v != nil {
+			return v.Title
+		}
+	case map[string]any:
+		if t, ok := v["Title"]; ok && t != nil {
+			return fmt.Sprint(t)
+		}
+		if t, ok := v["title"]; ok && t != nil {
+			return fmt.Sprint(t)
+		}
+	}
+	return ""
+}
+
+func applySPAHeaders(w http.ResponseWriter, r *http.Request, data any) {
+	w.Header().Set("Vary", "X-RawGo-SPA, X-RawNode-SPA, X-RawGo-Fragment")
+	if r == nil {
+		return
+	}
+	if r.Header.Get("X-RawGo-SPA") != "" || r.Header.Get("X-RawNode-SPA") != "" {
+		reqURI := r.URL.RequestURI()
+		if reqURI == "" && r.URL != nil {
+			reqURI = r.URL.Path
+			if r.URL.RawQuery != "" {
+				reqURI += "?" + r.URL.RawQuery
+			}
+		}
+		if reqURI != "" {
+			w.Header().Set("X-RawGo-SPA-URL", reqURI)
+		}
+		if title := strings.TrimSpace(extractPageTitle(data)); title != "" {
+			w.Header().Set("X-RawGo-SPA-Title", title)
+		}
+	}
+}
+
 // Render executes the named page template into a buffer first (so template errors
 // never write partial HTML with a 200 status) and writes the result to w.
 // If r carries the "X-RawGo-Fragment" header matching a defined @fragment, @section, or block,
@@ -449,6 +493,7 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 		if err != nil {
 			return err
 		}
+		applySPAHeaders(w, r, data)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
 		_, err = w.Write([]byte(out))
@@ -461,6 +506,7 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 			if err != nil {
 				return err
 			}
+			applySPAHeaders(w, r, data)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(status)
 			_, err = w.Write([]byte(out))
@@ -478,6 +524,7 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 	if err := tmpl.ExecuteTemplate(&buf, targetBlock, data); err != nil {
 		return err
 	}
+	applySPAHeaders(w, r, data)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, err := buf.WriteTo(w)
@@ -771,6 +818,52 @@ tbody th {
   color: var(--raw-danger);
   border: 1px solid var(--raw-danger);
 }
+
+/* Screen-reader only live announcer for SDSPA accessibility routing */
+.sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* RawGo SDSPA Top Navigation Progress Bar & Reduced-Motion Compliance */
+#rawgo-spa-progress {
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  block-size: 3px;
+  inline-size: 0%;
+  background: linear-gradient(90deg, var(--raw-primary), #38bdf8);
+  z-index: 9999;
+  pointer-events: none;
+  opacity: 0;
+  transition: inline-size 180ms ease-out, opacity 160ms ease-out;
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+#rawgo-spa-progress[data-active="true"] {
+  opacity: 1;
+}
+
+[data-raw-spa-outlet] {
+  view-transition-name: rawgo-spa-outlet;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
 `
 
 // BuiltinJS provides RawGo's zero-dependency vanilla JavaScript progressive
@@ -977,6 +1070,7 @@ const BuiltinJS = `
 const BuiltinReactiveBootJS = `
 import { createReactiveRuntime } from '@rawgo/reactive/runtime';
 import { createLiveRuntime } from '@rawgo/reactive/live';
+import { MorphCoordinator } from '#reactive/rendering';
 
 (async () => {
   'use strict';
@@ -984,7 +1078,8 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
 
   const stateEl = document.getElementById('__RAWNODE_STATE__');
   const hasLiveRoots = !!document.querySelector('[raw-live]');
-  if (!stateEl && !hasLiveRoots) return;
+  const hasSpaAttr = document.documentElement.hasAttribute('data-raw-spa') || !!document.body?.hasAttribute('data-raw-spa') || !!document.querySelector('[raw\\:navigate],[wire\\:navigate],[data-raw-navigate],[data-raw-spa-outlet]');
+  if (!stateEl && !hasLiveRoots && !hasSpaAttr) return;
 
   let envelope = {};
   if (stateEl) {
@@ -1137,59 +1232,83 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
     document.documentElement.setAttribute('data-rawgo-reactive', 'ready');
 
     const signalsMap = new Map();
-    const initialSignals = pageState.signals || {};
-    for (const [name, val] of Object.entries(initialSignals)) {
-      if (name === '__proto__' || name === 'constructor' || name === 'prototype') continue;
-      const sig = runtime.signal(val, { name });
-      signalsMap.set(name, sig);
-    }
-
-    // Bind [data-rn-signal="name"] elements to live reactive signals
-    document.querySelectorAll('[data-rn-signal]').forEach((el) => {
-      const sigName = el.getAttribute('data-rn-signal');
-      if (!sigName) return;
-      let sig = signalsMap.get(sigName);
-      if (!sig) {
-        sig = runtime.signal(el.textContent || '', { name: sigName });
-        signalsMap.set(sigName, sig);
+    const ingestEnvelopeState = (envObj) => {
+      const st = (envObj && envObj.state) ? envObj.state : {};
+      globalThis.__RAW_STATE__ = st;
+      globalThis.__RAWNODE_STATE_ENVELOPE__ = envObj || {};
+      const sigs = st.signals || {};
+      for (const [name, val] of Object.entries(sigs)) {
+        if (name === '__proto__' || name === 'constructor' || name === 'prototype') continue;
+        if (signalsMap.has(name)) {
+          signalsMap.get(name).set(val);
+        } else {
+          signalsMap.set(name, runtime.signal(val, { name }));
+        }
       }
-      runtime.effect(() => {
-        const nextVal = String(sig());
-        if (el.textContent !== nextVal) {
-          el.textContent = nextVal;
+    };
+    ingestEnvelopeState(envelope);
+
+    const bindReactiveDomTree = (scopeRoot = document) => {
+      const rootNode = scopeRoot || document;
+      // Bind [data-rn-signal="name"] elements to live reactive signals
+      rootNode.querySelectorAll('[data-rn-signal]').forEach((el) => {
+        if (el.hasAttribute('data-rn-signal-bound')) return;
+        const sigName = el.getAttribute('data-rn-signal');
+        if (!sigName) return;
+        let sig = signalsMap.get(sigName);
+        if (!sig) {
+          sig = runtime.signal(el.textContent || '', { name: sigName });
+          signalsMap.set(sigName, sig);
         }
-      });
-    });
-
-    // Bind reactive client filter inputs ([data-rn-filter-input="selector"]) using @rawgo/reactive signal + computed
-    document.querySelectorAll('[data-rn-filter-input]').forEach((inputEl) => {
-      const rowSelector = inputEl.getAttribute('data-rn-filter-input');
-      const countTargetSel = inputEl.getAttribute('data-rn-filter-count');
-      const countTarget = countTargetSel ? document.querySelector(countTargetSel) : null;
-      if (!rowSelector) return;
-
-      const querySig = runtime.signal(inputEl.value || '', { name: 'filterQuery' });
-      signalsMap.set('filterQuery', querySig);
-
-      inputEl.addEventListener('input', () => {
-        querySig.set(inputEl.value || '');
-      });
-
-      runtime.effect(() => {
-        const q = String(querySig() || '').trim().toLowerCase();
-        const rows = document.querySelectorAll(rowSelector);
-        let visibleCount = 0;
-        rows.forEach((row) => {
-          const text = (row.getAttribute('data-rn-filter-text') || row.textContent || '').toLowerCase();
-          const show = !q || text.includes(q);
-          row.hidden = !show;
-          if (show) visibleCount++;
+        el.setAttribute('data-rn-signal-bound', 'true');
+        runtime.effect(() => {
+          const nextVal = String(sig());
+          if ('value' in el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')) {
+            if (el.value !== nextVal) el.value = nextVal;
+          } else if (el.textContent !== nextVal) {
+            el.textContent = nextVal;
+          }
         });
-        if (countTarget) {
-          countTarget.textContent = String(visibleCount);
-        }
       });
-    });
+
+      // Bind reactive client filter inputs ([data-rn-filter-input="selector"]) using @rawgo/reactive signal
+      rootNode.querySelectorAll('[data-rn-filter-input]').forEach((inputEl) => {
+        if (inputEl.hasAttribute('data-rn-filter-bound')) return;
+        const rowSelector = inputEl.getAttribute('data-rn-filter-input');
+        const countTargetSel = inputEl.getAttribute('data-rn-filter-count');
+        if (!rowSelector) return;
+        inputEl.setAttribute('data-rn-filter-bound', 'true');
+
+        let querySig = signalsMap.get('filterQuery');
+        if (!querySig) {
+          querySig = runtime.signal(inputEl.value || '', { name: 'filterQuery' });
+          signalsMap.set('filterQuery', querySig);
+        } else {
+          querySig.set(inputEl.value || '');
+        }
+
+        inputEl.addEventListener('input', () => {
+          querySig.set(inputEl.value || '');
+        });
+
+        runtime.effect(() => {
+          const q = String(querySig() || '').trim().toLowerCase();
+          const rows = document.querySelectorAll(rowSelector);
+          let visibleCount = 0;
+          rows.forEach((row) => {
+            const text = (row.getAttribute('data-rn-filter-text') || row.textContent || '').toLowerCase();
+            const show = !q || text.includes(q);
+            row.hidden = !show;
+            if (show) visibleCount++;
+          });
+          const countTarget = countTargetSel ? document.querySelector(countTargetSel) : null;
+          if (countTarget) {
+            countTarget.textContent = String(visibleCount);
+          }
+        });
+      });
+    };
+    bindReactiveDomTree(document);
 
     // Start HydrationRuntime if hydration boundaries exist in the envelope
     let hydrationRuntime = null;
@@ -1206,464 +1325,365 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
       }
     }
 
-    // Boot rawgo-live WebSocket runtime if [raw-live] components exist on the page
+    // Shared rawgo-live state and helpers (compatible with dynamic SDSPA page transitions)
     let liveRuntime = null;
-    if (typeof createLiveRuntime === 'function' && (document.querySelector('[raw-live]') || document.documentElement.hasAttribute('data-rawgo-live-ws'))) {
-      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsPath = document.documentElement.getAttribute('data-rawgo-live-ws') || '/ws/live';
-      const wsUrl = wsPath.startsWith('ws') ? wsPath : (wsProto + '//' + window.location.host + wsPath);
+    let liveBootPromise = null;
+    let liveListenersBound = false;
+    const registeredRoots = new Map();
+    const cleanStatesByCid = new Map();
+    const entangledByCid = new Map();
+    const pollTimers = [];
+    const debounceTimers = new WeakMap();
+    let isSyncingFromServer = false;
+    let renderSeq = 0;
 
-      liveRuntime = createLiveRuntime({
-        runtime,
-        url: wsUrl,
-        ackResult: 'payload',
-        heartbeat: false
+    const targetMatches = (el, activeName) => {
+      const targetAttr = el.getAttribute('raw:target') || el.getAttribute('wire:target') || el.getAttribute('data-raw-target');
+      if (!targetAttr) return true;
+      if (!activeName) return false;
+      const targets = targetAttr.split(',').map((s) => s.trim()).filter(Boolean);
+      return targets.some((t) => {
+        const base = t.indexOf('(') !== -1 ? t.slice(0, t.indexOf('(')).trim() : t;
+        return base === activeName || t === activeName;
+      });
+    };
+
+    const updateLoadingIndicators = (root, actionName, isLoading, params = []) => {
+      if (!root) return;
+      const effectiveTarget = (actionName === '$set' || actionName === '$toggle') && params.length > 0 ? String(params[0]) : actionName;
+      root.querySelectorAll('*').forEach((el) => {
+        if (!el.attributes) return;
+        let hasLoading = false;
+        let isRemove = false;
+        let loadClass = '';
+        let loadAttr = '';
+        for (let i = 0; i < el.attributes.length; i++) {
+          const a = el.attributes[i];
+          if (!a || !a.name) continue;
+          if (a.name === 'raw:loading' || a.name === 'wire:loading' || a.name === 'data-raw-loading-indicator') hasLoading = true;
+          else if (a.name === 'raw:loading.remove' || a.name === 'wire:loading.remove') { hasLoading = true; isRemove = true; }
+          else if (a.name === 'raw:loading.class' || a.name === 'wire:loading.class') { hasLoading = true; loadClass = a.value; }
+          else if (a.name === 'raw:loading.attr' || a.name === 'wire:loading.attr') { hasLoading = true; loadAttr = a.value; }
+        }
+        if (!hasLoading || !targetMatches(el, effectiveTarget)) return;
+
+        if (loadClass) {
+          loadClass.split(/\s+/).filter(Boolean).forEach((cls) => {
+            if (isLoading) el.classList.add(cls);
+            else el.classList.remove(cls);
+          });
+        }
+        if (loadAttr) {
+          loadAttr.split(/\s+/).filter(Boolean).forEach((attrName) => {
+            if (isLoading) el.setAttribute(attrName, '');
+            else el.removeAttribute(attrName);
+          });
+        }
+        if (!loadClass && !loadAttr) {
+          if (isRemove) {
+            el.hidden = !!isLoading;
+          } else {
+            el.hidden = !isLoading;
+          }
+        }
+      });
+    };
+
+    const updateDirtyIndicators = (root) => {
+      if (!root) return;
+      const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+      const clean = cleanStatesByCid.get(cid) || {};
+      const dirtyFields = new Set();
+
+      root.querySelectorAll('input,select,textarea').forEach((el) => {
+        const spec = extractModelSpec(el);
+        if (!spec || !spec.field) return;
+        const curVal = readInputModelValue(el, spec.isNumber);
+        const cleanVal = clean[spec.field];
+        const isDirty = cleanVal !== undefined && String(curVal) !== String(cleanVal);
+        if (isDirty) {
+          dirtyFields.add(spec.field);
+          el.setAttribute('data-raw-dirty', 'true');
+        } else {
+          el.removeAttribute('data-raw-dirty');
+        }
       });
 
-      const registeredRoots = new Set();
-      const cleanStatesByCid = new Map();
-      const entangledByCid = new Map();
-      const pollTimers = [];
-      const debounceTimers = new WeakMap();
-      let isSyncingFromServer = false;
+      if (dirtyFields.size > 0) root.setAttribute('data-raw-dirty', 'true');
+      else root.removeAttribute('data-raw-dirty');
 
-      const bindSignalDomNodes = (scopeRoot) => {
-        (scopeRoot || document).querySelectorAll('[data-rn-signal]').forEach((el) => {
-          if (el.hasAttribute('data-rn-signal-bound')) return;
-          const sigName = el.getAttribute('data-rn-signal');
-          if (!sigName) return;
-          let sig = signalsMap.get(sigName);
-          if (!sig) {
-            sig = runtime.signal(el.textContent || '', { name: sigName });
-            signalsMap.set(sigName, sig);
-          }
-          el.setAttribute('data-rn-signal-bound', 'true');
-          runtime.effect(() => {
-            const nextVal = String(sig());
-            if ('value' in el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')) {
-              if (el.value !== nextVal) el.value = nextVal;
-            } else if (el.textContent !== nextVal) {
-              el.textContent = nextVal;
-            }
+      root.querySelectorAll('*').forEach((el) => {
+        if (!el.attributes) return;
+        let hasDirty = false;
+        let isRemove = false;
+        let dirtyClass = '';
+        for (let i = 0; i < el.attributes.length; i++) {
+          const a = el.attributes[i];
+          if (!a || !a.name) continue;
+          if (a.name === 'raw:dirty' || a.name === 'wire:dirty') hasDirty = true;
+          else if (a.name === 'raw:dirty.remove' || a.name === 'wire:dirty.remove') { hasDirty = true; isRemove = true; }
+          else if (a.name === 'raw:dirty.class' || a.name === 'wire:dirty.class') { hasDirty = true; dirtyClass = a.value; }
+        }
+        if (!hasDirty) return;
+        const targetAttr = el.getAttribute('raw:target') || el.getAttribute('wire:target');
+        const matchesDirty = targetAttr
+          ? targetAttr.split(',').map((s) => s.trim()).some((f) => dirtyFields.has(f))
+          : dirtyFields.size > 0;
+
+        if (dirtyClass) {
+          dirtyClass.split(/\s+/).filter(Boolean).forEach((cls) => {
+            if (matchesDirty) el.classList.add(cls);
+            else el.classList.remove(cls);
           });
-        });
-      };
+        } else if (isRemove) {
+          el.hidden = matchesDirty;
+        } else {
+          el.hidden = !matchesDirty;
+        }
+      });
+    };
 
-      const ensureEntangledSignal = (root, field, initialVal) => {
-        const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
-        if (!cid || !field) return null;
-        let compSignals = entangledByCid.get(cid);
-        if (!compSignals) {
-          compSignals = new Map();
-          entangledByCid.set(cid, compSignals);
-        }
-        if (compSignals.has(field)) {
-          return compSignals.get(field);
-        }
-        let sig = signalsMap.get(field);
-        if (!sig) {
-          sig = runtime.signal(initialVal, { name: field });
-          signalsMap.set(field, sig);
-        } else if (initialVal !== undefined) {
-          isSyncingFromServer = true;
-          try { sig.set(initialVal); } finally { isSyncingFromServer = false; }
-        }
-        compSignals.set(field, sig);
+    const ensureEntangledSignal = (root, field, initialVal) => {
+      const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+      if (!cid || !field) return null;
+      let compSignals = entangledByCid.get(cid);
+      if (!compSignals) {
+        compSignals = new Map();
+        entangledByCid.set(cid, compSignals);
+      }
+      if (compSignals.has(field)) {
+        return compSignals.get(field);
+      }
+      let sig = signalsMap.get(field);
+      if (!sig) {
+        sig = runtime.signal(initialVal, { name: field });
+        signalsMap.set(field, sig);
+      } else if (initialVal !== undefined) {
+        isSyncingFromServer = true;
+        try { sig.set(initialVal); } finally { isSyncingFromServer = false; }
+      }
+      compSignals.set(field, sig);
 
-        let initialized = false;
-        let lastSent = sig();
-        runtime.effect(() => {
-          const val = sig();
-          if (!initialized) {
-            initialized = true;
-            lastSent = val;
-            return;
-          }
-          if (isSyncingFromServer || Object.is(val, lastSent)) return;
+      let initialized = false;
+      let lastSent = sig();
+      runtime.effect(() => {
+        const val = sig();
+        if (!initialized) {
+          initialized = true;
           lastSent = val;
-          void sendLiveAction(root, '$set', [field, val]).catch(() => {});
-        });
-        return sig;
-      };
+          return;
+        }
+        if (isSyncingFromServer || Object.is(val, lastSent)) return;
+        lastSent = val;
+        void sendLiveAction(root, '$set', [field, val]).catch(() => {});
+      });
+      return sig;
+    };
 
-      const syncEntangledAndCleanState = (root, stateObj) => {
-        if (!root) return;
-        const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
-        const nextState = stateObj || decodeSnapshotState(root.getAttribute('raw-snapshot'));
-        cleanStatesByCid.set(cid, Object.assign({}, nextState));
+    const syncEntangledAndCleanState = (root, stateObj) => {
+      if (!root) return;
+      const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+      const nextState = stateObj || decodeSnapshotState(root.getAttribute('raw-snapshot'));
+      cleanStatesByCid.set(cid, Object.assign({}, nextState));
 
-        // Discover any [raw:entangle] / [wire:entangle] elements inside root
-        root.querySelectorAll('[raw\\:entangle],[raw\\:entangle\\.live],[wire\\:entangle],[wire\\:entangle\\.live],[data-raw-entangle]').forEach((el) => {
-          const field = el.getAttribute('raw:entangle') || el.getAttribute('raw:entangle.live') || el.getAttribute('wire:entangle') || el.getAttribute('wire:entangle.live') || el.getAttribute('data-raw-entangle');
-          if (field) {
-            ensureEntangledSignal(root, field, nextState[field]);
+      root.querySelectorAll('[raw\\:entangle],[raw\\:entangle\\.live],[wire\\:entangle],[wire\\:entangle\\.live],[data-raw-entangle]').forEach((el) => {
+        const field = el.getAttribute('raw:entangle') || el.getAttribute('raw:entangle.live') || el.getAttribute('wire:entangle') || el.getAttribute('wire:entangle.live') || el.getAttribute('data-raw-entangle');
+        if (field) {
+          ensureEntangledSignal(root, field, nextState[field]);
+        }
+      });
+
+      const compSignals = entangledByCid.get(cid);
+      if (compSignals && compSignals.size > 0) {
+        isSyncingFromServer = true;
+        try {
+          for (const [field, sig] of compSignals.entries()) {
+            if (Object.prototype.hasOwnProperty.call(nextState, field)) {
+              sig.set(nextState[field]);
+            }
           }
-        });
+        } finally {
+          isSyncingFromServer = false;
+        }
+      }
+      bindReactiveDomTree(root);
+      updateDirtyIndicators(root);
+    };
 
-        const compSignals = entangledByCid.get(cid);
-        if (compSignals && compSignals.size > 0) {
-          isSyncingFromServer = true;
-          try {
-            for (const [field, sig] of compSignals.entries()) {
-              if (Object.prototype.hasOwnProperty.call(nextState, field)) {
-                sig.set(nextState[field]);
+    const setupPollDirectives = (root) => {
+      if (!root) return;
+      const candidates = [root, ...root.querySelectorAll('*')];
+      candidates.forEach((el) => {
+        if (!el.attributes || el.hasAttribute('data-raw-poll-bound')) return;
+        for (let i = 0; i < el.attributes.length; i++) {
+          const a = el.attributes[i];
+          if (!a || !a.name) continue;
+          if (a.name.startsWith('raw:poll') || a.name.startsWith('wire:poll')) {
+            el.setAttribute('data-raw-poll-bound', 'true');
+            const parts = a.name.split('.').slice(1);
+            const keepAlive = parts.includes('keep-alive');
+            let intervalMs = 2000;
+            for (const p of parts) {
+              if (p.endsWith('ms')) intervalMs = parseInt(p, 10) || 2000;
+              else if (p.endsWith('s')) intervalMs = (parseFloat(p) || 2) * 1000;
+            }
+            const parsed = parseLiveDirectiveCall(a.value || '$refresh') || { action: '$refresh', params: [] };
+            const timer = setInterval(() => {
+              if (!document.contains(root)) {
+                clearInterval(timer);
+                return;
               }
-            }
-          } finally {
-            isSyncingFromServer = false;
+              if (!keepAlive && document.visibilityState === 'hidden') return;
+              void sendLiveAction(root, parsed.action, parsed.params).catch(() => {});
+            }, Math.max(100, intervalMs));
+            pollTimers.push(timer);
+            break;
           }
-        }
-        bindSignalDomNodes(root);
-        updateDirtyIndicators(root);
-      };
-
-      const targetMatches = (el, activeName) => {
-        const targetAttr = el.getAttribute('raw:target') || el.getAttribute('wire:target') || el.getAttribute('data-raw-target');
-        if (!targetAttr) return true;
-        if (!activeName) return false;
-        const targets = targetAttr.split(',').map((s) => s.trim()).filter(Boolean);
-        return targets.some((t) => {
-          const base = t.indexOf('(') !== -1 ? t.slice(0, t.indexOf('(')).trim() : t;
-          return base === activeName || t === activeName;
-        });
-      };
-
-      const updateLoadingIndicators = (root, actionName, isLoading, params = []) => {
-        if (!root) return;
-        const effectiveTarget = (actionName === '$set' || actionName === '$toggle') && params.length > 0 ? String(params[0]) : actionName;
-        root.querySelectorAll('*').forEach((el) => {
-          if (!el.attributes) return;
-          let hasLoading = false;
-          let isRemove = false;
-          let loadClass = '';
-          let loadAttr = '';
-          for (let i = 0; i < el.attributes.length; i++) {
-            const a = el.attributes[i];
-            if (!a || !a.name) continue;
-            if (a.name === 'raw:loading' || a.name === 'wire:loading' || a.name === 'data-raw-loading-indicator') hasLoading = true;
-            else if (a.name === 'raw:loading.remove' || a.name === 'wire:loading.remove') { hasLoading = true; isRemove = true; }
-            else if (a.name === 'raw:loading.class' || a.name === 'wire:loading.class') { hasLoading = true; loadClass = a.value; }
-            else if (a.name === 'raw:loading.attr' || a.name === 'wire:loading.attr') { hasLoading = true; loadAttr = a.value; }
-          }
-          if (!hasLoading || !targetMatches(el, effectiveTarget)) return;
-
-          if (loadClass) {
-            loadClass.split(/\s+/).filter(Boolean).forEach((cls) => {
-              if (isLoading) el.classList.add(cls);
-              else el.classList.remove(cls);
-            });
-          }
-          if (loadAttr) {
-            loadAttr.split(/\s+/).filter(Boolean).forEach((attrName) => {
-              if (isLoading) el.setAttribute(attrName, '');
-              else el.removeAttribute(attrName);
-            });
-          }
-          if (!loadClass && !loadAttr) {
-            if (isRemove) {
-              el.hidden = !!isLoading;
-            } else {
-              el.hidden = !isLoading;
-            }
-          }
-        });
-      };
-
-      const updateDirtyIndicators = (root) => {
-        if (!root) return;
-        const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
-        const clean = cleanStatesByCid.get(cid) || {};
-        const dirtyFields = new Set();
-
-        root.querySelectorAll('input,select,textarea').forEach((el) => {
-          const spec = extractModelSpec(el);
-          if (!spec || !spec.field) return;
-          const curVal = readInputModelValue(el, spec.isNumber);
-          const cleanVal = clean[spec.field];
-          const isDirty = cleanVal !== undefined && String(curVal) !== String(cleanVal);
-          if (isDirty) {
-            dirtyFields.add(spec.field);
-            el.setAttribute('data-raw-dirty', 'true');
-          } else {
-            el.removeAttribute('data-raw-dirty');
-          }
-        });
-
-        if (dirtyFields.size > 0) root.setAttribute('data-raw-dirty', 'true');
-        else root.removeAttribute('data-raw-dirty');
-
-        root.querySelectorAll('*').forEach((el) => {
-          if (!el.attributes) return;
-          let hasDirty = false;
-          let isRemove = false;
-          let dirtyClass = '';
-          for (let i = 0; i < el.attributes.length; i++) {
-            const a = el.attributes[i];
-            if (!a || !a.name) continue;
-            if (a.name === 'raw:dirty' || a.name === 'wire:dirty') hasDirty = true;
-            else if (a.name === 'raw:dirty.remove' || a.name === 'wire:dirty.remove') { hasDirty = true; isRemove = true; }
-            else if (a.name === 'raw:dirty.class' || a.name === 'wire:dirty.class') { hasDirty = true; dirtyClass = a.value; }
-          }
-          if (!hasDirty) return;
-          const targetAttr = el.getAttribute('raw:target') || el.getAttribute('wire:target');
-          const matchesDirty = targetAttr
-            ? targetAttr.split(',').map((s) => s.trim()).some((f) => dirtyFields.has(f))
-            : dirtyFields.size > 0;
-
-          if (dirtyClass) {
-            dirtyClass.split(/\s+/).filter(Boolean).forEach((cls) => {
-              if (matchesDirty) el.classList.add(cls);
-              else el.classList.remove(cls);
-            });
-          } else if (isRemove) {
-            el.hidden = matchesDirty;
-          } else {
-            el.hidden = !matchesDirty;
-          }
-        });
-      };
-
-      const setupPollDirectives = (root) => {
-        if (!root) return;
-        const candidates = [root, ...root.querySelectorAll('*')];
-        candidates.forEach((el) => {
-          if (!el.attributes || el.hasAttribute('data-raw-poll-bound')) return;
-          for (let i = 0; i < el.attributes.length; i++) {
-            const a = el.attributes[i];
-            if (!a || !a.name) continue;
-            if (a.name.startsWith('raw:poll') || a.name.startsWith('wire:poll')) {
-              el.setAttribute('data-raw-poll-bound', 'true');
-              const parts = a.name.split('.').slice(1);
-              const keepAlive = parts.includes('keep-alive');
-              let intervalMs = 2000;
-              for (const p of parts) {
-                if (p.endsWith('ms')) intervalMs = parseInt(p, 10) || 2000;
-                else if (p.endsWith('s')) intervalMs = (parseFloat(p) || 2) * 1000;
-              }
-              const parsed = parseLiveDirectiveCall(a.value || '$refresh') || { action: '$refresh', params: [] };
-              const timer = setInterval(() => {
-                if (!document.contains(root)) {
-                  clearInterval(timer);
-                  return;
-                }
-                if (!keepAlive && document.visibilityState === 'hidden') return;
-                void sendLiveAction(root, parsed.action, parsed.params).catch(() => {});
-              }, Math.max(100, intervalMs));
-              pollTimers.push(timer);
-              break;
-            }
-          }
-        });
-      };
-
-      const registerLiveDomRoots = () => {
-        document.querySelectorAll('[raw-live]').forEach((root) => {
-          const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
-          if (!cid) return;
-          if (!registeredRoots.has(cid)) {
-            registeredRoots.add(cid);
-            liveRuntime.register(cid, { id: cid, status: 'mounted', root });
-          }
-          syncEntangledAndCleanState(root, null);
-          setupPollDirectives(root);
-        });
-      };
-      registerLiveDomRoots();
-
-      liveRuntime.connection.on('open', () => {
-        document.documentElement.setAttribute('data-rawgo-live', 'connected');
-        document.dispatchEvent(new CustomEvent('raw:connected', { detail: { url: wsUrl } }));
-        // Send signed snapshots of all mounted [raw-live] components for instant server session registration
-        const snapshots = {};
-        document.querySelectorAll('[raw-live]').forEach((root) => {
-          const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
-          const snapshot = root.getAttribute('raw-snapshot');
-          const signature = root.getAttribute('raw-signature');
-          if (cid && snapshot && signature) {
-            snapshots[cid] = { snapshot, signature };
-          }
-        });
-        if (Object.keys(snapshots).length > 0) {
-          try {
-            liveRuntime.connection.send('recovery_sync', { snapshots });
-          } catch (_) {}
         }
       });
+    };
 
-      liveRuntime.connection.on('close', () => {
-        document.documentElement.setAttribute('data-rawgo-live', 'disconnected');
-        document.dispatchEvent(new CustomEvent('raw:disconnected', { detail: {} }));
-      });
+    const sendLiveAction = (rootOrId, action, params = [], extraModels = null) => {
+      if (!liveRuntime) return Promise.reject(new Error('Live runtime not started'));
+      const root = typeof rootOrId === 'string'
+        ? document.querySelector('[data-rn-component-id="' + rootOrId + '"],[data-rn-cid="' + rootOrId + '"],#' + rootOrId)
+        : rootOrId?.closest?.('[raw-live]') || rootOrId;
+      if (!root) return Promise.reject(new Error('Live component root not found'));
+      const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+      const snapshot = root.getAttribute('raw-snapshot') || '';
+      const signature = root.getAttribute('raw-signature') || '';
+      const renderId = 'rnd_' + Date.now() + '_' + (++renderSeq);
+      const models = extraModels || collectLiveModels(root);
+      const generation = liveRuntime.components.get(cid)?.generation || 1;
 
-      const applyLiveEffects = (sourceRoot, effects) => {
-        if (!effects || typeof effects !== 'object') return;
-        if (Array.isArray(effects.dispatches)) {
-          effects.dispatches.forEach((d) => {
-            if (!d || !d.event) return;
-            document.dispatchEvent(new CustomEvent('raw:event:' + d.event, { detail: d.payload, bubbles: true }));
-            document.dispatchEvent(new CustomEvent(d.event, { detail: d.payload, bubbles: true }));
-            // Also trigger declarative [raw:on:<event>="action"] listeners on mounted components
-            document.querySelectorAll('[raw-live]').forEach((compRoot) => {
-              const cid = compRoot.getAttribute('data-rn-component-id') || compRoot.id;
-              const cname = compRoot.getAttribute('raw-live') || compRoot.getAttribute('raw-name');
-              if (d.to && d.to !== cid && d.to !== cname) return;
-              const candidates = [compRoot, ...compRoot.querySelectorAll('*')];
-              candidates.forEach((el) => {
-                const handlerExpr = el.getAttribute?.('raw:on:' + d.event) || el.getAttribute?.('wire:on:' + d.event) || el.getAttribute?.('data-raw-on-' + d.event);
-                if (!handlerExpr) return;
-                const parsed = parseLiveDirectiveCall(handlerExpr);
-                if (parsed) {
-                  const args = parsed.params.length > 0 ? parsed.params : (d.payload !== undefined ? [d.payload] : []);
-                  void sendLiveAction(compRoot, parsed.action, args).catch(() => {});
-                }
-              });
-            });
-          });
-        }
-        if (effects.redirect && effects.redirect.url) {
-          const ev = new CustomEvent('raw:redirect', { detail: effects.redirect, cancelable: true });
-          document.dispatchEvent(ev);
-          if (!ev.defaultPrevented && !liveFacade.preventRedirect) {
-            window.location.assign(effects.redirect.url);
-          }
-        }
-      };
+      root.setAttribute('data-pending-id', renderId);
+      root.setAttribute('data-raw-loading', 'true');
+      root.setAttribute('data-raw-last-action', action);
+      updateLoadingIndicators(root, action, true, Array.isArray(params) ? params : [params]);
+      document.dispatchEvent(new CustomEvent('raw:live:action', {
+        detail: { cid, action, params, renderId }
+      }));
 
-      // Handle real-time raw:stream chunks pushed over WebSocket before/during actions
-      liveRuntime.connection.on('stream', (payload) => {
-        if (!payload || !payload.target) return;
-        const targetName = String(payload.target);
-        const scope = payload.componentId
-          ? (document.querySelector('[data-rn-component-id="' + payload.componentId + '"]') || document)
-          : document;
-        const streamEls = scope.querySelectorAll('[raw\\:stream="' + targetName + '"],[wire\\:stream="' + targetName + '"],[data-raw-stream="' + targetName + '"]');
-        streamEls.forEach((el) => {
-          const chunk = String(payload.content ?? '');
-          if (payload.replace) {
-            el.textContent = chunk;
-          } else {
-            el.textContent = (el.textContent || '') + chunk;
-          }
-          el.setAttribute('data-raw-stream-cached', el.textContent);
-        });
-        document.dispatchEvent(new CustomEvent('raw:stream', { detail: payload }));
-      });
-
-      liveRuntime.on('patched', (result, packet) => {
-        const cid = packet?.componentId || packet?.payload?.componentId;
-        const root = cid ? document.querySelector('[data-rn-component-id="' + cid + '"],[data-rn-cid="' + cid + '"]') : null;
-        if (root && packet?.payload) {
-          if (packet.payload.snapshot) root.setAttribute('raw-snapshot', packet.payload.snapshot);
-          if (packet.payload.signature) root.setAttribute('raw-signature', packet.payload.signature);
-          root.removeAttribute('data-raw-loading');
-          updateLoadingIndicators(root, root.getAttribute('data-raw-last-action') || '', false);
-          syncEntangledAndCleanState(root, packet.payload.state);
-          setupPollDirectives(root);
-        }
-        if (packet?.payload?.effects) {
-          applyLiveEffects(root, packet.payload.effects);
-        }
-        document.documentElement.setAttribute('data-rawgo-live-patched', 'true');
-        document.dispatchEvent(new CustomEvent('raw:live:response', { detail: packet?.payload || {} }));
-        document.dispatchEvent(new CustomEvent('raw:after-update', {
-          detail: { cid, component: root, response: packet?.payload || {} }
+      return liveRuntime.connection.send('action', {
+        action,
+        params: Array.isArray(params) ? params : [params],
+        models,
+        snapshot,
+        signature,
+        renderId
+      }, {
+        componentId: cid,
+        generation,
+        ack: true
+      }).then((ackPayload) => {
+        document.dispatchEvent(new CustomEvent('raw:live:ack', { detail: ackPayload || { renderId } }));
+        return ackPayload;
+      }).catch((err) => {
+        root.removeAttribute('data-raw-loading');
+        updateLoadingIndicators(root, action, false, Array.isArray(params) ? params : [params]);
+        document.dispatchEvent(new CustomEvent('raw:live:ack', {
+          detail: { renderId, error: { message: err?.message || String(err) } }
         }));
-        const beacon = root?.getAttribute('data-raw-patch-beacon') || document.querySelector('[data-raw-patch-beacon]')?.getAttribute('data-raw-patch-beacon');
-        if (beacon) {
-          void fetch(beacon).catch(() => {});
-        }
+        throw err;
       });
+    };
 
-      let renderSeq = 0;
-      const sendLiveAction = (rootOrId, action, params = [], extraModels = null) => {
+    const checkLiveConfirm = (el) => {
+      if (!el || !el.getAttribute) return true;
+      const msg = el.getAttribute('raw:confirm') || el.getAttribute('wire:confirm') || el.getAttribute('data-raw-confirm');
+      if (!msg) return true;
+      if (typeof liveFacade.confirmHandler === 'function') {
+        return !!liveFacade.confirmHandler(msg, el);
+      }
+      return typeof window.confirm === 'function' ? window.confirm(msg) : true;
+    };
+
+    const liveFacade = {
+      get runtime() { return liveRuntime; },
+      confirmHandler: null,
+      preventRedirect: false,
+      connectionState() {
+        return {
+          connected: liveRuntime?.connection?.state === 'open',
+          state: liveRuntime?.connection?.state || 'closed'
+        };
+      },
+      call(root, action, params = []) {
+        void sendLiveAction(root, action, params).catch(() => {});
+        return true;
+      },
+      action(rootOrId, action, params = [], models = null) {
+        return sendLiveAction(rootOrId, action, params, models);
+      },
+      entangle(rootOrId, field, initialVal = undefined) {
         const root = typeof rootOrId === 'string'
           ? document.querySelector('[data-rn-component-id="' + rootOrId + '"],[data-rn-cid="' + rootOrId + '"],#' + rootOrId)
           : rootOrId?.closest?.('[raw-live]') || rootOrId;
-        if (!root) return Promise.reject(new Error('Live component root not found'));
+        return root ? ensureEntangledSignal(root, field, initialVal) : null;
+      },
+      signal(field) {
+        return signalsMap.get(field) || null;
+      },
+      join(room, meta = {}) {
+        return liveRuntime ? liveRuntime.join(room, meta) : Promise.resolve();
+      },
+      leave(room) {
+        return liveRuntime ? liveRuntime.leave(room) : Promise.resolve();
+      }
+    };
+
+    globalThis.RawGo = Object.assign(globalThis.RawGo || {}, { Live: liveFacade });
+    globalThis.RawNode = Object.assign(globalThis.RawNode || {}, { Live: liveFacade });
+
+    const registerLiveDomRoots = () => {
+      if (!liveRuntime) return {};
+      // Prune detached roots
+      for (const [cid, prevRoot] of registeredRoots.entries()) {
+        if (!document.contains(prevRoot)) {
+          registeredRoots.delete(cid);
+        }
+      }
+      const newlyDiscoveredSnapshots = {};
+      document.querySelectorAll('[raw-live]').forEach((root) => {
         const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
-        const snapshot = root.getAttribute('raw-snapshot') || '';
-        const signature = root.getAttribute('raw-signature') || '';
-        const renderId = 'rnd_' + Date.now() + '_' + (++renderSeq);
-        const models = extraModels || collectLiveModels(root);
-
-        root.setAttribute('data-pending-id', renderId);
-        root.setAttribute('data-raw-loading', 'true');
-        root.setAttribute('data-raw-last-action', action);
-        updateLoadingIndicators(root, action, true, Array.isArray(params) ? params : [params]);
-        document.dispatchEvent(new CustomEvent('raw:live:action', {
-          detail: { cid, action, params, renderId }
-        }));
-
-        return liveRuntime.connection.send('action', {
-          action,
-          params: Array.isArray(params) ? params : [params],
-          models,
-          snapshot,
-          signature,
-          renderId
-        }, {
-          componentId: cid,
-          generation: 1,
-          ack: true
-        }).then((ackPayload) => {
-          document.dispatchEvent(new CustomEvent('raw:live:ack', { detail: ackPayload || { renderId } }));
-          return ackPayload;
-        }).catch((err) => {
-          root.removeAttribute('data-raw-loading');
-          updateLoadingIndicators(root, action, false, Array.isArray(params) ? params : [params]);
-          document.dispatchEvent(new CustomEvent('raw:live:ack', {
-            detail: { renderId, error: { message: err?.message || String(err) } }
-          }));
-          throw err;
-        });
-      };
-
-      const checkLiveConfirm = (el) => {
-        if (!el || !el.getAttribute) return true;
-        const msg = el.getAttribute('raw:confirm') || el.getAttribute('wire:confirm') || el.getAttribute('data-raw-confirm');
-        if (!msg) return true;
-        if (typeof liveFacade.confirmHandler === 'function') {
-          return !!liveFacade.confirmHandler(msg, el);
+        if (!cid) return;
+        const snapshot = root.getAttribute('raw-snapshot');
+        const signature = root.getAttribute('raw-signature');
+        if (!registeredRoots.has(cid)) {
+          registeredRoots.set(cid, root);
+          if (!liveRuntime.components.has(cid)) {
+            liveRuntime.register(cid, { id: cid, status: 'mounted', root });
+          } else {
+            const rec = liveRuntime.components.get(cid);
+            if (rec && rec.component) rec.component.root = root;
+            liveRuntime.patches?.sequences?.delete?.(cid);
+          }
+          if (snapshot && signature) {
+            newlyDiscoveredSnapshots[cid] = { snapshot, signature };
+          }
         }
-        return typeof window.confirm === 'function' ? window.confirm(msg) : true;
-      };
+        syncEntangledAndCleanState(root, null);
+        setupPollDirectives(root);
+      });
+      return newlyDiscoveredSnapshots;
+    };
 
-      const liveFacade = {
-        runtime: liveRuntime,
-        confirmHandler: null,
-        preventRedirect: false,
-        connectionState() {
-          return {
-            connected: liveRuntime.connection.state === 'open',
-            state: liveRuntime.connection.state
-          };
-        },
-        call(root, action, params = []) {
-          void sendLiveAction(root, action, params).catch(() => {});
-          return true;
-        },
-        action(rootOrId, action, params = [], models = null) {
-          return sendLiveAction(rootOrId, action, params, models);
-        },
-        entangle(rootOrId, field, initialVal = undefined) {
-          const root = typeof rootOrId === 'string'
-            ? document.querySelector('[data-rn-component-id="' + rootOrId + '"],[data-rn-cid="' + rootOrId + '"],#' + rootOrId)
-            : rootOrId?.closest?.('[raw-live]') || rootOrId;
-          return root ? ensureEntangledSignal(root, field, initialVal) : null;
-        },
-        signal(field) {
-          return signalsMap.get(field) || null;
-        },
-        join(room, meta = {}) {
-          return liveRuntime.join(room, meta);
-        },
-        leave(room) {
-          return liveRuntime.leave(room);
-        }
-      };
+    const runPendingLiveInits = () => {
+      document.querySelectorAll('[raw\\:init],[wire\\:init],[data-raw-init]').forEach((el) => {
+        if (el.hasAttribute('data-raw-init-ran')) return;
+        const root = el.closest?.('[raw-live]');
+        if (!root) return;
+        const expr = el.getAttribute('raw:init') || el.getAttribute('wire:init') || el.getAttribute('data-raw-init');
+        const parsed = parseLiveDirectiveCall(expr);
+        if (!parsed) return;
+        el.setAttribute('data-raw-init-ran', 'true');
+        void sendLiveAction(root, parsed.action, parsed.params);
+      });
+    };
 
-      globalThis.RawGo = Object.assign(globalThis.RawGo || {}, { Live: liveFacade });
-      globalThis.RawNode = Object.assign(globalThis.RawNode || {}, { Live: liveFacade });
+    const bindLiveDelegatedListeners = () => {
+      if (liveListenersBound) return;
+      liveListenersBound = true;
 
       // Event delegation for raw:click / wire:click
       document.addEventListener('click', (e) => {
@@ -1755,7 +1775,6 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
             void sendLiveAction(root, '$set', [spec.field, val]);
           }
         } else {
-          // change/blur event
           if (spec.isLive && !spec.isBlur) return;
           const val = readInputModelValue(target, spec.isNumber);
           void sendLiveAction(root, '$set', [spec.field, val]);
@@ -1763,24 +1782,687 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
       };
       document.addEventListener('input', (e) => handleModelEvent(e, true));
       document.addEventListener('change', (e) => handleModelEvent(e, false));
+    };
 
-      await liveRuntime.start();
+    const ensureLiveRuntime = async () => {
+      if (typeof createLiveRuntime !== 'function') return null;
+      const shouldBoot = !!document.querySelector('[raw-live]');
+      if (!shouldBoot && !liveRuntime) return null;
 
-      // Execute any [raw:init] / [wire:init] / [data-raw-init] actions once the WebSocket is open
-      document.querySelectorAll('[raw\\:init],[wire\\:init],[data-raw-init]').forEach((el) => {
-        if (el.hasAttribute('data-raw-init-ran')) return;
-        const root = el.closest?.('[raw-live]');
-        if (!root) return;
-        const expr = el.getAttribute('raw:init') || el.getAttribute('wire:init') || el.getAttribute('data-raw-init');
-        const parsed = parseLiveDirectiveCall(expr);
-        if (!parsed) return;
-        el.setAttribute('data-raw-init-ran', 'true');
-        void sendLiveAction(root, parsed.action, parsed.params);
+      bindLiveDelegatedListeners();
+
+      if (liveRuntime) {
+        const newSnapshots = registerLiveDomRoots();
+        if (liveRuntime.connection.state === 'open') {
+          if (Object.keys(newSnapshots).length > 0) {
+            try {
+              liveRuntime.connection.send('recovery_sync', { snapshots: newSnapshots });
+            } catch (_) {}
+          }
+          runPendingLiveInits();
+        }
+        return liveRuntime;
+      }
+
+      if (liveBootPromise) return liveBootPromise;
+
+      liveBootPromise = (async () => {
+        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsPath = document.documentElement.getAttribute('data-rawgo-live-ws') || '/ws/live';
+        const wsUrl = wsPath.startsWith('ws') ? wsPath : (wsProto + '//' + window.location.host + wsPath);
+
+        liveRuntime = createLiveRuntime({
+          runtime,
+          url: wsUrl,
+          ackResult: 'payload',
+          heartbeat: false
+        });
+
+        registerLiveDomRoots();
+
+        liveRuntime.connection.on('open', () => {
+          document.documentElement.setAttribute('data-rawgo-live', 'connected');
+          document.dispatchEvent(new CustomEvent('raw:connected', { detail: { url: wsUrl } }));
+          const snapshots = {};
+          document.querySelectorAll('[raw-live]').forEach((root) => {
+            const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+            const snapshot = root.getAttribute('raw-snapshot');
+            const signature = root.getAttribute('raw-signature');
+            if (cid && snapshot && signature) {
+              snapshots[cid] = { snapshot, signature };
+            }
+          });
+          if (Object.keys(snapshots).length > 0) {
+            try {
+              liveRuntime.connection.send('recovery_sync', { snapshots });
+            } catch (_) {}
+          }
+        });
+
+        liveRuntime.connection.on('close', () => {
+          document.documentElement.setAttribute('data-rawgo-live', 'disconnected');
+          document.dispatchEvent(new CustomEvent('raw:disconnected', { detail: {} }));
+        });
+
+        const applyLiveEffects = (sourceRoot, effects) => {
+          if (!effects || typeof effects !== 'object') return;
+          if (Array.isArray(effects.dispatches)) {
+            effects.dispatches.forEach((d) => {
+              if (!d || !d.event) return;
+              document.dispatchEvent(new CustomEvent('raw:event:' + d.event, { detail: d.payload, bubbles: true }));
+              document.dispatchEvent(new CustomEvent(d.event, { detail: d.payload, bubbles: true }));
+              document.querySelectorAll('[raw-live]').forEach((compRoot) => {
+                const cid = compRoot.getAttribute('data-rn-component-id') || compRoot.id;
+                const cname = compRoot.getAttribute('raw-live') || compRoot.getAttribute('raw-name');
+                if (d.to && d.to !== cid && d.to !== cname) return;
+                const candidates = [compRoot, ...compRoot.querySelectorAll('*')];
+                candidates.forEach((el) => {
+                  const handlerExpr = el.getAttribute?.('raw:on:' + d.event) || el.getAttribute?.('wire:on:' + d.event) || el.getAttribute?.('data-raw-on-' + d.event);
+                  if (!handlerExpr) return;
+                  const parsed = parseLiveDirectiveCall(handlerExpr);
+                  if (parsed) {
+                    const args = parsed.params.length > 0 ? parsed.params : (d.payload !== undefined ? [d.payload] : []);
+                    void sendLiveAction(compRoot, parsed.action, args).catch(() => {});
+                  }
+                });
+              });
+            });
+          }
+          if (effects.redirect && effects.redirect.url) {
+            const ev = new CustomEvent('raw:redirect', { detail: effects.redirect, cancelable: true });
+            document.dispatchEvent(ev);
+            if (!ev.defaultPrevented && !liveFacade.preventRedirect) {
+              if (globalThis.RawGo?.SPA && effects.redirect.navigate !== false) {
+                void globalThis.RawGo.SPA.navigate(effects.redirect.url, { replace: !!effects.redirect.replace });
+              } else {
+                window.location.assign(effects.redirect.url);
+              }
+            }
+          }
+        };
+
+        liveRuntime.connection.on('stream', (payload) => {
+          if (!payload || !payload.target) return;
+          const targetName = String(payload.target);
+          const scope = payload.componentId
+            ? (document.querySelector('[data-rn-component-id="' + payload.componentId + '"]') || document)
+            : document;
+          const streamEls = scope.querySelectorAll('[raw\\:stream="' + targetName + '"],[wire\\:stream="' + targetName + '"],[data-raw-stream="' + targetName + '"]');
+          streamEls.forEach((el) => {
+            const chunk = String(payload.content ?? '');
+            if (payload.replace) {
+              el.textContent = chunk;
+            } else {
+              el.textContent = (el.textContent || '') + chunk;
+            }
+            el.setAttribute('data-raw-stream-cached', el.textContent);
+          });
+          document.dispatchEvent(new CustomEvent('raw:stream', { detail: payload }));
+        });
+
+        liveRuntime.on('patched', (result, packet) => {
+          const cid = packet?.componentId || packet?.payload?.componentId;
+          const root = cid ? document.querySelector('[data-rn-component-id="' + cid + '"],[data-rn-cid="' + cid + '"]') : null;
+          if (root && packet?.payload) {
+            if (packet.payload.snapshot) root.setAttribute('raw-snapshot', packet.payload.snapshot);
+            if (packet.payload.signature) root.setAttribute('raw-signature', packet.payload.signature);
+            root.removeAttribute('data-raw-loading');
+            updateLoadingIndicators(root, root.getAttribute('data-raw-last-action') || '', false);
+            syncEntangledAndCleanState(root, packet.payload.state);
+            setupPollDirectives(root);
+          }
+          if (packet?.payload?.effects) {
+            applyLiveEffects(root, packet.payload.effects);
+          }
+          document.documentElement.setAttribute('data-rawgo-live-patched', 'true');
+          document.dispatchEvent(new CustomEvent('raw:live:response', { detail: packet?.payload || {} }));
+          document.dispatchEvent(new CustomEvent('raw:after-update', {
+            detail: { cid, component: root, response: packet?.payload || {} }
+          }));
+          const beacon = root?.getAttribute('data-raw-patch-beacon') || document.querySelector('[data-raw-patch-beacon]')?.getAttribute('data-raw-patch-beacon');
+          if (beacon) {
+            void fetch(beacon).catch(() => {});
+          }
+        });
+
+        await liveRuntime.start();
+        runPendingLiveInits();
+        return liveRuntime;
+      })();
+
+      return liveBootPromise;
+    };
+
+    await ensureLiveRuntime();
+
+    // =========================================================================
+    // RawGo SDSPA (Server-Driven Single Page Application) Runtime
+    // =========================================================================
+    const spaMorpher = new MorphCoordinator({ security: runtime.security });
+    const prefetchCache = new Map();
+    const PREFETCH_TTL_MS = 15000;
+    const MAX_PREFETCH_ENTRIES = 25;
+    let activeNavController = null;
+    let spaNavigationsCount = 0;
+
+    const isSpaModeEnabled = () =>
+      document.documentElement.hasAttribute('data-raw-spa') ||
+      !!document.body?.hasAttribute('data-raw-spa');
+
+    const ensureProgressBar = () => {
+      let bar = document.getElementById('rawgo-spa-progress');
+      if (!bar && document.body) {
+        bar = document.createElement('div');
+        bar.id = 'rawgo-spa-progress';
+        bar.setAttribute('role', 'progressbar');
+        bar.setAttribute('aria-hidden', 'true');
+        bar.setAttribute('data-rn-permanent', 'rawgo-spa-progress');
+        bar.hidden = true;
+        document.body.prepend(bar);
+      }
+      return bar;
+    };
+
+    const ensureAnnouncer = () => {
+      let announcer = document.getElementById('rawgo-spa-announcer');
+      if (!announcer && document.body) {
+        announcer = document.createElement('div');
+        announcer.id = 'rawgo-spa-announcer';
+        announcer.className = 'sr-only';
+        announcer.setAttribute('aria-live', 'polite');
+        announcer.setAttribute('aria-atomic', 'true');
+        announcer.setAttribute('data-rn-permanent', 'rawgo-spa-announcer');
+        document.body.appendChild(announcer);
+      }
+      return announcer;
+    };
+
+    const normalizeInternalUrl = (rawHref) => {
+      if (!rawHref) return null;
+      try {
+        const u = new URL(String(rawHref), window.location.href);
+        if (u.origin !== window.location.origin) return null;
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+        return u;
+      } catch (_) {
+        return null;
+      }
+    };
+
+    const shouldInterceptAnchor = (anchor, event) => {
+      if (!anchor || anchor.tagName !== 'A') return false;
+      if (event) {
+        if (event.defaultPrevented) return false;
+        if (event.button != null && event.button !== 0) return false;
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+      }
+      if (anchor.hasAttribute('download')) return false;
+      const target = anchor.getAttribute('target');
+      if (target && target !== '_self') return false;
+      const explicitAttr = anchor.getAttribute('raw:navigate') ?? anchor.getAttribute('wire:navigate') ?? anchor.getAttribute('data-raw-navigate');
+      if (explicitAttr === 'false' || explicitAttr === '0') return false;
+
+      const hasNavigateDirective =
+        anchor.hasAttribute('raw:navigate') ||
+        anchor.hasAttribute('raw:navigate.hover') ||
+        anchor.hasAttribute('raw:navigate.replace') ||
+        anchor.hasAttribute('wire:navigate') ||
+        anchor.hasAttribute('wire:navigate.hover') ||
+        anchor.hasAttribute('data-raw-navigate');
+
+      if (!hasNavigateDirective && !isSpaModeEnabled()) return false;
+
+      const href = anchor.getAttribute('href');
+      if (!href || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('tel:') || href.startsWith('javascript:')) {
+        return false;
+      }
+      return !!normalizeInternalUrl(href);
+    };
+
+    const prefetchPage = async (rawUrl) => {
+      const u = normalizeInternalUrl(rawUrl);
+      if (!u) return null;
+      const cacheKey = u.pathname + u.search;
+      const existing = prefetchCache.get(cacheKey);
+      if (existing && (Date.now() - existing.timestamp < PREFETCH_TTL_MS)) {
+        return existing.promise || existing;
+      }
+      const fetchPromise = fetch(u.href, {
+        method: 'GET',
+        headers: {
+          'X-RawGo-SPA': '1',
+          'X-RawNode-SPA': '1',
+          'X-RawGo-Prefetch': '1',
+          'Accept': 'text/html'
+        },
+        credentials: 'same-origin'
+      }).then(async (resp) => {
+        if (!resp.ok) {
+          prefetchCache.delete(cacheKey);
+          return null;
+        }
+        const html = await resp.text();
+        const headerUrl = resp.headers.get('X-RawGo-SPA-URL');
+        const resolved = headerUrl ? new URL(headerUrl, window.location.origin) : new URL(resp.url || u.href, window.location.origin);
+        const entry = {
+          html,
+          finalUrl: resolved.pathname + resolved.search,
+          title: resp.headers.get('X-RawGo-SPA-Title') || '',
+          status: resp.status,
+          timestamp: Date.now()
+        };
+        if (prefetchCache.size >= MAX_PREFETCH_ENTRIES) {
+          const oldestKey = prefetchCache.keys().next().value;
+          if (oldestKey) prefetchCache.delete(oldestKey);
+        }
+        prefetchCache.set(cacheKey, entry);
+        return entry;
+      }).catch(() => {
+        prefetchCache.delete(cacheKey);
+        return null;
       });
-    }
 
-    document.documentElement.setAttribute('data-rawgo-reactive', 'ready');
-    globalThis.RawGoReactive = { runtime, signals: signalsMap, hydration: hydrationRuntime, live: liveRuntime };
+      prefetchCache.set(cacheKey, { timestamp: Date.now(), promise: fetchPromise });
+      return fetchPromise;
+    };
+
+    const syncActiveNavLinks = (currentPath) => {
+      document.querySelectorAll('.raw-nav a[href], nav a[href], [data-rn-permanent] a[href]').forEach((a) => {
+        const u = normalizeInternalUrl(a.getAttribute('href'));
+        if (!u) return;
+        if (u.pathname === currentPath) {
+          a.setAttribute('aria-current', 'page');
+        } else if (a.getAttribute('aria-current') === 'page') {
+          a.removeAttribute('aria-current');
+        }
+      });
+    };
+
+    const applySpaDocument = async (incomingDoc, finalUrl, headerTitle, respStatus, options = {}) => {
+      // 1. Capture existing @persist / [data-rn-permanent] nodes so their exact DOM identity (===) survives
+      const permanentSelector = '[data-rn-permanent],[raw\\:permanent],[wire\\:permanent]';
+      const savedPermanent = new Map();
+      document.querySelectorAll(permanentSelector).forEach((el) => {
+        const key = el.getAttribute('data-rn-permanent') || el.getAttribute('raw:permanent') || el.getAttribute('wire:permanent') || el.id;
+        if (key) savedPermanent.set(key, el);
+      });
+
+      // 2. Sync <title> and any new <link rel="stylesheet"> in <head>
+      const nextTitle = incomingDoc.title || headerTitle || document.title;
+      if (nextTitle) document.title = nextTitle;
+      incomingDoc.head?.querySelectorAll('link[rel="stylesheet"][href]').forEach((link) => {
+        const href = link.getAttribute('href');
+        if (href && !document.head.querySelector('link[rel="stylesheet"][href="' + href + '"]')) {
+          document.head.appendChild(link.cloneNode(true));
+        }
+      });
+
+      // 3. Sync #__RAWNODE_STATE__ reactive signals from incoming document
+      const incomingStateEl = incomingDoc.getElementById('__RAWNODE_STATE__');
+      if (incomingStateEl) {
+        try {
+          const nextEnv = JSON.parse(incomingStateEl.textContent || '{}');
+          ingestEnvelopeState(nextEnv);
+          const curStateEl = document.getElementById('__RAWNODE_STATE__');
+          if (curStateEl) curStateEl.textContent = incomingStateEl.textContent;
+        } catch (_) {}
+      }
+
+      // 4. Define the DOM morph operation for [data-raw-spa-outlet] or document.body
+      const currentOutlet = document.querySelector('[data-raw-spa-outlet]');
+      const incomingOutlet = incomingDoc.querySelector('[data-raw-spa-outlet]');
+
+      const performDomSwap = async () => {
+        if (currentOutlet && incomingOutlet) {
+          // Also sync non-permanent header/nav outside the outlet if present
+          const curHeader = document.querySelector('header.raw-nav, .raw-nav');
+          const incHeader = incomingDoc.querySelector('header.raw-nav, .raw-nav');
+          if (curHeader && incHeader && !curHeader.matches(permanentSelector) && !curHeader.querySelector(permanentSelector)) {
+            await spaMorpher.morph(curHeader, incHeader, { preserveScroll: true, preserveDirty: false });
+          }
+          await spaMorpher.morph(currentOutlet, incomingOutlet, {
+            preserveScroll: !!options.preserveScroll,
+            preserveDirty: false
+          });
+        } else if (incomingDoc.body && document.body) {
+          await spaMorpher.morph(document.body, incomingDoc.body, {
+            preserveScroll: !!options.preserveScroll,
+            preserveDirty: false
+          });
+        }
+
+        // Restore exact permanent DOM node references if any parent swap replaced them
+        for (const [key, originalNode] of savedPermanent.entries()) {
+          if (!document.contains(originalNode)) {
+            const placeholder = document.querySelector(
+              '[data-rn-permanent="' + key + '"],[raw\\:permanent="' + key + '"],[wire\\:permanent="' + key + '"],#raw-persist-' + key
+            );
+            if (placeholder && placeholder !== originalNode) {
+              placeholder.replaceWith(originalNode);
+            }
+          }
+        }
+      };
+
+      const parsedFinal = normalizeInternalUrl(finalUrl) || new URL(window.location.href);
+      const finalizeNavigation = () => {
+        // Update browser History
+        if (options.history !== 'none') {
+          const stateObj = { rawSpa: true, url: finalUrl, scroll: { x: 0, y: 0 } };
+          if (options.replace || options.history === 'replace') {
+            window.history.replaceState(stateObj, '', finalUrl);
+          } else if (window.location.pathname + window.location.search + window.location.hash !== finalUrl) {
+            window.history.pushState(stateObj, '', finalUrl);
+          }
+        }
+
+        syncActiveNavLinks(parsedFinal.pathname);
+
+        // MANDATORY Accessibility Routing: Route focus after the view transition resolves
+        const focusScope = document.querySelector('[data-raw-spa-outlet]') || document.body;
+        const mainHeading = focusScope?.querySelector('h1, [data-raw-autofocus]');
+        if (mainHeading && typeof mainHeading.focus === 'function') {
+          if (!mainHeading.hasAttribute('tabindex')) {
+            mainHeading.setAttribute('tabindex', '-1');
+          }
+          mainHeading.focus({ preventScroll: true });
+        }
+
+        const announcer = ensureAnnouncer();
+        if (announcer && document.title) {
+          announcer.textContent = 'Navigated to ' + document.title;
+        }
+
+        // Scroll management
+        if (options.restoreScroll && typeof options.restoreScroll.y === 'number') {
+          window.scrollTo(options.restoreScroll.x || 0, options.restoreScroll.y);
+        } else if (!options.preserveScroll) {
+          if (parsedFinal.hash) {
+            const hashTarget = document.getElementById(parsedFinal.hash.slice(1));
+            if (hashTarget && typeof hashTarget.scrollIntoView === 'function') {
+              hashTarget.scrollIntoView();
+              return;
+            }
+          }
+          window.scrollTo(0, 0);
+        }
+      };
+
+      // 5. Execute View Transition with mandatory fallback when unsupported or reduced-motion preferred
+      const prefersReducedMotion =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      if (!document.startViewTransition || prefersReducedMotion || options.transition === false) {
+        await performDomSwap();
+        finalizeNavigation();
+      } else {
+        try {
+          const transition = document.startViewTransition(() => performDomSwap());
+          await transition.finished.finally(() => {
+            finalizeNavigation();
+          });
+        } catch (_) {
+          await performDomSwap();
+          finalizeNavigation();
+        }
+      }
+
+      // 6. Re-bind @rawgo/reactive signals/filters and register any new [raw-live] components over WebSocket
+      bindReactiveDomTree(document);
+      await ensureLiveRuntime();
+
+      spaNavigationsCount++;
+      document.documentElement.setAttribute('data-raw-spa-navigations', String(spaNavigationsCount));
+      document.documentElement.setAttribute('data-raw-spa-url', finalUrl);
+
+      const navDetail = {
+        url: finalUrl,
+        title: document.title,
+        status: respStatus,
+        navigations: spaNavigationsCount
+      };
+      document.dispatchEvent(new CustomEvent('raw:navigated', { detail: navDetail }));
+      document.dispatchEvent(new CustomEvent('raw:page-load', { detail: navDetail }));
+
+      const spaBeacon = document.querySelector('[data-raw-spa-beacon]')?.getAttribute('data-raw-spa-beacon');
+      if (spaBeacon) {
+        void fetch(spaBeacon).catch(() => {});
+      }
+      return navDetail;
+    };
+
+    const navigateSpa = async (rawUrl, options = {}) => {
+      const targetUrlObj = normalizeInternalUrl(rawUrl);
+      if (!targetUrlObj) {
+        window.location.assign(rawUrl);
+        return null;
+      }
+
+      const method = String(options.method || 'GET').toUpperCase();
+      const beforeEv = new CustomEvent('raw:navigate', {
+        detail: { url: targetUrlObj.href, method, options },
+        cancelable: true
+      });
+      document.dispatchEvent(beforeEv);
+      if (beforeEv.defaultPrevented) return null;
+
+      if (activeNavController) {
+        activeNavController.abort();
+      }
+      const controller = new AbortController();
+      activeNavController = controller;
+
+      // Save scroll state on current history entry before leaving
+      try {
+        window.history.replaceState(
+          Object.assign({}, window.history.state || {}, {
+            rawSpa: true,
+            scroll: { x: window.scrollX, y: window.scrollY }
+          }),
+          ''
+        );
+      } catch (_) {}
+
+      const progressBar = ensureProgressBar();
+      let progressTimer = setTimeout(() => {
+        if (progressBar) {
+          progressBar.hidden = false;
+          progressBar.setAttribute('data-active', 'true');
+          progressBar.style.inlineSize = '72%';
+        }
+      }, 80);
+
+      try {
+        if (method !== 'GET') {
+          prefetchCache.clear();
+        }
+
+        const cacheKey = targetUrlObj.pathname + targetUrlObj.search;
+        let cached = (method === 'GET' && !options.bypassCache) ? prefetchCache.get(cacheKey) : null;
+        if (cached && cached.promise) {
+          cached = await cached.promise;
+        }
+        if (cached && (Date.now() - cached.timestamp < PREFETCH_TTL_MS) && cached.html) {
+          prefetchCache.delete(cacheKey);
+          const parser = new DOMParser();
+          const incomingDoc = parser.parseFromString(cached.html, 'text/html');
+          const finalUrl = (cached.finalUrl || cacheKey) + (targetUrlObj.hash || '');
+          return await applySpaDocument(incomingDoc, finalUrl, cached.title, cached.status || 200, options);
+        }
+
+        const resp = await fetch(targetUrlObj.href, {
+          method,
+          headers: Object.assign({
+            'X-RawGo-SPA': '1',
+            'X-RawNode-SPA': '1',
+            'Accept': 'text/html, application/xhtml+xml'
+          }, options.headers || {}),
+          body: options.body || null,
+          credentials: 'same-origin',
+          signal: controller.signal
+        });
+
+        const contentType = resp.headers.get('Content-Type') || '';
+        if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
+          window.location.assign(resp.url || targetUrlObj.href);
+          return null;
+        }
+
+        const html = await resp.text();
+        if (controller.signal.aborted) return null;
+
+        const headerUrl = resp.headers.get('X-RawGo-SPA-URL');
+        const resolvedUrl = headerUrl
+          ? new URL(headerUrl, window.location.origin)
+          : new URL(resp.url || targetUrlObj.href, window.location.origin);
+        const finalUrl = resolvedUrl.pathname + resolvedUrl.search + (targetUrlObj.hash || '');
+        const headerTitle = resp.headers.get('X-RawGo-SPA-Title') || '';
+
+        const parser = new DOMParser();
+        const incomingDoc = parser.parseFromString(html, 'text/html');
+
+        return await applySpaDocument(incomingDoc, finalUrl, headerTitle, resp.status, options);
+      } catch (err) {
+        if (err && err.name === 'AbortError') return null;
+        if (method === 'GET') {
+          window.location.assign(targetUrlObj.href);
+        }
+        throw err;
+      } finally {
+        clearTimeout(progressTimer);
+        if (progressBar) {
+          progressBar.style.inlineSize = '100%';
+          setTimeout(() => {
+            progressBar.removeAttribute('data-active');
+            progressBar.hidden = true;
+            progressBar.style.inlineSize = '0%';
+          }, 160);
+        }
+        if (activeNavController === controller) {
+          activeNavController = null;
+        }
+      }
+    };
+
+    const submitFormSpa = async (form, submitter = null) => {
+      if (!form) return null;
+      const rawAction = submitter?.getAttribute('formaction') || form.getAttribute('action') || window.location.href;
+      const method = String(submitter?.getAttribute('formmethod') || form.getAttribute('method') || 'GET').toUpperCase();
+      const targetUrlObj = normalizeInternalUrl(rawAction);
+      if (!targetUrlObj) {
+        form.submit();
+        return null;
+      }
+
+      const formData = new FormData(form);
+      if (submitter && submitter.name) {
+        formData.append(submitter.name, submitter.value || '');
+      }
+
+      const preserveScroll =
+        form.getAttribute('raw:scroll') === 'preserve' ||
+        form.getAttribute('data-raw-scroll') === 'preserve';
+
+      if (method === 'GET') {
+        const params = new URLSearchParams();
+        for (const [k, v] of formData.entries()) {
+          if (typeof v === 'string') params.append(k, v);
+        }
+        targetUrlObj.search = params.toString();
+        return await navigateSpa(targetUrlObj.href, {
+          method: 'GET',
+          preserveScroll,
+          bypassCache: true,
+          sourceElement: form
+        });
+      }
+
+      return await navigateSpa(targetUrlObj.href, {
+        method,
+        body: formData,
+        preserveScroll,
+        bypassCache: true,
+        sourceElement: form
+      });
+    };
+
+    // Intercept <a> clicks for SDSPA navigation
+    document.addEventListener('click', (e) => {
+      const anchor = e.target?.closest?.('a[href]');
+      if (!shouldInterceptAnchor(anchor, e)) return;
+      e.preventDefault();
+      const replace =
+        anchor.hasAttribute('raw:navigate.replace') ||
+        anchor.getAttribute('data-raw-replace') === 'true';
+      const preserveScroll =
+        anchor.getAttribute('raw:scroll') === 'preserve' ||
+        anchor.getAttribute('data-raw-scroll') === 'preserve';
+      void navigateSpa(anchor.href, { replace, preserveScroll, sourceElement: anchor });
+    });
+
+    // Hover & focus intent prefetching for instant SDSPA transitions
+    const handlePrefetchIntent = (e) => {
+      const anchor = e.target?.closest?.('a[href]');
+      if (!anchor) return;
+      const shouldPrefetch =
+        anchor.hasAttribute('raw:navigate.hover') ||
+        anchor.hasAttribute('wire:navigate.hover') ||
+        anchor.hasAttribute('raw:prefetch') ||
+        anchor.hasAttribute('data-raw-prefetch') ||
+        shouldInterceptAnchor(anchor, null);
+      if (!shouldPrefetch) return;
+      void prefetchPage(anchor.href);
+    };
+    document.addEventListener('pointerover', handlePrefetchIntent, { passive: true });
+    document.addEventListener('focusin', handlePrefetchIntent, { passive: true });
+
+    // Intercept standard <form> submissions in SDSPA mode (excluding raw:submit and data-raw-form fragments)
+    document.addEventListener('submit', (e) => {
+      if (e.defaultPrevented) return;
+      const form = e.target?.closest?.('form');
+      if (!form || form.method === 'dialog') return;
+      if (form.hasAttribute('raw:submit') || form.hasAttribute('wire:submit') || form.hasAttribute('wire:submit.prevent') || form.hasAttribute('data-raw-submit')) return;
+      if (form.hasAttribute('data-raw-form')) return;
+      const explicitAttr = form.getAttribute('raw:navigate') ?? form.getAttribute('wire:navigate') ?? form.getAttribute('data-raw-navigate');
+      if (explicitAttr === 'false' || explicitAttr === '0') return;
+      const hasFormNav = form.hasAttribute('raw:navigate') || form.hasAttribute('wire:navigate') || form.hasAttribute('data-raw-navigate');
+      if (!hasFormNav && !isSpaModeEnabled()) return;
+
+      e.preventDefault();
+      void submitFormSpa(form, e.submitter || null);
+    });
+
+    // Browser Back / Forward history popstate handler
+    window.addEventListener('popstate', (e) => {
+      if (!isSpaModeEnabled() && !e.state?.rawSpa) return;
+      void navigateSpa(window.location.href, {
+        history: 'none',
+        restoreScroll: e.state?.scroll || null,
+        bypassCache: true
+      });
+    });
+
+    const spaFacade = {
+      navigate: navigateSpa,
+      prefetch: prefetchPage,
+      submitForm: submitFormSpa,
+      clearCache() {
+        prefetchCache.clear();
+      },
+      stats() {
+        return {
+          navigations: spaNavigationsCount,
+          prefetchCacheSize: prefetchCache.size,
+          url: window.location.pathname + window.location.search
+        };
+      }
+    };
+
+    document.documentElement.setAttribute('data-raw-spa-ready', 'true');
+    globalThis.RawGo = Object.assign(globalThis.RawGo || {}, { SPA: spaFacade });
+    globalThis.RawNode = Object.assign(globalThis.RawNode || {}, { SPA: spaFacade });
+    globalThis.RawGoReactive = { runtime, signals: signalsMap, hydration: hydrationRuntime, live: liveRuntime, spa: spaFacade };
 
     window.addEventListener('pagehide', () => {
       if (liveRuntime) void liveRuntime.close();

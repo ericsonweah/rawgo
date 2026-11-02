@@ -436,4 +436,61 @@ func TestBladeLiveDirectivesAndFragmentRender(t *testing.T) {
 	}
 }
 
+func TestBladeSDSPAModeAndPersistDirectives(t *testing.T) {
+	assets := view.NewAssetManager("/assets")
+	eng := view.NewEngine(assets, nil)
+	eng.SetLayout(`<!DOCTYPE html>
+<html lang="en" @sdspa>
+<body>
+  @persist('global-nav')
+    <nav><a href="/dashboard" @navigate('hover')>Dashboard</a></nav>
+  @endpersist
+  <main @spaOutlet>@yield('content')</main>
+</body>
+</html>`)
+
+	if err := eng.RegisterPage("spa/home", `
+@section('content')
+  <h1>{{ $Title }}</h1>
+  <a href="/incidents/new" @navigate>New Incident</a>
+  <a href="/incidents?tab=open" @navigate('replace') @prefetch>Open Tab</a>
+@endsection
+`); err != nil {
+		t.Fatalf("RegisterPage spa/home: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/dashboard?filter=active", nil)
+	req.Header.Set("X-RawGo-SPA", "1")
+	rec := httptest.NewRecorder()
+	if err := eng.Render(rec, req, http.StatusOK, "spa/home", view.PageData{Title: "SDSPA Control Center"}); err != nil {
+		t.Fatalf("Render spa/home: %v", err)
+	}
+
+	if gotURL := rec.Header().Get("X-RawGo-SPA-URL"); gotURL != "/dashboard?filter=active" {
+		t.Fatalf("expected X-RawGo-SPA-URL=/dashboard?filter=active, got %q", gotURL)
+	}
+	if gotTitle := rec.Header().Get("X-RawGo-SPA-Title"); gotTitle != "SDSPA Control Center" {
+		t.Fatalf("expected X-RawGo-SPA-Title=SDSPA Control Center, got %q", gotTitle)
+	}
+	if gotVary := rec.Header().Get("Vary"); !strings.Contains(gotVary, "X-RawGo-SPA") {
+		t.Fatalf("expected Vary header to include X-RawGo-SPA, got %q", gotVary)
+	}
+
+	out := rec.Body.String()
+	for _, want := range []string{
+		`data-raw-spa="true" data-rawgo-live-ws="/ws/live"`,
+		`<div id="raw-persist-global-nav" data-rn-key="raw-persist-global-nav" data-rn-permanent="global-nav" raw:permanent="global-nav">`,
+		`<a href="/dashboard" raw:navigate.hover>Dashboard</a>`,
+		`<main data-raw-spa-outlet="main">`,
+		`<h1>SDSPA Control Center</h1>`,
+		`<a href="/incidents/new" raw:navigate>New Incident</a>`,
+		`<a href="/incidents?tab=open" raw:navigate.replace raw:prefetch>Open Tab</a>`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in SDSPA rendered output:\n%s", want, out)
+		}
+	}
+}
+
+
 
