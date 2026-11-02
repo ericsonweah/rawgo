@@ -104,6 +104,7 @@ type App struct {
 	Health        *observe.HealthChecker
 	Hasher        *security.PasswordHasher
 	TokenSigner   *security.TokenSigner
+	JWT           *security.JWTManager
 	AESCipher     *security.AESCipher
 	TOTP          *security.TOTPManager
 	CSRF          *security.CSRFProtector
@@ -198,6 +199,32 @@ func New(opts Options) (*App, error) {
 		prevSecretBytes = append(prevSecretBytes, []byte(prev))
 	}
 	signer, err := security.NewTokenSignerRing(secretBytes, prevSecretBytes...)
+	if err != nil {
+		return nil, err
+	}
+	jwtKeySecret, err := security.DeriveKey(secretBytes, "rawgo-mvc-jwt-hs256", 32)
+	if err != nil {
+		return nil, err
+	}
+	primaryJWTKey, err := security.NewHMACKey("mvc-primary", security.AlgHS256, jwtKeySecret)
+	if err != nil {
+		return nil, err
+	}
+	var fallbackJWTKeys []security.JWTKey
+	for i, ps := range prevSecretBytes {
+		if pkSecret, err := security.DeriveKey(ps, "rawgo-mvc-jwt-hs256", 32); err == nil {
+			if fk, err := security.NewHMACKey(fmt.Sprintf("mvc-prev-%d", i+1), security.AlgHS256, pkSecret); err == nil {
+				fallbackJWTKeys = append(fallbackJWTKeys, fk)
+			}
+		}
+	}
+	jwtRing := security.NewKeyRing(primaryJWTKey, fallbackJWTKeys...)
+	jwtMgr, err := security.NewJWTManager(security.JWTManagerOptions{
+		KeyRing:    jwtRing,
+		Issuer:     cfg.String("APP_NAME", "rawgo.local"),
+		AccessTTL:  15 * time.Minute,
+		RefreshTTL: 7 * 24 * time.Hour,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -417,6 +444,7 @@ func New(opts Options) (*App, error) {
 		Health:            health,
 		Hasher:            hasher,
 		TokenSigner:       signer,
+		JWT:               jwtMgr,
 		AESCipher:         aesCipher,
 		TOTP:              totp,
 		CSRF:              csrf,
@@ -463,6 +491,7 @@ func New(opts Options) (*App, error) {
 		rt.Mount("/reactive", view.NewModuleDirHandler(reactiveDir, "/reactive"))
 	}
 	rt.Handle(http.MethodGet, "/healthz", health.Handler()).Name("system.health")
+	rt.Handle(http.MethodGet, "/.well-known/jwks.json", jwtMgr.JWKSHandler()).Name("system.jwks")
 	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
 	rt.Handle(http.MethodGet, "/events/stream", rtBroker).Name("realtime.stream")
 	rt.Handle(http.MethodGet, "/ws/live", liveHub).Name("realtime.live")
@@ -523,7 +552,12 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			if strings.HasPrefix(authHeader, "Bearer ") {
 				tok := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-				if claims, err := app.TokenSigner.Verify(tok); err == nil {
+				if app.JWT != nil && strings.Count(tok, ".") == 2 {
+					if jwtClaims, _, err := app.JWT.VerifyRegistered(tok); err == nil && jwtClaims.TokenUse != "refresh" {
+						r = r.WithContext(security.WithJWTClaims(r.Context(), jwtClaims))
+						userID = jwtClaims.Subject
+					}
+				} else if claims, err := app.TokenSigner.Verify(tok); err == nil {
 					userID = claims.Subject
 				}
 			}
