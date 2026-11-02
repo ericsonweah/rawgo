@@ -204,15 +204,40 @@ func computeFrameChecksum(txID uint64, tables map[string]*tableData) (string, er
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// ObserverFunc receives lifecycle and telemetry notifications from a DB instance.
+type ObserverFunc func(ctx context.Context, eventName string, meta map[string]any)
+
 // DB is a durable, transactional storage engine backed by a snapshot file and write-ahead log.
 type DB struct {
-	mu        sync.RWMutex
-	dir       string
-	closed    bool
-	lastTxID  uint64
-	tables    map[string]*tableData
-	walFile   *os.File
-	faultHook func(stage string) error
+	mu         sync.RWMutex
+	dir        string
+	closed     bool
+	lastTxID   uint64
+	tables     map[string]*tableData
+	walFile    *os.File
+	faultHook  func(stage string) error
+	observerMu sync.RWMutex
+	observer   ObserverFunc
+}
+
+// SetObserver installs an optional observer hook invoked after transactions, record mutations,
+// and SQL queries complete. Passing nil removes the observer.
+func (db *DB) SetObserver(fn ObserverFunc) {
+	db.observerMu.Lock()
+	defer db.observerMu.Unlock()
+	db.observer = fn
+}
+
+func (db *DB) getObserver() ObserverFunc {
+	db.observerMu.RLock()
+	defer db.observerMu.RUnlock()
+	return db.observer
+}
+
+func (db *DB) emitEvent(ctx context.Context, eventName string, meta map[string]any) {
+	if obs := db.getObserver(); obs != nil {
+		obs(ctx, eventName, meta)
+	}
 }
 
 // Open opens or initializes a durable DB rooted at dir, recovering any committed WAL frames.
@@ -396,10 +421,28 @@ func (db *DB) writeCheckpointLocked() error {
 
 // Tx represents an isolated read-only or read-write database transaction.
 type Tx struct {
-	ctx      context.Context
-	readOnly bool
-	tables   map[string]*tableData
-	dirty    map[string]bool
+	ctx           context.Context
+	db            *DB
+	readOnly      bool
+	tables        map[string]*tableData
+	dirty         map[string]bool
+	afterCommit   []func(ctx context.Context)
+	afterRollback []func(ctx context.Context)
+}
+
+// AfterCommit registers a hook that executes only after this transaction is durably committed.
+// If the transaction is read-only or rolls back, fn is never called.
+func (tx *Tx) AfterCommit(fn func(ctx context.Context)) {
+	if fn != nil && !tx.readOnly {
+		tx.afterCommit = append(tx.afterCommit, fn)
+	}
+}
+
+// AfterRollback registers a hook that executes only if this transaction fails or rolls back.
+func (tx *Tx) AfterRollback(fn func(ctx context.Context)) {
+	if fn != nil && !tx.readOnly {
+		tx.afterRollback = append(tx.afterRollback, fn)
+	}
 }
 
 // WithReadTx executes fn within an isolated read-only snapshot transaction.
@@ -414,6 +457,7 @@ func (db *DB) WithReadTx(ctx context.Context, fn func(tx *Tx) error) error {
 	}
 	tx := &Tx{
 		ctx:      ctx,
+		db:       db,
 		readOnly: true,
 		tables:   db.tables,
 	}
@@ -423,82 +467,128 @@ func (db *DB) WithReadTx(ctx context.Context, fn func(tx *Tx) error) error {
 }
 
 // WithTx executes fn within an atomic read-write ACID transaction.
-// If fn returns an error or ctx is cancelled, all changes are discarded.
+// If fn returns an error or ctx is cancelled, all changes are discarded and AfterRollback hooks run.
+// When committed, AfterCommit hooks run after the WAL frame is durably synced and the write lock is released.
 func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	db.mu.Lock()
-	defer db.mu.Unlock()
-	if db.closed {
-		return ErrClosed
-	}
+	start := time.Now()
+	var commitHooks []func(context.Context)
+	var rollbackHooks []func(context.Context)
+	var committedTxID uint64
+	var dirtyNames []string
 
-	staged := make(map[string]*tableData, len(db.tables))
-	for k, v := range db.tables {
-		staged[k] = v.clone()
-	}
-	tx := &Tx{
-		ctx:      ctx,
-		readOnly: false,
-		tables:   staged,
-		dirty:    make(map[string]bool),
-	}
+	txErr := func() error {
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		if db.closed {
+			return ErrClosed
+		}
 
-	if err := fn(tx); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if len(tx.dirty) == 0 {
-		return nil
-	}
+		staged := make(map[string]*tableData, len(db.tables))
+		for k, v := range db.tables {
+			staged[k] = v.clone()
+		}
+		tx := &Tx{
+			ctx:      ctx,
+			db:       db,
+			readOnly: false,
+			tables:   staged,
+			dirty:    make(map[string]bool),
+		}
 
-	if db.faultHook != nil {
-		if err := db.faultHook("pre_wal"); err != nil {
+		if err := fn(tx); err != nil {
+			rollbackHooks = tx.afterRollback
 			return err
 		}
-	}
-
-	nextTxID := db.lastTxID + 1
-	changedTables := make(map[string]*tableData, len(tx.dirty))
-	for tName := range tx.dirty {
-		changedTables[tName] = staged[tName]
-	}
-	checksum, err := computeFrameChecksum(nextTxID, changedTables)
-	if err != nil {
-		return err
-	}
-	frame := walFrame{
-		TxID:        nextTxID,
-		CommittedAt: time.Now().UTC(),
-		Tables:      changedTables,
-		Checksum:    checksum,
-	}
-	line, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
-	line = append(line, '\n')
-	if _, err := db.walFile.Write(line); err != nil {
-		return fmt.Errorf("store: write wal: %w", err)
-	}
-	if err := db.walFile.Sync(); err != nil {
-		return fmt.Errorf("store: sync wal: %w", err)
-	}
-
-	// Commit in-memory state
-	db.lastTxID = nextTxID
-	db.tables = staged
-
-	if db.faultHook != nil {
-		if err := db.faultHook("pre_checkpoint"); err != nil {
-			// Note: WAL frame is already durably synced on disk; checkpoint failure is recoverable on restart
+		if err := ctx.Err(); err != nil {
+			rollbackHooks = tx.afterRollback
+			return err
+		}
+		if len(tx.dirty) == 0 {
+			commitHooks = tx.afterCommit
 			return nil
 		}
+
+		if db.faultHook != nil {
+			if err := db.faultHook("pre_wal"); err != nil {
+				rollbackHooks = tx.afterRollback
+				return err
+			}
+		}
+
+		nextTxID := db.lastTxID + 1
+		changedTables := make(map[string]*tableData, len(tx.dirty))
+		for tName := range tx.dirty {
+			changedTables[tName] = staged[tName]
+			dirtyNames = append(dirtyNames, tName)
+		}
+		sort.Strings(dirtyNames)
+		checksum, err := computeFrameChecksum(nextTxID, changedTables)
+		if err != nil {
+			rollbackHooks = tx.afterRollback
+			return err
+		}
+		frame := walFrame{
+			TxID:        nextTxID,
+			CommittedAt: time.Now().UTC(),
+			Tables:      changedTables,
+			Checksum:    checksum,
+		}
+		line, err := json.Marshal(frame)
+		if err != nil {
+			rollbackHooks = tx.afterRollback
+			return err
+		}
+		line = append(line, '\n')
+		if _, err := db.walFile.Write(line); err != nil {
+			rollbackHooks = tx.afterRollback
+			return fmt.Errorf("store: write wal: %w", err)
+		}
+		if err := db.walFile.Sync(); err != nil {
+			rollbackHooks = tx.afterRollback
+			return fmt.Errorf("store: sync wal: %w", err)
+		}
+
+		// Commit in-memory state
+		db.lastTxID = nextTxID
+		db.tables = staged
+		committedTxID = nextTxID
+		commitHooks = tx.afterCommit
+
+		if db.faultHook != nil {
+			if err := db.faultHook("pre_checkpoint"); err != nil {
+				// WAL frame is already durably synced on disk; checkpoint failure is recoverable on restart
+				return nil
+			}
+		}
+		return db.writeCheckpointLocked()
+	}()
+
+	durMS := float64(time.Since(start).Microseconds()) / 1000.0
+	if txErr != nil {
+		for _, rh := range rollbackHooks {
+			rh(ctx)
+		}
+		db.emitEvent(ctx, "store.tx.rolled_back", map[string]any{
+			"error":       txErr.Error(),
+			"duration_ms": durMS,
+		})
+		return txErr
 	}
-	return db.writeCheckpointLocked()
+
+	for _, ch := range commitHooks {
+		ch(ctx)
+	}
+	if committedTxID > 0 {
+		db.emitEvent(ctx, "store.tx.committed", map[string]any{
+			"tx_id":        committedTxID,
+			"dirty_tables": dirtyNames,
+			"duration_ms":  durMS,
+		})
+	}
+	return nil
 }
 
 // CreateTable creates a new table with schema if it does not already exist.
@@ -654,7 +744,17 @@ func (tx *Tx) Insert(table string, rec Record) (Record, error) {
 	td.Records[id] = cp
 	td.indexRecord(id, cp)
 	tx.dirty[table] = true
-	return cp.Clone(), nil
+	cloned := cp.Clone()
+	if tx.db != nil {
+		tx.AfterCommit(func(commitCtx context.Context) {
+			tx.db.emitEvent(commitCtx, "store.record.inserted", map[string]any{
+				"table":  table,
+				"id":     id,
+				"record": cloned,
+			})
+		})
+	}
+	return cloned, nil
 }
 
 // Upsert inserts or replaces a record in table.
@@ -678,13 +778,25 @@ func (tx *Tx) Upsert(table string, rec Record) (Record, error) {
 	if err := tx.validateAndApplySchema(td, id, cp); err != nil {
 		return nil, err
 	}
+	evName := "store.record.inserted"
 	if old, existed := td.Records[id]; existed {
 		td.unindexRecord(id, old)
+		evName = "store.record.updated"
 	}
 	td.Records[id] = cp
 	td.indexRecord(id, cp)
 	tx.dirty[table] = true
-	return cp.Clone(), nil
+	cloned := cp.Clone()
+	if tx.db != nil {
+		tx.AfterCommit(func(commitCtx context.Context) {
+			tx.db.emitEvent(commitCtx, evName, map[string]any{
+				"table":  table,
+				"id":     id,
+				"record": cloned,
+			})
+		})
+	}
+	return cloned, nil
 }
 
 // Update merges patch into the existing record with id in table.
@@ -717,7 +829,17 @@ func (tx *Tx) Update(table, id string, patch map[string]any) (Record, error) {
 	td.Records[id] = merged
 	td.indexRecord(id, merged)
 	tx.dirty[table] = true
-	return merged.Clone(), nil
+	cloned := merged.Clone()
+	if tx.db != nil {
+		tx.AfterCommit(func(commitCtx context.Context) {
+			tx.db.emitEvent(commitCtx, "store.record.updated", map[string]any{
+				"table":  table,
+				"id":     id,
+				"record": cloned,
+			})
+		})
+	}
+	return cloned, nil
 }
 
 // Delete removes the record with id from table.
@@ -739,6 +861,14 @@ func (tx *Tx) Delete(table, id string) error {
 	td.unindexRecord(id, old)
 	delete(td.Records, id)
 	tx.dirty[table] = true
+	if tx.db != nil {
+		tx.AfterCommit(func(commitCtx context.Context) {
+			tx.db.emitEvent(commitCtx, "store.record.deleted", map[string]any{
+				"table": table,
+				"id":    id,
+			})
+		})
+	}
 	return nil
 }
 

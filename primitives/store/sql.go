@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 func init() {
@@ -520,7 +521,21 @@ func (p *sqlParser) parseValue() (any, error) {
 	}
 }
 
-func (c *rawgoSQLConn) execInternal(ctx context.Context, query string, args []any) (SQLExecResult, error) {
+func (c *rawgoSQLConn) execInternal(ctx context.Context, query string, args []any) (res SQLExecResult, err error) {
+	start := time.Now()
+	defer func() {
+		if c.db != nil && res.CommandTag != "" && res.CommandTag != "EMPTY" {
+			meta := map[string]any{
+				"command_tag":   res.CommandTag,
+				"rows_affected": res.RowsAffected,
+				"duration_ms":   float64(time.Since(start).Microseconds()) / 1000.0,
+			}
+			if err != nil {
+				meta["error"] = err.Error()
+			}
+			c.db.emitEvent(ctx, "store.sql.executed", meta)
+		}
+	}()
 	tokens, err := tokenizeSQL(query)
 	if err != nil {
 		return SQLExecResult{}, err
@@ -558,7 +573,21 @@ func (c *rawgoSQLConn) execInternal(ctx context.Context, query string, args []an
 	}
 }
 
-func (c *rawgoSQLConn) queryInternal(ctx context.Context, query string, args []any) (SQLQueryResult, error) {
+func (c *rawgoSQLConn) queryInternal(ctx context.Context, query string, args []any) (qRes SQLQueryResult, err error) {
+	start := time.Now()
+	defer func() {
+		if c.db != nil && qRes.CommandTag != "" {
+			meta := map[string]any{
+				"command_tag": qRes.CommandTag,
+				"row_count":   len(qRes.Rows),
+				"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
+			}
+			if err != nil {
+				meta["error"] = err.Error()
+			}
+			c.db.emitEvent(ctx, "store.sql.queried", meta)
+		}
+	}()
 	tokens, err := tokenizeSQL(query)
 	if err != nil {
 		return SQLQueryResult{}, err

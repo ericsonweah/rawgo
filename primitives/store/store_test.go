@@ -865,3 +865,77 @@ func TestSchemaBlueprintModelFactoryAndSeederRunner(t *testing.T) {
 	}
 }
 
+func TestTransactionalCommitRollbackHooksAndObserverTelemetry(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+
+	var observed []string
+	db.SetObserver(func(ctx context.Context, eventName string, meta map[string]any) {
+		observed = append(observed, eventName)
+	})
+
+	if err := store.AutoMigrate[ORMTag](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+
+	// 1. Committed transaction: AfterCommit runs, AfterRollback does NOT run, store.record.inserted + store.tx.committed fire
+	var commitHookRan, rollbackHookRan bool
+	err = db.WithTx(ctx, func(tx *store.Tx) error {
+		tx.AfterCommit(func(ctx context.Context) {
+			commitHookRan = true
+		})
+		tx.AfterRollback(func(ctx context.Context) {
+			rollbackHookRan = true
+		})
+		_, err := tx.Insert("orm_tags", store.Record{"id": "t-1", "name": "alpha"})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("committed WithTx: %v", err)
+	}
+	if !commitHookRan || rollbackHookRan {
+		t.Fatalf("expected commitHookRan=true and rollbackHookRan=false, got %v / %v", commitHookRan, rollbackHookRan)
+	}
+
+	// 2. Rolled-back transaction: AfterCommit does NOT run, AfterRollback runs, store.record.inserted is NOT emitted for t-2!
+	observed = nil
+	commitHookRan = false
+	rollbackHookRan = false
+	err = db.WithTx(ctx, func(tx *store.Tx) error {
+		tx.AfterCommit(func(ctx context.Context) {
+			commitHookRan = true
+		})
+		tx.AfterRollback(func(ctx context.Context) {
+			rollbackHookRan = true
+		})
+		if _, err := tx.Insert("orm_tags", store.Record{"id": "t-2", "name": "beta"}); err != nil {
+			return err
+		}
+		return errors.New("abort transaction")
+	})
+	if err == nil {
+		t.Fatal("expected rollback error")
+	}
+	if commitHookRan || !rollbackHookRan {
+		t.Fatalf("expected commitHookRan=false and rollbackHookRan=true on rollback, got %v / %v", commitHookRan, rollbackHookRan)
+	}
+	if strings.Join(observed, ",") != "store.tx.rolled_back" {
+		t.Fatalf("expected only store.tx.rolled_back on aborted tx (no store.record.inserted leak), got %v", observed)
+	}
+
+	// 3. SQL execution & query telemetry
+	observed = nil
+	_, _ = db.ExecSQL(ctx, `INSERT INTO orm_tags (id, name) VALUES (?, ?)`, "t-3", "gamma")
+	_, _ = db.QuerySQL(ctx, `SELECT id, name FROM orm_tags WHERE id = ?`, "t-3")
+	joined := strings.Join(observed, ",")
+	if !strings.Contains(joined, "store.sql.executed") || !strings.Contains(joined, "store.sql.queried") {
+		t.Fatalf("expected store.sql.executed and store.sql.queried in observer telemetry, got %v", observed)
+	}
+}
+
+

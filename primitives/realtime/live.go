@@ -374,6 +374,9 @@ type liveSession struct {
 	rooms      map[string]bool
 }
 
+// LiveObserverFunc receives lifecycle and telemetry notifications from a LiveHub.
+type LiveObserverFunc func(ctx context.Context, eventName string, meta map[string]any)
+
 // LiveHub manages rawgo-live component registration, SSR mounting, HMAC snapshot signing,
 // and multiplexed WebSocket connections speaking @rawgo/reactive LiveProtocol v2.
 type LiveHub struct {
@@ -383,6 +386,7 @@ type LiveHub struct {
 	renderer        TemplateRenderer
 	authorize       func(r *http.Request) error
 	upgrader        WSUpgrader
+	observer        LiveObserverFunc
 
 	factories map[string]LiveComponentFactory
 	sessions  map[uint64]*liveSession
@@ -391,6 +395,22 @@ type LiveHub struct {
 	nextComponentID atomic.Uint64
 	actionsTotal    atomic.Int64
 	patchesTotal    atomic.Int64
+}
+
+// SetObserver installs an optional observer hook invoked when live components mount or execute actions.
+func (h *LiveHub) SetObserver(fn LiveObserverFunc) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.observer = fn
+}
+
+func (h *LiveHub) emitEvent(ctx context.Context, eventName string, meta map[string]any) {
+	h.mu.RLock()
+	obs := h.observer
+	h.mu.RUnlock()
+	if obs != nil {
+		obs(ctx, eventName, meta)
+	}
 }
 
 // NewLiveHub creates a new rawgo-live hub.
@@ -535,6 +555,12 @@ func (h *LiveHub) MountHTML(ctx context.Context, name string, props map[string]a
 		sequence:   0,
 	}
 	htmlOut, _, _, _, err := h.renderInstance(ctx, inst)
+	if err == nil {
+		h.emitEvent(ctx, "live.mounted", map[string]any{
+			"component_id":   compID,
+			"component_name": name,
+		})
+	}
 	return htmlOut, err
 }
 
@@ -1012,6 +1038,12 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 	if shouldBroadcast {
 		s.hub.BroadcastComponentRefreshExcept(ctx, compName, s.id)
 	}
+	s.hub.emitEvent(ctx, "live.action", map[string]any{
+		"component_id":   inst.id,
+		"component_name": compName,
+		"action":         actionName,
+		"sequence":       seq,
+	})
 }
 
 func (s *liveSession) sendActionError(env LiveEnvelope, renderID, code string, status int, message string) {
@@ -1126,6 +1158,35 @@ func (h *LiveHub) BroadcastRoom(room, packetType string, payload any) int {
 		if err := sess.sendEnvelope(LiveEnvelope{
 			Type:    packetType,
 			Payload: payload,
+		}); err == nil {
+			sent++
+		}
+	}
+	return sent
+}
+
+// BroadcastEvent pushes a server-driven event envelope over WebSocket to all connected
+// rawgo-live sessions so client listeners (`raw:on:<eventName>`) and DOM event handlers react in real time.
+func (h *LiveHub) BroadcastEvent(eventName string, payload any) int {
+	eventName = strings.TrimSpace(eventName)
+	if eventName == "" {
+		return 0
+	}
+	h.mu.RLock()
+	sessions := make([]*liveSession, 0, len(h.sessions))
+	for _, sess := range h.sessions {
+		sessions = append(sessions, sess)
+	}
+	h.mu.RUnlock()
+
+	sent := 0
+	for _, sess := range sessions {
+		if err := sess.sendEnvelope(LiveEnvelope{
+			Type: "event",
+			Payload: map[string]any{
+				"event":   eventName,
+				"payload": payload,
+			},
 		}); err == nil {
 			sent++
 		}

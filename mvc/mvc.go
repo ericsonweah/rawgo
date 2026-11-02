@@ -130,6 +130,9 @@ type App struct {
 	operationsMu      sync.RWMutex
 	operations        map[string]OperationFunc
 
+	broadcastMu       sync.RWMutex
+	broadcastPatterns []string
+
 	lifecycleMu sync.Mutex
 	started     bool
 	stopped     bool
@@ -424,6 +427,8 @@ func New(opts Options) (*App, error) {
 		operations:        make(map[string]OperationFunc),
 	}
 
+	app.wireEventDrivenTelemetry()
+
 	// Assemble standard MVC middleware stack on Router
 	rt.Use(observe.HTTPMiddleware(logger, metrics))
 	defaultCSP := "default-src 'self'; script-src 'self' " + view.ReactiveImportMapCSPHash("/reactive") + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
@@ -553,15 +558,128 @@ func (app *App) RegisterOperation(name string, fn OperationFunc) {
 	app.operations[strings.TrimSpace(name)] = fn
 }
 
-// ExecuteOperation invokes a registered business operation by name.
+// ExecuteOperation invokes a registered business operation by name and emits
+// an "operation.completed" or "operation.failed" telemetry event on app.Events.
 func (app *App) ExecuteOperation(ctx context.Context, name string, input map[string]any) (any, error) {
+	opName := strings.TrimSpace(name)
 	app.operationsMu.RLock()
-	fn, ok := app.operations[strings.TrimSpace(name)]
+	fn, ok := app.operations[opName]
 	app.operationsMu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("mvc: unknown operation %q", name)
 	}
-	return fn(ctx, app, input)
+	start := time.Now()
+	res, err := fn(ctx, app, input)
+	durMS := float64(time.Since(start).Microseconds()) / 1000.0
+	evName := "operation.completed"
+	meta := map[string]any{
+		"operation":   opName,
+		"duration_ms": durMS,
+	}
+	if err != nil {
+		evName = "operation.failed"
+		meta["error"] = err.Error()
+	}
+	_ = app.Events.Publish(ctx, event.Event{
+		Name:     evName,
+		Source:   "mvc",
+		Payload:  res,
+		Metadata: meta,
+	})
+	return res, err
+}
+
+// EnableEventBroadcasting configures wildcard patterns (e.g. "incident.*", "deployment.*")
+// that are automatically broadcast over both SSE (app.Realtime) and WebSocket (app.Live)
+// whenever published on app.Events.
+func (app *App) EnableEventBroadcasting(patterns ...string) {
+	app.broadcastMu.Lock()
+	defer app.broadcastMu.Unlock()
+	for _, p := range patterns {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			app.broadcastPatterns = append(app.broadcastPatterns, trimmed)
+		}
+	}
+}
+
+// PublishAfterCommit queues ev to be published to app.Events strictly after tx commits durably.
+// If tx rolls back, ev is never published (Transactional Outbox guarantee).
+func (app *App) PublishAfterCommit(ctx context.Context, tx *store.Tx, ev event.Event) {
+	if tx == nil {
+		_ = app.Events.Publish(ctx, ev)
+		return
+	}
+	tx.AfterCommit(func(commitCtx context.Context) {
+		_ = app.Events.Publish(commitCtx, ev)
+	})
+}
+
+func (app *App) shouldBroadcastEvent(ev event.Event) bool {
+	if ev.Broadcast {
+		return true
+	}
+	app.broadcastMu.RLock()
+	defer app.broadcastMu.RUnlock()
+	for _, pat := range app.broadcastPatterns {
+		if event.MatchesTopic(pat, ev.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (app *App) wireEventDrivenTelemetry() {
+	app.Events.Use(func(next event.HandlerFunc) event.HandlerFunc {
+		return func(ctx context.Context, ev event.Event) error {
+			if tc, ok := observe.TraceContextFromContext(ctx); ok {
+				if ev.TraceID == "" {
+					ev.TraceID = tc.TraceID
+				}
+				if ev.SpanID == "" {
+					ev.SpanID = tc.SpanID
+				}
+			}
+			app.Metrics.Counter("rawgo_events_published_total").Inc()
+			app.Metrics.Counter(fmt.Sprintf("rawgo_events_by_name_total{event=%q}", ev.Name)).Inc()
+
+			err := next(ctx, ev)
+
+			if app.shouldBroadcastEvent(ev) {
+				topic := strings.TrimSpace(ev.BroadcastTopic)
+				if topic == "" {
+					topic = "events"
+				}
+				_, _ = app.PublishLiveEnvelope(ctx, topic, ev.Name, "", ev.Payload)
+				if app.Live != nil {
+					app.Live.BroadcastEvent(ev.Name, ev.Payload)
+				}
+			}
+			return err
+		}
+	})
+
+	publishPrimitiveTelemetry := func(source string, metricCounter string) func(ctx context.Context, eventName string, meta map[string]any) {
+		return func(ctx context.Context, eventName string, meta map[string]any) {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			app.Metrics.Counter(metricCounter).Inc()
+			_ = app.Events.Publish(ctx, event.Event{
+				Name:     eventName,
+				Source:   source,
+				Payload:  meta,
+				Metadata: meta,
+			})
+		}
+	}
+
+	app.DB.SetObserver(publishPrimitiveTelemetry("store", "rawgo_store_events_total"))
+	app.Cache.SetObserver(publishPrimitiveTelemetry("cache", "rawgo_cache_events_total"))
+	app.Queue.SetObserver(publishPrimitiveTelemetry("queue", "rawgo_queue_events_total"))
+	app.Views.SetObserver(publishPrimitiveTelemetry("view", "rawgo_view_renders_total"))
+	if app.Live != nil {
+		app.Live.SetObserver(publishPrimitiveTelemetry("realtime", "rawgo_live_events_total"))
+	}
 }
 
 // Start initializes migrations (if registered) and starts background queue workers,

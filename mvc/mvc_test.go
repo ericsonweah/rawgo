@@ -2,14 +2,18 @@ package mvc_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"rawgo.local/mvc"
 	"rawgo.local/mvc/testkit"
 	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/security"
 	"rawgo.local/primitives/store"
@@ -143,3 +147,125 @@ func TestMVCCompositionReusableOperationsAndInstanceIsolation(t *testing.T) {
 		t.Errorf("healthz code=%d body=%s", healthRes.Code, healthRes.Body)
 	}
 }
+
+func TestFullSystemEventDrivenObservabilityOutboxAndRealTimeBroadcast(t *testing.T) {
+	ctx := context.Background()
+	cfg, _ := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":      "ObservableApp",
+		"APP_SECRET":    "observable-secret-key-12345",
+		"DATA_DIR":      t.TempDir(),
+		"QUEUE_WORKERS": "0",
+	}))
+	app, err := mvc.New(mvc.Options{Config: cfg})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer app.Shutdown(ctx)
+
+	if err := app.Views.RegisterPage("home", `@if($Title)<h1>{{ $Title }}</h1>@endif`); err != nil {
+		t.Fatalf("RegisterPage: %v", err)
+	}
+	app.Router.Get("/home", func(w http.ResponseWriter, r *http.Request) {
+		app.RenderView(w, r, http.StatusOK, "home", "Observable Home", nil, nil, nil)
+	})
+
+	// Subscribe to wildcard "*" on app.Events to verify full-system telemetry
+	var observedEvents []string
+	app.Events.Subscribe("*", func(ctx context.Context, ev event.Event) error {
+		observedEvents = append(observedEvents, ev.Name)
+		return nil
+	})
+
+	// Enable automatic real-time broadcasting for "incident.*"
+	app.EnableEventBroadcasting("incident.*")
+
+	// 1. Create table and test Transactional Outbox (PublishAfterCommit) on Rollback vs Commit
+	_ = app.Schema().Create(ctx, "incidents", func(bp *store.Blueprint) {
+		bp.ID("id")
+		bp.String("title").NotNull()
+	})
+
+	tc := observe.NewTraceContext()
+	tracedCtx := observe.WithTraceContext(ctx, tc)
+
+	// Aborted transaction must NOT publish incident.aborted
+	_ = app.DB.WithTx(tracedCtx, func(tx *store.Tx) error {
+		_, _ = tx.Insert("incidents", store.Record{"id": "inc-abort", "title": "Should Rollback"})
+		app.PublishAfterCommit(tracedCtx, tx, event.Event{
+			Name:    "incident.aborted",
+			Payload: map[string]string{"id": "inc-abort"},
+		})
+		return errors.New("simulated rollback")
+	})
+
+	for _, name := range observedEvents {
+		if name == "incident.aborted" {
+			t.Fatal("incident.aborted should never be published when transaction rolls back")
+		}
+	}
+
+	// Committed transaction MUST publish store.record.inserted, incident.created, and store.tx.committed
+	_ = app.DB.WithTx(tracedCtx, func(tx *store.Tx) error {
+		_, ierr := tx.Insert("incidents", store.Record{"id": "inc-ok", "title": "Committed Incident"})
+		app.PublishAfterCommit(tracedCtx, tx, event.Event{
+			Name:           "incident.created",
+			BroadcastTopic: "public",
+			Payload:        map[string]string{"id": "inc-ok"},
+		})
+		return ierr
+	})
+
+	// 2. Trigger Cache miss, set, and hit
+	_, _, _ = app.Cache.Get(tracedCtx, "dash:stats")
+	_ = app.Cache.Set(tracedCtx, "dash:stats", 42, time.Minute, "stats")
+	_, _, _ = app.Cache.Get(tracedCtx, "dash:stats")
+	_, _ = app.Cache.InvalidateTag(tracedCtx, "stats")
+
+	// 3. Trigger Queue job enqueue & completion
+	app.Queue.Register("digest.send", func(ctx context.Context, job queue.Job) error {
+		return nil
+	})
+	_, _ = app.Queue.Enqueue(tracedCtx, queue.Job{Type: "digest.send"})
+	_, _ = app.Queue.ProcessNext(tracedCtx)
+
+	// 4. Trigger View render via HTTP request
+	client := testkit.NewClient(t, app)
+	homeRes := client.Get("/home")
+	if homeRes.Code != http.StatusOK {
+		t.Fatalf("GET /home status=%d", homeRes.Code)
+	}
+
+	// Verify all subsystem events were captured in the Event Bus Flight Recorder
+	joined := strings.Join(observedEvents, ",")
+	requiredEvents := []string{
+		"store.tx.rolled_back",
+		"store.record.inserted",
+		"incident.created",
+		"store.tx.committed",
+		"cache.miss",
+		"cache.set",
+		"cache.hit",
+		"cache.invalidated",
+		"queue.job.enqueued",
+		"queue.job.completed",
+		"view.rendered",
+	}
+	for _, reqEv := range requiredEvents {
+		if !strings.Contains(joined, reqEv) {
+			t.Errorf("missing expected system event %q in observed stream: %s", reqEv, joined)
+		}
+	}
+
+	// Verify W3C TraceID was automatically attached to incident.created in the Flight Recorder
+	incEvents := app.Events.RecentByPattern("incident.created", 1)
+	if len(incEvents) != 1 || incEvents[0].Event.TraceID != tc.TraceID {
+		t.Fatalf("expected W3C TraceID %q on incident.created, got %+v", tc.TraceID, incEvents)
+	}
+
+	// Verify Prometheus metrics counters were incremented
+	if app.Metrics.Counter("rawgo_events_published_total").Value() < int64(len(requiredEvents)) {
+		t.Errorf("expected rawgo_events_published_total >= %d, got %d",
+			len(requiredEvents), app.Metrics.Counter("rawgo_events_published_total").Value())
+	}
+}
+

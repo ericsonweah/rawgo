@@ -83,6 +83,9 @@ type Options struct {
 	JobTimeout        time.Duration
 }
 
+// ObserverFunc receives lifecycle and telemetry notifications from a Queue instance.
+type ObserverFunc func(ctx context.Context, eventName string, meta map[string]any)
+
 // Queue manages job submission, durable persistence, retries, and worker execution.
 type Queue struct {
 	mu                sync.Mutex
@@ -97,11 +100,30 @@ type Queue struct {
 	jobs     map[string]*Job
 	order    []string
 
+	observerMu sync.RWMutex
+	observer   ObserverFunc
+
 	workersRunning bool
 	stopCh         chan struct{}
 	wakeCh         chan struct{}
 	workerWG       sync.WaitGroup
 	closed         bool
+}
+
+// SetObserver installs an optional observer hook invoked when jobs are enqueued, completed, retried, or failed.
+func (q *Queue) SetObserver(fn ObserverFunc) {
+	q.observerMu.Lock()
+	defer q.observerMu.Unlock()
+	q.observer = fn
+}
+
+func (q *Queue) emitEvent(ctx context.Context, eventName string, meta map[string]any) {
+	q.observerMu.RLock()
+	obs := q.observer
+	q.observerMu.RUnlock()
+	if obs != nil {
+		obs(ctx, eventName, meta)
+	}
 }
 
 // New creates a new Queue. If opts.StoragePath is non-empty, jobs are persisted
@@ -215,12 +237,13 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 		return Job{}, err
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if q.closed {
+		q.mu.Unlock()
 		return Job{}, ErrQueueClosed
 	}
 	jobType := strings.TrimSpace(job.Type)
 	if jobType == "" {
+		q.mu.Unlock()
 		return Job{}, errors.New("queue: job Type is required")
 	}
 
@@ -231,11 +254,13 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 				pendingCount++
 			}
 			if job.DedupKey != "" && existing.DedupKey == job.DedupKey {
+				q.mu.Unlock()
 				return Job{}, ErrDuplicateJob
 			}
 		}
 	}
 	if pendingCount >= q.maxPending {
+		q.mu.Unlock()
 		return Job{}, ErrQueueCapacityExceeded
 	}
 
@@ -261,6 +286,7 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 	if err := q.persistLocked(); err != nil {
 		delete(q.jobs, stored.ID)
 		q.order = q.order[:len(q.order)-1]
+		q.mu.Unlock()
 		return Job{}, err
 	}
 
@@ -268,7 +294,14 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 	case q.wakeCh <- struct{}{}:
 	default:
 	}
-	return stored.Clone(), nil
+	cloned := stored.Clone()
+	q.mu.Unlock()
+
+	q.emitEvent(ctx, "queue.job.enqueued", map[string]any{
+		"job_id":   cloned.ID,
+		"job_type": cloned.Type,
+	})
+	return cloned, nil
 }
 
 // Get retrieves a job by ID.
@@ -341,10 +374,14 @@ func (q *Queue) ProcessNext(ctx context.Context) (bool, error) {
 	}
 
 	finishTime := time.Now().UTC()
+	durMS := float64(finishTime.Sub(now).Microseconds()) / 1000.0
+	var outcomeEvent string
+	var outcomeMeta map[string]any
+
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	current, exists := q.jobs[jobSnapshot.ID]
 	if !exists {
+		q.mu.Unlock()
 		return true, nil
 	}
 	current.UpdatedAt = finishTime
@@ -352,17 +389,38 @@ func (q *Queue) ProcessNext(ctx context.Context) (bool, error) {
 		current.Status = StatusCompleted
 		current.LastError = ""
 		current.CompletedAt = finishTime
+		outcomeEvent = "queue.job.completed"
+		outcomeMeta = map[string]any{
+			"job_id":      current.ID,
+			"job_type":    current.Type,
+			"attempts":    current.Attempts,
+			"duration_ms": durMS,
+		}
 	} else {
 		current.LastError = execErr.Error()
 		if current.Attempts < current.MaxAttempts && !errors.Is(execErr, ErrUnknownJobType) {
 			current.Status = StatusPending
 			backoff := q.retryBackoff * time.Duration(current.Attempts)
 			current.RunAt = finishTime.Add(backoff)
+			outcomeEvent = "queue.job.retried"
 		} else {
 			current.Status = StatusFailed
+			outcomeEvent = "queue.job.failed"
+		}
+		outcomeMeta = map[string]any{
+			"job_id":      current.ID,
+			"job_type":    current.Type,
+			"attempts":    current.Attempts,
+			"duration_ms": durMS,
+			"error":       execErr.Error(),
 		}
 	}
 	_ = q.persistLocked()
+	q.mu.Unlock()
+
+	if outcomeEvent != "" {
+		q.emitEvent(ctx, outcomeEvent, outcomeMeta)
+	}
 	return true, nil
 }
 

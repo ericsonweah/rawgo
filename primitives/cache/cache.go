@@ -38,12 +38,17 @@ type Stats struct {
 	Entries       int   `json:"entries"`
 }
 
+// ObserverFunc receives lifecycle and telemetry notifications from a Cache instance.
+type ObserverFunc func(ctx context.Context, eventName string, meta map[string]any)
+
 // Cache is a thread-safe TTL cache with singleflight stampede protection and optional RESP2 distributed L2 backing.
 type Cache struct {
 	mu          sync.RWMutex
 	items       map[string]*entry
 	maxCapacity int
 	resp        *RESPClient
+	observerMu  sync.RWMutex
+	observer    ObserverFunc
 
 	flightMu sync.Mutex
 	flights  map[string]*call
@@ -52,6 +57,22 @@ type Cache struct {
 	misses        atomic.Int64
 	sets          atomic.Int64
 	invalidations atomic.Int64
+}
+
+// SetObserver installs an optional observer hook invoked on cache hits, misses, writes, and invalidations.
+func (c *Cache) SetObserver(fn ObserverFunc) {
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	c.observer = fn
+}
+
+func (c *Cache) emitEvent(ctx context.Context, eventName string, meta map[string]any) {
+	c.observerMu.RLock()
+	obs := c.observer
+	c.observerMu.RUnlock()
+	if obs != nil {
+		obs(ctx, eventName, meta)
+	}
 }
 
 // New creates a new Cache with an optional maximum entry capacity (defaults to 10000 if <= 0).
@@ -88,10 +109,12 @@ func (c *Cache) Get(ctx context.Context, key string) (any, bool, error) {
 		if resp != nil {
 			if remoteVal, found, err := resp.Get(ctx, key); err == nil && found {
 				c.hits.Add(1)
+				c.emitEvent(ctx, "cache.hit", map[string]any{"key": key, "tier": "l2_resp"})
 				return remoteVal, true, nil
 			}
 		}
 		c.misses.Add(1)
+		c.emitEvent(ctx, "cache.miss", map[string]any{"key": key})
 		return nil, false, nil
 	}
 	if item.expired(now) {
@@ -104,15 +127,18 @@ func (c *Cache) Get(ctx context.Context, key string) (any, bool, error) {
 		if resp != nil {
 			if remoteVal, found, err := resp.Get(ctx, key); err == nil && found {
 				c.hits.Add(1)
+				c.emitEvent(ctx, "cache.hit", map[string]any{"key": key, "tier": "l2_resp"})
 				return remoteVal, true, nil
 			}
 		}
 		c.misses.Add(1)
+		c.emitEvent(ctx, "cache.miss", map[string]any{"key": key})
 		return nil, false, nil
 	}
 	val := item.value
 	c.mu.RUnlock()
 	c.hits.Add(1)
+	c.emitEvent(ctx, "cache.hit", map[string]any{"key": key, "tier": "l1_memory"})
 	return val, true, nil
 }
 
@@ -150,6 +176,7 @@ func (c *Cache) Set(ctx context.Context, key string, value any, ttl time.Duratio
 		}
 	}
 	c.sets.Add(1)
+	c.emitEvent(ctx, "cache.set", map[string]any{"key": key, "ttl_ms": ttl.Milliseconds(), "tags": tags})
 	return nil
 }
 
@@ -194,6 +221,7 @@ func (c *Cache) Delete(ctx context.Context, key string) error {
 	}
 	if existed {
 		c.invalidations.Add(1)
+		c.emitEvent(ctx, "cache.invalidated", map[string]any{"key": key, "count": 1})
 	}
 	return nil
 }
@@ -214,6 +242,7 @@ func (c *Cache) InvalidatePrefix(ctx context.Context, prefix string) (int, error
 	c.mu.Unlock()
 	if removed > 0 {
 		c.invalidations.Add(int64(removed))
+		c.emitEvent(ctx, "cache.invalidated", map[string]any{"prefix": prefix, "count": removed})
 	}
 	return removed, nil
 }
@@ -234,6 +263,7 @@ func (c *Cache) InvalidateTag(ctx context.Context, tag string) (int, error) {
 	c.mu.Unlock()
 	if removed > 0 {
 		c.invalidations.Add(int64(removed))
+		c.emitEvent(ctx, "cache.invalidated", map[string]any{"tag": tag, "count": removed})
 	}
 	return removed, nil
 }

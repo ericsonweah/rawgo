@@ -187,6 +187,9 @@ func (am *AssetManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // LiveMountFunc mounts a named rawgo-live component with initial props and returns its outer HTML.
 type LiveMountFunc func(ctx context.Context, name string, props map[string]any) (string, error)
 
+// ObserverFunc receives lifecycle and telemetry notifications from a View Engine.
+type ObserverFunc func(ctx context.Context, eventName string, meta map[string]any)
+
 // Engine compiles and renders server-side Blade and html/template layouts, pages,
 // components, partials, and progressive enhancement fragments with strict context-aware HTML escaping.
 type Engine struct {
@@ -202,6 +205,23 @@ type Engine struct {
 	assets      *AssetManager
 	funcs       template.FuncMap
 	liveMounter LiveMountFunc
+	observer    ObserverFunc
+}
+
+// SetObserver installs an optional observer hook invoked when views are rendered.
+func (e *Engine) SetObserver(fn ObserverFunc) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.observer = fn
+}
+
+func (e *Engine) emitEvent(ctx context.Context, eventName string, meta map[string]any) {
+	e.mu.RLock()
+	obs := e.observer
+	e.mu.RUnlock()
+	if obs != nil {
+		obs(ctx, eventName, meta)
+	}
 }
 
 // NewEngine creates a View Engine linked with assets (or a default AssetManager if nil).
@@ -476,7 +496,8 @@ func applySPAHeaders(w http.ResponseWriter, r *http.Request, data any) {
 // never write partial HTML with a 200 status) and writes the result to w.
 // If r carries the "X-RawGo-Fragment" header matching a defined @fragment, @section, or block,
 // only that fragment block is rendered for progressive enhancement swaps.
-func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, pageName string, data any) error {
+func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, pageName string, data any) (err error) {
+	start := time.Now()
 	e.mu.RLock()
 	useBlade := e.isBladePage[pageName]
 	bladeSrc, hasBlade := e.bladePages[pageName]
@@ -484,9 +505,26 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 	e.mu.RUnlock()
 
 	frag := ""
+	isSPA := false
+	ctx := context.Background()
 	if r != nil {
+		ctx = r.Context()
 		frag = strings.TrimSpace(r.Header.Get("X-RawGo-Fragment"))
+		isSPA = r.Header.Get("X-RawGo-SPA") != "" || r.Header.Get("X-RawNode-SPA") != ""
 	}
+	defer func() {
+		meta := map[string]any{
+			"page":        pageName,
+			"status":      status,
+			"fragment":    frag,
+			"spa":         isSPA,
+			"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
+		}
+		if err != nil {
+			meta["error"] = err.Error()
+		}
+		e.emitEvent(ctx, "view.rendered", meta)
+	}()
 
 	if useBlade && hasBlade {
 		out, err := e.renderBladeSource(bladeSrc, frag, data)
@@ -527,7 +565,7 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 	applySPAHeaders(w, r, data)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_, err := buf.WriteTo(w)
+	_, err = buf.WriteTo(w)
 	return err
 }
 
@@ -1898,6 +1936,11 @@ import { MorphCoordinator } from '#reactive/rendering';
             el.setAttribute('data-raw-stream-cached', el.textContent);
           });
           document.dispatchEvent(new CustomEvent('raw:stream', { detail: payload }));
+        });
+
+        liveRuntime.connection.on('event', (payload) => {
+          if (!payload || !payload.event) return;
+          applyLiveEffects(null, { dispatches: [{ event: payload.event, payload: payload.payload, to: payload.to }] });
         });
 
         liveRuntime.on('patched', (result, packet) => {
