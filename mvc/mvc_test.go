@@ -215,11 +215,16 @@ func TestFullSystemEventDrivenObservabilityOutboxAndRealTimeBroadcast(t *testing
 		return ierr
 	})
 
-	// 2. Trigger Cache miss, set, and hit
+	// 2. Trigger Cache miss, set, and hit + RedisEngine command, lock, and pubsub
 	_, _, _ = app.Cache.Get(tracedCtx, "dash:stats")
 	_ = app.Cache.Set(tracedCtx, "dash:stats", 42, time.Minute, "stats")
 	_, _, _ = app.Cache.Get(tracedCtx, "dash:stats")
 	_, _ = app.Cache.InvalidateTag(tracedCtx, "stats")
+
+	_ = app.RedisClient().Set(tracedCtx, "redis:leader", "node-1", time.Minute)
+	_, _ = app.Redis.AcquireLock(tracedCtx, "lock:deploy", "tok-1", time.Second)
+	_ = app.Redis.ReleaseLock(tracedCtx, "lock:deploy", "tok-1")
+	_ = app.Redis.Publish(tracedCtx, "ops:alerts", "deploy-complete")
 
 	// 3. Trigger Queue job enqueue & completion
 	app.Queue.Register("digest.send", func(ctx context.Context, job queue.Job) error {
@@ -246,6 +251,10 @@ func TestFullSystemEventDrivenObservabilityOutboxAndRealTimeBroadcast(t *testing
 		"cache.set",
 		"cache.hit",
 		"cache.invalidated",
+		"redis.command.executed",
+		"redis.lock.acquired",
+		"redis.lock.released",
+		"redis.pubsub.published",
 		"queue.job.enqueued",
 		"queue.job.completed",
 		"view.rendered",

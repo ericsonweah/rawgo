@@ -115,6 +115,7 @@ type App struct {
 	Migrator      *store.Migrator
 	Seeders       *store.SeederRunner
 	Cache         *cache.Cache
+	Redis         *cache.RedisEngine
 	Assets        *view.AssetManager
 	Views         *view.Engine
 	Queue         *queue.Queue
@@ -253,8 +254,21 @@ func New(opts Options) (*App, error) {
 	}
 	health.Register("store", db.Ping)
 
-	// Cache primitive
+	// Cache & Redis Engine primitives
 	appCache := cache.New(5000)
+	redisEngine, err := cache.NewRedisEngine(cache.RedisOptions{
+		AOFPath: filepath.Join(dataDir, "redis", "appendonly.aof"),
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	health.Register("redis", func(ctx context.Context) error {
+		if res := redisEngine.Execute(ctx, "PING"); res.Str != "PONG" {
+			return errors.New("redis engine ping failed")
+		}
+		return nil
+	})
 
 	// Queue & Scheduler primitives
 	jobQueue, err := queue.New(queue.Options{
@@ -413,6 +427,7 @@ func New(opts Options) (*App, error) {
 		DB:                db,
 		Seeders:           store.NewSeederRunner(db),
 		Cache:             appCache,
+		Redis:             redisEngine,
 		Assets:            assets,
 		Views:             views,
 		Queue:             jobQueue,
@@ -540,6 +555,11 @@ func (app *App) Schema() *store.SchemaBuilder {
 // OpenSQL returns a standard library *sql.DB handle backed by the App's durable store.
 func (app *App) OpenSQL() *sql.DB {
 	return app.DB.OpenSQL()
+}
+
+// RedisClient returns an embedded *cache.RedisClient bound to the App's in-process RedisEngine.
+func (app *App) RedisClient() *cache.RedisClient {
+	return cache.NewEmbeddedRedisClient(app.Redis)
 }
 
 // RegisterLive registers a server-side rawgo-live component factory by name so it can be
@@ -675,6 +695,9 @@ func (app *App) wireEventDrivenTelemetry() {
 
 	app.DB.SetObserver(publishPrimitiveTelemetry("store", "rawgo_store_events_total"))
 	app.Cache.SetObserver(publishPrimitiveTelemetry("cache", "rawgo_cache_events_total"))
+	if app.Redis != nil {
+		app.Redis.SetObserver(publishPrimitiveTelemetry("redis", "rawgo_redis_events_total"))
+	}
 	app.Queue.SetObserver(publishPrimitiveTelemetry("queue", "rawgo_queue_events_total"))
 	app.Views.SetObserver(publishPrimitiveTelemetry("view", "rawgo_view_renders_total"))
 	if app.Live != nil {
@@ -738,6 +761,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.Live != nil {
 		if err := app.Live.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Redis != nil {
+		if err := app.Redis.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
