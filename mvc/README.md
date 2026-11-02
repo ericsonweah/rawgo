@@ -1,6 +1,6 @@
 # `rawgo.local/mvc`
 
-RawGo's opinionated, batteries-included MVC framework and CLI (`cmd/rawgo`), composed directly from the public APIs of RawGo's 15 standalone primitives.
+RawGo's opinionated, batteries-included MVC framework and CLI (`cmd/rawgo`), composed directly from the public APIs of RawGo's 16 standalone primitives.
 
 ## Integrated Standalone Primitives (`v0.1.0`)
 
@@ -16,9 +16,10 @@ RawGo's opinionated, batteries-included MVC framework and CLI (`cmd/rawgo`), com
 10. `rawgo.local/primitives/queue`
 11. `rawgo.local/primitives/event`
 12. `rawgo.local/primitives/realtime`
-13. `rawgo.local/primitives/mail`
-14. `rawgo.local/primitives/notify`
-15. `rawgo.local/primitives/storage`
+13. `rawgo.local/primitives/live`
+14. `rawgo.local/primitives/mail`
+15. `rawgo.local/primitives/notify`
+16. `rawgo.local/primitives/storage`
 
 ## MVC-Specific Defaults
 

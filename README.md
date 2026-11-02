@@ -39,15 +39,17 @@ RawGo/
 │   ├── view/         # Isomorphic Laravel Blade & html/template engine, @live directives & @rawgo/reactive bridge
 │   ├── queue/        # Durable & in-memory background job queue, retry worker pool & scheduler
 │   ├── event/        # Priority-ordered sync/async event bus with lifecycle management
-│   ├── realtime/     # Native SSE broker, RFC 6455 WebSockets & rawgo-live stateful live component hub
+│   ├── realtime/     # Native SSE broker, RFC 6455 WebSockets & legacy LiveHub compatibility
+│   ├── live/         # Standalone server-driven Live Components, vanilla JS/CSS morpher, WS/SSE/HTTP/Form transports
 │   ├── mail/         # RFC 5322/MIME composer, native SMTP client & local SMTP test server fixture
 │   ├── notify/       # Multi-channel notification dispatcher & durable per-user notification inbox
-│   └── storage/      # Contained multipart file uploads, MIME sniffing, SHA-256 & authorized streaming
+│   └── storage/      # Multi-disk VFS, CAS, AES-256-GCM encryption, S3 SigV4 & bounded uploads
 ├── frontend/
 │   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
 ├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
 └── examples/
     ├── standalone-showcase/  # Ordinary Go app consuming primitives directly without MVC
+    ├── live-showcase/        # All standalone rawgo-live interactive demonstrations (zero MVC/sibling deps)
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

@@ -1,10 +1,11 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 15 standalone primitives.
+// composed directly from the public APIs of RawGo's 16 standalone primitives.
 package mvc
 
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"rawgo.local/primitives/cache"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/mail"
 	"rawgo.local/primitives/notify"
 	"rawgo.local/primitives/observe"
@@ -48,7 +50,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
 		"config", "observe", "validation", "security", "session",
 		"router", "store", "cache", "view", "queue",
-		"event", "realtime", "mail", "notify", "storage",
+		"event", "realtime", "live", "mail", "notify", "storage",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -124,6 +126,7 @@ type App struct {
 	Events        *event.Bus
 	Realtime      *realtime.Broker
 	Live          *realtime.LiveHub
+	LiveEngine    *live.Engine
 	Mailer        *mail.SMTPClient
 	Notifications *notify.Dispatcher
 	Storage       *storage.Storage
@@ -436,6 +439,65 @@ func New(opts Options) (*App, error) {
 	}
 	views.SetLiveMounter(liveHub.MountHTML)
 
+	// Standalone rawgo-live primitive (rawgo.local/primitives/live) composed via its public API
+	liveEngine, err := live.NewEngine(live.Config{
+		Secret:           liveKey,
+		PreviousSecrets:  prevLiveKeys,
+		Endpoint:         "/_live",
+		EncryptSnapshots: true,
+		PrincipalExtractor: func(r *http.Request) live.Principal {
+			var lp live.Principal
+			if sess := session.FromContext(r.Context()); sess != nil {
+				if !sess.Has("_live") {
+					sess.Set("_live", "1")
+				}
+				lp.SessionID = sess.ID()
+				lp.UserID = sess.UserID()
+			}
+			if sp, ok := security.PrincipalFromContext(r.Context()); ok && sp != nil {
+				lp.UserID = sp.ID
+				lp.Roles = sp.Roles
+			}
+			return lp
+		},
+		CSRFTokenProvider: func(_ http.ResponseWriter, r *http.Request) string {
+			return security.CSRFTokenFromContext(r.Context())
+		},
+		CSRFVerifier: func(r *http.Request, token string) bool {
+			expected := security.CSRFTokenFromContext(r.Context())
+			return expected != "" && token != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(token)) == 1
+		},
+		RoomAuthorizer: func(_ context.Context, p live.Principal, room string) error {
+			if strings.HasPrefix(room, "public:") {
+				return nil
+			}
+			if p.UserID == "" {
+				return errors.New("unauthenticated")
+			}
+			if strings.HasPrefix(room, "user:") && room != "user:"+p.UserID {
+				for _, role := range p.Roles {
+					if role == "admin" {
+						return nil
+					}
+				}
+				return errors.New("forbidden user room")
+			}
+			if room == "admin" {
+				for _, role := range p.Roles {
+					if role == "admin" {
+						return nil
+					}
+				}
+				return errors.New("admin role required")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
 	app := &App{
 		Config:            cfg,
 		DataDir:           dataDir,
@@ -463,6 +525,7 @@ func New(opts Options) (*App, error) {
 		Events:            events,
 		Realtime:          rtBroker,
 		Live:              liveHub,
+		LiveEngine:        liveEngine,
 		Mailer:            mailer,
 		Notifications:     notifier,
 		Storage:           fileStorage,
@@ -495,6 +558,7 @@ func New(opts Options) (*App, error) {
 	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
 	rt.Handle(http.MethodGet, "/events/stream", rtBroker).Name("realtime.stream")
 	rt.Handle(http.MethodGet, "/ws/live", liveHub).Name("realtime.live")
+	rt.Mount("/_live", liveEngine)
 
 	return app, nil
 }
@@ -596,11 +660,17 @@ func (app *App) RedisClient() *cache.RedisClient {
 	return cache.NewEmbeddedRedisClient(app.Redis)
 }
 
-// RegisterLive registers a server-side rawgo-live component factory by name so it can be
-// mounted in Blade views via @live('name', $props) and updated over the /ws/live WebSocket.
+// RegisterLive registers a server-side realtime LiveComponent factory by name for /ws/live.
 func (app *App) RegisterLive(name string, factory realtime.LiveComponentFactory) {
 	if app.Live != nil {
 		app.Live.Register(name, factory)
+	}
+}
+
+// RegisterLiveComponent registers a standalone rawgo-live component factory on app.LiveEngine (/_live).
+func (app *App) RegisterLiveComponent(name string, factory live.Factory) {
+	if app.LiveEngine != nil {
+		app.LiveEngine.Register(name, factory)
 	}
 }
 
@@ -707,6 +777,9 @@ func (app *App) wireEventDrivenTelemetry() {
 				if app.Live != nil {
 					app.Live.BroadcastEvent(ev.Name, ev.Payload)
 				}
+				if app.LiveEngine != nil {
+					app.LiveEngine.BroadcastRoom(ctx, "public:"+topic, ev.Name, ev.Payload)
+				}
 			}
 			return err
 		}
@@ -736,6 +809,25 @@ func (app *App) wireEventDrivenTelemetry() {
 	app.Views.SetObserver(publishPrimitiveTelemetry("view", "rawgo_view_renders_total"))
 	if app.Live != nil {
 		app.Live.SetObserver(publishPrimitiveTelemetry("realtime", "rawgo_live_events_total"))
+	}
+	if app.LiveEngine != nil {
+		emitLive := publishPrimitiveTelemetry("live", "rawgo_live_engine_events_total")
+		app.LiveEngine.SetHooks(live.InstrumentationHooks{
+			OnMount: func(compName, compID string, p live.Principal, dur time.Duration) {
+				emitLive(context.Background(), "live.mounted", map[string]any{
+					"component": compName, "id": compID, "user_id": p.UserID, "duration_ms": float64(dur.Microseconds()) / 1000.0,
+				})
+			},
+			OnAction: func(compName, compID, action string, p live.Principal, dur time.Duration, err error) {
+				meta := map[string]any{
+					"component": compName, "id": compID, "action": action, "user_id": p.UserID, "duration_ms": float64(dur.Microseconds()) / 1000.0,
+				}
+				if err != nil {
+					meta["error"] = err.Error()
+				}
+				emitLive(context.Background(), "live.action", meta)
+			},
+		})
 	}
 }
 
@@ -795,6 +887,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.Live != nil {
 		if err := app.Live.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.LiveEngine != nil {
+		if err := app.LiveEngine.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

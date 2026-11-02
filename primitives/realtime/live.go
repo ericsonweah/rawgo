@@ -341,6 +341,7 @@ type LiveSnapshot struct {
 	Generation int            `json:"generation"`
 	Sequence   uint64         `json:"sequence"`
 	IssuedAt   int64          `json:"issuedAt"`
+	ExpiresAt  int64          `json:"expiresAt,omitempty"`
 }
 
 // LiveOptions configures a LiveHub instance.
@@ -349,8 +350,10 @@ type LiveOptions struct {
 	PreviousSecrets [][]byte
 	Renderer        TemplateRenderer
 	Authorize       func(r *http.Request) error
+	AuthorizeRoom   func(r *http.Request, room string) error
 	CheckOrigin     func(r *http.Request) bool
 	MaxMessageBytes int64
+	MaxAge          time.Duration
 }
 
 type mountedInstance struct {
@@ -385,6 +388,8 @@ type LiveHub struct {
 	previousSecrets [][]byte
 	renderer        TemplateRenderer
 	authorize       func(r *http.Request) error
+	authorizeRoom   func(r *http.Request, room string) error
+	maxAge          time.Duration
 	upgrader        WSUpgrader
 	observer        LiveObserverFunc
 
@@ -423,6 +428,8 @@ func NewLiveHub(opts LiveOptions) (*LiveHub, error) {
 		previousSecrets: opts.PreviousSecrets,
 		renderer:        opts.Renderer,
 		authorize:       opts.Authorize,
+		authorizeRoom:   opts.AuthorizeRoom,
+		maxAge:          opts.MaxAge,
 		upgrader: WSUpgrader{
 			MaxMessageBytes: opts.MaxMessageBytes,
 			CheckOrigin:     opts.CheckOrigin,
@@ -504,6 +511,9 @@ func (h *LiveHub) VerifySnapshot(rawSnapshot, rawSignature string) (LiveSnapshot
 		return snap, ErrInvalidLiveSignature
 	}
 	if err := json.Unmarshal(jsonBytes, &snap); err != nil {
+		return snap, ErrInvalidLiveSignature
+	}
+	if snap.ExpiresAt > 0 && time.Now().UnixMilli() > snap.ExpiresAt {
 		return snap, ErrInvalidLiveSignature
 	}
 	return snap, nil
@@ -704,6 +714,18 @@ func (s *liveSession) handleEnvelope(ctx context.Context, env LiveEnvelope) {
 
 	case "join":
 		room := extractStringField(env.Payload, "room")
+		if room != "" && s.hub.authorizeRoom != nil {
+			if err := s.hub.authorizeRoom(s.req, room); err != nil {
+				if env.AckID != "" {
+					_ = s.sendEnvelope(LiveEnvelope{
+						Type:    "ack",
+						AckID:   env.AckID,
+						Payload: map[string]any{"joined": room, "ok": false, "error": "forbidden room"},
+					})
+				}
+				return
+			}
+		}
 		if room != "" {
 			s.mu.Lock()
 			s.rooms[room] = true

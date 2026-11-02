@@ -1,0 +1,24 @@
+# `rawgo-live` Publication Readiness Checklist
+
+- [x] **Zero Third-Party Dependencies**: `primitives/live/go.mod` contains only `module rawgo.local/primitives/live` and `go 1.27`—zero `require` or `replace` directives, zero `golang.org/x/...`, zero CGo (`CGO_ENABLED=0` verified).
+- [x] **Zero Sibling RawGo Dependencies**: Verified via `scripts/verify_isolation.sh` (clean temp-dir copy with empty `GOMODCACHE`, `GOWORK=off`, `GOPROXY=off`) and `rawgo audit`.
+- [x] **Zero Implicit Global State or Goroutines**: Package import starts zero goroutines and opens zero sockets; all resources belong to explicit `Engine` instances and release cleanly on `Shutdown(ctx)`.
+- [x] **Standalone `net/http` Usability**: Verified in `examples/live-showcase` importing solely `rawgo.local/primitives/live` + Go stdlib.
+- [x] **MVC Public-API Integration**: Verified in `mvc/mvc_test.go` (`TestMVCLiveEngineIntegration`) using the exact same `live.Engine` implementation through its public API.
+- [x] **Security Boundaries Enforced & Tested**:
+  - [x] Cross-session / cross-user / cross-tenant snapshot replay rejected (`ErrSnapshotMismatch`).
+  - [x] AES-256-GCM confidential snapshot encryption + HMAC-SHA256 integrity + `PreviousSecrets` rotation.
+  - [x] CSRF verification enforced on HTTP actions, uploads, and non-JS form fallbacks.
+  - [x] Same-Origin / `AllowedOrigins` & `Sec-Fetch-Site` validation enforced.
+  - [x] Per-action (`ActionAuthorizer`) and per-room (`RoomAuthorizer`) authorization enforced.
+  - [x] Per-session token-bucket rate limiting and bounded payload/upload caps enforced.
+  - [x] Internal server error redaction (`SanitizeError`) and context-aware `html/template` XSS escaping verified.
+- [x] **Quality, Fuzzing, Race & Browser Verification**:
+  - [x] `go vet ./...` clean.
+  - [x] `go test -race ./...` clean with zero data races.
+  - [x] `FuzzSnapshotCodecOpen` and `FuzzHTTPActionMalformedPayloads` fuzz targets verified.
+  - [x] Real headless Google Chrome 156 DOM hydration & ARIA verification passing.
+- [x] **Reproducible Performance Evidence**: Microbenchmarks (`-benchmem`) and `p50`/`p95`/`p99` latency + memory measurements recorded in [PERFORMANCE.md](PERFORMANCE.md).
+- [x] **Pre-Publication External Metadata (User Decision Required Before External Push/Tag)**:
+  - Final public Go module path (currently local `rawgo.local/primitives/live` per `AGENTS.md`).
+  - Open-source or commercial `LICENSE` file grant from repository owner.

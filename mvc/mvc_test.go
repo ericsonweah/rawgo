@@ -13,6 +13,7 @@ import (
 	"rawgo.local/mvc/testkit"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/security"
@@ -22,9 +23,9 @@ import (
 func TestMVCCompositionReusableOperationsAndInstanceIsolation(t *testing.T) {
 	ctx := context.Background()
 
-	// Verify all 15 standalone primitives are inventoried
-	if len(mvc.IntegratedPrimitives()) != 15 {
-		t.Fatalf("IntegratedPrimitives count = %d, want 15", len(mvc.IntegratedPrimitives()))
+	// Verify all 16 standalone primitives are inventoried
+	if len(mvc.IntegratedPrimitives()) != 16 {
+		t.Fatalf("IntegratedPrimitives count = %d, want 16", len(mvc.IntegratedPrimitives()))
 	}
 
 	newIsolatedApp := func(name string) *mvc.App {
@@ -277,4 +278,84 @@ func TestFullSystemEventDrivenObservabilityOutboxAndRealTimeBroadcast(t *testing
 			len(requiredEvents), app.Metrics.Counter("rawgo_events_published_total").Value())
 	}
 }
+
+type mvcLiveCounter struct {
+	live.ComponentBase `live:"-"`
+	Count              int `live:"count"`
+}
+
+func (c *mvcLiveCounter) Name() string { return "mvc-counter" }
+
+func (c *mvcLiveCounter) Increment() { c.Count++ }
+
+func (c *mvcLiveCounter) Render(_ context.Context) (live.HTML, error) {
+	return live.RenderTemplate("mvc-counter", `<section><span data-count>{{.Count}}</span><form method="POST" action="/_live/action" live:submit="Increment">{{.FallbackInputs "Increment" "/counter"}}<button type="submit">+1</button></form></section>`, c)
+}
+
+func TestMVCLiveEngineIntegration(t *testing.T) {
+	ctx := context.Background()
+	cfg, _ := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "MVCLiveApp",
+		"APP_SECRET": "mvc-live-integration-secret-key-32b",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	app, err := mvc.New(mvc.Options{Config: cfg})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer app.Shutdown(ctx)
+
+	app.RegisterLiveComponent("mvc-counter", func() live.Component { return &mvcLiveCounter{} })
+	app.Router.Get("/counter", func(w http.ResponseWriter, r *http.Request) {
+		mounted, err := app.LiveEngine.Mount(r.Context(), w, r, "mvc-counter", "ctr-1", nil)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		live.WriteStandalonePage(w, r, app.LiveEngine, "MVC Counter", mounted.HTML, http.StatusOK)
+	})
+
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	client := testkit.NewClient(t, app)
+	page := client.Get("/counter")
+	if page.Code != http.StatusOK || !strings.Contains(page.Body, `data-count>0</span>`) {
+		t.Fatalf("GET /counter code=%d body=%s", page.Code, page.Body)
+	}
+
+	// Verify embedded vanilla JS asset is served directly from /_live/client.js
+	jsRes := client.Get("/_live/client.js")
+	if jsRes.Code != http.StatusOK || !strings.Contains(jsRes.Body, "RawGoLive") {
+		t.Fatalf("GET /_live/client.js code=%d", jsRes.Code)
+	}
+
+	// Extract _live_snapshot from rendered form and submit non-JS fallback POST through MVC's full CSRF + Session stack
+	snapIdx := strings.Index(page.Body, `name="_live_snapshot" value="`)
+	if snapIdx < 0 {
+		t.Fatalf("missing _live_snapshot in rendered page: %s", page.Body)
+	}
+	sub := page.Body[snapIdx+len(`name="_live_snapshot" value="`):]
+	snapVal := sub[:strings.IndexByte(sub, '"')]
+
+	postRes := client.PostForm("/_live/action", url.Values{
+		"_live_component": {"mvc-counter"},
+		"_live_id":        {"ctr-1"},
+		"_live_action":    {"Increment"},
+		"_live_snapshot":  {snapVal},
+	}, true)
+	if postRes.Code != http.StatusOK || !strings.Contains(postRes.Body, `data-count>1</span>`) {
+		t.Fatalf("POST /_live/action code=%d body=%s", postRes.Code, postRes.Body)
+	}
+
+	// Verify telemetry events reached app.Events
+	if len(app.Events.RecentByPattern("live.mounted", 5)) == 0 {
+		t.Fatalf("expected live.mounted telemetry event in MVC Event Bus")
+	}
+	if len(app.Events.RecentByPattern("live.action", 5)) == 0 {
+		t.Fatalf("expected live.action telemetry event in MVC Event Bus")
+	}
+}
+
 
