@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"rawgo.local/primitives/storage"
 )
@@ -102,5 +105,39 @@ func TestStorageContainmentSizeLimitMIMESniffInterruptedCleanupAndAuth(t *testin
 	pngHeader := append([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, []byte("pngdata")...)
 	if _, err := st.Put(ctx, "u-alice", "screenshot.png", bytes.NewReader(pngHeader), nil); err != nil {
 		t.Errorf("expected valid PNG to succeed, got %v", err)
+	}
+
+	// 8. Pre-Signed Download URL & Conditional ETag Download
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	signedURL, err := st.SignDownloadURL("/attachments/"+meta.ID+"/signed", meta.ID, "u-auditor", 5*time.Minute, secret)
+	if err != nil {
+		t.Fatalf("SignDownloadURL: %v", err)
+	}
+	reqValid := httptest.NewRequest(http.MethodGet, signedURL, nil)
+	if uid, ok := st.VerifySignedDownload(reqValid, meta.ID, secret); !ok || uid != "u-auditor" {
+		t.Fatalf("VerifySignedDownload valid failed: uid=%q, ok=%v", uid, ok)
+	}
+	// Tampered signature or wrong fileID must fail verification
+	if _, ok := st.VerifySignedDownload(reqValid, "fil_other", secret); ok {
+		t.Error("VerifySignedDownload should reject mismatched fileID")
+	}
+	reqTampered := httptest.NewRequest(http.MethodGet, signedURL+"00", nil)
+	if _, ok := st.VerifySignedDownload(reqTampered, meta.ID, secret); ok {
+		t.Error("VerifySignedDownload should reject tampered signature")
+	}
+
+	// Conditional ETag 304 Not Modified
+	rcCond, metaCond, err := st.OpenByID(ctx, meta.ID)
+	if err != nil {
+		t.Fatalf("OpenByID: %v", err)
+	}
+	reqETag := httptest.NewRequest(http.MethodGet, signedURL, nil)
+	reqETag.Header.Set("If-None-Match", `"`+metaCond.SHA256+`"`)
+	recETag := httptest.NewRecorder()
+	if err := storage.ServeDownloadConditional(recETag, reqETag, rcCond, metaCond); err != nil {
+		t.Fatalf("ServeDownloadConditional: %v", err)
+	}
+	if recETag.Code != http.StatusNotModified || recETag.Body.Len() != 0 {
+		t.Errorf("expected 304 Not Modified with empty body, got status=%d len=%d", recETag.Code, recETag.Body.Len())
 	}
 }

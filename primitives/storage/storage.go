@@ -6,6 +6,7 @@ package storage
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,9 +17,11 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -450,14 +453,117 @@ func (s *Storage) List(filter func(FileMeta) bool) []FileMeta {
 	return out
 }
 
-// ServeDownload streams a stored file to w with safe Content-Disposition and X-Content-Type-Options headers.
+// OpenByID opens a stored file by ID after external authorization (such as VerifySignedDownload) has succeeded.
+func (s *Storage) OpenByID(ctx context.Context, fileID string) (io.ReadCloser, FileMeta, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, FileMeta{}, err
+	}
+	s.mu.RLock()
+	meta, ok := s.files[fileID]
+	s.mu.RUnlock()
+	if !ok {
+		return nil, FileMeta{}, ErrFileNotFound
+	}
+	blobPath, err := s.safeBlobPath(meta.StoredName)
+	if err != nil {
+		return nil, FileMeta{}, err
+	}
+	f, err := os.Open(blobPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, FileMeta{}, ErrFileNotFound
+		}
+		return nil, FileMeta{}, err
+	}
+	return f, meta, nil
+}
+
+// SignDownloadURL generates an expiring, HMAC-SHA256 pre-signed URL for downloading fileID.
+func (s *Storage) SignDownloadURL(basePath, fileID, recipientID string, ttl time.Duration, secret []byte) (string, error) {
+	if len(secret) < 16 {
+		return "", errors.New("storage: pre-signed URL secret must be at least 16 bytes")
+	}
+	if ttl <= 0 {
+		ttl = 15 * time.Minute
+	}
+	s.mu.RLock()
+	_, ok := s.files[fileID]
+	s.mu.RUnlock()
+	if !ok {
+		return "", ErrFileNotFound
+	}
+	expires := time.Now().UTC().Add(ttl).Unix()
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(fmt.Sprintf("rawgo-presign-v1|%s|%s|%d", fileID, recipientID, expires)))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	sep := "?"
+	if strings.Contains(basePath, "?") {
+		sep = "&"
+	}
+	return fmt.Sprintf("%s%suid=%s&expires=%d&sig=%s", basePath, sep, url.QueryEscape(recipientID), expires, sig), nil
+}
+
+// VerifySignedDownload validates an incoming request's pre-signed download query parameters (`uid`, `expires`, `sig`)
+// in constant time and verifies that fileID still exists in the catalog.
+func (s *Storage) VerifySignedDownload(r *http.Request, fileID string, secret []byte) (string, bool) {
+	if r == nil || len(secret) < 16 || fileID == "" {
+		return "", false
+	}
+	s.mu.RLock()
+	_, ok := s.files[fileID]
+	s.mu.RUnlock()
+	if !ok {
+		return "", false
+	}
+	q := r.URL.Query()
+	uid := q.Get("uid")
+	expStr := q.Get("expires")
+	sigHex := q.Get("sig")
+	if uid == "" || expStr == "" || sigHex == "" {
+		return "", false
+	}
+	expires, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || time.Now().UTC().Unix() > expires {
+		return "", false
+	}
+	gotSig, err := hex.DecodeString(sigHex)
+	if err != nil {
+		return "", false
+	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(fmt.Sprintf("rawgo-presign-v1|%s|%s|%d", fileID, uid, expires)))
+	expectedSig := mac.Sum(nil)
+	if !hmac.Equal(gotSig, expectedSig) {
+		return "", false
+	}
+	return uid, true
+}
+
+// ServeDownload streams a stored file to w with safe Content-Disposition, ETag, and X-Content-Type-Options headers.
 func ServeDownload(w http.ResponseWriter, rc io.ReadCloser, meta FileMeta) error {
 	defer rc.Close()
 	w.Header().Set("Content-Type", meta.ContentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", meta.OriginalName))
+	if meta.SHA256 != "" {
+		w.Header().Set("ETag", fmt.Sprintf("%q", meta.SHA256))
+	}
 	w.WriteHeader(http.StatusOK)
 	_, err := io.Copy(w, rc)
 	return err
+}
+
+// ServeDownloadConditional honours If-None-Match ETag caching (`304 Not Modified`) before streaming a stored file.
+func ServeDownloadConditional(w http.ResponseWriter, r *http.Request, rc io.ReadCloser, meta FileMeta) error {
+	if meta.SHA256 != "" && r != nil {
+		etag := fmt.Sprintf("%q", meta.SHA256)
+		if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+			_ = rc.Close()
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return nil
+		}
+	}
+	return ServeDownload(w, rc, meta)
 }

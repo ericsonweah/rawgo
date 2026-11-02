@@ -408,6 +408,36 @@ func TestFullStackEndToEndAndNegativePathMatrix(t *testing.T) {
 	if verifyReplay.Code != http.StatusUnprocessableEntity || !strings.HasPrefix(verifyReplay.Headers.Get("Content-Type"), "application/problem+json") {
 		t.Fatalf("replayed TOTP code status=%d, want 422 application/problem+json", verifyReplay.Code)
 	}
+
+	// 14. Milestone 3: Paginated Query API (/api/incidents) & Pre-Signed Expiring Attachment URLs (/attachments/:id/presign + /signed)
+	apiList := aliceClient.Get("/api/incidents?severity=critical&page=1&per_page=10")
+	if apiList.Code != http.StatusOK || !strings.Contains(apiList.Body, `"total":1`) || !strings.Contains(apiList.Body, "DB Failover") {
+		t.Fatalf("GET /api/incidents?severity=critical failed: code=%d body=%s", apiList.Code, apiList.Body)
+	}
+
+	presignRes := aliceClient.PostForm("/attachments/"+uploadedMeta.ID+"/presign", url.Values{}, true)
+	if presignRes.Code != http.StatusOK {
+		t.Fatalf("POST /attachments/%s/presign failed: code=%d body=%s", uploadedMeta.ID, presignRes.Code, presignRes.Body)
+	}
+	var presigned struct {
+		FileID    string `json:"file_id"`
+		SignedURL string `json:"signed_url"`
+	}
+	if err := json.Unmarshal([]byte(presignRes.Body), &presigned); err != nil || presigned.SignedURL == "" {
+		t.Fatalf("decode presign response: %v (%s)", err, presignRes.Body)
+	}
+
+	// Unauthenticated client (no session cookie) can download using the valid pre-signed URL
+	anonClient := testkit.NewClient(t, app)
+	anonSigned := anonClient.Get(presigned.SignedURL)
+	if anonSigned.Code != http.StatusOK || !strings.Contains(anonSigned.Body, "promote standby replica") {
+		t.Fatalf("anonClient GET %s: code=%d body=%q", presigned.SignedURL, anonSigned.Code, anonSigned.Body)
+	}
+	// Tampering with the pre-signed URL signature is rejected with 403 Forbidden
+	anonTampered := anonClient.Get(presigned.SignedURL + "bad")
+	if anonTampered.Code != http.StatusForbidden {
+		t.Errorf("tampered pre-signed URL status=%d, want 403", anonTampered.Code)
+	}
 }
 
 func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {

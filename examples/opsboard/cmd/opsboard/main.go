@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -77,22 +76,20 @@ func main() {
 		return
 	}
 
-	addr := cfg.String("HTTP_ADDR", "127.0.0.1:8080")
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           app,
-		ReadHeaderTimeout: 5 * time.Second,
+	if len(os.Args) > 1 && os.Args[1] == "routes" {
+		for _, rt := range app.Router.Routes() {
+			name := rt.Name
+			if name == "" {
+				name = "-"
+			}
+			fmt.Fprintf(os.Stdout, "%-8s %-32s %s\n", rt.Method, rt.Pattern, name)
+		}
+		return
 	}
 
-	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutCtx)
-	}()
-
+	addr := cfg.String("HTTP_ADDR", "127.0.0.1:8080")
 	fmt.Fprintf(os.Stdout, "RawGo OpsBoard listening on http://%s\n", addr)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := app.ListenAndServeGraceful(ctx, addr); err != nil {
 		fmt.Fprintf(os.Stderr, "server error: %v\n", err)
 		os.Exit(1)
 	}

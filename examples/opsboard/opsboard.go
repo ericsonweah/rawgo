@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -739,8 +740,86 @@ func registerRoutes(app *mvc.App) {
 			http.Error(w, "Read error", http.StatusInternalServerError)
 			return
 		}
-		_ = storage.ServeDownload(w, rc, meta)
+		_ = storage.ServeDownloadConditional(w, r, rc, meta)
 	}).Name("attachments.download")
+
+	// Pre-Signed Expiring Download URL generation (owner or admin)
+	authed.Post("/attachments/:id/presign", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		fileID := router.Param(r, "id")
+		rc, _, err := app.Storage.OpenForUser(r.Context(), fileID, p.ID, p.HasRole("admin"))
+		if errors.Is(err, storage.ErrAccessDenied) {
+			http.Error(w, "Forbidden: you do not have access to this attachment", http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, storage.ErrFileNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "Read error", http.StatusInternalServerError)
+			return
+		}
+		_ = rc.Close()
+
+		secret := []byte(app.Config.Secret("APP_SECRET").Expose())
+		signedURL, err := app.Storage.SignDownloadURL("/attachments/"+fileID+"/signed", fileID, p.ID, 15*time.Minute, secret)
+		if err != nil {
+			http.Error(w, "Failed to sign download URL", http.StatusInternalServerError)
+			return
+		}
+		_ = router.JSON(w, http.StatusOK, map[string]string{
+			"file_id":    fileID,
+			"signed_url": signedURL,
+		})
+	}).Name("attachments.presign")
+
+	// Unauthenticated pre-signed attachment download endpoint (verifies HMAC-SHA256 signature & expiration)
+	rt.Get("/attachments/:id/signed", func(w http.ResponseWriter, r *http.Request) {
+		fileID := router.Param(r, "id")
+		secret := []byte(app.Config.Secret("APP_SECRET").Expose())
+		if _, ok := app.Storage.VerifySignedDownload(r, fileID, secret); !ok {
+			http.Error(w, "Forbidden: invalid or expired pre-signed download link", http.StatusForbidden)
+			return
+		}
+		rc, meta, err := app.Storage.OpenByID(r.Context(), fileID)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		_ = storage.ServeDownloadConditional(w, r, rc, meta)
+	}).Name("attachments.signed")
+
+	// Enterprise API: Fluent Query Builder + Paginated Incidents JSON endpoint
+	authed.Get("/api/incidents", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		severity := strings.TrimSpace(q.Get("severity"))
+		status := strings.TrimSpace(q.Get("status"))
+		page, _ := strconv.Atoi(q.Get("page"))
+		perPage, _ := strconv.Atoi(q.Get("per_page"))
+
+		var pageRes store.PageResult
+		err := app.DB.WithReadTx(r.Context(), func(tx *store.Tx) error {
+			qb := tx.Query("incidents").OrderBy("created_at", true)
+			if severity != "" {
+				qb = qb.WhereEq("severity", severity)
+			}
+			if status != "" {
+				qb = qb.WhereEq("status", status)
+			}
+			var qerr error
+			pageRes, qerr = qb.Paginate(page, perPage)
+			return qerr
+		})
+		if err != nil {
+			_ = router.WriteProblem(w, r, router.ProblemDetails{
+				Status: http.StatusInternalServerError,
+				Detail: "Failed to query incidents.",
+			})
+			return
+		}
+		_ = router.JSON(w, http.StatusOK, pageRes)
+	}, router.TimeoutMiddleware(3*time.Second)).Name("api.incidents.index")
 
 	// Enterprise API: RFC 9457 Problem Details + Route Timeout Middleware
 	authed.Get("/api/incidents/:id", func(w http.ResponseWriter, r *http.Request) {

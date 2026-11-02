@@ -326,6 +326,7 @@ func New(opts Options) (*App, error) {
 			return err
 		},
 	})
+	notifier.RegisterChannel(notify.NewWebhookChannel(secretBytes, 5*time.Second))
 
 	// Router & View Engine primitives
 	rt := router.New(router.Options{
@@ -555,4 +556,30 @@ func (app *App) RedirectWithFlash(w http.ResponseWriter, r *http.Request, locati
 		sess.AddFlash(kind, message)
 	}
 	http.Redirect(w, r, location, http.StatusSeeOther)
+}
+
+// ListenAndServeGraceful runs an HTTP server with production-hardened timeouts on addr
+// (or Config["HTTP_ADDR"] if addr is empty) and drains active requests cleanly when ctx is cancelled.
+func (app *App) ListenAndServeGraceful(ctx context.Context, addr string) error {
+	if strings.TrimSpace(addr) == "" {
+		addr = app.Config.String("HTTP_ADDR", "127.0.0.1:8080")
+	}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           app,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }

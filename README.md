@@ -60,9 +60,13 @@ sh scripts/verify_isolation.sh
 # 2. Run all unit, integration, concurrency (-race), and negative-path tests across all modules
 sh scripts/verify_all.sh
 
-# 3. Run the RawGo CLI dependency & architecture auditor
-cd mvc && GOWORK=off go run ./cmd/rawgo verify-deps --root ..
+# 3. Run the RawGo CLI enterprise security, dependency, redaction & handoff auditor
+cd mvc && GOWORK=off go run ./cmd/rawgo audit --root ..
 
-# 4. Run the flagship MVC application (OpsBoard)
+# 4. Inspect built-in MVC routes or OpsBoard application routes
+cd mvc && GOWORK=off go run ./cmd/rawgo routes
+cd examples/opsboard && GOWORK=off go run ./cmd/opsboard routes
+
+# 5. Run the flagship MVC application (OpsBoard)
 cd examples/opsboard && GOWORK=off go run ./cmd/opsboard
 ```

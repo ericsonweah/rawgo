@@ -56,4 +56,14 @@ func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
 	if !strings.Contains(out.String(), "audit PASSED") {
 		t.Errorf("unexpected audit output: %s", out.String())
 	}
+
+	// 5. Routes command lists built-in MVC endpoints
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"routes"}, &out, &errBuf); code != 0 {
+		t.Fatalf("routes exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "system.health") || !strings.Contains(out.String(), "system.metrics") {
+		t.Errorf("unexpected routes output: %s", out.String())
+	}
 }

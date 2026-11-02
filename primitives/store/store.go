@@ -840,6 +840,211 @@ func (tx *Tx) Count(table string, filter func(Record) bool) (int, error) {
 	return count, nil
 }
 
+// PageResult holds a paginated slice of records and pagination metadata.
+type PageResult struct {
+	Items      []Record `json:"items"`
+	Total      int      `json:"total"`
+	Page       int      `json:"page"`
+	PerPage    int      `json:"per_page"`
+	TotalPages int      `json:"total_pages"`
+	HasNext    bool     `json:"has_next"`
+	HasPrev    bool     `json:"has_prev"`
+}
+
+type eqFilter struct {
+	column string
+	value  string
+}
+
+// QueryBuilder provides a fluent, index-aware query and pagination builder over a table within a Tx.
+type QueryBuilder struct {
+	tx        *Tx
+	table     string
+	eqFilters []eqFilter
+	predicates []func(Record) bool
+	orderCol  string
+	orderDesc bool
+	limit     int
+}
+
+// Query starts a fluent QueryBuilder on table within tx.
+func (tx *Tx) Query(table string) *QueryBuilder {
+	return &QueryBuilder{
+		tx:    tx,
+		table: table,
+	}
+}
+
+// WhereEq filters records where column equals value. If column is indexed (Index: true or Unique: true),
+// the first indexed WhereEq filter uses the O(1) secondary index automatically.
+func (qb *QueryBuilder) WhereEq(column, value string) *QueryBuilder {
+	qb.eqFilters = append(qb.eqFilters, eqFilter{column: column, value: value})
+	return qb
+}
+
+// Where appends a custom predicate filter.
+func (qb *QueryBuilder) Where(fn func(Record) bool) *QueryBuilder {
+	if fn != nil {
+		qb.predicates = append(qb.predicates, fn)
+	}
+	return qb
+}
+
+// OrderBy specifies the sort column and direction (with deterministic "id" tie-breaking).
+func (qb *QueryBuilder) OrderBy(column string, desc bool) *QueryBuilder {
+	qb.orderCol = column
+	qb.orderDesc = desc
+	return qb
+}
+
+// Limit caps the maximum number of records returned by All().
+func (qb *QueryBuilder) Limit(n int) *QueryBuilder {
+	qb.limit = n
+	return qb
+}
+
+func (qb *QueryBuilder) evaluateAll() ([]Record, error) {
+	if err := qb.tx.ctx.Err(); err != nil {
+		return nil, err
+	}
+	td, ok := qb.tx.tables[qb.table]
+	if !ok {
+		return nil, ErrTableNotFound
+	}
+	if td.indexes == nil {
+		td.rebuildIndexes()
+	}
+
+	var candidates []Record
+	usedIndexIdx := -1
+	for i, eq := range qb.eqFilters {
+		if colIdx, isIndexed := td.indexes[eq.column]; isIndexed {
+			usedIndexIdx = i
+			idSet := colIdx[eq.value]
+			candidates = make([]Record, 0, len(idSet))
+			for id := range idSet {
+				if rec, exists := td.Records[id]; exists {
+					candidates = append(candidates, rec)
+				}
+			}
+			break
+		}
+	}
+	if usedIndexIdx == -1 {
+		candidates = make([]Record, 0, len(td.Records))
+		for _, rec := range td.Records {
+			candidates = append(candidates, rec)
+		}
+	}
+
+	out := make([]Record, 0, len(candidates))
+	for _, rec := range candidates {
+		matched := true
+		for i, eq := range qb.eqFilters {
+			if i == usedIndexIdx {
+				continue
+			}
+			if rec.String(eq.column) != eq.value {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		for _, pred := range qb.predicates {
+			if !pred(rec) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			out = append(out, rec.Clone())
+		}
+	}
+
+	orderCol := qb.orderCol
+	if orderCol == "" {
+		orderCol = "id"
+	}
+	desc := qb.orderDesc
+	sort.Slice(out, func(i, j int) bool {
+		vi := out[i].String(orderCol)
+		vj := out[j].String(orderCol)
+		if vi == vj {
+			if desc {
+				return out[i].String("id") > out[j].String("id")
+			}
+			return out[i].String("id") < out[j].String("id")
+		}
+		if desc {
+			return vi > vj
+		}
+		return vi < vj
+	})
+	return out, nil
+}
+
+// All executes the query and returns all matching records (capped at Limit if set).
+func (qb *QueryBuilder) All() ([]Record, error) {
+	out, err := qb.evaluateAll()
+	if err != nil {
+		return nil, err
+	}
+	if qb.limit > 0 && len(out) > qb.limit {
+		out = out[:qb.limit]
+	}
+	return out, nil
+}
+
+// Count returns the total number of records matching the query filters.
+func (qb *QueryBuilder) Count() (int, error) {
+	out, err := qb.evaluateAll()
+	if err != nil {
+		return 0, err
+	}
+	return len(out), nil
+}
+
+// Paginate executes the query and returns the requested 1-based page of results.
+func (qb *QueryBuilder) Paginate(page, perPage int) (PageResult, error) {
+	if page < 1 {
+		page = 1
+	}
+	if perPage <= 0 {
+		perPage = 20
+	}
+	all, err := qb.evaluateAll()
+	if err != nil {
+		return PageResult{}, err
+	}
+	total := len(all)
+	totalPages := 1
+	if total > 0 {
+		totalPages = (total + perPage - 1) / perPage
+	}
+	start := (page - 1) * perPage
+	var items []Record
+	if start < total {
+		end := start + perPage
+		if end > total {
+			end = total
+		}
+		items = all[start:end]
+	} else {
+		items = []Record{}
+	}
+	return PageResult{
+		Items:      items,
+		Total:      total,
+		Page:       page,
+		PerPage:    perPage,
+		TotalPages: totalPages,
+		HasNext:    page < totalPages,
+		HasPrev:    page > 1,
+	}, nil
+}
+
 const migrationsTable = "_schema_migrations"
 
 // Migration defines a single versioned database schema or data evolution step.

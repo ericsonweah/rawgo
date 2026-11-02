@@ -4,14 +4,20 @@
 package notify
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -351,4 +357,117 @@ func (d *Dispatcher) MarkReadForRecipient(recipientID, notificationID string) (N
 		_ = d.persistLocked()
 	}
 	return n.Clone(), nil
+}
+
+// WebhookChannel delivers notifications via outgoing HTTP POST JSON requests signed with
+// HMAC-SHA256 (`X-RawGo-Signature-256: t=<unix>,v1=<hex>`).
+type WebhookChannel struct {
+	secret []byte
+	client *http.Client
+}
+
+// NewWebhookChannel creates a WebhookChannel ("webhook") with the given HMAC signing secret and HTTP timeout.
+func NewWebhookChannel(secret []byte, timeout time.Duration) *WebhookChannel {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	return &WebhookChannel{
+		secret: append([]byte(nil), secret...),
+		client: &http.Client{Timeout: timeout},
+	}
+}
+
+// Name returns "webhook".
+func (wc *WebhookChannel) Name() string { return "webhook" }
+
+// Send serializes n as JSON, signs it with HMAC-SHA256, and POSTs it to n.Metadata["webhook_url"]
+// (or n.RecipientAddress if it is an http/https URL). Non-2xx responses return an error so Dispatcher retries.
+func (wc *WebhookChannel) Send(ctx context.Context, n Notification) error {
+	targetURL := ""
+	if n.Metadata != nil {
+		targetURL = strings.TrimSpace(n.Metadata["webhook_url"])
+	}
+	if targetURL == "" && (strings.HasPrefix(n.RecipientAddress, "http://") || strings.HasPrefix(n.RecipientAddress, "https://")) {
+		targetURL = strings.TrimSpace(n.RecipientAddress)
+	}
+	if targetURL == "" {
+		return errors.New("notify: webhook_url metadata or http(s) RecipientAddress is required for webhook channel")
+	}
+
+	payload, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("User-Agent", "RawGo-Webhook/1.0")
+	req.Header.Set("X-RawGo-Notification-ID", n.ID)
+
+	if len(wc.secret) > 0 {
+		ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+		mac := hmac.New(sha256.New, wc.secret)
+		_, _ = mac.Write([]byte(ts + "."))
+		_, _ = mac.Write(payload)
+		sigHex := hex.EncodeToString(mac.Sum(nil))
+		req.Header.Set("X-RawGo-Signature-256", fmt.Sprintf("t=%s,v1=%s", ts, sigHex))
+	}
+
+	resp, err := wc.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("notify: webhook endpoint returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// VerifyWebhookSignature verifies an `X-RawGo-Signature-256: t=<unix>,v1=<hex>` header against payload and secret
+// in constant time, enforcing maxSkew if maxSkew > 0.
+func VerifyWebhookSignature(payload []byte, signatureHeader string, secret []byte, maxSkew time.Duration) bool {
+	if len(secret) == 0 || signatureHeader == "" {
+		return false
+	}
+	var tsStr, sigHex string
+	for _, part := range strings.Split(signatureHeader, ",") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		switch kv[0] {
+		case "t":
+			tsStr = kv[1]
+		case "v1":
+			sigHex = kv[1]
+		}
+	}
+	if tsStr == "" || sigHex == "" {
+		return false
+	}
+	ts, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		return false
+	}
+	if maxSkew > 0 {
+		diff := time.Since(time.Unix(ts, 0))
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > maxSkew {
+			return false
+		}
+	}
+	gotSig, err := hex.DecodeString(sigHex)
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(tsStr + "."))
+	_, _ = mac.Write(payload)
+	return hmac.Equal(gotSig, mac.Sum(nil))
 }

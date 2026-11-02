@@ -3,6 +3,9 @@ package notify_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -87,5 +90,38 @@ func TestMultiChannelDeliveryRetriesAndRecipientIsolation(t *testing.T) {
 	unread := disp.ListForRecipient("u-alice", true)
 	if len(unread) != 1 || unread[0].ID != n2.ID {
 		t.Errorf("Alice unread = %+v, want only n2", unread)
+	}
+
+	// 5. Outgoing HMAC-SHA256 Signed Webhook Channel with retry on 503 and signature verification
+	secret := []byte("webhook-hmac-signing-secret-2026")
+	var webhookHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sigHeader := r.Header.Get("X-RawGo-Signature-256")
+		if !notify.VerifyWebhookSignature(body, sigHeader, secret, 5*time.Minute) {
+			http.Error(w, "invalid signature", http.StatusUnauthorized)
+			return
+		}
+		if webhookHits.Add(1) == 1 {
+			http.Error(w, "temporary overload", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	disp.RegisterChannel(notify.NewWebhookChannel(secret, 2*time.Second))
+	n3, err := disp.Dispatch(ctx, notify.Notification{
+		RecipientID: "u-alice",
+		Title:       "Signed Webhook Incident Alert",
+		Body:        "Database failover completed.",
+		Channels:    []string{"in_app", "webhook"},
+		Metadata:    map[string]string{"webhook_url": srv.URL},
+	})
+	if err != nil {
+		t.Fatalf("Dispatch signed webhook: %v", err)
+	}
+	if n3.Deliveries["webhook"].Status != "delivered" || n3.Deliveries["webhook"].Attempts != 2 {
+		t.Errorf("webhook delivery receipt = %+v, want delivered on attempt 2", n3.Deliveries["webhook"])
 	}
 }

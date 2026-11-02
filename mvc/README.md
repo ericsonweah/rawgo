@@ -25,7 +25,8 @@ RawGo's opinionated, batteries-included MVC framework and CLI (`cmd/rawgo`), com
 - **Session Store**: Durable `session.FileStore` under `<DATA_DIR>/sessions` (`IdleTimeout: 2h`, `AbsoluteLifetime: 24h`, `SameSiteLaxMode`, `HttpOnly: true`).
 - **Database Store**: Durable ACID WAL `store.DB` under `<DATA_DIR>/db`.
 - **Queue Store**: Durable `queue.Queue` under `<DATA_DIR>/queue/jobs.json` (`DefaultMaxRetries: 3`).
-- **Notification Channels**: Pre-wires `in_app`, `mail` (`primitives/mail`), and `realtime` (`primitives/realtime` SSE) into `primitives/notify.Dispatcher`.
+- **Notification Channels**: Pre-wires `in_app`, `mail` (`primitives/mail`), `realtime` (`primitives/realtime` SSE), and HMAC-SHA256 signed `webhook` (`notify.WebhookChannel`) into `primitives/notify.Dispatcher`.
+- **Graceful HTTP Server & CLI Tooling**: `App.ListenAndServeGraceful(ctx, addr)` configures hardened HTTP server timeouts with context-triggered graceful drain; `cmd/rawgo` provides `version`, `doctor`, `primitives`, `routes`, `verify-deps`, `audit`, and `scaffold`.
 - **Shared Business Operations**: `RegisterOperation` and `ExecuteOperation` allow identical business logic execution from HTTP controllers, CLI commands, and background queue jobs.
 
 ## Verification

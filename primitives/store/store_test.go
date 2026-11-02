@@ -339,3 +339,76 @@ func TestSecondaryIndexesReversibleMigrationsAndCompact(t *testing.T) {
 		t.Fatalf("re-apply Up: reapplied=%d, err=%v", reapplied, err)
 	}
 }
+
+func TestFluentQueryBuilderIndexAccelerationAndPagination(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+
+	err = db.WithTx(ctx, func(tx *store.Tx) error {
+		if err := tx.CreateTable(store.TableSchema{
+			Name: "incidents",
+			Columns: []store.ColumnDef{
+				{Name: "code", Required: true, Unique: true},
+				{Name: "severity", Required: true, Index: true},
+				{Name: "status", Required: true},
+			},
+		}); err != nil {
+			return err
+		}
+		rows := []store.Record{
+			{"id": "inc-1", "code": "INC-101", "severity": "critical", "status": "open"},
+			{"id": "inc-2", "code": "INC-102", "severity": "critical", "status": "open"},
+			{"id": "inc-3", "code": "INC-103", "severity": "critical", "status": "resolved"},
+			{"id": "inc-4", "code": "INC-104", "severity": "high", "status": "open"},
+			{"id": "inc-5", "code": "INC-105", "severity": "Critical", "status": "open"},
+			{"id": "inc-6", "code": "INC-106", "severity": "critical", "status": "open"},
+		}
+		for _, r := range rows {
+			if _, err := tx.Insert("incidents", r); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed incidents: %v", err)
+	}
+
+	_ = db.WithReadTx(ctx, func(tx *store.Tx) error {
+		// Indexed WhereEq("severity", "critical") + unindexed WhereEq("status", "open") + OrderBy("code", true)
+		qb := tx.Query("incidents").
+			WhereEq("severity", "critical").
+			WhereEq("status", "open").
+			OrderBy("code", true)
+
+		total, err := qb.Count()
+		if err != nil || total != 3 {
+			t.Fatalf("Count = %d, err = %v (want 3: inc-6, inc-2, inc-1)", total, err)
+		}
+
+		page1, err := qb.Paginate(1, 2)
+		if err != nil {
+			t.Fatalf("Paginate(1, 2): %v", err)
+		}
+		if page1.Total != 3 || page1.TotalPages != 2 || !page1.HasNext || page1.HasPrev || len(page1.Items) != 2 {
+			t.Fatalf("unexpected page1 metadata: %+v", page1)
+		}
+		if page1.Items[0].String("code") != "INC-106" || page1.Items[1].String("code") != "INC-102" {
+			t.Errorf("page1 items = %+v, want INC-106 then INC-102", page1.Items)
+		}
+
+		page2, err := qb.Paginate(2, 2)
+		if err != nil {
+			t.Fatalf("Paginate(2, 2): %v", err)
+		}
+		if page2.HasNext || !page2.HasPrev || len(page2.Items) != 1 || page2.Items[0].String("code") != "INC-101" {
+			t.Errorf("unexpected page2: %+v", page2)
+		}
+		return nil
+	})
+}

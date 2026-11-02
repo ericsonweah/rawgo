@@ -47,6 +47,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdDoctor(stdout, stderr)
 	case "primitives":
 		return cmdPrimitives(stdout)
+	case "routes":
+		return cmdRoutes(stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
@@ -70,6 +72,7 @@ Commands:
   version       Print RawGo CLI and Go runtime version
   doctor        Check Go toolchain and workspace environment
   primitives    List all standalone primitives integrated by MVC
+  routes        Inspect built-in MVC system routes
   verify-deps   Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit         Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
   scaffold      Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
@@ -95,6 +98,34 @@ func cmdPrimitives(stdout io.Writer) int {
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(mvc.IntegratedPrimitives())
+	return 0
+}
+
+func cmdRoutes(stdout, stderr io.Writer) int {
+	tmpDir, err := os.MkdirTemp("", "rawgo-routes-*")
+	if err != nil {
+		fmt.Fprintf(stderr, "routes error: %v\n", err)
+		return 1
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.New()
+	cfg.Set("APP_SECRET", "rawgo-routes-inspection-secret-2026")
+	cfg.Set("DATA_DIR", tmpDir)
+	app, err := mvc.New(mvc.Options{Config: cfg})
+	if err != nil {
+		fmt.Fprintf(stderr, "routes error: %v\n", err)
+		return 1
+	}
+	defer app.DB.Close()
+
+	for _, rt := range app.Router.Routes() {
+		name := rt.Name
+		if name == "" {
+			name = "-"
+		}
+		fmt.Fprintf(stdout, "%-8s %-28s %s\n", rt.Method, rt.Pattern, name)
+	}
 	return 0
 }
 
