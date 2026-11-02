@@ -3,6 +3,9 @@ package cache_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -483,5 +486,230 @@ func BenchmarkRedisEngineExecute(b *testing.B) {
 		eng.Execute(ctx, "INCR", "bench:key")
 	}
 }
+
+func TestRawGoCachePillar1ShardedClockTinyLFUAndInvertedTagIndex(t *testing.T) {
+	ctx := context.Background()
+	c := cache.NewWithOptions(cache.Options{
+		MaxCapacity: 64,
+		MaxBytes:    32768,
+	})
+	defer c.Close()
+
+	// Insert 128 items across the 64 shards to trigger Clock-TinyLFU capacity eviction
+	for i := 0; i < 128; i++ {
+		key := fmt.Sprintf("item:%d", i)
+		_ = c.Set(ctx, key, fmt.Sprintf("payload-%d", i), time.Minute, "bulk")
+	}
+
+	st := c.Stats()
+	if st.Entries > 64 {
+		t.Fatalf("expected Entries <= 64 after capacity eviction, got %d", st.Entries)
+	}
+	if st.Evictions == 0 {
+		t.Fatalf("expected Evictions > 0 after inserting 128 items into capacity 64, got %+v", st)
+	}
+	if st.BytesUsed <= 0 {
+		t.Fatalf("expected BytesUsed > 0, got %d", st.BytesUsed)
+	}
+
+	// O(1) Inverted Tag Index via fluent TaggedCache
+	tagged := c.Tags("incidents", "sev1")
+	_ = tagged.Set(ctx, "inc:901", "Database Latency", time.Minute)
+	_ = tagged.Set(ctx, "inc:902", "Packet Loss", time.Minute)
+
+	flushed, err := c.Tags("sev1").Flush(ctx)
+	if err != nil || flushed != 2 {
+		t.Fatalf("TaggedCache.Flush(sev1) = %d, err=%v; want 2", flushed, err)
+	}
+	if _, ok, _ := c.Get(ctx, "inc:901"); ok {
+		t.Fatal("inc:901 should have been evicted by O(1) tag flush")
+	}
+}
+
+type cachedProfile struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+func TestRawGoCachePillar2GenericsStaleWhileRevalidateAndFluentOps(t *testing.T) {
+	ctx := context.Background()
+	c := cache.New(1024)
+	defer c.Close()
+
+	// 1. Type-safe generics & TypedCache[T]
+	profiles := cache.NewTyped[cachedProfile](c, "profile:")
+	prof, err := profiles.Remember(ctx, "u-1", time.Minute, func(ctx context.Context) (cachedProfile, error) {
+		return cachedProfile{ID: "u-1", Name: "Ada Lovelace", Role: "admin"}, nil
+	}, "profiles")
+	if err != nil || prof.Name != "Ada Lovelace" {
+		t.Fatalf("profiles.Remember = %+v, err=%v", prof, err)
+	}
+	gotProf, ok, err := profiles.Get(ctx, "u-1")
+	if err != nil || !ok || gotProf.Role != "admin" {
+		t.Fatalf("profiles.Get = %+v, ok=%v, err=%v", gotProf, ok, err)
+	}
+
+	// 2. Stale-While-Revalidate (RememberTypedSWR)
+	var version atomic.Int32
+	loader := func(ctx context.Context) (string, error) {
+		v := version.Add(1)
+		return fmt.Sprintf("snapshot-v%d", v), nil
+	}
+
+	// Initial call populates v1 with freshTTL=30ms, staleTTL=250ms
+	v1, err := cache.RememberTypedSWR[string](ctx, c, "swr:metrics", 30*time.Millisecond, 250*time.Millisecond, loader)
+	if err != nil || v1 != "snapshot-v1" {
+		t.Fatalf("initial RememberTypedSWR = %q, err=%v", v1, err)
+	}
+
+	// Wait until freshTTL has expired (45ms > 30ms), but still within staleTTL (280ms total)
+	time.Sleep(45 * time.Millisecond)
+
+	// Calling RememberTypedSWR must return stale "snapshot-v1" immediately AND trigger async background refresh to v2
+	staleServed, err := cache.RememberTypedSWR[string](ctx, c, "swr:metrics", 30*time.Millisecond, 250*time.Millisecond, loader)
+	if err != nil || staleServed != "snapshot-v1" {
+		t.Fatalf("stale call RememberTypedSWR = %q, want snapshot-v1", staleServed)
+	}
+	if c.Stats().StaleHits < 1 {
+		t.Fatalf("expected StaleHits >= 1, got %+v", c.Stats())
+	}
+
+	// Wait briefly for the background revalidation goroutine to finish updating the key to snapshot-v2
+	time.Sleep(20 * time.Millisecond)
+	refreshed, ok, err := cache.GetTyped[string](ctx, c, "swr:metrics")
+	if err != nil || !ok || refreshed != "snapshot-v2" {
+		t.Fatalf("after background SWR refresh GetTyped = %q, ok=%v, err=%v; want snapshot-v2", refreshed, ok, err)
+	}
+
+	// 3. Fluent Add (NX), Pull, Increment/Decrement, GetMany/SetMany
+	added1, _ := c.Add(ctx, "once:lock", "owner-1", time.Minute)
+	added2, _ := c.Add(ctx, "once:lock", "owner-2", time.Minute)
+	if !added1 || added2 {
+		t.Fatalf("Add NX: added1=%v, added2=%v; want true, false", added1, added2)
+	}
+	pulled, ok, _ := c.Pull(ctx, "once:lock")
+	if !ok || pulled != "owner-1" {
+		t.Fatalf("Pull = %v, ok=%v", pulled, ok)
+	}
+	if _, stillThere, _ := c.Get(ctx, "once:lock"); stillThere {
+		t.Fatal("Pull should have deleted once:lock")
+	}
+
+	n1, _ := c.Increment(ctx, "hits:today", 5)
+	n2, _ := c.Decrement(ctx, "hits:today", 2)
+	if n1 != 5 || n2 != 3 {
+		t.Fatalf("Increment/Decrement = %d, %d; want 5, 3", n1, n2)
+	}
+}
+
+func TestRawGoCachePillar3MultiTierL1L2PromotionAndPubSubCoherence(t *testing.T) {
+	ctx := context.Background()
+	redisEng, err := cache.NewRedisEngine()
+	if err != nil {
+		t.Fatalf("NewRedisEngine: %v", err)
+	}
+	defer redisEng.Close()
+
+	// Two independent application nodes with their own 64-shard L1 RAM caches backed by shared L2 RedisEngine
+	nodeA := cache.NewWithOptions(cache.Options{MaxCapacity: 512, NodeID: "node-A"}).WithRedisEngine(redisEng)
+	defer nodeA.Close()
+	nodeB := cache.NewWithOptions(cache.Options{MaxCapacity: 512, NodeID: "node-B"}).WithRedisEngine(redisEng)
+	defer nodeB.Close()
+
+	// 1. Node A writes a tagged struct via SetTyped
+	err = cache.SetTyped(ctx, nodeA, "feature:dark_mode", cachedProfile{ID: "f-1", Name: "Dark Mode", Role: "beta"}, time.Minute, "features")
+	if err != nil {
+		t.Fatalf("nodeA SetTyped: %v", err)
+	}
+
+	// 2. Node B has an empty L1; GetTyped fetches from L2 RedisEngine AND promotes it into Node B's L1 RAM
+	feat, ok, err := cache.GetTyped[cachedProfile](ctx, nodeB, "feature:dark_mode")
+	if err != nil || !ok || feat.Name != "Dark Mode" {
+		t.Fatalf("nodeB GetTyped from L2 = %+v, ok=%v, err=%v", feat, ok, err)
+	}
+	if nodeB.Stats().L2Promotions != 1 {
+		t.Fatalf("expected nodeB L2Promotions == 1, got %+v", nodeB.Stats())
+	}
+
+	// 3. Node A invalidates tag "features"; real-time Pub/Sub invalidation automatically evicts it from Node B's L1!
+	_, _ = nodeA.InvalidateTag(ctx, "features")
+	// Also delete from L2 or test key delete coherence
+	_ = nodeA.Delete(ctx, "feature:dark_mode")
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if nodeB.Stats().CoherentEvicts >= 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if nodeB.Stats().CoherentEvicts < 1 {
+		t.Fatalf("expected nodeB CoherentEvicts >= 1 after nodeA invalidation, got %+v", nodeB.Stats())
+	}
+	if _, ok, _ := cache.GetTyped[cachedProfile](ctx, nodeB, "feature:dark_mode"); ok {
+		t.Fatal("expected feature:dark_mode to be evicted from nodeB L1 and L2")
+	}
+}
+
+func TestRawGoCachePillar4HTTPResponseAndETagMiddleware(t *testing.T) {
+	ctx := context.Background()
+	c := cache.New(256)
+	defer c.Close()
+
+	var handlerCalls atomic.Int32
+	baseHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := handlerCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"report":"summary","generation":%d}`, n)
+	})
+
+	cachedHandler := c.HTTPMiddleware(cache.HTTPCacheOptions{
+		TTL:  time.Minute,
+		Tags: []string{"http", "reports"},
+	})(baseHandler)
+
+	// 1. First GET -> MISS, computes ETag, executes handler (generation 1)
+	req1 := httptest.NewRequest(http.MethodGet, "/api/reports?range=7d", nil)
+	rec1 := httptest.NewRecorder()
+	cachedHandler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK || rec1.Header().Get("X-RawGo-Cache") != "MISS" {
+		t.Fatalf("req1 status=%d, cache=%q", rec1.Code, rec1.Header().Get("X-RawGo-Cache"))
+	}
+	etag := rec1.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag header on cached 200 OK response")
+	}
+
+	// 2. Second GET -> HIT from L1 RAM without invoking baseHandler
+	req2 := httptest.NewRequest(http.MethodGet, "/api/reports?range=7d", nil)
+	rec2 := httptest.NewRecorder()
+	cachedHandler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || rec2.Header().Get("X-RawGo-Cache") != "HIT" {
+		t.Fatalf("req2 status=%d, cache=%q", rec2.Code, rec2.Header().Get("X-RawGo-Cache"))
+	}
+	if rec2.Body.String() != `{"report":"summary","generation":1}` || handlerCalls.Load() != 1 {
+		t.Fatalf("req2 body=%q, handlerCalls=%d", rec2.Body.String(), handlerCalls.Load())
+	}
+
+	// 3. Third GET with matching If-None-Match -> 304 Not Modified with empty body
+	req3 := httptest.NewRequest(http.MethodGet, "/api/reports?range=7d", nil)
+	req3.Header.Set("If-None-Match", etag)
+	rec3 := httptest.NewRecorder()
+	cachedHandler.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusNotModified || rec3.Body.Len() != 0 {
+		t.Fatalf("req3 expected 304 Not Modified with empty body, got status=%d body=%q", rec3.Code, rec3.Body.String())
+	}
+
+	// 4. Invalidate tag "reports" -> next GET is a fresh MISS (generation 2)
+	_, _ = c.InvalidateTag(ctx, "reports")
+	req4 := httptest.NewRequest(http.MethodGet, "/api/reports?range=7d", nil)
+	rec4 := httptest.NewRecorder()
+	cachedHandler.ServeHTTP(rec4, req4)
+	if rec4.Header().Get("X-RawGo-Cache") != "MISS" || rec4.Body.String() != `{"report":"summary","generation":2}` {
+		t.Fatalf("req4 after tag invalidation: cache=%q body=%q", rec4.Header().Get("X-RawGo-Cache"), rec4.Body.String())
+	}
+}
+
 
 

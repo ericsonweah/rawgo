@@ -764,6 +764,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
+	if app.Cache != nil {
+		if err := app.Cache.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if app.Redis != nil {
 		if err := app.Redis.Close(); err != nil {
 			errs = append(errs, err)
