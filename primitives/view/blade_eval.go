@@ -1182,6 +1182,29 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		}
 		return nil
 
+	case "entangle":
+		parts := splitTopLevelCSV(node.Args)
+		if len(parts) == 0 {
+			return nil
+		}
+		fv, _ := env.evalExpr(parts[0], scope)
+		field := strings.TrimSpace(fmt.Sprint(fv))
+		if field == "" {
+			return nil
+		}
+		isLive := false
+		if len(parts) >= 2 {
+			lv, _ := env.evalExpr(parts[1], scope)
+			isLive = bladeIsTruthy(lv)
+		}
+		esc := template.HTMLEscapeString(field)
+		attrName := "raw:entangle"
+		if isLive {
+			attrName = "raw:entangle.live"
+		}
+		buf.WriteString(attrName + `="` + esc + `" data-rn-signal="` + esc + `"`)
+		return nil
+
 	case "fragment":
 		parts := splitTopLevelCSV(node.Args)
 		fragName := ""
@@ -1440,9 +1463,19 @@ func (env *bladeRenderEnv) fieldError(field string, scope *bladeScope) (string, 
 		if list := m[field]; len(list) > 0 {
 			return list[0], true
 		}
+		for k, list := range m {
+			if strings.EqualFold(k, field) && len(list) > 0 {
+				return list[0], true
+			}
+		}
 	case map[string]string:
 		if msg := m[field]; msg != "" {
 			return msg, true
+		}
+		for k, msg := range m {
+			if strings.EqualFold(k, field) && msg != "" {
+				return msg, true
+			}
 		}
 	case map[string]any:
 		if v, exists := m[field]; exists && v != nil {
@@ -1452,6 +1485,17 @@ func (env *bladeRenderEnv) fieldError(field string, scope *bladeScope) (string, 
 			}
 			if s := fmt.Sprint(v); s != "" {
 				return s, true
+			}
+		}
+		for k, v := range m {
+			if strings.EqualFold(k, field) && v != nil {
+				entries := bladeToEntries(v)
+				if len(entries) > 0 {
+					return fmt.Sprint(entries[0].Val), true
+				}
+				if s := fmt.Sprint(v); s != "" {
+					return s, true
+				}
 			}
 		}
 	}
@@ -1944,6 +1988,19 @@ func (env *bladeRenderEnv) evalBuiltinOrCustomFunc(name string, rawArgs string, 
 			return SafeHTML(`aria-invalid="true"`), nil
 		}
 		return SafeHTML(""), nil
+
+	case "entangle":
+		field := strings.TrimSpace(fmt.Sprint(evalArg(0)))
+		if field == "" {
+			return SafeHTML(""), nil
+		}
+		isLive := len(argExprs) >= 2 && bladeIsTruthy(evalArg(1))
+		esc := template.HTMLEscapeString(field)
+		attrName := "raw:entangle"
+		if isLive {
+			attrName = "raw:entangle.live"
+		}
+		return SafeHTML(attrName + `="` + esc + `" data-rn-signal="` + esc + `"`), nil
 
 	case "csrfToken", "csrf_token":
 		return env.csrfToken(scope), nil

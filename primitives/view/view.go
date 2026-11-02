@@ -1054,26 +1054,77 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
     try { return JSON.parse(t); } catch (_) { return t; }
   }
 
+  function extractModelSpec(el) {
+    if (!el || !el.attributes) return null;
+    for (let i = 0; i < el.attributes.length; i++) {
+      const a = el.attributes[i];
+      if (!a || !a.name) continue;
+      if (a.name === 'data-raw-model' || a.name === 'data-raw-model-live') {
+        return {
+          field: a.value,
+          isLive: a.name === 'data-raw-model-live',
+          isBlur: false,
+          isNumber: false,
+          debounceMs: 0
+        };
+      }
+      if (a.name.startsWith('raw:model') || a.name.startsWith('wire:model')) {
+        const parts = a.name.split('.').slice(1);
+        let isLive = parts.includes('live');
+        let isBlur = parts.includes('blur') || parts.includes('lazy');
+        let isNumber = parts.includes('number');
+        let debounceMs = 0;
+        const debIdx = parts.indexOf('debounce');
+        if (debIdx !== -1) {
+          isLive = true;
+          const dur = parts[debIdx + 1] || '250ms';
+          if (dur.endsWith('ms')) debounceMs = parseInt(dur, 10) || 250;
+          else if (dur.endsWith('s')) debounceMs = (parseFloat(dur) || 0.25) * 1000;
+          else debounceMs = parseInt(dur, 10) || 250;
+        }
+        return { field: a.value, isLive, isBlur, isNumber, debounceMs };
+      }
+    }
+    return null;
+  }
+
+  function readInputModelValue(el, isNumber = false) {
+    if (el.type === 'checkbox') return !!el.checked;
+    const raw = 'value' in el ? el.value : '';
+    if (isNumber || el.type === 'number') {
+      const n = Number(raw);
+      return Number.isNaN(n) ? raw : n;
+    }
+    return raw;
+  }
+
   function collectLiveModels(scopeEl) {
     const models = {};
     if (!scopeEl) return models;
-    scopeEl.querySelectorAll('[raw\\:model],[raw\\:model\\.live],[wire\\:model],[wire\\:model\\.live],[data-raw-model],[name]').forEach((el) => {
-      const key = el.getAttribute('raw:model') ||
-                  el.getAttribute('raw:model.live') ||
-                  el.getAttribute('wire:model') ||
-                  el.getAttribute('wire:model.live') ||
-                  el.getAttribute('data-raw-model') ||
-                  el.getAttribute('name');
+    scopeEl.querySelectorAll('input,select,textarea').forEach((el) => {
+      const spec = extractModelSpec(el);
+      const key = spec ? spec.field : el.getAttribute('name');
       if (!key || key === '_csrf' || key === '_token' || key === '_method') return;
-      if (el.type === 'checkbox') {
-        models[key] = !!el.checked;
-      } else if (el.type === 'radio') {
-        if (el.checked) models[key] = el.value;
-      } else if ('value' in el) {
-        models[key] = el.value;
+      if (el.type === 'radio') {
+        if (el.checked) models[key] = readInputModelValue(el, spec?.isNumber);
+      } else {
+        models[key] = readInputModelValue(el, spec?.isNumber);
       }
     });
     return models;
+  }
+
+  function decodeSnapshotState(rawSnapshot) {
+    if (!rawSnapshot) return {};
+    try {
+      const b64 = rawSnapshot.replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+      const jsonStr = atob(b64 + pad);
+      const parsed = JSON.parse(jsonStr);
+      return (parsed && typeof parsed.state === 'object' && parsed.state) ? parsed.state : {};
+    } catch (_) {
+      return {};
+    }
   }
 
   try {
@@ -1170,12 +1221,251 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
       });
 
       const registeredRoots = new Set();
+      const cleanStatesByCid = new Map();
+      const entangledByCid = new Map();
+      const pollTimers = [];
+      const debounceTimers = new WeakMap();
+      let isSyncingFromServer = false;
+
+      const bindSignalDomNodes = (scopeRoot) => {
+        (scopeRoot || document).querySelectorAll('[data-rn-signal]').forEach((el) => {
+          if (el.hasAttribute('data-rn-signal-bound')) return;
+          const sigName = el.getAttribute('data-rn-signal');
+          if (!sigName) return;
+          let sig = signalsMap.get(sigName);
+          if (!sig) {
+            sig = runtime.signal(el.textContent || '', { name: sigName });
+            signalsMap.set(sigName, sig);
+          }
+          el.setAttribute('data-rn-signal-bound', 'true');
+          runtime.effect(() => {
+            const nextVal = String(sig());
+            if ('value' in el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')) {
+              if (el.value !== nextVal) el.value = nextVal;
+            } else if (el.textContent !== nextVal) {
+              el.textContent = nextVal;
+            }
+          });
+        });
+      };
+
+      const ensureEntangledSignal = (root, field, initialVal) => {
+        const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+        if (!cid || !field) return null;
+        let compSignals = entangledByCid.get(cid);
+        if (!compSignals) {
+          compSignals = new Map();
+          entangledByCid.set(cid, compSignals);
+        }
+        if (compSignals.has(field)) {
+          return compSignals.get(field);
+        }
+        let sig = signalsMap.get(field);
+        if (!sig) {
+          sig = runtime.signal(initialVal, { name: field });
+          signalsMap.set(field, sig);
+        } else if (initialVal !== undefined) {
+          isSyncingFromServer = true;
+          try { sig.set(initialVal); } finally { isSyncingFromServer = false; }
+        }
+        compSignals.set(field, sig);
+
+        let initialized = false;
+        let lastSent = sig();
+        runtime.effect(() => {
+          const val = sig();
+          if (!initialized) {
+            initialized = true;
+            lastSent = val;
+            return;
+          }
+          if (isSyncingFromServer || Object.is(val, lastSent)) return;
+          lastSent = val;
+          void sendLiveAction(root, '$set', [field, val]).catch(() => {});
+        });
+        return sig;
+      };
+
+      const syncEntangledAndCleanState = (root, stateObj) => {
+        if (!root) return;
+        const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+        const nextState = stateObj || decodeSnapshotState(root.getAttribute('raw-snapshot'));
+        cleanStatesByCid.set(cid, Object.assign({}, nextState));
+
+        // Discover any [raw:entangle] / [wire:entangle] elements inside root
+        root.querySelectorAll('[raw\\:entangle],[raw\\:entangle\\.live],[wire\\:entangle],[wire\\:entangle\\.live],[data-raw-entangle]').forEach((el) => {
+          const field = el.getAttribute('raw:entangle') || el.getAttribute('raw:entangle.live') || el.getAttribute('wire:entangle') || el.getAttribute('wire:entangle.live') || el.getAttribute('data-raw-entangle');
+          if (field) {
+            ensureEntangledSignal(root, field, nextState[field]);
+          }
+        });
+
+        const compSignals = entangledByCid.get(cid);
+        if (compSignals && compSignals.size > 0) {
+          isSyncingFromServer = true;
+          try {
+            for (const [field, sig] of compSignals.entries()) {
+              if (Object.prototype.hasOwnProperty.call(nextState, field)) {
+                sig.set(nextState[field]);
+              }
+            }
+          } finally {
+            isSyncingFromServer = false;
+          }
+        }
+        bindSignalDomNodes(root);
+        updateDirtyIndicators(root);
+      };
+
+      const targetMatches = (el, activeName) => {
+        const targetAttr = el.getAttribute('raw:target') || el.getAttribute('wire:target') || el.getAttribute('data-raw-target');
+        if (!targetAttr) return true;
+        if (!activeName) return false;
+        const targets = targetAttr.split(',').map((s) => s.trim()).filter(Boolean);
+        return targets.some((t) => {
+          const base = t.indexOf('(') !== -1 ? t.slice(0, t.indexOf('(')).trim() : t;
+          return base === activeName || t === activeName;
+        });
+      };
+
+      const updateLoadingIndicators = (root, actionName, isLoading, params = []) => {
+        if (!root) return;
+        const effectiveTarget = (actionName === '$set' || actionName === '$toggle') && params.length > 0 ? String(params[0]) : actionName;
+        root.querySelectorAll('*').forEach((el) => {
+          if (!el.attributes) return;
+          let hasLoading = false;
+          let isRemove = false;
+          let loadClass = '';
+          let loadAttr = '';
+          for (let i = 0; i < el.attributes.length; i++) {
+            const a = el.attributes[i];
+            if (!a || !a.name) continue;
+            if (a.name === 'raw:loading' || a.name === 'wire:loading' || a.name === 'data-raw-loading-indicator') hasLoading = true;
+            else if (a.name === 'raw:loading.remove' || a.name === 'wire:loading.remove') { hasLoading = true; isRemove = true; }
+            else if (a.name === 'raw:loading.class' || a.name === 'wire:loading.class') { hasLoading = true; loadClass = a.value; }
+            else if (a.name === 'raw:loading.attr' || a.name === 'wire:loading.attr') { hasLoading = true; loadAttr = a.value; }
+          }
+          if (!hasLoading || !targetMatches(el, effectiveTarget)) return;
+
+          if (loadClass) {
+            loadClass.split(/\s+/).filter(Boolean).forEach((cls) => {
+              if (isLoading) el.classList.add(cls);
+              else el.classList.remove(cls);
+            });
+          }
+          if (loadAttr) {
+            loadAttr.split(/\s+/).filter(Boolean).forEach((attrName) => {
+              if (isLoading) el.setAttribute(attrName, '');
+              else el.removeAttribute(attrName);
+            });
+          }
+          if (!loadClass && !loadAttr) {
+            if (isRemove) {
+              el.hidden = !!isLoading;
+            } else {
+              el.hidden = !isLoading;
+            }
+          }
+        });
+      };
+
+      const updateDirtyIndicators = (root) => {
+        if (!root) return;
+        const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+        const clean = cleanStatesByCid.get(cid) || {};
+        const dirtyFields = new Set();
+
+        root.querySelectorAll('input,select,textarea').forEach((el) => {
+          const spec = extractModelSpec(el);
+          if (!spec || !spec.field) return;
+          const curVal = readInputModelValue(el, spec.isNumber);
+          const cleanVal = clean[spec.field];
+          const isDirty = cleanVal !== undefined && String(curVal) !== String(cleanVal);
+          if (isDirty) {
+            dirtyFields.add(spec.field);
+            el.setAttribute('data-raw-dirty', 'true');
+          } else {
+            el.removeAttribute('data-raw-dirty');
+          }
+        });
+
+        if (dirtyFields.size > 0) root.setAttribute('data-raw-dirty', 'true');
+        else root.removeAttribute('data-raw-dirty');
+
+        root.querySelectorAll('*').forEach((el) => {
+          if (!el.attributes) return;
+          let hasDirty = false;
+          let isRemove = false;
+          let dirtyClass = '';
+          for (let i = 0; i < el.attributes.length; i++) {
+            const a = el.attributes[i];
+            if (!a || !a.name) continue;
+            if (a.name === 'raw:dirty' || a.name === 'wire:dirty') hasDirty = true;
+            else if (a.name === 'raw:dirty.remove' || a.name === 'wire:dirty.remove') { hasDirty = true; isRemove = true; }
+            else if (a.name === 'raw:dirty.class' || a.name === 'wire:dirty.class') { hasDirty = true; dirtyClass = a.value; }
+          }
+          if (!hasDirty) return;
+          const targetAttr = el.getAttribute('raw:target') || el.getAttribute('wire:target');
+          const matchesDirty = targetAttr
+            ? targetAttr.split(',').map((s) => s.trim()).some((f) => dirtyFields.has(f))
+            : dirtyFields.size > 0;
+
+          if (dirtyClass) {
+            dirtyClass.split(/\s+/).filter(Boolean).forEach((cls) => {
+              if (matchesDirty) el.classList.add(cls);
+              else el.classList.remove(cls);
+            });
+          } else if (isRemove) {
+            el.hidden = matchesDirty;
+          } else {
+            el.hidden = !matchesDirty;
+          }
+        });
+      };
+
+      const setupPollDirectives = (root) => {
+        if (!root) return;
+        const candidates = [root, ...root.querySelectorAll('*')];
+        candidates.forEach((el) => {
+          if (!el.attributes || el.hasAttribute('data-raw-poll-bound')) return;
+          for (let i = 0; i < el.attributes.length; i++) {
+            const a = el.attributes[i];
+            if (!a || !a.name) continue;
+            if (a.name.startsWith('raw:poll') || a.name.startsWith('wire:poll')) {
+              el.setAttribute('data-raw-poll-bound', 'true');
+              const parts = a.name.split('.').slice(1);
+              const keepAlive = parts.includes('keep-alive');
+              let intervalMs = 2000;
+              for (const p of parts) {
+                if (p.endsWith('ms')) intervalMs = parseInt(p, 10) || 2000;
+                else if (p.endsWith('s')) intervalMs = (parseFloat(p) || 2) * 1000;
+              }
+              const parsed = parseLiveDirectiveCall(a.value || '$refresh') || { action: '$refresh', params: [] };
+              const timer = setInterval(() => {
+                if (!document.contains(root)) {
+                  clearInterval(timer);
+                  return;
+                }
+                if (!keepAlive && document.visibilityState === 'hidden') return;
+                void sendLiveAction(root, parsed.action, parsed.params).catch(() => {});
+              }, Math.max(100, intervalMs));
+              pollTimers.push(timer);
+              break;
+            }
+          }
+        });
+      };
+
       const registerLiveDomRoots = () => {
         document.querySelectorAll('[raw-live]').forEach((root) => {
           const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
-          if (!cid || registeredRoots.has(cid)) return;
-          registeredRoots.add(cid);
-          liveRuntime.register(cid, { id: cid, status: 'mounted', root });
+          if (!cid) return;
+          if (!registeredRoots.has(cid)) {
+            registeredRoots.add(cid);
+            liveRuntime.register(cid, { id: cid, status: 'mounted', root });
+          }
+          syncEntangledAndCleanState(root, null);
+          setupPollDirectives(root);
         });
       };
       registerLiveDomRoots();
@@ -1205,6 +1495,60 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
         document.dispatchEvent(new CustomEvent('raw:disconnected', { detail: {} }));
       });
 
+      const applyLiveEffects = (sourceRoot, effects) => {
+        if (!effects || typeof effects !== 'object') return;
+        if (Array.isArray(effects.dispatches)) {
+          effects.dispatches.forEach((d) => {
+            if (!d || !d.event) return;
+            document.dispatchEvent(new CustomEvent('raw:event:' + d.event, { detail: d.payload, bubbles: true }));
+            document.dispatchEvent(new CustomEvent(d.event, { detail: d.payload, bubbles: true }));
+            // Also trigger declarative [raw:on:<event>="action"] listeners on mounted components
+            document.querySelectorAll('[raw-live]').forEach((compRoot) => {
+              const cid = compRoot.getAttribute('data-rn-component-id') || compRoot.id;
+              const cname = compRoot.getAttribute('raw-live') || compRoot.getAttribute('raw-name');
+              if (d.to && d.to !== cid && d.to !== cname) return;
+              const candidates = [compRoot, ...compRoot.querySelectorAll('*')];
+              candidates.forEach((el) => {
+                const handlerExpr = el.getAttribute?.('raw:on:' + d.event) || el.getAttribute?.('wire:on:' + d.event) || el.getAttribute?.('data-raw-on-' + d.event);
+                if (!handlerExpr) return;
+                const parsed = parseLiveDirectiveCall(handlerExpr);
+                if (parsed) {
+                  const args = parsed.params.length > 0 ? parsed.params : (d.payload !== undefined ? [d.payload] : []);
+                  void sendLiveAction(compRoot, parsed.action, args).catch(() => {});
+                }
+              });
+            });
+          });
+        }
+        if (effects.redirect && effects.redirect.url) {
+          const ev = new CustomEvent('raw:redirect', { detail: effects.redirect, cancelable: true });
+          document.dispatchEvent(ev);
+          if (!ev.defaultPrevented && !liveFacade.preventRedirect) {
+            window.location.assign(effects.redirect.url);
+          }
+        }
+      };
+
+      // Handle real-time raw:stream chunks pushed over WebSocket before/during actions
+      liveRuntime.connection.on('stream', (payload) => {
+        if (!payload || !payload.target) return;
+        const targetName = String(payload.target);
+        const scope = payload.componentId
+          ? (document.querySelector('[data-rn-component-id="' + payload.componentId + '"]') || document)
+          : document;
+        const streamEls = scope.querySelectorAll('[raw\\:stream="' + targetName + '"],[wire\\:stream="' + targetName + '"],[data-raw-stream="' + targetName + '"]');
+        streamEls.forEach((el) => {
+          const chunk = String(payload.content ?? '');
+          if (payload.replace) {
+            el.textContent = chunk;
+          } else {
+            el.textContent = (el.textContent || '') + chunk;
+          }
+          el.setAttribute('data-raw-stream-cached', el.textContent);
+        });
+        document.dispatchEvent(new CustomEvent('raw:stream', { detail: payload }));
+      });
+
       liveRuntime.on('patched', (result, packet) => {
         const cid = packet?.componentId || packet?.payload?.componentId;
         const root = cid ? document.querySelector('[data-rn-component-id="' + cid + '"],[data-rn-cid="' + cid + '"]') : null;
@@ -1212,6 +1556,12 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
           if (packet.payload.snapshot) root.setAttribute('raw-snapshot', packet.payload.snapshot);
           if (packet.payload.signature) root.setAttribute('raw-signature', packet.payload.signature);
           root.removeAttribute('data-raw-loading');
+          updateLoadingIndicators(root, root.getAttribute('data-raw-last-action') || '', false);
+          syncEntangledAndCleanState(root, packet.payload.state);
+          setupPollDirectives(root);
+        }
+        if (packet?.payload?.effects) {
+          applyLiveEffects(root, packet.payload.effects);
         }
         document.documentElement.setAttribute('data-rawgo-live-patched', 'true');
         document.dispatchEvent(new CustomEvent('raw:live:response', { detail: packet?.payload || {} }));
@@ -1238,6 +1588,8 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
 
         root.setAttribute('data-pending-id', renderId);
         root.setAttribute('data-raw-loading', 'true');
+        root.setAttribute('data-raw-last-action', action);
+        updateLoadingIndicators(root, action, true, Array.isArray(params) ? params : [params]);
         document.dispatchEvent(new CustomEvent('raw:live:action', {
           detail: { cid, action, params, renderId }
         }));
@@ -1258,6 +1610,7 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
           return ackPayload;
         }).catch((err) => {
           root.removeAttribute('data-raw-loading');
+          updateLoadingIndicators(root, action, false, Array.isArray(params) ? params : [params]);
           document.dispatchEvent(new CustomEvent('raw:live:ack', {
             detail: { renderId, error: { message: err?.message || String(err) } }
           }));
@@ -1265,8 +1618,20 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
         });
       };
 
+      const checkLiveConfirm = (el) => {
+        if (!el || !el.getAttribute) return true;
+        const msg = el.getAttribute('raw:confirm') || el.getAttribute('wire:confirm') || el.getAttribute('data-raw-confirm');
+        if (!msg) return true;
+        if (typeof liveFacade.confirmHandler === 'function') {
+          return !!liveFacade.confirmHandler(msg, el);
+        }
+        return typeof window.confirm === 'function' ? window.confirm(msg) : true;
+      };
+
       const liveFacade = {
         runtime: liveRuntime,
+        confirmHandler: null,
+        preventRedirect: false,
         connectionState() {
           return {
             connected: liveRuntime.connection.state === 'open',
@@ -1279,6 +1644,15 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
         },
         action(rootOrId, action, params = [], models = null) {
           return sendLiveAction(rootOrId, action, params, models);
+        },
+        entangle(rootOrId, field, initialVal = undefined) {
+          const root = typeof rootOrId === 'string'
+            ? document.querySelector('[data-rn-component-id="' + rootOrId + '"],[data-rn-cid="' + rootOrId + '"],#' + rootOrId)
+            : rootOrId?.closest?.('[raw-live]') || rootOrId;
+          return root ? ensureEntangledSignal(root, field, initialVal) : null;
+        },
+        signal(field) {
+          return signalsMap.get(field) || null;
         },
         join(room, meta = {}) {
           return liveRuntime.join(room, meta);
@@ -1303,6 +1677,7 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
         if (trigger.tagName === 'A' || trigger.type === 'submit' || trigger.type === 'button') {
           e.preventDefault();
         }
+        if (!checkLiveConfirm(trigger)) return;
         void sendLiveAction(root, parsed.action, parsed.params);
       });
 
@@ -1316,22 +1691,75 @@ import { createLiveRuntime } from '@rawgo/reactive/live';
         const parsed = parseLiveDirectiveCall(expr);
         if (!parsed) return;
         e.preventDefault();
+        if (!checkLiveConfirm(form)) return;
         const formModels = Object.assign(collectLiveModels(root), collectLiveModels(form));
         void sendLiveAction(root, parsed.action, parsed.params, formModels);
       });
 
-      // Event delegation for raw:model.live / wire:model.live (instant input sync) and raw:model / wire:model (on change)
-      const handleModelEvent = (e, isLiveInput) => {
+      // Event delegation for raw:keydown / wire:keydown (.enter, .escape, .space, .up, .down, etc.)
+      document.addEventListener('keydown', (e) => {
         const target = e.target;
-        if (!target || !target.getAttribute) return;
+        if (!target || !target.attributes) return;
         const root = target.closest?.('[raw-live]');
         if (!root) return;
-        const liveModel = target.getAttribute('raw:model.live') || target.getAttribute('wire:model.live') || target.getAttribute('data-raw-model-live');
-        const lazyModel = target.getAttribute('raw:model') || target.getAttribute('wire:model') || target.getAttribute('data-raw-model');
-        const field = isLiveInput ? liveModel : (lazyModel || liveModel);
-        if (!field) return;
-        const val = target.type === 'checkbox' ? !!target.checked : target.value;
-        void sendLiveAction(root, '$set', [field, val]);
+        for (let i = 0; i < target.attributes.length; i++) {
+          const a = target.attributes[i];
+          if (!a || !a.name) continue;
+          if (!a.name.startsWith('raw:keydown') && !a.name.startsWith('wire:keydown')) continue;
+          const mods = a.name.split('.').slice(1);
+          const keyChecks = {
+            enter: () => e.key === 'Enter',
+            escape: () => e.key === 'Escape' || e.key === 'Esc',
+            esc: () => e.key === 'Escape' || e.key === 'Esc',
+            space: () => e.key === ' ' || e.code === 'Space',
+            tab: () => e.key === 'Tab',
+            up: () => e.key === 'ArrowUp',
+            down: () => e.key === 'ArrowDown',
+            left: () => e.key === 'ArrowLeft',
+            right: () => e.key === 'ArrowRight'
+          };
+          const matched = mods.every((m) => (keyChecks[m] ? keyChecks[m]() : true));
+          if (!matched) continue;
+          const parsed = parseLiveDirectiveCall(a.value);
+          if (!parsed) continue;
+          if (mods.includes('prevent') || mods.includes('enter')) e.preventDefault();
+          if (!checkLiveConfirm(target)) return;
+          void sendLiveAction(root, parsed.action, parsed.params);
+          break;
+        }
+      });
+
+      // Event delegation for raw:model* / wire:model* (.live, .debounce.<N>ms, .blur, .lazy, .number)
+      const handleModelEvent = (e, isInputEvent) => {
+        const target = e.target;
+        if (!target || !target.attributes) return;
+        const root = target.closest?.('[raw-live]');
+        if (!root) return;
+        const spec = extractModelSpec(target);
+        if (!spec || !spec.field) return;
+
+        updateDirtyIndicators(root);
+
+        if (isInputEvent) {
+          if (!spec.isLive) return;
+          const val = readInputModelValue(target, spec.isNumber);
+          if (spec.debounceMs > 0) {
+            const prevTimer = debounceTimers.get(target);
+            if (prevTimer) clearTimeout(prevTimer);
+            const nextTimer = setTimeout(() => {
+              debounceTimers.delete(target);
+              void sendLiveAction(root, '$set', [spec.field, readInputModelValue(target, spec.isNumber)]);
+            }, spec.debounceMs);
+            debounceTimers.set(target, nextTimer);
+          } else {
+            void sendLiveAction(root, '$set', [spec.field, val]);
+          }
+        } else {
+          // change/blur event
+          if (spec.isLive && !spec.isBlur) return;
+          const val = readInputModelValue(target, spec.isNumber);
+          void sendLiveAction(root, '$set', [spec.field, val]);
+        }
       };
       document.addEventListener('input', (e) => handleModelEvent(e, true));
       document.addEventListener('change', (e) => handleModelEvent(e, false));

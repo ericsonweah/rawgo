@@ -11,9 +11,9 @@ export class MorphCoordinator {
     this.security = options.security || null;
     this.maxOperations = Math.max(1, Number(options.maxOperations) || 100_000);
     this.maxHtmlBytes = Math.max(1024, Number(options.maxHtmlBytes) || 2 * 1024 * 1024);
-    this.getKey = options.getKey || ((node) => node?.getAttribute?.('data-key') || node?.getAttribute?.('data-rn-key') || node?.id || null);
-    this.permanentSelector = options.permanentSelector || '[data-rn-permanent]';
-    this.ignoreSelector = options.ignoreSelector || '[data-rn-ignore]';
+    this.getKey = options.getKey || ((node) => node?.getAttribute?.('data-key') || node?.getAttribute?.('data-rn-key') || node?.getAttribute?.('raw:key') || node?.getAttribute?.('wire:key') || node?.getAttribute?.('data-raw-key') || node?.id || null);
+    this.permanentSelector = options.permanentSelector || '[data-rn-permanent],[raw\\:permanent],[wire\\:permanent]';
+    this.ignoreSelector = options.ignoreSelector || '[data-rn-ignore],[raw\\:ignore],[wire\\:ignore]';
     this.active = null;
   }
 
@@ -47,11 +47,14 @@ export class MorphCoordinator {
     if (from.nodeType === TEXT) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return; }
     if (from.nodeType !== ELEMENT) return;
     if (from.matches?.(this.ignoreSelector)) return;
+    const ignoreSelf = from.hasAttribute?.('raw:ignore.self') || from.hasAttribute?.('wire:ignore.self') || from.hasAttribute?.('data-rn-ignore-self');
     const preserveLiveControl = isFormControl(from) && options.preserveDirty !== false && (from === operation.preservedControl || from._rnComposing || options.isComposing || from.matches?.(':focus'));
     const liveValue = preserveLiveControl ? from.value : undefined;
     const liveChecked = preserveLiveControl ? from.checked : undefined;
     const liveSelected = preserveLiveControl ? from.selected : undefined;
-    syncAttributes(from, to, options);
+    if (!ignoreSelf) {
+      syncAttributes(from, to, options);
+    }
     if (preserveLiveControl) {
       if ('value' in from) from.value = liveValue;
       if ('checked' in from) from.checked = liveChecked;

@@ -507,6 +507,96 @@ func TestFullStackEndToEndAndNegativePathMatrix(t *testing.T) {
 	if !strings.Contains(patchHTML, `<strong id="live-triage-pulse-count">1</strong>`) || !strings.Contains(patchHTML, "Live pulse #1 acknowledged") {
 		t.Fatalf("expected morphed patchHTML with pulseCount=1, got:\n%s", patchHTML)
 	}
+	if !strings.Contains(patchHTML, `raw:entangle="severityFilter" data-rn-signal="severityFilter"`) {
+		t.Fatalf("expected @entangle('severityFilter') attributes in live HTML, got:\n%s", patchHTML)
+	}
+
+	// 16b. rawgo-live Pillar 1: Live server validation (@error + ariaInvalid over WebSocket without closing socket)
+	if err := wsConn.WriteJSON(realtime.LiveEnvelope{
+		Version:     2,
+		ID:          "live_act_val_err",
+		Type:        "action",
+		ComponentID: "ops-live-triage-console",
+		Generation:  &gen,
+		AckID:       "live_act_val_err",
+		Payload: map[string]any{
+			"action": "submitQuickNote",
+			"models": map[string]any{"quickTitle": "ab"},
+		},
+	}); err != nil {
+		t.Fatalf("WriteJSON submitQuickNote (invalid): %v", err)
+	}
+	if err := wsConn.ReadJSON(&liveAck); err != nil || liveAck.Type != "ack" {
+		t.Fatalf("ReadJSON liveAck (validation): err=%v env=%+v", err, liveAck)
+	}
+	if err := wsConn.ReadJSON(&livePatch); err != nil || livePatch.Type != "patch" {
+		t.Fatalf("ReadJSON livePatch (validation): err=%v env=%+v", err, livePatch)
+	}
+	valPatchPayload, _ := livePatch.Payload.(map[string]any)
+	valPatchHTML, _ := valPatchPayload["html"].(string)
+	if !strings.Contains(valPatchHTML, `Quick note must be at least 3 characters.`) || !strings.Contains(valPatchHTML, `aria-invalid="true"`) {
+		t.Fatalf("expected @error('quickTitle') and aria-invalid=\"true\" in morphed validation patch, got:\n%s", valPatchHTML)
+	}
+
+	// 16c. rawgo-live Pillar 1 + Pillar 3: Valid submitQuickNote clears @error and emits triage:note-added effect
+	if err := wsConn.WriteJSON(realtime.LiveEnvelope{
+		Version:     2,
+		ID:          "live_act_val_ok",
+		Type:        "action",
+		ComponentID: "ops-live-triage-console",
+		Generation:  &gen,
+		AckID:       "live_act_val_ok",
+		Payload: map[string]any{
+			"action": "submitQuickNote",
+			"models": map[string]any{"quickTitle": "WAL checkpoint verified"},
+		},
+	}); err != nil {
+		t.Fatalf("WriteJSON submitQuickNote (valid): %v", err)
+	}
+	if err := wsConn.ReadJSON(&liveAck); err != nil || liveAck.Type != "ack" {
+		t.Fatalf("ReadJSON liveAck (valid note): err=%v env=%+v", err, liveAck)
+	}
+	if err := wsConn.ReadJSON(&livePatch); err != nil || livePatch.Type != "patch" {
+		t.Fatalf("ReadJSON livePatch (valid note): err=%v env=%+v", err, livePatch)
+	}
+	okPatchPayload, _ := livePatch.Payload.(map[string]any)
+	okPatchHTML, _ := okPatchPayload["html"].(string)
+	if strings.Contains(okPatchHTML, `Quick note must be at least 3 characters.`) || !strings.Contains(okPatchHTML, `Quick note recorded: WAL checkpoint verified`) {
+		t.Fatalf("expected cleared validation error and updated note status, got:\n%s", okPatchHTML)
+	}
+	effectsMap, _ := okPatchPayload["effects"].(map[string]any)
+	dispatches, _ := effectsMap["dispatches"].([]any)
+	if len(dispatches) == 0 {
+		t.Fatalf("expected effects.dispatches for triage:note-added, got: %+v", okPatchPayload["effects"])
+	}
+
+	// 16d. rawgo-live Pillar 3: Real-time raw:stream chunks pushed over WebSocket during runDiagnostics
+	if err := wsConn.WriteJSON(realtime.LiveEnvelope{
+		Version:     2,
+		ID:          "live_act_diag",
+		Type:        "action",
+		ComponentID: "ops-live-triage-console",
+		Generation:  &gen,
+		AckID:       "live_act_diag",
+		Payload: map[string]any{
+			"action": "runDiagnostics",
+		},
+	}); err != nil {
+		t.Fatalf("WriteJSON runDiagnostics: %v", err)
+	}
+	var stream1, stream2 realtime.LiveEnvelope
+	if err := wsConn.ReadJSON(&stream1); err != nil || stream1.Type != "stream" {
+		t.Fatalf("expected stream envelope 1, got err=%v env=%+v", err, stream1)
+	}
+	if err := wsConn.ReadJSON(&stream2); err != nil || stream2.Type != "stream" {
+		t.Fatalf("expected stream envelope 2, got err=%v env=%+v", err, stream2)
+	}
+	if err := wsConn.ReadJSON(&liveAck); err != nil || liveAck.Type != "ack" {
+		t.Fatalf("expected ack after stream envelopes, got err=%v env=%+v", err, liveAck)
+	}
+	if err := wsConn.ReadJSON(&livePatch); err != nil || livePatch.Type != "patch" {
+		t.Fatalf("expected patch after stream envelopes, got err=%v env=%+v", err, livePatch)
+	}
 }
 
 func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {

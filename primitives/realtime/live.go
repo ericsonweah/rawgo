@@ -68,6 +68,250 @@ type LiveBroadcaster interface {
 	BroadcastAfterAction(action string) bool
 }
 
+// LiveErrorProvider is an optional interface allowing a component to expose field-level
+// validation errors to its Blade template (@error('field'), ariaInvalid('field')).
+type LiveErrorProvider interface {
+	ValidationErrors() map[string][]string
+}
+
+// LiveValidationError represents field-level validation failures returned by a LiveComponent
+// action or Updated hook. Instead of rejecting the WebSocket packet, LiveHub records the
+// field errors and re-renders the component so @error('field') and ariaInvalid('field') morph
+// into the live DOM.
+type LiveValidationError struct {
+	Fields map[string][]string `json:"fields"`
+}
+
+func (e *LiveValidationError) Error() string {
+	if e == nil || len(e.Fields) == 0 {
+		return "validation failed"
+	}
+	for k, msgs := range e.Fields {
+		if len(msgs) > 0 {
+			return fmt.Sprintf("validation failed on %s: %s", k, msgs[0])
+		}
+	}
+	return "validation failed"
+}
+
+// NewLiveValidationError creates a LiveValidationError for a single field and message.
+func NewLiveValidationError(field, message string) *LiveValidationError {
+	return &LiveValidationError{
+		Fields: map[string][]string{
+			strings.TrimSpace(field): {message},
+		},
+	}
+}
+
+// Add appends a validation error message for field.
+func (e *LiveValidationError) Add(field, message string) *LiveValidationError {
+	if e.Fields == nil {
+		e.Fields = make(map[string][]string)
+	}
+	field = strings.TrimSpace(field)
+	e.Fields[field] = append(e.Fields[field], message)
+	return e
+}
+
+// LiveErrorBag can be embedded into any LiveComponent struct to manage per-field validation
+// errors ($this->addError / $this->resetErrorBag in Livewire).
+type LiveErrorBag struct {
+	bag map[string][]string
+}
+
+// AddError records a validation error message for field on the component.
+func (b *LiveErrorBag) AddError(field, message string) {
+	field = strings.TrimSpace(field)
+	if field == "" || message == "" {
+		return
+	}
+	if b.bag == nil {
+		b.bag = make(map[string][]string)
+	}
+	b.bag[field] = append(b.bag[field], message)
+}
+
+// ClearFieldError removes validation errors for a single field.
+func (b *LiveErrorBag) ClearFieldError(field string) {
+	if b.bag == nil {
+		return
+	}
+	delete(b.bag, strings.TrimSpace(field))
+}
+
+// ClearErrors clears all validation errors on the component.
+func (b *LiveErrorBag) ClearErrors() {
+	b.bag = nil
+}
+
+// HasErrors reports whether any validation error is currently recorded.
+func (b *LiveErrorBag) HasErrors() bool {
+	return len(b.bag) > 0
+}
+
+// ValidationErrors returns a copy of the current field error map.
+func (b *LiveErrorBag) ValidationErrors() map[string][]string {
+	if len(b.bag) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(b.bag))
+	for k, v := range b.bag {
+		out[k] = append([]string(nil), v...)
+	}
+	return out
+}
+
+// LiveDispatchedEvent represents a server-emitted browser or cross-component event.
+type LiveDispatchedEvent struct {
+	Event   string `json:"event"`
+	Payload any    `json:"payload,omitempty"`
+	To      string `json:"to,omitempty"`
+}
+
+// LiveRedirect represents a server-triggered client redirect or SPA View-Transition navigation.
+type LiveRedirect struct {
+	URL      string `json:"url"`
+	Navigate bool   `json:"navigate,omitempty"`
+}
+
+// LiveEffects carries side-effects (dispatched events, redirects) alongside a live action response.
+type LiveEffects struct {
+	Dispatches []LiveDispatchedEvent `json:"dispatches,omitempty"`
+	Redirect   *LiveRedirect         `json:"redirect,omitempty"`
+}
+
+type liveActionScopeKey struct{}
+
+type liveActionScope struct {
+	mu          sync.Mutex
+	session     *liveSession
+	componentID string
+	effects     LiveEffects
+	errors      map[string][]string
+}
+
+func withLiveActionScope(ctx context.Context, sess *liveSession, componentID string) (context.Context, *liveActionScope) {
+	scope := &liveActionScope{
+		session:     sess,
+		componentID: componentID,
+	}
+	return context.WithValue(ctx, liveActionScopeKey{}, scope), scope
+}
+
+func currentLiveActionScope(ctx context.Context) *liveActionScope {
+	if ctx == nil {
+		return nil
+	}
+	sc, _ := ctx.Value(liveActionScopeKey{}).(*liveActionScope)
+	return sc
+}
+
+// EmitLiveEvent queues a browser CustomEvent ("raw:event:<event>" and "<event>") to be dispatched
+// on the client when the current LiveComponent action completes.
+func EmitLiveEvent(ctx context.Context, event string, payload any) {
+	EmitLiveEventTo(ctx, "", event, payload)
+}
+
+// EmitLiveEventTo queues an event targeted at a specific live component name or ID (or all if to == "").
+func EmitLiveEventTo(ctx context.Context, to, event string, payload any) {
+	sc := currentLiveActionScope(ctx)
+	event = strings.TrimSpace(event)
+	if sc == nil || event == "" {
+		return
+	}
+	sc.mu.Lock()
+	sc.effects.Dispatches = append(sc.effects.Dispatches, LiveDispatchedEvent{
+		Event:   event,
+		Payload: payload,
+		To:      strings.TrimSpace(to),
+	})
+	sc.mu.Unlock()
+}
+
+// RedirectLive instructs the client to redirect (or View-Transition navigate if navigate == true)
+// to url after the current LiveComponent action completes.
+func RedirectLive(ctx context.Context, url string, navigate bool) {
+	sc := currentLiveActionScope(ctx)
+	url = strings.TrimSpace(url)
+	if sc == nil || url == "" {
+		return
+	}
+	sc.mu.Lock()
+	sc.effects.Redirect = &LiveRedirect{
+		URL:      url,
+		Navigate: navigate,
+	}
+	sc.mu.Unlock()
+}
+
+// StreamLive immediately pushes a LiveProtocol v2 "stream" frame over the active WebSocket
+// connection into any element matching [raw:stream="<target>"] / [wire:stream="<target>"]
+// BEFORE the action finishes executing.
+func StreamLive(ctx context.Context, target, content string, replace bool) error {
+	sc := currentLiveActionScope(ctx)
+	target = strings.TrimSpace(target)
+	if sc == nil || sc.session == nil || target == "" {
+		return nil
+	}
+	return sc.session.sendEnvelope(LiveEnvelope{
+		Type:        "stream",
+		ComponentID: sc.componentID,
+		Payload: map[string]any{
+			"componentId": sc.componentID,
+			"target":      target,
+			"content":     content,
+			"replace":     replace,
+		},
+	})
+}
+
+// AddLiveError records a field-level validation error in the current LiveComponent action scope.
+func AddLiveError(ctx context.Context, field, message string) {
+	sc := currentLiveActionScope(ctx)
+	field = strings.TrimSpace(field)
+	if sc == nil || field == "" || message == "" {
+		return
+	}
+	sc.mu.Lock()
+	if sc.errors == nil {
+		sc.errors = make(map[string][]string)
+	}
+	sc.errors[field] = append(sc.errors[field], message)
+	sc.mu.Unlock()
+}
+
+// LiveComponentBase is an optional embeddable base struct for LiveComponent implementations,
+// providing ergonomic methods for validation errors (AddError, ClearErrors), browser/component
+// event emission (Emit, EmitTo), redirects (Redirect, Navigate), and real-time token streaming (Stream).
+type LiveComponentBase struct {
+	LiveErrorBag `json:"-" live:"-"`
+}
+
+// Emit dispatches a browser and cross-component event from a LiveComponent action.
+func (b *LiveComponentBase) Emit(ctx context.Context, event string, payload any) {
+	EmitLiveEvent(ctx, event, payload)
+}
+
+// EmitTo dispatches an event targeted at a specific LiveComponent name or ID.
+func (b *LiveComponentBase) EmitTo(ctx context.Context, to, event string, payload any) {
+	EmitLiveEventTo(ctx, to, event, payload)
+}
+
+// Redirect triggers a client redirect after the action finishes.
+func (b *LiveComponentBase) Redirect(ctx context.Context, url string) {
+	RedirectLive(ctx, url, false)
+}
+
+// Navigate triggers a SPA View-Transition navigation after the action finishes.
+func (b *LiveComponentBase) Navigate(ctx context.Context, url string) {
+	RedirectLive(ctx, url, true)
+}
+
+// Stream pushes an immediate streaming chunk to [raw:stream="<target>"] over the WebSocket.
+func (b *LiveComponentBase) Stream(ctx context.Context, target, content string, replace bool) error {
+	return StreamLive(ctx, target, content, replace)
+}
+
 // LiveComponentFactory instantiates a new zero/default instance of a LiveComponent.
 type LiveComponentFactory func() LiveComponent
 
@@ -115,6 +359,7 @@ type mountedInstance struct {
 	name       string
 	comp       LiveComponent
 	props      map[string]any
+	errors     map[string][]string
 	generation int
 	sequence   uint64
 }
@@ -309,7 +554,7 @@ func (h *LiveHub) renderInstance(ctx context.Context, inst *mountedInstance) (fu
 		return "", nil, "", "", err
 	}
 
-	viewData := buildComponentViewData(inst.comp, state, inst.id, inst.name)
+	viewData := buildComponentViewData(inst.comp, state, inst.errors, inst.id, inst.name)
 	h.mu.RLock()
 	renderer := h.renderer
 	h.mu.RUnlock()
@@ -621,10 +866,29 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 	var actionResult any
 	var actionErr error
 
+	actionCtx, actionScope := withLiveActionScope(ctx, s, inst.id)
+
+	// Reset or scope validation errors before running the new action
+	if clearer, ok := inst.comp.(interface{ ClearErrors() }); ok && actionName != "$set" && actionName != "set" {
+		clearer.ClearErrors()
+		inst.errors = nil
+	} else if (actionName == "$set" || actionName == "set") && len(params) >= 1 {
+		if field, ok := params[0].(string); ok {
+			if fieldClearer, ok := inst.comp.(interface{ ClearFieldError(string) }); ok {
+				fieldClearer.ClearFieldError(field)
+			}
+			if inst.errors != nil {
+				delete(inst.errors, strings.TrimSpace(field))
+			}
+		}
+	} else {
+		inst.errors = nil
+	}
+
 	// Apply any client model updates sent alongside the action (e.g. form fields or raw:model)
 	if models, ok := payloadMap["models"].(map[string]any); ok && len(models) > 0 {
 		for field, val := range models {
-			if err := setComponentField(ctx, inst.comp, field, val); err != nil {
+			if err := setComponentField(actionCtx, inst.comp, field, val); err != nil {
 				actionErr = err
 				break
 			}
@@ -634,18 +898,34 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 			if strings.HasPrefix(field, "__") {
 				continue
 			}
-			_ = setComponentField(ctx, inst.comp, field, val)
+			_ = setComponentField(actionCtx, inst.comp, field, val)
 		}
 	}
 
 	if actionErr == nil {
-		actionResult, actionErr = invokeComponentAction(ctx, inst.comp, actionName, params)
+		actionResult, actionErr = invokeComponentAction(actionCtx, inst.comp, actionName, params)
+	}
+
+	// Check if actionErr is a field-level LiveValidationError (which re-renders with @error instead of failing the socket)
+	var valErr *LiveValidationError
+	if actionErr != nil && errors.As(actionErr, &valErr) {
+		mergeValidationErrors(&inst.errors, valErr.Fields)
+		actionErr = nil
 	}
 	if actionErr != nil {
 		inst.mu.Unlock()
 		s.sendActionError(env, renderID, "LIVE_ACTION_FAILED", 400, actionErr.Error())
 		return
 	}
+
+	// Collect any field errors recorded via LiveErrorBag or AddLiveError(ctx, ...)
+	if ep, ok := inst.comp.(LiveErrorProvider); ok {
+		mergeValidationErrors(&inst.errors, ep.ValidationErrors())
+	}
+	actionScope.mu.Lock()
+	mergeValidationErrors(&inst.errors, actionScope.errors)
+	effects := actionScope.effects
+	actionScope.mu.Unlock()
 
 	inst.sequence++
 	if env.Generation != nil && *env.Generation > inst.generation {
@@ -654,11 +934,14 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 	seq := inst.sequence
 	gen := inst.generation
 
-	fullHTML, newState, newSnap, newSig, renderErr := s.hub.renderInstance(ctx, inst)
+	fullHTML, newState, newSnap, newSig, renderErr := s.hub.renderInstance(actionCtx, inst)
 	compName := inst.name
+	currentErrors := copyErrorsMap(inst.errors)
 	shouldBroadcast := false
-	if bc, ok := inst.comp.(LiveBroadcaster); ok {
-		shouldBroadcast = bc.BroadcastAfterAction(actionName)
+	if len(currentErrors) == 0 {
+		if bc, ok := inst.comp.(LiveBroadcaster); ok {
+			shouldBroadcast = bc.BroadcastAfterAction(actionName)
+		}
 	}
 	inst.mu.Unlock()
 
@@ -672,6 +955,38 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 		ackID = env.ID
 	}
 
+	ackPayload := map[string]any{
+		"ok":          len(currentErrors) == 0,
+		"componentId": inst.id,
+		"action":      actionName,
+		"renderId":    renderID,
+		"result":      actionResult,
+		"state":       newState,
+		"snapshot":    newSnap,
+		"signature":   newSig,
+		"sequence":    seq,
+		"generation":  gen,
+	}
+	patchPayload := map[string]any{
+		"componentId": inst.id,
+		"name":        compName,
+		"html":        fullHTML,
+		"state":       newState,
+		"snapshot":    newSnap,
+		"signature":   newSig,
+		"renderId":    renderID,
+		"generation":  gen,
+		"sequence":    seq,
+	}
+	if len(currentErrors) > 0 {
+		ackPayload["errors"] = currentErrors
+		patchPayload["errors"] = currentErrors
+	}
+	if len(effects.Dispatches) > 0 || effects.Redirect != nil {
+		ackPayload["effects"] = effects
+		patchPayload["effects"] = effects
+	}
+
 	// 1. Send ACK envelope (note: Sequence is nil on ACK so LiveConnection sequence guard reserves Sequence for PATCH)
 	_ = s.sendEnvelope(LiveEnvelope{
 		Type:        "ack",
@@ -679,18 +994,7 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 		Generation:  &gen,
 		AckID:       ackID,
 		TraceID:     env.TraceID,
-		Payload: map[string]any{
-			"ok":          true,
-			"componentId": inst.id,
-			"action":      actionName,
-			"renderId":    renderID,
-			"result":      actionResult,
-			"state":       newState,
-			"snapshot":    newSnap,
-			"signature":   newSig,
-			"sequence":    seq,
-			"generation":  gen,
-		},
+		Payload:     ackPayload,
 	})
 
 	// 2. Send PATCH envelope with the morphed HTML, new signed snapshot, and monotonic sequence
@@ -701,17 +1005,7 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 		Generation:  &gen,
 		Sequence:    &seq,
 		TraceID:     env.TraceID,
-		Payload: map[string]any{
-			"componentId": inst.id,
-			"name":        compName,
-			"html":        fullHTML,
-			"state":       newState,
-			"snapshot":    newSnap,
-			"signature":   newSig,
-			"renderId":    renderID,
-			"generation":  gen,
-			"sequence":    seq,
-		},
+		Payload:     patchPayload,
 	})
 
 	// 3. If the component opts into multi-user broadcast, push fresh patches to all other connected sessions
@@ -939,6 +1233,16 @@ func invokeComponentAction(ctx context.Context, comp LiveComponent, action strin
 		"HandleAction":         true,
 		"Rooms":                true,
 		"BroadcastAfterAction": true,
+		"ValidationErrors":     true,
+		"AddError":             true,
+		"ClearErrors":          true,
+		"ClearFieldError":      true,
+		"HasErrors":            true,
+		"Emit":                 true,
+		"EmitTo":               true,
+		"Redirect":             true,
+		"Navigate":             true,
+		"Stream":               true,
 	}
 
 	rv := reflect.ValueOf(comp)
@@ -1205,8 +1509,8 @@ func applyStateMapToComponent(comp LiveComponent, state map[string]any) error {
 	return nil
 }
 
-func buildComponentViewData(comp LiveComponent, state map[string]any, compID, compName string) map[string]any {
-	data := make(map[string]any, len(state)*2+4)
+func buildComponentViewData(comp LiveComponent, state map[string]any, compErrors map[string][]string, compID, compName string) map[string]any {
+	data := make(map[string]any, len(state)*2+6)
 	for k, v := range state {
 		data[k] = v
 	}
@@ -1224,10 +1528,45 @@ func buildComponentViewData(comp LiveComponent, state map[string]any, compID, co
 			}
 		}
 	}
+	errs := copyErrorsMap(compErrors)
+	if ep, ok := comp.(LiveErrorProvider); ok {
+		mergeValidationErrors(&errs, ep.ValidationErrors())
+	}
+	if errs == nil {
+		errs = make(map[string][]string)
+	}
+	data["Errors"] = errs
+	data["errors"] = errs
 	data["__liveId"] = compID
 	data["__liveName"] = compName
 	data["componentId"] = compID
 	return data
+}
+
+func mergeValidationErrors(dst *map[string][]string, src map[string][]string) {
+	if len(src) == 0 {
+		return
+	}
+	if *dst == nil {
+		*dst = make(map[string][]string, len(src))
+	}
+	for k, msgs := range src {
+		if len(msgs) == 0 {
+			continue
+		}
+		(*dst)[k] = append((*dst)[k], msgs...)
+	}
+}
+
+func copyErrorsMap(src map[string][]string) map[string][]string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(src))
+	for k, msgs := range src {
+		out[k] = append([]string(nil), msgs...)
+	}
+	return out
 }
 
 func fieldJSONName(sf reflect.StructField) string {

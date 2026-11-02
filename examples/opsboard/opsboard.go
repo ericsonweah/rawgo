@@ -185,13 +185,15 @@ func NewApp(cfg *config.Config, logWriter io.Writer) (*mvc.App, error) {
 // OpsBoard dashboard via @live('ops-live-triage'). It combines Livewire-style server state
 // and HMAC-signed snapshots with Phoenix LiveView-style persistent WebSockets and @rawgo/reactive DOM morphing.
 type OpsLiveTriage struct {
-	app            *mvc.App         `live:"-"`
-	SeverityFilter string           `json:"severityFilter"`
-	ShowResolved   bool             `json:"showResolved"`
-	PulseCount     int              `json:"pulseCount"`
-	MatchingCount  int              `json:"matchingCount"`
-	LastAction     string           `json:"lastAction"`
-	Incidents      []map[string]any `json:"incidents"`
+	realtime.LiveComponentBase `json:"-" live:"-"`
+	app                        *mvc.App         `live:"-"`
+	SeverityFilter             string           `json:"severityFilter"`
+	ShowResolved               bool             `json:"showResolved"`
+	PulseCount                 int              `json:"pulseCount"`
+	MatchingCount              int              `json:"matchingCount"`
+	QuickTitle                 string           `json:"quickTitle"`
+	LastAction                 string           `json:"lastAction"`
+	Incidents                  []map[string]any `json:"incidents"`
 }
 
 func (c *OpsLiveTriage) View() string {
@@ -233,6 +235,26 @@ func (c *OpsLiveTriage) IncrementPulse(ctx context.Context, step int) error {
 	}
 	c.PulseCount += step
 	c.LastAction = fmt.Sprintf("Live pulse #%d acknowledged", c.PulseCount)
+	return c.reloadIncidents(ctx)
+}
+
+func (c *OpsLiveTriage) SubmitQuickNote(ctx context.Context) error {
+	note := strings.TrimSpace(c.QuickTitle)
+	if len(note) < 3 {
+		return realtime.NewLiveValidationError("quickTitle", "Quick note must be at least 3 characters.")
+	}
+	c.QuickTitle = ""
+	c.PulseCount++
+	c.LastAction = "Quick note recorded: " + note
+	c.Emit(ctx, "triage:note-added", map[string]any{"note": note, "pulse": c.PulseCount})
+	return c.reloadIncidents(ctx)
+}
+
+func (c *OpsLiveTriage) RunDiagnostics(ctx context.Context) error {
+	_ = c.Stream(ctx, "triage-diag-stream", "[1/2] Checking WAL & SLA queues...\n", true)
+	_ = c.Stream(ctx, "triage-diag-stream", "[2/2] All realtime channels healthy.", false)
+	c.LastAction = "Diagnostics complete"
+	c.Emit(ctx, "triage:diagnostics-complete", map[string]any{"healthy": true})
 	return c.reloadIncidents(ctx)
 }
 

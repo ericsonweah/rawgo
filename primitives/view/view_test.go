@@ -409,6 +409,8 @@ func TestBladeLiveDirectivesAndFragmentRender(t *testing.T) {
 @live('counter', ['start' => 7])
 @livewire('counter', ['start' => 9])
 <x-live:counter :start="11" />
+<span @entangle('severityFilter')></span>
+<span @entangle('liveCount', true)></span>
 @endsection
 `); err != nil {
 		t.Fatalf("RegisterPage blade/live-demo: %v", err)
@@ -425,6 +427,8 @@ func TestBladeLiveDirectivesAndFragmentRender(t *testing.T) {
 		`Count: <strong>7</strong>`,
 		`Count: <strong>9</strong>`,
 		`Count: <strong>11</strong>`,
+		`raw:entangle="severityFilter" data-rn-signal="severityFilter"`,
+		`raw:entangle.live="liveCount" data-rn-signal="liveCount"`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in @live rendered output:\n%s", want, out)
