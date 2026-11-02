@@ -183,15 +183,20 @@ func (am *AssetManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Engine compiles and renders server-side html/template layouts, pages, partials,
-// and progressive enhancement fragments with strict context-aware HTML escaping.
+// Engine compiles and renders server-side Blade and html/template layouts, pages,
+// components, partials, and progressive enhancement fragments with strict context-aware HTML escaping.
 type Engine struct {
-	mu       sync.RWMutex
-	layout   string
-	partials map[string]string
-	pages    map[string]*template.Template
-	assets   *AssetManager
-	funcs    template.FuncMap
+	mu          sync.RWMutex
+	layout      string
+	layouts     map[string]string
+	partials    map[string]string
+	components  map[string]string
+	directives  map[string]CustomDirectiveFunc
+	pages       map[string]*template.Template
+	bladePages  map[string]string
+	isBladePage map[string]bool
+	assets      *AssetManager
+	funcs       template.FuncMap
 }
 
 // NewEngine creates a View Engine linked with assets (or a default AssetManager if nil).
@@ -200,10 +205,15 @@ func NewEngine(assets *AssetManager, extraFuncs template.FuncMap) *Engine {
 		assets = NewAssetManager("/assets")
 	}
 	e := &Engine{
-		partials: make(map[string]string),
-		pages:    make(map[string]*template.Template),
-		assets:   assets,
-		funcs:    make(template.FuncMap),
+		layouts:     make(map[string]string),
+		partials:    make(map[string]string),
+		components:  make(map[string]string),
+		directives:  make(map[string]CustomDirectiveFunc),
+		pages:       make(map[string]*template.Template),
+		bladePages:  make(map[string]string),
+		isBladePage: make(map[string]bool),
+		assets:      assets,
+		funcs:       make(template.FuncMap),
 	}
 	for k, v := range e.defaultFuncs() {
 		e.funcs[k] = v
@@ -268,11 +278,27 @@ func (e *Engine) defaultFuncs() template.FuncMap {
 	}
 }
 
-// SetLayout sets the base layout template source (which should define "layout" or render {{template "content" .}}).
+// SetLayout sets the base layout template source (supports both Blade @yield('content')
+// and Go html/template {{template "content" .}}).
 func (e *Engine) SetLayout(layoutSource string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.layout = layoutSource
+	e.layouts["layout"] = layoutSource
+	e.layouts["layouts.app"] = layoutSource
+	e.layouts["layouts/app"] = layoutSource
+}
+
+// RegisterLayout registers a named Blade layout (e.g. "layouts.app" for @extends('layouts.app')).
+func (e *Engine) RegisterLayout(name, layoutSource string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.layouts[name] = layoutSource
+	slash := strings.ReplaceAll(name, ".", "/")
+	e.layouts[slash] = layoutSource
+	if e.layout == "" {
+		e.layout = layoutSource
+	}
 }
 
 // RegisterPartial registers a reusable partial template snippet by name.
@@ -280,12 +306,73 @@ func (e *Engine) RegisterPartial(name, source string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.partials[name] = source
+	slash := strings.ReplaceAll(name, ".", "/")
+	e.partials[slash] = source
+}
+
+// RegisterComponent registers a Blade component template (for <x-name> or @component('name')).
+func (e *Engine) RegisterComponent(name, source string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	clean := strings.TrimPrefix(strings.TrimSpace(name), "x-")
+	clean = strings.TrimPrefix(clean, "components.")
+	clean = strings.TrimPrefix(clean, "components/")
+	slash := strings.ReplaceAll(clean, ".", "/")
+	e.components[clean] = source
+	e.components[slash] = source
+	e.components["components/"+slash] = source
+	e.components["components."+strings.ReplaceAll(slash, "/", ".")] = source
+}
+
+// Directive registers a custom Blade directive (@name(...)) on the Engine
+// (isomorphic with VanillaBlade.directive(name, fn) in @rawgo/reactive).
+func (e *Engine) Directive(name string, fn CustomDirectiveFunc) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.directives[strings.TrimPrefix(strings.TrimSpace(name), "@")] = fn
+}
+
+func (e *Engine) lookupDirective(name string) (CustomDirectiveFunc, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	fn, ok := e.directives[name]
+	return fn, ok
+}
+
+func (e *Engine) lookupBladeView(name string) (string, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	clean := strings.TrimSpace(name)
+	slash := strings.ReplaceAll(clean, ".", "/")
+	for _, cand := range []string{clean, slash} {
+		if src, ok := e.components[cand]; ok {
+			return src, true
+		}
+		if src, ok := e.partials[cand]; ok {
+			return src, true
+		}
+		if src, ok := e.layouts[cand]; ok {
+			return src, true
+		}
+		if src, ok := e.bladePages[cand]; ok {
+			return src, true
+		}
+	}
+	return "", false
 }
 
 // RegisterPage compiles a named page template combined with the current layout and partials.
+// Pages using Blade syntax (@directives, <x-...> components, {!! ... !!}, etc.) are compiled
+// with the isomorphic Blade engine; legacy Go html/template pages remain supported as well.
 func (e *Engine) RegisterPage(name, pageSource string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
+	e.bladePages[name] = pageSource
+	if isBladeTemplate(pageSource) || isBladeTemplate(e.layout) {
+		e.isBladePage[name] = true
+		return nil
+	}
 
 	root := template.New("layout").Funcs(e.funcs)
 	if e.layout != "" {
@@ -294,6 +381,9 @@ func (e *Engine) RegisterPage(name, pageSource string) error {
 		}
 	}
 	for pName, pSrc := range e.partials {
+		if isBladeTemplate(pSrc) {
+			continue
+		}
 		if _, err := root.New(pName).Parse(pSrc); err != nil {
 			return fmt.Errorf("view: parse partial %q: %w", pName, err)
 		}
@@ -313,23 +403,48 @@ func (e *Engine) RegisterPage(name, pageSource string) error {
 
 // Render executes the named page template into a buffer first (so template errors
 // never write partial HTML with a 200 status) and writes the result to w.
-// If r carries the "X-RawGo-Fragment" header matching a defined sub-template block,
+// If r carries the "X-RawGo-Fragment" header matching a defined @fragment, @section, or block,
 // only that fragment block is rendered for progressive enhancement swaps.
 func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, pageName string, data any) error {
 	e.mu.RLock()
-	tmpl, ok := e.pages[pageName]
+	useBlade := e.isBladePage[pageName]
+	bladeSrc, hasBlade := e.bladePages[pageName]
+	tmpl, hasGoTmpl := e.pages[pageName]
 	e.mu.RUnlock()
-	if !ok {
+
+	frag := ""
+	if r != nil {
+		frag = strings.TrimSpace(r.Header.Get("X-RawGo-Fragment"))
+	}
+
+	if useBlade && hasBlade {
+		out, err := e.renderBladeSource(bladeSrc, frag, data)
+		if err != nil {
+			return err
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(status)
+		_, err = w.Write([]byte(out))
+		return err
+	}
+
+	if !hasGoTmpl {
+		if hasBlade {
+			out, err := e.renderBladeSource(bladeSrc, frag, data)
+			if err != nil {
+				return err
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(status)
+			_, err = w.Write([]byte(out))
+			return err
+		}
 		return fmt.Errorf("%w: %s", ErrTemplateNotFound, pageName)
 	}
 
 	targetBlock := "layout"
-	if r != nil {
-		if frag := strings.TrimSpace(r.Header.Get("X-RawGo-Fragment")); frag != "" {
-			if tmpl.Lookup(frag) != nil {
-				targetBlock = frag
-			}
-		}
+	if frag != "" && tmpl.Lookup(frag) != nil {
+		targetBlock = frag
 	}
 
 	var buf bytes.Buffer

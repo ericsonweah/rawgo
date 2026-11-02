@@ -197,3 +197,190 @@ func TestReactiveIsomorphicStateImportMapAndModuleDirHandler(t *testing.T) {
 		}
 	}
 }
+
+func TestIsomorphicBladeEngineGrammarDirectivesComponentsAndLayouts(t *testing.T) {
+	assets := view.NewAssetManager("/assets")
+	eng := view.NewEngine(assets, nil)
+
+	// Custom directive matching VanillaBlade.directive('upper', ...)
+	eng.Directive("upper", func(args string, eval func(expr string) (any, error)) (string, error) {
+		v, err := eval(args)
+		if err != nil {
+			return "", err
+		}
+		return strings.ToUpper(strings.TrimSpace(v.(string))), nil
+	})
+
+	// 1. Quotes & braces inside interpolation, raw {!! !!}, comments {{-- --}}, escapes @@ and @{{
+	ctx := map[string]any{
+		"name":  "Blade",
+		"user":  map[string]any{"isAdmin": true, "name": "O'Conner"},
+		"items": []string{"A", "B", "C"},
+		"empty": []string{},
+		"html":  "<strong>Bold</strong>",
+		"count": 5,
+		"role":  "editor",
+	}
+
+	out, err := eng.RenderBladeString(`{{-- comment --}}Hello {{ $name }} | {{ "{ }" }} | {!! $html !!} | @@admin | @{{ raw }} | alice@ops.rawgo.local | @upper($name)`, ctx)
+	if err != nil {
+		t.Fatalf("RenderBladeString basic: %v", err)
+	}
+	if !strings.Contains(out, "Hello Blade") ||
+		!strings.Contains(out, "| { } |") ||
+		!strings.Contains(out, "| <strong>Bold</strong> |") ||
+		!strings.Contains(out, "| @admin |") ||
+		!strings.Contains(out, "| {{ raw }} |") ||
+		!strings.Contains(out, "alice@ops.rawgo.local") ||
+		!strings.Contains(out, "| BLADE") ||
+		strings.Contains(out, "comment") {
+		t.Fatalf("unexpected basic Blade output: %s", out)
+	}
+
+	// Default interpolation escapes HTML
+	escapedOut, err := eng.RenderBladeString(`{{ $html }}`, ctx)
+	if err != nil {
+		t.Fatalf("RenderBladeString escape: %v", err)
+	}
+	if escapedOut != "&lt;strong&gt;Bold&lt;/strong&gt;" {
+		t.Fatalf("expected escaped HTML, got %q", escapedOut)
+	}
+
+	// 2. Control structures: @if/@elseif/@else, @unless, @isset, @empty, @switch/@case, @foreach ($loop), @forelse
+	ctrlTpl := `
+@if(user->isAdmin && count > 2) Admin @else Guest @endif
+|@unless(count > 10) UnderTen @endunless
+|@isset($user.name) HasName @endisset
+|@empty($empty) IsEmpty @endempty
+|@switch($role)@case('admin') RoleAdmin @break@case('editor') RoleEditor @break@default RoleOther @endswitch
+|@foreach($items as $idx => $item){{ $loop.iteration }}:{{ $idx }}={{ $item }}{{ $loop.last ? '' : ',' }}@endforeach
+|@forelse($empty as $x){{ $x }}@empty NoItems @endforelse`
+
+	ctrlOut, err := eng.RenderBladeString(ctrlTpl, ctx)
+	if err != nil {
+		t.Fatalf("RenderBladeString control flow: %v", err)
+	}
+	compact := strings.ReplaceAll(strings.ReplaceAll(ctrlOut, "\n", ""), " ", "")
+	wantCompact := "Admin|UnderTen|HasName|IsEmpty|RoleEditor|1:0=A,2:1=B,3:2=C|NoItems"
+	if compact != wantCompact {
+		t.Fatalf("control flow output = %q, want %q", compact, wantCompact)
+	}
+
+	// 3. Components (<x-alert>, <x-slot>), @props, $attributes.merge, @class, @style, @island, @once, @verbatim, @macro/@call
+	eng.RegisterComponent("alert", `
+@props(['type' => 'info', 'dismissible' => false])
+<div {{ $attributes->merge(['class' => 'alert alert-' + $type]) }}>
+  @hasslot('title')<h4>{{ $title }}</h4>@endhasslot
+  <div class="body">{{ $slot }}</div>
+</div>`)
+
+	compTpl := `
+<x-alert type="danger" id="main-alert" class="mb-4">
+  <x-slot name="title">Critical Alert</x-slot>
+  Database replica lag detected.
+</x-alert>
+<span @class(['badge', 'badge-danger' => user.isAdmin, 'hidden' => false]) @style(['font-weight: bold' => true, 'display: none' => false])>Tag</span>
+@island('metrics-widget').fallback('<span>Loading...</span>')
+@macro('pill', '$label')<em class="pill">{{ $label }}</em>@endmacro
+@call(pill('P1'))
+@verbatim{{ untouched }}@endverbatim`
+
+	compOut, err := eng.RenderBladeString(compTpl, ctx)
+	if err != nil {
+		t.Fatalf("RenderBladeString components: %v", err)
+	}
+	for _, snippet := range []string{
+		`class="alert alert-danger mb-4"`,
+		`id="main-alert"`,
+		`<h4>Critical Alert</h4>`,
+		`<div class="body">Database replica lag detected.</div>`,
+		`class="badge badge-danger"`,
+		`style="font-weight: bold"`,
+		`<div data-rn-island="metrics-widget"><span>Loading...</span></div>`,
+		`<em class="pill">P1</em>`,
+		`{{ untouched }}`,
+	} {
+		if !strings.Contains(compOut, snippet) {
+			t.Errorf("missing expected snippet %q in component output:\n%s", snippet, compOut)
+		}
+	}
+
+	// 4. Layouts (@extends, @section, @yield, @parent, @push, @stack) + Forms (@csrf, @method, @error) + X-RawGo-Fragment
+	eng.RegisterLayout("layouts.app", `<!DOCTYPE html>
+<html>
+<head>
+  <title>@yield('title', 'Default Title')</title>
+  @stack('head')
+</head>
+<body>
+  <aside>@section('sidebar')ParentSidebar@show</aside>
+  <main>@yield('content')</main>
+</body>
+</html>`)
+
+	err = eng.RegisterPage("blade/incidents", `
+@extends('layouts.app')
+@section('title', $Title)
+@push('head')
+<meta name="x-blade" content="ready">
+@endpush
+@section('sidebar')
+@parent + ChildSidebar
+@endsection
+@section('content')
+<form method="POST" action="/incidents">
+  @csrf
+  @method('PATCH')
+  <input type="text" name="title" value="{{ old('title', '') }}" {{ ariaInvalid('title') }}>
+  @error('title')
+    <span class="err">{{ $message }}</span>
+  @enderror
+  @fragment('TableFragment')
+    <div id="only-frag">Fragment Payload: {{ $Title }}</div>
+  @endfragment
+</form>
+@endsection`)
+	if err != nil {
+		t.Fatalf("RegisterPage blade/incidents: %v", err)
+	}
+
+	pd := view.PageData{
+		Title:     "OpsBoard <Blade>",
+		CSRFToken: "tok-123",
+		Errors:    map[string][]string{"title": {"Title is too short"}},
+		Old:       map[string]string{"title": "Bad"},
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/blade/incidents", nil)
+	if err := eng.Render(rec, req, http.StatusOK, "blade/incidents", pd); err != nil {
+		t.Fatalf("Render blade/incidents: %v", err)
+	}
+	fullHTML := rec.Body.String()
+	for _, want := range []string{
+		`<title>OpsBoard &lt;Blade&gt;</title>`,
+		`<meta name="x-blade" content="ready">`,
+		`ParentSidebar + ChildSidebar`,
+		`<input type="hidden" name="_csrf" value="tok-123">`,
+		`<input type="hidden" name="_method" value="PATCH">`,
+		`value="Bad"`,
+		`aria-invalid="true"`,
+		`<span class="err">Title is too short</span>`,
+	} {
+		if !strings.Contains(fullHTML, want) {
+			t.Errorf("missing %q in rendered Blade layout page:\n%s", want, fullHTML)
+		}
+	}
+
+	// Fragment swap via X-RawGo-Fragment
+	fragReq := httptest.NewRequest(http.MethodGet, "/blade/incidents", nil)
+	fragReq.Header.Set("X-RawGo-Fragment", "TableFragment")
+	fragRec := httptest.NewRecorder()
+	if err := eng.Render(fragRec, fragReq, http.StatusOK, "blade/incidents", pd); err != nil {
+		t.Fatalf("Render Blade fragment: %v", err)
+	}
+	if strings.Contains(fragRec.Body.String(), "<!DOCTYPE html>") || !strings.Contains(fragRec.Body.String(), `<div id="only-frag">Fragment Payload: OpsBoard &lt;Blade&gt;</div>`) {
+		t.Errorf("unexpected Blade fragment output: %s", fragRec.Body.String())
+	}
+}
+

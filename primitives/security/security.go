@@ -784,6 +784,9 @@ func (c *CSRFProtector) Middleware(next http.Handler) http.Handler {
 				_ = r.ParseForm()
 			}
 			submitted = strings.TrimSpace(r.FormValue(c.formField))
+			if submitted == "" && c.formField != "_token" {
+				submitted = strings.TrimSpace(r.FormValue("_token"))
+			}
 		}
 		if submitted == "" || !c.validSignedToken(submitted) || subtle.ConstantTimeCompare([]byte(submitted), []byte(cookieToken)) != 1 {
 			c.errorHandler(w, r, ErrCSRFInvalid)
