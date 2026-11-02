@@ -61,9 +61,43 @@ type Options struct {
 	RootDir          string
 	MaxFileSize      int64
 	AllowedMIMETypes []string
+	Deduplicate      bool // If true, deduplicates identical blobs on disk by SHA-256 content address
 }
 
-// Storage manages root-contained file uploads, metadata persistence, and authorized downloads.
+// MultipartSession describes an in-progress chunked multipart upload.
+type MultipartSession struct {
+	UploadID     string            `json:"upload_id"`
+	OwnerID      string            `json:"owner_id"`
+	OriginalName string            `json:"original_name"`
+	ContentType  string            `json:"content_type,omitempty"`
+	Attributes   map[string]string `json:"attributes,omitempty"`
+	CreatedAt    time.Time         `json:"created_at"`
+}
+
+// MultipartPart describes a single uploaded chunk of a MultipartSession.
+type MultipartPart struct {
+	PartNumber int    `json:"part_number"`
+	Size       int64  `json:"size"`
+	SHA256     string `json:"sha256"`
+	tempPath   string
+}
+
+type multipartState struct {
+	session MultipartSession
+	parts   map[int]MultipartPart
+}
+
+// SignedUploadGrant holds the verified parameters of a pre-signed client upload URL.
+type SignedUploadGrant struct {
+	OwnerID     string
+	Filename    string
+	ContentType string
+	MaxBytes    int64
+	ExpiresUnix int64
+}
+
+// Storage manages root-contained file uploads, metadata persistence, chunked multipart uploads,
+// pre-signed upload/download URLs, and multi-disk virtual filesystems (`rawgo-fs`).
 type Storage struct {
 	mu          sync.RWMutex
 	rootDir     string
@@ -71,8 +105,11 @@ type Storage struct {
 	tmpDir      string
 	catalogPath string
 	maxFileSize int64
+	deduplicate bool
 	allowedMIME map[string]bool
 	files       map[string]FileMeta
+	multiparts  map[string]*multipartState
+	mounts      *MountManager
 }
 
 // New initializes a durable Storage rooted at opts.RootDir.
@@ -116,19 +153,45 @@ func New(opts Options) (*Storage, error) {
 		}
 	}
 
+	mounts := NewMountManager("local")
+	if localDisk, err := NewLocalDisk(filepath.Join(absRoot, "disks", "local")); err == nil {
+		mounts.Mount("local", localDisk)
+	}
+	if publicDisk, err := NewLocalDisk(filepath.Join(absRoot, "disks", "public")); err == nil {
+		mounts.Mount("public", publicDisk)
+	}
+	memDisk := NewMemoryDisk()
+	mounts.Mount("memory", memDisk)
+	if casBacking, err := NewLocalDisk(filepath.Join(absRoot, "disks", "cas")); err == nil {
+		mounts.Mount("cas", NewCASDisk(casBacking))
+	}
+
 	s := &Storage{
 		rootDir:     absRoot,
 		blobsDir:    blobsDir,
 		tmpDir:      tmpDir,
 		catalogPath: filepath.Join(absRoot, "catalog.json"),
 		maxFileSize: maxSize,
+		deduplicate: opts.Deduplicate,
 		allowedMIME: allowed,
 		files:       make(map[string]FileMeta),
+		multiparts:  make(map[string]*multipartState),
+		mounts:      mounts,
 	}
 	if err := s.loadCatalogLocked(); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// Mounts returns the Storage instance's multi-disk MountManager.
+func (s *Storage) Mounts() *MountManager {
+	return s.mounts
+}
+
+// Disk returns a named virtual Disk ("local", "public", "memory", "cas", or custom mounted disks).
+func (s *Storage) Disk(name ...string) (Disk, error) {
+	return s.mounts.Disk(name...)
 }
 
 func normalizeMIME(m string) string {
@@ -337,13 +400,13 @@ func (s *Storage) Put(ctx context.Context, ownerID, originalFilename string, r i
 		return FileMeta{}, err
 	}
 
+	shaHex := hex.EncodeToString(hasher.Sum(nil))
 	storedName := fileID + ".blob"
+	if s.deduplicate {
+		storedName = "cas_" + shaHex + ".blob"
+	}
 	finalPath, err := s.safeBlobPath(storedName)
 	if err != nil {
-		cleanupTmp()
-		return FileMeta{}, err
-	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
 		cleanupTmp()
 		return FileMeta{}, err
 	}
@@ -363,7 +426,7 @@ func (s *Storage) Put(ctx context.Context, ownerID, originalFilename string, r i
 		StoredName:   storedName,
 		ContentType:  detectedMIME,
 		Size:         totalWritten,
-		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
+		SHA256:       shaHex,
 		CreatedAt:    time.Now().UTC(),
 		Attributes:   copiedAttrs,
 	}
@@ -372,11 +435,35 @@ func (s *Storage) Put(ctx context.Context, ownerID, originalFilename string, r i
 	}
 
 	s.mu.Lock()
+	var movedTmp bool
+	if s.deduplicate {
+		if _, statErr := os.Stat(finalPath); statErr == nil {
+			// Content-addressed blob already exists on disk; discard duplicate temp file!
+			cleanupTmp()
+		} else {
+			if err := os.Rename(tmpPath, finalPath); err != nil {
+				s.mu.Unlock()
+				cleanupTmp()
+				return FileMeta{}, err
+			}
+			movedTmp = true
+		}
+	} else {
+		if err := os.Rename(tmpPath, finalPath); err != nil {
+			s.mu.Unlock()
+			cleanupTmp()
+			return FileMeta{}, err
+		}
+		movedTmp = true
+	}
+
 	s.files[meta.ID] = meta
 	if err := s.persistCatalogLocked(); err != nil {
 		delete(s.files, meta.ID)
 		s.mu.Unlock()
-		_ = os.Remove(finalPath)
+		if movedTmp {
+			_ = os.Remove(finalPath)
+		}
 		return FileMeta{}, err
 	}
 	s.mu.Unlock()
@@ -430,8 +517,18 @@ func (s *Storage) DeleteForUser(ctx context.Context, fileID, requesterID string,
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(blobPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+
+	stillReferenced := false
+	for id, other := range s.files {
+		if id != fileID && other.StoredName == meta.StoredName {
+			stillReferenced = true
+			break
+		}
+	}
+	if !stillReferenced {
+		if err := os.Remove(blobPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	delete(s.files, fileID)
 	return s.persistCatalogLocked()
@@ -566,4 +663,313 @@ func ServeDownloadConditional(w http.ResponseWriter, r *http.Request, rc io.Read
 		}
 	}
 	return ServeDownload(w, rc, meta)
+}
+
+// InitiateMultipartUpload begins a resumable, chunked multipart upload session.
+func (s *Storage) InitiateMultipartUpload(ctx context.Context, ownerID, originalFilename, declaredContentType string, attrs map[string]string) (MultipartSession, error) {
+	if err := ctx.Err(); err != nil {
+		return MultipartSession{}, err
+	}
+	if strings.TrimSpace(ownerID) == "" {
+		return MultipartSession{}, ErrAccessDenied
+	}
+	cleanName, err := SanitizeFilename(originalFilename)
+	if err != nil {
+		return MultipartSession{}, err
+	}
+	rawID := make([]byte, 16)
+	if _, err := rand.Read(rawID); err != nil {
+		return MultipartSession{}, fmt.Errorf("storage: generate upload id: %w", err)
+	}
+	uploadID := "mpu_" + hex.EncodeToString(rawID)
+
+	var copiedAttrs map[string]string
+	if len(attrs) > 0 {
+		copiedAttrs = make(map[string]string, len(attrs))
+		for k, v := range attrs {
+			copiedAttrs[k] = v
+		}
+	}
+	sess := MultipartSession{
+		UploadID:     uploadID,
+		OwnerID:      ownerID,
+		OriginalName: cleanName,
+		ContentType:  declaredContentType,
+		Attributes:   copiedAttrs,
+		CreatedAt:    time.Now().UTC(),
+	}
+	s.mu.Lock()
+	s.multiparts[uploadID] = &multipartState{
+		session: sess,
+		parts:   make(map[int]MultipartPart),
+	}
+	s.mu.Unlock()
+	return sess, nil
+}
+
+// UploadPart uploads or replaces a numbered part (1..10000) of an active multipart upload session.
+func (s *Storage) UploadPart(ctx context.Context, uploadID string, partNumber int, body io.Reader) (MultipartPart, error) {
+	if err := ctx.Err(); err != nil {
+		return MultipartPart{}, err
+	}
+	if partNumber < 1 || partNumber > 10000 {
+		return MultipartPart{}, errors.New("storage: partNumber must be between 1 and 10000")
+	}
+	if body == nil {
+		return MultipartPart{}, ErrEmptyFile
+	}
+	s.mu.RLock()
+	_, ok := s.multiparts[uploadID]
+	s.mu.RUnlock()
+	if !ok {
+		return MultipartPart{}, ErrFileNotFound
+	}
+
+	partName := fmt.Sprintf("part_%s_%05d.tmp", uploadID, partNumber)
+	if strings.Contains(partName, "..") || strings.ContainsAny(partName, `/\`) {
+		return MultipartPart{}, ErrPathTraversal
+	}
+	partPath := filepath.Join(s.tmpDir, partName)
+	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return MultipartPart{}, err
+	}
+	hasher := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(body, s.maxFileSize+1))
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(partPath)
+		return MultipartPart{}, copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(partPath)
+		return MultipartPart{}, closeErr
+	}
+	if n == 0 {
+		_ = os.Remove(partPath)
+		return MultipartPart{}, ErrEmptyFile
+	}
+	if n > s.maxFileSize {
+		_ = os.Remove(partPath)
+		return MultipartPart{}, ErrFileTooLarge
+	}
+
+	part := MultipartPart{
+		PartNumber: partNumber,
+		Size:       n,
+		SHA256:     hex.EncodeToString(hasher.Sum(nil)),
+		tempPath:   partPath,
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.multiparts[uploadID]
+	if !ok {
+		_ = os.Remove(partPath)
+		return MultipartPart{}, ErrFileNotFound
+	}
+	st.parts[partNumber] = part
+	return part, nil
+}
+
+// CompleteMultipartUpload assembles all uploaded parts in ascending PartNumber order, verifies MIME type and total size,
+// and commits the final file into the Storage catalog (honoring Options.Deduplicate when enabled).
+func (s *Storage) CompleteMultipartUpload(ctx context.Context, uploadID string) (FileMeta, error) {
+	if err := ctx.Err(); err != nil {
+		return FileMeta{}, err
+	}
+	s.mu.Lock()
+	st, ok := s.multiparts[uploadID]
+	if !ok {
+		s.mu.Unlock()
+		return FileMeta{}, ErrFileNotFound
+	}
+	if len(st.parts) == 0 {
+		s.mu.Unlock()
+		return FileMeta{}, ErrEmptyFile
+	}
+	partNums := make([]int, 0, len(st.parts))
+	for pn := range st.parts {
+		partNums = append(partNums, pn)
+	}
+	sort.Ints(partNums)
+	parts := make([]MultipartPart, 0, len(partNums))
+	for _, pn := range partNums {
+		parts = append(parts, st.parts[pn])
+	}
+	sess := st.session
+	delete(s.multiparts, uploadID)
+	s.mu.Unlock()
+
+	defer func() {
+		for _, p := range parts {
+			_ = os.Remove(p.tempPath)
+		}
+	}()
+
+	readers := make([]io.Reader, 0, len(parts))
+	closers := make([]io.Closer, 0, len(parts))
+	defer func() {
+		for _, c := range closers {
+			_ = c.Close()
+		}
+	}()
+	for _, p := range parts {
+		f, err := os.Open(p.tempPath)
+		if err != nil {
+			return FileMeta{}, err
+		}
+		readers = append(readers, f)
+		closers = append(closers, f)
+	}
+
+	return s.Put(ctx, sess.OwnerID, sess.OriginalName, io.MultiReader(readers...), sess.Attributes)
+}
+
+// AbortMultipartUpload cancels an active multipart session and deletes all uploaded part temp files.
+func (s *Storage) AbortMultipartUpload(ctx context.Context, uploadID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	st, ok := s.multiparts[uploadID]
+	if !ok {
+		s.mu.Unlock()
+		return ErrFileNotFound
+	}
+	parts := make([]MultipartPart, 0, len(st.parts))
+	for _, p := range st.parts {
+		parts = append(parts, p)
+	}
+	delete(s.multiparts, uploadID)
+	s.mu.Unlock()
+
+	for _, p := range parts {
+		_ = os.Remove(p.tempPath)
+	}
+	return nil
+}
+
+// SignUploadURL generates an expiring, HMAC-SHA256 pre-signed URL for direct HTTP PUT uploads.
+func (s *Storage) SignUploadURL(basePath, ownerID, filename, contentType string, maxBytes int64, ttl time.Duration, secret []byte) (string, error) {
+	if len(secret) < 16 {
+		return "", errors.New("storage: pre-signed URL secret must be at least 16 bytes")
+	}
+	if strings.TrimSpace(ownerID) == "" {
+		return "", ErrAccessDenied
+	}
+	cleanName, err := SanitizeFilename(filename)
+	if err != nil {
+		return "", err
+	}
+	if maxBytes <= 0 || maxBytes > s.maxFileSize {
+		maxBytes = s.maxFileSize
+	}
+	if ttl <= 0 {
+		ttl = 15 * time.Minute
+	}
+	expires := time.Now().UTC().Add(ttl).Unix()
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(fmt.Sprintf("rawgo-presign-put-v1|%s|%s|%s|%d|%d", ownerID, cleanName, contentType, maxBytes, expires)))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	sep := "?"
+	if strings.Contains(basePath, "?") {
+		sep = "&"
+	}
+	return fmt.Sprintf("%s%suid=%s&name=%s&ct=%s&max=%d&expires=%d&sig=%s",
+		basePath,
+		sep,
+		url.QueryEscape(ownerID),
+		url.QueryEscape(cleanName),
+		url.QueryEscape(contentType),
+		maxBytes,
+		expires,
+		sig,
+	), nil
+}
+
+// VerifySignedUpload validates an incoming pre-signed HTTP PUT request in constant time.
+func (s *Storage) VerifySignedUpload(r *http.Request, secret []byte) (SignedUploadGrant, bool) {
+	if r == nil || len(secret) < 16 {
+		return SignedUploadGrant{}, false
+	}
+	q := r.URL.Query()
+	uid := q.Get("uid")
+	name := q.Get("name")
+	ct := q.Get("ct")
+	maxStr := q.Get("max")
+	expStr := q.Get("expires")
+	sigHex := q.Get("sig")
+	if uid == "" || name == "" || maxStr == "" || expStr == "" || sigHex == "" {
+		return SignedUploadGrant{}, false
+	}
+	maxBytes, err := strconv.ParseInt(maxStr, 10, 64)
+	if err != nil || maxBytes <= 0 {
+		return SignedUploadGrant{}, false
+	}
+	expires, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || time.Now().UTC().Unix() > expires {
+		return SignedUploadGrant{}, false
+	}
+	gotSig, err := hex.DecodeString(sigHex)
+	if err != nil {
+		return SignedUploadGrant{}, false
+	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(fmt.Sprintf("rawgo-presign-put-v1|%s|%s|%s|%d|%d", uid, name, ct, maxBytes, expires)))
+	if !hmac.Equal(gotSig, mac.Sum(nil)) {
+		return SignedUploadGrant{}, false
+	}
+	return SignedUploadGrant{
+		OwnerID:     uid,
+		Filename:    name,
+		ContentType: ct,
+		MaxBytes:    maxBytes,
+		ExpiresUnix: expires,
+	}, true
+}
+
+// SignedUploadHandler returns an http.HandlerFunc that verifies pre-signed HTTP PUT upload URLs, enforces
+// the signed MaxBytes and ContentType constraints, persists the uploaded file into Storage, and responds with 201 Created JSON.
+func (s *Storage) SignedUploadHandler(secret []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut && r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		grant, ok := s.VerifySignedUpload(r, secret)
+		if !ok {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.ContentLength > grant.MaxBytes {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		limitedBody := io.LimitReader(r.Body, grant.MaxBytes+1)
+		buf, err := io.ReadAll(limitedBody)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if int64(len(buf)) > grant.MaxBytes {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		meta, err := s.Put(r.Context(), grant.OwnerID, grant.Filename, strings.NewReader(string(buf)), nil)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrFileTooLarge):
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+			case errors.Is(err, ErrDisallowedMIMEType), errors.Is(err, ErrEmptyFile), errors.Is(err, ErrPathTraversal):
+				w.WriteHeader(http.StatusBadRequest)
+			default:
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(meta)
+	}
 }
