@@ -25,6 +25,7 @@ func registerTemplates(eng *view.Engine) error {
       {{if .User}}
         <a href="/dashboard" class="raw-btn secondary">Dashboard</a>
         <a href="/incidents/new" class="raw-btn">Report Incident</a>
+        <a href="/metrics?format=prometheus" class="raw-btn secondary">OpenMetrics</a>
         <button type="button" class="raw-btn secondary" data-raw-dialog-open="#quick-help-dialog">SLA Guide</button>
         <form method="POST" action="/logout" style="margin:0;">
           {{csrfField .CSRFToken}}
@@ -241,5 +242,27 @@ func registerTemplates(eng *view.Engine) error {
       <li>No notifications in your inbox.</li>
     {{end}}
   </ul>
+</section>
+
+<section class="raw-card">
+  <h2>Enterprise TOTP Multi-Factor Security (RFC 6238)</h2>
+  <p class="hint">Verify a 6-digit TOTP authenticator code with automatic replay protection.</p>
+  <form method="POST" action="/mfa/verify" style="max-inline-size:360px;">
+    {{csrfField .CSRFToken}}
+    <div class="field">
+      <label for="mfa-code">6-Digit Authenticator Code</label>
+      <input
+        type="text"
+        id="mfa-code"
+        name="code"
+        inputmode="numeric"
+        pattern="[0-9]{6}"
+        maxlength="6"
+        autocomplete="one-time-code"
+        required
+      >
+    </div>
+    <button type="submit" class="secondary">Verify TOTP Code</button>
+  </form>
 </section>`)
 }

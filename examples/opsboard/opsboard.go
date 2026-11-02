@@ -59,13 +59,17 @@ func Migrations() []store.Migration {
 					Columns: []store.ColumnDef{
 						{Name: "title", Required: true},
 						{Name: "summary", Required: true},
-						{Name: "severity", Required: true, Default: "medium"},
-						{Name: "status", Required: true, Default: "open"},
-						{Name: "owner_id", Required: true},
+						{Name: "severity", Required: true, Index: true, Default: "medium"},
+						{Name: "status", Required: true, Index: true, Default: "open"},
+						{Name: "owner_id", Required: true, Index: true},
 						{Name: "owner_email", Required: true},
 						{Name: "idempotency_key", Unique: true},
 					},
 				})
+			},
+			Down: func(tx *store.Tx) error {
+				_ = tx.DropTable("incidents")
+				return tx.DropTable("users")
 			},
 		},
 		{
@@ -78,6 +82,9 @@ func Migrations() []store.Migration {
 					Default:  "standard",
 				})
 			},
+			Down: func(tx *store.Tx) error {
+				return nil
+			},
 		},
 		{
 			Version: 3,
@@ -86,11 +93,14 @@ func Migrations() []store.Migration {
 				return tx.CreateTable(store.TableSchema{
 					Name: "incident_exports",
 					Columns: []store.ColumnDef{
-						{Name: "incident_id", Required: true},
+						{Name: "incident_id", Required: true, Index: true},
 						{Name: "requested_by", Required: true},
 						{Name: "report_text", Required: true},
 					},
 				})
+			},
+			Down: func(tx *store.Tx) error {
+				return tx.DropTable("incident_exports")
 			},
 		},
 	}
@@ -352,6 +362,17 @@ func registerOperationsEventsAndJobs(app *mvc.App) {
 			return err
 		},
 	})
+
+	// 5-field POSIX Cron Scheduler task for periodic WAL checkpoint compaction
+	_ = app.Scheduler.Register(queue.ScheduledTask{
+		Name:          "system.wal_compaction",
+		Cron:          "*/15 * * * *",
+		Jitter:        100 * time.Millisecond,
+		SkipIfRunning: true,
+		Fn: func(ctx context.Context) error {
+			return app.DB.Compact(ctx)
+		},
+	})
 }
 
 func computeDashboardStats(ctx context.Context, app *mvc.App) (DashboardStats, error) {
@@ -362,11 +383,16 @@ func computeDashboardStats(ctx context.Context, app *mvc.App) (DashboardStats, e
 			if err != nil {
 				return err
 			}
-			crit, err := tx.Count("incidents", func(r store.Record) bool {
-				return r.String("severity") == "critical"
-			})
-			if err != nil {
-				return err
+			var crit int
+			if critRecs, err := tx.FindByIndex("incidents", "severity", "critical"); err == nil {
+				crit = len(critRecs)
+			} else {
+				crit, err = tx.Count("incidents", func(r store.Record) bool {
+					return r.String("severity") == "critical"
+				})
+				if err != nil {
+					return err
+				}
 			}
 			exports, err := tx.Count("incident_exports", nil)
 			if err != nil {
@@ -419,6 +445,10 @@ func registerRoutes(app *mvc.App) {
 
 		var foundUser store.Record
 		_ = app.DB.WithReadTx(r.Context(), func(tx *store.Tx) error {
+			if recs, err := tx.FindByIndex("users", "email", email); err == nil && len(recs) == 1 {
+				foundUser = recs[0]
+				return nil
+			}
 			recs, err := tx.Find("users", func(rec store.Record) bool {
 				return strings.EqualFold(rec.String("email"), email)
 			}, nil, 1)
@@ -711,4 +741,85 @@ func registerRoutes(app *mvc.App) {
 		}
 		_ = storage.ServeDownload(w, rc, meta)
 	}).Name("attachments.download")
+
+	// Enterprise API: RFC 9457 Problem Details + Route Timeout Middleware
+	authed.Get("/api/incidents/:id", func(w http.ResponseWriter, r *http.Request) {
+		incID := router.Param(r, "id")
+		var inc store.Record
+		err := app.DB.WithReadTx(r.Context(), func(tx *store.Tx) error {
+			var gerr error
+			inc, gerr = tx.Get("incidents", incID)
+			return gerr
+		})
+		if errors.Is(err, store.ErrNotFound) {
+			_ = router.WriteProblem(w, r, router.ProblemDetails{
+				Type:   "https://rawgo.local/problems/incident-not-found",
+				Title:  "Incident Not Found",
+				Status: http.StatusNotFound,
+				Detail: fmt.Sprintf("No operational incident exists with ID %q.", incID),
+			})
+			return
+		}
+		if err != nil {
+			_ = router.WriteProblem(w, r, router.ProblemDetails{
+				Status: http.StatusInternalServerError,
+				Detail: "Database read failed.",
+			})
+			return
+		}
+		_ = router.JSON(w, http.StatusOK, inc)
+	}, router.TimeoutMiddleware(3*time.Second)).Name("api.incidents.show")
+
+	// Enterprise Security: RFC 6238 TOTP Multi-Factor Authentication enrollment & verification
+	authed.Post("/mfa/enroll", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		secret, err := app.TOTP.GenerateSecret()
+		if err != nil {
+			http.Error(w, "MFA secret generation failed", http.StatusInternalServerError)
+			return
+		}
+		err = app.DB.WithTx(r.Context(), func(tx *store.Tx) error {
+			_, uerr := tx.Update("users", p.ID, map[string]any{"totp_secret": secret})
+			return uerr
+		})
+		if err != nil {
+			http.Error(w, "Failed to persist MFA secret", http.StatusInternalServerError)
+			return
+		}
+		_ = router.JSON(w, http.StatusOK, map[string]string{
+			"secret":      secret,
+			"otpauth_uri": app.TOTP.ProvisionURI(p.Email, secret),
+		})
+	}).Name("mfa.enroll")
+
+	authed.Post("/mfa/verify", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		_ = r.ParseForm()
+		code := strings.TrimSpace(r.FormValue("code"))
+
+		var userRec store.Record
+		_ = app.DB.WithReadTx(r.Context(), func(tx *store.Tx) error {
+			var gerr error
+			userRec, gerr = tx.Get("users", p.ID)
+			return gerr
+		})
+		secret := userRec.String("totp_secret")
+		if secret == "" || !app.TOTP.VerifyCode(secret, code) {
+			_ = router.WriteProblem(w, r, router.ProblemDetails{
+				Type:   "https://rawgo.local/problems/invalid-mfa-code",
+				Title:  "Invalid or Replayed MFA Code",
+				Status: http.StatusUnprocessableEntity,
+				Detail: "The 6-digit TOTP verification code is invalid, expired, or has already been used.",
+				Errors: map[string][]string{"code": {"Enter a fresh 6-digit code from your authenticator app."}},
+			})
+			return
+		}
+		if sess := session.FromContext(r.Context()); sess != nil {
+			sess.Set("mfa_verified", "true")
+		}
+		_ = router.JSON(w, http.StatusOK, map[string]any{
+			"mfa_verified": true,
+			"user_id":      p.ID,
+		})
+	}).Name("mfa.verify")
 }

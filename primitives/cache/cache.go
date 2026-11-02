@@ -5,6 +5,7 @@ package cache
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,11 +38,12 @@ type Stats struct {
 	Entries       int   `json:"entries"`
 }
 
-// Cache is a thread-safe TTL cache with singleflight stampede protection.
+// Cache is a thread-safe TTL cache with singleflight stampede protection and optional RESP2 distributed L2 backing.
 type Cache struct {
 	mu          sync.RWMutex
 	items       map[string]*entry
 	maxCapacity int
+	resp        *RESPClient
 
 	flightMu sync.Mutex
 	flights  map[string]*call
@@ -64,6 +66,14 @@ func New(maxCapacity int) *Cache {
 	}
 }
 
+// WithRESPBackend attaches a distributed TCP RESP2 client as an L2 cache tier.
+func (c *Cache) WithRESPBackend(client *RESPClient) *Cache {
+	c.mu.Lock()
+	c.resp = client
+	c.mu.Unlock()
+	return c
+}
+
 // Get retrieves key from the cache if present and not expired.
 func (c *Cache) Get(ctx context.Context, key string) (any, bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -72,8 +82,15 @@ func (c *Cache) Get(ctx context.Context, key string) (any, bool, error) {
 	now := time.Now()
 	c.mu.RLock()
 	item, ok := c.items[key]
+	resp := c.resp
 	if !ok {
 		c.mu.RUnlock()
+		if resp != nil {
+			if remoteVal, found, err := resp.Get(ctx, key); err == nil && found {
+				c.hits.Add(1)
+				return remoteVal, true, nil
+			}
+		}
 		c.misses.Add(1)
 		return nil, false, nil
 	}
@@ -84,6 +101,12 @@ func (c *Cache) Get(ctx context.Context, key string) (any, bool, error) {
 			delete(c.items, key)
 		}
 		c.mu.Unlock()
+		if resp != nil {
+			if remoteVal, found, err := resp.Get(ctx, key); err == nil && found {
+				c.hits.Add(1)
+				return remoteVal, true, nil
+			}
+		}
 		c.misses.Add(1)
 		return nil, false, nil
 	}
@@ -119,7 +142,13 @@ func (c *Cache) Set(ctx context.Context, key string, value any, ttl time.Duratio
 		c.evictOneLocked(now)
 	}
 	c.items[key] = e
+	resp := c.resp
 	c.mu.Unlock()
+	if resp != nil {
+		if err := resp.Set(ctx, key, fmt.Sprint(value), ttl); err != nil {
+			return err
+		}
+	}
 	c.sets.Add(1)
 	return nil
 }
@@ -156,7 +185,13 @@ func (c *Cache) Delete(ctx context.Context, key string) error {
 	c.mu.Lock()
 	_, existed := c.items[key]
 	delete(c.items, key)
+	resp := c.resp
 	c.mu.Unlock()
+	if resp != nil {
+		if n, _ := resp.Del(ctx, key); n > 0 {
+			existed = true
+		}
+	}
 	if existed {
 		c.invalidations.Add(1)
 	}

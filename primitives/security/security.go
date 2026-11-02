@@ -6,20 +6,30 @@ package security
 
 import (
 	"context"
+	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base32"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -127,9 +137,10 @@ func DeriveKey(masterSecret []byte, info string, length int) ([]byte, error) {
 	return hkdf.Key(sha256.New, masterSecret, nil, info, length)
 }
 
-// AESCipher performs AES-256-GCM authenticated encryption and decryption.
+// AESCipher performs AES-256-GCM authenticated encryption and decryption with optional keyring rotation.
 type AESCipher struct {
-	aead cipher.AEAD
+	aead      cipher.AEAD
+	fallbacks []cipher.AEAD
 }
 
 // NewAESCipher initializes an AES-256-GCM cipher from a 32-byte key (or derives one via HKDF if >16 bytes).
@@ -156,6 +167,26 @@ func NewAESCipher(keyMaterial []byte) (*AESCipher, error) {
 	return &AESCipher{aead: aead}, nil
 }
 
+// NewAESCipherRing initializes an AES-256-GCM cipher that encrypts (`Seal`) with primaryKey
+// and decrypts (`Open`) using primaryKey first, falling back to previousKeys for zero-downtime key rotation.
+func NewAESCipherRing(primaryKey []byte, previousKeys ...[]byte) (*AESCipher, error) {
+	primary, err := NewAESCipher(primaryKey)
+	if err != nil {
+		return nil, err
+	}
+	for _, prev := range previousKeys {
+		if len(prev) == 0 {
+			continue
+		}
+		fb, err := NewAESCipher(prev)
+		if err != nil {
+			return nil, fmt.Errorf("security: invalid fallback key in AESCipherRing: %w", err)
+		}
+		primary.fallbacks = append(primary.fallbacks, fb.aead)
+	}
+	return primary, nil
+}
+
 // Seal encrypts and authenticates plaintext with optional additional authenticated data (aad),
 // returning a base64url-encoded nonce+ciphertext string.
 func (c *AESCipher) Seal(plaintext, aad []byte) (string, error) {
@@ -167,7 +198,8 @@ func (c *AESCipher) Seal(plaintext, aad []byte) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-// Open decodes, authenticates, and decrypts an encoded ciphertext string with aad.
+// Open decodes, authenticates, and decrypts an encoded ciphertext string with aad,
+// trying the primary key first and any configured fallback keys in order.
 func (c *AESCipher) Open(encoded string, aad []byte) ([]byte, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
@@ -179,11 +211,15 @@ func (c *AESCipher) Open(encoded string, aad []byte) ([]byte, error) {
 	}
 	nonce := raw[:ns]
 	ciphertext := raw[ns:]
-	plain, err := c.aead.Open(nil, nonce, ciphertext, aad)
-	if err != nil {
-		return nil, ErrInvalidToken
+	if plain, err := c.aead.Open(nil, nonce, ciphertext, aad); err == nil {
+		return plain, nil
 	}
-	return plain, nil
+	for _, fb := range c.fallbacks {
+		if plain, err := fb.Open(nil, nonce, ciphertext, aad); err == nil {
+			return plain, nil
+		}
+	}
+	return nil, ErrInvalidToken
 }
 
 // TokenClaims represents verified payload claims inside a signed token.
@@ -194,9 +230,10 @@ type TokenClaims struct {
 	Metadata  map[string]string `json:"meta,omitempty"`
 }
 
-// TokenSigner signs and verifies compact HMAC-SHA256 tokens.
+// TokenSigner signs and verifies compact HMAC-SHA256 tokens with optional keyring rotation.
 type TokenSigner struct {
-	key []byte
+	key       []byte
+	fallbacks [][]byte
 }
 
 // NewTokenSigner creates a TokenSigner using secret (must be at least 16 bytes).
@@ -206,6 +243,26 @@ func NewTokenSigner(secret []byte) (*TokenSigner, error) {
 		return nil, err
 	}
 	return &TokenSigner{key: derived}, nil
+}
+
+// NewTokenSignerRing creates a TokenSigner that signs with primarySecret and verifies
+// against primarySecret or any previousSecrets for zero-downtime secret rotation.
+func NewTokenSignerRing(primarySecret []byte, previousSecrets ...[]byte) (*TokenSigner, error) {
+	primary, err := NewTokenSigner(primarySecret)
+	if err != nil {
+		return nil, err
+	}
+	for _, prev := range previousSecrets {
+		if len(prev) == 0 {
+			continue
+		}
+		derived, err := DeriveKey(prev, "rawgo-hmac-token-signer", 32)
+		if err != nil {
+			return nil, fmt.Errorf("security: invalid fallback secret in TokenSignerRing: %w", err)
+		}
+		primary.fallbacks = append(primary.fallbacks, derived)
+	}
+	return primary, nil
 }
 
 // Sign produces a compact signed token string for subject valid for ttl.
@@ -231,7 +288,7 @@ func (ts *TokenSigner) Sign(subject string, ttl time.Duration, metadata map[stri
 	return payloadB64 + "." + sigB64, nil
 }
 
-// Verify checks the HMAC signature and expiration of token.
+// Verify checks the HMAC signature (against the primary or fallback keys) and expiration of token.
 func (ts *TokenSigner) Verify(token string) (*TokenClaims, error) {
 	dot := strings.IndexByte(token, '.')
 	if dot <= 0 || dot == len(token)-1 {
@@ -243,10 +300,16 @@ func (ts *TokenSigner) Verify(token string) (*TokenClaims, error) {
 	if err != nil {
 		return nil, ErrInvalidToken
 	}
-	mac := hmac.New(sha256.New, ts.key)
-	mac.Write([]byte(payloadB64))
-	expected := mac.Sum(nil)
-	if subtle.ConstantTimeCompare(sig, expected) != 1 {
+	matched := verifyHMACKey(ts.key, payloadB64, sig)
+	if !matched {
+		for _, fb := range ts.fallbacks {
+			if verifyHMACKey(fb, payloadB64, sig) {
+				matched = true
+				break
+			}
+		}
+	}
+	if !matched {
 		return nil, ErrInvalidToken
 	}
 	payloadJSON, err := base64.RawURLEncoding.DecodeString(payloadB64)
@@ -261,6 +324,300 @@ func (ts *TokenSigner) Verify(token string) (*TokenClaims, error) {
 		return nil, ErrInvalidToken
 	}
 	return &claims, nil
+}
+
+func verifyHMACKey(key []byte, payloadB64 string, sig []byte) bool {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(payloadB64))
+	expected := mac.Sum(nil)
+	return subtle.ConstantTimeCompare(sig, expected) == 1
+}
+
+// TOTPManager implements RFC 6238 Time-Based One-Time Passwords (TOTP) with clock-skew
+// tolerance, bounded replay protection, and one-time recovery codes.
+type TOTPManager struct {
+	Issuer    string
+	Period    int64
+	SkewSteps int
+	mu        sync.Mutex
+	usedCodes map[string]int64
+}
+
+// NewTOTPManager creates a TOTPManager for issuer with a 30-second period and +-1 step skew tolerance.
+func NewTOTPManager(issuer string) *TOTPManager {
+	if strings.TrimSpace(issuer) == "" {
+		issuer = "RawGo"
+	}
+	return &TOTPManager{
+		Issuer:    issuer,
+		Period:    30,
+		SkewSteps: 1,
+		usedCodes: make(map[string]int64),
+	}
+}
+
+// GenerateSecret generates a 160-bit (20-byte) random secret encoded as RFC 4648 Base32 without padding.
+func (m *TOTPManager) GenerateSecret() (string, error) {
+	raw := make([]byte, 20)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw), nil
+}
+
+// ProvisionURI builds a standard otpauth://totp/ URI suitable for authenticator apps.
+func (m *TOTPManager) ProvisionURI(accountName, base32Secret string) string {
+	period := m.Period
+	if period <= 0 {
+		period = 30
+	}
+	q := url.Values{}
+	q.Set("secret", strings.ToUpper(strings.TrimRight(strings.TrimSpace(base32Secret), "=")))
+	q.Set("issuer", m.Issuer)
+	q.Set("algorithm", "SHA1")
+	q.Set("digits", "6")
+	q.Set("period", strconv.FormatInt(period, 10))
+	label := url.PathEscape(m.Issuer + ":" + accountName)
+	return "otpauth://totp/" + label + "?" + q.Encode()
+}
+
+// GenerateCodeAt computes the 6-digit RFC 6238 TOTP code for base32Secret at the given timestamp.
+func (m *TOTPManager) GenerateCodeAt(base32Secret string, at time.Time) (string, error) {
+	period := m.Period
+	if period <= 0 {
+		period = 30
+	}
+	step := at.UTC().Unix() / period
+	return generateHOTP(base32Secret, uint64(step))
+}
+
+func generateHOTP(base32Secret string, counter uint64) (string, error) {
+	clean := strings.ToUpper(strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(base32Secret), " ", ""), "="))
+	if clean == "" {
+		return "", errors.New("security: empty TOTP secret")
+	}
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(clean)
+	if err != nil || len(key) < 10 {
+		return "", errors.New("security: invalid Base32 TOTP secret")
+	}
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], counter)
+	mac := hmac.New(sha1.New, key)
+	mac.Write(buf[:])
+	sum := mac.Sum(nil)
+	offset := sum[len(sum)-1] & 0x0f
+	binCode := (int(sum[offset]&0x7f) << 24) |
+		(int(sum[offset+1]&0xff) << 16) |
+		(int(sum[offset+2]&0xff) << 8) |
+		int(sum[offset+3]&0xff)
+	otp := binCode % 1_000_000
+	return fmt.Sprintf("%06d", otp), nil
+}
+
+// VerifyCode verifies code against base32Secret at the current UTC time and rejects replayed codes.
+func (m *TOTPManager) VerifyCode(base32Secret, code string) bool {
+	return m.VerifyCodeAt(base32Secret, code, time.Now().UTC())
+}
+
+// VerifyCodeAt verifies code against base32Secret at timestamp at within [-SkewSteps, +SkewSteps]
+// and records the consumed code to prevent replay within the active window.
+func (m *TOTPManager) VerifyCodeAt(base32Secret, code string, at time.Time) bool {
+	cleanCode := strings.TrimSpace(code)
+	if len(cleanCode) != 6 {
+		return false
+	}
+	period := m.Period
+	if period <= 0 {
+		period = 30
+	}
+	skew := m.SkewSteps
+	if skew < 0 {
+		skew = 0
+	}
+	baseStep := at.UTC().Unix() / period
+
+	matched := false
+	var matchedStep int64
+	for delta := -skew; delta <= skew; delta++ {
+		step := baseStep + int64(delta)
+		if step < 0 {
+			continue
+		}
+		candidate, err := generateHOTP(base32Secret, uint64(step))
+		if err != nil {
+			return false
+		}
+		if subtle.ConstantTimeCompare([]byte(cleanCode), []byte(candidate)) == 1 {
+			matched = true
+			matchedStep = step
+		}
+	}
+	if !matched {
+		return false
+	}
+
+	secretSum := sha256.Sum256([]byte(strings.ToUpper(strings.TrimSpace(base32Secret))))
+	replayKey := hex.EncodeToString(secretSum[:8]) + ":" + cleanCode
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if prevStep, used := m.usedCodes[replayKey]; used && matchedStep-prevStep <= int64(skew)+1 {
+		return false
+	}
+	if len(m.usedCodes) >= 4096 {
+		for k, s := range m.usedCodes {
+			if baseStep-s > int64(skew)+2 {
+				delete(m.usedCodes, k)
+			}
+		}
+	}
+	m.usedCodes[replayKey] = matchedStep
+	return true
+}
+
+// GenerateRecoveryCodes generates count one-time backup recovery codes (formatted as XXXX-XXXX)
+// along with their SHA-256 hex digests for safe persistence.
+func GenerateRecoveryCodes(count int) (plainCodes []string, hashedCodes []string, err error) {
+	if count <= 0 {
+		count = 8
+	}
+	plainCodes = make([]string, count)
+	hashedCodes = make([]string, count)
+	for i := 0; i < count; i++ {
+		var b [4]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return nil, nil, err
+		}
+		rawHex := strings.ToUpper(hex.EncodeToString(b[:]))
+		formatted := rawHex[:4] + "-" + rawHex[4:]
+		plainCodes[i] = formatted
+		sum := sha256.Sum256([]byte(formatted))
+		hashedCodes[i] = hex.EncodeToString(sum[:])
+	}
+	return plainCodes, hashedCodes, nil
+}
+
+// VerifyRecoveryCode checks plainCode against hashedCodes in constant time and returns
+// the matched index (or -1, false if not matched).
+func VerifyRecoveryCode(plainCode string, hashedCodes []string) (int, bool) {
+	normalized := strings.ToUpper(strings.TrimSpace(plainCode))
+	if normalized == "" {
+		return -1, false
+	}
+	sum := sha256.Sum256([]byte(normalized))
+	candidate := hex.EncodeToString(sum[:])
+	matchedIdx := -1
+	for i, h := range hashedCodes {
+		if subtle.ConstantTimeCompare([]byte(candidate), []byte(h)) == 1 {
+			matchedIdx = i
+		}
+	}
+	return matchedIdx, matchedIdx >= 0
+}
+
+// GeneratePKCE generates an RFC 7636 OAuth2 PKCE code_verifier and its S256 code_challenge.
+func GeneratePKCE() (verifier string, challengeS256 string, err error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", err
+	}
+	verifier = base64.RawURLEncoding.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(verifier))
+	challengeS256 = base64.RawURLEncoding.EncodeToString(sum[:])
+	return verifier, challengeS256, nil
+}
+
+// VerifyPKCE verifies an RFC 7636 code_verifier against an S256 code_challenge in constant time.
+func VerifyPKCE(verifier, challengeS256 string) bool {
+	if len(verifier) < 43 || len(verifier) > 128 || challengeS256 == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	expected := base64.RawURLEncoding.EncodeToString(sum[:])
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(challengeS256)) == 1
+}
+
+// SignJWSWithPrivateKey creates a compact RFC 7515 JSON Web Signature (JWS) using EdDSA (ed25519.PrivateKey)
+// or ES256 (*ecdsa.PrivateKey on P-256).
+func SignJWSWithPrivateKey(payload []byte, priv crypto.PrivateKey) (string, error) {
+	switch k := priv.(type) {
+	case ed25519.PrivateKey:
+		hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"EdDSA","typ":"JWT"}`))
+		pl := base64.RawURLEncoding.EncodeToString(payload)
+		signingInput := hdr + "." + pl
+		sig := ed25519.Sign(k, []byte(signingInput))
+		return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+	case *ecdsa.PrivateKey:
+		if k == nil || k.Curve != elliptic.P256() {
+			return "", errors.New("security: ES256 requires a P-256 *ecdsa.PrivateKey")
+		}
+		hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT"}`))
+		pl := base64.RawURLEncoding.EncodeToString(payload)
+		signingInput := hdr + "." + pl
+		digest := sha256.Sum256([]byte(signingInput))
+		r, s, err := ecdsa.Sign(rand.Reader, k, digest[:])
+		if err != nil {
+			return "", err
+		}
+		var rawSig [64]byte
+		r.FillBytes(rawSig[:32])
+		s.FillBytes(rawSig[32:])
+		return signingInput + "." + base64.RawURLEncoding.EncodeToString(rawSig[:]), nil
+	default:
+		return "", errors.New("security: unsupported JWS private key type")
+	}
+}
+
+// VerifyJWSWithPublicKey verifies a compact RFC 7515 JWS token against an ed25519.PublicKey (EdDSA)
+// or *ecdsa.PublicKey (ES256) and returns the verified payload bytes.
+func VerifyJWSWithPublicKey(token string, pub crypto.PublicKey) ([]byte, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return nil, ErrInvalidToken
+	}
+	hdrJSON, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	var hdr struct {
+		Alg string `json:"alg"`
+	}
+	if err := json.Unmarshal(hdrJSON, &hdr); err != nil {
+		return nil, ErrInvalidToken
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	signingInput := []byte(parts[0] + "." + parts[1])
+
+	switch k := pub.(type) {
+	case ed25519.PublicKey:
+		if hdr.Alg != "EdDSA" || len(k) != ed25519.PublicKeySize {
+			return nil, ErrInvalidToken
+		}
+		if !ed25519.Verify(k, signingInput, sig) {
+			return nil, ErrInvalidToken
+		}
+		return payload, nil
+	case *ecdsa.PublicKey:
+		if hdr.Alg != "ES256" || k == nil || k.Curve != elliptic.P256() || len(sig) != 64 {
+			return nil, ErrInvalidToken
+		}
+		r := new(big.Int).SetBytes(sig[:32])
+		s := new(big.Int).SetBytes(sig[32:])
+		digest := sha256.Sum256(signingInput)
+		if !ecdsa.Verify(k, digest[:], r, s) {
+			return nil, ErrInvalidToken
+		}
+		return payload, nil
+	default:
+		return nil, ErrInvalidToken
+	}
 }
 
 type ctxKey int

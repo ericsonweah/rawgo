@@ -46,4 +46,14 @@ func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
 	if !strings.Contains(string(testOut), "PASS") {
 		t.Errorf("expected PASS in starter test output: %s", string(testOut))
 	}
+
+	// 4. Enterprise audit command passes across repository root
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"audit", "--root", "../../.."}, &out, &errBuf); code != 0 {
+		t.Fatalf("audit exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "audit PASSED") {
+		t.Errorf("unexpected audit output: %s", out.String())
+	}
 }

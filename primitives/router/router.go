@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Middleware wraps an http.Handler with cross-cutting behavior.
@@ -495,4 +496,50 @@ func JSON(w http.ResponseWriter, status int, v any) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	return json.NewEncoder(w).Encode(v)
+}
+
+// ProblemDetails represents an RFC 9457 Problem Details HTTP API error response.
+type ProblemDetails struct {
+	Type     string              `json:"type"`
+	Title    string              `json:"title"`
+	Status   int                 `json:"status"`
+	Detail   string              `json:"detail,omitempty"`
+	Instance string              `json:"instance,omitempty"`
+	Errors   map[string][]string `json:"errors,omitempty"`
+}
+
+// WriteProblem writes an RFC 9457 Problem Details response with Content-Type "application/problem+json; charset=utf-8".
+func WriteProblem(w http.ResponseWriter, r *http.Request, p ProblemDetails) error {
+	if p.Status <= 0 {
+		p.Status = http.StatusBadRequest
+	}
+	if strings.TrimSpace(p.Type) == "" {
+		p.Type = "about:blank"
+	}
+	if strings.TrimSpace(p.Title) == "" {
+		p.Title = http.StatusText(p.Status)
+	}
+	if strings.TrimSpace(p.Instance) == "" && r != nil && r.URL != nil {
+		p.Instance = r.URL.Path
+	}
+	w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+	w.WriteHeader(p.Status)
+	return json.NewEncoder(w).Encode(p)
+}
+
+// TimeoutMiddleware enforces a per-request context timeout and ResponseController write deadline.
+func TimeoutMiddleware(d time.Duration) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if d <= 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), d)
+			defer cancel()
+			rc := http.NewResponseController(w)
+			_ = rc.SetWriteDeadline(time.Now().Add(d))
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
 }

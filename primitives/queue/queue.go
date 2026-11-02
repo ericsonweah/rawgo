@@ -6,6 +6,7 @@ package queue
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -447,10 +449,136 @@ func (q *Queue) Shutdown(ctx context.Context) error {
 	}
 }
 
-// ScheduledTask defines a periodic task managed by Scheduler.
+// CronSchedule represents a parsed 5-field POSIX cron schedule (minute hour dom month dow).
+type CronSchedule struct {
+	expr    string
+	minutes [60]bool
+	hours   [24]bool
+	dom     [32]bool
+	months  [13]bool
+	dow     [7]bool
+}
+
+// ParseCron parses a standard 5-field cron expression ("min hour dom month dow")
+// supporting *, */step, a-b, a-b/step, and comma-separated lists.
+func ParseCron(expr string) (*CronSchedule, error) {
+	fields := strings.Fields(strings.TrimSpace(expr))
+	if len(fields) != 5 {
+		return nil, fmt.Errorf("queue: cron expression %q must have 5 fields", expr)
+	}
+	cs := &CronSchedule{expr: strings.Join(fields, " ")}
+	if err := parseCronField(fields[0], 0, 59, cs.minutes[:], false); err != nil {
+		return nil, fmt.Errorf("queue: cron minute field: %w", err)
+	}
+	if err := parseCronField(fields[1], 0, 23, cs.hours[:], false); err != nil {
+		return nil, fmt.Errorf("queue: cron hour field: %w", err)
+	}
+	if err := parseCronField(fields[2], 1, 31, cs.dom[:], false); err != nil {
+		return nil, fmt.Errorf("queue: cron dom field: %w", err)
+	}
+	if err := parseCronField(fields[3], 1, 12, cs.months[:], false); err != nil {
+		return nil, fmt.Errorf("queue: cron month field: %w", err)
+	}
+	if err := parseCronField(fields[4], 0, 7, cs.dow[:], true); err != nil {
+		return nil, fmt.Errorf("queue: cron dow field: %w", err)
+	}
+	return cs, nil
+}
+
+func parseCronField(field string, minVal, maxVal int, target []bool, isDOW bool) error {
+	parts := strings.Split(field, ",")
+	matchedAny := false
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return errors.New("empty list item")
+		}
+		step := 1
+		rangePart := part
+		if slash := strings.IndexByte(part, '/'); slash >= 0 {
+			rangePart = part[:slash]
+			s, err := strconv.Atoi(part[slash+1:])
+			if err != nil || s <= 0 {
+				return fmt.Errorf("invalid step in %q", part)
+			}
+			step = s
+		}
+		var start, end int
+		if rangePart == "*" {
+			start = minVal
+			end = maxVal
+			if isDOW && end == 7 {
+				end = 6
+			}
+		} else if dash := strings.IndexByte(rangePart, '-'); dash >= 0 {
+			var err1, err2 error
+			start, err1 = strconv.Atoi(rangePart[:dash])
+			end, err2 = strconv.Atoi(rangePart[dash+1:])
+			if err1 != nil || err2 != nil || start < minVal || end > maxVal || start > end {
+				return fmt.Errorf("invalid range %q", rangePart)
+			}
+		} else {
+			v, err := strconv.Atoi(rangePart)
+			if err != nil || v < minVal || v > maxVal {
+				return fmt.Errorf("value %q out of range [%d..%d]", rangePart, minVal, maxVal)
+			}
+			start = v
+			if strings.Contains(part, "/") {
+				end = maxVal
+				if isDOW && end == 7 {
+					end = 6
+				}
+			} else {
+				end = v
+			}
+		}
+		for v := start; v <= end; v += step {
+			idx := v
+			if isDOW && idx == 7 {
+				idx = 0
+			}
+			target[idx] = true
+			matchedAny = true
+		}
+	}
+	if !matchedAny {
+		return errors.New("no valid values in field")
+	}
+	return nil
+}
+
+// Next returns the earliest UTC time strictly after `after` (at minute granularity) matching the cron schedule.
+func (cs *CronSchedule) Next(after time.Time) time.Time {
+	t := after.UTC().Truncate(time.Minute).Add(time.Minute)
+	limit := t.AddDate(5, 0, 0)
+	for t.Before(limit) {
+		if !cs.months[int(t.Month())] {
+			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+			continue
+		}
+		if !cs.dom[t.Day()] || !cs.dow[int(t.Weekday())] {
+			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, time.UTC)
+			continue
+		}
+		if !cs.hours[t.Hour()] {
+			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, time.UTC)
+			continue
+		}
+		if !cs.minutes[t.Minute()] {
+			t = t.Add(time.Minute)
+			continue
+		}
+		return t
+	}
+	return time.Time{}
+}
+
+// ScheduledTask defines a periodic or cron-scheduled task managed by Scheduler.
 type ScheduledTask struct {
 	Name          string
 	Interval      time.Duration
+	Cron          string
+	Jitter        time.Duration
 	SkipIfRunning bool
 	Timeout       time.Duration
 	Fn            func(ctx context.Context) error
@@ -460,6 +588,7 @@ type ScheduledTask struct {
 type TaskStats struct {
 	Name           string    `json:"name"`
 	Interval       string    `json:"interval"`
+	Cron           string    `json:"cron,omitempty"`
 	Runs           int64     `json:"runs"`
 	Failures       int64     `json:"failures"`
 	SkippedOverlap int64     `json:"skipped_overlap"`
@@ -469,6 +598,7 @@ type TaskStats struct {
 
 type taskState struct {
 	def            ScheduledTask
+	cronSched      *CronSchedule
 	running        atomic.Bool
 	mu             sync.Mutex
 	nextRun        time.Time
@@ -477,6 +607,22 @@ type taskState struct {
 	runs           int64
 	failures       int64
 	skippedOverlap int64
+}
+
+func (ts *taskState) computeNextRun(from time.Time) time.Time {
+	var base time.Time
+	if ts.cronSched != nil {
+		base = ts.cronSched.Next(from)
+	} else {
+		base = from.Add(ts.def.Interval)
+	}
+	if ts.def.Jitter > 0 {
+		var b [8]byte
+		_, _ = rand.Read(b[:])
+		jitterNs := int64(binary.LittleEndian.Uint64(b[:]) % uint64(ts.def.Jitter))
+		base = base.Add(time.Duration(jitterNs))
+	}
+	return base
 }
 
 // Scheduler executes periodic tasks with overlap prevention and graceful shutdown.
@@ -498,18 +644,30 @@ func NewScheduler() *Scheduler {
 // Register adds a ScheduledTask to the Scheduler.
 func (s *Scheduler) Register(task ScheduledTask) error {
 	name := strings.TrimSpace(task.Name)
-	if name == "" || task.Interval <= 0 || task.Fn == nil {
+	cronExpr := strings.TrimSpace(task.Cron)
+	if name == "" || (task.Interval <= 0 && cronExpr == "") || task.Fn == nil {
 		return errors.New("queue: invalid scheduled task definition")
+	}
+	var cronSched *CronSchedule
+	if cronExpr != "" {
+		var err error
+		cronSched, err = ParseCron(cronExpr)
+		if err != nil {
+			return err
+		}
+		task.Cron = cronSched.expr
 	}
 	if task.Timeout <= 0 {
 		task.Timeout = 30 * time.Second
 	}
+	st := &taskState{
+		def:       task,
+		cronSched: cronSched,
+	}
+	st.nextRun = st.computeNextRun(time.Now().UTC())
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tasks[name] = &taskState{
-		def:     task,
-		nextRun: time.Now().UTC().Add(task.Interval),
-	}
+	s.tasks[name] = st
 	return nil
 }
 
@@ -527,7 +685,7 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time, async bool) {
 		st.mu.Lock()
 		due := !now.Before(st.nextRun)
 		if due {
-			st.nextRun = now.Add(st.def.Interval)
+			st.nextRun = st.computeNextRun(now)
 		}
 		st.mu.Unlock()
 		if !due {
@@ -651,9 +809,14 @@ func (s *Scheduler) Stats() []TaskStats {
 	out := make([]TaskStats, 0, len(states))
 	for _, st := range states {
 		st.mu.Lock()
+		intervalStr := st.def.Interval.String()
+		if st.def.Cron != "" {
+			intervalStr = st.def.Cron
+		}
 		out = append(out, TaskStats{
 			Name:           st.def.Name,
-			Interval:       st.def.Interval.String(),
+			Interval:       intervalStr,
+			Cron:           st.def.Cron,
 			Runs:           st.runs,
 			Failures:       st.failures,
 			SkippedOverlap: st.skippedOverlap,

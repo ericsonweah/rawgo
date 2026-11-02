@@ -368,6 +368,46 @@ func TestFullStackEndToEndAndNegativePathMatrix(t *testing.T) {
 			t.Fatalf("structured logs leaked sensitive secret %q", secret)
 		}
 	}
+
+	// 13. Enterprise Capabilities: W3C Traceparent, Prometheus OpenMetrics, RFC 9457 Problem Details, and RFC 6238 TOTP MFA + Replay Guard
+	if !strings.HasPrefix(dashAfterExport.Headers.Get("traceparent"), "00-") {
+		t.Errorf("expected W3C traceparent header on response, got %q", dashAfterExport.Headers.Get("traceparent"))
+	}
+
+	promMetrics := aliceClient.Get("/metrics?format=prometheus")
+	if promMetrics.Code != http.StatusOK || !strings.Contains(promMetrics.Body, "# TYPE http_requests_total counter") || !strings.Contains(promMetrics.Body, "go_goroutines") {
+		t.Errorf("GET /metrics?format=prometheus failed: code=%d body=%s", promMetrics.Code, promMetrics.Body)
+	}
+
+	apiMissing := aliceClient.Get("/api/incidents/inc_nonexistent")
+	if apiMissing.Code != http.StatusNotFound || !strings.HasPrefix(apiMissing.Headers.Get("Content-Type"), "application/problem+json") {
+		t.Errorf("GET /api/incidents/inc_nonexistent: code=%d content-type=%q", apiMissing.Code, apiMissing.Headers.Get("Content-Type"))
+	}
+
+	enrollRes := aliceClient.PostForm("/mfa/enroll", url.Values{}, true)
+	if enrollRes.Code != http.StatusOK {
+		t.Fatalf("POST /mfa/enroll code=%d body=%s", enrollRes.Code, enrollRes.Body)
+	}
+	var enrolled struct {
+		Secret     string `json:"secret"`
+		OTPAuthURI string `json:"otpauth_uri"`
+	}
+	if err := json.Unmarshal([]byte(enrollRes.Body), &enrolled); err != nil || enrolled.Secret == "" {
+		t.Fatalf("decode /mfa/enroll: %v (%s)", err, enrollRes.Body)
+	}
+	validCode, err := app.TOTP.GenerateCodeAt(enrolled.Secret, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("GenerateCodeAt: %v", err)
+	}
+	verifyOK := aliceClient.PostForm("/mfa/verify", url.Values{"code": {validCode}}, true)
+	if verifyOK.Code != http.StatusOK || !strings.Contains(verifyOK.Body, `"mfa_verified":true`) {
+		t.Fatalf("first POST /mfa/verify code=%d body=%s", verifyOK.Code, verifyOK.Body)
+	}
+	// Replaying the exact same TOTP code must be rejected with 422 Problem Details!
+	verifyReplay := aliceClient.PostForm("/mfa/verify", url.Values{"code": {validCode}}, true)
+	if verifyReplay.Code != http.StatusUnprocessableEntity || !strings.HasPrefix(verifyReplay.Headers.Get("Content-Type"), "application/problem+json") {
+		t.Fatalf("replayed TOTP code status=%d, want 422 application/problem+json", verifyReplay.Code)
+	}
 }
 
 func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {

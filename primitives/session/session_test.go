@@ -160,3 +160,78 @@ func TestSessionExpirationAndCleanup(t *testing.T) {
 
 	_, _ = mem.CleanupExpired(context.Background(), time.Now().UTC())
 }
+
+func TestSessionSecretRotationAndTransparentReSign(t *testing.T) {
+	mem := session.NewMemoryStore()
+	oldSecret := []byte("legacy-session-secret-16-bytes!!")
+	newSecret := []byte("rotated-session-secret-16-bytes!")
+
+	oldMgr, err := session.NewManager(session.Options{
+		Store:  mem,
+		Secret: oldSecret,
+	})
+	if err != nil {
+		t.Fatalf("NewManager(old): %v", err)
+	}
+
+	// Issue session cookie under oldSecret
+	hOld := oldMgr.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := session.FromContext(r.Context())
+		s.SetUserID("user-rotated-77")
+		w.WriteHeader(http.StatusOK)
+	}))
+	recOld := httptest.NewRecorder()
+	hOld.ServeHTTP(recOld, httptest.NewRequest(http.MethodPost, "/login", nil))
+	legacyCookie := recOld.Result().Cookies()[0]
+
+	// Rotate secret: newMgr uses newSecret as primary and oldSecret in PreviousSecrets
+	rotatedMgr, err := session.NewManager(session.Options{
+		Store:           mem,
+		Secret:          newSecret,
+		PreviousSecrets: [][]byte{oldSecret},
+	})
+	if err != nil {
+		t.Fatalf("NewManager(rotated): %v", err)
+	}
+	hRotated := rotatedMgr.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := session.FromContext(r.Context())
+		if s.UserID() != "user-rotated-77" {
+			http.Error(w, "lost session", http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	reqRot := httptest.NewRequest(http.MethodGet, "/profile", nil)
+	reqRot.AddCookie(legacyCookie)
+	recRot := httptest.NewRecorder()
+	hRotated.ServeHTTP(recRot, reqRot)
+	if recRot.Code != http.StatusOK {
+		t.Fatalf("rotated manager rejected legacy cookie: status=%d", recRot.Code)
+	}
+	reSignedCookies := recRot.Result().Cookies()
+	if len(reSignedCookies) == 0 || reSignedCookies[0].Value == legacyCookie.Value {
+		t.Fatal("expected legacy cookie to be transparently re-signed with new primary secret")
+	}
+
+	// Now a strict manager with ONLY newSecret (after oldSecret retirement) accepts the re-signed cookie!
+	strictNewMgr, _ := session.NewManager(session.Options{
+		Store:  mem,
+		Secret: newSecret,
+	})
+	hStrict := strictNewMgr.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := session.FromContext(r.Context())
+		if s.UserID() != "user-rotated-77" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	reqStrict := httptest.NewRequest(http.MethodGet, "/profile", nil)
+	reqStrict.AddCookie(reSignedCookies[0])
+	recStrict := httptest.NewRecorder()
+	hStrict.ServeHTTP(recStrict, reqStrict)
+	if recStrict.Code != http.StatusOK {
+		t.Fatalf("strict new manager rejected re-signed cookie: status=%d", recStrict.Code)
+	}
+}

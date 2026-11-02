@@ -775,5 +775,40 @@ const BuiltinJS = `
     es.addEventListener('incident.escalated', handleEvent);
     es.addEventListener('notification', handleEvent);
   });
+
+  // 7. Declarative AJAX fragment swap with View Transitions ([data-raw-form="fragmentName"][data-raw-target="#selector"])
+  document.addEventListener('submit', async (e) => {
+    const form = e.target;
+    if (!form || !form.hasAttribute || !form.hasAttribute('data-raw-form')) return;
+    const fragName = form.getAttribute('data-raw-form');
+    const targetSel = form.getAttribute('data-raw-target');
+    const targetEl = targetSel ? document.querySelector(targetSel) : null;
+    if (!fragName || !targetEl || typeof window.fetch !== 'function') return;
+
+    e.preventDefault();
+    try {
+      const resp = await fetch(form.action || window.location.href, {
+        method: (form.method || 'POST').toUpperCase(),
+        headers: { 'X-RawGo-Fragment': fragName },
+        body: new FormData(form),
+        credentials: 'same-origin'
+      });
+      if (resp.redirected) {
+        window.location.href = resp.url;
+        return;
+      }
+      const html = await resp.text();
+      const applySwap = () => {
+        targetEl.innerHTML = html;
+      };
+      if (typeof document.startViewTransition === 'function') {
+        document.startViewTransition(applySwap);
+      } else {
+        applySwap();
+      }
+    } catch (_) {
+      form.submit();
+    }
+  });
 })();
 `

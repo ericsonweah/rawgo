@@ -5,11 +5,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +21,8 @@ import (
 	"strings"
 
 	"rawgo.local/mvc"
+	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/security"
 )
 
 func main() {
@@ -43,6 +49,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdPrimitives(stdout)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
+	case "audit":
+		return cmdAudit(args[1:], stdout, stderr)
 	case "scaffold":
 		return cmdScaffold(args[1:], stdout, stderr)
 	default:
@@ -63,6 +71,7 @@ Commands:
   doctor        Check Go toolchain and workspace environment
   primitives    List all standalone primitives integrated by MVC
   verify-deps   Audit go.mod manifests and package dependency graphs (--root <dir>)
+  audit         Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
   scaffold      Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
 }
 
@@ -306,5 +315,81 @@ func TestGeneratedStarterApp(t *testing.T) {
 	}
 
 	fmt.Fprintf(stdout, "Generated RawGo starter application %q in %s\n", cleanName, absTarget)
+	return 0
+}
+
+func cmdAudit(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	rootDir := fs.String("root", ".", "Path to RawGo repository root")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	// 1. Dependency and standalone primitive isolation audit
+	var depBuf bytes.Buffer
+	if code := cmdVerifyDeps([]string{"--root", *rootDir}, &depBuf, stderr); code != 0 {
+		return code
+	}
+
+	// 2. Configuration secret redaction audit
+	cfg := config.New()
+	cfg.Set("APP_SECRET", "audit-super-secret-value-123456")
+	cfg.Set("APP_PREVIOUS_SECRET", "audit-old-secret-value-123456")
+	cfg.Set("DATA_DIR", "/tmp/rawgo-audit")
+	if err := cfg.Validate(mvc.DefaultSchema()...); err != nil {
+		fmt.Fprintf(stderr, "audit FAILED: default MVC schema validation error: %v\n", err)
+		return 1
+	}
+	snap := cfg.RedactedSnapshot()
+	if snap["APP_SECRET"] != "[REDACTED]" || snap["APP_PREVIOUS_SECRET"] != "[REDACTED]" {
+		fmt.Fprintf(stderr, "audit FAILED: sensitive keys not redacted in snapshot: %+v\n", snap)
+		return 1
+	}
+
+	// 3. Default HTTP security headers audit
+	rec := httptest.NewRecorder()
+	security.SecurityHeadersMiddleware(security.SecurityHeadersOptions{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	for _, hdr := range []string{"Content-Security-Policy", "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Permissions-Policy"} {
+		if strings.TrimSpace(rec.Header().Get(hdr)) == "" {
+			fmt.Fprintf(stderr, "audit FAILED: missing default security header %s\n", hdr)
+			return 1
+		}
+	}
+
+	// 4. Handoff manifest file checksum audit (if HANDOFF_MANIFEST.json exists in root)
+	absRoot, _ := filepath.Abs(*rootDir)
+	manifestPath := filepath.Join(absRoot, "HANDOFF_MANIFEST.json")
+	handoffChecked := 0
+	if raw, err := os.ReadFile(manifestPath); err == nil {
+		var mf struct {
+			Files []struct {
+				Path   string `json:"path"`
+				SHA256 string `json:"sha256"`
+			} `json:"files"`
+		}
+		if err := json.Unmarshal(raw, &mf); err != nil {
+			fmt.Fprintf(stderr, "audit FAILED: invalid HANDOFF_MANIFEST.json: %v\n", err)
+			return 1
+		}
+		for _, f := range mf.Files {
+			fBytes, err := os.ReadFile(filepath.Join(absRoot, f.Path))
+			if err != nil {
+				fmt.Fprintf(stderr, "audit FAILED: missing handoff file %s: %v\n", f.Path, err)
+				return 1
+			}
+			sum := sha256.Sum256(fBytes)
+			if hex.EncodeToString(sum[:]) != f.SHA256 {
+				fmt.Fprintf(stderr, "audit FAILED: checksum mismatch on handoff file %s\n", f.Path)
+				return 1
+			}
+			handoffChecked++
+		}
+	}
+
+	fmt.Fprintf(stdout, "audit PASSED: %saudit PASSED: secret redaction verified, 5 HTTP security header defaults verified, %d handoff files verified unmodified.\n",
+		depBuf.String(), handoffChecked)
 	return 0
 }

@@ -144,3 +144,60 @@ func TestSchedulerDueExecutionAndOverlapPrevention(t *testing.T) {
 		t.Errorf("stats = %+v, want Runs=1 SkippedOverlap=1", stats[0])
 	}
 }
+
+func TestCronExpressionParsingAndScheduledTaskExecution(t *testing.T) {
+	// 1. Every 15 minutes ("*/15 * * * *")
+	c1, err := queue.ParseCron("*/15 * * * *")
+	if err != nil {
+		t.Fatalf("ParseCron(*/15 * * * *): %v", err)
+	}
+	base := time.Date(2026, 11, 2, 10, 7, 30, 0, time.UTC)
+	next := c1.Next(base)
+	want := time.Date(2026, 11, 2, 10, 15, 0, 0, time.UTC)
+	if !next.Equal(want) {
+		t.Errorf("Next(%v) = %v, want %v", base, next, want)
+	}
+
+	// 2. Weekdays at 09:30 ("30 9 * * 1-5")
+	c2, err := queue.ParseCron("30 9 * * 1-5")
+	if err != nil {
+		t.Fatalf("ParseCron(30 9 * * 1-5): %v", err)
+	}
+	// 2026-11-01 is Sunday (Weekday 0) -> next should be Monday 2026-11-02 09:30 UTC
+	sun := time.Date(2026, 11, 1, 14, 0, 0, 0, time.UTC)
+	nextWeekday := c2.Next(sun)
+	wantMon := time.Date(2026, 11, 2, 9, 30, 0, 0, time.UTC)
+	if !nextWeekday.Equal(wantMon) {
+		t.Errorf("Next(%v) = %v, want %v", sun, nextWeekday, wantMon)
+	}
+
+	// 3. Invalid cron expressions must return an error
+	for _, bad := range []string{"* * *", "60 * * * *", "* 25 * * *", "* * 0 * *", "* * * 13 *"} {
+		if _, err := queue.ParseCron(bad); err == nil {
+			t.Errorf("expected error for invalid cron %q", bad)
+		}
+	}
+
+	// 4. Register cron-scheduled task on Scheduler with Jitter and trigger via Tick
+	sched := queue.NewScheduler()
+	var ran atomic.Int32
+	if err := sched.Register(queue.ScheduledTask{
+		Name:   "cron.digest",
+		Cron:   "*/5 * * * *",
+		Jitter: 10 * time.Millisecond,
+		Fn: func(ctx context.Context) error {
+			ran.Add(1)
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("Register cron task: %v", err)
+	}
+	sched.Tick(context.Background(), time.Now().UTC().Add(10*time.Minute), false)
+	if ran.Load() != 1 {
+		t.Errorf("cron task runs = %d, want 1", ran.Load())
+	}
+	st := sched.Stats()
+	if len(st) != 1 || st[0].Cron != "*/5 * * * *" {
+		t.Errorf("unexpected cron task stats: %+v", st)
+	}
+}

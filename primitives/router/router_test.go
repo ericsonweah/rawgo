@@ -1,12 +1,14 @@
 package router_test
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"rawgo.local/primitives/router"
 )
@@ -94,6 +96,36 @@ func TestRoutingParamsGroupsMethodSpoofingAndNamedURLs(t *testing.T) {
 	rt.ServeHTTP(bigRec, httptest.NewRequest(http.MethodPost, "/projects/upload", strings.NewReader(bigBody)))
 	if bigRec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("oversized body status = %d, want 413", bigRec.Code)
+	}
+}
+
+func TestRFC9457ProblemDetailsAndTimeoutMiddleware(t *testing.T) {
+	rt := router.New()
+	rt.Get("/api/incidents/:id", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := r.Context().Deadline(); !ok {
+			t.Error("expected TimeoutMiddleware to set context deadline")
+		}
+		_ = router.WriteProblem(w, r, router.ProblemDetails{
+			Status: http.StatusUnprocessableEntity,
+			Detail: "Incident validation failed.",
+			Errors: map[string][]string{"code": {"Incident code is required."}},
+		})
+	}, router.TimeoutMiddleware(500*time.Millisecond))
+
+	rec := httptest.NewRecorder()
+	rt.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/incidents/inc-99", nil))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422", rec.Code)
+	}
+	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/problem+json") {
+		t.Errorf("Content-Type = %q, want application/problem+json", rec.Header().Get("Content-Type"))
+	}
+	var prob router.ProblemDetails
+	if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil {
+		t.Fatalf("decode ProblemDetails: %v", err)
+	}
+	if prob.Type != "about:blank" || prob.Instance != "/api/incidents/inc-99" || len(prob.Errors["code"]) != 1 {
+		t.Errorf("unexpected ProblemDetails: %+v", prob)
 	}
 }
 

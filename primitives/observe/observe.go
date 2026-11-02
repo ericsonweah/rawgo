@@ -8,9 +8,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,7 +26,105 @@ const RedactedMask = "[REDACTED]"
 
 type ctxKey int
 
-const correlationIDKey ctxKey = 1
+const (
+	correlationIDKey ctxKey = 1
+	traceContextKey  ctxKey = 2
+)
+
+// TraceContext holds W3C Trace Context (traceparent) identifiers for distributed tracing.
+type TraceContext struct {
+	TraceID      string `json:"trace_id"`
+	SpanID       string `json:"span_id"`
+	ParentSpanID string `json:"parent_span_id,omitempty"`
+	Flags        string `json:"flags"`
+}
+
+// Traceparent formats TraceContext as a standard W3C traceparent header value ("00-<trace_id>-<span_id>-<flags>").
+func (tc TraceContext) Traceparent() string {
+	flags := tc.Flags
+	if len(flags) != 2 {
+		flags = "01"
+	}
+	return "00-" + tc.TraceID + "-" + tc.SpanID + "-" + flags
+}
+
+// NewTraceContext generates a new root W3C TraceContext with a 16-byte TraceID and 8-byte SpanID.
+func NewTraceContext() TraceContext {
+	return TraceContext{
+		TraceID: NewCorrelationID(),
+		SpanID:  newSpanID(),
+		Flags:   "01",
+	}
+}
+
+func newSpanID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%016x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// ParseTraceparent parses an incoming W3C traceparent header ("00-<32hex>-<16hex>-<2hex>")
+// and generates a new child SpanID while preserving the upstream TraceID and ParentSpanID.
+func ParseTraceparent(header string) (TraceContext, bool) {
+	parts := strings.Split(strings.TrimSpace(header), "-")
+	if len(parts) != 4 || parts[0] != "00" {
+		return TraceContext{}, false
+	}
+	traceID, parentSpanID, flags := parts[1], parts[2], parts[3]
+	if len(traceID) != 32 || !isLowerHexNonZero(traceID) {
+		return TraceContext{}, false
+	}
+	if len(parentSpanID) != 16 || !isLowerHexNonZero(parentSpanID) {
+		return TraceContext{}, false
+	}
+	if len(flags) != 2 || !isLowerHex(flags) {
+		return TraceContext{}, false
+	}
+	return TraceContext{
+		TraceID:      traceID,
+		SpanID:       newSpanID(),
+		ParentSpanID: parentSpanID,
+		Flags:        flags,
+	}, true
+}
+
+func isLowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowerHexNonZero(s string) bool {
+	if !isLowerHex(s) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] != '0' {
+			return true
+		}
+	}
+	return false
+}
+
+// WithTraceContext attaches a W3C TraceContext to ctx.
+func WithTraceContext(ctx context.Context, tc TraceContext) context.Context {
+	return context.WithValue(ctx, traceContextKey, tc)
+}
+
+// TraceContextFromContext retrieves the W3C TraceContext from ctx if present.
+func TraceContextFromContext(ctx context.Context) (TraceContext, bool) {
+	if ctx == nil {
+		return TraceContext{}, false
+	}
+	tc, ok := ctx.Value(traceContextKey).(TraceContext)
+	return tc, ok && tc.TraceID != ""
+}
 
 // WithCorrelationID attaches a correlation ID to ctx.
 func WithCorrelationID(ctx context.Context, id string) context.Context {
@@ -264,6 +364,16 @@ func (h *redactingHandler) Handle(ctx context.Context, r slog.Record) error {
 		if _, exists := attrsMap["correlation_id"]; !exists {
 			attrsMap["correlation_id"] = corrID
 			cloned.AddAttrs(slog.String("correlation_id", corrID))
+		}
+	}
+	if tc, ok := TraceContextFromContext(ctx); ok {
+		if _, exists := attrsMap["trace_id"]; !exists {
+			attrsMap["trace_id"] = tc.TraceID
+			cloned.AddAttrs(slog.String("trace_id", tc.TraceID))
+		}
+		if _, exists := attrsMap["span_id"]; !exists {
+			attrsMap["span_id"] = tc.SpanID
+			cloned.AddAttrs(slog.String("span_id", tc.SpanID))
 		}
 	}
 
@@ -540,11 +650,83 @@ func (m *MetricsRegistry) Snapshot() MetricsSnapshot {
 	return snap
 }
 
-// Handler returns an http.Handler that serves the current MetricsSnapshot as JSON.
+// CollectRuntimeMetrics samples Go runtime goroutine and memory statistics into the registry's gauges.
+func (m *MetricsRegistry) CollectRuntimeMetrics() {
+	m.Gauge("go_goroutines").Set(int64(runtime.NumGoroutine()))
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	m.Gauge("go_memory_heap_alloc_bytes").Set(int64(ms.HeapAlloc))
+	m.Gauge("go_memory_sys_bytes").Set(int64(ms.Sys))
+	m.Gauge("go_gc_cycles_total").Set(int64(ms.NumGC))
+}
+
+// PrometheusText renders all registered counters, gauges, histograms, and Go runtime metrics
+// in standard Prometheus / OpenMetrics text exposition format.
+func (m *MetricsRegistry) PrometheusText() string {
+	m.CollectRuntimeMetrics()
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var sb strings.Builder
+
+	counterNames := make([]string, 0, len(m.counters))
+	for k := range m.counters {
+		counterNames = append(counterNames, k)
+	}
+	sort.Strings(counterNames)
+	for _, name := range counterNames {
+		val := m.counters[name].Value()
+		fmt.Fprintf(&sb, "# TYPE %s counter\n%s %d\n", name, name, val)
+	}
+
+	gaugeNames := make([]string, 0, len(m.gauges))
+	for k := range m.gauges {
+		gaugeNames = append(gaugeNames, k)
+	}
+	sort.Strings(gaugeNames)
+	for _, name := range gaugeNames {
+		val := m.gauges[name].Value()
+		fmt.Fprintf(&sb, "# TYPE %s gauge\n%s %d\n", name, name, val)
+	}
+
+	histNames := make([]string, 0, len(m.histograms))
+	for k := range m.histograms {
+		histNames = append(histNames, k)
+	}
+	sort.Strings(histNames)
+	for _, name := range histNames {
+		h := m.histograms[name]
+		h.mu.Lock()
+		fmt.Fprintf(&sb, "# TYPE %s histogram\n", name)
+		var cumulative int64
+		for i, b := range h.bounds {
+			cumulative += h.buckets[i]
+			fmt.Fprintf(&sb, "%s_bucket{le=%q} %d\n", name, strconv.FormatFloat(b, 'f', -1, 64), cumulative)
+		}
+		cumulative += h.buckets[len(h.bounds)]
+		fmt.Fprintf(&sb, "%s_bucket{le=\"+Inf\"} %d\n", name, cumulative)
+		fmt.Fprintf(&sb, "%s_sum %s\n", name, strconv.FormatFloat(h.sum, 'f', -1, 64))
+		fmt.Fprintf(&sb, "%s_count %d\n", name, h.count)
+		h.mu.Unlock()
+	}
+
+	return sb.String()
+}
+
+// Handler returns an http.Handler that serves Prometheus text format when requested via
+// `?format=prometheus` or `Accept: text/plain`, and JSON MetricsSnapshot otherwise.
 func (m *MetricsRegistry) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		m.CollectRuntimeMetrics()
 		w.Header().Set("Cache-Control", "no-store")
+		accept := r.Header.Get("Accept")
+		if r.URL.Query().Get("format") == "prometheus" || strings.Contains(accept, "text/plain") || strings.Contains(accept, "application/openmetrics-text") {
+			w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+			_, _ = io.WriteString(w, m.PrometheusText())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(m.Snapshot())
 	})
 }
@@ -669,8 +851,17 @@ func HTTPMiddleware(logger *Logger, registry *MetricsRegistry) func(http.Handler
 			if corrID == "" || len(corrID) > 64 || strings.ContainsAny(corrID, "\r\n\t ") {
 				corrID = NewCorrelationID()
 			}
+			tc, hasParent := ParseTraceparent(r.Header.Get("traceparent"))
+			if !hasParent {
+				tc = NewTraceContext()
+				if len(corrID) == 32 && isLowerHexNonZero(corrID) {
+					tc.TraceID = corrID
+				}
+			}
 			ctx := WithCorrelationID(r.Context(), corrID)
+			ctx = WithTraceContext(ctx, tc)
 			w.Header().Set("X-Request-ID", corrID)
+			w.Header().Set("traceparent", tc.Traceparent())
 
 			if registry != nil {
 				registry.Gauge("http_in_flight_requests").Inc()

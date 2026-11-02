@@ -86,6 +86,42 @@ func TestCacheTTLTagsPrefixRememberAndBackendFailure(t *testing.T) {
 	}
 }
 
+func TestDistributedRESP2CacheClientAndMultiNodeSharing(t *testing.T) {
+	srv, err := cache.NewTestRESPServer()
+	if err != nil {
+		t.Fatalf("NewTestRESPServer: %v", err)
+	}
+	defer srv.Close()
+
+	ctx := context.Background()
+	rc := cache.NewRESPClient(srv.Addr(), "test-pass", time.Second)
+	if err := rc.Ping(ctx); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+
+	// Two separate Cache instances (simulating 2 application nodes) sharing the TCP RESP2 backend
+	nodeA := cache.New(100).WithRESPBackend(rc)
+	nodeB := cache.New(100).WithRESPBackend(rc)
+
+	if err := nodeA.Set(ctx, "cluster:leader", "node-a", time.Minute); err != nil {
+		t.Fatalf("nodeA.Set: %v", err)
+	}
+
+	// nodeB has an empty local L1 map, so Get hits the remote TCP RESP2 server!
+	val, ok, err := nodeB.Get(ctx, "cluster:leader")
+	if err != nil || !ok || val != "node-a" {
+		t.Fatalf("nodeB.Get(cluster:leader) = %v, ok=%v, err=%v", val, ok, err)
+	}
+
+	// Delete on nodeB removes it from the RESP server; direct RESP Get returns false
+	if err := nodeB.Delete(ctx, "cluster:leader"); err != nil {
+		t.Fatalf("nodeB.Delete: %v", err)
+	}
+	if _, found, err := rc.Get(ctx, "cluster:leader"); err != nil || found {
+		t.Errorf("expected cluster:leader to be deleted from RESP server, found=%v, err=%v", found, err)
+	}
+}
+
 func BenchmarkCacheGetHit(b *testing.B) {
 	c := cache.New(1024)
 	ctx := context.Background()

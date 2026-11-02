@@ -2,6 +2,10 @@ package security_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -199,5 +203,120 @@ func TestRateLimiterAndSecurityHeaders(t *testing.T) {
 		if rec.Header().Get("Content-Security-Policy") == "" {
 			t.Error("missing Content-Security-Policy header")
 		}
+	}
+}
+
+func TestKeyringRotationTOTPPKCEAndAsymmetricJWS(t *testing.T) {
+	oldKey := []byte("old-secret-key-at-least-16-bytes!")
+	newKey := []byte("new-secret-key-at-least-16-bytes!")
+
+	// 1. AESCipherRing zero-downtime rotation
+	oldCipher, _ := security.NewAESCipher(oldKey)
+	legacyCiphertext, err := oldCipher.Seal([]byte("legacy-data"), []byte("ctx-1"))
+	if err != nil {
+		t.Fatalf("oldCipher.Seal: %v", err)
+	}
+	ringCipher, err := security.NewAESCipherRing(newKey, oldKey)
+	if err != nil {
+		t.Fatalf("NewAESCipherRing: %v", err)
+	}
+	decryptedLegacy, err := ringCipher.Open(legacyCiphertext, []byte("ctx-1"))
+	if err != nil || string(decryptedLegacy) != "legacy-data" {
+		t.Fatalf("ringCipher.Open legacy: %q, err=%v", decryptedLegacy, err)
+	}
+	freshCiphertext, _ := ringCipher.Seal([]byte("fresh-data"), []byte("ctx-1"))
+	// oldCipher cannot open freshCiphertext encrypted with newKey
+	if _, err := oldCipher.Open(freshCiphertext, []byte("ctx-1")); !errors.Is(err, security.ErrInvalidToken) {
+		t.Errorf("oldCipher should not decrypt newKey ciphertext, err=%v", err)
+	}
+
+	// 2. TokenSignerRing zero-downtime rotation
+	oldSigner, _ := security.NewTokenSigner(oldKey)
+	legacyTok, _ := oldSigner.Sign("user-legacy", time.Minute, nil)
+	ringSigner, err := security.NewTokenSignerRing(newKey, oldKey)
+	if err != nil {
+		t.Fatalf("NewTokenSignerRing: %v", err)
+	}
+	claims, err := ringSigner.Verify(legacyTok)
+	if err != nil || claims.Subject != "user-legacy" {
+		t.Fatalf("ringSigner.Verify legacy: %+v, err=%v", claims, err)
+	}
+
+	// 3. RFC 6238 TOTP MFA + Replay Protection + Recovery Codes
+	totp := security.NewTOTPManager("RawGo OpsBoard")
+	secret, err := totp.GenerateSecret()
+	if err != nil || len(secret) < 16 {
+		t.Fatalf("GenerateSecret: %q, err=%v", secret, err)
+	}
+	uri := totp.ProvisionURI("admin@rawgo.local", secret)
+	if !strings.HasPrefix(uri, "otpauth://totp/") || !strings.Contains(uri, "secret="+secret) {
+		t.Errorf("unexpected ProvisionURI: %s", uri)
+	}
+	fixedNow := time.Unix(1_700_000_000, 0).UTC()
+	code, err := totp.GenerateCodeAt(secret, fixedNow)
+	if err != nil || len(code) != 6 {
+		t.Fatalf("GenerateCodeAt: %q, err=%v", code, err)
+	}
+	// First verification within +15s clock skew succeeds
+	if !totp.VerifyCodeAt(secret, code, fixedNow.Add(15*time.Second)) {
+		t.Fatal("expected first TOTP verification to succeed")
+	}
+	// Immediate replay of the exact same code within the window MUST be rejected!
+	if totp.VerifyCodeAt(secret, code, fixedNow.Add(16*time.Second)) {
+		t.Fatal("expected replayed TOTP code in same time window to be rejected")
+	}
+
+	plainCodes, hashedCodes, err := security.GenerateRecoveryCodes(4)
+	if err != nil || len(plainCodes) != 4 {
+		t.Fatalf("GenerateRecoveryCodes: %v", err)
+	}
+	idx, ok := security.VerifyRecoveryCode(plainCodes[2], hashedCodes)
+	if !ok || idx != 2 {
+		t.Errorf("VerifyRecoveryCode: idx=%d, ok=%v, want 2/true", idx, ok)
+	}
+	if _, ok := security.VerifyRecoveryCode("0000-0000", hashedCodes); ok {
+		t.Error("VerifyRecoveryCode should reject invalid code")
+	}
+
+	// 4. OAuth2 PKCE (RFC 7636)
+	verifier, challenge, err := security.GeneratePKCE()
+	if err != nil {
+		t.Fatalf("GeneratePKCE: %v", err)
+	}
+	if !security.VerifyPKCE(verifier, challenge) {
+		t.Error("VerifyPKCE failed on valid verifier/challenge pair")
+	}
+	if security.VerifyPKCE(verifier+"tamper", challenge) {
+		t.Error("VerifyPKCE accepted tampered verifier")
+	}
+
+	// 5. Asymmetric JWS (EdDSA and ES256)
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	edJWS, err := security.SignJWSWithPrivateKey([]byte(`{"sub":"svc-1"}`), edPriv)
+	if err != nil {
+		t.Fatalf("SignJWSWithPrivateKey(EdDSA): %v", err)
+	}
+	edPayload, err := security.VerifyJWSWithPublicKey(edJWS, edPub)
+	if err != nil || string(edPayload) != `{"sub":"svc-1"}` {
+		t.Fatalf("VerifyJWSWithPublicKey(EdDSA): %q, err=%v", edPayload, err)
+	}
+
+	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa.GenerateKey: %v", err)
+	}
+	ecJWS, err := security.SignJWSWithPrivateKey([]byte(`{"sub":"svc-2"}`), ecPriv)
+	if err != nil {
+		t.Fatalf("SignJWSWithPrivateKey(ES256): %v", err)
+	}
+	ecPayload, err := security.VerifyJWSWithPublicKey(ecJWS, &ecPriv.PublicKey)
+	if err != nil || string(ecPayload) != `{"sub":"svc-2"}` {
+		t.Fatalf("VerifyJWSWithPublicKey(ES256): %q, err=%v", ecPayload, err)
+	}
+	if _, err := security.VerifyJWSWithPublicKey(ecJWS+"x", &ecPriv.PublicKey); !errors.Is(err, security.ErrInvalidToken) {
+		t.Errorf("expected tampered ES256 JWS to fail with ErrInvalidToken, got %v", err)
 	}
 }

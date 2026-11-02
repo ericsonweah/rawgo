@@ -413,6 +413,7 @@ func WithSession(ctx context.Context, s *Session) context.Context {
 type Options struct {
 	Store            Store
 	Secret           []byte
+	PreviousSecrets  [][]byte
 	CookieName       string
 	IdleTimeout      time.Duration
 	AbsoluteLifetime time.Duration
@@ -424,6 +425,7 @@ type Options struct {
 type Manager struct {
 	store            Store
 	secret           []byte
+	previousSecrets  [][]byte
 	cookieName       string
 	idleTimeout      time.Duration
 	absoluteLifetime time.Duration
@@ -458,9 +460,22 @@ func NewManager(opts Options) (*Manager, error) {
 	}
 	key := make([]byte, len(opts.Secret))
 	copy(key, opts.Secret)
+	var prevKeys [][]byte
+	for _, prev := range opts.PreviousSecrets {
+		if len(prev) == 0 {
+			continue
+		}
+		if len(prev) < 16 {
+			return nil, errors.New("session: previous secret must be at least 16 bytes")
+		}
+		cp := make([]byte, len(prev))
+		copy(cp, prev)
+		prevKeys = append(prevKeys, cp)
+	}
 	return &Manager{
 		store:            store,
 		secret:           key,
+		previousSecrets:  prevKeys,
 		cookieName:       cookieName,
 		idleTimeout:      idle,
 		absoluteLifetime: abs,
@@ -483,27 +498,37 @@ func (m *Manager) computeExpiry(createdAt, now time.Time) time.Time {
 	return idleExp
 }
 
-func (m *Manager) signCookieValue(id string) string {
-	mac := hmac.New(sha256.New, m.secret)
+func signCookieValueWithKey(key []byte, id string) string {
+	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(id))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return id + "." + sig
 }
 
-func (m *Manager) verifyCookieValue(cookieVal string) (string, bool) {
+func (m *Manager) signCookieValue(id string) string {
+	return signCookieValueWithKey(m.secret, id)
+}
+
+func (m *Manager) verifyCookieValue(cookieVal string) (string, bool, bool) {
 	dot := strings.IndexByte(cookieVal, '.')
 	if dot <= 0 || dot == len(cookieVal)-1 {
-		return "", false
+		return "", false, false
 	}
 	id := cookieVal[:dot]
 	if !isValidHexSessionID(id) {
-		return "", false
+		return "", false, false
 	}
 	expected := m.signCookieValue(id)
-	if subtle.ConstantTimeCompare([]byte(cookieVal), []byte(expected)) != 1 {
-		return "", false
+	if subtle.ConstantTimeCompare([]byte(cookieVal), []byte(expected)) == 1 {
+		return id, true, true
 	}
-	return id, true
+	for _, prevKey := range m.previousSecrets {
+		prevExpected := signCookieValueWithKey(prevKey, id)
+		if subtle.ConstantTimeCompare([]byte(cookieVal), []byte(prevExpected)) == 1 {
+			return id, false, true
+		}
+	}
+	return "", false, false
 }
 
 func (m *Manager) newBlankSession() (*Session, error) {
@@ -528,7 +553,7 @@ func (m *Manager) newBlankSession() (*Session, error) {
 // LoadRequest loads an existing valid session from r or initializes a fresh session.
 func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 	if ck, err := r.Cookie(m.cookieName); err == nil {
-		if id, ok := m.verifyCookieValue(ck.Value); ok {
+		if id, matchedPrimary, ok := m.verifyCookieValue(ck.Value); ok {
 			if data, err := m.store.Load(r.Context(), id); err == nil {
 				now := time.Now().UTC()
 				absDeadline := data.CreatedAt.Add(m.absoluteLifetime)
@@ -538,6 +563,7 @@ func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
 					return &Session{
 						manager: m,
 						data:    data,
+						dirty:   !matchedPrimary,
 						isNew:   false,
 					}, nil
 				}

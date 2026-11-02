@@ -210,3 +210,132 @@ func TestMigrationsEvolutionIdempotencyRollbackAndTamperDetection(t *testing.T) 
 		t.Errorf("expected ErrMigrationIncompatible for tampered migration, got %v", err)
 	}
 }
+
+func TestSecondaryIndexesReversibleMigrationsAndCompact(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+
+	m1 := store.Migration{
+		Version: 1,
+		Name:    "create_incidents_with_index",
+		Up: func(tx *store.Tx) error {
+			return tx.CreateTable(store.TableSchema{
+				Name: "incidents",
+				Columns: []store.ColumnDef{
+					{Name: "code", Required: true, Unique: true},
+					{Name: "severity", Required: true, Index: true},
+					{Name: "notes", Required: false},
+				},
+			})
+		},
+		Down: func(tx *store.Tx) error {
+			return tx.DropTable("incidents")
+		},
+	}
+	m2 := store.Migration{
+		Version: 2,
+		Name:    "create_audit_logs",
+		Up: func(tx *store.Tx) error {
+			return tx.CreateTable(store.TableSchema{
+				Name: "audit_logs",
+				Columns: []store.ColumnDef{
+					{Name: "action", Required: true, Index: true},
+				},
+			})
+		},
+		Down: func(tx *store.Tx) error {
+			return tx.DropTable("audit_logs")
+		},
+	}
+
+	mg, err := store.NewMigrator(db, m1, m2)
+	if err != nil {
+		t.Fatalf("NewMigrator: %v", err)
+	}
+	if n, err := mg.Up(ctx); err != nil || n != 2 {
+		t.Fatalf("Up: n=%d, err=%v", n, err)
+	}
+
+	// Insert rows and verify FindByIndex O(1) lookup across Insert, Update, and Delete
+	err = db.WithTx(ctx, func(tx *store.Tx) error {
+		if _, err := tx.Insert("incidents", store.Record{"id": "inc-1", "code": "INC-101", "severity": "critical"}); err != nil {
+			return err
+		}
+		if _, err := tx.Insert("incidents", store.Record{"id": "inc-2", "code": "INC-102", "severity": "critical"}); err != nil {
+			return err
+		}
+		if _, err := tx.Insert("incidents", store.Record{"id": "inc-3", "code": "INC-103", "severity": "low"}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("insert incidents: %v", err)
+	}
+
+	_ = db.WithReadTx(ctx, func(tx *store.Tx) error {
+		crit, err := tx.FindByIndex("incidents", "severity", "critical")
+		if err != nil || len(crit) != 2 {
+			t.Fatalf("FindByIndex(severity=critical): len=%d, err=%v", len(crit), err)
+		}
+		byCode, err := tx.FindByIndex("incidents", "code", "INC-102")
+		if err != nil || len(byCode) != 1 || byCode[0].String("id") != "inc-2" {
+			t.Fatalf("FindByIndex(code=INC-102): %+v, err=%v", byCode, err)
+		}
+		if _, err := tx.FindByIndex("incidents", "notes", "unindexed"); !errors.Is(err, store.ErrSchemaViolation) {
+			t.Errorf("expected ErrSchemaViolation on unindexed column lookup, got %v", err)
+		}
+		return nil
+	})
+
+	// Update inc-2 severity -> high and delete inc-1; index must reflect both changes
+	_ = db.WithTx(ctx, func(tx *store.Tx) error {
+		if _, err := tx.Update("incidents", "inc-2", map[string]any{"severity": "high"}); err != nil {
+			return err
+		}
+		return tx.Delete("incidents", "inc-1")
+	})
+
+	_ = db.WithReadTx(ctx, func(tx *store.Tx) error {
+		crit, _ := tx.FindByIndex("incidents", "severity", "critical")
+		if len(crit) != 0 {
+			t.Errorf("expected 0 critical incidents after update+delete, got %d", len(crit))
+		}
+		high, _ := tx.FindByIndex("incidents", "severity", "high")
+		if len(high) != 1 || high[0].String("id") != "inc-2" {
+			t.Errorf("expected inc-2 in high index, got %+v", high)
+		}
+		return nil
+	})
+
+	// Test Compact
+	if err := db.Compact(ctx); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	// Test Down(1) -> rolls back v2 (audit_logs), keeps v1 (incidents)
+	rolledBack, err := mg.Down(ctx, 1)
+	if err != nil || rolledBack != 1 {
+		t.Fatalf("Down(1): rolledBack=%d, err=%v", rolledBack, err)
+	}
+	_ = db.WithReadTx(ctx, func(tx *store.Tx) error {
+		if tx.HasTable("audit_logs") {
+			t.Error("audit_logs should have been dropped by v2 Down migration")
+		}
+		if !tx.HasTable("incidents") {
+			t.Error("incidents should still exist after rolling back only 1 step")
+		}
+		return nil
+	})
+
+	// Re-apply Up() -> should re-run v2 only (applied == 1)
+	reapplied, err := mg.Up(ctx)
+	if err != nil || reapplied != 1 {
+		t.Fatalf("re-apply Up: reapplied=%d, err=%v", reapplied, err)
+	}
+}

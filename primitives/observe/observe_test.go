@@ -144,3 +144,66 @@ func TestHTTPMiddlewareMetricsAndHealthChecker(t *testing.T) {
 		t.Errorf("unexpected components report: %+v", report.Components)
 	}
 }
+
+func TestW3CTraceparentPropagationAndPrometheusTextExposition(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := observe.NewLogger(observe.LoggerOptions{
+		Writer:     &logBuf,
+		JSONFormat: true,
+	})
+	reg := observe.NewMetricsRegistry()
+
+	upstreamTraceID := "4bf92f3577b34da6a3ce929d0e0e4736"
+	upstreamParentSpan := "00f067aa0ba902b7"
+	incomingHeader := "00-" + upstreamTraceID + "-" + upstreamParentSpan + "-01"
+
+	var capturedTC observe.TraceContext
+	h := observe.HTTPMiddleware(logger, reg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ok bool
+		capturedTC, ok = observe.TraceContextFromContext(r.Context())
+		if !ok {
+			t.Error("expected TraceContext in request context")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/traced", nil)
+	req.Header.Set("traceparent", incomingHeader)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if capturedTC.TraceID != upstreamTraceID || capturedTC.ParentSpanID != upstreamParentSpan {
+		t.Fatalf("captured TraceContext = %+v, want TraceID=%s ParentSpanID=%s", capturedTC, upstreamTraceID, upstreamParentSpan)
+	}
+	if capturedTC.SpanID == "" || capturedTC.SpanID == upstreamParentSpan {
+		t.Errorf("expected new child SpanID, got %q", capturedTC.SpanID)
+	}
+	respTraceparent := rec.Header().Get("traceparent")
+	if !strings.HasPrefix(respTraceparent, "00-"+upstreamTraceID+"-") {
+		t.Errorf("response traceparent = %q, want prefix 00-%s-", respTraceparent, upstreamTraceID)
+	}
+	if !strings.Contains(logBuf.String(), upstreamTraceID) {
+		t.Errorf("structured log missing trace_id %s: %s", upstreamTraceID, logBuf.String())
+	}
+
+	// Verify Prometheus text exposition endpoint and Go runtime telemetry
+	promReq := httptest.NewRequest(http.MethodGet, "/metrics?format=prometheus", nil)
+	promRec := httptest.NewRecorder()
+	reg.Handler().ServeHTTP(promRec, promReq)
+	if promRec.Code != http.StatusOK {
+		t.Fatalf("prometheus metrics status = %d, want 200", promRec.Code)
+	}
+	body := promRec.Body.String()
+	for _, expected := range []string{
+		"# TYPE http_requests_total counter",
+		"http_requests_total 1",
+		"# TYPE go_goroutines gauge",
+		"# TYPE go_memory_heap_alloc_bytes gauge",
+		"# TYPE http_request_duration_ms histogram",
+		`http_request_duration_ms_bucket{le="+Inf"} 1`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("Prometheus output missing %q:\n%s", expected, body)
+		}
+	}
+}

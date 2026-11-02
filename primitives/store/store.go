@@ -94,6 +94,7 @@ type ColumnDef struct {
 	Name     string `json:"name"`
 	Required bool   `json:"required,omitempty"`
 	Unique   bool   `json:"unique,omitempty"`
+	Index    bool   `json:"index,omitempty"`
 	Default  any    `json:"default,omitempty"`
 }
 
@@ -104,8 +105,61 @@ type TableSchema struct {
 }
 
 type tableData struct {
-	Schema  TableSchema       `json:"schema"`
-	Records map[string]Record `json:"records"`
+	Schema  TableSchema                       `json:"schema"`
+	Records map[string]Record                 `json:"records"`
+	indexes map[string]map[string]map[string]bool
+}
+
+func (td *tableData) rebuildIndexes() {
+	td.indexes = make(map[string]map[string]map[string]bool)
+	for _, col := range td.Schema.Columns {
+		if col.Index || col.Unique {
+			td.indexes[col.Name] = make(map[string]map[string]bool)
+		}
+	}
+	if len(td.indexes) == 0 {
+		return
+	}
+	for id, rec := range td.Records {
+		td.indexRecord(id, rec)
+	}
+}
+
+func (td *tableData) indexRecord(id string, rec Record) {
+	if td.indexes == nil {
+		td.rebuildIndexes()
+		return
+	}
+	for colName, valMap := range td.indexes {
+		val, ok := rec[colName]
+		if !ok || val == nil {
+			continue
+		}
+		strVal := fmt.Sprint(val)
+		if valMap[strVal] == nil {
+			valMap[strVal] = make(map[string]bool)
+		}
+		valMap[strVal][id] = true
+	}
+}
+
+func (td *tableData) unindexRecord(id string, rec Record) {
+	if td.indexes == nil || rec == nil {
+		return
+	}
+	for colName, valMap := range td.indexes {
+		val, ok := rec[colName]
+		if !ok || val == nil {
+			continue
+		}
+		strVal := fmt.Sprint(val)
+		if idSet := valMap[strVal]; idSet != nil {
+			delete(idSet, id)
+			if len(idSet) == 0 {
+				delete(valMap, strVal)
+			}
+		}
+	}
 }
 
 func (td *tableData) clone() *tableData {
@@ -115,13 +169,15 @@ func (td *tableData) clone() *tableData {
 	for id, r := range td.Records {
 		recs[id] = r.Clone()
 	}
-	return &tableData{
+	out := &tableData{
 		Schema: TableSchema{
 			Name:    td.Schema.Name,
 			Columns: cols,
 		},
 		Records: recs,
 	}
+	out.rebuildIndexes()
+	return out
 }
 
 type snapshotState struct {
@@ -274,9 +330,32 @@ func (db *DB) recover() error {
 		}
 	}
 	if replayed {
+		for _, td := range db.tables {
+			if td != nil {
+				td.rebuildIndexes()
+			}
+		}
 		return db.writeCheckpointLocked()
 	}
+	for _, td := range db.tables {
+		if td != nil {
+			td.rebuildIndexes()
+		}
+	}
 	return nil
+}
+
+// Compact forces an atomic snapshot checkpoint (`snapshot.json`) and truncates the write-ahead log (`store.wal`).
+func (db *DB) Compact(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.closed {
+		return ErrClosed
+	}
+	return db.writeCheckpointLocked()
 }
 
 func (db *DB) writeCheckpointLocked() error {
@@ -438,10 +517,12 @@ func (tx *Tx) CreateTable(schema TableSchema) error {
 		return ErrTableExists
 	}
 	schema.Name = name
-	tx.tables[name] = &tableData{
+	td := &tableData{
 		Schema:  schema,
 		Records: make(map[string]Record),
 	}
+	td.rebuildIndexes()
+	tx.tables[name] = td
 	tx.dirty[name] = true
 	return nil
 }
@@ -453,6 +534,22 @@ func (tx *Tx) CreateTableIfNotExists(schema TableSchema) error {
 		return nil
 	}
 	return err
+}
+
+// DropTable removes table and all its records from the database.
+func (tx *Tx) DropTable(table string) error {
+	if tx.readOnly {
+		return ErrReadOnlyTx
+	}
+	if err := tx.ctx.Err(); err != nil {
+		return err
+	}
+	if _, exists := tx.tables[table]; !exists {
+		return ErrTableNotFound
+	}
+	delete(tx.tables, table)
+	tx.dirty[table] = true
+	return nil
 }
 
 // HasTable reports whether table exists.
@@ -487,6 +584,7 @@ func (tx *Tx) AlterTableAddColumn(table string, col ColumnDef) error {
 			}
 		}
 	}
+	td.rebuildIndexes()
 	tx.dirty[table] = true
 	return nil
 }
@@ -506,6 +604,16 @@ func (tx *Tx) validateAndApplySchema(td *tableData, id string, rec Record) error
 		}
 		if col.Unique && exists && val != nil && fmt.Sprint(val) != "" {
 			strVal := fmt.Sprint(val)
+			if td.indexes != nil {
+				if colIdx, hasIdx := td.indexes[col.Name]; hasIdx {
+					for otherID := range colIdx[strVal] {
+						if otherID != id {
+							return fmt.Errorf("%w: table %s column %s duplicate value %q", ErrUniqueViolation, td.Schema.Name, col.Name, strVal)
+						}
+					}
+					continue
+				}
+			}
 			for otherID, otherRec := range td.Records {
 				if otherID == id {
 					continue
@@ -544,6 +652,7 @@ func (tx *Tx) Insert(table string, rec Record) (Record, error) {
 		return nil, err
 	}
 	td.Records[id] = cp
+	td.indexRecord(id, cp)
 	tx.dirty[table] = true
 	return cp.Clone(), nil
 }
@@ -569,7 +678,11 @@ func (tx *Tx) Upsert(table string, rec Record) (Record, error) {
 	if err := tx.validateAndApplySchema(td, id, cp); err != nil {
 		return nil, err
 	}
+	if old, existed := td.Records[id]; existed {
+		td.unindexRecord(id, old)
+	}
 	td.Records[id] = cp
+	td.indexRecord(id, cp)
 	tx.dirty[table] = true
 	return cp.Clone(), nil
 }
@@ -600,7 +713,9 @@ func (tx *Tx) Update(table, id string, patch map[string]any) (Record, error) {
 	if err := tx.validateAndApplySchema(td, id, merged); err != nil {
 		return nil, err
 	}
+	td.unindexRecord(id, existing)
 	td.Records[id] = merged
+	td.indexRecord(id, merged)
 	tx.dirty[table] = true
 	return merged.Clone(), nil
 }
@@ -617,9 +732,11 @@ func (tx *Tx) Delete(table, id string) error {
 	if !ok {
 		return ErrTableNotFound
 	}
-	if _, exists := td.Records[id]; !exists {
+	old, exists := td.Records[id]
+	if !exists {
 		return ErrNotFound
 	}
+	td.unindexRecord(id, old)
 	delete(td.Records, id)
 	tx.dirty[table] = true
 	return nil
@@ -639,6 +756,39 @@ func (tx *Tx) Get(table, id string) (Record, error) {
 		return nil, ErrNotFound
 	}
 	return rec.Clone(), nil
+}
+
+// FindByIndex performs an O(1) secondary-index lookup on a column declared with Index: true or Unique: true,
+// returning matching records sorted deterministically by "id" ascending.
+func (tx *Tx) FindByIndex(table, column, value string) ([]Record, error) {
+	if err := tx.ctx.Err(); err != nil {
+		return nil, err
+	}
+	td, ok := tx.tables[table]
+	if !ok {
+		return nil, ErrTableNotFound
+	}
+	if td.indexes == nil {
+		td.rebuildIndexes()
+	}
+	colIdx, isIndexed := td.indexes[column]
+	if !isIndexed {
+		return nil, fmt.Errorf("%w: column %q on table %q is not indexed", ErrSchemaViolation, column, table)
+	}
+	idSet := colIdx[value]
+	if len(idSet) == 0 {
+		return nil, nil
+	}
+	out := make([]Record, 0, len(idSet))
+	for id := range idSet {
+		if rec, exists := td.Records[id]; exists {
+			out = append(out, rec.Clone())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].String("id") < out[j].String("id")
+	})
+	return out, nil
 }
 
 // Find returns all records in table matching filter, ordered by less (or by id ascending if nil),
@@ -698,6 +848,7 @@ type Migration struct {
 	Name     string
 	Checksum string
 	Up       func(tx *Tx) error
+	Down     func(tx *Tx) error
 }
 
 // MigrationStatus describes the state of a registered migration.
@@ -826,6 +977,70 @@ func (mg *Migrator) Up(ctx context.Context) (int, error) {
 		maxAppliedVersion = m.Version
 	}
 	return appliedCount, nil
+}
+
+// Down rolls back up to steps applied migrations in reverse version order.
+// Each migration's Down function and removal from the ledger execute inside an atomic transaction.
+func (mg *Migrator) Down(ctx context.Context, steps int) (int, error) {
+	if steps <= 0 {
+		steps = 1
+	}
+	var appliedRecords []Record
+	err := mg.db.WithReadTx(ctx, func(tx *Tx) error {
+		if !tx.HasTable(migrationsTable) {
+			return nil
+		}
+		var ferr error
+		appliedRecords, ferr = tx.Find(migrationsTable, nil, nil, 0)
+		return ferr
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(appliedRecords) == 0 {
+		return 0, nil
+	}
+
+	registeredSet := make(map[int]Migration, len(mg.migrations))
+	for _, m := range mg.migrations {
+		registeredSet[m.Version] = m
+	}
+
+	var appliedVersions []int
+	for _, r := range appliedRecords {
+		v := intFromAny(r["version"])
+		reg, ok := registeredSet[v]
+		if !ok {
+			return 0, fmt.Errorf("%w: database has applied migration v%d (%s) not present in code", ErrMigrationIncompatible, v, r.String("name"))
+		}
+		if r.String("checksum") != reg.effectiveChecksum() || r.String("name") != reg.Name {
+			return 0, fmt.Errorf("%w: migration v%d checksum/name mismatch", ErrMigrationIncompatible, v)
+		}
+		appliedVersions = append(appliedVersions, v)
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(appliedVersions)))
+
+	rolledBack := 0
+	for _, v := range appliedVersions {
+		if rolledBack >= steps {
+			break
+		}
+		m := registeredSet[v]
+		if m.Down == nil {
+			return rolledBack, fmt.Errorf("%w: migration v%d (%s) does not define a Down rollback function", ErrMigrationIncompatible, m.Version, m.Name)
+		}
+		err := mg.db.WithTx(ctx, func(tx *Tx) error {
+			if err := m.Down(tx); err != nil {
+				return err
+			}
+			return tx.Delete(migrationsTable, fmt.Sprintf("v%04d", m.Version))
+		})
+		if err != nil {
+			return rolledBack, fmt.Errorf("rollback migration v%d (%s) failed: %w", m.Version, m.Name, err)
+		}
+		rolledBack++
+	}
+	return rolledBack, nil
 }
 
 // Status returns the ordered status of all registered migrations.

@@ -86,6 +86,7 @@ type App struct {
 	Hasher        *security.PasswordHasher
 	TokenSigner   *security.TokenSigner
 	AESCipher     *security.AESCipher
+	TOTP          *security.TOTPManager
 	CSRF          *security.CSRFProtector
 	RateLimiter   *security.RateLimiter
 	Gate          *security.Gate
@@ -126,6 +127,7 @@ func DefaultSchema() []config.Rule {
 			}
 			return nil
 		}},
+		{Key: "APP_PREVIOUS_SECRET", Default: "", Sensitive: true, Type: config.TypeString},
 		{Key: "DATA_DIR", Required: true, Type: config.TypeString},
 		{Key: "SMTP_ADDR", Default: "", Type: config.TypeString},
 		{Key: "SMTP_FROM", Default: "noreply@rawgo.local", Type: config.TypeString},
@@ -166,14 +168,19 @@ func New(opts Options) (*App, error) {
 		iters = security.DefaultPBKDF2Iterations
 	}
 	hasher := security.NewPasswordHasher(iters)
-	signer, err := security.NewTokenSigner(secretBytes)
+	var prevSecretBytes [][]byte
+	if prev := strings.TrimSpace(cfg.Secret("APP_PREVIOUS_SECRET").Expose()); len(prev) >= 16 {
+		prevSecretBytes = append(prevSecretBytes, []byte(prev))
+	}
+	signer, err := security.NewTokenSignerRing(secretBytes, prevSecretBytes...)
 	if err != nil {
 		return nil, err
 	}
-	aesCipher, err := security.NewAESCipher(secretBytes)
+	aesCipher, err := security.NewAESCipherRing(secretBytes, prevSecretBytes...)
 	if err != nil {
 		return nil, err
 	}
+	totp := security.NewTOTPManager(cfg.String("APP_NAME", "RawGo"))
 	csrf, err := security.NewCSRFProtector(security.CSRFOptions{
 		Secret:       secretBytes,
 		SecureCookie: cfg.String("APP_ENV", "") == "production",
@@ -197,9 +204,16 @@ func New(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	var prevSessKeys [][]byte
+	for _, ps := range prevSecretBytes {
+		if pk, err := security.DeriveKey(ps, "rawgo-mvc-session-cookie", 32); err == nil {
+			prevSessKeys = append(prevSessKeys, pk)
+		}
+	}
 	sessMgr, err := session.NewManager(session.Options{
 		Store:            sessStore,
 		Secret:           sessKey,
+		PreviousSecrets:  prevSessKeys,
 		IdleTimeout:      2 * time.Hour,
 		AbsoluteLifetime: 24 * time.Hour,
 		SecureCookie:     cfg.String("APP_ENV", "") == "production",
@@ -341,6 +355,7 @@ func New(opts Options) (*App, error) {
 		Hasher:            hasher,
 		TokenSigner:       signer,
 		AESCipher:         aesCipher,
+		TOTP:              totp,
 		CSRF:              csrf,
 		RateLimiter:       limiter,
 		Gate:              gate,

@@ -111,4 +111,12 @@ func TestViewEngineEscapingLayoutsFragmentsAndFingerprintedAssets(t *testing.T) 
 	if travRec.Code != http.StatusForbidden && travRec.Code != http.StatusNotFound {
 		t.Errorf("traversal status = %d, want 403 or 404", travRec.Code)
 	}
+
+	// Built-in JS includes progressive fragment swap and View Transitions support
+	jsPath := assets.Path("rawgo.js")
+	jsRec := httptest.NewRecorder()
+	assets.ServeHTTP(jsRec, httptest.NewRequest(http.MethodGet, jsPath, nil))
+	if jsRec.Code != http.StatusOK || !strings.Contains(jsRec.Body.String(), "startViewTransition") || !strings.Contains(jsRec.Body.String(), "data-raw-form") {
+		t.Errorf("rawgo.js missing progressive fragment swap runtime")
+	}
 }
