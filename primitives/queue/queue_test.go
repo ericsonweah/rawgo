@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -201,3 +202,259 @@ func TestCronExpressionParsingAndScheduledTaskExecution(t *testing.T) {
 		t.Errorf("unexpected cron task stats: %+v", st)
 	}
 }
+
+func TestRawGoQueuePillar1PriorityOrderingNamedQueuesPauseResumeAndPermanentErrors(t *testing.T) {
+	ctx := context.Background()
+	q, err := queue.New(queue.Options{
+		MaxPending:         100,
+		DefaultMaxRetries:  4,
+		RetryBackoff:       5 * time.Millisecond,
+		ExponentialBackoff: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var executionOrder []string
+	var mu sync.Mutex
+	q.Register("work.item", func(ctx context.Context, job queue.Job) error {
+		mu.Lock()
+		executionOrder = append(executionOrder, job.Payload["label"])
+		mu.Unlock()
+		return nil
+	})
+	q.Register("work.permfail", func(ctx context.Context, job queue.Job) error {
+		return queue.PermanentError(errors.New("unrecoverable schema mismatch"))
+	})
+
+	// 1. Enqueue Low, Default, and Critical priority jobs -> must execute Critical, Default, Low
+	_, _ = q.Enqueue(ctx, queue.Job{Type: "work.item", Priority: queue.PriorityLow, Payload: map[string]string{"label": "low"}})
+	_, _ = q.Enqueue(ctx, queue.Job{Type: "work.item", Priority: queue.PriorityDefault, Payload: map[string]string{"label": "default"}})
+	_, _ = q.Enqueue(ctx, queue.Job{Type: "work.item", Priority: queue.PriorityCritical, Payload: map[string]string{"label": "critical"}})
+
+	for i := 0; i < 3; i++ {
+		if ran, err := q.ProcessNext(ctx); err != nil || !ran {
+			t.Fatalf("ProcessNext %d: ran=%v, err=%v", i, ran, err)
+		}
+	}
+	if len(executionOrder) != 3 || executionOrder[0] != "critical" || executionOrder[1] != "default" || executionOrder[2] != "low" {
+		t.Fatalf("priority execution order = %v, want [critical default low]", executionOrder)
+	}
+
+	// 2. Named queues + PauseQueue / ResumeQueue
+	q.PauseQueue("exports")
+	_, _ = q.Enqueue(ctx, queue.Job{Type: "work.item", Queue: "exports", Priority: queue.PriorityCritical, Payload: map[string]string{"label": "paused-export"}})
+	_, _ = q.Enqueue(ctx, queue.Job{Type: "work.item", Queue: "billing", Priority: queue.PriorityDefault, Payload: map[string]string{"label": "active-billing"}})
+
+	// Only billing should run while exports is paused
+	_, _ = q.ProcessNext(ctx)
+	if ran, _ := q.ProcessNext(ctx); ran {
+		t.Fatal("expected paused exports queue to be skipped")
+	}
+	q.ResumeQueue("exports")
+	if ran, _ := q.ProcessNext(ctx); !ran {
+		t.Fatal("expected resumed exports queue to process job")
+	}
+
+	// 3. PermanentError short-circuits retries on attempt 1 even though MaxAttempts=4
+	permJob, _ := q.Enqueue(ctx, queue.Job{Type: "work.permfail", MaxAttempts: 4})
+	_, _ = q.ProcessNext(ctx)
+	gotPerm, _ := q.Get(permJob.ID)
+	if gotPerm.Status != queue.StatusFailed || gotPerm.Attempts != 1 {
+		t.Fatalf("PermanentError job = %+v, want StatusFailed after 1 attempt", gotPerm)
+	}
+}
+
+type sendInvoiceJob struct {
+	InvoiceID string `json:"invoice_id"`
+	AmountCts int64  `json:"amount_cts"`
+}
+
+func (sendInvoiceJob) JobType() string { return "billing.send_invoice" }
+
+func TestRawGoQueuePillar2TypedJobsMiddlewaresAndProgressReporting(t *testing.T) {
+	ctx := context.Background()
+	q, err := queue.New(queue.Options{MaxPending: 100})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var mwCalls atomic.Int32
+	q.Use(func(next queue.HandlerFunc) queue.HandlerFunc {
+		return func(ctx context.Context, job queue.Job) error {
+			mwCalls.Add(1)
+			return next(ctx, job)
+		}
+	})
+	q.Use(queue.WithoutOverlapping(func(j queue.Job) string {
+		return j.Type
+	}, 10*time.Millisecond))
+
+	var received sendInvoiceJob
+	var progressObserved atomic.Int32
+	q.SetObserver(func(ctx context.Context, eventName string, meta map[string]any) {
+		if eventName == "queue.job.progress" {
+			progressObserved.Add(1)
+		}
+	})
+
+	queue.RegisterTyped(q, "billing.send_invoice", func(ctx context.Context, payload sendInvoiceJob, job queue.Job) error {
+		queue.ReportProgress(ctx, 50, "rendering PDF")
+		queue.Touch(ctx)
+		received = payload
+		return nil
+	})
+
+	dispatched, err := queue.DispatchStruct(ctx, q, sendInvoiceJob{
+		InvoiceID: "INV-2026-001",
+		AmountCts: 49900,
+	}, queue.WithQueue("billing"), queue.WithPriority(queue.PriorityHigh))
+	if err != nil {
+		t.Fatalf("DispatchStruct: %v", err)
+	}
+
+	if ran, err := q.ProcessNextFromQueues(ctx, "billing"); err != nil || !ran {
+		t.Fatalf("ProcessNextFromQueues(billing): ran=%v, err=%v", ran, err)
+	}
+
+	if received.InvoiceID != "INV-2026-001" || received.AmountCts != 49900 {
+		t.Fatalf("received typed payload = %+v", received)
+	}
+	if mwCalls.Load() != 1 || progressObserved.Load() != 1 {
+		t.Fatalf("mwCalls=%d, progressObserved=%d; want 1, 1", mwCalls.Load(), progressObserved.Load())
+	}
+	completed, _ := q.Get(dispatched.ID)
+	if completed.Status != queue.StatusCompleted || completed.Progress != 100 {
+		t.Fatalf("completed typed job = %+v", completed)
+	}
+}
+
+func TestRawGoQueuePillar3SequentialChainsAndFanOutFanInBatches(t *testing.T) {
+	ctx := context.Background()
+	q, err := queue.New(queue.Options{MaxPending: 100})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var stepsRan []string
+	var mu sync.Mutex
+	q.Register("pipeline.step", func(ctx context.Context, job queue.Job) error {
+		mu.Lock()
+		stepsRan = append(stepsRan, job.Payload["step"])
+		mu.Unlock()
+		return nil
+	})
+
+	// 1. Sequential Job Chain: step-1 -> step-2 -> step-3
+	chain := q.NewChain(
+		queue.Job{Type: "pipeline.step", Payload: map[string]string{"step": "extract"}},
+		queue.Job{Type: "pipeline.step", Payload: map[string]string{"step": "transform"}},
+		queue.Job{Type: "pipeline.step", Payload: map[string]string{"step": "load"}},
+	)
+	if _, err := chain.Dispatch(ctx); err != nil {
+		t.Fatalf("chain.Dispatch: %v", err)
+	}
+
+	// Initially only "extract" is in the queue; each ProcessNext enqueues the next step
+	for i := 0; i < 3; i++ {
+		if ran, err := q.ProcessNext(ctx); err != nil || !ran {
+			t.Fatalf("chain step %d ProcessNext: ran=%v, err=%v", i, ran, err)
+		}
+	}
+	if len(stepsRan) != 3 || stepsRan[0] != "extract" || stepsRan[1] != "transform" || stepsRan[2] != "load" {
+		t.Fatalf("chain stepsRan = %v, want [extract transform load]", stepsRan)
+	}
+
+	// 2. Fan-Out / Fan-In Job Batch with Then and Finally callbacks
+	var thenCalled, finallyCalled atomic.Bool
+	batchState, err := q.NewBatch("nightly-reports",
+		queue.Job{Type: "pipeline.step", Payload: map[string]string{"step": "shard-1"}},
+		queue.Job{Type: "pipeline.step", Payload: map[string]string{"step": "shard-2"}},
+		queue.Job{Type: "pipeline.step", Payload: map[string]string{"step": "shard-3"}},
+	).Then(func(ctx context.Context, b queue.BatchState) error {
+		thenCalled.Store(true)
+		return nil
+	}).Finally(func(ctx context.Context, b queue.BatchState) error {
+		finallyCalled.Store(true)
+		return nil
+	}).Dispatch(ctx)
+	if err != nil {
+		t.Fatalf("batch.Dispatch: %v", err)
+	}
+
+	for i := 0; i < 3; i++ {
+		_, _ = q.ProcessNext(ctx)
+	}
+
+	finalBatch, ok := q.GetBatch(batchState.ID)
+	if !ok || !finalBatch.Finished || finalBatch.CompletedJobs != 3 || finalBatch.ProgressPct != 100 {
+		t.Fatalf("finalBatch = %+v, ok=%v", finalBatch, ok)
+	}
+	if !thenCalled.Load() || !finallyCalled.Load() {
+		t.Fatalf("expected Then and Finally callbacks to fire, got then=%v finally=%v", thenCalled.Load(), finallyCalled.Load())
+	}
+}
+
+func TestRawGoQueuePillar4DeadLetterQueueReplayCancelPurgeAndStats(t *testing.T) {
+	ctx := context.Background()
+	q, err := queue.New(queue.Options{MaxPending: 100, DefaultMaxRetries: 1})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var shouldSucceed atomic.Bool
+	q.Register("webhook.deliver", func(ctx context.Context, job queue.Job) error {
+		if !shouldSucceed.Load() {
+			return queue.PermanentError(errors.New("endpoint 503"))
+		}
+		return nil
+	})
+
+	j1, _ := q.Enqueue(ctx, queue.Job{Type: "webhook.deliver"})
+	jCancel, _ := q.Enqueue(ctx, queue.Job{Type: "webhook.deliver"})
+
+	// Cancel jCancel before it runs
+	if err := q.CancelJob(ctx, jCancel.ID); err != nil {
+		t.Fatalf("CancelJob: %v", err)
+	}
+
+	// Process j1 -> fails into Dead-Letter Queue
+	_, _ = q.ProcessNext(ctx)
+	dlq := q.DeadLetters()
+	if len(dlq) != 1 || dlq[0].ID != j1.ID {
+		t.Fatalf("DeadLetters = %+v, want [%s]", dlq, j1.ID)
+	}
+
+	// Fix upstream and replay all failed DLQ jobs
+	shouldSucceed.Store(true)
+	replayed, err := q.RetryAllFailed(ctx)
+	if err != nil || replayed != 1 {
+		t.Fatalf("RetryAllFailed = %d, err=%v", replayed, err)
+	}
+	_, _ = q.ProcessNext(ctx)
+
+	st := q.Stats()
+	if st.Completed != 1 || st.Failed != 0 || st.Cancelled != 1 {
+		t.Fatalf("Stats = %+v, want Completed=1 Failed=0 Cancelled=1", st)
+	}
+
+	purged, err := q.PurgeCompleted(ctx, 0)
+	if err != nil || purged != 1 {
+		t.Fatalf("PurgeCompleted = %d, err=%v; want 1", purged, err)
+	}
+}
+
+func BenchmarkQueueEnqueueAndProcessNext(b *testing.B) {
+	ctx := context.Background()
+	q, _ := queue.New(queue.Options{MaxPending: b.N + 1024})
+	q.Register("bench.noop", func(ctx context.Context, job queue.Job) error {
+		return nil
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = q.Enqueue(ctx, queue.Job{Type: "bench.noop"})
+		_, _ = q.ProcessNext(ctx)
+	}
+}
+
