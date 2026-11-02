@@ -1,0 +1,41 @@
+module rawgo.local/examples/opsboard
+
+go 1.27
+
+require (
+	rawgo.local/mvc v0.1.0
+	rawgo.local/primitives/cache v0.1.0
+	rawgo.local/primitives/config v0.1.0
+	rawgo.local/primitives/event v0.1.0
+	rawgo.local/primitives/mail v0.1.0
+	rawgo.local/primitives/notify v0.1.0
+	rawgo.local/primitives/observe v0.1.0
+	rawgo.local/primitives/queue v0.1.0
+	rawgo.local/primitives/realtime v0.1.0
+	rawgo.local/primitives/router v0.1.0
+	rawgo.local/primitives/security v0.1.0
+	rawgo.local/primitives/session v0.1.0
+	rawgo.local/primitives/storage v0.1.0
+	rawgo.local/primitives/store v0.1.0
+	rawgo.local/primitives/validation v0.1.0
+	rawgo.local/primitives/view v0.1.0
+)
+
+replace (
+	rawgo.local/mvc => ../../mvc
+	rawgo.local/primitives/cache => ../../primitives/cache
+	rawgo.local/primitives/config => ../../primitives/config
+	rawgo.local/primitives/event => ../../primitives/event
+	rawgo.local/primitives/mail => ../../primitives/mail
+	rawgo.local/primitives/notify => ../../primitives/notify
+	rawgo.local/primitives/observe => ../../primitives/observe
+	rawgo.local/primitives/queue => ../../primitives/queue
+	rawgo.local/primitives/realtime => ../../primitives/realtime
+	rawgo.local/primitives/router => ../../primitives/router
+	rawgo.local/primitives/security => ../../primitives/security
+	rawgo.local/primitives/session => ../../primitives/session
+	rawgo.local/primitives/storage => ../../primitives/storage
+	rawgo.local/primitives/store => ../../primitives/store
+	rawgo.local/primitives/validation => ../../primitives/validation
+	rawgo.local/primitives/view => ../../primitives/view
+)

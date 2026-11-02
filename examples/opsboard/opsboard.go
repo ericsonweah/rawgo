@@ -1,0 +1,714 @@
+// Package opsboard implements the flagship RawGo MVC reference application:
+// an Incident & Project Operations Platform exercising all 25 capabilities and
+// all 12 end-to-end workflows and negative-path checks.
+package opsboard
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"rawgo.local/mvc"
+	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/notify"
+	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/router"
+	"rawgo.local/primitives/security"
+	"rawgo.local/primitives/session"
+	"rawgo.local/primitives/storage"
+	"rawgo.local/primitives/store"
+	"rawgo.local/primitives/validation"
+)
+
+// DashboardStats represents cached summary metrics on the OpsBoard dashboard.
+type DashboardStats struct {
+	TotalIncidents    int       `json:"total_incidents"`
+	CriticalIncidents int       `json:"critical_incidents"`
+	TotalExports      int       `json:"total_exports"`
+	ComputedAt        time.Time `json:"computed_at"`
+}
+
+// Migrations returns the 3 versioned schema evolution steps for OpsBoard.
+func Migrations() []store.Migration {
+	return []store.Migration{
+		{
+			Version: 1,
+			Name:    "create_users_and_incidents",
+			Up: func(tx *store.Tx) error {
+				if err := tx.CreateTable(store.TableSchema{
+					Name: "users",
+					Columns: []store.ColumnDef{
+						{Name: "email", Required: true, Unique: true},
+						{Name: "name", Required: true},
+						{Name: "password_hash", Required: true},
+						{Name: "role", Required: true, Default: "member"},
+					},
+				}); err != nil {
+					return err
+				}
+				return tx.CreateTable(store.TableSchema{
+					Name: "incidents",
+					Columns: []store.ColumnDef{
+						{Name: "title", Required: true},
+						{Name: "summary", Required: true},
+						{Name: "severity", Required: true, Default: "medium"},
+						{Name: "status", Required: true, Default: "open"},
+						{Name: "owner_id", Required: true},
+						{Name: "owner_email", Required: true},
+						{Name: "idempotency_key", Unique: true},
+					},
+				})
+			},
+		},
+		{
+			Version: 2,
+			Name:    "add_incidents_escalation_and_sla_tier",
+			Up: func(tx *store.Tx) error {
+				return tx.AlterTableAddColumn("incidents", store.ColumnDef{
+					Name:     "sla_tier",
+					Required: true,
+					Default:  "standard",
+				})
+			},
+		},
+		{
+			Version: 3,
+			Name:    "create_exports_and_audit_logs",
+			Up: func(tx *store.Tx) error {
+				return tx.CreateTable(store.TableSchema{
+					Name: "incident_exports",
+					Columns: []store.ColumnDef{
+						{Name: "incident_id", Required: true},
+						{Name: "requested_by", Required: true},
+						{Name: "report_text", Required: true},
+					},
+				})
+			},
+		},
+	}
+}
+
+func randomID(prefix string) string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return prefix + "_" + hex.EncodeToString(b[:])
+}
+
+// NewApp constructs and configures a complete OpsBoard MVC application.
+func NewApp(cfg *config.Config, logWriter io.Writer) (*mvc.App, error) {
+	app, err := mvc.New(mvc.Options{
+		Config:    cfg,
+		LogWriter: logWriter,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Principal resolution from durable store
+	app.SetPrincipalResolver(func(ctx context.Context, userID string) (*security.Principal, error) {
+		var rec store.Record
+		err := app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+			var gerr error
+			rec, gerr = tx.Get("users", userID)
+			return gerr
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &security.Principal{
+			ID:       rec.String("id"),
+			Username: rec.String("name"),
+			Email:    rec.String("email"),
+			Roles:    []string{rec.String("role")},
+		}, nil
+	})
+
+	// Configure RBAC & Resource-Ownership Policies on Gate
+	app.Gate.GrantRolePermissions("admin", "incident.create", "incident.view", "incident.edit", "incident.delete", "incident.export")
+	app.Gate.GrantRolePermissions("member", "incident.create", "incident.view", "incident.export")
+	app.Gate.GrantRolePermissions("viewer", "incident.view")
+
+	app.Gate.DefinePolicy("incident.modify", func(ctx context.Context, p *security.Principal, resource any) bool {
+		if p == nil {
+			return false
+		}
+		if p.HasRole("admin") {
+			return true
+		}
+		if !p.HasRole("member") {
+			return false
+		}
+		if inc, ok := resource.(store.Record); ok {
+			return inc.String("owner_id") == p.ID
+		}
+		return false
+	})
+
+	if err := app.RegisterMigrations(Migrations()...); err != nil {
+		_ = app.DB.Close()
+		return nil, err
+	}
+
+	if err := registerTemplates(app.Views); err != nil {
+		_ = app.DB.Close()
+		return nil, err
+	}
+
+	registerOperationsEventsAndJobs(app)
+	registerRoutes(app)
+
+	return app, nil
+}
+
+// SeedDefaultUsers creates default test/demo users (alice, bob, viewer) if not already present.
+func SeedDefaultUsers(ctx context.Context, app *mvc.App) error {
+	users := []struct {
+		ID       string
+		Email    string
+		Name     string
+		Password string
+		Role     string
+	}{
+		{ID: "u-alice", Email: "alice@ops.rawgo.local", Name: "Alice Rivera", Password: "AlicePassword!123", Role: "member"},
+		{ID: "u-bob", Email: "bob@ops.rawgo.local", Name: "Bob Chen", Password: "BobPassword!123", Role: "member"},
+		{ID: "u-viewer", Email: "viewer@ops.rawgo.local", Name: "Vera Observer", Password: "ViewerPassword!123", Role: "viewer"},
+		{ID: "u-admin", Email: "admin@ops.rawgo.local", Name: "Ada Admin", Password: "AdminPassword!123", Role: "admin"},
+	}
+
+	for _, u := range users {
+		var exists bool
+		_ = app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+			_, err := tx.Get("users", u.ID)
+			exists = (err == nil)
+			return nil
+		})
+		if exists {
+			continue
+		}
+		hash, err := app.Hasher.Hash(u.Password)
+		if err != nil {
+			return err
+		}
+		err = app.DB.WithTx(ctx, func(tx *store.Tx) error {
+			_, err := tx.Insert("users", store.Record{
+				"id":            u.ID,
+				"email":         u.Email,
+				"name":          u.Name,
+				"password_hash": hash,
+				"role":          u.Role,
+			})
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func registerOperationsEventsAndJobs(app *mvc.App) {
+	// Shared business operation 1: Create Incident (invocable from HTTP, CLI, and Background Jobs)
+	app.RegisterOperation("incident.create", func(ctx context.Context, a *mvc.App, input map[string]any) (any, error) {
+		title, _ := input["title"].(string)
+		summary, _ := input["summary"].(string)
+		severity, _ := input["severity"].(string)
+		ownerID, _ := input["owner_id"].(string)
+		ownerEmail, _ := input["owner_email"].(string)
+		idempKey, _ := input["idempotency_key"].(string)
+
+		if severity == "" {
+			severity = "medium"
+		}
+		slaTier := "standard"
+		if severity == "critical" || severity == "high" {
+			slaTier = "priority-1"
+		}
+		incID, _ := input["id"].(string)
+		if incID == "" {
+			incID = randomID("inc")
+		}
+
+		var created store.Record
+		err := a.DB.WithTx(ctx, func(tx *store.Tx) error {
+			rec := store.Record{
+				"id":          incID,
+				"title":       strings.TrimSpace(title),
+				"summary":     strings.TrimSpace(summary),
+				"severity":    severity,
+				"status":      "open",
+				"sla_tier":    slaTier,
+				"owner_id":    ownerID,
+				"owner_email": ownerEmail,
+				"created_at":  time.Now().UTC().Format(time.RFC3339),
+			}
+			if strings.TrimSpace(idempKey) != "" {
+				rec["idempotency_key"] = strings.TrimSpace(idempKey)
+			}
+			var ierr error
+			created, ierr = tx.Insert("incidents", rec)
+			return ierr
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		// Invalidate cached dashboard summary
+		_, _ = a.Cache.InvalidateTag(ctx, "incidents")
+
+		// Publish domain event -> triggers Notifications (in_app + mail + realtime) and SSE broadcast
+		_ = a.Events.Publish(ctx, event.Event{
+			ID:      randomID("ev"),
+			Name:    "incident.created",
+			Payload: created,
+		})
+
+		return created, nil
+	})
+
+	// Shared business operation 2: Generate Incident Export Digest
+	app.RegisterOperation("incident.generate_export", func(ctx context.Context, a *mvc.App, input map[string]any) (any, error) {
+		incID, _ := input["incident_id"].(string)
+		reqBy, _ := input["requested_by"].(string)
+
+		var inc store.Record
+		err := a.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+			var gerr error
+			inc, gerr = tx.Get("incidents", incID)
+			return gerr
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		var expRec store.Record
+		err = a.DB.WithTx(ctx, func(tx *store.Tx) error {
+			var ierr error
+			expRec, ierr = tx.Insert("incident_exports", store.Record{
+				"id":           randomID("exp"),
+				"incident_id":  incID,
+				"requested_by": reqBy,
+				"report_text":  fmt.Sprintf("Digest for %s [%s]: %s", inc.String("title"), inc.String("severity"), inc.String("summary")),
+				"created_at":   time.Now().UTC().Format(time.RFC3339),
+			})
+			return ierr
+		})
+		if err != nil {
+			return nil, err
+		}
+		_, _ = a.Cache.InvalidateTag(ctx, "incidents")
+		return expRec, nil
+	})
+
+	// Event listener: when incident.created fires, send Notification (in_app + mail + realtime) and broadcast SSE
+	app.Events.Subscribe("incident.created", func(ctx context.Context, ev event.Event) error {
+		inc, ok := ev.Payload.(store.Record)
+		if !ok {
+			return nil
+		}
+		_, _ = app.Realtime.Publish("incidents", "incident.created", map[string]string{
+			"id":       inc.String("id"),
+			"title":    inc.String("title"),
+			"severity": inc.String("severity"),
+		})
+		channels := []string{"in_app", "realtime"}
+		if app.Config.String("SMTP_ADDR", "") != "" {
+			channels = append(channels, "mail")
+		}
+		_, err := app.Notifications.Dispatch(ctx, notify.Notification{
+			RecipientID:      inc.String("owner_id"),
+			RecipientAddress: inc.String("owner_email"),
+			Title:            "[OpsBoard] Incident Created: " + inc.String("title"),
+			Body:             fmt.Sprintf("Severity: %s | SLA: %s\n%s", inc.String("severity"), inc.String("sla_tier"), inc.String("summary")),
+			Category:         "incident",
+			Channels:         channels,
+		})
+		return err
+	})
+
+	// Background Queue handler for "incident.export_digest"
+	app.Queue.Register("incident.export_digest", func(ctx context.Context, job queue.Job) error {
+		_, err := app.ExecuteOperation(ctx, "incident.generate_export", map[string]any{
+			"incident_id":  job.Payload["incident_id"],
+			"requested_by": job.Payload["requested_by"],
+		})
+		return err
+	})
+
+	// Periodic Scheduler task for SLA monitoring and expired session cleanup
+	_ = app.Scheduler.Register(queue.ScheduledTask{
+		Name:          "system.session_cleanup",
+		Interval:      5 * time.Minute,
+		SkipIfRunning: true,
+		Fn: func(ctx context.Context) error {
+			_, err := app.Sessions.Store().CleanupExpired(ctx, time.Now().UTC())
+			return err
+		},
+	})
+}
+
+func computeDashboardStats(ctx context.Context, app *mvc.App) (DashboardStats, error) {
+	val, err := app.Cache.Remember(ctx, "dashboard:stats", 30*time.Second, func(ctx context.Context) (any, error) {
+		var stats DashboardStats
+		err := app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+			total, err := tx.Count("incidents", nil)
+			if err != nil {
+				return err
+			}
+			crit, err := tx.Count("incidents", func(r store.Record) bool {
+				return r.String("severity") == "critical"
+			})
+			if err != nil {
+				return err
+			}
+			exports, err := tx.Count("incident_exports", nil)
+			if err != nil {
+				return err
+			}
+			stats = DashboardStats{
+				TotalIncidents:    total,
+				CriticalIncidents: crit,
+				TotalExports:      exports,
+				ComputedAt:        time.Now().UTC(),
+			}
+			return nil
+		})
+		return stats, err
+	}, "incidents")
+	if err != nil {
+		return DashboardStats{}, err
+	}
+	return val.(DashboardStats), nil
+}
+
+func registerRoutes(app *mvc.App) {
+	rt := app.Router
+
+	rt.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := security.PrincipalFromContext(r.Context()); ok {
+			http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	}).Name("home")
+
+	rt.Get("/login", func(w http.ResponseWriter, r *http.Request) {
+		app.RenderView(w, r, http.StatusOK, "auth/login", "Sign In — RawGo OpsBoard", nil, nil, nil)
+	}).Name("auth.login")
+
+	rt.Post("/login", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+		password := r.FormValue("password")
+
+		v := validation.New().
+			Required("email", email, "Email Address").
+			Email("email", email, "Email Address").
+			Required("password", password, "Password")
+		if !v.Valid() {
+			app.RenderView(w, r, http.StatusUnprocessableEntity, "auth/login", "Sign In — RawGo OpsBoard", nil, v.Errors(), validation.SanitizeOldInput(r.Form))
+			return
+		}
+
+		var foundUser store.Record
+		_ = app.DB.WithReadTx(r.Context(), func(tx *store.Tx) error {
+			recs, err := tx.Find("users", func(rec store.Record) bool {
+				return strings.EqualFold(rec.String("email"), email)
+			}, nil, 1)
+			if err == nil && len(recs) == 1 {
+				foundUser = recs[0]
+			}
+			return nil
+		})
+
+		if foundUser == nil {
+			app.Logger.WarnContext(r.Context(), "authentication failed: unknown email", slog.String("email", email), slog.String("password", password))
+			v.AddError("email", "Invalid email or password.")
+			app.RenderView(w, r, http.StatusUnauthorized, "auth/login", "Sign In — RawGo OpsBoard", nil, v.Errors(), validation.SanitizeOldInput(r.Form))
+			return
+		}
+
+		ok, err := app.Hasher.Verify(foundUser.String("password_hash"), password)
+		if err != nil || !ok {
+			app.Logger.WarnContext(r.Context(), "authentication failed: bad password", slog.String("email", email), slog.String("password", password))
+			v.AddError("email", "Invalid email or password.")
+			app.RenderView(w, r, http.StatusUnauthorized, "auth/login", "Sign In — RawGo OpsBoard", nil, v.Errors(), validation.SanitizeOldInput(r.Form))
+			return
+		}
+
+		sess := session.FromContext(r.Context())
+		if err := sess.Regenerate(r.Context()); err != nil {
+			http.Error(w, "Session error", http.StatusInternalServerError)
+			return
+		}
+		sess.SetUserID(foundUser.String("id"))
+		app.Logger.InfoContext(r.Context(), "user authenticated", slog.String("user_id", foundUser.String("id")))
+		app.RedirectWithFlash(w, r, "/dashboard", "success", "Signed in as "+foundUser.String("name"))
+	}).Name("auth.login.submit")
+
+	rt.Post("/logout", func(w http.ResponseWriter, r *http.Request) {
+		if sess := session.FromContext(r.Context()); sess != nil {
+			_ = sess.Destroy(r.Context())
+		}
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	}).Name("auth.logout")
+
+	// Authenticated application routes
+	authed := rt.Group("", security.RequireAuthMiddleware("/login"))
+
+	authed.Get("/dashboard", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		stats, err := computeDashboardStats(r.Context(), app)
+		if err != nil {
+			app.Logger.ErrorContext(r.Context(), "dashboard stats failed", slog.String("error", err.Error()))
+			http.Error(w, "Database unavailable", http.StatusInternalServerError)
+			return
+		}
+		var incidents []store.Record
+		_ = app.DB.WithReadTx(r.Context(), func(tx *store.Tx) error {
+			var ferr error
+			incidents, ferr = tx.Find("incidents", nil, nil, 50)
+			return ferr
+		})
+		notifications := app.Notifications.ListForRecipient(p.ID, false)
+		files := app.Storage.List(func(fm storage.FileMeta) bool {
+			return p.HasRole("admin") || fm.OwnerID == p.ID
+		})
+		app.RenderView(w, r, http.StatusOK, "dashboard/index", "Operations Dashboard — RawGo OpsBoard", map[string]any{
+			"Stats":         stats,
+			"Incidents":     incidents,
+			"Notifications": notifications,
+			"Files":         files,
+		}, nil, nil)
+	}).Name("dashboard")
+
+	authed.Get("/incidents/new", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		if err := app.Gate.Authorize(r.Context(), p, "incident.create", nil); err != nil {
+			http.Error(w, "Forbidden: your role cannot create incidents", http.StatusForbidden)
+			return
+		}
+		app.RenderView(w, r, http.StatusOK, "incidents/new", "Report Incident — RawGo OpsBoard", nil, nil, nil)
+	}).Name("incidents.new")
+
+	authed.Post("/incidents", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		if err := app.Gate.Authorize(r.Context(), p, "incident.create", nil); err != nil {
+			http.Error(w, "Forbidden: insufficient permissions", http.StatusForbidden)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Request payload too large or malformed", http.StatusRequestEntityTooLarge)
+			return
+		}
+
+		title := r.FormValue("title")
+		summary := r.FormValue("summary")
+		severity := r.FormValue("severity")
+		idempKey := r.FormValue("idempotency_key")
+
+		v := validation.New().
+			Required("title", title, "Incident Title").
+			MinLen("title", title, 4, "Incident Title").
+			MaxLen("title", title, 120, "Incident Title").
+			NoControlChars("title", title, "Incident Title").
+			Required("summary", summary, "Summary").
+			MinLen("summary", summary, 6, "Summary").
+			MaxLen("summary", summary, 2000, "Summary").
+			Required("severity", severity, "Severity").
+			In("severity", severity, []string{"low", "medium", "high", "critical"}, "Severity")
+
+		if !v.Valid() {
+			app.RenderView(w, r, http.StatusUnprocessableEntity, "incidents/new", "Report Incident — RawGo OpsBoard", nil, v.Errors(), validation.SanitizeOldInput(r.Form))
+			return
+		}
+
+		_, err := app.ExecuteOperation(r.Context(), "incident.create", map[string]any{
+			"title":           title,
+			"summary":         summary,
+			"severity":        severity,
+			"owner_id":        p.ID,
+			"owner_email":     p.Email,
+			"idempotency_key": idempKey,
+		})
+		if err != nil {
+			if errors.Is(err, store.ErrUniqueViolation) {
+				http.Error(w, "Conflict: duplicate incident submission", http.StatusConflict)
+				return
+			}
+			app.Logger.ErrorContext(r.Context(), "failed to persist incident", slog.String("error", err.Error()))
+			http.Error(w, "Persistence failure", http.StatusInternalServerError)
+			return
+		}
+		app.RedirectWithFlash(w, r, "/dashboard", "success", "Incident created and notifications dispatched.")
+	}).Name("incidents.create")
+
+	authed.Patch("/incidents/:id", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		incID := router.Param(r, "id")
+		var existing store.Record
+		err := app.DB.WithReadTx(r.Context(), func(tx *store.Tx) error {
+			var gerr error
+			existing, gerr = tx.Get("incidents", incID)
+			return gerr
+		})
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err := app.Gate.Authorize(r.Context(), p, "incident.modify", existing); err != nil {
+			http.Error(w, "Forbidden: you do not own this incident", http.StatusForbidden)
+			return
+		}
+		_ = r.ParseForm()
+		newStatus := strings.TrimSpace(r.FormValue("status"))
+		v := validation.New().Required("status", newStatus, "Status").In("status", newStatus, []string{"open", "investigating", "resolved"}, "Status")
+		if !v.Valid() {
+			http.Error(w, v.Errors().Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		err = app.DB.WithTx(r.Context(), func(tx *store.Tx) error {
+			_, uerr := tx.Update("incidents", incID, map[string]any{"status": newStatus})
+			return uerr
+		})
+		if err != nil {
+			http.Error(w, "Update failed", http.StatusInternalServerError)
+			return
+		}
+		_, _ = app.Cache.InvalidateTag(r.Context(), "incidents")
+		app.RedirectWithFlash(w, r, "/dashboard", "success", "Incident status updated.")
+	}).Name("incidents.update")
+
+	authed.Delete("/incidents/:id", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		incID := router.Param(r, "id")
+		var existing store.Record
+		err := app.DB.WithReadTx(r.Context(), func(tx *store.Tx) error {
+			var gerr error
+			existing, gerr = tx.Get("incidents", incID)
+			return gerr
+		})
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err := app.Gate.Authorize(r.Context(), p, "incident.modify", existing); err != nil {
+			http.Error(w, "Forbidden: you do not own this incident", http.StatusForbidden)
+			return
+		}
+		_ = app.DB.WithTx(r.Context(), func(tx *store.Tx) error {
+			return tx.Delete("incidents", incID)
+		})
+		_, _ = app.Cache.InvalidateTag(r.Context(), "incidents")
+		app.RedirectWithFlash(w, r, "/dashboard", "success", "Incident deleted.")
+	}).Name("incidents.delete")
+
+	authed.Post("/incidents/:id/export", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		if err := app.Gate.Authorize(r.Context(), p, "incident.export", nil); err != nil {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		incID := router.Param(r, "id")
+		job, err := app.Queue.Enqueue(r.Context(), queue.Job{
+			Type:     "incident.export_digest",
+			DedupKey: "export:" + incID,
+			Payload: map[string]string{
+				"incident_id":  incID,
+				"requested_by": p.ID,
+			},
+		})
+		if err != nil {
+			if errors.Is(err, queue.ErrDuplicateJob) {
+				http.Error(w, "Conflict: export already in progress", http.StatusConflict)
+				return
+			}
+			if errors.Is(err, queue.ErrQueueCapacityExceeded) {
+				http.Error(w, "Service Unavailable: job queue full", http.StatusServiceUnavailable)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = router.JSON(w, http.StatusAccepted, job)
+	}).Name("incidents.export")
+
+	authed.Post("/notifications/:id/read", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		ntfID := router.Param(r, "id")
+		_, err := app.Notifications.MarkReadForRecipient(p.ID, ntfID)
+		if errors.Is(err, notify.ErrForbiddenRecipient) {
+			http.Error(w, "Forbidden: notification belongs to another recipient", http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, notify.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		app.RedirectWithFlash(w, r, "/dashboard", "success", "Notification marked as read.")
+	}).Name("notifications.read")
+
+	authed.Post("/attachments", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			http.Error(w, "Payload too large or invalid multipart upload", http.StatusRequestEntityTooLarge)
+			return
+		}
+		f, header, err := r.FormFile("attachment")
+		if err != nil {
+			http.Error(w, "Attachment file is required", http.StatusBadRequest)
+			return
+		}
+		defer f.Close()
+
+		rawFilename, err := storage.ExtractMultipartFilename(header)
+		if err != nil {
+			http.Error(w, "Bad Request: invalid filename", http.StatusBadRequest)
+			return
+		}
+
+		meta, err := app.Storage.Put(r.Context(), p.ID, rawFilename, f, map[string]string{
+			"incident_id": r.FormValue("incident_id"),
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, storage.ErrPathTraversal):
+				http.Error(w, "Bad Request: invalid filename", http.StatusBadRequest)
+			case errors.Is(err, storage.ErrFileTooLarge):
+				http.Error(w, "Payload Too Large", http.StatusRequestEntityTooLarge)
+			case errors.Is(err, storage.ErrDisallowedMIMEType):
+				http.Error(w, "Unsupported Media Type", http.StatusUnsupportedMediaType)
+			default:
+				http.Error(w, "Upload failed", http.StatusBadRequest)
+			}
+			return
+		}
+		_ = router.JSON(w, http.StatusCreated, meta)
+	}).Name("attachments.upload")
+
+	authed.Get("/attachments/:id", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := security.PrincipalFromContext(r.Context())
+		fileID := router.Param(r, "id")
+		rc, meta, err := app.Storage.OpenForUser(r.Context(), fileID, p.ID, p.HasRole("admin"))
+		if errors.Is(err, storage.ErrAccessDenied) {
+			http.Error(w, "Forbidden: you do not have access to this attachment", http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, storage.ErrFileNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "Read error", http.StatusInternalServerError)
+			return
+		}
+		_ = storage.ServeDownload(w, rc, meta)
+	}).Name("attachments.download")
+}

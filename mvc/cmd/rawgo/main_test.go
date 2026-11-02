@@ -1,0 +1,49 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
+	var out, errBuf bytes.Buffer
+
+	// 1. Doctor command succeeds
+	if code := Run([]string{"doctor"}, &out, &errBuf); code != 0 {
+		t.Fatalf("doctor exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Status: OK") {
+		t.Errorf("unexpected doctor output: %s", out.String())
+	}
+
+	// 2. Invalid command returns exit code 2 with actionable message
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"nonexistent-cmd"}, &out, &errBuf); code == 0 {
+		t.Error("expected non-zero exit code for unknown command")
+	}
+
+	// 3. Scaffold generates a starter project AND we verify its generated output compiles,
+	// passes tests, and has zero external dependencies!
+	out.Reset()
+	errBuf.Reset()
+	targetDir := filepath.Join(t.TempDir(), "my-starter")
+	if code := Run([]string{"scaffold", "--dir", targetDir, "--name", "opsstarter"}, &out, &errBuf); code != 0 {
+		t.Fatalf("scaffold exited %d: %s", code, errBuf.String())
+	}
+
+	cmd := exec.Command("go", "test", "-v", "./...")
+	cmd.Dir = targetDir
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local")
+	testOut, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("generated starter failed 'go test ./...': %v\n%s", err, string(testOut))
+	}
+	if !strings.Contains(string(testOut), "PASS") {
+		t.Errorf("expected PASS in starter test output: %s", string(testOut))
+	}
+}

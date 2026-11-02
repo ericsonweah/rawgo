@@ -1,0 +1,103 @@
+# RawGo — Durable Engineering Progress Record & Capability Ledger
+
+## 1. Environment & Source Identity
+
+- **Workspace**: `/Users/ericsonweah/Sites/projects/GoLang/RawGo`
+- **Operating System / Hardware**: macOS `15.8.1` (`BuildVersion 24H32`), `Darwin 24.6.0 x86_64` (`darwin/amd64`), `Intel(R) Core(TM) i9-8950HK CPU @ 2.90GHz`
+- **Go Toolchain**: `go version go1.27.3 darwin/amd64` (`GOROOT=/usr/local/Cellar/go/1.27.3/libexec`)
+- **Browser Verified**: `Google Chrome 156.0.8078.74` (`/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`)
+- **Handoff Preservation**: All 6 original handoff files (`AGENTS.md`, `RAWGO_ANTIGRAVITY_ASSIGNMENT.md`, `RAWGO_ACCEPTANCE_CRITERIA.md`, `START_HERE.md`, `START_PROMPT.txt`, `CONTINUE_PROMPT.txt`, `HANDOFF_MANIFEST.json`) are preserved unmodified in the workspace root.
+
+---
+
+## 2. Architecture Acceptance Gates (Section 1 of `RAWGO_ACCEPTANCE_CRITERIA.md`)
+
+| Gate | Status | Concrete Evidence |
+| :--- | :--- | :--- |
+| **Independent products** | **Verified** | 15 standalone Go modules under `primitives/<name>`, each with its own `go.mod`, public API, `README.md`, and `*_test.go` suite. |
+| **Self-contained implementation** | **Verified** | Every primitive `go.mod` has zero `require` and zero `replace` directives. Verified outside the workspace via [verify_isolation.sh](../scripts/verify_isolation.sh) (`GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0` with a fresh empty `GOMODCACHE` and no sibling directories). |
+| **First-party incorporation** | **Verified** | Zero inter-primitive imports exist. Primitives communicate at integration boundaries using Go standard library contracts (`http.Handler`, `context.Context`, `io.Reader`, `io.Writer`, `log/slog`). |
+| **Native contracts** | **Verified** | Demonstrated in [examples/standalone-showcase/main.go](../examples/standalone-showcase/main.go) and [examples/standalone-showcase/main_test.go](../examples/standalone-showcase/main_test.go) using standard `net/http` without `mvc`. |
+| **MVC composition** | **Verified** | [mvc/mvc.go](../mvc/mvc.go) composes all 15 standalone primitives through their public APIs (`mvc.IntegratedPrimitives()`). No MVC-specific fork of any primitive exists. |
+| **Transferable knowledge** | **Verified** | Matched standalone ([examples/standalone-showcase/main.go](../examples/standalone-showcase/main.go)) and MVC ([examples/opsboard/opsboard.go](../examples/opsboard/opsboard.go)) usage of `config`, `router`, `validation`, `security`, `store`, and `cache`. |
+| **Modular application** | **Verified** | `mvc.App` starts in-process with explicit `app.Start(ctx)` and `app.Shutdown(ctx)`. Importing any primitive or `mvc` never starts background workers or opens sockets. |
+| **Reusable operations** | **Verified** | `app.RegisterOperation` / `app.ExecuteOperation` verified in [mvc/mvc_test.go](../mvc/mvc_test.go) (`item.create`) and [examples/opsboard/opsboard.go](../examples/opsboard/opsboard.go) (`incident.create`, `incident.generate_export`) across HTTP controllers, CLI (`cmd/opsboard create-incident`), and background queue workers (`incident.export_digest`). |
+
+---
+
+## 3. Zero-Dependency Acceptance Evidence (Section 2 of `RAWGO_ACCEPTANCE_CRITERIA.md`)
+
+1. **Module Manifest Inventory**:
+   - **Standalone Primitives (15 modules)**: `primitives/{config,observe,validation,security,session,router,store,cache,view,queue,event,realtime,mail,notify,storage}/go.mod` — each contains only `module rawgo.local/primitives/<name>` and `go 1.27`.
+   - **MVC & Tooling (1 module)**: [mvc/go.mod](../mvc/go.mod) — requires only the 15 `rawgo.local/primitives/* v0.1.0` modules resolved via local relative `replace` directives (`../primitives/<name>`).
+   - **Reference Applications (2 modules)**: [examples/standalone-showcase/go.mod](../examples/standalone-showcase/go.mod) and [examples/opsboard/go.mod](../examples/opsboard/go.mod) — require only `rawgo.local/*` modules via local relative `replace` directives.
+   - **No `go.work` workspace file exists**, ensuring `GOWORK=off` is the default state and never masks missing module boundaries.
+2. **Dependency Graph & Static Audit**:
+   - Command: `cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root ..`
+   - Result: `verify-deps PASSED: 15 standalone primitives verified with 0 external/sibling dependencies; MVC and examples verified with 0 third-party dependencies.`
+   - Zero `golang.org/x/...` packages, zero third-party Go modules, zero CGo libraries, and zero npm/CDN frontend dependencies exist anywhere in the codebase.
+3. **Isolated Copy Verification**:
+   - Command: `sh scripts/verify_isolation.sh`
+   - Result: All 15 primitives copied individually to `/tmp/rawgo-isolation-proof.*/isolated-<name>/<name>` with an empty `GOMODCACHE`, `GOWORK=off`, `GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local`, and `CGO_ENABLED=0`; all 15 passed `go list -deps -test -json ./...`, `go vet ./...`, `go build ./...`, and `go test ./...`.
+
+---
+
+## 4. Complete 25-Capability Scope Ledger (Section 3 of `RAWGO_ACCEPTANCE_CRITERIA.md`)
+
+| # | Capability | Standalone Owner | MVC Integration | Status | Verification Evidence | Known Limitations |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | **HTTP application development** | [primitives/router](../primitives/router/router.go) | `mvc.App.Router` | **Verified** | [router_test.go](../primitives/router/router_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Standard `net/http` HTTP/1.1 & HTTP/2 |
+| 2 | **Security** | [primitives/security](../primitives/security/security.go) | `mvc` middleware stack | **Verified** | [security_test.go](../primitives/security/security_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Rate limiter is process-local memory |
+| 3 | **Authentication** | [primitives/security](../primitives/security/security.go) | `mvc` Session & Bearer AuthN | **Verified** | [security_test.go](../primitives/security/security_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Local PBKDF2-SHA256 & HMAC Bearer tokens; external OAuth2/OIDC IdPs not built-in |
+| 4 | **Authorization** | [primitives/security](../primitives/security/security.go) | `mvc.App.Gate` | **Verified** | [security_test.go](../primitives/security/security_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | In-process RBAC + resource policy functions |
+| 5 | **Sessions** | [primitives/session](../primitives/session/session.go) | `mvc.App.Sessions` | **Verified** | [session_test.go](../primitives/session/session_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Durable local `FileStore` & `MemoryStore` |
+| 6 | **Validation** | [primitives/validation](../primitives/validation/validation.go) | `mvc` form/request validation | **Verified** | [validation_test.go](../primitives/validation/validation_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Synchronous rule evaluation |
+| 7 | **Persistence** | [primitives/store](../primitives/store/store.go) | `mvc.App.DB` | **Verified** | [store_test.go](../primitives/store/store_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Single-node ACID WAL + atomic snapshot engine |
+| 8 | **Database evolution** | [primitives/store](../primitives/store/store.go) | `mvc.App.Migrator` | **Verified** | [store_test.go](../primitives/store/store_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Forward checksummed transactional migrations; down-migrations not claimed |
+| 9 | **Caching** | [primitives/cache](../primitives/cache/cache.go) | `mvc.App.Cache` | **Verified** | [cache_test.go](../primitives/cache/cache_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | In-process memory cache with singleflight `Remember` |
+| 10 | **Views** | [primitives/view](../primitives/view/view.go) | `mvc.App.Views` | **Verified** | [view_test.go](../primitives/view/view_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Go `html/template` syntax |
+| 11 | **Forms** | [primitives/view](../primitives/view/view.go) + `validation` | `mvc.App.RenderView` | **Verified** | [view_test.go](../primitives/view/view_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Server-rendered HTML + CSRF + `_method` spoofing |
+| 12 | **Assets** | [primitives/view](../primitives/view/view.go) | `mvc.App.Assets` | **Verified** | [view_test.go](../primitives/view/view_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | SHA-256 content-hashed static serving (`ETag`, `304`) |
+| 13 | **Frontend interactivity** | [primitives/view](../primitives/view/view.go) | `rawgo.css` & `rawgo.js` | **Verified** | [view_test.go](../primitives/view/view_test.go), `TestBrowserDOMRenderingWithAndWithoutJS` | Vanilla JS/CSS progressive enhancement + HTML baseline |
+| 14 | **Background work** | [primitives/queue](../primitives/queue/queue.go) | `mvc.App.Queue` | **Verified** | [queue_test.go](../primitives/queue/queue_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Single-node durable JSON/file queue & worker pool |
+| 15 | **Scheduling** | [primitives/queue](../primitives/queue/queue.go) | `mvc.App.Scheduler` | **Verified** | [queue_test.go](../primitives/queue/queue_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Interval-based in-process scheduler with overlap guard |
+| 16 | **Events** | [primitives/event](../primitives/event/event.go) | `mvc.App.Events` | **Verified** | [event_test.go](../primitives/event/event_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | In-process priority-ordered sync & bounded async bus |
+| 17 | **Real-time communication** | [primitives/realtime](../primitives/realtime/realtime.go) | `mvc.App.Realtime` | **Verified** | [realtime_test.go](../primitives/realtime/realtime_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Unidirectional Server-Sent Events (`text/event-stream`) |
+| 18 | **Mail** | [primitives/mail](../primitives/mail/mail.go) | `mvc.App.Mailer` | **Verified** | [mail_test.go](../primitives/mail/mail_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Verified against local TCP `TestSMTPServer` fixture; external internet SMTP relays unverified in local sandbox |
+| 19 | **Notifications** | [primitives/notify](../primitives/notify/notify.go) | `mvc.App.Notifications` | **Verified** | [notify_test.go](../primitives/notify/notify_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Durable `in_app` inbox + `mail` + `realtime` SSE channels |
+| 20 | **File handling** | [primitives/storage](../primitives/storage/storage.go) | `mvc.App.Storage` | **Verified** | [storage_test.go](../primitives/storage/storage_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Root-contained local filesystem blob storage |
+| 21 | **Configuration** | [primitives/config](../primitives/config/config.go) | `mvc.App.Config` | **Verified** | [config_test.go](../primitives/config/config_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | `.env`, JSON, and environment variable layers |
+| 22 | **Developer tooling** | [mvc/cmd/rawgo](../mvc/cmd/rawgo/main.go) | `rawgo` CLI | **Verified** | [main_test.go](../mvc/cmd/rawgo/main_test.go) | `version`, `doctor`, `primitives`, `verify-deps`, `scaffold` |
+| 23 | **Observability** | [primitives/observe](../primitives/observe/observe.go) | `mvc` telemetry & `/healthz` | **Verified** | [observe_test.go](../primitives/observe/observe_test.go), [opsboard_test.go](../examples/opsboard/opsboard_test.go) | Redacting `slog`, in-process metrics, `/healthz` |
+| 24 | **Testing** | [mvc/testkit](../mvc/testkit/testkit.go) + stdlib `testing` | Full suite | **Verified** | `sh scripts/verify_all.sh` | Race detector, fuzzing, benchmarks, and headless Chrome 156 |
+| 25 | **Documentation** | [README.md](../README.md), [docs/](../docs/) | Per-module `README.md`s | **Verified** | All 18 modules documented | Runtime verified on `darwin/amd64`; Linux/Windows runtime unverified on macOS host |
+
+---
+
+## 5. End-to-End Workflow & Negative-Path Matrix Evidence (Section 4 of `RAWGO_ACCEPTANCE_CRITERIA.md`)
+
+All 12 workflows and their required negative/boundary checks are implemented and verified in [examples/opsboard/opsboard_test.go](../examples/opsboard/opsboard_test.go) and individual primitive test suites:
+
+1. **First use**: `opsboard.NewApp` validates required config (`APP_SECRET >= 16 chars`, `DATA_DIR`); short `APP_SECRET` fails startup immediately with a descriptive `config.ValidationError`.
+2. **Account and access**: Alice (`member`), Bob (`member`), Viewer (`viewer`), and Admin (`admin`) tested. Unauthenticated requests redirect to `/login` (`303`) or return `401`; wrong password returns `401`; session ID regenerates on login; session revokes on logout; `viewer` blocked from creating incidents (`403`); `bob` blocked from editing/deleting `alice`'s incident (`403`).
+3. **Form to stored state**: `POST /incidents` validates fields (`422` with field errors and sanitized `Old` input on invalid submission), enforces `idempotency_key` (`409 Conflict` on duplicate submission), persists durably to `store.DB`, and HTML-escapes `<script>alert("xss")</script>` on `/dashboard`.
+4. **Stored-state evolution**: 3 migrations (`v1` tables, `v2` `AlterTableAddColumn`, `v3` exports table) run atomically; repeat `Migrator.Up` is a no-op (`0` applied); failing migration step rolls back partial DDL; tampered checksum returns `ErrMigrationIncompatible`.
+5. **Cache and authoritative state**: Dashboard stats cached via `Cache.Remember` under tag `"incidents"`, stampede-coalesced across concurrent callers, and invalidated automatically on incident create/update/delete/export.
+6. **Background operation**: `POST /incidents/:id/export` enqueues durable job `incident.export_digest` with deduplication (`409` if duplicate active) and capacity bounds (`503` if full), processed asynchronously by `app.Queue` workers and observable on `/dashboard`.
+7. **Event to notification**: `incident.created` event fans out to `app.Notifications`, delivering to Alice's in-app inbox and sending a real RFC 5322 email over TCP to `mail.TestSMTPServer`. Bob attempting `POST /notifications/:aliceNotifID/read` is denied (`403 Forbidden`).
+8. **Real-time interaction**: `/events/stream` streams SSE events to Alice, replays missed events via `Last-Event-ID`, rejects unauthenticated clients (`401`), rejects Bob subscribing to `topic=user:u-alice` (`403`), and disconnects slow consumers (`DisconnectOnSlowConsumer: true`).
+9. **Files**: `POST /attachments` stores valid files with SHA-256 digests, rejects `../evil.txt` (`400`), rejects files exceeding `MAX_UPLOAD_BYTES` (`413`), rejects HTML disguised as `.txt` via MIME sniffing (`415`), cleans up temp files on interrupted uploads, and blocks Bob from downloading Alice's file (`403`).
+10. **Browser experience**: Verified with `Google Chrome 156.0.8078.74` (`TestBrowserDOMRenderingWithAndWithoutJS`) both with JavaScript enabled and with `--disable-javascript`.
+11. **Shutdown and isolation**: `TestMVCCompositionReusableOperationsAndInstanceIsolation` runs two concurrent `mvc.App` instances (`AppA` and `AppB`) in-process and verifies zero state leakage and clean `Shutdown`.
+12. **Diagnostics**: `TestFullStackEndToEndAndNegativePathMatrix` and `TestLoggerRedactsSensitiveAttrsAndMaintainsRingBuffer` verify that failed login passwords, `APP_SECRET`, `Authorization` headers, and session cookies never appear in logs or `/healthz` responses.
+
+---
+
+## 6. Qualification Scope & Honest Limitations
+
+- **Verified Host Platform**: `darwin/amd64` (macOS 15.8.1) with `go1.27.3` and `Google Chrome 156.0.8078.74`.
+- **Unverified Platforms / External Services**:
+  - Linux and Windows runtime execution are **unverified** on this macOS host (cross-compilation is not claimed as runtime qualification).
+  - External third-party internet SMTP relays (e.g., Postmark, SES, SendGrid) are **unverified** in this local offline assignment; SMTP wire protocol compliance is verified against the local TCP `mail.TestSMTPServer` protocol fixture.
+  - `primitives/store` and `primitives/queue` provide single-node local filesystem WAL/atomic-file durability; distributed multi-node consensus or external SQL cluster drivers are outside the built-in zero-dependency baseline.
+- **Publication Boundary**: Per `AGENTS.md`, no remote repository creation, `git push`, or module publication has been performed. All module paths use the provisional local namespace `rawgo.local/...`.

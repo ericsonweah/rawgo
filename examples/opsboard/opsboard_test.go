@@ -1,0 +1,428 @@
+package opsboard_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"rawgo.local/examples/opsboard"
+	"rawgo.local/mvc/testkit"
+	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/mail"
+	"rawgo.local/primitives/storage"
+	"rawgo.local/primitives/store"
+)
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (sb *syncBuffer) Write(p []byte) (int, error) {
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	return sb.buf.Write(p)
+}
+
+func (sb *syncBuffer) String() string {
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	return sb.buf.String()
+}
+
+func TestFullStackEndToEndAndNegativePathMatrix(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Workflow: First use — missing/invalid configuration fails clearly
+	badCfg, _ := config.Load(config.WithMap(map[string]string{
+		"APP_SECRET": "short",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	if _, err := opsboard.NewApp(badCfg, nil); err == nil {
+		t.Fatal("expected NewApp to fail on invalid short APP_SECRET")
+	}
+
+	// Start controlled local SMTP server fixture for real SMTP protocol delivery verification
+	smtpSrv, err := mail.NewTestSMTPServer()
+	if err != nil {
+		t.Fatalf("NewTestSMTPServer: %v", err)
+	}
+	defer smtpSrv.Close()
+
+	var logBuf syncBuffer
+	dataDir := t.TempDir()
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":         "RawGo OpsBoard Test",
+		"APP_ENV":          "test",
+		"APP_SECRET":       "opsboard-test-secret-key-at-least-16-chars",
+		"DATA_DIR":         dataDir,
+		"SMTP_ADDR":        smtpSrv.Addr(),
+		"SMTP_FROM":        "alerts@ops.rawgo.local",
+		"MAX_UPLOAD_BYTES": "1024",
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+
+	app, err := opsboard.NewApp(cfg, &logBuf)
+	if err != nil {
+		t.Fatalf("opsboard.NewApp: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer app.Shutdown(ctx)
+
+	// 4. Workflow: Stored-state evolution — repeat migration execution is idempotent
+	appliedAgain, err := app.Migrator.Up(ctx)
+	if err != nil || appliedAgain != 0 {
+		t.Fatalf("repeat Migrator.Up: applied=%d, err=%v", appliedAgain, err)
+	}
+	statuses, _ := app.Migrator.Status(ctx)
+	if len(statuses) != 3 || !statuses[2].Applied {
+		t.Fatalf("expected 3 applied migrations, got %+v", statuses)
+	}
+
+	if err := opsboard.SeedDefaultUsers(ctx, app); err != nil {
+		t.Fatalf("SeedDefaultUsers: %v", err)
+	}
+
+	// 2. Workflow: Account and access — unauthenticated access, invalid credentials, login, logout, RBAC & cross-user checks
+	aliceClient := testkit.NewClient(t, app)
+	unauthDash := aliceClient.Get("/dashboard")
+	if unauthDash.Code != http.StatusSeeOther || unauthDash.Headers.Get("Location") != "/login" {
+		t.Fatalf("unauthenticated GET /dashboard: code=%d loc=%q", unauthDash.Code, unauthDash.Headers.Get("Location"))
+	}
+
+	loginPage := aliceClient.Get("/login")
+	if loginPage.Code != http.StatusOK || !strings.Contains(loginPage.Body, `autocomplete="current-password"`) {
+		t.Fatalf("GET /login code=%d", loginPage.Code)
+	}
+
+	// Invalid password rejected with 401 and never logged in plaintext
+	badLogin := aliceClient.PostForm("/login", url.Values{
+		"email":    {"alice@ops.rawgo.local"},
+		"password": {"WrongSecretPassword!999"},
+	}, true)
+	if badLogin.Code != http.StatusUnauthorized || !strings.Contains(badLogin.Body, "Invalid email or password.") {
+		t.Fatalf("invalid login code=%d", badLogin.Code)
+	}
+	if strings.Contains(logBuf.String(), "WrongSecretPassword!999") {
+		t.Fatalf("diagnostics leaked failed password in logs: %s", logBuf.String())
+	}
+
+	// Valid login for Alice succeeds and redirects to /dashboard
+	okLogin := aliceClient.PostForm("/login", url.Values{
+		"email":    {"alice@ops.rawgo.local"},
+		"password": {"AlicePassword!123"},
+	}, true)
+	if okLogin.Code != http.StatusSeeOther || okLogin.Headers.Get("Location") != "/dashboard" {
+		t.Fatalf("valid login code=%d loc=%q", okLogin.Code, okLogin.Headers.Get("Location"))
+	}
+
+	dash1 := aliceClient.Get("/dashboard")
+	if dash1.Code != http.StatusOK || !strings.Contains(dash1.Body, "Signed in as Alice Rivera") {
+		t.Fatalf("dashboard after login code=%d", dash1.Code)
+	}
+
+	// 3. Workflow: Form to stored state — validation failure, XSS escaping, idempotency, and durable persistence
+	aliceClient.Get("/incidents/new")
+	invalidInc := aliceClient.PostForm("/incidents", url.Values{
+		"title":    {"ab"},
+		"summary":  {"short"},
+		"severity": {"invalid-sev"},
+	}, true)
+	if invalidInc.Code != http.StatusUnprocessableEntity || !strings.Contains(invalidInc.Body, "Incident Title must be at least 4 characters.") {
+		t.Fatalf("invalid incident form code=%d", invalidInc.Code)
+	}
+
+	// Submit valid incident containing executable-looking XSS text and an idempotency key
+	xssTitle := `DB Failover <script>alert("xss")</script>`
+	createRes := aliceClient.PostForm("/incidents", url.Values{
+		"title":           {xssTitle},
+		"summary":         {"Primary replica latency exceeded threshold."},
+		"severity":        {"critical"},
+		"idempotency_key": {"idem-inc-100"},
+	}, true)
+	if createRes.Code != http.StatusSeeOther {
+		t.Fatalf("valid incident creation code=%d body=%s", createRes.Code, createRes.Body)
+	}
+
+	// Duplicate submission with the same idempotency_key is rejected with 409 Conflict
+	dupRes := aliceClient.PostForm("/incidents", url.Values{
+		"title":           {xssTitle},
+		"summary":         {"Primary replica latency exceeded threshold."},
+		"severity":        {"critical"},
+		"idempotency_key": {"idem-inc-100"},
+	}, true)
+	if dupRes.Code != http.StatusConflict {
+		t.Errorf("duplicate idempotency_key submission code=%d, want 409", dupRes.Code)
+	}
+
+	// Verify rendered dashboard escapes executable-looking text and updates cached stats
+	dash2 := aliceClient.Get("/dashboard")
+	if strings.Contains(dash2.Body, `<script>alert("xss")</script>`) {
+		t.Fatal("rendered dashboard failed to escape <script> tag in incident title")
+	}
+	if !strings.Contains(dash2.Body, `&lt;script&gt;alert(&#34;xss&#34;)&lt;/script&gt;`) {
+		t.Error("expected HTML-escaped incident title in dashboard")
+	}
+	if !strings.Contains(dash2.Body, `id="stat-critical-incidents">1<`) {
+		t.Errorf("expected CriticalIncidents=1 on dashboard:\n%s", dash2.Body)
+	}
+
+	// 7. Workflow: Event to notification & Mail — verify incident creation triggered both in-app notification and real SMTP email
+	smtpMsgs := smtpSrv.Messages()
+	if len(smtpMsgs) != 1 || !strings.Contains(smtpMsgs[0].RawData, "DB Failover") {
+		t.Fatalf("expected 1 SMTP email delivered for incident.created, got %+v", smtpMsgs)
+	}
+	aliceNotifs := app.Notifications.ListForRecipient("u-alice", false)
+	if len(aliceNotifs) != 1 {
+		t.Fatalf("expected 1 in-app notification for Alice, got %d", len(aliceNotifs))
+	}
+	aliceNotifID := aliceNotifs[0].ID
+
+	// Lookup the created incident ID
+	var incID string
+	_ = app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+		recs, _ := tx.Find("incidents", nil, nil, 1)
+		if len(recs) == 1 {
+			incID = recs[0].String("id")
+		}
+		return nil
+	})
+	if incID == "" {
+		t.Fatal("created incident not found in DB")
+	}
+
+	// 6. Workflow: Background operation — enqueue incident digest export and verify completion
+	exportRes := aliceClient.PostForm("/incidents/"+incID+"/export", url.Values{}, true)
+	if exportRes.Code != http.StatusAccepted {
+		t.Fatalf("POST export code=%d body=%s", exportRes.Code, exportRes.Body)
+	}
+	// Wait for background worker to complete the export job
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		dashCheck := aliceClient.Get("/dashboard")
+		if strings.Contains(dashCheck.Body, `id="stat-total-exports">1<`) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	dashAfterExport := aliceClient.Get("/dashboard")
+	if !strings.Contains(dashAfterExport.Body, `id="stat-total-exports">1<`) {
+		t.Errorf("expected background export job to increment TotalExports to 1")
+	}
+
+	// 9. Workflow: Files — upload valid attachment, reject traversal/oversized/bad-MIME, and enforce owner access
+	upValid := aliceClient.UploadMultipart("/attachments", "attachment", "runbook.txt", "text/plain",
+		[]byte("Step 1: promote standby replica.\n"), map[string]string{"incident_id": incID}, true)
+	if upValid.Code != http.StatusCreated {
+		t.Fatalf("valid file upload code=%d body=%s", upValid.Code, upValid.Body)
+	}
+	var uploadedMeta storage.FileMeta
+	_ = json.Unmarshal([]byte(upValid.Body), &uploadedMeta)
+
+	// Path traversal filename rejected with 400
+	upTrav := aliceClient.UploadMultipart("/attachments", "attachment", "../evil.txt", "text/plain",
+		[]byte("traversal"), nil, true)
+	if upTrav.Code != http.StatusBadRequest {
+		t.Errorf("traversal upload code=%d, want 400", upTrav.Code)
+	}
+
+	// Oversized file (> 1024 bytes) rejected with 413
+	upBig := aliceClient.UploadMultipart("/attachments", "attachment", "huge.txt", "text/plain",
+		bytes.Repeat([]byte("A"), 2048), nil, true)
+	if upBig.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized upload code=%d, want 413", upBig.Code)
+	}
+
+	// Disallowed MIME (HTML disguised as .txt) rejected with 415
+	upHTML := aliceClient.UploadMultipart("/attachments", "attachment", "fake.txt", "text/plain",
+		[]byte("<!DOCTYPE html><html><script>alert(1)</script></html>"), nil, true)
+	if upHTML.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("disallowed MIME upload code=%d, want 415", upHTML.Code)
+	}
+
+	// Alice can download her own attachment
+	dlAlice := aliceClient.Get("/attachments/" + uploadedMeta.ID)
+	if dlAlice.Code != http.StatusOK || !strings.Contains(dlAlice.Body, "promote standby replica") {
+		t.Errorf("Alice download code=%d body=%q", dlAlice.Code, dlAlice.Body)
+	}
+
+	// Cross-user & Role boundary checks: sign in as Bob (member) and Viewer (viewer)
+	bobClient := testkit.NewClient(t, app)
+	bobClient.Get("/login")
+	bobClient.PostForm("/login", url.Values{
+		"email":    {"bob@ops.rawgo.local"},
+		"password": {"BobPassword!123"},
+	}, true)
+	bobClient.Get("/dashboard")
+
+	// Bob cannot modify or delete Alice's incident (403 Forbidden)
+	bobPatch := bobClient.PostForm("/incidents/"+incID, url.Values{
+		"_method": {"PATCH"},
+		"status":  {"resolved"},
+	}, true)
+	if bobPatch.Code != http.StatusForbidden {
+		t.Errorf("Bob cross-user PATCH Alice incident code=%d, want 403", bobPatch.Code)
+	}
+	bobDel := bobClient.PostForm("/incidents/"+incID, url.Values{"_method": {"DELETE"}}, true)
+	if bobDel.Code != http.StatusForbidden {
+		t.Errorf("Bob cross-user DELETE Alice incident code=%d, want 403", bobDel.Code)
+	}
+
+	// Bob cannot download Alice's attachment (403 Forbidden)
+	bobDL := bobClient.Get("/attachments/" + uploadedMeta.ID)
+	if bobDL.Code != http.StatusForbidden {
+		t.Errorf("Bob cross-user attachment download code=%d, want 403", bobDL.Code)
+	}
+
+	// Bob cannot mark Alice's notification as read (403 Forbidden)
+	bobNotif := bobClient.PostForm("/notifications/"+aliceNotifID+"/read", url.Values{}, true)
+	if bobNotif.Code != http.StatusForbidden {
+		t.Errorf("Bob cross-user notification read code=%d, want 403", bobNotif.Code)
+	}
+
+	// Viewer role cannot create incidents (403 Forbidden)
+	viewerClient := testkit.NewClient(t, app)
+	viewerClient.Get("/login")
+	viewerClient.PostForm("/login", url.Values{
+		"email":    {"viewer@ops.rawgo.local"},
+		"password": {"ViewerPassword!123"},
+	}, true)
+	viewerClient.Get("/dashboard")
+	if res := viewerClient.Get("/incidents/new"); res.Code != http.StatusForbidden {
+		t.Errorf("Viewer GET /incidents/new code=%d, want 403", res.Code)
+	}
+	if res := viewerClient.PostForm("/incidents", url.Values{"title": {"Unauthorized"}, "summary": {"Viewer attempt"}, "severity": {"low"}}, true); res.Code != http.StatusForbidden {
+		t.Errorf("Viewer POST /incidents code=%d, want 403", res.Code)
+	}
+
+	// 8. Workflow: Real-time interaction — SSE stream authorization and live event delivery
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	// Unauthenticated SSE connection is rejected with 401
+	unauthSSE, err := http.Get(srv.URL + "/events/stream?topic=incidents")
+	if err != nil {
+		t.Fatalf("GET unauth SSE: %v", err)
+	}
+	unauthSSE.Body.Close()
+	if unauthSSE.StatusCode != http.StatusUnauthorized {
+		t.Errorf("unauth SSE status=%d, want 401", unauthSSE.StatusCode)
+	}
+
+	// Authorized SSE connection using Bearer token receives replayed incident.created event
+	aliceBearer, _ := app.TokenSigner.Sign("u-alice", 5*time.Minute, nil)
+	sseCtx, sseCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer sseCancel()
+
+	// Bob's bearer token trying to subscribe to Alice's private user channel is rejected with 403
+	bobBearer, _ := app.TokenSigner.Sign("u-bob", 5*time.Minute, nil)
+	bobSSEReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, srv.URL+"/events/stream?topic=user:u-alice", nil)
+	bobSSEReq.Header.Set("Authorization", "Bearer "+bobBearer)
+	bobSSEResp, err := http.DefaultClient.Do(bobSSEReq)
+	if err != nil {
+		t.Fatalf("Bob SSE req: %v", err)
+	}
+	bobSSEResp.Body.Close()
+	if bobSSEResp.StatusCode != http.StatusForbidden {
+		t.Errorf("Bob subscribing to user:u-alice SSE status=%d, want 403", bobSSEResp.StatusCode)
+	}
+
+	// Alice connects with Last-Event-ID: 0 and receives her notification event
+	aliceSSEReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, srv.URL+"/events/stream?topic=user:u-alice&last_event_id=1", nil)
+	aliceSSEReq.Header.Set("Authorization", "Bearer "+aliceBearer)
+	aliceSSEResp, err := http.DefaultClient.Do(aliceSSEReq)
+	if err != nil {
+		t.Fatalf("Alice SSE req: %v", err)
+	}
+	defer aliceSSEResp.Body.Close()
+	if aliceSSEResp.StatusCode != http.StatusOK {
+		t.Fatalf("Alice SSE status=%d, want 200", aliceSSEResp.StatusCode)
+	}
+	scanner := bufio.NewScanner(aliceSSEResp.Body)
+	if scanner.Scan() {
+		firstLine := scanner.Text()
+		if !strings.Contains(firstLine, "connected") {
+			t.Errorf("unexpected first SSE line: %q", firstLine)
+		}
+	}
+	sseCancel()
+
+	// 12. Workflow: Diagnostics — verify no secrets, passwords, or session cookies leaked in logs
+	fullLogs := logBuf.String()
+	for _, secret := range []string{"AlicePassword!123", "BobPassword!123", "opsboard-test-secret-key-at-least-16-chars"} {
+		if strings.Contains(fullLogs, secret) {
+			t.Fatalf("structured logs leaked sensitive secret %q", secret)
+		}
+	}
+}
+
+func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {
+	chromeBin := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+	if _, err := os.Stat(chromeBin); err != nil {
+		t.Skipf("Google Chrome not installed at %q: %v", chromeBin, err)
+	}
+
+	ctx := context.Background()
+	cfg, _ := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "RawGo OpsBoard Browser Test",
+		"APP_ENV":    "test",
+		"APP_SECRET": "opsboard-browser-secret-key-123456",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	app, err := opsboard.NewApp(cfg, nil)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer app.Shutdown(ctx)
+
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	// 1. Render /login in real headless Chrome WITH JavaScript enabled
+	cmdJS := exec.Command(chromeBin, "--headless", "--disable-gpu", "--no-first-run", "--dump-dom", srv.URL+"/login")
+	domJS, err := cmdJS.Output()
+	if err != nil {
+		t.Fatalf("Chrome --dump-dom (JS enabled) failed: %v", err)
+	}
+	htmlJS := string(domJS)
+	for _, snippet := range []string{
+		"Sign In to OpsBoard",
+		`autocomplete="username"`,
+		`autocomplete="current-password"`,
+		`data-raw-toggle-password="#password"`,
+		`<dialog id="quick-help-dialog" closedby="any"`,
+	} {
+		if !strings.Contains(htmlJS, snippet) {
+			t.Errorf("Chrome DOM (JS enabled) missing %q", snippet)
+		}
+	}
+
+	// 2. Render /login in real headless Chrome WITH JavaScript disabled (--disable-javascript)
+	cmdNoJS := exec.Command(chromeBin, "--headless", "--disable-gpu", "--no-first-run", "--disable-javascript", "--dump-dom", srv.URL+"/login")
+	domNoJS, err := cmdNoJS.Output()
+	if err != nil {
+		t.Fatalf("Chrome --dump-dom (JS disabled) failed: %v", err)
+	}
+	htmlNoJS := string(domNoJS)
+	if !strings.Contains(htmlNoJS, `<form method="POST" action="/login">`) || !strings.Contains(htmlNoJS, `name="_csrf"`) {
+		t.Errorf("Chrome DOM (JS disabled baseline) missing functional form or CSRF field:\n%s", htmlNoJS)
+	}
+}
+

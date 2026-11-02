@@ -1,0 +1,877 @@
+// Package store provides a durable, ACID-transactional storage engine with
+// write-ahead logging (WAL), atomic snapshot checkpointing, schema enforcement,
+// secondary unique constraints, crash recovery, and checksummed schema migrations
+// using only the Go standard library.
+package store
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	// ErrNotFound indicates a requested record or table does not exist.
+	ErrNotFound = errors.New("store: record not found")
+	// ErrTableExists indicates an attempt to create a table that already exists.
+	ErrTableExists = errors.New("store: table already exists")
+	// ErrTableNotFound indicates the target table does not exist.
+	ErrTableNotFound = errors.New("store: table does not exist")
+	// ErrUniqueViolation indicates a unique column constraint was violated.
+	ErrUniqueViolation = errors.New("store: unique constraint violation")
+	// ErrSchemaViolation indicates a required column or constraint check failed.
+	ErrSchemaViolation = errors.New("store: schema constraint violation")
+	// ErrReadOnlyTx indicates a write operation was attempted inside a read-only transaction.
+	ErrReadOnlyTx = errors.New("store: write operation not permitted in read-only transaction")
+	// ErrMigrationIncompatible indicates migration history or checksums do not match.
+	ErrMigrationIncompatible = errors.New("store: incompatible migration state or checksum mismatch")
+	// ErrClosed indicates the database has been closed.
+	ErrClosed = errors.New("store: database is closed")
+)
+
+// Record represents a row/document stored in a table. Every record has a string "id" primary key.
+type Record map[string]any
+
+// Clone returns a deep copy of Record (for primitive/string/slice/map values).
+func (r Record) Clone() Record {
+	if r == nil {
+		return nil
+	}
+	out := make(Record, len(r))
+	for k, v := range r {
+		out[k] = cloneValue(v)
+	}
+	return out
+}
+
+// String returns the string representation of field k, or "".
+func (r Record) String(k string) string {
+	v, ok := r[k]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+
+func cloneValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		m := make(map[string]any, len(tv))
+		for k, val := range tv {
+			m[k] = cloneValue(val)
+		}
+		return m
+	case []any:
+		s := make([]any, len(tv))
+		for i, val := range tv {
+			s[i] = cloneValue(val)
+		}
+		return s
+	case []string:
+		s := make([]string, len(tv))
+		copy(s, tv)
+		return s
+	default:
+		return tv
+	}
+}
+
+// ColumnDef defines a column constraint within a TableSchema.
+type ColumnDef struct {
+	Name     string `json:"name"`
+	Required bool   `json:"required,omitempty"`
+	Unique   bool   `json:"unique,omitempty"`
+	Default  any    `json:"default,omitempty"`
+}
+
+// TableSchema describes the columns and constraints of a table.
+type TableSchema struct {
+	Name    string      `json:"name"`
+	Columns []ColumnDef `json:"columns,omitempty"`
+}
+
+type tableData struct {
+	Schema  TableSchema       `json:"schema"`
+	Records map[string]Record `json:"records"`
+}
+
+func (td *tableData) clone() *tableData {
+	cols := make([]ColumnDef, len(td.Schema.Columns))
+	copy(cols, td.Schema.Columns)
+	recs := make(map[string]Record, len(td.Records))
+	for id, r := range td.Records {
+		recs[id] = r.Clone()
+	}
+	return &tableData{
+		Schema: TableSchema{
+			Name:    td.Schema.Name,
+			Columns: cols,
+		},
+		Records: recs,
+	}
+}
+
+type snapshotState struct {
+	LastTxID uint64                `json:"last_tx_id"`
+	Tables   map[string]*tableData `json:"tables"`
+}
+
+type walFrame struct {
+	TxID        uint64                `json:"tx_id"`
+	CommittedAt time.Time             `json:"committed_at"`
+	Tables      map[string]*tableData `json:"tables"`
+	Checksum    string                `json:"checksum"`
+}
+
+func computeFrameChecksum(txID uint64, tables map[string]*tableData) (string, error) {
+	raw, err := json.Marshal(struct {
+		TxID   uint64                `json:"tx_id"`
+		Tables map[string]*tableData `json:"tables"`
+	}{TxID: txID, Tables: tables})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// DB is a durable, transactional storage engine backed by a snapshot file and write-ahead log.
+type DB struct {
+	mu        sync.RWMutex
+	dir       string
+	closed    bool
+	lastTxID  uint64
+	tables    map[string]*tableData
+	walFile   *os.File
+	faultHook func(stage string) error
+}
+
+// Open opens or initializes a durable DB rooted at dir, recovering any committed WAL frames.
+func Open(dir string) (*DB, error) {
+	cleanDir := filepath.Clean(dir)
+	if err := os.MkdirAll(cleanDir, 0o700); err != nil {
+		return nil, fmt.Errorf("store: create dir %q: %w", cleanDir, err)
+	}
+	db := &DB{
+		dir:    cleanDir,
+		tables: make(map[string]*tableData),
+	}
+	if err := db.recover(); err != nil {
+		return nil, err
+	}
+	walPath := filepath.Join(cleanDir, "store.wal")
+	wf, err := os.OpenFile(walPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("store: open wal: %w", err)
+	}
+	db.walFile = wf
+	return db, nil
+}
+
+// SetFaultHook installs an optional test hook invoked at stages ("pre_wal", "pre_checkpoint")
+// to simulate I/O or crash faults during verification.
+func (db *DB) SetFaultHook(fn func(stage string) error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	db.faultHook = fn
+}
+
+// Close flushes and closes the database WAL handle.
+func (db *DB) Close() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.closed {
+		return nil
+	}
+	db.closed = true
+	if db.walFile != nil {
+		_ = db.walFile.Sync()
+		err := db.walFile.Close()
+		db.walFile = nil
+		return err
+	}
+	return nil
+}
+
+// Ping verifies that the database is open and healthy.
+func (db *DB) Ping(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if db.closed {
+		return ErrClosed
+	}
+	return nil
+}
+
+func (db *DB) recover() error {
+	snapPath := filepath.Join(db.dir, "snapshot.json")
+	if raw, err := os.ReadFile(snapPath); err == nil {
+		var snap snapshotState
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return fmt.Errorf("store: corrupt snapshot.json: %w", err)
+		}
+		db.lastTxID = snap.LastTxID
+		if snap.Tables != nil {
+			db.tables = snap.Tables
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("store: read snapshot: %w", err)
+	}
+
+	walPath := filepath.Join(db.dir, "store.wal")
+	f, err := os.Open(walPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("store: read wal: %w", err)
+	}
+	defer f.Close()
+
+	replayed := false
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var frame walFrame
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			// Ignore incomplete trailing WAL line from an interrupted write
+			break
+		}
+		expectedSum, err := computeFrameChecksum(frame.TxID, frame.Tables)
+		if err != nil || expectedSum != frame.Checksum {
+			break
+		}
+		if frame.TxID > db.lastTxID {
+			db.lastTxID = frame.TxID
+			for tName, tData := range frame.Tables {
+				if tData == nil {
+					delete(db.tables, tName)
+				} else {
+					db.tables[tName] = tData
+				}
+			}
+			replayed = true
+		}
+	}
+	if replayed {
+		return db.writeCheckpointLocked()
+	}
+	return nil
+}
+
+func (db *DB) writeCheckpointLocked() error {
+	snap := snapshotState{
+		LastTxID: db.lastTxID,
+		Tables:   db.tables,
+	}
+	encoded, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	tmpPath := filepath.Join(db.dir, "snapshot.json.tmp")
+	finalPath := filepath.Join(db.dir, "snapshot.json")
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(encoded); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		return err
+	}
+	if db.walFile != nil {
+		_ = db.walFile.Truncate(0)
+		_, _ = db.walFile.Seek(0, 0)
+	}
+	return nil
+}
+
+// Tx represents an isolated read-only or read-write database transaction.
+type Tx struct {
+	ctx      context.Context
+	readOnly bool
+	tables   map[string]*tableData
+	dirty    map[string]bool
+}
+
+// WithReadTx executes fn within an isolated read-only snapshot transaction.
+func (db *DB) WithReadTx(ctx context.Context, fn func(tx *Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db.mu.RLock()
+	if db.closed {
+		db.mu.RUnlock()
+		return ErrClosed
+	}
+	tx := &Tx{
+		ctx:      ctx,
+		readOnly: true,
+		tables:   db.tables,
+	}
+	err := fn(tx)
+	db.mu.RUnlock()
+	return err
+}
+
+// WithTx executes fn within an atomic read-write ACID transaction.
+// If fn returns an error or ctx is cancelled, all changes are discarded.
+func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.closed {
+		return ErrClosed
+	}
+
+	staged := make(map[string]*tableData, len(db.tables))
+	for k, v := range db.tables {
+		staged[k] = v.clone()
+	}
+	tx := &Tx{
+		ctx:      ctx,
+		readOnly: false,
+		tables:   staged,
+		dirty:    make(map[string]bool),
+	}
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(tx.dirty) == 0 {
+		return nil
+	}
+
+	if db.faultHook != nil {
+		if err := db.faultHook("pre_wal"); err != nil {
+			return err
+		}
+	}
+
+	nextTxID := db.lastTxID + 1
+	changedTables := make(map[string]*tableData, len(tx.dirty))
+	for tName := range tx.dirty {
+		changedTables[tName] = staged[tName]
+	}
+	checksum, err := computeFrameChecksum(nextTxID, changedTables)
+	if err != nil {
+		return err
+	}
+	frame := walFrame{
+		TxID:        nextTxID,
+		CommittedAt: time.Now().UTC(),
+		Tables:      changedTables,
+		Checksum:    checksum,
+	}
+	line, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+	if _, err := db.walFile.Write(line); err != nil {
+		return fmt.Errorf("store: write wal: %w", err)
+	}
+	if err := db.walFile.Sync(); err != nil {
+		return fmt.Errorf("store: sync wal: %w", err)
+	}
+
+	// Commit in-memory state
+	db.lastTxID = nextTxID
+	db.tables = staged
+
+	if db.faultHook != nil {
+		if err := db.faultHook("pre_checkpoint"); err != nil {
+			// Note: WAL frame is already durably synced on disk; checkpoint failure is recoverable on restart
+			return nil
+		}
+	}
+	return db.writeCheckpointLocked()
+}
+
+// CreateTable creates a new table with schema if it does not already exist.
+func (tx *Tx) CreateTable(schema TableSchema) error {
+	if tx.readOnly {
+		return ErrReadOnlyTx
+	}
+	if err := tx.ctx.Err(); err != nil {
+		return err
+	}
+	name := strings.TrimSpace(schema.Name)
+	if name == "" {
+		return ErrSchemaViolation
+	}
+	if _, exists := tx.tables[name]; exists {
+		return ErrTableExists
+	}
+	schema.Name = name
+	tx.tables[name] = &tableData{
+		Schema:  schema,
+		Records: make(map[string]Record),
+	}
+	tx.dirty[name] = true
+	return nil
+}
+
+// CreateTableIfNotExists creates a table if it does not already exist.
+func (tx *Tx) CreateTableIfNotExists(schema TableSchema) error {
+	err := tx.CreateTable(schema)
+	if errors.Is(err, ErrTableExists) {
+		return nil
+	}
+	return err
+}
+
+// HasTable reports whether table exists.
+func (tx *Tx) HasTable(table string) bool {
+	_, ok := tx.tables[table]
+	return ok
+}
+
+// AlterTableAddColumn adds a column definition to an existing table and populates
+// Default on existing rows that lack the column.
+func (tx *Tx) AlterTableAddColumn(table string, col ColumnDef) error {
+	if tx.readOnly {
+		return ErrReadOnlyTx
+	}
+	td, ok := tx.tables[table]
+	if !ok {
+		return ErrTableNotFound
+	}
+	for _, existing := range td.Schema.Columns {
+		if existing.Name == col.Name {
+			return fmt.Errorf("%w: column %q already exists on %q", ErrSchemaViolation, col.Name, table)
+		}
+	}
+	if col.Required && col.Default == nil && len(td.Records) > 0 {
+		return fmt.Errorf("%w: cannot add required column %q without default to non-empty table %q", ErrSchemaViolation, col.Name, table)
+	}
+	td.Schema.Columns = append(td.Schema.Columns, col)
+	if col.Default != nil {
+		for _, rec := range td.Records {
+			if _, has := rec[col.Name]; !has {
+				rec[col.Name] = cloneValue(col.Default)
+			}
+		}
+	}
+	tx.dirty[table] = true
+	return nil
+}
+
+func (tx *Tx) validateAndApplySchema(td *tableData, id string, rec Record) error {
+	for _, col := range td.Schema.Columns {
+		val, exists := rec[col.Name]
+		if (!exists || val == nil || val == "") && col.Default != nil {
+			val = cloneValue(col.Default)
+			rec[col.Name] = val
+			exists = true
+		}
+		if col.Required {
+			if !exists || val == nil || strings.TrimSpace(fmt.Sprint(val)) == "" {
+				return fmt.Errorf("%w: table %s column %s is required", ErrSchemaViolation, td.Schema.Name, col.Name)
+			}
+		}
+		if col.Unique && exists && val != nil && fmt.Sprint(val) != "" {
+			strVal := fmt.Sprint(val)
+			for otherID, otherRec := range td.Records {
+				if otherID == id {
+					continue
+				}
+				if fmt.Sprint(otherRec[col.Name]) == strVal {
+					return fmt.Errorf("%w: table %s column %s duplicate value %q", ErrUniqueViolation, td.Schema.Name, col.Name, strVal)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Insert inserts a new record into table. The record must have a non-empty "id" field.
+func (tx *Tx) Insert(table string, rec Record) (Record, error) {
+	if tx.readOnly {
+		return nil, ErrReadOnlyTx
+	}
+	if err := tx.ctx.Err(); err != nil {
+		return nil, err
+	}
+	td, ok := tx.tables[table]
+	if !ok {
+		return nil, ErrTableNotFound
+	}
+	cp := rec.Clone()
+	id := strings.TrimSpace(cp.String("id"))
+	if id == "" {
+		return nil, fmt.Errorf("%w: record 'id' is required", ErrSchemaViolation)
+	}
+	cp["id"] = id
+	if _, exists := td.Records[id]; exists {
+		return nil, fmt.Errorf("%w: primary key id %q already exists in %s", ErrUniqueViolation, id, table)
+	}
+	if err := tx.validateAndApplySchema(td, id, cp); err != nil {
+		return nil, err
+	}
+	td.Records[id] = cp
+	tx.dirty[table] = true
+	return cp.Clone(), nil
+}
+
+// Upsert inserts or replaces a record in table.
+func (tx *Tx) Upsert(table string, rec Record) (Record, error) {
+	if tx.readOnly {
+		return nil, ErrReadOnlyTx
+	}
+	if err := tx.ctx.Err(); err != nil {
+		return nil, err
+	}
+	td, ok := tx.tables[table]
+	if !ok {
+		return nil, ErrTableNotFound
+	}
+	cp := rec.Clone()
+	id := strings.TrimSpace(cp.String("id"))
+	if id == "" {
+		return nil, fmt.Errorf("%w: record 'id' is required", ErrSchemaViolation)
+	}
+	cp["id"] = id
+	if err := tx.validateAndApplySchema(td, id, cp); err != nil {
+		return nil, err
+	}
+	td.Records[id] = cp
+	tx.dirty[table] = true
+	return cp.Clone(), nil
+}
+
+// Update merges patch into the existing record with id in table.
+func (tx *Tx) Update(table, id string, patch map[string]any) (Record, error) {
+	if tx.readOnly {
+		return nil, ErrReadOnlyTx
+	}
+	if err := tx.ctx.Err(); err != nil {
+		return nil, err
+	}
+	td, ok := tx.tables[table]
+	if !ok {
+		return nil, ErrTableNotFound
+	}
+	existing, ok := td.Records[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	merged := existing.Clone()
+	for k, v := range patch {
+		if k == "id" {
+			continue
+		}
+		merged[k] = cloneValue(v)
+	}
+	if err := tx.validateAndApplySchema(td, id, merged); err != nil {
+		return nil, err
+	}
+	td.Records[id] = merged
+	tx.dirty[table] = true
+	return merged.Clone(), nil
+}
+
+// Delete removes the record with id from table.
+func (tx *Tx) Delete(table, id string) error {
+	if tx.readOnly {
+		return ErrReadOnlyTx
+	}
+	if err := tx.ctx.Err(); err != nil {
+		return err
+	}
+	td, ok := tx.tables[table]
+	if !ok {
+		return ErrTableNotFound
+	}
+	if _, exists := td.Records[id]; !exists {
+		return ErrNotFound
+	}
+	delete(td.Records, id)
+	tx.dirty[table] = true
+	return nil
+}
+
+// Get retrieves a single record by id from table.
+func (tx *Tx) Get(table, id string) (Record, error) {
+	if err := tx.ctx.Err(); err != nil {
+		return nil, err
+	}
+	td, ok := tx.tables[table]
+	if !ok {
+		return nil, ErrTableNotFound
+	}
+	rec, ok := td.Records[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return rec.Clone(), nil
+}
+
+// Find returns all records in table matching filter, ordered by less (or by id ascending if nil),
+// capped at limit (if limit > 0).
+func (tx *Tx) Find(table string, filter func(Record) bool, less func(a, b Record) bool, limit int) ([]Record, error) {
+	if err := tx.ctx.Err(); err != nil {
+		return nil, err
+	}
+	td, ok := tx.tables[table]
+	if !ok {
+		return nil, ErrTableNotFound
+	}
+	out := make([]Record, 0, len(td.Records))
+	for _, rec := range td.Records {
+		if filter == nil || filter(rec) {
+			out = append(out, rec.Clone())
+		}
+	}
+	if less != nil {
+		sort.Slice(out, func(i, j int) bool {
+			return less(out[i], out[j])
+		})
+	} else {
+		sort.Slice(out, func(i, j int) bool {
+			return out[i].String("id") < out[j].String("id")
+		})
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// Count returns the number of records in table matching filter.
+func (tx *Tx) Count(table string, filter func(Record) bool) (int, error) {
+	if err := tx.ctx.Err(); err != nil {
+		return 0, err
+	}
+	td, ok := tx.tables[table]
+	if !ok {
+		return 0, ErrTableNotFound
+	}
+	count := 0
+	for _, rec := range td.Records {
+		if filter == nil || filter(rec) {
+			count++
+		}
+	}
+	return count, nil
+}
+
+const migrationsTable = "_schema_migrations"
+
+// Migration defines a single versioned database schema or data evolution step.
+type Migration struct {
+	Version  int
+	Name     string
+	Checksum string
+	Up       func(tx *Tx) error
+}
+
+// MigrationStatus describes the state of a registered migration.
+type MigrationStatus struct {
+	Version   int       `json:"version"`
+	Name      string    `json:"name"`
+	Checksum  string    `json:"checksum"`
+	Applied   bool      `json:"applied"`
+	AppliedAt time.Time `json:"applied_at,omitempty"`
+}
+
+func (m Migration) effectiveChecksum() string {
+	if m.Checksum != "" {
+		return m.Checksum
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("v%d:%s", m.Version, m.Name)))
+	return hex.EncodeToString(sum[:16])
+}
+
+// Migrator manages and executes ordered database migrations with checksum verification.
+type Migrator struct {
+	db         *DB
+	migrations []Migration
+}
+
+// NewMigrator creates a Migrator for db with the provided migrations.
+func NewMigrator(db *DB, migrations ...Migration) (*Migrator, error) {
+	cp := make([]Migration, len(migrations))
+	copy(cp, migrations)
+	sort.Slice(cp, func(i, j int) bool {
+		return cp[i].Version < cp[j].Version
+	})
+	seen := make(map[int]bool, len(cp))
+	for _, m := range cp {
+		if m.Version <= 0 || strings.TrimSpace(m.Name) == "" || m.Up == nil {
+			return nil, fmt.Errorf("%w: invalid migration definition v%d (%s)", ErrMigrationIncompatible, m.Version, m.Name)
+		}
+		if seen[m.Version] {
+			return nil, fmt.Errorf("%w: duplicate migration version %d", ErrMigrationIncompatible, m.Version)
+		}
+		seen[m.Version] = true
+	}
+	return &Migrator{db: db, migrations: cp}, nil
+}
+
+// Up verifies all previously applied migration checksums and executes any pending migrations.
+// Each migration runs inside its own atomic transaction along with its ledger record.
+func (mg *Migrator) Up(ctx context.Context) (int, error) {
+	err := mg.db.WithTx(ctx, func(tx *Tx) error {
+		return tx.CreateTableIfNotExists(TableSchema{
+			Name: migrationsTable,
+			Columns: []ColumnDef{
+				{Name: "version", Required: true, Unique: true},
+				{Name: "name", Required: true},
+				{Name: "checksum", Required: true},
+				{Name: "applied_at", Required: true},
+			},
+		})
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	var appliedRecords []Record
+	err = mg.db.WithReadTx(ctx, func(tx *Tx) error {
+		var ferr error
+		appliedRecords, ferr = tx.Find(migrationsTable, nil, nil, 0)
+		return ferr
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	appliedMap := make(map[int]Record, len(appliedRecords))
+	maxAppliedVersion := 0
+	for _, r := range appliedRecords {
+		v := intFromAny(r["version"])
+		appliedMap[v] = r
+		if v > maxAppliedVersion {
+			maxAppliedVersion = v
+		}
+	}
+
+	// Verify all applied migrations exist in the registered list with matching checksums
+	registeredSet := make(map[int]Migration, len(mg.migrations))
+	for _, m := range mg.migrations {
+		registeredSet[m.Version] = m
+	}
+	for v, rec := range appliedMap {
+		reg, ok := registeredSet[v]
+		if !ok {
+			return 0, fmt.Errorf("%w: database has applied migration v%d (%s) not present in code", ErrMigrationIncompatible, v, rec.String("name"))
+		}
+		if rec.String("checksum") != reg.effectiveChecksum() || rec.String("name") != reg.Name {
+			return 0, fmt.Errorf("%w: migration v%d checksum/name mismatch (stored=%s/%s, code=%s/%s)",
+				ErrMigrationIncompatible, v, rec.String("name"), rec.String("checksum"), reg.Name, reg.effectiveChecksum())
+		}
+	}
+
+	appliedCount := 0
+	for _, m := range mg.migrations {
+		if _, already := appliedMap[m.Version]; already {
+			continue
+		}
+		if m.Version < maxAppliedVersion {
+			return appliedCount, fmt.Errorf("%w: out-of-order pending migration v%d is below already-applied v%d",
+				ErrMigrationIncompatible, m.Version, maxAppliedVersion)
+		}
+		err := mg.db.WithTx(ctx, func(tx *Tx) error {
+			if err := m.Up(tx); err != nil {
+				return err
+			}
+			_, err := tx.Insert(migrationsTable, Record{
+				"id":         fmt.Sprintf("v%04d", m.Version),
+				"version":    m.Version,
+				"name":       m.Name,
+				"checksum":   m.effectiveChecksum(),
+				"applied_at": time.Now().UTC().Format(time.RFC3339Nano),
+			})
+			return err
+		})
+		if err != nil {
+			return appliedCount, fmt.Errorf("migration v%d (%s) failed: %w", m.Version, m.Name, err)
+		}
+		appliedCount++
+		maxAppliedVersion = m.Version
+	}
+	return appliedCount, nil
+}
+
+// Status returns the ordered status of all registered migrations.
+func (mg *Migrator) Status(ctx context.Context) ([]MigrationStatus, error) {
+	appliedMap := make(map[int]Record)
+	_ = mg.db.WithReadTx(ctx, func(tx *Tx) error {
+		if !tx.HasTable(migrationsTable) {
+			return nil
+		}
+		recs, err := tx.Find(migrationsTable, nil, nil, 0)
+		if err != nil {
+			return err
+		}
+		for _, r := range recs {
+			appliedMap[intFromAny(r["version"])] = r
+		}
+		return nil
+	})
+
+	out := make([]MigrationStatus, len(mg.migrations))
+	for i, m := range mg.migrations {
+		st := MigrationStatus{
+			Version:  m.Version,
+			Name:     m.Name,
+			Checksum: m.effectiveChecksum(),
+		}
+		if rec, ok := appliedMap[m.Version]; ok {
+			st.Applied = true
+			if t, err := time.Parse(time.RFC3339Nano, rec.String("applied_at")); err == nil {
+				st.AppliedAt = t
+			}
+		}
+		out[i] = st
+	}
+	return out, nil
+}
+
+func intFromAny(v any) int {
+	switch tv := v.(type) {
+	case int:
+		return tv
+	case int64:
+		return int(tv)
+	case float64:
+		return int(tv)
+	default:
+		return 0
+	}
+}

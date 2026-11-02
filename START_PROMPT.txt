@@ -1,0 +1,17 @@
+Begin the RawGo engineering assignment in this exact workspace:
+/Users/ericsonweah/Sites/projects/GoLang/RawGo
+
+Explicitly read these files before implementation, in this order:
+1. AGENTS.md
+2. RAWGO_ANTIGRAVITY_ASSIGNMENT.md
+3. RAWGO_ACCEPTANCE_CRITERIA.md
+
+Do not assume these instructions were automatically discovered. Current explicit user instructions take precedence over AGENTS.md; the assignment and acceptance criteria complement it and cannot weaken its architectural requirements.
+
+Inspect the actual workspace, available tooling, and repository state. This project starts from scratch, and the workspace was originally reported empty. The handoff documents are intentional project inputs. Preserve them and any unexpected existing work. Reconcile existing implementation and evidence rather than deleting work or reinitializing the project.
+
+Execute the active assignment. The agreed architecture is mandatory; source layout, repository organization, internal package design, algorithms, implementation details, and development sequence are yours to choose within it. Establish a practical implementation plan and begin real engineering in this same session. Continue through functional implementation, documentation, and meaningful verification. Do not stop at a plan, scaffolding, or placeholder functionality, and do not introduce a routine design-approval checkpoint.
+
+Create a durable progress record at a location you choose and link it clearly from the root README.md you create. Keep it aligned with concrete source state, exact verification evidence, unresolved acceptance outcomes, and next actions. Distinguish plans, implemented behavior, tested behavior, and unverified claims. Report completion only to the extent supported by evidence; session boundaries do not reduce the active assignment's scope.
+
+Work locally under the assignment's scope. This launch message does not authorize remote repository creation, pushes, remote releases or tags, deployment, or publication. Make necessary local implementation decisions autonomously and record material tradeoffs. Surface genuine conflicts precisely while continuing work that is not blocked by them.

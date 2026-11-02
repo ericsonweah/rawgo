@@ -1,0 +1,742 @@
+// Package security provides standard-library cryptographic password hashing (PBKDF2-SHA256),
+// HKDF key derivation, AES-256-GCM authenticated encryption, HMAC signed tokens,
+// CSRF protection, security headers, rate limiting, authentication principals,
+// and RBAC/policy authorization with zero third-party dependencies.
+package security
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	// ErrUnauthenticated indicates no valid authenticated principal is present.
+	ErrUnauthenticated = errors.New("security: authentication required")
+	// ErrForbidden indicates the authenticated principal lacks permission for the operation.
+	ErrForbidden = errors.New("security: access forbidden")
+	// ErrInvalidToken indicates a token or signature is malformed, tampered, or expired.
+	ErrInvalidToken = errors.New("security: invalid or expired token")
+	// ErrCSRFInvalid indicates a CSRF token or cross-site origin check failed.
+	ErrCSRFInvalid = errors.New("security: CSRF token verification failed")
+)
+
+const (
+	// DefaultPBKDF2Iterations is the default iteration count for PBKDF2-SHA256 password hashing.
+	DefaultPBKDF2Iterations = 120000
+	minPBKDF2Iterations     = 10000
+	pbkdf2SaltBytes         = 16
+	pbkdf2KeyBytes          = 32
+)
+
+// PasswordHasher hashes and verifies passwords using RFC 8018 PBKDF2-HMAC-SHA256.
+type PasswordHasher struct {
+	Iterations int
+}
+
+// NewPasswordHasher creates a PasswordHasher with the given iteration count
+// (defaults to DefaultPBKDF2Iterations if <= 0).
+func NewPasswordHasher(iterations int) *PasswordHasher {
+	if iterations <= 0 {
+		iterations = DefaultPBKDF2Iterations
+	}
+	if iterations < minPBKDF2Iterations {
+		iterations = minPBKDF2Iterations
+	}
+	return &PasswordHasher{Iterations: iterations}
+}
+
+// Hash derives a salted PBKDF2-SHA256 hash encoded as "$pbkdf2-sha256$i=<iter>$<salt>$<dk>".
+func (h *PasswordHasher) Hash(password string) (string, error) {
+	if password == "" {
+		return "", errors.New("security: password cannot be empty")
+	}
+	iter := h.Iterations
+	if iter < minPBKDF2Iterations {
+		iter = DefaultPBKDF2Iterations
+	}
+	salt := make([]byte, pbkdf2SaltBytes)
+	if _, err := rand.Read(salt); err != nil {
+		return "", fmt.Errorf("security: generate salt: %w", err)
+	}
+	dk, err := pbkdf2.Key(sha256.New, password, salt, iter, pbkdf2KeyBytes)
+	if err != nil {
+		return "", fmt.Errorf("security: pbkdf2 derive: %w", err)
+	}
+	return fmt.Sprintf("$pbkdf2-sha256$i=%d$%s$%s",
+		iter,
+		base64.RawURLEncoding.EncodeToString(salt),
+		base64.RawURLEncoding.EncodeToString(dk),
+	), nil
+}
+
+// Verify checks password against encodedHash in constant time.
+func (h *PasswordHasher) Verify(encodedHash, password string) (bool, error) {
+	if encodedHash == "" || password == "" {
+		return false, nil
+	}
+	parts := strings.Split(encodedHash, "$")
+	if len(parts) != 5 || parts[1] != "pbkdf2-sha256" || !strings.HasPrefix(parts[2], "i=") {
+		return false, errors.New("security: malformed password hash format")
+	}
+	iter, err := strconv.Atoi(strings.TrimPrefix(parts[2], "i="))
+	if err != nil || iter < minPBKDF2Iterations || iter > 10_000_000 {
+		return false, errors.New("security: invalid pbkdf2 iteration count")
+	}
+	salt, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil || len(salt) < 8 {
+		return false, errors.New("security: invalid pbkdf2 salt")
+	}
+	expectedDK, err := base64.RawURLEncoding.DecodeString(parts[4])
+	if err != nil || len(expectedDK) < 16 {
+		return false, errors.New("security: invalid pbkdf2 key")
+	}
+	actualDK, err := pbkdf2.Key(sha256.New, password, salt, iter, len(expectedDK))
+	if err != nil {
+		return false, err
+	}
+	match := subtle.ConstantTimeCompare(expectedDK, actualDK) == 1
+	return match, nil
+}
+
+// DeriveKey derives a cryptographic subkey of length bytes from masterSecret and context info
+// using RFC 5869 HKDF-SHA256.
+func DeriveKey(masterSecret []byte, info string, length int) ([]byte, error) {
+	if len(masterSecret) < 16 {
+		return nil, errors.New("security: master secret must be at least 16 bytes")
+	}
+	if length <= 0 || length > 255*sha256.Size {
+		return nil, errors.New("security: invalid derived key length")
+	}
+	return hkdf.Key(sha256.New, masterSecret, nil, info, length)
+}
+
+// AESCipher performs AES-256-GCM authenticated encryption and decryption.
+type AESCipher struct {
+	aead cipher.AEAD
+}
+
+// NewAESCipher initializes an AES-256-GCM cipher from a 32-byte key (or derives one via HKDF if >16 bytes).
+func NewAESCipher(keyMaterial []byte) (*AESCipher, error) {
+	var key []byte
+	if len(keyMaterial) == 32 {
+		key = make([]byte, 32)
+		copy(key, keyMaterial)
+	} else {
+		var err error
+		key, err = DeriveKey(keyMaterial, "rawgo-aes-256-gcm", 32)
+		if err != nil {
+			return nil, err
+		}
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return &AESCipher{aead: aead}, nil
+}
+
+// Seal encrypts and authenticates plaintext with optional additional authenticated data (aad),
+// returning a base64url-encoded nonce+ciphertext string.
+func (c *AESCipher) Seal(plaintext, aad []byte) (string, error) {
+	nonce := make([]byte, c.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := c.aead.Seal(nonce, nonce, plaintext, aad)
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+// Open decodes, authenticates, and decrypts an encoded ciphertext string with aad.
+func (c *AESCipher) Open(encoded string, aad []byte) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	ns := c.aead.NonceSize()
+	if len(raw) < ns+c.aead.Overhead() {
+		return nil, ErrInvalidToken
+	}
+	nonce := raw[:ns]
+	ciphertext := raw[ns:]
+	plain, err := c.aead.Open(nil, nonce, ciphertext, aad)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	return plain, nil
+}
+
+// TokenClaims represents verified payload claims inside a signed token.
+type TokenClaims struct {
+	Subject   string            `json:"sub"`
+	IssuedAt  int64             `json:"iat"`
+	ExpiresAt int64             `json:"exp"`
+	Metadata  map[string]string `json:"meta,omitempty"`
+}
+
+// TokenSigner signs and verifies compact HMAC-SHA256 tokens.
+type TokenSigner struct {
+	key []byte
+}
+
+// NewTokenSigner creates a TokenSigner using secret (must be at least 16 bytes).
+func NewTokenSigner(secret []byte) (*TokenSigner, error) {
+	derived, err := DeriveKey(secret, "rawgo-hmac-token-signer", 32)
+	if err != nil {
+		return nil, err
+	}
+	return &TokenSigner{key: derived}, nil
+}
+
+// Sign produces a compact signed token string for subject valid for ttl.
+func (ts *TokenSigner) Sign(subject string, ttl time.Duration, metadata map[string]string) (string, error) {
+	if strings.TrimSpace(subject) == "" {
+		return "", errors.New("security: token subject cannot be empty")
+	}
+	now := time.Now().UTC()
+	claims := TokenClaims{
+		Subject:   subject,
+		IssuedAt:  now.Unix(),
+		ExpiresAt: now.Add(ttl).Unix(),
+		Metadata:  metadata,
+	}
+	payloadJSON, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	payloadB64 := base64.RawURLEncoding.EncodeToString(payloadJSON)
+	mac := hmac.New(sha256.New, ts.key)
+	mac.Write([]byte(payloadB64))
+	sigB64 := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return payloadB64 + "." + sigB64, nil
+}
+
+// Verify checks the HMAC signature and expiration of token.
+func (ts *TokenSigner) Verify(token string) (*TokenClaims, error) {
+	dot := strings.IndexByte(token, '.')
+	if dot <= 0 || dot == len(token)-1 {
+		return nil, ErrInvalidToken
+	}
+	payloadB64 := token[:dot]
+	sigB64 := token[dot+1:]
+	sig, err := base64.RawURLEncoding.DecodeString(sigB64)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	mac := hmac.New(sha256.New, ts.key)
+	mac.Write([]byte(payloadB64))
+	expected := mac.Sum(nil)
+	if subtle.ConstantTimeCompare(sig, expected) != 1 {
+		return nil, ErrInvalidToken
+	}
+	payloadJSON, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	var claims TokenClaims
+	if err := json.Unmarshal(payloadJSON, &claims); err != nil {
+		return nil, ErrInvalidToken
+	}
+	if time.Now().UTC().Unix() > claims.ExpiresAt {
+		return nil, ErrInvalidToken
+	}
+	return &claims, nil
+}
+
+type ctxKey int
+
+const (
+	csrfTokenCtxKey ctxKey = 1
+	principalCtxKey ctxKey = 2
+)
+
+// CSRFTokenFromContext returns the active CSRF token for the request, or "".
+func CSRFTokenFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if tok, ok := ctx.Value(csrfTokenCtxKey).(string); ok {
+		return tok
+	}
+	return ""
+}
+
+// CSRFOptions configures CSRF protection middleware.
+type CSRFOptions struct {
+	Secret         []byte
+	CookieName     string
+	FormField      string
+	HeaderName     string
+	SecureCookie   bool
+	TrustedOrigins []string
+	ErrorHandler   func(w http.ResponseWriter, r *http.Request, err error)
+}
+
+// CSRFProtector generates and verifies HMAC-signed CSRF tokens and enforces
+// Fetch Metadata (Sec-Fetch-Site) and Origin boundaries on state-changing requests.
+type CSRFProtector struct {
+	key            []byte
+	cookieName     string
+	formField      string
+	headerName     string
+	secureCookie   bool
+	trustedOrigins map[string]bool
+	errorHandler   func(w http.ResponseWriter, r *http.Request, err error)
+}
+
+// NewCSRFProtector creates a CSRFProtector.
+func NewCSRFProtector(opts CSRFOptions) (*CSRFProtector, error) {
+	key, err := DeriveKey(opts.Secret, "rawgo-csrf-protector", 32)
+	if err != nil {
+		return nil, err
+	}
+	cookieName := opts.CookieName
+	if cookieName == "" {
+		cookieName = "rawgo_csrf"
+	}
+	formField := opts.FormField
+	if formField == "" {
+		formField = "_csrf"
+	}
+	headerName := opts.HeaderName
+	if headerName == "" {
+		headerName = "X-CSRF-Token"
+	}
+	trusted := make(map[string]bool, len(opts.TrustedOrigins))
+	for _, o := range opts.TrustedOrigins {
+		trusted[strings.ToLower(strings.TrimSpace(o))] = true
+	}
+	errH := opts.ErrorHandler
+	if errH == nil {
+		errH = func(w http.ResponseWriter, r *http.Request, err error) {
+			http.Error(w, "Forbidden: invalid or missing CSRF token", http.StatusForbidden)
+		}
+	}
+	return &CSRFProtector{
+		key:            key,
+		cookieName:     cookieName,
+		formField:      formField,
+		headerName:     headerName,
+		secureCookie:   opts.SecureCookie,
+		trustedOrigins: trusted,
+		errorHandler:   errH,
+	}, nil
+}
+
+func (c *CSRFProtector) issueToken() (string, error) {
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	nonceB64 := base64.RawURLEncoding.EncodeToString(nonce)
+	sig := c.signNonce(nonceB64)
+	return nonceB64 + "." + sig, nil
+}
+
+func (c *CSRFProtector) signNonce(nonceB64 string) string {
+	mac := hmac.New(sha256.New, c.key)
+	mac.Write([]byte(nonceB64))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (c *CSRFProtector) validSignedToken(token string) bool {
+	dot := strings.IndexByte(token, '.')
+	if dot <= 0 || dot == len(token)-1 {
+		return false
+	}
+	nonceB64 := token[:dot]
+	sigB64 := token[dot+1:]
+	expected := c.signNonce(nonceB64)
+	return subtle.ConstantTimeCompare([]byte(sigB64), []byte(expected)) == 1
+}
+
+// Middleware returns an http.Handler middleware enforcing CSRF protection on unsafe methods.
+func (c *CSRFProtector) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var cookieToken string
+		if ck, err := r.Cookie(c.cookieName); err == nil && c.validSignedToken(ck.Value) {
+			cookieToken = ck.Value
+		}
+		if cookieToken == "" {
+			var err error
+			cookieToken, err = c.issueToken()
+			if err != nil {
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{
+				Name:     c.cookieName,
+				Value:    cookieToken,
+				Path:     "/",
+				HttpOnly: true,
+				Secure:   c.secureCookie,
+				SameSite: http.SameSiteLaxMode,
+			})
+		}
+
+		ctx := context.WithValue(r.Context(), csrfTokenCtxKey, cookieToken)
+		r = r.WithContext(ctx)
+
+		if isSafeMethod(r.Method) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// Check Fetch Metadata Sec-Fetch-Site header if present
+		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+			if sfs != "same-origin" && sfs != "none" {
+				c.errorHandler(w, r, ErrCSRFInvalid)
+				return
+			}
+		}
+
+		// Check Origin header if present and TrustedOrigins configured
+		if origin := strings.ToLower(strings.TrimSpace(r.Header.Get("Origin"))); origin != "" && len(c.trustedOrigins) > 0 {
+			if !c.trustedOrigins[origin] {
+				c.errorHandler(w, r, ErrCSRFInvalid)
+				return
+			}
+		}
+
+		submitted := strings.TrimSpace(r.Header.Get(c.headerName))
+		if submitted == "" {
+			ct := strings.ToLower(r.Header.Get("Content-Type"))
+			if strings.HasPrefix(ct, "multipart/form-data") {
+				_ = r.ParseMultipartForm(8 << 20)
+			} else {
+				_ = r.ParseForm()
+			}
+			submitted = strings.TrimSpace(r.FormValue(c.formField))
+		}
+		if submitted == "" || !c.validSignedToken(submitted) || subtle.ConstantTimeCompare([]byte(submitted), []byte(cookieToken)) != 1 {
+			c.errorHandler(w, r, ErrCSRFInvalid)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isSafeMethod(m string) bool {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	default:
+		return false
+	}
+}
+
+// SecurityHeadersOptions configures HTTP response security headers.
+type SecurityHeadersOptions struct {
+	ContentSecurityPolicy string
+	FrameOptions          string
+	ReferrerPolicy        string
+	PermissionsPolicy     string
+}
+
+// SecurityHeadersMiddleware sets defensive HTTP security headers on every response.
+func SecurityHeadersMiddleware(opts SecurityHeadersOptions) func(http.Handler) http.Handler {
+	csp := opts.ContentSecurityPolicy
+	if csp == "" {
+		csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	}
+	frame := opts.FrameOptions
+	if frame == "" {
+		frame = "DENY"
+	}
+	ref := opts.ReferrerPolicy
+	if ref == "" {
+		ref = "strict-origin-when-cross-origin"
+	}
+	perm := opts.PermissionsPolicy
+	if perm == "" {
+		perm = "camera=(), microphone=(), geolocation=()"
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := w.Header()
+			h.Set("Content-Security-Policy", csp)
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("X-Frame-Options", frame)
+			h.Set("Referrer-Policy", ref)
+			h.Set("Permissions-Policy", perm)
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RateLimiter implements a bounded token-bucket / fixed-window rate limiter per client key.
+type RateLimiter struct {
+	mu          sync.Mutex
+	buckets     map[string]*rateBucket
+	limit       int
+	window      time.Duration
+	maxTracked  int
+	keyExtractor func(r *http.Request) string
+}
+
+type rateBucket struct {
+	count   int
+	resetAt time.Time
+}
+
+// NewRateLimiter creates a RateLimiter allowing limit requests per window per key,
+// tracking at most maxTracked keys concurrently.
+func NewRateLimiter(limit int, window time.Duration, maxTracked int) *RateLimiter {
+	if limit <= 0 {
+		limit = 60
+	}
+	if window <= 0 {
+		window = time.Minute
+	}
+	if maxTracked <= 0 {
+		maxTracked = 4096
+	}
+	return &RateLimiter{
+		buckets:    make(map[string]*rateBucket),
+		limit:      limit,
+		window:     window,
+		maxTracked: maxTracked,
+		keyExtractor: func(r *http.Request) string {
+			host, _, err := net.SplitHostPort(r.RemoteAddr)
+			if err == nil && host != "" {
+				return host
+			}
+			return r.RemoteAddr
+		},
+	}
+}
+
+// Allow reports whether key is allowed to proceed at the current instant and returns
+// the remaining quota and reset duration.
+func (rl *RateLimiter) Allow(key string) (bool, int, time.Duration) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	now := time.Now()
+	b, ok := rl.buckets[key]
+	if !ok || !now.Before(b.resetAt) {
+		if !ok && len(rl.buckets) >= rl.maxTracked {
+			rl.evictExpiredOrOldest(now)
+		}
+		b = &rateBucket{
+			count:   1,
+			resetAt: now.Add(rl.window),
+		}
+		rl.buckets[key] = b
+		return true, rl.limit - 1, rl.window
+	}
+	if b.count >= rl.limit {
+		return false, 0, b.resetAt.Sub(now)
+	}
+	b.count++
+	return true, rl.limit - b.count, b.resetAt.Sub(now)
+}
+
+func (rl *RateLimiter) evictExpiredOrOldest(now time.Time) {
+	var oldestKey string
+	var oldestTime time.Time
+	for k, b := range rl.buckets {
+		if !now.Before(b.resetAt) {
+			delete(rl.buckets, k)
+			return
+		}
+		if oldestKey == "" || b.resetAt.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = b.resetAt
+		}
+	}
+	if oldestKey != "" {
+		delete(rl.buckets, oldestKey)
+	}
+}
+
+// Middleware returns an http.Handler middleware enforcing the rate limit.
+func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := rl.keyExtractor(r)
+		allowed, _, retryAfter := rl.Allow(key)
+		if !allowed {
+			secs := int(retryAfter.Seconds())
+			if secs < 1 {
+				secs = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Principal represents an authenticated user or service identity.
+type Principal struct {
+	ID         string            `json:"id"`
+	Username   string            `json:"username"`
+	Email      string            `json:"email"`
+	Roles      []string          `json:"roles"`
+	Attributes map[string]string `json:"attributes,omitempty"`
+}
+
+// HasRole reports whether Principal holds the specified role.
+func (p *Principal) HasRole(role string) bool {
+	if p == nil {
+		return false
+	}
+	for _, r := range p.Roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+// WithPrincipal binds an authenticated Principal to ctx.
+func WithPrincipal(ctx context.Context, p *Principal) context.Context {
+	return context.WithValue(ctx, principalCtxKey, p)
+}
+
+// PrincipalFromContext retrieves the authenticated Principal from ctx.
+func PrincipalFromContext(ctx context.Context) (*Principal, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	p, ok := ctx.Value(principalCtxKey).(*Principal)
+	return p, ok && p != nil && p.ID != ""
+}
+
+// PolicyFunc evaluates whether Principal p is permitted to perform an action on resource.
+type PolicyFunc func(ctx context.Context, p *Principal, resource any) bool
+
+// Gate manages role permissions (RBAC) and resource-level authorization policies.
+type Gate struct {
+	mu              sync.RWMutex
+	rolePermissions map[string]map[string]bool
+	policies        map[string]PolicyFunc
+	superAdminRole  string
+}
+
+// NewGate creates a new authorization Gate. If superAdminRole is non-empty, principals
+// with that role are granted access by default unless a policy explicitly evaluates otherwise.
+func NewGate(superAdminRole string) *Gate {
+	return &Gate{
+		rolePermissions: make(map[string]map[string]bool),
+		policies:        make(map[string]PolicyFunc),
+		superAdminRole:  superAdminRole,
+	}
+}
+
+// GrantRolePermissions assigns one or more action permissions to role.
+func (g *Gate) GrantRolePermissions(role string, permissions ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.rolePermissions[role] == nil {
+		g.rolePermissions[role] = make(map[string]bool)
+	}
+	for _, perm := range permissions {
+		g.rolePermissions[role][perm] = true
+	}
+}
+
+// DefinePolicy registers a resource-aware policy function for action.
+func (g *Gate) DefinePolicy(action string, fn PolicyFunc) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.policies[action] = fn
+}
+
+// Allows reports whether p is authorized for action on resource.
+func (g *Gate) Allows(ctx context.Context, p *Principal, action string, resource any) bool {
+	if p == nil || p.ID == "" {
+		return false
+	}
+	g.mu.RLock()
+	policy := g.policies[action]
+	superRole := g.superAdminRole
+	hasRolePerm := false
+	for _, r := range p.Roles {
+		if perms := g.rolePermissions[r]; perms != nil && perms[action] {
+			hasRolePerm = true
+			break
+		}
+	}
+	g.mu.RUnlock()
+
+	if policy != nil {
+		return policy(ctx, p, resource)
+	}
+	if superRole != "" && p.HasRole(superRole) {
+		return true
+	}
+	return hasRolePerm
+}
+
+// Authorize returns nil if p is permitted to perform action on resource,
+// ErrUnauthenticated if p is nil/unauthenticated, or ErrForbidden if denied.
+func (g *Gate) Authorize(ctx context.Context, p *Principal, action string, resource any) error {
+	if p == nil || p.ID == "" {
+		return ErrUnauthenticated
+	}
+	if !g.Allows(ctx, p, action, resource) {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// RequireAuthMiddleware ensures a Principal is present in the request context.
+// If loginRedirectURL is non-empty and the client accepts HTML, unauthenticated GET
+// requests redirect to loginRedirectURL; otherwise 401 Unauthorized is returned.
+func RequireAuthMiddleware(loginRedirectURL string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := PrincipalFromContext(r.Context()); !ok {
+				if loginRedirectURL != "" && r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
+					http.Redirect(w, r, loginRedirectURL, http.StatusSeeOther)
+					return
+				}
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequirePermissionMiddleware enforces that the request Principal satisfies Gate.Allows(action, nil).
+func (g *Gate) RequirePermissionMiddleware(action string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, _ := PrincipalFromContext(r.Context())
+			err := g.Authorize(r.Context(), p, action, nil)
+			if errors.Is(err, ErrUnauthenticated) {
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if err != nil {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}

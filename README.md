@@ -1,0 +1,68 @@
+# RawGo
+
+**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack application ecosystem for Go. It provides self-contained standalone primitives and an opinionated MVC framework (`rawgo.local/mvc`) composed directly from those same primitives through their public APIs.
+
+---
+
+## Durable Engineering Progress Record & Documentation
+
+- **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory, 25-capability scope ledger, verification evidence, negative-path matrix results, limitations, and continuation state.
+- **[Architecture & Module Boundaries](docs/ARCHITECTURE.md)** — Detailed specification of the standalone primitive independence guarantees, native Go contracts, MVC composition model, and local module resolution.
+- **[Verification & Qualification Guide](docs/VERIFICATION.md)** — Reproducible commands for isolated primitive verification (`GOWORK=off GOPROXY=off`), race detection, dependency auditing, and end-to-end reference workflow checks.
+- **[Standing Project Policy](AGENTS.md)** | **[Active Assignment](RAWGO_ANTIGRAVITY_ASSIGNMENT.md)** | **[Acceptance Criteria](RAWGO_ACCEPTANCE_CRITERIA.md)**
+
+---
+
+## Non-Negotiable Architectural Principles
+
+1. **Zero Third-Party Dependencies**: All RawGo source, runtime, tests, generators, examples, and frontend assets use only the Go standard library/toolchain (`go1.27.3`) and native vanilla HTML, CSS, and JavaScript. No `golang.org/x/...` packages, npm packages, bundlers, or vendored third-party code are used.
+2. **Independent, Self-Contained Primitives**: Every standalone primitive under `primitives/<name>` is an independent Go module with zero `require` directives. No primitive imports or depends on another RawGo primitive, a shared RawGo runtime, or MVC infrastructure.
+3. **Native Go Interoperability**: Integration boundaries use standard Go contracts (`http.Handler`, `context.Context`, `io.Reader`, `io.Writer`, `log/slog`, `io/fs`) and focused consumer-defined interfaces.
+4. **MVC Through Composition**: The `mvc` module (`rawgo.local/mvc`) composes the standalone primitives through their public APIs without forking primitive implementations.
+5. **Explicit Resource Lifecycle**: Importing any primitive never starts background goroutines, opens network sockets, or mutates global application state. Resources start and stop explicitly with `context.Context` propagation.
+
+---
+
+## Repository Structure
+
+```text
+RawGo/
+├── primitives/
+│   ├── config/       # Layered configuration, validation & secret redaction
+│   ├── observe/      # Redacting slog logger, correlation IDs, metrics & health checks
+│   ├── validation/   # Declarative/fluent server-side input validation & error binding
+│   ├── security/     # PBKDF2 hashing, AES-GCM, CSRF, security headers, rate limit, AuthN/AuthZ
+│   ├── session/      # Signed cookie sessions, durable file/memory stores, fixation protection & flash
+│   ├── router/       # Radix/segment HTTP router, groups, middleware, named URLs & method spoofing
+│   ├── store/        # Durable ACID WAL transactional document/table store & schema migrations
+│   ├── cache/        # Concurrent TTL cache, tag/prefix invalidation & singleflight Remember
+│   ├── view/         # Server-rendered html/template engine, form helpers, hashed assets & rawgo.js/css
+│   ├── queue/        # Durable & in-memory background job queue, retry worker pool & scheduler
+│   ├── event/        # Priority-ordered sync/async event bus with lifecycle management
+│   ├── realtime/     # Native Server-Sent Events (SSE) broker with auth, replay & slow-client bounds
+│   ├── mail/         # RFC 5322/MIME composer, native SMTP client & local SMTP test server fixture
+│   ├── notify/       # Multi-channel notification dispatcher & durable per-user notification inbox
+│   └── storage/      # Contained multipart file uploads, MIME sniffing, SHA-256 & authorized streaming
+├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
+└── examples/
+    ├── standalone-showcase/  # Ordinary Go app consuming primitives directly without MVC
+    └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
+```
+
+---
+
+## Quick Verification Commands
+
+```sh
+# 1. Verify every standalone primitive in complete isolation (no workspace, no proxy, temp copy)
+sh scripts/verify_isolation.sh
+
+# 2. Run all unit, integration, concurrency (-race), and negative-path tests across all modules
+sh scripts/verify_all.sh
+
+# 3. Run the RawGo CLI dependency & architecture auditor
+cd mvc && GOWORK=off go run ./cmd/rawgo verify-deps --root ..
+
+# 4. Run the flagship MVC application (OpsBoard)
+cd examples/opsboard && GOWORK=off go run ./cmd/opsboard
+```

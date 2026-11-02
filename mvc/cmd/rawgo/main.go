@@ -1,0 +1,310 @@
+// Command rawgo provides developer tooling for the RawGo application ecosystem:
+// environment doctor, zero-dependency & standalone-isolation auditing, primitive
+// manifest inspection, and policy-compliant application scaffolding.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"rawgo.local/mvc"
+)
+
+func main() {
+	os.Exit(Run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// Run executes the rawgo CLI with the given arguments and output streams.
+func Run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printUsage(stderr)
+		return 2
+	}
+
+	switch args[0] {
+	case "help", "-h", "--help":
+		printUsage(stdout)
+		return 0
+	case "version":
+		fmt.Fprintf(stdout, "rawgo v0.1.0 (%s %s/%s)\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
+		return 0
+	case "doctor":
+		return cmdDoctor(stdout, stderr)
+	case "primitives":
+		return cmdPrimitives(stdout)
+	case "verify-deps":
+		return cmdVerifyDeps(args[1:], stdout, stderr)
+	case "scaffold":
+		return cmdScaffold(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "rawgo: unknown command %q\n\n", args[0])
+		printUsage(stderr)
+		return 2
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, `RawGo Developer CLI (zero third-party dependencies)
+
+Usage:
+  rawgo <command> [flags]
+
+Commands:
+  version       Print RawGo CLI and Go runtime version
+  doctor        Check Go toolchain and workspace environment
+  primitives    List all standalone primitives integrated by MVC
+  verify-deps   Audit go.mod manifests and package dependency graphs (--root <dir>)
+  scaffold      Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
+}
+
+func cmdDoctor(stdout, stderr io.Writer) int {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		fmt.Fprintf(stderr, "doctor FAILED: 'go' executable not found in PATH: %v\n", err)
+		return 1
+	}
+	out, err := exec.Command(goBin, "version").CombinedOutput()
+	if err != nil {
+		fmt.Fprintf(stderr, "doctor FAILED: 'go version' failed: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Status: OK\nGo Binary: %s\nToolchain: %sHost OS/Arch: %s/%s\nIntegrated Primitives: %d\n",
+		goBin, string(out), runtime.GOOS, runtime.GOARCH, len(mvc.IntegratedPrimitives()))
+	return 0
+}
+
+func cmdPrimitives(stdout io.Writer) int {
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(mvc.IntegratedPrimitives())
+	return 0
+}
+
+func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("verify-deps", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	rootDir := fs.String("root", ".", "Path to RawGo repository root")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	absRoot, err := filepath.Abs(*rootDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "verify-deps: invalid root path: %v\n", err)
+		return 1
+	}
+
+	primDir := filepath.Join(absRoot, "primitives")
+	entries, err := os.ReadDir(primDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "verify-deps: cannot read primitives directory %q: %v\n", primDir, err)
+		return 1
+	}
+
+	primCount := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		modPath := filepath.Join(primDir, entry.Name())
+		goModFile := filepath.Join(modPath, "go.mod")
+		raw, err := os.ReadFile(goModFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "verify-deps FAILED: missing go.mod in %s\n", modPath)
+			return 1
+		}
+		content := string(raw)
+		if strings.Contains(content, "require") || strings.Contains(content, "replace") {
+			fmt.Fprintf(stderr, "verify-deps FAILED: primitive %s go.mod contains require/replace directives\n", entry.Name())
+			return 1
+		}
+		if err := auditModuleDeps(modPath, false); err != nil {
+			fmt.Fprintf(stderr, "verify-deps FAILED in primitive %s: %v\n", entry.Name(), err)
+			return 1
+		}
+		primCount++
+	}
+
+	// Audit mvc and examples if present (allowing rawgo.local/* first-party modules only)
+	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/opsboard"} {
+		p := filepath.Join(absRoot, rel)
+		if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
+			if err := auditModuleDeps(p, true); err != nil {
+				fmt.Fprintf(stderr, "verify-deps FAILED in %s: %v\n", rel, err)
+				return 1
+			}
+		}
+	}
+
+	fmt.Fprintf(stdout, "verify-deps PASSED: %d standalone primitives verified with 0 external/sibling dependencies; MVC and examples verified with 0 third-party dependencies.\n", primCount)
+	return 0
+}
+
+type goListPkg struct {
+	ImportPath string   `json:"ImportPath"`
+	Standard   bool     `json:"Standard"`
+	Deps       []string `json:"Deps"`
+}
+
+func auditModuleDeps(modDir string, allowFirstPartyPrimitives bool) error {
+	cmd := exec.Command("go", "list", "-deps", "-test", "-json", "./...")
+	cmd.Dir = modDir
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("go list failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(out))
+	var selfPrefix string
+	for {
+		var pkg goListPkg
+		if err := dec.Decode(&pkg); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return err
+		}
+		if pkg.Standard {
+			continue
+		}
+		if strings.HasPrefix(pkg.ImportPath, "golang.org/x/") {
+			return fmt.Errorf("forbidden golang.org/x dependency: %s", pkg.ImportPath)
+		}
+		if !strings.HasPrefix(pkg.ImportPath, "rawgo.local/") {
+			return fmt.Errorf("forbidden third-party package: %s", pkg.ImportPath)
+		}
+		if !allowFirstPartyPrimitives {
+			// Inside a standalone primitive, only its own module path is allowed
+			basePath := strings.Split(pkg.ImportPath, " ")[0]
+			basePath = strings.TrimSuffix(basePath, ".test")
+			basePath = strings.TrimSuffix(basePath, "_test")
+			parts := strings.Split(basePath, "/")
+			if len(parts) >= 3 {
+				modRoot := strings.Join(parts[:3], "/")
+				if selfPrefix == "" {
+					selfPrefix = modRoot
+				} else if modRoot != selfPrefix {
+					return fmt.Errorf("inter-primitive dependency prohibited: %s imported %s", selfPrefix, modRoot)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func cmdScaffold(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("scaffold", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	targetDir := fs.String("dir", "", "Target directory for generated application")
+	appName := fs.String("name", "starter", "Application name")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*targetDir) == "" {
+		fmt.Fprintln(stderr, "scaffold error: --dir is required")
+		return 2
+	}
+	cleanName := strings.TrimSpace(*appName)
+	if cleanName == "" || strings.ContainsAny(cleanName, " \t/\\") {
+		fmt.Fprintln(stderr, "scaffold error: --name must be a valid single-word identifier")
+		return 2
+	}
+
+	absTarget, err := filepath.Abs(*targetDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "scaffold error: %v\n", err)
+		return 1
+	}
+	if err := os.MkdirAll(absTarget, 0o755); err != nil {
+		fmt.Fprintf(stderr, "scaffold error: mkdir %s: %v\n", absTarget, err)
+		return 1
+	}
+
+	goMod := fmt.Sprintf("module rawgo.local/generated/%s\n\ngo 1.27\n", cleanName)
+	mainGo := fmt.Sprintf(`package main
+
+import (
+	"fmt"
+	"html/template"
+	"net/http"
+	"os"
+)
+
+func NewHandler() http.Handler {
+	mux := http.NewServeMux()
+	tmpl := template.Must(template.New("index").Parse("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{{.Name}}</title></head><body><h1>{{.Name}}</h1><p>Zero-dependency RawGo starter application ready.</p></body></html>"))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_ = tmpl.Execute(w, map[string]string{"Name": %q})
+	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = fmt.Fprint(w, "{\"status\":\"ok\"}")
+	})
+	return mux
+}
+
+func main() {
+	addr := os.Getenv("HTTP_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
+	_ = http.ListenAndServe(addr, NewHandler())
+}
+`, cleanName)
+
+	mainTestGo := fmt.Sprintf(`package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestGeneratedStarterApp(t *testing.T) {
+	h := NewHandler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), %q) {
+		t.Fatalf("GET / status=%%d body=%%s", rec.Code, rec.Body.String())
+	}
+
+	hRec := httptest.NewRecorder()
+	h.ServeHTTP(hRec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if hRec.Code != http.StatusOK || !strings.Contains(hRec.Body.String(), "\"status\":\"ok\"") {
+		t.Fatalf("GET /healthz status=%%d body=%%s", hRec.Code, hRec.Body.String())
+	}
+}
+`, cleanName)
+
+	files := map[string]string{
+		"go.mod":       goMod,
+		"main.go":      mainGo,
+		"main_test.go": mainTestGo,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(absTarget, name), []byte(content), 0o644); err != nil {
+			fmt.Fprintf(stderr, "scaffold error writing %s: %v\n", name, err)
+			return 1
+		}
+	}
+
+	fmt.Fprintf(stdout, "Generated RawGo starter application %q in %s\n", cleanName, absTarget)
+	return 0
+}

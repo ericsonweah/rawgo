@@ -1,0 +1,17 @@
+Continue the active RawGo engineering assignment in this exact workspace:
+/Users/ericsonweah/Sites/projects/GoLang/RawGo
+
+Explicitly reread these standing inputs before continuing:
+1. AGENTS.md
+2. RAWGO_ANTIGRAVITY_ASSIGNMENT.md
+3. RAWGO_ACCEPTANCE_CRITERIA.md
+
+Current explicit user instructions take precedence over AGENTS.md; the assignment and acceptance criteria complement it and cannot weaken its architectural requirements. Do not rely on automatic instruction discovery or incomplete conversation memory.
+
+Read the root README.md and follow its progress-record link. Inspect that record, current source, available tooling, repository changes, and relevant verification evidence. Reconcile reported progress against what actually exists. If a progress link or record is missing, establish the current state from source and evidence, then repair the discoverable progress record. Do not invent completed work.
+
+Resume the highest-priority unfinished acceptance outcomes within the active assignment. Preserve sound implementation, user work, and handoff documents. Do not reinitialize the project, restart completed phases without evidence of a problem, or replace working code merely to follow a different preference.
+
+The agreed architecture remains mandatory. Choose implementation details and sequence within it, continue real engineering in this session, and avoid routine design-approval checkpoints. Verify changes meaningfully and update the progress record with concrete state, results, gaps, and next actions. Do not declare overall completion because one milestone or session has ended.
+
+Work locally under the assignment's scope. This continuation message does not authorize remote repository creation, pushes, remote releases or tags, deployment, or publication. Surface genuine conflicts precisely while continuing independent, unblocked work.

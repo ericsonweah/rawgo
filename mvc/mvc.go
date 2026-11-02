@@ -1,0 +1,543 @@
+// Package mvc provides RawGo's opinionated full-stack MVC application framework
+// composed directly from the public APIs of RawGo's 15 standalone primitives.
+package mvc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"rawgo.local/primitives/cache"
+	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/mail"
+	"rawgo.local/primitives/notify"
+	"rawgo.local/primitives/observe"
+	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/realtime"
+	"rawgo.local/primitives/router"
+	"rawgo.local/primitives/security"
+	"rawgo.local/primitives/session"
+	"rawgo.local/primitives/storage"
+	"rawgo.local/primitives/store"
+	"rawgo.local/primitives/validation"
+	"rawgo.local/primitives/view"
+)
+
+// IntegratedPrimitive records the module path and version of a primitive composed by MVC.
+type IntegratedPrimitive struct {
+	Name       string `json:"name"`
+	ModulePath string `json:"module_path"`
+	Version    string `json:"version"`
+}
+
+// IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
+func IntegratedPrimitives() []IntegratedPrimitive {
+	names := []string{
+		"config", "observe", "validation", "security", "session",
+		"router", "store", "cache", "view", "queue",
+		"event", "realtime", "mail", "notify", "storage",
+	}
+	out := make([]IntegratedPrimitive, len(names))
+	for i, n := range names {
+		out[i] = IntegratedPrimitive{
+			Name:       n,
+			ModulePath: "rawgo.local/primitives/" + n,
+			Version:    "v0.1.0",
+		}
+	}
+	return out
+}
+
+// PrincipalResolver loads a security.Principal from a session UserID or Bearer token.
+type PrincipalResolver func(ctx context.Context, userID string) (*security.Principal, error)
+
+// OperationFunc represents a reusable domain/business operation that can be invoked
+// identically from HTTP controllers, CLI commands, and background queue workers.
+type OperationFunc func(ctx context.Context, app *App, input map[string]any) (any, error)
+
+// Options configures an MVC App instance.
+type Options struct {
+	Config            *config.Config
+	DataDir           string
+	LogWriter         io.Writer
+	PrincipalResolver PrincipalResolver
+	TemplateFuncs     template.FuncMap
+	EnableRateLimit   bool
+	RateLimitPerMin   int
+}
+
+// App is an integrated RawGo MVC application instance with explicit resource ownership
+// and zero global state so multiple instances can run concurrently in complete isolation.
+type App struct {
+	Config        *config.Config
+	DataDir       string
+	Logger        *observe.Logger
+	Metrics       *observe.MetricsRegistry
+	Health        *observe.HealthChecker
+	Hasher        *security.PasswordHasher
+	TokenSigner   *security.TokenSigner
+	AESCipher     *security.AESCipher
+	CSRF          *security.CSRFProtector
+	RateLimiter   *security.RateLimiter
+	Gate          *security.Gate
+	Sessions      *session.Manager
+	Router        *router.Router
+	DB            *store.DB
+	Migrator      *store.Migrator
+	Cache         *cache.Cache
+	Assets        *view.AssetManager
+	Views         *view.Engine
+	Queue         *queue.Queue
+	Scheduler     *queue.Scheduler
+	Events        *event.Bus
+	Realtime      *realtime.Broker
+	Mailer        *mail.SMTPClient
+	Notifications *notify.Dispatcher
+	Storage       *storage.Storage
+
+	principalResolver PrincipalResolver
+	operationsMu      sync.RWMutex
+	operations        map[string]OperationFunc
+
+	lifecycleMu sync.Mutex
+	started     bool
+	stopped     bool
+	bgCancel    context.CancelFunc
+}
+
+// DefaultSchema returns the standard configuration validation rules for an MVC App.
+func DefaultSchema() []config.Rule {
+	return []config.Rule{
+		{Key: "APP_NAME", Default: "RawGo Application", Type: config.TypeString},
+		{Key: "APP_ENV", Default: "development", AllowedValues: []string{"development", "test", "production"}},
+		{Key: "HTTP_ADDR", Default: "127.0.0.1:8080", Type: config.TypeString},
+		{Key: "APP_SECRET", Required: true, Sensitive: true, Validator: func(val string) error {
+			if len(strings.TrimSpace(val)) < 16 {
+				return errors.New("must be at least 16 characters")
+			}
+			return nil
+		}},
+		{Key: "DATA_DIR", Required: true, Type: config.TypeString},
+		{Key: "SMTP_ADDR", Default: "", Type: config.TypeString},
+		{Key: "SMTP_FROM", Default: "noreply@rawgo.local", Type: config.TypeString},
+		{Key: "QUEUE_WORKERS", Default: "2", Type: config.TypeInt},
+		{Key: "MAX_UPLOAD_BYTES", Default: "5242880", Type: config.TypeInt},
+	}
+}
+
+// New constructs and wires an MVC App from Options without starting background workers
+// or opening network listeners. Call Start(ctx) to start background workers and migrations.
+func New(opts Options) (*App, error) {
+	cfg := opts.Config
+	if cfg == nil {
+		cfg = config.New()
+	}
+	if opts.DataDir != "" {
+		cfg.Set("DATA_DIR", opts.DataDir)
+	}
+	if err := cfg.Validate(DefaultSchema()...); err != nil {
+		return nil, err
+	}
+
+	dataDir := cfg.String("DATA_DIR", "")
+	secretBytes := []byte(cfg.Secret("APP_SECRET").Expose())
+
+	logger := observe.NewLogger(observe.LoggerOptions{
+		Writer:       opts.LogWriter,
+		Level:        slog.LevelInfo,
+		JSONFormat:   true,
+		RingCapacity: 512,
+	})
+	metrics := observe.NewMetricsRegistry()
+	health := observe.NewHealthChecker(2 * time.Second)
+
+	// Security primitives
+	iters := 15000
+	if cfg.String("APP_ENV", "") == "production" {
+		iters = security.DefaultPBKDF2Iterations
+	}
+	hasher := security.NewPasswordHasher(iters)
+	signer, err := security.NewTokenSigner(secretBytes)
+	if err != nil {
+		return nil, err
+	}
+	aesCipher, err := security.NewAESCipher(secretBytes)
+	if err != nil {
+		return nil, err
+	}
+	csrf, err := security.NewCSRFProtector(security.CSRFOptions{
+		Secret:       secretBytes,
+		SecureCookie: cfg.String("APP_ENV", "") == "production",
+	})
+	if err != nil {
+		return nil, err
+	}
+	rateLimit := opts.RateLimitPerMin
+	if rateLimit <= 0 {
+		rateLimit = 300
+	}
+	limiter := security.NewRateLimiter(rateLimit, time.Minute, 4096)
+	gate := security.NewGate("admin")
+
+	// Session primitive (durable file store)
+	sessStore, err := session.NewFileStore(filepath.Join(dataDir, "sessions"))
+	if err != nil {
+		return nil, err
+	}
+	sessKey, err := security.DeriveKey(secretBytes, "rawgo-mvc-session-cookie", 32)
+	if err != nil {
+		return nil, err
+	}
+	sessMgr, err := session.NewManager(session.Options{
+		Store:            sessStore,
+		Secret:           sessKey,
+		IdleTimeout:      2 * time.Hour,
+		AbsoluteLifetime: 24 * time.Hour,
+		SecureCookie:     cfg.String("APP_ENV", "") == "production",
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Durable Store primitive
+	db, err := store.Open(filepath.Join(dataDir, "db"))
+	if err != nil {
+		return nil, err
+	}
+	health.Register("store", db.Ping)
+
+	// Cache primitive
+	appCache := cache.New(5000)
+
+	// Queue & Scheduler primitives
+	jobQueue, err := queue.New(queue.Options{
+		StoragePath:       filepath.Join(dataDir, "queue", "jobs.json"),
+		MaxPending:        500,
+		DefaultMaxRetries: 3,
+		RetryBackoff:      25 * time.Millisecond,
+		PollInterval:      20 * time.Millisecond,
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	scheduler := queue.NewScheduler()
+
+	// Event Bus primitive
+	events := event.NewBus(false)
+
+	// Storage primitive
+	maxUpload, _ := cfg.Int("MAX_UPLOAD_BYTES", 5<<20)
+	fileStorage, err := storage.New(storage.Options{
+		RootDir:     filepath.Join(dataDir, "uploads"),
+		MaxFileSize: int64(maxUpload),
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	// Mail primitive
+	mailer := mail.NewSMTPClient(mail.SMTPOptions{
+		Addr: cfg.String("SMTP_ADDR", "127.0.0.1:2525"),
+	})
+
+	// Realtime SSE Broker primitive
+	rtBroker := realtime.NewBroker(realtime.Options{
+		Authorize: func(r *http.Request, topic string) error {
+			p, ok := security.PrincipalFromContext(r.Context())
+			if !ok {
+				return errors.New("unauthenticated")
+			}
+			if strings.HasPrefix(topic, "user:") {
+				wantID := strings.TrimPrefix(topic, "user:")
+				if p.ID != wantID && !p.HasRole("admin") {
+					return realtime.ErrUnauthorizedTopic
+				}
+			}
+			if topic == "admin" && !p.HasRole("admin") {
+				return realtime.ErrUnauthorizedTopic
+			}
+			return nil
+		},
+		ClientBuffer:             32,
+		ReplayCapacity:           128,
+		MaxClients:               256,
+		DisconnectOnSlowConsumer: true,
+	})
+
+	// Notifications primitive wired to Mail and Realtime SSE channels via public APIs
+	notifier, err := notify.NewDispatcher(notify.Options{
+		StoragePath:  filepath.Join(dataDir, "notify", "inbox.json"),
+		MaxAttempts:  2,
+		RetryBackoff: 10 * time.Millisecond,
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	fromAddr := cfg.String("SMTP_FROM", "noreply@rawgo.local")
+	notifier.RegisterChannel(notify.ChannelFunc{
+		ChannelName: "mail",
+		Fn: func(ctx context.Context, n notify.Notification) error {
+			if strings.TrimSpace(n.RecipientAddress) == "" {
+				return errors.New("recipient email address is required for mail channel")
+			}
+			return mailer.Send(ctx, mail.Message{
+				From:     fromAddr,
+				To:       []string{n.RecipientAddress},
+				Subject:  n.Title,
+				TextBody: n.Body,
+			})
+		},
+	})
+	notifier.RegisterChannel(notify.ChannelFunc{
+		ChannelName: "realtime",
+		Fn: func(ctx context.Context, n notify.Notification) error {
+			_, err := rtBroker.Publish("user:"+n.RecipientID, "notification", map[string]string{
+				"id":       n.ID,
+				"title":    n.Title,
+				"body":     n.Body,
+				"category": n.Category,
+			})
+			return err
+		},
+	})
+
+	// Router & View Engine primitives
+	rt := router.New(router.Options{
+		MaxBodyBytes:         int64(maxUpload) + (1 << 20),
+		EnableMethodSpoofing: true,
+	})
+	assets := view.NewAssetManager("/assets")
+	extraFuncs := make(template.FuncMap)
+	extraFuncs["route"] = func(name string, kv ...string) string {
+		u, err := rt.URL(name, kv...)
+		if err != nil {
+			return "#"
+		}
+		return u
+	}
+	for k, v := range opts.TemplateFuncs {
+		extraFuncs[k] = v
+	}
+	views := view.NewEngine(assets, extraFuncs)
+
+	app := &App{
+		Config:            cfg,
+		DataDir:           dataDir,
+		Logger:            logger,
+		Metrics:           metrics,
+		Health:            health,
+		Hasher:            hasher,
+		TokenSigner:       signer,
+		AESCipher:         aesCipher,
+		CSRF:              csrf,
+		RateLimiter:       limiter,
+		Gate:              gate,
+		Sessions:          sessMgr,
+		Router:            rt,
+		DB:                db,
+		Cache:             appCache,
+		Assets:            assets,
+		Views:             views,
+		Queue:             jobQueue,
+		Scheduler:         scheduler,
+		Events:            events,
+		Realtime:          rtBroker,
+		Mailer:            mailer,
+		Notifications:     notifier,
+		Storage:           fileStorage,
+		principalResolver: opts.PrincipalResolver,
+		operations:        make(map[string]OperationFunc),
+	}
+
+	// Assemble standard MVC middleware stack on Router
+	rt.Use(observe.HTTPMiddleware(logger, metrics))
+	rt.Use(security.SecurityHeadersMiddleware(security.SecurityHeadersOptions{}))
+	if opts.EnableRateLimit {
+		rt.Use(limiter.Middleware)
+	}
+	rt.Use(sessMgr.Middleware)
+	rt.Use(app.sessionAndBearerAuthMiddleware)
+	rt.Use(csrf.Middleware)
+
+	// Mount built-in static assets, health probe, metrics, and SSE stream endpoints
+	rt.Mount("/assets", assets)
+	rt.Handle(http.MethodGet, "/healthz", health.Handler()).Name("system.health")
+	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
+	rt.Handle(http.MethodGet, "/events/stream", rtBroker).Name("realtime.stream")
+
+	return app, nil
+}
+
+// SetPrincipalResolver sets the function used by the authentication middleware to load
+// a *security.Principal from a session UserID or signed Bearer token.
+func (app *App) SetPrincipalResolver(fn PrincipalResolver) {
+	app.principalResolver = fn
+}
+
+func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var userID string
+		if sess := session.FromContext(r.Context()); sess != nil {
+			userID = sess.UserID()
+		}
+		if userID == "" {
+			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+			if strings.HasPrefix(authHeader, "Bearer ") {
+				tok := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+				if claims, err := app.TokenSigner.Verify(tok); err == nil {
+					userID = claims.Subject
+				}
+			}
+		}
+		if userID != "" && app.principalResolver != nil {
+			if p, err := app.principalResolver(r.Context(), userID); err == nil && p != nil {
+				r = r.WithContext(security.WithPrincipal(r.Context(), p))
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RegisterMigrations registers versioned store migrations on the App.
+func (app *App) RegisterMigrations(migrations ...store.Migration) error {
+	m, err := store.NewMigrator(app.DB, migrations...)
+	if err != nil {
+		return err
+	}
+	app.Migrator = m
+	return nil
+}
+
+// RegisterOperation registers a reusable business operation by name so it can be called
+// from HTTP controllers, CLI commands, and background queue jobs without duplication.
+func (app *App) RegisterOperation(name string, fn OperationFunc) {
+	app.operationsMu.Lock()
+	defer app.operationsMu.Unlock()
+	app.operations[strings.TrimSpace(name)] = fn
+}
+
+// ExecuteOperation invokes a registered business operation by name.
+func (app *App) ExecuteOperation(ctx context.Context, name string, input map[string]any) (any, error) {
+	app.operationsMu.RLock()
+	fn, ok := app.operations[strings.TrimSpace(name)]
+	app.operationsMu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("mvc: unknown operation %q", name)
+	}
+	return fn(ctx, app, input)
+}
+
+// Start initializes migrations (if registered) and starts background queue workers,
+// event workers, and the periodic scheduler.
+func (app *App) Start(ctx context.Context) error {
+	app.lifecycleMu.Lock()
+	defer app.lifecycleMu.Unlock()
+	if app.stopped {
+		return errors.New("mvc: cannot restart a stopped App instance")
+	}
+	if app.started {
+		return nil
+	}
+	if app.Migrator != nil {
+		if _, err := app.Migrator.Up(ctx); err != nil {
+			return err
+		}
+	}
+	bgCtx, cancel := context.WithCancel(context.Background())
+	app.bgCancel = cancel
+	workers, _ := app.Config.Int("QUEUE_WORKERS", 2)
+	if workers > 0 {
+		app.Queue.StartWorkers(bgCtx, workers)
+	}
+	app.Events.StartAsyncWorkers(2, 128)
+	app.Scheduler.Start(bgCtx, 50*time.Millisecond)
+	app.started = true
+	app.Logger.InfoContext(ctx, "mvc application started", slog.String("app", app.Config.String("APP_NAME", "")))
+	return nil
+}
+
+// Shutdown cleanly stops background workers, the scheduler, SSE connections, and the
+// durable store. It is idempotent and safe to call multiple times.
+func (app *App) Shutdown(ctx context.Context) error {
+	app.lifecycleMu.Lock()
+	defer app.lifecycleMu.Unlock()
+	if app.stopped {
+		return nil
+	}
+	app.stopped = true
+	if app.bgCancel != nil {
+		app.bgCancel()
+	}
+	var errs []error
+	if err := app.Scheduler.Shutdown(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := app.Queue.Shutdown(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := app.Events.ShutdownAsyncWorkers(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := app.Realtime.Shutdown(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := app.DB.Close(); err != nil {
+		errs = append(errs, err)
+	}
+	app.Logger.InfoContext(ctx, "mvc application shut down")
+	return errors.Join(errs...)
+}
+
+// ServeHTTP delegates HTTP handling to the configured Router.
+func (app *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	app.Router.ServeHTTP(w, r)
+}
+
+// NewPageData constructs a view.PageData populated with the request's CSRF token,
+// authenticated Principal, and any queued session flash messages.
+func (app *App) NewPageData(r *http.Request, title string, data any) view.PageData {
+	var flashes []session.FlashMessage
+	if sess := session.FromContext(r.Context()); sess != nil {
+		flashes = sess.PopFlashes()
+	}
+	p, _ := security.PrincipalFromContext(r.Context())
+	return view.PageData{
+		Title:       title,
+		CSRFToken:   security.CSRFTokenFromContext(r.Context()),
+		CurrentPath: r.URL.Path,
+		User:        p,
+		Flashes:     flashes,
+		Data:        data,
+	}
+}
+
+// RenderView renders a page template with PageData populated from the current request.
+func (app *App) RenderView(w http.ResponseWriter, r *http.Request, status int, page string, title string, data any, errs validation.Errors, old map[string]string) {
+	pd := app.NewPageData(r, title, data)
+	pd.Errors = errs
+	pd.Old = old
+	if err := app.Views.Render(w, r, status, page, pd); err != nil {
+		app.Logger.ErrorContext(r.Context(), "view render failed", slog.String("page", page), slog.String("error", err.Error()))
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	}
+}
+
+// RedirectWithFlash adds a one-time flash message to the session and sends a 303 See Other redirect.
+func (app *App) RedirectWithFlash(w http.ResponseWriter, r *http.Request, location, kind, message string) {
+	if sess := session.FromContext(r.Context()); sess != nil && message != "" {
+		sess.AddFlash(kind, message)
+	}
+	http.Redirect(w, r, location, http.StatusSeeOther)
+}
