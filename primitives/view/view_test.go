@@ -1,6 +1,7 @@
 package view_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -383,4 +384,52 @@ func TestIsomorphicBladeEngineGrammarDirectivesComponentsAndLayouts(t *testing.T
 		t.Errorf("unexpected Blade fragment output: %s", fragRec.Body.String())
 	}
 }
+
+func TestBladeLiveDirectivesAndFragmentRender(t *testing.T) {
+	assets := view.NewAssetManager("/assets")
+	eng := view.NewEngine(assets, nil)
+	eng.RegisterPartial("layouts/app", `<!DOCTYPE html><html><body>@yield('content')</body></html>`)
+	eng.RegisterPartial("live/counter", `<div class="counter-box">Count: <strong>{{ $count }}</strong></div>`)
+
+	eng.SetLiveMounter(func(ctx context.Context, name string, props map[string]any) (string, error) {
+		count := 0
+		if v, ok := props["start"].(int); ok {
+			count = v
+		}
+		frag, err := eng.RenderBladeFragment("live/counter", map[string]any{"count": count})
+		if err != nil {
+			return "", err
+		}
+		return `<div raw-live="` + name + `" data-rn-component-id="lw-1" raw-snapshot="{}" raw-signature="sig-1">` + frag + `</div>`, nil
+	})
+
+	if err := eng.RegisterPage("blade/live-demo", `
+@extends('layouts.app')
+@section('content')
+@live('counter', ['start' => 7])
+@livewire('counter', ['start' => 9])
+<x-live:counter :start="11" />
+@endsection
+`); err != nil {
+		t.Fatalf("RegisterPage blade/live-demo: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/blade/live-demo", nil)
+	if err := eng.Render(rec, req, http.StatusOK, "blade/live-demo", view.PageData{Title: "Live Demo"}); err != nil {
+		t.Fatalf("Render blade/live-demo: %v", err)
+	}
+	out := rec.Body.String()
+	for _, want := range []string{
+		`raw-live="counter"`,
+		`Count: <strong>7</strong>`,
+		`Count: <strong>9</strong>`,
+		`Count: <strong>11</strong>`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in @live rendered output:\n%s", want, out)
+		}
+	}
+}
+
 

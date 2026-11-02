@@ -119,6 +119,7 @@ type App struct {
 	Scheduler     *queue.Scheduler
 	Events        *event.Bus
 	Realtime      *realtime.Broker
+	Live          *realtime.LiveHub
 	Mailer        *mail.SMTPClient
 	Notifications *notify.Dispatcher
 	Storage       *storage.Storage
@@ -365,6 +366,30 @@ func New(opts Options) (*App, error) {
 	}
 	views := view.NewEngine(assets, extraFuncs)
 
+	liveKey, err := security.DeriveKey(secretBytes, "rawgo-mvc-live-snapshot", 32)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	var prevLiveKeys [][]byte
+	for _, ps := range prevSecretBytes {
+		if pk, err := security.DeriveKey(ps, "rawgo-mvc-live-snapshot", 32); err == nil {
+			prevLiveKeys = append(prevLiveKeys, pk)
+		}
+	}
+	liveHub, err := realtime.NewLiveHub(realtime.LiveOptions{
+		Secret:          liveKey,
+		PreviousSecrets: prevLiveKeys,
+		Renderer: func(_ context.Context, viewOrSource string, data map[string]any) (string, error) {
+			return views.RenderBladeFragment(viewOrSource, data)
+		},
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	views.SetLiveMounter(liveHub.MountHTML)
+
 	app := &App{
 		Config:            cfg,
 		DataDir:           dataDir,
@@ -388,6 +413,7 @@ func New(opts Options) (*App, error) {
 		Scheduler:         scheduler,
 		Events:            events,
 		Realtime:          rtBroker,
+		Live:              liveHub,
 		Mailer:            mailer,
 		Notifications:     notifier,
 		Storage:           fileStorage,
@@ -397,7 +423,7 @@ func New(opts Options) (*App, error) {
 
 	// Assemble standard MVC middleware stack on Router
 	rt.Use(observe.HTTPMiddleware(logger, metrics))
-	defaultCSP := "default-src 'self'; script-src 'self' " + view.ReactiveImportMapCSPHash("/reactive") + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	defaultCSP := "default-src 'self'; script-src 'self' " + view.ReactiveImportMapCSPHash("/reactive") + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 	rt.Use(security.SecurityHeadersMiddleware(security.SecurityHeadersOptions{
 		ContentSecurityPolicy: defaultCSP,
 	}))
@@ -408,7 +434,7 @@ func New(opts Options) (*App, error) {
 	rt.Use(app.sessionAndBearerAuthMiddleware)
 	rt.Use(csrf.Middleware)
 
-	// Mount built-in static assets, @rawgo/reactive ESM runtime, health probe, metrics, and SSE stream endpoints
+	// Mount built-in static assets, @rawgo/reactive ESM runtime, health probe, metrics, SSE stream, and rawgo-live WebSocket endpoints
 	rt.Mount("/assets", assets)
 	if reactiveDir := resolveReactiveDir(opts.ReactiveDir); reactiveDir != "" {
 		rt.Mount("/reactive", view.NewModuleDirHandler(reactiveDir, "/reactive"))
@@ -416,6 +442,7 @@ func New(opts Options) (*App, error) {
 	rt.Handle(http.MethodGet, "/healthz", health.Handler()).Name("system.health")
 	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
 	rt.Handle(http.MethodGet, "/events/stream", rtBroker).Name("realtime.stream")
+	rt.Handle(http.MethodGet, "/ws/live", liveHub).Name("realtime.live")
 
 	return app, nil
 }
@@ -497,6 +524,14 @@ func (app *App) RegisterMigrations(migrations ...store.Migration) error {
 	return nil
 }
 
+// RegisterLive registers a server-side rawgo-live component factory by name so it can be
+// mounted in Blade views via @live('name', $props) and updated over the /ws/live WebSocket.
+func (app *App) RegisterLive(name string, factory realtime.LiveComponentFactory) {
+	if app.Live != nil {
+		app.Live.Register(name, factory)
+	}
+}
+
 // RegisterOperation registers a reusable business operation by name so it can be called
 // from HTTP controllers, CLI commands, and background queue jobs without duplication.
 func (app *App) RegisterOperation(name string, fn OperationFunc) {
@@ -569,6 +604,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if err := app.Realtime.Shutdown(ctx); err != nil {
 		errs = append(errs, err)
+	}
+	if app.Live != nil {
+		if err := app.Live.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if err := app.DB.Close(); err != nil {
 		errs = append(errs, err)

@@ -5,6 +5,7 @@ package view
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -183,6 +184,9 @@ func (am *AssetManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// LiveMountFunc mounts a named rawgo-live component with initial props and returns its outer HTML.
+type LiveMountFunc func(ctx context.Context, name string, props map[string]any) (string, error)
+
 // Engine compiles and renders server-side Blade and html/template layouts, pages,
 // components, partials, and progressive enhancement fragments with strict context-aware HTML escaping.
 type Engine struct {
@@ -197,6 +201,7 @@ type Engine struct {
 	isBladePage map[string]bool
 	assets      *AssetManager
 	funcs       template.FuncMap
+	liveMounter LiveMountFunc
 }
 
 // NewEngine creates a View Engine linked with assets (or a default AssetManager if nil).
@@ -227,6 +232,14 @@ func NewEngine(assets *AssetManager, extraFuncs template.FuncMap) *Engine {
 // Assets returns the Engine's AssetManager.
 func (e *Engine) Assets() *AssetManager {
 	return e.assets
+}
+
+// SetLiveMounter configures the callback used by @live('name', $props) and <x-live> to mount
+// server-side rawgo-live components during view rendering.
+func (e *Engine) SetLiveMounter(fn LiveMountFunc) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.liveMounter = fn
 }
 
 func (e *Engine) defaultFuncs() template.FuncMap {
@@ -274,6 +287,20 @@ func (e *Engine) defaultFuncs() template.FuncMap {
 				return ""
 			}
 			return script
+		},
+		"live": func(name string, props ...map[string]any) (template.HTML, error) {
+			e.mu.RLock()
+			mounter := e.liveMounter
+			e.mu.RUnlock()
+			if mounter == nil {
+				return "", errors.New("view: liveMounter is not configured on Engine")
+			}
+			var p map[string]any
+			if len(props) > 0 {
+				p = props[0]
+			}
+			out, err := mounter(context.Background(), name, p)
+			return template.HTML(out), err
 		},
 	}
 }
@@ -943,39 +970,120 @@ const BuiltinJS = `
 })();
 `
 
-// BuiltinReactiveBootJS boots @rawgo/reactive in the browser from the server-serialized
-// #__RAWNODE_STATE__ JSON envelope, initializes scoped signals and HydrationRuntime
-// boundaries, binds declarative reactive signal/filter elements, and cleans up on pagehide.
+// BuiltinReactiveBootJS boots @rawgo/reactive and rawgo-live in the browser from the
+// server-serialized #__RAWNODE_STATE__ JSON envelope and [raw-live] component roots,
+// initializes scoped signals, HydrationRuntime boundaries, and the multiplexed WebSocket
+// LiveRuntime, binds declarative reactive/live directives, and cleans up on pagehide.
 const BuiltinReactiveBootJS = `
+import { createReactiveRuntime } from '@rawgo/reactive/runtime';
+import { createLiveRuntime } from '@rawgo/reactive/live';
+
 (async () => {
   'use strict';
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
   const stateEl = document.getElementById('__RAWNODE_STATE__');
-  if (!stateEl) return;
+  const hasLiveRoots = !!document.querySelector('[raw-live]');
+  if (!stateEl && !hasLiveRoots) return;
 
-  let envelope = null;
-  try {
-    envelope = JSON.parse(stateEl.textContent || '{}');
-  } catch (err) {
-    console.warn('[RawGo Reactive] Failed to parse #__RAWNODE_STATE__:', err);
-    return;
+  let envelope = {};
+  if (stateEl) {
+    try {
+      envelope = JSON.parse(stateEl.textContent || '{}');
+    } catch (err) {
+      console.warn('[RawGo Reactive] Failed to parse #__RAWNODE_STATE__:', err);
+    }
   }
 
   const pageState = (envelope && envelope.state) ? envelope.state : {};
   globalThis.__RAW_STATE__ = pageState;
   globalThis.__RAWNODE_STATE_ENVELOPE__ = envelope;
 
-  try {
-    const Reactive = await import('@rawgo/reactive');
-    globalThis.RawnodeReactive = Reactive;
+  function parseLiveDirectiveCall(expr) {
+    const s = String(expr || '').trim();
+    if (!s) return null;
+    const parenIdx = s.indexOf('(');
+    if (parenIdx === -1) {
+      return { action: s, params: [] };
+    }
+    const action = s.slice(0, parenIdx).trim();
+    const argsRaw = s.slice(parenIdx + 1, s.lastIndexOf(')')).trim();
+    if (!argsRaw) return { action, params: [] };
+    const params = [];
+    let cur = '';
+    let quote = '';
+    let depth = 0;
+    for (let i = 0; i < argsRaw.length; i++) {
+      const ch = argsRaw[i];
+      if (quote) {
+        if (ch === '\\' && i + 1 < argsRaw.length) {
+          cur += ch + argsRaw[++i];
+          continue;
+        }
+        if (ch === quote) quote = '';
+        cur += ch;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === '(' || ch === '[' || ch === '{') depth++;
+      else if (ch === ')' || ch === ']' || ch === '}') depth--;
+      if (ch === ',' && depth === 0) {
+        params.push(parseLiveArgLiteral(cur));
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim() !== '') params.push(parseLiveArgLiteral(cur));
+    return { action, params };
+  }
 
-    const runtime = Reactive.createReactiveRuntime({
+  function parseLiveArgLiteral(raw) {
+    const t = String(raw || '').trim();
+    if ((t.startsWith("'") && t.endsWith("'")) || (t.startsWith('"') && t.endsWith('"'))) {
+      return t.slice(1, -1);
+    }
+    if (t === 'true') return true;
+    if (t === 'false') return false;
+    if (t === 'null') return null;
+    if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+    try { return JSON.parse(t); } catch (_) { return t; }
+  }
+
+  function collectLiveModels(scopeEl) {
+    const models = {};
+    if (!scopeEl) return models;
+    scopeEl.querySelectorAll('[raw\\:model],[raw\\:model\\.live],[wire\\:model],[wire\\:model\\.live],[data-raw-model],[name]').forEach((el) => {
+      const key = el.getAttribute('raw:model') ||
+                  el.getAttribute('raw:model.live') ||
+                  el.getAttribute('wire:model') ||
+                  el.getAttribute('wire:model.live') ||
+                  el.getAttribute('data-raw-model') ||
+                  el.getAttribute('name');
+      if (!key || key === '_csrf' || key === '_token' || key === '_method') return;
+      if (el.type === 'checkbox') {
+        models[key] = !!el.checked;
+      } else if (el.type === 'radio') {
+        if (el.checked) models[key] = el.value;
+      } else if ('value' in el) {
+        models[key] = el.value;
+      }
+    });
+    return models;
+  }
+
+  try {
+    const runtime = createReactiveRuntime({
       profile: 'production',
       buildId: envelope.buildId || 'rawgo-v1',
       assets: { document }
     });
     await runtime.boot();
+    document.documentElement.setAttribute('data-rawgo-reactive', 'ready');
 
     const signalsMap = new Map();
     const initialSignals = pageState.signals || {};
@@ -1032,37 +1140,227 @@ const BuiltinReactiveBootJS = `
       });
     });
 
-    // Apply @rawgo/reactive directives on [data-rn-directives] subtrees
-    if (typeof Reactive.applyDirectivesTree === 'function') {
-      document.querySelectorAll('[data-rn-directives]').forEach((rootEl) => {
-        try {
-          Reactive.applyDirectivesTree(rootEl, pageState);
-        } catch (err) {
-          console.warn('[RawGo Reactive] Directive binding error:', err);
-        }
-      });
-    }
-
     // Start HydrationRuntime if hydration boundaries exist in the envelope
     let hydrationRuntime = null;
-    if (pageState.hydration && Array.isArray(pageState.hydration.boundaries) && pageState.hydration.boundaries.length > 0 && typeof Reactive.HydrationRuntime === 'function') {
-      hydrationRuntime = new Reactive.HydrationRuntime({
+    if (pageState.hydration && Array.isArray(pageState.hydration.boundaries) && pageState.hydration.boundaries.length > 0) {
+      const HydMod = await import('@rawgo/reactive/hydration');
+      if (typeof HydMod.HydrationRuntime === 'function') {
+        hydrationRuntime = new HydMod.HydrationRuntime({
+          runtime,
+          manifest: pageState.hydration,
+          root: document,
+          strictBuildId: false
+        });
+        await hydrationRuntime.start();
+      }
+    }
+
+    // Boot rawgo-live WebSocket runtime if [raw-live] components exist on the page
+    let liveRuntime = null;
+    if (typeof createLiveRuntime === 'function' && (document.querySelector('[raw-live]') || document.documentElement.hasAttribute('data-rawgo-live-ws'))) {
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsPath = document.documentElement.getAttribute('data-rawgo-live-ws') || '/ws/live';
+      const wsUrl = wsPath.startsWith('ws') ? wsPath : (wsProto + '//' + window.location.host + wsPath);
+
+      liveRuntime = createLiveRuntime({
         runtime,
-        manifest: pageState.hydration,
-        root: document,
-        strictBuildId: false
+        url: wsUrl,
+        ackResult: 'payload',
+        heartbeat: false
       });
-      await hydrationRuntime.start();
+
+      const registeredRoots = new Set();
+      const registerLiveDomRoots = () => {
+        document.querySelectorAll('[raw-live]').forEach((root) => {
+          const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+          if (!cid || registeredRoots.has(cid)) return;
+          registeredRoots.add(cid);
+          liveRuntime.register(cid, { id: cid, status: 'mounted', root });
+        });
+      };
+      registerLiveDomRoots();
+
+      liveRuntime.connection.on('open', () => {
+        document.documentElement.setAttribute('data-rawgo-live', 'connected');
+        document.dispatchEvent(new CustomEvent('raw:connected', { detail: { url: wsUrl } }));
+        // Send signed snapshots of all mounted [raw-live] components for instant server session registration
+        const snapshots = {};
+        document.querySelectorAll('[raw-live]').forEach((root) => {
+          const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+          const snapshot = root.getAttribute('raw-snapshot');
+          const signature = root.getAttribute('raw-signature');
+          if (cid && snapshot && signature) {
+            snapshots[cid] = { snapshot, signature };
+          }
+        });
+        if (Object.keys(snapshots).length > 0) {
+          try {
+            liveRuntime.connection.send('recovery_sync', { snapshots });
+          } catch (_) {}
+        }
+      });
+
+      liveRuntime.connection.on('close', () => {
+        document.documentElement.setAttribute('data-rawgo-live', 'disconnected');
+        document.dispatchEvent(new CustomEvent('raw:disconnected', { detail: {} }));
+      });
+
+      liveRuntime.on('patched', (result, packet) => {
+        const cid = packet?.componentId || packet?.payload?.componentId;
+        const root = cid ? document.querySelector('[data-rn-component-id="' + cid + '"],[data-rn-cid="' + cid + '"]') : null;
+        if (root && packet?.payload) {
+          if (packet.payload.snapshot) root.setAttribute('raw-snapshot', packet.payload.snapshot);
+          if (packet.payload.signature) root.setAttribute('raw-signature', packet.payload.signature);
+          root.removeAttribute('data-raw-loading');
+        }
+        document.documentElement.setAttribute('data-rawgo-live-patched', 'true');
+        document.dispatchEvent(new CustomEvent('raw:live:response', { detail: packet?.payload || {} }));
+        document.dispatchEvent(new CustomEvent('raw:after-update', {
+          detail: { cid, component: root, response: packet?.payload || {} }
+        }));
+        const beacon = root?.getAttribute('data-raw-patch-beacon') || document.querySelector('[data-raw-patch-beacon]')?.getAttribute('data-raw-patch-beacon');
+        if (beacon) {
+          void fetch(beacon).catch(() => {});
+        }
+      });
+
+      let renderSeq = 0;
+      const sendLiveAction = (rootOrId, action, params = [], extraModels = null) => {
+        const root = typeof rootOrId === 'string'
+          ? document.querySelector('[data-rn-component-id="' + rootOrId + '"],[data-rn-cid="' + rootOrId + '"],#' + rootOrId)
+          : rootOrId?.closest?.('[raw-live]') || rootOrId;
+        if (!root) return Promise.reject(new Error('Live component root not found'));
+        const cid = root.getAttribute('data-rn-component-id') || root.getAttribute('data-rn-cid') || root.id;
+        const snapshot = root.getAttribute('raw-snapshot') || '';
+        const signature = root.getAttribute('raw-signature') || '';
+        const renderId = 'rnd_' + Date.now() + '_' + (++renderSeq);
+        const models = extraModels || collectLiveModels(root);
+
+        root.setAttribute('data-pending-id', renderId);
+        root.setAttribute('data-raw-loading', 'true');
+        document.dispatchEvent(new CustomEvent('raw:live:action', {
+          detail: { cid, action, params, renderId }
+        }));
+
+        return liveRuntime.connection.send('action', {
+          action,
+          params: Array.isArray(params) ? params : [params],
+          models,
+          snapshot,
+          signature,
+          renderId
+        }, {
+          componentId: cid,
+          generation: 1,
+          ack: true
+        }).then((ackPayload) => {
+          document.dispatchEvent(new CustomEvent('raw:live:ack', { detail: ackPayload || { renderId } }));
+          return ackPayload;
+        }).catch((err) => {
+          root.removeAttribute('data-raw-loading');
+          document.dispatchEvent(new CustomEvent('raw:live:ack', {
+            detail: { renderId, error: { message: err?.message || String(err) } }
+          }));
+          throw err;
+        });
+      };
+
+      const liveFacade = {
+        runtime: liveRuntime,
+        connectionState() {
+          return {
+            connected: liveRuntime.connection.state === 'open',
+            state: liveRuntime.connection.state
+          };
+        },
+        call(root, action, params = []) {
+          void sendLiveAction(root, action, params).catch(() => {});
+          return true;
+        },
+        action(rootOrId, action, params = [], models = null) {
+          return sendLiveAction(rootOrId, action, params, models);
+        },
+        join(room, meta = {}) {
+          return liveRuntime.join(room, meta);
+        },
+        leave(room) {
+          return liveRuntime.leave(room);
+        }
+      };
+
+      globalThis.RawGo = Object.assign(globalThis.RawGo || {}, { Live: liveFacade });
+      globalThis.RawNode = Object.assign(globalThis.RawNode || {}, { Live: liveFacade });
+
+      // Event delegation for raw:click / wire:click
+      document.addEventListener('click', (e) => {
+        const trigger = e.target?.closest?.('[raw\\:click],[wire\\:click],[data-raw-click]');
+        if (!trigger) return;
+        const root = trigger.closest('[raw-live]');
+        if (!root) return;
+        const expr = trigger.getAttribute('raw:click') || trigger.getAttribute('wire:click') || trigger.getAttribute('data-raw-click');
+        const parsed = parseLiveDirectiveCall(expr);
+        if (!parsed) return;
+        if (trigger.tagName === 'A' || trigger.type === 'submit' || trigger.type === 'button') {
+          e.preventDefault();
+        }
+        void sendLiveAction(root, parsed.action, parsed.params);
+      });
+
+      // Event delegation for raw:submit / wire:submit / wire:submit.prevent
+      document.addEventListener('submit', (e) => {
+        const form = e.target?.closest?.('form[raw\\:submit],form[wire\\:submit],form[wire\\:submit\\.prevent],form[data-raw-submit]');
+        if (!form) return;
+        const root = form.closest('[raw-live]');
+        if (!root) return;
+        const expr = form.getAttribute('raw:submit') || form.getAttribute('wire:submit') || form.getAttribute('wire:submit.prevent') || form.getAttribute('data-raw-submit');
+        const parsed = parseLiveDirectiveCall(expr);
+        if (!parsed) return;
+        e.preventDefault();
+        const formModels = Object.assign(collectLiveModels(root), collectLiveModels(form));
+        void sendLiveAction(root, parsed.action, parsed.params, formModels);
+      });
+
+      // Event delegation for raw:model.live / wire:model.live (instant input sync) and raw:model / wire:model (on change)
+      const handleModelEvent = (e, isLiveInput) => {
+        const target = e.target;
+        if (!target || !target.getAttribute) return;
+        const root = target.closest?.('[raw-live]');
+        if (!root) return;
+        const liveModel = target.getAttribute('raw:model.live') || target.getAttribute('wire:model.live') || target.getAttribute('data-raw-model-live');
+        const lazyModel = target.getAttribute('raw:model') || target.getAttribute('wire:model') || target.getAttribute('data-raw-model');
+        const field = isLiveInput ? liveModel : (lazyModel || liveModel);
+        if (!field) return;
+        const val = target.type === 'checkbox' ? !!target.checked : target.value;
+        void sendLiveAction(root, '$set', [field, val]);
+      };
+      document.addEventListener('input', (e) => handleModelEvent(e, true));
+      document.addEventListener('change', (e) => handleModelEvent(e, false));
+
+      await liveRuntime.start();
+
+      // Execute any [raw:init] / [wire:init] / [data-raw-init] actions once the WebSocket is open
+      document.querySelectorAll('[raw\\:init],[wire\\:init],[data-raw-init]').forEach((el) => {
+        if (el.hasAttribute('data-raw-init-ran')) return;
+        const root = el.closest?.('[raw-live]');
+        if (!root) return;
+        const expr = el.getAttribute('raw:init') || el.getAttribute('wire:init') || el.getAttribute('data-raw-init');
+        const parsed = parseLiveDirectiveCall(expr);
+        if (!parsed) return;
+        el.setAttribute('data-raw-init-ran', 'true');
+        void sendLiveAction(root, parsed.action, parsed.params);
+      });
     }
 
     document.documentElement.setAttribute('data-rawgo-reactive', 'ready');
-    globalThis.RawGoReactive = { runtime, Reactive, signals: signalsMap, hydration: hydrationRuntime };
+    globalThis.RawGoReactive = { runtime, signals: signalsMap, hydration: hydrationRuntime, live: liveRuntime };
 
     window.addEventListener('pagehide', () => {
+      if (liveRuntime) void liveRuntime.close();
       if (hydrationRuntime) void hydrationRuntime.close();
       void runtime.close();
     }, { once: true });
   } catch (err) {
+    document.documentElement.setAttribute('data-rawgo-reactive-error', String(err?.message || err));
     console.warn('[RawGo Reactive] Bootstrap skipped or failed:', err);
   }
 })();

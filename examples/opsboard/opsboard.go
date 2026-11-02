@@ -21,6 +21,7 @@ import (
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/notify"
 	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/router"
 	"rawgo.local/primitives/security"
 	"rawgo.local/primitives/session"
@@ -174,9 +175,143 @@ func NewApp(cfg *config.Config, logWriter io.Writer) (*mvc.App, error) {
 	}
 
 	registerOperationsEventsAndJobs(app)
+	registerLiveComponents(app)
 	registerRoutes(app)
 
 	return app, nil
+}
+
+// OpsLiveTriage is a server-rendered, WebSocket-driven rawgo-live component mounted on the
+// OpsBoard dashboard via @live('ops-live-triage'). It combines Livewire-style server state
+// and HMAC-signed snapshots with Phoenix LiveView-style persistent WebSockets and @rawgo/reactive DOM morphing.
+type OpsLiveTriage struct {
+	app            *mvc.App         `live:"-"`
+	SeverityFilter string           `json:"severityFilter"`
+	ShowResolved   bool             `json:"showResolved"`
+	PulseCount     int              `json:"pulseCount"`
+	MatchingCount  int              `json:"matchingCount"`
+	LastAction     string           `json:"lastAction"`
+	Incidents      []map[string]any `json:"incidents"`
+}
+
+func (c *OpsLiveTriage) View() string {
+	return "live/ops-triage"
+}
+
+func (c *OpsLiveTriage) Mount(ctx context.Context, props map[string]any) error {
+	if c.SeverityFilter == "" {
+		if f, ok := props["severityFilter"].(string); ok && f != "" {
+			c.SeverityFilter = f
+		} else {
+			c.SeverityFilter = "all"
+		}
+	}
+	if c.LastAction == "" {
+		c.LastAction = "Ready (Live WebSocket)"
+	}
+	return c.reloadIncidents(ctx)
+}
+
+func (c *OpsLiveTriage) Updated(ctx context.Context, field string, val any) error {
+	c.LastAction = fmt.Sprintf("Updated %s = %v", field, val)
+	return c.reloadIncidents(ctx)
+}
+
+func (c *OpsLiveTriage) FilterSeverity(ctx context.Context, sev string) error {
+	sev = strings.ToLower(strings.TrimSpace(sev))
+	if sev == "" {
+		sev = "all"
+	}
+	c.SeverityFilter = sev
+	c.LastAction = "Filtered severity: " + sev
+	return c.reloadIncidents(ctx)
+}
+
+func (c *OpsLiveTriage) IncrementPulse(ctx context.Context, step int) error {
+	if step <= 0 {
+		step = 1
+	}
+	c.PulseCount += step
+	c.LastAction = fmt.Sprintf("Live pulse #%d acknowledged", c.PulseCount)
+	return c.reloadIncidents(ctx)
+}
+
+func (c *OpsLiveTriage) ToggleIncidentStatus(ctx context.Context, incID string) error {
+	incID = strings.TrimSpace(incID)
+	if incID == "" || c.app == nil {
+		return nil
+	}
+	var nextStatus string
+	err := c.app.DB.WithTx(ctx, func(tx *store.Tx) error {
+		rec, err := tx.Get("incidents", incID)
+		if err != nil {
+			return err
+		}
+		if rec.String("status") == "resolved" {
+			nextStatus = "open"
+		} else {
+			nextStatus = "resolved"
+		}
+		_, err = tx.Update("incidents", incID, map[string]any{"status": nextStatus})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	c.app.Cache.Delete(ctx, "dashboard:stats")
+	c.LastAction = fmt.Sprintf("Incident %s -> %s", incID, nextStatus)
+	return c.reloadIncidents(ctx)
+}
+
+func (c *OpsLiveTriage) BroadcastAfterAction(action string) bool {
+	return action == "toggleIncidentStatus" || action == "ToggleIncidentStatus"
+}
+
+func (c *OpsLiveTriage) reloadIncidents(ctx context.Context) error {
+	if c.app == nil {
+		return nil
+	}
+	var records []store.Record
+	err := c.app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+		var qerr error
+		records, qerr = tx.Find("incidents", func(r store.Record) bool {
+			if c.SeverityFilter != "" && c.SeverityFilter != "all" && r.String("severity") != c.SeverityFilter {
+				return false
+			}
+			if !c.ShowResolved && r.String("status") == "resolved" {
+				return false
+			}
+			return true
+		}, nil, 50)
+		return qerr
+	})
+	if err != nil {
+		return err
+	}
+	items := make([]map[string]any, 0, len(records))
+	for _, r := range records {
+		items = append(items, map[string]any{
+			"id":       r.String("id"),
+			"title":    r.String("title"),
+			"severity": r.String("severity"),
+			"status":   r.String("status"),
+			"sla_tier": r.String("sla_tier"),
+		})
+	}
+	c.Incidents = items
+	c.MatchingCount = len(items)
+	return nil
+}
+
+func registerLiveComponents(app *mvc.App) {
+	app.RegisterLive("ops-live-triage", func() realtime.LiveComponent {
+		return &OpsLiveTriage{
+			app:            app,
+			SeverityFilter: "all",
+			ShowResolved:   true,
+			LastAction:     "Ready (Live WebSocket)",
+		}
+	})
 }
 
 // SeedDefaultUsers creates default test/demo users (alice, bob, viewer) if not already present.

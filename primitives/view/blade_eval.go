@@ -2,6 +2,7 @@ package view
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -178,6 +179,31 @@ func buildRootScope(data any) *bladeScope {
 // RenderBladeString compiles and renders a Blade template string with the given data context.
 func (e *Engine) RenderBladeString(templateSource string, data any) (string, error) {
 	return e.renderBladeSource(templateSource, "", data)
+}
+
+// RenderBladeFragment renders a registered Blade view/component/partial name or an inline
+// Blade template string without wrapping it in the Engine's default page layout.
+func (e *Engine) RenderBladeFragment(viewOrSource string, data any) (string, error) {
+	src := viewOrSource
+	if registered, ok := e.lookupBladeView(strings.TrimSpace(viewOrSource)); ok {
+		src = registered
+	}
+	tokens := NewBladeLexer(src).Tokenize()
+	ast := NewBladeParser(tokens).Parse()
+	env := &bladeRenderEnv{
+		engine:    e,
+		sections:  make(map[string]string),
+		stacks:    make(map[string][]string),
+		onceSet:   make(map[string]bool),
+		macros:    make(map[string]bladeMacro),
+		fragments: make(map[string]string),
+	}
+	scope := buildRootScope(data)
+	var buf strings.Builder
+	if err := env.evalNodes(ast.Children, scope, &buf); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
 }
 
 func (e *Engine) renderBladeSource(templateSource, fragmentName string, data any) (string, error) {
@@ -405,10 +431,29 @@ func (env *bladeRenderEnv) parseComponentAttrs(attrs string, scope *bladeScope) 
 	return props
 }
 
+func (env *bladeRenderEnv) mountLiveComponent(name string, props map[string]any) (string, error) {
+	env.engine.mu.RLock()
+	mounter := env.engine.liveMounter
+	env.engine.mu.RUnlock()
+	if mounter == nil {
+		return "", errors.New("view/blade: @live requires Engine.SetLiveMounter to be configured")
+	}
+	return mounter(context.Background(), strings.TrimSpace(name), props)
+}
+
 func (env *bladeRenderEnv) renderComponent(rawName string, props map[string]any, slots map[string]string, defaultSlot string, parentScope *bladeScope) (string, error) {
 	cleanName := strings.TrimSpace(rawName)
 	cleanName = strings.TrimPrefix(cleanName, "x-")
 	cleanName = strings.TrimPrefix(cleanName, "x:")
+	if cleanName == "live" || cleanName == "livewire" {
+		if n, ok := props["name"]; ok && strings.TrimSpace(fmt.Sprint(n)) != "" {
+			return env.mountLiveComponent(fmt.Sprint(n), props)
+		}
+	}
+	if strings.HasPrefix(cleanName, "live:") || strings.HasPrefix(cleanName, "live.") {
+		liveName := strings.TrimPrefix(strings.TrimPrefix(cleanName, "live:"), "live.")
+		return env.mountLiveComponent(liveName, props)
+	}
 	slashName := strings.ReplaceAll(strings.ReplaceAll(cleanName, ".", "/"), ":", "/")
 	bareName := strings.TrimPrefix(slashName, "components/")
 
@@ -1106,6 +1151,34 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		script, err := ReactiveStateScript(stateMap, sigMap, nil, "rawgo-v1")
 		if err == nil {
 			buf.WriteString(string(script))
+		}
+		return nil
+
+	case "live", "livewire":
+		parts := splitTopLevelCSV(node.Args)
+		if len(parts) == 0 {
+			return nil
+		}
+		nameVal, _ := env.evalExpr(parts[0], scope)
+		compName := fmt.Sprint(nameVal)
+		props := make(map[string]any)
+		if len(parts) >= 2 {
+			if m, err := env.evalExpr(parts[1], scope); err == nil {
+				if mp := toStringAnyMap(m); mp != nil {
+					props = mp
+				}
+			}
+		}
+		mounted, err := env.mountLiveComponent(compName, props)
+		if err != nil {
+			return err
+		}
+		buf.WriteString(mounted)
+		return nil
+
+	case "liveScripts", "rawgoLiveScripts":
+		if env.engine.assets != nil {
+			buf.WriteString(`<script type="module" src="` + env.engine.assets.Path("rawgo-reactive.js") + `" defer></script>`)
 		}
 		return nil
 

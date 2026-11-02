@@ -17,6 +17,38 @@ func registerTemplates(eng *view.Engine) error {
 @props(['kind' => 'info'])
 <div @class(['flash-banner', $kind]) role="status" aria-live="polite">{{ $slot }}</div>`)
 
+	eng.RegisterPartial("live/ops-triage", `
+<section class="raw-card" style="border-inline-start: 4px solid var(--raw-primary);" raw:init="incrementPulse(1)">
+  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.75rem; margin-block-end:0.75rem;">
+    <div>
+      <h2 style="margin:0;">RawGo Live Triage Console (<span id="live-triage-matching-count">{{ $matchingCount }}</span> matching)</h2>
+      <div class="hint" id="live-triage-last-action">Status: {{ $lastAction }} · Pulse: <strong id="live-triage-pulse-count">{{ $pulseCount }}</strong></div>
+    </div>
+    <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
+      <button type="button" id="live-btn-pulse" class="secondary" raw:click="incrementPulse(1)">Send Live Pulse (+1)</button>
+      <button type="button" id="live-btn-filter-all" @class(['secondary' => $severityFilter != 'all']) raw:click="filterSeverity('all')">All</button>
+      <button type="button" id="live-btn-filter-critical" @class(['secondary' => $severityFilter != 'critical']) raw:click="filterSeverity('critical')">Critical Only</button>
+      <button type="button" id="live-btn-toggle-resolved" class="secondary" raw:click="$toggle('showResolved')">
+        @if($showResolved)
+          Hide Resolved
+        @else
+          Show Resolved
+        @endif
+      </button>
+    </div>
+  </div>
+  <ul id="live-triage-list" style="margin:0; padding-inline-start:1.25rem;">
+    @forelse($incidents as $item)
+      <li data-key="{{ $item.id }}" style="margin-block:0.35rem;">
+        <strong>{{ $item.title }}</strong> [{{ $item.severity }}] — <span class="live-status-badge">{{ $item.status }}</span>
+        <button type="button" class="secondary" style="padding:0.15rem 0.5rem; font-size:0.8rem; margin-inline-start:0.5rem;" raw:click="toggleIncidentStatus('{{ $item.id }}')">Toggle Status</button>
+      </li>
+    @empty
+      <li>No matching incidents for filter <strong>{{ $severityFilter }}</strong>.</li>
+    @endforelse
+  </ul>
+</section>`)
+
 	eng.SetLayout(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -273,6 +305,8 @@ func registerTemplates(eng *view.Engine) error {
     </table>
   </div>
 </section>
+
+@live('ops-live-triage', ['id' => 'ops-live-triage-console'])
 
 <section class="raw-card">
   <h2>Your Notification Inbox</h2>

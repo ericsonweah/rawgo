@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"rawgo.local/mvc/testkit"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/mail"
+	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/storage"
 	"rawgo.local/primitives/store"
 )
@@ -451,6 +453,60 @@ func TestFullStackEndToEndAndNegativePathMatrix(t *testing.T) {
 	if reactiveSignals.Code != http.StatusOK || !strings.Contains(reactiveSignals.Body, "export function signal") {
 		t.Errorf("GET /reactive/libs/reactivity.js failed: code=%d", reactiveSignals.Code)
 	}
+
+	// 16. rawgo-live: @live('ops-live-triage') SSR signed snapshot + /ws/live RFC 6455 WebSocket action & patch morphing
+	if !strings.Contains(dashAfterExport.Body, `id="ops-live-triage-console"`) || !strings.Contains(dashAfterExport.Body, `raw-live="ops-live-triage"`) {
+		t.Fatalf("dashboard missing @live('ops-live-triage') component root")
+	}
+	snapMatch := regexp.MustCompile(`raw-snapshot="([^"]+)"`).FindStringSubmatch(dashAfterExport.Body)
+	sigMatch := regexp.MustCompile(`raw-signature="([^"]+)"`).FindStringSubmatch(dashAfterExport.Body)
+	if len(snapMatch) < 2 || len(sigMatch) < 2 {
+		t.Fatalf("dashboard live component missing raw-snapshot or raw-signature attributes")
+	}
+
+	liveSrv := httptest.NewServer(app)
+	defer liveSrv.Close()
+
+	wsCtx, wsCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer wsCancel()
+	wsConn, err := realtime.DialWebSocket(wsCtx, liveSrv.URL+"/ws/live", nil)
+	if err != nil {
+		t.Fatalf("DialWebSocket /ws/live: %v", err)
+	}
+	defer wsConn.Close()
+
+	gen := 1
+	if err := wsConn.WriteJSON(realtime.LiveEnvelope{
+		Version:     2,
+		ID:          "live_act_pulse",
+		Type:        "action",
+		ComponentID: "ops-live-triage-console",
+		Generation:  &gen,
+		AckID:       "live_act_pulse",
+		Payload: map[string]any{
+			"action":    "incrementPulse",
+			"params":    []any{1},
+			"snapshot":  snapMatch[1],
+			"signature": sigMatch[1],
+			"renderId":  "rnd_pulse_1",
+		},
+	}); err != nil {
+		t.Fatalf("WriteJSON incrementPulse: %v", err)
+	}
+
+	var liveAck realtime.LiveEnvelope
+	if err := wsConn.ReadJSON(&liveAck); err != nil || liveAck.Type != "ack" {
+		t.Fatalf("ReadJSON liveAck: err=%v env=%+v", err, liveAck)
+	}
+	var livePatch realtime.LiveEnvelope
+	if err := wsConn.ReadJSON(&livePatch); err != nil || livePatch.Type != "patch" {
+		t.Fatalf("ReadJSON livePatch: err=%v env=%+v", err, livePatch)
+	}
+	patchPayload, _ := livePatch.Payload.(map[string]any)
+	patchHTML, _ := patchPayload["html"].(string)
+	if !strings.Contains(patchHTML, `<strong id="live-triage-pulse-count">1</strong>`) || !strings.Contains(patchHTML, "Live pulse #1 acknowledged") {
+		t.Fatalf("expected morphed patchHTML with pulseCount=1, got:\n%s", patchHTML)
+	}
 }
 
 func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {
@@ -506,6 +562,55 @@ func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {
 	htmlNoJS := string(domNoJS)
 	if !strings.Contains(htmlNoJS, `<form method="POST" action="/login">`) || !strings.Contains(htmlNoJS, `name="_csrf"`) {
 		t.Errorf("Chrome DOM (JS disabled baseline) missing functional form or CSRF field:\n%s", htmlNoJS)
+	}
+
+	// 3. Render a rawgo-live page in real headless Chrome and verify WebSocket connection + DOM patch morphing
+	livePatchDone := make(chan struct{})
+	_ = app.Views.RegisterPage("live/browser-demo", `
+@extends('layouts.app')
+@section('content')
+@live('ops-live-triage', ['id' => 'chrome-live-triage'])
+<div data-raw-patch-beacon="/live-browser-done" hidden></div>
+<img src="/live-browser-wait" hidden alt="">
+@endsection`)
+	app.Router.Get("/live-browser-done", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-livePatchDone:
+		default:
+			close(livePatchDone)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	app.Router.Get("/live-browser-wait", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-livePatchDone:
+		case <-time.After(5 * time.Second):
+		case <-r.Context().Done():
+		}
+		w.Header().Set("Content-Type", "image/gif")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"))
+	})
+	app.Router.Get("/live-browser-demo", func(w http.ResponseWriter, r *http.Request) {
+		app.RenderView(w, r, http.StatusOK, "live/browser-demo", "RawGo Live Browser Demo", nil, nil, nil)
+	})
+
+	cmdLive := exec.Command(chromeBin, "--headless", "--disable-gpu", "--no-first-run", "--dump-dom", srv.URL+"/live-browser-demo")
+	domLive, err := cmdLive.Output()
+	if err != nil {
+		t.Fatalf("Chrome --dump-dom (/live-browser-demo) failed: %v", err)
+	}
+	htmlLive := string(domLive)
+	for _, snippet := range []string{
+		`data-rawgo-reactive="ready"`,
+		`data-rawgo-live="connected"`,
+		`id="chrome-live-triage"`,
+		`<strong id="live-triage-pulse-count">1</strong>`,
+		`Live pulse #1 acknowledged`,
+	} {
+		if !strings.Contains(htmlLive, snippet) {
+			t.Errorf("Chrome Live DOM missing morphed snippet %q; got:\n%s", snippet, htmlLive)
+		}
 	}
 }
 

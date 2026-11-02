@@ -657,6 +657,10 @@ func (cw *commitWriter) Flush() {
 	}
 }
 
+func (cw *commitWriter) Unwrap() http.ResponseWriter {
+	return cw.ResponseWriter
+}
+
 // Middleware loads the session for each request and automatically commits any changes
 // before response headers are sent.
 func (m *Manager) Middleware(next http.Handler) http.Handler {

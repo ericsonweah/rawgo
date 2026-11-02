@@ -840,6 +840,10 @@ func (sr *statusRecorder) Flush() {
 	}
 }
 
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
 // HTTPMiddleware attaches a correlation ID to each request, sets X-Request-ID on
 // the response, records request metrics in registry (if non-nil), and logs request
 // completion to logger (if non-nil) without logging sensitive headers or query values.
