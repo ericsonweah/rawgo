@@ -5,6 +5,7 @@ package mvc
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -112,6 +113,7 @@ type App struct {
 	Router        *router.Router
 	DB            *store.DB
 	Migrator      *store.Migrator
+	Seeders       *store.SeederRunner
 	Cache         *cache.Cache
 	Assets        *view.AssetManager
 	Views         *view.Engine
@@ -406,6 +408,7 @@ func New(opts Options) (*App, error) {
 		Sessions:          sessMgr,
 		Router:            rt,
 		DB:                db,
+		Seeders:           store.NewSeederRunner(db),
 		Cache:             appCache,
 		Assets:            assets,
 		Views:             views,
@@ -522,6 +525,16 @@ func (app *App) RegisterMigrations(migrations ...store.Migration) error {
 	}
 	app.Migrator = m
 	return nil
+}
+
+// Schema returns a fluent Laravel-style SchemaBuilder bound to the App's durable store.
+func (app *App) Schema() *store.SchemaBuilder {
+	return app.DB.Schema()
+}
+
+// OpenSQL returns a standard library *sql.DB handle backed by the App's durable store.
+func (app *App) OpenSQL() *sql.DB {
+	return app.DB.OpenSQL()
 }
 
 // RegisterLive registers a server-side rawgo-live component factory by name so it can be

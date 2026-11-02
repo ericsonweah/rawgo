@@ -2,10 +2,14 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"rawgo.local/primitives/store"
 )
@@ -412,3 +416,452 @@ func TestFluentQueryBuilderIndexAccelerationAndPagination(t *testing.T) {
 		return nil
 	})
 }
+
+type ORMUser struct {
+	ID          string      `db:"id,primary"`
+	Email       string      `db:"email,required,unique"`
+	Name        string      `db:"name,required,index"`
+	Role        string      `db:"role,default=member,index"`
+	HookTrace   string      `db:"hook_trace"`
+	CreatedAt   time.Time   `db:"created_at,auto_now_add"`
+	UpdatedAt   time.Time   `db:"updated_at,auto_now"`
+	DeletedAt   *time.Time  `db:"deleted_at,soft_delete"`
+	Profile     *ORMProfile `db:"-,has_one,foreign_key=user_id"`
+	Posts       []ORMPost   `db:"-,has_many,foreign_key=user_id"`
+}
+
+func (ORMUser) TableName() string { return "orm_users" }
+
+func (u *ORMUser) BeforeCreate(ctx context.Context) error {
+	u.Email = strings.ToLower(strings.TrimSpace(u.Email))
+	u.HookTrace += "+before_create"
+	return nil
+}
+
+func (u *ORMUser) AfterCreate(ctx context.Context) error {
+	u.HookTrace += "+after_create"
+	return nil
+}
+
+func (u *ORMUser) BeforeSave(ctx context.Context) error {
+	if !strings.Contains(u.HookTrace, "before_save") {
+		u.HookTrace += "+before_save"
+	}
+	return nil
+}
+
+type ORMProfile struct {
+	ID     string `db:"id,primary"`
+	UserID string `db:"user_id,required,index"`
+	Bio    string `db:"bio,required"`
+}
+
+func (ORMProfile) TableName() string { return "orm_profiles" }
+
+type ORMTag struct {
+	ID   string `db:"id,primary"`
+	Name string `db:"name,required,unique"`
+}
+
+func (ORMTag) TableName() string { return "orm_tags" }
+
+type ORMPost struct {
+	ID      string   `db:"id,primary"`
+	UserID  string   `db:"user_id,required,index"`
+	Title   string   `db:"title,required"`
+	Status  string   `db:"status,default=draft,index"`
+	Author  *ORMUser `db:"-,belongs_to,foreign_key=user_id"`
+	Tags    []ORMTag `db:"-,many_to_many,pivot=orm_post_tags,foreign_key=post_id,related_key=tag_id"`
+}
+
+func (ORMPost) TableName() string { return "orm_posts" }
+
+func TestORMModelsHooksSoftDeletesScopesAndEagerLoading(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+
+	// 1. AutoMigrate struct models + pivot table
+	if err := store.AutoMigrate[ORMUser](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate ORMUser: %v", err)
+	}
+	if err := store.AutoMigrate[ORMProfile](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate ORMProfile: %v", err)
+	}
+	if err := store.AutoMigrate[ORMTag](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate ORMTag: %v", err)
+	}
+	if err := store.AutoMigrate[ORMPost](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate ORMPost: %v", err)
+	}
+	err = db.Schema().Create(ctx, "orm_post_tags", func(bp *store.Blueprint) {
+		bp.ID("id")
+		bp.String("post_id").NotNull().Index()
+		bp.String("tag_id").NotNull().Index()
+	})
+	if err != nil {
+		t.Fatalf("create pivot table: %v", err)
+	}
+
+	// 2. Create users with lifecycle hooks & auto timestamps
+	alice := &ORMUser{Email: "  ALICE@RAWGO.DEV ", Name: "Alice Commander", Role: "admin"}
+	if err := store.Model[ORMUser](db).Create(ctx, alice); err != nil {
+		t.Fatalf("Create alice: %v", err)
+	}
+	if alice.ID == "" || alice.Email != "alice@rawgo.dev" {
+		t.Fatalf("expected generated ID and normalized email, got ID=%q Email=%q", alice.ID, alice.Email)
+	}
+	if !strings.Contains(alice.HookTrace, "before_create") || !strings.Contains(alice.HookTrace, "after_create") || !strings.Contains(alice.HookTrace, "before_save") {
+		t.Fatalf("expected lifecycle hooks to run, got HookTrace=%q", alice.HookTrace)
+	}
+	if alice.CreatedAt.IsZero() || alice.UpdatedAt.IsZero() {
+		t.Fatalf("expected auto timestamps to be populated, got CreatedAt=%v UpdatedAt=%v", alice.CreatedAt, alice.UpdatedAt)
+	}
+
+	bob := &ORMUser{Email: "bob@rawgo.dev", Name: "Bob Operator"}
+	if err := store.Model[ORMUser](db).Create(ctx, bob); err != nil {
+		t.Fatalf("Create bob: %v", err)
+	}
+
+	// 3. Seed profile, tags, and posts for zero-N+1 Eager Loading
+	if err := store.Model[ORMProfile](db).Create(ctx, &ORMProfile{UserID: alice.ID, Bio: "Principal Systems Architect"}); err != nil {
+		t.Fatalf("Create profile: %v", err)
+	}
+	tagGo := &ORMTag{Name: "golang"}
+	tagZeroDep := &ORMTag{Name: "zero-dep"}
+	_ = store.Model[ORMTag](db).Create(ctx, tagGo)
+	_ = store.Model[ORMTag](db).Create(ctx, tagZeroDep)
+
+	post1 := &ORMPost{UserID: alice.ID, Title: "RawGo ORM Architecture", Status: "published"}
+	post2 := &ORMPost{UserID: alice.ID, Title: "Draft Notes", Status: "draft"}
+	_ = store.Model[ORMPost](db).Create(ctx, post1)
+	_ = store.Model[ORMPost](db).Create(ctx, post2)
+
+	_, err = db.ExecSQL(ctx, `INSERT INTO orm_post_tags (id, post_id, tag_id) VALUES (?, ?, ?)`, "pt-1", post1.ID, tagGo.ID)
+	if err != nil {
+		t.Fatalf("insert pivot 1: %v", err)
+	}
+	_, err = db.ExecSQL(ctx, `INSERT INTO orm_post_tags (id, post_id, tag_id) VALUES (?, ?, ?)`, "pt-2", post1.ID, tagZeroDep.ID)
+	if err != nil {
+		t.Fatalf("insert pivot 2: %v", err)
+	}
+
+	// 4. Test Eager Loading: User -> With("Profile", "Posts")
+	loadedAlice, err := store.Model[ORMUser](db).With("Profile", "Posts").Find(ctx, alice.ID)
+	if err != nil {
+		t.Fatalf("Find alice with relations: %v", err)
+	}
+	if loadedAlice.Profile == nil || loadedAlice.Profile.Bio != "Principal Systems Architect" {
+		t.Fatalf("expected eager-loaded Profile, got %+v", loadedAlice.Profile)
+	}
+	if len(loadedAlice.Posts) != 2 {
+		t.Fatalf("expected 2 eager-loaded Posts on Alice, got %d", len(loadedAlice.Posts))
+	}
+
+	// 5. Test Eager Loading: Post -> With("Author", "Tags") + Reusable Scope
+	publishedScope := func(q *store.ModelQuery[ORMPost]) *store.ModelQuery[ORMPost] {
+		return q.WhereEq("status", "published")
+	}
+	publishedPosts, err := store.Model[ORMPost](db).
+		Scopes(publishedScope).
+		With("Author", "Tags").
+		Get(ctx)
+	if err != nil {
+		t.Fatalf("Get published posts: %v", err)
+	}
+	if len(publishedPosts) != 1 || publishedPosts[0].Title != "RawGo ORM Architecture" {
+		t.Fatalf("expected 1 published post, got %+v", publishedPosts)
+	}
+	if publishedPosts[0].Author == nil || publishedPosts[0].Author.Email != "alice@rawgo.dev" {
+		t.Fatalf("expected eager-loaded Author alice@rawgo.dev, got %+v", publishedPosts[0].Author)
+	}
+	if len(publishedPosts[0].Tags) != 2 {
+		t.Fatalf("expected 2 eager-loaded many_to_many Tags on post1, got %+v", publishedPosts[0].Tags)
+	}
+
+	// 6. Test Soft Deletes, WithTrashed, OnlyTrashed, Restore, and ForceDelete
+	if err := store.Model[ORMUser](db).Delete(ctx, bob.ID); err != nil {
+		t.Fatalf("Soft delete bob: %v", err)
+	}
+	activeUsers, err := store.Model[ORMUser](db).Get(ctx)
+	if err != nil || len(activeUsers) != 1 {
+		t.Fatalf("expected 1 active user after soft-deleting bob, got %d (err=%v)", len(activeUsers), err)
+	}
+	allUsers, err := store.Model[ORMUser](db).WithTrashed().Get(ctx)
+	if err != nil || len(allUsers) != 2 {
+		t.Fatalf("expected 2 users with WithTrashed(), got %d", len(allUsers))
+	}
+	trashedUsers, err := store.Model[ORMUser](db).OnlyTrashed().Get(ctx)
+	if err != nil || len(trashedUsers) != 1 || trashedUsers[0].ID != bob.ID {
+		t.Fatalf("expected bob in OnlyTrashed(), got %+v", trashedUsers)
+	}
+	if err := store.Model[ORMUser](db).Restore(ctx, bob.ID); err != nil {
+		t.Fatalf("Restore bob: %v", err)
+	}
+	activeAfterRestore, _ := store.Model[ORMUser](db).Count(ctx)
+	if activeAfterRestore != 2 {
+		t.Fatalf("expected 2 active users after Restore, got %d", activeAfterRestore)
+	}
+	if err := store.Model[ORMUser](db).ForceDelete(ctx, bob.ID); err != nil {
+		t.Fatalf("ForceDelete bob: %v", err)
+	}
+	totalAfterForce, _ := store.Model[ORMUser](db).WithTrashed().Count(ctx)
+	if totalAfterForce != 1 {
+		t.Fatalf("expected 1 total user after ForceDelete, got %d", totalAfterForce)
+	}
+}
+
+func TestEmbeddedSQLEngineJoinsGroupByHavingAndTransactions(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	sqlDB := db.OpenSQL()
+	defer sqlDB.Close()
+
+	ctx := context.Background()
+
+	// 1. DDL: CREATE TABLE & ALTER TABLE
+	_, err = sqlDB.ExecContext(ctx, `
+		CREATE TABLE departments (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE
+		)
+	`)
+	if err != nil {
+		t.Fatalf("CREATE TABLE departments: %v", err)
+	}
+	_, err = sqlDB.ExecContext(ctx, `
+		CREATE TABLE employees (
+			id TEXT PRIMARY KEY,
+			dept_id TEXT NOT NULL INDEX,
+			name TEXT NOT NULL,
+			salary INT NOT NULL DEFAULT 100
+		)
+	`)
+	if err != nil {
+		t.Fatalf("CREATE TABLE employees: %v", err)
+	}
+	_, err = sqlDB.ExecContext(ctx, `ALTER TABLE employees ADD COLUMN level TEXT DEFAULT 'L4'`)
+	if err != nil {
+		t.Fatalf("ALTER TABLE employees: %v", err)
+	}
+
+	// 2. DML: Parameterized INSERT & INSERT ... RETURNING
+	_, err = sqlDB.ExecContext(ctx, `INSERT INTO departments (id, name) VALUES ($1, $2), ($3, $4)`,
+		"d-eng", "Engineering", "d-ops", "Operations")
+	if err != nil {
+		t.Fatalf("INSERT departments: %v", err)
+	}
+
+	var returnedID, returnedLevel string
+	err = sqlDB.QueryRowContext(ctx,
+		`INSERT INTO employees (id, dept_id, name, salary) VALUES ($1, $2, $3, $4) RETURNING id, level`,
+		"e-1", "d-eng", "Alice", 180).Scan(&returnedID, &returnedLevel)
+	if err != nil {
+		t.Fatalf("INSERT ... RETURNING: %v", err)
+	}
+	if returnedID != "e-1" || returnedLevel != "L4" {
+		t.Fatalf("RETURNING got id=%q level=%q, want e-1 / L4", returnedID, returnedLevel)
+	}
+
+	_, err = sqlDB.ExecContext(ctx, `INSERT INTO employees (id, dept_id, name, salary, level) VALUES (?, ?, ?, ?, ?), (?, ?, ?, ?, ?)`,
+		"e-2", "d-eng", "Bob", 160, "L5",
+		"e-3", "d-ops", "Charlie", 120, "L4",
+	)
+	if err != nil {
+		t.Fatalf("INSERT e-2, e-3: %v", err)
+	}
+
+	// 3. SELECT with INNER JOIN, WHERE, ORDER BY
+	rows, err := sqlDB.QueryContext(ctx, `
+		SELECT e.name, d.name AS dept_name, e.salary
+		FROM employees e
+		INNER JOIN departments d ON e.dept_id = d.id
+		WHERE e.salary >= $1
+		ORDER BY e.salary DESC
+	`, 150)
+	if err != nil {
+		t.Fatalf("SELECT JOIN: %v", err)
+	}
+	defer rows.Close()
+
+	var joined []string
+	for rows.Next() {
+		var empName, deptName string
+		var sal int
+		if err := rows.Scan(&empName, &deptName, &sal); err != nil {
+			t.Fatalf("Scan joined row: %v", err)
+		}
+		joined = append(joined, fmt.Sprintf("%s:%s:%d", empName, deptName, sal))
+	}
+	if len(joined) != 2 || joined[0] != "Alice:Engineering:180" || joined[1] != "Bob:Engineering:160" {
+		t.Fatalf("unexpected JOIN result: %+v", joined)
+	}
+
+	// 4. SELECT with GROUP BY, HAVING, and Aggregates (COUNT, SUM, AVG, MAX)
+	var deptID string
+	var headcount int
+	var totalSal, maxSal float64
+	err = sqlDB.QueryRowContext(ctx, `
+		SELECT dept_id, COUNT(*) AS cnt, SUM(salary) AS total_sal, MAX(salary) AS max_sal
+		FROM employees
+		GROUP BY dept_id
+		HAVING COUNT(*) >= 2
+	`).Scan(&deptID, &headcount, &totalSal, &maxSal)
+	if err != nil {
+		t.Fatalf("GROUP BY HAVING query: %v", err)
+	}
+	if deptID != "d-eng" || headcount != 2 || totalSal != 340 || maxSal != 180 {
+		t.Fatalf("unexpected GROUP BY aggregate: dept=%q cnt=%d sum=%v max=%v", deptID, headcount, totalSal, maxSal)
+	}
+
+	// 5. Transactions via database/sql (BeginTx, Rollback, Commit)
+	sqlTx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	if _, err := sqlTx.ExecContext(ctx, `UPDATE employees SET salary = 999 WHERE id = 'e-1'`); err != nil {
+		t.Fatalf("tx UPDATE: %v", err)
+	}
+	if err := sqlTx.Rollback(); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+
+	var salAfterRollback int
+	_ = sqlDB.QueryRowContext(ctx, `SELECT salary FROM employees WHERE id = 'e-1'`).Scan(&salAfterRollback)
+	if salAfterRollback != 180 {
+		t.Fatalf("expected salary=180 after Rollback, got %d", salAfterRollback)
+	}
+}
+
+func TestPGWireProtocolSCRAMSHA256DriverAndServer(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	// Start in-process PostgreSQL v3.0 wire-protocol server with SCRAM-SHA-256 auth
+	pgSrv, err := store.NewTestPGServer(db, "rawgo_pg", "s3cr3t-scram-key", store.PGAuthSCRAMSHA256)
+	if err != nil {
+		t.Fatalf("NewTestPGServer: %v", err)
+	}
+	defer pgSrv.Close()
+
+	ctx := context.Background()
+
+	// 1. Negative test: wrong SCRAM-SHA-256 password must fail with 28P01
+	badDSN := fmt.Sprintf("postgres://rawgo_pg:wrong-password@%s/opsdb?sslmode=disable", pgSrv.Addr())
+	badDB, err := sql.Open("rawgo-postgres", badDSN)
+	if err != nil {
+		t.Fatalf("sql.Open badDSN: %v", err)
+	}
+	defer badDB.Close()
+	if err := badDB.PingContext(ctx); err == nil || !strings.Contains(err.Error(), "28P01") {
+		t.Fatalf("expected SCRAM-SHA-256 auth failure 28P01, got %v", err)
+	}
+
+	// 2. Positive test: valid SCRAM-SHA-256 authentication & full SQL lifecycle over TCP PGv3 wire protocol
+	pgDB, err := sql.Open("rawgo-postgres", pgSrv.DSN("opsdb"))
+	if err != nil {
+		t.Fatalf("sql.Open pgSrv: %v", err)
+	}
+	defer pgDB.Close()
+	pgDB.SetMaxOpenConns(1)
+
+	if _, err := pgDB.ExecContext(ctx, `CREATE TABLE nodes (id TEXT PRIMARY KEY, hostname TEXT NOT NULL UNIQUE, cpu INT NOT NULL)`); err != nil {
+		t.Fatalf("PGWire CREATE TABLE: %v", err)
+	}
+	if _, err := pgDB.ExecContext(ctx, `INSERT INTO nodes (id, hostname, cpu) VALUES ($1, $2, $3), ($4, $5, $6)`,
+		"n-1", "edge-us-east-1", 64,
+		"n-2", "edge-eu-west-1", 32,
+	); err != nil {
+		t.Fatalf("PGWire INSERT: %v", err)
+	}
+
+	// Verify transactional rollback over PGv3 wire protocol
+	tx, err := pgDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("PGWire BeginTx: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = $1`, "n-1"); err != nil {
+		t.Fatalf("PGWire tx DELETE: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("PGWire Rollback: %v", err)
+	}
+
+	var host string
+	var cpu int
+	err = pgDB.QueryRowContext(ctx, `SELECT hostname, cpu FROM nodes WHERE id = $1`, "n-1").Scan(&host, &cpu)
+	if err != nil {
+		t.Fatalf("PGWire SELECT after rollback: %v", err)
+	}
+	if host != "edge-us-east-1" || cpu != 64 {
+		t.Fatalf("PGWire unexpected row: host=%q cpu=%d", host, cpu)
+	}
+}
+
+func TestSchemaBlueprintModelFactoryAndSeederRunner(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+
+	// 1. Schema Blueprint DSL
+	err = db.Schema().Create(ctx, "orm_tags", func(table *store.Blueprint) {
+		table.ID("id")
+		table.String("name").NotNull().Unique()
+	})
+	if err != nil {
+		t.Fatalf("Schema().Create: %v", err)
+	}
+	if !db.Schema().HasTable(ctx, "orm_tags") {
+		t.Fatal("expected HasTable(orm_tags) == true")
+	}
+
+	// 2. Model Factory with sequence & State override
+	tagFactory := store.NewFactory[ORMTag](db, func(seq int) ORMTag {
+		return ORMTag{
+			Name: fmt.Sprintf("tag-%d", seq),
+		}
+	})
+	createdTags, err := tagFactory.Count(4).Create(ctx)
+	if err != nil || len(createdTags) != 4 {
+		t.Fatalf("tagFactory.Count(4).Create: len=%d, err=%v", len(createdTags), err)
+	}
+	customTags, err := tagFactory.State(func(m *ORMTag) {
+		m.Name = "featured-tag"
+	}).Count(1).Create(ctx)
+	if err != nil || len(customTags) != 1 || customTags[0].Name != "featured-tag" {
+		t.Fatalf("tagFactory.State: %+v, err=%v", customTags, err)
+	}
+
+	// 3. Idempotent SeederRunner
+	seedRuns := 0
+	runner := store.NewSeederRunner(db).Register("2026_seed_default_tags", func(ctx context.Context, db *store.DB) error {
+		seedRuns++
+		return store.Model[ORMTag](db).Create(ctx, &ORMTag{Name: "seeded-production"})
+	})
+	n1, err := runner.Run(ctx)
+	if err != nil || n1 != 1 || seedRuns != 1 {
+		t.Fatalf("first SeederRunner.Run: n=%d runs=%d err=%v", n1, seedRuns, err)
+	}
+	n2, err := runner.Run(ctx)
+	if err != nil || n2 != 0 || seedRuns != 1 {
+		t.Fatalf("second SeederRunner.Run (idempotent): n=%d runs=%d err=%v", n2, seedRuns, err)
+	}
+}
+
