@@ -3,6 +3,8 @@ package view_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -118,5 +120,80 @@ func TestViewEngineEscapingLayoutsFragmentsAndFingerprintedAssets(t *testing.T) 
 	assets.ServeHTTP(jsRec, httptest.NewRequest(http.MethodGet, jsPath, nil))
 	if jsRec.Code != http.StatusOK || !strings.Contains(jsRec.Body.String(), "startViewTransition") || !strings.Contains(jsRec.Body.String(), "data-raw-form") {
 		t.Errorf("rawgo.js missing progressive fragment swap runtime")
+	}
+}
+
+func TestReactiveIsomorphicStateImportMapAndModuleDirHandler(t *testing.T) {
+	// 1. StateSerializer contract: escapes <, U+2028, U+2029 and strips prototype-pollution keys
+	scriptHTML, err := view.ReactiveStateScript(
+		map[string]any{
+			"xss":       "</script><script>alert(1)</script>",
+			"__proto__": "polluted",
+		},
+		map[string]any{
+			"totalIncidents":    3,
+			"criticalIncidents": 1,
+		},
+		[]view.HydrationBoundary{
+			{
+				ID:     "incident-table-island",
+				Policy: "visible",
+				Props:  map[string]any{"pageSize": 20},
+			},
+		},
+		"rawgo-test-v1",
+	)
+	if err != nil {
+		t.Fatalf("ReactiveStateScript: %v", err)
+	}
+	str := string(scriptHTML)
+	if strings.Contains(str, "</script><script>") {
+		t.Fatalf("ReactiveStateScript failed to escape </script>: %s", str)
+	}
+	if !strings.Contains(str, `id="__RAWNODE_STATE__"`) || !strings.Contains(str, `"totalIncidents":3`) || !strings.Contains(str, `"incident-table-island"`) {
+		t.Errorf("unexpected ReactiveStateScript output: %s", str)
+	}
+	if strings.Contains(str, "__proto__") {
+		t.Errorf("expected __proto__ key to be stripped: %s", str)
+	}
+
+	// 2. ImportMap & CSP SHA-256 hash
+	im := string(view.ReactiveImportMap("/reactive"))
+	if !strings.Contains(im, `"@rawgo/reactive":"/reactive/index.js"`) || !strings.Contains(im, `"@rawgo/reactive/reactivity":"/reactive/libs/reactivity.js"`) {
+		t.Errorf("unexpected importmap: %s", im)
+	}
+	cspHash := view.ReactiveImportMapCSPHash("/reactive")
+	if !strings.HasPrefix(cspHash, "'sha256-") {
+		t.Errorf("unexpected CSP hash: %s", cspHash)
+	}
+
+	// 3. NewModuleDirHandler serves .js with ETag/304 and blocks path traversal & hidden files
+	modDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(modDir, "index.js"), []byte("export const version = '2.1.0';\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(modDir, ".secret.js"), []byte("secret"), 0o600)
+
+	h := view.NewModuleDirHandler(modDir, "/reactive")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/reactive/index.js", nil))
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") {
+		t.Fatalf("GET /reactive/index.js status=%d content-type=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	// Conditional ETag 304
+	condReq := httptest.NewRequest(http.MethodGet, "/reactive/index.js", nil)
+	condReq.Header.Set("If-None-Match", rec.Header().Get("ETag"))
+	condRec := httptest.NewRecorder()
+	h.ServeHTTP(condRec, condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Errorf("expected 304 Not Modified, got %d", condRec.Code)
+	}
+
+	// Traversal & dotfile blocked with 403
+	for _, bad := range []string{"/reactive/../index.js", "/reactive/.secret.js"} {
+		badRec := httptest.NewRecorder()
+		h.ServeHTTP(badRec, httptest.NewRequest(http.MethodGet, bad, nil))
+		if badRec.Code != http.StatusForbidden {
+			t.Errorf("GET %s status=%d, want 403", bad, badRec.Code)
+		}
 	}
 }

@@ -1,0 +1,307 @@
+{
+  "name": "@rawgo/reactive",
+  "version": "2.1.0",
+  "description": "RawGo Reactive: zero-dependency JavaScript reactivity, MVC, routing, data, rendering, SSR, hydration and optional Live/Studio capabilities",
+  "type": "module",
+  "sideEffects": true,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "main": "./index.js",
+  "module": "./index.js",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    },
+    "./browser": {
+      "types": "./types/index.d.ts",
+      "import": "./browser.js",
+      "default": "./browser.js"
+    },
+    "./server": {
+      "types": "./types/server.d.ts",
+      "import": "./server.js",
+      "default": "./server.js"
+    },
+    "./runtime": {
+      "types": "./types/runtime-entry.d.ts",
+      "import": "./runtime/index.js",
+      "default": "./runtime/index.js"
+    },
+    "./reactivity": {
+      "types": "./types/reactivity.d.ts",
+      "import": "./libs/reactivity.js",
+      "default": "./libs/reactivity.js"
+    },
+    "./router": {
+      "types": "./types/router.d.ts",
+      "import": "./router/enterprise.js",
+      "default": "./router/enterprise.js"
+    },
+    "./router/enterprise": {
+      "types": "./types/router.d.ts",
+      "import": "./router/enterprise.js",
+      "default": "./router/enterprise.js"
+    },
+    "./components": {
+      "types": "./types/components.d.ts",
+      "import": "./components/index.js",
+      "default": "./components/index.js"
+    },
+    "./component": {
+      "types": "./types/component.d.ts",
+      "import": "./component/index.js",
+      "default": "./component/index.js"
+    },
+    "./directives": {
+      "types": "./types/directives.d.ts",
+      "import": "./directives/directives.js",
+      "default": "./directives/directives.js"
+    },
+    "./assets": {
+      "types": "./types/assets.d.ts",
+      "import": "./assets/index.js",
+      "default": "./assets/index.js"
+    },
+    "./pages": {
+      "types": "./types/pages.d.ts",
+      "import": "./pages/index.js",
+      "default": "./pages/index.js"
+    },
+    "./security": {
+      "types": "./types/security.d.ts",
+      "import": "./security/index.js",
+      "default": "./security/index.js"
+    },
+    "./observability": {
+      "types": "./types/observability.d.ts",
+      "import": "./observability/index.js",
+      "default": "./observability/index.js"
+    },
+    "./testing": {
+      "types": "./types/testing.d.ts",
+      "import": "./testing/index.js",
+      "default": "./testing/index.js"
+    },
+    "./diagnostics": {
+      "types": "./types/diagnostics.d.ts",
+      "import": "./diagnostics/index.js",
+      "default": "./diagnostics/index.js"
+    },
+    "./data": {
+      "types": "./types/data.d.ts",
+      "import": "./data/index.js",
+      "default": "./data/index.js"
+    },
+    "./live": {
+      "types": "./types/live.d.ts",
+      "import": "./live/index.js",
+      "default": "./live/index.js"
+    },
+    "./rendering": {
+      "types": "./types/rendering.d.ts",
+      "import": "./rendering/index.js",
+      "default": "./rendering/index.js"
+    },
+    "./compat": {
+      "types": "./types/compat.d.ts",
+      "import": "./compat/index.js",
+      "default": "./compat/index.js"
+    },
+    "./legacy": {
+      "types": "./types/legacy.d.ts",
+      "import": "./compat/v1/index.js",
+      "default": "./compat/v1/index.js"
+    },
+    "./package.json": "./package.json",
+    "./router/legacy": {
+      "types": "./types/legacy-router.d.ts",
+      "import": "./router/router.js",
+      "default": "./router/router.js"
+    },
+    "./lifecycle": {
+      "types": "./types/lifecycle.d.ts",
+      "import": "./lifecycle/index.js",
+      "default": "./lifecycle/index.js"
+    },
+    "./scheduler": {
+      "types": "./types/scheduler.d.ts",
+      "import": "./scheduler/index.js",
+      "default": "./scheduler/index.js"
+    },
+    "./plugins": {
+      "types": "./types/plugins.d.ts",
+      "import": "./plugins/index.js",
+      "default": "./plugins/index.js"
+    },
+    "./hydration": {
+      "types": "./types/hydration.d.ts",
+      "import": "./hydration/index.js",
+      "default": "./hydration/index.js"
+    },
+    "./ssr": {
+      "types": "./types/ssr.d.ts",
+      "import": "./ssr/index.js",
+      "default": "./ssr/index.js"
+    },
+    "./data/*": "./data/*",
+    "./live/*": "./live/*",
+    "./rendering/*": "./rendering/*",
+    "./*": "./*",
+    "./mvc": {
+      "types": "./types/mvc.d.ts",
+      "import": "./core/mvc.js",
+      "default": "./core/mvc.js"
+    },
+    "./core": {
+      "types": "./types/mvc.d.ts",
+      "import": "./core/mvc.js",
+      "default": "./core/mvc.js"
+    },
+    "./studio": {
+      "types": "./types/studio.d.ts",
+      "import": "./studio/index.js",
+      "default": "./studio/index.js"
+    },
+    "./isomorphic/server": {
+      "types": "./types/isomorphic-server.d.ts",
+      "import": "./isomorphic/server/createBladeSsrRenderer.js",
+      "default": "./isomorphic/server/createBladeSsrRenderer.js"
+    },
+    "./isomorphic/client": {
+      "types": "./types/isomorphic-client.d.ts",
+      "import": "./isomorphic/hydrateBladeView.js",
+      "default": "./isomorphic/hydrateBladeView.js"
+    },
+    "./isomorphic/boot": {
+      "types": "./types/boot.d.ts",
+      "import": "./isomorphic/client/boot.js",
+      "default": "./isomorphic/client/boot.js"
+    },
+    "./provider": {
+      "types": "./types/provider.d.ts",
+      "import": "./providers/RouteServiceProvider.js",
+      "default": "./providers/RouteServiceProvider.js"
+    },
+    "./mvc/browser": {
+      "types": "./types/mvc-browser.d.ts",
+      "import": "./core/index.js",
+      "default": "./core/index.js"
+    },
+    "./compiler": {
+      "types": "./types/compiler.d.ts",
+      "import": "./compiler/Compiler.js",
+      "default": "./compiler/Compiler.js"
+    },
+    "./parser": {
+      "types": "./types/parser.d.ts",
+      "import": "./parser/index.js",
+      "default": "./parser/index.js"
+    }
+  },
+  "scripts": {
+    "check": "node tools/check-source.js && node tools/check-exports.js && node tools/check-zero-deps.js",
+    "check:types": "node tools/check-types.js",
+    "test": "node tools/run-tests.js",
+    "doctor": "node tools/doctor.js",
+    "manifest": "node tools/build-manifest.js",
+    "prepack": "npm run build && npm test",
+    "check:consumer": "node tools/check-package-consumer.js",
+    "test:enterprise": "node --test tests/enterprise/*.test.js tests/security/*.test.js tests/contract/*.test.js",
+    "validate": "npm run check && npm test && node tools/check-declarations.js && npm run doctor",
+    "release:prepare": "npm run validate && npm run build && npm run check:consumer",
+    "prepublishOnly": "npm run validate && npm run build",
+    "build": "node tools/check-source.js && node tools/check-exports.js && node tools/check-zero-deps.js && node tools/check-declarations.js && node tools/build-manifest.js"
+  },
+  "dependencies": {},
+  "optionalDependencies": {},
+  "peerDependencies": {},
+  "imports": {
+    "#reactive/data": "./data/index.js",
+    "#reactive/data/*": "./data/*.js",
+    "#reactive/live": "./live/index.js",
+    "#reactive/live/*": "./live/*.js",
+    "#reactive/rendering": "./rendering/index.js",
+    "#reactive/rendering/*": "./rendering/*.js"
+  },
+  "keywords": [
+    "rawnode",
+    "reactive",
+    "signals",
+    "frontend",
+    "spa",
+    "ssr",
+    "hydration",
+    "isomorphic",
+    "zero-dependency",
+    "enterprise"
+  ],
+  "homepage": "https://firstprinciplelab.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rawnode/reactive.git",
+    "directory": "package"
+  },
+  "bugs": {
+    "url": "https://github.com/rawnode/reactive/issues"
+  },
+  "license": "Apache-2.0",
+  "author": "Ericson Weah <ericson.weah@firstprinciplelab.org>",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "assets",
+    "compat",
+    "compiler",
+    "component",
+    "components",
+    "core",
+    "data",
+    "diagnostics",
+    "directives",
+    "dist",
+    "hydration",
+    "internal",
+    "isomorphic",
+    "libs",
+    "lifecycle",
+    "live",
+    "observability",
+    "pages",
+    "parser",
+    "plugins",
+    "providers",
+    "renderer",
+    "rendering",
+    "router",
+    "runtime",
+    "scheduler",
+    "scripts",
+    "security",
+    "ssr",
+    "testing",
+    "types",
+    "browser.js",
+    "server.js",
+    "index.js",
+    "README.md",
+    "UPGRADE.md",
+    "COMPATIBILITY.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "MANIFEST.json",
+    "docs",
+    "studio",
+    "src",
+    "index.html",
+    "tools",
+    "tests",
+    "tsconfig.types.json",
+    "NOTICE.md",
+    "examples"
+  ]
+}

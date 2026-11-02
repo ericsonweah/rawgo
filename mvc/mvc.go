@@ -4,12 +4,15 @@ package mvc
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -68,11 +71,26 @@ type OperationFunc func(ctx context.Context, app *App, input map[string]any) (an
 type Options struct {
 	Config            *config.Config
 	DataDir           string
+	ReactiveDir       string
 	LogWriter         io.Writer
 	PrincipalResolver PrincipalResolver
 	TemplateFuncs     template.FuncMap
 	EnableRateLimit   bool
 	RateLimitPerMin   int
+}
+
+// LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
+type LiveEnvelope struct {
+	Version     int    `json:"version"`
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	ComponentID string `json:"componentId,omitempty"`
+	Generation  *int   `json:"generation,omitempty"`
+	Sequence    uint64 `json:"sequence,omitempty"`
+	AckID       string `json:"ackId,omitempty"`
+	Timestamp   int64  `json:"timestamp"`
+	TraceID     string `json:"traceId,omitempty"`
+	Payload     any    `json:"payload"`
 }
 
 // App is an integrated RawGo MVC application instance with explicit resource ownership
@@ -379,7 +397,10 @@ func New(opts Options) (*App, error) {
 
 	// Assemble standard MVC middleware stack on Router
 	rt.Use(observe.HTTPMiddleware(logger, metrics))
-	rt.Use(security.SecurityHeadersMiddleware(security.SecurityHeadersOptions{}))
+	defaultCSP := "default-src 'self'; script-src 'self' " + view.ReactiveImportMapCSPHash("/reactive") + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	rt.Use(security.SecurityHeadersMiddleware(security.SecurityHeadersOptions{
+		ContentSecurityPolicy: defaultCSP,
+	}))
 	if opts.EnableRateLimit {
 		rt.Use(limiter.Middleware)
 	}
@@ -387,13 +408,53 @@ func New(opts Options) (*App, error) {
 	rt.Use(app.sessionAndBearerAuthMiddleware)
 	rt.Use(csrf.Middleware)
 
-	// Mount built-in static assets, health probe, metrics, and SSE stream endpoints
+	// Mount built-in static assets, @rawgo/reactive ESM runtime, health probe, metrics, and SSE stream endpoints
 	rt.Mount("/assets", assets)
+	if reactiveDir := resolveReactiveDir(opts.ReactiveDir); reactiveDir != "" {
+		rt.Mount("/reactive", view.NewModuleDirHandler(reactiveDir, "/reactive"))
+	}
 	rt.Handle(http.MethodGet, "/healthz", health.Handler()).Name("system.health")
 	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
 	rt.Handle(http.MethodGet, "/events/stream", rtBroker).Name("realtime.stream")
 
 	return app, nil
+}
+
+func resolveReactiveDir(explicit string) string {
+	candidates := []string{explicit, "frontend/reactive", "../frontend/reactive", "../../frontend/reactive"}
+	for _, c := range candidates {
+		if strings.TrimSpace(c) == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(c, "index.js")); err == nil && !info.IsDir() {
+			if abs, err := filepath.Abs(c); err == nil {
+				return abs
+			}
+			return c
+		}
+	}
+	return ""
+}
+
+// PublishLiveEnvelope publishes a @rawgo/reactive LiveProtocol v2 envelope to topic over the SSE broker,
+// propagating the active W3C TraceID if present in ctx.
+func (app *App) PublishLiveEnvelope(ctx context.Context, topic, eventType, componentID string, payload any) (int, error) {
+	var idBytes [8]byte
+	_, _ = rand.Read(idBytes[:])
+	var traceID string
+	if tc, ok := observe.TraceContextFromContext(ctx); ok {
+		traceID = tc.TraceID
+	}
+	env := LiveEnvelope{
+		Version:     2,
+		ID:          "live_" + hex.EncodeToString(idBytes[:]),
+		Type:        eventType,
+		ComponentID: componentID,
+		Timestamp:   time.Now().UTC().UnixMilli(),
+		TraceID:     traceID,
+		Payload:     payload,
+	}
+	return app.Realtime.Publish(topic, eventType, env)
 }
 
 // SetPrincipalResolver sets the function used by the authentication middleware to load

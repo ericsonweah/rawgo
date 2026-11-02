@@ -36,13 +36,15 @@ RawGo/
 │   ├── router/       # Radix/segment HTTP router, groups, middleware, named URLs & method spoofing
 │   ├── store/        # Durable ACID WAL transactional document/table store & schema migrations
 │   ├── cache/        # Concurrent TTL cache, tag/prefix invalidation & singleflight Remember
-│   ├── view/         # Server-rendered html/template engine, form helpers, hashed assets & rawgo.js/css
+│   ├── view/         # Server-rendered html/template engine, form helpers, hashed assets & @rawgo/reactive bridge
 │   ├── queue/        # Durable & in-memory background job queue, retry worker pool & scheduler
 │   ├── event/        # Priority-ordered sync/async event bus with lifecycle management
 │   ├── realtime/     # Native Server-Sent Events (SSE) broker with auth, replay & slow-client bounds
 │   ├── mail/         # RFC 5322/MIME composer, native SMTP client & local SMTP test server fixture
 │   ├── notify/       # Multi-channel notification dispatcher & durable per-user notification inbox
 │   └── storage/      # Contained multipart file uploads, MIME sniffing, SHA-256 & authorized streaming
+├── frontend/
+│   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
 ├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
 └── examples/
     ├── standalone-showcase/  # Ordinary Go app consuming primitives directly without MVC

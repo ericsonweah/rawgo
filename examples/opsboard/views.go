@@ -12,6 +12,7 @@ func registerTemplates(eng *view.Engine) error {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{.Title}}</title>
   <link rel="stylesheet" href="{{asset "rawgo.css"}}">
+  {{reactiveImportMap}}
 </head>
 <body>
   <header class="raw-nav">
@@ -51,6 +52,7 @@ func registerTemplates(eng *view.Engine) error {
   </dialog>
 
   <script src="{{asset "rawgo.js"}}" defer></script>
+  <script type="module" src="{{asset "rawgo-reactive.js"}}"></script>
 </body>
 </html>`)
 
@@ -166,18 +168,19 @@ func registerTemplates(eng *view.Engine) error {
 	}
 
 	return eng.RegisterPage("dashboard/index", `
-<div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:1rem; margin-block-end:1.25rem;">
+{{reactiveState .Data.ReactiveState .Data.ReactiveSignals}}
+<div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:1rem; margin-block-end:1.25rem;" data-rn-hydrate="opsboard-stats">
   <div class="raw-card" style="margin:0;">
     <div>Total Incidents</div>
-    <strong style="font-size:1.75rem;" id="stat-total-incidents">{{.Data.Stats.TotalIncidents}}</strong>
+    <strong style="font-size:1.75rem;" data-rn-signal="totalIncidents" id="stat-total-incidents">{{.Data.Stats.TotalIncidents}}</strong>
   </div>
   <div class="raw-card" style="margin:0;">
     <div>Critical Incidents</div>
-    <strong style="font-size:1.75rem; color:var(--raw-danger);" id="stat-critical-incidents">{{.Data.Stats.CriticalIncidents}}</strong>
+    <strong style="font-size:1.75rem; color:var(--raw-danger);" data-rn-signal="criticalIncidents" id="stat-critical-incidents">{{.Data.Stats.CriticalIncidents}}</strong>
   </div>
   <div class="raw-card" style="margin:0;">
     <div>Generated Digest Exports</div>
-    <strong style="font-size:1.75rem;" id="stat-total-exports">{{.Data.Stats.TotalExports}}</strong>
+    <strong style="font-size:1.75rem;" data-rn-signal="totalExports" id="stat-total-exports">{{.Data.Stats.TotalExports}}</strong>
   </div>
   <div class="raw-card" style="margin:0;" data-raw-sse="/events/stream?topic=incidents">
     <div>Live Realtime Feed (<span data-raw-sse-status>Ready</span>)</div>
@@ -185,8 +188,21 @@ func registerTemplates(eng *view.Engine) error {
   </div>
 </div>
 
-<section class="raw-card">
-  <h2>Active Incidents</h2>
+<section class="raw-card" data-rn-directives>
+  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:1rem; margin-block-end:1rem;">
+    <h2 style="margin:0;">Active Incidents (<span id="incident-visible-count">{{len .Data.Incidents}}</span>)</h2>
+    <div style="min-inline-size:260px;">
+      <label for="incident-live-filter" class="hint" style="margin:0 0 0.25rem 0;">Instant Reactive Filter (@rawgo/reactive signal)</label>
+      <input
+        type="search"
+        id="incident-live-filter"
+        placeholder="Filter by title, severity, status..."
+        data-rn-filter-input="tr[data-rn-incident-row]"
+        data-rn-filter-count="#incident-visible-count"
+        autocomplete="off"
+      >
+    </div>
+  </div>
   <div tabindex="0" role="region" aria-labelledby="incidents-table-caption" class="table-wrapper">
     <table style="--label-2: 'Severity'; --label-3: 'Status'; --label-4: 'SLA Tier';">
       <caption id="incidents-table-caption" style="text-align:start; padding:0.75rem 1rem; font-weight:600;">Current operational incidents across services</caption>
@@ -201,7 +217,7 @@ func registerTemplates(eng *view.Engine) error {
       </thead>
       <tbody>
         {{range .Data.Incidents}}
-          <tr>
+          <tr data-rn-incident-row data-rn-filter-text="{{index . "title"}} {{index . "severity"}} {{index . "status"}} {{index . "sla_tier"}}">
             <th scope="row">{{index . "title"}} <div class="hint">{{index . "summary"}}</div></th>
             <td><strong>{{index . "severity"}}</strong></td>
             <td>{{index . "status"}}</td>

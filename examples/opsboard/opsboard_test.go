@@ -438,6 +438,19 @@ func TestFullStackEndToEndAndNegativePathMatrix(t *testing.T) {
 	if anonTampered.Code != http.StatusForbidden {
 		t.Errorf("tampered pre-signed URL status=%d, want 403", anonTampered.Code)
 	}
+
+	// 15. @rawgo/reactive Isomorphic Frontend Integration: ESM module serving, ImportMap & #__RAWNODE_STATE__
+	if !strings.Contains(dashAfterExport.Body, `<script type="importmap">`) || !strings.Contains(dashAfterExport.Body, `id="__RAWNODE_STATE__"`) {
+		t.Errorf("dashboard missing @rawgo/reactive importmap or #__RAWNODE_STATE__ envelope")
+	}
+	reactiveIdx := anonClient.Get("/reactive/index.js")
+	if reactiveIdx.Code != http.StatusOK || !strings.HasPrefix(reactiveIdx.Headers.Get("Content-Type"), "text/javascript") || !strings.Contains(reactiveIdx.Body, "createReactiveRuntime") {
+		t.Errorf("GET /reactive/index.js failed: code=%d ct=%q", reactiveIdx.Code, reactiveIdx.Headers.Get("Content-Type"))
+	}
+	reactiveSignals := anonClient.Get("/reactive/libs/reactivity.js")
+	if reactiveSignals.Code != http.StatusOK || !strings.Contains(reactiveSignals.Body, "export function signal") {
+		t.Errorf("GET /reactive/libs/reactivity.js failed: code=%d", reactiveSignals.Code)
+	}
 }
 
 func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {

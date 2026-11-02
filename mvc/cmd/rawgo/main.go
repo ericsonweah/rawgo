@@ -420,7 +420,30 @@ func cmdAudit(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	fmt.Fprintf(stdout, "audit PASSED: %saudit PASSED: secret redaction verified, 5 HTTP security header defaults verified, %d handoff files verified unmodified.\n",
-		depBuf.String(), handoffChecked)
+	// 5. Frontend @rawgo/reactive zero-dependency audit (if frontend/reactive/package.json exists)
+	reactivePkgPath := filepath.Join(absRoot, "frontend", "reactive", "package.json")
+	reactiveStatus := "not present"
+	if rawPkg, err := os.ReadFile(reactivePkgPath); err == nil {
+		var pkg struct {
+			Name                 string            `json:"name"`
+			Version              string            `json:"version"`
+			Dependencies         map[string]string `json:"dependencies"`
+			DevDependencies      map[string]string `json:"devDependencies"`
+			PeerDependencies     map[string]string `json:"peerDependencies"`
+			OptionalDependencies map[string]string `json:"optionalDependencies"`
+		}
+		if err := json.Unmarshal(rawPkg, &pkg); err != nil {
+			fmt.Fprintf(stderr, "audit FAILED: invalid frontend/reactive/package.json: %v\n", err)
+			return 1
+		}
+		if len(pkg.Dependencies)+len(pkg.DevDependencies)+len(pkg.PeerDependencies)+len(pkg.OptionalDependencies) > 0 {
+			fmt.Fprintf(stderr, "audit FAILED: frontend/reactive/package.json has non-zero npm dependencies\n")
+			return 1
+		}
+		reactiveStatus = fmt.Sprintf("%s@%s (0 npm deps)", pkg.Name, pkg.Version)
+	}
+
+	fmt.Fprintf(stdout, "audit PASSED: %saudit PASSED: secret redaction verified, 5 HTTP security header defaults verified, %d handoff files verified unmodified, frontend=%s.\n",
+		depBuf.String(), handoffChecked, reactiveStatus)
 	return 0
 }

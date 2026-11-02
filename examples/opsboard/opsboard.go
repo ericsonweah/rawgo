@@ -517,6 +517,15 @@ func registerRoutes(app *mvc.App) {
 			"Incidents":     incidents,
 			"Notifications": notifications,
 			"Files":         files,
+			"ReactiveState": map[string]any{
+				"view": "dashboard/index",
+				"user": p.Username,
+			},
+			"ReactiveSignals": map[string]any{
+				"totalIncidents":    stats.TotalIncidents,
+				"criticalIncidents": stats.CriticalIncidents,
+				"totalExports":      stats.TotalExports,
+			},
 		}, nil, nil)
 	}).Name("dashboard")
 

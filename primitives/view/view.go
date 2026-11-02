@@ -6,17 +6,21 @@ package view
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ErrTemplateNotFound indicates the requested page template has not been registered.
@@ -66,6 +70,7 @@ func NewAssetManager(urlPrefix string) *AssetManager {
 	}
 	_ = am.Register("rawgo.css", "text/css; charset=utf-8", []byte(BuiltinCSS))
 	_ = am.Register("rawgo.js", "application/javascript; charset=utf-8", []byte(BuiltinJS))
+	_ = am.Register("rawgo-reactive.js", "text/javascript; charset=utf-8", []byte(BuiltinReactiveBootJS))
 	return am
 }
 
@@ -249,6 +254,16 @@ func (e *Engine) defaultFuncs() template.FuncMap {
 				return template.HTMLAttr(`aria-invalid="true"`)
 			}
 			return ""
+		},
+		"reactiveImportMap": func() template.HTML {
+			return ReactiveImportMap("/reactive")
+		},
+		"reactiveState": func(state map[string]any, signals map[string]any) template.HTML {
+			script, err := ReactiveStateScript(state, signals, nil, "rawgo-v1")
+			if err != nil {
+				return ""
+			}
+			return script
 		},
 	}
 }
@@ -812,3 +827,333 @@ const BuiltinJS = `
   });
 })();
 `
+
+// BuiltinReactiveBootJS boots @rawgo/reactive in the browser from the server-serialized
+// #__RAWNODE_STATE__ JSON envelope, initializes scoped signals and HydrationRuntime
+// boundaries, binds declarative reactive signal/filter elements, and cleans up on pagehide.
+const BuiltinReactiveBootJS = `
+(async () => {
+  'use strict';
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+  const stateEl = document.getElementById('__RAWNODE_STATE__');
+  if (!stateEl) return;
+
+  let envelope = null;
+  try {
+    envelope = JSON.parse(stateEl.textContent || '{}');
+  } catch (err) {
+    console.warn('[RawGo Reactive] Failed to parse #__RAWNODE_STATE__:', err);
+    return;
+  }
+
+  const pageState = (envelope && envelope.state) ? envelope.state : {};
+  globalThis.__RAW_STATE__ = pageState;
+  globalThis.__RAWNODE_STATE_ENVELOPE__ = envelope;
+
+  try {
+    const Reactive = await import('@rawgo/reactive');
+    globalThis.RawnodeReactive = Reactive;
+
+    const runtime = Reactive.createReactiveRuntime({
+      profile: 'production',
+      buildId: envelope.buildId || 'rawgo-v1',
+      assets: { document }
+    });
+    await runtime.boot();
+
+    const signalsMap = new Map();
+    const initialSignals = pageState.signals || {};
+    for (const [name, val] of Object.entries(initialSignals)) {
+      if (name === '__proto__' || name === 'constructor' || name === 'prototype') continue;
+      const sig = runtime.signal(val, { name });
+      signalsMap.set(name, sig);
+    }
+
+    // Bind [data-rn-signal="name"] elements to live reactive signals
+    document.querySelectorAll('[data-rn-signal]').forEach((el) => {
+      const sigName = el.getAttribute('data-rn-signal');
+      if (!sigName) return;
+      let sig = signalsMap.get(sigName);
+      if (!sig) {
+        sig = runtime.signal(el.textContent || '', { name: sigName });
+        signalsMap.set(sigName, sig);
+      }
+      runtime.effect(() => {
+        const nextVal = String(sig());
+        if (el.textContent !== nextVal) {
+          el.textContent = nextVal;
+        }
+      });
+    });
+
+    // Bind reactive client filter inputs ([data-rn-filter-input="selector"]) using @rawgo/reactive signal + computed
+    document.querySelectorAll('[data-rn-filter-input]').forEach((inputEl) => {
+      const rowSelector = inputEl.getAttribute('data-rn-filter-input');
+      const countTargetSel = inputEl.getAttribute('data-rn-filter-count');
+      const countTarget = countTargetSel ? document.querySelector(countTargetSel) : null;
+      if (!rowSelector) return;
+
+      const querySig = runtime.signal(inputEl.value || '', { name: 'filterQuery' });
+      signalsMap.set('filterQuery', querySig);
+
+      inputEl.addEventListener('input', () => {
+        querySig.set(inputEl.value || '');
+      });
+
+      runtime.effect(() => {
+        const q = String(querySig() || '').trim().toLowerCase();
+        const rows = document.querySelectorAll(rowSelector);
+        let visibleCount = 0;
+        rows.forEach((row) => {
+          const text = (row.getAttribute('data-rn-filter-text') || row.textContent || '').toLowerCase();
+          const show = !q || text.includes(q);
+          row.hidden = !show;
+          if (show) visibleCount++;
+        });
+        if (countTarget) {
+          countTarget.textContent = String(visibleCount);
+        }
+      });
+    });
+
+    // Apply @rawgo/reactive directives on [data-rn-directives] subtrees
+    if (typeof Reactive.applyDirectivesTree === 'function') {
+      document.querySelectorAll('[data-rn-directives]').forEach((rootEl) => {
+        try {
+          Reactive.applyDirectivesTree(rootEl, pageState);
+        } catch (err) {
+          console.warn('[RawGo Reactive] Directive binding error:', err);
+        }
+      });
+    }
+
+    // Start HydrationRuntime if hydration boundaries exist in the envelope
+    let hydrationRuntime = null;
+    if (pageState.hydration && Array.isArray(pageState.hydration.boundaries) && pageState.hydration.boundaries.length > 0 && typeof Reactive.HydrationRuntime === 'function') {
+      hydrationRuntime = new Reactive.HydrationRuntime({
+        runtime,
+        manifest: pageState.hydration,
+        root: document,
+        strictBuildId: false
+      });
+      await hydrationRuntime.start();
+    }
+
+    document.documentElement.setAttribute('data-rawgo-reactive', 'ready');
+    globalThis.RawGoReactive = { runtime, Reactive, signals: signalsMap, hydration: hydrationRuntime };
+
+    window.addEventListener('pagehide', () => {
+      if (hydrationRuntime) void hydrationRuntime.close();
+      void runtime.close();
+    }, { once: true });
+  } catch (err) {
+    console.warn('[RawGo Reactive] Bootstrap skipped or failed:', err);
+  }
+})();
+`
+
+// HydrationBoundary describes a progressive island hydration region matching
+// @rawgo/reactive's HydrationManifest contract.
+type HydrationBoundary struct {
+	ID           string         `json:"id"`
+	Selector     string         `json:"selector"`
+	Module       string         `json:"module,omitempty"`
+	Component    string         `json:"component,omitempty"`
+	Props        map[string]any `json:"props,omitempty"`
+	State        any            `json:"state,omitempty"`
+	Policy       string         `json:"policy"`
+	Dependencies []string       `json:"dependencies"`
+	Media        string         `json:"media,omitempty"`
+	Metadata     map[string]any `json:"metadata,omitempty"`
+}
+
+// HydrationManifestData matches @rawgo/reactive's HydrationManifest.toJSON() contract.
+type HydrationManifestData struct {
+	Version    int                 `json:"version"`
+	BuildID    string              `json:"buildId,omitempty"`
+	Boundaries []HydrationBoundary `json:"boundaries"`
+}
+
+// ReactiveStateEnvelope matches @rawgo/reactive's StateSerializer.serialize() contract
+// emitted inside <script type="application/json" id="__RAWNODE_STATE__">.
+type ReactiveStateEnvelope struct {
+	Version   int            `json:"version"`
+	BuildID   string         `json:"buildId,omitempty"`
+	CreatedAt int64          `json:"createdAt"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+	State     map[string]any `json:"state"`
+}
+
+// MaxReactiveStateBytes is the default 2 MiB maximum state payload size matching StateSerializer.js.
+const MaxReactiveStateBytes = 2 * 1024 * 1024
+
+// SerializeReactiveState serializes state, initial signals, and hydration boundaries into an
+// XSS-escaped JSON string compatible with @rawgo/reactive's StateSerializer.deserialize().
+func SerializeReactiveState(state map[string]any, signals map[string]any, boundaries []HydrationBoundary, buildID string) (string, error) {
+	if buildID == "" {
+		buildID = "rawgo-v1"
+	}
+	mergedState := make(map[string]any, len(state)+2)
+	for k, v := range state {
+		if k == "__proto__" || k == "constructor" || k == "prototype" {
+			continue
+		}
+		mergedState[k] = v
+	}
+	cleanSignals := make(map[string]any, len(signals))
+	for k, v := range signals {
+		if k == "__proto__" || k == "constructor" || k == "prototype" {
+			continue
+		}
+		cleanSignals[k] = v
+	}
+	mergedState["signals"] = cleanSignals
+	if boundaries == nil {
+		boundaries = []HydrationBoundary{}
+	}
+	for i := range boundaries {
+		if boundaries[i].Policy == "" {
+			boundaries[i].Policy = "immediate"
+		}
+		if boundaries[i].Selector == "" && boundaries[i].ID != "" {
+			boundaries[i].Selector = fmt.Sprintf(`[data-rn-hydrate=%q]`, boundaries[i].ID)
+		}
+		if boundaries[i].Dependencies == nil {
+			boundaries[i].Dependencies = []string{}
+		}
+	}
+	mergedState["hydration"] = HydrationManifestData{
+		Version:    1,
+		BuildID:    buildID,
+		Boundaries: boundaries,
+	}
+
+	env := ReactiveStateEnvelope{
+		Version:   1,
+		BuildID:   buildID,
+		CreatedAt: time.Now().UTC().UnixMilli(),
+		Metadata:  map[string]any{"engine": "rawgo-view"},
+		State:     mergedState,
+	}
+
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return "", err
+	}
+	// Escape <, U+2028, and U+2029 identically to @rawgo/reactive/ssr/StateSerializer.js
+	escaped := strings.ReplaceAll(string(raw), "<", `\u003c`)
+	escaped = strings.ReplaceAll(escaped, "\u2028", `\u2028`)
+	escaped = strings.ReplaceAll(escaped, "\u2029", `\u2029`)
+	if len(escaped) > MaxReactiveStateBytes {
+		return "", errors.New("view: SSR reactive state exceeds configured 2 MiB limit")
+	}
+	return escaped, nil
+}
+
+// ReactiveStateScript renders the <script type="application/json" id="__RAWNODE_STATE__"> element.
+func ReactiveStateScript(state map[string]any, signals map[string]any, boundaries []HydrationBoundary, buildID string) (template.HTML, error) {
+	serialized, err := SerializeReactiveState(state, signals, boundaries, buildID)
+	if err != nil {
+		return "", err
+	}
+	return template.HTML(`<script type="application/json" id="__RAWNODE_STATE__">` + serialized + `</script>`), nil
+}
+
+// ReactiveImportMapJSON returns the deterministic JSON body of the browser <script type="importmap">
+// mapping @rawgo/reactive and @rawnode/reactive specifiers to basePath (default "/reactive").
+func ReactiveImportMapJSON(basePath string) string {
+	base := "/" + strings.Trim(basePath, "/")
+	if base == "/" {
+		base = "/reactive"
+	}
+	return fmt.Sprintf(`{"imports":{"@rawgo/reactive":"%[1]s/index.js","@rawgo/reactive/":"%[1]s/","@rawgo/reactive/reactivity":"%[1]s/libs/reactivity.js","@rawgo/reactive/runtime":"%[1]s/runtime/index.js","@rawgo/reactive/hydration":"%[1]s/hydration/index.js","@rawgo/reactive/directives":"%[1]s/directives/directives.js","@rawgo/reactive/live":"%[1]s/live/index.js","@rawgo/reactive/router":"%[1]s/router/enterprise.js","@rawgo/reactive/ssr":"%[1]s/ssr/index.js","@rawgo/reactive/data":"%[1]s/data/index.js","@rawgo/reactive/components":"%[1]s/components/index.js","@rawnode/reactive":"%[1]s/index.js","@rawnode/reactive/":"%[1]s/","@rawnode/reactive/reactivity":"%[1]s/libs/reactivity.js","@rawnode/reactive/runtime":"%[1]s/runtime/index.js","@rawnode/reactive/hydration":"%[1]s/hydration/index.js","@rawnode/reactive/directives":"%[1]s/directives/directives.js","@rawnode/reactive/live":"%[1]s/live/index.js","#reactive/data":"%[1]s/data/index.js","#reactive/data/":"%[1]s/data/","#reactive/live":"%[1]s/live/index.js","#reactive/live/":"%[1]s/live/","#reactive/rendering":"%[1]s/rendering/index.js","#reactive/rendering/":"%[1]s/rendering/"}}`, base)
+}
+
+// ReactiveImportMap returns a <script type="importmap"> tag for @rawgo/reactive.
+func ReactiveImportMap(basePath string) template.HTML {
+	return template.HTML(`<script type="importmap">` + ReactiveImportMapJSON(basePath) + `</script>`)
+}
+
+// ReactiveImportMapCSPHash returns the "'sha256-...'" CSP source expression authorizing
+// the deterministic <script type="importmap"> emitted by ReactiveImportMap(basePath).
+func ReactiveImportMapCSPHash(basePath string) string {
+	sum := sha256.Sum256([]byte(ReactiveImportMapJSON(basePath)))
+	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+}
+
+// NewModuleDirHandler returns an http.Handler that safely serves ES modules (.js, .mjs, .json, .css)
+// from a local directory (such as frontend/reactive) mounted under urlPrefix (e.g. "/reactive"),
+// enforcing strict path-traversal containment, ETag caching, and X-Content-Type-Options: nosniff.
+func NewModuleDirHandler(dir string, urlPrefix string) http.Handler {
+	cleanDir := filepath.Clean(dir)
+	prefix := "/" + strings.Trim(urlPrefix, "/")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		rawPath := r.URL.Path
+		if strings.Contains(rawPath, "..") || strings.ContainsRune(rawPath, '\\') || strings.ContainsRune(rawPath, '\x00') {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		rel := strings.TrimPrefix(rawPath, prefix)
+		rel = strings.TrimPrefix(rel, "/")
+		if rel == "" {
+			rel = "index.js"
+		}
+		for _, seg := range strings.Split(rel, "/") {
+			if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		}
+		fullPath := filepath.Join(cleanDir, filepath.FromSlash(rel))
+		relCheck, err := filepath.Rel(cleanDir, fullPath)
+		if err != nil || strings.HasPrefix(relCheck, "..") {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		info, err := os.Stat(fullPath)
+		if err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		ext := strings.ToLower(filepath.Ext(fullPath))
+		var contentType string
+		switch ext {
+		case ".js", ".mjs":
+			contentType = "text/javascript; charset=utf-8"
+		case ".json":
+			contentType = "application/json; charset=utf-8"
+		case ".css":
+			contentType = "text/css; charset=utf-8"
+		case ".ts":
+			contentType = "text/plain; charset=utf-8"
+		default:
+			http.Error(w, "Forbidden file type", http.StatusForbidden)
+			return
+		}
+
+		data, err := os.ReadFile(fullPath)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		sum := sha256.Sum256(data)
+		etag := fmt.Sprintf(`"%s"`, hex.EncodeToString(sum[:8]))
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(data)
+		}
+	})
+}
