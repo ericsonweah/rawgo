@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -88,6 +89,17 @@ type Stats struct {
 
 // ObserverFunc receives lifecycle and telemetry notifications from a Cache instance.
 type ObserverFunc func(ctx context.Context, eventName string, meta map[string]any)
+
+// DistributedBackend defines a standard-library L2 storage and Pub/Sub coherence contract
+// so external distributed stores (such as rawgo-redis) can back Cache without package coupling.
+type DistributedBackend interface {
+	Get(ctx context.Context, key string) (value string, found bool, err error)
+	PTTL(ctx context.Context, key string) (time.Duration, error)
+	Set(ctx context.Context, key, value string, ttl time.Duration) error
+	Del(ctx context.Context, keys ...string) (int64, error)
+	Publish(ctx context.Context, channel, payload string) error
+	Subscribe(ctx context.Context, channel string, onMessage func(payload string)) (io.Closer, error)
+}
 
 // Options configures a multi-shard Cache instance.
 type Options struct {
@@ -217,10 +229,12 @@ type Cache struct {
 	tagKeys map[string]map[string]struct{}
 
 	// L2 Distributed Tiers
-	tierMu      sync.RWMutex
-	resp        *RESPClient
-	redisClient *RedisClient
-	redisSub    *RedisSubscription
+	tierMu        sync.RWMutex
+	resp          *RESPClient
+	redisClient   *RedisClient
+	redisSub      *RedisSubscription
+	distBackend   DistributedBackend
+	distSubCloser io.Closer
 
 	// Observer hook with fast atomic guard to avoid map allocations when unset
 	observerMu  sync.RWMutex
@@ -338,16 +352,42 @@ func (c *Cache) WithRedisEngine(engine *RedisEngine) *Cache {
 	return c.WithRedisTier(NewEmbeddedRedisClient(engine))
 }
 
+// WithDistributedBackend attaches any consumer-supplied DistributedBackend (such as an adapter
+// around rawgo.local/primitives/redis) as an L2 cache tier with wire Pub/Sub L1 invalidation coherence.
+func (c *Cache) WithDistributedBackend(backend DistributedBackend) *Cache {
+	c.tierMu.Lock()
+	if c.distSubCloser != nil {
+		_ = c.distSubCloser.Close()
+		c.distSubCloser = nil
+	}
+	c.distBackend = backend
+	if backend != nil {
+		if closer, err := backend.Subscribe(context.Background(), invalidationChannel, c.applyInvalidationPayload); err == nil {
+			c.distSubCloser = closer
+		}
+	}
+	c.tierMu.Unlock()
+	return c
+}
+
 // Close stops any active Pub/Sub invalidation subscription.
 func (c *Cache) Close() error {
 	c.tierMu.Lock()
 	defer c.tierMu.Unlock()
-	if c.redisSub != nil {
-		err := c.redisSub.Close()
-		c.redisSub = nil
-		return err
+	var firstErr error
+	if c.distSubCloser != nil {
+		if err := c.distSubCloser.Close(); err != nil {
+			firstErr = err
+		}
+		c.distSubCloser = nil
 	}
-	return nil
+	if c.redisSub != nil {
+		if err := c.redisSub.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		c.redisSub = nil
+	}
+	return firstErr
 }
 
 type invalidationPacket struct {
@@ -359,8 +399,9 @@ type invalidationPacket struct {
 func (c *Cache) publishCoherenceInvalidation(ctx context.Context, op, target string) {
 	c.tierMu.RLock()
 	rc := c.redisClient
+	dist := c.distBackend
 	c.tierMu.RUnlock()
-	if rc == nil {
+	if rc == nil && dist == nil {
 		return
 	}
 	pkt, err := json.Marshal(invalidationPacket{
@@ -371,43 +412,52 @@ func (c *Cache) publishCoherenceInvalidation(ctx context.Context, op, target str
 	if err != nil {
 		return
 	}
-	if rc.Engine() != nil {
-		rc.Engine().Publish(ctx, invalidationChannel, string(pkt))
-	} else {
-		_, _ = rc.Do(ctx, "PUBLISH", invalidationChannel, string(pkt))
+	if dist != nil {
+		_ = dist.Publish(ctx, invalidationChannel, string(pkt))
+	}
+	if rc != nil {
+		if rc.Engine() != nil {
+			rc.Engine().Publish(ctx, invalidationChannel, string(pkt))
+		} else {
+			_, _ = rc.Do(ctx, "PUBLISH", invalidationChannel, string(pkt))
+		}
 	}
 }
 
 func (c *Cache) listenInvalidationLoop(sub *RedisSubscription) {
 	for msg := range sub.C() {
-		var pkt invalidationPacket
-		if err := json.Unmarshal([]byte(msg.Payload), &pkt); err != nil {
-			continue
-		}
-		if pkt.Node == c.nodeID {
-			continue
-		}
-		switch pkt.Op {
-		case "key":
-			if c.deleteLocalOnly(pkt.Target) {
-				c.coherentEvicts.Add(1)
-				c.emitEvent(context.Background(), "cache.l1.coherent_evict", map[string]any{"op": "key", "target": pkt.Target})
-			}
-		case "prefix":
-			if n := c.invalidatePrefixLocalOnly(pkt.Target); n > 0 {
-				c.coherentEvicts.Add(int64(n))
-				c.emitEvent(context.Background(), "cache.l1.coherent_evict", map[string]any{"op": "prefix", "target": pkt.Target, "count": n})
-			}
-		case "tag":
-			if n := c.invalidateTagLocalOnly(pkt.Target); n > 0 {
-				c.coherentEvicts.Add(int64(n))
-				c.emitEvent(context.Background(), "cache.l1.coherent_evict", map[string]any{"op": "tag", "target": pkt.Target, "count": n})
-			}
-		case "flush":
-			c.flushLocalOnly()
+		c.applyInvalidationPayload(msg.Payload)
+	}
+}
+
+func (c *Cache) applyInvalidationPayload(rawPayload string) {
+	var pkt invalidationPacket
+	if err := json.Unmarshal([]byte(rawPayload), &pkt); err != nil {
+		return
+	}
+	if pkt.Node == c.nodeID {
+		return
+	}
+	switch pkt.Op {
+	case "key":
+		if c.deleteLocalOnly(pkt.Target) {
 			c.coherentEvicts.Add(1)
-			c.emitEvent(context.Background(), "cache.l1.coherent_evict", map[string]any{"op": "flush"})
+			c.emitEvent(context.Background(), "cache.l1.coherent_evict", map[string]any{"op": "key", "target": pkt.Target})
 		}
+	case "prefix":
+		if n := c.invalidatePrefixLocalOnly(pkt.Target); n > 0 {
+			c.coherentEvicts.Add(int64(n))
+			c.emitEvent(context.Background(), "cache.l1.coherent_evict", map[string]any{"op": "prefix", "target": pkt.Target, "count": n})
+		}
+	case "tag":
+		if n := c.invalidateTagLocalOnly(pkt.Target); n > 0 {
+			c.coherentEvicts.Add(int64(n))
+			c.emitEvent(context.Background(), "cache.l1.coherent_evict", map[string]any{"op": "tag", "target": pkt.Target, "count": n})
+		}
+	case "flush":
+		c.flushLocalOnly()
+		c.coherentEvicts.Add(1)
+		c.emitEvent(context.Background(), "cache.l1.coherent_evict", map[string]any{"op": "flush"})
 	}
 }
 
@@ -558,9 +608,28 @@ func (c *Cache) Get(ctx context.Context, key string) (any, bool, error) {
 
 func (c *Cache) fetchAndPromoteFromL2(ctx context.Context, key string) (any, bool, error) {
 	c.tierMu.RLock()
+	dist := c.distBackend
 	rc := c.redisClient
 	resp := c.resp
 	c.tierMu.RUnlock()
+
+	if dist != nil {
+		raw, found, err := dist.Get(ctx, key)
+		if err == nil && found {
+			val, tags := decodeL2Value(raw)
+			ttl := 30 * time.Second
+			if dttl, perr := dist.PTTL(ctx, key); perr == nil && dttl > 0 {
+				ttl = dttl
+			}
+			c.setLocalOnly(key, val, ttl, 0, tags)
+			c.l2Promotions.Add(1)
+			c.hits.Add(1)
+			if c.hasObserver.Load() {
+				c.emitEvent(ctx, "cache.hit", map[string]any{"key": key, "tier": "l2_distributed", "promoted": true})
+			}
+			return val, true, nil
+		}
+	}
 
 	if rc != nil {
 		raw, found, err := rc.Get(ctx, key)
@@ -724,17 +793,27 @@ func (c *Cache) SetWithStale(ctx context.Context, key string, value any, freshTT
 	c.setLocalOnly(key, value, freshTTL, staleTTL, clean)
 
 	c.tierMu.RLock()
+	dist := c.distBackend
 	rc := c.redisClient
 	resp := c.resp
 	c.tierMu.RUnlock()
 
 	totalL2TTL := freshTTL + staleTTL
+	if dist != nil {
+		encoded := encodeL2Value(value, clean)
+		if err := dist.Set(ctx, key, encoded, totalL2TTL); err != nil {
+			return err
+		}
+		c.publishCoherenceInvalidation(ctx, "key", key)
+	}
 	if rc != nil {
 		encoded := encodeL2Value(value, clean)
 		if err := rc.Set(ctx, key, encoded, totalL2TTL); err != nil {
 			return err
 		}
-		c.publishCoherenceInvalidation(ctx, "key", key)
+		if dist == nil {
+			c.publishCoherenceInvalidation(ctx, "key", key)
+		}
 	}
 	if resp != nil {
 		encoded := encodeL2Value(value, clean)
@@ -875,15 +954,24 @@ func (c *Cache) Delete(ctx context.Context, key string) error {
 	existed := c.deleteLocalOnly(key)
 
 	c.tierMu.RLock()
+	dist := c.distBackend
 	rc := c.redisClient
 	resp := c.resp
 	c.tierMu.RUnlock()
 
+	if dist != nil {
+		if n, _ := dist.Del(ctx, key); n > 0 {
+			existed = true
+		}
+		c.publishCoherenceInvalidation(ctx, "key", key)
+	}
 	if rc != nil {
 		if n, _ := rc.Del(ctx, key); n > 0 {
 			existed = true
 		}
-		c.publishCoherenceInvalidation(ctx, "key", key)
+		if dist == nil {
+			c.publishCoherenceInvalidation(ctx, "key", key)
+		}
 	}
 	if resp != nil {
 		if n, _ := resp.Del(ctx, key); n > 0 {
@@ -947,15 +1035,20 @@ func (c *Cache) InvalidatePrefix(ctx context.Context, prefix string) (int, error
 }
 
 func (c *Cache) invalidateTagLocalOnly(tag string) int {
+	n, _ := c.invalidateTagLocalKeys(tag)
+	return n
+}
+
+func (c *Cache) invalidateTagLocalKeys(tag string) (int, []string) {
 	tag = strings.TrimSpace(tag)
 	if tag == "" {
-		return 0
+		return 0, nil
 	}
 	c.tagMu.Lock()
 	keySet, ok := c.tagKeys[tag]
 	if !ok || len(keySet) == 0 {
 		c.tagMu.Unlock()
-		return 0
+		return 0, nil
 	}
 	keys := make([]string, 0, len(keySet))
 	for k := range keySet {
@@ -970,15 +1063,32 @@ func (c *Cache) invalidateTagLocalOnly(tag string) int {
 			removed++
 		}
 	}
-	return removed
+	return removed, keys
 }
 
-// InvalidateTag removes all entries associated with tag in O(K) using the inverted tag index.
+// InvalidateTag removes all entries associated with tag in O(K) using the inverted tag index,
+// deletes known tagged keys from any attached L2 tier, and broadcasts tag invalidation to peer L1 nodes.
 func (c *Cache) InvalidateTag(ctx context.Context, tag string) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	removed := c.invalidateTagLocalOnly(tag)
+	removed, keys := c.invalidateTagLocalKeys(tag)
+	if len(keys) > 0 {
+		c.tierMu.RLock()
+		dist := c.distBackend
+		rc := c.redisClient
+		resp := c.resp
+		c.tierMu.RUnlock()
+		if dist != nil {
+			_, _ = dist.Del(ctx, keys...)
+		}
+		if rc != nil {
+			_, _ = rc.Del(ctx, keys...)
+		}
+		if resp != nil {
+			_, _ = resp.Del(ctx, keys...)
+		}
+	}
 	c.publishCoherenceInvalidation(ctx, "tag", tag)
 	if removed > 0 {
 		c.invalidations.Add(int64(removed))

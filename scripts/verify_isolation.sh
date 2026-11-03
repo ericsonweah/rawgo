@@ -24,7 +24,7 @@ echo "Isolated Temp Root: $WORK_BASE"
 echo "Fresh GOMODCACHE:   $FRESH_MODCACHE"
 echo ""
 
-PRIMITIVES="config observe validation security session router store cache view sdspa queue event realtime live mail notify storage"
+PRIMITIVES="config observe validation security session router store cache redis view sdspa queue event realtime live mail notify storage"
 COUNT=0
 
 for prim in $PRIMITIVES; do

@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 17 standalone primitives.
+// composed directly from the public APIs of RawGo's 18 standalone primitives.
 package mvc
 
 import (
@@ -29,6 +29,7 @@ import (
 	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/realtime"
+	"rawgo.local/primitives/redis"
 	"rawgo.local/primitives/router"
 	"rawgo.local/primitives/sdspa"
 	"rawgo.local/primitives/security"
@@ -50,7 +51,7 @@ type IntegratedPrimitive struct {
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
 		"config", "observe", "validation", "security", "session",
-		"router", "store", "cache", "view", "sdspa", "queue",
+		"router", "store", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage",
 	}
 	out := make([]IntegratedPrimitive, len(names))
@@ -73,14 +74,17 @@ type OperationFunc func(ctx context.Context, app *App, input map[string]any) (an
 
 // Options configures an MVC App instance.
 type Options struct {
-	Config            *config.Config
-	DataDir           string
-	ReactiveDir       string
-	LogWriter         io.Writer
-	PrincipalResolver PrincipalResolver
-	TemplateFuncs     template.FuncMap
-	EnableRateLimit   bool
-	RateLimitPerMin   int
+	Config                  *config.Config
+	DataDir                 string
+	ReactiveDir             string
+	LogWriter               io.Writer
+	PrincipalResolver       PrincipalResolver
+	TemplateFuncs           template.FuncMap
+	EnableRateLimit         bool
+	RateLimitPerMin         int
+	RedisOptions            *redis.Options
+	EnableRedisCacheTier    bool
+	EnableRedisSessionStore bool
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -123,6 +127,7 @@ type App struct {
 	Seeders       *store.SeederRunner
 	Cache         *cache.Cache
 	Redis         *cache.RedisEngine
+	RedisPool     *redis.Client
 	Assets        *view.AssetManager
 	Views         *view.Engine
 	SDSPA         *sdspa.Engine
@@ -142,6 +147,9 @@ type App struct {
 
 	broadcastMu       sync.RWMutex
 	broadcastPatterns []string
+
+	redisPoolActive      bool
+	enableRedisCacheTier bool
 
 	lifecycleMu sync.Mutex
 	started     bool
@@ -163,6 +171,7 @@ func DefaultSchema() []config.Rule {
 		}},
 		{Key: "APP_PREVIOUS_SECRET", Default: "", Sensitive: true, Type: config.TypeString},
 		{Key: "DATA_DIR", Required: true, Type: config.TypeString},
+		{Key: "REDIS_URL", Default: "", Sensitive: true, Type: config.TypeString},
 		{Key: "SMTP_ADDR", Default: "", Type: config.TypeString},
 		{Key: "SMTP_FROM", Default: "noreply@rawgo.local", Type: config.TypeString},
 		{Key: "QUEUE_WORKERS", Default: "2", Type: config.TypeInt},
@@ -255,10 +264,52 @@ func New(opts Options) (*App, error) {
 	limiter := security.NewRateLimiter(rateLimit, time.Minute, 4096)
 	gate := security.NewGate("admin")
 
-	// Session primitive (durable file store)
-	sessStore, err := session.NewFileStore(filepath.Join(dataDir, "sessions"))
-	if err != nil {
-		return nil, err
+	// Event Bus primitive (created ahead of RedisPool so Redis telemetry observer can publish events)
+	events := event.NewBus(false)
+
+	// Standalone rawgo-redis primitive (rawgo.local/primitives/redis) composed via its public API.
+	// Construction opens zero sockets or goroutines; connections start explicitly on Start(ctx) or command use.
+	var rOpts redis.Options
+	redisPoolActive := false
+	if opts.RedisOptions != nil {
+		rOpts = *opts.RedisOptions
+		redisPoolActive = true
+	} else if rawURL := strings.TrimSpace(cfg.Secret("REDIS_URL").Expose()); rawURL != "" {
+		parsedOpts, err := redis.ParseURL(rawURL)
+		if err != nil {
+			return nil, fmt.Errorf("mvc: invalid REDIS_URL: %w", err)
+		}
+		rOpts = parsedOpts
+		redisPoolActive = true
+	}
+	prevObs := rOpts.Observer
+	rOpts.Observer = func(ctx context.Context, eventName string, meta map[string]any) {
+		if prevObs != nil {
+			prevObs(ctx, eventName, meta)
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		metrics.Counter("rawgo_redis_pool_events_total").Inc()
+		_ = events.Publish(ctx, event.Event{
+			Name:     eventName,
+			Source:   "redis",
+			Payload:  meta,
+			Metadata: meta,
+		})
+	}
+	redisPool := redis.NewClient(rOpts)
+
+	// Session primitive (durable file store by default, or Redis-backed KVStore when EnableRedisSessionStore is set)
+	var sessStore session.Store
+	if opts.EnableRedisSessionStore && redisPoolActive {
+		sessStore = session.NewKVStore(NewRedisSessionBackend(redisPool), "rawgo:sess:")
+	} else {
+		fsStore, err := session.NewFileStore(filepath.Join(dataDir, "sessions"))
+		if err != nil {
+			return nil, err
+		}
+		sessStore = fsStore
 	}
 	sessKey, err := security.DeriveKey(secretBytes, "rawgo-mvc-session-cookie", 32)
 	if err != nil {
@@ -304,6 +355,9 @@ func New(opts Options) (*App, error) {
 		}
 		return nil
 	})
+	if redisPoolActive {
+		health.Register("redis_pool", redisPool.HealthCheck)
+	}
 
 	// Queue & Scheduler primitives
 	jobQueue, err := queue.New(queue.Options{
@@ -318,9 +372,6 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	scheduler := queue.NewScheduler()
-
-	// Event Bus primitive
-	events := event.NewBus(false)
 
 	// Storage primitive
 	maxUpload, _ := cfg.Int("MAX_UPLOAD_BYTES", 5<<20)
@@ -576,22 +627,25 @@ func New(opts Options) (*App, error) {
 		UDPRouter:         router.NewUDPRouter(),
 		DB:                db,
 		Seeders:           store.NewSeederRunner(db),
-		Cache:             appCache,
-		Redis:             redisEngine,
-		Assets:            assets,
-		Views:             views,
-		SDSPA:             sdspaEngine,
-		Queue:             jobQueue,
-		Scheduler:         scheduler,
-		Events:            events,
-		Realtime:          rtBroker,
-		Live:              liveHub,
-		LiveEngine:        liveEngine,
-		Mailer:            mailer,
-		Notifications:     notifier,
-		Storage:           fileStorage,
-		principalResolver: opts.PrincipalResolver,
-		operations:        make(map[string]OperationFunc),
+		Cache:                appCache,
+		Redis:                redisEngine,
+		RedisPool:            redisPool,
+		Assets:               assets,
+		Views:                views,
+		SDSPA:                sdspaEngine,
+		Queue:                jobQueue,
+		Scheduler:            scheduler,
+		Events:               events,
+		Realtime:             rtBroker,
+		Live:                 liveHub,
+		LiveEngine:           liveEngine,
+		Mailer:               mailer,
+		Notifications:        notifier,
+		Storage:              fileStorage,
+		principalResolver:    opts.PrincipalResolver,
+		operations:           make(map[string]OperationFunc),
+		redisPoolActive:      redisPoolActive,
+		enableRedisCacheTier: opts.EnableRedisCacheTier,
 	}
 
 	app.wireEventDrivenTelemetry()
@@ -946,6 +1000,14 @@ func (app *App) Start(ctx context.Context) error {
 			return err
 		}
 	}
+	if app.redisPoolActive && app.RedisPool != nil {
+		if err := app.RedisPool.Connect(ctx); err != nil {
+			return err
+		}
+		if app.enableRedisCacheTier && app.Cache != nil {
+			app.Cache.WithDistributedBackend(NewRedisCacheBackend(app.RedisPool))
+		}
+	}
 	bgCtx, cancel := context.WithCancel(context.Background())
 	app.bgCancel = cancel
 	workers, _ := app.Config.Int("QUEUE_WORKERS", 2)
@@ -1016,6 +1078,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.Cache != nil {
 		if err := app.Cache.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.RedisPool != nil {
+		if err := app.RedisPool.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

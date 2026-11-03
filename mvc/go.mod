@@ -12,6 +12,7 @@ require (
 	rawgo.local/primitives/observe v0.1.0
 	rawgo.local/primitives/queue v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
+	rawgo.local/primitives/redis v0.1.0
 	rawgo.local/primitives/router v0.1.0
 	rawgo.local/primitives/sdspa v0.1.0
 	rawgo.local/primitives/security v0.1.0
@@ -32,6 +33,7 @@ replace (
 	rawgo.local/primitives/observe => ../primitives/observe
 	rawgo.local/primitives/queue => ../primitives/queue
 	rawgo.local/primitives/realtime => ../primitives/realtime
+	rawgo.local/primitives/redis => ../primitives/redis
 	rawgo.local/primitives/router => ../primitives/router
 	rawgo.local/primitives/sdspa => ../primitives/sdspa
 	rawgo.local/primitives/security => ../primitives/security

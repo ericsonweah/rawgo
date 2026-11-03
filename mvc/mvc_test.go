@@ -9,16 +9,19 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"rawgo.local/mvc"
 	"rawgo.local/mvc/testkit"
+	"rawgo.local/primitives/cache"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/redis"
 	"rawgo.local/primitives/router"
 	"rawgo.local/primitives/sdspa"
 	"rawgo.local/primitives/security"
@@ -29,9 +32,9 @@ import (
 func TestMVCCompositionReusableOperationsAndInstanceIsolation(t *testing.T) {
 	ctx := context.Background()
 
-	// Verify all 17 standalone primitives are inventoried
-	if len(mvc.IntegratedPrimitives()) != 17 {
-		t.Fatalf("IntegratedPrimitives count = %d, want 17", len(mvc.IntegratedPrimitives()))
+	// Verify all 18 standalone primitives are inventoried
+	if len(mvc.IntegratedPrimitives()) != 18 {
+		t.Fatalf("IntegratedPrimitives count = %d, want 18", len(mvc.IntegratedPrimitives()))
 	}
 
 	newIsolatedApp := func(name string) *mvc.App {
@@ -591,6 +594,202 @@ func TestMVCPolymorphicRouterAndResourceIntegration(t *testing.T) {
 		t.Fatalf("polymorphic dispatch mismatch: ws=%q tcp=%q udp=%q", wsGot, tcpGot, udpGot)
 	}
 }
+
+func TestMVCRedisPrimitiveCompositionCacheCoherenceAndSessionStore(t *testing.T) {
+	ctx := context.Background()
+	mini, err := redis.NewMiniServer(redis.MiniServerOptions{
+		Username: "mvc-svc",
+		Password: "mvc-redis-secret-value",
+	})
+	if err != nil {
+		t.Fatalf("NewMiniServer: %v", err)
+	}
+	defer func() { _ = mini.Close() }()
+
+	sharedSecret := "mvc-distributed-redis-secret-32b"
+	var redisEventsA atomic.Int64
+
+	newNode := func(nodeName string) *mvc.App {
+		cfg, _ := config.Load(config.WithMap(map[string]string{
+			"APP_NAME":   nodeName,
+			"APP_SECRET": sharedSecret,
+			"DATA_DIR":   t.TempDir(),
+		}))
+		app, err := mvc.New(mvc.Options{
+			Config: cfg,
+			RedisOptions: &redis.Options{
+				Addr:         mini.Addr(),
+				Username:     "mvc-svc",
+				Password:     "mvc-redis-secret-value",
+				MaxConns:     8,
+				MinIdleConns: 1,
+			},
+			EnableRedisCacheTier:    true,
+			EnableRedisSessionStore: true,
+		})
+		if err != nil {
+			t.Fatalf("mvc.New(%s): %v", nodeName, err)
+		}
+		app.Router.Post("/cart/set", func(w http.ResponseWriter, r *http.Request) {
+			sess := session.FromContext(r.Context())
+			if sess == nil {
+				http.Error(w, "missing session", http.StatusInternalServerError)
+				return
+			}
+			sess.Set("sku", r.FormValue("sku"))
+			w.WriteHeader(http.StatusNoContent)
+		})
+		app.Router.Get("/cart/get", func(w http.ResponseWriter, r *http.Request) {
+			sess := session.FromContext(r.Context())
+			if sess == nil {
+				http.Error(w, "missing session", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(sess.Get("sku")))
+		})
+		app.Router.Get("/csrf", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(security.CSRFTokenFromContext(r.Context())))
+		})
+		return app
+	}
+
+	appA := newNode("mvc-node-a")
+	appB := newNode("mvc-node-b")
+	appA.Events.Subscribe("redis.command.executed", func(_ context.Context, _ event.Event) error {
+		redisEventsA.Add(1)
+		return nil
+	})
+
+	if err := appA.Start(ctx); err != nil {
+		t.Fatalf("appA.Start: %v", err)
+	}
+	defer func() { _ = appA.Shutdown(ctx) }()
+	if err := appB.Start(ctx); err != nil {
+		t.Fatalf("appB.Start: %v", err)
+	}
+	defer func() { _ = appB.Shutdown(ctx) }()
+
+	// 1. Verify /healthz reports redis_pool healthy via rawgo-redis HealthCheck
+	clientA := testkit.NewClient(t, appA)
+	healthRes := clientA.Get("/healthz")
+	if healthRes.Code != http.StatusOK || !strings.Contains(healthRes.Body, `"redis_pool"`) {
+		t.Fatalf("/healthz = %d %s", healthRes.Code, healthRes.Body)
+	}
+
+	// 2. Verify L1 -> L2 promotion and wire Pub/Sub tag invalidation coherence across appA and appB
+	if err := appA.Cache.Set(ctx, "product:77", "Titanium Server", time.Minute, "catalog"); err != nil {
+		t.Fatalf("appA.Cache.Set: %v", err)
+	}
+	gotB, foundB, err := appB.Cache.Get(ctx, "product:77")
+	if err != nil || !foundB || gotB != "Titanium Server" {
+		t.Fatalf("appB L2 promotion failed: got=%v found=%v err=%v", gotB, foundB, err)
+	}
+	if appB.Cache.Stats().L2Promotions < 1 {
+		t.Fatalf("expected L2Promotions >= 1 on appB, got %+v", appB.Cache.Stats())
+	}
+
+	// Tag invalidation on appA evicts L2 and broadcasts wire Pub/Sub invalidation to appB's L1
+	if _, err := appA.Cache.InvalidateTag(ctx, "catalog"); err != nil {
+		t.Fatalf("appA.Cache.InvalidateTag: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if appB.Cache.Stats().CoherentEvicts >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if appB.Cache.Stats().CoherentEvicts < 1 {
+		t.Fatalf("expected wire Pub/Sub CoherentEvicts >= 1 on appB, got %+v", appB.Cache.Stats())
+	}
+	if _, stillThere, _ := appB.Cache.Get(ctx, "product:77"); stillThere {
+		t.Fatalf("product:77 remained cached after cross-node InvalidateTag")
+	}
+
+	// 3. Verify distributed HTTP session persistence across appA and appB via RedisSessionBackend
+	recCSRF := httptest.NewRecorder()
+	appA.ServeHTTP(recCSRF, httptest.NewRequest(http.MethodGet, "/csrf", nil))
+	csrfToken := strings.TrimSpace(recCSRF.Body.String())
+	cookieMap := make(map[string]*http.Cookie)
+	for _, ck := range recCSRF.Result().Cookies() {
+		cookieMap[ck.Name] = ck
+	}
+
+	form := url.Values{"sku": {"SKU-REDIS-900"}, "_csrf": {csrfToken}}
+	reqSet := httptest.NewRequest(http.MethodPost, "/cart/set", strings.NewReader(form.Encode()))
+	reqSet.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, ck := range cookieMap {
+		reqSet.AddCookie(ck)
+	}
+	recSet := httptest.NewRecorder()
+	appA.ServeHTTP(recSet, reqSet)
+	if recSet.Code != http.StatusNoContent {
+		t.Fatalf("POST /cart/set on appA = %d %s", recSet.Code, recSet.Body.String())
+	}
+	for _, ck := range recSet.Result().Cookies() {
+		cookieMap[ck.Name] = ck
+	}
+
+	// Read session from completely separate appB instance sharing only Redis + APP_SECRET
+	reqGetB := httptest.NewRequest(http.MethodGet, "/cart/get", nil)
+	for _, ck := range cookieMap {
+		reqGetB.AddCookie(ck)
+	}
+	recGetB := httptest.NewRecorder()
+	appB.ServeHTTP(recGetB, reqGetB)
+	if recGetB.Code != http.StatusOK || recGetB.Body.String() != "SKU-REDIS-900" {
+		t.Fatalf("GET /cart/get on appB = %d %q, want SKU-REDIS-900", recGetB.Code, recGetB.Body.String())
+	}
+
+	// 4. Verify Redis telemetry flowed into MVC Events & Metrics
+	if redisEventsA.Load() == 0 {
+		t.Fatalf("expected redis.command.executed events on appA.Events")
+	}
+}
+
+func BenchmarkBaselineLegacyCacheRESPClientGet(b *testing.B) {
+	ctx := context.Background()
+	mini, err := redis.NewMiniServer(redis.MiniServerOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = mini.Close() }()
+
+	legacy := cache.NewRESPClient(mini.Addr(), "", 2*time.Second)
+	if err := legacy.Set(ctx, "bench:key", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 0); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok, err := legacy.Get(ctx, "bench:key"); err != nil || !ok {
+			b.Fatalf("legacy.Get: ok=%v err=%v", ok, err)
+		}
+	}
+}
+
+func BenchmarkRawGoRedisClientPooledGet(b *testing.B) {
+	ctx := context.Background()
+	mini, err := redis.NewMiniServer(redis.MiniServerOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = mini.Close() }()
+
+	rc := redis.NewClient(redis.Options{Addr: mini.Addr(), MaxConns: 16, MinIdleConns: 4})
+	defer func() { _ = rc.Close() }()
+	if err := rc.Set(ctx, "bench:key", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 0); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok, err := rc.GetFound(ctx, "bench:key"); err != nil || !ok {
+			b.Fatalf("rc.GetFound: ok=%v err=%v", ok, err)
+		}
+	}
+}
+
 
 
 
