@@ -22,6 +22,7 @@ import (
 
 	"rawgo.local/mvc"
 	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/dotenv"
 	"rawgo.local/primitives/security"
 )
 
@@ -49,6 +50,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdPrimitives(stdout)
 	case "routes":
 		return cmdRoutes(stdout, stderr)
+	case "env-check":
+		return cmdEnvCheck(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
@@ -73,6 +76,7 @@ Commands:
   doctor        Check Go toolchain and workspace environment
   primitives    List all standalone primitives integrated by MVC
   routes        Inspect built-in MVC system routes
+  env-check     Validate .env layers, variable interpolation, permissions & .env.example (--dir <path>)
   verify-deps   Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit         Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
   scaffold      Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
@@ -136,6 +140,54 @@ func cmdRoutes(stdout, stderr io.Writer) int {
 	return 0
 }
 
+func cmdEnvCheck(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("env-check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", ".", "Directory containing .env files")
+	profile := fs.String("env", "", "Environment profile (e.g. development, production, testing)")
+	example := fs.String("example", "", "Optional .env.example path to validate against")
+	strictPerms := fs.Bool("strict-perms", false, "Fail on group/world-readable .env file permissions")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	permPolicy := dotenv.PermissionWarn
+	if *strictPerms {
+		permPolicy = dotenv.PermissionStrict
+	}
+	env, err := dotenv.LoadLayered(dotenv.LayerOptions{
+		Dir:                  *dir,
+		Environment:          *profile,
+		DetectEnvironmentKey: "APP_ENV",
+		EnableLocalOverrides: true,
+		Options: dotenv.Options{
+			PermissionPolicy: permPolicy,
+		},
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "env-check FAILED: %v\n", err)
+		return 1
+	}
+
+	if *example != "" {
+		report, err := dotenv.ValidateExampleFile(env, *example, dotenv.ExampleCheckOptions{
+			DisallowEmptyForRequired: true,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "env-check FAILED reading example: %v\n", err)
+			return 1
+		}
+		if err := report.Err(); err != nil {
+			fmt.Fprintf(stderr, "env-check FAILED example contract: %v\n", err)
+			return 1
+		}
+	}
+
+	fmt.Fprintf(stdout, "env-check OK: %d variables resolved across %d file(s) (%d diagnostic notices)\n",
+		env.Len(), len(env.LoadedFiles()), len(env.Diagnostics()))
+	return 0
+}
+
 func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("verify-deps", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -181,7 +233,7 @@ func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Audit mvc and examples if present (allowing rawgo.local/* first-party modules only)
-	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/opsboard"} {
+	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/opsboard"} {
 		p := filepath.Join(absRoot, rel)
 		if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
 			if err := auditModuleDeps(p, true); err != nil {

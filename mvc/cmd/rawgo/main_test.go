@@ -66,4 +66,17 @@ func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
 	if !strings.Contains(out.String(), "system.health") || !strings.Contains(out.String(), "system.metrics") {
 		t.Errorf("unexpected routes output: %s", out.String())
 	}
+
+	// 6. env-check command validates .env layers and .env.example contract safely
+	envDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(envDir, ".env.example"), []byte("# @required\nAPP_NAME=demo\nPORT=8080\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(envDir, ".env"), []byte("APP_NAME=prod-demo\nPORT=9090\n"), 0o600)
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"env-check", "--dir", envDir, "--example", filepath.Join(envDir, ".env.example"), "--strict-perms"}, &out, &errBuf); code != 0 {
+		t.Fatalf("env-check exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "env-check OK") {
+		t.Errorf("unexpected env-check output: %s", out.String())
+	}
 }

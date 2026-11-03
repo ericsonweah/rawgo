@@ -28,6 +28,7 @@
 ```text
 RawGo/
 ├── primitives/
+│   ├── dotenv/       # Environment-file parser, ${VAR} resolver, .env* layering, .env.example & redaction
 │   ├── config/       # Layered configuration, validation & secret redaction
 │   ├── observe/      # Redacting slog logger, correlation IDs, metrics & health checks
 │   ├── validation/   # Declarative/fluent server-side input validation & error binding
@@ -56,6 +57,7 @@ RawGo/
     ├── routes-showcase/      # Standalone rawgo-routes polymorphic HTTP/WS/TCP/UDP showcase (zero MVC/sibling deps)
     ├── redis-showcase/       # Standalone rawgo-redis ordinary Go checkout, Streams worker, lock & rate-limit showcase
     ├── cache-showcase/       # Standalone rawgo-cache ordinary Go net/http catalog, FileBackend & AES-GCM showcase
+    ├── dotenv-showcase/      # Standalone rawgo-dotenv layered .env, .env.example & redacted slog/HTTP showcase
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

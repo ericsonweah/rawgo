@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 18 standalone primitives.
+// composed directly from the public APIs of RawGo's 19 standalone primitives.
 package mvc
 
 import (
@@ -22,6 +22,7 @@ import (
 
 	"rawgo.local/primitives/cache"
 	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/dotenv"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/mail"
@@ -50,7 +51,7 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"config", "observe", "validation", "security", "session",
+		"dotenv", "config", "observe", "validation", "security", "session",
 		"router", "store", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage",
 	}
@@ -74,12 +75,18 @@ type OperationFunc func(ctx context.Context, app *App, input map[string]any) (an
 
 // Options configures an MVC App instance.
 type Options struct {
-	Config                  *config.Config
-	DataDir                 string
-	ReactiveDir             string
-	LogWriter               io.Writer
-	PrincipalResolver       PrincipalResolver
-	TemplateFuncs           template.FuncMap
+	Config                    *config.Config
+	DotEnvDir                 string
+	DotEnvFiles               []dotenv.FileSpec
+	DotEnvLayer               *dotenv.LayerOptions
+	DotEnvExampleFile         string
+	DotEnvApplyToProcess      bool
+	DotEnvOverrideProcess     bool
+	DataDir                   string
+	ReactiveDir               string
+	LogWriter                 io.Writer
+	PrincipalResolver         PrincipalResolver
+	TemplateFuncs             template.FuncMap
 	EnableRateLimit           bool
 	RateLimitPerMin           int
 	CacheOptions              *cache.Options
@@ -106,6 +113,8 @@ type LiveEnvelope struct {
 // App is an integrated RawGo MVC application instance with explicit resource ownership
 // and zero global state so multiple instances can run concurrently in complete isolation.
 type App struct {
+	DotEnv        *dotenv.Environment
+	DotEnvApplied *dotenv.AppliedChanges
 	Config        *config.Config
 	DataDir       string
 	Logger        *observe.Logger
@@ -164,7 +173,7 @@ type App struct {
 func DefaultSchema() []config.Rule {
 	return []config.Rule{
 		{Key: "APP_NAME", Default: "RawGo Application", Type: config.TypeString},
-		{Key: "APP_ENV", Default: "development", AllowedValues: []string{"development", "test", "production"}},
+		{Key: "APP_ENV", Default: "development", AllowedValues: []string{"development", "test", "testing", "production"}},
 		{Key: "HTTP_ADDR", Default: "127.0.0.1:8080", Type: config.TypeString},
 		{Key: "APP_SECRET", Required: true, Sensitive: true, Validator: func(val string) error {
 			if len(strings.TrimSpace(val)) < 16 {
@@ -182,6 +191,20 @@ func DefaultSchema() []config.Rule {
 	}
 }
 
+// WithDotEnv adapts a resolved *dotenv.Environment into a config.LoaderFunc
+// through both primitives' public APIs without coupling rawgo-dotenv and rawgo-config.
+func WithDotEnv(env *dotenv.Environment) config.LoaderFunc {
+	return func(dst map[string]string) error {
+		if env == nil {
+			return nil
+		}
+		for k, v := range env.Map() {
+			dst[strings.TrimSpace(strings.ToUpper(k))] = v
+		}
+		return nil
+	}
+}
+
 // New constructs and wires an MVC App from Options without starting background workers
 // or opening network listeners. Call Start(ctx) to start background workers and migrations.
 func New(opts Options) (*App, error) {
@@ -189,6 +212,77 @@ func New(opts Options) (*App, error) {
 	if cfg == nil {
 		cfg = config.New()
 	}
+
+	var loadedEnv *dotenv.Environment
+	var appliedEnv *dotenv.AppliedChanges
+	if opts.DotEnvLayer != nil {
+		layer := *opts.DotEnvLayer
+		if opts.DotEnvOverrideProcess {
+			layer.OverrideProcessEnv = true
+		}
+		var err error
+		loadedEnv, err = dotenv.LoadLayered(layer)
+		if err != nil {
+			return nil, err
+		}
+	} else if len(opts.DotEnvFiles) > 0 {
+		var err error
+		loadedEnv, err = dotenv.LoadFiles(opts.DotEnvFiles, dotenv.Options{
+			ProcessEnvPrecedence: !opts.DotEnvOverrideProcess,
+		})
+		if err != nil {
+			return nil, err
+		}
+	} else if opts.DotEnvDir != "" {
+		explicitEnv, _ := cfg.Get("APP_ENV")
+		layerOpts := dotenv.LayerOptions{
+			Dir:                  opts.DotEnvDir,
+			Environment:          explicitEnv,
+			DetectEnvironmentKey: "APP_ENV",
+			EnableLocalOverrides: true,
+			OverrideProcessEnv:   opts.DotEnvOverrideProcess,
+		}
+		var err error
+		loadedEnv, err = dotenv.LoadLayered(layerOpts)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if opts.DotEnvExampleFile != "" {
+		report, err := dotenv.ValidateExampleFile(loadedEnv, opts.DotEnvExampleFile, dotenv.ExampleCheckOptions{
+			DisallowEmptyForRequired: true,
+			AllowProcessEnv:          !opts.DotEnvOverrideProcess,
+			LookupEnv:                os.LookupEnv,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := report.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	if loadedEnv != nil {
+		for _, entry := range loadedEnv.Entries() {
+			if _, alreadySet := cfg.Get(entry.Key); !alreadySet {
+				cfg.Set(entry.Key, entry.Value)
+			}
+			if entry.Sensitive {
+				cfg.MarkSensitive(entry.Key)
+			}
+		}
+		if opts.DotEnvApplyToProcess {
+			var err error
+			appliedEnv, err = dotenv.Apply(loadedEnv, dotenv.ApplyOptions{
+				OverrideExisting: opts.DotEnvOverrideProcess,
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if opts.DataDir != "" {
 		cfg.Set("DATA_DIR", opts.DataDir)
 	}
@@ -205,6 +299,19 @@ func New(opts Options) (*App, error) {
 		JSONFormat:   true,
 		RingCapacity: 512,
 	})
+	if loadedEnv != nil {
+		for _, d := range loadedEnv.Diagnostics() {
+			if d.Severity == dotenv.SeverityWarning {
+				logger.Slog().Warn("dotenv diagnostic",
+					"code", string(d.Code),
+					"file", d.File,
+					"line", d.Line,
+					"key", d.Key,
+					"message", d.Message,
+				)
+			}
+		}
+	}
 	metrics := observe.NewMetricsRegistry()
 	health := observe.NewHealthChecker(2 * time.Second)
 
@@ -645,26 +752,28 @@ func New(opts Options) (*App, error) {
 	}
 
 	app := &App{
-		Config:            cfg,
-		DataDir:           dataDir,
-		Logger:            logger,
-		Metrics:           metrics,
-		Health:            health,
-		Hasher:            hasher,
-		TokenSigner:       signer,
-		JWT:               jwtMgr,
-		AESCipher:         aesCipher,
-		TOTP:              totp,
-		CSRF:              csrf,
-		RateLimiter:       limiter,
-		Gate:              gate,
-		Sessions:          sessMgr,
-		Router:            rt,
-		WSRouter:          router.NewWSRouter(),
-		TCPRouter:         router.NewTCPRouter(),
-		UDPRouter:         router.NewUDPRouter(),
-		DB:                db,
-		Seeders:           store.NewSeederRunner(db),
+		DotEnv:               loadedEnv,
+		DotEnvApplied:        appliedEnv,
+		Config:               cfg,
+		DataDir:              dataDir,
+		Logger:               logger,
+		Metrics:              metrics,
+		Health:               health,
+		Hasher:               hasher,
+		TokenSigner:          signer,
+		JWT:                  jwtMgr,
+		AESCipher:            aesCipher,
+		TOTP:                 totp,
+		CSRF:                 csrf,
+		RateLimiter:          limiter,
+		Gate:                 gate,
+		Sessions:             sessMgr,
+		Router:               rt,
+		WSRouter:             router.NewWSRouter(),
+		TCPRouter:            router.NewTCPRouter(),
+		UDPRouter:            router.NewUDPRouter(),
+		DB:                   db,
+		Seeders:              store.NewSeederRunner(db),
 		Cache:                appCache,
 		Redis:                redisEngine,
 		RedisPool:            redisPool,

@@ -1,6 +1,7 @@
 package mvc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +21,7 @@ import (
 	"rawgo.local/mvc/testkit"
 	"rawgo.local/primitives/cache"
 	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/dotenv"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/observe"
@@ -33,9 +37,9 @@ import (
 func TestMVCCompositionReusableOperationsAndInstanceIsolation(t *testing.T) {
 	ctx := context.Background()
 
-	// Verify all 18 standalone primitives are inventoried
-	if len(mvc.IntegratedPrimitives()) != 18 {
-		t.Fatalf("IntegratedPrimitives count = %d, want 18", len(mvc.IntegratedPrimitives()))
+	// Verify all 19 standalone primitives are inventoried
+	if len(mvc.IntegratedPrimitives()) != 19 {
+		t.Fatalf("IntegratedPrimitives count = %d, want 19", len(mvc.IntegratedPrimitives()))
 	}
 
 	newIsolatedApp := func(name string) *mvc.App {
@@ -896,7 +900,142 @@ func TestMVCCacheCompositionEncryptedFileL2AndHTTPMiddleware(t *testing.T) {
 	}
 }
 
+func TestMVCDotEnvLayeredCompositionExampleValidationAndIsolation(t *testing.T) {
+	ctx := context.Background()
+	envDir := t.TempDir()
+	dataDir := t.TempDir()
 
+	const appSecret = "mvc-dotenv-super-secret-signing-key-2026"
+	writeEnv := func(name, content string, perm os.FileMode) {
+		t.Helper()
+		p := filepath.Join(envDir, name)
+		if err := os.WriteFile(p, []byte(content), perm); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(p, perm)
+	}
 
+	writeEnv(".env.example", strings.Join([]string{
+		"# @required",
+		"APP_NAME=ExampleMVC",
+		"APP_ENV=development",
+		"# @required",
+		"APP_SECRET=<replace-with-16-plus-chars>",
+		"HTTP_PORT=8080",
+		"HTTP_ADDR=127.0.0.1:8080",
+		"OPTIONAL_TAG=",
+	}, "\n")+"\n", 0o600)
 
+	writeEnv(".env", strings.Join([]string{
+		"APP_NAME=BaseMVCApp",
+		"APP_ENV=development",
+		"APP_SECRET=" + appSecret,
+		"HTTP_PORT=8080",
+		"HTTP_ADDR=127.0.0.1:${HTTP_PORT}",
+		"OPTIONAL_TAG=",
+	}, "\n")+"\n", 0o600)
 
+	writeEnv(".env.development", "APP_NAME=DevMVCApp\n", 0o600)
+	writeEnv(".env.local", "HTTP_PORT=9191\n", 0o644) // 0644 emits DiagInsecurePermissions warning
+
+	var logBuf bytes.Buffer
+	app, err := mvc.New(mvc.Options{
+		DotEnvDir:         envDir,
+		DotEnvExampleFile: filepath.Join(envDir, ".env.example"),
+		DataDir:           dataDir,
+		LogWriter:         &logBuf,
+	})
+	if err != nil {
+		t.Fatalf("mvc.New with DotEnvDir failed: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	// Verify layered + cross-file interpolated values flowed cleanly into app.DotEnv and app.Config
+	if got := app.Config.String("APP_NAME", ""); got != "DevMVCApp" {
+		t.Fatalf("APP_NAME = %q, want DevMVCApp", got)
+	}
+	if got := app.Config.String("HTTP_ADDR", ""); got != "127.0.0.1:9191" {
+		t.Fatalf("HTTP_ADDR = %q, want 127.0.0.1:9191", got)
+	}
+
+	// Verify app.DotEnv retains absent vs empty vs overridden provenance via public API
+	if app.DotEnv == nil {
+		t.Fatal("expected non-nil app.DotEnv")
+	}
+	if app.DotEnv.State("OPTIONAL_TAG") != dotenv.StateEmpty {
+		t.Errorf("OPTIONAL_TAG state = %s, want empty", app.DotEnv.State("OPTIONAL_TAG"))
+	}
+	if app.DotEnv.State("UNDECLARED_KEY") != dotenv.StateAbsent {
+		t.Errorf("UNDECLARED_KEY state = %s, want absent", app.DotEnv.State("UNDECLARED_KEY"))
+	}
+	portMeta, ok := app.DotEnv.Lookup("HTTP_PORT")
+	if !ok || !portMeta.Overridden {
+		t.Errorf("expected HTTP_PORT Overridden=true, got %+v", portMeta)
+	}
+
+	// Verify sensitive redaction across both app.Config and app.DotEnv + structured log safety
+	snap := app.Config.RedactedSnapshot()
+	if snap["APP_SECRET"] != "[REDACTED]" {
+		t.Fatalf("APP_SECRET not redacted in Config snapshot: %+v", snap)
+	}
+	if strings.Contains(logBuf.String(), appSecret) {
+		t.Fatalf("SECURITY VIOLATION: MVC log leaked APP_SECRET: %s", logBuf.String())
+	}
+
+	// Verify mvc.WithDotEnv adapter composes cleanly with config.Load
+	composedCfg, err := config.Load(
+		mvc.WithDotEnv(app.DotEnv),
+		config.WithMap(map[string]string{"APP_NAME": "ExplicitOverride"}),
+	)
+	if err != nil {
+		t.Fatalf("config.Load(mvc.WithDotEnv) failed: %v", err)
+	}
+	if composedCfg.String("APP_NAME", "") != "ExplicitOverride" || composedCfg.String("HTTP_ADDR", "") != "127.0.0.1:9191" {
+		t.Fatalf("unexpected composedCfg values: %+v", composedCfg.RedactedSnapshot())
+	}
+}
+
+func BenchmarkDotEnvVsLegacyConfigParseDotEnv(b *testing.B) {
+	var sb strings.Builder
+	for i := 0; i < 200; i++ {
+		if i%5 == 0 {
+			fmt.Fprintf(&sb, "QUOTED_KEY_%03d=\"value with \\\"escaped\\\" text %d\"\n", i, i)
+		} else {
+			fmt.Fprintf(&sb, "PLAIN_KEY_%03d=endpoint_%03d.internal.rawgo.local # inline comment\n", i, i)
+		}
+	}
+	fixture := sb.String()
+
+	b.Run("LegacyConfigParseDotEnv_200Keys", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(fixture)))
+		for i := 0; i < b.N; i++ {
+			m, err := config.ParseDotEnv(strings.NewReader(fixture))
+			if err != nil || len(m) != 200 {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("RawGoDotEnvParseString_200Keys", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(fixture)))
+		for i := 0; i < b.N; i++ {
+			m, err := dotenv.ParseString(fixture)
+			if err != nil || len(m) != 200 {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("RawGoDotEnvParseReader_200Keys", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(fixture)))
+		for i := 0; i < b.N; i++ {
+			m, err := dotenv.Parse(strings.NewReader(fixture))
+			if err != nil || len(m) != 200 {
+				b.Fatal(err)
+			}
+		}
+	})
+}
