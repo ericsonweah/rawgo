@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"html/template"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/router"
 	"rawgo.local/primitives/sdspa"
 	"rawgo.local/primitives/security"
 	"rawgo.local/primitives/session"
@@ -130,14 +132,21 @@ func TestMVCCompositionReusableOperationsAndInstanceIsolation(t *testing.T) {
 	}
 	_, _ = appA.Queue.ProcessNext(ctx)
 
-	// Verify AppA has all 3 items while AppB has 0 items (complete instance isolation)
-	_ = appA.DB.WithReadTx(ctx, func(tx *store.Tx) error {
-		count, _ := tx.Count("items", nil)
-		if count != 3 {
-			t.Errorf("AppA items count = %d, want 3", count)
+	// Verify AppA has all 3 items (waiting briefly if background worker claimed item-job) while AppB has 0 items
+	var gotCount int
+	for i := 0; i < 30; i++ {
+		_ = appA.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+			gotCount, _ = tx.Count("items", nil)
+			return nil
+		})
+		if gotCount == 3 {
+			break
 		}
-		return nil
-	})
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gotCount != 3 {
+		t.Errorf("AppA items count = %d, want 3", gotCount)
+	}
 	_ = appB.DB.WithReadTx(ctx, func(tx *store.Tx) error {
 		count, _ := tx.Count("items", nil)
 		if count != 0 {
@@ -488,6 +497,101 @@ func TestMVCSDSPAIntegration(t *testing.T) {
 		t.Fatalf("expected sdspa.navigation telemetry event in MVC Event Bus")
 	}
 }
+
+func TestMVCPolymorphicRouterAndResourceIntegration(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_SECRET", "mvc-polymorphic-router-secret-2026")
+	cfg.Set("DATA_DIR", t.TempDir())
+
+	app, err := mvc.New(mvc.Options{
+		Config: cfg,
+		PrincipalResolver: func(_ context.Context, userID string) (*security.Principal, error) {
+			return &security.Principal{ID: userID, Roles: []string{"admin"}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer func() { _ = app.Shutdown(context.Background()) }()
+
+	// 1. Register Laravel-style MVC APIResource using built-in "api" MiddlewareGroup and "auth" AliasMiddleware
+	api := app.Router.Group("/api/v1").WithMiddleware("api", "auth").NamePrefix("v1.")
+	api.APIResource("deployments", router.APIResourceFuncs{
+		IndexFunc: func(w http.ResponseWriter, _ *http.Request) {
+			_ = router.JSON(w, http.StatusOK, []string{"dep-1", "dep-2"})
+		},
+		ShowFunc: func(w http.ResponseWriter, r *http.Request) {
+			id, err := router.ParamInt(r, "deployment")
+			if err != nil {
+				_ = router.WriteProblem(w, r, router.ProblemDetails{Status: http.StatusBadRequest, Detail: err.Error()})
+				return
+			}
+			_ = router.JSON(w, http.StatusOK, map[string]any{"id": id})
+		},
+	}, router.ResourceOptions{
+		Where: map[string]string{"deployment": "^[0-9]+$"},
+	})
+
+	// 2. Wire WSRouter, TCPRouter, and UDPRouter via their public APIs
+	var wsGot, tcpGot, udpGot string
+	app.WSRouter.On("deploy.:action", func(c *router.WSContext) error {
+		wsGot = c.Param("action")
+		return nil
+	})
+	app.TCPRouter.Route("DEPLOY :env", func(c *router.TCPContext) error {
+		tcpGot = c.Param("env")
+		return nil
+	})
+	app.UDPRouter.Route("PROBE :region", func(c *router.UDPContext) error {
+		udpGot = c.Param("region")
+		return nil
+	})
+
+	// Unauthenticated HTTP request redirected/rejected by "auth" alias middleware
+	client := testkit.NewClient(t, app)
+	unauth := client.Get("/api/v1/deployments/42")
+	if unauth.Code != http.StatusSeeOther && unauth.Code != http.StatusFound && unauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected unauth redirect/401 on auth-aliased resource, got %d", unauth.Code)
+	}
+
+	// Authenticated Bearer token request succeeds and enforces numeric constraint
+	tok, err := app.TokenSigner.Sign("u-admin", time.Hour, nil)
+	if err != nil {
+		t.Fatalf("TokenSigner.Sign: %v", err)
+	}
+	reqOK := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/42", nil)
+	reqOK.Header.Set("Authorization", "Bearer "+tok)
+	recOK := httptest.NewRecorder()
+	app.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK || !strings.Contains(recOK.Body.String(), `"id":42`) {
+		t.Fatalf("authed APIResource Show = %d %s", recOK.Code, recOK.Body.String())
+	}
+
+	// Non-numeric :deployment misses constrained route -> 404
+	reqBad := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/not-num", nil)
+	reqBad.Header.Set("Authorization", "Bearer "+tok)
+	recBad := httptest.NewRecorder()
+	app.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusNotFound {
+		t.Fatalf("non-numeric constrained resource got %d, want 404", recBad.Code)
+	}
+
+	// Verify reverse URL generation from MVC view helper / Router.URL
+	u, err := app.Router.URL("v1.deployments.show", "deployment", "42")
+	if err != nil || u != "/api/v1/deployments/42" {
+		t.Fatalf("Router.URL = %q err=%v", u, err)
+	}
+
+	// Verify multi-protocol routers wired on mvc.App
+	ctx := context.Background()
+	app.WSRouter.DispatchMessage(ctx, &router.WSSession{ID: "s1"}, router.WSText, []byte(`{"type":"deploy.promote"}`))
+	app.TCPRouter.DispatchFrame(ctx, nil, []byte("DEPLOY production"))
+	app.UDPRouter.DispatchPacket(ctx, nil, []byte("PROBE us-west-2"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 7000})
+	if wsGot != "promote" || tcpGot != "production" || udpGot != "us-west-2" {
+		t.Fatalf("polymorphic dispatch mismatch: ws=%q tcp=%q udp=%q", wsGot, tcpGot, udpGot)
+	}
+}
+
 
 
 

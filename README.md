@@ -33,7 +33,7 @@ RawGo/
 │   ├── validation/   # Declarative/fluent server-side input validation & error binding
 │   ├── security/     # PBKDF2 hashing, AES-GCM, CSRF, security headers, rate limit, AuthN/AuthZ
 │   ├── session/      # Signed cookie sessions, durable file/memory stores, fixation protection & flash
-│   ├── router/       # Radix/segment HTTP router, groups, middleware, named URLs & method spoofing
+│   ├── router/       # Polymorphic HTTP/WS/TCP/UDP router: ServeMux interop, Laravel MVC, RFC 6455 WS, framed TCP & pooled UDP
 │   ├── store/        # Durable ACID WAL transactional document/table store & schema migrations
 │   ├── cache/        # Concurrent TTL cache, tag/prefix invalidation & singleflight Remember
 │   ├── view/         # Isomorphic Laravel Blade & html/template engine, @live directives & @rawgo/reactive bridge
@@ -52,6 +52,7 @@ RawGo/
     ├── standalone-showcase/  # Ordinary Go app consuming primitives directly without MVC
     ├── live-showcase/        # All standalone rawgo-live interactive demonstrations (zero MVC/sibling deps)
     ├── sdspa-showcase/       # Standalone rawgo-sdspa ordinary Go net/http showcase (zero MVC/sibling deps)
+    ├── routes-showcase/      # Standalone rawgo-routes polymorphic HTTP/WS/TCP/UDP showcase (zero MVC/sibling deps)
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

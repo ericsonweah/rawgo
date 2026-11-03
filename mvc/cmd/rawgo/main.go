@@ -124,7 +124,14 @@ func cmdRoutes(stdout, stderr io.Writer) int {
 		if name == "" {
 			name = "-"
 		}
-		fmt.Fprintf(stdout, "%-8s %-28s %s\n", rt.Method, rt.Pattern, name)
+		scope := ""
+		if rt.Domain != "" {
+			scope += " domain=" + rt.Domain
+		}
+		if rt.Version != "" {
+			scope += " version=" + rt.Version
+		}
+		fmt.Fprintf(stdout, "%-8s %-28s %s%s\n", rt.Method, rt.Pattern, name, scope)
 	}
 	return 0
 }
@@ -174,7 +181,7 @@ func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Audit mvc and examples if present (allowing rawgo.local/* first-party modules only)
-	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/opsboard"} {
+	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/opsboard"} {
 		p := filepath.Join(absRoot, rel)
 		if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
 			if err := auditModuleDeps(p, true); err != nil {

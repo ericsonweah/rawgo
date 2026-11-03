@@ -115,6 +115,9 @@ type App struct {
 	Gate          *security.Gate
 	Sessions      *session.Manager
 	Router        *router.Router
+	WSRouter      *router.WSRouter
+	TCPRouter     *router.TCPRouter
+	UDPRouter     *router.UDPRouter
 	DB            *store.DB
 	Migrator      *store.Migrator
 	Seeders       *store.SeederRunner
@@ -568,6 +571,9 @@ func New(opts Options) (*App, error) {
 		Gate:              gate,
 		Sessions:          sessMgr,
 		Router:            rt,
+		WSRouter:          router.NewWSRouter(),
+		TCPRouter:         router.NewTCPRouter(),
+		UDPRouter:         router.NewUDPRouter(),
 		DB:                db,
 		Seeders:           store.NewSeederRunner(db),
 		Cache:             appCache,
@@ -603,6 +609,22 @@ func New(opts Options) (*App, error) {
 	rt.Use(app.sessionAndBearerAuthMiddleware)
 	rt.Use(csrf.Middleware)
 	rt.Use(sdspaEngine.Wrap)
+
+	// Register standard MVC middleware aliases & groups via rawgo-routes public API
+	rt.AliasMiddleware("auth", security.RequireAuthMiddleware("/login"))
+	rt.AliasMiddleware("admin", func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, ok := security.PrincipalFromContext(r.Context())
+			if !ok || p == nil || !p.HasRole("admin") {
+				http.Error(w, "403 forbidden", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	rt.AliasMiddleware("throttle", limiter.Middleware)
+	rt.MiddlewareGroup("web")
+	rt.MiddlewareGroup("api", router.TimeoutMiddleware(30*time.Second))
 
 	// Mount built-in static assets, @rawgo/reactive ESM runtime, health probe, metrics, SSE stream, rawgo-sdspa, and rawgo-live endpoints
 	rt.Mount("/assets", assets)
@@ -974,6 +996,21 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.SDSPA != nil {
 		if err := app.SDSPA.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.WSRouter != nil {
+		if err := app.WSRouter.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.TCPRouter != nil {
+		if err := app.TCPRouter.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.UDPRouter != nil {
+		if err := app.UDPRouter.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

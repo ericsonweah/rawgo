@@ -30,6 +30,7 @@ for mod in \
   examples/standalone-showcase \
   examples/live-showcase \
   examples/sdspa-showcase \
+  examples/routes-showcase \
   examples/opsboard
 do
   echo "--> Verifying $mod"
@@ -46,4 +47,4 @@ echo "--> Running rawgo verify-deps auditor"
   GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root "$ROOT_DIR"
 )
 
-echo "=== All 22 RawGo modules passed vet, race tests, and dependency audits ==="
+echo "=== All 23 RawGo modules passed vet, race tests, and dependency audits ==="
