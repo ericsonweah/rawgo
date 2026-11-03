@@ -3,6 +3,7 @@ package mvc_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html/template"
 	"net"
 	"net/http"
@@ -787,6 +788,111 @@ func BenchmarkRawGoRedisClientPooledGet(b *testing.B) {
 		if _, ok, err := rc.GetFound(ctx, "bench:key"); err != nil || !ok {
 			b.Fatalf("rc.GetFound: ok=%v err=%v", ok, err)
 		}
+	}
+}
+
+func TestMVCCacheCompositionEncryptedFileL2AndHTTPMiddleware(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	newMVCApp := func() (*mvc.App, *atomic.Int64) {
+		cfg := config.New()
+		cfg.Set("APP_SECRET", "mvc-cache-integration-secret-key-2026")
+		cfg.Set("DATA_DIR", dataDir)
+
+		app, err := mvc.New(mvc.Options{
+			Config:                    cfg,
+			EnablePersistentFileCache: true,
+			CacheOptions: &cache.Options{
+				MaxCapacity:            1024,
+				Policy:                 cache.PolicyClockTinyLFU,
+				RejectColdAdmissions:   true,
+				CompressThresholdBytes: 64,
+			},
+		})
+		if err != nil {
+			t.Fatalf("mvc.New: %v", err)
+		}
+		var cacheEvents atomic.Int64
+		app.Events.Subscribe("cache.*", func(_ context.Context, _ event.Event) error {
+			cacheEvents.Add(1)
+			return nil
+		})
+		var gen atomic.Int32
+		app.Router.Get("/api/public-summary", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"summary":"ok","gen":` + fmt.Sprint(gen.Add(1)) + `}`))
+		}, app.CacheMiddleware(cache.HTTPCacheOptions{
+			TTL:  time.Minute,
+			Tags: []string{"public-summary"},
+		}))
+		if err := app.Start(ctx); err != nil {
+			t.Fatalf("app.Start: %v", err)
+		}
+		return app, &cacheEvents
+	}
+
+	app1, events1 := newMVCApp()
+
+	// 1. /healthz includes the "cache" probe
+	recHealth := httptest.NewRecorder()
+	app1.ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if recHealth.Code != http.StatusOK || !strings.Contains(recHealth.Body.String(), `"cache"`) {
+		t.Fatalf("/healthz = %d %s", recHealth.Code, recHealth.Body.String())
+	}
+
+	// 2. MVC CacheMiddleware MISS -> HIT -> 304 Not Modified -> Auth BYPASS -> Tag Invalidation
+	recMiss := httptest.NewRecorder()
+	app1.ServeHTTP(recMiss, httptest.NewRequest(http.MethodGet, "/api/public-summary", nil))
+	if recMiss.Header().Get("X-RawGo-Cache") != "MISS" {
+		t.Fatalf("expected MISS, got %q", recMiss.Header().Get("X-RawGo-Cache"))
+	}
+	etag := recMiss.Header().Get("ETag")
+
+	recHit := httptest.NewRecorder()
+	app1.ServeHTTP(recHit, httptest.NewRequest(http.MethodGet, "/api/public-summary", nil))
+	if recHit.Header().Get("X-RawGo-Cache") != "HIT" || !strings.Contains(recHit.Body.String(), `"gen":1`) {
+		t.Fatalf("expected HIT gen:1, got %q %s", recHit.Header().Get("X-RawGo-Cache"), recHit.Body.String())
+	}
+
+	req304 := httptest.NewRequest(http.MethodGet, "/api/public-summary", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	app1.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304, got %d", rec304.Code)
+	}
+
+	reqAuth := httptest.NewRequest(http.MethodGet, "/api/public-summary", nil)
+	reqAuth.Header.Set("Authorization", "Bearer fake-token")
+	recAuth := httptest.NewRecorder()
+	app1.ServeHTTP(recAuth, reqAuth)
+	if recAuth.Header().Get("X-RawGo-Cache") != "BYPASS" {
+		t.Fatalf("expected BYPASS on Authorization request, got %q", recAuth.Header().Get("X-RawGo-Cache"))
+	}
+
+	_, _ = app1.Cache.InvalidateTag(ctx, "public-summary")
+	recAfterInv := httptest.NewRecorder()
+	app1.ServeHTTP(recAfterInv, httptest.NewRequest(http.MethodGet, "/api/public-summary", nil))
+	if !strings.Contains(recAfterInv.Body.String(), `"gen":3`) {
+		t.Fatalf("expected fresh generation 3 after InvalidateTag, got %s", recAfterInv.Body.String())
+	}
+	if events1.Load() == 0 {
+		t.Fatal("expected cache.* telemetry events on app1.Events")
+	}
+
+	// 3. Persist encrypted entry in FileBackend L2 across full MVC App shutdown & restart
+	_ = app1.Cache.Set(ctx, "mvc:persisted:secret", "confidential-mvc-payload", 5*time.Minute)
+	if err := app1.Shutdown(ctx); err != nil {
+		t.Fatalf("app1.Shutdown: %v", err)
+	}
+
+	app2, _ := newMVCApp()
+	defer func() { _ = app2.Shutdown(ctx) }()
+
+	val, ok, err := app2.Cache.Get(ctx, "mvc:persisted:secret")
+	if err != nil || !ok || val != "confidential-mvc-payload" {
+		t.Fatalf("app2 encrypted FileBackend L2 promotion = %v, ok=%v, err=%v", val, ok, err)
 	}
 }
 

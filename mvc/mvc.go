@@ -80,11 +80,13 @@ type Options struct {
 	LogWriter               io.Writer
 	PrincipalResolver       PrincipalResolver
 	TemplateFuncs           template.FuncMap
-	EnableRateLimit         bool
-	RateLimitPerMin         int
-	RedisOptions            *redis.Options
-	EnableRedisCacheTier    bool
-	EnableRedisSessionStore bool
+	EnableRateLimit           bool
+	RateLimitPerMin           int
+	CacheOptions              *cache.Options
+	EnablePersistentFileCache bool
+	RedisOptions              *redis.Options
+	EnableRedisCacheTier      bool
+	EnableRedisSessionStore   bool
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -150,6 +152,7 @@ type App struct {
 
 	redisPoolActive      bool
 	enableRedisCacheTier bool
+	cacheFileBackend     *cache.FileBackend
 
 	lifecycleMu sync.Mutex
 	started     bool
@@ -340,8 +343,43 @@ func New(opts Options) (*App, error) {
 	}
 	health.Register("store", db.Ping)
 
-	// Cache & Redis Engine primitives
-	appCache := cache.New(5000)
+	// Cache & Redis Engine primitives composed via their supported public APIs
+	cOpts := cache.Options{MaxCapacity: 5000}
+	if opts.CacheOptions != nil {
+		cOpts = *opts.CacheOptions
+		if cOpts.MaxCapacity <= 0 {
+			cOpts.MaxCapacity = 5000
+		}
+	}
+	var cacheFileBackend *cache.FileBackend
+	if opts.EnablePersistentFileCache {
+		if len(cOpts.EncryptionKey) == 0 {
+			if derivedKey, derr := security.DeriveKey(secretBytes, "rawgo-mvc-cache-aes256", 32); derr == nil {
+				cOpts.EncryptionKey = derivedKey
+			}
+		}
+		fb, ferr := cache.NewFileBackend(cache.FileBackendOptions{
+			Path: filepath.Join(dataDir, "cache", "l2.rcdb"),
+		})
+		if ferr != nil {
+			_ = db.Close()
+			return nil, ferr
+		}
+		cacheFileBackend = fb
+	}
+	appCache, err := cache.NewChecked(cOpts)
+	if err != nil {
+		if cacheFileBackend != nil {
+			_ = cacheFileBackend.Close()
+		}
+		_ = db.Close()
+		return nil, err
+	}
+	if cacheFileBackend != nil {
+		appCache.WithDistributedBackend(cacheFileBackend)
+	}
+	health.Register("cache", appCache.HealthCheck)
+
 	redisEngine, err := cache.NewRedisEngine(cache.RedisOptions{
 		AOFPath: filepath.Join(dataDir, "redis", "appendonly.aof"),
 	})
@@ -646,6 +684,7 @@ func New(opts Options) (*App, error) {
 		operations:           make(map[string]OperationFunc),
 		redisPoolActive:      redisPoolActive,
 		enableRedisCacheTier: opts.EnableRedisCacheTier,
+		cacheFileBackend:     cacheFileBackend,
 	}
 
 	app.wireEventDrivenTelemetry()
@@ -677,6 +716,7 @@ func New(opts Options) (*App, error) {
 		})
 	})
 	rt.AliasMiddleware("throttle", limiter.Middleware)
+	rt.AliasMiddleware("cache", appCache.HTTPMiddleware(cache.HTTPCacheOptions{TTL: time.Minute}))
 	rt.MiddlewareGroup("web")
 	rt.MiddlewareGroup("api", router.TimeoutMiddleware(30*time.Second))
 
@@ -791,6 +831,11 @@ func (app *App) OpenSQL() *sql.DB {
 // RedisClient returns an embedded *cache.RedisClient bound to the App's in-process RedisEngine.
 func (app *App) RedisClient() *cache.RedisClient {
 	return cache.NewEmbeddedRedisClient(app.Redis)
+}
+
+// CacheMiddleware returns a standard net/http response & ETag caching middleware backed by app.Cache.
+func (app *App) CacheMiddleware(opts cache.HTTPCacheOptions) func(http.Handler) http.Handler {
+	return app.Cache.HTTPMiddleware(opts)
 }
 
 // RegisterLive registers a server-side realtime LiveComponent factory by name for /ws/live.
@@ -1078,6 +1123,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.Cache != nil {
 		if err := app.Cache.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.cacheFileBackend != nil {
+		if err := app.cacheFileBackend.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

@@ -13,68 +13,146 @@ import (
 	"time"
 )
 
-// RESPClient is a zero-dependency TCP client for Redis/Valkey-compatible servers
-// speaking the RESP2 wire protocol.
-type RESPClient struct {
-	addr     string
-	password string
-	timeout  time.Duration
+const (
+	defaultRESPMaxIdleConns = 16
+	defaultRESPMaxBulkBytes = 64 << 20 // 64 MiB hostile-frame OOM guard
+)
+
+type pooledRESPConn struct {
+	conn net.Conn
+	br   *bufio.Reader
+	bw   *bufio.Writer
 }
 
-// NewRESPClient creates a RESPClient targeting addr (e.g. "127.0.0.1:6379").
+// RESPClient is a zero-dependency pooled TCP client for Redis/Valkey-compatible servers
+// speaking the RESP2 wire protocol.
+type RESPClient struct {
+	addr         string
+	password     string
+	timeout      time.Duration
+	maxIdle      int
+	maxBulkBytes int
+
+	mu     sync.Mutex
+	idle   []*pooledRESPConn
+	closed bool
+}
+
+// NewRESPClient creates a pooled RESPClient targeting addr (e.g. "127.0.0.1:6379").
 func NewRESPClient(addr, password string, timeout time.Duration) *RESPClient {
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
 	return &RESPClient{
-		addr:     addr,
-		password: password,
-		timeout:  timeout,
+		addr:         addr,
+		password:     password,
+		timeout:      timeout,
+		maxIdle:      defaultRESPMaxIdleConns,
+		maxBulkBytes: defaultRESPMaxBulkBytes,
 	}
 }
 
-func (rc *RESPClient) dial(ctx context.Context) (net.Conn, *bufio.Reader, error) {
+// Close closes all pooled idle TCP connections.
+func (rc *RESPClient) Close() error {
+	rc.mu.Lock()
+	if rc.closed {
+		rc.mu.Unlock()
+		return nil
+	}
+	rc.closed = true
+	conns := rc.idle
+	rc.idle = nil
+	rc.mu.Unlock()
+	for _, pc := range conns {
+		_ = pc.conn.Close()
+	}
+	return nil
+}
+
+func (rc *RESPClient) acquire(ctx context.Context) (*pooledRESPConn, bool, error) {
+	rc.mu.Lock()
+	if rc.closed {
+		rc.mu.Unlock()
+		return nil, false, ErrClosed
+	}
+	n := len(rc.idle)
+	if n > 0 {
+		pc := rc.idle[n-1]
+		rc.idle[n-1] = nil
+		rc.idle = rc.idle[:n-1]
+		rc.mu.Unlock()
+		rc.applyDeadline(ctx, pc.conn)
+		return pc, true, nil
+	}
+	rc.mu.Unlock()
+
 	d := net.Dialer{Timeout: rc.timeout}
 	conn, err := d.DialContext(ctx, "tcp", rc.addr)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
+	rc.applyDeadline(ctx, conn)
+	pc := &pooledRESPConn{
+		conn: conn,
+		br:   bufio.NewReaderSize(conn, 8192),
+		bw:   bufio.NewWriterSize(conn, 4096),
+	}
+	if rc.password != "" {
+		if err := writeRESPBuffered(pc.bw, "AUTH", rc.password); err != nil {
+			_ = conn.Close()
+			return nil, false, err
+		}
+		if _, _, err := readRESPValue(pc.br, rc.maxBulkBytes); err != nil {
+			_ = conn.Close()
+			return nil, false, err
+		}
+	}
+	return pc, false, nil
+}
+
+func (rc *RESPClient) applyDeadline(ctx context.Context, conn net.Conn) {
 	deadline := time.Now().Add(rc.timeout)
 	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
 		deadline = dl
 	}
 	_ = conn.SetDeadline(deadline)
-	br := bufio.NewReader(conn)
-	if rc.password != "" {
-		if err := writeRESPCommand(conn, "AUTH", rc.password); err != nil {
-			_ = conn.Close()
-			return nil, nil, err
-		}
-		if _, _, err := readRESPValue(br); err != nil {
-			_ = conn.Close()
-			return nil, nil, err
-		}
-	}
-	return conn, br, nil
 }
 
-func writeRESPCommand(w io.Writer, args ...string) error {
-	var sb strings.Builder
-	sb.WriteString("*")
-	sb.WriteString(strconv.Itoa(len(args)))
-	sb.WriteString("\r\n")
+func (rc *RESPClient) release(pc *pooledRESPConn, broken bool) {
+	if pc == nil {
+		return
+	}
+	if broken {
+		_ = pc.conn.Close()
+		return
+	}
+	_ = pc.conn.SetDeadline(time.Time{})
+	rc.mu.Lock()
+	if rc.closed || len(rc.idle) >= rc.maxIdle {
+		rc.mu.Unlock()
+		_ = pc.conn.Close()
+		return
+	}
+	rc.idle = append(rc.idle, pc)
+	rc.mu.Unlock()
+}
+
+func writeRESPBuffered(bw *bufio.Writer, args ...string) error {
+	var scratch [32]byte
+	_ = bw.WriteByte('*')
+	_, _ = bw.Write(strconv.AppendInt(scratch[:0], int64(len(args)), 10))
+	_, _ = bw.WriteString("\r\n")
 	for _, arg := range args {
-		sb.WriteString("$")
-		sb.WriteString(strconv.Itoa(len(arg)))
-		sb.WriteString("\r\n")
-		sb.WriteString(arg)
-		sb.WriteString("\r\n")
+		_ = bw.WriteByte('$')
+		_, _ = bw.Write(strconv.AppendInt(scratch[:0], int64(len(arg)), 10))
+		_, _ = bw.WriteString("\r\n")
+		_, _ = bw.WriteString(arg)
+		_, _ = bw.WriteString("\r\n")
 	}
-	_, err := io.WriteString(w, sb.String())
-	return err
+	return bw.Flush()
 }
 
-func readRESPValue(r *bufio.Reader) (string, bool, error) {
+func readRESPValue(r *bufio.Reader, maxBulk int) (string, bool, error) {
 	line, err := r.ReadString('\n')
 	if err != nil {
 		return "", false, err
@@ -100,6 +178,9 @@ func readRESPValue(r *bufio.Reader) (string, bool, error) {
 		if n < 0 {
 			return "", false, nil
 		}
+		if maxBulk > 0 && n > maxBulk {
+			return "", false, fmt.Errorf("%w: RESP bulk frame %d exceeds limit %d", ErrEntryTooLarge, n, maxBulk)
+		}
 		buf := make([]byte, n+2)
 		if _, err := io.ReadFull(r, buf); err != nil {
 			return "", false, err
@@ -110,54 +191,75 @@ func readRESPValue(r *bufio.Reader) (string, bool, error) {
 	}
 }
 
+func (rc *RESPClient) doStrings(ctx context.Context, idempotent bool, args ...string) (string, bool, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		pc, reused, err := rc.acquire(ctx)
+		if err != nil {
+			return "", false, err
+		}
+		if werr := writeRESPBuffered(pc.bw, args...); werr != nil {
+			rc.release(pc, true)
+			if reused && attempt == 0 {
+				continue
+			}
+			return "", false, werr
+		}
+		val, found, rerr := readRESPValue(pc.br, rc.maxBulkBytes)
+		if rerr != nil {
+			isRESPErr := strings.HasPrefix(rerr.Error(), "cache: RESP error:")
+			rc.release(pc, !isRESPErr)
+			if !isRESPErr && reused && idempotent && attempt == 0 {
+				continue
+			}
+			return "", false, rerr
+		}
+		rc.release(pc, false)
+		return val, found, nil
+	}
+	return "", false, errors.New("cache: RESP retry limit reached")
+}
+
 // Ping sends a RESP PING command to verify server connectivity.
 func (rc *RESPClient) Ping(ctx context.Context) error {
-	conn, br, err := rc.dial(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if err := writeRESPCommand(conn, "PING"); err != nil {
-		return err
-	}
-	_, _, err = readRESPValue(br)
+	_, _, err := rc.doStrings(ctx, true, "PING")
 	return err
 }
 
 // Get retrieves key from the remote RESP server.
 func (rc *RESPClient) Get(ctx context.Context, key string) (string, bool, error) {
-	conn, br, err := rc.dial(ctx)
+	return rc.doStrings(ctx, true, "GET", key)
+}
+
+// PTTL returns the remaining TTL of key on the remote RESP server (-2s missing, -1s persistent).
+func (rc *RESPClient) PTTL(ctx context.Context, key string) (time.Duration, error) {
+	val, _, err := rc.doStrings(ctx, true, "PTTL", key)
 	if err != nil {
-		return "", false, err
+		return 0, err
 	}
-	defer conn.Close()
-	if err := writeRESPCommand(conn, "GET", key); err != nil {
-		return "", false, err
+	ms, err := strconv.ParseInt(val, 10, 64)
+	if err != nil {
+		return 0, err
 	}
-	return readRESPValue(br)
+	if ms == -2 {
+		return -2 * time.Second, nil
+	}
+	if ms == -1 {
+		return -1 * time.Second, nil
+	}
+	return time.Duration(ms) * time.Millisecond, nil
 }
 
 // Set stores key and value on the remote RESP server with optional TTL.
 func (rc *RESPClient) Set(ctx context.Context, key, value string, ttl time.Duration) error {
-	conn, br, err := rc.dial(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	var errWrite error
 	if ttl > 0 {
 		ms := ttl.Milliseconds()
 		if ms < 1 {
 			ms = 1
 		}
-		errWrite = writeRESPCommand(conn, "SET", key, value, "PX", strconv.FormatInt(ms, 10))
-	} else {
-		errWrite = writeRESPCommand(conn, "SET", key, value)
+		_, _, err := rc.doStrings(ctx, true, "SET", key, value, "PX", strconv.FormatInt(ms, 10))
+		return err
 	}
-	if errWrite != nil {
-		return errWrite
-	}
-	_, _, err = readRESPValue(br)
+	_, _, err := rc.doStrings(ctx, true, "SET", key, value)
 	return err
 }
 
@@ -166,16 +268,10 @@ func (rc *RESPClient) Del(ctx context.Context, keys ...string) (int, error) {
 	if len(keys) == 0 {
 		return 0, nil
 	}
-	conn, br, err := rc.dial(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	args := append([]string{"DEL"}, keys...)
-	if err := writeRESPCommand(conn, args...); err != nil {
-		return 0, err
-	}
-	val, _, err := readRESPValue(br)
+	args := make([]string, 0, 1+len(keys))
+	args = append(args, "DEL")
+	args = append(args, keys...)
+	val, _, err := rc.doStrings(ctx, true, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -196,6 +292,9 @@ type TestRESPServer struct {
 	mu    sync.RWMutex
 	items map[string]respEntry
 	wg    sync.WaitGroup
+
+	connsMu sync.Mutex
+	conns   map[net.Conn]struct{}
 }
 
 // NewTestRESPServer starts a local TCP RESP2 server on 127.0.0.1:0.
@@ -207,6 +306,7 @@ func NewTestRESPServer() (*TestRESPServer, error) {
 	s := &TestRESPServer{
 		ln:    ln,
 		items: make(map[string]respEntry),
+		conns: make(map[net.Conn]struct{}),
 	}
 	s.wg.Add(1)
 	go s.acceptLoop()
@@ -218,9 +318,14 @@ func (s *TestRESPServer) Addr() string {
 	return s.ln.Addr().String()
 }
 
-// Close stops the server and waits for active client handlers to finish.
+// Close stops the server, closes active client sockets, and waits for handlers to finish.
 func (s *TestRESPServer) Close() error {
 	err := s.ln.Close()
+	s.connsMu.Lock()
+	for c := range s.conns {
+		_ = c.Close()
+	}
+	s.connsMu.Unlock()
 	s.wg.Wait()
 	return err
 }
@@ -232,10 +337,18 @@ func (s *TestRESPServer) acceptLoop() {
 		if err != nil {
 			return
 		}
+		s.connsMu.Lock()
+		s.conns[conn] = struct{}{}
+		s.connsMu.Unlock()
 		s.wg.Add(1)
 		go func(c net.Conn) {
 			defer s.wg.Done()
-			defer c.Close()
+			defer func() {
+				s.connsMu.Lock()
+				delete(s.conns, c)
+				s.connsMu.Unlock()
+				_ = c.Close()
+			}()
 			s.handleConn(c)
 		}(conn)
 	}
@@ -272,6 +385,29 @@ func (s *TestRESPServer) handleConn(conn net.Conn) {
 				continue
 			}
 			_, _ = fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(ent.val), ent.val)
+		case "PTTL":
+			if len(args) < 2 {
+				_, _ = io.WriteString(conn, "-ERR wrong number of arguments for PTTL\r\n")
+				continue
+			}
+			key := args[1]
+			now := time.Now()
+			s.mu.RLock()
+			ent, ok := s.items[key]
+			s.mu.RUnlock()
+			if !ok || (ent.hasExpiry && !now.Before(ent.expiresAt)) {
+				_, _ = io.WriteString(conn, ":-2\r\n")
+				continue
+			}
+			if !ent.hasExpiry {
+				_, _ = io.WriteString(conn, ":-1\r\n")
+				continue
+			}
+			ms := ent.expiresAt.Sub(now).Milliseconds()
+			if ms < 1 {
+				ms = 1
+			}
+			_, _ = fmt.Fprintf(conn, ":%d\r\n", ms)
 		case "SET":
 			if len(args) < 3 {
 				_, _ = io.WriteString(conn, "-ERR wrong number of arguments for SET\r\n")
@@ -301,7 +437,7 @@ func (s *TestRESPServer) handleConn(conn net.Conn) {
 			s.mu.Unlock()
 			_, _ = fmt.Fprintf(conn, ":%d\r\n", removed)
 		default:
-			_, _ = fmt.Fprintf(conn, "-ERR unknown command %s\r\n", cmd)
+			_, _ = io.WriteString(conn, "-ERR unknown command\r\n")
 		}
 	}
 }
@@ -316,16 +452,16 @@ func readRESPArray(r *bufio.Reader) ([]string, error) {
 		return nil, errors.New("expected RESP array")
 	}
 	count, err := strconv.Atoi(line[1:])
-	if err != nil || count < 0 || count > 1024 {
+	if err != nil || count < 0 || count > 65536 {
 		return nil, errors.New("invalid RESP array count")
 	}
-	args := make([]string, 0, count)
+	out := make([]string, 0, count)
 	for i := 0; i < count; i++ {
-		val, _, err := readRESPValue(r)
+		val, _, err := readRESPValue(r, defaultRESPMaxBulkBytes)
 		if err != nil {
 			return nil, err
 		}
-		args = append(args, val)
+		out = append(out, val)
 	}
-	return args, nil
+	return out, nil
 }
