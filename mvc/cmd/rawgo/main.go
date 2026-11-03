@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -52,6 +53,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdRoutes(stdout, stderr)
 	case "env-check":
 		return cmdEnvCheck(args[1:], stdout, stderr)
+	case "config-check":
+		return cmdConfigCheck(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
@@ -77,6 +80,7 @@ Commands:
   primitives    List all standalone primitives integrated by MVC
   routes        Inspect built-in MVC system routes
   env-check     Validate .env layers, variable interpolation, permissions & .env.example (--dir <path>)
+  config-check  Validate layered MVC configuration, schema & redacted snapshot (--dir <path> --env <profile>)
   verify-deps   Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit         Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
   scaffold      Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
@@ -188,6 +192,44 @@ func cmdEnvCheck(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func cmdConfigCheck(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("config-check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", "", "Optional directory containing config.json / config.<env>.json")
+	jsonFile := fs.String("json", "", "Optional explicit JSON configuration file")
+	dotEnvDir := fs.String("dotenv-dir", "", "Optional directory containing .env files")
+	profile := fs.String("env", "development", "Environment profile (development, test, production)")
+	prefix := fs.String("prefix", "RAWGO_", "Environment variable prefix")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	cfg, settings, err := mvc.LoadFrameworkConfig(context.Background(), mvc.ConfigBootstrapOptions{
+		Environment: *profile,
+		ConfigDir:   *dir,
+		JSONFile:    *jsonFile,
+		DotEnvDir:   *dotEnvDir,
+		EnvPrefix:   *prefix,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "config-check FAILED: %v\n", err)
+		return 1
+	}
+	defer cfg.Close()
+
+	out := map[string]any{
+		"status":   "ok",
+		"app_name": settings.App.Name,
+		"env":      settings.App.Environment,
+		"http":     settings.HTTP.Addr,
+		"snapshot": cfg.RedactedSnapshot(),
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(out)
+	return 0
+}
+
 func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("verify-deps", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -233,7 +275,7 @@ func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Audit mvc and examples if present (allowing rawgo.local/* first-party modules only)
-	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/opsboard"} {
+	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/config-showcase", "examples/opsboard"} {
 		p := filepath.Join(absRoot, rel)
 		if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
 			if err := auditModuleDeps(p, true); err != nil {

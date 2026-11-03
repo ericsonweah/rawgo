@@ -1253,6 +1253,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	if err := app.DB.Close(); err != nil {
 		errs = append(errs, err)
 	}
+	if app.Config != nil {
+		if err := app.Config.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	app.Logger.InfoContext(ctx, "mvc application shut down")
 	return errors.Join(errs...)
 }

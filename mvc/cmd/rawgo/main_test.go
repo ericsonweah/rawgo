@@ -79,4 +79,18 @@ func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
 	if !strings.Contains(out.String(), "env-check OK") {
 		t.Errorf("unexpected env-check output: %s", out.String())
 	}
+
+	// 7. config-check command validates MVC layered config and emits redacted JSON diagnostics
+	cfgDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{
+		"app": {"name": "CLIConfigDemo", "secret": "cli-secret-value-12345678", "data_dir": "/tmp/cli-data"}
+	}`), 0o600)
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"config-check", "--dir", cfgDir, "--env", "development"}, &out, &errBuf); code != 0 {
+		t.Fatalf("config-check exited %d: %s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "cli-secret-value-12345678") || !strings.Contains(out.String(), "[REDACTED]") {
+		t.Fatalf("config-check output failed redaction check: %s", out.String())
+	}
 }
