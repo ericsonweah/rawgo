@@ -1,0 +1,23 @@
+# `rawgo-sdspa` Publication Readiness Checklist
+
+- [x] **Zero Third-Party Dependencies**: `primitives/sdspa/go.mod` contains only `module rawgo.local/primitives/sdspa` and `go 1.27`—zero `require` or `replace` directives, zero `golang.org/x/...`, zero CGo (`CGO_ENABLED=0` verified), zero npm/CDN frontend dependencies.
+- [x] **Zero Sibling RawGo Dependencies**: Verified via `scripts/verify_isolation.sh` (clean temporary directory copy with empty `GOMODCACHE`, `GOWORK=off`, `GOPROXY=off`, `CGO_ENABLED=0`) and `rawgo audit`.
+- [x] **Zero Implicit Global State or Background Goroutines**: Importing `sdspa` starts zero goroutines and opens zero sockets; all resources belong to explicit `Engine` instances and drain cleanly on `Shutdown(ctx)`.
+- [x] **Standalone `net/http` Usability**: Verified in [`examples/sdspa-showcase`](../../examples/sdspa-showcase) importing solely `rawgo.local/primitives/sdspa` and the Go standard library.
+- [x] **RawGo MVC Public-API Composition**: Verified in [`mvc/mvc_test.go`](../../mvc/mvc_test.go) (`TestMVCSDSPAIntegration`) and [`examples/opsboard`](../../examples/opsboard) using the exact same `sdspa.Engine` implementation and semantics.
+- [x] **Progressive Enhancement & Failure Recovery Verified**:
+  - [x] Full baseline usability verified in real Headless Google Chrome 156 with `--disable-javascript`.
+  - [x] Enhanced navigation, History `back()`/`forward()`, dynamic `<script src>` initialization, keep-alive state, `422` form validation focus, and broken-script fallback verified in real Headless Google Chrome 156 with `--enable-javascript`.
+- [x] **Security Controls Enforced & Tested**:
+  - [x] `ValidateSafeNavigationURL` blocks `javascript:`, `data:`, `vbscript:`, `//evil`, `/\evil`, CRLF, and unauthorized external redirects (verified with `FuzzValidateSafeNavigationURL`).
+  - [x] `ValidateFetchMetadata` blocks `Sec-Fetch-Site: cross-site` SDSPA subrequests and SSE streams with `403 Forbidden`.
+  - [x] Authenticated responses enforce `X-RawGo-SPA-Cache: no-store`; session epoch transitions (`X-RawGo-SPA-Epoch`) flush client caches.
+  - [x] SSE `TopicAuthorizer` fails closed on non-public topics when unset or unauthorized.
+  - [x] Strict CSP (`script-src 'self'`) verified without `unsafe-eval` or inline handlers.
+- [x] **Quality, Fuzzing & Performance Evidence**:
+  - [x] `go vet ./...` and `go test -race ./...` clean with zero data races.
+  - [x] `FuzzAnalyzeAndBuildPartialHTML` (`126,000+` executions) and `FuzzValidateSafeNavigationURL` (`72,600+` executions) verified with zero panics.
+  - [x] Reproducible microbenchmarks (`-benchmem`) and loopback HTTP percentile/load measurements documented in [PERFORMANCE.md](PERFORMANCE.md).
+- [ ] **External Publication Metadata (Blocked Only on User Owner Metadata)**:
+  - Final public Go module path (currently `rawgo.local/primitives/sdspa` per `AGENTS.md`).
+  - Repository `LICENSE` grant from project owner before external git tag/registry publication.

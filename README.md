@@ -37,6 +37,7 @@ RawGo/
 │   ├── store/        # Durable ACID WAL transactional document/table store & schema migrations
 │   ├── cache/        # Concurrent TTL cache, tag/prefix invalidation & singleflight Remember
 │   ├── view/         # Isomorphic Laravel Blade & html/template engine, @live directives & @rawgo/reactive bridge
+│   ├── sdspa/        # Standalone Server-Driven SPA primitive: multi-outlet partial HTML, forms, prefetch & SSE OOB
 │   ├── queue/        # Durable & in-memory background job queue, retry worker pool & scheduler
 │   ├── event/        # Priority-ordered sync/async event bus with lifecycle management
 │   ├── realtime/     # Native SSE broker, RFC 6455 WebSockets & legacy LiveHub compatibility
@@ -50,6 +51,7 @@ RawGo/
 └── examples/
     ├── standalone-showcase/  # Ordinary Go app consuming primitives directly without MVC
     ├── live-showcase/        # All standalone rawgo-live interactive demonstrations (zero MVC/sibling deps)
+    ├── sdspa-showcase/       # Standalone rawgo-sdspa ordinary Go net/http showcase (zero MVC/sibling deps)
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

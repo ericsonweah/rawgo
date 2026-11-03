@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 16 standalone primitives.
+// composed directly from the public APIs of RawGo's 17 standalone primitives.
 package mvc
 
 import (
@@ -30,6 +30,7 @@ import (
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/router"
+	"rawgo.local/primitives/sdspa"
 	"rawgo.local/primitives/security"
 	"rawgo.local/primitives/session"
 	"rawgo.local/primitives/storage"
@@ -49,7 +50,7 @@ type IntegratedPrimitive struct {
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
 		"config", "observe", "validation", "security", "session",
-		"router", "store", "cache", "view", "queue",
+		"router", "store", "cache", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage",
 	}
 	out := make([]IntegratedPrimitive, len(names))
@@ -121,6 +122,7 @@ type App struct {
 	Redis         *cache.RedisEngine
 	Assets        *view.AssetManager
 	Views         *view.Engine
+	SDSPA         *sdspa.Engine
 	Queue         *queue.Queue
 	Scheduler     *queue.Scheduler
 	Events        *event.Bus
@@ -498,6 +500,58 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 
+	// Standalone rawgo-sdspa primitive (rawgo.local/primitives/sdspa) composed via its public API
+	sdspaEngine, err := sdspa.NewEngine(sdspa.Config{
+		Endpoint:  "/_sdspa",
+		EnableSSE: true,
+		IsAuthenticated: func(r *http.Request) bool {
+			if sp, ok := security.PrincipalFromContext(r.Context()); ok && sp != nil && sp.ID != "" {
+				return true
+			}
+			if sess := session.FromContext(r.Context()); sess != nil && sess.UserID() != "" {
+				return true
+			}
+			return false
+		},
+		SessionEpochProvider: func(r *http.Request) string {
+			if sp, ok := security.PrincipalFromContext(r.Context()); ok && sp != nil && sp.ID != "" {
+				return "user:" + sp.ID
+			}
+			if sess := session.FromContext(r.Context()); sess != nil && sess.UserID() != "" {
+				return "user:" + sess.UserID()
+			}
+			return "guest"
+		},
+		TopicAuthorizer: func(r *http.Request, topic string) error {
+			if topic == "global" || strings.HasPrefix(topic, "public:") {
+				return nil
+			}
+			sp, ok := security.PrincipalFromContext(r.Context())
+			var userID string
+			var isAdmin bool
+			if ok && sp != nil {
+				userID = sp.ID
+				isAdmin = sp.HasRole("admin")
+			} else if sess := session.FromContext(r.Context()); sess != nil {
+				userID = sess.UserID()
+			}
+			if userID == "" {
+				return errors.New("unauthenticated")
+			}
+			if strings.HasPrefix(topic, "user:") && topic != "user:"+userID && !isAdmin {
+				return errors.New("forbidden user topic")
+			}
+			if topic == "admin" && !isAdmin {
+				return errors.New("admin role required")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
 	app := &App{
 		Config:            cfg,
 		DataDir:           dataDir,
@@ -520,6 +574,7 @@ func New(opts Options) (*App, error) {
 		Redis:             redisEngine,
 		Assets:            assets,
 		Views:             views,
+		SDSPA:             sdspaEngine,
 		Queue:             jobQueue,
 		Scheduler:         scheduler,
 		Events:            events,
@@ -547,8 +602,9 @@ func New(opts Options) (*App, error) {
 	rt.Use(sessMgr.Middleware)
 	rt.Use(app.sessionAndBearerAuthMiddleware)
 	rt.Use(csrf.Middleware)
+	rt.Use(sdspaEngine.Wrap)
 
-	// Mount built-in static assets, @rawgo/reactive ESM runtime, health probe, metrics, SSE stream, and rawgo-live WebSocket endpoints
+	// Mount built-in static assets, @rawgo/reactive ESM runtime, health probe, metrics, SSE stream, rawgo-sdspa, and rawgo-live endpoints
 	rt.Mount("/assets", assets)
 	if reactiveDir := resolveReactiveDir(opts.ReactiveDir); reactiveDir != "" {
 		rt.Mount("/reactive", view.NewModuleDirHandler(reactiveDir, "/reactive"))
@@ -558,6 +614,7 @@ func New(opts Options) (*App, error) {
 	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
 	rt.Handle(http.MethodGet, "/events/stream", rtBroker).Name("realtime.stream")
 	rt.Handle(http.MethodGet, "/ws/live", liveHub).Name("realtime.live")
+	rt.Mount("/_sdspa", sdspaEngine)
 	rt.Mount("/_live", liveEngine)
 
 	return app, nil
@@ -829,6 +886,26 @@ func (app *App) wireEventDrivenTelemetry() {
 			},
 		})
 	}
+	if app.SDSPA != nil {
+		emitSDSPA := publishPrimitiveTelemetry("sdspa", "rawgo_sdspa_events_total")
+		app.SDSPA.SetHooks(sdspa.InstrumentationHooks{
+			OnRequest: func(ev sdspa.NavigationEvent) {
+				if !ev.IsSPA {
+					return
+				}
+				emitSDSPA(context.Background(), "sdspa.navigation", map[string]any{
+					"method":          ev.Method,
+					"path":            ev.Path,
+					"status":          ev.Status,
+					"is_prefetch":     ev.IsPrefetch,
+					"partial_reduced": ev.PartialReduced,
+					"full_bytes":      ev.FullBytes,
+					"wire_bytes":      ev.WireBytes,
+					"duration_ms":     float64(ev.Duration.Microseconds()) / 1000.0,
+				})
+			},
+		})
+	}
 }
 
 // Start initializes migrations (if registered) and starts background queue workers,
@@ -892,6 +969,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.LiveEngine != nil {
 		if err := app.LiveEngine.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.SDSPA != nil {
+		if err := app.SDSPA.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

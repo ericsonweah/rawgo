@@ -2080,7 +2080,9 @@ import { MorphCoordinator } from '#reactive/rendering';
         },
         credentials: 'same-origin'
       }).then(async (resp) => {
-        if (!resp.ok) {
+        const cc = (resp.headers.get('Cache-Control') || '').toLowerCase();
+        const spaCache = (resp.headers.get('X-RawGo-SPA-Cache') || '').toLowerCase();
+        if (!resp.ok || cc.includes('no-store') || cc.includes('no-cache') || spaCache.includes('no-store')) {
           prefetchCache.delete(cacheKey);
           return null;
         }
@@ -2135,7 +2137,11 @@ import { MorphCoordinator } from '#reactive/rendering';
       if (nextTitle) document.title = nextTitle;
       incomingDoc.head?.querySelectorAll('link[rel="stylesheet"][href]').forEach((link) => {
         const href = link.getAttribute('href');
-        if (href && !document.head.querySelector('link[rel="stylesheet"][href="' + href + '"]')) {
+        if (!href) return;
+        const alreadyLoaded = Array.from(document.head.querySelectorAll('link[rel="stylesheet"]')).some(
+          (el) => el.getAttribute('href') === href
+        );
+        if (!alreadyLoaded) {
           document.head.appendChild(link.cloneNode(true));
         }
       });
@@ -2278,7 +2284,12 @@ import { MorphCoordinator } from '#reactive/rendering';
     const navigateSpa = async (rawUrl, options = {}) => {
       const targetUrlObj = normalizeInternalUrl(rawUrl);
       if (!targetUrlObj) {
-        window.location.assign(rawUrl);
+        try {
+          const ext = new URL(String(rawUrl || ''), window.location.href);
+          if (ext.protocol === 'http:' || ext.protocol === 'https:') {
+            window.location.assign(ext.href);
+          }
+        } catch (_) {}
         return null;
       }
 

@@ -3,7 +3,9 @@ package mvc_test
 import (
 	"context"
 	"errors"
+	"html/template"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -16,16 +18,18 @@ import (
 	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/sdspa"
 	"rawgo.local/primitives/security"
+	"rawgo.local/primitives/session"
 	"rawgo.local/primitives/store"
 )
 
 func TestMVCCompositionReusableOperationsAndInstanceIsolation(t *testing.T) {
 	ctx := context.Background()
 
-	// Verify all 16 standalone primitives are inventoried
-	if len(mvc.IntegratedPrimitives()) != 16 {
-		t.Fatalf("IntegratedPrimitives count = %d, want 16", len(mvc.IntegratedPrimitives()))
+	// Verify all 17 standalone primitives are inventoried
+	if len(mvc.IntegratedPrimitives()) != 17 {
+		t.Fatalf("IntegratedPrimitives count = %d, want 17", len(mvc.IntegratedPrimitives()))
 	}
 
 	newIsolatedApp := func(name string) *mvc.App {
@@ -357,5 +361,133 @@ func TestMVCLiveEngineIntegration(t *testing.T) {
 		t.Fatalf("expected live.action telemetry event in MVC Event Bus")
 	}
 }
+
+func TestMVCSDSPAIntegration(t *testing.T) {
+	ctx := context.Background()
+	cfg, _ := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "MVCSDSPAApp",
+		"APP_SECRET": "mvc-sdspa-integration-secret-key-32",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	app, err := mvc.New(mvc.Options{
+		Config: cfg,
+		PrincipalResolver: func(_ context.Context, userID string) (*security.Principal, error) {
+			return &security.Principal{ID: userID, Username: "dana", Roles: []string{"member"}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer app.Shutdown(ctx)
+
+	shellNoise := strings.Repeat("<span>persistent-mvc-shell-chrome </span>", 25)
+	app.Router.Get("/projects", func(w http.ResponseWriter, r *http.Request) {
+		_ = app.SDSPA.RenderPage(w, r, sdspa.Page{
+			Title:  "Projects — MVC SDSPA",
+			Layout: "mvc-shell",
+			ShellFunc: func(outlets map[string]template.HTML, headTags template.HTML) (string, error) {
+				return `<!DOCTYPE html><html lang="en" data-sdspa="true" data-sdspa-layout="mvc-shell"><head><meta charset="utf-8"><title>Projects — MVC SDSPA</title>` +
+					string(headTags) + `<input type="hidden" name="_csrf" value="` + security.CSRFTokenFromContext(r.Context()) + `"></head><body><header>` + shellNoise + `</header><main data-sdspa-outlet="main">` +
+					string(outlets["main"]) + `</main></body></html>`, nil
+			},
+			Outlets: map[string]string{
+				"main": `<section><h1>Active Projects</h1><p>Zero-dependency SDSPA in MVC</p></section>`,
+			},
+		})
+	})
+	app.Router.Get("/reports", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!DOCTYPE html><html lang="en" data-sdspa="true" data-sdspa-layout="mvc-shell"><head><title>Reports — MVC SDSPA</title></head><body><header>` +
+			shellNoise + `</header><main data-sdspa-outlet="main"><h1>Quarterly Reports</h1></main></body></html>`))
+	})
+	app.Router.Post("/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		if sess := session.FromContext(r.Context()); sess != nil {
+			_ = sess.Regenerate(r.Context())
+			sess.SetUserID("u-42")
+		}
+		sdspa.Redirect(w, r, "/projects", http.StatusSeeOther)
+	})
+
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	client := testkit.NewClient(t, app)
+	doWithHeaders := func(method, path string, hdrs map[string]string) testkit.Response {
+		req := httptest.NewRequest(method, path, nil)
+		for k, v := range hdrs {
+			req.Header.Set(k, v)
+		}
+		return client.Do(req)
+	}
+
+	// 1. Serve embedded SDSPA client.js & client.css via /_sdspa
+	jsRes := client.Get("/_sdspa/client.js")
+	if jsRes.Code != http.StatusOK || !strings.Contains(jsRes.Body, "RawGoSDSPA") {
+		t.Fatalf("GET /_sdspa/client.js code=%d", jsRes.Code)
+	}
+	cssRes := client.Get("/_sdspa/client.css")
+	if cssRes.Code != http.StatusOK || !strings.Contains(cssRes.Body, "sdspa-progress") {
+		t.Fatalf("GET /_sdspa/client.css code=%d", cssRes.Code)
+	}
+
+	// 2. Full-page baseline GET /projects (guest epoch)
+	fullRes := client.Get("/projects")
+	if fullRes.Code != http.StatusOK || !strings.Contains(fullRes.Body, shellNoise) {
+		t.Fatalf("GET /projects full baseline failed: code=%d", fullRes.Code)
+	}
+	if fullRes.Headers.Get(sdspa.HeaderSessionEpoch) != "guest" {
+		t.Fatalf("expected guest session epoch, got %q", fullRes.Headers.Get(sdspa.HeaderSessionEpoch))
+	}
+
+	// 3. Automatic HTML5 outlet extraction via mvc's global sdspaEngine.Wrap middleware on GET /reports
+	spaHeaders := map[string]string{
+		sdspa.HeaderSPA:     "1",
+		sdspa.HeaderLayout:  "mvc-shell",
+		sdspa.HeaderOutlets: "main",
+		sdspa.HeaderVersion: app.SDSPA.Version(),
+	}
+	spaRes := doWithHeaders(http.MethodGet, "/reports", spaHeaders)
+	if spaRes.Code != http.StatusOK || spaRes.Headers.Get(sdspa.HeaderExtracted) != "1" {
+		t.Fatalf("SPA GET /reports code=%d partial=%q", spaRes.Code, spaRes.Headers.Get(sdspa.HeaderExtracted))
+	}
+	if strings.Contains(spaRes.Body, shellNoise) || !strings.Contains(spaRes.Body, "Quarterly Reports") {
+		t.Fatalf("expected outer shell stripped and main outlet preserved: %s", spaRes.Body)
+	}
+
+	// 4. Cross-site Fetch Metadata rejection
+	crossRes := doWithHeaders(http.MethodGet, "/reports", map[string]string{
+		sdspa.HeaderSPA:  "1",
+		"Sec-Fetch-Site": "cross-site",
+	})
+	if crossRes.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for cross-site SDSPA subrequest, got %d", crossRes.Code)
+	}
+
+	// 5. Login session transition updates X-RawGo-SPA-Epoch to user:u-42 and enforces CacheNoStore!
+	loginRes := client.PostForm("/auth/login", url.Values{}, true)
+	if loginRes.Code != http.StatusSeeOther {
+		t.Fatalf("POST /auth/login code=%d body=%s", loginRes.Code, loginRes.Body)
+	}
+	authSpa := doWithHeaders(http.MethodGet, "/projects", spaHeaders)
+	if authSpa.Headers.Get(sdspa.HeaderSessionEpoch) != "user:u-42" {
+		t.Fatalf("expected X-RawGo-SPA-Epoch=user:u-42 after login, got %q", authSpa.Headers.Get(sdspa.HeaderSessionEpoch))
+	}
+	if authSpa.Headers.Get(sdspa.HeaderCache) != string(sdspa.CacheNoStore) {
+		t.Fatalf("expected authenticated SDSPA response to enforce X-RawGo-SPA-Cache=no-store, got %q", authSpa.Headers.Get(sdspa.HeaderCache))
+	}
+
+	// 6. Unauthorized SSE user topic subscription rejected with 403 Forbidden
+	unauthSSE := client.Get("/_sdspa/events?topics=user:u-99")
+	if unauthSSE.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for foreign SSE topic user:u-99, got %d", unauthSSE.Code)
+	}
+
+	// 7. Verify sdspa.navigation telemetry reached app.Events
+	if len(app.Events.RecentByPattern("sdspa.navigation", 5)) == 0 {
+		t.Fatalf("expected sdspa.navigation telemetry event in MVC Event Bus")
+	}
+}
+
 
 

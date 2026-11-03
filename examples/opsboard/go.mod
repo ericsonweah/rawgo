@@ -14,6 +14,7 @@ require (
 	rawgo.local/primitives/queue v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/router v0.1.0
+	rawgo.local/primitives/sdspa v0.1.0
 	rawgo.local/primitives/security v0.1.0
 	rawgo.local/primitives/session v0.1.0
 	rawgo.local/primitives/storage v0.1.0
@@ -34,6 +35,7 @@ replace (
 	rawgo.local/primitives/queue => ../../primitives/queue
 	rawgo.local/primitives/realtime => ../../primitives/realtime
 	rawgo.local/primitives/router => ../../primitives/router
+	rawgo.local/primitives/sdspa => ../../primitives/sdspa
 	rawgo.local/primitives/security => ../../primitives/security
 	rawgo.local/primitives/session => ../../primitives/session
 	rawgo.local/primitives/storage => ../../primitives/storage
