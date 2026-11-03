@@ -37,6 +37,10 @@ type FrameworkConfig struct {
 		MaxIdleConns int                `config:"max_idle_conns,env=DATABASE_MAX_IDLE_CONNS,default=5"`
 		DSN          config.SecretValue `config:"dsn,env=DATABASE_DSN,sensitive"`
 	} `config:"database"`
+	Mongo struct {
+		URI      config.SecretValue `config:"uri,env=MONGO_URI,sensitive"`
+		Database string             `config:"database,env=MONGO_DB,default=rawgo_app"`
+	} `config:"mongo"`
 	AuthSession struct {
 		AccessTokenTTL   time.Duration `config:"access_token_ttl,env=AUTH_ACCESS_TOKEN_TTL,default=15m"`
 		RefreshTokenTTL  time.Duration `config:"refresh_token_ttl,env=AUTH_REFRESH_TOKEN_TTL,default=168h"`

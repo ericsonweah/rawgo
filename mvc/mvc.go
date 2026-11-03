@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 19 standalone primitives.
+// composed directly from the public APIs of RawGo's 21 standalone primitives.
 package mvc
 
 import (
@@ -29,6 +29,7 @@ import (
 	"rawgo.local/primitives/notify"
 	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/rawmongo"
 	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/redis"
 	"rawgo.local/primitives/router"
@@ -51,8 +52,8 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "observe", "validation", "security", "session",
-		"router", "store", "cache", "redis", "view", "sdspa", "queue",
+		"dotenv", "config", "bson", "observe", "validation", "security", "session",
+		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage",
 	}
 	out := make([]IntegratedPrimitive, len(names))
@@ -94,6 +95,8 @@ type Options struct {
 	RedisOptions              *redis.Options
 	EnableRedisCacheTier      bool
 	EnableRedisSessionStore   bool
+	MongoOptions              *rawmongo.ClientOptions
+	MongoDatabase             string
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -136,6 +139,9 @@ type App struct {
 	DB            *store.DB
 	Migrator      *store.Migrator
 	Seeders       *store.SeederRunner
+	MongoClient   *rawmongo.Client
+	MongoDB       *rawmongo.Database
+	MongoMigrator *rawmongo.Migrator
 	Cache         *cache.Cache
 	Redis         *cache.RedisEngine
 	RedisPool     *redis.Client
@@ -162,6 +168,8 @@ type App struct {
 	redisPoolActive      bool
 	enableRedisCacheTier bool
 	cacheFileBackend     *cache.FileBackend
+	mongoActive          bool
+	mongoMigrationsCount int
 
 	lifecycleMu sync.Mutex
 	started     bool
@@ -183,6 +191,8 @@ func DefaultSchema() []config.Rule {
 		}},
 		{Key: "APP_PREVIOUS_SECRET", Default: "", Sensitive: true, Type: config.TypeString},
 		{Key: "DATA_DIR", Required: true, Type: config.TypeString},
+		{Key: "MONGO_URI", Default: "", Sensitive: true, Type: config.TypeString},
+		{Key: "MONGO_DB", Default: "rawgo_app", Type: config.TypeString},
 		{Key: "REDIS_URL", Default: "", Sensitive: true, Type: config.TypeString},
 		{Key: "SMTP_ADDR", Default: "", Type: config.TypeString},
 		{Key: "SMTP_FROM", Default: "noreply@rawgo.local", Type: config.TypeString},
@@ -449,6 +459,137 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	health.Register("store", db.Ping)
+
+	// Standalone rawgo-rawmongo primitive (rawgo.local/primitives/rawmongo) composed via its public API.
+	// Construction opens zero sockets or goroutines; connections start explicitly on Start(ctx) or command use.
+	var mongoClient *rawmongo.Client
+	var mongoDB *rawmongo.Database
+	var mongoMigrator *rawmongo.Migrator
+	mongoActive := false
+	var mOpts *rawmongo.ClientOptions
+	if opts.MongoOptions != nil {
+		cp := *opts.MongoOptions
+		mOpts = &cp
+		mongoActive = true
+	} else if rawURI := strings.TrimSpace(cfg.Secret("MONGO_URI").Expose()); rawURI != "" {
+		parsedOpts, err := rawmongo.ParseURI(rawURI)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("mvc: invalid MONGO_URI: %w", err)
+		}
+		mOpts = parsedOpts
+		mongoActive = true
+	}
+	if mongoActive && mOpts != nil {
+		if mOpts.AppName == "" || mOpts.AppName == "rawgo-rawmongo" {
+			mOpts.AppName = cfg.String("APP_NAME", "rawgo-mvc")
+		}
+		prevCmdMon := mOpts.CommandMonitor
+		mOpts.CommandMonitor = &rawmongo.CommandMonitor{
+			Started: func(ctx context.Context, evt rawmongo.CommandEvent) {
+				if prevCmdMon != nil && prevCmdMon.Started != nil {
+					prevCmdMon.Started(ctx, evt)
+				}
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				metrics.Counter("rawgo_mongo_commands_started_total").Inc()
+				_ = events.Publish(ctx, event.Event{
+					Name:   "mongo.command.started",
+					Source: "rawmongo",
+					Metadata: map[string]any{
+						"command":  evt.CommandName,
+						"database": evt.Database,
+						"address":  evt.ConnectionAddr,
+						"redacted": evt.Redacted,
+					},
+				})
+			},
+			Succeeded: func(ctx context.Context, evt rawmongo.CommandEvent) {
+				if prevCmdMon != nil && prevCmdMon.Succeeded != nil {
+					prevCmdMon.Succeeded(ctx, evt)
+				}
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				metrics.Counter("rawgo_mongo_commands_succeeded_total").Inc()
+				_ = events.Publish(ctx, event.Event{
+					Name:   "mongo.command.succeeded",
+					Source: "rawmongo",
+					Metadata: map[string]any{
+						"command":     evt.CommandName,
+						"database":    evt.Database,
+						"address":     evt.ConnectionAddr,
+						"duration_ms": float64(evt.Duration.Microseconds()) / 1000.0,
+						"redacted":    evt.Redacted,
+					},
+				})
+			},
+			Failed: func(ctx context.Context, evt rawmongo.CommandEvent) {
+				if prevCmdMon != nil && prevCmdMon.Failed != nil {
+					prevCmdMon.Failed(ctx, evt)
+				}
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				metrics.Counter("rawgo_mongo_commands_failed_total").Inc()
+				errMsg := ""
+				if evt.Error != nil {
+					errMsg = evt.Error.Error()
+				}
+				_ = events.Publish(ctx, event.Event{
+					Name:   "mongo.command.failed",
+					Source: "rawmongo",
+					Metadata: map[string]any{
+						"command":     evt.CommandName,
+						"database":    evt.Database,
+						"address":     evt.ConnectionAddr,
+						"duration_ms": float64(evt.Duration.Microseconds()) / 1000.0,
+						"error":       errMsg,
+						"redacted":    evt.Redacted,
+					},
+				})
+			},
+		}
+		prevPoolMon := mOpts.PoolMonitor
+		mOpts.PoolMonitor = &rawmongo.PoolMonitor{
+			Event: func(evt rawmongo.PoolEvent) {
+				if prevPoolMon != nil && prevPoolMon.Event != nil {
+					prevPoolMon.Event(evt)
+				}
+				metrics.Counter("rawgo_mongo_pool_events_total").Inc()
+				_ = events.Publish(context.Background(), event.Event{
+					Name:   "mongo.pool." + strings.ToLower(string(evt.Type)),
+					Source: "rawmongo",
+					Metadata: map[string]any{
+						"type":          string(evt.Type),
+						"address":       evt.Address,
+						"connection_id": evt.ConnectionID,
+						"reason":        evt.Reason,
+					},
+				})
+			},
+		}
+		mc, merr := rawmongo.NewClient(mOpts)
+		if merr != nil {
+			_ = db.Close()
+			return nil, merr
+		}
+		mongoClient = mc
+		dbName := strings.TrimSpace(opts.MongoDatabase)
+		if dbName == "" {
+			if mOpts.DefaultDatabase != "" && mOpts.DefaultDatabase != "test" {
+				dbName = mOpts.DefaultDatabase
+			} else {
+				dbName = cfg.String("MONGO_DB", "rawgo_app")
+			}
+		}
+		mongoDB = mongoClient.Database(dbName)
+		mongoMigrator = rawmongo.NewMigrator(mongoDB)
+		health.Register("mongo", func(ctx context.Context) error {
+			return mongoClient.Ping(ctx)
+		})
+	}
 
 	// Cache & Redis Engine primitives composed via their supported public APIs
 	cOpts := cache.Options{MaxCapacity: 5000}
@@ -774,6 +915,9 @@ func New(opts Options) (*App, error) {
 		UDPRouter:            router.NewUDPRouter(),
 		DB:                   db,
 		Seeders:              store.NewSeederRunner(db),
+		MongoClient:          mongoClient,
+		MongoDB:              mongoDB,
+		MongoMigrator:        mongoMigrator,
 		Cache:                appCache,
 		Redis:                redisEngine,
 		RedisPool:            redisPool,
@@ -794,6 +938,7 @@ func New(opts Options) (*App, error) {
 		redisPoolActive:      redisPoolActive,
 		enableRedisCacheTier: opts.EnableRedisCacheTier,
 		cacheFileBackend:     cacheFileBackend,
+		mongoActive:          mongoActive,
 	}
 
 	app.wireEventDrivenTelemetry()
@@ -1154,6 +1299,16 @@ func (app *App) Start(ctx context.Context) error {
 			return err
 		}
 	}
+	if app.mongoActive && app.MongoClient != nil {
+		if err := app.MongoClient.Connect(ctx); err != nil {
+			return err
+		}
+		if app.MongoMigrator != nil && app.mongoMigrationsCount > 0 {
+			if _, err := app.MongoMigrator.Up(ctx); err != nil {
+				return err
+			}
+		}
+	}
 	if app.redisPoolActive && app.RedisPool != nil {
 		if err := app.RedisPool.Connect(ctx); err != nil {
 			return err
@@ -1247,6 +1402,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.Redis != nil {
 		if err := app.Redis.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.MongoClient != nil {
+		if err := app.MongoClient.Close(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

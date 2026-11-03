@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"rawgo.local/primitives/bson"
 )
 
 func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
@@ -92,5 +94,34 @@ func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "cli-secret-value-12345678") || !strings.Contains(out.String(), "[REDACTED]") {
 		t.Fatalf("config-check output failed redaction check: %s", out.String())
+	}
+
+	// 8. bson-inspect command validates .bson binary stream and emits Canonical Extended JSON v2
+	bsonFile := filepath.Join(t.TempDir(), "sample.bson")
+	sampleBSON, err := bson.Marshal(bson.D{
+		{Key: "_id", Value: bson.MustObjectIDFromHex("507f1f77bcf86cd799439011")},
+		{Key: "price", Value: bson.MustParseDecimal128("42.50")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(bsonFile, sampleBSON, 0o600)
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"bson-inspect", "--in", bsonFile, "--mode", "canonical", "--strict"}, &out, &errBuf); code != 0 {
+		t.Fatalf("bson-inspect exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"$numberDecimal":"42.50"`) {
+		t.Fatalf("unexpected bson-inspect output: %s", out.String())
+	}
+
+	// 9. mongo-ping --self-test verifies native wire protocol handshake, SCRAM-SHA-256 auth, and redaction
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"mongo-ping", "--self-test"}, &out, &errBuf); code != 0 {
+		t.Fatalf("mongo-ping --self-test exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "mongo-ping OK") || strings.Contains(out.String(), "cli_secret_2026") {
+		t.Fatalf("unexpected mongo-ping output: %s", out.String())
 	}
 }

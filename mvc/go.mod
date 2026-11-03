@@ -3,6 +3,7 @@ module rawgo.local/mvc
 go 1.27
 
 require (
+	rawgo.local/primitives/bson v0.1.0
 	rawgo.local/primitives/cache v0.1.0
 	rawgo.local/primitives/config v0.1.0
 	rawgo.local/primitives/dotenv v0.1.0
@@ -12,6 +13,7 @@ require (
 	rawgo.local/primitives/notify v0.1.0
 	rawgo.local/primitives/observe v0.1.0
 	rawgo.local/primitives/queue v0.1.0
+	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/redis v0.1.0
 	rawgo.local/primitives/router v0.1.0
@@ -25,6 +27,7 @@ require (
 )
 
 replace (
+	rawgo.local/primitives/bson => ../primitives/bson
 	rawgo.local/primitives/cache => ../primitives/cache
 	rawgo.local/primitives/config => ../primitives/config
 	rawgo.local/primitives/dotenv => ../primitives/dotenv
@@ -34,6 +37,7 @@ replace (
 	rawgo.local/primitives/notify => ../primitives/notify
 	rawgo.local/primitives/observe => ../primitives/observe
 	rawgo.local/primitives/queue => ../primitives/queue
+	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/redis => ../primitives/redis
 	rawgo.local/primitives/router => ../primitives/router

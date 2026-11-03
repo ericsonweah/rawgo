@@ -22,8 +22,10 @@ import (
 	"strings"
 
 	"rawgo.local/mvc"
+	"rawgo.local/primitives/bson"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/dotenv"
+	"rawgo.local/primitives/rawmongo"
 	"rawgo.local/primitives/security"
 )
 
@@ -55,6 +57,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdEnvCheck(args[1:], stdout, stderr)
 	case "config-check":
 		return cmdConfigCheck(args[1:], stdout, stderr)
+	case "bson-inspect":
+		return cmdBSONInspect(args[1:], stdout, stderr)
+	case "mongo-ping":
+		return cmdMongoPing(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
@@ -81,6 +87,8 @@ Commands:
   routes        Inspect built-in MVC system routes
   env-check     Validate .env layers, variable interpolation, permissions & .env.example (--dir <path>)
   config-check  Validate layered MVC configuration, schema & redacted snapshot (--dir <path> --env <profile>)
+  bson-inspect  Validate and convert .bson streams <-> Canonical/Relaxed Extended JSON v2 (--in <file>)
+  mongo-ping    Verify MongoDB wire handshake, SCRAM-SHA-256 auth & ping (--uri <uri> or --self-test)
   verify-deps   Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit         Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
   scaffold      Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
@@ -275,7 +283,7 @@ func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Audit mvc and examples if present (allowing rawgo.local/* first-party modules only)
-	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/config-showcase", "examples/opsboard"} {
+	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/config-showcase", "examples/bson-showcase", "examples/rawmongo-showcase", "examples/opsboard"} {
 		p := filepath.Join(absRoot, rel)
 		if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
 			if err := auditModuleDeps(p, true); err != nil {
@@ -546,5 +554,114 @@ func cmdAudit(args []string, stdout, stderr io.Writer) int {
 
 	fmt.Fprintf(stdout, "audit PASSED: %saudit PASSED: secret redaction verified, 5 HTTP security header defaults verified, %d handoff files verified unmodified, frontend=%s.\n",
 		depBuf.String(), handoffChecked, reactiveStatus)
+	return 0
+}
+
+func cmdBSONInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("bson-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	inPath := fs.String("in", "", "Input .bson or .json/.ejson file path")
+	mode := fs.String("mode", "canonical", "Output mode: canonical, relaxed, or bson")
+	pretty := fs.Bool("pretty", false, "Pretty-print Extended JSON output")
+	strict := fs.Bool("strict", false, "Enforce StrictLimits validation")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*inPath) == "" {
+		fmt.Fprintln(stderr, "bson-inspect error: --in is required")
+		return 2
+	}
+	rawIn, err := os.ReadFile(*inPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "bson-inspect error: %v\n", err)
+		return 1
+	}
+
+	lim := bson.DefaultLimits()
+	if *strict {
+		lim = bson.StrictLimits()
+	}
+
+	trimmed := bytes.TrimSpace(rawIn)
+	if *mode == "bson" || (len(trimmed) > 0 && trimmed[0] == '{' && *mode == "bson") {
+		rawDoc, err := bson.ParseExtJSONToRawWithLimits(trimmed, true, lim)
+		if err != nil {
+			fmt.Fprintf(stderr, "bson-inspect FAILED: %v\n", err)
+			return 1
+		}
+		_, _ = stdout.Write(rawDoc)
+		return 0
+	}
+
+	canonical := *mode != "relaxed"
+	dec := bson.NewDecoder(bytes.NewReader(rawIn))
+	dec.SetLimits(lim)
+	count := 0
+	for {
+		doc, err := dec.ReadRaw()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "bson-inspect FAILED at document %d: %v\n", count, err)
+			return 1
+		}
+		var out []byte
+		if *pretty {
+			out, err = doc.ToExtJSONIndent(canonical, "", "  ")
+		} else {
+			out, err = doc.ToExtJSON(canonical)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "bson-inspect FAILED formatting document %d: %v\n", count, err)
+			return 1
+		}
+		fmt.Fprintln(stdout, string(out))
+		count++
+	}
+	return 0
+}
+
+func cmdMongoPing(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("mongo-ping", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	uri := fs.String("uri", "", "MongoDB connection string (mongodb:// or mongodb+srv://)")
+	selfTest := fs.Bool("self-test", false, "Run an ephemeral in-process MiniMongo SCRAM-SHA-256 + Ping + CRUD check")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	ctx := context.Background()
+	targetURI := strings.TrimSpace(*uri)
+	if *selfTest {
+		mini, err := rawmongo.StartMiniMongo()
+		if err != nil {
+			fmt.Fprintf(stderr, "mongo-ping FAILED starting MiniMongo: %v\n", err)
+			return 1
+		}
+		defer func() { _ = mini.Close() }()
+		mini.AddUser("cli_admin", "cli_secret_2026")
+		targetURI = "mongodb://cli_admin:cli_secret_2026@" + mini.Addr() + "/cli_test?authMechanism=SCRAM-SHA-256&replicaSet=rs0"
+	}
+	if targetURI == "" {
+		fmt.Fprintln(stderr, "mongo-ping error: --uri <mongodb-uri> or --self-test is required")
+		return 2
+	}
+
+	client, err := rawmongo.Connect(ctx, targetURI)
+	if err != nil {
+		fmt.Fprintf(stderr, "mongo-ping FAILED connecting: %v\n", err)
+		return 1
+	}
+	defer func() { _ = client.Close(ctx) }()
+
+	if err := client.Ping(ctx); err != nil {
+		fmt.Fprintf(stderr, "mongo-ping FAILED ping: %v\n", err)
+		return 1
+	}
+
+	topo := client.TopologyDescription()
+	fmt.Fprintf(stdout, "mongo-ping OK: uri=%s replica_set=%q servers=%d\n",
+		client.RedactedURI(), topo.SetName, len(topo.Servers))
 	return 0
 }

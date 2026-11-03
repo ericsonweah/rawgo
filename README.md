@@ -36,6 +36,8 @@ RawGo/
 │   ├── session/      # Signed cookie sessions, durable file/memory stores, fixation protection & flash
 │   ├── router/       # Polymorphic HTTP/WS/TCP/UDP router: ServeMux interop, Laravel MVC, RFC 6455 WS, framed TCP & pooled UDP
 │   ├── store/        # Durable ACID WAL transactional document/table store & schema migrations
+│   ├── bson/         # BSON 1.1 & Extended JSON v2 engine: all 21 types, Decimal128, ObjectID, 0-alloc Raw & codecs
+│   ├── rawmongo/     # Standalone MongoDB OP_MSG driver, SCRAM-SHA-256, pooling, SDAM, ACID txns & generic ORM
 │   ├── cache/        # 64-shard L1/L2 cache: TinyLFU/LRU/LFU/FIFO, CAS, SWR, FileBackend, AES-GCM & HTTP ETag
 │   ├── redis/        # Standalone RESP2/RESP3 Redis client: pooling, TLS/ACL, Streams, Pub/Sub, Sentinel & 16384-slot Cluster
 │   ├── view/         # Isomorphic Laravel Blade & html/template engine, @live directives & @rawgo/reactive bridge
@@ -59,6 +61,8 @@ RawGo/
     ├── cache-showcase/       # Standalone rawgo-cache ordinary Go net/http catalog, FileBackend & AES-GCM showcase
     ├── dotenv-showcase/      # Standalone rawgo-dotenv layered .env, .env.example & redacted slog/HTTP showcase
     ├── config-showcase/      # Standalone rawgo-config layered JSON/Env/FlagSet, struct decode, taint & hot-reload showcase
+    ├── bson-showcase/        # Standalone rawgo-bson BSON 1.1, Decimal128, 0-alloc Raw, ExtJSON v2 & stream showcase
+    ├── rawmongo-showcase/    # Standalone rawgo-rawmongo MongoDB wire driver, ORM, relations, aggregation & ACID txns showcase
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 
