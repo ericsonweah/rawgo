@@ -15,6 +15,7 @@ require (
 	rawgo.local/primitives/jwt v0.1.0
 	rawgo.local/primitives/live v0.1.0
 	rawgo.local/primitives/mail v0.2.0
+	rawgo.local/primitives/microservice v0.2.0
 	rawgo.local/primitives/notify v0.1.0
 	rawgo.local/primitives/observe v0.1.0
 	rawgo.local/primitives/queue v0.1.0
@@ -44,6 +45,7 @@ replace (
 	rawgo.local/primitives/jwt => ../primitives/jwt
 	rawgo.local/primitives/live => ../primitives/live
 	rawgo.local/primitives/mail => ../primitives/mail
+	rawgo.local/primitives/microservice => ../primitives/microservice
 	rawgo.local/primitives/notify => ../primitives/notify
 	rawgo.local/primitives/observe => ../primitives/observe
 	rawgo.local/primitives/queue => ../primitives/queue

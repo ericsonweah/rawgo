@@ -53,7 +53,8 @@ RawGo/
 │   ├── live/         # Standalone server-driven Live Components, vanilla JS/CSS morpher, WS/SSE/HTTP/Form transports
 │   ├── mail/         # RFC 5322/MIME composer, DKIM Ed25519/RSA, pooled ESMTP+STARTTLS/AUTH, MailQueue & DSN bounces
 │   ├── notify/       # Multi-channel notification dispatcher & durable per-user notification inbox
-│   └── storage/      # Multi-disk VFS, symlink-safe LocalDisk, CAS, AES-GCM, QuotaDisk, VersionedDisk, SyncDisk & S3 SigV4
+│   ├── storage/      # Multi-disk VFS, symlink-safe LocalDisk, CAS, AES-GCM, QuotaDisk, VersionedDisk, SyncDisk & S3 SigV4
+│   └── microservice/ # Distributed services: contracts, discovery, LB, circuit breaker, bulkhead, mTLS/HMAC, EventBroker & Sagas
 ├── frontend/
 │   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
 ├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
@@ -76,6 +77,7 @@ RawGo/
     ├── faker-showcase/       # Standalone rawgo-faker deterministic profiles, parallel Factory[T], relational dataset & CSV/JSONL streaming
     ├── fs-showcase/          # Standalone rawgo-fs LocalDisk, CASDisk, EncryptedDisk, QuotaDisk, VersionedDisk, SyncDisk & S3 SigV4 showcase
     ├── mail-showcase/        # Standalone rawgo-mail templates, DKIM Ed25519, pooled STARTTLS ESMTP, MailQueue & DSN bounces showcase
+    ├── microservice-showcase/# Standalone rawgo-microservice discovery, mTLS/HMAC, circuit breaker, EventBroker & Saga showcase
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

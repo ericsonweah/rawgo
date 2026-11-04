@@ -31,6 +31,7 @@ import (
 	"rawgo.local/primitives/jwt"
 	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/mail"
+	"rawgo.local/primitives/microservice"
 	"rawgo.local/primitives/notify"
 	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/queue"
@@ -59,12 +60,12 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
 		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "validation", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
-		"event", "realtime", "live", "mail", "notify", "storage",
+		"event", "realtime", "live", "mail", "notify", "storage", "microservice",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -183,9 +184,16 @@ type App struct {
 	MailTemplates *mail.TemplateRegistry
 	MailQueue     *mail.MailQueue
 	MailCapture   *mail.MemoryTransport
-	Notifications *notify.Dispatcher
-	Storage       *storage.Storage
+	Notifications   *notify.Dispatcher
+	Storage         *storage.Storage
+	ServiceRegistry *microservice.InMemoryRegistry
+	ServiceClient   *microservice.Client
+	ServiceAuth     *microservice.ServiceAuthenticator
+	ServiceBroker   *microservice.EventBroker
+	Saga            *microservice.SagaOrchestrator
 
+	localServicesMu   sync.RWMutex
+	localServices     map[string]*microservice.Service
 	principalResolver PrincipalResolver
 	operationsMu      sync.RWMutex
 	operations        map[string]OperationFunc
@@ -1170,6 +1178,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureMicroserviceIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1594,6 +1606,9 @@ func (app *App) Start(ctx context.Context) error {
 		_, _ = app.MailQueue.Recover()
 		app.MailQueue.Start(bgCtx)
 	}
+	if app.ServiceBroker != nil {
+		app.ServiceBroker.Start(bgCtx)
+	}
 	app.Events.StartAsyncWorkers(2, 128)
 	app.Scheduler.Start(bgCtx, 50*time.Millisecond)
 	app.started = true
@@ -1629,6 +1644,14 @@ func (app *App) Shutdown(ctx context.Context) error {
 		if err := app.Mailer.Close(); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if app.ServiceBroker != nil {
+		if err := app.ServiceBroker.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.ServiceClient != nil {
+		app.ServiceClient.CloseIdleConnections()
 	}
 	if err := app.Events.ShutdownAsyncWorkers(ctx); err != nil {
 		errs = append(errs, err)
