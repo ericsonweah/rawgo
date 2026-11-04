@@ -34,6 +34,7 @@ RawGo/
 │   ├── monitor/      # Dimensional APM, W3C tracing, runtime/metrics, multi-tier probes, SLOs, alerts & dashboard
 │   ├── validation/   # High-performance struct/schema/fluent validation engine, 0-alloc formats, cross-field & i18n
 │   ├── support/      # Generic collections, 0-alloc iter.Seq, acronym case/slug, dot-path maps, Optional, Pipeline & concurrency
+│   ├── helpers/      # Ergonomic strings/tokenization, overflow-safe math & Welford stats, business-day time, slice diff & URL/path helpers
 │   ├── security/     # PBKDF2 hashing, AES-GCM, CSRF, security headers, rate limit, AuthN/AuthZ
 │   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
 │   ├── router/       # Polymorphic HTTP/WS/TCP/UDP router: ServeMux interop, Laravel MVC, RFC 6455 WS, framed TCP & pooled UDP
@@ -85,6 +86,7 @@ RawGo/
     ├── monitor-showcase/     # Standalone rawgo-monitor dimensional metrics, W3C tracing, runtime/health, SLOs, alerts & dashboard
     ├── validator-showcase/   # Standalone rawgo-validator compiled struct/map schemas, cross-field, dive & context rules showcase
     ├── support-showcase/     # Standalone rawgo-support generic collections, 0-alloc iter.Seq, Pipeline & concurrency showcase
+    ├── helpers-showcase/     # Standalone rawgo-helpers checked math, Welford stats, business days, URL redaction & safe paths showcase
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

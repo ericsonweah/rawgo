@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 30 standalone primitives.
+// composed directly from the public APIs of RawGo's 31 standalone primitives.
 package mvc
 
 import (
@@ -61,14 +61,14 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -886,6 +886,7 @@ func New(opts Options) (*App, error) {
 		return u
 	}
 	registerSupportTemplateFuncs(extraFuncs)
+	registerHelpersTemplateFuncs(extraFuncs)
 	for k, v := range opts.TemplateFuncs {
 		extraFuncs[k] = v
 	}
@@ -1206,6 +1207,7 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	app.configureSupportIntegration()
+	app.configureHelpersIntegration()
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
