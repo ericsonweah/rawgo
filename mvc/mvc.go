@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 31 standalone primitives.
+// composed directly from the public APIs of RawGo's 32 standalone primitives.
 package mvc
 
 import (
@@ -23,6 +23,7 @@ import (
 	"rawgo.local/primitives/access"
 	"rawgo.local/primitives/auth"
 	"rawgo.local/primitives/cache"
+	"rawgo.local/primitives/cicd"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/dotenv"
 	"rawgo.local/primitives/event"
@@ -61,14 +62,14 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -199,8 +200,9 @@ type App struct {
 	PhoneVerifier   *phone.VerificationService
 	Monitor            *monitor.Monitor
 	MonitorExporter    *monitor.MemoryExporter
-	ValidatorEngine    *validation.Engine
+	ValidatorEngine     *validation.Engine
 	SupportSingleflight *support.Group[string, any]
+	CICD                *cicd.Engine
 
 	localServicesMu   sync.RWMutex
 	localServices     map[string]*microservice.Service
@@ -1208,6 +1210,10 @@ func New(opts Options) (*App, error) {
 	}
 	app.configureSupportIntegration()
 	app.configureHelpersIntegration()
+	if err := app.configureCICDIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1283,6 +1289,9 @@ func New(opts Options) (*App, error) {
 		rt.Handle(http.MethodGet, "/livez", app.Monitor.Health.Handler(monitor.ProbeKindLiveness, false)).Name("system.livez")
 		rt.Handle(http.MethodGet, "/readyz", app.Monitor.Health.Handler(monitor.ProbeKindReadiness, false)).Name("system.readyz")
 		rt.Handle(http.MethodGet, "/_monitor", app.Monitor.DashboardHandler(), security.RequireAuthMiddleware("/login")).Name("system.monitor")
+	}
+	if app.CICD != nil {
+		rt.Handle(http.MethodGet, "/_cicd", app.CICD.DashboardHandler(), security.RequireAuthMiddleware("/login")).Name("system.cicd")
 	}
 	rt.Handle(http.MethodGet, "/.well-known/jwks.json", jwtMgr.JWKSHandler()).Name("system.jwks")
 	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
