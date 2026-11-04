@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 29 standalone primitives.
+// composed directly from the public APIs of RawGo's 30 standalone primitives.
 package mvc
 
 import (
@@ -46,6 +46,7 @@ import (
 	"rawgo.local/primitives/session"
 	"rawgo.local/primitives/storage"
 	"rawgo.local/primitives/store"
+	"rawgo.local/primitives/support"
 	"rawgo.local/primitives/validation"
 	"rawgo.local/primitives/view"
 )
@@ -60,14 +61,14 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -196,9 +197,10 @@ type App struct {
 	PhoneRegistry   *phone.MetadataRegistry
 	PhoneProvider   *phone.MemoryTelephonyProvider
 	PhoneVerifier   *phone.VerificationService
-	Monitor         *monitor.Monitor
-	MonitorExporter *monitor.MemoryExporter
-	ValidatorEngine *validation.Engine
+	Monitor            *monitor.Monitor
+	MonitorExporter    *monitor.MemoryExporter
+	ValidatorEngine    *validation.Engine
+	SupportSingleflight *support.Group[string, any]
 
 	localServicesMu   sync.RWMutex
 	localServices     map[string]*microservice.Service
@@ -883,6 +885,7 @@ func New(opts Options) (*App, error) {
 		}
 		return u
 	}
+	registerSupportTemplateFuncs(extraFuncs)
 	for k, v := range opts.TemplateFuncs {
 		extraFuncs[k] = v
 	}
@@ -1202,6 +1205,7 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	app.configureSupportIntegration()
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
