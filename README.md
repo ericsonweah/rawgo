@@ -39,6 +39,7 @@ RawGo/
 │   ├── bson/         # BSON 1.1 & Extended JSON v2 engine: all 21 types, Decimal128, ObjectID, 0-alloc Raw & codecs
 │   ├── hash/         # Cryptographic digests, BLAKE2b, Argon2id/PBKDF2 passwords, HMAC/MACRing, HKDF & FS manifests
 │   ├── jwt/          # Standalone JWT/JWS/JWK/JWKS primitive: 14 algs, RFC 8725/9068/9864 policy, PEM/JWK, rotation & RemoteJWKS
+│   ├── auth/         # Standalone AuthN/AuthZ primitive: Argon2id/PBKDF2, MFA TOTP + recovery codes, challenges, API keys, OIDC & Gate
 │   ├── rawmongo/     # Standalone MongoDB OP_MSG driver, SCRAM-SHA-256, pooling, SDAM, ACID txns & generic ORM
 │   ├── cache/        # 64-shard L1/L2 cache: TinyLFU/LRU/LFU/FIFO, CAS, SWR, FileBackend, AES-GCM & HTTP ETag
 │   ├── redis/        # Standalone RESP2/RESP3 Redis client: pooling, TLS/ACL, Streams, Pub/Sub, Sentinel & 16384-slot Cluster
@@ -68,6 +69,7 @@ RawGo/
     ├── hash-showcase/        # Standalone rawgo-hash Argon2id upgrade, W3C SRI, MACRing, HKDF & FS manifest showcase
     ├── jwt-showcase/         # Standalone rawgo-jwt Ed25519 rotation, JWKS, RemoteJWKSSource, token pairs & middleware showcase
     ├── session-showcase/     # Standalone rawgo-session bounded sharded store, regeneration, BREACH CSRF & step-up auth showcase
+    ├── auth-showcase/        # Standalone rawgo-auth browser login, MFA enrollment/AAL2, opaque API keys & multi-tenant Gate showcase
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

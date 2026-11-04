@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 23 standalone primitives.
+// composed directly from the public APIs of RawGo's 24 standalone primitives.
 package mvc
 
 import (
@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"rawgo.local/primitives/auth"
 	"rawgo.local/primitives/cache"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/dotenv"
@@ -54,16 +55,20 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "observe", "validation", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "auth", "observe", "validation", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
+		ver := "v0.1.0"
+		if n == "auth" {
+			ver = "v0.2.0"
+		}
 		out[i] = IntegratedPrimitive{
 			Name:       n,
 			ModulePath: "rawgo.local/primitives/" + n,
-			Version:    "v0.1.0",
+			Version:    ver,
 		}
 	}
 	return out
@@ -141,6 +146,10 @@ type App struct {
 	CSRF          *security.CSRFProtector
 	RateLimiter   *security.RateLimiter
 	Gate          *security.Gate
+	Auth          *auth.Authenticator
+	AuthGate      *auth.Gate
+	AuthBridge    auth.SessionBridge
+	AuthInbox     *auth.MemoryChallengeInbox
 	Sessions      *session.Manager
 	Router        *router.Router
 	WSRouter      *router.WSRouter
@@ -989,6 +998,57 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 
+	// Standalone rawgo-auth primitive (rawgo.local/primitives/auth) composed via its public API
+	var authHasher *auth.PasswordHasher
+	if cfg.String("APP_ENV", "") == "production" {
+		authHasher = auth.DefaultPasswordHasher()
+	} else {
+		authHasher = auth.TestPasswordHasher()
+	}
+	authEncKey, err := security.DeriveKey(secretBytes, "rawgo-mvc-auth-mfa-secret", 32)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	authInbox := auth.NewMemoryChallengeInbox()
+	authDeliverer := auth.ChallengeDelivererFunc(func(ctx context.Context, n auth.ChallengeNotification) error {
+		_ = authInbox.DeliverChallenge(ctx, n)
+		metrics.Counter("rawgo_auth_challenges_issued_total").Inc()
+		meta := map[string]any{
+			"id":         n.ID,
+			"purpose":    string(n.Purpose),
+			"account_id": n.AccountID,
+			"tenant_id":  n.TenantID,
+			"target":     n.Target,
+		}
+		_ = events.Publish(ctx, event.Event{
+			Name:     "auth.challenge.issued",
+			Source:   "auth",
+			Payload:  meta,
+			Metadata: meta,
+		})
+		return nil
+	})
+	authSvc, err := auth.NewAuthenticator(auth.Config{
+		Store:         auth.NewMemoryStore(),
+		Hasher:        authHasher,
+		Deliverer:     authDeliverer,
+		EncryptionKey: authEncKey,
+		TOTP: auth.TOTPConfig{
+			Issuer:            cfg.String("APP_NAME", "RawGo"),
+			Digits:            6,
+			Period:            30,
+			SkewSteps:         1,
+			RecoveryCodeCount: 8,
+		},
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	authGate := auth.NewGate()
+	authGate.GrantRolePermissions("admin", "*")
+
 	app := &App{
 		DotEnv:               loadedEnv,
 		DotEnvApplied:        appliedEnv,
@@ -1012,6 +1072,9 @@ func New(opts Options) (*App, error) {
 		CSRF:                 csrf,
 		RateLimiter:          limiter,
 		Gate:                 gate,
+		Auth:                 authSvc,
+		AuthGate:             authGate,
+		AuthInbox:            authInbox,
 		Sessions:             sessMgr,
 		Router:               rt,
 		WSRouter:             router.NewWSRouter(),
@@ -1044,6 +1107,7 @@ func New(opts Options) (*App, error) {
 		cacheFileBackend:     cacheFileBackend,
 		mongoActive:          mongoActive,
 	}
+	app.AuthBridge = NewMVCSessionBridge(sessMgr)
 
 	app.wireEventDrivenTelemetry()
 

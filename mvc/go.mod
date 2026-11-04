@@ -3,6 +3,7 @@ module rawgo.local/mvc
 go 1.27
 
 require (
+	rawgo.local/primitives/auth v0.2.0
 	rawgo.local/primitives/bson v0.1.0
 	rawgo.local/primitives/cache v0.1.0
 	rawgo.local/primitives/config v0.1.0
@@ -29,6 +30,7 @@ require (
 )
 
 replace (
+	rawgo.local/primitives/auth => ../primitives/auth
 	rawgo.local/primitives/bson => ../primitives/bson
 	rawgo.local/primitives/cache => ../primitives/cache
 	rawgo.local/primitives/config => ../primitives/config
