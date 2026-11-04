@@ -19,6 +19,7 @@ require (
 	rawgo.local/primitives/microservice v0.2.0
 	rawgo.local/primitives/notify v0.1.0
 	rawgo.local/primitives/observe v0.1.0
+	rawgo.local/primitives/phone v0.2.0
 	rawgo.local/primitives/queue v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
@@ -50,6 +51,7 @@ replace (
 	rawgo.local/primitives/microservice => ../../primitives/microservice
 	rawgo.local/primitives/notify => ../../primitives/notify
 	rawgo.local/primitives/observe => ../../primitives/observe
+	rawgo.local/primitives/phone => ../../primitives/phone
 	rawgo.local/primitives/queue => ../../primitives/queue
 	rawgo.local/primitives/rawmongo => ../../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../../primitives/realtime

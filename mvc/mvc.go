@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 26 standalone primitives.
+// composed directly from the public APIs of RawGo's 28 standalone primitives.
 package mvc
 
 import (
@@ -34,6 +34,7 @@ import (
 	"rawgo.local/primitives/microservice"
 	"rawgo.local/primitives/notify"
 	"rawgo.local/primitives/observe"
+	"rawgo.local/primitives/phone"
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/rawmongo"
 	"rawgo.local/primitives/realtime"
@@ -60,12 +61,12 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
 		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "validation", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
-		"event", "realtime", "live", "mail", "notify", "storage", "microservice",
+		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -191,6 +192,9 @@ type App struct {
 	ServiceAuth     *microservice.ServiceAuthenticator
 	ServiceBroker   *microservice.EventBroker
 	Saga            *microservice.SagaOrchestrator
+	PhoneRegistry   *phone.MetadataRegistry
+	PhoneProvider   *phone.MemoryTelephonyProvider
+	PhoneVerifier   *phone.VerificationService
 
 	localServicesMu   sync.RWMutex
 	localServices     map[string]*microservice.Service
@@ -1179,6 +1183,10 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	if err := app.configureMicroserviceIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configurePhoneIntegration(secretBytes); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
