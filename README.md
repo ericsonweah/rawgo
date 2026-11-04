@@ -38,6 +38,7 @@ RawGo/
 │   ├── cicd/         # CI/CD DAG planner, matrix builds, approval gates, SHA-256 artifacts, SLSA provenance & Canary/Blue-Green rollback
 │   ├── http/         # Standalone HTTP/1.1 & HTTP/2 server, dynamic TLS/mTLS, radix routing, strict JSON, CORS, uploads, SSE & metrics
 │   ├── tcp/          # Standalone TCP server & pooled multiplexed client, Envelope v1 wire protocol, TLS/mTLS, slow-peer defense & replay safety
+│   ├── udp/          # Standalone UDP server & client, Envelope v1 wire protocol, stateless cookie challenge, anti-amplification, AEAD & fragmentation
 │   ├── ws/           # Standalone RFC 6455 & RFC 7692 WebSocket server, Go client & vanilla JS browser client, bidirectional RPC, rooms & presence
 │   ├── security/     # PBKDF2 hashing, AES-GCM, CSRF, security headers, rate limit, AuthN/AuthZ
 │   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
@@ -94,6 +95,7 @@ RawGo/
     ├── cicd-showcase/        # Standalone rawgo-cicd matrix DAG, webhook HMAC verification, SHA-256 artifacts & SLSA provenance showcase
     ├── http-showcase/        # Standalone rawgo-http server, strict JSON API, safe HTML, CORS, multipart uploads, SSE & graceful drain showcase
     ├── tcp-showcase/         # Standalone rawgo-tcp raw stream, Envelope v1 multiplexed RPC, mTLS authz, uncertain outcome & binary opcode showcase
+    ├── udp-showcase/         # Standalone rawgo-udp raw & Envelope v1 datagrams, cookie challenge, anti-amplification, fragmentation & discovery showcase
     ├── ws-showcase/          # Standalone rawgo-ws RFC 6455 & RFC 7692 server/client, bidirectional RPC, rooms, presence & browser JS client showcase
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```

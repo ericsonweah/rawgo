@@ -50,6 +50,7 @@ import (
 	"rawgo.local/primitives/store"
 	"rawgo.local/primitives/support"
 	"rawgo.local/primitives/tcp"
+	rawudp "rawgo.local/primitives/udp"
 	"rawgo.local/primitives/validation"
 	"rawgo.local/primitives/view"
 	rawws "rawgo.local/primitives/ws"
@@ -65,7 +66,7 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "http", "tcp", "ws", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "http", "tcp", "udp", "ws", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone",
 	}
@@ -210,6 +211,7 @@ type App struct {
 	CICD                *cicd.Engine
 	HTTPServer          *rawhttp.Server
 	TCPServer           *rawtcp.Server
+	UDPServer           *rawudp.Server
 	WSServer            *rawws.Server
 
 	localServicesMu   sync.RWMutex
@@ -1230,6 +1232,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureUDPIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := app.configureWSIntegration(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1767,6 +1773,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.UDPRouter != nil {
 		if err := app.UDPRouter.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.UDPServer != nil {
+		if err := app.UDPServer.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
