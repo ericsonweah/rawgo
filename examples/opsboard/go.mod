@@ -15,6 +15,7 @@ require (
 	rawgo.local/primitives/faker v0.2.0
 	rawgo.local/primitives/hash v0.1.0
 	rawgo.local/primitives/helpers v0.2.0
+	rawgo.local/primitives/http v0.2.0
 	rawgo.local/primitives/jwt v0.1.0
 	rawgo.local/primitives/live v0.1.0
 	rawgo.local/primitives/mail v0.2.0
@@ -51,6 +52,7 @@ replace (
 	rawgo.local/primitives/faker => ../../primitives/faker
 	rawgo.local/primitives/hash => ../../primitives/hash
 	rawgo.local/primitives/helpers => ../../primitives/helpers
+	rawgo.local/primitives/http => ../../primitives/http
 	rawgo.local/primitives/jwt => ../../primitives/jwt
 	rawgo.local/primitives/live => ../../primitives/live
 	rawgo.local/primitives/mail => ../../primitives/mail

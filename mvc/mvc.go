@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 32 standalone primitives.
+// composed directly from the public APIs of RawGo's 33 standalone primitives.
 package mvc
 
 import (
@@ -29,6 +29,7 @@ import (
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/faker"
 	"rawgo.local/primitives/hash"
+	"rawgo.local/primitives/http"
 	"rawgo.local/primitives/jwt"
 	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/mail"
@@ -62,14 +63,14 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "http", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -203,6 +204,7 @@ type App struct {
 	ValidatorEngine     *validation.Engine
 	SupportSingleflight *support.Group[string, any]
 	CICD                *cicd.Engine
+	HTTPServer          *rawhttp.Server
 
 	localServicesMu   sync.RWMutex
 	localServices     map[string]*microservice.Service
@@ -1214,6 +1216,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureHTTPIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1822,28 +1828,16 @@ func (app *App) RedirectWithFlash(w http.ResponseWriter, r *http.Request, locati
 	http.Redirect(w, r, location, http.StatusSeeOther)
 }
 
-// ListenAndServeGraceful runs an HTTP server with production-hardened timeouts on addr
-// (or Config["HTTP_ADDR"] if addr is empty) and drains active requests cleanly when ctx is cancelled.
+// ListenAndServeGraceful runs an HTTP server powered by rawgo-http (rawhttp.Server)
+// on addr (or Config["HTTP_ADDR"] if addr is empty) and drains active requests cleanly
+// when ctx is cancelled.
 func (app *App) ListenAndServeGraceful(ctx context.Context, addr string) error {
 	if strings.TrimSpace(addr) == "" {
 		addr = app.Config.String("HTTP_ADDR", "127.0.0.1:8080")
 	}
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           app,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
-	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutCtx)
-	}()
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	srv, err := app.NewHTTPServer(rawhttp.WithAddr(addr))
+	if err != nil {
 		return err
 	}
-	return nil
+	return srv.ListenAndServe(ctx)
 }
