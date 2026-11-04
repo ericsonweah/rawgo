@@ -680,6 +680,7 @@ const (
 	EventClientConnected  EventType = "CLIENT_CONNECTED"
 	EventClientReconnect  EventType = "CLIENT_RECONNECT"
 	EventClientUncertain  EventType = "CLIENT_UNCERTAIN_OUTCOME"
+	EventRequestCancelled EventType = "REQUEST_CANCELLED"
 )
 
 // Event represents a structured diagnostic event emitted to an application-supplied EventHook.
@@ -727,6 +728,10 @@ type MetricsCollector struct {
 	UncertainOutcomes      atomic.Uint64
 	CorruptedConnsEvicted  atomic.Uint64
 	IdempotentReplays      atomic.Uint64
+	RemoteCancelsSent      atomic.Uint64
+	RemoteCancelsReceived  atomic.Uint64
+	AcksSent               atomic.Uint64
+	AcksReceived           atomic.Uint64
 
 	latencyBuckets [9]atomic.Uint64
 	latencyCount   atomic.Uint64
@@ -784,6 +789,10 @@ type MetricsSnapshot struct {
 	UncertainOutcomes      uint64
 	CorruptedConnsEvicted  uint64
 	IdempotentReplays      uint64
+	RemoteCancelsSent      uint64
+	RemoteCancelsReceived  uint64
+	AcksSent               uint64
+	AcksReceived           uint64
 	LatencyCount           uint64
 	LatencyAvgMicros       uint64
 	LatencyP50Micros       int64
@@ -831,6 +840,10 @@ func (m *MetricsCollector) Snapshot() MetricsSnapshot {
 		UncertainOutcomes:      m.UncertainOutcomes.Load(),
 		CorruptedConnsEvicted:  m.CorruptedConnsEvicted.Load(),
 		IdempotentReplays:      m.IdempotentReplays.Load(),
+		RemoteCancelsSent:      m.RemoteCancelsSent.Load(),
+		RemoteCancelsReceived:  m.RemoteCancelsReceived.Load(),
+		AcksSent:               m.AcksSent.Load(),
+		AcksReceived:           m.AcksReceived.Load(),
 		LatencyCount:           cnt,
 		LatencyAvgMicros:       avg,
 		LatencyP50Micros:       percentileMicros(buckets, cnt, 0.50),

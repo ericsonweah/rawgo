@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 )
 
 // ErrorCode classifies TCP transport, framing, protocol, routing, security, and lifecycle failures.
@@ -375,16 +376,16 @@ type Framer interface {
 	WriteFrame(w io.Writer, payload []byte) error
 }
 
-// LengthPrefixedFramer frames binary or structured payloads using a 2-byte (uint16) or
-// 4-byte (uint32) big-endian length header.
+// LengthPrefixedFramer frames binary or structured payloads using a 1-byte (uint8),
+// 2-byte (uint16), or 4-byte (uint32) big-endian length header.
 type LengthPrefixedFramer struct {
-	PrefixBytes   int // 2 or 4 (default 4)
+	PrefixBytes   int // 1, 2, or 4 (default 4)
 	MaxWriteBytes int // optional outbound cap (0 uses protocol max)
 }
 
-// NewLengthPrefixedFramer returns a big-endian length-prefixed Framer (2 or 4 byte header).
+// NewLengthPrefixedFramer returns a big-endian length-prefixed Framer (1, 2, or 4 byte header).
 func NewLengthPrefixedFramer(prefixBytes int) *LengthPrefixedFramer {
-	if prefixBytes != 2 && prefixBytes != 4 {
+	if prefixBytes != 1 && prefixBytes != 2 && prefixBytes != 4 {
 		prefixBytes = 4
 	}
 	return &LengthPrefixedFramer{PrefixBytes: prefixBytes}
@@ -399,8 +400,8 @@ func (f *LengthPrefixedFramer) ReadFrame(r *bufio.Reader, maxFrameBytes int) ([]
 	if width == 0 {
 		width = 4
 	}
-	if width != 2 && width != 4 {
-		return nil, NewTCPError(ErrCodeMalformedFrame, StageNotSent, "rawtcp: LengthPrefixedFramer PrefixBytes must be 2 or 4", nil)
+	if width != 1 && width != 2 && width != 4 {
+		return nil, NewTCPError(ErrCodeMalformedFrame, StageNotSent, "rawtcp: LengthPrefixedFramer PrefixBytes must be 1, 2, or 4", nil)
 	}
 	if maxFrameBytes <= 0 {
 		maxFrameBytes = 1 << 20 // 1 MiB default
@@ -414,17 +415,22 @@ func (f *LengthPrefixedFramer) ReadFrame(r *bufio.Reader, maxFrameBytes int) ([]
 	}
 	hdr[0] = firstByte
 
-	if _, err := io.ReadFull(r, hdr[1:width]); err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, NewTCPError(ErrCodeTruncatedFrame, StageNotSent, "rawtcp: truncated length-prefix header", io.ErrUnexpectedEOF)
+	if width > 1 {
+		if _, err := io.ReadFull(r, hdr[1:width]); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, NewTCPError(ErrCodeTruncatedFrame, StageNotSent, "rawtcp: truncated length-prefix header", io.ErrUnexpectedEOF)
+			}
+			return nil, err
 		}
-		return nil, err
 	}
 
 	var frameLen uint64
-	if width == 2 {
+	switch width {
+	case 1:
+		frameLen = uint64(hdr[0])
+	case 2:
 		frameLen = uint64(binary.BigEndian.Uint16(hdr[:2]))
-	} else {
+	default:
 		frameLen = uint64(binary.BigEndian.Uint32(hdr[:4]))
 	}
 
@@ -446,7 +452,7 @@ func (f *LengthPrefixedFramer) ReadFrame(r *bufio.Reader, maxFrameBytes int) ([]
 	return payload, nil
 }
 
-// WriteFrame writes a 2- or 4-byte big-endian length header followed by payload.
+// WriteFrame writes a 1-, 2-, or 4-byte big-endian length header followed by payload.
 // It uses a pooled contiguous buffer for frames <= 64 KiB to minimize syscalls and
 // verifies full write completion via writeAll.
 func (f *LengthPrefixedFramer) WriteFrame(w io.Writer, payload []byte) error {
@@ -454,11 +460,14 @@ func (f *LengthPrefixedFramer) WriteFrame(w io.Writer, payload []byte) error {
 	if width == 0 {
 		width = 4
 	}
-	if width != 2 && width != 4 {
-		return NewTCPError(ErrCodeMalformedFrame, StageNotSent, "rawtcp: LengthPrefixedFramer PrefixBytes must be 2 or 4", nil)
+	if width != 1 && width != 2 && width != 4 {
+		return NewTCPError(ErrCodeMalformedFrame, StageNotSent, "rawtcp: LengthPrefixedFramer PrefixBytes must be 1, 2, or 4", nil)
 	}
 	if f.MaxWriteBytes > 0 && len(payload) > f.MaxWriteBytes {
 		return NewTCPError(ErrCodeFrameTooLarge, StageNotSent, "rawtcp: outbound frame exceeds MaxWriteBytes", ErrFrameTooLarge)
+	}
+	if width == 1 && len(payload) > 0xFF {
+		return NewTCPError(ErrCodeFrameTooLarge, StageNotSent, "rawtcp: payload exceeds uint8 max (255)", ErrFrameTooLarge)
 	}
 	if width == 2 && len(payload) > 0xFFFF {
 		return NewTCPError(ErrCodeFrameTooLarge, StageNotSent, "rawtcp: payload exceeds uint16 max (65535)", ErrFrameTooLarge)
@@ -471,9 +480,12 @@ func (f *LengthPrefixedFramer) WriteFrame(w io.Writer, payload []byte) error {
 	if totalLen <= poolMediumSize {
 		buf := DefaultBufferPool.Get(totalLen)
 		defer DefaultBufferPool.Put(buf)
-		if width == 2 {
+		switch width {
+		case 1:
+			buf[0] = byte(len(payload))
+		case 2:
 			binary.BigEndian.PutUint16(buf[:2], uint16(len(payload)))
-		} else {
+		default:
 			binary.BigEndian.PutUint32(buf[:4], uint32(len(payload)))
 		}
 		copy(buf[width:], payload)
@@ -482,9 +494,12 @@ func (f *LengthPrefixedFramer) WriteFrame(w io.Writer, payload []byte) error {
 	}
 
 	var hdr [4]byte
-	if width == 2 {
+	switch width {
+	case 1:
+		hdr[0] = byte(len(payload))
+	case 2:
 		binary.BigEndian.PutUint16(hdr[:2], uint16(len(payload)))
-	} else {
+	default:
 		binary.BigEndian.PutUint32(hdr[:4], uint32(len(payload)))
 	}
 	if _, err := writeAll(w, hdr[:width]); err != nil {
@@ -496,6 +511,63 @@ func (f *LengthPrefixedFramer) WriteFrame(w io.Writer, payload []byte) error {
 		}
 	}
 	return nil
+}
+
+// FixedLengthFramer frames fixed-size binary records (e.g., 64-byte or 128-byte telemetry packets).
+// Clean EOF before the first byte of a record returns io.EOF; EOF mid-record returns ErrTruncatedFrame.
+type FixedLengthFramer struct {
+	FrameBytes int
+}
+
+// NewFixedLengthFramer constructs a FixedLengthFramer with the given record byte size.
+func NewFixedLengthFramer(frameBytes int) *FixedLengthFramer {
+	if frameBytes <= 0 {
+		frameBytes = 64
+	}
+	return &FixedLengthFramer{FrameBytes: frameBytes}
+}
+
+// ReadFrame reads a fixed-length record of f.FrameBytes bytes, validating against maxFrameBytes
+// before allocating.
+func (f *FixedLengthFramer) ReadFrame(r *bufio.Reader, maxFrameBytes int) ([]byte, error) {
+	size := f.FrameBytes
+	if size <= 0 {
+		return nil, NewTCPError(ErrCodeInvalidLength, StageNotSent, "rawtcp: FixedLengthFramer FrameBytes must be > 0", ErrInvalidLength)
+	}
+	if maxFrameBytes > 0 && size > maxFrameBytes {
+		return nil, NewTCPError(ErrCodeFrameTooLarge, StageNotSent,
+			fmt.Sprintf("rawtcp: fixed frame size %d exceeds max %d", size, maxFrameBytes), ErrFrameTooLarge)
+	}
+	firstByte, err := r.ReadByte()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, size)
+	out[0] = firstByte
+	if size > 1 {
+		if _, err := io.ReadFull(r, out[1:]); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, NewTCPError(ErrCodeTruncatedFrame, StageNotSent,
+					fmt.Sprintf("rawtcp: truncated fixed-length frame (expected %d bytes)", size), io.ErrUnexpectedEOF)
+			}
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// WriteFrame writes a fixed-length record of f.FrameBytes bytes, returning ErrInvalidLength
+// if len(payload) != f.FrameBytes.
+func (f *FixedLengthFramer) WriteFrame(w io.Writer, payload []byte) error {
+	if f.FrameBytes <= 0 {
+		return NewTCPError(ErrCodeInvalidLength, StageNotSent, "rawtcp: FixedLengthFramer FrameBytes must be > 0", ErrInvalidLength)
+	}
+	if len(payload) != f.FrameBytes {
+		return NewTCPError(ErrCodeInvalidLength, StageNotSent,
+			fmt.Sprintf("rawtcp: fixed-length frame requires %d bytes, got %d", f.FrameBytes, len(payload)), ErrInvalidLength)
+	}
+	_, err := writeAll(w, payload)
+	return err
 }
 
 // LineFramer frames delimiter-terminated text or JSON-Lines messages (default '\n').
@@ -668,6 +740,8 @@ const (
 	MsgAuth        MsgType = 9
 	MsgAuthAck     MsgType = 10
 	MsgGoAway      MsgType = 11
+	MsgCancel      MsgType = 12
+	MsgAck         MsgType = 13
 )
 
 func (m MsgType) String() string {
@@ -694,13 +768,17 @@ func (m MsgType) String() string {
 		return "AUTH_ACK"
 	case MsgGoAway:
 		return "GO_AWAY"
+	case MsgCancel:
+		return "CANCEL"
+	case MsgAck:
+		return "ACK"
 	default:
 		return fmt.Sprintf("UNKNOWN(%d)", uint8(m))
 	}
 }
 
 func isValidMsgType(m MsgType) bool {
-	return m >= MsgRequest && m <= MsgGoAway
+	return m >= MsgRequest && m <= MsgAck
 }
 
 // Envelope represents a decoded first-class RawGo TCP wire message.
@@ -1181,3 +1259,139 @@ func WriteStreamChunks(streamID uint32, route string, src io.Reader, chunkSize i
 	}
 	return totalBytes, nil
 }
+
+// streamKey uniquely identifies an active multi-chunk stream by connection ID and stream ID.
+type streamKey struct {
+	connID   uint64
+	streamID uint32
+}
+
+type activeStreamState struct {
+	route     string
+	meta      map[string]string
+	lastSeq   uint64
+	buf       bytes.Buffer
+	updatedAt time.Time
+}
+
+// StreamAssembler reassembles multi-chunk streams (MsgStreamChunk + MsgStreamEnd) with strict
+// per-stream byte caps (maxStreamBytes), maximum concurrent active stream caps (maxActiveStreams),
+// monotonic chunk sequence verification, and idle stream TTL eviction.
+type StreamAssembler struct {
+	mu               sync.Mutex
+	maxActiveStreams int
+	maxStreamBytes   int64
+	streamTTL        time.Duration
+	streams          map[streamKey]*activeStreamState
+}
+
+// NewStreamAssembler constructs a bounded StreamAssembler.
+func NewStreamAssembler(maxActiveStreams int, maxStreamBytes int64, streamTTL time.Duration) *StreamAssembler {
+	if maxActiveStreams <= 0 {
+		maxActiveStreams = 256
+	}
+	if maxStreamBytes <= 0 {
+		maxStreamBytes = 16 << 20 // 16 MiB default max reassembled stream size
+	}
+	if streamTTL <= 0 {
+		streamTTL = 2 * time.Minute
+	}
+	return &StreamAssembler{
+		maxActiveStreams: maxActiveStreams,
+		maxStreamBytes:   maxStreamBytes,
+		streamTTL:        streamTTL,
+		streams:          make(map[streamKey]*activeStreamState),
+	}
+}
+
+// ProcessChunk ingests a MsgStreamChunk or MsgStreamEnd envelope for connID.
+// When the final frame (MsgStreamEnd or FlagEndStream) arrives, it returns the complete
+// reassembled *Envelope and done=true. Intermediate chunks return (nil, false, nil).
+func (sa *StreamAssembler) ProcessChunk(connID uint64, env *Envelope) (assembled *Envelope, done bool, err error) {
+	if sa == nil || env == nil {
+		return nil, false, ErrBadRequest
+	}
+	if env.StreamID == 0 {
+		return env, true, nil
+	}
+
+	now := time.Now()
+	key := streamKey{connID: connID, streamID: env.StreamID}
+
+	sa.mu.Lock()
+	defer sa.mu.Unlock()
+
+	// Opportunistically evict expired streams before checking capacity.
+	for k, st := range sa.streams {
+		if now.Sub(st.updatedAt) > sa.streamTTL {
+			delete(sa.streams, k)
+		}
+	}
+
+	st, exists := sa.streams[key]
+	if !exists {
+		if len(sa.streams) >= sa.maxActiveStreams {
+			return nil, false, NewTCPError(ErrCodeOverloaded, StageNotSent,
+				"rawtcp: maximum concurrent active streams exceeded", ErrOverloaded)
+		}
+		st = &activeStreamState{
+			route:     env.Route,
+			meta:      env.Meta,
+			updatedAt: now,
+		}
+		sa.streams[key] = st
+	}
+
+	// Verify monotonic chunk sequence when CorrelationID is used as sequence number.
+	if env.CorrelationID != 0 {
+		if st.lastSeq != 0 && env.CorrelationID != st.lastSeq+1 {
+			delete(sa.streams, key)
+			return nil, false, NewTCPError(ErrCodeMalformedFrame, StageNotSent,
+				fmt.Sprintf("rawtcp: out-of-order stream chunk sequence (got %d, want %d)", env.CorrelationID, st.lastSeq+1),
+				ErrMalformedFrame)
+		}
+		st.lastSeq = env.CorrelationID
+	}
+
+	if int64(st.buf.Len())+int64(len(env.Payload)) > sa.maxStreamBytes {
+		delete(sa.streams, key)
+		return nil, false, NewTCPError(ErrCodeFrameTooLarge, StageNotSent,
+			fmt.Sprintf("rawtcp: reassembled stream exceeds maxStreamBytes (%d)", sa.maxStreamBytes),
+			ErrFrameTooLarge)
+	}
+	if len(env.Payload) > 0 {
+		_, _ = st.buf.Write(env.Payload)
+	}
+	st.updatedAt = now
+	if len(st.meta) == 0 && len(env.Meta) > 0 {
+		st.meta = env.Meta
+	}
+
+	if env.Type == MsgStreamEnd || env.Flags&FlagEndStream != 0 {
+		delete(sa.streams, key)
+		completePayload := make([]byte, st.buf.Len())
+		copy(completePayload, st.buf.Bytes())
+		return &Envelope{
+			Version:       EnvelopeVersion1,
+			Flags:         FlagEndStream,
+			Type:          MsgStreamEnd,
+			CorrelationID: env.CorrelationID,
+			StreamID:      env.StreamID,
+			Route:         st.route,
+			Meta:          st.meta,
+			Payload:       completePayload,
+		}, true, nil
+	}
+	return nil, false, nil
+}
+
+// ActiveStreams returns the count of currently open multi-chunk streams.
+func (sa *StreamAssembler) ActiveStreams() int {
+	if sa == nil {
+		return 0
+	}
+	sa.mu.Lock()
+	defer sa.mu.Unlock()
+	return len(sa.streams)
+}
+

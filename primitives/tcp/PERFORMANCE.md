@@ -10,12 +10,13 @@
 
 | Benchmark | Target | Measured Result | Throughput | Memory | Allocations |
 |---|---|---|---|---|---|
-| `BenchmarkRouterStaticMatch-12` | `< 50 ns/op`, `0 allocs` | **`26.80 ns/op`** | — | `0 B/op` | `0 allocs/op` |
-| `BenchmarkRouterParamMatch-12` | `< 600 ns/op`, `<= 2 allocs` | **`360.9 ns/op`** | — | `336 B/op` | `2 allocs/op` |
-| `BenchmarkEnvelopeEncodeDecodeSmall-12` | `< 300 ns/op` | **`149.6 ns/op`** | — | `144 B/op` | `4 allocs/op` |
-| `BenchmarkEndToEndMultiplexedRPC_SmallPayload-12` | `> 1.5x` sequential baseline | **`16,589 ns/op`** | **`3.86 MB/s`** | `1,971 B/op` | `30 allocs/op` |
-| `BenchmarkEndToEndNativeNetBaseline_SmallPayload-12` | Baseline (`net.Conn`) | `28,547 ns/op` | `2.24 MB/s` | `80 B/op` | `1 allocs/op` |
-| `BenchmarkEndToEndMultiplexedRPC_Large64KiB-12` | `> 200 MB/s` loopback | **`188,928 ns/op`** | **`346.88 MB/s`** | `427,445 B/op` | `30 allocs/op` |
+| `BenchmarkRouterStaticMatch-12` | `< 50 ns/op`, `0 allocs` | **`17.34 ns/op`** | — | `0 B/op` | `0 allocs/op` |
+| `BenchmarkRouterParamMatch-12` | `< 600 ns/op`, `<= 2 allocs` | **`316.6 ns/op`** | — | `336 B/op` | `2 allocs/op` |
+| `BenchmarkEnvelopeEncodeDecodeSmall-12` | `< 300 ns/op` | **`126.7 ns/op`** | — | `144 B/op` | `4 allocs/op` |
+| `BenchmarkEndToEndMultiplexedRPC_SmallPayload-12` | `> 1.5x` sequential baseline | **`13,478 ns/op`** | **`4.75 MB/s`** | `1,986 B/op` | `30 allocs/op` |
+| `BenchmarkEndToEndNativeNetBaseline_SmallPayload-12` | Baseline (`net.Conn`) | `22,665 ns/op` | `2.82 MB/s` | `80 B/op` | `1 allocs/op` |
+| `BenchmarkEndToEndMultiplexedRPC_Large64KiB-12` | `> 200 MB/s` loopback | **`183,291 ns/op`** | **`357.55 MB/s`** | `427,462 B/op` | `30 allocs/op` |
+| `BenchmarkEndToEndNativeNetBaseline_Large64KiB-12` | Baseline (`net.Conn` 64 KiB) | `80,099 ns/op` | `818.19 MB/s` | `73,728 B/op` | `1 allocs/op` |
 
 ## 3. Key Optimizations Applied
 

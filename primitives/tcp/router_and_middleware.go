@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -329,6 +330,46 @@ func Chain(final HandlerFunc, mws ...Middleware) HandlerFunc {
 		}
 	}
 	return h
+}
+
+// StreamAssemblerMiddleware intercepts multi-chunk stream frames (MsgStreamChunk + MsgStreamEnd),
+// buffers them inside sa with strict per-stream and active-stream memory caps, and invokes next(ctx)
+// once the complete stream has been reassembled. Non-stream messages pass through untouched.
+func StreamAssemblerMiddleware(sa *StreamAssembler) Middleware {
+	return func(next HandlerFunc) HandlerFunc {
+		return func(ctx *Context) error {
+			if sa == nil || ctx == nil || ctx.Envelope == nil {
+				return next(ctx)
+			}
+			env := ctx.Envelope
+			if env.Type != MsgStreamChunk && env.Type != MsgStreamEnd && env.StreamID == 0 {
+				return next(ctx)
+			}
+			var connID uint64
+			if ctx.Conn != nil {
+				connID = ctx.Conn.ID()
+			}
+			assembled, done, err := sa.ProcessChunk(connID, env)
+			if err != nil {
+				var te *TCPError
+				code := ErrCodeMalformedFrame
+				if HasErrorCode(err, ErrCodeFrameTooLarge) {
+					code = ErrCodeFrameTooLarge
+				} else if HasErrorCode(err, ErrCodeOverloaded) {
+					code = ErrCodeOverloaded
+				} else if errors.As(err, &te) && te.Code != "" {
+					code = te.Code
+				}
+				_ = ctx.ReplyError(code, err.Error())
+				return err
+			}
+			if !done {
+				return nil
+			}
+			ctx.Envelope = assembled
+			return next(ctx)
+		}
+	}
 }
 
 // =============================================================================

@@ -1,5 +1,15 @@
 # Changelog — `rawgo-tcp` (`rawgo.local/primitives/tcp`)
 
+## `v0.3.0` (2026-11-04)
+
+### Added
+- **Cooperative Wire-Level Request Cancellation (`MsgCancel`):** When a caller cancels its `context.Context` during a multiplexed `Client.Call`, the client transmits a `MsgCancel` frame over the wire (`RemoteCancelsSent`), and the server's frame read loop immediately cancels the corresponding in-flight request handler's `context.Context` (`Conn.CancelInFlight`, `RemoteCancelsReceived`) without blocking on worker semaphores or disturbing sibling multiplexed requests.
+- **Protocol-Level Receipt Acknowledgement (`FlagAckRequired` / `MsgAck` / `StageRemoteAcknowledged`):** Added `Client.SendWithAck(ctx, req)` and `Request.AckRequired` so callers can distinguish local socket write (`StageWriteCommitted`) from remote protocol receipt (`StageRemoteAcknowledged`, `AcksSent`, `AcksReceived`) and full application handler completion (`StageApplicationProcessed`).
+- **Bounded Multi-Chunk Stream Reassembly (`StreamAssembler` & `StreamAssemblerMiddleware`) and Bidirectional `Conn.SendStream`:** Added `StreamAssembler` with `maxActiveStreams`, `maxStreamBytes`, monotonic sequence verification, and `streamTTL` eviction, plus server-to-client `Conn.SendStream` and client `StreamHandler`.
+- **`FixedLengthFramer` & 1-Byte `LengthPrefixedFramer`:** Added `NewFixedLengthFramer(frameBytes)` (and `FuzzFixedLengthFramer`) plus 1-byte (`uint8`) support in `NewLengthPrefixedFramer(1)`.
+- **Pool Health Probing & On-Demand Eviction:** Added `ClientConfig.HealthCheck`, `Client.CleanupIdleConnections()`, and immediate eviction of draining `MsgGoAway` multiplexed connections once their last in-flight request finishes.
+- **Head-to-Head Native `net.Conn` Large-Payload Baseline Benchmark:** Added `BenchmarkEndToEndNativeNetBaseline_Large64KiB` alongside `BenchmarkEndToEndNativeNetBaseline_SmallPayload`.
+
 ## `v0.2.0` (2026-11-04)
 
 ### Added

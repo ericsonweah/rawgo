@@ -110,10 +110,12 @@ type ClientConfig struct {
 	KeepAlivePeriod  time.Duration
 	TCPNoDelay       bool
 
-	RetryPolicy RetryPolicy
-	PushHandler func(env *Envelope)
-	EventHook   EventHook
-	Metrics     *MetricsCollector
+	RetryPolicy   RetryPolicy
+	PushHandler   func(env *Envelope)
+	StreamHandler func(env *Envelope)
+	HealthCheck   func(ctx context.Context, conn *ClientConn) error
+	EventHook     EventHook
+	Metrics       *MetricsCollector
 }
 
 // DefaultClientConfig returns a production-ready baseline ClientConfig for addr.
@@ -185,7 +187,7 @@ func (cfg *ClientConfig) Validate() error {
 	return nil
 }
 
-// Request describes an outbound application message for Client.Call or Client.SendOneWay.
+// Request describes an outbound application message for Client.Call, Client.SendWithAck, or Client.SendOneWay.
 type Request struct {
 	Route          string
 	Payload        []byte
@@ -193,6 +195,7 @@ type Request struct {
 	Idempotent     bool
 	IdempotencyKey string
 	Compress       bool
+	AckRequired    bool
 }
 
 // Response describes a correlated response received from the server, including the
@@ -371,6 +374,8 @@ func (cc *ClientConn) forceClose() {
 type pendingCall struct {
 	genID  uint64
 	corrID uint64
+	acked  atomic.Bool
+	ackCh  chan *Envelope
 	ch     chan *Envelope
 	errCh  chan error
 }
@@ -439,6 +444,31 @@ func (mc *muxConn) readLoop() {
 		case MsgServerPush:
 			if mc.client.cfg.PushHandler != nil {
 				mc.client.cfg.PushHandler(env)
+			}
+
+		case MsgStreamChunk, MsgStreamEnd:
+			if mc.client.cfg.StreamHandler != nil {
+				mc.client.cfg.StreamHandler(env)
+			} else if mc.client.cfg.PushHandler != nil {
+				mc.client.cfg.PushHandler(env)
+			}
+
+		case MsgAck:
+			mc.client.metrics.AcksReceived.Add(1)
+			mc.pendingMu.Lock()
+			pc, ok := mc.pending[env.CorrelationID]
+			if !ok || pc.genID != mc.genID {
+				pc = nil
+			}
+			mc.pendingMu.Unlock()
+			if pc != nil {
+				pc.acked.Store(true)
+				if pc.ackCh != nil {
+					select {
+					case pc.ackCh <- env:
+					default:
+					}
+				}
 			}
 
 		case MsgPing:
@@ -514,7 +544,11 @@ func (mc *muxConn) failAllPending(cause error) {
 	mc.pendingMu.Unlock()
 
 	for _, pc := range pendingList {
-		pc.errCh <- NewTCPError(ErrCodeUncertainOutcome, StageWriteCommitted,
+		stage := StageWriteCommitted
+		if pc.acked.Load() {
+			stage = StageRemoteAcknowledged
+		}
+		pc.errCh <- NewTCPError(ErrCodeUncertainOutcome, stage,
 			"rawtcp: connection closed while waiting for correlated response", cause)
 	}
 	mc.client.evictMuxConn(mc)
@@ -679,6 +713,15 @@ func (c *Client) AcquireExclusive(ctx context.Context) (*ClientConn, error) {
 		}
 		cand.released.Store(false)
 		c.exclMu.Unlock()
+		if c.cfg.HealthCheck != nil {
+			if err := c.cfg.HealthCheck(ctx, cand); err != nil {
+				cand.forceClose()
+				c.metrics.ActiveConns.Add(-1)
+				<-c.activeSem
+				c.exclMu.Lock()
+				continue
+			}
+		}
 		return cand, nil
 	}
 	c.exclMu.Unlock()
@@ -911,7 +954,11 @@ func (c *Client) callMuxAttempt(ctx context.Context, req Request, attempt int) (
 	if err != nil {
 		return nil, err
 	}
-	defer mc.inFlight.Add(-1)
+	defer func() {
+		if mc.inFlight.Add(-1) == 0 && mc.goAway.Load() {
+			mc.failAllPending(ErrClosed)
+		}
+	}()
 
 	corrID := mc.nextCorrID.Add(1)
 	var flags EnvelopeFlags
@@ -920,6 +967,9 @@ func (c *Client) callMuxAttempt(ctx context.Context, req Request, attempt int) (
 	}
 	if req.Compress {
 		flags |= FlagCompressed
+	}
+	if req.AckRequired {
+		flags |= FlagAckRequired
 	}
 
 	var meta map[string]string
@@ -1023,12 +1073,30 @@ func (c *Client) callMuxAttempt(ctx context.Context, req Request, attempt int) (
 		mc.pendingMu.Lock()
 		delete(mc.pending, corrID)
 		mc.pendingMu.Unlock()
+
+		// Best-effort transmit MsgCancel over the wire so the server immediately cancels
+		// the in-flight handler's context without disturbing sibling multiplexed requests.
+		if !mc.closed.Load() && !mc.tainted.Load() {
+			if cancelErr := mc.writeEnvelope(&Envelope{
+				Version:       EnvelopeVersion1,
+				Type:          MsgCancel,
+				CorrelationID: corrID,
+				Route:         req.Route,
+			}); cancelErr == nil {
+				c.metrics.RemoteCancelsSent.Add(1)
+			}
+		}
+
 		c.metrics.UncertainOutcomes.Add(1)
+		stage := StageWriteCommitted
+		if pc.acked.Load() {
+			stage = StageRemoteAcknowledged
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, NewTCPError(ErrCodeTimeout, StageWriteCommitted,
+			return nil, NewTCPError(ErrCodeTimeout, stage,
 				"rawtcp: request deadline exceeded after write; remote outcome is uncertain", ctx.Err())
 		}
-		return nil, NewTCPError(ErrCodeCancelled, StageWriteCommitted,
+		return nil, NewTCPError(ErrCodeCancelled, stage,
 			"rawtcp: request cancelled after write; remote outcome is uncertain", ctx.Err())
 	}
 }
@@ -1110,6 +1178,147 @@ func (c *Client) SendOneWay(ctx context.Context, req Request) error {
 	}
 	defer cc.Release()
 	return cc.WriteFrame(req.Payload)
+}
+
+// SendWithAck transmits a message with FlagAckRequired and waits for the remote peer's
+// protocol-level MsgAck frame, returning a Response with StageRemoteAcknowledged.
+// This distinguishes remote receipt acknowledgement (StageRemoteAcknowledged) from local
+// socket buffer write (StageWriteCommitted) and full application handler completion (StageApplicationProcessed).
+func (c *Client) SendWithAck(ctx context.Context, req Request) (*Response, error) {
+	mc, err := c.acquireMuxConn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if mc.inFlight.Add(-1) == 0 && mc.goAway.Load() {
+			mc.failAllPending(ErrClosed)
+		}
+	}()
+
+	corrID := mc.nextCorrID.Add(1)
+	flags := FlagAckRequired
+	if req.Idempotent {
+		flags |= FlagIdempotent
+	}
+	if req.Compress {
+		flags |= FlagCompressed
+	}
+
+	pc := &pendingCall{
+		genID:  mc.genID,
+		corrID: corrID,
+		ackCh:  make(chan *Envelope, 1),
+		ch:     make(chan *Envelope, 1),
+		errCh:  make(chan error, 1),
+	}
+	mc.pendingMu.Lock()
+	if mc.closed.Load() {
+		mc.pendingMu.Unlock()
+		return nil, NewTCPError(ErrCodeClosed, StageNotSent, "rawtcp: connection closed before write", ErrClosed)
+	}
+	mc.pending[corrID] = pc
+	mc.pendingMu.Unlock()
+	defer func() {
+		mc.pendingMu.Lock()
+		delete(mc.pending, corrID)
+		mc.pendingMu.Unlock()
+	}()
+
+	env := &Envelope{
+		Version:       EnvelopeVersion1,
+		Flags:         flags,
+		Type:          MsgOneWay,
+		CorrelationID: corrID,
+		Route:         req.Route,
+		Meta:          req.Meta,
+		Payload:       req.Payload,
+	}
+	if err := mc.writeEnvelope(env); err != nil {
+		c.evictMuxConn(mc)
+		return nil, err
+	}
+
+	select {
+	case ackEnv := <-pc.ackCh:
+		return &Response{
+			Status:         ackEnv.Status,
+			Flags:          ackEnv.Flags,
+			CorrelationID:  corrID,
+			ConnGeneration: mc.genID,
+			Attempts:       1,
+			Stage:          StageRemoteAcknowledged,
+			codec:          c.cfg.Codec,
+		}, nil
+	case respEnv := <-pc.ch:
+		return &Response{
+			Status:         respEnv.Status,
+			Flags:          respEnv.Flags,
+			CorrelationID:  corrID,
+			ConnGeneration: mc.genID,
+			Attempts:       1,
+			Stage:          StageApplicationProcessed,
+			Payload:        respEnv.Payload,
+			codec:          c.cfg.Codec,
+		}, nil
+	case rErr := <-pc.errCh:
+		return nil, rErr
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, NewTCPError(ErrCodeTimeout, StageWriteCommitted, "rawtcp: timed out waiting for protocol MsgAck", ctx.Err())
+		}
+		return nil, NewTCPError(ErrCodeCancelled, StageWriteCommitted, "rawtcp: cancelled waiting for protocol MsgAck", ctx.Err())
+	}
+}
+
+// CleanupIdleConnections evicts expired, tainted, or draining idle connections from both
+// the exclusive and multiplexed connection pools, returning the number of evicted connections.
+func (c *Client) CleanupIdleConnections() int {
+	if c == nil || c.closed.Load() {
+		return 0
+	}
+	now := time.Now()
+	evicted := 0
+
+	c.exclMu.Lock()
+	keptExcl := c.exclIdle[:0]
+	for _, cand := range c.exclIdle {
+		expiredLifetime := c.cfg.PoolMaxConnLifetime > 0 && now.Sub(cand.createdAt) > c.cfg.PoolMaxConnLifetime
+		expiredIdle := c.cfg.PoolMaxIdleTime > 0 && now.Sub(cand.lastUsedAt) > c.cfg.PoolMaxIdleTime
+		if cand.IsTainted() || cand.closed.Load() || expiredLifetime || expiredIdle || cand.br.Buffered() > 0 {
+			cand.forceClose()
+			c.metrics.ActiveConns.Add(-1)
+			select {
+			case <-c.activeSem:
+			default:
+			}
+			evicted++
+		} else {
+			keptExcl = append(keptExcl, cand)
+		}
+	}
+	c.exclIdle = keptExcl
+	c.exclMu.Unlock()
+
+	c.muxMu.Lock()
+	keptMux := c.muxConns[:0]
+	for _, mc := range c.muxConns {
+		if !mc.isHealthy(now, c.cfg.PoolMaxConnLifetime, c.cfg.PoolMaxIdleTime) && mc.inFlight.Load() == 0 {
+			mc.closed.Store(true)
+			_ = mc.raw.Close()
+			c.metrics.ActiveConns.Add(-1)
+			select {
+			case <-c.activeSem:
+			default:
+			}
+			evicted++
+		} else {
+			keptMux = append(keptMux, mc)
+		}
+	}
+	c.muxConns = keptMux
+	c.muxMu.Unlock()
+
+	return evicted
 }
 
 // SendStream transmits a large io.Reader stream in bounded chunks (MsgStreamChunk + MsgStreamEnd)

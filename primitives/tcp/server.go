@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -28,10 +29,14 @@ type Conn struct {
 
 	writeMu          sync.Mutex
 	queuedWriteBytes atomic.Int64
+	streamSeq        atomic.Uint32
 	tainted          atomic.Bool
 	closed           atomic.Bool
 	draining         atomic.Bool
 	inFlight         atomic.Int64
+
+	inFlightMu      sync.Mutex
+	inFlightCancels map[uint64]context.CancelFunc
 
 	identityPtr atomic.Pointer[PeerIdentity]
 	stateMu     sync.RWMutex
@@ -254,6 +259,78 @@ func (c *Conn) SendPush(route string, payload []byte, meta map[string]string) er
 		})
 	}
 	return c.SendFrame(payload)
+}
+
+// SendStream transmits a large io.Reader stream from the server to the connected client in
+// bounded chunks (MsgStreamChunk + MsgStreamEnd) without buffering the entire stream in memory.
+func (c *Conn) SendStream(ctx context.Context, route string, src io.Reader, chunkSize int) (int64, error) {
+	if c == nil || c.raw == nil || c.closed.Load() {
+		return 0, ErrClosed
+	}
+	streamID := c.streamSeq.Add(1)
+	return WriteStreamChunks(streamID, route, src, chunkSize, func(env *Envelope) error {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return NewTCPError(ErrCodeCancelled, StageWriteInProgress, "rawtcp: server stream cancelled", err)
+			}
+		}
+		if c.IsEnvelopeMode() {
+			return c.SendEnvelope(env)
+		}
+		return c.SendFrame(env.Payload)
+	})
+}
+
+func (c *Conn) registerInFlight(corrID uint64, cancel context.CancelFunc) bool {
+	if c == nil || corrID == 0 || cancel == nil {
+		return true
+	}
+	c.inFlightMu.Lock()
+	defer c.inFlightMu.Unlock()
+	if c.inFlightCancels == nil {
+		c.inFlightCancels = make(map[uint64]context.CancelFunc)
+	}
+	if existing, exists := c.inFlightCancels[corrID]; exists && existing == nil {
+		// Pre-cancelled by an inline MsgCancel frame before the worker goroutine started.
+		delete(c.inFlightCancels, corrID)
+		cancel()
+		return false
+	}
+	c.inFlightCancels[corrID] = cancel
+	return true
+}
+
+func (c *Conn) unregisterInFlight(corrID uint64) {
+	if c == nil || corrID == 0 {
+		return
+	}
+	c.inFlightMu.Lock()
+	delete(c.inFlightCancels, corrID)
+	c.inFlightMu.Unlock()
+}
+
+// CancelInFlight cancels an active in-flight request handler on this connection by CorrelationID.
+func (c *Conn) CancelInFlight(corrID uint64) bool {
+	if c == nil || corrID == 0 {
+		return false
+	}
+	c.inFlightMu.Lock()
+	if c.inFlightCancels == nil {
+		c.inFlightCancels = make(map[uint64]context.CancelFunc)
+	}
+	fn, exists := c.inFlightCancels[corrID]
+	if exists && fn != nil {
+		delete(c.inFlightCancels, corrID)
+		c.inFlightMu.Unlock()
+		fn()
+		return true
+	}
+	if !exists && len(c.inFlightCancels) < 64 {
+		// Record a pre-cancelled tombstone in case the worker goroutine is still starting.
+		c.inFlightCancels[corrID] = nil
+	}
+	c.inFlightMu.Unlock()
+	return exists
 }
 
 // Close closes the underlying socket idempotently.
@@ -733,7 +810,7 @@ func (s *Server) serveFramedConn(ctx context.Context, conn *Conn) error {
 		maxConc = 1
 	}
 	var inFlightSem chan struct{}
-	if maxConc > 1 {
+	if maxConc > 1 || conn.IsEnvelopeMode() {
 		inFlightSem = make(chan struct{}, maxConc)
 	}
 	var connWG sync.WaitGroup
@@ -808,7 +885,21 @@ func (s *Server) serveFramedConn(ctx context.Context, conn *Conn) error {
 		s.metrics.FramesRead.Add(1)
 		s.metrics.BytesRead.Add(uint64(len(frame)))
 
-		if maxConc == 1 {
+		// Fast-path inline handling for wire-level MsgCancel on Envelope connections so
+		// cancellation signals are processed immediately even if all MaxInFlightPerConn worker slots are full.
+		if conn.IsEnvelopeMode() && len(frame) >= EnvelopeHeaderSize && MsgType(frame[4]) == MsgCancel {
+			corrID := binary.BigEndian.Uint64(frame[8:16])
+			conn.CancelInFlight(corrID)
+			s.metrics.RemoteCancelsReceived.Add(1)
+			s.emitEvent(Event{Type: EventRequestCancelled, ConnID: conn.ID(), RemoteAddr: conn.RemoteAddr().String()})
+			continue
+		}
+
+		// Preserve strict sequential wire order for multi-chunk stream frames (MsgStreamChunk / MsgStreamEnd).
+		isOrderedStream := conn.IsEnvelopeMode() && len(frame) >= EnvelopeHeaderSize &&
+			(MsgType(frame[4]) == MsgStreamChunk || MsgType(frame[4]) == MsgStreamEnd)
+
+		if inFlightSem == nil || isOrderedStream {
 			s.dispatchSingleFrame(ctx, conn, frame)
 		} else {
 			select {
@@ -838,12 +929,14 @@ func (s *Server) dispatchSingleFrame(parentCtx context.Context, conn *Conn, fram
 		s.metrics.ObserveLatency(time.Since(start))
 	}()
 
-	reqCtx := parentCtx
+	var reqCtx context.Context
 	var cancel context.CancelFunc
 	if s.cfg.HandlerTimeout > 0 {
 		reqCtx, cancel = context.WithTimeout(parentCtx, s.cfg.HandlerTimeout)
-		defer cancel()
+	} else {
+		reqCtx, cancel = context.WithCancel(parentCtx)
 	}
+	defer cancel()
 
 	env, err := s.cfg.Classifier.Classify(frame, s.cfg.MaxFrameBytes)
 	if err != nil {
@@ -861,7 +954,7 @@ func (s *Server) dispatchSingleFrame(parentCtx context.Context, conn *Conn, fram
 		return
 	}
 
-	// Built-in protocol-level Ping/Pong handling for Envelope v1 connections.
+	// Built-in protocol-level Ping/Pong and Cancel handling for Envelope v1 connections.
 	if env.Type == MsgPing {
 		_ = conn.SendEnvelope(&Envelope{
 			Version:       EnvelopeVersion1,
@@ -870,6 +963,32 @@ func (s *Server) dispatchSingleFrame(parentCtx context.Context, conn *Conn, fram
 			Payload:       env.Payload,
 		})
 		return
+	}
+	if env.Type == MsgCancel {
+		conn.CancelInFlight(env.CorrelationID)
+		s.metrics.RemoteCancelsReceived.Add(1)
+		s.emitEvent(Event{Type: EventRequestCancelled, ConnID: conn.ID(), RemoteAddr: conn.RemoteAddr().String(), Route: env.Route})
+		return
+	}
+
+	// Emit protocol-level receipt acknowledgement (MsgAck) when FlagAckRequired is set.
+	if conn.IsEnvelopeMode() && env.Flags&FlagAckRequired != 0 && env.CorrelationID != 0 {
+		if ackErr := conn.SendEnvelope(&Envelope{
+			Version:       EnvelopeVersion1,
+			Type:          MsgAck,
+			Status:        200,
+			CorrelationID: env.CorrelationID,
+			Route:         env.Route,
+		}); ackErr == nil {
+			s.metrics.AcksSent.Add(1)
+		}
+	}
+
+	if env.CorrelationID != 0 {
+		if !conn.registerInFlight(env.CorrelationID, cancel) {
+			return
+		}
+		defer conn.unregisterInFlight(env.CorrelationID)
 	}
 
 	tc := &Context{

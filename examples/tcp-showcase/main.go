@@ -85,7 +85,11 @@ func RunShowcase(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	idemStore := rawtcp.NewIdempotencyStore(time.Minute, 1000)
-	_ = appSrv.Router().Use(rawtcp.IdempotencyMiddleware(idemStore, appSrv.Metrics()))
+	streamAssembler := rawtcp.NewStreamAssembler(16, 1<<20, time.Minute)
+	_ = appSrv.Router().Use(
+		rawtcp.IdempotencyMiddleware(idemStore, appSrv.Metrics()),
+		rawtcp.StreamAssemblerMiddleware(streamAssembler),
+	)
 
 	kv := make(map[string]string)
 	kvGroup := appSrv.Router().Group("KV")
@@ -125,6 +129,15 @@ func RunShowcase(ctx context.Context) (map[string]any, error) {
 			_ = c.Conn.Close()
 		}
 		return c.ReplyString(200, fmt.Sprintf("ORDER-OK-%d", n))
+	})
+
+	var streamReassembledBytes atomic.Int64
+	appSrv.Router().Route("STREAM.BLOB", func(c *rawtcp.Context) error {
+		streamReassembledBytes.Store(int64(len(c.Envelope.Payload)))
+		return nil
+	})
+	appSrv.Router().Route("AUDIT.LOG", func(c *rawtcp.Context) error {
+		return nil
 	})
 
 	appLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -170,6 +183,24 @@ func RunShowcase(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	results["idempotent_replay"] = string(orderResp.Payload)
+
+	// Verify protocol-level receipt acknowledgement (SendWithAck -> StageRemoteAcknowledged).
+	ackResp, err := appClient.SendWithAck(ctx, rawtcp.Request{
+		Route:   "AUDIT.LOG",
+		Payload: []byte("audit-entry-1"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	results["protocol_ack_stage"] = ackResp.Stage.String()
+
+	// Verify multi-chunk streaming reassembly via StreamAssemblerMiddleware.
+	blob := bytes.Repeat([]byte("B"), 24<<10)
+	if _, err := appClient.SendStream(ctx, "STREAM.BLOB", bytes.NewReader(blob), 8<<10); err != nil {
+		return nil, err
+	}
+	_, _ = appClient.Ping(ctx)
+	results["stream_reassembled_bytes"] = streamReassembledBytes.Load()
 
 	// =========================================================================
 	// 3. TLS and Mutual TLS (mTLS) with Verified Peer Identity & Authorization

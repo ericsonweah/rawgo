@@ -34,7 +34,7 @@ require (
 	rawgo.local/primitives/storage v0.2.0
 	rawgo.local/primitives/store v0.1.0
 	rawgo.local/primitives/support v0.2.0
-	rawgo.local/primitives/tcp v0.2.0
+	rawgo.local/primitives/tcp v0.3.0
 	rawgo.local/primitives/validation v0.2.0
 	rawgo.local/primitives/view v0.1.0
 	rawgo.local/primitives/ws v0.2.0

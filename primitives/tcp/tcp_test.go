@@ -946,3 +946,345 @@ func TestIPv6AdmissionLimitsClassifiersAndRedaction(t *testing.T) {
 	})
 }
 
+// =============================================================================
+// 9. Cooperative Wire-Level MsgCancel, Protocol MsgAck (StageRemoteAcknowledged),
+//    FixedLengthFramer, 1-Byte LengthPrefix, StreamAssembler, and Pool HealthCheck
+// =============================================================================
+
+func TestRemoteMsgCancelCooperativeServerHandlerCancellation(t *testing.T) {
+	sCfg := DefaultServerConfig()
+	sCfg.MaxInFlightPerConn = 1 // Deliberately 1 worker slot to prove inline MsgCancel unblocks a saturated slot!
+	srv, err := NewServer(sCfg)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	handlerEntered := make(chan struct{})
+	handlerCancelled := make(chan error, 1)
+	srv.Router().Route("BLOCKING.TASK", func(ctx *Context) error {
+		close(handlerEntered)
+		<-ctx.Context().Done()
+		handlerCancelled <- ctx.Context().Err()
+		return nil
+	})
+	srv.Router().Route("FAST.PING", func(ctx *Context) error {
+		return ctx.ReplyString(200, "fast-ok")
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	go func() { _ = srv.Serve(ctx, ln) }()
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shCancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+
+	cCfg := DefaultClientConfig(ln.Addr().String())
+	cCfg.PoolMaxActive = 1
+	client, err := NewClient(cCfg)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	callCtx, callCancel := context.WithCancel(ctx)
+	callDone := make(chan error, 1)
+	go func() {
+		_, err := client.Call(callCtx, Request{Route: "BLOCKING.TASK"})
+		callDone <- err
+	}()
+
+	<-handlerEntered
+	// Cancel the client's request context; client sends MsgCancel over the wire!
+	callCancel()
+
+	select {
+	case cErr := <-callDone:
+		if !errors.Is(cErr, ErrCancelled) {
+			t.Fatalf("expected ErrCancelled from client.Call, got %v", cErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for client.Call cancellation")
+	}
+
+	select {
+	case srvCtxErr := <-handlerCancelled:
+		if !errors.Is(srvCtxErr, context.Canceled) {
+			t.Fatalf("expected server handler context to be Canceled via MsgCancel, got %v", srvCtxErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for server handler to receive MsgCancel")
+	}
+
+	// Because BLOCKING.TASK exited immediately on MsgCancel, the single worker slot (MaxInFlightPerConn=1)
+	// is now free for FAST.PING on the exact same connection!
+	resp, err := client.Call(ctx, Request{Route: "FAST.PING"})
+	if err != nil || string(resp.Payload) != "fast-ok" {
+		t.Fatalf("expected FAST.PING to succeed after MsgCancel freed slot, got resp=%v err=%v", resp, err)
+	}
+	if client.Metrics().Snapshot().RemoteCancelsSent == 0 || srv.Metrics().Snapshot().RemoteCancelsReceived == 0 {
+		t.Fatalf("expected RemoteCancelsSent > 0 and RemoteCancelsReceived > 0")
+	}
+}
+
+func TestProtocolAckStageRemoteAcknowledgedAndSendWithAck(t *testing.T) {
+	sCfg := DefaultServerConfig()
+	srv, err := NewServer(sCfg)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	var auditReceived atomic.Int32
+	srv.Router().Route("AUDIT.EVENT", func(ctx *Context) error {
+		auditReceived.Add(1)
+		return nil
+	})
+	srv.Router().Route("SLOW.ACKED", func(ctx *Context) error {
+		select {
+		case <-time.After(200 * time.Millisecond):
+			return ctx.ReplyString(200, "done")
+		case <-ctx.Context().Done():
+			return ctx.Context().Err()
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	go func() { _ = srv.Serve(ctx, ln) }()
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shCancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+
+	client, err := NewClient(DefaultClientConfig(ln.Addr().String()))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	// 1. Verify SendWithAck waits for protocol-level MsgAck and reports StageRemoteAcknowledged.
+	ackResp, err := client.SendWithAck(ctx, Request{
+		Route:   "AUDIT.EVENT",
+		Payload: []byte(`{"action":"login"}`),
+	})
+	if err != nil {
+		t.Fatalf("SendWithAck: %v", err)
+	}
+	if ackResp.Stage != StageRemoteAcknowledged {
+		t.Fatalf("expected StageRemoteAcknowledged, got %s", ackResp.Stage)
+	}
+
+	// 2. Verify Call with AckRequired=true reports StageRemoteAcknowledged if timeout occurs after MsgAck.
+	shortCtx, shortCancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer shortCancel()
+	_, err = client.Call(shortCtx, Request{
+		Route:       "SLOW.ACKED",
+		AckRequired: true,
+	})
+	var te *TCPError
+	if !errors.As(err, &te) || te.Stage != StageRemoteAcknowledged {
+		t.Fatalf("expected TCPError with StageRemoteAcknowledged after protocol MsgAck, got %v", err)
+	}
+	if srv.Metrics().Snapshot().AcksSent < 2 || client.Metrics().Snapshot().AcksReceived < 2 {
+		t.Fatalf("expected AcksSent >= 2 and AcksReceived >= 2")
+	}
+}
+
+func TestFixedLengthFramer1ByteLengthPrefixAndStreamAssembler(t *testing.T) {
+	t.Run("FixedLengthFramer_And_1ByteLengthPrefixedFramer", func(t *testing.T) {
+		flf := NewFixedLengthFramer(8)
+		var buf bytes.Buffer
+		if err := flf.WriteFrame(&buf, []byte("SHORT")); !errors.Is(err, ErrInvalidLength) {
+			t.Fatalf("expected ErrInvalidLength on wrong fixed frame length, got %v", err)
+		}
+		if err := flf.WriteFrame(&buf, []byte("12345678")); err != nil {
+			t.Fatalf("FixedLengthFramer.WriteFrame: %v", err)
+		}
+		br := bufio.NewReader(&tricklingReader{data: buf.Bytes(), chunk: 2})
+		got, err := flf.ReadFrame(br, 64)
+		if err != nil || string(got) != "12345678" {
+			t.Fatalf("FixedLengthFramer.ReadFrame: got=%q err=%v", string(got), err)
+		}
+		// Truncated fixed-length record at EOF must return ErrTruncatedFrame.
+		brTrunc := bufio.NewReader(bytes.NewReader([]byte("1234")))
+		if _, err := flf.ReadFrame(brTrunc, 64); !errors.Is(err, ErrTruncatedFrame) {
+			t.Fatalf("expected ErrTruncatedFrame on partial fixed record, got %v", err)
+		}
+
+		// 1-byte LengthPrefixedFramer.
+		lpf1 := NewLengthPrefixedFramer(1)
+		var buf1 bytes.Buffer
+		if err := lpf1.WriteFrame(&buf1, []byte("hello-1byte")); err != nil {
+			t.Fatalf("lpf1.WriteFrame: %v", err)
+		}
+		got1, err := lpf1.ReadFrame(bufio.NewReader(&buf1), 255)
+		if err != nil || string(got1) != "hello-1byte" {
+			t.Fatalf("lpf1.ReadFrame: got=%q err=%v", string(got1), err)
+		}
+	})
+
+	t.Run("StreamAssembler_And_BidirectionalServerSendStream", func(t *testing.T) {
+		assembler := NewStreamAssembler(16, 64<<10, time.Minute)
+		sCfg := DefaultServerConfig()
+		srv, err := NewServer(sCfg)
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		_ = srv.Router().Use(StreamAssemblerMiddleware(assembler))
+
+		reassembledCh := make(chan []byte, 1)
+		srv.Router().Route("BLOB.UPLOAD", func(ctx *Context) error {
+			reassembledCh <- append([]byte(nil), ctx.Envelope.Payload...)
+			return nil
+		})
+		srv.Router().Route("BLOB.DOWNLOAD", func(ctx *Context) error {
+			data := bytes.Repeat([]byte("D"), 48<<10)
+			if _, err := ctx.Conn.SendStream(ctx.Context(), "BLOB.STREAM", bytes.NewReader(data), 12<<10); err != nil {
+				return err
+			}
+			return ctx.ReplyString(200, "stream-dispatched")
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		go func() { _ = srv.Serve(ctx, ln) }()
+		defer func() {
+			shCtx, shCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer shCancel()
+			_ = srv.Shutdown(shCtx)
+		}()
+
+		clientAssembler := NewStreamAssembler(8, 64<<10, time.Minute)
+		clientReassembled := make(chan []byte, 1)
+		cCfg := DefaultClientConfig(ln.Addr().String())
+		cCfg.StreamHandler = func(env *Envelope) {
+			if full, done, err := clientAssembler.ProcessChunk(1, env); err == nil && done {
+				clientReassembled <- full.Payload
+			}
+		}
+		client, err := NewClient(cCfg)
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		defer client.Close()
+
+		// 1. Client streams 40 KiB in 8 KiB chunks to server's StreamAssemblerMiddleware.
+		uploadPayload := bytes.Repeat([]byte("U"), 40<<10)
+		if _, err := client.SendStream(ctx, "BLOB.UPLOAD", bytes.NewReader(uploadPayload), 8<<10); err != nil {
+			t.Fatalf("client.SendStream: %v", err)
+		}
+		select {
+		case got := <-reassembledCh:
+			if !bytes.Equal(got, uploadPayload) {
+				t.Fatalf("reassembled upload mismatch: got %d bytes, want %d bytes", len(got), len(uploadPayload))
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for server StreamAssemblerMiddleware")
+		}
+
+		// 2. Server streams 48 KiB in 12 KiB chunks to client's StreamHandler + StreamAssembler.
+		if _, err := client.Call(ctx, Request{Route: "BLOB.DOWNLOAD"}); err != nil {
+			t.Fatalf("BLOB.DOWNLOAD: %v", err)
+		}
+		select {
+		case gotDown := <-clientReassembled:
+			if len(gotDown) != 48<<10 {
+				t.Fatalf("reassembled download size mismatch: got %d, want %d", len(gotDown), 48<<10)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for client StreamAssembler")
+		}
+
+		// 3. Verify StreamAssembler rejects streams exceeding maxStreamBytes and out-of-order sequences.
+		smallSA := NewStreamAssembler(4, 16, time.Minute)
+		_, _, err = smallSA.ProcessChunk(1, &Envelope{StreamID: 7, CorrelationID: 1, Type: MsgStreamChunk, Payload: make([]byte, 32)})
+		if !errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("expected ErrFrameTooLarge when exceeding maxStreamBytes, got %v", err)
+		}
+		_, _, _ = smallSA.ProcessChunk(1, &Envelope{StreamID: 8, CorrelationID: 1, Type: MsgStreamChunk, Payload: []byte("ok")})
+		_, _, err = smallSA.ProcessChunk(1, &Envelope{StreamID: 8, CorrelationID: 3, Type: MsgStreamChunk, Payload: []byte("gap")})
+		if !errors.Is(err, ErrMalformedFrame) {
+			t.Fatalf("expected ErrMalformedFrame on out-of-order chunk sequence, got %v", err)
+		}
+	})
+}
+
+func TestClientPoolHealthCheckAndCleanupIdleConnections(t *testing.T) {
+	sCfg := DefaultServerConfig()
+	srv, err := NewServer(sCfg)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.Router().Route("PING", func(ctx *Context) error {
+		return ctx.ReplyString(200, "PONG")
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	go func() { _ = srv.Serve(ctx, ln) }()
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shCancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+
+	var failNextHealthCheck atomic.Bool
+	cCfg := DefaultClientConfig(ln.Addr().String())
+	cCfg.Framer = NewLineFramer('\n')
+	cCfg.PoolMaxIdleTime = 30 * time.Millisecond
+	cCfg.HealthCheck = func(_ context.Context, _ *ClientConn) error {
+		if failNextHealthCheck.Load() {
+			return errors.New("health check rejected idle connection")
+		}
+		return nil
+	}
+	client, err := NewClient(cCfg)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	cc1, err := client.AcquireExclusive(ctx)
+	if err != nil {
+		t.Fatalf("AcquireExclusive 1: %v", err)
+	}
+	gen1 := cc1.Generation()
+	cc1.Release()
+
+	// Reject cc1 via HealthCheck on next checkout -> must dial fresh generation!
+	failNextHealthCheck.Store(true)
+	cc2, err := client.AcquireExclusive(ctx)
+	if err != nil {
+		t.Fatalf("AcquireExclusive 2: %v", err)
+	}
+	if cc2.Generation() == gen1 {
+		t.Fatalf("expected HealthCheck failure to evict gen %d and dial new connection", gen1)
+	}
+	cc2.Release()
+
+	// Wait past PoolMaxIdleTime (30ms) and verify CleanupIdleConnections evicts the idle connection.
+	time.Sleep(45 * time.Millisecond)
+	if evicted := client.CleanupIdleConnections(); evicted != 1 {
+		t.Fatalf("expected CleanupIdleConnections to evict 1 expired connection, got %d", evicted)
+	}
+}
+
+

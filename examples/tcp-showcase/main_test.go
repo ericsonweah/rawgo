@@ -35,4 +35,10 @@ func TestRunShowcase(t *testing.T) {
 	if res["binary_opcode"] != "BINARY-OP" {
 		t.Fatalf("binary_opcode mismatch: %v", res["binary_opcode"])
 	}
+	if res["protocol_ack_stage"] != "REMOTE_ACKNOWLEDGED" {
+		t.Fatalf("protocol_ack_stage mismatch: %v", res["protocol_ack_stage"])
+	}
+	if res["stream_reassembled_bytes"] != int64(24<<10) {
+		t.Fatalf("stream_reassembled_bytes mismatch: %v", res["stream_reassembled_bytes"])
+	}
 }

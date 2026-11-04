@@ -1,8 +1,8 @@
 # `rawgo-tcp` (`rawgo.local/primitives/tcp`)
 
-`rawgo-tcp` (`package rawtcp`, `v0.2.0`) is a production-grade, 100% zero-third-party-dependency TCP server and client system for Go applications and the RawGo ecosystem.
+`rawgo-tcp` (`package rawtcp`, `v0.3.0`) is a production-grade, 100% zero-third-party-dependency TCP server and client system for Go applications and the RawGo ecosystem.
 
-It supports both **native raw byte-stream protocols** (`ServerConfig.RawHandler` and `Client.AcquireExclusive`) and **framed, routed, multiplexed messaging** (`EnvelopeFramer` v1 binary protocol, `LengthPrefixedFramer`, `LineFramer`, pluggable `Classifier` and `Codec`, connection pooling, and server-initiated push).
+It supports both **native raw byte-stream protocols** (`ServerConfig.RawHandler` and `Client.AcquireExclusive`) and **framed, routed, multiplexed messaging** (`EnvelopeFramer` v1 binary protocol, `LengthPrefixedFramer` 1/2/4-byte, `LineFramer`, `FixedLengthFramer`, pluggable `Classifier` and `Codec`, `StreamAssembler` / `StreamAssemblerMiddleware`, wire-level cooperative `MsgCancel` cancellation, protocol-level `MsgAck` receipt acknowledgements, connection pooling, and server-initiated push).
 
 ---
 
@@ -24,7 +24,7 @@ When using `EnvelopeFramer` (the default `Framer`), messages are encoded with a 
 | `0..1` | `Magic` | `[2]byte` | `0x52, 0x54` (`"RT"`) |
 | `2` | `Version` | `uint8` | `0x01` (`EnvelopeVersion1`). Unknown versions rejected with `ErrUnsupportedVersion` before body allocation. |
 | `3` | `Flags` | `uint8` | Bitmask: `FlagCompressed (1<<0)`, `FlagIdempotent (1<<1)`, `FlagAckRequired (1<<2)`, `FlagError (1<<3)`, `FlagEndStream (1<<4)`. Unknown flags (`>= 1<<5`) rejected with `ErrUnsupportedFlags`. |
-| `4` | `MsgType` | `uint8` | `MsgRequest (1)`, `MsgResponse (2)`, `MsgOneWay (3)`, `MsgServerPush (4)`, `MsgPing (5)`, `MsgPong (6)`, `MsgStreamChunk (7)`, `MsgStreamEnd (8)`, `MsgAuth (9)`, `MsgAuthAck (10)`, `MsgGoAway (11)`. |
+| `4` | `MsgType` | `uint8` | `MsgRequest (1)`, `MsgResponse (2)`, `MsgOneWay (3)`, `MsgServerPush (4)`, `MsgPing (5)`, `MsgPong (6)`, `MsgStreamChunk (7)`, `MsgStreamEnd (8)`, `MsgAuth (9)`, `MsgAuthAck (10)`, `MsgGoAway (11)`, `MsgCancel (12)`, `MsgAck (13)`. |
 | `5` | `Reserved` | `uint8` | Must be `0x00`. Non-zero values rejected with `ErrUnsupportedFlags`. |
 | `6..7` | `Status` | `uint16` | `0` / `200` for success, or mapped error status (`400`, `401`, `403`, `404`, `408`, `409`, `413`, `429`, `500`, `501`, `503`). |
 | `8..15` | `CorrelationID` | `uint64` | Per-connection request-response correlation identifier (`0` for uncorrelated pushes/one-way messages). |
@@ -33,21 +33,24 @@ When using `EnvelopeFramer` (the default `Framer`), messages are encoded with a 
 | `22..23` | `MetaLen` | `uint16` | Total byte length of encoded `[kLen uint16][key][vLen uint16][val]` metadata entries (`MaxMetaEntries = 64`). |
 | `24..27` | `PayloadLen` | `uint32` | Payload byte length. `28 + RouteLen + MetaLen + PayloadLen` is validated against `MaxFrameBytes` **before allocation**. |
 
-### Alternative Framers & Classifiers
-- `NewLengthPrefixedFramer(prefixBytes)`: 2-byte (`uint16`) or 4-byte (`uint32`) big-endian length prefix.
+### Alternative Framers, Classifiers & Stream Reassembly
+- `NewLengthPrefixedFramer(prefixBytes)`: 1-byte (`uint8`), 2-byte (`uint16`), or 4-byte (`uint32`) big-endian length prefix.
 - `NewLineFramer(delim)`: Delimiter-framed text/JSON-Lines protocol with embedded-delimiter injection rejection and strict `ErrTruncatedFrame` detection on unterminated EOF.
+- `NewFixedLengthFramer(frameBytes)`: Fixed-length binary record framer with strict `ErrTruncatedFrame` and `ErrInvalidLength` checks.
+- `NewStreamAssembler(maxActiveStreams, maxStreamBytes, streamTTL)` & `StreamAssemblerMiddleware`: Bounded reassembly of multi-chunk streams (`MsgStreamChunk` + `MsgStreamEnd`) with monotonic sequence verification and per-stream byte caps.
 - `CommandLineClassifier`, `OpcodeClassifier` (1- or 2-byte binary opcodes), and `JSONFieldClassifier`.
 
 ---
 
 ## 3. Concurrency, Cancellation, and Reconnection vs Replay Semantics
 
-- **Concurrent Frame Writes:** `Conn.SendFrame`, `Conn.SendEnvelope`, and `Conn.SendPush` serialize writes via an internal per-connection mutex (`writeMu`) and enforce `MaxQueuedWriteBytes`, ensuring concurrent handler goroutines never interleave bytes on the wire.
+- **Concurrent Frame Writes:** `Conn.SendFrame`, `Conn.SendEnvelope`, `Conn.SendPush`, and `Conn.SendStream` serialize writes via an internal per-connection mutex (`writeMu`) and enforce `MaxQueuedWriteBytes`, ensuring concurrent handler goroutines never interleave bytes on the wire.
 - **Partial-Write & Corruption Tainting:** If any write fails mid-frame (`ErrShortWrite`) or a framing error occurs, `Conn.MarkTainted()` / `ClientConn.MarkTainted()` immediately marks the connection tainted (`IsTainted() == true`), closes the socket, increments `CorruptedConnsEvicted`, and prevents pooled reuse.
-- **Isolated Multiplexed Request Cancellation:** Cancelling one caller's `context.Context` during a multiplexed `Client.Call` removes only that request's `CorrelationID` from the pending table without mutating shared socket read deadlines. Sibling in-flight requests on the same connection continue unaffected, and the cancelled request's late server response is safely discarded (`LateResponsesDiscarded`).
+- **Isolated Multiplexed Request Cancellation & Wire `MsgCancel`:** Cancelling one caller's `context.Context` during a multiplexed `Client.Call` removes only that request's `CorrelationID` from the pending table without mutating shared socket read deadlines, and transmits a `MsgCancel` frame over the wire so the server immediately cancels that specific handler's `context.Context` (`RemoteCancelsSent` / `RemoteCancelsReceived`). Sibling in-flight requests on the same connection continue unaffected, and any late response is safely discarded (`LateResponsesDiscarded`).
 - **Reconnection vs Operation Replay (`DeliveryStage`):**
   - `StageNotSent`: Failure occurred before any request bytes were written to the transport (e.g., dial error, pool queue timeout). Safe for automatic reconnection and retry under `RetryPolicy`.
-  - `StageWriteInProgress` / `StageWriteCommitted`: Failure occurred during or after writing request bytes to the socket (`ErrUncertainOutcome`). **Non-idempotent operations are NEVER replayed automatically.** Only requests explicitly marked `Idempotent: true` with `RetryPolicy.RetryIdempotentOnUncertain: true` are replayed, paired with server-side `IdempotencyMiddleware` deduplication.
+  - `StageWriteInProgress` / `StageWriteCommitted`: Failure occurred during or after writing request bytes to the local socket (`ErrUncertainOutcome`). **Non-idempotent operations are NEVER replayed automatically.** Only requests explicitly marked `Idempotent: true` with `RetryPolicy.RetryIdempotentOnUncertain: true` are replayed, paired with server-side `IdempotencyMiddleware` deduplication.
+  - `StageRemoteAcknowledged` (`FlagAckRequired` / `MsgAck` / `Client.SendWithAck`): Remote peer acknowledged receipt of the frame at the protocol layer before full application handler completion (`StageApplicationProcessed`).
 
 ---
 

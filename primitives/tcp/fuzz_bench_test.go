@@ -79,6 +79,21 @@ func FuzzLineFramer(f *testing.F) {
 	})
 }
 
+func FuzzFixedLengthFramer(f *testing.F) {
+	f.Add([]byte("0123456789ABCDEF"))
+	f.Add([]byte("SHORT"))
+	f.Add([]byte{})
+
+	framer := NewFixedLengthFramer(16)
+	f.Fuzz(func(t *testing.T, data []byte) {
+		br := bufio.NewReaderSize(bytes.NewReader(data), 16)
+		frame, err := framer.ReadFrame(br, 64)
+		if err == nil && len(frame) != 16 {
+			t.Fatalf("FixedLengthFramer returned wrong length: %d", len(frame))
+		}
+	})
+}
+
 func FuzzRouterMatch(f *testing.F) {
 	f.Add("PING")
 	f.Add("KV GET users/42")
@@ -286,6 +301,65 @@ func BenchmarkEndToEndNativeNetBaseline_SmallPayload(b *testing.B) {
 	defer conn.Close()
 
 	payload := []byte("hello-rawgo-tcp-benchmark-64bytes-------------------------------")
+	frame := make([]byte, 4+len(payload))
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(payload)))
+	copy(frame[4:], payload)
+	reply := make([]byte, len(frame))
+
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := conn.Write(frame); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := io.ReadFull(conn, reply); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkEndToEndNativeNetBaseline_Large64KiB(b *testing.B) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				var hdr [4]byte
+				for {
+					if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+						return
+					}
+					n := binary.BigEndian.Uint32(hdr[:])
+					buf := make([]byte, 4+n)
+					copy(buf[:4], hdr[:])
+					if _, err := io.ReadFull(conn, buf[4:]); err != nil {
+						return
+					}
+					if _, err := conn.Write(buf); err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer conn.Close()
+
+	payload := bytes.Repeat([]byte("L"), 64<<10)
 	frame := make([]byte, 4+len(payload))
 	binary.BigEndian.PutUint32(frame[:4], uint32(len(payload)))
 	copy(frame[4:], payload)
