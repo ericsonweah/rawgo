@@ -40,7 +40,7 @@ RawGo/
 │   ├── tcp/          # Standalone TCP server & pooled multiplexed client, Envelope v1 wire protocol, TLS/mTLS, slow-peer defense & replay safety
 │   ├── udp/          # Standalone UDP server & client, Envelope v1 wire protocol, stateless cookie challenge, anti-amplification, AEAD & fragmentation
 │   ├── ws/           # Standalone RFC 6455 & RFC 7692 WebSocket server, Go client & vanilla JS browser client, bidirectional RPC, rooms & presence
-│   ├── security/     # PBKDF2 hashing, AES-GCM, CSRF, security headers, rate limit, AuthN/AuthZ
+│   ├── security/     # Browser/HTTP security, BREACH CSRF, CSP nonces, CORS, 32-shard rate/concurrency limits, webhooks, SSRF guard & crypto
 │   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
 │   ├── router/       # Polymorphic HTTP/WS/TCP/UDP router: ServeMux interop, Laravel MVC, RFC 6455 WS, framed TCP & pooled UDP
 │   ├── store/        # Durable ACID WAL transactional document/table store & schema migrations
@@ -97,6 +97,7 @@ RawGo/
     ├── tcp-showcase/         # Standalone rawgo-tcp raw stream, Envelope v1 multiplexed RPC, mTLS authz, uncertain outcome & binary opcode showcase
     ├── udp-showcase/         # Standalone rawgo-udp raw & Envelope v1 datagrams, cookie challenge, anti-amplification, fragmentation & discovery showcase
     ├── ws-showcase/          # Standalone rawgo-ws RFC 6455 & RFC 7692 server/client, bidirectional RPC, rooms, presence & browser JS client showcase
+    ├── security-showcase/    # Standalone rawgo-security CSP nonces, BREACH CSRF, CORS, sharded rate/concurrency limits, webhooks, SSRF & upload guards
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

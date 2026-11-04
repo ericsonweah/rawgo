@@ -638,27 +638,89 @@ func CSRFTokenFromContext(ctx context.Context) string {
 	return ""
 }
 
-// CSRFOptions configures CSRF protection middleware.
-type CSRFOptions struct {
-	Secret         []byte
-	CookieName     string
-	FormField      string
-	HeaderName     string
-	SecureCookie   bool
-	TrustedOrigins []string
-	ErrorHandler   func(w http.ResponseWriter, r *http.Request, err error)
+// MaskedCSRFTokenFromContext returns a BREACH-resistant one-time-pad XOR-masked
+// representation of the active CSRF token for embedding in compressed HTML responses.
+func MaskedCSRFTokenFromContext(ctx context.Context) string {
+	raw := CSRFTokenFromContext(ctx)
+	if raw == "" {
+		return ""
+	}
+	masked, err := MaskCSRFToken(raw)
+	if err != nil {
+		return raw
+	}
+	return masked
 }
 
-// CSRFProtector generates and verifies HMAC-signed CSRF tokens and enforces
-// Fetch Metadata (Sec-Fetch-Site) and Origin boundaries on state-changing requests.
+// MaskCSRFToken applies a random one-time-pad XOR mask ("m1.<padB64>.<xoredB64>")
+// to rawToken to defeat BREACH compression side-channel attacks on rendered HTML forms.
+func MaskCSRFToken(rawToken string) (string, error) {
+	if rawToken == "" {
+		return "", ErrCSRFInvalid
+	}
+	rawBytes := []byte(rawToken)
+	pad := make([]byte, len(rawBytes))
+	if _, err := rand.Read(pad); err != nil {
+		return "", err
+	}
+	xored := make([]byte, len(rawBytes))
+	for i := range rawBytes {
+		xored[i] = rawBytes[i] ^ pad[i]
+	}
+	return "m1." + base64.RawURLEncoding.EncodeToString(pad) + "." + base64.RawURLEncoding.EncodeToString(xored), nil
+}
+
+// UnmaskCSRFToken reverses a "m1.<padB64>.<xoredB64>" BREACH mask, or returns token
+// unchanged if it is an unmasked signed token.
+func UnmaskCSRFToken(token string) string {
+	token = strings.TrimSpace(token)
+	if !strings.HasPrefix(token, "m1.") {
+		return token
+	}
+	rest := token[3:]
+	dot := strings.IndexByte(rest, '.')
+	if dot <= 0 || dot == len(rest)-1 {
+		return ""
+	}
+	pad, err1 := base64.RawURLEncoding.DecodeString(rest[:dot])
+	xored, err2 := base64.RawURLEncoding.DecodeString(rest[dot+1:])
+	if err1 != nil || err2 != nil || len(pad) == 0 || len(pad) > 512 || len(pad) != len(xored) {
+		return ""
+	}
+	out := make([]byte, len(pad))
+	for i := range pad {
+		out[i] = pad[i] ^ xored[i]
+	}
+	return string(out)
+}
+
+// CSRFOptions configures CSRF protection middleware.
+type CSRFOptions struct {
+	Secret            []byte
+	CookieName        string
+	FormField         string
+	HeaderName        string
+	SecureCookie      bool
+	TrustedOrigins    []string
+	EnforceSameOrigin bool
+	MaxBodyBytes      int64
+	Auditor           *SecurityAuditor
+	ErrorHandler      func(w http.ResponseWriter, r *http.Request, err error)
+}
+
+// CSRFProtector generates and verifies HMAC-signed CSRF tokens (both raw and BREACH-masked)
+// and enforces Fetch Metadata (Sec-Fetch-Site) and Origin boundaries on state-changing requests.
 type CSRFProtector struct {
-	key            []byte
-	cookieName     string
-	formField      string
-	headerName     string
-	secureCookie   bool
-	trustedOrigins map[string]bool
-	errorHandler   func(w http.ResponseWriter, r *http.Request, err error)
+	key               []byte
+	cookieName        string
+	formField         string
+	headerName        string
+	secureCookie      bool
+	trustedOrigins    map[string]bool
+	enforceSameOrigin bool
+	maxBodyBytes      int64
+	auditor           *SecurityAuditor
+	errorHandler      func(w http.ResponseWriter, r *http.Request, err error)
 }
 
 // NewCSRFProtector creates a CSRFProtector.
@@ -683,6 +745,10 @@ func NewCSRFProtector(opts CSRFOptions) (*CSRFProtector, error) {
 	for _, o := range opts.TrustedOrigins {
 		trusted[strings.ToLower(strings.TrimSpace(o))] = true
 	}
+	maxBody := opts.MaxBodyBytes
+	if maxBody <= 0 {
+		maxBody = 8 << 20 // 8 MiB default form/multipart parse cap
+	}
 	errH := opts.ErrorHandler
 	if errH == nil {
 		errH = func(w http.ResponseWriter, r *http.Request, err error) {
@@ -690,13 +756,16 @@ func NewCSRFProtector(opts CSRFOptions) (*CSRFProtector, error) {
 		}
 	}
 	return &CSRFProtector{
-		key:            key,
-		cookieName:     cookieName,
-		formField:      formField,
-		headerName:     headerName,
-		secureCookie:   opts.SecureCookie,
-		trustedOrigins: trusted,
-		errorHandler:   errH,
+		key:               key,
+		cookieName:        cookieName,
+		formField:         formField,
+		headerName:        headerName,
+		secureCookie:      opts.SecureCookie,
+		trustedOrigins:    trusted,
+		enforceSameOrigin: opts.EnforceSameOrigin,
+		maxBodyBytes:      maxBody,
+		auditor:           opts.Auditor,
+		errorHandler:      errH,
 	}, nil
 }
 
@@ -725,6 +794,52 @@ func (c *CSRFProtector) validSignedToken(token string) bool {
 	sigB64 := token[dot+1:]
 	expected := c.signNonce(nonceB64)
 	return subtle.ConstantTimeCompare([]byte(sigB64), []byte(expected)) == 1
+}
+
+// VerifyTokens validates a submitted token (raw or BREACH-masked) against cookieToken in constant time.
+func (c *CSRFProtector) VerifyTokens(cookieToken, submittedToken string) bool {
+	unmaskedCookie := UnmaskCSRFToken(cookieToken)
+	unmaskedSubmitted := UnmaskCSRFToken(submittedToken)
+	if unmaskedCookie == "" || unmaskedSubmitted == "" {
+		return false
+	}
+	if !c.validSignedToken(unmaskedCookie) || !c.validSignedToken(unmaskedSubmitted) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(unmaskedSubmitted), []byte(unmaskedCookie)) == 1
+}
+
+func (c *CSRFProtector) isAllowedOrigin(r *http.Request, origin string) bool {
+	if origin == "null" {
+		return false
+	}
+	if c.trustedOrigins[origin] {
+		return true
+	}
+	if c.enforceSameOrigin {
+		reqHost := strings.ToLower(strings.TrimSpace(r.Host))
+		if reqHost != "" && (origin == "https://"+reqHost || origin == "http://"+reqHost) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *CSRFProtector) reject(w http.ResponseWriter, r *http.Request, reason string) {
+	if c.auditor != nil {
+		c.auditor.Record(SecurityEvent{
+			Category:      EventCSRFFailure,
+			Control:       "csrf_protector",
+			Outcome:       OutcomeDeny,
+			Mode:          ModeEnforce,
+			Reason:        reason,
+			Method:        r.Method,
+			Path:          r.URL.Path,
+			TenantID:      TenantIDFromContext(r.Context()),
+			CorrelationID: CorrelationIDFromContext(r.Context()),
+		})
+	}
+	c.errorHandler(w, r, ErrCSRFInvalid)
 }
 
 // Middleware returns an http.Handler middleware enforcing CSRF protection on unsafe methods.
@@ -762,24 +877,31 @@ func (c *CSRFProtector) Middleware(next http.Handler) http.Handler {
 		// Check Fetch Metadata Sec-Fetch-Site header if present
 		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
 			if sfs != "same-origin" && sfs != "none" {
-				c.errorHandler(w, r, ErrCSRFInvalid)
+				c.reject(w, r, "cross_site_sec_fetch_site")
 				return
 			}
 		}
 
-		// Check Origin header if present and TrustedOrigins configured
-		if origin := strings.ToLower(strings.TrimSpace(r.Header.Get("Origin"))); origin != "" && len(c.trustedOrigins) > 0 {
-			if !c.trustedOrigins[origin] {
-				c.errorHandler(w, r, ErrCSRFInvalid)
+		// Reject sandboxed "Origin: null" unconditionally, and enforce Origin against TrustedOrigins / same-origin when configured
+		if origin := strings.ToLower(strings.TrimSpace(r.Header.Get("Origin"))); origin != "" {
+			if origin == "null" {
+				c.reject(w, r, "null_origin_forbidden")
+				return
+			}
+			if (len(c.trustedOrigins) > 0 || c.enforceSameOrigin) && !c.isAllowedOrigin(r, origin) {
+				c.reject(w, r, "untrusted_origin")
 				return
 			}
 		}
 
 		submitted := strings.TrimSpace(r.Header.Get(c.headerName))
 		if submitted == "" {
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, c.maxBodyBytes)
+			}
 			ct := strings.ToLower(r.Header.Get("Content-Type"))
 			if strings.HasPrefix(ct, "multipart/form-data") {
-				_ = r.ParseMultipartForm(8 << 20)
+				_ = r.ParseMultipartForm(c.maxBodyBytes)
 			} else {
 				_ = r.ParseForm()
 			}
@@ -788,8 +910,8 @@ func (c *CSRFProtector) Middleware(next http.Handler) http.Handler {
 				submitted = strings.TrimSpace(r.FormValue("_token"))
 			}
 		}
-		if submitted == "" || !c.validSignedToken(submitted) || subtle.ConstantTimeCompare([]byte(submitted), []byte(cookieToken)) != 1 {
-			c.errorHandler(w, r, ErrCSRFInvalid)
+		if !c.VerifyTokens(cookieToken, submitted) {
+			c.reject(w, r, "missing_or_mismatched_csrf_token")
 			return
 		}
 
@@ -808,17 +930,26 @@ func isSafeMethod(m string) bool {
 
 // SecurityHeadersOptions configures HTTP response security headers.
 type SecurityHeadersOptions struct {
-	ContentSecurityPolicy string
-	FrameOptions          string
-	ReferrerPolicy        string
-	PermissionsPolicy     string
+	ContentSecurityPolicy     string
+	FrameOptions              string
+	ReferrerPolicy            string
+	PermissionsPolicy         string
+	HSTSMaxAgeSeconds         int
+	HSTSIncludeSubDomains     bool
+	HSTSPreload               bool
+	ForceHSTS                 bool
+	CrossOriginOpenerPolicy   string
+	CrossOriginResourcePolicy string
+	CrossOriginEmbedderPolicy string
+	EnableCSPNonce            bool
+	ReportOnly                bool
 }
 
 // SecurityHeadersMiddleware sets defensive HTTP security headers on every response.
 func SecurityHeadersMiddleware(opts SecurityHeadersOptions) func(http.Handler) http.Handler {
-	csp := opts.ContentSecurityPolicy
-	if csp == "" {
-		csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	baseCSP := opts.ContentSecurityPolicy
+	if baseCSP == "" {
+		baseCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 	}
 	frame := opts.FrameOptions
 	if frame == "" {
@@ -832,14 +963,61 @@ func SecurityHeadersMiddleware(opts SecurityHeadersOptions) func(http.Handler) h
 	if perm == "" {
 		perm = "camera=(), microphone=(), geolocation=()"
 	}
+
+	var hstsValue string
+	if opts.HSTSMaxAgeSeconds > 0 {
+		hstsValue = "max-age=" + strconv.Itoa(opts.HSTSMaxAgeSeconds)
+		if opts.HSTSIncludeSubDomains {
+			hstsValue += "; includeSubDomains"
+		}
+		if opts.HSTSPreload {
+			hstsValue += "; preload"
+		}
+	}
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h := w.Header()
-			h.Set("Content-Security-Policy", csp)
+			activeCSP := baseCSP
+
+			if opts.EnableCSPNonce {
+				nonceBytes := make([]byte, 16)
+				if _, err := rand.Read(nonceBytes); err == nil {
+					nonce := base64.RawStdEncoding.EncodeToString(nonceBytes)
+					r = r.WithContext(WithCSPNonce(r.Context(), nonce))
+					if strings.Contains(activeCSP, "script-src ") {
+						activeCSP = strings.Replace(activeCSP, "script-src ", "script-src 'nonce-"+nonce+"' ", 1)
+					} else {
+						activeCSP += "; script-src 'nonce-" + nonce + "'"
+					}
+					if h.Get("Cache-Control") == "" {
+						h.Set("Cache-Control", "no-store")
+					}
+				}
+			}
+
+			if opts.ReportOnly {
+				h.Set("Content-Security-Policy-Report-Only", activeCSP)
+			}
+			h.Set("Content-Security-Policy", activeCSP)
 			h.Set("X-Content-Type-Options", "nosniff")
 			h.Set("X-Frame-Options", frame)
 			h.Set("Referrer-Policy", ref)
 			h.Set("Permissions-Policy", perm)
+
+			if hstsValue != "" && (opts.ForceHSTS || r.TLS != nil || (r.URL != nil && strings.EqualFold(r.URL.Scheme, "https"))) {
+				h.Set("Strict-Transport-Security", hstsValue)
+			}
+			if opts.CrossOriginOpenerPolicy != "" {
+				h.Set("Cross-Origin-Opener-Policy", opts.CrossOriginOpenerPolicy)
+			}
+			if opts.CrossOriginResourcePolicy != "" {
+				h.Set("Cross-Origin-Resource-Policy", opts.CrossOriginResourcePolicy)
+			}
+			if opts.CrossOriginEmbedderPolicy != "" {
+				h.Set("Cross-Origin-Embedder-Policy", opts.CrossOriginEmbedderPolicy)
+			}
+
 			next.ServeHTTP(w, r)
 		})
 	}

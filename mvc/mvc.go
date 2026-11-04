@@ -5,7 +5,6 @@ package mvc
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -156,10 +155,19 @@ type App struct {
 	JWTRevocations   *jwt.MemoryRevocationList
 	JWTReuseDetector *jwt.RefreshReuseDetector
 	AESCipher        *security.AESCipher
-	TOTP          *security.TOTPManager
-	CSRF          *security.CSRFProtector
-	RateLimiter   *security.RateLimiter
-	Gate          *security.Gate
+	TOTP                    *security.TOTPManager
+	CSRF                    *security.CSRFProtector
+	RateLimiter             *security.RateLimiter
+	Gate                    *security.Gate
+	SecurityAuditor         *security.SecurityAuditor
+	TokenBucketLimiter      *security.TokenBucketLimiter
+	ConcurrencyLimiter      *security.ConcurrencyLimiter
+	SecurityPolicyEngine    *security.PolicyEngine
+	SecurityNonceStore      *security.NonceStore
+	SecurityWebhookSigner   *security.WebhookSigner
+	SecurityWebhookVerifier *security.WebhookVerifier
+	SignedRequestAuth       *security.SignedRequestAuth
+	SSRFSafeClient          *http.Client
 	Access        *access.Engine
 	AccessGuard   *access.OperationGuard
 	Faker         *faker.Faker
@@ -954,7 +962,7 @@ func New(opts Options) (*App, error) {
 		},
 		CSRFVerifier: func(r *http.Request, token string) bool {
 			expected := security.CSRFTokenFromContext(r.Context())
-			return expected != "" && token != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(token)) == 1
+			return csrf.VerifyTokens(expected, token)
 		},
 		RoomAuthorizer: func(_ context.Context, p live.Principal, room string) error {
 			if strings.HasPrefix(room, "public:") {
@@ -1237,6 +1245,10 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	if err := app.configureWSIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := initSecuritySubsystem(app, secretBytes, prevSecretBytes, rateLimit); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

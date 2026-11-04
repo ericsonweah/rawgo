@@ -6,7 +6,7 @@ require (
 	rawgo.local/primitives/cache v0.1.0
 	rawgo.local/primitives/config v0.1.0
 	rawgo.local/primitives/router v0.1.0
-	rawgo.local/primitives/security v0.1.0
+	rawgo.local/primitives/security v0.2.0
 	rawgo.local/primitives/store v0.1.0
 	rawgo.local/primitives/validation v0.2.0
 )
