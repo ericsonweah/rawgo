@@ -53,7 +53,7 @@ RawGo/
 │   ├── live/         # Standalone server-driven Live Components, vanilla JS/CSS morpher, WS/SSE/HTTP/Form transports
 │   ├── mail/         # RFC 5322/MIME composer, native SMTP client & local SMTP test server fixture
 │   ├── notify/       # Multi-channel notification dispatcher & durable per-user notification inbox
-│   └── storage/      # Multi-disk VFS, CAS, AES-256-GCM encryption, S3 SigV4 & bounded uploads
+│   └── storage/      # Multi-disk VFS, symlink-safe LocalDisk, CAS, AES-GCM, QuotaDisk, VersionedDisk, SyncDisk & S3 SigV4
 ├── frontend/
 │   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
 ├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
@@ -74,6 +74,7 @@ RawGo/
     ├── auth-showcase/        # Standalone rawgo-auth browser login, MFA enrollment/AAL2, opaque API keys & multi-tenant Gate showcase
     ├── access-showcase/      # Standalone rawgo-access scoped RBAC, ownership, ReBAC folder hierarchy, collection filtering & job guards
     ├── faker-showcase/       # Standalone rawgo-faker deterministic profiles, parallel Factory[T], relational dataset & CSV/JSONL streaming
+    ├── fs-showcase/          # Standalone rawgo-fs LocalDisk, CASDisk, EncryptedDisk, QuotaDisk, VersionedDisk, SyncDisk & S3 SigV4 showcase
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

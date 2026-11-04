@@ -1,28 +1,63 @@
-# `rawgo.local/primitives/storage` (`rawgo-fs`)
+# `rawgo.local/primitives/storage` (`rawgo-fs` `v0.2.0`)
 
-Standalone, zero-dependency full-stack virtual filesystem, content-addressable storage, transparent encryption/compression, chunked multipart upload, HTTP `206 Partial Content` range streaming, and AWS Signature V4 (`S3Disk`) object storage primitive for Go.
+`rawgo-fs` (`package storage`) is RawGo's zero-third-party-dependency, production-grade filesystem and storage primitive. It works identically in standalone Go applications and when composed into RawGo MVC (`mvc.App.Storage`).
 
-## 4 Architectural Pillars (`rawgo-fs`)
+## Architectural Pillars
 
-1. **Pillar 1 — Multi-Disk Virtual Filesystem (`Disk` & `MountManager`), Hierarchical Path Sandboxing & Standard `io/fs.FS` Interop**:
-   - Unified `Disk` contract (`Put`, `PutStream`, `Get`, `GetStream`, `Exists`, `Missing`, `Stat`, `Copy`, `Move`, `Delete`, `MakeDirectory`, `DeleteDirectory`, `ListContents`, `Checksum`, `Size`, `LastModified`, `GetVisibility`, `SetVisibility`, `FS() fs.FS`).
-   - Built-in `LocalDisk`, `MemoryDisk` (`201.3 ns/op`), and `MountManager` (`Mount`, `Disk`, `CopyAcross`, `MoveAcross`) with pre-mounted `"local"`, `"public"`, `"memory"`, and `"cas"` disks on `Storage`.
-   - `NormalizeVirtualPath` enforces strict hierarchical path sandboxing (`reports/2026/q4/summary.txt`) while rejecting `..`, leading/trailing slashes, backslashes, hidden dot-segments, and control characters (`ErrPathTraversal`).
-2. **Pillar 2 — Content-Addressable Storage (`CASDisk` & `Options.Deduplicate`), Transparent `AES-256-GCM` At-Rest Encryption (`EncryptedDisk`) & Gzip Compression (`CompressedDisk`)**:
-   - `CASDisk` (`4,839 ns/op` deduplicated `Put`) deduplicates identical payloads by SHA-256 content address (`cas/<h0>/<sha256>.blob`) with reference counting, `O(1)` metadata-only `Copy`/`Move`, and `Stats() CASStats` (`LogicalFiles`, `UniqueBlobs`, `LogicalBytes`, `PhysicalBytes`, `SavedBytes`).
-   - `NewEncryptedDisk(inner, masterSecret)` wraps any `Disk` with `AES-256-GCM` encryption (`crypto/hkdf` SHA-256 key derivation) and binds the normalized virtual path as `AAD` so swapping ciphertexts between paths is cryptographically rejected (`ErrAccessDenied`).
-   - `NewCompressedDisk(inner)` wraps any `Disk` with transparent `compress/gzip` compression and decompression.
-3. **Pillar 3 — Chunked / Resumable Multipart Uploads, Pre-Signed Upload (`PUT`) & Download (`GET`) URLs & HTTP `206 Partial Content` Range Streaming**:
-   - Resumable chunked uploads via `InitiateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, and `AbortMultipartUpload`.
-   - Expiring HMAC-SHA256 pre-signed upload (`SignUploadURL`, `VerifySignedUpload`, `SignedUploadHandler`) and download (`SignDownloadURL`, `VerifySignedDownload`) URLs.
-   - `ServeDiskRange` and `ServeRange` implement RFC 9110 `Range: bytes=start-end` (`206 Partial Content`, `416 Range Not Satisfiable`, `Accept-Ranges: bytes`, `ETag`, and `304 Not Modified`).
-4. **Pillar 4 — Native AWS Signature V4 (`SigV4`) S3-Compatible Driver (`S3Disk`), In-Process `TestS3Server` & Streaming `.zip` Archives**:
-   - `S3Disk` (`NewS3Disk`, `SignS3Request`, `PresignGetURL`) implements `AWS4-HMAC-SHA256` request signing and presigned URLs over standard `net/http`, verified end-to-end against `NewTestS3Server`.
-   - `WriteZipArchive` and `ExtractZipArchive` stream multi-file `.zip` archives with Zip-Slip path traversal rejection (`ErrPathTraversal`) and decompression bomb byte limits (`maxTotalBytes`).
+1. **Unified Multi-Disk Abstraction & `MountManager`**:
+   - [`Disk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go): Unified 17-method contract (`Put`, `PutStream`, `Get`, `GetStream`, `Exists`, `Missing`, `Stat`, `Copy`, `Move`, `Delete`, `MakeDirectory`, `DeleteDirectory`, `ListContents`, `Checksum`, `Size`, `LastModified`, `GetVisibility`, `SetVisibility`, `FS() fs.FS`).
+   - [`LocalDisk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go): Root-contained OS directory storage with atomic temp-file-and-rename writes, atomic `Move` (`os.Rename`), pooled `32 KiB` I/O buffers, and configurable symbolic link containment policy (`SymlinkDeny` default vs `SymlinkAllowContained`).
+   - [`MemoryDisk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go): Thread-safe concurrent in-memory storage returning `io.ReadSeeker`-capable streams.
+   - [`CASDisk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go): Content-Addressable Storage keyed by SHA-256 (`cas/<prefix>/<sha256>.blob`) with reference-counted deduplication and `O(1)` metadata-only `Copy` / `Move`.
+   - [`S3Disk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go) & [`TestS3Server`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go): Native AWS Signature Version 4 (`AWS4-HMAC-SHA256`) object storage client with configurable exponential backoff retries (`MaxRetries`, `RetryBaseDelay`), `PresignGetURL`, and `PresignPutURL`.
+   - [`MountManager`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go): Named disk registry supporting streaming `CopyAcross`, `MoveAcross`, and incremental `SyncDisk`.
 
-## Isolated Verification & Benchmarks
+2. **Composable Decorator Pipelines**:
+   - [`EncryptedDisk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go): Transparent `AES-256-GCM` + `HKDF-SHA256` envelope encryption binding the normalized virtual path as AEAD Additional Authenticated Data (`AAD`) to prevent cross-path ciphertext substitution.
+   - [`CompressedDisk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go): Transparent `compress/gzip` compression decorator.
+   - [`QuotaDisk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go): Enforces `MaxBytes`, `MaxObjects`, and `MaxSingleFileBytes` (`ErrQuotaExceeded`) and reports real-time `DiskUsage`.
+   - [`VersionedDisk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go): Retains immutable point-in-time revisions on create/overwrite/delete with `ListVersions`, `GetVersion`, `RestoreVersion`, and `PruneVersions`.
+   - [`ObservedDisk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go): Emits structured `OperationEvent` telemetry and maintains atomic `DiskMetricsSnapshot` counters.
+
+3. **Extended Filesystem Operations, Traversal, Pagination & Lifecycle**:
+   - [`Append`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go), [`Touch`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go), [`(*LocalDisk).Chmod`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go), [`(*LocalDisk).Chtimes`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go), [`Equal`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go) (bounded 32 KiB streaming file comparison), [`ReadLines`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go), and [`TempFile`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go).
+   - [`WalkFiltered`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go), [`Glob`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go), [`ListPaginated`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go) (cursor-based pagination), [`DeleteMany`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go), [`DeleteByPrefix`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go), and [`SyncDisk`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go).
+   - [`ApplyLifecyclePolicy`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go) (TTL expiration + oldest-first capacity eviction), [`(*Storage).CleanupAbandonedMultipart`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go), and [`(*LocalDisk).CleanupStaleTempFiles`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/advanced_fs.go).
+
+4. **Streaming HTTP Delivery, Multipart Uploads & ZIP Packaging**:
+   - [`ServeDiskRange`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go) & [`ServeRange`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go): RFC 9110 `Range: bytes=start-end` (`206 Partial Content`, `416 Range Not Satisfiable`, `ETag` / `304 Not Modified`) streaming directly via `io.ReadSeeker` without loading full files into RAM.
+   - [`Storage`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/storage.go): Owner-isolated uploads, magic-byte MIME allowlist validation, chunked multipart uploads (`InitiateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, `AbortMultipartUpload`), and HMAC-SHA256 signed upload/download URLs (`SignUploadURL`, `SignedUploadHandler`, `SignDownloadURL`).
+   - [`WriteZipArchive`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go) & [`ExtractZipArchive`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/storage/fs.go): Zip-Slip and decompression-bomb protected ZIP archiving.
+
+## Standalone Quick Start
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"rawgo.local/primitives/storage"
+)
+
+func main() {
+	ctx := context.Background()
+	disk, _ := storage.NewQuotaDisk(storage.NewMemoryDisk(), storage.QuotaLimits{
+		MaxBytes:   10 << 20,
+		MaxObjects: 100,
+	})
+	info, _ := disk.Put(ctx, "reports/2026/q4.txt", []byte("Q4 revenue summary"))
+	fmt.Println(info.Path, info.Size, info.SHA256)
+}
+```
+
+## Isolated Verification
 
 ```sh
-GOWORK=off GOPROXY=off go test -race -v ./...
-GOWORK=off GOPROXY=off go test -run='^$' -bench=Benchmark -benchmem ./...
+cd primitives/storage
+GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 go test -v ./...
+GOWORK=off GOPROXY=off GOSUMDB=off go test -race ./...
+GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 go vet ./...
+GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 go test -bench=. -benchmem ./...
 ```

@@ -89,7 +89,7 @@ type Disk interface {
 // null bytes, control characters, or hidden dot-segments.
 func NormalizeVirtualPath(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') || strings.ContainsRune(trimmed, '\\') {
+	if trimmed == "" || strings.Contains(trimmed, "..") || strings.ContainsRune(trimmed, '\x00') || strings.ContainsRune(trimmed, '\\') {
 		return "", ErrPathTraversal
 	}
 	for _, r := range trimmed {
@@ -238,12 +238,27 @@ func (mm *MountManager) MoveAcross(ctx context.Context, srcDisk, srcPath, dstDis
 	return info, nil
 }
 
+// SymlinkPolicy controls how LocalDisk handles symbolic links encountered inside its root directory.
+type SymlinkPolicy int
+
+const (
+	// SymlinkDeny rejects any symbolic link encountered along a resolved path (default).
+	SymlinkDeny SymlinkPolicy = iota
+	// SymlinkAllowContained permits symbolic links only if their fully resolved target remains inside rootDir.
+	SymlinkAllowContained
+)
+
+// ErrSymlinkEscape is returned when a symbolic link is denied by SymlinkPolicy or resolves outside LocalDisk.rootDir.
+var ErrSymlinkEscape = fmt.Errorf("%w: symbolic link rejected by LocalDisk policy", ErrPathTraversal)
+
 // LocalDisk implements Disk over a root-contained local filesystem directory.
 type LocalDisk struct {
-	mu      sync.RWMutex
-	rootDir string
-	vis     map[string]Visibility
-	sums    map[string]string
+	mu            sync.RWMutex
+	rootDir       string
+	realRootDir   string
+	symlinkPolicy SymlinkPolicy
+	vis           map[string]Visibility
+	sums          map[string]string
 }
 
 // NewLocalDisk initializes a hierarchical LocalDisk rooted at rootDir.
@@ -258,11 +273,29 @@ func NewLocalDisk(rootDir string) (*LocalDisk, error) {
 	if err := os.MkdirAll(absRoot, 0o700); err != nil {
 		return nil, err
 	}
+	realRoot := absRoot
+	if eval, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
+		realRoot = eval
+	}
 	return &LocalDisk{
-		rootDir: absRoot,
-		vis:     make(map[string]Visibility),
-		sums:    make(map[string]string),
+		rootDir:       absRoot,
+		realRootDir:   realRoot,
+		symlinkPolicy: SymlinkDeny,
+		vis:           make(map[string]Visibility),
+		sums:          make(map[string]string),
 	}, nil
+}
+
+// SetSymlinkPolicy configures how LocalDisk treats symbolic links inside rootDir.
+func (ld *LocalDisk) SetSymlinkPolicy(policy SymlinkPolicy) {
+	ld.mu.Lock()
+	ld.symlinkPolicy = policy
+	ld.mu.Unlock()
+}
+
+// RootDir returns the canonical root directory path of the LocalDisk.
+func (ld *LocalDisk) RootDir() string {
+	return ld.rootDir
 }
 
 func (ld *LocalDisk) resolveOSPath(vpath string) (string, string, error) {
@@ -275,7 +308,42 @@ func (ld *LocalDisk) resolveOSPath(vpath string) (string, string, error) {
 	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
 		return "", "", ErrPathTraversal
 	}
+	ld.mu.RLock()
+	policy := ld.symlinkPolicy
+	ld.mu.RUnlock()
+	if err := ld.verifySymlinkSafety(cleanV, policy); err != nil {
+		return "", "", err
+	}
 	return cleanV, osPath, nil
+}
+
+func (ld *LocalDisk) verifySymlinkSafety(cleanV string, policy SymlinkPolicy) error {
+	parts := strings.Split(cleanV, "/")
+	cur := ld.rootDir
+	for _, seg := range parts {
+		cur = filepath.Join(cur, seg)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if policy == SymlinkDeny {
+				return ErrSymlinkEscape
+			}
+			resolved, evalErr := filepath.EvalSymlinks(cur)
+			if evalErr != nil {
+				return ErrSymlinkEscape
+			}
+			rel, relErr := filepath.Rel(ld.realRootDir, resolved)
+			if relErr != nil || strings.HasPrefix(rel, "..") || rel == "." && resolved != ld.realRootDir {
+				return ErrSymlinkEscape
+			}
+		}
+	}
+	return nil
 }
 
 // Put writes data atomically to vpath on disk.
@@ -308,10 +376,17 @@ func (ld *LocalDisk) PutStream(ctx context.Context, vpath string, r io.Reader) (
 	hasher := sha256.New()
 	var head [512]byte
 	headN := 0
-	buf := make([]byte, 32*1024)
+	bufPtr := acquireIOBuffer()
+	buf := bufPtr[:]
+	defer releaseIOBuffer(bufPtr)
 	var total int64
 
 	for {
+		if err := ctx.Err(); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			return ObjectInfo{}, err
+		}
 		n, rerr := r.Read(buf)
 		if n > 0 {
 			if headN < len(head) {
@@ -477,8 +552,55 @@ func (ld *LocalDisk) Copy(ctx context.Context, src, dst string) (ObjectInfo, err
 	return ld.PutStream(ctx, dst, rc)
 }
 
-// Move moves/renames src to dst within the LocalDisk.
+// Move moves/renames src to dst within the LocalDisk using an atomic os.Rename when possible,
+// falling back to streaming Copy + Delete only if rename across boundaries fails.
 func (ld *LocalDisk) Move(ctx context.Context, src, dst string) (ObjectInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return ObjectInfo{}, err
+	}
+	cleanSrc, srcOS, err := ld.resolveOSPath(src)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	cleanDst, dstOS, err := ld.resolveOSPath(dst)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	srcInfo, err := ld.Stat(ctx, cleanSrc)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	if cleanSrc == cleanDst {
+		return srcInfo, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dstOS), 0o700); err != nil {
+		return ObjectInfo{}, err
+	}
+	if err := os.Rename(srcOS, dstOS); err == nil {
+		ld.mu.Lock()
+		vis := ld.vis[cleanSrc]
+		if vis == "" {
+			vis = VisibilityPrivate
+		}
+		sum := ld.sums[cleanSrc]
+		delete(ld.vis, cleanSrc)
+		delete(ld.sums, cleanSrc)
+		ld.vis[cleanDst] = vis
+		if sum != "" {
+			ld.sums[cleanDst] = sum
+		}
+		ld.mu.Unlock()
+		return ObjectInfo{
+			Path:        cleanDst,
+			Name:        path.Base(cleanDst),
+			Size:        srcInfo.Size,
+			IsDir:       false,
+			ContentType: detectMIMEFromBytesAndName(nil, cleanDst),
+			SHA256:      sum,
+			Visibility:  vis,
+			ModTime:     time.Now().UTC(),
+		}, nil
+	}
 	info, err := ld.Copy(ctx, src, dst)
 	if err != nil {
 		return ObjectInfo{}, err
@@ -552,12 +674,22 @@ func (ld *LocalDisk) ListContents(ctx context.Context, prefix string, recursive 
 			if cleanPrefix != "" {
 				vp = cleanPrefix + "/" + e.Name()
 			}
+			ld.mu.RLock()
+			sumHex := ld.sums[vp]
+			vis := ld.vis[vp]
+			ld.mu.RUnlock()
+			if vis == "" {
+				vis = VisibilityPrivate
+			}
 			out = append(out, ObjectInfo{
-				Path:    vp,
-				Name:    e.Name(),
-				Size:    st.Size(),
-				IsDir:   e.IsDir(),
-				ModTime: st.ModTime().UTC(),
+				Path:        vp,
+				Name:        e.Name(),
+				Size:        st.Size(),
+				IsDir:       e.IsDir(),
+				ContentType: detectMIMEFromBytesAndName(nil, vp),
+				SHA256:      sumHex,
+				Visibility:  vis,
+				ModTime:     st.ModTime().UTC(),
 			})
 		}
 		return out, nil
@@ -591,12 +723,22 @@ func (ld *LocalDisk) ListContents(ctx context.Context, prefix string, recursive 
 		if err != nil {
 			return nil
 		}
+		ld.mu.RLock()
+		sumHex := ld.sums[vp]
+		vis := ld.vis[vp]
+		ld.mu.RUnlock()
+		if vis == "" {
+			vis = VisibilityPrivate
+		}
 		out = append(out, ObjectInfo{
-			Path:    vp,
-			Name:    d.Name(),
-			Size:    st.Size(),
-			IsDir:   false,
-			ModTime: st.ModTime().UTC(),
+			Path:        vp,
+			Name:        d.Name(),
+			Size:        st.Size(),
+			IsDir:       false,
+			ContentType: detectMIMEFromBytesAndName(nil, vp),
+			SHA256:      sumHex,
+			Visibility:  vis,
+			ModTime:     st.ModTime().UTC(),
 		})
 		return nil
 	})
@@ -797,7 +939,7 @@ func (md *MemoryDisk) GetStream(ctx context.Context, vpath string) (io.ReadClose
 		Visibility:  obj.visibility,
 		ModTime:     obj.modTime,
 	}
-	return io.NopCloser(bytes.NewReader(cp)), info, nil
+	return &seekableBytesReadCloser{Reader: bytes.NewReader(cp)}, info, nil
 }
 
 // Exists reports whether vpath exists in the MemoryDisk.
@@ -1757,23 +1899,91 @@ func (cd *CompressedDisk) FS() fs.FS { return &diskFSAdapter{disk: cd} }
 
 // ServeDiskRange streams vpath from disk to w with full RFC 9110 Range (`206 Partial Content`),
 // `Accept-Ranges: bytes`, `ETag`, and `If-None-Match` (`304 Not Modified`) support.
+// When the disk's GetStream returns an io.ReadSeeker (such as LocalDisk's *os.File or MemoryDisk),
+// ServeDiskRange seeks and streams only the requested byte range using a bounded 32 KiB buffer
+// without loading the entire object into memory.
 func ServeDiskRange(w http.ResponseWriter, r *http.Request, disk Disk, vpath string) error {
-	data, err := disk.Get(r.Context(), vpath)
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
+	rc, info, err := disk.GetStream(ctx, vpath)
 	if err != nil {
 		return err
 	}
-	info, err := disk.Stat(r.Context(), vpath)
+	defer rc.Close()
+
+	seeker, ok := rc.(io.ReadSeeker)
+	if !ok {
+		data, readErr := io.ReadAll(rc)
+		if readErr != nil {
+			return readErr
+		}
+		meta := FileMeta{
+			OriginalName: info.Name,
+			ContentType:  info.ContentType,
+			Size:         int64(len(data)),
+			SHA256:       info.SHA256,
+			CreatedAt:    info.ModTime,
+		}
+		return ServeRange(w, r, data, meta)
+	}
+
+	total := info.Size
+	ct := info.ContentType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Accept-Ranges", "bytes")
+	if info.Name != "" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", info.Name))
+	}
+	if info.SHA256 != "" {
+		etag := fmt.Sprintf("%q", info.SHA256)
+		w.Header().Set("ETag", etag)
+		if r != nil && strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return nil
+		}
+	}
+
+	rangeHdr := ""
+	if r != nil {
+		rangeHdr = strings.TrimSpace(r.Header.Get("Range"))
+	}
+	bufPtr := acquireIOBuffer()
+	defer releaseIOBuffer(bufPtr)
+
+	if rangeHdr == "" {
+		w.Header().Set("Content-Length", strconv.FormatInt(total, 10))
+		w.WriteHeader(http.StatusOK)
+		if r == nil || r.Method != http.MethodHead {
+			_, copyErr := io.CopyBuffer(w, seeker, bufPtr[:])
+			return copyErr
+		}
+		return nil
+	}
+
+	start, end, err := parseByteRange(rangeHdr, total)
 	if err != nil {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
 		return err
 	}
-	meta := FileMeta{
-		OriginalName: info.Name,
-		ContentType:  info.ContentType,
-		Size:         int64(len(data)),
-		SHA256:       info.SHA256,
-		CreatedAt:    info.ModTime,
+	if _, seekErr := seeker.Seek(start, io.SeekStart); seekErr != nil {
+		return seekErr
 	}
-	return ServeRange(w, r, data, meta)
+	chunkLen := end - start + 1
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+	w.Header().Set("Content-Length", strconv.FormatInt(chunkLen, 10))
+	w.WriteHeader(http.StatusPartialContent)
+	if r == nil || r.Method != http.MethodHead {
+		_, copyErr := io.CopyBuffer(w, io.LimitReader(seeker, chunkLen), bufPtr[:])
+		return copyErr
+	}
+	return nil
 }
 
 // ServeRange serves data with RFC 9110 single-range (`Range: bytes=start-end`) support,
@@ -1891,18 +2101,22 @@ type S3Config struct {
 	Prefix          string
 	HTTPClient      *http.Client
 	Now             func() time.Time
+	MaxRetries      int
+	RetryBaseDelay  time.Duration
 }
 
 // S3Disk implements Disk against any S3-compatible HTTP object store using AWS Signature Version 4 (`AWS4-HMAC-SHA256`).
 type S3Disk struct {
-	endpoint   string
-	region     string
-	bucket     string
-	accessKey  string
-	secretKey  string
-	prefix     string
-	client     *http.Client
-	nowFn      func() time.Time
+	endpoint       string
+	region         string
+	bucket         string
+	accessKey      string
+	secretKey      string
+	prefix         string
+	client         *http.Client
+	nowFn          func() time.Time
+	maxRetries     int
+	retryBaseDelay time.Duration
 }
 
 // NewS3Disk initializes an S3Disk from cfg.
@@ -1925,15 +2139,25 @@ func NewS3Disk(cfg S3Config) (*S3Disk, error) {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
+	maxRetries := cfg.MaxRetries
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	baseDelay := cfg.RetryBaseDelay
+	if baseDelay <= 0 {
+		baseDelay = 15 * time.Millisecond
+	}
 	return &S3Disk{
-		endpoint:  strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/"),
-		region:    region,
-		bucket:    strings.Trim(strings.TrimSpace(cfg.Bucket), "/"),
-		accessKey: strings.TrimSpace(cfg.AccessKeyID),
-		secretKey: strings.TrimSpace(cfg.SecretAccessKey),
-		prefix:    strings.Trim(strings.TrimSpace(cfg.Prefix), "/"),
-		client:    client,
-		nowFn:     nowFn,
+		endpoint:       strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/"),
+		region:         region,
+		bucket:         strings.Trim(strings.TrimSpace(cfg.Bucket), "/"),
+		accessKey:      strings.TrimSpace(cfg.AccessKeyID),
+		secretKey:      strings.TrimSpace(cfg.SecretAccessKey),
+		prefix:         strings.Trim(strings.TrimSpace(cfg.Prefix), "/"),
+		client:         client,
+		nowFn:          nowFn,
+		maxRetries:     maxRetries,
+		retryBaseDelay: baseDelay,
 	}, nil
 }
 
@@ -2044,6 +2268,15 @@ func awsQueryEscape(s string) string {
 
 // PresignGetURL generates an expiring AWS SigV4 pre-signed GET URL for vpath.
 func (s3 *S3Disk) PresignGetURL(vpath string, ttl time.Duration) (string, error) {
+	return s3.presignURL(http.MethodGet, vpath, ttl)
+}
+
+// PresignPutURL generates an expiring AWS SigV4 pre-signed PUT URL for uploading directly to vpath.
+func (s3 *S3Disk) PresignPutURL(vpath string, ttl time.Duration) (string, error) {
+	return s3.presignURL(http.MethodPut, vpath, ttl)
+}
+
+func (s3 *S3Disk) presignURL(method, vpath string, ttl time.Duration) (string, error) {
 	_, key, err := s3.objectKey(vpath)
 	if err != nil {
 		return "", err
@@ -2070,7 +2303,7 @@ func (s3 *S3Disk) PresignGetURL(vpath string, ttl time.Duration) (string, error)
 	canonicalQuery := canonicalizeQuery(q)
 	canonicalHeaders := fmt.Sprintf("host:%s\n", strings.ToLower(u.Host))
 	canonicalReq := strings.Join([]string{
-		http.MethodGet,
+		method,
 		u.EscapedPath(),
 		canonicalQuery,
 		canonicalHeaders,
@@ -2104,15 +2337,54 @@ func (s3 *S3Disk) doSigned(ctx context.Context, method, keyPath string, query ur
 	if len(query) > 0 {
 		u.RawQuery = canonicalizeQuery(query)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+	targetURL := u.String()
+
+	var lastResp *http.Response
+	var lastErr error
+	for attempt := 0; attempt <= s3.maxRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if attempt > 0 {
+			delay := s3.retryBaseDelay * time.Duration(1<<(attempt-1))
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, method, targetURL, bytes.NewReader(body))
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		SignS3Request(req, body, s3.accessKey, s3.secretKey, s3.region, s3.nowFn())
+		resp, doErr := s3.client.Do(req)
+		if doErr != nil {
+			lastErr = doErr
+			continue
+		}
+		if resp.StatusCode == http.StatusTooManyRequests ||
+			resp.StatusCode == http.StatusInternalServerError ||
+			resp.StatusCode == http.StatusBadGateway ||
+			resp.StatusCode == http.StatusServiceUnavailable ||
+			resp.StatusCode == http.StatusGatewayTimeout {
+			if attempt < s3.maxRetries {
+				_ = resp.Body.Close()
+				lastResp = resp
+				continue
+			}
+		}
+		return resp, nil
 	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
+	if lastResp != nil {
+		return lastResp, nil
 	}
-	SignS3Request(req, body, s3.accessKey, s3.secretKey, s3.region, s3.nowFn())
-	return s3.client.Do(req)
+	return nil, lastErr
 }
 
 // Put uploads data to S3 using an AWS SigV4 signed PUT request.

@@ -363,7 +363,9 @@ func (s *Storage) Put(ctx context.Context, ownerID, originalFilename string, r i
 		return FileMeta{}, ErrFileTooLarge
 	}
 
-	buf := make([]byte, 32*1024)
+	bufPtr := acquireIOBuffer()
+	buf := bufPtr[:]
+	defer releaseIOBuffer(bufPtr)
 	for {
 		if err := ctx.Err(); err != nil {
 			cleanupTmp()
@@ -929,8 +931,31 @@ func (s *Storage) VerifySignedUpload(r *http.Request, secret []byte) (SignedUplo
 	}, true
 }
 
+type signedMaxBytesReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (sr *signedMaxBytesReader) Read(p []byte) (int, error) {
+	if sr.remaining <= 0 {
+		var probe [1]byte
+		n, err := sr.r.Read(probe[:])
+		if n > 0 {
+			return 0, ErrFileTooLarge
+		}
+		return 0, err
+	}
+	if int64(len(p)) > sr.remaining {
+		p = p[:sr.remaining]
+	}
+	n, err := sr.r.Read(p)
+	sr.remaining -= int64(n)
+	return n, err
+}
+
 // SignedUploadHandler returns an http.HandlerFunc that verifies pre-signed HTTP PUT upload URLs, enforces
-// the signed MaxBytes and ContentType constraints, persists the uploaded file into Storage, and responds with 201 Created JSON.
+// the signed MaxBytes and ContentType constraints, streams the uploaded file into Storage without full-file
+// RAM buffering, and responds with 201 Created JSON.
 func (s *Storage) SignedUploadHandler(secret []byte) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut && r.Method != http.MethodPost {
@@ -946,17 +971,11 @@ func (s *Storage) SignedUploadHandler(secret []byte) http.HandlerFunc {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			return
 		}
-		limitedBody := io.LimitReader(r.Body, grant.MaxBytes+1)
-		buf, err := io.ReadAll(limitedBody)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
+		streamReader := &signedMaxBytesReader{
+			r:         r.Body,
+			remaining: grant.MaxBytes,
 		}
-		if int64(len(buf)) > grant.MaxBytes {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		}
-		meta, err := s.Put(r.Context(), grant.OwnerID, grant.Filename, strings.NewReader(string(buf)), nil)
+		meta, err := s.Put(r.Context(), grant.OwnerID, grant.Filename, streamReader, nil)
 		if err != nil {
 			switch {
 			case errors.Is(err, ErrFileTooLarge):

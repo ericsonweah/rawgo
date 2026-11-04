@@ -64,7 +64,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -1162,6 +1162,7 @@ func New(opts Options) (*App, error) {
 		mongoActive:          mongoActive,
 	}
 	app.AuthBridge = NewMVCSessionBridge(sessMgr)
+	app.configureStorageIntegration()
 
 	app.wireEventDrivenTelemetry()
 

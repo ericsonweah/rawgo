@@ -1,0 +1,22 @@
+# Changelog — `rawgo.local/primitives/storage` (`rawgo-fs`)
+
+## `v0.2.0` (2026-11-03)
+
+### Added
+- **Symbolic Link Containment Policy (`SymlinkPolicy`)**: `LocalDisk` now defaults to `SymlinkDeny` (rejecting any symlink along a virtual path with `ErrSymlinkEscape`) and supports `SymlinkAllowContained` (allowing symlinks whose `filepath.EvalSymlinks` target stays within `rootDir`).
+- **Extended Filesystem Operations**: `Append` (`AppendableDisk`), `Touch`, `(*LocalDisk).Chmod` (stripping world-writable bits), `(*LocalDisk).Chtimes`, `Equal` (streaming 32 KiB file equality check), `ReadLines`, and `TempFile`.
+- **Rich Traversal, Cursor Pagination & Synchronization**: `WalkFiltered` (`WalkFilter`), `Glob`, `ListPaginated` (`ListPageOptions`, `ListPageResult`), `DeleteMany`, `DeleteByPrefix`, and `SyncDisk` (`SyncOptions`, `SyncReport`).
+- **Storage Quotas (`QuotaDisk`)**: Enforces `MaxBytes`, `MaxObjects`, and `MaxSingleFileBytes` (`ErrQuotaExceeded`) and exposes `Usage()`.
+- **Object Versioning (`VersionedDisk`)**: Retains historical revisions on create/overwrite/delete with `ListVersions`, `GetVersion`, `RestoreVersion`, and `PruneVersions`.
+- **Lifecycle, Retention & Temp Cleanup**: `ApplyLifecyclePolicy` (`MaxAge` TTL expiration and oldest-first `MaxTotalBytes` eviction), `(*Storage).CleanupAbandonedMultipart`, and `(*LocalDisk).CleanupStaleTempFiles`.
+- **Progress Streaming, Observability & Health**: `NewProgressReader`, `ObservedDisk` (`OperationEvent`, `DiskMetricsSnapshot`), and `HealthCheck`.
+- **S3 Retries & Presigned PUT**: `S3Config` now supports `MaxRetries` and `RetryBaseDelay` for transient HTTP `429`/`5xx` errors, plus `(*S3Disk).PresignPutURL`.
+
+### Performance & Security Fixes
+- `ServeDiskRange` now seeks and streams byte ranges directly from `io.ReadSeeker` streams (`LocalDisk` `*os.File` and `MemoryDisk`) using a pooled `32 KiB` buffer without reading entire files into memory.
+- `SignedUploadHandler` now streams uploads directly through a bounded reader into `Storage.Put` instead of buffering the entire request body with `io.ReadAll`.
+- `LocalDisk.Move` now executes an atomic `os.Rename` before falling back to copy-and-delete.
+- `NormalizeVirtualPath` now rejects any path containing `..` anywhere in the string (discovered via `FuzzNormalizeVirtualPathAndFilename`).
+
+## `v0.1.0`
+- Initial multi-disk virtual filesystem (`LocalDisk`, `MemoryDisk`, `CASDisk`, `EncryptedDisk`, `CompressedDisk`, `S3Disk`, `MountManager`, `Storage`, multipart uploads, and ZIP archive helpers).
