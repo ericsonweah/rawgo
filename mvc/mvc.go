@@ -524,6 +524,27 @@ func New(opts Options) (*App, error) {
 		IdleTimeout:      2 * time.Hour,
 		AbsoluteLifetime: 24 * time.Hour,
 		SecureCookie:     cfg.String("APP_ENV", "") == "production",
+		Observer: func(ctx context.Context, evt session.Event) {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			metrics.Counter("rawgo_session_events_total").Inc()
+			meta := map[string]any{
+				"kind":              string(evt.Kind),
+				"session_id_prefix": evt.SessionIDPrefix,
+				"user_id":           evt.UserID,
+				"client_ip":         evt.ClientIP,
+			}
+			if evt.Err != nil {
+				meta["error"] = evt.Err.Error()
+			}
+			_ = events.Publish(ctx, event.Event{
+				Name:     string(evt.Kind),
+				Source:   "session",
+				Payload:  meta,
+				Metadata: meta,
+			})
+		},
 	})
 	if err != nil {
 		return nil, err

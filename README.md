@@ -33,7 +33,7 @@ RawGo/
 │   ├── observe/      # Redacting slog logger, correlation IDs, metrics & health checks
 │   ├── validation/   # Declarative/fluent server-side input validation & error binding
 │   ├── security/     # PBKDF2 hashing, AES-GCM, CSRF, security headers, rate limit, AuthN/AuthZ
-│   ├── session/      # Signed cookie sessions, durable file/memory stores, fixation protection & flash
+│   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
 │   ├── router/       # Polymorphic HTTP/WS/TCP/UDP router: ServeMux interop, Laravel MVC, RFC 6455 WS, framed TCP & pooled UDP
 │   ├── store/        # Durable ACID WAL transactional document/table store & schema migrations
 │   ├── bson/         # BSON 1.1 & Extended JSON v2 engine: all 21 types, Decimal128, ObjectID, 0-alloc Raw & codecs
@@ -67,6 +67,7 @@ RawGo/
     ├── rawmongo-showcase/    # Standalone rawgo-rawmongo MongoDB wire driver, ORM, relations, aggregation & ACID txns showcase
     ├── hash-showcase/        # Standalone rawgo-hash Argon2id upgrade, W3C SRI, MACRing, HKDF & FS manifest showcase
     ├── jwt-showcase/         # Standalone rawgo-jwt Ed25519 rotation, JWKS, RemoteJWKSSource, token pairs & middleware showcase
+    ├── session-showcase/     # Standalone rawgo-session bounded sharded store, regeneration, BREACH CSRF & step-up auth showcase
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

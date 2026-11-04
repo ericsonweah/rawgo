@@ -105,4 +105,35 @@ func (b *RedisSessionBackend) Del(keys ...string) int {
 	return int(n)
 }
 
-var _ session.KVBackend = (*RedisSessionBackend)(nil)
+func (b *RedisSessionBackend) GetContext(ctx context.Context, key string) (string, bool, error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), b.timeout)
+		defer cancel()
+	}
+	return b.cmds.GetFound(ctx, key)
+}
+
+func (b *RedisSessionBackend) SetContext(ctx context.Context, key, val string, ttl time.Duration) error {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), b.timeout)
+		defer cancel()
+	}
+	return b.cmds.Set(ctx, key, val, ttl)
+}
+
+func (b *RedisSessionBackend) DelContext(ctx context.Context, keys ...string) (int, error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), b.timeout)
+		defer cancel()
+	}
+	n, err := b.cmds.Del(ctx, keys...)
+	return int(n), err
+}
+
+var (
+	_ session.KVBackend        = (*RedisSessionBackend)(nil)
+	_ session.ContextKVBackend = (*RedisSessionBackend)(nil)
+)

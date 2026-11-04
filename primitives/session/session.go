@@ -1,15 +1,8 @@
-// Package session provides high-performance server-side and stateless encrypted-cookie
-// HTTP session management (`rawgo-session`) with 32-shard in-memory storage, L1-cached
-// atomic file persistence, pluggable KV/Redis backing, compile-time generic values,
-// multi-device user session control, fingerprint binding, and step-up authentication
-// using only the Go standard library.
 package session
 
 import (
+	"bufio"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -21,8 +14,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,24 +22,9 @@ import (
 	"time"
 )
 
-var (
-	// ErrSessionNotFound indicates the session does not exist or has expired.
-	ErrSessionNotFound = errors.New("session: not found or expired")
-	// ErrInvalidSessionID indicates a malformed or tampered session identifier.
-	ErrInvalidSessionID = errors.New("session: invalid session identifier")
-	// ErrSessionFingerprintMismatch indicates the request User-Agent or IP prefix
-	// did not match the fingerprint bound to the session.
-	ErrSessionFingerprintMismatch = errors.New("session: client fingerprint mismatch")
-	// ErrCookieTooLarge indicates an encrypted stateless session cookie exceeds the 4096-byte RFC 6265 budget.
-	ErrCookieTooLarge = errors.New("session: encrypted cookie payload exceeds 4096 bytes")
-	// ErrRecentAuthRequired indicates step-up re-authentication is required for a sensitive operation.
-	ErrRecentAuthRequired = errors.New("session: recent authentication required")
-)
-
 const (
-	numMemoryShards   = 32
-	memoryShardMask   = numMemoryShards - 1
-	maxCookieBytes    = 4096
+	defaultMaxSessionBytes = 64 * 1024 // 64 KiB
+	defaultMaxKeys         = 256
 )
 
 // FlashMessage is a one-time notification message stored in the session across a redirect.
@@ -59,19 +35,42 @@ type FlashMessage struct {
 
 // Data represents the persisted state of a session.
 type Data struct {
-	ID           string            `json:"id"`
-	UserID       string            `json:"user_id,omitempty"`
-	Values       map[string]string `json:"values"`
-	Flashes      []FlashMessage    `json:"flashes,omitempty"`
-	FlashBag     map[string]string `json:"flash_bag,omitempty"`
-	OldInput     map[string]string `json:"old_input,omitempty"`
-	ClientIP     string            `json:"client_ip,omitempty"`
-	UserAgent    string            `json:"user_agent,omitempty"`
-	DeviceName   string            `json:"device_name,omitempty"`
-	AuthAt       time.Time         `json:"auth_at,omitempty"`
-	CreatedAt    time.Time         `json:"created_at"`
-	LastActiveAt time.Time         `json:"last_active_at"`
-	ExpiresAt    time.Time         `json:"expires_at"`
+	ID                string            `json:"id"`
+	Version           uint64            `json:"version,omitempty"`
+	UserID            string            `json:"user_id,omitempty"`
+	Values            map[string]string `json:"values"`
+	Flashes           []FlashMessage    `json:"flashes,omitempty"`
+	FlashBag          map[string]string `json:"flash_bag,omitempty"`
+	OldInput          map[string]string `json:"old_input,omitempty"`
+	CSRFSecret        string            `json:"csrf_secret,omitempty"`
+	ClientIP          string            `json:"client_ip,omitempty"`
+	UserAgent         string            `json:"user_agent,omitempty"`
+	DeviceName        string            `json:"device_name,omitempty"`
+	AuthAt            time.Time         `json:"auth_at,omitempty"`
+	CreatedAt         time.Time         `json:"created_at"`
+	LastActiveAt      time.Time         `json:"last_active_at"`
+	ExpiresAt         time.Time         `json:"expires_at"`
+	AbsoluteExpiresAt time.Time         `json:"absolute_expires_at,omitempty"`
+
+	// Internal fields used for concurrency control and delta merging; never serialized.
+	loadedVersion uint64
+	allowCreate   bool
+	policy        ConcurrencyPolicy
+	base          *Data
+}
+
+// String returns a redacted summary of Data that never leaks raw session IDs or secrets.
+func (d Data) String() string {
+	prefix := d.ID
+	if len(prefix) > 8 {
+		prefix = prefix[:8] + "..."
+	}
+	return fmt.Sprintf("session.Data{ID:%q, Version:%d, UserID:%q, Keys:%d}", prefix, d.Version, d.UserID, len(d.Values))
+}
+
+// GoString prevents accidental credential leakage when formatting Data with %#v.
+func (d Data) GoString() string {
+	return d.String()
 }
 
 // DeviceSession summarizes an active user session for multi-device security dashboards.
@@ -87,705 +86,43 @@ type DeviceSession struct {
 	Current      bool      `json:"current"`
 }
 
-// Store persists and retrieves server-side session data.
-type Store interface {
-	Load(ctx context.Context, id string) (*Data, error)
-	Save(ctx context.Context, data *Data) error
-	Delete(ctx context.Context, id string) error
-	CleanupExpired(ctx context.Context, now time.Time) (int, error)
+// EventKind categorizes session lifecycle and security observability events.
+type EventKind string
+
+const (
+	EventCreated             EventKind = "session.created"
+	EventLoaded              EventKind = "session.loaded"
+	EventRegenerated         EventKind = "session.regenerated"
+	EventDestroyed           EventKind = "session.destroyed"
+	EventExpired             EventKind = "session.expired"
+	EventInvalidCookie       EventKind = "session.invalid_cookie"
+	EventFingerprintRejected EventKind = "session.fingerprint_rejected"
+	EventConflict            EventKind = "session.conflict"
+	EventStoreError          EventKind = "session.store_error"
+	EventCSRFRejected        EventKind = "session.csrf_rejected"
+)
+
+// Event represents an operational or security event emitted by a Manager.
+// SessionIDPrefix contains at most the first 8 hex characters of the session ID
+// so raw credentials are never exposed to logs or telemetry sinks.
+type Event struct {
+	Kind            EventKind
+	SessionIDPrefix string
+	UserID          string
+	ClientIP        string
+	Err             error
+	At              time.Time
 }
 
-// UserSessionStore is an optional extension implemented by stores that index sessions by UserID
-// for O(1) multi-device listing and bulk revocation.
-type UserSessionStore interface {
-	Store
-	ListByUser(ctx context.Context, userID string) ([]Data, error)
-	DeleteByUser(ctx context.Context, userID string, exceptID string) (int, error)
-}
-
-func isValidHexSessionID(id string) bool {
-	if len(id) != 64 {
-		return false
+func redactIDPrefix(id string) string {
+	if len(id) >= 8 {
+		return id[:8]
 	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
-
-func generateSessionID() (string, error) {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b[:]), nil
-}
-
-func fnv32(s string) uint32 {
-	var h uint32 = 2166136261
-	for i := 0; i < len(s); i++ {
-		h ^= uint32(s[i])
-		h *= 16777619
-	}
-	return h
-}
-
-func cloneData(d *Data) *Data {
-	if d == nil {
-		return nil
-	}
-	cp := *d
-	cp.Values = make(map[string]string, len(d.Values))
-	for k, v := range d.Values {
-		cp.Values[k] = v
-	}
-	if len(d.Flashes) > 0 {
-		cp.Flashes = make([]FlashMessage, len(d.Flashes))
-		copy(cp.Flashes, d.Flashes)
-	} else {
-		cp.Flashes = nil
-	}
-	if len(d.FlashBag) > 0 {
-		cp.FlashBag = make(map[string]string, len(d.FlashBag))
-		for k, v := range d.FlashBag {
-			cp.FlashBag[k] = v
-		}
-	} else {
-		cp.FlashBag = nil
-	}
-	if len(d.OldInput) > 0 {
-		cp.OldInput = make(map[string]string, len(d.OldInput))
-		for k, v := range d.OldInput {
-			cp.OldInput[k] = v
-		}
-	} else {
-		cp.OldInput = nil
-	}
-	return &cp
+	return ""
 }
 
 // ============================================================================
-// Pillar 1: 32-Shard MemoryStore, L1-Cached FileStore, KVStore & EncryptedCookieStore
-// ============================================================================
-
-type memoryShard struct {
-	mu       sync.RWMutex
-	sessions map[string]Data
-}
-
-// MemoryStore is a 32-shard concurrency-safe in-memory session Store with an inverted UserID index.
-type MemoryStore struct {
-	shards    [numMemoryShards]memoryShard
-	userMu    sync.RWMutex
-	userIndex map[string]map[string]struct{} // userID -> set of sessionIDs
-}
-
-// NewMemoryStore creates an empty 32-shard MemoryStore.
-func NewMemoryStore() *MemoryStore {
-	m := &MemoryStore{
-		userIndex: make(map[string]map[string]struct{}),
-	}
-	for i := 0; i < numMemoryShards; i++ {
-		m.shards[i].sessions = make(map[string]Data)
-	}
-	return m
-}
-
-func (m *MemoryStore) shardFor(id string) *memoryShard {
-	return &m.shards[fnv32(id)&memoryShardMask]
-}
-
-// Load retrieves a session by id if present and not expired.
-func (m *MemoryStore) Load(ctx context.Context, id string) (*Data, error) {
-	if !isValidHexSessionID(id) {
-		return nil, ErrInvalidSessionID
-	}
-	sh := m.shardFor(id)
-	sh.mu.RLock()
-	d, ok := sh.sessions[id]
-	sh.mu.RUnlock()
-	if !ok {
-		return nil, ErrSessionNotFound
-	}
-	if !time.Now().UTC().Before(d.ExpiresAt) {
-		_ = m.Delete(ctx, id)
-		return nil, ErrSessionNotFound
-	}
-	return cloneData(&d), nil
-}
-
-// Save stores a copy of data in its shard and updates the UserID index.
-func (m *MemoryStore) Save(ctx context.Context, data *Data) error {
-	if data == nil || !isValidHexSessionID(data.ID) {
-		return ErrInvalidSessionID
-	}
-	cloned := *cloneData(data)
-	sh := m.shardFor(data.ID)
-
-	sh.mu.Lock()
-	prev, hadPrev := sh.sessions[data.ID]
-	sh.sessions[data.ID] = cloned
-	sh.mu.Unlock()
-
-	if (hadPrev && prev.UserID != cloned.UserID) || cloned.UserID != "" {
-		m.userMu.Lock()
-		if hadPrev && prev.UserID != "" && prev.UserID != cloned.UserID {
-			if set := m.userIndex[prev.UserID]; set != nil {
-				delete(set, data.ID)
-				if len(set) == 0 {
-					delete(m.userIndex, prev.UserID)
-				}
-			}
-		}
-		if cloned.UserID != "" {
-			set := m.userIndex[cloned.UserID]
-			if set == nil {
-				set = make(map[string]struct{})
-				m.userIndex[cloned.UserID] = set
-			}
-			set[data.ID] = struct{}{}
-		}
-		m.userMu.Unlock()
-	}
-	return nil
-}
-
-// Delete removes id from its shard and cleans up the UserID index.
-func (m *MemoryStore) Delete(ctx context.Context, id string) error {
-	if !isValidHexSessionID(id) {
-		return nil
-	}
-	sh := m.shardFor(id)
-	sh.mu.Lock()
-	prev, ok := sh.sessions[id]
-	if ok {
-		delete(sh.sessions, id)
-	}
-	sh.mu.Unlock()
-
-	if ok && prev.UserID != "" {
-		m.userMu.Lock()
-		if set := m.userIndex[prev.UserID]; set != nil {
-			delete(set, id)
-			if len(set) == 0 {
-				delete(m.userIndex, prev.UserID)
-			}
-		}
-		m.userMu.Unlock()
-	}
-	return nil
-}
-
-// CleanupExpired purges all expired sessions across all 32 shards and returns the count removed.
-func (m *MemoryStore) CleanupExpired(ctx context.Context, now time.Time) (int, error) {
-	removed := 0
-	var expiredUsers [][2]string
-	for i := 0; i < numMemoryShards; i++ {
-		sh := &m.shards[i]
-		sh.mu.Lock()
-		for id, d := range sh.sessions {
-			if !now.Before(d.ExpiresAt) {
-				delete(sh.sessions, id)
-				removed++
-				if d.UserID != "" {
-					expiredUsers = append(expiredUsers, [2]string{d.UserID, id})
-				}
-			}
-		}
-		sh.mu.Unlock()
-	}
-	if len(expiredUsers) > 0 {
-		m.userMu.Lock()
-		for _, pair := range expiredUsers {
-			if set := m.userIndex[pair[0]]; set != nil {
-				delete(set, pair[1])
-				if len(set) == 0 {
-					delete(m.userIndex, pair[0])
-				}
-			}
-		}
-		m.userMu.Unlock()
-	}
-	return removed, nil
-}
-
-// ListByUser returns all non-expired sessions belonging to userID, sorted newest LastActiveAt first.
-func (m *MemoryStore) ListByUser(ctx context.Context, userID string) ([]Data, error) {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return nil, nil
-	}
-	m.userMu.RLock()
-	idSet := m.userIndex[userID]
-	ids := make([]string, 0, len(idSet))
-	for id := range idSet {
-		ids = append(ids, id)
-	}
-	m.userMu.RUnlock()
-
-	now := time.Now().UTC()
-	out := make([]Data, 0, len(ids))
-	for _, id := range ids {
-		if d, err := m.Load(ctx, id); err == nil && d != nil && d.UserID == userID && now.Before(d.ExpiresAt) {
-			out = append(out, *d)
-		}
-	}
-	slices.SortFunc(out, func(a, b Data) int {
-		return b.LastActiveAt.Compare(a.LastActiveAt)
-	})
-	return out, nil
-}
-
-// DeleteByUser deletes all sessions belonging to userID except exceptID (if non-empty).
-func (m *MemoryStore) DeleteByUser(ctx context.Context, userID string, exceptID string) (int, error) {
-	sessions, err := m.ListByUser(ctx, userID)
-	if err != nil {
-		return 0, err
-	}
-	deleted := 0
-	for _, d := range sessions {
-		if exceptID != "" && d.ID == exceptID {
-			continue
-		}
-		if err := m.Delete(ctx, d.ID); err == nil {
-			deleted++
-		}
-	}
-	return deleted, nil
-}
-
-// CountActive returns the number of active sessions across all shards.
-func (m *MemoryStore) CountActive() int {
-	total := 0
-	for i := 0; i < numMemoryShards; i++ {
-		sh := &m.shards[i]
-		sh.mu.RLock()
-		total += len(sh.sessions)
-		sh.mu.RUnlock()
-	}
-	return total
-}
-
-// FileStore persists sessions as atomic JSON files inside a dedicated directory,
-// accelerated by an in-memory 32-shard write-through L1 cache.
-type FileStore struct {
-	mu  sync.RWMutex
-	dir string
-	l1  *MemoryStore
-}
-
-// NewFileStore initializes a durable FileStore rooted at dir and preloads active sessions into its L1 cache.
-func NewFileStore(dir string) (*FileStore, error) {
-	cleanDir := filepath.Clean(dir)
-	if err := os.MkdirAll(cleanDir, 0o700); err != nil {
-		return nil, fmt.Errorf("session: create store dir: %w", err)
-	}
-	fs := &FileStore{
-		dir: cleanDir,
-		l1:  NewMemoryStore(),
-	}
-	// Warm L1 cache from existing session files on startup so ListByUser works immediately after restart
-	now := time.Now().UTC()
-	if entries, err := os.ReadDir(cleanDir); err == nil {
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasPrefix(entry.Name(), "sess_") || !strings.HasSuffix(entry.Name(), ".json") {
-				continue
-			}
-			raw, err := os.ReadFile(filepath.Join(cleanDir, entry.Name()))
-			if err != nil {
-				continue
-			}
-			var d Data
-			if err := json.Unmarshal(raw, &d); err == nil && isValidHexSessionID(d.ID) && now.Before(d.ExpiresAt) {
-				if d.Values == nil {
-					d.Values = make(map[string]string)
-				}
-				_ = fs.l1.Save(context.Background(), &d)
-			}
-		}
-	}
-	return fs, nil
-}
-
-func (fs *FileStore) pathForID(id string) (string, error) {
-	if !isValidHexSessionID(id) {
-		return "", ErrInvalidSessionID
-	}
-	return filepath.Join(fs.dir, "sess_"+id+".json"), nil
-}
-
-// Load reads and validates a session from the L1 cache or falls back to disk.
-func (fs *FileStore) Load(ctx context.Context, id string) (*Data, error) {
-	if !isValidHexSessionID(id) {
-		return nil, ErrInvalidSessionID
-	}
-	if d, err := fs.l1.Load(ctx, id); err == nil && d != nil {
-		return d, nil
-	}
-	p, err := fs.pathForID(id)
-	if err != nil {
-		return nil, err
-	}
-	fs.mu.RLock()
-	raw, err := os.ReadFile(p)
-	fs.mu.RUnlock()
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrSessionNotFound
-		}
-		return nil, err
-	}
-	var d Data
-	if err := json.Unmarshal(raw, &d); err != nil {
-		return nil, ErrSessionNotFound
-	}
-	if !time.Now().UTC().Before(d.ExpiresAt) {
-		_ = fs.Delete(ctx, id)
-		return nil, ErrSessionNotFound
-	}
-	if d.Values == nil {
-		d.Values = make(map[string]string)
-	}
-	_ = fs.l1.Save(ctx, &d)
-	return cloneData(&d), nil
-}
-
-// Save atomically writes the session data to disk and updates the L1 cache.
-func (fs *FileStore) Save(ctx context.Context, data *Data) error {
-	if data == nil {
-		return ErrInvalidSessionID
-	}
-	p, err := fs.pathForID(data.ID)
-	if err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(data)
-	if err != nil {
-		return err
-	}
-	fs.mu.Lock()
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, encoded, 0o600); err != nil {
-		fs.mu.Unlock()
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		fs.mu.Unlock()
-		return err
-	}
-	fs.mu.Unlock()
-
-	return fs.l1.Save(ctx, data)
-}
-
-// Delete removes the session from the L1 cache and disk.
-func (fs *FileStore) Delete(ctx context.Context, id string) error {
-	p, err := fs.pathForID(id)
-	if err != nil {
-		return err
-	}
-	_ = fs.l1.Delete(ctx, id)
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	err = os.Remove(p)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
-// CleanupExpired scans both L1 and the store directory and removes expired session files.
-func (fs *FileStore) CleanupExpired(ctx context.Context, now time.Time) (int, error) {
-	_, _ = fs.l1.CleanupExpired(ctx, now)
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	entries, err := os.ReadDir(fs.dir)
-	if err != nil {
-		return 0, err
-	}
-	removed := 0
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "sess_") || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		fullPath := filepath.Join(fs.dir, entry.Name())
-		raw, err := os.ReadFile(fullPath)
-		if err != nil {
-			continue
-		}
-		var d Data
-		if err := json.Unmarshal(raw, &d); err != nil || !now.Before(d.ExpiresAt) {
-			if os.Remove(fullPath) == nil {
-				removed++
-			}
-		}
-	}
-	return removed, nil
-}
-
-// ListByUser returns all non-expired sessions for userID.
-func (fs *FileStore) ListByUser(ctx context.Context, userID string) ([]Data, error) {
-	return fs.l1.ListByUser(ctx, userID)
-}
-
-// DeleteByUser deletes all sessions belonging to userID except exceptID.
-func (fs *FileStore) DeleteByUser(ctx context.Context, userID string, exceptID string) (int, error) {
-	sessions, err := fs.l1.ListByUser(ctx, userID)
-	if err != nil {
-		return 0, err
-	}
-	deleted := 0
-	for _, d := range sessions {
-		if exceptID != "" && d.ID == exceptID {
-			continue
-		}
-		if err := fs.Delete(ctx, d.ID); err == nil {
-			deleted++
-		}
-	}
-	return deleted, nil
-}
-
-// KVBackend defines the minimal interface for backing sessions with an in-memory or networked KV store
-// (such as rawgo-redis or rawgo-cache) without introducing cross-primitive module dependencies.
-type KVBackend interface {
-	Get(key string) (string, bool)
-	Set(key, val string, ttl time.Duration)
-	Del(keys ...string) int
-}
-
-// KVStore adapts any KVBackend into a full session Store + UserSessionStore.
-type KVStore struct {
-	kv        KVBackend
-	prefix    string
-	userMu    sync.RWMutex
-	userIndex map[string]map[string]struct{}
-}
-
-// NewKVStore creates a session Store backed by kv with key namespace prefix (default "rawgo:sess:").
-func NewKVStore(kv KVBackend, prefix string) *KVStore {
-	if strings.TrimSpace(prefix) == "" {
-		prefix = "rawgo:sess:"
-	}
-	return &KVStore{
-		kv:        kv,
-		prefix:    prefix,
-		userIndex: make(map[string]map[string]struct{}),
-	}
-}
-
-// Load retrieves a session from the KVBackend.
-func (s *KVStore) Load(ctx context.Context, id string) (*Data, error) {
-	if !isValidHexSessionID(id) {
-		return nil, ErrInvalidSessionID
-	}
-	raw, ok := s.kv.Get(s.prefix + id)
-	if !ok || raw == "" {
-		return nil, ErrSessionNotFound
-	}
-	var d Data
-	if err := json.Unmarshal([]byte(raw), &d); err != nil {
-		return nil, ErrSessionNotFound
-	}
-	if !time.Now().UTC().Before(d.ExpiresAt) {
-		_ = s.Delete(ctx, id)
-		return nil, ErrSessionNotFound
-	}
-	if d.Values == nil {
-		d.Values = make(map[string]string)
-	}
-	return &d, nil
-}
-
-// Save writes data into the KVBackend with TTL derived from data.ExpiresAt.
-func (s *KVStore) Save(ctx context.Context, data *Data) error {
-	if data == nil || !isValidHexSessionID(data.ID) {
-		return ErrInvalidSessionID
-	}
-	ttl := time.Until(data.ExpiresAt)
-	if ttl <= 0 {
-		ttl = time.Second
-	}
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return err
-	}
-	s.kv.Set(s.prefix+data.ID, string(raw), ttl)
-	if data.UserID != "" {
-		s.userMu.Lock()
-		set := s.userIndex[data.UserID]
-		if set == nil {
-			set = make(map[string]struct{})
-			s.userIndex[data.UserID] = set
-		}
-		set[data.ID] = struct{}{}
-		s.userMu.Unlock()
-	}
-	return nil
-}
-
-// Delete removes id from the KVBackend.
-func (s *KVStore) Delete(ctx context.Context, id string) error {
-	if !isValidHexSessionID(id) {
-		return nil
-	}
-	s.kv.Del(s.prefix + id)
-	return nil
-}
-
-// CleanupExpired is a no-op for TTL-managed KV stores, pruning only stale userIndex references.
-func (s *KVStore) CleanupExpired(ctx context.Context, now time.Time) (int, error) {
-	return 0, nil
-}
-
-// ListByUser returns all active sessions for userID in the KVStore.
-func (s *KVStore) ListByUser(ctx context.Context, userID string) ([]Data, error) {
-	s.userMu.RLock()
-	set := s.userIndex[userID]
-	ids := make([]string, 0, len(set))
-	for id := range set {
-		ids = append(ids, id)
-	}
-	s.userMu.RUnlock()
-
-	var out []Data
-	for _, id := range ids {
-		if d, err := s.Load(ctx, id); err == nil && d != nil && d.UserID == userID {
-			out = append(out, *d)
-		}
-	}
-	slices.SortFunc(out, func(a, b Data) int {
-		return b.LastActiveAt.Compare(a.LastActiveAt)
-	})
-	return out, nil
-}
-
-// DeleteByUser deletes all sessions for userID except exceptID.
-func (s *KVStore) DeleteByUser(ctx context.Context, userID string, exceptID string) (int, error) {
-	list, err := s.ListByUser(ctx, userID)
-	if err != nil {
-		return 0, err
-	}
-	deleted := 0
-	for _, d := range list {
-		if exceptID != "" && d.ID == exceptID {
-			continue
-		}
-		_ = s.Delete(ctx, d.ID)
-		deleted++
-	}
-	return deleted, nil
-}
-
-// EncryptedCookieCodec seals and opens stateless AES-256-GCM encrypted session cookies
-// with HKDF-SHA256 key derivation and fallback key rotation.
-type EncryptedCookieCodec struct {
-	primary   cipher.AEAD
-	fallbacks []cipher.AEAD
-}
-
-// NewEncryptedCookieCodec initializes an AES-256-GCM cookie cipher from primarySecret and optional previousSecrets.
-func NewEncryptedCookieCodec(primarySecret []byte, previousSecrets ...[]byte) (*EncryptedCookieCodec, error) {
-	primaryAEAD, err := deriveSessionAEAD(primarySecret)
-	if err != nil {
-		return nil, err
-	}
-	var fbs []cipher.AEAD
-	for _, prev := range previousSecrets {
-		if len(prev) == 0 {
-			continue
-		}
-		fb, err := deriveSessionAEAD(prev)
-		if err != nil {
-			return nil, err
-		}
-		fbs = append(fbs, fb)
-	}
-	return &EncryptedCookieCodec{primary: primaryAEAD, fallbacks: fbs}, nil
-}
-
-func deriveSessionAEAD(secret []byte) (cipher.AEAD, error) {
-	if len(secret) < 16 {
-		return nil, errors.New("session: secret must be at least 16 bytes")
-	}
-	key, err := hkdf.Key(sha256.New, secret, nil, "rawgo-session-aes-256-gcm", 32)
-	if err != nil {
-		return nil, err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCM(block)
-}
-
-// Encode encrypts and authenticates data with cookieName as AAD.
-func (c *EncryptedCookieCodec) Encode(cookieName string, data *Data) (string, error) {
-	rawJSON, err := json.Marshal(data)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, c.primary.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	sealed := c.primary.Seal(nonce, nonce, rawJSON, []byte(cookieName))
-	encoded := base64.RawURLEncoding.EncodeToString(sealed)
-	if len(encoded) > maxCookieBytes {
-		return "", ErrCookieTooLarge
-	}
-	return encoded, nil
-}
-
-// Decode decrypts and verifies an encrypted cookie value with cookieName as AAD.
-// Returns (data, matchedPrimary, error).
-func (c *EncryptedCookieCodec) Decode(cookieName, cookieValue string) (*Data, bool, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(cookieValue)
-	if err != nil {
-		return nil, false, ErrInvalidSessionID
-	}
-	ns := c.primary.NonceSize()
-	if len(raw) < ns+c.primary.Overhead() {
-		return nil, false, ErrInvalidSessionID
-	}
-	nonce := raw[:ns]
-	ciphertext := raw[ns:]
-	aad := []byte(cookieName)
-
-	var plain []byte
-	matchedPrimary := false
-	if p, err := c.primary.Open(nil, nonce, ciphertext, aad); err == nil {
-		plain = p
-		matchedPrimary = true
-	} else {
-		for _, fb := range c.fallbacks {
-			if p, err := fb.Open(nil, nonce, ciphertext, aad); err == nil {
-				plain = p
-				break
-			}
-		}
-	}
-	if plain == nil {
-		return nil, false, ErrInvalidSessionID
-	}
-	var d Data
-	if err := json.Unmarshal(plain, &d); err != nil {
-		return nil, false, ErrInvalidSessionID
-	}
-	if !time.Now().UTC().Before(d.ExpiresAt) {
-		return nil, false, ErrSessionNotFound
-	}
-	if d.Values == nil {
-		d.Values = make(map[string]string)
-	}
-	return &d, matchedPrimary, nil
-}
-
-// ============================================================================
-// Pillar 2: Session State, Compile-Time Generics, Typed Helpers & Flash Bags
+// Session State, Compile-Time Generics, Typed Helpers, Flashes & CSRF
 // ============================================================================
 
 // Session represents the active request's session state.
@@ -793,9 +130,38 @@ type Session struct {
 	mu        sync.Mutex
 	manager   *Manager
 	data      *Data
+	base      *Data
 	dirty     bool
 	destroyed bool
 	isNew     bool
+	idRotated bool
+	lastErr   error
+}
+
+// String returns a redacted representation of Session safe for logging.
+func (s *Session) String() string {
+	if s == nil {
+		return "session.Session{<nil>}"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data == nil {
+		return "session.Session{<empty>}"
+	}
+	return fmt.Sprintf("session.Session{ID:%q, Version:%d, UserID:%q, Dirty:%t, IsNew:%t}",
+		redactIDPrefix(s.data.ID)+"...", s.data.Version, s.data.UserID, s.dirty, s.isNew)
+}
+
+// GoString prevents `%#v` formatting from leaking raw session identifiers or secrets.
+func (s *Session) GoString() string {
+	return s.String()
+}
+
+func (s *Session) now() time.Time {
+	if s.manager != nil {
+		return s.manager.now()
+	}
+	return time.Now().UTC()
 }
 
 // ID returns the session ID.
@@ -803,6 +169,69 @@ func (s *Session) ID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.data.ID
+}
+
+// Version returns the monotonic version of the session record.
+func (s *Session) Version() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data.Version
+}
+
+// IsNew reports whether the session was newly initialized during the current request.
+func (s *Session) IsNew() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isNew
+}
+
+// IsDirty reports whether the session has uncommitted changes.
+func (s *Session) IsDirty() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dirty
+}
+
+// IsDestroyed reports whether the session has been destroyed during the current request.
+func (s *Session) IsDestroyed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.destroyed
+}
+
+// LastError returns the most recent error encountered during session mutation or commit.
+func (s *Session) LastError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastErr
+}
+
+// CreatedAt returns the UTC timestamp when the session was originally created.
+func (s *Session) CreatedAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data.CreatedAt
+}
+
+// LastActiveAt returns the UTC timestamp when the session was last active.
+func (s *Session) LastActiveAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data.LastActiveAt
+}
+
+// ExpiresAt returns the current UTC expiration timestamp of the session.
+func (s *Session) ExpiresAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data.ExpiresAt
+}
+
+// AbsoluteExpiresAt returns the immutable UTC absolute lifetime ceiling of the session.
+func (s *Session) AbsoluteExpiresAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data.AbsoluteExpiresAt
 }
 
 // UserID returns the authenticated UserID bound to the session, or "".
@@ -818,7 +247,7 @@ func (s *Session) SetUserID(userID string) {
 	defer s.mu.Unlock()
 	s.data.UserID = userID
 	if userID != "" && s.data.AuthAt.IsZero() {
-		s.data.AuthAt = time.Now().UTC()
+		s.data.AuthAt = s.now()
 	}
 	s.dirty = true
 }
@@ -830,6 +259,14 @@ func (s *Session) Get(key string) string {
 	return s.data.Values[key]
 }
 
+// Lookup retrieves a string value by key and reports whether the key was present.
+func (s *Session) Lookup(key string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.data.Values[key]
+	return v, ok
+}
+
 // Has reports whether key exists in the session values.
 func (s *Session) Has(key string) bool {
 	s.mu.Lock()
@@ -838,7 +275,14 @@ func (s *Session) Has(key string) bool {
 	return ok
 }
 
-// Keys returns all keys currently stored in the session.
+// Len returns the number of keys currently stored in the session values.
+func (s *Session) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.data.Values)
+}
+
+// Keys returns all keys currently stored in the session in sorted order.
 func (s *Session) Keys() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -850,15 +294,81 @@ func (s *Session) Keys() []string {
 	return out
 }
 
-// Set writes a key/value pair into the session.
-func (s *Session) Set(key, value string) {
+// All returns a defensive copy of all key/value pairs in the session.
+func (s *Session) All() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.data.Values))
+	for k, v := range s.data.Values {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Session) checkBudgetLocked(newKey, newVal string) error {
+	maxKeys := defaultMaxKeys
+	maxBytes := defaultMaxSessionBytes
+	if s.manager != nil {
+		if s.manager.maxKeys > 0 {
+			maxKeys = s.manager.maxKeys
+		}
+		if s.manager.maxSessionBytes > 0 {
+			maxBytes = s.manager.maxSessionBytes
+		}
+	}
+	_, exists := s.data.Values[newKey]
+	if !exists && len(s.data.Values)+1 > maxKeys {
+		return ErrSessionTooLarge
+	}
+	totalBytes := len(newKey) + len(newVal)
+	for k, v := range s.data.Values {
+		if k == newKey {
+			continue
+		}
+		totalBytes += len(k) + len(v)
+	}
+	for _, f := range s.data.Flashes {
+		totalBytes += len(f.Kind) + len(f.Message)
+	}
+	for k, v := range s.data.FlashBag {
+		totalBytes += len(k) + len(v)
+	}
+	for k, v := range s.data.OldInput {
+		totalBytes += len(k) + len(v)
+	}
+	if totalBytes > maxBytes {
+		return ErrSessionTooLarge
+	}
+	return nil
+}
+
+// TrySet writes a key/value pair into the session after verifying MaxKeys and MaxSessionBytes limits.
+func (s *Session) TrySet(key, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.data.Values == nil {
 		s.data.Values = make(map[string]string)
 	}
+	if err := s.checkBudgetLocked(key, value); err != nil {
+		s.lastErr = err
+		return err
+	}
 	s.data.Values[key] = value
 	s.dirty = true
+	return nil
+}
+
+// Set writes a key/value pair into the session. If the write exceeds configured
+// MaxKeys or MaxSessionBytes limits, the mutation is rejected and recorded in LastError().
+func (s *Session) Set(key, value string) {
+	_ = s.TrySet(key, value)
+}
+
+// PutMap writes multiple key/value pairs into the session.
+func (s *Session) PutMap(values map[string]string) {
+	for k, v := range values {
+		_ = s.TrySet(k, v)
+	}
 }
 
 // Pull retrieves a string value by key and deletes it from the session in one atomic step.
@@ -877,7 +387,33 @@ func (s *Session) Pull(key string) string {
 func (s *Session) DeleteKey(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.data.Values, key)
+	if _, ok := s.data.Values[key]; ok {
+		delete(s.data.Values, key)
+		s.dirty = true
+	}
+}
+
+// Forget removes one or more keys from the session values.
+func (s *Session) Forget(keys ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range keys {
+		if _, ok := s.data.Values[k]; ok {
+			delete(s.data.Values, k)
+			s.dirty = true
+		}
+	}
+}
+
+// Clear removes all key/value pairs, flashes, and old input from the session while
+// retaining the current session ID, UserID, and creation metadata.
+func (s *Session) Clear() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.Values = make(map[string]string)
+	s.data.Flashes = nil
+	s.data.FlashBag = nil
+	s.data.OldInput = nil
 	s.dirty = true
 }
 
@@ -897,6 +433,24 @@ func (s *Session) GetInt(key string, def int) int {
 // SetInt stores an integer value under key.
 func (s *Session) SetInt(key string, val int) {
 	s.Set(key, strconv.Itoa(val))
+}
+
+// GetInt64 retrieves an int64 value by key, or returns def if missing/invalid.
+func (s *Session) GetInt64(key string, def int64) int64 {
+	raw := s.Get(key)
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+// SetInt64 stores an int64 value under key.
+func (s *Session) SetInt64(key string, val int64) {
+	s.Set(key, strconv.FormatInt(val, 10))
 }
 
 // GetBool retrieves a boolean value by key, or returns def if missing/invalid.
@@ -935,6 +489,42 @@ func (s *Session) SetFloat64(key string, val float64) {
 	s.Set(key, strconv.FormatFloat(val, 'g', -1, 64))
 }
 
+// GetTime retrieves an RFC3339Nano time.Time value by key, or returns def if missing/invalid.
+func (s *Session) GetTime(key string, def time.Time) time.Time {
+	raw := s.Get(key)
+	if raw == "" {
+		return def
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return def
+	}
+	return t
+}
+
+// SetTime stores a time.Time value under key in UTC RFC3339Nano format.
+func (s *Session) SetTime(key string, val time.Time) {
+	s.Set(key, val.UTC().Format(time.RFC3339Nano))
+}
+
+// GetDuration retrieves a time.Duration value by key, or returns def if missing/invalid.
+func (s *Session) GetDuration(key string, def time.Duration) time.Duration {
+	raw := s.Get(key)
+	if raw == "" {
+		return def
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return def
+	}
+	return d
+}
+
+// SetDuration stores a time.Duration value under key.
+func (s *Session) SetDuration(key string, val time.Duration) {
+	s.Set(key, val.String())
+}
+
 // Increment atomically adds delta to an integer counter stored at key and returns the new value.
 func (s *Session) Increment(key string, delta int64) int64 {
 	s.mu.Lock()
@@ -944,7 +534,12 @@ func (s *Session) Increment(key string, delta int64) int64 {
 	}
 	cur, _ := strconv.ParseInt(s.data.Values[key], 10, 64)
 	next := cur + delta
-	s.data.Values[key] = strconv.FormatInt(next, 10)
+	valStr := strconv.FormatInt(next, 10)
+	if err := s.checkBudgetLocked(key, valStr); err != nil {
+		s.lastErr = err
+		return cur
+	}
+	s.data.Values[key] = valStr
 	s.dirty = true
 	return next
 }
@@ -960,8 +555,8 @@ func GetTyped[T any](s *Session, key string) (T, bool) {
 	if s == nil {
 		return zero, false
 	}
-	raw := s.Get(key)
-	if raw == "" {
+	raw, ok := s.Lookup(key)
+	if !ok || raw == "" {
 		return zero, false
 	}
 	var out T
@@ -978,10 +573,9 @@ func SetTyped[T any](s *Session, key string, val T) error {
 	}
 	raw, err := json.Marshal(val)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrUnsupportedValue, err)
 	}
-	s.Set(key, string(raw))
-	return nil
+	return s.TrySet(key, string(raw))
 }
 
 // PullTyped retrieves, JSON-decodes, and deletes a strongly-typed value T from the session in one atomic step.
@@ -1026,6 +620,16 @@ func (s *Session) AddFlash(kind, message string) {
 	s.dirty = true
 }
 
+// PeekFlashes returns a copy of queued flash messages without consuming them.
+func (s *Session) PeekFlashes() []FlashMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.data.Flashes) == 0 {
+		return nil
+	}
+	return slices.Clone(s.data.Flashes)
+}
+
 // PopFlashes returns and clears all queued flash messages.
 func (s *Session) PopFlashes() []FlashMessage {
 	s.mu.Lock()
@@ -1049,6 +653,17 @@ func (s *Session) FlashValue(key, value string) {
 	}
 	s.data.FlashBag[key] = value
 	s.dirty = true
+}
+
+// PeekFlashValue reads a named flash value without consuming it.
+func (s *Session) PeekFlashValue(key string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.data.FlashBag) == 0 {
+		return "", false
+	}
+	val, ok := s.data.FlashBag[key]
+	return val, ok
 }
 
 // PopFlashValue retrieves and deletes a named one-time flash value by key.
@@ -1077,6 +692,30 @@ func (s *Session) FlashInput(input map[string]string) {
 	s.dirty = true
 }
 
+// PeekOldInput returns a copy of flashed form input values without consuming them.
+func (s *Session) PeekOldInput() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.data.OldInput) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(s.data.OldInput))
+	for k, v := range s.data.OldInput {
+		out[k] = v
+	}
+	return out
+}
+
+// Old returns a single flashed form input field without clearing the rest, or def if absent.
+func (s *Session) Old(key, def string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.data.OldInput[key]; ok {
+		return v
+	}
+	return def
+}
+
 // PopOldInput retrieves and clears flashed form input values.
 func (s *Session) PopOldInput() map[string]string {
 	s.mu.Lock()
@@ -1091,6 +730,67 @@ func (s *Session) PopOldInput() map[string]string {
 	s.data.OldInput = nil
 	s.dirty = true
 	return out
+}
+
+// CSRFToken generates a BREACH-resistant masked CSRF token bound to this session.
+// If the session does not yet have a CSRFSecret, a 256-bit secret is generated and
+// the session is marked dirty so its cookie is persisted.
+func (s *Session) CSRFToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.data.CSRFSecret) != 64 {
+		secret, err := generateSessionID()
+		if err != nil {
+			return ""
+		}
+		s.data.CSRFSecret = secret
+		s.dirty = true
+	}
+	secretBytes, err := hex.DecodeString(s.data.CSRFSecret)
+	if err != nil || len(secretBytes) != 32 {
+		return ""
+	}
+	var mask [32]byte
+	if _, err := rand.Read(mask[:]); err != nil {
+		return s.data.CSRFSecret
+	}
+	var token [64]byte
+	copy(token[:32], mask[:])
+	for i := 0; i < 32; i++ {
+		token[32+i] = mask[i] ^ secretBytes[i]
+	}
+	return hex.EncodeToString(token[:])
+}
+
+// VerifyCSRFToken verifies a masked (128-hex-char) or raw (64-hex-char) CSRF token
+// against the session's bound CSRFSecret in constant time.
+func (s *Session) VerifyCSRFToken(candidate string) bool {
+	s.mu.Lock()
+	secretHex := s.data.CSRFSecret
+	s.mu.Unlock()
+
+	if len(secretHex) != 64 {
+		return false
+	}
+	secretBytes, err := hex.DecodeString(secretHex)
+	if err != nil || len(secretBytes) != 32 {
+		return false
+	}
+	candBytes, err := hex.DecodeString(strings.TrimSpace(candidate))
+	if err != nil {
+		return false
+	}
+	if len(candBytes) == 64 {
+		var unmasked [32]byte
+		for i := 0; i < 32; i++ {
+			unmasked[i] = candBytes[i] ^ candBytes[32+i]
+		}
+		return subtle.ConstantTimeCompare(unmasked[:], secretBytes) == 1
+	}
+	if len(candBytes) == 32 {
+		return subtle.ConstantTimeCompare(candBytes, secretBytes) == 1
+	}
+	return false
 }
 
 // SetDeviceName sets a human-readable device label (e.g. "MacBook Pro · Chrome") on the session.
@@ -1122,7 +822,7 @@ func (s *Session) DeviceInfo() DeviceSession {
 func (s *Session) MarkAuthenticatedNow() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.data.AuthAt = time.Now().UTC()
+	s.data.AuthAt = s.now()
 	s.dirty = true
 }
 
@@ -1141,7 +841,7 @@ func (s *Session) IsRecentlyAuthenticated(maxAge time.Duration) bool {
 	if authAt.IsZero() || maxAge <= 0 {
 		return false
 	}
-	return time.Since(authAt) <= maxAge
+	return s.now().Sub(authAt) <= maxAge
 }
 
 // DestroyOtherSessions revokes all other active sessions belonging to the same UserID while keeping s alive.
@@ -1157,53 +857,164 @@ func (s *Session) DestroyOtherSessions(ctx context.Context) (int, error) {
 	return mgr.DestroyOtherUserSessions(ctx, uid, sid)
 }
 
-// Regenerate rotates the session ID to prevent session fixation attacks (e.g. upon login),
-// deleting the old session record from the backing Store immediately.
+// Migrate rotates the session ID while preserving session data and original CreatedAt /
+// AbsoluteExpiresAt ceiling. When destroyOld is true, the previous session ID is deleted
+// and tombstoned immediately in the backing Store.
+func (s *Session) Migrate(ctx context.Context, destroyOld bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	oldID := s.data.ID
+	if destroyOld && oldID != "" && !s.isNew && s.manager != nil && s.manager.store != nil {
+		if err := s.manager.store.Delete(ctx, oldID); err != nil {
+			s.lastErr = err
+			return err
+		}
+	}
+	newID, err := generateSessionID()
+	if err != nil {
+		s.lastErr = err
+		return err
+	}
+	now := s.now()
+	if s.data.CreatedAt.IsZero() {
+		s.data.CreatedAt = now
+	}
+	s.data.ID = newID
+	s.data.Version = 0
+	s.data.loadedVersion = 0
+	s.data.allowCreate = true
+	s.data.LastActiveAt = now
+	s.data.AuthAt = now
+	// Rotate CSRFSecret on session regeneration so pre-login CSRF tokens cannot be replayed post-login
+	if newCSRF, err := generateSessionID(); err == nil {
+		s.data.CSRFSecret = newCSRF
+	}
+	if s.manager != nil {
+		if s.data.AbsoluteExpiresAt.IsZero() {
+			s.data.AbsoluteExpiresAt = s.data.CreatedAt.Add(s.manager.absoluteLifetime)
+		}
+		s.data.ExpiresAt = s.manager.computeExpiryWithCeiling(s.data.CreatedAt, s.data.AbsoluteExpiresAt, now)
+		s.manager.regeneratedTotal.Add(1)
+		s.manager.emit(ctx, Event{
+			Kind:            EventRegenerated,
+			SessionIDPrefix: redactIDPrefix(newID),
+			UserID:          s.data.UserID,
+			ClientIP:        s.data.ClientIP,
+			At:              now,
+		})
+	}
+	s.base = nil
+	s.dirty = true
+	s.destroyed = false
+	s.isNew = true
+	s.idRotated = true
+	return nil
+}
+
+// Regenerate rotates the session ID to prevent session fixation attacks (e.g. upon login
+// or privilege elevation), deleting and tombstoning the old session record in the backing
+// Store immediately while preserving existing session values and the original CreatedAt /
+// AbsoluteExpiresAt ceiling.
 func (s *Session) Regenerate(ctx context.Context) error {
+	return s.Migrate(ctx, true)
+}
+
+// RegenerateClean rotates the session ID and clears any pre-existing unauthenticated
+// session values, flashes, and old input while preserving the original CreatedAt /
+// AbsoluteExpiresAt ceiling.
+func (s *Session) RegenerateClean(ctx context.Context) error {
+	if err := s.Migrate(ctx, true); err != nil {
+		return err
+	}
+	s.Clear()
+	return nil
+}
+
+// Reset destroys the current session record in the backing Store and initializes a
+// completely fresh session with a new ID, empty values, and a new CreatedAt timestamp.
+func (s *Session) Reset(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	oldID := s.data.ID
 	if oldID != "" && !s.isNew && s.manager != nil && s.manager.store != nil {
-		_ = s.manager.store.Delete(ctx, oldID)
+		if err := s.manager.store.Delete(ctx, oldID); err != nil {
+			s.lastErr = err
+			return err
+		}
 	}
 	newID, err := generateSessionID()
 	if err != nil {
+		s.lastErr = err
 		return err
 	}
-	now := time.Now().UTC()
-	s.data.ID = newID
-	s.data.CreatedAt = now
-	s.data.LastActiveAt = now
-	s.data.AuthAt = now
-	if s.manager != nil {
-		s.data.ExpiresAt = s.manager.computeExpiry(now, now)
-		s.manager.regeneratedTotal.Add(1)
+	now := s.now()
+	s.data = &Data{
+		ID:           newID,
+		Values:       make(map[string]string),
+		ClientIP:     s.data.ClientIP,
+		UserAgent:    s.data.UserAgent,
+		DeviceName:   s.data.DeviceName,
+		CreatedAt:    now,
+		LastActiveAt: now,
+		allowCreate:  true,
 	}
+	if s.manager != nil {
+		s.data.AbsoluteExpiresAt = now.Add(s.manager.absoluteLifetime)
+		s.data.ExpiresAt = s.manager.computeExpiryWithCeiling(now, s.data.AbsoluteExpiresAt, now)
+		s.data.policy = s.manager.concurrencyPolicy
+		s.manager.createdTotal.Add(1)
+	}
+	s.base = nil
 	s.dirty = true
 	s.destroyed = false
 	s.isNew = true
+	s.idRotated = true
 	return nil
 }
 
-// Destroy invalidates the session, deletes it from the backing Store, and marks the cookie for removal.
+// Destroy invalidates the session, deletes and tombstones it in the backing Store,
+// and marks the client cookie for removal.
 func (s *Session) Destroy(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	oldID := s.data.ID
+	uid := s.data.UserID
+	ip := s.data.ClientIP
+	wasPersisted := !s.isNew || s.data.Version > 0
 	s.data.Values = make(map[string]string)
 	s.data.Flashes = nil
 	s.data.FlashBag = nil
 	s.data.OldInput = nil
+	s.data.CSRFSecret = ""
 	s.data.UserID = ""
 	s.destroyed = true
 	s.dirty = true
 	if s.manager != nil {
 		s.manager.destroyedTotal.Add(1)
-		if oldID != "" && s.manager.store != nil {
-			return s.manager.store.Delete(ctx, oldID)
+		s.manager.emit(ctx, Event{
+			Kind:            EventDestroyed,
+			SessionIDPrefix: redactIDPrefix(oldID),
+			UserID:          uid,
+			ClientIP:        ip,
+			At:              s.now(),
+		})
+		if oldID != "" && wasPersisted && s.manager.store != nil {
+			if err := s.manager.store.Delete(ctx, oldID); err != nil {
+				s.lastErr = err
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// Save explicitly commits the session to the backing Store and writes any necessary
+// Set-Cookie header to w.
+func (s *Session) Save(ctx context.Context, w http.ResponseWriter) error {
+	if s == nil || s.manager == nil {
+		return nil
+	}
+	return s.manager.Commit(ctx, w, s)
 }
 
 type ctxKey int
@@ -1225,7 +1036,7 @@ func WithSession(ctx context.Context, s *Session) context.Context {
 }
 
 // ============================================================================
-// Pillar 3 & Pillar 4: Manager, Multi-Device Control, Fingerprint Guard & Stats
+// Manager, Cookie Security, Trusted Proxies, Middleware & Telemetry
 // ============================================================================
 
 // Options configures a session Manager.
@@ -1234,28 +1045,45 @@ type Options struct {
 	Secret             []byte
 	PreviousSecrets    [][]byte
 	CookieName         string
+	CookiePath         string
+	CookieDomain       string
 	IdleTimeout        time.Duration
 	AbsoluteLifetime   time.Duration
-	TouchInterval      time.Duration // Optional minimum interval before rewriting unmodified active sessions
+	TouchInterval      time.Duration
 	SecureCookie       bool
+	DisableHTTPOnly    bool // Defaults to false (HttpOnly=true)
+	SessionOnlyCookie  bool // If true, omits MaxAge/Expires so cookie is cleared when browser closes
 	SameSite           http.SameSite
-	StatelessCookie    bool // If true, stores encrypted session state directly inside an AES-256-GCM cookie
-	BindUserAgent      bool // If true, binds session to client User-Agent header
-	BindIPPrefix       bool // If true, binds session to client /24 (IPv4) or /48 (IPv6) network prefix
-	MaxSessionsPerUser int  // If > 0, evicts oldest session(s) when a user exceeds this concurrent device count
+	StatelessCookie    bool
+	BindUserAgent      bool
+	BindIPPrefix       bool
+	TrustedProxies     []string // Optional CIDR/IP list allowed to supply X-Forwarded-For client IPs
+	MaxSessionsPerUser int
+	MaxSessions        int // Max sessions in default MemoryStore (0 = unlimited)
+	MaxSessionBytes    int // Max byte budget per session (default 64 KiB)
+	MaxKeys            int // Max key count per session (default 256)
+	ConcurrencyPolicy  ConcurrencyPolicy
+	Now                func() time.Time
+	Observer           func(ctx context.Context, evt Event)
+	OnError            func(w http.ResponseWriter, r *http.Request, err error)
 }
 
 // SessionStats reports live operational telemetry from the session Manager.
 type SessionStats struct {
 	CreatedTotal        uint64
+	LoadedTotal         uint64
 	RegeneratedTotal    uint64
 	DestroyedTotal      uint64
 	ExpiredCleanedTotal uint64
 	FingerprintRejects  uint64
+	InvalidCookieTotal  uint64
+	ConflictsTotal      uint64
+	StoreErrorsTotal    uint64
+	CSRFRejectsTotal    uint64
 }
 
 // Manager coordinates session loading, cookie signing/encryption, multi-device limits,
-// client fingerprint verification, expiration, and HTTP middleware.
+// client fingerprint verification, expiration, CSRF verification, and HTTP middleware.
 type Manager struct {
 	store              Store
 	secret             []byte
@@ -1263,20 +1091,37 @@ type Manager struct {
 	cookieCodec        *EncryptedCookieCodec
 	statelessCookie    bool
 	cookieName         string
+	cookiePath         string
+	cookieDomain       string
 	idleTimeout        time.Duration
 	absoluteLifetime   time.Duration
 	touchInterval      time.Duration
 	secureCookie       bool
+	httpOnly           bool
+	sessionOnlyCookie  bool
 	sameSite           http.SameSite
 	bindUserAgent      bool
 	bindIPPrefix       bool
+	trustedNets        []*net.IPNet
+	trustedIPs         []net.IP
 	maxSessionsPerUser int
+	maxSessionBytes    int
+	maxKeys            int
+	concurrencyPolicy  ConcurrencyPolicy
+	nowFn              func() time.Time
+	observer           func(ctx context.Context, evt Event)
+	onError            func(w http.ResponseWriter, r *http.Request, err error)
 
 	createdTotal        atomic.Uint64
+	loadedTotal         atomic.Uint64
 	regeneratedTotal    atomic.Uint64
 	destroyedTotal      atomic.Uint64
 	expiredCleanedTotal atomic.Uint64
 	fingerprintRejects  atomic.Uint64
+	invalidCookieTotal  atomic.Uint64
+	conflictsTotal      atomic.Uint64
+	storeErrorsTotal    atomic.Uint64
+	csrfRejectsTotal    atomic.Uint64
 }
 
 // NewManager creates a session Manager.
@@ -1284,13 +1129,30 @@ func NewManager(opts Options) (*Manager, error) {
 	if len(opts.Secret) < 16 {
 		return nil, errors.New("session: secret must be at least 16 bytes")
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
 	store := opts.Store
 	if store == nil && !opts.StatelessCookie {
-		store = NewMemoryStore()
+		store = NewBoundedMemoryStore(opts.MaxSessions)
 	}
-	cookieName := opts.CookieName
+	switch st := store.(type) {
+	case *MemoryStore:
+		st.nowFn = nowFn
+	case *FileStore:
+		st.setNowFunc(nowFn)
+	case *KVStore:
+		st.nowFn = nowFn
+	}
+
+	cookieName := strings.TrimSpace(opts.CookieName)
 	if cookieName == "" {
 		cookieName = "rawgo_sid"
+	}
+	cookiePath := strings.TrimSpace(opts.CookiePath)
+	if cookiePath == "" {
+		cookiePath = "/"
 	}
 	idle := opts.IdleTimeout
 	if idle <= 0 {
@@ -1300,10 +1162,44 @@ func NewManager(opts Options) (*Manager, error) {
 	if abs <= 0 {
 		abs = 24 * time.Hour
 	}
+	if abs < idle {
+		abs = idle
+	}
 	sameSite := opts.SameSite
 	if sameSite == 0 {
 		sameSite = http.SameSiteLaxMode
 	}
+	maxBytes := opts.MaxSessionBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxSessionBytes
+	}
+	maxKeys := opts.MaxKeys
+	if maxKeys <= 0 {
+		maxKeys = defaultMaxKeys
+	}
+
+	var trustedNets []*net.IPNet
+	var trustedIPs []net.IP
+	for _, rawProxy := range opts.TrustedProxies {
+		rawProxy = strings.TrimSpace(rawProxy)
+		if rawProxy == "" {
+			continue
+		}
+		if strings.Contains(rawProxy, "/") {
+			_, cidr, err := net.ParseCIDR(rawProxy)
+			if err != nil {
+				return nil, fmt.Errorf("session: invalid trusted proxy CIDR %q: %w", rawProxy, err)
+			}
+			trustedNets = append(trustedNets, cidr)
+		} else {
+			ip := net.ParseIP(rawProxy)
+			if ip == nil {
+				return nil, fmt.Errorf("session: invalid trusted proxy IP %q", rawProxy)
+			}
+			trustedIPs = append(trustedIPs, ip)
+		}
+	}
+
 	key := make([]byte, len(opts.Secret))
 	copy(key, opts.Secret)
 	var prevKeys [][]byte
@@ -1326,6 +1222,7 @@ func NewManager(opts Options) (*Manager, error) {
 		if err != nil {
 			return nil, err
 		}
+		codec.nowFn = nowFn
 	}
 
 	return &Manager{
@@ -1335,15 +1232,40 @@ func NewManager(opts Options) (*Manager, error) {
 		cookieCodec:        codec,
 		statelessCookie:    opts.StatelessCookie,
 		cookieName:         cookieName,
+		cookiePath:         cookiePath,
+		cookieDomain:       strings.TrimSpace(opts.CookieDomain),
 		idleTimeout:        idle,
 		absoluteLifetime:   abs,
 		touchInterval:      opts.TouchInterval,
 		secureCookie:       opts.SecureCookie,
+		httpOnly:           !opts.DisableHTTPOnly,
+		sessionOnlyCookie:  opts.SessionOnlyCookie,
 		sameSite:           sameSite,
 		bindUserAgent:      opts.BindUserAgent,
 		bindIPPrefix:       opts.BindIPPrefix,
+		trustedNets:        trustedNets,
+		trustedIPs:         trustedIPs,
 		maxSessionsPerUser: opts.MaxSessionsPerUser,
+		maxSessionBytes:    maxBytes,
+		maxKeys:            maxKeys,
+		concurrencyPolicy:  opts.ConcurrencyPolicy,
+		nowFn:              nowFn,
+		observer:           opts.Observer,
+		onError:            opts.OnError,
 	}, nil
+}
+
+func (m *Manager) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (m *Manager) emit(ctx context.Context, evt Event) {
+	if m.observer != nil {
+		m.observer(ctx, evt)
+	}
 }
 
 // Store returns the underlying session Store.
@@ -1351,14 +1273,19 @@ func (m *Manager) Store() Store {
 	return m.store
 }
 
-// Stats returns a live snapshot of session lifecycle counters.
+// Stats returns a live snapshot of session lifecycle and security counters.
 func (m *Manager) Stats() SessionStats {
 	return SessionStats{
 		CreatedTotal:        m.createdTotal.Load(),
+		LoadedTotal:         m.loadedTotal.Load(),
 		RegeneratedTotal:    m.regeneratedTotal.Load(),
 		DestroyedTotal:      m.destroyedTotal.Load(),
 		ExpiredCleanedTotal: m.expiredCleanedTotal.Load(),
 		FingerprintRejects:  m.fingerprintRejects.Load(),
+		InvalidCookieTotal:  m.invalidCookieTotal.Load(),
+		ConflictsTotal:      m.conflictsTotal.Load(),
+		StoreErrorsTotal:    m.storeErrorsTotal.Load(),
+		CSRFRejectsTotal:    m.csrfRejectsTotal.Load(),
 	}
 }
 
@@ -1378,9 +1305,11 @@ func (m *Manager) StartGC(ctx context.Context, interval time.Duration) {
 			select {
 			case <-ctx.Done():
 				return
-			case now := <-ticker.C:
-				if removed, err := m.store.CleanupExpired(ctx, now.UTC()); err == nil && removed > 0 {
+			case <-ticker.C:
+				now := m.now()
+				if removed, err := m.store.CleanupExpired(ctx, now); err == nil && removed > 0 {
 					m.expiredCleanedTotal.Add(uint64(removed))
+					m.emit(ctx, Event{Kind: EventExpired, At: now})
 				}
 			}
 		}
@@ -1448,7 +1377,6 @@ func (m *Manager) enforceMaxSessionsPerUser(ctx context.Context, userID, current
 	if err != nil || len(sessions) <= m.maxSessionsPerUser {
 		return
 	}
-	// sessions are sorted newest LastActiveAt first; evict oldest beyond maxSessionsPerUser
 	for i := m.maxSessionsPerUser; i < len(sessions); i++ {
 		if sessions[i].ID == currentID {
 			continue
@@ -1460,8 +1388,15 @@ func (m *Manager) enforceMaxSessionsPerUser(ctx context.Context, userID, current
 }
 
 func (m *Manager) computeExpiry(createdAt, now time.Time) time.Time {
+	return m.computeExpiryWithCeiling(createdAt, createdAt.Add(m.absoluteLifetime), now)
+}
+
+func (m *Manager) computeExpiryWithCeiling(createdAt, absCeiling, now time.Time) time.Time {
 	idleExp := now.Add(m.idleTimeout)
-	absExp := createdAt.Add(m.absoluteLifetime)
+	absExp := absCeiling
+	if absExp.IsZero() {
+		absExp = createdAt.Add(m.absoluteLifetime)
+	}
 	if absExp.Before(idleExp) {
 		return absExp
 	}
@@ -1481,6 +1416,9 @@ func (m *Manager) signCookieValue(id string) string {
 }
 
 func (m *Manager) verifyCookieValue(cookieVal string) (string, bool, bool) {
+	if len(cookieVal) > 256 {
+		return "", false, false
+	}
 	dot := strings.IndexByte(cookieVal, '.')
 	if dot <= 0 || dot == len(cookieVal)-1 {
 		return "", false, false
@@ -1502,15 +1440,53 @@ func (m *Manager) verifyCookieValue(cookieVal string) (string, bool, bool) {
 	return "", false, false
 }
 
-func extractClientIP(r *http.Request) string {
+func (m *Manager) isTrustedProxy(rawIP string) bool {
+	if len(m.trustedNets) == 0 && len(m.trustedIPs) == 0 {
+		return false
+	}
+	ip := net.ParseIP(strings.TrimSpace(rawIP))
+	if ip == nil {
+		return false
+	}
+	for _, tip := range m.trustedIPs {
+		if tip.Equal(ip) {
+			return true
+		}
+	}
+	for _, cidr := range m.trustedNets {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) extractClientIP(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
+	peerIP := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(peerIP); err == nil && host != "" {
+		peerIP = host
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	if !m.isTrustedProxy(peerIP) {
+		return peerIP
+	}
+	xff := r.Header.Get("X-Forwarded-For")
+	if xff == "" {
+		return peerIP
+	}
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		cand := strings.TrimSpace(parts[i])
+		if net.ParseIP(cand) == nil {
+			continue
+		}
+		if !m.isTrustedProxy(cand) {
+			return cand
+		}
+	}
+	return peerIP
 }
 
 func ipSubnetPrefix(rawIP string) string {
@@ -1573,7 +1549,7 @@ func (m *Manager) verifyFingerprint(data *Data, r *http.Request) bool {
 	}
 	if m.bindIPPrefix && data.ClientIP != "" {
 		expectedPrefix := ipSubnetPrefix(data.ClientIP)
-		actualPrefix := ipSubnetPrefix(extractClientIP(r))
+		actualPrefix := ipSubnetPrefix(m.extractClientIP(r))
 		if subtle.ConstantTimeCompare([]byte(expectedPrefix), []byte(actualPrefix)) != 1 {
 			return false
 		}
@@ -1586,88 +1562,219 @@ func (m *Manager) newBlankSession(r *http.Request) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
+	now := m.now()
 	var clientIP, ua, devName string
 	if r != nil {
-		clientIP = extractClientIP(r)
+		clientIP = m.extractClientIP(r)
 		ua = strings.TrimSpace(r.UserAgent())
 		if ua != "" {
 			devName = inferDeviceName(ua)
 		}
 	}
+	absExp := now.Add(m.absoluteLifetime)
 	m.createdTotal.Add(1)
+	if r != nil {
+		m.emit(r.Context(), Event{
+			Kind:            EventCreated,
+			SessionIDPrefix: redactIDPrefix(id),
+			ClientIP:        clientIP,
+			At:              now,
+		})
+	}
 	return &Session{
 		manager: m,
 		isNew:   true,
 		data: &Data{
-			ID:           id,
-			Values:       make(map[string]string),
-			ClientIP:     clientIP,
-			UserAgent:    ua,
-			DeviceName:   devName,
-			CreatedAt:    now,
-			LastActiveAt: now,
-			ExpiresAt:    m.computeExpiry(now, now),
+			ID:                id,
+			Values:            make(map[string]string),
+			ClientIP:          clientIP,
+			UserAgent:         ua,
+			DeviceName:        devName,
+			CreatedAt:         now,
+			LastActiveAt:      now,
+			ExpiresAt:         m.computeExpiryWithCeiling(now, absExp, now),
+			AbsoluteExpiresAt: absExp,
+			allowCreate:       true,
+			policy:            m.concurrencyPolicy,
 		},
 	}, nil
 }
 
 // LoadRequest loads an existing valid session from r or initializes a fresh session.
+// If multiple cookies with the configured CookieName are present (e.g. from overlapping
+// paths or domains), LoadRequest evaluates each candidate in order until a valid live
+// session is found. If the backing Store returns ErrStoreUnavailable, that error is
+// returned rather than silently resetting the user's session.
 func (m *Manager) LoadRequest(r *http.Request) (*Session, error) {
-	if ck, err := r.Cookie(m.cookieName); err == nil && ck.Value != "" {
-		if m.statelessCookie && m.cookieCodec != nil {
-			if data, matchedPrimary, err := m.cookieCodec.Decode(m.cookieName, ck.Value); err == nil {
-				now := time.Now().UTC()
-				if now.Before(data.CreatedAt.Add(m.absoluteLifetime)) {
-					if !m.verifyFingerprint(data, r) {
-						m.fingerprintRejects.Add(1)
-						return m.newBlankSession(r)
-					}
-					data.LastActiveAt = now
-					data.ExpiresAt = m.computeExpiry(data.CreatedAt, now)
-					return &Session{
-						manager: m,
-						data:    data,
-						dirty:   !matchedPrimary,
-						isNew:   false,
-					}, nil
-				}
-			}
-			return m.newBlankSession(r)
-		}
-
-		if id, matchedPrimary, ok := m.verifyCookieValue(ck.Value); ok && m.store != nil {
-			if data, err := m.store.Load(r.Context(), id); err == nil {
-				now := time.Now().UTC()
-				absDeadline := data.CreatedAt.Add(m.absoluteLifetime)
-				if now.Before(absDeadline) {
-					if !m.verifyFingerprint(data, r) {
-						m.fingerprintRejects.Add(1)
-						_ = m.store.Delete(r.Context(), id)
-						return m.newBlankSession(r)
-					}
-					prevActive := data.LastActiveAt
-					data.LastActiveAt = now
-					data.ExpiresAt = m.computeExpiry(data.CreatedAt, now)
-					needTouchSave := !matchedPrimary
-					if m.touchInterval > 0 && now.Sub(prevActive) >= m.touchInterval {
-						needTouchSave = true
-					} else if m.touchInterval == 0 {
-						// Preserve legacy touch-on-load persistence when TouchInterval is 0
-						_ = m.store.Save(r.Context(), data)
-					}
-					return &Session{
-						manager: m,
-						data:    data,
-						dirty:   needTouchSave,
-						isNew:   false,
-					}, nil
-				}
-				_ = m.store.Delete(r.Context(), id)
-			}
+	if r == nil {
+		return m.newBlankSession(nil)
+	}
+	now := m.now()
+	var matchingCookies []*http.Cookie
+	for _, ck := range r.Cookies() {
+		if ck.Name == m.cookieName && ck.Value != "" {
+			matchingCookies = append(matchingCookies, ck)
 		}
 	}
+
+	for _, ck := range matchingCookies {
+		if m.statelessCookie && m.cookieCodec != nil {
+			data, matchedPrimary, err := m.cookieCodec.Decode(m.cookieName, ck.Value)
+			if err != nil {
+				m.invalidCookieTotal.Add(1)
+				m.emit(r.Context(), Event{
+					Kind:     EventInvalidCookie,
+					ClientIP: m.extractClientIP(r),
+					Err:      err,
+					At:       now,
+				})
+				continue
+			}
+			absCeiling := data.AbsoluteExpiresAt
+			if absCeiling.IsZero() {
+				absCeiling = data.CreatedAt.Add(m.absoluteLifetime)
+				data.AbsoluteExpiresAt = absCeiling
+			}
+			if !now.Before(absCeiling) {
+				continue
+			}
+			if !m.verifyFingerprint(data, r) {
+				m.fingerprintRejects.Add(1)
+				m.emit(r.Context(), Event{
+					Kind:            EventFingerprintRejected,
+					SessionIDPrefix: redactIDPrefix(data.ID),
+					UserID:          data.UserID,
+					ClientIP:        m.extractClientIP(r),
+					Err:             ErrSessionFingerprintMismatch,
+					At:              now,
+				})
+				continue
+			}
+			baseSnap := cloneData(data)
+			data.LastActiveAt = now
+			data.ExpiresAt = m.computeExpiryWithCeiling(data.CreatedAt, absCeiling, now)
+			data.policy = m.concurrencyPolicy
+			data.base = baseSnap
+			m.loadedTotal.Add(1)
+			m.emit(r.Context(), Event{
+				Kind:            EventLoaded,
+				SessionIDPrefix: redactIDPrefix(data.ID),
+				UserID:          data.UserID,
+				ClientIP:        m.extractClientIP(r),
+				At:              now,
+			})
+			return &Session{
+				manager: m,
+				data:    data,
+				base:    baseSnap,
+				dirty:   !matchedPrimary,
+				isNew:   false,
+			}, nil
+		}
+
+		id, matchedPrimary, ok := m.verifyCookieValue(ck.Value)
+		if !ok {
+			m.invalidCookieTotal.Add(1)
+			m.emit(r.Context(), Event{
+				Kind:     EventInvalidCookie,
+				ClientIP: m.extractClientIP(r),
+				Err:      ErrInvalidSessionID,
+				At:       now,
+			})
+			continue
+		}
+		if m.store == nil {
+			continue
+		}
+		data, err := m.store.Load(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, ErrStoreUnavailable) {
+				m.storeErrorsTotal.Add(1)
+				m.emit(r.Context(), Event{
+					Kind:            EventStoreError,
+					SessionIDPrefix: redactIDPrefix(id),
+					ClientIP:        m.extractClientIP(r),
+					Err:             err,
+					At:              now,
+				})
+				return nil, err
+			}
+			continue
+		}
+		absCeiling := data.AbsoluteExpiresAt
+		if absCeiling.IsZero() {
+			absCeiling = data.CreatedAt.Add(m.absoluteLifetime)
+			data.AbsoluteExpiresAt = absCeiling
+		}
+		if !now.Before(absCeiling) {
+			_ = m.store.Delete(r.Context(), id)
+			continue
+		}
+		if !m.verifyFingerprint(data, r) {
+			m.fingerprintRejects.Add(1)
+			_ = m.store.Delete(r.Context(), id)
+			m.emit(r.Context(), Event{
+				Kind:            EventFingerprintRejected,
+				SessionIDPrefix: redactIDPrefix(id),
+				UserID:          data.UserID,
+				ClientIP:        m.extractClientIP(r),
+				Err:             ErrSessionFingerprintMismatch,
+				At:              now,
+			})
+			continue
+		}
+		baseSnap := cloneData(data)
+		prevActive := data.LastActiveAt
+		data.LastActiveAt = now
+		data.ExpiresAt = m.computeExpiryWithCeiling(data.CreatedAt, absCeiling, now)
+		data.policy = m.concurrencyPolicy
+		data.base = baseSnap
+		needTouchSave := !matchedPrimary
+		if m.touchInterval > 0 && now.Sub(prevActive) >= m.touchInterval {
+			needTouchSave = true
+		} else if m.touchInterval == 0 {
+			if err := m.store.Save(r.Context(), data); err != nil {
+				if errors.Is(err, ErrStoreUnavailable) {
+					m.storeErrorsTotal.Add(1)
+					return nil, err
+				}
+				continue
+			}
+			baseSnap = cloneData(data)
+			data.base = baseSnap
+		}
+		m.loadedTotal.Add(1)
+		m.emit(r.Context(), Event{
+			Kind:            EventLoaded,
+			SessionIDPrefix: redactIDPrefix(id),
+			UserID:          data.UserID,
+			ClientIP:        m.extractClientIP(r),
+			At:              now,
+		})
+		return &Session{
+			manager: m,
+			data:    data,
+			base:    baseSnap,
+			dirty:   needTouchSave,
+			isNew:   false,
+		}, nil
+	}
+
 	return m.newBlankSession(r)
+}
+
+func (m *Manager) writeClearCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     m.cookieName,
+		Value:    "",
+		Path:     m.cookiePath,
+		Domain:   m.cookieDomain,
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0).UTC(),
+		HttpOnly: m.httpOnly,
+		Secure:   m.secureCookie,
+		SameSite: m.sameSite,
+	})
 }
 
 // Commit saves any session changes to the store and writes the Set-Cookie header to w.
@@ -1678,42 +1785,87 @@ func (m *Manager) Commit(ctx context.Context, w http.ResponseWriter, s *Session)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	headersWritten := false
+	if cw, ok := w.(*commitWriter); ok && cw.headersWritten {
+		headersWritten = true
+	}
+
 	if s.destroyed {
-		http.SetCookie(w, &http.Cookie{
-			Name:     m.cookieName,
-			Value:    "",
-			Path:     "/",
-			MaxAge:   -1,
-			HttpOnly: true,
-			Secure:   m.secureCookie,
-			SameSite: m.sameSite,
-		})
+		if headersWritten {
+			s.lastErr = ErrHeaderAlreadyWritten
+			return ErrHeaderAlreadyWritten
+		}
+		m.writeClearCookie(w)
 		s.dirty = false
 		return nil
 	}
 
 	if !s.dirty && s.isNew {
-		// Avoid creating empty session files/cookies for anonymous untouched requests
 		return nil
 	}
-
 	if !s.dirty && !s.isNew {
 		return nil
 	}
 
-	now := time.Now().UTC()
+	needsSetCookie := s.isNew || s.idRotated || m.statelessCookie || !s.dirty
+	if headersWritten && (s.isNew || s.idRotated || m.statelessCookie) {
+		s.lastErr = ErrHeaderAlreadyWritten
+		return ErrHeaderAlreadyWritten
+	}
+	_ = needsSetCookie
+
+	now := m.now()
 	s.data.LastActiveAt = now
-	s.data.ExpiresAt = m.computeExpiry(s.data.CreatedAt, now)
+	if s.data.AbsoluteExpiresAt.IsZero() {
+		s.data.AbsoluteExpiresAt = s.data.CreatedAt.Add(m.absoluteLifetime)
+	}
+	s.data.ExpiresAt = m.computeExpiryWithCeiling(s.data.CreatedAt, s.data.AbsoluteExpiresAt, now)
+	s.data.policy = m.concurrencyPolicy
+	s.data.base = s.base
+	if s.isNew {
+		s.data.allowCreate = true
+	} else {
+		s.data.allowCreate = false
+	}
 
 	var cookieValue string
 	if m.statelessCookie && m.cookieCodec != nil {
 		encVal, err := m.cookieCodec.Encode(m.cookieName, s.data)
 		if err != nil {
+			s.lastErr = err
 			return err
 		}
 		cookieValue = encVal
 	} else {
 		if err := m.store.Save(ctx, s.data); err != nil {
+			s.lastErr = err
+			if errors.Is(err, ErrSessionRevoked) {
+				if !headersWritten {
+					m.writeClearCookie(w)
+				}
+				return err
+			}
+			if errors.Is(err, ErrSessionConflict) {
+				m.conflictsTotal.Add(1)
+				m.emit(ctx, Event{
+					Kind:            EventConflict,
+					SessionIDPrefix: redactIDPrefix(s.data.ID),
+					UserID:          s.data.UserID,
+					Err:             err,
+					At:              now,
+				})
+				return err
+			}
+			if errors.Is(err, ErrStoreUnavailable) {
+				m.storeErrorsTotal.Add(1)
+				m.emit(ctx, Event{
+					Kind:            EventStoreError,
+					SessionIDPrefix: redactIDPrefix(s.data.ID),
+					UserID:          s.data.UserID,
+					Err:             err,
+					At:              now,
+				})
+			}
 			return err
 		}
 		if s.data.UserID != "" && m.maxSessionsPerUser > 0 {
@@ -1722,54 +1874,75 @@ func (m *Manager) Commit(ctx context.Context, w http.ResponseWriter, s *Session)
 		cookieValue = m.signCookieValue(s.data.ID)
 	}
 
-	maxAge := int(time.Until(s.data.ExpiresAt).Seconds())
-	if maxAge < 1 {
-		maxAge = 1
+	if !headersWritten {
+		ck := &http.Cookie{
+			Name:     m.cookieName,
+			Value:    cookieValue,
+			Path:     m.cookiePath,
+			Domain:   m.cookieDomain,
+			HttpOnly: m.httpOnly,
+			Secure:   m.secureCookie,
+			SameSite: m.sameSite,
+		}
+		if !m.sessionOnlyCookie {
+			maxAge := int(s.data.ExpiresAt.Sub(now).Seconds())
+			if maxAge < 1 {
+				maxAge = 1
+			}
+			ck.MaxAge = maxAge
+			ck.Expires = s.data.ExpiresAt
+		}
+		http.SetCookie(w, ck)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     m.cookieName,
-		Value:    cookieValue,
-		Path:     "/",
-		MaxAge:   maxAge,
-		HttpOnly: true,
-		Secure:   m.secureCookie,
-		SameSite: m.sameSite,
-	})
+	s.base = cloneData(s.data)
 	s.dirty = false
 	s.isNew = false
+	s.idRotated = false
 	return nil
 }
 
 type commitWriter struct {
 	http.ResponseWriter
-	ctx       context.Context
-	manager   *Manager
-	session   *Session
-	committed bool
+	ctx            context.Context
+	manager        *Manager
+	session        *Session
+	committed      bool
+	headersWritten bool
 }
 
-func (cw *commitWriter) commitOnce() {
+func (cw *commitWriter) commitBeforeHeaders() {
 	if !cw.committed {
 		cw.committed = true
 		_ = cw.manager.Commit(cw.ctx, cw.ResponseWriter, cw.session)
 	}
+	cw.headersWritten = true
 }
 
 func (cw *commitWriter) WriteHeader(code int) {
-	cw.commitOnce()
+	cw.commitBeforeHeaders()
 	cw.ResponseWriter.WriteHeader(code)
 }
 
 func (cw *commitWriter) Write(b []byte) (int, error) {
-	cw.commitOnce()
+	cw.commitBeforeHeaders()
 	return cw.ResponseWriter.Write(b)
 }
 
 func (cw *commitWriter) Flush() {
-	cw.commitOnce()
+	cw.commitBeforeHeaders()
 	if f, ok := cw.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
+		return
 	}
+	_ = http.NewResponseController(cw.ResponseWriter).Flush()
+}
+
+func (cw *commitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	cw.commitBeforeHeaders()
+	if h, ok := cw.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return http.NewResponseController(cw.ResponseWriter).Hijack()
 }
 
 func (cw *commitWriter) Unwrap() http.ResponseWriter {
@@ -1777,11 +1950,15 @@ func (cw *commitWriter) Unwrap() http.ResponseWriter {
 }
 
 // Middleware loads the session for each request and automatically commits any changes
-// before response headers are sent.
+// before response headers are sent (and persists post-header server-side updates on return).
 func (m *Manager) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, err := m.LoadRequest(r)
 		if err != nil {
+			if m.onError != nil {
+				m.onError(w, r, err)
+				return
+			}
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
@@ -1793,8 +1970,73 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			session:        sess,
 		}
 		next.ServeHTTP(cw, r.WithContext(ctx))
-		cw.commitOnce()
+		if !cw.committed {
+			cw.committed = true
+			if err := m.Commit(ctx, cw.ResponseWriter, sess); err != nil && m.onError != nil {
+				m.onError(cw.ResponseWriter, r, err)
+			}
+		} else if sess.IsDirty() {
+			// Handler modified session after headers were already flushed
+			if err := m.Commit(ctx, cw, sess); err != nil && m.onError != nil {
+				m.onError(cw.ResponseWriter, r, err)
+			}
+		}
 	})
+}
+
+// CSRFMiddleware enforces session-bound BREACH-resistant CSRF token validation on
+// state-changing HTTP methods (POST, PUT, PATCH, DELETE). Safe methods (GET, HEAD,
+// OPTIONS, TRACE) pass through. Tokens may be supplied via the X-CSRF-Token header,
+// X-XSRF-Token header, or _csrf form parameter.
+func (m *Manager) CSRFMiddleware(onError http.HandlerFunc) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sess := FromContext(r.Context())
+			if sess == nil {
+				var err error
+				sess, err = m.LoadRequest(r)
+				if err != nil {
+					http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+					return
+				}
+				r = r.WithContext(WithSession(r.Context(), sess))
+			}
+
+			switch r.Method {
+			case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			candidate := strings.TrimSpace(r.Header.Get("X-CSRF-Token"))
+			if candidate == "" {
+				candidate = strings.TrimSpace(r.Header.Get("X-XSRF-Token"))
+			}
+			if candidate == "" {
+				_ = r.ParseForm()
+				candidate = strings.TrimSpace(r.FormValue("_csrf"))
+			}
+
+			if !sess.VerifyCSRFToken(candidate) {
+				m.csrfRejectsTotal.Add(1)
+				m.emit(r.Context(), Event{
+					Kind:            EventCSRFRejected,
+					SessionIDPrefix: redactIDPrefix(sess.ID()),
+					UserID:          sess.UserID(),
+					ClientIP:        m.extractClientIP(r),
+					Err:             ErrInvalidCSRFToken,
+					At:              m.now(),
+				})
+				if onError != nil {
+					onError(w, r)
+					return
+				}
+				http.Error(w, "Forbidden: invalid or missing CSRF token", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // RequireRecentAuthMiddleware enforces that the current session has been authenticated within maxAge

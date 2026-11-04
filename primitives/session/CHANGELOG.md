@@ -1,0 +1,21 @@
+# Changelog (`rawgo-session`)
+
+## v0.2.0 — Production & Publication Readiness Upgrade
+
+### Security & Correctness Fixes
+- **Prevented Zombie Session Resurrection**: Added monotonic `Data.Version`, load-time base snapshots, and bounded revocation tombstones across `MemoryStore`, `FileStore`, and `KVStore`. Stale concurrent requests can no longer resurrect a session after `Destroy`, `Regenerate`, or `DestroyUserSessions` (`ErrSessionRevoked`).
+- **Fixed `Regenerate` Lifetime Extension Bug**: `Regenerate` and `Migrate` now preserve the original `CreatedAt` and `AbsoluteExpiresAt` ceiling so repeated ID rotations cannot extend `AbsoluteLifetime` indefinitely.
+- **Cross-Process `FileStore` Coherency**: `FileStore` now uses unique atomic temporary files (`sess_<id>.json.<rand>.tmp`), checks `os.Stat` modification times and `.tomb` tombstone files on `Load`/`Save`, and scans disk on `ListByUser`/`DeleteByUser`.
+- **Distinct Backend Outage Errors (`ContextKVBackend` & `ErrStoreUnavailable`)**: Added `ContextKVBackend` (`GetContext`, `SetContext`, `DelContext`) and `NewContextKVStore` so storage/network failures surface `ErrStoreUnavailable` instead of silently appearing as missing sessions or successful logouts.
+- **Trusted Proxy IP Extraction**: Added `Options.TrustedProxies` CIDR/IP allowlist for `X-Forwarded-For` parsing when `BindIPPrefix` is enabled.
+- **Session-Bound BREACH-Resistant CSRF**: Added `Session.CSRFToken()`, `Session.VerifyCSRFToken()`, and `Manager.CSRFMiddleware()`.
+
+### Features & Ergonomics
+- Added `NewBoundedMemoryStore(maxSessions)`, `Options.MaxSessions`, `Options.MaxSessionBytes` (default 64 KiB), and `Options.MaxKeys` (default 256) with `ErrSessionTooLarge`.
+- Added lifecycle transitions `Session.Clear()`, `Session.Migrate(ctx, destroyOld)`, `Session.RegenerateClean(ctx)`, `Session.Reset(ctx)`, and `Session.Save(ctx, w)`.
+- Added `ConcurrencyPolicy` (`ConcurrencyLastWriteWins` with delta rebasing vs `ConcurrencyStrictVersion` returning `ErrSessionConflict`).
+- Added `http.Hijacker` support and post-header mutation detection (`ErrHeaderAlreadyWritten`) on `Middleware`'s response writer wrapper.
+- Added safe credential redaction on `Session.String()`, `Session.GoString()`, `Data.String()`, `Data.GoString()`, and `Event`.
+
+## v0.1.0 — Initial Release
+- Initial 32-shard `MemoryStore`, `FileStore`, `KVStore`, `EncryptedCookieCodec`, generic typed accessors (`GetTyped`, `SetTyped`, `PullTyped`, `RememberTyped`), flash bags, multi-device session listing, fingerprint binding, and step-up auth middleware.
