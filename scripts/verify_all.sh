@@ -1,6 +1,6 @@
 #!/bin/sh
 # verify_all.sh — Runs go vet, go test -race, and rawgo verify-deps across
-# all 26 standalone primitives, mvc, and all 18 reference applications.
+# all 26 standalone primitives, mvc, and all 19 reference applications.
 
 set -eu
 
@@ -53,6 +53,7 @@ for mod in \
   examples/access-showcase \
   examples/faker-showcase \
   examples/fs-showcase \
+  examples/mail-showcase \
   examples/opsboard
 do
   echo "--> Verifying $mod"
@@ -69,4 +70,4 @@ echo "--> Running rawgo verify-deps auditor"
   GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root "$ROOT_DIR"
 )
 
-echo "=== All 45 RawGo modules passed vet, race tests, and dependency audits ==="
+echo "=== All 46 RawGo modules passed vet, race tests, and dependency audits ==="

@@ -14,7 +14,7 @@ require (
 	rawgo.local/primitives/hash v0.1.0
 	rawgo.local/primitives/jwt v0.1.0
 	rawgo.local/primitives/live v0.1.0
-	rawgo.local/primitives/mail v0.1.0
+	rawgo.local/primitives/mail v0.2.0
 	rawgo.local/primitives/notify v0.1.0
 	rawgo.local/primitives/observe v0.1.0
 	rawgo.local/primitives/queue v0.1.0

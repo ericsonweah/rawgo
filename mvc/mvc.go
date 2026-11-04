@@ -64,7 +64,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -180,6 +180,9 @@ type App struct {
 	Live          *realtime.LiveHub
 	LiveEngine    *live.Engine
 	Mailer        *mail.SMTPClient
+	MailTemplates *mail.TemplateRegistry
+	MailQueue     *mail.MailQueue
+	MailCapture   *mail.MemoryTransport
 	Notifications *notify.Dispatcher
 	Storage       *storage.Storage
 
@@ -1163,6 +1166,24 @@ func New(opts Options) (*App, error) {
 	}
 	app.AuthBridge = NewMVCSessionBridge(sessMgr)
 	app.configureStorageIntegration()
+	if err := app.configureMailIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	notifier.RegisterChannel(notify.ChannelFunc{
+		ChannelName: "mail",
+		Fn: func(ctx context.Context, n notify.Notification) error {
+			if strings.TrimSpace(n.RecipientAddress) == "" {
+				return errors.New("recipient email address is required for mail channel")
+			}
+			return app.Mailer.Send(ctx, mail.Message{
+				From:     fromAddr,
+				To:       []string{n.RecipientAddress},
+				Subject:  n.Title,
+				TextBody: n.Body,
+			})
+		},
+	})
 
 	app.wireEventDrivenTelemetry()
 
@@ -1569,6 +1590,10 @@ func (app *App) Start(ctx context.Context) error {
 	if workers > 0 {
 		app.Queue.StartWorkers(bgCtx, workers)
 	}
+	if app.MailQueue != nil {
+		_, _ = app.MailQueue.Recover()
+		app.MailQueue.Start(bgCtx)
+	}
 	app.Events.StartAsyncWorkers(2, 128)
 	app.Scheduler.Start(bgCtx, 50*time.Millisecond)
 	app.started = true
@@ -1594,6 +1619,16 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if err := app.Queue.Shutdown(ctx); err != nil {
 		errs = append(errs, err)
+	}
+	if app.MailQueue != nil {
+		if err := app.MailQueue.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Mailer != nil {
+		if err := app.Mailer.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if err := app.Events.ShutdownAsyncWorkers(ctx); err != nil {
 		errs = append(errs, err)

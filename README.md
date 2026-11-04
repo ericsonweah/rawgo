@@ -51,7 +51,7 @@ RawGo/
 │   ├── event/        # Priority-ordered sync/async event bus with lifecycle management
 │   ├── realtime/     # Native SSE broker, RFC 6455 WebSockets & legacy LiveHub compatibility
 │   ├── live/         # Standalone server-driven Live Components, vanilla JS/CSS morpher, WS/SSE/HTTP/Form transports
-│   ├── mail/         # RFC 5322/MIME composer, native SMTP client & local SMTP test server fixture
+│   ├── mail/         # RFC 5322/MIME composer, DKIM Ed25519/RSA, pooled ESMTP+STARTTLS/AUTH, MailQueue & DSN bounces
 │   ├── notify/       # Multi-channel notification dispatcher & durable per-user notification inbox
 │   └── storage/      # Multi-disk VFS, symlink-safe LocalDisk, CAS, AES-GCM, QuotaDisk, VersionedDisk, SyncDisk & S3 SigV4
 ├── frontend/
@@ -75,6 +75,7 @@ RawGo/
     ├── access-showcase/      # Standalone rawgo-access scoped RBAC, ownership, ReBAC folder hierarchy, collection filtering & job guards
     ├── faker-showcase/       # Standalone rawgo-faker deterministic profiles, parallel Factory[T], relational dataset & CSV/JSONL streaming
     ├── fs-showcase/          # Standalone rawgo-fs LocalDisk, CASDisk, EncryptedDisk, QuotaDisk, VersionedDisk, SyncDisk & S3 SigV4 showcase
+    ├── mail-showcase/        # Standalone rawgo-mail templates, DKIM Ed25519, pooled STARTTLS ESMTP, MailQueue & DSN bounces showcase
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 
