@@ -64,7 +64,8 @@ RawGo/
 │   ├── storage/      # Multi-disk VFS, symlink-safe LocalDisk, CAS, AES-GCM, QuotaDisk, VersionedDisk, SyncDisk & S3 SigV4
 │   ├── microservice/ # Distributed services: contracts, discovery, LB, circuit breaker, bulkhead, mTLS/HMAC, EventBroker & Sagas
 │   ├── phone/        # International E.164/numbering-plan intelligence (52 regions), validation, formatting, OTP & SMS/Voice
-│   └── payment/      # Standalone payment & billing engine: exact Money (28 ISO currencies), Stripe/PayPal/Deterministic, webhooks, subscriptions & reconciliation
+│   ├── payment/      # Standalone payment & billing engine: exact Money (28 ISO currencies), Stripe/PayPal/Deterministic, webhooks, subscriptions & reconciliation
+│   └── pm/           # Standalone OS process manager & supervisor: 11-state lifecycle, DAG startup, probes, backoff/crash-loop guard, log rotation & control plane
 ├── frontend/
 │   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
 ├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
@@ -100,6 +101,7 @@ RawGo/
     ├── ws-showcase/          # Standalone rawgo-ws RFC 6455 & RFC 7692 server/client, bidirectional RPC, rooms, presence & browser JS client showcase
     ├── security-showcase/    # Standalone rawgo-security CSP nonces, BREACH CSRF, CORS, sharded rate/concurrency limits, webhooks, SSRF & upload guards
     ├── payment-showcase/     # Standalone rawgo-payment exact Money allocation, manual/partial capture, uncertain outcome reconciliation, webhooks & subscriptions
+    ├── pm-showcase/          # Standalone rawgo-pm multi-wave dependency DAG, dynamic scaling, rolling restart, live SIGHUP reload & authenticated control plane
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

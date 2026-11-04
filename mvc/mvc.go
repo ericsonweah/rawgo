@@ -38,6 +38,7 @@ import (
 	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/payment"
 	"rawgo.local/primitives/phone"
+	"rawgo.local/primitives/pm"
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/rawmongo"
 	"rawgo.local/primitives/realtime"
@@ -68,7 +69,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
 		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "http", "tcp", "udp", "ws", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
-		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone", "payment",
+		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone", "payment", "pm",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -222,8 +223,9 @@ type App struct {
 	TCPServer           *rawtcp.Server
 	UDPServer           *rawudp.Server
 	WSServer            *rawws.Server
-	Payment             *payment.Engine
+	Payment              *payment.Engine
 	PaymentDeterministic *payment.DeterministicProvider
+	ProcessManager       *pm.Supervisor
 
 	localServicesMu   sync.RWMutex
 	localServices     map[string]*microservice.Service
@@ -1259,6 +1261,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configurePMIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1802,6 +1808,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.UDPServer != nil {
 		if err := app.UDPServer.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.ProcessManager != nil {
+		if err := app.ProcessManager.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

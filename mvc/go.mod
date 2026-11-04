@@ -24,6 +24,7 @@ require (
 	rawgo.local/primitives/observe v0.1.0
 	rawgo.local/primitives/payment v0.1.0
 	rawgo.local/primitives/phone v0.2.0
+	rawgo.local/primitives/pm v0.1.0
 	rawgo.local/primitives/queue v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
@@ -64,6 +65,7 @@ replace (
 	rawgo.local/primitives/observe => ../primitives/observe
 	rawgo.local/primitives/payment => ../primitives/payment
 	rawgo.local/primitives/phone => ../primitives/phone
+	rawgo.local/primitives/pm => ../primitives/pm
 	rawgo.local/primitives/queue => ../primitives/queue
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
