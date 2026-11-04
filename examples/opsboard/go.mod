@@ -38,6 +38,7 @@ require (
 	rawgo.local/primitives/tcp v0.2.0
 	rawgo.local/primitives/validation v0.2.0
 	rawgo.local/primitives/view v0.1.0
+	rawgo.local/primitives/ws v0.2.0
 )
 
 replace (
@@ -76,4 +77,5 @@ replace (
 	rawgo.local/primitives/tcp => ../../primitives/tcp
 	rawgo.local/primitives/validation => ../../primitives/validation
 	rawgo.local/primitives/view => ../../primitives/view
+	rawgo.local/primitives/ws => ../../primitives/ws
 )
