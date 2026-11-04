@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 33 standalone primitives.
+// composed directly from the public APIs of RawGo's 34 standalone primitives.
 package mvc
 
 import (
@@ -49,6 +49,7 @@ import (
 	"rawgo.local/primitives/storage"
 	"rawgo.local/primitives/store"
 	"rawgo.local/primitives/support"
+	"rawgo.local/primitives/tcp"
 	"rawgo.local/primitives/validation"
 	"rawgo.local/primitives/view"
 )
@@ -63,14 +64,14 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "http", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "http", "tcp", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "tcp" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -205,6 +206,7 @@ type App struct {
 	SupportSingleflight *support.Group[string, any]
 	CICD                *cicd.Engine
 	HTTPServer          *rawhttp.Server
+	TCPServer           *rawtcp.Server
 
 	localServicesMu   sync.RWMutex
 	localServices     map[string]*microservice.Service
@@ -1220,6 +1222,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureTCPIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1738,6 +1744,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.TCPRouter != nil {
 		if err := app.TCPRouter.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.TCPServer != nil {
+		if err := app.TCPServer.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

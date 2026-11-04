@@ -37,6 +37,7 @@ RawGo/
 │   ├── helpers/      # Ergonomic strings/tokenization, overflow-safe math & Welford stats, business-day time, slice diff & URL/path helpers
 │   ├── cicd/         # CI/CD DAG planner, matrix builds, approval gates, SHA-256 artifacts, SLSA provenance & Canary/Blue-Green rollback
 │   ├── http/         # Standalone HTTP/1.1 & HTTP/2 server, dynamic TLS/mTLS, radix routing, strict JSON, CORS, uploads, SSE & metrics
+│   ├── tcp/          # Standalone TCP server & pooled multiplexed client, Envelope v1 wire protocol, TLS/mTLS, slow-peer defense & replay safety
 │   ├── security/     # PBKDF2 hashing, AES-GCM, CSRF, security headers, rate limit, AuthN/AuthZ
 │   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
 │   ├── router/       # Polymorphic HTTP/WS/TCP/UDP router: ServeMux interop, Laravel MVC, RFC 6455 WS, framed TCP & pooled UDP
@@ -91,6 +92,7 @@ RawGo/
     ├── helpers-showcase/     # Standalone rawgo-helpers checked math, Welford stats, business days, URL redaction & safe paths showcase
     ├── cicd-showcase/        # Standalone rawgo-cicd matrix DAG, webhook HMAC verification, SHA-256 artifacts & SLSA provenance showcase
     ├── http-showcase/        # Standalone rawgo-http server, strict JSON API, safe HTML, CORS, multipart uploads, SSE & graceful drain showcase
+    ├── tcp-showcase/         # Standalone rawgo-tcp raw stream, Envelope v1 multiplexed RPC, mTLS authz, uncertain outcome & binary opcode showcase
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 
