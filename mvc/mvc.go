@@ -36,6 +36,7 @@ import (
 	"rawgo.local/primitives/monitor"
 	"rawgo.local/primitives/notify"
 	"rawgo.local/primitives/observe"
+	"rawgo.local/primitives/payment"
 	"rawgo.local/primitives/phone"
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/rawmongo"
@@ -67,12 +68,12 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
 		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "http", "tcp", "udp", "ws", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
-		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone",
+		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone", "payment",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" {
 			ver = "v0.2.0"
 		} else if n == "tcp" {
 			ver = "v0.3.0"
@@ -221,6 +222,8 @@ type App struct {
 	TCPServer           *rawtcp.Server
 	UDPServer           *rawudp.Server
 	WSServer            *rawws.Server
+	Payment             *payment.Engine
+	PaymentDeterministic *payment.DeterministicProvider
 
 	localServicesMu   sync.RWMutex
 	localServices     map[string]*microservice.Service
@@ -1252,6 +1255,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configurePaymentIntegration([][]byte{secretBytes}, prevSecretBytes); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1286,6 +1293,11 @@ func New(opts Options) (*App, error) {
 	rt.Use(func(next http.Handler) http.Handler {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if (strings.HasPrefix(r.URL.Path, "/webhooks/") || strings.HasPrefix(r.URL.Path, "/api/webhooks/")) &&
+				(r.Header.Get("X-Payment-Signature") != "" || r.Header.Get("Stripe-Signature") != "" || r.Header.Get("X-PayPal-Signature") != "") {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if r.Header.Get(DefaultWebhookHeader) != "" &&
 				(strings.HasPrefix(r.URL.Path, "/webhooks/") || strings.HasPrefix(r.URL.Path, "/api/webhooks/")) {
 				if _, err := app.VerifyWebhookRequest(r, DefaultWebhookHeader, time.Now().UTC()); err == nil {

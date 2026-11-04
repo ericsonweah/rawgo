@@ -63,7 +63,8 @@ RawGo/
 │   ├── notify/       # Multi-channel notification dispatcher & durable per-user notification inbox
 │   ├── storage/      # Multi-disk VFS, symlink-safe LocalDisk, CAS, AES-GCM, QuotaDisk, VersionedDisk, SyncDisk & S3 SigV4
 │   ├── microservice/ # Distributed services: contracts, discovery, LB, circuit breaker, bulkhead, mTLS/HMAC, EventBroker & Sagas
-│   └── phone/        # International E.164/numbering-plan intelligence (52 regions), validation, formatting, OTP & SMS/Voice
+│   ├── phone/        # International E.164/numbering-plan intelligence (52 regions), validation, formatting, OTP & SMS/Voice
+│   └── payment/      # Standalone payment & billing engine: exact Money (28 ISO currencies), Stripe/PayPal/Deterministic, webhooks, subscriptions & reconciliation
 ├── frontend/
 │   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
 ├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
@@ -98,6 +99,7 @@ RawGo/
     ├── udp-showcase/         # Standalone rawgo-udp raw & Envelope v1 datagrams, cookie challenge, anti-amplification, fragmentation & discovery showcase
     ├── ws-showcase/          # Standalone rawgo-ws RFC 6455 & RFC 7692 server/client, bidirectional RPC, rooms, presence & browser JS client showcase
     ├── security-showcase/    # Standalone rawgo-security CSP nonces, BREACH CSRF, CORS, sharded rate/concurrency limits, webhooks, SSRF & upload guards
+    ├── payment-showcase/     # Standalone rawgo-payment exact Money allocation, manual/partial capture, uncertain outcome reconciliation, webhooks & subscriptions
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 
