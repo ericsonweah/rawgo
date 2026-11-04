@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 24 standalone primitives.
+// composed directly from the public APIs of RawGo's 25 standalone primitives.
 package mvc
 
 import (
@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"rawgo.local/primitives/access"
 	"rawgo.local/primitives/auth"
 	"rawgo.local/primitives/cache"
 	"rawgo.local/primitives/config"
@@ -55,14 +56,14 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "auth", "observe", "validation", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "observe", "validation", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" {
+		if n == "auth" || n == "access" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -146,6 +147,8 @@ type App struct {
 	CSRF          *security.CSRFProtector
 	RateLimiter   *security.RateLimiter
 	Gate          *security.Gate
+	Access        *access.Engine
+	AccessGuard   *access.OperationGuard
 	Auth          *auth.Authenticator
 	AuthGate      *auth.Gate
 	AuthBridge    auth.SessionBridge
@@ -1049,6 +1052,44 @@ func New(opts Options) (*App, error) {
 	authGate := auth.NewGate()
 	authGate.GrantRolePermissions("admin", "*")
 
+	// Standalone rawgo-access primitive (rawgo.local/primitives/access) composed via its public API
+	accessEngine := access.NewEngine(access.Config{
+		Store:          access.NewMemoryStore(),
+		SuperAdminRole: "admin",
+		EnableCache:    true,
+		CacheTTL:       5 * time.Minute,
+		AuditHook: func(ctx context.Context, dec access.Decision) {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			metrics.Counter("rawgo_access_decisions_total").Inc()
+			if !dec.Allowed {
+				metrics.Counter("rawgo_access_denied_total").Inc()
+			}
+			meta := map[string]any{
+				"allowed":       dec.Allowed,
+				"effect":        string(dec.Effect),
+				"reason":        string(dec.Reason),
+				"matched_rule":  dec.MatchedRule,
+				"subject_id":    dec.SubjectID,
+				"action":        dec.Action,
+				"resource_type": dec.ResourceType,
+				"resource_id":   dec.ResourceID,
+				"tenant_id":     dec.TenantID,
+				"scope":         dec.Scope,
+				"cached":        dec.Cached,
+				"policy_epoch":  dec.PolicyEpoch,
+			}
+			_ = events.Publish(ctx, event.Event{
+				Name:     "access.decision",
+				Source:   "access",
+				Payload:  meta,
+				Metadata: meta,
+			})
+		},
+	})
+	accessGuard := access.NewOperationGuard(accessEngine)
+
 	app := &App{
 		DotEnv:               loadedEnv,
 		DotEnvApplied:        appliedEnv,
@@ -1072,6 +1113,8 @@ func New(opts Options) (*App, error) {
 		CSRF:                 csrf,
 		RateLimiter:          limiter,
 		Gate:                 gate,
+		Access:               accessEngine,
+		AccessGuard:          accessGuard,
 		Auth:                 authSvc,
 		AuthGate:             authGate,
 		AuthInbox:            authInbox,

@@ -291,7 +291,7 @@ func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Audit mvc and examples if present (allowing rawgo.local/* first-party modules only)
-	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/config-showcase", "examples/bson-showcase", "examples/rawmongo-showcase", "examples/hash-showcase", "examples/opsboard"} {
+	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/config-showcase", "examples/bson-showcase", "examples/rawmongo-showcase", "examples/hash-showcase", "examples/jwt-showcase", "examples/session-showcase", "examples/auth-showcase", "examples/access-showcase", "examples/opsboard"} {
 		p := filepath.Join(absRoot, rel)
 		if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
 			if err := auditModuleDeps(p, true); err != nil {
