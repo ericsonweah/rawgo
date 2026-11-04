@@ -26,6 +26,7 @@ import (
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/dotenv"
 	"rawgo.local/primitives/hash"
+	"rawgo.local/primitives/jwt"
 	"rawgo.local/primitives/rawmongo"
 	"rawgo.local/primitives/security"
 )
@@ -64,6 +65,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdMongoPing(args[1:], stdout, stderr)
 	case "hash-manifest":
 		return cmdHashManifest(args[1:], stdout, stderr)
+	case "jwt-inspect":
+		return cmdJWTInspect(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
@@ -93,6 +96,7 @@ Commands:
   bson-inspect   Validate and convert .bson streams <-> Canonical/Relaxed Extended JSON v2 (--in <file>)
   mongo-ping     Verify MongoDB wire handshake, SCRAM-SHA-256 auth & ping (--uri <uri> or --self-test)
   hash-manifest  Generate deterministic cryptographic file integrity manifest (--dir <path> --alg <alg>)
+  jwt-inspect    Decode and inspect a compact JWT's JOSE header and claims (--token <jwt>)
   verify-deps    Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit          Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
   scaffold       Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
@@ -696,5 +700,37 @@ func cmdHashManifest(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "# TreeDigest: %s (%d files)\n", manifest.TreeDigest.Prefixed(), len(manifest.Entries))
 	_, _ = io.WriteString(stdout, manifest.FormatChecksums())
+	return 0
+}
+
+func cmdJWTInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("jwt-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	tokenFlag := fs.String("token", "", "Compact JWT string to inspect")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rawTok := strings.TrimSpace(*tokenFlag)
+	if rawTok == "" && fs.NArg() > 0 {
+		rawTok = strings.TrimSpace(fs.Arg(0))
+	}
+	if rawTok == "" {
+		fmt.Fprintln(stderr, "jwt-inspect error: --token <jwt> is required")
+		return 2
+	}
+	inspected, err := jwt.InspectUnverified[map[string]any](rawTok)
+	if err != nil {
+		fmt.Fprintf(stderr, "jwt-inspect FAILED: %v\n", err)
+		return 1
+	}
+	out := map[string]any{
+		"verified": false,
+		"warning":  "UNVERIFIED TOKEN: signature and temporal claims have not been verified",
+		"header":   inspected.UnverifiedHeader(),
+		"claims":   inspected.UnverifiedClaims(),
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(out)
 	return 0
 }

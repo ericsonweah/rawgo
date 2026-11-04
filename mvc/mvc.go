@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 22 standalone primitives.
+// composed directly from the public APIs of RawGo's 23 standalone primitives.
 package mvc
 
 import (
@@ -25,6 +25,7 @@ import (
 	"rawgo.local/primitives/dotenv"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/hash"
+	"rawgo.local/primitives/jwt"
 	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/mail"
 	"rawgo.local/primitives/notify"
@@ -53,7 +54,7 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "observe", "validation", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "observe", "validation", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage",
 	}
@@ -128,10 +129,14 @@ type App struct {
 	Hasher        *security.PasswordHasher
 	Passwords     *hash.PasswordManager
 	KeyHierarchy  *hash.KeyHierarchy
-	WebhookSigner *hash.WebhookSigner
-	TokenSigner   *security.TokenSigner
-	JWT           *security.JWTManager
-	AESCipher     *security.AESCipher
+	WebhookSigner    *hash.WebhookSigner
+	TokenSigner      *security.TokenSigner
+	JWT              *security.JWTManager
+	JWTService       *jwt.Manager
+	JWTKeyRing       *jwt.KeyRing
+	JWTRevocations   *jwt.MemoryRevocationList
+	JWTReuseDetector *jwt.RefreshReuseDetector
+	AESCipher        *security.AESCipher
 	TOTP          *security.TOTPManager
 	CSRF          *security.CSRFProtector
 	RateLimiter   *security.RateLimiter
@@ -399,6 +404,39 @@ func New(opts Options) (*App, error) {
 		Issuer:     cfg.String("APP_NAME", "rawgo.local"),
 		AccessTTL:  15 * time.Minute,
 		RefreshTTL: 7 * 24 * time.Hour,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Standalone rawgo-jwt primitive (rawgo.local/primitives/jwt) composed via its public API.
+	rawPrimaryJWTKey, err := jwt.NewHMACKey("mvc-primary", jwt.HS256, jwtKeySecret)
+	if err != nil {
+		return nil, err
+	}
+	var rawFallbackJWTKeys []*jwt.Key
+	for i, ps := range prevSecretBytes {
+		if pkSecret, err := security.DeriveKey(ps, "rawgo-mvc-jwt-hs256", 32); err == nil {
+			if fk, err := jwt.NewHMACKey(fmt.Sprintf("mvc-prev-%d", i+1), jwt.HS256, pkSecret); err == nil {
+				rawFallbackJWTKeys = append(rawFallbackJWTKeys, fk)
+			}
+		}
+	}
+	rawJWTKeyRing, err := jwt.NewKeyRing(rawPrimaryJWTKey, rawFallbackJWTKeys...)
+	if err != nil {
+		return nil, err
+	}
+	rawJWTRevocations := jwt.NewMemoryRevocationList()
+	rawJWTReuseDetector := jwt.NewRefreshReuseDetector()
+	rawJWTService, err := jwt.NewManager(jwt.ManagerConfig{
+		KeyRing:              rawJWTKeyRing,
+		Issuer:               cfg.String("APP_NAME", "rawgo.local"),
+		AccessTTL:            15 * time.Minute,
+		RefreshTTL:           7 * 24 * time.Hour,
+		ClockSkew:            30 * time.Second,
+		AllowedAlgorithms:    []jwt.Algorithm{jwt.HS256, jwt.HS384, jwt.HS512, jwt.Ed25519, jwt.EdDSA, jwt.ES256, jwt.ES384, jwt.ES512, jwt.RS256, jwt.PS256},
+		RevocationList:       rawJWTRevocations,
+		RefreshReuseDetector: rawJWTReuseDetector,
 	})
 	if err != nil {
 		return nil, err
@@ -944,6 +982,10 @@ func New(opts Options) (*App, error) {
 		WebhookSigner:        webhookSigner,
 		TokenSigner:          signer,
 		JWT:                  jwtMgr,
+		JWTService:           rawJWTService,
+		JWTKeyRing:           rawJWTKeyRing,
+		JWTRevocations:       rawJWTRevocations,
+		JWTReuseDetector:     rawJWTReuseDetector,
 		AESCipher:            aesCipher,
 		TOTP:                 totp,
 		CSRF:                 csrf,
@@ -1098,10 +1140,19 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			if strings.HasPrefix(authHeader, "Bearer ") {
 				tok := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-				if app.JWT != nil && strings.Count(tok, ".") == 2 {
-					if jwtClaims, _, err := app.JWT.VerifyRegistered(tok); err == nil && jwtClaims.TokenUse != "refresh" {
-						r = r.WithContext(security.WithJWTClaims(r.Context(), jwtClaims))
-						userID = jwtClaims.Subject
+				if strings.Count(tok, ".") == 2 {
+					if app.JWTService != nil {
+						if vt, err := app.JWTService.VerifyAccessToken(r.Context(), tok); err == nil {
+							r = r.WithContext(jwt.WithVerifiedClaims(r.Context(), vt))
+							userID = vt.Registered.Subject
+							app.Metrics.Counter("rawgo_jwt_verified_total").Inc()
+						}
+					}
+					if userID == "" && app.JWT != nil {
+						if jwtClaims, _, err := app.JWT.VerifyRegistered(tok); err == nil && jwtClaims.TokenUse != "refresh" {
+							r = r.WithContext(security.WithJWTClaims(r.Context(), jwtClaims))
+							userID = jwtClaims.Subject
+						}
 					}
 				} else if claims, err := app.TokenSigner.Verify(tok); err == nil {
 					userID = claims.Subject

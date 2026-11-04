@@ -24,7 +24,7 @@ echo "Isolated Temp Root: $WORK_BASE"
 echo "Fresh GOMODCACHE:   $FRESH_MODCACHE"
 echo ""
 
-PRIMITIVES="dotenv config bson hash observe validation security session router store rawmongo cache redis view sdspa queue event realtime live mail notify storage"
+PRIMITIVES="dotenv config bson hash jwt observe validation security session router store rawmongo cache redis view sdspa queue event realtime live mail notify storage"
 COUNT=0
 
 for prim in $PRIMITIVES; do

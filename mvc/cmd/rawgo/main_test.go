@@ -124,4 +124,15 @@ func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
 	if !strings.Contains(out.String(), "mongo-ping OK") || strings.Contains(out.String(), "cli_secret_2026") {
 		t.Fatalf("unexpected mongo-ping output: %s", out.String())
 	}
+
+	// 10. jwt-inspect decodes a compact JWT with explicit UNVERIFIED warning
+	out.Reset()
+	errBuf.Reset()
+	sampleJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLWNsaSIsImlzcyI6InJhd2dvLmxvY2FsIn0.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	if code := Run([]string{"jwt-inspect", "--token", sampleJWT}, &out, &errBuf); code != 0 {
+		t.Fatalf("jwt-inspect exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"verified": false`) || !strings.Contains(out.String(), `"user-cli"`) {
+		t.Fatalf("unexpected jwt-inspect output: %s", out.String())
+	}
 }
