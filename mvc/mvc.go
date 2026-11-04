@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 21 standalone primitives.
+// composed directly from the public APIs of RawGo's 22 standalone primitives.
 package mvc
 
 import (
@@ -24,6 +24,7 @@ import (
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/dotenv"
 	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/hash"
 	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/mail"
 	"rawgo.local/primitives/notify"
@@ -52,7 +53,7 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "observe", "validation", "security", "session",
+		"dotenv", "config", "bson", "hash", "observe", "validation", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage",
 	}
@@ -97,6 +98,7 @@ type Options struct {
 	EnableRedisSessionStore   bool
 	MongoOptions              *rawmongo.ClientOptions
 	MongoDatabase             string
+	PasswordConfig            *hash.PasswordConfig
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -124,6 +126,9 @@ type App struct {
 	Metrics       *observe.MetricsRegistry
 	Health        *observe.HealthChecker
 	Hasher        *security.PasswordHasher
+	Passwords     *hash.PasswordManager
+	KeyHierarchy  *hash.KeyHierarchy
+	WebhookSigner *hash.WebhookSigner
 	TokenSigner   *security.TokenSigner
 	JWT           *security.JWTManager
 	AESCipher     *security.AESCipher
@@ -325,7 +330,7 @@ func New(opts Options) (*App, error) {
 	metrics := observe.NewMetricsRegistry()
 	health := observe.NewHealthChecker(2 * time.Second)
 
-	// Security primitives
+	// Security & Hashing primitives
 	iters := 15000
 	if cfg.String("APP_ENV", "") == "production" {
 		iters = security.DefaultPBKDF2Iterations
@@ -335,6 +340,39 @@ func New(opts Options) (*App, error) {
 	if prev := strings.TrimSpace(cfg.Secret("APP_PREVIOUS_SECRET").Expose()); len(prev) >= 16 {
 		prevSecretBytes = append(prevSecretBytes, []byte(prev))
 	}
+
+	var pwCfg hash.PasswordConfig
+	if opts.PasswordConfig != nil {
+		pwCfg = *opts.PasswordConfig
+	} else if cfg.String("APP_ENV", "") == "production" {
+		pwCfg = hash.DefaultPasswordConfig()
+	} else {
+		pwCfg = hash.PasswordConfig{
+			Algorithm: hash.PasswordArgon2id,
+			Argon2: hash.Argon2Params{
+				MemoryKiB: 1024,
+				TimeCost:  2,
+				Threads:   2,
+				KeyLength: 32,
+			},
+			PBKDF2Iterations: iters,
+			SaltLength:       16,
+			KeyLength:        32,
+		}
+	}
+	passwords, err := hash.NewPasswordManager(pwCfg)
+	if err != nil {
+		return nil, err
+	}
+	keyHierarchy, err := hash.NewKeyHierarchy(hash.SHA256, cfg.String("APP_NAME", "rawgo"), secretBytes, nil)
+	if err != nil {
+		return nil, err
+	}
+	webhookSigner, err := hash.NewWebhookSigner(hash.SHA256, 5*time.Minute, secretBytes, prevSecretBytes...)
+	if err != nil {
+		return nil, err
+	}
+
 	signer, err := security.NewTokenSignerRing(secretBytes, prevSecretBytes...)
 	if err != nil {
 		return nil, err
@@ -901,6 +939,9 @@ func New(opts Options) (*App, error) {
 		Metrics:              metrics,
 		Health:               health,
 		Hasher:               hasher,
+		Passwords:            passwords,
+		KeyHierarchy:         keyHierarchy,
+		WebhookSigner:        webhookSigner,
 		TokenSigner:          signer,
 		JWT:                  jwtMgr,
 		AESCipher:            aesCipher,
@@ -954,7 +995,21 @@ func New(opts Options) (*App, error) {
 	}
 	rt.Use(sessMgr.Middleware)
 	rt.Use(app.sessionAndBearerAuthMiddleware)
-	rt.Use(csrf.Middleware)
+	rt.Use(func(next http.Handler) http.Handler {
+		csrfHandler := csrf.Middleware(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(DefaultWebhookHeader) != "" &&
+				(strings.HasPrefix(r.URL.Path, "/webhooks/") || strings.HasPrefix(r.URL.Path, "/api/webhooks/")) {
+				if _, err := app.VerifyWebhookRequest(r, DefaultWebhookHeader, time.Now().UTC()); err == nil {
+					next.ServeHTTP(w, r)
+					return
+				}
+				http.Error(w, "invalid webhook signature", http.StatusUnauthorized)
+				return
+			}
+			csrfHandler.ServeHTTP(w, r)
+		})
+	})
 	rt.Use(sdspaEngine.Wrap)
 
 	// Register standard MVC middleware aliases & groups via rawgo-routes public API
@@ -1412,6 +1467,9 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if err := app.DB.Close(); err != nil {
 		errs = append(errs, err)
+	}
+	if app.KeyHierarchy != nil {
+		app.KeyHierarchy.Zero()
 	}
 	if app.Config != nil {
 		if err := app.Config.Close(); err != nil {

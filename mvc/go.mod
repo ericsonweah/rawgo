@@ -8,6 +8,7 @@ require (
 	rawgo.local/primitives/config v0.1.0
 	rawgo.local/primitives/dotenv v0.1.0
 	rawgo.local/primitives/event v0.1.0
+	rawgo.local/primitives/hash v0.1.0
 	rawgo.local/primitives/live v0.1.0
 	rawgo.local/primitives/mail v0.1.0
 	rawgo.local/primitives/notify v0.1.0
@@ -32,6 +33,7 @@ replace (
 	rawgo.local/primitives/config => ../primitives/config
 	rawgo.local/primitives/dotenv => ../primitives/dotenv
 	rawgo.local/primitives/event => ../primitives/event
+	rawgo.local/primitives/hash => ../primitives/hash
 	rawgo.local/primitives/live => ../primitives/live
 	rawgo.local/primitives/mail => ../primitives/mail
 	rawgo.local/primitives/notify => ../primitives/notify

@@ -25,6 +25,7 @@ import (
 	"rawgo.local/primitives/bson"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/dotenv"
+	"rawgo.local/primitives/hash"
 	"rawgo.local/primitives/rawmongo"
 	"rawgo.local/primitives/security"
 )
@@ -61,6 +62,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdBSONInspect(args[1:], stdout, stderr)
 	case "mongo-ping":
 		return cmdMongoPing(args[1:], stdout, stderr)
+	case "hash-manifest":
+		return cmdHashManifest(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
@@ -81,17 +84,18 @@ Usage:
   rawgo <command> [flags]
 
 Commands:
-  version       Print RawGo CLI and Go runtime version
-  doctor        Check Go toolchain and workspace environment
-  primitives    List all standalone primitives integrated by MVC
-  routes        Inspect built-in MVC system routes
-  env-check     Validate .env layers, variable interpolation, permissions & .env.example (--dir <path>)
-  config-check  Validate layered MVC configuration, schema & redacted snapshot (--dir <path> --env <profile>)
-  bson-inspect  Validate and convert .bson streams <-> Canonical/Relaxed Extended JSON v2 (--in <file>)
-  mongo-ping    Verify MongoDB wire handshake, SCRAM-SHA-256 auth & ping (--uri <uri> or --self-test)
-  verify-deps   Audit go.mod manifests and package dependency graphs (--root <dir>)
-  audit         Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
-  scaffold      Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
+  version        Print RawGo CLI and Go runtime version
+  doctor         Check Go toolchain and workspace environment
+  primitives     List all standalone primitives integrated by MVC
+  routes         Inspect built-in MVC system routes
+  env-check      Validate .env layers, variable interpolation, permissions & .env.example (--dir <path>)
+  config-check   Validate layered MVC configuration, schema & redacted snapshot (--dir <path> --env <profile>)
+  bson-inspect   Validate and convert .bson streams <-> Canonical/Relaxed Extended JSON v2 (--in <file>)
+  mongo-ping     Verify MongoDB wire handshake, SCRAM-SHA-256 auth & ping (--uri <uri> or --self-test)
+  hash-manifest  Generate deterministic cryptographic file integrity manifest (--dir <path> --alg <alg>)
+  verify-deps    Audit go.mod manifests and package dependency graphs (--root <dir>)
+  audit          Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
+  scaffold       Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
 }
 
 func cmdDoctor(stdout, stderr io.Writer) int {
@@ -283,7 +287,7 @@ func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Audit mvc and examples if present (allowing rawgo.local/* first-party modules only)
-	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/config-showcase", "examples/bson-showcase", "examples/rawmongo-showcase", "examples/opsboard"} {
+	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/config-showcase", "examples/bson-showcase", "examples/rawmongo-showcase", "examples/hash-showcase", "examples/opsboard"} {
 		p := filepath.Join(absRoot, rel)
 		if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
 			if err := auditModuleDeps(p, true); err != nil {
@@ -663,5 +667,34 @@ func cmdMongoPing(args []string, stdout, stderr io.Writer) int {
 	topo := client.TopologyDescription()
 	fmt.Fprintf(stdout, "mongo-ping OK: uri=%s replica_set=%q servers=%d\n",
 		client.RedactedURI(), topo.SetName, len(topo.Servers))
+	return 0
+}
+
+func cmdHashManifest(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("hash-manifest", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", ".", "Directory to generate and verify cryptographic manifest for")
+	algName := fs.String("alg", "sha256", "Digest algorithm (sha256, sha384, sha512, sha3-256, blake2b-256, blake2b-512)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	alg, err := hash.ParseAlgorithm(*algName)
+	if err != nil {
+		fmt.Fprintf(stderr, "hash-manifest FAILED: %v\n", err)
+		return 1
+	}
+
+	ctx := context.Background()
+	manifest, err := hash.GenerateManifest(ctx, *dir, hash.WalkOptions{
+		Algorithm:  alg,
+		SkipHidden: true,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "hash-manifest FAILED generating manifest: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "# TreeDigest: %s (%d files)\n", manifest.TreeDigest.Prefixed(), len(manifest.Entries))
+	_, _ = io.WriteString(stdout, manifest.FormatChecksums())
 	return 0
 }
