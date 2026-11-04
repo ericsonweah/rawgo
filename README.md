@@ -41,6 +41,7 @@ RawGo/
 │   ├── jwt/          # Standalone JWT/JWS/JWK/JWKS primitive: 14 algs, RFC 8725/9068/9864 policy, PEM/JWK, rotation & RemoteJWKS
 │   ├── auth/         # Standalone AuthN/AuthZ primitive: Argon2id/PBKDF2, MFA TOTP + recovery codes, challenges, API keys, OIDC & Gate
 │   ├── access/       # Standalone AuthZ engine: scoped RBAC DAG, ABAC, ownership, ReBAC hierarchies, delegation & 16-shard epoch cache
+│   ├── faker/        # Standalone deterministic synthetic data, 6-locale catalog, Factory[T], struct tags, relational dataset & streaming
 │   ├── rawmongo/     # Standalone MongoDB OP_MSG driver, SCRAM-SHA-256, pooling, SDAM, ACID txns & generic ORM
 │   ├── cache/        # 64-shard L1/L2 cache: TinyLFU/LRU/LFU/FIFO, CAS, SWR, FileBackend, AES-GCM & HTTP ETag
 │   ├── redis/        # Standalone RESP2/RESP3 Redis client: pooling, TLS/ACL, Streams, Pub/Sub, Sentinel & 16384-slot Cluster
@@ -72,6 +73,7 @@ RawGo/
     ├── session-showcase/     # Standalone rawgo-session bounded sharded store, regeneration, BREACH CSRF & step-up auth showcase
     ├── auth-showcase/        # Standalone rawgo-auth browser login, MFA enrollment/AAL2, opaque API keys & multi-tenant Gate showcase
     ├── access-showcase/      # Standalone rawgo-access scoped RBAC, ownership, ReBAC folder hierarchy, collection filtering & job guards
+    ├── faker-showcase/       # Standalone rawgo-faker deterministic profiles, parallel Factory[T], relational dataset & CSV/JSONL streaming
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

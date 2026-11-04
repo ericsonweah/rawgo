@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 25 standalone primitives.
+// composed directly from the public APIs of RawGo's 26 standalone primitives.
 package mvc
 
 import (
@@ -26,6 +26,7 @@ import (
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/dotenv"
 	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/faker"
 	"rawgo.local/primitives/hash"
 	"rawgo.local/primitives/jwt"
 	"rawgo.local/primitives/live"
@@ -56,14 +57,14 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "observe", "validation", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "validation", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" {
+		if n == "auth" || n == "access" || n == "faker" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -106,6 +107,7 @@ type Options struct {
 	MongoOptions              *rawmongo.ClientOptions
 	MongoDatabase             string
 	PasswordConfig            *hash.PasswordConfig
+	FakerConfig               *faker.Config
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -149,6 +151,7 @@ type App struct {
 	Gate          *security.Gate
 	Access        *access.Engine
 	AccessGuard   *access.OperationGuard
+	Faker         *faker.Faker
 	Auth          *auth.Authenticator
 	AuthGate      *auth.Gate
 	AuthBridge    auth.SessionBridge
@@ -1090,6 +1093,13 @@ func New(opts Options) (*App, error) {
 	})
 	accessGuard := access.NewOperationGuard(accessEngine)
 
+	// Standalone rawgo-faker primitive (rawgo.local/primitives/faker) composed via its public API
+	fakerCfg := faker.DefaultConfig()
+	if opts.FakerConfig != nil {
+		fakerCfg = *opts.FakerConfig
+	}
+	appFaker := faker.NewWithConfig(fakerCfg)
+
 	app := &App{
 		DotEnv:               loadedEnv,
 		DotEnvApplied:        appliedEnv,
@@ -1115,6 +1125,7 @@ func New(opts Options) (*App, error) {
 		Gate:                 gate,
 		Access:               accessEngine,
 		AccessGuard:          accessGuard,
+		Faker:                appFaker,
 		Auth:                 authSvc,
 		AuthGate:             authGate,
 		AuthInbox:            authInbox,

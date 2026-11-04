@@ -37,9 +37,9 @@ import (
 func TestMVCCompositionReusableOperationsAndInstanceIsolation(t *testing.T) {
 	ctx := context.Background()
 
-	// Verify all 25 standalone primitives are inventoried
-	if len(mvc.IntegratedPrimitives()) != 25 {
-		t.Fatalf("IntegratedPrimitives count = %d, want 25", len(mvc.IntegratedPrimitives()))
+	// Verify all 26 standalone primitives are inventoried
+	if len(mvc.IntegratedPrimitives()) != 26 {
+		t.Fatalf("IntegratedPrimitives count = %d, want 26", len(mvc.IntegratedPrimitives()))
 	}
 
 	newIsolatedApp := func(name string) *mvc.App {

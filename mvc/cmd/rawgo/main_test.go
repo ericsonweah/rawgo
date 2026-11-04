@@ -135,4 +135,14 @@ func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
 	if !strings.Contains(out.String(), `"verified": false`) || !strings.Contains(out.String(), `"user-cli"`) {
 		t.Fatalf("unexpected jwt-inspect output: %s", out.String())
 	}
+
+	// 11. fake-dataset generates deterministic, referentially valid relational JSON fixtures
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"fake-dataset", "--seed", "2026", "--locale", "en_US", "--format", "json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("fake-dataset exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"seed": 2026`) || !strings.Contains(out.String(), `"companies"`) {
+		t.Fatalf("unexpected fake-dataset output: %s", out.String())
+	}
 }

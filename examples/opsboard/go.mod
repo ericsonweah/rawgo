@@ -11,6 +11,7 @@ require (
 	rawgo.local/primitives/config v0.1.0
 	rawgo.local/primitives/dotenv v0.1.0
 	rawgo.local/primitives/event v0.1.0
+	rawgo.local/primitives/faker v0.2.0
 	rawgo.local/primitives/hash v0.1.0
 	rawgo.local/primitives/jwt v0.1.0
 	rawgo.local/primitives/live v0.1.0
@@ -40,6 +41,7 @@ replace (
 	rawgo.local/primitives/config => ../../primitives/config
 	rawgo.local/primitives/dotenv => ../../primitives/dotenv
 	rawgo.local/primitives/event => ../../primitives/event
+	rawgo.local/primitives/faker => ../../primitives/faker
 	rawgo.local/primitives/hash => ../../primitives/hash
 	rawgo.local/primitives/jwt => ../../primitives/jwt
 	rawgo.local/primitives/live => ../../primitives/live

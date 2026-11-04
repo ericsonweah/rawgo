@@ -25,6 +25,7 @@ import (
 	"rawgo.local/primitives/bson"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/dotenv"
+	"rawgo.local/primitives/faker"
 	"rawgo.local/primitives/hash"
 	"rawgo.local/primitives/jwt"
 	"rawgo.local/primitives/rawmongo"
@@ -67,6 +68,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdHashManifest(args[1:], stdout, stderr)
 	case "jwt-inspect":
 		return cmdJWTInspect(args[1:], stdout, stderr)
+	case "fake-dataset":
+		return cmdFakeDataset(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
@@ -97,6 +100,7 @@ Commands:
   mongo-ping     Verify MongoDB wire handshake, SCRAM-SHA-256 auth & ping (--uri <uri> or --self-test)
   hash-manifest  Generate deterministic cryptographic file integrity manifest (--dir <path> --alg <alg>)
   jwt-inspect    Decode and inspect a compact JWT's JOSE header and claims (--token <jwt>)
+  fake-dataset   Generate deterministic synthetic relational dataset (--seed <n> --locale <loc> --format json|jsonl|csv)
   verify-deps    Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit          Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
   scaffold       Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
@@ -291,7 +295,7 @@ func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Audit mvc and examples if present (allowing rawgo.local/* first-party modules only)
-	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/config-showcase", "examples/bson-showcase", "examples/rawmongo-showcase", "examples/hash-showcase", "examples/jwt-showcase", "examples/session-showcase", "examples/auth-showcase", "examples/access-showcase", "examples/opsboard"} {
+	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/config-showcase", "examples/bson-showcase", "examples/rawmongo-showcase", "examples/hash-showcase", "examples/jwt-showcase", "examples/session-showcase", "examples/auth-showcase", "examples/access-showcase", "examples/faker-showcase", "examples/opsboard"} {
 		p := filepath.Join(absRoot, rel)
 		if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
 			if err := auditModuleDeps(p, true); err != nil {
@@ -733,4 +737,57 @@ func cmdJWTInspect(args []string, stdout, stderr io.Writer) int {
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(out)
 	return 0
+}
+
+func cmdFakeDataset(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("fake-dataset", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	seed := fs.Uint64("seed", faker.DefaultSeed, "Deterministic 64-bit PRNG seed")
+	locale := fs.String("locale", faker.LocaleEnUS, "Locale catalog code (en_US, en_GB, fr_FR, de_DE, es_ES, ja_JP)")
+	format := fs.String("format", "json", "Output format: json, jsonl, or csv")
+	count := fs.Int("count", 5, "Record count for jsonl/csv streaming")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	cfg := faker.DefaultConfig()
+	cfg.Seed = *seed
+	cfg.Locale = *locale
+	f := faker.NewWithConfig(cfg)
+	ctx := context.Background()
+
+	switch strings.ToLower(strings.TrimSpace(*format)) {
+	case "jsonl", "ndjson":
+		if err := faker.StreamJSONLines(ctx, stdout, *count, func(seq int) (faker.PersonProfile, error) {
+			return f.Fork(uint64(seq)).Person(), nil
+		}); err != nil {
+			fmt.Fprintf(stderr, "fake-dataset FAILED: %v\n", err)
+			return 1
+		}
+		return 0
+	case "csv":
+		headers := []string{"id", "full_name", "email", "city", "country_code"}
+		if err := faker.StreamCSV(ctx, stdout, headers, *count, func(seq int) ([]string, error) {
+			p := f.Fork(uint64(seq)).Person()
+			return []string{p.ID, p.FullName, p.Email, p.Address.City, p.Address.CountryCode}, nil
+		}); err != nil {
+			fmt.Fprintf(stderr, "fake-dataset FAILED: %v\n", err)
+			return 1
+		}
+		return 0
+	default:
+		ds, err := faker.BuildRelationalDataset(ctx, f, faker.DefaultDatasetSpec())
+		if err != nil {
+			fmt.Fprintf(stderr, "fake-dataset FAILED: %v\n", err)
+			return 1
+		}
+		if err := ds.VerifyIntegrity(); err != nil {
+			fmt.Fprintf(stderr, "fake-dataset integrity FAILED: %v\n", err)
+			return 1
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(ds)
+		return 0
+	}
 }
