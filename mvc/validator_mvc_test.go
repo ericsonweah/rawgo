@@ -1,0 +1,138 @@
+package mvc_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"rawgo.local/mvc"
+	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/store"
+	"rawgo.local/primitives/validation"
+)
+
+type MVCAccountSignup struct {
+	Username        string `json:"username" label:"Username" validate:"required,slug,min=3,max=32"`
+	Email           string `json:"email" label:"Email" validate:"required,email,unique_store=accounts.email"`
+	Password        string `json:"password" label:"Password" validate:"required,password_strength"`
+	PasswordConfirm string `json:"password_confirm" label:"Password Confirm" validate:"required,eqfield=Password"`
+}
+
+func TestMVCValidatorIntegrationAndStoreUniqueness(t *testing.T) {
+	ctx := context.Background()
+	cfg, _ := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "ValidatorMVCTest",
+		"APP_ENV":    "testing",
+		"APP_SECRET": "test-secret-for-validator-mvc-integration-99",
+		"DATA_DIR":   t.TempDir(),
+	}))
+
+	app, err := mvc.New(mvc.Options{Config: cfg})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	err = app.RegisterMigrations(store.Migration{
+		Version: 1,
+		Name:    "create_accounts",
+		Up: func(tx *store.Tx) error {
+			return tx.CreateTable(store.TableSchema{
+				Name: "accounts",
+				Columns: []store.ColumnDef{
+					{Name: "email", Required: true, Unique: true},
+				},
+			})
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterMigrations: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	// Seed an existing account email in app.DB
+	if err := app.DB.WithTx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Insert("accounts", store.Record{"id": "u-1", "email": "taken@rawgo.dev"})
+		return err
+	}); err != nil {
+		t.Fatalf("DB.WithTx Insert: %v", err)
+	}
+
+	// 1. ValidateStruct catches duplicate email via context-aware unique_store=accounts.email rule
+	dupRes, err := app.ValidateStruct(ctx, MVCAccountSignup{
+		Username:        "ada-lovelace",
+		Email:           "taken@rawgo.dev",
+		Password:        "Strong!Pass99",
+		PasswordConfirm: "Strong!Pass99",
+	})
+	if err != nil {
+		t.Fatalf("app.ValidateStruct: %v", err)
+	}
+	if dupRes.Valid() || !dupRes.HasField("email") {
+		t.Fatalf("expected unique_store failure on 'email', got: %v", dupRes)
+	}
+
+	// 2. Partial validation checks only specified field
+	partRes, err := app.ValidatePartial(ctx, MVCAccountSignup{Username: "clean-handle"}, "username")
+	if err != nil || !partRes.Valid() {
+		t.Fatalf("expected ValidatePartial on username to pass, err=%v res=%v", err, partRes)
+	}
+
+	// 3. BindAndValidateJSON in an MVC route
+	app.Router.Post("/api/signup", func(w http.ResponseWriter, r *http.Request) {
+		payload, _, ok := mvc.BindAndValidateJSON[MVCAccountSignup](app, w, r)
+		if !ok {
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(payload.Username))
+	})
+
+	// Fetch CSRF cookie first
+	getReq := httptest.NewRequest(http.MethodGet, "/livez", nil)
+	getRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(getRec, getReq)
+	var csrfCookie *http.Cookie
+	for _, ck := range getRec.Result().Cookies() {
+		if ck.Name == "rawgo_csrf" {
+			csrfCookie = ck
+			break
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/signup", strings.NewReader(`{
+		"username": "grace-hopper",
+		"email": "grace@rawgo.dev",
+		"password": "Strong!Pass99",
+		"password_confirm": "Strong!Pass99"
+	}`))
+	if csrfCookie != nil {
+		req.AddCookie(csrfCookie)
+		req.Header.Set("X-CSRF-Token", csrfCookie.Value)
+	}
+	rec := httptest.NewRecorder()
+	app.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated || rec.Body.String() != "grace-hopper" {
+		t.Fatalf("POST /api/signup status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Reusable operation ("validation.validate_map")
+	opOut, err := app.ExecuteOperation(ctx, "validation.validate_map", map[string]any{
+		"rules": map[string]string{
+			"webhook_url": "required,https_url",
+		},
+		"data": map[string]any{
+			"webhook_url": "http://insecure.local",
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteOperation(validation.validate_map): %v", err)
+	}
+	opRes, ok := opOut.(*validation.Result)
+	if !ok || opRes.Valid() || !opRes.HasField("webhook_url") {
+		t.Fatalf("expected webhook_url failure from validation.validate_map operation, got: %v", opOut)
+	}
+}

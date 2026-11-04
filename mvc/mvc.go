@@ -198,6 +198,7 @@ type App struct {
 	PhoneVerifier   *phone.VerificationService
 	Monitor         *monitor.Monitor
 	MonitorExporter *monitor.MemoryExporter
+	ValidatorEngine *validation.Engine
 
 	localServicesMu   sync.RWMutex
 	localServices     map[string]*microservice.Service
@@ -1194,6 +1195,10 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	if err := app.configureMonitorIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureValidatorIntegration(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
