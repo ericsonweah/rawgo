@@ -31,6 +31,7 @@ RawGo/
 │   ├── dotenv/       # Environment-file parser, ${VAR} resolver, .env* layering, .env.example & redaction
 │   ├── config/       # Lock-free hierarchical config: JSON/FS/Env/Flags, struct decode, validation, taint & atomic reload
 │   ├── observe/      # Redacting slog logger, correlation IDs, metrics & health checks
+│   ├── monitor/      # Dimensional APM, W3C tracing, runtime/metrics, multi-tier probes, SLOs, alerts & dashboard
 │   ├── validation/   # Declarative/fluent server-side input validation & error binding
 │   ├── security/     # PBKDF2 hashing, AES-GCM, CSRF, security headers, rate limit, AuthN/AuthZ
 │   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
@@ -80,6 +81,7 @@ RawGo/
     ├── mail-showcase/        # Standalone rawgo-mail templates, DKIM Ed25519, pooled STARTTLS ESMTP, MailQueue & DSN bounces showcase
     ├── microservice-showcase/# Standalone rawgo-microservice discovery, mTLS/HMAC, circuit breaker, EventBroker & Saga showcase
     ├── phone-showcase/       # Standalone rawgo-phone 52-region E.164 parsing, disambiguation, OTP verification & HTML form showcase
+    ├── monitor-showcase/     # Standalone rawgo-monitor dimensional metrics, W3C tracing, runtime/health, SLOs, alerts & dashboard
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

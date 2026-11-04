@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 28 standalone primitives.
+// composed directly from the public APIs of RawGo's 29 standalone primitives.
 package mvc
 
 import (
@@ -32,6 +32,7 @@ import (
 	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/mail"
 	"rawgo.local/primitives/microservice"
+	"rawgo.local/primitives/monitor"
 	"rawgo.local/primitives/notify"
 	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/phone"
@@ -59,14 +60,14 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "validation", "security", "session",
+		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "security", "session",
 		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
 		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" {
 			ver = "v0.2.0"
 		}
 		out[i] = IntegratedPrimitive{
@@ -195,6 +196,8 @@ type App struct {
 	PhoneRegistry   *phone.MetadataRegistry
 	PhoneProvider   *phone.MemoryTelephonyProvider
 	PhoneVerifier   *phone.VerificationService
+	Monitor         *monitor.Monitor
+	MonitorExporter *monitor.MemoryExporter
 
 	localServicesMu   sync.RWMutex
 	localServices     map[string]*microservice.Service
@@ -1190,6 +1193,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureMonitorIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1209,6 +1216,9 @@ func New(opts Options) (*App, error) {
 
 	// Assemble standard MVC middleware stack on Router
 	rt.Use(observe.HTTPMiddleware(logger, metrics))
+	if app.Monitor != nil {
+		rt.Use(app.Monitor.HTTPMiddleware(monitor.HTTPMiddlewareOptions{SLOName: "http_availability"}))
+	}
 	defaultCSP := "default-src 'self'; script-src 'self' " + view.ReactiveImportMapCSPHash("/reactive") + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 	rt.Use(security.SecurityHeadersMiddleware(security.SecurityHeadersOptions{
 		ContentSecurityPolicy: defaultCSP,
@@ -1258,6 +1268,11 @@ func New(opts Options) (*App, error) {
 		rt.Mount("/reactive", view.NewModuleDirHandler(reactiveDir, "/reactive"))
 	}
 	rt.Handle(http.MethodGet, "/healthz", health.Handler()).Name("system.health")
+	if app.Monitor != nil {
+		rt.Handle(http.MethodGet, "/livez", app.Monitor.Health.Handler(monitor.ProbeKindLiveness, false)).Name("system.livez")
+		rt.Handle(http.MethodGet, "/readyz", app.Monitor.Health.Handler(monitor.ProbeKindReadiness, false)).Name("system.readyz")
+		rt.Handle(http.MethodGet, "/_monitor", app.Monitor.DashboardHandler(), security.RequireAuthMiddleware("/login")).Name("system.monitor")
+	}
 	rt.Handle(http.MethodGet, "/.well-known/jwks.json", jwtMgr.JWKSHandler()).Name("system.jwks")
 	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
 	rt.Handle(http.MethodGet, "/events/stream", rtBroker).Name("realtime.stream")
@@ -1617,6 +1632,9 @@ func (app *App) Start(ctx context.Context) error {
 	if app.ServiceBroker != nil {
 		app.ServiceBroker.Start(bgCtx)
 	}
+	if app.Monitor != nil {
+		_ = app.Monitor.Start(bgCtx)
+	}
 	app.Events.StartAsyncWorkers(2, 128)
 	app.Scheduler.Start(bgCtx, 50*time.Millisecond)
 	app.started = true
@@ -1660,6 +1678,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.ServiceClient != nil {
 		app.ServiceClient.CloseIdleConnections()
+	}
+	if app.Monitor != nil {
+		if err := app.Monitor.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if err := app.Events.ShutdownAsyncWorkers(ctx); err != nil {
 		errs = append(errs, err)

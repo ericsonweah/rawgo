@@ -990,7 +990,14 @@ func TestUDPRouterStatelessDispatchOpcodesAmplificationPeerTableAndShutdown(t *t
 		t.Fatalf("post-drop UDP PING reply = %q, err=%v", buf[:n], err)
 	}
 
-	stats := ur.Stats()
+	var stats router.UDPStats
+	for i := 0; i < 50; i++ {
+		stats = ur.Stats()
+		if stats.OversizedDropped >= 1 && stats.ValidationFailed >= 1 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 	if stats.OversizedDropped < 1 || stats.ValidationFailed < 1 {
 		t.Fatalf("expected oversized & validation drops in UDPStats, got %+v", stats)
 	}
