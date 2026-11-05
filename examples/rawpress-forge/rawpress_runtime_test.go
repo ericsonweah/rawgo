@@ -57,11 +57,13 @@ func TestRealRawPressReleaseWorkflowCutoverRollbackAndFaults(t *testing.T) {
 		t.Fatalf("NewForgeApp failed: %v", err)
 	}
 	site := forge.RegisterSite(ForgeSite{
-		ID:          "site-rawpress-prod",
-		TenantID:    "org-acme",
-		ServerID:    "srv-darwin-local-1",
-		Domain:      "rawpress.acme.local",
-		RuntimeMode: "rawpress",
+		ID:               "site-rawpress-prod",
+		TenantID:         "org-acme",
+		ServerID:         "srv-darwin-local-1",
+		Domain:           "rawpress.acme.local",
+		RuntimeMode:      "rawpress",
+		AllowTestProbes:  true,
+		AllowRootFixture: true,
 	})
 	defer func() {
 		_ = forge.StopSiteRuntime(site.ID)
@@ -102,11 +104,23 @@ func TestRealRawPressReleaseWorkflowCutoverRollbackAndFaults(t *testing.T) {
 	if state1.ActiveReleaseID != "rel-001" || state1.CurrentSchemaVersion != 1 || state1.IngressPort == 0 || state1.ActiveBridgePID == 0 || state1.MariaDBPID == 0 {
 		t.Fatalf("unexpected runtime state after rel-001: %+v", state1)
 	}
+	if !state1.MariaDBSkipNetworking || state1.MariaDBTCPPort != 0 {
+		t.Fatalf("expected MariaDBSkipNetworking=true and MariaDBTCPPort=0 on local Unix-socket MariaDB fixture, got skip=%v port=%d",
+			state1.MariaDBSkipNetworking, state1.MariaDBTCPPort)
+	}
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", state1.IngressPort)
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 
-	// Verify shared state permissions (0600 on wp-config.php and bridge.env) and shared uploads durability
+	// Verify shared state permissions (0700 on shared/db and socket dir, 0600 on wp-config.php and bridge.env) and shared uploads durability
+	dbDirStat, err := os.Stat(filepath.Join(site.RootDir, "shared", "db"))
+	if err != nil || dbDirStat.Mode().Perm() != 0o700 {
+		t.Fatalf("expected shared/db mode 0700, got stat=%v err=%v", dbDirStat, err)
+	}
+	sockDirStat, err := os.Stat(filepath.Dir(state1.MariaDBSocketPath))
+	if err != nil || sockDirStat.Mode().Perm() != 0o700 {
+		t.Fatalf("expected socket parent dir mode 0700, got stat=%v err=%v", sockDirStat, err)
+	}
 	wpConfigStat, err := os.Stat(filepath.Join(site.RootDir, "shared", "wp-config.php"))
 	if err != nil || wpConfigStat.Mode().Perm() != 0o600 {
 		t.Fatalf("expected shared/wp-config.php mode 0600, got stat=%v err=%v", wpConfigStat, err)
@@ -1079,11 +1093,13 @@ func TestHelperRawPressCrashChild(t *testing.T) {
 		os.Exit(2)
 	}
 	site := forge.RegisterSite(ForgeSite{
-		ID:          "site-rawpress-crash",
-		TenantID:    "org-acme",
-		ServerID:    "srv-crash-real",
-		Domain:      "crash.rawpress.local",
-		RuntimeMode: "rawpress",
+		ID:               "site-rawpress-crash",
+		TenantID:         "org-acme",
+		ServerID:         "srv-crash-real",
+		Domain:           "crash.rawpress.local",
+		RuntimeMode:      "rawpress",
+		AllowTestProbes:  true,
+		AllowRootFixture: true,
 	})
 	actorCtx := mvc.WithOperationActor(ctx, mvc.OperationActor{
 		SubjectID:  "alice",
@@ -1194,11 +1210,13 @@ func TestRealRawPressSubprocessSIGKILLAfterRuntimeReloadAndIndependentSiteSurviv
 		forgeCleanup, err := NewForgeApp(dataDir)
 		if err == nil {
 			forgeCleanup.RegisterSite(ForgeSite{
-				ID:          "site-rawpress-crash",
-				TenantID:    "org-acme",
-				ServerID:    "srv-crash-real",
-				Domain:      "crash.rawpress.local",
-				RuntimeMode: "rawpress",
+				ID:               "site-rawpress-crash",
+				TenantID:         "org-acme",
+				ServerID:         "srv-crash-real",
+				Domain:           "crash.rawpress.local",
+				RuntimeMode:      "rawpress",
+				AllowTestProbes:  true,
+				AllowRootFixture: true,
 			})
 			_ = forgeCleanup.StopSiteRuntime("site-rawpress-crash")
 			_ = forgeCleanup.MVC.Shutdown(ctx)
@@ -1227,11 +1245,13 @@ func TestRealRawPressSubprocessSIGKILLAfterRuntimeReloadAndIndependentSiteSurviv
 		_ = forgeRecovered.MVC.Shutdown(ctx)
 	}()
 	site := forgeRecovered.RegisterSite(ForgeSite{
-		ID:          "site-rawpress-crash",
-		TenantID:    "org-acme",
-		ServerID:    "srv-crash-real",
-		Domain:      "crash.rawpress.local",
-		RuntimeMode: "rawpress",
+		ID:               "site-rawpress-crash",
+		TenantID:         "org-acme",
+		ServerID:         "srv-crash-real",
+		Domain:           "crash.rawpress.local",
+		RuntimeMode:      "rawpress",
+		AllowTestProbes:  true,
+		AllowRootFixture: true,
 	})
 
 	uncertainJobs := forgeRecovered.MVC.Queue.List(queue.StatusUncertain)
@@ -1292,5 +1312,118 @@ func TestRealRawPressSubprocessSIGKILLAfterRuntimeReloadAndIndependentSiteSurviv
 	if respAfterShutdown.StatusCode != http.StatusOK || respAfterShutdown.Header.Get("X-Forge-Release") != "rel-crash-real" {
 		t.Fatalf("expected 200 OK with X-Forge-Release=rel-crash-real after Forge shutdown, got status=%d header=%q",
 			respAfterShutdown.StatusCode, respAfterShutdown.Header.Get("X-Forge-Release"))
+	}
+}
+
+// TestFixtureVsDeployableDefaults_RootGuard_MariaDBTransport_And_ProbePolicy verifies Section 4:
+// 1. Root-container execution (mariadbd --user=root, WP_CLI_ALLOW_ROOT=1) is rejected when euid==0
+//    unless explicitly opted in via site.AllowRootFixture, RAWPRESS_FORGE_ALLOW_ROOT_FIXTURE=1,
+//    or a dedicated non-root site.RuntimeUser.
+// 2. --skip-ssl is strictly restricted to local Unix-socket MariaDB connections and rejected with
+//    ErrInsecureDatabaseTransport on any TCP/network host.
+// 3. Default production sites (AllowTestProbes: false) reject enable_test_probes=true and
+//    inject_broken_php_syntax=true on both HTTP and direct worker submission paths.
+func TestFixtureVsDeployableDefaults_RootGuard_MariaDBTransport_And_ProbePolicy(t *testing.T) {
+	// 1. Verify resolveSiteRuntimeExecutionProfile separates non-root host, non-root service account, and root-container fixture
+	if prof, allowRoot, user, err := resolveSiteRuntimeExecutionProfile(501, ForgeSite{ID: "s1"}, ""); err != nil || prof != "non-root-host" || allowRoot || user != "" {
+		t.Fatalf("unexpected non-root profile: prof=%q allowRoot=%v user=%q err=%v", prof, allowRoot, user, err)
+	}
+	if _, _, _, err := resolveSiteRuntimeExecutionProfile(0, ForgeSite{ID: "s1"}, ""); !errors.Is(err, ErrRootRuntimeDisallowed) {
+		t.Fatalf("expected ErrRootRuntimeDisallowed when euid==0 without AllowRootFixture or RuntimeUser, got %v", err)
+	}
+	if prof, allowRoot, user, err := resolveSiteRuntimeExecutionProfile(0, ForgeSite{ID: "s1", RuntimeUser: "rawpress"}, ""); err != nil || prof != "non-root-service-account" || allowRoot || user != "rawpress" {
+		t.Fatalf("expected non-root-service-account with allowRoot=false for RuntimeUser=rawpress, got prof=%q allowRoot=%v user=%q err=%v", prof, allowRoot, user, err)
+	}
+	if prof, allowRoot, user, err := resolveSiteRuntimeExecutionProfile(0, ForgeSite{ID: "s1", AllowRootFixture: true}, ""); err != nil || prof != "root-container-fixture" || !allowRoot || user != "root" {
+		t.Fatalf("expected root-container-fixture when AllowRootFixture=true, got prof=%q allowRoot=%v user=%q err=%v", prof, allowRoot, user, err)
+	}
+	if prof, allowRoot, user, err := resolveSiteRuntimeExecutionProfile(0, ForgeSite{ID: "s1"}, "1"); err != nil || prof != "root-container-fixture" || !allowRoot || user != "root" {
+		t.Fatalf("expected root-container-fixture when RAWPRESS_FORGE_ALLOW_ROOT_FIXTURE=1, got prof=%q allowRoot=%v user=%q err=%v", prof, allowRoot, user, err)
+	}
+
+	// 2. Verify buildMariaDBClientArgs strictly isolates --skip-ssl to local Unix sockets
+	unixArgs, err := buildMariaDBClientArgs("/tmp/rpfg-sock/db.sock", "", 0, true, "-u", "root")
+	if err != nil {
+		t.Fatalf("expected Unix socket client args to succeed, got %v", err)
+	}
+	joinedUnix := strings.Join(unixArgs, " ")
+	if !strings.Contains(joinedUnix, "--protocol=SOCKET") || !strings.Contains(joinedUnix, "--skip-ssl") {
+		t.Fatalf("expected --protocol=SOCKET and --skip-ssl for Unix socket, got %v", unixArgs)
+	}
+	if _, err := buildMariaDBClientArgs("", "db.internal.acme", 3306, true, "-u", "app"); !errors.Is(err, ErrInsecureDatabaseTransport) {
+		t.Fatalf("expected ErrInsecureDatabaseTransport when requesting --skip-ssl on TCP host, got %v", err)
+	}
+	if _, err := buildMariaDBClientArgs("/tmp/rpfg-sock/db.sock", "127.0.0.1", 3306, true, "-u", "app"); !errors.Is(err, ErrInsecureDatabaseTransport) {
+		t.Fatalf("expected ErrInsecureDatabaseTransport when TCP host/port is present alongside allowUnixSkipSSL=true, got %v", err)
+	}
+	tcpSafeArgs, err := buildMariaDBClientArgs("", "db.internal.acme", 3306, false, "-u", "app")
+	if err != nil {
+		t.Fatalf("expected TCP client args with allowUnixSkipSSL=false to succeed, got %v", err)
+	}
+	if strings.Contains(strings.Join(tcpSafeArgs, " "), "--skip-ssl") {
+		t.Fatalf("TCP client args must never contain --skip-ssl: %v", tcpSafeArgs)
+	}
+
+	// 3. Verify default production site (AllowTestProbes: false) rejects enable_test_probes=true and inject_broken_php_syntax=true
+	ctx := context.Background()
+	forge, err := NewForgeApp(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewForgeApp failed: %v", err)
+	}
+	defer func() { _ = forge.MVC.Shutdown(ctx) }()
+
+	prodSite := forge.RegisterSite(ForgeSite{
+		ID:          "site-strict-prod-defaults",
+		TenantID:    "org-acme",
+		ServerID:    "srv-1",
+		Domain:      "strict.acme.local",
+		RuntimeMode: "filesystem",
+		// AllowTestProbes defaults to false
+	})
+
+	rejectProbesHTTP := doForgeJSON(t, forge, http.MethodPost, "/api/forge/sites/deploy", "alice", "org-acme", "deployer", map[string]any{
+		"tenant_id":          "org-acme",
+		"site_id":            prodSite.ID,
+		"release_id":         "rel-disallow-probes",
+		"commit_sha":         "a1b2c3d",
+		"enable_test_probes": true,
+	})
+	if rejectProbesHTTP.Code != http.StatusBadRequest || !strings.Contains(rejectProbesHTTP.Body.String(), "AllowTestProbes") {
+		t.Fatalf("expected 400 Bad Request rejecting enable_test_probes=true on default production site, got %d (%s)",
+			rejectProbesHTTP.Code, rejectProbesHTTP.Body.String())
+	}
+
+	// Also verify the worker rejects direct submission if a caller bypasses the HTTP route
+	actorCtx := mvc.WithOperationActor(ctx, mvc.OperationActor{
+		SubjectID:  "alice",
+		TenantID:   "org-acme",
+		Roles:      []string{"deployer"},
+		Attributes: map[string]string{"require_access_grant": "true"},
+	})
+	directJob, err := forge.MVC.SubmitManagedOperation(actorCtx, mvc.ManagedOperationRequest{
+		JobType:        "forge.site.deploy",
+		Queue:          "deployments",
+		TenantID:       "org-acme",
+		ResourceType:   "site",
+		ResourceID:     prodSite.ID,
+		Action:         "deploy",
+		ConflictPolicy: queue.ConflictReject,
+		Payload: DeployReleasePayload{
+			SiteID:           prodSite.ID,
+			ReleaseID:        "rel-disallow-probes-direct",
+			CommitSHA:        "a1b2c3d",
+			EnableTestProbes: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("SubmitManagedOperation failed: %v", err)
+	}
+	if _, err := forge.MVC.Queue.ProcessNext(ctx); err != nil {
+		t.Fatalf("ProcessNext failed: %v", err)
+	}
+	failedSnap, _ := forge.MVC.Queue.Get(directJob.ID)
+	if failedSnap.Status != queue.StatusFailed || !strings.Contains(failedSnap.LastError, ErrTestProbesDisallowed.Error()) {
+		t.Fatalf("expected worker to fail permanently with ErrTestProbesDisallowed on default production site, got status=%s err=%q",
+			failedSnap.Status, failedSnap.LastError)
 	}
 }

@@ -2372,3 +2372,381 @@ func BenchmarkLineage3_IncrementalWAL_SustainedWithCompactions(b *testing.B) {
 	}
 }
 
+// TestWALAmbiguousSyncFailureFailClosedAndFreshProcessReplay verifies Boundary 3A:
+// when a complete WAL frame has reached the underlying file before synchronization fails
+// without reverting the written bytes (FaultOpWALSyncAmbiguous):
+// 1. The mutating API returns ErrStorageSyncAmbiguous (wrapping the sync error).
+// 2. In-memory rollback is not treated as proof of absence from storage: the current
+//    Queue owner fails closed on subsequent writes and skips Shutdown compaction so
+//    the written WAL frame is not overwritten.
+// 3. Dependent external effects do not execute when BeginExternalEffect fails with ErrStorageSyncAmbiguous.
+// 4. Reopening the WAL in a fresh Queue instance replays the written frame, preserves
+//    record identity (Job.ID, Seq, ResourceEpoch), and transitions any interrupted
+//    EffectInFlight frame to StatusUncertain for deterministic reconciliation.
+func TestWALAmbiguousSyncFailureFailClosedAndFreshProcessReplay(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("Enqueue_AmbiguousSync_FailClosed_And_ReopenReplay", func(t *testing.T) {
+		storageFile := filepath.Join(t.TempDir(), "ambiguous_enqueue.wal")
+		q, err := New(Options{
+			StoragePath: storageFile,
+		})
+		if err != nil {
+			t.Fatalf("New failed: %v", err)
+		}
+
+		// Record a baseline job first so sequence numbers and epochs are non-zero.
+		baseJob, err := q.Enqueue(ctx, Job{
+			ID:             "job_baseline_001",
+			Type:           "test.ambiguous.op",
+			TenantID:       "tenant-a",
+			ResourceKey:    "site:alpha",
+			ConflictPolicy: ConflictSerialize,
+		})
+		if err != nil {
+			t.Fatalf("baseline Enqueue failed: %v", err)
+		}
+
+		// Inject an ambiguous post-write sync failure where the complete frame reaches disk
+		// before Sync() fails without truncating the written bytes.
+		q.SetFaultInjector(func(op StorageFaultOp, payload []byte) error {
+			if op == FaultOpWALSyncAmbiguous {
+				return errors.New("injected hardware/kernel EIO after write before fsync completion")
+			}
+			return nil
+		})
+
+		_, err = q.Enqueue(ctx, Job{
+			ID:             "job_ambiguous_002",
+			Type:           "test.ambiguous.op",
+			TenantID:       "tenant-a",
+			ResourceKey:    "site:beta",
+			ConflictPolicy: ConflictSerialize,
+		})
+		if !errors.Is(err, ErrStorageSyncAmbiguous) {
+			t.Fatalf("expected ErrStorageSyncAmbiguous from Enqueue, got %v", err)
+		}
+		q.SetFaultInjector(nil)
+
+		// In-memory state rolled back job_ambiguous_002 on the faulted instance...
+		if _, ok := q.Get("job_ambiguous_002"); ok {
+			t.Fatalf("expected faulted owner in-memory state not to expose unacknowledged job_ambiguous_002")
+		}
+		// ...AND the faulted owner must fail closed on subsequent mutations so it cannot
+		// diverge from or overwrite the unacknowledged WAL frame on disk.
+		if _, err := q.Enqueue(ctx, Job{
+			ID:       "job_after_ambiguous_003",
+			Type:     "test.ambiguous.op",
+			TenantID: "tenant-a",
+		}); !errors.Is(err, ErrStorageSyncAmbiguous) {
+			t.Fatalf("expected subsequent Enqueue on faulted owner to fail closed with ErrStorageSyncAmbiguous, got %v", err)
+		}
+		if err := q.CompactStorage(); !errors.Is(err, ErrStorageSyncAmbiguous) {
+			t.Fatalf("expected CompactStorage on faulted owner to fail closed with ErrStorageSyncAmbiguous, got %v", err)
+		}
+
+		// Shutdown must close the file & lock without compacting over the on-disk WAL.
+		if err := q.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown failed: %v", err)
+		}
+
+		// Reopen in a fresh Queue instance: both job_baseline_001 and job_ambiguous_002
+		// must be replayed from the WAL with their original identity and non-overlapping sequence numbers.
+		qReopened, err := New(Options{
+			StoragePath: storageFile,
+		})
+		if err != nil {
+			t.Fatalf("reopen New failed: %v", err)
+		}
+		defer func() { _ = qReopened.Shutdown(ctx) }()
+
+		replayedBase, ok := qReopened.Get(baseJob.ID)
+		if !ok || replayedBase.ID != baseJob.ID {
+			t.Fatalf("expected baseline job %s after reopen", baseJob.ID)
+		}
+		replayedAmbiguous, ok := qReopened.Get("job_ambiguous_002")
+		if !ok {
+			t.Fatalf("expected complete WAL frame for job_ambiguous_002 to be replayed on reopen")
+		}
+		if replayedAmbiguous.Status != StatusPending {
+			t.Fatalf("expected replayed job_ambiguous_002 status=pending, got %s", replayedAmbiguous.Status)
+		}
+
+		// Verify queue-wide Job.Seq monotonicity and per-job event preservation across baseline, replayed frame, and new mutations.
+		if replayedAmbiguous.Seq <= replayedBase.Seq {
+			t.Fatalf("expected replayed job Seq (%d) > baseline Seq (%d)", replayedAmbiguous.Seq, replayedBase.Seq)
+		}
+		baseEvents, _ := qReopened.JobEventsSince(baseJob.ID, 0)
+		ambEvents, _ := qReopened.JobEventsSince("job_ambiguous_002", 0)
+		if len(baseEvents) == 0 || len(ambEvents) == 0 {
+			t.Fatalf("expected events for both baseline and replayed jobs, got %d and %d", len(baseEvents), len(ambEvents))
+		}
+
+		j3, err := qReopened.Enqueue(ctx, Job{
+			ID:       "job_fresh_owner_003",
+			Type:     "test.ambiguous.op",
+			TenantID: "tenant-a",
+		})
+		if err != nil {
+			t.Fatalf("Enqueue on fresh reopened owner failed: %v", err)
+		}
+		if j3.Seq <= replayedAmbiguous.Seq {
+			t.Fatalf("expected new owner job Seq (%d) > replayed job Seq (%d)", j3.Seq, replayedAmbiguous.Seq)
+		}
+	})
+
+	t.Run("BeginExternalEffect_AmbiguousSync_AbortsSideEffect_And_ReconcilesOnReopen", func(t *testing.T) {
+		storageFile := filepath.Join(t.TempDir(), "ambiguous_effect.wal")
+		q, err := New(Options{
+			StoragePath:       storageFile,
+			DefaultMaxRetries: 2,
+		})
+		if err != nil {
+			t.Fatalf("New failed: %v", err)
+		}
+
+		externalEffectExecuted := false
+		q.Register("test.ambiguous.effect", func(jctx context.Context, job Job) error {
+			if err := RecordStep(jctx, "step-prepare", "completed", "prepared"); err != nil {
+				return err
+			}
+			// Inject ambiguous sync failure right when durable intent (BeginExternalEffect) is persisted.
+			q.SetFaultInjector(func(op StorageFaultOp, payload []byte) error {
+				if op == FaultOpWALSyncAmbiguous {
+					return errors.New("injected sync failure after writing EffectInFlight frame")
+				}
+				return nil
+			})
+			if err := BeginExternalEffect(jctx, "dns-cutover", "switch production DNS record", map[string]string{
+				"domain": "example.rawpress.local",
+			}); err != nil {
+				// Worker MUST abort before starting the external effect when BeginExternalEffect fails.
+				return err
+			}
+			externalEffectExecuted = true
+			return CompleteExternalEffect(jctx, "dns-cutover", "dns-tx-1", nil)
+		})
+
+		job, err := q.Enqueue(ctx, Job{
+			ID:             "job_effect_ambiguous_01",
+			Type:           "test.ambiguous.effect",
+			TenantID:       "tenant-a",
+			ResourceKey:    "domain:example.rawpress.local",
+			ConflictPolicy: ConflictReject,
+		})
+		if err != nil {
+			t.Fatalf("Enqueue failed: %v", err)
+		}
+
+		_, err = q.ProcessNext(ctx)
+		if !errors.Is(err, ErrStorageSyncAmbiguous) {
+			t.Fatalf("expected ProcessNext to return ErrStorageSyncAmbiguous, got %v", err)
+		}
+		if externalEffectExecuted {
+			t.Fatalf("dependent external effect must NOT execute when BeginExternalEffect returns ErrStorageSyncAmbiguous")
+		}
+
+		if err := q.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown failed: %v", err)
+		}
+
+		// Reopen in a fresh Queue instance: the written EffectInFlight frame is replayed from
+		// the WAL and recovery transitions the interrupted job to StatusUncertain so the
+		// reconciler can verify external state (confirmed absent because externalEffectExecuted == false).
+		qReopened, err := New(Options{
+			StoragePath: storageFile,
+		})
+		if err != nil {
+			t.Fatalf("reopen New failed: %v", err)
+		}
+		defer func() { _ = qReopened.Shutdown(ctx) }()
+
+		recovered, ok := qReopened.Get(job.ID)
+		if !ok {
+			t.Fatalf("expected job %s after reopen", job.ID)
+		}
+		if recovered.Status != StatusUncertain {
+			t.Fatalf("expected replayed EffectInFlight job to transition to StatusUncertain on reopen, got %s", recovered.Status)
+		}
+		if len(recovered.Effects) != 1 || recovered.Effects[0].Key != "dns-cutover" {
+			t.Fatalf("expected replayed EffectInFlight record for dns-cutover, got %+v", recovered.Effects)
+		}
+
+		qReopened.RegisterReconciler("test.ambiguous.effect", func(rctx context.Context, j Job, eff ExternalEffectRecord) (ReconcileResult, error) {
+			return ReconcileResult{
+				Outcome: ReconcileConfirmedAbsent,
+				Note:    "external effect never started because BeginExternalEffect returned ErrStorageSyncAmbiguous",
+			}, nil
+		})
+		reconciled, err := qReopened.ReconcileUncertainJobs(ctx)
+		if err != nil || reconciled != 1 {
+			t.Fatalf("expected 1 uncertain job reconciled as absent, got %d (err=%v)", reconciled, err)
+		}
+		afterReconcile, _ := qReopened.Get(job.ID)
+		if afterReconcile.Status != StatusPending {
+			t.Fatalf("expected job %s to return to StatusPending for safe retry after ReconcileConfirmedAbsent, got %s", job.ID, afterReconcile.Status)
+		}
+	})
+}
+
+// TestWALCompactionAndMaxRecordBytesCompatibility verifies Boundary 3B:
+// 1. Oversized single records (> MaxWALRecordBytes) are rejected before append with ErrRecordTooLarge
+//    and rolled back cleanly.
+// 2. Near-limit compaction (<= MaxWALRecordBytes) succeeds and reopens cleanly with the same limit.
+// 3. When multiple accepted upsert records (each <= MaxWALRecordBytes) produce a combined snapshot
+//    that exceeds MaxWALRecordBytes, CompactStorage refuses to overwrite the multi-line WAL, returns
+//    ErrRecordTooLarge, and Shutdown + New(MaxWALRecordBytes) reopens the multi-line WAL cleanly
+//    with all jobs, events, and ResourceEpochs intact.
+// 4. After PurgeCompleted reduces retained state below MaxWALRecordBytes, CompactStorage succeeds
+//    and reopens cleanly under the same MaxWALRecordBytes limit.
+func TestWALCompactionAndMaxRecordBytesCompatibility(t *testing.T) {
+	ctx := context.Background()
+	const maxRecordBytes = 2400
+
+	storageFile := filepath.Join(t.TempDir(), "bounded_records.wal")
+	q, err := New(Options{
+		StoragePath:         storageFile,
+		MaxWALRecordBytes:   maxRecordBytes,
+		CompactionThreshold: 1000, // manual compaction control for deterministic boundary testing
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	// 1. Oversized single append (> 2400 bytes) must fail before write with ErrRecordTooLarge.
+	oversizedPayload := strings.Repeat("X", maxRecordBytes)
+	if _, err := q.Enqueue(ctx, Job{
+		ID:       "job_oversized",
+		Type:     "test.bounded.op",
+		TenantID: "tenant-1",
+		Payload:  map[string]string{"blob": oversizedPayload},
+	}); !errors.Is(err, ErrRecordTooLarge) {
+		t.Fatalf("expected oversized Enqueue to fail with ErrRecordTooLarge, got %v", err)
+	}
+	if _, ok := q.Get("job_oversized"); ok {
+		t.Fatalf("expected oversized Enqueue to be rolled back in memory")
+	}
+
+	// 2. Near-limit single job + compaction (<= 2400 bytes) must succeed and reopen cleanly.
+	q.Register("test.bounded.op", func(jctx context.Context, job Job) error {
+		return RecordStep(jctx, "step-1", "completed", "processed-"+job.ID)
+	})
+
+	j1, err := q.Enqueue(ctx, Job{
+		ID:             "job_small_1",
+		Type:           "test.bounded.op",
+		TenantID:       "tenant-1",
+		ResourceKey:    "res:1",
+		ConflictPolicy: ConflictSerialize,
+		Payload:        map[string]string{"item": "1"},
+	})
+	if err != nil {
+		t.Fatalf("Enqueue j1 failed: %v", err)
+	}
+	if _, err := q.ProcessNext(ctx); err != nil {
+		t.Fatalf("ProcessNext j1 failed: %v", err)
+	}
+	if err := q.CompactStorage(); err != nil {
+		t.Fatalf("near-limit CompactStorage for single job failed: %v", err)
+	}
+
+	// 3. Enqueue and process several more small jobs (each individual upsert frame is ~600-800 bytes <= 2400 bytes),
+	// until their combined state exceeds maxRecordBytes (2400 bytes).
+	for i := 2; i <= 6; i++ {
+		id := fmt.Sprintf("job_small_%d", i)
+		if _, err := q.Enqueue(ctx, Job{
+			ID:             id,
+			Type:           "test.bounded.op",
+			TenantID:       "tenant-1",
+			ResourceKey:    fmt.Sprintf("res:%d", i),
+			ConflictPolicy: ConflictSerialize,
+			Payload:        map[string]string{"item": fmt.Sprintf("%d", i), "notes": strings.Repeat("a", 80)},
+		}); err != nil {
+			t.Fatalf("Enqueue %s failed: %v", id, err)
+		}
+		if _, err := q.ProcessNext(ctx); err != nil {
+			t.Fatalf("ProcessNext %s failed: %v", id, err)
+		}
+	}
+
+	// Now a single-line "snapshot" record of all 6 jobs + events exceeds maxRecordBytes (2400 bytes).
+	// CompactStorage must return ErrRecordTooLarge and MUST preserve the multi-line WAL on disk.
+	if err := q.CompactStorage(); !errors.Is(err, ErrRecordTooLarge) {
+		t.Fatalf("expected CompactStorage to return ErrRecordTooLarge when combined snapshot exceeds MaxWALRecordBytes, got %v", err)
+	}
+
+	// Shutdown must also preserve the multi-line WAL instead of failing or writing an unreadable snapshot.
+	if err := q.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown failed when combined state > MaxWALRecordBytes: %v", err)
+	}
+
+	// Reopening with the exact same MaxWALRecordBytes (2400) must succeed and recover all 6 jobs!
+	qReopened, err := New(Options{
+		StoragePath:         storageFile,
+		MaxWALRecordBytes:   maxRecordBytes,
+		CompactionThreshold: 1000,
+	})
+	if err != nil {
+		t.Fatalf("expected reopen with same MaxWALRecordBytes=%d to succeed on preserved multi-line WAL, got: %v", maxRecordBytes, err)
+	}
+	defer func() { _ = qReopened.Shutdown(ctx) }()
+
+	for i := 1; i <= 6; i++ {
+		id := fmt.Sprintf("job_small_%d", i)
+		got, ok := qReopened.Get(id)
+		if !ok || got.Status != StatusCompleted {
+			t.Fatalf("expected %s completed after reopen, got ok=%v job=%+v", id, ok, got)
+		}
+	}
+	j1Events, _ := qReopened.JobEventsSince(j1.ID, 0)
+	if len(j1Events) == 0 {
+		t.Fatalf("expected j1 events preserved after reopen")
+	}
+
+	// 4. Purge completed jobs so retained state shrinks well below maxRecordBytes (2400),
+	// then verify CompactStorage succeeds and reopens cleanly.
+	purged, err := qReopened.PurgeCompleted(ctx, 0)
+	if err != nil || purged != 6 {
+		t.Fatalf("expected PurgeCompleted to purge 6 completed jobs, got purged=%d err=%v", purged, err)
+	}
+	if err := qReopened.CompactStorage(); err != nil {
+		t.Fatalf("expected CompactStorage to succeed after PurgeCompleted reduced state below MaxWALRecordBytes, got: %v", err)
+	}
+	if err := qReopened.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown after successful compaction failed: %v", err)
+	}
+
+	qAfterCompact, err := New(Options{
+		StoragePath:       storageFile,
+		MaxWALRecordBytes: maxRecordBytes,
+	})
+	if err != nil {
+		t.Fatalf("reopen after post-purge compaction failed: %v", err)
+	}
+	defer func() { _ = qAfterCompact.Shutdown(ctx) }()
+
+	// Verify ResourceEpoch for res:1 was preserved across PurgeCompleted + CompactStorage
+	// by enqueuing and claiming a successor job on res:1 and checking its ResourceEpoch > 1.
+	qAfterCompact.Register("test.bounded.op", func(jctx context.Context, job Job) error {
+		return nil
+	})
+	jAfter, err := qAfterCompact.Enqueue(ctx, Job{
+		ID:             "job_after_purge_1",
+		Type:           "test.bounded.op",
+		TenantID:       "tenant-1",
+		ResourceKey:    "res:1",
+		ConflictPolicy: ConflictSerialize,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue after post-purge compaction failed: %v", err)
+	}
+	if _, err := qAfterCompact.ProcessNext(ctx); err != nil {
+		t.Fatalf("ProcessNext after post-purge compaction failed: %v", err)
+	}
+	jAfterDone, _ := qAfterCompact.Get(jAfter.ID)
+	if jAfterDone.ResourceEpoch <= 1 {
+		t.Fatalf("expected ResourceEpoch for res:1 to advance past 1 after PurgeCompleted + CompactStorage, got %d", jAfterDone.ResourceEpoch)
+	}
+}
+
+

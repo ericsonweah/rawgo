@@ -34,6 +34,8 @@ type ForgeServer struct {
 }
 
 // ForgeSite represents a hosted WordPress/PHP/Go site on a ForgeServer.
+// Deployable defaults keep AllowTestProbes=false and AllowRootFixture=false;
+// test/validation fixtures must opt in explicitly on the site registration.
 type ForgeSite struct {
 	ID                string    `json:"id"`
 	TenantID          string    `json:"tenant_id"`
@@ -41,6 +43,9 @@ type ForgeSite struct {
 	Domain            string    `json:"domain"`
 	RootDir           string    `json:"root_dir"`
 	RuntimeMode       string    `json:"runtime_mode,omitempty"` // "" / "filesystem" or "rawpress"
+	RuntimeUser       string    `json:"runtime_user,omitempty"`
+	AllowTestProbes   bool      `json:"allow_test_probes,omitempty"`
+	AllowRootFixture  bool      `json:"allow_root_fixture,omitempty"`
 	IngressPort       int       `json:"ingress_port,omitempty"`
 	ActiveReleaseID   string    `json:"active_release_id,omitempty"`
 	CurrentSymlink    string    `json:"current_symlink,omitempty"`
@@ -72,6 +77,18 @@ type ProvisionServerPayload struct {
 
 // ErrInvalidForgeIdentifier is returned when a server, site, or release identifier contains unsafe characters or path traversal.
 var ErrInvalidForgeIdentifier = errors.New("forge: invalid or unsafe identifier")
+
+// ErrTestProbesDisallowed is returned when a deployment requests synthetic test probes or syntax fault injection
+// on a site where AllowTestProbes is false (the deployable production default).
+var ErrTestProbesDisallowed = errors.New("forge: test probes and fault injection require AllowTestProbes=true on the target site")
+
+// ErrRootRuntimeDisallowed is returned when the coordinator runs as uid 0 without an explicit non-root RuntimeUser
+// or explicit disposable root-container fixture opt-in (AllowRootFixture or RAWPRESS_FORGE_ALLOW_ROOT_FIXTURE=1).
+var ErrRootRuntimeDisallowed = errors.New("forge: running MariaDB or WP-CLI as root (uid 0) requires explicit fixture opt-in (AllowRootFixture or RAWPRESS_FORGE_ALLOW_ROOT_FIXTURE=1) or a non-root RuntimeUser")
+
+// ErrInsecureDatabaseTransport is returned when --skip-ssl is requested for a network/TCP MariaDB connection
+// instead of a private local Unix domain socket.
+var ErrInsecureDatabaseTransport = errors.New("forge: --skip-ssl is restricted to local Unix-socket connections and forbidden on TCP/network database hosts")
 
 func validateSafeForgeIdentifier(kind, id string) error {
 	id = strings.TrimSpace(id)
@@ -284,6 +301,15 @@ func (f *ForgeApp) RegisterSite(site ForgeSite) ForgeSite {
 		if site.LastResourceEpoch == 0 {
 			site.LastResourceEpoch = existing.LastResourceEpoch
 		}
+		if site.RuntimeUser == "" {
+			site.RuntimeUser = existing.RuntimeUser
+		}
+		if !site.AllowTestProbes {
+			site.AllowTestProbes = existing.AllowTestProbes
+		}
+		if !site.AllowRootFixture {
+			site.AllowRootFixture = existing.AllowRootFixture
+		}
 	}
 	_ = os.MkdirAll(filepath.Join(site.RootDir, "releases"), 0o755)
 	cp := site
@@ -420,6 +446,9 @@ func (f *ForgeApp) registerHandlersAndReconcilers() {
 		site, ok := f.GetSite(p.SiteID)
 		if !ok || site.TenantID != job.TenantID {
 			return queue.PermanentError(fmt.Errorf("forge: site %q not found in tenant %q", p.SiteID, job.TenantID))
+		}
+		if (p.EnableTestProbes || p.InjectBrokenPHPSyntax) && !site.AllowTestProbes {
+			return queue.PermanentError(fmt.Errorf("%w: site %q has AllowTestProbes=false", ErrTestProbesDisallowed, p.SiteID))
 		}
 
 		releaseDir := filepath.Clean(filepath.Join(site.RootDir, "releases", p.ReleaseID))
@@ -892,9 +921,15 @@ func (f *ForgeApp) mountRoutes() {
 				body.TenantID = actor.TenantID
 			}
 		}
-		if site, ok := f.GetSite(body.SiteID); ok && site.TenantID != strings.TrimSpace(body.TenantID) {
-			writeForgeHTTPStatus(w, fmt.Errorf("%w: site %q belongs to tenant %q, not %q", mvc.ErrOperationForbidden, body.SiteID, site.TenantID, body.TenantID))
-			return
+		if site, ok := f.GetSite(body.SiteID); ok {
+			if site.TenantID != strings.TrimSpace(body.TenantID) {
+				writeForgeHTTPStatus(w, fmt.Errorf("%w: site %q belongs to tenant %q, not %q", mvc.ErrOperationForbidden, body.SiteID, site.TenantID, body.TenantID))
+				return
+			}
+			if (body.EnableTestProbes || body.InjectBrokenPHPSyntax) && !site.AllowTestProbes {
+				writeForgeHTTPStatus(w, fmt.Errorf("%w: site %q has AllowTestProbes=false", ErrTestProbesDisallowed, body.SiteID))
+				return
+			}
 		}
 		policy := body.ConflictPolicy
 		if policy == "" {

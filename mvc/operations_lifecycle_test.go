@@ -539,3 +539,107 @@ func TestMVCSSEStreamGapDetectionAndTerminalStateFallback(t *testing.T) {
 		t.Fatalf("expected future cursor SSE stream to emit stream.gap and operation.state, got:\n%s", futureBody)
 	}
 }
+
+// TestMVCNonForgeDataImportAndReportWorkflow verifies that mvc.App composes
+// rawgo.local/primitives/queue through its public API for an ordinary non-Forge
+// business workflow (catalog CSV import and summary report generation) with
+// bounded execution, step checkpoints, progress events, cancellation, and cleanup.
+func TestMVCNonForgeDataImportAndReportWorkflow(t *testing.T) {
+	app := newTestOperationsApp(t)
+
+	type catalogImportPayload struct {
+		BatchCode string   `json:"batch_code"`
+		Rows      []string `json:"rows"`
+	}
+
+	app.Queue.Register("catalog.csv_import", func(jctx context.Context, job queue.Job) error {
+		var p catalogImportPayload
+		if err := json.Unmarshal(job.Data, &p); err != nil {
+			return err
+		}
+		if err := queue.RecordStep(jctx, "validate-schema", "completed", "validated CSV columns for "+p.BatchCode); err != nil {
+			return err
+		}
+		queue.ReportProgress(jctx, 50, "importing catalog rows")
+		if err := queue.RecordStep(jctx, "build-summary-report", "completed", "imported "+strings.Join(p.Rows, ",")); err != nil {
+			return err
+		}
+		queue.ReportProgress(jctx, 100, "catalog import report ready")
+		return nil
+	})
+
+	actor := OperationActor{
+		SubjectID: "analyst-01",
+		TenantID:  "org-retail",
+		Roles:     []string{"analyst"},
+	}
+	ctx := WithOperationActor(context.Background(), actor)
+
+	// 1. Submit and execute a bounded catalog import operation.
+	importJob, err := app.SubmitManagedOperation(ctx, ManagedOperationRequest{
+		JobType:        "catalog.csv_import",
+		TenantID:       "org-retail",
+		ResourceType:   "catalog",
+		ResourceID:     "spring-2026",
+		Action:         "import",
+		ConflictPolicy: queue.ConflictReject,
+		Timeout:        3 * time.Second,
+		Payload: catalogImportPayload{
+			BatchCode: "BATCH-2026-04",
+			Rows:      []string{"sku-101", "sku-102", "sku-103"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SubmitManagedOperation failed: %v", err)
+	}
+
+	// Conflicting concurrent import on the same catalog resource is rejected cleanly.
+	if _, err := app.SubmitManagedOperation(ctx, ManagedOperationRequest{
+		JobType:        "catalog.csv_import",
+		TenantID:       "org-retail",
+		ResourceType:   "catalog",
+		ResourceID:     "spring-2026",
+		Action:         "import",
+		ConflictPolicy: queue.ConflictReject,
+		Payload:        catalogImportPayload{BatchCode: "BATCH-DUP"},
+	}); !errors.Is(err, queue.ErrConflictingJob) {
+		t.Fatalf("expected ErrConflictingJob on concurrent catalog import, got %v", err)
+	}
+
+	// 2. Submit a second import for a different catalog and cancel it before execution.
+	cancelTarget, err := app.SubmitManagedOperation(ctx, ManagedOperationRequest{
+		JobType:      "catalog.csv_import",
+		TenantID:     "org-retail",
+		ResourceType: "catalog",
+		ResourceID:   "summer-2026",
+		Action:       "import",
+		Timeout:      3 * time.Second,
+		Payload:      catalogImportPayload{BatchCode: "BATCH-CANCEL"},
+	})
+	if err != nil {
+		t.Fatalf("SubmitManagedOperation (second catalog) failed: %v", err)
+	}
+	if _, err := app.CancelManagedOperation(ctx, cancelTarget.ID, "superseded by revised CSV upload"); err != nil {
+		t.Fatalf("CancelManagedOperation failed: %v", err)
+	}
+
+	if _, err := app.Queue.ProcessNext(context.Background()); err != nil {
+		t.Fatalf("ProcessNext failed: %v", err)
+	}
+
+	completedSnap, err := app.InspectManagedOperation(ctx, importJob.ID)
+	if err != nil {
+		t.Fatalf("InspectManagedOperation failed: %v", err)
+	}
+	if completedSnap.Status != queue.StatusCompleted || len(completedSnap.Steps) != 2 {
+		t.Fatalf("expected completed catalog import with 2 steps, got status=%s steps=%d", completedSnap.Status, len(completedSnap.Steps))
+	}
+
+	cancelledSnap, err := app.InspectManagedOperation(ctx, cancelTarget.ID)
+	if err != nil {
+		t.Fatalf("InspectManagedOperation (cancelled) failed: %v", err)
+	}
+	if cancelledSnap.Status != queue.StatusCancelled || cancelledSnap.CancelReason != "superseded by revised CSV upload" {
+		t.Fatalf("expected cancelled status with reason preserved, got %+v", cancelledSnap)
+	}
+}

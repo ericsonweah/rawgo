@@ -50,6 +50,11 @@ var (
 	ErrStorageLocked = errors.New("queue: storage file is already locked by another active Queue writer")
 	// ErrCorruptStorage indicates a durable WAL or snapshot record failed framing, version, JSON, or CRC32 validation.
 	ErrCorruptStorage = errors.New("queue: corrupt storage log")
+	// ErrStorageSyncAmbiguous indicates a complete WAL frame reached the underlying file before synchronization failed;
+	// the current Queue writer fails closed on further mutations until the store is reopened and replayed from disk.
+	ErrStorageSyncAmbiguous = errors.New("queue: WAL frame written to file but synchronization failed; storage state is ambiguous until reopened")
+	// ErrRecordTooLarge indicates a serialized WAL record or compacted snapshot exceeds MaxWALRecordBytes.
+	ErrRecordTooLarge = errors.New("queue: serialized record or snapshot exceeds MaxWALRecordBytes")
 )
 
 const (
@@ -234,15 +239,16 @@ type CompactionHook func(stage CompactionStage) error
 type StorageFaultOp string
 
 const (
-	FaultOpWALOpen       StorageFaultOp = "wal_open"
-	FaultOpWALWrite      StorageFaultOp = "wal_write"
-	FaultOpWALShortWrite StorageFaultOp = "wal_short_write"
-	FaultOpWALSync       StorageFaultOp = "wal_sync"
-	FaultOpTempOpen      StorageFaultOp = "temp_open"
-	FaultOpTempWrite     StorageFaultOp = "temp_write"
-	FaultOpTempSync      StorageFaultOp = "temp_sync"
-	FaultOpRename        StorageFaultOp = "rename"
-	FaultOpDirSync       StorageFaultOp = "dir_sync"
+	FaultOpWALOpen          StorageFaultOp = "wal_open"
+	FaultOpWALWrite         StorageFaultOp = "wal_write"
+	FaultOpWALShortWrite    StorageFaultOp = "wal_short_write"
+	FaultOpWALSync          StorageFaultOp = "wal_sync"
+	FaultOpWALSyncAmbiguous StorageFaultOp = "wal_sync_ambiguous"
+	FaultOpTempOpen         StorageFaultOp = "temp_open"
+	FaultOpTempWrite        StorageFaultOp = "temp_write"
+	FaultOpTempSync         StorageFaultOp = "temp_sync"
+	FaultOpRename           StorageFaultOp = "rename"
+	FaultOpDirSync          StorageFaultOp = "dir_sync"
 )
 
 // StorageFaultInjector can be installed on a Queue to simulate disk full (ENOSPC), short writes, sync errors, or rename failures.
@@ -415,6 +421,7 @@ type Queue struct {
 	walRecordsSinceCompact int
 	storageFile            *os.File
 	lockFile               *os.File
+	storageAmbiguous       atomic.Bool
 
 	faultMu        sync.RWMutex
 	compactionHook CompactionHook
@@ -978,6 +985,7 @@ func (q *Queue) loadFromDiskLocked() error {
 	q.walRecordsSinceCompact = recordsSinceSnapshot
 
 	recovered := false
+	var recoveredJobs []*Job
 	now := time.Now().UTC()
 	for _, j := range list {
 		if j == nil {
@@ -1018,13 +1026,26 @@ func (q *Queue) loadFromDiskLocked() error {
 			}
 			j.UpdatedAt = now
 			recovered = true
+			recoveredJobs = append(recoveredJobs, j)
 		}
 		q.jobs[j.ID] = j
 		q.order = append(q.order, j.ID)
 		q.syncJobIndexesLocked(j)
 	}
 	if recovered || (!q.disableAutoCompaction && q.compactionThreshold > 0 && q.walRecordsSinceCompact >= q.compactionThreshold) {
-		return q.compactSnapshotLocked()
+		if err := q.compactSnapshotLocked(); err != nil {
+			if errors.Is(err, ErrRecordTooLarge) && !q.legacyFullSnapshot {
+				if len(recoveredJobs) > 0 {
+					ticket, prepErr := q.preparePersistJobsLocked(recoveredJobs...)
+					if prepErr != nil {
+						return prepErr
+					}
+					return q.commitPersistTicket(ticket)
+				}
+				return nil
+			}
+			return err
+		}
 	}
 	return nil
 }
@@ -1052,6 +1073,9 @@ func (q *Queue) preparePersistJobsLocked(jobs ...*Job) (persistTicket, error) {
 	if q.storagePath == "" {
 		return persistTicket{}, nil
 	}
+	if q.storageAmbiguous.Load() {
+		return persistTicket{}, ErrStorageSyncAmbiguous
+	}
 	if q.legacyFullSnapshot {
 		if err := q.persistFullSnapshotLegacyLocked(); err != nil {
 			return persistTicket{}, err
@@ -1062,18 +1086,22 @@ func (q *Queue) preparePersistJobsLocked(jobs ...*Job) (persistTicket, error) {
 	q.walQueueMu.Lock()
 	var combined []byte
 	var lastSeq uint64
+	baseSeq := q.walNextSeq
 	validCount := 0
 	for _, j := range jobs {
 		if j == nil {
 			continue
 		}
-		nextSeq := q.walNextSeq + 1
+		nextSeq := baseSeq + uint64(validCount) + 1
 		line, err := encodeWALRecordLine("upsert", nextSeq, j)
 		if err != nil {
 			q.walQueueMu.Unlock()
 			return persistTicket{}, err
 		}
-		q.walNextSeq = nextSeq
+		if q.maxWALRecordBytes > 0 && len(line) > q.maxWALRecordBytes {
+			q.walQueueMu.Unlock()
+			return persistTicket{}, fmt.Errorf("%w: WAL upsert record size %d bytes exceeds MaxWALRecordBytes (%d)", ErrRecordTooLarge, len(line), q.maxWALRecordBytes)
+		}
 		lastSeq = nextSeq
 		validCount++
 		combined = append(combined, line...)
@@ -1083,6 +1111,7 @@ func (q *Queue) preparePersistJobsLocked(jobs ...*Job) (persistTicket, error) {
 		q.walQueueMu.Unlock()
 		return persistTicket{}, nil
 	}
+	q.walNextSeq = lastSeq
 	if q.walPendingBatch == nil {
 		q.walPendingBatch = &walBatch{done: make(chan struct{})}
 	}
@@ -1098,11 +1127,15 @@ func (q *Queue) preparePersistPurgeLocked(purgedIDs []string) (persistTicket, er
 	if q.storagePath == "" || len(purgedIDs) == 0 {
 		return persistTicket{}, nil
 	}
+	if q.storageAmbiguous.Load() {
+		return persistTicket{}, ErrStorageSyncAmbiguous
+	}
 	if q.legacyFullSnapshot || (!q.disableAutoCompaction && q.compactionThreshold > 0 && q.walRecordsSinceCompact >= q.compactionThreshold) {
-		if err := q.compactSnapshotLocked(); err != nil {
+		if err := q.compactSnapshotLocked(); err == nil {
+			return persistTicket{legacyDone: true}, nil
+		} else if q.legacyFullSnapshot || !errors.Is(err, ErrRecordTooLarge) {
 			return persistTicket{}, err
 		}
-		return persistTicket{legacyDone: true}, nil
 	}
 	tSer := time.Now()
 	q.walQueueMu.Lock()
@@ -1112,6 +1145,10 @@ func (q *Queue) preparePersistPurgeLocked(purgedIDs []string) (persistTicket, er
 	if err != nil {
 		q.walQueueMu.Unlock()
 		return persistTicket{}, err
+	}
+	if q.maxWALRecordBytes > 0 && len(line) > q.maxWALRecordBytes {
+		q.walQueueMu.Unlock()
+		return persistTicket{}, fmt.Errorf("%w: WAL purge record size %d bytes exceeds MaxWALRecordBytes (%d)", ErrRecordTooLarge, len(line), q.maxWALRecordBytes)
 	}
 	q.walNextSeq = nextSeq
 	if q.walPendingBatch == nil {
@@ -1156,6 +1193,13 @@ func (q *Queue) commitPersistTicket(ticket persistTicket) error {
 		close(batch.done)
 		q.persistMu.Unlock()
 		return nil
+	}
+
+	if q.storageAmbiguous.Load() {
+		batch.err = ErrStorageSyncAmbiguous
+		close(batch.done)
+		q.persistMu.Unlock()
+		return ErrStorageSyncAmbiguous
 	}
 
 	totalBytes := 0
@@ -1222,6 +1266,17 @@ func (q *Queue) commitPersistTicket(ticket persistTicket) error {
 		return writeErr
 	}
 
+	if ambigErr := q.injectStorageFault(FaultOpWALSyncAmbiguous, buf); ambigErr != nil {
+		// Complete WAL frame(s) have reached the underlying file, and synchronization then failed
+		// without reverting the written bytes. Mark this Queue owner fail-closed until reopened.
+		q.storageAmbiguous.Store(true)
+		wrapped := fmt.Errorf("%w: %v", ErrStorageSyncAmbiguous, ambigErr)
+		batch.err = wrapped
+		close(batch.done)
+		q.persistMu.Unlock()
+		return wrapped
+	}
+
 	tSync := time.Now()
 	syncErr := q.injectStorageFault(FaultOpWALSync, buf)
 	if syncErr == nil {
@@ -1229,8 +1284,9 @@ func (q *Queue) commitPersistTicket(ticket persistTicket) error {
 	}
 	q.statsSyncNanos.Add(time.Since(tSync).Nanoseconds())
 	if syncErr != nil {
-		if preWriteOffset >= 0 {
-			_ = q.storageFile.Truncate(preWriteOffset)
+		if preWriteOffset < 0 || q.storageFile.Truncate(preWriteOffset) != nil {
+			q.storageAmbiguous.Store(true)
+			syncErr = fmt.Errorf("%w: %v", ErrStorageSyncAmbiguous, syncErr)
 		}
 		batch.err = syncErr
 		close(batch.done)
@@ -1251,7 +1307,7 @@ func (q *Queue) commitPersistTicket(ticket persistTicket) error {
 
 	if shouldCompact {
 		q.mu.Lock()
-		if !q.closed && !q.disableAutoCompaction && q.compactionThreshold > 0 && q.walRecordsSinceCompact >= q.compactionThreshold {
+		if !q.closed && !q.storageAmbiguous.Load() && !q.disableAutoCompaction && q.compactionThreshold > 0 && q.walRecordsSinceCompact >= q.compactionThreshold {
 			_ = q.compactSnapshotLocked()
 		}
 		q.mu.Unlock()
@@ -1262,6 +1318,9 @@ func (q *Queue) commitPersistTicket(ticket persistTicket) error {
 func (q *Queue) persistFullSnapshotLegacyLocked() error {
 	if q.storagePath == "" {
 		return nil
+	}
+	if q.storageAmbiguous.Load() {
+		return ErrStorageSyncAmbiguous
 	}
 	q.statsPersistCalls.Add(1)
 	tSer := time.Now()
@@ -1275,6 +1334,9 @@ func (q *Queue) persistFullSnapshotLegacyLocked() error {
 	q.statsSerializeNanos.Add(time.Since(tSer).Nanoseconds())
 	if err != nil {
 		return err
+	}
+	if q.maxWALRecordBytes > 0 && len(encoded) > q.maxWALRecordBytes {
+		return fmt.Errorf("%w: legacy snapshot size %d bytes exceeds MaxWALRecordBytes (%d)", ErrRecordTooLarge, len(encoded), q.maxWALRecordBytes)
 	}
 	if err := q.injectStorageFault(FaultOpTempOpen, encoded); err != nil {
 		return err
@@ -1329,6 +1391,9 @@ func (q *Queue) compactSnapshotLocked() error {
 	if q.storagePath == "" {
 		return nil
 	}
+	if q.storageAmbiguous.Load() {
+		return ErrStorageSyncAmbiguous
+	}
 	if q.legacyFullSnapshot {
 		return q.persistFullSnapshotLegacyLocked()
 	}
@@ -1364,6 +1429,9 @@ func (q *Queue) compactSnapshotLocked() error {
 	q.statsSerializeNanos.Add(time.Since(tSer).Nanoseconds())
 	if err != nil {
 		return err
+	}
+	if q.maxWALRecordBytes > 0 && len(line) > q.maxWALRecordBytes {
+		return fmt.Errorf("%w: compacted snapshot size %d bytes exceeds MaxWALRecordBytes (%d); purge completed jobs or increase MaxWALRecordBytes", ErrRecordTooLarge, len(line), q.maxWALRecordBytes)
 	}
 
 	if err := q.injectStorageFault(FaultOpTempOpen, line); err != nil {
@@ -2037,6 +2105,14 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		q.mu.Unlock()
 		return true, nil
 	}
+	if errors.Is(execErr, ErrStorageSyncAmbiguous) || q.storageAmbiguous.Load() {
+		q.statsMutexHoldNanos.Add(time.Since(tFinishLock).Nanoseconds())
+		q.mu.Unlock()
+		if execErr != nil {
+			return false, execErr
+		}
+		return false, ErrStorageSyncAmbiguous
+	}
 	current.UpdatedAt = finishTime
 	current.LeaseToken = ""
 
@@ -2193,10 +2269,15 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 			}
 		}
 	}
-	finishTicket, _ := q.preparePersistJobsLocked(current)
+	finishTicket, finishPrepErr := q.preparePersistJobsLocked(current)
 	q.statsMutexHoldNanos.Add(time.Since(tFinishLock).Nanoseconds())
 	q.mu.Unlock()
-	_ = q.commitPersistTicket(finishTicket)
+	if finishPrepErr != nil && errors.Is(finishPrepErr, ErrStorageSyncAmbiguous) {
+		return false, finishPrepErr
+	}
+	if finishCommitErr := q.commitPersistTicket(finishTicket); finishCommitErr != nil && errors.Is(finishCommitErr, ErrStorageSyncAmbiguous) {
+		return false, finishCommitErr
+	}
 	for _, cancelFn := range chainCancels {
 		cancelFn(ErrJobCancelled)
 	}
@@ -2322,7 +2403,7 @@ func (q *Queue) Shutdown(ctx context.Context) error {
 	q.mu.Lock()
 	if !q.workersRunning {
 		q.closed = true
-		if q.storagePath != "" && !q.legacyFullSnapshot && !q.disableAutoCompaction && q.walRecordsSinceCompact > 0 {
+		if q.storagePath != "" && !q.storageAmbiguous.Load() && !q.legacyFullSnapshot && !q.disableAutoCompaction && q.walRecordsSinceCompact > 0 {
 			_ = q.compactSnapshotLocked()
 		}
 		q.mu.Unlock()
@@ -2344,7 +2425,7 @@ func (q *Queue) Shutdown(ctx context.Context) error {
 		return ctx.Err()
 	case <-done:
 		q.mu.Lock()
-		if q.storagePath != "" && !q.legacyFullSnapshot && !q.disableAutoCompaction && q.walRecordsSinceCompact > 0 {
+		if q.storagePath != "" && !q.storageAmbiguous.Load() && !q.legacyFullSnapshot && !q.disableAutoCompaction && q.walRecordsSinceCompact > 0 {
 			_ = q.compactSnapshotLocked()
 		}
 		q.mu.Unlock()

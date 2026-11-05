@@ -117,17 +117,21 @@ type SiteUpstreamState struct {
 // SiteRuntimeState is persisted in `<siteRoot>/shared/runtime-state.json` so both active and recovered ForgeApp processes
 // can inspect and manage the independent data-plane processes (`mariadbd`, `site-ingress-proxy`, and `rawpress serve`).
 type SiteRuntimeState struct {
-	SiteID                     string            `json:"site_id"`
-	TenantID                   string            `json:"tenant_id"`
-	Domain                     string            `json:"domain"`
-	RootDir                    string            `json:"root_dir"`
-	RuntimeMode                string            `json:"runtime_mode"`
-	IngressPort                int               `json:"ingress_port"`
-	IngressPID                 int               `json:"ingress_pid"`
-	ActiveBridgePort           int               `json:"active_bridge_port"`
-	ActiveBridgePID            int               `json:"active_bridge_pid"`
+	SiteID                      string            `json:"site_id"`
+	TenantID                    string            `json:"tenant_id"`
+	Domain                      string            `json:"domain"`
+	RootDir                     string            `json:"root_dir"`
+	RuntimeMode                 string            `json:"runtime_mode"`
+	RuntimeProfile              string            `json:"runtime_profile,omitempty"`
+	ExecutionUID                int               `json:"execution_uid"`
+	IngressPort                 int               `json:"ingress_port"`
+	IngressPID                  int               `json:"ingress_pid"`
+	ActiveBridgePort            int               `json:"active_bridge_port"`
+	ActiveBridgePID             int               `json:"active_bridge_pid"`
 	MariaDBPID                  int               `json:"mariadb_pid"`
 	MariaDBSocketPath           string            `json:"mariadb_socket_path"`
+	MariaDBSkipNetworking       bool              `json:"mariadb_skip_networking"`
+	MariaDBTCPPort              int               `json:"mariadb_tcp_port"`
 	SocketSecret                string            `json:"-"`
 	ActiveReleaseID             string            `json:"active_release_id"`
 	CurrentSymlink              string            `json:"current_symlink"`
@@ -139,6 +143,53 @@ type SiteRuntimeState struct {
 	PostReloadObservedWorkerPID int               `json:"post_reload_observed_worker_pid,omitempty"`
 	MigrationBackups            map[int]string    `json:"migration_backups,omitempty"`
 	UpdatedAt                   time.Time         `json:"updated_at"`
+}
+
+// resolveSiteRuntimeExecutionProfile separates the deployable non-root service account model
+// from the disposable root-container test fixture profile:
+//   - When euid != 0, returns ("non-root-host", false, "", nil) so neither --user=root nor WP_CLI_ALLOW_ROOT=1 is used.
+//   - When euid == 0 and site.RuntimeUser is a non-root user, returns ("non-root-service-account", false, site.RuntimeUser, nil).
+//   - When euid == 0 and (site.AllowRootFixture || envAllowRoot == "1"), returns ("root-container-fixture", true, "root", nil).
+//   - Otherwise, when euid == 0 without explicit fixture opt-in or non-root RuntimeUser, returns ErrRootRuntimeDisallowed.
+func resolveSiteRuntimeExecutionProfile(euid int, site ForgeSite, envAllowRoot string) (profile string, allowRootFlags bool, runtimeUser string, err error) {
+	user := strings.TrimSpace(site.RuntimeUser)
+	if euid != 0 {
+		return "non-root-host", false, user, nil
+	}
+	if user != "" && user != "root" {
+		return "non-root-service-account", false, user, nil
+	}
+	if site.AllowRootFixture || strings.TrimSpace(envAllowRoot) == "1" {
+		return "root-container-fixture", true, "root", nil
+	}
+	return "", false, "", ErrRootRuntimeDisallowed
+}
+
+// buildMariaDBClientArgs constructs CLI arguments for mariadb / mariadb-dump while strictly isolating
+// --skip-ssl to local Unix-socket connections. Requesting allowUnixSkipSSL on any TCP/network host
+// is rejected with ErrInsecureDatabaseTransport.
+func buildMariaDBClientArgs(socketPath, host string, port int, allowUnixSkipSSL bool, extraArgs ...string) ([]string, error) {
+	socketPath = strings.TrimSpace(socketPath)
+	host = strings.TrimSpace(host)
+	if host != "" || port != 0 {
+		if allowUnixSkipSSL {
+			return nil, fmt.Errorf("%w: host=%q port=%d", ErrInsecureDatabaseTransport, host, port)
+		}
+		args := []string{"--no-defaults", "--protocol=TCP", "--host=" + host}
+		if port > 0 {
+			args = append(args, "--port="+strconv.Itoa(port))
+		}
+		return append(args, extraArgs...), nil
+	}
+	if socketPath == "" {
+		return nil, errors.New("forge: MariaDB connection requires either a local Unix socket path or a network host")
+	}
+	args := []string{"--no-defaults", "--protocol=SOCKET"}
+	if allowUnixSkipSSL {
+		args = append(args, "--skip-ssl")
+	}
+	args = append(args, "--socket="+socketPath)
+	return append(args, extraArgs...), nil
 }
 
 // ReleaseManifest is written to `<releaseDir>/RELEASE_MANIFEST.json` for every immutable release.
@@ -368,7 +419,7 @@ var mariadbTemplateMu sync.Mutex
 // To avoid repeating help-table / sys-schema bootstrap I/O on every test site,
 // it initializes a reusable pristine system-tables template in /tmp/rpfg-mariadb-template-v2
 // once via `mariadb-install-db` and clones it into dbDataDir via APFS `cp -cR` or Linux `cp -a --reflink=auto` (with `cp -R` fallback).
-func initializeMariaDBDataDir(ctx context.Context, tc RawPressRuntimeToolchain, dbDataDir string) error {
+func initializeMariaDBDataDir(ctx context.Context, tc RawPressRuntimeToolchain, dbDataDir string, allowRootFlags bool, runtimeUser string) error {
 	mariadbTemplateMu.Lock()
 	defer mariadbTemplateMu.Unlock()
 
@@ -422,8 +473,10 @@ func initializeMariaDBDataDir(ctx context.Context, tc RawPressRuntimeToolchain, 
 				"--max_allowed_packet=8M",
 				"--net_buffer_length=16K",
 			}
-			if os.Geteuid() == 0 {
+			if allowRootFlags {
 				bootArgs = append(bootArgs, "--user=root")
+			} else if runtimeUser != "" {
+				bootArgs = append(bootArgs, "--user="+runtimeUser)
 			}
 			bootCmd := exec.CommandContext(ctx, tc.MariaDBServerBinary, bootArgs...)
 			bootCmd.Stdin = &sqlBuf
@@ -444,8 +497,10 @@ func initializeMariaDBDataDir(ctx context.Context, tc RawPressRuntimeToolchain, 
 				"--skip-test-db",
 				"--skip-name-resolve",
 			}
-			if os.Geteuid() == 0 {
+			if allowRootFlags {
 				initArgs = append(initArgs, "--user=root")
+			} else if runtimeUser != "" {
+				initArgs = append(initArgs, "--user="+runtimeUser)
 			}
 			initCmd := exec.CommandContext(ctx, tc.MariaDBInstallBinary, initArgs...)
 			if out, err := initCmd.CombinedOutput(); err != nil {
@@ -461,21 +516,24 @@ func initializeMariaDBDataDir(ctx context.Context, tc RawPressRuntimeToolchain, 
 	}
 
 	_ = os.RemoveAll(dbDataDir)
+	cloned := false
 	switch runtime.GOOS {
 	case "darwin":
 		if cmd := exec.CommandContext(ctx, "cp", "-cR", templateDir, dbDataDir); cmd.Run() == nil {
-			return nil
+			cloned = true
 		}
 	case "linux":
 		if cmd := exec.CommandContext(ctx, "cp", "-a", "--reflink=auto", templateDir, dbDataDir); cmd.Run() == nil {
-			return nil
+			cloned = true
 		}
 	}
-	cmd := exec.CommandContext(ctx, "cp", "-R", templateDir, dbDataDir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("forge: clone mariadb template failed: %w (%s)", err, string(out))
+	if !cloned {
+		cmd := exec.CommandContext(ctx, "cp", "-R", templateDir, dbDataDir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("forge: clone mariadb template failed: %w (%s)", err, string(out))
+		}
 	}
-	return nil
+	return os.Chmod(dbDataDir, 0o700)
 }
 
 // EnsureSiteSharedStateInitialized initializes `<siteRoot>/shared/` including private MariaDB (`shared/db`),
@@ -489,6 +547,10 @@ func (f *ForgeApp) EnsureSiteSharedStateInitialized(ctx context.Context, siteID 
 	site, ok := f.GetSite(siteID)
 	if !ok {
 		return SiteRuntimeState{}, fmt.Errorf("forge: site %q not found", siteID)
+	}
+	execProfile, allowRootFlags, runtimeUser, err := resolveSiteRuntimeExecutionProfile(os.Geteuid(), site, os.Getenv("RAWPRESS_FORGE_ALLOW_ROOT_FIXTURE"))
+	if err != nil {
+		return SiteRuntimeState{}, err
 	}
 
 	sharedDir := filepath.Join(site.RootDir, "shared")
@@ -517,6 +579,10 @@ func (f *ForgeApp) EnsureSiteSharedStateInitialized(ctx context.Context, siteID 
 			return SiteRuntimeState{}, err
 		}
 	}
+	if err := os.MkdirAll(dbDataDir, 0o700); err != nil {
+		return SiteRuntimeState{}, err
+	}
+	_ = os.Chmod(dbDataDir, 0o700)
 
 	state, err := readSiteRuntimeState(site.RootDir)
 	if err != nil {
@@ -533,6 +599,7 @@ func (f *ForgeApp) EnsureSiteSharedStateInitialized(ctx context.Context, siteID 
 		if err := os.MkdirAll(shortSockDir, 0o700); err != nil {
 			return SiteRuntimeState{}, err
 		}
+		_ = os.Chmod(shortSockDir, 0o700)
 		realSockPath := filepath.Join(shortSockDir, "db.sock")
 		sharedSockLink := filepath.Join(sharedDir, "db.sock")
 		_ = os.Remove(sharedSockLink)
@@ -544,6 +611,8 @@ func (f *ForgeApp) EnsureSiteSharedStateInitialized(ctx context.Context, siteID 
 			Domain:                     site.Domain,
 			RootDir:                    site.RootDir,
 			RuntimeMode:                "rawpress",
+			RuntimeProfile:             execProfile,
+			ExecutionUID:               os.Geteuid(),
 			IngressPort:                ingressPort,
 			MariaDBSocketPath:          realSockPath,
 			SocketSecret:               "rp_secret_" + randomHexString(24),
@@ -551,6 +620,11 @@ func (f *ForgeApp) EnsureSiteSharedStateInitialized(ctx context.Context, siteID 
 			MinCompatibleSchemaVersion: 0,
 			MigrationBackups:           make(map[int]string),
 		}
+	}
+	state.RuntimeProfile = execProfile
+	state.ExecutionUID = os.Geteuid()
+	if state.MariaDBSocketPath != "" {
+		_ = os.Chmod(filepath.Dir(state.MariaDBSocketPath), 0o700)
 	}
 	if state.MigrationBackups == nil {
 		state.MigrationBackups = make(map[int]string)
@@ -618,10 +692,11 @@ require_once ABSPATH . 'wp-settings.php';
 	// Ensure private MariaDB instance is initialized and running
 	if !isProcessAliveWithSubstring(state.MariaDBPID, state.MariaDBSocketPath) {
 		if _, err := os.Stat(filepath.Join(dbDataDir, "mysql")); errors.Is(err, os.ErrNotExist) {
-			if err := initializeMariaDBDataDir(ctx, tc, dbDataDir); err != nil {
+			if err := initializeMariaDBDataDir(ctx, tc, dbDataDir, allowRootFlags, runtimeUser); err != nil {
 				return SiteRuntimeState{}, err
 			}
 		}
+		_ = os.Chmod(dbDataDir, 0o700)
 		_ = os.Remove(state.MariaDBSocketPath)
 		dbLogFile, err := os.OpenFile(filepath.Join(sharedDir, "mariadb.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
@@ -639,8 +714,10 @@ require_once ABSPATH . 'wp-settings.php';
 			"--sync-binlog=0",
 			"--innodb-buffer-pool-size=16M",
 		}
-		if os.Geteuid() == 0 {
+		if allowRootFlags {
 			dbArgs = append(dbArgs, "--user=root")
+		} else if runtimeUser != "" {
+			dbArgs = append(dbArgs, "--user="+runtimeUser)
 		}
 		dbCmd := exec.Command(tc.MariaDBServerBinary, dbArgs...)
 		dbCmd.Stdout = dbLogFile
@@ -654,22 +731,30 @@ require_once ABSPATH . 'wp-settings.php';
 		state.MariaDBPID = dbCmd.Process.Pid
 		_ = dbCmd.Process.Release()
 
-		// Wait for socket readiness
+		// Wait for socket readiness and verify skip_networking=1, port=0
 		sockReady := false
 		var lastCheckOut string
 		deadline := time.Now().Add(25 * time.Second)
 		for time.Now().Before(deadline) {
 			if _, err := os.Stat(state.MariaDBSocketPath); err == nil {
-				checkCmd := exec.CommandContext(ctx, tc.MariaDBClientBinary,
-					"--no-defaults",
-					"--skip-ssl",
-					"--socket="+state.MariaDBSocketPath,
+				checkArgs, argErr := buildMariaDBClientArgs(state.MariaDBSocketPath, "", 0, true,
 					"-u", "root",
-					"-e", "CREATE DATABASE IF NOT EXISTS rawpress_site;",
+					"-N", "-B",
+					"-e", "CREATE DATABASE IF NOT EXISTS rawpress_site; SELECT @@skip_networking, @@port;",
 				)
+				if argErr != nil {
+					return SiteRuntimeState{}, argErr
+				}
+				checkCmd := exec.CommandContext(ctx, tc.MariaDBClientBinary, checkArgs...)
 				if out, cerr := checkCmd.CombinedOutput(); cerr == nil {
-					sockReady = true
-					break
+					fields := strings.Fields(strings.TrimSpace(string(out)))
+					if len(fields) >= 2 && (fields[0] == "1" || strings.EqualFold(fields[0], "ON")) && fields[1] == "0" {
+						state.MariaDBSkipNetworking = true
+						state.MariaDBTCPPort = 0
+						sockReady = true
+						break
+					}
+					lastCheckOut = fmt.Sprintf("unexpected networking state: %q", strings.TrimSpace(string(out)))
 				} else {
 					lastCheckOut = strings.TrimSpace(string(out))
 				}
@@ -1067,16 +1152,23 @@ func (f *ForgeApp) ensureWordPressInstalledAndMigrated(ctx context.Context, site
 	if err != nil {
 		return err
 	}
+	_, allowRootFlags, _, err := resolveSiteRuntimeExecutionProfile(os.Geteuid(), site, os.Getenv("RAWPRESS_FORGE_ALLOW_ROOT_FIXTURE"))
+	if err != nil {
+		return err
+	}
 	originURL := fmt.Sprintf("http://127.0.0.1:%d", state.IngressPort)
 
 	runWP := func(args ...string) (string, error) {
 		baseArgs := append([]string{"--path=" + releaseDir, "--skip-plugins", "--skip-themes"}, args...)
 		cmd := exec.CommandContext(ctx, tc.WPCLIBinary, baseArgs...)
-		cmd.Env = append(os.Environ(),
+		wpEnv := append(os.Environ(),
 			"PATH="+filepath.Dir(tc.PHPBinary)+":"+os.Getenv("PATH"),
 			"RAWPRESS_RELEASE_ABSPATH="+releaseDir,
-			"WP_CLI_ALLOW_ROOT=1",
 		)
+		if allowRootFlags {
+			wpEnv = append(wpEnv, "WP_CLI_ALLOW_ROOT=1")
+		}
+		cmd.Env = wpEnv
 		out, err := cmd.CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
@@ -1111,27 +1203,26 @@ func (f *ForgeApp) ensureWordPressInstalledAndMigrated(ctx context.Context, site
 	if schemaVer > state.CurrentSchemaVersion || minCompatVer > state.MinCompatibleSchemaVersion {
 		if tc.MariaDBDumpBinary != "" && state.CurrentSchemaVersion > 0 {
 			backupPath := filepath.Join(site.RootDir, "shared", "backups", fmt.Sprintf("pre-schema-v%d-%s.sql", schemaVer, p.ReleaseID))
-			dumpCmd := exec.CommandContext(ctx, tc.MariaDBDumpBinary,
-				"--no-defaults",
-				"--skip-ssl",
-				"--socket="+state.MariaDBSocketPath,
-				"-u", "root",
-				"rawpress_site",
-			)
+			dumpArgs, argErr := buildMariaDBClientArgs(state.MariaDBSocketPath, "", 0, true, "-u", "root", "rawpress_site")
+			if argErr != nil {
+				return argErr
+			}
+			dumpCmd := exec.CommandContext(ctx, tc.MariaDBDumpBinary, dumpArgs...)
 			if dumpBytes, dumpErr := dumpCmd.Output(); dumpErr == nil && len(dumpBytes) > 0 {
 				_ = os.WriteFile(backupPath, dumpBytes, 0o600)
 				state.MigrationBackups[schemaVer] = backupPath
 			}
 		}
 		if strings.TrimSpace(p.MigrationSQL) != "" {
-			sqlCmd := exec.CommandContext(ctx, tc.MariaDBClientBinary,
-				"--no-defaults",
-				"--skip-ssl",
-				"--socket="+state.MariaDBSocketPath,
+			sqlArgs, argErr := buildMariaDBClientArgs(state.MariaDBSocketPath, "", 0, true,
 				"-u", "root",
 				"rawpress_site",
 				"-e", p.MigrationSQL,
 			)
+			if argErr != nil {
+				return argErr
+			}
+			sqlCmd := exec.CommandContext(ctx, tc.MariaDBClientBinary, sqlArgs...)
 			if out, err := sqlCmd.CombinedOutput(); err != nil {
 				return fmt.Errorf("forge: release %s migration SQL failed: %w (%s)", p.ReleaseID, err, string(out))
 			}
@@ -1582,6 +1673,11 @@ func (f *ForgeApp) reloadRawPressSiteDirect(ctx context.Context, site ForgeSite,
 // EnsureSiteServingHealth checks the live serving health of a RawPress site's independent data-plane
 // components (`mariadbd`, `site-ingress-proxy`, and `rawpress serve`) and restarts only the failed
 // component(s) without restarting healthy peers or spawning duplicate runtimes.
+//
+// Invocation boundary: EnsureSiteServingHealth is an explicit callable recovery method exposed at
+// `POST /api/forge/sites/ensure-health` (and directly in Go). It does not install a background daemon
+// or host-level `systemd` unit by default; continuous OS-level process supervision and reboot survival
+// remain outside this local reference binary's boundary.
 func (f *ForgeApp) EnsureSiteServingHealth(ctx context.Context, tenantID, siteID string) (SiteRuntimeState, error) {
 	if err := validateSafeForgeIdentifier("site_id", siteID); err != nil {
 		return SiteRuntimeState{}, err
@@ -1674,18 +1770,16 @@ func (f *ForgeApp) VerifyBackupRestoreInDisposableDatabase(ctx context.Context, 
 
 	const disposableDB = "rawpress_restore_verify"
 	runSQL := func(dbName, query string, stdin []byte) (string, error) {
-		args := []string{
-			"--no-defaults",
-			"--skip-ssl",
-			"--socket=" + state.MariaDBSocketPath,
-			"-u", "root",
-			"-N", "-B",
-		}
+		extra := []string{"-u", "root", "-N", "-B"}
 		if dbName != "" {
-			args = append(args, dbName)
+			extra = append(extra, dbName)
 		}
 		if query != "" {
-			args = append(args, "-e", query)
+			extra = append(extra, "-e", query)
+		}
+		args, argErr := buildMariaDBClientArgs(state.MariaDBSocketPath, "", 0, true, extra...)
+		if argErr != nil {
+			return "", argErr
 		}
 		cmd := exec.CommandContext(ctx, tc.MariaDBClientBinary, args...)
 		if stdin != nil {
