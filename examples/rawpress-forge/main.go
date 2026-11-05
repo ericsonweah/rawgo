@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,8 @@ type ForgeSite struct {
 	ServerID          string    `json:"server_id"`
 	Domain            string    `json:"domain"`
 	RootDir           string    `json:"root_dir"`
+	RuntimeMode       string    `json:"runtime_mode,omitempty"` // "" / "filesystem" or "rawpress"
+	IngressPort       int       `json:"ingress_port,omitempty"`
 	ActiveReleaseID   string    `json:"active_release_id,omitempty"`
 	CurrentSymlink    string    `json:"current_symlink,omitempty"`
 	LastResourceEpoch uint64    `json:"last_resource_epoch,omitempty"`
@@ -47,11 +50,17 @@ type ForgeSite struct {
 
 // DeployReleasePayload is the typed payload for "forge.site.deploy".
 type DeployReleasePayload struct {
-	SiteID        string `json:"site_id"`
-	ReleaseID     string `json:"release_id"`
-	CommitSHA     string `json:"commit_sha"`
-	BuildCommand  string `json:"build_command,omitempty"`
-	SimulateCrash bool   `json:"simulate_crash_after_symlink,omitempty"`
+	SiteID                     string `json:"site_id"`
+	ReleaseID                  string `json:"release_id"`
+	CommitSHA                  string `json:"commit_sha"`
+	BuildCommand               string `json:"build_command,omitempty"`
+	SimulateCrash              bool   `json:"simulate_crash_after_symlink,omitempty"`
+	SchemaVersion              int    `json:"schema_version,omitempty"`
+	MinCompatibleSchemaVersion int    `json:"min_compatible_schema_version,omitempty"`
+	MigrationSQL               string `json:"migration_sql,omitempty"`
+	EnableTestProbes           bool   `json:"enable_test_probes,omitempty"`
+	InjectBrokenPHPSyntax      bool   `json:"inject_broken_php_syntax,omitempty"`
+	PauseAfterValidationKey    string `json:"pause_after_validation_key,omitempty"`
 }
 
 // ProvisionServerPayload is the typed payload for "forge.server.provision".
@@ -89,10 +98,35 @@ type ForgeApp struct {
 	MVC       *mvc.App
 	SitesRoot string
 
-	mu         sync.RWMutex
-	servers    map[string]*ForgeServer
-	sites      map[string]*ForgeSite
-	principals map[string]mvc.OperationActor
+	mu                  sync.RWMutex
+	servers             map[string]*ForgeServer
+	sites               map[string]*ForgeSite
+	principals          map[string]mvc.OperationActor
+	activationPauseHook map[string]func(job queue.Job)
+}
+
+// SetActivationPauseHook registers a test barrier invoked after Step 2 (validation/build) and before
+// Step 3/4 (symlink switch and runtime activation) so tests can deterministically trigger lease expiry
+// and ownership handoff between validation and activation.
+func (f *ForgeApp) SetActivationPauseHook(key string, fn func(job queue.Job)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.activationPauseHook == nil {
+		f.activationPauseHook = make(map[string]func(job queue.Job))
+	}
+	f.activationPauseHook[key] = fn
+}
+
+func (f *ForgeApp) invokeActivationPauseHook(key string, job queue.Job) {
+	if key == "" {
+		return
+	}
+	f.mu.RLock()
+	fn := f.activationPauseHook[key]
+	f.mu.RUnlock()
+	if fn != nil {
+		fn(job)
+	}
 }
 
 // NewForgeApp constructs and wires a complete RawPress Forge instance.
@@ -123,12 +157,14 @@ func NewForgeApp(dataDir string) (*ForgeApp, error) {
 	}
 
 	forge := &ForgeApp{
-		MVC:        app,
-		SitesRoot:  sitesRoot,
-		servers:    make(map[string]*ForgeServer),
-		sites:      make(map[string]*ForgeSite),
-		principals: make(map[string]mvc.OperationActor),
+		MVC:                 app,
+		SitesRoot:           sitesRoot,
+		servers:             make(map[string]*ForgeServer),
+		sites:               make(map[string]*ForgeSite),
+		principals:          make(map[string]mvc.OperationActor),
+		activationPauseHook: make(map[string]func(job queue.Job)),
 	}
+	forge.loadPersistedSites()
 
 	if err := forge.configureAccessPolicies(); err != nil {
 		return nil, err
@@ -136,6 +172,35 @@ func NewForgeApp(dataDir string) (*ForgeApp, error) {
 	forge.registerHandlersAndReconcilers()
 	forge.mountRoutes()
 	return forge, nil
+}
+
+func (f *ForgeApp) sitesCatalogPath() string {
+	return filepath.Join(filepath.Dir(f.SitesRoot), "forge-sites.json")
+}
+
+func (f *ForgeApp) persistSitesLocked() {
+	list := make([]ForgeSite, 0, len(f.sites))
+	for _, s := range f.sites {
+		if s != nil {
+			list = append(list, *s)
+		}
+	}
+	_ = writeJSONAtomic(f.sitesCatalogPath(), list, 0o600)
+}
+
+func (f *ForgeApp) loadPersistedSites() {
+	raw, err := os.ReadFile(f.sitesCatalogPath())
+	if err != nil {
+		return
+	}
+	var list []ForgeSite
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return
+	}
+	for _, s := range list {
+		cp := s
+		f.sites[s.ID] = &cp
+	}
 }
 
 func (f *ForgeApp) configureAccessPolicies() error {
@@ -206,9 +271,24 @@ func (f *ForgeApp) RegisterSite(site ForgeSite) ForgeSite {
 	} else {
 		site.RootDir = filepath.Clean(site.RootDir)
 	}
+	if existing, ok := f.sites[site.ID]; ok && existing != nil {
+		if site.IngressPort <= 0 {
+			site.IngressPort = existing.IngressPort
+		}
+		if site.ActiveReleaseID == "" {
+			site.ActiveReleaseID = existing.ActiveReleaseID
+		}
+		if site.CurrentSymlink == "" {
+			site.CurrentSymlink = existing.CurrentSymlink
+		}
+		if site.LastResourceEpoch == 0 {
+			site.LastResourceEpoch = existing.LastResourceEpoch
+		}
+	}
 	_ = os.MkdirAll(filepath.Join(site.RootDir, "releases"), 0o755)
 	cp := site
 	f.sites[site.ID] = &cp
+	f.persistSitesLocked()
 	return cp
 }
 
@@ -265,6 +345,7 @@ func (f *ForgeApp) activateSiteReleaseSymlinkFenced(fence queue.ResourceFence, s
 		_ = dirFile.Close()
 	}
 	st.LastResourceEpoch = fence.ResourceEpoch
+	f.persistSitesLocked()
 	return nil
 }
 
@@ -333,6 +414,9 @@ func (f *ForgeApp) registerHandlersAndReconcilers() {
 		if err := validateSafeForgeIdentifier("release_id", p.ReleaseID); err != nil {
 			return queue.PermanentError(err)
 		}
+		if p.InjectBrokenPHPSyntax && !p.EnableTestProbes {
+			return queue.PermanentError(fmt.Errorf("%w: inject_broken_php_syntax requires enable_test_probes=true", ErrInvalidForgeIdentifier))
+		}
 		site, ok := f.GetSite(p.SiteID)
 		if !ok || site.TenantID != job.TenantID {
 			return queue.PermanentError(fmt.Errorf("forge: site %q not found in tenant %q", p.SiteID, job.TenantID))
@@ -343,20 +427,52 @@ func (f *ForgeApp) registerHandlersAndReconcilers() {
 			return queue.PermanentError(fmt.Errorf("%w: release path escapes site releases root", ErrInvalidForgeIdentifier))
 		}
 		currentLink := filepath.Join(site.RootDir, "current")
+		isRawPressMode := site.RuntimeMode == "rawpress"
 
-		// Step 1: Prepare release directory, write release manifest & index.html for live HTTP serving
+		var rtState SiteRuntimeState
+		if isRawPressMode {
+			var err error
+			rtState, err = f.EnsureSiteSharedStateInitialized(jctx, site.ID)
+			if err != nil {
+				return err
+			}
+		}
+
+		// Step 1: Prepare release directory, write release manifest & stage application tree
 		if !queue.IsStepCompleted(jctx, "prepare-release-dir") {
-			if err := os.MkdirAll(releaseDir, 0o755); err != nil {
-				return err
-			}
-			manifest := fmt.Sprintf("release=%s\ncommit=%s\nsite=%s\n", p.ReleaseID, p.CommitSHA, p.SiteID)
-			if err := os.WriteFile(filepath.Join(releaseDir, "RELEASE_MANIFEST"), []byte(manifest), 0o644); err != nil {
-				return err
-			}
-			indexHTML := fmt.Sprintf("<!doctype html><html><head><title>%s</title></head><body><h1 id=\"site-title\">%s</h1><p id=\"active-release\" data-release=%q data-commit=%q>Release %s (%s)</p></body></html>\n",
-				site.Domain, site.ID, p.ReleaseID, p.CommitSHA, p.ReleaseID, p.CommitSHA)
-			if err := os.WriteFile(filepath.Join(releaseDir, "index.html"), []byte(indexHTML), 0o644); err != nil {
-				return err
+			if isRawPressMode {
+				if _, err := f.stageRawPressReleaseDirectory(jctx, site, rtState, p); err != nil {
+					return err
+				}
+			} else {
+				if err := os.MkdirAll(releaseDir, 0o755); err != nil {
+					return err
+				}
+				schemaVer := p.SchemaVersion
+				if schemaVer <= 0 {
+					schemaVer = 1
+				}
+				minCompatVer := p.MinCompatibleSchemaVersion
+				if minCompatVer <= 0 {
+					minCompatVer = 1
+				}
+				_ = writeJSONAtomic(filepath.Join(releaseDir, "RELEASE_MANIFEST.json"), ReleaseManifest{
+					SiteID:                     p.SiteID,
+					ReleaseID:                  p.ReleaseID,
+					CommitSHA:                  p.CommitSHA,
+					SchemaVersion:              schemaVer,
+					MinCompatibleSchemaVersion: minCompatVer,
+					CreatedAt:                  time.Now().UTC(),
+				}, 0o644)
+				manifest := fmt.Sprintf("release=%s\ncommit=%s\nsite=%s\n", p.ReleaseID, p.CommitSHA, p.SiteID)
+				if err := os.WriteFile(filepath.Join(releaseDir, "RELEASE_MANIFEST"), []byte(manifest), 0o644); err != nil {
+					return err
+				}
+				indexHTML := fmt.Sprintf("<!doctype html><html><head><title>%s</title></head><body><h1 id=\"site-title\">%s</h1><p id=\"active-release\" data-release=%q data-commit=%q>Release %s (%s)</p></body></html>\n",
+					site.Domain, site.ID, p.ReleaseID, p.CommitSHA, p.ReleaseID, p.CommitSHA)
+				if err := os.WriteFile(filepath.Join(releaseDir, "index.html"), []byte(indexHTML), 0o644); err != nil {
+					return err
+				}
 			}
 			if err := queue.RecordStep(jctx, "prepare-release-dir", "completed", "created "+releaseDir); err != nil {
 				return err
@@ -364,10 +480,21 @@ func (f *ForgeApp) registerHandlersAndReconcilers() {
 		}
 		queue.ReportProgress(jctx, 25, "release directory prepared")
 
-		// Step 2: Run supervised build command in dedicated OS process group
+		// Step 2: Run supervised build and syntax validation command in dedicated OS process group
 		if !queue.IsStepCompleted(jctx, "build-assets") {
 			buildCmd := strings.TrimSpace(p.BuildCommand)
-			if buildCmd == "" {
+			if isRawPressMode {
+				tc, err := DiscoverRawPressToolchain()
+				if err != nil {
+					return err
+				}
+				syntaxCmd := fmt.Sprintf("%q -l wp-content/mu-plugins/forge-release.php && %q -l wp-content/plugins/rawpress/rawpress.php", tc.PHPBinary, tc.PHPBinary)
+				if buildCmd != "" {
+					buildCmd = syntaxCmd + " && (" + buildCmd + ")"
+				} else {
+					buildCmd = syntaxCmd
+				}
+			} else if buildCmd == "" {
 				buildCmd = fmt.Sprintf("echo 'compiling theme & blocks for %s (%s)'; echo 'asset bundle verified'", p.ReleaseID, p.CommitSHA)
 			}
 			if _, err := f.MVC.RunSupervisedStepCommand(jctx, mvc.SupervisedStepCommandSpec{
@@ -377,10 +504,26 @@ func (f *ForgeApp) registerHandlersAndReconcilers() {
 				WorkDir:     releaseDir,
 				GracePeriod: 200 * time.Millisecond,
 			}); err != nil {
+				if isRawPressMode && jctx.Err() == nil {
+					return queue.PermanentError(fmt.Errorf("PHP syntax validation failed: %w", err))
+				}
 				return err
 			}
 		}
-		queue.ReportProgress(jctx, 60, "release assets built")
+		queue.ReportProgress(jctx, 50, "release assets built and validated")
+
+		// Step 2b (RawPress mode): Ensure WordPress installed in shared MariaDB and apply release migrations
+		if isRawPressMode && !queue.IsStepCompleted(jctx, "migrate-database") {
+			if err := f.ensureWordPressInstalledAndMigrated(jctx, site, &rtState, releaseDir, p); err != nil {
+				return err
+			}
+			if err := queue.RecordStep(jctx, "migrate-database", "completed", fmt.Sprintf("db schema v%d (min compatible v%d)", rtState.CurrentSchemaVersion, rtState.MinCompatibleSchemaVersion)); err != nil {
+				return err
+			}
+		}
+
+		// Optional test barrier between validation/migration and activation to verify ownership handoff fencing
+		f.invokeActivationPauseHook(p.PauseAfterValidationKey, job)
 
 		// Step 3: External Effect Boundary — Fenced Atomic Symlink Switch (`current` -> `releases/<releaseID>`)
 		ef, exists := queue.GetExternalEffect(jctx, "switch-current-symlink")
@@ -417,9 +560,42 @@ func (f *ForgeApp) registerHandlersAndReconcilers() {
 				return err
 			}
 		}
-		queue.ReportProgress(jctx, 85, "current symlink switched to "+p.ReleaseID)
+		queue.ReportProgress(jctx, 80, "current symlink switched to "+p.ReleaseID)
 
-		// Step 4: Update site state & reload runtime
+		// Step 4: Reload Runtime (`rawpress serve` bridge + PHP worker pools + site ingress upstream) & Update Site State
+		if isRawPressMode {
+			efReload, reloadExists := queue.GetExternalEffect(jctx, "reload-runtime")
+			if !reloadExists || (efReload.Status != queue.EffectCompleted && efReload.Status != queue.EffectReconciledCompleted) {
+				if err := queue.BeginExternalEffect(jctx, "reload-runtime", "start incoming rawpress serve bridge and switch site ingress upstream to "+p.ReleaseID, map[string]string{
+					"site_id":     p.SiteID,
+					"release_id":  p.ReleaseID,
+					"release_dir": releaseDir,
+					"site_root":   site.RootDir,
+				}); err != nil {
+					return err
+				}
+				fence, ok := queue.CurrentResourceFence(jctx)
+				if !ok {
+					return queue.ErrLeaseLost
+				}
+				if err := f.reloadRawPressSiteRuntimeFenced(jctx, fence, site, &rtState, p.ReleaseID, releaseDir); err != nil {
+					return err
+				}
+				if os.Getenv("RAWGO_FORGE_CRASH_AFTER_RUNTIME_RELOAD") == "1" && job.Payload["__reconciled_runtime__"] != "true" {
+					fmt.Println("FORGE_READY_FOR_SIGKILL_AFTER_RUNTIME_RELOAD")
+					_ = os.Stdout.Sync()
+					select {}
+				}
+				ref := fmt.Sprintf("pid:%d@127.0.0.1:%d", rtState.ActiveBridgePID, rtState.ActiveBridgePort)
+				if err := queue.CompleteExternalEffect(jctx, "reload-runtime", ref, map[string]string{
+					"pre_reload_observed_release": rtState.PreReloadObservedReleaseID,
+					"bridge_port":                 strconv.Itoa(rtState.ActiveBridgePort),
+				}); err != nil {
+					return err
+				}
+			}
+		}
+
 		f.mu.Lock()
 		if st, exists := f.sites[p.SiteID]; exists {
 			if job.ResourceEpoch >= st.LastResourceEpoch {
@@ -427,57 +603,113 @@ func (f *ForgeApp) registerHandlersAndReconcilers() {
 				st.CurrentSymlink = releaseDir
 				st.LastResourceEpoch = job.ResourceEpoch
 				st.LastDeployedAt = time.Now().UTC()
+				if isRawPressMode && rtState.IngressPort > 0 {
+					st.IngressPort = rtState.IngressPort
+				}
+				f.persistSitesLocked()
 			}
 		}
 		f.mu.Unlock()
 
 		if !queue.IsStepCompleted(jctx, "reload-runtime") {
-			if err := queue.RecordStep(jctx, "reload-runtime", "completed", "activated release "+p.ReleaseID); err != nil {
+			summary := "activated release " + p.ReleaseID
+			if isRawPressMode && rtState.PreReloadObservedReleaseID != "" {
+				summary = fmt.Sprintf("activated release %s on port %d (pre-reload warm OPcache pool still served %s)", p.ReleaseID, rtState.ActiveBridgePort, rtState.PreReloadObservedReleaseID)
+			}
+			if err := queue.RecordStep(jctx, "reload-runtime", "completed", summary); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 
-	// 3. Reconciler for "forge.site.deploy": inspects the filesystem symlink to determine whether
-	// an interrupted "switch-current-symlink" effect actually succeeded before the crash.
-	// Importantly, CompleteJob is false so the resumed job executes Step 4 ("reload-runtime") cleanly!
+	// 3. Reconciler for "forge.site.deploy": inspects both the filesystem symlink ("switch-current-symlink")
+	// and live RawPress runtime state ("reload-runtime") to determine whether an interrupted external effect
+	// actually succeeded before a crash. CompleteJob is false so any remaining steps execute cleanly!
 	f.MVC.Queue.RegisterReconciler("forge.site.deploy", func(rctx context.Context, job queue.Job, effect queue.ExternalEffectRecord) (queue.ReconcileResult, error) {
-		if effect.Key != "switch-current-symlink" {
-			return queue.ReconcileResult{Outcome: queue.ReconcileStillUncertain}, nil
-		}
-		currentLink := effect.Metadata["current_link"]
-		wantReleaseDir := effect.Metadata["release_dir"]
-		releaseID := effect.Metadata["release_id"]
-		siteID := effect.Metadata["site_id"]
+		switch effect.Key {
+		case "switch-current-symlink":
+			currentLink := effect.Metadata["current_link"]
+			wantReleaseDir := effect.Metadata["release_dir"]
+			releaseID := effect.Metadata["release_id"]
+			siteID := effect.Metadata["site_id"]
 
-		target, err := os.Readlink(currentLink)
-		if err == nil && target == wantReleaseDir {
-			f.mu.Lock()
-			if st, exists := f.sites[siteID]; exists {
-				if effect.ResourceEpoch >= st.LastResourceEpoch {
-					st.ActiveReleaseID = releaseID
-					st.CurrentSymlink = wantReleaseDir
-					st.LastResourceEpoch = effect.ResourceEpoch
-					st.LastDeployedAt = time.Now().UTC()
+			target, err := os.Readlink(currentLink)
+			if err == nil && target == wantReleaseDir {
+				f.mu.Lock()
+				if st, exists := f.sites[siteID]; exists {
+					if effect.ResourceEpoch >= st.LastResourceEpoch {
+						st.ActiveReleaseID = releaseID
+						st.CurrentSymlink = wantReleaseDir
+						st.LastResourceEpoch = effect.ResourceEpoch
+						st.LastDeployedAt = time.Now().UTC()
+						f.persistSitesLocked()
+					}
+				}
+				f.mu.Unlock()
+
+				return queue.ReconcileResult{
+					Outcome:     queue.ReconcileConfirmedCompleted,
+					ExternalRef: wantReleaseDir,
+					Note:        "verified current symlink on disk points to " + wantReleaseDir + "; re-queueing to finish reload-runtime",
+					CompleteJob: false,
+					UpdatePayload: map[string]string{
+						"__reconciled_symlink__": "true",
+					},
+				}, nil
+			}
+			return queue.ReconcileResult{
+				Outcome: queue.ReconcileConfirmedAbsent,
+				Note:    "current symlink was not switched before interruption; safe to retry",
+			}, nil
+
+		case "reload-runtime":
+			siteID := effect.Metadata["site_id"]
+			releaseID := effect.Metadata["release_id"]
+			siteRoot := effect.Metadata["site_root"]
+			wantReleaseDir := effect.Metadata["release_dir"]
+			if siteRoot == "" {
+				if site, ok := f.GetSite(siteID); ok {
+					siteRoot = site.RootDir
 				}
 			}
-			f.mu.Unlock()
-
+			state, err := readSiteRuntimeState(siteRoot)
+			if err == nil && state.ActiveReleaseID == releaseID && state.ActiveBridgePort > 0 {
+				bridgeURL := fmt.Sprintf("http://127.0.0.1:%d", state.ActiveBridgePort)
+				if checkRawPressBridgeReady(bridgeURL, state.SocketSecret) {
+					if obsRel, _, pErr := probeSiteReleaseReady(fmt.Sprintf("http://127.0.0.1:%d", state.IngressPort), state.SocketSecret); pErr == nil && obsRel == releaseID {
+						f.mu.Lock()
+						if st, exists := f.sites[siteID]; exists {
+							if effect.ResourceEpoch >= st.LastResourceEpoch {
+								st.ActiveReleaseID = releaseID
+								st.CurrentSymlink = wantReleaseDir
+								st.LastResourceEpoch = effect.ResourceEpoch
+								st.IngressPort = state.IngressPort
+								st.LastDeployedAt = time.Now().UTC()
+								f.persistSitesLocked()
+							}
+						}
+						f.mu.Unlock()
+						return queue.ReconcileResult{
+							Outcome:     queue.ReconcileConfirmedCompleted,
+							ExternalRef: fmt.Sprintf("pid:%d@127.0.0.1:%d", state.ActiveBridgePID, state.ActiveBridgePort),
+							Note:        "verified live rawpress serve runtime and ingress proxy are already serving " + releaseID,
+							CompleteJob: false,
+							UpdatePayload: map[string]string{
+								"__reconciled_runtime__": "true",
+							},
+						}, nil
+					}
+				}
+			}
 			return queue.ReconcileResult{
-				Outcome:     queue.ReconcileConfirmedCompleted,
-				ExternalRef: wantReleaseDir,
-				Note:        "verified current symlink on disk points to " + wantReleaseDir + "; re-queueing to finish reload-runtime",
-				CompleteJob: false,
-				UpdatePayload: map[string]string{
-					"__reconciled_symlink__": "true",
-				},
+				Outcome: queue.ReconcileConfirmedAbsent,
+				Note:    "incoming rawpress serve runtime was not active before interruption; safe to retry reload-runtime",
 			}, nil
+
+		default:
+			return queue.ReconcileResult{Outcome: queue.ReconcileStillUncertain}, nil
 		}
-		return queue.ReconcileResult{
-			Outcome: queue.ReconcileConfirmedAbsent,
-			Note:    "current symlink was not switched before interruption; safe to retry",
-		}, nil
 	})
 }
 
@@ -625,13 +857,19 @@ func (f *ForgeApp) mountRoutes() {
 	// POST /api/forge/sites/deploy -> 202 Accepted (or 409 Conflict / 403 Forbidden)
 	f.MVC.Router.Post("/api/forge/sites/deploy", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			TenantID       string               `json:"tenant_id"`
-			SiteID         string               `json:"site_id"`
-			ReleaseID      string               `json:"release_id"`
-			CommitSHA      string               `json:"commit_sha"`
-			BuildCommand   string               `json:"build_command,omitempty"`
-			ConflictPolicy queue.ConflictPolicy `json:"conflict_policy,omitempty"`
-			SimulateCrash  bool                 `json:"simulate_crash_after_symlink,omitempty"`
+			TenantID                   string               `json:"tenant_id"`
+			SiteID                     string               `json:"site_id"`
+			ReleaseID                  string               `json:"release_id"`
+			CommitSHA                  string               `json:"commit_sha"`
+			BuildCommand               string               `json:"build_command,omitempty"`
+			ConflictPolicy             queue.ConflictPolicy `json:"conflict_policy,omitempty"`
+			SimulateCrash              bool                 `json:"simulate_crash_after_symlink,omitempty"`
+			SchemaVersion              int                  `json:"schema_version,omitempty"`
+			MinCompatibleSchemaVersion int                  `json:"min_compatible_schema_version,omitempty"`
+			MigrationSQL               string               `json:"migration_sql,omitempty"`
+			EnableTestProbes           bool                 `json:"enable_test_probes,omitempty"`
+			InjectBrokenPHPSyntax      bool                 `json:"inject_broken_php_syntax,omitempty"`
+			PauseAfterValidationKey    string               `json:"pause_after_validation_key,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -643,6 +881,10 @@ func (f *ForgeApp) mountRoutes() {
 		}
 		if err := validateSafeForgeIdentifier("release_id", body.ReleaseID); err != nil {
 			writeForgeHTTPStatus(w, err)
+			return
+		}
+		if body.InjectBrokenPHPSyntax && !body.EnableTestProbes {
+			writeForgeHTTPStatus(w, fmt.Errorf("%w: inject_broken_php_syntax is only permitted when enable_test_probes is true", ErrInvalidForgeIdentifier))
 			return
 		}
 		if strings.TrimSpace(body.TenantID) == "" {
@@ -662,17 +904,24 @@ func (f *ForgeApp) mountRoutes() {
 			JobType:        "forge.site.deploy",
 			Queue:          "deployments",
 			Priority:       queue.PriorityHigh,
+			Timeout:        120 * time.Second,
 			TenantID:       body.TenantID,
 			ResourceType:   "site",
 			ResourceID:     body.SiteID,
 			Action:         "deploy",
 			ConflictPolicy: policy,
 			Payload: DeployReleasePayload{
-				SiteID:        body.SiteID,
-				ReleaseID:     body.ReleaseID,
-				CommitSHA:     body.CommitSHA,
-				BuildCommand:  body.BuildCommand,
-				SimulateCrash: body.SimulateCrash,
+				SiteID:                     body.SiteID,
+				ReleaseID:                  body.ReleaseID,
+				CommitSHA:                  body.CommitSHA,
+				BuildCommand:               body.BuildCommand,
+				SimulateCrash:              body.SimulateCrash,
+				SchemaVersion:              body.SchemaVersion,
+				MinCompatibleSchemaVersion: body.MinCompatibleSchemaVersion,
+				MigrationSQL:               body.MigrationSQL,
+				EnableTestProbes:           body.EnableTestProbes,
+				InjectBrokenPHPSyntax:      body.InjectBrokenPHPSyntax,
+				PauseAfterValidationKey:    body.PauseAfterValidationKey,
 			},
 		})
 		if err != nil {
@@ -683,6 +932,141 @@ func (f *ForgeApp) mountRoutes() {
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(job)
 	})
+
+	// POST /api/forge/sites/rollback -> 200 OK (or 409 Conflict on irreversible schema migration / 403 Forbidden)
+	f.MVC.Router.Post("/api/forge/sites/rollback", func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := mvc.OperationActorFromContext(r.Context())
+		if !ok || strings.TrimSpace(actor.SubjectID) == "" {
+			writeForgeHTTPStatus(w, mvc.ErrOperationUnauthenticated)
+			return
+		}
+		hasDeployPerm := false
+		for _, role := range actor.Roles {
+			if role == "deployer" {
+				hasDeployPerm = true
+				break
+			}
+		}
+		if !hasDeployPerm {
+			writeForgeHTTPStatus(w, fmt.Errorf("%w: role %v lacks deploy/rollback permission", mvc.ErrOperationForbidden, actor.Roles))
+			return
+		}
+
+		var body struct {
+			TenantID        string `json:"tenant_id"`
+			SiteID          string `json:"site_id"`
+			TargetReleaseID string `json:"target_release_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := validateSafeForgeIdentifier("site_id", body.SiteID); err != nil {
+			writeForgeHTTPStatus(w, err)
+			return
+		}
+		if err := validateSafeForgeIdentifier("release_id", body.TargetReleaseID); err != nil {
+			writeForgeHTTPStatus(w, err)
+			return
+		}
+		tenantID := strings.TrimSpace(body.TenantID)
+		if tenantID == "" {
+			tenantID = actor.TenantID
+		}
+		if tenantID != actor.TenantID {
+			writeForgeHTTPStatus(w, fmt.Errorf("%w: cross-tenant rollback denied", mvc.ErrOperationForbidden))
+			return
+		}
+		site, exists := f.GetSite(body.SiteID)
+		if !exists {
+			writeForgeHTTPStatus(w, queue.ErrJobNotFound)
+			return
+		}
+		if site.TenantID != actor.TenantID {
+			writeForgeHTTPStatus(w, fmt.Errorf("%w: site %q belongs to tenant %q, not %q", mvc.ErrOperationForbidden, body.SiteID, site.TenantID, actor.TenantID))
+			return
+		}
+
+		res, err := f.RollbackSiteRelease(r.Context(), tenantID, body.SiteID, body.TargetReleaseID)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if err != nil {
+			if errors.Is(err, ErrRollbackSchemaIncompatible) {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(res)
+				return
+			}
+			writeForgeHTTPStatus(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(res)
+	})
+
+	// GET /api/forge/sites/runtime-status?site_id=<id> -> 200 OK
+	f.MVC.Router.Get("/api/forge/sites/runtime-status", func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := mvc.OperationActorFromContext(r.Context())
+		if !ok || strings.TrimSpace(actor.SubjectID) == "" {
+			writeForgeHTTPStatus(w, mvc.ErrOperationUnauthenticated)
+			return
+		}
+		siteID := strings.TrimSpace(r.URL.Query().Get("site_id"))
+		if err := validateSafeForgeIdentifier("site_id", siteID); err != nil {
+			writeForgeHTTPStatus(w, err)
+			return
+		}
+		site, exists := f.GetSite(siteID)
+		if !exists {
+			writeForgeHTTPStatus(w, queue.ErrJobNotFound)
+			return
+		}
+		if site.TenantID != actor.TenantID {
+			writeForgeHTTPStatus(w, fmt.Errorf("%w: cross-tenant runtime status denied", mvc.ErrOperationForbidden))
+			return
+		}
+		state, err := readSiteRuntimeState(site.RootDir)
+		if err != nil {
+			writeForgeHTTPStatus(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(state)
+	})
+
+	// POST /api/forge/sites/ensure-health -> 200 OK
+	// Verifies and recovers failed data-plane components (site-ingress-proxy, rawpress serve, mariadbd)
+	// independently without restarting healthy peer components.
+	f.MVC.Router.Post("/api/forge/sites/ensure-health", func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := mvc.OperationActorFromContext(r.Context())
+		if !ok || strings.TrimSpace(actor.SubjectID) == "" {
+			writeForgeHTTPStatus(w, mvc.ErrOperationUnauthenticated)
+			return
+		}
+		var body struct {
+			TenantID string `json:"tenant_id"`
+			SiteID   string `json:"site_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := validateSafeForgeIdentifier("site_id", body.SiteID); err != nil {
+			writeForgeHTTPStatus(w, err)
+			return
+		}
+		tenantID := strings.TrimSpace(body.TenantID)
+		if tenantID == "" {
+			tenantID = actor.TenantID
+		}
+		state, err := f.EnsureSiteServingHealth(r.Context(), tenantID, body.SiteID)
+		if err != nil {
+			writeForgeHTTPStatus(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(state)
+	})
 }
 
 func writeForgeHTTPStatus(w http.ResponseWriter, err error) {
@@ -692,7 +1076,7 @@ func writeForgeHTTPStatus(w http.ResponseWriter, err error) {
 		w.WriteHeader(http.StatusUnauthorized)
 	case errors.Is(err, mvc.ErrOperationForbidden):
 		w.WriteHeader(http.StatusForbidden)
-	case errors.Is(err, queue.ErrConflictingJob):
+	case errors.Is(err, queue.ErrConflictingJob) || errors.Is(err, ErrRollbackSchemaIncompatible):
 		w.WriteHeader(http.StatusConflict)
 	case errors.Is(err, queue.ErrJobNotFound):
 		w.WriteHeader(http.StatusNotFound)
@@ -703,6 +1087,21 @@ func writeForgeHTTPStatus(w http.ResponseWriter, err error) {
 }
 
 func main() {
+	if len(os.Args) >= 4 && os.Args[1] == "site-ingress-proxy" {
+		if err := RunSiteIngressProxyLoop(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintf(os.Stderr, "site-ingress-proxy error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if os.Getenv("RAWGO_FORGE_INGRESS_PROXY") == "1" {
+		if err := RunSiteIngressProxyLoop(os.Getenv("RAWGO_FORGE_INGRESS_LISTEN"), os.Getenv("RAWGO_FORGE_INGRESS_UPSTREAM_FILE")); err != nil {
+			fmt.Fprintf(os.Stderr, "site-ingress-proxy error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	ctx := context.Background()
 	forge, err := NewForgeApp("")
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -253,6 +254,9 @@ func TestExternalEffectGapCrashRecoveryAndReconciliation(t *testing.T) {
 	snap1, _ := q1.Get(enq.ID)
 	if snap1.Status != StatusUncertain {
 		t.Fatalf("expected job to enter %q when interrupted with in-flight external effect, got %q", StatusUncertain, snap1.Status)
+	}
+	if err := q1.Shutdown(ctx); err != nil {
+		t.Fatalf("q1.Shutdown failed: %v", err)
 	}
 
 	// Simulate process restart by loading a fresh Queue instance from disk.
@@ -1150,7 +1154,230 @@ func TestRealSubprocessSIGKILLCrashRecoveryAcrossThreeInterruptionPoints(t *test
 		if _, err := New(Options{StoragePath: badFile}); err == nil {
 			t.Fatalf("expected New with truncated JSON storage file to return an error")
 		}
+
+		// Also verify NDJSON WAL truncated line and CRC32 mismatch detection
+		badWALTruncated := filepath.Join(t.TempDir(), "truncated_wal.log")
+		if err := os.WriteFile(badWALTruncated, []byte(`{"op":"upsert","crc":12345,"data":{"id":"j1"}}`), 0o600); err != nil {
+			t.Fatalf("WriteFile failed: %v", err)
+		}
+		if _, err := New(Options{StoragePath: badWALTruncated}); err == nil {
+			t.Fatalf("expected New with truncated WAL line (missing newline) to return an error")
+		}
+
+		badWALCRC := filepath.Join(t.TempDir(), "corrupt_crc_wal.log")
+		if err := os.WriteFile(badWALCRC, []byte("{\"op\":\"upsert\",\"crc\":999999,\"data\":{\"id\":\"j1\",\"type\":\"t\",\"status\":\"pending\"}}\n"), 0o600); err != nil {
+			t.Fatalf("WriteFile failed: %v", err)
+		}
+		if _, err := New(Options{StoragePath: badWALCRC}); err == nil {
+			t.Fatalf("expected New with corrupted WAL CRC32 to return an error")
+		}
 	})
+}
+
+func TestDurableLifecycleCostBreakdownAndIncrementalWALImprovements(t *testing.T) {
+	ctx := context.Background()
+
+	runScenario := func(t *testing.T, legacy bool, preseedRetained int, jobsToRun int, concurrency int) (PersistenceStats, time.Duration, time.Duration) {
+		t.Helper()
+		dir := t.TempDir()
+		storagePath := filepath.Join(dir, "queue_cost.log")
+		q, err := New(Options{
+			StoragePath:                   storagePath,
+			MaxPending:                    preseedRetained + jobsToRun + 100,
+			MaxEventsPerJob:               32,
+			LegacyFullSnapshotPersistence: legacy,
+		})
+		if err != nil {
+			t.Fatalf("New queue failed: %v", err)
+		}
+		defer func() {
+			_ = q.Shutdown(ctx)
+		}()
+
+		q.Register("noop.seed", func(jctx context.Context, job Job) error {
+			return nil
+		})
+		q.Register("deploy.lifecycle", func(jctx context.Context, job Job) error {
+			if err := VerifyLease(jctx); err != nil {
+				return err
+			}
+			_ = q.UpdateProgress(jctx, job.ID, 20, "validating release artifact and runtime prerequisites")
+			_ = AppendLog(jctx, "validate-release", "PHP 8.2.35 + Node v24.21.0 + MariaDB 12.3.3 verified", nil)
+			if err := RecordStep(jctx, "validate-release", "completed", "release verified"); err != nil {
+				return err
+			}
+			_ = q.UpdateProgress(jctx, job.ID, 60, "switching current symlink and reloading rawpress serve")
+			if err := BeginExternalEffect(jctx, "activate-release", "switch symlink and reload rawpress bridge", map[string]string{
+				"release": "rel-002",
+			}); err != nil {
+				return err
+			}
+			if err := CompleteExternalEffect(jctx, "activate-release", "rel-002", nil); err != nil {
+				return err
+			}
+			_ = q.UpdateProgress(jctx, job.ID, 100, "release rel-002 active and healthy")
+			return nil
+		})
+
+		// Pre-seed retained completed jobs to simulate growing retained history
+		for i := 0; i < preseedRetained; i++ {
+			j := Job{
+				ID:          fmt.Sprintf("seed_%04d", i),
+				Type:        "noop.seed",
+				Queue:       "default",
+				Status:      StatusCompleted,
+				Progress:    100,
+				Payload:     map[string]string{"site": fmt.Sprintf("site-%d", i), "release": "rel-000", "summary": strings.Repeat("x", 128)},
+				CreatedAt:   time.Now().UTC(),
+				UpdatedAt:   time.Now().UTC(),
+				CompletedAt: time.Now().UTC(),
+			}
+			q.mu.Lock()
+			j.Seq = q.seq.Add(1)
+			q.appendJobEventLocked(&j, "job.enqueued", "seeded", "", 0, nil)
+			q.appendJobEventLocked(&j, "job.completed", "seeded complete", "", 100, nil)
+			q.jobs[j.ID] = &j
+			q.order = append(q.order, j.ID)
+			q.syncJobIndexesLocked(&j)
+			q.mu.Unlock()
+		}
+		if preseedRetained > 0 {
+			if err := q.CompactStorage(); err != nil {
+				t.Fatalf("CompactStorage preseed failed: %v", err)
+			}
+		}
+		q.ResetPersistenceStats()
+
+		// Measure concurrent read probe latency while durable transitions execute
+		var maxReadProbeLatency atomic.Int64
+		stopReads := make(chan struct{})
+		readWG := sync.WaitGroup{}
+		readWG.Add(1)
+		go func() {
+			defer readWG.Done()
+			for {
+				select {
+				case <-stopReads:
+					return
+				case <- time.After(500 * time.Microsecond):
+					t0 := time.Now()
+					_ = q.Stats()
+					if d := time.Since(t0).Nanoseconds(); d > maxReadProbeLatency.Load() {
+						maxReadProbeLatency.Store(d)
+					}
+				}
+			}
+		}()
+
+		startWall := time.Now()
+		if concurrency <= 1 {
+			for i := 0; i < jobsToRun; i++ {
+				j, err := q.Enqueue(ctx, Job{
+					Type:           "deploy.lifecycle",
+					TenantID:       "tenant-1",
+					ResourceKey:    fmt.Sprintf("site:seq-%d", i),
+					ConflictPolicy: ConflictSerialize,
+					Payload:        map[string]string{"release": "rel-002"},
+				})
+				if err != nil {
+					t.Fatalf("Enqueue failed: %v", err)
+				}
+				if _, err := q.ProcessNext(ctx); err != nil {
+					t.Fatalf("ProcessNext failed: %v", err)
+				}
+				_, _ = q.JobEventsSince(j.ID, 0)
+			}
+		} else {
+			var wg sync.WaitGroup
+			perWorker := jobsToRun / concurrency
+			for w := 0; w < concurrency; w++ {
+				wg.Add(1)
+				go func(workerIdx int) {
+					defer wg.Done()
+					qName := fmt.Sprintf("q-%d", workerIdx)
+					for k := 0; k < perWorker; k++ {
+						j, err := q.Enqueue(ctx, Job{
+							Type:           "deploy.lifecycle",
+							Queue:          qName,
+							TenantID:       fmt.Sprintf("tenant-%d", workerIdx),
+							ResourceKey:    fmt.Sprintf("site:w%d-%d", workerIdx, k),
+							ConflictPolicy: ConflictSerialize,
+							Payload:        map[string]string{"release": "rel-002"},
+						})
+						if err != nil {
+							t.Errorf("concurrent Enqueue failed: %v", err)
+							return
+						}
+						if _, err := q.ProcessNextFromQueues(ctx, qName); err != nil {
+							t.Errorf("concurrent ProcessNextFromQueues failed: %v", err)
+							return
+						}
+						_, _ = q.JobEventsSince(j.ID, 0)
+					}
+				}(w)
+			}
+			wg.Wait()
+		}
+		elapsed := time.Since(startWall)
+		close(stopReads)
+		readWG.Wait()
+		capturedStats := q.PersistenceStats()
+		q.closeStorageFile()
+
+		// Verify reload from disk preserves exact job counts and statuses
+		qReloaded, err := New(Options{StoragePath: storagePath})
+		if err != nil {
+			t.Fatalf("reload after scenario (legacy=%v) failed: %v", legacy, err)
+		}
+		st := qReloaded.Stats()
+		if st.Completed != preseedRetained+jobsToRun {
+			t.Fatalf("expected %d completed jobs after reload, got %d", preseedRetained+jobsToRun, st.Completed)
+		}
+		_ = qReloaded.Shutdown(ctx)
+
+		return capturedStats, elapsed, time.Duration(maxReadProbeLatency.Load())
+	}
+
+	// 1. Growing retained state (250 retained jobs, 3 new lifecycle jobs)
+	legacyStats, legacyDur, legacyMaxRead := runScenario(t, true, 250, 3, 1)
+	walStats, walDur, walMaxRead := runScenario(t, false, 250, 3, 1)
+
+	t.Logf("[Growing Retained State: 250 retained jobs, 3 lifecycle ops]"+
+		"\n  Legacy Full-Snapshot: wall=%v bytes=%d syncCalls=%d dirSyncCalls=%d serialize=%v sync=%v mutexHold=%v maxReadProbe=%v"+
+		"\n  Incremental WAL:      wall=%v bytes=%d syncCalls=%d dirSyncCalls=%d serialize=%v sync=%v mutexHold=%v maxReadProbe=%v",
+		legacyDur, legacyStats.BytesWritten, legacyStats.SyncCalls, legacyStats.DirSyncCalls,
+		time.Duration(legacyStats.SerializeNanos), time.Duration(legacyStats.SyncNanos), time.Duration(legacyStats.MutexHoldNanos), legacyMaxRead,
+		walDur, walStats.BytesWritten, walStats.SyncCalls, walStats.DirSyncCalls,
+		time.Duration(walStats.SerializeNanos), time.Duration(walStats.SyncNanos), time.Duration(walStats.MutexHoldNanos), walMaxRead,
+	)
+
+	if walStats.BytesWritten*10 >= legacyStats.BytesWritten {
+		t.Fatalf("expected Incremental WAL to write >10x fewer bytes than Legacy Full-Snapshot at 250 retained jobs: wal=%d legacy=%d",
+			walStats.BytesWritten, legacyStats.BytesWritten)
+	}
+	if walStats.DirSyncCalls != 0 {
+		t.Fatalf("expected 0 DirSyncCalls during Incremental WAL transitions on existing log, got %d (legacy had %d)",
+			walStats.DirSyncCalls, legacyStats.DirSyncCalls)
+	}
+	if walStats.MutexHoldNanos*10 >= legacyStats.MutexHoldNanos {
+		t.Fatalf("expected Incremental WAL mutex hold time to be >10x lower than Legacy Full-Snapshot (sync outside lock): wal=%v legacy=%v",
+			time.Duration(walStats.MutexHoldNanos), time.Duration(legacyStats.MutexHoldNanos))
+	}
+
+	// 2. Concurrent independent resources (4 parallel resources, 4 jobs total, 50 retained jobs)
+	concLegacyStats, concLegacyDur, _ := runScenario(t, true, 50, 4, 4)
+	concWALStats, concWALDur, _ := runScenario(t, false, 50, 4, 4)
+
+	t.Logf("[Concurrent 4 Independent Resources, 50 retained jobs]"+
+		"\n  Legacy Full-Snapshot: wall=%v bytes=%d syncCalls=%d dirSyncCalls=%d mutexHold=%v"+
+		"\n  Incremental WAL:      wall=%v bytes=%d syncCalls=%d dirSyncCalls=%d batchCoalesced=%d mutexHold=%v",
+		concLegacyDur, concLegacyStats.BytesWritten, concLegacyStats.SyncCalls, concLegacyStats.DirSyncCalls, time.Duration(concLegacyStats.MutexHoldNanos),
+		concWALDur, concWALStats.BytesWritten, concWALStats.SyncCalls, concWALStats.DirSyncCalls, concWALStats.BatchCoalescedCalls, time.Duration(concWALStats.MutexHoldNanos),
+	)
+
+	if concWALDur >= concLegacyDur {
+		t.Fatalf("expected Concurrent Incremental WAL (%v) to complete faster than Legacy Full-Snapshot (%v)", concWALDur, concLegacyDur)
+	}
 }
 
 func BenchmarkQueueOperationalLifecycleDiskBacked(b *testing.B) {
@@ -1241,3 +1468,907 @@ func BenchmarkQueueOperationalLifecycle(b *testing.B) {
 		_, _ = q.JobEventsSince(j.ID, 0)
 	}
 }
+
+func TestSingleWriterOwnershipEnforcementInProcessAndCrossProcess(t *testing.T) {
+	if os.Getenv("RAWGO_QUEUE_LOCK_CHILD") == "1" {
+		storagePath := os.Getenv("RAWGO_QUEUE_LOCK_PATH")
+		_, err := New(Options{StoragePath: storagePath})
+		if errors.Is(err, ErrStorageLocked) {
+			fmt.Fprintf(os.Stdout, "LOCKED_OK:%v\n", err)
+			os.Exit(0)
+		}
+		fmt.Fprintf(os.Stderr, "expected ErrStorageLocked in child, got: %v\n", err)
+		os.Exit(2)
+	}
+
+	ctx := context.Background()
+	storagePath := filepath.Join(t.TempDir(), "single_writer.wal")
+
+	q1, err := New(Options{StoragePath: storagePath})
+	if err != nil {
+		t.Fatalf("New q1 failed: %v", err)
+	}
+	defer func() { _ = q1.Shutdown(ctx) }()
+
+	// 1. In-process second writer on same StoragePath must be rejected with ErrStorageLocked
+	if _, err := New(Options{StoragePath: storagePath}); !errors.Is(err, ErrStorageLocked) {
+		t.Fatalf("expected in-process second writer to fail with ErrStorageLocked, got %v", err)
+	}
+
+	// 2. Cross-process second writer via real OS subprocess must be rejected with ErrStorageLocked (via flock)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSingleWriterOwnershipEnforcementInProcessAndCrossProcess$")
+	cmd.Env = append(os.Environ(),
+		"RAWGO_QUEUE_LOCK_CHILD=1",
+		"RAWGO_QUEUE_LOCK_PATH="+storagePath,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "LOCKED_OK:") {
+		t.Fatalf("expected cross-process child to report LOCKED_OK (ErrStorageLocked), err=%v out=%s", err, string(out))
+	}
+
+	// 3. After q1 shuts down cleanly, a new writer can acquire the lock and open StoragePath
+	if err := q1.Shutdown(ctx); err != nil {
+		t.Fatalf("q1.Shutdown failed: %v", err)
+	}
+	q2, err := New(Options{StoragePath: storagePath})
+	if err != nil {
+		t.Fatalf("expected New q2 after q1.Shutdown to succeed, got %v", err)
+	}
+	_ = q2.Shutdown(ctx)
+}
+
+func TestWALAndSnapshotCompactionSubprocessSIGKILLAcrossStages(t *testing.T) {
+	if os.Getenv("RAWGO_COMPACT_CRASH_CHILD") == "1" {
+		runWALCompactionCrashChild()
+		return
+	}
+
+	ctx := context.Background()
+
+	// Part A: Threshold-triggered compaction, PurgeCompleted + ResourceEpoch preservation, and clean Shutdown compaction
+	t.Run("ThresholdAndShutdownCompactionPreservesResourceEpochs", func(t *testing.T) {
+		storagePath := filepath.Join(t.TempDir(), "compact_epochs.wal")
+		q, err := New(Options{
+			StoragePath:         storagePath,
+			CompactionThreshold: 10, // compact automatically after 10 WAL records
+		})
+		if err != nil {
+			t.Fatalf("New queue failed: %v", err)
+		}
+
+		var observedResourceEpochs []uint64
+		q.Register("site.op", func(jctx context.Context, job Job) error {
+			fence, ok := CurrentResourceFence(jctx)
+			if !ok {
+				return errors.New("missing resource fence")
+			}
+			observedResourceEpochs = append(observedResourceEpochs, fence.ResourceEpoch)
+			if err := RecordStep(jctx, "step-1", "completed", "done"); err != nil {
+				return err
+			}
+			return nil
+		})
+
+		// Run 4 jobs on the same resource (each job generates Enqueue + Claim + Step + Complete = 4 WAL records -> 16 records total)
+		for i := 0; i < 4; i++ {
+			if _, err := q.Enqueue(ctx, Job{
+				Type:           "site.op",
+				TenantID:       "tenant-1",
+				ResourceKey:    "site:alpha",
+				ConflictPolicy: ConflictSerialize,
+			}); err != nil {
+				t.Fatalf("Enqueue %d failed: %v", i, err)
+			}
+			if _, err := q.ProcessNext(ctx); err != nil {
+				t.Fatalf("ProcessNext %d failed: %v", i, err)
+			}
+		}
+
+		pStats := q.PersistenceStats()
+		if pStats.Compactions < 1 {
+			t.Fatalf("expected automatic threshold compaction to have run (>=1), got %d", pStats.Compactions)
+		}
+
+		// Purge all completed jobs so 0 jobs remain for "site:alpha", then compact and shut down.
+		// ResourceEpochs["tenant-1\x00site:alpha"] (which is 4) MUST still be preserved in the snapshot header!
+		purged, err := q.PurgeCompleted(ctx, 0)
+		if err != nil || purged != 4 {
+			t.Fatalf("PurgeCompleted: purged=%d err=%v, want 4", purged, err)
+		}
+		if err := q.CompactStorage(); err != nil {
+			t.Fatalf("CompactStorage after purge failed: %v", err)
+		}
+		// Enqueue one pending job before Shutdown so Shutdown compacts trailing WAL records
+		pendingAfterPurge, err := q.Enqueue(ctx, Job{
+			Type:           "site.op",
+			TenantID:       "tenant-1",
+			ResourceKey:    "site:alpha",
+			ConflictPolicy: ConflictSerialize,
+		})
+		if err != nil {
+			t.Fatalf("Enqueue pendingAfterPurge failed: %v", err)
+		}
+		if err := q.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown failed: %v", err)
+		}
+
+		// Reopen queue from compacted snapshot and run the pending job: its ResourceEpoch MUST be 5 (not reset to 1!)
+		qReload, err := New(Options{StoragePath: storagePath})
+		if err != nil {
+			t.Fatalf("New qReload failed: %v", err)
+		}
+		defer func() { _ = qReload.Shutdown(ctx) }()
+
+		var reloadedResourceEpoch uint64
+		qReload.Register("site.op", func(jctx context.Context, job Job) error {
+			fence, _ := CurrentResourceFence(jctx)
+			reloadedResourceEpoch = fence.ResourceEpoch
+			return nil
+		})
+		if _, err := qReload.ProcessNext(ctx); err != nil {
+			t.Fatalf("qReload.ProcessNext failed: %v", err)
+		}
+		if reloadedResourceEpoch != 5 {
+			t.Fatalf("expected ResourceEpoch to advance monotonically to 5 after PurgeCompleted + Compaction + Reload, got %d (prior=%v)",
+				reloadedResourceEpoch, observedResourceEpochs)
+		}
+		got, ok := qReload.Get(pendingAfterPurge.ID)
+		if !ok || got.Status != StatusCompleted || got.ResourceEpoch != 5 {
+			t.Fatalf("expected reloaded job completed with ResourceEpoch=5, got %+v", got)
+		}
+	})
+
+	// Part B: Real OS subprocess SIGKILL across every stage of snapshot compaction + post-snapshot WAL appends
+	stages := []CompactionStage{
+		CompactionAfterTempWriteBeforeSync,
+		CompactionAfterTempSyncBeforeRename,
+		CompactionAfterRenameBeforeDirSync,
+		CompactionAfterReopen,
+	}
+
+	for _, stage := range stages {
+		stage := stage
+		t.Run("SubprocessSIGKILL_"+string(stage), func(t *testing.T) {
+			storagePath := filepath.Join(t.TempDir(), "sigkill_compact_"+string(stage)+".wal")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestWALAndSnapshotCompactionSubprocessSIGKILLAcrossStages$")
+			cmd.Env = append(os.Environ(),
+				"RAWGO_COMPACT_CRASH_CHILD=1",
+				"RAWGO_COMPACT_STORAGE_PATH="+storagePath,
+				"RAWGO_COMPACT_STAGE="+string(stage),
+			)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("expected child process for stage %s to be killed by SIGKILL, but it exited 0: %s", stage, string(out))
+			}
+
+			// Recover queue in parent process and verify all invariants:
+			// 1. Job 1 ("job-completed-1") was completed before compaction -> remains StatusCompleted with step-a completed.
+			// 2. Job 2 ("job-inflight-2") had BeginExternalEffect("dns-cutover") in flight -> transitions to StatusUncertain
+			//    with LeaseEpoch=1, ResourceEpoch=1, and step-prep completed.
+			// 3. If stage == CompactionAfterReopen, Job 3 ("job-post-compact-3") was appended to the reopened WAL
+			//    AFTER snapshot compaction before SIGKILL -> must also be present as StatusPending!
+			qRec, err := New(Options{StoragePath: storagePath})
+			if err != nil {
+				t.Fatalf("New qRec after SIGKILL at stage %s failed: %v (child out=%s)", stage, err, string(out))
+			}
+			defer func() { _ = qRec.Shutdown(ctx) }()
+
+			j1, ok := qRec.Get("job-completed-1")
+			if !ok || j1.Status != StatusCompleted || len(j1.Steps) != 1 || j1.Steps[0].Name != "step-a" {
+				t.Fatalf("[stage %s] expected job-completed-1 to be preserved as StatusCompleted with step-a, got %+v (ok=%v)", stage, j1, ok)
+			}
+
+			j2, ok := qRec.Get("job-inflight-2")
+			if !ok || j2.Status != StatusUncertain {
+				t.Fatalf("[stage %s] expected job-inflight-2 to recover as StatusUncertain, got %+v (ok=%v)", stage, j2, ok)
+			}
+			if j2.LeaseEpoch != 1 || j2.ResourceEpoch != 1 {
+				t.Fatalf("[stage %s] expected job-inflight-2 LeaseEpoch=1 ResourceEpoch=1, got LeaseEpoch=%d ResourceEpoch=%d",
+					stage, j2.LeaseEpoch, j2.ResourceEpoch)
+			}
+			if len(j2.Effects) != 1 || j2.Effects[0].Key != "dns-cutover" || j2.Effects[0].Status != EffectInFlight {
+				t.Fatalf("[stage %s] expected job-inflight-2 to preserve EffectInFlight dns-cutover, got %+v", stage, j2.Effects)
+			}
+
+			if stage == CompactionAfterReopen {
+				j3, ok := qRec.Get("job-post-compact-3")
+				if !ok || j3.Status != StatusPending {
+					t.Fatalf("[stage %s] expected post-compaction WAL job-post-compact-3 to survive recovery, got %+v (ok=%v)", stage, j3, ok)
+				}
+			}
+
+			// Reconcile job-inflight-2 and run it to completion; verify LeaseEpoch advances to 2 and ResourceEpoch advances to 2
+			qRec.Register("basic.job", func(jctx context.Context, job Job) error {
+				return RecordStep(jctx, "step-a", "completed", "done-a")
+			})
+			qRec.RegisterReconciler("deploy.cutover", func(rctx context.Context, job Job, effect ExternalEffectRecord) (ReconcileResult, error) {
+				return ReconcileResult{
+					Outcome:     ReconcileConfirmedCompleted,
+					ExternalRef: "dns-tx-777",
+					Note:        "verified after compaction crash",
+				}, nil
+			})
+			qRec.Register("deploy.cutover", func(jctx context.Context, job Job) error {
+				if !IsStepCompleted(jctx, "step-prep") {
+					return errors.New("expected step-prep to remain completed")
+				}
+				ef, ok := GetExternalEffect(jctx, "dns-cutover")
+				if !ok || ef.Status != EffectReconciledCompleted || ef.ExternalRef != "dns-tx-777" {
+					return fmt.Errorf("unexpected effect state: %+v", ef)
+				}
+				return RecordStep(jctx, "step-finish", "completed", "finished after recovery")
+			})
+
+			resolved, err := qRec.ReconcileUncertainJobs(ctx)
+			if err != nil || resolved != 1 {
+				t.Fatalf("[stage %s] ReconcileUncertainJobs: resolved=%d err=%v", stage, resolved, err)
+			}
+			for {
+				ran, err := qRec.ProcessNext(ctx)
+				if err != nil {
+					t.Fatalf("[stage %s] ProcessNext after reconcile failed: %v", stage, err)
+				}
+				if !ran {
+					break
+				}
+			}
+			j2Final, _ := qRec.Get("job-inflight-2")
+			if j2Final.Status != StatusCompleted || j2Final.LeaseEpoch != 2 || j2Final.ResourceEpoch != 2 {
+				t.Fatalf("[stage %s] expected job-inflight-2 StatusCompleted with LeaseEpoch=2 ResourceEpoch=2, got %+v", stage, j2Final)
+			}
+		})
+	}
+}
+
+func runWALCompactionCrashChild() {
+	ctx := context.Background()
+	storagePath := os.Getenv("RAWGO_COMPACT_STORAGE_PATH")
+	targetStage := CompactionStage(os.Getenv("RAWGO_COMPACT_STAGE"))
+
+	q, err := New(Options{
+		StoragePath:           storagePath,
+		DisableAutoCompaction: true,
+		DefaultMaxRetries:     5,
+		RetryBackoff:          5 * time.Millisecond,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "child New failed: %v\n", err)
+		os.Exit(2)
+	}
+
+	q.Register("basic.job", func(jctx context.Context, job Job) error {
+		return RecordStep(jctx, "step-a", "completed", "done-a")
+	})
+
+	// 1. Enqueue and complete job-completed-1
+	if _, err := q.Enqueue(ctx, Job{
+		ID:          "job-completed-1",
+		Type:        "basic.job",
+		TenantID:    "tenant-1",
+		ResourceKey: "res-a",
+	}); err != nil {
+		os.Exit(3)
+	}
+	if _, err := q.ProcessNext(ctx); err != nil {
+		os.Exit(4)
+	}
+
+	// 2. Enqueue job-inflight-2 and inside its handler trigger CompactStorage and SIGKILL at targetStage
+	q.Register("deploy.cutover", func(jctx context.Context, job Job) error {
+		if err := RecordStep(jctx, "step-prep", "completed", "prepared"); err != nil {
+			return err
+		}
+		if err := BeginExternalEffect(jctx, "dns-cutover", "switch DNS", nil); err != nil {
+			return err
+		}
+
+		q.SetCompactionHook(func(stage CompactionStage) error {
+			if stage == targetStage {
+				if stage == CompactionAfterReopen {
+					// Append one more WAL record after snapshot reopen before SIGKILL
+					line, err := encodeWALRecordLine("upsert", 999, Job{
+						ID:        "job-post-compact-3",
+						Type:      "basic.job",
+						Queue:     "default",
+						Status:    StatusPending,
+						CreatedAt: time.Now().UTC(),
+						UpdatedAt: time.Now().UTC(),
+						RunAt:     time.Now().UTC(),
+					})
+					if err == nil && q.storageFile != nil {
+						_, _ = q.storageFile.Write(line)
+						_ = q.storageFile.Sync()
+					}
+				}
+				p, _ := os.FindProcess(os.Getpid())
+				_ = p.Kill()
+				time.Sleep(10 * time.Second)
+			}
+			return nil
+		})
+
+		// Trigger compaction while job-inflight-2 is running with EffectInFlight
+		_ = q.compactSnapshotLocked()
+		return nil
+	})
+
+	if _, err := q.Enqueue(ctx, Job{
+		ID:             "job-inflight-2",
+		Type:           "deploy.cutover",
+		TenantID:       "tenant-1",
+		ResourceKey:    "res-b",
+		ConflictPolicy: ConflictSerialize,
+	}); err != nil {
+		os.Exit(5)
+	}
+	_, _ = q.ProcessNext(ctx)
+	os.Exit(0)
+}
+
+func TestWALCorruptionBoundariesTornTailVsInteriorAndBoundedAllocations(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Torn trailing frame after >= 1 valid committed records is repaired by default and rejected in StrictRejectTornTail mode
+	t.Run("TornTrailingFrameRepairAndStrictMode", func(t *testing.T) {
+		storagePath := filepath.Join(t.TempDir(), "torn_tail.wal")
+		q, err := New(Options{
+			StoragePath:           storagePath,
+			DisableAutoCompaction: true,
+		})
+		if err != nil {
+			t.Fatalf("New failed: %v", err)
+		}
+		j1, err := q.Enqueue(ctx, Job{ID: "job-valid-1", Type: "t"})
+		if err != nil {
+			t.Fatalf("Enqueue j1 failed: %v", err)
+		}
+		// Inject a torn tail write on the 2nd Enqueue
+		q.SetFaultInjector(func(op StorageFaultOp, payload []byte) error {
+			if op == FaultOpWALShortWrite {
+				return errors.New("simulated power loss mid-frame")
+			}
+			return nil
+		})
+		if _, err := q.Enqueue(ctx, Job{ID: "job-torn-2", Type: "t"}); err == nil {
+			t.Fatal("expected Enqueue with FaultOpWALShortWrite to return an error")
+		}
+		// Verify job-torn-2 was rolled back in memory on q
+		if _, exists := q.Get("job-torn-2"); exists {
+			t.Fatal("expected job-torn-2 to be rolled back in memory after short write")
+		}
+		q.closeStorageFile()
+
+		// StrictRejectTornTail: true must reject the file with ErrCorruptStorage
+		if _, err := New(Options{
+			StoragePath:          storagePath,
+			StrictRejectTornTail: true,
+		}); !errors.Is(err, ErrCorruptStorage) {
+			t.Fatalf("expected StrictRejectTornTail=true to return ErrCorruptStorage on torn tail, got %v", err)
+		}
+
+		// Default mode repairs the torn trailing frame, records TailRepairs=1, and preserves job-valid-1
+		qRecovered, err := New(Options{StoragePath: storagePath})
+		if err != nil {
+			t.Fatalf("expected default recovery to repair torn tail after valid record, got %v", err)
+		}
+		defer func() { _ = qRecovered.Shutdown(ctx) }()
+
+		pStats := qRecovered.PersistenceStats()
+		if pStats.TailRepairs != 1 || pStats.TailBytesTruncated <= 0 {
+			t.Fatalf("expected TailRepairs=1 and TailBytesTruncated>0, got %+v", pStats)
+		}
+		if _, ok := qRecovered.Get(j1.ID); !ok {
+			t.Fatalf("expected committed job %s to survive torn-tail repair", j1.ID)
+		}
+		if _, ok := qRecovered.Get("job-torn-2"); ok {
+			t.Fatal("expected uncommitted torn tail job-torn-2 to not exist after recovery")
+		}
+	})
+
+	// 2. Truncated first line (0 prior valid records) must fail with ErrCorruptStorage
+	t.Run("TruncatedFirstRecordFailsClosed", func(t *testing.T) {
+		storagePath := filepath.Join(t.TempDir(), "truncated_first.wal")
+		if err := os.WriteFile(storagePath, []byte(`{"v":1,"op":"upsert","crc":12345,"data":{"id":"j1"`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := New(Options{StoragePath: storagePath}); !errors.Is(err, ErrCorruptStorage) {
+			t.Fatalf("expected truncated first record to fail with ErrCorruptStorage, got %v", err)
+		}
+	})
+
+	// 3. Interior record CRC mismatch or invalid JSON must fail with ErrCorruptStorage (never silently skipped!)
+	t.Run("InteriorCRCMismatchAndBadJSONFailClosed", func(t *testing.T) {
+		storagePath := filepath.Join(t.TempDir(), "interior_corrupt.wal")
+		line1, _ := encodeWALRecordLine("upsert", 1, Job{ID: "j1", Type: "t", Status: StatusPending})
+		line2CorruptCRC := []byte(`{"v":1,"op":"upsert","seq":2,"crc":999999,"data":{"id":"j2","type":"t","status":"pending"}}` + "\n")
+		line3, _ := encodeWALRecordLine("upsert", 3, Job{ID: "j3", Type: "t", Status: StatusPending})
+		combined := append(append([]byte{}, line1...), line2CorruptCRC...)
+		combined = append(combined, line3...)
+		if err := os.WriteFile(storagePath, combined, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := New(Options{StoragePath: storagePath}); !errors.Is(err, ErrCorruptStorage) {
+			t.Fatalf("expected interior CRC mismatch to fail with ErrCorruptStorage, got %v", err)
+		}
+
+		// Bad JSON in interior line
+		badInterior := append(append([]byte{}, line1...), []byte(`{"v":1,"op":"upsert",BAD_JSON}`+"\n")...)
+		badInterior = append(badInterior, line3...)
+		if err := os.WriteFile(storagePath, badInterior, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := New(Options{StoragePath: storagePath}); !errors.Is(err, ErrCorruptStorage) {
+			t.Fatalf("expected interior bad JSON to fail with ErrCorruptStorage, got %v", err)
+		}
+	})
+
+	// 4. Incompatible WAL / Snapshot version must fail with ErrCorruptStorage
+	t.Run("IncompatibleVersionFailsClosed", func(t *testing.T) {
+		storagePath := filepath.Join(t.TempDir(), "bad_version.wal")
+		badVerLine := []byte(`{"v":99,"op":"upsert","seq":1,"crc":0,"data":{"id":"j1"}}` + "\n")
+		if err := os.WriteFile(storagePath, badVerLine, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := New(Options{StoragePath: storagePath}); !errors.Is(err, ErrCorruptStorage) {
+			t.Fatalf("expected incompatible WAL version 99 to fail with ErrCorruptStorage, got %v", err)
+		}
+	})
+
+	// 5. Oversized WAL record exceeding MaxWALRecordBytes is rejected with bounded allocations
+	t.Run("OversizedFrameRejectedWithBoundedAllocations", func(t *testing.T) {
+		storagePath := filepath.Join(t.TempDir(), "oversized.wal")
+		// Write a 32 KiB line without newline or with newline, then open with MaxWALRecordBytes = 4096
+		hugeLine := bytes.Repeat([]byte("A"), 32*1024)
+		hugeLine = append(hugeLine, '\n')
+		if err := os.WriteFile(storagePath, hugeLine, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := New(Options{
+			StoragePath:       storagePath,
+			MaxWALRecordBytes: 4096,
+		}); !errors.Is(err, ErrCorruptStorage) {
+			t.Fatalf("expected oversized WAL record (>4096B) to fail with ErrCorruptStorage, got %v", err)
+		}
+	})
+}
+
+func TestPersistenceFailuresPreventDivergenceAndExternalEffectStart(t *testing.T) {
+	ctx := context.Background()
+	storagePath := filepath.Join(t.TempDir(), "fault_injection.wal")
+
+	q, err := New(Options{
+		StoragePath:           storagePath,
+		DisableAutoCompaction: true,
+		DefaultMaxRetries:     5,
+		RetryBackoff:          5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New queue failed: %v", err)
+	}
+	defer func() { _ = q.Shutdown(ctx) }()
+
+	// 1. Enqueue failure rolls back in-memory state (including ConflictCancelPrevious target)
+	baseJob, err := q.Enqueue(ctx, Job{
+		ID:             "job-base-1",
+		Type:           "deploy.op",
+		TenantID:       "tenant-1",
+		ResourceKey:    "site:one",
+		ConflictPolicy: ConflictSerialize,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue baseJob failed: %v", err)
+	}
+
+	var activeFault atomic.Value
+	q.SetFaultInjector(func(op StorageFaultOp, payload []byte) error {
+		if target, ok := activeFault.Load().(StorageFaultOp); ok && target != "" && op == target {
+			return fmt.Errorf("injected storage fault on %s (ENOSPC)", op)
+		}
+		return nil
+	})
+
+	activeFault.Store(FaultOpWALWrite)
+	if _, err := q.Enqueue(ctx, Job{
+		ID:             "job-supersede-fail",
+		Type:           "deploy.op",
+		TenantID:       "tenant-1",
+		ResourceKey:    "site:one",
+		ConflictPolicy: ConflictCancelPrevious,
+	}); err == nil {
+		t.Fatal("expected Enqueue to fail when FaultOpWALWrite is active")
+	}
+	// Verify job-supersede-fail is not in memory AND job-base-1 was restored to StatusPending!
+	if _, exists := q.Get("job-supersede-fail"); exists {
+		t.Fatal("expected failed Enqueue job-supersede-fail to be rolled back from memory")
+	}
+	if gotBase, ok := q.Get(baseJob.ID); !ok || gotBase.Status != StatusPending {
+		t.Fatalf("expected baseJob to remain StatusPending when superseding Enqueue failed to persist, got %+v", gotBase)
+	}
+
+	// 2. Job claim failure in ProcessNext rolls back StatusPending, Attempts, LeaseEpoch, and ResourceEpoch and does NOT run handler
+	handlerRan := atomic.Int32{}
+	var failStepPersist atomic.Bool
+	var failBeginEffectPersist atomic.Bool
+	var failCompleteEffectPersist atomic.Bool
+	externalSideEffectsExecuted := atomic.Int32{}
+
+	q.Register("deploy.op", func(jctx context.Context, job Job) error {
+		handlerRan.Add(1)
+		if failStepPersist.Load() {
+			activeFault.Store(FaultOpWALSync)
+		}
+		if err := RecordStep(jctx, "step-prepare", "completed", "prepared"); err != nil {
+			return err
+		}
+		if failBeginEffectPersist.Load() {
+			activeFault.Store(FaultOpWALWrite)
+		}
+		if err := BeginExternalEffect(jctx, "provider-cutover", "switch traffic", nil); err != nil {
+			// Must return BEFORE external side effect executes!
+			return err
+		}
+		// Execute external side effect only after BeginExternalEffect succeeded durably
+		externalSideEffectsExecuted.Add(1)
+		if failCompleteEffectPersist.Load() {
+			activeFault.Store(FaultOpWALSync)
+		}
+		return CompleteExternalEffect(jctx, "provider-cutover", "cutover-ref-100", nil)
+	})
+
+	// Fail claim persistence on ProcessNext
+	activeFault.Store(FaultOpWALSync)
+	if ran, err := q.ProcessNext(ctx); err == nil || ran {
+		t.Fatalf("expected ProcessNext claim to fail when FaultOpWALSync is active, got ran=%v err=%v", ran, err)
+	}
+	if handlerRan.Load() != 0 {
+		t.Fatalf("expected handler NOT to run when claim persistence failed, got handlerRan=%d", handlerRan.Load())
+	}
+	gotAfterFailedClaim, _ := q.Get(baseJob.ID)
+	if gotAfterFailedClaim.Status != StatusPending || gotAfterFailedClaim.Attempts != 0 || gotAfterFailedClaim.LeaseEpoch != 0 || gotAfterFailedClaim.ResourceEpoch != 0 {
+		t.Fatalf("expected failed claim to roll back job state completely, got %+v", gotAfterFailedClaim)
+	}
+	activeFault.Store(StorageFaultOp(""))
+
+	// 3. Fail RecordStep persistence -> step is rolled back in memory and external side effect never runs
+	failStepPersist.Store(true)
+	_, _ = q.ProcessNext(ctx)
+	failStepPersist.Store(false)
+	activeFault.Store(StorageFaultOp(""))
+
+	gotAfterFailedStep, _ := q.Get(baseJob.ID)
+	if len(gotAfterFailedStep.Steps) != 0 {
+		t.Fatalf("expected failed RecordStep to roll back step in memory, got steps=%+v", gotAfterFailedStep.Steps)
+	}
+	if externalSideEffectsExecuted.Load() != 0 {
+		t.Fatalf("expected 0 external side effects executed after failed RecordStep, got %d", externalSideEffectsExecuted.Load())
+	}
+
+	// 4. Fail BeginExternalEffect persistence -> EffectInFlight is rolled back in memory AND external side effect never starts!
+	// Wait for retry backoff so job is due
+	time.Sleep(60 * time.Millisecond)
+	failBeginEffectPersist.Store(true)
+	_, _ = q.ProcessNext(ctx)
+	failBeginEffectPersist.Store(false)
+	activeFault.Store(StorageFaultOp(""))
+
+	gotAfterFailedBegin, _ := q.Get(baseJob.ID)
+	if len(gotAfterFailedBegin.Effects) != 0 {
+		t.Fatalf("expected failed BeginExternalEffect to roll back EffectInFlight in memory, got effects=%+v", gotAfterFailedBegin.Effects)
+	}
+	if gotAfterFailedBegin.Status == StatusUncertain {
+		t.Fatal("job must NOT enter StatusUncertain when BeginExternalEffect failed before external side effect started")
+	}
+	if externalSideEffectsExecuted.Load() != 0 {
+		t.Fatalf("expected external side effect NOT to start when BeginExternalEffect persistence failed, got %d", externalSideEffectsExecuted.Load())
+	}
+
+	// 5. Fail CompleteExternalEffect persistence AFTER external side effect executed ->
+	//    Effect remains EffectInFlight in memory (matching disk), job enters StatusUncertain,
+	//    and ReconcileUncertainJobs resolves it once storage recovers without re-running the external side effect!
+	time.Sleep(60 * time.Millisecond)
+	failCompleteEffectPersist.Store(true)
+	_, _ = q.ProcessNext(ctx)
+	failCompleteEffectPersist.Store(false)
+	activeFault.Store(StorageFaultOp(""))
+
+	if externalSideEffectsExecuted.Load() != 1 {
+		t.Fatalf("expected external side effect to execute once after BeginExternalEffect succeeded, got %d", externalSideEffectsExecuted.Load())
+	}
+	gotUncertain, _ := q.Get(baseJob.ID)
+	if gotUncertain.Status != StatusUncertain {
+		t.Fatalf("expected job to enter StatusUncertain when CompleteExternalEffect failed to persist, got %s (lastErr=%s)",
+			gotUncertain.Status, gotUncertain.LastError)
+	}
+	if len(gotUncertain.Effects) != 1 || gotUncertain.Effects[0].Status != EffectInFlight {
+		t.Fatalf("expected in-memory effect to remain EffectInFlight matching disk when CompleteExternalEffect failed to persist, got %+v",
+			gotUncertain.Effects)
+	}
+
+	// Register reconciler and resolve StatusUncertain now that storage fault is cleared
+	q.RegisterReconciler("deploy.op", func(rctx context.Context, job Job, effect ExternalEffectRecord) (ReconcileResult, error) {
+		return ReconcileResult{
+			Outcome:     ReconcileConfirmedCompleted,
+			ExternalRef: "cutover-ref-100",
+			Note:        "reconciled after transient CompleteExternalEffect storage fault",
+			CompleteJob: true,
+		}, nil
+	})
+	resolved, err := q.ReconcileUncertainJobs(ctx)
+	if err != nil || resolved != 1 {
+		t.Fatalf("ReconcileUncertainJobs after fault cleared: resolved=%d err=%v", resolved, err)
+	}
+	gotResolved, _ := q.Get(baseJob.ID)
+	if gotResolved.Status != StatusCompleted || externalSideEffectsExecuted.Load() != 1 {
+		t.Fatalf("expected job StatusCompleted with externalSideEffectsExecuted=1, got status=%s calls=%d",
+			gotResolved.Status, externalSideEffectsExecuted.Load())
+	}
+
+	// 6. Compaction fault injection (FaultOpTempWrite / FaultOpTempSync / FaultOpRename) preserves existing WAL
+	for _, faultOp := range []StorageFaultOp{FaultOpTempWrite, FaultOpTempSync, FaultOpRename} {
+		activeFault.Store(faultOp)
+		if err := q.CompactStorage(); err == nil {
+			t.Fatalf("expected CompactStorage to return error when %s is injected", faultOp)
+		}
+		activeFault.Store(StorageFaultOp(""))
+	}
+	// Now CompactStorage succeeds and reloading from disk matches in-memory state
+	if err := q.CompactStorage(); err != nil {
+		t.Fatalf("expected CompactStorage to succeed after clearing fault, got %v", err)
+	}
+	if err := q.Shutdown(ctx); err != nil {
+		t.Fatalf("q.Shutdown failed: %v", err)
+	}
+
+	qVerify, err := New(Options{StoragePath: storagePath})
+	if err != nil {
+		t.Fatalf("New qVerify after fault injection sequence failed: %v", err)
+	}
+	defer func() { _ = qVerify.Shutdown(ctx) }()
+	verifyJob, ok := qVerify.Get(baseJob.ID)
+	if !ok || verifyJob.Status != StatusCompleted {
+		t.Fatalf("expected durable state on disk to match in-memory StatusCompleted, got %+v (ok=%v)", verifyJob, ok)
+	}
+}
+
+func TestSustainedCompactionAndBenchmarkLineageReconciliation(t *testing.T) {
+	ctx := context.Background()
+	storagePath := filepath.Join(t.TempDir(), "sustained_compaction.wal")
+
+	// Configure CompactionThreshold = 64 so 60 full lifecycle jobs (60 * 6 = 360 WAL records) trigger multiple compactions
+	q, err := New(Options{
+		StoragePath:         storagePath,
+		CompactionThreshold: 64,
+		MaxPending:          500,
+		MaxEventsPerJob:     32,
+	})
+	if err != nil {
+		t.Fatalf("New queue failed: %v", err)
+	}
+
+	q.Register("sustained.op", func(jctx context.Context, job Job) error {
+		if err := VerifyLease(jctx); err != nil {
+			return err
+		}
+		if err := AppendLog(jctx, "step-1", "executing step 1 log output line", map[string]string{"seq": "1"}); err != nil {
+			return err
+		}
+		if err := RecordStep(jctx, "step-1", "completed", "ok"); err != nil {
+			return err
+		}
+		if err := BeginExternalEffect(jctx, "eff-1", "external call", nil); err != nil {
+			return err
+		}
+		return CompleteExternalEffect(jctx, "eff-1", "ref-1", nil)
+	})
+
+	const totalOps = 60
+	latencies := make([]time.Duration, 0, totalOps)
+	var maxFileBytes int64
+
+	for i := 0; i < totalOps; i++ {
+		t0 := time.Now()
+		resKey := fmt.Sprintf("site:%d", i%4)
+		j, err := q.Enqueue(ctx, Job{
+			Type:           "sustained.op",
+			TenantID:       "tenant-bench",
+			ResourceKey:    resKey,
+			ConflictPolicy: ConflictSerialize,
+			Payload:        map[string]string{"iter": fmt.Sprintf("%d", i)},
+		})
+		if err != nil {
+			t.Fatalf("Enqueue %d failed: %v", i, err)
+		}
+		if _, err := q.ProcessNext(ctx); err != nil {
+			t.Fatalf("ProcessNext %d failed: %v", i, err)
+		}
+		_, _ = q.JobEventsSince(j.ID, 0)
+		// Periodically purge older completed jobs so retained job count stays bounded (~16 jobs)
+		if i%16 == 15 {
+			_, _ = q.PurgeCompleted(ctx, 0)
+		}
+		latencies = append(latencies, time.Since(t0))
+		if info, statErr := os.Stat(storagePath); statErr == nil && info.Size() > maxFileBytes {
+			maxFileBytes = info.Size()
+		}
+	}
+
+	pStats := q.PersistenceStats()
+	if pStats.Compactions < 3 {
+		t.Fatalf("expected at least 3 automatic compactions across %d lifecycle ops (threshold=64), got %d", totalOps, pStats.Compactions)
+	}
+
+	if err := q.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	finalInfo, err := os.Stat(storagePath)
+	if err != nil {
+		t.Fatalf("Stat final storage file failed: %v", err)
+	}
+
+	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+	p50 := latencies[len(latencies)*50/100]
+	p95 := latencies[len(latencies)*95/100]
+	p99 := latencies[len(latencies)*99/100]
+	maxLat := latencies[len(latencies)-1]
+
+	t.Logf("[Sustained WAL + Automatic Compaction (%d full lifecycle ops, threshold=64)]:"+
+		"\n  compactions=%d persistCalls=%d syncCalls=%d dirSyncCalls=%d totalBytesWritten=%d peakFileBytes=%d finalCompactedFileBytes=%d"+
+		"\n  serialize=%v sync=%v mutexHold=%v"+
+		"\n  tailLatency: p50=%v p95=%v p99=%v max=%v",
+		totalOps, pStats.Compactions, pStats.PersistCalls, pStats.SyncCalls, pStats.DirSyncCalls,
+		pStats.BytesWritten, maxFileBytes, finalInfo.Size(),
+		time.Duration(pStats.SerializeNanos), time.Duration(pStats.SyncNanos), time.Duration(pStats.MutexHoldNanos),
+		p50, p95, p99, maxLat,
+	)
+}
+
+// BenchmarkLineage1_LegacyFullSnapshot_RetainedGrowNoPurge reproduces the original unpurged full-snapshot
+// benchmark where every transition rewrote the entire growing job history (O(N^2) cumulative bytes).
+func BenchmarkLineage1_LegacyFullSnapshot_RetainedGrowNoPurge(b *testing.B) {
+	ctx := context.Background()
+	storageFile := filepath.Join(b.TempDir(), "bench_lineage1_legacy_grow.json")
+	q, err := New(Options{
+		StoragePath:                   storageFile,
+		LegacyFullSnapshotPersistence: true,
+		MaxPending:                    b.N + 100,
+		MaxEventsPerJob:               32,
+	})
+	if err != nil {
+		b.Fatalf("New queue failed: %v", err)
+	}
+	defer func() { _ = q.Shutdown(ctx) }()
+
+	q.Register("bench.lineage1.op", func(jctx context.Context, job Job) error {
+		if err := VerifyLease(jctx); err != nil {
+			return err
+		}
+		if err := RecordStep(jctx, "step-1", "completed", "ok"); err != nil {
+			return err
+		}
+		if err := BeginExternalEffect(jctx, "eff-1", "external call", nil); err != nil {
+			return err
+		}
+		return CompleteExternalEffect(jctx, "eff-1", "ref-1", nil)
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		j, err := q.Enqueue(ctx, Job{
+			Type:           "bench.lineage1.op",
+			TenantID:       "t1",
+			ResourceKey:    "res-1",
+			ConflictPolicy: ConflictSerialize,
+		})
+		if err != nil {
+			b.Fatalf("Enqueue failed: %v", err)
+		}
+		if _, err := q.ProcessNext(ctx); err != nil {
+			b.Fatalf("ProcessNext failed: %v", err)
+		}
+		_, _ = q.JobEventsSince(j.ID, 0)
+	}
+}
+
+// BenchmarkLineage2_LegacyFullSnapshot_BoundedPurge64 reproduces the LegacyFullSnapshotPersistence=true
+// mode with periodic PurgeCompleted every 64 jobs.
+func BenchmarkLineage2_LegacyFullSnapshot_BoundedPurge64(b *testing.B) {
+	ctx := context.Background()
+	storageFile := filepath.Join(b.TempDir(), "bench_lineage2_legacy_bounded.json")
+	q, err := New(Options{
+		StoragePath:                   storageFile,
+		LegacyFullSnapshotPersistence: true,
+		MaxPending:                    b.N + 100,
+		MaxEventsPerJob:               32,
+	})
+	if err != nil {
+		b.Fatalf("New queue failed: %v", err)
+	}
+	defer func() { _ = q.Shutdown(ctx) }()
+
+	q.Register("bench.lineage2.op", func(jctx context.Context, job Job) error {
+		if err := VerifyLease(jctx); err != nil {
+			return err
+		}
+		if err := RecordStep(jctx, "step-1", "completed", "ok"); err != nil {
+			return err
+		}
+		if err := BeginExternalEffect(jctx, "eff-1", "external call", nil); err != nil {
+			return err
+		}
+		return CompleteExternalEffect(jctx, "eff-1", "ref-1", nil)
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		j, err := q.Enqueue(ctx, Job{
+			Type:           "bench.lineage2.op",
+			TenantID:       "t1",
+			ResourceKey:    "res-1",
+			ConflictPolicy: ConflictSerialize,
+		})
+		if err != nil {
+			b.Fatalf("Enqueue failed: %v", err)
+		}
+		if _, err := q.ProcessNext(ctx); err != nil {
+			b.Fatalf("ProcessNext failed: %v", err)
+		}
+		_, _ = q.JobEventsSince(j.ID, 0)
+		if i%64 == 63 {
+			_, _ = q.PurgeCompleted(ctx, 0)
+		}
+	}
+}
+
+// BenchmarkLineage3_IncrementalWAL_SustainedWithCompactions measures the default Incremental WAL mode
+// with automatic threshold compaction (CompactionThreshold=256) and periodic PurgeCompleted every 64 jobs.
+func BenchmarkLineage3_IncrementalWAL_SustainedWithCompactions(b *testing.B) {
+	ctx := context.Background()
+	storageFile := filepath.Join(b.TempDir(), "bench_lineage3_wal_compact.wal")
+	q, err := New(Options{
+		StoragePath:         storageFile,
+		CompactionThreshold: 256,
+		MaxPending:          b.N + 100,
+		MaxEventsPerJob:     32,
+	})
+	if err != nil {
+		b.Fatalf("New queue failed: %v", err)
+	}
+	defer func() { _ = q.Shutdown(ctx) }()
+
+	q.Register("bench.lineage3.op", func(jctx context.Context, job Job) error {
+		if err := VerifyLease(jctx); err != nil {
+			return err
+		}
+		if err := RecordStep(jctx, "step-1", "completed", "ok"); err != nil {
+			return err
+		}
+		if err := BeginExternalEffect(jctx, "eff-1", "external call", nil); err != nil {
+			return err
+		}
+		return CompleteExternalEffect(jctx, "eff-1", "ref-1", nil)
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		j, err := q.Enqueue(ctx, Job{
+			Type:           "bench.lineage3.op",
+			TenantID:       "t1",
+			ResourceKey:    "res-1",
+			ConflictPolicy: ConflictSerialize,
+		})
+		if err != nil {
+			b.Fatalf("Enqueue failed: %v", err)
+		}
+		if _, err := q.ProcessNext(ctx); err != nil {
+			b.Fatalf("ProcessNext failed: %v", err)
+		}
+		_, _ = q.JobEventsSince(j.ID, 0)
+		if i%64 == 63 {
+			_, _ = q.PurgeCompleted(ctx, 0)
+		}
+	}
+}
+

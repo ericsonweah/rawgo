@@ -778,11 +778,11 @@ func (app *App) MountManagedOperationEndpoints(basePath string) {
 				kind == "job.reconciled.completed" || kind == "job.reconciled.failed"
 		}
 
-		for _, ev := range replay {
+		for i, ev := range replay {
 			if err := writeSSE(ev); err != nil {
 				return
 			}
-			if isTerminalEvent(ev.Kind) {
+			if i == len(replay)-1 && isTerminalEvent(ev.Kind) {
 				return
 			}
 		}

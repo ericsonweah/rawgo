@@ -6,6 +6,8 @@
 package queue
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -13,6 +15,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -42,7 +46,22 @@ var (
 	ErrJobCancelled = errors.New("queue: job cancellation requested")
 	// ErrUncertainOutcome indicates a job was interrupted while an external side effect was in flight.
 	ErrUncertainOutcome = errors.New("queue: job interrupted during external side effect; reconciliation required")
+	// ErrStorageLocked indicates another Queue writer (in-process or OS process) already owns StoragePath.
+	ErrStorageLocked = errors.New("queue: storage file is already locked by another active Queue writer")
+	// ErrCorruptStorage indicates a durable WAL or snapshot record failed framing, version, JSON, or CRC32 validation.
+	ErrCorruptStorage = errors.New("queue: corrupt storage log")
 )
+
+const (
+	// WALFormatVersion is the current schema version for WAL and snapshot records.
+	WALFormatVersion = 1
+	// DefaultMaxWALRecordBytes bounds per-line memory allocation when scanning a WAL/snapshot file.
+	DefaultMaxWALRecordBytes = 16 * 1024 * 1024
+	// DefaultCompactionThreshold is the default number of WAL mutations before automatic snapshot compaction.
+	DefaultCompactionThreshold = 256
+)
+
+var activeStorageWriters sync.Map // map[string]int (canonical path -> pid)
 
 // Priority constants for priority-ordered job claiming.
 const (
@@ -198,19 +217,57 @@ type HandlerFunc func(ctx context.Context, job Job) error
 // JobMiddleware intercepts job execution (for tracing, rate limiting, overlap locks, or logging).
 type JobMiddleware func(next HandlerFunc) HandlerFunc
 
+// CompactionStage identifies a specific step inside atomic snapshot compaction.
+type CompactionStage string
+
+const (
+	CompactionAfterTempWriteBeforeSync CompactionStage = "after_temp_write_before_sync"
+	CompactionAfterTempSyncBeforeRename CompactionStage = "after_temp_sync_before_rename"
+	CompactionAfterRenameBeforeDirSync  CompactionStage = "after_rename_before_dir_sync"
+	CompactionAfterReopen               CompactionStage = "after_reopen"
+)
+
+// CompactionHook is an optional hook invoked at each stage of snapshot compaction (for crash/fault testing).
+type CompactionHook func(stage CompactionStage) error
+
+// StorageFaultOp identifies a low-level storage I/O operation for deterministic fault injection.
+type StorageFaultOp string
+
+const (
+	FaultOpWALOpen       StorageFaultOp = "wal_open"
+	FaultOpWALWrite      StorageFaultOp = "wal_write"
+	FaultOpWALShortWrite StorageFaultOp = "wal_short_write"
+	FaultOpWALSync       StorageFaultOp = "wal_sync"
+	FaultOpTempOpen      StorageFaultOp = "temp_open"
+	FaultOpTempWrite     StorageFaultOp = "temp_write"
+	FaultOpTempSync      StorageFaultOp = "temp_sync"
+	FaultOpRename        StorageFaultOp = "rename"
+	FaultOpDirSync       StorageFaultOp = "dir_sync"
+)
+
+// StorageFaultInjector can be installed on a Queue to simulate disk full (ENOSPC), short writes, sync errors, or rename failures.
+type StorageFaultInjector func(op StorageFaultOp, payload []byte) error
+
 // Options configures a Queue instance.
 type Options struct {
-	StoragePath            string
-	MaxPending             int
-	DefaultMaxRetries      int
-	RetryBackoff           time.Duration
-	ExponentialBackoff     bool
-	PollInterval           time.Duration
-	JobTimeout             time.Duration
-	MaxEventsPerJob        int
-	MaxEventBytesPerJob    int
-	MaxConcurrentPerQueue  map[string]int
-	MaxConcurrentPerTenant int
+	StoragePath                   string
+	LegacyFullSnapshotPersistence bool
+	CompactionThreshold           int
+	DisableAutoCompaction         bool
+	MaxWALRecordBytes             int
+	StrictRejectTornTail          bool
+	CompactionHook                CompactionHook
+	FaultInjector                 StorageFaultInjector
+	MaxPending                    int
+	DefaultMaxRetries             int
+	RetryBackoff                  time.Duration
+	ExponentialBackoff            bool
+	PollInterval                  time.Duration
+	JobTimeout                    time.Duration
+	MaxEventsPerJob               int
+	MaxEventBytesPerJob           int
+	MaxConcurrentPerQueue         map[string]int
+	MaxConcurrentPerTenant        int
 }
 
 // ObserverFunc receives lifecycle and telemetry notifications from a Queue instance.
@@ -281,10 +338,50 @@ func Touch(ctx context.Context) {
 	}
 }
 
+type walRecord struct {
+	Version int             `json:"v,omitempty"`
+	Op      string          `json:"op"`
+	Seq     uint64          `json:"seq,omitempty"`
+	CRC     uint32          `json:"crc"`
+	Data    json.RawMessage `json:"data"`
+}
+
+type walSnapshotPayload struct {
+	Version        int               `json:"v"`
+	SnapshotWALSeq uint64            `json:"snapshot_wal_seq"`
+	ResourceEpochs map[string]uint64 `json:"resource_epochs,omitempty"`
+	Jobs           []*Job            `json:"jobs"`
+}
+
+type walPendingEntry struct {
+	seq  uint64
+	line []byte
+}
+
+type walBatch struct {
+	entries []walPendingEntry
+	done    chan struct{}
+	err     error
+}
+
+type persistTicket struct {
+	seq               uint64
+	batch             *walBatch
+	deferredPendingID string
+	legacyDone        bool
+	priorSnapshots    []Job
+}
+
 // Queue manages job submission, priority ordering, durable persistence, chains, batches, middlewares, and worker execution.
 type Queue struct {
 	mu                     sync.Mutex
 	storagePath            string
+	canonicalStoragePath   string
+	legacyFullSnapshot     bool
+	compactionThreshold    int
+	disableAutoCompaction  bool
+	maxWALRecordBytes      int
+	strictRejectTornTail   bool
 	maxPending             int
 	defaultMaxRetries      int
 	retryBackoff           time.Duration
@@ -301,13 +398,39 @@ type Queue struct {
 	middlewares    []JobMiddleware
 	jobs           map[string]*Job
 	pendingSet     map[string]*Job
+	activeSet      map[string]*Job
 	dedupActive    map[string]string
 	resourceEpochs map[string]uint64
 	activeCancels  map[string]context.CancelCauseFunc
-	order         []string
-	paused        map[string]bool
-	batches       map[string]*batchRecord
-	seq           atomic.Uint64
+	order          []string
+	paused         map[string]bool
+	batches        map[string]*batchRecord
+	seq            atomic.Uint64
+
+	persistMu              sync.Mutex
+	walQueueMu             sync.Mutex
+	walPendingBatch        *walBatch
+	walNextSeq             uint64
+	walSyncedSeq           uint64
+	walRecordsSinceCompact int
+	storageFile            *os.File
+	lockFile               *os.File
+
+	faultMu        sync.RWMutex
+	compactionHook CompactionHook
+	faultInjector  StorageFaultInjector
+
+	statsPersistCalls       atomic.Int64
+	statsSyncCalls          atomic.Int64
+	statsDirSyncCalls       atomic.Int64
+	statsBatchCoalesced     atomic.Int64
+	statsCompactions        atomic.Int64
+	statsBytesWritten       atomic.Int64
+	statsSerializeNanos     atomic.Int64
+	statsSyncNanos          atomic.Int64
+	statsMutexHoldNanos     atomic.Int64
+	statsTailRepairs        atomic.Int64
+	statsTailBytesTruncated atomic.Int64
 
 	subMu       sync.RWMutex
 	subscribers map[string]map[string]*JobSubscription
@@ -335,6 +458,40 @@ func (q *Queue) SetObserver(fn ObserverFunc) {
 	q.observerMu.Unlock()
 }
 
+// SetCompactionHook installs or clears an optional CompactionHook invoked at each stage of snapshot compaction.
+func (q *Queue) SetCompactionHook(fn CompactionHook) {
+	q.faultMu.Lock()
+	q.compactionHook = fn
+	q.faultMu.Unlock()
+}
+
+// SetFaultInjector installs or clears a StorageFaultInjector for deterministic persistence fault testing.
+func (q *Queue) SetFaultInjector(fn StorageFaultInjector) {
+	q.faultMu.Lock()
+	q.faultInjector = fn
+	q.faultMu.Unlock()
+}
+
+func (q *Queue) invokeCompactionHook(stage CompactionStage) error {
+	q.faultMu.RLock()
+	fn := q.compactionHook
+	q.faultMu.RUnlock()
+	if fn != nil {
+		return fn(stage)
+	}
+	return nil
+}
+
+func (q *Queue) injectStorageFault(op StorageFaultOp, payload []byte) error {
+	q.faultMu.RLock()
+	fn := q.faultInjector
+	q.faultMu.RUnlock()
+	if fn != nil {
+		return fn(op, payload)
+	}
+	return nil
+}
+
 func (q *Queue) emitEvent(ctx context.Context, eventName string, meta map[string]any) {
 	if !q.hasObserver.Load() {
 		return
@@ -347,9 +504,32 @@ func (q *Queue) emitEvent(ctx context.Context, eventName string, meta map[string
 	}
 }
 
+func (q *Queue) syncJobIndexesLocked(j *Job) {
+	if j == nil || j.ID == "" {
+		return
+	}
+	if j.Status == StatusPending {
+		q.pendingSet[j.ID] = j
+	} else {
+		delete(q.pendingSet, j.ID)
+	}
+	if isJobActiveForResource(j.Status) {
+		q.activeSet[j.ID] = j
+	} else {
+		delete(q.activeSet, j.ID)
+	}
+	if isJobActiveForDedup(j.Status) && j.DedupKey != "" {
+		q.dedupActive[j.DedupKey] = j.ID
+	} else if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
+		delete(q.dedupActive, j.DedupKey)
+	}
+}
+
 // New creates a new Queue. If opts.StoragePath is non-empty, jobs are persisted
 // atomically to disk and any jobs left in "running" state from a prior crash are
-// reset to "pending" on startup. No background workers start until StartWorkers is called.
+// reset to "pending" (or "uncertain" if an external side effect was in flight) on startup.
+// Single-writer topology is enforced across both in-process instances and OS processes via an advisory lock.
+// No background workers start until StartWorkers is called.
 func New(opts Options) (*Queue, error) {
 	if opts.MaxPending <= 0 {
 		opts.MaxPending = 1000
@@ -372,6 +552,14 @@ func New(opts Options) (*Queue, error) {
 	if opts.MaxEventBytesPerJob <= 0 {
 		opts.MaxEventBytesPerJob = 64 * 1024
 	}
+	compactionThreshold := opts.CompactionThreshold
+	if compactionThreshold <= 0 && !opts.DisableAutoCompaction {
+		compactionThreshold = DefaultCompactionThreshold
+	}
+	maxWALRecordBytes := opts.MaxWALRecordBytes
+	if maxWALRecordBytes <= 0 {
+		maxWALRecordBytes = DefaultMaxWALRecordBytes
+	}
 	var perQueueLimits map[string]int
 	if len(opts.MaxConcurrentPerQueue) > 0 {
 		perQueueLimits = make(map[string]int, len(opts.MaxConcurrentPerQueue))
@@ -382,6 +570,13 @@ func New(opts Options) (*Queue, error) {
 
 	q := &Queue{
 		storagePath:            opts.StoragePath,
+		legacyFullSnapshot:     opts.LegacyFullSnapshotPersistence,
+		compactionThreshold:    compactionThreshold,
+		disableAutoCompaction:  opts.DisableAutoCompaction,
+		maxWALRecordBytes:      maxWALRecordBytes,
+		strictRejectTornTail:   opts.StrictRejectTornTail,
+		compactionHook:         opts.CompactionHook,
+		faultInjector:          opts.FaultInjector,
 		maxPending:             opts.MaxPending,
 		defaultMaxRetries:      opts.DefaultMaxRetries,
 		retryBackoff:           opts.RetryBackoff,
@@ -396,6 +591,7 @@ func New(opts Options) (*Queue, error) {
 		reconcilers:            make(map[string]ReconcileFunc),
 		jobs:                   make(map[string]*Job),
 		pendingSet:             make(map[string]*Job),
+		activeSet:              make(map[string]*Job),
 		dedupActive:            make(map[string]string),
 		resourceEpochs:         make(map[string]uint64),
 		activeCancels:          make(map[string]context.CancelCauseFunc),
@@ -409,25 +605,378 @@ func New(opts Options) (*Queue, error) {
 		if err := os.MkdirAll(filepath.Dir(q.storagePath), 0o700); err != nil {
 			return nil, fmt.Errorf("queue: create storage dir: %w", err)
 		}
-		if err := q.loadFromDiskLocked(); err != nil {
+		if err := q.acquireStorageLock(); err != nil {
 			return nil, err
+		}
+		if err := q.loadFromDiskLocked(); err != nil {
+			q.releaseStorageLock()
+			return nil, err
+		}
+		if !q.legacyFullSnapshot && q.storageFile == nil {
+			if err := q.ensureStorageFileOpenLocked(); err != nil {
+				q.releaseStorageLock()
+				return nil, err
+			}
 		}
 	}
 	return q, nil
 }
 
+func (q *Queue) acquireStorageLock() error {
+	if q.storagePath == "" {
+		return nil
+	}
+	canonical := filepath.Clean(q.storagePath)
+	if abs, err := filepath.Abs(canonical); err == nil {
+		canonical = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(filepath.Dir(canonical)); err == nil {
+		canonical = filepath.Join(resolved, filepath.Base(canonical))
+	}
+	if holderPID, loaded := activeStorageWriters.LoadOrStore(canonical, os.Getpid()); loaded {
+		return fmt.Errorf("%w: %q is already owned in-process by pid %v", ErrStorageLocked, q.storagePath, holderPID)
+	}
+	q.canonicalStoragePath = canonical
+
+	lockPath := q.storagePath + ".lock"
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		activeStorageWriters.Delete(canonical)
+		q.canonicalStoragePath = ""
+		return fmt.Errorf("queue: open lock file %q: %w", lockPath, err)
+	}
+	if err := tryLockStorageFile(lf); err != nil {
+		holderBytes, _ := os.ReadFile(lockPath)
+		_ = lf.Close()
+		activeStorageWriters.Delete(canonical)
+		q.canonicalStoragePath = ""
+		holderInfo := strings.TrimSpace(string(holderBytes))
+		if holderInfo == "" {
+			holderInfo = err.Error()
+		}
+		return fmt.Errorf("%w: %q (%s)", ErrStorageLocked, q.storagePath, holderInfo)
+	}
+	_ = lf.Truncate(0)
+	_, _ = lf.Seek(0, 0)
+	_, _ = fmt.Fprintf(lf, "pid=%d started=%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339Nano))
+	_ = lf.Sync()
+	q.lockFile = lf
+	return nil
+}
+
+func (q *Queue) releaseStorageLock() {
+	if q.lockFile != nil {
+		_ = unlockStorageFile(q.lockFile)
+		_ = q.lockFile.Close()
+		q.lockFile = nil
+	}
+	if q.canonicalStoragePath != "" {
+		activeStorageWriters.Delete(q.canonicalStoragePath)
+		q.canonicalStoragePath = ""
+	}
+}
+
+func (q *Queue) ensureStorageFileOpenLocked() error {
+	if q.storagePath == "" || q.legacyFullSnapshot {
+		return nil
+	}
+	if q.storageFile != nil {
+		return nil
+	}
+	if err := q.injectStorageFault(FaultOpWALOpen, nil); err != nil {
+		return err
+	}
+	_, statErr := os.Stat(q.storagePath)
+	createdNew := errors.Is(statErr, os.ErrNotExist)
+	f, err := os.OpenFile(q.storagePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("queue: open storage log %q: %w", q.storagePath, err)
+	}
+	q.storageFile = f
+	if createdNew {
+		if dirFile, err := os.Open(filepath.Dir(q.storagePath)); err == nil {
+			tSync := time.Now()
+			_ = dirFile.Sync()
+			q.statsSyncNanos.Add(time.Since(tSync).Nanoseconds())
+			q.statsDirSyncCalls.Add(1)
+			_ = dirFile.Close()
+		}
+	}
+	return nil
+}
+
+func readBoundedWALFrame(r *bufio.Reader, maxBytes int) (frame []byte, hasNewline bool, eof bool, err error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxWALRecordBytes
+	}
+	for {
+		chunk, sliceErr := r.ReadSlice('\n')
+		if len(frame)+len(chunk) > maxBytes {
+			return nil, false, false, fmt.Errorf("%w: WAL record exceeds max record size of %d bytes", ErrCorruptStorage, maxBytes)
+		}
+		if len(chunk) > 0 {
+			frame = append(frame, chunk...)
+		}
+		if sliceErr == nil {
+			return frame, true, false, nil
+		}
+		if errors.Is(sliceErr, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(sliceErr, io.EOF) {
+			hasNL := len(frame) > 0 && frame[len(frame)-1] == '\n'
+			return frame, hasNL, true, nil
+		}
+		return frame, false, false, sliceErr
+	}
+}
+
 func (q *Queue) loadFromDiskLocked() error {
-	raw, err := os.ReadFile(q.storagePath)
+	f, err := os.Open(q.storagePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("queue: read storage: %w", err)
+		return fmt.Errorf("queue: open storage: %w", err)
 	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("queue: stat storage: %w", err)
+	}
+	if info.Size() == 0 {
+		return nil
+	}
+
+	br := bufio.NewReaderSize(f, 64*1024)
+	firstNonWS := byte(0)
+	for {
+		b, peekErr := br.ReadByte()
+		if peekErr != nil {
+			if errors.Is(peekErr, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("queue: read storage header: %w", peekErr)
+		}
+		if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
+			firstNonWS = b
+			_ = br.UnreadByte()
+			break
+		}
+	}
+
 	var list []*Job
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return fmt.Errorf("queue: decode storage %q: %w", q.storagePath, err)
+	var maxWALSeq uint64
+	var recordsSinceSnapshot int
+	var needsTailTruncate bool
+	var tailTruncateOffset int64
+
+	if firstNonWS == '[' {
+		if info.Size() > int64(q.maxWALRecordBytes) {
+			return fmt.Errorf("%w: legacy snapshot %q size %d exceeds max record bytes %d", ErrCorruptStorage, q.storagePath, info.Size(), q.maxWALRecordBytes)
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("queue: seek storage: %w", err)
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, int64(q.maxWALRecordBytes)+1))
+		if err != nil {
+			return fmt.Errorf("queue: read legacy storage: %w", err)
+		}
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return fmt.Errorf("%w: decode storage %q: %v", ErrCorruptStorage, q.storagePath, err)
+		}
+	} else {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("queue: seek storage: %w", err)
+		}
+		br.Reset(f)
+
+		jobsByID := make(map[string]*Job)
+		var orderIDs []string
+		var snapshotWALSeq uint64
+		var byteOffset int64
+		var lastValidOffset int64
+		var validRecords int
+		lineNo := 0
+
+		for {
+			frame, hasNewline, eof, readErr := readBoundedWALFrame(br, q.maxWALRecordBytes)
+			if readErr != nil {
+				return fmt.Errorf("queue: read storage log %q line %d: %w", q.storagePath, lineNo+1, readErr)
+			}
+			if len(frame) == 0 && eof {
+				break
+			}
+			lineNo++
+			trimmedFrame := bytes.TrimSpace(frame)
+			if len(trimmedFrame) == 0 {
+				if hasNewline {
+					byteOffset += int64(len(frame))
+					lastValidOffset = byteOffset
+					continue
+				}
+				if eof {
+					break
+				}
+			}
+
+			if !hasNewline && eof {
+				// Incomplete trailing frame at EOF (missing '\n').
+				// Only repairable as a torn tail write if preceded by >= 1 valid committed records
+				// and StrictRejectTornTail is not enabled.
+				if validRecords == 0 || q.strictRejectTornTail {
+					return fmt.Errorf("%w: truncated storage log %q at line %d (offset %d, valid prior records=%d)", ErrCorruptStorage, q.storagePath, lineNo, byteOffset, validRecords)
+				}
+				needsTailTruncate = true
+				tailTruncateOffset = lastValidOffset
+				q.statsTailRepairs.Add(1)
+				q.statsTailBytesTruncated.Add(int64(len(frame)))
+				break
+			}
+
+			var rec walRecord
+			if err := json.Unmarshal(trimmedFrame, &rec); err != nil {
+				return fmt.Errorf("%w: decode storage log %q line %d: %v", ErrCorruptStorage, q.storagePath, lineNo, err)
+			}
+			if rec.Version < 0 || rec.Version > WALFormatVersion {
+				return fmt.Errorf("%w: unsupported WAL record version %d in %q line %d", ErrCorruptStorage, rec.Version, q.storagePath, lineNo)
+			}
+			if len(rec.Data) == 0 {
+				return fmt.Errorf("%w: empty WAL record data in %q line %d", ErrCorruptStorage, q.storagePath, lineNo)
+			}
+			if crc32.ChecksumIEEE(rec.Data) != rec.CRC {
+				return fmt.Errorf("%w: storage log %q line %d CRC mismatch", ErrCorruptStorage, q.storagePath, lineNo)
+			}
+			if rec.Seq > maxWALSeq {
+				maxWALSeq = rec.Seq
+			}
+
+			switch rec.Op {
+			case "snapshot":
+				trimmedData := bytes.TrimSpace(rec.Data)
+				var snapList []*Job
+				if len(trimmedData) > 0 && trimmedData[0] == '{' {
+					var payload walSnapshotPayload
+					if err := json.Unmarshal(rec.Data, &payload); err != nil {
+						return fmt.Errorf("%w: decode snapshot payload in %q line %d: %v", ErrCorruptStorage, q.storagePath, lineNo, err)
+					}
+					if payload.Version < 0 || payload.Version > WALFormatVersion {
+						return fmt.Errorf("%w: unsupported snapshot payload version %d in %q line %d", ErrCorruptStorage, payload.Version, q.storagePath, lineNo)
+					}
+					snapList = payload.Jobs
+					snapshotWALSeq = payload.SnapshotWALSeq
+					if payload.SnapshotWALSeq > maxWALSeq {
+						maxWALSeq = payload.SnapshotWALSeq
+					}
+					for rk, ep := range payload.ResourceEpochs {
+						if ep > q.resourceEpochs[rk] {
+							q.resourceEpochs[rk] = ep
+						}
+					}
+				} else {
+					if err := json.Unmarshal(rec.Data, &snapList); err != nil {
+						return fmt.Errorf("%w: decode snapshot in %q line %d: %v", ErrCorruptStorage, q.storagePath, lineNo, err)
+					}
+				}
+				jobsByID = make(map[string]*Job, len(snapList))
+				orderIDs = make([]string, 0, len(snapList))
+				for _, sj := range snapList {
+					if sj == nil || sj.ID == "" {
+						return fmt.Errorf("%w: invalid job in snapshot %q line %d", ErrCorruptStorage, q.storagePath, lineNo)
+					}
+					jobsByID[sj.ID] = sj
+					orderIDs = append(orderIDs, sj.ID)
+				}
+				recordsSinceSnapshot = 0
+
+			case "upsert":
+				if rec.Seq > 0 && snapshotWALSeq > 0 && rec.Seq <= snapshotWALSeq {
+					// Already covered by the preceding snapshot; skip duplicate application.
+					byteOffset += int64(len(frame))
+					lastValidOffset = byteOffset
+					validRecords++
+					continue
+				}
+				var j Job
+				if err := json.Unmarshal(rec.Data, &j); err != nil {
+					return fmt.Errorf("%w: decode upsert in %q line %d: %v", ErrCorruptStorage, q.storagePath, lineNo, err)
+				}
+				if j.ID == "" {
+					return fmt.Errorf("%w: empty job ID in %q line %d", ErrCorruptStorage, q.storagePath, lineNo)
+				}
+				if _, exists := jobsByID[j.ID]; !exists {
+					orderIDs = append(orderIDs, j.ID)
+				}
+				jCopy := j
+				jobsByID[j.ID] = &jCopy
+				recordsSinceSnapshot++
+
+			case "purge":
+				if rec.Seq > 0 && snapshotWALSeq > 0 && rec.Seq <= snapshotWALSeq {
+					byteOffset += int64(len(frame))
+					lastValidOffset = byteOffset
+					validRecords++
+					continue
+				}
+				var ids []string
+				if err := json.Unmarshal(rec.Data, &ids); err != nil {
+					return fmt.Errorf("%w: decode purge in %q line %d: %v", ErrCorruptStorage, q.storagePath, lineNo, err)
+				}
+				if len(ids) > 0 {
+					rm := make(map[string]bool, len(ids))
+					for _, id := range ids {
+						rm[id] = true
+						delete(jobsByID, id)
+					}
+					kept := make([]string, 0, len(orderIDs))
+					for _, id := range orderIDs {
+						if !rm[id] {
+							kept = append(kept, id)
+						}
+					}
+					orderIDs = kept
+				}
+				recordsSinceSnapshot++
+
+			default:
+				return fmt.Errorf("%w: unknown op %q in %q line %d", ErrCorruptStorage, rec.Op, q.storagePath, lineNo)
+			}
+
+			byteOffset += int64(len(frame))
+			lastValidOffset = byteOffset
+			validRecords++
+			if eof {
+				break
+			}
+		}
+
+		list = make([]*Job, 0, len(orderIDs))
+		for _, id := range orderIDs {
+			if j, ok := jobsByID[id]; ok {
+				list = append(list, j)
+			}
+		}
 	}
+
+	_ = f.Close()
+	if needsTailTruncate {
+		if err := os.Truncate(q.storagePath, tailTruncateOffset); err != nil {
+			return fmt.Errorf("queue: truncate torn WAL tail of %q to %d: %w", q.storagePath, tailTruncateOffset, err)
+		}
+		if tf, err := os.OpenFile(q.storagePath, os.O_WRONLY, 0o600); err == nil {
+			tSync := time.Now()
+			_ = tf.Sync()
+			q.statsSyncNanos.Add(time.Since(tSync).Nanoseconds())
+			q.statsSyncCalls.Add(1)
+			_ = tf.Close()
+		}
+	}
+
+	q.walNextSeq = maxWALSeq
+	q.walSyncedSeq = maxWALSeq
+	q.walRecordsSinceCompact = recordsSinceSnapshot
+
 	recovered := false
 	now := time.Now().UTC()
 	for _, j := range list {
@@ -472,23 +1021,250 @@ func (q *Queue) loadFromDiskLocked() error {
 		}
 		q.jobs[j.ID] = j
 		q.order = append(q.order, j.ID)
-		if j.Status == StatusPending {
-			q.pendingSet[j.ID] = j
-		}
-		if isJobActiveForDedup(j.Status) && j.DedupKey != "" {
-			q.dedupActive[j.DedupKey] = j.ID
-		}
+		q.syncJobIndexesLocked(j)
 	}
-	if recovered {
-		return q.persistLocked()
+	if recovered || (!q.disableAutoCompaction && q.compactionThreshold > 0 && q.walRecordsSinceCompact >= q.compactionThreshold) {
+		return q.compactSnapshotLocked()
 	}
 	return nil
 }
 
-func (q *Queue) persistLocked() error {
+func encodeWALRecordLine(op string, seq uint64, payload any) ([]byte, error) {
+	dataBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	rec := walRecord{
+		Version: WALFormatVersion,
+		Op:      op,
+		Seq:     seq,
+		CRC:     crc32.ChecksumIEEE(dataBytes),
+		Data:    dataBytes,
+	}
+	lineBytes, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	return append(lineBytes, '\n'), nil
+}
+
+func (q *Queue) preparePersistJobsLocked(jobs ...*Job) (persistTicket, error) {
+	if q.storagePath == "" {
+		return persistTicket{}, nil
+	}
+	if q.legacyFullSnapshot {
+		if err := q.persistFullSnapshotLegacyLocked(); err != nil {
+			return persistTicket{}, err
+		}
+		return persistTicket{legacyDone: true}, nil
+	}
+	tSer := time.Now()
+	q.walQueueMu.Lock()
+	var combined []byte
+	var lastSeq uint64
+	validCount := 0
+	for _, j := range jobs {
+		if j == nil {
+			continue
+		}
+		nextSeq := q.walNextSeq + 1
+		line, err := encodeWALRecordLine("upsert", nextSeq, j)
+		if err != nil {
+			q.walQueueMu.Unlock()
+			return persistTicket{}, err
+		}
+		q.walNextSeq = nextSeq
+		lastSeq = nextSeq
+		validCount++
+		combined = append(combined, line...)
+	}
+	q.statsSerializeNanos.Add(time.Since(tSer).Nanoseconds())
+	if len(combined) == 0 {
+		q.walQueueMu.Unlock()
+		return persistTicket{}, nil
+	}
+	if q.walPendingBatch == nil {
+		q.walPendingBatch = &walBatch{done: make(chan struct{})}
+	}
+	batch := q.walPendingBatch
+	batch.entries = append(batch.entries, walPendingEntry{seq: lastSeq, line: combined})
+	q.walRecordsSinceCompact += validCount
+	q.walQueueMu.Unlock()
+	q.statsPersistCalls.Add(1)
+	return persistTicket{seq: lastSeq, batch: batch}, nil
+}
+
+func (q *Queue) preparePersistPurgeLocked(purgedIDs []string) (persistTicket, error) {
+	if q.storagePath == "" || len(purgedIDs) == 0 {
+		return persistTicket{}, nil
+	}
+	if q.legacyFullSnapshot || (!q.disableAutoCompaction && q.compactionThreshold > 0 && q.walRecordsSinceCompact >= q.compactionThreshold) {
+		if err := q.compactSnapshotLocked(); err != nil {
+			return persistTicket{}, err
+		}
+		return persistTicket{legacyDone: true}, nil
+	}
+	tSer := time.Now()
+	q.walQueueMu.Lock()
+	nextSeq := q.walNextSeq + 1
+	line, err := encodeWALRecordLine("purge", nextSeq, purgedIDs)
+	q.statsSerializeNanos.Add(time.Since(tSer).Nanoseconds())
+	if err != nil {
+		q.walQueueMu.Unlock()
+		return persistTicket{}, err
+	}
+	q.walNextSeq = nextSeq
+	if q.walPendingBatch == nil {
+		q.walPendingBatch = &walBatch{done: make(chan struct{})}
+	}
+	batch := q.walPendingBatch
+	batch.entries = append(batch.entries, walPendingEntry{seq: nextSeq, line: line})
+	q.walRecordsSinceCompact++
+	q.walQueueMu.Unlock()
+	q.statsPersistCalls.Add(1)
+	return persistTicket{seq: nextSeq, batch: batch}, nil
+}
+
+func (q *Queue) commitPersistTicket(ticket persistTicket) error {
+	if q.storagePath == "" || ticket.legacyDone || ticket.seq == 0 || ticket.batch == nil {
+		return nil
+	}
+	batch := ticket.batch
+	select {
+	case <-batch.done:
+		return batch.err
+	default:
+	}
+
+	q.persistMu.Lock()
+	select {
+	case <-batch.done:
+		q.persistMu.Unlock()
+		return batch.err
+	default:
+	}
+
+	q.walQueueMu.Lock()
+	if q.walPendingBatch == batch {
+		q.walPendingBatch = nil
+	}
+	pending := batch.entries
+	recordsSinceCompact := q.walRecordsSinceCompact
+	q.walQueueMu.Unlock()
+
+	if len(pending) == 0 {
+		close(batch.done)
+		q.persistMu.Unlock()
+		return nil
+	}
+
+	totalBytes := 0
+	var maxSeq uint64
+	for _, e := range pending {
+		totalBytes += len(e.line)
+		if e.seq > maxSeq {
+			maxSeq = e.seq
+		}
+	}
+	buf := make([]byte, 0, totalBytes)
+	for _, e := range pending {
+		buf = append(buf, e.line...)
+	}
+
+	if q.storageFile == nil {
+		if err := q.ensureStorageFileOpenLocked(); err != nil {
+			batch.err = err
+			close(batch.done)
+			q.persistMu.Unlock()
+			return err
+		}
+	}
+
+	var preWriteOffset int64 = -1
+	if info, statErr := q.storageFile.Stat(); statErr == nil {
+		preWriteOffset = info.Size()
+	}
+
+	if err := q.injectStorageFault(FaultOpWALShortWrite, buf); err != nil {
+		// Simulate an OS/filesystem torn tail write (incomplete frame without trailing newline).
+		half := len(buf) / 2
+		if half == 0 && len(buf) > 1 {
+			half = 1
+		}
+		if half > 0 {
+			_, _ = q.storageFile.Write(buf[:half])
+			_ = q.storageFile.Sync()
+		}
+		batch.err = err
+		close(batch.done)
+		q.persistMu.Unlock()
+		return err
+	}
+
+	if err := q.injectStorageFault(FaultOpWALWrite, buf); err != nil {
+		batch.err = err
+		close(batch.done)
+		q.persistMu.Unlock()
+		return err
+	}
+
+	n, writeErr := q.storageFile.Write(buf)
+	if writeErr != nil || n != len(buf) {
+		if writeErr == nil {
+			writeErr = io.ErrShortWrite
+		}
+		if preWriteOffset >= 0 {
+			_ = q.storageFile.Truncate(preWriteOffset)
+		}
+		batch.err = writeErr
+		close(batch.done)
+		q.persistMu.Unlock()
+		return writeErr
+	}
+
+	tSync := time.Now()
+	syncErr := q.injectStorageFault(FaultOpWALSync, buf)
+	if syncErr == nil {
+		syncErr = q.storageFile.Sync()
+	}
+	q.statsSyncNanos.Add(time.Since(tSync).Nanoseconds())
+	if syncErr != nil {
+		if preWriteOffset >= 0 {
+			_ = q.storageFile.Truncate(preWriteOffset)
+		}
+		batch.err = syncErr
+		close(batch.done)
+		q.persistMu.Unlock()
+		return syncErr
+	}
+
+	q.statsSyncCalls.Add(1)
+	q.statsBytesWritten.Add(int64(len(buf)))
+	if len(pending) > 1 {
+		q.statsBatchCoalesced.Add(int64(len(pending) - 1))
+	}
+	q.walSyncedSeq = maxSeq
+	batch.err = nil
+	close(batch.done)
+	shouldCompact := !q.disableAutoCompaction && q.compactionThreshold > 0 && recordsSinceCompact >= q.compactionThreshold
+	q.persistMu.Unlock()
+
+	if shouldCompact {
+		q.mu.Lock()
+		if !q.closed && !q.disableAutoCompaction && q.compactionThreshold > 0 && q.walRecordsSinceCompact >= q.compactionThreshold {
+			_ = q.compactSnapshotLocked()
+		}
+		q.mu.Unlock()
+	}
+	return nil
+}
+
+func (q *Queue) persistFullSnapshotLegacyLocked() error {
 	if q.storagePath == "" {
 		return nil
 	}
+	q.statsPersistCalls.Add(1)
+	tSer := time.Now()
 	list := make([]*Job, 0, len(q.order))
 	for _, id := range q.order {
 		if j, ok := q.jobs[id]; ok {
@@ -496,7 +1272,11 @@ func (q *Queue) persistLocked() error {
 		}
 	}
 	encoded, err := json.Marshal(list)
+	q.statsSerializeNanos.Add(time.Since(tSer).Nanoseconds())
 	if err != nil {
+		return err
+	}
+	if err := q.injectStorageFault(FaultOpTempOpen, encoded); err != nil {
 		return err
 	}
 	tmp := q.storagePath + ".tmp"
@@ -504,25 +1284,174 @@ func (q *Queue) persistLocked() error {
 	if err != nil {
 		return err
 	}
+	if err := q.injectStorageFault(FaultOpTempWrite, encoded); err != nil {
+		_ = f.Close()
+		return err
+	}
 	if _, err := f.Write(encoded); err != nil {
 		_ = f.Close()
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	tSync := time.Now()
+	if err := q.injectStorageFault(FaultOpTempSync, encoded); err != nil {
+		q.statsSyncNanos.Add(time.Since(tSync).Nanoseconds())
 		_ = f.Close()
 		return err
 	}
+	if err := f.Sync(); err != nil {
+		q.statsSyncNanos.Add(time.Since(tSync).Nanoseconds())
+		_ = f.Close()
+		return err
+	}
+	q.statsSyncNanos.Add(time.Since(tSync).Nanoseconds())
+	q.statsSyncCalls.Add(1)
+	q.statsBytesWritten.Add(int64(len(encoded)))
 	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := q.injectStorageFault(FaultOpRename, encoded); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, q.storagePath); err != nil {
 		return err
 	}
 	if dirFile, err := os.Open(filepath.Dir(q.storagePath)); err == nil {
+		tDirSync := time.Now()
 		_ = dirFile.Sync()
+		q.statsSyncNanos.Add(time.Since(tDirSync).Nanoseconds())
+		q.statsDirSyncCalls.Add(1)
 		_ = dirFile.Close()
 	}
 	return nil
+}
+
+func (q *Queue) compactSnapshotLocked() error {
+	if q.storagePath == "" {
+		return nil
+	}
+	if q.legacyFullSnapshot {
+		return q.persistFullSnapshotLegacyLocked()
+	}
+	q.persistMu.Lock()
+	defer q.persistMu.Unlock()
+
+	q.walQueueMu.Lock()
+	snapshotSeq := q.walNextSeq
+	q.walQueueMu.Unlock()
+
+	q.statsPersistCalls.Add(1)
+	tSer := time.Now()
+	list := make([]*Job, 0, len(q.order))
+	for _, id := range q.order {
+		if j, ok := q.jobs[id]; ok {
+			list = append(list, j)
+		}
+	}
+	var epochsCopy map[string]uint64
+	if len(q.resourceEpochs) > 0 {
+		epochsCopy = make(map[string]uint64, len(q.resourceEpochs))
+		for rk, ep := range q.resourceEpochs {
+			epochsCopy[rk] = ep
+		}
+	}
+	snapPayload := walSnapshotPayload{
+		Version:        WALFormatVersion,
+		SnapshotWALSeq: snapshotSeq,
+		ResourceEpochs: epochsCopy,
+		Jobs:           list,
+	}
+	line, err := encodeWALRecordLine("snapshot", snapshotSeq, snapPayload)
+	q.statsSerializeNanos.Add(time.Since(tSer).Nanoseconds())
+	if err != nil {
+		return err
+	}
+
+	if err := q.injectStorageFault(FaultOpTempOpen, line); err != nil {
+		return err
+	}
+	tmp := q.storagePath + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := q.injectStorageFault(FaultOpTempWrite, line); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(line); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := q.invokeCompactionHook(CompactionAfterTempWriteBeforeSync); err != nil {
+		_ = f.Close()
+		return err
+	}
+	tSync := time.Now()
+	if err := q.injectStorageFault(FaultOpTempSync, line); err != nil {
+		q.statsSyncNanos.Add(time.Since(tSync).Nanoseconds())
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		q.statsSyncNanos.Add(time.Since(tSync).Nanoseconds())
+		_ = f.Close()
+		return err
+	}
+	q.statsSyncNanos.Add(time.Since(tSync).Nanoseconds())
+	q.statsSyncCalls.Add(1)
+	q.statsBytesWritten.Add(int64(len(line)))
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := q.invokeCompactionHook(CompactionAfterTempSyncBeforeRename); err != nil {
+		return err
+	}
+	if err := q.injectStorageFault(FaultOpRename, line); err != nil {
+		return err
+	}
+	// Close the active append handle right before atomic rename so if temp write/sync/rename fails,
+	// the existing WAL file and handle remain intact.
+	if q.storageFile != nil {
+		_ = q.storageFile.Close()
+		q.storageFile = nil
+	}
+	if err := os.Rename(tmp, q.storagePath); err != nil {
+		_ = q.ensureStorageFileOpenLocked()
+		return err
+	}
+	q.statsCompactions.Add(1)
+	q.walQueueMu.Lock()
+	if q.walPendingBatch != nil {
+		close(q.walPendingBatch.done)
+		q.walPendingBatch = nil
+	}
+	q.walSyncedSeq = snapshotSeq
+	q.walRecordsSinceCompact = 0
+	q.walQueueMu.Unlock()
+
+	if err := q.invokeCompactionHook(CompactionAfterRenameBeforeDirSync); err != nil {
+		_ = q.ensureStorageFileOpenLocked()
+		return err
+	}
+	if err := q.injectStorageFault(FaultOpDirSync, line); err != nil {
+		_ = q.ensureStorageFileOpenLocked()
+		return err
+	}
+	if dirFile, err := os.Open(filepath.Dir(q.storagePath)); err == nil {
+		tDirSync := time.Now()
+		_ = dirFile.Sync()
+		q.statsSyncNanos.Add(time.Since(tDirSync).Nanoseconds())
+		q.statsDirSyncCalls.Add(1)
+		_ = dirFile.Close()
+	}
+	if err := q.ensureStorageFileOpenLocked(); err != nil {
+		return err
+	}
+	return q.invokeCompactionHook(CompactionAfterReopen)
+}
+
+func (q *Queue) persistLocked() error {
+	return q.compactSnapshotLocked()
 }
 
 // Register registers a handler for jobType.
@@ -550,11 +1479,34 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
 	}
+	tLock := time.Now()
 	q.mu.Lock()
-	cloned, err := q.enqueueLocked(ctx, job)
+	cloned, ticket, cancels, err := q.enqueuePrepareLocked(ctx, job, true)
+	q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 	q.mu.Unlock()
 	if err != nil {
 		return Job{}, err
+	}
+	if err := q.commitPersistTicket(ticket); err != nil {
+		q.mu.Lock()
+		q.rollbackEnqueuedJobLocked(cloned.ID, cloned.DedupKey)
+		q.restorePriorSnapshotsLocked(ticket.priorSnapshots)
+		q.mu.Unlock()
+		return Job{}, err
+	}
+	if ticket.deferredPendingID != "" {
+		q.mu.Lock()
+		if j, ok := q.jobs[ticket.deferredPendingID]; ok && j.Status == StatusPending {
+			q.pendingSet[j.ID] = j
+		}
+		q.mu.Unlock()
+	}
+	for _, cancelFn := range cancels {
+		cancelFn(ErrJobCancelled)
+	}
+	select {
+	case q.wakeCh <- struct{}{}:
+	default:
 	}
 	if q.hasObserver.Load() {
 		q.emitEvent(ctx, "queue.job.enqueued", map[string]any{
@@ -569,13 +1521,57 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 	return cloned, nil
 }
 
+func (q *Queue) restorePriorSnapshotsLocked(priors []Job) {
+	for _, snap := range priors {
+		if existing, ok := q.jobs[snap.ID]; ok && existing != nil {
+			*existing = snap.Clone()
+			q.syncJobIndexesLocked(existing)
+		}
+	}
+}
+
+func (q *Queue) rollbackEnqueuedJobLocked(jobID, dedupKey string) {
+	delete(q.jobs, jobID)
+	delete(q.pendingSet, jobID)
+	delete(q.activeSet, jobID)
+	if dedupKey != "" && q.dedupActive[dedupKey] == jobID {
+		delete(q.dedupActive, dedupKey)
+	}
+	for i := len(q.order) - 1; i >= 0; i-- {
+		if q.order[i] == jobID {
+			q.order = append(q.order[:i], q.order[i+1:]...)
+			break
+		}
+	}
+}
+
 func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
+	cloned, ticket, cancels, err := q.enqueuePrepareLocked(ctx, job, false)
+	if err != nil {
+		return Job{}, err
+	}
+	if err := q.commitPersistTicket(ticket); err != nil {
+		q.rollbackEnqueuedJobLocked(cloned.ID, cloned.DedupKey)
+		q.restorePriorSnapshotsLocked(ticket.priorSnapshots)
+		return Job{}, err
+	}
+	for _, cancelFn := range cancels {
+		cancelFn(ErrJobCancelled)
+	}
+	select {
+	case q.wakeCh <- struct{}{}:
+	default:
+	}
+	return cloned, nil
+}
+
+func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingUntilSync bool) (Job, persistTicket, []context.CancelCauseFunc, error) {
 	if q.closed {
-		return Job{}, ErrQueueClosed
+		return Job{}, persistTicket{}, nil, ErrQueueClosed
 	}
 	jobType := strings.TrimSpace(job.Type)
 	if jobType == "" {
-		return Job{}, errors.New("queue: job Type is required")
+		return Job{}, persistTicket{}, nil, errors.New("queue: job Type is required")
 	}
 	queueName := strings.TrimSpace(job.Queue)
 	if queueName == "" {
@@ -590,7 +1586,7 @@ func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
 	if job.DedupKey != "" {
 		if existingID, ok := q.dedupActive[job.DedupKey]; ok {
 			if existing := q.jobs[existingID]; existing != nil && isJobActiveForDedup(existing.Status) {
-				return Job{}, ErrDuplicateJob
+				return Job{}, persistTicket{}, nil, ErrDuplicateJob
 			}
 			delete(q.dedupActive, job.DedupKey)
 		}
@@ -602,9 +1598,10 @@ func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
 	}
 
 	var cancelledRunningCancels []context.CancelCauseFunc
+	var mutatedJobs []*Job
+	var priorSnapshots []Job
 	if job.ResourceKey != "" && job.ConflictPolicy != "" && job.ConflictPolicy != ConflictAllow {
-		for _, id := range q.order {
-			existing := q.jobs[id]
+		for _, existing := range q.activeSet {
 			if existing == nil || existing.ResourceKey != job.ResourceKey || existing.TenantID != job.TenantID {
 				continue
 			}
@@ -612,15 +1609,14 @@ func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
 				continue
 			}
 			if existing.Status == StatusUncertain {
-				return Job{}, fmt.Errorf("%w: resource %q has unresolved uncertain job %s requiring reconciliation before new operations", ErrConflictingJob, job.ResourceKey, existing.ID)
+				return Job{}, persistTicket{}, nil, fmt.Errorf("%w: resource %q has unresolved uncertain job %s requiring reconciliation before new operations", ErrConflictingJob, job.ResourceKey, existing.ID)
 			}
 			if job.ConflictPolicy == ConflictReject {
-				return Job{}, fmt.Errorf("%w: resource %q already has active job %s (%s)", ErrConflictingJob, job.ResourceKey, existing.ID, existing.Status)
+				return Job{}, persistTicket{}, nil, fmt.Errorf("%w: resource %q already has active job %s (%s)", ErrConflictingJob, job.ResourceKey, existing.ID, existing.Status)
 			}
 		}
 		if job.ConflictPolicy == ConflictCancelPrevious {
-			for _, id := range q.order {
-				existing := q.jobs[id]
+			for _, existing := range q.activeSet {
 				if existing == nil || existing.ResourceKey != job.ResourceKey || existing.TenantID != job.TenantID {
 					continue
 				}
@@ -629,33 +1625,36 @@ func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
 				}
 				reason := "superseded by job " + job.ID
 				if existing.Status == StatusPending {
+					priorSnapshots = append(priorSnapshots, existing.Clone())
 					existing.Status = StatusCancelled
 					existing.CancelRequestedAt = now
 					existing.CancelledAt = now
 					existing.CancelReason = reason
 					existing.CancelAcknowledged = true
 					existing.UpdatedAt = now
-					delete(q.pendingSet, existing.ID)
-					if existing.DedupKey != "" && q.dedupActive[existing.DedupKey] == existing.ID {
-						delete(q.dedupActive, existing.DedupKey)
-					}
+					q.syncJobIndexesLocked(existing)
 					q.appendJobEventLocked(existing, "job.cancelled", reason, "", existing.Progress, nil)
+					mutatedJobs = append(mutatedJobs, existing)
 				} else if existing.Status == StatusRunning {
+					priorSnapshots = append(priorSnapshots, existing.Clone())
 					existing.Status = StatusCancelling
 					existing.CancelRequestedAt = now
 					existing.CancelReason = reason
 					existing.UpdatedAt = now
+					q.syncJobIndexesLocked(existing)
 					q.appendJobEventLocked(existing, "job.cancelling", reason, "", existing.Progress, nil)
 					if cancelFn, ok := q.activeCancels[existing.ID]; ok && cancelFn != nil {
 						cancelledRunningCancels = append(cancelledRunningCancels, cancelFn)
 					}
+					mutatedJobs = append(mutatedJobs, existing)
 				}
 			}
 		}
 	}
 
 	if len(q.pendingSet) >= q.maxPending {
-		return Job{}, ErrQueueCapacityExceeded
+		q.restorePriorSnapshotsLocked(priorSnapshots)
+		return Job{}, persistTicket{}, nil, ErrQueueCapacityExceeded
 	}
 
 	job.Type = jobType
@@ -675,30 +1674,27 @@ func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
 	stored := job.Clone()
 	q.appendJobEventLocked(&stored, "job.enqueued", "Job accepted into queue "+queueName, "", 0, nil)
 	q.jobs[stored.ID] = &stored
-	q.pendingSet[stored.ID] = &stored
+	q.activeSet[stored.ID] = &stored
+	holdPending := deferPendingUntilSync && q.storagePath != "" && !q.legacyFullSnapshot
+	if !holdPending {
+		q.pendingSet[stored.ID] = &stored
+	}
 	if stored.DedupKey != "" {
 		q.dedupActive[stored.DedupKey] = stored.ID
 	}
 	q.order = append(q.order, stored.ID)
-	if err := q.persistLocked(); err != nil {
-		delete(q.jobs, stored.ID)
-		delete(q.pendingSet, stored.ID)
-		if stored.DedupKey != "" {
-			delete(q.dedupActive, stored.DedupKey)
-		}
-		q.order = q.order[:len(q.order)-1]
-		return Job{}, err
+	mutatedJobs = append(mutatedJobs, &stored)
+	ticket, err := q.preparePersistJobsLocked(mutatedJobs...)
+	if err != nil {
+		q.rollbackEnqueuedJobLocked(stored.ID, stored.DedupKey)
+		q.restorePriorSnapshotsLocked(priorSnapshots)
+		return Job{}, persistTicket{}, nil, err
 	}
-
-	for _, cancelFn := range cancelledRunningCancels {
-		cancelFn(ErrJobCancelled)
+	ticket.priorSnapshots = priorSnapshots
+	if holdPending {
+		ticket.deferredPendingID = stored.ID
 	}
-
-	select {
-	case q.wakeCh <- struct{}{}:
-	default:
-	}
-	return stored.Clone(), nil
+	return stored.Clone(), ticket, cancelledRunningCancels, nil
 }
 
 // Get retrieves a job by ID.
@@ -834,6 +1830,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		}
 	}
 
+	tClaimLock := time.Now()
 	q.mu.Lock()
 	if q.closed {
 		q.mu.Unlock()
@@ -850,7 +1847,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 	}
 	activeResources = make(map[string]bool)
 
-	for _, existing := range q.jobs {
+	for _, existing := range q.activeSet {
 		if existing == nil {
 			continue
 		}
@@ -908,22 +1905,27 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 	}
 
 	if claimed == nil {
+		q.statsMutexHoldNanos.Add(time.Since(tClaimLock).Nanoseconds())
 		q.mu.Unlock()
 		return false, nil
 	}
 
-	delete(q.pendingSet, claimed.ID)
+	preClaimSnapshot := claimed.Clone()
+	var prevResourceEpoch uint64
+	var claimedResourceScope string
 	claimed.Status = StatusRunning
 	claimed.Attempts++
 	claimed.LeaseEpoch++
 	if claimed.ResourceKey != "" {
-		rKey := resourceScopeKey(claimed.TenantID, claimed.ResourceKey)
-		q.resourceEpochs[rKey]++
-		claimed.ResourceEpoch = q.resourceEpochs[rKey]
+		claimedResourceScope = resourceScopeKey(claimed.TenantID, claimed.ResourceKey)
+		prevResourceEpoch = q.resourceEpochs[claimedResourceScope]
+		q.resourceEpochs[claimedResourceScope]++
+		claimed.ResourceEpoch = q.resourceEpochs[claimedResourceScope]
 	}
 	claimed.LeaseToken = newLeaseToken()
 	claimed.UpdatedAt = now
 	claimed.HeartbeatAt = now
+	q.syncJobIndexesLocked(claimed)
 	q.appendJobEventLocked(claimed, "job.started", fmt.Sprintf("Job execution started (attempt %d, lease epoch %d)", claimed.Attempts, claimed.LeaseEpoch), "", claimed.Progress, map[string]string{
 		"attempt":        strconv.Itoa(claimed.Attempts),
 		"lease_epoch":    strconv.FormatUint(claimed.LeaseEpoch, 10),
@@ -939,8 +1941,43 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 	q.activeCancels[claimed.ID] = cancelJobCause
 
 	jobSnapshot := claimed.Clone()
-	_ = q.persistLocked()
+	claimTicket, claimPrepErr := q.preparePersistJobsLocked(claimed)
+	if claimPrepErr != nil {
+		cancelJobCause(nil)
+		delete(q.activeCancels, claimed.ID)
+		*claimed = preClaimSnapshot
+		if claimedResourceScope != "" {
+			if prevResourceEpoch == 0 {
+				delete(q.resourceEpochs, claimedResourceScope)
+			} else {
+				q.resourceEpochs[claimedResourceScope] = prevResourceEpoch
+			}
+		}
+		q.syncJobIndexesLocked(claimed)
+		q.statsMutexHoldNanos.Add(time.Since(tClaimLock).Nanoseconds())
+		q.mu.Unlock()
+		return false, claimPrepErr
+	}
+	q.statsMutexHoldNanos.Add(time.Since(tClaimLock).Nanoseconds())
 	q.mu.Unlock()
+	if claimCommitErr := q.commitPersistTicket(claimTicket); claimCommitErr != nil {
+		cancelJobCause(nil)
+		q.mu.Lock()
+		delete(q.activeCancels, jobSnapshot.ID)
+		if cur, ok := q.jobs[jobSnapshot.ID]; ok && cur.LeaseEpoch == jobSnapshot.LeaseEpoch {
+			*cur = preClaimSnapshot
+			if claimedResourceScope != "" && q.resourceEpochs[claimedResourceScope] == jobSnapshot.ResourceEpoch {
+				if prevResourceEpoch == 0 {
+					delete(q.resourceEpochs, claimedResourceScope)
+				} else {
+					q.resourceEpochs[claimedResourceScope] = prevResourceEpoch
+				}
+			}
+			q.syncJobIndexesLocked(cur)
+		}
+		q.mu.Unlock()
+		return false, claimCommitErr
+	}
 
 	var execErr error
 	var jobCause error
@@ -984,22 +2021,26 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 
 	var batchCallbackFn func()
 
+	tFinishLock := time.Now()
 	q.mu.Lock()
 	delete(q.activeCancels, jobSnapshot.ID)
 	current, exists := q.jobs[jobSnapshot.ID]
 	if !exists {
+		q.statsMutexHoldNanos.Add(time.Since(tFinishLock).Nanoseconds())
 		q.mu.Unlock()
 		return true, nil
 	}
 	// Fenced worker lease verification: if the job's lease epoch or token moved on
 	// (e.g. reaped and re-claimed while this worker was stalled), reject stale completion/failure writes.
 	if current.LeaseEpoch != jobSnapshot.LeaseEpoch || current.LeaseToken != jobSnapshot.LeaseToken {
+		q.statsMutexHoldNanos.Add(time.Since(tFinishLock).Nanoseconds())
 		q.mu.Unlock()
 		return true, nil
 	}
 	current.UpdatedAt = finishTime
 	current.LeaseToken = ""
 
+	var chainCancels []context.CancelCauseFunc
 	wasCancelling := current.Status == StatusCancelling || errors.Is(jobCause, ErrJobCancelled) || errors.Is(execErr, ErrJobCancelled)
 	if errors.Is(execErr, ErrUncertainOutcome) || hasInFlightExternalEffect(current.Effects) {
 		current.Status = StatusUncertain
@@ -1009,7 +2050,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 			errMsg = execErr.Error()
 		}
 		current.LastError = errMsg
-		delete(q.pendingSet, current.ID)
+		q.syncJobIndexesLocked(current)
 		q.appendJobEventLocked(current, "job.uncertain", "Job halted with uncertain external effect outcome: "+errMsg, "", current.Progress, nil)
 		if hasObs {
 			outcomeEvent = "queue.job.uncertain"
@@ -1030,10 +2071,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		current.LastError = ""
 		current.CompletedAt = finishTime
 		current.CancelAcknowledged = false
-		delete(q.pendingSet, current.ID)
-		if current.DedupKey != "" && q.dedupActive[current.DedupKey] == current.ID {
-			delete(q.dedupActive, current.DedupKey)
-		}
+		q.syncJobIndexesLocked(current)
 		q.totalProcessed.Add(1)
 		if wasCancelling {
 			q.appendJobEventLocked(current, "job.completed_despite_cancel_request", "Job completed before cancellation took effect", "", 100, map[string]string{
@@ -1062,9 +2100,10 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 				next.ChainSteps = nil
 			}
 			current.ChainSteps = nil
-			enqStep, err := q.enqueueLocked(ctx, next)
+			enqStep, _, cc, err := q.enqueuePrepareLocked(ctx, next, false)
 			if err == nil {
 				nextChainStep = &enqStep
+				chainCancels = cc
 			}
 		} else if current.ChainID != "" {
 			chainCompletedID = current.ChainID
@@ -1084,10 +2123,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		if current.CancelReason == "" && execErr != nil {
 			current.CancelReason = execErr.Error()
 		}
-		delete(q.pendingSet, current.ID)
-		if current.DedupKey != "" && q.dedupActive[current.DedupKey] == current.ID {
-			delete(q.dedupActive, current.DedupKey)
-		}
+		q.syncJobIndexesLocked(current)
 		q.appendJobEventLocked(current, "job.cancelled", "Job cancelled and worker exited cleanly", "", current.Progress, map[string]string{
 			"reason": current.CancelReason,
 		})
@@ -1119,7 +2155,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 			current.Status = StatusPending
 			current.LastError = retryAfter.Error()
 			current.RunAt = finishTime.Add(retryAfter.delay)
-			q.pendingSet[current.ID] = current
+			q.syncJobIndexesLocked(current)
 			q.totalRetried.Add(1)
 			q.appendJobEventLocked(current, "job.retried", retryAfter.Error(), "", current.Progress, nil)
 			outcomeEvent = "queue.job.retried"
@@ -1128,17 +2164,14 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 			current.LastError = execErr.Error()
 			backoff := q.computeBackoff(current.Attempts)
 			current.RunAt = finishTime.Add(backoff)
-			q.pendingSet[current.ID] = current
+			q.syncJobIndexesLocked(current)
 			q.totalRetried.Add(1)
 			q.appendJobEventLocked(current, "job.retried", execErr.Error(), "", current.Progress, nil)
 			outcomeEvent = "queue.job.retried"
 		} else {
 			current.Status = StatusFailed
 			current.LastError = execErr.Error()
-			delete(q.pendingSet, current.ID)
-			if current.DedupKey != "" && q.dedupActive[current.DedupKey] == current.ID {
-				delete(q.dedupActive, current.DedupKey)
-			}
+			q.syncJobIndexesLocked(current)
 			q.totalFailed.Add(1)
 			q.appendJobEventLocked(current, "job.failed", execErr.Error(), "", current.Progress, nil)
 			outcomeEvent = "queue.job.failed"
@@ -1160,12 +2193,17 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 			}
 		}
 	}
-	_ = q.persistLocked()
+	finishTicket, _ := q.preparePersistJobsLocked(current)
+	q.statsMutexHoldNanos.Add(time.Since(tFinishLock).Nanoseconds())
+	q.mu.Unlock()
+	_ = q.commitPersistTicket(finishTicket)
+	for _, cancelFn := range chainCancels {
+		cancelFn(ErrJobCancelled)
+	}
 	select {
 	case q.wakeCh <- struct{}{}:
 	default:
 	}
-	q.mu.Unlock()
 
 	if hasObs && outcomeEvent != "" {
 		q.emitEvent(ctx, outcomeEvent, outcomeMeta)
@@ -1278,12 +2316,17 @@ func (q *Queue) StartWorkers(ctx context.Context, n int) {
 	}
 }
 
-// Shutdown stops background workers and waits for in-flight jobs to finish until ctx expires.
+// Shutdown stops background workers, compacts any uncompacted WAL mutations into a clean snapshot,
+// releases the advisory writer lock, and waits for in-flight jobs to finish until ctx expires.
 func (q *Queue) Shutdown(ctx context.Context) error {
 	q.mu.Lock()
 	if !q.workersRunning {
 		q.closed = true
+		if q.storagePath != "" && !q.legacyFullSnapshot && !q.disableAutoCompaction && q.walRecordsSinceCompact > 0 {
+			_ = q.compactSnapshotLocked()
+		}
 		q.mu.Unlock()
+		q.closeStorageFile()
 		return nil
 	}
 	q.workersRunning = false
@@ -1300,8 +2343,24 @@ func (q *Queue) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-done:
+		q.mu.Lock()
+		if q.storagePath != "" && !q.legacyFullSnapshot && !q.disableAutoCompaction && q.walRecordsSinceCompact > 0 {
+			_ = q.compactSnapshotLocked()
+		}
+		q.mu.Unlock()
+		q.closeStorageFile()
 		return nil
 	}
+}
+
+func (q *Queue) closeStorageFile() {
+	q.persistMu.Lock()
+	defer q.persistMu.Unlock()
+	if q.storageFile != nil {
+		_ = q.storageFile.Close()
+		q.storageFile = nil
+	}
+	q.releaseStorageLock()
 }
 
 // ============================================================================
@@ -1608,15 +2667,41 @@ func (b *JobBatch) Dispatch(ctx context.Context) (BatchState, error) {
 		catchFn:   b.catchFn,
 		finallyFn: b.finallyFn,
 	}
+	var lastTicket persistTicket
+	var allCancels []context.CancelCauseFunc
+	var enqueued []Job
 	for _, job := range b.jobs {
 		job.BatchID = batchID
-		if _, err := b.queue.enqueueLocked(ctx, job); err != nil {
+		cloned, ticket, cancels, err := b.queue.enqueuePrepareLocked(ctx, job, false)
+		if err != nil {
+			for _, ej := range enqueued {
+				b.queue.rollbackEnqueuedJobLocked(ej.ID, ej.DedupKey)
+			}
 			delete(b.queue.batches, batchID)
 			b.queue.mu.Unlock()
 			return BatchState{}, err
 		}
+		enqueued = append(enqueued, cloned)
+		lastTicket = ticket
+		allCancels = append(allCancels, cancels...)
 	}
 	b.queue.mu.Unlock()
+	if err := b.queue.commitPersistTicket(lastTicket); err != nil {
+		b.queue.mu.Lock()
+		for _, ej := range enqueued {
+			b.queue.rollbackEnqueuedJobLocked(ej.ID, ej.DedupKey)
+		}
+		delete(b.queue.batches, batchID)
+		b.queue.mu.Unlock()
+		return BatchState{}, err
+	}
+	for _, cancelFn := range allCancels {
+		cancelFn(ErrJobCancelled)
+	}
+	select {
+	case b.queue.wakeCh <- struct{}{}:
+	default:
+	}
 
 	b.queue.emitEvent(ctx, "queue.batch.dispatched", map[string]any{
 		"batch_id":   batchID,
@@ -1730,18 +2815,16 @@ func (q *Queue) RetryJob(ctx context.Context, jobID string) (Job, error) {
 	j.RunAt = now
 	j.UpdatedAt = now
 	j.Seq = q.seq.Add(1)
+	q.syncJobIndexesLocked(j)
 	q.appendJobEventLocked(j, "job.replayed", "Job re-queued for execution", "", j.Progress, nil)
-	q.pendingSet[j.ID] = j
-	if j.DedupKey != "" {
-		q.dedupActive[j.DedupKey] = j.ID
-	}
-	_ = q.persistLocked()
+	ticket, _ := q.preparePersistJobsLocked(j)
+	cloned := j.Clone()
+	q.mu.Unlock()
+	_ = q.commitPersistTicket(ticket)
 	select {
 	case q.wakeCh <- struct{}{}:
 	default:
 	}
-	cloned := j.Clone()
-	q.mu.Unlock()
 
 	q.emitEvent(ctx, "queue.job.replayed", map[string]any{
 		"job_id":   cloned.ID,
@@ -1758,6 +2841,7 @@ func (q *Queue) RetryAllFailed(ctx context.Context) (int, error) {
 	q.mu.Lock()
 	now := time.Now().UTC()
 	replayed := 0
+	var mutated []*Job
 	for _, id := range q.order {
 		j := q.jobs[id]
 		if j != nil && j.Status == StatusFailed {
@@ -1767,22 +2851,22 @@ func (q *Queue) RetryAllFailed(ctx context.Context) (int, error) {
 			j.RunAt = now
 			j.UpdatedAt = now
 			j.Seq = q.seq.Add(1)
-			q.pendingSet[j.ID] = j
-			if j.DedupKey != "" {
-				q.dedupActive[j.DedupKey] = j.ID
-			}
+			q.syncJobIndexesLocked(j)
+			mutated = append(mutated, j)
 			replayed++
 		}
 	}
+	var ticket persistTicket
 	if replayed > 0 {
-		_ = q.persistLocked()
+		ticket, _ = q.preparePersistJobsLocked(mutated...)
+	}
+	q.mu.Unlock()
+	if replayed > 0 {
+		_ = q.commitPersistTicket(ticket)
 		select {
 		case q.wakeCh <- struct{}{}:
 		default:
 		}
-	}
-	q.mu.Unlock()
-	if replayed > 0 {
 		q.emitEvent(ctx, "queue.dlq.replayed_all", map[string]any{"count": replayed})
 	}
 	return replayed, nil
@@ -1808,9 +2892,11 @@ func (q *Queue) CancelJobWithReason(ctx context.Context, jobID, reason string) e
 	}
 	now := time.Now().UTC()
 
+	tLock := time.Now()
 	q.mu.Lock()
 	j, ok := q.jobs[jobID]
 	if !ok {
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return ErrJobNotFound
 	}
@@ -1823,13 +2909,12 @@ func (q *Queue) CancelJobWithReason(ctx context.Context, jobID, reason string) e
 		j.CancelReason = reason
 		j.CancelAcknowledged = true
 		j.UpdatedAt = now
-		delete(q.pendingSet, j.ID)
-		if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
-			delete(q.dedupActive, j.DedupKey)
-		}
+		q.syncJobIndexesLocked(j)
 		q.appendJobEventLocked(j, "job.cancelled", reason, "", j.Progress, map[string]string{"reason": reason})
-		_ = q.persistLocked()
+		ticket, _ := q.preparePersistJobsLocked(j)
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
+		_ = q.commitPersistTicket(ticket)
 
 		q.emitEvent(ctx, "queue.job.cancelled", map[string]any{
 			"job_id": jobID,
@@ -1838,16 +2923,20 @@ func (q *Queue) CancelJobWithReason(ctx context.Context, jobID, reason string) e
 		return nil
 
 	case StatusRunning, StatusCancelling:
+		var ticket persistTicket
 		if j.Status == StatusRunning {
 			j.Status = StatusCancelling
 			j.CancelRequestedAt = now
 			j.CancelReason = reason
 			j.UpdatedAt = now
+			q.syncJobIndexesLocked(j)
 			q.appendJobEventLocked(j, "job.cancelling", reason, "", j.Progress, map[string]string{"reason": reason})
-			_ = q.persistLocked()
+			ticket, _ = q.preparePersistJobsLocked(j)
 		}
 		cancelFn := q.activeCancels[jobID]
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
+		_ = q.commitPersistTicket(ticket)
 
 		if cancelFn != nil {
 			cancelFn(fmt.Errorf("%w: %s", ErrJobCancelled, reason))
@@ -1860,6 +2949,7 @@ func (q *Queue) CancelJobWithReason(ctx context.Context, jobID, reason string) e
 
 	default:
 		st := j.Status
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return fmt.Errorf("queue: cannot cancel job in status %q", st)
 	}
@@ -1873,6 +2963,7 @@ func (q *Queue) PurgeCompleted(ctx context.Context, olderThan time.Duration) (in
 	cutoff := time.Now().UTC().Add(-olderThan)
 	q.mu.Lock()
 	purged := 0
+	var purgedIDs []string
 	keptOrder := make([]string, 0, len(q.order))
 	for _, id := range q.order {
 		j := q.jobs[id]
@@ -1881,16 +2972,23 @@ func (q *Queue) PurgeCompleted(ctx context.Context, olderThan time.Duration) (in
 		}
 		if j.Status == StatusCompleted && (olderThan <= 0 || !j.CompletedAt.After(cutoff)) {
 			delete(q.jobs, id)
+			delete(q.activeSet, id)
+			delete(q.pendingSet, id)
+			purgedIDs = append(purgedIDs, id)
 			purged++
 			continue
 		}
 		keptOrder = append(keptOrder, id)
 	}
 	q.order = keptOrder
+	var ticket persistTicket
 	if purged > 0 {
-		_ = q.persistLocked()
+		ticket, _ = q.preparePersistPurgeLocked(purgedIDs)
 	}
 	q.mu.Unlock()
+	if purged > 0 {
+		_ = q.commitPersistTicket(ticket)
+	}
 	return purged, nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -421,17 +422,21 @@ func (q *Queue) RecordJobStepWithLease(ctx context.Context, jobID string, leaseE
 	}
 	now := time.Now().UTC()
 
+	tLock := time.Now()
 	q.mu.Lock()
 	j, ok := q.jobs[jobID]
 	if !ok {
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return ErrJobNotFound
 	}
 	if err := q.verifyJobLeaseLocked(j, leaseEpoch, leaseToken); err != nil {
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return err
 	}
 
+	prevJob := j.Clone()
 	updated := false
 	for i := range j.Steps {
 		if j.Steps[i].Name == stepName {
@@ -468,11 +473,25 @@ func (q *Queue) RecordJobStepWithLease(ctx context.Context, jobID string, leaseE
 		"step":   stepName,
 		"status": status,
 	})
-	if err := q.persistLocked(); err != nil {
+	ticket, err := q.preparePersistJobsLocked(j)
+	if err != nil {
+		*j = prevJob
+		q.syncJobIndexesLocked(j)
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return err
 	}
+	q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 	q.mu.Unlock()
+	if err := q.commitPersistTicket(ticket); err != nil {
+		q.mu.Lock()
+		if cur, ok := q.jobs[jobID]; ok && cur.LeaseEpoch == leaseEpoch {
+			*cur = prevJob
+			q.syncJobIndexesLocked(cur)
+		}
+		q.mu.Unlock()
+		return err
+	}
 
 	q.emitEvent(ctx, "queue.job.step", map[string]any{
 		"job_id":  jobID,
@@ -528,6 +547,8 @@ func GetExternalEffect(ctx context.Context, effectKey string) (ExternalEffectRec
 }
 
 // BeginExternalEffectWithLease verifies the worker's fenced lease and durably persists an EffectInFlight record.
+// If persisting the intent fails, in-memory state is rolled back so no phantom EffectInFlight remains and the
+// caller receives the error before starting the external operation.
 func (q *Queue) BeginExternalEffectWithLease(ctx context.Context, jobID string, leaseEpoch uint64, leaseToken, effectKey, description string, meta map[string]string) error {
 	effectKey = strings.TrimSpace(effectKey)
 	if effectKey == "" {
@@ -535,13 +556,16 @@ func (q *Queue) BeginExternalEffectWithLease(ctx context.Context, jobID string, 
 	}
 	now := time.Now().UTC()
 
+	tLock := time.Now()
 	q.mu.Lock()
 	j, ok := q.jobs[jobID]
 	if !ok {
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return ErrJobNotFound
 	}
 	if err := q.verifyJobLeaseLocked(j, leaseEpoch, leaseToken); err != nil {
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return err
 	}
@@ -554,10 +578,12 @@ func (q *Queue) BeginExternalEffectWithLease(ctx context.Context, jobID string, 
 		}
 	}
 
+	prevJob := j.Clone()
 	updated := false
 	for i := range j.Effects {
 		if j.Effects[i].Key == effectKey {
 			if j.Effects[i].Status == EffectCompleted || j.Effects[i].Status == EffectReconciledCompleted {
+				q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 				q.mu.Unlock()
 				return nil
 			}
@@ -587,15 +613,32 @@ func (q *Queue) BeginExternalEffectWithLease(ctx context.Context, jobID string, 
 	q.appendJobEventLocked(j, "job.effect.in_flight", description, effectKey, j.Progress, map[string]string{
 		"effect_key": effectKey,
 	})
-	if err := q.persistLocked(); err != nil {
+	ticket, err := q.preparePersistJobsLocked(j)
+	if err != nil {
+		*j = prevJob
+		q.syncJobIndexesLocked(j)
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return err
 	}
+	q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 	q.mu.Unlock()
+	if err := q.commitPersistTicket(ticket); err != nil {
+		q.mu.Lock()
+		if cur, ok := q.jobs[jobID]; ok && cur.LeaseEpoch == leaseEpoch {
+			*cur = prevJob
+			q.syncJobIndexesLocked(cur)
+		}
+		q.mu.Unlock()
+		return err
+	}
 	return nil
 }
 
 // CompleteExternalEffectWithLease marks an in-flight external effect as completed and persists to disk.
+// If persisting completion fails after the external operation has already executed, the effect remains
+// EffectInFlight in memory (matching disk) and CompleteExternalEffectWithLease returns an error wrapping
+// ErrUncertainOutcome so the job transitions to StatusUncertain for reconciliation.
 func (q *Queue) CompleteExternalEffectWithLease(ctx context.Context, jobID string, leaseEpoch uint64, leaseToken, effectKey, externalRef string, meta map[string]string) error {
 	effectKey = strings.TrimSpace(effectKey)
 	if effectKey == "" {
@@ -603,26 +646,31 @@ func (q *Queue) CompleteExternalEffectWithLease(ctx context.Context, jobID strin
 	}
 	now := time.Now().UTC()
 
+	tLock := time.Now()
 	q.mu.Lock()
 	j, ok := q.jobs[jobID]
 	if !ok {
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return ErrJobNotFound
 	}
 	// Note: even if cancellation was requested while the external call was in flight, we still record
 	// that the external effect completed if the LeaseEpoch and ResourceEpoch match so we never lose proof of completion!
 	if j.LeaseEpoch != leaseEpoch || (leaseToken != "" && j.LeaseToken != "" && j.LeaseToken != leaseToken) {
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
 		return ErrLeaseLost
 	}
 	if j.ResourceKey != "" {
 		rKey := resourceScopeKey(j.TenantID, j.ResourceKey)
 		if curEpoch := q.resourceEpochs[rKey]; curEpoch > 0 && j.ResourceEpoch != curEpoch {
+			q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 			q.mu.Unlock()
 			return ErrLeaseLost
 		}
 	}
 
+	prevJob := j.Clone()
 	found := false
 	for i := range j.Effects {
 		if j.Effects[i].Key == effectKey {
@@ -667,11 +715,25 @@ func (q *Queue) CompleteExternalEffectWithLease(ctx context.Context, jobID strin
 		"effect_key":   effectKey,
 		"external_ref": externalRef,
 	})
-	if err := q.persistLocked(); err != nil {
+	ticket, err := q.preparePersistJobsLocked(j)
+	if err != nil {
+		*j = prevJob
+		q.syncJobIndexesLocked(j)
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 		q.mu.Unlock()
-		return err
+		return fmt.Errorf("%w: failed to persist external effect completion for %q: %v", ErrUncertainOutcome, effectKey, err)
 	}
+	q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
 	q.mu.Unlock()
+	if err := q.commitPersistTicket(ticket); err != nil {
+		q.mu.Lock()
+		if cur, ok := q.jobs[jobID]; ok && cur.LeaseEpoch == leaseEpoch {
+			*cur = prevJob
+			q.syncJobIndexesLocked(cur)
+		}
+		q.mu.Unlock()
+		return fmt.Errorf("%w: failed to persist external effect completion for %q: %v", ErrUncertainOutcome, effectKey, err)
+	}
 	return nil
 }
 
@@ -699,8 +761,8 @@ func (q *Queue) ReconcileUncertainJobs(ctx context.Context) (int, error) {
 	for k, fn := range q.reconcilers {
 		reconcilers[k] = fn
 	}
-	for _, id := range q.order {
-		if j := q.jobs[id]; j != nil && j.Status == StatusUncertain {
+	for _, j := range q.activeSet {
+		if j != nil && j.Status == StatusUncertain {
 			uncertainJobs = append(uncertainJobs, j.Clone())
 		}
 	}
@@ -718,9 +780,9 @@ func (q *Queue) ReconcileUncertainJobs(ctx context.Context) (int, error) {
 		var failNote string
 
 		type effectResolution struct {
-			key    string
-			res    ReconcileResult
-			recAt  time.Time
+			key   string
+			res   ReconcileResult
+			recAt time.Time
 		}
 		var resolutions []effectResolution
 
@@ -798,10 +860,7 @@ func (q *Queue) ReconcileUncertainJobs(ctx context.Context) (int, error) {
 			if failNote != "" {
 				j.LastError = "reconciliation failed permanently: " + failNote
 			}
-			delete(q.pendingSet, j.ID)
-			if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
-				delete(q.dedupActive, j.DedupKey)
-			}
+			q.syncJobIndexesLocked(j)
 			q.totalFailed.Add(1)
 			q.appendJobEventLocked(j, "job.reconciled.failed", j.LastError, "", j.Progress, nil)
 		} else if completeJob && !hasInFlightExternalEffect(j.Effects) {
@@ -809,25 +868,23 @@ func (q *Queue) ReconcileUncertainJobs(ctx context.Context) (int, error) {
 			j.Progress = 100
 			j.LastError = ""
 			j.CompletedAt = now
-			delete(q.pendingSet, j.ID)
-			if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
-				delete(q.dedupActive, j.DedupKey)
-			}
+			q.syncJobIndexesLocked(j)
 			q.totalProcessed.Add(1)
 			q.appendJobEventLocked(j, "job.reconciled.completed", "Uncertain external effect confirmed completed via reconciliation", "", 100, nil)
 		} else {
 			j.Status = StatusPending
 			j.LastError = ""
 			j.RunAt = now
-			q.pendingSet[j.ID] = j
+			q.syncJobIndexesLocked(j)
 			q.appendJobEventLocked(j, "job.reconciled.resumed", "Uncertain external effect reconciled; job re-queued for safe continuation", "", j.Progress, nil)
 		}
-		_ = q.persistLocked()
+		ticket, _ := q.preparePersistJobsLocked(j)
+		q.mu.Unlock()
+		_ = q.commitPersistTicket(ticket)
 		select {
 		case q.wakeCh <- struct{}{}:
 		default:
 		}
-		q.mu.Unlock()
 		resolved++
 	}
 	return resolved, nil
@@ -850,8 +907,8 @@ func (q *Queue) ReapStaleRunningJobs(ctx context.Context, staleAfter time.Durati
 	q.mu.Lock()
 	reaped := 0
 	var cancels []context.CancelCauseFunc
-	for _, id := range q.order {
-		j := q.jobs[id]
+	var mutated []*Job
+	for _, j := range q.activeSet {
 		if j == nil || (j.Status != StatusRunning && j.Status != StatusCancelling) {
 			continue
 		}
@@ -875,44 +932,43 @@ func (q *Queue) ReapStaleRunningJobs(ctx context.Context, staleAfter time.Durati
 			j.Status = StatusUncertain
 			j.CancelAcknowledged = false
 			j.LastError = "worker lease expired with external side effect in flight"
-			delete(q.pendingSet, j.ID)
+			q.syncJobIndexesLocked(j)
 			q.appendJobEventLocked(j, "job.uncertain", j.LastError, "", j.Progress, nil)
 		} else if j.Status == StatusCancelling {
 			j.Status = StatusCancelled
 			j.CancelledAt = now
 			j.CancelAcknowledged = false
-			delete(q.pendingSet, j.ID)
-			if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
-				delete(q.dedupActive, j.DedupKey)
-			}
+			q.syncJobIndexesLocked(j)
 			q.appendJobEventLocked(j, "job.cancelled", "Stale cancelling job reaped after lease expiration", "", j.Progress, nil)
 		} else if j.Attempts < j.MaxAttempts {
 			j.Status = StatusPending
 			j.LastError = "worker lease expired; re-queued"
 			j.RunAt = now
-			q.pendingSet[j.ID] = j
+			q.syncJobIndexesLocked(j)
 			q.totalRetried.Add(1)
 			q.appendJobEventLocked(j, "job.retried", j.LastError, "", j.Progress, nil)
 		} else {
 			j.Status = StatusFailed
 			j.LastError = "worker lease expired and max attempts reached"
-			delete(q.pendingSet, j.ID)
-			if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
-				delete(q.dedupActive, j.DedupKey)
-			}
+			q.syncJobIndexesLocked(j)
 			q.totalFailed.Add(1)
 			q.appendJobEventLocked(j, "job.failed", j.LastError, "", j.Progress, nil)
 		}
+		mutated = append(mutated, j)
 		reaped++
 	}
+	var ticket persistTicket
 	if reaped > 0 {
-		_ = q.persistLocked()
+		ticket, _ = q.preparePersistJobsLocked(mutated...)
+	}
+	q.mu.Unlock()
+	if reaped > 0 {
+		_ = q.commitPersistTicket(ticket)
 		select {
 		case q.wakeCh <- struct{}{}:
 		default:
 		}
 	}
-	q.mu.Unlock()
 
 	for _, cancelFn := range cancels {
 		cancelFn(ErrLeaseLost)
@@ -1161,3 +1217,64 @@ func (q *Queue) SubscribeJobSince(jobID string, afterSeq uint64, bufferSize int)
 
 	return sub, replay, nil
 }
+
+// ============================================================================
+// Durable Persistence Telemetry & Compaction Controls
+// ============================================================================
+
+// PersistenceStats reports fine-grained durable persistence cost counters so operators and benchmarks
+// can separate serialization cost, filesystem sync cost, directory sync calls, group-commit coalescing,
+// torn-tail repairs, and queue mutex hold time.
+type PersistenceStats struct {
+	PersistCalls        int64 `json:"persist_calls"`
+	SyncCalls           int64 `json:"sync_calls"`
+	DirSyncCalls        int64 `json:"dir_sync_calls"`
+	BytesWritten        int64 `json:"bytes_written"`
+	SerializeNanos      int64 `json:"serialize_nanos"`
+	SyncNanos           int64 `json:"sync_nanos"`
+	MutexHoldNanos      int64 `json:"mutex_hold_nanos"`
+	Compactions         int64 `json:"compactions"`
+	BatchCoalescedCalls int64 `json:"batch_coalesced_calls"`
+	TailRepairs         int64 `json:"tail_repairs"`
+	TailBytesTruncated  int64 `json:"tail_bytes_truncated"`
+}
+
+// PersistenceStats returns a snapshot of the queue's durable persistence telemetry counters.
+func (q *Queue) PersistenceStats() PersistenceStats {
+	return PersistenceStats{
+		PersistCalls:        q.statsPersistCalls.Load(),
+		SyncCalls:           q.statsSyncCalls.Load(),
+		DirSyncCalls:        q.statsDirSyncCalls.Load(),
+		BytesWritten:        q.statsBytesWritten.Load(),
+		SerializeNanos:      q.statsSerializeNanos.Load(),
+		SyncNanos:           q.statsSyncNanos.Load(),
+		MutexHoldNanos:      q.statsMutexHoldNanos.Load(),
+		Compactions:         q.statsCompactions.Load(),
+		BatchCoalescedCalls: q.statsBatchCoalesced.Load(),
+		TailRepairs:         q.statsTailRepairs.Load(),
+		TailBytesTruncated:  q.statsTailBytesTruncated.Load(),
+	}
+}
+
+// ResetPersistenceStats zeroes all durable persistence telemetry counters.
+func (q *Queue) ResetPersistenceStats() {
+	q.statsPersistCalls.Store(0)
+	q.statsSyncCalls.Store(0)
+	q.statsDirSyncCalls.Store(0)
+	q.statsBytesWritten.Store(0)
+	q.statsSerializeNanos.Store(0)
+	q.statsSyncNanos.Store(0)
+	q.statsMutexHoldNanos.Store(0)
+	q.statsCompactions.Store(0)
+	q.statsBatchCoalesced.Store(0)
+	q.statsTailRepairs.Store(0)
+	q.statsTailBytesTruncated.Store(0)
+}
+
+// CompactStorage rewrites the durable storage log into a single compacted snapshot record.
+func (q *Queue) CompactStorage() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.compactSnapshotLocked()
+}
+
