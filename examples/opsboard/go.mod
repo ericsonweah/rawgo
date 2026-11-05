@@ -26,7 +26,7 @@ require (
 	rawgo.local/primitives/payment v0.1.0
 	rawgo.local/primitives/phone v0.2.0
 	rawgo.local/primitives/pm v0.1.0
-	rawgo.local/primitives/queue v0.1.0
+	rawgo.local/primitives/queue v0.2.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/redis v0.1.0

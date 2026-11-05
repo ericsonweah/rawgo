@@ -1,0 +1,87 @@
+module rawgo.local/examples/rawpress-forge
+
+go 1.27
+
+require (
+	rawgo.local/mvc v0.1.0
+	rawgo.local/primitives/access v0.2.0
+	rawgo.local/primitives/auth v0.2.0
+	rawgo.local/primitives/bson v0.1.0
+	rawgo.local/primitives/cache v0.1.0
+	rawgo.local/primitives/cicd v0.2.0
+	rawgo.local/primitives/config v0.1.0
+	rawgo.local/primitives/dotenv v0.1.0
+	rawgo.local/primitives/event v0.1.0
+	rawgo.local/primitives/faker v0.2.0
+	rawgo.local/primitives/hash v0.1.0
+	rawgo.local/primitives/helpers v0.2.0
+	rawgo.local/primitives/http v0.2.0
+	rawgo.local/primitives/jwt v0.1.0
+	rawgo.local/primitives/live v0.1.0
+	rawgo.local/primitives/mail v0.2.0
+	rawgo.local/primitives/microservice v0.2.0
+	rawgo.local/primitives/monitor v0.2.0
+	rawgo.local/primitives/notify v0.1.0
+	rawgo.local/primitives/observe v0.1.0
+	rawgo.local/primitives/payment v0.1.0
+	rawgo.local/primitives/phone v0.2.0
+	rawgo.local/primitives/pm v0.1.0
+	rawgo.local/primitives/queue v0.2.0
+	rawgo.local/primitives/rawmongo v0.1.0
+	rawgo.local/primitives/realtime v0.1.0
+	rawgo.local/primitives/redis v0.1.0
+	rawgo.local/primitives/router v0.1.0
+	rawgo.local/primitives/sdspa v0.1.0
+	rawgo.local/primitives/security v0.2.0
+	rawgo.local/primitives/session v0.1.0
+	rawgo.local/primitives/storage v0.2.0
+	rawgo.local/primitives/store v0.1.0
+	rawgo.local/primitives/support v0.2.0
+	rawgo.local/primitives/tcp v0.3.0
+	rawgo.local/primitives/udp v0.1.0
+	rawgo.local/primitives/validation v0.2.0
+	rawgo.local/primitives/view v0.1.0
+	rawgo.local/primitives/ws v0.2.0
+)
+
+replace (
+	rawgo.local/mvc => ../../mvc
+	rawgo.local/primitives/access => ../../primitives/access
+	rawgo.local/primitives/auth => ../../primitives/auth
+	rawgo.local/primitives/bson => ../../primitives/bson
+	rawgo.local/primitives/cache => ../../primitives/cache
+	rawgo.local/primitives/cicd => ../../primitives/cicd
+	rawgo.local/primitives/config => ../../primitives/config
+	rawgo.local/primitives/dotenv => ../../primitives/dotenv
+	rawgo.local/primitives/event => ../../primitives/event
+	rawgo.local/primitives/faker => ../../primitives/faker
+	rawgo.local/primitives/hash => ../../primitives/hash
+	rawgo.local/primitives/helpers => ../../primitives/helpers
+	rawgo.local/primitives/http => ../../primitives/http
+	rawgo.local/primitives/jwt => ../../primitives/jwt
+	rawgo.local/primitives/live => ../../primitives/live
+	rawgo.local/primitives/mail => ../../primitives/mail
+	rawgo.local/primitives/microservice => ../../primitives/microservice
+	rawgo.local/primitives/monitor => ../../primitives/monitor
+	rawgo.local/primitives/notify => ../../primitives/notify
+	rawgo.local/primitives/observe => ../../primitives/observe
+	rawgo.local/primitives/payment => ../../primitives/payment
+	rawgo.local/primitives/phone => ../../primitives/phone
+	rawgo.local/primitives/pm => ../../primitives/pm
+	rawgo.local/primitives/queue => ../../primitives/queue
+	rawgo.local/primitives/rawmongo => ../../primitives/rawmongo
+	rawgo.local/primitives/realtime => ../../primitives/realtime
+	rawgo.local/primitives/redis => ../../primitives/redis
+	rawgo.local/primitives/router => ../../primitives/router
+	rawgo.local/primitives/sdspa => ../../primitives/sdspa
+	rawgo.local/primitives/security => ../../primitives/security
+	rawgo.local/primitives/session => ../../primitives/session
+	rawgo.local/primitives/storage => ../../primitives/storage
+	rawgo.local/primitives/store => ../../primitives/store
+	rawgo.local/primitives/support => ../../primitives/support
+	rawgo.local/primitives/tcp => ../../primitives/tcp
+	rawgo.local/primitives/udp => ../../primitives/udp
+	rawgo.local/primitives/validation => ../../primitives/validation
+	rawgo.local/primitives/view => ../../primitives/view
+	rawgo.local/primitives/ws => ../../primitives/ws
+)

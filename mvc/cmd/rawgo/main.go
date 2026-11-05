@@ -294,18 +294,33 @@ func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 		primCount++
 	}
 
-	// Audit mvc and examples if present (allowing rawgo.local/* first-party modules only)
-	for _, rel := range []string{"mvc", "examples/standalone-showcase", "examples/live-showcase", "examples/sdspa-showcase", "examples/routes-showcase", "examples/redis-showcase", "examples/cache-showcase", "examples/dotenv-showcase", "examples/config-showcase", "examples/bson-showcase", "examples/rawmongo-showcase", "examples/hash-showcase", "examples/jwt-showcase", "examples/session-showcase", "examples/auth-showcase", "examples/access-showcase", "examples/faker-showcase", "examples/fs-showcase", "examples/mail-showcase", "examples/microservice-showcase", "examples/phone-showcase", "examples/monitor-showcase", "examples/validator-showcase", "examples/support-showcase", "examples/helpers-showcase", "examples/cicd-showcase", "examples/http-showcase", "examples/tcp-showcase", "examples/udp-showcase", "examples/ws-showcase", "examples/security-showcase", "examples/payment-showcase", "examples/opsboard"} {
-		p := filepath.Join(absRoot, rel)
-		if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
-			if err := auditModuleDeps(p, true); err != nil {
-				fmt.Fprintf(stderr, "verify-deps FAILED in %s: %v\n", rel, err)
-				return 1
+	// Audit mvc and all examples/* modules (allowing rawgo.local/* first-party modules only)
+	mvcPath := filepath.Join(absRoot, "mvc")
+	if _, err := os.Stat(filepath.Join(mvcPath, "go.mod")); err == nil {
+		if err := auditModuleDeps(mvcPath, true); err != nil {
+			fmt.Fprintf(stderr, "verify-deps FAILED in mvc: %v\n", err)
+			return 1
+		}
+	}
+	examplesCount := 0
+	examplesDir := filepath.Join(absRoot, "examples")
+	if exEntries, err := os.ReadDir(examplesDir); err == nil {
+		for _, ex := range exEntries {
+			if !ex.IsDir() {
+				continue
+			}
+			exPath := filepath.Join(examplesDir, ex.Name())
+			if _, err := os.Stat(filepath.Join(exPath, "go.mod")); err == nil {
+				if err := auditModuleDeps(exPath, true); err != nil {
+					fmt.Fprintf(stderr, "verify-deps FAILED in examples/%s: %v\n", ex.Name(), err)
+					return 1
+				}
+				examplesCount++
 			}
 		}
 	}
 
-	fmt.Fprintf(stdout, "verify-deps PASSED: %d standalone primitives verified with 0 external/sibling dependencies; MVC and examples verified with 0 third-party dependencies.\n", primCount)
+	fmt.Fprintf(stdout, "verify-deps PASSED: %d standalone primitives verified with 0 external/sibling dependencies; MVC and %d example modules verified with 0 third-party dependencies.\n", primCount, examplesCount)
 	return 0
 }
 

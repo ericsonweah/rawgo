@@ -7,6 +7,7 @@
 ## Durable Engineering Progress Record & Documentation
 
 - **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory, 25-capability scope ledger, verification evidence, negative-path matrix results, limitations, and continuation state.
+- **[RawPress Forge -> RawGo Capability Map & Boundary Architecture](docs/FORGE_CAPABILITY_MAP.md)** — Maps multi-tenant infrastructure provisioning and zero-downtime deployment requirements to general-purpose RawGo primitives (`primitives/queue` `v0.2.0`), MVC operational lifecycle orchestration (`mvc/operations_lifecycle.go`), and the `examples/rawpress-forge` reference application.
 - **[Architecture & Module Boundaries](docs/ARCHITECTURE.md)** — Detailed specification of the standalone primitive independence guarantees, native Go contracts, MVC composition model, and local module resolution.
 - **[Verification & Qualification Guide](docs/VERIFICATION.md)** — Reproducible commands for isolated primitive verification (`GOWORK=off GOPROXY=off`), race detection, dependency auditing, and end-to-end reference workflow checks.
 - **[Standing Project Policy](AGENTS.md)** | **[Active Assignment](RAWGO_ANTIGRAVITY_ASSIGNMENT.md)** | **[Acceptance Criteria](RAWGO_ACCEPTANCE_CRITERIA.md)**
@@ -55,7 +56,7 @@ RawGo/
 │   ├── redis/        # Standalone RESP2/RESP3 Redis client: pooling, TLS/ACL, Streams, Pub/Sub, Sentinel & 16384-slot Cluster
 │   ├── view/         # Isomorphic Laravel Blade & html/template engine, @live directives & @rawgo/reactive bridge
 │   ├── sdspa/        # Standalone Server-Driven SPA primitive: multi-outlet partial HTML, forms, prefetch & SSE OOB
-│   ├── queue/        # Durable & in-memory background job queue, retry worker pool & scheduler
+│   ├── queue/        # Durable background job queue (v0.2.0): fenced leases, active cancellation, external effect reconciliation & event replay
 │   ├── event/        # Priority-ordered sync/async event bus with lifecycle management
 │   ├── realtime/     # Native SSE broker, RFC 6455 WebSockets & legacy LiveHub compatibility
 │   ├── live/         # Standalone server-driven Live Components, vanilla JS/CSS morpher, WS/SSE/HTTP/Form transports
@@ -102,6 +103,7 @@ RawGo/
     ├── security-showcase/    # Standalone rawgo-security CSP nonces, BREACH CSRF, CORS, sharded rate/concurrency limits, webhooks, SSRF & upload guards
     ├── payment-showcase/     # Standalone rawgo-payment exact Money allocation, manual/partial capture, uncertain outcome reconciliation, webhooks & subscriptions
     ├── pm-showcase/          # Standalone rawgo-pm multi-wave dependency DAG, dynamic scaling, rolling restart, live SIGHUP reload & authenticated control plane
+    ├── rawpress-forge/       # First-party multi-tenant server provisioning & zero-downtime site release orchestration reference app
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

@@ -74,7 +74,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "queue" {
 			ver = "v0.2.0"
 		} else if n == "tcp" {
 			ver = "v0.3.0"
@@ -1299,6 +1299,10 @@ func New(opts Options) (*App, error) {
 	rt.Use(func(next http.Handler) http.Handler {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") && strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if (strings.HasPrefix(r.URL.Path, "/webhooks/") || strings.HasPrefix(r.URL.Path, "/api/webhooks/")) &&
 				(r.Header.Get("X-Payment-Signature") != "" || r.Header.Get("Stripe-Signature") != "" || r.Header.Get("X-PayPal-Signature") != "") {
 				next.ServeHTTP(w, r)

@@ -34,6 +34,14 @@ var (
 	ErrQueueClosed = errors.New("queue: queue is closed")
 	// ErrJobNotFound indicates a requested job ID does not exist.
 	ErrJobNotFound = errors.New("queue: job not found")
+	// ErrConflictingJob indicates an active job already targets the same ResourceKey under ConflictReject.
+	ErrConflictingJob = errors.New("queue: conflicting active job for target resource")
+	// ErrLeaseLost indicates the worker's execution lease has expired or been superseded.
+	ErrLeaseLost = errors.New("queue: worker execution lease lost or superseded")
+	// ErrJobCancelled indicates job cancellation was explicitly requested.
+	ErrJobCancelled = errors.New("queue: job cancellation requested")
+	// ErrUncertainOutcome indicates a job was interrupted while an external side effect was in flight.
+	ErrUncertainOutcome = errors.New("queue: job interrupted during external side effect; reconciliation required")
 )
 
 // Priority constants for priority-ordered job claiming.
@@ -48,38 +56,66 @@ const (
 type JobStatus string
 
 const (
-	StatusPending   JobStatus = "pending"
-	StatusRunning   JobStatus = "running"
-	StatusCompleted JobStatus = "completed"
-	StatusFailed    JobStatus = "failed"
-	StatusCancelled JobStatus = "cancelled"
+	StatusPending    JobStatus = "pending"
+	StatusRunning    JobStatus = "running"
+	StatusCancelling JobStatus = "cancelling"
+	StatusCompleted  JobStatus = "completed"
+	StatusFailed     JobStatus = "failed"
+	StatusCancelled  JobStatus = "cancelled"
+	StatusUncertain  JobStatus = "uncertain"
+)
+
+// ConflictPolicy governs how Enqueue and workers behave when multiple jobs target the same ResourceKey.
+type ConflictPolicy string
+
+const (
+	ConflictAllow          ConflictPolicy = ""
+	ConflictReject         ConflictPolicy = "reject"
+	ConflictSerialize      ConflictPolicy = "serialize"
+	ConflictCancelPrevious ConflictPolicy = "cancel_previous"
 )
 
 // Job represents a unit of background work.
 type Job struct {
-	ID              string            `json:"id"`
-	Type            string            `json:"type"`
-	Queue           string            `json:"queue,omitempty"`
-	Priority        int               `json:"priority,omitempty"`
-	Payload         map[string]string `json:"payload,omitempty"`
-	Data            json.RawMessage   `json:"data,omitempty"`
-	DedupKey        string            `json:"dedup_key,omitempty"`
-	Status          JobStatus         `json:"status"`
-	Attempts        int               `json:"attempts"`
-	MaxAttempts     int               `json:"max_attempts"`
-	Timeout         time.Duration     `json:"timeout,omitempty"`
-	LastError       string            `json:"last_error,omitempty"`
-	Progress        int               `json:"progress,omitempty"`
-	ProgressMessage string            `json:"progress_message,omitempty"`
-	BatchID         string            `json:"batch_id,omitempty"`
-	ChainID         string            `json:"chain_id,omitempty"`
-	ChainSteps      []Job             `json:"chain_steps,omitempty"`
-	Seq             uint64            `json:"seq,omitempty"`
-	RunAt           time.Time         `json:"run_at"`
-	HeartbeatAt     time.Time         `json:"heartbeat_at,omitempty"`
-	CreatedAt       time.Time         `json:"created_at"`
-	UpdatedAt       time.Time         `json:"updated_at"`
-	CompletedAt     time.Time         `json:"completed_at,omitempty"`
+	ID                 string                 `json:"id"`
+	Type               string                 `json:"type"`
+	Queue              string                 `json:"queue,omitempty"`
+	TenantID           string                 `json:"tenant_id,omitempty"`
+	ResourceKey        string                 `json:"resource_key,omitempty"`
+	ConflictPolicy     ConflictPolicy         `json:"conflict_policy,omitempty"`
+	CreatedBy          string                 `json:"created_by,omitempty"`
+	CorrelationID      string                 `json:"correlation_id,omitempty"`
+	Priority           int                    `json:"priority,omitempty"`
+	Payload            map[string]string      `json:"payload,omitempty"`
+	Data               json.RawMessage        `json:"data,omitempty"`
+	DedupKey           string                 `json:"dedup_key,omitempty"`
+	Status             JobStatus              `json:"status"`
+	Attempts           int                    `json:"attempts"`
+	MaxAttempts        int                    `json:"max_attempts"`
+	Timeout            time.Duration          `json:"timeout,omitempty"`
+	LastError          string                 `json:"last_error,omitempty"`
+	Progress           int                    `json:"progress,omitempty"`
+	ProgressMessage    string                 `json:"progress_message,omitempty"`
+	LeaseEpoch         uint64                 `json:"lease_epoch,omitempty"`
+	ResourceEpoch      uint64                 `json:"resource_epoch,omitempty"`
+	LeaseToken         string                 `json:"lease_token,omitempty"`
+	CancelReason       string                 `json:"cancel_reason,omitempty"`
+	CancelRequestedAt  time.Time              `json:"cancel_requested_at,omitempty"`
+	CancelledAt        time.Time              `json:"cancelled_at,omitempty"`
+	CancelAcknowledged bool                   `json:"cancel_acknowledged,omitempty"`
+	Steps              []JobStepRecord        `json:"steps,omitempty"`
+	Effects            []ExternalEffectRecord `json:"effects,omitempty"`
+	Events             []JobEvent             `json:"events,omitempty"`
+	EventSeq           uint64                 `json:"event_seq,omitempty"`
+	BatchID            string                 `json:"batch_id,omitempty"`
+	ChainID            string                 `json:"chain_id,omitempty"`
+	ChainSteps         []Job                  `json:"chain_steps,omitempty"`
+	Seq                uint64                 `json:"seq,omitempty"`
+	RunAt              time.Time              `json:"run_at"`
+	HeartbeatAt        time.Time              `json:"heartbeat_at,omitempty"`
+	CreatedAt          time.Time              `json:"created_at"`
+	UpdatedAt          time.Time              `json:"updated_at"`
+	CompletedAt        time.Time              `json:"completed_at,omitempty"`
 }
 
 // Clone returns a deep copy of Job.
@@ -94,6 +130,24 @@ func (j Job) Clone() Job {
 	if len(j.Data) > 0 {
 		cp.Data = make(json.RawMessage, len(j.Data))
 		copy(cp.Data, j.Data)
+	}
+	if len(j.Steps) > 0 {
+		cp.Steps = make([]JobStepRecord, len(j.Steps))
+		for i, s := range j.Steps {
+			cp.Steps[i] = s.Clone()
+		}
+	}
+	if len(j.Effects) > 0 {
+		cp.Effects = make([]ExternalEffectRecord, len(j.Effects))
+		for i, ef := range j.Effects {
+			cp.Effects[i] = ef.Clone()
+		}
+	}
+	if len(j.Events) > 0 {
+		cp.Events = make([]JobEvent, len(j.Events))
+		for i, ev := range j.Events {
+			cp.Events[i] = ev.Clone()
+		}
 	}
 	if len(j.ChainSteps) > 0 {
 		cp.ChainSteps = make([]Job, len(j.ChainSteps))
@@ -146,13 +200,17 @@ type JobMiddleware func(next HandlerFunc) HandlerFunc
 
 // Options configures a Queue instance.
 type Options struct {
-	StoragePath        string
-	MaxPending         int
-	DefaultMaxRetries  int
-	RetryBackoff       time.Duration
-	ExponentialBackoff bool
-	PollInterval       time.Duration
-	JobTimeout         time.Duration
+	StoragePath            string
+	MaxPending             int
+	DefaultMaxRetries      int
+	RetryBackoff           time.Duration
+	ExponentialBackoff     bool
+	PollInterval           time.Duration
+	JobTimeout             time.Duration
+	MaxEventsPerJob        int
+	MaxEventBytesPerJob    int
+	MaxConcurrentPerQueue  map[string]int
+	MaxConcurrentPerTenant int
 }
 
 // ObserverFunc receives lifecycle and telemetry notifications from a Queue instance.
@@ -163,9 +221,11 @@ type QueueStats struct {
 	Pending        int            `json:"pending"`
 	Scheduled      int            `json:"scheduled"`
 	Running        int            `json:"running"`
+	Cancelling     int            `json:"cancelling"`
 	Completed      int            `json:"completed"`
 	Failed         int            `json:"failed"`
 	Cancelled      int            `json:"cancelled"`
+	Uncertain      int            `json:"uncertain"`
 	Queues         map[string]int `json:"queues"`
 	PausedQueues   []string       `json:"paused_queues,omitempty"`
 	TotalProcessed int64          `json:"total_processed"`
@@ -198,44 +258,59 @@ type batchRecord struct {
 type jobContextKey struct{}
 
 type activeJobHandle struct {
-	queue *Queue
-	jobID string
+	queue         *Queue
+	jobID         string
+	tenantID      string
+	resourceKey   string
+	leaseEpoch    uint64
+	resourceEpoch uint64
+	leaseToken    string
 }
 
 // ReportProgress updates the running job's progress percentage (0..100) and status message from inside a HandlerFunc.
 func ReportProgress(ctx context.Context, pct int, message string) {
 	if h, ok := ctx.Value(jobContextKey{}).(activeJobHandle); ok && h.queue != nil {
-		_ = h.queue.UpdateProgress(ctx, h.jobID, pct, message)
+		_ = h.queue.updateProgressWithLease(ctx, h.jobID, h.leaseEpoch, h.leaseToken, pct, message)
 	}
 }
 
 // Touch updates the running job's heartbeat timestamp from inside a HandlerFunc.
 func Touch(ctx context.Context) {
 	if h, ok := ctx.Value(jobContextKey{}).(activeJobHandle); ok && h.queue != nil {
-		_ = h.queue.TouchJob(h.jobID)
+		_ = h.queue.touchJobWithLease(h.jobID, h.leaseEpoch, h.leaseToken)
 	}
 }
 
 // Queue manages job submission, priority ordering, durable persistence, chains, batches, middlewares, and worker execution.
 type Queue struct {
-	mu                 sync.Mutex
-	storagePath        string
-	maxPending         int
-	defaultMaxRetries  int
-	retryBackoff       time.Duration
-	exponentialBackoff bool
-	pollInterval       time.Duration
-	jobTimeout         time.Duration
+	mu                     sync.Mutex
+	storagePath            string
+	maxPending             int
+	defaultMaxRetries      int
+	retryBackoff           time.Duration
+	exponentialBackoff     bool
+	pollInterval           time.Duration
+	jobTimeout             time.Duration
+	maxEventsPerJob        int
+	maxEventBytesPerJob    int
+	maxConcurrentPerQueue  map[string]int
+	maxConcurrentPerTenant int
 
-	handlers    map[string]HandlerFunc
-	middlewares []JobMiddleware
-	jobs        map[string]*Job
-	pendingSet  map[string]*Job
-	dedupActive map[string]string
-	order       []string
-	paused      map[string]bool
-	batches     map[string]*batchRecord
-	seq         atomic.Uint64
+	handlers       map[string]HandlerFunc
+	reconcilers    map[string]ReconcileFunc
+	middlewares    []JobMiddleware
+	jobs           map[string]*Job
+	pendingSet     map[string]*Job
+	dedupActive    map[string]string
+	resourceEpochs map[string]uint64
+	activeCancels  map[string]context.CancelCauseFunc
+	order         []string
+	paused        map[string]bool
+	batches       map[string]*batchRecord
+	seq           atomic.Uint64
+
+	subMu       sync.RWMutex
+	subscribers map[string]map[string]*JobSubscription
 
 	totalProcessed atomic.Int64
 	totalFailed    atomic.Int64
@@ -291,22 +366,43 @@ func New(opts Options) (*Queue, error) {
 	if opts.JobTimeout <= 0 {
 		opts.JobTimeout = 30 * time.Second
 	}
+	if opts.MaxEventsPerJob <= 0 {
+		opts.MaxEventsPerJob = 128
+	}
+	if opts.MaxEventBytesPerJob <= 0 {
+		opts.MaxEventBytesPerJob = 64 * 1024
+	}
+	var perQueueLimits map[string]int
+	if len(opts.MaxConcurrentPerQueue) > 0 {
+		perQueueLimits = make(map[string]int, len(opts.MaxConcurrentPerQueue))
+		for k, v := range opts.MaxConcurrentPerQueue {
+			perQueueLimits[strings.TrimSpace(k)] = v
+		}
+	}
 
 	q := &Queue{
-		storagePath:        opts.StoragePath,
-		maxPending:         opts.MaxPending,
-		defaultMaxRetries:  opts.DefaultMaxRetries,
-		retryBackoff:       opts.RetryBackoff,
-		exponentialBackoff: opts.ExponentialBackoff,
-		pollInterval:       opts.PollInterval,
-		jobTimeout:         opts.JobTimeout,
-		handlers:           make(map[string]HandlerFunc),
-		jobs:               make(map[string]*Job),
-		pendingSet:         make(map[string]*Job),
-		dedupActive:        make(map[string]string),
-		paused:             make(map[string]bool),
-		batches:            make(map[string]*batchRecord),
-		wakeCh:             make(chan struct{}, 1),
+		storagePath:            opts.StoragePath,
+		maxPending:             opts.MaxPending,
+		defaultMaxRetries:      opts.DefaultMaxRetries,
+		retryBackoff:           opts.RetryBackoff,
+		exponentialBackoff:     opts.ExponentialBackoff,
+		pollInterval:           opts.PollInterval,
+		jobTimeout:             opts.JobTimeout,
+		maxEventsPerJob:        opts.MaxEventsPerJob,
+		maxEventBytesPerJob:    opts.MaxEventBytesPerJob,
+		maxConcurrentPerQueue:  perQueueLimits,
+		maxConcurrentPerTenant: opts.MaxConcurrentPerTenant,
+		handlers:               make(map[string]HandlerFunc),
+		reconcilers:            make(map[string]ReconcileFunc),
+		jobs:                   make(map[string]*Job),
+		pendingSet:             make(map[string]*Job),
+		dedupActive:            make(map[string]string),
+		resourceEpochs:         make(map[string]uint64),
+		activeCancels:          make(map[string]context.CancelCauseFunc),
+		paused:                 make(map[string]bool),
+		batches:                make(map[string]*batchRecord),
+		subscribers:            make(map[string]map[string]*JobSubscription),
+		wakeCh:                 make(chan struct{}, 1),
 	}
 
 	if q.storagePath != "" {
@@ -330,10 +426,14 @@ func (q *Queue) loadFromDiskLocked() error {
 	}
 	var list []*Job
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return fmt.Errorf("queue: decode storage: %w", err)
+		return fmt.Errorf("queue: decode storage %q: %w", q.storagePath, err)
 	}
 	recovered := false
+	now := time.Now().UTC()
 	for _, j := range list {
+		if j == nil {
+			continue
+		}
 		if j.Queue == "" {
 			j.Queue = "default"
 		}
@@ -342,18 +442,41 @@ func (q *Queue) loadFromDiskLocked() error {
 		} else if j.Seq > q.seq.Load() {
 			q.seq.Store(j.Seq)
 		}
-		if j.Status == StatusRunning {
-			j.Status = StatusPending
-			j.UpdatedAt = time.Now().UTC()
+		if n := len(j.Events); n > 0 && j.Events[n-1].Seq > j.EventSeq {
+			j.EventSeq = j.Events[n-1].Seq
+		}
+		if j.ResourceKey != "" {
+			rKey := resourceScopeKey(j.TenantID, j.ResourceKey)
+			if j.ResourceEpoch > q.resourceEpochs[rKey] {
+				q.resourceEpochs[rKey] = j.ResourceEpoch
+			}
+		}
+		if j.Status == StatusRunning || j.Status == StatusCancelling {
+			j.LeaseToken = ""
+			if hasInFlightExternalEffect(j.Effects) {
+				j.Status = StatusUncertain
+				j.CancelAcknowledged = false
+				j.LastError = ErrUncertainOutcome.Error()
+				q.appendJobEventLocked(j, "job.uncertain", "interrupted during external effect; awaiting reconciliation", "", j.Progress, nil)
+			} else if j.Status == StatusCancelling {
+				j.Status = StatusCancelled
+				j.CancelledAt = now
+				j.CancelAcknowledged = false
+				q.appendJobEventLocked(j, "job.cancelled", "cancelled during crash recovery (unacknowledged by worker)", "", j.Progress, nil)
+			} else {
+				j.Status = StatusPending
+				q.appendJobEventLocked(j, "job.recovered", "reset from running to pending after restart", "", j.Progress, nil)
+			}
+			j.UpdatedAt = now
 			recovered = true
 		}
 		q.jobs[j.ID] = j
 		q.order = append(q.order, j.ID)
 		if j.Status == StatusPending {
 			q.pendingSet[j.ID] = j
-			if j.DedupKey != "" {
-				q.dedupActive[j.DedupKey] = j.ID
-			}
+		}
+		if isJobActiveForDedup(j.Status) && j.DedupKey != "" {
+			q.dedupActive[j.DedupKey] = j.ID
 		}
 	}
 	if recovered {
@@ -377,10 +500,29 @@ func (q *Queue) persistLocked() error {
 		return err
 	}
 	tmp := q.storagePath + ".tmp"
-	if err := os.WriteFile(tmp, encoded, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, q.storagePath)
+	if _, err := f.Write(encoded); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, q.storagePath); err != nil {
+		return err
+	}
+	if dirFile, err := os.Open(filepath.Dir(q.storagePath)); err == nil {
+		_ = dirFile.Sync()
+		_ = dirFile.Close()
+	}
+	return nil
 }
 
 // Register registers a handler for jobType.
@@ -440,22 +582,82 @@ func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
 		queueName = "default"
 	}
 
+	job.TenantID = strings.TrimSpace(job.TenantID)
+	job.ResourceKey = strings.TrimSpace(job.ResourceKey)
+	job.CreatedBy = strings.TrimSpace(job.CreatedBy)
+	job.CorrelationID = strings.TrimSpace(job.CorrelationID)
+
 	if job.DedupKey != "" {
 		if existingID, ok := q.dedupActive[job.DedupKey]; ok {
-			if existing := q.jobs[existingID]; existing != nil && (existing.Status == StatusPending || existing.Status == StatusRunning) {
+			if existing := q.jobs[existingID]; existing != nil && isJobActiveForDedup(existing.Status) {
 				return Job{}, ErrDuplicateJob
 			}
 			delete(q.dedupActive, job.DedupKey)
 		}
-	}
-	if len(q.pendingSet) >= q.maxPending {
-		return Job{}, ErrQueueCapacityExceeded
 	}
 
 	now := time.Now().UTC()
 	if job.ID == "" {
 		job.ID = newJobID()
 	}
+
+	var cancelledRunningCancels []context.CancelCauseFunc
+	if job.ResourceKey != "" && job.ConflictPolicy != "" && job.ConflictPolicy != ConflictAllow {
+		for _, id := range q.order {
+			existing := q.jobs[id]
+			if existing == nil || existing.ResourceKey != job.ResourceKey || existing.TenantID != job.TenantID {
+				continue
+			}
+			if !isJobActiveForResource(existing.Status) {
+				continue
+			}
+			if existing.Status == StatusUncertain {
+				return Job{}, fmt.Errorf("%w: resource %q has unresolved uncertain job %s requiring reconciliation before new operations", ErrConflictingJob, job.ResourceKey, existing.ID)
+			}
+			if job.ConflictPolicy == ConflictReject {
+				return Job{}, fmt.Errorf("%w: resource %q already has active job %s (%s)", ErrConflictingJob, job.ResourceKey, existing.ID, existing.Status)
+			}
+		}
+		if job.ConflictPolicy == ConflictCancelPrevious {
+			for _, id := range q.order {
+				existing := q.jobs[id]
+				if existing == nil || existing.ResourceKey != job.ResourceKey || existing.TenantID != job.TenantID {
+					continue
+				}
+				if !isJobActiveForResource(existing.Status) {
+					continue
+				}
+				reason := "superseded by job " + job.ID
+				if existing.Status == StatusPending {
+					existing.Status = StatusCancelled
+					existing.CancelRequestedAt = now
+					existing.CancelledAt = now
+					existing.CancelReason = reason
+					existing.CancelAcknowledged = true
+					existing.UpdatedAt = now
+					delete(q.pendingSet, existing.ID)
+					if existing.DedupKey != "" && q.dedupActive[existing.DedupKey] == existing.ID {
+						delete(q.dedupActive, existing.DedupKey)
+					}
+					q.appendJobEventLocked(existing, "job.cancelled", reason, "", existing.Progress, nil)
+				} else if existing.Status == StatusRunning {
+					existing.Status = StatusCancelling
+					existing.CancelRequestedAt = now
+					existing.CancelReason = reason
+					existing.UpdatedAt = now
+					q.appendJobEventLocked(existing, "job.cancelling", reason, "", existing.Progress, nil)
+					if cancelFn, ok := q.activeCancels[existing.ID]; ok && cancelFn != nil {
+						cancelledRunningCancels = append(cancelledRunningCancels, cancelFn)
+					}
+				}
+			}
+		}
+	}
+
+	if len(q.pendingSet) >= q.maxPending {
+		return Job{}, ErrQueueCapacityExceeded
+	}
+
 	job.Type = jobType
 	job.Queue = queueName
 	job.Status = StatusPending
@@ -471,6 +673,7 @@ func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
 	job.UpdatedAt = now
 
 	stored := job.Clone()
+	q.appendJobEventLocked(&stored, "job.enqueued", "Job accepted into queue "+queueName, "", 0, nil)
 	q.jobs[stored.ID] = &stored
 	q.pendingSet[stored.ID] = &stored
 	if stored.DedupKey != "" {
@@ -485,6 +688,10 @@ func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
 		}
 		q.order = q.order[:len(q.order)-1]
 		return Job{}, err
+	}
+
+	for _, cancelFn := range cancelledRunningCancels {
+		cancelFn(ErrJobCancelled)
 	}
 
 	select {
@@ -507,6 +714,10 @@ func (q *Queue) Get(id string) (Job, bool) {
 
 // UpdateProgress updates a job's progress percentage (0..100) and status message.
 func (q *Queue) UpdateProgress(ctx context.Context, jobID string, pct int, message string) error {
+	return q.updateProgressWithLease(ctx, jobID, 0, "", pct, message)
+}
+
+func (q *Queue) updateProgressWithLease(ctx context.Context, jobID string, leaseEpoch uint64, leaseToken string, pct int, message string) error {
 	if pct < 0 {
 		pct = 0
 	}
@@ -519,11 +730,18 @@ func (q *Queue) UpdateProgress(ctx context.Context, jobID string, pct int, messa
 		q.mu.Unlock()
 		return ErrJobNotFound
 	}
+	if leaseEpoch > 0 || leaseToken != "" {
+		if err := q.verifyJobLeaseLocked(j, leaseEpoch, leaseToken); err != nil {
+			q.mu.Unlock()
+			return err
+		}
+	}
 	now := time.Now().UTC()
 	j.Progress = pct
 	j.ProgressMessage = message
 	j.HeartbeatAt = now
 	j.UpdatedAt = now
+	q.appendJobEventLocked(j, "job.progress", message, "", pct, nil)
 	q.mu.Unlock()
 
 	q.emitEvent(ctx, "queue.job.progress", map[string]any{
@@ -536,11 +754,20 @@ func (q *Queue) UpdateProgress(ctx context.Context, jobID string, pct int, messa
 
 // TouchJob refreshes a running job's heartbeat timestamp so stale-lease reapers know it is alive.
 func (q *Queue) TouchJob(jobID string) error {
+	return q.touchJobWithLease(jobID, 0, "")
+}
+
+func (q *Queue) touchJobWithLease(jobID string, leaseEpoch uint64, leaseToken string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	j, ok := q.jobs[jobID]
 	if !ok {
 		return ErrJobNotFound
+	}
+	if leaseEpoch > 0 || leaseToken != "" {
+		if err := q.verifyJobLeaseLocked(j, leaseEpoch, leaseToken); err != nil {
+			return err
+		}
 	}
 	now := time.Now().UTC()
 	j.HeartbeatAt = now
@@ -613,6 +840,37 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		return false, ErrQueueClosed
 	}
 
+	var runningByQueue map[string]int
+	var runningByTenant map[string]int
+	var activeResources map[string]bool
+
+	if len(q.maxConcurrentPerQueue) > 0 || q.maxConcurrentPerTenant > 0 {
+		runningByQueue = make(map[string]int)
+		runningByTenant = make(map[string]int)
+	}
+	activeResources = make(map[string]bool)
+
+	for _, existing := range q.jobs {
+		if existing == nil {
+			continue
+		}
+		if existing.Status == StatusRunning || existing.Status == StatusCancelling {
+			if runningByQueue != nil {
+				qn := existing.Queue
+				if qn == "" {
+					qn = "default"
+				}
+				runningByQueue[qn]++
+			}
+			if runningByTenant != nil && existing.TenantID != "" {
+				runningByTenant[existing.TenantID]++
+			}
+		}
+		if existing.ResourceKey != "" && (existing.Status == StatusRunning || existing.Status == StatusCancelling || existing.Status == StatusUncertain) {
+			activeResources[resourceScopeKey(existing.TenantID, existing.ResourceKey)] = true
+		}
+	}
+
 	var claimed *Job
 	for _, j := range q.pendingSet {
 		if j == nil || j.Status != StatusPending || now.Before(j.RunAt) {
@@ -628,6 +886,22 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		if len(allowed) > 0 && !allowed[qName] {
 			continue
 		}
+		if len(q.maxConcurrentPerQueue) > 0 {
+			if limit := q.maxConcurrentPerQueue[qName]; limit > 0 && runningByQueue[qName] >= limit {
+				continue
+			}
+		}
+		if q.maxConcurrentPerTenant > 0 && j.TenantID != "" && runningByTenant[j.TenantID] >= q.maxConcurrentPerTenant {
+			continue
+		}
+		if j.ResourceKey != "" && j.ConflictPolicy != "" && j.ConflictPolicy != ConflictAllow {
+			if activeResources[resourceScopeKey(j.TenantID, j.ResourceKey)] {
+				continue
+			}
+			if j.ConflictPolicy == ConflictSerialize && q.hasEarlierPendingOnResourceLocked(j) {
+				continue
+			}
+		}
 		if claimed == nil || isHigherPriorityCandidate(j, claimed) {
 			claimed = j
 		}
@@ -641,20 +915,38 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 	delete(q.pendingSet, claimed.ID)
 	claimed.Status = StatusRunning
 	claimed.Attempts++
+	claimed.LeaseEpoch++
+	if claimed.ResourceKey != "" {
+		rKey := resourceScopeKey(claimed.TenantID, claimed.ResourceKey)
+		q.resourceEpochs[rKey]++
+		claimed.ResourceEpoch = q.resourceEpochs[rKey]
+	}
+	claimed.LeaseToken = newLeaseToken()
 	claimed.UpdatedAt = now
 	claimed.HeartbeatAt = now
+	q.appendJobEventLocked(claimed, "job.started", fmt.Sprintf("Job execution started (attempt %d, lease epoch %d)", claimed.Attempts, claimed.LeaseEpoch), "", claimed.Progress, map[string]string{
+		"attempt":        strconv.Itoa(claimed.Attempts),
+		"lease_epoch":    strconv.FormatUint(claimed.LeaseEpoch, 10),
+		"resource_epoch": strconv.FormatUint(claimed.ResourceEpoch, 10),
+	})
 	baseHandler := q.handlers[claimed.Type]
 	var mws []JobMiddleware
 	if len(q.middlewares) > 0 {
 		mws = append([]JobMiddleware(nil), q.middlewares...)
 	}
+
+	jobCancelCtx, cancelJobCause := context.WithCancelCause(ctx)
+	q.activeCancels[claimed.ID] = cancelJobCause
+
 	jobSnapshot := claimed.Clone()
 	_ = q.persistLocked()
 	q.mu.Unlock()
 
 	var execErr error
+	var jobCause error
 	if baseHandler == nil {
 		execErr = fmt.Errorf("%w: %s", ErrUnknownJobType, jobSnapshot.Type)
+		cancelJobCause(nil)
 	} else {
 		wrapped := baseHandler
 		for i := len(mws) - 1; i >= 0; i-- {
@@ -664,10 +956,20 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		if jobSnapshot.Timeout > 0 {
 			timeout = jobSnapshot.Timeout
 		}
-		jctx, cancel := context.WithTimeout(ctx, timeout)
-		jctx = context.WithValue(jctx, jobContextKey{}, activeJobHandle{queue: q, jobID: jobSnapshot.ID})
+		jctx, cancelTimeout := context.WithTimeout(jobCancelCtx, timeout)
+		jctx = context.WithValue(jctx, jobContextKey{}, activeJobHandle{
+			queue:         q,
+			jobID:         jobSnapshot.ID,
+			tenantID:      jobSnapshot.TenantID,
+			resourceKey:   jobSnapshot.ResourceKey,
+			leaseEpoch:    jobSnapshot.LeaseEpoch,
+			resourceEpoch: jobSnapshot.ResourceEpoch,
+			leaseToken:    jobSnapshot.LeaseToken,
+		})
 		execErr = invokeJobSafe(jctx, wrapped, jobSnapshot)
-		cancel()
+		jobCause = context.Cause(jobCancelCtx)
+		cancelTimeout()
+		cancelJobCause(nil)
 	}
 
 	finishTime := time.Now().UTC()
@@ -683,23 +985,62 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 	var batchCallbackFn func()
 
 	q.mu.Lock()
+	delete(q.activeCancels, jobSnapshot.ID)
 	current, exists := q.jobs[jobSnapshot.ID]
 	if !exists {
 		q.mu.Unlock()
 		return true, nil
 	}
+	// Fenced worker lease verification: if the job's lease epoch or token moved on
+	// (e.g. reaped and re-claimed while this worker was stalled), reject stale completion/failure writes.
+	if current.LeaseEpoch != jobSnapshot.LeaseEpoch || current.LeaseToken != jobSnapshot.LeaseToken {
+		q.mu.Unlock()
+		return true, nil
+	}
 	current.UpdatedAt = finishTime
+	current.LeaseToken = ""
 
-	if execErr == nil {
+	wasCancelling := current.Status == StatusCancelling || errors.Is(jobCause, ErrJobCancelled) || errors.Is(execErr, ErrJobCancelled)
+	if errors.Is(execErr, ErrUncertainOutcome) || hasInFlightExternalEffect(current.Effects) {
+		current.Status = StatusUncertain
+		current.CancelAcknowledged = false
+		errMsg := ErrUncertainOutcome.Error()
+		if execErr != nil {
+			errMsg = execErr.Error()
+		}
+		current.LastError = errMsg
+		delete(q.pendingSet, current.ID)
+		q.appendJobEventLocked(current, "job.uncertain", "Job halted with uncertain external effect outcome: "+errMsg, "", current.Progress, nil)
+		if hasObs {
+			outcomeEvent = "queue.job.uncertain"
+			outcomeMeta = map[string]any{
+				"job_id":      current.ID,
+				"job_type":    current.Type,
+				"queue":       current.Queue,
+				"error":       errMsg,
+				"duration_ms": durMS,
+			}
+		}
+	} else if execErr == nil {
+		// Handler completed all work without error and with no in-flight external effects.
+		// Even if a cancel request arrived concurrently (wasCancelling), the work actually finished,
+		// so we record StatusCompleted with CancelAcknowledged = false while preserving CancelRequestedAt/CancelReason.
 		current.Status = StatusCompleted
 		current.Progress = 100
 		current.LastError = ""
 		current.CompletedAt = finishTime
+		current.CancelAcknowledged = false
 		delete(q.pendingSet, current.ID)
 		if current.DedupKey != "" && q.dedupActive[current.DedupKey] == current.ID {
 			delete(q.dedupActive, current.DedupKey)
 		}
 		q.totalProcessed.Add(1)
+		if wasCancelling {
+			q.appendJobEventLocked(current, "job.completed_despite_cancel_request", "Job completed before cancellation took effect", "", 100, map[string]string{
+				"cancel_reason": current.CancelReason,
+			})
+		}
+		q.appendJobEventLocked(current, "job.completed", "Job completed successfully", "", 100, nil)
 		if hasObs {
 			outcomeEvent = "queue.job.completed"
 			outcomeMeta = map[string]any{
@@ -733,6 +1074,39 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		if current.BatchID != "" {
 			batchCallbackFn = q.recordBatchJobOutcomeLocked(ctx, current.BatchID, current.Clone(), true)
 		}
+	} else if wasCancelling {
+		current.Status = StatusCancelled
+		current.CancelledAt = finishTime
+		current.CancelAcknowledged = true
+		if current.CancelRequestedAt.IsZero() {
+			current.CancelRequestedAt = finishTime
+		}
+		if current.CancelReason == "" && execErr != nil {
+			current.CancelReason = execErr.Error()
+		}
+		delete(q.pendingSet, current.ID)
+		if current.DedupKey != "" && q.dedupActive[current.DedupKey] == current.ID {
+			delete(q.dedupActive, current.DedupKey)
+		}
+		q.appendJobEventLocked(current, "job.cancelled", "Job cancelled and worker exited cleanly", "", current.Progress, map[string]string{
+			"reason": current.CancelReason,
+		})
+		if hasObs {
+			outcomeEvent = "queue.job.cancelled"
+			outcomeMeta = map[string]any{
+				"job_id":      current.ID,
+				"job_type":    current.Type,
+				"queue":       current.Queue,
+				"reason":      current.CancelReason,
+				"duration_ms": durMS,
+			}
+		}
+		if current.ChainID != "" {
+			chainFailedID = current.ChainID
+		}
+		if current.BatchID != "" {
+			batchCallbackFn = q.recordBatchJobOutcomeLocked(ctx, current.BatchID, current.Clone(), false)
+		}
 	} else {
 		var retryAfter *retryAfterError
 		var permErr *permanentError
@@ -747,6 +1121,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 			current.RunAt = finishTime.Add(retryAfter.delay)
 			q.pendingSet[current.ID] = current
 			q.totalRetried.Add(1)
+			q.appendJobEventLocked(current, "job.retried", retryAfter.Error(), "", current.Progress, nil)
 			outcomeEvent = "queue.job.retried"
 		} else if !isPerm && current.Attempts < current.MaxAttempts {
 			current.Status = StatusPending
@@ -755,6 +1130,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 			current.RunAt = finishTime.Add(backoff)
 			q.pendingSet[current.ID] = current
 			q.totalRetried.Add(1)
+			q.appendJobEventLocked(current, "job.retried", execErr.Error(), "", current.Progress, nil)
 			outcomeEvent = "queue.job.retried"
 		} else {
 			current.Status = StatusFailed
@@ -764,6 +1140,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 				delete(q.dedupActive, current.DedupKey)
 			}
 			q.totalFailed.Add(1)
+			q.appendJobEventLocked(current, "job.failed", execErr.Error(), "", current.Progress, nil)
 			outcomeEvent = "queue.job.failed"
 			if current.ChainID != "" {
 				chainFailedID = current.ChainID
@@ -784,6 +1161,10 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		}
 	}
 	_ = q.persistLocked()
+	select {
+	case q.wakeCh <- struct{}{}:
+	default:
+	}
 	q.mu.Unlock()
 
 	if hasObs && outcomeEvent != "" {
@@ -1342,9 +1723,14 @@ func (q *Queue) RetryJob(ctx context.Context, jobID string) (Job, error) {
 	j.Status = StatusPending
 	j.Attempts = 0
 	j.LastError = ""
+	j.CancelRequestedAt = time.Time{}
+	j.CancelledAt = time.Time{}
+	j.CancelReason = ""
+	j.CancelAcknowledged = false
 	j.RunAt = now
 	j.UpdatedAt = now
 	j.Seq = q.seq.Add(1)
+	q.appendJobEventLocked(j, "job.replayed", "Job re-queued for execution", "", j.Progress, nil)
 	q.pendingSet[j.ID] = j
 	if j.DedupKey != "" {
 		q.dedupActive[j.DedupKey] = j.ID
@@ -1402,32 +1788,81 @@ func (q *Queue) RetryAllFailed(ctx context.Context) (int, error) {
 	return replayed, nil
 }
 
-// CancelJob transitions a Pending job to StatusCancelled so it will not be executed.
+// CancelJob cancels a Pending job immediately (transitioning to StatusCancelled) or requests active
+// cancellation of a Running job (transitioning to StatusCancelling and cancelling its execution context
+// until the worker finishes cleanup and transitions to StatusCancelled).
 func (q *Queue) CancelJob(ctx context.Context, jobID string) error {
+	return q.CancelJobWithReason(ctx, jobID, "cancelled by caller")
+}
+
+// CancelJobWithReason cancels a Pending job immediately or triggers active cooperative cancellation
+// of a Running job with an explicit audit reason. Calling CancelJobWithReason on an already
+// StatusCancelling job is idempotent and re-signals the active cancellation cause.
+func (q *Queue) CancelJobWithReason(ctx context.Context, jobID, reason string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "cancelled by caller"
+	}
+	now := time.Now().UTC()
+
 	q.mu.Lock()
 	j, ok := q.jobs[jobID]
 	if !ok {
 		q.mu.Unlock()
 		return ErrJobNotFound
 	}
-	if j.Status != StatusPending {
-		q.mu.Unlock()
-		return fmt.Errorf("queue: cannot cancel job in status %q", j.Status)
-	}
-	j.Status = StatusCancelled
-	j.UpdatedAt = time.Now().UTC()
-	delete(q.pendingSet, j.ID)
-	if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
-		delete(q.dedupActive, j.DedupKey)
-	}
-	_ = q.persistLocked()
-	q.mu.Unlock()
 
-	q.emitEvent(ctx, "queue.job.cancelled", map[string]any{"job_id": jobID})
-	return nil
+	switch j.Status {
+	case StatusPending:
+		j.Status = StatusCancelled
+		j.CancelRequestedAt = now
+		j.CancelledAt = now
+		j.CancelReason = reason
+		j.CancelAcknowledged = true
+		j.UpdatedAt = now
+		delete(q.pendingSet, j.ID)
+		if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
+			delete(q.dedupActive, j.DedupKey)
+		}
+		q.appendJobEventLocked(j, "job.cancelled", reason, "", j.Progress, map[string]string{"reason": reason})
+		_ = q.persistLocked()
+		q.mu.Unlock()
+
+		q.emitEvent(ctx, "queue.job.cancelled", map[string]any{
+			"job_id": jobID,
+			"reason": reason,
+		})
+		return nil
+
+	case StatusRunning, StatusCancelling:
+		if j.Status == StatusRunning {
+			j.Status = StatusCancelling
+			j.CancelRequestedAt = now
+			j.CancelReason = reason
+			j.UpdatedAt = now
+			q.appendJobEventLocked(j, "job.cancelling", reason, "", j.Progress, map[string]string{"reason": reason})
+			_ = q.persistLocked()
+		}
+		cancelFn := q.activeCancels[jobID]
+		q.mu.Unlock()
+
+		if cancelFn != nil {
+			cancelFn(fmt.Errorf("%w: %s", ErrJobCancelled, reason))
+		}
+		q.emitEvent(ctx, "queue.job.cancelling", map[string]any{
+			"job_id": jobID,
+			"reason": reason,
+		})
+		return nil
+
+	default:
+		st := j.Status
+		q.mu.Unlock()
+		return fmt.Errorf("queue: cannot cancel job in status %q", st)
+	}
 }
 
 // PurgeCompleted removes completed jobs older than olderThan (pass 0 to remove all completed jobs).
@@ -1487,6 +1922,10 @@ func (q *Queue) Stats() QueueStats {
 			}
 		case StatusRunning:
 			st.Running++
+		case StatusCancelling:
+			st.Cancelling++
+		case StatusUncertain:
+			st.Uncertain++
 		case StatusCompleted:
 			st.Completed++
 		case StatusFailed:
