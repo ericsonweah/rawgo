@@ -43,6 +43,7 @@ RawGo/
 │   ├── helpers/      # Ergonomic strings/tokenization, overflow-safe math & Welford stats, business-day time, slice diff & URL/path helpers
 │   ├── cicd/         # CI/CD DAG planner, matrix builds, approval gates, SHA-256 artifacts, SLSA provenance & Canary/Blue-Green rollback
 │   ├── html/         # Standalone HTML5 document/fragment/element builder, accessible forms/tables, context-aware escaping, allowlist sanitizer & html/template interop
+│   ├── mime/         # Standalone MIME & media-type system: RFC 6838/9110 types, IANA registry, ZIP/container sniffing, i18n headers, Accept negotiation, multipart & MIME bodies
 │   ├── http/         # Standalone HTTP/1.1 & HTTP/2 server, dynamic TLS/mTLS, radix routing, strict JSON, CORS, uploads, SSE & metrics
 │   ├── tcp/          # Standalone TCP server & pooled multiplexed client, Envelope v1 wire protocol, TLS/mTLS, slow-peer defense & replay safety
 │   ├── udp/          # Standalone UDP server & client, Envelope v1 wire protocol, stateless cookie challenge, anti-amplification, AEAD & fragmentation
@@ -133,6 +134,7 @@ RawGo/
     ├── helpers-showcase/     # Standalone rawgo-helpers checked math, Welford stats, business days, URL redaction & safe paths showcase
     ├── cicd-showcase/        # Standalone rawgo-cicd matrix DAG, webhook HMAC verification, SHA-256 artifacts & SLSA provenance showcase
     ├── html-showcase/        # Standalone rawgo-html HTML5 documents, accessible forms, data tables, fragment context validation & sanitizer showcase
+    ├── mime-showcase/        # Standalone rawgo-mime HTTP Accept negotiation, bounded multipart upload inspection, EPUB/ZIP refinement & nested MIME message showcase
     ├── http-showcase/        # Standalone rawgo-http server, strict JSON API, safe HTML, CORS, multipart uploads, SSE & graceful drain showcase
     ├── tcp-showcase/         # Standalone rawgo-tcp raw stream, Envelope v1 multiplexed RPC, mTLS authz, uncertain outcome & binary opcode showcase
     ├── udp-showcase/         # Standalone rawgo-udp raw & Envelope v1 datagrams, cookie challenge, anti-amplification, fragmentation & discovery showcase

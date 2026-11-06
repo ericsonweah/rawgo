@@ -30,6 +30,7 @@ require (
 	rawgo.local/primitives/logger v0.1.0
 	rawgo.local/primitives/mail v0.2.0
 	rawgo.local/primitives/microservice v0.2.0
+	rawgo.local/primitives/mime v0.1.0
 	rawgo.local/primitives/monitor v0.2.0
 	rawgo.local/primitives/notify v0.1.0
 	rawgo.local/primitives/observe v0.1.0
@@ -90,6 +91,7 @@ replace (
 	rawgo.local/primitives/logger => ../primitives/logger
 	rawgo.local/primitives/mail => ../primitives/mail
 	rawgo.local/primitives/microservice => ../primitives/microservice
+	rawgo.local/primitives/mime => ../primitives/mime
 	rawgo.local/primitives/monitor => ../primitives/monitor
 	rawgo.local/primitives/notify => ../primitives/notify
 	rawgo.local/primitives/observe => ../primitives/observe

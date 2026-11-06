@@ -42,6 +42,7 @@ import (
 	rawlogger "rawgo.local/primitives/logger"
 	"rawgo.local/primitives/mail"
 	"rawgo.local/primitives/microservice"
+	rawmime "rawgo.local/primitives/mime"
 	"rawgo.local/primitives/monitor"
 	"rawgo.local/primitives/notify"
 	"rawgo.local/primitives/observe"
@@ -83,7 +84,7 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "console", "colors", "concurrency", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "http", "tcp", "udp", "ws", "security", "session",
+		"dotenv", "config", "console", "colors", "concurrency", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "mime", "http", "tcp", "udp", "ws", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
 		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test",
 	}
@@ -228,6 +229,7 @@ type App struct {
 	Colors                  *colors.Renderer
 	Highlighter             *highlight.Highlighter
 	HighlightOptions        *highlight.Options
+	MIMERegistry            *rawmime.Registry
 	Views                   *view.Engine
 	SDSPA                   *sdspa.Engine
 	Queue                   *queue.Queue
@@ -1421,6 +1423,7 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	app.configureHTMLIntegration()
+	app.configureMIMEIntegration()
 	app.configureColorsIntegration()
 	app.configureHighlightIntegration()
 	if err := app.configureAssetsIntegration(); err != nil {

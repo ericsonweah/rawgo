@@ -30,6 +30,7 @@ for mod in \
   primitives/cicd \
   primitives/highlight \
   primitives/html \
+  primitives/mime \
   primitives/http \
   primitives/tcp \
   primitives/udp \
@@ -109,6 +110,7 @@ for mod in \
   examples/cicd-showcase \
   examples/highlight-showcase \
   examples/html-showcase \
+  examples/mime-showcase \
   examples/http-showcase \
   examples/tcp-showcase \
   examples/udp-showcase \
