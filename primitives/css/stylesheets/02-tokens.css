@@ -1,0 +1,221 @@
+/* ==========================================================================
+   Layer: tokens
+   Namespaced Design Tokens (--raw-*)
+   Note: Color custom properties intentionally omit @property syntax: "<color>"
+   registration so browser-native light-dark() resolves at computed value time
+   across inherited theme scopes.
+   ========================================================================== */
+@layer tokens {
+  :root,
+  :host {
+    color-scheme: light dark;
+
+    /* Tier 1: Scale & Palette Primitives */
+    --raw-font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+    --raw-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+
+    /* Relative typography scale (rem) respecting OS text scale */
+    --raw-text-xs: 0.75rem;
+    --raw-text-sm: 0.875rem;
+    --raw-text-base: 1rem;
+    --raw-text-lg: 1.125rem;
+    --raw-text-xl: 1.25rem;
+    --raw-text-2xl: 1.5rem;
+    --raw-text-3xl: 1.875rem;
+
+    /* Unitless line heights */
+    --raw-leading-tight: 1.25;
+    --raw-leading-normal: 1.5;
+    --raw-leading-relaxed: 1.65;
+
+    /* Font weights */
+    --raw-weight-normal: 400;
+    --raw-weight-medium: 500;
+    --raw-weight-semibold: 600;
+    --raw-weight-bold: 700;
+
+    /* Readable measure */
+    --raw-measure-prose: 65ch;
+
+    /* Spacing scale (rem) */
+    --raw-space-0: 0rem;
+    --raw-space-1: 0.25rem;
+    --raw-space-2: 0.5rem;
+    --raw-space-3: 0.75rem;
+    --raw-space-4: 1rem;
+    --raw-space-5: 1.25rem;
+    --raw-space-6: 1.5rem;
+    --raw-space-8: 2rem;
+    --raw-space-10: 2.5rem;
+    --raw-space-12: 3rem;
+
+    /* Sizing & Accessible Touch Targets (48px / 3rem minimum) */
+    --raw-size-touch-min: 3rem;
+    --raw-container-sm: 40rem;
+    --raw-container-md: 48rem;
+    --raw-container-lg: 64rem;
+    --raw-container-xl: 75rem;
+
+    /* Borders & Radii */
+    --raw-border-width: 1px;
+    --raw-border-width-strong: 2px;
+    --raw-focus-ring-width: 3px;
+    --raw-focus-ring-offset: 2px;
+    --raw-radius-xs: 0.25rem;
+    --raw-radius-sm: 0.375rem;
+    --raw-radius-md: 0.5rem;
+    --raw-radius-lg: 0.75rem;
+    --raw-radius-full: 9999px;
+
+    /* Elevation */
+    --raw-shadow-xs: 0 1px 2px 0 rgba(15, 23, 42, 0.06);
+    --raw-shadow-sm: 0 1px 3px 0 rgba(15, 23, 42, 0.1), 0 1px 2px -1px rgba(15, 23, 42, 0.08);
+    --raw-shadow-md: 0 4px 6px -1px rgba(15, 23, 42, 0.12), 0 2px 4px -2px rgba(15, 23, 42, 0.08);
+    --raw-shadow-lg: 0 10px 15px -3px rgba(15, 23, 42, 0.14), 0 4px 6px -4px rgba(15, 23, 42, 0.1);
+
+    /* Motion */
+    --raw-duration-fast: 120ms;
+    --raw-duration-normal: 180ms;
+    --raw-duration-slow: 280ms;
+    --raw-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+    /* Layering (z-index) */
+    --raw-z-base: 0;
+    --raw-z-sticky: 10;
+    --raw-z-dropdown: 100;
+    --raw-z-nav: 200;
+    --raw-z-drawer: 400;
+    --raw-z-modal: 500;
+    --raw-z-toast: 700;
+    --raw-z-progress: 9999;
+
+    /* Tier 2: Light & Dark Mode Palette Pairings (WCAG AA >= 4.5:1 text, >= 3:1 UI boundaries) */
+    --raw-bg-light: #f8fafc;
+    --raw-bg-dark: #0b0f19;
+
+    --raw-surface-light: #ffffff;
+    --raw-surface-dark: #111827;
+
+    --raw-surface-raised-light: #f1f5f9;
+    --raw-surface-raised-dark: #1e293b;
+
+    --raw-text-light: #0f172a;
+    --raw-text-dark: #f8fafc;
+
+    --raw-muted-light: #475569;
+    --raw-muted-dark: #cbd5e1;
+
+    --raw-border-light: #64748b;
+    --raw-border-dark: #64748b;
+
+    --raw-primary-light: #1d4ed8;
+    --raw-primary-dark: #60a5fa;
+
+    --raw-primary-hover-light: #1e40af;
+    --raw-primary-hover-dark: #93c5fd;
+
+    --raw-primary-contrast-light: #ffffff;
+    --raw-primary-contrast-dark: #090d16;
+
+    --raw-danger-light: #b91c1c;
+    --raw-danger-dark: #f87171;
+
+    --raw-danger-bg-light: #fef2f2;
+    --raw-danger-bg-dark: #3b1219;
+
+    --raw-success-light: #15803d;
+    --raw-success-dark: #4ade80;
+
+    --raw-success-bg-light: #f0fdf4;
+    --raw-success-bg-dark: #0d2e1b;
+
+    --raw-warning-light: #92400e;
+    --raw-warning-dark: #fbbf24;
+
+    --raw-warning-bg-light: #fffbeb;
+    --raw-warning-bg-dark: #38240c;
+
+    --raw-info-light: #0369a1;
+    --raw-info-dark: #38bdf8;
+
+    --raw-info-bg-light: #f0f9ff;
+    --raw-info-bg-dark: #0c273d;
+
+    /* Default Fallback Semantic Tokens (Light baseline) */
+    --raw-bg: var(--raw-bg-light);
+    --raw-surface: var(--raw-surface-light);
+    --raw-surface-raised: var(--raw-surface-raised-light);
+    --raw-text: var(--raw-text-light);
+    --raw-muted: var(--raw-muted-light);
+    --raw-border: var(--raw-border-light);
+    --raw-primary: var(--raw-primary-light);
+    --raw-primary-hover: var(--raw-primary-hover-light);
+    --raw-primary-contrast: var(--raw-primary-contrast-light);
+    --raw-danger: var(--raw-danger-light);
+    --raw-danger-bg: var(--raw-danger-bg-light);
+    --raw-success: var(--raw-success-light);
+    --raw-success-bg: var(--raw-success-bg-light);
+    --raw-warning: var(--raw-warning-light);
+    --raw-warning-bg: var(--raw-warning-bg-light);
+    --raw-info: var(--raw-info-light);
+    --raw-info-bg: var(--raw-info-bg-light);
+
+    /* Tier 3: Component & Layout Tokens */
+    --raw-grid-min: 16rem;
+    --raw-stack-gap: var(--raw-space-4);
+    --raw-cluster-gap: var(--raw-space-3);
+    --raw-btn-radius: var(--raw-radius-sm);
+    --raw-card-radius: var(--raw-radius-md);
+    --raw-input-radius: var(--raw-radius-sm);
+    --raw-input-bg: var(--raw-surface);
+    --raw-table-header-bg: var(--raw-surface-raised);
+  }
+
+  /* System dark preference fallback for browsers prior to light-dark() */
+  @media (prefers-color-scheme: dark) {
+    :root,
+    :host {
+      --raw-bg: var(--raw-bg-dark);
+      --raw-surface: var(--raw-surface-dark);
+      --raw-surface-raised: var(--raw-surface-raised-dark);
+      --raw-text: var(--raw-text-dark);
+      --raw-muted: var(--raw-muted-dark);
+      --raw-border: var(--raw-border-dark);
+      --raw-primary: var(--raw-primary-dark);
+      --raw-primary-hover: var(--raw-primary-hover-dark);
+      --raw-primary-contrast: var(--raw-primary-contrast-dark);
+      --raw-danger: var(--raw-danger-dark);
+      --raw-danger-bg: var(--raw-danger-bg-dark);
+      --raw-success: var(--raw-success-dark);
+      --raw-success-bg: var(--raw-success-bg-dark);
+      --raw-warning: var(--raw-warning-dark);
+      --raw-warning-bg: var(--raw-warning-bg-dark);
+      --raw-info: var(--raw-info-dark);
+      --raw-info-bg: var(--raw-info-bg-dark);
+    }
+  }
+
+  /* Progressive enhancement: native CSS light-dark() automatic color resolution */
+  @supports (color: light-dark(white, black)) {
+    :root,
+    :host {
+      --raw-bg: light-dark(var(--raw-bg-light), var(--raw-bg-dark));
+      --raw-surface: light-dark(var(--raw-surface-light), var(--raw-surface-dark));
+      --raw-surface-raised: light-dark(var(--raw-surface-raised-light), var(--raw-surface-raised-dark));
+      --raw-text: light-dark(var(--raw-text-light), var(--raw-text-dark));
+      --raw-muted: light-dark(var(--raw-muted-light), var(--raw-muted-dark));
+      --raw-border: light-dark(var(--raw-border-light), var(--raw-border-dark));
+      --raw-primary: light-dark(var(--raw-primary-light), var(--raw-primary-dark));
+      --raw-primary-hover: light-dark(var(--raw-primary-hover-light), var(--raw-primary-hover-dark));
+      --raw-primary-contrast: light-dark(var(--raw-primary-contrast-light), var(--raw-primary-contrast-dark));
+      --raw-danger: light-dark(var(--raw-danger-light), var(--raw-danger-dark));
+      --raw-danger-bg: light-dark(var(--raw-danger-bg-light), var(--raw-danger-bg-dark));
+      --raw-success: light-dark(var(--raw-success-light), var(--raw-success-dark));
+      --raw-success-bg: light-dark(var(--raw-success-bg-light), var(--raw-success-bg-dark));
+      --raw-warning: light-dark(var(--raw-warning-light), var(--raw-warning-dark));
+      --raw-warning-bg: light-dark(var(--raw-warning-bg-light), var(--raw-warning-bg-dark));
+      --raw-info: light-dark(var(--raw-info-light), var(--raw-info-dark));
+      --raw-info-bg: light-dark(var(--raw-info-bg-light), var(--raw-info-bg-dark));
+    }
+  }
+}

@@ -922,34 +922,50 @@ func (q *Queue) ReapStaleRunningJobs(ctx context.Context, staleAfter time.Durati
 		// Revoke lease token so if the stalled worker wakes up later, its writes are rejected with ErrLeaseLost.
 		// The next worker claim increments LeaseEpoch.
 		j.LeaseToken = ""
+		j.LeaseExpiresAt = time.Time{}
 		j.UpdatedAt = now
+		q.totalLeaseExpiries.Add(1)
 		if cancelFn, ok := q.activeCancels[j.ID]; ok && cancelFn != nil {
 			cancels = append(cancels, cancelFn)
 			delete(q.activeCancels, j.ID)
+			q.uncooperativeHandlers.Add(1)
 		}
 
 		if hasInFlightExternalEffect(j.Effects) {
 			j.Status = StatusUncertain
 			j.CancelAcknowledged = false
 			j.LastError = "worker lease expired with external side effect in flight"
+			q.recordAttemptHistoryLocked(j, j.Attempts, j.LeaseEpoch, hb, now, "lease_expired_uncertain", j.LastError)
 			q.syncJobIndexesLocked(j)
 			q.appendJobEventLocked(j, "job.uncertain", j.LastError, "", j.Progress, nil)
 		} else if j.Status == StatusCancelling {
 			j.Status = StatusCancelled
 			j.CancelledAt = now
 			j.CancelAcknowledged = false
+			q.totalCancelled.Add(1)
+			q.recordAttemptHistoryLocked(j, j.Attempts, j.LeaseEpoch, hb, now, "lease_expired_cancelled", "Stale cancelling job reaped after lease expiration")
 			q.syncJobIndexesLocked(j)
 			q.appendJobEventLocked(j, "job.cancelled", "Stale cancelling job reaped after lease expiration", "", j.Progress, nil)
+		} else if !j.ExpiresAt.IsZero() && !now.Before(j.ExpiresAt) {
+			j.Status = StatusExpired
+			j.ExpiredAt = now
+			j.LastError = "worker lease expired and job deadline (ExpiresAt) elapsed"
+			q.totalExpired.Add(1)
+			q.recordAttemptHistoryLocked(j, j.Attempts, j.LeaseEpoch, hb, now, "lease_expired_deadline", j.LastError)
+			q.syncJobIndexesLocked(j)
+			q.appendJobEventLocked(j, "job.expired", j.LastError, "", j.Progress, nil)
 		} else if j.Attempts < j.MaxAttempts {
 			j.Status = StatusPending
 			j.LastError = "worker lease expired; re-queued"
 			j.RunAt = now
+			q.recordAttemptHistoryLocked(j, j.Attempts, j.LeaseEpoch, hb, now, "lease_expired_retried", j.LastError)
 			q.syncJobIndexesLocked(j)
 			q.totalRetried.Add(1)
 			q.appendJobEventLocked(j, "job.retried", j.LastError, "", j.Progress, nil)
 		} else {
 			j.Status = StatusFailed
 			j.LastError = "worker lease expired and max attempts reached"
+			q.recordAttemptHistoryLocked(j, j.Attempts, j.LeaseEpoch, hb, now, "lease_expired_failed", j.LastError)
 			q.syncJobIndexesLocked(j)
 			q.totalFailed.Add(1)
 			q.appendJobEventLocked(j, "job.failed", j.LastError, "", j.Progress, nil)
@@ -1108,7 +1124,7 @@ type JobEventWindow struct {
 }
 
 func isJobTerminalStatus(st JobStatus) bool {
-	return st == StatusCompleted || st == StatusFailed || st == StatusCancelled || st == StatusUncertain
+	return st == StatusCompleted || st == StatusFailed || st == StatusCancelled || st == StatusExpired || st == StatusUncertain
 }
 
 // QueryJobEventsSince returns a JobEventWindow for jobID containing all retained events with `Seq > afterSeq`

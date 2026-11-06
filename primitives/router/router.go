@@ -1,12 +1,16 @@
-// Package router implements rawgo-routes: RawGo's zero-dependency, polymorphic
-// routing system for HTTP, WebSocket, TCP, and UDP.
+// Package router implements rawgo-routes: RawGo's zero-dependency HTTP routing
+// and transport-agnostic message dispatch primitive.
 //
-// It preserves 100% native Go interoperability (http.Handler, http.HandlerFunc,
-// http.ServeMux, http.Request.PathValue, context.Context, net.Conn, net.Listener,
-// net.PacketConn) alongside expressive Laravel-inspired MVC routing (named routes,
-// nested groups, middleware aliases/groups, regex & typed parameter constraints,
-// host/domain & API-version constraints, RESTful resource/controller dispatch,
-// redirects, fallbacks, conflict detection, and reverse URL generation).
+// It preserves first-class native Go net/http interoperability (http.Handler,
+// http.HandlerFunc, http.ServeMux, http.Request.PathValue, http.ResponseController,
+// context.Context) while offering expressive route groups, parameter constraints,
+// host- and version-aware routing, named routes with safe reverse URL generation,
+// deterministic conflict detection, commitment-aware error/panic handling,
+// low-cardinality observation hooks, and a pure zero-I/O Dispatcher[M] for
+// application-defined WebSocket, framed TCP, and decoded UDP messages.
+//
+// Importing this package starts no goroutines, opens no network listeners, and
+// registers no global state.
 package router
 
 import (
@@ -14,8 +18,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -26,35 +30,41 @@ import (
 	"time"
 )
 
-// Common routing errors returned by validation, compilation, and typed parameter helpers.
+// Sentinel errors returned by route validation, compilation, lookup, and parameter helpers.
 var (
 	ErrRouteConflict      = errors.New("router: conflicting route registration")
 	ErrDuplicateRouteName = errors.New("router: duplicate route name")
 	ErrInvalidPattern     = errors.New("router: invalid route pattern")
+	ErrInvalidMethod      = errors.New("router: invalid HTTP method")
+	ErrRouteNotFound      = errors.New("router: named route not found")
 	ErrUnknownMiddleware  = errors.New("router: unknown middleware alias or group")
 	ErrParamMissing       = errors.New("router: route parameter not found")
 	ErrParamType          = errors.New("router: invalid route parameter format")
 )
 
-// SlashPolicy controls how trailing slashes in HTTP request paths are handled.
+const methodMountAny = "*"
+
+// SlashPolicy controls how trailing slashes (and repeated slashes on SlashRedirect)
+// in HTTP request paths are handled.
 type SlashPolicy int
 
 const (
 	// SlashNormalize treats "/users" and "/users/" equivalently without redirecting (default).
+	// Interior repeated slashes ("/users//42") are never silently collapsed.
 	SlashNormalize SlashPolicy = iota
-	// SlashStrict requires the request's trailing slash to match the registered pattern.
+	// SlashStrict requires the request's trailing slash to match the registered pattern exactly.
 	SlashStrict
-	// SlashRedirect issues a 301 (GET/HEAD) or 308 (other methods) redirect when the
-	// opposite trailing-slash form matches a registered route.
+	// SlashRedirect issues a safe 301 (GET/HEAD) or 308 (other methods) redirect when the
+	// canonical single-slash or opposite trailing-slash form matches a registered route.
 	SlashRedirect
 )
 
 // Middleware wraps an http.Handler with cross-cutting behavior.
 // Defined as a type alias to standard func(http.Handler) http.Handler for zero-cast
-// interoperability with all third-party and standard-library Go HTTP middlewares.
+// interoperability with all standard-library and third-party Go HTTP middleware.
 type Middleware = func(http.Handler) http.Handler
 
-// Params holds extracted URL path and domain parameters for the active HTTP request.
+// Params holds extracted URL path and domain parameters for a request or message.
 type Params map[string]string
 
 type ctxKey int
@@ -63,11 +73,17 @@ const (
 	paramsCtxKey      ctxKey = 1
 	routeCtxKey       ctxKey = 2
 	paramsRouteCtxKey ctxKey = 3
+	mountPrefixCtxKey ctxKey = 4
 )
+
+type paramKV struct {
+	key string
+	val string
+}
 
 type routeContext struct {
 	context.Context
-	inline   [2]paramKV
+	inline   [4]paramKV
 	inlineN  int
 	overflow []paramKV
 	defaults map[string]string
@@ -127,7 +143,8 @@ func (rc *routeContext) Value(key any) any {
 	return rc.Context.Value(key)
 }
 
-// ParamsFromContext returns the route path parameters stored in ctx.
+// ParamsFromContext returns a fresh copy of all route path and domain parameters in ctx.
+// Callers may retain or mutate the returned map freely across goroutines.
 func ParamsFromContext(ctx context.Context) Params {
 	if ctx == nil {
 		return nil
@@ -138,7 +155,8 @@ func ParamsFromContext(ctx context.Context) Params {
 	return nil
 }
 
-// MatchedRouteFromContext returns metadata about the matched HTTP route, if any.
+// MatchedRouteFromContext returns metadata about the matched HTTP route when
+// Options.RecordMatchedRouteInfo is enabled (or inside route-aware middleware).
 func MatchedRouteFromContext(ctx context.Context) (RouteInfo, bool) {
 	if ctx == nil {
 		return RouteInfo{}, false
@@ -149,32 +167,47 @@ func MatchedRouteFromContext(ctx context.Context) (RouteInfo, bool) {
 	return RouteInfo{}, false
 }
 
+// LookupParam retrieves a named path or domain parameter from r and reports whether it was present.
+// When DisableContextParams is false (default), LookupParam distinguishes an empty string parameter
+// (e.g. an empty catch-all suffix) from a missing parameter name.
+func LookupParam(r *http.Request, name string) (string, bool) {
+	if r == nil || name == "" {
+		return "", false
+	}
+	ctx := r.Context()
+	if rc, ok := ctx.Value(paramsRouteCtxKey).(*routeContext); ok {
+		if v, found := rc.lookup(name); found {
+			return v, true
+		}
+	}
+	if v := r.PathValue(name); v != "" {
+		return v, true
+	}
+	if p, ok := ctx.Value(paramsCtxKey).(Params); ok && p != nil {
+		v, found := p[name]
+		return v, found
+	}
+	return "", false
+}
+
 // Param retrieves a named path or domain parameter from r.
-// It checks native Go 1.22+ r.PathValue(name) first (zero context allocation lookup),
-// falling back to rawgo-routes context parameters if needed.
+// It checks native Go r.PathValue(name) first for zero-overhead interoperability,
+// falling back to rawgo-routes context parameters when needed.
 func Param(r *http.Request, name string) string {
-	if r == nil {
+	if r == nil || name == "" {
 		return ""
 	}
 	if v := r.PathValue(name); v != "" {
 		return v
 	}
-	ctx := r.Context()
-	if rc, ok := ctx.Value(paramsRouteCtxKey).(*routeContext); ok {
-		if v, found := rc.lookup(name); found {
-			return v
-		}
-	}
-	if p, ok := ctx.Value(paramsCtxKey).(Params); ok && p != nil {
-		return p[name]
-	}
-	return ""
+	v, _ := LookupParam(r, name)
+	return v
 }
 
 // ParamInt parses a named route parameter as an int.
 func ParamInt(r *http.Request, name string) (int, error) {
-	raw := Param(r, name)
-	if raw == "" {
+	raw, ok := LookupParam(r, name)
+	if !ok || raw == "" {
 		return 0, fmt.Errorf("%w: %q", ErrParamMissing, name)
 	}
 	v, err := strconv.Atoi(raw)
@@ -186,8 +219,8 @@ func ParamInt(r *http.Request, name string) (int, error) {
 
 // ParamInt64 parses a named route parameter as an int64.
 func ParamInt64(r *http.Request, name string) (int64, error) {
-	raw := Param(r, name)
-	if raw == "" {
+	raw, ok := LookupParam(r, name)
+	if !ok || raw == "" {
 		return 0, fmt.Errorf("%w: %q", ErrParamMissing, name)
 	}
 	v, err := strconv.ParseInt(raw, 10, 64)
@@ -199,8 +232,8 @@ func ParamInt64(r *http.Request, name string) (int64, error) {
 
 // ParamUint64 parses a named route parameter as a uint64.
 func ParamUint64(r *http.Request, name string) (uint64, error) {
-	raw := Param(r, name)
-	if raw == "" {
+	raw, ok := LookupParam(r, name)
+	if !ok || raw == "" {
 		return 0, fmt.Errorf("%w: %q", ErrParamMissing, name)
 	}
 	v, err := strconv.ParseUint(raw, 10, 64)
@@ -212,8 +245,8 @@ func ParamUint64(r *http.Request, name string) (uint64, error) {
 
 // ParamBool parses a named route parameter as a bool.
 func ParamBool(r *http.Request, name string) (bool, error) {
-	raw := Param(r, name)
-	if raw == "" {
+	raw, ok := LookupParam(r, name)
+	if !ok || raw == "" {
 		return false, fmt.Errorf("%w: %q", ErrParamMissing, name)
 	}
 	v, err := strconv.ParseBool(raw)
@@ -225,8 +258,8 @@ func ParamBool(r *http.Request, name string) (bool, error) {
 
 // ParamUUID validates and returns a canonical lowercase RFC 4122 / RFC 9562 UUID parameter.
 func ParamUUID(r *http.Request, name string) (string, error) {
-	raw := Param(r, name)
-	if raw == "" {
+	raw, ok := LookupParam(r, name)
+	if !ok || raw == "" {
 		return "", fmt.Errorf("%w: %q", ErrParamMissing, name)
 	}
 	if !isUUIDString(raw) {
@@ -254,13 +287,16 @@ func isUUIDString(s string) bool {
 	return true
 }
 
-// RouteInfo describes a registered HTTP route for CLI introspection, diagnostics, and policy hooks.
+// RouteInfo describes a registered HTTP route for programmatic introspection, policy hooks, and diagnostics.
+// Calling Router.Routes() never exposes a network endpoint automatically.
 type RouteInfo struct {
+	ID          string            `json:"id"`
 	Method      string            `json:"method"`
 	Pattern     string            `json:"pattern"`
 	Name        string            `json:"name,omitempty"`
 	Domain      string            `json:"domain,omitempty"`
 	Version     string            `json:"version,omitempty"`
+	IsMount     bool              `json:"is_mount,omitempty"`
 	Constraints map[string]string `json:"constraints,omitempty"`
 	Defaults    map[string]string `json:"defaults,omitempty"`
 	Metadata    map[string]any    `json:"metadata,omitempty"`
@@ -287,9 +323,21 @@ type paramConstraint struct {
 	fn   func(string) bool
 }
 
+func (c paramConstraint) matches(val string) bool {
+	if c.fn != nil {
+		return c.fn(val)
+	}
+	if c.re != nil {
+		return c.re.MatchString(val)
+	}
+	return true
+}
+
 type domainMatcher struct {
-	raw      string
-	segments []parsedSegment
+	raw         string
+	isIPv6      bool
+	segments    []parsedSegment
+	specificity int
 }
 
 type routeEntry struct {
@@ -299,6 +347,7 @@ type routeEntry struct {
 	pattern       string
 	trailingSlash bool
 	segments      []parsedSegment
+	paramSet      map[string]struct{}
 	name          string
 	domain        string
 	domainParsed  *domainMatcher
@@ -311,50 +360,82 @@ type routeEntry struct {
 	routeMW       []Middleware
 	mwAliases     []string
 	isMount       bool
+	isMountHelper bool
+	invalid       bool
 }
 
 // Options configures an HTTP Router instance.
 type Options struct {
-	MaxBodyBytes            int64
-	EnableMethodSpoofing    bool
-	SlashPolicy             SlashPolicy
-	StrictConflictCheck     bool
-	VersionHeader           string // Header checked for route Versioning (default: "X-API-Version")
-	RecordMatchedRouteInfo  bool   // Stores RouteInfo in request context when true
-	DisableContextParams    bool   // Populates only r.SetPathValue (skipping context.Context clone) when true
-	NotFoundHandler         http.Handler
-	MethodNotAllowedHandler http.Handler
-	PanicHandler            func(w http.ResponseWriter, r *http.Request, recovered any)
+	MaxBodyBytes             int64  // Request body cap via http.MaxBytesReader (default 10 MiB unless DisableBodyLimit is true)
+	DisableBodyLimit         bool   // Disables Router-applied MaxBytesReader when the surrounding server enforces body limits
+	MaxPatternBytes          int    // Maximum route pattern byte length (default 512)
+	MaxPatternSegments       int    // Maximum path segments per route pattern (default 32)
+	MaxParamsPerRoute        int    // Maximum path + domain parameters per route (default 16)
+	MaxRequestPathBytes      int    // Maximum incoming request path byte length (default 8192 -> 414 URI Too Long)
+	EnableMethodSpoofing     bool   // Allows POST _method / X-HTTP-Method-Override -> PUT/PATCH/DELETE (default true on New())
+	SlashPolicy              SlashPolicy
+	StrictConflictCheck      bool // Deprecated no-op alias: conflict detection is now enabled by default unless AllowRouteOverwrite is true
+	AllowRouteOverwrite      bool // Permits ambiguous/duplicate route registrations instead of failing Compile/Validate with ErrRouteConflict
+	DisableAutoOptions       bool // Disables automatic 204 + Allow responses for unhandled OPTIONS requests
+	RejectEncodedSlashes     bool // Rejects %2F / %2f in request paths with 400 Bad Request
+	RejectEncodedBackslashes bool // Rejects %5C / %5c in request paths with 400 Bad Request
+	RequireValidUTF8Path     bool // Rejects invalid UTF-8 byte sequences in request paths with 400 Bad Request
+	TrustedHostPolicy        TrustedHostPolicy
+	VersionHeader            string // Header checked for route Versioning (default: "X-API-Version")
+	RecordMatchedRouteInfo   bool   // Populates MatchedRouteFromContext for all matched routes
+	DisableContextParams     bool   // Populates only r.SetPathValue (skipping context.Context clone) when true
+	DisablePanicRecovery     bool   // Propagates handler panics to caller instead of recovering
+	NotFoundHandler          http.Handler
+	MethodNotAllowedHandler  http.Handler
+	ErrorHandler             HTTPErrorHandler
+	PanicHandler             func(w http.ResponseWriter, r *http.Request, recovered any)
+	PanicRecovery            PanicRecoveryFunc
+	Observer                 func(RouteEvent)
 }
 
 // Router dispatches HTTP requests using a lock-free compiled static + segment-radix dispatch table.
-// It supports both native Go http.Handler / http.ServeMux patterns and fluent Laravel-style MVC routing.
+// Concurrent ServeHTTP calls are lock-free; route mutations compile and swap immutable snapshots atomically.
 type Router struct {
-	mu                      sync.RWMutex
-	routes                  []*routeEntry
-	named                   map[string]*routeEntry
-	duplicateNames          []string
-	patternErrors           []error
-	middlewares             []Middleware
-	mwAliases               map[string]Middleware
-	mwGroups                map[string][]Middleware
-	fallbackHandler         http.Handler
-	fallbackMW              []Middleware
-	maxBodyBytes            int64
-	enableMethodSpoofing    bool
-	slashPolicy             SlashPolicy
-	strictConflictCheck     bool
-	versionHeader           string
-	recordRouteInfo         bool
-	disableContextParams    bool
-	notFoundHandler         http.Handler
-	methodNotAllowedHandler http.Handler
-	panicHandler            func(w http.ResponseWriter, r *http.Request, recovered any)
+	mu                       sync.RWMutex
+	routes                   []*routeEntry
+	named                    map[string]*routeEntry
+	duplicateNames           []string
+	patternErrors            []error
+	middlewares              []Middleware
+	mwAliases                map[string]Middleware
+	mwGroups                 map[string][]Middleware
+	fallbackHandler          http.Handler
+	fallbackMW               []Middleware
+	maxBodyBytes             int64
+	disableBodyLimit         bool
+	maxPatternBytes          int
+	maxPatternSegments       int
+	maxParamsPerRoute        int
+	maxRequestPathBytes      int
+	enableMethodSpoofing     bool
+	slashPolicy              SlashPolicy
+	allowRouteOverwrite      bool
+	disableAutoOptions       bool
+	rejectEncodedSlashes     bool
+	rejectEncodedBackslashes bool
+	requireValidUTF8Path     bool
+	trustedHostPolicy        TrustedHostPolicy
+	versionHeader            string
+	recordRouteInfo          bool
+	disableContextParams     bool
+	disablePanicRecovery     bool
+	notFoundHandler          http.Handler
+	methodNotAllowedHandler  http.Handler
+	errorHandler             HTTPErrorHandler
+	panicRecovery            PanicRecoveryFunc
+	observer                 func(RouteEvent)
 
 	compiled atomic.Pointer[httpCompiled]
 }
 
-// New creates a new HTTP Router with sensible defaults (10 MiB max body size, HTML _method spoofing enabled).
+// New constructs an HTTP Router. With zero arguments, New enables 10 MiB request-body protection,
+// HTML form _method spoofing, automatic OPTIONS Allow discovery (without CORS), conflict checking,
+// and commitment-aware panic recovery.
 func New(opts ...Options) *Router {
 	var o Options
 	if len(opts) > 0 {
@@ -362,8 +443,20 @@ func New(opts ...Options) *Router {
 	} else {
 		o.EnableMethodSpoofing = true
 	}
-	if o.MaxBodyBytes <= 0 {
+	if !o.DisableBodyLimit && o.MaxBodyBytes <= 0 {
 		o.MaxBodyBytes = 10 << 20 // 10 MiB default
+	}
+	if o.MaxPatternBytes <= 0 {
+		o.MaxPatternBytes = DefaultMaxPatternBytes
+	}
+	if o.MaxPatternSegments <= 0 {
+		o.MaxPatternSegments = DefaultMaxPatternSegments
+	}
+	if o.MaxParamsPerRoute <= 0 {
+		o.MaxParamsPerRoute = DefaultMaxParamsPerRoute
+	}
+	if o.MaxRequestPathBytes <= 0 {
+		o.MaxRequestPathBytes = DefaultMaxRequestPathBytes
 	}
 	verHdr := strings.TrimSpace(o.VersionHeader)
 	if verHdr == "" {
@@ -371,44 +464,131 @@ func New(opts ...Options) *Router {
 	}
 	nf := o.NotFoundHandler
 	if nf == nil {
-		nf = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nf = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "404 page not found", http.StatusNotFound)
 		})
 	}
 	mna := o.MethodNotAllowedHandler
 	if mna == nil {
-		mna = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mna = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "405 method not allowed", http.StatusMethodNotAllowed)
 		})
 	}
-	ph := o.PanicHandler
-	if ph == nil {
-		ph = func(w http.ResponseWriter, r *http.Request, recovered any) {
-			http.Error(w, "500 internal server error", http.StatusInternalServerError)
+	errHandler := o.ErrorHandler
+	if errHandler == nil {
+		errHandler = defaultHTTPErrorHandler
+	}
+	var pr PanicRecoveryFunc
+	switch {
+	case o.PanicRecovery != nil:
+		pr = o.PanicRecovery
+	case o.PanicHandler != nil:
+		legacy := o.PanicHandler
+		pr = func(w http.ResponseWriter, r *http.Request, recovered any, committed bool) {
+			if !committed {
+				legacy(w, r, recovered)
+			}
+		}
+	default:
+		pr = func(w http.ResponseWriter, _ *http.Request, _ any, committed bool) {
+			if !committed {
+				http.Error(w, "500 internal server error", http.StatusInternalServerError)
+			}
 		}
 	}
-	return &Router{
-		named:                   make(map[string]*routeEntry),
-		mwAliases:               make(map[string]Middleware),
-		mwGroups:                make(map[string][]Middleware),
-		maxBodyBytes:            o.MaxBodyBytes,
-		enableMethodSpoofing:    o.EnableMethodSpoofing,
-		slashPolicy:             o.SlashPolicy,
-		strictConflictCheck:     o.StrictConflictCheck,
-		versionHeader:           verHdr,
-		recordRouteInfo:         o.RecordMatchedRouteInfo,
-		disableContextParams:    o.DisableContextParams,
-		notFoundHandler:         nf,
-		methodNotAllowedHandler: mna,
-		panicHandler:            ph,
+
+	thp := TrustedHostPolicy{
+		TrustedProxies: append([]netip.Prefix(nil), o.TrustedHostPolicy.TrustedProxies...),
+		TrustFunc:      o.TrustedHostPolicy.TrustFunc,
 	}
+
+	return &Router{
+		named:                    make(map[string]*routeEntry),
+		mwAliases:                make(map[string]Middleware),
+		mwGroups:                 make(map[string][]Middleware),
+		maxBodyBytes:             o.MaxBodyBytes,
+		disableBodyLimit:         o.DisableBodyLimit,
+		maxPatternBytes:          o.MaxPatternBytes,
+		maxPatternSegments:       o.MaxPatternSegments,
+		maxParamsPerRoute:        o.MaxParamsPerRoute,
+		maxRequestPathBytes:      o.MaxRequestPathBytes,
+		enableMethodSpoofing:     o.EnableMethodSpoofing,
+		slashPolicy:              o.SlashPolicy,
+		allowRouteOverwrite:      o.AllowRouteOverwrite,
+		disableAutoOptions:       o.DisableAutoOptions,
+		rejectEncodedSlashes:     o.RejectEncodedSlashes,
+		rejectEncodedBackslashes: o.RejectEncodedBackslashes,
+		requireValidUTF8Path:     o.RequireValidUTF8Path,
+		trustedHostPolicy:        thp,
+		versionHeader:            verHdr,
+		recordRouteInfo:          o.RecordMatchedRouteInfo,
+		disableContextParams:     o.DisableContextParams,
+		disablePanicRecovery:     o.DisablePanicRecovery,
+		notFoundHandler:          nf,
+		methodNotAllowedHandler:  mna,
+		errorHandler:             errHandler,
+		panicRecovery:            pr,
+		observer:                 o.Observer,
+	}
+}
+
+func defaultHTTPErrorHandler(w http.ResponseWriter, _ *http.Request, err error, committed bool) {
+	if err == nil || committed {
+		return
+	}
+	status := http.StatusInternalServerError
+	var sc StatusCoder
+	if errors.As(err, &sc) {
+		if code := sc.StatusCode(); code >= 400 && code <= 599 {
+			status = code
+		}
+	}
+	msg := http.StatusText(status)
+	if msg == "" {
+		msg = "error"
+	}
+	http.Error(w, msg, status)
 }
 
 func (rt *Router) invalidateCompiled() {
 	rt.compiled.Store(nil)
 }
 
-// Use appends global middlewares to the router.
+// AdaptError converts an ErrorHandlerFunc into a standard net/http.HandlerFunc using
+// Router's configured ErrorHandler and commitment tracking.
+//
+// If fn writes headers, body bytes, flushes a stream, or hijacks the connection before
+// returning a non-nil error, ErrorHandler is called with committed=true and default
+// error handling never writes duplicate headers or response envelopes.
+func (rt *Router) AdaptError(fn ErrorHandlerFunc) http.HandlerFunc {
+	if fn == nil {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotImplemented)
+		}
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if existing, ok := w.(trackedWriter); ok {
+			err := fn(existing, r)
+			if err != nil {
+				rt.errorHandler(existing, r, err, existing.core().isCommitted())
+			}
+			return
+		}
+		tw, c := acquireResponseTracker(w)
+		panicked := true
+		defer func() {
+			releaseResponseTracker(tw, c, panicked)
+		}()
+		err := fn(tw, r)
+		panicked = false
+		if err != nil {
+			rt.errorHandler(tw, r, err, c.isCommitted())
+		}
+	}
+}
+
+// Use appends global middlewares executed around every request (including 404, 405,
+// automatic OPTIONS, redirects, mounts, and matched routes).
 func (rt *Router) Use(mw ...Middleware) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -416,8 +596,7 @@ func (rt *Router) Use(mw ...Middleware) {
 	rt.invalidateCompiled()
 }
 
-// AliasMiddleware registers a named middleware alias (e.g., "auth", "verified", "csrf")
-// that can be referenced by RouteBuilder.Middleware("auth") or Group.WithMiddleware("auth").
+// AliasMiddleware registers a named middleware alias (e.g., "auth", "csrf").
 func (rt *Router) AliasMiddleware(name string, mw Middleware) {
 	clean := strings.TrimSpace(name)
 	if clean == "" || mw == nil {
@@ -479,12 +658,21 @@ func (rt *Router) resolveMiddlewareLocked(names []string) ([]Middleware, error) 
 
 // Handle registers a route for method and pattern using a standard http.Handler.
 func (rt *Router) Handle(method, pattern string, handler http.Handler, mw ...Middleware) *RouteBuilder {
-	return rt.registerFull(method, pattern, "", "", handler, nil, mw, nil, false)
+	return rt.registerFull(method, pattern, "", "", handler, nil, mw, nil, false, false)
 }
 
 // HandleFunc registers an http.HandlerFunc for method and pattern.
 func (rt *Router) HandleFunc(method, pattern string, fn http.HandlerFunc, mw ...Middleware) *RouteBuilder {
-	return rt.registerFull(method, pattern, "", "", fn, nil, mw, nil, false)
+	var h http.Handler
+	if fn != nil {
+		h = fn
+	}
+	return rt.registerFull(method, pattern, "", "", h, nil, mw, nil, false, false)
+}
+
+// HandleErr registers an ErrorHandlerFunc for method and pattern.
+func (rt *Router) HandleErr(method, pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return rt.HandleFunc(method, pattern, rt.AdaptError(fn), mw...)
 }
 
 // Get registers a GET route.
@@ -492,9 +680,19 @@ func (rt *Router) Get(pattern string, fn http.HandlerFunc, mw ...Middleware) *Ro
 	return rt.HandleFunc(http.MethodGet, pattern, fn, mw...)
 }
 
+// GetErr registers an error-returning GET route.
+func (rt *Router) GetErr(pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return rt.HandleErr(http.MethodGet, pattern, fn, mw...)
+}
+
 // Post registers a POST route.
 func (rt *Router) Post(pattern string, fn http.HandlerFunc, mw ...Middleware) *RouteBuilder {
 	return rt.HandleFunc(http.MethodPost, pattern, fn, mw...)
+}
+
+// PostErr registers an error-returning POST route.
+func (rt *Router) PostErr(pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return rt.HandleErr(http.MethodPost, pattern, fn, mw...)
 }
 
 // Put registers a PUT route.
@@ -502,9 +700,19 @@ func (rt *Router) Put(pattern string, fn http.HandlerFunc, mw ...Middleware) *Ro
 	return rt.HandleFunc(http.MethodPut, pattern, fn, mw...)
 }
 
+// PutErr registers an error-returning PUT route.
+func (rt *Router) PutErr(pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return rt.HandleErr(http.MethodPut, pattern, fn, mw...)
+}
+
 // Patch registers a PATCH route.
 func (rt *Router) Patch(pattern string, fn http.HandlerFunc, mw ...Middleware) *RouteBuilder {
 	return rt.HandleFunc(http.MethodPatch, pattern, fn, mw...)
+}
+
+// PatchErr registers an error-returning PATCH route.
+func (rt *Router) PatchErr(pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return rt.HandleErr(http.MethodPatch, pattern, fn, mw...)
 }
 
 // Delete registers a DELETE route.
@@ -512,23 +720,33 @@ func (rt *Router) Delete(pattern string, fn http.HandlerFunc, mw ...Middleware) 
 	return rt.HandleFunc(http.MethodDelete, pattern, fn, mw...)
 }
 
+// DeleteErr registers an error-returning DELETE route.
+func (rt *Router) DeleteErr(pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return rt.HandleErr(http.MethodDelete, pattern, fn, mw...)
+}
+
 // Head registers an explicit HEAD route.
 func (rt *Router) Head(pattern string, fn http.HandlerFunc, mw ...Middleware) *RouteBuilder {
 	return rt.HandleFunc(http.MethodHead, pattern, fn, mw...)
 }
 
-// Options registers an OPTIONS route.
+// Options registers an explicit OPTIONS route.
 func (rt *Router) Options(pattern string, fn http.HandlerFunc, mw ...Middleware) *RouteBuilder {
 	return rt.HandleFunc(http.MethodOptions, pattern, fn, mw...)
 }
 
 // Match registers the same handler across an explicit list of HTTP methods.
 func (rt *Router) Match(methods []string, pattern string, fn http.HandlerFunc, mw ...Middleware) []*RouteBuilder {
+	if len(methods) == 0 {
+		rt.mu.Lock()
+		rt.patternErrors = append(rt.patternErrors, fmt.Errorf("%w: Match requires at least one HTTP method for %q", ErrInvalidMethod, pattern))
+		rt.invalidateCompiled()
+		rt.mu.Unlock()
+		return nil
+	}
 	out := make([]*RouteBuilder, 0, len(methods))
 	for _, m := range methods {
-		if trimmed := strings.TrimSpace(m); trimmed != "" {
-			out = append(out, rt.HandleFunc(trimmed, pattern, fn, mw...))
-		}
+		out = append(out, rt.HandleFunc(m, pattern, fn, mw...))
 	}
 	return out
 }
@@ -548,15 +766,12 @@ var allStandardHTTPMethods = []string{
 	http.MethodOptions,
 }
 
-// Redirect registers a safe redirect route (default 302 Found if status invalid).
+// Redirect registers a safe local redirect route (default 302 Found if status is outside 300..399).
+// Incoming query parameters are preserved when destination has no query string of its own.
+// For 307 and 308 status codes, Redirect registers across all standard HTTP methods so non-GET
+// methods preserve their verb; for 301/302/303, Redirect registers GET (and HEAD via fallback).
 func (rt *Router) Redirect(fromPattern, destination string, status int, mw ...Middleware) *RouteBuilder {
-	if status < 300 || status > 399 {
-		status = http.StatusFound
-	}
-	safeDest := sanitizeRedirectTarget(destination)
-	return rt.Get(fromPattern, func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, safeDest, status)
-	}, mw...)
+	return rt.Group("").Redirect(fromPattern, destination, status, mw...)
 }
 
 // PermanentRedirect registers a permanent 301 Moved Permanently redirect route.
@@ -564,29 +779,13 @@ func (rt *Router) PermanentRedirect(fromPattern, destination string, mw ...Middl
 	return rt.Redirect(fromPattern, destination, http.StatusMovedPermanently, mw...)
 }
 
-func sanitizeRedirectTarget(dest string) string {
-	trimmed := strings.TrimSpace(dest)
-	trimmed = strings.Map(func(r rune) rune {
-		if r == '\r' || r == '\n' || r == 0 {
-			return -1
-		}
-		return r
-	}, trimmed)
-	if trimmed == "" {
-		return "/"
-	}
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "vbscript:") {
-		return "/"
-	}
-	if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, `/\`) {
-		return "/"
-	}
-	return trimmed
+// TemporaryRedirect registers a method-preserving 307 Temporary Redirect route across standard HTTP methods.
+func (rt *Router) TemporaryRedirect(fromPattern, destination string, mw ...Middleware) *RouteBuilder {
+	return rt.Redirect(fromPattern, destination, http.StatusTemporaryRedirect, mw...)
 }
 
-// Fallback registers a catch-all fallback HTTP handler invoked when no route matches
-// (unlike NotFoundHandler, Fallback executes with optional route-specific middlewares).
+// Fallback registers a catch-all HTTP handler invoked when no route matches and no other HTTP
+// method matches the path (405 still takes precedence over Fallback).
 func (rt *Router) Fallback(fn http.HandlerFunc, mw ...Middleware) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -596,54 +795,33 @@ func (rt *Router) Fallback(fn http.HandlerFunc, mw ...Middleware) {
 }
 
 // Mount attaches a sub-handler (e.g. static server, sub-router, or http.ServeMux) under prefix,
-// preserving the full r.URL.Path.
+// forwarding all valid HTTP methods (including custom WebDAV/RPC methods), preserving r.URL.Path
+// and r.URL.RawPath, and recording prefix via MountPrefixFromContext.
 func (rt *Router) Mount(prefix string, handler http.Handler, mw ...Middleware) {
-	clean := normalizePattern(prefix)
-	wildcard := clean + "/*filepath"
-	if clean == "/" {
-		wildcard = "/*filepath"
-	}
-	for _, m := range allStandardHTTPMethods {
-		if clean != "/" {
-			rt.registerFull(m, clean, "", "", handler, nil, mw, nil, true)
-		}
-		rt.registerFull(m, wildcard, "", "", handler, nil, mw, nil, true)
-	}
+	rt.Group("").Mount(prefix, handler, mw...)
 }
 
-// MountStrip attaches handler under prefix and strips prefix from r.URL.Path before delegating,
-// making it natural to mount a standard net/http.ServeMux that registers relative routes.
+// MountStrip attaches handler under prefix and strips prefix on a segment boundary before delegating,
+// preserving r.URL.RawPath (without double-decoding), normalizing exact prefix hits to "/",
+// preserving r.URL.RawQuery, and recording prefix via MountPrefixFromContext.
 func (rt *Router) MountStrip(prefix string, handler http.Handler, mw ...Middleware) {
-	clean := normalizePattern(prefix)
-	if clean == "/" {
-		rt.Mount("/", handler, mw...)
-		return
-	}
-	stripped := http.StripPrefix(clean, handler)
-	rt.Mount(clean, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == clean {
-			r2 := r.Clone(r.Context())
-			r2.URL.Path = "/"
-			handler.ServeHTTP(w, r2)
-			return
-		}
-		stripped.ServeHTTP(w, r)
-	}), mw...)
+	rt.Group("").MountStrip(prefix, handler, mw...)
 }
 
-// RegisterOnMux mounts this Router onto an existing standard library *http.ServeMux under prefix
-// (use "/" to handle the entire mux subtree).
+// RegisterOnMux mounts this Router onto a standard library *http.ServeMux under prefix
+// (use "/" to handle the entire mux subtree; non-root prefixes strip prefix cleanly before routing).
 func (rt *Router) RegisterOnMux(mux *http.ServeMux, prefix string) {
 	if mux == nil {
 		return
 	}
-	clean := normalizePattern(prefix)
+	clean := normalizeMountPrefix(prefix)
 	if clean == "/" {
 		mux.Handle("/", rt)
 		return
 	}
-	mux.Handle(clean, rt)
-	mux.Handle(clean+"/", rt)
+	stripped := StripPrefixHandler(clean, rt)
+	mux.Handle(clean, stripped)
+	mux.Handle(clean+"/", stripped)
 }
 
 func (rt *Router) registerFull(
@@ -653,6 +831,7 @@ func (rt *Router) registerFull(
 	routeMW []Middleware,
 	mwAliases []string,
 	isMount bool,
+	isMountHelper bool,
 ) *RouteBuilder {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -663,20 +842,32 @@ func (rt *Router) registerFull(
 		})
 	}
 
-	rawTrimmed := strings.TrimSpace(pattern)
-	hasTrailing := len(rawTrimmed) > 1 && strings.HasSuffix(rawTrimmed, "/")
-	normPattern := normalizePattern(rawTrimmed)
+	invalid := false
+	cleanMethod := strings.ToUpper(strings.TrimSpace(method))
+	if isMount && cleanMethod == methodMountAny {
+		// Allowed internal wildcard method for Mount / MountStrip.
+	} else if !isValidHTTPMethod(cleanMethod) {
+		invalid = true
+		rt.patternErrors = append(rt.patternErrors, fmt.Errorf("%w: %q", ErrInvalidMethod, method))
+	}
 
-	segs, inlineConstraints, err := parsePatternSegments(normPattern)
+	normPattern, hasTrailing, segs, inlineConstraints, paramSet, err := parseAndValidateHTTPPattern(
+		pattern,
+		rt.maxPatternBytes,
+		rt.maxPatternSegments,
+		rt.maxParamsPerRoute,
+	)
 	if err != nil {
-		rt.patternErrors = append(rt.patternErrors, fmt.Errorf("%s %s: %w", method, pattern, err))
+		invalid = true
+		rt.patternErrors = append(rt.patternErrors, fmt.Errorf("%s %s: %w", cleanMethod, pattern, err))
 	}
 
 	constraints := make(map[string]paramConstraint, len(inlineConstraints))
 	for k, expr := range inlineConstraints {
 		re, rerr := compileAnchoredRegex(expr)
 		if rerr != nil {
-			rt.patternErrors = append(rt.patternErrors, fmt.Errorf("%s %s param %q: %w", method, pattern, k, rerr))
+			invalid = true
+			rt.patternErrors = append(rt.patternErrors, fmt.Errorf("%s %s param %q: %w", cleanMethod, pattern, k, rerr))
 			continue
 		}
 		constraints[k] = paramConstraint{expr: expr, re: re}
@@ -685,19 +876,23 @@ func (rt *Router) registerFull(
 	var domMatcher *domainMatcher
 	cleanDomain := strings.ToLower(strings.TrimSpace(domain))
 	if cleanDomain != "" {
-		domMatcher, err = parseDomainPattern(cleanDomain)
+		domMatcher, err = parseDomainPattern(cleanDomain, paramSet, rt.maxParamsPerRoute)
 		if err != nil {
+			invalid = true
 			rt.patternErrors = append(rt.patternErrors, fmt.Errorf("domain %q: %w", domain, err))
+		} else {
+			cleanDomain = domMatcher.raw
 		}
 	}
 
 	entry := &routeEntry{
 		id:            len(rt.routes) + 1,
-		method:        strings.ToUpper(strings.TrimSpace(method)),
-		rawPattern:    rawTrimmed,
+		method:        cleanMethod,
+		rawPattern:    strings.TrimSpace(pattern),
 		pattern:       normPattern,
 		trailingSlash: hasTrailing,
 		segments:      segs,
+		paramSet:      paramSet,
 		domain:        cleanDomain,
 		domainParsed:  domMatcher,
 		version:       strings.TrimSpace(version),
@@ -707,6 +902,8 @@ func (rt *Router) registerFull(
 		routeMW:       append([]Middleware(nil), routeMW...),
 		mwAliases:     append([]string(nil), mwAliases...),
 		isMount:       isMount,
+		isMountHelper: isMountHelper,
+		invalid:       invalid,
 	}
 	rt.routes = append(rt.routes, entry)
 	rt.invalidateCompiled()
@@ -720,7 +917,7 @@ type RouteBuilder struct {
 	namePrefix string
 }
 
-// Name assigns a route name for reverse URL generation via Router.URL.
+// Name assigns a stable route name for reverse URL generation via Router.URL / URLQuery / URLHost.
 func (rb *RouteBuilder) Name(name string) *RouteBuilder {
 	clean := strings.TrimSpace(name)
 	if clean != "" && rb.namePrefix != "" {
@@ -763,7 +960,9 @@ func (rb *RouteBuilder) Where(param, regexExpr string) *RouteBuilder {
 	defer rb.router.mu.Unlock()
 	re, err := compileAnchoredRegex(regexExpr)
 	if err != nil {
+		rb.entry.invalid = true
 		rb.router.patternErrors = append(rb.router.patternErrors, fmt.Errorf("route %s Where(%q, %q): %w", rb.entry.pattern, param, regexExpr, err))
+		rb.router.invalidateCompiled()
 		return rb
 	}
 	if rb.entry.constraints == nil {
@@ -774,10 +973,16 @@ func (rb *RouteBuilder) Where(param, regexExpr string) *RouteBuilder {
 	return rb
 }
 
-// WhereFunc constrains a route parameter using a fast custom Go predicate function.
+// WhereFunc constrains a route parameter using a custom Go predicate function.
 func (rb *RouteBuilder) WhereFunc(param, label string, fn func(string) bool) *RouteBuilder {
 	rb.router.mu.Lock()
 	defer rb.router.mu.Unlock()
+	if fn == nil {
+		rb.entry.invalid = true
+		rb.router.patternErrors = append(rb.router.patternErrors, fmt.Errorf("route %s WhereFunc(%q): nil predicate", rb.entry.pattern, param))
+		rb.router.invalidateCompiled()
+		return rb
+	}
 	if rb.entry.constraints == nil {
 		rb.entry.constraints = make(map[string]paramConstraint)
 	}
@@ -845,7 +1050,7 @@ func (rb *RouteBuilder) WhereUUID(params ...string) *RouteBuilder {
 	return rb
 }
 
-// WhereIn constrains param to a fixed set of allowed literal values.
+// WhereIn constrains param to a non-empty set of allowed literal values.
 func (rb *RouteBuilder) WhereIn(param string, allowed ...string) *RouteBuilder {
 	set := make(map[string]struct{}, len(allowed))
 	cleaned := make([]string, 0, len(allowed))
@@ -857,6 +1062,12 @@ func (rb *RouteBuilder) WhereIn(param string, allowed ...string) *RouteBuilder {
 	}
 	rb.router.mu.Lock()
 	defer rb.router.mu.Unlock()
+	if len(cleaned) == 0 {
+		rb.entry.invalid = true
+		rb.router.patternErrors = append(rb.router.patternErrors, fmt.Errorf("route %s WhereIn(%q): empty allowed set", rb.entry.pattern, param))
+		rb.router.invalidateCompiled()
+		return rb
+	}
 	if rb.entry.constraints == nil {
 		rb.entry.constraints = make(map[string]paramConstraint)
 	}
@@ -871,21 +1082,32 @@ func (rb *RouteBuilder) WhereIn(param string, allowed ...string) *RouteBuilder {
 	return rb
 }
 
-// Domain restricts this route to requests matching domainPattern (e.g., "api.example.com" or "{tenant}.example.com").
+// Domain restricts this route to requests matching domainPattern (e.g., "api.example.com", "{tenant}.example.com", or "[::1]").
 func (rb *RouteBuilder) Domain(domainPattern string) *RouteBuilder {
 	clean := strings.ToLower(strings.TrimSpace(domainPattern))
 	rb.router.mu.Lock()
 	defer rb.router.mu.Unlock()
-	rb.entry.domain = clean
 	if clean == "" {
+		rb.entry.domain = ""
 		rb.entry.domainParsed = nil
-	} else {
-		dm, err := parseDomainPattern(clean)
-		if err != nil {
-			rb.router.patternErrors = append(rb.router.patternErrors, fmt.Errorf("route %s domain %q: %w", rb.entry.pattern, domainPattern, err))
-		} else {
-			rb.entry.domainParsed = dm
+		rb.router.invalidateCompiled()
+		return rb
+	}
+	// Copy path-only param set before validating domain params.
+	pathParams := make(map[string]struct{}, len(rb.entry.segments))
+	for _, seg := range rb.entry.segments {
+		if seg.kind != segStatic {
+			pathParams[seg.paramName] = struct{}{}
 		}
+	}
+	dm, err := parseDomainPattern(clean, pathParams, rb.router.maxParamsPerRoute)
+	if err != nil {
+		rb.entry.invalid = true
+		rb.router.patternErrors = append(rb.router.patternErrors, fmt.Errorf("route %s domain %q: %w", rb.entry.pattern, domainPattern, err))
+	} else {
+		rb.entry.domain = dm.raw
+		rb.entry.domainParsed = dm
+		rb.entry.paramSet = pathParams
 	}
 	rb.router.invalidateCompiled()
 	return rb
@@ -912,7 +1134,7 @@ func (rb *RouteBuilder) Defaults(key, value string) *RouteBuilder {
 	return rb
 }
 
-// Meta attaches arbitrary structured metadata to the route for CLI inspection, policy hooks, or OpenAPI generation.
+// Meta attaches structured metadata to the route for programmatic inspection or policy middleware.
 func (rb *RouteBuilder) Meta(key string, value any) *RouteBuilder {
 	rb.router.mu.Lock()
 	defer rb.router.mu.Unlock()
@@ -967,6 +1189,7 @@ func isAlphaNumASCII(s string) bool {
 type Group struct {
 	router      *Router
 	prefix      string
+	prefixErr   error
 	namePrefix  string
 	domain      string
 	version     string
@@ -976,9 +1199,17 @@ type Group struct {
 
 // Group creates a route group under prefix with optional group-scoped middlewares.
 func (rt *Router) Group(prefix string, mw ...Middleware) *Group {
+	clean, err := validateGroupPrefix(prefix)
+	if err != nil {
+		rt.mu.Lock()
+		rt.patternErrors = append(rt.patternErrors, fmt.Errorf("group %q: %w", prefix, err))
+		rt.invalidateCompiled()
+		rt.mu.Unlock()
+	}
 	return &Group{
 		router:      rt,
-		prefix:      normalizeGroupPrefix(prefix),
+		prefix:      clean,
+		prefixErr:   err,
 		middlewares: append([]Middleware(nil), mw...),
 	}
 }
@@ -1011,6 +1242,7 @@ func (g *Group) clone() *Group {
 	return &Group{
 		router:      g.router,
 		prefix:      g.prefix,
+		prefixErr:   g.prefixErr,
 		namePrefix:  g.namePrefix,
 		domain:      g.domain,
 		version:     g.version,
@@ -1056,29 +1288,62 @@ func (g *Group) NamePrefix(prefix string) *Group {
 // Group creates a nested sub-group inheriting parent prefix, middlewares, aliases, domain, version, and name prefix.
 func (g *Group) Group(prefix string, mw ...Middleware) *Group {
 	child := g.clone()
-	child.prefix = joinGroupPatterns(g.prefix, prefix)
+	subClean, err := validateGroupPrefix(prefix)
+	if err != nil {
+		g.router.mu.Lock()
+		g.router.patternErrors = append(g.router.patternErrors, fmt.Errorf("group %q: %w", prefix, err))
+		g.router.invalidateCompiled()
+		g.router.mu.Unlock()
+		child.prefixErr = err
+	} else if subClean != "" {
+		child.prefix = g.prefix + subClean
+	}
 	child.middlewares = append(child.middlewares, mw...)
 	return child
 }
 
-func (g *Group) register(method, pattern string, handler http.Handler, mw []Middleware, isMount bool) *RouteBuilder {
-	fullPattern := joinGroupPatterns(g.prefix, pattern)
-	rb := g.router.registerFull(method, fullPattern, g.domain, g.version, handler, g.middlewares, mw, g.mwAliases, isMount)
-	if g.namePrefix != "" {
-		// Store namePrefix on builder helper if Name() is called later? Wait: RouteBuilder needs group namePrefix!
+func (g *Group) register(method, pattern string, handler http.Handler, mw []Middleware, isMount, isMountHelper bool) *RouteBuilder {
+	fullPattern, err := joinValidatedGroupPattern(g.prefix, pattern)
+	if err != nil {
+		g.router.mu.Lock()
+		g.router.patternErrors = append(g.router.patternErrors, fmt.Errorf("%s %s: %w", method, pattern, err))
+		g.router.invalidateCompiled()
+		g.router.mu.Unlock()
+		// Still return a RouteBuilder backed by an invalid entry so fluent .Name/.Where calls never nil-panic.
+		rb := g.router.registerFull(method, "/__invalid__", g.domain, g.version, handler, g.middlewares, mw, g.mwAliases, isMount, isMountHelper)
+		rb.router.mu.Lock()
+		rb.entry.invalid = true
+		rb.router.mu.Unlock()
 		rb.namePrefix = g.namePrefix
+		return rb
 	}
+	rb := g.router.registerFull(method, fullPattern, g.domain, g.version, handler, g.middlewares, mw, g.mwAliases, isMount, isMountHelper)
+	if g.prefixErr != nil {
+		g.router.mu.Lock()
+		rb.entry.invalid = true
+		g.router.mu.Unlock()
+	}
+	rb.namePrefix = g.namePrefix
 	return rb
 }
 
 // Handle registers an http.Handler on the group.
 func (g *Group) Handle(method, pattern string, handler http.Handler, mw ...Middleware) *RouteBuilder {
-	return g.register(method, pattern, handler, mw, false)
+	return g.register(method, pattern, handler, mw, false, false)
 }
 
 // HandleFunc registers an http.HandlerFunc on the group.
 func (g *Group) HandleFunc(method, pattern string, fn http.HandlerFunc, mw ...Middleware) *RouteBuilder {
-	return g.register(method, pattern, fn, mw, false)
+	var h http.Handler
+	if fn != nil {
+		h = fn
+	}
+	return g.register(method, pattern, h, mw, false, false)
+}
+
+// HandleErr registers an ErrorHandlerFunc on the group.
+func (g *Group) HandleErr(method, pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return g.HandleFunc(method, pattern, g.router.AdaptError(fn), mw...)
 }
 
 // Get registers a GET route on the group.
@@ -1086,9 +1351,19 @@ func (g *Group) Get(pattern string, fn http.HandlerFunc, mw ...Middleware) *Rout
 	return g.HandleFunc(http.MethodGet, pattern, fn, mw...)
 }
 
+// GetErr registers an error-returning GET route on the group.
+func (g *Group) GetErr(pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return g.HandleErr(http.MethodGet, pattern, fn, mw...)
+}
+
 // Post registers a POST route on the group.
 func (g *Group) Post(pattern string, fn http.HandlerFunc, mw ...Middleware) *RouteBuilder {
 	return g.HandleFunc(http.MethodPost, pattern, fn, mw...)
+}
+
+// PostErr registers an error-returning POST route on the group.
+func (g *Group) PostErr(pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return g.HandleErr(http.MethodPost, pattern, fn, mw...)
 }
 
 // Put registers a PUT route on the group.
@@ -1096,14 +1371,29 @@ func (g *Group) Put(pattern string, fn http.HandlerFunc, mw ...Middleware) *Rout
 	return g.HandleFunc(http.MethodPut, pattern, fn, mw...)
 }
 
+// PutErr registers an error-returning PUT route on the group.
+func (g *Group) PutErr(pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return g.HandleErr(http.MethodPut, pattern, fn, mw...)
+}
+
 // Patch registers a PATCH route on the group.
 func (g *Group) Patch(pattern string, fn http.HandlerFunc, mw ...Middleware) *RouteBuilder {
 	return g.HandleFunc(http.MethodPatch, pattern, fn, mw...)
 }
 
+// PatchErr registers an error-returning PATCH route on the group.
+func (g *Group) PatchErr(pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return g.HandleErr(http.MethodPatch, pattern, fn, mw...)
+}
+
 // Delete registers a DELETE route on the group.
 func (g *Group) Delete(pattern string, fn http.HandlerFunc, mw ...Middleware) *RouteBuilder {
 	return g.HandleFunc(http.MethodDelete, pattern, fn, mw...)
+}
+
+// DeleteErr registers an error-returning DELETE route on the group.
+func (g *Group) DeleteErr(pattern string, fn ErrorHandlerFunc, mw ...Middleware) *RouteBuilder {
+	return g.HandleErr(http.MethodDelete, pattern, fn, mw...)
 }
 
 // Head registers a HEAD route on the group.
@@ -1118,11 +1408,16 @@ func (g *Group) Options(pattern string, fn http.HandlerFunc, mw ...Middleware) *
 
 // Match registers fn for each HTTP method in methods on the group.
 func (g *Group) Match(methods []string, pattern string, fn http.HandlerFunc, mw ...Middleware) []*RouteBuilder {
+	if len(methods) == 0 {
+		g.router.mu.Lock()
+		g.router.patternErrors = append(g.router.patternErrors, fmt.Errorf("%w: Match requires at least one HTTP method for %q", ErrInvalidMethod, pattern))
+		g.router.invalidateCompiled()
+		g.router.mu.Unlock()
+		return nil
+	}
 	out := make([]*RouteBuilder, 0, len(methods))
 	for _, m := range methods {
-		if trimmed := strings.TrimSpace(m); trimmed != "" {
-			out = append(out, g.HandleFunc(trimmed, pattern, fn, mw...))
-		}
+		out = append(out, g.HandleFunc(m, pattern, fn, mw...))
 	}
 	return out
 }
@@ -1132,15 +1427,27 @@ func (g *Group) Any(pattern string, fn http.HandlerFunc, mw ...Middleware) []*Ro
 	return g.Match(allStandardHTTPMethods, pattern, fn, mw...)
 }
 
-// Redirect registers a safe HTTP redirect within the group.
+// Redirect registers a safe local HTTP redirect within the group, preserving query strings
+// when destination has none and preserving HTTP verbs on 307/308 redirects.
 func (g *Group) Redirect(fromPattern, destination string, status int, mw ...Middleware) *RouteBuilder {
 	if status < 300 || status > 399 {
 		status = http.StatusFound
 	}
 	safeDest := sanitizeRedirectTarget(destination)
-	return g.Get(fromPattern, func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, safeDest, status)
-	}, mw...)
+	redirFn := func(w http.ResponseWriter, r *http.Request) {
+		target := safeDest
+		if r != nil && r.URL != nil {
+			target = appendQueryIfMissing(safeDest, r.URL.RawQuery)
+		}
+		http.Redirect(w, r, target, status)
+	}
+	if status == http.StatusTemporaryRedirect || status == http.StatusPermanentRedirect {
+		builders := g.Any(fromPattern, redirFn, mw...)
+		if len(builders) > 0 {
+			return builders[0]
+		}
+	}
+	return g.Get(fromPattern, redirFn, mw...)
 }
 
 // PermanentRedirect registers a 301 redirect within the group.
@@ -1148,41 +1455,69 @@ func (g *Group) PermanentRedirect(fromPattern, destination string, mw ...Middlew
 	return g.Redirect(fromPattern, destination, http.StatusMovedPermanently, mw...)
 }
 
-// Mount attaches a sub-handler under the group's prefix + subPrefix.
-func (g *Group) Mount(subPrefix string, handler http.Handler, mw ...Middleware) {
-	clean := joinGroupPatterns(g.prefix, subPrefix)
-	wildcard := clean + "/*filepath"
-	if clean == "/" {
-		wildcard = "/*filepath"
-	}
-	for _, m := range allStandardHTTPMethods {
-		if clean != "/" {
-			g.router.registerFull(m, clean, g.domain, g.version, handler, g.middlewares, mw, g.mwAliases, true)
-		}
-		g.router.registerFull(m, wildcard, g.domain, g.version, handler, g.middlewares, mw, g.mwAliases, true)
-	}
+// TemporaryRedirect registers a method-preserving 307 redirect within the group.
+func (g *Group) TemporaryRedirect(fromPattern, destination string, mw ...Middleware) *RouteBuilder {
+	return g.Redirect(fromPattern, destination, http.StatusTemporaryRedirect, mw...)
 }
 
-// MountStrip attaches handler under the group's prefix + subPrefix and strips that full prefix before delegating.
+// Mount attaches a sub-handler under the group's prefix + subPrefix across all HTTP methods
+// (including custom methods), preserving r.URL.Path and r.URL.RawPath and recording MountPrefixFromContext.
+func (g *Group) Mount(subPrefix string, handler http.Handler, mw ...Middleware) {
+	if handler == nil {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotImplemented)
+		})
+	}
+	fullPrefix, err := joinValidatedGroupPattern(g.prefix, subPrefix)
+	if err != nil {
+		g.router.mu.Lock()
+		g.router.patternErrors = append(g.router.patternErrors, fmt.Errorf("Mount %q: %w", subPrefix, err))
+		g.router.invalidateCompiled()
+		g.router.mu.Unlock()
+		return
+	}
+	clean := normalizeMountPrefix(fullPrefix)
+	mounted := handler
+	if clean != "/" {
+		mounted = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler.ServeHTTP(w, withMountPrefix(r, clean))
+		})
+	}
+	if clean == "/" {
+		g.router.registerFull(methodMountAny, "/*__mount_rest__", g.domain, g.version, mounted, g.middlewares, mw, g.mwAliases, true, false)
+		return
+	}
+	g.router.registerFull(methodMountAny, clean, g.domain, g.version, mounted, g.middlewares, mw, g.mwAliases, true, false)
+	g.router.registerFull(methodMountAny, clean+"/*__mount_rest__", g.domain, g.version, mounted, g.middlewares, mw, g.mwAliases, true, true)
+}
+
+// MountStrip attaches handler under the group's prefix + subPrefix and strips that full prefix
+// on a segment boundary before delegating, preserving r.URL.RawPath, r.URL.RawQuery, and MountPrefixFromContext.
 func (g *Group) MountStrip(subPrefix string, handler http.Handler, mw ...Middleware) {
-	clean := joinGroupPatterns(g.prefix, subPrefix)
+	if handler == nil {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotImplemented)
+		})
+	}
+	fullPrefix, err := joinValidatedGroupPattern(g.prefix, subPrefix)
+	if err != nil {
+		g.router.mu.Lock()
+		g.router.patternErrors = append(g.router.patternErrors, fmt.Errorf("MountStrip %q: %w", subPrefix, err))
+		g.router.invalidateCompiled()
+		g.router.mu.Unlock()
+		return
+	}
+	clean := normalizeMountPrefix(fullPrefix)
 	if clean == "/" {
 		g.Mount("/", handler, mw...)
 		return
 	}
-	stripped := http.StripPrefix(clean, handler)
-	g.Mount(subPrefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == clean {
-			r2 := r.Clone(r.Context())
-			r2.URL.Path = "/"
-			handler.ServeHTTP(w, r2)
-			return
-		}
-		stripped.ServeHTTP(w, r)
-	}), mw...)
+	stripped := StripPrefixHandler(clean, handler)
+	g.router.registerFull(methodMountAny, clean, g.domain, g.version, stripped, g.middlewares, mw, g.mwAliases, true, false)
+	g.router.registerFull(methodMountAny, clean+"/*__mount_rest__", g.domain, g.version, stripped, g.middlewares, mw, g.mwAliases, true, true)
 }
 
-// ResourceController defines the 7 Laravel-style RESTful HTML/web resource actions.
+// ResourceController defines the 7 RESTful HTML/web resource actions.
 type ResourceController interface {
 	Index(w http.ResponseWriter, r *http.Request)
 	Create(w http.ResponseWriter, r *http.Request)
@@ -1246,16 +1581,16 @@ func callOrNotImplemented(fn http.HandlerFunc, w http.ResponseWriter, r *http.Re
 
 // ResourceOptions customizes Resource and APIResource route registration.
 type ResourceOptions struct {
-	Only            []string          // Restrict to specific actions: "index", "create", "store", "show", "edit", "update", "destroy"
-	Except          []string          // Exclude specific actions
-	ParamName       string            // Override singular route parameter name (default: singularized resource name)
-	Names           map[string]string // Override generated route names per action
-	Middleware      []Middleware      // Extra middlewares for all generated resource routes
-	MiddlewareNames []string          // Extra middleware aliases/groups for all generated resource routes
-	Where           map[string]string // Regex constraints applied to resource parameters
+	Only            []string
+	Except          []string
+	ParamName       string
+	Names           map[string]string
+	Middleware      []Middleware
+	MiddlewareNames []string
+	Where           map[string]string
 }
 
-// Resource registers standard Laravel-style RESTful routes (index, create, store, show, edit, update, destroy).
+// Resource registers standard RESTful routes (index, create, store, show, edit, update, destroy).
 func (rt *Router) Resource(name string, ctrl ResourceController, opts ...ResourceOptions) []*RouteBuilder {
 	return rt.Group("").Resource(name, ctrl, opts...)
 }
@@ -1440,12 +1775,12 @@ func (cg *ControllerGroup) Delete(pattern, action string, mw ...Middleware) *Rou
 	return cg.group.Delete(pattern, cg.resolve(action), mw...).Meta("action", action)
 }
 
-// URL builds a path from a named route and even-length key/value pairs:
+// URL builds an escaped relative URL path from a named route and even-length key/value pairs:
 //
 //	rt.URL("incidents.show", "projectID", "42", "incidentID", "9")
 func (rt *Router) URL(name string, keyValues ...string) (string, error) {
 	if len(keyValues)%2 != 0 {
-		return "", errors.New("router: URL keyValues must have even length")
+		return "", fmt.Errorf("%w: URL keyValues must have even length", ErrParamMissing)
 	}
 	params := make(map[string]string, len(keyValues)/2)
 	for i := 0; i < len(keyValues); i += 2 {
@@ -1463,20 +1798,98 @@ func (rt *Router) MustURL(name string, keyValues ...string) string {
 	return u
 }
 
-// URLQuery builds a URL path (and optional query string) from a named route, parameter map, and query values.
+// URLQuery builds an escaped relative URL path (and optional query string) from a named route,
+// validating required path parameters, regex/predicate constraints, and dot-segment safety.
 func (rt *Router) URLQuery(name string, params map[string]string, query url.Values) (string, error) {
 	rt.mu.RLock()
 	entry, ok := rt.named[name]
 	if !ok {
 		rt.mu.RUnlock()
-		return "", fmt.Errorf("router: named route %q not found", name)
+		return "", fmt.Errorf("%w: %q", ErrRouteNotFound, name)
 	}
 	segs := entry.segments
 	defaults := entry.defaults
 	constraints := entry.constraints
-	trailing := entry.trailingSlash && rt.slashPolicy == SlashStrict
+	trailing := entry.trailingSlash && (rt.slashPolicy == SlashStrict || rt.slashPolicy == SlashRedirect)
 	rt.mu.RUnlock()
 
+	return buildRoutePathAndQuery(name, segs, defaults, constraints, trailing, params, query)
+}
+
+// URLHost builds an absolute URL (including scheme and rendered Domain host when the named route
+// declares a Domain pattern such as "{tenant}.api.example.com") with validated host labels,
+// escaped path segments, and encoded query parameters.
+func (rt *Router) URLHost(scheme, name string, params map[string]string, query url.Values) (string, error) {
+	rt.mu.RLock()
+	entry, ok := rt.named[name]
+	if !ok {
+		rt.mu.RUnlock()
+		return "", fmt.Errorf("%w: %q", ErrRouteNotFound, name)
+	}
+	dom := entry.domainParsed
+	segs := entry.segments
+	defaults := entry.defaults
+	constraints := entry.constraints
+	trailing := entry.trailingSlash && (rt.slashPolicy == SlashStrict || rt.slashPolicy == SlashRedirect)
+	rt.mu.RUnlock()
+
+	pathAndQuery, err := buildRoutePathAndQuery(name, segs, defaults, constraints, trailing, params, query)
+	if err != nil {
+		return "", err
+	}
+	if dom == nil {
+		return pathAndQuery, nil
+	}
+	cleanScheme := strings.ToLower(strings.TrimSpace(scheme))
+	if cleanScheme == "" {
+		cleanScheme = "https"
+	}
+	if cleanScheme != "http" && cleanScheme != "https" && cleanScheme != "ws" && cleanScheme != "wss" {
+		return "", fmt.Errorf("%w: unsupported URL scheme %q", ErrParamType, scheme)
+	}
+
+	var hostBuilder strings.Builder
+	if dom.isIPv6 {
+		hostBuilder.WriteByte('[')
+		hostBuilder.WriteString(dom.raw)
+		hostBuilder.WriteByte(']')
+	} else {
+		for i, ds := range dom.segments {
+			if i > 0 {
+				hostBuilder.WriteByte('.')
+			}
+			if ds.kind == segStatic {
+				hostBuilder.WriteString(ds.literal)
+				continue
+			}
+			val, has := params[ds.paramName]
+			if !has && defaults != nil {
+				val, has = defaults[ds.paramName]
+			}
+			if !has || val == "" {
+				return "", fmt.Errorf("%w: domain param %q for route %q", ErrParamMissing, ds.paramName, name)
+			}
+			if !isValidHostLabelValue(val) {
+				return "", fmt.Errorf("%w: invalid domain label %q=%q", ErrParamType, ds.paramName, val)
+			}
+			if c, hasC := constraints[ds.paramName]; hasC && !c.matches(val) {
+				return "", fmt.Errorf("%w: domain param %q=%q violates constraint %q", ErrParamType, ds.paramName, val, c.expr)
+			}
+			hostBuilder.WriteString(strings.ToLower(val))
+		}
+	}
+	return cleanScheme + "://" + hostBuilder.String() + pathAndQuery, nil
+}
+
+func buildRoutePathAndQuery(
+	name string,
+	segs []parsedSegment,
+	defaults map[string]string,
+	constraints map[string]paramConstraint,
+	trailing bool,
+	params map[string]string,
+	query url.Values,
+) (string, error) {
 	if len(segs) == 0 {
 		out := "/"
 		if len(query) > 0 {
@@ -1490,14 +1903,17 @@ func (rt *Router) URLQuery(name string, params map[string]string, query url.Valu
 		switch seg.kind {
 		case segStatic:
 			b.WriteByte('/')
-			b.WriteString(seg.literal)
+			b.WriteString(url.PathEscape(seg.literal))
 		case segParam:
 			val, has := params[seg.paramName]
 			if !has && defaults != nil {
 				val, has = defaults[seg.paramName]
 			}
 			if !has || val == "" {
-				return "", fmt.Errorf("router: missing param %q for route %q", seg.paramName, name)
+				return "", fmt.Errorf("%w: param %q for route %q", ErrParamMissing, seg.paramName, name)
+			}
+			if val == "." || val == ".." || strings.IndexByte(val, 0) >= 0 {
+				return "", fmt.Errorf("%w: unsafe segment value %q for param %q", ErrParamType, val, seg.paramName)
 			}
 			if c, hasC := constraints[seg.paramName]; hasC && !c.matches(val) {
 				return "", fmt.Errorf("%w: param %q=%q violates constraint %q on route %q", ErrParamType, seg.paramName, val, c.expr, name)
@@ -1509,9 +1925,16 @@ func (rt *Router) URLQuery(name string, params map[string]string, query url.Valu
 			if !has && defaults != nil {
 				val, has = defaults[seg.paramName]
 			}
+			if strings.IndexByte(val, 0) >= 0 {
+				return "", fmt.Errorf("%w: null byte in wildcard param %q", ErrParamType, seg.paramName)
+			}
 			trimmed := strings.TrimPrefix(val, "/")
 			if trimmed != "" {
-				for _, part := range strings.Split(trimmed, "/") {
+				parts := strings.Split(trimmed, "/")
+				for _, part := range parts {
+					if part == "" || part == "." || part == ".." {
+						return "", fmt.Errorf("%w: invalid segment %q in wildcard param %q", ErrParamType, part, seg.paramName)
+					}
 					b.WriteByte('/')
 					b.WriteString(url.PathEscape(part))
 				}
@@ -1530,12 +1953,16 @@ func (rt *Router) URLQuery(name string, params map[string]string, query url.Valu
 	return out, nil
 }
 
-// Routes returns metadata snapshots for all explicitly registered HTTP routes (excluding synthetic mount wildcards).
+// Routes returns metadata snapshots for all explicitly registered HTTP routes and mounts.
+// Synthetic internal mount helper entries and invalid patterns are omitted.
 func (rt *Router) Routes() []RouteInfo {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
 	out := make([]RouteInfo, 0, len(rt.routes))
 	for _, r := range rt.routes {
+		if r.isMountHelper || r.invalid {
+			continue
+		}
 		out = append(out, r.toRouteInfo())
 	}
 	return out
@@ -1564,15 +1991,32 @@ func (e *routeEntry) toRouteInfo() RouteInfo {
 		}
 	}
 	pat := e.pattern
+	if e.isMount && pat == "/*__mount_rest__" {
+		pat = "/"
+	}
 	if e.trailingSlash && pat != "/" {
 		pat += "/"
 	}
+	method := e.method
+	if e.isMount && method == methodMountAny {
+		method = "ANY"
+	}
+	routeID := e.name
+	if routeID == "" {
+		if e.domain != "" {
+			routeID = method + " " + e.domain + pat
+		} else {
+			routeID = method + " " + pat
+		}
+	}
 	return RouteInfo{
-		Method:      e.method,
+		ID:          routeID,
+		Method:      method,
 		Pattern:     pat,
 		Name:        e.name,
 		Domain:      e.domain,
 		Version:     e.version,
+		IsMount:     e.isMount,
 		Constraints: cs,
 		Defaults:    defs,
 		Metadata:    meta,
@@ -1589,11 +2033,12 @@ func (rt *Router) Conflicts() []string {
 func (rt *Router) conflictsLocked() []string {
 	seen := make(map[string]*routeEntry, len(rt.routes))
 	var conflicts []string
+	strictSlash := rt.slashPolicy == SlashStrict || rt.slashPolicy == SlashRedirect
 	for _, e := range rt.routes {
-		if e.isMount {
+		if e.invalid || e.isMountHelper {
 			continue
 		}
-		sig := e.structuralSignature(rt.slashPolicy == SlashStrict)
+		sig := e.structuralSignature(strictSlash)
 		if prev, exists := seen[sig]; exists {
 			conflicts = append(conflicts, fmt.Sprintf(
 				"%s %s (domain=%q version=%q) conflicts with earlier route %s",
@@ -1608,17 +2053,27 @@ func (rt *Router) conflictsLocked() []string {
 
 func (e *routeEntry) structuralSignature(strictSlash bool) string {
 	var b strings.Builder
-	b.WriteString(e.method)
-	b.WriteByte('|')
+	if e.isMount {
+		b.WriteString("MOUNT|")
+	} else {
+		b.WriteString(e.method)
+		b.WriteByte('|')
+	}
 	if e.domainParsed != nil {
-		for i, ds := range e.domainParsed.segments {
-			if i > 0 {
-				b.WriteByte('.')
-			}
-			if ds.kind == segStatic {
-				b.WriteString(ds.literal)
-			} else {
-				b.WriteString("{*}")
+		if e.domainParsed.isIPv6 {
+			b.WriteByte('[')
+			b.WriteString(e.domainParsed.raw)
+			b.WriteByte(']')
+		} else {
+			for i, ds := range e.domainParsed.segments {
+				if i > 0 {
+					b.WriteByte('.')
+				}
+				if ds.kind == segStatic {
+					b.WriteString(ds.literal)
+				} else {
+					b.WriteString("{*}")
+				}
 			}
 		}
 	}
@@ -1642,22 +2097,23 @@ func (e *routeEntry) structuralSignature(strictSlash bool) string {
 			b.WriteString("W:*")
 		}
 	}
-	if strictSlash && e.trailingSlash {
+	if strictSlash && e.trailingSlash && !e.isMount {
 		b.WriteString("/$")
 	}
 	return b.String()
 }
 
-// Validate checks pattern syntax, middleware alias resolution, duplicate route names, and route conflicts.
+// Validate checks HTTP method tokens, pattern syntax & bounds, middleware alias resolution,
+// duplicate route names, and ambiguous route conflicts.
 func (rt *Router) Validate() error {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	return rt.validateLocked()
+	return rt.validateLocked(true)
 }
 
-func (rt *Router) validateLocked() error {
+func (rt *Router) validateLocked(forceConflictCheck bool) error {
 	if len(rt.patternErrors) > 0 {
-		return fmt.Errorf("%w: %v", ErrInvalidPattern, rt.patternErrors[0])
+		return rt.patternErrors[0]
 	}
 	if len(rt.duplicateNames) > 0 {
 		return fmt.Errorf("%w: %q", ErrDuplicateRouteName, rt.duplicateNames[0])
@@ -1667,29 +2123,22 @@ func (rt *Router) validateLocked() error {
 			return fmt.Errorf("route %s %s: %w", e.method, e.pattern, err)
 		}
 	}
-	if conflicts := rt.conflictsLocked(); len(conflicts) > 0 {
-		return fmt.Errorf("%w: %s", ErrRouteConflict, conflicts[0])
+	if forceConflictCheck || !rt.allowRouteOverwrite {
+		if conflicts := rt.conflictsLocked(); len(conflicts) > 0 {
+			return fmt.Errorf("%w: %s", ErrRouteConflict, conflicts[0])
+		}
 	}
 	return nil
 }
 
-// Compile validates (when StrictConflictCheck is enabled) and atomically publishes the lock-free dispatch table.
+// Compile validates patterns, middleware aliases, duplicate names, and conflicts (unless
+// Options.AllowRouteOverwrite is true) and atomically publishes an immutable dispatch snapshot.
+// In-flight requests already executing continue against their previous immutable snapshot.
 func (rt *Router) Compile() error {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.strictConflictCheck {
-		if err := rt.validateLocked(); err != nil {
-			return err
-		}
-	} else {
-		if len(rt.patternErrors) > 0 {
-			return fmt.Errorf("%w: %v", ErrInvalidPattern, rt.patternErrors[0])
-		}
-		for _, e := range rt.routes {
-			if _, err := rt.resolveMiddlewareLocked(e.mwAliases); err != nil {
-				return fmt.Errorf("route %s %s: %w", e.method, e.pattern, err)
-			}
-		}
+	if err := rt.validateLocked(false); err != nil {
+		return err
 	}
 	comp := rt.buildCompiledLocked()
 	rt.compiled.Store(comp)
@@ -1700,7 +2149,7 @@ func (rt *Router) Compile() error {
 func (rt *Router) MustCompile() *Router {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if err := rt.validateLocked(); err != nil {
+	if err := rt.validateLocked(true); err != nil {
 		panic(err)
 	}
 	rt.compiled.Store(rt.buildCompiledLocked())
@@ -1721,37 +2170,54 @@ func (rt *Router) ensureCompiled() *httpCompiled {
 	return c
 }
 
-type paramKV struct {
-	key string
-	val string
-}
-
-func (c paramConstraint) matches(val string) bool {
-	if c.fn != nil {
-		return c.fn(val)
-	}
-	if c.re != nil {
-		return c.re.MatchString(val)
-	}
-	return true
-}
-
 type compiledRoute struct {
+	order         int
 	info          RouteInfo
 	handler       http.Handler
 	trailingSlash bool
 	domain        *domainMatcher
 	version       string
 	defaults      map[string]string
-	hasStaticOnly bool
 	wildcardParam string
+	isMount       bool
+}
+
+func compareCompiledRoutes(a, b *compiledRoute) bool {
+	// 1. Explicit routes beat wildcard-method Mounts at identical specificity.
+	if a.isMount != b.isMount {
+		return !a.isMount
+	}
+	// 2. Host specificity: exact domain > parameterized domain > host-agnostic.
+	domA, domB := 0, 0
+	if a.domain != nil {
+		domA = a.domain.specificity
+	}
+	if b.domain != nil {
+		domB = b.domain.specificity
+	}
+	if domA != domB {
+		return domA > domB
+	}
+	// 3. Version specificity: explicit version > unversioned.
+	verA, verB := 0, 0
+	if a.version != "" {
+		verA = 1
+	}
+	if b.version != "" {
+		verB = 1
+	}
+	if verA != verB {
+		return verA > verB
+	}
+	// 4. Deterministic registration order tie-breaker.
+	return a.order < b.order
 }
 
 type paramEdge struct {
-	paramName   string
-	hasConstr   bool
-	constraint  paramConstraint
-	next        *radixNode
+	paramName  string
+	hasConstr  bool
+	constraint paramConstraint
+	next       *radixNode
 }
 
 type radixNode struct {
@@ -1763,12 +2229,16 @@ type radixNode struct {
 }
 
 type httpCompiled struct {
-	staticByMethod map[string]map[string][]*compiledRoute
-	treesByMethod  map[string]*radixNode
-	methods        []string
-	notFound       http.Handler
-	methodNotAllow http.Handler
-	fallback       http.Handler
+	staticByMethod  map[string]map[string][]*compiledRoute
+	treesByMethod   map[string]*radixNode
+	staticMountAny  map[string][]*compiledRoute
+	treeMountAny    *radixNode
+	methods         []string
+	globalAllowStar string
+	globalMW        []Middleware
+	notFound        http.Handler
+	methodNotAllow  http.Handler
+	fallback        http.Handler
 }
 
 func wrapChain(base http.Handler, mws ...[]Middleware) http.Handler {
@@ -1785,20 +2255,31 @@ func wrapChain(base http.Handler, mws ...[]Middleware) http.Handler {
 }
 
 func (rt *Router) buildCompiledLocked() *httpCompiled {
+	globalCopy := append([]Middleware(nil), rt.middlewares...)
 	comp := &httpCompiled{
 		staticByMethod: make(map[string]map[string][]*compiledRoute),
 		treesByMethod:  make(map[string]*radixNode),
-		notFound:       wrapChain(rt.notFoundHandler, rt.middlewares),
-		methodNotAllow: wrapChain(rt.methodNotAllowedHandler, rt.middlewares),
+		staticMountAny: make(map[string][]*compiledRoute),
+		globalMW:       globalCopy,
+		notFound:       wrapChain(rt.notFoundHandler, globalCopy),
+		methodNotAllow: wrapChain(rt.methodNotAllowedHandler, globalCopy),
 	}
 	if rt.fallbackHandler != nil {
-		comp.fallback = wrapChain(rt.fallbackHandler, rt.middlewares, rt.fallbackMW)
+		comp.fallback = wrapChain(rt.fallbackHandler, globalCopy, rt.fallbackMW)
 	}
 
 	methodSet := make(map[string]struct{})
+	hasGet := false
+
 	for _, e := range rt.routes {
-		aliasMW, _ := rt.resolveMiddlewareLocked(e.mwAliases)
-		chained := wrapChain(e.baseHandler, rt.middlewares, e.groupMW, aliasMW, e.routeMW)
+		if e.invalid {
+			continue
+		}
+		aliasMW, err := rt.resolveMiddlewareLocked(e.mwAliases)
+		if err != nil {
+			continue
+		}
+		chained := wrapChain(e.baseHandler, globalCopy, e.groupMW, aliasMW, e.routeMW)
 
 		isStaticPath := true
 		wildcardName := ""
@@ -1806,23 +2287,43 @@ func (rt *Router) buildCompiledLocked() *httpCompiled {
 			if seg.kind != segStatic {
 				isStaticPath = false
 			}
-			if seg.kind == segWildcard {
+			if seg.kind == segWildcard && !e.isMount {
 				wildcardName = seg.paramName
 			}
 		}
 
 		cr := &compiledRoute{
+			order:         e.id,
 			info:          e.toRouteInfo(),
 			handler:       chained,
 			trailingSlash: e.trailingSlash,
 			domain:        e.domainParsed,
 			version:       e.version,
 			defaults:      e.defaults,
-			hasStaticOnly: isStaticPath && (e.domainParsed == nil || e.domainParsed.isStaticOnly()) && len(e.defaults) == 0,
 			wildcardParam: wildcardName,
+			isMount:       e.isMount,
+		}
+
+		if e.method == methodMountAny {
+			for _, sm := range allStandardHTTPMethods {
+				methodSet[sm] = struct{}{}
+			}
+			if isStaticPath {
+				comp.staticMountAny[e.pattern] = append(comp.staticMountAny[e.pattern], cr)
+			} else {
+				if comp.treeMountAny == nil {
+					comp.treeMountAny = &radixNode{}
+				}
+				insertIntoRadix(comp.treeMountAny, e.segments, e.constraints, cr)
+			}
+			continue
 		}
 
 		methodSet[e.method] = struct{}{}
+		if e.method == http.MethodGet {
+			hasGet = true
+		}
+
 		if isStaticPath {
 			byPath, ok := comp.staticByMethod[e.method]
 			if !ok {
@@ -1841,12 +2342,69 @@ func (rt *Router) buildCompiledLocked() *httpCompiled {
 		insertIntoRadix(root, e.segments, e.constraints, cr)
 	}
 
+	// Deterministically sort all candidate lists by host specificity > version specificity > registration order.
+	for _, byPath := range comp.staticByMethod {
+		for _, list := range byPath {
+			sort.SliceStable(list, func(i, j int) bool { return compareCompiledRoutes(list[i], list[j]) })
+		}
+	}
+	for _, list := range comp.staticMountAny {
+		sort.SliceStable(list, func(i, j int) bool { return compareCompiledRoutes(list[i], list[j]) })
+	}
+	for _, root := range comp.treesByMethod {
+		sortRadixTreeCandidates(root)
+	}
+	if comp.treeMountAny != nil {
+		sortRadixTreeCandidates(comp.treeMountAny)
+	}
+
 	comp.methods = make([]string, 0, len(methodSet))
 	for m := range methodSet {
 		comp.methods = append(comp.methods, m)
 	}
 	sort.Strings(comp.methods)
+
+	if len(comp.methods) > 0 {
+		allowSet := make(map[string]struct{}, len(comp.methods)+2)
+		for _, m := range comp.methods {
+			allowSet[m] = struct{}{}
+		}
+		if hasGet {
+			allowSet[http.MethodHead] = struct{}{}
+		}
+		if !rt.disableAutoOptions {
+			allowSet[http.MethodOptions] = struct{}{}
+		}
+		starAllow := make([]string, 0, len(allowSet))
+		for m := range allowSet {
+			starAllow = append(starAllow, m)
+		}
+		sort.Strings(starAllow)
+		comp.globalAllowStar = strings.Join(starAllow, ", ")
+	}
+
 	return comp
+}
+
+func sortRadixTreeCandidates(node *radixNode) {
+	if node == nil {
+		return
+	}
+	if len(node.routes) > 1 {
+		sort.SliceStable(node.routes, func(i, j int) bool { return compareCompiledRoutes(node.routes[i], node.routes[j]) })
+	}
+	if len(node.wildcardRoutes) > 1 {
+		sort.SliceStable(node.wildcardRoutes, func(i, j int) bool { return compareCompiledRoutes(node.wildcardRoutes[i], node.wildcardRoutes[j]) })
+	}
+	for _, ch := range node.staticChildren {
+		sortRadixTreeCandidates(ch)
+	}
+	for _, edge := range node.constrainedParams {
+		sortRadixTreeCandidates(edge.next)
+	}
+	for _, edge := range node.unconstrainedParams {
+		sortRadixTreeCandidates(edge.next)
+	}
 }
 
 func insertIntoRadix(root *radixNode, segs []parsedSegment, constraints map[string]paramConstraint, cr *compiledRoute) {
@@ -1901,7 +2459,6 @@ func insertIntoRadix(root *radixNode, segs []parsedSegment, constraints map[stri
 				curr = matchedEdge.next
 			}
 		case segWildcard:
-			// Wildcard consumes remaining path segments (including 0 remaining segments when mounted).
 			if i == len(segs)-1 {
 				curr.wildcardRoutes = append(curr.wildcardRoutes, cr)
 				return
@@ -1911,117 +2468,351 @@ func insertIntoRadix(root *radixNode, segs []parsedSegment, constraints map[stri
 	curr.routes = append(curr.routes, cr)
 }
 
-// ServeHTTP dispatches an HTTP request with lock-free lookup, zero-split segment scanning,
-// panic isolation, optional method spoofing, and request body size protection.
-func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	defer func() {
-		if rec := recover(); rec != nil {
-			rt.panicHandler(w, r, rec)
+// MatchHTTP performs pure route selection and parameter extraction against r without executing
+// middlewares, handlers, body wrappers, or ResponseWriters. Useful for testing, policy checks,
+// and isolated matching benchmarks.
+func (rt *Router) MatchHTTP(r *http.Request) (RouteInfo, Params, bool) {
+	if r == nil {
+		return RouteInfo{}, nil, false
+	}
+	target := inspectIncomingTarget(r, rt.maxRequestPathBytes, rt.rejectEncodedSlashes, rt.rejectEncodedBackslashes, rt.requireValidUTF8Path)
+	if target.status != targetOK || target.hasRepeatedSlashes {
+		return RouteInfo{}, nil, false
+	}
+	comp := rt.ensureCompiled()
+	method := r.Method
+	var stackBuf [8]paramKV
+	kvs := stackBuf[:0]
+	matched, matchedKVs := rt.matchMethodOrMount(comp, method, target.normPath, target.hasTrailing, target.useRawEscaped, r, kvs)
+	if matched == nil && method == http.MethodHead {
+		matched, matchedKVs = rt.matchMethodOrMount(comp, http.MethodGet, target.normPath, target.hasTrailing, target.useRawEscaped, r, kvs[:0])
+	}
+	if matched == nil {
+		return RouteInfo{}, nil, false
+	}
+	var out Params
+	if len(matchedKVs) > 0 || len(matched.defaults) > 0 {
+		out = make(Params, len(matchedKVs)+len(matched.defaults))
+		for k, v := range matched.defaults {
+			out[k] = v
 		}
+		for _, kv := range matchedKVs {
+			out[kv.key] = kv.val
+		}
+	}
+	return matched.info, out, true
+}
+
+// MatchRouteOnly performs zero-map-allocation route selection against r and returns the matched
+// RouteInfo when found. Ideal for pure-matching latency and allocation benchmarks.
+func (rt *Router) MatchRouteOnly(r *http.Request) (RouteInfo, bool) {
+	if r == nil {
+		return RouteInfo{}, false
+	}
+	target := inspectIncomingTarget(r, rt.maxRequestPathBytes, rt.rejectEncodedSlashes, rt.rejectEncodedBackslashes, rt.requireValidUTF8Path)
+	if target.status != targetOK || target.hasRepeatedSlashes {
+		return RouteInfo{}, false
+	}
+	comp := rt.ensureCompiled()
+	method := r.Method
+	var stackBuf [8]paramKV
+	kvs := stackBuf[:0]
+	matched, _ := rt.matchMethodOrMount(comp, method, target.normPath, target.hasTrailing, target.useRawEscaped, r, kvs)
+	if matched == nil && method == http.MethodHead {
+		matched, _ = rt.matchMethodOrMount(comp, http.MethodGet, target.normPath, target.hasTrailing, target.useRawEscaped, r, kvs[:0])
+	}
+	if matched == nil {
+		return RouteInfo{}, false
+	}
+	return matched.info, true
+}
+
+// ServeHTTP dispatches an HTTP request with lock-free lookup, capability-exact ResponseWriter
+// tracking, single-decode path normalization, commitment-safe panic isolation, and optional observation.
+func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var start time.Time
+	hasObserver := rt.observer != nil
+	if hasObserver {
+		start = time.Now()
+	}
+
+	tw, core := acquireResponseTracker(w)
+	var (
+		outcome   = OutcomeMatched
+		matchedID string
+		matchedNm string
+		matchedPt string
+		panicked  bool
+	)
+
+	defer func() {
+		if !rt.disablePanicRecovery {
+			if rec := recover(); rec != nil {
+				panicked = true
+				outcome = OutcomePanicked
+				rt.panicRecovery(tw, r, rec, core.isCommitted())
+				if hasObserver {
+					method := ""
+					if r != nil {
+						method = r.Method
+					}
+					invokeObserverSafely(rt.observer, RouteEvent{
+						Method:         method,
+						RouteID:        matchedID,
+						RouteName:      matchedNm,
+						MatchedPattern: matchedPt,
+						Status:         core.status,
+						BytesWritten:   core.bytes,
+						Duration:       time.Since(start),
+						Outcome:        outcome,
+						Committed:      core.isCommitted(),
+						Hijacked:       core.hijacked,
+					})
+				}
+				releaseResponseTracker(tw, core, true)
+				return
+			}
+		}
+		if hasObserver {
+			method := ""
+			if r != nil {
+				method = r.Method
+			}
+			invokeObserverSafely(rt.observer, RouteEvent{
+				Method:         method,
+				RouteID:        matchedID,
+				RouteName:      matchedNm,
+				MatchedPattern: matchedPt,
+				Status:         core.status,
+				BytesWritten:   core.bytes,
+				Duration:       time.Since(start),
+				Outcome:        outcome,
+				Committed:      core.isCommitted(),
+				Hijacked:       core.hijacked,
+			})
+		}
+		releaseResponseTracker(tw, core, panicked)
 	}()
 
-	rawPath := r.URL.Path
-	if rawPath == "" {
-		rawPath = "/"
-	}
-	if strings.IndexByte(rawPath, 0) >= 0 || (r.URL.RawPath != "" && strings.Contains(strings.ToLower(r.URL.RawPath), "%00")) {
-		http.Error(w, "400 bad request", http.StatusBadRequest)
+	comp := rt.ensureCompiled()
+
+	target := inspectIncomingTarget(r, rt.maxRequestPathBytes, rt.rejectEncodedSlashes, rt.rejectEncodedBackslashes, rt.requireValidUTF8Path)
+	switch target.status {
+	case targetBadRequest:
+		outcome = OutcomeBadRequest
+		badH := wrapChain(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			http.Error(rw, "400 bad request", http.StatusBadRequest)
+		}), comp.globalMW)
+		badH.ServeHTTP(tw, r)
+		return
+	case targetTooLong:
+		outcome = OutcomeBadRequest
+		longH := wrapChain(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			http.Error(rw, "414 URI too long", http.StatusRequestURITooLong)
+		}), comp.globalMW)
+		longH.ServeHTTP(tw, r)
+		return
+	case targetDotSegment:
+		// Dot-segments ("." or "..", raw or single-unescaped) never match routes and never fall through to Fallback.
+		outcome = OutcomeNotFound
+		comp.notFound.ServeHTTP(tw, r)
+		return
+	case targetAsterisk:
+		// RFC 9110 Section 9.3.7 OPTIONS * server-wide capability ping.
+		if !rt.disableAutoOptions && comp.globalAllowStar != "" {
+			outcome = OutcomeOptions
+			optStar := wrapChain(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+				rw.Header().Set("Allow", comp.globalAllowStar)
+				rw.WriteHeader(http.StatusNoContent)
+			}), comp.globalMW)
+			optStar.ServeHTTP(tw, r)
+			return
+		}
+		outcome = OutcomeBadRequest
+		http.Error(tw, "400 bad request", http.StatusBadRequest)
 		return
 	}
 
-	if rt.maxBodyBytes > 0 && r.Body != nil && r.Body != http.NoBody {
-		r.Body = http.MaxBytesReader(w, r.Body, rt.maxBodyBytes)
+	method := r.Method
+	if !isValidHTTPMethod(method) {
+		outcome = OutcomeBadRequest
+		badM := wrapChain(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			http.Error(rw, "400 invalid HTTP method", http.StatusBadRequest)
+		}), comp.globalMW)
+		badM.ServeHTTP(tw, r)
+		return
 	}
 
-	method := r.Method
+	if !rt.disableBodyLimit && rt.maxBodyBytes > 0 && r.Body != nil && r.Body != http.NoBody {
+		r.Body = http.MaxBytesReader(tw, r.Body, rt.maxBodyBytes)
+	}
+
 	if rt.enableMethodSpoofing && method == http.MethodPost {
 		method = resolveSpoofedMethod(r)
 	}
 
-	comp := rt.ensureCompiled()
-
-	hasTrailing := len(rawPath) > 1 && rawPath[len(rawPath)-1] == '/'
-	useRawEscaped := r.URL.RawPath != ""
-	lookupSource := rawPath
-	if useRawEscaped {
-		lookupSource = r.URL.RawPath
-		hasTrailing = len(lookupSource) > 1 && lookupSource[len(lookupSource)-1] == '/'
-	}
-	normPath := trimTrailingSlashFast(lookupSource)
-
 	var stackBuf [8]paramKV
 	kvs := stackBuf[:0]
 
-	matched, matchedKVs := rt.matchMethod(comp, method, normPath, hasTrailing, useRawEscaped, r, kvs)
-	if matched == nil && method == http.MethodHead {
-		matched, matchedKVs = rt.matchMethod(comp, http.MethodGet, normPath, hasTrailing, useRawEscaped, r, kvs[:0])
-	}
-
-	if matched != nil {
-		if len(matchedKVs) > 0 || len(matched.defaults) > 0 || rt.recordRouteInfo {
-			r = attachRouteContext(r, matched, matchedKVs, rt.recordRouteInfo, rt.disableContextParams)
+	// Interior or trailing repeated slashes ("//") never match directly; only SlashRedirect canonicalizes them.
+	if !target.hasRepeatedSlashes {
+		matched, matchedKVs := rt.matchMethodOrMount(comp, method, target.normPath, target.hasTrailing, target.useRawEscaped, r, kvs)
+		if matched == nil && method == http.MethodHead {
+			matched, matchedKVs = rt.matchMethodOrMount(comp, http.MethodGet, target.normPath, target.hasTrailing, target.useRawEscaped, r, kvs[:0])
 		}
-		matched.handler.ServeHTTP(w, r)
-		return
-	}
 
-	// Trailing-slash redirect policy (301 for GET/HEAD, 308 for stateful methods).
-	if rt.slashPolicy == SlashRedirect && rawPath != "/" {
-		altMatch, _ := rt.matchMethod(comp, method, normPath, !hasTrailing, useRawEscaped, r, kvs[:0])
-		if altMatch == nil && method == http.MethodHead {
-			altMatch, _ = rt.matchMethod(comp, http.MethodGet, normPath, !hasTrailing, useRawEscaped, r, kvs[:0])
-		}
-		if altMatch != nil {
-			target := normPath
-			if !hasTrailing {
-				target = normPath + "/"
+		if matched != nil {
+			matchedID = matched.info.ID
+			matchedNm = matched.info.Name
+			matchedPt = matched.info.Pattern
+			if len(matchedKVs) > 0 || len(matched.defaults) > 0 || rt.recordRouteInfo {
+				r = attachRouteContext(r, matched, matchedKVs, rt.recordRouteInfo, rt.disableContextParams)
 			}
-			target = sanitizeRedirectTarget(target)
-			if r.URL.RawQuery != "" {
-				target += "?" + r.URL.RawQuery
-			}
-			code := http.StatusPermanentRedirect
-			if method == http.MethodGet || method == http.MethodHead {
-				code = http.StatusMovedPermanently
-			}
-			http.Redirect(w, r, target, code)
+			matched.handler.ServeHTTP(tw, r)
 			return
 		}
 	}
 
-	// Cold path: check if another HTTP method matches to return accurate 405 Allow header.
-	var allowed []string
-	hasGet := false
-	hasHead := false
-	for _, candidateMethod := range comp.methods {
-		if candidateMethod == method {
-			continue
-		}
-		if m, _ := rt.matchMethod(comp, candidateMethod, normPath, hasTrailing, useRawEscaped, r, kvs[:0]); m != nil {
-			allowed = append(allowed, candidateMethod)
-			if candidateMethod == http.MethodGet {
-				hasGet = true
+	// Canonical redirect policy (trailing-slash flip and/or repeated-slash canonicalization).
+	if rt.slashPolicy == SlashRedirect && target.lookupSource != "/" {
+		if redirTarget, ok := rt.findCanonicalRedirectTarget(comp, method, target, r, kvs[:0]); ok {
+			outcome = OutcomeRedirected
+			redirTarget = sanitizeRedirectTarget(redirTarget)
+			redirTarget = appendQueryIfMissing(redirTarget, r.URL.RawQuery)
+			code := http.StatusPermanentRedirect
+			if method == http.MethodGet || method == http.MethodHead {
+				code = http.StatusMovedPermanently
 			}
-			if candidateMethod == http.MethodHead {
-				hasHead = true
-			}
+			redirH := wrapChain(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+				http.Redirect(rw, req, redirTarget, code)
+			}), comp.globalMW)
+			redirH.ServeHTTP(tw, r)
+			return
 		}
 	}
-	if len(allowed) > 0 {
-		if hasGet && !hasHead && method != http.MethodHead {
-			allowed = append(allowed, http.MethodHead)
-			sort.Strings(allowed)
+
+	// Check whether other HTTP methods match this exact normalized path (for OPTIONS 204 or 405 Allow).
+	if !target.hasRepeatedSlashes {
+		allowed := rt.collectAllowedMethods(comp, method, target.normPath, target.hasTrailing, target.useRawEscaped, r, kvs[:0])
+		if len(allowed) > 0 {
+			allowHeader := strings.Join(allowed, ", ")
+			if method == http.MethodOptions && !rt.disableAutoOptions {
+				// Automatic OPTIONS response: sets Allow and 204 No Content, NEVER implicit CORS headers.
+				outcome = OutcomeOptions
+				optH := wrapChain(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+					rw.Header().Set("Allow", allowHeader)
+					rw.WriteHeader(http.StatusNoContent)
+				}), comp.globalMW)
+				optH.ServeHTTP(tw, r)
+				return
+			}
+			outcome = OutcomeMethodNotAllowed
+			tw.Header().Set("Allow", allowHeader)
+			comp.methodNotAllow.ServeHTTP(tw, r)
+			return
 		}
-		w.Header().Set("Allow", strings.Join(allowed, ", "))
-		comp.methodNotAllow.ServeHTTP(w, r)
-		return
 	}
 
 	if comp.fallback != nil {
-		comp.fallback.ServeHTTP(w, r)
+		outcome = OutcomeFallback
+		comp.fallback.ServeHTTP(tw, r)
 		return
 	}
-	comp.notFound.ServeHTTP(w, r)
+	outcome = OutcomeNotFound
+	comp.notFound.ServeHTTP(tw, r)
+}
+
+func (rt *Router) findCanonicalRedirectTarget(
+	comp *httpCompiled,
+	method string,
+	target inspectedTarget,
+	r *http.Request,
+	kvs []paramKV,
+) (string, bool) {
+	collapsed := target.lookupSource
+	if target.hasRepeatedSlashes {
+		collapsed = collapseRepeatedSlashes(target.lookupSource)
+	}
+	collapsedTrailing := len(collapsed) > 1 && collapsed[len(collapsed)-1] == '/'
+	collapsedNorm := collapsed
+	if collapsedTrailing {
+		collapsedNorm = collapsed[:len(collapsed)-1]
+	}
+
+	// If repeated slashes were collapsed, first try the collapsed trailing-slash orientation itself.
+	if target.hasRepeatedSlashes {
+		if m, _ := rt.matchMethodOrMount(comp, method, collapsedNorm, collapsedTrailing, target.useRawEscaped, r, kvs[:0]); m != nil {
+			return collapsed, true
+		}
+		if method == http.MethodHead {
+			if m, _ := rt.matchMethodOrMount(comp, http.MethodGet, collapsedNorm, collapsedTrailing, target.useRawEscaped, r, kvs[:0]); m != nil {
+				return collapsed, true
+			}
+		}
+	}
+
+	// Try the opposite trailing-slash orientation.
+	if collapsedNorm == "/" {
+		return "", false
+	}
+	altTrailing := !collapsedTrailing
+	altMatch, _ := rt.matchMethodOrMount(comp, method, collapsedNorm, altTrailing, target.useRawEscaped, r, kvs[:0])
+	if altMatch == nil && method == http.MethodHead {
+		altMatch, _ = rt.matchMethodOrMount(comp, http.MethodGet, collapsedNorm, altTrailing, target.useRawEscaped, r, kvs[:0])
+	}
+	if altMatch != nil {
+		if altTrailing {
+			return collapsedNorm + "/", true
+		}
+		return collapsedNorm, true
+	}
+	return "", false
+}
+
+func (rt *Router) collectAllowedMethods(
+	comp *httpCompiled,
+	currentMethod string,
+	normPath string,
+	hasTrailing bool,
+	useRawEscaped bool,
+	r *http.Request,
+	kvs []paramKV,
+) []string {
+	var allowedSet map[string]struct{}
+	add := func(m string) {
+		if allowedSet == nil {
+			allowedSet = make(map[string]struct{}, 6)
+		}
+		allowedSet[m] = struct{}{}
+	}
+
+	hasGet := false
+	for _, candidateMethod := range comp.methods {
+		if candidateMethod == currentMethod && currentMethod != http.MethodOptions {
+			continue
+		}
+		if m, _ := rt.matchExplicitMethod(comp, candidateMethod, normPath, hasTrailing, useRawEscaped, r, kvs[:0]); m != nil {
+			add(candidateMethod)
+			if candidateMethod == http.MethodGet {
+				hasGet = true
+			}
+		}
+	}
+	if len(allowedSet) == 0 {
+		return nil
+	}
+	if hasGet {
+		add(http.MethodHead)
+	}
+	if !rt.disableAutoOptions {
+		add(http.MethodOptions)
+	}
+	out := make([]string, 0, len(allowedSet))
+	for m := range allowedSet {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func attachRouteContext(r *http.Request, matched *compiledRoute, kvs []paramKV, recordInfo, disableCtxParams bool) *http.Request {
@@ -2041,16 +2832,18 @@ func attachRouteContext(r *http.Request, matched *compiledRoute, kvs []paramKV, 
 	if recordInfo {
 		rc.info = &matched.info
 	}
-	if len(kvs) <= len(rc.inline) {
-		rc.inlineN = copy(rc.inline[:], kvs)
-	} else {
-		rc.inlineN = copy(rc.inline[:], kvs[:len(rc.inline)])
-		rc.overflow = append([]paramKV(nil), kvs[len(rc.inline):]...)
+	if !disableCtxParams {
+		if len(kvs) <= len(rc.inline) {
+			rc.inlineN = copy(rc.inline[:], kvs)
+		} else {
+			rc.inlineN = copy(rc.inline[:], kvs[:len(rc.inline)])
+			rc.overflow = append([]paramKV(nil), kvs[len(rc.inline):]...)
+		}
 	}
 	return r.WithContext(rc)
 }
 
-func (rt *Router) matchMethod(
+func (rt *Router) matchMethodOrMount(
 	comp *httpCompiled,
 	method string,
 	normPath string,
@@ -2059,7 +2852,22 @@ func (rt *Router) matchMethod(
 	r *http.Request,
 	kvs []paramKV,
 ) (*compiledRoute, []paramKV) {
-	// 1. O(1) static route lookup (only when no raw percent-encoding ambiguity exists).
+	if cr, outKVs := rt.matchExplicitMethod(comp, method, normPath, hasTrailing, useRawEscaped, r, kvs); cr != nil {
+		return cr, outKVs
+	}
+	return rt.matchMountAny(comp, normPath, hasTrailing, useRawEscaped, r, kvs[:0])
+}
+
+func (rt *Router) matchExplicitMethod(
+	comp *httpCompiled,
+	method string,
+	normPath string,
+	hasTrailing bool,
+	useRawEscaped bool,
+	r *http.Request,
+	kvs []paramKV,
+) (*compiledRoute, []paramKV) {
+	// 1. O(1) static route lookup.
 	if !useRawEscaped {
 		if byPath, ok := comp.staticByMethod[method]; ok {
 			if candidates, exists := byPath[normPath]; exists {
@@ -2068,15 +2876,12 @@ func (rt *Router) matchMethod(
 				}
 			}
 		}
-	} else {
-		// Unescape static path safely if no encoded slash exists; if %2F exists, static multi-segment routes must NOT match!
-		if !containsEncodedSlash(normPath) {
-			if unescaped, err := url.PathUnescape(normPath); err == nil {
-				if byPath, ok := comp.staticByMethod[method]; ok {
-					if candidates, exists := byPath[unescaped]; exists {
-						if cr, outKVs := rt.selectCandidate(candidates, hasTrailing, r, kvs); cr != nil {
-							return cr, outKVs
-						}
+	} else if !containsEncodedSlash(normPath) {
+		if unescaped, err := url.PathUnescape(normPath); err == nil {
+			if byPath, ok := comp.staticByMethod[method]; ok {
+				if candidates, exists := byPath[unescaped]; exists {
+					if cr, outKVs := rt.selectCandidate(candidates, hasTrailing, r, kvs); cr != nil {
+						return cr, outKVs
 					}
 				}
 			}
@@ -2093,6 +2898,41 @@ func (rt *Router) matchMethod(
 		pos = 1
 	}
 	return rt.walkRadix(root, normPath, pos, hasTrailing, useRawEscaped, r, kvs)
+}
+
+func (rt *Router) matchMountAny(
+	comp *httpCompiled,
+	normPath string,
+	hasTrailing bool,
+	useRawEscaped bool,
+	r *http.Request,
+	kvs []paramKV,
+) (*compiledRoute, []paramKV) {
+	if len(comp.staticMountAny) > 0 {
+		if !useRawEscaped {
+			if candidates, exists := comp.staticMountAny[normPath]; exists {
+				if cr, outKVs := rt.selectCandidate(candidates, hasTrailing, r, kvs); cr != nil {
+					return cr, outKVs
+				}
+			}
+		} else if !containsEncodedSlash(normPath) {
+			if unescaped, err := url.PathUnescape(normPath); err == nil {
+				if candidates, exists := comp.staticMountAny[unescaped]; exists {
+					if cr, outKVs := rt.selectCandidate(candidates, hasTrailing, r, kvs); cr != nil {
+						return cr, outKVs
+					}
+				}
+			}
+		}
+	}
+	if comp.treeMountAny == nil {
+		return nil, kvs
+	}
+	pos := 0
+	if len(normPath) > 0 && normPath[0] == '/' {
+		pos = 1
+	}
+	return rt.walkRadix(comp.treeMountAny, normPath, pos, hasTrailing, useRawEscaped, r, kvs)
 }
 
 func (rt *Router) walkRadix(
@@ -2124,14 +2964,12 @@ func (rt *Router) walkRadix(
 		return nil, kvs
 	}
 
-	// Scan next non-empty segment without allocating a slice.
+	// Interior repeated slashes were already screened out in ServeHTTP; do NOT skip extra '/'.
+	if path[pos] == '/' {
+		return nil, kvs
+	}
+
 	segStart := pos
-	for segStart < len(path) && path[segStart] == '/' {
-		segStart++
-	}
-	if segStart >= len(path) {
-		return rt.walkRadix(node, path, len(path), hasTrailing, useRawEscaped, r, kvs)
-	}
 	segEnd := segStart
 	for segEnd < len(path) && path[segEnd] != '/' {
 		segEnd++
@@ -2139,18 +2977,21 @@ func (rt *Router) walkRadix(
 	rawSeg := path[segStart:segEnd]
 	segVal := rawSeg
 	if useRawEscaped {
-		unesc, err := url.PathUnescape(rawSeg)
-		if err != nil || strings.IndexByte(unesc, 0) >= 0 {
-			return nil, kvs
+		// Single-decode raw segment ONLY when '%' is actually present.
+		if strings.IndexByte(rawSeg, '%') >= 0 {
+			unesc, err := url.PathUnescape(rawSeg)
+			if err != nil || strings.IndexByte(unesc, 0) >= 0 {
+				return nil, kvs
+			}
+			segVal = unesc
 		}
-		segVal = unesc
 	}
 	nextPos := segEnd
 	if nextPos < len(path) && path[nextPos] == '/' {
 		nextPos++
 	}
 
-	// Precedence 1: Exact static segment match (only if segment did not hide an encoded slash %2F).
+	// Precedence 1: Exact static segment match (only if raw segment did not contain %2F).
 	if (!useRawEscaped || !containsEncodedSlash(rawSeg)) && node.staticChildren != nil {
 		if child, ok := node.staticChildren[segVal]; ok {
 			if cr, outKVs := rt.walkRadix(child, path, nextPos, hasTrailing, useRawEscaped, r, kvs); cr != nil {
@@ -2159,7 +3000,7 @@ func (rt *Router) walkRadix(
 		}
 	}
 
-	// Precedence 2: Constrained dynamic parameters.
+	// Precedence 2: Constrained dynamic parameters (with full backtracking on deeper mismatch).
 	baseLen := len(kvs)
 	for _, edge := range node.constrainedParams {
 		if edge.constraint.matches(segVal) {
@@ -2170,7 +3011,7 @@ func (rt *Router) walkRadix(
 		}
 	}
 
-	// Precedence 3: Unconstrained dynamic parameters.
+	// Precedence 3: Unconstrained dynamic parameters (with full backtracking on deeper mismatch).
 	for _, edge := range node.unconstrainedParams {
 		trial := append(kvs[:baseLen], paramKV{key: edge.paramName, val: segVal})
 		if cr, outKVs := rt.walkRadix(edge.next, path, nextPos, hasTrailing, useRawEscaped, r, trial); cr != nil {
@@ -2178,18 +3019,18 @@ func (rt *Router) walkRadix(
 		}
 	}
 
-	// Precedence 4: Catch-all wildcard (*filepath or {filepath...}).
+	// Precedence 4: Terminal catch-all wildcard (*filepath or {filepath...}).
 	if len(node.wildcardRoutes) > 0 {
 		remainder := path[segStart:]
-		if useRawEscaped {
+		if useRawEscaped && strings.IndexByte(remainder, '%') >= 0 {
 			unesc, err := url.PathUnescape(remainder)
 			if err != nil || strings.IndexByte(unesc, 0) >= 0 {
-				return nil, kvs
+				return nil, kvs[:baseLen]
 			}
 			remainder = unesc
 		}
-		if hasWildcardDotTraversal(remainder) {
-			return nil, kvs
+		if hasDotTraversalSegment(remainder) {
+			return nil, kvs[:baseLen]
 		}
 		for _, wc := range node.wildcardRoutes {
 			trial := kvs[:baseLen]
@@ -2216,7 +3057,7 @@ func (rt *Router) selectCandidate(candidates []*compiledRoute, hasTrailing bool,
 }
 
 func (rt *Router) selectSingleCandidate(cr *compiledRoute, hasTrailing bool, r *http.Request, kvs []paramKV) (*compiledRoute, []paramKV) {
-	if (rt.slashPolicy == SlashStrict || rt.slashPolicy == SlashRedirect) && cr.trailingSlash != hasTrailing {
+	if !cr.isMount && (rt.slashPolicy == SlashStrict || rt.slashPolicy == SlashRedirect) && cr.trailingSlash != hasTrailing {
 		return nil, kvs
 	}
 	if cr.version != "" {
@@ -2226,7 +3067,7 @@ func (rt *Router) selectSingleCandidate(cr *compiledRoute, hasTrailing bool, r *
 		}
 	}
 	if cr.domain != nil {
-		host := stripHostPort(r.Host)
+		host := resolveEffectiveHost(r, rt.trustedHostPolicy)
 		outKVs, ok := cr.domain.match(host, kvs)
 		if !ok {
 			return nil, kvs
@@ -2237,10 +3078,12 @@ func (rt *Router) selectSingleCandidate(cr *compiledRoute, hasTrailing bool, r *
 }
 
 func extractRequestVersion(r *http.Request, versionHeader string) string {
+	if r == nil || r.Header == nil {
+		return ""
+	}
 	if v := strings.TrimSpace(r.Header.Get(versionHeader)); v != "" {
 		return v
 	}
-	// Check Accept header vendor parameter: e.g. "application/json; version=v2"
 	accept := r.Header.Get("Accept")
 	if idx := strings.Index(accept, "version="); idx >= 0 {
 		rest := accept[idx+len("version="):]
@@ -2253,18 +3096,6 @@ func extractRequestVersion(r *http.Request, versionHeader string) string {
 	return ""
 }
 
-func stripHostPort(hostport string) string {
-	if hostport == "" {
-		return ""
-	}
-	if strings.IndexByte(hostport, ':') >= 0 {
-		if h, _, err := net.SplitHostPort(hostport); err == nil {
-			return strings.ToLower(h)
-		}
-	}
-	return strings.ToLower(hostport)
-}
-
 func containsEncodedSlash(s string) bool {
 	for i := 0; i+2 < len(s); i++ {
 		if s[i] == '%' && s[i+1] == '2' && (s[i+2] == 'f' || s[i+2] == 'F') {
@@ -2274,7 +3105,7 @@ func containsEncodedSlash(s string) bool {
 	return false
 }
 
-func hasWildcardDotTraversal(s string) bool {
+func hasDotTraversalSegment(s string) bool {
 	for start := 0; start < len(s); {
 		end := strings.IndexByte(s[start:], '/')
 		var seg string
@@ -2285,28 +3116,11 @@ func hasWildcardDotTraversal(s string) bool {
 			seg = s[start : start+end]
 			start += end + 1
 		}
-		if seg == ".." {
+		if seg == "." || seg == ".." {
 			return true
 		}
 	}
 	return false
-}
-
-func trimTrailingSlashFast(p string) string {
-	if len(p) <= 1 {
-		if p == "" {
-			return "/"
-		}
-		return p
-	}
-	end := len(p)
-	for end > 1 && p[end-1] == '/' {
-		end--
-	}
-	if p[0] != '/' {
-		return "/" + p[:end]
-	}
-	return p[:end]
 }
 
 func resolveSpoofedMethod(r *http.Request) string {
@@ -2328,48 +3142,57 @@ func isSpoofableMethod(m string) bool {
 	return m == http.MethodPut || m == http.MethodPatch || m == http.MethodDelete
 }
 
-func normalizePattern(p string) string {
-	p = strings.TrimSpace(p)
+func validateGroupPrefix(prefix string) (string, error) {
+	p := strings.TrimSpace(prefix)
 	if p == "" || p == "/" {
-		return "/"
+		return "", nil
 	}
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p
+	if p[0] != '/' {
+		return "", fmt.Errorf("%w: group prefix %q must start with '/'", ErrInvalidPattern, prefix)
 	}
-	for strings.Contains(p, "//") {
-		p = strings.ReplaceAll(p, "//", "/")
+	if strings.ContainsAny(p, "?#\x00\r\n") {
+		return "", fmt.Errorf("%w: group prefix %q contains query, fragment, or control characters", ErrInvalidPattern, prefix)
 	}
-	if len(p) > 1 {
-		p = strings.TrimRight(p, "/")
-		if p == "" {
-			return "/"
+	if strings.Contains(p, "//") {
+		return "", fmt.Errorf("%w: group prefix %q contains repeated '//' separators", ErrInvalidPattern, prefix)
+	}
+	p = strings.TrimSuffix(p, "/")
+	if p == "" {
+		return "", nil
+	}
+	if _, _, _, _, _, err := parseAndValidateHTTPPattern(p, DefaultMaxPatternBytes, DefaultMaxPatternSegments, DefaultMaxParamsPerRoute); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+func joinValidatedGroupPattern(cleanGroupPrefix, subPattern string) (string, error) {
+	sub := strings.TrimSpace(subPattern)
+	if cleanGroupPrefix == "" {
+		if sub == "" {
+			return "", fmt.Errorf("%w: empty route pattern", ErrInvalidPattern)
 		}
+		return sub, nil
 	}
-	return p
-}
-
-func normalizeGroupPrefix(p string) string {
-	clean := normalizePattern(p)
-	if clean == "/" {
-		return ""
+	if sub == "" || sub == "/" {
+		if sub == "/" {
+			return cleanGroupPrefix + "/", nil
+		}
+		return cleanGroupPrefix, nil
 	}
-	return clean
-}
-
-func joinGroupPatterns(prefix, pattern string) string {
-	rawTrim := strings.TrimSpace(pattern)
-	hasTrailing := len(rawTrim) > 1 && strings.HasSuffix(rawTrim, "/")
-	base := normalizePattern(prefix + "/" + rawTrim)
-	if hasTrailing && base != "/" {
-		return base + "/"
+	if sub[0] != '/' {
+		return "", fmt.Errorf("%w: route pattern %q must start with '/'", ErrInvalidPattern, subPattern)
 	}
-	return base
+	if strings.Contains(sub, "//") {
+		return "", fmt.Errorf("%w: route pattern %q contains repeated '//' separators", ErrInvalidPattern, subPattern)
+	}
+	return cleanGroupPrefix + sub, nil
 }
 
 func compileAnchoredRegex(expr string) (*regexp.Regexp, error) {
 	trimmed := strings.TrimSpace(expr)
 	if trimmed == "" {
-		return nil, errors.New("empty constraint regex")
+		return nil, fmt.Errorf("%w: empty constraint regex", ErrInvalidPattern)
 	}
 	anchored := trimmed
 	if !strings.HasPrefix(anchored, "^") {
@@ -2378,78 +3201,160 @@ func compileAnchoredRegex(expr string) (*regexp.Regexp, error) {
 	if !strings.HasSuffix(anchored, "$") {
 		anchored = anchored + "$"
 	}
-	return regexp.Compile(anchored)
+	re, err := regexp.Compile(anchored)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidPattern, err)
+	}
+	return re, nil
 }
 
-func parsePatternSegments(normPattern string) ([]parsedSegment, map[string]string, error) {
-	if normPattern == "" || normPattern == "/" {
-		return nil, nil, nil
+func isValidParamIdentifier(name string) bool {
+	if len(name) == 0 || len(name) > 64 {
+		return false
 	}
-	trimmed := strings.TrimPrefix(normPattern, "/")
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func parseAndValidateHTTPPattern(
+	rawPattern string,
+	maxBytes int,
+	maxSegments int,
+	maxParams int,
+) (normPattern string, hasTrailing bool, segs []parsedSegment, inline map[string]string, seenParams map[string]struct{}, err error) {
+	p := strings.TrimSpace(rawPattern)
+	if p == "" {
+		return "", false, nil, nil, nil, fmt.Errorf("%w: empty pattern", ErrInvalidPattern)
+	}
+	if maxBytes > 0 && len(p) > maxBytes {
+		return "", false, nil, nil, nil, fmt.Errorf("%w: pattern exceeds MaxPatternBytes (%d)", ErrInvalidPattern, maxBytes)
+	}
+	if p[0] != '/' {
+		return "", false, nil, nil, nil, fmt.Errorf("%w: pattern %q must start with '/'", ErrInvalidPattern, rawPattern)
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if c <= 0x1F || c == 0x7F || c == '?' || c == '#' {
+			return "", false, nil, nil, nil, fmt.Errorf("%w: pattern %q contains forbidden query, fragment, or control character", ErrInvalidPattern, rawPattern)
+		}
+	}
+	if strings.Contains(p, "//") {
+		return "", false, nil, nil, nil, fmt.Errorf("%w: pattern %q contains empty segment '//'", ErrInvalidPattern, rawPattern)
+	}
+
+	seenParams = make(map[string]struct{})
+	if p == "/" {
+		return "/", false, nil, nil, seenParams, nil
+	}
+
+	hasTrailing = len(p) > 1 && p[len(p)-1] == '/'
+	normPattern = p
+	if hasTrailing {
+		normPattern = p[:len(p)-1]
+	}
+
+	trimmed := normPattern[1:]
 	parts := strings.Split(trimmed, "/")
-	segs := make([]parsedSegment, 0, len(parts))
-	var inline map[string]string
-	seenParams := make(map[string]struct{})
+	if maxSegments > 0 && len(parts) > maxSegments {
+		return "", false, nil, nil, nil, fmt.Errorf("%w: pattern %q exceeds MaxPatternSegments (%d)", ErrInvalidPattern, rawPattern, maxSegments)
+	}
+	segs = make([]parsedSegment, 0, len(parts))
 
 	for i, part := range parts {
-		if part == "" {
-			continue
+		if part == "" || part == "." || part == ".." {
+			return "", false, nil, nil, nil, fmt.Errorf("%w: invalid segment %q in pattern %q", ErrInvalidPattern, part, rawPattern)
 		}
+
 		// Colon parameter ":id"
 		if strings.HasPrefix(part, ":") {
 			name := part[1:]
-			if name == "" || strings.ContainsAny(name, ":{}/") {
-				return nil, nil, fmt.Errorf("invalid parameter segment %q", part)
+			if !isValidParamIdentifier(name) {
+				return "", false, nil, nil, nil, fmt.Errorf("%w: invalid parameter segment %q in %q", ErrInvalidPattern, part, rawPattern)
 			}
 			if _, dup := seenParams[name]; dup {
-				return nil, nil, fmt.Errorf("duplicate parameter %q in pattern %q", name, normPattern)
+				return "", false, nil, nil, nil, fmt.Errorf("%w: duplicate parameter %q in %q", ErrInvalidPattern, name, rawPattern)
 			}
 			seenParams[name] = struct{}{}
+			if maxParams > 0 && len(seenParams) > maxParams {
+				return "", false, nil, nil, nil, fmt.Errorf("%w: pattern %q exceeds MaxParamsPerRoute (%d)", ErrInvalidPattern, rawPattern, maxParams)
+			}
 			segs = append(segs, parsedSegment{kind: segParam, paramName: name})
 			continue
 		}
+
 		// Star catch-all "*filepath"
 		if strings.HasPrefix(part, "*") {
 			if i != len(parts)-1 {
-				return nil, nil, fmt.Errorf("wildcard %q must be the final segment in %q", part, normPattern)
+				return "", false, nil, nil, nil, fmt.Errorf("%w: catch-all %q must be the final segment in %q", ErrInvalidPattern, part, rawPattern)
 			}
 			name := part[1:]
 			if name == "" {
 				name = "wildcard"
+			} else if !isValidParamIdentifier(name) {
+				return "", false, nil, nil, nil, fmt.Errorf("%w: invalid catch-all parameter %q in %q", ErrInvalidPattern, part, rawPattern)
+			}
+			if _, dup := seenParams[name]; dup {
+				return "", false, nil, nil, nil, fmt.Errorf("%w: duplicate parameter %q in %q", ErrInvalidPattern, name, rawPattern)
+			}
+			seenParams[name] = struct{}{}
+			if maxParams > 0 && len(seenParams) > maxParams {
+				return "", false, nil, nil, nil, fmt.Errorf("%w: pattern %q exceeds MaxParamsPerRoute (%d)", ErrInvalidPattern, rawPattern, maxParams)
 			}
 			segs = append(segs, parsedSegment{kind: segWildcard, paramName: name})
 			continue
 		}
-		// Brace parameter "{id}", "{id:[0-9]+}", or Go 1.22 catch-all "{filepath...}"
-		if strings.HasPrefix(part, "{") || strings.HasSuffix(part, "}") {
+
+		// Brace parameter "{id}", "{id:[0-9]+}", or Go 1.22+ catch-all "{filepath...}"
+		if strings.ContainsAny(part, "{}") {
 			if !strings.HasPrefix(part, "{") || !strings.HasSuffix(part, "}") || len(part) < 3 {
-				return nil, nil, fmt.Errorf("unbalanced brace segment %q in %q", part, normPattern)
+				return "", false, nil, nil, nil, fmt.Errorf("%w: unbalanced or partial brace segment %q in %q", ErrInvalidPattern, part, rawPattern)
 			}
 			inner := part[1 : len(part)-1]
 			if strings.HasSuffix(inner, "...") {
 				if i != len(parts)-1 {
-					return nil, nil, fmt.Errorf("catch-all %q must be the final segment in %q", part, normPattern)
+					return "", false, nil, nil, nil, fmt.Errorf("%w: catch-all %q must be the final segment in %q", ErrInvalidPattern, part, rawPattern)
 				}
 				name := strings.TrimSuffix(inner, "...")
 				if name == "" {
 					name = "wildcard"
+				} else if !isValidParamIdentifier(name) {
+					return "", false, nil, nil, nil, fmt.Errorf("%w: invalid catch-all parameter %q in %q", ErrInvalidPattern, part, rawPattern)
+				}
+				if _, dup := seenParams[name]; dup {
+					return "", false, nil, nil, nil, fmt.Errorf("%w: duplicate parameter %q in %q", ErrInvalidPattern, name, rawPattern)
+				}
+				seenParams[name] = struct{}{}
+				if maxParams > 0 && len(seenParams) > maxParams {
+					return "", false, nil, nil, nil, fmt.Errorf("%w: pattern %q exceeds MaxParamsPerRoute (%d)", ErrInvalidPattern, rawPattern, maxParams)
 				}
 				segs = append(segs, parsedSegment{kind: segWildcard, paramName: name})
 				continue
 			}
+
 			paramName := inner
 			regexExpr := ""
 			if colonIdx := strings.IndexByte(inner, ':'); colonIdx >= 0 {
 				paramName = inner[:colonIdx]
 				regexExpr = inner[colonIdx+1:]
+				if strings.TrimSpace(regexExpr) == "" {
+					return "", false, nil, nil, nil, fmt.Errorf("%w: empty inline regex in %q", ErrInvalidPattern, part)
+				}
 			}
-			if paramName == "" {
-				return nil, nil, fmt.Errorf("empty brace parameter name in %q", part)
+			if !isValidParamIdentifier(paramName) {
+				return "", false, nil, nil, nil, fmt.Errorf("%w: invalid brace parameter %q in %q", ErrInvalidPattern, part, rawPattern)
 			}
 			if _, dup := seenParams[paramName]; dup {
-				return nil, nil, fmt.Errorf("duplicate parameter %q in pattern %q", paramName, normPattern)
+				return "", false, nil, nil, nil, fmt.Errorf("%w: duplicate parameter %q in %q", ErrInvalidPattern, paramName, rawPattern)
 			}
 			seenParams[paramName] = struct{}{}
+			if maxParams > 0 && len(seenParams) > maxParams {
+				return "", false, nil, nil, nil, fmt.Errorf("%w: pattern %q exceeds MaxParamsPerRoute (%d)", ErrInvalidPattern, rawPattern, maxParams)
+			}
 			if regexExpr != "" {
 				if inline == nil {
 					inline = make(map[string]string)
@@ -2459,41 +3364,105 @@ func parsePatternSegments(normPattern string) ([]parsedSegment, map[string]strin
 			segs = append(segs, parsedSegment{kind: segParam, paramName: paramName, inlineExpr: regexExpr})
 			continue
 		}
+
+		// Static segment must not contain stray wildcard '*'
+		if strings.ContainsRune(part, '*') {
+			return "", false, nil, nil, nil, fmt.Errorf("%w: partial wildcard segment %q is unsupported in %q", ErrInvalidPattern, part, rawPattern)
+		}
 		segs = append(segs, parsedSegment{kind: segStatic, literal: part})
 	}
-	return segs, inline, nil
+
+	return normPattern, hasTrailing, segs, inline, seenParams, nil
 }
 
-func parseDomainPattern(domain string) (*domainMatcher, error) {
-	parts := strings.Split(domain, ".")
+func parseDomainPattern(domain string, seenParams map[string]struct{}, maxParams int) (*domainMatcher, error) {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	d = strings.TrimSuffix(d, ".")
+	if d == "" {
+		return nil, fmt.Errorf("%w: empty domain pattern", ErrInvalidPattern)
+	}
+	// Bracketed IPv6 literal domain, e.g. "[::1]"
+	if strings.HasPrefix(d, "[") && strings.HasSuffix(d, "]") {
+		norm := normalizeRequestHost(d)
+		if norm == "" {
+			return nil, fmt.Errorf("%w: invalid IPv6 domain pattern %q", ErrInvalidPattern, domain)
+		}
+		return &domainMatcher{
+			raw:         norm,
+			isIPv6:      true,
+			specificity: 2000,
+		}, nil
+	}
+
+	parts := strings.Split(d, ".")
 	segs := make([]parsedSegment, 0, len(parts))
+	staticCount := 0
 	for _, p := range parts {
 		if p == "" {
-			return nil, fmt.Errorf("empty label in domain pattern %q", domain)
+			return nil, fmt.Errorf("%w: empty label in domain pattern %q", ErrInvalidPattern, domain)
 		}
 		if strings.HasPrefix(p, ":") {
 			name := p[1:]
-			if name == "" {
-				return nil, fmt.Errorf("empty domain param in %q", domain)
+			if !isValidParamIdentifier(name) {
+				return nil, fmt.Errorf("%w: invalid domain param %q in %q", ErrInvalidPattern, p, domain)
+			}
+			if seenParams != nil {
+				if _, dup := seenParams[name]; dup {
+					return nil, fmt.Errorf("%w: duplicate domain/path parameter %q", ErrInvalidPattern, name)
+				}
+				seenParams[name] = struct{}{}
+				if maxParams > 0 && len(seenParams) > maxParams {
+					return nil, fmt.Errorf("%w: domain %q exceeds MaxParamsPerRoute (%d)", ErrInvalidPattern, domain, maxParams)
+				}
 			}
 			segs = append(segs, parsedSegment{kind: segParam, paramName: name})
 			continue
 		}
-		if strings.HasPrefix(p, "{") || strings.HasSuffix(p, "}") {
+		if strings.ContainsAny(p, "{}") {
 			if !strings.HasPrefix(p, "{") || !strings.HasSuffix(p, "}") || len(p) < 3 {
-				return nil, fmt.Errorf("invalid domain brace label %q", p)
+				return nil, fmt.Errorf("%w: invalid domain brace label %q in %q", ErrInvalidPattern, p, domain)
 			}
-			segs = append(segs, parsedSegment{kind: segParam, paramName: p[1 : len(p)-1]})
+			name := p[1 : len(p)-1]
+			if !isValidParamIdentifier(name) {
+				return nil, fmt.Errorf("%w: invalid domain param %q in %q", ErrInvalidPattern, p, domain)
+			}
+			if seenParams != nil {
+				if _, dup := seenParams[name]; dup {
+					return nil, fmt.Errorf("%w: duplicate domain/path parameter %q", ErrInvalidPattern, name)
+				}
+				seenParams[name] = struct{}{}
+				if maxParams > 0 && len(seenParams) > maxParams {
+					return nil, fmt.Errorf("%w: domain %q exceeds MaxParamsPerRoute (%d)", ErrInvalidPattern, domain, maxParams)
+				}
+			}
+			segs = append(segs, parsedSegment{kind: segParam, paramName: name})
 			continue
 		}
+		if !isValidHostLabelValue(p) {
+			return nil, fmt.Errorf("%w: invalid static domain label %q in %q", ErrInvalidPattern, p, domain)
+		}
+		staticCount++
 		segs = append(segs, parsedSegment{kind: segStatic, literal: p})
 	}
-	return &domainMatcher{raw: domain, segments: segs}, nil
+
+	spec := 100 + staticCount*10 + len(segs)
+	if staticCount == len(segs) {
+		spec = 1000 + len(segs)*10
+	}
+	return &domainMatcher{
+		raw:         d,
+		segments:    segs,
+		specificity: spec,
+	}, nil
 }
 
-func (dm *domainMatcher) isStaticOnly() bool {
-	for _, s := range dm.segments {
-		if s.kind != segStatic {
+func isValidHostLabelValue(s string) bool {
+	if len(s) == 0 || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
 			return false
 		}
 	}
@@ -2503,6 +3472,9 @@ func (dm *domainMatcher) isStaticOnly() bool {
 func (dm *domainMatcher) match(host string, kvs []paramKV) ([]paramKV, bool) {
 	if host == "" {
 		return kvs, false
+	}
+	if dm.isIPv6 {
+		return kvs, host == dm.raw
 	}
 	baseLen := len(kvs)
 	pos := 0
@@ -2542,7 +3514,7 @@ func (dm *domainMatcher) match(host string, kvs []paramKV) ([]paramKV, bool) {
 	return kvs, true
 }
 
-// JSON serializes v as UTF-8 JSON with the given HTTP status code.
+// JSON is an optional convenience helper that serializes v as UTF-8 JSON with the given HTTP status.
 func JSON(w http.ResponseWriter, status int, v any) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -2551,7 +3523,7 @@ func JSON(w http.ResponseWriter, status int, v any) error {
 	return enc.Encode(v)
 }
 
-// ProblemDetails implements RFC 9457 Problem Details for HTTP APIs.
+// ProblemDetails implements RFC 9457 Problem Details for HTTP APIs as an optional helper.
 type ProblemDetails struct {
 	Type     string              `json:"type"`
 	Title    string              `json:"title"`
@@ -2559,6 +3531,25 @@ type ProblemDetails struct {
 	Detail   string              `json:"detail,omitempty"`
 	Instance string              `json:"instance,omitempty"`
 	Errors   map[string][]string `json:"errors,omitempty"`
+}
+
+// StatusCode implements StatusCoder so ProblemDetails can be returned directly from ErrorHandlerFunc if desired.
+func (p ProblemDetails) StatusCode() int {
+	if p.Status >= 400 && p.Status <= 599 {
+		return p.Status
+	}
+	return http.StatusBadRequest
+}
+
+// Error implements the standard error interface on ProblemDetails.
+func (p ProblemDetails) Error() string {
+	if p.Detail != "" {
+		return p.Detail
+	}
+	if p.Title != "" {
+		return p.Title
+	}
+	return http.StatusText(p.StatusCode())
 }
 
 // WriteProblem writes an RFC 9457 application/problem+json response.
@@ -2580,7 +3571,12 @@ func WriteProblem(w http.ResponseWriter, r *http.Request, p ProblemDetails) erro
 	return json.NewEncoder(w).Encode(p)
 }
 
-// TimeoutMiddleware attaches a context deadline d to incoming HTTP requests.
+// TimeoutMiddleware attaches a cooperative context deadline d to incoming HTTP requests.
+//
+// In Go, context cancellation is cooperative: downstream operations that observe
+// r.Context() (such as database queries, outbound HTTP calls, and streaming loops)
+// abort promptly when d elapses, without spawning unsafe background goroutines that
+// concurrently mutate http.ResponseWriter.
 func TimeoutMiddleware(d time.Duration) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2594,4 +3590,3 @@ func TimeoutMiddleware(d time.Duration) Middleware {
 		})
 	}
 }
-

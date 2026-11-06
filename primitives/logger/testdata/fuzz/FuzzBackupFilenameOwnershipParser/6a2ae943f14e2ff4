@@ -1,0 +1,2 @@
+go test fuzz v1
+string("app-00000101T000000,000000Z-0000.log")

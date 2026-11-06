@@ -23,6 +23,7 @@ import (
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/router"
+	"rawgo.local/primitives/scheduler"
 	"rawgo.local/primitives/security"
 	"rawgo.local/primitives/session"
 	"rawgo.local/primitives/storage"
@@ -511,7 +512,7 @@ func registerOperationsEventsAndJobs(app *mvc.App) {
 	})
 
 	// Periodic Scheduler task for SLA monitoring and expired session cleanup
-	_ = app.Scheduler.Register(queue.ScheduledTask{
+	_, _ = app.Scheduler.Register(scheduler.Definition{
 		Name:          "system.session_cleanup",
 		Interval:      5 * time.Minute,
 		SkipIfRunning: true,
@@ -522,7 +523,7 @@ func registerOperationsEventsAndJobs(app *mvc.App) {
 	})
 
 	// 5-field POSIX Cron Scheduler task for periodic WAL checkpoint compaction
-	_ = app.Scheduler.Register(queue.ScheduledTask{
+	_, _ = app.Scheduler.Register(scheduler.Definition{
 		Name:          "system.wal_compaction",
 		Cron:          "*/15 * * * *",
 		Jitter:        100 * time.Millisecond,

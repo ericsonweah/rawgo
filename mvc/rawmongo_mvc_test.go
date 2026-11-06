@@ -252,7 +252,7 @@ func TestMVCRawMongoCompositionReusableOperationsTransactionsAndTelemetry(t *tes
 	if _, err := app.MongoDB.Collection("mvc_orders").InsertOne(ctx, mongoRaw); err != nil {
 		t.Fatalf("InsertOne(mongoRaw): %v", err)
 	}
-	sr := app.MongoDB.Collection("mvc_orders").FindOne(ctx, mvc.BSONToMongoRaw(bson.Raw( mustMarshalBSON(t, bson.D{{Key: "order_no", Value: "ORD-BSON-BRIDGE-4"}}) )))
+	sr := app.MongoDB.Collection("mvc_orders").FindOne(ctx, mvc.BSONToMongoRaw(bson.Raw(mustMarshalBSON(t, bson.D{{Key: "order_no", Value: "ORD-BSON-BRIDGE-4"}}))))
 	rawReply, err := sr.Raw()
 	if err != nil {
 		t.Fatalf("FindOne.Raw: %v", err)

@@ -1,0 +1,96 @@
+/* ==========================================================================
+   Layer: reset & base
+   Low-Specificity Reset (:where) & Accessible Typography Baseline
+   Note: Never sets a fixed font-size on :root or html so browser and OS
+   <meta name="text-scale" content="scale"> preferences work unimpeded.
+   When <body data-raw-coexist="scoped"> is set, element resets and base
+   typography apply only inside .raw-scope or [data-raw-scope] subtrees.
+   ========================================================================== */
+@layer reset {
+  :where(html) {
+    box-sizing: border-box;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    tab-size: 4;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :where(html) {
+      scroll-behavior: smooth;
+    }
+  }
+
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]),
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(*, *::before, *::after) {
+    box-sizing: border-box;
+  }
+
+  :where(body:not([data-raw-coexist="scoped"])) {
+    margin: 0;
+  }
+
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(img, picture, video, canvas, svg) {
+    display: block;
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(button, input, optgroup, select, textarea) {
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+  }
+
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(p, h1, h2, h3, h4, h5, h6) {
+    overflow-wrap: break-word;
+    margin-block-start: 0;
+  }
+}
+
+@layer base {
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) {
+    font-family: var(--raw-font-sans);
+    font-size: var(--raw-text-base);
+    line-height: var(--raw-leading-normal);
+    background-color: var(--raw-bg);
+    color: var(--raw-text);
+    accent-color: var(--raw-primary);
+    caret-color: var(--raw-primary);
+  }
+
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(h1, h2, h3, h4, h5, h6) {
+    line-height: var(--raw-leading-tight);
+    font-weight: var(--raw-weight-bold);
+    margin-block-end: var(--raw-space-3);
+  }
+
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(h1) { font-size: var(--raw-text-3xl); }
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(h2) { font-size: var(--raw-text-2xl); }
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(h3) { font-size: var(--raw-text-xl); }
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(h4) { font-size: var(--raw-text-lg); }
+
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(p) {
+    max-inline-size: var(--raw-measure-prose);
+    margin-block-end: var(--raw-space-4);
+  }
+
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(code, kbd, samp, pre) {
+    font-family: var(--raw-font-mono);
+    font-size: 0.925em;
+  }
+
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(pre) {
+    padding: var(--raw-space-4);
+    background-color: var(--raw-surface-raised);
+    border: var(--raw-border-width) solid var(--raw-border);
+    border-radius: var(--raw-radius-sm);
+    overflow-x: auto;
+    max-inline-size: 100%;
+  }
+
+  :where(body:not([data-raw-coexist="scoped"]), .raw-scope, [data-raw-scope]) :where(hr) {
+    border: 0;
+    border-block-start: var(--raw-border-width) solid var(--raw-border);
+    margin-block: var(--raw-space-6);
+  }
+}

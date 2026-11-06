@@ -332,11 +332,16 @@ func redactAttr(a slog.Attr, extra []string) slog.Attr {
 	return slog.Attr{Key: a.Key, Value: val}
 }
 
+type prefixedAttr struct {
+	prefix string
+	attr   slog.Attr
+}
+
 type redactingHandler struct {
 	next        slog.Handler
 	ring        *logRing
 	extra       []string
-	preAttrs    []slog.Attr
+	preAttrs    []prefixedAttr
 	groupPrefix string
 }
 
@@ -350,9 +355,7 @@ func (h *redactingHandler) Handle(ctx context.Context, r slog.Record) error {
 
 	attrsMap := make(map[string]string)
 	for _, pa := range h.preAttrs {
-		ra := redactAttr(pa, h.extra)
-		collectFlatAttr(h.groupPrefix, ra, attrsMap)
-		cloned.AddAttrs(ra)
+		collectFlatAttr(pa.prefix, pa.attr, attrsMap)
 	}
 	r.Attrs(func(a slog.Attr) bool {
 		ra := redactAttr(a, h.extra)
@@ -408,14 +411,15 @@ func collectFlatAttr(prefix string, a slog.Attr, dst map[string]string) {
 
 func (h *redactingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	redacted := make([]slog.Attr, len(attrs))
-	for i, a := range attrs {
-		redacted[i] = redactAttr(a, h.extra)
-	}
-	combined := make([]slog.Attr, 0, len(h.preAttrs)+len(redacted))
+	combined := make([]prefixedAttr, 0, len(h.preAttrs)+len(attrs))
 	combined = append(combined, h.preAttrs...)
-	combined = append(combined, redacted...)
+	for i, a := range attrs {
+		ra := redactAttr(a, h.extra)
+		redacted[i] = ra
+		combined = append(combined, prefixedAttr{prefix: h.groupPrefix, attr: ra})
+	}
 	return &redactingHandler{
-		next:        h.next,
+		next:        h.next.WithAttrs(redacted),
 		ring:        h.ring,
 		extra:       h.extra,
 		preAttrs:    combined,

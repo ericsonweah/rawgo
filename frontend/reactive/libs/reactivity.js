@@ -3,7 +3,7 @@
 
 // resources/assets/js/reactive/libs/reactivity.js
 /**
- * RawNode-Reactive
+ * RawGo-Reactive
  * ----------------
  *  * The "Fine-Grained" Engine.
  *  * Now supports Lifecycle Hooks (onCleanup, onMount).

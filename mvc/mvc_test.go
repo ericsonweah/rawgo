@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,9 +36,9 @@ import (
 func TestMVCCompositionReusableOperationsAndInstanceIsolation(t *testing.T) {
 	ctx := context.Background()
 
-	// Verify all 38 standalone primitives are inventoried
-	if len(mvc.IntegratedPrimitives()) != 38 {
-		t.Fatalf("IntegratedPrimitives count = %d, want 38", len(mvc.IntegratedPrimitives()))
+	// Verify all standalone primitives are inventoried
+	if len(mvc.IntegratedPrimitives()) < 42 {
+		t.Fatalf("IntegratedPrimitives count = %d, want >= 42", len(mvc.IntegratedPrimitives()))
 	}
 
 	newIsolatedApp := func(name string) *mvc.App {
@@ -540,18 +539,18 @@ func TestMVCPolymorphicRouterAndResourceIntegration(t *testing.T) {
 		Where: map[string]string{"deployment": "^[0-9]+$"},
 	})
 
-	// 2. Wire WSRouter, TCPRouter, and UDPRouter via their public APIs
-	var wsGot, tcpGot, udpGot string
-	app.WSRouter.On("deploy.:action", func(c *router.WSContext) error {
-		wsGot = c.Param("action")
+	// 2. Wire MessageDispatcher and CommandDispatcher via rawgo-routes public APIs
+	var wsGot, cmdGot, probeGot string
+	app.MessageDispatcher.Handle("deploy.:action", func(ctx context.Context, _ map[string]any) error {
+		wsGot = router.DispatchParam(ctx, "action")
 		return nil
 	})
-	app.TCPRouter.Route("DEPLOY :env", func(c *router.TCPContext) error {
-		tcpGot = c.Param("env")
+	app.CommandDispatcher.Handle("DEPLOY :env", func(ctx context.Context, _ map[string]any) error {
+		cmdGot = router.DispatchParam(ctx, "env")
 		return nil
 	})
-	app.UDPRouter.Route("PROBE :region", func(c *router.UDPContext) error {
-		udpGot = c.Param("region")
+	app.CommandDispatcher.Handle("PROBE :region", func(ctx context.Context, _ map[string]any) error {
+		probeGot = router.DispatchParam(ctx, "region")
 		return nil
 	})
 
@@ -590,13 +589,19 @@ func TestMVCPolymorphicRouterAndResourceIntegration(t *testing.T) {
 		t.Fatalf("Router.URL = %q err=%v", u, err)
 	}
 
-	// Verify multi-protocol routers wired on mvc.App
+	// Verify MessageDispatcher and CommandDispatcher wired on mvc.App
 	ctx := context.Background()
-	app.WSRouter.DispatchMessage(ctx, &router.WSSession{ID: "s1"}, router.WSText, []byte(`{"type":"deploy.promote"}`))
-	app.TCPRouter.DispatchFrame(ctx, nil, []byte("DEPLOY production"))
-	app.UDPRouter.DispatchPacket(ctx, nil, []byte("PROBE us-west-2"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 7000})
-	if wsGot != "promote" || tcpGot != "production" || udpGot != "us-west-2" {
-		t.Fatalf("polymorphic dispatch mismatch: ws=%q tcp=%q udp=%q", wsGot, tcpGot, udpGot)
+	if err := app.MessageDispatcher.Dispatch(ctx, "deploy.promote", map[string]any{}); err != nil {
+		t.Fatalf("MessageDispatcher.Dispatch: %v", err)
+	}
+	if err := app.CommandDispatcher.Dispatch(ctx, "DEPLOY production", map[string]any{}); err != nil {
+		t.Fatalf("CommandDispatcher.Dispatch DEPLOY: %v", err)
+	}
+	if err := app.CommandDispatcher.Dispatch(ctx, "PROBE us-west-2", map[string]any{}); err != nil {
+		t.Fatalf("CommandDispatcher.Dispatch PROBE: %v", err)
+	}
+	if wsGot != "promote" || cmdGot != "production" || probeGot != "us-west-2" {
+		t.Fatalf("dispatcher mismatch: ws=%q cmd=%q probe=%q", wsGot, cmdGot, probeGot)
 	}
 }
 

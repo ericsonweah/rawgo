@@ -82,9 +82,9 @@ func TestMVCPaymentIntegrationLifecycleWebhooksAndReconcile(t *testing.T) {
 	// 3. Reusable operation invocation ("payment.create" & "payment.reconcile")
 	app.PaymentDeterministic.InjectUncertainDropOnNextMutation()
 	_, opErr := app.ExecuteOperation(ctx, "payment.create", map[string]any{
-		"amount":            int64(4000),
-		"currency":          "USD",
-		"idempotency_key":   "idem_mvc_op_uncertain",
+		"amount":             int64(4000),
+		"currency":           "USD",
+		"idempotency_key":    "idem_mvc_op_uncertain",
 		"payment_method_ref": "pm_tok_mvc_op",
 	})
 	if !payment.IsUncertainOutcome(opErr) {

@@ -1,12 +1,23 @@
-// Package showcase demonstrates rawgo-routes standalone across HTTP (native Go + ServeMux
-// and Laravel-inspired MVC style), WebSocket, TCP, and UDP without MVC or third-party dependencies.
+// Package showcase demonstrates rawgo-routes (rawgo.local/primitives/router v0.2.0)
+// standalone using only the Go standard library + rawgo-routes:
+//   - Native Go net/http + http.ServeMux composition (MountStrip & RegisterOnMux)
+//   - Expressive HTTP groups, middleware aliases, error adapters, constraints, APIResource, & named URLs
+//   - Caller-owned WebSocket HTTP upgrade + frame reader dispatching complete envelopes via router.Dispatcher
+//   - Caller-owned TCP line framing dispatching commands via router.Dispatcher
+//   - Caller-owned UDP PacketConn datagram loop dispatching telemetry via router.Dispatcher
 package showcase
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -15,7 +26,9 @@ import (
 	"rawgo.local/primitives/router"
 )
 
-// Cluster represents a managed cluster record shared across HTTP, WS, TCP, and UDP endpoints.
+const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+// Cluster represents a managed cluster record shared across HTTP, WS, TCP, and UDP handlers.
 type Cluster struct {
 	ID      string            `json:"id"`
 	Name    string            `json:"name"`
@@ -23,19 +36,39 @@ type Cluster struct {
 	Metrics map[string]string `json:"metrics,omitempty"`
 }
 
-// Service bundles the standalone HTTP, WebSocket, TCP, and UDP routers.
+// WSMessage represents a complete caller-decoded WebSocket application message.
+type WSMessage struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id,omitempty"`
+	ClusterID string          `json:"-"`
+	ReplyJSON func(event string, data any) error `json:"-"`
+}
+
+// TCPCommand represents a complete caller-framed TCP control command on a stateful session.
+type TCPCommand struct {
+	Authed *bool
+	Reply  func(line string) error
+}
+
+// UDPDatagram represents a complete caller-decoded UDP datagram.
+type UDPDatagram struct {
+	Reply func(payload []byte) error
+}
+
+// Service bundles the standalone HTTP Router and transport-agnostic message Dispatchers.
+// Socket listeners and wire framing remain explicitly owned by Service (outside rawgo-routes).
 type Service struct {
-	HTTP *router.Router
-	WS   *router.WSRouter
-	TCP  *router.TCPRouter
-	UDP  *router.UDPRouter
+	HTTP        *router.Router
+	WSDispatch  *router.Dispatcher[*WSMessage]
+	TCPDispatch *router.Dispatcher[*TCPCommand]
+	UDPDispatch *router.Dispatcher[*UDPDatagram]
 
 	mu       sync.RWMutex
 	clusters map[string]*Cluster
 	apiToken string
 }
 
-// NewService constructs a fully wired polymorphic routing service using only stdlib + rawgo-routes.
+// NewService constructs a standalone multi-transport routing showcase using only stdlib + rawgo-routes.
 func NewService(apiToken string) *Service {
 	if apiToken == "" {
 		apiToken = "dev-routes-token"
@@ -47,28 +80,26 @@ func NewService(apiToken string) *Service {
 		},
 		apiToken: apiToken,
 	}
-	svc.setupWS()
+	svc.setupWSDispatcher()
 	svc.setupHTTP()
-	svc.setupTCP()
-	svc.setupUDP()
+	svc.setupTCPDispatcher()
+	svc.setupUDPDispatcher()
 	return svc
 }
 
 func (s *Service) setupHTTP() {
 	rt := router.New(router.Options{
-		MaxBodyBytes:        1 << 20,
-		SlashPolicy:         router.SlashRedirect,
-		StrictConflictCheck: true,
+		MaxBodyBytes: 1 << 20,
+		SlashPolicy:  router.SlashRedirect,
 	})
 
-	// 1. Native Go HTTP + stdlib http.ServeMux bidirectional composition
+	// 1. Native Go HTTP + stdlib http.ServeMux composition
 	legacyMux := http.NewServeMux()
 	legacyMux.HandleFunc("/ping", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("legacy-servemux-pong"))
 	})
 	rt.MountStrip("/legacy", legacyMux)
 
-	// Native Go 1.22 brace syntax + r.PathValue(name) + standard func(http.Handler) http.Handler middleware
 	addServerHeader := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Router", "rawgo-routes")
@@ -84,7 +115,7 @@ func (s *Service) setupHTTP() {
 		})
 	})
 
-	// 2. Laravel-inspired MVC routing: middleware aliases, groups, constraints, APIResource, named URLs
+	// 2. Expressive HTTP routing: middleware aliases, groups, constraints, APIResource, named URLs
 	rt.AliasMiddleware("token", func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") != s.apiToken {
@@ -101,19 +132,17 @@ func (s *Service) setupHTTP() {
 
 	api := rt.Group("/api/v1").WithMiddleware("api", "token").NamePrefix("v1.")
 	api.APIResource("clusters", router.APIResourceFuncs{
-		IndexFunc: s.httpListClusters,
-		StoreFunc: s.httpCreateCluster,
-		ShowFunc:  s.httpShowCluster,
-		UpdateFunc: func(w http.ResponseWriter, r *http.Request) {
-			s.httpUpdateClusterStatus(w, r)
-		},
+		IndexFunc:   s.httpListClusters,
+		StoreFunc:   s.httpCreateCluster,
+		ShowFunc:    s.httpShowCluster,
+		UpdateFunc:  s.httpUpdateClusterStatus,
 		DestroyFunc: s.httpDeleteCluster,
 	}, router.ResourceOptions{
 		Where: map[string]string{"cluster": "^[0-9]+$"},
 	})
 
-	// Mount WebSocket endpoint with handshake path parameter :clusterID
-	rt.Get("/ws/clusters/:clusterID", s.WS.ServeHTTP).WhereNumber("clusterID").Name("ws.cluster")
+	// 3. HTTP upgrade route separated from post-upgrade message dispatch
+	rt.Get("/ws/clusters/:clusterID", s.handleWebSocketUpgrade).WhereNumber("clusterID").Name("ws.cluster")
 
 	rt.MustCompile()
 	s.HTTP = rt
@@ -136,6 +165,12 @@ func (s *Service) httpShowCluster(w http.ResponseWriter, r *http.Request) {
 	var copyCluster Cluster
 	if ok {
 		copyCluster = *c
+		if c.Metrics != nil {
+			copyCluster.Metrics = make(map[string]string, len(c.Metrics))
+			for k, v := range c.Metrics {
+				copyCluster.Metrics[k] = v
+			}
+		}
 	}
 	s.mu.RUnlock()
 	if !ok {
@@ -196,80 +231,119 @@ func (s *Service) httpDeleteCluster(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Service) setupWS() {
-	ws := router.NewWSRouter(router.WSOptions{
-		Subprotocols:       []string{"rawgo.telemetry.v1"},
-		MaxConcurrentConns: 256,
-		MessageTimeout:     2 * time.Second,
-		AuthHook: func(r *http.Request) (any, error) {
-			if r.URL.Query().Get("token") != s.apiToken {
-				return nil, errors.New("invalid ws token")
-			}
-			return "ws-operator", nil
-		},
+func (s *Service) setupWSDispatcher() {
+	d := router.NewDispatcher[*WSMessage](router.DispatchOptions[*WSMessage]{
+		KeyMode: router.KeyModeHierarchical,
 	})
-
-	ws.On("cluster.:action", func(ctx *router.WSContext) error {
-		clusterID := ctx.Param("clusterID")
-		action := ctx.Param("action")
+	d.Handle("cluster.:action", func(ctx context.Context, msg *WSMessage) error {
+		action := router.DispatchParam(ctx, "action")
 		if action == "inspect" {
 			s.mu.RLock()
-			c, exists := s.clusters[clusterID]
+			c, exists := s.clusters[msg.ClusterID]
 			var status string
 			if exists {
 				status = c.Status
 			}
 			s.mu.RUnlock()
-			return ctx.ReplyJSON("cluster.snapshot", map[string]any{
-				"cluster_id": clusterID,
+			return msg.ReplyJSON("cluster.snapshot", map[string]any{
+				"cluster_id": msg.ClusterID,
 				"exists":     exists,
 				"status":     status,
 			})
 		}
-		return ctx.ReplyJSON("cluster.error", map[string]string{"error": "unsupported action"})
-	})
-
-	ws.OnBinaryOpcode(0x0101, func(ctx *router.WSContext) error {
-		return ctx.Session.Conn.WriteMessage(ctx.Context(), router.WSBinary, append([]byte("PONG:"), ctx.Raw...))
-	})
-
-	s.WS = ws
+		return msg.ReplyJSON("cluster.error", map[string]string{"error": "unsupported action"})
+	}).Name("ws.cluster.action")
+	d.MustCompile()
+	s.WSDispatch = d
 }
 
-func (s *Service) setupTCP() {
-	tr := router.NewTCPRouter(router.TCPOptions{
-		Framer:             router.NewLineFramer('\n'),
-		MaxFrameBytes:      4096,
-		MaxConcurrentConns: 128,
-		IdleTimeout:        30 * time.Second,
-		WriteTimeout:       5 * time.Second,
-	})
+// handleWebSocketUpgrade performs caller-owned HTTP upgrade & RFC 6455 short-frame reading,
+// delegating complete decoded JSON messages to s.WSDispatch.
+func (s *Service) handleWebSocketUpgrade(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("token") != s.apiToken {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	secKey := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || secKey == "" {
+		http.Error(w, "upgrade required", http.StatusUpgradeRequired)
+		return
+	}
+	clusterID := router.Param(r, "clusterID")
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+		return
+	}
+	conn, rw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
 
-	tr.Route("PING", func(ctx *router.TCPContext) error {
-		return ctx.Session.SendString("PONG")
-	})
+	sum := sha1.Sum([]byte(secKey + wsGUID))
+	accept := base64.StdEncoding.EncodeToString(sum[:])
+	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\nSec-WebSocket-Protocol: rawgo.telemetry.v1\r\n\r\n")
+	_ = rw.Flush()
 
-	tr.Route("AUTH :token", func(ctx *router.TCPContext) error {
-		if ctx.Param("token") != s.apiToken {
-			return ctx.Session.SendString("ERR invalid_token")
+	replyJSON := func(event string, data any) error {
+		payload, err := json.Marshal(map[string]any{"type": event, "data": data})
+		if err != nil {
+			return err
 		}
-		ctx.Session.Set("authed", true)
-		return ctx.Session.SendString("OK authenticated")
+		return writeServerWSFrame(conn, payload)
+	}
+
+	for {
+		rawPayload, err := readClientWSFrame(rw.Reader, 64<<10)
+		if err != nil {
+			return
+		}
+		err = router.DecodeAndDispatch(r.Context(), s.WSDispatch, rawPayload, func(raw []byte) (string, *WSMessage, error) {
+			var m WSMessage
+			if err := json.Unmarshal(raw, &m); err != nil {
+				return "", nil, err
+			}
+			m.ClusterID = clusterID
+			m.ReplyJSON = replyJSON
+			return m.Type, &m, nil
+		})
+		if err != nil {
+			_ = replyJSON("cluster.error", map[string]string{"error": err.Error()})
+		}
+	}
+}
+
+func (s *Service) setupTCPDispatcher() {
+	d := router.NewDispatcher[*TCPCommand](router.DispatchOptions[*TCPCommand]{
+		KeyMode: router.KeyModeCommand,
 	})
 
-	requireAuth := func(next router.TCPHandlerFunc) router.TCPHandlerFunc {
-		return func(ctx *router.TCPContext) error {
-			if ok, _ := ctx.Session.Get("authed"); ok != true {
-				return ctx.Session.SendString("ERR auth_required")
+	d.Handle("PING", func(_ context.Context, cmd *TCPCommand) error {
+		return cmd.Reply("PONG")
+	})
+
+	d.Handle("AUTH :token", func(ctx context.Context, cmd *TCPCommand) error {
+		if router.DispatchParam(ctx, "token") != s.apiToken {
+			return cmd.Reply("ERR invalid_token")
+		}
+		*cmd.Authed = true
+		return cmd.Reply("OK authenticated")
+	})
+
+	requireAuth := func(next router.DispatchHandlerFunc[*TCPCommand]) router.DispatchHandlerFunc[*TCPCommand] {
+		return func(ctx context.Context, cmd *TCPCommand) error {
+			if cmd.Authed == nil || !*cmd.Authed {
+				return cmd.Reply("ERR auth_required")
 			}
-			return next(ctx)
+			return next(ctx, cmd)
 		}
 	}
 
-	clusterGrp := tr.Group("CLUSTER", requireAuth)
-	clusterGrp.Route("STATUS :id *status", func(ctx *router.TCPContext) error {
-		id := ctx.Param("id")
-		st := ctx.Param("status")
+	clusterGrp := d.Group("CLUSTER", requireAuth)
+	clusterGrp.Handle("STATUS :id *status", func(ctx context.Context, cmd *TCPCommand) error {
+		id := router.DispatchParam(ctx, "id")
+		st := router.DispatchParam(ctx, "status")
 		s.mu.Lock()
 		c, ok := s.clusters[id]
 		if ok {
@@ -277,12 +351,12 @@ func (s *Service) setupTCP() {
 		}
 		s.mu.Unlock()
 		if !ok {
-			return ctx.Session.SendString("ERR not_found")
+			return cmd.Reply("ERR not_found")
 		}
-		return ctx.Session.SendString(fmt.Sprintf("OK cluster=%s status=%s", id, st))
+		return cmd.Reply(fmt.Sprintf("OK cluster=%s status=%s", id, st))
 	})
-	clusterGrp.Route("GET :id", func(ctx *router.TCPContext) error {
-		id := ctx.Param("id")
+	clusterGrp.Handle("GET :id", func(ctx context.Context, cmd *TCPCommand) error {
+		id := router.DispatchParam(ctx, "id")
 		s.mu.RLock()
 		c, ok := s.clusters[id]
 		var st string
@@ -291,31 +365,66 @@ func (s *Service) setupTCP() {
 		}
 		s.mu.RUnlock()
 		if !ok {
-			return ctx.Session.SendString("ERR not_found")
+			return cmd.Reply("ERR not_found")
 		}
-		return ctx.Session.SendString("STATUS " + st)
+		return cmd.Reply("STATUS " + st)
 	})
 
-	s.TCP = tr
+	d.MustCompile()
+	s.TCPDispatch = d
 }
 
-func (s *Service) setupUDP() {
-	ur := router.NewUDPRouter(router.UDPOptions{
-		MaxPayloadBytes:          1472, // Ethernet MTU-safe datagram ceiling
-		MaxInFlight:              8,
-		DropOnOverload:           true,
-		MaxResponseAmplification: 3,
-	})
+// ServeTCP runs caller-owned line framing on ln and dispatches each complete command line via s.TCPDispatch.
+func (s *Service) ServeTCP(ctx context.Context, ln net.Listener) error {
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		go s.handleTCPConn(ctx, conn)
+	}
+}
 
-	ur.Route("PING :seq", func(ctx *router.UDPContext) error {
-		_, err := ctx.Reply([]byte("PONG " + ctx.Param("seq")))
+func (s *Service) handleTCPConn(ctx context.Context, conn net.Conn) {
+	defer conn.Close()
+	authed := false
+	reply := func(line string) error {
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, err := io.WriteString(conn, line+"\n")
 		return err
-	})
+	}
+	scanner := bufio.NewScanner(io.LimitReader(conn, 1<<20))
+	scanner.Buffer(make([]byte, 4096), 4096)
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return
+		}
+		line := strings.TrimSpace(scanner.Text())
+		cmd := &TCPCommand{Authed: &authed, Reply: reply}
+		if err := s.TCPDispatch.Dispatch(ctx, line, cmd); err != nil {
+			_ = reply("ERR " + err.Error())
+		}
+	}
+}
 
-	ur.Route("METRIC :clusterID/:metric *value", func(ctx *router.UDPContext) error {
-		cid := ctx.Param("clusterID")
-		metric := ctx.Param("metric")
-		val := ctx.Param("value")
+func (s *Service) setupUDPDispatcher() {
+	d := router.NewDispatcher[*UDPDatagram](router.DispatchOptions[*UDPDatagram]{
+		KeyMode: router.KeyModeCommand,
+	})
+	d.Handle("PING :seq", func(ctx context.Context, dg *UDPDatagram) error {
+		return dg.Reply([]byte("PONG " + router.DispatchParam(ctx, "seq")))
+	})
+	d.Handle("METRIC :clusterID/:metric *value", func(ctx context.Context, _ *UDPDatagram) error {
+		cid := router.DispatchParam(ctx, "clusterID")
+		metric := router.DispatchParam(ctx, "metric")
+		val := router.DispatchParam(ctx, "value")
 		s.mu.Lock()
 		if c, ok := s.clusters[cid]; ok {
 			if c.Metrics == nil {
@@ -326,15 +435,88 @@ func (s *Service) setupUDP() {
 		s.mu.Unlock()
 		return nil
 	})
-
-	s.UDP = ur
+	d.MustCompile()
+	s.UDPDispatch = d
 }
 
-// Shutdown gracefully drains WebSocket, TCP, and UDP routers within ctx.
-func (s *Service) Shutdown(ctx context.Context) error {
-	return errors.Join(
-		s.WS.Shutdown(ctx),
-		s.TCP.Shutdown(ctx),
-		s.UDP.Shutdown(ctx),
-	)
+// ServeUDP runs a caller-owned UDP datagram loop on pc and dispatches decoded datagrams via s.UDPDispatch.
+func (s *Service) ServeUDP(ctx context.Context, pc net.PacketConn) error {
+	go func() {
+		<-ctx.Done()
+		_ = pc.Close()
+	}()
+	buf := make([]byte, 1472)
+	for {
+		n, addr, err := pc.ReadFrom(buf)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		text := strings.TrimSpace(string(buf[:n]))
+		dg := &UDPDatagram{
+			Reply: func(payload []byte) error {
+				_, werr := pc.WriteTo(payload, addr)
+				return werr
+			},
+		}
+		_ = s.UDPDispatch.Dispatch(ctx, text, dg)
+	}
+}
+
+func readClientWSFrame(r io.Reader, maxBytes int) ([]byte, error) {
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return nil, err
+	}
+	opcode := hdr[0] & 0x0F
+	if opcode == 0x08 {
+		return nil, io.EOF
+	}
+	masked := (hdr[1] & 0x80) != 0
+	length := int(hdr[1] & 0x7F)
+	switch length {
+	case 126:
+		var ext [2]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return nil, err
+		}
+		length = int(binary.BigEndian.Uint16(ext[:]))
+	case 127:
+		return nil, errors.New("frame exceeds showcase limit")
+	}
+	if length > maxBytes {
+		return nil, errors.New("frame exceeds maxBytes")
+	}
+	var mask [4]byte
+	if masked {
+		if _, err := io.ReadFull(r, mask[:]); err != nil {
+			return nil, err
+		}
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return nil, err
+	}
+	if masked {
+		for i := range payload {
+			payload[i] ^= mask[i&3]
+		}
+	}
+	return payload, nil
+}
+
+func writeServerWSFrame(w io.Writer, payload []byte) error {
+	var hdr []byte
+	if len(payload) <= 125 {
+		hdr = []byte{0x81, byte(len(payload))}
+	} else {
+		hdr = []byte{0x81, 126, byte(len(payload) >> 8), byte(len(payload))}
+	}
+	if _, err := w.Write(hdr); err != nil {
+		return err
+	}
+	_, err := w.Write(payload)
+	return err
 }

@@ -1,26 +1,41 @@
 # Changelog — `rawgo-routes` (`primitives/router`)
 
-## [v0.2.0-rc1] — 2026-11-02
+All notable changes to `rawgo.local/primitives/router` are documented in this file.
+
+## [v0.2.0] — 2026-11-06
+
+### Breaking Architectural Boundary Changes (Migration Guide)
+
+- **Removed Embedded Network Servers & Wire Framers (`ws.go`, `tcp.go`, `udp.go`)**:
+  - Removed `WSRouter`, `DefaultWSUpgrader`, `TCPRouter`, `LineFramer`, `LengthPrefixedFramer`, `JSONLinesFramer`, `UDPRouter`, `UDPPeerTable`, and wire classifiers from `primitives/router`.
+  - **Why**: Network listeners, RFC 6455 handshakes/frames, TCP stream framers, and UDP anti-amplification peer tables belong in dedicated transport primitives (`primitives/ws`, `primitives/tcp`, `primitives/udp`) or standard `net/http`/`net` server code. Keeping `rawgo-routes` strictly transport-agnostic honors RawGo's module boundary policy.
+  - **Migration**:
+    - For pure standalone message/operation/topic routing across WebSocket payloads, framed TCP messages, or decoded UDP datagrams without importing sibling primitives, use **`router.NewDispatcher[M]`** (`dispatch.go`).
+    - For full RFC 6455 WebSocket servers, framed TCP servers, or cookie-verified UDP servers, use `primitives/ws`, `primitives/tcp`, or `primitives/udp` directly, or compose them with `router.Dispatcher` via `mvc` (`app.MountWSDispatcher`, `app.BindTCPDispatcher`, `app.BindUDPDispatcher` in `mvc/routes_mvc.go`).
 
 ### Added
 
-- **Lock-Free Compiled HTTP Engine (`Router`)**:
-  - `atomic.Pointer[httpCompiled]` dispatch table with `O(1)` static map + zero-`strings.Split` segment radix tree and backtracking (**static > constrained param > unconstrained param > catch-all wildcard**).
-  - Full Go 1.22+ `r.PathValue` / `r.SetPathValue` compatibility, brace `{id}` & `{filepath...}` patterns, zero-cast `type Middleware = func(http.Handler) http.Handler`, and bidirectional `http.ServeMux` helpers (`MountStrip`, `RegisterOnMux`).
-  - Laravel-inspired MVC routing: `Head`, `Options`, `Match`, `Any`, `AliasMiddleware`, `MiddlewareGroup`, `WithMiddleware`, `NamePrefix`, `Domain("{tenant}.example.com")`, `Version("v1")`, `Resource` & `APIResource`, `Controller`, `Redirect`, `PermanentRedirect`, `Fallback`, `SlashPolicy` (`SlashNormalize`, `SlashStrict`, `SlashRedirect`), `Where` / `WhereNumber` / `WhereAlpha` / `WhereAlphaNumeric` / `WhereUUID` / `WhereIn` / `WhereFunc`, `Defaults`, `Meta`, `URLQuery`, `MustURL`, `Validate`, `Conflicts`, `Compile`, `MustCompile`, and typed extractors (`ParamInt`, `ParamInt64`, `ParamUint64`, `ParamBool`, `ParamUUID`).
-- **WebSocket Endpoint & Message Router (`WSRouter` in `ws.go`)**:
-  - Pluggable `WSUpgrader` & `WSConn` interfaces plus zero-dependency RFC 6455 `DefaultWSUpgrader` (strict same-origin default, masking enforcement, fragmentation reassembly, `MaxMessageBytes` `1009` cap, Ping/Pong, Close handshake, subprotocol negotiation).
-  - Pre-upgrade `AuthHook`, `MaxConcurrentConns`, `WSConnMiddleware`, `WSMessageMiddleware`, hierarchical topic/event pattern dispatch (`On("room.:roomID.send", ...)`), binary opcode dispatch (`OnBinaryOpcode`), `WSGroup`, `Subprotocol`, `Stats()`, and graceful `Shutdown(ctx)`.
-- **TCP Framed Byte-Stream Router (`TCPRouter` in `tcp.go`)**:
-  - Explicit `TCPFramer` (`LineFramer`, `LengthPrefixedFramer`, `JSONLinesFramer`) with pre-allocation `MaxFrameBytes` bounds + `TCPClassifier` (`CommandLineTCPClassifier`, `OpcodeTCPClassifier`, `JSONFieldTCPClassifier`, `TCPClassifierFunc`).
-  - `TCPSession` state bag, `UseConn`, `Use`, `Group`, `Route`, `OpcodeRoute`, `Fallback`, `IdleTimeout`, `WriteTimeout`, `MaxConcurrentConns`, `Stats()`, and `Shutdown(ctx)`.
-- **UDP Stateless Datagram Dispatcher (`UDPRouter` in `udp.go`)**:
-  - `sync.Pool` packet buffer recycling with `+1` sentinel oversize/truncation detection, `PrefixUDPClassifier`, `OpcodeUDPClassifier` (with optional magic header), `JSONFieldUDPClassifier`, `SourceFilter`, `ValidationHook`, anti-amplification `MaxResponseAmplification`, `MaxInFlight` + `DropOnOverload`, optional bounded LRU+TTL `UDPPeerTable`, `Stats()`, and `Shutdown(ctx)`.
+- **Pure Transport-Appropriate Message Dispatcher (`Dispatcher[M]` in `dispatch.go`)**:
+  - Generic, synchronous, zero-I/O `Dispatcher[M]` supporting `KeyModeHierarchical` (`.` / `/` topics such as `room.:room.message` and `audit.*`) and `KeyModeCommand` (`' '` / `'/'` commands such as `KV GET :ns/:key` and `METRIC :svc *rest`).
+  - `Handle`, `Group`, `Use`, `Unknown`, `Dispatch`, `DecodeAndDispatch` (distinguishing `ErrMalformedMessage`, `ErrMalformedKey`, `ErrUnknownRoute`, and `ErrDispatchPanicked`), `Match`, `MatchRouteOnly`, `FormatKey` reverse key generation, `Validate`, `Compile` / `MustCompile`, `Routes`, `DispatchParam` / `LookupDispatchParam` / `ParamsFromContext` / `MatchedDispatchRouteFromContext`, cooperative `context.Context` cancellation checks, configurable `PanicHandler`, and PII-free `Observer` (`DispatchEvent`).
+- **Hardened HTTP Normalization & Proxy Trust (`http_normalize.go`)**:
+  - `TrustedHostPolicy` (`TrustForwardedHeaders`, `TrustedProxyCIDRs`, `TrustedPeerFunc`) gating `Forwarded` (RFC 7239) and `X-Forwarded-Host`.
+  - Single-pass `inspectIncomingTarget` enforcing `MaxPathBytes` (`414`), NUL/control & malformed `%ZZ` rejection (`400`), universal `.`/`..` rejection (`404`), single-decode `%2F` vs `%252F` invariants, and opt-in `RejectEncodedSlashes`, `RejectEncodedBackslashes`, and `RequireValidUTF8Path`.
+  - `StripPrefixHandler` and `MountPrefixFromContext` preserving both `r.URL.Path` and `r.URL.RawPath` across nested mount boundaries without double-decoding.
+- **Capability-Exact `ResponseWriter` & Expressive Error Adapters (`http_response.go`, `router.go`)**:
+  - 8 concrete pooled `ResponseWriter` wrappers (`rwTracker0`..`rwTracker7`) preserving the exact runtime subset of `http.Flusher`, `http.Hijacker`, and `io.ReaderFrom` plus `Unwrap() http.ResponseWriter` (`http.ResponseController` compatible) and `ResponseCommitted(w)`.
+  - `ErrorHandlerFunc`, `StatusCoder`, `HTTPErrorHandler`, `AdaptError`, and `HandleErr` / `GetErr` / `PostErr` / `PutErr` / `PatchErr` / `DeleteErr` with commitment-aware error rendering.
+  - `PanicRecoveryFunc` (`Options.PanicRecovery`) respecting committed streams and upgraded connections.
+  - `LookupParam(r, name)` distinguishing empty values from missing parameters, `URLHost` for host-aware reverse URL generation, `MatchHTTP` / `MatchRouteOnly` pure matching helpers, automatic `OPTIONS` (`204` + `Allow` + `OPTIONS *` with zero implicit CORS headers), and low-cardinality `Options.Observer` (`RouteEvent`).
 
-### Changed / Performance
+### Fixed
 
-- Preserved 100% backward compatibility with all `v0.1.0` `router.*` APIs while accelerating dynamic HTTP routing **3.51x** (`1,789 ns/op` -> `509.1 ns/op`, or `287.9 ns/op` with `0 allocs` in `DisableContextParams` mode) and static HTTP routing to `93.3 ns/op` (`0 allocs`).
+- **Host & Version Specificity Precedence**: Host-agnostic routes registered before `Domain(...)` routes no longer shadow exact or parameterized domain routes (`exact domain > parameterized domain > host-agnostic`, then `versioned > unversioned`).
+- **IPv6 & FQDN Host Normalization**: Fixed `[::1]` vs `[::1]:8080` host parsing and trailing FQDN dot (`example.com.`) canonicalization in both request matching and `URLHost`.
+- **Non-Wildcard Dot Segments & Interior Double Slashes**: `.` and `..` segments are now rejected (`404`) across all routes (never reaching `Fallback`), and interior `//` segments are no longer silently collapsed during matching.
+- **`Mount` / `MountStrip` Custom HTTP Methods**: Mounted `http.Handler` instances now receive all valid RFC 9110 methods (e.g. `PROPFIND`, `MKCOL`, `REPORT`), not just the 7 built-in verbs.
+- **False `ResponseWriter` Capability Advertisement**: Eliminated unconditional `http.Hijacker` / `http.Flusher` wrapper methods that previously caused type assertions to succeed when the underlying writer did not support them.
 
 ## [v0.1.0] — Initial Baseline
 
-- Basic HTTP router (`Get`, `Post`, `Put`, `Patch`, `Delete`, `Group`, `Mount`, `URL`, `Routes`, `JSON`, `ProblemDetails`, `TimeoutMiddleware`).
+- Initial standalone HTTP router (`Get`, `Post`, `Put`, `Patch`, `Delete`, `Group`, `Mount`, `URL`, `Routes`, `JSON`, `ProblemDetails`, `TimeoutMiddleware`) and experimental multi-transport servers (`v0.2.0-rc1`).

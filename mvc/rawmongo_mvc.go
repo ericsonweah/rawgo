@@ -124,4 +124,3 @@ func MarshalBSONForMongo(v any) (rawmongo.Raw, error) {
 func UnmarshalMongoRawWithBSON(doc rawmongo.Raw, dst any) error {
 	return bson.Unmarshal(doc, dst)
 }
-

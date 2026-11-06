@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="test-csrf-token-value">
+  <title>rawgo-js Browser Verification Harness</title>
+</head>
+<body>
+  <main>
+    <h1>rawgo-js Native Browser Test &amp; Benchmark Harness</h1>
+    <div id="test-scratch" aria-hidden="true"></div>
+    <pre id="test-report" data-status="running">Running browser suite...</pre>
+  </main>
+  <script src="./rawgo-js.iife.js"></script>
+  <script type="module">
+    import { runBrowserSuite } from './test-suite.mjs';
+
+    const reportEl = document.getElementById('test-report');
+    runBrowserSuite()
+      .then(async (report) => {
+        const payload = JSON.stringify(report, null, 2);
+        reportEl.setAttribute('data-status', report.failed === 0 ? 'pass' : 'fail');
+        reportEl.textContent = payload;
+        if (location.protocol === 'http:' || location.protocol === 'https:') {
+          try {
+            await fetch('/__report', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: payload,
+            });
+          } catch (_) {}
+        }
+      })
+      .catch(async (err) => {
+        const payload = JSON.stringify({
+          failed: 1,
+          error: err && err.stack ? err.stack : String(err),
+        });
+        reportEl.setAttribute('data-status', 'error');
+        reportEl.textContent = payload;
+        if (location.protocol === 'http:' || location.protocol === 'https:') {
+          try {
+            await fetch('/__report', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: payload,
+            });
+          } catch (_) {}
+        }
+      });
+  </script>
+</body>
+</html>

@@ -56,23 +56,23 @@ func TestMVCAccessIntegrationWithAuthSessionsScopedAPIKeysAndOperations(t *testi
 
 	// Register two accounts in app.Auth (in tenant "acme"): Alice (responder in project:alpha) and Dana (commander)
 	regAlice, err := app.RegisterAccount(ctx, auth.RegisterInput{
-		TenantID:    "acme",
-		Email:       "alice@acme.local",
-		Username:    "alice",
-		Password:    "CorrectHorseBatteryStaple!99",
-		AutoVerify:  true,
-		Roles:       []string{"responder"},
+		TenantID:   "acme",
+		Email:      "alice@acme.local",
+		Username:   "alice",
+		Password:   "CorrectHorseBatteryStaple!99",
+		AutoVerify: true,
+		Roles:      []string{"responder"},
 	})
 	if err != nil {
 		t.Fatalf("RegisterAccount Alice: %v", err)
 	}
 	regDana, err := app.RegisterAccount(ctx, auth.RegisterInput{
-		TenantID:    "acme",
-		Email:       "dana@acme.local",
-		Username:    "dana",
-		Password:    "CommanderBatteryStaple!99",
-		AutoVerify:  true,
-		Roles:       []string{"commander"},
+		TenantID:   "acme",
+		Email:      "dana@acme.local",
+		Username:   "dana",
+		Password:   "CommanderBatteryStaple!99",
+		AutoVerify: true,
+		Roles:      []string{"commander"},
 	})
 	if err != nil {
 		t.Fatalf("RegisterAccount Dana: %v", err)

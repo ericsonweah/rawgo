@@ -1,0 +1,80 @@
+/* ==========================================================================
+   Layer: utilities
+   Accessibility Utilities, Reduced Motion & Print Stylesheet
+   ========================================================================== */
+@layer utilities {
+  /* Screen-reader only / visually hidden */
+  .sr-only,
+  .visually-hidden {
+    position: absolute !important;
+    inline-size: 1px !important;
+    block-size: 1px !important;
+    padding: 0 !important;
+    margin: -1px !important;
+    overflow: hidden !important;
+    clip: rect(0, 0, 0, 0) !important;
+    clip-path: inset(50%) !important;
+    white-space: nowrap !important;
+    border: 0 !important;
+  }
+
+  /* Typography & Truncation Utilities */
+  .raw-text-start { text-align: start; }
+  .raw-text-center { text-align: center; }
+  .raw-text-end { text-align: end; }
+  .raw-text-muted { color: var(--raw-muted); }
+  .raw-font-mono { font-family: var(--raw-font-mono); }
+  .raw-tabular-nums { font-variant-numeric: tabular-nums; }
+
+  .raw-truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Reduced Motion Preference */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
+  /* Print Stylesheet */
+  @media print {
+    :root {
+      color-scheme: light;
+    }
+
+    body,
+    .raw-scope,
+    .raw-card {
+      background-color: #ffffff !important;
+      color: #000000 !important;
+      box-shadow: none !important;
+    }
+
+    .raw-nav,
+    .raw-skip-link,
+    .skip-link,
+    #rawgo-spa-progress,
+    .raw-no-print {
+      display: none !important;
+    }
+
+    .raw-table-wrapper,
+    .table-wrapper {
+      overflow: visible !important;
+      border: 0 !important;
+    }
+
+    a[href^="http"]::after {
+      content: " (" attr(href) ")";
+      font-size: 0.85em;
+    }
+  }
+}

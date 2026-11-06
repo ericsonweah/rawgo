@@ -20,16 +20,24 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"rawgo.local/mvc"
 	"rawgo.local/primitives/bson"
+	"rawgo.local/primitives/concurrency"
 	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/console"
 	"rawgo.local/primitives/dotenv"
 	"rawgo.local/primitives/faker"
 	"rawgo.local/primitives/hash"
+	"rawgo.local/primitives/journal"
 	"rawgo.local/primitives/jwt"
+	"rawgo.local/primitives/pwa"
 	"rawgo.local/primitives/rawmongo"
+	"rawgo.local/primitives/reconcile"
+	"rawgo.local/primitives/scheduler"
 	"rawgo.local/primitives/security"
+	rawtest "rawgo.local/primitives/test"
 )
 
 func main() {
@@ -70,12 +78,26 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdJWTInspect(args[1:], stdout, stderr)
 	case "fake-dataset":
 		return cmdFakeDataset(args[1:], stdout, stderr)
+	case "journal-inspect":
+		return cmdJournalInspect(args[1:], stdout, stderr)
+	case "schedule-inspect":
+		return cmdScheduleInspect(args[1:], stdout, stderr)
+	case "reconcile-inspect":
+		return cmdReconcileInspect(args[1:], stdout, stderr)
+	case "pwa-inspect":
+		return cmdPWAInspect(args[1:], stdout, stderr)
+	case "test-inspect":
+		return cmdTestInspect(args[1:], stdout, stderr)
+	case "concurrency-inspect":
+		return cmdConcurrencyInspect(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
 		return cmdAudit(args[1:], stdout, stderr)
 	case "scaffold":
 		return cmdScaffold(args[1:], stdout, stderr)
+	case "completion", "__complete":
+		return buildRawGoCompletionMetaApp().Run(context.Background(), args, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "rawgo: unknown command %q\n\n", args[0])
 		printUsage(stderr)
@@ -100,10 +122,50 @@ Commands:
   mongo-ping     Verify MongoDB wire handshake, SCRAM-SHA-256 auth & ping (--uri <uri> or --self-test)
   hash-manifest  Generate deterministic cryptographic file integrity manifest (--dir <path> --alg <alg>)
   jwt-inspect    Decode and inspect a compact JWT's JOSE header and claims (--token <jwt>)
-  fake-dataset   Generate deterministic synthetic relational dataset (--seed <n> --locale <loc> --format json|jsonl|csv)
-  verify-deps    Audit go.mod manifests and package dependency graphs (--root <dir>)
+  fake-dataset    Generate deterministic synthetic relational dataset (--seed <n> --locale <loc> --format json|jsonl|csv)
+  journal-inspect Verify or repair a rawgo-journal directory (--dir <path> --action verify|repair-tail|truncate-after)
+  schedule-inspect Validate cron expression & preview occurrences or inspect durable scheduler state (--expr <cron> --tz <iana> | --dir <path>)
+  reconcile-inspect Inspect/recover a rawgo-reconcile effect ledger or run a self-test (--ledger <path> | --self-test)
+  concurrency-inspect Run a rawgo-concurrency bounded executor, group, pipeline & budget self-test (--self-test)
+  pwa-inspect     Audit a Web App Manifest JSON file or run a rawgo-pwa self-test (--manifest <path> | --self-test)
+  verify-deps     Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit          Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
-  scaffold       Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)`)
+  scaffold       Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)
+  completion     Generate shell completion script (bash, zsh, fish) via rawgo-console`)
+}
+
+func buildRawGoCompletionMetaApp() *console.App {
+	root := console.NewCommand("rawgo", "RawGo Developer CLI")
+	root.Version = "0.1.0"
+	noop := func(c *console.CommandContext) error { return nil }
+	for _, spec := range []struct {
+		name string
+		desc string
+	}{
+		{"version", "Print RawGo CLI and Go runtime version"},
+		{"doctor", "Check Go toolchain and workspace environment"},
+		{"primitives", "List all standalone primitives integrated by MVC"},
+		{"routes", "Inspect built-in MVC system routes"},
+		{"env-check", "Validate .env layers, variable interpolation, permissions & .env.example"},
+		{"config-check", "Validate layered MVC configuration, schema & redacted snapshot"},
+		{"bson-inspect", "Validate and convert .bson streams <-> Canonical/Relaxed Extended JSON v2"},
+		{"mongo-ping", "Verify MongoDB wire handshake, SCRAM-SHA-256 auth & ping"},
+		{"hash-manifest", "Generate deterministic cryptographic file integrity manifest"},
+		{"jwt-inspect", "Decode and inspect a compact JWT's JOSE header and claims"},
+		{"fake-dataset", "Generate deterministic synthetic relational dataset"},
+		{"journal-inspect", "Verify or repair a rawgo-journal directory"},
+		{"schedule-inspect", "Validate cron expression & preview occurrences or inspect durable scheduler state"},
+		{"reconcile-inspect", "Inspect/recover a rawgo-reconcile effect ledger or run a self-test"},
+		{"concurrency-inspect", "Run a rawgo-concurrency bounded executor, group, pipeline & budget self-test"},
+		{"verify-deps", "Audit go.mod manifests and package dependency graphs"},
+		{"audit", "Run full enterprise security, dependency, redaction & handoff audit"},
+		{"scaffold", "Generate a runnable, policy-compliant RawGo starter app"},
+	} {
+		cmd := console.NewCommand(spec.name, spec.desc)
+		cmd.Handler = noop
+		root.AddCommand(cmd)
+	}
+	return console.NewApp(root)
 }
 
 func cmdDoctor(stdout, stderr io.Writer) int {
@@ -145,7 +207,7 @@ func cmdRoutes(stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "routes error: %v\n", err)
 		return 1
 	}
-	defer app.DB.Close()
+	defer func() { _ = app.Shutdown(context.Background()) }()
 
 	for _, rt := range app.Router.Routes() {
 		name := rt.Name
@@ -382,6 +444,7 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	targetDir := fs.String("dir", "", "Target directory for generated application")
 	appName := fs.String("name", "starter", "Application name")
+	force := fs.Bool("force", false, "Allow overwriting existing scaffold files")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -473,6 +536,15 @@ func TestGeneratedStarterApp(t *testing.T) {
 		"go.mod":       goMod,
 		"main.go":      mainGo,
 		"main_test.go": mainTestGo,
+	}
+	if !*force {
+		for _, name := range []string{"go.mod", "main.go", "main_test.go"} {
+			dst := filepath.Join(absTarget, name)
+			if _, err := os.Stat(dst); err == nil {
+				fmt.Fprintf(stderr, "scaffold error: file %s already exists (use --force to overwrite)\n", dst)
+				return 1
+			}
+		}
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(absTarget, name), []byte(content), 0o644); err != nil {
@@ -805,4 +877,425 @@ func cmdFakeDataset(args []string, stdout, stderr io.Writer) int {
 		_ = enc.Encode(ds)
 		return 0
 	}
+}
+
+func cmdJournalInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("journal-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", "", "Path to rawgo-journal directory")
+	action := fs.String("action", "verify", "Operation: verify, repair-tail, or truncate-after")
+	targetSeq := fs.Uint64("target-seq", 0, "Target sequence number for destructive truncate-after")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*dir) == "" {
+		fmt.Fprintln(stderr, "journal-inspect error: --dir <path> is required")
+		return 2
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+
+	switch strings.ToLower(strings.TrimSpace(*action)) {
+	case "verify", "":
+		rep, err := journal.Verify(*dir)
+		_ = enc.Encode(rep)
+		if err != nil {
+			fmt.Fprintf(stderr, "journal-inspect verify FAILED: %v\n", err)
+			return 1
+		}
+		return 0
+	case "repair-tail":
+		rep, err := journal.RepairUncommittedTail(*dir)
+		if err != nil {
+			fmt.Fprintf(stderr, "journal-inspect repair-tail FAILED: %v\n", err)
+			return 1
+		}
+		_ = enc.Encode(rep)
+		return 0
+	case "truncate-after":
+		rep, err := journal.TruncateAfter(*dir, *targetSeq)
+		if err != nil {
+			fmt.Fprintf(stderr, "journal-inspect truncate-after FAILED: %v\n", err)
+			return 1
+		}
+		_ = enc.Encode(rep)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "journal-inspect error: unknown --action %q\n", *action)
+		return 2
+	}
+}
+
+func cmdScheduleInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("schedule-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	expr := fs.String("expr", "", "Cron expression to validate and preview")
+	tz := fs.String("tz", "UTC", "IANA time zone or fixed offset for evaluation")
+	count := fs.Int("count", 5, "Number of upcoming occurrences to preview")
+	dir := fs.String("dir", "", "Optional durable rawgo-scheduler directory to inspect")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+
+	if strings.TrimSpace(*dir) != "" {
+		rep, err := scheduler.InspectPersistedDirectory(*dir)
+		if err != nil {
+			fmt.Fprintf(stderr, "schedule-inspect FAILED: %v\n", err)
+			return 1
+		}
+		_ = enc.Encode(rep)
+		return 0
+	}
+
+	if strings.TrimSpace(*expr) == "" {
+		fmt.Fprintln(stderr, "schedule-inspect error: --expr <cron> or --dir <path> is required")
+		return 2
+	}
+	loc, err := scheduler.ResolveLocation(*tz)
+	if err != nil {
+		fmt.Fprintf(stderr, "schedule-inspect FAILED resolving time zone: %v\n", err)
+		return 1
+	}
+	cs, err := scheduler.ParseCronWithOptions(*expr, scheduler.CronOptions{Location: loc})
+	if err != nil {
+		fmt.Fprintf(stderr, "schedule-inspect FAILED parsing cron: %v\n", err)
+		return 1
+	}
+	preview := cs.Preview(time.Now().UTC(), *count)
+	formatted := make([]string, len(preview))
+	for i, t := range preview {
+		formatted[i] = t.Format(time.RFC3339)
+	}
+	_ = enc.Encode(map[string]any{
+		"expression": cs.String(),
+		"time_zone":  loc.String(),
+		"upcoming":   formatted,
+	})
+	return 0
+}
+
+func cmdReconcileInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("reconcile-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	ledgerPath := fs.String("ledger", "", "Path to durable rawgo-reconcile FileEffectLedger (.ndjson)")
+	selfTest := fs.Bool("self-test", false, "Run an in-process reconciliation convergence self-test")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+
+	if strings.TrimSpace(*ledgerPath) != "" {
+		ledger, err := reconcile.OpenFileEffectLedger(reconcile.FileEffectLedgerOptions{
+			Path: *ledgerPath,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "reconcile-inspect FAILED opening ledger: %v\n", err)
+			return 1
+		}
+		defer func() { _ = ledger.Close() }()
+		uncertain, err := ledger.Recover(context.Background())
+		if err != nil {
+			fmt.Fprintf(stderr, "reconcile-inspect FAILED recovering ledger: %v\n", err)
+			return 1
+		}
+		_ = enc.Encode(map[string]any{
+			"ledger_path":        *ledgerPath,
+			"uncertain_count":    len(uncertain),
+			"uncertain_records":  uncertain,
+		})
+		return 0
+	}
+
+	if !*selfTest {
+		fmt.Fprintln(stderr, "reconcile-inspect error: --ledger <path> or --self-test is required")
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	key := reconcile.NewKey("default", "SelfTestResource", "probe")
+	cfg := reconcile.DefaultConfig(func(_ context.Context, attempt *reconcile.Attempt) (reconcile.Result, error) {
+		return reconcile.Converged("rev-1",
+			reconcile.WithDesiredRevision(attempt.KnownDesiredRevision),
+			reconcile.WithResultIncarnation(attempt.KnownIncarnation),
+			reconcile.WithNote("reconcile-inspect self-test converged"),
+		), nil
+	})
+	eng, err := reconcile.NewEngine(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "reconcile-inspect FAILED creating engine: %v\n", err)
+		return 1
+	}
+	if err := eng.Start(ctx); err != nil {
+		fmt.Fprintf(stderr, "reconcile-inspect FAILED starting engine: %v\n", err)
+		return 1
+	}
+	sum, err := eng.ReconcileSync(ctx, key,
+		reconcile.WithTriggerDesiredRevision("rev-1"),
+		reconcile.WithTriggerIncarnation("inc-1"),
+	)
+	shRep, shErr := eng.Shutdown(ctx)
+	if err != nil || shErr != nil {
+		fmt.Fprintf(stderr, "reconcile-inspect FAILED self-test: syncErr=%v shutdownErr=%v\n", err, shErr)
+		return 1
+	}
+	_ = enc.Encode(map[string]any{
+		"self_test": "PASS",
+		"summary":   sum,
+		"shutdown":  shRep,
+	})
+	return 0
+}
+
+func cmdPWAInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pwa-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	manifestPath := fs.String("manifest", "", "Path to a Web App Manifest JSON file to validate and audit")
+	selfTest := fs.Bool("self-test", false, "Run an in-process rawgo-pwa verification self-test")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+
+	if strings.TrimSpace(*manifestPath) != "" {
+		raw, err := os.ReadFile(*manifestPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "pwa-inspect FAILED reading manifest: %v\n", err)
+			return 1
+		}
+		var m pwa.Manifest
+		if err := json.Unmarshal(raw, &m); err != nil {
+			fmt.Fprintf(stderr, "pwa-inspect FAILED decoding manifest JSON: %v\n", err)
+			return 1
+		}
+		valErr := pwa.ValidateManifest(m)
+		audit := pwa.AuditInstallability(m)
+		_ = enc.Encode(map[string]any{
+			"manifest_path":  *manifestPath,
+			"valid":          valErr == nil,
+			"installability": audit,
+		})
+		if valErr != nil {
+			fmt.Fprintf(stderr, "pwa-inspect manifest validation FAILED: %v\n", valErr)
+			return 1
+		}
+		return 0
+	}
+
+	if !*selfTest {
+		fmt.Fprintln(stderr, "pwa-inspect error: --manifest <path> or --self-test is required")
+		return 2
+	}
+
+	eng, err := pwa.NewEngine(pwa.Config{
+		Namespace:  "rawgo-cli-probe",
+		AppVersion: "v0.1.0",
+		Manifest: pwa.Manifest{
+			Name:      "RawGo PWA Probe",
+			ShortName: "PWAProbe",
+		},
+		ServiceWorker: pwa.ServiceWorkerConfig{
+			Enabled:          true,
+			ActivationPolicy: pwa.ActivationPrompt,
+		},
+		Outbox: pwa.OutboxConfig{
+			Enabled: true,
+			Operations: []pwa.OutboxOperationSpec{
+				{Name: "probe.write", Method: http.MethodPost, PathPrefix: "/api/probe"},
+			},
+		},
+		Push: pwa.PushConfig{
+			Enabled:      true,
+			VAPIDSubject: "mailto:probe@rawgo.local",
+		},
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "pwa-inspect FAILED creating engine: %v\n", err)
+		return 1
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	m := eng.Manifest()
+	_ = enc.Encode(map[string]any{
+		"self_test":      "PASS",
+		"build_hash":     eng.BuildHash(),
+		"installability": pwa.AuditInstallability(m),
+		"stats":          eng.Stats(),
+	})
+	return 0
+}
+
+func cmdTestInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("test-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	streamPath := fs.String("stream", "", "Path to a go test -json NDJSON file to parse and audit")
+	selfTest := fs.Bool("self-test", false, "Run an in-process rawgo-test verification self-test")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+
+	if strings.TrimSpace(*streamPath) != "" {
+		f, err := os.Open(*streamPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "test-inspect FAILED opening stream: %v\n", err)
+			return 1
+		}
+		defer f.Close()
+		rep, err := rawtest.ParseTestJSONStream(f, rawtest.ReportParseOptions{
+			ProcessExitCode: 0,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "test-inspect FAILED parsing stream: %v\n", err)
+			return 1
+		}
+		_ = enc.Encode(rep)
+		if !rep.OverallPassed {
+			return 1
+		}
+		return 0
+	}
+
+	if !*selfTest {
+		fmt.Fprintln(stderr, "test-inspect error: --stream <path> or --self-test is required")
+		return 2
+	}
+
+	okEq, _ := rawtest.DeepCompare([]int(nil), []int{}, rawtest.WithEquateEmpty())
+	diff := rawtest.DiffStrings("line A\nline B", "line A\nline C", 1024)
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"rawgo.local/primitives/test"}`,
+		`{"Action":"run","Package":"rawgo.local/primitives/test","Test":"TestProbe"}`,
+		`{"Action":"pass","Package":"rawgo.local/primitives/test","Test":"TestProbe","Elapsed":0.001}`,
+		`{"Action":"pass","Package":"rawgo.local/primitives/test","Elapsed":0.002}`,
+	}, "\n")
+	rep, err := rawtest.ParseTestJSONStream(strings.NewReader(stream), rawtest.ReportParseOptions{ProcessExitCode: 0})
+	if err != nil || !rep.OverallPassed || !okEq || !strings.Contains(diff, "+ line C") {
+		fmt.Fprintf(stderr, "test-inspect self-test FAILED\n")
+		return 1
+	}
+	_ = enc.Encode(map[string]any{
+		"self_test":    "PASS",
+		"equate_empty": okEq,
+		"report":       rep,
+	})
+	return 0
+}
+
+func cmdConcurrencyInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("concurrency-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run an in-process rawgo-concurrency verification self-test")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "concurrency-inspect error: --self-test is required")
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	budget, err := concurrency.NewBudget(concurrency.BudgetConfig{
+		Name:       "cli-probe-budget",
+		Capacity:   16,
+		MaxWaiters: 32,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "concurrency-inspect FAILED creating budget: %v\n", err)
+		return 1
+	}
+	defer budget.Close()
+
+	exec, err := concurrency.NewExecutor(concurrency.ExecutorConfig{
+		Name:          "cli-probe-executor",
+		MaxWorkers:    4,
+		QueueCapacity: 16,
+		MaxWaiters:    32,
+		Budget:        budget,
+		NestedPolicy:  concurrency.NestedPolicyInlineOnSaturation,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "concurrency-inspect FAILED creating executor: %v\n", err)
+		return 1
+	}
+
+	rg, err := concurrency.NewResultGroup[int](ctx, concurrency.ResultGroupConfig[int]{
+		GroupConfig: concurrency.GroupConfig{
+			Name:     "cli-probe-group",
+			Mode:     concurrency.CancelOnError,
+			Executor: exec,
+		},
+		MaxRetainedResults: 16,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "concurrency-inspect FAILED creating group: %v\n", err)
+		return 1
+	}
+	for _, n := range []int{1, 2, 3, 4} {
+		v := n
+		if err := rg.Submit(ctx, func(_ context.Context) (int, error) {
+			return v * v, nil
+		}); err != nil {
+			fmt.Fprintf(stderr, "concurrency-inspect FAILED submitting group task: %v\n", err)
+			return 1
+		}
+	}
+	squares, _, err := rg.Wait(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "concurrency-inspect FAILED waiting group: %v\n", err)
+		return 1
+	}
+
+	src := concurrency.SourceFromSlice(ctx, []int{10, 20, 30}, 4)
+	out, handle, err := concurrency.Pipe(ctx, src, concurrency.StageConfig{
+		Name:             "cli-probe-stage",
+		Workers:          2,
+		OutputBuffer:     4,
+		Order:            concurrency.OrderPreserveInput,
+		MaxReorderBuffer: 8,
+		Budget:           budget,
+		ItemWeight:       1,
+	}, func(_ context.Context, item int) (int, error) {
+		return item + 5, nil
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "concurrency-inspect FAILED creating pipeline: %v\n", err)
+		return 1
+	}
+	pipeRes, err := concurrency.CollectStream(ctx, out, 16, handle)
+	if err != nil {
+		fmt.Fprintf(stderr, "concurrency-inspect FAILED collecting pipeline: %v\n", err)
+		return 1
+	}
+
+	shRep, shErr := exec.Shutdown(ctx)
+	if shErr != nil {
+		fmt.Fprintf(stderr, "concurrency-inspect FAILED executor shutdown: %v\n", shErr)
+		return 1
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(map[string]any{
+		"self_test":       "PASS",
+		"group_squares":   squares,
+		"pipeline_output": pipeRes,
+		"executor_stats":  exec.Stats(),
+		"budget_stats":    budget.Stats(),
+		"shutdown":        shRep,
+	})
+	return 0
 }

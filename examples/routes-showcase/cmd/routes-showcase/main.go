@@ -40,8 +40,8 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	go func() { _ = svc.TCP.Serve(ctx, tcpLn) }()
-	go func() { _ = svc.UDP.ServePacketConn(ctx, udpPC) }()
+	go func() { _ = svc.ServeTCP(ctx, tcpLn) }()
+	go func() { _ = svc.ServeUDP(ctx, udpPC) }()
 	go func() {
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http listen %s: %v", httpAddr, err)
@@ -58,7 +58,6 @@ func main() {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutCtx)
-	_ = svc.Shutdown(shutCtx)
 }
 
 func envOrDefault(k, def string) string {

@@ -4,17 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,1117 +22,1063 @@ import (
 	"rawgo.local/primitives/router"
 )
 
-func TestRoutingParamsGroupsMethodSpoofingAndNamedURLs(t *testing.T) {
-	rt := router.New(router.Options{
-		MaxBodyBytes:         64,
-		EnableMethodSpoofing: true,
-	})
-
-	var order []string
-	rt.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			order = append(order, "global")
-			next.ServeHTTP(w, r)
-		})
-	})
-
-	projects := rt.Group("/projects", func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			order = append(order, "group")
-			next.ServeHTTP(w, r)
-		})
-	})
-
-	projects.Get("/:projectID/incidents/:incidentID", func(w http.ResponseWriter, r *http.Request) {
-		order = append(order, "handler")
-		_ = router.JSON(w, http.StatusOK, map[string]string{
-			"project":   router.Param(r, "projectID"),
-			"incident":  router.Param(r, "incidentID"),
-			"pathValue": r.PathValue("incidentID"),
-		})
-	}).Name("incidents.show")
-
-	projects.Delete("/:projectID", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}).Name("projects.delete")
-
-	projects.Post("/upload", func(w http.ResponseWriter, r *http.Request) {
-		if _, err := io.ReadAll(r.Body); err != nil {
-			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-	})
-
-	builtURL, err := rt.URL("incidents.show", "projectID", "p-10", "incidentID", "inc-20")
-	if err != nil || builtURL != "/projects/p-10/incidents/inc-20" {
-		t.Fatalf("URL() = %q, err=%v", builtURL, err)
-	}
-
-	rec1 := httptest.NewRecorder()
-	rt.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, builtURL, nil))
-	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), `"pathValue":"inc-20"`) {
-		t.Fatalf("GET status=%d body=%s", rec1.Code, rec1.Body.String())
-	}
-	if strings.Join(order, ",") != "global,group,handler" {
-		t.Errorf("middleware order = %v, want [global group handler]", order)
-	}
-
-	form := url.Values{"_method": {"DELETE"}}
-	delReq := httptest.NewRequest(http.MethodPost, "/projects/p-10", strings.NewReader(form.Encode()))
-	delReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	delRec := httptest.NewRecorder()
-	rt.ServeHTTP(delRec, delReq)
-	if delRec.Code != http.StatusNoContent {
-		t.Errorf("spoofed DELETE status = %d, want 204", delRec.Code)
-	}
-
-	mnaRec := httptest.NewRecorder()
-	rt.ServeHTTP(mnaRec, httptest.NewRequest(http.MethodPut, "/projects/p-10/incidents/inc-20", nil))
-	if mnaRec.Code != http.StatusMethodNotAllowed {
-		t.Errorf("status = %d, want 405", mnaRec.Code)
-	}
-	if !strings.Contains(mnaRec.Header().Get("Allow"), "GET") || !strings.Contains(mnaRec.Header().Get("Allow"), "HEAD") {
-		t.Errorf("Allow header = %q, expected GET, HEAD", mnaRec.Header().Get("Allow"))
-	}
-
-	// Automatic HEAD fallback to GET
-	headRec := httptest.NewRecorder()
-	rt.ServeHTTP(headRec, httptest.NewRequest(http.MethodHead, builtURL, nil))
-	if headRec.Code != http.StatusOK {
-		t.Errorf("HEAD fallback status = %d, want 200", headRec.Code)
-	}
-
-	bigBody := strings.Repeat("x", 128)
-	bigRec := httptest.NewRecorder()
-	rt.ServeHTTP(bigRec, httptest.NewRequest(http.MethodPost, "/projects/upload", strings.NewReader(bigBody)))
-	if bigRec.Code != http.StatusRequestEntityTooLarge {
-		t.Errorf("oversized body status = %d, want 413", bigRec.Code)
-	}
-}
-
-func TestRFC9457ProblemDetailsAndTimeoutMiddleware(t *testing.T) {
+func TestZeroSideEffectsOnConstruct(t *testing.T) {
+	before := runtime.NumGoroutine()
 	rt := router.New()
-	rt.Get("/api/incidents/:id", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := r.Context().Deadline(); !ok {
-			t.Error("expected TimeoutMiddleware to set context deadline")
-		}
-		_ = router.WriteProblem(w, r, router.ProblemDetails{
-			Status: http.StatusUnprocessableEntity,
-			Detail: "Incident validation failed.",
-			Errors: map[string][]string{"code": {"Incident code is required."}},
-		})
-	}, router.TimeoutMiddleware(500*time.Millisecond))
-
-	rec := httptest.NewRecorder()
-	rt.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/incidents/inc-99", nil))
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d, want 422", rec.Code)
-	}
-	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/problem+json") {
-		t.Errorf("Content-Type = %q, want application/problem+json", rec.Header().Get("Content-Type"))
-	}
-	var prob router.ProblemDetails
-	if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil {
-		t.Fatalf("decode ProblemDetails: %v", err)
-	}
-	if prob.Type != "about:blank" || prob.Instance != "/api/incidents/inc-99" || len(prob.Errors["code"]) != 1 {
-		t.Errorf("unexpected ProblemDetails: %+v", prob)
-	}
-}
-
-func TestNativeGoServeMuxInteropAndZeroAllocModes(t *testing.T) {
-	// 1. Mount standard http.ServeMux inside router.Router via MountStrip
-	legacyMux := http.NewServeMux()
-	legacyMux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("legacy-mux-ok"))
-	})
-
-	rt := router.New(router.Options{DisableContextParams: true})
-	rt.MountStrip("/legacy", legacyMux)
-
-	// Standard Go 1.22 brace syntax + catch-all {filepath...} + standard func(http.Handler) http.Handler slice
-	stdMiddlewares := []func(http.Handler) http.Handler{
-		func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("X-Std-MW", "1")
-				next.ServeHTTP(w, r)
-			})
-		},
-	}
-	rt.HandleFunc(http.MethodGet, "/items/{itemID}/files/{filepath...}", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprintf(w, "%s:%s", r.PathValue("itemID"), r.PathValue("filepath"))
-	}, stdMiddlewares...)
-
-	rt.Get("/static/ping", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
+	rt.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
 	})
 	rt.MustCompile()
-
-	// Verify MountStrip -> ServeMux
-	recMux := httptest.NewRecorder()
-	rt.ServeHTTP(recMux, httptest.NewRequest(http.MethodGet, "/legacy/healthz", nil))
-	if recMux.Code != http.StatusOK || recMux.Body.String() != "legacy-mux-ok" {
-		t.Fatalf("MountStrip ServeMux got %d %q", recMux.Code, recMux.Body.String())
-	}
-
-	// Verify Go 1.22 brace + catch-all + stdlib middleware slice
-	recBrace := httptest.NewRecorder()
-	rt.ServeHTTP(recBrace, httptest.NewRequest(http.MethodGet, "/items/42/files/docs/spec.pdf", nil))
-	if recBrace.Code != http.StatusOK || recBrace.Body.String() != "42:docs/spec.pdf" || recBrace.Header().Get("X-Std-MW") != "1" {
-		t.Fatalf("brace route got %d %q hdr=%q", recBrace.Code, recBrace.Body.String(), recBrace.Header().Get("X-Std-MW"))
-	}
-
-	// 2. Mount router.Router onto an outer standard http.ServeMux
-	outerMux := http.NewServeMux()
-	outerMux.Handle("/v2/", http.StripPrefix("/v2", rt))
-	recOuter := httptest.NewRecorder()
-	outerMux.ServeHTTP(recOuter, httptest.NewRequest(http.MethodGet, "/v2/static/ping", nil))
-	if recOuter.Code != http.StatusNoContent {
-		t.Fatalf("Router inside outer ServeMux status = %d, want 204", recOuter.Code)
-	}
-
-	// 3. Verify 0 heap allocations on compiled static HTTP dispatch
-	staticReq := httptest.NewRequest(http.MethodGet, "/static/ping", nil)
-	nopW := discardResponseWriter{}
-	allocs := testing.AllocsPerRun(200, func() {
-		rt.ServeHTTP(nopW, staticReq)
-	})
-	if allocs != 0 {
-		t.Errorf("static HTTP route AllocsPerRun = %v, want 0", allocs)
+	after := runtime.NumGoroutine()
+	if after > before {
+		t.Fatalf("expected Router construction/compilation to spawn 0 goroutines (before=%d after=%d)", before, after)
 	}
 }
 
-type discardResponseWriter struct{}
+func TestHTTPPrecedenceAndBacktracking(t *testing.T) {
+	rt := router.New()
 
-func (discardResponseWriter) Header() http.Header         { return dummyHeader }
-func (discardResponseWriter) Write(b []byte) (int, error) { return len(b), nil }
-func (discardResponseWriter) WriteHeader(int)             {}
-
-var dummyHeader = make(http.Header)
-
-func TestLaravelMVCConstraintsPrecedenceResourcesDomainsAndVersioning(t *testing.T) {
-	rt := router.New(router.Options{
-		StrictConflictCheck:    true,
-		RecordMatchedRouteInfo: true,
+	// Register from least-specific to most-specific to prove precedence is independent of registration order.
+	rt.Get("/items/*rest", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "wildcard:"+router.Param(r, "rest"))
+	})
+	rt.Get("/items/:slug", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "param:"+router.Param(r, "slug"))
+	})
+	rt.Get("/items/{id:[0-9]+}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "number:"+r.PathValue("id"))
+	})
+	rt.Get("/items/featured", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "static:featured")
 	})
 
-	var trace []string
-	rt.AliasMiddleware("auth", func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			trace = append(trace, "auth")
-			next.ServeHTTP(w, r)
-		})
+	// Deep backtracking across constrained & unconstrained branches:
+	// /orgs/42/billing -> matches constrained {orgID:[0-9]+}/audit? No -> backtracks to unconstrained :orgSlug/billing!
+	rt.Get("/orgs/{orgID:[0-9]+}/audit", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "org-audit:"+router.Param(r, "orgID"))
 	})
-	rt.MiddlewareGroup("api",
-		func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				trace = append(trace, "api-1")
-				next.ServeHTTP(w, r)
-			})
-		},
-		func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				trace = append(trace, "api-2")
-				next.ServeHTTP(w, r)
-			})
-		},
-	)
-
-	// Precedence & Backtracking:
-	// 1. Static: /users/me
-	// 2. Constrained numeric: /users/{id:[0-9]+}
-	// 3. Constrained UUID: /users/:uuid (WhereUUID)
-	// 4. Unconstrained with downstream extra segment: /users/:handle/audit
-	// 5. Constrained numeric WITHOUT /audit (forces radix backtracking on /users/999/audit!)
-	rt.Get("/users/me", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("static-me")) })
-	rt.Get("/users/{id:[0-9]+}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := router.ParamInt(r, "id")
-		if err != nil {
-			t.Errorf("ParamInt error: %v", err)
-		}
-		_, _ = fmt.Fprintf(w, "num:%d", id)
-	}).Name("users.num")
-	rt.Get("/users/:uuid", func(w http.ResponseWriter, r *http.Request) {
-		u, err := router.ParamUUID(r, "uuid")
-		if err != nil {
-			t.Errorf("ParamUUID error: %v", err)
-		}
-		_, _ = fmt.Fprintf(w, "uuid:%s", u)
-	}).WhereUUID("uuid")
-	rt.Get("/users/:handle/audit", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprintf(w, "audit:%s", router.Param(r, "handle"))
+	rt.Get("/orgs/:orgSlug/billing", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "org-billing:"+router.Param(r, "orgSlug"))
+	})
+	rt.Get("/orgs/*fallback", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "org-wild:"+router.Param(r, "fallback"))
 	})
 
-	// Typed params & WhereIn / WhereAlpha / Defaults
-	rt.Get("/flags/:active/:env/:code", func(w http.ResponseWriter, r *http.Request) {
-		b, err1 := router.ParamBool(r, "active")
-		u, err2 := router.ParamUint64(r, "code")
-		i64, err3 := router.ParamInt64(r, "code")
-		info, hasInfo := router.MatchedRouteFromContext(r.Context())
-		if err1 != nil || err2 != nil || err3 != nil || !hasInfo {
-			t.Errorf("typed params failed: %v %v %v hasInfo=%v", err1, err2, err3, hasInfo)
-		}
-		_, _ = fmt.Fprintf(w, "%v:%s:%d:%d:%s:%s", b, router.Param(r, "env"), u, i64, router.Param(r, "region"), info.Name)
-	}).WhereIn("env", "staging", "prod").WhereNumber("code").Defaults("region", "us-east").Name("flags.check")
+	rt.MustCompile()
 
-	// Domain + Subdomain + API Versioning + MiddlewareGroup + APIResource
-	v1 := rt.Domain("{tenant}.api.example.com").Version("v1").Group("/api").WithMiddleware("api", "auth").NamePrefix("v1.")
-	v1.APIResource("incidents", router.APIResourceFuncs{
-		IndexFunc: func(w http.ResponseWriter, r *http.Request) {
-			_, _ = fmt.Fprintf(w, "v1-index:%s", router.Param(r, "tenant"))
-		},
-		ShowFunc: func(w http.ResponseWriter, r *http.Request) {
-			_, _ = fmt.Fprintf(w, "v1-show:%s:%s", router.Param(r, "tenant"), router.Param(r, "incident"))
-		},
-		StoreFunc:   func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) },
-		UpdateFunc:  func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) },
-		DestroyFunc: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
-	}, router.ResourceOptions{
-		Where: map[string]string{"incident": "^[0-9]+$"},
-	})
-
-	v2 := rt.Domain("{tenant}.api.example.com").Version("v2").Group("/api")
-	v2.Get("/incidents", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprintf(w, "v2-index:%s", router.Param(r, "tenant"))
-	})
-
-	// Full 7-action Web Resource + Controller action map + Redirect + Fallback
-	rt.Resource("companies", router.ResourceFuncs{
-		IndexFunc:   func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("companies.index")) },
-		CreateFunc:  func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("companies.create")) },
-		StoreFunc:   func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) },
-		ShowFunc:    func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprintf(w, "company:%s", router.Param(r, "company")) },
-		EditFunc:    func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprintf(w, "edit:%s", router.Param(r, "company")) },
-		UpdateFunc:  func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) },
-		DestroyFunc: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
-	})
-
-	rt.Controller(map[string]http.HandlerFunc{
-		"archive": func(w http.ResponseWriter, r *http.Request) {
-			_, _ = fmt.Fprintf(w, "archived:%s", router.Param(r, "id"))
-		},
-	}, func(c *router.ControllerGroup) {
-		c.Post("/companies/:id/archive", "archive").Name("companies.archive")
-	})
-
-	rt.PermanentRedirect("/old-docs", "/docs")
-	rt.Redirect("/unsafe-redir", "javascript:alert(1)", http.StatusFound)
-	rt.Fallback(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusTeapot)
-		_, _ = w.Write([]byte("custom-fallback"))
-	})
-
-	if err := rt.Compile(); err != nil {
-		t.Fatalf("Compile() unexpected error: %v", err)
+	cases := []struct {
+		path string
+		want string
+	}{
+		{"/items/featured", "static:featured"},
+		{"/items/90210", "number:90210"},
+		{"/items/wireless-keyboard", "param:wireless-keyboard"},
+		{"/items/archive/2026/q4.csv", "wildcard:archive/2026/q4.csv"},
+		{"/orgs/42/audit", "org-audit:42"},
+		{"/orgs/42/billing", "org-billing:42"},
+		{"/orgs/42/unknown/deep", "org-wild:42/unknown/deep"},
 	}
 
-	assertGET := func(path, host, ver, want string, wantCode int) {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		if host != "" {
-			req.Host = host
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != tc.want {
+			t.Fatalf("GET %s -> status=%d body=%q, want 200 %q", tc.path, rec.Code, rec.Body.String(), tc.want)
 		}
-		if ver != "" {
-			req.Header.Set("X-API-Version", ver)
+	}
+}
+
+func TestHostSpecificityIndependentOfRegistrationOrder(t *testing.T) {
+	rt := router.New(router.Options{
+		TrustedHostPolicy: router.TrustedHostPolicy{
+			TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+		},
+	})
+
+	// Register host-agnostic FIRST, parameterized domain SECOND, exact domain THIRD, IPv6 domain FOURTH.
+	rt.Get("/whoami", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "agnostic")
+	})
+	rt.Domain("{tenant}.example.com").Get("/whoami", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "tenant:"+router.Param(r, "tenant"))
+	}).Name("tenant.whoami")
+	rt.Domain("admin.example.com").Get("/whoami", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "exact-admin")
+	})
+	rt.Domain("[::1]").Get("/whoami", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ipv6-loopback")
+	})
+
+	// Version specificity: unversioned registered BEFORE v2.
+	rt.Get("/feed", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "feed:default")
+	})
+	rt.Version("v2").Get("/feed", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "feed:v2")
+	})
+
+	rt.MustCompile()
+
+	hostCases := []struct {
+		name       string
+		host       string
+		remoteAddr string
+		headers    map[string]string
+		want       string
+	}{
+		{
+			name: "exact domain beats tenant and agnostic with uppercase and port and trailing dot",
+			host: "ADMIN.EXAMPLE.COM.:8443",
+			want: "exact-admin",
+		},
+		{
+			name: "parameterized domain beats agnostic",
+			host: "Acme_Corp.Example.com:443",
+			want: "tenant:acme_corp",
+		},
+		{
+			name: "other domain falls back to host-agnostic",
+			host: "unrelated.internal",
+			want: "agnostic",
+		},
+		{
+			name: "IPv6 literal without port",
+			host: "[::1]",
+			want: "ipv6-loopback",
+		},
+		{
+			name: "IPv6 literal with port",
+			host: "[::1]:8080",
+			want: "ipv6-loopback",
+		},
+		{
+			name:       "untrusted RemoteAddr ignores X-Forwarded-Host spoofing",
+			host:       "unrelated.internal",
+			remoteAddr: "203.0.113.55:51234",
+			headers:    map[string]string{"X-Forwarded-Host": "admin.example.com"},
+			want:       "agnostic",
+		},
+		{
+			name:       "trusted proxy RemoteAddr honors Forwarded host",
+			host:       "internal-lb.local",
+			remoteAddr: "10.1.2.3:41000",
+			headers:    map[string]string{"Forwarded": `for=198.51.100.2;host="billing.example.com:443";proto=https`},
+			want:       "tenant:billing",
+		},
+		{
+			name: "hostile Host header with slash never matches domain route",
+			host: "admin.example.com/evil",
+			want: "agnostic",
+		},
+	}
+
+	for _, tc := range hostCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://placeholder/whoami", nil)
+			req.Host = tc.host
+			if tc.remoteAddr != "" {
+				req.RemoteAddr = tc.remoteAddr
+			}
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			rt.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK || rec.Body.String() != tc.want {
+				t.Fatalf("got %d %q, want 200 %q", rec.Code, rec.Body.String(), tc.want)
+			}
+		})
+	}
+
+	// Verify Version precedence via X-API-Version and Accept header.
+	for _, hdr := range []map[string]string{
+		{"X-API-Version": "v2"},
+		{"Accept": "application/json; version=v2"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/feed", nil)
+		for k, v := range hdr {
+			req.Header.Set(k, v)
 		}
 		rec := httptest.NewRecorder()
 		rt.ServeHTTP(rec, req)
-		if rec.Code != wantCode || (want != "" && rec.Body.String() != want) {
-			t.Fatalf("GET %s (host=%s ver=%s) -> %d %q, want %d %q", path, host, ver, rec.Code, rec.Body.String(), wantCode, want)
+		if rec.Body.String() != "feed:v2" {
+			t.Fatalf("versioned /feed got %q, want feed:v2", rec.Body.String())
 		}
 	}
 
-	assertGET("/users/me", "", "", "static-me", http.StatusOK)
-	assertGET("/users/42", "", "", "num:42", http.StatusOK)
-	assertGET("/users/550e8400-e29b-41d4-a716-446655440000", "", "", "uuid:550e8400-e29b-41d4-a716-446655440000", http.StatusOK)
-	// Backtracking check: "999" matches {id:[0-9]+} on segment 2, but segment 3 "/audit" forces backtrack to :handle/audit!
-	assertGET("/users/999/audit", "", "", "audit:999", http.StatusOK)
-	assertGET("/flags/true/prod/77", "", "", "true:prod:77:77:us-east:flags.check", http.StatusOK)
-
-	// Subdomain + Version v1 + MiddlewareGroup("api") + AliasMiddleware("auth")
-	trace = nil
-	assertGET("/api/incidents/108", "acme.api.example.com:8443", "v1", "v1-show:acme:108", http.StatusOK)
-	if strings.Join(trace, ",") != "api-1,api-2,auth" {
-		t.Fatalf("named middleware trace = %v, want [api-1 api-2 auth]", trace)
+	// Verify URLHost reverse URL generation for parameterized domain route.
+	absURL, err := rt.URLHost("https", "tenant.whoami", map[string]string{"tenant": "NorthStar"}, url.Values{"tab": {"security"}})
+	if err != nil {
+		t.Fatalf("URLHost failed: %v", err)
 	}
-
-	// Accept header version negotiation for v2
-	reqV2 := httptest.NewRequest(http.MethodGet, "/api/incidents", nil)
-	reqV2.Host = "globex.api.example.com"
-	reqV2.Header.Set("Accept", "application/json; version=v2")
-	recV2 := httptest.NewRecorder()
-	rt.ServeHTTP(recV2, reqV2)
-	if recV2.Body.String() != "v2-index:globex" {
-		t.Fatalf("v2 response = %q", recV2.Body.String())
+	if absURL != "https://northstar.example.com/whoami?tab=security" {
+		t.Fatalf("URLHost = %q, want https://northstar.example.com/whoami?tab=security", absURL)
 	}
-
-	// Resource singularization ("companies" -> ":company") & static "/companies/create" vs "/companies/:company"
-	assertGET("/companies/create", "", "", "companies.create", http.StatusOK)
-	assertGET("/companies/c-9", "", "", "company:c-9", http.StatusOK)
-	assertGET("/companies/c-9/edit", "", "", "edit:c-9", http.StatusOK)
-
-	// Named URL with constraint enforcement
-	if _, err := rt.URL("v1.incidents.show", "incident", "not-a-number"); !errors.Is(err, router.ErrParamType) {
-		t.Errorf("expected ErrParamType on invalid constrained URL param, got %v", err)
-	}
-	u, err := rt.URLQuery("v1.incidents.show", map[string]string{"incident": "108"}, url.Values{"expand": {"logs"}})
-	if err != nil || u != "/api/incidents/108?expand=logs" {
-		t.Errorf("URLQuery = %q, err=%v", u, err)
-	}
-
-	// Open-redirect sanitization
-	recRedir := httptest.NewRecorder()
-	rt.ServeHTTP(recRedir, httptest.NewRequest(http.MethodGet, "/unsafe-redir", nil))
-	if loc := recRedir.Header().Get("Location"); loc != "/" {
-		t.Errorf("unsafe redirect Location = %q, want /", loc)
-	}
-
-	// Fallback
-	assertGET("/completely/unmatched/route", "", "", "custom-fallback", http.StatusTeapot)
-}
-
-func TestConflictDetectionSlashPoliciesAndHostilePaths(t *testing.T) {
-	// 1. Ambiguous conflict detection
-	conflictRT := router.New(router.Options{StrictConflictCheck: true})
-	conflictRT.Get("/orders/:id", func(http.ResponseWriter, *http.Request) {})
-	conflictRT.Get("/orders/{orderID}", func(http.ResponseWriter, *http.Request) {})
-	if err := conflictRT.Validate(); !errors.Is(err, router.ErrRouteConflict) {
-		t.Fatalf("expected ErrRouteConflict, got %v", err)
-	}
-
-	// 2. Duplicate route name detection
-	dupNameRT := router.New(router.Options{StrictConflictCheck: true})
-	dupNameRT.Get("/a", func(http.ResponseWriter, *http.Request) {}).Name("dup")
-	dupNameRT.Get("/b", func(http.ResponseWriter, *http.Request) {}).Name("dup")
-	if err := dupNameRT.Validate(); !errors.Is(err, router.ErrDuplicateRouteName) {
-		t.Fatalf("expected ErrDuplicateRouteName, got %v", err)
-	}
-
-	// 3. SlashRedirect policy (301 on GET, 308 on POST preserving query)
-	slashRT := router.New(router.Options{SlashPolicy: router.SlashRedirect})
-	slashRT.Get("/articles", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
-	slashRT.Post("/submit/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) })
-
-	recGet := httptest.NewRecorder()
-	slashRT.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/articles/?tag=go", nil))
-	if recGet.Code != http.StatusMovedPermanently || recGet.Header().Get("Location") != "/articles?tag=go" {
-		t.Fatalf("SlashRedirect GET -> %d Location=%q", recGet.Code, recGet.Header().Get("Location"))
-	}
-
-	recPost := httptest.NewRecorder()
-	slashRT.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, "/submit?draft=1", nil))
-	if recPost.Code != http.StatusPermanentRedirect || recPost.Header().Get("Location") != "/submit/?draft=1" {
-		t.Fatalf("SlashRedirect POST -> %d Location=%q", recPost.Code, recPost.Header().Get("Location"))
-	}
-
-	// 4. Encoded slash %2F security, null-byte rejection, wildcard dot-traversal rejection, and panic recovery
-	secRT := router.New()
-	secRT.Get("/admin/secret", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("admin-secret")) })
-	secRT.Get("/objects/:key/meta", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(router.Param(r, "key"))) })
-	secRT.Get("/files/*filepath", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(router.Param(r, "filepath"))) })
-	secRT.Get("/boom", func(http.ResponseWriter, *http.Request) { panic("simulated explosion") })
-
-	// %2F must NOT smuggle into static /admin/secret
-	reqSmuggle := httptest.NewRequest(http.MethodGet, "/admin%2Fsecret", nil)
-	recSmuggle := httptest.NewRecorder()
-	secRT.ServeHTTP(recSmuggle, reqSmuggle)
-	if recSmuggle.Code != http.StatusNotFound {
-		t.Fatalf("encoded slash smuggle returned %d, want 404", recSmuggle.Code)
-	}
-
-	// %2F inside a single param segment stays a single parameter "team/logo.png"
-	reqObj := httptest.NewRequest(http.MethodGet, "/objects/team%2Flogo.png/meta", nil)
-	recObj := httptest.NewRecorder()
-	secRT.ServeHTTP(recObj, reqObj)
-	if recObj.Code != http.StatusOK || recObj.Body.String() != "team/logo.png" {
-		t.Fatalf("encoded param got %d %q, want 200 team/logo.png", recObj.Code, recObj.Body.String())
-	}
-
-	// Null byte %00 rejected with 400
-	reqNull := httptest.NewRequest(http.MethodGet, "/files/hello%00.txt", nil)
-	recNull := httptest.NewRecorder()
-	secRT.ServeHTTP(recNull, reqNull)
-	if recNull.Code != http.StatusBadRequest {
-		t.Fatalf("null byte status = %d, want 400", recNull.Code)
-	}
-
-	// Wildcard .. traversal rejected
-	reqTrav := httptest.NewRequest(http.MethodGet, "/files/assets/../../etc/passwd", nil)
-	reqTrav.URL.Path = "/files/assets/../../etc/passwd"
-	recTrav := httptest.NewRecorder()
-	secRT.ServeHTTP(recTrav, reqTrav)
-	if recTrav.Code != http.StatusNotFound {
-		t.Fatalf("wildcard traversal status = %d, want 404", recTrav.Code)
-	}
-
-	// Panic recovery
-	recBoom := httptest.NewRecorder()
-	secRT.ServeHTTP(recBoom, httptest.NewRequest(http.MethodGet, "/boom", nil))
-	if recBoom.Code != http.StatusInternalServerError {
-		t.Fatalf("panic status = %d, want 500", recBoom.Code)
+	if _, err := rt.URLHost("https", "tenant.whoami", map[string]string{"tenant": "bad/host"}, nil); !errors.Is(err, router.ErrParamType) {
+		t.Fatalf("expected ErrParamType on invalid domain label, got %v", err)
 	}
 }
 
-// --- WebSocket Routing Tests (RFC 6455 + Pluggable Transport) ---
+func TestConflictDetectionValidationAndBounds(t *testing.T) {
+	t.Run("duplicate static route", func(t *testing.T) {
+		rt := router.New()
+		rt.Get("/users", func(http.ResponseWriter, *http.Request) {})
+		rt.Get("/users", func(http.ResponseWriter, *http.Request) {})
+		if err := rt.Compile(); !errors.Is(err, router.ErrRouteConflict) {
+			t.Fatalf("expected ErrRouteConflict, got %v", err)
+		}
+	})
 
-func TestWebSocketRouterHandshakeEventsSubprotocolSecurityAndShutdown(t *testing.T) {
-	ws := router.NewWSRouter(router.WSOptions{
-		Upgrader: &router.DefaultWSUpgrader{
-			MaxMessageBytes: 512,
-		},
-		Subprotocols:       []string{"rawgo.v1"},
-		MaxConcurrentConns: 2,
-		AuthHook: func(r *http.Request) (any, error) {
-			tok := r.URL.Query().Get("token")
-			if tok == "" {
-				return nil, errors.New("missing token")
+	t.Run("ambiguous parameter names at identical position", func(t *testing.T) {
+		rt := router.New()
+		rt.Get("/users/:id", func(http.ResponseWriter, *http.Request) {})
+		rt.Get("/users/{userID}", func(http.ResponseWriter, *http.Request) {})
+		if err := rt.Validate(); !errors.Is(err, router.ErrRouteConflict) {
+			t.Fatalf("expected ErrRouteConflict, got %v", err)
+		}
+	})
+
+	t.Run("duplicate catch-all patterns", func(t *testing.T) {
+		rt := router.New()
+		rt.Get("/assets/*path", func(http.ResponseWriter, *http.Request) {})
+		rt.Get("/assets/{rest...}", func(http.ResponseWriter, *http.Request) {})
+		if err := rt.Validate(); !errors.Is(err, router.ErrRouteConflict) {
+			t.Fatalf("expected ErrRouteConflict, got %v", err)
+		}
+	})
+
+	t.Run("duplicate route name", func(t *testing.T) {
+		rt := router.New()
+		rt.Get("/a", func(http.ResponseWriter, *http.Request) {}).Name("dup")
+		rt.Get("/b", func(http.ResponseWriter, *http.Request) {}).Name("dup")
+		if err := rt.Compile(); !errors.Is(err, router.ErrDuplicateRouteName) {
+			t.Fatalf("expected ErrDuplicateRouteName, got %v", err)
+		}
+	})
+
+	t.Run("invalid patterns and methods", func(t *testing.T) {
+		badPatterns := []string{
+			"",
+			"no-leading-slash",
+			"/double//slash",
+			"/files/*mid/more",
+			"/files/{mid...}/more",
+			"/users/{unclosed",
+			"/users/:id/:id",
+			"/users/{id:[unclosed}",
+			"/users/foo*bar",
+			"/users?query=1",
+		}
+		for _, pat := range badPatterns {
+			rt := router.New()
+			rt.Get(pat, func(http.ResponseWriter, *http.Request) {})
+			if err := rt.Validate(); !errors.Is(err, router.ErrInvalidPattern) {
+				t.Fatalf("pattern %q: expected ErrInvalidPattern, got %v", pat, err)
 			}
-			return tok, nil
+		}
+
+		rt := router.New()
+		rt.HandleFunc("BAD METHOD", "/ok", func(http.ResponseWriter, *http.Request) {})
+		if err := rt.Validate(); !errors.Is(err, router.ErrInvalidMethod) {
+			t.Fatalf("expected ErrInvalidMethod, got %v", err)
+		}
+	})
+
+	t.Run("complexity bounds", func(t *testing.T) {
+		rt := router.New(router.Options{
+			MaxPatternBytes:    24,
+			MaxPatternSegments: 3,
+			MaxParamsPerRoute:  2,
+		})
+		rt.Get("/a/b/c/d", func(http.ResponseWriter, *http.Request) {})
+		if err := rt.Validate(); !errors.Is(err, router.ErrInvalidPattern) {
+			t.Fatalf("expected segment bound failure, got %v", err)
+		}
+
+		rt2 := router.New(router.Options{MaxParamsPerRoute: 2})
+		rt2.Get("/:a/:b/:c", func(http.ResponseWriter, *http.Request) {})
+		if err := rt2.Validate(); !errors.Is(err, router.ErrInvalidPattern) {
+			t.Fatalf("expected param count bound failure, got %v", err)
+		}
+	})
+
+	t.Run("unknown middleware alias", func(t *testing.T) {
+		rt := router.New()
+		rt.Get("/secret", func(http.ResponseWriter, *http.Request) {}).MiddlewareNames("missing_mw")
+		if err := rt.Compile(); !errors.Is(err, router.ErrUnknownMiddleware) {
+			t.Fatalf("expected ErrUnknownMiddleware, got %v", err)
+		}
+	})
+}
+
+func TestPathSecurityNormalizationAndSingleDecode(t *testing.T) {
+	rt := router.New(router.Options{
+		MaxRequestPathBytes: 128,
+	})
+	rt.Get("/teams/platform/core/members", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "static-three-seg")
+	})
+	rt.Get("/teams/:team/members", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "param-team:"+router.Param(r, "team"))
+	})
+	rt.Get("/files/*filepath", func(w http.ResponseWriter, r *http.Request) {
+		val, ok := router.LookupParam(r, "filepath")
+		_, _ = fmt.Fprintf(w, "file:%v:%s", ok, val)
+	})
+	fallbackCalled := false
+	rt.Fallback(func(w http.ResponseWriter, _ *http.Request) {
+		fallbackCalled = true
+		w.WriteHeader(http.StatusTeapot)
+	})
+	rt.MustCompile()
+
+	// 1. Single-encoded %2F stays inside a single segment (:team = "platform/core") and NEVER matches static 3-seg route.
+	{
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/teams/platform%2Fcore/members", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "param-team:platform/core" {
+			t.Fatalf("single %%2F got %d %q, want 200 param-team:platform/core", rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Double-encoded %252F is decoded AT MOST ONCE -> "platform%2Fcore" (never "platform/core").
+	{
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/teams/platform%252Fcore/members", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "param-team:platform%2Fcore" {
+			t.Fatalf("double-encoded %%252F got %d %q, want 200 param-team:platform%%2Fcore", rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. Malformed percent escapes and NUL/control bytes -> 400 Bad Request (never Fallback).
+	badTargets := []string{
+		"/teams/%ZZ/members",
+		"/teams/%2/members",
+		"/teams/bad%00null/members",
+		"/files/doc%00.txt",
+	}
+	for _, rawTarget := range badTargets {
+		fallbackCalled = false
+		req := &http.Request{
+			Method: http.MethodGet,
+			Host:   "example.com",
+			URL:    &url.URL{Path: rawTarget, RawPath: rawTarget},
+			Header: make(http.Header),
+		}
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("malformed target %q -> status %d, want 400", rawTarget, rec.Code)
+		}
+		if fallbackCalled {
+			t.Fatalf("malformed target %q unexpectedly reached Fallback", rawTarget)
+		}
+	}
+
+	// 4. Dot-segments ("." and "..", raw or single-unescaped) -> 404 Not Found across ALL routes and NEVER reach Fallback!
+	dotTargets := []string{
+		"/..",
+		"/.",
+		"/files/../etc/passwd",
+		"/files/%2e%2e/etc/passwd",
+		"/files/%2e%2e/team%2Fdocs",
+		"/teams/../admin",
+		"/teams/%2e/members",
+	}
+	for _, dt := range dotTargets {
+		fallbackCalled = false
+		req := httptest.NewRequest(http.MethodGet, "http://example.com"+dt, nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("dot target %q -> status %d, want 404", dt, rec.Code)
+		}
+		if fallbackCalled {
+			t.Fatalf("dot target %q must never reach Fallback", dt)
+		}
+	}
+
+	// 5. Interior repeated slashes ("/teams//alpha/members") NEVER silently collapse under SlashNormalize.
+	{
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/teams//alpha/members", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusTeapot { // hits Fallback because no route matched, NOT /teams/alpha/members!
+			t.Fatalf("interior // under SlashNormalize got %d %q, want 418 Fallback", rec.Code, rec.Body.String())
+		}
+	}
+
+	// 6. Oversized request path -> 414 URI Too Long.
+	{
+		longPath := "/files/" + strings.Repeat("a", 200)
+		req := httptest.NewRequest(http.MethodGet, longPath, nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestURITooLong {
+			t.Fatalf("oversize path got %d, want 414", rec.Code)
+		}
+	}
+
+	// 7. RejectEncodedSlashes, RejectEncodedBackslashes, RequireValidUTF8Path options.
+	strictRT := router.New(router.Options{
+		RejectEncodedSlashes:     true,
+		RejectEncodedBackslashes: true,
+		RequireValidUTF8Path:     true,
+	})
+	strictRT.Get("/items/:name", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, router.Param(r, "name"))
+	})
+	strictRT.MustCompile()
+
+	for _, rejected := range []string{"/items/a%2Fb", "/items/a%5Cb", "/items/%FF%FE"} {
+		req := httptest.NewRequest(http.MethodGet, "http://example.com"+rejected, nil)
+		rec := httptest.NewRecorder()
+		strictRT.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("strict encoded path %q got %d, want 400", rejected, rec.Code)
+		}
+	}
+
+	// Valid UTF-8 succeeds.
+	utfReq := httptest.NewRequest(http.MethodGet, "/items/caf%C3%A9", nil)
+	utfRec := httptest.NewRecorder()
+	strictRT.ServeHTTP(utfRec, utfReq)
+	if utfRec.Code != http.StatusOK || utfRec.Body.String() != "café" {
+		t.Fatalf("UTF-8 path got %d %q, want 200 café", utfRec.Code, utfRec.Body.String())
+	}
+}
+
+func TestSlashRedirectAndOpenRedirectPrevention(t *testing.T) {
+	rt := router.New(router.Options{SlashPolicy: router.SlashRedirect})
+	rt.Get("/articles", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "articles") })
+	rt.Post("/submit/", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "submitted") })
+
+	// Adversarial redirect destinations must be neutralized to "/".
+	rt.Redirect("/bad-proto", "https://evil.example/phish", http.StatusFound)
+	rt.Redirect("/bad-schemeless", "//evil.example/phish", http.StatusMovedPermanently)
+	rt.Redirect("/bad-backslash", `/\evil.example`, http.StatusFound)
+	rt.Redirect("/bad-js", "javascript:alert(1)", http.StatusFound)
+	rt.TemporaryRedirect("/legacy-post", "/submit/")
+	rt.MustCompile()
+
+	// GET /articles/?page=2 -> 301 /articles?page=2
+	{
+		req := httptest.NewRequest(http.MethodGet, "/articles/?page=2", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "/articles?page=2" {
+			t.Fatalf("GET trailing slash redirect got %d Location=%q", rec.Code, rec.Header().Get("Location"))
+		}
+	}
+
+	// POST /submit -> 308 /submit/ (method-preserving)
+	{
+		req := httptest.NewRequest(http.MethodPost, "/submit?src=cli", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusPermanentRedirect || rec.Header().Get("Location") != "/submit/?src=cli" {
+			t.Fatalf("POST slash redirect got %d Location=%q", rec.Code, rec.Header().Get("Location"))
+		}
+	}
+
+	// Repeated slashes under SlashRedirect -> canonical single-slash redirect (never open //evil.com!).
+	{
+		req := httptest.NewRequest(http.MethodGet, "//articles//?k=1", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "/articles?k=1" {
+			t.Fatalf("repeated slash redirect got %d Location=%q", rec.Code, rec.Header().Get("Location"))
+		}
+	}
+
+	for _, p := range []string{"/bad-proto", "/bad-schemeless", "/bad-backslash", "/bad-js"} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		loc := rec.Header().Get("Location")
+		if loc != "/" {
+			t.Fatalf("unsafe redirect %s produced Location=%q, want /", p, loc)
+		}
+	}
+
+	// 307 TemporaryRedirect preserves POST method.
+	{
+		req := httptest.NewRequest(http.MethodPost, "/legacy-post?x=1", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/submit/?x=1" {
+			t.Fatalf("TemporaryRedirect POST got %d Location=%q", rec.Code, rec.Header().Get("Location"))
+		}
+	}
+}
+
+func TestMethodSemanticsHeadOptionsAndAllow(t *testing.T) {
+	rt := router.New()
+	rt.Get("/tasks/:id", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Task", router.Param(r, "id"))
+		_, _ = io.WriteString(w, "body")
+	})
+	rt.Put("/tasks/:id", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	rt.Delete("/tasks/:id", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+
+	// Explicit OPTIONS route overrides automatic OPTIONS on /custom-cors.
+	rt.Get("/custom-cors", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	rt.Options("/custom-cors", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Explicit-Options", "true")
+		w.WriteHeader(http.StatusAccepted)
+	})
+	rt.MustCompile()
+
+	// 1. HEAD falls back to GET.
+	{
+		req := httptest.NewRequest(http.MethodHead, "/tasks/77", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Header().Get("X-Task") != "77" {
+			t.Fatalf("HEAD fallback got %d X-Task=%q", rec.Code, rec.Header().Get("X-Task"))
+		}
+	}
+
+	// 2. Automatic OPTIONS /tasks/77 -> 204 + sorted Allow, ZERO implicit CORS headers.
+	{
+		req := httptest.NewRequest(http.MethodOptions, "/tasks/77", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("auto OPTIONS status = %d, want 204", rec.Code)
+		}
+		if got := rec.Header().Get("Allow"); got != "DELETE, GET, HEAD, OPTIONS, PUT" {
+			t.Fatalf("auto OPTIONS Allow = %q, want %q", got, "DELETE, GET, HEAD, OPTIONS, PUT")
+		}
+		for k := range rec.Header() {
+			if strings.HasPrefix(strings.ToLower(k), "access-control-") {
+				t.Fatalf("auto OPTIONS unexpectedly set CORS header %q", k)
+			}
+		}
+	}
+
+	// 3. Explicit OPTIONS route overrides automatic OPTIONS.
+	{
+		req := httptest.NewRequest(http.MethodOptions, "/custom-cors", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusAccepted || rec.Header().Get("X-Explicit-Options") != "true" {
+			t.Fatalf("explicit OPTIONS got %d, want 202", rec.Code)
+		}
+	}
+
+	// 4. OPTIONS * server-wide capability discovery.
+	{
+		req := &http.Request{
+			Method:     http.MethodOptions,
+			RequestURI: "*",
+			URL:        &url.URL{Path: "*"},
+			Header:     make(http.Header),
+		}
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent || !strings.Contains(rec.Header().Get("Allow"), "GET") {
+			t.Fatalf("OPTIONS * got %d Allow=%q", rec.Code, rec.Header().Get("Allow"))
+		}
+	}
+
+	// 5. POST /tasks/77 -> 405 Method Not Allowed with exact Allow header.
+	{
+		req := httptest.NewRequest(http.MethodPost, "/tasks/77", nil)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "DELETE, GET, HEAD, OPTIONS, PUT" {
+			t.Fatalf("405 got status=%d Allow=%q", rec.Code, rec.Header().Get("Allow"))
+		}
+	}
+}
+
+func TestMountingServeMuxInteropAndCustomMethods(t *testing.T) {
+	// Sub-router mounted under /dav supporting custom WebDAV PROPFIND and encoded RawPath preservation.
+	davSub := router.New()
+	davSub.HandleFunc("PROPFIND", "/collections/:col", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "propfind col=%s prefix=%s query=%s",
+			router.Param(r, "col"),
+			router.MountPrefixFromContext(r.Context()),
+			r.URL.RawQuery,
+		)
+	})
+	davSub.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "dav-root path=%s prefix=%s", r.URL.Path, router.MountPrefixFromContext(r.Context()))
+	})
+
+	root := router.New()
+	// Explicit route under /dav/status beats MountStrip("/dav", ...).
+	root.Get("/dav/status", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "explicit-dav-status")
+	})
+	root.MountStrip("/dav", davSub)
+
+	// Mount root onto a standard-library *http.ServeMux under /v1!
+	stdMux := http.NewServeMux()
+	root.RegisterOnMux(stdMux, "/v1")
+
+	// 1. Custom HTTP method PROPFIND + %2F RawPath preservation + query preservation + nested MountPrefix!
+	{
+		req := httptest.NewRequest("PROPFIND", "http://example.com/v1/dav/collections/team%2Fdocs?depth=1", nil)
+		rec := httptest.NewRecorder()
+		stdMux.ServeHTTP(rec, req)
+		want := "propfind col=team/docs prefix=/v1/dav query=depth=1"
+		if rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Fatalf("mounted PROPFIND got %d %q, want 200 %q", rec.Code, rec.Body.String(), want)
+		}
+	}
+
+	// 2. Exact mount prefix /v1/dav strips cleanly to "/" (never "").
+	{
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/v1/dav", nil)
+		rec := httptest.NewRecorder()
+		stdMux.ServeHTTP(rec, req)
+		want := "dav-root path=/ prefix=/v1/dav"
+		if rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Fatalf("exact mount root got %d %q, want 200 %q", rec.Code, rec.Body.String(), want)
+		}
+	}
+
+	// 3. Explicit route /dav/status beats MountStrip("/dav").
+	{
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/v1/dav/status", nil)
+		rec := httptest.NewRecorder()
+		stdMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "explicit-dav-status" {
+			t.Fatalf("explicit route vs mount got %d %q", rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4. Segment-boundary safety: /dav2 does NOT match MountStrip("/dav").
+	{
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/v1/dav2", nil)
+		rec := httptest.NewRecorder()
+		stdMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("/v1/dav2 got %d, want 404", rec.Code)
+		}
+	}
+}
+
+type customStatusErr struct {
+	code int
+	msg  string
+}
+
+func (e customStatusErr) Error() string   { return e.msg }
+func (e customStatusErr) StatusCode() int { return e.code }
+
+func TestErrorAdapterPanicCommitmentAndObservation(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		events     []router.RouteEvent
+		errCommits []bool
+	)
+
+	rt := router.New(router.Options{
+		RecordMatchedRouteInfo: true,
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error, committed bool) {
+			mu.Lock()
+			errCommits = append(errCommits, committed)
+			mu.Unlock()
+			if committed {
+				// Never write duplicate status or trailing JSON when response is already committed.
+				return
+			}
+			var sc router.StatusCoder
+			code := http.StatusInternalServerError
+			if errors.As(err, &sc) {
+				code = sc.StatusCode()
+			}
+			http.Error(w, err.Error(), code)
+		},
+		Observer: func(ev router.RouteEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+			if ev.RouteName == "panic-observer-test" {
+				panic("observer bug must not crash ServeHTTP")
+			}
 		},
 	})
 
-	var middlewareHits atomic.Int32
-	ws.Use(func(next router.WSHandlerFunc) router.WSHandlerFunc {
-		return func(ctx *router.WSContext) error {
-			middlewareHits.Add(1)
-			return next(ctx)
-		}
-	})
+	rt.GetErr("/pre-commit-err/:secret", func(_ http.ResponseWriter, _ *http.Request) error {
+		return customStatusErr{code: http.StatusConflict, msg: "duplicate slug"}
+	}).Name("items.conflict")
 
-	rooms := ws.Group("room.:action")
-	rooms.On("send", func(ctx *router.WSContext) error {
-		var body struct {
-			Text string `json:"text"`
+	rt.GetErr("/post-commit-err", func(w http.ResponseWriter, _ *http.Request) error {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "partial-stream")
+		return errors.New("broken pipe mid-stream")
+	}).Name("items.stream_err")
+
+	rt.Get("/panic-pre", func(_ http.ResponseWriter, _ *http.Request) {
+		panic("boom before write")
+	}).Name("items.panic_pre")
+
+	rt.Get("/panic-post", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "already-committed")
+		panic("boom after write")
+	}).Name("items.panic_post")
+
+	rt.Get("/obs-panic", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}).Name("panic-observer-test")
+
+	rt.MustCompile()
+
+	// 1. Pre-commit error -> 409 Conflict, committed=false, MatchedPattern masks ":secret" (no raw PII!).
+	{
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/pre-commit-err/my-private-token", nil))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "duplicate slug") {
+			t.Fatalf("pre-commit error got %d %q", rec.Code, rec.Body.String())
 		}
-		if err := ctx.DecodePayload(&body); err != nil {
-			return err
+	}
+
+	// 2. Post-commit error -> keeps 200 "partial-stream", committed=true, zero duplicate write!
+	{
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/post-commit-err", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "partial-stream" {
+			t.Fatalf("post-commit error got %d %q, want 200 partial-stream", rec.Code, rec.Body.String())
 		}
-		return ctx.ReplyJSON("room.ack", map[string]any{
-			"room":      ctx.Param("roomID"),
-			"action":    ctx.Param("action"),
-			"principal": ctx.Session.Principal,
-			"subproto":  ctx.Session.Conn.Subprotocol(),
-			"text":      body.Text,
+	}
+
+	// 3. Panic before commit -> 500 Internal Server Error.
+	{
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic-pre", nil))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("pre-commit panic got %d, want 500", rec.Code)
+		}
+	}
+
+	// 4. Panic after commit -> preserves 200 "already-committed" without appending 500 error body!
+	{
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic-post", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "already-committed" {
+			t.Fatalf("post-commit panic got %d %q, want 200 already-committed", rec.Code, rec.Body.String())
+		}
+	}
+
+	// 5. Panicking observer does not crash ServeHTTP.
+	{
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/obs-panic", nil))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("obs-panic got %d, want 204", rec.Code)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(errCommits) != 2 || errCommits[0] != false || errCommits[1] != true {
+		t.Fatalf("unexpected ErrorHandler committed flags: %+v", errCommits)
+	}
+	if len(events) != 5 {
+		t.Fatalf("expected 5 observed RouteEvents, got %d", len(events))
+	}
+	if events[0].MatchedPattern != "/pre-commit-err/:secret" || strings.Contains(events[0].MatchedPattern, "my-private-token") {
+		t.Fatalf("RouteEvent leaked raw parameter or wrong pattern: %+v", events[0])
+	}
+	if events[2].Outcome != router.OutcomePanicked || events[3].Outcome != router.OutcomePanicked {
+		t.Fatalf("expected OutcomePanicked on panic routes, got %+v / %+v", events[2], events[3])
+	}
+}
+
+type bareResponseWriter struct {
+	hdr  http.Header
+	code int
+	buf  bytes.Buffer
+}
+
+func (b *bareResponseWriter) Header() http.Header {
+	if b.hdr == nil {
+		b.hdr = make(http.Header)
+	}
+	return b.hdr
+}
+func (b *bareResponseWriter) WriteHeader(statusCode int) { b.code = statusCode }
+func (b *bareResponseWriter) Write(p []byte) (int, error) {
+	if b.code == 0 {
+		b.code = http.StatusOK
+	}
+	return b.buf.Write(p)
+}
+
+func TestRealHTTPStreamingUpgradeAndExactResponseWriterCapabilities(t *testing.T) {
+	rt := router.New()
+	rt.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Router-MW", "active")
+			next.ServeHTTP(w, r)
 		})
 	})
 
-	ws.OnBinaryOpcode(0x0102, func(ctx *router.WSContext) error {
-		return ctx.Session.Conn.WriteMessage(ctx.Context(), router.WSBinary, append([]byte("BIN:"), ctx.Raw...))
+	// 1. Negative capability proof: bareResponseWriter implements NEITHER Flusher, Hijacker, nor ReaderFrom.
+	rt.Get("/check-caps", func(w http.ResponseWriter, _ *http.Request) {
+		_, hasFlush := w.(http.Flusher)
+		_, hasHijack := w.(http.Hijacker)
+		_, hasRF := w.(io.ReaderFrom)
+		rc := http.NewResponseController(w)
+		flushErr := rc.Flush()
+		_, _, hijackErr := rc.Hijack()
+		_, _ = fmt.Fprintf(w, "flush=%v hijack=%v rf=%v rcFlushErr=%v rcHijackErr=%v",
+			hasFlush, hasHijack, hasRF,
+			errors.Is(flushErr, http.ErrNotSupported),
+			errors.Is(hijackErr, http.ErrNotSupported),
+		)
 	})
 
-	ws.On("boom", func(*router.WSContext) error {
-		panic("ws handler panic")
+	// 2. Real SSE streaming route using http.Flusher and http.ResponseController.
+	rt.Get("/sse", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		rc := http.NewResponseController(w)
+		for i := 1; i <= 3; i++ {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			_, _ = fmt.Fprintf(w, "data: tick-%d\n\n", i)
+			if err := rc.Flush(); err != nil {
+				t.Errorf("ResponseController.Flush failed: %v", err)
+				return
+			}
+		}
 	})
 
-	httpRT := router.New()
-	httpRT.Get("/ws/rooms/:roomID", ws.ServeHTTP)
+	// 3. Real HTTP 101 Switching Protocols upgrade route using http.Hijacker.
+	rt.Get("/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "rawgo-demo") {
+			http.Error(w, "missing upgrade", http.StatusUpgradeRequired)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: rawgo-demo\r\n\r\n")
+		_ = rw.Flush()
+		line, err := rw.ReadString('\n')
+		if err != nil {
+			return
+		}
+		_, _ = rw.WriteString("ECHO:" + strings.ToUpper(strings.TrimSpace(line)) + "\n")
+		_ = rw.Flush()
+	})
 
-	srv := httptest.NewServer(httpRT)
+	rt.MustCompile()
+
+	// Verify negative capability test against bareResponseWriter.
+	bare := &bareResponseWriter{}
+	rt.ServeHTTP(bare, httptest.NewRequest(http.MethodGet, "/check-caps", nil))
+	wantCaps := "flush=false hijack=false rf=false rcFlushErr=true rcHijackErr=true"
+	if bare.buf.String() != wantCaps {
+		t.Fatalf("capability preservation mismatch: got %q, want %q", bare.buf.String(), wantCaps)
+	}
+
+	// Start real TCP HTTP server for streaming + hijack verification.
+	srv := httptest.NewServer(rt)
 	defer srv.Close()
 
-	// 1. Missing token -> 401 before upgrade
-	resp401, err := http.Get(srv.URL + "/ws/rooms/ops")
+	// Test real SSE stream over TCP.
+	resp, err := srv.Client().Get(srv.URL + "/sse")
 	if err != nil {
-		t.Fatalf("GET 401 check: %v", err)
+		t.Fatalf("GET /sse failed: %v", err)
 	}
-	_ = resp401.Body.Close()
-	if resp401.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("missing token status = %d, want 401", resp401.StatusCode)
-	}
-
-	// 2. Cross-origin handshake -> 403 Forbidden
-	badOriginConn, status, err := dialTestWS(srv.Listener.Addr().String(), "/ws/rooms/ops?token=u1", "https://evil.attacker.example", "rawgo.v1")
-	if err == nil {
-		_ = badOriginConn.Close()
-		t.Fatalf("expected cross-origin upgrade rejection, got 101")
-	}
-	if status != http.StatusForbidden {
-		t.Fatalf("cross-origin status = %d, want 403", status)
-	}
-
-	// 3. Valid same-origin upgrade + subprotocol + fragmented JSON event + Ping/Pong + binary opcode + panic recovery
-	host := srv.Listener.Addr().String()
-	c1, status, err := dialTestWS(host, "/ws/rooms/alpha?token=alice", "http://"+host, "other.v0, rawgo.v1")
-	if err != nil || status != http.StatusSwitchingProtocols {
-		t.Fatalf("valid WS upgrade failed: status=%d err=%v", status, err)
-	}
-	defer c1.Close()
-
-	// Send Ping -> expect Pong automatically when next reading
-	if err := writeMaskedWSFrame(c1, true, 0x9, []byte("hb")); err != nil {
-		t.Fatalf("write ping: %v", err)
-	}
-	op, pongPayload, err := readServerWSFrame(c1)
-	if err != nil || op != 0xA || string(pongPayload) != "hb" {
-		t.Fatalf("expected Pong 'hb', got op=0x%x payload=%q err=%v", op, pongPayload, err)
-	}
-
-	// Send fragmented JSON text message across 2 frames (FIN=0 text + FIN=1 continuation)
-	msgJSON := `{"type":"room.chat.send","id":"req-7","payload":{"text":"hello-polymorphic"}}`
-	half := len(msgJSON) / 2
-	if err := writeMaskedWSFrame(c1, false, 0x1, []byte(msgJSON[:half])); err != nil {
-		t.Fatalf("write frag 1: %v", err)
-	}
-	if err := writeMaskedWSFrame(c1, true, 0x0, []byte(msgJSON[half:])); err != nil {
-		t.Fatalf("write frag 2: %v", err)
-	}
-
-	op, replyBytes, err := readServerWSFrame(c1)
-	if err != nil || op != 0x1 {
-		t.Fatalf("read JSON reply: op=0x%x err=%v", op, err)
-	}
-	var replyEnv router.WSEnvelope
-	if err := json.Unmarshal(replyBytes, &replyEnv); err != nil {
-		t.Fatalf("unmarshal reply envelope: %v", err)
-	}
-	if replyEnv.Event != "room.ack" || replyEnv.ID != "req-7" || !strings.Contains(string(replyEnv.Payload), `"room":"alpha"`) || !strings.Contains(string(replyEnv.Payload), `"action":"chat"`) || !strings.Contains(string(replyEnv.Payload), `"subproto":"rawgo.v1"`) {
-		t.Fatalf("unexpected WS reply envelope: %s", string(replyBytes))
-	}
-
-	// Send binary opcode 0x0102
-	if err := writeMaskedWSFrame(c1, true, 0x2, []byte{0x01, 0x02, 'O', 'K'}); err != nil {
-		t.Fatalf("write binary opcode: %v", err)
-	}
-	op, binReply, err := readServerWSFrame(c1)
-	if err != nil || op != 0x2 || string(binReply) != "BIN:OK" {
-		t.Fatalf("binary opcode reply: op=0x%x %q err=%v", op, binReply, err)
-	}
-
-	// Trigger panic on "boom" event -> connection stays alive!
-	if err := writeMaskedWSFrame(c1, true, 0x1, []byte(`{"type":"boom"}`)); err != nil {
-		t.Fatalf("write boom: %v", err)
-	}
-	if err := writeMaskedWSFrame(c1, true, 0x9, []byte("still-alive")); err != nil {
-		t.Fatalf("write post-panic ping: %v", err)
-	}
-	op, pong2, err := readServerWSFrame(c1)
-	if err != nil || op != 0xA || string(pong2) != "still-alive" {
-		t.Fatalf("post-panic ping failed: op=0x%x %q err=%v", op, pong2, err)
-	}
-
-	// 4. MaxConcurrentConns = 2 enforcement
-	c2, _, err := dialTestWS(host, "/ws/rooms/beta?token=bob", "http://"+host, "rawgo.v1")
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
 	if err != nil {
-		t.Fatalf("second WS conn failed: %v", err)
+		t.Fatalf("reading /sse stream failed: %v", err)
 	}
-	defer c2.Close()
-
-	c3, status3, err := dialTestWS(host, "/ws/rooms/gamma?token=carol", "http://"+host, "rawgo.v1")
-	if err == nil {
-		_ = c3.Close()
-		t.Fatalf("expected 3rd connection to be rejected by MaxConcurrentConns=2")
-	}
-	if status3 != http.StatusServiceUnavailable {
-		t.Fatalf("overload status = %d, want 503", status3)
+	if resp.Header.Get("X-Router-MW") != "active" || !strings.Contains(string(body), "data: tick-3") {
+		t.Fatalf("SSE response unexpected: headers=%v body=%q", resp.Header, string(body))
 	}
 
-	// 5. Oversized frame on c2 -> rejected with 1009 Message Too Big
-	if err := writeMaskedWSFrame(c2, true, 0x1, bytes.Repeat([]byte("A"), 1024)); err != nil {
-		t.Fatalf("write oversized frame: %v", err)
-	}
-	opClose, closePayload, err := readServerWSFrame(c2)
-	if err != nil || opClose != 0x8 || len(closePayload) < 2 || binary.BigEndian.Uint16(closePayload[:2]) != 1009 {
-		t.Fatalf("expected close 1009 for oversized WS frame, got op=0x%x payload=%v err=%v", opClose, closePayload, err)
-	}
-
-	// 6. Graceful Shutdown closes remaining active connections with 1001 Going Away
-	shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := ws.Shutdown(shutCtx); err != nil {
-		t.Fatalf("ws.Shutdown: %v", err)
-	}
-	stats := ws.Stats()
-	if stats.ActiveConns != 0 || stats.PanicsRecovered != 1 || stats.OverloadDrops != 1 || middlewareHits.Load() < 3 {
-		t.Fatalf("unexpected WSStats after shutdown: %+v mwHits=%d", stats, middlewareHits.Load())
-	}
-}
-
-func dialTestWS(host, path, origin, proto string) (net.Conn, int, error) {
-	conn, err := net.DialTimeout("tcp", host, 2*time.Second)
+	// Test real 101 connection upgrade over raw TCP socket.
+	u, err := url.Parse(srv.URL)
 	if err != nil {
-		return nil, 0, err
+		t.Fatalf("parse server URL: %v", err)
 	}
-	var rawKey [16]byte
-	_, _ = rand.Read(rawKey[:])
-	key := base64.StdEncoding.EncodeToString(rawKey[:])
-
-	var req strings.Builder
-	fmt.Fprintf(&req, "GET %s HTTP/1.1\r\n", path)
-	fmt.Fprintf(&req, "Host: %s\r\n", host)
-	req.WriteString("Upgrade: websocket\r\n")
-	req.WriteString("Connection: Upgrade\r\n")
-	req.WriteString("Sec-WebSocket-Version: 13\r\n")
-	fmt.Fprintf(&req, "Sec-WebSocket-Key: %s\r\n", key)
-	if origin != "" {
-		fmt.Fprintf(&req, "Origin: %s\r\n", origin)
-	}
-	if proto != "" {
-		fmt.Fprintf(&req, "Sec-WebSocket-Protocol: %s\r\n", proto)
-	}
-	req.WriteString("\r\n")
-
-	if _, err := conn.Write([]byte(req.String())); err != nil {
-		_ = conn.Close()
-		return nil, 0, err
-	}
-	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	rawConn, err := net.DialTimeout("tcp", u.Host, 2*time.Second)
 	if err != nil {
-		_ = conn.Close()
-		return nil, 0, err
+		t.Fatalf("dial upgrade server: %v", err)
 	}
-	if resp.StatusCode != http.StatusSwitchingProtocols {
-		_ = resp.Body.Close()
-		_ = conn.Close()
-		return nil, resp.StatusCode, fmt.Errorf("unexpected status %d", resp.StatusCode)
-	}
-	return conn, resp.StatusCode, nil
-}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
 
-func writeMaskedWSFrame(w io.Writer, fin bool, opcode byte, payload []byte) error {
-	var hdr []byte
-	b0 := opcode & 0x0F
-	if fin {
-		b0 |= 0x80
-	}
-	hdr = append(hdr, b0)
-	n := len(payload)
-	switch {
-	case n <= 125:
-		hdr = append(hdr, 0x80|byte(n))
-	case n <= 65535:
-		hdr = append(hdr, 0x80|126, byte(n>>8), byte(n))
-	default:
-		var ext [8]byte
-		binary.BigEndian.PutUint64(ext[:], uint64(n))
-		hdr = append(hdr, 0x80|127)
-		hdr = append(hdr, ext[:]...)
-	}
-	mask := [4]byte{0x37, 0xFA, 0x21, 0x3D}
-	hdr = append(hdr, mask[:]...)
-	masked := make([]byte, n)
-	for i := range payload {
-		masked[i] = payload[i] ^ mask[i&3]
-	}
-	if _, err := w.Write(hdr); err != nil {
-		return err
-	}
-	_, err := w.Write(masked)
-	return err
-}
-
-func readServerWSFrame(r io.Reader) (byte, []byte, error) {
-	var hdr [2]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return 0, nil, err
-	}
-	opcode := hdr[0] & 0x0F
-	length := int(hdr[1] & 0x7F)
-	if length == 126 {
-		var ext [2]byte
-		if _, err := io.ReadFull(r, ext[:]); err != nil {
-			return 0, nil, err
-		}
-		length = int(binary.BigEndian.Uint16(ext[:]))
-	} else if length == 127 {
-		var ext [8]byte
-		if _, err := io.ReadFull(r, ext[:]); err != nil {
-			return 0, nil, err
-		}
-		length = int(binary.BigEndian.Uint64(ext[:]))
-	}
-	buf := make([]byte, length)
-	if length > 0 {
-		if _, err := io.ReadFull(r, buf); err != nil {
-			return 0, nil, err
-		}
-	}
-	return opcode, buf, nil
-}
-
-// --- TCP Routing Tests (Line Framed & Binary Length-Prefixed) ---
-
-func TestTCPRouterLineAndBinaryFramingAuthGroupsTimeoutsAndShutdown(t *testing.T) {
-	var kvStore sync.Map
-
-	tr := router.NewTCPRouter(router.TCPOptions{
-		Framer:             router.NewLineFramer('\n'),
-		MaxFrameBytes:      128,
-		MaxConcurrentConns: 8,
-		IdleTimeout:        250 * time.Millisecond,
-		WriteTimeout:       1 * time.Second,
-	})
-
-	tr.Route("PING", func(ctx *router.TCPContext) error {
-		return ctx.Session.SendString("PONG")
-	})
-
-	tr.Route("AUTH :token", func(ctx *router.TCPContext) error {
-		tok := ctx.Param("token")
-		if tok != "secret-tcp" {
-			return ctx.Session.SendString("ERR bad_token")
-		}
-		ctx.Session.Set("authed", true)
-		return ctx.Session.SendString("OK authed")
-	})
-
-	requireAuth := func(next router.TCPHandlerFunc) router.TCPHandlerFunc {
-		return func(ctx *router.TCPContext) error {
-			if ok, _ := ctx.Session.Get("authed"); ok != true {
-				return ctx.Session.SendString("ERR unauthorized")
-			}
-			return next(ctx)
-		}
-	}
-
-	kv := tr.Group("KV", requireAuth)
-	kv.Route("SET :ns/:key *value", func(ctx *router.TCPContext) error {
-		fullKey := ctx.Param("ns") + ":" + ctx.Param("key")
-		kvStore.Store(fullKey, ctx.Param("value"))
-		return ctx.Session.SendString("STORED " + fullKey)
-	})
-	kv.Route("GET :ns/:key", func(ctx *router.TCPContext) error {
-		fullKey := ctx.Param("ns") + ":" + ctx.Param("key")
-		val, ok := kvStore.Load(fullKey)
-		if !ok {
-			return ctx.Session.SendString("NOT_FOUND")
-		}
-		return ctx.Session.SendString("VALUE " + val.(string))
-	})
-
-	tr.Route("PANIC", func(*router.TCPContext) error {
-		panic("tcp command boom")
-	})
-	tr.Fallback(func(ctx *router.TCPContext) error {
-		return ctx.Session.SendString("ERR unknown_command")
-	})
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	_, err = io.WriteString(rawConn, "GET /upgrade HTTP/1.1\r\nHost: "+u.Host+"\r\nConnection: Upgrade\r\nUpgrade: rawgo-demo\r\n\r\n")
 	if err != nil {
-		t.Fatalf("tcp listen: %v", err)
+		t.Fatalf("write upgrade request: %v", err)
 	}
-	serveCtx, cancelServe := context.WithCancel(context.Background())
-	defer cancelServe()
-	go func() { _ = tr.Serve(serveCtx, ln) }()
-
-	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
-	if err != nil {
-		t.Fatalf("tcp dial: %v", err)
+	br := bufio.NewReader(rawConn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "101 Switching Protocols") {
+		t.Fatalf("expected 101 Switching Protocols, got %q (err=%v)", statusLine, err)
 	}
-	defer conn.Close()
-	br := bufio.NewReader(conn)
-
-	sendRecv := func(cmd string) string {
-		t.Helper()
-		if _, err := conn.Write([]byte(cmd + "\r\n")); err != nil {
-			t.Fatalf("write %q: %v", cmd, err)
-		}
-		line, err := br.ReadString('\n')
+	for {
+		hdrLine, err := br.ReadString('\n')
 		if err != nil {
-			t.Fatalf("read reply for %q: %v", cmd, err)
+			t.Fatalf("reading upgrade headers: %v", err)
 		}
-		return strings.TrimSpace(line)
-	}
-
-	if got := sendRecv("PING"); got != "PONG" {
-		t.Fatalf("PING = %q", got)
-	}
-	if got := sendRecv("KV GET prod/db"); got != "ERR unauthorized" {
-		t.Fatalf("unauthed KV GET = %q", got)
-	}
-	if got := sendRecv("AUTH secret-tcp"); got != "OK authed" {
-		t.Fatalf("AUTH = %q", got)
-	}
-	if got := sendRecv("KV SET prod/db primary-01 replica=2"); got != "STORED prod:db" {
-		t.Fatalf("KV SET = %q", got)
-	}
-	if got := sendRecv("KV GET prod/db"); got != "VALUE primary-01 replica=2" {
-		t.Fatalf("KV GET = %q", got)
-	}
-	if got := sendRecv("UNKNOWN_CMD 123"); got != "ERR unknown_command" {
-		t.Fatalf("fallback = %q", got)
-	}
-	// Panic isolation: send PANIC (no reply), then PING still responds PONG!
-	_, _ = conn.Write([]byte("PANIC\n"))
-	if got := sendRecv("PING"); got != "PONG" {
-		t.Fatalf("post-panic PING = %q", got)
-	}
-
-	// Oversized frame without newline -> closed immediately by MaxFrameBytes=128
-	cBig, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
-	if err != nil {
-		t.Fatalf("dial cBig: %v", err)
-	}
-	_, _ = cBig.Write(bytes.Repeat([]byte("X"), 300))
-	_ = cBig.SetReadDeadline(time.Now().Add(time.Second))
-	var tmp [8]byte
-	if _, err := cBig.Read(tmp[:]); err == nil {
-		t.Fatalf("expected oversized TCP stream to be closed")
-	}
-	_ = cBig.Close()
-
-	// Binary LengthPrefixedFramer + OpcodeTCPClassifier test via net.Pipe
-	binTR := router.NewTCPRouter(router.TCPOptions{
-		Framer:        router.NewLengthPrefixedFramer(4),
-		Classifier:    router.OpcodeTCPClassifier{Width: 2},
-		MaxFrameBytes: 64,
-	})
-	binTR.OpcodeRoute(0x0042, func(ctx *router.TCPContext) error {
-		return ctx.Session.Send(append([]byte("ACK:"), ctx.Payload...))
-	})
-	serverSide, clientSide := net.Pipe()
-	go func() { _ = binTR.HandleConn(context.Background(), serverSide) }()
-
-	framer := router.NewLengthPrefixedFramer(4)
-	if err := framer.WriteFrame(clientSide, []byte{0x00, 0x42, 'h', 'i'}); err != nil {
-		t.Fatalf("write binary frame: %v", err)
-	}
-	respFrame, err := framer.ReadFrame(bufio.NewReader(clientSide), 64)
-	if err != nil || string(respFrame) != "ACK:hi" {
-		t.Fatalf("binary opcode reply = %q, err=%v", respFrame, err)
-	}
-	// Hostile 2 GiB length prefix -> rejected without OOM!
-	var hostileHdr [4]byte
-	binary.BigEndian.PutUint32(hostileHdr[:], 0x7FFFFFFF)
-	_, _ = clientSide.Write(hostileHdr[:])
-	if _, err := clientSide.Read(tmp[:]); err == nil {
-		t.Fatalf("expected hostile 2GiB length header to close connection")
-	}
-	_ = clientSide.Close()
-
-	shutCtx, cancelShut := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancelShut()
-	if err := tr.Shutdown(shutCtx); err != nil {
-		t.Fatalf("tr.Shutdown: %v", err)
-	}
-}
-
-// --- UDP Routing Tests (Stateless Datagram Dispatch + Guardrails) ---
-
-func TestUDPRouterStatelessDispatchOpcodesAmplificationPeerTableAndShutdown(t *testing.T) {
-	peerTable := router.NewUDPPeerTable(2, 5*time.Second) // Small maxPeers=2 to verify LRU eviction
-
-	ur := router.NewUDPRouter(router.UDPOptions{
-		MaxPayloadBytes:          64,
-		MaxInFlight:              4,
-		DropOnOverload:           true,
-		MaxResponseAmplification: 3, // Reply cannot exceed 3x incoming datagram size
-		PeerTable:                peerTable,
-		ValidationHook: func(pkt []byte, _ net.Addr) error {
-			if bytes.HasPrefix(pkt, []byte("BADMAGIC")) {
-				return router.ErrUDPValidationRejected
-			}
-			return nil
-		},
-	})
-
-	ur.Route("PING :seq", func(ctx *router.UDPContext) error {
-		ctx.PeerTable.Set(ctx.RemoteAddr.String(), "last_seq", ctx.Param("seq"))
-		_, err := ctx.Reply([]byte("PONG " + ctx.Param("seq")))
-		return err
-	})
-
-	ur.Route("AMPLIFY", func(ctx *router.UDPContext) error {
-		// 7-byte request -> 100-byte reply must be blocked by MaxResponseAmplification=3!
-		_, err := ctx.Reply(bytes.Repeat([]byte("Z"), 100))
-		if errors.Is(err, router.ErrUDPAmplificationLimit) {
-			_, _ = ctx.Reply([]byte("AMP_BLOCKED"))
-			return nil
-		}
-		return err
-	})
-
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("udp listen: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = ur.ServePacketConn(ctx, pc) }()
-
-	client, err := net.Dial("udp", pc.LocalAddr().String())
-	if err != nil {
-		t.Fatalf("udp dial: %v", err)
-	}
-	defer client.Close()
-
-	// 1. Normal stateless request/reply
-	if _, err := client.Write([]byte("PING 101")); err != nil {
-		t.Fatalf("udp write: %v", err)
-	}
-	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 128)
-	n, err := client.Read(buf)
-	if err != nil || string(buf[:n]) != "PONG 101" {
-		t.Fatalf("UDP PING reply = %q, err=%v", buf[:n], err)
-	}
-
-	// 2. Anti-amplification protection check
-	if _, err := client.Write([]byte("AMPLIFY")); err != nil {
-		t.Fatalf("udp write amplify: %v", err)
-	}
-	n, err = client.Read(buf)
-	if err != nil || string(buf[:n]) != "AMP_BLOCKED" {
-		t.Fatalf("UDP AMPLIFY reply = %q, err=%v", buf[:n], err)
-	}
-
-	// 3. Oversized datagram (>64 bytes) & invalid magic dropped cleanly without crashing
-	_, _ = client.Write(bytes.Repeat([]byte("M"), 96))
-	_, _ = client.Write([]byte("BADMAGIC dropme"))
-
-	// Send one more valid PING to synchronize and verify counters
-	_, _ = client.Write([]byte("PING 102"))
-	n, err = client.Read(buf)
-	if err != nil || string(buf[:n]) != "PONG 102" {
-		t.Fatalf("post-drop UDP PING reply = %q, err=%v", buf[:n], err)
-	}
-
-	var stats router.UDPStats
-	for i := 0; i < 50; i++ {
-		stats = ur.Stats()
-		if stats.OversizedDropped >= 1 && stats.ValidationFailed >= 1 {
+		if hdrLine == "\r\n" {
 			break
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
-	if stats.OversizedDropped < 1 || stats.ValidationFailed < 1 {
-		t.Fatalf("expected oversized & validation drops in UDPStats, got %+v", stats)
+	if _, err := io.WriteString(rawConn, "hello upgrade\n"); err != nil {
+		t.Fatalf("write upgraded payload: %v", err)
 	}
-
-	// 4. Bounded PeerTable LRU capacity verification (maxPeers = 2)
-	peerTable.Set("10.0.0.1:9000", "k", 1)
-	peerTable.Set("10.0.0.2:9000", "k", 2)
-	peerTable.Set("10.0.0.3:9000", "k", 3)
-	if peerTable.Len() != 2 {
-		t.Fatalf("UDPPeerTable.Len() = %d, want bounded 2", peerTable.Len())
-	}
-	if _, exists := peerTable.Get("10.0.0.1:9000", "k"); exists {
-		t.Fatalf("expected oldest peer 10.0.0.1:9000 to be evicted")
-	}
-
-	// 5. Binary OpcodeUDPClassifier in-memory verification
-	binUDP := router.NewUDPRouter(router.UDPOptions{
-		Classifier: router.OpcodeUDPClassifier{Magic: []byte("RG"), Width: 2},
-	})
-	var gotBin string
-	binUDP.OpcodeRoute(0x00A1, func(c *router.UDPContext) error {
-		gotBin = string(c.Payload)
-		return nil
-	})
-	binUDP.DispatchPacket(context.Background(), nil, []byte{'R', 'G', 0x00, 0xA1, 'f', 'a', 's', 't'}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5000})
-	if gotBin != "fast" {
-		t.Fatalf("binary UDP payload = %q, want 'fast'", gotBin)
-	}
-
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer shutCancel()
-	if err := ur.Shutdown(shutCtx); err != nil {
-		t.Fatalf("ur.Shutdown: %v", err)
+	echoLine, err := br.ReadString('\n')
+	if err != nil || strings.TrimSpace(echoLine) != "ECHO:HELLO UPGRADE" {
+		t.Fatalf("upgraded socket echo = %q (err=%v), want ECHO:HELLO UPGRADE", echoLine, err)
 	}
 }
 
-// --- Fuzz Targets (HTTP, TCP Framing/Classification, UDP Dispatch) ---
-
-func FuzzHTTPRouter(f *testing.F) {
-	f.Add("GET", "/users/42", "acme.example.com")
-	f.Add("GET", "/users/admin%2Fsecret", "acme.example.com")
-	f.Add("GET", "/files/../../etc/passwd", "evil.example.com")
-	f.Add("POST", "/users/550e8400-e29b-41d4-a716-446655440000", "")
-
+func TestReverseURLGenerationAndTypedParams(t *testing.T) {
 	rt := router.New()
-	rt.Get("/users/me", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	rt.Get("/users/{id:[0-9]+}", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(router.Param(r, "id")))
-	})
-	rt.Get("/users/:uuid", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(router.Param(r, "uuid")))
-	}).WhereUUID("uuid")
-	rt.Get("/files/*filepath", func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(router.Param(r, "filepath"), "..") {
-			panic("dot-segment traversal leaked into wildcard param")
+	rt.Get("/orgs/:orgID/users/{userID:[0-9]+}/flag/:enabled/key/:uuid/*rest", func(w http.ResponseWriter, r *http.Request) {
+		uid, err1 := router.ParamInt(r, "userID")
+		u64, err2 := router.ParamUint64(r, "userID")
+		flag, err3 := router.ParamBool(r, "enabled")
+		id, err4 := router.ParamUUID(r, "uuid")
+		rest, hasRest := router.LookupParam(r, "rest")
+		_, hasMissing := router.LookupParam(r, "nope")
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+			http.Error(w, "typed param parse failed", http.StatusBadRequest)
+			return
 		}
+		_, _ = fmt.Fprintf(w, "org=%s uid=%d u64=%d flag=%v uuid=%s rest=%q(%v) missing=%v",
+			router.Param(r, "orgID"), uid, u64, flag, id, rest, hasRest, hasMissing,
+		)
+	}).Name("complex.show").Defaults("enabled", "true")
+	rt.MustCompile()
+
+	validUUID := "550E8400-E29B-41D4-A716-446655440000"
+	built, err := rt.URLQuery("complex.show", map[string]string{
+		"orgID":  "team/a?b#c",
+		"userID": "42",
+		"uuid":   validUUID,
+		"rest":   "docs/2026 report.pdf",
+	}, url.Values{"view": {"compact"}})
+	if err != nil {
+		t.Fatalf("URLQuery failed: %v", err)
+	}
+	if !strings.Contains(built, "team%2Fa%3Fb%23c") || !strings.HasSuffix(built, "?view=compact") {
+		t.Fatalf("URLQuery did not escape unsafe chars properly: %q", built)
+	}
+
+	// Constraint violation in reverse URL generation fails cleanly.
+	if _, err := rt.URL("complex.show", "orgID", "acme", "userID", "not-a-number", "uuid", validUUID, "rest", "a"); !errors.Is(err, router.ErrParamType) {
+		t.Fatalf("expected ErrParamType on reverse URL constraint mismatch, got %v", err)
+	}
+	// Traversal segment in wildcard fails reverse URL generation.
+	if _, err := rt.URL("complex.show", "orgID", "acme", "userID", "7", "uuid", validUUID, "rest", "a/../secret"); !errors.Is(err, router.ErrParamType) {
+		t.Fatalf("expected ErrParamType on reverse URL '..' segment, got %v", err)
+	}
+
+	// Dispatch built URL back through Router!
+	req := httptest.NewRequest(http.MethodGet, "http://example.com"+built, nil)
+	rec := httptest.NewRecorder()
+	rt.ServeHTTP(rec, req)
+	want := `org=team/a?b#c uid=42 u64=42 flag=true uuid=550e8400-e29b-41d4-a716-446655440000 rest="docs/2026 report.pdf"(true) missing=false`
+	if rec.Code != http.StatusOK || rec.Body.String() != want {
+		t.Fatalf("roundtrip got %d %q, want 200 %q", rec.Code, rec.Body.String(), want)
+	}
+}
+
+func TestCooperativeTimeoutAndConcurrentSnapshotSwap(t *testing.T) {
+	rt := router.New()
+	rt.Use(router.TimeoutMiddleware(25 * time.Millisecond))
+	rt.Get("/slow", func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+		if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+			w.WriteHeader(http.StatusGatewayTimeout)
+		}
+	})
+	rt.Get("/ping", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 	rt.MustCompile()
 
-	f.Fuzz(func(t *testing.T, method, rawPath, host string) {
-		if method == "" {
-			method = http.MethodGet
-		}
-		req := &http.Request{
-			Method: method,
-			Host:   host,
-			Header: make(http.Header),
-			Body:   http.NoBody,
-			URL:    &url.URL{Path: rawPath},
-		}
-		rec := httptest.NewRecorder()
-		rt.ServeHTTP(rec, req)
-		if rec.Code < 100 || rec.Code > 599 {
-			t.Fatalf("invalid HTTP status code %d", rec.Code)
+	rec := httptest.NewRecorder()
+	rt.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/slow", nil))
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("TimeoutMiddleware got %d, want 504", rec.Code)
+	}
+
+	// Zero-allocation proof on compiled static HTTP route!
+	staticRT := router.New(router.Options{DisableBodyLimit: true})
+	staticRT.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	staticRT.MustCompile()
+	staticReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	discardRW := &bareResponseWriter{}
+	allocs := testing.AllocsPerRun(200, func() {
+		discardRW.code = 0
+		staticRT.ServeHTTP(discardRW, staticReq)
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 B/op and 0 allocs/op on static ServeHTTP, got %.2f allocs/op", allocs)
+	}
+	matchAllocs := testing.AllocsPerRun(200, func() {
+		_, ok := staticRT.MatchRouteOnly(staticReq)
+		if !ok {
+			t.Fatal("MatchRouteOnly failed")
 		}
 	})
-}
+	if matchAllocs != 0 {
+		t.Fatalf("expected 0 allocs/op on MatchRouteOnly, got %.2f", matchAllocs)
+	}
 
-func FuzzTCPFramerAndRouter(f *testing.F) {
-	f.Add([]byte("PING\r\nKV GET ns/key\n"))
-	f.Add(bytes.Repeat([]byte("A"), 512))
-	f.Add([]byte{0, 0, 0, 4, 'T', 'E', 'S', 'T'})
-
-	tr := router.NewTCPRouter(router.TCPOptions{
-		Framer:        router.NewLineFramer('\n'),
-		MaxFrameBytes: 128,
-	})
-	tr.Route("PING", func(*router.TCPContext) error { return nil })
-	tr.Route("KV GET :ns/:key", func(ctx *router.TCPContext) error {
-		_ = ctx.Param("ns")
-		_ = ctx.Param("key")
-		return nil
-	})
-
-	lenFramer := router.NewLengthPrefixedFramer(4)
-
-	f.Fuzz(func(t *testing.T, data []byte) {
-		br := bufio.NewReader(bytes.NewReader(data))
-		for {
-			frame, err := tr.DispatchFrame, error(nil)
-			_ = frame
-			line, rerr := router.NewLineFramer('\n').ReadFrame(br, 128)
-			if rerr != nil {
-				break
+	// Concurrent dispatch + runtime route registration & recompilation under -race.
+	var wg sync.WaitGroup
+	var served atomic.Int64
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			localRW := &bareResponseWriter{}
+			req := httptest.NewRequest(http.MethodGet, "/ping", nil)
+			for j := 0; j < 250; j++ {
+				localRW.code = 0
+				rt.ServeHTTP(localRW, req)
+				if localRW.code != http.StatusOK {
+					t.Errorf("concurrent /ping status = %d", localRW.code)
+					return
+				}
+				served.Add(1)
 			}
-			if len(line) > 128 {
-				t.Fatalf("LineFramer exceeded maxFrameBytes: %d", len(line))
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			p := fmt.Sprintf("/dynamic-%d", i)
+			rt.Get(p, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+			if err := rt.Compile(); err != nil {
+				t.Errorf("concurrent Compile failed: %v", err)
+				return
 			}
-			tr.DispatchFrame(context.Background(), nil, line)
-			_ = err
 		}
-
-		// Also fuzz LengthPrefixedFramer bounds check
-		bf := bufio.NewReader(bytes.NewReader(data))
-		pkt, err := lenFramer.ReadFrame(bf, 128)
-		if err == nil && len(pkt) > 128 {
-			t.Fatalf("LengthPrefixedFramer exceeded maxFrameBytes: %d", len(pkt))
-		}
-	})
-}
-
-func FuzzUDPRouter(f *testing.F) {
-	f.Add([]byte("METRIC cpu.busy 0.91"))
-	f.Add([]byte("PING 42"))
-	f.Add(bytes.Repeat([]byte{0xFF}, 256))
-
-	ur := router.NewUDPRouter(router.UDPOptions{
-		MaxPayloadBytes: 128,
-	})
-	ur.Route("METRIC :name *val", func(ctx *router.UDPContext) error {
-		_ = ctx.Param("name")
-		return nil
-	})
-	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9999}
-
-	f.Fuzz(func(t *testing.T, packet []byte) {
-		ur.DispatchPacket(context.Background(), nil, packet, addr)
-	})
+	}()
+	wg.Wait()
+	if served.Load() != 2000 {
+		t.Fatalf("expected 2000 served requests, got %d", served.Load())
+	}
 }

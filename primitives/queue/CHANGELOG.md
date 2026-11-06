@@ -1,27 +1,28 @@
-# Changelog — `rawgo.local/primitives/queue`
+# Changelog (`rawgo.local/primitives/queue`)
 
-> **Publication Status**: Local release candidate (`v0.2.0`, module path `rawgo.local/primitives/queue`). No remote repository push, git release tag, or public Go module proxy publication is claimed unless explicitly authorized by the workspace owner.
+All notable changes to `rawgo.local/primitives/queue` are documented in this file.
 
-## `v0.2.0` — 2026-11-05
+## [v0.3.0] — 2026-11-06
 
 ### Added
-- **Active Running Job Cancellation Lifecycle**:
-  - Added `StatusCancelling` and `CancelJobWithReason(ctx, jobID, reason)`.
-  - Running jobs transition to `StatusCancelling` (`CancelRequestedAt`, `CancelReason`), cancel their worker execution context (`ErrJobCancelled`), and transition to `StatusCancelled` (`CancelledAt`, `CancelAcknowledged = true`) once the worker exits without retrying.
-- **Dual-Level Fenced Worker & Resource Execution Leases**:
-  - Added `Job.LeaseEpoch`, `Job.LeaseToken`, `Job.ResourceEpoch`, `ResourceFence`, `VerifyLease(ctx)`, `CurrentLease(ctx)`, `CurrentResourceFence(ctx)`, `VerifyJobLease`, `VerifyResourceLease`, and `ReapStaleRunningJobs(ctx, staleAfter)` (`ErrLeaseLost`).
-- **Step Checkpointing & External Effect Gap Reconciliation**:
-  - Added `JobStepRecord`, `RecordStep`, `IsStepCompleted`, `ExternalEffectRecord`, `BeginExternalEffect`, `CompleteExternalEffect`, `GetExternalEffect`, `StatusUncertain`, `ErrUncertainOutcome`, `RegisterReconciler`, and `ReconcileUncertainJobs`.
-- **Resource-Scoped Conflict Policies & Concurrency Budgets**:
-  - Added `ConflictPolicy` (`ConflictAllow`, `ConflictReject`, `ConflictSerialize`, `ConflictCancelPrevious`), `ErrConflictingJob`, `WithTenantID`, `WithResourceKey`, `WithConflictPolicy`, `WithCreatedBy`, `WithCorrelationID`, `Options.MaxConcurrentPerQueue`, and `Options.MaxConcurrentPerTenant` backed by an `O(A)` active-job index (`activeSet`).
-- **Bounded Progress/Event Stream & Reconnection Replay**:
-  - Added `JobEvent`, `JobEventWindow`, `JobSubscription`, `AppendLog`, `AppendJobEvent`, `JobEventsSince(jobID, afterSeq)`, `QueryJobEventsSince(jobID, afterSeq)`, `SubscribeJob`, `SubscribeJobSince(jobID, afterSeq, bufferSize)`, `Options.MaxEventsPerJob`, and `Options.MaxEventBytesPerJob`.
-- **Versioned Incremental CRC32-Verified NDJSON WAL, Compaction & Storage Contract Boundaries**:
-  - Added `WALFormatVersion = 1`, exclusive single-writer file lock (`<StoragePath>.lock`, `ErrStorageLocked`), group-commit batching outside `q.mu`, `CompactStorage()`, `PersistenceStats()`, `Options.CompactionThreshold`, `Options.MaxWALRecordBytes`, and `Options.StrictRejectTornTail`.
-  - Added `ErrStorageSyncAmbiguous` (`FaultOpWALSyncAmbiguous`) fail-closed owner semantics when a complete WAL frame reaches disk before `Sync()` fails without reverting the written bytes, preventing dependent external side effects from starting and replaying the frame cleanly upon reopen in a fresh `Queue` instance.
-  - Added `ErrRecordTooLarge` size-limit enforcement across both single WAL record appends and snapshot compaction (`compactSnapshotLocked`), preserving the valid multi-line WAL on disk if a combined snapshot exceeds `MaxWALRecordBytes` so the store always remains reopenable under the same limit.
-- **Compiled & Executed Examples (`example_test.go`)**:
-  - Added `ExampleNew_ordinaryBackgroundWorkflow` (ordinary background job path) and `ExampleBeginExternalEffect` (fenced external-effect path).
+- **Pull-Based Atomic Reservation & Visibility Leases**: Added `Reserve`, `ReserveBatch`, `RenewLease`, `RenewLeaseInHandler`, `Ack`, `Nack`, `ReapExpiredLeases`, `AttemptReceipt`, `Reservation`, `AckResult`, and `NackOptions` alongside existing handler-based `ProcessNext` and `StartWorkers`.
+- **Producer Idempotency Keys & Uncertain Commit Reconciliation**: Added `WithIdempotencyKey`, `WithIdempotencyWindow`, `LookupByIdempotencyKey`, `DeterministicSlotIdempotencyKey`, `UncertainCommitError`, `IsCommitUncertain`, and `IsDefiniteRejection` with SHA-256 payload fingerprinting (`ErrIdempotencyConflict` on conflicting payload reuse).
+- **Batch Enqueue API**: Added `EnqueueBatch` supporting `BatchAtomic` and `BatchBestEffort` modes with per-item `BatchItemOutcome` reporting.
+- **Payload Versioning, Bounded Metadata & Job Expiry**: Added `WithPayloadVersion`, `RegisterSchemaVersions`, `UnknownSchemaPolicy`, `UnknownHandlerPolicy`, `WithMetadata`, `WithExpiresAt`, `WithTTL`, `StatusExpired`, `MaxPayloadBytes` (`ErrPayloadTooLarge`), `MaxMetadataEntries` (`ErrMetadataLimitExceeded`), and `MaxStorageBytes` (`ErrStorageQuotaExceeded`).
+- **Deliberate Replay & Attempt Audit Trail**: Added `Job.AttemptHistory` (`[]JobAttemptRecord`), `Job.ReplayCount`, `Job.ReplayedFromJobID`, and `ReplayJob(ctx, jobID, ReplayOptions)` requiring explicit operator choices on mode (`ReplayInPlace` vs `ReplayCloneNewJob`), payload replacement, deduplication policy, and retry budget.
+- **Admission Backpressure, Priority Fairness & Uncooperative Handler Accounting**: Added `AdmissionPolicy` (`AdmissionReject`, `AdmissionBlock` bounded by `MaxPendingProducers` / `ErrProducerBackpressureExceeded`), `PriorityFairnessQuantum`, `MaxStarvationWait`, `MaxInFlight`, `MaxPrefetch`, `MaxBackoff`, `JitterFraction`, and `ShutdownTimeoutError` (`ErrUncooperativeHandlers`).
+- **Online Backup, Verification, Restore & Bounded Retention**: Added `Backup`, `VerifyStorageFile`, `RestoreBackup`, `PurgeTerminal`, and `Health()`.
+- **Fuzz & Benchmark Suite + Standalone Showcase**: Added `fuzz_bench_test.go` (`FuzzWALRecordDecodeAndRecovery`, `FuzzJobAdmissionAndValidation`, `FuzzParseCron`) and `examples/queue-showcase`.
 
-## `v0.1.0` — Initial Release
-- Priority & delayed scheduling, named queues, generic typed jobs (`RegisterTyped`, `DispatchTyped`), chains, batches, DLQ control plane, and cron/interval task scheduler.
+## [v0.2.0] — 2026-11-05
+
+### Added
+- Incremental CRC32-verified NDJSON Write-Ahead Log (`WALFormatVersion = 1`) with group-commit batching, single-writer `syscall.Flock` enforcement (`ErrStorageLocked`), torn-tail recovery (`StrictRejectTornTail`), and ambiguous post-write sync detection (`ErrStorageSyncAmbiguous`).
+- Dual-level fenced leases (`LeaseEpoch`, `ResourceEpoch`, `LeaseToken`, `VerifyLease`, `VerifyResourceLease`, `ReapStaleRunningJobs`).
+- Step checkpointing (`RecordStep`, `IsStepCompleted`) and external-effect crash-gap tracking (`BeginExternalEffect`, `CompleteExternalEffect`, `StatusUncertain`, `RegisterReconciler`, `ReconcileUncertainJobs`).
+- Active cooperative cancellation (`CancelJobWithReason`, `StatusCancelling` -> `StatusCancelled`) and reconnectable bounded per-job event streams (`SubscribeJobSince`, `QueryJobEventsSince`).
+
+## [v0.1.0] — 2026-11-01
+
+### Added
+- Initial priority/delayed job queue, generic typed jobs (`RegisterTyped`, `DispatchTyped`, `DispatchStruct`), middlewares (`WithoutOverlapping`, `RateLimitJobs`), sequential `JobChain`, fan-out/fan-in `JobBatch`, DLQ controls, and 5-field POSIX `ParseCron` + `Scheduler`.

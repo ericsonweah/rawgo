@@ -1,54 +1,55 @@
-# `rawgo-routes` (`primitives/router`)
+# `rawgo-routes` (`primitives/router` `v0.2.0`)
 
-**Zero-Third-Party-Dependency Polymorphic Routing for HTTP, WebSocket, TCP, and UDP in Go.**
+**Zero-Third-Party-Dependency HTTP Routing and Transport-Appropriate Message Dispatch for Go.**
 
-`rawgo-routes` (`module rawgo.local/primitives/router`) is RawGo's standalone, independently buildable routing primitive. It combines **100% idiomatic native Go networking** (`http.Handler`, `http.ServeMux`, `r.PathValue`, `context.Context`, `net.Listener`, `net.Conn`, `net.PacketConn`) with **Laravel-inspired expressive MVC routing**—and extends coherent, protocol-honest dispatch to **WebSocket**, **TCP**, and **UDP** without importing a single external or `golang.org/x` package.
+`rawgo-routes` (`module rawgo.local/primitives/router`, `package router`) is RawGo's standalone routing and dispatch primitive. It makes conventional Go `net/http` (`http.Handler`, `http.HandlerFunc`, `http.ServeMux`, `r.PathValue`, `context.Context`) a first-class citizen while adding expressive groups, validated parameter constraints, host/version routing, named reverse URLs, capability-exact `ResponseWriter` tracking, and a pure zero-I/O `Dispatcher[M]` for application-defined message keys across WebSocket, framed TCP, and decoded UDP workflows.
+
+- **100% Go Standard Library Only**: Zero third-party runtime, test, or build dependencies; zero `golang.org/x/...` imports; `CGO_ENABLED=0`.
+- **100% Standalone**: Zero sibling RawGo imports, zero `import` side effects, zero global routes, and zero hidden goroutines.
+- **Identical Standalone & MVC Semantics**: RawGo MVC (`mvc.App`) composes this exact `router` package through its public API without a separate MVC router fork.
 
 ---
 
 ## Table of Contents
 
-1. [Overview and Routing Philosophy](#1-overview-and-routing-philosophy)
-2. [Standalone Installation and Quickstart](#2-standalone-installation-and-quickstart)
-3. [Traditional Go HTTP Routing Guide](#3-traditional-go-http-routing-guide)
-4. [`http.ServeMux` Compatibility and Migration Guide](#4-httpservemux-compatibility-and-migration-guide)
-5. [Laravel-Inspired MVC HTTP Routing Guide](#5-laravel-inspired-mvc-http-routing-guide)
-6. [Middleware Authoring and Ordering](#6-middleware-authoring-and-ordering)
-7. [Route Parameters, Constraints, and Typed Parsing](#7-route-parameters-constraints-and-typed-parsing)
-8. [Named Routes and URL Generation](#8-named-routes-and-url-generation)
-9. [Route Groups, Domains, and Versioning](#9-route-groups-domains-and-versioning)
-10. [WebSocket Routing Guide](#10-websocket-routing-guide)
-11. [TCP Stream and Command Routing Guide](#11-tcp-stream-and-command-routing-guide)
-12. [UDP Datagram Routing Guide](#12-udp-datagram-routing-guide)
-13. [Custom Protocol and Framing Extension Guide](#13-custom-protocol-and-framing-extension-guide)
-14. [Error Handling and Panic Recovery](#14-error-handling-and-panic-recovery)
-15. [Security Configuration and Operational Limits](#15-security-configuration-and-operational-limits)
-16. [Performance Characteristics and Tuning](#16-performance-characteristics-and-tuning)
-17. [Testing and Benchmarking Guide](#17-testing-and-benchmarking-guide)
-18. [MVC Integration Guide](#18-mvc-integration-guide)
-19. [Limitations and Design Trade-Offs](#19-limitations-and-design-trade-offs)
+1. [What `rawgo-routes` Adds Beyond `net/http.ServeMux`](#1-what-rawgo-routes-adds-beyond-nethttpservemux)
+2. [Standalone Quick Start](#2-standalone-quick-start)
+3. [Conventional `net/http` & `http.ServeMux` Interoperability](#3-conventional-nethttp--httpservemux-interoperability)
+4. [Expressive Groups, Middleware Ordering, & Error Adapters](#4-expressive-groups-middleware-ordering--error-adapters)
+5. [Matching Precedence, Constraints, Normalization, & HTTP Methods](#5-matching-precedence-constraints-normalization--http-methods)
+6. [Host-Aware Routing & `TrustedHostPolicy`](#6-host-aware-routing--trustedhostpolicy)
+7. [Named Routes & Safe Reverse URL Generation](#7-named-routes--safe-reverse-url-generation)
+8. [Streaming, Connection Upgrades, & Cooperative Cancellation](#8-streaming-connection-upgrades--cooperative-cancellation)
+9. [Transport-Appropriate Message Dispatch (`Dispatcher[M]`)](#9-transport-appropriate-message-dispatch-dispatcherm)
+10. [Concurrency, Panic Policy, & Low-Cardinality Observability](#10-concurrency-panic-policy--low-cardinality-observability)
+11. [MVC Composition & Behavioral Defaults](#11-mvc-composition--behavioral-defaults)
+12. [Verification, Fuzzing, & Benchmark Commands](#12-verification-fuzzing--benchmark-commands)
+13. [Related Documentation](#13-related-documentation)
 
 ---
 
-## 1. Overview and Routing Philosophy
+## 1. What `rawgo-routes` Adds Beyond `net/http.ServeMux`
 
-`rawgo-routes` is governed by three architectural commitments:
+Use `net/http.ServeMux` directly when flat `METHOD /path/{id}` registration is all an application needs. Adopt `rawgo-routes` when you need:
 
-- **Two Permanent First-Class HTTP Styles**: Standard Go `http.Handler` / `http.ServeMux` patterns and expressive Laravel-inspired MVC routing are permanent co-equals sharing a single compiled lock-free engine.
-- **Honest Protocol Polymorphism**: HTTP requests, WebSocket frames/events, TCP byte streams, and UDP connectionless datagrams do not share identical transport physics. `rawgo-routes` provides ergonomic middleware, parameter extraction, lifecycle management, and telemetry across all four protocols while respecting each protocol's true semantics (`TCPFramer` for byte streams, stateless pooled dispatch for UDP, separated `WSUpgrader`/`WSConn` for WebSockets).
-- **Zero Hidden Runtime**: Importing `router` starts zero goroutines, opens zero sockets, and creates zero global state. Every router instance owns its compiled dispatch table and shuts down deterministically via `Shutdown(ctx)`.
+- Hierarchical route groups, scoped middleware stacks, named aliases (`AliasMiddleware`), and middleware bundles (`MiddlewareGroup`) pre-chained at compile time.
+- Regex, numeric, UUID, allowlist (`WhereIn`), and predicate (`WhereFunc`) parameter constraints with deterministic segment backtracking (`literal > constrained > unconstrained > catch-all`).
+- Named routes (`Name`) and constraint-validated, percent-escaped reverse URL builders (`URL`, `URLQuery`, `URLHost`).
+- Subdomain parameter routing (`Domain("{tenant}.api.example.com")`) with explicit proxy-header trust (`TrustedHostPolicy`) and API version routing (`Version("v1")`).
+- Hardened single-decode path normalization (`400` on `%ZZ`/NUL/control bytes, `414` on oversize paths, `404` on `.`/`..` across all routes, open-redirect sanitization, `HEAD`->`GET` fallback, accurate `405 Allow`, and automatic `OPTIONS` `204` + `Allow` with zero implicit CORS grants).
+- Expressive `ErrorHandlerFunc` adapters (`GetErr`, `PostErr`, `AdaptError`) and pooled capability-exact `ResponseWriter` tracking (`Flusher`, `Hijacker`, `ReaderFrom`, `Unwrap()`).
+- Pure generic `Dispatcher[M]` for hierarchical event topics (`room.:room.send`) and tokenized wire commands (`KV GET :ns/:key`) without coupling routing to socket servers.
 
 ---
 
-## 2. Standalone Installation and Quickstart
-
-`primitives/router` has zero third-party or sibling RawGo dependencies and works in any standard Go 1.22+ application.
+## 2. Standalone Quick Start
 
 ```go
 package main
 
 import (
 	"net/http"
+
 	"rawgo.local/primitives/router"
 )
 
@@ -60,7 +61,7 @@ func main() {
 	})
 
 	rt.Get("/users/{id:[0-9]+}", func(w http.ResponseWriter, r *http.Request) {
-		id, _ := router.ParamInt(r, "id")
+		id, _ := router.ParamInt(r, "id") // also available via r.PathValue("id")
 		_ = router.JSON(w, http.StatusOK, map[string]any{"user_id": id})
 	}).Name("users.show")
 
@@ -71,260 +72,210 @@ func main() {
 
 ---
 
-## 3. Traditional Go HTTP Routing Guide
+## 3. Conventional `net/http` & `http.ServeMux` Interoperability
 
-Developers accustomed to standard `net/http` can use `Router` with zero MVC concepts:
-
-- `rt.Handle(method, pattern, http.Handler, mw...)` and `rt.HandleFunc(method, pattern, http.HandlerFunc, mw...)`.
-- `router.Middleware` is a **type alias** (`type Middleware = func(http.Handler) http.Handler`), so any standard Go or third-party `func(http.Handler) http.Handler` slice works directly with zero type conversion.
-- Standard Go 1.22+ brace parameters (`/orders/{orderID}`) and catch-all wildcards (`/files/{filepath...}`) populate `r.PathValue("orderID")` and `r.PathValue("filepath")` natively.
-- Set `Options{DisableContextParams: true}` when handlers read parameters via `r.PathValue` or `router.Param(r, name)` (without `ParamsFromContext`) to achieve **0 B/op, 0 allocs/op** dynamic dispatch.
-
----
-
-## 4. `http.ServeMux` Compatibility and Migration Guide
-
-`Router` composes bidirectionally with `net/http.ServeMux` for incremental adoption:
-
-```go
-// A. Mount an existing *http.ServeMux inside rawgo-routes (stripping prefix):
-legacyMux := http.NewServeMux()
-legacyMux.HandleFunc("/reports", reportsHandler)
-rt.MountStrip("/legacy", legacyMux) // GET /legacy/reports -> legacyMux sees /reports
-
-// B. Mount rawgo-routes inside an outer *http.ServeMux:
-outerMux := http.NewServeMux()
-outerMux.Handle("/v2/", http.StripPrefix("/v2", rt))
-// Or keep full paths intact:
-rt.RegisterOnMux(outerMux, "/api")
-```
+- **Zero-Cast Standard Contracts**: `Router` implements `http.Handler`. `router.Middleware` is a Go type alias (`type Middleware = func(http.Handler) http.Handler`), so any standard or third-party middleware composes with zero adapter boilerplate.
+- **Parameter Access & `r.PathValue`**:
+  - Every matched parameter (and route `Defaults`) populates Go 1.22+ `r.PathValue(name)` **and** `router.Param(r, name)` / `router.LookupParam(r, name)` / `router.ParamsFromContext(r.Context())`.
+  - Typed helpers: `ParamInt`, `ParamInt64`, `ParamUint64`, `ParamBool`, `ParamUUID`.
+  - Inspect matched route identity via `MatchedRouteFromContext(r.Context())` (`Name`, `Method`, `Pattern`, `Domain`, `Version`, `Meta`).
+  - Set `Options{DisableContextParams: true}` when handlers read only `r.PathValue` to achieve **0 B/op, 0 allocs/op** parameterized `ServeHTTP`.
+- **Mount Boundaries (`Mount`, `MountStrip`, `RegisterOnMux`)**:
+  - `rt.Mount("/dav", webdavHandler)` forwards all valid HTTP methods (including custom RFC 9110 verbs like `PROPFIND`) with `r.URL.Path` and `r.URL.RawQuery` intact, setting `router.MountPrefixFromContext(r.Context()) == "/dav"`.
+  - `rt.MountStrip("/legacy", legacyMux)` strips `"/legacy"` cleanly from **both** `r.URL.Path` and `r.URL.RawPath` (via `router.StripPrefixHandler`) without double-decoding `%2F`, normalizing an empty remainder to `"/"`, and recording cumulative `MountPrefixFromContext`.
+  - `rt.RegisterOnMux(stdMux, "/api")` mounts `Router` inside a standard `*http.ServeMux`.
 
 ---
 
-## 5. Laravel-Inspired MVC HTTP Routing Guide
+## 4. Expressive Groups, Middleware Ordering, & Error Adapters
 
-`Router` supports expressive declarative registration modeled after Laravel's ergonomics:
+### Deterministic Middleware Order
 
-- **HTTP Verbs & Multi-Verb Helpers**: `Get`, `Post`, `Put`, `Patch`, `Delete`, `Head`, `Options`, `Match([]string{"GET", "POST"}, ...)`, and `Any(...)` (plus automatic `HEAD` fallback to `GET` and RFC-accurate `405 Allow` headers).
-- **Web & API Resource Controllers**:
-  - `rt.Resource("photos", ctrl, opts...)` registers `index`, `create`, `store`, `show`, `edit`, `update` (`PUT` + `PATCH`), and `destroy` with singularized route parameter `:photo` and names `photos.index`..`photos.destroy`.
-  - `rt.APIResource("photos", apiCtrl, opts...)` registers the 5 stateless API actions (`index`, `store`, `show`, `update`, `destroy`), with `ResourceOptions{Only, Except, ParamName, Names, Middleware, MiddlewareNames, Where}`.
-  - `ResourceFuncs` and `APIResourceFuncs` adapt inline functions without requiring struct boilerplate.
-- **Controller Action Blocks**: `rt.Controller(actionMap, func(c *router.ControllerGroup) { c.Post("/companies/:id/archive", "archive") })`.
-- **Redirects & Fallbacks**: `rt.Redirect(from, to, 302)`, `rt.PermanentRedirect(from, to)`, and `rt.Fallback(fn, mw...)`.
-
----
-
-## 6. Middleware Authoring and Ordering
-
-Middlewares execute in deterministic outer-to-inner order and are **pre-chained once at compile time**:
+Middlewares are pre-chained once at compile time in outer-to-inner order:
 
 ```text
-Global (rt.Use) -> Group (g.Use) -> Named Aliases/Groups (WithMiddleware / MiddlewareNames) -> Route (mw...) -> Handler
+Global (rt.Use) -> Group (g.Use) -> Named Aliases/Bundles (WithMiddleware) -> Route (mw...) -> Handler
 ```
 
-Named aliases and middleware bundles:
+Group, alias, and route middlewares execute **only after** final route selection, guaranteeing that route-specific authorization (`RequireScope("billing:write")`) always evaluates the exact route and `MatchedRouteFromContext` metadata that will execute—never firing on `404` or `405` requests. Any middleware may short-circuit by writing a response without calling `next.ServeHTTP(w, r)`.
+
+### Expressive Error-Returning Handlers (`ErrorHandlerFunc`)
+
+Keep business handlers clean without mandatory response envelopes or duplicate writes:
 
 ```go
-rt.AliasMiddleware("auth", requireAuthMW)
-rt.MiddlewareGroup("api", rateLimitMW, router.TimeoutMiddleware(5*time.Second))
-
-api := rt.Group("/api").WithMiddleware("api", "auth")
-```
-
----
-
-## 7. Route Parameters, Constraints, and Typed Parsing
-
-Supported parameter syntaxes: `:id`, `{id}`, `{id:[0-9]+}`, `*filepath`, and `{filepath...}`.
-
-**Deterministic Precedence** (with full radix backtracking if a higher-priority branch fails on a deeper segment):
-
-```text
-Static Segment > Constrained Parameter > Unconstrained Parameter > Catch-All Wildcard
-```
-
-- **Fluent Constraints**: `.Where(param, regex)`, `.WhereNumber(params...)`, `.WhereAlpha(params...)`, `.WhereAlphaNumeric(params...)`, `.WhereUUID(params...)`, `.WhereIn(param, allowed...)`, `.WhereFunc(param, label, fn)`.
-- **Typed Readers**: `Param(r, name)`, `ParamInt`, `ParamInt64`, `ParamUint64`, `ParamBool`, `ParamUUID` (returning `ErrParamMissing` or `ErrParamType`).
-
----
-
-## 8. Named Routes and URL Generation
-
-```go
-rt.Get("/projects/:projectID/incidents/:incidentID", showIncident).
-	WhereNumber("incidentID").
-	Defaults("projectID", "core").
-	Name("incidents.show")
-
-path, err := rt.URL("incidents.show", "incidentID", "42")
-// -> "/projects/core/incidents/42" (validates constraints & URL-escapes segments!)
-
-full, err := rt.URLQuery("incidents.show", map[string]string{"incidentID": "42"}, url.Values{"tab": {"timeline"}})
-// -> "/projects/core/incidents/42?tab=timeline"
-```
-
----
-
-## 9. Route Groups, Domains, and Versioning
-
-Groups compose cleanly across prefixes, subdomains, versions, middleware groups, and route-name prefixes:
-
-```go
-v1 := rt.Domain("{tenant}.api.example.com").
-	Version("v1").
-	Group("/billing").
-	WithMiddleware("api", "auth").
-	NamePrefix("v1.billing.")
-
-v1.Get("/invoices", listInvoices).Name("invoices.index")
-// Route name: "v1.billing.invoices.index"
-// Matches Host "acme.api.example.com" + Header "X-API-Version: v1" (or "Accept: application/json; version=v1")
-// Extracts router.Param(r, "tenant") == "acme"
-```
-
-Call `rt.Validate()` or `rt.MustCompile()` at startup to detect `ErrRouteConflict`, `ErrDuplicateRouteName`, `ErrUnknownMiddleware`, or `ErrInvalidPattern`.
-
----
-
-## 10. WebSocket Routing Guide
-
-`WSRouter` separates message routing from wire transport via `WSUpgrader` and `WSConn`, shipping a zero-dependency RFC 6455 `DefaultWSUpgrader`:
-
-```go
-ws := router.NewWSRouter(router.WSOptions{
-	Subprotocols:       []string{"chat.v1"},
-	MaxConcurrentConns: 1024,
-	MessageTimeout:     5 * time.Second,
-	AuthHook:           authenticateUpgradeRequest,
+rt := router.New(router.Options{
+	ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+		if router.ResponseCommitted(w) {
+			return // headers/stream already committed; never double-write
+		}
+		_ = router.WriteProblem(w, r, router.ProblemDetails{
+			Status: http.StatusUnprocessableEntity,
+			Title:  "Request Failed",
+			Detail: err.Error(),
+		})
+	},
 })
 
-ws.Group("room.:room").On("send", func(ctx *router.WSContext) error {
-	// Accesses both HTTP handshake params and WS topic params!
-	return ctx.ReplyJSON("room.ack", map[string]string{"room": ctx.Param("room")})
+rt.PostErr("/invoices", func(w http.ResponseWriter, r *http.Request) error {
+	// Return any error (implementing router.StatusCoder optional);
+	// if bytes were already written before returning err, Router will NOT write a second response.
+	return createInvoice(r.Context(), r.Body)
 })
-ws.OnBinaryOpcode(0x0102, handleBinaryTelemetry)
-
-rt.Get("/ws/tenants/:tenantID", ws.ServeHTTP)
 ```
+
+Resource & controller helpers (`Resource`, `APIResource`, `ResourceFuncs`, `APIResourceFuncs`, `Controller`) are also built in.
 
 ---
 
-## 11. TCP Stream and Command Routing Guide
+## 5. Matching Precedence, Constraints, Normalization, & HTTP Methods
 
-TCP is a continuous byte stream—never discrete packets. `TCPRouter` requires an explicit `TCPFramer` (`LineFramer`, `LengthPrefixedFramer`, `JSONLinesFramer`) and `TCPClassifier`:
+### Precedence Order
+
+1. **Explicit route > Mounted handler (`Mount` / `MountStrip`) > `Fallback` > `NotFoundHandler`**.
+2. **Host specificity**: Exact domain (`api.example.com`) > Parameterized domain (`{tenant}.example.com`, by literal label count) > Host-agnostic.
+3. **Version specificity**: `Version("v1")` (`X-API-Version` or `Accept` `version=` parameter) > Version-agnostic.
+4. **Segment specificity (with radix backtracking)**:
+   `Literal (/users/me) > Constrained ({id:[0-9]+} / .WhereUUID) > Unconstrained (:id / {id}) > Catch-All (*path / {path...})`.
+
+Ambiguous registrations (e.g., `GET /orders/:id` and `GET /orders/{orderID}` on the same domain/version) fail explicitly with `ErrRouteConflict` on `Validate()` / `MustCompile()`.
+
+### Normalization & HTTP Method Semantics
+
+- **Malformed / Hostile Targets**: Path `> MaxPathBytes` -> `414`; NUL/control bytes or invalid `%ZZ` escapes -> `400`; `.` or `..` segments (raw or single-unescaped) -> `404` across all routes (never reaching `Fallback`); interior `//` is never silently collapsed (`301`/`308` redirect only under `SlashRedirect`).
+- **Single-Decode Percent Encoding**: `%2F` never splits segments; `%252F` decodes once to `"%2F"`. Opt-in `RejectEncodedSlashes`, `RejectEncodedBackslashes`, and `RequireValidUTF8Path` enforce stricter upstream proxy policies.
+- **HTTP Methods**: `HEAD` falls back automatically to matching `GET` routes; unmatched methods on an existing path return `405 Method Not Allowed` with a sorted RFC 9110 `Allow` header; `OPTIONS` (and `OPTIONS *`) returns `204 No Content` + `Allow` unless `DisableAutoOptions: true` or an explicit `Options(...)` route is registered, with **zero** implicit `Access-Control-Allow-*` headers.
+- **Redirects**: `Redirect`, `PermanentRedirect`, and `SlashRedirect` preserve `r.URL.RawQuery`, respect `307`/`308` method preservation, and sanitize open-redirect targets (`//evil.com`, `/\evil.com`, `javascript:`, CR/LF).
+
+---
+
+## 6. Host-Aware Routing & `TrustedHostPolicy`
 
 ```go
-tr := router.NewTCPRouter(router.TCPOptions{
-	Framer:             router.NewLineFramer('\n'),
-	MaxFrameBytes:      64 << 10, // Checked BEFORE buffer growth
-	MaxConcurrentConns: 512,
-	IdleTimeout:        60 * time.Second,
+rt := router.New(router.Options{
+	TrustedHostPolicy: &router.TrustedHostPolicy{
+		TrustForwardedHeaders: true,
+		TrustedProxyCIDRs:     []string{"10.0.0.0/8", "127.0.0.1/32"},
+	},
 })
 
-tr.Route("PING", func(c *router.TCPContext) error { return c.Session.SendString("PONG") })
-kv := tr.Group("KV", requireConnAuthMW)
-kv.Route("GET :ns/:key", handleKVGet)
-kv.Route("SET :ns/:key *value", handleKVSet)
-
-// Run over any standard net.Listener (TCP, TLS, Unix socket):
-go tr.Serve(ctx, listener)
+tenantAPI := rt.Domain("{tenant}.api.example.com")
+tenantAPI.Get("/projects", listTenantProjects).Name("tenant.projects")
 ```
+
+Host matching normalizes ASCII case, strips `:port`, preserves bracketed IPv6 literals (`[::1]:8080` -> `[::1]`), and strips trailing FQDN dots (`api.example.com.`). `Forwarded` and `X-Forwarded-Host` are **ignored completely** unless `TrustedHostPolicy` authorizes the immediate peer `r.RemoteAddr`.
 
 ---
 
-## 12. UDP Datagram Routing Guide
-
-UDP is connectionless and vulnerable to IP spoofing and amplification. `UDPRouter` recycles packet buffers via `sync.Pool`, keeps **zero per-peer state by default**, and provides opt-in bounded LRU `UDPPeerTable` and anti-amplification guards:
+## 7. Named Routes & Safe Reverse URL Generation
 
 ```go
-ur := router.NewUDPRouter(router.UDPOptions{
-	MaxPayloadBytes:          1472, // Ethernet MTU-safe ceiling
-	MaxInFlight:              16,
-	DropOnOverload:           true,
-	MaxResponseAmplification: 3,    // Blocks >3x amplification replies
-})
+path, err := rt.URL("users.show", "id", "42")
+// -> "/users/42" (verifies [0-9]+ constraint; returns ErrConstraintMismatch on "abc")
 
-ur.Route("METRIC :service/:name *val", recordMetricDatagram)
-go ur.ServePacketConn(ctx, packetConn)
+withQuery, err := rt.URLQuery("users.show", map[string]string{"id": "42"}, url.Values{"tab": {"security"}})
+// -> "/users/42?tab=security"
+
+fullURL, err := rt.URLHost("https", "tenant.projects", map[string]string{"tenant": "acme"}, nil)
+// -> "https://acme.api.example.com/projects"
 ```
 
 ---
 
-## 13. Custom Protocol and Framing Extension Guide
+## 8. Streaming, Connection Upgrades, & Cooperative Cancellation
 
-Every transport boundary is defined by a small, idiomatic Go interface:
-
-- **Custom WebSocket Transport**: Implement `WSUpgrader` and `WSConn`, or pass any mock `WSConn` directly to `ws.ServeConn(ctx, conn, req, principal)`.
-- **Custom WebSocket Wire Format**: Implement `WSCodec` (`Decode(WSMessageType, []byte) (string, WSEnvelope, bool)`), e.g., for binary CBOR/MsgPack/custom envelopes.
-- **Custom TCP Framing & Classification**: Implement `TCPFramer` (`ReadFrame` / `WriteFrame`) and `TCPClassifier` (or `TCPClassifierFunc`).
-- **Custom UDP Classification**: Use `OpcodeUDPClassifier{Magic: []byte("RG"), Width: 2}` for `O(1)` binary headers or supply a `UDPClassifierFunc`.
+- **Capability-Exact `ResponseWriter`**: `Router` selects from 8 pooled wrapper types (`rwTracker0`..`rwTracker7`) matching the exact runtime combination of `http.Flusher`, `http.Hijacker`, and `io.ReaderFrom` supported by the underlying writer, plus `Unwrap() http.ResponseWriter` for `http.ResponseController`. SSE streaming and `101 Switching Protocols` WebSocket upgrades work natively, and unsupported interfaces are **never** falsely advertised.
+- **Cooperative Cancellation**: `router.TimeoutMiddleware(5 * time.Second)` derives a deadline context via `context.WithTimeout` without spawning background wrapper goroutines that race on `ResponseWriter`. Cancellation is cooperative—handlers and downstream database/HTTP calls must observe `r.Context().Done()`.
 
 ---
 
-## 14. Error Handling and Panic Recovery
+## 9. Transport-Appropriate Message Dispatch (`Dispatcher[M]`)
 
-- **HTTP**: Custom `NotFoundHandler`, `MethodNotAllowedHandler` (with sorted `Allow` header), `PanicHandler`, and RFC 9457 `WriteProblem(w, r, ProblemDetails{...})`.
-- **WebSocket / TCP / UDP**: Per-message/frame/datagram `recover()` increments `Stats().PanicsRecovered` and invokes `PanicHandler` without crashing the listener or sibling connections.
+`rawgo-routes` is intentionally **not** a socket server, wire framer, serializer, or connection manager. Instead, `Dispatcher[M]` provides pure, synchronous, zero-I/O routing over decoded application messages:
+
+| Transport | Transport / Caller Owns | `router.Dispatcher[M]` Owns |
+| :--- | :--- | :--- |
+| **WebSocket** | HTTP upgrade (`101`), Origin check, RFC 6455 frame assembly, payload size caps, session auth | Routing complete decoded message keys (`room.:room.send`, `presence.>`) |
+| **TCP** | `net.Listener`, TLS, explicit stream framing (length-prefixed or delimiter), connection lifecycle | Routing complete framed commands (`KV GET :ns/:key`, `ADMIN *cmd`) |
+| **UDP** | `net.PacketConn`, datagram size bounds, source verification / anti-amplification policy | Routing decoded datagram operations (`METRIC :svc/:name *val`), distinguishing `ErrMalformedMessage` vs `ErrUnknownRoute` |
+
+```go
+type ChatMsg struct {
+	Type string
+	Text string
+}
+
+disp := router.NewDispatcher[ChatMsg](router.DispatchOptions[ChatMsg]{
+	KeyMode: router.KeyModeHierarchical, // '.' and '/' separators; ':param', '{id:[0-9]+}', '*' catch-all
+})
+
+disp.Group("room.:room").Handle("send", func(ctx context.Context, msg ChatMsg) error {
+	room := router.DispatchParam(ctx, "room")
+	// handle message synchronously...
+	_ = room
+	return nil
+}).Name("chat.send")
+
+disp.MustCompile()
+
+// Decode wire bytes at the transport boundary, then dispatch:
+err := router.DecodeAndDispatch(ctx, disp, rawPayload, func(raw []byte) (string, ChatMsg, error) {
+	// Return any parse failure -> wrapped as router.ErrMalformedMessage
+	var m ChatMsg
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return "", ChatMsg{}, err
+	}
+	return m.Type, m, nil
+})
+```
+
+See [`examples/routes-showcase`](../../examples/routes-showcase) for complete compilable stdlib-only examples across HTTP, WebSocket upgrade + message dispatch, split/coalesced length-prefixed TCP framing + dispatch, and UDP datagram decoding + dispatch.
 
 ---
 
-## 15. Security Configuration and Operational Limits
+## 10. Concurrency, Panic Policy, & Low-Cardinality Observability
 
-See [`SECURITY.md`](SECURITY.md) for the full threat analysis. Built-in guardrails enabled by default or explicit `Options`:
-
-- **HTTP**: `%00` null-byte rejection (`400`), `%2F` encoded-slash path-confusion isolation, wildcard `..` traversal rejection, open-redirect & CRLF target sanitization, and `MaxBodyBytes` (`http.MaxBytesReader`).
-- **WebSocket**: Same-origin `Origin` check by default, pre-upgrade `AuthHook`, RFC 6455 client frame mask enforcement (`1002`), pre-allocation `MaxMessageBytes` (`1009`), and `MaxConcurrentConns`.
-- **TCP**: Pre-allocation `MaxFrameBytes` check in both `LineFramer` and `LengthPrefixedFramer`, `IdleTimeout`, `WriteTimeout`, and `MaxConcurrentConns`.
-- **UDP**: Oversize detection (`+1` sentinel byte in `sync.Pool`), `SourceFilter`, `ValidationHook`, `MaxResponseAmplification`, `DropOnOverload`, and bounded LRU+TTL `UDPPeerTable`.
+- **Concurrency**: Registration is protected by an internal mutex; dispatch loads an immutable compiled snapshot via `atomic.Pointer` with zero lock contention. Calling `MustCompile()` before serving is recommended; if routes are added later, a fresh snapshot is published atomically while in-flight requests finish on their prior snapshot.
+- **Panic Recovery**: Off by default so `net/http.Server` or caller policies govern. Configure `Options.PanicRecovery` (or `DispatchOptions[M].PanicHandler` / `RecoverPanics`) for structured recovery; HTTP recovery checks `ResponseCommitted(w)` so committed streams and hijacked sockets are never corrupted by duplicate `500` headers.
+- **Low-Cardinality Telemetry**: `Options.Observer` (`RouteEvent`) and `DispatchOptions[M].Observer` (`DispatchEvent`) report `RouteName`, `RoutePattern` / `MatchedPattern` (template only), `Method`, `Status`, `Outcome`, and `Duration`—never raw URLs, query strings, tokens, or parameter values. `Routes()` returns an in-memory slice and never exposes an automatic debug endpoint.
 
 ---
 
-## 16. Performance Characteristics and Tuning
+## 11. MVC Composition & Behavioral Defaults
 
-See [`PERFORMANCE.md`](PERFORMANCE.md) for full benchmarks. Key measured highlights (`darwin/amd64`, Intel Core i9-8950HK, Go 1.27):
+In `mvc` (`mvc/mvc.go` and `mvc/routes_mvc.go`), `mvc.App` embeds this exact package:
 
-- **Static HTTP**: `93.3 ns/op` (`0 B/op`, `0 allocs/op`) — **3.56x faster** than stdlib `http.ServeMux` (`332.1 ns/op`).
-- **Dynamic HTTP (`DisableContextParams: true`)**: `287.9 ns/op` (`0 B/op`, `0 allocs/op`) — **1.86x faster** than stdlib `http.ServeMux` (`536.3 ns/op`, `2 allocs/op`).
-- **Dynamic HTTP (Default `ParamsFromContext` + `PathValue`)**: `509.1 ns/op` (`448 B/op`, `2 allocs/op`) — **3.51x faster** than pre-upgrade `primitives/router` (`1,789 ns/op`, `832 B/op`, `6 allocs/op`).
-- **1,000-Route Table Scaling**: Flat `305.6 ns/op` (`0 B/op`, `0 allocs/op`).
-- **12-Core Parallel Contention**: `22.1 ns/op` (`0 B/op`, `0 allocs/op` — ~45.2M ops/sec).
+- `app.Router` (`*router.Router`) configures `Options.Observer` to feed `rawgo-monitor` counters (`mvc.http.requests` and `mvc.http.route_hits` keyed by low-cardinality route pattern), pre-registers middleware aliases `"auth"`, `"admin"`, `"throttle"` and groups `"web"` and `"api"`, and wires `app.URL` into Blade `{{ route(...) }}` templates.
+- `app.MessageDispatcher` (`KeyModeHierarchical`) and `app.CommandDispatcher` (`KeyModeCommand`) bridge cleanly to `primitives/ws`, `primitives/tcp`, and `primitives/udp` via `app.MountWSDispatcher`, `app.BindTCPDispatcher`, and `app.BindUDPDispatcher`.
 
 ---
 
-## 17. Testing and Benchmarking Guide
+## 12. Verification, Fuzzing, & Benchmark Commands
 
 ```bash
 cd primitives/router
 
-# Unit + concurrency race detector
-GOWORK=off go test -race -v ./...
+# Isolated vet + race-enabled unit, adversarial, streaming, hijack, & transport-boundary suite
+GOWORK=off GOPROXY=off CGO_ENABLED=0 go vet ./...
+GOWORK=off GOPROXY=off go test -race -v ./...
 
-# Benchmarks + memory allocation verification
-GOWORK=off go test -run=^$ -bench=. -benchmem ./...
+# Bounded native fuzzing (pattern parser, HTTP normalizer/dispatcher, reverse URLs, message dispatcher)
+GOWORK=off GOPROXY=off go test -run=^$ -fuzz=FuzzHTTPPatternParse -fuzztime=5s .
+GOWORK=off GOPROXY=off go test -run=^$ -fuzz=FuzzHTTPNormalizeAndServe -fuzztime=5s .
+GOWORK=off GOPROXY=off go test -run=^$ -fuzz=FuzzReverseURL -fuzztime=5s .
+GOWORK=off GOPROXY=off go test -run=^$ -fuzz=FuzzMessageDispatcher -fuzztime=5s .
 
-# p50 / p95 / p99 latency & real loopback socket throughput
-GOWORK=off RAWGO_BENCH_LATENCY=1 go test -v -run=TestProtocolLatencyPercentiles .
-
-# Native Go fuzzing
-GOWORK=off go test -run=^$ -fuzz=FuzzHTTPRouter -fuzztime=5s .
-GOWORK=off go test -run=^$ -fuzz=FuzzTCPFramerAndRouter -fuzztime=5s .
-GOWORK=off go test -run=^$ -fuzz=FuzzUDPRouter -fuzztime=5s .
+# Pure matching, ServeHTTP vs stdlib ServeMux, 10..1000 route scaling, & Dispatcher benchmarks
+GOWORK=off GOPROXY=off CGO_ENABLED=0 go test -run=^$ -bench=. -benchmem -benchtime=250ms .
 ```
 
 ---
 
-## 18. MVC Integration Guide
+## 13. Related Documentation
 
-RawGo MVC (`mvc.App`) composes `primitives/router` directly via its public API:
-
-- `app.Router` (`*router.Router`) pre-registers named aliases `"auth"`, `"admin"`, `"throttle"` and middleware groups `"web"` and `"api"`, plus Blade `{{ route("name", "k", "v") }}` URL generation.
-- `app.WSRouter`, `app.TCPRouter`, and `app.UDPRouter` are available on `mvc.App` with zero startup goroutines until mounted/served, and are drained automatically during `app.Shutdown(ctx)`.
-
----
-
-## 19. Limitations and Design Trade-Offs
-
-- **No Implicit TLS / ACME**: Callers supply standard `tls.NewListener` or `http.Server.ListenAndServeTLS` so certificate lifecycle remains explicit.
-- **No WebSocket Compression (`permessage-deflate`)**: RFC 7692 compression is intentionally omitted to avoid CRIME/BREACH oracle risks and per-connection zlib state memory amplification; pluggable `WSUpgrader` allows custom transports when needed.
-- **No Fake Reliable UDP**: `UDPRouter` does not re-invent QUIC or KCP; datagrams remain stateless by default with optional bounded LRU `UDPPeerTable`.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — Ecosystem router audit, transport boundaries, data structures, mount/context rules, and concurrency model.
+- [`SECURITY.md`](SECURITY.md) — Single-decode path invariants, `TrustedHostPolicy`, open-redirect defense, complexity bounds, and telemetry privacy.
+- [`PERFORMANCE.md`](PERFORMANCE.md) — Methodology, hardware details, and reproducible benchmarks vs `net/http.ServeMux`.
+- [`ORIGIN_AND_PROVENANCE.md`](ORIGIN_AND_PROVENANCE.md) — Standards consulted and first-party provenance relationship with `primitives/http/router.go`.
+- [`CHANGELOG.md`](CHANGELOG.md) — `v0.2.0` release notes and migration guide from `v0.1.0` / `v0.2.0-rc1`.
+- [`PUBLICATION_CHECKLIST.md`](PUBLICATION_CHECKLIST.md) — Executed verification evidence, platform matrix, and remaining external publication blockers.

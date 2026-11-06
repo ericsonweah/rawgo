@@ -55,6 +55,24 @@ var (
 	ErrStorageSyncAmbiguous = errors.New("queue: WAL frame written to file but synchronization failed; storage state is ambiguous until reopened")
 	// ErrRecordTooLarge indicates a serialized WAL record or compacted snapshot exceeds MaxWALRecordBytes.
 	ErrRecordTooLarge = errors.New("queue: serialized record or snapshot exceeds MaxWALRecordBytes")
+	// ErrPayloadTooLarge indicates a job's Data or Payload exceeds MaxPayloadBytes.
+	ErrPayloadTooLarge = errors.New("queue: job payload exceeds MaxPayloadBytes")
+	// ErrMetadataLimitExceeded indicates a job's Metadata or Payload map exceeds MaxMetadataEntries, MaxMetadataKeyBytes, or MaxMetadataValueBytes.
+	ErrMetadataLimitExceeded = errors.New("queue: job metadata exceeds configured limits")
+	// ErrIdempotencyConflict indicates an IdempotencyKey was reused with a different job Type, PayloadVersion, Payload, or Data within its retention window.
+	ErrIdempotencyConflict = errors.New("queue: idempotency key reused with conflicting job type or payload")
+	// ErrJobExpired indicates a job's ExpiresAt deadline passed before execution or retry.
+	ErrJobExpired = errors.New("queue: job expired before execution")
+	// ErrUnsupportedPayloadVersion indicates a job's PayloadVersion is not in the registered schema versions for its Type.
+	ErrUnsupportedPayloadVersion = errors.New("queue: unsupported job payload schema version")
+	// ErrStorageQuotaExceeded indicates durable storage has reached MaxStorageBytes.
+	ErrStorageQuotaExceeded = errors.New("queue: durable storage quota (MaxStorageBytes) exceeded")
+	// ErrProducerBackpressureExceeded indicates the number of blocked Enqueue callers has reached MaxPendingProducers.
+	ErrProducerBackpressureExceeded = errors.New("queue: maximum waiting producers (MaxPendingProducers) exceeded")
+	// ErrUncooperativeHandlers indicates one or more running handlers did not exit before Shutdown's context deadline expired.
+	ErrUncooperativeHandlers = errors.New("queue: one or more running handlers ignored cancellation beyond shutdown deadline")
+	// ErrBackupCorrupt indicates a backup file failed framing, version, JSON, or CRC32 verification.
+	ErrBackupCorrupt = errors.New("queue: backup archive failed framing or CRC32 verification")
 )
 
 const (
@@ -64,6 +82,20 @@ const (
 	DefaultMaxWALRecordBytes = 16 * 1024 * 1024
 	// DefaultCompactionThreshold is the default number of WAL mutations before automatic snapshot compaction.
 	DefaultCompactionThreshold = 256
+	// DefaultMaxPayloadBytes is the default maximum size for Job.Data + Job.Payload (4 MiB).
+	DefaultMaxPayloadBytes = 4 * 1024 * 1024
+	// DefaultMaxMetadataEntries is the default maximum number of keys in Job.Metadata or Job.Payload.
+	DefaultMaxMetadataEntries = 64
+	// DefaultMaxMetadataKeyBytes is the default maximum byte length for a metadata/payload key.
+	DefaultMaxMetadataKeyBytes = 256
+	// DefaultMaxMetadataValueBytes is the default maximum byte length for a metadata value.
+	DefaultMaxMetadataValueBytes = 64 * 1024
+	// DefaultMaxAttemptHistoryPerJob bounds per-job attempt history records retained on Job.AttemptHistory.
+	DefaultMaxAttemptHistoryPerJob = 32
+	// DefaultLeaseDuration is the default visibility lease duration for reserved/running jobs.
+	DefaultLeaseDuration = 30 * time.Second
+	// DefaultIdempotencyWindow is the default retention window for producer idempotency keys.
+	DefaultIdempotencyWindow = 24 * time.Hour
 )
 
 var activeStorageWriters sync.Map // map[string]int (canonical path -> pid)
@@ -72,6 +104,7 @@ var activeStorageWriters sync.Map // map[string]int (canonical path -> pid)
 const (
 	PriorityLow      = -10
 	PriorityDefault  = 0
+	PriorityNormal   = 0
 	PriorityHigh     = 10
 	PriorityCritical = 20
 )
@@ -86,6 +119,7 @@ const (
 	StatusCompleted  JobStatus = "completed"
 	StatusFailed     JobStatus = "failed"
 	StatusCancelled  JobStatus = "cancelled"
+	StatusExpired    JobStatus = "expired"
 	StatusUncertain  JobStatus = "uncertain"
 )
 
@@ -99,52 +133,127 @@ const (
 	ConflictCancelPrevious ConflictPolicy = "cancel_previous"
 )
 
+// AdmissionPolicy governs how Enqueue behaves when pending jobs reach MaxPending.
+type AdmissionPolicy string
+
+const (
+	// AdmissionReject immediately returns ErrQueueCapacityExceeded when pending jobs reach MaxPending.
+	AdmissionReject AdmissionPolicy = "reject"
+	// AdmissionBlock blocks Enqueue until pending capacity frees, the queue closes, or ctx is cancelled (bounded by MaxPendingProducers).
+	AdmissionBlock AdmissionPolicy = "block"
+)
+
+// UnknownHandlerPolicy governs how Queue handles a job whose Type has no registered handler.
+type UnknownHandlerPolicy string
+
+const (
+	// UnknownHandlerFailPermanent (or UnknownHandlerDeadLetter) marks the job StatusFailed (DLQ) immediately when claimed without a registered handler.
+	UnknownHandlerFailPermanent UnknownHandlerPolicy = "fail_permanent"
+	UnknownHandlerDeadLetter    UnknownHandlerPolicy = "fail_permanent"
+	// UnknownHandlerRetryBackoff (or UnknownHandlerRetry) reschedules the job with backoff (consuming an attempt) so a rolling worker upgrade can register the handler.
+	UnknownHandlerRetryBackoff UnknownHandlerPolicy = "retry_backoff"
+	UnknownHandlerRetry        UnknownHandlerPolicy = "retry_backoff"
+	// UnknownHandlerDefer defers the job via RetryAfterError without consuming an attempt.
+	UnknownHandlerDefer UnknownHandlerPolicy = "defer"
+	// UnknownHandlerRejectOnEnqueue rejects Enqueue immediately with ErrUnknownJobType if no handler is registered yet.
+	UnknownHandlerRejectOnEnqueue UnknownHandlerPolicy = "reject_on_enqueue"
+)
+
+// UnknownSchemaPolicy governs how Queue handles a job whose PayloadVersion is not registered for its Type.
+type UnknownSchemaPolicy string
+
+const (
+	// UnknownSchemaFailPermanent (or UnknownSchemaDeadLetter) marks the job StatusFailed (DLQ) immediately with ErrUnsupportedPayloadVersion.
+	UnknownSchemaFailPermanent UnknownSchemaPolicy = "fail_permanent"
+	UnknownSchemaDeadLetter    UnknownSchemaPolicy = "fail_permanent"
+	// UnknownSchemaRetryBackoff (or UnknownSchemaRetry) reschedules the job with backoff so an upgraded worker can process the newer schema version.
+	UnknownSchemaRetryBackoff UnknownSchemaPolicy = "retry_backoff"
+	UnknownSchemaRetry        UnknownSchemaPolicy = "retry_backoff"
+	// UnknownSchemaDefer defers the job via RetryAfterError without consuming an attempt.
+	UnknownSchemaDefer UnknownSchemaPolicy = "defer"
+	// UnknownSchemaRejectOnEnqueue (or UnknownSchemaRejectAtEnqueue) rejects Enqueue immediately with ErrUnsupportedPayloadVersion.
+	UnknownSchemaRejectOnEnqueue UnknownSchemaPolicy = "reject_on_enqueue"
+	UnknownSchemaRejectAtEnqueue UnknownSchemaPolicy = "reject_on_enqueue"
+)
+
+// JobAttemptRecord preserves immutable audit history for each processing attempt of a Job across retries and replays.
+type JobAttemptRecord struct {
+	Attempt       int       `json:"attempt"`
+	ReplayCount   int       `json:"replay_count,omitempty"`
+	LeaseEpoch    uint64    `json:"lease_epoch"`
+	ResourceEpoch uint64    `json:"resource_epoch,omitempty"`
+	LeaseToken    string    `json:"lease_token,omitempty"`
+	Outcome       string    `json:"outcome"`
+	Error         string    `json:"error,omitempty"`
+	StartedAt     time.Time `json:"started_at"`
+	FinishedAt    time.Time `json:"finished_at"`
+}
+
 // Job represents a unit of background work.
 type Job struct {
-	ID                 string                 `json:"id"`
-	Type               string                 `json:"type"`
-	Queue              string                 `json:"queue,omitempty"`
-	TenantID           string                 `json:"tenant_id,omitempty"`
-	ResourceKey        string                 `json:"resource_key,omitempty"`
-	ConflictPolicy     ConflictPolicy         `json:"conflict_policy,omitempty"`
-	CreatedBy          string                 `json:"created_by,omitempty"`
-	CorrelationID      string                 `json:"correlation_id,omitempty"`
-	Priority           int                    `json:"priority,omitempty"`
-	Payload            map[string]string      `json:"payload,omitempty"`
-	Data               json.RawMessage        `json:"data,omitempty"`
-	DedupKey           string                 `json:"dedup_key,omitempty"`
-	Status             JobStatus              `json:"status"`
-	Attempts           int                    `json:"attempts"`
-	MaxAttempts        int                    `json:"max_attempts"`
-	Timeout            time.Duration          `json:"timeout,omitempty"`
-	LastError          string                 `json:"last_error,omitempty"`
-	Progress           int                    `json:"progress,omitempty"`
-	ProgressMessage    string                 `json:"progress_message,omitempty"`
-	LeaseEpoch         uint64                 `json:"lease_epoch,omitempty"`
-	ResourceEpoch      uint64                 `json:"resource_epoch,omitempty"`
-	LeaseToken         string                 `json:"lease_token,omitempty"`
-	CancelReason       string                 `json:"cancel_reason,omitempty"`
-	CancelRequestedAt  time.Time              `json:"cancel_requested_at,omitempty"`
-	CancelledAt        time.Time              `json:"cancelled_at,omitempty"`
-	CancelAcknowledged bool                   `json:"cancel_acknowledged,omitempty"`
-	Steps              []JobStepRecord        `json:"steps,omitempty"`
-	Effects            []ExternalEffectRecord `json:"effects,omitempty"`
-	Events             []JobEvent             `json:"events,omitempty"`
-	EventSeq           uint64                 `json:"event_seq,omitempty"`
-	BatchID            string                 `json:"batch_id,omitempty"`
-	ChainID            string                 `json:"chain_id,omitempty"`
-	ChainSteps         []Job                  `json:"chain_steps,omitempty"`
-	Seq                uint64                 `json:"seq,omitempty"`
-	RunAt              time.Time              `json:"run_at"`
-	HeartbeatAt        time.Time              `json:"heartbeat_at,omitempty"`
-	CreatedAt          time.Time              `json:"created_at"`
-	UpdatedAt          time.Time              `json:"updated_at"`
-	CompletedAt        time.Time              `json:"completed_at,omitempty"`
+	ID                   string                 `json:"id"`
+	Type                 string                 `json:"type"`
+	Queue                string                 `json:"queue,omitempty"`
+	TenantID             string                 `json:"tenant_id,omitempty"`
+	ResourceKey          string                 `json:"resource_key,omitempty"`
+	ConflictPolicy       ConflictPolicy         `json:"conflict_policy,omitempty"`
+	CreatedBy            string                 `json:"created_by,omitempty"`
+	CorrelationID        string                 `json:"correlation_id,omitempty"`
+	Priority             int                    `json:"priority,omitempty"`
+	PayloadVersion       int                    `json:"payload_version,omitempty"`
+	Metadata             map[string]string      `json:"metadata,omitempty"`
+	Payload              map[string]string      `json:"payload,omitempty"`
+	Data                 json.RawMessage        `json:"data,omitempty"`
+	DedupKey             string                 `json:"dedup_key,omitempty"`
+	IdempotencyKey       string                 `json:"idempotency_key,omitempty"`
+	IdempotencyWindow    time.Duration          `json:"idempotency_window,omitempty"`
+	IdempotencyExpiresAt time.Time              `json:"idempotency_expires_at,omitempty"`
+	PayloadFingerprint   string                 `json:"payload_fingerprint,omitempty"`
+	Status               JobStatus              `json:"status"`
+	Attempts             int                    `json:"attempts"`
+	MaxAttempts          int                    `json:"max_attempts"`
+	ReplayCount          int                    `json:"replay_count,omitempty"`
+	ReplayedFromJobID    string                 `json:"replayed_from_job_id,omitempty"`
+	AttemptHistory       []JobAttemptRecord     `json:"attempt_history,omitempty"`
+	Timeout              time.Duration          `json:"timeout,omitempty"`
+	LeaseDuration        time.Duration          `json:"lease_duration,omitempty"`
+	LeaseExpiresAt       time.Time              `json:"lease_expires_at,omitempty"`
+	ExpiresAt            time.Time              `json:"expires_at,omitempty"`
+	ExpiredAt            time.Time              `json:"expired_at,omitempty"`
+	LastError            string                 `json:"last_error,omitempty"`
+	Progress             int                    `json:"progress,omitempty"`
+	ProgressMessage      string                 `json:"progress_message,omitempty"`
+	LeaseEpoch           uint64                 `json:"lease_epoch,omitempty"`
+	ResourceEpoch        uint64                 `json:"resource_epoch,omitempty"`
+	LeaseToken           string                 `json:"lease_token,omitempty"`
+	CancelReason         string                 `json:"cancel_reason,omitempty"`
+	CancelRequestedAt    time.Time              `json:"cancel_requested_at,omitempty"`
+	CancelledAt          time.Time              `json:"cancelled_at,omitempty"`
+	CancelAcknowledged   bool                   `json:"cancel_acknowledged,omitempty"`
+	Steps                []JobStepRecord        `json:"steps,omitempty"`
+	Effects              []ExternalEffectRecord `json:"effects,omitempty"`
+	Events               []JobEvent             `json:"events,omitempty"`
+	EventSeq             uint64                 `json:"event_seq,omitempty"`
+	BatchID              string                 `json:"batch_id,omitempty"`
+	ChainID              string                 `json:"chain_id,omitempty"`
+	ChainSteps           []Job                  `json:"chain_steps,omitempty"`
+	Seq                  uint64                 `json:"seq,omitempty"`
+	RunAt                time.Time              `json:"run_at"`
+	HeartbeatAt          time.Time              `json:"heartbeat_at,omitempty"`
+	CreatedAt            time.Time              `json:"created_at"`
+	UpdatedAt            time.Time              `json:"updated_at"`
+	CompletedAt          time.Time              `json:"completed_at,omitempty"`
 }
 
 // Clone returns a deep copy of Job.
 func (j Job) Clone() Job {
 	cp := j
+	if j.Metadata != nil {
+		cp.Metadata = make(map[string]string, len(j.Metadata))
+		for k, v := range j.Metadata {
+			cp.Metadata[k] = v
+		}
+	}
 	if j.Payload != nil {
 		cp.Payload = make(map[string]string, len(j.Payload))
 		for k, v := range j.Payload {
@@ -154,6 +263,10 @@ func (j Job) Clone() Job {
 	if len(j.Data) > 0 {
 		cp.Data = make(json.RawMessage, len(j.Data))
 		copy(cp.Data, j.Data)
+	}
+	if len(j.AttemptHistory) > 0 {
+		cp.AttemptHistory = make([]JobAttemptRecord, len(j.AttemptHistory))
+		copy(cp.AttemptHistory, j.AttemptHistory)
 	}
 	if len(j.Steps) > 0 {
 		cp.Steps = make([]JobStepRecord, len(j.Steps))
@@ -265,11 +378,30 @@ type Options struct {
 	CompactionHook                CompactionHook
 	FaultInjector                 StorageFaultInjector
 	MaxPending                    int
+	AdmissionPolicy               AdmissionPolicy
+	MaxPendingProducers           int
 	DefaultMaxRetries             int
 	RetryBackoff                  time.Duration
+	MaxBackoff                    time.Duration
+	JitterFraction                float64
 	ExponentialBackoff            bool
 	PollInterval                  time.Duration
 	JobTimeout                    time.Duration
+	LeaseDuration                 time.Duration
+	DefaultIdempotencyWindow      time.Duration
+	MaxPayloadBytes               int
+	MaxMetadataEntries            int
+	MaxMetadataKeyBytes           int
+	MaxMetadataValueBytes         int
+	MaxAttemptHistoryPerJob       int
+	MaxStorageBytes               int64
+	MaxInFlight                   int
+	MaxPrefetch                   int
+	PriorityFairnessQuantum       int
+	MaxStarvationWait             time.Duration
+	UnknownHandlerPolicy          UnknownHandlerPolicy
+	UnknownSchemaPolicy           UnknownSchemaPolicy
+	ShutdownCancelInFlight        bool
 	MaxEventsPerJob               int
 	MaxEventBytesPerJob           int
 	MaxConcurrentPerQueue         map[string]int
@@ -281,19 +413,36 @@ type ObserverFunc func(ctx context.Context, eventName string, meta map[string]an
 
 // QueueStats reports Horizon-style live metrics across all jobs and named queues.
 type QueueStats struct {
-	Pending        int            `json:"pending"`
-	Scheduled      int            `json:"scheduled"`
-	Running        int            `json:"running"`
-	Cancelling     int            `json:"cancelling"`
-	Completed      int            `json:"completed"`
-	Failed         int            `json:"failed"`
-	Cancelled      int            `json:"cancelled"`
-	Uncertain      int            `json:"uncertain"`
-	Queues         map[string]int `json:"queues"`
-	PausedQueues   []string       `json:"paused_queues,omitempty"`
-	TotalProcessed int64          `json:"total_processed"`
-	TotalFailed    int64          `json:"total_failed"`
-	TotalRetried   int64          `json:"total_retried"`
+	Pending              int            `json:"pending"`
+	Scheduled            int            `json:"scheduled"`
+	Running              int            `json:"running"`
+	Cancelling           int            `json:"cancelling"`
+	Completed            int            `json:"completed"`
+	Failed               int            `json:"failed"`
+	Cancelled            int            `json:"cancelled"`
+	Expired              int            `json:"expired,omitempty"`
+	Uncertain            int            `json:"uncertain"`
+	Queues               map[string]int `json:"queues"`
+	PausedQueues         []string       `json:"paused_queues,omitempty"`
+	OldestPendingAge     time.Duration  `json:"oldest_pending_age,omitempty"`
+	MaxScheduleLag       time.Duration  `json:"max_schedule_lag,omitempty"`
+	ActiveWorkers        int            `json:"active_workers"`
+	ConfiguredWorkers    int            `json:"configured_workers"`
+	UncooperativeWorkers int            `json:"uncooperative_workers,omitempty"`
+	WaitingProducers     int            `json:"waiting_producers,omitempty"`
+	ExpiredLeasesPending int            `json:"expired_leases_pending,omitempty"`
+	TotalProcessed       int64          `json:"total_processed"`
+	TotalFailed          int64          `json:"total_failed"`
+	TotalRetried         int64          `json:"total_retried"`
+	TotalCancelled       int64          `json:"total_cancelled"`
+	TotalExpired         int64          `json:"total_expired"`
+	TotalLeaseExpiries   int64          `json:"total_lease_expiries"`
+	LastRecoveryCount    int64          `json:"last_recovery_count"`
+	StorageHealthy       bool           `json:"storage_healthy"`
+	StorageAmbiguous     bool           `json:"storage_ambiguous,omitempty"`
+	StorageBytes         int64          `json:"storage_bytes,omitempty"`
+	ObserverPanics       int64          `json:"observer_panics,omitempty"`
+	ObserverDrops        int64          `json:"observer_drops,omitempty"`
 }
 
 // BatchState represents the live progress and outcome of a fan-out/fan-in job batch.
@@ -325,6 +474,7 @@ type activeJobHandle struct {
 	jobID         string
 	tenantID      string
 	resourceKey   string
+	attempt       int
 	leaseEpoch    uint64
 	resourceEpoch uint64
 	leaseToken    string
@@ -378,40 +528,77 @@ type persistTicket struct {
 	priorSnapshots    []Job
 }
 
+type inFlightHandlerTrack struct {
+	jobID       string
+	queue       string
+	tenantID    string
+	leaseEpoch  uint64
+	startedAt   time.Time
+	deadlineAt  time.Time
+	cancelReqAt time.Time
+}
+
 // Queue manages job submission, priority ordering, durable persistence, chains, batches, middlewares, and worker execution.
 type Queue struct {
-	mu                     sync.Mutex
-	storagePath            string
-	canonicalStoragePath   string
-	legacyFullSnapshot     bool
-	compactionThreshold    int
-	disableAutoCompaction  bool
-	maxWALRecordBytes      int
-	strictRejectTornTail   bool
-	maxPending             int
-	defaultMaxRetries      int
-	retryBackoff           time.Duration
-	exponentialBackoff     bool
-	pollInterval           time.Duration
-	jobTimeout             time.Duration
-	maxEventsPerJob        int
-	maxEventBytesPerJob    int
-	maxConcurrentPerQueue  map[string]int
-	maxConcurrentPerTenant int
+	mu                       sync.Mutex
+	storagePath              string
+	canonicalStoragePath     string
+	legacyFullSnapshot       bool
+	compactionThreshold      int
+	disableAutoCompaction    bool
+	maxWALRecordBytes        int
+	strictRejectTornTail     bool
+	maxPending               int
+	admissionPolicy          AdmissionPolicy
+	maxPendingProducers      int
+	defaultMaxRetries        int
+	retryBackoff             time.Duration
+	maxBackoff               time.Duration
+	jitterFraction           float64
+	exponentialBackoff       bool
+	pollInterval             time.Duration
+	jobTimeout               time.Duration
+	leaseDuration            time.Duration
+	defaultIdempotencyWindow time.Duration
+	maxPayloadBytes          int
+	maxMetadataEntries       int
+	maxMetadataKeyBytes      int
+	maxMetadataValueBytes    int
+	maxAttemptHistoryPerJob  int
+	maxStorageBytes          int64
+	maxInFlight              int
+	maxPrefetch              int
+	priorityFairnessQuantum  int
+	maxStarvationWait        time.Duration
+	unknownHandlerPolicy     UnknownHandlerPolicy
+	unknownSchemaPolicy      UnknownSchemaPolicy
+	shutdownCancelInFlight   bool
+	maxEventsPerJob          int
+	maxEventBytesPerJob      int
+	maxConcurrentPerQueue    map[string]int
+	maxConcurrentPerTenant   int
 
-	handlers       map[string]HandlerFunc
-	reconcilers    map[string]ReconcileFunc
-	middlewares    []JobMiddleware
-	jobs           map[string]*Job
-	pendingSet     map[string]*Job
-	activeSet      map[string]*Job
-	dedupActive    map[string]string
-	resourceEpochs map[string]uint64
-	activeCancels  map[string]context.CancelCauseFunc
-	order          []string
-	paused         map[string]bool
-	batches        map[string]*batchRecord
-	seq            atomic.Uint64
+	handlers                map[string]HandlerFunc
+	schemaVersions          map[string]map[int]bool
+	reconcilers             map[string]ReconcileFunc
+	middlewares             []JobMiddleware
+	jobs                    map[string]*Job
+	pendingSet              map[string]*Job
+	activeSet               map[string]*Job
+	dedupActive             map[string]string
+	idempotencyIndex        map[string]string
+	resourceEpochs          map[string]uint64
+	activeCancels         map[string]context.CancelCauseFunc
+	inFlightHandlers      atomic.Int64
+	uncooperativeHandlers atomic.Int64
+	highPriorityStreak    int
+	order                 []string
+	paused                  map[string]bool
+	batches                 map[string]*batchRecord
+	seq                     atomic.Uint64
+
+	waitingProducers atomic.Int64
+	capacityCh       chan struct{}
 
 	persistMu              sync.Mutex
 	walQueueMu             sync.Mutex
@@ -442,19 +629,27 @@ type Queue struct {
 	subMu       sync.RWMutex
 	subscribers map[string]map[string]*JobSubscription
 
-	totalProcessed atomic.Int64
-	totalFailed    atomic.Int64
-	totalRetried   atomic.Int64
+	totalProcessed     atomic.Int64
+	totalFailed        atomic.Int64
+	totalRetried       atomic.Int64
+	totalCancelled     atomic.Int64
+	totalExpired       atomic.Int64
+	totalLeaseExpiries atomic.Int64
+	lastRecoveryCount  atomic.Int64
+
+	statsObserverPanics atomic.Int64
+	statsObserverDrops  atomic.Int64
 
 	observerMu  sync.RWMutex
 	observer    ObserverFunc
 	hasObserver atomic.Bool
 
-	workersRunning bool
-	stopCh         chan struct{}
-	wakeCh         chan struct{}
-	workerWG       sync.WaitGroup
-	closed         bool
+	configuredWorkers int
+	workersRunning    bool
+	stopCh            chan struct{}
+	wakeCh            chan struct{}
+	workerWG          sync.WaitGroup
+	closed            bool
 }
 
 // SetObserver installs an optional observer hook invoked when jobs are enqueued, completed, retried, or failed.
@@ -507,7 +702,24 @@ func (q *Queue) emitEvent(ctx context.Context, eventName string, meta map[string
 	obs := q.observer
 	q.observerMu.RUnlock()
 	if obs != nil {
-		obs(ctx, eventName, meta)
+		func() {
+			defer func() {
+				if recover() != nil {
+					q.statsObserverPanics.Add(1)
+				}
+			}()
+			obs(ctx, eventName, meta)
+		}()
+	}
+}
+
+func (q *Queue) notifyCapacityFreed() {
+	if q.capacityCh == nil {
+		return
+	}
+	select {
+	case q.capacityCh <- struct{}{}:
+	default:
 	}
 }
 
@@ -515,10 +727,14 @@ func (q *Queue) syncJobIndexesLocked(j *Job) {
 	if j == nil || j.ID == "" {
 		return
 	}
+	wasPending := q.pendingSet[j.ID] != nil
 	if j.Status == StatusPending {
 		q.pendingSet[j.ID] = j
 	} else {
 		delete(q.pendingSet, j.ID)
+		if wasPending {
+			q.notifyCapacityFreed()
+		}
 	}
 	if isJobActiveForResource(j.Status) {
 		q.activeSet[j.ID] = j
@@ -529,6 +745,10 @@ func (q *Queue) syncJobIndexesLocked(j *Job) {
 		q.dedupActive[j.DedupKey] = j.ID
 	} else if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
 		delete(q.dedupActive, j.DedupKey)
+	}
+	if j.IdempotencyKey != "" {
+		idemKey := idempotencyScopeKey(j.TenantID, j.Queue, j.IdempotencyKey)
+		q.idempotencyIndex[idemKey] = j.ID
 	}
 }
 
@@ -541,17 +761,61 @@ func New(opts Options) (*Queue, error) {
 	if opts.MaxPending <= 0 {
 		opts.MaxPending = 1000
 	}
+	if opts.AdmissionPolicy == "" {
+		opts.AdmissionPolicy = AdmissionReject
+	}
+	if opts.MaxPendingProducers <= 0 {
+		opts.MaxPendingProducers = 128
+	}
 	if opts.DefaultMaxRetries <= 0 {
 		opts.DefaultMaxRetries = 3
 	}
 	if opts.RetryBackoff <= 0 {
 		opts.RetryBackoff = 50 * time.Millisecond
 	}
+	if opts.MaxBackoff <= 0 {
+		opts.MaxBackoff = 5 * time.Minute
+	}
+	if opts.JitterFraction <= 0 {
+		opts.JitterFraction = 0.25
+	} else if opts.JitterFraction > 1.0 {
+		opts.JitterFraction = 1.0
+	}
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = 25 * time.Millisecond
 	}
 	if opts.JobTimeout <= 0 {
 		opts.JobTimeout = 30 * time.Second
+	}
+	if opts.LeaseDuration <= 0 {
+		opts.LeaseDuration = DefaultLeaseDuration
+	}
+	if opts.DefaultIdempotencyWindow <= 0 {
+		opts.DefaultIdempotencyWindow = DefaultIdempotencyWindow
+	}
+	if opts.MaxPayloadBytes <= 0 {
+		opts.MaxPayloadBytes = DefaultMaxPayloadBytes
+	}
+	if opts.MaxMetadataEntries <= 0 {
+		opts.MaxMetadataEntries = DefaultMaxMetadataEntries
+	}
+	if opts.MaxMetadataKeyBytes <= 0 {
+		opts.MaxMetadataKeyBytes = DefaultMaxMetadataKeyBytes
+	}
+	if opts.MaxMetadataValueBytes <= 0 {
+		opts.MaxMetadataValueBytes = DefaultMaxMetadataValueBytes
+	}
+	if opts.MaxAttemptHistoryPerJob <= 0 {
+		opts.MaxAttemptHistoryPerJob = DefaultMaxAttemptHistoryPerJob
+	}
+	if opts.MaxPrefetch <= 0 {
+		opts.MaxPrefetch = 1
+	}
+	if opts.UnknownHandlerPolicy == "" {
+		opts.UnknownHandlerPolicy = UnknownHandlerFailPermanent
+	}
+	if opts.UnknownSchemaPolicy == "" {
+		opts.UnknownSchemaPolicy = UnknownSchemaFailPermanent
 	}
 	if opts.MaxEventsPerJob <= 0 {
 		opts.MaxEventsPerJob = 128
@@ -576,36 +840,58 @@ func New(opts Options) (*Queue, error) {
 	}
 
 	q := &Queue{
-		storagePath:            opts.StoragePath,
-		legacyFullSnapshot:     opts.LegacyFullSnapshotPersistence,
-		compactionThreshold:    compactionThreshold,
-		disableAutoCompaction:  opts.DisableAutoCompaction,
-		maxWALRecordBytes:      maxWALRecordBytes,
-		strictRejectTornTail:   opts.StrictRejectTornTail,
-		compactionHook:         opts.CompactionHook,
-		faultInjector:          opts.FaultInjector,
-		maxPending:             opts.MaxPending,
-		defaultMaxRetries:      opts.DefaultMaxRetries,
-		retryBackoff:           opts.RetryBackoff,
-		exponentialBackoff:     opts.ExponentialBackoff,
-		pollInterval:           opts.PollInterval,
-		jobTimeout:             opts.JobTimeout,
-		maxEventsPerJob:        opts.MaxEventsPerJob,
-		maxEventBytesPerJob:    opts.MaxEventBytesPerJob,
-		maxConcurrentPerQueue:  perQueueLimits,
-		maxConcurrentPerTenant: opts.MaxConcurrentPerTenant,
-		handlers:               make(map[string]HandlerFunc),
-		reconcilers:            make(map[string]ReconcileFunc),
-		jobs:                   make(map[string]*Job),
-		pendingSet:             make(map[string]*Job),
-		activeSet:              make(map[string]*Job),
-		dedupActive:            make(map[string]string),
-		resourceEpochs:         make(map[string]uint64),
-		activeCancels:          make(map[string]context.CancelCauseFunc),
-		paused:                 make(map[string]bool),
-		batches:                make(map[string]*batchRecord),
-		subscribers:            make(map[string]map[string]*JobSubscription),
-		wakeCh:                 make(chan struct{}, 1),
+		storagePath:              opts.StoragePath,
+		legacyFullSnapshot:       opts.LegacyFullSnapshotPersistence,
+		compactionThreshold:      compactionThreshold,
+		disableAutoCompaction:    opts.DisableAutoCompaction,
+		maxWALRecordBytes:        maxWALRecordBytes,
+		strictRejectTornTail:     opts.StrictRejectTornTail,
+		compactionHook:           opts.CompactionHook,
+		faultInjector:            opts.FaultInjector,
+		maxPending:               opts.MaxPending,
+		admissionPolicy:          opts.AdmissionPolicy,
+		maxPendingProducers:      opts.MaxPendingProducers,
+		defaultMaxRetries:        opts.DefaultMaxRetries,
+		retryBackoff:             opts.RetryBackoff,
+		maxBackoff:               opts.MaxBackoff,
+		jitterFraction:           opts.JitterFraction,
+		exponentialBackoff:       opts.ExponentialBackoff,
+		pollInterval:             opts.PollInterval,
+		jobTimeout:               opts.JobTimeout,
+		leaseDuration:            opts.LeaseDuration,
+		defaultIdempotencyWindow: opts.DefaultIdempotencyWindow,
+		maxPayloadBytes:          opts.MaxPayloadBytes,
+		maxMetadataEntries:       opts.MaxMetadataEntries,
+		maxMetadataKeyBytes:      opts.MaxMetadataKeyBytes,
+		maxMetadataValueBytes:    opts.MaxMetadataValueBytes,
+		maxAttemptHistoryPerJob:  opts.MaxAttemptHistoryPerJob,
+		maxStorageBytes:          opts.MaxStorageBytes,
+		maxInFlight:              opts.MaxInFlight,
+		maxPrefetch:              opts.MaxPrefetch,
+		priorityFairnessQuantum:  opts.PriorityFairnessQuantum,
+		maxStarvationWait:        opts.MaxStarvationWait,
+		unknownHandlerPolicy:     opts.UnknownHandlerPolicy,
+		unknownSchemaPolicy:      opts.UnknownSchemaPolicy,
+		shutdownCancelInFlight:   opts.ShutdownCancelInFlight,
+		maxEventsPerJob:          opts.MaxEventsPerJob,
+		maxEventBytesPerJob:      opts.MaxEventBytesPerJob,
+		maxConcurrentPerQueue:    perQueueLimits,
+		maxConcurrentPerTenant:   opts.MaxConcurrentPerTenant,
+		handlers:                 make(map[string]HandlerFunc),
+		schemaVersions:           make(map[string]map[int]bool),
+		reconcilers:              make(map[string]ReconcileFunc),
+		jobs:                     make(map[string]*Job),
+		pendingSet:               make(map[string]*Job),
+		activeSet:                make(map[string]*Job),
+		dedupActive:              make(map[string]string),
+		idempotencyIndex:         make(map[string]string),
+		resourceEpochs:           make(map[string]uint64),
+		activeCancels:            make(map[string]context.CancelCauseFunc),
+		paused:                   make(map[string]bool),
+		batches:                  make(map[string]*batchRecord),
+		subscribers:              make(map[string]map[string]*JobSubscription),
+		capacityCh:               make(chan struct{}, 1),
+		wakeCh:                   make(chan struct{}, 1),
 	}
 
 	if q.storagePath != "" {
@@ -1010,6 +1296,7 @@ func (q *Queue) loadFromDiskLocked() error {
 		}
 		if j.Status == StatusRunning || j.Status == StatusCancelling {
 			j.LeaseToken = ""
+			j.LeaseExpiresAt = time.Time{}
 			if hasInFlightExternalEffect(j.Effects) {
 				j.Status = StatusUncertain
 				j.CancelAcknowledged = false
@@ -1019,6 +1306,7 @@ func (q *Queue) loadFromDiskLocked() error {
 				j.Status = StatusCancelled
 				j.CancelledAt = now
 				j.CancelAcknowledged = false
+				q.totalCancelled.Add(1)
 				q.appendJobEventLocked(j, "job.cancelled", "cancelled during crash recovery (unacknowledged by worker)", "", j.Progress, nil)
 			} else {
 				j.Status = StatusPending
@@ -1027,6 +1315,7 @@ func (q *Queue) loadFromDiskLocked() error {
 			j.UpdatedAt = now
 			recovered = true
 			recoveredJobs = append(recoveredJobs, j)
+			q.lastRecoveryCount.Add(1)
 		}
 		q.jobs[j.ID] = j
 		q.order = append(q.order, j.ID)
@@ -1547,12 +1836,38 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
 	}
-	tLock := time.Now()
-	q.mu.Lock()
-	cloned, ticket, cancels, err := q.enqueuePrepareLocked(ctx, job, true)
-	q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
-	q.mu.Unlock()
-	if err != nil {
+	var (
+		cloned  Job
+		ticket  persistTicket
+		cancels []context.CancelCauseFunc
+		err     error
+	)
+	for {
+		tLock := time.Now()
+		q.mu.Lock()
+		cloned, ticket, cancels, err = q.enqueuePrepareLocked(ctx, job, true)
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
+		q.mu.Unlock()
+		if err == nil {
+			break
+		}
+		if errors.Is(err, ErrQueueCapacityExceeded) && q.admissionPolicy == AdmissionBlock {
+			if q.maxPendingProducers > 0 && int(q.waitingProducers.Load()) >= q.maxPendingProducers {
+				return Job{}, ErrProducerBackpressureExceeded
+			}
+			q.waitingProducers.Add(1)
+			select {
+			case <-ctx.Done():
+				q.waitingProducers.Add(-1)
+				return Job{}, ctx.Err()
+			case <-q.capacityCh:
+				q.waitingProducers.Add(-1)
+			}
+			if err := ctx.Err(); err != nil {
+				return Job{}, err
+			}
+			continue
+		}
 		return Job{}, err
 	}
 	if err := q.commitPersistTicket(ticket); err != nil {
@@ -1560,6 +1875,14 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 		q.rollbackEnqueuedJobLocked(cloned.ID, cloned.DedupKey)
 		q.restorePriorSnapshotsLocked(ticket.priorSnapshots)
 		q.mu.Unlock()
+		if errors.Is(err, ErrStorageSyncAmbiguous) || q.storageAmbiguous.Load() {
+			return Job{}, &UncertainCommitError{
+				JobID:          cloned.ID,
+				IdempotencyKey: cloned.IdempotencyKey,
+				DedupKey:       cloned.DedupKey,
+				Cause:          err,
+			}
+		}
 		return Job{}, err
 	}
 	if ticket.deferredPendingID != "" {
@@ -1578,12 +1901,13 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 	}
 	if q.hasObserver.Load() {
 		q.emitEvent(ctx, "queue.job.enqueued", map[string]any{
-			"job_id":   cloned.ID,
-			"job_type": cloned.Type,
-			"queue":    cloned.Queue,
-			"priority": cloned.Priority,
-			"batch_id": cloned.BatchID,
-			"chain_id": cloned.ChainID,
+			"job_id":          cloned.ID,
+			"job_type":        cloned.Type,
+			"queue":           cloned.Queue,
+			"priority":        cloned.Priority,
+			"batch_id":        cloned.BatchID,
+			"chain_id":        cloned.ChainID,
+			"idempotency_key": cloned.IdempotencyKey,
 		})
 	}
 	return cloned, nil
@@ -1599,6 +1923,12 @@ func (q *Queue) restorePriorSnapshotsLocked(priors []Job) {
 }
 
 func (q *Queue) rollbackEnqueuedJobLocked(jobID, dedupKey string) {
+	if existing, ok := q.jobs[jobID]; ok && existing != nil && existing.IdempotencyKey != "" {
+		iKey := idempotencyScopeKey(existing.TenantID, existing.Queue, existing.IdempotencyKey)
+		if q.idempotencyIndex[iKey] == jobID {
+			delete(q.idempotencyIndex, iKey)
+		}
+	}
 	delete(q.jobs, jobID)
 	delete(q.pendingSet, jobID)
 	delete(q.activeSet, jobID)
@@ -1611,6 +1941,7 @@ func (q *Queue) rollbackEnqueuedJobLocked(jobID, dedupKey string) {
 			break
 		}
 	}
+	q.notifyCapacityFreed()
 }
 
 func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
@@ -1621,6 +1952,14 @@ func (q *Queue) enqueueLocked(ctx context.Context, job Job) (Job, error) {
 	if err := q.commitPersistTicket(ticket); err != nil {
 		q.rollbackEnqueuedJobLocked(cloned.ID, cloned.DedupKey)
 		q.restorePriorSnapshotsLocked(ticket.priorSnapshots)
+		if errors.Is(err, ErrStorageSyncAmbiguous) || q.storageAmbiguous.Load() {
+			return Job{}, &UncertainCommitError{
+				JobID:          cloned.ID,
+				IdempotencyKey: cloned.IdempotencyKey,
+				DedupKey:       cloned.DedupKey,
+				Cause:          err,
+			}
+		}
 		return Job{}, err
 	}
 	for _, cancelFn := range cancels {
@@ -1645,11 +1984,22 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 	if queueName == "" {
 		queueName = "default"
 	}
-
+	job.Type = jobType
+	job.Queue = queueName
 	job.TenantID = strings.TrimSpace(job.TenantID)
 	job.ResourceKey = strings.TrimSpace(job.ResourceKey)
 	job.CreatedBy = strings.TrimSpace(job.CreatedBy)
 	job.CorrelationID = strings.TrimSpace(job.CorrelationID)
+	job.IdempotencyKey = strings.TrimSpace(job.IdempotencyKey)
+
+	now := time.Now().UTC()
+	idempotentExisting, err := q.validateJobAdmissionLocked(&job, now)
+	if err != nil {
+		return Job{}, persistTicket{}, nil, err
+	}
+	if idempotentExisting != nil {
+		return idempotentExisting.Clone(), persistTicket{}, nil, nil
+	}
 
 	if job.DedupKey != "" {
 		if existingID, ok := q.dedupActive[job.DedupKey]; ok {
@@ -1660,7 +2010,6 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 		}
 	}
 
-	now := time.Now().UTC()
 	if job.ID == "" {
 		job.ID = newJobID()
 	}
@@ -1700,6 +2049,7 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 					existing.CancelReason = reason
 					existing.CancelAcknowledged = true
 					existing.UpdatedAt = now
+					q.totalCancelled.Add(1)
 					q.syncJobIndexesLocked(existing)
 					q.appendJobEventLocked(existing, "job.cancelled", reason, "", existing.Progress, nil)
 					mutatedJobs = append(mutatedJobs, existing)
@@ -1725,8 +2075,6 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 		return Job{}, persistTicket{}, nil, ErrQueueCapacityExceeded
 	}
 
-	job.Type = jobType
-	job.Queue = queueName
 	job.Status = StatusPending
 	job.Attempts = 0
 	if job.MaxAttempts <= 0 {
@@ -1749,6 +2097,9 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 	}
 	if stored.DedupKey != "" {
 		q.dedupActive[stored.DedupKey] = stored.ID
+	}
+	if stored.IdempotencyKey != "" {
+		q.idempotencyIndex[idempotencyScopeKey(stored.TenantID, stored.Queue, stored.IdempotencyKey)] = stored.ID
 	}
 	q.order = append(q.order, stored.ID)
 	mutatedJobs = append(mutatedJobs, &stored)
@@ -1881,7 +2232,7 @@ func (q *Queue) ProcessNext(ctx context.Context) (bool, error) {
 
 // ProcessNextFromQueues claims and executes the highest-priority due pending job from the specified named queues
 // (or any non-paused queue if queues is empty).
-// Ordering: Priority DESC -> RunAt ASC -> Seq ASC.
+// Ordering: Priority DESC -> RunAt ASC -> Seq ASC (with optional starvation promotion and priority fairness quantum).
 func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -1905,76 +2256,22 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		return false, ErrQueueClosed
 	}
 
-	var runningByQueue map[string]int
-	var runningByTenant map[string]int
-	var activeResources map[string]bool
+	sweptMutated, sweepCancels := q.sweepExpiredLeasesAndPendingLocked(now)
 
-	if len(q.maxConcurrentPerQueue) > 0 || q.maxConcurrentPerTenant > 0 {
-		runningByQueue = make(map[string]int)
-		runningByTenant = make(map[string]int)
-	}
-	activeResources = make(map[string]bool)
-
-	for _, existing := range q.activeSet {
-		if existing == nil {
-			continue
-		}
-		if existing.Status == StatusRunning || existing.Status == StatusCancelling {
-			if runningByQueue != nil {
-				qn := existing.Queue
-				if qn == "" {
-					qn = "default"
-				}
-				runningByQueue[qn]++
-			}
-			if runningByTenant != nil && existing.TenantID != "" {
-				runningByTenant[existing.TenantID]++
-			}
-		}
-		if existing.ResourceKey != "" && (existing.Status == StatusRunning || existing.Status == StatusCancelling || existing.Status == StatusUncertain) {
-			activeResources[resourceScopeKey(existing.TenantID, existing.ResourceKey)] = true
-		}
-	}
-
-	var claimed *Job
-	for _, j := range q.pendingSet {
-		if j == nil || j.Status != StatusPending || now.Before(j.RunAt) {
-			continue
-		}
-		qName := j.Queue
-		if qName == "" {
-			qName = "default"
-		}
-		if len(q.paused) > 0 && q.paused[qName] {
-			continue
-		}
-		if len(allowed) > 0 && !allowed[qName] {
-			continue
-		}
-		if len(q.maxConcurrentPerQueue) > 0 {
-			if limit := q.maxConcurrentPerQueue[qName]; limit > 0 && runningByQueue[qName] >= limit {
-				continue
-			}
-		}
-		if q.maxConcurrentPerTenant > 0 && j.TenantID != "" && runningByTenant[j.TenantID] >= q.maxConcurrentPerTenant {
-			continue
-		}
-		if j.ResourceKey != "" && j.ConflictPolicy != "" && j.ConflictPolicy != ConflictAllow {
-			if activeResources[resourceScopeKey(j.TenantID, j.ResourceKey)] {
-				continue
-			}
-			if j.ConflictPolicy == ConflictSerialize && q.hasEarlierPendingOnResourceLocked(j) {
-				continue
-			}
-		}
-		if claimed == nil || isHigherPriorityCandidate(j, claimed) {
-			claimed = j
-		}
-	}
-
+	claimed := q.selectCandidateJobLocked(now, allowed)
 	if claimed == nil {
+		var sweepTicket persistTicket
+		if len(sweptMutated) > 0 {
+			sweepTicket, _ = q.preparePersistJobsLocked(sweptMutated...)
+		}
 		q.statsMutexHoldNanos.Add(time.Since(tClaimLock).Nanoseconds())
 		q.mu.Unlock()
+		if len(sweptMutated) > 0 {
+			_ = q.commitPersistTicket(sweepTicket)
+		}
+		for _, cfn := range sweepCancels {
+			cfn(ErrLeaseLost)
+		}
 		return false, nil
 	}
 
@@ -1991,6 +2288,14 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		claimed.ResourceEpoch = q.resourceEpochs[claimedResourceScope]
 	}
 	claimed.LeaseToken = newLeaseToken()
+	leaseDur := claimed.LeaseDuration
+	if leaseDur <= 0 {
+		leaseDur = q.leaseDuration
+	}
+	if leaseDur > 0 {
+		claimed.LeaseDuration = leaseDur
+		claimed.LeaseExpiresAt = now.Add(leaseDur)
+	}
 	claimed.UpdatedAt = now
 	claimed.HeartbeatAt = now
 	q.syncJobIndexesLocked(claimed)
@@ -2000,6 +2305,9 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		"resource_epoch": strconv.FormatUint(claimed.ResourceEpoch, 10),
 	})
 	baseHandler := q.handlers[claimed.Type]
+	schemaAllowed := q.isSchemaVersionAllowedLocked(claimed.Type, claimed.PayloadVersion)
+	unknownSchemaPol := q.unknownSchemaPolicy
+	unknownHandlerPol := q.unknownHandlerPolicy
 	var mws []JobMiddleware
 	if len(q.middlewares) > 0 {
 		mws = append([]JobMiddleware(nil), q.middlewares...)
@@ -2009,7 +2317,8 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 	q.activeCancels[claimed.ID] = cancelJobCause
 
 	jobSnapshot := claimed.Clone()
-	claimTicket, claimPrepErr := q.preparePersistJobsLocked(claimed)
+	persistList := append(sweptMutated, claimed)
+	claimTicket, claimPrepErr := q.preparePersistJobsLocked(persistList...)
 	if claimPrepErr != nil {
 		cancelJobCause(nil)
 		delete(q.activeCancels, claimed.ID)
@@ -2028,6 +2337,9 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 	}
 	q.statsMutexHoldNanos.Add(time.Since(tClaimLock).Nanoseconds())
 	q.mu.Unlock()
+	for _, cfn := range sweepCancels {
+		cfn(ErrLeaseLost)
+	}
 	if claimCommitErr := q.commitPersistTicket(claimTicket); claimCommitErr != nil {
 		cancelJobCause(nil)
 		q.mu.Lock()
@@ -2047,10 +2359,32 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		return false, claimCommitErr
 	}
 
+	q.inFlightHandlers.Add(1)
+	defer q.inFlightHandlers.Add(-1)
+
 	var execErr error
 	var jobCause error
-	if baseHandler == nil {
-		execErr = fmt.Errorf("%w: %s", ErrUnknownJobType, jobSnapshot.Type)
+	if !schemaAllowed {
+		verErr := fmt.Errorf("%w: job %s type %q payload version %d", ErrUnsupportedPayloadVersion, jobSnapshot.ID, jobSnapshot.Type, jobSnapshot.PayloadVersion)
+		switch unknownSchemaPol {
+		case UnknownSchemaDefer:
+			execErr = RetryAfterError(verErr, q.retryBackoff)
+		case UnknownSchemaRetry:
+			execErr = verErr
+		default:
+			execErr = PermanentError(verErr)
+		}
+		cancelJobCause(nil)
+	} else if baseHandler == nil {
+		unkErr := fmt.Errorf("%w: %s", ErrUnknownJobType, jobSnapshot.Type)
+		switch unknownHandlerPol {
+		case UnknownHandlerDefer:
+			execErr = RetryAfterError(unkErr, q.retryBackoff)
+		case UnknownHandlerRetry:
+			execErr = unkErr
+		default:
+			execErr = PermanentError(unkErr)
+		}
 		cancelJobCause(nil)
 	} else {
 		wrapped := baseHandler
@@ -2091,7 +2425,17 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 
 	tFinishLock := time.Now()
 	q.mu.Lock()
+	_, wasStillTracked := q.activeCancels[jobSnapshot.ID]
 	delete(q.activeCancels, jobSnapshot.ID)
+	if !wasStillTracked {
+		// This handler's lease was reaped or Shutdown timed out while it was still running.
+		if q.uncooperativeHandlers.Load() > 0 {
+			q.uncooperativeHandlers.Add(-1)
+		}
+		q.statsMutexHoldNanos.Add(time.Since(tFinishLock).Nanoseconds())
+		q.mu.Unlock()
+		return true, nil
+	}
 	current, exists := q.jobs[jobSnapshot.ID]
 	if !exists {
 		q.statsMutexHoldNanos.Add(time.Since(tFinishLock).Nanoseconds())
@@ -2115,6 +2459,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 	}
 	current.UpdatedAt = finishTime
 	current.LeaseToken = ""
+	current.LeaseExpiresAt = time.Time{}
 
 	var chainCancels []context.CancelCauseFunc
 	wasCancelling := current.Status == StatusCancelling || errors.Is(jobCause, ErrJobCancelled) || errors.Is(execErr, ErrJobCancelled)
@@ -2126,6 +2471,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 			errMsg = execErr.Error()
 		}
 		current.LastError = errMsg
+		q.recordAttemptHistoryLocked(current, jobSnapshot.Attempts, jobSnapshot.LeaseEpoch, now, finishTime, "uncertain", errMsg)
 		q.syncJobIndexesLocked(current)
 		q.appendJobEventLocked(current, "job.uncertain", "Job halted with uncertain external effect outcome: "+errMsg, "", current.Progress, nil)
 		if hasObs {
@@ -2147,6 +2493,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		current.LastError = ""
 		current.CompletedAt = finishTime
 		current.CancelAcknowledged = false
+		q.recordAttemptHistoryLocked(current, jobSnapshot.Attempts, jobSnapshot.LeaseEpoch, now, finishTime, "completed", "")
 		q.syncJobIndexesLocked(current)
 		q.totalProcessed.Add(1)
 		if wasCancelling {
@@ -2199,6 +2546,8 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		if current.CancelReason == "" && execErr != nil {
 			current.CancelReason = execErr.Error()
 		}
+		q.totalCancelled.Add(1)
+		q.recordAttemptHistoryLocked(current, jobSnapshot.Attempts, jobSnapshot.LeaseEpoch, now, finishTime, "cancelled", current.CancelReason)
 		q.syncJobIndexesLocked(current)
 		q.appendJobEventLocked(current, "job.cancelled", "Job cancelled and worker exited cleanly", "", current.Progress, map[string]string{
 			"reason": current.CancelReason,
@@ -2222,15 +2571,32 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 	} else {
 		var retryAfter *retryAfterError
 		var permErr *permanentError
-		isPerm := errors.As(execErr, &permErr) || errors.Is(execErr, ErrUnknownJobType)
+		isPerm := errors.As(execErr, &permErr)
+		expired := !current.ExpiresAt.IsZero() && !finishTime.Before(current.ExpiresAt)
 
-		if errors.As(execErr, &retryAfter) {
+		if expired {
+			current.Status = StatusExpired
+			current.ExpiredAt = finishTime
+			current.LastError = execErr.Error()
+			q.totalExpired.Add(1)
+			q.recordAttemptHistoryLocked(current, jobSnapshot.Attempts, jobSnapshot.LeaseEpoch, now, finishTime, "expired", execErr.Error())
+			q.syncJobIndexesLocked(current)
+			q.appendJobEventLocked(current, "job.expired", "Job expired before retry could be scheduled: "+execErr.Error(), "", current.Progress, nil)
+			outcomeEvent = "queue.job.expired"
+			if current.ChainID != "" {
+				chainFailedID = current.ChainID
+			}
+			if current.BatchID != "" {
+				batchCallbackFn = q.recordBatchJobOutcomeLocked(ctx, current.BatchID, current.Clone(), false)
+			}
+		} else if errors.As(execErr, &retryAfter) {
 			if retryAfter.deferAttempt && current.Attempts > 0 {
 				current.Attempts--
 			}
 			current.Status = StatusPending
 			current.LastError = retryAfter.Error()
 			current.RunAt = finishTime.Add(retryAfter.delay)
+			q.recordAttemptHistoryLocked(current, jobSnapshot.Attempts, jobSnapshot.LeaseEpoch, now, finishTime, "deferred", retryAfter.Error())
 			q.syncJobIndexesLocked(current)
 			q.totalRetried.Add(1)
 			q.appendJobEventLocked(current, "job.retried", retryAfter.Error(), "", current.Progress, nil)
@@ -2240,6 +2606,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 			current.LastError = execErr.Error()
 			backoff := q.computeBackoff(current.Attempts)
 			current.RunAt = finishTime.Add(backoff)
+			q.recordAttemptHistoryLocked(current, jobSnapshot.Attempts, jobSnapshot.LeaseEpoch, now, finishTime, "retried", execErr.Error())
 			q.syncJobIndexesLocked(current)
 			q.totalRetried.Add(1)
 			q.appendJobEventLocked(current, "job.retried", execErr.Error(), "", current.Progress, nil)
@@ -2247,6 +2614,7 @@ func (q *Queue) ProcessNextFromQueues(ctx context.Context, queues ...string) (bo
 		} else {
 			current.Status = StatusFailed
 			current.LastError = execErr.Error()
+			q.recordAttemptHistoryLocked(current, jobSnapshot.Attempts, jobSnapshot.LeaseEpoch, now, finishTime, "failed", execErr.Error())
 			q.syncJobIndexesLocked(current)
 			q.totalFailed.Add(1)
 			q.appendJobEventLocked(current, "job.failed", execErr.Error(), "", current.Progress, nil)
@@ -2322,20 +2690,30 @@ func (q *Queue) computeBackoff(attempt int) time.Duration {
 	if attempt < 1 {
 		attempt = 1
 	}
+	var base time.Duration
 	if !q.exponentialBackoff {
-		return q.retryBackoff * time.Duration(attempt)
+		base = q.retryBackoff * time.Duration(attempt)
+	} else {
+		shift := attempt - 1
+		if shift > 10 {
+			shift = 10
+		}
+		base = q.retryBackoff * time.Duration(1<<shift)
 	}
-	shift := attempt - 1
-	if shift > 10 {
-		shift = 10
+	if q.maxBackoff > 0 && base > q.maxBackoff {
+		base = q.maxBackoff
 	}
-	base := q.retryBackoff * time.Duration(1<<shift)
-	var b [4]byte
-	_, _ = rand.Read(b[:])
-	jitterMax := int64(base) / 4
-	if jitterMax > 0 {
-		jitter := int64(binary.LittleEndian.Uint32(b[:])) % jitterMax
-		base += time.Duration(jitter)
+	if q.jitterFraction > 0 && base > 0 {
+		var b [4]byte
+		_, _ = rand.Read(b[:])
+		jitterMax := int64(float64(base) * q.jitterFraction)
+		if jitterMax > 0 {
+			jitter := int64(binary.LittleEndian.Uint32(b[:])) % jitterMax
+			base += time.Duration(jitter)
+			if q.maxBackoff > 0 && base > q.maxBackoff {
+				base = q.maxBackoff
+			}
+		}
 	}
 	return base
 }
@@ -2360,6 +2738,7 @@ func (q *Queue) StartWorkers(ctx context.Context, n int) {
 		return
 	}
 	q.workersRunning = true
+	q.configuredWorkers = n
 	q.stopCh = make(chan struct{})
 	stopCh := q.stopCh
 	poll := q.pollInterval
@@ -2379,6 +2758,13 @@ func (q *Queue) StartWorkers(ctx context.Context, n int) {
 					return
 				case <-q.wakeCh:
 					for {
+						select {
+						case <-stopCh:
+							return
+						case <-ctx.Done():
+							return
+						default:
+						}
 						ran, err := q.ProcessNext(ctx)
 						if err != nil || !ran {
 							break
@@ -2386,6 +2772,13 @@ func (q *Queue) StartWorkers(ctx context.Context, n int) {
 					}
 				case <-ticker.C:
 					for {
+						select {
+						case <-stopCh:
+							return
+						case <-ctx.Done():
+							return
+						default:
+						}
 						ran, err := q.ProcessNext(ctx)
 						if err != nil || !ran {
 							break
@@ -2397,23 +2790,42 @@ func (q *Queue) StartWorkers(ctx context.Context, n int) {
 	}
 }
 
-// Shutdown stops background workers, compacts any uncompacted WAL mutations into a clean snapshot,
-// releases the advisory writer lock, and waits for in-flight jobs to finish until ctx expires.
+// Shutdown stops background workers, applies configured in-flight cancellation, compacts uncompacted
+// WAL mutations when all workers exit cleanly, releases the advisory writer lock, and waits for
+// in-flight jobs to finish until ctx expires. If ctx expires while uncooperative handlers remain
+// running, Shutdown closes storage without compacting over active WAL state and returns an error
+// wrapping both ctx.Err() and ErrUncooperativeHandlers.
 func (q *Queue) Shutdown(ctx context.Context) error {
 	q.mu.Lock()
+	q.closed = true
+	q.notifyCapacityFreed()
+	var shutdownCancels []context.CancelCauseFunc
+	if q.shutdownCancelInFlight {
+		for _, cfn := range q.activeCancels {
+			if cfn != nil {
+				shutdownCancels = append(shutdownCancels, cfn)
+			}
+		}
+	}
 	if !q.workersRunning {
-		q.closed = true
-		if q.storagePath != "" && !q.storageAmbiguous.Load() && !q.legacyFullSnapshot && !q.disableAutoCompaction && q.walRecordsSinceCompact > 0 {
+		inFlight := int(q.inFlightHandlers.Load())
+		if inFlight == 0 && q.storagePath != "" && !q.storageAmbiguous.Load() && !q.legacyFullSnapshot && !q.disableAutoCompaction && q.walRecordsSinceCompact > 0 {
 			_ = q.compactSnapshotLocked()
 		}
 		q.mu.Unlock()
+		for _, cfn := range shutdownCancels {
+			cfn(ErrQueueClosed)
+		}
 		q.closeStorageFile()
 		return nil
 	}
 	q.workersRunning = false
-	q.closed = true
 	close(q.stopCh)
 	q.mu.Unlock()
+
+	for _, cfn := range shutdownCancels {
+		cfn(ErrQueueClosed)
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -2422,6 +2834,36 @@ func (q *Queue) Shutdown(ctx context.Context) error {
 	}()
 	select {
 	case <-ctx.Done():
+		q.mu.Lock()
+		var remainingCancels []context.CancelCauseFunc
+		uncoop := 0
+		for jobID, cfn := range q.activeCancels {
+			if cfn != nil {
+				remainingCancels = append(remainingCancels, cfn)
+			}
+			delete(q.activeCancels, jobID)
+			uncoop++
+		}
+		if uncoop > 0 {
+			q.uncooperativeHandlers.Add(int64(uncoop))
+		}
+		inFlight := int(q.inFlightHandlers.Load())
+		if inFlight > uncoop {
+			uncoop = inFlight
+		}
+		q.mu.Unlock()
+		for _, cfn := range remainingCancels {
+			cfn(ErrQueueClosed)
+		}
+		// Always close storage and release the writer flock on shutdown deadline expiry,
+		// without compacting so that in-flight running jobs remain recoverable on restart.
+		q.closeStorageFile()
+		if uncoop > 0 {
+			return &ShutdownTimeoutError{
+				Cause:                 ctx.Err(),
+				UncooperativeHandlers: uncoop,
+			}
+		}
 		return ctx.Err()
 	case <-done:
 		q.mu.Lock()
@@ -2870,7 +3312,8 @@ func (q *Queue) DeadLetters() []Job {
 	return q.List(StatusFailed)
 }
 
-// RetryJob resets a Failed or Cancelled job back to StatusPending with 0 attempts so workers re-process it.
+// RetryJob resets a Failed, Cancelled, or Expired job back to StatusPending with 0 attempts so workers re-process it,
+// while preserving prior AttemptHistory and incrementing ReplayCount.
 func (q *Queue) RetryJob(ctx context.Context, jobID string) (Job, error) {
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
@@ -2881,23 +3324,33 @@ func (q *Queue) RetryJob(ctx context.Context, jobID string) (Job, error) {
 		q.mu.Unlock()
 		return Job{}, ErrJobNotFound
 	}
-	if j.Status != StatusFailed && j.Status != StatusCancelled {
+	if j.Status != StatusFailed && j.Status != StatusCancelled && j.Status != StatusExpired {
 		q.mu.Unlock()
-		return Job{}, fmt.Errorf("queue: job %q is in status %q (only failed or cancelled jobs can be retried)", jobID, j.Status)
+		return Job{}, fmt.Errorf("queue: job %q is in status %q (only failed, cancelled, or expired jobs can be retried)", jobID, j.Status)
 	}
 	now := time.Now().UTC()
+	if len(j.AttemptHistory) == 0 && j.Attempts > 0 {
+		q.recordAttemptHistoryLocked(j, j.Attempts, j.LeaseEpoch, j.CreatedAt, j.UpdatedAt, string(j.Status), j.LastError)
+	}
 	j.Status = StatusPending
 	j.Attempts = 0
+	j.ReplayCount++
 	j.LastError = ""
 	j.CancelRequestedAt = time.Time{}
 	j.CancelledAt = time.Time{}
 	j.CancelReason = ""
 	j.CancelAcknowledged = false
+	j.ExpiredAt = time.Time{}
+	if !j.ExpiresAt.IsZero() && !now.Before(j.ExpiresAt) {
+		j.ExpiresAt = time.Time{}
+	}
 	j.RunAt = now
 	j.UpdatedAt = now
 	j.Seq = q.seq.Add(1)
 	q.syncJobIndexesLocked(j)
-	q.appendJobEventLocked(j, "job.replayed", "Job re-queued for execution", "", j.Progress, nil)
+	q.appendJobEventLocked(j, "job.replayed", "Job re-queued for execution", "", j.Progress, map[string]string{
+		"replay_count": strconv.Itoa(j.ReplayCount),
+	})
 	ticket, _ := q.preparePersistJobsLocked(j)
 	cloned := j.Clone()
 	q.mu.Unlock()
@@ -2908,8 +3361,9 @@ func (q *Queue) RetryJob(ctx context.Context, jobID string) (Job, error) {
 	}
 
 	q.emitEvent(ctx, "queue.job.replayed", map[string]any{
-		"job_id":   cloned.ID,
-		"job_type": cloned.Type,
+		"job_id":       cloned.ID,
+		"job_type":     cloned.Type,
+		"replay_count": cloned.ReplayCount,
 	})
 	return cloned, nil
 }
@@ -2926,8 +3380,12 @@ func (q *Queue) RetryAllFailed(ctx context.Context) (int, error) {
 	for _, id := range q.order {
 		j := q.jobs[id]
 		if j != nil && j.Status == StatusFailed {
+			if len(j.AttemptHistory) == 0 && j.Attempts > 0 {
+				q.recordAttemptHistoryLocked(j, j.Attempts, j.LeaseEpoch, j.CreatedAt, j.UpdatedAt, string(j.Status), j.LastError)
+			}
 			j.Status = StatusPending
 			j.Attempts = 0
+			j.ReplayCount++
 			j.LastError = ""
 			j.RunAt = now
 			j.UpdatedAt = now
@@ -2990,6 +3448,7 @@ func (q *Queue) CancelJobWithReason(ctx context.Context, jobID, reason string) e
 		j.CancelReason = reason
 		j.CancelAcknowledged = true
 		j.UpdatedAt = now
+		q.totalCancelled.Add(1)
 		q.syncJobIndexesLocked(j)
 		q.appendJobEventLocked(j, "job.cancelled", reason, "", j.Progress, map[string]string{"reason": reason})
 		ticket, _ := q.preparePersistJobsLocked(j)
@@ -3052,6 +3511,15 @@ func (q *Queue) PurgeCompleted(ctx context.Context, olderThan time.Duration) (in
 			continue
 		}
 		if j.Status == StatusCompleted && (olderThan <= 0 || !j.CompletedAt.After(cutoff)) {
+			if j.IdempotencyKey != "" {
+				iKey := idempotencyScopeKey(j.TenantID, j.Queue, j.IdempotencyKey)
+				if q.idempotencyIndex[iKey] == id {
+					delete(q.idempotencyIndex, iKey)
+				}
+			}
+			if j.DedupKey != "" && q.dedupActive[j.DedupKey] == id {
+				delete(q.dedupActive, j.DedupKey)
+			}
 			delete(q.jobs, id)
 			delete(q.activeSet, id)
 			delete(q.pendingSet, id)
@@ -3078,10 +3546,22 @@ func (q *Queue) Stats() QueueStats {
 	now := time.Now().UTC()
 	q.mu.Lock()
 	st := QueueStats{
-		Queues:         make(map[string]int),
-		TotalProcessed: q.totalProcessed.Load(),
-		TotalFailed:    q.totalFailed.Load(),
-		TotalRetried:   q.totalRetried.Load(),
+		Queues:               make(map[string]int),
+		ConfiguredWorkers:    q.configuredWorkers,
+		ActiveWorkers:        int(q.inFlightHandlers.Load()),
+		UncooperativeWorkers: int(q.uncooperativeHandlers.Load()),
+		WaitingProducers:     int(q.waitingProducers.Load()),
+		TotalProcessed:       q.totalProcessed.Load(),
+		TotalFailed:          q.totalFailed.Load(),
+		TotalRetried:         q.totalRetried.Load(),
+		TotalCancelled:       q.totalCancelled.Load(),
+		TotalExpired:         q.totalExpired.Load(),
+		TotalLeaseExpiries:   q.totalLeaseExpiries.Load(),
+		LastRecoveryCount:    q.lastRecoveryCount.Load(),
+		StorageAmbiguous:     q.storageAmbiguous.Load(),
+		StorageHealthy:       !q.storageAmbiguous.Load(),
+		ObserverPanics:       q.statsObserverPanics.Load(),
+		ObserverDrops:        q.statsObserverDrops.Load(),
 	}
 	for _, j := range q.jobs {
 		if j == nil {
@@ -3094,15 +3574,31 @@ func (q *Queue) Stats() QueueStats {
 				qName = "default"
 			}
 			st.Queues[qName]++
+			if !j.CreatedAt.IsZero() {
+				if age := now.Sub(j.CreatedAt); age > st.OldestPendingAge {
+					st.OldestPendingAge = age
+				}
+			}
 			if now.Before(j.RunAt) {
 				st.Scheduled++
 			} else {
 				st.Pending++
+				if !j.RunAt.IsZero() {
+					if lag := now.Sub(j.RunAt); lag > st.MaxScheduleLag {
+						st.MaxScheduleLag = lag
+					}
+				}
 			}
 		case StatusRunning:
 			st.Running++
+			if !j.LeaseExpiresAt.IsZero() && !now.Before(j.LeaseExpiresAt) {
+				st.ExpiredLeasesPending++
+			}
 		case StatusCancelling:
 			st.Cancelling++
+			if !j.LeaseExpiresAt.IsZero() && !now.Before(j.LeaseExpiresAt) {
+				st.ExpiredLeasesPending++
+			}
 		case StatusUncertain:
 			st.Uncertain++
 		case StatusCompleted:
@@ -3111,28 +3607,41 @@ func (q *Queue) Stats() QueueStats {
 			st.Failed++
 		case StatusCancelled:
 			st.Cancelled++
+		case StatusExpired:
+			st.Expired++
 		}
 	}
 	for qn := range q.paused {
 		st.PausedQueues = append(st.PausedQueues, qn)
 	}
 	sort.Strings(st.PausedQueues)
+	storagePath := q.storagePath
 	q.mu.Unlock()
+	if storagePath != "" {
+		if info, err := os.Stat(storagePath); err == nil {
+			st.StorageBytes = info.Size()
+		}
+	}
 	return st
 }
 
 // ============================================================================
-// Cron Schedule Parser & Periodic Task Scheduler
+// Cron Schedule Parser & Periodic Task Scheduler (Backward-Compatible Helper)
+// Note: Dedicated full-featured scheduling (one-time, fixed-rate, fixed-delay,
+// IANA time zones, DST policies, misfire recovery, cooperative replacement,
+// and durable state recovery) lives in rawgo.local/primitives/scheduler.
 // ============================================================================
 
 // CronSchedule represents a parsed 5-field POSIX cron schedule (minute hour dom month dow).
 type CronSchedule struct {
-	expr    string
-	minutes [60]bool
-	hours   [24]bool
-	dom     [32]bool
-	months  [13]bool
-	dow     [7]bool
+	expr          string
+	minutes       [60]bool
+	hours         [24]bool
+	dom           [32]bool
+	domRestricted bool
+	months        [13]bool
+	dow           [7]bool
+	dowRestricted bool
 }
 
 // ParseCron parses a standard 5-field cron expression ("min hour dom month dow")
@@ -3152,11 +3661,35 @@ func ParseCron(expr string) (*CronSchedule, error) {
 	if err := parseCronField(fields[2], 1, 31, cs.dom[:], false); err != nil {
 		return nil, fmt.Errorf("queue: cron dom field: %w", err)
 	}
+	cs.domRestricted = fields[2] != "*"
 	if err := parseCronField(fields[3], 1, 12, cs.months[:], false); err != nil {
 		return nil, fmt.Errorf("queue: cron month field: %w", err)
 	}
 	if err := parseCronField(fields[4], 0, 7, cs.dow[:], true); err != nil {
 		return nil, fmt.Errorf("queue: cron dow field: %w", err)
+	}
+	cs.dowRestricted = fields[4] != "*"
+
+	if cs.domRestricted {
+		maxDays := [13]int{0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+		satisfiable := false
+		for m := 1; m <= 12; m++ {
+			if !cs.months[m] {
+				continue
+			}
+			for d := 1; d <= maxDays[m]; d++ {
+				if cs.dom[d] {
+					satisfiable = true
+					break
+				}
+			}
+			if satisfiable {
+				break
+			}
+		}
+		if !satisfiable {
+			return nil, fmt.Errorf("queue: cron expression %q specifies an impossible calendar date", expr)
+		}
 	}
 	return cs, nil
 }
@@ -3226,13 +3759,23 @@ func parseCronField(field string, minVal, maxVal int, target []bool, isDOW bool)
 // Next returns the earliest UTC time strictly after `after` (at minute granularity) matching the cron schedule.
 func (cs *CronSchedule) Next(after time.Time) time.Time {
 	t := after.UTC().Truncate(time.Minute).Add(time.Minute)
-	limit := t.AddDate(5, 0, 0)
+	limit := t.AddDate(8, 0, 0)
 	for t.Before(limit) {
 		if !cs.months[int(t.Month())] {
 			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 			continue
 		}
-		if !cs.dom[t.Day()] || !cs.dow[int(t.Weekday())] {
+		var dayMatches bool
+		if cs.domRestricted && cs.dowRestricted {
+			dayMatches = cs.dom[t.Day()] || cs.dow[int(t.Weekday())]
+		} else if cs.domRestricted {
+			dayMatches = cs.dom[t.Day()]
+		} else if cs.dowRestricted {
+			dayMatches = cs.dow[int(t.Weekday())]
+		} else {
+			dayMatches = true
+		}
+		if !dayMatches {
 			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, time.UTC)
 			continue
 		}
@@ -3275,7 +3818,7 @@ type TaskStats struct {
 type taskState struct {
 	def            ScheduledTask
 	cronSched      *CronSchedule
-	running        atomic.Bool
+	activeRuns     atomic.Int32
 	mu             sync.Mutex
 	nextRun        time.Time
 	lastRun        time.Time
@@ -3289,6 +3832,9 @@ func (ts *taskState) computeNextRun(from time.Time) time.Time {
 	var base time.Time
 	if ts.cronSched != nil {
 		base = ts.cronSched.Next(from)
+		if base.IsZero() {
+			return time.Time{}
+		}
 	} else {
 		base = from.Add(ts.def.Interval)
 	}
@@ -3359,7 +3905,7 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time, async bool) {
 
 	for _, st := range states {
 		st.mu.Lock()
-		due := !now.Before(st.nextRun)
+		due := !st.nextRun.IsZero() && !now.Before(st.nextRun)
 		if due {
 			st.nextRun = st.computeNextRun(now)
 		}
@@ -3369,18 +3915,18 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time, async bool) {
 		}
 
 		if st.def.SkipIfRunning {
-			if !st.running.CompareAndSwap(false, true) {
+			if !st.activeRuns.CompareAndSwap(0, 1) {
 				st.mu.Lock()
 				st.skippedOverlap++
 				st.mu.Unlock()
 				continue
 			}
 		} else {
-			st.running.Store(true)
+			st.activeRuns.Add(1)
 		}
 
 		runFn := func(ts *taskState) {
-			defer ts.running.Store(false)
+			defer ts.activeRuns.Add(-1)
 			defer s.wg.Done()
 			tctx, cancel := context.WithTimeout(ctx, ts.def.Timeout)
 			err := invokeTaskSafe(tctx, ts.def.Fn)

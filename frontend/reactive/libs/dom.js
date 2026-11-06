@@ -4,11 +4,11 @@
 // resources/assets/js/reactive/libs/dom.js
 
 /**
- * rawnodelivedom – high‑performance DOM morphing with state‑safe updates,
+ * rawgolivedom – high‑performance DOM morphing with state‑safe updates,
  * keyed diffing, and rich lifecycle hooks. UMD build (no deps).
  *
  * API:
- *   const morph = rawnodelivedom(fromNode, toNodeOrHtml, options?)
+ *   const morph = rawgolivedom(fromNode, toNodeOrHtml, options?)
  *
  * Options (all optional):
  *   - childrenOnly?: boolean                        (default: false)
@@ -33,13 +33,13 @@
  *   - onNodeDiscarded?: (node) => void
  *
  * Exposed helpers:
- *   rawnodelivedom.toElement(html)
- *   rawnodelivedom.utils: { toElement, isEqualNodeShallow, getNodeKeyDefault }
- *   rawnodelivedom.version
+ *   rawgolivedom.toElement(html)
+ *   rawgolivedom.utils: { toElement, isEqualNodeShallow, getNodeKeyDefault }
+ *   rawgolivedom.version
  */
 
 // (function (global, factory) {
-//     typeof exports === "object" && typeof module !== "undefined" ? (module.exports = factory()) : typeof define === "function" && define.amd ? define(factory) : ((global = global || self), (global.rawnodelivedom = factory()));
+//     typeof exports === "object" && typeof module !== "undefined" ? (module.exports = factory()) : typeof define === "function" && define.amd ? define(factory) : ((global = global || self), (global.rawgolivedom = factory()));
 // })(this, function () {
 //     "use strict";
 "use strict";

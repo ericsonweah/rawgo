@@ -1,67 +1,109 @@
-# `rawgo.local/primitives/queue` (`rawgo-queue` & `rawgo-jobs` — `v0.2.0`)
+# `rawgo-queue` (`rawgo.local/primitives/queue`)
 
-Standalone, 100% zero-dependency background job queue, priority/delayed dispatcher, compile-time generic job engine (`rawgo-jobs`), sequential chain & fan-out/fan-in batch orchestrator, fenced operational execution & external-effect reconciliation engine, Dead-Letter Queue (`DLQ`) control plane, and cron/interval task scheduler primitive for Go.
+`rawgo-queue` is RawGo's self-contained, zero-third-party-dependency background job queue, pull-based reservation engine, workflow orchestrator, and periodic cron scheduler. It uses only the Go standard library and imports zero sibling RawGo primitives or MVC packages.
 
-## Progressive Developer Experience: Ordinary Jobs First, Advanced Fencing When Needed
+---
 
-Developers consuming `rawgo.local/primitives/queue` for ordinary background work (email/invoice generation, CSV imports, report generation, webhooks) use the straightforward core path (`New`, `Register`, `Enqueue`, `ProcessNext`, `RecordStep`, `ReportProgress`, `CancelJobWithReason`, `Shutdown`) without needing to configure resource epochs, external-effect markers, or uncertain-job reconcilers.
+## 1. Delivery Guarantees & Operational Contract Table
 
-When a workflow performs **irreversible external side effects** (such as switching a live production symlink, mutating DNS, or charging an external gateway without native idempotency), it opts into `ResourceKey` + `ConflictPolicy`, `VerifyLease(ctx)`, `BeginExternalEffect`, `CompleteExternalEffect`, and `RegisterReconciler` + `ReconcileUncertainJobs`.
+In durable mode (`Options.StoragePath != ""`), `rawgo-queue` provides an **at-least-once processing-attempt contract** for every accepted job until durable acknowledgement (`Ack` or `HandlerFunc` returning `nil` with no uncompleted external effects) or a documented terminal policy (`StatusFailed`, `StatusCancelled`, `StatusExpired`, or reconciled `StatusUncertain`).
 
-See [`example_test.go`](./example_test.go) for compiled, executed examples of both tiers:
-- `ExampleNew_ordinaryBackgroundWorkflow`: ordinary background job execution with step checkpoints, progress reporting, bounded timeout/cancellation, and explicit shutdown cleanup.
-- `ExampleBeginExternalEffect`: resource conflict rejection (`ErrConflictingJob`), lease verification (`VerifyLease`), and durable external-effect tracking (`BeginExternalEffect` -> `CompleteExternalEffect`).
+| Lifecycle Boundary | Durable Contract (`StoragePath != ""`) | Volatile Contract (`StoragePath == ""`) |
+|---|---|---|
+| **Acceptance (`Enqueue`, `EnqueueBatch`)** | Returns success only after the WAL `upsert` frame (with IEEE CRC32 checksum) has been written to the OS file and `File.Sync()` (`fsync`) has succeeded. Jobs are held out of `pendingSet` until `fsync` returns. | Stored in memory immediately under `q.mu`. Lost on process exit. |
+| **Uncertain Commit Boundary** | If a WAL frame reaches the OS file and `File.Sync()` fails ambiguously, `Enqueue` returns `*UncertainCommitError` wrapping `ErrStorageSyncAmbiguous` (`IsCommitUncertain(err) == true`) and marks the writer fail-closed until reopened. Producers can safely retry with the same `IdempotencyKey` or inspect `LookupByIdempotencyKey`. | N/A (`IsDefiniteRejection(err) == true` for all volatile rejections). |
+| **Producer Idempotency (`IdempotencyKey`)** | Scoped to `(TenantID, Queue, IdempotencyKey)` and persisted in the WAL across completion, compaction, and restarts for `IdempotencyWindow` (default `24h`). Re-submitting the same key with an identical `(Type, PayloadVersion, Payload, Data)` SHA-256 fingerprint returns the existing `Job` idempotently; conflicting payloads fail with `ErrIdempotencyConflict`. | Enforced in memory for `IdempotencyWindow`. |
+| **Active Deduplication (`DedupKey`)** | Rejects duplicate submissions with `ErrDuplicateJob` only while the existing job is active (`pending`, `running`, `cancelling`, `uncertain`); cleared upon terminal transition. | Same as durable mode, in memory. |
+| **Reservation (`Reserve`, `ProcessNext`)** | Atomically transitions the job to `StatusRunning`, increments `Attempts` and monotonic `LeaseEpoch` (plus `ResourceEpoch` when `ResourceKey != ""`), assigns a cryptographic `LeaseToken` and `LeaseExpiresAt`, and `fsync`s the claim to the WAL before returning the `Reservation` or invoking the handler. | Same atomic transition in memory. |
+| **Lease Renewal (`RenewLease`)** | Verifies `(JobID, LeaseEpoch, LeaseToken)` and that `LeaseExpiresAt` has not elapsed, advances `LeaseExpiresAt` and `HeartbeatAt`, and `fsync`s to the WAL. Rejects stale or superseded receipts with `ErrLeaseLost`, or `ErrJobCancelled` if cancellation was requested. | Same verification and update in memory. |
+| **Acknowledgement (`Ack` / `nil` return)** | Verifies active `AttemptReceipt` (`LeaseEpoch`, `LeaseToken`, `LeaseExpiresAt`), rejects if any `ExternalEffectRecord` is still `EffectInFlight` (`ErrUncertainOutcome`), transitions to `StatusCompleted`, records `JobAttemptRecord` in `AttemptHistory`, and `fsync`s completion to the WAL. Duplicate `Ack` for the same completed `LeaseEpoch` is idempotent (`AlreadyCompleted: true`); stale `Ack` returns `ErrLeaseLost`. | Same transition in memory. |
+| **Negative Ack / Failure (`Nack` / handler error)** | Verifies active lease receipt. Evaluates expiration (`ExpiresAt` -> `StatusExpired`), cooperative cancellation (`StatusCancelling` -> `StatusCancelled`), `PermanentError` / `NackOptions.Permanent` or `Attempts >= MaxAttempts` (-> `StatusFailed` DLQ), `RetryAfterError` / `DeferAttempt`, or exponential backoff with cryptographic jitter (-> `StatusPending` with updated `RunAt`). Persists via `fsync`. | Same transition in memory. |
+| **External Side-Effect Crash Gap** | A worker may perform an external side effect and crash before `Ack`. Handlers must either be idempotent or bracket non-idempotent side effects with `BeginExternalEffect` and `CompleteExternalEffect`. If a crash or lease expiry occurs while an effect is `EffectInFlight`, recovery moves the job to `StatusUncertain` (never blindly re-executing) until `ReconcileUncertainJobs` resolves it. | `EffectInFlight` transitions to `StatusUncertain` on lease expiry. |
+| **Cancellation (`CancelJobWithReason`)** | `StatusPending` jobs transition immediately and durably to `StatusCancelled`. `StatusRunning` jobs transition durably to `StatusCancelling` and cancel the in-process handler context with `ErrJobCancelled`. If the handler finishes work before observing cancellation, `StatusCompleted` (`CancelAcknowledged: false`) wins honestly. | Same state machine in memory. |
+| **Expiry (`ExpiresAt`, `WithTTL`)** | Enqueue with past `ExpiresAt` fails immediately with `ErrJobExpired`. Pending jobs past `ExpiresAt` or failed attempts finishing at/after `ExpiresAt` transition durably to `StatusExpired`. | Same transition in memory. |
+| **Ordering & Fairness** | Ready jobs (`RunAt <= now`) in non-paused queues are claimed by `Priority DESC -> RunAt ASC -> Seq ASC`. Concurrent workers, retries, and delayed jobs mean global FIFO is not claimed. Optional `PriorityFairnessQuantum` and `MaxStarvationWait` prevent high-priority floods from starving lower priorities. | Same ordering in memory. |
+| **Restart Recovery (`New`)** | Replays latest compacted snapshot + subsequent WAL frames, verifying IEEE CRC32 checksums. Reconstructs `resourceEpochs` and `idempotencyIndex`. Interrupted `StatusRunning` jobs without `EffectInFlight` reset to `StatusPending`; interrupted `StatusCancelling` jobs become `StatusCancelled`; jobs with `EffectInFlight` become `StatusUncertain`. | None (volatile). |
 
-## 5 Architectural Pillars
+---
 
-1. **Pillar 1 — Priority & Delayed Scheduling, Named Multi-Queues, Pause/Resume & Permanent/Deferred Errors**:
-   - Priority levels (`PriorityCritical = 20`, `PriorityHigh = 10`, `PriorityDefault = 0`, `PriorityLow = -10`) with deterministic `(Priority DESC, RunAt ASC, Seq ASC)` claiming over an `O(1)` active `pendingSet` and `activeSet`.
-   - Named multi-queues (`Job.Queue`, `ProcessNextFromQueues(ctx, "critical", "default")`), per-queue and per-tenant concurrency budgets (`Options.MaxConcurrentPerQueue`, `Options.MaxConcurrentPerTenant`), and live queue control (`PauseQueue`, `ResumeQueue`).
-   - Exponential backoff with cryptographic jitter (`Options.ExponentialBackoff`), `PermanentError(err)` to bypass retries immediately into DLQ, and `RetryAfterError(err, delay)` to reschedule rate-limited jobs without burning an attempt.
-2. **Pillar 2 — `rawgo-jobs`: Compile-Time Generic Typed Jobs, Job Interceptor Middleware & Progress/Heartbeats**:
-   - `TypedJob` interface (`JobType() string`), `RegisterTyped[T]`, `NewTypedJob[T]`, `DispatchTyped[T]`, and `DispatchStruct[T]` with functional `JobOption`s (`WithQueue`, `WithPriority`, `WithDelay`, `WithRunAt`, `WithDedupKey`, `WithMaxAttempts`, `WithTimeout`, `WithTenantID`, `WithResourceKey`, `WithConflictPolicy`, `WithCreatedBy`, `WithCorrelationID`).
-   - `JobMiddleware` (`q.Use(...)`) plus built-in `WithoutOverlapping(keyFn, retryDelay)` and `RateLimitJobs(limit, window)` interceptors.
-   - Live in-handler progress & heartbeat reporting via `ReportProgress(ctx, pct, message)` and `Touch(ctx)`.
-3. **Pillar 3 — Workflow Orchestration: Sequential Job Chains (`JobChain`) & Fan-Out/Fan-In Job Batches (`JobBatch`)**:
-   - `q.NewChain(steps...).Add(...).Dispatch(ctx)` executing steps strictly in sequence and halting downstream steps on permanent failure (`queue.chain.completed` / `queue.chain.failed`).
-   - `q.NewBatch(name, jobs...).Then(...).Catch(...).Finally(...).Dispatch(ctx)` and `q.GetBatch(batchID)` tracking live `BatchState` (`TotalJobs`, `PendingJobs`, `CompletedJobs`, `FailedJobs`, `ProgressPct`, `Finished`).
-4. **Pillar 4 — Dead-Letter Queue (`DLQ`) Control Plane, Replay/Cancel/Purge & Horizon-Style `QueueStats`**:
-   - `q.DeadLetters()`, `q.RetryJob(ctx, jobID)`, `q.RetryAllFailed(ctx)`, `q.CancelJob(ctx, jobID)`, `q.CancelJobWithReason(ctx, jobID, reason)`, `q.PurgeCompleted(ctx, olderThan)`, and `q.Stats() QueueStats`.
-   - Cron (`ParseCron`) & interval periodic `Scheduler` with `SkipIfRunning` overlap protection.
-5. **Pillar 5 — Operational Lifecycle Contracts (`v0.2.0`): Active Cancellation, Fenced Leases, External Effect Reconciliation, Resource Conflict Policies, Reconnectable Event Replay & Incremental CRC32-Verified NDJSON WAL Persistence**:
-   - **Distinguishable Cancellation Lifecycle**: `StatusPending` jobs cancel immediately (`StatusCancelled`); `StatusRunning` jobs transition to `StatusCancelling` (`CancelRequestedAt`, `CancelReason`), actively signal the running handler's context with `ErrJobCancelled`, and transition to `StatusCancelled` (`CancelledAt`, `CancelAcknowledged = true`) only when the worker finishes cleanup without retrying.
-   - **Dual-Level Fenced Worker Leases**: Every claim increments `Job.LeaseEpoch` and issues a cryptographic `Job.LeaseToken`, plus a monotonic per-resource `Job.ResourceEpoch`. `VerifyLease(ctx)`, `q.VerifyJobLease(jobID, epoch, token)`, and `q.VerifyResourceLease(tenantID, resourceKey, resourceEpoch, jobID, leaseEpoch, leaseToken)` reject stale workers (`ErrLeaseLost`) across both retries of the same job and superseding jobs on the same resource.
-   - **Durable Step Checkpoints & External Effect Gap Reconciliation**: `RecordStep(ctx, name, status, summary)` and `IsStepCompleted(ctx, name)` checkpoint multi-step progress. `BeginExternalEffect(ctx, key, desc, meta)` durably flushes (`fsync`) an `EffectInFlight` record *before* an external mutation, and `CompleteExternalEffect(ctx, key, externalRef, meta)` marks it `EffectCompleted` *after*. Interrupted jobs with in-flight external effects enter `StatusUncertain` and reconcile via `RegisterReconciler` + `ReconcileUncertainJobs`.
-   - **Resource-Scoped Conflict Policies**: `ConflictAllow`, `ConflictReject` (`ErrConflictingJob`), `ConflictSerialize`, and `ConflictCancelPrevious` scoped by `(TenantID, ResourceKey)` and evaluated over an `O(A)` active-job index (`activeSet`) rather than scanning historical completed jobs.
-   - **Bounded Per-Job Event Stream & Reconnection Replay**: Monotonically sequenced `JobEvent` log bounded by `Options.MaxEventsPerJob` and `Options.MaxEventBytesPerJob`, cursor replay via `JobEventsSince(jobID, afterSeq)` / `QueryJobEventsSince(jobID, afterSeq)`, and non-blocking live subscriptions via `SubscribeJobSince(jobID, afterSeq, bufferSize)` with slow-consumer drop counters (`DroppedCount()`).
-   - **Incremental CRC32-Verified NDJSON Write-Ahead Log (WAL), Single-Writer Lock, Compaction & Storage Boundaries**:
-     - **Single-Writer Ownership**: Exclusive storage ownership enforced both in-process (`activeStorageWriters`) and cross-process via `syscall.Flock(LOCK_EX|LOCK_NB)` on `<StoragePath>.lock`, returning `ErrStorageLocked` immediately on duplicate open and releasing on `Shutdown`.
-     - **Versioned Incremental WAL & Snapshot Envelope (`WALFormatVersion = 1`)**: Each durable transition (`Enqueue`, `Claim`, `RecordStep`, `BeginExternalEffect`, `CompleteExternalEffect`, `Terminal`) appends a sequenced, CRC32-verified NDJSON record (`{"v":1,"seq":<n>,"op":"upsert","crc":<ieee>,"data":{...}}\n`), releases `q.mu` before disk I/O so concurrent readers never block behind `fsync`, and coalesces concurrent workers' WAL records under `q.persistMu`.
-     - **Ambiguous Post-Write Sync Failure Boundary (`ErrStorageSyncAmbiguous`)**: If a write fails before a complete WAL frame reaches the underlying file (or if `Truncate` cleanly reverts the uncommitted tail), the mutation is rolled back in memory and on disk. If a complete WAL frame has already been written to the underlying file when `Sync()` fails without reverting the written bytes (`FaultOpWALSyncAmbiguous`), the API returns `ErrStorageSyncAmbiguous`: in-memory rollback is **not** treated as proof of absence from storage, dependent external side effects (`BeginExternalEffect`) do not start, and the current `Queue` owner fails closed on subsequent writes and skips `Shutdown()` compaction so the on-disk WAL is preserved intact. Reopening the WAL in a fresh `Queue` instance replays the complete frame, preserves record identity (`Job.ID`, `Job.Seq`, `ResourceEpoch`), and transitions any interrupted `EffectInFlight` record to `StatusUncertain` for reconciliation (`TestWALAmbiguousSyncFailureFailClosedAndFreshProcessReplay`).
-     - **Compaction & `MaxWALRecordBytes` Size-Limit Compatibility (`ErrRecordTooLarge`)**: `Options.MaxWALRecordBytes` (default `16 MiB`) bounds both single `"upsert"`/`"purge"` records and compacted `"snapshot"` records. Any single mutation exceeding `MaxWALRecordBytes` is rejected before write with `ErrRecordTooLarge` and rolled back cleanly. If a sequence of valid `"upsert"` records (each `<= MaxWALRecordBytes`) produces a combined `"snapshot"` that exceeds `MaxWALRecordBytes`, `CompactStorage()` refuses to overwrite the multi-line WAL, returns `ErrRecordTooLarge`, and `Shutdown()` preserves the multi-line WAL so `New()` can always reopen the store under the same `MaxWALRecordBytes` limit (`TestWALCompactionAndMaxRecordBytesCompatibility`).
-     - **Explicit Corruption Policy**: Bounded streaming record reader (`readBoundedWALFrame`) fails closed with `ErrCorruptStorage` on corrupted snapshot records, interior WAL CRC/JSON corruption, unknown versions/ops, or oversized on-disk frames. Incomplete trailing records (`torn tail` at EOF after `>= 1` valid committed records) are safely truncated and repaired by default (`PersistenceStats.TailRepairs`), or rejected when `Options.StrictRejectTornTail = true`.
-     - **Built-in Telemetry**: `q.PersistenceStats()` (`PersistCount`, `BatchCoalescedCount`, `CompactionCount`, `TailRepairs`, `TailBytesTruncated`, `BytesWritten`, `SyncCalls`, `DirSyncCalls`, `SerializeNanos`, `WriteNanos`, `SyncNanos`, `MutexHoldNanos`) and `q.ResetPersistenceStats()`.
+## 2. Job State Machine & Fenced Ownership
 
-## Authoritative Benchmark Lineage (`darwin/amd64` APFS & `linux/amd64` `overlayfs`/`ext4`)
-
-> **Benchmark Lineage Reconciliation Note**: Earlier single-step microbenchmark figures (`3.15 ms` / `4.13 ms`) measured isolated single-persist operations and are **superseded** by the full 6-transition operational lifecycle benchmarks below (`Enqueue` -> `Claim` -> `RecordStep` -> `BeginExternalEffect` -> `CompleteExternalEffect` -> `Terminal` = 6 durable transitions per operation). Darwin (`APFS`, `F_FULLFSYNC`) and Linux container (`overlayfs` backed by host `ext4`, `fsync`) measurements are reported separately below and must not be merged into a single cross-platform claim.
-
-| Benchmark / Lineage | `darwin/amd64` (APFS, `F_FULLFSYNC`) | `linux/amd64` (Kernel `7.0.14-linuxkit`, `overlayfs` on `ext4`, `fsync`) | Workload & Retention Profile |
-| :--- | :--- | :--- | :--- |
-| `BenchmarkQueueOperationalLifecycle-12` (In-Memory, 6 transitions/op) | `1,823,055 ns/op` (`1.82 ms/op`), `12,060 B/op`, `73 allocs/op` | `673,058 ns/op` (`0.67 ms/op`), `12,079 B/op`, `72 allocs/op` | Pure in-memory baseline with `O(A)` `activeSet` |
-| `BenchmarkQueueOperationalLifecycleDiskBacked-12` (1 worker, 6 durable syncs/op) | `241,714,658 ns/op` (`241.71 ms/op`), `143,864 B/op`, `809 allocs/op` | `316,023,970 ns/op` (`316.02 ms/op`), `59,712 B/op`, `192 allocs/op` | Fresh queue per iteration including lock + WAL bootstrap + 6 syncs |
-| `BenchmarkLineage1_LegacyFullSnapshot_RetainedGrowNoPurge-12` | `359,074,436 ns/op` (`359.07 ms/op`), `45,648 B/op`, `264 allocs/op` | `288,058,222 ns/op` (`288.06 ms/op`), `49,720 B/op`, `281 allocs/op` | Legacy full-snapshot rewrite per transition with growing history |
-| `BenchmarkLineage2_LegacyFullSnapshot_BoundedPurge64-12` | `322,452,381 ns/op` (`322.45 ms/op`), `44,664 B/op`, `246 allocs/op` | `275,291,018 ns/op` (`275.29 ms/op`), `37,184 B/op`, `229 allocs/op` | Legacy full-snapshot rewrite with completed history bounded at 64 |
-| `BenchmarkLineage3_IncrementalWAL_SustainedWithCompactions-12` | **`235,632,870 ns/op` (`235.63 ms/op`)**, `80,472 B/op`, `302 allocs/op` | **`123,642,876 ns/op` (`123.64 ms/op`)**, `70,612 B/op`, `222 allocs/op` | Incremental WAL + periodic threshold compaction (`CompactionThreshold: 256`, purge every 64) |
-| **Growing Retained History (`250` retained jobs, `3` lifecycles = `18` transitions)** | Legacy: `wall=1.186s`, `bytes=4.08 MB`, `mutexHold=1.184s` vs. WAL: **`wall=535.35ms`**, **`bytes=40.6 KB`**, **`mutexHold=3.14ms`** | Legacy: `wall=1.104s`, `bytes=4.15 MB`, `mutexHold=1.091s` vs. WAL: **`wall=706.66ms`**, **`bytes=40.6 KB`**, **`mutexHold=8.71ms`** | **102× fewer bytes written**, **125–377× lower mutex hold time** |
-| **Concurrent 4 Independent Resources (`50` retained jobs, `24` transitions)** | Legacy: `wall=1.594s`, `bytes=1.24 MB`, `syncCalls=24` vs. WAL: **`wall=539.77ms`**, **`bytes=53.9 KB`**, **`syncCalls=13`** (`batchCoalesced=11`) | Legacy: `wall=897.30ms`, `bytes=1.26 MB`, `syncCalls=24` vs. WAL: **`wall=177.79ms`**, **`bytes=53.9 KB`**, **`syncCalls=11`** (`batchCoalesced=13`) | **5.05× faster on Linux**, **~50% fewer `fsync` calls via group-commit** |
-| **Sustained 60 Full Lifecycles (`360` transitions, `CompactionThreshold: 64`)** | `compactions=5`, `totalBytes=762.7 KB`, `peakFile=150.1 KB`, `finalFile=30.3 KB`, `p50=132.1ms`, `p95=241.0ms`, `p99=344.8ms` | `compactions=5`, `totalBytes=762.7 KB`, `peakFile=150.1 KB`, `finalFile=30.3 KB`, `p50=94.4ms`, `p95=235.5ms`, `p99=267.2ms` | Bounded disk footprint (`30.3 KB` after compaction) |
-
-## Isolated Verification
-
-```sh
-GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0 go vet ./...
-GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0 go test -v ./...
-GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=1 go test -race -count=1 ./...
-GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -run='^$' -bench='Benchmark(QueueOperationalLifecycle|Lineage)' -benchmem -count=3 ./...
 ```
+                   +---> StatusExpired (terminal; replayable via ReplayJob / RetryJob)
+                   |
+[Enqueue] ---> StatusPending ---> StatusCancelled (terminal; replayable)
+                   |    ^
+     Reserve /     |    | Retry / Nack(retryable) / Lease Expiry (< MaxAttempts) / ReplayJob
+     ProcessNext   v    |
+               StatusRunning ---> StatusCompleted (terminal; final)
+                   |    |
+   CancelJob       |    +---> StatusFailed (terminal DLQ; replayable via ReplayJob / RetryJob)
+                   v    |
+           StatusCancelling -> StatusCancelled (worker exited on cancel or lease expired)
+                   |
+                   +---> StatusUncertain (crash/lease expiry with EffectInFlight; awaits ReconcileUncertainJobs)
+```
+
+- **Fencing vs. Preemption**: Go cannot forcibly preempt an arbitrary user goroutine. A lease expiry or `ReapExpiredLeases` / `ReapStaleRunningJobs` revokes ownership by clearing `LeaseToken` and incrementing `LeaseEpoch` (and `ResourceEpoch`) on the next reservation. Any late `Ack`, `Nack`, `RenewLease`, `RecordStep`, or `VerifyLease` from the expired attempt fails with `ErrLeaseLost`.
+- **Uncooperative Handlers**: If an in-process handler ignores context cancellation or timeout, its goroutine continues to count against `MaxInFlight` capacity (`inFlightHandlers` / `UncooperativeWorkers`) until it exits, and `Shutdown(ctx)` closes the WAL and releases the file lock without compacting over active state, returning `*ShutdownTimeoutError` wrapping `ctx.Err()` and `ErrUncooperativeHandlers`.
+
+---
+
+## 3. Durability, Crash Model & Deployment Topology
+
+- **Supported Topology**: Single-process / single-writer embedded local filesystem store enforced via `syscall.Flock(LOCK_EX | LOCK_NB)` on `<StoragePath>.lock` plus an in-process writer registry (`ErrStorageLocked`). Network filesystems (NFS/SMB) without coherent POSIX flock/`fsync` semantics and multi-host shared-file writers are unsupported.
+- **Process-Crash vs. Physical Power-Loss Boundary**:
+  - **Process Crash (`SIGKILL` / panic / OS process exit)**: Once `File.Write` and `File.Sync` complete, data resides in the OS kernel buffer cache / disk and survives process termination (verified by subprocess `SIGKILL` tests in `operational_contracts_test.go`).
+  - **Physical Power Loss**: Durability across sudden host power loss additionally depends on the underlying storage hardware and OS filesystem honoring `fsync` write-cache flush barriers and parent-directory `fsync` after atomic snapshot rename.
+- **Corruption vs. Torn Tail**:
+  - Any corruption, invalid JSON, unsupported version, or CRC32 mismatch in the first record or interior of the WAL fails closed with `ErrCorruptStorage`.
+  - A trailing incomplete frame at EOF (without a terminating `\n`, caused by an interrupted append before `fsync`) is truncated to the last valid newline and `fsync`ed on startup unless `Options.StrictRejectTornTail: true` is configured.
+
+---
+
+## 4. Usage Examples
+
+### Standalone Pull-Based Reservation (`Reserve`, `RenewLease`, `Ack`, `Nack`)
+
+```go
+q, err := queue.New(queue.Options{
+	StoragePath:   "/var/lib/app/queue.wal",
+	LeaseDuration: 30 * time.Second,
+})
+if err != nil {
+	log.Fatal(err)
+}
+defer q.Shutdown(context.Background())
+
+_, err = q.Enqueue(ctx, queue.Job{
+	Type:           "invoice.charge",
+	Queue:          "billing",
+	IdempotencyKey: "charge:inv_2026_001",
+	Data:           []byte(`{"invoice_id":"inv_2026_001","amount_cents":4900}`),
+})
+
+res, ok, err := q.Reserve(ctx, "billing")
+if err == nil && ok {
+	receipt, _ := q.RenewLease(ctx, res.Receipt, 60*time.Second)
+	if _, err := q.Ack(ctx, receipt); err != nil {
+		// Or q.Nack(ctx, receipt, queue.NackOptions{Reason: "gateway timeout"})
+	}
+}
+```
+
+### Handler-Based Workers, Typed Jobs & Deliberate Replay
+
+```go
+queue.RegisterTyped(q, "email.welcome", func(ctx context.Context, p WelcomeEmail, job queue.Job) error {
+	if err := queue.VerifyLease(ctx); err != nil {
+		return err
+	}
+	return sendEmail(ctx, p)
+})
+
+q.StartWorkers(ctx, 4)
+```
+
+### MVC Composition vs. Standalone Mode
+
+`rawgo.local/mvc` composes `*queue.Queue` and `*queue.Scheduler` directly via their public APIs (`app.Queue`, `app.Scheduler`). In MVC mode, `mvc.New` defaults `StoragePath` to `<DataDir>/queue.json` (when `DataDir` is configured) and wires `app.Observer` into `q.SetObserver`. Semantics, WAL framing, and APIs are identical in both standalone and MVC modes.

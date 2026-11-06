@@ -2,6 +2,7 @@ package showcase_test
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
@@ -34,9 +35,10 @@ func TestStandaloneMultiProtocolShowcaseEndToEnd(t *testing.T) {
 		t.Fatalf("udp listen: %v", err)
 	}
 
-	ctx := t.Context()
-	go func() { _ = svc.TCP.Serve(ctx, tcpLn) }()
-	go func() { _ = svc.UDP.ServePacketConn(ctx, udpPC) }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _ = svc.ServeTCP(ctx, tcpLn) }()
+	go func() { _ = svc.ServeUDP(ctx, udpPC) }()
 
 	// 1. Native Go HTTP + stdlib ServeMux MountStrip
 	respMux, err := http.Get(httpSrv.URL + "/legacy/ping")
@@ -59,7 +61,7 @@ func TestStandaloneMultiProtocolShowcaseEndToEnd(t *testing.T) {
 		t.Fatalf("native Go route unexpected: %s", nativeBody)
 	}
 
-	// 2. UDP stateless telemetry datagram -> updates cluster 1 metric
+	// 2. UDP stateless telemetry datagram -> updates cluster 1 metric via Dispatcher
 	udpCli, err := net.Dial("udp", udpPC.LocalAddr().String())
 	if err != nil {
 		t.Fatalf("udp dial: %v", err)
@@ -74,7 +76,7 @@ func TestStandaloneMultiProtocolShowcaseEndToEnd(t *testing.T) {
 		t.Fatalf("UDP PING = %q err=%v", ubuf[:un], err)
 	}
 
-	// 3. TCP framed control stream -> AUTH + update cluster 1 status to "draining"
+	// 3. TCP line-framed control stream -> AUTH + update cluster 1 status to "draining" via Dispatcher
 	tcpCli, err := net.DialTimeout("tcp", tcpLn.Addr().String(), 2*time.Second)
 	if err != nil {
 		t.Fatalf("tcp dial: %v", err)
@@ -92,7 +94,7 @@ func TestStandaloneMultiProtocolShowcaseEndToEnd(t *testing.T) {
 		t.Fatalf("TCP CLUSTER STATUS = %q", line2)
 	}
 
-	// 4. Laravel-style HTTP APIResource Show verifies both TCP status update and UDP metric!
+	// 4. Expressive HTTP APIResource Show verifies both TCP status update and UDP metric!
 	reqShow, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/api/v1/clusters/1", nil)
 	reqShow.Header.Set("Authorization", "Bearer "+token)
 	respShow, err := http.DefaultClient.Do(reqShow)
@@ -101,11 +103,14 @@ func TestStandaloneMultiProtocolShowcaseEndToEnd(t *testing.T) {
 	}
 	showBytes, _ := io.ReadAll(respShow.Body)
 	_ = respShow.Body.Close()
-	if respShow.StatusCode != http.StatusOK || !strings.Contains(string(showBytes), `"status":"draining"`) || !strings.Contains(string(showBytes), `"cpu_pct":"64.2"`) || !strings.Contains(string(showBytes), `"/ws/clusters/1"`) {
+	if respShow.StatusCode != http.StatusOK ||
+		!strings.Contains(string(showBytes), `"status":"draining"`) ||
+		!strings.Contains(string(showBytes), `"cpu_pct":"64.2"`) ||
+		!strings.Contains(string(showBytes), `"/ws/clusters/1"`) {
 		t.Fatalf("APIResource show body = %s", showBytes)
 	}
 
-	// 5. WebSocket handshake + event routing confirms live cluster snapshot
+	// 5. WebSocket HTTP upgrade + post-upgrade message dispatch via Dispatcher
 	host := httpSrv.Listener.Addr().String()
 	wsConn, err := dialWS(host, "/ws/clusters/1?token="+token)
 	if err != nil {
@@ -123,10 +128,6 @@ func TestStandaloneMultiProtocolShowcaseEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(wsReply, &env)
 	if !strings.Contains(string(wsReply), `"draining"`) {
 		t.Fatalf("WS snapshot = %s", wsReply)
-	}
-
-	if err := svc.Shutdown(t.Context()); err != nil {
-		t.Fatalf("svc.Shutdown: %v", err)
 	}
 }
 

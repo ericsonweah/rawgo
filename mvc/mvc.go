@@ -20,17 +20,26 @@ import (
 	"time"
 
 	"rawgo.local/primitives/access"
+	rawassets "rawgo.local/primitives/assets"
 	"rawgo.local/primitives/auth"
 	"rawgo.local/primitives/cache"
 	"rawgo.local/primitives/cicd"
+	"rawgo.local/primitives/colors"
+	"rawgo.local/primitives/concurrency"
 	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/console"
+	"rawgo.local/primitives/css"
+	"rawgo.local/primitives/discovery"
 	"rawgo.local/primitives/dotenv"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/faker"
 	"rawgo.local/primitives/hash"
-	"rawgo.local/primitives/http"
+	"rawgo.local/primitives/highlight"
+	rawhttp "rawgo.local/primitives/http"
+	"rawgo.local/primitives/journal"
 	"rawgo.local/primitives/jwt"
 	"rawgo.local/primitives/live"
+	rawlogger "rawgo.local/primitives/logger"
 	"rawgo.local/primitives/mail"
 	"rawgo.local/primitives/microservice"
 	"rawgo.local/primitives/monitor"
@@ -39,14 +48,21 @@ import (
 	"rawgo.local/primitives/payment"
 	"rawgo.local/primitives/phone"
 	"rawgo.local/primitives/pm"
+	"rawgo.local/primitives/proxy"
+	"rawgo.local/primitives/push"
+	"rawgo.local/primitives/pwa"
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/rawmongo"
 	"rawgo.local/primitives/realtime"
+	"rawgo.local/primitives/reconcile"
 	"rawgo.local/primitives/redis"
 	"rawgo.local/primitives/router"
+	"rawgo.local/primitives/rpc"
+	"rawgo.local/primitives/scheduler"
 	"rawgo.local/primitives/sdspa"
 	"rawgo.local/primitives/security"
 	"rawgo.local/primitives/session"
+	rawsql "rawgo.local/primitives/sql"
 	"rawgo.local/primitives/storage"
 	"rawgo.local/primitives/store"
 	"rawgo.local/primitives/support"
@@ -67,17 +83,19 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "http", "tcp", "udp", "ws", "security", "session",
-		"router", "store", "rawmongo", "cache", "redis", "view", "sdspa", "queue",
-		"event", "realtime", "live", "mail", "notify", "storage", "microservice", "phone", "payment", "pm",
+		"dotenv", "config", "console", "colors", "concurrency", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "http", "tcp", "udp", "ws", "security", "session",
+		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
+		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "queue" {
+		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "queue" || n == "router" {
 			ver = "v0.2.0"
 		} else if n == "tcp" {
 			ver = "v0.3.0"
+		} else if n == "js" {
+			ver = "v1.0.0"
 		}
 		out[i] = IntegratedPrimitive{
 			Name:       n,
@@ -120,6 +138,16 @@ type Options struct {
 	MongoDatabase             string
 	PasswordConfig            *hash.PasswordConfig
 	FakerConfig               *faker.Config
+	JournalOptions            *journal.Options
+	LoggerConfig              *rawlogger.Config
+	ProxyConfig               *proxy.Config
+	ReconcileConfig           *reconcile.Config
+	ConcurrencyConfig         *concurrency.ExecutorConfig
+	ConcurrencyBudgetConfig   *concurrency.BudgetConfig
+	PWAConfig                 *pwa.Config
+	SQLConfig                 *rawsql.Config
+	CSSOptions                *css.BundleOptions
+	HighlightOptions          *highlight.Options
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -139,24 +167,24 @@ type LiveEnvelope struct {
 // App is an integrated RawGo MVC application instance with explicit resource ownership
 // and zero global state so multiple instances can run concurrently in complete isolation.
 type App struct {
-	DotEnv        *dotenv.Environment
-	DotEnvApplied *dotenv.AppliedChanges
-	Config        *config.Config
-	DataDir       string
-	Logger        *observe.Logger
-	Metrics       *observe.MetricsRegistry
-	Health        *observe.HealthChecker
-	Hasher        *security.PasswordHasher
-	Passwords     *hash.PasswordManager
-	KeyHierarchy  *hash.KeyHierarchy
-	WebhookSigner    *hash.WebhookSigner
-	TokenSigner      *security.TokenSigner
-	JWT              *security.JWTManager
-	JWTService       *jwt.Manager
-	JWTKeyRing       *jwt.KeyRing
-	JWTRevocations   *jwt.MemoryRevocationList
-	JWTReuseDetector *jwt.RefreshReuseDetector
-	AESCipher        *security.AESCipher
+	DotEnv                  *dotenv.Environment
+	DotEnvApplied           *dotenv.AppliedChanges
+	Config                  *config.Config
+	DataDir                 string
+	Logger                  *observe.Logger
+	Metrics                 *observe.MetricsRegistry
+	Health                  *observe.HealthChecker
+	Hasher                  *security.PasswordHasher
+	Passwords               *hash.PasswordManager
+	KeyHierarchy            *hash.KeyHierarchy
+	WebhookSigner           *hash.WebhookSigner
+	TokenSigner             *security.TokenSigner
+	JWT                     *security.JWTManager
+	JWTService              *jwt.Manager
+	JWTKeyRing              *jwt.KeyRing
+	JWTRevocations          *jwt.MemoryRevocationList
+	JWTReuseDetector        *jwt.RefreshReuseDetector
+	AESCipher               *security.AESCipher
 	TOTP                    *security.TOTPManager
 	CSRF                    *security.CSRFProtector
 	RateLimiter             *security.RateLimiter
@@ -170,62 +198,94 @@ type App struct {
 	SecurityWebhookVerifier *security.WebhookVerifier
 	SignedRequestAuth       *security.SignedRequestAuth
 	SSRFSafeClient          *http.Client
-	Access        *access.Engine
-	AccessGuard   *access.OperationGuard
-	Faker         *faker.Faker
-	Auth          *auth.Authenticator
-	AuthGate      *auth.Gate
-	AuthBridge    auth.SessionBridge
-	AuthInbox     *auth.MemoryChallengeInbox
-	Sessions      *session.Manager
-	Router        *router.Router
-	WSRouter      *router.WSRouter
-	TCPRouter     *router.TCPRouter
-	UDPRouter     *router.UDPRouter
-	DB            *store.DB
-	Migrator      *store.Migrator
-	Seeders       *store.SeederRunner
-	MongoClient   *rawmongo.Client
-	MongoDB       *rawmongo.Database
-	MongoMigrator *rawmongo.Migrator
-	Cache         *cache.Cache
-	Redis         *cache.RedisEngine
-	RedisPool     *redis.Client
-	Assets        *view.AssetManager
-	Views         *view.Engine
-	SDSPA         *sdspa.Engine
-	Queue         *queue.Queue
-	Scheduler     *queue.Scheduler
-	Events        *event.Bus
-	Realtime      *realtime.Broker
-	Live          *realtime.LiveHub
-	LiveEngine    *live.Engine
-	Mailer        *mail.SMTPClient
-	MailTemplates *mail.TemplateRegistry
-	MailQueue     *mail.MailQueue
-	MailCapture   *mail.MemoryTransport
-	Notifications   *notify.Dispatcher
-	Storage         *storage.Storage
-	ServiceRegistry *microservice.InMemoryRegistry
-	ServiceClient   *microservice.Client
-	ServiceAuth     *microservice.ServiceAuthenticator
-	ServiceBroker   *microservice.EventBroker
-	Saga            *microservice.SagaOrchestrator
-	PhoneRegistry   *phone.MetadataRegistry
-	PhoneProvider   *phone.MemoryTelephonyProvider
-	PhoneVerifier   *phone.VerificationService
-	Monitor            *monitor.Monitor
-	MonitorExporter    *monitor.MemoryExporter
-	ValidatorEngine     *validation.Engine
-	SupportSingleflight *support.Group[string, any]
-	CICD                *cicd.Engine
-	HTTPServer          *rawhttp.Server
-	TCPServer           *rawtcp.Server
-	UDPServer           *rawudp.Server
-	WSServer            *rawws.Server
-	Payment              *payment.Engine
-	PaymentDeterministic *payment.DeterministicProvider
-	ProcessManager       *pm.Supervisor
+	Access                  *access.Engine
+	AccessGuard             *access.OperationGuard
+	Faker                   *faker.Faker
+	Auth                    *auth.Authenticator
+	AuthGate                *auth.Gate
+	AuthBridge              auth.SessionBridge
+	AuthInbox               *auth.MemoryChallengeInbox
+	Sessions                *session.Manager
+	Router                  *router.Router
+	MessageDispatcher       *router.Dispatcher[map[string]any]
+	CommandDispatcher       *router.Dispatcher[map[string]any]
+	DB                      *store.DB
+	Migrator                *store.Migrator
+	Seeders                 *store.SeederRunner
+	SQL                     *rawsql.DB
+	SQLMigrator             *rawsql.Migrator
+	MongoClient             *rawmongo.Client
+	MongoDB                 *rawmongo.Database
+	MongoMigrator           *rawmongo.Migrator
+	Cache                   *cache.Cache
+	Redis                   *cache.RedisEngine
+	RedisPool               *redis.Client
+	Assets                  *view.AssetManager
+	AssetServer             *rawassets.Server
+	AssetResolver           *rawassets.Resolver
+	CSSBundle               *css.Bundle
+	CSSHandler              *css.Handler
+	Colors                  *colors.Renderer
+	Highlighter             *highlight.Highlighter
+	HighlightOptions        *highlight.Options
+	Views                   *view.Engine
+	SDSPA                   *sdspa.Engine
+	Queue                   *queue.Queue
+	Scheduler               *scheduler.Scheduler
+	Events                  *event.Bus
+	Realtime                *realtime.Broker
+	Live                    *realtime.LiveHub
+	LiveEngine              *live.Engine
+	Mailer                  *mail.SMTPClient
+	MailTemplates           *mail.TemplateRegistry
+	MailQueue               *mail.MailQueue
+	MailCapture             *mail.MemoryTransport
+	Notifications           *notify.Dispatcher
+	NotificationPreferences *notify.MemoryPreferenceStore
+	NotificationOutbox      *notify.MemoryOutboxStore
+	Push                    *push.Sender
+	PushKeyRing             *push.VAPIDKeyRing
+	PushSubscriptions       *MVCSubscriptionRegistry
+	Storage                 *storage.Storage
+	ServiceRegistry         *microservice.InMemoryRegistry
+	ServiceClient           *microservice.Client
+	ServiceAuth             *microservice.ServiceAuthenticator
+	ServiceBroker           *microservice.EventBroker
+	Saga                    *microservice.SagaOrchestrator
+	PhoneRegistry           *phone.MetadataRegistry
+	PhoneProvider           *phone.MemoryTelephonyProvider
+	PhoneVerifier           *phone.VerificationService
+	Monitor                 *monitor.Monitor
+	MonitorExporter         *monitor.MemoryExporter
+	ValidatorEngine         *validation.Engine
+	SupportSingleflight     *support.Group[string, any]
+	CICD                    *cicd.Engine
+	HTTPServer              *rawhttp.Server
+	TCPServer               *rawtcp.Server
+	UDPServer               *rawudp.Server
+	WSServer                *rawws.Server
+	Payment                 *payment.Engine
+	PaymentDeterministic    *payment.DeterministicProvider
+	ProcessManager          *pm.Supervisor
+	Console                 *console.App
+	Discovery               *discovery.Registry
+	DiscoveryCache          *discovery.CachingResolver
+	DiscoveryServer         *discovery.Server
+	DiscoveryAgent          *discovery.Agent
+	Journal                 *journal.Journal
+	Reconcile               *reconcile.Engine
+	ReconcileLedger         *reconcile.FileEffectLedger
+	ReconcileRouter         *ReconcileRouter
+	Concurrency             *concurrency.Executor
+	ConcurrencyBudget       *concurrency.Budget
+	StructuredLogger        *rawlogger.Logger
+	LogLevel                *rawlogger.DynamicLevel
+	RotatingLogPath         string
+	RPCServer               *rpc.Server
+	RPCClient               *rpc.Client
+	Proxy                   *proxy.Proxy
+	PWA                     *pwa.Engine
+	logWriter               io.Writer
 
 	localServicesMu   sync.RWMutex
 	localServices     map[string]*microservice.Service
@@ -262,6 +322,9 @@ func DefaultSchema() []config.Rule {
 		}},
 		{Key: "APP_PREVIOUS_SECRET", Default: "", Sensitive: true, Type: config.TypeString},
 		{Key: "DATA_DIR", Required: true, Type: config.TypeString},
+		{Key: "SQL_DSN", Default: "", Sensitive: true, Type: config.TypeString},
+		{Key: "SQL_DRIVER", Default: "", Type: config.TypeString},
+		{Key: "SQL_DIALECT", Default: "", Type: config.TypeString},
 		{Key: "MONGO_URI", Default: "", Sensitive: true, Type: config.TypeString},
 		{Key: "MONGO_DB", Default: "rawgo_app", Type: config.TypeString},
 		{Key: "REDIS_URL", Default: "", Sensitive: true, Type: config.TypeString},
@@ -815,7 +878,14 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	scheduler := queue.NewScheduler()
+	appScheduler, err := scheduler.New(scheduler.Options{
+		DefaultTimeZone: cfg.String("APP_TIMEZONE", "UTC"),
+		Dispatcher:      NewQueueDispatcher(jobQueue),
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 
 	// Storage primitive
 	maxUpload, _ := cfg.Int("MAX_UPLOAD_BYTES", 5<<20)
@@ -900,7 +970,14 @@ func New(opts Options) (*App, error) {
 	rt := router.New(router.Options{
 		MaxBodyBytes:         int64(maxUpload) + (1 << 20),
 		EnableMethodSpoofing: true,
+		Observer: func(ev router.RouteEvent) {
+			metrics.Counter("rawgo_router_requests_total").Inc()
+			if ev.Status >= 500 || ev.Outcome == router.OutcomePanicked {
+				metrics.Counter("rawgo_router_errors_total").Inc()
+			}
+		},
 	})
+	var appRef *App
 	assets := view.NewAssetManager("/assets")
 	extraFuncs := make(template.FuncMap)
 	extraFuncs["route"] = func(name string, kv ...string) string {
@@ -910,8 +987,28 @@ func New(opts Options) (*App, error) {
 		}
 		return u
 	}
+	extraFuncs["pwaHead"] = func(nonce ...string) template.HTML {
+		if appRef == nil || appRef.PWA == nil {
+			return ""
+		}
+		n := ""
+		if len(nonce) > 0 {
+			n = nonce[0]
+		}
+		return template.HTML(appRef.PWA.HeadHTML(n))
+	}
+	extraFuncs["pwaStatusWidget"] = func() template.HTML {
+		if appRef == nil || appRef.PWA == nil {
+			return ""
+		}
+		return template.HTML(appRef.PWA.StatusWidgetHTML())
+	}
 	registerSupportTemplateFuncs(extraFuncs)
 	registerHelpersTemplateFuncs(extraFuncs)
+	registerAssetTemplateFuncs(extraFuncs, &appRef)
+	registerJSTemplateFuncs(extraFuncs)
+	registerHTMLTemplateFuncs(extraFuncs)
+	registerHighlightTemplateFuncs(extraFuncs, &appRef)
 	for k, v := range opts.TemplateFuncs {
 		extraFuncs[k] = v
 	}
@@ -1179,9 +1276,6 @@ func New(opts Options) (*App, error) {
 		AuthInbox:            authInbox,
 		Sessions:             sessMgr,
 		Router:               rt,
-		WSRouter:             router.NewWSRouter(),
-		TCPRouter:            router.NewTCPRouter(),
-		UDPRouter:            router.NewUDPRouter(),
 		DB:                   db,
 		Seeders:              store.NewSeederRunner(db),
 		MongoClient:          mongoClient,
@@ -1191,10 +1285,11 @@ func New(opts Options) (*App, error) {
 		Redis:                redisEngine,
 		RedisPool:            redisPool,
 		Assets:               assets,
+		HighlightOptions:     opts.HighlightOptions,
 		Views:                views,
 		SDSPA:                sdspaEngine,
 		Queue:                jobQueue,
-		Scheduler:            scheduler,
+		Scheduler:            appScheduler,
 		Events:               events,
 		Realtime:             rtBroker,
 		Live:                 liveHub,
@@ -1208,6 +1303,7 @@ func New(opts Options) (*App, error) {
 		enableRedisCacheTier: opts.EnableRedisCacheTier,
 		cacheFileBackend:     cacheFileBackend,
 		mongoActive:          mongoActive,
+		logWriter:            opts.LogWriter,
 	}
 	app.AuthBridge = NewMVCSessionBridge(sessMgr)
 	app.configureStorageIntegration()
@@ -1253,6 +1349,7 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	app.configureRoutesIntegration()
 	if err := initSecuritySubsystem(app, secretBytes, prevSecretBytes, rateLimit); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1262,6 +1359,71 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	if err := app.configurePMIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureConsoleIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureDiscoveryIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureJournalIntegration(opts.JournalOptions); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureLoggerIntegration(opts.LoggerConfig); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureReconcileIntegration(opts.ReconcileConfig); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureConcurrencyIntegration(opts.ConcurrencyConfig, opts.ConcurrencyBudgetConfig); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	app.configureSchedulerIntegration()
+	if err := app.configureRPCIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureProxyIntegration(opts.ProxyConfig); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureNotificationIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	appRef = app
+	if err := app.configurePushIntegration(secretBytes, prevSecretBytes); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configurePWAIntegration(opts.PWAConfig, secretBytes); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureSQLIntegration(opts.SQLConfig); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureJSIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureCSSIntegration(opts.CSSOptions); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	app.configureHTMLIntegration()
+	app.configureColorsIntegration()
+	app.configureHighlightIntegration()
+	if err := app.configureAssetsIntegration(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -1287,7 +1449,7 @@ func New(opts Options) (*App, error) {
 	if app.Monitor != nil {
 		rt.Use(app.Monitor.HTTPMiddleware(monitor.HTTPMiddlewareOptions{SLOName: "http_availability"}))
 	}
-	defaultCSP := "default-src 'self'; script-src 'self' " + view.ReactiveImportMapCSPHash("/reactive") + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	defaultCSP := "default-src 'self'; script-src 'self' " + view.ReactiveImportMapCSPHash("/reactive") + " " + rawgoJSImportMapCSPHash() + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 	rt.Use(security.SecurityHeadersMiddleware(security.SecurityHeadersOptions{
 		ContentSecurityPolicy: defaultCSP,
 	}))
@@ -1299,7 +1461,7 @@ func New(opts Options) (*App, error) {
 	rt.Use(func(next http.Handler) http.Handler {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/api/") && strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") {
+			if strings.HasPrefix(r.URL.Path, "/api/") && (strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -1321,6 +1483,9 @@ func New(opts Options) (*App, error) {
 		})
 	})
 	rt.Use(sdspaEngine.Wrap)
+	if app.PWA != nil {
+		rt.Use(app.PWA.Wrap)
+	}
 
 	// Register standard MVC middleware aliases & groups via rawgo-routes public API
 	rt.AliasMiddleware("auth", security.RequireAuthMiddleware("/login"))
@@ -1339,8 +1504,8 @@ func New(opts Options) (*App, error) {
 	rt.MiddlewareGroup("web")
 	rt.MiddlewareGroup("api", router.TimeoutMiddleware(30*time.Second))
 
-	// Mount built-in static assets, @rawgo/reactive ESM runtime, health probe, metrics, SSE stream, rawgo-sdspa, and rawgo-live endpoints
-	rt.Mount("/assets", assets)
+	// Mount built-in static assets (compositing rawgo-assets Server + legacy view.AssetManager), @rawgo/reactive ESM runtime, health probe, metrics, SSE stream, rawgo-sdspa, and rawgo-live endpoints
+	rt.Mount("/assets", app.newCompositeAssetsHandler(assets))
 	if reactiveDir := resolveReactiveDir(opts.ReactiveDir); reactiveDir != "" {
 		rt.Mount("/reactive", view.NewModuleDirHandler(reactiveDir, "/reactive"))
 	}
@@ -1359,6 +1524,8 @@ func New(opts Options) (*App, error) {
 	rt.Handle(http.MethodGet, "/ws/live", liveHub).Name("realtime.live")
 	rt.Mount("/_sdspa", sdspaEngine)
 	rt.Mount("/_live", liveEngine)
+
+	app.registerTestOperations()
 
 	return app, nil
 }
@@ -1717,6 +1884,17 @@ func (app *App) Start(ctx context.Context) error {
 	}
 	app.Events.StartAsyncWorkers(2, 128)
 	app.Scheduler.Start(bgCtx, 50*time.Millisecond)
+	if app.Reconcile != nil {
+		_, _ = app.Reconcile.Recover(bgCtx)
+		if err := app.Reconcile.Start(bgCtx); err != nil {
+			return err
+		}
+	}
+	if app.Proxy != nil {
+		if err := app.Proxy.Start(bgCtx); err != nil {
+			return err
+		}
+	}
 	app.started = true
 	app.Logger.InfoContext(ctx, "mvc application started", slog.String("app", app.Config.String("APP_NAME", "")))
 	return nil
@@ -1764,6 +1942,16 @@ func (app *App) Shutdown(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
+	if app.Notifications != nil {
+		if err := app.Notifications.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Push != nil {
+		if err := app.Push.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if err := app.Events.ShutdownAsyncWorkers(ctx); err != nil {
 		errs = append(errs, err)
 	}
@@ -1785,16 +1973,6 @@ func (app *App) Shutdown(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	if app.WSRouter != nil {
-		if err := app.WSRouter.Shutdown(ctx); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if app.TCPRouter != nil {
-		if err := app.TCPRouter.Shutdown(ctx); err != nil {
-			errs = append(errs, err)
-		}
-	}
 	if app.TCPServer != nil {
 		if err := app.TCPServer.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
@@ -1805,11 +1983,6 @@ func (app *App) Shutdown(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	if app.UDPRouter != nil {
-		if err := app.UDPRouter.Shutdown(ctx); err != nil {
-			errs = append(errs, err)
-		}
-	}
 	if app.UDPServer != nil {
 		if err := app.UDPServer.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
@@ -1817,6 +1990,59 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.ProcessManager != nil {
 		if err := app.ProcessManager.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.DiscoveryAgent != nil {
+		if err := app.DiscoveryAgent.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Discovery != nil {
+		if err := app.Discovery.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Journal != nil {
+		if err := app.Journal.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Reconcile != nil {
+		if _, err := app.Reconcile.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Concurrency != nil {
+		if _, err := app.Concurrency.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.ConcurrencyBudget != nil {
+		app.ConcurrencyBudget.Close()
+	}
+	if app.StructuredLogger != nil {
+		if err := app.StructuredLogger.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.RPCClient != nil {
+		if err := app.RPCClient.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.RPCServer != nil {
+		if err := app.RPCServer.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Proxy != nil {
+		if err := app.Proxy.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.PWA != nil {
+		if err := app.PWA.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -1842,6 +2068,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.MongoClient != nil {
 		if err := app.MongoClient.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.SQL != nil {
+		if err := app.SQL.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"rawgo.local/primitives/bson"
+	"rawgo.local/primitives/journal"
 )
 
 func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
@@ -47,6 +49,16 @@ func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
 	}
 	if !strings.Contains(string(testOut), "PASS") {
 		t.Errorf("expected PASS in starter test output: %s", string(testOut))
+	}
+
+	// Re-running scaffold in the same directory without --force must refuse to overwrite existing files
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"scaffold", "--dir", targetDir, "--name", "opsstarter"}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected scaffold without --force to refuse overwriting existing files")
+	}
+	if !strings.Contains(errBuf.String(), "already exists") {
+		t.Fatalf("expected 'already exists' diagnostic, got: %s", errBuf.String())
 	}
 
 	// 4. Enterprise audit command passes across repository root
@@ -144,5 +156,60 @@ func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"seed": 2026`) || !strings.Contains(out.String(), `"companies"`) {
 		t.Fatalf("unexpected fake-dataset output: %s", out.String())
+	}
+
+	// 12. completion and __complete commands powered by rawgo-console
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"completion", "zsh"}, &out, &errBuf); code != 0 {
+		t.Fatalf("completion zsh exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "#compdef rawgo") {
+		t.Fatalf("unexpected zsh completion script: %s", out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"__complete", "--", "doc"}, &out, &errBuf); code != 0 {
+		t.Fatalf("__complete exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "doctor\t") {
+		t.Fatalf("unexpected __complete output: %s", out.String())
+	}
+
+	// 13. journal-inspect verifies a rawgo-journal directory via CLI
+	jDir := t.TempDir()
+	jInst, err := journal.Open(jDir)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	_, _ = jInst.AppendBytes(context.Background(), []byte("cli-inspect-record"))
+	_ = jInst.Close()
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"journal-inspect", "--dir", jDir, "--action", "verify"}, &out, &errBuf); code != 0 {
+		t.Fatalf("journal-inspect verify exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"valid": true`) || !strings.Contains(out.String(), `"records_verified": 1`) {
+		t.Fatalf("unexpected journal-inspect output: %s", out.String())
+	}
+
+	// 14. reconcile-inspect --self-test verifies rawgo-reconcile convergence and shutdown via CLI
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"reconcile-inspect", "--self-test"}, &out, &errBuf); code != 0 {
+		t.Fatalf("reconcile-inspect --self-test exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"self_test": "PASS"`) || !strings.Contains(out.String(), `"phase": "converged"`) {
+		t.Fatalf("unexpected reconcile-inspect output: %s", out.String())
+	}
+
+	// 15. concurrency-inspect --self-test verifies rawgo-concurrency executor, group, pipeline & budget via CLI
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"concurrency-inspect", "--self-test"}, &out, &errBuf); code != 0 {
+		t.Fatalf("concurrency-inspect --self-test exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"self_test": "PASS"`) || !strings.Contains(out.String(), `"clean": true`) {
+		t.Fatalf("unexpected concurrency-inspect output: %s", out.String())
 	}
 }

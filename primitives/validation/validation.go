@@ -859,5 +859,30 @@ func SanitizeOldInput(form url.Values, extraExclude ...string) map[string]string
 	return out
 }
 
+// Rule applies a validation check against a Validator and field map.
+type Rule func(v *Validator, fields map[string]string)
+
+// Required returns a Rule asserting that field is non-empty after whitespace trimming.
+func Required(field string) Rule {
+	return func(v *Validator, fields map[string]string) {
+		var val string
+		if fields != nil {
+			val = fields[field]
+		}
+		v.Required(field, val, field)
+	}
+}
+
+// Validate runs rules against fields and returns the resulting Errors map.
+func Validate(fields map[string]string, rules ...Rule) Errors {
+	v := New()
+	for _, r := range rules {
+		if r != nil {
+			r(v, fields)
+		}
+	}
+	return v.Errors()
+}
+
 // keep net/mail referenced for Email compatibility
 var _ = mail.ParseAddress

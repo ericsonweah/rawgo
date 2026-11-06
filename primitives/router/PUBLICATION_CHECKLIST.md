@@ -1,18 +1,32 @@
-# Independent Publication Checklist — `rawgo-routes` (`primitives/router`)
+# Release Readiness & Publication Checklist — `rawgo-routes` (`primitives/router` `v0.2.0`)
 
-## Verified Locally
+## 1. Module & Compatibility Summary
 
-- [x] **Zero Third-Party & Zero `golang.org/x` Dependencies**: Verified via `go.mod` inspection (`0` `require`/`replace` directives) and `rawgo audit --root ..` (`go list -deps -test -json ./...`).
-- [x] **True Standalone Module Isolation**: Copied into an isolated temporary directory with `GOWORK=off GOPROXY=off CGO_ENABLED=0` and an empty `GOMODCACHE` (`scripts/verify_isolation.sh`); builds and passes all tests without sibling RawGo modules.
-- [x] **Cohesive Exported API & Idiomatic Go Contracts**: Uses standard `http.Handler`, `http.ServeMux`, `r.PathValue`, `context.Context`, `net.Listener`, `net.Conn`, `net.PacketConn`, and clean transport interfaces (`WSUpgrader`, `WSConn`, `TCPFramer`, `TCPClassifier`, `UDPClassifier`).
-- [x] **Unit, Concurrency (`-race`), Hostile-Input, and Fuzz Suites**: All HTTP, WebSocket, TCP, UDP, and 3 native fuzz targets pass cleanly.
-- [x] **Reproducible Benchmarks & Latency Percentiles**: Documented in [`PERFORMANCE.md`](PERFORMANCE.md).
-- [x] **Runnable Standalone Showcase (`examples/routes-showcase`)**: Verified end-to-end without MVC.
-- [x] **MVC Composition Parity (`mvc/mvc.go`)**: Uses the identical public `primitives/router` API with zero duplicate MVC routing implementation.
-- [x] **Complete Documentation Suite**: `README.md` (19 topics), `ARCHITECTURE.md`, `SECURITY.md`, `PERFORMANCE.md`, `CHANGELOG.md`.
+- **Candidate Module Path**: `rawgo.local/primitives/router` (local pre-publication path)
+- **Version**: `v0.2.0` (pre-`v1.0` minor bump reflecting removal of experimental `v0.2.0-rc1` embedded `WSRouter`/`TCPRouter`/`UDPRouter` servers in favor of pure `Dispatcher[M]`, plus hardened HTTP matching/security fixes)
+- **Go Language Directive**: `go 1.27` (relies only on Go 1.22+ `net/http.Request.PathValue`/`SetPathValue` and Go 1.18+ generics/`sync/atomic.Pointer` from the Go standard library; `CGO_ENABLED=0`)
+- **Verified Platform**: `darwin/amd64` (macOS Darwin 24.6.0 x86_64, Intel Core i9-8950HK, `go1.27.3`)
+- **Unverified Platforms in This Local Run**: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `windows/amd64` (implementation uses 100% OS-agnostic Go standard library packages with zero build tags or `syscall`/`unsafe` usage, so cross-platform behavior is expected to match pending CI matrix execution)
 
-## Pending User Decisions Before External Publication
+---
 
-- [ ] **Public Module Path**: Confirm final public Go module path to replace `rawgo.local/primitives/router` (e.g., `github.com/<owner>/rawgo-routes` or monorepo sub-module `github.com/<owner>/rawgo/primitives/router`).
-- [ ] **License Grant**: Confirm SPDX license file (`LICENSE`) to include at module root.
-- [ ] **Release Tagging & Push Authorization**: Confirm semantic version tag (`v0.2.0` or `v1.0.0`) and explicit authorization before pushing or tagging remotes.
+## 2. Executed Verification Checklist
+
+- [x] **Zero Third-Party & Zero `golang.org/x` Dependencies**: `go.mod` contains zero `require` or `replace` directives; `go list -deps -test ./...` resolves exclusively to Go standard library packages (`CGO_ENABLED=0`).
+- [x] **Zero Sibling RawGo Imports & Clean-Copy Standalone Isolation**: Copied `primitives/router` alone into `/tmp` outside the repository with `GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0` and an empty `GOMODCACHE`, built and tested both `primitives/router` and an external consumer module cleanly.
+- [x] **Zero Side Effects on `import`**: No `init()` functions starting goroutines, opening sockets, or mutating global state.
+- [x] **Unit, Regression, & Race-Detector Suite (`go test -race ./...`)**: Covers precedence, conflicts, host/IPv6/FQDN/TrustedHostPolicy, single-decode `%2F`/`%252F`, `.`/`..` and `//` defenses, `%ZZ`/NUL/oversize status codes, reverse URLs, middleware order & short-circuiting, capability-exact `ResponseWriter` (`httptest.NewServer` real SSE flush + `101` TCP hijack + negative interface assertions), concurrent dispatch + runtime snapshot swap, `Dispatcher[M]` modes, and stdlib-only WebSocket/framed-TCP/UDP boundary tests.
+- [x] **Bounded Native Fuzzing (`fuzz_test.go`)**: Executed `FuzzHTTPPatternParse`, `FuzzHTTPNormalizeAndServe`, `FuzzReverseURL`, and `FuzzMessageDispatcher` (>165,000 combined executions, 0 crashes/leaks).
+- [x] **Reproducible Benchmarks (`router_bench_test.go`)**: Pure matching vs `ServeHTTP`, apples-to-apples `net/http.ServeMux` comparisons, 10–1,000 route scaling, 12-core parallel contention, adversarial inputs, and `Dispatcher[M]` documented in [`PERFORMANCE.md`](PERFORMANCE.md).
+- [x] **Standalone Showcase (`examples/routes-showcase`) & MVC Composition (`mvc`)**: Both compile and pass `-race` tests against the identical `v0.2.0` public API.
+- [x] **Provenance & Documentation Complete**: `README.md`, `ARCHITECTURE.md`, `SECURITY.md`, `PERFORMANCE.md`, `CHANGELOG.md`, `ORIGIN_AND_PROVENANCE.md`, and local candidate `LICENSE`.
+
+---
+
+## 3. Unresolved Public Release Blockers (Require User Authorization)
+
+Per `AGENTS.md`, no external publishing actions have been taken. Before tagging or publishing externally, the user must supply:
+
+1. **Final Public Module Path & Repository URL**: Confirm owned public path (e.g., `github.com/<owner>/rawgo-routes` or `github.com/<owner>/rawgo/primitives/router`) to replace `rawgo.local/primitives/router`.
+2. **Copyright Holder & License Confirmation**: Confirm final copyright line and SPDX license grant for [`LICENSE`](LICENSE).
+3. **Cross-OS CI Execution & Release Authorization**: Run the reproducible test/fuzz commands on target Linux/macOS-ARM64/Windows runners and authorize git tag creation / module publication.

@@ -677,11 +677,12 @@ func (mq *MailQueue) emitEvent(kind EventKind, job *QueuedMailJob, dur time.Dura
 	if mq.cfg.Observer == nil || job == nil {
 		return
 	}
+	mq.mu.Lock()
 	errStr := job.LastError
 	if err != nil {
 		errStr = err.Error()
 	}
-	mq.cfg.Observer(MailEvent{
+	ev := MailEvent{
 		Kind:           kind,
 		MessageID:      job.Message.MessageID,
 		JobID:          job.ID,
@@ -692,5 +693,7 @@ func (mq *MailQueue) emitEvent(kind EventKind, job *QueuedMailJob, dur time.Dura
 		Status:         job.Status,
 		Error:          errStr,
 		Timestamp:      time.Now().UTC(),
-	})
+	}
+	mq.mu.Unlock()
+	mq.cfg.Observer(ev)
 }

@@ -1,25 +1,27 @@
-# `examples/routes-showcase` — Standalone Polymorphic Routing Showcase
+# `examples/routes-showcase` — Standalone HTTP Routing & Message Dispatch Showcase
 
-This standalone Go module demonstrates **`rawgo-routes`** (`rawgo.local/primitives/router`) operating completely independently of RawGo MVC or any sibling primitive, using **only the Go standard library + `primitives/router`**.
+This standalone Go module demonstrates **`rawgo-routes`** (`rawgo.local/primitives/router v0.2.0`) operating independently of RawGo MVC or any sibling primitive, using **only the Go standard library + `primitives/router`**.
 
-## Demonstrated Routing Modes
+## Architectural Ownership Boundary
 
-1. **Idiomatic Native Go HTTP + `http.ServeMux` Interop**:
+`rawgo-routes` owns pure HTTP routing (`router.Router`) and synchronous, zero-I/O message/command dispatch (`router.Dispatcher[M]`). Network listeners, connection lifecycles, and wire framing remain explicitly owned by the caller (`showcase.Service` in this standalone example, or `primitives/{http,ws,tcp,udp}` when composed in `mvc`):
+
+1. **Conventional Go `net/http` + `http.ServeMux` Interop**:
    - Mounts a standard `http.ServeMux` under `/legacy` via `MountStrip("/legacy", legacyMux)`.
    - Uses Go 1.22+ brace syntax (`/native/nodes/{nodeID}`), `r.PathValue("nodeID")`, and standard `func(http.Handler) http.Handler` middleware without casts.
-2. **Laravel-Inspired Expressive HTTP Routing**:
-   - `AliasMiddleware("token")`, `MiddlewareGroup("api", ...)`, `Group("/api/v1").WithMiddleware("api", "token").NamePrefix("v1.")`, `APIResource("clusters", ...)`, regex constraints, and reverse URL generation (`rt.URL(...)`).
-3. **WebSocket Handshake + Event & Binary Opcode Routing (`WSRouter`)**:
-   - Mounted at `GET /ws/clusters/:clusterID`, enforcing same-origin checks, pre-upgrade `AuthHook`, subprotocol negotiation (`rawgo.telemetry.v1`), structured event routing (`cluster.:action`), and binary opcode frames (`0x0101`).
-4. **TCP Framed Byte-Stream Command Routing (`TCPRouter`)**:
-   - Line-framed control plane (`PING`, `AUTH :token`, `CLUSTER STATUS :id *status`, `CLUSTER GET :id`) with bounded `MaxFrameBytes`, connection state bag, and `IdleTimeout`.
-5. **UDP Stateless Datagram Dispatch (`UDPRouter`)**:
-   - Pooled-buffer telemetry ingestion (`METRIC :clusterID/:metric *value`) and anti-amplification guarded `PING :seq`.
+2. **Expressive HTTP Routing**:
+   - `AliasMiddleware("token")`, `MiddlewareGroup("api", ...)`, `Group("/api/v1").WithMiddleware("api", "token").NamePrefix("v1.")`, `APIResource("clusters", ...)`, regex constraints, and safe reverse URL generation (`rt.URL(...)`).
+3. **WebSocket Upgrade vs Post-Upgrade Message Dispatch (`Dispatcher[*WSMessage]`)**:
+   - `GET /ws/clusters/:clusterID` handles HTTP upgrade negotiation and `http.Hijacker` socket handoff, while complete decoded JSON envelopes dispatch synchronously through `WSDispatch` (`cluster.:action`).
+4. **Framed TCP Stream Command Dispatch (`Dispatcher[*TCPCommand]`)**:
+   - Caller-owned `bufio.Scanner` line framing extracts complete lines from `net.Conn` before dispatching tokenized commands (`PING`, `AUTH :token`, `CLUSTER STATUS :id *status`, `CLUSTER GET :id`) through `TCPDispatch`.
+5. **Decoded UDP Datagram Dispatch (`Dispatcher[*UDPDatagram]`)**:
+   - Caller-owned `net.PacketConn` loop decodes datagrams before dispatching `PING :seq` and `METRIC :clusterID/:metric *value` through `UDPDispatch`.
 
 ## Verification
 
 ```bash
 cd examples/routes-showcase
-GOWORK=off go test -race -v ./...
-GOWORK=off go run ./cmd/routes-showcase
+GOWORK=off GOPROXY=off CGO_ENABLED=0 go vet ./...
+GOWORK=off GOPROXY=off go test -race -v ./...
 ```
