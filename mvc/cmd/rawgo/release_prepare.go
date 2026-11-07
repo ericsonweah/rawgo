@@ -126,8 +126,8 @@ func runReleasePrepareSelfTest(rootDir string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	if manifest.PrimitiveCount < 63 {
-		fmt.Fprintf(stderr, "release-prepare self-test FAILED: primitive_count=%d, want >= 63\n", manifest.PrimitiveCount)
+	if manifest.PrimitiveCount < 68 {
+		fmt.Fprintf(stderr, "release-prepare self-test FAILED: primitive_count=%d, want >= 68\n", manifest.PrimitiveCount)
 		return 1
 	}
 
@@ -252,7 +252,7 @@ func stageDistributables(rootDir, outDir, targetNS string, runVerify, fastVerify
 		Name:       "@rawgo/frontend",
 		Kind:       "frontend",
 		ModulePath: "@rawgo/frontend",
-		Version:    "v1.1.0",
+		Version:    "v1.2.0",
 		FileCount:  feFiles,
 		TreeSHA256: feDigest,
 	})
@@ -262,8 +262,8 @@ func stageDistributables(rootDir, outDir, targetNS string, runVerify, fastVerify
 		isoSamples := primNames
 		if fastVerify {
 			// In --self-test mode, verify representative newly-delivered standalone primitives in total isolation
-			// AND verify all 63 rewritten primitives + mvc together via `mvc` `go vet ./...`!
-			isoSamples = []string{"auth", "ai", "search"}
+			// AND verify all 68 rewritten primitives + mvc together via `mvc` `go vet ./...`!
+			isoSamples = []string{"auth", "ai", "search", "i18n", "feature", "vector", "pdf", "image"}
 		}
 		tmpIsoBase, err := os.MkdirTemp("", "rawgo-stage-iso-*")
 		if err != nil {
@@ -312,7 +312,7 @@ func stageDistributables(rootDir, outDir, targetNS string, runVerify, fastVerify
 		TargetNamespace:        targetNS,
 		PrimitiveCount:         len(primNames),
 		MVCIncluded:            true,
-		FrontendPackages:       []string{"@rawgo/frontend@1.1.0", "@rawgo/reactive@2.1.0"},
+		FrontendPackages:       []string{"@rawgo/frontend@1.2.0", "@rawgo/reactive@2.1.0"},
 		VerifiedIsolatedBuilds: runVerify,
 		Modules:                records,
 		UnresolvedPublicMetadata: map[string]string{

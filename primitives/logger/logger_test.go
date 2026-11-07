@@ -541,11 +541,10 @@ func TestAsyncBufferingOverflowPoliciesAndMutableValueSafety(t *testing.T) {
 		t.Fatalf("New failed: %v", err)
 	}
 
-	mutableSlice := []byte("initial-value")
-	mutableMap := map[string]any{"k": "v1"}
-
 	// First record may be picked up by the worker and block on gate; next 5 records compete for 3 queue slots.
 	for i := 1; i <= 6; i++ {
+		mutableSlice := []byte("initial-value")
+		mutableMap := map[string]any{"k": "v1"}
 		l.Info(fmt.Sprintf("msg-%d", i),
 			slog.Int("seq", i),
 			slog.Any("slice", mutableSlice),

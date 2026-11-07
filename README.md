@@ -91,8 +91,13 @@ RawGo/
 │   ├── editor/       # Standalone browser & server editing system: Code/Text, CommonMark+GFM Markdown, RichDocument v1 AST, HTML sanitizer, HTTP store & vanilla JS/CSS
 │   ├── ai/           # Standalone multi-provider AI interactions (Gemini 3.8 Flash Interactions API, OpenAI Responses, Anthropic Messages), SSE streaming, structured JSON & tool loops
 │   ├── search/       # Standalone Okapi BM25F full-text search engine: Unicode analyzer, Porter stemmer, boolean/phrase/prefix/fuzzy queries, facets, XSS-safe <mark> & CRC32 WAL
+│   ├── i18n/         # Standalone BCP 47 negotiation, CLDR cardinal/ordinal plurals, ICU MessageFormat, currency/unit/relative-time formatting, RTL/LTR & browser bundles
+│   ├── feature/      # Standalone feature flags, SHA-256 progressive rollouts (0..10000 bps), attribute targeting rules, multivariate A/B/n variants & CRC32 WAL
+│   ├── vector/       # Standalone HNSW approximate nearest-neighbor vector index, Cosine/Dot/L2 metrics, SQ8 scalar quantization, metadata filters & CRC32 WAL
+│   ├── pdf/          # Standalone ISO 32000-1 PDF 1.7 document, invoice & report engine: multi-page layout, Standard 14 Type1 fonts, tables, PNG/JPEG XObject & FlateDecode
+│   ├── image/        # Standalone pure-Go image pipeline: bomb guard, Lanczos-3/Bilinear/Nearest resize, crop, EXIF orientation & APP1..APP15 privacy strip, LQIP & LCP markup
 │   └── test/         # Standalone testing toolkit: 0-alloc assertions, cycle-safe diffs, SafeTB, ResourceStack, Spy, dual-mode HTTP, synctest/Eventually, golden snapshots, property shrinking & go test -json reporter
-├── frontend/         # @rawgo/frontend v1.1.0: 14-package zero-dependency ESM browser runtime (reactive, view, live, events, editor, highlighter, ws-client, pwa, push, helpers, components, sdspa, auth, ai)
+├── frontend/         # @rawgo/frontend v1.2.0: 16-package zero-dependency ESM browser runtime (reactive, view, live, events, editor, highlighter, ws-client, pwa, push, helpers, components, sdspa, auth, ai, i18n, feature)
 │   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
 ├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
 └── examples/
@@ -156,6 +161,11 @@ RawGo/
     ├── editor-showcase/      # Standalone rawgo-editor browser & net/http showcase: Code, CommonMark+GFM Markdown, RichDocument v1, progressive <textarea> form baseline, 409 conflicts & extensions
     ├── ai-showcase/          # Standalone rawgo-ai multi-provider generation, SSE streaming, structured JSON Schema triage & multi-turn tool loop showcase
     ├── search-showcase/      # Standalone rawgo-search Okapi BM25F ranking, boolean/phrase/prefix/fuzzy queries, facets, XSS-safe <mark> & durable WAL showcase
+    ├── i18n-showcase/        # Standalone rawgo-i18n BCP 47 negotiation, CLDR plurals, ICU MessageFormat, RTL/LTR & browser bundle showcase
+    ├── feature-showcase/     # Standalone rawgo-feature SHA-256 rollout bucketing, targeting rules, multivariate variants & WAL showcase
+    ├── vector-showcase/      # Standalone rawgo-vector HNSW nearest-neighbor search, SQ8 quantization, metadata filters & WAL showcase
+    ├── pdf-showcase/         # Standalone rawgo-pdf ISO 32000-1 PDF 1.7 invoice/report generation, FlateDecode & stream inspection showcase
+    ├── image-showcase/       # Standalone rawgo-image Lanczos-3 resize, LQIP data URI & Core Web Vitals priority <img>/<picture> markup showcase
     ├── test-showcase/        # Standalone rawgo-test assertions, Spy, FakeClock, dual-mode HTTP, golden snapshots, synctest & property shrinking showcase
     ├── rawpress-forge/       # First-party multi-tenant server provisioning & zero-downtime site release orchestration reference app
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
@@ -190,5 +200,10 @@ cd mvc && GOWORK=off go run ./cmd/rawgo export:schemas --preset proposal --name 
 cd mvc && GOWORK=off go run ./cmd/rawgo studio --self-test
 cd mvc && GOWORK=off go run ./cmd/rawgo ai-inspect --self-test
 cd mvc && GOWORK=off go run ./cmd/rawgo search-inspect --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo i18n-inspect --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo feature-inspect --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo vector-inspect --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo pdf-inspect --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo image-inspect --self-test
 cd mvc && GOWORK=off go run ./cmd/rawgo release-prepare --self-test
 ```

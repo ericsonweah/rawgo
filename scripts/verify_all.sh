@@ -1,7 +1,7 @@
 #!/bin/sh
 # verify_all.sh — Runs go vet, go test -race, @rawgo/frontend + @rawgo/reactive
 # zero-dependency and export checks, and rawgo verify-deps + audit + release-prepare
-# across all 63 standalone primitives, mvc, and all 63 reference applications (127 Go modules).
+# across all 68 standalone primitives, mvc, and all 68 reference applications (137 Go modules).
 
 set -eu
 
@@ -73,6 +73,11 @@ for mod in \
   primitives/test \
   primitives/ai \
   primitives/search \
+  primitives/i18n \
+  primitives/feature \
+  primitives/vector \
+  primitives/pdf \
+  primitives/image \
   mvc \
   examples/standalone-showcase \
   examples/live-showcase \
@@ -134,6 +139,11 @@ for mod in \
   examples/test-showcase \
   examples/ai-showcase \
   examples/search-showcase \
+  examples/i18n-showcase \
+  examples/feature-showcase \
+  examples/vector-showcase \
+  examples/pdf-showcase \
+  examples/image-showcase \
   examples/isomorphic-studio \
   examples/rawpress-forge \
   examples/opsboard
@@ -153,13 +163,15 @@ echo "--> Verifying @rawgo/reactive zero-dependency and export contracts"
   node tools/check-exports.js
 )
 
-echo "--> Verifying @rawgo/frontend zero-dependency, export, Passkey, and AI stream contracts"
+echo "--> Verifying @rawgo/frontend zero-dependency, export, Passkey, AI stream, i18n, and feature contracts"
 (
   cd "$ROOT_DIR/frontend"
   node tools/check-zero-deps.js
   node tools/check-exports.js
   node tools/test-auth-passkeys.mjs
   node tools/test-ai-stream.mjs
+  node tools/test-i18n.mjs
+  node tools/test-feature.mjs
 )
 
 echo "--> Running rawgo verify-deps, audit, and release-prepare self-test"
@@ -170,4 +182,4 @@ echo "--> Running rawgo verify-deps, audit, and release-prepare self-test"
   GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root "$ROOT_DIR" --self-test
 )
 
-echo "=== All 127 RawGo Go modules (63 primitives, mvc, 63 examples) and @rawgo/frontend@1.1.0 + @rawgo/reactive@2.1.0 passed vet, race tests, export checks, dependency audits, and release rehearsal ==="
+echo "=== All 137 RawGo Go modules (68 primitives, mvc, 68 examples) and @rawgo/frontend@1.2.0 + @rawgo/reactive@2.1.0 passed vet, race tests, export checks, dependency audits, and release rehearsal ==="

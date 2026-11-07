@@ -21,11 +21,14 @@ require (
 	rawgo.local/primitives/editor v0.1.0
 	rawgo.local/primitives/event v0.1.0
 	rawgo.local/primitives/faker v0.2.0
+	rawgo.local/primitives/feature v0.1.0
 	rawgo.local/primitives/hash v0.1.0
 	rawgo.local/primitives/helpers v0.2.0
 	rawgo.local/primitives/highlight v0.1.0
 	rawgo.local/primitives/html v0.1.0
 	rawgo.local/primitives/http v0.2.0
+	rawgo.local/primitives/i18n v0.1.0
+	rawgo.local/primitives/image v0.1.0
 	rawgo.local/primitives/journal v0.1.0
 	rawgo.local/primitives/js v1.0.0
 	rawgo.local/primitives/jwt v0.1.0
@@ -38,6 +41,7 @@ require (
 	rawgo.local/primitives/notify v0.1.0
 	rawgo.local/primitives/observe v0.1.0
 	rawgo.local/primitives/payment v0.1.0
+	rawgo.local/primitives/pdf v0.1.0
 	rawgo.local/primitives/phone v0.2.0
 	rawgo.local/primitives/pm v0.1.0
 	rawgo.local/primitives/proxy v0.1.0
@@ -65,6 +69,7 @@ require (
 	rawgo.local/primitives/udp v0.1.0
 	rawgo.local/primitives/unified v0.1.0
 	rawgo.local/primitives/validation v0.2.0
+	rawgo.local/primitives/vector v0.1.0
 	rawgo.local/primitives/view v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
@@ -88,11 +93,14 @@ replace (
 	rawgo.local/primitives/editor => ../../primitives/editor
 	rawgo.local/primitives/event => ../../primitives/event
 	rawgo.local/primitives/faker => ../../primitives/faker
+	rawgo.local/primitives/feature => ../../primitives/feature
 	rawgo.local/primitives/hash => ../../primitives/hash
 	rawgo.local/primitives/helpers => ../../primitives/helpers
 	rawgo.local/primitives/highlight => ../../primitives/highlight
 	rawgo.local/primitives/html => ../../primitives/html
 	rawgo.local/primitives/http => ../../primitives/http
+	rawgo.local/primitives/i18n => ../../primitives/i18n
+	rawgo.local/primitives/image => ../../primitives/image
 	rawgo.local/primitives/journal => ../../primitives/journal
 	rawgo.local/primitives/js => ../../primitives/js
 	rawgo.local/primitives/jwt => ../../primitives/jwt
@@ -105,6 +113,7 @@ replace (
 	rawgo.local/primitives/notify => ../../primitives/notify
 	rawgo.local/primitives/observe => ../../primitives/observe
 	rawgo.local/primitives/payment => ../../primitives/payment
+	rawgo.local/primitives/pdf => ../../primitives/pdf
 	rawgo.local/primitives/phone => ../../primitives/phone
 	rawgo.local/primitives/pm => ../../primitives/pm
 	rawgo.local/primitives/proxy => ../../primitives/proxy
@@ -132,6 +141,7 @@ replace (
 	rawgo.local/primitives/udp => ../../primitives/udp
 	rawgo.local/primitives/unified => ../../primitives/unified
 	rawgo.local/primitives/validation => ../../primitives/validation
+	rawgo.local/primitives/vector => ../../primitives/vector
 	rawgo.local/primitives/view => ../../primitives/view
 	rawgo.local/primitives/ws => ../../primitives/ws
 )

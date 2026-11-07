@@ -100,6 +100,16 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdAIInspect(args[1:], stdout, stderr)
 	case "search-inspect":
 		return cmdSearchInspect(args[1:], stdout, stderr)
+	case "i18n-inspect":
+		return cmdI18nInspect(args[1:], stdout, stderr)
+	case "feature-inspect":
+		return cmdFeatureInspect(args[1:], stdout, stderr)
+	case "vector-inspect":
+		return cmdVectorInspect(args[1:], stdout, stderr)
+	case "pdf-inspect":
+		return cmdPDFInspect(args[1:], stdout, stderr)
+	case "image-inspect":
+		return cmdImageInspect(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
@@ -150,6 +160,11 @@ Commands:
   resilience-inspect Run a rawgo-resilience retry, uncertain-outcome, breaker, bulkhead & rate self-test (--self-test)
   ai-inspect      Verify rawgo-ai multi-provider schema, tool loop, SSE & Gemini model rules (--self-test)
   search-inspect  Inspect a durable rawgo-search directory or run a BM25F/WAL self-test (--dir <path> | --self-test)
+  i18n-inspect    Run standalone i18n CLDR plural, ICU, RTL/LTR & browser bundle self-test (--self-test | --json)
+  feature-inspect Run standalone feature flag, SHA-256 bucketing & WAL self-test (--self-test | --json)
+  vector-inspect  Run standalone HNSW vector search, SQ8 quantization & WAL self-test (--self-test | --json)
+  pdf-inspect     Run standalone PDF 1.7 layout, FlateDecode & xref inspection self-test (--self-test | --json)
+  image-inspect   Run standalone image pipeline, EXIF strip & LCP priority markup self-test (--self-test | --json)
   pwa-inspect     Audit a Web App Manifest JSON file or run a rawgo-pwa self-test (--manifest <path> | --self-test)
   verify-deps     Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit          Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
@@ -188,6 +203,11 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"resilience-inspect", "Run a rawgo-resilience retry, uncertain-outcome, breaker, bulkhead & rate self-test"},
 		{"ai-inspect", "Verify rawgo-ai multi-provider schema, tool loop, SSE & Gemini model rules"},
 		{"search-inspect", "Inspect a durable rawgo-search directory or run a BM25F/WAL self-test"},
+		{"i18n-inspect", "Run standalone i18n CLDR plural, ICU, RTL/LTR & browser bundle self-test"},
+		{"feature-inspect", "Run standalone feature flag, SHA-256 bucketing & WAL self-test"},
+		{"vector-inspect", "Run standalone HNSW vector search, SQ8 quantization & WAL self-test"},
+		{"pdf-inspect", "Run standalone PDF 1.7 layout, FlateDecode & xref inspection self-test"},
+		{"image-inspect", "Run standalone image pipeline, EXIF strip & LCP priority markup self-test"},
 		{"verify-deps", "Audit go.mod manifests and package dependency graphs"},
 		{"audit", "Run full enterprise security, dependency, redaction & handoff audit"},
 		{"scaffold", "Generate a runnable, policy-compliant RawGo starter app"},

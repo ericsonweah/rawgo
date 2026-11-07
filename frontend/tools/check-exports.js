@@ -69,6 +69,8 @@ for (const symbol of [
   'Sdspa',
   'Auth',
   'AI',
+  'I18n',
+  'Feature',
   'installRawGoFrontendGlobals',
 ]) {
   if (!(symbol in rootMod)) {

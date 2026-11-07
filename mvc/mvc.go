@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 63 standalone primitives.
+// composed directly from the public APIs of RawGo's 68 standalone primitives.
 package mvc
 
 import (
@@ -35,9 +35,12 @@ import (
 	"rawgo.local/primitives/editor"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/faker"
+	"rawgo.local/primitives/feature"
 	"rawgo.local/primitives/hash"
 	"rawgo.local/primitives/highlight"
 	rawhttp "rawgo.local/primitives/http"
+	"rawgo.local/primitives/i18n"
+	rawimage "rawgo.local/primitives/image"
 	"rawgo.local/primitives/journal"
 	"rawgo.local/primitives/jwt"
 	"rawgo.local/primitives/live"
@@ -49,6 +52,7 @@ import (
 	"rawgo.local/primitives/notify"
 	"rawgo.local/primitives/observe"
 	"rawgo.local/primitives/payment"
+	"rawgo.local/primitives/pdf"
 	"rawgo.local/primitives/phone"
 	"rawgo.local/primitives/pm"
 	"rawgo.local/primitives/proxy"
@@ -75,6 +79,7 @@ import (
 	rawudp "rawgo.local/primitives/udp"
 	rawunified "rawgo.local/primitives/unified"
 	"rawgo.local/primitives/validation"
+	"rawgo.local/primitives/vector"
 	"rawgo.local/primitives/view"
 	rawws "rawgo.local/primitives/ws"
 )
@@ -92,6 +97,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
 		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test", "ai", "search",
+		"i18n", "feature", "vector", "pdf", "image",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -160,6 +166,12 @@ type Options struct {
 	AIConfig                  *ai.ClientConfig
 	SearchOptions             *search.Options
 	EnablePersistentSearch    bool
+	DefaultLocale             string
+	EnablePersistentFeatures  bool
+	VectorOptions             *vector.Options
+	EnablePersistentVectors   bool
+	PDFOptions                *pdf.Options
+	ImageOptions              *rawimage.ProcessorOptions
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -247,6 +259,11 @@ type App struct {
 	AI                      *ai.Client
 	AIBudget                *ai.BudgetTracker
 	Search                  *search.Engine
+	I18n                    *i18n.Catalog
+	Features                *feature.Engine
+	Vectors                 *vector.Index
+	PDFOptions              pdf.Options
+	ImageProcessor          *rawimage.Processor
 	MIMERegistry            *rawmime.Registry
 	Views                   *view.Engine
 	SDSPA                   *sdspa.Engine
@@ -1041,6 +1058,9 @@ func New(opts Options) (*App, error) {
 	registerHighlightTemplateFuncs(extraFuncs, &appRef)
 	registerValidationTemplateFuncs(extraFuncs, &appRef)
 	registerIsomorphicSubsystemsTemplateFuncs(extraFuncs, &appRef)
+	registerI18nTemplateFuncs(extraFuncs, &appRef)
+	registerFeatureTemplateFuncs(extraFuncs, &appRef)
+	registerImageTemplateFuncs(extraFuncs)
 	extraFuncs["rawgoFrontendImportMap"] = func(prefix ...string) template.HTML {
 		p := "/_frontend"
 		if len(prefix) > 0 && strings.TrimSpace(prefix[0]) != "" {
@@ -1503,6 +1523,20 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureI18nIntegration(opts.DefaultLocale); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureFeatureIntegration(opts.EnablePersistentFeatures); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureVectorIntegration(opts.VectorOptions, opts.EnablePersistentVectors); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	app.configurePDFIntegration(opts.PDFOptions)
+	app.configureImageIntegration(opts.ImageOptions)
 	if err := app.configureIsomorphicEventsAndData(secretBytes); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -2084,6 +2118,16 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.Search != nil {
 		if err := app.Search.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Features != nil {
+		if err := app.Features.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Vectors != nil {
+		if err := app.Vectors.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
