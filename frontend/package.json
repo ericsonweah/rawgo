@@ -26,10 +26,12 @@
     "./helpers": "./helpers/index.js",
     "./components": "./components/index.js",
     "./sdspa": "./sdspa/index.js",
-    "./auth": "./auth/index.js"
+    "./auth": "./auth/index.js",
+    "./ai": "./ai/index.js"
   },
   "imports": {
     "#auth": "./auth/index.js",
+    "#ai": "./ai/index.js",
     "#ws": "./ws-client/index.js",
     "#reactivity": "./reactive/libs/reactivity.js",
     "#directives": "./reactive/directives/directives.js",

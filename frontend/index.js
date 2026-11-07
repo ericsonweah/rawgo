@@ -20,6 +20,7 @@ import * as Helpers from './helpers/index.js';
 import * as Components from './components/index.js';
 import * as Sdspa from './sdspa/index.js';
 import * as Auth from './auth/index.js';
+import * as AI from './ai/index.js';
 
 export const RAWGO_FRONTEND_VERSION = '1.1.0';
 
@@ -44,6 +45,7 @@ export {
   Components,
   Sdspa,
   Auth,
+  AI,
 };
 
 export function installRawGoFrontendGlobals(target = globalThis) {
@@ -70,6 +72,7 @@ export function installRawGoFrontendGlobals(target = globalThis) {
     Components,
     Sdspa,
     Auth,
+    AI,
     ...(target.RawGo || {}),
     ...(target.RawNode || {}),
   };
@@ -104,5 +107,6 @@ export default {
   Components,
   Sdspa,
   Auth,
+  AI,
   installRawGoFrontendGlobals,
 };

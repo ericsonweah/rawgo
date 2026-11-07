@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"rawgo.local/primitives/access"
+	"rawgo.local/primitives/ai"
 	rawassets "rawgo.local/primitives/assets"
 	"rawgo.local/primitives/auth"
 	"rawgo.local/primitives/cache"
@@ -89,7 +90,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
 		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
-		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test",
+		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test", "ai",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -155,6 +156,7 @@ type Options struct {
 	CSSOptions                *css.BundleOptions
 	HighlightOptions          *highlight.Options
 	EditorConfig              *editor.ServerConfig
+	AIConfig                  *ai.ClientConfig
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -239,6 +241,8 @@ type App struct {
 	EditorServer            *editor.Server
 	EditorStore             editor.DocumentStore
 	EditorRegistry          *editor.ExtensionRegistry
+	AI                      *ai.Client
+	AIBudget                *ai.BudgetTracker
 	MIMERegistry            *rawmime.Registry
 	Views                   *view.Engine
 	SDSPA                   *sdspa.Engine
@@ -1484,6 +1488,10 @@ func New(opts Options) (*App, error) {
 	app.configureColorsIntegration()
 	app.configureHighlightIntegration()
 	if err := app.configureEditorIntegration(opts.EditorConfig); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureAIIntegration(opts.AIConfig); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

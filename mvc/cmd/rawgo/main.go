@@ -96,6 +96,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdConcurrencyInspect(args[1:], stdout, stderr)
 	case "resilience-inspect":
 		return cmdResilienceInspect(args[1:], stdout, stderr)
+	case "ai-inspect":
+		return cmdAIInspect(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
@@ -142,6 +144,7 @@ Commands:
   reconcile-inspect Inspect/recover a rawgo-reconcile effect ledger or run a self-test (--ledger <path> | --self-test)
   concurrency-inspect Run a rawgo-concurrency bounded executor, group, pipeline & budget self-test (--self-test)
   resilience-inspect Run a rawgo-resilience retry, uncertain-outcome, breaker, bulkhead & rate self-test (--self-test)
+  ai-inspect      Verify rawgo-ai multi-provider schema, tool loop, SSE & Gemini model rules (--self-test)
   pwa-inspect     Audit a Web App Manifest JSON file or run a rawgo-pwa self-test (--manifest <path> | --self-test)
   verify-deps     Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit          Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
@@ -177,6 +180,7 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"reconcile-inspect", "Inspect/recover a rawgo-reconcile effect ledger or run a self-test"},
 		{"concurrency-inspect", "Run a rawgo-concurrency bounded executor, group, pipeline & budget self-test"},
 		{"resilience-inspect", "Run a rawgo-resilience retry, uncertain-outcome, breaker, bulkhead & rate self-test"},
+		{"ai-inspect", "Verify rawgo-ai multi-provider schema, tool loop, SSE & Gemini model rules"},
 		{"verify-deps", "Audit go.mod manifests and package dependency graphs"},
 		{"audit", "Run full enterprise security, dependency, redaction & handoff audit"},
 		{"scaffold", "Generate a runnable, policy-compliant RawGo starter app"},
