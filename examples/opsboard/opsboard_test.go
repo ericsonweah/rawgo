@@ -638,7 +638,7 @@ func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {
 	htmlJS := runHeadlessChrome(t, chromeBin, "--dump-dom", srv.URL+"/login")
 	for _, snippet := range []string{
 		"Sign In to OpsBoard",
-		`autocomplete="username"`,
+		`autocomplete="username webauthn"`,
 		`autocomplete="current-password"`,
 		`data-raw-toggle-password="#password"`,
 		`<dialog id="quick-help-dialog" closedby="any"`,

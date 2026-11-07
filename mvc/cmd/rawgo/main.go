@@ -114,6 +114,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdExportSchemas(args[1:], stdout, stderr)
 	case "studio":
 		return cmdStudio(args[1:], stdout, stderr)
+	case "release-prepare":
+		return cmdReleasePrepare(args[1:], stdout, stderr)
 	case "completion", "__complete":
 		return buildRawGoCompletionMetaApp().Run(context.Background(), args, stdout, stderr)
 	default:
@@ -156,6 +158,7 @@ Commands:
   make:live      Generate a server-driven rawgo-live component and browser companion (--dir <path> --name <ComponentName>)
   export:schemas Export portable validation schemas for SchemaValidator.js & LiveFormController.js (--rules <spec> | --preset <name>)
   studio         Run or verify the RawGo Isomorphic Studio inspector (--self-test | --addr <host:port>)
+  release-prepare Stage clean distributables, rehearse namespace rewrites & emit RELEASE_MANIFEST.json (--out <dir> | --self-test)
   completion     Generate shell completion script (bash, zsh, fish) via rawgo-console`)
 }
 
@@ -192,6 +195,7 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"make:live", "Generate a server-driven rawgo-live component and browser companion"},
 		{"export:schemas", "Export portable validation schemas for SchemaValidator.js & LiveFormController.js"},
 		{"studio", "Run or verify the RawGo Isomorphic Studio inspector"},
+		{"release-prepare", "Stage clean distributables, rehearse namespace rewrites & emit RELEASE_MANIFEST.json"},
 	} {
 		cmd := console.NewCommand(spec.name, spec.desc)
 		cmd.Handler = noop

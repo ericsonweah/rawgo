@@ -58,7 +58,7 @@ RawGo/
 │   ├── bson/         # BSON 1.1 & Extended JSON v2 engine: all 21 types, Decimal128, ObjectID, 0-alloc Raw & codecs
 │   ├── hash/         # Cryptographic digests, BLAKE2b, Argon2id/PBKDF2 passwords, HMAC/MACRing, HKDF & FS manifests
 │   ├── jwt/          # Standalone JWT/JWS/JWK/JWKS primitive: 14 algs, RFC 8725/9068/9864 policy, PEM/JWK, rotation & RemoteJWKS
-│   ├── auth/         # Standalone AuthN/AuthZ primitive: Argon2id/PBKDF2, MFA TOTP + recovery codes, challenges, API keys, OIDC & Gate
+│   ├── auth/         # Standalone AuthN/AuthZ primitive (v0.3.0): FIDO2/WebAuthn Passkeys, OAuth2+PKCE SSO, Argon2id/PBKDF2, MFA TOTP, API keys, OIDC & Gate
 │   ├── access/       # Standalone AuthZ engine: scoped RBAC DAG, ABAC, ownership, ReBAC hierarchies, delegation & 16-shard epoch cache
 │   ├── faker/        # Standalone deterministic synthetic data, 6-locale catalog, Factory[T], struct tags, relational dataset & streaming
 │   ├── rawmongo/     # Standalone MongoDB OP_MSG driver, SCRAM-SHA-256, pooling, SDAM, ACID txns & generic ORM
@@ -89,8 +89,10 @@ RawGo/
 │   ├── resilience/   # Standalone fault-tolerance policies: context-aware retries, 3-axis uncertain-outcome/replay safety, generation-fenced circuit breakers, bulkheads, rate limiters & HTTP integration
 │   ├── colors/       # Standalone terminal color, text styling, nested SGR composition, NO_COLOR/capability policy & terminal-control sanitizer
 │   ├── editor/       # Standalone browser & server editing system: Code/Text, CommonMark+GFM Markdown, RichDocument v1 AST, HTML sanitizer, HTTP store & vanilla JS/CSS
+│   ├── ai/           # Standalone multi-provider AI interactions (Gemini 3.8 Flash Interactions API, OpenAI Responses, Anthropic Messages), SSE streaming, structured JSON & tool loops
+│   ├── search/       # Standalone Okapi BM25F full-text search engine: Unicode analyzer, Porter stemmer, boolean/phrase/prefix/fuzzy queries, facets, XSS-safe <mark> & CRC32 WAL
 │   └── test/         # Standalone testing toolkit: 0-alloc assertions, cycle-safe diffs, SafeTB, ResourceStack, Spy, dual-mode HTTP, synctest/Eventually, golden snapshots, property shrinking & go test -json reporter
-├── frontend/         # @rawgo/frontend v1.0.0: 12-package zero-dependency ESM browser runtime (reactive, view, live, events, editor, highlighter, ws-client, pwa, push, helpers, components, sdspa)
+├── frontend/         # @rawgo/frontend v1.1.0: 14-package zero-dependency ESM browser runtime (reactive, view, live, events, editor, highlighter, ws-client, pwa, push, helpers, components, sdspa, auth, ai)
 │   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
 ├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
 └── examples/
@@ -152,6 +154,8 @@ RawGo/
     ├── concurrency-showcase/ # Standalone rawgo-concurrency bounded executor, task groups, ordered/unordered pipelines, resource budgets & stubborn-task fencing showcase
     ├── resilience-showcase/  # Standalone rawgo-resilience uncertain-outcome refusal, verified deduplication replay, generation-fenced breaker, bulkhead, rate limiter & HTTP Retry-After showcase
     ├── editor-showcase/      # Standalone rawgo-editor browser & net/http showcase: Code, CommonMark+GFM Markdown, RichDocument v1, progressive <textarea> form baseline, 409 conflicts & extensions
+    ├── ai-showcase/          # Standalone rawgo-ai multi-provider generation, SSE streaming, structured JSON Schema triage & multi-turn tool loop showcase
+    ├── search-showcase/      # Standalone rawgo-search Okapi BM25F ranking, boolean/phrase/prefix/fuzzy queries, facets, XSS-safe <mark> & durable WAL showcase
     ├── test-showcase/        # Standalone rawgo-test assertions, Spy, FakeClock, dual-mode HTTP, golden snapshots, synctest & property shrinking showcase
     ├── rawpress-forge/       # First-party multi-tenant server provisioning & zero-downtime site release orchestration reference app
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
@@ -179,9 +183,12 @@ cd examples/opsboard && GOWORK=off go run ./cmd/opsboard routes
 cd examples/opsboard && GOWORK=off go run ./cmd/opsboard
 cd examples/isomorphic-studio && GOWORK=off go run .
 
-# 6. Isomorphic Developer CLI generators, schema exporter & Studio self-test
+# 6. Isomorphic Developer CLI generators, schema exporter, AI/Search inspectors & release rehearsal
 cd mvc && GOWORK=off go run ./cmd/rawgo make:universal-view --dir /tmp/uv-demo --name studio.workspace
 cd mvc && GOWORK=off go run ./cmd/rawgo make:live --dir /tmp/live-demo --name ProposalCounter
 cd mvc && GOWORK=off go run ./cmd/rawgo export:schemas --preset proposal --name articleProposal
 cd mvc && GOWORK=off go run ./cmd/rawgo studio --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo ai-inspect --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo search-inspect --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo release-prepare --self-test
 ```

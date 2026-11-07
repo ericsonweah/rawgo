@@ -277,3 +277,35 @@ func TestRawGoCLIIsomorphicCommands(t *testing.T) {
 		t.Fatalf("unexpected studio --self-test output: %s", out.String())
 	}
 }
+
+func TestRawGoCLI_AI_Search_AndReleasePrepareSelfTests(t *testing.T) {
+	var out, errBuf bytes.Buffer
+
+	// 1. ai-inspect --self-test
+	if code := Run([]string{"ai-inspect", "--self-test"}, &out, &errBuf); code != 0 {
+		t.Fatalf("ai-inspect --self-test exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"self_test": "PASS"`) || !strings.Contains(out.String(), `"gemini-3.8-flash"`) {
+		t.Fatalf("unexpected ai-inspect output: %s", out.String())
+	}
+
+	// 2. search-inspect --self-test
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"search-inspect", "--self-test"}, &out, &errBuf); code != 0 {
+		t.Fatalf("search-inspect --self-test exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"self_test": "PASS"`) || !strings.Contains(out.String(), `"top_hit": "d1"`) {
+		t.Fatalf("unexpected search-inspect output: %s", out.String())
+	}
+
+	// 3. release-prepare --self-test rehearses namespace rewrite across all 63 primitives + mvc + frontend
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"release-prepare", "--self-test"}, &out, &errBuf); code != 0 {
+		t.Fatalf("release-prepare --self-test exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"self_test": "PASS"`) || !strings.Contains(out.String(), `"primitive_count": 63`) {
+		t.Fatalf("unexpected release-prepare --self-test output: %s", out.String())
+	}
+}

@@ -1,5 +1,5 @@
 #!/bin/sh
-# verify_isolation.sh — Proves every RawGo standalone primitive (all 61 Go
+# verify_isolation.sh — Proves every RawGo standalone primitive (all 63 Go
 # modules) builds, vets, and passes tests from an isolated temporary directory
 # copy with NO sibling modules, NO workspace (GOWORK=off), NO proxy/network
 # downloads (GOPROXY=off), a brand-new empty GOMODCACHE, and CGO_ENABLED=0, and
@@ -27,7 +27,7 @@ echo "Isolated Temp Root: $WORK_BASE"
 echo "Fresh GOMODCACHE:   $FRESH_MODCACHE"
 echo ""
 
-PRIMITIVES="dotenv config console colors concurrency resilience css assets bson hash jwt auth access faker observe logger monitor validation support helpers cicd highlight html editor mime http tcp udp ws unified security session router store sql journal rawmongo cache redis view js sdspa queue scheduler event realtime live mail notify push pwa storage microservice discovery phone payment pm rpc proxy reconcile test"
+PRIMITIVES="dotenv config console colors concurrency resilience css assets bson hash jwt auth access faker observe logger monitor validation support helpers cicd highlight html editor mime http tcp udp ws unified security session router store sql journal rawmongo cache redis view js sdspa queue scheduler event realtime live mail notify push pwa storage microservice discovery phone payment pm rpc proxy reconcile test ai search"
 COUNT=0
 
 for prim in $PRIMITIVES; do
@@ -76,11 +76,13 @@ echo "--> [Isolation Proof] @rawgo/reactive zero-dependency and export contracts
   node tools/check-exports.js
 )
 
-echo "--> [Isolation Proof] @rawgo/frontend zero-dependency and export contracts"
+echo "--> [Isolation Proof] @rawgo/frontend zero-dependency, export, Passkey, and AI stream contracts"
 (
   cd "$ISO_FRONTEND"
   node tools/check-zero-deps.js
   node tools/check-exports.js
+  node tools/test-auth-passkeys.mjs
+  node tools/test-ai-stream.mjs
 )
 
 echo ""
