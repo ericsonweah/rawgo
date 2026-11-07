@@ -52,6 +52,7 @@ require (
 	rawgo.local/primitives/rpc v0.1.0
 	rawgo.local/primitives/scheduler v0.1.0
 	rawgo.local/primitives/sdspa v0.1.0
+	rawgo.local/primitives/search v0.1.0
 	rawgo.local/primitives/security v0.2.0
 	rawgo.local/primitives/session v0.1.0
 	rawgo.local/primitives/sql v0.1.0
@@ -117,6 +118,7 @@ replace (
 	rawgo.local/primitives/rpc => ../primitives/rpc
 	rawgo.local/primitives/scheduler => ../primitives/scheduler
 	rawgo.local/primitives/sdspa => ../primitives/sdspa
+	rawgo.local/primitives/search => ../primitives/search
 	rawgo.local/primitives/security => ../primitives/security
 	rawgo.local/primitives/session => ../primitives/session
 	rawgo.local/primitives/sql => ../primitives/sql

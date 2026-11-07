@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 61 standalone primitives.
+// composed directly from the public APIs of RawGo's 63 standalone primitives.
 package mvc
 
 import (
@@ -64,6 +64,7 @@ import (
 	"rawgo.local/primitives/rpc"
 	"rawgo.local/primitives/scheduler"
 	"rawgo.local/primitives/sdspa"
+	"rawgo.local/primitives/search"
 	"rawgo.local/primitives/security"
 	"rawgo.local/primitives/session"
 	rawsql "rawgo.local/primitives/sql"
@@ -90,7 +91,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
 		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
-		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test", "ai",
+		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test", "ai", "search",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -157,6 +158,8 @@ type Options struct {
 	HighlightOptions          *highlight.Options
 	EditorConfig              *editor.ServerConfig
 	AIConfig                  *ai.ClientConfig
+	SearchOptions             *search.Options
+	EnablePersistentSearch    bool
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -243,6 +246,7 @@ type App struct {
 	EditorRegistry          *editor.ExtensionRegistry
 	AI                      *ai.Client
 	AIBudget                *ai.BudgetTracker
+	Search                  *search.Engine
 	MIMERegistry            *rawmime.Registry
 	Views                   *view.Engine
 	SDSPA                   *sdspa.Engine
@@ -1495,6 +1499,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureSearchIntegration(opts.SearchOptions, opts.EnablePersistentSearch); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := app.configureIsomorphicEventsAndData(secretBytes); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -2071,6 +2079,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.SDSPA != nil {
 		if err := app.SDSPA.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Search != nil {
+		if err := app.Search.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
