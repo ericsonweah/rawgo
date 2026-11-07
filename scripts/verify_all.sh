@@ -1,6 +1,7 @@
 #!/bin/sh
-# verify_all.sh — Runs go vet, go test -race, and rawgo verify-deps across
-# all 39 standalone primitives, mvc, and all 35 reference applications.
+# verify_all.sh — Runs go vet, go test -race, @rawgo/frontend + @rawgo/reactive
+# zero-dependency and export checks, and rawgo verify-deps + audit across all 61
+# standalone primitives, mvc, and all 61 reference applications (123 Go modules).
 
 set -eu
 
@@ -30,11 +31,13 @@ for mod in \
   primitives/cicd \
   primitives/highlight \
   primitives/html \
+  primitives/editor \
   primitives/mime \
   primitives/http \
   primitives/tcp \
   primitives/udp \
   primitives/ws \
+  primitives/unified \
   primitives/security \
   primitives/session \
   primitives/router \
@@ -66,6 +69,7 @@ for mod in \
   primitives/proxy \
   primitives/reconcile \
   primitives/concurrency \
+  primitives/resilience \
   primitives/test \
   mvc \
   examples/standalone-showcase \
@@ -110,11 +114,13 @@ for mod in \
   examples/cicd-showcase \
   examples/highlight-showcase \
   examples/html-showcase \
+  examples/editor-showcase \
   examples/mime-showcase \
   examples/http-showcase \
   examples/tcp-showcase \
   examples/udp-showcase \
   examples/ws-showcase \
+  examples/unified-showcase \
   examples/security-showcase \
   examples/payment-showcase \
   examples/pm-showcase \
@@ -122,7 +128,9 @@ for mod in \
   examples/proxy-showcase \
   examples/reconcile-showcase \
   examples/concurrency-showcase \
+  examples/resilience-showcase \
   examples/test-showcase \
+  examples/isomorphic-studio \
   examples/rawpress-forge \
   examples/opsboard
 do
@@ -134,10 +142,25 @@ do
   )
 done
 
-echo "--> Running rawgo verify-deps auditor"
+echo "--> Verifying @rawgo/reactive zero-dependency and export contracts"
+(
+  cd "$ROOT_DIR/frontend/reactive"
+  node tools/check-zero-deps.js
+  node tools/check-exports.js
+)
+
+echo "--> Verifying @rawgo/frontend zero-dependency and export contracts"
+(
+  cd "$ROOT_DIR/frontend"
+  node tools/check-zero-deps.js
+  node tools/check-exports.js
+)
+
+echo "--> Running rawgo verify-deps and audit"
 (
   cd "$ROOT_DIR/mvc"
   GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root "$ROOT_DIR"
+  GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root "$ROOT_DIR"
 )
 
-echo "=== All 75 RawGo modules passed vet, race tests, and dependency audits ==="
+echo "=== All 123 RawGo Go modules (61 primitives, mvc, 61 examples) and @rawgo/frontend + @rawgo/reactive passed vet, race tests, export checks, and dependency audits ==="

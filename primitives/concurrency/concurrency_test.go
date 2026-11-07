@@ -538,7 +538,7 @@ func TestExecutorPanicPoliciesAndUncooperativeShutdown(t *testing.T) {
 
 	exec, err := NewExecutor(ExecutorConfig{
 		Name:          "uncoop-exec",
-		MaxWorkers:    2,
+		MaxWorkers:    1,
 		QueueCapacity: 4,
 		Budget:        budget,
 		PanicPolicy:   PanicRecoverAsError,

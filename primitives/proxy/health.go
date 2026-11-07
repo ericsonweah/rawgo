@@ -228,7 +228,9 @@ func (bp *backendPool) probeSingleBackend(
 	if method == "" {
 		method = http.MethodGet
 	}
+	b.healthMu.Lock()
 	probePath := b.healthCheckPath
+	b.healthMu.Unlock()
 	if probePath == "" {
 		probePath = strings.TrimSpace(hc.Path)
 	}

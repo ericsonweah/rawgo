@@ -688,8 +688,8 @@ func newBackendPool(
 				}
 				existing.weight.Store(int64(w))
 				existing.maxInFlight.Store(int64(bCfg.MaxInFlight))
-				existing.healthCheckPath = strings.TrimSpace(bCfg.HealthCheckPath)
 				existing.healthMu.Lock()
+				existing.healthCheckPath = strings.TrimSpace(bCfg.HealthCheckPath)
 				existing.metadata = cloneStringMap(bCfg.Metadata)
 				existing.healthMu.Unlock()
 

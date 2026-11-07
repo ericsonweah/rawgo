@@ -48,6 +48,7 @@ RawGo/
 │   ├── tcp/          # Standalone TCP server & pooled multiplexed client, Envelope v1 wire protocol, TLS/mTLS, slow-peer defense & replay safety
 │   ├── udp/          # Standalone UDP server & client, Envelope v1 wire protocol, stateless cookie challenge, anti-amplification, AEAD & fragmentation
 │   ├── ws/           # Standalone RFC 6455 & RFC 7692 WebSocket server, Go client & vanilla JS browser client, bidirectional RPC, rooms & presence
+│   ├── unified/      # Standalone multiprotocol server & client serving HTTP, WebSocket, Custom TCP & UDP concurrently on the exact same IP and port
 │   ├── security/     # Browser/HTTP security, BREACH CSRF, CSP nonces, CORS, 32-shard rate/concurrency limits, webhooks, SSRF guard & crypto
 │   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
 │   ├── router/       # Standalone HTTP router & message dispatcher (v0.2.0): ServeMux/PathValue interop, groups/constraints, TrustedHostPolicy & zero-I/O Dispatcher[M]
@@ -85,12 +86,15 @@ RawGo/
 │   ├── proxy/        # Standalone HTTP/1.1, HTTPS & HTTP/2 reverse proxy: backend pools, routing/rewrites, active/passive health, draining, SSRF guard & SSE/WS upgrades
 │   ├── reconcile/    # Standalone state-convergence control loops: per-key single-flight, coalescing, incarnation fencing, backoff/budgets, uncertainty ledger & resync
 │   ├── concurrency/  # Standalone bounded task execution, task groups, concurrent pipelines, cancellation, admission control & resource budgets
+│   ├── resilience/   # Standalone fault-tolerance policies: context-aware retries, 3-axis uncertain-outcome/replay safety, generation-fenced circuit breakers, bulkheads, rate limiters & HTTP integration
 │   ├── colors/       # Standalone terminal color, text styling, nested SGR composition, NO_COLOR/capability policy & terminal-control sanitizer
+│   ├── editor/       # Standalone browser & server editing system: Code/Text, CommonMark+GFM Markdown, RichDocument v1 AST, HTML sanitizer, HTTP store & vanilla JS/CSS
 │   └── test/         # Standalone testing toolkit: 0-alloc assertions, cycle-safe diffs, SafeTB, ResourceStack, Spy, dual-mode HTTP, synctest/Eventually, golden snapshots, property shrinking & go test -json reporter
-├── frontend/
+├── frontend/         # @rawgo/frontend v1.0.0: 12-package zero-dependency ESM browser runtime (reactive, view, live, events, editor, highlighter, ws-client, pwa, push, helpers, components, sdspa)
 │   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
 ├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
 └── examples/
+    ├── isomorphic-studio/    # Flagship full-stack isomorphic studio: Universal Views, Editor Studio, SchemaValidator, UniversalEventFabric & SQL+NoSQL in Headless Chrome
     ├── standalone-showcase/  # Ordinary Go app consuming primitives directly without MVC
     ├── live-showcase/        # All standalone rawgo-live interactive demonstrations (zero MVC/sibling deps)
     ├── js-showcase/          # Standalone rawgo-js browser foundation (static HTML + ordinary Go net/http showcase)
@@ -123,7 +127,6 @@ RawGo/
     ├── microservice-showcase/# Standalone rawgo-microservice discovery, mTLS/HMAC, circuit breaker, EventBroker & Saga showcase
     ├── discovery-showcase/   # Standalone rawgo-discovery networked control plane, Agent, Watch, Prober, CachingResolver & WAL crash recovery showcase
     ├── phone-showcase/       # Standalone rawgo-phone 52-region E.164 parsing, disambiguation, OTP verification & HTML form showcase
-    ├── logger-showcase/      # Standalone rawgo-logger redaction, dynamic levels, async buffering, rotating files, fan-out & sampling showcase
     ├── monitor-showcase/     # Standalone rawgo-monitor dimensional metrics, W3C tracing, runtime/health, SLOs, alerts & dashboard
     ├── logger-showcase/      # Standalone rawgo-logger structured JSON/text logging, recursive redaction, rotation & HTTP middleware showcase
     ├── journal-showcase/     # Standalone rawgo-journal event-sourced ledger, checkpoint resume, io.ReadCloser streaming, live follow & retention showcase
@@ -139,6 +142,7 @@ RawGo/
     ├── tcp-showcase/         # Standalone rawgo-tcp raw stream, Envelope v1 multiplexed RPC, mTLS authz, uncertain outcome & binary opcode showcase
     ├── udp-showcase/         # Standalone rawgo-udp raw & Envelope v1 datagrams, cookie challenge, anti-amplification, fragmentation & discovery showcase
     ├── ws-showcase/          # Standalone rawgo-ws RFC 6455 & RFC 7692 server/client, bidirectional RPC, rooms, presence & browser JS client showcase
+    ├── unified-showcase/     # Standalone rawgo-unified single-port HTTP + WebSocket + Custom TCP + UDP server, TLS + UDP AES-GCM security & browser showcase
     ├── security-showcase/    # Standalone rawgo-security CSP nonces, BREACH CSRF, CORS, sharded rate/concurrency limits, webhooks, SSRF & upload guards
     ├── payment-showcase/     # Standalone rawgo-payment exact Money allocation, manual/partial capture, uncertain outcome reconciliation, webhooks & subscriptions
     ├── pm-showcase/          # Standalone rawgo-pm multi-wave dependency DAG, dynamic scaling, rolling restart, live SIGHUP reload & authenticated control plane
@@ -146,6 +150,8 @@ RawGo/
     ├── proxy-showcase/       # Standalone rawgo-proxy weighted/least-in-flight pools, host/path rewrites, active/passive health, SSE/WebSocket upgrades & live draining showcase
     ├── reconcile-showcase/   # Standalone rawgo-reconcile state convergence, prerequisite wait, uncertain effect healing, drift resync & incarnation fencing showcase
     ├── concurrency-showcase/ # Standalone rawgo-concurrency bounded executor, task groups, ordered/unordered pipelines, resource budgets & stubborn-task fencing showcase
+    ├── resilience-showcase/  # Standalone rawgo-resilience uncertain-outcome refusal, verified deduplication replay, generation-fenced breaker, bulkhead, rate limiter & HTTP Retry-After showcase
+    ├── editor-showcase/      # Standalone rawgo-editor browser & net/http showcase: Code, CommonMark+GFM Markdown, RichDocument v1, progressive <textarea> form baseline, 409 conflicts & extensions
     ├── test-showcase/        # Standalone rawgo-test assertions, Spy, FakeClock, dual-mode HTTP, golden snapshots, synctest & property shrinking showcase
     ├── rawpress-forge/       # First-party multi-tenant server provisioning & zero-downtime site release orchestration reference app
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
@@ -169,6 +175,13 @@ cd mvc && GOWORK=off go run ./cmd/rawgo audit --root ..
 cd mvc && GOWORK=off go run ./cmd/rawgo routes
 cd examples/opsboard && GOWORK=off go run ./cmd/opsboard routes
 
-# 5. Run the flagship MVC application (OpsBoard)
+# 5. Run the flagship MVC application (OpsBoard) or the Isomorphic Studio
 cd examples/opsboard && GOWORK=off go run ./cmd/opsboard
+cd examples/isomorphic-studio && GOWORK=off go run .
+
+# 6. Isomorphic Developer CLI generators, schema exporter & Studio self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo make:universal-view --dir /tmp/uv-demo --name studio.workspace
+cd mvc && GOWORK=off go run ./cmd/rawgo make:live --dir /tmp/live-demo --name ProposalCounter
+cd mvc && GOWORK=off go run ./cmd/rawgo export:schemas --preset proposal --name articleProposal
+cd mvc && GOWORK=off go run ./cmd/rawgo studio --self-test
 ```

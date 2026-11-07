@@ -529,7 +529,8 @@ func TestRealRawPressReleaseWorkflowCutoverRollbackAndFaults(t *testing.T) {
 	// 2. Pre-cutover Client A (connected to rel-001 before cutover) must drain any buffered rel-001 frames
 	// and observe connection closure/EOF when rel-001's bridge process group was retired.
 	clientADrained := false
-	for i := 0; i < 512; i++ {
+	drainDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(drainDeadline) {
 		frameA, rerr := wsClientA.ReadTextFrame(300 * time.Millisecond)
 		if rerr != nil {
 			clientADrained = true

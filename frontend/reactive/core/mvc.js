@@ -8,4 +8,5 @@ export * from './MvcSupport.js';
 export * from './RadixRouter.js';
 export * from './Route.js';
 export * from './Router.js';
+export * from './SchemaValidator.js';
 export * from './Store.js';

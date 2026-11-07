@@ -14,6 +14,12 @@ Flagship full-stack MVC reference application built on `rawgo.local/mvc` and all
 8. **Domain Events, Multi-Channel Notifications & Native SMTP Mail**: `incident.created` events fan out through `primitives/event` to `primitives/notify` (`in_app`, `mail` over real SMTP wire protocol, and `realtime` SSE).
 9. **Real-Time SSE Streaming**: Live updates over `/events/stream` with per-topic authorization and `Last-Event-ID` replay.
 10. **Contained File Attachments**: Multipart upload and download streaming with path traversal rejection, size limits, MIME sniffing, and owner authorization.
+11. **Full Isomorphic `@rawgo/frontend` Stack**:
+    - **Universal View Hydration (`UniversalViewRuntime`)**: SHA-256 verified descriptor and public state envelope (`uv-opsboard-dashboard`).
+    - **Shared Isomorphic Validation (`IncidentReportInput` ↔ `SchemaValidator.js`)**: Exported via `/api/opsboard/isomorphic-schema` and embedded on `/dashboard`.
+    - **Live Control Plane v5 (`LiveBrowserControlPlane.js` & `LiveFormController.js`)**: Mounted at `#ops-live-cp-incident` alongside WebSocket `@live('ops-live-triage')`.
+    - **Rich Incident Postmortem Editor (`<raw-editor>` & `<docs-code>`)**: Collaborative postmortem runbook (`opsboard-postmortem`) backed by `/api/editor/opsboard-postmortem/ops` and syntax-highlighted runbook CLI snippets.
+    - **Universal Event Fabric v3 (`BrowserEventFabric.js` & `WebEventCrypto.js`)**: Bidirectional `HMAC-SHA256` event verification between Go `event.Bus` (`/api/opsboard/fabric-handshake`) and browser `WebCrypto` (`POST /api/events/fabric`).
 
 ## Running Locally
 

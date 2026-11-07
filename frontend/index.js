@@ -1,0 +1,104 @@
+'use strict';
+
+import * as Reactive from './reactive/index.js';
+import * as UniversalView from './view/universal/index.js';
+import * as ViewStudio from './view/studio/index.js';
+import * as LiveBrowser from './live/browser/index.js';
+import * as LiveStudio from './live/studio/index.js';
+import * as BrowserEvents from './events/browser/index.js';
+import * as UniversalEvents from './events/universal/index.js';
+import * as EventsStudio from './events/studio/index.js';
+import * as Editor from './editor/index.js';
+import * as EditorStudio from './editor/studio/index.js';
+import * as EditorEnterprise from './editor/enterprise/index.js';
+import * as Highlighter from './highlighter/index.js';
+import * as HighlighterStudio from './highlighter/studio/index.js';
+import * as WsClient from './ws-client/index.js';
+import { PwaClient } from './pwa/PwaClient.js';
+import * as Push from './push/index.js';
+import * as Helpers from './helpers/index.js';
+import * as Components from './components/index.js';
+import * as Sdspa from './sdspa/index.js';
+
+export const RAWGO_FRONTEND_VERSION = '1.0.0';
+
+export {
+  Reactive,
+  UniversalView,
+  ViewStudio,
+  LiveBrowser,
+  LiveStudio,
+  BrowserEvents,
+  UniversalEvents,
+  EventsStudio,
+  Editor,
+  EditorStudio,
+  EditorEnterprise,
+  Highlighter,
+  HighlighterStudio,
+  WsClient,
+  PwaClient,
+  Push,
+  Helpers,
+  Components,
+  Sdspa,
+};
+
+export function installRawGoFrontendGlobals(target = globalThis) {
+  if (!target || typeof target !== 'object') return null;
+  const ns = {
+    version: RAWGO_FRONTEND_VERSION,
+    Reactive,
+    UniversalView,
+    ViewStudio,
+    LiveBrowser,
+    LiveStudio,
+    BrowserEvents,
+    UniversalEvents,
+    EventsStudio,
+    Editor,
+    EditorStudio,
+    EditorEnterprise,
+    Highlighter,
+    HighlighterStudio,
+    WsClient,
+    PwaClient,
+    Push,
+    Helpers,
+    Components,
+    Sdspa,
+    ...(target.RawGo || {}),
+    ...(target.RawNode || {}),
+  };
+  target.RawGo = ns;
+  target.RawNode = ns;
+  target.rawgo = target.rawgo || ns;
+  target.rawnode = target.rawnode || ns;
+  return ns;
+}
+
+installRawGoFrontendGlobals();
+
+export default {
+  version: RAWGO_FRONTEND_VERSION,
+  Reactive,
+  UniversalView,
+  ViewStudio,
+  LiveBrowser,
+  LiveStudio,
+  BrowserEvents,
+  UniversalEvents,
+  EventsStudio,
+  Editor,
+  EditorStudio,
+  EditorEnterprise,
+  Highlighter,
+  HighlighterStudio,
+  WsClient,
+  PwaClient,
+  Push,
+  Helpers,
+  Components,
+  Sdspa,
+  installRawGoFrontendGlobals,
+};

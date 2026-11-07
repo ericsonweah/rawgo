@@ -1,0 +1,142 @@
+package mvc
+
+import (
+	"context"
+	"net"
+	"net/http"
+
+	"rawgo.local/primitives/event"
+	rawhttp "rawgo.local/primitives/http"
+	rawtcp "rawgo.local/primitives/tcp"
+	rawunified "rawgo.local/primitives/unified"
+)
+
+func (app *App) configureUnifiedIntegration() error {
+	addr := app.Config.String("UNIFIED_ADDR", "127.0.0.1:0")
+
+	cfg := rawunified.DefaultServerConfig()
+	cfg.Addr = addr
+	cfg.EventHook = func(ev rawunified.DiagnosticEvent) {
+		app.Metrics.Counter("rawgo_unified_events_total").Inc()
+		if ev.Error != "" {
+			app.Metrics.Counter("rawgo_unified_errors_total").Inc()
+		}
+		_ = app.Events.Publish(context.Background(), event.Event{
+			Name:   "unified." + string(ev.Type),
+			Source: "unified",
+			Metadata: map[string]any{
+				"transport":   ev.Transport,
+				"protocol":    ev.Protocol,
+				"local_addr":  ev.LocalAddr,
+				"remote_addr": ev.RemoteAddr,
+			},
+		})
+	}
+
+	srv, err := rawunified.NewServer(cfg)
+	if err != nil {
+		return err
+	}
+
+	// Route any unmatched HTTP requests on the unified server to the MVC application Router
+	// so MVC HTTP controllers, views, sessions, and CSRF work on the shared unified port
+	// alongside WebSocket (/ws), Custom TCP, and UDP.
+	srv.HTTP().SetNotFoundHandler(app.Router)
+
+	// Bridge MVC reusable business operations ("op.exec") onto the unified WebSocket router.
+	srv.WS().On("op.exec", func(c *rawunified.WSContext) error {
+		var req struct {
+			Operation string         `json:"operation"`
+			Input     map[string]any `json:"input"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		out, err := app.ExecuteOperation(c.Context(), req.Operation, req.Input)
+		if err != nil {
+			return c.ReplyError(400, "OPERATION_FAILED", err.Error())
+		}
+		return c.Reply(200, map[string]any{
+			"transport": "ws",
+			"operation": req.Operation,
+			"result":    out,
+		})
+	})
+
+	// Bridge MVC reusable business operations ("OP.EXEC :name") onto the unified TCP Envelope v1 router.
+	srv.TCP().Route("OP.EXEC :name", func(c *rawunified.TCPContext) error {
+		opName := c.Param("name")
+		var input map[string]any
+		if len(c.Envelope.Payload) > 0 {
+			if err := c.Bind(&input); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		out, err := app.ExecuteOperation(c.Context(), opName, input)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"transport": "tcp",
+			"operation": opName,
+			"result":    out,
+		})
+	})
+
+	// Bridge MVC reusable business operations ("OP.EXEC :name") onto the unified UDP Envelope v1 router.
+	srv.UDP().Route("OP.EXEC :name", func(c *rawunified.UDPContext) error {
+		opName := c.Param("name")
+		var input map[string]any
+		if len(c.Payload) > 0 {
+			if err := c.BindJSON(&input); err != nil {
+				return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+			}
+		}
+		out, err := app.ExecuteOperation(c.Context(), opName, input)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"transport": "udp",
+			"operation": opName,
+			"result":    out,
+		})
+	})
+
+	app.UnifiedServer = srv
+
+	app.Router.Get("/api/unified/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		_ = rawhttp.JSON(w, http.StatusOK, app.UnifiedServer.MetricsSnapshot())
+	}).Name("unified.metrics")
+
+	app.Router.Get("/api/unified/protocols", func(w http.ResponseWriter, _ *http.Request) {
+		_ = rawhttp.JSON(w, http.StatusOK, rawunified.ProtocolSupportMatrix())
+	}).Name("unified.protocols")
+
+	return nil
+}
+
+// NewUnifiedServer constructs a *rawunified.Server with optional functional overrides.
+func (app *App) NewUnifiedServer(opts ...rawunified.ServerOption) (*rawunified.Server, error) {
+	return rawunified.New(opts...)
+}
+
+// MountStandaloneTCPServerOnUnified is an application-owned adapter in MVC that connects
+// a standalone *rawtcp.Server (from rawgo-tcp) onto the unified server's shared TCP listener
+// using TCPService.ConnHandler (standard net.Conn), without coupling rawgo-unified to rawgo-tcp.
+func (app *App) MountStandaloneTCPServerOnUnified(name string, prefix []byte, standalone *rawtcp.Server) error {
+	if standalone == nil {
+		return &rawunified.UnifiedError{
+			Code:      rawunified.ErrCodeInvalidConfig,
+			Transport: "tcp",
+			Message:   "nil standalone *rawtcp.Server",
+		}
+	}
+	return app.UnifiedServer.RegisterTCPService(rawunified.TCPService{
+		Name:   name,
+		Prefix: prefix,
+		ConnHandler: func(ctx context.Context, conn net.Conn) error {
+			return standalone.HandleConn(ctx, conn)
+		},
+	})
+}

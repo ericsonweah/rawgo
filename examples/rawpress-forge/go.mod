@@ -17,6 +17,7 @@ require (
 	rawgo.local/primitives/css v0.1.0
 	rawgo.local/primitives/discovery v0.1.0
 	rawgo.local/primitives/dotenv v0.1.0
+	rawgo.local/primitives/editor v0.1.0
 	rawgo.local/primitives/event v0.1.0
 	rawgo.local/primitives/faker v0.2.0
 	rawgo.local/primitives/hash v0.1.0
@@ -46,6 +47,7 @@ require (
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.1.0
 	rawgo.local/primitives/redis v0.1.0
+	rawgo.local/primitives/resilience v0.1.0
 	rawgo.local/primitives/router v0.2.0
 	rawgo.local/primitives/rpc v0.1.0
 	rawgo.local/primitives/scheduler v0.1.0
@@ -59,6 +61,7 @@ require (
 	rawgo.local/primitives/tcp v0.3.0
 	rawgo.local/primitives/test v0.1.0
 	rawgo.local/primitives/udp v0.1.0
+	rawgo.local/primitives/unified v0.1.0
 	rawgo.local/primitives/validation v0.2.0
 	rawgo.local/primitives/view v0.1.0
 	rawgo.local/primitives/ws v0.2.0
@@ -79,6 +82,7 @@ replace (
 	rawgo.local/primitives/css => ../../primitives/css
 	rawgo.local/primitives/discovery => ../../primitives/discovery
 	rawgo.local/primitives/dotenv => ../../primitives/dotenv
+	rawgo.local/primitives/editor => ../../primitives/editor
 	rawgo.local/primitives/event => ../../primitives/event
 	rawgo.local/primitives/faker => ../../primitives/faker
 	rawgo.local/primitives/hash => ../../primitives/hash
@@ -108,6 +112,7 @@ replace (
 	rawgo.local/primitives/realtime => ../../primitives/realtime
 	rawgo.local/primitives/reconcile => ../../primitives/reconcile
 	rawgo.local/primitives/redis => ../../primitives/redis
+	rawgo.local/primitives/resilience => ../../primitives/resilience
 	rawgo.local/primitives/router => ../../primitives/router
 	rawgo.local/primitives/rpc => ../../primitives/rpc
 	rawgo.local/primitives/scheduler => ../../primitives/scheduler
@@ -121,6 +126,7 @@ replace (
 	rawgo.local/primitives/tcp => ../../primitives/tcp
 	rawgo.local/primitives/test => ../../primitives/test
 	rawgo.local/primitives/udp => ../../primitives/udp
+	rawgo.local/primitives/unified => ../../primitives/unified
 	rawgo.local/primitives/validation => ../../primitives/validation
 	rawgo.local/primitives/view => ../../primitives/view
 	rawgo.local/primitives/ws => ../../primitives/ws

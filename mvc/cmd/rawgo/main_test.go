@@ -213,3 +213,67 @@ func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {
 		t.Fatalf("unexpected concurrency-inspect output: %s", out.String())
 	}
 }
+
+func TestRawGoCLIIsomorphicCommands(t *testing.T) {
+	var out, errBuf bytes.Buffer
+
+	// 1. make:universal-view generates Go builder, SSR template with hydration markers, and browser companion
+	uvDir := filepath.Join(t.TempDir(), "views")
+	if code := Run([]string{"make:universal-view", "--dir", uvDir, "--name", "studio.workspace"}, &out, &errBuf); code != 0 {
+		t.Fatalf("make:universal-view exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"view_name": "studio.workspace"`) || !strings.Contains(out.String(), `"state_sha256"`) {
+		t.Fatalf("unexpected make:universal-view output: %s", out.String())
+	}
+	for _, f := range []string{"studio_workspace_universal_view.go", "studio_workspace.rawgo.html", "studio_workspace.companion.js"} {
+		if _, err := os.Stat(filepath.Join(uvDir, f)); err != nil {
+			t.Fatalf("expected generated file %s: %v", f, err)
+		}
+	}
+	// Refuses overwrite without --force
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"make:universal-view", "--dir", uvDir, "--name", "studio.workspace"}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected make:universal-view without --force to refuse overwrite")
+	}
+
+	// 2. make:live generates a rawgo-live component and progressive-enhancement browser companion
+	liveDir := filepath.Join(t.TempDir(), "live")
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"make:live", "--dir", liveDir, "--name", "ProposalCounter"}, &out, &errBuf); code != 0 {
+		t.Fatalf("make:live exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"component": "ProposalCounterLiveComponent"`) {
+		t.Fatalf("unexpected make:live output: %s", out.String())
+	}
+	for _, f := range []string{"proposal_counter_live.go", "proposal_counter_live.companion.js"} {
+		if _, err := os.Stat(filepath.Join(liveDir, f)); err != nil {
+			t.Fatalf("expected generated live file %s: %v", f, err)
+		}
+	}
+
+	// 3. export:schemas exports portable IsomorphicSchema JSON, data-live-forms payload, and HTML5 constraint attributes
+	schemaFile := filepath.Join(t.TempDir(), "proposal.schema.json")
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"export:schemas", "--preset", "proposal", "--name", "articleProposal", "--out", schemaFile}, &out, &errBuf); code != 0 {
+		t.Fatalf("export:schemas exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"name": "articleProposal"`) || !strings.Contains(out.String(), `"data_live_forms_json"`) {
+		t.Fatalf("unexpected export:schemas output: %s", out.String())
+	}
+	if _, err := os.Stat(schemaFile); err != nil {
+		t.Fatalf("expected exported schema file %s: %v", schemaFile, err)
+	}
+
+	// 4. studio --self-test verifies the full-stack Isomorphic Studio across all 5 pillars
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"studio", "--self-test"}, &out, &errBuf); code != 0 {
+		t.Fatalf("studio --self-test exited %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"self_test": "PASS"`) || !strings.Contains(out.String(), `"universal_view_sha256"`) || !strings.Contains(out.String(), `"mongo"`) {
+		t.Fatalf("unexpected studio --self-test output: %s", out.String())
+	}
+}

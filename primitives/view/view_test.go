@@ -492,5 +492,73 @@ func TestBladeSDSPAModeAndPersistDirectives(t *testing.T) {
 	}
 }
 
+func TestUniversalViewBundleAndFrontendImportMap(t *testing.T) {
+	importMap := string(view.FrontendImportMap("/_frontend"))
+	for _, want := range []string{
+		`"@rawgo/frontend":"/_frontend/index.js"`,
+		`"@rawgo/reactive":"/_frontend/reactive/index.js"`,
+		`"@rawgo/view":"/_frontend/view/universal/index.js"`,
+		`"@rawgo/live":"/_frontend/live/browser/index.js"`,
+		`"@rawgo/events":"/_frontend/events/browser/index.js"`,
+		`"@rawgo/editor":"/_frontend/editor/index.js"`,
+		`"@rawgo/highlighter":"/_frontend/highlighter/index.js"`,
+		`"@rawgo/ws-client":"/_frontend/ws-client/index.js"`,
+		`"#ws":"/_frontend/ws-client/index.js"`,
+		`"#reactivity":"/_frontend/reactive/libs/reactivity.js"`,
+		`"#directives":"/_frontend/reactive/directives/directives.js"`,
+		`"#create-cache":"/_frontend/reactive/libs/create-cache.js"`,
+		`"#cache-observer":"/_frontend/reactive/libs/cache-observer.js"`,
+		`"#offline-queue":"/_frontend/reactive/libs/offline-queue.js"`,
+		`"#persistenceidb":"/_frontend/reactive/libs/persistenceidb.js"`,
+		`"#reactive-live-dom":"/_frontend/reactive/live/rawnode-live-dom.js"`,
+	} {
+		if !strings.Contains(importMap, want) {
+			t.Fatalf("FrontendImportMap missing %s in %s", want, importMap)
+		}
+	}
+	if hash := view.FrontendImportMapCSPHash("/_frontend"); !strings.HasPrefix(hash, "'sha256-") {
+		t.Fatalf("unexpected FrontendImportMapCSPHash: %s", hash)
+	}
+
+	scripts, err := view.RenderUniversalViewScripts(view.UniversalViewDescriptor{
+		ID:           "ops-summary",
+		View:         "dashboard/ops-summary",
+		RootSelector: "#ops-summary-root",
+		BuildID:      "rawgo-build-1",
+		Islands: []view.UniversalIslandDeclaration{
+			{
+				Name:     "metrics-counter",
+				Module:   "/_frontend/islands/metrics.js",
+				Strategy: "visible",
+			},
+		},
+	}, map[string]any{
+		"count":  42,
+		"status": "<healthy>",
+	})
+	if err != nil {
+		t.Fatalf("RenderUniversalViewScripts failed: %v", err)
+	}
+	rendered := string(scripts)
+	for _, want := range []string{
+		`data-rn-universal-state="ops-summary"`,
+		`data-rawgo-universal-state="ops-summary"`,
+		`data-rn-universal-view="ops-summary"`,
+		`data-rawgo-universal-view="ops-summary"`,
+		`\u003chealthy>`,
+		`"integrity":{"descriptor":"`,
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("expected %q in rendered UniversalViewScripts:\n%s", want, rendered)
+		}
+	}
+
+	textMarker := string(view.UniversalMarkerText(0, "42 <active>"))
+	if textMarker != "<!--rv:t:0-->42 &lt;active&gt;<!--/rv:t:0-->" {
+		t.Fatalf("unexpected UniversalMarkerText: %s", textMarker)
+	}
+}
+
+
 
 

@@ -1135,6 +1135,17 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		buf.WriteString(string(ReactiveImportMap(prefix)))
 		return nil
 
+	case "frontendImportMap":
+		prefix := "/_frontend"
+		if strings.TrimSpace(node.Args) != "" {
+			pv, _ := env.evalExpr(node.Args, scope)
+			if s := strings.TrimSpace(fmt.Sprint(pv)); s != "" {
+				prefix = s
+			}
+		}
+		buf.WriteString(string(FrontendImportMap(prefix)))
+		return nil
+
 	case "reactiveState":
 		parts := splitTopLevelCSV(node.Args)
 		var stateMap, sigMap map[string]any
@@ -2259,8 +2270,12 @@ func (env *bladeRenderEnv) invokeCallable(fn any, rawArgs string, scope *bladeSc
 
 func callReflectFunc(fn reflect.Value, args []any) any {
 	ft := fn.Type()
-	in := make([]reflect.Value, 0, ft.NumIn())
-	for i := 0; i < ft.NumIn(); i++ {
+	numFixed := ft.NumIn()
+	if ft.IsVariadic() {
+		numFixed = ft.NumIn() - 1
+	}
+	in := make([]reflect.Value, 0, len(args)+numFixed)
+	for i := 0; i < numFixed; i++ {
 		paramType := ft.In(i)
 		if i < len(args) && args[i] != nil {
 			av := reflect.ValueOf(args[i])
@@ -2273,6 +2288,23 @@ func callReflectFunc(fn reflect.Value, args []any) any {
 			}
 		} else {
 			in = append(in, reflect.Zero(paramType))
+		}
+	}
+	if ft.IsVariadic() {
+		elemType := ft.In(ft.NumIn() - 1).Elem()
+		for i := numFixed; i < len(args); i++ {
+			if args[i] == nil {
+				in = append(in, reflect.Zero(elemType))
+				continue
+			}
+			av := reflect.ValueOf(args[i])
+			if av.Type().AssignableTo(elemType) {
+				in = append(in, av)
+			} else if av.Type().ConvertibleTo(elemType) {
+				in = append(in, av.Convert(elemType))
+			} else {
+				in = append(in, reflect.Zero(elemType))
+			}
 		}
 	}
 	out := fn.Call(in)

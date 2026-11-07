@@ -3,6 +3,7 @@ package mvc
 import (
 	"context"
 	"fmt"
+	"html/template"
 	"net/http"
 	"strings"
 
@@ -62,7 +63,123 @@ func (app *App) configureValidatorIntegration() error {
 		return ms.ValidateMap(ctx, data)
 	})
 
+	// Register reusable MVC operation for exporting isomorphic validation schemas to browser clients / Live forms
+	app.RegisterOperation("validation.export_schema", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		var schema *validation.IsomorphicSchema
+		if sample, ok := input["struct"]; ok && sample != nil {
+			s, err := a.ExportStructValidationSchema(sample)
+			if err != nil {
+				return nil, err
+			}
+			schema = s
+		} else {
+			ms := validation.NewMapSchema(a.ValidatorEngine)
+			if rulesMap, ok := input["rules"].(map[string]string); ok {
+				for field, tag := range rulesMap {
+					if err := ms.Field(field, field, tag); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if g, ok := input["at_least_one"].([]string); ok && len(g) > 0 {
+				ms.RequireAtLeastOne(g...)
+			}
+			if g, ok := input["exactly_one"].([]string); ok && len(g) > 0 {
+				ms.RequireExactlyOne(g...)
+			}
+			if g, ok := input["mutually_exclusive"].([]string); ok && len(g) > 0 {
+				ms.MutuallyExclusive(g...)
+			}
+			schema = a.ExportMapValidationSchema(ms)
+		}
+		if name, ok := input["name"].(string); ok && strings.TrimSpace(name) != "" {
+			schema.WithName(name)
+		}
+		if action, ok := input["submit_action"].(string); ok && strings.TrimSpace(action) != "" {
+			schema.WithSubmitAction(action)
+		}
+		if initVals, ok := input["initial"].(map[string]any); ok {
+			schema.WithInitial(initVals)
+		}
+		return schema, nil
+	})
+
 	return nil
+}
+
+// ExportStructValidationSchema exports a struct or pointer to a struct into a portable IsomorphicSchema
+// using app.ValidatorEngine, suitable for SchemaValidator.js and LiveFormController.js.
+func (app *App) ExportStructValidationSchema(sampleOrType any) (*validation.IsomorphicSchema, error) {
+	eng := app.ValidatorEngine
+	if eng == nil {
+		eng = validation.DefaultEngine()
+	}
+	return eng.ExportStructSchema(sampleOrType)
+}
+
+// ExportMapValidationSchema exports a compiled MapSchema into a portable IsomorphicSchema.
+func (app *App) ExportMapValidationSchema(ms *validation.MapSchema) *validation.IsomorphicSchema {
+	if ms == nil {
+		return &validation.IsomorphicSchema{
+			Rules:  map[string][]string{},
+			Labels: map[string]string{},
+		}
+	}
+	return ms.ExportIsomorphicSchema()
+}
+
+func resolveTemplateIsomorphicSchema(appRef **App, v any) (*validation.IsomorphicSchema, error) {
+	if v == nil {
+		return &validation.IsomorphicSchema{
+			Rules:  map[string][]string{},
+			Labels: map[string]string{},
+		}, nil
+	}
+	switch s := v.(type) {
+	case *validation.IsomorphicSchema:
+		return s, nil
+	case validation.IsomorphicSchema:
+		cp := s
+		return &cp, nil
+	case *validation.MapSchema:
+		return s.ExportIsomorphicSchema(), nil
+	default:
+		if appRef != nil && *appRef != nil {
+			return (*appRef).ExportStructValidationSchema(v)
+		}
+		return validation.ExportStructSchema(v)
+	}
+}
+
+func registerValidationTemplateFuncs(funcs template.FuncMap, appRef **App) {
+	if funcs == nil {
+		return
+	}
+	funcs["validationSchemaJSON"] = func(schemaOrStruct any) (template.JS, error) {
+		schema, err := resolveTemplateIsomorphicSchema(appRef, schemaOrStruct)
+		if err != nil {
+			return "", err
+		}
+		raw, err := schema.JSON()
+		if err != nil {
+			return "", err
+		}
+		return template.JS(raw), nil
+	}
+	funcs["validationLiveFormsAttr"] = func(formName string, schemaOrStruct any) (string, error) {
+		schema, err := resolveTemplateIsomorphicSchema(appRef, schemaOrStruct)
+		if err != nil {
+			return "", err
+		}
+		return schema.LiveFormsAttributeJSON(formName)
+	}
+	funcs["validationInputAttrs"] = func(schemaOrStruct any, field string) (template.HTMLAttr, error) {
+		schema, err := resolveTemplateIsomorphicSchema(appRef, schemaOrStruct)
+		if err != nil {
+			return "", err
+		}
+		return template.HTMLAttr(schema.HTMLAttributesString(field)), nil
+	}
 }
 
 // ValidateStruct validates a struct or pointer to a struct using app.ValidatorEngine

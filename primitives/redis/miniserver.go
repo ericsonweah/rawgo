@@ -253,10 +253,37 @@ func (s *MiniServer) Close() error {
 // CloseClientConns forcibly drops all currently open client sockets (simulating network reset / server restart).
 func (s *MiniServer) CloseClientConns() {
 	s.connsMu.Lock()
-	defer s.connsMu.Unlock()
+	toClose := make([]net.Conn, 0, len(s.conns))
 	for c := range s.conns {
+		toClose = append(toClose, c)
+	}
+	s.connsMu.Unlock()
+
+	for _, c := range toClose {
 		_ = c.Close()
 	}
+
+	if len(toClose) == 0 {
+		return
+	}
+
+	deadline := time.Now().Add(100 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		s.connsMu.Lock()
+		remaining := 0
+		for _, c := range toClose {
+			if _, stillOpen := s.conns[c]; stillOpen {
+				remaining++
+			}
+		}
+		s.connsMu.Unlock()
+		if remaining == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Allow kernel loopback TCP FIN / TLS close_notify delivery to peer receive buffers.
+	time.Sleep(5 * time.Millisecond)
 }
 
 // InjectDropNextCommands causes the next n incoming commands to abruptly close the TCP connection AFTER reading the command.

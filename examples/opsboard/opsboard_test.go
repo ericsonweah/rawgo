@@ -635,12 +635,7 @@ func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {
 	defer srv.Close()
 
 	// 1. Render /login in real headless Chrome WITH JavaScript enabled
-	cmdJS := exec.Command(chromeBin, "--headless", "--disable-gpu", "--no-first-run", "--dump-dom", srv.URL+"/login")
-	domJS, err := cmdJS.Output()
-	if err != nil {
-		t.Fatalf("Chrome --dump-dom (JS enabled) failed: %v", err)
-	}
-	htmlJS := string(domJS)
+	htmlJS := runHeadlessChrome(t, chromeBin, "--dump-dom", srv.URL+"/login")
 	for _, snippet := range []string{
 		"Sign In to OpsBoard",
 		`autocomplete="username"`,
@@ -654,12 +649,7 @@ func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {
 	}
 
 	// 2. Render /login in real headless Chrome WITH JavaScript disabled (--disable-javascript)
-	cmdNoJS := exec.Command(chromeBin, "--headless", "--disable-gpu", "--no-first-run", "--disable-javascript", "--dump-dom", srv.URL+"/login")
-	domNoJS, err := cmdNoJS.Output()
-	if err != nil {
-		t.Fatalf("Chrome --dump-dom (JS disabled) failed: %v", err)
-	}
-	htmlNoJS := string(domNoJS)
+	htmlNoJS := runHeadlessChrome(t, chromeBin, "--disable-javascript", "--dump-dom", srv.URL+"/login")
 	if !strings.Contains(htmlNoJS, `<form method="POST" action="/login">`) || !strings.Contains(htmlNoJS, `name="_csrf"`) {
 		t.Errorf("Chrome DOM (JS disabled baseline) missing functional form or CSRF field:\n%s", htmlNoJS)
 	}
@@ -713,12 +703,7 @@ func TestBrowserDOMRenderingWithAndWithoutJS(t *testing.T) {
 		app.RenderView(w, r, http.StatusOK, "spa/page-b", "SDSPA Destination Page B", nil, nil, nil)
 	})
 
-	cmdSPA := exec.Command(chromeBin, "--headless", "--disable-gpu", "--no-first-run", "--dump-dom", srv.URL+"/spa-page-a")
-	domSPA, err := cmdSPA.Output()
-	if err != nil {
-		t.Fatalf("Chrome --dump-dom (/spa-page-a -> /spa-page-b SDSPA + rawgo-live) failed: %v", err)
-	}
-	htmlSPA := string(domSPA)
+	htmlSPA := runHeadlessChrome(t, chromeBin, "--dump-dom", srv.URL+"/spa-page-a")
 	for _, snippet := range []string{
 		`data-rawgo-reactive="ready"`,
 		`data-rawgo-live="connected"`,
@@ -749,4 +734,143 @@ func (c *spaNavDriverComponent) GoToPageB(ctx context.Context) error {
 	realtime.RedirectLive(ctx, "/spa-page-b", true)
 	return nil
 }
+
+func TestOpsBoardFullIsomorphicStackAndHeadlessChrome(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "RawGo OpsBoard Isomorphic Test",
+		"APP_ENV":    "test",
+		"APP_SECRET": "opsboard-isomorphic-secret-key-123456",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app, err := opsboard.NewApp(cfg, nil)
+	if err != nil {
+		t.Fatalf("opsboard.NewApp: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer app.Shutdown(ctx)
+
+	if err := opsboard.SeedDefaultUsers(ctx, app); err != nil {
+		t.Fatalf("SeedDefaultUsers: %v", err)
+	}
+
+	client := testkit.NewClient(t, app)
+
+	// 1. Verify shared isomorphic schema endpoint
+	schemaRes := client.Get("/api/opsboard/isomorphic-schema")
+	if schemaRes.Code != http.StatusOK || !strings.Contains(schemaRes.Body, `"name":"IncidentReportInput"`) || !strings.Contains(schemaRes.Body, `"title"`) {
+		t.Fatalf("GET /api/opsboard/isomorphic-schema failed: code=%d body=%s", schemaRes.Code, schemaRes.Body)
+	}
+
+	// 2. Verify POST /api/opsboard/incidents (422 on invalid, 201 Created with StateSHA256 & signed envelope on valid)
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	badReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/opsboard/incidents", strings.NewReader(`{"title":"ab","summary":"no","severity":"bad"}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("X-Requested-With", "XMLHttpRequest")
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatalf("POST invalid /api/opsboard/incidents: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on invalid /api/opsboard/incidents, got %d", badResp.StatusCode)
+	}
+
+	goodReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/opsboard/incidents", strings.NewReader(`{"title":"Primary Storage Latency Spike","summary":"Write WAL fsync exceeded 50ms threshold.","severity":"high"}`))
+	goodReq.Header.Set("Content-Type", "application/json")
+	goodReq.Header.Set("X-Requested-With", "XMLHttpRequest")
+	goodResp, err := http.DefaultClient.Do(goodReq)
+	if err != nil {
+		t.Fatalf("POST valid /api/opsboard/incidents: %v", err)
+	}
+	defer goodResp.Body.Close()
+	if goodResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 Created on valid /api/opsboard/incidents, got %d", goodResp.StatusCode)
+	}
+	var createdOut map[string]any
+	if err := json.NewDecoder(goodResp.Body).Decode(&createdOut); err != nil {
+		t.Fatalf("decode /api/opsboard/incidents: %v", err)
+	}
+	if createdOut["stateSha256"] == nil || createdOut["envelope"] == nil {
+		t.Fatalf("expected stateSha256 and signed envelope in /api/opsboard/incidents response: %+v", createdOut)
+	}
+
+	// 3. Verify authenticated /dashboard includes Universal View, Live Control Plane v5, <raw-editor>, and <docs-code>
+	client.Get("/login")
+	client.PostForm("/login", url.Values{
+		"email":    {"alice@ops.rawgo.local"},
+		"password": {"AlicePassword!123"},
+	}, true)
+	dash := client.Get("/dashboard")
+	if dash.Code != http.StatusOK {
+		t.Fatalf("GET /dashboard: code=%d", dash.Code)
+	}
+	for _, want := range []string{
+		`data-rawgo-view-root="uv-opsboard-dashboard"`,
+		`data-rawgo-universal-view="uv-opsboard-dashboard"`,
+		`id="opsboard-incident-validation-schema"`,
+		`data-rawgo-cid="ops-live-cp-incident"`,
+		`id="opsboard-postmortem-editor"`,
+		`<docs-code`,
+	} {
+		if !strings.Contains(dash.Body, want) {
+			t.Errorf("authenticated /dashboard missing %q", want)
+		}
+	}
+
+	// 4. Verify full browser runtime in Headless Chrome on /opsboard/isomorphic-workbench
+	chromeBin := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+	if _, err := os.Stat(chromeBin); err != nil {
+		t.Skipf("Google Chrome not installed at %q: %v", chromeBin, err)
+	}
+
+	domHTML := runHeadlessChrome(t, chromeBin, "--virtual-time-budget=4000", "--dump-dom", srv.URL+"/opsboard/isomorphic-workbench")
+	for _, want := range []string{
+		`data-opsboard-uv="verified"`,
+		`data-opsboard-validator="verified"`,
+		`data-opsboard-live-cp="verified"`,
+		`data-opsboard-editor="verified"`,
+		`data-opsboard-fabric="verified"`,
+		`Universal View Verified (`,
+		`OPSBOARD_ISOMORPHIC_STACK_READY`,
+	} {
+		if !strings.Contains(domHTML, want) {
+			t.Errorf("Chrome DOM (/opsboard/isomorphic-workbench) missing %q; got:\n%s", want, domHTML)
+		}
+	}
+
+	// Verify server ingested the browser-signed UniversalEventEnvelope v3
+	hsRes := client.Get("/api/opsboard/fabric-handshake")
+	if hsRes.Code != http.StatusOK || !strings.Contains(hsRes.Body, `"ingestedCount":1`) {
+		t.Errorf("expected ingestedCount:1 after Headless Chrome fabric publish, got: %s", hsRes.Body)
+	}
+}
+
+func runHeadlessChrome(t *testing.T, chromeBin string, extraArgs ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	args := []string{
+		"--headless",
+		"--disable-gpu",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--user-data-dir=" + t.TempDir(),
+	}
+	args = append(args, extraArgs...)
+	cmd := exec.CommandContext(ctx, chromeBin, args...)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("Chrome %v failed: %v", extraArgs, err)
+	}
+	return string(out)
+}
+
 

@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 34 standalone primitives.
+// composed directly from the public APIs of RawGo's 61 standalone primitives.
 package mvc
 
 import (
@@ -31,6 +31,7 @@ import (
 	"rawgo.local/primitives/css"
 	"rawgo.local/primitives/discovery"
 	"rawgo.local/primitives/dotenv"
+	"rawgo.local/primitives/editor"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/faker"
 	"rawgo.local/primitives/hash"
@@ -57,6 +58,7 @@ import (
 	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/reconcile"
 	"rawgo.local/primitives/redis"
+	"rawgo.local/primitives/resilience"
 	"rawgo.local/primitives/router"
 	"rawgo.local/primitives/rpc"
 	"rawgo.local/primitives/scheduler"
@@ -67,8 +69,9 @@ import (
 	"rawgo.local/primitives/storage"
 	"rawgo.local/primitives/store"
 	"rawgo.local/primitives/support"
-	"rawgo.local/primitives/tcp"
+	rawtcp "rawgo.local/primitives/tcp"
 	rawudp "rawgo.local/primitives/udp"
+	rawunified "rawgo.local/primitives/unified"
 	"rawgo.local/primitives/validation"
 	"rawgo.local/primitives/view"
 	rawws "rawgo.local/primitives/ws"
@@ -84,7 +87,7 @@ type IntegratedPrimitive struct {
 // IntegratedPrimitives returns the manifest of standalone primitives composed by mvc.
 func IntegratedPrimitives() []IntegratedPrimitive {
 	names := []string{
-		"dotenv", "config", "console", "colors", "concurrency", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "mime", "http", "tcp", "udp", "ws", "security", "session",
+		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
 		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test",
 	}
@@ -125,6 +128,7 @@ type Options struct {
 	DotEnvOverrideProcess     bool
 	DataDir                   string
 	ReactiveDir               string
+	FrontendDir               string
 	LogWriter                 io.Writer
 	PrincipalResolver         PrincipalResolver
 	TemplateFuncs             template.FuncMap
@@ -145,10 +149,12 @@ type Options struct {
 	ReconcileConfig           *reconcile.Config
 	ConcurrencyConfig         *concurrency.ExecutorConfig
 	ConcurrencyBudgetConfig   *concurrency.BudgetConfig
+	ResilienceConfig          *ResilienceIntegrationConfig
 	PWAConfig                 *pwa.Config
 	SQLConfig                 *rawsql.Config
 	CSSOptions                *css.BundleOptions
 	HighlightOptions          *highlight.Options
+	EditorConfig              *editor.ServerConfig
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -172,6 +178,7 @@ type App struct {
 	DotEnvApplied           *dotenv.AppliedChanges
 	Config                  *config.Config
 	DataDir                 string
+	FrontendDir             string
 	Logger                  *observe.Logger
 	Metrics                 *observe.MetricsRegistry
 	Health                  *observe.HealthChecker
@@ -229,12 +236,17 @@ type App struct {
 	Colors                  *colors.Renderer
 	Highlighter             *highlight.Highlighter
 	HighlightOptions        *highlight.Options
+	EditorServer            *editor.Server
+	EditorStore             editor.DocumentStore
+	EditorRegistry          *editor.ExtensionRegistry
 	MIMERegistry            *rawmime.Registry
 	Views                   *view.Engine
 	SDSPA                   *sdspa.Engine
 	Queue                   *queue.Queue
 	Scheduler               *scheduler.Scheduler
 	Events                  *event.Bus
+	EventFabricSecret       []byte
+	EventFabricSeen         *event.SeenEventWindow
 	Realtime                *realtime.Broker
 	Live                    *realtime.LiveHub
 	LiveEngine              *live.Engine
@@ -266,6 +278,7 @@ type App struct {
 	TCPServer               *rawtcp.Server
 	UDPServer               *rawudp.Server
 	WSServer                *rawws.Server
+	UnifiedServer           *rawunified.Server
 	Payment                 *payment.Engine
 	PaymentDeterministic    *payment.DeterministicProvider
 	ProcessManager          *pm.Supervisor
@@ -278,9 +291,16 @@ type App struct {
 	Reconcile               *reconcile.Engine
 	ReconcileLedger         *reconcile.FileEffectLedger
 	ReconcileRouter         *ReconcileRouter
-	Concurrency             *concurrency.Executor
-	ConcurrencyBudget       *concurrency.Budget
-	StructuredLogger        *rawlogger.Logger
+	Concurrency                *concurrency.Executor
+	ConcurrencyBudget          *concurrency.Budget
+	Resilience                 *resilience.Pipeline
+	ResilienceBulkhead         *resilience.Bulkhead
+	ResilienceHTTPClient       *http.Client
+	ResilienceRoundTripper     *resilience.HTTPRoundTripper
+	ResilienceKeyedRateLimiter *resilience.KeyedRateLimiter
+	ResilienceKeyedBreakers    *resilience.KeyedCircuitBreakers
+	ResilienceKeyedBulkheads   *resilience.KeyedBulkheads
+	StructuredLogger           *rawlogger.Logger
 	LogLevel                *rawlogger.DynamicLevel
 	RotatingLogPath         string
 	RPCServer               *rpc.Server
@@ -1011,6 +1031,24 @@ func New(opts Options) (*App, error) {
 	registerJSTemplateFuncs(extraFuncs)
 	registerHTMLTemplateFuncs(extraFuncs)
 	registerHighlightTemplateFuncs(extraFuncs, &appRef)
+	registerValidationTemplateFuncs(extraFuncs, &appRef)
+	registerIsomorphicSubsystemsTemplateFuncs(extraFuncs, &appRef)
+	extraFuncs["rawgoFrontendImportMap"] = func(prefix ...string) template.HTML {
+		p := "/_frontend"
+		if len(prefix) > 0 && strings.TrimSpace(prefix[0]) != "" {
+			p = prefix[0]
+		}
+		return view.FrontendImportMap(p)
+	}
+	extraFuncs["rawgoUniversalViewScripts"] = func(desc view.UniversalViewDescriptor, state map[string]any) (template.HTML, error) {
+		return view.RenderUniversalViewScripts(desc, state)
+	}
+	extraFuncs["rawgoUniversalText"] = func(id int, text string) template.HTML {
+		return view.UniversalMarkerText(id, text)
+	}
+	extraFuncs["rawgoUniversalHTML"] = func(id int, trustedHTML template.HTML) template.HTML {
+		return view.UniversalMarkerHTML(id, trustedHTML)
+	}
 	for k, v := range opts.TemplateFuncs {
 		extraFuncs[k] = v
 	}
@@ -1351,6 +1389,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureUnifiedIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	app.configureRoutesIntegration()
 	if err := initSecuritySubsystem(app, secretBytes, prevSecretBytes, rateLimit); err != nil {
 		_ = db.Close()
@@ -1385,6 +1427,10 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	if err := app.configureConcurrencyIntegration(opts.ConcurrencyConfig, opts.ConcurrencyBudgetConfig); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureResilienceIntegration(opts.ResilienceConfig); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -1426,6 +1472,18 @@ func New(opts Options) (*App, error) {
 	app.configureMIMEIntegration()
 	app.configureColorsIntegration()
 	app.configureHighlightIntegration()
+	if err := app.configureEditorIntegration(opts.EditorConfig); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureIsomorphicEventsAndData(secretBytes); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureIsomorphicSubsystems(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := app.configureAssetsIntegration(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1452,7 +1510,7 @@ func New(opts Options) (*App, error) {
 	if app.Monitor != nil {
 		rt.Use(app.Monitor.HTTPMiddleware(monitor.HTTPMiddlewareOptions{SLOName: "http_availability"}))
 	}
-	defaultCSP := "default-src 'self'; script-src 'self' " + view.ReactiveImportMapCSPHash("/reactive") + " " + rawgoJSImportMapCSPHash() + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	defaultCSP := "default-src 'self'; script-src 'self' " + view.ReactiveImportMapCSPHash("/reactive") + " " + view.FrontendImportMapCSPHash("/_frontend") + " " + rawgoJSImportMapCSPHash() + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 	rt.Use(security.SecurityHeadersMiddleware(security.SecurityHeadersOptions{
 		ContentSecurityPolicy: defaultCSP,
 	}))
@@ -1507,10 +1565,14 @@ func New(opts Options) (*App, error) {
 	rt.MiddlewareGroup("web")
 	rt.MiddlewareGroup("api", router.TimeoutMiddleware(30*time.Second))
 
-	// Mount built-in static assets (compositing rawgo-assets Server + legacy view.AssetManager), @rawgo/reactive ESM runtime, health probe, metrics, SSE stream, rawgo-sdspa, and rawgo-live endpoints
+	// Mount built-in static assets (compositing rawgo-assets Server + legacy view.AssetManager), @rawgo/reactive and @rawgo/frontend ESM runtimes, health probe, metrics, SSE stream, rawgo-sdspa, and rawgo-live endpoints
 	rt.Mount("/assets", app.newCompositeAssetsHandler(assets))
 	if reactiveDir := resolveReactiveDir(opts.ReactiveDir); reactiveDir != "" {
 		rt.Mount("/reactive", view.NewModuleDirHandler(reactiveDir, "/reactive"))
+	}
+	if frontendDir := resolveFrontendDir(opts.FrontendDir); frontendDir != "" {
+		app.FrontendDir = frontendDir
+		rt.Mount("/_frontend", view.NewModuleDirHandler(frontendDir, "/_frontend"))
 	}
 	rt.Handle(http.MethodGet, "/healthz", health.Handler()).Name("system.health")
 	if app.Monitor != nil {
@@ -1534,7 +1596,23 @@ func New(opts Options) (*App, error) {
 }
 
 func resolveReactiveDir(explicit string) string {
-	candidates := []string{explicit, "frontend/reactive", "../frontend/reactive", "../../frontend/reactive"}
+	candidates := []string{explicit, "frontend/reactive", "../frontend/reactive", "../../frontend/reactive", "../../../frontend/reactive"}
+	for _, c := range candidates {
+		if strings.TrimSpace(c) == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(c, "index.js")); err == nil && !info.IsDir() {
+			if abs, err := filepath.Abs(c); err == nil {
+				return abs
+			}
+			return c
+		}
+	}
+	return ""
+}
+
+func resolveFrontendDir(explicit string) string {
+	candidates := []string{explicit, "frontend", "../frontend", "../../frontend", "../../../frontend"}
 	for _, c := range candidates {
 		if strings.TrimSpace(c) == "" {
 			continue
@@ -1764,6 +1842,7 @@ func (app *App) wireEventDrivenTelemetry() {
 				if app.LiveEngine != nil {
 					app.LiveEngine.BroadcastRoom(ctx, "public:"+topic, ev.Name, ev.Payload)
 				}
+				app.broadcastUniversalEventEnvelope(ctx, topic, ev)
 			}
 			return err
 		}
@@ -1991,6 +2070,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
+	if app.UnifiedServer != nil {
+		if err := app.UnifiedServer.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if app.ProcessManager != nil {
 		if err := app.ProcessManager.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
@@ -2023,6 +2107,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 	}
 	if app.ConcurrencyBudget != nil {
 		app.ConcurrencyBudget.Close()
+	}
+	if app.Resilience != nil {
+		if err := app.Resilience.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if app.StructuredLogger != nil {
 		if err := app.StructuredLogger.Close(ctx); err != nil {

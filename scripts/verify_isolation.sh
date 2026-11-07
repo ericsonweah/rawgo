@@ -1,8 +1,10 @@
 #!/bin/sh
-# verify_isolation.sh — Proves every RawGo standalone primitive builds, vets,
-# and passes tests from an isolated temporary directory copy with NO sibling
-# modules, NO workspace (GOWORK=off), NO proxy/network downloads (GOPROXY=off),
-# a brand-new empty GOMODCACHE, and CGO_ENABLED=0.
+# verify_isolation.sh — Proves every RawGo standalone primitive (all 61 Go
+# modules) builds, vets, and passes tests from an isolated temporary directory
+# copy with NO sibling modules, NO workspace (GOWORK=off), NO proxy/network
+# downloads (GOPROXY=off), a brand-new empty GOMODCACHE, and CGO_ENABLED=0, and
+# verifies @rawgo/frontend + @rawgo/reactive zero-dependency and export
+# contracts in an isolated temporary directory copy.
 
 set -eu
 
@@ -17,14 +19,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== RawGo Standalone Primitive Isolation Proof ==="
+echo "=== RawGo Standalone Primitive & Frontend Suite Isolation Proof ==="
 echo "Host: $(uname -srm)"
 echo "Go Toolchain: $(go version)"
+echo "Node Runtime: $(node --version)"
 echo "Isolated Temp Root: $WORK_BASE"
 echo "Fresh GOMODCACHE:   $FRESH_MODCACHE"
 echo ""
 
-PRIMITIVES="dotenv config console colors concurrency css assets bson hash jwt auth access faker observe logger monitor validation support helpers cicd highlight html mime http tcp udp ws security session router store sql journal rawmongo cache redis view js sdspa queue scheduler event realtime live mail notify push pwa storage microservice discovery phone payment pm rpc proxy reconcile test"
+PRIMITIVES="dotenv config console colors concurrency resilience css assets bson hash jwt auth access faker observe logger monitor validation support helpers cicd highlight html editor mime http tcp udp ws unified security session router store sql journal rawmongo cache redis view js sdspa queue scheduler event realtime live mail notify push pwa storage microservice discovery phone payment pm rpc proxy reconcile test"
 COUNT=0
 
 for prim in $PRIMITIVES; do
@@ -50,6 +53,10 @@ for prim in $PRIMITIVES; do
     fi
 
     go list -deps -test -json ./... > "$WORK_BASE/$prim-deps.json"
+    if grep -Eq '"ImportPath": *"golang\.org/x/' "$WORK_BASE/$prim-deps.json"; then
+      echo "FAIL: $prim dependency graph contains forbidden golang.org/x package" >&2
+      exit 1
+    fi
     go vet ./...
     go build ./...
     go test ./...
@@ -57,5 +64,24 @@ for prim in $PRIMITIVES; do
   COUNT=$((COUNT + 1))
 done
 
+ISO_FRONTEND="$WORK_BASE/isolated-frontend"
+mkdir -p "$ISO_FRONTEND"
+cp -R "$ROOT_DIR/frontend/." "$ISO_FRONTEND/"
+rm -rf "$ISO_FRONTEND/node_modules" "$ISO_FRONTEND/reactive/node_modules"
+
+echo "--> [Isolation Proof] @rawgo/reactive zero-dependency and export contracts"
+(
+  cd "$ISO_FRONTEND/reactive"
+  node tools/check-zero-deps.js
+  node tools/check-exports.js
+)
+
+echo "--> [Isolation Proof] @rawgo/frontend zero-dependency and export contracts"
+(
+  cd "$ISO_FRONTEND"
+  node tools/check-zero-deps.js
+  node tools/check-exports.js
+)
+
 echo ""
-echo "SUCCESS: All $COUNT standalone primitives built and passed tests in complete isolation (GOWORK=off GOPROXY=off CGO_ENABLED=0, fresh GOMODCACHE, no sibling modules)."
+echo "SUCCESS: All $COUNT standalone Go primitives and @rawgo/frontend + @rawgo/reactive passed isolated verification (GOWORK=off GOPROXY=off CGO_ENABLED=0, fresh GOMODCACHE, zero node_modules, no sibling modules)."

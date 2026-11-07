@@ -1,0 +1,46 @@
+# Provenance and Cross-Copy Maintenance Policy — `rawgo-unified`
+
+## Architectural Rule
+
+Per `AGENTS.md`:
+> A standalone primitive must not import, call, require, or depend on another RawGo primitive, shared RawGo runtime, mandatory common contracts package, or MVC infrastructure. It must work without sibling checkouts, another primitive installed, or a workspace supplying hidden dependencies.
+>
+> RawGo-owned implementation may be incorporated from one primitive into another as native code owned and maintained by the receiving primitive. The resulting copy must be complete and independently usable, not a symlink, generated fetch, or runtime call back to the original. Track origins so relevant fixes can be evaluated across copies. This permission applies to RawGo-owned implementation, not third-party libraries.
+
+`rawgo-unified` (`module rawgo.local/primitives/unified`, `v0.1.0`) is a 100% self-contained Go module with zero third-party or sibling module dependencies (`go.mod` contains only `module` and `go` directives).
+
+---
+
+## Incorporated RawGo-Owned Subpackages
+
+To provide full protocol parity across HTTP, WebSocket, Custom TCP, and UDP on a single coordinated host and port without importing sibling modules, `primitives/unified` incorporates and maintains four first-party RawGo transport engines as native subpackages:
+
+| Subpackage in `primitives/unified` | Source Primitive & Baseline Version | Source Files Incorporated | Unified-Specific Enhancements |
+| :--- | :--- | :--- | :--- |
+| `rawgo.local/primitives/unified/uhttp` | `rawgo.local/primitives/http` (`v0.2.0`) | `client_and_testing.go`, `config_and_errors.go`, `context_and_io.go`, `doc.go`, `middleware_and_security.go`, `observability.go`, `router.go`, `server.go`, `sse_and_static.go`, `http_test.go`, `fuzz_bench_test.go` | Added `extractConnTLSState` and `ConnContext` TLS propagation in `uhttp/server.go` so connections wrapped in `unified.PrebufferedConn` after post-TLS byte classification preserve `r.TLS` (`*tls.ConnectionState`) on `*http.Request`. |
+| `rawgo.local/primitives/unified/utcp` | `rawgo.local/primitives/tcp` (`v0.3.0`) | `client_and_testing.go`, `codecs_and_framing.go`, `config_and_errors.go`, `doc.go`, `router_and_middleware.go`, `security_and_observability.go`, `server.go`, `tcp_test.go`, `fuzz_bench_test.go` | Added `NextProtos []string` to `utcp.TLSConfig` for ALPN negotiation; added recursive `Unwrap() net.Conn` inspection in `extractTLSStateFromConn`, `configureTCPSocket`, `CloseWrite`, and `CloseRead` so `unified.PrebufferedConn` handoff preserves TCP socket tuning, half-close semantics, and TLS/mTLS peer identity (`ExtractTLSIdentity`) without duplicate TLS handshakes. |
+| `rawgo.local/primitives/unified/uws` | `rawgo.local/primitives/ws` (`v0.2.0`) | `client_and_testing.go`, `config_and_errors.go`, `doc.go`, `protocol_and_conn.go`, `rooms_presence_and_server.go`, `router_and_middleware.go`, `ws_test.go`, `fuzz_bench_test.go` | Added `RequireSubprotocol bool` and unmatched subprotocol offer rejection (`400 Bad Request` via `ErrSubprotocolMismatch`) to `uws.Upgrader`; added `(*Server).SetUpgrader` to synchronize server and upgrader configurations. |
+| `rawgo.local/primitives/unified/uudp` | `rawgo.local/primitives/udp` (`v0.1.0`) | `client_and_testing.go`, `config_and_errors.go`, `doc.go`, `Envelope_and_codec.go`, `router_and_middleware.go`, `security_and_observability.go`, `server.go`, `udp_test.go`, `fuzz_bench_test.go` | Added `(*Server).SetPreDispatchHook` and `(*Server).SetRawHandler` for custom non-envelope UDP selector routing (`UDPService`); enhanced `AuthMiddleware(protector)` to bind `c.routeProtector` on `uudp.Context` so route-scoped `PacketProtector` instances authenticate and encrypt outgoing replies even when `ServerConfig.Protector` is nil (also back-ported to `primitives/udp/router_and_middleware.go`). |
+
+---
+
+## Native Root Package (`package unified`)
+
+The root package `rawgo.local/primitives/unified` is original RawGo-owned code implementing:
+- **`server.go`**: Coordinated TCP + UDP endpoint binding on the exact same IP and port (including ephemeral `:0` port discovery and atomic rollback), `ServeListeners`, single-listener TCP acceptance, TLS ALPN + bounded byte-prefix classification, `chanListener` handoff, hijacked WebSocket tracking, and phased graceful `Shutdown(ctx)`.
+- **`classifier_and_conn.go`**: `PrebufferedConn` with 100% byte preservation and memory release after drain, `HTTP1Matcher`, `HTTP2PrefaceMatcher`, `TCPEnvelopeV1Matcher`, `ExactPrefixMatcher`, `inspectTLSClientHello`, `validateProtocolMatchers` startup conflict detection, and `classifyTCPStream`.
+- **`config_and_errors.go`**: `ServerConfig`, `TLSMode` (`TLSModeDisabled`, `TLSModeRequired`, `TLSModeMixedOptional`), `TLSConfig`, `ProtocolSupportMatrix()`, and structured `*UnifiedError` / sentinel errors.
+- **`services_and_aliases.go`**: `TCPService`, `UDPService`, and ergonomic top-level type/function aliases across all four protocols.
+- **`observability.go`**: `UnifiedMetrics`, 9-bucket classification latency histogram, `UnifiedMetricsSnapshot`, `DiagnosticEvent`, `RedactSensitiveMap`, and built-in HTTP observability handlers (`HealthHandler`, `ReadinessHandler`, `MetricsHandler`, `ProtocolsHandler`).
+
+---
+
+## Cross-Copy Fix Evaluation Process
+
+Whenever a bug fix, security patch, or protocol enhancement is made to `primitives/http`, `primitives/tcp`, `primitives/ws`, `primitives/udp`, or `primitives/unified/{uhttp,utcp,uws,uudp}`:
+
+1. **Impact Assessment**: Determine whether the change affects protocol framing, security boundaries, connection lifecycle, or shared ergonomics.
+2. **Bidirectional Evaluation**:
+   - Fixes originating in standalone primitives (`primitives/{http,tcp,ws,udp}`) must be evaluated and applied to `primitives/unified/{uhttp,utcp,uws,uudp}`.
+   - Fixes originating in `primitives/unified/{uhttp,utcp,uws,uudp}` (such as the route-scoped `PacketProtector` reply signing fix in `uudp/router_and_middleware.go`) must be evaluated and back-ported to the standalone primitive (`primitives/udp/router_and_middleware.go`).
+3. **Isolated Verification**: Both the standalone primitive and `primitives/unified` must pass `GOWORK=off GOPROXY=off go test -race ./...` in isolation after synchronization.

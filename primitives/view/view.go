@@ -2693,6 +2693,13 @@ func NewModuleDirHandler(dir string, urlPrefix string) http.Handler {
 			return
 		}
 		info, err := os.Stat(fullPath)
+		if err == nil && info.IsDir() {
+			indexCandidate := filepath.Join(fullPath, "index.js")
+			if idxInfo, idxErr := os.Stat(indexCandidate); idxErr == nil && !idxInfo.IsDir() {
+				fullPath = indexCandidate
+				info = idxInfo
+			}
+		}
 		if err != nil || info.IsDir() {
 			http.NotFound(w, r)
 			return

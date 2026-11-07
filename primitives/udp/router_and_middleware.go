@@ -150,9 +150,10 @@ type Context struct {
 	Envelope     *Envelope
 	Route        string
 	Params       map[string]string
-	Truncated    bool
-	PrincipalID  string
-	peerVerified bool
+	Truncated      bool
+	PrincipalID    string
+	peerVerified   bool
+	routeProtector *PacketProtector
 }
 
 // Context returns the datagram's context.Context.
@@ -285,8 +286,12 @@ func (c *Context) replyEnvelopeInternal(env *Envelope, bypassAmplification bool)
 	if env.Route == "" {
 		env.Route = c.Route
 	}
-	if c.Server != nil && c.Server.cfg.Protector != nil && env.Flags&FlagAuthenticated == 0 {
-		if err := c.Server.cfg.Protector.Protect(env); err != nil {
+	prot := c.routeProtector
+	if prot == nil && c.Server != nil {
+		prot = c.Server.cfg.Protector
+	}
+	if prot != nil && env.Flags&FlagAuthenticated == 0 {
+		if err := prot.Protect(env); err != nil {
 			return err
 		}
 	}
@@ -916,6 +921,7 @@ func AuthMiddleware(pp *PacketProtector) Middleware {
 				return err
 			}
 			c.Payload = c.Envelope.Payload
+			c.routeProtector = pp
 			c.MarkPeerVerified()
 			return next(c)
 		}

@@ -572,6 +572,32 @@ func (c *Client) Call(ctx context.Context, req Request) (*Response, error) {
 	return c.executeExchange(ctx, MsgRequest, req, false)
 }
 
+// CallJSON marshals in as JSON, executes a correlated Call on route, and unmarshals the response payload into out (if non-nil).
+func (c *Client) CallJSON(ctx context.Context, route string, in any, out any) (*Response, error) {
+	var body []byte
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return nil, &DeliveryError{Stage: StageNotSent, Err: err}
+		}
+		body = b
+	}
+	resp, err := c.Call(ctx, Request{
+		Route:      route,
+		Payload:    body,
+		Idempotent: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if out != nil && len(resp.Payload) > 0 {
+		if err := json.Unmarshal(resp.Payload, out); err != nil {
+			return resp, err
+		}
+	}
+	return resp, nil
+}
+
 // Ping sends a MsgPing probe to the server and returns the measured round-trip duration.
 func (c *Client) Ping(ctx context.Context) (time.Duration, error) {
 	start := time.Now()

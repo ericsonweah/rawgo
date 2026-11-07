@@ -1,0 +1,189 @@
+# `rawgo-unified` (`package unified`)
+
+**Complete, Independent, Zero-Dependency Multiprotocol Server & Client System for Go**
+
+`rawgo-unified` (`module rawgo.local/primitives/unified`, `v0.1.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
+
+- **100% Zero Third-Party or Sibling Dependencies**: `go.mod` contains zero `require` or `replace` directives. Built exclusively on Go's standard library (`net`, `net/http`, `crypto/tls`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`, `compress/flate`) and RawGo-owned code.
+- **Coordinated Single-Address Architecture**: Binds one TCP listener (`net.Listener`) and one UDP packet endpoint (`net.PacketConn`) to the identical local IP and port (including coordinated `:0` ephemeral port discovery and atomic rollback).Accepted TCP connections create per-connection OS sockets as normal.
+- **Deterministic TCP Protocol Selection & 100% Byte Preservation**: Classifies incoming TCP streams via TLS ALPN (`h2`, `http/1.1`, `rawgo-tcp-v1`, custom ALPN) and bounded byte-prefix inspection (`PrebufferedConn`), preserving every consumed byte across fragmented reads (`1..3` byte drips) and releasing temporary buffers after drain.
+
+---
+
+## Architecture Overview
+
+```
+                      Configured Local Address (e.g. 127.0.0.1:8443 or :0)
+                     ┌──────────────────────────┴──────────────────────────┐
+                     ▼                                                     ▼
+        [Single TCP net.Listener]                              [Single UDP net.PacketConn]
+                     │                                                     │
+        Accept() + Admission Limits                             ReadFrom() + Pooled Buffers
+                     │                                                     │
+         ┌───────────┴───────────┐                             ┌───────────┴───────────┐
+         ▼                       ▼                             ▼                       ▼
+   [TLS 1.2/1.3]           [Plaintext]                 [UDPService Match]     [RawGo UDP Engine]
+  ALPN / Fallback       Bounded Byte Peek              Custom Selectors /     Envelope v1 ("RU")
+         │               (<= 64B, <= 5s)                  Raw Datagrams       Fragmentation / RPC
+         └───────────┬───────────┘                                            Cookie + AES-256-GCM
+                     │ PrebufferedConn (100% Byte Preservation)
+     ┌───────────────┼───────────────────┬───────────────────┐
+     ▼               ▼                   ▼                   ▼
+[HTTP Engine]   [WS Engine]     [TCP Envelope v1]    [Custom TCPService]
+ HTTP/1.1, h2   RFC 6455 +      ("RT\x01" Binary     Prefix / ALPN /
+ Radix Router   Envelope v1     Multiplexed RPC,     ServerFirstBanner
+ SSE, Static    Rooms & Hub     Codecs, Framing)     Line / Delimiter / Raw
+```
+
+---
+
+## Protocol Support Matrix
+
+| Protocol | Transport | Negotiation / Selector | Supported | Notes |
+| :--- | :--- | :--- | :---: | :--- |
+| **HTTP/1.1** | TCP / TLS | HTTP method prefix (`GET `, `POST `, ...) or ALPN `http/1.1` | **Yes** | Radix router, host/group routing, middleware, SSE, range static files |
+| **HTTP/2 (`h2` over TLS)** | TLS over TCP | TLS ALPN `h2` | **Yes** | Unwrapped `*tls.Conn` handed to `TLSNextProto["h2"]` |
+| **HTTP/2 (`h2c` prior knowledge)** | TCP | `PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n` preface | **Yes** | Detected by `HTTP2PrefaceMatcher` |
+| **WebSocket (RFC 6455)** | HTTP/1.1 Upgrade (`ws://`, `wss://`) | `GET /ws` with `Upgrade: websocket` | **Yes** | Fragmentation, masking, `permessage-deflate`, Envelope v1 RPC, Rooms/Presence |
+| **HTTP/2 Extended CONNECT WS (RFC 8441)** | HTTP/2 | `:protocol = websocket` | **No** | WebSocket enters exclusively via HTTP/1.1 `101 Switching Protocols` |
+| **RawGo TCP Envelope v1** | TCP / TLS | `RT\x01` magic bytes or ALPN `rawgo-tcp-v1` | **Yes** | Multiplexed request IDs, deadlines, cancellation, streaming, JSON/Gob/Protobuf codecs |
+| **Custom TCP Services** | TCP / TLS | `PrefixMatcher`, `ALPNProtos`, or `FallbackTCPService` | **Yes** | Line, delimiter, length-prefixed, fixed-length, or raw `net.Conn` stream |
+| **RawGo UDP Envelope v1** | UDP | `RU` (`0x52 0x55`) v1 header or `HybridClassifier` | **Yes** | Correlated RPC, fragmentation, HMAC-SHA256 cookies, AES-256-GCM encryption |
+| **Custom UDP Services** | UDP | Registered `UDPService.Matcher` or raw handler | **Yes** | Preserves datagram boundaries, truncation flags, and anti-amplification limits |
+| **QUIC / HTTP/3 / DTLS** | UDP | — | **No** | UDP support provides datagram & Envelope v1 routing, not QUIC/HTTP/3/DTLS |
+
+---
+
+## Standalone vs. Unified Capability Parity Matrix
+
+| Capability | `rawgo-http` (`v0.2.0`) | `rawgo-ws` (`v0.2.0`) | `rawgo-tcp` (`v0.3.0`) | `rawgo-udp` (`v0.1.0`) | `rawgo-unified` (`v0.1.0`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Radix / Pattern Routing & Middleware | Yes | Yes | Yes | Yes | **Yes** (`srv.HTTP()`, `srv.WS()`, `srv.TCP()`, `srv.UDP()`) |
+| Correlated Request-Response RPC & Clients | Yes (`HTTPClient`) | Yes (`WSClient`) | Yes (`TCPClient`) | Yes (`UDPClient`) | **Yes** (All 4 clients exported) |
+| Server-Sent Events (SSE) & Static Ranges | Yes | — | — | — | **Yes** (`uhttp.SSEHandler`, `ServeStaticFiles`) |
+| WebSocket Rooms, Presence & `RawGoWSClient` JS | — | Yes | — | — | **Yes** (`srv.WS().Hub()`, `/rawgo-ws.js`) |
+| Custom Framing (Line, Delimiter, LengthPrefix) | — | — | Yes | — | **Yes** (`srv.RegisterTCPService(...)`) |
+| TCP Half-Close (`CloseWrite` / `CloseRead`) | — | — | Yes | — | **Yes** (Unwraps `PrebufferedConn`) |
+| TLS 1.2/1.3, Hot Cert Reload, mTLS Identity | Yes | Yes | Yes | — | **Yes** (Shared TLS + ALPN + `r.TLS` / `ExtractTLSIdentity`) |
+| UDP Fragmentation, Cookie Challenge & AES-GCM | — | — | — | Yes | **Yes** (Includes route-scoped `PacketProtector` reply signing) |
+| Single IP + Numeric Port Across All 4 Transports | No | HTTP+WS only | No | No | **Yes** |
+
+---
+
+## Quick Start: All 4 Protocols on One Host and Port
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+
+	"rawgo.local/primitives/unified"
+)
+
+func main() {
+	srv, err := unified.New(unified.WithAddr("127.0.0.1:0"))
+	if err != nil {
+		panic(err)
+	}
+
+	// 1. HTTP route on the shared port
+	srv.HTTP().Get("/api/hello", func(w http.ResponseWriter, r *http.Request) {
+		_ = unified.JSON(w, http.StatusOK, map[string]string{"protocol": "http", "addr": srv.Addr()})
+	})
+
+	// 2. WebSocket Envelope v1 route on the shared port (upgrade at /ws)
+	srv.WS().On("chat.echo", func(c *unified.WSContext) error {
+		return c.Reply(200, map[string]any{"protocol": "ws", "echo": c.Envelope().Payload})
+	})
+
+	// 3. RawGo TCP Envelope v1 route + Custom Line-Framed TCP Service on the shared port
+	srv.TCP().Route("PING", func(c *unified.TCPContext) error {
+		return c.ReplyString(200, "PONG:"+string(c.Envelope.Payload))
+	})
+	lineRouter := unified.NewTCPRouter()
+	lineRouter.Route("KV :key", func(c *unified.TCPContext) error {
+		return c.Conn.SendFrame([]byte("ACK " + c.Param("key")))
+	})
+	_ = srv.RegisterTCPService(unified.TCPService{
+		Name:       "line-kv",
+		Prefix:     []byte("KV "),
+		Framer:     unified.NewTCPLineFramer('\n'),
+		Classifier: unified.TCPCommandLineClassifier{},
+		Router:     lineRouter,
+	})
+
+	// 4. RawGo UDP Envelope v1 route on the shared port
+	srv.UDP().Route("TELEMETRY", func(c *unified.UDPContext) error {
+		return c.ReplyBytes(unified.UDPStatusOK, []byte("UDP_ACK:"+string(c.Payload)))
+	})
+
+	ctx := context.Background()
+	if err := srv.Start(ctx); err != nil {
+		panic(err)
+	}
+	defer srv.Shutdown(ctx)
+
+	fmt.Println("Serving HTTP, WS, TCP, and UDP on", srv.Addr())
+}
+```
+
+---
+
+## Secure Example: TLS (`HTTPS`, `WSS`, ALPN TCP) + Separate UDP Security
+
+TCP `crypto/tls` secures TCP-based protocols (`HTTPS`, `WSS`, and TLS TCP), while UDP datagrams are secured independently using `CookieProtector` (HMAC-SHA256 stateless source verification) and `PacketProtector` (AES-256-GCM AEAD + anti-replay window):
+
+```go
+secretKey := []byte("0123456789abcdef0123456789abcdef") // 32-byte AES-256-GCM key
+protector, _ := unified.NewUDPPacketProtector(unified.UDPSecurityModeAESGCM, "k1", secretKey, 5*time.Minute, 64)
+cookieProtector, _ := unified.NewUDPCookieProtector(secretKey, 30 * time.Second)
+
+cfg := unified.DefaultServerConfig()
+cfg.Addr = "127.0.0.1:0"
+cfg.TLS = &unified.TLSConfig{
+	CertPEM: certPEM,
+	KeyPEM:  keyPEM,
+}
+cfg.TLSMode = unified.TLSModeRequired // Rejects any plaintext TCP connection
+cfg.UDPConfig.CookieProtector = cookieProtector
+cfg.UDPConfig.Protector = protector
+
+srv, err := unified.NewServer(cfg)
+```
+
+---
+
+## Native Go Interoperability & Extension Points
+
+- **Mount any `http.Handler`**:
+  - `srv.HandleHTTP("/legacy/", myStdlibHandler)` or `srv.MountHTTPHandler("/v1", mux)`
+- **Caller-Supplied Endpoints**:
+  - `srv.ServeListeners(ctx, tcpListener, udpPacketConn)` verifies matching numeric ports (`ErrPortMismatch` on mismatch) and leaves socket close ownership with the caller on `Shutdown`.
+- **Direct Raw `net.Conn` and `net.PacketConn` Services**:
+  - `TCPService.ConnHandler` provides the byte-preserved `net.Conn` directly.
+  - `UDPService.Handler` provides `(ctx, net.PacketConn, net.Addr, []byte)` directly.
+
+---
+
+## Isolated Verification Commands
+
+`rawgo-unified` builds and passes all tests, race checks, fuzz targets, and benchmarks in complete isolation with workspaces and network proxies disabled:
+
+```bash
+cd primitives/unified
+GOWORK=off GOPROXY=off GOTOOLCHAIN=local go vet ./...
+GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -race -v ./...
+GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzClassifyTCPStreamAndBytePreservation -fuzztime=3s .
+GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzTLSClientHelloInspector -fuzztime=3s .
+GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -run=^$ -bench=. -benchmem -benchtime=500ms .
+```
+
+See also:
+- [SECURITY.md](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/unified/SECURITY.md)
+- [PERFORMANCE.md](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/unified/PERFORMANCE.md)
+- [PROVENANCE.md](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/unified/PROVENANCE.md)
+- [CHANGELOG.md](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/unified/CHANGELOG.md)
+- [PUBLICATION_CHECKLIST.md](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/unified/PUBLICATION_CHECKLIST.md)

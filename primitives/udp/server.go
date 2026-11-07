@@ -9,9 +9,10 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
+
+const socketMsgTrunc = 0x10 | 0x20
 
 // OverloadPolicy specifies how the UDP Server behaves when MaxInFlight worker slots are full.
 type OverloadPolicy uint8
@@ -369,7 +370,7 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 		}
 
 		// Detect socket-level truncation (MSG_TRUNC) or application-level oversized payload (> MaxPacketBytes).
-		isMsgTrunc := (flags & syscall.MSG_TRUNC) != 0
+		isMsgTrunc := (flags & socketMsgTrunc) != 0
 		isOversized := n > s.cfg.MaxPacketBytes
 		truncated := false
 		if isMsgTrunc || isOversized {

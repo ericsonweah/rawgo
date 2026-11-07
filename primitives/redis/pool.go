@@ -600,7 +600,6 @@ func (p *connPool) reapExpired(now time.Time) {
 
 	for _, pc := range stale {
 		_ = pc.close()
-		p.releasePermit()
 		p.metrics.connsClosed.Add(1)
 		p.metrics.staleConnsEvicted.Add(1)
 		p.notifyPoolEvent(PoolEventStaleEvicted, nil)
@@ -655,29 +654,35 @@ func (p *connPool) acquire(ctx context.Context) (*pooledConn, bool, error) {
 
 	p.ensureReaperStarted()
 
+	// Acquire an active checkout permit (bounds concurrent checked-out + dialing connections to MaxConns).
+	if err := p.acquirePermit(ctx); err != nil {
+		return nil, false, err
+	}
+
 	for {
 		now := time.Now()
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
+			p.releasePermit()
 			return nil, false, ErrClosed
 		}
 		n := len(p.idle)
 		if n > 0 {
-			// Pop LIFO from idle stack (permits remain held by idle conns!)
+			// Pop LIFO from idle stack.
 			pc := p.idle[n-1]
 			p.idle = p.idle[:n-1]
 			p.mu.Unlock()
 
 			if pc.isTainted() || pc.expired(now, p.opts.MaxConnLifetime, p.opts.MaxConnIdleTime) || isIdleConnDead(pc.cc, p.opts.OnPush != nil) {
-				p.discardConn(pc, PoolEventStaleEvicted)
+				p.closeDiscardedConn(pc, PoolEventStaleEvicted)
 				p.metrics.staleConnsEvicted.Add(1)
 				continue
 			}
 
 			if p.opts.HealthCheckInterval > 0 && now.Sub(pc.lastUsed) >= p.opts.HealthCheckInterval {
 				if err := p.pingConn(ctx, pc); err != nil {
-					p.discardConn(pc, PoolEventStaleEvicted)
+					p.closeDiscardedConn(pc, PoolEventStaleEvicted)
 					p.metrics.staleConnsEvicted.Add(1)
 					continue
 				}
@@ -686,20 +691,7 @@ func (p *connPool) acquire(ctx context.Context) (*pooledConn, bool, error) {
 			p.metrics.poolHits.Add(1)
 			return pc, true, nil
 		}
-		p.mu.Unlock()
 
-		// No idle connection available; acquire a new permit up to MaxConns.
-		if err := p.acquirePermit(ctx); err != nil {
-			return nil, false, err
-		}
-
-		// Double-check if another goroutine returned an idle connection while we waited, OR if pool closed.
-		p.mu.Lock()
-		if p.closed {
-			p.mu.Unlock()
-			p.releasePermit()
-			return nil, false, ErrClosed
-		}
 		p.openConns++
 		isReconnect := p.metrics.connsClosed.Load() > 0
 		p.mu.Unlock()
@@ -728,7 +720,8 @@ func (p *connPool) release(pc *pooledConn, unhealthy bool) {
 	}
 	now := time.Now()
 	if unhealthy || pc.isTainted() || pc.expired(now, p.opts.MaxConnLifetime, 0) {
-		p.discardConn(pc, PoolEventClosed)
+		p.closeDiscardedConn(pc, PoolEventClosed)
+		p.releasePermit()
 		return
 	}
 
@@ -739,22 +732,22 @@ func (p *connPool) release(pc *pooledConn, unhealthy bool) {
 	if p.closed || len(p.idle) >= p.opts.MaxIdleConns {
 		p.openConns--
 		p.mu.Unlock()
-		_ = pc.close()
 		p.releasePermit()
+		_ = pc.close()
 		p.metrics.connsClosed.Add(1)
 		p.notifyPoolEvent(PoolEventClosed, nil)
 		return
 	}
 	p.idle = append(p.idle, pc)
 	p.mu.Unlock()
+	p.releasePermit()
 }
 
-func (p *connPool) discardConn(pc *pooledConn, kind PoolEventKind) {
+func (p *connPool) closeDiscardedConn(pc *pooledConn, kind PoolEventKind) {
 	p.mu.Lock()
 	p.openConns--
 	p.mu.Unlock()
 	_ = pc.close()
-	p.releasePermit()
 	p.metrics.connsClosed.Add(1)
 	p.notifyPoolEvent(kind, nil)
 }
@@ -834,7 +827,6 @@ func (p *connPool) close() error {
 		if err := pc.close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		p.releasePermit()
 		p.metrics.connsClosed.Add(1)
 	}
 	return firstErr
@@ -1115,17 +1107,11 @@ func (p *connPool) execRoundTrip(ctx context.Context, pc *pooledConn, readTimeou
 	}
 	if err := pc.wr.WriteCommand(args...); err != nil {
 		pc.markTainted()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return Value{}, ctxErr
-		}
-		return Value{}, err
+		return Value{}, resolveCtxOrSocketErr(ctx, err)
 	}
 	if err := pc.wr.Flush(); err != nil {
 		pc.markTainted()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return Value{}, ctxErr
-		}
-		return Value{}, err
+		return Value{}, resolveCtxOrSocketErr(ctx, err)
 	}
 
 	if err := p.applyReadDeadline(ctx, pc, readTimeoutOverride); err != nil {
@@ -1136,13 +1122,24 @@ func (p *connPool) execRoundTrip(ctx context.Context, pc *pooledConn, readTimeou
 	if err != nil {
 		if _, isRedisErr := AsRedisError(err); !isRedisErr {
 			pc.markTainted()
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return Value{}, ctxErr
-			}
+			return Value{}, resolveCtxOrSocketErr(ctx, err)
 		}
 		return val, err
 	}
 	return val, nil
+}
+
+func resolveCtxOrSocketErr(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if ctxDL, ok := ctx.Deadline(); ok && !time.Now().Before(ctxDL) {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return context.DeadlineExceeded
+		}
+	}
+	return err
 }
 
 func (p *connPool) applyWriteDeadline(ctx context.Context, pc *pooledConn) error {

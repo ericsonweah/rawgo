@@ -28,6 +28,7 @@ import (
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/console"
 	"rawgo.local/primitives/dotenv"
+	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/faker"
 	"rawgo.local/primitives/hash"
 	"rawgo.local/primitives/journal"
@@ -35,9 +36,12 @@ import (
 	"rawgo.local/primitives/pwa"
 	"rawgo.local/primitives/rawmongo"
 	"rawgo.local/primitives/reconcile"
+	"rawgo.local/primitives/resilience"
 	"rawgo.local/primitives/scheduler"
 	"rawgo.local/primitives/security"
 	rawtest "rawgo.local/primitives/test"
+	"rawgo.local/primitives/validation"
+	"rawgo.local/primitives/view"
 )
 
 func main() {
@@ -90,12 +94,22 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdTestInspect(args[1:], stdout, stderr)
 	case "concurrency-inspect":
 		return cmdConcurrencyInspect(args[1:], stdout, stderr)
+	case "resilience-inspect":
+		return cmdResilienceInspect(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
 		return cmdAudit(args[1:], stdout, stderr)
 	case "scaffold":
 		return cmdScaffold(args[1:], stdout, stderr)
+	case "make:universal-view":
+		return cmdMakeUniversalView(args[1:], stdout, stderr)
+	case "make:live":
+		return cmdMakeLive(args[1:], stdout, stderr)
+	case "export:schemas":
+		return cmdExportSchemas(args[1:], stdout, stderr)
+	case "studio":
+		return cmdStudio(args[1:], stdout, stderr)
 	case "completion", "__complete":
 		return buildRawGoCompletionMetaApp().Run(context.Background(), args, stdout, stderr)
 	default:
@@ -127,10 +141,15 @@ Commands:
   schedule-inspect Validate cron expression & preview occurrences or inspect durable scheduler state (--expr <cron> --tz <iana> | --dir <path>)
   reconcile-inspect Inspect/recover a rawgo-reconcile effect ledger or run a self-test (--ledger <path> | --self-test)
   concurrency-inspect Run a rawgo-concurrency bounded executor, group, pipeline & budget self-test (--self-test)
+  resilience-inspect Run a rawgo-resilience retry, uncertain-outcome, breaker, bulkhead & rate self-test (--self-test)
   pwa-inspect     Audit a Web App Manifest JSON file or run a rawgo-pwa self-test (--manifest <path> | --self-test)
   verify-deps     Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit          Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
   scaffold       Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)
+  make:universal-view Generate an isomorphic Universal View builder, template & browser companion (--dir <path> --name <view.name>)
+  make:live      Generate a server-driven rawgo-live component and browser companion (--dir <path> --name <ComponentName>)
+  export:schemas Export portable validation schemas for SchemaValidator.js & LiveFormController.js (--rules <spec> | --preset <name>)
+  studio         Run or verify the RawGo Isomorphic Studio inspector (--self-test | --addr <host:port>)
   completion     Generate shell completion script (bash, zsh, fish) via rawgo-console`)
 }
 
@@ -157,9 +176,14 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"schedule-inspect", "Validate cron expression & preview occurrences or inspect durable scheduler state"},
 		{"reconcile-inspect", "Inspect/recover a rawgo-reconcile effect ledger or run a self-test"},
 		{"concurrency-inspect", "Run a rawgo-concurrency bounded executor, group, pipeline & budget self-test"},
+		{"resilience-inspect", "Run a rawgo-resilience retry, uncertain-outcome, breaker, bulkhead & rate self-test"},
 		{"verify-deps", "Audit go.mod manifests and package dependency graphs"},
 		{"audit", "Run full enterprise security, dependency, redaction & handoff audit"},
 		{"scaffold", "Generate a runnable, policy-compliant RawGo starter app"},
+		{"make:universal-view", "Generate an isomorphic Universal View builder, template & browser companion"},
+		{"make:live", "Generate a server-driven rawgo-live component and browser companion"},
+		{"export:schemas", "Export portable validation schemas for SchemaValidator.js & LiveFormController.js"},
+		{"studio", "Run or verify the RawGo Isomorphic Studio inspector"},
 	} {
 		cmd := console.NewCommand(spec.name, spec.desc)
 		cmd.Handler = noop
@@ -628,27 +652,36 @@ func cmdAudit(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// 5. Frontend @rawgo/reactive zero-dependency audit (if frontend/reactive/package.json exists)
-	reactivePkgPath := filepath.Join(absRoot, "frontend", "reactive", "package.json")
+	// 5. Frontend @rawgo/frontend & @rawgo/reactive zero-dependency audit
+	var frontendChecked []string
+	for _, relPkg := range []string{
+		filepath.Join("frontend", "package.json"),
+		filepath.Join("frontend", "reactive", "package.json"),
+	} {
+		pkgPath := filepath.Join(absRoot, relPkg)
+		if rawPkg, err := os.ReadFile(pkgPath); err == nil {
+			var pkg struct {
+				Name                 string            `json:"name"`
+				Version              string            `json:"version"`
+				Dependencies         map[string]string `json:"dependencies"`
+				DevDependencies      map[string]string `json:"devDependencies"`
+				PeerDependencies     map[string]string `json:"peerDependencies"`
+				OptionalDependencies map[string]string `json:"optionalDependencies"`
+			}
+			if err := json.Unmarshal(rawPkg, &pkg); err != nil {
+				fmt.Fprintf(stderr, "audit FAILED: invalid %s: %v\n", relPkg, err)
+				return 1
+			}
+			if len(pkg.Dependencies)+len(pkg.DevDependencies)+len(pkg.PeerDependencies)+len(pkg.OptionalDependencies) > 0 {
+				fmt.Fprintf(stderr, "audit FAILED: %s has non-zero npm dependencies\n", relPkg)
+				return 1
+			}
+			frontendChecked = append(frontendChecked, fmt.Sprintf("%s@%s (0 npm deps)", pkg.Name, pkg.Version))
+		}
+	}
 	reactiveStatus := "not present"
-	if rawPkg, err := os.ReadFile(reactivePkgPath); err == nil {
-		var pkg struct {
-			Name                 string            `json:"name"`
-			Version              string            `json:"version"`
-			Dependencies         map[string]string `json:"dependencies"`
-			DevDependencies      map[string]string `json:"devDependencies"`
-			PeerDependencies     map[string]string `json:"peerDependencies"`
-			OptionalDependencies map[string]string `json:"optionalDependencies"`
-		}
-		if err := json.Unmarshal(rawPkg, &pkg); err != nil {
-			fmt.Fprintf(stderr, "audit FAILED: invalid frontend/reactive/package.json: %v\n", err)
-			return 1
-		}
-		if len(pkg.Dependencies)+len(pkg.DevDependencies)+len(pkg.PeerDependencies)+len(pkg.OptionalDependencies) > 0 {
-			fmt.Fprintf(stderr, "audit FAILED: frontend/reactive/package.json has non-zero npm dependencies\n")
-			return 1
-		}
-		reactiveStatus = fmt.Sprintf("%s@%s (0 npm deps)", pkg.Name, pkg.Version)
+	if len(frontendChecked) > 0 {
+		reactiveStatus = strings.Join(frontendChecked, ", ")
 	}
 
 	fmt.Fprintf(stdout, "audit PASSED: %saudit PASSED: secret redaction verified, 5 HTTP security header defaults verified, %d handoff files verified unmodified, frontend=%s.\n",
@@ -1299,3 +1332,709 @@ func cmdConcurrencyInspect(args []string, stdout, stderr io.Writer) int {
 	})
 	return 0
 }
+
+func cmdResilienceInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("resilience-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run an in-process rawgo-resilience verification self-test")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "resilience-inspect error: --self-test is required")
+		return 2
+	}
+
+	clk := resilience.NewFakeClock(time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC))
+	clk.SetAutoAdvance(true)
+
+	rCfg := resilience.DefaultRetryConfig("cli-probe-retry")
+	rCfg.MaxAttempts = 3
+	rCfg.BaseDelay = 10 * time.Millisecond
+	rCfg.Jitter = resilience.JitterNone
+	rCfg.Clock = clk
+	retryer, err := resilience.NewRetryer(rCfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "resilience-inspect FAILED creating retryer: %v\n", err)
+		return 1
+	}
+
+	// 1. Verify uncertain outcome refuses automatic replay
+	uncertainAttempts := 0
+	uncertainErr := retryer.Execute(context.Background(), func(attemptCtx context.Context) error {
+		uncertainAttempts++
+		resilience.RecordAttemptDispatched(attemptCtx, "reconcile probe_01")
+		return io.ErrUnexpectedEOF
+	})
+	if uncertainAttempts != 1 || !errors.Is(uncertainErr, resilience.ErrUncertainOutcome) || !errors.Is(uncertainErr, resilience.ErrUnsafeReplay) {
+		fmt.Fprintf(stderr, "resilience-inspect FAILED uncertain outcome check: attempts=%d err=%v\n", uncertainAttempts, uncertainErr)
+		return 1
+	}
+
+	// 2. Verify composed Pipeline (Retryer -> CircuitBreaker -> RateLimiter -> Bulkhead)
+	cbCfg := resilience.DefaultCircuitBreakerConfig("cli-probe-cb")
+	cbCfg.ConsecutiveFailureThreshold = 3
+	cbCfg.Clock = clk
+	cb, err := resilience.NewCircuitBreaker(cbCfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "resilience-inspect FAILED creating circuit breaker: %v\n", err)
+		return 1
+	}
+
+	bhCfg := resilience.DefaultBulkheadConfig("cli-probe-bh")
+	bhCfg.MaxConcurrent = 4
+	bhCfg.Clock = clk
+	bh, err := resilience.NewBulkhead(bhCfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "resilience-inspect FAILED creating bulkhead: %v\n", err)
+		return 1
+	}
+
+	rlCfg := resilience.DefaultRateLimiterConfig("cli-probe-rl")
+	rlCfg.Rate = 100
+	rlCfg.Burst = 10
+	rlCfg.Clock = clk
+	rl, err := resilience.NewRateLimiter(rlCfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "resilience-inspect FAILED creating rate limiter: %v\n", err)
+		return 1
+	}
+
+	pipe, err := resilience.NewPipeline(resilience.PipelineConfig{
+		Name:           "cli-probe-pipeline",
+		Order:          resilience.OrderStandard,
+		Retryer:        retryer,
+		CircuitBreaker: cb,
+		RateLimiter:    rl,
+		Bulkhead:       bh,
+		Clock:          clk,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "resilience-inspect FAILED creating pipeline: %v\n", err)
+		return 1
+	}
+
+	calls := 0
+	val, err := resilience.ExecutePipelineValue(pipe, context.Background(), func(_ context.Context) (string, error) {
+		calls++
+		if calls == 1 {
+			return "", resilience.MarkRetryable(errors.New("transient pre-dispatch error"), resilience.EffectNotStarted)
+		}
+		return "recovered-ok", nil
+	}, resilience.WithReplayMode(resilience.ReplayIdempotent))
+	if err != nil || val != "recovered-ok" || calls != 2 {
+		fmt.Fprintf(stderr, "resilience-inspect FAILED pipeline execution: val=%q calls=%d err=%v\n", val, calls, err)
+		return 1
+	}
+
+	if shErr := pipe.Shutdown(context.Background()); shErr != nil {
+		fmt.Fprintf(stderr, "resilience-inspect FAILED pipeline shutdown: %v\n", shErr)
+		return 1
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(map[string]any{
+		"self_test":                "PASS",
+		"uncertain_replay_refused": true,
+		"uncertain_attempts":       uncertainAttempts,
+		"pipeline_recovered_value": val,
+		"pipeline_attempts":        calls,
+		"pipeline_snapshot":        pipe.Snapshot(),
+	})
+	return 0
+}
+
+func toSlugIdentifier(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	runes := []rune(trimmed)
+	var b strings.Builder
+	lastUnderscore := false
+	for i, r := range runes {
+		isUpper := r >= 'A' && r <= 'Z'
+		isLower := r >= 'a' && r <= 'z'
+		isDigit := r >= '0' && r <= '9'
+		if isUpper {
+			if i > 0 && !lastUnderscore {
+				prev := runes[i-1]
+				prevLowerOrDigit := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
+				nextLower := i+1 < len(runes) && (runes[i+1] >= 'a' && runes[i+1] <= 'z')
+				if prevLowerOrDigit || (prev >= 'A' && prev <= 'Z' && nextLower) {
+					b.WriteByte('_')
+				}
+			}
+			b.WriteRune(r + ('a' - 'A'))
+			lastUnderscore = false
+		} else if isLower || isDigit {
+			b.WriteRune(r)
+			lastUnderscore = false
+		} else if !lastUnderscore && b.Len() > 0 {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	return strings.Trim(b.String(), "_")
+}
+
+func toPascalIdentifier(raw string) string {
+	slug := toSlugIdentifier(raw)
+	parts := strings.Split(slug, "_")
+	var b strings.Builder
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		b.WriteString(strings.ToUpper(p[:1]))
+		if len(p) > 1 {
+			b.WriteString(p[1:])
+		}
+	}
+	if b.Len() == 0 {
+		return "UniversalItem"
+	}
+	out := b.String()
+	if out[0] >= '0' && out[0] <= '9' {
+		return "View" + out
+	}
+	return out
+}
+
+func cmdMakeUniversalView(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("make:universal-view", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	targetDir := fs.String("dir", "", "Target directory for generated Universal View files")
+	viewName := fs.String("name", "", "Logical Universal View name (e.g. studio.workspace or orders.summary)")
+	viewID := fs.String("id", "", "Optional DOM root ID (defaults to slugified --name)")
+	pkgName := fs.String("package", "main", "Go package name for generated builder file")
+	force := fs.Bool("force", false, "Allow overwriting existing generated files")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*targetDir) == "" || strings.TrimSpace(*viewName) == "" {
+		fmt.Fprintln(stderr, "make:universal-view error: --dir <path> and --name <view.name> are required")
+		return 2
+	}
+
+	cleanViewName := strings.TrimSpace(*viewName)
+	slug := toSlugIdentifier(cleanViewName)
+	if slug == "" {
+		fmt.Fprintln(stderr, "make:universal-view error: --name must contain alphanumeric characters")
+		return 2
+	}
+	pascal := toPascalIdentifier(cleanViewName)
+	rootID := strings.TrimSpace(*viewID)
+	if rootID == "" {
+		rootID = "uv-" + strings.ReplaceAll(slug, "_", "-")
+	}
+	cleanPkg := strings.TrimSpace(*pkgName)
+	if cleanPkg == "" {
+		cleanPkg = "main"
+	}
+
+	absDir, err := filepath.Abs(*targetDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "make:universal-view error: %v\n", err)
+		return 1
+	}
+	if err := os.MkdirAll(absDir, 0o755); err != nil {
+		fmt.Fprintf(stderr, "make:universal-view error creating directory: %v\n", err)
+		return 1
+	}
+
+	goFile := slug + "_universal_view.go"
+	tmplFile := slug + ".rawgo.html"
+	jsFile := slug + ".companion.js"
+
+	if !*force {
+		for _, f := range []string{goFile, tmplFile, jsFile} {
+			dst := filepath.Join(absDir, f)
+			if _, err := os.Stat(dst); err == nil {
+				fmt.Fprintf(stderr, "make:universal-view error: file %s already exists (use --force to overwrite)\n", dst)
+				return 1
+			}
+		}
+	}
+
+	tmplContent := fmt.Sprintf(`<section id="%s" data-rawgo-view-root="%s" data-rv-view="%s">
+  <header>
+    <h2><!--rv:t:1-->{{.Title}}<!--/rv:t:1--></h2>
+  </header>
+  <div data-rv-slot="body">
+    <p><!--rv:t:2-->{{.Summary}}<!--/rv:t:2--></p>
+  </div>
+</section>
+`, rootID, rootID, cleanViewName)
+
+	goContent := fmt.Sprintf(`package %s
+
+import (
+	"rawgo.local/primitives/view"
+)
+
+// Build%sUniversalView constructs a verified UniversalViewBundle for %q
+// with SHA-256 integrity metadata for UniversalViewRuntime.js.
+func Build%sUniversalView(publicState map[string]any, cspNonce string) (*view.UniversalViewBundle, error) {
+	desc := view.UniversalViewDescriptor{
+		ID:           %q,
+		View:         %q,
+		RootSelector: "[data-rawgo-view-root=%q]",
+		CSPNonce:     cspNonce,
+	}
+	return view.BuildUniversalViewBundle(desc, publicState)
+}
+`, cleanPkg, pascal, cleanViewName, pascal, rootID, cleanViewName, rootID)
+
+	jsContent := fmt.Sprintf(`// Isomorphic browser companion for Universal View %q (%s)
+import { UniversalViewRuntime } from "/_frontend/view/universal/index.js";
+
+export async function mount%sUniversalView(descriptor, rootDocument = document) {
+  const runtime = new UniversalViewRuntime({ strictIntegrity: true });
+  await runtime.verifyDescriptor(descriptor);
+  const state = await runtime.readState(descriptor, rootDocument);
+  return { view: %q, rootId: %q, state };
+}
+`, cleanViewName, rootID, pascal, cleanViewName, rootID)
+
+	// Build an in-process preview bundle to verify SHA-256 state & descriptor generation
+	previewBundle, err := view.BuildUniversalViewBundle(view.UniversalViewDescriptor{
+		ID:           rootID,
+		View:         cleanViewName,
+		RootSelector: fmt.Sprintf(`[data-rawgo-view-root=%q]`, rootID),
+	}, map[string]any{
+		"Title":   pascal + " Universal View",
+		"Summary": "Verified SSR + CSR isomorphic view bundle.",
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "make:universal-view FAILED building bundle preview: %v\n", err)
+		return 1
+	}
+
+	files := map[string]string{
+		goFile:   goContent,
+		tmplFile: tmplContent,
+		jsFile:   jsContent,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(absDir, name), []byte(content), 0o644); err != nil {
+			fmt.Fprintf(stderr, "make:universal-view error writing %s: %v\n", name, err)
+			return 1
+		}
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(map[string]any{
+		"status":       "OK",
+		"view_name":    cleanViewName,
+		"view_id":      rootID,
+		"files":        []string{goFile, tmplFile, jsFile},
+		"state_sha256": previewBundle.Descriptor.PublicState.SHA256,
+		"descriptor":   previewBundle.Descriptor,
+	})
+	return 0
+}
+
+func cmdMakeLive(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("make:live", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	targetDir := fs.String("dir", "", "Target directory for generated rawgo-live component files")
+	compName := fs.String("name", "", "Live component name (e.g. ProposalCounter or OrderStatus)")
+	pkgName := fs.String("package", "main", "Go package name for generated component file")
+	force := fs.Bool("force", false, "Allow overwriting existing generated files")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*targetDir) == "" || strings.TrimSpace(*compName) == "" {
+		fmt.Fprintln(stderr, "make:live error: --dir <path> and --name <ComponentName> are required")
+		return 2
+	}
+
+	slug := toSlugIdentifier(*compName)
+	if slug == "" {
+		fmt.Fprintln(stderr, "make:live error: --name must contain alphanumeric characters")
+		return 2
+	}
+	pascal := toPascalIdentifier(*compName)
+	cleanPkg := strings.TrimSpace(*pkgName)
+	if cleanPkg == "" {
+		cleanPkg = "main"
+	}
+
+	absDir, err := filepath.Abs(*targetDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "make:live error: %v\n", err)
+		return 1
+	}
+	if err := os.MkdirAll(absDir, 0o755); err != nil {
+		fmt.Fprintf(stderr, "make:live error creating directory: %v\n", err)
+		return 1
+	}
+
+	goFile := slug + "_live.go"
+	jsFile := slug + "_live.companion.js"
+	if !*force {
+		for _, f := range []string{goFile, jsFile} {
+			dst := filepath.Join(absDir, f)
+			if _, err := os.Stat(dst); err == nil {
+				fmt.Fprintf(stderr, "make:live error: file %s already exists (use --force to overwrite)\n", dst)
+				return 1
+			}
+		}
+	}
+
+	goContent := fmt.Sprintf(`package %s
+
+import (
+	"context"
+	"fmt"
+	"html"
+)
+
+// %sLiveComponent is a server-driven rawgo-live component with progressive enhancement.
+type %sLiveComponent struct {
+	ComponentID string
+	Title       string
+	Count       int
+}
+
+func New%sLiveComponent(id, title string) *%sLiveComponent {
+	if id == "" {
+		id = %q
+	}
+	if title == "" {
+		title = %q
+	}
+	return &%sLiveComponent{
+		ComponentID: id,
+		Title:       title,
+	}
+}
+
+func (c *%sLiveComponent) ID() string {
+	return c.ComponentID
+}
+
+func (c *%sLiveComponent) Mount(_ context.Context, params map[string]string) error {
+	if t := params["title"]; t != "" {
+		c.Title = t
+	}
+	return nil
+}
+
+func (c *%sLiveComponent) Action(_ context.Context, action string, _ map[string]any) error {
+	switch action {
+	case "increment":
+		c.Count++
+	case "reset":
+		c.Count = 0
+	default:
+		return fmt.Errorf("unknown live action %%q", action)
+	}
+	return nil
+}
+
+func (c *%sLiveComponent) Render(_ context.Context) (string, error) {
+	return fmt.Sprintf(
+		"<div data-live-id=%%q data-live-component=%q><h3>%%s</h3><output data-live-count>%%d</output><button type=\"button\" data-live-action=\"increment\">+1</button><button type=\"button\" data-live-action=\"reset\">Reset</button></div>",
+		html.EscapeString(c.ComponentID),
+		html.EscapeString(c.Title),
+		c.Count,
+	), nil
+}
+`, cleanPkg, pascal, pascal, pascal, pascal, "live-"+strings.ReplaceAll(slug, "_", "-"), pascal, pascal, pascal, pascal, pascal, pascal, slug)
+
+	jsContent := fmt.Sprintf(`// Progressive-enhancement browser companion for %sLiveComponent (%s)
+import { createSignal } from "/_frontend/reactive/index.js";
+
+export function enhance%sLiveComponent(rootElement) {
+  if (!rootElement) return null;
+  const countEl = rootElement.querySelector("[data-live-count]");
+  const initial = countEl ? Number.parseInt(countEl.textContent || "0", 10) || 0 : 0;
+  const [count, setCount] = createSignal(initial);
+  return { component: %q, count, setCount };
+}
+`, pascal, slug, pascal, pascal)
+
+	for name, content := range map[string]string{goFile: goContent, jsFile: jsContent} {
+		if err := os.WriteFile(filepath.Join(absDir, name), []byte(content), 0o644); err != nil {
+			fmt.Fprintf(stderr, "make:live error writing %s: %v\n", name, err)
+			return 1
+		}
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(map[string]any{
+		"status":    "OK",
+		"component": pascal + "LiveComponent",
+		"slug":      slug,
+		"actions":   []string{"increment", "reset"},
+		"files":     []string{goFile, jsFile},
+	})
+	return 0
+}
+
+func cmdExportSchemas(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("export:schemas", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	schemaName := fs.String("name", "IsomorphicFormSchema", "Logical schema/form name")
+	locale := fs.String("locale", "en", "Validation message locale (en, es, fr)")
+	rulesSpec := fs.String("rules", "", "Semicolon-separated field rules (e.g. 'title=required,min=4,max=80;email=required,email')")
+	preset := fs.String("preset", "", "Built-in schema preset: proposal, auth, or checkout")
+	outPath := fs.String("out", "", "Optional output file path (writes to stdout if omitted)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	spec := strings.TrimSpace(*rulesSpec)
+	presetName := strings.ToLower(strings.TrimSpace(*preset))
+	if spec == "" && presetName == "" {
+		presetName = "proposal"
+	}
+
+	if spec == "" {
+		switch presetName {
+		case "proposal":
+			spec = "title=required,min=4,max=80;slug=required,slug,min=3,max=48;author_email=required,email;category=required,oneof=architecture|primitives|frontend|persistence;priority=required,numeric,between=1..5"
+		case "auth":
+			spec = "email=required,email;password=required,password_strength"
+		case "checkout":
+			spec = "username=required,slug,min=3,max=24;email=required,email;quantity=required,numeric,between=1..10;country=required,iso3166_alpha2;currency=required,iso4217"
+		default:
+			fmt.Fprintf(stderr, "export:schemas error: unknown --preset %q (supported: proposal, auth, checkout)\n", *preset)
+			return 2
+		}
+	}
+
+	eng := validation.NewEngine(validation.EngineOptions{
+		Locale: strings.TrimSpace(*locale),
+	})
+	ms := validation.NewMapSchema(eng)
+	fieldOrder := make([]string, 0, 8)
+	for _, entry := range strings.Split(spec, ";") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		eqIdx := strings.IndexByte(entry, '=')
+		if eqIdx <= 0 {
+			fmt.Fprintf(stderr, "export:schemas error: invalid field rule entry %q (expected field=rule1,rule2)\n", entry)
+			return 2
+		}
+		field := strings.TrimSpace(entry[:eqIdx])
+		ruleTag := strings.TrimSpace(entry[eqIdx+1:])
+		label := toPascalIdentifier(field)
+		if err := ms.Field(field, label, ruleTag); err != nil {
+			fmt.Fprintf(stderr, "export:schemas FAILED compiling field %q (%s): %v\n", field, ruleTag, err)
+			return 1
+		}
+		fieldOrder = append(fieldOrder, field)
+	}
+	if len(fieldOrder) == 0 {
+		fmt.Fprintln(stderr, "export:schemas error: no fields defined")
+		return 2
+	}
+
+	cleanName := strings.TrimSpace(*schemaName)
+	if cleanName == "" {
+		cleanName = "IsomorphicFormSchema"
+	}
+	iso := ms.ExportIsomorphicSchema().WithName(cleanName)
+	liveFormsAttr, err := iso.LiveFormsAttributeJSON(cleanName)
+	if err != nil {
+		fmt.Fprintf(stderr, "export:schemas FAILED generating data-live-forms JSON: %v\n", err)
+		return 1
+	}
+
+	html5Attrs := make(map[string]map[string]string, len(fieldOrder))
+	html5AttrStrings := make(map[string]string, len(fieldOrder))
+	for _, f := range fieldOrder {
+		html5Attrs[f] = iso.HTMLAttributesFor(f)
+		html5AttrStrings[f] = iso.HTMLAttributesString(f)
+	}
+
+	payload := map[string]any{
+		"name":                    cleanName,
+		"locale":                  iso.Locale,
+		"schema":                  iso,
+		"data_live_forms_json":    liveFormsAttr,
+		"html5_attributes":        html5Attrs,
+		"html5_attribute_strings": html5AttrStrings,
+	}
+	rawJSON, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		fmt.Fprintf(stderr, "export:schemas FAILED marshaling JSON: %v\n", err)
+		return 1
+	}
+	rawJSON = append(rawJSON, '\n')
+
+	if strings.TrimSpace(*outPath) != "" {
+		if err := os.WriteFile(*outPath, rawJSON, 0o644); err != nil {
+			fmt.Fprintf(stderr, "export:schemas FAILED writing %s: %v\n", *outPath, err)
+			return 1
+		}
+	}
+	_, _ = stdout.Write(rawJSON)
+	return 0
+}
+
+func cmdStudio(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("studio", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run an in-process full-stack Isomorphic Studio verification self-test")
+	addr := fs.String("addr", "", "HTTP listen address to serve the interactive Isomorphic Studio (e.g. 127.0.0.1:8095)")
+	dataDir := fs.String("dir", "", "Optional data directory for Studio persistence")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest && strings.TrimSpace(*addr) == "" {
+		fmt.Fprintln(stderr, "studio error: --self-test or --addr <host:port> is required")
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	workDir := strings.TrimSpace(*dataDir)
+	if workDir == "" {
+		tmp, err := os.MkdirTemp("", "rawgo-studio-*")
+		if err != nil {
+			fmt.Fprintf(stderr, "studio FAILED creating temp dir: %v\n", err)
+			return 1
+		}
+		defer func() { _ = os.RemoveAll(tmp) }()
+		workDir = tmp
+	}
+
+	miniMongo, err := rawmongo.StartMiniMongo()
+	if err != nil {
+		fmt.Fprintf(stderr, "studio FAILED starting MiniMongo: %v\n", err)
+		return 1
+	}
+	defer func() { _ = miniMongo.Close() }()
+
+	cfg := config.New()
+	cfg.Set("APP_NAME", "rawgo-cli-studio")
+	cfg.Set("APP_SECRET", "rawgo-cli-studio-secret-key-at-least-32-bytes")
+	cfg.Set("MONGO_URI", miniMongo.URI())
+
+	app, err := mvc.New(mvc.Options{
+		Config:        cfg,
+		DataDir:       workDir,
+		MongoDatabase: "studio_cli_db",
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "studio FAILED initializing MVC app: %v\n", err)
+		return 1
+	}
+	if err := app.Start(ctx); err != nil {
+		fmt.Fprintf(stderr, "studio FAILED starting MVC app: %v\n", err)
+		return 1
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	if !*selfTest {
+		fmt.Fprintf(stdout, "RawGo Isomorphic Studio listening on http://%s\n", strings.TrimSpace(*addr))
+		if err := http.ListenAndServe(strings.TrimSpace(*addr), app.Router); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(stderr, "studio server error: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	// Self-test verification across all 5 isomorphic pillars:
+	// 1. /_frontend/index.js & /api/editor/definitions/article HTTP endpoints
+	for _, ep := range []string{"/_frontend/index.js", "/_frontend/view/universal/index.js", "/api/editor/definitions/article"} {
+		rec := httptest.NewRecorder()
+		app.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		if rec.Code != http.StatusOK {
+			fmt.Fprintf(stderr, "studio self-test FAILED GET %s: status=%d\n", ep, rec.Code)
+			return 1
+		}
+	}
+
+	// 2. Universal View bundle + SHA-256 public state digest
+	uvBundle, err := view.BuildUniversalViewBundle(view.UniversalViewDescriptor{
+		ID:           "uv-cli-studio",
+		View:         "studio.inspector",
+		RootSelector: `[data-rawgo-view-root="uv-cli-studio"]`,
+	}, map[string]any{
+		"app":     "rawgo-cli-studio",
+		"version": 1,
+	})
+	if err != nil || uvBundle.Descriptor.PublicState.SHA256 == "" {
+		fmt.Fprintf(stderr, "studio self-test FAILED building UniversalViewBundle: %v\n", err)
+		return 1
+	}
+
+	// 3. Shared validation schema export
+	type studioProbeInput struct {
+		Title string `json:"title" validate:"required,min=4,max=80"`
+		Email string `json:"email" validate:"required,email"`
+	}
+	isoSchema, err := app.ExportStructValidationSchema(studioProbeInput{})
+	if err != nil || len(isoSchema.Rules["title"]) == 0 {
+		fmt.Fprintf(stderr, "studio self-test FAILED exporting validation schema: %v\n", err)
+		return 1
+	}
+
+	// 4. Unified SQL + NoSQL Isomorphic mutations & queries across store, sql, and mongo
+	backendDigests := make(map[string]string, 3)
+	for _, backend := range []string{"store", "sql", "mongo"} {
+		mutRes, err := app.ExecuteIsomorphicMutation(ctx, mvc.IsomorphicMutationSpec{
+			Backend:    backend,
+			Collection: "studio_probe_" + backend,
+			Action:     "insert",
+			ID:         "probe-" + backend + "-1",
+			Record: map[string]any{
+				"id":     "probe-" + backend + "-1",
+				"title":  "Studio Probe " + strings.ToUpper(backend),
+				"status": "verified",
+			},
+		})
+		if err != nil || mutRes.StateSHA256 == "" {
+			fmt.Fprintf(stderr, "studio self-test FAILED mutation on %s: %v\n", backend, err)
+			return 1
+		}
+		qRes, err := app.ExecuteIsomorphicQuery(ctx, mvc.IsomorphicQuerySpec{
+			Backend:    backend,
+			Collection: "studio_probe_" + backend,
+			Filters:    map[string]any{"status": "verified"},
+			SortField:  "id",
+			Page:       1,
+			PerPage:    10,
+		})
+		if err != nil || qRes.Total != 1 || qRes.StateSHA256 == "" {
+			fmt.Fprintf(stderr, "studio self-test FAILED query on %s: total=%v err=%v\n", backend, qRes, err)
+			return 1
+		}
+		backendDigests[backend] = qRes.StateSHA256
+	}
+
+	// 5. Universal Event Fabric v3 signed envelope creation
+	env, err := app.ExportUniversalEventEnvelope(event.Event{
+		Name:           "studio.self_test.completed",
+		Broadcast:      true,
+		BroadcastTopic: "studio",
+		Payload: map[string]any{
+			"status": "PASS",
+		},
+	})
+	if err != nil || env.Security.Signature == nil || *env.Security.Signature == "" {
+		fmt.Fprintf(stderr, "studio self-test FAILED creating signed UniversalEventEnvelope: %v\n", err)
+		return 1
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(map[string]any{
+		"self_test":             "PASS",
+		"universal_view_sha256": uvBundle.Descriptor.PublicState.SHA256,
+		"validation_fields":     len(isoSchema.Fields),
+		"backend_state_sha256":  backendDigests,
+		"event_envelope_id":     env.ID,
+		"event_key_id":          env.Security.KeyID,
+	})
+	return 0
+}
+

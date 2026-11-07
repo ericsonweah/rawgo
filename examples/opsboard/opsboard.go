@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 	"rawgo.local/mvc"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/highlight"
+	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/notify"
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/realtime"
@@ -29,7 +32,18 @@ import (
 	"rawgo.local/primitives/storage"
 	"rawgo.local/primitives/store"
 	"rawgo.local/primitives/validation"
+	"rawgo.local/primitives/view"
 )
+
+// IncidentReportInput defines the shared authoritative Go + Browser validation contract
+// for OpsBoard incidents, compiled once on the server and exported isomorphically to
+// SchemaValidator.js and LiveFormController.js.
+type IncidentReportInput struct {
+	Title          string `json:"title" validate:"required,min=4,max=120"`
+	Summary        string `json:"summary" validate:"required,min=6,max=2000"`
+	Severity       string `json:"severity" validate:"required,oneof=low|medium|high|critical"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
 
 // DashboardStats represents cached summary metrics on the OpsBoard dashboard.
 type DashboardStats struct {
@@ -177,9 +191,98 @@ func NewApp(cfg *config.Config, logWriter io.Writer) (*mvc.App, error) {
 
 	registerOperationsEventsAndJobs(app)
 	registerLiveComponents(app)
+	configureOpsBoardIsomorphicStack(app)
 	registerRoutes(app)
 
 	return app, nil
+}
+
+func configureOpsBoardIsomorphicStack(app *mvc.App) {
+	if app.EditorStore != nil {
+		_, _ = app.ExecuteOperation(context.Background(), "editor.document.save", map[string]any{
+			"id":       "opsboard-postmortem",
+			"title":    "OpsBoard Incident Postmortem & Runbook",
+			"mode":     "markdown",
+			"language": "markdown",
+			"content":  "# OpsBoard Incident Postmortem\n\n## Root Cause & Timeline\nDocument SLA impact, root cause analysis, and follow-up actions.",
+		})
+	}
+	if app.Events != nil {
+		app.Events.Subscribe("opsboard.**", func(_ context.Context, _ event.Event) error {
+			if app.Metrics != nil {
+				app.Metrics.Counter("opsboard_fabric_events_ingested_total").Inc()
+			}
+			return nil
+		})
+	}
+	if app.Assets != nil {
+		_ = app.Assets.Register("opsboard-isomorphic.js", "text/javascript; charset=utf-8", []byte(opsboardIsomorphicJS))
+	}
+}
+
+func buildDashboardViewData(app *mvc.App, username string, stats DashboardStats, incidents []store.Record, notifications []notify.Notification, files []storage.FileMeta) map[string]any {
+	isoSchema, _ := app.ExportStructValidationSchema(IncidentReportInput{})
+	var schemaJSON, liveFormsAttr string
+	if isoSchema != nil {
+		schemaJSON, _ = isoSchema.JSON()
+		liveFormsAttr, _ = isoSchema.LiveFormsAttributeJSON("incidentForm")
+	}
+	cpRoot, _ := live.RenderControlPlaneRoot(
+		"ops-live-cp-incident",
+		1,
+		map[string]any{
+			"incidentForm": map[string]any{
+				"title":    "",
+				"summary":  "",
+				"severity": "medium",
+			},
+		},
+		liveFormsAttr,
+		`<form id="ops-live-cp-form" data-live-form="incidentForm"><input name="title" placeholder="Live Control Plane Incident Title"><textarea name="summary" placeholder="Impact summary"></textarea><input name="severity" value="medium"></form>`,
+	)
+	runbookCode := highlight.RenderDocsCodeElement(
+		"rawgo migrate --env=production\nrawgo reconcile-inspect --key=incidents/primary",
+		highlight.DocsCodeOptions{
+			Language:    "sh",
+			Theme:       "github-dark",
+			Title:       "OpsBoard Remediation Runbook CLI",
+			LineNumbers: true,
+		},
+	)
+	uvScripts, _ := view.RenderUniversalViewScripts(view.UniversalViewDescriptor{
+		ID:           "uv-opsboard-dashboard",
+		View:         "dashboard.index",
+		RootSelector: `[data-rawgo-view-root="uv-opsboard-dashboard"]`,
+		BuildID:      "opsboard-v2",
+	}, map[string]any{
+		"app":               "RawGo OpsBoard",
+		"user":              username,
+		"totalIncidents":    stats.TotalIncidents,
+		"criticalIncidents": stats.CriticalIncidents,
+		"totalExports":      stats.TotalExports,
+		"postmortemDocId":   "opsboard-postmortem",
+	})
+
+	return map[string]any{
+		"Stats":         stats,
+		"Incidents":     incidents,
+		"Notifications": notifications,
+		"Files":         files,
+		"ReactiveState": map[string]any{
+			"view": "dashboard/index",
+			"user": username,
+		},
+		"ReactiveSignals": map[string]any{
+			"totalIncidents":    stats.TotalIncidents,
+			"criticalIncidents": stats.CriticalIncidents,
+			"totalExports":      stats.TotalExports,
+		},
+		"IncidentSchemaJSON":    template.HTML(strings.ReplaceAll(schemaJSON, "</", `<\/`)),
+		"IncidentLiveFormsAttr": liveFormsAttr,
+		"LiveControlPlaneRoot":  template.HTML(cpRoot),
+		"RunbookCodeBlock":      template.HTML(runbookCode),
+		"UniversalViewScripts":  uvScripts,
+	}
 }
 
 // OpsLiveTriage is a server-rendered, WebSocket-driven rawgo-live component mounted on the
@@ -670,21 +773,7 @@ func registerRoutes(app *mvc.App) {
 		files := app.Storage.List(func(fm storage.FileMeta) bool {
 			return p.HasRole("admin") || fm.OwnerID == p.ID
 		})
-		app.RenderView(w, r, http.StatusOK, "dashboard/index", "Operations Dashboard — RawGo OpsBoard", map[string]any{
-			"Stats":         stats,
-			"Incidents":     incidents,
-			"Notifications": notifications,
-			"Files":         files,
-			"ReactiveState": map[string]any{
-				"view": "dashboard/index",
-				"user": p.Username,
-			},
-			"ReactiveSignals": map[string]any{
-				"totalIncidents":    stats.TotalIncidents,
-				"criticalIncidents": stats.CriticalIncidents,
-				"totalExports":      stats.TotalExports,
-			},
-		}, nil, nil)
+		app.RenderView(w, r, http.StatusOK, "dashboard/index", "Operations Dashboard — RawGo OpsBoard", buildDashboardViewData(app, p.Username, stats, incidents, notifications, files), nil, nil)
 	}).Name("dashboard")
 
 	authed.Get("/incidents/new", func(w http.ResponseWriter, r *http.Request) {
@@ -1068,4 +1157,298 @@ func registerRoutes(app *mvc.App) {
 			"user_id":      p.ID,
 		})
 	}).Name("mfa.verify")
+
+	// Isomorphic @rawgo/frontend Endpoints: Shared Validation Schema, Universal Event Fabric v3 Handshake,
+	// Unified SQL+NoSQL Incident Mutation, and Browser Isomorphic Workbench
+	rt.Get("/api/opsboard/isomorphic-schema", func(w http.ResponseWriter, r *http.Request) {
+		isoSchema, err := app.ExportStructValidationSchema(IncidentReportInput{})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = router.JSON(w, http.StatusOK, isoSchema)
+	}).Name("api.opsboard.schema")
+
+	rt.Get("/api/opsboard/fabric-handshake", func(w http.ResponseWriter, r *http.Request) {
+		serverEv := event.Event{
+			ID:             "evt_opsboard_stream_ready_1",
+			Name:           "opsboard.stream.ready",
+			Source:         "rawgo-opsboard",
+			Broadcast:      true,
+			BroadcastTopic: "opsboard.incidents",
+			Payload: map[string]any{
+				"platform": "RawGo OpsBoard",
+				"version":  "2.0.0",
+			},
+		}
+		signedEnv, err := app.ExportUniversalEventEnvelope(serverEv)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		var ingested int64
+		if app.Metrics != nil {
+			ingested = app.Metrics.Counter("opsboard_fabric_events_ingested_total").Value()
+		}
+		_ = router.JSON(w, http.StatusOK, map[string]any{
+			"keyId":          "events-primary",
+			"secretHex":      hex.EncodeToString(app.EventFabricSecret),
+			"serverEnvelope": signedEnv,
+			"ingestedCount":  ingested,
+		})
+	}).Name("api.opsboard.fabric_handshake")
+
+	rt.Post("/api/opsboard/incidents", func(w http.ResponseWriter, r *http.Request) {
+		input, _, ok := mvc.BindAndValidateJSON[IncidentReportInput](app, w, r)
+		if !ok {
+			return
+		}
+		ownerID := "u-alice"
+		ownerEmail := "alice@ops.rawgo.local"
+		if p, hasP := security.PrincipalFromContext(r.Context()); hasP && p != nil {
+			ownerID = p.ID
+			ownerEmail = p.Email
+		}
+		createdAny, err := app.ExecuteOperation(r.Context(), "incident.create", map[string]any{
+			"title":           input.Title,
+			"summary":         input.Summary,
+			"severity":        input.Severity,
+			"owner_id":        ownerID,
+			"owner_email":     ownerEmail,
+			"idempotency_key": input.IdempotencyKey,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		createdRec, _ := createdAny.(store.Record)
+		incID := createdRec.String("id")
+		mutRes, err := app.ExecuteIsomorphicMutation(r.Context(), mvc.IsomorphicMutationSpec{
+			Backend:    "store",
+			Collection: "opsboard_isomorphic_incidents",
+			Action:     "upsert",
+			ID:         incID,
+			Record: map[string]any{
+				"id":       incID,
+				"title":    input.Title,
+				"summary":  input.Summary,
+				"severity": input.Severity,
+				"status":   "open",
+			},
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = router.JSON(w, http.StatusCreated, map[string]any{
+			"incident":    createdRec,
+			"stateSha256": mutRes.StateSHA256,
+			"envelope":    mutRes.Envelope,
+		})
+	}).Name("api.opsboard.incidents.create")
+
+	rt.Get("/opsboard/isomorphic-workbench", func(w http.ResponseWriter, r *http.Request) {
+		stats, _ := computeDashboardStats(r.Context(), app)
+		var incidents []store.Record
+		_ = app.DB.WithReadTx(r.Context(), func(tx *store.Tx) error {
+			incidents, _ = tx.Find("incidents", nil, nil, 50)
+			return nil
+		})
+		app.RenderView(w, r, http.StatusOK, "dashboard/index", "Operations Dashboard — RawGo OpsBoard", buildDashboardViewData(app, "Alice Rivera", stats, incidents, nil, nil), nil, nil)
+	}).Name("opsboard.workbench")
 }
+
+const opsboardIsomorphicJS = `
+(async function bootOpsBoardIsomorphic() {
+  const rootEl = document.querySelector('[data-rawgo-view-root="uv-opsboard-dashboard"]');
+  if (!rootEl) return;
+
+  const keepAlive = setInterval(() => {}, 40);
+  const statusEl = document.getElementById('opsboard-isomorphic-status');
+  const assert = (cond, msg) => {
+    if (!cond) throw new Error('OpsBoard isomorphic check failed: ' + msg);
+  };
+
+  try {
+    const { UniversalViewRuntime } = await import('@rawgo/view/universal');
+    const { createSchemaValidator } = await import('@rawgo/reactive');
+    const { LiveBrowserControlPlane } = await import('@rawgo/live');
+    const { BrowserEventFabric, UniversalEventEnvelope, WebEventCrypto } = await import('@rawgo/events');
+
+    // 1. Universal View Descriptor & Public State SHA-256 Verification
+    const uvRuntime = new UniversalViewRuntime({ strictIntegrity: true });
+    const descScript = document.querySelector('script[data-rawgo-universal-view]');
+    assert(descScript !== null, 'Missing data-rawgo-universal-view script');
+    const descriptor = JSON.parse(descScript.textContent);
+    await uvRuntime.verifyDescriptor(descriptor);
+    const verifiedState = await uvRuntime.readState(descriptor, document);
+    assert(verifiedState.app === 'RawGo OpsBoard', 'Unexpected app in verified state');
+    document.documentElement.dataset.opsboardUv = 'verified';
+    const uvBadge = document.getElementById('opsboard-uv-badge');
+    if (uvBadge) {
+      uvBadge.dataset.uvVerified = 'true';
+      uvBadge.textContent = 'Universal View Verified (' + descriptor.publicState.sha256.slice(0, 12) + ')';
+    }
+
+    // 2. Shared Isomorphic Validation Schema Parity (SchemaValidator.js)
+    const schemaScript = document.getElementById('opsboard-incident-validation-schema');
+    assert(schemaScript !== null, 'Missing #opsboard-incident-validation-schema');
+    const exportedSchema = JSON.parse(schemaScript.textContent);
+    const validator = createSchemaValidator(exportedSchema);
+
+    const invalidCheck = validator.validateAll({
+      title: 'ab',
+      summary: 'short',
+      severity: 'invalid',
+    });
+    assert(invalidCheck.valid === false, 'Expected client SchemaValidator to reject invalid incident');
+
+    const validCheck = validator.validateAll({
+      title: 'Database Replica Failover Drill',
+      summary: 'Automated failover rehearsal across primary and standby nodes.',
+      severity: 'high',
+    });
+    assert(validCheck.valid === true, 'Expected client SchemaValidator to accept valid incident');
+    document.documentElement.dataset.opsboardValidator = 'verified';
+
+    // 3. Live Control Plane v5 + LiveFormController Round-Trip (/api/live/control-plane)
+    const cpRoot = document.querySelector('[data-rawgo-cid="ops-live-cp-incident"]');
+    assert(cpRoot !== null, 'Missing [data-rawgo-cid="ops-live-cp-incident"]');
+    const plane = new LiveBrowserControlPlane();
+    const hydratedForms = plane.forms.hydrateFromElement(cpRoot, 'ops-live-cp-incident');
+    assert(hydratedForms.length === 1, 'Expected 1 hydrated LiveFormController');
+    const formApi = plane.forms.getApi('IncidentReportInput', 'ops-live-cp-incident') || plane.forms.getApi('incidentForm', 'ops-live-cp-incident');
+    assert(formApi !== null && formApi !== undefined, 'Missing hydrated form API');
+    formApi.set('title', 'Live Control Plane Triage Alert');
+    formApi.set('summary', 'Reconciled over Live Control Plane v5');
+    formApi.set('severity', 'critical');
+
+    const cpResp = await fetch('/api/live/control-plane/reconcile', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: JSON.stringify({
+        componentId: 'ops-live-cp-incident',
+        operationId: 'op-opsboard-cp-1',
+        formName: 'incidentForm',
+        revision: 1,
+        values: {
+          title: formApi.get('title'),
+          summary: formApi.get('summary'),
+          severity: formApi.get('severity'),
+        },
+        rules: {
+          title: 'required,min=4,max=120',
+          summary: 'required,min=6,max=2000',
+          severity: 'required,oneof=low|medium|high|critical',
+        },
+      }),
+    });
+    assert(cpResp.status === 200, 'Expected 200 from /api/live/control-plane, got ' + cpResp.status);
+    const cpJson = await cpResp.json();
+    plane.forms.reconcileResponse('ops-live-cp-incident', cpJson, cpRoot);
+    assert(formApi.valid() && formApi.dirty().length === 0, 'Expected settled valid form state');
+    document.documentElement.dataset.opsboardLiveCp = 'verified';
+
+    // 4. Rich Incident Postmortem Editor (<raw-editor> & /api/editor/opsboard-postmortem/ops)
+    const editors = window.RawGoEditor ? window.RawGoEditor.enhanceAll() : [];
+    assert(editors.length >= 1, 'Expected enhanced RawGoEditor postmortem instance');
+    editors[0].applyEdit({
+      from: editors[0].getValue().length,
+      to: editors[0].getValue().length,
+      insert: '\n\n- Action item committed from Headless Chrome OpsBoard',
+      origin: 'input',
+      forceNewGroup: true,
+    });
+    const edResp = await fetch('/api/editor/opsboard-postmortem/ops', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: JSON.stringify({
+        operation: {
+          type: 'insert_block',
+          index: 1,
+          block: {
+            id: 'blk-opsboard-pm-1',
+            type: 'paragraph',
+            children: [{ text: 'Postmortem timeline verified in browser.' }],
+          },
+        },
+      }),
+    });
+    assert(edResp.status === 200, 'Expected 200 OK from /api/editor/opsboard-postmortem/ops');
+    document.documentElement.dataset.opsboardEditor = 'verified';
+
+    // 5. Universal Event Fabric v3 Bidirectional HMAC-SHA256 Verification
+    const hsResp = await fetch('/api/opsboard/fabric-handshake');
+    const hs = await hsResp.json();
+    const secretBytes = new Uint8Array(hs.secretHex.match(/.{1,2}/g).map((b) => parseInt(b, 16)));
+    const cryptoProvider = new WebEventCrypto({
+      keyId: hs.keyId,
+      secret: secretBytes,
+    });
+    const fabric = new BrowserEventFabric({
+      profile: 'strict',
+      cryptoProvider,
+      compatibilityOverrides: {
+        allowUnknownEvents: true,
+        requireRemoteAuthentication: false,
+      },
+    });
+    fabric.channel('opsboard.incidents', () => ({ allowed: true }));
+    await fabric.start();
+
+    let streamReadyReceived = false;
+    fabric.dispatcher.on('opsboard.stream.ready', (payload) => {
+      if (payload && payload.platform === 'RawGo OpsBoard') {
+        streamReadyReceived = true;
+      }
+    });
+    const inboundRes = await fabric.inbound(hs.serverEnvelope, { remote: true });
+    assert(inboundRes.accepted === true && streamReadyReceived === true, 'Failed to verify server UniversalEventEnvelope v3');
+
+    const clientEnv = await UniversalEventEnvelope.create({
+      id: 'evt_opsboard_browser_' + Date.now(),
+      name: 'opsboard.client.triage_ready',
+      version: 1,
+      channel: 'opsboard.incidents',
+      audience: 'broadcast',
+      payload: {
+        postmortemDocId: 'opsboard-postmortem',
+        verifiedBy: 'opsboard-isomorphic-runtime',
+      },
+    }, {
+      cryptoProvider,
+      sign: true,
+      application: 'rawgo-opsboard',
+    });
+    await fabric.close();
+
+    const pubResp = await fetch('/api/events/fabric', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: JSON.stringify(clientEnv),
+    });
+    assert(pubResp.status === 202, 'Expected 202 Accepted from /api/events/fabric, got ' + pubResp.status);
+    document.documentElement.dataset.opsboardFabric = 'verified';
+
+    if (statusEl) {
+      statusEl.textContent = 'OPSBOARD_ISOMORPHIC_STACK_READY';
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = 'OPSBOARD_ISOMORPHIC_ERROR: ' + (err && err.message ? err.message : String(err));
+    }
+    document.documentElement.dataset.opsboardError = String(err && err.message ? err.message : err);
+  } finally {
+    clearInterval(keepAlive);
+  }
+})();
+`

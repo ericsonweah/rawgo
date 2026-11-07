@@ -61,6 +61,14 @@ export function disposeNode(target) {
   }
   try { BOUND_NODES.delete(target); } catch {}
 }
+export function disposeTree(root) {
+  if (!root || typeof root !== "object") return;
+  disposeNode(root);
+  if (typeof root.querySelectorAll === "function") {
+    const nodes = root.querySelectorAll("*");
+    for (let i = 0; i < nodes.length; i++) disposeNode(nodes[i]);
+  }
+}
 
 // ───────────────────────────────────────────────────────────────────────────────
 // Scheduler (UPDATED) – cooperative, non‑blocking

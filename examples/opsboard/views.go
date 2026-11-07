@@ -72,7 +72,8 @@ func registerTemplates(eng *view.Engine) error {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>@yield('title', $Title)</title>
   <link rel="stylesheet" href="{{ asset('rawgo.css') }}">
-  @reactiveImportMap
+  <link rel="stylesheet" href="/api/editor/assets/rawgo-editor.css">
+  {!! rawgoFrontendImportMap('/_frontend') !!}
   @stack('head')
 </head>
 <body>
@@ -115,7 +116,9 @@ func registerTemplates(eng *view.Engine) error {
   </dialog>
 
   <script src="{{ asset('rawgo.js') }}" defer></script>
+  <script src="/api/editor/assets/rawgo-editor.js" defer></script>
   <script type="module" src="{{ asset('rawgo-reactive.js') }}"></script>
+  <script type="module" src="{{ asset('opsboard-isomorphic.js') }}"></script>
   @stack('scripts')
 </body>
 </html>`)
@@ -260,6 +263,7 @@ func registerTemplates(eng *view.Engine) error {
 	return eng.RegisterPage("dashboard/index", `
 @extends('layouts.app')
 @section('content')
+<div id="opsboard-uv-root" data-rawgo-view-root="uv-opsboard-dashboard" data-rn-view-root="uv-opsboard-dashboard">
 @reactiveState($Data.ReactiveState, $Data.ReactiveSignals)
 <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:1rem; margin-block-end:1.25rem;" data-rn-hydrate="opsboard-stats">
   <x-stat-card label="Total Incidents" signal="totalIncidents" statId="stat-total-incidents">{{ $Data.Stats.TotalIncidents }}</x-stat-card>
@@ -273,7 +277,7 @@ func registerTemplates(eng *view.Engine) error {
 
 <section class="raw-card" data-rn-directives>
   <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:1rem; margin-block-end:1rem;">
-    <h2 style="margin:0;">Active Incidents (<span id="incident-visible-count">{{ count($Data.Incidents) }}</span>)</h2>
+    <h2 style="margin:0;">Active Incidents (<span id="incident-visible-count">{{ count($Data.Incidents) }}</span>) <span id="opsboard-uv-badge" class="hint" data-uv-verified="false" style="font-size:0.8rem; margin-inline-start:0.5rem;">Universal View SSR Baseline</span></h2>
     <div style="min-inline-size:260px;">
       <label for="incident-live-filter" class="hint" style="margin:0 0 0.25rem 0;">Instant Reactive Filter (@rawgo/reactive signal)</label>
       <input
@@ -326,6 +330,22 @@ func registerTemplates(eng *view.Engine) error {
 
 @live('ops-live-triage', ['id' => 'ops-live-triage-console'])
 
+<section class="raw-card" id="opsboard-isomorphic-postmortem-section">
+  <h2>Incident Postmortem Studio, Live Control Plane v5 &amp; Universal Event Fabric</h2>
+  <script id="opsboard-incident-validation-schema" type="application/json">{!! $Data.IncidentSchemaJSON !!}</script>
+  <div style="margin-block-end:1rem;">
+    {!! $Data.LiveControlPlaneRoot !!}
+  </div>
+  <div class="field">
+    <label for="opsboard-postmortem-editor">Collaborative Incident Postmortem Runbook (<code>&lt;raw-editor&gt;</code>)</label>
+    <textarea id="opsboard-postmortem-editor" data-rawgo-editor="true" data-mode="markdown" data-language="markdown" data-document-id="opsboard-postmortem"># OpsBoard Incident Postmortem</textarea>
+  </div>
+  <div style="margin-block-start:1rem;">
+    {!! $Data.RunbookCodeBlock !!}
+  </div>
+  <pre id="opsboard-isomorphic-status" style="margin-block-start:0.75rem; font-size:0.8rem;">SSR_BASELINE</pre>
+</section>
+
 <section class="raw-card">
   <h2>Your Notification Inbox</h2>
   <ul>
@@ -368,5 +388,7 @@ func registerTemplates(eng *view.Engine) error {
     <button type="submit" class="secondary">Verify TOTP Code</button>
   </form>
 </section>
+{!! $Data.UniversalViewScripts !!}
+</div>
 @endsection`)
 }

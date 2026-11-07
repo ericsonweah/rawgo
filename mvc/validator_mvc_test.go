@@ -135,4 +135,62 @@ func TestMVCValidatorIntegrationAndStoreUniqueness(t *testing.T) {
 	if !ok || opRes.Valid() || !opRes.HasField("webhook_url") {
 		t.Fatalf("expected webhook_url failure from validation.validate_map operation, got: %v", opOut)
 	}
+
+	// 5. Isomorphic validation schema export and MVC template helpers
+	isoSchema, err := app.ExportStructValidationSchema(MVCAccountSignup{})
+	if err != nil {
+		t.Fatalf("ExportStructValidationSchema: %v", err)
+	}
+	// Context-aware server rule (unique_store) must be omitted from synchronous client rules while deterministic rules remain
+	if strings.Join(isoSchema.Rules["email"], "|") != "string|required|email" {
+		t.Fatalf("unexpected exported email rules: %v", isoSchema.Rules["email"])
+	}
+	if strings.Join(isoSchema.Rules["password_confirm"], "|") != "string|required|eqfield:password" {
+		t.Fatalf("unexpected exported password_confirm rules: %v", isoSchema.Rules["password_confirm"])
+	}
+
+	opSchemaOut, err := app.ExecuteOperation(ctx, "validation.export_schema", map[string]any{
+		"struct":        MVCAccountSignup{},
+		"name":          "signupForm",
+		"submit_action": "registerAccount",
+		"initial": map[string]any{
+			"username": "ada-lovelace",
+			"password": "should-be-stripped-by-sensitive-filter",
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteOperation(validation.export_schema): %v", err)
+	}
+	exportedOpSchema, ok := opSchemaOut.(*validation.IsomorphicSchema)
+	if !ok || exportedOpSchema.Name != "signupForm" || exportedOpSchema.SubmitAction != "registerAccount" {
+		t.Fatalf("unexpected exported operation schema: %+v", opSchemaOut)
+	}
+	if _, leaked := exportedOpSchema.Initial["password"]; leaked {
+		t.Fatal("expected sensitive password field to be omitted from Initial map")
+	}
+
+	if err := app.Views.RegisterPage("signup_isomorphic", `<form data-rawgo-forms="{{validationLiveFormsAttr "signupForm" .Schema}}">
+<input {{validationInputAttrs .Schema "username"}}>
+<script type="application/json" id="signup-schema">{{validationSchemaJSON .Schema}}</script>
+</form>`); err != nil {
+		t.Fatalf("Views.RegisterPage: %v", err)
+	}
+	renderRec := httptest.NewRecorder()
+	if err := app.Views.Render(renderRec, nil, http.StatusOK, "signup_isomorphic", map[string]any{
+		"Schema": exportedOpSchema,
+	}); err != nil {
+		t.Fatalf("Views.Render(signup_isomorphic): %v", err)
+	}
+	renderedForm := renderRec.Body.String()
+	for _, want := range []string{
+		`data-rawgo-forms="{&#34;signupForm&#34;:`,
+		`data-rawgo-field="username"`,
+		`minlength="3"`,
+		`maxlength="32"`,
+		`"submitAction":"registerAccount"`,
+	} {
+		if !strings.Contains(renderedForm, want) {
+			t.Fatalf("expected rendered isomorphic form to contain %s, got:\n%s", want, renderedForm)
+		}
+	}
 }

@@ -216,6 +216,7 @@ func RunShowcase(ctx context.Context) (*ShowcaseSummary, error) {
 
 	// 2) Enqueue an item with a cancelable context and cancel it while queued:
 	cancelQueuedCtx, cancelQueued := context.WithCancel(ctx)
+	defer cancelQueued()
 	canceledReceipt, _, err := bus3.PublishAsyncWithReport(cancelQueuedCtx, event.Event{Name: "batch.sync", Payload: "will-cancel"})
 	if err != nil {
 		return nil, fmt.Errorf("scenario 3 enqueue cancelable: %w", err)
