@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"rawgo.local/primitives/auth"
@@ -206,3 +207,72 @@ func (app *App) RequireMFA() func(http.Handler) http.Handler {
 func (app *App) RequireStepUp(maxAge time.Duration) func(http.Handler) http.Handler {
 	return auth.RequireStepUpMiddleware(maxAge, nil)
 }
+
+// LoginWithPasskey verifies a WebAuthn assertion via app.Auth and establishes an authenticated
+// rawgo-session (rotating the session ID to prevent fixation).
+func (app *App) LoginWithPasskey(w http.ResponseWriter, r *http.Request, credentialJSON []byte, rememberMe bool) (*auth.LoginResult, error) {
+	clientIP := ""
+	ua := ""
+	if r != nil {
+		clientIP = auth.ExtractClientIP(r, false)
+		ua = r.UserAgent()
+	}
+	res, err := app.Auth.FinishPasskeyLogin(r.Context(), credentialJSON, clientIP, ua, rememberMe)
+	if err != nil {
+		return nil, err
+	}
+	if res.Stage == auth.StageAuthenticated && res.Principal != nil && app.AuthBridge != nil {
+		if err := app.AuthBridge.EstablishSession(w, r, res.Principal); err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+// CompleteOAuth2Callback completes a multi-provider OAuth 2.0 + PKCE SSO or account-linking callback
+// and establishes a rawgo-session when Mode == "login".
+func (app *App) CompleteOAuth2Callback(w http.ResponseWriter, r *http.Request, provider, state, code string) (*auth.OAuth2CallbackResult, error) {
+	res, err := app.Auth.CompleteOAuth2Flow(r.Context(), provider, state, code)
+	if err != nil {
+		return nil, err
+	}
+	if res.Mode == "login" && res.LoginResult != nil && res.LoginResult.Principal != nil && app.AuthBridge != nil {
+		if err := app.AuthBridge.EstablishSession(w, r, res.LoginResult.Principal); err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+// MountPasskeyAndOAuthRoutes binds turnkey WebAuthn Passkey and Multi-Provider OAuth 2.0 + PKCE SSO
+// endpoints onto app.Router under prefix (default "/auth"), backed by app.Auth and app.AuthBridge.
+func (app *App) MountPasskeyAndOAuthRoutes(prefix string) {
+	if app == nil || app.Router == nil || app.Auth == nil {
+		return
+	}
+	base := "/" + strings.Trim(prefix, "/")
+	if base == "/" {
+		base = "/auth"
+	}
+	mux := http.NewServeMux()
+	app.Auth.MountPasskeyAndOAuthRoutes(mux, base, auth.HTTPAuthHandlerOptions{
+		SessionBridge: app.AuthBridge,
+	})
+	delegate := func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r)
+	}
+	app.Router.Post(base+"/passkeys/register/options", delegate).Name("auth.passkeys.register.options")
+	app.Router.Post(base+"/passkeys/register/verify", delegate).Name("auth.passkeys.register.verify")
+	app.Router.Post(base+"/passkeys/login/options", delegate).Name("auth.passkeys.login.options")
+	app.Router.Post(base+"/passkeys/login/verify", delegate).Name("auth.passkeys.login.verify")
+	app.Router.Get(base+"/passkeys", delegate).Name("auth.passkeys.list")
+	app.Router.Patch(base+"/passkeys/:credentialID", delegate).Name("auth.passkeys.rename")
+	app.Router.Delete(base+"/passkeys/:credentialID", delegate).Name("auth.passkeys.delete")
+	app.Router.Get(base+"/oauth/providers", delegate).Name("auth.oauth.providers")
+	app.Router.Get(base+"/oauth/:provider/start", delegate).Name("auth.oauth.start")
+	app.Router.Get(base+"/oauth/:provider/callback", delegate).Name("auth.oauth.callback")
+	app.Router.Get(base+"/oauth/links", delegate).Name("auth.oauth.links")
+	app.Router.Delete(base+"/oauth/links/:provider", delegate).Name("auth.oauth.unlink")
+}
+
+

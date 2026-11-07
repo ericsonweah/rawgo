@@ -37,6 +37,9 @@ It is completely self-contained (`primitives/auth/go.mod` has **zero `require` a
    - `BeginOIDCFlow` and `CompleteOIDCFlow` with PKCE (`S256`), single-use `state`, `nonce`, `HS256`/`RS256` ID token verification, and safe verified-email linking (`AllowVerifiedEmailAutoLink`).
 8. **Authorization `Gate`**:
    - Role-to-permission grants (including wildcard `*` and prefix `logs.*`), resource ownership policies (`PolicyFunc`), API-key scope intersection, and strict multi-tenant boundary checks (`ErrTenantMismatch`).
+9. **FIDO2 / WebAuthn Level 3 Passkeys & Multi-Provider OAuth 2.0 + PKCE SSO (`v0.3.0`)**:
+   - Bounded RFC 8949 CBOR & COSE (`ES256`, `EdDSA`, `RS256`) registration/assertion verification (`BeginPasskeyRegistration`, `FinishPasskeyRegistration`, `BeginPasskeyLogin`, `FinishPasskeyLogin`) with monotonic `signCount` clone detection, server-persisted UV policy, Signal API `accepted_credential_ids` / HTTP `404` `unknown_credential_id` responses, and `KnownAuthenticatorName` UX labels.
+   - Multi-provider OAuth 2.0 + PKCE `S256` SSO & authenticated account linking (`GitHubOAuth2Preset`, `GoogleOAuth2Preset`, `GitLabOAuth2Preset`, `MicrosoftEntraOAuth2Preset`, `BeginOAuth2Flow`, `CompleteOAuth2Flow`, `UnlinkOAuthIdentity`) with `ErrCannotRemoveLastAuthFactor` lockout protection.
 
 ---
 

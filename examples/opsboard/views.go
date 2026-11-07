@@ -138,7 +138,7 @@ func registerTemplates(eng *view.Engine) error {
         id="email"
         name="email"
         value="{{ old('email', '') }}"
-        autocomplete="username"
+        autocomplete="username webauthn"
         spellcheck="false"
         enterkeyhint="next"
         required
@@ -181,6 +181,11 @@ func registerTemplates(eng *view.Engine) error {
 
     <button type="submit">Sign In</button>
   </form>
+  <div id="opsboard-passkey-sso-actions" style="margin-block-start:1rem; padding-block-start:0.75rem; border-block-start:1px solid var(--raw-border, #cbd5e1); display:flex; flex-wrap:wrap; gap:0.5rem;">
+    <button type="button" id="btn-passkey-login" class="secondary" hidden>Sign in with a passkey</button>
+    <a href="/api/auth/oauth/github/start?return_to=/dashboard" class="raw-btn secondary" data-raw-navigate="false">Continue with GitHub</a>
+    <a href="/api/auth/oauth/google/start?return_to=/dashboard" class="raw-btn secondary" data-raw-navigate="false">Continue with Google</a>
+  </div>
 </section>
 @endsection`); err != nil {
 		return err

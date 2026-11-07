@@ -7,6 +7,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"time"
 
 	"rawgo.local/primitives/auth"
@@ -34,6 +36,14 @@ func NewShowcaseServer(hasher *auth.PasswordHasher) (*ShowcaseServer, error) {
 		EncryptionKey:            []byte("standalone-showcase-mfa-master-key-32b"),
 		RequireEmailVerification: true,
 		StepUpWindow:             10 * time.Minute,
+		WebAuthn: auth.WebAuthnConfig{
+			RPID:          "localhost",
+			RPDisplayName: "RawGo Auth Showcase",
+		},
+		OAuth2Providers: []auth.OAuth2ProviderConfig{
+			auth.GitHubOAuth2Preset("showcase-github-id", "showcase-github-secret", "http://localhost:8094/auth/oauth/github/callback"),
+			auth.GoogleOAuth2Preset("showcase-google-id", "showcase-google-secret", "http://localhost:8094/auth/oauth/google/callback"),
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -247,6 +257,47 @@ func (s *ShowcaseServer) registerRoutes() {
 			})
 		})),
 	))
+
+	s.Mux.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
+		_ = s.Authn.Logout(r.Context(), w, r, s.Bridge, "", false)
+		writeJSON(w, http.StatusOK, map[string]any{"logged_out": true})
+	})
+
+	s.Authn.MountPasskeyAndOAuthRoutes(s.Mux, "/auth", auth.HTTPAuthHandlerOptions{
+		SessionBridge: s.Bridge,
+	})
+
+	if _, thisFile, _, ok := runtime.Caller(0); ok {
+		frontendAuthDir := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "frontend", "auth"))
+		s.Mux.Handle("GET /_frontend/auth/", http.StripPrefix("/_frontend/auth/", http.FileServer(http.Dir(frontendAuthDir))))
+	}
+
+	s.Mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>RawGo Auth Showcase — Passkeys & OAuth2 SSO</title></head>
+<body>
+  <main>
+    <h1>Sign In</h1>
+    <form id="login-form">
+      <label for="identifier">Email</label>
+      <input id="identifier" name="identifier" type="email" autocomplete="username webauthn" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password">
+      <button type="submit">Sign In with Password</button>
+    </form>
+    <button type="button" id="passkey-signin-btn">Sign in with a passkey</button>
+    <a href="/auth/oauth/github/start">Continue with GitHub</a>
+  </main>
+  <script type="module">
+    import { PasskeyClient, detectPasskeyCapabilities } from '/_frontend/auth/index.js';
+    window.__rawgoPasskeyClient = new PasskeyClient({ basePath: '/auth' });
+    window.__rawgoPasskeyCapsPromise = detectPasskeyCapabilities();
+  </script>
+</body>
+</html>`))
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

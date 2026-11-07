@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"rawgo.local/mvc"
+	"rawgo.local/primitives/auth"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/highlight"
@@ -217,6 +218,19 @@ func configureOpsBoardIsomorphicStack(app *mvc.App) {
 	}
 	if app.Assets != nil {
 		_ = app.Assets.Register("opsboard-isomorphic.js", "text/javascript; charset=utf-8", []byte(opsboardIsomorphicJS))
+	}
+	if app.Auth != nil {
+		_ = app.Auth.RegisterOAuth2Provider(auth.GitHubOAuth2Preset(
+			app.Config.String("GITHUB_CLIENT_ID", "opsboard-github-local"),
+			app.Config.String("GITHUB_CLIENT_SECRET", "opsboard-github-secret"),
+			app.Config.String("GITHUB_REDIRECT_URL", "http://localhost:8080/api/auth/oauth/github/callback"),
+		))
+		_ = app.Auth.RegisterOAuth2Provider(auth.GoogleOAuth2Preset(
+			app.Config.String("GOOGLE_CLIENT_ID", "opsboard-google-local"),
+			app.Config.String("GOOGLE_CLIENT_SECRET", "opsboard-google-secret"),
+			app.Config.String("GOOGLE_REDIRECT_URL", "http://localhost:8080/api/auth/oauth/google/callback"),
+		))
+		app.MountPasskeyAndOAuthRoutes("/api/auth")
 	}
 }
 

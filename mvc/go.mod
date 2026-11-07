@@ -5,7 +5,7 @@ go 1.27
 require (
 	rawgo.local/primitives/access v0.2.0
 	rawgo.local/primitives/assets v0.1.0
-	rawgo.local/primitives/auth v0.2.0
+	rawgo.local/primitives/auth v0.3.0
 	rawgo.local/primitives/bson v0.1.0
 	rawgo.local/primitives/cache v0.1.0
 	rawgo.local/primitives/cicd v0.2.0

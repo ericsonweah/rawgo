@@ -1,6 +1,6 @@
 {
   "name": "@rawgo/frontend",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "RawGo Unified Zero-Dependency Isomorphic Frontend Suite (Reactive, Universal View, Live Control Plane, Event Fabric, Editor Studio, Highlighter, WebSocket MVC, PWA, Push, Helpers)",
   "type": "module",
   "main": "./index.js",
@@ -25,9 +25,11 @@
     "./push": "./push/index.js",
     "./helpers": "./helpers/index.js",
     "./components": "./components/index.js",
-    "./sdspa": "./sdspa/index.js"
+    "./sdspa": "./sdspa/index.js",
+    "./auth": "./auth/index.js"
   },
   "imports": {
+    "#auth": "./auth/index.js",
     "#ws": "./ws-client/index.js",
     "#reactivity": "./reactive/libs/reactivity.js",
     "#directives": "./reactive/directives/directives.js",

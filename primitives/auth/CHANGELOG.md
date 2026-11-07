@@ -2,6 +2,19 @@
 
 All notable changes to `rawgo.local/primitives/auth` are documented in this file.
 
+## `v0.3.0` — FIDO2 / WebAuthn Passkeys & Multi-Provider OAuth 2.0 + PKCE SSO
+
+### Added
+- **Zero-Dependency FIDO2 / WebAuthn Level 3 Passkeys (`webauthn_cbor.go`, `passkeys.go`)**:
+  - Bounded RFC 8949 deterministic CBOR decoder/encoder (`MaxCBORBytes = 64 KiB`, `MaxCBORDepth = 8`, duplicate-key & unhashable-key safe `CBORMap`) and `authenticatorData` parser (`UP`, `UV`, `BE`, `BS`, `AT`, `ED`).
+  - Native COSE_Key cryptographic verification across `ES256` (NIST P-256 with `crypto/ecdh` curve validation), `EdDSA` (`Ed25519`), and `RS256` (`RSA PKCS#1 v1.5`), plus `"none"` and `"packed"` (self & `x5c`) attestation verification.
+  - `PasskeyStore` capability interface implemented on `MemoryStore`, `BeginPasskeyRegistration` (conditional `authenticatorAttachment="platform"` on `Promotion=true`, `excludeCredentials`, server-persisted `uv` challenge policy), `FinishPasskeyRegistration`, `BeginPasskeyLogin`, `FinishPasskeyLogin` (`AssuranceAAL2` when `UV=true`, monotonic `signCount` anti-clone detection via `ErrPasskeyClonedOrReplayed`, `ErrPasskeyUnknownCredential` -> HTTP `404` for WebAuthn Signal API), `RenamePasskey`, and `DeletePasskey`.
+  - Informational `KnownAuthenticatorName(aaguid)` UX catalog (strictly display-only, never used for security enforcement).
+- **Multi-Provider OAuth 2.0 + PKCE (`S256`) & Account Linking (`oauth2_sso.go`)**:
+  - `OAuth2ProviderConfig`, `OAuthLinkStore` capability interface on `MemoryStore`, and built-in presets (`GitHubOAuth2Preset` with `/user/emails` primary-verified fallback, `GoogleOAuth2Preset`, `GitLabOAuth2Preset`, `MicrosoftEntraOAuth2Preset`).
+  - `BeginOAuth2Flow`, `CompleteOAuth2Flow` (`mode="login"` and `mode="link"`), `ListOAuthLinks`, `UnlinkOAuthIdentity`, and last-factor lockout protection (`ErrCannotRemoveLastAuthFactor`).
+  - Turnkey `MountPasskeyAndOAuthRoutes` `net/http` JSON handler mounting.
+
 ## `v0.2.0` — Production & Publication Readiness Release
 
 ### Added

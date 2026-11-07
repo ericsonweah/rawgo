@@ -105,4 +105,34 @@ var (
 
 	// ErrDeliveryFailed indicates challenge out-of-band delivery (e.g. email/SMS) failed.
 	ErrDeliveryFailed = errors.New("auth: challenge delivery failed")
+
+	// ErrPasskeyNotSupported indicates the configured Store does not implement PasskeyStore.
+	ErrPasskeyNotSupported = errors.New("auth: backing store does not support passkeys")
+
+	// ErrPasskeyUnknownCredential indicates a WebAuthn assertion referenced a credential ID that does not exist.
+	ErrPasskeyUnknownCredential = errors.New("auth: unknown or deleted passkey credential")
+
+	// ErrPasskeyInvalidAttestation indicates a WebAuthn attestation object, CBOR structure, or COSE key was malformed.
+	ErrPasskeyInvalidAttestation = errors.New("auth: invalid WebAuthn attestation or CBOR payload")
+
+	// ErrPasskeyOriginMismatch indicates WebAuthn clientDataJSON origin, type, or RP ID hash verification failed.
+	ErrPasskeyOriginMismatch = errors.New("auth: WebAuthn origin or RP ID verification failed")
+
+	// ErrPasskeyUserVerificationRequired indicates UV was required by server challenge policy but not performed.
+	ErrPasskeyUserVerificationRequired = errors.New("auth: WebAuthn user verification required")
+
+	// ErrPasskeySignatureInvalid indicates the authenticator's cryptographic signature failed verification.
+	ErrPasskeySignatureInvalid = errors.New("auth: WebAuthn cryptographic signature verification failed")
+
+	// ErrPasskeyClonedOrReplayed indicates the authenticator signature counter did not advance monotonically.
+	ErrPasskeyClonedOrReplayed = errors.New("auth: passkey signature counter regression detected (possible cloned authenticator)")
+
+	// ErrOAuthProviderNotConfigured indicates the requested OAuth2/SSO provider slug is not registered.
+	ErrOAuthProviderNotConfigured = errors.New("auth: OAuth2 provider is not configured")
+
+	// ErrOAuthExchangeFailed indicates OAuth2 authorization code exchange or profile retrieval failed.
+	ErrOAuthExchangeFailed = errors.New("auth: OAuth2 authorization code or profile exchange failed")
+
+	// ErrCannotRemoveLastAuthFactor indicates unlinking/deleting a passkey or OAuth link would leave the account with zero login factors.
+	ErrCannotRemoveLastAuthFactor = errors.New("auth: cannot remove the account's sole remaining authentication factor")
 )

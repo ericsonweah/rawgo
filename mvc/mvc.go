@@ -94,9 +94,9 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "auth" || n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "queue" || n == "router" {
+		if n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "queue" || n == "router" {
 			ver = "v0.2.0"
-		} else if n == "tcp" {
+		} else if n == "tcp" || n == "auth" {
 			ver = "v0.3.0"
 		} else if n == "js" {
 			ver = "v1.0.0"
@@ -1220,6 +1220,12 @@ func New(opts Options) (*App, error) {
 		})
 		return nil
 	})
+	var webAuthnOrigins []string
+	for _, rawOrigin := range strings.Split(cfg.String("WEBAUTHN_ALLOWED_ORIGINS", ""), ",") {
+		if trimmed := strings.TrimSpace(rawOrigin); trimmed != "" {
+			webAuthnOrigins = append(webAuthnOrigins, trimmed)
+		}
+	}
 	authSvc, err := auth.NewAuthenticator(auth.Config{
 		Store:         auth.NewMemoryStore(),
 		Hasher:        authHasher,
@@ -1231,6 +1237,11 @@ func New(opts Options) (*App, error) {
 			Period:            30,
 			SkewSteps:         1,
 			RecoveryCodeCount: 8,
+		},
+		WebAuthn: auth.WebAuthnConfig{
+			RPID:           cfg.String("WEBAUTHN_RP_ID", "localhost"),
+			RPDisplayName:  cfg.String("APP_NAME", "RawGo"),
+			AllowedOrigins: webAuthnOrigins,
 		},
 	})
 	if err != nil {

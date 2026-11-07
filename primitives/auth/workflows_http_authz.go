@@ -48,6 +48,8 @@ type Config struct {
 	RememberTokenTTL         time.Duration
 	StepUpWindow             time.Duration
 	AllowedRedirectHosts     []string
+	WebAuthn                 WebAuthnConfig
+	OAuth2Providers          []OAuth2ProviderConfig
 	Clock                    func() time.Time
 }
 
@@ -69,10 +71,13 @@ func DefaultConfig() Config {
 }
 
 // Authenticator coordinates account registration, password login, MFA enrollment/verification,
-// single-use challenges, password resets, API keys, persistent remember-me sessions, and step-up checks.
+// single-use challenges, password resets, API keys, persistent remember-me sessions, WebAuthn passkeys,
+// OAuth2/OIDC SSO, and step-up checks.
 type Authenticator struct {
-	cfg    Config
-	cipher *SecretCipher
+	cfg            Config
+	cipher         *SecretCipher
+	oauthMu        sync.RWMutex
+	oauthProviders map[string]OAuth2ProviderConfig
 }
 
 // NewAuthenticator validates cfg and constructs an Authenticator.
@@ -107,6 +112,15 @@ func NewAuthenticator(cfg Config) (*Authenticator, error) {
 	if cfg.StepUpWindow <= 0 {
 		cfg.StepUpWindow = 10 * time.Minute
 	}
+	if cfg.WebAuthn.ChallengeTTL <= 0 {
+		cfg.WebAuthn.ChallengeTTL = 5 * time.Minute
+	}
+	if cfg.WebAuthn.DefaultUserVerification == "" {
+		cfg.WebAuthn.DefaultUserVerification = "preferred"
+	}
+	if cfg.WebAuthn.RPDisplayName == "" {
+		cfg.WebAuthn.RPDisplayName = "RawGo Application"
+	}
 	if cfg.Clock == nil {
 		cfg.Clock = func() time.Time { return time.Now().UTC() }
 	}
@@ -114,10 +128,17 @@ func NewAuthenticator(cfg Config) (*Authenticator, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Authenticator{
-		cfg:    cfg,
-		cipher: sc,
-	}, nil
+	authn := &Authenticator{
+		cfg:            cfg,
+		cipher:         sc,
+		oauthProviders: make(map[string]OAuth2ProviderConfig, len(cfg.OAuth2Providers)),
+	}
+	for _, p := range cfg.OAuth2Providers {
+		if err := authn.RegisterOAuth2Provider(p); err != nil {
+			return nil, err
+		}
+	}
+	return authn, nil
 }
 
 // Store returns the backing Store.
@@ -1265,8 +1286,12 @@ func NewSignedCookieSessionBridge(secretKey []byte, ttl time.Duration, secure bo
 	if ttl <= 0 {
 		ttl = 12 * time.Hour
 	}
+	cookieName := "rawgo_auth"
+	if secure {
+		cookieName = "__Host-rawgo_auth"
+	}
 	return &SignedCookieSessionBridge{
-		CookieName: "__Host-rawgo_auth",
+		CookieName: cookieName,
 		SecretKey:  slices.Clone(secretKey),
 		TTL:        ttl,
 		Secure:     secure,

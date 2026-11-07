@@ -57,6 +57,8 @@ const (
 	MethodRememberMe AuthMethod = "remember_me"
 	MethodAPIKey     AuthMethod = "api_key"
 	MethodOIDC       AuthMethod = "oidc"
+	MethodPasskey    AuthMethod = "passkey"
+	MethodOAuth2     AuthMethod = "oauth2"
 )
 
 // DefaultTenantID is used when an operation does not specify an explicit TenantID.
@@ -318,6 +320,9 @@ const (
 	PurposeMFAPending        ChallengePurpose = "mfa_pending"
 	PurposeStepUp            ChallengePurpose = "step_up"
 	PurposeOIDCState         ChallengePurpose = "oidc_state"
+	PurposeWebAuthnRegister  ChallengePurpose = "webauthn_register"
+	PurposeWebAuthnLogin     ChallengePurpose = "webauthn_login"
+	PurposeOAuthState        ChallengePurpose = "oauth_state"
 )
 
 // ChallengeRecord stores a hashed, purpose-bound, expiring, single-use challenge.
@@ -519,6 +524,8 @@ type MemoryStore struct {
 	challenges  map[string]*ChallengeRecord
 	apiKeys     map[string]*APIKeyRecord
 	rememberMap map[string]*RememberSeriesRecord
+	passkeys    map[string]*PasskeyRecord
+	oauthLinks  map[string]*OAuthLinkRecord
 }
 
 // NewMemoryStore creates an initialized MemoryStore.
@@ -531,6 +538,8 @@ func NewMemoryStore() *MemoryStore {
 		challenges:  make(map[string]*ChallengeRecord),
 		apiKeys:     make(map[string]*APIKeyRecord),
 		rememberMap: make(map[string]*RememberSeriesRecord),
+		passkeys:    make(map[string]*PasskeyRecord),
+		oauthLinks:  make(map[string]*OAuthLinkRecord),
 	}
 }
 
@@ -752,6 +761,16 @@ func (s *MemoryStore) DeleteAccount(ctx context.Context, id string) error {
 	}
 	for extKey := range existing.ExternalIdentities {
 		delete(s.byExternal, tenantKey(existing.TenantID, extKey))
+	}
+	for credID, pk := range s.passkeys {
+		if pk.AccountID == id {
+			delete(s.passkeys, credID)
+		}
+	}
+	for linkKey, link := range s.oauthLinks {
+		if link.AccountID == id {
+			delete(s.oauthLinks, linkKey)
+		}
 	}
 	return nil
 }

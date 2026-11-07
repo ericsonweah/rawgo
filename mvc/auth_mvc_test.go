@@ -2,6 +2,12 @@ package mvc
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -201,5 +207,136 @@ func TestMVCAuthIntegration_SessionBridgeMFAAPIKeyAndEpochRevocation(t *testing.
 	app.Router.ServeHTTP(w4, req4)
 	if w4.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK on /deploy with Bearer API key, got %d %s", w4.Code, w4.Body.String())
+	}
+}
+
+func TestMVCAuthIntegration_PasskeyAndOAuth2SSOSessionBridge(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "mvc-passkey-sso")
+	cfg.Set("APP_ENV", "test")
+	cfg.Set("APP_SECRET", "mvc-passkey-sso-secret-key-32-bytes!!")
+	cfg.Set("WEBAUTHN_RP_ID", "localhost")
+	cfg.Set("WEBAUTHN_ALLOWED_ORIGINS", "http://localhost:8080")
+
+	app, err := New(Options{
+		Config:  cfg,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer func() { _ = app.Shutdown(t.Context()) }()
+
+	app.Router.Use(app.AuthMiddleware(true, "/login"))
+	app.Router.Get("/csrf", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(security.CSRFTokenFromContext(r.Context())))
+	})
+	app.Router.Post("/passkeys/login", func(w http.ResponseWriter, r *http.Request) {
+		var body json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		res, err := app.LoginWithPasskey(w, r, body, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"account_id": res.Principal.AccountID,
+			"assurance":  res.Principal.Assurance,
+			"method":     res.Principal.Method,
+		})
+	})
+
+	reg, err := app.RegisterAccount(t.Context(), auth.RegisterInput{
+		Email:      "passkey-user@rawgo.local",
+		Password:   "FallbackPass!2026",
+		AutoVerify: true,
+	})
+	if err != nil {
+		t.Fatalf("RegisterAccount: %v", err)
+	}
+
+	regOpts, err := app.Auth.BeginPasskeyRegistration(t.Context(), reg.Account.ID, auth.PasskeyRegistrationOptions{Promotion: true})
+	if err != nil {
+		t.Fatalf("BeginPasskeyRegistration: %v", err)
+	}
+	ecPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	xb := make([]byte, 32)
+	yb := make([]byte, 32)
+	ecPriv.PublicKey.X.FillBytes(xb)
+	ecPriv.PublicKey.Y.FillBytes(yb)
+	cosePub, _ := auth.EncodeCBOR(map[int64]any{1: int64(2), 3: auth.COSEAlgES256, -1: int64(1), -2: xb, -3: yb})
+
+	var regAD bytes.Buffer
+	rpHash := sha256.Sum256([]byte("localhost"))
+	regAD.Write(rpHash[:])
+	regAD.WriteByte(auth.AuthDataFlagUP | auth.AuthDataFlagUV | auth.AuthDataFlagAT)
+	_ = binary.Write(&regAD, binary.BigEndian, uint32(1))
+	regAD.Write(make([]byte, 16))
+	credID := []byte("mvc-passkey-01")
+	_ = binary.Write(&regAD, binary.BigEndian, uint16(len(credID)))
+	regAD.Write(credID)
+	regAD.Write(cosePub)
+
+	attObj, _ := auth.EncodeCBOR(map[string]any{"fmt": "none", "authData": regAD.Bytes(), "attStmt": map[string]any{}})
+	regCD, _ := json.Marshal(map[string]any{"type": "webauthn.create", "challenge": regOpts.Challenge, "origin": "http://localhost:8080"})
+	credB64 := base64.RawURLEncoding.EncodeToString(credID)
+	regJSON, _ := json.Marshal(map[string]any{
+		"id":    credB64,
+		"rawId": credB64,
+		"type":  "public-key",
+		"response": map[string]any{
+			"clientDataJSON":    base64.RawURLEncoding.EncodeToString(regCD),
+			"attestationObject": base64.RawURLEncoding.EncodeToString(attObj),
+		},
+	})
+	if _, err := app.Auth.FinishPasskeyRegistration(t.Context(), reg.Account.ID, regJSON, "MacBook Touch ID"); err != nil {
+		t.Fatalf("FinishPasskeyRegistration: %v", err)
+	}
+
+	loginOpts, err := app.Auth.BeginPasskeyLogin(t.Context(), auth.PasskeyLoginOptions{})
+	if err != nil {
+		t.Fatalf("BeginPasskeyLogin: %v", err)
+	}
+	var loginAD bytes.Buffer
+	loginAD.Write(rpHash[:])
+	loginAD.WriteByte(auth.AuthDataFlagUP | auth.AuthDataFlagUV)
+	_ = binary.Write(&loginAD, binary.BigEndian, uint32(2))
+
+	loginCD, _ := json.Marshal(map[string]any{"type": "webauthn.get", "challenge": loginOpts.Challenge, "origin": "http://localhost:8080"})
+	cdHash := sha256.Sum256(loginCD)
+	signed := append(bytes.Clone(loginAD.Bytes()), cdHash[:]...)
+	sigSum := sha256.Sum256(signed)
+	sig, _ := ecdsa.SignASN1(rand.Reader, ecPriv, sigSum[:])
+	assertJSON, _ := json.Marshal(map[string]any{
+		"id":    credB64,
+		"rawId": credB64,
+		"type":  "public-key",
+		"response": map[string]any{
+			"clientDataJSON":    base64.RawURLEncoding.EncodeToString(loginCD),
+			"authenticatorData": base64.RawURLEncoding.EncodeToString(loginAD.Bytes()),
+			"signature":         base64.RawURLEncoding.EncodeToString(sig),
+		},
+	})
+
+	wCSRF := httptest.NewRecorder()
+	app.Router.ServeHTTP(wCSRF, httptest.NewRequest(http.MethodGet, "/csrf", nil))
+	csrf := wCSRF.Body.String()
+
+	reqLogin := httptest.NewRequest(http.MethodPost, "/passkeys/login", bytes.NewReader(assertJSON))
+	reqLogin.Header.Set("Content-Type", "application/json")
+	reqLogin.Header.Set("X-CSRF-Token", csrf)
+	for _, ck := range wCSRF.Result().Cookies() {
+		reqLogin.AddCookie(ck)
+	}
+	wLogin := httptest.NewRecorder()
+	app.Router.ServeHTTP(wLogin, reqLogin)
+	if wLogin.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on MVC passkey login, got %d %s", wLogin.Code, wLogin.Body.String())
+	}
+	var loginOut map[string]any
+	_ = json.Unmarshal(wLogin.Body.Bytes(), &loginOut)
+	if loginOut["assurance"] != "aal2" || loginOut["method"] != "passkey" {
+		t.Fatalf("unexpected MVC passkey session payload: %+v", loginOut)
 	}
 }
