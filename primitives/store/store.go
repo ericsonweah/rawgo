@@ -229,10 +229,15 @@ type DB struct {
 	modelEventHub     *ModelEventHub
 	liveQueryHub      *LiveQueryHub
 	modelEvaluators   map[string]liveQueryEvaluatorFunc
-	nodeID            string
-	replicationTerm   uint64
-	walReplicationHub *WALReplicationHub
-	peerWatermarks    map[string]uint64
+	nodeID             string
+	replicationTerm    uint64
+	fencingToken       uint64
+	rejectStaleFencing bool
+	readOnlyReplica    bool
+	writeConcern       WriteConcern
+	quorumCommitter    WALQuorumCommitFunc
+	walReplicationHub  *WALReplicationHub
+	peerWatermarks     map[string]uint64
 }
 
 // ModelEvents returns the realtime Eloquent ModelEventHub for subscribing to
@@ -571,6 +576,9 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 		if db.closed {
 			return ErrClosed
 		}
+		if db.readOnlyReplica {
+			return ErrReadOnlyReplica
+		}
 
 		staged := make(map[string]*tableData, len(db.tables))
 		for k, v := range db.tables {
@@ -595,6 +603,10 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 		if len(tx.dirty) == 0 {
 			commitHooks = tx.afterCommit
 			return nil
+		}
+		if db.readOnlyReplica {
+			rollbackHooks = tx.afterRollback
+			return ErrReadOnlyReplica
 		}
 
 		if db.faultHook != nil {
@@ -622,6 +634,26 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 			Tables:      changedTables,
 			Checksum:    checksum,
 		}
+		candidateRepFrame := db.buildWALReplicationFrameLocked(frame)
+		concern := db.writeConcern
+		quorumFn := db.quorumCommitter
+		if (concern == WriteConcernMajority || concern == WriteConcernAll) && quorumFn != nil {
+			db.mu.Unlock()
+			qErr := quorumFn(ctx, *candidateRepFrame, concern)
+			db.mu.Lock()
+			if qErr != nil {
+				rollbackHooks = tx.afterRollback
+				return qErr
+			}
+			if db.closed {
+				rollbackHooks = tx.afterRollback
+				return ErrClosed
+			}
+			if db.readOnlyReplica {
+				rollbackHooks = tx.afterRollback
+				return ErrReadOnlyReplica
+			}
+		}
 		line, err := json.Marshal(frame)
 		if err != nil {
 			rollbackHooks = tx.afterRollback
@@ -642,7 +674,7 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 		db.tables = staged
 		committedTxID = nextTxID
 		commitHooks = tx.afterCommit
-		repFrame = db.buildWALReplicationFrameLocked(frame)
+		repFrame = candidateRepFrame
 
 		if db.faultHook != nil {
 			if err := db.faultHook("pre_checkpoint"); err != nil {

@@ -3,6 +3,7 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -340,3 +341,215 @@ func TestMultiNodeClusterMeshUDPGossipHeartbeatAndTCPWALModelEventReplication(t 
 		t.Fatalf("expected NodeA to mark node-d as 'left' after UDP CLUSTER.LEAVE, got %+v", nodeA.Cluster.Peers())
 	}
 }
+
+func TestClusterConsensusLeaderElectionQuorumWritesFailoverAndSplitBrainFencing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	const clusterID = "rawgo-consensus-mesh-v1"
+	const sharedSecret = "consensus-hmac-secret-2026"
+
+	// 1. Start a 3-node cluster (NodeA, NodeB, NodeC) on unified ports and form the mesh.
+	nodeA, addrA := newClusterTestNode(t, ctx, "node-a", clusterID, sharedSecret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeA.Shutdown(shCtx)
+	}()
+
+	nodeB, addrB := newClusterTestNode(t, ctx, "node-b", clusterID, sharedSecret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeB.Shutdown(shCtx)
+	}()
+
+	nodeC, addrC := newClusterTestNode(t, ctx, "node-c", clusterID, sharedSecret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeC.Shutdown(shCtx)
+	}()
+
+	if err := nodeB.Cluster.Join(ctx, addrA); err != nil {
+		t.Fatalf("nodeB.Join(addrA) failed: %v", err)
+	}
+	if err := nodeC.Cluster.Join(ctx, addrB); err != nil {
+		t.Fatalf("nodeC.Join(addrB) failed: %v", err)
+	}
+	if err := nodeA.Cluster.Join(ctx, addrC); err != nil {
+		t.Fatalf("nodeA.Join(addrC) failed: %v", err)
+	}
+
+	// Enable Raft-lite consensus & majority write concern on all 3 nodes.
+	for _, n := range []*App{nodeA, nodeB, nodeC} {
+		n.Cluster.SetRole("replica")
+		n.Cluster.EnableConsensus(true)
+		n.Cluster.SetWriteConcern(store.WriteConcernMajority)
+	}
+
+	// 2. Elect NodeA as initial cluster primary (Term 2, FencingToken >= 200).
+	won, err := nodeA.Cluster.StartElection(ctx)
+	if err != nil || !won {
+		t.Fatalf("expected NodeA to win initial leader election, got won=%v err=%v", won, err)
+	}
+	if nodeA.Cluster.Role() != "primary" || nodeA.Cluster.LeaderID() != "node-a" {
+		t.Fatalf("expected NodeA role=primary leader=node-a, got status=%+v", nodeA.Cluster.Status())
+	}
+	initialTerm := nodeA.Cluster.Term()
+	initialToken := nodeA.Cluster.FencingToken()
+	if initialTerm < 2 || initialToken < 200 {
+		t.Fatalf("expected NodeA Term>=2 and FencingToken>=200, got term=%d token=%d", initialTerm, initialToken)
+	}
+
+	// Verify NodeB and NodeC recognize NodeA as leader and enforce read-only replica fencing!
+	for _, rep := range []*App{nodeB, nodeC} {
+		if rep.Cluster.Role() != "replica" || rep.Cluster.LeaderID() != "node-a" || !rep.DB.IsReadOnlyReplica() {
+			t.Fatalf("expected %s to be read-only replica following node-a, got status=%+v", rep.Cluster.NodeID(), rep.Cluster.Status())
+		}
+		blockedWrite := clusterTenantAccount{
+			ID:        "blocked-" + rep.Cluster.NodeID(),
+			Name:      "Replica Direct Write",
+			Tier:      "starter",
+			Region:    "us-east",
+			SecretKey: "sk_blocked",
+		}
+		if wErr := Model[clusterTenantAccount](rep).Create(ctx, &blockedWrite); !errors.Is(wErr, store.ErrReadOnlyReplica) {
+			t.Fatalf("expected direct write on replica %s to fail with ErrReadOnlyReplica, got %v", rep.Cluster.NodeID(), wErr)
+		}
+	}
+
+	// 3. Execute synchronous WriteConcernMajority write on primary NodeA -> replicated synchronously to NodeB & NodeC!
+	acc1 := clusterTenantAccount{
+		ID:        "cons-1",
+		Name:      "Sovereign Quorum Corp",
+		Tier:      "enterprise",
+		Region:    "eu-central",
+		SecretKey: "sk_quorum_1",
+	}
+	if err := Model[clusterTenantAccount](nodeA).Create(ctx, &acc1); err != nil {
+		t.Fatalf("Create acc1 with WriteConcernMajority on NodeA failed: %v", err)
+	}
+	if nodeA.Cluster.Status().Metrics.QuorumCommits == 0 {
+		t.Fatalf("expected NodeA QuorumCommits > 0, got %+v", nodeA.Cluster.Status().Metrics)
+	}
+	for _, n := range []*App{nodeA, nodeB, nodeC} {
+		got, findErr := Model[clusterTenantAccount](n).Find(ctx, "cons-1")
+		if findErr != nil || got.Name != "Sovereign Quorum Corp" {
+			t.Fatalf("expected cons-1 present on %s immediately after majority commit, got %+v (err=%v)", n.Cluster.NodeID(), got, findErr)
+		}
+	}
+
+	// 4. Simulate Split-Brain Partition: isolate primary NodeA from {NodeB, NodeC}.
+	// Verify that a write on isolated NodeA (1-of-3 minority partition) fails WriteConcernMajority and rolls back!
+	nodeA.Cluster.IsolatePeers("node-b", "node-c", addrB, addrC)
+	nodeB.Cluster.IsolatePeers("node-a", addrA)
+	nodeC.Cluster.IsolatePeers("node-a", addrA)
+
+	accMinority := clusterTenantAccount{
+		ID:        "cons-minority-fail",
+		Name:      "Partitioned Split-Brain Write",
+		Tier:      "enterprise",
+		Region:    "us-west",
+		SecretKey: "sk_split_brain",
+	}
+	if err := Model[clusterTenantAccount](nodeA).Create(ctx, &accMinority); !errors.Is(err, store.ErrWriteQuorumFailed) {
+		t.Fatalf("expected minority partition write on isolated NodeA to fail with ErrWriteQuorumFailed, got %v", err)
+	}
+	if _, findErr := Model[clusterTenantAccount](nodeA).Find(ctx, "cons-minority-fail"); !errors.Is(findErr, store.ErrNotFound) {
+		t.Fatalf("expected cons-minority-fail to be rolled back on NodeA, got err=%v", findErr)
+	}
+	if nodeA.Cluster.Status().Metrics.QuorumFailures == 0 {
+		t.Fatalf("expected NodeA QuorumFailures > 0 after minority write rejection, got %+v", nodeA.Cluster.Status().Metrics)
+	}
+
+	// 5. Automatic Read-Replica Promotion in the {NodeB, NodeC} majority partition!
+	nodeB.Cluster.SetTimeouts(35*time.Millisecond, 70*time.Millisecond, 140*time.Millisecond)
+	nodeB.Cluster.SetElectionTimeout(90 * time.Millisecond)
+	nodeC.Cluster.SetTimeouts(35*time.Millisecond, 70*time.Millisecond, 140*time.Millisecond)
+	nodeC.Cluster.SetElectionTimeout(140 * time.Millisecond)
+
+	nodeB.Cluster.StartHeartbeatLoop(ctx, 35*time.Millisecond)
+	defer nodeB.Cluster.StopHeartbeatLoop()
+	nodeC.Cluster.StartHeartbeatLoop(ctx, 35*time.Millisecond)
+	defer nodeC.Cluster.StopHeartbeatLoop()
+
+	var newPrimary *App
+	var remainingReplica *App
+	promoteDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(promoteDeadline) {
+		if nodeB.Cluster.Role() == "primary" {
+			newPrimary = nodeB
+			remainingReplica = nodeC
+			break
+		}
+		if nodeC.Cluster.Role() == "primary" {
+			newPrimary = nodeC
+			remainingReplica = nodeB
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if newPrimary == nil {
+		t.Fatalf("expected automatic replica promotion in {NodeB, NodeC} majority partition; statusB=%+v statusC=%+v",
+			nodeB.Cluster.Status(), nodeC.Cluster.Status())
+	}
+	if newPrimary.Cluster.Term() <= initialTerm || newPrimary.Cluster.FencingToken() <= initialToken {
+		t.Fatalf("expected promoted primary %s to advance Term (>%d) and FencingToken (>%d), got term=%d token=%d",
+			newPrimary.Cluster.NodeID(), initialTerm, initialToken, newPrimary.Cluster.Term(), newPrimary.Cluster.FencingToken())
+	}
+
+	// Write acc2 ("cons-2") on the newly promoted primary (2-of-3 majority quorum between NodeB & NodeC).
+	acc2 := clusterTenantAccount{
+		ID:        "cons-2",
+		Name:      "Failover Promoted Primary Corp",
+		Tier:      "enterprise",
+		Region:    "ap-northeast",
+		SecretKey: "sk_failover_2",
+	}
+	if err := Model[clusterTenantAccount](newPrimary).Create(ctx, &acc2); err != nil {
+		t.Fatalf("Create acc2 on promoted primary %s failed: %v", newPrimary.Cluster.NodeID(), err)
+	}
+	if got2, err := Model[clusterTenantAccount](remainingReplica).Find(ctx, "cons-2"); err != nil || got2.Name != "Failover Promoted Primary Corp" {
+		t.Fatalf("expected cons-2 replicated to remaining replica %s, got %+v (err=%v)", remainingReplica.Cluster.NodeID(), got2, err)
+	}
+
+	// 6. Heal Partition & Verify Split-Brain Fencing Token Rejection + Deposed Primary Step-Down!
+	nodeA.Cluster.HealPartitions()
+	nodeB.Cluster.HealPartitions()
+	nodeC.Cluster.HealPartitions()
+
+	// Before NodeA receives a heartbeat, suppose deposed NodeA (still at Term=initialTerm, FencingToken=initialToken)
+	// attempts a write or pushes a stale WAL frame to the cluster:
+	// The replicas reject NodeA's stale FencingToken, and NodeA immediately steps down to "replica"!
+	staleAttempt := clusterTenantAccount{
+		ID:        "cons-stale-leader",
+		Name:      "Deposed Leader Attempt",
+		Tier:      "starter",
+		Region:    "us-east",
+		SecretKey: "sk_stale",
+	}
+	err = Model[clusterTenantAccount](nodeA).Create(ctx, &staleAttempt)
+	if !errors.Is(err, store.ErrStaleFencingToken) && !errors.Is(err, store.ErrReadOnlyReplica) {
+		t.Fatalf("expected deposed primary NodeA write to be fenced with ErrStaleFencingToken or ErrReadOnlyReplica, got %v", err)
+	}
+	if nodeA.Cluster.Role() != "replica" || !nodeA.DB.IsReadOnlyReplica() {
+		t.Fatalf("expected deposed NodeA to automatically step down to fenced read-only replica, got status=%+v", nodeA.Cluster.Status())
+	}
+	if nodeA.Cluster.Term() < newPrimary.Cluster.Term() || nodeA.Cluster.FencingToken() < newPrimary.Cluster.FencingToken() {
+		t.Fatalf("expected deposed NodeA to adopt new Term (%d) and FencingToken (%d), got term=%d token=%d",
+			newPrimary.Cluster.Term(), newPrimary.Cluster.FencingToken(), nodeA.Cluster.Term(), nodeA.Cluster.FencingToken())
+	}
+
+	// Sync deposed NodeA with the new primary and verify full 3-node convergence on {cons-1, cons-2}!
+	if err := nodeA.Cluster.SyncFromPeerTCP(ctx, newPrimary.Cluster.LocalAddr()); err != nil {
+		t.Fatalf("nodeA.SyncFromPeerTCP(newPrimary) failed: %v", err)
+	}
+	for _, n := range []*App{nodeA, nodeB, nodeC} {
+		all, gErr := Model[clusterTenantAccount](n).OrderBy("id", false).Get(ctx)
+		if gErr != nil || len(all) != 2 || all[0].ID != "cons-1" || all[1].ID != "cons-2" {
+			t.Fatalf("expected node %s to converge on [cons-1, cons-2], got %+v (err=%v)", n.Cluster.NodeID(), all, gErr)
+		}
+	}
+}
+

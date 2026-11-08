@@ -22,17 +22,21 @@ import (
 
 // ClusterConfig configures a node's participation in the RawGo Multi-Node Cluster Mesh.
 type ClusterConfig struct {
-	ClusterID         string            `json:"cluster_id"`
-	NodeID            string            `json:"node_id"`
-	Addr              string            `json:"addr"`
-	Role              string            `json:"role"` // "peer", "primary", "replica"
-	Term              uint64            `json:"term"`
-	SharedSecret      string            `json:"-"`
-	SeedAddrs         []string          `json:"seed_addrs,omitempty"`
-	HeartbeatInterval time.Duration     `json:"heartbeat_interval"`
-	SuspectTimeout    time.Duration     `json:"suspect_timeout"`
-	DeadTimeout       time.Duration     `json:"dead_timeout"`
-	Metadata          map[string]string `json:"metadata,omitempty"`
+	ClusterID         string             `json:"cluster_id"`
+	NodeID            string             `json:"node_id"`
+	Addr              string             `json:"addr"`
+	Role              string             `json:"role"` // "peer", "primary", "candidate", "replica"
+	Term              uint64             `json:"term"`
+	FencingToken      uint64             `json:"fencing_token"`
+	ConsensusEnabled  bool               `json:"consensus_enabled"`
+	WriteConcern      store.WriteConcern `json:"write_concern,omitempty"`
+	SharedSecret      string             `json:"-"`
+	SeedAddrs         []string           `json:"seed_addrs,omitempty"`
+	HeartbeatInterval time.Duration      `json:"heartbeat_interval"`
+	SuspectTimeout    time.Duration      `json:"suspect_timeout"`
+	DeadTimeout       time.Duration      `json:"dead_timeout"`
+	ElectionTimeout   time.Duration      `json:"election_timeout,omitempty"`
+	Metadata          map[string]string  `json:"metadata,omitempty"`
 }
 
 // ClusterPeerInfo describes a peer node discovered in the cluster mesh.
@@ -43,6 +47,7 @@ type ClusterPeerInfo struct {
 	Role           string            `json:"role"`
 	Status         string            `json:"status"` // "alive", "suspect", "dead", "left"
 	Term           uint64            `json:"term"`
+	FencingToken   uint64            `json:"fencing_token,omitempty"`
 	LastTxID       uint64            `json:"last_tx_id"`
 	ReplicatedTxID uint64            `json:"replicated_tx_id"`
 	JoinedAt       time.Time         `json:"joined_at"`
@@ -52,20 +57,48 @@ type ClusterPeerInfo struct {
 
 // ClusterBeacon is the UDP Envelope v1 heartbeat & gossip discovery payload exchanged between nodes.
 type ClusterBeacon struct {
-	ClusterID  string            `json:"cluster_id"`
-	NodeID     string            `json:"node_id"`
-	Addr       string            `json:"addr"`
-	Role       string            `json:"role"`
-	Term       uint64            `json:"term"`
-	LastTxID   uint64            `json:"last_tx_id"`
-	JoinedAt   time.Time         `json:"joined_at"`
-	SentAt     time.Time         `json:"sent_at"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
-	KnownPeers []ClusterPeerInfo `json:"known_peers,omitempty"`
-	Signature  string            `json:"signature,omitempty"`
+	ClusterID    string            `json:"cluster_id"`
+	NodeID       string            `json:"node_id"`
+	Addr         string            `json:"addr"`
+	Role         string            `json:"role"`
+	Term         uint64            `json:"term"`
+	FencingToken uint64            `json:"fencing_token,omitempty"`
+	LeaderID     string            `json:"leader_id,omitempty"`
+	LeaderAddr   string            `json:"leader_addr,omitempty"`
+	LastTxID     uint64            `json:"last_tx_id"`
+	JoinedAt     time.Time         `json:"joined_at"`
+	SentAt       time.Time         `json:"sent_at"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
+	KnownPeers   []ClusterPeerInfo `json:"known_peers,omitempty"`
+	Signature    string            `json:"signature,omitempty"`
 }
 
-// ClusterMetricsSnapshot reports operational counters for UDP discovery/heartbeats and TCP WAL replication.
+// ClusterVoteRequest is exchanged over UDP/TCP Envelope v1 (`CLUSTER.VOTE.REQUEST`) during Raft-lite leader elections.
+type ClusterVoteRequest struct {
+	ClusterID     string `json:"cluster_id"`
+	CandidateID   string `json:"candidate_id"`
+	CandidateAddr string `json:"candidate_addr"`
+	Term          uint64 `json:"term"`
+	FencingToken  uint64 `json:"fencing_token"`
+	LastTxID      uint64 `json:"last_tx_id"`
+	Signature     string `json:"signature,omitempty"`
+}
+
+// ClusterVoteResponse is returned by a voting peer in response to a ClusterVoteRequest.
+type ClusterVoteResponse struct {
+	ClusterID    string `json:"cluster_id"`
+	VoterID      string `json:"voter_id"`
+	Term         uint64 `json:"term"`
+	FencingToken uint64 `json:"fencing_token"`
+	VoteGranted  bool   `json:"vote_granted"`
+	Reason       string `json:"reason,omitempty"`
+	LeaderID     string `json:"leader_id,omitempty"`
+	LeaderAddr   string `json:"leader_addr,omitempty"`
+	LastTxID     uint64 `json:"last_tx_id"`
+	Signature    string `json:"signature,omitempty"`
+}
+
+// ClusterMetricsSnapshot reports operational counters for UDP discovery/heartbeats, consensus, and TCP WAL replication.
 type ClusterMetricsSnapshot struct {
 	HeartbeatsSent      uint64 `json:"heartbeats_sent"`
 	HeartbeatsReceived  uint64 `json:"heartbeats_received"`
@@ -77,19 +110,34 @@ type ClusterMetricsSnapshot struct {
 	ModelEventsApplied  uint64 `json:"model_events_applied"`
 	SnapshotsExported   uint64 `json:"snapshots_exported"`
 	SnapshotsApplied    uint64 `json:"snapshots_applied"`
+	ElectionsStarted    uint64 `json:"elections_started"`
+	ElectionsWon        uint64 `json:"elections_won"`
+	VotesGranted        uint64 `json:"votes_granted"`
+	VotesRejected       uint64 `json:"votes_rejected"`
+	QuorumCommits       uint64 `json:"quorum_commits"`
+	QuorumFailures      uint64 `json:"quorum_failures"`
+	FencingRejections   uint64 `json:"fencing_rejections"`
+	StepDowns           uint64 `json:"step_downs"`
 }
 
 // ClusterStatus summarizes the local node and its view of the multi-node cluster mesh.
 type ClusterStatus struct {
-	ClusterID      string                 `json:"cluster_id"`
-	NodeID         string                 `json:"node_id"`
-	Addr           string                 `json:"addr"`
-	Role           string                 `json:"role"`
-	Term           uint64                 `json:"term"`
-	LastTxID       uint64                 `json:"last_tx_id"`
-	PeerWatermarks map[string]uint64      `json:"peer_watermarks"`
-	Peers          []ClusterPeerInfo      `json:"peers"`
-	Metrics        ClusterMetricsSnapshot `json:"metrics"`
+	ClusterID        string                 `json:"cluster_id"`
+	NodeID           string                 `json:"node_id"`
+	Addr             string                 `json:"addr"`
+	Role             string                 `json:"role"`
+	Term             uint64                 `json:"term"`
+	FencingToken     uint64                 `json:"fencing_token"`
+	LeaderID         string                 `json:"leader_id,omitempty"`
+	LeaderAddr       string                 `json:"leader_addr,omitempty"`
+	VotedFor         string                 `json:"voted_for,omitempty"`
+	ConsensusEnabled bool                   `json:"consensus_enabled"`
+	WriteConcern     store.WriteConcern     `json:"write_concern"`
+	ReadOnlyReplica  bool                   `json:"read_only_replica"`
+	LastTxID         uint64                 `json:"last_tx_id"`
+	PeerWatermarks   map[string]uint64      `json:"peer_watermarks"`
+	Peers            []ClusterPeerInfo      `json:"peers"`
+	Metrics          ClusterMetricsSnapshot `json:"metrics"`
 }
 
 type clusterTCPSubscriber struct {
@@ -98,14 +146,20 @@ type clusterTCPSubscriber struct {
 	conn   *rawunified.TCPConn
 }
 
-// ClusterMesh coordinates UDP Envelope v1 peer discovery/heartbeats and TCP Envelope v1
-// streaming WAL & ModelEvent replication on the shared unified server port.
+// ClusterMesh coordinates UDP Envelope v1 peer discovery/heartbeats, term-based Raft-lite leader election,
+// split-brain fencing, and TCP Envelope v1 streaming WAL & ModelEvent replication on the shared unified server port.
 type ClusterMesh struct {
-	app      *App
-	mu       sync.RWMutex
-	cfg      ClusterConfig
-	joinedAt time.Time
-	peers    map[string]*ClusterPeerInfo // keyed by NodeID
+	app               *App
+	mu                sync.RWMutex
+	electionMu        sync.Mutex
+	cfg               ClusterConfig
+	joinedAt          time.Time
+	leaderID          string
+	leaderAddr        string
+	votedFor          string
+	lastLeaderContact time.Time
+	isolatedPeers     map[string]bool             // keyed by NodeID or Addr (for split-brain / partition control)
+	peers             map[string]*ClusterPeerInfo // keyed by NodeID
 
 	tcpSubMu       sync.RWMutex
 	tcpSubscribers map[uint64]*clusterTCPSubscriber // keyed by TCPConn.ID()
@@ -130,6 +184,14 @@ type ClusterMesh struct {
 	modelEventsApplied  atomic.Uint64
 	snapshotsExported   atomic.Uint64
 	snapshotsApplied    atomic.Uint64
+	electionsStarted    atomic.Uint64
+	electionsWon        atomic.Uint64
+	votesGranted        atomic.Uint64
+	votesRejected       atomic.Uint64
+	quorumCommits       atomic.Uint64
+	quorumFailures      atomic.Uint64
+	fencingRejections   atomic.Uint64
+	stepDowns           atomic.Uint64
 }
 
 func newClusterNodeID() string {
@@ -152,6 +214,12 @@ func NewClusterMesh(app *App, cfg ClusterConfig) *ClusterMesh {
 	if cfg.Term == 0 {
 		cfg.Term = 1
 	}
+	if cfg.FencingToken == 0 {
+		cfg.FencingToken = cfg.Term * 100
+	}
+	if cfg.WriteConcern == "" {
+		cfg.WriteConcern = store.WriteConcernLocal
+	}
 	if cfg.HeartbeatInterval <= 0 {
 		cfg.HeartbeatInterval = 2 * time.Second
 	}
@@ -161,22 +229,39 @@ func NewClusterMesh(app *App, cfg ClusterConfig) *ClusterMesh {
 	if cfg.DeadTimeout <= 0 {
 		cfg.DeadTimeout = 6 * cfg.HeartbeatInterval
 	}
+	if cfg.ElectionTimeout <= 0 {
+		cfg.ElectionTimeout = 2 * cfg.SuspectTimeout
+	}
 	if cfg.Metadata == nil {
 		cfg.Metadata = make(map[string]string)
 	}
 
+	now := time.Now().UTC()
 	cm := &ClusterMesh{
-		app:            app,
-		cfg:            cfg,
-		joinedAt:       time.Now().UTC(),
-		peers:          make(map[string]*ClusterPeerInfo),
-		tcpSubscribers: make(map[uint64]*clusterTCPSubscriber),
-		tcpClients:     make(map[string]*rawunified.TCPClient),
+		app:               app,
+		cfg:               cfg,
+		joinedAt:          now,
+		lastLeaderContact: now,
+		isolatedPeers:     make(map[string]bool),
+		peers:             make(map[string]*ClusterPeerInfo),
+		tcpSubscribers:    make(map[uint64]*clusterTCPSubscriber),
+		tcpClients:        make(map[string]*rawunified.TCPClient),
+	}
+	if cfg.Role == "primary" {
+		cm.leaderID = cfg.NodeID
+		cm.leaderAddr = cfg.Addr
 	}
 
 	if app != nil && app.DB != nil {
 		app.DB.SetNodeID(cfg.NodeID)
 		app.DB.SetReplicationTerm(cfg.Term)
+		app.DB.SetFencingToken(cfg.FencingToken)
+		app.DB.SetWriteConcern(cfg.WriteConcern)
+		app.DB.SetQuorumCommitter(cm.replicateQuorumWALFrame)
+		if cfg.ConsensusEnabled {
+			app.DB.SetRejectStaleFencing(true)
+			app.DB.SetReadOnlyReplica(cfg.Role == "replica" || cfg.Role == "candidate")
+		}
 
 		_, cm.walUnsub = app.DB.WALReplication().Subscribe(func(ctx context.Context, frame store.WALReplicationFrame) {
 			cm.broadcastLocalWALFrame(ctx, frame)
@@ -209,6 +294,8 @@ func (app *App) configureClusterIntegration() error {
 	nodeID := app.Config.String("CLUSTER_NODE_ID", "")
 	role := app.Config.String("CLUSTER_ROLE", "peer")
 	secret := app.Config.String("CLUSTER_SECRET", "")
+	consensusEnabled, _ := app.Config.Bool("CLUSTER_CONSENSUS", false)
+	writeConcern := store.WriteConcern(strings.TrimSpace(app.Config.String("CLUSTER_WRITE_CONCERN", "local")))
 	seedsRaw := app.Config.String("CLUSTER_SEEDS", "")
 	var seeds []string
 	for _, s := range strings.Split(seedsRaw, ",") {
@@ -218,11 +305,13 @@ func (app *App) configureClusterIntegration() error {
 	}
 
 	app.Cluster = NewClusterMesh(app, ClusterConfig{
-		ClusterID:    clusterID,
-		NodeID:       nodeID,
-		Role:         role,
-		SharedSecret: secret,
-		SeedAddrs:    seeds,
+		ClusterID:        clusterID,
+		NodeID:           nodeID,
+		Role:             role,
+		ConsensusEnabled: consensusEnabled,
+		WriteConcern:     writeConcern,
+		SharedSecret:     secret,
+		SeedAddrs:        seeds,
 	})
 
 	app.Router.Get("/api/cluster/status", func(w http.ResponseWriter, r *http.Request) {
@@ -244,11 +333,57 @@ func (app *App) configureClusterIntegration() error {
 		_ = rawunified.JSON(w, http.StatusOK, app.Cluster.Status())
 	})
 
+	app.Router.Post("/api/cluster/elect", func(w http.ResponseWriter, r *http.Request) {
+		won, err := app.Cluster.StartElection(r.Context())
+		status := http.StatusOK
+		if err != nil || !won {
+			status = http.StatusConflict
+		}
+		_ = rawunified.JSON(w, status, map[string]any{
+			"won":    won,
+			"error":  errString(err),
+			"status": app.Cluster.Status(),
+		})
+	})
+
+	app.Router.Post("/api/cluster/stepdown", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Term         uint64 `json:"term"`
+			FencingToken uint64 `json:"fencing_token"`
+			LeaderID     string `json:"leader_id"`
+			LeaderAddr   string `json:"leader_addr"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Term == 0 {
+			req.Term = app.Cluster.Term()
+		}
+		if req.FencingToken == 0 {
+			req.FencingToken = app.Cluster.FencingToken()
+		}
+		app.Cluster.StepDown(req.Term, req.FencingToken, req.LeaderID, req.LeaderAddr)
+		_ = rawunified.JSON(w, http.StatusOK, app.Cluster.Status())
+	})
+
 	app.RegisterOperation("cluster.status", func(ctx context.Context, a *App, input map[string]any) (any, error) {
 		return a.Cluster.Status(), nil
 	})
 
+	app.RegisterOperation("cluster.elect", func(ctx context.Context, a *App, input map[string]any) (any, error) {
+		won, err := a.Cluster.StartElection(ctx)
+		return map[string]any{
+			"won":    won,
+			"status": a.Cluster.Status(),
+		}, err
+	})
+
 	return nil
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // NodeID returns the local cluster node identifier.
@@ -288,14 +423,194 @@ func (cm *ClusterMesh) Role() string {
 	return cm.cfg.Role
 }
 
-// SetRole updates the local node's cluster role ("peer", "primary", or "replica").
+// SetRole updates the local node's cluster role ("peer", "primary", "candidate", or "replica").
 func (cm *ClusterMesh) SetRole(role string) {
 	if cm == nil {
 		return
 	}
+	clean := strings.TrimSpace(role)
+	addr := cm.LocalAddr()
 	cm.mu.Lock()
-	cm.cfg.Role = strings.TrimSpace(role)
+	cm.cfg.Role = clean
+	consensus := cm.cfg.ConsensusEnabled
+	if clean == "primary" {
+		cm.leaderID = cm.cfg.NodeID
+		if addr != "" {
+			cm.leaderAddr = addr
+		}
+		cm.lastLeaderContact = time.Now().UTC()
+	}
 	cm.mu.Unlock()
+	if consensus && cm.app != nil && cm.app.DB != nil {
+		cm.app.DB.SetReadOnlyReplica(clean == "replica" || clean == "candidate")
+	}
+}
+
+// Term returns the current cluster leadership/epoch term on this node.
+func (cm *ClusterMesh) Term() uint64 {
+	if cm == nil {
+		return 0
+	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.cfg.Term
+}
+
+// FencingToken returns the current monotonic split-brain fencing token on this node.
+func (cm *ClusterMesh) FencingToken() uint64 {
+	if cm == nil {
+		return 0
+	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.cfg.FencingToken
+}
+
+// LeaderID returns the NodeID of the currently recognized cluster primary/leader.
+func (cm *ClusterMesh) LeaderID() string {
+	if cm == nil {
+		return ""
+	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.leaderID
+}
+
+// LeaderAddr returns the unified address of the currently recognized cluster primary/leader.
+func (cm *ClusterMesh) LeaderAddr() string {
+	if cm == nil {
+		return ""
+	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.leaderAddr
+}
+
+// EnableConsensus enables or disables Raft-lite term-based leader election, automatic read-replica
+// promotion, and strict split-brain fencing on this node.
+func (cm *ClusterMesh) EnableConsensus(enabled bool) {
+	if cm == nil {
+		return
+	}
+	addr := cm.LocalAddr()
+	cm.mu.Lock()
+	cm.cfg.ConsensusEnabled = enabled
+	role := cm.cfg.Role
+	term := cm.cfg.Term
+	token := cm.cfg.FencingToken
+	if token == 0 {
+		token = term * 100
+		cm.cfg.FencingToken = token
+	}
+	if role == "primary" {
+		cm.leaderID = cm.cfg.NodeID
+		if addr != "" {
+			cm.leaderAddr = addr
+		}
+	}
+	cm.lastLeaderContact = time.Now().UTC()
+	cm.mu.Unlock()
+
+	if cm.app != nil && cm.app.DB != nil {
+		cm.app.DB.SetReplicationTerm(term)
+		cm.app.DB.SetFencingToken(token)
+		cm.app.DB.SetRejectStaleFencing(enabled)
+		if enabled {
+			cm.app.DB.SetReadOnlyReplica(role == "replica" || role == "candidate")
+		} else {
+			cm.app.DB.SetReadOnlyReplica(false)
+		}
+	}
+}
+
+// ConsensusEnabled reports whether Raft-lite leader election and split-brain fencing are enabled.
+func (cm *ClusterMesh) ConsensusEnabled() bool {
+	if cm == nil {
+		return false
+	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.cfg.ConsensusEnabled
+}
+
+// SetWriteConcern configures the synchronous write acknowledgment level (WriteConcernLocal, WriteConcernMajority, WriteConcernAll).
+func (cm *ClusterMesh) SetWriteConcern(concern store.WriteConcern) {
+	if cm == nil {
+		return
+	}
+	if strings.TrimSpace(string(concern)) == "" {
+		concern = store.WriteConcernLocal
+	}
+	cm.mu.Lock()
+	cm.cfg.WriteConcern = concern
+	cm.mu.Unlock()
+	if cm.app != nil && cm.app.DB != nil {
+		cm.app.DB.SetWriteConcern(concern)
+		cm.app.DB.SetQuorumCommitter(cm.replicateQuorumWALFrame)
+	}
+}
+
+// WriteConcern returns the configured cluster write concern on this node.
+func (cm *ClusterMesh) WriteConcern() store.WriteConcern {
+	if cm == nil {
+		return store.WriteConcernLocal
+	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	if cm.cfg.WriteConcern == "" {
+		return store.WriteConcernLocal
+	}
+	return cm.cfg.WriteConcern
+}
+
+// IsolatePeers simulates or enforces a network partition blocking communication with the specified peer NodeIDs or Addrs.
+func (cm *ClusterMesh) IsolatePeers(peers ...string) {
+	if cm == nil {
+		return
+	}
+	cm.mu.Lock()
+	if cm.isolatedPeers == nil {
+		cm.isolatedPeers = make(map[string]bool)
+	}
+	for _, p := range peers {
+		clean := strings.TrimSpace(p)
+		if clean != "" {
+			cm.isolatedPeers[clean] = true
+		}
+	}
+	cm.mu.Unlock()
+}
+
+// HealPartitions clears all peer network partition blocks on this node.
+func (cm *ClusterMesh) HealPartitions() {
+	if cm == nil {
+		return
+	}
+	cm.mu.Lock()
+	cm.isolatedPeers = make(map[string]bool)
+	cm.mu.Unlock()
+}
+
+// IsPeerIsolated reports whether communication with nodeIDOrAddr is currently blocked by a partition.
+func (cm *ClusterMesh) IsPeerIsolated(nodeIDOrAddr string) bool {
+	if cm == nil {
+		return false
+	}
+	clean := strings.TrimSpace(nodeIDOrAddr)
+	if clean == "" {
+		return false
+	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	if cm.isolatedPeers[clean] {
+		return true
+	}
+	for _, p := range cm.peers {
+		if (p.NodeID == clean || p.Addr == clean) && (cm.isolatedPeers[p.NodeID] || cm.isolatedPeers[p.Addr]) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetSharedSecret configures the HMAC-SHA256 secret used to sign and verify UDP beacons.
@@ -323,6 +638,17 @@ func (cm *ClusterMesh) SetTimeouts(heartbeat, suspect, dead time.Duration) {
 	if dead > 0 {
 		cm.cfg.DeadTimeout = dead
 	}
+	cm.cfg.ElectionTimeout = 2 * cm.cfg.SuspectTimeout
+	cm.mu.Unlock()
+}
+
+// SetElectionTimeout configures the leader inactivity timeout before a replica initiates an election.
+func (cm *ClusterMesh) SetElectionTimeout(timeout time.Duration) {
+	if cm == nil || timeout <= 0 {
+		return
+	}
+	cm.mu.Lock()
+	cm.cfg.ElectionTimeout = timeout
 	cm.mu.Unlock()
 }
 
@@ -395,17 +721,26 @@ func (cm *ClusterMesh) BuildBeacon() ClusterBeacon {
 	}
 
 	cm.mu.RLock()
+	leaderID := cm.leaderID
+	leaderAddr := cm.leaderAddr
+	if cm.cfg.Role == "primary" {
+		leaderID = cm.cfg.NodeID
+		leaderAddr = addr
+	}
 	b := ClusterBeacon{
-		ClusterID:  cm.cfg.ClusterID,
-		NodeID:     cm.cfg.NodeID,
-		Addr:       addr,
-		Role:       cm.cfg.Role,
-		Term:       cm.cfg.Term,
-		LastTxID:   lastTxID,
-		JoinedAt:   cm.joinedAt,
-		SentAt:     time.Now().UTC(),
-		Metadata:   cloneStringMap(cm.cfg.Metadata),
-		KnownPeers: cm.snapshotPeersLocked(),
+		ClusterID:    cm.cfg.ClusterID,
+		NodeID:       cm.cfg.NodeID,
+		Addr:         addr,
+		Role:         cm.cfg.Role,
+		Term:         cm.cfg.Term,
+		FencingToken: cm.cfg.FencingToken,
+		LeaderID:     leaderID,
+		LeaderAddr:   leaderAddr,
+		LastTxID:     lastTxID,
+		JoinedAt:     cm.joinedAt,
+		SentAt:       time.Now().UTC(),
+		Metadata:     cloneStringMap(cm.cfg.Metadata),
+		KnownPeers:   cm.snapshotPeersLocked(),
 	}
 	cm.mu.RUnlock()
 	b.Signature = cm.signBeacon(b)
@@ -424,17 +759,10 @@ func cloneStringMap(in map[string]string) map[string]string {
 }
 
 func (cm *ClusterMesh) snapshotPeersLocked() []ClusterPeerInfo {
-	var watermarks map[string]uint64
-	if cm.app != nil && cm.app.DB != nil {
-		watermarks = cm.app.DB.PeerWatermarks()
-	}
 	out := make([]ClusterPeerInfo, 0, len(cm.peers))
 	for _, p := range cm.peers {
 		cp := *p
 		cp.Metadata = cloneStringMap(p.Metadata)
-		if wm, ok := watermarks[cp.NodeID]; ok && wm > cp.ReplicatedTxID {
-			cp.ReplicatedTxID = wm
-		}
 		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -449,12 +777,22 @@ func (cm *ClusterMesh) Peers() []ClusterPeerInfo {
 		return nil
 	}
 	cm.evaluatePeerLiveness()
+	var watermarks map[string]uint64
+	if cm.app != nil && cm.app.DB != nil {
+		watermarks = cm.app.DB.PeerWatermarks()
+	}
 	cm.mu.RLock()
-	defer cm.mu.RUnlock()
-	return cm.snapshotPeersLocked()
+	peers := cm.snapshotPeersLocked()
+	cm.mu.RUnlock()
+	for i := range peers {
+		if wm, ok := watermarks[peers[i].NodeID]; ok && wm > peers[i].ReplicatedTxID {
+			peers[i].ReplicatedTxID = wm
+		}
+	}
+	return peers
 }
 
-// Status returns a complete ClusterStatus snapshot including local watermark and replication metrics.
+// Status returns a complete ClusterStatus snapshot including local watermark, consensus state, and replication metrics.
 func (cm *ClusterMesh) Status() ClusterStatus {
 	if cm == nil {
 		return ClusterStatus{}
@@ -463,22 +801,41 @@ func (cm *ClusterMesh) Status() ClusterStatus {
 	addr := cm.LocalAddr()
 	var lastTxID uint64
 	var watermarks map[string]uint64
+	var readOnlyReplica bool
 	if cm.app != nil && cm.app.DB != nil {
 		lastTxID = cm.app.DB.LastTxID()
 		watermarks = cm.app.DB.PeerWatermarks()
+		readOnlyReplica = cm.app.DB.IsReadOnlyReplica()
 	}
 
 	cm.mu.RLock()
-	defer cm.mu.RUnlock()
-	return ClusterStatus{
-		ClusterID:      cm.cfg.ClusterID,
-		NodeID:         cm.cfg.NodeID,
-		Addr:           addr,
-		Role:           cm.cfg.Role,
-		Term:           cm.cfg.Term,
-		LastTxID:       lastTxID,
-		PeerWatermarks: watermarks,
-		Peers:          cm.snapshotPeersLocked(),
+	peers := cm.snapshotPeersLocked()
+	leaderID := cm.leaderID
+	leaderAddr := cm.leaderAddr
+	if cm.cfg.Role == "primary" {
+		leaderID = cm.cfg.NodeID
+		leaderAddr = addr
+	}
+	wc := cm.cfg.WriteConcern
+	if wc == "" {
+		wc = store.WriteConcernLocal
+	}
+	status := ClusterStatus{
+		ClusterID:        cm.cfg.ClusterID,
+		NodeID:           cm.cfg.NodeID,
+		Addr:             addr,
+		Role:             cm.cfg.Role,
+		Term:             cm.cfg.Term,
+		FencingToken:     cm.cfg.FencingToken,
+		LeaderID:         leaderID,
+		LeaderAddr:       leaderAddr,
+		VotedFor:         cm.votedFor,
+		ConsensusEnabled: cm.cfg.ConsensusEnabled,
+		WriteConcern:     wc,
+		ReadOnlyReplica:  readOnlyReplica,
+		LastTxID:         lastTxID,
+		PeerWatermarks:   watermarks,
+		Peers:            peers,
 		Metrics: ClusterMetricsSnapshot{
 			HeartbeatsSent:      cm.heartbeatsSent.Load(),
 			HeartbeatsReceived:  cm.heartbeatsReceived.Load(),
@@ -490,8 +847,23 @@ func (cm *ClusterMesh) Status() ClusterStatus {
 			ModelEventsApplied:  cm.modelEventsApplied.Load(),
 			SnapshotsExported:   cm.snapshotsExported.Load(),
 			SnapshotsApplied:    cm.snapshotsApplied.Load(),
+			ElectionsStarted:    cm.electionsStarted.Load(),
+			ElectionsWon:        cm.electionsWon.Load(),
+			VotesGranted:        cm.votesGranted.Load(),
+			VotesRejected:       cm.votesRejected.Load(),
+			QuorumCommits:       cm.quorumCommits.Load(),
+			QuorumFailures:      cm.quorumFailures.Load(),
+			FencingRejections:   cm.fencingRejections.Load(),
+			StepDowns:           cm.stepDowns.Load(),
 		},
 	}
+	cm.mu.RUnlock()
+	for i := range status.Peers {
+		if wm, ok := watermarks[status.Peers[i].NodeID]; ok && wm > status.Peers[i].ReplicatedTxID {
+			status.Peers[i].ReplicatedTxID = wm
+		}
+	}
+	return status
 }
 
 func (cm *ClusterMesh) evaluatePeerLiveness() {
@@ -511,6 +883,51 @@ func (cm *ClusterMesh) evaluatePeerLiveness() {
 	}
 }
 
+// StepDown demotes the local node to "replica", updates its leadership term, fencing token,
+// and recognized leader, and enables read-only replica fencing on app.DB when consensus is enabled.
+func (cm *ClusterMesh) StepDown(newTerm uint64, newFencingToken uint64, newLeaderID, newLeaderAddr string) {
+	if cm == nil {
+		return
+	}
+	cm.mu.Lock()
+	wasPrimaryOrCandidate := cm.cfg.Role == "primary" || cm.cfg.Role == "candidate"
+	if newTerm > cm.cfg.Term {
+		cm.cfg.Term = newTerm
+		cm.votedFor = ""
+	}
+	if newFencingToken > cm.cfg.FencingToken {
+		cm.cfg.FencingToken = newFencingToken
+	} else if newTerm*100 > cm.cfg.FencingToken {
+		cm.cfg.FencingToken = newTerm * 100
+	}
+	if cm.cfg.ConsensusEnabled || wasPrimaryOrCandidate {
+		cm.cfg.Role = "replica"
+	}
+	if strings.TrimSpace(newLeaderID) != "" {
+		cm.leaderID = strings.TrimSpace(newLeaderID)
+	}
+	if strings.TrimSpace(newLeaderAddr) != "" {
+		cm.leaderAddr = strings.TrimSpace(newLeaderAddr)
+	}
+	cm.lastLeaderContact = time.Now().UTC()
+	curTerm := cm.cfg.Term
+	curToken := cm.cfg.FencingToken
+	consensus := cm.cfg.ConsensusEnabled
+	cm.mu.Unlock()
+
+	if wasPrimaryOrCandidate {
+		cm.stepDowns.Add(1)
+	}
+	if cm.app != nil && cm.app.DB != nil {
+		cm.app.DB.SetReplicationTerm(curTerm)
+		cm.app.DB.SetFencingToken(curToken)
+		if consensus {
+			cm.app.DB.SetRejectStaleFencing(true)
+			cm.app.DB.SetReadOnlyReplica(true)
+		}
+	}
+}
+
 // IngestBeacon processes an incoming UDP Envelope v1 ClusterBeacon and merges gossiped peers.
 // It returns a slice of newly discovered or behind peer addresses that should be synced over TCP.
 func (cm *ClusterMesh) IngestBeacon(b ClusterBeacon, remoteFallbackAddr string) ([]ClusterPeerInfo, error) {
@@ -526,6 +943,9 @@ func (cm *ClusterMesh) IngestBeacon(b ClusterBeacon, remoteFallbackAddr string) 
 	if peerAddr == "" {
 		peerAddr = strings.TrimSpace(remoteFallbackAddr)
 	}
+	if cm.IsPeerIsolated(b.NodeID) || cm.IsPeerIsolated(peerAddr) {
+		return nil, errors.New("cluster: peer isolated by partition")
+	}
 
 	now := time.Now().UTC()
 	var toSync []ClusterPeerInfo
@@ -535,20 +955,27 @@ func (cm *ClusterMesh) IngestBeacon(b ClusterBeacon, remoteFallbackAddr string) 
 		watermarks = cm.app.DB.PeerWatermarks()
 	}
 
+	var updatedTerm uint64
+	var updatedToken uint64
+	var shouldStepDown bool
+	var stepDownLeaderID string
+	var stepDownLeaderAddr string
+
 	cm.mu.Lock()
 	existing, exists := cm.peers[b.NodeID]
 	if !exists {
 		info := &ClusterPeerInfo{
-			NodeID:     b.NodeID,
-			ClusterID:  b.ClusterID,
-			Addr:       peerAddr,
-			Role:       b.Role,
-			Status:     "alive",
-			Term:       b.Term,
-			LastTxID:   b.LastTxID,
-			JoinedAt:   b.JoinedAt,
-			LastSeenAt: now,
-			Metadata:   cloneStringMap(b.Metadata),
+			NodeID:       b.NodeID,
+			ClusterID:    b.ClusterID,
+			Addr:         peerAddr,
+			Role:         b.Role,
+			Status:       "alive",
+			Term:         b.Term,
+			FencingToken: b.FencingToken,
+			LastTxID:     b.LastTxID,
+			JoinedAt:     b.JoinedAt,
+			LastSeenAt:   now,
+			Metadata:     cloneStringMap(b.Metadata),
 		}
 		cm.peers[b.NodeID] = info
 		if peerAddr != "" && peerAddr != localAddr {
@@ -563,6 +990,9 @@ func (cm *ClusterMesh) IngestBeacon(b ClusterBeacon, remoteFallbackAddr string) 
 		if b.Term > existing.Term {
 			existing.Term = b.Term
 		}
+		if b.FencingToken > existing.FencingToken {
+			existing.FencingToken = b.FencingToken
+		}
 		if b.LastTxID > existing.LastTxID {
 			existing.LastTxID = b.LastTxID
 		}
@@ -575,11 +1005,41 @@ func (cm *ClusterMesh) IngestBeacon(b ClusterBeacon, remoteFallbackAddr string) 
 		}
 	}
 
-	if b.Term > cm.cfg.Term {
-		cm.cfg.Term = b.Term
-		if cm.app != nil && cm.app.DB != nil {
-			cm.app.DB.SetReplicationTerm(b.Term)
+	// Consensus & Split-Brain Fencing evaluation on incoming beacon:
+	if b.Term > cm.cfg.Term || b.FencingToken > cm.cfg.FencingToken {
+		if b.Term > cm.cfg.Term {
+			cm.cfg.Term = b.Term
+			cm.votedFor = ""
 		}
+		if b.FencingToken > cm.cfg.FencingToken {
+			cm.cfg.FencingToken = b.FencingToken
+		}
+		updatedTerm = cm.cfg.Term
+		updatedToken = cm.cfg.FencingToken
+		if cm.cfg.Role == "primary" || cm.cfg.Role == "candidate" {
+			shouldStepDown = true
+			if b.Role == "primary" {
+				stepDownLeaderID = b.NodeID
+				stepDownLeaderAddr = peerAddr
+			} else if b.LeaderID != "" {
+				stepDownLeaderID = b.LeaderID
+				stepDownLeaderAddr = b.LeaderAddr
+			}
+		}
+	}
+	if b.Role == "primary" && b.Term >= cm.cfg.Term {
+		cm.leaderID = b.NodeID
+		cm.leaderAddr = peerAddr
+		cm.lastLeaderContact = now
+		if cm.cfg.ConsensusEnabled && cm.cfg.Role == "primary" && b.NodeID != localID && (b.Term > cm.cfg.Term || b.FencingToken >= cm.cfg.FencingToken) {
+			shouldStepDown = true
+			stepDownLeaderID = b.NodeID
+			stepDownLeaderAddr = peerAddr
+		}
+	} else if b.LeaderID != "" && b.Term >= cm.cfg.Term && cm.leaderID == "" {
+		cm.leaderID = b.LeaderID
+		cm.leaderAddr = b.LeaderAddr
+		cm.lastLeaderContact = now
 	}
 
 	// Merge gossiped KnownPeers transitively!
@@ -596,16 +1056,17 @@ func (cm *ClusterMesh) IngestBeacon(b ClusterBeacon, remoteFallbackAddr string) 
 		cur, known := cm.peers[gp.NodeID]
 		if !known {
 			info := &ClusterPeerInfo{
-				NodeID:     gp.NodeID,
-				ClusterID:  gp.ClusterID,
-				Addr:       gp.Addr,
-				Role:       gp.Role,
-				Status:     "alive",
-				Term:       gp.Term,
-				LastTxID:   gp.LastTxID,
-				JoinedAt:   gp.JoinedAt,
-				LastSeenAt: now,
-				Metadata:   cloneStringMap(gp.Metadata),
+				NodeID:       gp.NodeID,
+				ClusterID:    gp.ClusterID,
+				Addr:         gp.Addr,
+				Role:         gp.Role,
+				Status:       "alive",
+				Term:         gp.Term,
+				FencingToken: gp.FencingToken,
+				LastTxID:     gp.LastTxID,
+				JoinedAt:     gp.JoinedAt,
+				LastSeenAt:   now,
+				Metadata:     cloneStringMap(gp.Metadata),
 			}
 			cm.peers[gp.NodeID] = info
 			if gp.Addr != "" {
@@ -620,6 +1081,19 @@ func (cm *ClusterMesh) IngestBeacon(b ClusterBeacon, remoteFallbackAddr string) 
 	}
 	cm.mu.Unlock()
 
+	if shouldStepDown {
+		cm.StepDown(updatedTerm, updatedToken, stepDownLeaderID, stepDownLeaderAddr)
+	} else if updatedTerm > 0 || updatedToken > 0 {
+		if cm.app != nil && cm.app.DB != nil {
+			if updatedTerm > 0 {
+				cm.app.DB.SetReplicationTerm(updatedTerm)
+			}
+			if updatedToken > 0 {
+				cm.app.DB.SetFencingToken(updatedToken)
+			}
+		}
+	}
+
 	return toSync, nil
 }
 
@@ -628,10 +1102,15 @@ func (cm *ClusterMesh) MarkPeerLeft(nodeID string) {
 	if cm == nil || strings.TrimSpace(nodeID) == "" {
 		return
 	}
+	clean := strings.TrimSpace(nodeID)
 	cm.mu.Lock()
-	if p, ok := cm.peers[strings.TrimSpace(nodeID)]; ok {
+	if p, ok := cm.peers[clean]; ok {
 		p.Status = "left"
 		p.LastSeenAt = time.Now().UTC()
+	}
+	if cm.leaderID == clean {
+		cm.leaderID = ""
+		cm.leaderAddr = ""
 	}
 	cm.mu.Unlock()
 }
@@ -642,6 +1121,9 @@ func (cm *ClusterMesh) PingPeerUDP(ctx context.Context, peerAddr string) (Cluste
 	peerAddr = strings.TrimSpace(peerAddr)
 	if peerAddr == "" {
 		return ClusterBeacon{}, errors.New("cluster: empty peer address")
+	}
+	if cm.IsPeerIsolated(peerAddr) {
+		return ClusterBeacon{}, errors.New("cluster: peer isolated by partition")
 	}
 	uCfg := rawunified.DefaultUDPClientConfig(peerAddr)
 	uCfg.DefaultTimeout = 1500 * time.Millisecond
@@ -773,7 +1255,8 @@ func (cm *ClusterMesh) Leave(ctx context.Context) error {
 	return nil
 }
 
-// StartHeartbeatLoop starts background periodic UDP Envelope v1 heartbeats & gossip across peers.
+// StartHeartbeatLoop starts background periodic UDP Envelope v1 heartbeats, gossip, and
+// automatic Raft-lite read-replica failover elections across peers.
 func (cm *ClusterMesh) StartHeartbeatLoop(ctx context.Context, interval time.Duration) {
 	if cm == nil {
 		return
@@ -813,13 +1296,77 @@ func (cm *ClusterMesh) StartHeartbeatLoop(ctx context.Context, interval time.Dur
 					if p.Addr == "" || p.Status == "left" {
 						continue
 					}
+					if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+						continue
+					}
 					pingCtx, pCancel := context.WithTimeout(loopCtx, 1*time.Second)
 					_, _ = cm.PingPeerUDP(pingCtx, p.Addr)
 					pCancel()
 				}
+				cm.checkLeaderHealthAndMaybePromote(loopCtx)
 			}
 		}
 	}()
+}
+
+func (cm *ClusterMesh) checkLeaderHealthAndMaybePromote(ctx context.Context) {
+	if cm == nil {
+		return
+	}
+	var localLastTxID uint64
+	if cm.app != nil && cm.app.DB != nil {
+		localLastTxID = cm.app.DB.LastTxID()
+	}
+
+	now := time.Now().UTC()
+	cm.mu.RLock()
+	consensus := cm.cfg.ConsensusEnabled
+	role := cm.cfg.Role
+	leaderID := cm.leaderID
+	lastContact := cm.lastLeaderContact
+	electionTimeout := cm.cfg.ElectionTimeout
+	if electionTimeout <= 0 {
+		electionTimeout = 2 * cm.cfg.SuspectTimeout
+	}
+	var leaderDeadOrMissing bool
+	if leaderID == "" {
+		leaderDeadOrMissing = true
+	} else if lp, ok := cm.peers[leaderID]; ok {
+		if lp.Status == "dead" || lp.Status == "left" || cm.isolatedPeers[lp.NodeID] || cm.isolatedPeers[lp.Addr] {
+			leaderDeadOrMissing = true
+		}
+	}
+	// Check if another alive replica has a strictly higher LastTxID so the most caught-up replica campaigns first.
+	var betterReplicaAlive bool
+	for _, p := range cm.peers {
+		if p.Status == "alive" && !cm.isolatedPeers[p.NodeID] && !cm.isolatedPeers[p.Addr] {
+			if p.LastTxID > localLastTxID || (p.LastTxID == localLastTxID && p.NodeID < cm.cfg.NodeID) {
+				betterReplicaAlive = true
+			}
+		}
+	}
+	cm.mu.RUnlock()
+
+	if !consensus || role == "primary" || role == "peer" {
+		return
+	}
+	effectiveTimeout := electionTimeout
+	if betterReplicaAlive {
+		effectiveTimeout = electionTimeout + (electionTimeout / 2)
+	}
+	if leaderDeadOrMissing && now.Sub(lastContact) >= electionTimeout/2 {
+		if !betterReplicaAlive || now.Sub(lastContact) >= effectiveTimeout {
+			electCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			_, _ = cm.StartElection(electCtx)
+			cancel()
+		}
+		return
+	}
+	if now.Sub(lastContact) >= effectiveTimeout {
+		electCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, _ = cm.StartElection(electCtx)
+		cancel()
+	}
 }
 
 // StopHeartbeatLoop stops the background UDP heartbeat loop if running.
@@ -874,24 +1421,35 @@ func (cm *ClusterMesh) getOrCreateTCPClient(peerAddr string) (*rawunified.TCPCli
 
 	tCfg := rawunified.DefaultTCPClientConfig(peerAddr)
 	tCfg.PushHandler = func(env *rawunified.TCPEnvelope) {
-		if env == nil {
+		if env == nil || cm.IsPeerIsolated(peerAddr) {
 			return
 		}
 		switch env.Route {
 		case "cluster.wal.frame":
 			var frame store.WALReplicationFrame
 			if err := json.Unmarshal(env.Payload, &frame); err == nil {
+				if cm.IsPeerIsolated(frame.NodeID) {
+					return
+				}
+				if frame.Term > cm.Term() || frame.FencingToken > cm.FencingToken() {
+					cm.StepDown(frame.Term, frame.FencingToken, frame.NodeID, peerAddr)
+				}
 				cm.walFramesReceived.Add(1)
 				if cm.app != nil && cm.app.DB != nil {
 					if applied, err := cm.app.DB.ApplyWALFrame(context.Background(), frame); err == nil && applied {
 						cm.walFramesApplied.Add(1)
 						cm.updatePeerReplicatedTxID(frame.NodeID, frame.TxID)
+					} else if errors.Is(err, store.ErrStaleFencingToken) {
+						cm.fencingRejections.Add(1)
 					}
 				}
 			}
 		case "cluster.event.push":
 			var ev store.ModelEvent
 			if err := json.Unmarshal(env.Payload, &ev); err == nil {
+				if cm.IsPeerIsolated(ev.OriginNodeID) {
+					return
+				}
 				cm.modelEventsReceived.Add(1)
 				if cm.app != nil && cm.app.DB != nil {
 					if cm.app.DB.ApplyReplicatedModelEvent(context.Background(), ev) {
@@ -1103,6 +1661,9 @@ func (cm *ClusterMesh) broadcastLocalWALFrame(ctx context.Context, frame store.W
 		if sub.nodeID != "" && sub.nodeID == frame.NodeID {
 			continue
 		}
+		if cm.IsPeerIsolated(sub.nodeID) || cm.IsPeerIsolated(sub.addr) {
+			continue
+		}
 		if err := sub.conn.SendPush("cluster.wal.frame", rawFrame, nil); err != nil {
 			deadConns = append(deadConns, sub.conn)
 		} else {
@@ -1120,20 +1681,41 @@ func (cm *ClusterMesh) broadcastLocalWALFrame(ctx context.Context, frame store.W
 		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
 			continue
 		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+			continue
+		}
+		if p.ReplicatedTxID >= frame.TxID {
+			continue
+		}
 		cli, _, err := cm.getOrCreateTCPClient(p.Addr)
 		if err != nil {
 			continue
 		}
 		pushCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		if _, err := cli.Call(pushCtx, rawunified.TCPRequest{
+		resp, err := cli.Call(pushCtx, rawunified.TCPRequest{
 			Route:      "CLUSTER.WAL.PUSH",
 			Payload:    rawFrame,
 			Idempotent: true,
-		}); err == nil {
+		})
+		cancel()
+		if err == nil {
+			var pushRes struct {
+				Applied      bool   `json:"applied"`
+				StaleFencing bool   `json:"stale_fencing"`
+				CurrentTerm  uint64 `json:"current_term"`
+				FencingToken uint64 `json:"fencing_token"`
+				LeaderID     string `json:"leader_id"`
+				LeaderAddr   string `json:"leader_addr"`
+			}
+			_ = json.Unmarshal(resp.Payload, &pushRes)
+			if pushRes.StaleFencing {
+				cm.fencingRejections.Add(1)
+				cm.StepDown(pushRes.CurrentTerm, pushRes.FencingToken, pushRes.LeaderID, pushRes.LeaderAddr)
+				return
+			}
 			cm.walFramesPushed.Add(1)
 			cm.updatePeerReplicatedTxID(p.NodeID, frame.TxID)
 		}
-		cancel()
 	}
 }
 
@@ -1161,6 +1743,9 @@ func (cm *ClusterMesh) broadcastLocalModelEvent(ctx context.Context, ev store.Mo
 		if sub.nodeID != "" && sub.nodeID == ev.OriginNodeID {
 			continue
 		}
+		if cm.IsPeerIsolated(sub.nodeID) || cm.IsPeerIsolated(sub.addr) {
+			continue
+		}
 		if err := sub.conn.SendPush("cluster.event.push", rawEv, nil); err == nil {
 			cm.modelEventsPushed.Add(1)
 		}
@@ -1171,6 +1756,9 @@ func (cm *ClusterMesh) broadcastLocalModelEvent(ctx context.Context, ev store.Mo
 	localAddr := cm.LocalAddr()
 	for _, p := range peers {
 		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
+			continue
+		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
 			continue
 		}
 		cli, _, err := cm.getOrCreateTCPClient(p.Addr)
@@ -1188,3 +1776,560 @@ func (cm *ClusterMesh) broadcastLocalModelEvent(ctx context.Context, ev store.Mo
 		cancel()
 	}
 }
+
+func (cm *ClusterMesh) signVoteRequest(req ClusterVoteRequest) string {
+	cm.mu.RLock()
+	secret := cm.cfg.SharedSecret
+	cm.mu.RUnlock()
+	if secret == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = fmt.Fprintf(mac, "vote_req|%s|%s|%s|%d|%d|%d", req.ClusterID, req.CandidateID, req.CandidateAddr, req.Term, req.FencingToken, req.LastTxID)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (cm *ClusterMesh) verifyVoteRequest(req ClusterVoteRequest) error {
+	cm.mu.RLock()
+	expectedCluster := cm.cfg.ClusterID
+	secret := cm.cfg.SharedSecret
+	cm.mu.RUnlock()
+
+	if req.ClusterID != "" && expectedCluster != "" && req.ClusterID != expectedCluster {
+		return fmt.Errorf("cluster: vote cluster_id mismatch (expected %q, got %q)", expectedCluster, req.ClusterID)
+	}
+	if secret != "" {
+		expectedSig := cm.signVoteRequest(req)
+		if !hmac.Equal([]byte(expectedSig), []byte(req.Signature)) {
+			return errors.New("cluster: invalid vote request HMAC signature")
+		}
+	}
+	return nil
+}
+
+func (cm *ClusterMesh) signVoteResponse(resp ClusterVoteResponse) string {
+	cm.mu.RLock()
+	secret := cm.cfg.SharedSecret
+	cm.mu.RUnlock()
+	if secret == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = fmt.Fprintf(mac, "vote_resp|%s|%s|%d|%d|%v|%d", resp.ClusterID, resp.VoterID, resp.Term, resp.FencingToken, resp.VoteGranted, resp.LastTxID)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// HandleVoteRequest processes an incoming Raft-lite ClusterVoteRequest over UDP or TCP Envelope v1.
+func (cm *ClusterMesh) HandleVoteRequest(req ClusterVoteRequest, remoteFallbackAddr string) (ClusterVoteResponse, error) {
+	if cm == nil {
+		return ClusterVoteResponse{}, errors.New("cluster: nil ClusterMesh")
+	}
+	if err := cm.verifyVoteRequest(req); err != nil {
+		cm.votesRejected.Add(1)
+		return ClusterVoteResponse{}, err
+	}
+	candidateAddr := strings.TrimSpace(req.CandidateAddr)
+	if candidateAddr == "" {
+		candidateAddr = strings.TrimSpace(remoteFallbackAddr)
+	}
+	if cm.IsPeerIsolated(req.CandidateID) || cm.IsPeerIsolated(candidateAddr) {
+		return ClusterVoteResponse{}, errors.New("cluster: candidate isolated by partition")
+	}
+
+	var localLastTxID uint64
+	if cm.app != nil && cm.app.DB != nil {
+		localLastTxID = cm.app.DB.LastTxID()
+	}
+
+	var steppedDown bool
+	var curTerm, curToken uint64
+	var consensus bool
+
+	cm.mu.Lock()
+	// Ensure candidate is tracked in peers table
+	if req.CandidateID != "" && req.CandidateID != cm.cfg.NodeID {
+		now := time.Now().UTC()
+		if existing, ok := cm.peers[req.CandidateID]; !ok {
+			cm.peers[req.CandidateID] = &ClusterPeerInfo{
+				NodeID:       req.CandidateID,
+				ClusterID:    req.ClusterID,
+				Addr:         candidateAddr,
+				Role:         "candidate",
+				Status:       "alive",
+				Term:         req.Term,
+				FencingToken: req.FencingToken,
+				LastTxID:     req.LastTxID,
+				JoinedAt:     now,
+				LastSeenAt:   now,
+			}
+		} else {
+			if candidateAddr != "" {
+				existing.Addr = candidateAddr
+			}
+			existing.Status = "alive"
+			existing.LastSeenAt = now
+			if req.LastTxID > existing.LastTxID {
+				existing.LastTxID = req.LastTxID
+			}
+		}
+	}
+
+	resp := ClusterVoteResponse{
+		ClusterID: cm.cfg.ClusterID,
+		VoterID:   cm.cfg.NodeID,
+		LastTxID:  localLastTxID,
+	}
+
+	if req.Term < cm.cfg.Term {
+		resp.Term = cm.cfg.Term
+		resp.FencingToken = cm.cfg.FencingToken
+		resp.VoteGranted = false
+		resp.Reason = "stale_term"
+		resp.LeaderID = cm.leaderID
+		resp.LeaderAddr = cm.leaderAddr
+		cm.mu.Unlock()
+		resp.Signature = cm.signVoteResponse(resp)
+		cm.votesRejected.Add(1)
+		return resp, nil
+	}
+
+	if req.Term > cm.cfg.Term {
+		cm.cfg.Term = req.Term
+		if req.FencingToken > cm.cfg.FencingToken {
+			cm.cfg.FencingToken = req.FencingToken
+		} else if req.Term*100 > cm.cfg.FencingToken {
+			cm.cfg.FencingToken = req.Term * 100
+		}
+		cm.votedFor = ""
+		if cm.cfg.Role == "primary" || cm.cfg.Role == "candidate" {
+			cm.cfg.Role = "replica"
+			steppedDown = true
+		}
+	}
+
+	curTerm = cm.cfg.Term
+	curToken = cm.cfg.FencingToken
+	consensus = cm.cfg.ConsensusEnabled
+	resp.Term = curTerm
+	resp.FencingToken = curToken
+
+	// Raft log up-to-date check: candidate must have at least as recent a LastTxID as the voter.
+	if req.LastTxID < localLastTxID {
+		resp.VoteGranted = false
+		resp.Reason = "candidate_log_behind"
+		resp.LeaderID = cm.leaderID
+		resp.LeaderAddr = cm.leaderAddr
+		cm.mu.Unlock()
+	} else if cm.votedFor != "" && cm.votedFor != req.CandidateID {
+		resp.VoteGranted = false
+		resp.Reason = "already_voted_in_term"
+		resp.LeaderID = cm.leaderID
+		resp.LeaderAddr = cm.leaderAddr
+		cm.mu.Unlock()
+	} else {
+		cm.votedFor = req.CandidateID
+		cm.lastLeaderContact = time.Now().UTC()
+		resp.VoteGranted = true
+		resp.Reason = "granted"
+		cm.mu.Unlock()
+	}
+
+	if steppedDown {
+		cm.stepDowns.Add(1)
+	}
+	if cm.app != nil && cm.app.DB != nil {
+		cm.app.DB.SetReplicationTerm(curTerm)
+		cm.app.DB.SetFencingToken(curToken)
+		if consensus && steppedDown {
+			cm.app.DB.SetRejectStaleFencing(true)
+			cm.app.DB.SetReadOnlyReplica(true)
+		}
+	}
+
+	resp.Signature = cm.signVoteResponse(resp)
+	if resp.VoteGranted {
+		cm.votesGranted.Add(1)
+	} else {
+		cm.votesRejected.Add(1)
+	}
+	return resp, nil
+}
+
+// HandleLeaderAnnounce processes a newly elected primary's authority announcement (`CLUSTER.LEADER.ANNOUNCE`).
+func (cm *ClusterMesh) HandleLeaderAnnounce(beacon ClusterBeacon, remoteFallbackAddr string) error {
+	if cm == nil {
+		return errors.New("cluster: nil ClusterMesh")
+	}
+	toSync, err := cm.IngestBeacon(beacon, remoteFallbackAddr)
+	if err != nil {
+		return err
+	}
+	if beacon.Role == "primary" && beacon.NodeID != cm.NodeID() {
+		leaderAddr := strings.TrimSpace(beacon.Addr)
+		if leaderAddr == "" {
+			leaderAddr = strings.TrimSpace(remoteFallbackAddr)
+		}
+		cm.StepDown(beacon.Term, beacon.FencingToken, beacon.NodeID, leaderAddr)
+	}
+	go func(peers []ClusterPeerInfo) {
+		for _, p := range peers {
+			syncCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = cm.SyncFromPeerTCP(syncCtx, p.Addr)
+			cancel()
+		}
+	}(toSync)
+	return nil
+}
+
+// AnnounceLeadership broadcasts this primary node's authority (Term, FencingToken, LeaderID)
+// over both UDP (`CLUSTER.PING`) and TCP (`CLUSTER.LEADER.ANNOUNCE`) to all reachable peers.
+func (cm *ClusterMesh) AnnounceLeadership(ctx context.Context) {
+	if cm == nil || cm.Role() != "primary" {
+		return
+	}
+	beacon := cm.BuildBeacon()
+	rawBeacon, err := json.Marshal(beacon)
+	if err != nil {
+		return
+	}
+	peers := cm.Peers()
+	localAddr := cm.LocalAddr()
+	for _, p := range peers {
+		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" {
+			continue
+		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+			continue
+		}
+		pCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+		_, _ = cm.PingPeerUDP(pCtx, p.Addr)
+		if cli, _, err := cm.getOrCreateTCPClient(p.Addr); err == nil {
+			_, _ = cli.Call(pCtx, rawunified.TCPRequest{
+				Route:      "CLUSTER.LEADER.ANNOUNCE",
+				Payload:    rawBeacon,
+				Idempotent: true,
+			})
+		}
+		cancel()
+	}
+}
+
+// StartElection initiates a term-based Raft-lite leader election across all known voting cluster peers
+// over UDP Envelope v1 (with TCP Envelope v1 fallback). If a majority of voting nodes grant their vote,
+// this node promotes itself to "primary", increments the cluster FencingToken, unlocks local writes,
+// and announces its leadership to fence any stale primaries.
+func (cm *ClusterMesh) StartElection(ctx context.Context) (bool, error) {
+	if cm == nil {
+		return false, errors.New("cluster: nil ClusterMesh")
+	}
+	cm.electionMu.Lock()
+	defer cm.electionMu.Unlock()
+
+	localAddr := cm.LocalAddr()
+	var localLastTxID uint64
+	if cm.app != nil && cm.app.DB != nil {
+		localLastTxID = cm.app.DB.LastTxID()
+	}
+
+	cm.mu.Lock()
+	cm.cfg.ConsensusEnabled = true
+	cm.cfg.Term++
+	newTerm := cm.cfg.Term
+	nextToken := cm.cfg.FencingToken + 1
+	if newTerm*100 > nextToken {
+		nextToken = newTerm * 100
+	}
+	cm.cfg.FencingToken = nextToken
+	cm.cfg.Role = "candidate"
+	cm.votedFor = cm.cfg.NodeID
+	cm.lastLeaderContact = time.Now().UTC()
+	clusterID := cm.cfg.ClusterID
+	localNodeID := cm.cfg.NodeID
+
+	var votingPeers []ClusterPeerInfo
+	for _, p := range cm.peers {
+		if p.Status == "left" || p.Addr == "" || p.Addr == localAddr {
+			continue
+		}
+		votingPeers = append(votingPeers, *p)
+	}
+	cm.mu.Unlock()
+
+	cm.electionsStarted.Add(1)
+	if cm.app != nil && cm.app.DB != nil {
+		cm.app.DB.SetReplicationTerm(newTerm)
+		cm.app.DB.SetFencingToken(nextToken)
+		cm.app.DB.SetRejectStaleFencing(true)
+	}
+
+	totalVoters := 1 + len(votingPeers)
+	quorum := (totalVoters / 2) + 1
+	votes := 1 // Vote for self
+
+	if votes >= quorum {
+		cm.promoteToPrimary(ctx, newTerm, nextToken)
+		return true, nil
+	}
+
+	voteReq := ClusterVoteRequest{
+		ClusterID:     clusterID,
+		CandidateID:   localNodeID,
+		CandidateAddr: localAddr,
+		Term:          newTerm,
+		FencingToken:  nextToken,
+		LastTxID:      localLastTxID,
+	}
+	voteReq.Signature = cm.signVoteRequest(voteReq)
+	rawReq, _ := json.Marshal(voteReq)
+
+	type voteResult struct {
+		resp ClusterVoteResponse
+		err  error
+	}
+	resCh := make(chan voteResult, len(votingPeers))
+	for _, peer := range votingPeers {
+		go func(p ClusterPeerInfo) {
+			if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+				resCh <- voteResult{err: errors.New("cluster: peer isolated")}
+				return
+			}
+			vCtx, vCancel := context.WithTimeout(ctx, 800*time.Millisecond)
+			defer vCancel()
+
+			// 1. Request vote over UDP Envelope v1 (`CLUSTER.VOTE.REQUEST`)
+			uCfg := rawunified.DefaultUDPClientConfig(p.Addr)
+			uCfg.DefaultTimeout = 500 * time.Millisecond
+			if uClient, err := rawunified.NewUDPClient(uCfg); err == nil {
+				uResp, callErr := uClient.Call(vCtx, rawunified.UDPRequest{
+					Route:      "CLUSTER.VOTE.REQUEST",
+					Payload:    rawReq,
+					Idempotent: true,
+				})
+				_ = uClient.Close()
+				if callErr == nil {
+					var vr ClusterVoteResponse
+					if decErr := uResp.DecodeJSON(&vr); decErr == nil {
+						resCh <- voteResult{resp: vr}
+						return
+					}
+				}
+			}
+
+			// 2. Fallback to TCP Envelope v1 (`CLUSTER.VOTE.REQUEST`)
+			if cli, _, err := cm.getOrCreateTCPClient(p.Addr); err == nil {
+				tResp, callErr := cli.Call(vCtx, rawunified.TCPRequest{
+					Route:      "CLUSTER.VOTE.REQUEST",
+					Payload:    rawReq,
+					Idempotent: true,
+				})
+				if callErr == nil {
+					var vr ClusterVoteResponse
+					if decErr := json.Unmarshal(tResp.Payload, &vr); decErr == nil {
+						resCh <- voteResult{resp: vr}
+						return
+					}
+				}
+			}
+			resCh <- voteResult{err: errors.New("cluster: vote request unreachable")}
+		}(peer)
+	}
+
+	var highestPeerTerm uint64
+	var highestPeerToken uint64
+	var discoveredLeaderID string
+	var discoveredLeaderAddr string
+
+	for i := 0; i < len(votingPeers); i++ {
+		vr := <-resCh
+		if vr.err != nil {
+			continue
+		}
+		if vr.resp.Term > newTerm || vr.resp.FencingToken > nextToken {
+			if vr.resp.Term > highestPeerTerm {
+				highestPeerTerm = vr.resp.Term
+			}
+			if vr.resp.FencingToken > highestPeerToken {
+				highestPeerToken = vr.resp.FencingToken
+			}
+			if vr.resp.LeaderID != "" {
+				discoveredLeaderID = vr.resp.LeaderID
+				discoveredLeaderAddr = vr.resp.LeaderAddr
+			}
+			continue
+		}
+		if vr.resp.VoteGranted && vr.resp.Term == newTerm {
+			votes++
+		}
+	}
+
+	if highestPeerTerm > newTerm || highestPeerToken > nextToken {
+		cm.StepDown(highestPeerTerm, highestPeerToken, discoveredLeaderID, discoveredLeaderAddr)
+		return false, store.ErrStaleFencingToken
+	}
+
+	if votes >= quorum {
+		cm.promoteToPrimary(ctx, newTerm, nextToken)
+		return true, nil
+	}
+
+	cm.StepDown(newTerm, nextToken, discoveredLeaderID, discoveredLeaderAddr)
+	return false, fmt.Errorf("%w: election got %d/%d votes in term %d", store.ErrWriteQuorumFailed, votes, quorum, newTerm)
+}
+
+func (cm *ClusterMesh) promoteToPrimary(ctx context.Context, term, fencingToken uint64) {
+	addr := cm.LocalAddr()
+	cm.mu.Lock()
+	if cm.cfg.Term > term {
+		cm.mu.Unlock()
+		return
+	}
+	cm.cfg.Term = term
+	if fencingToken > cm.cfg.FencingToken {
+		cm.cfg.FencingToken = fencingToken
+	}
+	cm.cfg.Role = "primary"
+	cm.leaderID = cm.cfg.NodeID
+	cm.leaderAddr = addr
+	cm.lastLeaderContact = time.Now().UTC()
+	curToken := cm.cfg.FencingToken
+	cm.mu.Unlock()
+
+	cm.electionsWon.Add(1)
+	if cm.app != nil && cm.app.DB != nil {
+		cm.app.DB.SetReplicationTerm(term)
+		cm.app.DB.SetFencingToken(curToken)
+		cm.app.DB.SetRejectStaleFencing(true)
+		cm.app.DB.SetReadOnlyReplica(false)
+	}
+	cm.AnnounceLeadership(ctx)
+}
+
+func (cm *ClusterMesh) replicateQuorumWALFrame(ctx context.Context, frame store.WALReplicationFrame, concern store.WriteConcern) error {
+	if cm == nil {
+		return nil
+	}
+	localAddr := cm.LocalAddr()
+	cm.mu.RLock()
+	consensus := cm.cfg.ConsensusEnabled
+	role := cm.cfg.Role
+	if frame.NodeID == "" {
+		frame.NodeID = cm.cfg.NodeID
+	}
+	if frame.Term == 0 {
+		frame.Term = cm.cfg.Term
+	}
+	if frame.FencingToken == 0 {
+		frame.FencingToken = cm.cfg.FencingToken
+	}
+	var votingPeers []ClusterPeerInfo
+	for _, p := range cm.peers {
+		if p.Status == "left" || p.Addr == "" || p.Addr == localAddr {
+			continue
+		}
+		votingPeers = append(votingPeers, *p)
+	}
+	cm.mu.RUnlock()
+
+	if consensus && role != "primary" {
+		cm.quorumFailures.Add(1)
+		return store.ErrReadOnlyReplica
+	}
+
+	totalVoters := 1 + len(votingPeers)
+	acksNeeded := (totalVoters / 2) + 1
+	if concern == store.WriteConcernAll {
+		acksNeeded = totalVoters
+	}
+	acks := 1 // Local primary counts as 1 vote
+	if acks >= acksNeeded {
+		cm.quorumCommits.Add(1)
+		return nil
+	}
+
+	rawFrame, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+
+	type pushResult struct {
+		nodeID       string
+		acked        bool
+		staleFencing bool
+		peerTerm     uint64
+		peerToken    uint64
+		leaderID     string
+		leaderAddr   string
+	}
+	resCh := make(chan pushResult, len(votingPeers))
+	for _, peer := range votingPeers {
+		go func(p ClusterPeerInfo) {
+			if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+				resCh <- pushResult{nodeID: p.NodeID}
+				return
+			}
+			cli, _, err := cm.getOrCreateTCPClient(p.Addr)
+			if err != nil {
+				resCh <- pushResult{nodeID: p.NodeID}
+				return
+			}
+			pCtx, pCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			defer pCancel()
+			resp, err := cli.Call(pCtx, rawunified.TCPRequest{
+				Route:      "CLUSTER.WAL.PUSH",
+				Payload:    rawFrame,
+				Idempotent: true,
+			})
+			if err != nil {
+				resCh <- pushResult{nodeID: p.NodeID}
+				return
+			}
+			var pushOut struct {
+				Applied      bool   `json:"applied"`
+				StaleFencing bool   `json:"stale_fencing"`
+				CurrentTerm  uint64 `json:"current_term"`
+				FencingToken uint64 `json:"fencing_token"`
+				LeaderID     string `json:"leader_id"`
+				LeaderAddr   string `json:"leader_addr"`
+			}
+			_ = json.Unmarshal(resp.Payload, &pushOut)
+			if pushOut.StaleFencing {
+				resCh <- pushResult{
+					nodeID:       p.NodeID,
+					staleFencing: true,
+					peerTerm:     pushOut.CurrentTerm,
+					peerToken:    pushOut.FencingToken,
+					leaderID:     pushOut.LeaderID,
+					leaderAddr:   pushOut.LeaderAddr,
+				}
+				return
+			}
+			resCh <- pushResult{
+				nodeID: p.NodeID,
+				acked:  true,
+			}
+		}(peer)
+	}
+
+	for i := 0; i < len(votingPeers); i++ {
+		pr := <-resCh
+		if pr.staleFencing {
+			cm.fencingRejections.Add(1)
+			cm.quorumFailures.Add(1)
+			cm.StepDown(pr.peerTerm, pr.peerToken, pr.leaderID, pr.leaderAddr)
+			return store.ErrStaleFencingToken
+		}
+		if pr.acked {
+			acks++
+			cm.walFramesPushed.Add(1)
+			cm.updatePeerReplicatedTxID(pr.nodeID, frame.TxID)
+		}
+	}
+
+	if acks >= acksNeeded {
+		cm.quorumCommits.Add(1)
+		return nil
+	}
+	cm.quorumFailures.Add(1)
+	return fmt.Errorf("%w: got %d/%d acks across %d cluster members", store.ErrWriteQuorumFailed, acks, acksNeeded, totalVoters)
+}
+

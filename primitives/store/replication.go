@@ -18,6 +18,33 @@ import (
 // failed SHA-256 integrity verification.
 var ErrReplicationChecksumMismatch = errors.New("store: replication checksum mismatch")
 
+// ErrStaleFencingToken indicates that a replicated WAL frame or snapshot was rejected
+// because its leadership term or split-brain fencing token is older than the local node's authority.
+var ErrStaleFencingToken = errors.New("store: stale fencing token or replication term")
+
+// ErrReadOnlyReplica indicates that a local write transaction was rejected because
+// this database node is currently fenced as a read-only cluster replica.
+var ErrReadOnlyReplica = errors.New("store: write rejected on read-only replica")
+
+// ErrWriteQuorumFailed indicates that a synchronous cluster write transaction failed
+// to obtain acknowledgements from the required write quorum (e.g. majority of voting nodes).
+var ErrWriteQuorumFailed = errors.New("store: synchronous write quorum not reached")
+
+// WriteConcern specifies the cluster acknowledgment requirement before a write transaction commits.
+type WriteConcern string
+
+const (
+	// WriteConcernLocal commits locally to the WAL immediately and replicates asynchronously.
+	WriteConcernLocal WriteConcern = "local"
+	// WriteConcernMajority requires synchronous acknowledgment from a majority quorum of voting cluster nodes.
+	WriteConcernMajority WriteConcern = "majority"
+	// WriteConcernAll requires synchronous acknowledgment from all active voting cluster nodes.
+	WriteConcernAll WriteConcern = "all"
+)
+
+// WALQuorumCommitFunc is invoked during WithTx before local commit when WriteConcern is Majority or All.
+type WALQuorumCommitFunc func(ctx context.Context, frame WALReplicationFrame, concern WriteConcern) error
+
 // ReplicatedTableData represents the serialized schema and records of a table
 // inside a WALReplicationFrame or ReplicationSnapshot.
 type ReplicatedTableData struct {
@@ -68,13 +95,14 @@ func tableDataToReplicated(td *tableData) *ReplicatedTableData {
 // WALReplicationFrame represents a single committed WAL transaction frame and its
 // associated Eloquent ModelEvents ready for streaming cluster replication.
 type WALReplicationFrame struct {
-	NodeID      string                          `json:"node_id,omitempty"`
-	Term        uint64                          `json:"term,omitempty"`
-	TxID        uint64                          `json:"tx_id"`
-	CommittedAt time.Time                       `json:"committed_at"`
-	Tables      map[string]*ReplicatedTableData `json:"tables"`
-	Events      []ModelEvent                    `json:"events,omitempty"`
-	Checksum    string                          `json:"checksum"`
+	NodeID       string                          `json:"node_id,omitempty"`
+	Term         uint64                          `json:"term,omitempty"`
+	FencingToken uint64                          `json:"fencing_token,omitempty"`
+	TxID         uint64                          `json:"tx_id"`
+	CommittedAt  time.Time                       `json:"committed_at"`
+	Tables       map[string]*ReplicatedTableData `json:"tables"`
+	Events       []ModelEvent                    `json:"events,omitempty"`
+	Checksum     string                          `json:"checksum"`
 }
 
 // ReplicationSnapshot represents a full point-in-time database state snapshot
@@ -82,6 +110,7 @@ type WALReplicationFrame struct {
 type ReplicationSnapshot struct {
 	NodeID         string                          `json:"node_id,omitempty"`
 	Term           uint64                          `json:"term,omitempty"`
+	FencingToken   uint64                          `json:"fencing_token,omitempty"`
 	LastTxID       uint64                          `json:"last_tx_id"`
 	PeerWatermarks map[string]uint64               `json:"peer_watermarks,omitempty"`
 	CapturedAt     time.Time                       `json:"captured_at"`
@@ -396,6 +425,121 @@ func (db *DB) ReplicationTerm() uint64 {
 	return db.replicationTerm
 }
 
+// SetFencingToken sets the monotonic split-brain fencing token stamped onto WAL frames and enforced on replication.
+func (db *DB) SetFencingToken(token uint64) {
+	if db == nil {
+		return
+	}
+	db.mu.Lock()
+	db.fencingToken = token
+	db.mu.Unlock()
+}
+
+// FencingToken returns the current monotonic split-brain fencing token on db.
+func (db *DB) FencingToken() uint64 {
+	if db == nil {
+		return 0
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return db.fencingToken
+}
+
+// AdvanceFencingToken atomically advances db's fencing token to at least max(current+1, minToken) and returns it.
+func (db *DB) AdvanceFencingToken(minToken uint64) uint64 {
+	if db == nil {
+		return 0
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	next := db.fencingToken + 1
+	if minToken > next {
+		next = minToken
+	}
+	db.fencingToken = next
+	return next
+}
+
+// SetRejectStaleFencing enables or disables strict rejection of replicated WAL frames and snapshots
+// carrying a lower Term or FencingToken than the local node's current authority.
+func (db *DB) SetRejectStaleFencing(enabled bool) {
+	if db == nil {
+		return
+	}
+	db.mu.Lock()
+	db.rejectStaleFencing = enabled
+	db.mu.Unlock()
+}
+
+// RejectStaleFencing reports whether strict split-brain fencing rejection is enabled on db.
+func (db *DB) RejectStaleFencing() bool {
+	if db == nil {
+		return false
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return db.rejectStaleFencing
+}
+
+// SetReadOnlyReplica enables or disables read-only replica fencing on db.
+// When enabled, local write transactions (WithTx) fail with ErrReadOnlyReplica, while replicated
+// WAL frames and snapshots continue to apply cleanly.
+func (db *DB) SetReadOnlyReplica(readOnly bool) {
+	if db == nil {
+		return
+	}
+	db.mu.Lock()
+	db.readOnlyReplica = readOnly
+	db.mu.Unlock()
+}
+
+// IsReadOnlyReplica reports whether db is currently fenced as a read-only replica.
+func (db *DB) IsReadOnlyReplica() bool {
+	if db == nil {
+		return false
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return db.readOnlyReplica
+}
+
+// SetWriteConcern configures the cluster write acknowledgment level (WriteConcernLocal, WriteConcernMajority, WriteConcernAll).
+func (db *DB) SetWriteConcern(concern WriteConcern) {
+	if db == nil {
+		return
+	}
+	if strings.TrimSpace(string(concern)) == "" {
+		concern = WriteConcernLocal
+	}
+	db.mu.Lock()
+	db.writeConcern = concern
+	db.mu.Unlock()
+}
+
+// WriteConcern returns the configured cluster write concern on db.
+func (db *DB) WriteConcern() WriteConcern {
+	if db == nil {
+		return WriteConcernLocal
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if db.writeConcern == "" {
+		return WriteConcernLocal
+	}
+	return db.writeConcern
+}
+
+// SetQuorumCommitter registers the callback used by WithTx to obtain synchronous quorum acknowledgments
+// when WriteConcernMajority or WriteConcernAll is active.
+func (db *DB) SetQuorumCommitter(fn WALQuorumCommitFunc) {
+	if db == nil {
+		return
+	}
+	db.mu.Lock()
+	db.quorumCommitter = fn
+	db.mu.Unlock()
+}
+
 // PeerWatermarks returns a copy of the highest applied TxID per origin cluster node ID.
 func (db *DB) PeerWatermarks() map[string]uint64 {
 	if db == nil {
@@ -416,12 +560,13 @@ func (db *DB) buildWALReplicationFrameLocked(frame walFrame) *WALReplicationFram
 		repTables[tName] = tableDataToReplicated(td)
 	}
 	return &WALReplicationFrame{
-		NodeID:      db.nodeID,
-		Term:        db.replicationTerm,
-		TxID:        frame.TxID,
-		CommittedAt: frame.CommittedAt,
-		Tables:      repTables,
-		Checksum:    frame.Checksum,
+		NodeID:       db.nodeID,
+		Term:         db.replicationTerm,
+		FencingToken: db.fencingToken,
+		TxID:         frame.TxID,
+		CommittedAt:  frame.CommittedAt,
+		Tables:       repTables,
+		Checksum:     frame.Checksum,
 	}
 }
 
@@ -453,6 +598,7 @@ func (db *DB) ExportReplicationSnapshot() (ReplicationSnapshot, error) {
 	return ReplicationSnapshot{
 		NodeID:         db.nodeID,
 		Term:           db.replicationTerm,
+		FencingToken:   db.fencingToken,
 		LastTxID:       db.lastTxID,
 		PeerWatermarks: watermarks,
 		CapturedAt:     time.Now().UTC(),
@@ -481,6 +627,14 @@ func (db *DB) ApplyReplicationSnapshot(ctx context.Context, snap ReplicationSnap
 		if db.closed {
 			return ErrClosed
 		}
+		if db.rejectStaleFencing {
+			if snap.Term > 0 && db.replicationTerm > 0 && snap.Term < db.replicationTerm {
+				return fmt.Errorf("%w: snapshot term %d < local term %d", ErrStaleFencingToken, snap.Term, db.replicationTerm)
+			}
+			if snap.FencingToken > 0 && db.fencingToken > 0 && snap.FencingToken < db.fencingToken {
+				return fmt.Errorf("%w: snapshot fencing_token %d < local fencing_token %d", ErrStaleFencingToken, snap.FencingToken, db.fencingToken)
+			}
+		}
 
 		newTables := make(map[string]*tableData, len(snap.Tables))
 		for tName, repTD := range snap.Tables {
@@ -507,6 +661,9 @@ func (db *DB) ApplyReplicationSnapshot(ctx context.Context, snap ReplicationSnap
 		}
 		if snap.Term > db.replicationTerm {
 			db.replicationTerm = snap.Term
+		}
+		if snap.FencingToken > db.fencingToken {
+			db.fencingToken = snap.FencingToken
 		}
 		if db.peerWatermarks == nil {
 			db.peerWatermarks = make(map[string]uint64)
@@ -554,6 +711,14 @@ func (db *DB) ApplyWALFrame(ctx context.Context, frame WALReplicationFrame) (boo
 		defer db.mu.Unlock()
 		if db.closed {
 			return ErrClosed
+		}
+		if db.rejectStaleFencing {
+			if frame.Term > 0 && db.replicationTerm > 0 && frame.Term < db.replicationTerm {
+				return fmt.Errorf("%w: frame term %d < local term %d", ErrStaleFencingToken, frame.Term, db.replicationTerm)
+			}
+			if frame.FencingToken > 0 && db.fencingToken > 0 && frame.FencingToken < db.fencingToken {
+				return fmt.Errorf("%w: frame fencing_token %d < local fencing_token %d", ErrStaleFencingToken, frame.FencingToken, db.fencingToken)
+			}
 		}
 		// Loop guard: ignore frames originated by this node itself.
 		if frame.NodeID != "" && db.nodeID != "" && frame.NodeID == db.nodeID {
@@ -607,6 +772,9 @@ func (db *DB) ApplyWALFrame(ctx context.Context, frame WALReplicationFrame) (boo
 		}
 		if frame.Term > db.replicationTerm {
 			db.replicationTerm = frame.Term
+		}
+		if frame.FencingToken > db.fencingToken {
+			db.fencingToken = frame.FencingToken
 		}
 		if frame.NodeID != "" {
 			db.peerWatermarks[frame.NodeID] = frame.TxID

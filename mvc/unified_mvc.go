@@ -3,6 +3,7 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -732,7 +733,58 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	})
 
-	// 2. TCP Envelope v1 Streaming WAL, Snapshot Sync & ModelEvent Replication
+	srv.UDP().Route("CLUSTER.VOTE.REQUEST", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req ClusterVoteRequest
+		if len(c.Payload) > 0 {
+			if err := c.BindJSON(&req); err != nil {
+				return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+			}
+		}
+		resp, err := app.Cluster.HandleVoteRequest(req, c.RemoteAddr.String())
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeUnauthorized, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, resp)
+	})
+
+	// 2. TCP Envelope v1 Streaming WAL, Snapshot Sync, Consensus Election & ModelEvent Replication
+	srv.TCP().Route("CLUSTER.VOTE.REQUEST", func(c *rawunified.TCPContext) error {
+		var req ClusterVoteRequest
+		if len(c.Envelope.Payload) > 0 {
+			if err := json.Unmarshal(c.Envelope.Payload, &req); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		resp, err := app.Cluster.HandleVoteRequest(req, "")
+		if err != nil {
+			return c.ReplyString(401, err.Error())
+		}
+		return c.ReplyJSON(200, resp)
+	})
+
+	srv.TCP().Route("CLUSTER.LEADER.ANNOUNCE", func(c *rawunified.TCPContext) error {
+		var beacon ClusterBeacon
+		if len(c.Envelope.Payload) > 0 {
+			if err := json.Unmarshal(c.Envelope.Payload, &beacon); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		if err := app.Cluster.HandleLeaderAnnounce(beacon, ""); err != nil {
+			return c.ReplyString(401, err.Error())
+		}
+		return c.ReplyJSON(200, app.Cluster.BuildBeacon())
+	})
+
+	srv.TCP().Route("CLUSTER.ELECT", func(c *rawunified.TCPContext) error {
+		won, err := app.Cluster.StartElection(c.Context())
+		return c.ReplyJSON(200, map[string]any{
+			"won":    won,
+			"error":  errString(err),
+			"status": app.Cluster.Status(),
+		})
+	})
+
 	srv.TCP().Route("CLUSTER.SNAPSHOT.EXPORT", func(c *rawunified.TCPContext) error {
 		snap, err := app.DB.ExportReplicationSnapshot()
 		if err != nil {
@@ -804,12 +856,27 @@ func (app *App) configureUnifiedIntegration() error {
 
 	srv.TCP().Route("CLUSTER.WAL.PUSH", func(c *rawunified.TCPContext) error {
 		var frame store.WALReplicationFrame
-		if err := c.Bind(&frame); err != nil {
+		if err := json.Unmarshal(c.Envelope.Payload, &frame); err != nil {
 			return c.ReplyString(400, err.Error())
+		}
+		if app.Cluster.IsPeerIsolated(frame.NodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
 		}
 		app.Cluster.walFramesReceived.Add(1)
 		applied, err := app.DB.ApplyWALFrame(c.Context(), frame)
 		if err != nil {
+			if errors.Is(err, store.ErrStaleFencingToken) {
+				app.Cluster.fencingRejections.Add(1)
+				return c.ReplyJSON(200, map[string]any{
+					"applied":       false,
+					"stale_fencing": true,
+					"error":         err.Error(),
+					"current_term":  app.Cluster.Term(),
+					"fencing_token": app.Cluster.FencingToken(),
+					"leader_id":     app.Cluster.LeaderID(),
+					"leader_addr":   app.Cluster.LeaderAddr(),
+				})
+			}
 			return c.ReplyString(400, err.Error())
 		}
 		if applied {
@@ -817,15 +884,20 @@ func (app *App) configureUnifiedIntegration() error {
 			app.Cluster.updatePeerReplicatedTxID(frame.NodeID, frame.TxID)
 		}
 		return c.ReplyJSON(200, map[string]any{
-			"applied":    applied,
-			"last_tx_id": app.DB.LastTxID(),
+			"applied":       applied,
+			"last_tx_id":    app.DB.LastTxID(),
+			"current_term":  app.Cluster.Term(),
+			"fencing_token": app.Cluster.FencingToken(),
 		})
 	})
 
 	srv.TCP().Route("CLUSTER.EVENT.PUSH", func(c *rawunified.TCPContext) error {
 		var ev store.ModelEvent
-		if err := c.Bind(&ev); err != nil {
+		if err := json.Unmarshal(c.Envelope.Payload, &ev); err != nil {
 			return c.ReplyString(400, err.Error())
+		}
+		if app.Cluster.IsPeerIsolated(ev.OriginNodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
 		}
 		app.Cluster.modelEventsReceived.Add(1)
 		applied := app.DB.ApplyReplicatedModelEvent(c.Context(), ev)
@@ -843,6 +915,15 @@ func (app *App) configureUnifiedIntegration() error {
 
 	srv.WS().On("cluster.status", func(c *rawunified.WSContext) error {
 		return c.Reply(200, app.Cluster.Status())
+	})
+
+	srv.WS().On("cluster.elect", func(c *rawunified.WSContext) error {
+		won, err := app.Cluster.StartElection(c.Context())
+		return c.Reply(200, map[string]any{
+			"won":    won,
+			"error":  errString(err),
+			"status": app.Cluster.Status(),
+		})
 	})
 
 	app.UnifiedServer = srv

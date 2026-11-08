@@ -1581,7 +1581,132 @@ func TestStoreWALReplicationSnapshotCatchUpAndLiveQueryCascade(t *testing.T) {
 	}
 }
 
+func TestStoreConsensusFencingTokensReadOnlyReplicaAndQuorumCommit(t *testing.T) {
+	ctx := context.Background()
 
+	leaderDB, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open leaderDB: %v", err)
+	}
+	defer leaderDB.Close()
+	leaderDB.SetNodeID("node-leader-1")
+	leaderDB.SetReplicationTerm(2)
+	leaderDB.SetFencingToken(200)
 
+	replicaDB, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open replicaDB: %v", err)
+	}
+	defer replicaDB.Close()
+	replicaDB.SetNodeID("node-replica-1")
+	replicaDB.SetReplicationTerm(2)
+	replicaDB.SetFencingToken(200)
+	replicaDB.SetRejectStaleFencing(true)
 
+	if err := AutoMigrate[eloquentAuthor](ctx, leaderDB); err != nil {
+		t.Fatalf("AutoMigrate leaderDB: %v", err)
+	}
+	if err := AutoMigrate[eloquentAuthor](ctx, replicaDB); err != nil {
+		t.Fatalf("AutoMigrate replicaDB: %v", err)
+	}
+
+	// 1. Fence replicaDB as read-only replica: local writes must fail with ErrReadOnlyReplica
+	replicaDB.SetReadOnlyReplica(true)
+	if !replicaDB.IsReadOnlyReplica() {
+		t.Fatalf("expected replicaDB.IsReadOnlyReplica() == true")
+	}
+	blockedAuthor := eloquentAuthor{
+		ID:       "auth-blocked",
+		Name:     "Should Fail on Replica",
+		Email:    "blocked@rawgo.dev",
+		RoleCode: "staff",
+	}
+	if err := Model[eloquentAuthor](replicaDB).Create(ctx, &blockedAuthor); !errors.Is(err, ErrReadOnlyReplica) {
+		t.Fatalf("expected ErrReadOnlyReplica on fenced read-only replica, got %v", err)
+	}
+
+	// 2. Configure synchronous WriteConcernMajority on leaderDB:
+	// First verify that when quorum succeeds, the frame is replicated to replicaDB (even while replicaDB is read-only for local writes).
+	leaderDB.SetWriteConcern(WriteConcernMajority)
+	var quorumCalls int
+	var simulateQuorumFailure bool
+	leaderDB.SetQuorumCommitter(func(qCtx context.Context, frame WALReplicationFrame, concern WriteConcern) error {
+		quorumCalls++
+		if concern != WriteConcernMajority {
+			return errors.New("expected WriteConcernMajority")
+		}
+		if simulateQuorumFailure {
+			return ErrWriteQuorumFailed
+		}
+		applied, applyErr := replicaDB.ApplyWALFrame(qCtx, frame)
+		if applyErr != nil {
+			return applyErr
+		}
+		if !applied {
+			return ErrWriteQuorumFailed
+		}
+		return nil
+	})
+
+	committedAuthor := eloquentAuthor{
+		ID:       "auth-quorum-1",
+		Name:     "Quorum Verified Leader Write",
+		Email:    "quorum1@rawgo.dev",
+		RoleCode: "principal",
+	}
+	if err := Model[eloquentAuthor](leaderDB).Create(ctx, &committedAuthor); err != nil {
+		t.Fatalf("Create committedAuthor with WriteConcernMajority failed: %v", err)
+	}
+	if quorumCalls != 1 {
+		t.Fatalf("expected 1 quorumCommitter invocation, got %d", quorumCalls)
+	}
+	repFound, err := Model[eloquentAuthor](replicaDB).Find(ctx, "auth-quorum-1")
+	if err != nil || repFound.Name != "Quorum Verified Leader Write" {
+		t.Fatalf("expected replicaDB to have synchronously replicated auth-quorum-1, got %+v (err=%v)", repFound, err)
+	}
+
+	// 3. Simulate quorum failure (minority partition): transaction must abort & roll back cleanly on leaderDB!
+	simulateQuorumFailure = true
+	txBeforeFail := leaderDB.LastTxID()
+	uncommittedAuthor := eloquentAuthor{
+		ID:       "auth-quorum-fail",
+		Name:     "Minority Partition Write",
+		Email:    "partition@rawgo.dev",
+		RoleCode: "staff",
+	}
+	if err := Model[eloquentAuthor](leaderDB).Create(ctx, &uncommittedAuthor); !errors.Is(err, ErrWriteQuorumFailed) {
+		t.Fatalf("expected ErrWriteQuorumFailed on minority partition write, got %v", err)
+	}
+	if leaderDB.LastTxID() != txBeforeFail {
+		t.Fatalf("expected leaderDB LastTxID unchanged (%d) after failed quorum, got %d", txBeforeFail, leaderDB.LastTxID())
+	}
+	if _, err := Model[eloquentAuthor](leaderDB).Find(ctx, "auth-quorum-fail"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected auth-quorum-fail rolled back on leaderDB, got err=%v", err)
+	}
+
+	// 4. Advance replicaDB to Term=3, FencingToken=300 and verify stale Term=2 / FencingToken=200 frames & snapshots from deposed leader are rejected!
+	replicaDB.SetReplicationTerm(3)
+	if nextTok := replicaDB.AdvanceFencingToken(300); nextTok != 300 {
+		t.Fatalf("expected AdvanceFencingToken(300) == 300, got %d", nextTok)
+	}
+
+	staleSnap, err := leaderDB.ExportReplicationSnapshot()
+	if err != nil {
+		t.Fatalf("ExportReplicationSnapshot from deposed leader: %v", err)
+	}
+	if _, err := replicaDB.ApplyReplicationSnapshot(ctx, staleSnap); !errors.Is(err, ErrStaleFencingToken) {
+		t.Fatalf("expected ErrStaleFencingToken when applying stale snapshot (term=%d token=%d), got %v", staleSnap.Term, staleSnap.FencingToken, err)
+	}
+
+	frames, _ := leaderDB.WALReplication().FramesSince(0)
+	if len(frames) == 0 {
+		t.Fatalf("expected leaderDB frames > 0")
+	}
+	staleFrame := frames[len(frames)-1]
+	staleFrame.TxID = 999
+	staleFrame.Checksum, _ = ComputeWALReplicationChecksum(staleFrame.TxID, staleFrame.Tables)
+	if _, err := replicaDB.ApplyWALFrame(ctx, staleFrame); !errors.Is(err, ErrStaleFencingToken) {
+		t.Fatalf("expected ErrStaleFencingToken when applying stale WAL frame (term=%d token=%d), got %v", staleFrame.Term, staleFrame.FencingToken, err)
+	}
+}
 
