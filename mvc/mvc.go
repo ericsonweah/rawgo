@@ -29,6 +29,7 @@ import (
 	"rawgo.local/primitives/concurrency"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/console"
+	"rawgo.local/primitives/crypto"
 	"rawgo.local/primitives/css"
 	"rawgo.local/primitives/discovery"
 	"rawgo.local/primitives/dotenv"
@@ -98,7 +99,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
 		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test", "ai", "search",
-		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry",
+		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry", "crypto",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -269,6 +270,7 @@ type App struct {
 	GraphQL                 *GraphQLEngine
 	Cluster                 *ClusterMesh
 	Telemetry               *telemetry.Tracer
+	Crypto                  *crypto.KeyRing
 	MIMERegistry            *rawmime.Registry
 	Views                   *view.Engine
 	SDSPA                   *sdspa.Engine
@@ -1443,6 +1445,10 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	app.configureTelemetryIntegration()
+	if err := app.configureCryptoIntegration(secretBytes, prevSecretBytes); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := app.configureUnifiedIntegration(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1607,7 +1613,7 @@ func New(opts Options) (*App, error) {
 	rt.Use(func(next http.Handler) http.Handler {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/api/") && (strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
+			if (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_rawgo/")) && (strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
 				next.ServeHTTP(w, r)
 				return
 			}

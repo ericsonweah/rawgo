@@ -106,19 +106,23 @@ type fieldMeta struct {
 	Cast              string
 	Hidden            bool
 	VersionLock       bool
+	Encrypted         bool
+	CipherAlg         string
+	BlindIndexColumn  string
 }
 
 type modelMeta struct {
-	StructType      reflect.Type
-	TableName       string
-	PrimaryField    *fieldMeta
-	SoftDeleteField *fieldMeta
-	VersionField    *fieldMeta
-	Fields          []*fieldMeta
-	ByColumn        map[string]*fieldMeta
-	Relations       map[string]*fieldMeta
-	CountFields     map[string]*fieldMeta
-	Touches         []string
+	StructType          reflect.Type
+	TableName           string
+	PrimaryField        *fieldMeta
+	SoftDeleteField     *fieldMeta
+	VersionField        *fieldMeta
+	Fields              []*fieldMeta
+	ByColumn            map[string]*fieldMeta
+	BlindIndexForColumn map[string]string
+	Relations           map[string]*fieldMeta
+	CountFields         map[string]*fieldMeta
+	Touches             []string
 }
 
 var (
@@ -157,11 +161,12 @@ func inspectModelType(t reflect.Type) (*modelMeta, error) {
 	}
 
 	meta := &modelMeta{
-		StructType:  t,
-		TableName:   tableName,
-		ByColumn:    make(map[string]*fieldMeta),
-		Relations:   make(map[string]*fieldMeta),
-		CountFields: make(map[string]*fieldMeta),
+		StructType:          t,
+		TableName:           tableName,
+		ByColumn:            make(map[string]*fieldMeta),
+		BlindIndexForColumn: make(map[string]string),
+		Relations:           make(map[string]*fieldMeta),
+		CountFields:         make(map[string]*fieldMeta),
 	}
 
 	parseStructFields(t, nil, meta)
@@ -262,6 +267,16 @@ func parseStructFields(t reflect.Type, prefixIndex []int, meta *modelMeta) {
 
 		meta.Fields = append(meta.Fields, fm)
 		meta.ByColumn[fm.Column] = fm
+		if fm.BlindIndexColumn == "_bidx" {
+			fm.BlindIndexColumn = fm.Column + "_bidx"
+		}
+		if fm.BlindIndexColumn != "" {
+			meta.BlindIndexForColumn[fm.Column] = fm.BlindIndexColumn
+			meta.BlindIndexForColumn[strings.ToLower(fm.Column)] = fm.BlindIndexColumn
+			meta.BlindIndexForColumn[fm.StructFieldName] = fm.BlindIndexColumn
+			meta.BlindIndexForColumn[strings.ToLower(fm.StructFieldName)] = fm.BlindIndexColumn
+			meta.BlindIndexForColumn[fm.BlindIndexColumn] = fm.BlindIndexColumn
+		}
 		if fm.IsPrimary && meta.PrimaryField == nil {
 			meta.PrimaryField = fm
 		}
@@ -279,7 +294,7 @@ func isDBFlagKeyword(s string) bool {
 	case "primary", "pk", "required", "notnull", "not_null", "unique", "index", "auto_now_add", "auto_now", "soft_delete",
 		"has_one", "has_many", "belongs_to", "many_to_many", "belongs_to_many",
 		"morph_one", "morph_many", "morph_to", "morph_to_many", "morphed_by_many", "has_many_through", "has_one_through",
-		"hidden", "version", "encrypted":
+		"hidden", "version", "encrypted", "blind_index", "bidx":
 		return true
 	default:
 		return false
@@ -315,9 +330,90 @@ func applyDBTagOption(fm *fieldMeta, opt string, meta *modelMeta) {
 			fm.DefaultValue = 1
 		}
 	case lower == "encrypted":
-		fm.Cast = "encrypted"
+		fm.Encrypted = true
+		if fm.Cast == "" {
+			fm.Cast = "encrypted"
+		} else if fm.Cast == "json" {
+			fm.Cast = "encrypted_json"
+		}
+	case strings.HasPrefix(lower, "encrypted="):
+		fm.Encrypted = true
+		fm.CipherAlg = normalizeStoreCipherAlg(opt[len("encrypted="):])
+		if fm.Cast == "" {
+			fm.Cast = "encrypted"
+		} else if fm.Cast == "json" {
+			fm.Cast = "encrypted_json"
+		}
+	case strings.HasPrefix(lower, "cipher="):
+		fm.Encrypted = true
+		fm.CipherAlg = normalizeStoreCipherAlg(opt[len("cipher="):])
+		if fm.Cast == "" {
+			fm.Cast = "encrypted"
+		} else if fm.Cast == "json" {
+			fm.Cast = "encrypted_json"
+		}
+	case strings.HasPrefix(lower, "algorithm="):
+		fm.Encrypted = true
+		fm.CipherAlg = normalizeStoreCipherAlg(opt[len("algorithm="):])
+		if fm.Cast == "" {
+			fm.Cast = "encrypted"
+		} else if fm.Cast == "json" {
+			fm.Cast = "encrypted_json"
+		}
+	case lower == "blind_index" || lower == "bidx":
+		if fm.BlindIndexColumn == "" {
+			fm.BlindIndexColumn = fm.Column + "_bidx"
+		}
+		fm.Encrypted = true
+		if fm.Cast == "" {
+			fm.Cast = "encrypted"
+		} else if fm.Cast == "json" {
+			fm.Cast = "encrypted_json"
+		}
+	case strings.HasPrefix(lower, "blind_index="):
+		fm.BlindIndexColumn = strings.TrimSpace(opt[len("blind_index="):])
+		if fm.BlindIndexColumn == "" {
+			fm.BlindIndexColumn = fm.Column + "_bidx"
+		}
+		fm.Encrypted = true
+		if fm.Cast == "" {
+			fm.Cast = "encrypted"
+		} else if fm.Cast == "json" {
+			fm.Cast = "encrypted_json"
+		}
+	case strings.HasPrefix(lower, "bidx="):
+		fm.BlindIndexColumn = strings.TrimSpace(opt[len("bidx="):])
+		if fm.BlindIndexColumn == "" {
+			fm.BlindIndexColumn = fm.Column + "_bidx"
+		}
+		fm.Encrypted = true
+		if fm.Cast == "" {
+			fm.Cast = "encrypted"
+		} else if fm.Cast == "json" {
+			fm.Cast = "encrypted_json"
+		}
 	case strings.HasPrefix(lower, "cast="):
-		fm.Cast = strings.ToLower(strings.TrimSpace(opt[len("cast="):]))
+		rawCast := strings.ToLower(strings.TrimSpace(opt[len("cast="):]))
+		switch {
+		case rawCast == "encrypted":
+			fm.Cast = "encrypted"
+			fm.Encrypted = true
+		case strings.HasPrefix(rawCast, "encrypted:"):
+			fm.Cast = "encrypted"
+			fm.Encrypted = true
+			fm.CipherAlg = normalizeStoreCipherAlg(rawCast[len("encrypted:"):])
+		case rawCast == "encrypted_json":
+			fm.Cast = "encrypted_json"
+			fm.Encrypted = true
+		case strings.HasPrefix(rawCast, "encrypted_json:"):
+			fm.Cast = "encrypted_json"
+			fm.Encrypted = true
+			fm.CipherAlg = normalizeStoreCipherAlg(rawCast[len("encrypted_json:"):])
+		case rawCast == "json" && fm.Encrypted:
+			fm.Cast = "encrypted_json"
+		default:
+			fm.Cast = rawCast
+		}
 	case strings.HasPrefix(lower, "default="):
 		fm.HasDefault = true
 		fm.DefaultValue = parseTagDefaultValue(opt[len("default="):], fm.FieldType)
@@ -508,7 +604,7 @@ func structToRecordWithDB(val reflect.Value, meta *modelMeta, db *DB) Record {
 	for val.Kind() == reflect.Pointer {
 		val = val.Elem()
 	}
-	rec := make(Record, len(meta.Fields))
+	rec := make(Record, len(meta.Fields)+len(meta.BlindIndexForColumn))
 	for _, fm := range meta.Fields {
 		fv := val.FieldByIndex(fm.Index)
 		if fv.Kind() == reflect.Pointer && fv.IsNil() {
@@ -520,7 +616,7 @@ func structToRecordWithDB(val reflect.Value, meta *modelMeta, db *DB) Record {
 			actual = actual.Elem()
 		}
 		if fm.Cast != "" {
-			rec[fm.Column] = encodeCastValue(actual, fm, db)
+			rec[fm.Column] = encodeCastValueWithTable(actual, fm, meta.TableName, db)
 			continue
 		}
 		if t, ok := actual.Interface().(time.Time); ok {
@@ -532,6 +628,29 @@ func structToRecordWithDB(val reflect.Value, meta *modelMeta, db *DB) Record {
 			continue
 		}
 		rec[fm.Column] = actual.Interface()
+	}
+	for _, fm := range meta.Fields {
+		if fm.BlindIndexColumn == "" {
+			continue
+		}
+		fv := val.FieldByIndex(fm.Index)
+		if fv.Kind() == reflect.Pointer && fv.IsNil() {
+			rec[fm.BlindIndexColumn] = ""
+			continue
+		}
+		actual := fv
+		for actual.Kind() == reflect.Pointer {
+			actual = actual.Elem()
+		}
+		plainStr := strings.TrimSpace(fmt.Sprint(actual.Interface()))
+		if strings.HasPrefix(plainStr, encryptedValuePrefix) || strings.HasPrefix(plainStr, "enc:v2:") {
+			plainStr = db.decryptFieldValue(plainStr, meta.TableName, fm.Column)
+		}
+		if plainStr != "" {
+			rec[fm.BlindIndexColumn] = db.ComputeBlindIndex(meta.TableName, fm.BlindIndexColumn, plainStr)
+		} else {
+			rec[fm.BlindIndexColumn] = ""
+		}
 	}
 	return rec
 }
@@ -550,7 +669,7 @@ func recordToStructValueWithDB(rec Record, meta *modelMeta, db *DB) reflect.Valu
 		}
 		fv := elem.FieldByIndex(fm.Index)
 		if fm.Cast != "" {
-			decodeCastValue(fv, raw, fm, db)
+			decodeCastValueWithTable(fv, raw, fm, meta.TableName, db)
 			continue
 		}
 		assignReflectedValue(fv, raw)
@@ -648,21 +767,46 @@ func BuildTableSchema[T any]() (TableSchema, error) {
 	if err != nil {
 		return TableSchema{}, err
 	}
-	cols := make([]ColumnDef, 0, len(meta.Fields))
+	cols := make([]ColumnDef, 0, len(meta.Fields)+len(meta.BlindIndexForColumn))
+	seen := make(map[string]int, len(meta.Fields)+len(meta.BlindIndexForColumn))
 	for _, fm := range meta.Fields {
 		if fm.IsPrimary && fm.Column == "id" {
 			continue
 		}
+		uniqueCol := fm.Unique
+		if fm.Encrypted && fm.BlindIndexColumn != "" {
+			// Randomized AEAD ciphertexts are non-deterministic; enforce uniqueness on the deterministic blind_index column instead.
+			uniqueCol = false
+		}
 		col := ColumnDef{
 			Name:     fm.Column,
 			Required: fm.Required,
-			Unique:   fm.Unique,
+			Unique:   uniqueCol,
 			Index:    fm.Indexed || fm.SoftDelete || strings.HasSuffix(fm.Column, "_id"),
 		}
 		if fm.HasDefault {
 			col.Default = fm.DefaultValue
 		}
+		seen[col.Name] = len(cols)
 		cols = append(cols, col)
+	}
+	for _, fm := range meta.Fields {
+		if fm.BlindIndexColumn == "" {
+			continue
+		}
+		if idx, exists := seen[fm.BlindIndexColumn]; exists {
+			cols[idx].Index = true
+			if fm.Unique {
+				cols[idx].Unique = true
+			}
+			continue
+		}
+		seen[fm.BlindIndexColumn] = len(cols)
+		cols = append(cols, ColumnDef{
+			Name:   fm.BlindIndexColumn,
+			Index:  true,
+			Unique: fm.Unique,
+		})
 	}
 	return TableSchema{
 		Name:    meta.TableName,
@@ -827,9 +971,106 @@ func (mq *ModelQuery[T]) OnlyTrashed() *ModelQuery[T] {
 	return mq
 }
 
-// WhereEq adds an equality filter (utilizing O(1) secondary indexes when available).
+func (mq *ModelQuery[T]) resolveBlindIndexColumn(column string) (string, bool) {
+	if mq == nil || mq.meta == nil || len(mq.meta.BlindIndexForColumn) == 0 {
+		return "", false
+	}
+	clean := strings.TrimSpace(column)
+	if bCol, ok := mq.meta.BlindIndexForColumn[clean]; ok && bCol != "" {
+		return bCol, true
+	}
+	if bCol, ok := mq.meta.BlindIndexForColumn[strings.ToLower(clean)]; ok && bCol != "" {
+		return bCol, true
+	}
+	return "", false
+}
+
+func (mq *ModelQuery[T]) blindCandidateSetForValues(blindCol string, values ...any) map[string]bool {
+	db := mq.effectiveDB()
+	set := make(map[string]bool, len(values)*2)
+	for _, v := range values {
+		rv := reflect.ValueOf(v)
+		if rv.IsValid() && rv.Kind() == reflect.Slice {
+			for i := 0; i < rv.Len(); i++ {
+				elemStr := fmt.Sprint(rv.Index(i).Interface())
+				for _, tok := range db.ComputeBlindIndexCandidates(mq.table, blindCol, elemStr) {
+					set[tok] = true
+				}
+			}
+			continue
+		}
+		valStr := fmt.Sprint(v)
+		for _, tok := range db.ComputeBlindIndexCandidates(mq.table, blindCol, valStr) {
+			set[tok] = true
+		}
+	}
+	return set
+}
+
+// WhereEq adds an equality filter (utilizing O(1) secondary indexes when available, and automatically
+// routing through HMAC-SHA256 blind indexes when column has a `blind_index` tag).
 func (mq *ModelQuery[T]) WhereEq(column string, value any) *ModelQuery[T] {
+	if blindCol, ok := mq.resolveBlindIndexColumn(column); ok {
+		candidates := mq.effectiveDB().ComputeBlindIndexCandidates(mq.table, blindCol, fmt.Sprint(value))
+		if len(candidates) == 1 {
+			mq.eqFilters = append(mq.eqFilters, eqFilter{column: blindCol, value: candidates[0]})
+			return mq
+		}
+		if len(candidates) > 1 {
+			set := make(map[string]bool, len(candidates))
+			for _, c := range candidates {
+				set[c] = true
+			}
+			mq.predicates = append(mq.predicates, func(r Record) bool {
+				return set[r.String(blindCol)]
+			})
+			return mq
+		}
+	}
 	mq.eqFilters = append(mq.eqFilters, eqFilter{column: column, value: fmt.Sprint(value)})
+	return mq
+}
+
+// WhereBlind adds an explicit zero-knowledge HMAC-SHA256 blind-index equality filter on column
+// (resolving column's configured `blind_index=<col>` tag and matching across active and historical KeyRing keys).
+func (mq *ModelQuery[T]) WhereBlind(column string, value any) *ModelQuery[T] {
+	if _, ok := mq.resolveBlindIndexColumn(column); ok {
+		return mq.WhereEq(column, value)
+	}
+	blindCol := strings.TrimSpace(column)
+	if !strings.HasSuffix(blindCol, "_bidx") {
+		blindCol = blindCol + "_bidx"
+	}
+	candidates := mq.effectiveDB().ComputeBlindIndexCandidates(mq.table, blindCol, fmt.Sprint(value))
+	if len(candidates) == 1 {
+		mq.eqFilters = append(mq.eqFilters, eqFilter{column: blindCol, value: candidates[0]})
+		return mq
+	}
+	if len(candidates) > 1 {
+		set := make(map[string]bool, len(candidates))
+		for _, c := range candidates {
+			set[c] = true
+		}
+		mq.predicates = append(mq.predicates, func(r Record) bool {
+			return set[r.String(blindCol)]
+		})
+	}
+	return mq
+}
+
+// OrWhereBlind adds a disjunctive (OR) zero-knowledge HMAC-SHA256 blind-index equality filter on column.
+func (mq *ModelQuery[T]) OrWhereBlind(column string, value any) *ModelQuery[T] {
+	blindCol, ok := mq.resolveBlindIndexColumn(column)
+	if !ok {
+		blindCol = strings.TrimSpace(column)
+		if !strings.HasSuffix(blindCol, "_bidx") {
+			blindCol = blindCol + "_bidx"
+		}
+	}
+	set := mq.blindCandidateSetForValues(blindCol, value)
+	mq.orPredicates = append(mq.orPredicates, func(r Record) bool {
+		return set[r.String(blindCol)]
+	})
 	return mq
 }
 
@@ -840,6 +1081,28 @@ func (mq *ModelQuery[T]) Where(column, operator string, value any) *ModelQuery[T
 	if op == "=" || op == "==" {
 		return mq.WhereEq(column, value)
 	}
+	if blindCol, ok := mq.resolveBlindIndexColumn(column); ok {
+		switch op {
+		case "!=", "<>":
+			set := mq.blindCandidateSetForValues(blindCol, value)
+			mq.predicates = append(mq.predicates, func(r Record) bool {
+				return !set[r.String(blindCol)]
+			})
+			return mq
+		case "IN":
+			set := mq.blindCandidateSetForValues(blindCol, value)
+			mq.predicates = append(mq.predicates, func(r Record) bool {
+				return set[r.String(blindCol)]
+			})
+			return mq
+		case "NOT IN":
+			set := mq.blindCandidateSetForValues(blindCol, value)
+			mq.predicates = append(mq.predicates, func(r Record) bool {
+				return !set[r.String(blindCol)]
+			})
+			return mq
+		}
+	}
 	mq.predicates = append(mq.predicates, func(r Record) bool {
 		return evaluateComparison(r[column], op, value)
 	})
@@ -848,6 +1111,13 @@ func (mq *ModelQuery[T]) Where(column, operator string, value any) *ModelQuery[T
 
 // WhereIn filters records where column's value is in values.
 func (mq *ModelQuery[T]) WhereIn(column string, values ...any) *ModelQuery[T] {
+	if blindCol, ok := mq.resolveBlindIndexColumn(column); ok {
+		set := mq.blindCandidateSetForValues(blindCol, values...)
+		mq.predicates = append(mq.predicates, func(r Record) bool {
+			return set[r.String(blindCol)]
+		})
+		return mq
+	}
 	set := make(map[string]bool, len(values))
 	for _, v := range values {
 		set[fmt.Sprint(v)] = true
@@ -1276,11 +1546,23 @@ func (mq *ModelQuery[T]) Update(ctx context.Context, id string, patch map[string
 
 	oldModel := recordToStructValueWithDB(existingRec, mq.meta, db).Interface().(T)
 	previewRec := cloneRecord(existingRec)
-	cp := make(map[string]any, len(patch)+2)
+	cp := make(map[string]any, len(patch)+4)
 	for k, v := range patch {
+		plainVal := v
 		if mq.meta != nil {
-			if fm, ok := mq.meta.ByColumn[k]; ok && fm.Cast != "" {
-				v = encodeRawCastValue(v, fm, db)
+			if fm, ok := mq.meta.ByColumn[k]; ok {
+				if fm.Cast != "" {
+					v = encodeRawCastValueWithTable(v, fm, mq.table, db)
+				}
+				if fm.BlindIndexColumn != "" {
+					plainStr := strings.TrimSpace(fmt.Sprint(plainVal))
+					if strings.HasPrefix(plainStr, encryptedValuePrefix) || strings.HasPrefix(plainStr, "enc:v2:") {
+						plainStr = db.decryptFieldValue(plainStr, mq.table, fm.Column)
+					}
+					bidx := db.ComputeBlindIndex(mq.table, fm.BlindIndexColumn, plainStr)
+					cp[fm.BlindIndexColumn] = bidx
+					previewRec[fm.BlindIndexColumn] = bidx
+				}
 			}
 		}
 		cp[k] = v

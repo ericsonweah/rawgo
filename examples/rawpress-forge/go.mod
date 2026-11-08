@@ -15,6 +15,7 @@ require (
 	rawgo.local/primitives/concurrency v0.1.0
 	rawgo.local/primitives/config v0.1.0
 	rawgo.local/primitives/console v0.1.0
+	rawgo.local/primitives/crypto v0.1.0
 	rawgo.local/primitives/css v0.1.0
 	rawgo.local/primitives/discovery v0.1.0
 	rawgo.local/primitives/dotenv v0.1.0
@@ -89,6 +90,7 @@ replace (
 	rawgo.local/primitives/concurrency => ../../primitives/concurrency
 	rawgo.local/primitives/config => ../../primitives/config
 	rawgo.local/primitives/console => ../../primitives/console
+	rawgo.local/primitives/crypto => ../../primitives/crypto
 	rawgo.local/primitives/css => ../../primitives/css
 	rawgo.local/primitives/discovery => ../../primitives/discovery
 	rawgo.local/primitives/dotenv => ../../primitives/dotenv

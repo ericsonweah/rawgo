@@ -16,6 +16,7 @@ import (
 
 	"rawgo.local/mvc"
 	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/crypto"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/store"
@@ -1947,6 +1948,192 @@ func TestMVCEloquentTimeTravelDiffInspectionAuditReplayAndPointInTimeRecovery(t 
 		t.Fatalf("expected head state restored to ts1/tx1 after HTTP PITR, got %+v (err=%v)", headAfterHTTPPITR, err)
 	}
 }
+
+type mvcVaultAccount struct {
+	ID            string            `db:"id,primary"`
+	Name          string            `db:"name,required"`
+	Email         string            `db:"encrypted,blind_index=email_bidx,unique"`
+	APISecret     string            `db:"api_secret,encrypted=chacha20-poly1305,blind_index=api_secret_bidx,hidden"`
+	RecoverySeed  string            `db:"recovery_seed,encrypted=xchacha20-poly1305,hidden"`
+	EncryptedMeta map[string]string `db:"encrypted_meta,cast=encrypted_json,cipher=chacha20-poly1305"`
+	CreatedAt     time.Time         `db:"created_at,auto_now_add"`
+	UpdatedAt     time.Time         `db:"updated_at,auto_now"`
+}
+
+func (mvcVaultAccount) TableName() string { return "mvc_vault_accounts" }
+
+func TestMVCEloquentEncryptedColumnsBlindIndexAndKeyRotation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":     "RawGo-Crypto-Vault-Test",
+		"APP_ENV":      "testing",
+		"APP_SECRET":   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"UNIFIED_ADDR": "127.0.0.1:0",
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer func() { _ = app.Shutdown(context.Background()) }()
+
+	if app.Crypto == nil || app.Crypto.PrimaryKeyID() != "k1" {
+		t.Fatalf("expected app.Crypto initialized with PrimaryKeyID 'k1'")
+	}
+
+	if err := mvc.AutoMigrate[mvcVaultAccount](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate[mvcVaultAccount]: %v", err)
+	}
+
+	// 1. Insert 2 accounts using mvc.Model[mvcVaultAccount](app)
+	acc1 := mvcVaultAccount{
+		Name:          "Grace Hopper",
+		Email:         "Grace.Hopper@Navy.MIL",
+		APISecret:     "sk_live_cobol_compiler_001",
+		RecoverySeed:  "nanosecond-wire-bundle-alpha",
+		EncryptedMeta: map[string]string{"clearance": "top-secret", "station": "pentagon"},
+	}
+	if err := mvc.Model[mvcVaultAccount](app).Create(ctx, &acc1); err != nil {
+		t.Fatalf("Create acc1: %v", err)
+	}
+	acc2 := mvcVaultAccount{
+		Name:          "Katherine Johnson",
+		Email:         "katherine@nasa.gov",
+		APISecret:     "sk_live_orbital_mechanics_002",
+		RecoverySeed:  "apollo-trajectory-beta",
+		EncryptedMeta: map[string]string{"clearance": "directorate", "station": "langley"},
+	}
+	if err := mvc.Model[mvcVaultAccount](app).Create(ctx, &acc2); err != nil {
+		t.Fatalf("Create acc2: %v", err)
+	}
+
+	// Verify raw database storage contains AEAD envelopes and HMAC blind indexes under k1
+	_ = app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+		raw, err := tx.Get("mvc_vault_accounts", acc1.ID)
+		if err != nil {
+			t.Fatalf("tx.Get acc1: %v", err)
+		}
+		if !strings.HasPrefix(raw.String("email"), "enc:v1:k1:aes-256-gcm:") {
+			t.Fatalf("expected enc:v1:k1:aes-256-gcm: on email, got %q", raw.String("email"))
+		}
+		if !strings.HasPrefix(raw.String("api_secret"), "enc:v1:k1:chacha20-poly1305:") {
+			t.Fatalf("expected enc:v1:k1:chacha20-poly1305: on api_secret, got %q", raw.String("api_secret"))
+		}
+		if !strings.HasPrefix(raw.String("recovery_seed"), "enc:v1:k1:xchacha20-poly1305:") {
+			t.Fatalf("expected enc:v1:k1:xchacha20-poly1305: on recovery_seed, got %q", raw.String("recovery_seed"))
+		}
+		if !strings.HasPrefix(raw.String("email_bidx"), "bidx:v1:k1:") || !strings.HasPrefix(raw.String("api_secret_bidx"), "bidx:v1:k1:") {
+			t.Fatalf("expected bidx:v1:k1: blind indexes, got email_bidx=%q api_secret_bidx=%q", raw.String("email_bidx"), raw.String("api_secret_bidx"))
+		}
+		return nil
+	})
+
+	// 2. Search via blind indexes (case-insensitive email & exact API secret)
+	foundGrace, err := mvc.Model[mvcVaultAccount](app).WhereEq("email", "grace.hopper@navy.mil").First(ctx)
+	if err != nil || foundGrace.ID != acc1.ID || foundGrace.APISecret != "sk_live_cobol_compiler_001" {
+		t.Fatalf("WhereEq('email') blind index lookup failed: %+v (err=%v)", foundGrace, err)
+	}
+	foundKath, err := mvc.Model[mvcVaultAccount](app).WhereBlind("api_secret", "sk_live_orbital_mechanics_002").First(ctx)
+	if err != nil || foundKath.ID != acc2.ID || foundKath.EncryptedMeta["station"] != "langley" {
+		t.Fatalf("WhereBlind('api_secret') lookup failed: %+v (err=%v)", foundKath, err)
+	}
+
+	// 3. Rotate key ring to k2 (ChaCha20-Poly1305) and re-encrypt mvc_vault_accounts via HTTP POST /_rawgo/crypto/rotate
+	rotPayload, _ := json.Marshal(map[string]any{
+		"key_id":     "k2",
+		"key_secret": "k2-mvc-quantum-vault-key-32-byte",
+		"algorithm":  string(crypto.ChaCha20Poly1305),
+		"tables":     []string{"mvc_vault_accounts"},
+	})
+	rotReq := httptest.NewRequest(http.MethodPost, "/_rawgo/crypto/rotate", bytes.NewReader(rotPayload))
+	rotReq.Header.Set("Content-Type", "application/json")
+	rotReq.Header.Set("X-Requested-With", "RawGo-Test")
+	rotRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(rotRec, rotReq)
+	if rotRec.Code != http.StatusOK {
+		t.Fatalf("POST /_rawgo/crypto/rotate failed: status=%d body=%s", rotRec.Code, rotRec.Body.String())
+	}
+
+	var rotResp struct {
+		OK               bool                      `json:"ok"`
+		PrimaryKeyID     string                    `json:"primary_key_id"`
+		PrimaryAlgorithm string                    `json:"primary_algorithm"`
+		Reports          []store.KeyRotationReport `json:"reports"`
+	}
+	if err := json.Unmarshal(rotRec.Body.Bytes(), &rotResp); err != nil {
+		t.Fatalf("decode rotate response: %v", err)
+	}
+	if !rotResp.OK || rotResp.PrimaryKeyID != "k2" || len(rotResp.Reports) != 1 || rotResp.Reports[0].RecordsRotated != 2 {
+		t.Fatalf("unexpected rotate response: %+v", rotResp)
+	}
+
+	// Verify raw storage is now encrypted and blind-indexed under k2
+	_ = app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+		raw, err := tx.Get("mvc_vault_accounts", acc1.ID)
+		if err != nil {
+			t.Fatalf("tx.Get acc1 after rotation: %v", err)
+		}
+		if !strings.HasPrefix(raw.String("email"), "enc:v1:k2:chacha20-poly1305:") {
+			t.Fatalf("expected rotated email to use enc:v1:k2:chacha20-poly1305:, got %q", raw.String("email"))
+		}
+		if !strings.HasPrefix(raw.String("email_bidx"), "bidx:v1:k2:") {
+			t.Fatalf("expected rotated email_bidx to use bidx:v1:k2:, got %q", raw.String("email_bidx"))
+		}
+		return nil
+	})
+
+	// 4. Verify TCP Envelope v1 CRYPTO.STATUS and CRYPTO.BLIND_INDEX on the shared unified port
+	if err := app.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("UnifiedServer.Start: %v", err)
+	}
+	tcpAddr := app.UnifiedServer.Addr()
+	tcpClient, err := rawunified.NewTCPClient(rawunified.DefaultTCPClientConfig(tcpAddr))
+	if err != nil {
+		t.Fatalf("NewTCPClient(%s): %v", tcpAddr, err)
+	}
+	defer tcpClient.Close()
+
+	var tcpStatus map[string]any
+	if _, err := tcpClient.CallJSON(ctx, "CRYPTO.STATUS", nil, &tcpStatus); err != nil {
+		t.Fatalf("TCP CRYPTO.STATUS: %v", err)
+	}
+	if tcpStatus["primary_key_id"] != "k2" {
+		t.Fatalf("expected TCP CRYPTO.STATUS primary_key_id=k2, got %+v", tcpStatus)
+	}
+
+	var tcpBidx struct {
+		OK           bool     `json:"ok"`
+		Table        string   `json:"table"`
+		Column       string   `json:"column"`
+		PrimaryKeyID string   `json:"primary_key_id"`
+		BlindIndex   string   `json:"blind_index"`
+		Candidates   []string `json:"candidates"`
+	}
+	if _, err := tcpClient.CallJSON(ctx, "CRYPTO.BLIND_INDEX", map[string]any{
+		"table":     "mvc_vault_accounts",
+		"column":    "email_bidx",
+		"plaintext": "Grace.Hopper@Navy.MIL",
+	}, &tcpBidx); err != nil {
+		t.Fatalf("TCP CRYPTO.BLIND_INDEX: %v", err)
+	}
+	if !tcpBidx.OK || !strings.HasPrefix(tcpBidx.BlindIndex, "bidx:v1:k2:") || len(tcpBidx.Candidates) != 2 {
+		t.Fatalf("expected active k2 blind index and 2 candidates (k2, k1), got %+v", tcpBidx)
+	}
+
+	// Verify rotated records still query & decrypt cleanly via Eloquent
+	afterRot, err := mvc.Model[mvcVaultAccount](app).WhereEq("email", "grace.hopper@navy.mil").First(ctx)
+	if err != nil || afterRot.RecoverySeed != "nanosecond-wire-bundle-alpha" || afterRot.EncryptedMeta["clearance"] != "top-secret" {
+		t.Fatalf("expected decrypted Grace Hopper after rotation, got %+v (err=%v)", afterRot, err)
+	}
+}
+
 
 
 

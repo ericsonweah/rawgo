@@ -2021,4 +2021,232 @@ func TestEloquentTimeTravelAsOfTxAsOfTimeDiffInspectionAuditReplayAndPITR(t *tes
 	}
 }
 
+type vaultPatient struct {
+	ID            string            `db:"id,primary"`
+	Name          string            `db:"name,required"`
+	Email         string            `db:"encrypted,blind_index=email_bidx,unique"`
+	SSN           string            `db:"ssn,encrypted=chacha20-poly1305,blind_index=ssn_bidx"`
+	SSNBlindIndex string            `db:"ssn_bidx,hidden"`
+	RecoveryNote  string            `db:"recovery_note,encrypted=xchacha20-poly1305"`
+	SecretMeta    map[string]string `db:"secret_meta,cast=encrypted_json,cipher=chacha20-poly1305"`
+	CreatedAt     time.Time         `db:"created_at,auto_now_add"`
+	UpdatedAt     time.Time         `db:"updated_at,auto_now"`
+}
+
+func (vaultPatient) TableName() string { return "vault_patients" }
+
+func TestEloquentEncryptedAtRestAES256GCMChaCha20Poly1305BlindIndexingAndKeyRotation(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	keyK1 := []byte("k1-master-key-32-bytes-012345678")
+	keyK2 := []byte("k2-rotated-key-32-bytes-87654321")
+	if err := db.AddEncryptionKey("k1", keyK1, CipherAES256GCM); err != nil {
+		t.Fatalf("AddEncryptionKey k1: %v", err)
+	}
+
+	if err := AutoMigrate[vaultPatient](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate[vaultPatient]: %v", err)
+	}
+
+	// 1. Verify schema automatically includes implicit email_bidx (Unique + Index) and explicit ssn_bidx (Index)
+	schema, err := BuildTableSchema[vaultPatient]()
+	if err != nil {
+		t.Fatalf("BuildTableSchema: %v", err)
+	}
+	colMap := make(map[string]ColumnDef)
+	for _, c := range schema.Columns {
+		colMap[c.Name] = c
+	}
+	if !colMap["email_bidx"].Index || !colMap["email_bidx"].Unique {
+		t.Fatalf("expected implicit email_bidx column to have Index=true and Unique=true, got %+v", colMap["email_bidx"])
+	}
+	if colMap["email"].Unique {
+		t.Fatalf("expected randomized ciphertext column email to have Unique=false (uniqueness enforced on email_bidx)")
+	}
+	if !colMap["ssn_bidx"].Index {
+		t.Fatalf("expected ssn_bidx column to have Index=true, got %+v", colMap["ssn_bidx"])
+	}
+
+	// 2. Create Alice & Bob and verify raw storage has AEAD envelopes + HMAC blind indexes
+	alice := vaultPatient{
+		Name:         "Alice Hopper",
+		Email:        "Alice@Hospital.org",
+		SSN:          "123-45-6789",
+		RecoveryNote: "hardware-key-slot-7",
+		SecretMeta:   map[string]string{"blood_type": "O-", "clearance": "level-5"},
+	}
+	if err := Model[vaultPatient](db).Create(ctx, &alice); err != nil {
+		t.Fatalf("Create alice: %v", err)
+	}
+	if alice.Email != "Alice@Hospital.org" || alice.SSN != "123-45-6789" || alice.SecretMeta["blood_type"] != "O-" {
+		t.Fatalf("hydrated alice mismatch: %+v", alice)
+	}
+	if !strings.HasPrefix(alice.SSNBlindIndex, "bidx:v1:k1:") {
+		t.Fatalf("expected populated SSNBlindIndex with bidx:v1:k1:, got %q", alice.SSNBlindIndex)
+	}
+
+	bob := vaultPatient{
+		Name:         "Bob Turing",
+		Email:        "bob@hospital.org",
+		SSN:          "987-65-4321",
+		RecoveryNote: "yubikey-backup-9",
+		SecretMeta:   map[string]string{"blood_type": "A+", "clearance": "level-4"},
+	}
+	if err := Model[vaultPatient](db).Create(ctx, &bob); err != nil {
+		t.Fatalf("Create bob: %v", err)
+	}
+
+	// Inspect raw record on disk/memory to confirm zero plaintext leakage and exact cipher tags
+	_ = db.WithReadTx(ctx, func(tx *Tx) error {
+		raw, err := tx.Get("vault_patients", alice.ID)
+		if err != nil {
+			t.Fatalf("raw tx.Get alice: %v", err)
+		}
+		rawEmail := raw.String("email")
+		rawSSN := raw.String("ssn")
+		rawNote := raw.String("recovery_note")
+		rawMeta := raw.String("secret_meta")
+		rawEmailBidx := raw.String("email_bidx")
+		rawSSNBidx := raw.String("ssn_bidx")
+
+		if !strings.HasPrefix(rawEmail, "enc:v1:k1:aes-256-gcm:") || strings.Contains(strings.ToLower(rawEmail), "alice") {
+			t.Fatalf("expected enc:v1:k1:aes-256-gcm: envelope for email, got %q", rawEmail)
+		}
+		if !strings.HasPrefix(rawSSN, "enc:v1:k1:chacha20-poly1305:") || strings.Contains(rawSSN, "123-45") {
+			t.Fatalf("expected enc:v1:k1:chacha20-poly1305: envelope for ssn, got %q", rawSSN)
+		}
+		if !strings.HasPrefix(rawNote, "enc:v1:k1:xchacha20-poly1305:") || strings.Contains(rawNote, "hardware-key") {
+			t.Fatalf("expected enc:v1:k1:xchacha20-poly1305: envelope for recovery_note, got %q", rawNote)
+		}
+		if !strings.HasPrefix(rawMeta, "enc:v1:k1:chacha20-poly1305:") || strings.Contains(rawMeta, "O-") {
+			t.Fatalf("expected enc:v1:k1:chacha20-poly1305: envelope for secret_meta, got %q", rawMeta)
+		}
+		if !strings.HasPrefix(rawEmailBidx, "bidx:v1:k1:") || !strings.HasPrefix(rawSSNBidx, "bidx:v1:k1:") {
+			t.Fatalf("expected bidx:v1:k1: blind indexes, got email_bidx=%q ssn_bidx=%q", rawEmailBidx, rawSSNBidx)
+		}
+		return nil
+	})
+
+	// 3. Verify unique constraint on blind index rejects duplicate plaintext email even with randomized AEAD nonces
+	dupAlice := vaultPatient{
+		Name:  "Duplicate Alice",
+		Email: "  alice@hospital.org ",
+		SSN:   "555-00-1111",
+	}
+	if err := Model[vaultPatient](db).Create(ctx, &dupAlice); !errors.Is(err, ErrUniqueViolation) {
+		t.Fatalf("expected ErrUniqueViolation on duplicate blind-indexed email, got %v", err)
+	}
+
+	// 4. Verify searchable blind-index queries (WhereEq, Where, WhereBlind, WhereIn, WhereNotIn, OrWhere, LiveQueryHub)
+	foundByEmail, err := Model[vaultPatient](db).WhereEq("email", "ALICE@hospital.org").First(ctx)
+	if err != nil || foundByEmail.ID != alice.ID || foundByEmail.SSN != "123-45-6789" {
+		t.Fatalf("WhereEq('email') blind index lookup failed: %+v (err=%v)", foundByEmail, err)
+	}
+	foundBySSN, err := Model[vaultPatient](db).Where("ssn", "=", "987-65-4321").First(ctx)
+	if err != nil || foundBySSN.ID != bob.ID || foundBySSN.Email != "bob@hospital.org" {
+		t.Fatalf("Where('ssn', '=') blind index lookup failed: %+v (err=%v)", foundBySSN, err)
+	}
+	foundByBlind, err := Model[vaultPatient](db).WhereBlind("email", "bob@hospital.org").First(ctx)
+	if err != nil || foundByBlind.ID != bob.ID {
+		t.Fatalf("WhereBlind('email') lookup failed: %+v (err=%v)", foundByBlind, err)
+	}
+	inResults, err := Model[vaultPatient](db).WhereIn("email", "alice@hospital.org", "bob@hospital.org").Get(ctx)
+	if err != nil || len(inResults) != 2 {
+		t.Fatalf("WhereIn('email') expected 2 results, got %d (err=%v)", len(inResults), err)
+	}
+	notInResults, err := Model[vaultPatient](db).WhereNotIn("email", "alice@hospital.org").Get(ctx)
+	if err != nil || len(notInResults) != 1 || notInResults[0].ID != bob.ID {
+		t.Fatalf("WhereNotIn('email') expected bob only, got %+v (err=%v)", notInResults, err)
+	}
+	lqRows, err := db.LiveQueries().QuerySpec(ctx, LiveQuerySpec{
+		Table: "vault_patients",
+		Where: map[string]any{"email": "alice@hospital.org"},
+	})
+	if err != nil || len(lqRows) != 1 || lqRows[0]["email"] != "Alice@Hospital.org" {
+		t.Fatalf("LiveQueries().QuerySpec blind index lookup failed: %+v (err=%v)", lqRows, err)
+	}
+
+	// 5. Rotate key to k2 (ChaCha20-Poly1305 default) and verify zero-downtime dual-key search BEFORE re-encrypting rows
+	if err := db.RotateEncryptionKey("k2", keyK2, CipherChaCha20Poly1305); err != nil {
+		t.Fatalf("RotateEncryptionKey k2: %v", err)
+	}
+	claire := vaultPatient{
+		Name:         "Claire Shannon",
+		Email:        "claire@hospital.org",
+		SSN:          "444-55-6666",
+		RecoveryNote: "passkey-enclave-2",
+		SecretMeta:   map[string]string{"blood_type": "AB+", "clearance": "level-5"},
+	}
+	if err := Model[vaultPatient](db).Create(ctx, &claire); err != nil {
+		t.Fatalf("Create claire under k2: %v", err)
+	}
+
+	// Before online rotation of historical rows, Alice is still on k1 while Claire is on k2; both must be searchable!
+	stillFoundAlice, err := Model[vaultPatient](db).WhereEq("email", "alice@hospital.org").First(ctx)
+	if err != nil || stillFoundAlice.ID != alice.ID || stillFoundAlice.RecoveryNote != "hardware-key-slot-7" {
+		t.Fatalf("expected Alice (k1) to remain searchable after rotating to k2, got %+v (err=%v)", stillFoundAlice, err)
+	}
+	foundClaire, err := Model[vaultPatient](db).WhereEq("email", "claire@hospital.org").First(ctx)
+	if err != nil || foundClaire.ID != claire.ID {
+		t.Fatalf("expected Claire (k2) searchable, got %+v (err=%v)", foundClaire, err)
+	}
+
+	// 6. Execute online key rotation across vault_patients and verify all rows are upgraded to k2
+	rotReport, err := RotateModelEncryption[vaultPatient](ctx, db)
+	if err != nil {
+		t.Fatalf("RotateModelEncryption: %v", err)
+	}
+	if rotReport.ActiveKeyID != "k2" || rotReport.RecordsScanned != 3 || rotReport.RecordsRotated != 2 {
+		t.Fatalf("expected 3 scanned and 2 rotated (Alice & Bob) to k2, got %+v", rotReport)
+	}
+	if rotReport.ColumnsRotated < 8 || rotReport.BlindIndexesUpdated < 4 {
+		t.Fatalf("expected >=8 columns rotated and >=4 blind indexes updated, got %+v", rotReport)
+	}
+
+	// Verify raw storage for Alice now uses k2 for both ciphertexts and blind indexes
+	_ = db.WithReadTx(ctx, func(tx *Tx) error {
+		raw, err := tx.Get("vault_patients", alice.ID)
+		if err != nil {
+			t.Fatalf("raw tx.Get alice after rotation: %v", err)
+		}
+		if !strings.HasPrefix(raw.String("email"), "enc:v1:k2:") {
+			t.Fatalf("expected rotated email to use enc:v1:k2:, got %q", raw.String("email"))
+		}
+		if !strings.HasPrefix(raw.String("ssn"), "enc:v1:k2:chacha20-poly1305:") {
+			t.Fatalf("expected rotated ssn to use enc:v1:k2:chacha20-poly1305:, got %q", raw.String("ssn"))
+		}
+		if !strings.HasPrefix(raw.String("email_bidx"), "bidx:v1:k2:") || !strings.HasPrefix(raw.String("ssn_bidx"), "bidx:v1:k2:") {
+			t.Fatalf("expected rotated blind indexes to use bidx:v1:k2:, got email_bidx=%q ssn_bidx=%q", raw.String("email_bidx"), raw.String("ssn_bidx"))
+		}
+		return nil
+	})
+
+	// 7. Verify Upsert on blind-indexed unique column (email) after key rotation
+	upsertRes, err := Model[vaultPatient](db).Upsert(ctx, []vaultPatient{
+		{
+			Name:         "Alice Hopper MD",
+			Email:        "alice@hospital.org",
+			SSN:          "123-45-6789",
+			RecoveryNote: "hardware-key-slot-8",
+			SecretMeta:   map[string]string{"blood_type": "O-", "clearance": "level-6"},
+		},
+	}, []string{"email"})
+	if err != nil {
+		t.Fatalf("Upsert by blind-indexed email failed: %v", err)
+	}
+	if upsertRes.Updated != 1 || upsertRes.Inserted != 0 {
+		t.Fatalf("expected Upsert Updated=1 Inserted=0, got %+v", upsertRes)
+	}
+	afterUpsert, err := Model[vaultPatient](db).WhereEq("email", "alice@hospital.org").First(ctx)
+	if err != nil || afterUpsert.Name != "Alice Hopper MD" || afterUpsert.SecretMeta["clearance"] != "level-6" {
+		t.Fatalf("unexpected Alice state after Upsert: %+v (err=%v)", afterUpsert, err)
+	}
+}
+
+
 

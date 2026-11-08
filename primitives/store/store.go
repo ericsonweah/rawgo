@@ -223,10 +223,12 @@ type DB struct {
 	observer          ObserverFunc
 	eloquentMu        sync.RWMutex
 	modelObservers    map[reflect.Type][]any
-	globalScopes      map[reflect.Type]map[string]any
-	globalScopeOrder  map[reflect.Type][]string
-	encryptionKey     []byte
-	modelEventHub     *ModelEventHub
+	globalScopes       map[reflect.Type]map[string]any
+	globalScopeOrder   map[reflect.Type][]string
+	encryptionKey      []byte
+	keyRing            *StoreKeyRing
+	cipherProvider     FieldCipherProvider
+	modelEventHub      *ModelEventHub
 	liveQueryHub      *LiveQueryHub
 	modelEvaluators   map[string]liveQueryEvaluatorFunc
 	nodeID             string
@@ -292,16 +294,19 @@ func (db *DB) SetEncryptionKey(key []byte) {
 	defer db.eloquentMu.Unlock()
 	if len(key) == 0 {
 		db.encryptionKey = nil
+		db.keyRing = NewStoreKeyRing("k1", nil, CipherAES256GCM)
 		return
 	}
 	if len(key) == 32 {
 		cp := make([]byte, 32)
 		copy(cp, key)
 		db.encryptionKey = cp
+		db.keyRing = NewStoreKeyRing("k1", cp, CipherAES256GCM)
 		return
 	}
 	sum := sha256.Sum256(key)
 	db.encryptionKey = sum[:]
+	db.keyRing = NewStoreKeyRing("k1", sum[:], CipherAES256GCM)
 }
 
 func (db *DB) getEncryptionKey() []byte {

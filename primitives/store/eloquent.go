@@ -71,13 +71,31 @@ func DiffModels[T any](oldModel, newModel T) *DirtyChanges {
 			changed:  map[string]DirtyField{},
 		}
 	}
-	oldRec := structToRecord(reflect.ValueOf(oldModel), meta)
-	newRec := structToRecord(reflect.ValueOf(newModel), meta)
+	oldRV := reflect.ValueOf(oldModel)
+	for oldRV.Kind() == reflect.Pointer {
+		oldRV = oldRV.Elem()
+	}
+	newRV := reflect.ValueOf(newModel)
+	for newRV.Kind() == reflect.Pointer {
+		newRV = newRV.Elem()
+	}
+	oldRec := structToRecord(oldRV, meta)
+	newRec := structToRecord(newRV, meta)
 	changed := make(map[string]DirtyField)
 	for _, fm := range meta.Fields {
 		col := fm.Column
 		ov := oldRec[col]
 		nv := newRec[col]
+		if fm.Encrypted || fm.Cast == "encrypted" || fm.Cast == "encrypted_json" {
+			oPlain := canonicalPlainFieldValue(oldRV, fm)
+			nPlain := canonicalPlainFieldValue(newRV, fm)
+			oldRec[col] = oPlain
+			newRec[col] = nPlain
+			if fmt.Sprint(oPlain) != fmt.Sprint(nPlain) {
+				changed[col] = DirtyField{Old: oPlain, New: nPlain}
+			}
+			continue
+		}
 		if fmt.Sprint(ov) != fmt.Sprint(nv) {
 			changed[col] = DirtyField{Old: ov, New: nv}
 		}
@@ -87,6 +105,25 @@ func DiffModels[T any](oldModel, newModel T) *DirtyChanges {
 		current:  newRec,
 		changed:  changed,
 	}
+}
+
+func canonicalPlainFieldValue(rv reflect.Value, fm *fieldMeta) any {
+	if !rv.IsValid() || rv.Kind() != reflect.Struct {
+		return ""
+	}
+	fv := rv.FieldByIndex(fm.Index)
+	if fv.Kind() == reflect.Pointer && fv.IsNil() {
+		return nil
+	}
+	for fv.Kind() == reflect.Pointer {
+		fv = fv.Elem()
+	}
+	if fm.Cast == "encrypted_json" {
+		if b, err := json.Marshal(fv.Interface()); err == nil {
+			return string(b)
+		}
+	}
+	return fv.Interface()
 }
 
 // IsDirty reports whether the model has any modified columns (or whether any of the specified columns changed).
@@ -2218,6 +2255,22 @@ func (mq *ModelQuery[T]) applyRegisteredGlobalScopes() {
 // OrWhere adds a disjunctive (OR) comparison filter to the query.
 func (mq *ModelQuery[T]) OrWhere(column, operator string, value any) *ModelQuery[T] {
 	op := strings.ToUpper(strings.TrimSpace(operator))
+	if blindCol, ok := mq.resolveBlindIndexColumn(column); ok {
+		switch op {
+		case "=", "==", "IN":
+			set := mq.blindCandidateSetForValues(blindCol, value)
+			mq.orPredicates = append(mq.orPredicates, func(r Record) bool {
+				return set[r.String(blindCol)]
+			})
+			return mq
+		case "!=", "<>", "NOT IN":
+			set := mq.blindCandidateSetForValues(blindCol, value)
+			mq.orPredicates = append(mq.orPredicates, func(r Record) bool {
+				return !set[r.String(blindCol)]
+			})
+			return mq
+		}
+	}
 	mq.orPredicates = append(mq.orPredicates, func(r Record) bool {
 		return evaluateComparison(r[column], op, value)
 	})
@@ -2296,6 +2349,13 @@ func (mq *ModelQuery[T]) WhereNotNull(column string) *ModelQuery[T] {
 
 // WhereNotIn filters records where column's value is not in values.
 func (mq *ModelQuery[T]) WhereNotIn(column string, values ...any) *ModelQuery[T] {
+	if blindCol, ok := mq.resolveBlindIndexColumn(column); ok {
+		set := mq.blindCandidateSetForValues(blindCol, values...)
+		mq.predicates = append(mq.predicates, func(r Record) bool {
+			return !set[r.String(blindCol)]
+		})
+		return mq
+	}
 	set := make(map[string]bool, len(values))
 	for _, v := range values {
 		set[fmt.Sprint(v)] = true
@@ -3662,6 +3722,25 @@ func (mq *ModelQuery[T]) Upsert(ctx context.Context, models []T, uniqueBy []stri
 				}
 				qb := tx.Query(mq.table)
 				for _, uCol := range uniqueCols {
+					if blindCol, ok := mq.resolveBlindIndexColumn(uCol); ok {
+						plainVal := db.decryptFieldValue(inRec.String(uCol), mq.table, uCol)
+						cands := db.ComputeBlindIndexCandidates(mq.table, blindCol, plainVal)
+						if len(cands) == 1 {
+							qb.WhereEq(blindCol, cands[0])
+						} else if len(cands) > 1 {
+							candSet := make(map[string]bool, len(cands))
+							for _, c := range cands {
+								candSet[c] = true
+							}
+							bCol := blindCol
+							qb.Where(func(r Record) bool {
+								return candSet[r.String(bCol)]
+							})
+						} else {
+							qb.WhereEq(blindCol, inRec.String(blindCol))
+						}
+						continue
+					}
 					qb.WhereEq(uCol, inRec.String(uCol))
 				}
 				recs, err := qb.Limit(1).All()
@@ -3785,6 +3864,25 @@ func (mq *ModelQuery[T]) InsertOrIgnore(ctx context.Context, models []T, uniqueB
 				}
 				qb := tx.Query(mq.table)
 				for _, uCol := range uniqueCols {
+					if blindCol, ok := mq.resolveBlindIndexColumn(uCol); ok {
+						plainVal := db.decryptFieldValue(inRec.String(uCol), mq.table, uCol)
+						cands := db.ComputeBlindIndexCandidates(mq.table, blindCol, plainVal)
+						if len(cands) == 1 {
+							qb.WhereEq(blindCol, cands[0])
+						} else if len(cands) > 1 {
+							candSet := make(map[string]bool, len(cands))
+							for _, c := range cands {
+								candSet[c] = true
+							}
+							bCol := blindCol
+							qb.Where(func(r Record) bool {
+								return candSet[r.String(bCol)]
+							})
+						} else {
+							qb.WhereEq(blindCol, inRec.String(blindCol))
+						}
+						continue
+					}
 					qb.WhereEq(uCol, inRec.String(uCol))
 				}
 				cnt, err := qb.Count()
@@ -3883,6 +3981,10 @@ func decryptColumnString(ciphertext string, db *DB) string {
 }
 
 func encodeCastValue(actual reflect.Value, fm *fieldMeta, db *DB) any {
+	return encodeCastValueWithTable(actual, fm, "", db)
+}
+
+func encodeCastValueWithTable(actual reflect.Value, fm *fieldMeta, tableName string, db *DB) any {
 	switch fm.Cast {
 	case "json":
 		b, err := json.Marshal(actual.Interface())
@@ -3890,8 +3992,14 @@ func encodeCastValue(actual reflect.Value, fm *fieldMeta, db *DB) any {
 			return "{}"
 		}
 		return string(b)
+	case "encrypted_json":
+		b, err := json.Marshal(actual.Interface())
+		if err != nil {
+			b = []byte("{}")
+		}
+		return db.encryptFieldValue(string(b), tableName, fm.Column, fm.CipherAlg)
 	case "encrypted":
-		return encryptColumnString(fmt.Sprint(actual.Interface()), db)
+		return db.encryptFieldValue(fmt.Sprint(actual.Interface()), tableName, fm.Column, fm.CipherAlg)
 	case "lowercase":
 		return strings.ToLower(fmt.Sprint(actual.Interface()))
 	case "uppercase":
@@ -3899,11 +4007,18 @@ func encodeCastValue(actual reflect.Value, fm *fieldMeta, db *DB) any {
 	case "trim":
 		return strings.TrimSpace(fmt.Sprint(actual.Interface()))
 	default:
+		if fm.Encrypted {
+			return db.encryptFieldValue(fmt.Sprint(actual.Interface()), tableName, fm.Column, fm.CipherAlg)
+		}
 		return actual.Interface()
 	}
 }
 
 func encodeRawCastValue(raw any, fm *fieldMeta, db *DB) any {
+	return encodeRawCastValueWithTable(raw, fm, "", db)
+}
+
+func encodeRawCastValueWithTable(raw any, fm *fieldMeta, tableName string, db *DB) any {
 	if raw == nil {
 		return nil
 	}
@@ -3917,8 +4032,20 @@ func encodeRawCastValue(raw any, fm *fieldMeta, db *DB) any {
 			return "{}"
 		}
 		return string(b)
+	case "encrypted_json":
+		var jsonStr string
+		if s, ok := raw.(string); ok && (strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") || strings.HasPrefix(s, encryptedValuePrefix) || strings.HasPrefix(s, "enc:v2:")) {
+			jsonStr = s
+		} else {
+			b, err := json.Marshal(raw)
+			if err != nil {
+				b = []byte("{}")
+			}
+			jsonStr = string(b)
+		}
+		return db.encryptFieldValue(jsonStr, tableName, fm.Column, fm.CipherAlg)
 	case "encrypted":
-		return encryptColumnString(fmt.Sprint(raw), db)
+		return db.encryptFieldValue(fmt.Sprint(raw), tableName, fm.Column, fm.CipherAlg)
 	case "lowercase":
 		return strings.ToLower(fmt.Sprint(raw))
 	case "uppercase":
@@ -3926,11 +4053,18 @@ func encodeRawCastValue(raw any, fm *fieldMeta, db *DB) any {
 	case "trim":
 		return strings.TrimSpace(fmt.Sprint(raw))
 	default:
+		if fm.Encrypted {
+			return db.encryptFieldValue(fmt.Sprint(raw), tableName, fm.Column, fm.CipherAlg)
+		}
 		return raw
 	}
 }
 
 func decodeCastValue(target reflect.Value, raw any, fm *fieldMeta, db *DB) {
+	decodeCastValueWithTable(target, raw, fm, "", db)
+}
+
+func decodeCastValueWithTable(target reflect.Value, raw any, fm *fieldMeta, tableName string, db *DB) {
 	if !target.CanSet() || raw == nil {
 		return
 	}
@@ -3954,8 +4088,17 @@ func decodeCastValue(target reflect.Value, raw any, fm *fieldMeta, db *DB) {
 				}
 			}
 		}
+	case "encrypted_json":
+		decrypted := db.decryptFieldValue(fmt.Sprint(raw), tableName, fm.Column)
+		if strings.TrimSpace(decrypted) == "" {
+			return
+		}
+		ptr := reflect.New(target.Type())
+		if err := json.Unmarshal([]byte(decrypted), ptr.Interface()); err == nil {
+			target.Set(ptr.Elem())
+		}
 	case "encrypted":
-		decrypted := decryptColumnString(fmt.Sprint(raw), db)
+		decrypted := db.decryptFieldValue(fmt.Sprint(raw), tableName, fm.Column)
 		assignReflectedValue(target, decrypted)
 	case "lowercase":
 		assignReflectedValue(target, strings.ToLower(fmt.Sprint(raw)))
@@ -3964,6 +4107,11 @@ func decodeCastValue(target reflect.Value, raw any, fm *fieldMeta, db *DB) {
 	case "trim":
 		assignReflectedValue(target, strings.TrimSpace(fmt.Sprint(raw)))
 	default:
+		if fm.Encrypted {
+			decrypted := db.decryptFieldValue(fmt.Sprint(raw), tableName, fm.Column)
+			assignReflectedValue(target, decrypted)
+			return
+		}
 		assignReflectedValue(target, raw)
 	}
 }

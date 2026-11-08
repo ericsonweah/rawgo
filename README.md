@@ -59,6 +59,7 @@ RawGo/
 │   ├── journal/      # Standalone append-only durable journal: segmented CRC32C Format v1, atomic batches, recovery, checkpoints & retention
 │   ├── bson/         # BSON 1.1 & Extended JSON v2 engine: all 21 types, Decimal128, ObjectID, 0-alloc Raw & codecs
 │   ├── hash/         # Cryptographic digests, BLAKE2b, Argon2id/PBKDF2 passwords, HMAC/MACRing, HKDF & FS manifests
+│   ├── crypto/       # Standalone cryptographic vault: AES-256-GCM, RFC 8439 ChaCha20-Poly1305, XChaCha20-Poly1305, HKDF-SHA256, KeyRing & HMAC blind indexing
 │   ├── jwt/          # Standalone JWT/JWS/JWK/JWKS primitive: 14 algs, RFC 8725/9068/9864 policy, PEM/JWK, rotation & RemoteJWKS
 │   ├── auth/         # Standalone AuthN/AuthZ primitive (v0.3.0): FIDO2/WebAuthn Passkeys, OAuth2+PKCE SSO, Argon2id/PBKDF2, MFA TOTP, API keys, OIDC & Gate
 │   ├── access/       # Standalone AuthZ engine: scoped RBAC DAG, ABAC, ownership, ReBAC hierarchies, delegation & 16-shard epoch cache
@@ -122,6 +123,7 @@ RawGo/
     ├── rawmongo-showcase/    # Standalone rawgo-rawmongo MongoDB wire driver, ORM, relations, aggregation & ACID txns showcase
     ├── sql-showcase/         # Standalone rawgo-sql pure-Go MySQL/MariaDB driver, FromSQL, Decimal ACID ledger txns, dirty migration recovery & KILL QUERY showcase
     ├── hash-showcase/        # Standalone rawgo-hash Argon2id upgrade, W3C SRI, MACRing, HKDF & FS manifest showcase
+    ├── crypto-showcase/      # Standalone rawgo-crypto AES-256-GCM/ChaCha20-Poly1305/XChaCha20-Poly1305 vault, zero-knowledge HMAC blind index & key rotation showcase
     ├── jwt-showcase/         # Standalone rawgo-jwt Ed25519 rotation, JWKS, RemoteJWKSSource, token pairs & middleware showcase
     ├── session-showcase/     # Standalone rawgo-session bounded sharded store, regeneration, BREACH CSRF & step-up auth showcase
     ├── auth-showcase/        # Standalone rawgo-auth browser login, MFA enrollment/AAL2, opaque API keys & multi-tenant Gate showcase

@@ -1,0 +1,3 @@
+# Origin & First-Party Provenance (`primitives/store`)
+
+In accordance with `AGENTS.md` ("RawGo-owned implementation may be incorporated from one primitive into another as native code owned and maintained by the receiving primitive"), `primitives/store/crypto_columns.go` incorporates the pure-Go RFC 8439 `ChaCha20-Poly1305` / `XChaCha20-Poly1305` AEAD cipher, RFC 5869 `HKDF-SHA256` subkey derivation, versioned `StoreKeyRing`, and zero-knowledge `HMAC-SHA256` blind indexing from `primitives/crypto` (`chacha20poly1305.go` and `vault.go`) so `primitives/store` remains 100% self-contained with zero inter-primitive dependencies.
