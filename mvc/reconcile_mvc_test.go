@@ -15,6 +15,7 @@ import (
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/reconcile"
+	rawunified "rawgo.local/primitives/unified"
 )
 
 func newReconcileTestApp(t *testing.T, customCfg *reconcile.Config) *App {
@@ -301,3 +302,281 @@ type KeyStatusResponse struct {
 	DesiredRevision  string `json:"desired_revision"`
 	ObservedRevision string `json:"observed_revision"`
 }
+
+type SagaTestOrder struct {
+	ID       string    `db:"id,primary" json:"id"`
+	TenantID string    `db:"tenant_id,rls" json:"tenant_id"`
+	SKU      string    `db:"sku,required" json:"sku"`
+	Status   string    `db:"status,required" json:"status"`
+	Amount   int       `db:"amount,required" json:"amount"`
+	Updated  time.Time `db:"updated_at" json:"updated_at"`
+}
+
+func (SagaTestOrder) TableName() string { return "saga_test_orders" }
+
+func TestMVCDistributedSagaCompensatingTransactionsPivotSemanticsIdempotentKeysAndMultiprotocolReplay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	cfg := config.New()
+	cfg.Set("APP_NAME", "MVCSagaOrchestratorTest")
+	cfg.Set("APP_ENV", "testing")
+	cfg.Set("APP_SECRET", "0123456789abcdef0123456789abcdef")
+	cfg.Set("DATA_DIR", t.TempDir())
+	cfg.Set("UNIFIED_ADDR", "127.0.0.1:0")
+
+	app, err := New(Options{Config: cfg})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	if err := AutoMigrate[SagaTestOrder](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate SagaTestOrder: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	if err := app.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("UnifiedServer.Start: %v", err)
+	}
+	defer func() {
+		_ = app.Shutdown(context.Background())
+	}()
+
+	var (
+		createOrderCalls    atomic.Int32
+		reserveStockCalls   atomic.Int32
+		capturePaymentCalls atomic.Int32
+		shipOrderCalls      atomic.Int32
+
+		failReserveStock atomic.Bool
+		failShipOrder    atomic.Bool
+	)
+
+	sagaDef := reconcile.NewSaga("order_fulfillment_saga").
+		WithDescription("Durable Eloquent order saga with compensating rollback, pivot payment capture, and post-pivot shipping").
+		AddStep(reconcile.SagaStep{
+			Name: "create_order",
+			Forward: func(stepCtx context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+				createOrderCalls.Add(1)
+				orderID := "ord_" + sc.GetString("ref")
+				ord := &SagaTestOrder{
+					ID:       orderID,
+					TenantID: sc.TenantID,
+					SKU:      sc.GetString("sku"),
+					Status:   "pending",
+					Amount:   sc.GetInt("amount"),
+				}
+				if err := Model[SagaTestOrder](app).ForTenant(sc.TenantID).Create(stepCtx, ord); err != nil {
+					return nil, err
+				}
+				return map[string]any{"order_id": orderID}, nil
+			},
+			Compensate: func(stepCtx context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+				orderID := sc.GetString("order_id")
+				if _, err := Model[SagaTestOrder](app).ForTenant(sc.TenantID).Update(stepCtx, orderID, map[string]any{
+					"status": "canceled_by_saga",
+				}); err != nil {
+					return nil, err
+				}
+				return map[string]any{"order_status": "canceled_by_saga"}, nil
+			},
+		}).
+		AddStep(reconcile.SagaStep{
+			Name: "reserve_stock",
+			Forward: func(stepCtx context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+				reserveStockCalls.Add(1)
+				if failReserveStock.Load() {
+					return nil, errors.New("warehouse out of stock")
+				}
+				orderID := sc.GetString("order_id")
+				if _, err := Model[SagaTestOrder](app).ForTenant(sc.TenantID).Update(stepCtx, orderID, map[string]any{
+					"status": "stock_reserved",
+				}); err != nil {
+					return nil, err
+				}
+				return map[string]any{"reservation_id": "rsv_" + orderID}, nil
+			},
+			Compensate: func(stepCtx context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+				orderID := sc.GetString("order_id")
+				if _, err := Model[SagaTestOrder](app).ForTenant(sc.TenantID).Update(stepCtx, orderID, map[string]any{
+					"status": "stock_released",
+				}); err != nil {
+					return nil, err
+				}
+				return map[string]any{"released": true}, nil
+			},
+		}).
+		PivotStep("capture_payment", func(stepCtx context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+			capturePaymentCalls.Add(1)
+			orderID := sc.GetString("order_id")
+			if _, err := Model[SagaTestOrder](app).ForTenant(sc.TenantID).Update(stepCtx, orderID, map[string]any{
+				"status": "paid_pivot_passed",
+			}); err != nil {
+				return nil, err
+			}
+			return map[string]any{"payment_capture_id": "cap_" + orderID}, nil
+		}).
+		PostPivotStep("ship_order", func(stepCtx context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+			shipOrderCalls.Add(1)
+			if failShipOrder.Load() {
+				return nil, errors.New("carrier API transient error")
+			}
+			orderID := sc.GetString("order_id")
+			if _, err := Model[SagaTestOrder](app).ForTenant(sc.TenantID).Update(stepCtx, orderID, map[string]any{
+				"status": "shipped",
+			}); err != nil {
+				return nil, err
+			}
+			return map[string]any{"tracking_code": "trk_" + orderID}, nil
+		}, 1)
+
+	if err := app.RegisterSaga(sagaDef); err != nil {
+		t.Fatalf("RegisterSaga: %v", err)
+	}
+
+	addr := app.UnifiedServer.Addr()
+
+	// 1. Execute happy-path saga over HTTP (`POST /api/sagas/execute`) under tenant-alpha
+	execBody, _ := json.Marshal(map[string]any{
+		"saga_id":   "saga_http_1",
+		"saga_name": "order_fulfillment_saga",
+		"input": map[string]any{
+			"ref":    "1",
+			"sku":    "GPU-H200",
+			"amount": 4200,
+		},
+	})
+	reqExec := httptest.NewRequest(http.MethodPost, "/api/sagas/execute", bytes.NewReader(execBody))
+	reqExec.Header.Set("Content-Type", "application/json")
+	reqExec.Header.Set("X-Tenant-ID", "tenant-alpha")
+	recExec := httptest.NewRecorder()
+	app.ServeHTTP(recExec, reqExec)
+	if recExec.Code != http.StatusOK {
+		t.Fatalf("POST /api/sagas/execute failed: code=%d body=%s", recExec.Code, recExec.Body.String())
+	}
+	var httpExec reconcile.SagaExecution
+	if err := json.Unmarshal(recExec.Body.Bytes(), &httpExec); err != nil {
+		t.Fatalf("unmarshal httpExec: %v", err)
+	}
+	if httpExec.Status != reconcile.SagaStatusCompleted || !httpExec.PivotPassed || httpExec.State["tracking_code"] != "trk_ord_1" {
+		t.Fatalf("unexpected happy-path saga execution: %+v", httpExec)
+	}
+
+	// Verify cross-tenant RLS isolation on `GET /api/sagas/inspect`
+	reqInspectBeta := httptest.NewRequest(http.MethodGet, "/api/sagas/inspect?saga_id=saga_http_1", nil)
+	reqInspectBeta.Header.Set("X-Tenant-ID", "tenant-beta")
+	recInspectBeta := httptest.NewRecorder()
+	app.ServeHTTP(recInspectBeta, reqInspectBeta)
+	if recInspectBeta.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden when tenant-beta inspects tenant-alpha's saga, got %d (%s)", recInspectBeta.Code, recInspectBeta.Body.String())
+	}
+
+	// 2. Pre-pivot failure over WebSocket (`saga.execute`) -> automatic reverse-order compensation rolls back Eloquent order to "canceled_by_saga"
+	failReserveStock.Store(true)
+	wsCfg := rawunified.DefaultWSClientConfig()
+	wsCli, err := rawunified.DialWS(ctx, "ws://"+addr+"/ws", wsCfg)
+	if err != nil {
+		t.Fatalf("DialWS: %v", err)
+	}
+	defer func() { _ = wsCli.Close(1000, "done") }()
+
+	wsEnv, err := wsCli.Call(ctx, "saga.execute", map[string]any{
+		"saga_id":   "saga_ws_rollback_2",
+		"saga_name": "order_fulfillment_saga",
+		"tenant_id": "tenant-alpha",
+		"input": map[string]any{
+			"ref":    "2",
+			"sku":    "GPU-B200",
+			"amount": 9500,
+		},
+	})
+	if err != nil {
+		t.Fatalf("wsCli.Call saga.execute: %v", err)
+	}
+	var wsExec reconcile.SagaExecution
+	if err := json.Unmarshal(wsEnv.Payload, &wsExec); err != nil {
+		t.Fatalf("unmarshal wsExec: %v", err)
+	}
+	if wsExec.Status != reconcile.SagaStatusCompensated {
+		t.Fatalf("expected SagaStatusCompensated on pre-pivot failure, got %+v", wsExec)
+	}
+	// Verify Eloquent order `ord_2` was compensated in database to "canceled_by_saga"
+	ord2, err := Model[SagaTestOrder](app).ForTenant("tenant-alpha").Find(ctx, "ord_2")
+	if err != nil || ord2.Status != "canceled_by_saga" {
+		t.Fatalf("expected ord_2 status=canceled_by_saga after reverse-order compensation, got %+v (err=%v)", ord2, err)
+	}
+
+	// 3. Post-pivot failure over TCP (`SAGA.EXECUTE`) -> refuses backward compensation (`ErrSagaPivotPassed`) -> Replay over UDP (`SAGA.REPLAY`) completes without re-running pre-pivot/pivot steps!
+	failReserveStock.Store(false)
+	failShipOrder.Store(true)
+	beforeCreateCalls := createOrderCalls.Load()
+	beforeCaptureCalls := capturePaymentCalls.Load()
+
+	tcpCli, err := rawunified.NewTCPClient(rawunified.DefaultTCPClientConfig(addr))
+	if err != nil {
+		t.Fatalf("NewTCPClient: %v", err)
+	}
+	defer func() { _ = tcpCli.Close() }()
+
+	var tcpExec reconcile.SagaExecution
+	if _, err := tcpCli.CallJSON(ctx, "SAGA.EXECUTE", map[string]any{
+		"saga_id":   "saga_tcp_postpivot_3",
+		"saga_name": "order_fulfillment_saga",
+		"tenant_id": "tenant-alpha",
+		"input": map[string]any{
+			"ref":    "3",
+			"sku":    "SERVER-RACK-1",
+			"amount": 18000,
+		},
+	}, &tcpExec); err != nil {
+		t.Fatalf("TCP SAGA.EXECUTE failed: %v", err)
+	}
+	if tcpExec.Status != reconcile.SagaStatusFailedPostPivot || !tcpExec.PivotPassed {
+		t.Fatalf("expected SagaStatusFailedPostPivot with PivotPassed=true, got %+v", tcpExec)
+	}
+
+	// Verify backward compensation is rejected with 409 Conflict after pivot passed
+	compBody, _ := json.Marshal(map[string]any{
+		"saga_id":   "saga_tcp_postpivot_3",
+		"tenant_id": "tenant-alpha",
+		"reason":    "attempt illegal post-pivot rollback",
+	})
+	reqComp := httptest.NewRequest(http.MethodPost, "/api/sagas/compensate", bytes.NewReader(compBody))
+	reqComp.Header.Set("Content-Type", "application/json")
+	recComp := httptest.NewRecorder()
+	app.ServeHTTP(recComp, reqComp)
+	if recComp.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict when compensating post-pivot saga, got %d (%s)", recComp.Code, recComp.Body.String())
+	}
+
+	// Now recover shipping service and replay over UDP (`SAGA.REPLAY`)
+	failShipOrder.Store(false)
+	udpCli, err := rawunified.NewUDPClient(rawunified.DefaultUDPClientConfig(addr))
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer func() { _ = udpCli.Close() }()
+
+	var udpReplayed reconcile.SagaExecution
+	if _, err := udpCli.CallJSON(ctx, "SAGA.REPLAY", map[string]any{
+		"saga_id":   "saga_tcp_postpivot_3",
+		"tenant_id": "tenant-alpha",
+	}, &udpReplayed); err != nil {
+		t.Fatalf("UDP SAGA.REPLAY failed: %v", err)
+	}
+	if udpReplayed.Status != reconcile.SagaStatusCompleted || udpReplayed.State["tracking_code"] != "trk_ord_3" {
+		t.Fatalf("expected SagaStatusCompleted with tracking_code=trk_ord_3 after UDP replay, got %+v", udpReplayed)
+	}
+	// Verify pre-pivot and pivot steps were NOT re-executed during post-pivot replay!
+	if createOrderCalls.Load() != beforeCreateCalls+1 || capturePaymentCalls.Load() != beforeCaptureCalls+1 {
+		t.Fatalf("expected pre-pivot and pivot steps to run only once across post-pivot replay, got createOrderDelta=%d capturePaymentDelta=%d",
+			createOrderCalls.Load()-beforeCreateCalls, capturePaymentCalls.Load()-beforeCaptureCalls)
+	}
+
+	// Verify Eloquent order `ord_3` is now "shipped"
+	ord3, err := Model[SagaTestOrder](app).ForTenant("tenant-alpha").Find(ctx, "ord_3")
+	if err != nil || ord3.Status != "shipped" {
+		t.Fatalf("expected ord_3 status=shipped after post-pivot replay, got %+v (err=%v)", ord3, err)
+	}
+}
+

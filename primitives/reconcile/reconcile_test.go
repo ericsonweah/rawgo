@@ -1325,3 +1325,197 @@ func TestFileEffectLedgerCorruptionMatrixAndStaleObservationWatermarks(t *testin
 	}
 }
 
+func TestSagaOrchestratorForwardReverseCompensationPivotPointOfNoReturnIdempotencyAndReplay(t *testing.T) {
+	ctx := context.Background()
+	orch := reconcile.NewSagaOrchestrator(reconcile.NewMemorySagaStore())
+
+	var (
+		orderCalls       atomic.Int32
+		paymentCalls     atomic.Int32
+		inventoryCalls   atomic.Int32
+		captureCalls     atomic.Int32
+		fulfillmentCalls atomic.Int32
+
+		failInventoryForward  atomic.Bool
+		failPaymentCompensate atomic.Bool
+		failPostPivot         atomic.Bool
+	)
+
+	var compOrderMu sync.Mutex
+	var compSequence []string
+
+	def := reconcile.NewSaga("checkout_order").
+		WithDescription("Distributed checkout saga with compensatable pre-pivot steps, pivot capture, and post-pivot fulfillment").
+		AddStep(reconcile.SagaStep{
+			Name:        "create_order",
+			Description: "Create pending order record",
+			Forward: func(_ context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+				orderCalls.Add(1)
+				return map[string]any{
+					"order_id": "ord_" + sc.GetString("cart_id"),
+				}, nil
+			},
+			Compensate: func(_ context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+				compOrderMu.Lock()
+				compSequence = append(compSequence, "create_order")
+				compOrderMu.Unlock()
+				return map[string]any{
+					"canceled_order_id": sc.GetString("order_id"),
+				}, nil
+			},
+		}).
+		AddStep(reconcile.SagaStep{
+			Name:        "authorize_payment",
+			Description: "Place temporary hold on customer card",
+			Forward: func(_ context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+				paymentCalls.Add(1)
+				return map[string]any{
+					"auth_id": "auth_" + sc.GetString("order_id"),
+				}, nil
+			},
+			Compensate: func(_ context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+				if failPaymentCompensate.Load() {
+					return nil, errors.New("payment gateway void endpoint temporarily unavailable")
+				}
+				compOrderMu.Lock()
+				compSequence = append(compSequence, "authorize_payment")
+				compOrderMu.Unlock()
+				return map[string]any{
+					"voided_auth_id": sc.GetString("auth_id"),
+				}, nil
+			},
+		}).
+		AddStep(reconcile.SagaStep{
+			Name:        "reserve_inventory",
+			Description: "Reserve warehouse stock",
+			Forward: func(_ context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+				inventoryCalls.Add(1)
+				if failInventoryForward.Load() {
+					return nil, errors.New("insufficient inventory for SKU")
+				}
+				return map[string]any{
+					"reservation_id": "rsv_" + sc.GetString("order_id"),
+				}, nil
+			},
+			Compensate: func(_ context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+				compOrderMu.Lock()
+				compSequence = append(compSequence, "reserve_inventory")
+				compOrderMu.Unlock()
+				return map[string]any{
+					"released_reservation_id": sc.GetString("reservation_id"),
+				}, nil
+			},
+		}).
+		PivotStep("capture_payment", func(_ context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+			captureCalls.Add(1)
+			return map[string]any{
+				"capture_id": "cap_" + sc.GetString("auth_id"),
+			}, nil
+		}).
+		PostPivotStep("dispatch_fulfillment", func(_ context.Context, sc *reconcile.SagaContext) (map[string]any, error) {
+			fulfillmentCalls.Add(1)
+			if failPostPivot.Load() {
+				return nil, errors.New("warehouse fulfillment queue timeout")
+			}
+			return map[string]any{
+				"shipment_id": "shp_" + sc.GetString("order_id"),
+			}, nil
+		}, 1)
+
+	if err := orch.RegisterSaga(def); err != nil {
+		t.Fatalf("RegisterSaga: %v", err)
+	}
+
+	// 1. Happy path + idempotent duplicate execution by SagaID
+	exec1, err := orch.Execute(ctx, "checkout_order", map[string]any{"cart_id": "101"}, reconcile.WithSagaID("saga_happy_101"), reconcile.WithSagaTenantID("tenant_acme"))
+	if err != nil {
+		t.Fatalf("Execute happy path failed: %v", err)
+	}
+	if exec1.Status != reconcile.SagaStatusCompleted || !exec1.PivotPassed {
+		t.Fatalf("expected completed saga with PivotPassed=true, got %+v", exec1)
+	}
+	if exec1.State["shipment_id"] != "shp_ord_101" {
+		t.Fatalf("expected shipment_id=shp_ord_101 in saga state, got %+v", exec1.State)
+	}
+
+	// Re-calling Execute with the same SagaID must return the completed execution idempotently without re-running steps!
+	exec1Dup, err := orch.Execute(ctx, "checkout_order", map[string]any{"cart_id": "101"}, reconcile.WithSagaID("saga_happy_101"))
+	if err != nil {
+		t.Fatalf("Execute duplicate SagaID failed: %v", err)
+	}
+	if exec1Dup.SagaID != "saga_happy_101" || orderCalls.Load() != 1 || captureCalls.Load() != 1 {
+		t.Fatalf("expected idempotent hit without re-running steps, got orderCalls=%d captureCalls=%d", orderCalls.Load(), captureCalls.Load())
+	}
+
+	// 2. Pre-pivot failure at step 3 ("reserve_inventory") + transient compensation failure + replay to SagaStatusCompensated
+	failInventoryForward.Store(true)
+	failPaymentCompensate.Store(true)
+	compOrderMu.Lock()
+	compSequence = nil
+	compOrderMu.Unlock()
+
+	exec2, err := orch.Execute(ctx, "checkout_order", map[string]any{"cart_id": "202"}, reconcile.WithSagaID("saga_comp_202"))
+	if err == nil || !errors.Is(err, reconcile.ErrSagaCompensationFailed) {
+		t.Fatalf("expected ErrSagaCompensationFailed when authorize_payment compensation fails, got err=%v status=%s", err, exec2.Status)
+	}
+	if exec2.Status != reconcile.SagaStatusCompensationFailed {
+		t.Fatalf("expected SagaStatusCompensationFailed, got %s", exec2.Status)
+	}
+
+	// Recover payment void endpoint and replay/resume compensation!
+	failPaymentCompensate.Store(false)
+	exec2Replayed, err := orch.Replay(ctx, "saga_comp_202")
+	if err != nil {
+		t.Fatalf("Replay compensation failed: %v", err)
+	}
+	if exec2Replayed.Status != reconcile.SagaStatusCompensated {
+		t.Fatalf("expected SagaStatusCompensated after replay, got %s", exec2Replayed.Status)
+	}
+	compOrderMu.Lock()
+	gotCompSeq := append([]string(nil), compSequence...)
+	compOrderMu.Unlock()
+	if len(gotCompSeq) != 2 || gotCompSeq[0] != "authorize_payment" || gotCompSeq[1] != "create_order" {
+		t.Fatalf("expected strict reverse-order compensation [authorize_payment, create_order], got %v", gotCompSeq)
+	}
+
+	// 3. Post-pivot failure ("dispatch_fulfillment") -> refuses backward compensation (ErrSagaPivotPassed) and resumes forward without re-running pre-pivot or pivot steps!
+	failInventoryForward.Store(false)
+	failPostPivot.Store(true)
+	beforeCaptureCalls := captureCalls.Load()
+	beforeOrderCalls := orderCalls.Load()
+
+	exec3, err := orch.Execute(ctx, "checkout_order", map[string]any{"cart_id": "303"}, reconcile.WithSagaID("saga_pivot_303"))
+	if !errors.Is(err, reconcile.ErrSagaPostPivotFailed) {
+		t.Fatalf("expected ErrSagaPostPivotFailed on post-pivot failure, got %v", err)
+	}
+	if exec3.Status != reconcile.SagaStatusFailedPostPivot || !exec3.PivotPassed {
+		t.Fatalf("expected SagaStatusFailedPostPivot with PivotPassed=true, got %+v", exec3)
+	}
+	if captureCalls.Load() != beforeCaptureCalls+1 || orderCalls.Load() != beforeOrderCalls+1 {
+		t.Fatalf("expected capture and order steps to run once before post-pivot failure")
+	}
+
+	// Attempting backward compensation after pivot passed must return ErrSagaPivotPassed!
+	if _, compErr := orch.Compensate(ctx, "saga_pivot_303", "manual rollback attempt"); !errors.Is(compErr, reconcile.ErrSagaPivotPassed) {
+		t.Fatalf("expected ErrSagaPivotPassed when compensating post-pivot saga, got %v", compErr)
+	}
+
+	// Recover fulfillment queue and Resume forward! Pre-pivot and pivot steps must NOT re-execute!
+	failPostPivot.Store(false)
+	exec3Resumed, err := orch.Resume(ctx, "saga_pivot_303")
+	if err != nil {
+		t.Fatalf("Resume post-pivot saga failed: %v", err)
+	}
+	if exec3Resumed.Status != reconcile.SagaStatusCompleted {
+		t.Fatalf("expected SagaStatusCompleted after post-pivot resume, got %s", exec3Resumed.Status)
+	}
+	if captureCalls.Load() != beforeCaptureCalls+1 || orderCalls.Load() != beforeOrderCalls+1 {
+		t.Fatalf("expected pre-pivot and pivot steps NOT to re-execute during post-pivot resume, got captureCalls=%d orderCalls=%d",
+			captureCalls.Load()-beforeCaptureCalls, orderCalls.Load()-beforeOrderCalls)
+	}
+	if exec3Resumed.State["shipment_id"] != "shp_ord_303" {
+		t.Fatalf("expected shipment_id=shp_ord_303 after resume, got %+v", exec3Resumed.State)
+	}
+}
+
+

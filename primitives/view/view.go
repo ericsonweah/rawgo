@@ -193,19 +193,24 @@ type ObserverFunc func(ctx context.Context, eventName string, meta map[string]an
 // Engine compiles and renders server-side Blade and html/template layouts, pages,
 // components, partials, and progressive enhancement fragments with strict context-aware HTML escaping.
 type Engine struct {
-	mu          sync.RWMutex
-	layout      string
-	layouts     map[string]string
-	partials    map[string]string
-	components  map[string]string
-	directives  map[string]CustomDirectiveFunc
-	pages       map[string]*template.Template
-	bladePages  map[string]string
-	isBladePage map[string]bool
-	assets      *AssetManager
-	funcs       template.FuncMap
-	liveMounter LiveMountFunc
-	observer    ObserverFunc
+	mu                   sync.RWMutex
+	rootDir              string
+	devReload            bool
+	serverOnlyViews      map[string]bool
+	allowedHydrationKeys map[string][]string
+	cachedFileRevs       map[string]string
+	layout               string
+	layouts              map[string]string
+	partials             map[string]string
+	components           map[string]string
+	directives           map[string]CustomDirectiveFunc
+	pages                map[string]*template.Template
+	bladePages           map[string]string
+	isBladePage          map[string]bool
+	assets               *AssetManager
+	funcs                template.FuncMap
+	liveMounter          LiveMountFunc
+	observer             ObserverFunc
 }
 
 // SetObserver installs an optional observer hook invoked when views are rendered.
@@ -230,15 +235,19 @@ func NewEngine(assets *AssetManager, extraFuncs template.FuncMap) *Engine {
 		assets = NewAssetManager("/assets")
 	}
 	e := &Engine{
-		layouts:     make(map[string]string),
-		partials:    make(map[string]string),
-		components:  make(map[string]string),
-		directives:  make(map[string]CustomDirectiveFunc),
-		pages:       make(map[string]*template.Template),
-		bladePages:  make(map[string]string),
-		isBladePage: make(map[string]bool),
-		assets:      assets,
-		funcs:       make(template.FuncMap),
+		devReload:            true,
+		serverOnlyViews:      make(map[string]bool),
+		allowedHydrationKeys: make(map[string][]string),
+		cachedFileRevs:       make(map[string]string),
+		layouts:              make(map[string]string),
+		partials:             make(map[string]string),
+		components:           make(map[string]string),
+		directives:           make(map[string]CustomDirectiveFunc),
+		pages:                make(map[string]*template.Template),
+		bladePages:           make(map[string]string),
+		isBladePage:          make(map[string]bool),
+		assets:               assets,
+		funcs:                make(template.FuncMap),
 	}
 	for k, v := range e.defaultFuncs() {
 		e.funcs[k] = v
@@ -447,6 +456,11 @@ func (e *Engine) lookupDirective(name string) (CustomDirectiveFunc, bool) {
 }
 
 func (e *Engine) lookupBladeView(name string) (string, bool) {
+	if src, ok, err := e.resolveCanonicalViewSource(name); err == nil && ok {
+		return src, true
+	} else if err != nil {
+		return "", false
+	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	clean := strings.TrimSpace(name)
@@ -558,11 +572,25 @@ func applySPAHeaders(w http.ResponseWriter, r *http.Request, data any) {
 // only that fragment block is rendered for progressive enhancement swaps.
 func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, pageName string, data any) (err error) {
 	start := time.Now()
+	if err := ValidateLogicalViewName(pageName); err != nil {
+		return err
+	}
+	diskSrc, hasDisk, diskErr := e.resolveCanonicalViewSource(pageName)
+	if diskErr != nil {
+		return diskErr
+	}
 	e.mu.RLock()
 	useBlade := e.isBladePage[pageName]
 	bladeSrc, hasBlade := e.bladePages[pageName]
 	tmpl, hasGoTmpl := e.pages[pageName]
 	e.mu.RUnlock()
+	if hasDisk {
+		bladeSrc = diskSrc
+		hasBlade = true
+		if isBladeTemplate(diskSrc) || isBladeTemplate(e.layout) || !hasGoTmpl {
+			useBlade = true
+		}
+	}
 
 	frag := ""
 	isSPA := false

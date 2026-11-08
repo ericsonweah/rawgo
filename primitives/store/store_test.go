@@ -1003,5 +1003,66 @@ func TestStoreAgentCheckpointsPersistenceAndMultiTenantRLS(t *testing.T) {
 	}
 }
 
+func TestStoreSagaExecutionsAndStepIdempotencyWithMultiTenantRLS(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	tenantAlpha := store.WithTenant(context.Background(), "tenant-alpha")
+	tenantBeta := store.WithTenant(context.Background(), "tenant-beta")
+
+	execRec := store.SagaExecutionRecord{
+		SagaID:        "saga-100",
+		SagaName:      "checkout_saga",
+		Status:        "pivot_passed",
+		PivotIndex:    2,
+		PivotPassed:   true,
+		CurrentStep:   3,
+		Version:       4,
+		ExecutionJSON: []byte(`{"saga_id":"saga-100","saga_name":"checkout_saga","status":"pivot_passed","pivot_passed":true}`),
+	}
+	if err := db.SaveSagaExecution(tenantAlpha, execRec); err != nil {
+		t.Fatalf("SaveSagaExecution: %v", err)
+	}
+
+	loaded, err := db.LoadSagaExecution(tenantAlpha, "saga-100")
+	if err != nil || loaded.SagaID != "saga-100" || loaded.TenantID != "tenant-alpha" || !loaded.PivotPassed {
+		t.Fatalf("LoadSagaExecution: got %+v err=%v", loaded, err)
+	}
+
+	idemRec := store.SagaIdempotencyRecord{
+		IdempotencyKey: "saga-100:forward:0:create_order",
+		SagaID:         "saga-100",
+		SagaName:       "checkout_saga",
+		StepName:       "create_order",
+		Phase:          "forward",
+		OutputJSON:     []byte(`{"order_id":"ord-100"}`),
+	}
+	if err := db.SaveSagaStepIdempotency(tenantAlpha, idemRec); err != nil {
+		t.Fatalf("SaveSagaStepIdempotency: %v", err)
+	}
+
+	loadedIdem, err := db.LoadSagaStepIdempotency(tenantAlpha, "saga-100:forward:0:create_order")
+	if err != nil || loadedIdem.StepName != "create_order" || loadedIdem.TenantID != "tenant-alpha" {
+		t.Fatalf("LoadSagaStepIdempotency: got %+v err=%v", loadedIdem, err)
+	}
+
+	// Cross-tenant RLS isolation: tenant-beta cannot load or overwrite tenant-alpha's saga execution or step idempotency
+	if _, err := db.LoadSagaExecution(tenantBeta, "saga-100"); !errors.Is(err, store.ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess on LoadSagaExecution from tenant-beta, got %v", err)
+	}
+	if _, err := db.LoadSagaStepIdempotency(tenantBeta, "saga-100:forward:0:create_order"); !errors.Is(err, store.ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess on LoadSagaStepIdempotency from tenant-beta, got %v", err)
+	}
+	betaList, err := db.ListSagaExecutions(tenantBeta, "checkout_saga", "", 10)
+	if err != nil || len(betaList) != 0 {
+		t.Fatalf("expected 0 saga executions visible to tenant-beta, got %+v (err=%v)", betaList, err)
+	}
+}
+
+
 
 

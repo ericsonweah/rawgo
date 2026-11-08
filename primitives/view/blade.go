@@ -539,6 +539,18 @@ func (l *BladeLexer) readDirective() (name string, args string, hasArgs bool, ok
 		return "", "", false, false
 	}
 
+	// If followed immediately by '=' or '.modifier=' (DOM event shorthand like @click="..." or @submit.prevent="..."),
+	// or if name is a standard CSS at-rule, treat '@' as literal text rather than a Blade directive.
+	if l.cursor < len(l.input) && (l.input[l.cursor] == '=' || (l.input[l.cursor] == '.' && !strings.HasPrefix(l.input[l.cursor:], ".fallback"))) {
+		l.cursor = start
+		return "", "", false, false
+	}
+	switch strings.ToLower(name) {
+	case "media", "supports", "container", "keyframes", "layer", "font-face", "charset", "property":
+		l.cursor = start
+		return "", "", false, false
+	}
+
 	// Allow optional whitespace before '(' for control directives like @if (...)
 	wsCursor := l.cursor
 	for wsCursor < len(l.input) && (l.input[wsCursor] == ' ' || l.input[wsCursor] == '\t') {

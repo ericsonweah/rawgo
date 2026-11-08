@@ -895,16 +895,14 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		return env.evalNodes(node.EmptyChildren, scope, buf)
 
 	case "class":
-		val, _ := env.evalExpr(node.Args, scope)
-		cls := bladeMergeClass(nil, val)
+		cls := env.evalOrderedClassExpr(node.Args, scope)
 		if cls != "" {
 			buf.WriteString(` class="` + bladeEscapeString(cls) + `"`)
 		}
 		return nil
 
 	case "style":
-		val, _ := env.evalExpr(node.Args, scope)
-		st := bladeMergeStyle(nil, val)
+		st := env.evalOrderedStyleExpr(node.Args, scope)
 		if st != "" {
 			buf.WriteString(` style="` + bladeEscapeString(st) + `"`)
 		}
@@ -917,7 +915,7 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		}
 		return nil
 
-	case "json":
+	case "json", "js":
 		parts := splitTopLevelCSV(node.Args)
 		expr := "null"
 		if len(parts) > 0 {
@@ -2705,6 +2703,115 @@ func bladeNormStyle(value any) []string {
 func bladeMergeStyle(a, b any) string {
 	list := append(bladeNormStyle(a), bladeNormStyle(b)...)
 	return strings.Join(list, "; ")
+}
+
+func (env *bladeRenderEnv) evalOrderedClassExpr(raw string, scope *bladeScope) string {
+	s := strings.TrimSpace(raw)
+	if (strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]")) || (strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}")) {
+		isBracket := strings.HasPrefix(s, "[")
+		parts := splitTopLevelCSV(s[1 : len(s)-1])
+		seen := make(map[string]bool)
+		var out []string
+		addTokens := func(tokens []string) {
+			for _, tok := range tokens {
+				if tok == "" || seen[tok] {
+					continue
+				}
+				seen[tok] = true
+				out = append(out, tok)
+			}
+		}
+		for _, p := range parts {
+			arrowIdx := findTopLevelArrow(p)
+			colonIdx := findTopLevelColon(p)
+			delimIdx := -1
+			delimLen := 1
+			if arrowIdx != -1 {
+				delimIdx = arrowIdx
+				delimLen = 2
+			} else if colonIdx != -1 {
+				delimIdx = colonIdx
+				delimLen = 1
+			}
+			if delimIdx == -1 {
+				v, _ := env.evalExpr(p, scope)
+				addTokens(bladeNormClass(v))
+				continue
+			}
+			rawKey := strings.TrimSpace(p[:delimIdx])
+			rawVal := strings.TrimSpace(p[delimIdx+delimLen:])
+			var key string
+			if (strings.HasPrefix(rawKey, "'") && strings.HasSuffix(rawKey, "'")) ||
+				(strings.HasPrefix(rawKey, `"`) && strings.HasSuffix(rawKey, `"`)) {
+				key = unescapeBladeString(rawKey[1 : len(rawKey)-1])
+			} else if !isBracket && isIdentString(rawKey) {
+				key = rawKey
+			} else {
+				kv, _ := env.evalExpr(rawKey, scope)
+				key = fmt.Sprint(kv)
+			}
+			val, _ := env.evalExpr(rawVal, scope)
+			if bladeIsTruthy(val) {
+				addTokens(strings.Fields(key))
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	val, _ := env.evalExpr(raw, scope)
+	return bladeMergeClass(nil, val)
+}
+
+func (env *bladeRenderEnv) evalOrderedStyleExpr(raw string, scope *bladeScope) string {
+	s := strings.TrimSpace(raw)
+	if (strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]")) || (strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}")) {
+		isBracket := strings.HasPrefix(s, "[")
+		parts := splitTopLevelCSV(s[1 : len(s)-1])
+		var out []string
+		for _, p := range parts {
+			arrowIdx := findTopLevelArrow(p)
+			colonIdx := findTopLevelColon(p)
+			delimIdx := -1
+			delimLen := 1
+			if arrowIdx != -1 {
+				delimIdx = arrowIdx
+				delimLen = 2
+			} else if colonIdx != -1 {
+				delimIdx = colonIdx
+				delimLen = 1
+			}
+			if delimIdx == -1 {
+				v, _ := env.evalExpr(p, scope)
+				out = append(out, bladeNormStyle(v)...)
+				continue
+			}
+			rawKey := strings.TrimSpace(p[:delimIdx])
+			rawVal := strings.TrimSpace(p[delimIdx+delimLen:])
+			var key string
+			if (strings.HasPrefix(rawKey, "'") && strings.HasSuffix(rawKey, "'")) ||
+				(strings.HasPrefix(rawKey, `"`) && strings.HasSuffix(rawKey, `"`)) {
+				key = unescapeBladeString(rawKey[1 : len(rawKey)-1])
+			} else if !isBracket && isIdentString(rawKey) {
+				key = rawKey
+			} else {
+				kv, _ := env.evalExpr(rawKey, scope)
+				key = fmt.Sprint(kv)
+			}
+			val, _ := env.evalExpr(rawVal, scope)
+			if !bladeIsTruthy(val) {
+				continue
+			}
+			if bVal, isBool := val.(bool); isBool && bVal {
+				out = append(out, strings.TrimSuffix(strings.TrimSpace(key), ";"))
+			} else if strings.Contains(key, ":") {
+				out = append(out, strings.TrimSuffix(strings.TrimSpace(key), ";"))
+			} else {
+				out = append(out, fmt.Sprintf("%s: %v", strings.TrimSpace(key), val))
+			}
+		}
+		return strings.Join(out, "; ")
+	}
+	val, _ := env.evalExpr(raw, scope)
+	return bladeMergeStyle(nil, val)
 }
 
 func bladeToEntries(val any) []bladeEntry {
