@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"rawgo.local/mvc"
+	"rawgo.local/primitives/analytics"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/crypto"
 	"rawgo.local/primitives/event"
@@ -2411,6 +2412,299 @@ func TestMVCMultiTenantRLSCryptographicIsolationLiveQueryGraphQLAndRAG(t *testin
 		t.Fatalf("expected TCP CRYPTO.BLIND_INDEX to auto-propagate tenant-alpha (primary_key_id=k2-alpha), got %+v", tcpBidx)
 	}
 }
+
+type mvcAnalyticsOrder struct {
+	ID         string    `db:"id,primary"`
+	TenantID   string    `db:"tenant_id,rls"`
+	Region     string    `db:"region,index"`
+	CustomerID string    `db:"customer_id"`
+	Amount     float64   `db:"amount"`
+	OccurredAt time.Time `db:"occurred_at"`
+}
+
+func (mvcAnalyticsOrder) TableName() string { return "mvc_analytics_orders" }
+
+func TestMVCColumnarAnalyticsCDCMaterializationWindowFunctionsAndClusterRollups(t *testing.T) {
+	ctx := context.Background()
+
+	// Spin up two ClusterMesh MVC nodes (nodeA and nodeB) to test both single-node real-time CDC materialization
+	// and multi-node distributed scatter-gather OLAP across HTTP, WebSocket, TCP, and UDP!
+	cfgA, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":        "RawGoAnalyticsNodeA",
+		"APP_ENV":         "testing",
+		"APP_SECRET":      "0123456789abcdef0123456789abcdef",
+		"UNIFIED_ADDR":    "127.0.0.1:0",
+		"CLUSTER_ID":      "analytics-mesh-v1",
+		"CLUSTER_NODE_ID": "analytics-node-a",
+		"CLUSTER_SECRET":  "shared-analytics-cluster-secret-key",
+	}))
+	if err != nil {
+		t.Fatalf("config.Load cfgA: %v", err)
+	}
+	appA, err := mvc.New(mvc.Options{
+		Config:                    cfgA,
+		DataDir:                   t.TempDir(),
+		EnablePersistentAnalytics: true,
+	})
+	if err != nil {
+		t.Fatalf("mvc.New appA: %v", err)
+	}
+	defer appA.Shutdown(ctx)
+
+	cfgB, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":        "RawGoAnalyticsNodeB",
+		"APP_ENV":         "testing",
+		"APP_SECRET":      "0123456789abcdef0123456789abcdef",
+		"UNIFIED_ADDR":    "127.0.0.1:0",
+		"CLUSTER_ID":      "analytics-mesh-v1",
+		"CLUSTER_NODE_ID": "analytics-node-b",
+		"CLUSTER_SECRET":  "shared-analytics-cluster-secret-key",
+	}))
+	if err != nil {
+		t.Fatalf("config.Load cfgB: %v", err)
+	}
+	appB, err := mvc.New(mvc.Options{
+		Config:  cfgB,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New appB: %v", err)
+	}
+	defer appB.Shutdown(ctx)
+
+	if err := mvc.AutoMigrate[mvcAnalyticsOrder](ctx, appA); err != nil {
+		t.Fatalf("AutoMigrate appA: %v", err)
+	}
+	if err := mvc.AutoMigrate[mvcAnalyticsOrder](ctx, appB); err != nil {
+		t.Fatalf("AutoMigrate appB: %v", err)
+	}
+
+	// Register real-time Eloquent ModelEventHub -> Columnar Analytics CDC + pre-aggregated MaterializedRollup on both nodes
+	rollupDef := analytics.RollupDefinition{
+		Name:    "orders_by_region_hour",
+		Table:   "mvc_analytics_orders",
+		GroupBy: []string{"tenant_id", "region"},
+		TimeBucket: &analytics.TimeBucketSpec{
+			Column:   "occurred_at",
+			Interval: "hour",
+			Alias:    "hour_bucket",
+		},
+		Aggregates: []analytics.AggSpec{
+			{Function: analytics.AggCount, Alias: "order_count"},
+			{Function: analytics.AggSum, Column: "amount", Alias: "gross_revenue"},
+			{Function: analytics.AggAvg, Column: "amount", Alias: "avg_order"},
+			{Function: analytics.AggMin, Column: "amount", Alias: "min_order"},
+			{Function: analytics.AggMax, Column: "amount", Alias: "max_order"},
+			{Function: analytics.AggCountDistinct, Column: "customer_id", Alias: "unique_customers"},
+		},
+	}
+	unsubA, _, err := mvc.MaterializeAnalytics[mvcAnalyticsOrder](ctx, appA, rollupDef)
+	if err != nil {
+		t.Fatalf("MaterializeAnalytics appA: %v", err)
+	}
+	defer unsubA()
+
+	unsubB, _, err := mvc.MaterializeAnalytics[mvcAnalyticsOrder](ctx, appB, rollupDef)
+	if err != nil {
+		t.Fatalf("MaterializeAnalytics appB: %v", err)
+	}
+	defer unsubB()
+
+	ctxAlpha := mvc.WithTenant(ctx, "tenant-alpha")
+	ctxBeta := mvc.WithTenant(ctx, "tenant-beta")
+	baseTime := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+
+	// 1. Insert Eloquent orders on nodeA under tenant-alpha and tenant-beta -> verify real-time CDC materialization
+	ordA1 := mvcAnalyticsOrder{ID: "ord-a1", Region: "us-east", CustomerID: "c1", Amount: 100.0, OccurredAt: baseTime.Add(5 * time.Minute)}
+	ordA2 := mvcAnalyticsOrder{ID: "ord-a2", Region: "us-east", CustomerID: "c2", Amount: 300.0, OccurredAt: baseTime.Add(15 * time.Minute)}
+	ordA3 := mvcAnalyticsOrder{ID: "ord-a3", Region: "eu-west", CustomerID: "c3", Amount: 200.0, OccurredAt: baseTime.Add(65 * time.Minute)}
+	for _, o := range []*mvcAnalyticsOrder{&ordA1, &ordA2, &ordA3} {
+		if err := mvc.Model[mvcAnalyticsOrder](appA).Create(ctxAlpha, o); err != nil {
+			t.Fatalf("Create alpha order on appA: %v", err)
+		}
+	}
+	// Insert a tenant-beta order on nodeA (must be isolated from tenant-alpha queries!)
+	ordBeta := mvcAnalyticsOrder{ID: "ord-b1", Region: "us-east", CustomerID: "c9", Amount: 9999.0, OccurredAt: baseTime.Add(10 * time.Minute)}
+	if err := mvc.Model[mvcAnalyticsOrder](appA).Create(ctxBeta, &ordBeta); err != nil {
+		t.Fatalf("Create beta order on appA: %v", err)
+	}
+
+	// Verify real-time MaterializedRollup on appA for tenant-alpha (us-east hour 12:00 should have gross_revenue=400, max=300, unique=2)
+	ruRes1, err := appA.QueryAnalyticsRollup(ctxAlpha, "orders_by_region_hour", analytics.QueryRequest{
+		Where: []analytics.Filter{
+			{Column: "region", Operator: "=", Value: "us-east"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("QueryAnalyticsRollup 1: %v", err)
+	}
+	if !ruRes1.FromRollup || len(ruRes1.Rows) != 1 || ruRes1.Rows[0]["gross_revenue"] != 400.0 || ruRes1.Rows[0]["max_order"] != 300.0 || ruRes1.Rows[0]["unique_customers"] != int64(2) {
+		t.Fatalf("unexpected initial materialized rollup for tenant-alpha: %+v", ruRes1)
+	}
+
+	// 2. Update ord-a2 in Eloquent (Amount 300 -> 150, CustomerID c2 -> c1) -> verify exact CDC retraction in MaterializedRollup!
+	if _, err := mvc.Model[mvcAnalyticsOrder](appA).Update(ctxAlpha, ordA2.ID, map[string]any{
+		"amount":      150.0,
+		"customer_id": "c1",
+	}); err != nil {
+		t.Fatalf("Update ord-a2: %v", err)
+	}
+	ruRes2, err := appA.QueryAnalyticsRollup(ctxAlpha, "orders_by_region_hour", analytics.QueryRequest{
+		Where: []analytics.Filter{
+			{Column: "region", Operator: "=", Value: "us-east"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("QueryAnalyticsRollup 2: %v", err)
+	}
+	if len(ruRes2.Rows) != 1 || ruRes2.Rows[0]["gross_revenue"] != 250.0 || ruRes2.Rows[0]["max_order"] != 150.0 || ruRes2.Rows[0]["unique_customers"] != int64(1) {
+		t.Fatalf("expected CDC update to retract old 300/c2 and accumulate 150/c1, got %+v", ruRes2.Rows)
+	}
+
+	// 3. Verify cross-tenant analytics query rejection when ctxAlpha requests tenant-beta
+	if _, err := appA.QueryAnalytics(ctxAlpha, analytics.QueryRequest{
+		Table:    "mvc_analytics_orders",
+		TenantID: "tenant-beta",
+	}); !errors.Is(err, mvc.ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess when tenant-alpha queries tenant-beta analytics, got %v", err)
+	}
+
+	// 4. Start UnifiedServers on appA and appB, join ClusterMesh, and insert shard rows on appB
+	if err := appA.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("appA.UnifiedServer.Start: %v", err)
+	}
+	if err := appB.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("appB.UnifiedServer.Start: %v", err)
+	}
+	if err := appA.Cluster.Join(ctx, appB.UnifiedServer.Addr()); err != nil {
+		t.Fatalf("appA.Cluster.Join(appB): %v", err)
+	}
+
+	// Insert tenant-alpha orders on Shard B (nodeB)
+	ordB1 := mvcAnalyticsOrder{ID: "ord-a4", Region: "us-east", CustomerID: "c4", Amount: 250.0, OccurredAt: baseTime.Add(25 * time.Minute)}
+	ordB2 := mvcAnalyticsOrder{ID: "ord-a5", Region: "eu-west", CustomerID: "c3", Amount: 400.0, OccurredAt: baseTime.Add(75 * time.Minute)}
+	for _, o := range []*mvcAnalyticsOrder{&ordB1, &ordB2} {
+		if err := mvc.Model[mvcAnalyticsOrder](appB).Create(ctxAlpha, o); err != nil {
+			t.Fatalf("Create alpha order on appB: %v", err)
+		}
+	}
+
+	// 5. Execute Multiprotocol Queries (HTTP, WebSocket, TCP, UDP) including Window Functions & Distributed Cluster Scatter-Gather!
+	httpSrv := httptest.NewServer(appA.Router)
+	defer httpSrv.Close()
+
+	// 5a. HTTP POST /api/analytics/cluster/query with X-Tenant-ID: tenant-alpha
+	// Across nodeA + nodeB for tenant-alpha:
+	// - us-east: ord-a1 (100, c1), ord-a2 (150, c1), ord-a4 (250, c4) -> sum=500, avg=166.666667, unique_customers=2
+	// - eu-west: ord-a3 (200, c3), ord-a5 (400, c3) -> sum=600, avg=300, unique_customers=1
+	clusterQueryReq := analytics.QueryRequest{
+		Table:   "mvc_analytics_orders",
+		GroupBy: []string{"region"},
+		Aggregates: []analytics.AggSpec{
+			{Function: analytics.AggCount, Alias: "orders"},
+			{Function: analytics.AggSum, Column: "amount", Alias: "total_rev"},
+			{Function: analytics.AggAvg, Column: "amount", Alias: "avg_rev"},
+			{Function: analytics.AggCountDistinct, Column: "customer_id", Alias: "unique_custs"},
+		},
+		Windows: []analytics.WindowSpec{
+			{
+				Function: analytics.WinRank,
+				Alias:    "rev_rank",
+				OrderBy:  []analytics.OrderSpec{{Column: "total_rev", Desc: true}},
+			},
+			{
+				Function: analytics.WinPercentOfTotal,
+				Column:   "total_rev",
+				Alias:    "rev_share_pct",
+			},
+		},
+		OrderBy: []analytics.OrderSpec{{Column: "total_rev", Desc: true}},
+	}
+	reqBytes, _ := json.Marshal(clusterQueryReq)
+	httpReq, _ := http.NewRequest(http.MethodPost, httpSrv.URL+"/api/analytics/cluster/query", bytes.NewReader(reqBytes))
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Tenant-ID", "tenant-alpha")
+	httpResp, err := http.DefaultClient.Do(httpReq)
+	if err != nil {
+		t.Fatalf("HTTP /api/analytics/cluster/query failed: %v", err)
+	}
+	defer httpResp.Body.Close()
+	if httpResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from /api/analytics/cluster/query, got %d", httpResp.StatusCode)
+	}
+	var clusterRes analytics.QueryResult
+	if err := json.NewDecoder(httpResp.Body).Decode(&clusterRes); err != nil {
+		t.Fatalf("decode clusterRes: %v", err)
+	}
+	if !clusterRes.Federated || len(clusterRes.ParticipatingNodes) != 2 || len(clusterRes.Rows) != 2 {
+		t.Fatalf("expected federated 2-node result with 2 region rows, got %+v", clusterRes)
+	}
+	if clusterRes.Rows[0]["region"] != "eu-west" || clusterRes.Rows[0]["total_rev"] != 600.0 || clusterRes.Rows[0]["unique_custs"] != float64(1) {
+		t.Fatalf("unexpected eu-west federated row: %+v", clusterRes.Rows[0])
+	}
+	if clusterRes.Rows[1]["region"] != "us-east" || clusterRes.Rows[1]["total_rev"] != 500.0 || clusterRes.Rows[1]["unique_custs"] != float64(2) {
+		t.Fatalf("unexpected us-east federated row: %+v", clusterRes.Rows[1])
+	}
+
+	// 5b. TCP Envelope v1 ("CLUSTER.ANALYTICS.QUERY") with automatic tenant context propagation
+	tcpClient, err := rawunified.NewTCPClient(rawunified.DefaultTCPClientConfig(appA.UnifiedServer.Addr()))
+	if err != nil {
+		t.Fatalf("NewTCPClient: %v", err)
+	}
+	defer tcpClient.Close()
+
+	var tcpRes analytics.QueryResult
+	if _, err := tcpClient.CallJSON(ctxAlpha, "CLUSTER.ANALYTICS.QUERY", clusterQueryReq, &tcpRes); err != nil {
+		t.Fatalf("TCP CLUSTER.ANALYTICS.QUERY failed: %v", err)
+	}
+	if !tcpRes.Federated || len(tcpRes.Rows) != 2 || tcpRes.Rows[0]["total_rev"] != 600.0 {
+		t.Fatalf("unexpected TCP CLUSTER.ANALYTICS.QUERY result: %+v", tcpRes)
+	}
+
+	// 5c. UDP Envelope v1 ("ANALYTICS.ROLLUP.QUERY") with automatic tenant context propagation
+	udpClient, err := rawunified.NewUDPClient(rawunified.DefaultUDPClientConfig(appA.UnifiedServer.Addr()))
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer udpClient.Close()
+
+	var udpRes analytics.QueryResult
+	if _, err := udpClient.CallJSON(ctxAlpha, "ANALYTICS.ROLLUP.QUERY", analytics.QueryRequest{
+		RollupName: "orders_by_region_hour",
+		Where:      []analytics.Filter{{Column: "region", Operator: "=", Value: "us-east"}},
+	}, &udpRes); err != nil {
+		t.Fatalf("UDP ANALYTICS.ROLLUP.QUERY failed: %v", err)
+	}
+	if !udpRes.FromRollup || len(udpRes.Rows) != 1 || udpRes.Rows[0]["gross_revenue"] != 250.0 {
+		t.Fatalf("unexpected UDP ANALYTICS.ROLLUP.QUERY result: %+v", udpRes)
+	}
+
+	// 5d. WebSocket ("analytics.query")
+	wsClient, err := rawunified.DialWS(ctxAlpha, "ws://"+appA.UnifiedServer.Addr()+"/ws", rawunified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS: %v", err)
+	}
+	defer wsClient.Close(rawunified.CloseNormalClosure, "done")
+
+	wsEnv, err := wsClient.Call(ctxAlpha, "analytics.query", analytics.QueryRequest{
+		Table:    "mvc_analytics_orders",
+		TenantID: "tenant-alpha",
+		Aggregates: []analytics.AggSpec{
+			{Function: analytics.AggSum, Column: "amount", Alias: "alpha_local_sum"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("WS analytics.query failed: %v", err)
+	}
+	var wsRes analytics.QueryResult
+	if err := json.Unmarshal(wsEnv.Payload, &wsRes); err != nil {
+		t.Fatalf("unmarshal wsRes: %v", err)
+	}
+	if len(wsRes.Rows) != 1 || wsRes.Rows[0]["alpha_local_sum"] != 450.0 {
+		t.Fatalf("expected alpha_local_sum=450.0 on nodeA via WebSocket, got %+v", wsRes.Rows)
+	}
+}
+
 
 
 

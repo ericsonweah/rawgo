@@ -2508,6 +2508,103 @@ func TestEloquentMultiTenantRLSAndCryptographicTenantIsolation(t *testing.T) {
 	}
 }
 
+func TestEloquentColumnarRollupTimeSeriesAndWindowFunctions(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open db: %v", err)
+	}
+	defer db.Close()
+	db.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+
+	baseCtx := context.Background()
+	if err := AutoMigrate[rlsInvoice](baseCtx, db); err != nil {
+		t.Fatalf("AutoMigrate rlsInvoice: %v", err)
+	}
+
+	acmeCtx := WithTenant(baseCtx, "acme")
+	globexCtx := WithTenant(baseCtx, "globex")
+
+	t1 := time.Date(2026, 7, 1, 10, 5, 0, 0, time.UTC)
+	t2 := time.Date(2026, 7, 1, 10, 25, 0, 0, time.UTC)
+	t3 := time.Date(2026, 7, 1, 11, 15, 0, 0, time.UTC)
+
+	// Seed multi-tenant invoices
+	acmeInvoices := []rlsInvoice{
+		{ID: "inv-a1", CustomerID: "cust-paid", Amount: 1000, Memo: "Q1 Paid", CreatedAt: t1},
+		{ID: "inv-a2", CustomerID: "cust-paid", Amount: 3000, Memo: "Q2 Paid", CreatedAt: t2},
+		{ID: "inv-a3", CustomerID: "cust-pend", Amount: 2000, Memo: "Q3 Pending", CreatedAt: t3},
+	}
+	for i := range acmeInvoices {
+		if err := Model[rlsInvoice](db).Create(acmeCtx, &acmeInvoices[i]); err != nil {
+			t.Fatalf("create acme invoice: %v", err)
+		}
+	}
+	globexInv := rlsInvoice{ID: "inv-g1", CustomerID: "cust-paid", Amount: 99000, Memo: "Globex", CreatedAt: t1}
+	if err := Model[rlsInvoice](db).Create(globexCtx, &globexInv); err != nil {
+		t.Fatalf("create globex invoice: %v", err)
+	}
+
+	// 1. Hierarchical Rollup under acme tenant (must exclude globex's 99000!)
+	rollupRes, err := Model[rlsInvoice](db).Rollup(acmeCtx, RollupSpec{
+		GroupBy: []string{"customer_id"},
+		Rollup:  true,
+		Aggregations: []ColumnarAggSpec{
+			{Function: "count", Alias: "cnt"},
+			{Function: "sum", Column: "amount", Alias: "total_cents"},
+			{Function: "avg", Column: "amount", Alias: "avg_cents"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Eloquent Rollup failed: %v", err)
+	}
+	if rollupRes.TenantID != "acme" || len(rollupRes.Rows) != 3 {
+		t.Fatalf("expected 3 rollup rows (cust-paid, cust-pend, grand total) for acme, got %+v", rollupRes)
+	}
+	grand := rollupRes.Rows[2]
+	if grand["customer_id"] != "ALL" || grand["total_cents"] != 6000.0 {
+		t.Fatalf("expected grand total 6000.0 for acme, got %+v", grand)
+	}
+
+	// 2. TimeSeries bucketing by hour for acme
+	tsRes, err := Model[rlsInvoice](db).TimeSeries(acmeCtx, "created_at", "hour",
+		ColumnarAggSpec{Function: "count", Alias: "invoices"},
+		ColumnarAggSpec{Function: "sum", Column: "amount", Alias: "hourly_cents"},
+	)
+	if err != nil {
+		t.Fatalf("Eloquent TimeSeries failed: %v", err)
+	}
+	if len(tsRes.Rows) != 2 || tsRes.Rows[0]["hourly_cents"] != 4000.0 || tsRes.Rows[1]["hourly_cents"] != 2000.0 {
+		t.Fatalf("unexpected hourly time series: %+v", tsRes.Rows)
+	}
+
+	// 3. WindowQuery over acme invoices
+	winRows, err := Model[rlsInvoice](db).WindowQuery(acmeCtx,
+		ColumnarWindowSpec{
+			Function: "row_number",
+			Alias:    "seq",
+			OrderBy:  "created_at",
+		},
+		ColumnarWindowSpec{
+			Function: "running_sum",
+			Column:   "amount",
+			Alias:    "cum_cents",
+			OrderBy:  "created_at",
+		},
+		ColumnarWindowSpec{
+			Function: "pct_of_total",
+			Column:   "amount",
+			Alias:    "share_pct",
+		},
+	)
+	if err != nil {
+		t.Fatalf("Eloquent WindowQuery failed: %v", err)
+	}
+	if len(winRows) != 3 || winRows[2]["cum_cents"] != 6000.0 {
+		t.Fatalf("unexpected WindowQuery rows: %+v", winRows)
+	}
+}
+
+
 
 
 

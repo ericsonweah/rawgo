@@ -6,6 +6,7 @@ require (
 	rawgo.local/mvc v0.1.0
 	rawgo.local/primitives/access v0.2.0
 	rawgo.local/primitives/ai v0.1.0
+	rawgo.local/primitives/analytics v0.1.0
 	rawgo.local/primitives/assets v0.1.0
 	rawgo.local/primitives/auth v0.3.0
 	rawgo.local/primitives/bson v0.1.0
@@ -81,6 +82,7 @@ replace (
 	rawgo.local/mvc => ../../mvc
 	rawgo.local/primitives/access => ../../primitives/access
 	rawgo.local/primitives/ai => ../../primitives/ai
+	rawgo.local/primitives/analytics => ../../primitives/analytics
 	rawgo.local/primitives/assets => ../../primitives/assets
 	rawgo.local/primitives/auth => ../../primitives/auth
 	rawgo.local/primitives/bson => ../../primitives/bson

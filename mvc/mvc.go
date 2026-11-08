@@ -21,6 +21,7 @@ import (
 
 	"rawgo.local/primitives/access"
 	"rawgo.local/primitives/ai"
+	"rawgo.local/primitives/analytics"
 	rawassets "rawgo.local/primitives/assets"
 	"rawgo.local/primitives/auth"
 	"rawgo.local/primitives/cache"
@@ -99,7 +100,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
 		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test", "ai", "search",
-		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry", "crypto",
+		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry", "crypto", "analytics",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -175,6 +176,7 @@ type Options struct {
 	PDFOptions                *pdf.Options
 	ImageOptions              *rawimage.ProcessorOptions
 	GraphQLOptions            *GraphQLOptions
+	EnablePersistentAnalytics bool
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -271,6 +273,7 @@ type App struct {
 	Cluster                 *ClusterMesh
 	Telemetry               *telemetry.Tracer
 	Crypto                  *crypto.KeyRing
+	Analytics               *analytics.Engine
 	MIMERegistry            *rawmime.Registry
 	Views                   *view.Engine
 	SDSPA                   *sdspa.Engine
@@ -1449,6 +1452,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureAnalyticsIntegration(opts.EnablePersistentAnalytics); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := app.configureUnifiedIntegration(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1617,7 +1624,7 @@ func New(opts Options) (*App, error) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || strings.HasPrefix(r.URL.Path, "/api/cluster/")) &&
+			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/")) &&
 				(strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/json") ||
 					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/graphql")) {
 				next.ServeHTTP(w, r)
@@ -2253,6 +2260,11 @@ func (app *App) shutdownLocked(ctx context.Context) error {
 	}
 	if app.Cluster != nil {
 		app.Cluster.Close()
+	}
+	if app.Analytics != nil {
+		if err := app.Analytics.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if app.TCPServer != nil {
 		if err := app.TCPServer.Shutdown(ctx); err != nil {
