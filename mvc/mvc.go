@@ -266,6 +266,7 @@ type App struct {
 	PDFOptions              pdf.Options
 	ImageProcessor          *rawimage.Processor
 	GraphQL                 *GraphQLEngine
+	Cluster                 *ClusterMesh
 	MIMERegistry            *rawmime.Registry
 	Views                   *view.Engine
 	SDSPA                   *sdspa.Engine
@@ -1548,6 +1549,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureClusterIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := app.configureIsomorphicEventsAndData(secretBytes); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -2193,6 +2198,9 @@ func (app *App) shutdownLocked(ctx context.Context) error {
 	}
 	if app.GraphQL != nil {
 		app.GraphQL.Close()
+	}
+	if app.Cluster != nil {
+		app.Cluster.Close()
 	}
 	if app.TCPServer != nil {
 		if err := app.TCPServer.Shutdown(ctx); err != nil {

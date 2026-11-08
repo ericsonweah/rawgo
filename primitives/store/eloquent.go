@@ -324,14 +324,17 @@ func (mq *ModelQuery[T]) getObservers() []Observer[T] {
 // with automatic `db:"hidden"` field redaction, `Appends()` computed attributes,
 // dirty column diffing, and transaction commit awareness.
 type ModelEvent struct {
-	EventName    string                `json:"event_name"`              // e.g. "eloquent.users.updated"
-	Table        string                `json:"table"`                   // e.g. "users"
-	Stage        string                `json:"stage"`                   // e.g. "updated"
-	ModelID      string                `json:"model_id"`                // primary key of the model
-	Model        map[string]any        `json:"model"`                   // sanitized via ToMap (db:"hidden" stripped, Appends included)
-	DirtyColumns []string              `json:"dirty_columns,omitempty"` // changed non-hidden column names
-	Diff         map[string]DirtyField `json:"diff,omitempty"`          // old/new values for changed non-hidden columns
-	Committed    bool                  `json:"committed"`               // true once transaction has durably committed
+	EventName    string                `json:"event_name"`               // e.g. "eloquent.users.updated"
+	Table        string                `json:"table"`                    // e.g. "users"
+	Stage        string                `json:"stage"`                    // e.g. "updated"
+	ModelID      string                `json:"model_id"`                 // primary key of the model
+	Model        map[string]any        `json:"model"`                    // sanitized via ToMap (db:"hidden" stripped, Appends included)
+	DirtyColumns []string              `json:"dirty_columns,omitempty"`  // changed non-hidden column names
+	Diff         map[string]DirtyField `json:"diff,omitempty"`           // old/new values for changed non-hidden columns
+	Committed    bool                  `json:"committed"`                // true once transaction has durably committed
+	Replicated   bool                  `json:"replicated,omitempty"`     // true when applied from a cluster peer WAL/event stream
+	OriginNodeID string                `json:"origin_node_id,omitempty"` // cluster node ID that originated the mutation
+	TxID         uint64                `json:"tx_id,omitempty"`          // WAL transaction ID
 	Timestamp    time.Time             `json:"timestamp"`
 }
 

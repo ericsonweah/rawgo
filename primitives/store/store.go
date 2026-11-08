@@ -212,23 +212,27 @@ type ObserverFunc func(ctx context.Context, eventName string, meta map[string]an
 
 // DB is a durable, transactional storage engine backed by a snapshot file and write-ahead log.
 type DB struct {
-	mu               sync.RWMutex
-	dir              string
-	closed           bool
-	lastTxID         uint64
-	tables           map[string]*tableData
-	walFile          *os.File
-	faultHook        func(stage string) error
-	observerMu       sync.RWMutex
-	observer         ObserverFunc
-	eloquentMu       sync.RWMutex
-	modelObservers   map[reflect.Type][]any
-	globalScopes     map[reflect.Type]map[string]any
-	globalScopeOrder map[reflect.Type][]string
-	encryptionKey    []byte
-	modelEventHub    *ModelEventHub
-	liveQueryHub     *LiveQueryHub
-	modelEvaluators  map[string]liveQueryEvaluatorFunc
+	mu                sync.RWMutex
+	dir               string
+	closed            bool
+	lastTxID          uint64
+	tables            map[string]*tableData
+	walFile           *os.File
+	faultHook         func(stage string) error
+	observerMu        sync.RWMutex
+	observer          ObserverFunc
+	eloquentMu        sync.RWMutex
+	modelObservers    map[reflect.Type][]any
+	globalScopes      map[reflect.Type]map[string]any
+	globalScopeOrder  map[reflect.Type][]string
+	encryptionKey     []byte
+	modelEventHub     *ModelEventHub
+	liveQueryHub      *LiveQueryHub
+	modelEvaluators   map[string]liveQueryEvaluatorFunc
+	nodeID            string
+	replicationTerm   uint64
+	walReplicationHub *WALReplicationHub
+	peerWatermarks    map[string]uint64
 }
 
 // ModelEvents returns the realtime Eloquent ModelEventHub for subscribing to
@@ -559,6 +563,7 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 	var rollbackHooks []func(context.Context)
 	var committedTxID uint64
 	var dirtyNames []string
+	var repFrame *WALReplicationFrame
 
 	txErr := func() error {
 		db.mu.Lock()
@@ -637,6 +642,7 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 		db.tables = staged
 		committedTxID = nextTxID
 		commitHooks = tx.afterCommit
+		repFrame = db.buildWALReplicationFrameLocked(frame)
 
 		if db.faultHook != nil {
 			if err := db.faultHook("pre_checkpoint"); err != nil {
@@ -661,6 +667,9 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 
 	for _, ch := range commitHooks {
 		ch(ctx)
+	}
+	if repFrame != nil {
+		db.WALReplication().PublishLocal(ctx, *repFrame)
 	}
 	if committedTxID > 0 {
 		db.emitEvent(ctx, "store.tx.committed", map[string]any{

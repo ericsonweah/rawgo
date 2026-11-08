@@ -2,9 +2,11 @@ package mvc
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"time"
 
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/graphql"
@@ -676,6 +678,171 @@ func (app *App) configureUnifiedIntegration() error {
 			"status":          "unsubscribed",
 			"subscription_id": req.SubscriptionID,
 		})
+	})
+
+	// =========================================================================
+	// Multi-Node Cluster Mesh & Realtime WAL Replication (UDP + TCP + WS)
+	// =========================================================================
+
+	// 1. UDP Envelope v1 Peer Discovery, Heartbeat & Gossip
+	srv.UDP().Route("CLUSTER.PING", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var incoming ClusterBeacon
+		if len(c.Payload) > 0 {
+			if err := c.BindJSON(&incoming); err != nil {
+				return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+			}
+		}
+		app.Cluster.heartbeatsReceived.Add(1)
+		toSync, err := app.Cluster.IngestBeacon(incoming, c.RemoteAddr.String())
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeUnauthorized, err.Error())
+		}
+		replyBeacon := app.Cluster.BuildBeacon()
+		go func(peers []ClusterPeerInfo) {
+			for _, p := range peers {
+				syncCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = app.Cluster.SyncFromPeerTCP(syncCtx, p.Addr)
+				cancel()
+			}
+		}(toSync)
+		return c.ReplyJSON(rawunified.UDPStatusOK, replyBeacon)
+	})
+
+	srv.UDP().Route("CLUSTER.DISCOVER", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		return c.ReplyJSON(rawunified.UDPStatusOK, app.Cluster.BuildBeacon())
+	})
+
+	srv.UDP().Route("CLUSTER.LEAVE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var incoming ClusterBeacon
+		if len(c.Payload) > 0 {
+			if err := c.BindJSON(&incoming); err != nil {
+				return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+			}
+		}
+		if err := app.Cluster.verifyBeacon(incoming); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeUnauthorized, err.Error())
+		}
+		app.Cluster.MarkPeerLeft(incoming.NodeID)
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"status":  "left",
+			"node_id": incoming.NodeID,
+		})
+	})
+
+	// 2. TCP Envelope v1 Streaming WAL, Snapshot Sync & ModelEvent Replication
+	srv.TCP().Route("CLUSTER.SNAPSHOT.EXPORT", func(c *rawunified.TCPContext) error {
+		snap, err := app.DB.ExportReplicationSnapshot()
+		if err != nil {
+			return c.ReplyString(500, err.Error())
+		}
+		app.Cluster.snapshotsExported.Add(1)
+		return c.ReplyJSON(200, snap)
+	})
+
+	srv.TCP().Route("CLUSTER.WAL.PULL", func(c *rawunified.TCPContext) error {
+		var req struct {
+			NodeID    string `json:"node_id"`
+			SinceTxID uint64 `json:"since_tx_id"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			if err := c.Bind(&req); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		frames, contiguous := app.DB.WALReplication().FramesSince(req.SinceTxID)
+		return c.ReplyJSON(200, map[string]any{
+			"need_snapshot": !contiguous,
+			"last_tx_id":    app.DB.LastTxID(),
+			"frames":        frames,
+		})
+	})
+
+	srv.TCP().Route("CLUSTER.WAL.SUBSCRIBE", func(c *rawunified.TCPContext) error {
+		var req struct {
+			NodeID    string `json:"node_id"`
+			Addr      string `json:"addr"`
+			SinceTxID uint64 `json:"since_tx_id"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			if err := c.Bind(&req); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		frames, contiguous := app.DB.WALReplication().FramesSince(req.SinceTxID)
+		app.Cluster.registerTCPSubscriber(c.Conn, req.NodeID, req.Addr)
+
+		if err := c.ReplyJSON(200, map[string]any{
+			"status":          "subscribed",
+			"node_id":         app.Cluster.NodeID(),
+			"last_tx_id":      app.DB.LastTxID(),
+			"need_snapshot":   !contiguous,
+			"replayed_frames": len(frames),
+		}); err != nil {
+			return err
+		}
+		if contiguous {
+			for _, f := range frames {
+				if raw, mErr := json.Marshal(f); mErr == nil {
+					if err := c.Conn.SendPush("cluster.wal.frame", raw, nil); err == nil {
+						app.Cluster.walFramesPushed.Add(1)
+					}
+				}
+			}
+		}
+		return nil
+	})
+
+	srv.TCP().Route("CLUSTER.WAL.UNSUBSCRIBE", func(c *rawunified.TCPContext) error {
+		app.Cluster.unregisterTCPSubscriber(c.Conn)
+		return c.ReplyJSON(200, map[string]any{
+			"status": "unsubscribed",
+		})
+	})
+
+	srv.TCP().Route("CLUSTER.WAL.PUSH", func(c *rawunified.TCPContext) error {
+		var frame store.WALReplicationFrame
+		if err := c.Bind(&frame); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		app.Cluster.walFramesReceived.Add(1)
+		applied, err := app.DB.ApplyWALFrame(c.Context(), frame)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		if applied {
+			app.Cluster.walFramesApplied.Add(1)
+			app.Cluster.updatePeerReplicatedTxID(frame.NodeID, frame.TxID)
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"applied":    applied,
+			"last_tx_id": app.DB.LastTxID(),
+		})
+	})
+
+	srv.TCP().Route("CLUSTER.EVENT.PUSH", func(c *rawunified.TCPContext) error {
+		var ev store.ModelEvent
+		if err := c.Bind(&ev); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		app.Cluster.modelEventsReceived.Add(1)
+		applied := app.DB.ApplyReplicatedModelEvent(c.Context(), ev)
+		if applied {
+			app.Cluster.modelEventsApplied.Add(1)
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"applied": applied,
+		})
+	})
+
+	srv.TCP().Route("CLUSTER.STATUS", func(c *rawunified.TCPContext) error {
+		return c.ReplyJSON(200, app.Cluster.Status())
+	})
+
+	srv.WS().On("cluster.status", func(c *rawunified.WSContext) error {
+		return c.Reply(200, app.Cluster.Status())
 	})
 
 	app.UnifiedServer = srv

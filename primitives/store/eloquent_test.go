@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1429,6 +1430,157 @@ func TestEloquentPolymorphicManyToManyMorphToManyAndMorphedByMany(t *testing.T) 
 		t.Fatalf("expected video1 to still have 2 tags after post1 Sync, got %+v (err=%v)", reloadedVideo1, err)
 	}
 }
+
+func TestStoreWALReplicationSnapshotCatchUpAndLiveQueryCascade(t *testing.T) {
+	ctx := context.Background()
+	primaryDB, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open primaryDB: %v", err)
+	}
+	defer primaryDB.Close()
+	primaryDB.SetNodeID("node-primary")
+	primaryDB.SetReplicationTerm(1)
+
+	replicaDB, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open replicaDB: %v", err)
+	}
+	defer replicaDB.Close()
+	replicaDB.SetNodeID("node-replica-1")
+
+	if err := AutoMigrate[eloquentAuthor](ctx, primaryDB); err != nil {
+		t.Fatalf("AutoMigrate primary: %v", err)
+	}
+	if err := AutoMigrate[eloquentAuthor](ctx, replicaDB); err != nil {
+		t.Fatalf("AutoMigrate replica: %v", err)
+	}
+
+	// Subscribe to ModelEvents and LiveQueries on replicaDB
+	var replicaEvents []ModelEvent
+	var evMu sync.Mutex
+	unsubEv := replicaDB.ModelEvents().Subscribe("eloquent.eloquent_authors.*", func(_ context.Context, ev ModelEvent) {
+		evMu.Lock()
+		replicaEvents = append(replicaEvents, ev)
+		evMu.Unlock()
+	})
+	defer unsubEv()
+
+	var liveDeltas []LiveQueryEvent[eloquentAuthor]
+	unsubWatch, err := Model[eloquentAuthor](replicaDB).
+		Where("role_code", "=", "ARCHITECT").
+		OrderBy("id", false).
+		Watch(ctx, func(ev LiveQueryEvent[eloquentAuthor]) {
+			evMu.Lock()
+			liveDeltas = append(liveDeltas, ev)
+			evMu.Unlock()
+		})
+	if err != nil {
+		t.Fatalf("Watch on replicaDB: %v", err)
+	}
+	defer unsubWatch()
+
+	// Wire real-time WAL frame replication from primaryDB -> replicaDB
+	_, unsubWAL := primaryDB.WALReplication().Subscribe(func(wCtx context.Context, frame WALReplicationFrame) {
+		applied, applyErr := replicaDB.ApplyWALFrame(wCtx, frame)
+		if applyErr != nil {
+			t.Errorf("replicaDB.ApplyWALFrame error: %v", applyErr)
+		}
+		if !applied {
+			t.Errorf("expected frame TxID=%d to be applied on replicaDB", frame.TxID)
+		}
+	})
+	defer unsubWAL()
+
+	// 1. Create on primaryDB -> automatically replicated to replicaDB!
+	alice := eloquentAuthor{
+		ID:           "auth-rep-1",
+		Name:         "Alice Cluster",
+		Email:        "alice@cluster.rawgo.local",
+		RoleCode:     "architect",
+		PasswordHash: "argon2id$supersecret",
+		APIToken:     "sk_live_hidden_secret",
+	}
+	if err := Model[eloquentAuthor](primaryDB).Create(ctx, &alice); err != nil {
+		t.Fatalf("Create alice on primaryDB: %v", err)
+	}
+
+	// Verify replicaDB has Alice and hidden fields were redacted on replicaDB's ModelEvents
+	repAlice, err := Model[eloquentAuthor](replicaDB).Find(ctx, "auth-rep-1")
+	if err != nil || repAlice.Name != "Alice Cluster" || repAlice.PasswordHash != "argon2id$supersecret" {
+		t.Fatalf("expected Alice replicated in replicaDB with full DB columns, got %+v (err=%v)", repAlice, err)
+	}
+
+	// 2. Update Alice on primaryDB
+	if _, err := Model[eloquentAuthor](primaryDB).Update(ctx, "auth-rep-1", map[string]any{
+		"name": "Alice Principal Architect",
+	}); err != nil {
+		t.Fatalf("Update alice on primaryDB: %v", err)
+	}
+	repAliceUpdated, err := Model[eloquentAuthor](replicaDB).Find(ctx, "auth-rep-1")
+	if err != nil || repAliceUpdated.Name != "Alice Principal Architect" {
+		t.Fatalf("expected updated Alice in replicaDB, got %+v (err=%v)", repAliceUpdated, err)
+	}
+
+	// 3. Verify idempotency (re-applying an already applied frame is a no-op) and checksum tamper rejection
+	frames, ok := primaryDB.WALReplication().FramesSince(1)
+	if !ok || len(frames) == 0 {
+		t.Fatalf("expected contiguous WAL frames since TxID=1, got ok=%v len=%d", ok, len(frames))
+	}
+	reApplied, err := replicaDB.ApplyWALFrame(ctx, frames[len(frames)-1])
+	if err != nil || reApplied {
+		t.Fatalf("expected duplicate WAL frame to be idempotently skipped (applied=false, err=nil), got applied=%v err=%v", reApplied, err)
+	}
+
+	tampered := frames[len(frames)-1]
+	tampered.TxID = 999
+	if _, err := replicaDB.ApplyWALFrame(ctx, tampered); !errors.Is(err, ErrReplicationChecksumMismatch) {
+		t.Fatalf("expected ErrReplicationChecksumMismatch on tampered WAL frame, got %v", err)
+	}
+
+	// 4. Verify replicaDB ModelEvents and LiveQuery Watch fired with db:"hidden" stripped
+	evMu.Lock()
+	evCount := len(replicaEvents)
+	deltaCount := len(liveDeltas)
+	var firstEv ModelEvent
+	if evCount > 0 {
+		firstEv = replicaEvents[0]
+	}
+	evMu.Unlock()
+
+	if evCount < 2 {
+		t.Fatalf("expected at least 2 replicated ModelEvents on replicaDB (created + updated), got %d", evCount)
+	}
+	if !firstEv.Replicated || firstEv.OriginNodeID != "node-primary" {
+		t.Fatalf("expected Replicated=true and OriginNodeID=node-primary, got %+v", firstEv)
+	}
+	if _, leaked := firstEv.Model["password_hash"]; leaked {
+		t.Fatalf("SECURITY VIOLATION: password_hash leaked in replicated ModelEvent: %+v", firstEv.Model)
+	}
+	if deltaCount < 3 { // initial snapshot + added + updated
+		t.Fatalf("expected at least 3 LiveQuery Watch events on replicaDB, got %d", deltaCount)
+	}
+
+	// 5. Bootstrap a brand-new late-joining node2DB via ExportReplicationSnapshot + ApplyReplicationSnapshot
+	node2DB, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open node2DB: %v", err)
+	}
+	defer node2DB.Close()
+	node2DB.SetNodeID("node-replica-2")
+
+	snap, err := primaryDB.ExportReplicationSnapshot()
+	if err != nil {
+		t.Fatalf("ExportReplicationSnapshot: %v", err)
+	}
+	if applied, err := node2DB.ApplyReplicationSnapshot(ctx, snap); err != nil || !applied {
+		t.Fatalf("ApplyReplicationSnapshot on node2DB: applied=%v err=%v", applied, err)
+	}
+	node2Alice, err := Model[eloquentAuthor](node2DB).Find(ctx, "auth-rep-1")
+	if err != nil || node2Alice.Name != "Alice Principal Architect" {
+		t.Fatalf("expected node2DB to have Alice after snapshot sync, got %+v (err=%v)", node2Alice, err)
+	}
+}
+
 
 
 

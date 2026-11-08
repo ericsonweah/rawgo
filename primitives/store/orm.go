@@ -120,7 +120,17 @@ type modelMeta struct {
 	Touches         []string
 }
 
-var modelMetaCache sync.Map // map[reflect.Type]*modelMeta
+var (
+	modelMetaCache sync.Map // map[reflect.Type]*modelMeta
+	tableMetaCache sync.Map // map[string]*modelMeta
+)
+
+func lookupTableMeta(table string) *modelMeta {
+	if cached, ok := tableMetaCache.Load(strings.TrimSpace(table)); ok {
+		return cached.(*modelMeta)
+	}
+	return nil
+}
 
 func inspectModelType(t reflect.Type) (*modelMeta, error) {
 	for t.Kind() == reflect.Pointer {
@@ -163,6 +173,7 @@ func inspectModelType(t reflect.Type) (*modelMeta, error) {
 	}
 
 	modelMetaCache.Store(t, meta)
+	tableMetaCache.Store(tableName, meta)
 	return meta, nil
 }
 
