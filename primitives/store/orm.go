@@ -119,6 +119,8 @@ type modelMeta struct {
 	SoftDeleteField     *fieldMeta
 	VersionField        *fieldMeta
 	RLSField            *fieldMeta
+	OutboxEnabled       bool
+	OutboxTopic         string
 	Fields              []*fieldMeta
 	ByColumn            map[string]*fieldMeta
 	BlindIndexForColumn map[string]string
@@ -169,6 +171,18 @@ func inspectModelType(t reflect.Type) (*modelMeta, error) {
 		BlindIndexForColumn: make(map[string]string),
 		Relations:           make(map[string]*fieldMeta),
 		CountFields:         make(map[string]*fieldMeta),
+	}
+
+	if topicNamer, ok := zeroVal.Interface().(OutboxTopicNamer); ok {
+		if customTopic := strings.TrimSpace(topicNamer.OutboxTopic()); customTopic != "" {
+			meta.OutboxEnabled = true
+			meta.OutboxTopic = customTopic
+		}
+	} else if topicNamer, ok := zeroVal.Elem().Interface().(OutboxTopicNamer); ok {
+		if customTopic := strings.TrimSpace(topicNamer.OutboxTopic()); customTopic != "" {
+			meta.OutboxEnabled = true
+			meta.OutboxTopic = customTopic
+		}
 	}
 
 	parseStructFields(t, nil, meta)
@@ -299,7 +313,7 @@ func isDBFlagKeyword(s string) bool {
 	case "primary", "pk", "required", "notnull", "not_null", "unique", "index", "auto_now_add", "auto_now", "soft_delete",
 		"has_one", "has_many", "belongs_to", "many_to_many", "belongs_to_many",
 		"morph_one", "morph_many", "morph_to", "morph_to_many", "morphed_by_many", "has_many_through", "has_one_through",
-		"hidden", "version", "encrypted", "blind_index", "bidx", "rls", "tenant", "row_level_security":
+		"hidden", "version", "encrypted", "blind_index", "bidx", "rls", "tenant", "row_level_security", "outbox", "cdc":
 		return true
 	default:
 		return false
@@ -324,6 +338,24 @@ func applyDBTagOption(fm *fieldMeta, opt string, meta *modelMeta) {
 		fm.IsRLS = true
 		fm.Required = true
 		fm.Indexed = true
+	case lower == "outbox" || lower == "cdc":
+		if meta != nil {
+			meta.OutboxEnabled = true
+		}
+	case strings.HasPrefix(lower, "outbox="):
+		if meta != nil {
+			meta.OutboxEnabled = true
+			if topic := strings.TrimSpace(opt[len("outbox="):]); topic != "" {
+				meta.OutboxTopic = topic
+			}
+		}
+	case strings.HasPrefix(lower, "cdc="):
+		if meta != nil {
+			meta.OutboxEnabled = true
+			if topic := strings.TrimSpace(opt[len("cdc="):]); topic != "" {
+				meta.OutboxTopic = topic
+			}
+		}
 	case lower == "auto_now_add":
 		fm.AutoNowAdd = true
 	case lower == "auto_now":

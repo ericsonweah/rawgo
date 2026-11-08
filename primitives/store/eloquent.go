@@ -644,14 +644,30 @@ func (mq *ModelQuery[T]) emitLifecycleEvent(ctx context.Context, stage string, m
 		db.ModelEvents().Publish(emitCtx, ev)
 	}
 
-	// If executing inside an explicit uncommitted transaction, defer post-mutation
-	// realtime broadcasts until AfterCommit so rolled-back transactions never leak phantom events.
+	// If executing inside an explicit uncommitted transaction, stage any CDC outbox record
+	// inside the transaction and defer post-mutation realtime broadcasts + outbox notifications
+	// until AfterCommit so rolled-back transactions never leak phantom events or outbox rows.
 	if postMutation && mq.tx != nil && !mq.tx.readOnly {
+		stagedOutbox, hasOutbox := db.stageOutboxInTx(mq.tx, mq.meta, ev)
 		mq.tx.AfterCommit(func(commitCtx context.Context) {
 			ev.Timestamp = time.Now().UTC()
 			publishFn(commitCtx)
+			if hasOutbox {
+				db.Outbox().notifyCommitted(commitCtx, stagedOutbox)
+			}
 		})
 		return
+	}
+	if postMutation {
+		if cfg, ok := db.resolveOutboxConfig(mq.meta, ev.Table, ev.Stage); ok {
+			outboxEv := db.buildCDCOutboxEvent(cfg, ev)
+			if persisted, err := db.AppendOutboxEvent(ctx, outboxEv); err == nil {
+				outboxEv = persisted
+			}
+			publishFn(ctx)
+			db.Outbox().notifyCommitted(ctx, outboxEv)
+			return
+		}
 	}
 	publishFn(ctx)
 }

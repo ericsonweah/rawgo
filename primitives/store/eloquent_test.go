@@ -2604,7 +2604,133 @@ func TestEloquentColumnarRollupTimeSeriesAndWindowFunctions(t *testing.T) {
 	}
 }
 
+type cdcSubscription struct {
+	ID            string     `json:"id" db:"primary,outbox=billing.subscriptions"`
+	TenantID      string     `json:"tenant_id" db:"tenant_id,rls"`
+	Plan          string     `json:"plan" db:"required"`
+	AmountCents   int        `json:"amount_cents"`
+	WebhookSecret string     `json:"webhook_secret,omitempty" db:"hidden"`
+	CreatedAt     time.Time  `json:"created_at" db:"auto_now_add"`
+	UpdatedAt     time.Time  `json:"updated_at" db:"auto_now"`
+	DeletedAt     *time.Time `json:"deleted_at,omitempty" db:"soft_delete"`
+}
 
+func (cdcSubscription) TableName() string {
+	return "subscriptions"
+}
 
+func TestEloquentDeclarativeCDCOutboxAfterCommitAndRollbackSafety(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open db: %v", err)
+	}
+	defer db.Close()
 
+	baseCtx := context.Background()
+	if err := AutoMigrate[cdcSubscription](baseCtx, db); err != nil {
+		t.Fatalf("AutoMigrate cdcSubscription: %v", err)
+	}
+
+	var committedEvents []CDCOutboxEvent
+	_, unsub := db.Outbox().SubscribeCommitted(func(_ context.Context, ev CDCOutboxEvent) {
+		committedEvents = append(committedEvents, ev)
+	})
+	defer unsub()
+
+	acmeCtx := WithTenant(baseCtx, "acme")
+	globexCtx := WithTenant(baseCtx, "globex")
+
+	// 1. Rolled-back transaction MUST NOT persist an outbox row or fire SubscribeCommitted!
+	_ = db.WithTx(acmeCtx, func(tx *Tx) error {
+		subRollback := cdcSubscription{
+			ID:            "sub_rollback_1",
+			Plan:          "pro",
+			AmountCents:   4900,
+			WebhookSecret: "top-secret-never-leak",
+		}
+		if err := ModelTx[cdcSubscription](tx).Create(acmeCtx, &subRollback); err != nil {
+			t.Fatalf("ModelTx Create inside rollback tx: %v", err)
+		}
+		return errors.New("abort transaction before commit")
+	})
+
+	if len(committedEvents) != 0 {
+		t.Fatalf("expected 0 committed outbox events after rolled-back transaction, got %d", len(committedEvents))
+	}
+	outboxAfterRollback, err := db.ListOutboxEvents(WithRLSBypass(baseCtx), "", "subscriptions", 100)
+	if err != nil {
+		t.Fatalf("ListOutboxEvents after rollback: %v", err)
+	}
+	if len(outboxAfterRollback) != 0 {
+		t.Fatalf("expected 0 persisted outbox rows after rolled-back transaction, got %d", len(outboxAfterRollback))
+	}
+
+	// 2. Committed transaction atomically persists the model and `_rawgo_cdc_outbox` row, then fires AfterCommit!
+	err = db.WithTx(acmeCtx, func(tx *Tx) error {
+		sub1 := cdcSubscription{
+			ID:            "sub_acme_1",
+			Plan:          "starter",
+			AmountCents:   1900,
+			WebhookSecret: "hidden-secret-value",
+		}
+		return ModelTx[cdcSubscription](tx).Create(acmeCtx, &sub1)
+	})
+	if err != nil {
+		t.Fatalf("WithTx Create sub_acme_1: %v", err)
+	}
+	if len(committedEvents) != 1 {
+		t.Fatalf("expected 1 committed outbox event after commit, got %d", len(committedEvents))
+	}
+	evCreated := committedEvents[0]
+	if evCreated.Topic != "billing.subscriptions.created" || evCreated.EventName != "eloquent.subscriptions.created" || evCreated.TenantID != "acme" || evCreated.ModelID != "sub_acme_1" {
+		t.Fatalf("unexpected created outbox event metadata: %+v", evCreated)
+	}
+	if _, leaked := evCreated.Model["webhook_secret"]; leaked {
+		t.Fatalf("expected db:\"hidden\" field webhook_secret to be redacted from outbox payload, got %+v", evCreated.Model)
+	}
+
+	// 3. Update & soft-delete sub_acme_1, plus create a globex subscription to verify dirty diffs and RLS tenant isolation.
+	if _, err := Model[cdcSubscription](db).Update(acmeCtx, "sub_acme_1", map[string]any{
+		"plan":         "enterprise",
+		"amount_cents": 29900,
+	}); err != nil {
+		t.Fatalf("Update sub_acme_1: %v", err)
+	}
+	if err := Model[cdcSubscription](db).Delete(acmeCtx, "sub_acme_1"); err != nil {
+		t.Fatalf("SoftDelete sub_acme_1: %v", err)
+	}
+
+	globexSub := cdcSubscription{
+		ID:          "sub_globex_1",
+		Plan:        "growth",
+		AmountCents: 9900,
+	}
+	if err := Model[cdcSubscription](db).Create(globexCtx, &globexSub); err != nil {
+		t.Fatalf("Create sub_globex_1: %v", err)
+	}
+
+	if len(committedEvents) != 4 {
+		t.Fatalf("expected 4 total committed outbox events (acme create/update/delete + globex create), got %d", len(committedEvents))
+	}
+	evUpdated := committedEvents[1]
+	if evUpdated.Topic != "billing.subscriptions.updated" || len(evUpdated.DirtyColumns) == 0 || evUpdated.Diff["plan"].New != "enterprise" {
+		t.Fatalf("expected dirty diff on updated outbox event, got %+v", evUpdated)
+	}
+
+	// 4. Verify RLS tenant scoping on ListOutboxEvents
+	acmeOutbox, err := db.ListOutboxEvents(acmeCtx, "pending", "subscriptions", 100)
+	if err != nil {
+		t.Fatalf("ListOutboxEvents acmeCtx: %v", err)
+	}
+	if len(acmeOutbox) != 3 {
+		t.Fatalf("expected 3 acme outbox events, got %d", len(acmeOutbox))
+	}
+	globexOutbox, err := db.ListOutboxEvents(globexCtx, "pending", "subscriptions", 100)
+	if err != nil {
+		t.Fatalf("ListOutboxEvents globexCtx: %v", err)
+	}
+	if len(globexOutbox) != 1 || globexOutbox[0].ModelID != "sub_globex_1" {
+		t.Fatalf("expected 1 globex outbox event for sub_globex_1, got %+v", globexOutbox)
+	}
+}
 

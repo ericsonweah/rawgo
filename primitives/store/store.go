@@ -229,8 +229,9 @@ type DB struct {
 	keyRing            *StoreKeyRing
 	cipherProvider     FieldCipherProvider
 	modelEventHub      *ModelEventHub
-	liveQueryHub      *LiveQueryHub
-	modelEvaluators   map[string]liveQueryEvaluatorFunc
+	liveQueryHub       *LiveQueryHub
+	outboxHub          *OutboxHub
+	modelEvaluators    map[string]liveQueryEvaluatorFunc
 	nodeID             string
 	replicationTerm    uint64
 	fencingToken       uint64

@@ -1159,3 +1159,180 @@ func TestConcurrentStress_AllPoliciesAndKeyedRegistries(t *testing.T) {
 		t.Fatalf("pipe.Shutdown failed: %v", err)
 	}
 }
+
+func TestWebhookFanOutMeshHMACSignatureCircuitBreakingRetriesAndDLQReplay(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Verify HMAC-SHA256 signing, dual-secret key rotation, tampering detection, and replay window.
+	body := []byte(`{"id":"evt_01","topic":"orders.created","amount":12500}`)
+	ts := time.Now().Unix()
+	sigHeader := SignWebhookPayload(body, ts, "primary-secret-key", "previous-secret-key")
+	if !strings.HasPrefix(sigHeader, fmt.Sprintf("t=%d,v1=", ts)) {
+		t.Fatalf("unexpected signature header format: %s", sigHeader)
+	}
+	if err := VerifyWebhookSignature(body, sigHeader, "primary-secret-key", 5*time.Minute); err != nil {
+		t.Fatalf("VerifyWebhookSignature with primary secret failed: %v", err)
+	}
+	if err := VerifyWebhookSignature(body, sigHeader, "previous-secret-key", 5*time.Minute); err != nil {
+		t.Fatalf("VerifyWebhookSignature with secondary secret failed: %v", err)
+	}
+	if err := VerifyWebhookSignature([]byte(`{"id":"evt_01","tampered":true}`), sigHeader, "primary-secret-key", 5*time.Minute); !errors.Is(err, ErrInvalidWebhookSignature) {
+		t.Fatalf("expected ErrInvalidWebhookSignature on tampered payload, got %v", err)
+	}
+	expiredSig := SignWebhookPayload(body, time.Now().Add(-10*time.Minute).Unix(), "primary-secret-key")
+	if err := VerifyWebhookSignature(body, expiredSig, "primary-secret-key", 5*time.Minute); !errors.Is(err, ErrWebhookTimestampExpired) {
+		t.Fatalf("expected ErrWebhookTimestampExpired on expired timestamp, got %v", err)
+	}
+
+	// 2. Stand up two HTTP receiver endpoints:
+	//    - EpHealthy: always verifies HMAC-SHA256 and returns 200 OK
+	//    - EpFlaky: fails while failMode==1 (returns 503), then succeeds when failMode==0
+	var healthyHits atomic.Int32
+	var flakyHits atomic.Int32
+	var flakyFailMode atomic.Int32
+	flakyFailMode.Store(1)
+
+	healthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		sig := r.Header.Get(HeaderWebhookSignature)
+		if err := VerifyWebhookSignature(raw, sig, "healthy-secret", 5*time.Minute); err != nil {
+			http.Error(w, "bad signature: "+err.Error(), http.StatusUnauthorized)
+			return
+		}
+		healthyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer healthySrv.Close()
+
+	flakySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		sig := r.Header.Get(HeaderWebhookSignature)
+		if err := VerifyWebhookSignature(raw, sig, "flaky-secret", 5*time.Minute); err != nil {
+			http.Error(w, "bad signature: "+err.Error(), http.StatusUnauthorized)
+			return
+		}
+		flakyHits.Add(1)
+		if flakyFailMode.Load() == 1 {
+			http.Error(w, `{"error":"downstream outage"}`, http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"recovered":true}`))
+	}))
+	defer flakySrv.Close()
+
+	store := NewMemoryWebhookDeliveryStore()
+	mesh, err := NewWebhookFanOutMesh(WebhookMeshConfig{
+		DeliveryStore:               store,
+		DefaultMaxAttempts:          2,
+		BaseRetryDelay:              2 * time.Millisecond,
+		MaxRetryDelay:               10 * time.Millisecond,
+		ConsecutiveFailureThreshold: 2,
+		BreakerOpenTimeout:          250 * time.Millisecond,
+		EnforceTenantIsolation:      true,
+	})
+	if err != nil {
+		t.Fatalf("NewWebhookFanOutMesh: %v", err)
+	}
+
+	mesh.RegisterEndpoint(WebhookEndpoint{
+		ID:       "ep_healthy",
+		TenantID: "tenant_a",
+		URL:      healthySrv.URL,
+		Secret:   "healthy-secret",
+		Patterns: []string{"orders.*"},
+		Active:   true,
+	})
+	mesh.RegisterEndpoint(WebhookEndpoint{
+		ID:       "ep_flaky",
+		TenantID: "tenant_a",
+		URL:      flakySrv.URL,
+		Secret:   "flaky-secret",
+		Patterns: []string{"orders.*"},
+		Active:   true,
+	})
+
+	// 3. Fan out event #1: ep_healthy succeeds (1 attempt), ep_flaky retries twice (2 attempts), trips its circuit breaker, and enters dead_letter.
+	ev1 := WebhookEvent{
+		OutboxID:  "outbox_evt_1",
+		Topic:     "orders.created",
+		EventName: "orders.created",
+		TenantID:  "tenant_a",
+		Table:     "orders",
+		Stage:     "created",
+		ModelID:   "ord_101",
+		Payload:   []byte(`{"id":"ord_101","status":"paid"}`),
+	}
+	res1, err := mesh.FanOut(ctx, ev1)
+	if err == nil {
+		t.Fatalf("expected FanOut ev1 to report partial failure from ep_flaky")
+	}
+	if len(res1) != 2 {
+		t.Fatalf("expected 2 delivery results, got %d", len(res1))
+	}
+	if healthyHits.Load() != 1 {
+		t.Fatalf("expected 1 hit on healthy endpoint, got %d", healthyHits.Load())
+	}
+	if flakyHits.Load() != 2 {
+		t.Fatalf("expected 2 retry attempts on flaky endpoint, got %d", flakyHits.Load())
+	}
+	if state := mesh.BreakerState("ep_flaky"); state != BreakerOpen {
+		t.Fatalf("expected ep_flaky circuit breaker to be BreakerOpen after 2 consecutive failures, got %v", state)
+	}
+	if state := mesh.BreakerState("ep_healthy"); state != BreakerClosed {
+		t.Fatalf("expected ep_healthy circuit breaker to remain BreakerClosed, got %v", state)
+	}
+
+	// 4. Fan out event #2 while ep_flaky's circuit breaker is OPEN:
+	//    ep_healthy still receives the event normally, while ep_flaky fails fast via circuit breaker without hitting flakySrv!
+	ev2 := WebhookEvent{
+		OutboxID:  "outbox_evt_2",
+		Topic:     "orders.updated",
+		EventName: "orders.updated",
+		TenantID:  "tenant_a",
+		Table:     "orders",
+		Stage:     "updated",
+		ModelID:   "ord_101",
+		Payload:   []byte(`{"id":"ord_101","status":"shipped"}`),
+	}
+	_, _ = mesh.FanOut(ctx, ev2)
+	if healthyHits.Load() != 2 {
+		t.Fatalf("expected healthy endpoint to receive ev2 (total 2 hits), got %d", healthyHits.Load())
+	}
+	if flakyHits.Load() != 2 {
+		t.Fatalf("expected open circuit breaker to short-circuit ep_flaky without network hits (still 2), got %d", flakyHits.Load())
+	}
+
+	// Verify 2 dead-letter records exist in store for ep_flaky.
+	deadLetters, err := store.ListDeliveries(ctx, "ep_flaky", "dead_letter")
+	if err != nil {
+		t.Fatalf("ListDeliveries dead_letter: %v", err)
+	}
+	if len(deadLetters) != 2 {
+		t.Fatalf("expected 2 dead_letter deliveries for ep_flaky, got %d", len(deadLetters))
+	}
+
+	// 5. Recover ep_flaky and replay all dead letters!
+	flakyFailMode.Store(0)
+	replayed, err := mesh.ReplayAllDeadLetters(ctx, "ep_flaky", true)
+	if err != nil {
+		t.Fatalf("ReplayAllDeadLetters: %v", err)
+	}
+	if len(replayed) != 2 {
+		t.Fatalf("expected 2 replayed deliveries, got %d", len(replayed))
+	}
+	for _, r := range replayed {
+		if r.Status != "delivered" {
+			t.Fatalf("expected replayed delivery to be delivered, got %+v", r)
+		}
+	}
+	remainingDLQ, _ := store.ListDeliveries(ctx, "ep_flaky", "dead_letter")
+	if len(remainingDLQ) != 0 {
+		t.Fatalf("expected 0 remaining dead letters after replay, got %d", len(remainingDLQ))
+	}
+	if state := mesh.BreakerState("ep_flaky"); state != BreakerClosed {
+		t.Fatalf("expected ep_flaky circuit breaker to be BreakerClosed after replay, got %v", state)
+	}
+}
+
