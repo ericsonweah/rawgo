@@ -2565,20 +2565,39 @@ type AppendsProvider interface {
 	Appends() map[string]any
 }
 
-// ToMap serializes model into a map[string]any, omitting any fields tagged with `db:"hidden"` and merging Appends().
+// ToMap serializes model into a map[string]any, omitting any fields tagged with `db:"hidden"`,
+// recursively serializing any non-empty eager-loaded relationships (With), and merging Appends().
 func ToMap[T any](model T) map[string]any {
-	meta, err := inspectModelType(reflect.TypeOf(model))
-	if err != nil || meta == nil {
+	return toMapReflect(reflect.ValueOf(model))
+}
+
+func toMapReflect(rv reflect.Value) map[string]any {
+	if !rv.IsValid() {
 		return map[string]any{}
 	}
-	rv := reflect.ValueOf(model)
+	orig := rv
 	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			return map[string]any{}
 		}
 		rv = rv.Elem()
 	}
-	out := make(map[string]any, len(meta.Fields)+len(meta.CountFields))
+	if rv.Kind() == reflect.Map {
+		out := make(map[string]any, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out[fmt.Sprint(iter.Key().Interface())] = iter.Value().Interface()
+		}
+		return out
+	}
+	if rv.Kind() != reflect.Struct {
+		return map[string]any{}
+	}
+	meta, err := inspectModelType(rv.Type())
+	if err != nil || meta == nil {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(meta.Fields)+len(meta.CountFields)+len(meta.Relations))
 	for _, fm := range meta.Fields {
 		if fm.Hidden {
 			continue
@@ -2609,23 +2628,54 @@ func ToMap[T any](model T) map[string]any {
 		fv := rv.FieldByIndex(cf.Index)
 		out[cf.Column] = fv.Interface()
 	}
-	if ap, ok := any(model).(AppendsProvider); ok {
-		for k, v := range ap.Appends() {
-			out[k] = v
+	// Include any non-empty hydrated relationships (from With(...))
+	for _, rel := range meta.Relations {
+		fv := rv.FieldByIndex(rel.Index)
+		relKey := toSnakeCase(rel.StructFieldName)
+		sf := rv.Type().FieldByIndex(rel.Index)
+		if jt := strings.TrimSpace(strings.Split(sf.Tag.Get("json"), ",")[0]); jt != "" && jt != "-" {
+			relKey = jt
 		}
-	} else if rv.CanAddr() {
+		switch fv.Kind() {
+		case reflect.Slice:
+			if fv.Len() > 0 {
+				items := make([]map[string]any, fv.Len())
+				for i := 0; i < fv.Len(); i++ {
+					items[i] = toMapReflect(fv.Index(i))
+				}
+				out[relKey] = items
+			}
+		case reflect.Pointer:
+			if !fv.IsNil() {
+				out[relKey] = toMapReflect(fv.Elem())
+			}
+		case reflect.Map:
+			if fv.Len() > 0 {
+				out[relKey] = toMapReflect(fv)
+			}
+		}
+	}
+	if orig.IsValid() && orig.CanInterface() {
+		if ap, ok := orig.Interface().(AppendsProvider); ok {
+			for k, v := range ap.Appends() {
+				out[k] = v
+			}
+			return out
+		}
+	}
+	if rv.CanAddr() {
 		if ap, ok := rv.Addr().Interface().(AppendsProvider); ok {
 			for k, v := range ap.Appends() {
 				out[k] = v
 			}
+			return out
 		}
-	} else {
-		ptr := reflect.New(rv.Type())
-		ptr.Elem().Set(rv)
-		if ap, ok := ptr.Interface().(AppendsProvider); ok {
-			for k, v := range ap.Appends() {
-				out[k] = v
-			}
+	}
+	ptr := reflect.New(rv.Type())
+	ptr.Elem().Set(rv)
+	if ap, ok := ptr.Interface().(AppendsProvider); ok {
+		for k, v := range ap.Appends() {
+			out[k] = v
 		}
 	}
 	return out
@@ -2644,3 +2694,526 @@ func SliceToMaps[T any](models []T) []map[string]any {
 func ToJSON[T any](model T) ([]byte, error) {
 	return json.Marshal(ToMap(model))
 }
+
+// ============================================================================
+// Reactive Eloquent Live Query Subscriptions (Snapshot + Incremental Diffs)
+// ============================================================================
+
+// LiveQueryFilter defines a single comparison predicate inside a LiveQuerySpec.
+type LiveQueryFilter struct {
+	Column   string `json:"column"`
+	Operator string `json:"operator,omitempty"` // "=", "!=", ">", ">=", "<", "<=", "IN", "NOT IN", "LIKE", "CONTAINS", "IS NULL", "IS NOT NULL"
+	Value    any    `json:"value,omitempty"`
+}
+
+// LiveQuerySpec is a transport-serializable reactive Eloquent query specification
+// supporting filters, sorting, pagination, eager loading (With), and relation counts (WithCount).
+type LiveQuerySpec struct {
+	SubscriptionID string            `json:"subscription_id,omitempty"`
+	Table          string            `json:"table"`
+	Where          map[string]any    `json:"where,omitempty"`
+	Filters        []LiveQueryFilter `json:"filters,omitempty"`
+	OrderBy        string            `json:"order_by,omitempty"`
+	OrderDesc      bool              `json:"order_desc,omitempty"`
+	Limit          int               `json:"limit,omitempty"`
+	Offset         int               `json:"offset,omitempty"`
+	With           []string          `json:"with,omitempty"`
+	WithCount      []string          `json:"with_count,omitempty"`
+	WithTrashed    bool              `json:"with_trashed,omitempty"`
+}
+
+// LiveQueryDelta represents the initial "snapshot" or an incremental "delta" emitted
+// whenever a committed database transaction changes a LiveQuery's result set.
+type LiveQueryDelta struct {
+	SubscriptionID string           `json:"subscription_id"`
+	Table          string           `json:"table"`
+	Kind           string           `json:"kind"`                    // "snapshot" or "delta"
+	Revision       uint64           `json:"revision"`                // monotonically increasing per subscription
+	TriggerEvent   string           `json:"trigger_event,omitempty"` // e.g. "eloquent.mvc_workspaces.updated"
+	Items          []map[string]any `json:"items"`                   // current ordered result set (db:hidden stripped, With & Appends included)
+	Added          []map[string]any `json:"added,omitempty"`         // items newly entering the query result set
+	Updated        []map[string]any `json:"updated,omitempty"`       // items still in the result set whose attributes/relations changed
+	RemovedIDs     []string         `json:"removed_ids,omitempty"`   // primary key IDs that left the query result set
+	Total          int              `json:"total"`
+	Timestamp      time.Time        `json:"timestamp"`
+}
+
+// LiveQueryEvent represents a strongly typed reactive query notification for ModelQuery[T].Watch.
+type LiveQueryEvent[T any] struct {
+	Kind       string           `json:"kind"` // "snapshot" or "delta"
+	Revision   uint64           `json:"revision"`
+	Trigger    string           `json:"trigger,omitempty"`
+	Items      []T              `json:"items"`
+	Added      []T              `json:"added,omitempty"`
+	Updated    []T              `json:"updated,omitempty"`
+	RemovedIDs []string         `json:"removed_ids,omitempty"`
+	Delta      LiveQueryDelta   `json:"delta"`
+}
+
+type liveQueryEvaluatorFunc func(ctx context.Context, db *DB, spec LiveQuerySpec) (items []map[string]any, watchedTables map[string]bool, err error)
+
+// RegisterModel registers model T's schema, relations, casts, and Appends() on db
+// so declarative LiveQuerySpec subscriptions for T's table execute through the typed ModelQuery[T] pipeline.
+func RegisterModel[T any](db *DB) {
+	registerModelEvaluator[T](db)
+}
+
+func registerModelEvaluator[T any](db *DB) {
+	if db == nil {
+		return
+	}
+	var zero T
+	meta, err := inspectModelType(reflect.TypeOf(zero))
+	if err != nil || meta == nil || meta.TableName == "" {
+		return
+	}
+	db.eloquentMu.RLock()
+	_, exists := db.modelEvaluators[meta.TableName]
+	db.eloquentMu.RUnlock()
+	if exists {
+		return
+	}
+
+	evalFn := func(ctx context.Context, targetDB *DB, spec LiveQuerySpec) ([]map[string]any, map[string]bool, error) {
+		mq := &ModelQuery[T]{
+			db:    targetDB,
+			meta:  meta,
+			table: meta.TableName,
+		}
+		if spec.WithTrashed {
+			mq.WithTrashed()
+		}
+		if len(spec.Where) > 0 {
+			keys := make([]string, 0, len(spec.Where))
+			for k := range spec.Where {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				mq.WhereEq(k, spec.Where[k])
+			}
+		}
+		for _, f := range spec.Filters {
+			col := strings.TrimSpace(f.Column)
+			if col == "" {
+				continue
+			}
+			op := strings.TrimSpace(f.Operator)
+			if op == "" {
+				op = "="
+			}
+			mq.Where(col, op, f.Value)
+		}
+		if len(spec.With) > 0 {
+			mq.With(spec.With...)
+		}
+		if len(spec.WithCount) > 0 {
+			mq.WithCount(spec.WithCount...)
+		}
+		if strings.TrimSpace(spec.OrderBy) != "" {
+			mq.OrderBy(strings.TrimSpace(spec.OrderBy), spec.OrderDesc)
+		}
+		if spec.Limit > 0 {
+			mq.Limit(spec.Limit)
+		}
+		if spec.Offset > 0 {
+			mq.Offset(spec.Offset)
+		}
+		rows, qErr := mq.WithoutEvents().Get(ctx)
+		if qErr != nil {
+			return nil, nil, qErr
+		}
+		watched := collectWatchedTablesForMeta(meta, spec.With, spec.WithCount)
+		return SliceToMaps(rows), watched, nil
+	}
+
+	db.eloquentMu.Lock()
+	if db.modelEvaluators == nil {
+		db.modelEvaluators = make(map[string]liveQueryEvaluatorFunc)
+	}
+	db.modelEvaluators[meta.TableName] = evalFn
+	db.eloquentMu.Unlock()
+}
+
+func collectWatchedTablesForMeta(meta *modelMeta, preloads []string, withCounts []string) map[string]bool {
+	watched := make(map[string]bool)
+	if meta == nil {
+		return watched
+	}
+	watched[meta.TableName] = true
+	allPaths := make([]string, 0, len(preloads)+len(withCounts))
+	allPaths = append(allPaths, preloads...)
+	allPaths = append(allPaths, withCounts...)
+	for _, rawPath := range allPaths {
+		curMeta := meta
+		for _, seg := range strings.Split(rawPath, ".") {
+			seg = strings.TrimSpace(seg)
+			if seg == "" || curMeta == nil {
+				break
+			}
+			rel := lookupRelationField(curMeta, seg)
+			if rel == nil {
+				break
+			}
+			if rel.RelTargetTable != "" {
+				watched[rel.RelTargetTable] = true
+			}
+			if rel.PivotTable != "" {
+				watched[rel.PivotTable] = true
+			}
+			if rel.ThroughTable != "" {
+				watched[rel.ThroughTable] = true
+			}
+			if rel.FieldType != nil {
+				ft := rel.FieldType
+				for ft.Kind() == reflect.Slice || ft.Kind() == reflect.Pointer {
+					ft = ft.Elem()
+				}
+				if ft.Kind() == reflect.Struct {
+					nextMeta, err := inspectModelType(ft)
+					if err == nil {
+						curMeta = nextMeta
+					} else {
+						curMeta = nil
+					}
+				} else {
+					curMeta = nil
+				}
+			} else {
+				curMeta = nil
+			}
+		}
+	}
+	return watched
+}
+
+func computeLiveQueryDiff(
+	subID, table, kind, trigger string,
+	rev uint64,
+	prevOrder []string,
+	prevDigests map[string]string,
+	nextItems []map[string]any,
+) (delta LiveQueryDelta, nextOrder []string, nextDigests map[string]string, changed bool) {
+	nextOrder = make([]string, 0, len(nextItems))
+	nextDigests = make(map[string]string, len(nextItems))
+	nextByID := make(map[string]map[string]any, len(nextItems))
+
+	var added []map[string]any
+	var updated []map[string]any
+	var removedIDs []string
+
+	for idx, item := range nextItems {
+		id := ""
+		if rawID, ok := item["id"]; ok && rawID != nil {
+			id = strings.TrimSpace(fmt.Sprint(rawID))
+		}
+		if id == "" {
+			id = fmt.Sprintf("__idx_%d", idx)
+		}
+		rawBytes, _ := json.Marshal(item)
+		digest := string(rawBytes)
+		nextOrder = append(nextOrder, id)
+		nextDigests[id] = digest
+		nextByID[id] = item
+
+		if kind == "delta" {
+			oldDigest, existed := prevDigests[id]
+			if !existed {
+				added = append(added, item)
+			} else if oldDigest != digest {
+				updated = append(updated, item)
+			}
+		}
+	}
+
+	if kind == "delta" {
+		for _, oldID := range prevOrder {
+			if _, stillPresent := nextByID[oldID]; !stillPresent {
+				removedIDs = append(removedIDs, oldID)
+			}
+		}
+		orderChanged := len(prevOrder) != len(nextOrder)
+		if !orderChanged {
+			for i := range prevOrder {
+				if prevOrder[i] != nextOrder[i] {
+					orderChanged = true
+					break
+				}
+			}
+		}
+		changed = len(added) > 0 || len(updated) > 0 || len(removedIDs) > 0 || orderChanged
+	} else {
+		changed = true
+	}
+
+	if nextItems == nil {
+		nextItems = []map[string]any{}
+	}
+	delta = LiveQueryDelta{
+		SubscriptionID: subID,
+		Table:          table,
+		Kind:           kind,
+		Revision:       rev,
+		TriggerEvent:   trigger,
+		Items:          nextItems,
+		Added:          added,
+		Updated:        updated,
+		RemovedIDs:     removedIDs,
+		Total:          len(nextItems),
+		Timestamp:      time.Now().UTC(),
+	}
+	return delta, nextOrder, nextDigests, changed
+}
+
+// Watch starts a reactive live query subscription on mq, immediately invoking fn with the
+// initial "snapshot" LiveQueryEvent[T] and subsequently invoking fn with incremental "delta"
+// events (Added, Updated, RemovedIDs) whenever a committed transaction affects the query result set.
+func (mq *ModelQuery[T]) Watch(ctx context.Context, fn func(ev LiveQueryEvent[T])) (func(), error) {
+	db := mq.effectiveDB()
+	if db == nil {
+		return func() {}, ErrClosed
+	}
+	if fn == nil {
+		return func() {}, nil
+	}
+
+	watchedTables := collectWatchedTablesForMeta(mq.meta, mq.preloads, mq.withCounts)
+	watchedTables[mq.table] = true
+
+	var mu sync.Mutex
+	var rev uint64 = 1
+	var prevOrder []string
+	var prevDigests map[string]string
+	var prevModels map[string]T
+
+	extractID := func(m T, fallbackIdx int) string {
+		if mq.meta != nil && mq.meta.PrimaryField != nil {
+			rv := reflect.ValueOf(m)
+			if rv.Kind() == reflect.Pointer && !rv.IsNil() {
+				rv = rv.Elem()
+			}
+			if rv.Kind() == reflect.Struct {
+				return strings.TrimSpace(fmt.Sprint(rv.FieldByIndex(mq.meta.PrimaryField.Index).Interface()))
+			}
+		}
+		mp := ToMap(m)
+		if rawID, ok := mp["id"]; ok && rawID != nil {
+			return strings.TrimSpace(fmt.Sprint(rawID))
+		}
+		return fmt.Sprintf("__idx_%d", fallbackIdx)
+	}
+
+	initialModels, err := mq.WithoutEvents().Get(ctx)
+	if err != nil {
+		return func() {}, err
+	}
+	initialMaps := SliceToMaps(initialModels)
+	snapDelta, nextOrder, nextDigests, _ := computeLiveQueryDiff("watch_"+mq.table, mq.table, "snapshot", "", rev, nil, nil, initialMaps)
+	prevOrder = nextOrder
+	prevDigests = nextDigests
+	prevModels = make(map[string]T, len(initialModels))
+	for i, m := range initialModels {
+		prevModels[extractID(m, i)] = m
+	}
+
+	fn(LiveQueryEvent[T]{
+		Kind:     "snapshot",
+		Revision: rev,
+		Items:    initialModels,
+		Delta:    snapDelta,
+	})
+
+	unsub := db.ModelEvents().Subscribe("eloquent.*", func(evCtx context.Context, modelEv ModelEvent) {
+		if !watchedTables[modelEv.Table] {
+			return
+		}
+		mu.Lock()
+		curModels, qErr := mq.WithoutEvents().Get(evCtx)
+		if qErr != nil {
+			mu.Unlock()
+			return
+		}
+		curMaps := SliceToMaps(curModels)
+		nextRev := rev + 1
+		delta, ord, digs, changed := computeLiveQueryDiff("watch_"+mq.table, mq.table, "delta", modelEv.EventName, nextRev, prevOrder, prevDigests, curMaps)
+		if !changed {
+			mu.Unlock()
+			return
+		}
+		var addedModels []T
+		var updatedModels []T
+		newModelsMap := make(map[string]T, len(curModels))
+		for i, m := range curModels {
+			id := extractID(m, i)
+			newModelsMap[id] = m
+			oldDig, existed := prevDigests[id]
+			if !existed {
+				addedModels = append(addedModels, m)
+			} else if oldDig != digs[id] {
+				updatedModels = append(updatedModels, m)
+			}
+		}
+		rev = nextRev
+		prevOrder = ord
+		prevDigests = digs
+		prevModels = newModelsMap
+		mu.Unlock()
+
+		fn(LiveQueryEvent[T]{
+			Kind:       "delta",
+			Revision:   nextRev,
+			Trigger:    modelEv.EventName,
+			Items:      curModels,
+			Added:      addedModels,
+			Updated:    updatedModels,
+			RemovedIDs: delta.RemovedIDs,
+			Delta:      delta,
+		})
+	})
+
+	return unsub, nil
+}
+
+// LiveQueryHub manages declarative LiveQuerySpec subscriptions on a *DB instance.
+type LiveQueryHub struct {
+	db      *DB
+	mu      sync.Mutex
+	nextSeq uint64
+}
+
+// NewLiveQueryHub creates a new LiveQueryHub bound to db.
+func NewLiveQueryHub(db *DB) *LiveQueryHub {
+	return &LiveQueryHub{db: db}
+}
+
+func (h *LiveQueryHub) evaluateSpec(ctx context.Context, spec LiveQuerySpec) ([]map[string]any, map[string]bool, error) {
+	if h == nil || h.db == nil {
+		return nil, nil, ErrClosed
+	}
+	table := strings.TrimSpace(spec.Table)
+	if table == "" {
+		return nil, nil, ErrTableNotFound
+	}
+	h.db.eloquentMu.RLock()
+	evalFn := h.db.modelEvaluators[table]
+	h.db.eloquentMu.RUnlock()
+	if evalFn != nil {
+		return evalFn(ctx, h.db, spec)
+	}
+
+	// Fallback to untyped QueryBuilder if no struct model was registered for table
+	var recs []Record
+	err := h.db.WithReadTx(ctx, func(tx *Tx) error {
+		qb := tx.Query(table)
+		if len(spec.Where) > 0 {
+			keys := make([]string, 0, len(spec.Where))
+			for k := range spec.Where {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				qb.WhereEq(k, fmt.Sprint(spec.Where[k]))
+			}
+		}
+		for _, f := range spec.Filters {
+			col := strings.TrimSpace(f.Column)
+			if col == "" {
+				continue
+			}
+			op := strings.ToUpper(strings.TrimSpace(f.Operator))
+			if op == "" {
+				op = "="
+			}
+			val := f.Value
+			qb.Where(func(r Record) bool {
+				return evaluateComparison(r[col], op, val)
+			})
+		}
+		if strings.TrimSpace(spec.OrderBy) != "" {
+			qb.OrderBy(strings.TrimSpace(spec.OrderBy), spec.OrderDesc)
+		}
+		if spec.Limit > 0 {
+			qb.Limit(spec.Limit)
+		}
+		var qErr error
+		recs, qErr = qb.All()
+		return qErr
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if spec.Offset > 0 {
+		if spec.Offset >= len(recs) {
+			recs = nil
+		} else {
+			recs = recs[spec.Offset:]
+		}
+	}
+	items := make([]map[string]any, len(recs))
+	for i, r := range recs {
+		items[i] = map[string]any(r.Clone())
+	}
+	return items, map[string]bool{table: true}, nil
+}
+
+// Subscribe evaluates spec immediately to produce the initial "snapshot" LiveQueryDelta
+// and registers a reactive listener on db.ModelEvents() that invokes onDelta with an
+// incremental "delta" LiveQueryDelta whenever a committed transaction changes the query's result set.
+func (h *LiveQueryHub) Subscribe(ctx context.Context, spec LiveQuerySpec, onDelta func(ctx context.Context, delta LiveQueryDelta)) (LiveQueryDelta, func(), error) {
+	if h == nil || h.db == nil {
+		return LiveQueryDelta{}, func() {}, ErrClosed
+	}
+	subID := strings.TrimSpace(spec.SubscriptionID)
+	if subID == "" {
+		h.mu.Lock()
+		h.nextSeq++
+		subID = fmt.Sprintf("lq_%d", h.nextSeq)
+		h.mu.Unlock()
+	}
+	table := strings.TrimSpace(spec.Table)
+
+	initialItems, watchedTables, err := h.evaluateSpec(ctx, spec)
+	if err != nil {
+		return LiveQueryDelta{}, func() {}, err
+	}
+
+	var stateMu sync.Mutex
+	var rev uint64 = 1
+	snapDelta, prevOrder, prevDigests, _ := computeLiveQueryDiff(subID, table, "snapshot", "", rev, nil, nil, initialItems)
+
+	if onDelta == nil {
+		return snapDelta, func() {}, nil
+	}
+
+	unsub := h.db.ModelEvents().Subscribe("eloquent.*", func(evCtx context.Context, modelEv ModelEvent) {
+		stateMu.Lock()
+		isWatched := watchedTables[modelEv.Table]
+		if !isWatched {
+			stateMu.Unlock()
+			return
+		}
+		curItems, newWatched, qErr := h.evaluateSpec(evCtx, spec)
+		if qErr != nil {
+			stateMu.Unlock()
+			return
+		}
+		for k, v := range newWatched {
+			watchedTables[k] = v
+		}
+		nextRev := rev + 1
+		delta, ord, digs, changed := computeLiveQueryDiff(subID, table, "delta", modelEv.EventName, nextRev, prevOrder, prevDigests, curItems)
+		if !changed {
+			stateMu.Unlock()
+			return
+		}
+		rev = nextRev
+		prevOrder = ord
+		prevDigests = digs
+		stateMu.Unlock()
+
+		onDelta(evCtx, delta)
+	})
+
+	return snapDelta, unsub, nil
+}
+

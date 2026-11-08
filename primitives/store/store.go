@@ -227,6 +227,8 @@ type DB struct {
 	globalScopeOrder map[reflect.Type][]string
 	encryptionKey    []byte
 	modelEventHub    *ModelEventHub
+	liveQueryHub     *LiveQueryHub
+	modelEvaluators  map[string]liveQueryEvaluatorFunc
 }
 
 // ModelEvents returns the realtime Eloquent ModelEventHub for subscribing to
@@ -247,6 +249,27 @@ func (db *DB) ModelEvents() *ModelEventHub {
 		db.modelEventHub = NewModelEventHub()
 	}
 	return db.modelEventHub
+}
+
+// LiveQueries returns the reactive Eloquent LiveQueryHub bound to db for subscribing to
+// filtered, sorted, eager-loaded (With / WithCount) live queries that emit an initial
+// snapshot plus incremental Added / Updated / Removed diffs on committed transactions.
+func (db *DB) LiveQueries() *LiveQueryHub {
+	if db == nil {
+		return nil
+	}
+	db.eloquentMu.RLock()
+	hub := db.liveQueryHub
+	db.eloquentMu.RUnlock()
+	if hub != nil {
+		return hub
+	}
+	db.eloquentMu.Lock()
+	defer db.eloquentMu.Unlock()
+	if db.liveQueryHub == nil {
+		db.liveQueryHub = NewLiveQueryHub(db)
+	}
+	return db.liveQueryHub
 }
 
 // SetEncryptionKey configures the key used by Eloquent `db:"cast=encrypted"` columns

@@ -637,6 +637,7 @@ func BuildTableSchema[T any]() (TableSchema, error) {
 
 // AutoMigrate creates or evolves the database table for struct model T based on its `db:"..."` tags.
 func AutoMigrate[T any](ctx context.Context, db *DB) error {
+	registerModelEvaluator[T](db)
 	schema, err := BuildTableSchema[T]()
 	if err != nil {
 		return err
@@ -702,6 +703,7 @@ type ModelQuery[T any] struct {
 
 // Model starts a new Eloquent-style ModelQuery[T] bound to db.
 func Model[T any](db *DB) *ModelQuery[T] {
+	registerModelEvaluator[T](db)
 	var zero T
 	meta, err := inspectModelType(reflect.TypeOf(zero))
 	table := "records"

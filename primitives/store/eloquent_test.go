@@ -775,3 +775,138 @@ func TestEloquentModelEventHubPatternFilteringRedactionAndAfterCommitSafety(t *t
 	}
 }
 
+func TestEloquentLiveQueryWatchAndHubIncrementalDiffsAndRelations(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+	db.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+
+	if err := AutoMigrate[eloquentAuthor](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate author: %v", err)
+	}
+	if err := AutoMigrate[eloquentPost](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate post: %v", err)
+	}
+
+	seed := eloquentAuthor{
+		ID:           "arch-1",
+		Name:         "Barbara Liskov",
+		Email:        "liskov@mit.edu",
+		RoleCode:     "architect",
+		PasswordHash: "secret_hash_1",
+		APIToken:     "tok_secret_1",
+	}
+	if err := Model[eloquentAuthor](db).Create(ctx, &seed); err != nil {
+		t.Fatalf("seed Create: %v", err)
+	}
+
+	var watchEvents []LiveQueryEvent[eloquentAuthor]
+	unsubWatch, err := Model[eloquentAuthor](db).
+		Where("role_code", "=", "ARCHITECT").
+		With("Posts").
+		WithCount("Posts").
+		OrderBy("name", false).
+		Watch(ctx, func(ev LiveQueryEvent[eloquentAuthor]) {
+			watchEvents = append(watchEvents, ev)
+		})
+	if err != nil {
+		t.Fatalf("Watch failed: %v", err)
+	}
+	defer unsubWatch()
+
+	if len(watchEvents) != 1 || watchEvents[0].Kind != "snapshot" || len(watchEvents[0].Items) != 1 {
+		t.Fatalf("expected initial snapshot with 1 item, got %+v", watchEvents)
+	}
+
+	var hubDeltas []LiveQueryDelta
+	snap, unsubHub, err := db.LiveQueries().Subscribe(ctx, LiveQuerySpec{
+		SubscriptionID: "sub-arch",
+		Table:          "eloquent_authors",
+		Filters: []LiveQueryFilter{
+			{Column: "role_code", Operator: "=", Value: "ARCHITECT"},
+		},
+		With:      []string{"Posts"},
+		WithCount: []string{"Posts"},
+		OrderBy:   "name",
+	}, func(_ context.Context, delta LiveQueryDelta) {
+		hubDeltas = append(hubDeltas, delta)
+	})
+	if err != nil {
+		t.Fatalf("LiveQueries().Subscribe failed: %v", err)
+	}
+	defer unsubHub()
+	if snap.Kind != "snapshot" || snap.Revision != 1 || snap.Total != 1 {
+		t.Fatalf("unexpected initial hub snapshot: %+v", snap)
+	}
+	if _, leaked := snap.Items[0]["password_hash"]; leaked {
+		t.Fatalf("expected password_hash redacted in LiveQuery snapshot")
+	}
+
+	// 1. Non-matching create (role_code = VIEWER) and rolled-back tx must NOT emit any delta
+	nonMatch := eloquentAuthor{
+		ID:       "viewer-1",
+		Name:     "Viewer User",
+		Email:    "viewer@example.com",
+		RoleCode: "viewer",
+	}
+	if err := Model[eloquentAuthor](db).Create(ctx, &nonMatch); err != nil {
+		t.Fatalf("Create viewer: %v", err)
+	}
+	if len(hubDeltas) != 0 || len(watchEvents) != 1 {
+		t.Fatalf("expected 0 deltas for non-matching row, got hub=%d watch=%d", len(hubDeltas), len(watchEvents))
+	}
+
+	// 2. Matching create emits Added delta (Revision 2)
+	arch2 := eloquentAuthor{
+		ID:           "arch-2",
+		Name:         "Alan Kay",
+		Email:        "alan@parc.xerox.com",
+		RoleCode:     "architect",
+		PasswordHash: "secret_hash_2",
+	}
+	if err := Model[eloquentAuthor](db).Create(ctx, &arch2); err != nil {
+		t.Fatalf("Create arch-2: %v", err)
+	}
+	if len(hubDeltas) != 1 || hubDeltas[0].Revision != 2 || len(hubDeltas[0].Added) != 1 || hubDeltas[0].Added[0]["id"] != "arch-2" {
+		t.Fatalf("expected Revision 2 Added=[arch-2], got %+v", hubDeltas)
+	}
+	// Because OrderBy("name", false) is active, "Alan Kay" ("arch-2") is now first in Items!
+	if hubDeltas[0].Items[0]["id"] != "arch-2" || hubDeltas[0].Items[1]["id"] != "arch-1" {
+		t.Fatalf("expected sorted Items [arch-2, arch-1], got %+v", hubDeltas[0].Items)
+	}
+
+	// 3. Mutating a related table (eloquent_posts) watched via With("Posts") / WithCount("Posts") emits Updated delta (Revision 3)!
+	post := eloquentPost{
+		ID:       "post-arch-2",
+		AuthorID: "arch-2",
+		Title:    "Smalltalk-80 Messaging",
+		Status:   "published",
+	}
+	if err := Model[eloquentPost](db).Create(ctx, &post); err != nil {
+		t.Fatalf("Create post: %v", err)
+	}
+	if len(hubDeltas) != 2 || hubDeltas[1].Revision != 3 || len(hubDeltas[1].Updated) != 1 {
+		t.Fatalf("expected Revision 3 Updated delta when related post was created, got %+v", hubDeltas)
+	}
+	updItem := hubDeltas[1].Updated[0]
+	if updItem["id"] != "arch-2" || updItem["posts_count"] != 1 {
+		t.Fatalf("expected arch-2 posts_count=1 in Updated delta, got %+v", updItem)
+	}
+	relPosts, ok := updItem["posts"].([]map[string]any)
+	if !ok || len(relPosts) != 1 || relPosts[0]["title"] != "Smalltalk-80 Messaging" {
+		t.Fatalf("expected hydrated posts slice in Updated delta, got %+v", updItem["posts"])
+	}
+
+	// 4. Updating arch-1's role_code to "EMERITUS" removes it from the filtered query -> emits RemovedIDs=["arch-1"] (Revision 4)
+	if _, err := Model[eloquentAuthor](db).Update(ctx, "arch-1", map[string]any{"role_code": "EMERITUS"}); err != nil {
+		t.Fatalf("Update arch-1: %v", err)
+	}
+	if len(hubDeltas) != 3 || hubDeltas[2].Revision != 4 || len(hubDeltas[2].RemovedIDs) != 1 || hubDeltas[2].RemovedIDs[0] != "arch-1" || hubDeltas[2].Total != 1 {
+		t.Fatalf("expected Revision 4 RemovedIDs=[arch-1] Total=1, got %+v", hubDeltas[2])
+	}
+}
+
+

@@ -2,11 +2,13 @@ package mvc
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 
 	"rawgo.local/primitives/event"
 	rawhttp "rawgo.local/primitives/http"
+	"rawgo.local/primitives/store"
 	rawtcp "rawgo.local/primitives/tcp"
 	rawunified "rawgo.local/primitives/unified"
 )
@@ -168,6 +170,91 @@ func (app *App) configureUnifiedIntegration() error {
 			"status":    "unsubscribed",
 			"transport": "udp",
 			"pattern":   pat,
+		})
+	})
+
+	// Wire Multiprotocol Live Query Subscriptions (Reactive Eloquent Queries) onto WebSocket, TCP, and UDP on the shared unified port.
+	srv.WS().On("eloquent.live_query.subscribe", func(c *rawunified.WSContext) error {
+		var spec store.LiveQuerySpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		snap, err := app.ModelEventHub.SubscribeLiveQueryWS(c.Context(), c.Session(), c.Conn(), spec)
+		if err != nil {
+			return c.ReplyError(400, "LIVE_QUERY_FAILED", err.Error())
+		}
+		return c.Reply(200, snap)
+	})
+
+	srv.WS().On("eloquent.live_query.unsubscribe", func(c *rawunified.WSContext) error {
+		var req struct {
+			SubscriptionID string `json:"subscription_id"`
+		}
+		_ = c.Bind(&req)
+		peerID := ""
+		if c.Session() != nil {
+			peerID = c.Session().ID()
+		} else if c.Conn() != nil {
+			peerID = c.Conn().RemoteAddr()
+		}
+		app.ModelEventHub.UnsubscribeLiveQuery("ws:"+peerID, req.SubscriptionID)
+		return c.Reply(200, map[string]any{
+			"status":          "unsubscribed",
+			"subscription_id": req.SubscriptionID,
+		})
+	})
+
+	srv.TCP().Route("ELOQUENT.LIVE_QUERY.SUBSCRIBE", func(c *rawunified.TCPContext) error {
+		var spec store.LiveQuerySpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		snap, err := app.ModelEventHub.SubscribeLiveQueryTCP(c.Context(), c.Conn, spec)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, snap)
+	})
+
+	srv.TCP().Route("ELOQUENT.LIVE_QUERY.UNSUBSCRIBE", func(c *rawunified.TCPContext) error {
+		var req struct {
+			SubscriptionID string `json:"subscription_id"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			_ = c.Bind(&req)
+		}
+		app.ModelEventHub.UnsubscribeLiveQuery(fmt.Sprintf("tcp:%d", c.Conn.ID()), req.SubscriptionID)
+		return c.ReplyJSON(200, map[string]any{
+			"status":          "unsubscribed",
+			"subscription_id": req.SubscriptionID,
+		})
+	})
+
+	srv.UDP().Route("ELOQUENT.LIVE_QUERY.SUBSCRIBE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var spec store.LiveQuerySpec
+		if err := c.BindJSON(&spec); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		snap, err := app.ModelEventHub.SubscribeLiveQueryUDP(c.Context(), c.PacketConn, c.RemoteAddr, spec)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, snap)
+	})
+
+	srv.UDP().Route("ELOQUENT.LIVE_QUERY.UNSUBSCRIBE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req struct {
+			SubscriptionID string `json:"subscription_id"`
+		}
+		if len(c.Payload) > 0 {
+			_ = c.BindJSON(&req)
+		}
+		app.ModelEventHub.UnsubscribeLiveQuery("udp:"+c.RemoteAddr.String(), req.SubscriptionID)
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"status":          "unsubscribed",
+			"subscription_id": req.SubscriptionID,
 		})
 	})
 

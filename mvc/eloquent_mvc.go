@@ -116,24 +116,26 @@ type udpModelSubscriber struct {
 }
 
 // MultiprotocolModelEventHub bridges committed Eloquent model lifecycle events
-// from app.DB.ModelEvents() in real time across WebSocket, TCP (Envelope v1),
-// and UDP (Envelope v1) subscribers connected to the unified server's shared host:port.
+// and reactive LiveQuery subscriptions from app.DB in real time across WebSocket,
+// TCP (Envelope v1), and UDP (Envelope v1) subscribers on the unified server's shared host:port.
 type MultiprotocolModelEventHub struct {
 	app              *App
 	mu               sync.RWMutex
 	wsSubs           map[string]wsModelSubscriber
 	tcpSubs          map[string]tcpModelSubscriber
 	udpSubs          map[string]udpModelSubscriber
+	liveQueryUnsubs  map[string]func()
 	unsubscribeStore func()
 }
 
 // NewMultiprotocolModelEventHub constructs a MultiprotocolModelEventHub bound to app.DB.
 func NewMultiprotocolModelEventHub(app *App) *MultiprotocolModelEventHub {
 	h := &MultiprotocolModelEventHub{
-		app:     app,
-		wsSubs:  make(map[string]wsModelSubscriber),
-		tcpSubs: make(map[string]tcpModelSubscriber),
-		udpSubs: make(map[string]udpModelSubscriber),
+		app:             app,
+		wsSubs:          make(map[string]wsModelSubscriber),
+		tcpSubs:         make(map[string]tcpModelSubscriber),
+		udpSubs:         make(map[string]udpModelSubscriber),
+		liveQueryUnsubs: make(map[string]func()),
 	}
 	if app != nil && app.DB != nil {
 		h.unsubscribeStore = app.DB.ModelEvents().Subscribe("eloquent.*", func(ctx context.Context, ev store.ModelEvent) {
@@ -152,6 +154,12 @@ func (h *MultiprotocolModelEventHub) Close() {
 		h.unsubscribeStore()
 	}
 	h.mu.Lock()
+	for _, unsub := range h.liveQueryUnsubs {
+		if unsub != nil {
+			unsub()
+		}
+	}
+	clear(h.liveQueryUnsubs)
 	clear(h.wsSubs)
 	clear(h.tcpSubs)
 	clear(h.udpSubs)
@@ -404,4 +412,162 @@ func (h *MultiprotocolModelEventHub) Broadcast(ctx context.Context, ev store.Mod
 		}
 	}
 }
+
+// RegisterModel registers model T's schema, relations, casts, and Appends() on app.DB
+// so declarative LiveQuerySpec subscriptions for T's table execute through the typed ModelQuery[T] pipeline.
+func RegisterModel[T any](app *App) {
+	if app == nil || app.DB == nil {
+		return
+	}
+	store.RegisterModel[T](app.DB)
+}
+
+func (h *MultiprotocolModelEventHub) registerLiveQueryUnsub(key string, unsub func()) {
+	h.mu.Lock()
+	if prev, ok := h.liveQueryUnsubs[key]; ok && prev != nil {
+		prev()
+	}
+	h.liveQueryUnsubs[key] = unsub
+	h.mu.Unlock()
+}
+
+// UnsubscribeLiveQuery stops and removes an active LiveQuery subscription by transport key.
+func (h *MultiprotocolModelEventHub) UnsubscribeLiveQuery(keyPrefix, subID string) {
+	if h == nil {
+		return
+	}
+	cleanID := strings.TrimSpace(subID)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cleanID != "" {
+		k := keyPrefix + "|" + cleanID
+		if unsub, ok := h.liveQueryUnsubs[k]; ok {
+			if unsub != nil {
+				unsub()
+			}
+			delete(h.liveQueryUnsubs, k)
+		}
+		return
+	}
+	for k, unsub := range h.liveQueryUnsubs {
+		if strings.HasPrefix(k, keyPrefix+"|") {
+			if unsub != nil {
+				unsub()
+			}
+			delete(h.liveQueryUnsubs, k)
+		}
+	}
+}
+
+// SubscribeLiveQueryWS evaluates spec immediately (returning the initial "snapshot" LiveQueryDelta)
+// and streams every subsequent committed "delta" to the WebSocket session/connection on route "eloquent.live_query".
+func (h *MultiprotocolModelEventHub) SubscribeLiveQueryWS(ctx context.Context, session *rawunified.WSSession, conn *rawunified.WSConn, spec store.LiveQuerySpec) (store.LiveQueryDelta, error) {
+	if h == nil || h.app == nil || h.app.DB == nil {
+		return store.LiveQueryDelta{}, errors.New("mvc: ModelEventHub is not initialized")
+	}
+	peerID := ""
+	if session != nil {
+		peerID = session.ID()
+	} else if conn != nil {
+		peerID = conn.RemoteAddr()
+	}
+	keyPrefix := "ws:" + peerID
+	var regKey string
+
+	snap, unsub, err := h.app.DB.LiveQueries().Subscribe(ctx, spec, func(evCtx context.Context, delta store.LiveQueryDelta) {
+		wsEnv, envErr := rawunified.NewWSEventEnvelope("eloquent.live_query", delta)
+		if envErr != nil {
+			return
+		}
+		var sendErr error
+		if session != nil {
+			sendErr = session.SendEnvelope(wsEnv)
+		} else if conn != nil {
+			raw, _ := json.Marshal(delta)
+			sendErr = conn.WriteText(evCtx, string(raw))
+		}
+		if sendErr != nil {
+			h.UnsubscribeLiveQuery(keyPrefix, delta.SubscriptionID)
+		} else if h.app.Metrics != nil {
+			h.app.Metrics.Counter("rawgo_eloquent_live_query_ws_sent_total").Inc()
+		}
+	})
+	if err != nil {
+		return store.LiveQueryDelta{}, err
+	}
+	regKey = keyPrefix + "|" + snap.SubscriptionID
+	h.registerLiveQueryUnsub(regKey, unsub)
+	return snap, nil
+}
+
+// SubscribeLiveQueryTCP evaluates spec immediately (returning the initial "snapshot" LiveQueryDelta)
+// and pushes MsgServerPush TCPEnvelope frames ("eloquent.live_query.<table>") over conn on every subsequent committed "delta".
+func (h *MultiprotocolModelEventHub) SubscribeLiveQueryTCP(ctx context.Context, conn *rawunified.TCPConn, spec store.LiveQuerySpec) (store.LiveQueryDelta, error) {
+	if h == nil || h.app == nil || h.app.DB == nil || conn == nil {
+		return store.LiveQueryDelta{}, errors.New("mvc: TCP LiveQuery requires active connection and DB")
+	}
+	keyPrefix := fmt.Sprintf("tcp:%d", conn.ID())
+
+	snap, unsub, err := h.app.DB.LiveQueries().Subscribe(ctx, spec, func(_ context.Context, delta store.LiveQueryDelta) {
+		raw, mErr := json.Marshal(delta)
+		if mErr != nil {
+			return
+		}
+		meta := map[string]string{
+			"subscription_id": delta.SubscriptionID,
+			"table":           delta.Table,
+			"kind":            delta.Kind,
+		}
+		if sErr := conn.SendPush("eloquent.live_query."+delta.Table, raw, meta); sErr != nil {
+			h.UnsubscribeLiveQuery(keyPrefix, delta.SubscriptionID)
+		} else if h.app.Metrics != nil {
+			h.app.Metrics.Counter("rawgo_eloquent_live_query_tcp_sent_total").Inc()
+		}
+	})
+	if err != nil {
+		return store.LiveQueryDelta{}, err
+	}
+	h.registerLiveQueryUnsub(keyPrefix+"|"+snap.SubscriptionID, unsub)
+	return snap, nil
+}
+
+// SubscribeLiveQueryUDP evaluates spec immediately (returning the initial "snapshot" LiveQueryDelta)
+// and transmits UDPMsgDatagram UDPEnvelope datagrams ("eloquent.live_query.<table>") to remoteAddr on every subsequent committed "delta".
+func (h *MultiprotocolModelEventHub) SubscribeLiveQueryUDP(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, spec store.LiveQuerySpec) (store.LiveQueryDelta, error) {
+	if h == nil || h.app == nil || h.app.DB == nil || pc == nil || remoteAddr == nil {
+		return store.LiveQueryDelta{}, errors.New("mvc: UDP LiveQuery requires PacketConn, remoteAddr, and DB")
+	}
+	keyPrefix := "udp:" + remoteAddr.String()
+
+	snap, unsub, err := h.app.DB.LiveQueries().Subscribe(ctx, spec, func(_ context.Context, delta store.LiveQueryDelta) {
+		raw, mErr := json.Marshal(delta)
+		if mErr != nil {
+			return
+		}
+		wire, encErr := rawunified.EncodeUDPEnvelope(&rawunified.UDPEnvelope{
+			Version:    1,
+			Type:       rawunified.UDPMsgDatagram,
+			StatusCode: rawunified.UDPStatusOK,
+			Route:      "eloquent.live_query." + delta.Table,
+			Metadata: map[string]string{
+				"subscription_id": delta.SubscriptionID,
+				"table":           delta.Table,
+				"kind":            delta.Kind,
+			},
+			Payload: raw,
+		})
+		if encErr != nil {
+			return
+		}
+		if _, wErr := pc.WriteTo(wire, remoteAddr); wErr == nil && h.app.Metrics != nil {
+			h.app.Metrics.Counter("rawgo_eloquent_live_query_udp_sent_total").Inc()
+		}
+	})
+	if err != nil {
+		return store.LiveQueryDelta{}, err
+	}
+	h.registerLiveQueryUnsub(keyPrefix+"|"+snap.SubscriptionID, unsub)
+	return snap, nil
+}
+
 
