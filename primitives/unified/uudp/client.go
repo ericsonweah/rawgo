@@ -364,7 +364,7 @@ func (c *Client) readLoop() {
 		if !IsEnvelopePacket(raw) {
 			continue
 		}
-		env, err := DecodeEnvelope(raw, c.cfg.MaxPacketBytes)
+		env, err := DecodeEnvelope(raw, max(c.cfg.MaxPacketBytes, MaxUDPPayloadSize))
 		if err != nil {
 			c.metrics.MalformedDropped.Add(1)
 			continue

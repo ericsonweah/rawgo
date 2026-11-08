@@ -71,10 +71,12 @@ type SearchRequest struct {
 
 // SearchHit represents a ranked document match with BM25F score and XSS-safe `<mark>` highlights.
 type SearchHit struct {
-	ID         string            `json:"id"`
-	Score      float64           `json:"score"`
-	Document   Document          `json:"document"`
-	Highlights map[string]string `json:"highlights,omitempty"`
+	ID           string            `json:"id"`
+	Score        float64           `json:"score"`
+	Shard        int               `json:"shard,omitempty"`
+	OriginNodeID string            `json:"origin_node_id,omitempty"`
+	Document     Document          `json:"document"`
+	Highlights   map[string]string `json:"highlights,omitempty"`
 }
 
 // SearchResult contains paginated SearchHits, total unpaginated count, facet buckets, and execution latency.
@@ -119,6 +121,13 @@ type Engine struct {
 	postings    map[string]map[string]map[string]fieldPosting // term -> docID -> field -> posting
 	fieldTotals map[string]int64                              // field -> sum of token lengths across all docs
 	fieldCounts map[string]int                                // field -> number of docs having field
+	nodeID      string
+	seq         uint64
+	shardCfg    ShardConfig
+	versions    map[string]DocVersion
+	tombstones  map[string]DocVersion
+	watermarks  map[string]uint64
+	replHub     *SearchReplicationHub
 }
 
 func normalizeOptions(opts Options) Options {
@@ -155,6 +164,12 @@ func NewMemory(opts Options) *Engine {
 		postings:    make(map[string]map[string]map[string]fieldPosting),
 		fieldTotals: make(map[string]int64),
 		fieldCounts: make(map[string]int),
+		nodeID:      "node-local",
+		shardCfg:    ShardConfig{TotalShards: 1, ReplicaAll: true},
+		versions:    make(map[string]DocVersion),
+		tombstones:  make(map[string]DocVersion),
+		watermarks:  make(map[string]uint64),
+		replHub:     newSearchReplicationHub(512),
 	}
 }
 
@@ -167,8 +182,18 @@ func Open(dir string, opts Options) (*Engine, error) {
 	}
 	eng := NewMemory(opts)
 	eng.store = ds
+	now := time.Now().UnixNano()
 	for _, d := range recoveredDocs {
-		eng.applyUpsertLocked(cloneDocument(d))
+		eng.seq++
+		cloned := cloneDocument(d)
+		eng.applyUpsertLocked(cloned)
+		eng.versions[cloned.ID] = DocVersion{
+			Clock:             eng.seq,
+			UpdatedAtUnixNano: now,
+			OriginNodeID:      eng.nodeID,
+			Shard:             ShardForID(cloned.ID, eng.shardCfg.TotalShards),
+		}
+		eng.watermarks[eng.nodeID] = eng.seq
 	}
 	return eng, nil
 }
@@ -190,8 +215,8 @@ func (e *Engine) BatchIndex(ctx context.Context, docs []Document) error {
 	}
 
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.closed {
+		e.mu.Unlock()
 		return ErrIndexClosed
 	}
 
@@ -202,17 +227,53 @@ func (e *Engine) BatchIndex(ctx context.Context, docs []Document) error {
 			entries = append(entries, walEntry{Op: walOpUpsert, Doc: &cloned})
 		}
 		if err := e.store.appendEntries(entries); err != nil {
+			e.mu.Unlock()
 			return err
 		}
 	}
 
+	now := time.Now().UnixNano()
+	deltas := make([]SearchReplicationDelta, 0, len(docs))
 	for _, d := range docs {
-		e.applyUpsertLocked(cloneDocument(d))
+		cloned := cloneDocument(d)
+		e.applyUpsertLocked(cloned)
+		e.seq++
+		shard := ShardForID(cloned.ID, e.shardCfg.TotalShards)
+		ver := DocVersion{
+			Clock:             e.seq,
+			UpdatedAtUnixNano: now,
+			OriginNodeID:      e.nodeID,
+			Shard:             shard,
+		}
+		e.versions[cloned.ID] = ver
+		delete(e.tombstones, cloned.ID)
+		e.watermarks[e.nodeID] = e.seq
+		docCopy := cloneDocument(cloned)
+		delta := SearchReplicationDelta{
+			OriginNodeID:      e.nodeID,
+			Seq:               e.seq,
+			Op:                "upsert",
+			ID:                cloned.ID,
+			Doc:               &docCopy,
+			Shard:             shard,
+			UpdatedAtUnixNano: now,
+		}
+		delta.Checksum = ComputeSearchDeltaChecksum(delta)
+		deltas = append(deltas, delta)
 	}
 
 	if e.store != nil && e.store.walRecords >= e.opts.AutoCompactWALThreshold {
 		if err := e.compactLocked(); err != nil {
+			e.mu.Unlock()
 			return err
+		}
+	}
+	hub := e.replHub
+	e.mu.Unlock()
+
+	if hub != nil {
+		for _, d := range deltas {
+			hub.publish(ctx, d)
 		}
 	}
 	return nil
@@ -229,19 +290,48 @@ func (e *Engine) Delete(ctx context.Context, id string) error {
 	}
 
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.closed {
+		e.mu.Unlock()
 		return ErrIndexClosed
 	}
 	if _, exists := e.docs[cleanID]; !exists {
+		e.mu.Unlock()
 		return nil
 	}
 	if e.store != nil {
 		if err := e.store.appendEntries([]walEntry{{Op: walOpDelete, ID: cleanID}}); err != nil {
+			e.mu.Unlock()
 			return err
 		}
 	}
 	e.applyDeleteLocked(cleanID)
+	e.seq++
+	now := time.Now().UnixNano()
+	shard := ShardForID(cleanID, e.shardCfg.TotalShards)
+	delete(e.versions, cleanID)
+	e.tombstones[cleanID] = DocVersion{
+		Clock:             e.seq,
+		UpdatedAtUnixNano: now,
+		OriginNodeID:      e.nodeID,
+		Shard:             shard,
+		Removed:           true,
+	}
+	e.watermarks[e.nodeID] = e.seq
+	delta := SearchReplicationDelta{
+		OriginNodeID:      e.nodeID,
+		Seq:               e.seq,
+		Op:                "delete",
+		ID:                cleanID,
+		Shard:             shard,
+		UpdatedAtUnixNano: now,
+	}
+	delta.Checksum = ComputeSearchDeltaChecksum(delta)
+	hub := e.replHub
+	e.mu.Unlock()
+
+	if hub != nil {
+		hub.publish(ctx, delta)
+	}
 	return nil
 }
 
@@ -570,10 +660,17 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (*SearchResult, 
 
 	hits := make([]SearchHit, 0, len(page))
 	for _, item := range page {
+		ver := e.versions[item.id]
+		origin := ver.OriginNodeID
+		if origin == "" && e.nodeID != "node-local" {
+			origin = e.nodeID
+		}
 		hit := SearchHit{
-			ID:       item.id,
-			Score:    math.Round(item.score*1e6) / 1e6,
-			Document: cloneDocument(item.rec.doc),
+			ID:           item.id,
+			Score:        math.Round(item.score*1e6) / 1e6,
+			Shard:        ver.Shard,
+			OriginNodeID: origin,
+			Document:     cloneDocument(item.rec.doc),
 		}
 		if len(hlFields) > 0 && (len(highlightTerms) > 0 || len(highlightPrefixes) > 0) {
 			hlMap := make(map[string]string, len(hlFields))

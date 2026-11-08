@@ -17,21 +17,49 @@ import (
 
 // HybridRAGHit represents a fused BM25F + HNSW document hit produced by Reciprocal Rank Fusion (RRF).
 type HybridRAGHit struct {
-	ID         string            `json:"id"`
-	RRFScore   float64           `json:"rrf_score"`
-	BM25Rank   int               `json:"bm25_rank,omitempty"`
-	VectorRank int               `json:"vector_rank,omitempty"`
-	Title      string            `json:"title,omitempty"`
-	Snippet    string            `json:"snippet,omitempty"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
+	ID           string            `json:"id"`
+	RRFScore     float64           `json:"rrf_score"`
+	BM25Rank     int               `json:"bm25_rank,omitempty"`
+	BM25Score    float64           `json:"bm25_score,omitempty"`
+	VectorRank   int               `json:"vector_rank,omitempty"`
+	VectorScore  float32           `json:"vector_score,omitempty"`
+	Shard        int               `json:"shard,omitempty"`
+	OriginNodeID string            `json:"origin_node_id,omitempty"`
+	Title        string            `json:"title,omitempty"`
+	Snippet      string            `json:"snippet,omitempty"`
+	Highlights   map[string]string `json:"highlights,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
 }
 
 // HybridRAGResponse contains the fused retrieval hits and the AI-synthesized answer.
 type HybridRAGResponse struct {
-	Query  string         `json:"query"`
-	Hits   []HybridRAGHit `json:"hits"`
-	Answer string         `json:"answer"`
-	Model  string         `json:"model,omitempty"`
+	Query              string         `json:"query"`
+	Hits               []HybridRAGHit `json:"hits"`
+	Answer             string         `json:"answer"`
+	Model              string         `json:"model,omitempty"`
+	ParticipatingNodes []string       `json:"participating_nodes,omitempty"`
+	ShardsQueried      int            `json:"shards_queried,omitempty"`
+	Federated          bool           `json:"federated,omitempty"`
+}
+
+// FederatedRAGRequest specifies a local or cluster-wide scatter-gather Hybrid RAG query (`CLUSTER.RAG.SEARCH`).
+type FederatedRAGRequest struct {
+	Query          string              `json:"query"`
+	QueryVector    []float32           `json:"query_vector,omitempty"`
+	TopK           int                 `json:"top_k,omitempty"`
+	TermFilters    map[string][]string `json:"term_filters,omitempty"`
+	MetadataFilter map[string]string   `json:"metadata_filter,omitempty"`
+	Shards         []int               `json:"shards,omitempty"`
+	LocalOnly      bool                `json:"local_only,omitempty"`
+	SkipSynthesis  bool                `json:"skip_synthesis,omitempty"`
+}
+
+// ShardRAGQueryResponse carries one cluster node's local BM25F and HNSW hits during scatter-gather federation.
+type ShardRAGQueryResponse struct {
+	NodeID      string             `json:"node_id"`
+	OwnedShards []int              `json:"owned_shards,omitempty"`
+	SearchHits  []search.SearchHit `json:"search_hits,omitempty"`
+	VectorHits  []vector.Hit       `json:"vector_hits,omitempty"`
 }
 
 func float64SliceToFloat32(in []float64) []float32 {
@@ -213,88 +241,231 @@ func (app *App) HybridSearchRAGFiltered(
 	termFilters map[string][]string,
 	metadataFilter map[string]string,
 ) (HybridRAGResponse, error) {
+	shardResp := app.executeLocalShardRAG(ctx, FederatedRAGRequest{
+		Query:          queryText,
+		TopK:           topK,
+		TermFilters:    termFilters,
+		MetadataFilter: metadataFilter,
+		LocalOnly:      true,
+		SkipSynthesis:  true,
+	})
+	return app.fuseShardRAGResponses(ctx, FederatedRAGRequest{
+		Query:          queryText,
+		TopK:           topK,
+		TermFilters:    termFilters,
+		MetadataFilter: metadataFilter,
+	}, []ShardRAGQueryResponse{shardResp}, false)
+}
+
+func (app *App) executeLocalShardRAG(ctx context.Context, req FederatedRAGRequest) ShardRAGQueryResponse {
+	topK := req.TopK
 	if topK <= 0 {
 		topK = 5
 	}
-	const rrfK = 60.0
-	byID := make(map[string]*HybridRAGHit)
+	nodeID := "node-local"
+	if app.Cluster != nil && app.Cluster.NodeID() != "" {
+		nodeID = app.Cluster.NodeID()
+	} else if app.Search != nil && app.Search.NodeID() != "" {
+		nodeID = app.Search.NodeID()
+	}
+
+	shardFilter := make(map[int]struct{}, len(req.Shards))
+	for _, s := range req.Shards {
+		shardFilter[s] = struct{}{}
+	}
+	matchesShard := func(shard int) bool {
+		if len(shardFilter) == 0 {
+			return true
+		}
+		_, ok := shardFilter[shard]
+		return ok
+	}
+
+	out := ShardRAGQueryResponse{
+		NodeID: nodeID,
+	}
+	if app.Search != nil {
+		out.OwnedShards = app.Search.ShardConfig().OwnedShards
+	}
 
 	// 1. Lexical BM25F leg
-	if app.Search != nil && strings.TrimSpace(queryText) != "" {
+	if app.Search != nil && strings.TrimSpace(req.Query) != "" {
 		var sFilters []search.TermFilter
-		for k, vals := range termFilters {
+		for k, vals := range req.TermFilters {
 			if len(vals) > 0 {
 				sFilters = append(sFilters, search.TermFilter{Field: k, Values: vals})
 			}
 		}
 		if sRes, err := app.Search.Search(ctx, search.SearchRequest{
-			Query:       queryText,
-			Limit:       topK * 2,
-			TermFilters: sFilters,
+			Query:           req.Query,
+			Limit:           topK * 3,
+			TermFilters:     sFilters,
+			HighlightFields: []string{"title", "body"},
 		}); err == nil {
-			for rankIdx, h := range sRes.Hits {
-				rank := rankIdx + 1
-				entry := byID[h.ID]
-				if entry == nil {
+			for _, h := range sRes.Hits {
+				if !matchesShard(h.Shard) {
+					continue
+				}
+				if len(req.MetadataFilter) > 0 {
 					meta := make(map[string]string, len(h.Document.Facets))
 					for k, vals := range h.Document.Facets {
 						if len(vals) > 0 {
 							meta[k] = strings.Join(vals, ",")
 						}
 					}
-					entry = &HybridRAGHit{
-						ID:       h.ID,
-						Title:    h.Document.Fields["title"],
-						Snippet:  h.Document.Fields["body"],
-						Metadata: meta,
+					matchedMeta := true
+					for mk, mv := range req.MetadataFilter {
+						if meta[mk] != mv && h.Document.Fields[mk] != mv {
+							matchedMeta = false
+							break
+						}
 					}
-					byID[h.ID] = entry
+					if !matchedMeta {
+						continue
+					}
 				}
-				entry.BM25Rank = rank
-				entry.RRFScore += 1.0 / (rrfK + float64(rank))
+				if h.OriginNodeID == "" {
+					h.OriginNodeID = nodeID
+				}
+				out.SearchHits = append(out.SearchHits, h)
 			}
 		}
 	}
 
 	// 2. Semantic HNSW vector leg
-	if app.Vectors != nil && app.AI != nil && strings.TrimSpace(queryText) != "" {
-		if embRes, err := app.AI.Embed(ctx, &ai.EmbedRequest{Inputs: []string{queryText}}); err == nil && len(embRes.Embeddings) > 0 {
-			if vHits, err := app.Vectors.Search(vector.SearchRequest{
-				Vector: float64SliceToFloat32(embRes.Embeddings[0]),
-				TopK:   topK * 2,
-				Filter: metadataFilter,
-			}); err == nil {
-				vecRank := 0
-				for _, vh := range vHits {
-					if !matchesRAGTermFilters(vh.Metadata, termFilters) {
-						continue
+	qVec := req.QueryVector
+	if len(qVec) == 0 && app.AI != nil && strings.TrimSpace(req.Query) != "" {
+		if embRes, err := app.AI.Embed(ctx, &ai.EmbedRequest{Inputs: []string{req.Query}}); err == nil && len(embRes.Embeddings) > 0 {
+			qVec = float64SliceToFloat32(embRes.Embeddings[0])
+		}
+	}
+	if app.Vectors != nil && len(qVec) > 0 {
+		if vHits, err := app.Vectors.Search(vector.SearchRequest{
+			Vector: qVec,
+			TopK:   topK * 3,
+			Filter: req.MetadataFilter,
+		}); err == nil {
+			for _, vh := range vHits {
+				if !matchesShard(vh.Shard) {
+					continue
+				}
+				if !matchesRAGTermFilters(vh.Metadata, req.TermFilters) {
+					continue
+				}
+				if vh.OriginNodeID == "" {
+					vh.OriginNodeID = nodeID
+				}
+				out.VectorHits = append(out.VectorHits, vh)
+			}
+		}
+	}
+	return out
+}
+
+func (app *App) fuseShardRAGResponses(
+	ctx context.Context,
+	req FederatedRAGRequest,
+	shardResponses []ShardRAGQueryResponse,
+	federated bool,
+) (HybridRAGResponse, error) {
+	topK := req.TopK
+	if topK <= 0 {
+		topK = 5
+	}
+	const rrfK = 60.0
+
+	nodeSet := make(map[string]struct{})
+	shardSet := make(map[int]struct{})
+	var searchResults []*search.SearchResult
+	var vectorHitLists [][]vector.Hit
+
+	for _, sr := range shardResponses {
+		if sr.NodeID != "" {
+			nodeSet[sr.NodeID] = struct{}{}
+		}
+		for _, s := range sr.OwnedShards {
+			shardSet[s] = struct{}{}
+		}
+		if len(sr.SearchHits) > 0 {
+			for _, sh := range sr.SearchHits {
+				shardSet[sh.Shard] = struct{}{}
+			}
+			searchResults = append(searchResults, &search.SearchResult{
+				Total: len(sr.SearchHits),
+				Limit: len(sr.SearchHits),
+				Hits:  sr.SearchHits,
+			})
+		}
+		if len(sr.VectorHits) > 0 {
+			for _, vh := range sr.VectorHits {
+				shardSet[vh.Shard] = struct{}{}
+			}
+			vectorHitLists = append(vectorHitLists, sr.VectorHits)
+		}
+	}
+
+	mergedBM25 := search.MergeSearchResults(searchResults, 0, topK*4, nil)
+	mergedVectors := vector.MergeVectorHits(vectorHitLists, topK*4)
+
+	byID := make(map[string]*HybridRAGHit)
+
+	for rankIdx, h := range mergedBM25.Hits {
+		rank := rankIdx + 1
+		entry := byID[h.ID]
+		if entry == nil {
+			meta := make(map[string]string, len(h.Document.Facets))
+			for k, vals := range h.Document.Facets {
+				if len(vals) > 0 {
+					meta[k] = strings.Join(vals, ",")
+				}
+			}
+			entry = &HybridRAGHit{
+				ID:           h.ID,
+				Shard:        h.Shard,
+				OriginNodeID: h.OriginNodeID,
+				Title:        h.Document.Fields["title"],
+				Snippet:      h.Document.Fields["body"],
+				Highlights:   h.Highlights,
+				Metadata:     meta,
+			}
+			byID[h.ID] = entry
+		}
+		entry.BM25Rank = rank
+		entry.BM25Score = h.Score
+		entry.RRFScore += 1.0 / (rrfK + float64(rank))
+	}
+
+	for rankIdx, vh := range mergedVectors {
+		rank := rankIdx + 1
+		entry := byID[vh.ID]
+		if entry == nil {
+			entry = &HybridRAGHit{
+				ID:           vh.ID,
+				Shard:        vh.Shard,
+				OriginNodeID: vh.OriginNodeID,
+				Title:        vh.Metadata["title"],
+				Snippet:      vh.Metadata["body"],
+				Metadata:     vh.Metadata,
+			}
+			byID[vh.ID] = entry
+		} else {
+			if entry.OriginNodeID == "" && vh.OriginNodeID != "" {
+				entry.OriginNodeID = vh.OriginNodeID
+			}
+			if len(vh.Metadata) > 0 {
+				if entry.Metadata == nil {
+					entry.Metadata = make(map[string]string, len(vh.Metadata))
+				}
+				for mk, mv := range vh.Metadata {
+					if _, exists := entry.Metadata[mk]; !exists {
+						entry.Metadata[mk] = mv
 					}
-					vecRank++
-					rank := vecRank
-					entry := byID[vh.ID]
-					if entry == nil {
-						entry = &HybridRAGHit{
-							ID:       vh.ID,
-							Title:    vh.Metadata["title"],
-							Snippet:  vh.Metadata["body"],
-							Metadata: vh.Metadata,
-						}
-						byID[vh.ID] = entry
-					} else if len(vh.Metadata) > 0 {
-						if entry.Metadata == nil {
-							entry.Metadata = make(map[string]string, len(vh.Metadata))
-						}
-						for mk, mv := range vh.Metadata {
-							if _, exists := entry.Metadata[mk]; !exists {
-								entry.Metadata[mk] = mv
-							}
-						}
-					}
-					entry.VectorRank = rank
-					entry.RRFScore += 1.0 / (rrfK + float64(rank))
 				}
 			}
 		}
+		entry.VectorRank = rank
+		entry.VectorScore = vh.Score
+		entry.RRFScore += 1.0 / (rrfK + float64(rank))
 	}
 
 	fused := make([]HybridRAGHit, 0, len(byID))
@@ -311,16 +482,15 @@ func (app *App) HybridSearchRAGFiltered(
 		fused = fused[:topK]
 	}
 
-	var contextBuilder strings.Builder
-	for i, h := range fused {
-		fmt.Fprintf(&contextBuilder, "[%d] (%s) %s: %s\n", i+1, h.ID, h.Title, h.Snippet)
-	}
-
 	var answer, model string
-	if app.AI != nil {
+	if !req.SkipSynthesis && app.AI != nil && strings.TrimSpace(req.Query) != "" {
+		var contextBuilder strings.Builder
+		for i, h := range fused {
+			fmt.Fprintf(&contextBuilder, "[%d] (%s) %s: %s\n", i+1, h.ID, h.Title, h.Snippet)
+		}
 		genRes, err := app.AI.Generate(ctx, &ai.Request{
 			SystemInstruction: "Use the retrieved context documents to answer the user query concisely.",
-			Prompt:            "Context:\n" + contextBuilder.String() + "\nQuery: " + queryText,
+			Prompt:            "Context:\n" + contextBuilder.String() + "\nQuery: " + req.Query,
 		})
 		if err != nil {
 			return HybridRAGResponse{}, err
@@ -329,12 +499,35 @@ func (app *App) HybridSearchRAGFiltered(
 		model = genRes.Model
 	}
 
+	nodes := make([]string, 0, len(nodeSet))
+	for n := range nodeSet {
+		nodes = append(nodes, n)
+	}
+	sort.Strings(nodes)
+	shardsQueried := len(shardSet)
+	if shardsQueried == 0 && len(nodes) > 0 {
+		shardsQueried = len(nodes)
+	}
+
 	return HybridRAGResponse{
-		Query:  queryText,
-		Hits:   fused,
-		Answer: answer,
-		Model:  model,
+		Query:              req.Query,
+		Hits:               fused,
+		Answer:             answer,
+		Model:              model,
+		ParticipatingNodes: nodes,
+		ShardsQueried:      shardsQueried,
+		Federated:          federated,
 	}, nil
+}
+
+// FederatedHybridSearchRAG executes a scatter-gather Hybrid RAG search across the local node and all
+// reachable peers in `app.Cluster` (or locally if `req.LocalOnly` is true or `app.Cluster` is nil).
+func (app *App) FederatedHybridSearchRAG(ctx context.Context, req FederatedRAGRequest) (HybridRAGResponse, error) {
+	if app.Cluster != nil && !req.LocalOnly {
+		return app.Cluster.ScatterGatherHybridRAG(ctx, req)
+	}
+	shardResp := app.executeLocalShardRAG(ctx, req)
+	return app.fuseShardRAGResponses(ctx, req, []ShardRAGQueryResponse{shardResp}, false)
 }
 
 // MountVectorRoutes mounts `/api/vectors/upsert`, `/api/vectors/search`, and `/api/vectors/stats`.

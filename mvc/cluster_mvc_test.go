@@ -1,6 +1,7 @@
 package mvc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/scheduler"
+	"rawgo.local/primitives/search"
 	"rawgo.local/primitives/store"
 	rawunified "rawgo.local/primitives/unified"
 )
@@ -1518,6 +1520,272 @@ func TestMVCReactiveBladePresenceAndCRDTDirectivesAcrossClusterMeshAndWSLive(t *
 		}
 	}
 }
+
+func waitForCondition(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !cond() {
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+}
+
+func TestClusterDistributedBM25FAndHNSWShardReplicaSyncAndScatterGatherRAGAcrossHTTP_WS_TCP_UDP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	clusterID := "rawgo-rag-cluster"
+	secret := "rawgo-rag-secret-key-2026"
+
+	nodeA, addrA := newClusterTestNode(t, ctx, "node-a", clusterID, secret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeA.Shutdown(shCtx)
+	}()
+	nodeB, addrB := newClusterTestNode(t, ctx, "node-b", clusterID, secret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeB.Shutdown(shCtx)
+	}()
+	nodeC, addrC := newClusterTestNode(t, ctx, "node-c", clusterID, secret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeC.Shutdown(shCtx)
+	}()
+
+	// Partition into 2 shards:
+	// - nodeA owns Shard 0 only
+	// - nodeB owns Shard 1 only
+	// - nodeC replicates all shards (ReplicaAll = true)
+	nodeA.Cluster.ConfigureIndexSharding(2, []int{0}, false)
+	nodeB.Cluster.ConfigureIndexSharding(2, []int{1}, false)
+	nodeC.Cluster.ConfigureIndexSharding(2, []int{0, 1}, true)
+
+	if err := nodeA.Cluster.Join(ctx, addrB, addrC); err != nil {
+		t.Fatalf("nodeA Join: %v", err)
+	}
+	if err := nodeB.Cluster.Join(ctx, addrA, addrC); err != nil {
+		t.Fatalf("nodeB Join: %v", err)
+	}
+	if err := nodeC.Cluster.Join(ctx, addrA, addrB); err != nil {
+		t.Fatalf("nodeC Join: %v", err)
+	}
+
+	waitForCondition(t, 4*time.Second, func() bool {
+		return len(nodeA.Cluster.Peers()) >= 2 &&
+			len(nodeB.Cluster.Peers()) >= 2 &&
+			len(nodeC.Cluster.Peers()) >= 2
+	}, "3-node RAG cluster peer discovery")
+
+	// Find 2 document IDs for shard 0 and 2 document IDs for shard 1
+	var shard0IDs, shard1IDs []string
+	for i := 1; len(shard0IDs) < 2 || len(shard1IDs) < 2; i++ {
+		id := fmt.Sprintf("rag-doc-%d", i)
+		if search.ShardForID(id, 2) == 0 && len(shard0IDs) < 2 {
+			shard0IDs = append(shard0IDs, id)
+		} else if search.ShardForID(id, 2) == 1 && len(shard1IDs) < 2 {
+			shard1IDs = append(shard1IDs, id)
+		}
+	}
+
+	// Index Shard 0 documents on nodeA
+	if err := nodeA.IndexHybridDocument(ctx, shard0IDs[0],
+		"Distributed Raft Consensus & Quorum Fencing",
+		"RawGo ClusterMesh elects leaders with Raft-lite terms, majority quorum writes, and split-brain fencing tokens.",
+		map[string]string{"topic": "consensus", "shard": "0"},
+	); err != nil {
+		t.Fatalf("nodeA IndexHybridDocument shard0[0]: %v", err)
+	}
+	if err := nodeA.IndexHybridDocument(ctx, shard0IDs[1],
+		"BM25F Full-Text Inverted Index",
+		"RawGo search primitive implements field-weighted BM25F ranking, porter stemming, and causal delta replication.",
+		map[string]string{"topic": "bm25f", "shard": "0"},
+	); err != nil {
+		t.Fatalf("nodeA IndexHybridDocument shard0[1]: %v", err)
+	}
+
+	// Index Shard 1 documents on nodeB
+	if err := nodeB.IndexHybridDocument(ctx, shard1IDs[0],
+		"HNSW Vector Graph & Reciprocal Rank Fusion",
+		"RawGo vector primitive provides multi-layer HNSW approximate nearest neighbor search fused with BM25F via RRF.",
+		map[string]string{"topic": "hnsw", "shard": "1"},
+	); err != nil {
+		t.Fatalf("nodeB IndexHybridDocument shard1[0]: %v", err)
+	}
+	if err := nodeB.IndexHybridDocument(ctx, shard1IDs[1],
+		"Collaborative CRDT & Presence Channels",
+		"RawGo realtime primitive synchronizes conflict-free replicated state and live cursors across ClusterMesh.",
+		map[string]string{"topic": "crdt", "shard": "1"},
+	); err != nil {
+		t.Fatalf("nodeB IndexHybridDocument shard1[1]: %v", err)
+	}
+
+	// Wait for real-time CLUSTER.SEARCH.DELTA and CLUSTER.VECTOR.DELTA replication to nodeC (ReplicaAll = true)
+	// while verifying shard isolation on nodeA (only shard 0) and nodeB (only shard 1).
+	waitForCondition(t, 5*time.Second, func() bool {
+		return nodeC.Search.Stats().Documents == 4 && nodeC.Vectors.Stats().Count == 4
+	}, "real-time BM25F + HNSW delta replication to full replica nodeC")
+
+	if nodeA.Search.Stats().Documents != 2 || nodeA.Vectors.Stats().Count != 2 {
+		t.Fatalf("expected nodeA (Shard 0 owner) to store 2 docs/vectors, got search=%d vector=%d",
+			nodeA.Search.Stats().Documents, nodeA.Vectors.Stats().Count)
+	}
+	if nodeB.Search.Stats().Documents != 2 || nodeB.Vectors.Stats().Count != 2 {
+		t.Fatalf("expected nodeB (Shard 1 owner) to store 2 docs/vectors, got search=%d vector=%d",
+			nodeB.Search.Stats().Documents, nodeB.Vectors.Stats().Count)
+	}
+
+	// Verify late-joiner anti-entropy snapshot sync (CLUSTER.SEARCH.SNAPSHOT + CLUSTER.VECTOR.SNAPSHOT)
+	nodeD, _ := newClusterTestNode(t, ctx, "node-d", clusterID, secret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeD.Shutdown(shCtx)
+	}()
+	nodeD.Cluster.ConfigureIndexSharding(2, []int{0, 1}, true)
+	if err := nodeD.Cluster.SyncIndexesFromPeerTCP(ctx, addrC); err != nil {
+		t.Fatalf("nodeD SyncIndexesFromPeerTCP from nodeC: %v", err)
+	}
+	if nodeD.Search.Stats().Documents != 4 || nodeD.Vectors.Stats().Count != 4 {
+		t.Fatalf("expected nodeD snapshot sync to apply 4 search + 4 vector records, got searchLen=%d vecLen=%d",
+			nodeD.Search.Stats().Documents, nodeD.Vectors.Stats().Count)
+	}
+
+	assertValidFederatedRAG := func(proto string, resp *HybridRAGResponse) {
+		t.Helper()
+		if resp == nil {
+			t.Fatalf("[%s] nil HybridRAGResponse", proto)
+		}
+		if len(resp.Hits) < 2 {
+			t.Fatalf("[%s] expected at least 2 federated hybrid hits across shards, got %d (%+v)", proto, len(resp.Hits), resp)
+		}
+		if resp.ShardsQueried < 2 {
+			t.Fatalf("[%s] expected ShardsQueried >= 2, got %d", proto, resp.ShardsQueried)
+		}
+		if len(resp.ParticipatingNodes) < 2 {
+			t.Fatalf("[%s] expected >= 2 participating nodes, got %v", proto, resp.ParticipatingNodes)
+		}
+		if strings.TrimSpace(resp.Answer) == "" {
+			t.Fatalf("[%s] expected synthesized RAG Answer to be non-empty", proto)
+		}
+		seenShard0 := false
+		seenShard1 := false
+		for _, h := range resp.Hits {
+			if h.RRFScore <= 0 {
+				t.Fatalf("[%s] expected positive RRFScore on hit %s, got %f", proto, h.ID, h.RRFScore)
+			}
+			if h.ID == shard0IDs[0] || h.ID == shard0IDs[1] {
+				seenShard0 = true
+			}
+			if h.ID == shard1IDs[0] || h.ID == shard1IDs[1] {
+				seenShard1 = true
+			}
+		}
+		if !seenShard0 || !seenShard1 {
+			t.Fatalf("[%s] expected scatter-gather hits from BOTH Shard 0 and Shard 1, got seenShard0=%v seenShard1=%v hits=%+v",
+				proto, seenShard0, seenShard1, resp.Hits)
+		}
+	}
+
+	queryText := "RawGo BM25F HNSW RRF Raft consensus vector search"
+
+	// 1. Verify Scatter-Gather Federated Hybrid RAG over HTTP (POST /api/cluster/rag/search on nodeA, which only owns Shard 0!)
+	httpReqBody, _ := json.Marshal(FederatedRAGRequest{
+		Query: queryText,
+		TopK:  4,
+	})
+	httpResp, err := http.Post("http://"+addrA+"/api/cluster/rag/search", "application/json", bytes.NewReader(httpReqBody))
+	if err != nil {
+		t.Fatalf("HTTP POST /api/cluster/rag/search failed: %v", err)
+	}
+	defer httpResp.Body.Close()
+	if httpResp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP POST /api/cluster/rag/search status = %d", httpResp.StatusCode)
+	}
+	var httpRAGResp HybridRAGResponse
+	if err := json.NewDecoder(httpResp.Body).Decode(&httpRAGResp); err != nil {
+		t.Fatalf("decode HTTP RAG response: %v", err)
+	}
+	assertValidFederatedRAG("HTTP", &httpRAGResp)
+
+	// 2. Verify Scatter-Gather Federated Hybrid RAG over WebSocket (/ws -> cluster.rag.search)
+	wsClient, err := rawunified.DialWS(ctx, "ws://"+addrA+"/ws", rawunified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS to NodeA failed: %v", err)
+	}
+	defer wsClient.Close(rawunified.CloseNormalClosure, "done")
+
+	wsResp, err := wsClient.Call(ctx, "cluster.rag.search", FederatedRAGRequest{
+		Query: queryText,
+		TopK:  4,
+	})
+	if err != nil {
+		t.Fatalf("wsClient Call cluster.rag.search: %v", err)
+	}
+	var wsRAGResp HybridRAGResponse
+	if err := json.Unmarshal(wsResp.Payload, &wsRAGResp); err != nil {
+		t.Fatalf("unmarshal WS cluster.rag.search response: %v", err)
+	}
+	assertValidFederatedRAG("WebSocket", &wsRAGResp)
+
+	// 3. Verify Scatter-Gather Federated Hybrid RAG over TCP Envelope v1 (CLUSTER.RAG.SEARCH)
+	tcpClient, err := rawunified.NewTCPClient(rawunified.DefaultTCPClientConfig(addrA))
+	if err != nil {
+		t.Fatalf("NewTCPClient to NodeA: %v", err)
+	}
+	defer tcpClient.Close()
+
+	wireReq, _ := json.Marshal(FederatedRAGRequest{
+		Query: queryText,
+		TopK:  4,
+	})
+	tcpResp, err := tcpClient.Call(ctx, rawunified.TCPRequest{
+		Route:      "CLUSTER.RAG.SEARCH",
+		Payload:    wireReq,
+		Idempotent: true,
+	})
+	if err != nil {
+		t.Fatalf("tcpClient Call CLUSTER.RAG.SEARCH: %v", err)
+	}
+	var tcpRAGResp HybridRAGResponse
+	if err := json.Unmarshal(tcpResp.Payload, &tcpRAGResp); err != nil {
+		t.Fatalf("unmarshal TCP CLUSTER.RAG.SEARCH response: %v", err)
+	}
+	assertValidFederatedRAG("TCP", &tcpRAGResp)
+
+	// 4. Verify Scatter-Gather Federated Hybrid RAG over UDP Envelope v1 (CLUSTER.RAG.SEARCH)
+	udpClient, err := rawunified.NewUDPClient(rawunified.DefaultUDPClientConfig(addrA))
+	if err != nil {
+		t.Fatalf("NewUDPClient to NodeA: %v", err)
+	}
+	defer udpClient.Close()
+
+	udpResp, err := udpClient.Call(ctx, rawunified.UDPRequest{
+		Route:      "CLUSTER.RAG.SEARCH",
+		Payload:    wireReq,
+		Idempotent: true,
+	})
+	if err != nil {
+		t.Fatalf("udpClient Call CLUSTER.RAG.SEARCH: %v", err)
+	}
+	if udpResp.StatusCode != rawunified.UDPStatusOK {
+		t.Fatalf("UDP CLUSTER.RAG.SEARCH returned status=%d payload=%s", udpResp.StatusCode, string(udpResp.Payload))
+	}
+	var udpRAGResp HybridRAGResponse
+	if err := json.Unmarshal(udpResp.Payload, &udpRAGResp); err != nil {
+		t.Fatalf("unmarshal UDP CLUSTER.RAG.SEARCH response: %v", err)
+	}
+	assertValidFederatedRAG("UDP", &udpRAGResp)
+}
+
 
 
 

@@ -307,9 +307,14 @@ func (c *Context) ReplyBytes(status uint16, payload []byte) error {
 	if status == 0 {
 		status = StatusOK
 	}
+	var flags uint16
+	if len(payload) > 1024 {
+		flags = FlagCompressed
+	}
 	return c.ReplyEnvelope(&Envelope{
 		Version:    EnvelopeVersion1,
 		Type:       MsgResponse,
+		Flags:      flags,
 		StatusCode: status,
 		Payload:    payload,
 	})

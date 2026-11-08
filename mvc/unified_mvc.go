@@ -16,9 +16,11 @@ import (
 	rawhttp "rawgo.local/primitives/http"
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/realtime"
+	"rawgo.local/primitives/search"
 	"rawgo.local/primitives/store"
 	rawtcp "rawgo.local/primitives/tcp"
 	rawunified "rawgo.local/primitives/unified"
+	"rawgo.local/primitives/vector"
 )
 
 // PresenceSubscribeRequest configures a presence channel subscription (with optional member join).
@@ -104,6 +106,8 @@ func (app *App) configureUnifiedIntegration() error {
 
 	cfg := rawunified.DefaultServerConfig()
 	cfg.Addr = addr
+	cfg.UDPConfig.MaxPacketBytes = 65507
+	cfg.UDPConfig.MaxResponseBytes = 65507
 	cfg.EventHook = func(ev rawunified.DiagnosticEvent) {
 		app.Metrics.Counter("rawgo_unified_events_total").Inc()
 		if ev.Error != "" {
@@ -1759,6 +1763,339 @@ func (app *App) configureUnifiedIntegration() error {
 			_ = c.BindJSON(&req)
 		}
 		return c.ReplyJSON(rawunified.UDPStatusOK, app.Presence.ChannelSnapshot(req.Channel))
+	})
+
+	// =========================================================================
+	// Distributed Full-Text (BM25F) & Vector (HNSW) Shard/Replica Synchronization
+	// & Scatter-Gather Federated Hybrid RAG (`CLUSTER.RAG.SEARCH`) across WS, TCP, UDP
+	// =========================================================================
+
+	srv.TCP().Route("CLUSTER.SEARCH.DELTA", func(c *rawunified.TCPContext) error {
+		var delta search.SearchReplicationDelta
+		if err := c.Bind(&delta); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		if app.Cluster.IsPeerIsolated(delta.OriginNodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
+		}
+		app.Cluster.searchDeltasReceived.Add(1)
+		applied, err := app.Search.ApplyDelta(c.Context(), delta)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		if applied {
+			app.Cluster.searchDeltasApplied.Add(1)
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"applied": applied,
+			"node_id": app.Cluster.NodeID(),
+		})
+	})
+
+	srv.TCP().Route("CLUSTER.SEARCH.SNAPSHOT", func(c *rawunified.TCPContext) error {
+		var req struct {
+			NodeID string `json:"node_id"`
+			Shards []int  `json:"shards,omitempty"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			_ = json.Unmarshal(c.Envelope.Payload, &req)
+		}
+		if app.Cluster.IsPeerIsolated(req.NodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
+		}
+		snap, err := app.Search.ExportSnapshot(req.Shards...)
+		if err != nil {
+			return c.ReplyString(500, err.Error())
+		}
+		return c.ReplyJSON(200, snap)
+	})
+
+	srv.TCP().Route("CLUSTER.VECTOR.DELTA", func(c *rawunified.TCPContext) error {
+		var delta vector.VectorReplicationDelta
+		if err := c.Bind(&delta); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		if app.Cluster.IsPeerIsolated(delta.OriginNodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
+		}
+		app.Cluster.vectorDeltasReceived.Add(1)
+		applied, err := app.Vectors.ApplyDelta(c.Context(), delta)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		if applied {
+			app.Cluster.vectorDeltasApplied.Add(1)
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"applied": applied,
+			"node_id": app.Cluster.NodeID(),
+		})
+	})
+
+	srv.TCP().Route("CLUSTER.VECTOR.SNAPSHOT", func(c *rawunified.TCPContext) error {
+		var req struct {
+			NodeID string `json:"node_id"`
+			Shards []int  `json:"shards,omitempty"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			_ = json.Unmarshal(c.Envelope.Payload, &req)
+		}
+		if app.Cluster.IsPeerIsolated(req.NodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
+		}
+		snap, err := app.Vectors.ExportSnapshot(req.Shards...)
+		if err != nil {
+			return c.ReplyString(500, err.Error())
+		}
+		return c.ReplyJSON(200, snap)
+	})
+
+	srv.TCP().Route("CLUSTER.SEARCH.QUERY", func(c *rawunified.TCPContext) error {
+		var req struct {
+			search.SearchRequest
+			LocalOnly bool `json:"local_only,omitempty"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		var res *search.SearchResult
+		var err error
+		if req.LocalOnly || app.Cluster == nil {
+			res, err = app.Search.Search(c.Context(), req.SearchRequest)
+		} else {
+			res, err = app.Cluster.ScatterGatherSearch(c.Context(), req.SearchRequest)
+		}
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, res)
+	})
+
+	srv.TCP().Route("CLUSTER.VECTOR.QUERY", func(c *rawunified.TCPContext) error {
+		var req struct {
+			vector.SearchRequest
+			LocalOnly bool `json:"local_only,omitempty"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		var hits []vector.Hit
+		var err error
+		if req.LocalOnly || app.Cluster == nil {
+			hits, err = app.Vectors.Search(req.SearchRequest)
+		} else {
+			hits, err = app.Cluster.ScatterGatherVectorSearch(c.Context(), req.SearchRequest)
+		}
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, map[string]any{"hits": hits})
+	})
+
+	srv.TCP().Route("CLUSTER.RAG.SHARD_QUERY", func(c *rawunified.TCPContext) error {
+		var req FederatedRAGRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, app.executeLocalShardRAG(c.Context(), req))
+	})
+
+	srv.TCP().Route("CLUSTER.RAG.SEARCH", func(c *rawunified.TCPContext) error {
+		var req FederatedRAGRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		res, err := app.FederatedHybridSearchRAG(c.Context(), req)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, res)
+	})
+
+	srv.UDP().Route("CLUSTER.SEARCH.DELTA", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var delta search.SearchReplicationDelta
+		if err := c.BindJSON(&delta); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		if app.Cluster.IsPeerIsolated(delta.OriginNodeID) {
+			return c.ReplyError(rawunified.UDPErrCodeUnauthorized, "cluster: peer isolated by partition")
+		}
+		app.Cluster.searchDeltasReceived.Add(1)
+		applied, err := app.Search.ApplyDelta(c.Context(), delta)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		if applied {
+			app.Cluster.searchDeltasApplied.Add(1)
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"applied": applied,
+			"node_id": app.Cluster.NodeID(),
+		})
+	})
+
+	srv.UDP().Route("CLUSTER.VECTOR.DELTA", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var delta vector.VectorReplicationDelta
+		if err := c.BindJSON(&delta); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		if app.Cluster.IsPeerIsolated(delta.OriginNodeID) {
+			return c.ReplyError(rawunified.UDPErrCodeUnauthorized, "cluster: peer isolated by partition")
+		}
+		app.Cluster.vectorDeltasReceived.Add(1)
+		applied, err := app.Vectors.ApplyDelta(c.Context(), delta)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		if applied {
+			app.Cluster.vectorDeltasApplied.Add(1)
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"applied": applied,
+			"node_id": app.Cluster.NodeID(),
+		})
+	})
+
+	srv.UDP().Route("CLUSTER.SEARCH.QUERY", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req struct {
+			search.SearchRequest
+			LocalOnly bool `json:"local_only,omitempty"`
+		}
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		var res *search.SearchResult
+		var err error
+		if req.LocalOnly || app.Cluster == nil {
+			res, err = app.Search.Search(c.Context(), req.SearchRequest)
+		} else {
+			res, err = app.Cluster.ScatterGatherSearch(c.Context(), req.SearchRequest)
+		}
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, res)
+	})
+
+	srv.UDP().Route("CLUSTER.VECTOR.QUERY", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req struct {
+			vector.SearchRequest
+			LocalOnly bool `json:"local_only,omitempty"`
+		}
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		var hits []vector.Hit
+		var err error
+		if req.LocalOnly || app.Cluster == nil {
+			hits, err = app.Vectors.Search(req.SearchRequest)
+		} else {
+			hits, err = app.Cluster.ScatterGatherVectorSearch(c.Context(), req.SearchRequest)
+		}
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{"hits": hits})
+	})
+
+	srv.UDP().Route("CLUSTER.RAG.SHARD_QUERY", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req FederatedRAGRequest
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, app.executeLocalShardRAG(c.Context(), req))
+	})
+
+	srv.UDP().Route("CLUSTER.RAG.SEARCH", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req FederatedRAGRequest
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		res, err := app.FederatedHybridSearchRAG(c.Context(), req)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, res)
+	})
+
+	handleWSClusterRAGSearch := func(c *rawunified.WSContext) error {
+		var req FederatedRAGRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		res, err := app.FederatedHybridSearchRAG(c.Context(), req)
+		if err != nil {
+			return c.ReplyError(400, "CLUSTER_RAG_SEARCH_FAILED", err.Error())
+		}
+		return c.Reply(200, res)
+	}
+	srv.WS().On("cluster.rag.search", handleWSClusterRAGSearch)
+	srv.WS().On("CLUSTER.RAG.SEARCH", handleWSClusterRAGSearch)
+
+	srv.WS().On("cluster.search.query", func(c *rawunified.WSContext) error {
+		var req struct {
+			search.SearchRequest
+			LocalOnly bool `json:"local_only,omitempty"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		var res *search.SearchResult
+		var err error
+		if req.LocalOnly || app.Cluster == nil {
+			res, err = app.Search.Search(c.Context(), req.SearchRequest)
+		} else {
+			res, err = app.Cluster.ScatterGatherSearch(c.Context(), req.SearchRequest)
+		}
+		if err != nil {
+			return c.ReplyError(400, "CLUSTER_SEARCH_FAILED", err.Error())
+		}
+		return c.Reply(200, res)
+	})
+
+	srv.WS().On("cluster.vector.query", func(c *rawunified.WSContext) error {
+		var req struct {
+			vector.SearchRequest
+			LocalOnly bool `json:"local_only,omitempty"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		var hits []vector.Hit
+		var err error
+		if req.LocalOnly || app.Cluster == nil {
+			hits, err = app.Vectors.Search(req.SearchRequest)
+		} else {
+			hits, err = app.Cluster.ScatterGatherVectorSearch(c.Context(), req.SearchRequest)
+		}
+		if err != nil {
+			return c.ReplyError(400, "CLUSTER_VECTOR_SEARCH_FAILED", err.Error())
+		}
+		return c.Reply(200, map[string]any{"hits": hits})
+	})
+
+	srv.WS().On("cluster.index.sync", func(c *rawunified.WSContext) error {
+		var req struct {
+			PeerAddr string `json:"peer_addr"`
+			Shards   []int  `json:"shards,omitempty"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		if err := app.Cluster.SyncIndexesFromPeerTCP(c.Context(), req.PeerAddr, req.Shards...); err != nil {
+			return c.ReplyError(502, "INDEX_SYNC_FAILED", err.Error())
+		}
+		return c.Reply(200, map[string]any{
+			"status":       "synced",
+			"search_stats": app.Search.Stats(),
+			"vector_stats": app.Vectors.Stats(),
+		})
 	})
 
 	app.UnifiedServer = srv

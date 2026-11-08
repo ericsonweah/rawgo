@@ -1,6 +1,7 @@
 package vector
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Record represents a stored vector embedding and its associated metadata.
@@ -42,9 +44,11 @@ type SearchRequest struct {
 
 // Hit represents a ranked vector search result.
 type Hit struct {
-	ID       string            `json:"id"`
-	Score    float32           `json:"score"`
-	Metadata map[string]string `json:"metadata,omitempty"`
+	ID           string            `json:"id"`
+	Score        float32           `json:"score"`
+	Shard        int               `json:"shard,omitempty"`
+	OriginNodeID string            `json:"origin_node_id,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
 }
 
 // Stats reports the state of a vector Index.
@@ -84,14 +88,21 @@ type walEntry struct {
 
 // Index is a thread-safe HNSW and exact vector similarity search index with optional CRC32 WAL persistence.
 type Index struct {
-	mu       sync.RWMutex
-	opts     Options
-	nodes    map[string]*hnswNode
-	entryID  string
-	maxLayer int
-	dir      string
-	walFile  *os.File
-	closed   bool
+	mu         sync.RWMutex
+	opts       Options
+	nodes      map[string]*hnswNode
+	entryID    string
+	maxLayer   int
+	dir        string
+	walFile    *os.File
+	closed     bool
+	nodeID     string
+	seq        uint64
+	shardCfg   ShardConfig
+	versions   map[string]RecordVersion
+	tombstones map[string]RecordVersion
+	watermarks map[string]uint64
+	replHub    *VectorReplicationHub
 }
 
 func normalizeOptions(opts Options) Options {
@@ -113,8 +124,14 @@ func normalizeOptions(opts Options) Options {
 // NewMemory creates an in-memory HNSW vector Index.
 func NewMemory(opts Options) *Index {
 	return &Index{
-		opts:  normalizeOptions(opts),
-		nodes: make(map[string]*hnswNode),
+		opts:       normalizeOptions(opts),
+		nodes:      make(map[string]*hnswNode),
+		nodeID:     "node-local",
+		shardCfg:   ShardConfig{TotalShards: 1, ReplicaAll: true},
+		versions:   make(map[string]RecordVersion),
+		tombstones: make(map[string]RecordVersion),
+		watermarks: make(map[string]uint64),
+		replHub:    newVectorReplicationHub(512),
 	}
 }
 
@@ -124,12 +141,29 @@ func Open(dir string, opts Options) (*Index, error) {
 		return nil, err
 	}
 	idx := &Index{
-		opts:  normalizeOptions(opts),
-		nodes: make(map[string]*hnswNode),
-		dir:   dir,
+		opts:       normalizeOptions(opts),
+		nodes:      make(map[string]*hnswNode),
+		dir:        dir,
+		nodeID:     "node-local",
+		shardCfg:   ShardConfig{TotalShards: 1, ReplicaAll: true},
+		versions:   make(map[string]RecordVersion),
+		tombstones: make(map[string]RecordVersion),
+		watermarks: make(map[string]uint64),
+		replHub:    newVectorReplicationHub(512),
 	}
 	if err := idx.loadSnapshotAndWAL(); err != nil {
 		return nil, err
+	}
+	now := time.Now().UnixNano()
+	for id := range idx.nodes {
+		idx.seq++
+		idx.versions[id] = RecordVersion{
+			Clock:             idx.seq,
+			UpdatedAtUnixNano: now,
+			OriginNodeID:      idx.nodeID,
+			Shard:             ShardForID(id, idx.shardCfg.TotalShards),
+		}
+		idx.watermarks[idx.nodeID] = idx.seq
 	}
 	walPath := filepath.Join(dir, "vectors.wal")
 	f, err := os.OpenFile(walPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
@@ -255,17 +289,73 @@ func (idx *Index) Upsert(rec Record) error {
 	rec.ID = id
 
 	idx.mu.Lock()
-	defer idx.mu.Unlock()
 	if idx.closed {
+		idx.mu.Unlock()
 		return ErrIndexClosed
 	}
 	if idx.opts.Dimension > 0 && len(rec.Vector) != idx.opts.Dimension {
+		idx.mu.Unlock()
 		return ErrInvalidDimension
 	}
 	if err := idx.appendWAL(walEntry{Op: "upsert", ID: id, Record: &rec}); err != nil {
+		idx.mu.Unlock()
 		return err
 	}
-	return idx.insertInMemory(rec)
+	if err := idx.insertInMemory(rec); err != nil {
+		idx.mu.Unlock()
+		return err
+	}
+	idx.seq++
+	now := time.Now().UnixNano()
+	shard := ShardForID(id, idx.shardCfg.TotalShards)
+	idx.versions[id] = RecordVersion{
+		Clock:             idx.seq,
+		UpdatedAtUnixNano: now,
+		OriginNodeID:      idx.nodeID,
+		Shard:             shard,
+	}
+	delete(idx.tombstones, id)
+	idx.watermarks[idx.nodeID] = idx.seq
+	recCopy := cloneRecord(rec)
+	delta := VectorReplicationDelta{
+		OriginNodeID:      idx.nodeID,
+		Seq:               idx.seq,
+		Op:                "upsert",
+		ID:                id,
+		Record:            &recCopy,
+		Shard:             shard,
+		UpdatedAtUnixNano: now,
+	}
+	delta.Checksum = ComputeVectorDeltaChecksum(delta)
+	hub := idx.replHub
+	idx.mu.Unlock()
+
+	if hub != nil {
+		hub.publish(context.Background(), delta)
+	}
+	return nil
+}
+
+// Get returns a cloned Record by ID if present.
+func (idx *Index) Get(id string) (Record, bool) {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	n, ok := idx.nodes[strings.TrimSpace(id)]
+	if !ok || n == nil {
+		return Record{}, false
+	}
+	vec := n.effectiveVector()
+	vecCopy := make([]float32, len(vec))
+	copy(vecCopy, vec)
+	metaCopy := make(map[string]string, len(n.Metadata))
+	for k, v := range n.Metadata {
+		metaCopy[k] = v
+	}
+	return Record{
+		ID:       n.ID,
+		Vector:   vecCopy,
+		Metadata: metaCopy,
+	}, true
 }
 
 func (idx *Index) insertInMemory(rec Record) error {
@@ -441,15 +531,51 @@ func (idx *Index) searchLayerLocked(query []float32, entryID string, ef int, lay
 
 // Delete removes a vector Record by ID.
 func (idx *Index) Delete(id string) error {
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		return nil
+	}
 	idx.mu.Lock()
-	defer idx.mu.Unlock()
 	if idx.closed {
+		idx.mu.Unlock()
 		return ErrIndexClosed
 	}
-	if err := idx.appendWAL(walEntry{Op: "delete", ID: id}); err != nil {
+	if _, exists := idx.nodes[cleanID]; !exists {
+		idx.mu.Unlock()
+		return nil
+	}
+	if err := idx.appendWAL(walEntry{Op: "delete", ID: cleanID}); err != nil {
+		idx.mu.Unlock()
 		return err
 	}
-	idx.deleteInMemory(id)
+	idx.deleteInMemory(cleanID)
+	idx.seq++
+	now := time.Now().UnixNano()
+	shard := ShardForID(cleanID, idx.shardCfg.TotalShards)
+	delete(idx.versions, cleanID)
+	idx.tombstones[cleanID] = RecordVersion{
+		Clock:             idx.seq,
+		UpdatedAtUnixNano: now,
+		OriginNodeID:      idx.nodeID,
+		Shard:             shard,
+		Removed:           true,
+	}
+	idx.watermarks[idx.nodeID] = idx.seq
+	delta := VectorReplicationDelta{
+		OriginNodeID:      idx.nodeID,
+		Seq:               idx.seq,
+		Op:                "delete",
+		ID:                cleanID,
+		Shard:             shard,
+		UpdatedAtUnixNano: now,
+	}
+	delta.Checksum = ComputeVectorDeltaChecksum(delta)
+	hub := idx.replHub
+	idx.mu.Unlock()
+
+	if hub != nil {
+		hub.publish(context.Background(), delta)
+	}
 	return nil
 }
 
@@ -557,6 +683,13 @@ func (idx *Index) Search(req SearchRequest) ([]Hit, error) {
 		}
 		if req.MinScore != 0 && h.Score < req.MinScore {
 			continue
+		}
+		ver := idx.versions[h.ID]
+		h.Shard = ver.Shard
+		if ver.OriginNodeID != "" {
+			h.OriginNodeID = ver.OriginNodeID
+		} else if idx.nodeID != "node-local" {
+			h.OriginNodeID = idx.nodeID
 		}
 		out = append(out, h)
 		if len(out) >= topK {

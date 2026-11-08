@@ -17,11 +17,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"rawgo.local/primitives/ai"
 	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/scheduler"
+	"rawgo.local/primitives/search"
 	"rawgo.local/primitives/store"
 	rawunified "rawgo.local/primitives/unified"
+	"rawgo.local/primitives/vector"
 )
 
 // ClusterConfig configures a node's participation in the RawGo Multi-Node Cluster Mesh.
@@ -175,6 +178,14 @@ type ClusterMetricsSnapshot struct {
 	PresenceDeltasPushed   uint64 `json:"presence_deltas_pushed"`
 	PresenceDeltasReceived uint64 `json:"presence_deltas_received"`
 	PresenceDeltasApplied  uint64 `json:"presence_deltas_applied"`
+	SearchDeltasPushed     uint64 `json:"search_deltas_pushed"`
+	SearchDeltasReceived   uint64 `json:"search_deltas_received"`
+	SearchDeltasApplied    uint64 `json:"search_deltas_applied"`
+	VectorDeltasPushed     uint64 `json:"vector_deltas_pushed"`
+	VectorDeltasReceived   uint64 `json:"vector_deltas_received"`
+	VectorDeltasApplied    uint64 `json:"vector_deltas_applied"`
+	IndexSnapshotsSynced   uint64 `json:"index_snapshots_synced"`
+	ScatterGatherQueries   uint64 `json:"scatter_gather_queries"`
 }
 
 // ClusterStatus summarizes the local node and its view of the multi-node cluster mesh.
@@ -224,8 +235,12 @@ type ClusterMesh struct {
 	clientMu   sync.Mutex
 	tcpClients map[string]*rawunified.TCPClient // keyed by peer Addr
 
-	walUnsub   func()
-	eventUnsub func()
+	walUnsub    func()
+	eventUnsub  func()
+	searchUnsub func()
+	vectorUnsub func()
+
+	autoReplicateIndexes atomic.Bool
 
 	hbMu     sync.Mutex
 	hbCancel context.CancelFunc
@@ -266,6 +281,14 @@ type ClusterMesh struct {
 	presenceDeltasPushed   atomic.Uint64
 	presenceDeltasReceived atomic.Uint64
 	presenceDeltasApplied  atomic.Uint64
+	searchDeltasPushed     atomic.Uint64
+	searchDeltasReceived   atomic.Uint64
+	searchDeltasApplied    atomic.Uint64
+	vectorDeltasPushed     atomic.Uint64
+	vectorDeltasReceived   atomic.Uint64
+	vectorDeltasApplied    atomic.Uint64
+	indexSnapshotsSynced   atomic.Uint64
+	scatterGatherQueries   atomic.Uint64
 }
 
 func newClusterNodeID() string {
@@ -324,6 +347,7 @@ func NewClusterMesh(app *App, cfg ClusterConfig) *ClusterMesh {
 		claimedOccurrences: make(map[string]time.Time),
 		presenceSubs:       make(map[string]func()),
 	}
+	cm.autoReplicateIndexes.Store(true)
 	if cfg.Role == "primary" {
 		cm.leaderID = cfg.NodeID
 		cm.leaderAddr = cfg.Addr
@@ -335,6 +359,18 @@ func NewClusterMesh(app *App, cfg ClusterConfig) *ClusterMesh {
 		app.Presence.SetNodeID(cfg.NodeID)
 		app.Presence.SetReplicationHook(func(ctx context.Context, delta realtime.PresenceChannelDelta) {
 			cm.broadcastLocalPresenceDelta(ctx, delta)
+		})
+	}
+	if app != nil && app.Search != nil {
+		app.Search.SetNodeID(cfg.NodeID)
+		cm.searchUnsub = app.Search.Replication().Subscribe(func(ctx context.Context, delta search.SearchReplicationDelta) {
+			cm.broadcastLocalSearchDelta(ctx, delta)
+		})
+	}
+	if app != nil && app.Vectors != nil {
+		app.Vectors.SetNodeID(cfg.NodeID)
+		cm.vectorUnsub = app.Vectors.Replication().Subscribe(func(ctx context.Context, delta vector.VectorReplicationDelta) {
+			cm.broadcastLocalVectorDelta(ctx, delta)
 		})
 	}
 
@@ -517,6 +553,96 @@ func (app *App) configureClusterIntegration() error {
 		})
 	})
 
+	app.Router.Post("/api/cluster/rag/search", func(w http.ResponseWriter, r *http.Request) {
+		var req FederatedRAGRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawunified.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		res, err := app.FederatedHybridSearchRAG(r.Context(), req)
+		if err != nil {
+			_ = rawunified.JSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawunified.JSON(w, http.StatusOK, res)
+	})
+
+	app.Router.Get("/api/cluster/rag/search", func(w http.ResponseWriter, r *http.Request) {
+		q := strings.TrimSpace(r.URL.Query().Get("q"))
+		if q == "" {
+			q = strings.TrimSpace(r.URL.Query().Get("query"))
+		}
+		res, err := app.FederatedHybridSearchRAG(r.Context(), FederatedRAGRequest{Query: q})
+		if err != nil {
+			_ = rawunified.JSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawunified.JSON(w, http.StatusOK, res)
+	})
+
+	app.Router.Post("/api/cluster/search/query", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			search.SearchRequest
+			LocalOnly bool `json:"local_only,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawunified.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		var res *search.SearchResult
+		var err error
+		if req.LocalOnly || app.Cluster == nil {
+			res, err = app.Search.Search(r.Context(), req.SearchRequest)
+		} else {
+			res, err = app.Cluster.ScatterGatherSearch(r.Context(), req.SearchRequest)
+		}
+		if err != nil {
+			_ = rawunified.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawunified.JSON(w, http.StatusOK, res)
+	})
+
+	app.Router.Post("/api/cluster/vector/query", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			vector.SearchRequest
+			LocalOnly bool `json:"local_only,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawunified.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		var hits []vector.Hit
+		var err error
+		if req.LocalOnly || app.Cluster == nil {
+			hits, err = app.Vectors.Search(req.SearchRequest)
+		} else {
+			hits, err = app.Cluster.ScatterGatherVectorSearch(r.Context(), req.SearchRequest)
+		}
+		if err != nil {
+			_ = rawunified.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawunified.JSON(w, http.StatusOK, map[string]any{"hits": hits})
+	})
+
+	app.Router.Post("/api/cluster/index/sync", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			PeerAddr string `json:"peer_addr"`
+			Shards   []int  `json:"shards,omitempty"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := app.Cluster.SyncIndexesFromPeerTCP(r.Context(), req.PeerAddr, req.Shards...); err != nil {
+			_ = rawunified.JSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawunified.JSON(w, http.StatusOK, map[string]any{
+			"status":       "synced",
+			"search_stats": app.Search.Stats(),
+			"vector_stats": app.Vectors.Stats(),
+		})
+	})
+
 	return nil
 }
 
@@ -554,6 +680,12 @@ func (cm *ClusterMesh) SetNodeID(nodeID string) {
 	}
 	if cm.app != nil && cm.app.Presence != nil {
 		cm.app.Presence.SetNodeID(clean)
+	}
+	if cm.app != nil && cm.app.Search != nil {
+		cm.app.Search.SetNodeID(clean)
+	}
+	if cm.app != nil && cm.app.Vectors != nil {
+		cm.app.Vectors.SetNodeID(clean)
 	}
 }
 
@@ -1017,6 +1149,14 @@ func (cm *ClusterMesh) Status() ClusterStatus {
 			PresenceDeltasPushed:   cm.presenceDeltasPushed.Load(),
 			PresenceDeltasReceived: cm.presenceDeltasReceived.Load(),
 			PresenceDeltasApplied:  cm.presenceDeltasApplied.Load(),
+			SearchDeltasPushed:     cm.searchDeltasPushed.Load(),
+			SearchDeltasReceived:   cm.searchDeltasReceived.Load(),
+			SearchDeltasApplied:    cm.searchDeltasApplied.Load(),
+			VectorDeltasPushed:     cm.vectorDeltasPushed.Load(),
+			VectorDeltasReceived:   cm.vectorDeltasReceived.Load(),
+			VectorDeltasApplied:    cm.vectorDeltasApplied.Load(),
+			IndexSnapshotsSynced:   cm.indexSnapshotsSynced.Load(),
+			ScatterGatherQueries:   cm.scatterGatherQueries.Load(),
 		},
 	}
 	cm.mu.RUnlock()
@@ -1644,6 +1784,32 @@ func (cm *ClusterMesh) getOrCreateTCPClient(peerAddr string) (*rawunified.TCPCli
 					}
 				}
 			}
+		case "cluster.search.delta":
+			var delta search.SearchReplicationDelta
+			if err := json.Unmarshal(env.Payload, &delta); err == nil {
+				if cm.IsPeerIsolated(delta.OriginNodeID) {
+					return
+				}
+				cm.searchDeltasReceived.Add(1)
+				if cm.app != nil && cm.app.Search != nil {
+					if applied, err := cm.app.Search.ApplyDelta(context.Background(), delta); err == nil && applied {
+						cm.searchDeltasApplied.Add(1)
+					}
+				}
+			}
+		case "cluster.vector.delta":
+			var delta vector.VectorReplicationDelta
+			if err := json.Unmarshal(env.Payload, &delta); err == nil {
+				if cm.IsPeerIsolated(delta.OriginNodeID) {
+					return
+				}
+				cm.vectorDeltasReceived.Add(1)
+				if cm.app != nil && cm.app.Vectors != nil {
+					if applied, err := cm.app.Vectors.ApplyDelta(context.Background(), delta); err == nil && applied {
+						cm.vectorDeltasApplied.Add(1)
+					}
+				}
+			}
 		}
 	}
 
@@ -1724,6 +1890,9 @@ func (cm *ClusterMesh) SyncFromPeerTCP(ctx context.Context, peerAddr string) err
 		_ = json.Unmarshal(resp.Payload, &subOut)
 		if subOut.NeedSnapshot {
 			_ = cm.SyncPresenceFromPeerTCP(ctx, peerAddr)
+			if cm.AutoReplicateIndexes() {
+				_ = cm.SyncIndexesFromPeerTCP(ctx, peerAddr)
+			}
 			return cm.PullSnapshotTCP(ctx, peerAddr)
 		}
 	}
@@ -1752,6 +1921,9 @@ func (cm *ClusterMesh) SyncFromPeerTCP(ctx context.Context, peerAddr string) err
 	}
 	if pullOut.NeedSnapshot {
 		_ = cm.SyncPresenceFromPeerTCP(ctx, peerAddr)
+		if cm.AutoReplicateIndexes() {
+			_ = cm.SyncIndexesFromPeerTCP(ctx, peerAddr)
+		}
 		return cm.PullSnapshotTCP(ctx, peerAddr)
 	}
 	if cm.app != nil && cm.app.DB != nil {
@@ -1768,6 +1940,9 @@ func (cm *ClusterMesh) SyncFromPeerTCP(ctx context.Context, peerAddr string) err
 		}
 	}
 	_ = cm.SyncPresenceFromPeerTCP(ctx, peerAddr)
+	if cm.AutoReplicateIndexes() {
+		_ = cm.SyncIndexesFromPeerTCP(ctx, peerAddr)
+	}
 	return nil
 }
 
@@ -3551,6 +3726,566 @@ func (cm *ClusterMesh) SubscribePresenceUDP(
 	cm.registerPresenceSub(subKey, unsub)
 	return snap, nil
 }
+
+// =============================================================================
+// Distributed Full-Text (BM25F) & Vector (HNSW) Shard/Replica Synchronization
+// & Scatter-Gather Federated Hybrid RAG (`CLUSTER.RAG.SEARCH`)
+// =============================================================================
+
+// ConfigureIndexSharding configures consistent-hash shard assignment and replica filtering
+// simultaneously on both `app.Search` (BM25F) and `app.Vectors` (HNSW).
+func (cm *ClusterMesh) ConfigureIndexSharding(totalShards int, ownedShards []int, replicaAll bool) {
+	if cm == nil || cm.app == nil {
+		return
+	}
+	if cm.app.Search != nil {
+		cm.app.Search.SetShardConfig(search.ShardConfig{
+			TotalShards: totalShards,
+			OwnedShards: ownedShards,
+			ReplicaAll:  replicaAll,
+		})
+	}
+	if cm.app.Vectors != nil {
+		cm.app.Vectors.SetShardConfig(vector.ShardConfig{
+			TotalShards: totalShards,
+			OwnedShards: ownedShards,
+			ReplicaAll:  replicaAll,
+		})
+	}
+}
+
+// SetAutoReplicateIndexes enables or disables automatic peer-to-peer delta & snapshot replication
+// for `app.Search` and `app.Vectors`.
+func (cm *ClusterMesh) SetAutoReplicateIndexes(enabled bool) {
+	if cm == nil {
+		return
+	}
+	cm.autoReplicateIndexes.Store(enabled)
+}
+
+// AutoReplicateIndexes reports whether automatic BM25F and HNSW delta replication is enabled.
+func (cm *ClusterMesh) AutoReplicateIndexes() bool {
+	if cm == nil {
+		return false
+	}
+	return cm.autoReplicateIndexes.Load()
+}
+
+func (cm *ClusterMesh) broadcastLocalSearchDelta(ctx context.Context, delta search.SearchReplicationDelta) {
+	if cm == nil || delta.Replicated || !cm.AutoReplicateIndexes() {
+		return
+	}
+	if delta.OriginNodeID == "" {
+		delta.OriginNodeID = cm.NodeID()
+		delta.Checksum = search.ComputeSearchDeltaChecksum(delta)
+	}
+	rawDelta, err := json.Marshal(delta)
+	if err != nil {
+		return
+	}
+
+	cm.tcpSubMu.RLock()
+	subs := make([]*clusterTCPSubscriber, 0, len(cm.tcpSubscribers))
+	for _, s := range cm.tcpSubscribers {
+		subs = append(subs, s)
+	}
+	cm.tcpSubMu.RUnlock()
+
+	for _, sub := range subs {
+		if sub.nodeID != "" && sub.nodeID == delta.OriginNodeID {
+			continue
+		}
+		if cm.IsPeerIsolated(sub.nodeID) || cm.IsPeerIsolated(sub.addr) {
+			continue
+		}
+		if err := sub.conn.SendPush("cluster.search.delta", rawDelta, nil); err == nil {
+			cm.searchDeltasPushed.Add(1)
+		}
+	}
+
+	peers := cm.Peers()
+	localAddr := cm.LocalAddr()
+	for _, p := range peers {
+		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
+			continue
+		}
+		if p.NodeID == delta.OriginNodeID {
+			continue
+		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+			continue
+		}
+		pushed := false
+		if cli, _, err := cm.getOrCreateTCPClient(p.Addr); err == nil {
+			pushCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			if _, callErr := cli.Call(pushCtx, rawunified.TCPRequest{
+				Route:      "CLUSTER.SEARCH.DELTA",
+				Payload:    rawDelta,
+				Idempotent: true,
+			}); callErr == nil {
+				cm.searchDeltasPushed.Add(1)
+				pushed = true
+			}
+			cancel()
+		}
+		if !pushed {
+			uCfg := rawunified.DefaultUDPClientConfig(p.Addr)
+			uCfg.DefaultTimeout = 500 * time.Millisecond
+			if uClient, err := rawunified.NewUDPClient(uCfg); err == nil {
+				pushCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+				if _, uErr := uClient.Call(pushCtx, rawunified.UDPRequest{
+					Route:      "CLUSTER.SEARCH.DELTA",
+					Payload:    rawDelta,
+					Idempotent: true,
+				}); uErr == nil {
+					cm.searchDeltasPushed.Add(1)
+				}
+				cancel()
+				_ = uClient.Close()
+			}
+		}
+	}
+}
+
+func (cm *ClusterMesh) broadcastLocalVectorDelta(ctx context.Context, delta vector.VectorReplicationDelta) {
+	if cm == nil || delta.Replicated || !cm.AutoReplicateIndexes() {
+		return
+	}
+	if delta.OriginNodeID == "" {
+		delta.OriginNodeID = cm.NodeID()
+		delta.Checksum = vector.ComputeVectorDeltaChecksum(delta)
+	}
+	rawDelta, err := json.Marshal(delta)
+	if err != nil {
+		return
+	}
+
+	cm.tcpSubMu.RLock()
+	subs := make([]*clusterTCPSubscriber, 0, len(cm.tcpSubscribers))
+	for _, s := range cm.tcpSubscribers {
+		subs = append(subs, s)
+	}
+	cm.tcpSubMu.RUnlock()
+
+	for _, sub := range subs {
+		if sub.nodeID != "" && sub.nodeID == delta.OriginNodeID {
+			continue
+		}
+		if cm.IsPeerIsolated(sub.nodeID) || cm.IsPeerIsolated(sub.addr) {
+			continue
+		}
+		if err := sub.conn.SendPush("cluster.vector.delta", rawDelta, nil); err == nil {
+			cm.vectorDeltasPushed.Add(1)
+		}
+	}
+
+	peers := cm.Peers()
+	localAddr := cm.LocalAddr()
+	for _, p := range peers {
+		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
+			continue
+		}
+		if p.NodeID == delta.OriginNodeID {
+			continue
+		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+			continue
+		}
+		pushed := false
+		if cli, _, err := cm.getOrCreateTCPClient(p.Addr); err == nil {
+			pushCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			if _, callErr := cli.Call(pushCtx, rawunified.TCPRequest{
+				Route:      "CLUSTER.VECTOR.DELTA",
+				Payload:    rawDelta,
+				Idempotent: true,
+			}); callErr == nil {
+				cm.vectorDeltasPushed.Add(1)
+				pushed = true
+			}
+			cancel()
+		}
+		if !pushed {
+			uCfg := rawunified.DefaultUDPClientConfig(p.Addr)
+			uCfg.DefaultTimeout = 500 * time.Millisecond
+			if uClient, err := rawunified.NewUDPClient(uCfg); err == nil {
+				pushCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+				if _, uErr := uClient.Call(pushCtx, rawunified.UDPRequest{
+					Route:      "CLUSTER.VECTOR.DELTA",
+					Payload:    rawDelta,
+					Idempotent: true,
+				}); uErr == nil {
+					cm.vectorDeltasPushed.Add(1)
+				}
+				cancel()
+				_ = uClient.Close()
+			}
+		}
+	}
+}
+
+// SyncSearchIndexFromPeerTCP pulls a BM25F SearchReplicationSnapshot from peerAddr over TCP Envelope v1
+// (`CLUSTER.SEARCH.SNAPSHOT`) and causally merges it into `app.Search`.
+func (cm *ClusterMesh) SyncSearchIndexFromPeerTCP(ctx context.Context, peerAddr string, shards ...int) (int, error) {
+	if cm == nil || cm.app == nil || cm.app.Search == nil {
+		return 0, nil
+	}
+	peerAddr = strings.TrimSpace(peerAddr)
+	if peerAddr == "" || peerAddr == cm.LocalAddr() || cm.IsPeerIsolated(peerAddr) {
+		return 0, nil
+	}
+	cli, _, err := cm.getOrCreateTCPClient(peerAddr)
+	if err != nil {
+		return 0, err
+	}
+	reqPayload, _ := json.Marshal(map[string]any{
+		"node_id": cm.NodeID(),
+		"shards":  shards,
+	})
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	resp, err := cli.Call(callCtx, rawunified.TCPRequest{
+		Route:      "CLUSTER.SEARCH.SNAPSHOT",
+		Payload:    reqPayload,
+		Idempotent: true,
+	})
+	if err != nil {
+		return 0, err
+	}
+	var snap search.SearchReplicationSnapshot
+	if err := json.Unmarshal(resp.Payload, &snap); err != nil {
+		return 0, err
+	}
+	merged, err := cm.app.Search.MergeSnapshot(ctx, snap)
+	if err != nil {
+		return 0, err
+	}
+	cm.indexSnapshotsSynced.Add(1)
+	if merged > 0 {
+		cm.searchDeltasApplied.Add(uint64(merged))
+	}
+	return merged, nil
+}
+
+// SyncVectorIndexFromPeerTCP pulls an HNSW VectorReplicationSnapshot from peerAddr over TCP Envelope v1
+// (`CLUSTER.VECTOR.SNAPSHOT`) and causally merges it into `app.Vectors`.
+func (cm *ClusterMesh) SyncVectorIndexFromPeerTCP(ctx context.Context, peerAddr string, shards ...int) (int, error) {
+	if cm == nil || cm.app == nil || cm.app.Vectors == nil {
+		return 0, nil
+	}
+	peerAddr = strings.TrimSpace(peerAddr)
+	if peerAddr == "" || peerAddr == cm.LocalAddr() || cm.IsPeerIsolated(peerAddr) {
+		return 0, nil
+	}
+	cli, _, err := cm.getOrCreateTCPClient(peerAddr)
+	if err != nil {
+		return 0, err
+	}
+	reqPayload, _ := json.Marshal(map[string]any{
+		"node_id": cm.NodeID(),
+		"shards":  shards,
+	})
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	resp, err := cli.Call(callCtx, rawunified.TCPRequest{
+		Route:      "CLUSTER.VECTOR.SNAPSHOT",
+		Payload:    reqPayload,
+		Idempotent: true,
+	})
+	if err != nil {
+		return 0, err
+	}
+	var snap vector.VectorReplicationSnapshot
+	if err := json.Unmarshal(resp.Payload, &snap); err != nil {
+		return 0, err
+	}
+	merged, err := cm.app.Vectors.MergeSnapshot(ctx, snap)
+	if err != nil {
+		return 0, err
+	}
+	cm.indexSnapshotsSynced.Add(1)
+	if merged > 0 {
+		cm.vectorDeltasApplied.Add(uint64(merged))
+	}
+	return merged, nil
+}
+
+// SyncIndexesFromPeerTCP synchronizes both `app.Search` (BM25F) and `app.Vectors` (HNSW) snapshots from peerAddr.
+func (cm *ClusterMesh) SyncIndexesFromPeerTCP(ctx context.Context, peerAddr string, shards ...int) error {
+	if _, err := cm.SyncSearchIndexFromPeerTCP(ctx, peerAddr, shards...); err != nil {
+		return err
+	}
+	if _, err := cm.SyncVectorIndexFromPeerTCP(ctx, peerAddr, shards...); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ScatterGatherSearch executes a distributed BM25F search across the local `app.Search` and all
+// reachable cluster peers (`CLUSTER.SEARCH.QUERY`), merging hits and facet buckets via `search.MergeSearchResults`.
+func (cm *ClusterMesh) ScatterGatherSearch(ctx context.Context, req search.SearchRequest) (*search.SearchResult, error) {
+	if cm == nil || cm.app == nil || cm.app.Search == nil {
+		return nil, errors.New("mvc: Search engine is not initialized")
+	}
+	cm.scatterGatherQueries.Add(1)
+
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	offset := req.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	// Each shard returns up to offset+limit candidates so global pagination is exact.
+	shardReq := req
+	shardReq.Offset = 0
+	shardReq.Limit = offset + limit
+
+	localRes, err := cm.app.Search.Search(ctx, shardReq)
+	if err != nil {
+		return nil, err
+	}
+	results := []*search.SearchResult{localRes}
+
+	peers := cm.Peers()
+	localAddr := cm.LocalAddr()
+	var activePeers []ClusterPeerInfo
+	for _, p := range peers {
+		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
+			continue
+		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+			continue
+		}
+		activePeers = append(activePeers, p)
+	}
+
+	if len(activePeers) > 0 {
+		wirePayload, _ := json.Marshal(struct {
+			search.SearchRequest
+			LocalOnly bool `json:"local_only"`
+		}{
+			SearchRequest: shardReq,
+			LocalOnly:     true,
+		})
+		resCh := make(chan *search.SearchResult, len(activePeers))
+		for _, peer := range activePeers {
+			go func(p ClusterPeerInfo) {
+				if cli, _, err := cm.getOrCreateTCPClient(p.Addr); err == nil {
+					qCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+					resp, callErr := cli.Call(qCtx, rawunified.TCPRequest{
+						Route:      "CLUSTER.SEARCH.QUERY",
+						Payload:    wirePayload,
+						Idempotent: true,
+					})
+					cancel()
+					if callErr == nil && resp != nil {
+						var pr search.SearchResult
+						if json.Unmarshal(resp.Payload, &pr) == nil {
+							for i := range pr.Hits {
+								if pr.Hits[i].OriginNodeID == "" {
+									pr.Hits[i].OriginNodeID = p.NodeID
+								}
+							}
+							resCh <- &pr
+							return
+						}
+					}
+				}
+				resCh <- nil
+			}(peer)
+		}
+		for range activePeers {
+			if pr := <-resCh; pr != nil {
+				results = append(results, pr)
+			}
+		}
+	}
+
+	return search.MergeSearchResults(results, offset, limit, req.Facets), nil
+}
+
+// ScatterGatherVectorSearch executes a distributed HNSW nearest-neighbor search across the local
+// `app.Vectors` and all reachable cluster peers (`CLUSTER.VECTOR.QUERY`), merging hits via `vector.MergeVectorHits`.
+func (cm *ClusterMesh) ScatterGatherVectorSearch(ctx context.Context, req vector.SearchRequest) ([]vector.Hit, error) {
+	if cm == nil || cm.app == nil || cm.app.Vectors == nil {
+		return nil, errors.New("mvc: Vector index is not initialized")
+	}
+	cm.scatterGatherQueries.Add(1)
+
+	topK := req.TopK
+	if topK <= 0 {
+		topK = 10
+	}
+
+	var allHits [][]vector.Hit
+	if localHits, err := cm.app.Vectors.Search(req); err == nil && len(localHits) > 0 {
+		allHits = append(allHits, localHits)
+	}
+
+	peers := cm.Peers()
+	localAddr := cm.LocalAddr()
+	var activePeers []ClusterPeerInfo
+	for _, p := range peers {
+		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
+			continue
+		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+			continue
+		}
+		activePeers = append(activePeers, p)
+	}
+
+	if len(activePeers) > 0 {
+		wirePayload, _ := json.Marshal(struct {
+			vector.SearchRequest
+			LocalOnly bool `json:"local_only"`
+		}{
+			SearchRequest: req,
+			LocalOnly:     true,
+		})
+		resCh := make(chan []vector.Hit, len(activePeers))
+		for _, peer := range activePeers {
+			go func(p ClusterPeerInfo) {
+				if cli, _, err := cm.getOrCreateTCPClient(p.Addr); err == nil {
+					qCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+					resp, callErr := cli.Call(qCtx, rawunified.TCPRequest{
+						Route:      "CLUSTER.VECTOR.QUERY",
+						Payload:    wirePayload,
+						Idempotent: true,
+					})
+					cancel()
+					if callErr == nil && resp != nil {
+						var out struct {
+							Hits []vector.Hit `json:"hits"`
+						}
+						if json.Unmarshal(resp.Payload, &out) == nil {
+							for i := range out.Hits {
+								if out.Hits[i].OriginNodeID == "" {
+									out.Hits[i].OriginNodeID = p.NodeID
+								}
+							}
+							resCh <- out.Hits
+							return
+						}
+					}
+				}
+				resCh <- nil
+			}(peer)
+		}
+		for range activePeers {
+			if ph := <-resCh; len(ph) > 0 {
+				allHits = append(allHits, ph)
+			}
+		}
+	}
+
+	return vector.MergeVectorHits(allHits, topK), nil
+}
+
+// ScatterGatherHybridRAG executes a scatter-gather federated Hybrid RAG search (`CLUSTER.RAG.SEARCH`)
+// across the local node and all reachable, non-isolated peers in `ClusterMesh`.
+func (cm *ClusterMesh) ScatterGatherHybridRAG(ctx context.Context, req FederatedRAGRequest) (HybridRAGResponse, error) {
+	if cm == nil || cm.app == nil {
+		return HybridRAGResponse{}, errors.New("mvc: ClusterMesh is not initialized")
+	}
+	cm.scatterGatherQueries.Add(1)
+
+	if req.TopK <= 0 {
+		req.TopK = 5
+	}
+	// Compute query embedding once on the coordinator node so all shards evaluate the exact same query vector.
+	if len(req.QueryVector) == 0 && cm.app.AI != nil && strings.TrimSpace(req.Query) != "" {
+		if embRes, err := cm.app.AI.Embed(ctx, &ai.EmbedRequest{Inputs: []string{req.Query}}); err == nil && len(embRes.Embeddings) > 0 {
+			req.QueryVector = float64SliceToFloat32(embRes.Embeddings[0])
+		}
+	}
+
+	localShardResp := cm.app.executeLocalShardRAG(ctx, req)
+	shardResponses := []ShardRAGQueryResponse{localShardResp}
+
+	if !req.LocalOnly {
+		peers := cm.Peers()
+		localAddr := cm.LocalAddr()
+		var activePeers []ClusterPeerInfo
+		for _, p := range peers {
+			if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
+				continue
+			}
+			if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+				continue
+			}
+			activePeers = append(activePeers, p)
+		}
+
+		if len(activePeers) > 0 {
+			peerReq := req
+			peerReq.LocalOnly = true
+			peerReq.SkipSynthesis = true
+			wirePayload, _ := json.Marshal(peerReq)
+
+			resCh := make(chan *ShardRAGQueryResponse, len(activePeers))
+			for _, peer := range activePeers {
+				go func(p ClusterPeerInfo) {
+					// 1. Try TCP Envelope v1 ("CLUSTER.RAG.SHARD_QUERY")
+					if cli, _, err := cm.getOrCreateTCPClient(p.Addr); err == nil {
+						qCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+						resp, callErr := cli.Call(qCtx, rawunified.TCPRequest{
+							Route:      "CLUSTER.RAG.SHARD_QUERY",
+							Payload:    wirePayload,
+							Idempotent: true,
+						})
+						cancel()
+						if callErr == nil && resp != nil {
+							var sr ShardRAGQueryResponse
+							if json.Unmarshal(resp.Payload, &sr) == nil {
+								if sr.NodeID == "" {
+									sr.NodeID = p.NodeID
+								}
+								resCh <- &sr
+								return
+							}
+						}
+					}
+					// 2. Fallback to UDP Envelope v1 ("CLUSTER.RAG.SHARD_QUERY")
+					uCfg := rawunified.DefaultUDPClientConfig(p.Addr)
+					uCfg.DefaultTimeout = 500 * time.Millisecond
+					if uClient, err := rawunified.NewUDPClient(uCfg); err == nil {
+						qCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+						uResp, uErr := uClient.Call(qCtx, rawunified.UDPRequest{
+							Route:      "CLUSTER.RAG.SHARD_QUERY",
+							Payload:    wirePayload,
+							Idempotent: true,
+						})
+						cancel()
+						_ = uClient.Close()
+						if uErr == nil && uResp.StatusCode == rawunified.UDPStatusOK {
+							var sr ShardRAGQueryResponse
+							if json.Unmarshal(uResp.Payload, &sr) == nil {
+								if sr.NodeID == "" {
+									sr.NodeID = p.NodeID
+								}
+								resCh <- &sr
+								return
+							}
+						}
+					}
+					resCh <- nil
+				}(peer)
+			}
+
+			for range activePeers {
+				if sr := <-resCh; sr != nil {
+					shardResponses = append(shardResponses, *sr)
+				}
+			}
+		}
+	}
+
+	return cm.app.fuseShardRAGResponses(ctx, req, shardResponses, !req.LocalOnly)
+}
+
 
 
 

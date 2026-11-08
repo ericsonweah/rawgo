@@ -235,3 +235,140 @@ func TestConcurrentReadWriteRaceSafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSearchShardReplicaDeltaSnapshotSyncAndScatterGatherMerge(t *testing.T) {
+	ctx := context.Background()
+
+	// Create 2 shard engines (Shard 0 on node-a, Shard 1 on node-b) and 1 full replica engine (node-replica)
+	nodeA := search.NewMemory(search.Options{})
+	nodeA.SetNodeID("node-a")
+	nodeA.SetShardConfig(search.ShardConfig{TotalShards: 2, OwnedShards: []int{0}, ReplicaAll: false})
+	defer nodeA.Close()
+
+	nodeB := search.NewMemory(search.Options{})
+	nodeB.SetNodeID("node-b")
+	nodeB.SetShardConfig(search.ShardConfig{TotalShards: 2, OwnedShards: []int{1}, ReplicaAll: false})
+	defer nodeB.Close()
+
+	nodeReplica := search.NewMemory(search.Options{})
+	nodeReplica.SetNodeID("node-replica")
+	nodeReplica.SetShardConfig(search.ShardConfig{TotalShards: 2, ReplicaAll: true})
+	defer nodeReplica.Close()
+
+	// Subscribe nodeA -> nodeB & nodeReplica via real-time delta stream
+	unsubA := nodeA.Replication().Subscribe(func(dCtx context.Context, d search.SearchReplicationDelta) {
+		if d.Replicated {
+			return
+		}
+		_, _ = nodeB.ApplyDelta(dCtx, d)
+		_, _ = nodeReplica.ApplyDelta(dCtx, d)
+	})
+	defer unsubA()
+
+	unsubB := nodeB.Replication().Subscribe(func(dCtx context.Context, d search.SearchReplicationDelta) {
+		if d.Replicated {
+			return
+		}
+		_, _ = nodeA.ApplyDelta(dCtx, d)
+		_, _ = nodeReplica.ApplyDelta(dCtx, d)
+	})
+	defer unsubB()
+
+	// Index 8 documents across shards
+	for i := 1; i <= 8; i++ {
+		id := fmt.Sprintf("doc-%d", i)
+		shard := search.ShardForID(id, 2)
+		doc := search.Document{
+			ID: id,
+			Fields: map[string]string{
+				"title": fmt.Sprintf("Distributed Search Shard Guide %d", i),
+				"body":  fmt.Sprintf("BM25F scatter gather federation across shard %d item %d", shard, i),
+			},
+			Facets: map[string][]string{
+				"shard": {fmt.Sprintf("s%d", shard)},
+			},
+		}
+		if shard == 0 {
+			if err := nodeA.Index(ctx, doc); err != nil {
+				t.Fatalf("nodeA.Index(%s): %v", id, err)
+			}
+		} else {
+			if err := nodeB.Index(ctx, doc); err != nil {
+				t.Fatalf("nodeB.Index(%s): %v", id, err)
+			}
+		}
+	}
+
+	// Verify shard isolation on nodeA and nodeB, and full convergence on nodeReplica
+	if nodeA.Stats().Documents+nodeB.Stats().Documents != 8 {
+		t.Fatalf("expected total 8 documents partitioned across nodeA (%d) + nodeB (%d)", nodeA.Stats().Documents, nodeB.Stats().Documents)
+	}
+	if nodeReplica.Stats().Documents != 8 {
+		t.Fatalf("expected nodeReplica to converge to all 8 documents, got %d", nodeReplica.Stats().Documents)
+	}
+
+	// Delete doc-1 on its owning shard and verify causal tombstone propagation to nodeReplica
+	if search.ShardForID("doc-1", 2) == 0 {
+		_ = nodeA.Delete(ctx, "doc-1")
+	} else {
+		_ = nodeB.Delete(ctx, "doc-1")
+	}
+	if nodeReplica.Stats().Documents != 7 {
+		t.Fatalf("expected 7 docs on nodeReplica after delete delta, got %d", nodeReplica.Stats().Documents)
+	}
+
+	// Verify tamper rejection on corrupted delta checksum
+	tampered := search.SearchReplicationDelta{
+		OriginNodeID: "node-a",
+		Seq:          999,
+		Op:           "upsert",
+		ID:           "tampered",
+		Checksum:     "deadbeef",
+	}
+	if _, err := nodeReplica.ApplyDelta(ctx, tampered); !errors.Is(err, search.ErrReplicationChecksumMismatch) {
+		t.Fatalf("expected ErrReplicationChecksumMismatch on tampered delta, got %v", err)
+	}
+
+	// Verify scatter-gather query merge across disjoint shard nodes (nodeA + nodeB) matches full replica
+	qReq := search.SearchRequest{
+		Query:           "distributed scatter gather",
+		Limit:           10,
+		Facets:          []search.FacetRequest{{Field: "shard"}},
+		HighlightFields: []string{"title"},
+	}
+	resA, err := nodeA.Search(ctx, qReq)
+	if err != nil {
+		t.Fatalf("nodeA.Search: %v", err)
+	}
+	resB, err := nodeB.Search(ctx, qReq)
+	if err != nil {
+		t.Fatalf("nodeB.Search: %v", err)
+	}
+	merged := search.MergeSearchResults([]*search.SearchResult{resA, resB}, 0, 10, qReq.Facets)
+	if merged.Total != 7 || len(merged.Hits) != 7 {
+		t.Fatalf("expected scatter-gather merged Total=7, got %d", merged.Total)
+	}
+
+	// Verify late-joining node catches up via ExportSnapshot + MergeSnapshot
+	lateNode := search.NewMemory(search.Options{})
+	lateNode.SetNodeID("node-late")
+	defer lateNode.Close()
+
+	snapA, err := nodeA.ExportSnapshot()
+	if err != nil {
+		t.Fatalf("nodeA.ExportSnapshot: %v", err)
+	}
+	snapB, err := nodeB.ExportSnapshot()
+	if err != nil {
+		t.Fatalf("nodeB.ExportSnapshot: %v", err)
+	}
+	if _, err := lateNode.MergeSnapshot(ctx, snapA); err != nil {
+		t.Fatalf("lateNode.MergeSnapshot(snapA): %v", err)
+	}
+	if _, err := lateNode.MergeSnapshot(ctx, snapB); err != nil {
+		t.Fatalf("lateNode.MergeSnapshot(snapB): %v", err)
+	}
+	if lateNode.Stats().Documents != 7 {
+		t.Fatalf("expected lateNode to converge to 7 docs after snapshot merge, got %d", lateNode.Stats().Documents)
+	}
+}
