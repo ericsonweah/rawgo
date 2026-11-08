@@ -559,6 +559,56 @@ func TestUniversalViewBundleAndFrontendImportMap(t *testing.T) {
 	}
 }
 
+func TestBladeLiveQueryDirectivesAndComponentTags(t *testing.T) {
+	eng := view.NewEngine(nil, nil)
+	var mountedCalls []struct {
+		name  string
+		props map[string]any
+	}
+	eng.SetLiveMounter(func(_ context.Context, name string, props map[string]any) (string, error) {
+		copied := make(map[string]any, len(props))
+		for k, v := range props {
+			copied[k] = v
+		}
+		mountedCalls = append(mountedCalls, struct {
+			name  string
+			props map[string]any
+		}{name: name, props: copied})
+		viewName, _ := props["view"].(string)
+		table, _ := props["table"].(string)
+		return `<div raw-live="live-query" data-view="` + viewName + `" data-table="` + table + `">mounted</div>`, nil
+	})
+
+	src := strings.Join([]string{
+		`@liveQuery('partials.active-workspaces', ['table' => 'workspaces', 'order_by' => 'name'])`,
+		`<x-live-query view="partials.tickets" table="tickets" order-by="priority" :limit="10" />`,
+		`<x-live:query view="partials.audit" table="audit_logs" />`,
+	}, "\n")
+	out, err := eng.RenderBladeFragment(src, map[string]any{})
+	if err != nil {
+		t.Fatalf("RenderBladeFragment failed: %v", err)
+	}
+	if len(mountedCalls) != 3 {
+		t.Fatalf("expected 3 live-query mount calls, got %d (%+v)", len(mountedCalls), mountedCalls)
+	}
+	if mountedCalls[0].name != "live-query" || mountedCalls[0].props["view"] != "partials.active-workspaces" || mountedCalls[0].props["table"] != "workspaces" {
+		t.Fatalf("unexpected first liveQuery mount call: %+v", mountedCalls[0])
+	}
+	if mountedCalls[1].name != "live-query" || mountedCalls[1].props["view"] != "partials.tickets" || mountedCalls[1].props["table"] != "tickets" || mountedCalls[1].props["order-by"] != "priority" {
+		t.Fatalf("unexpected second <x-live-query> mount call: %+v", mountedCalls[1])
+	}
+	if mountedCalls[2].name != "live-query" || mountedCalls[2].props["view"] != "partials.audit" || mountedCalls[2].props["table"] != "audit_logs" {
+		t.Fatalf("unexpected third <x-live:query> mount call: %+v", mountedCalls[2])
+	}
+	if !strings.Contains(out, `data-view="partials.active-workspaces"`) || !strings.Contains(out, `data-table="tickets"`) {
+		t.Fatalf("unexpected rendered output:\n%s", out)
+	}
+	if !strings.Contains(view.BuiltinReactiveBootJS, "raw:live:query-delta") {
+		t.Fatalf("expected BuiltinReactiveBootJS to dispatch raw:live:query-delta on liveQueryDelta patches")
+	}
+}
+
+
 
 
 

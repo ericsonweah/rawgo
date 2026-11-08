@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/store"
 	rawunified "rawgo.local/primitives/unified"
 )
@@ -119,23 +120,25 @@ type udpModelSubscriber struct {
 // and reactive LiveQuery subscriptions from app.DB in real time across WebSocket,
 // TCP (Envelope v1), and UDP (Envelope v1) subscribers on the unified server's shared host:port.
 type MultiprotocolModelEventHub struct {
-	app              *App
-	mu               sync.RWMutex
-	wsSubs           map[string]wsModelSubscriber
-	tcpSubs          map[string]tcpModelSubscriber
-	udpSubs          map[string]udpModelSubscriber
-	liveQueryUnsubs  map[string]func()
-	unsubscribeStore func()
+	app                *App
+	mu                 sync.RWMutex
+	wsSubs             map[string]wsModelSubscriber
+	tcpSubs            map[string]tcpModelSubscriber
+	udpSubs            map[string]udpModelSubscriber
+	liveQueryUnsubs    map[string]func()
+	bladeComponentSubs map[string]*realtime.LiveComponentSubscription
+	unsubscribeStore   func()
 }
 
 // NewMultiprotocolModelEventHub constructs a MultiprotocolModelEventHub bound to app.DB.
 func NewMultiprotocolModelEventHub(app *App) *MultiprotocolModelEventHub {
 	h := &MultiprotocolModelEventHub{
-		app:             app,
-		wsSubs:          make(map[string]wsModelSubscriber),
-		tcpSubs:         make(map[string]tcpModelSubscriber),
-		udpSubs:         make(map[string]udpModelSubscriber),
-		liveQueryUnsubs: make(map[string]func()),
+		app:                app,
+		wsSubs:             make(map[string]wsModelSubscriber),
+		tcpSubs:            make(map[string]tcpModelSubscriber),
+		udpSubs:            make(map[string]udpModelSubscriber),
+		liveQueryUnsubs:    make(map[string]func()),
+		bladeComponentSubs: make(map[string]*realtime.LiveComponentSubscription),
 	}
 	if app != nil && app.DB != nil {
 		h.unsubscribeStore = app.DB.ModelEvents().Subscribe("eloquent.*", func(ctx context.Context, ev store.ModelEvent) {
@@ -159,7 +162,13 @@ func (h *MultiprotocolModelEventHub) Close() {
 			unsub()
 		}
 	}
+	for _, sub := range h.bladeComponentSubs {
+		if sub != nil {
+			sub.Close()
+		}
+	}
 	clear(h.liveQueryUnsubs)
+	clear(h.bladeComponentSubs)
 	clear(h.wsSubs)
 	clear(h.tcpSubs)
 	clear(h.udpSubs)
@@ -569,5 +578,311 @@ func (h *MultiprotocolModelEventHub) SubscribeLiveQueryUDP(ctx context.Context, 
 	h.registerLiveQueryUnsub(keyPrefix+"|"+snap.SubscriptionID, unsub)
 	return snap, nil
 }
+
+// ============================================================================
+// Reactive Blade Components Adapter (rawview + realtime.LiveHub + store.LiveQueryHub)
+// ============================================================================
+
+func newStoreLiveQueryAdapter(db *store.DB) realtime.LiveQueryAdapter {
+	if db == nil {
+		return nil
+	}
+	return func(ctx context.Context, spec realtime.LiveQuerySpec, onDelta func(ctx context.Context, delta realtime.LiveQueryDelta)) (realtime.LiveQueryDelta, func(), error) {
+		if db.LiveQueries() == nil {
+			return realtime.LiveQueryDelta{}, nil, errors.New("mvc: store LiveQueryHub is not initialized")
+		}
+		snap, unsub, err := db.LiveQueries().Subscribe(ctx, toStoreLiveQuerySpec(spec), func(dCtx context.Context, d store.LiveQueryDelta) {
+			if onDelta != nil {
+				onDelta(dCtx, toRealtimeLiveQueryDelta(d))
+			}
+		})
+		if err != nil {
+			return realtime.LiveQueryDelta{}, nil, err
+		}
+		return toRealtimeLiveQueryDelta(snap), unsub, nil
+	}
+}
+
+func toStoreLiveQuerySpec(spec realtime.LiveQuerySpec) store.LiveQuerySpec {
+	filters := make([]store.LiveQueryFilter, 0, len(spec.Where))
+	for _, f := range spec.Where {
+		filters = append(filters, store.LiveQueryFilter{
+			Column:   f.Column,
+			Operator: f.Op,
+			Value:    f.Value,
+		})
+	}
+	orderBy := strings.TrimSpace(spec.OrderBy)
+	orderDesc := false
+	if strings.HasPrefix(orderBy, "-") {
+		orderDesc = true
+		orderBy = strings.TrimSpace(strings.TrimPrefix(orderBy, "-"))
+	} else if upper := strings.ToUpper(orderBy); strings.HasSuffix(upper, " DESC") {
+		orderDesc = true
+		orderBy = strings.TrimSpace(orderBy[:len(orderBy)-5])
+	} else if strings.HasSuffix(upper, " ASC") {
+		orderBy = strings.TrimSpace(orderBy[:len(orderBy)-4])
+	}
+	return store.LiveQuerySpec{
+		SubscriptionID: spec.Name,
+		Table:          spec.Table,
+		Filters:        filters,
+		OrderBy:        orderBy,
+		OrderDesc:      orderDesc,
+		Limit:          spec.Limit,
+		Offset:         spec.Offset,
+		With:           append([]string(nil), spec.With...),
+		WithCount:      append([]string(nil), spec.WithCount...),
+		WithTrashed:    spec.WithTrashed,
+	}
+}
+
+func toRealtimeLiveQueryDelta(d store.LiveQueryDelta) realtime.LiveQueryDelta {
+	removed := make([]any, 0, len(d.RemovedIDs))
+	for _, id := range d.RemovedIDs {
+		removed = append(removed, id)
+	}
+	return realtime.LiveQueryDelta{
+		SubscriptionID: d.SubscriptionID,
+		Table:          d.Table,
+		Kind:           d.Kind,
+		Revision:       d.Revision,
+		Total:          d.Total,
+		Items:          d.Items,
+		Added:          d.Added,
+		Updated:        d.Updated,
+		RemovedIDs:     removed,
+	}
+}
+
+// BladeComponentSubscribeRequest configures a multiprotocol Reactive Blade Component subscription
+// over WebSocket, TCP (Envelope v1), or UDP (Envelope v1) on the shared unified port.
+type BladeComponentSubscribeRequest struct {
+	Component string         `json:"component,omitempty"`
+	View      string         `json:"view,omitempty"`
+	Props     map[string]any `json:"props,omitempty"`
+}
+
+// BladeComponentActionRequest dispatches a LiveComponent action (or state mutation) against an
+// active multiprotocol Reactive Blade Component subscription.
+type BladeComponentActionRequest struct {
+	ComponentID string         `json:"component_id"`
+	Action      string         `json:"action,omitempty"`
+	Params      []any          `json:"params,omitempty"`
+	Models      map[string]any `json:"models,omitempty"`
+}
+
+func resolveBladeSubscribeTarget(req BladeComponentSubscribeRequest) (string, map[string]any) {
+	props := make(map[string]any, len(req.Props)+1)
+	for k, v := range req.Props {
+		props[k] = v
+	}
+	name := strings.TrimSpace(req.Component)
+	viewName := strings.TrimSpace(req.View)
+	if viewName != "" {
+		if _, exists := props["view"]; !exists {
+			if _, tExists := props["template"]; !tExists {
+				props["view"] = viewName
+			}
+		}
+	}
+	if name == "" {
+		name = "live-query"
+	}
+	return name, props
+}
+
+func (h *MultiprotocolModelEventHub) registerBladeComponentSub(keyPrefix, componentID string, sub *realtime.LiveComponentSubscription) {
+	fullKey := keyPrefix + "|" + componentID
+	h.mu.Lock()
+	if prev, exists := h.bladeComponentSubs[fullKey]; exists && prev != nil {
+		prev.Close()
+	}
+	h.bladeComponentSubs[fullKey] = sub
+	h.mu.Unlock()
+}
+
+// UnsubscribeBladeComponent closes and removes one or all active Reactive Blade Component subscriptions for keyPrefix.
+func (h *MultiprotocolModelEventHub) UnsubscribeBladeComponent(keyPrefix, componentID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if strings.TrimSpace(componentID) != "" {
+		fullKey := keyPrefix + "|" + strings.TrimSpace(componentID)
+		if sub, ok := h.bladeComponentSubs[fullKey]; ok {
+			if sub != nil {
+				sub.Close()
+			}
+			delete(h.bladeComponentSubs, fullKey)
+		}
+		return
+	}
+	prefix := keyPrefix + "|"
+	for k, sub := range h.bladeComponentSubs {
+		if strings.HasPrefix(k, prefix) {
+			if sub != nil {
+				sub.Close()
+			}
+			delete(h.bladeComponentSubs, k)
+		}
+	}
+}
+
+// ActionBladeComponent invokes an action or property update on a subscribed Reactive Blade Component.
+func (h *MultiprotocolModelEventHub) ActionBladeComponent(ctx context.Context, keyPrefix string, req BladeComponentActionRequest) (realtime.LivePatchPacket, error) {
+	if h == nil {
+		return realtime.LivePatchPacket{}, errors.New("mvc: MultiprotocolModelEventHub is nil")
+	}
+	fullKey := keyPrefix + "|" + strings.TrimSpace(req.ComponentID)
+	h.mu.RLock()
+	sub := h.bladeComponentSubs[fullKey]
+	h.mu.RUnlock()
+	if sub == nil {
+		return realtime.LivePatchPacket{}, fmt.Errorf("mvc: reactive blade component subscription %q not found", req.ComponentID)
+	}
+	pkt, _, err := sub.Action(ctx, req.Action, req.Params, req.Models)
+	return pkt, err
+}
+
+// SubscribeBladeComponentWS mounts and subscribes a Reactive Blade Component over a unified WebSocket connection,
+// returning the initial rendered HTML + signed snapshot and streaming subsequent "eloquent.blade.patch" frames
+// whenever a committed Eloquent transaction alters any declared LiveQuery result set.
+func (h *MultiprotocolModelEventHub) SubscribeBladeComponentWS(ctx context.Context, session *rawunified.WSSession, conn *rawunified.WSConn, req BladeComponentSubscribeRequest) (realtime.LivePatchPacket, error) {
+	if h == nil || h.app == nil || h.app.Live == nil {
+		return realtime.LivePatchPacket{}, errors.New("mvc: LiveHub is not initialized")
+	}
+	peerID := ""
+	if session != nil {
+		peerID = session.ID()
+	} else if conn != nil {
+		peerID = conn.RemoteAddr()
+	}
+	keyPrefix := "ws:" + peerID
+	name, props := resolveBladeSubscribeTarget(req)
+
+	initial, sub, err := h.app.Live.SubscribeComponent(ctx, name, props, func(evCtx context.Context, patch realtime.LivePatchPacket) {
+		wsEnv, envErr := rawunified.NewWSEventEnvelope("eloquent.blade.patch", patch)
+		if envErr != nil {
+			return
+		}
+		var sendErr error
+		if session != nil {
+			sendErr = session.SendEnvelope(wsEnv)
+		} else if conn != nil {
+			raw, _ := json.Marshal(patch)
+			sendErr = conn.WriteText(evCtx, string(raw))
+		}
+		if sendErr != nil {
+			h.UnsubscribeBladeComponent(keyPrefix, patch.ComponentID)
+		} else if h.app.Metrics != nil {
+			h.app.Metrics.Counter("rawgo_eloquent_blade_ws_sent_total").Inc()
+		}
+	})
+	if err != nil {
+		return realtime.LivePatchPacket{}, err
+	}
+	h.registerBladeComponentSub(keyPrefix, initial.ComponentID, sub)
+	return initial, nil
+}
+
+// SubscribeBladeComponentTCP mounts and subscribes a Reactive Blade Component over a unified TCP connection,
+// returning the initial rendered HTML + signed snapshot and pushing subsequent MsgServerPush frames
+// ("eloquent.blade.patch.<name>") whenever a committed Eloquent transaction alters any declared LiveQuery result set.
+func (h *MultiprotocolModelEventHub) SubscribeBladeComponentTCP(ctx context.Context, conn *rawunified.TCPConn, req BladeComponentSubscribeRequest) (realtime.LivePatchPacket, error) {
+	if h == nil || h.app == nil || h.app.Live == nil {
+		return realtime.LivePatchPacket{}, errors.New("mvc: LiveHub is not initialized")
+	}
+	if conn == nil {
+		return realtime.LivePatchPacket{}, errors.New("mvc: TCP connection is required")
+	}
+	keyPrefix := fmt.Sprintf("tcp:%d", conn.ID())
+	name, props := resolveBladeSubscribeTarget(req)
+
+	initial, sub, err := h.app.Live.SubscribeComponent(ctx, name, props, func(_ context.Context, patch realtime.LivePatchPacket) {
+		raw, mErr := json.Marshal(patch)
+		if mErr != nil {
+			return
+		}
+		meta := map[string]string{
+			"component_id": patch.ComponentID,
+			"component":    patch.Name,
+		}
+		if sendErr := conn.SendPush("eloquent.blade.patch."+patch.Name, raw, meta); sendErr != nil {
+			h.UnsubscribeBladeComponent(keyPrefix, patch.ComponentID)
+		} else if h.app.Metrics != nil {
+			h.app.Metrics.Counter("rawgo_eloquent_blade_tcp_sent_total").Inc()
+		}
+	})
+	if err != nil {
+		return realtime.LivePatchPacket{}, err
+	}
+	h.registerBladeComponentSub(keyPrefix, initial.ComponentID, sub)
+	return initial, nil
+}
+
+func compactBladePatchForUDP(patch realtime.LivePatchPacket) (realtime.LivePatchPacket, []byte, error) {
+	raw, err := json.Marshal(patch)
+	if err != nil || len(raw) <= 3200 {
+		return patch, raw, err
+	}
+	compact := patch
+	compact.Snapshot = ""
+	compact.State = nil
+	if compact.LiveQueryDelta != nil && len(compact.LiveQueryDelta.Items) > 0 {
+		deltaCopy := *compact.LiveQueryDelta
+		deltaCopy.Items = nil
+		compact.LiveQueryDelta = &deltaCopy
+	}
+	raw, err = json.Marshal(compact)
+	return compact, raw, err
+}
+
+// SubscribeBladeComponentUDP mounts and subscribes a Reactive Blade Component over a unified UDP endpoint,
+// returning the initial rendered HTML + signed snapshot and transmitting subsequent UDPMsgDatagram packets
+// ("eloquent.blade.patch.<name>") whenever a committed Eloquent transaction alters any declared LiveQuery result set.
+func (h *MultiprotocolModelEventHub) SubscribeBladeComponentUDP(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, req BladeComponentSubscribeRequest) (realtime.LivePatchPacket, error) {
+	if h == nil || h.app == nil || h.app.Live == nil {
+		return realtime.LivePatchPacket{}, errors.New("mvc: LiveHub is not initialized")
+	}
+	if pc == nil || remoteAddr == nil {
+		return realtime.LivePatchPacket{}, errors.New("mvc: UDP packetConn and remoteAddr are required")
+	}
+	keyPrefix := "udp:" + remoteAddr.String()
+	name, props := resolveBladeSubscribeTarget(req)
+
+	initial, sub, err := h.app.Live.SubscribeComponent(ctx, name, props, func(_ context.Context, patch realtime.LivePatchPacket) {
+		_, raw, mErr := compactBladePatchForUDP(patch)
+		if mErr != nil {
+			return
+		}
+		wire, encErr := rawunified.EncodeUDPEnvelope(&rawunified.UDPEnvelope{
+			Version:    1,
+			Type:       rawunified.UDPMsgDatagram,
+			Flags:      1, // uudp.FlagCompressed
+			StatusCode: rawunified.UDPStatusOK,
+			Route:      "eloquent.blade.patch." + patch.Name,
+			Metadata: map[string]string{
+				"component_id": patch.ComponentID,
+				"component":    patch.Name,
+			},
+			Payload: raw,
+		})
+		if encErr != nil {
+			return
+		}
+		if _, wErr := pc.WriteTo(wire, remoteAddr); wErr == nil && h.app.Metrics != nil {
+			h.app.Metrics.Counter("rawgo_eloquent_blade_udp_sent_total").Inc()
+		}
+	})
+	if err != nil {
+		return realtime.LivePatchPacket{}, err
+	}
+	h.registerBladeComponentSub(keyPrefix, initial.ComponentID, sub)
+	compactInit, _, _ := compactBladePatchForUDP(initial)
+	return compactInit, nil
+}
+
 
 

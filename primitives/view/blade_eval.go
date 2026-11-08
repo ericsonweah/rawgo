@@ -450,6 +450,9 @@ func (env *bladeRenderEnv) renderComponent(rawName string, props map[string]any,
 			return env.mountLiveComponent(fmt.Sprint(n), props)
 		}
 	}
+	if cleanName == "live-query" || cleanName == "livewire-query" || cleanName == "live:query" || cleanName == "live.query" {
+		return env.mountLiveComponent("live-query", props)
+	}
 	if strings.HasPrefix(cleanName, "live:") || strings.HasPrefix(cleanName, "live.") {
 		liveName := strings.TrimPrefix(strings.TrimPrefix(cleanName, "live:"), "live.")
 		return env.mountLiveComponent(liveName, props)
@@ -1181,6 +1184,36 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 			}
 		}
 		mounted, err := env.mountLiveComponent(compName, props)
+		if err != nil {
+			return err
+		}
+		buf.WriteString(mounted)
+		return nil
+
+	case "liveQuery", "livewireQuery":
+		parts := splitTopLevelCSV(node.Args)
+		if len(parts) == 0 {
+			return nil
+		}
+		props := make(map[string]any)
+		firstVal, _ := env.evalExpr(parts[0], scope)
+		if len(parts) == 1 {
+			if mp := toStringAnyMap(firstVal); mp != nil {
+				props = mp
+			} else {
+				props["view"] = fmt.Sprint(firstVal)
+			}
+		} else {
+			if m, err := env.evalExpr(parts[1], scope); err == nil {
+				if mp := toStringAnyMap(m); mp != nil {
+					for k, v := range mp {
+						props[k] = v
+					}
+				}
+			}
+			props["view"] = fmt.Sprint(firstVal)
+		}
+		mounted, err := env.mountLiveComponent("live-query", props)
 		if err != nil {
 			return err
 		}

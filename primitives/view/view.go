@@ -322,6 +322,25 @@ func (e *Engine) defaultFuncs() template.FuncMap {
 			out, err := mounter(context.Background(), name, p)
 			return template.HTML(out), err
 		},
+		"liveQuery": func(viewOrTemplate string, props ...map[string]any) (template.HTML, error) {
+			e.mu.RLock()
+			mounter := e.liveMounter
+			e.mu.RUnlock()
+			if mounter == nil {
+				return "", errors.New("view: liveMounter is not configured on Engine")
+			}
+			p := make(map[string]any)
+			if len(props) > 0 && props[0] != nil {
+				for k, v := range props[0] {
+					p[k] = v
+				}
+			}
+			if strings.TrimSpace(viewOrTemplate) != "" {
+				p["view"] = viewOrTemplate
+			}
+			out, err := mounter(context.Background(), "live-query", p)
+			return template.HTML(out), err
+		},
 	}
 }
 
@@ -1949,6 +1968,15 @@ import { MorphCoordinator } from '#reactive/rendering';
           if (root && packet?.payload) {
             if (packet.payload.snapshot) root.setAttribute('raw-snapshot', packet.payload.snapshot);
             if (packet.payload.signature) root.setAttribute('raw-signature', packet.payload.signature);
+            if (packet.payload.liveQueryDelta) {
+              const lqd = packet.payload.liveQueryDelta;
+              if (lqd.table) root.setAttribute('data-rn-live-query', String(lqd.table));
+              if (lqd.revision != null) root.setAttribute('data-rn-query-revision', String(lqd.revision));
+              if (lqd.total != null) root.setAttribute('data-rn-query-total', String(lqd.total));
+              document.dispatchEvent(new CustomEvent('raw:live:query-delta', {
+                detail: { cid, component: root, queryName: packet.payload.queryName || 'items', delta: lqd }
+              }));
+            }
             root.removeAttribute('data-raw-loading');
             updateLoadingIndicators(root, root.getAttribute('data-raw-last-action') || '', false);
             syncEntangledAndCleanState(root, packet.payload.state);

@@ -1103,6 +1103,7 @@ func New(opts Options) (*App, error) {
 		Renderer: func(_ context.Context, viewOrSource string, data map[string]any) (string, error) {
 			return views.RenderBladeFragment(viewOrSource, data)
 		},
+		QueryAdapter: newStoreLiveQueryAdapter(db),
 	})
 	if err != nil {
 		_ = db.Close()

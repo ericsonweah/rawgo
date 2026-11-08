@@ -258,6 +258,135 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	})
 
+	// Wire Multiprotocol Reactive Blade Components (rawview + LiveQueryHub) onto WebSocket, TCP, and UDP on the shared unified port.
+	srv.WS().On("eloquent.blade.subscribe", func(c *rawunified.WSContext) error {
+		var req BladeComponentSubscribeRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		patch, err := app.ModelEventHub.SubscribeBladeComponentWS(c.Context(), c.Session(), c.Conn(), req)
+		if err != nil {
+			return c.ReplyError(400, "BLADE_SUBSCRIBE_FAILED", err.Error())
+		}
+		return c.Reply(200, patch)
+	})
+
+	srv.WS().On("eloquent.blade.action", func(c *rawunified.WSContext) error {
+		var req BladeComponentActionRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		peerID := ""
+		if c.Session() != nil {
+			peerID = c.Session().ID()
+		} else if c.Conn() != nil {
+			peerID = c.Conn().RemoteAddr()
+		}
+		patch, err := app.ModelEventHub.ActionBladeComponent(c.Context(), "ws:"+peerID, req)
+		if err != nil {
+			return c.ReplyError(400, "BLADE_ACTION_FAILED", err.Error())
+		}
+		return c.Reply(200, patch)
+	})
+
+	srv.WS().On("eloquent.blade.unsubscribe", func(c *rawunified.WSContext) error {
+		var req struct {
+			ComponentID string `json:"component_id"`
+		}
+		_ = c.Bind(&req)
+		peerID := ""
+		if c.Session() != nil {
+			peerID = c.Session().ID()
+		} else if c.Conn() != nil {
+			peerID = c.Conn().RemoteAddr()
+		}
+		app.ModelEventHub.UnsubscribeBladeComponent("ws:"+peerID, req.ComponentID)
+		return c.Reply(200, map[string]any{
+			"status":       "unsubscribed",
+			"component_id": req.ComponentID,
+		})
+	})
+
+	srv.TCP().Route("ELOQUENT.BLADE.SUBSCRIBE", func(c *rawunified.TCPContext) error {
+		var req BladeComponentSubscribeRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		patch, err := app.ModelEventHub.SubscribeBladeComponentTCP(c.Context(), c.Conn, req)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, patch)
+	})
+
+	srv.TCP().Route("ELOQUENT.BLADE.ACTION", func(c *rawunified.TCPContext) error {
+		var req BladeComponentActionRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		patch, err := app.ModelEventHub.ActionBladeComponent(c.Context(), fmt.Sprintf("tcp:%d", c.Conn.ID()), req)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, patch)
+	})
+
+	srv.TCP().Route("ELOQUENT.BLADE.UNSUBSCRIBE", func(c *rawunified.TCPContext) error {
+		var req struct {
+			ComponentID string `json:"component_id"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			_ = c.Bind(&req)
+		}
+		app.ModelEventHub.UnsubscribeBladeComponent(fmt.Sprintf("tcp:%d", c.Conn.ID()), req.ComponentID)
+		return c.ReplyJSON(200, map[string]any{
+			"status":       "unsubscribed",
+			"component_id": req.ComponentID,
+		})
+	})
+
+	srv.UDP().Route("ELOQUENT.BLADE.SUBSCRIBE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req BladeComponentSubscribeRequest
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		patch, err := app.ModelEventHub.SubscribeBladeComponentUDP(c.Context(), c.PacketConn, c.RemoteAddr, req)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, patch)
+	})
+
+	srv.UDP().Route("ELOQUENT.BLADE.ACTION", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req BladeComponentActionRequest
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		patch, err := app.ModelEventHub.ActionBladeComponent(c.Context(), "udp:"+c.RemoteAddr.String(), req)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		compactPatch, _, _ := compactBladePatchForUDP(patch)
+		return c.ReplyJSON(rawunified.UDPStatusOK, compactPatch)
+	})
+
+	srv.UDP().Route("ELOQUENT.BLADE.UNSUBSCRIBE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req struct {
+			ComponentID string `json:"component_id"`
+		}
+		if len(c.Payload) > 0 {
+			_ = c.BindJSON(&req)
+		}
+		app.ModelEventHub.UnsubscribeBladeComponent("udp:"+c.RemoteAddr.String(), req.ComponentID)
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"status":       "unsubscribed",
+			"component_id": req.ComponentID,
+		})
+	})
+
 	app.UnifiedServer = srv
 
 	app.Router.Get("/api/unified/metrics", func(w http.ResponseWriter, _ *http.Request) {

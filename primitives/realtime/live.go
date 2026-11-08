@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,6 +73,76 @@ type LiveBroadcaster interface {
 // validation errors to its Blade template (@error('field'), ariaInvalid('field')).
 type LiveErrorProvider interface {
 	ValidationErrors() map[string][]string
+}
+
+// LiveQueryFilter represents a serializable WHERE filter clause for a reactive LiveComponent query.
+type LiveQueryFilter struct {
+	Column string `json:"column"`
+	Op     string `json:"op"`
+	Value  any    `json:"value"`
+}
+
+// LiveQuerySpec describes a reactive data query bound to a LiveComponent.
+type LiveQuerySpec struct {
+	Name        string            `json:"name,omitempty"`
+	Table       string            `json:"table"`
+	Where       []LiveQueryFilter `json:"where,omitempty"`
+	OrderBy     string            `json:"order_by,omitempty"`
+	Limit       int               `json:"limit,omitempty"`
+	Offset      int               `json:"offset,omitempty"`
+	With        []string          `json:"with,omitempty"`
+	WithCount   []string          `json:"with_count,omitempty"`
+	WithTrashed bool              `json:"with_trashed,omitempty"`
+	OnlyTrashed bool              `json:"only_trashed,omitempty"`
+}
+
+// LiveQueryDelta represents an initial snapshot or incremental AfterCommit delta for a LiveQuerySpec.
+type LiveQueryDelta struct {
+	SubscriptionID string           `json:"subscription_id"`
+	Kind           string           `json:"kind"` // "snapshot" or "delta"
+	Table          string           `json:"table"`
+	Revision       uint64           `json:"revision"`
+	Added          []map[string]any `json:"added,omitempty"`
+	Updated        []map[string]any `json:"updated,omitempty"`
+	RemovedIDs     []any            `json:"removed_ids,omitempty"`
+	Items          []map[string]any `json:"items"`
+	Total          int              `json:"total"`
+}
+
+// LiveQueryProvider is implemented by any LiveComponent that binds one or more reactive queries
+// to its Blade template. When mounted or hydrated on a WebSocket session, LiveHub evaluates each
+// LiveQuerySpec, injects its results into the Blade view scope, and subscribes to real-time
+// incremental deltas so committed DB changes automatically re-render the Blade view and push a
+// LiveProtocol v2 "patch" envelope over WebSocket.
+type LiveQueryProvider interface {
+	LiveQueries() []LiveQuerySpec
+}
+
+// LiveQueryDeltaObserver is an optional hook called on a LiveComponent whenever an initial
+// snapshot or committed delta arrives for one of its LiveQueries().
+type LiveQueryDeltaObserver interface {
+	OnLiveQueryDelta(ctx context.Context, queryName string, delta LiveQueryDelta) error
+}
+
+// LiveQueryAdapter bridges a reactive persistence hub (such as store.LiveQueryHub) into LiveHub
+// without coupling primitives/realtime to primitives/store.
+type LiveQueryAdapter func(ctx context.Context, spec LiveQuerySpec, onDelta func(ctx context.Context, delta LiveQueryDelta)) (initial LiveQueryDelta, unsubscribe func(), err error)
+
+// LivePatchPacket represents a server-rendered Blade component HTML patch emitted upon initial
+// mount, client action, or reactive LiveQueryDelta.
+type LivePatchPacket struct {
+	ComponentID    string              `json:"component_id"`
+	Name           string              `json:"name"`
+	HTML           string              `json:"html"`
+	State          map[string]any      `json:"state"`
+	Snapshot       string              `json:"snapshot"`
+	Signature      string              `json:"signature"`
+	Generation     int                 `json:"generation"`
+	Sequence       uint64              `json:"sequence"`
+	Errors         map[string][]string `json:"errors,omitempty"`
+	Effects        *LiveEffects        `json:"effects,omitempty"`
+	QueryName      string              `json:"query_name,omitempty"`
+	LiveQueryDelta *LiveQueryDelta     `json:"live_query_delta,omitempty"`
 }
 
 // LiveValidationError represents field-level validation failures returned by a LiveComponent
@@ -349,6 +420,7 @@ type LiveOptions struct {
 	Secret          []byte
 	PreviousSecrets [][]byte
 	Renderer        TemplateRenderer
+	QueryAdapter    LiveQueryAdapter
 	Authorize       func(r *http.Request) error
 	AuthorizeRoom   func(r *http.Request, room string) error
 	CheckOrigin     func(r *http.Request) bool
@@ -357,24 +429,109 @@ type LiveOptions struct {
 }
 
 type mountedInstance struct {
-	mu         sync.Mutex
-	id         string
-	name       string
-	comp       LiveComponent
-	props      map[string]any
-	errors     map[string][]string
-	generation int
-	sequence   uint64
+	mu          sync.Mutex
+	id          string
+	name        string
+	comp        LiveComponent
+	props       map[string]any
+	errors      map[string][]string
+	generation  int
+	sequence    uint64
+	closed      bool
+	inAction    atomic.Bool
+	pendingMu   sync.Mutex
+	pendingData map[string]LiveQueryDelta
+	queryData   map[string]LiveQueryDelta
+	querySpecs  map[string]string
+	queryUnsubs map[string]func()
+	lastDelta   *LiveQueryDelta
+	lastQuery   string
+}
+
+func (inst *mountedInstance) recordPendingDelta(qName string, delta LiveQueryDelta) {
+	inst.pendingMu.Lock()
+	if inst.pendingData == nil {
+		inst.pendingData = make(map[string]LiveQueryDelta)
+	}
+	inst.pendingData[qName] = delta
+	inst.pendingMu.Unlock()
+}
+
+func (inst *mountedInstance) drainPendingDeltas(ctx context.Context) {
+	inst.pendingMu.Lock()
+	pending := inst.pendingData
+	inst.pendingData = nil
+	inst.pendingMu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+	if inst.queryData == nil {
+		inst.queryData = make(map[string]LiveQueryDelta)
+	}
+	for qName, delta := range pending {
+		inst.queryData[qName] = delta
+		dCopy := delta
+		inst.lastDelta = &dCopy
+		inst.lastQuery = qName
+		if obs, ok := inst.comp.(LiveQueryDeltaObserver); ok {
+			_ = obs.OnLiveQueryDelta(ctx, qName, delta)
+		}
+	}
+}
+
+func (inst *mountedInstance) closeQueriesLocked() {
+	inst.closed = true
+	for k, unsub := range inst.queryUnsubs {
+		if unsub != nil {
+			unsub()
+		}
+		delete(inst.queryUnsubs, k)
+	}
 }
 
 type liveSession struct {
 	id         uint64
 	conn       *WSConn
+	sendFn     func(LiveEnvelope) error
 	req        *http.Request
+	ctx        context.Context
+	cancel     context.CancelFunc
 	hub        *LiveHub
 	mu         sync.RWMutex
 	components map[string]*mountedInstance
 	rooms      map[string]bool
+}
+
+func (s *liveSession) sessionContext() context.Context {
+	if s != nil && s.ctx != nil {
+		return s.ctx
+	}
+	if s != nil && s.req != nil {
+		return s.req.Context()
+	}
+	return context.Background()
+}
+
+func (s *liveSession) closeAllInstances() {
+	if s == nil {
+		return
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.mu.Lock()
+	instances := make([]*mountedInstance, 0, len(s.components))
+	for _, inst := range s.components {
+		instances = append(instances, inst)
+	}
+	s.components = make(map[string]*mountedInstance)
+	s.mu.Unlock()
+
+	for _, inst := range instances {
+		inst.mu.Lock()
+		inst.closeQueriesLocked()
+		inst.mu.Unlock()
+	}
 }
 
 // LiveObserverFunc receives lifecycle and telemetry notifications from a LiveHub.
@@ -387,6 +544,7 @@ type LiveHub struct {
 	secret          []byte
 	previousSecrets [][]byte
 	renderer        TemplateRenderer
+	queryAdapter    LiveQueryAdapter
 	authorize       func(r *http.Request) error
 	authorizeRoom   func(r *http.Request, room string) error
 	maxAge          time.Duration
@@ -396,10 +554,11 @@ type LiveHub struct {
 	factories map[string]LiveComponentFactory
 	sessions  map[uint64]*liveSession
 
-	nextSessionID   atomic.Uint64
-	nextComponentID atomic.Uint64
-	actionsTotal    atomic.Int64
-	patchesTotal    atomic.Int64
+	nextSessionID     atomic.Uint64
+	nextComponentID   atomic.Uint64
+	actionsTotal      atomic.Int64
+	patchesTotal      atomic.Int64
+	queryPatchesTotal atomic.Int64
 }
 
 // SetObserver installs an optional observer hook invoked when live components mount or execute actions.
@@ -407,6 +566,14 @@ func (h *LiveHub) SetObserver(fn LiveObserverFunc) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.observer = fn
+}
+
+// SetQueryAdapter installs or replaces the LiveQueryAdapter used to evaluate and subscribe
+// to reactive LiveQuerySpec declarations on LiveComponents.
+func (h *LiveHub) SetQueryAdapter(adapter LiveQueryAdapter) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.queryAdapter = adapter
 }
 
 func (h *LiveHub) emitEvent(ctx context.Context, eventName string, meta map[string]any) {
@@ -423,10 +590,11 @@ func NewLiveHub(opts LiveOptions) (*LiveHub, error) {
 	if len(opts.Secret) < 16 {
 		return nil, errors.New("realtime/live: Secret must be at least 16 bytes")
 	}
-	return &LiveHub{
+	hub := &LiveHub{
 		secret:          append([]byte(nil), opts.Secret...),
 		previousSecrets: opts.PreviousSecrets,
 		renderer:        opts.Renderer,
+		queryAdapter:    opts.QueryAdapter,
 		authorize:       opts.Authorize,
 		authorizeRoom:   opts.AuthorizeRoom,
 		maxAge:          opts.MaxAge,
@@ -437,7 +605,14 @@ func NewLiveHub(opts LiveOptions) (*LiveHub, error) {
 		},
 		factories: make(map[string]LiveComponentFactory),
 		sessions:  make(map[uint64]*liveSession),
-	}, nil
+	}
+	declFactory := func() LiveComponent {
+		return &DeclarativeLiveQueryComponent{}
+	}
+	hub.factories["live-query"] = declFactory
+	hub.factories["query"] = declFactory
+	hub.factories["__rawgo_declarative_live_query__"] = declFactory
+	return hub, nil
 }
 
 // SetRenderer sets or updates the TemplateRenderer used by the LiveHub.
@@ -564,6 +739,7 @@ func (h *LiveHub) MountHTML(ctx context.Context, name string, props map[string]a
 		generation: 1,
 		sequence:   0,
 	}
+	h.evaluateInstanceQueriesOnce(ctx, inst)
 	htmlOut, _, _, _, err := h.renderInstance(ctx, inst)
 	if err == nil {
 		h.emitEvent(ctx, "live.mounted", map[string]any{
@@ -572,6 +748,61 @@ func (h *LiveHub) MountHTML(ctx context.Context, name string, props map[string]a
 		})
 	}
 	return htmlOut, err
+}
+
+func (h *LiveHub) getQueryAdapter() LiveQueryAdapter {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.queryAdapter
+}
+
+func resolveQueryName(spec LiveQuerySpec, idx int) string {
+	qName := strings.TrimSpace(spec.Name)
+	if qName != "" {
+		return qName
+	}
+	if idx == 0 {
+		return "items"
+	}
+	return fmt.Sprintf("items_%d", idx)
+}
+
+func (h *LiveHub) evaluateInstanceQueriesOnce(ctx context.Context, inst *mountedInstance) {
+	adapter := h.getQueryAdapter()
+	if adapter == nil || inst == nil || inst.comp == nil {
+		return
+	}
+	qp, ok := inst.comp.(LiveQueryProvider)
+	if !ok {
+		return
+	}
+	specs := qp.LiveQueries()
+	if len(specs) == 0 {
+		return
+	}
+	if inst.queryData == nil {
+		inst.queryData = make(map[string]LiveQueryDelta, len(specs))
+	}
+	for idx, spec := range specs {
+		if strings.TrimSpace(spec.Table) == "" {
+			continue
+		}
+		qName := resolveQueryName(spec, idx)
+		snap, unsub, err := adapter(ctx, spec, nil)
+		if unsub != nil {
+			unsub()
+		}
+		if err != nil {
+			continue
+		}
+		inst.queryData[qName] = snap
+		snapCopy := snap
+		inst.lastDelta = &snapCopy
+		inst.lastQuery = qName
+		if obs, ok := inst.comp.(LiveQueryDeltaObserver); ok {
+			_ = obs.OnLiveQueryDelta(ctx, qName, snap)
+		}
+	}
 }
 
 func (h *LiveHub) renderInstance(ctx context.Context, inst *mountedInstance) (fullHTML string, state map[string]any, rawSnap string, rawSig string, err error) {
@@ -591,6 +822,44 @@ func (h *LiveHub) renderInstance(ctx context.Context, inst *mountedInstance) (fu
 	}
 
 	viewData := buildComponentViewData(inst.comp, state, inst.errors, inst.id, inst.name)
+	var queryAttr string
+	if len(inst.queryData) > 0 {
+		var tables []string
+		var primaryDelta *LiveQueryDelta
+		for qName, d := range inst.queryData {
+			viewData[qName] = d.Items
+			viewData[qName+"_total"] = d.Total
+			viewData[qName+"_revision"] = d.Revision
+			viewData[qName+"_delta"] = d
+			if d.Table != "" {
+				tables = append(tables, d.Table)
+			}
+			if primaryDelta == nil || qName == "items" || qName == inst.lastQuery {
+				dCopy := d
+				primaryDelta = &dCopy
+			}
+		}
+		sort.Strings(tables)
+		if primaryDelta != nil {
+			if _, exists := viewData["items"]; !exists {
+				viewData["items"] = primaryDelta.Items
+			}
+			if _, exists := viewData["Items"]; !exists {
+				viewData["Items"] = primaryDelta.Items
+			}
+			viewData["total"] = primaryDelta.Total
+			viewData["Total"] = primaryDelta.Total
+			viewData["revision"] = primaryDelta.Revision
+			viewData["Revision"] = primaryDelta.Revision
+			viewData["liveQueryDelta"] = *primaryDelta
+			queryAttr = fmt.Sprintf(
+				` data-rn-live-query="%s" data-rn-query-revision="%d" data-rn-query-total="%d"`,
+				html.EscapeString(strings.Join(tables, ",")),
+				primaryDelta.Revision,
+				primaryDelta.Total,
+			)
+		}
+	}
 	h.mu.RLock()
 	renderer := h.renderer
 	h.mu.RUnlock()
@@ -614,7 +883,7 @@ func (h *LiveHub) renderInstance(ctx context.Context, inst *mountedInstance) (fu
 	}
 
 	fullHTML = fmt.Sprintf(
-		`<div id="%s" data-rn-component-id="%s" data-rn-cid="%s" raw-live="%s" raw-name="%s" raw-snapshot="%s" raw-signature="%s" data-rn-generation="%d" data-rn-sequence="%d"%s>%s</div>`,
+		`<div id="%s" data-rn-component-id="%s" data-rn-cid="%s" raw-live="%s" raw-name="%s" raw-snapshot="%s" raw-signature="%s" data-rn-generation="%d" data-rn-sequence="%d"%s%s>%s</div>`,
 		html.EscapeString(inst.id),
 		html.EscapeString(inst.id),
 		html.EscapeString(inst.id),
@@ -625,6 +894,7 @@ func (h *LiveHub) renderInstance(ctx context.Context, inst *mountedInstance) (fu
 		inst.generation,
 		inst.sequence,
 		roomsAttr,
+		queryAttr,
 		innerHTML,
 	)
 	return fullHTML, state, rawSnap, rawSig, nil
@@ -645,10 +915,13 @@ func (h *LiveHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
+	sessCtx, sessCancel := context.WithCancel(r.Context())
 	sess := &liveSession{
 		id:         h.nextSessionID.Add(1),
 		conn:       conn,
 		req:        r,
+		ctx:        sessCtx,
+		cancel:     sessCancel,
 		hub:        h,
 		components: make(map[string]*mountedInstance),
 		rooms:      make(map[string]bool),
@@ -658,6 +931,7 @@ func (h *LiveHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.sessions[sess.id] = sess
 	h.mu.Unlock()
 	defer func() {
+		sess.closeAllInstances()
 		h.mu.Lock()
 		delete(h.sessions, sess.id)
 		h.mu.Unlock()
@@ -686,7 +960,7 @@ func (h *LiveHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		sess.handleEnvelope(r.Context(), env)
+		sess.handleEnvelope(sessCtx, env)
 	}
 }
 
@@ -699,6 +973,12 @@ func (s *liveSession) sendEnvelope(env LiveEnvelope) error {
 	}
 	if env.Timestamp == 0 {
 		env.Timestamp = time.Now().UTC().UnixMilli()
+	}
+	if s.sendFn != nil {
+		return s.sendFn(env)
+	}
+	if s.conn == nil {
+		return ErrWebSocketClosed
 	}
 	return s.conn.WriteJSON(env)
 }
@@ -754,7 +1034,7 @@ func (s *liveSession) handleEnvelope(ctx context.Context, env LiveEnvelope) {
 			})
 		}
 
-	case "recovery_sync":
+	case "recovery_sync", "mount":
 		s.handleRecoverySync(ctx, env)
 
 	case "action":
@@ -790,14 +1070,172 @@ func (s *liveSession) handleRecoverySync(ctx context.Context, env LiveEnvelope) 
 				_, _ = s.resolveOrHydrateInstance(compID, snapStr, sigStr, nil)
 			}
 		}
+	} else if comps, ok := payloadMap["components"].([]any); ok {
+		for _, rawEntry := range comps {
+			entryMap, ok := rawEntry.(map[string]any)
+			if !ok {
+				continue
+			}
+			compID, _ := entryMap["componentId"].(string)
+			if compID == "" {
+				compID, _ = entryMap["id"].(string)
+			}
+			snapStr, _ := entryMap["snapshot"].(string)
+			sigStr, _ := entryMap["signature"].(string)
+			if snapStr != "" && sigStr != "" {
+				_, _ = s.resolveOrHydrateInstance(compID, snapStr, sigStr, nil)
+			}
+		}
+	} else if payloadMap != nil {
+		snapStr, _ := payloadMap["snapshot"].(string)
+		sigStr, _ := payloadMap["signature"].(string)
+		if snapStr != "" && sigStr != "" {
+			_, _ = s.resolveOrHydrateInstance(env.ComponentID, snapStr, sigStr, env.Generation)
+		}
 	}
-	if env.AckID != "" {
+	ackID := env.AckID
+	if ackID == "" {
+		ackID = env.ID
+	}
+	if ackID != "" {
 		_ = s.sendEnvelope(LiveEnvelope{
 			Type:    "ack",
-			AckID:   env.AckID,
+			AckID:   ackID,
 			Payload: map[string]any{"recovered": true},
 		})
 	}
+}
+
+func (s *liveSession) syncInstanceQueriesLocked(ctx context.Context, inst *mountedInstance) {
+	if s == nil || s.hub == nil || inst == nil || inst.comp == nil || inst.closed {
+		return
+	}
+	adapter := s.hub.getQueryAdapter()
+	if adapter == nil {
+		return
+	}
+	qp, ok := inst.comp.(LiveQueryProvider)
+	if !ok {
+		return
+	}
+	specs := qp.LiveQueries()
+	if inst.queryData == nil {
+		inst.queryData = make(map[string]LiveQueryDelta)
+	}
+	if inst.querySpecs == nil {
+		inst.querySpecs = make(map[string]string)
+	}
+	if inst.queryUnsubs == nil {
+		inst.queryUnsubs = make(map[string]func())
+	}
+
+	seen := make(map[string]bool, len(specs))
+	for idx, spec := range specs {
+		if strings.TrimSpace(spec.Table) == "" {
+			continue
+		}
+		qName := resolveQueryName(spec, idx)
+		seen[qName] = true
+		specBytes, _ := json.Marshal(spec)
+		specKey := string(specBytes)
+		if inst.querySpecs[qName] == specKey && inst.queryUnsubs[qName] != nil {
+			continue
+		}
+		if oldUnsub := inst.queryUnsubs[qName]; oldUnsub != nil {
+			oldUnsub()
+			delete(inst.queryUnsubs, qName)
+		}
+		queryNameCopy := qName
+		snap, unsub, err := adapter(s.sessionContext(), spec, func(evCtx context.Context, delta LiveQueryDelta) {
+			s.handleInstanceQueryDelta(evCtx, inst, queryNameCopy, delta)
+		})
+		if err != nil {
+			continue
+		}
+		inst.queryData[qName] = snap
+		inst.querySpecs[qName] = specKey
+		inst.queryUnsubs[qName] = unsub
+		snapCopy := snap
+		inst.lastDelta = &snapCopy
+		inst.lastQuery = qName
+		if obs, ok := inst.comp.(LiveQueryDeltaObserver); ok {
+			_ = obs.OnLiveQueryDelta(ctx, qName, snap)
+		}
+	}
+
+	for oldName, oldUnsub := range inst.queryUnsubs {
+		if !seen[oldName] {
+			if oldUnsub != nil {
+				oldUnsub()
+			}
+			delete(inst.queryUnsubs, oldName)
+			delete(inst.querySpecs, oldName)
+			delete(inst.queryData, oldName)
+		}
+	}
+}
+
+func (s *liveSession) handleInstanceQueryDelta(ctx context.Context, inst *mountedInstance, qName string, delta LiveQueryDelta) {
+	if s == nil || s.hub == nil || inst == nil {
+		return
+	}
+	if inst.inAction.Load() {
+		inst.recordPendingDelta(qName, delta)
+		return
+	}
+
+	inst.mu.Lock()
+	if inst.closed {
+		inst.mu.Unlock()
+		return
+	}
+	if inst.queryData == nil {
+		inst.queryData = make(map[string]LiveQueryDelta)
+	}
+	inst.queryData[qName] = delta
+	deltaCopy := delta
+	inst.lastDelta = &deltaCopy
+	inst.lastQuery = qName
+	if obs, ok := inst.comp.(LiveQueryDeltaObserver); ok {
+		_ = obs.OnLiveQueryDelta(ctx, qName, delta)
+	}
+	inst.sequence++
+	seq := inst.sequence
+	gen := inst.generation
+	fullHTML, newState, newSnap, newSig, err := s.hub.renderInstance(ctx, inst)
+	inst.mu.Unlock()
+	if err != nil {
+		return
+	}
+
+	s.hub.patchesTotal.Add(1)
+	s.hub.queryPatchesTotal.Add(1)
+	_ = s.sendEnvelope(LiveEnvelope{
+		Type:        "patch",
+		ComponentID: inst.id,
+		Generation:  &gen,
+		Sequence:    &seq,
+		Payload: map[string]any{
+			"componentId":    inst.id,
+			"name":           inst.name,
+			"html":           fullHTML,
+			"state":          newState,
+			"snapshot":       newSnap,
+			"signature":      newSig,
+			"generation":     gen,
+			"sequence":       seq,
+			"queryName":      qName,
+			"liveQueryDelta": delta,
+		},
+	})
+	s.hub.emitEvent(ctx, "live.query_patch", map[string]any{
+		"component_id":   inst.id,
+		"component_name": inst.name,
+		"query_name":     qName,
+		"table":          delta.Table,
+		"revision":       delta.Revision,
+		"sequence":       seq,
+	})
 }
 
 func (s *liveSession) resolveOrHydrateInstance(compID, rawSnap, rawSig string, clientGen *int) (*mountedInstance, error) {
@@ -821,9 +1259,12 @@ func (s *liveSession) resolveOrHydrateInstance(compID, rawSnap, rawSig string, c
 	s.mu.RUnlock()
 
 	if exists {
+		inst.mu.Lock()
 		if clientGen != nil && *clientGen > inst.generation {
 			inst.generation = *clientGen
 		}
+		s.syncInstanceQueriesLocked(s.sessionContext(), inst)
+		inst.mu.Unlock()
 		return inst, nil
 	}
 
@@ -874,6 +1315,10 @@ func (s *liveSession) resolveOrHydrateInstance(compID, rawSnap, rawSig string, c
 		}
 	}
 	s.mu.Unlock()
+
+	inst.mu.Lock()
+	s.syncInstanceQueriesLocked(s.sessionContext(), inst)
+	inst.mu.Unlock()
 	return inst, nil
 }
 
@@ -933,6 +1378,7 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 		inst.errors = nil
 	}
 
+	inst.inAction.Store(true)
 	// Apply any client model updates sent alongside the action (e.g. form fields or raw:model)
 	if models, ok := payloadMap["models"].(map[string]any); ok && len(models) > 0 {
 		for field, val := range models {
@@ -953,6 +1399,8 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 	if actionErr == nil {
 		actionResult, actionErr = invokeComponentAction(actionCtx, inst.comp, actionName, params)
 	}
+	inst.inAction.Store(false)
+	inst.drainPendingDeltas(actionCtx)
 
 	// Check if actionErr is a field-level LiveValidationError (which re-renders with @error instead of failing the socket)
 	var valErr *LiveValidationError
@@ -965,6 +1413,9 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 		s.sendActionError(env, renderID, "LIVE_ACTION_FAILED", 400, actionErr.Error())
 		return
 	}
+
+	// Re-sync reactive LiveQuerySpec subscriptions if action mutated filter/sort/pagination state
+	s.syncInstanceQueriesLocked(actionCtx, inst)
 
 	// Collect any field errors recorded via LiveErrorBag or AddLiveError(ctx, ...)
 	if ep, ok := inst.comp.(LiveErrorProvider); ok {
@@ -983,6 +1434,13 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 	gen := inst.generation
 
 	fullHTML, newState, newSnap, newSig, renderErr := s.hub.renderInstance(actionCtx, inst)
+	var latestDelta *LiveQueryDelta
+	var latestQueryName string
+	if inst.lastDelta != nil {
+		dCopy := *inst.lastDelta
+		latestDelta = &dCopy
+		latestQueryName = inst.lastQuery
+	}
 	compName := inst.name
 	currentErrors := copyErrorsMap(inst.errors)
 	shouldBroadcast := false
@@ -1025,6 +1483,11 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 		"renderId":    renderID,
 		"generation":  gen,
 		"sequence":    seq,
+	}
+	if latestDelta != nil {
+		ackPayload["liveQueryDelta"] = *latestDelta
+		patchPayload["liveQueryDelta"] = *latestDelta
+		patchPayload["queryName"] = latestQueryName
 	}
 	if len(currentErrors) > 0 {
 		ackPayload["errors"] = currentErrors
@@ -1227,17 +1690,21 @@ func (h *LiveHub) Shutdown(ctx context.Context) error {
 	h.mu.Unlock()
 
 	for _, sess := range sessions {
-		_ = sess.conn.WriteClose(1001, "server shutting down")
-		_ = sess.conn.Close()
+		sess.closeAllInstances()
+		if sess.conn != nil {
+			_ = sess.conn.WriteClose(1001, "server shutting down")
+			_ = sess.conn.Close()
+		}
 	}
 	return ctx.Err()
 }
 
 // LiveStats reports active WebSocket sessions, processed actions, and emitted DOM patches.
 type LiveStats struct {
-	ActiveSessions int   `json:"active_sessions"`
-	ActionsTotal   int64 `json:"actions_total"`
-	PatchesTotal   int64 `json:"patches_total"`
+	ActiveSessions    int   `json:"active_sessions"`
+	ActionsTotal      int64 `json:"actions_total"`
+	PatchesTotal      int64 `json:"patches_total"`
+	QueryPatchesTotal int64 `json:"query_patches_total"`
 }
 
 // Stats returns a snapshot of LiveHub counters.
@@ -1246,9 +1713,10 @@ func (h *LiveHub) Stats() LiveStats {
 	active := len(h.sessions)
 	h.mu.RUnlock()
 	return LiveStats{
-		ActiveSessions: active,
-		ActionsTotal:   h.actionsTotal.Load(),
-		PatchesTotal:   h.patchesTotal.Load(),
+		ActiveSessions:    active,
+		ActionsTotal:      h.actionsTotal.Load(),
+		PatchesTotal:      h.patchesTotal.Load(),
+		QueryPatchesTotal: h.queryPatchesTotal.Load(),
 	}
 }
 
@@ -1315,6 +1783,8 @@ func invokeComponentAction(ctx context.Context, comp LiveComponent, action strin
 		"Updated":              true,
 		"HandleAction":         true,
 		"Rooms":                true,
+		"LiveQueries":          true,
+		"OnLiveQueryDelta":     true,
 		"BroadcastAfterAction": true,
 		"ValidationErrors":     true,
 		"AddError":             true,
@@ -1413,6 +1883,9 @@ func setComponentField(ctx context.Context, comp LiveComponent, fieldName string
 		}
 		jsonName := fieldJSONName(sf)
 		if sf.Name == fieldName || jsonName == fieldName || strings.EqualFold(sf.Name, fieldName) {
+			if isLiveReadonlyField(sf) {
+				return fmt.Errorf("%w: field %q is readonly", ErrForbiddenLiveAction, fieldName)
+			}
 			fv := rv.Field(i)
 			if !fv.CanSet() {
 				continue
@@ -1447,6 +1920,9 @@ func toggleComponentField(ctx context.Context, comp LiveComponent, fieldName str
 		}
 		jsonName := fieldJSONName(sf)
 		if sf.Name == fieldName || jsonName == fieldName || strings.EqualFold(sf.Name, fieldName) {
+			if isLiveReadonlyField(sf) {
+				return false, fmt.Errorf("%w: field %q is readonly", ErrForbiddenLiveAction, fieldName)
+			}
 			fv := rv.Field(i)
 			next := !fv.Bool()
 			fv.SetBool(next)
@@ -1652,10 +2128,23 @@ func copyErrorsMap(src map[string][]string) map[string][]string {
 	return out
 }
 
+func isLiveReadonlyField(sf reflect.StructField) bool {
+	tag := sf.Tag.Get("live")
+	if tag == "" || tag == "-" {
+		return false
+	}
+	for _, p := range strings.Split(tag, ",") {
+		if strings.TrimSpace(p) == "readonly" {
+			return true
+		}
+	}
+	return false
+}
+
 func fieldJSONName(sf reflect.StructField) string {
 	if tag := sf.Tag.Get("live"); tag != "" && tag != "-" {
 		parts := strings.Split(tag, ",")
-		if parts[0] != "" {
+		if parts[0] != "" && parts[0] != "readonly" {
 			return parts[0]
 		}
 	}
@@ -1669,6 +2158,620 @@ func fieldJSONName(sf reflect.StructField) string {
 		return sf.Name
 	}
 	return strings.ToLower(sf.Name[:1]) + sf.Name[1:]
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Declarative Reactive Blade Component & Programmatic Component Subscriptions
+// ─────────────────────────────────────────────────────────────────────────────
+
+// DeclarativeLiveQueryComponent is the built-in LiveComponent backing @liveQuery(...)
+// and <x-live-query ... /> / <x-live:query ... /> in Blade templates.
+type DeclarativeLiveQueryComponent struct {
+	LiveComponentBase `json:"-" live:"-"`
+	Template          string            `json:"template" live:"readonly"`
+	Table             string            `json:"table" live:"readonly"`
+	As                string            `json:"as" live:"readonly"`
+	Where             []LiveQueryFilter `json:"where,omitempty" live:"readonly"`
+	Filters           map[string]any    `json:"filters,omitempty"`
+	OrderBy           string            `json:"order_by,omitempty"`
+	Limit             int               `json:"limit,omitempty"`
+	Offset            int               `json:"offset,omitempty"`
+	With              []string          `json:"with,omitempty" live:"readonly"`
+	WithCount         []string          `json:"with_count,omitempty" live:"readonly"`
+	WithTrashed       bool              `json:"with_trashed,omitempty"`
+	OnlyTrashed       bool              `json:"only_trashed,omitempty"`
+}
+
+var reservedDeclarativeQueryProps = map[string]bool{
+	"id":                       true,
+	"name":                     true,
+	"view":                     true,
+	"template":                 true,
+	"table":                    true,
+	"as":                       true,
+	"where":                    true,
+	"filters":                  true,
+	"order_by":                 true,
+	"order-by":                 true,
+	"orderBy":                  true,
+	"limit":                    true,
+	"offset":                   true,
+	"with":                     true,
+	"with_count":               true,
+	"with-count":               true,
+	"withCount":                true,
+	"with_trashed":             true,
+	"with-trashed":             true,
+	"only_trashed":             true,
+	"only-trashed":             true,
+	"class":                    true,
+	"style":                    true,
+	"slot":                     true,
+	"attributes":               true,
+	"__declarative_live_query": true,
+}
+
+func (c *DeclarativeLiveQueryComponent) View() string {
+	return c.Template
+}
+
+func (c *DeclarativeLiveQueryComponent) Mount(_ context.Context, props map[string]any) error {
+	if len(props) == 0 {
+		if c.As == "" {
+			c.As = "items"
+		}
+		return nil
+	}
+	if v := firstNonEmptyString(props, "view", "template"); v != "" {
+		c.Template = v
+	}
+	if t := firstNonEmptyString(props, "table"); t != "" {
+		c.Table = t
+	}
+	if a := firstNonEmptyString(props, "as"); a != "" {
+		c.As = a
+	}
+	if c.As == "" {
+		c.As = "items"
+	}
+	if ob := firstNonEmptyString(props, "order_by", "order-by", "orderBy"); ob != "" {
+		c.OrderBy = ob
+	}
+	if lim, ok := props["limit"]; ok {
+		if rv, err := coerceValue(lim, reflect.TypeOf(int(0))); err == nil {
+			c.Limit = int(rv.Int())
+		}
+	}
+	if off, ok := props["offset"]; ok {
+		if rv, err := coerceValue(off, reflect.TypeOf(int(0))); err == nil {
+			c.Offset = int(rv.Int())
+		}
+	}
+	if w, ok := props["with"]; ok {
+		c.With = coerceStringSlice(w)
+	}
+	for _, k := range []string{"with_count", "with-count", "withCount"} {
+		if wc, ok := props[k]; ok {
+			c.WithCount = coerceStringSlice(wc)
+			break
+		}
+	}
+	for _, k := range []string{"with_trashed", "with-trashed"} {
+		if wt, ok := props[k]; ok {
+			if rv, err := coerceValue(wt, reflect.TypeOf(false)); err == nil {
+				c.WithTrashed = rv.Bool()
+			}
+			break
+		}
+	}
+	for _, k := range []string{"only_trashed", "only-trashed"} {
+		if ot, ok := props[k]; ok {
+			if rv, err := coerceValue(ot, reflect.TypeOf(false)); err == nil {
+				c.OnlyTrashed = rv.Bool()
+			}
+			break
+		}
+	}
+	if rawWhere, ok := props["where"]; ok && rawWhere != nil {
+		c.Where = coerceLiveQueryFilters(rawWhere)
+	}
+	if c.Filters == nil {
+		c.Filters = make(map[string]any)
+	}
+	if rawFilters, ok := props["filters"].(map[string]any); ok {
+		for k, v := range rawFilters {
+			c.Filters[k] = v
+		}
+	}
+	for k, v := range props {
+		if reservedDeclarativeQueryProps[k] || strings.HasPrefix(k, "__") {
+			continue
+		}
+		col := strings.TrimPrefix(k, "filter:")
+		col = strings.TrimPrefix(col, "filter-")
+		if col != "" && v != nil {
+			c.Filters[col] = v
+		}
+	}
+	return nil
+}
+
+// SetFilter sets or removes a dynamic equality WHERE filter on column.
+func (c *DeclarativeLiveQueryComponent) SetFilter(column string, value any) {
+	column = strings.TrimSpace(column)
+	if column == "" {
+		return
+	}
+	if c.Filters == nil {
+		c.Filters = make(map[string]any)
+	}
+	if value == nil || strings.TrimSpace(fmt.Sprint(value)) == "" {
+		delete(c.Filters, column)
+		return
+	}
+	c.Filters[column] = value
+}
+
+// ClearFilter removes a single column filter.
+func (c *DeclarativeLiveQueryComponent) ClearFilter(column string) {
+	if c.Filters != nil {
+		delete(c.Filters, strings.TrimSpace(column))
+	}
+}
+
+// ClearFilters clears all dynamic column filters.
+func (c *DeclarativeLiveQueryComponent) ClearFilters() {
+	c.Filters = make(map[string]any)
+}
+
+// SetOrderBy updates the ORDER BY clause of the reactive query.
+func (c *DeclarativeLiveQueryComponent) SetOrderBy(orderBy string) {
+	c.OrderBy = strings.TrimSpace(orderBy)
+}
+
+// SetPage updates the LIMIT and OFFSET clauses of the reactive query.
+func (c *DeclarativeLiveQueryComponent) SetPage(limit, offset int) {
+	c.Limit = limit
+	c.Offset = offset
+}
+
+// ToggleTrashed toggles WithTrashed on the reactive query.
+func (c *DeclarativeLiveQueryComponent) ToggleTrashed() {
+	c.WithTrashed = !c.WithTrashed
+}
+
+// LiveQueries returns the active LiveQuerySpec for this declarative component.
+func (c *DeclarativeLiveQueryComponent) LiveQueries() []LiveQuerySpec {
+	if strings.TrimSpace(c.Table) == "" {
+		return nil
+	}
+	overridden := make(map[string]bool, len(c.Filters))
+	for k, v := range c.Filters {
+		if v != nil && strings.TrimSpace(fmt.Sprint(v)) != "" {
+			overridden[k] = true
+		}
+	}
+	where := make([]LiveQueryFilter, 0, len(c.Where)+len(c.Filters))
+	for _, w := range c.Where {
+		if overridden[w.Column] && (w.Op == "" || w.Op == "=") {
+			continue
+		}
+		where = append(where, w)
+	}
+	if len(c.Filters) > 0 {
+		keys := make([]string, 0, len(c.Filters))
+		for k := range c.Filters {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := c.Filters[k]
+			if v == nil || strings.TrimSpace(fmt.Sprint(v)) == "" {
+				continue
+			}
+			where = append(where, LiveQueryFilter{
+				Column: k,
+				Op:     "=",
+				Value:  v,
+			})
+		}
+	}
+	qName := strings.TrimSpace(c.As)
+	if qName == "" {
+		qName = "items"
+	}
+	return []LiveQuerySpec{{
+		Name:        qName,
+		Table:       c.Table,
+		Where:       where,
+		OrderBy:     c.OrderBy,
+		Limit:       c.Limit,
+		Offset:      c.Offset,
+		With:        c.With,
+		WithCount:   c.WithCount,
+		WithTrashed: c.WithTrashed,
+		OnlyTrashed: c.OnlyTrashed,
+	}}
+}
+
+func firstNonEmptyString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func coerceStringSlice(v any) []string {
+	if v == nil {
+		return nil
+	}
+	switch s := v.(type) {
+	case []string:
+		out := make([]string, 0, len(s))
+		for _, item := range s {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(s))
+		for _, item := range s {
+			if trimmed := strings.TrimSpace(fmt.Sprint(item)); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	case string:
+		var out []string
+		for _, part := range strings.Split(s, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func coerceLiveQueryFilters(raw any) []LiveQueryFilter {
+	switch v := raw.(type) {
+	case []LiveQueryFilter:
+		return append([]LiveQueryFilter(nil), v...)
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make([]LiveQueryFilter, 0, len(keys))
+		for _, k := range keys {
+			out = append(out, LiveQueryFilter{Column: k, Op: "=", Value: v[k]})
+		}
+		return out
+	case []map[string]any:
+		out := make([]LiveQueryFilter, 0, len(v))
+		for _, m := range v {
+			col := firstNonEmptyString(m, "column", "Column")
+			op := firstNonEmptyString(m, "op", "Op")
+			if op == "" {
+				op = "="
+			}
+			val, ok := m["value"]
+			if !ok {
+				val = m["Value"]
+			}
+			if col != "" {
+				out = append(out, LiveQueryFilter{Column: col, Op: op, Value: val})
+			}
+		}
+		return out
+	case []any:
+		var out []LiveQueryFilter
+		for _, elem := range v {
+			if m, ok := elem.(map[string]any); ok {
+				col := firstNonEmptyString(m, "column", "Column")
+				op := firstNonEmptyString(m, "op", "Op")
+				if op == "" {
+					op = "="
+				}
+				val, ok := m["value"]
+				if !ok {
+					val = m["Value"]
+				}
+				if col != "" {
+					out = append(out, LiveQueryFilter{Column: col, Op: op, Value: val})
+				}
+			}
+		}
+		return out
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out []LiveQueryFilter
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// LiveComponentSubscription represents an active, server-rendered Reactive Blade Component
+// subscription that emits real-time HTML + state patches whenever a bound LiveQuerySpec
+// delta arrives or an interactive action is executed.
+type LiveComponentSubscription struct {
+	sess   *liveSession
+	compID string
+}
+
+// ComponentID returns the mounted component instance ID.
+func (s *LiveComponentSubscription) ComponentID() string {
+	if s == nil {
+		return ""
+	}
+	return s.compID
+}
+
+// Close unsubscribes all reactive query watchers and removes the virtual session from LiveHub.
+func (s *LiveComponentSubscription) Close() {
+	if s == nil || s.sess == nil {
+		return
+	}
+	s.sess.closeAllInstances()
+	if s.sess.hub != nil {
+		s.sess.hub.mu.Lock()
+		delete(s.sess.hub.sessions, s.sess.id)
+		s.sess.hub.mu.Unlock()
+	}
+}
+
+// Action executes a Livewire-style action (such as $set, $toggle, SetFilter, or a custom method)
+// on the subscribed component, dynamically updating any changed LiveQuerySpec subscriptions and
+// returning the newly rendered LivePatchPacket.
+func (s *LiveComponentSubscription) Action(ctx context.Context, action string, params []any, models map[string]any) (LivePatchPacket, any, error) {
+	if s == nil || s.sess == nil || s.sess.hub == nil {
+		return LivePatchPacket{}, nil, errors.New("realtime/live: subscription is closed")
+	}
+	s.sess.mu.RLock()
+	inst, ok := s.sess.components[s.compID]
+	s.sess.mu.RUnlock()
+	if !ok || inst == nil {
+		return LivePatchPacket{}, nil, errors.New("realtime/live: component instance not found")
+	}
+
+	s.sess.hub.actionsTotal.Add(1)
+	inst.mu.Lock()
+	if inst.closed {
+		inst.mu.Unlock()
+		return LivePatchPacket{}, nil, errors.New("realtime/live: component instance is closed")
+	}
+
+	actionCtx, actionScope := withLiveActionScope(ctx, s.sess, inst.id)
+	if clearer, ok := inst.comp.(interface{ ClearErrors() }); ok && action != "$set" && action != "set" {
+		clearer.ClearErrors()
+		inst.errors = nil
+	} else {
+		inst.errors = nil
+	}
+
+	inst.inAction.Store(true)
+	var actionErr error
+	var actionResult any
+	for field, val := range models {
+		if err := setComponentField(actionCtx, inst.comp, field, val); err != nil {
+			actionErr = err
+			break
+		}
+	}
+	if actionErr == nil {
+		actionResult, actionErr = invokeComponentAction(actionCtx, inst.comp, action, params)
+	}
+	inst.inAction.Store(false)
+	inst.drainPendingDeltas(actionCtx)
+
+	var valErr *LiveValidationError
+	if actionErr != nil && errors.As(actionErr, &valErr) {
+		mergeValidationErrors(&inst.errors, valErr.Fields)
+		actionErr = nil
+	}
+	if actionErr != nil {
+		inst.mu.Unlock()
+		return LivePatchPacket{}, nil, actionErr
+	}
+
+	s.sess.syncInstanceQueriesLocked(actionCtx, inst)
+
+	if ep, ok := inst.comp.(LiveErrorProvider); ok {
+		mergeValidationErrors(&inst.errors, ep.ValidationErrors())
+	}
+	actionScope.mu.Lock()
+	mergeValidationErrors(&inst.errors, actionScope.errors)
+	effects := actionScope.effects
+	actionScope.mu.Unlock()
+
+	inst.sequence++
+	seq := inst.sequence
+	gen := inst.generation
+	fullHTML, newState, newSnap, newSig, renderErr := s.sess.hub.renderInstance(actionCtx, inst)
+	var latestDelta *LiveQueryDelta
+	var latestQueryName string
+	if inst.lastDelta != nil {
+		dCopy := *inst.lastDelta
+		latestDelta = &dCopy
+		latestQueryName = inst.lastQuery
+	}
+	currentErrors := copyErrorsMap(inst.errors)
+	inst.mu.Unlock()
+	if renderErr != nil {
+		return LivePatchPacket{}, nil, renderErr
+	}
+
+	var effectsPtr *LiveEffects
+	if len(effects.Dispatches) > 0 || effects.Redirect != nil {
+		effectsPtr = &effects
+	}
+	pkt := LivePatchPacket{
+		ComponentID:    inst.id,
+		Name:           inst.name,
+		HTML:           fullHTML,
+		State:          newState,
+		Snapshot:       newSnap,
+		Signature:      newSig,
+		Generation:     gen,
+		Sequence:       seq,
+		Errors:         currentErrors,
+		Effects:        effectsPtr,
+		QueryName:      latestQueryName,
+		LiveQueryDelta: latestDelta,
+	}
+	s.sess.hub.patchesTotal.Add(1)
+	return pkt, actionResult, nil
+}
+
+// SubscribeComponent mounts a registered LiveComponent (or "live-query" declarative component),
+// evaluates its initial Blade HTML + LiveQuerySpec snapshot, and subscribes to real-time patches
+// whenever a bound LiveQuerySpec emits a committed delta.
+func (h *LiveHub) SubscribeComponent(ctx context.Context, name string, props map[string]any, onPatch func(ctx context.Context, patch LivePatchPacket)) (LivePatchPacket, *LiveComponentSubscription, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "live-query"
+	}
+	h.mu.RLock()
+	factory, ok := h.factories[name]
+	h.mu.RUnlock()
+	if !ok {
+		return LivePatchPacket{}, nil, fmt.Errorf("%w: %q", ErrUnknownLiveComponent, name)
+	}
+
+	comp := factory()
+	if props == nil {
+		props = make(map[string]any)
+	}
+	_ = applyStateMapToComponent(comp, props)
+	if mounter, ok := comp.(LiveMounter); ok {
+		if err := mounter.Mount(ctx, props); err != nil {
+			return LivePatchPacket{}, nil, err
+		}
+	}
+
+	compID := ""
+	if rawID, ok := props["id"].(string); ok && strings.TrimSpace(rawID) != "" {
+		compID = strings.TrimSpace(rawID)
+	} else {
+		seq := h.nextComponentID.Add(1)
+		compID = fmt.Sprintf("live-%s-%d", sanitizeLiveID(name), seq)
+	}
+
+	inst := &mountedInstance{
+		id:         compID,
+		name:       name,
+		comp:       comp,
+		props:      props,
+		generation: 1,
+		sequence:   1,
+	}
+
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	sessCtx, sessCancel := context.WithCancel(baseCtx)
+	sess := &liveSession{
+		id:         h.nextSessionID.Add(1),
+		ctx:        sessCtx,
+		cancel:     sessCancel,
+		hub:        h,
+		components: map[string]*mountedInstance{compID: inst},
+		rooms:      make(map[string]bool),
+	}
+	sess.sendFn = func(env LiveEnvelope) error {
+		if env.Type != "patch" || onPatch == nil {
+			return nil
+		}
+		pm, ok := env.Payload.(map[string]any)
+		if !ok {
+			return nil
+		}
+		pkt := LivePatchPacket{
+			ComponentID: env.ComponentID,
+		}
+		if v, ok := pm["name"].(string); ok {
+			pkt.Name = v
+		}
+		if v, ok := pm["html"].(string); ok {
+			pkt.HTML = v
+		}
+		if v, ok := pm["state"].(map[string]any); ok {
+			pkt.State = v
+		}
+		if v, ok := pm["snapshot"].(string); ok {
+			pkt.Snapshot = v
+		}
+		if v, ok := pm["signature"].(string); ok {
+			pkt.Signature = v
+		}
+		if v, ok := pm["generation"].(int); ok {
+			pkt.Generation = v
+		}
+		if v, ok := pm["sequence"].(uint64); ok {
+			pkt.Sequence = v
+		}
+		if v, ok := pm["queryName"].(string); ok {
+			pkt.QueryName = v
+		}
+		if v, ok := pm["liveQueryDelta"].(LiveQueryDelta); ok {
+			vCopy := v
+			pkt.LiveQueryDelta = &vCopy
+		}
+		onPatch(sessCtx, pkt)
+		return nil
+	}
+
+	inst.mu.Lock()
+	sess.syncInstanceQueriesLocked(sessCtx, inst)
+	fullHTML, state, rawSnap, rawSig, err := h.renderInstance(ctx, inst)
+	var initialDelta *LiveQueryDelta
+	var initialQueryName string
+	if inst.lastDelta != nil {
+		dCopy := *inst.lastDelta
+		initialDelta = &dCopy
+		initialQueryName = inst.lastQuery
+	}
+	inst.mu.Unlock()
+	if err != nil {
+		sess.closeAllInstances()
+		return LivePatchPacket{}, nil, err
+	}
+
+	h.mu.Lock()
+	h.sessions[sess.id] = sess
+	h.mu.Unlock()
+
+	sub := &LiveComponentSubscription{
+		sess:   sess,
+		compID: compID,
+	}
+	go func() {
+		<-sessCtx.Done()
+		sub.Close()
+	}()
+
+	initialPkt := LivePatchPacket{
+		ComponentID:    compID,
+		Name:           name,
+		HTML:           fullHTML,
+		State:          state,
+		Snapshot:       rawSnap,
+		Signature:      rawSig,
+		Generation:     1,
+		Sequence:       1,
+		QueryName:      initialQueryName,
+		LiveQueryDelta: initialDelta,
+	}
+	return initialPkt, sub, nil
 }
 
 func extractStringField(payload any, key string) string {

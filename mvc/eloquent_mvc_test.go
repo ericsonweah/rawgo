@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"rawgo.local/mvc"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/store"
 	rawunified "rawgo.local/primitives/unified"
 )
@@ -594,5 +596,437 @@ func TestEloquentMultiprotocolLiveQuerySubscriptionsWS_TCP_UDP(t *testing.T) {
 		}
 	}
 }
+
+type workspaceBoardLiveComponent struct {
+	ActiveOnly bool   `json:"active_only" live:"active_only"`
+	LastDelta  string `json:"last_delta" live:"last_delta"`
+}
+
+func (c *workspaceBoardLiveComponent) Name() string { return "workspace-board" }
+
+func (c *workspaceBoardLiveComponent) Mount(_ context.Context, props map[string]any) error {
+	c.ActiveOnly = true
+	if v, ok := props["active_only"].(bool); ok {
+		c.ActiveOnly = v
+	}
+	return nil
+}
+
+func (c *workspaceBoardLiveComponent) LiveQueries() []realtime.LiveQuerySpec {
+	return []realtime.LiveQuerySpec{
+		{
+			Name:  "workspaces",
+			Table: "mvc_workspaces",
+			Where: []realtime.LiveQueryFilter{
+				{Column: "active", Op: "=", Value: c.ActiveOnly},
+			},
+			OrderBy:   "name",
+			With:      []string{"Tickets"},
+			WithCount: []string{"Tickets"},
+		},
+	}
+}
+
+func (c *workspaceBoardLiveComponent) OnLiveQueryDelta(_ context.Context, queryName string, delta realtime.LiveQueryDelta) error {
+	c.LastDelta = queryName + ":" + delta.Kind
+	return nil
+}
+
+func (c *workspaceBoardLiveComponent) ToggleActive(_ context.Context) error {
+	c.ActiveOnly = !c.ActiveOnly
+	return nil
+}
+
+func (c *workspaceBoardLiveComponent) View() string {
+	return `<section class="ws-board" data-active-only="{{ $active_only }}" data-last-delta="{{ $last_delta }}" data-total="{{ $workspaces_total }}">@foreach($workspaces as $ws)<article data-ws="{{ $ws['id'] }}" data-tickets="{{ $ws['ticket_count'] }}">{{ $ws['name'] }} ({{ $ws['public_url'] }})</article>@endforeach</section>`
+}
+
+func TestEloquentReactiveBladeComponentsOverLiveWSAndMultiprotocolUnifiedPort(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "RawGoReactiveBladeMVC",
+		"APP_SECRET": "0123456789abcdef0123456789abcdef",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app, err := mvc.New(mvc.Options{
+		Config: cfg,
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(context.Background()) }()
+
+	if err := app.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("UnifiedServer.Start: %v", err)
+	}
+	addr := app.UnifiedServer.Addr()
+
+	if err := mvc.AutoMigrate[mvcWorkspace](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcWorkspace: %v", err)
+	}
+	if err := mvc.AutoMigrate[mvcTicket](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcTicket: %v", err)
+	}
+
+	// Register custom Go LiveQueryProvider component on app.Live
+	app.Live.Register("workspace-board", func() realtime.LiveComponent {
+		return &workspaceBoardLiveComponent{ActiveOnly: true}
+	})
+
+	// Seed 1 active workspace and 1 inactive workspace
+	wsAlpha := mvcWorkspace{
+		ID:         "ws-alpha",
+		Name:       "Alpha Core",
+		Slug:       "alpha-core",
+		WebhookKey: "whsec_alpha_secret",
+		Active:     true,
+	}
+	wsDormant := mvcWorkspace{
+		ID:         "ws-dormant",
+		Name:       "Dormant Archive",
+		Slug:       "dormant-archive",
+		WebhookKey: "whsec_dormant_secret",
+		Active:     false,
+	}
+	if err := mvc.Model[mvcWorkspace](app).Create(ctx, &wsAlpha); err != nil {
+		t.Fatalf("Create wsAlpha: %v", err)
+	}
+	if err := mvc.Model[mvcWorkspace](app).Create(ctx, &wsDormant); err != nil {
+		t.Fatalf("Create wsDormant: %v", err)
+	}
+
+	// 1. Server-Side Render (SSR) both a custom @live('workspace-board') component AND a zero-boilerplate @liveQuery Blade component
+	inlineDeclarativeTemplate := `<ul class="decl-list" data-count="{{ $total }}">@foreach($items as $w)<li data-id="{{ $w['id'] }}" data-tcount="{{ $w['ticket_count'] }}">{{ $w['name'] }}</li>@endforeach</ul>`
+	pageBlade := strings.Join([]string{
+		`<div id="page">`,
+		`  @live('workspace-board', ['id' => 'board-1', 'active_only' => true])`,
+		`  @liveQuery($declTpl, ['id' => 'decl-1', 'table' => 'mvc_workspaces', 'where' => ['active' => true], 'order_by' => 'name', 'with_count' => ['Tickets']])`,
+		`</div>`,
+	}, "\n")
+
+	ssrHTML, err := app.Views.RenderBladeFragment(pageBlade, map[string]any{
+		"declTpl": inlineDeclarativeTemplate,
+	})
+	if err != nil {
+		t.Fatalf("RenderBladeFragment SSR failed: %v", err)
+	}
+
+	for _, want := range []string{
+		`raw-live="workspace-board"`,
+		`id="board-1"`,
+		`data-rn-live-query="mvc_workspaces"`,
+		`Alpha Core (https://rawgo.local/w/alpha-core)`,
+		`id="decl-1"`,
+		`<li data-id="ws-alpha" data-tcount="0">Alpha Core</li>`,
+	} {
+		if !strings.Contains(ssrHTML, want) {
+			t.Fatalf("SSR HTML missing %q:\n%s", want, ssrHTML)
+		}
+	}
+	if strings.Contains(ssrHTML, "Dormant Archive") || strings.Contains(ssrHTML, "whsec_") {
+		t.Fatalf("SSR HTML leaked inactive workspace or hidden webhook_key:\n%s", ssrHTML)
+	}
+
+	// Extract board-1 and decl-1 snapshots & signatures from SSR HTML
+	divRe := regexp.MustCompile(`<div id="([^"]+)"[^>]*raw-live="([^"]+)"[^>]*raw-snapshot="([^"]+)" raw-signature="([^"]+)"`)
+	matches := divRe.FindAllStringSubmatch(ssrHTML, -1)
+	if len(matches) != 2 {
+		t.Fatalf("expected 2 mounted live components in SSR HTML, found %d:\n%s", len(matches), ssrHTML)
+	}
+	boardSnap := strings.ReplaceAll(matches[0][3], "&quot;", `"`)
+	boardSig := matches[0][4]
+	declSnap := strings.ReplaceAll(matches[1][3], "&quot;", `"`)
+	declSig := matches[1][4]
+
+	// 2. Connect a browser LiveProtocol v2 WebSocket client to /ws/live on the UnifiedServer port
+	liveWS, err := realtime.DialWebSocket(ctx, "ws://"+addr+"/ws/live", nil)
+	if err != nil {
+		t.Fatalf("DialWebSocket /ws/live: %v", err)
+	}
+	defer liveWS.Close()
+
+	if err := liveWS.WriteJSON(realtime.LiveEnvelope{
+		Version: 2,
+		ID:      "sync_1",
+		Type:    "recovery_sync",
+		AckID:   "sync_1",
+		Payload: map[string]any{
+			"components": []map[string]any{
+				{
+					"componentId": "board-1",
+					"name":        "workspace-board",
+					"generation":  1,
+					"snapshot":    boardSnap,
+					"signature":   boardSig,
+				},
+				{
+					"componentId": "decl-1",
+					"name":        "live-query",
+					"generation":  1,
+					"snapshot":    declSnap,
+					"signature":   declSig,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("liveWS WriteJSON recovery_sync: %v", err)
+	}
+	var syncAck realtime.LiveEnvelope
+	if err := liveWS.ReadJSON(&syncAck); err != nil || syncAck.Type != "ack" {
+		t.Fatalf("liveWS expected recovery_sync ack, got %+v (err=%v)", syncAck, err)
+	}
+
+	// 3. Also subscribe to Reactive Blade Components over Unified WebSocket (/ws), TCP, and UDP on the exact same port!
+	bladeSubReq := mvc.BladeComponentSubscribeRequest{
+		View: inlineDeclarativeTemplate,
+		Props: map[string]any{
+			"table":      "mvc_workspaces",
+			"where":      map[string]any{"active": true},
+			"order_by":   "name",
+			"with_count": []string{"Tickets"},
+		},
+	}
+
+	wsBladePatches := make(chan realtime.LivePatchPacket, 8)
+	tcpBladePatches := make(chan realtime.LivePatchPacket, 8)
+	udpBladePatches := make(chan realtime.LivePatchPacket, 8)
+
+	// 3a. Unified WebSocket (/ws)
+	uniWS, err := rawunified.DialWS(ctx, "ws://"+addr+"/ws", rawunified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS /ws: %v", err)
+	}
+	defer uniWS.Close(rawunified.CloseNormalClosure, "done")
+	uniWS.On("eloquent.blade.patch", func(c *rawunified.WSContext) error {
+		var p realtime.LivePatchPacket
+		if err := c.Bind(&p); err == nil {
+			wsBladePatches <- p
+		}
+		return nil
+	})
+	wsSubResp, err := uniWS.Call(ctx, "eloquent.blade.subscribe", bladeSubReq)
+	if err != nil {
+		t.Fatalf("uniWS Call eloquent.blade.subscribe: %v", err)
+	}
+	var wsInitPatch realtime.LivePatchPacket
+	if err := json.Unmarshal(wsSubResp.Payload, &wsInitPatch); err != nil {
+		t.Fatalf("unmarshal wsInitPatch: %v", err)
+	}
+	if !strings.Contains(wsInitPatch.HTML, `<li data-id="ws-alpha" data-tcount="0">Alpha Core</li>`) {
+		t.Fatalf("unexpected wsInitPatch.HTML: %s", wsInitPatch.HTML)
+	}
+
+	// 3b. Unified TCP
+	tcpCfg := rawunified.DefaultTCPClientConfig(addr)
+	tcpCfg.PushHandler = func(env *rawunified.TCPEnvelope) {
+		if strings.HasPrefix(env.Route, "eloquent.blade.patch.") {
+			var p realtime.LivePatchPacket
+			if json.Unmarshal(env.Payload, &p) == nil {
+				tcpBladePatches <- p
+			}
+		}
+	}
+	tcpClient, err := rawunified.NewTCPClient(tcpCfg)
+	if err != nil {
+		t.Fatalf("NewTCPClient: %v", err)
+	}
+	defer tcpClient.Close()
+	var tcpInitPatch realtime.LivePatchPacket
+	if _, err := tcpClient.CallJSON(ctx, "ELOQUENT.BLADE.SUBSCRIBE", bladeSubReq, &tcpInitPatch); err != nil {
+		t.Fatalf("TCP ELOQUENT.BLADE.SUBSCRIBE failed: %v", err)
+	}
+	if !strings.Contains(tcpInitPatch.HTML, `<li data-id="ws-alpha" data-tcount="0">Alpha Core</li>`) {
+		t.Fatalf("unexpected tcpInitPatch.HTML: %s", tcpInitPatch.HTML)
+	}
+
+	// 3c. Unified UDP
+	udpCfg := rawunified.DefaultUDPClientConfig(addr)
+	udpCfg.PushHandler = func(env *rawunified.UDPEnvelope) {
+		if strings.HasPrefix(env.Route, "eloquent.blade.patch.") {
+			var p realtime.LivePatchPacket
+			if json.Unmarshal(env.Payload, &p) == nil {
+				udpBladePatches <- p
+			}
+		}
+	}
+	udpClient, err := rawunified.NewUDPClient(udpCfg)
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer udpClient.Close()
+	var udpInitPatch realtime.LivePatchPacket
+	if _, err := udpClient.CallJSON(ctx, "ELOQUENT.BLADE.SUBSCRIBE", bladeSubReq, &udpInitPatch); err != nil {
+		t.Fatalf("UDP ELOQUENT.BLADE.SUBSCRIBE failed: %v", err)
+	}
+	if !strings.Contains(udpInitPatch.HTML, `<li data-id="ws-alpha" data-tcount="0">Alpha Core</li>`) {
+		t.Fatalf("unexpected udpInitPatch.HTML: %s", udpInitPatch.HTML)
+	}
+
+	// 4. Commit a new active workspace ("ws-beta") in Eloquent ->
+	//    Verify:
+	//    - /ws/live pushes 2 LiveProtocol v2 "patch" frames (for "board-1" and "decl-1") with updated server-rendered Blade HTML + liveQueryDelta!
+	//    - Unified WS (/ws), TCP, and UDP each push an "eloquent.blade.patch" with updated server-rendered Blade HTML!
+	wsBeta := mvcWorkspace{
+		ID:         "ws-beta",
+		Name:       "Beta Nexus",
+		Slug:       "beta-nexus",
+		WebhookKey: "whsec_beta_secret",
+		Active:     true,
+	}
+	if err := mvc.Model[mvcWorkspace](app).Create(ctx, &wsBeta); err != nil {
+		t.Fatalf("Create wsBeta: %v", err)
+	}
+
+	gotLiveWSPatches := make(map[string]realtime.LiveEnvelope)
+	for i := 0; i < 2; i++ {
+		var env realtime.LiveEnvelope
+		if err := liveWS.ReadJSON(&env); err != nil {
+			t.Fatalf("liveWS ReadJSON patch #%d: %v", i+1, err)
+		}
+		if env.Type != "patch" {
+			t.Fatalf("expected patch envelope from /ws/live, got %+v", env)
+		}
+		gotLiveWSPatches[env.ComponentID] = env
+	}
+
+	boardPatchPayload, _ := gotLiveWSPatches["board-1"].Payload.(map[string]any)
+	boardPatchHTML, _ := boardPatchPayload["html"].(string)
+	for _, want := range []string{
+		`data-total="2"`,
+		`data-last-delta="workspaces:delta"`,
+		`Alpha Core (https://rawgo.local/w/alpha-core)`,
+		`Beta Nexus (https://rawgo.local/w/beta-nexus)`,
+	} {
+		if !strings.Contains(boardPatchHTML, want) {
+			t.Fatalf("board-1 /ws/live patch HTML missing %q:\n%s", want, boardPatchHTML)
+		}
+	}
+
+	declPatchPayload, _ := gotLiveWSPatches["decl-1"].Payload.(map[string]any)
+	declPatchHTML, _ := declPatchPayload["html"].(string)
+	if !strings.Contains(declPatchHTML, `data-count="2"`) || !strings.Contains(declPatchHTML, `<li data-id="ws-beta" data-tcount="0">Beta Nexus</li>`) {
+		t.Fatalf("decl-1 /ws/live patch HTML unexpected:\n%s", declPatchHTML)
+	}
+	if declPatchPayload["liveQueryDelta"] == nil {
+		t.Fatalf("expected liveQueryDelta in decl-1 /ws/live patch payload")
+	}
+
+	// Verify Unified WS, TCP, and UDP also received the re-rendered Blade patch!
+	for _, entry := range []struct {
+		proto string
+		ch    <-chan realtime.LivePatchPacket
+	}{
+		{"Unified WS", wsBladePatches},
+		{"Unified TCP", tcpBladePatches},
+		{"Unified UDP", udpBladePatches},
+	} {
+		select {
+		case p := <-entry.ch:
+			if !strings.Contains(p.HTML, `data-count="2"`) || !strings.Contains(p.HTML, `<li data-id="ws-beta" data-tcount="0">Beta Nexus</li>`) {
+				t.Fatalf("%s blade patch HTML missing ws-beta:\n%s", entry.proto, p.HTML)
+			}
+			if p.LiveQueryDelta == nil || p.LiveQueryDelta.Total != 2 {
+				t.Fatalf("%s expected LiveQueryDelta.Total=2, got %+v", entry.proto, p.LiveQueryDelta)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s timed out waiting for eloquent.blade.patch after ws-beta Create (udpSent=%d)", entry.proto, app.Metrics.Counter("rawgo_eloquent_blade_udp_sent_total").Value())
+		}
+	}
+
+	// 5. Create a child mvcTicket for ws-beta -> triggers related-table invalidation on mvc_workspaces (With("Tickets") & WithCount("Tickets"))
+	//    and re-renders all reactive Blade components with data-tcount="1" / data-tickets="1"!
+	ticket := mvcTicket{
+		ID:          "tk-beta-1",
+		WorkspaceID: "ws-beta",
+		Title:       "Reactive Blade Morphing",
+		Priority:    1,
+	}
+	if err := mvc.Model[mvcTicket](app).Create(ctx, &ticket); err != nil {
+		t.Fatalf("Create ticket: %v", err)
+	}
+
+	for i := 0; i < 2; i++ {
+		var env realtime.LiveEnvelope
+		if err := liveWS.ReadJSON(&env); err != nil {
+			t.Fatalf("liveWS ReadJSON ticket patch #%d: %v", i+1, err)
+		}
+		gotLiveWSPatches[env.ComponentID] = env
+	}
+	boardPatchPayload, _ = gotLiveWSPatches["board-1"].Payload.(map[string]any)
+	boardPatchHTML, _ = boardPatchPayload["html"].(string)
+	if !strings.Contains(boardPatchHTML, `<article data-ws="ws-beta" data-tickets="1">Beta Nexus`) {
+		t.Fatalf("expected board-1 to re-render with data-tickets=\"1\" after child ticket insert:\n%s", boardPatchHTML)
+	}
+
+	for _, entry := range []struct {
+		proto string
+		ch    <-chan realtime.LivePatchPacket
+	}{
+		{"Unified WS", wsBladePatches},
+		{"Unified TCP", tcpBladePatches},
+		{"Unified UDP", udpBladePatches},
+	} {
+		select {
+		case p := <-entry.ch:
+			if !strings.Contains(p.HTML, `<li data-id="ws-beta" data-tcount="1">Beta Nexus</li>`) {
+				t.Fatalf("%s blade patch HTML missing data-tcount=\"1\":\n%s", entry.proto, p.HTML)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s timed out waiting for eloquent.blade.patch after child ticket Create", entry.proto)
+		}
+	}
+
+	// 6. Invoke "ToggleActive" action on "board-1" over /ws/live -> switches filter to Active=false ("Dormant Archive")
+	//    AND invoke "SetFilter" action on TCP subscription ("ELOQUENT.BLADE.ACTION") -> switches TCP blade component to active=false!
+	gen := 1
+	if err := liveWS.WriteJSON(realtime.LiveEnvelope{
+		Version:     2,
+		ID:          "act_toggle_1",
+		Type:        "action",
+		ComponentID: "board-1",
+		Generation:  &gen,
+		AckID:       "act_toggle_1",
+		Payload: map[string]any{
+			"action": "ToggleActive",
+		},
+	}); err != nil {
+		t.Fatalf("liveWS WriteJSON ToggleActive: %v", err)
+	}
+	var toggleAck realtime.LiveEnvelope
+	if err := liveWS.ReadJSON(&toggleAck); err != nil || toggleAck.Type != "ack" {
+		t.Fatalf("expected ToggleActive ack, got %+v (err=%v)", toggleAck, err)
+	}
+	var togglePatch realtime.LiveEnvelope
+	if err := liveWS.ReadJSON(&togglePatch); err != nil || togglePatch.Type != "patch" {
+		t.Fatalf("expected ToggleActive patch, got %+v (err=%v)", togglePatch, err)
+	}
+	togglePayload, _ := togglePatch.Payload.(map[string]any)
+	toggleHTML, _ := togglePayload["html"].(string)
+	if !strings.Contains(toggleHTML, "Dormant Archive") || strings.Contains(toggleHTML, "Alpha Core") {
+		t.Fatalf("expected board-1 after ToggleActive to render only Dormant Archive:\n%s", toggleHTML)
+	}
+
+	// Dispatch ELOQUENT.BLADE.ACTION over TCP to switch the TCP component filter to active=false
+	var tcpActPatch realtime.LivePatchPacket
+	if _, err := tcpClient.CallJSON(ctx, "ELOQUENT.BLADE.ACTION", mvc.BladeComponentActionRequest{
+		ComponentID: tcpInitPatch.ComponentID,
+		Action:      "SetFilter",
+		Params:      []any{"active", false},
+	}, &tcpActPatch); err != nil {
+		t.Fatalf("TCP ELOQUENT.BLADE.ACTION failed: %v", err)
+	}
+	if !strings.Contains(tcpActPatch.HTML, `<li data-id="ws-dormant" data-tcount="0">Dormant Archive</li>`) || strings.Contains(tcpActPatch.HTML, "Alpha Core") {
+		t.Fatalf("expected TCP blade component after SetFilter(active=false) to render only Dormant Archive:\n%s", tcpActPatch.HTML)
+	}
+}
+
 
 

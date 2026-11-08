@@ -509,7 +509,11 @@ const ClientJS = `(function () {
         const matched = existingByKey.get(targetKey);
         existingByKey.delete(targetKey);
         if (matched !== curNode) {
-          parent.insertBefore(matched, curNode);
+          if ("moveBefore" in Element.prototype) {
+            parent.moveBefore(matched, curNode);
+          } else {
+            parent.insertBefore(matched, curNode);
+          }
         } else {
           curNode = curNode.nextSibling;
         }
