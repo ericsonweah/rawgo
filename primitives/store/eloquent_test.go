@@ -1710,3 +1710,315 @@ func TestStoreConsensusFencingTokensReadOnlyReplicaAndQuorumCommit(t *testing.T)
 	}
 }
 
+func TestEloquentTimeTravelAsOfTxAsOfTimeDiffInspectionAuditReplayAndPITR(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open db: %v", err)
+	}
+	defer func() {
+		if db != nil {
+			_ = db.Close()
+		}
+	}()
+	db.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+
+	if err := AutoMigrate[eloquentAuthor](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate author: %v", err)
+	}
+	if err := AutoMigrate[eloquentPost](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate post: %v", err)
+	}
+
+	// Step 1 (Tx 1): Create author and initial post
+	author := eloquentAuthor{
+		ID:           "auth-tt-1",
+		Name:         "Ada V1",
+		Email:        "ada@rawgo.dev",
+		RoleCode:     "admin",
+		PasswordHash: "secret-v1",
+		APIToken:     "tok-v1",
+		LoginCount:   1,
+	}
+	if err := Model[eloquentAuthor](db).Create(ctx, &author); err != nil {
+		t.Fatalf("Create author v1: %v", err)
+	}
+	post1 := eloquentPost{
+		ID:       "post-tt-1",
+		AuthorID: author.ID,
+		Title:    "Chronicle V1",
+		Status:   "draft",
+		Views:    10,
+	}
+	if err := Model[eloquentPost](db).WithoutEvents().Create(ctx, &post1); err != nil {
+		t.Fatalf("Create post1: %v", err)
+	}
+	tx1 := db.LastTxID()
+	time.Sleep(15 * time.Millisecond)
+	ts1 := time.Now().UTC()
+	time.Sleep(15 * time.Millisecond)
+
+	// Step 2 (Tx 2): Update author and create second post
+	if _, err := Model[eloquentAuthor](db).Update(ctx, author.ID, map[string]any{
+		"name":          "Ada V2",
+		"login_count":   5,
+		"password_hash": "secret-v2",
+	}); err != nil {
+		t.Fatalf("Update author v2: %v", err)
+	}
+	txAuthorV2 := db.LastTxID()
+	post2 := eloquentPost{
+		ID:       "post-tt-2",
+		AuthorID: author.ID,
+		Title:    "Chronicle V2",
+		Status:   "published",
+		Views:    50,
+	}
+	if err := Model[eloquentPost](db).WithoutEvents().Create(ctx, &post2); err != nil {
+		t.Fatalf("Create post2: %v", err)
+	}
+	tx2 := db.LastTxID()
+	time.Sleep(15 * time.Millisecond)
+	ts2 := time.Now().UTC()
+	time.Sleep(15 * time.Millisecond)
+
+	// Step 3 (Tx 3 & Tx 4): Mutate post1, add post3, and soft-delete author
+	if _, err := Model[eloquentPost](db).WithoutEvents().Update(ctx, post1.ID, map[string]any{
+		"status": "published",
+		"views":  100,
+	}); err != nil {
+		t.Fatalf("Update post1: %v", err)
+	}
+	post3 := eloquentPost{
+		ID:       "post-tt-3",
+		AuthorID: author.ID,
+		Title:    "Chronicle V3",
+		Status:   "published",
+		Views:    200,
+	}
+	if err := Model[eloquentPost](db).WithoutEvents().Create(ctx, &post3); err != nil {
+		t.Fatalf("Create post3: %v", err)
+	}
+	tx3 := db.LastTxID()
+
+	if err := Model[eloquentAuthor](db).Delete(ctx, author.ID); err != nil {
+		t.Fatalf("Soft-delete author: %v", err)
+	}
+	tx4 := db.LastTxID()
+
+	// Verify current head state: author is soft-deleted, 3 posts exist
+	if _, err := Model[eloquentAuthor](db).Find(ctx, author.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected author soft-deleted at head tx4, got err=%v", err)
+	}
+	headPosts, err := Model[eloquentPost](db).OrderBy("id", false).Get(ctx)
+	if err != nil || len(headPosts) != 3 {
+		t.Fatalf("expected 3 posts at head tx4, got %d (err=%v)", len(headPosts), err)
+	}
+
+	// 1. Time-Travel Query via AsOfTx(tx1) with With("Posts") and WithCount("Posts")
+	atTx1, err := Model[eloquentAuthor](db).
+		AsOfTx(tx1).
+		With("Posts").
+		WithCount("Posts").
+		Find(ctx, author.ID)
+	if err != nil {
+		t.Fatalf("AsOfTx(tx1).Find failed: %v", err)
+	}
+	if atTx1.Name != "Ada V1" || atTx1.LoginCount != 1 || atTx1.PostsCount != 1 || len(atTx1.Posts) != 1 {
+		t.Fatalf("AsOfTx(tx1) mismatch: name=%q login=%d postsCount=%d posts=%+v", atTx1.Name, atTx1.LoginCount, atTx1.PostsCount, atTx1.Posts)
+	}
+	if atTx1.Posts[0].Title != "Chronicle V1" || atTx1.Posts[0].Status != "draft" {
+		t.Fatalf("AsOfTx(tx1) eager-loaded post mismatch: %+v", atTx1.Posts[0])
+	}
+
+	// 2. Time-Travel Query via AsOfTime(ts1) and AsOfTime(ts2)
+	atTs1, err := Model[eloquentAuthor](db).
+		AsOfTime(ts1).
+		With("Posts").
+		WithCount("Posts").
+		Find(ctx, author.ID)
+	if err != nil {
+		t.Fatalf("AsOfTime(ts1).Find failed: %v", err)
+	}
+	if atTs1.Name != "Ada V1" || len(atTs1.Posts) != 1 {
+		t.Fatalf("AsOfTime(ts1) mismatch: %+v", atTs1)
+	}
+
+	atTs2, err := Model[eloquentAuthor](db).
+		AsOfTime(ts2).
+		With("Posts").
+		WithCount("Posts").
+		Find(ctx, author.ID)
+	if err != nil {
+		t.Fatalf("AsOfTime(ts2).Find failed: %v", err)
+	}
+	if atTs2.Name != "Ada V2" || atTs2.LoginCount != 5 || atTs2.PostsCount != 2 || len(atTs2.Posts) != 2 {
+		t.Fatalf("AsOfTime(ts2) mismatch: name=%q login=%d postsCount=%d posts=%+v", atTs2.Name, atTs2.LoginCount, atTs2.PostsCount, atTs2.Posts)
+	}
+
+	// Verify PluckStrings, WhereHas, CursorPaginate, and Cursor on AsOfTx(tx2)
+	titlesAtTx2, err := Model[eloquentPost](db).AsOfTx(tx2).OrderBy("id", false).PluckStrings(ctx, "title")
+	if err != nil || len(titlesAtTx2) != 2 || titlesAtTx2[0] != "Chronicle V1" || titlesAtTx2[1] != "Chronicle V2" {
+		t.Fatalf("AsOfTx(tx2).PluckStrings mismatch: %v (err=%v)", titlesAtTx2, err)
+	}
+	authorsWithPubAtTx1, err := Model[eloquentAuthor](db).AsOfTx(tx1).WhereHas("Posts", func(qb *QueryBuilder) {
+		qb.WhereEq("status", "published")
+	}).Count(ctx)
+	if err != nil || authorsWithPubAtTx1 != 0 {
+		t.Fatalf("expected 0 authors with published posts at tx1, got %d (err=%v)", authorsWithPubAtTx1, err)
+	}
+	authorsWithPubAtTx2, err := Model[eloquentAuthor](db).AsOfTx(tx2).WhereHas("Posts", func(qb *QueryBuilder) {
+		qb.WhereEq("status", "published")
+	}).Count(ctx)
+	if err != nil || authorsWithPubAtTx2 != 1 {
+		t.Fatalf("expected 1 author with published posts at tx2, got %d (err=%v)", authorsWithPubAtTx2, err)
+	}
+
+	// 3. Verify write operations on time-travel queries are rejected with ErrTimeTravelReadOnly
+	ttQuery := Model[eloquentAuthor](db).AsOfTx(tx2)
+	dummy := author
+	if err := ttQuery.Create(ctx, &dummy); !errors.Is(err, ErrTimeTravelReadOnly) {
+		t.Fatalf("expected ErrTimeTravelReadOnly on Create, got %v", err)
+	}
+	if err := ttQuery.Save(ctx, &dummy); !errors.Is(err, ErrTimeTravelReadOnly) {
+		t.Fatalf("expected ErrTimeTravelReadOnly on Save, got %v", err)
+	}
+	if _, err := ttQuery.Update(ctx, author.ID, map[string]any{"name": "Mutated"}); !errors.Is(err, ErrTimeTravelReadOnly) {
+		t.Fatalf("expected ErrTimeTravelReadOnly on Update, got %v", err)
+	}
+	if err := ttQuery.Delete(ctx, author.ID); !errors.Is(err, ErrTimeTravelReadOnly) {
+		t.Fatalf("expected ErrTimeTravelReadOnly on Delete, got %v", err)
+	}
+	if _, err := ttQuery.Upsert(ctx, []eloquentAuthor{dummy}, []string{"id"}); !errors.Is(err, ErrTimeTravelReadOnly) {
+		t.Fatalf("expected ErrTimeTravelReadOnly on Upsert, got %v", err)
+	}
+
+	// 4. Verify Model[T](db).History(ctx, id)
+	versions, err := Model[eloquentAuthor](db).History(ctx, author.ID)
+	if err != nil {
+		t.Fatalf("Model.History failed: %v", err)
+	}
+	if len(versions) < 3 {
+		t.Fatalf("expected at least 3 versions in author history (create, update, soft-delete), got %d", len(versions))
+	}
+	if versions[0].ChangeType != "created" || versions[0].Model == nil || versions[0].Model.Name != "Ada V1" {
+		t.Fatalf("unexpected first version in history: %+v", versions[0])
+	}
+	foundV2 := false
+	for _, v := range versions {
+		if v.TxID == txAuthorV2 {
+			foundV2 = true
+			if v.Model == nil || v.Model.Name != "Ada V2" || v.Model.LoginCount != 5 {
+				t.Fatalf("unexpected v2 model in history: %+v", v.Model)
+			}
+			// Verify hidden password_hash column is redacted in ColumnDiffs
+			if cd, ok := v.ColumnDiffs["password_hash"]; !ok || cd.Old != "[REDACTED]" || cd.New != "[REDACTED]" {
+				t.Fatalf("expected password_hash redacted in ColumnDiffs, got %+v", v.ColumnDiffs)
+			}
+		}
+	}
+	if !foundV2 {
+		t.Fatalf("expected version for txAuthorV2 (%d) in history", txAuthorV2)
+	}
+
+	// 5. Verify InspectTxDiff, DiffBetweenTx, and ReplayAuditLog
+	txDiff, err := db.InspectTxDiff(txAuthorV2)
+	if err != nil {
+		t.Fatalf("InspectTxDiff(%d) failed: %v", txAuthorV2, err)
+	}
+	if len(txDiff.Diffs) != 1 || txDiff.Diffs[0].Table != "eloquent_authors" || txDiff.Diffs[0].RecordID != author.ID {
+		t.Fatalf("unexpected InspectTxDiff diffs: %+v", txDiff.Diffs)
+	}
+
+	betweenDiffs, err := db.DiffBetweenTx(tx1, tx3)
+	if err != nil {
+		t.Fatalf("DiffBetweenTx(%d, %d) failed: %v", tx1, tx3, err)
+	}
+	if len(betweenDiffs) != 4 {
+		// Between tx1 and tx3: author updated, post1 updated, post2 created, post3 created
+		t.Fatalf("expected 4 record diffs between tx1 and tx3, got %d: %+v", len(betweenDiffs), betweenDiffs)
+	}
+
+	var replayedTxIDs []uint64
+	replayedCount, err := db.ReplayAuditLog(ctx, tx1, tx4, func(entry TxAuditEntry) error {
+		replayedTxIDs = append(replayedTxIDs, entry.TxID)
+		return nil
+	})
+	if err != nil || replayedCount == 0 || len(replayedTxIDs) != replayedCount {
+		t.Fatalf("ReplayAuditLog failed: count=%d ids=%v err=%v", replayedCount, replayedTxIDs, err)
+	}
+
+	// 6. Point-in-Time Recovery (RecoverToTx) + Watch / LiveQueryHub reactive notification
+	watchEvents := make(chan LiveQueryEvent[eloquentAuthor], 8)
+	unsubWatch, err := Model[eloquentAuthor](db).OrderBy("id", false).Watch(ctx, func(ev LiveQueryEvent[eloquentAuthor]) {
+		watchEvents <- ev
+	})
+	if err != nil {
+		t.Fatalf("Watch failed: %v", err)
+	}
+	defer unsubWatch()
+	// Drain initial snapshot (at tx4 author is soft-deleted, so 0 items)
+	select {
+	case initEv := <-watchEvents:
+		if initEv.Kind != "snapshot" || len(initEv.Items) != 0 {
+			t.Fatalf("expected empty initial snapshot at tx4 before PITR, got %+v", initEv)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for initial live query snapshot")
+	}
+
+	pitrTxID, err := db.RecoverToTx(ctx, tx2)
+	if err != nil {
+		t.Fatalf("RecoverToTx(%d) failed: %v", tx2, err)
+	}
+	if pitrTxID <= tx4 {
+		t.Fatalf("expected pitrTxID > tx4 (%d), got %d", tx4, pitrTxID)
+	}
+
+	// Watch subscriber should immediately receive the restored author!
+	select {
+	case diffEv := <-watchEvents:
+		if diffEv.Kind != "delta" || len(diffEv.Added) != 1 || diffEv.Added[0].Name != "Ada V2" {
+			t.Fatalf("expected Watch delta with restored Ada V2 after PITR, got %+v", diffEv)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for Watch delta after PITR")
+	}
+
+	// Verify current head state after PITR matches tx2
+	restoredAuthor, err := Model[eloquentAuthor](db).With("Posts").WithCount("Posts").Find(ctx, author.ID)
+	if err != nil {
+		t.Fatalf("Find author after PITR failed: %v", err)
+	}
+	if restoredAuthor.Name != "Ada V2" || restoredAuthor.LoginCount != 5 || len(restoredAuthor.Posts) != 2 {
+		t.Fatalf("unexpected author state after PITR to tx2: %+v", restoredAuthor)
+	}
+	if _, err := Model[eloquentPost](db).Find(ctx, "post-tt-3"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected post-tt-3 removed after PITR to tx2, got err=%v", err)
+	}
+
+	// 7. Close and reopen DB from disk to verify MVCC history and PITR persistence across restarts
+	if err := db.Close(); err != nil {
+		t.Fatalf("db.Close: %v", err)
+	}
+	db = nil
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open reopened db: %v", err)
+	}
+	defer reopened.Close()
+	reopened.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+
+	reopenedHead, err := Model[eloquentAuthor](reopened).With("Posts").Find(ctx, author.ID)
+	if err != nil || reopenedHead.Name != "Ada V2" || len(reopenedHead.Posts) != 2 {
+		t.Fatalf("reopened head mismatch after restart: %+v (err=%v)", reopenedHead, err)
+	}
+	reopenedAtTx1, err := Model[eloquentAuthor](reopened).AsOfTx(tx1).With("Posts").Find(ctx, author.ID)
+	if err != nil || reopenedAtTx1.Name != "Ada V1" || len(reopenedAtTx1.Posts) != 1 {
+		t.Fatalf("reopened AsOfTx(tx1) mismatch after restart: %+v (err=%v)", reopenedAtTx1, err)
+	}
+}
+
+

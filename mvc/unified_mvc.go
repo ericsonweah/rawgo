@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -556,6 +557,202 @@ func (app *App) configureUnifiedIntegration() error {
 			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
 		}
 		return c.ReplyJSON(rawunified.UDPStatusOK, res)
+	})
+
+	// Wire Multiprotocol Eloquent Time-Travel Queries, Transaction Diff Inspection, Audit History & Point-in-Time Recovery (WS, TCP, UDP).
+	srv.WS().On("eloquent.time_travel.query", func(c *rawunified.WSContext) error {
+		var spec store.LiveQuerySpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		items, err := app.ModelEventHub.TimeTravelQuerySpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyError(400, "TIME_TRAVEL_FAILED", err.Error())
+		}
+		return c.Reply(200, map[string]any{
+			"table":      spec.Table,
+			"as_of_tx":   spec.AsOfTx,
+			"as_of_time": spec.AsOfTime,
+			"count":      len(items),
+			"items":      items,
+		})
+	})
+
+	srv.WS().On("eloquent.tx.diff", func(c *rawunified.WSContext) error {
+		var req TxDiffRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		res, err := app.ModelEventHub.InspectDiffSpec(req)
+		if err != nil {
+			return c.ReplyError(400, "TX_DIFF_FAILED", err.Error())
+		}
+		return c.Reply(200, res)
+	})
+
+	srv.WS().On("eloquent.tx.history", func(c *rawunified.WSContext) error {
+		var req struct {
+			SinceTxID uint64 `json:"since_tx_id"`
+			Limit     int    `json:"limit"`
+		}
+		_ = c.Bind(&req)
+		entries := TxHistory(app, req.SinceTxID, req.Limit)
+		return c.Reply(200, map[string]any{
+			"since_tx_id": req.SinceTxID,
+			"count":       len(entries),
+			"entries":     entries,
+		})
+	})
+
+	srv.WS().On("eloquent.pitr.recover", func(c *rawunified.WSContext) error {
+		var req PITRRecoverRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		newTxID, targetTxID, err := app.ModelEventHub.RecoverPointInTime(c.Context(), req)
+		if err != nil {
+			return c.ReplyError(400, "PITR_RECOVER_FAILED", err.Error())
+		}
+		return c.Reply(200, map[string]any{
+			"recovered":       true,
+			"target_tx_id":    targetTxID,
+			"target_time":     req.TargetTime,
+			"recovered_tx_id": newTxID,
+		})
+	})
+
+	srv.TCP().Route("ELOQUENT.TIME_TRAVEL.QUERY", func(c *rawunified.TCPContext) error {
+		var spec store.LiveQuerySpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		items, err := app.ModelEventHub.TimeTravelQuerySpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"table":      spec.Table,
+			"as_of_tx":   spec.AsOfTx,
+			"as_of_time": spec.AsOfTime,
+			"count":      len(items),
+			"items":      items,
+		})
+	})
+
+	srv.TCP().Route("ELOQUENT.TX.DIFF", func(c *rawunified.TCPContext) error {
+		var req TxDiffRequest
+		if len(c.Envelope.Payload) > 0 {
+			if err := c.Bind(&req); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		res, err := app.ModelEventHub.InspectDiffSpec(req)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, res)
+	})
+
+	srv.TCP().Route("ELOQUENT.TX.HISTORY", func(c *rawunified.TCPContext) error {
+		var req struct {
+			SinceTxID uint64 `json:"since_tx_id"`
+			Limit     int    `json:"limit"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			_ = c.Bind(&req)
+		}
+		entries := TxHistory(app, req.SinceTxID, req.Limit)
+		return c.ReplyJSON(200, map[string]any{
+			"since_tx_id": req.SinceTxID,
+			"count":       len(entries),
+			"entries":     entries,
+		})
+	})
+
+	srv.TCP().Route("ELOQUENT.PITR.RECOVER", func(c *rawunified.TCPContext) error {
+		var req PITRRecoverRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		newTxID, targetTxID, err := app.ModelEventHub.RecoverPointInTime(c.Context(), req)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"recovered":       true,
+			"target_tx_id":    targetTxID,
+			"target_time":     req.TargetTime,
+			"recovered_tx_id": newTxID,
+		})
+	})
+
+	srv.UDP().Route("ELOQUENT.TIME_TRAVEL.QUERY", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var spec store.LiveQuerySpec
+		if err := c.BindJSON(&spec); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		items, err := app.ModelEventHub.TimeTravelQuerySpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"table":      spec.Table,
+			"as_of_tx":   spec.AsOfTx,
+			"as_of_time": spec.AsOfTime,
+			"count":      len(items),
+			"items":      items,
+		})
+	})
+
+	srv.UDP().Route("ELOQUENT.TX.DIFF", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req TxDiffRequest
+		if len(c.Payload) > 0 {
+			if err := c.BindJSON(&req); err != nil {
+				return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+			}
+		}
+		res, err := app.ModelEventHub.InspectDiffSpec(req)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, res)
+	})
+
+	srv.UDP().Route("ELOQUENT.TX.HISTORY", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req struct {
+			SinceTxID uint64 `json:"since_tx_id"`
+			Limit     int    `json:"limit"`
+		}
+		if len(c.Payload) > 0 {
+			_ = c.BindJSON(&req)
+		}
+		entries := TxHistory(app, req.SinceTxID, req.Limit)
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"since_tx_id": req.SinceTxID,
+			"count":       len(entries),
+			"entries":     entries,
+		})
+	})
+
+	srv.UDP().Route("ELOQUENT.PITR.RECOVER", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req PITRRecoverRequest
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		newTxID, targetTxID, err := app.ModelEventHub.RecoverPointInTime(c.Context(), req)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"recovered":       true,
+			"target_tx_id":    targetTxID,
+			"target_time":     req.TargetTime,
+			"recovered_tx_id": newTxID,
+		})
 	})
 
 	// Wire Multiprotocol GraphQL Engine (Query / Mutation / Subscription) onto WebSocket, TCP, and UDP on the shared unified port.
@@ -1150,6 +1347,83 @@ func (app *App) configureUnifiedIntegration() error {
 	app.Router.Get("/api/unified/protocols", func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, rawunified.ProtocolSupportMatrix())
 	}).Name("unified.protocols")
+
+	app.Router.Post("/api/eloquent/time-travel", func(w http.ResponseWriter, r *http.Request) {
+		var spec store.LiveQuerySpec
+		if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		items, err := app.ModelEventHub.TimeTravelQuerySpec(r.Context(), spec)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"table":      spec.Table,
+			"as_of_tx":   spec.AsOfTx,
+			"as_of_time": spec.AsOfTime,
+			"count":      len(items),
+			"items":      items,
+		})
+	}).Name("eloquent.time_travel")
+
+	app.Router.Get("/api/eloquent/tx/diff", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		var req TxDiffRequest
+		if v := strings.TrimSpace(q.Get("tx_id")); v != "" {
+			req.TxID, _ = strconv.ParseUint(v, 10, 64)
+		}
+		if v := strings.TrimSpace(q.Get("from_tx_id")); v != "" {
+			req.FromTxID, _ = strconv.ParseUint(v, 10, 64)
+		}
+		if v := strings.TrimSpace(q.Get("to_tx_id")); v != "" {
+			req.ToTxID, _ = strconv.ParseUint(v, 10, 64)
+		}
+		res, err := app.ModelEventHub.InspectDiffSpec(req)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	}).Name("eloquent.tx.diff")
+
+	app.Router.Get("/api/eloquent/tx/history", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		var sinceTxID uint64
+		var limit int
+		if v := strings.TrimSpace(q.Get("since_tx_id")); v != "" {
+			sinceTxID, _ = strconv.ParseUint(v, 10, 64)
+		}
+		if v := strings.TrimSpace(q.Get("limit")); v != "" {
+			limit, _ = strconv.Atoi(v)
+		}
+		entries := TxHistory(app, sinceTxID, limit)
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"since_tx_id": sinceTxID,
+			"count":       len(entries),
+			"entries":     entries,
+		})
+	}).Name("eloquent.tx.history")
+
+	app.Router.Post("/api/eloquent/pitr/recover", func(w http.ResponseWriter, r *http.Request) {
+		var req PITRRecoverRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		newTxID, targetTxID, err := app.ModelEventHub.RecoverPointInTime(r.Context(), req)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"recovered":       true,
+			"target_tx_id":    targetTxID,
+			"target_time":     req.TargetTime,
+			"recovered_tx_id": newTxID,
+		})
+	}).Name("eloquent.pitr.recover")
 
 	return nil
 }

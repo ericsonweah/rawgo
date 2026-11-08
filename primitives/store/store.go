@@ -238,6 +238,9 @@ type DB struct {
 	quorumCommitter    WALQuorumCommitFunc
 	walReplicationHub  *WALReplicationHub
 	peerWatermarks     map[string]uint64
+	mvccRetention      int
+	mvccHistory        []TxAuditEntry
+	mvccFile           *os.File
 }
 
 // ModelEvents returns the realtime Eloquent ModelEventHub for subscribing to
@@ -349,6 +352,13 @@ func Open(dir string) (*DB, error) {
 		return nil, fmt.Errorf("store: open wal: %w", err)
 	}
 	db.walFile = wf
+	mvccPath := filepath.Join(cleanDir, "mvcc.log")
+	mf, err := os.OpenFile(mvccPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		_ = wf.Close()
+		return nil, fmt.Errorf("store: open mvcc log: %w", err)
+	}
+	db.mvccFile = mf
 	return db, nil
 }
 
@@ -368,6 +378,11 @@ func (db *DB) Close() error {
 		return nil
 	}
 	db.closed = true
+	if db.mvccFile != nil {
+		_ = db.mvccFile.Sync()
+		_ = db.mvccFile.Close()
+		db.mvccFile = nil
+	}
 	if db.walFile != nil {
 		_ = db.walFile.Sync()
 		err := db.walFile.Close()
@@ -409,7 +424,12 @@ func (db *DB) recover() error {
 	f, err := os.Open(walPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			for _, td := range db.tables {
+				if td != nil {
+					td.rebuildIndexes()
+				}
+			}
+			return db.recoverMVCCHistoryLocked()
 		}
 		return fmt.Errorf("store: read wal: %w", err)
 	}
@@ -450,14 +470,17 @@ func (db *DB) recover() error {
 				td.rebuildIndexes()
 			}
 		}
-		return db.writeCheckpointLocked()
+		if err := db.writeCheckpointLocked(); err != nil {
+			return err
+		}
+		return db.recoverMVCCHistoryLocked()
 	}
 	for _, td := range db.tables {
 		if td != nil {
 			td.rebuildIndexes()
 		}
 	}
-	return nil
+	return db.recoverMVCCHistoryLocked()
 }
 
 // Compact forces an atomic snapshot checkpoint (`snapshot.json`) and truncates the write-ahead log (`store.wal`).
@@ -669,7 +692,8 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 			return fmt.Errorf("store: sync wal: %w", err)
 		}
 
-		// Commit in-memory state
+		// Commit in-memory state and record MVCC historical snapshot + record diffs
+		db.recordMVCCCommitLocked(nextTxID, frame.CommittedAt, db.tables, staged, dirtyNames)
 		db.lastTxID = nextTxID
 		db.tables = staged
 		committedTxID = nextTxID

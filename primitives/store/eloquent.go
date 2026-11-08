@@ -2625,6 +2625,14 @@ func (mq *ModelQuery[T]) Clone() *ModelQuery[T] {
 	} else {
 		cp.excludedScopes = nil
 	}
+	if mq.asOfTx != nil {
+		txCopy := *mq.asOfTx
+		cp.asOfTx = &txCopy
+	}
+	if mq.asOfTime != nil {
+		tsCopy := *mq.asOfTime
+		cp.asOfTime = &tsCopy
+	}
 	return &cp
 }
 
@@ -3582,6 +3590,9 @@ type UpsertResult[T any] struct {
 // if updateColumns is empty, all non-primary, non-created_at, non-uniqueBy columns are updated.
 // All model hooks, ModelObservers, attribute casts, optimistic version increments, and AfterCommit ModelEvents are honored.
 func (mq *ModelQuery[T]) Upsert(ctx context.Context, models []T, uniqueBy []string, updateColumns ...string) (UpsertResult[T], error) {
+	if mq.isTimeTravel() {
+		return UpsertResult[T]{}, ErrTimeTravelReadOnly
+	}
 	if mq == nil || mq.meta == nil {
 		return UpsertResult[T]{}, ErrSchemaViolation
 	}
@@ -3707,6 +3718,9 @@ func (mq *ModelQuery[T]) Upsert(ctx context.Context, models []T, uniqueBy []stri
 // CreateMany inserts a batch of models in order, executing all model hooks, observers,
 // auto-generated IDs, timestamps, casts, and AfterCommit ModelEvents for each created record.
 func (mq *ModelQuery[T]) CreateMany(ctx context.Context, models []T) ([]T, error) {
+	if mq.isTimeTravel() {
+		return nil, ErrTimeTravelReadOnly
+	}
 	if mq == nil || mq.meta == nil {
 		return nil, ErrSchemaViolation
 	}
@@ -3727,6 +3741,9 @@ func (mq *ModelQuery[T]) CreateMany(ctx context.Context, models []T) ([]T, error
 // InsertOrIgnore inserts each model in models only if no existing record matches uniqueBy
 // (defaulting to the model's primary key), returning the number of newly inserted records.
 func (mq *ModelQuery[T]) InsertOrIgnore(ctx context.Context, models []T, uniqueBy ...string) (int, error) {
+	if mq.isTimeTravel() {
+		return 0, ErrTimeTravelReadOnly
+	}
 	if mq == nil || mq.meta == nil {
 		return 0, ErrSchemaViolation
 	}
@@ -4111,6 +4128,8 @@ type LiveQuerySpec struct {
 	With           []string          `json:"with,omitempty"`
 	WithCount      []string          `json:"with_count,omitempty"`
 	WithTrashed    bool              `json:"with_trashed,omitempty"`
+	AsOfTx         uint64            `json:"as_of_tx,omitempty"`
+	AsOfTime       string            `json:"as_of_time,omitempty"`
 }
 
 // LiveQueryDelta represents the initial "snapshot" or an incremental "delta" emitted
@@ -4189,6 +4208,19 @@ func registerModelEvaluator[T any](db *DB) {
 		}
 		if spec.WithTrashed {
 			mq.WithTrashed()
+		}
+		if spec.AsOfTx > 0 {
+			mq.AsOfTx(spec.AsOfTx)
+		} else if strings.TrimSpace(spec.AsOfTime) != "" {
+			tsStr := strings.TrimSpace(spec.AsOfTime)
+			parsedTS, pErr := time.Parse(time.RFC3339Nano, tsStr)
+			if pErr != nil {
+				parsedTS, pErr = time.Parse(time.RFC3339, tsStr)
+			}
+			if pErr != nil {
+				return nil, nil, fmt.Errorf("store: invalid as_of_time %q: %w", tsStr, pErr)
+			}
+			mq.AsOfTime(parsedTS)
 		}
 		if len(spec.Where) > 0 {
 			keys := make([]string, 0, len(spec.Where))
@@ -4516,7 +4548,29 @@ func (h *LiveQueryHub) evaluateSpec(ctx context.Context, spec LiveQuerySpec) ([]
 
 	// Fallback to untyped QueryBuilder if no struct model was registered for table
 	var recs []Record
-	err := h.db.WithReadTx(ctx, func(tx *Tx) error {
+	var asOfTxPtr *uint64
+	var asOfTimePtr *time.Time
+	if spec.AsOfTx > 0 {
+		cp := spec.AsOfTx
+		asOfTxPtr = &cp
+	} else if strings.TrimSpace(spec.AsOfTime) != "" {
+		tsStr := strings.TrimSpace(spec.AsOfTime)
+		parsedTS, pErr := time.Parse(time.RFC3339Nano, tsStr)
+		if pErr != nil {
+			parsedTS, pErr = time.Parse(time.RFC3339, tsStr)
+		}
+		if pErr != nil {
+			return nil, nil, fmt.Errorf("store: invalid as_of_time %q: %w", tsStr, pErr)
+		}
+		asOfTimePtr = &parsedTS
+	}
+	readRunner := h.db.WithReadTx
+	if asOfTxPtr != nil || asOfTimePtr != nil {
+		readRunner = func(rCtx context.Context, fn func(tx *Tx) error) error {
+			return h.db.WithHistoricalReadTx(rCtx, asOfTxPtr, asOfTimePtr, fn)
+		}
+	}
+	err := readRunner(ctx, func(tx *Tx) error {
 		qb := tx.Query(table)
 		if len(spec.Where) > 0 {
 			keys := make([]string, 0, len(spec.Where))
@@ -4567,6 +4621,19 @@ func (h *LiveQueryHub) evaluateSpec(ctx context.Context, spec LiveQuerySpec) ([]
 		items[i] = map[string]any(r.Clone())
 	}
 	return items, map[string]bool{table: true}, nil
+}
+
+// QuerySpec evaluates a declarative LiveQuerySpec (including optional AsOfTx or AsOfTime time-travel parameters,
+// With eager loads, WithCount, Where/Filters, OrderBy, Limit, Offset, and WithTrashed) and returns the hydrated result maps.
+func (h *LiveQueryHub) QuerySpec(ctx context.Context, spec LiveQuerySpec) ([]map[string]any, error) {
+	items, _, err := h.evaluateSpec(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []map[string]any{}
+	}
+	return items, nil
 }
 
 // Subscribe evaluates spec immediately to produce the initial "snapshot" LiveQueryDelta

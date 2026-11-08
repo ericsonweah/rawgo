@@ -1,9 +1,13 @@
 package mvc_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"sync"
@@ -1632,6 +1636,318 @@ func TestEloquentMorphToManyAndAutomaticSearchVectorRAGSync(t *testing.T) {
 		}
 	}
 }
+
+func TestMVCEloquentTimeTravelDiffInspectionAuditReplayAndPointInTimeRecovery(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "MVCTimeTravelTest",
+		"APP_ENV":    "testing",
+		"APP_SECRET": "super-secret-mvc-timetravel-key-32b!",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+
+	app, err := mvc.New(mvc.Options{Config: cfg})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	if err := mvc.AutoMigrate[mvcWorkspace](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcWorkspace: %v", err)
+	}
+	if err := mvc.AutoMigrate[mvcTicket](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcTicket: %v", err)
+	}
+
+	// Step 1 (Tx 1): Create workspace V1 + 1 ticket
+	ws := mvcWorkspace{
+		ID:         "ws-tt-1",
+		Name:       "Chrono Core V1",
+		Slug:       "chrono-core",
+		WebhookKey: "whsec_v1",
+		Active:     true,
+	}
+	if err := mvc.Model[mvcWorkspace](app).Create(ctx, &ws); err != nil {
+		t.Fatalf("Create ws v1: %v", err)
+	}
+	tkt1 := mvcTicket{
+		ID:          "tkt-tt-1",
+		WorkspaceID: ws.ID,
+		Title:       "Initial Ticket V1",
+		Priority:    1,
+	}
+	if err := mvc.Model[mvcTicket](app).WithoutEvents().Create(ctx, &tkt1); err != nil {
+		t.Fatalf("Create tkt1: %v", err)
+	}
+	tx1 := app.DB.LastTxID()
+	time.Sleep(15 * time.Millisecond)
+	ts1 := time.Now().UTC()
+	time.Sleep(15 * time.Millisecond)
+
+	// Step 2 (Tx 2): Update workspace to V2 + add 2nd ticket
+	if _, err := mvc.Model[mvcWorkspace](app).Update(ctx, ws.ID, map[string]any{
+		"name":        "Chrono Core V2",
+		"webhook_key": "whsec_v2",
+	}); err != nil {
+		t.Fatalf("Update ws v2: %v", err)
+	}
+	txWSUpdateV2 := app.DB.LastTxID()
+	tkt2 := mvcTicket{
+		ID:          "tkt-tt-2",
+		WorkspaceID: ws.ID,
+		Title:       "Second Ticket V2",
+		Priority:    2,
+	}
+	if err := mvc.Model[mvcTicket](app).WithoutEvents().Create(ctx, &tkt2); err != nil {
+		t.Fatalf("Create tkt2: %v", err)
+	}
+	tx2 := app.DB.LastTxID()
+	time.Sleep(15 * time.Millisecond)
+	ts2 := time.Now().UTC()
+	time.Sleep(15 * time.Millisecond)
+
+	// Step 3 (Tx 3): Update workspace to V3 and delete tkt1
+	if _, err := mvc.Model[mvcWorkspace](app).Update(ctx, ws.ID, map[string]any{
+		"name":   "Chrono Core V3",
+		"active": false,
+	}); err != nil {
+		t.Fatalf("Update ws v3: %v", err)
+	}
+	if err := mvc.Model[mvcTicket](app).WithoutEvents().Delete(ctx, tkt1.ID); err != nil {
+		t.Fatalf("Delete tkt1: %v", err)
+	}
+	tx3 := app.DB.LastTxID()
+
+	// 1. Verify direct MVC time-travel queries (AsOfTx & AsOfTime) with eager loading
+	wsAtTx1, err := mvc.Model[mvcWorkspace](app).
+		AsOfTx(tx1).
+		With("Tickets").
+		WithCount("Tickets").
+		Find(ctx, ws.ID)
+	if err != nil {
+		t.Fatalf("AsOfTx(tx1) Find failed: %v", err)
+	}
+	if wsAtTx1.Name != "Chrono Core V1" || wsAtTx1.TicketCount != 1 || len(wsAtTx1.Tickets) != 1 {
+		t.Fatalf("AsOfTx(tx1) mismatch: %+v", wsAtTx1)
+	}
+
+	wsAtTs2, err := mvc.Model[mvcWorkspace](app).
+		AsOfTime(ts2).
+		With("Tickets").
+		WithCount("Tickets").
+		Find(ctx, ws.ID)
+	if err != nil {
+		t.Fatalf("AsOfTime(ts2) Find failed: %v", err)
+	}
+	if wsAtTs2.Name != "Chrono Core V2" || wsAtTs2.TicketCount != 2 || len(wsAtTs2.Tickets) != 2 {
+		t.Fatalf("AsOfTime(ts2) mismatch: %+v", wsAtTs2)
+	}
+
+	// 2. Verify mvc.ModelHistory, mvc.InspectTxDiff, mvc.DiffBetweenTx, and mvc.ReplayAuditLog
+	history, err := mvc.ModelHistory[mvcWorkspace](ctx, app, ws.ID)
+	if err != nil || len(history) != 5 {
+		t.Fatalf("expected 5 versions in mvc.ModelHistory (create + 2 updates + 2 child touches=Workspace), got %d (err=%v)", len(history), err)
+	}
+	if history[0].ChangeType != "created" || history[0].Model == nil || history[0].Model.Name != "Chrono Core V1" {
+		t.Fatalf("unexpected initial version in mvc.ModelHistory: %+v", history[0])
+	}
+	if history[len(history)-1].Model == nil || history[len(history)-1].Model.Name != "Chrono Core V3" {
+		t.Fatalf("unexpected latest version in mvc.ModelHistory: %+v", history[len(history)-1])
+	}
+	txEntry, err := mvc.InspectTxDiff(app, txWSUpdateV2)
+	if err != nil || len(txEntry.Diffs) != 1 || txEntry.Diffs[0].RecordID != ws.ID {
+		t.Fatalf("mvc.InspectTxDiff mismatch: %+v (err=%v)", txEntry, err)
+	}
+	rangeDiffs, err := mvc.DiffBetweenTx(app, tx1, tx3)
+	if err != nil || len(rangeDiffs) != 3 {
+		t.Fatalf("expected 3 net record diffs between tx1 and tx3 (ws updated, tkt1 deleted, tkt2 created), got %d (err=%v)", len(rangeDiffs), err)
+	}
+	var auditCount int
+	replayed, err := mvc.ReplayAuditLog(ctx, app, tx1, tx3, func(entry store.TxAuditEntry) error {
+		auditCount++
+		return nil
+	})
+	if err != nil || replayed == 0 || replayed != auditCount {
+		t.Fatalf("mvc.ReplayAuditLog mismatch: replayed=%d auditCount=%d err=%v", replayed, auditCount, err)
+	}
+
+	// 3. Verify Multiprotocol Unified Server Time-Travel, Diff, History & PITR across WS, TCP, UDP & HTTP
+	if err := app.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("UnifiedServer.Start: %v", err)
+	}
+	addr := app.UnifiedServer.Addr()
+
+	// 3a. WebSocket: "eloquent.time_travel.query" & "eloquent.tx.diff"
+	uniWS, err := rawunified.DialWS(ctx, "ws://"+addr+"/ws", rawunified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS failed: %v", err)
+	}
+	defer uniWS.Close(rawunified.CloseNormalClosure, "done")
+
+	wsTTEnv, err := uniWS.Call(ctx, "eloquent.time_travel.query", store.LiveQuerySpec{
+		Table:     "mvc_workspaces",
+		AsOfTx:    tx1,
+		With:      []string{"Tickets"},
+		WithCount: []string{"Tickets"},
+	})
+	if err != nil {
+		t.Fatalf("WS eloquent.time_travel.query failed: %v", err)
+	}
+	var wsTTResp struct {
+		Count int              `json:"count"`
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(wsTTEnv.Payload, &wsTTResp); err != nil {
+		t.Fatalf("unmarshal wsTTResp: %v", err)
+	}
+	if wsTTResp.Count != 1 || wsTTResp.Items[0]["name"] != "Chrono Core V1" {
+		t.Fatalf("unexpected WS time-travel response: %+v", wsTTResp)
+	}
+
+	wsDiffEnv, err := uniWS.Call(ctx, "eloquent.tx.diff", mvc.TxDiffRequest{
+		FromTxID: tx1,
+		ToTxID:   tx3,
+	})
+	if err != nil {
+		t.Fatalf("WS eloquent.tx.diff failed: %v", err)
+	}
+	var wsDiffResp struct {
+		Mode  string             `json:"mode"`
+		Count int                `json:"count"`
+		Diffs []store.RecordDiff `json:"diffs"`
+	}
+	if err := json.Unmarshal(wsDiffEnv.Payload, &wsDiffResp); err != nil {
+		t.Fatalf("unmarshal wsDiffResp: %v", err)
+	}
+	if wsDiffResp.Mode != "range" || wsDiffResp.Count != 3 {
+		t.Fatalf("unexpected WS tx.diff response: %+v", wsDiffResp)
+	}
+
+	// 3b. TCP Envelope v1: "ELOQUENT.TIME_TRAVEL.QUERY" & "ELOQUENT.TX.HISTORY"
+	tcpClient, err := rawunified.NewTCPClient(rawunified.DefaultTCPClientConfig(addr))
+	if err != nil {
+		t.Fatalf("NewTCPClient: %v", err)
+	}
+	defer tcpClient.Close()
+
+	var tcpTTResp struct {
+		Table    string           `json:"table"`
+		AsOfTx   uint64           `json:"as_of_tx"`
+		AsOfTime string           `json:"as_of_time"`
+		Count    int              `json:"count"`
+		Items    []map[string]any `json:"items"`
+	}
+	if _, err := tcpClient.CallJSON(ctx, "ELOQUENT.TIME_TRAVEL.QUERY", store.LiveQuerySpec{
+		Table:     "mvc_workspaces",
+		AsOfTime:  ts2.Format(time.RFC3339Nano),
+		With:      []string{"Tickets"},
+		WithCount: []string{"Tickets"},
+	}, &tcpTTResp); err != nil {
+		t.Fatalf("TCP ELOQUENT.TIME_TRAVEL.QUERY failed: %v", err)
+	}
+	if tcpTTResp.Count != 1 || tcpTTResp.Items[0]["name"] != "Chrono Core V2" {
+		t.Fatalf("unexpected TCP time-travel response: %+v", tcpTTResp)
+	}
+
+	var tcpHistResp struct {
+		SinceTxID uint64               `json:"since_tx_id"`
+		Count     int                  `json:"count"`
+		Entries   []store.TxAuditEntry `json:"entries"`
+	}
+	if _, err := tcpClient.CallJSON(ctx, "ELOQUENT.TX.HISTORY", map[string]any{
+		"since_tx_id": tx1,
+	}, &tcpHistResp); err != nil {
+		t.Fatalf("TCP ELOQUENT.TX.HISTORY failed: %v", err)
+	}
+	if tcpHistResp.Count == 0 {
+		t.Fatalf("expected non-empty TCP tx.history entries")
+	}
+
+	// 3c. UDP Envelope v1: "ELOQUENT.TIME_TRAVEL.QUERY" & "ELOQUENT.PITR.RECOVER"
+	udpClient, err := rawunified.NewUDPClient(rawunified.DefaultUDPClientConfig(addr))
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer udpClient.Close()
+
+	var udpTTResp struct {
+		Count int              `json:"count"`
+		Items []map[string]any `json:"items"`
+	}
+	if _, err := udpClient.CallJSON(ctx, "ELOQUENT.TIME_TRAVEL.QUERY", store.LiveQuerySpec{
+		Table:    "mvc_workspaces",
+		AsOfTime: ts1.Format(time.RFC3339Nano),
+	}, &udpTTResp); err != nil {
+		t.Fatalf("UDP ELOQUENT.TIME_TRAVEL.QUERY failed: %v", err)
+	}
+	if udpTTResp.Count != 1 || udpTTResp.Items[0]["name"] != "Chrono Core V1" {
+		t.Fatalf("unexpected UDP time-travel response: %+v", udpTTResp)
+	}
+
+	// Trigger Point-in-Time Recovery to tx2 over UDP!
+	var udpPITRResp struct {
+		Recovered     bool   `json:"recovered"`
+		TargetTxID    uint64 `json:"target_tx_id"`
+		RecoveredTxID uint64 `json:"recovered_tx_id"`
+	}
+	if _, err := udpClient.CallJSON(ctx, "ELOQUENT.PITR.RECOVER", mvc.PITRRecoverRequest{
+		TargetTxID: tx2,
+	}, &udpPITRResp); err != nil {
+		t.Fatalf("UDP ELOQUENT.PITR.RECOVER failed: %v", err)
+	}
+	if !udpPITRResp.Recovered || udpPITRResp.TargetTxID != tx2 || udpPITRResp.RecoveredTxID <= tx3 {
+		t.Fatalf("unexpected UDP PITR response: %+v", udpPITRResp)
+	}
+
+	// Verify current head state is now restored to tx2 ("Chrono Core V2" with 2 tickets, including restored tkt-tt-1!)
+	headAfterUDPPITR, err := mvc.Model[mvcWorkspace](app).With("Tickets").WithCount("Tickets").Find(ctx, ws.ID)
+	if err != nil || headAfterUDPPITR.Name != "Chrono Core V2" || headAfterUDPPITR.TicketCount != 2 {
+		t.Fatalf("expected head state restored to tx2 after UDP PITR, got %+v (err=%v)", headAfterUDPPITR, err)
+	}
+
+	// 3d. HTTP: POST /api/eloquent/time-travel, GET /api/eloquent/tx/diff, and POST /api/eloquent/pitr/recover
+	ttBody, _ := json.Marshal(store.LiveQuerySpec{
+		Table:  "mvc_workspaces",
+		AsOfTx: tx3,
+	})
+	httpTTReq := httptest.NewRequest(http.MethodPost, "/api/eloquent/time-travel", bytes.NewReader(ttBody))
+	httpTTReq.Header.Set("Content-Type", "application/json")
+	httpTTReq.Header.Set("X-Requested-With", "RawGo-Test")
+	httpTTRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(httpTTRec, httpTTReq)
+	if httpTTRec.Code != http.StatusOK || !strings.Contains(httpTTRec.Body.String(), "Chrono Core V3") {
+		t.Fatalf("HTTP /api/eloquent/time-travel failed: status=%d body=%s", httpTTRec.Code, httpTTRec.Body.String())
+	}
+
+	httpDiffReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/eloquent/tx/diff?tx_id=%d", txWSUpdateV2), nil)
+	httpDiffRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(httpDiffRec, httpDiffReq)
+	if httpDiffRec.Code != http.StatusOK || !strings.Contains(httpDiffRec.Body.String(), "Chrono Core V2") {
+		t.Fatalf("HTTP /api/eloquent/tx/diff failed: status=%d body=%s", httpDiffRec.Code, httpDiffRec.Body.String())
+	}
+
+	pitrBody, _ := json.Marshal(mvc.PITRRecoverRequest{
+		TargetTime: ts1.Format(time.RFC3339Nano),
+	})
+	httpPITRReq := httptest.NewRequest(http.MethodPost, "/api/eloquent/pitr/recover", bytes.NewReader(pitrBody))
+	httpPITRReq.Header.Set("Content-Type", "application/json")
+	httpPITRReq.Header.Set("X-Requested-With", "RawGo-Test")
+	httpPITRRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(httpPITRRec, httpPITRReq)
+	if httpPITRRec.Code != http.StatusOK {
+		t.Fatalf("HTTP /api/eloquent/pitr/recover failed: status=%d body=%s", httpPITRRec.Code, httpPITRRec.Body.String())
+	}
+
+	// Verify current head state is now restored to ts1 / tx1 ("Chrono Core V1" with 1 ticket!)
+	headAfterHTTPPITR, err := mvc.Model[mvcWorkspace](app).With("Tickets").WithCount("Tickets").Find(ctx, ws.ID)
+	if err != nil || headAfterHTTPPITR.Name != "Chrono Core V1" || headAfterHTTPPITR.TicketCount != 1 {
+		t.Fatalf("expected head state restored to ts1/tx1 after HTTP PITR, got %+v (err=%v)", headAfterHTTPPITR, err)
+	}
+}
+
 
 
 

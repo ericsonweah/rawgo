@@ -655,9 +655,16 @@ func (db *DB) ApplyReplicationSnapshot(ctx context.Context, snap ReplicationSnap
 			derivedEvents = append(derivedEvents, evs...)
 		}
 
+		prevTables := make(map[string]*tableData, len(db.tables))
+		for k, v := range db.tables {
+			prevTables[k] = v
+		}
 		db.tables = newTables
 		if snap.LastTxID > db.lastTxID {
 			db.lastTxID = snap.LastTxID
+		}
+		if db.lastTxID > 0 {
+			db.recordMVCCCommitLocked(db.lastTxID, snap.CapturedAt, prevTables, newTables, nil)
 		}
 		if snap.Term > db.replicationTerm {
 			db.replicationTerm = snap.Term
@@ -735,6 +742,10 @@ func (db *DB) ApplyWALFrame(ctx context.Context, frame WALReplicationFrame) (boo
 			return nil
 		}
 
+		prevTables := make(map[string]*tableData, len(db.tables))
+		for k, v := range db.tables {
+			prevTables[k] = v
+		}
 		changedTables := make(map[string]*tableData, len(frame.Tables))
 		for tName, repTD := range frame.Tables {
 			oldTD := db.tables[tName]
@@ -770,6 +781,7 @@ func (db *DB) ApplyWALFrame(ctx context.Context, frame WALReplicationFrame) (boo
 		} else {
 			db.lastTxID++
 		}
+		db.recordMVCCCommitLocked(db.lastTxID, frame.CommittedAt, prevTables, db.tables, nil)
 		if frame.Term > db.replicationTerm {
 			db.replicationTerm = frame.Term
 		}

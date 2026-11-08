@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"rawgo.local/primitives/ai"
 	"rawgo.local/primitives/realtime"
@@ -1735,6 +1736,163 @@ func (h *MultiprotocolModelEventHub) SearchHybridRAGSpec(ctx context.Context, sp
 	}
 	return h.app.HybridSearchRAGFiltered(ctx, spec.Query, spec.TopK, spec.TermFilters, spec.MetadataFilter)
 }
+
+// ============================================================================
+// Time-Travel Queries, Transaction Diff Inspection, Audit Replay & PITR
+// ============================================================================
+
+// ErrHistoricalSnapshotNotFound indicates that the requested historical TxID or timestamp
+// is not available in the retained MVCC history.
+var ErrHistoricalSnapshotNotFound = store.ErrHistoricalSnapshotNotFound
+
+// ErrTimeTravelReadOnly indicates that a write operation was attempted on a time-travel query.
+var ErrTimeTravelReadOnly = store.ErrTimeTravelReadOnly
+
+// ModelHistory returns the chronological MVCC version history of record id for model T on app.DB.
+func ModelHistory[T any](ctx context.Context, app *App, id string) ([]store.ModelVersion[T], error) {
+	return Model[T](app).History(ctx, id)
+}
+
+// InspectTxDiff returns the MVCC audit entry and row/column diffs for a specific committed TxID.
+func InspectTxDiff(app *App, txID uint64) (store.TxAuditEntry, error) {
+	if app == nil || app.DB == nil {
+		return store.TxAuditEntry{}, errors.New("mvc: app.DB is not initialized")
+	}
+	return app.DB.InspectTxDiff(txID)
+}
+
+// DiffBetweenTx computes the net record-level and column-level diffs across all tables between fromTxID and toTxID.
+func DiffBetweenTx(app *App, fromTxID, toTxID uint64) ([]store.RecordDiff, error) {
+	if app == nil || app.DB == nil {
+		return nil, errors.New("mvc: app.DB is not initialized")
+	}
+	return app.DB.DiffBetweenTx(fromTxID, toTxID)
+}
+
+// TxHistory returns retained MVCC transaction audit entries with TxID > sinceTxID in chronological order.
+func TxHistory(app *App, sinceTxID uint64, limit int) []store.TxAuditEntry {
+	if app == nil || app.DB == nil {
+		return nil
+	}
+	return app.DB.TxHistory(sinceTxID, limit)
+}
+
+// ReplayAuditLog replays retained MVCC audit entries in chronological order in [fromTxID, toTxID].
+func ReplayAuditLog(ctx context.Context, app *App, fromTxID, toTxID uint64, fn func(entry store.TxAuditEntry) error) (int, error) {
+	if app == nil || app.DB == nil {
+		return 0, errors.New("mvc: app.DB is not initialized")
+	}
+	return app.DB.ReplayAuditLog(ctx, fromTxID, toTxID, fn)
+}
+
+// RecoverToTx performs an atomic Point-in-Time Recovery (PITR) of app.DB to targetTxID,
+// committing the restored state as a new durable WAL transaction and broadcasting reactive ModelEvents.
+func RecoverToTx(ctx context.Context, app *App, targetTxID uint64) (uint64, error) {
+	if app == nil || app.DB == nil {
+		return 0, errors.New("mvc: app.DB is not initialized")
+	}
+	return app.DB.RecoverToTx(ctx, targetTxID)
+}
+
+// RecoverToTime performs an atomic Point-in-Time Recovery (PITR) of app.DB to the latest transaction
+// committed at or before targetTime.
+func RecoverToTime(ctx context.Context, app *App, targetTime time.Time) (uint64, error) {
+	if app == nil || app.DB == nil {
+		return 0, errors.New("mvc: app.DB is not initialized")
+	}
+	return app.DB.RecoverToTime(ctx, targetTime)
+}
+
+// TxDiffRequest describes a multiprotocol transaction diff inspection request (single TxID or range [FromTxID, ToTxID]).
+type TxDiffRequest struct {
+	TxID     uint64 `json:"tx_id,omitempty"`
+	FromTxID uint64 `json:"from_tx_id,omitempty"`
+	ToTxID   uint64 `json:"to_tx_id,omitempty"`
+}
+
+// PITRRecoverRequest describes a multiprotocol Point-in-Time Recovery request by target TxID or RFC3339 timestamp.
+type PITRRecoverRequest struct {
+	TargetTxID uint64 `json:"target_tx_id,omitempty"`
+	TargetTime string `json:"target_time,omitempty"`
+}
+
+// TimeTravelQuerySpec evaluates a declarative store.LiveQuerySpec (including AsOfTx or AsOfTime, With eager loads,
+// WithCount, Where/Filters, OrderBy, Limit, Offset, and WithTrashed) against app.DB.LiveQueries().
+func (h *MultiprotocolModelEventHub) TimeTravelQuerySpec(ctx context.Context, spec store.LiveQuerySpec) ([]map[string]any, error) {
+	if h == nil || h.app == nil || h.app.DB == nil {
+		return nil, errors.New("mvc: app.DB is not initialized")
+	}
+	return h.app.DB.LiveQueries().QuerySpec(ctx, spec)
+}
+
+// InspectDiffSpec evaluates a TxDiffRequest (either a single transaction audit diff or a net diff between two transactions).
+func (h *MultiprotocolModelEventHub) InspectDiffSpec(req TxDiffRequest) (map[string]any, error) {
+	if h == nil || h.app == nil || h.app.DB == nil {
+		return nil, errors.New("mvc: app.DB is not initialized")
+	}
+	if req.FromTxID > 0 || req.ToTxID > 0 {
+		toTx := req.ToTxID
+		if toTx == 0 {
+			toTx = h.app.DB.LastTxID()
+		}
+		diffs, err := h.app.DB.DiffBetweenTx(req.FromTxID, toTx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"mode":       "range",
+			"from_tx_id": req.FromTxID,
+			"to_tx_id":   toTx,
+			"count":      len(diffs),
+			"diffs":      diffs,
+		}, nil
+	}
+	entry, err := h.app.DB.InspectTxDiff(req.TxID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"mode":         "single",
+		"tx_id":        entry.TxID,
+		"committed_at": entry.CommittedAt,
+		"dirty_tables": entry.DirtyTables,
+		"count":        len(entry.Diffs),
+		"diffs":        entry.Diffs,
+		"entry":        entry,
+	}, nil
+}
+
+// RecoverPointInTime executes Point-in-Time Recovery on app.DB by TargetTxID or TargetTime (RFC3339/RFC3339Nano).
+func (h *MultiprotocolModelEventHub) RecoverPointInTime(ctx context.Context, req PITRRecoverRequest) (uint64, uint64, error) {
+	if h == nil || h.app == nil || h.app.DB == nil {
+		return 0, 0, errors.New("mvc: app.DB is not initialized")
+	}
+	resolvedTargetTx := req.TargetTxID
+	if resolvedTargetTx == 0 && strings.TrimSpace(req.TargetTime) != "" {
+		tsStr := strings.TrimSpace(req.TargetTime)
+		parsedTS, err := time.Parse(time.RFC3339Nano, tsStr)
+		if err != nil {
+			parsedTS, err = time.Parse(time.RFC3339, tsStr)
+		}
+		if err != nil {
+			return 0, 0, fmt.Errorf("mvc: invalid target_time %q: %w", tsStr, err)
+		}
+		txAtTime, err := h.app.DB.ResolveTxAtTime(parsedTS)
+		if err != nil {
+			return 0, 0, err
+		}
+		resolvedTargetTx = txAtTime
+	}
+	if resolvedTargetTx == 0 {
+		return 0, 0, errors.New("mvc: target_tx_id or target_time is required for Point-in-Time Recovery")
+	}
+	newTxID, err := h.app.DB.RecoverToTx(ctx, resolvedTargetTx)
+	if err != nil {
+		return 0, resolvedTargetTx, err
+	}
+	return newTxID, resolvedTargetTx, nil
+}
+
 
 
 

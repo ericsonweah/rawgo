@@ -733,6 +733,8 @@ type ModelQuery[T any] struct {
 	withoutGlobalScopes bool
 	excludedScopes      map[string]bool
 	appliedGlobalScopes bool
+	asOfTx              *uint64
+	asOfTime            *time.Time
 }
 
 // Model starts a new Eloquent-style ModelQuery[T] bound to db.
@@ -874,7 +876,34 @@ func (mq *ModelQuery[T]) Offset(n int) *ModelQuery[T] {
 	return mq
 }
 
+// AsOfTx configures the query to evaluate against the immutable MVCC snapshot at (or immediately preceding) txID.
+// All read methods, including deep With(...) eager loads, WithCount(...), and WhereHas(...), evaluate against the historical snapshot.
+// Write operations on a time-travel query return ErrTimeTravelReadOnly.
+func (mq *ModelQuery[T]) AsOfTx(txID uint64) *ModelQuery[T] {
+	cp := txID
+	mq.asOfTx = &cp
+	mq.asOfTime = nil
+	return mq
+}
+
+// AsOfTime configures the query to evaluate against the latest immutable MVCC snapshot committed at or before ts.
+// All read methods, including deep With(...) eager loads, WithCount(...), and WhereHas(...), evaluate against the historical snapshot.
+// Write operations on a time-travel query return ErrTimeTravelReadOnly.
+func (mq *ModelQuery[T]) AsOfTime(ts time.Time) *ModelQuery[T] {
+	cp := ts.UTC()
+	mq.asOfTime = &cp
+	mq.asOfTx = nil
+	return mq
+}
+
+func (mq *ModelQuery[T]) isTimeTravel() bool {
+	return mq != nil && (mq.asOfTx != nil || mq.asOfTime != nil)
+}
+
 func (mq *ModelQuery[T]) runRead(ctx context.Context, fn func(tx *Tx) error) error {
+	if mq.isTimeTravel() {
+		return mq.effectiveDB().WithHistoricalReadTx(ctx, mq.asOfTx, mq.asOfTime, fn)
+	}
 	if mq.tx != nil {
 		return fn(mq.tx)
 	}
@@ -882,6 +911,9 @@ func (mq *ModelQuery[T]) runRead(ctx context.Context, fn func(tx *Tx) error) err
 }
 
 func (mq *ModelQuery[T]) runWrite(ctx context.Context, fn func(tx *Tx) error) error {
+	if mq.isTimeTravel() {
+		return ErrTimeTravelReadOnly
+	}
 	if mq.tx != nil {
 		return fn(mq.tx)
 	}
@@ -963,6 +995,9 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 
 // Create inserts a new model into the database, executing BeforeSave/BeforeCreate, Observer Creating/Saving, and AfterCreate/AfterSave hooks.
 func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
+	if mq.isTimeTravel() {
+		return ErrTimeTravelReadOnly
+	}
 	if model == nil || mq.meta == nil {
 		return ErrSchemaViolation
 	}
@@ -1052,6 +1087,9 @@ func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
 
 // Save inserts or updates model in the database, executing hooks, observers, dirty tracking, and optimistic locking.
 func (mq *ModelQuery[T]) Save(ctx context.Context, model *T) error {
+	if mq.isTimeTravel() {
+		return ErrTimeTravelReadOnly
+	}
 	if model == nil || mq.meta == nil {
 		return ErrSchemaViolation
 	}
@@ -1184,6 +1222,9 @@ func (mq *ModelQuery[T]) Save(ctx context.Context, model *T) error {
 // Update updates a record by id with patch (automatically refreshing updated_at, checking version locks, and firing observers).
 func (mq *ModelQuery[T]) Update(ctx context.Context, id string, patch map[string]any) (T, error) {
 	var zero T
+	if mq.isTimeTravel() {
+		return zero, ErrTimeTravelReadOnly
+	}
 	db := mq.effectiveDB()
 	now := time.Now().UTC()
 
@@ -1267,6 +1308,9 @@ func (mq *ModelQuery[T]) Update(ctx context.Context, id string, patch map[string
 
 // Delete soft-deletes the record by id if T has a soft_delete field (`deleted_at`), or hard-deletes it otherwise.
 func (mq *ModelQuery[T]) Delete(ctx context.Context, id string) error {
+	if mq.isTimeTravel() {
+		return ErrTimeTravelReadOnly
+	}
 	db := mq.effectiveDB()
 	var target T
 	_ = mq.runRead(ctx, func(tx *Tx) error {
@@ -1319,6 +1363,9 @@ func (mq *ModelQuery[T]) Delete(ctx context.Context, id string) error {
 
 // ForceDelete permanently removes the record from the database even on soft-deletable models.
 func (mq *ModelQuery[T]) ForceDelete(ctx context.Context, id string) error {
+	if mq.isTimeTravel() {
+		return ErrTimeTravelReadOnly
+	}
 	db := mq.effectiveDB()
 	var target T
 	_ = mq.runRead(ctx, func(tx *Tx) error {
@@ -1363,6 +1410,9 @@ func (mq *ModelQuery[T]) ForceDelete(ctx context.Context, id string) error {
 
 // Restore clears the soft-delete timestamp (`deleted_at`) on a soft-deleted record.
 func (mq *ModelQuery[T]) Restore(ctx context.Context, id string) error {
+	if mq.isTimeTravel() {
+		return ErrTimeTravelReadOnly
+	}
 	if mq.meta == nil || mq.meta.SoftDeleteField == nil {
 		return nil
 	}
