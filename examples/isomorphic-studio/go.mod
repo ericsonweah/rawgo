@@ -22,6 +22,7 @@ require (
 	rawgo.local/primitives/event v0.1.0
 	rawgo.local/primitives/faker v0.2.0
 	rawgo.local/primitives/feature v0.1.0
+	rawgo.local/primitives/graphql v0.1.0
 	rawgo.local/primitives/hash v0.1.0
 	rawgo.local/primitives/helpers v0.2.0
 	rawgo.local/primitives/highlight v0.1.0
@@ -94,6 +95,7 @@ replace (
 	rawgo.local/primitives/event => ../../primitives/event
 	rawgo.local/primitives/faker => ../../primitives/faker
 	rawgo.local/primitives/feature => ../../primitives/feature
+	rawgo.local/primitives/graphql => ../../primitives/graphql
 	rawgo.local/primitives/hash => ../../primitives/hash
 	rawgo.local/primitives/helpers => ../../primitives/helpers
 	rawgo.local/primitives/highlight => ../../primitives/highlight

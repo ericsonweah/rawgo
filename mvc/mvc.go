@@ -97,7 +97,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
 		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test", "ai", "search",
-		"i18n", "feature", "vector", "pdf", "image",
+		"i18n", "feature", "vector", "pdf", "image", "graphql",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -172,6 +172,7 @@ type Options struct {
 	EnablePersistentVectors   bool
 	PDFOptions                *pdf.Options
 	ImageOptions              *rawimage.ProcessorOptions
+	GraphQLOptions            *GraphQLOptions
 }
 
 // LiveEnvelope represents a @rawgo/reactive LiveProtocol v2 envelope.
@@ -264,6 +265,7 @@ type App struct {
 	Vectors                 *vector.Index
 	PDFOptions              pdf.Options
 	ImageProcessor          *rawimage.Processor
+	GraphQL                 *GraphQLEngine
 	MIMERegistry            *rawmime.Registry
 	Views                   *view.Engine
 	SDSPA                   *sdspa.Engine
@@ -1542,6 +1544,10 @@ func New(opts Options) (*App, error) {
 	}
 	app.configurePDFIntegration(opts.PDFOptions)
 	app.configureImageIntegration(opts.ImageOptions)
+	if err := app.configureGraphQLIntegration(opts.GraphQLOptions); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := app.configureIsomorphicEventsAndData(secretBytes); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1589,6 +1595,12 @@ func New(opts Options) (*App, error) {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/api/") && (strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql") &&
+				(strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/json") ||
+					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/graphql")) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -2178,6 +2190,9 @@ func (app *App) shutdownLocked(ctx context.Context) error {
 		if err := app.Vectors.Close(); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if app.GraphQL != nil {
+		app.GraphQL.Close()
 	}
 	if app.TCPServer != nil {
 		if err := app.TCPServer.Shutdown(ctx); err != nil {

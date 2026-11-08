@@ -78,6 +78,7 @@ for mod in \
   primitives/vector \
   primitives/pdf \
   primitives/image \
+  primitives/graphql \
   mvc \
   examples/standalone-showcase \
   examples/live-showcase \
@@ -144,6 +145,7 @@ for mod in \
   examples/vector-showcase \
   examples/pdf-showcase \
   examples/image-showcase \
+  examples/graphql-showcase \
   examples/isomorphic-studio \
   examples/rawpress-forge \
   examples/opsboard

@@ -299,13 +299,13 @@ func TestRawGoCLI_AI_Search_AndReleasePrepareSelfTests(t *testing.T) {
 		t.Fatalf("unexpected search-inspect output: %s", out.String())
 	}
 
-	// 3. release-prepare --self-test rehearses namespace rewrite across all 68 primitives + mvc + frontend
+	// 3. release-prepare --self-test rehearses namespace rewrite across all 69 primitives + mvc + frontend
 	out.Reset()
 	errBuf.Reset()
 	if code := Run([]string{"release-prepare", "--self-test"}, &out, &errBuf); code != 0 {
 		t.Fatalf("release-prepare --self-test exited %d: %s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), `"self_test": "PASS"`) || !strings.Contains(out.String(), `"primitive_count": 68`) {
+	if !strings.Contains(out.String(), `"self_test": "PASS"`) || !strings.Contains(out.String(), `"primitive_count": 69`) {
 		t.Fatalf("unexpected release-prepare --self-test output: %s", out.String())
 	}
 

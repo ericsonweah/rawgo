@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/graphql"
 	rawhttp "rawgo.local/primitives/http"
 	"rawgo.local/primitives/store"
 	rawtcp "rawgo.local/primitives/tcp"
@@ -550,6 +551,131 @@ func (app *App) configureUnifiedIntegration() error {
 			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
 		}
 		return c.ReplyJSON(rawunified.UDPStatusOK, res)
+	})
+
+	// Wire Multiprotocol GraphQL Engine (Query / Mutation / Subscription) onto WebSocket, TCP, and UDP on the shared unified port.
+	srv.WS().On("graphql.execute", func(c *rawunified.WSContext) error {
+		var req graphql.Request
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		resp := app.GraphQL.Execute(c.Context(), req)
+		return c.Reply(200, resp)
+	})
+
+	srv.WS().On("graphql.subscribe", func(c *rawunified.WSContext) error {
+		var req GraphQLSubscriptionRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		subID, err := app.GraphQL.SubscribeWS(c.Context(), c.Session(), c.Conn(), req)
+		if err != nil {
+			return c.ReplyError(400, "GRAPHQL_SUBSCRIBE_FAILED", err.Error())
+		}
+		return c.Reply(200, map[string]any{
+			"status":          "subscribed",
+			"transport":       "ws",
+			"subscription_id": subID,
+		})
+	})
+
+	srv.WS().On("graphql.unsubscribe", func(c *rawunified.WSContext) error {
+		var req struct {
+			SubscriptionID string `json:"subscription_id"`
+		}
+		_ = c.Bind(&req)
+		peerID := ""
+		if c.Session() != nil {
+			peerID = c.Session().ID()
+		} else if c.Conn() != nil {
+			peerID = c.Conn().RemoteAddr()
+		}
+		app.GraphQL.Unsubscribe("ws:"+peerID, req.SubscriptionID)
+		return c.Reply(200, map[string]any{
+			"status":          "unsubscribed",
+			"subscription_id": req.SubscriptionID,
+		})
+	})
+
+	srv.TCP().Route("GRAPHQL.EXECUTE", func(c *rawunified.TCPContext) error {
+		var req graphql.Request
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		resp := app.GraphQL.Execute(c.Context(), req)
+		return c.ReplyJSON(200, resp)
+	})
+
+	srv.TCP().Route("GRAPHQL.SUBSCRIBE", func(c *rawunified.TCPContext) error {
+		var req GraphQLSubscriptionRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		subID, err := app.GraphQL.SubscribeTCP(c.Context(), c.Conn, req)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"status":          "subscribed",
+			"transport":       "tcp",
+			"subscription_id": subID,
+		})
+	})
+
+	srv.TCP().Route("GRAPHQL.UNSUBSCRIBE", func(c *rawunified.TCPContext) error {
+		var req struct {
+			SubscriptionID string `json:"subscription_id"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			_ = c.Bind(&req)
+		}
+		app.GraphQL.Unsubscribe(fmt.Sprintf("tcp:%d", c.Conn.ID()), req.SubscriptionID)
+		return c.ReplyJSON(200, map[string]any{
+			"status":          "unsubscribed",
+			"subscription_id": req.SubscriptionID,
+		})
+	})
+
+	srv.UDP().Route("GRAPHQL.EXECUTE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req graphql.Request
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		resp := app.GraphQL.Execute(c.Context(), req)
+		return c.ReplyJSON(rawunified.UDPStatusOK, resp)
+	})
+
+	srv.UDP().Route("GRAPHQL.SUBSCRIBE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req GraphQLSubscriptionRequest
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		subID, err := app.GraphQL.SubscribeUDP(c.Context(), c.PacketConn, c.RemoteAddr, req)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"status":          "subscribed",
+			"transport":       "udp",
+			"subscription_id": subID,
+		})
+	})
+
+	srv.UDP().Route("GRAPHQL.UNSUBSCRIBE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req struct {
+			SubscriptionID string `json:"subscription_id"`
+		}
+		if len(c.Payload) > 0 {
+			_ = c.BindJSON(&req)
+		}
+		app.GraphQL.Unsubscribe("udp:"+c.RemoteAddr.String(), req.SubscriptionID)
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"status":          "unsubscribed",
+			"subscription_id": req.SubscriptionID,
+		})
 	})
 
 	app.UnifiedServer = srv
