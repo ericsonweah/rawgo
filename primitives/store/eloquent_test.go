@@ -909,4 +909,261 @@ func TestEloquentLiveQueryWatchAndHubIncrementalDiffsAndRelations(t *testing.T) 
 	}
 }
 
+func TestEloquentCursorPaginationChunkByIdStreamingUpsertAndPluck(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+	db.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+
+	if err := AutoMigrate[eloquentAuthor](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate author: %v", err)
+	}
+	if err := AutoMigrate[eloquentPost](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate post: %v", err)
+	}
+	RegisterModel[eloquentAuthor](db)
+	RegisterModel[eloquentPost](db)
+
+	author := eloquentAuthor{
+		ID:       "auth-batch-1",
+		Name:     "Barbara Liskov",
+		Email:    "liskov@mit.edu",
+		RoleCode: "architect",
+	}
+	if err := Model[eloquentAuthor](db).Create(ctx, &author); err != nil {
+		t.Fatalf("Create author: %v", err)
+	}
+
+	// 1. CreateMany & Batch Upsert + InsertOrIgnore
+	seedPosts := []eloquentPost{
+		{ID: "post-01", AuthorID: author.ID, Title: "CLU Clusters", Status: "queued", Views: 100},
+		{ID: "post-02", AuthorID: author.ID, Title: "Thor Object DB", Status: "queued", Views: 100},
+		{ID: "post-03", AuthorID: author.ID, Title: "Argus Guardians", Status: "queued", Views: 250},
+	}
+	createdBatch, err := Model[eloquentPost](db).CreateMany(ctx, seedPosts)
+	if err != nil {
+		t.Fatalf("CreateMany failed: %v", err)
+	}
+	if len(createdBatch) != 3 || createdBatch[0].CreatedAt.IsZero() {
+		t.Fatalf("unexpected CreateMany result: %+v", createdBatch)
+	}
+
+	// Upsert: update post-01 (views changed), leave post-02 unchanged, update post-03 (title changed, status ignored via updateColumns), insert post-04 & post-05
+	upsertInput := []eloquentPost{
+		{ID: "post-01", AuthorID: author.ID, Title: "CLU Abstract Types", Status: "ignored_status", Views: 150},
+		{ID: "post-02", AuthorID: author.ID, Title: "Thor Object DB", Status: "queued", Views: 100},
+		{ID: "post-03", AuthorID: author.ID, Title: "Argus Distributed", Status: "ignored_status", Views: 250},
+		{ID: "post-04", AuthorID: author.ID, Title: "Viewstamped Replication", Status: "queued", Views: 150},
+		{ID: "post-05", AuthorID: author.ID, Title: "Practical BFT", Status: "queued", Views: 400},
+	}
+	upRes, err := Model[eloquentPost](db).Upsert(ctx, upsertInput, []string{"id"}, "title", "views")
+	if err != nil {
+		t.Fatalf("Upsert failed: %v", err)
+	}
+	if upRes.Inserted != 2 || upRes.Updated != 2 || upRes.Unchanged != 1 || len(upRes.Items) != 5 {
+		t.Fatalf("expected Inserted=2 Updated=2 Unchanged=1 len=5, got %+v", upRes)
+	}
+	// Verify post-01's status remained "queued" because "status" was not in updateColumns
+	p1, err := Model[eloquentPost](db).Find(ctx, "post-01")
+	if err != nil {
+		t.Fatalf("Find post-01: %v", err)
+	}
+	if p1.Title != "CLU Abstract Types" || p1.Views != 150 || p1.Status != "queued" {
+		t.Fatalf("expected post-01 Title='CLU Abstract Types' Views=150 Status='queued', got %+v", p1)
+	}
+
+	// InsertOrIgnore: post-01 and post-05 already exist, post-06 is new
+	insertedCount, err := Model[eloquentPost](db).InsertOrIgnore(ctx, []eloquentPost{
+		{ID: "post-01", AuthorID: author.ID, Title: "Duplicate 1", Status: "queued", Views: 10},
+		{ID: "post-05", AuthorID: author.ID, Title: "Duplicate 5", Status: "queued", Views: 10},
+		{ID: "post-06", AuthorID: author.ID, Title: "Behavioral Subtyping", Status: "queued", Views: 150},
+	}, "id")
+	if err != nil {
+		t.Fatalf("InsertOrIgnore failed: %v", err)
+	}
+	if insertedCount != 1 {
+		t.Fatalf("expected InsertOrIgnore insertedCount=1, got %d", insertedCount)
+	}
+
+	// 2. Bidirectional Tuple Keyset Cursor Pagination with duplicate sort column values (Views = 150 on post-01, post-04, post-06)
+	// Descending by Views, tie-broken by ID descending:
+	// Expected order:
+	// 1. post-05 (Views=400)
+	// 2. post-03 (Views=250)
+	// 3. post-06 (Views=150, id=post-06)
+	// 4. post-04 (Views=150, id=post-04)
+	// 5. post-01 (Views=150, id=post-01)
+	// 6. post-02 (Views=100, id=post-02)
+	qDesc := Model[eloquentPost](db).OrderBy("views", true)
+	page1, err := qDesc.CursorPaginate(ctx, "", 2)
+	if err != nil {
+		t.Fatalf("CursorPaginate page1: %v", err)
+	}
+	if len(page1.Items) != 2 || page1.Items[0].ID != "post-05" || page1.Items[1].ID != "post-03" || !page1.HasMore || page1.HasPrev {
+		t.Fatalf("unexpected page1: %+v", page1)
+	}
+
+	page2, err := qDesc.CursorPaginate(ctx, page1.NextCursor, 2)
+	if err != nil {
+		t.Fatalf("CursorPaginate page2: %v", err)
+	}
+	if len(page2.Items) != 2 || page2.Items[0].ID != "post-06" || page2.Items[1].ID != "post-04" || !page2.HasMore || !page2.HasPrev {
+		t.Fatalf("unexpected page2 (tie-breaker on duplicate Views=150 failed): %+v", page2)
+	}
+
+	page3, err := qDesc.CursorPaginate(ctx, page2.NextCursor, 2)
+	if err != nil {
+		t.Fatalf("CursorPaginate page3: %v", err)
+	}
+	if len(page3.Items) != 2 || page3.Items[0].ID != "post-01" || page3.Items[1].ID != "post-02" || page3.HasMore || !page3.HasPrev {
+		t.Fatalf("unexpected page3: %+v", page3)
+	}
+
+	// Navigate backward from page3 -> page2 using page3.PrevCursor
+	backToPage2, err := qDesc.CursorPaginate(ctx, page3.PrevCursor, 2)
+	if err != nil {
+		t.Fatalf("CursorPaginate backward to page2: %v", err)
+	}
+	if len(backToPage2.Items) != 2 || backToPage2.Items[0].ID != "post-06" || backToPage2.Items[1].ID != "post-04" || !backToPage2.HasPrev || !backToPage2.HasMore {
+		t.Fatalf("unexpected backToPage2: %+v", backToPage2)
+	}
+
+	// Navigate backward from page2 -> page1 using CursorPaginateBefore
+	backToPage1, err := qDesc.CursorPaginateBefore(ctx, backToPage2.PrevCursor, 2)
+	if err != nil {
+		t.Fatalf("CursorPaginateBefore to page1: %v", err)
+	}
+	if len(backToPage1.Items) != 2 || backToPage1.Items[0].ID != "post-05" || backToPage1.Items[1].ID != "post-03" || backToPage1.HasPrev || !backToPage1.HasMore {
+		t.Fatalf("unexpected backToPage1: %+v", backToPage1)
+	}
+
+	// 3. Rich Pluck, PluckInts, PluckMap, Value, generic Pluck[T,V] & PluckKeyed[T,K,V], and virtual Appends() Pluck
+	titles, err := Model[eloquentPost](db).OrderBy("id", false).PluckStrings(ctx, "title")
+	if err != nil || len(titles) != 6 || titles[0] != "CLU Abstract Types" {
+		t.Fatalf("PluckStrings failed: %v (%v)", titles, err)
+	}
+	viewsSlice, err := Pluck[eloquentPost, int](ctx, Model[eloquentPost](db).OrderBy("id", false), "views")
+	if err != nil || len(viewsSlice) != 6 || viewsSlice[0] != 150 || viewsSlice[4] != 400 {
+		t.Fatalf("generic Pluck[eloquentPost, int] failed: %v (%v)", viewsSlice, err)
+	}
+	viewsByID, err := PluckKeyed[eloquentPost, string, int](ctx, Model[eloquentPost](db), "id", "views")
+	if err != nil || viewsByID["post-05"] != 400 || viewsByID["post-02"] != 100 {
+		t.Fatalf("PluckKeyed failed: %v (%v)", viewsByID, err)
+	}
+	badges, err := Model[eloquentAuthor](db).PluckStrings(ctx, "display_badge")
+	if err != nil || len(badges) != 1 || badges[0] != "Barbara Liskov <liskov@mit.edu>" {
+		t.Fatalf("PluckStrings on virtual Appends() attribute 'display_badge' failed: %v (%v)", badges, err)
+	}
+	topTitle, err := Model[eloquentPost](db).OrderBy("views", true).ValueString(ctx, "title")
+	if err != nil || topTitle != "Practical BFT" {
+		t.Fatalf("ValueString failed: got %q (%v)", topTitle, err)
+	}
+
+	// 4. Streaming Iterators: Cursor(ctx), Lazy(ctx, 2), LazyById(ctx, 2), and ErrStopChunk
+	var cursorIDs []string
+	for item, cErr := range Model[eloquentPost](db).OrderBy("id", false).Cursor(ctx) {
+		if cErr != nil {
+			t.Fatalf("Cursor error: %v", cErr)
+		}
+		cursorIDs = append(cursorIDs, item.ID)
+		if len(cursorIDs) == 3 {
+			break // test early termination
+		}
+	}
+	if len(cursorIDs) != 3 || cursorIDs[0] != "post-01" || cursorIDs[2] != "post-03" {
+		t.Fatalf("unexpected Cursor early-break IDs: %v", cursorIDs)
+	}
+
+	var lazyIDs []string
+	for item, lErr := range Model[eloquentPost](db).OrderBy("id", false).Lazy(ctx, 2) {
+		if lErr != nil {
+			t.Fatalf("Lazy error: %v", lErr)
+		}
+		lazyIDs = append(lazyIDs, item.ID)
+	}
+	if len(lazyIDs) != 6 {
+		t.Fatalf("expected 6 items from Lazy(ctx, 2), got %v", lazyIDs)
+	}
+
+	// 5. Mutation-Safe ChunkById: mutate the filtered column ("status": "queued" -> "processed") inside the callback!
+	// With 6 "queued" rows and chunk size 2, offset-based Chunk would skip half the rows after mutating status,
+	// whereas ChunkById visits all 6 rows across 3 pages!
+	var processedIDs []string
+	var pagesVisited int
+	err = Model[eloquentPost](db).WhereEq("status", "queued").ChunkById(ctx, 2, func(batch []eloquentPost, page int) error {
+		pagesVisited++
+		for _, p := range batch {
+			processedIDs = append(processedIDs, p.ID)
+			if _, uErr := Model[eloquentPost](db).Update(ctx, p.ID, map[string]any{"status": "processed"}); uErr != nil {
+				return uErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ChunkById failed: %v", err)
+	}
+	if len(processedIDs) != 6 || pagesVisited != 3 {
+		t.Fatalf("expected ChunkById to process all 6 mutated rows across 3 pages without skipping, got %d rows (%v) across %d pages", len(processedIDs), processedIDs, pagesVisited)
+	}
+
+	// Verify ErrStopChunk stops ChunkByIdDesc cleanly after 1 batch
+	var descBatchIDs []string
+	err = Model[eloquentPost](db).ChunkByIdDesc(ctx, 2, func(batch []eloquentPost, _ int) error {
+		for _, p := range batch {
+			descBatchIDs = append(descBatchIDs, p.ID)
+		}
+		return ErrStopChunk
+	})
+	if err != nil {
+		t.Fatalf("ChunkByIdDesc with ErrStopChunk returned error: %v", err)
+	}
+	if len(descBatchIDs) != 2 || descBatchIDs[0] != "post-06" || descBatchIDs[1] != "post-05" {
+		t.Fatalf("expected [post-06, post-05] from ChunkByIdDesc first batch, got %v", descBatchIDs)
+	}
+
+	// 6. Verify LiveQueryHub Spec helpers: CursorPaginateSpec, PluckSpec, StreamSpec
+	specPage1, err := db.LiveQueries().CursorPaginateSpec(ctx, CursorPaginateSpec{
+		Query: LiveQuerySpec{
+			Table:     "eloquent_posts",
+			OrderBy:   "views",
+			OrderDesc: true,
+		},
+		PerPage: 2,
+	})
+	if err != nil || len(specPage1.Items) != 2 || specPage1.Items[0]["id"] != "post-05" || !specPage1.HasMore {
+		t.Fatalf("CursorPaginateSpec failed: %+v (%v)", specPage1, err)
+	}
+	pluckedSpec, err := db.LiveQueries().PluckSpec(ctx, PluckSpec{
+		Query:     LiveQuerySpec{Table: "eloquent_posts"},
+		KeyColumn: "id",
+		Column:    "views",
+	})
+	if err != nil {
+		t.Fatalf("PluckSpec failed: %v", err)
+	}
+	if pm, ok := pluckedSpec.(map[string]any); !ok || len(pm) != 6 {
+		t.Fatalf("unexpected PluckSpec result: %#v", pluckedSpec)
+	}
+	var streamedPages int
+	var streamedTotal int
+	summary, err := db.LiveQueries().StreamSpec(ctx, StreamSpec{
+		StreamID:  "test-stream-1",
+		Query:     LiveQuerySpec{Table: "eloquent_posts"},
+		ChunkSize: 2,
+		ByID:      true,
+	}, func(frame StreamChunkFrame) error {
+		streamedPages++
+		streamedTotal += frame.Count
+		return nil
+	})
+	if err != nil || summary.TotalItems != 6 || summary.TotalChunks != 3 || streamedPages != 3 || streamedTotal != 6 {
+		t.Fatalf("StreamSpec failed: summary=%+v pages=%d total=%d err=%v", summary, streamedPages, streamedTotal, err)
+	}
+}
+
+
 

@@ -18,10 +18,13 @@ Standalone, zero-dependency durable ACID storage engine, full Laravel Eloquent-i
     - Polymorphic relationships (`morph_one`, `morph_many`, `morph_to`) and Through relationships (`has_many_through`, `has_one_through`).
     - Relationship existence & count queries (`WhereHas`, `OrWhereHas`, `WhereDoesntHave`, and `WithCount` populating `db:"count_of=..."` fields).
     - First-class `BelongsToMany` pivot manipulation via `store.Pivot[T](db, modelOrID, "Roles")` (`Attach`, `Detach`, `Sync`, `Toggle`, `UpdateExistingPivot`, `PivotRecords`) and automatic parent `updated_at` propagation via `db:"touches=..."`.
-  - **Pillar 3 — Rich Eloquent Query Builder, Global Scopes, Aggregates & Cursor Pagination**:
+  - **Pillar 3 — Rich Eloquent Query Builder, Global Scopes, Aggregates, Keyset Cursor Pagination, `ChunkById` & Streaming Iterators**:
     - `RegisterGlobalScope[T](db, name, scope)` and `WithoutGlobalScopes(names...)`.
     - `OrWhere`, `WhereGroup`, `OrWhereGroup`, `WhereBetween`, `WhereNotBetween`, `WhereNull`, `WhereNotNull`, `WhereNotIn`, `WhereDate`, `Latest`, `Oldest`, `When`, `Unless`.
-    - `FindOrFail`, `FirstOrFail`, `FirstOrNew`, `FirstOrCreate`, `UpdateOrCreate`, `Increment`, `Decrement`, `Exists`, `DoesntExist`, `PluckStrings`, `Sum`, `Avg`, `Min`, `Max`, `Chunk`, and `CursorPaginate` (`CursorPageResult[T]`).
+    - `FindOrFail`, `FirstOrFail`, `FirstOrNew`, `FirstOrCreate`, `UpdateOrCreate`, `Upsert`, `CreateMany`, `InsertOrIgnore`, `Increment`, `Decrement`, `Exists`, `DoesntExist`, `Sum`, `Avg`, `Min`, `Max`.
+    - Rich typed plucking & single-column extraction: `Pluck`, `PluckStrings`, `PluckInts`, `PluckFloat64s`, `PluckMap`, `PluckStringMap`, `Value`, `ValueString`, `store.Pluck[T, V]`, and `store.PluckKeyed[T, K, V]` (supporting struct columns, casts, `WithCount`, and `Appends()` virtual attributes).
+    - Bidirectional composite tuple keyset pagination: `CursorPaginate` and `CursorPaginateBefore` (`CursorPageResult[T]` with `NextCursor`, `PrevCursor`, `HasMore`, `HasPrev`, and `(orderCol, primaryKey)` tie-breaking).
+    - Bounded & mutation-safe batch processing and Go `iter.Seq2[T, error]` streaming iterators: `Chunk`, `ChunkById`, `ChunkByIdDesc`, `Each`, `EachById`, `Stream`, `Cursor`, `Lazy`, `LazyById`, `LazyByIdDesc`, and `ErrStopChunk`.
   - **Pillar 4 — Attribute Casts, AES-256-GCM Encrypted Columns, Optimistic Locking & `$hidden`/`$appends` Serialization**:
     - Declarative `db:"..."` casts: `cast=json`, `cast=encrypted` / `encrypted` (transparent AES-256-GCM encryption-at-rest via `db.SetEncryptionKey(key)`), `cast=lowercase`, `cast=uppercase`, and `cast=trim`.
     - Optimistic concurrency control (`db:"version"`) returning `ErrOptimisticLock` on stale writes.

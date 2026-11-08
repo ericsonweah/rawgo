@@ -8,8 +8,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"math"
 	"reflect"
 	"sort"
@@ -2306,99 +2308,1228 @@ func (mq *ModelQuery[T]) Max(ctx context.Context, column string) (float64, error
 	return maxVal, err
 }
 
-// PluckStrings extracts a slice of string values for column from all matching records.
-func (mq *ModelQuery[T]) PluckStrings(ctx context.Context, column string) ([]string, error) {
-	var out []string
-	err := mq.runRead(ctx, func(tx *Tx) error {
-		recs, err := mq.matchingRecords(tx)
-		if err != nil {
-			return err
-		}
-		out = make([]string, 0, len(recs))
-		for _, r := range recs {
-			out = append(out, r.String(column))
-		}
+// ErrStopChunk can be returned by a Chunk, ChunkById, Each, EachById, or Stream callback
+// to stop batch iteration early without returning an error to the caller.
+var ErrStopChunk = errors.New("store: stop chunk iteration")
+
+// Clone returns a shallow copy of mq with independent filter, preload, and scope slice/map state
+// so pagination, chunking, and streaming helpers can add constraints without mutating the receiver.
+func (mq *ModelQuery[T]) Clone() *ModelQuery[T] {
+	if mq == nil {
 		return nil
-	})
-	return out, err
+	}
+	cp := *mq
+	if len(mq.eqFilters) > 0 {
+		cp.eqFilters = append([]eqFilter(nil), mq.eqFilters...)
+	} else {
+		cp.eqFilters = nil
+	}
+	if len(mq.predicates) > 0 {
+		cp.predicates = append([]func(Record) bool(nil), mq.predicates...)
+	} else {
+		cp.predicates = nil
+	}
+	if len(mq.orPredicates) > 0 {
+		cp.orPredicates = append([]func(Record) bool(nil), mq.orPredicates...)
+	} else {
+		cp.orPredicates = nil
+	}
+	if len(mq.txPredicates) > 0 {
+		cp.txPredicates = append([]func(*Tx, Record) bool(nil), mq.txPredicates...)
+	} else {
+		cp.txPredicates = nil
+	}
+	if len(mq.preloads) > 0 {
+		cp.preloads = append([]string(nil), mq.preloads...)
+	} else {
+		cp.preloads = nil
+	}
+	if len(mq.preloadConstraints) > 0 {
+		cp.preloadConstraints = make(map[string]func(*QueryBuilder), len(mq.preloadConstraints))
+		for k, v := range mq.preloadConstraints {
+			cp.preloadConstraints[k] = v
+		}
+	} else {
+		cp.preloadConstraints = nil
+	}
+	if len(mq.withCounts) > 0 {
+		cp.withCounts = append([]string(nil), mq.withCounts...)
+	} else {
+		cp.withCounts = nil
+	}
+	if len(mq.excludedScopes) > 0 {
+		cp.excludedScopes = make(map[string]bool, len(mq.excludedScopes))
+		for k, v := range mq.excludedScopes {
+			cp.excludedScopes[k] = v
+		}
+	} else {
+		cp.excludedScopes = nil
+	}
+	return &cp
 }
 
-// Chunk processes matching models in batches of size, stopping early if fn returns an error.
-func (mq *ModelQuery[T]) Chunk(ctx context.Context, size int, fn func(batch []T, page int) error) error {
-	if size <= 0 {
-		size = 100
+func (mq *ModelQuery[T]) hydrateRecords(ctx context.Context, recs []Record) ([]T, error) {
+	if len(recs) == 0 {
+		return []T{}, nil
 	}
-	items, err := mq.Get(ctx)
-	if err != nil {
-		return err
+	db := mq.effectiveDB()
+	items := make([]T, 0, len(recs))
+	for _, r := range recs {
+		items = append(items, recordToStructValueWithDB(r, mq.meta, db).Interface().(T))
 	}
-	page := 1
-	for start := 0; start < len(items); start += size {
-		end := start + size
-		if end > len(items) {
-			end = len(items)
+	if err := mq.hydrateRelationsCountsAndObservers(ctx, items, recs); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (mq *ModelQuery[T]) primaryKeyColumn() string {
+	if mq != nil && mq.meta != nil && mq.meta.PrimaryField != nil && mq.meta.PrimaryField.Column != "" {
+		return mq.meta.PrimaryField.Column
+	}
+	return "id"
+}
+
+func extractModelColumnValue[T any](item T, rec Record, meta *modelMeta, col string) any {
+	clean := strings.TrimSpace(col)
+	if clean == "" {
+		return nil
+	}
+	mp := ToMap(item)
+	if v, ok := mp[clean]; ok {
+		return v
+	}
+	if meta != nil {
+		if fm, ok := meta.ByColumn[clean]; ok {
+			rv := reflect.ValueOf(item)
+			for rv.Kind() == reflect.Pointer {
+				if rv.IsNil() {
+					break
+				}
+				rv = rv.Elem()
+			}
+			if rv.IsValid() && rv.Kind() == reflect.Struct {
+				return rv.FieldByIndex(fm.Index).Interface()
+			}
 		}
-		if err := fn(items[start:end], page); err != nil {
-			return err
+		for _, fm := range meta.Fields {
+			if strings.EqualFold(fm.StructFieldName, clean) {
+				rv := reflect.ValueOf(item)
+				for rv.Kind() == reflect.Pointer {
+					if rv.IsNil() {
+						break
+					}
+					rv = rv.Elem()
+				}
+				if rv.IsValid() && rv.Kind() == reflect.Struct {
+					return rv.FieldByIndex(fm.Index).Interface()
+				}
+			}
 		}
-		page++
+	}
+	if rec != nil {
+		if v, ok := rec[clean]; ok {
+			return v
+		}
 	}
 	return nil
 }
 
-// CursorPageResult holds a cursor-paginated slice of models T and the next opaque cursor token.
+// Pluck extracts a slice of values for column from all matching models (supporting struct columns,
+// cast attributes, WithCount columns, and Appends() virtual attributes).
+func (mq *ModelQuery[T]) Pluck(ctx context.Context, column string) ([]any, error) {
+	var recs []Record
+	if err := mq.runRead(ctx, func(tx *Tx) error {
+		var qerr error
+		recs, qerr = mq.matchingRecords(tx)
+		return qerr
+	}); err != nil {
+		return nil, err
+	}
+	items, err := mq.hydrateRecords(ctx, recs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, 0, len(items))
+	for i, item := range items {
+		var r Record
+		if i < len(recs) {
+			r = recs[i]
+		}
+		out = append(out, extractModelColumnValue(item, r, mq.meta, column))
+	}
+	return out, nil
+}
+
+// PluckStrings extracts a slice of string values for column from all matching models.
+func (mq *ModelQuery[T]) PluckStrings(ctx context.Context, column string) ([]string, error) {
+	vals, err := mq.Pluck(ctx, column)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(vals))
+	for _, v := range vals {
+		if v == nil {
+			out = append(out, "")
+		} else {
+			out = append(out, fmt.Sprint(v))
+		}
+	}
+	return out, nil
+}
+
+// PluckInts extracts a slice of int values for column from all matching models.
+func (mq *ModelQuery[T]) PluckInts(ctx context.Context, column string) ([]int, error) {
+	vals, err := mq.Pluck(ctx, column)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]int, 0, len(vals))
+	for _, v := range vals {
+		n, err := coercePluckValue[int](v)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// PluckFloat64s extracts a slice of float64 values for column from all matching models.
+func (mq *ModelQuery[T]) PluckFloat64s(ctx context.Context, column string) ([]float64, error) {
+	vals, err := mq.Pluck(ctx, column)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]float64, 0, len(vals))
+	for _, v := range vals {
+		f, err := coercePluckValue[float64](v)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// PluckMap extracts a map[keyColumn]valueColumn across all matching models.
+func (mq *ModelQuery[T]) PluckMap(ctx context.Context, keyColumn, valueColumn string) (map[string]any, error) {
+	var recs []Record
+	if err := mq.runRead(ctx, func(tx *Tx) error {
+		var qerr error
+		recs, qerr = mq.matchingRecords(tx)
+		return qerr
+	}); err != nil {
+		return nil, err
+	}
+	items, err := mq.hydrateRecords(ctx, recs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]any, len(items))
+	for i, item := range items {
+		var r Record
+		if i < len(recs) {
+			r = recs[i]
+		}
+		kVal := extractModelColumnValue(item, r, mq.meta, keyColumn)
+		vVal := extractModelColumnValue(item, r, mq.meta, valueColumn)
+		out[fmt.Sprint(kVal)] = vVal
+	}
+	return out, nil
+}
+
+// PluckStringMap extracts a map[keyColumn]string(valueColumn) across all matching models.
+func (mq *ModelQuery[T]) PluckStringMap(ctx context.Context, keyColumn, valueColumn string) (map[string]string, error) {
+	rawMap, err := mq.PluckMap(ctx, keyColumn, valueColumn)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(rawMap))
+	for k, v := range rawMap {
+		if v == nil {
+			out[k] = ""
+		} else {
+			out[k] = fmt.Sprint(v)
+		}
+	}
+	return out, nil
+}
+
+// Value extracts a single column's value from the first matching model, or returns ErrNotFound.
+func (mq *ModelQuery[T]) Value(ctx context.Context, column string) (any, error) {
+	clone := mq.Clone().Limit(1)
+	vals, err := clone.Pluck(ctx, column)
+	if err != nil {
+		return nil, err
+	}
+	if len(vals) == 0 {
+		return nil, ErrNotFound
+	}
+	return vals[0], nil
+}
+
+// ValueString extracts a single column's string value from the first matching model, or returns ErrNotFound.
+func (mq *ModelQuery[T]) ValueString(ctx context.Context, column string) (string, error) {
+	v, err := mq.Value(ctx, column)
+	if err != nil {
+		return "", err
+	}
+	if v == nil {
+		return "", nil
+	}
+	return fmt.Sprint(v), nil
+}
+
+// Pluck extracts a strongly typed slice []V for column from all models matching mq.
+func Pluck[T any, V any](ctx context.Context, mq *ModelQuery[T], column string) ([]V, error) {
+	if mq == nil {
+		return nil, ErrSchemaViolation
+	}
+	rawVals, err := mq.Pluck(ctx, column)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]V, 0, len(rawVals))
+	for _, raw := range rawVals {
+		coerced, err := coercePluckValue[V](raw)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, coerced)
+	}
+	return out, nil
+}
+
+// PluckKeyed extracts a strongly typed map[K]V keyed by keyColumn with values from valueColumn.
+func PluckKeyed[T any, K comparable, V any](ctx context.Context, mq *ModelQuery[T], keyColumn, valueColumn string) (map[K]V, error) {
+	if mq == nil {
+		return nil, ErrSchemaViolation
+	}
+	var recs []Record
+	if err := mq.runRead(ctx, func(tx *Tx) error {
+		var qerr error
+		recs, qerr = mq.matchingRecords(tx)
+		return qerr
+	}); err != nil {
+		return nil, err
+	}
+	items, err := mq.hydrateRecords(ctx, recs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[K]V, len(items))
+	for i, item := range items {
+		var r Record
+		if i < len(recs) {
+			r = recs[i]
+		}
+		kRaw := extractModelColumnValue(item, r, mq.meta, keyColumn)
+		vRaw := extractModelColumnValue(item, r, mq.meta, valueColumn)
+		kTyped, err := coercePluckValue[K](kRaw)
+		if err != nil {
+			return nil, err
+		}
+		vTyped, err := coercePluckValue[V](vRaw)
+		if err != nil {
+			return nil, err
+		}
+		out[kTyped] = vTyped
+	}
+	return out, nil
+}
+
+func coercePluckValue[V any](raw any) (V, error) {
+	var zero V
+	if raw == nil {
+		return zero, nil
+	}
+	if direct, ok := raw.(V); ok {
+		return direct, nil
+	}
+	targetType := reflect.TypeOf(&zero).Elem()
+	rv := reflect.ValueOf(raw)
+	if rv.IsValid() && rv.Type().ConvertibleTo(targetType) {
+		return rv.Convert(targetType).Interface().(V), nil
+	}
+	str := strings.TrimSpace(fmt.Sprint(raw))
+	switch targetType.Kind() {
+	case reflect.String:
+		out := reflect.New(targetType).Elem()
+		out.SetString(fmt.Sprint(raw))
+		return out.Interface().(V), nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if i64, err := strconv.ParseInt(str, 10, 64); err == nil {
+			out := reflect.New(targetType).Elem()
+			out.SetInt(i64)
+			return out.Interface().(V), nil
+		}
+		if f64, err := strconv.ParseFloat(str, 64); err == nil {
+			out := reflect.New(targetType).Elem()
+			out.SetInt(int64(f64))
+			return out.Interface().(V), nil
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		if u64, err := strconv.ParseUint(str, 10, 64); err == nil {
+			out := reflect.New(targetType).Elem()
+			out.SetUint(u64)
+			return out.Interface().(V), nil
+		}
+	case reflect.Float32, reflect.Float64:
+		if f64, err := strconv.ParseFloat(str, 64); err == nil {
+			out := reflect.New(targetType).Elem()
+			out.SetFloat(f64)
+			return out.Interface().(V), nil
+		}
+	case reflect.Bool:
+		if b, err := strconv.ParseBool(str); err == nil {
+			out := reflect.New(targetType).Elem()
+			out.SetBool(b)
+			return out.Interface().(V), nil
+		}
+	}
+	return zero, fmt.Errorf("store: cannot coerce %T (%v) to %v", raw, raw, targetType)
+}
+
+// Chunk processes matching models in bounded pages of size, hydrating each page on demand
+// and stopping early if fn returns ErrStopChunk (returns nil) or another error.
+func (mq *ModelQuery[T]) Chunk(ctx context.Context, size int, fn func(batch []T, page int) error) error {
+	if fn == nil {
+		return nil
+	}
+	if size <= 0 {
+		size = 100
+	}
+	baseOffset := mq.offset
+	maxLimit := mq.limit
+	fetched := 0
+	page := 1
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batchSize := size
+		if maxLimit > 0 {
+			rem := maxLimit - fetched
+			if rem <= 0 {
+				break
+			}
+			if batchSize > rem {
+				batchSize = rem
+			}
+		}
+		pageQuery := mq.Clone().Offset(baseOffset + fetched).Limit(batchSize)
+		batch, err := pageQuery.Get(ctx)
+		if err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		if err := fn(batch, page); err != nil {
+			if errors.Is(err, ErrStopChunk) {
+				return nil
+			}
+			return err
+		}
+		fetched += len(batch)
+		page++
+		if len(batch) < batchSize {
+			break
+		}
+	}
+	return nil
+}
+
+// ChunkById processes matching models in bounded keyset batches ordered by idColumn (defaulting to the model's primary key).
+// Because each subsequent batch seeks via Where(idColumn, ">", lastID), mutating or deleting filtered columns inside fn
+// never causes offset drift, skipped rows, or duplicate processing.
+func (mq *ModelQuery[T]) ChunkById(ctx context.Context, size int, fn func(batch []T, page int) error, idColumn ...string) error {
+	return mq.chunkByIDInternal(ctx, size, false, fn, idColumn...)
+}
+
+// ChunkByID is an alias for ChunkById following Go naming conventions.
+func (mq *ModelQuery[T]) ChunkByID(ctx context.Context, size int, fn func(batch []T, page int) error, idColumn ...string) error {
+	return mq.chunkByIDInternal(ctx, size, false, fn, idColumn...)
+}
+
+// ChunkByIdDesc processes matching models in descending keyset batches ordered by idColumn.
+func (mq *ModelQuery[T]) ChunkByIdDesc(ctx context.Context, size int, fn func(batch []T, page int) error, idColumn ...string) error {
+	return mq.chunkByIDInternal(ctx, size, true, fn, idColumn...)
+}
+
+// ChunkByIDDesc is an alias for ChunkByIdDesc following Go naming conventions.
+func (mq *ModelQuery[T]) ChunkByIDDesc(ctx context.Context, size int, fn func(batch []T, page int) error, idColumn ...string) error {
+	return mq.chunkByIDInternal(ctx, size, true, fn, idColumn...)
+}
+
+func (mq *ModelQuery[T]) chunkByIDInternal(ctx context.Context, size int, desc bool, fn func(batch []T, page int) error, idColumn ...string) error {
+	if fn == nil {
+		return nil
+	}
+	if size <= 0 {
+		size = 100
+	}
+	col := mq.primaryKeyColumn()
+	if len(idColumn) > 0 && strings.TrimSpace(idColumn[0]) != "" {
+		col = strings.TrimSpace(idColumn[0])
+	}
+
+	maxLimit := mq.limit
+	fetched := 0
+	page := 1
+	var lastBookmark any
+	hasBookmark := false
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batchSize := size
+		if maxLimit > 0 {
+			rem := maxLimit - fetched
+			if rem <= 0 {
+				break
+			}
+			if batchSize > rem {
+				batchSize = rem
+			}
+		}
+
+		pageQuery := mq.Clone()
+		if hasBookmark {
+			pageQuery.offset = 0
+			op := ">"
+			if desc {
+				op = "<"
+			}
+			bookmark := lastBookmark
+			pageQuery.Where(col, op, bookmark)
+		}
+		pageQuery.OrderBy(col, desc)
+		pageQuery.limit = 0 // sort deterministically first, then slice to batchSize
+
+		var recs []Record
+		if err := pageQuery.runRead(ctx, func(tx *Tx) error {
+			var qerr error
+			recs, qerr = pageQuery.matchingRecords(tx)
+			return qerr
+		}); err != nil {
+			return err
+		}
+		if len(recs) == 0 {
+			break
+		}
+		sortRecordsByColumnAndPK(recs, col, mq.primaryKeyColumn(), desc)
+		if len(recs) > batchSize {
+			recs = recs[:batchSize]
+		}
+		lastRec := recs[len(recs)-1]
+		lastBookmark = lastRec[col]
+		if lastBookmark == nil {
+			lastBookmark = lastRec.String(col)
+		}
+		hasBookmark = true
+
+		batch, err := pageQuery.hydrateRecords(ctx, recs)
+		if err != nil {
+			return err
+		}
+		if err := fn(batch, page); err != nil {
+			if errors.Is(err, ErrStopChunk) {
+				return nil
+			}
+			return err
+		}
+		fetched += len(batch)
+		page++
+		if len(batch) < batchSize {
+			break
+		}
+	}
+	return nil
+}
+
+// Each iterates over matching models in chunks of size, invoking fn(item, index) for each model.
+// Returning ErrStopChunk stops iteration early and returns nil.
+func (mq *ModelQuery[T]) Each(ctx context.Context, size int, fn func(item T, index int) error) error {
+	if fn == nil {
+		return nil
+	}
+	idx := 0
+	return mq.Chunk(ctx, size, func(batch []T, _ int) error {
+		for _, item := range batch {
+			if err := fn(item, idx); err != nil {
+				return err
+			}
+			idx++
+		}
+		return nil
+	})
+}
+
+// EachById iterates over matching models in keyset-paginated batches of size ordered by idColumn,
+// invoking fn(item, index) for each model. Mutating or deleting filtered columns inside fn is safe.
+func (mq *ModelQuery[T]) EachById(ctx context.Context, size int, fn func(item T, index int) error, idColumn ...string) error {
+	if fn == nil {
+		return nil
+	}
+	idx := 0
+	return mq.ChunkById(ctx, size, func(batch []T, _ int) error {
+		for _, item := range batch {
+			if err := fn(item, idx); err != nil {
+				return err
+			}
+			idx++
+		}
+		return nil
+	}, idColumn...)
+}
+
+// EachByID is an alias for EachById following Go naming conventions.
+func (mq *ModelQuery[T]) EachByID(ctx context.Context, size int, fn func(item T, index int) error, idColumn ...string) error {
+	return mq.EachById(ctx, size, fn, idColumn...)
+}
+
+// Stream streams matching models in keyset-safe batches of chunkSize and invokes fn(item) for each record.
+// Returning ErrStopChunk from fn stops streaming cleanly and returns nil.
+func (mq *ModelQuery[T]) Stream(ctx context.Context, chunkSize int, fn func(item T) error) error {
+	if fn == nil {
+		return nil
+	}
+	return mq.ChunkById(ctx, chunkSize, func(batch []T, _ int) error {
+		for _, item := range batch {
+			if err := fn(item); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Cursor returns a Go iter.Seq2[T, error] streaming iterator that reads matching raw records
+// and lazily hydrates one model T at a time as the caller ranges over the sequence.
+// Breaking out of the range loop immediately stops hydration of remaining rows.
+func (mq *ModelQuery[T]) Cursor(ctx context.Context) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		var zero T
+		if err := ctx.Err(); err != nil {
+			yield(zero, err)
+			return
+		}
+		var recs []Record
+		if err := mq.runRead(ctx, func(tx *Tx) error {
+			var qerr error
+			recs, qerr = mq.matchingRecords(tx)
+			return qerr
+		}); err != nil {
+			yield(zero, err)
+			return
+		}
+		for _, r := range recs {
+			if err := ctx.Err(); err != nil {
+				yield(zero, err)
+				return
+			}
+			hydrated, err := mq.hydrateRecords(ctx, []Record{r})
+			if err != nil {
+				yield(zero, err)
+				return
+			}
+			if len(hydrated) == 0 {
+				continue
+			}
+			if !yield(hydrated[0], nil) {
+				return
+			}
+		}
+	}
+}
+
+// Lazy returns a Go iter.Seq2[T, error] iterator that fetches models in bounded chunks (default 100)
+// and yields them one by one.
+func (mq *ModelQuery[T]) Lazy(ctx context.Context, chunkSize ...int) iter.Seq2[T, error] {
+	size := 100
+	if len(chunkSize) > 0 && chunkSize[0] > 0 {
+		size = chunkSize[0]
+	}
+	return func(yield func(T, error) bool) {
+		var zero T
+		stoppedByCaller := false
+		err := mq.Chunk(ctx, size, func(batch []T, _ int) error {
+			for _, item := range batch {
+				if !yield(item, nil) {
+					stoppedByCaller = true
+					return ErrStopChunk
+				}
+			}
+			return nil
+		})
+		if err != nil && !stoppedByCaller {
+			yield(zero, err)
+		}
+	}
+}
+
+// LazyById returns a Go iter.Seq2[T, error] iterator backed by keyset ChunkById pagination,
+// safe against concurrent mutations or deletions of filtered columns while ranging over the results.
+func (mq *ModelQuery[T]) LazyById(ctx context.Context, chunkSize int, idColumn ...string) iter.Seq2[T, error] {
+	return mq.lazyByIDInternal(ctx, chunkSize, false, idColumn...)
+}
+
+// LazyByID is an alias for LazyById following Go naming conventions.
+func (mq *ModelQuery[T]) LazyByID(ctx context.Context, chunkSize int, idColumn ...string) iter.Seq2[T, error] {
+	return mq.lazyByIDInternal(ctx, chunkSize, false, idColumn...)
+}
+
+// LazyByIdDesc returns a descending keyset-backed Go iter.Seq2[T, error] iterator.
+func (mq *ModelQuery[T]) LazyByIdDesc(ctx context.Context, chunkSize int, idColumn ...string) iter.Seq2[T, error] {
+	return mq.lazyByIDInternal(ctx, chunkSize, true, idColumn...)
+}
+
+// LazyByIDDesc is an alias for LazyByIdDesc following Go naming conventions.
+func (mq *ModelQuery[T]) LazyByIDDesc(ctx context.Context, chunkSize int, idColumn ...string) iter.Seq2[T, error] {
+	return mq.lazyByIDInternal(ctx, chunkSize, true, idColumn...)
+}
+
+func (mq *ModelQuery[T]) lazyByIDInternal(ctx context.Context, chunkSize int, desc bool, idColumn ...string) iter.Seq2[T, error] {
+	if chunkSize <= 0 {
+		chunkSize = 100
+	}
+	return func(yield func(T, error) bool) {
+		var zero T
+		stoppedByCaller := false
+		err := mq.chunkByIDInternal(ctx, chunkSize, desc, func(batch []T, _ int) error {
+			for _, item := range batch {
+				if !yield(item, nil) {
+					stoppedByCaller = true
+					return ErrStopChunk
+				}
+			}
+			return nil
+		}, idColumn...)
+		if err != nil && !stoppedByCaller {
+			yield(zero, err)
+		}
+	}
+}
+
+// CursorToken represents a decoded composite keyset pagination cursor `(orderCol, orderVal, primaryID, desc, direction)`.
+type CursorToken struct {
+	Column    string `json:"col,omitempty"`
+	Value     any    `json:"val,omitempty"`
+	ID        string `json:"id"`
+	Desc      bool   `json:"desc,omitempty"`
+	Direction string `json:"dir,omitempty"` // "next" (default) or "prev"
+	legacyID  bool
+}
+
+// EncodeCursorToken encodes a CursorToken into a URL-safe base64 opaque cursor string.
+func EncodeCursorToken(tok CursorToken) string {
+	if strings.TrimSpace(tok.Direction) == "" {
+		tok.Direction = "next"
+	}
+	b, err := json.Marshal(tok)
+	if err != nil {
+		return base64.RawURLEncoding.EncodeToString([]byte(tok.ID))
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// DecodeCursorToken decodes an opaque cursor string produced by EncodeCursorToken
+// (or a legacy plain base64-encoded / raw primary key ID).
+func DecodeCursorToken(cursor string, defaultCol string, defaultDesc bool) (CursorToken, bool) {
+	clean := strings.TrimSpace(cursor)
+	if clean == "" {
+		return CursorToken{}, false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(clean)
+	if err != nil {
+		decoded, err = base64.URLEncoding.DecodeString(clean)
+	}
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(clean)
+	}
+	if err != nil {
+		decoded, err = base64.StdEncoding.DecodeString(clean)
+	}
+	if err == nil && len(decoded) > 0 {
+		trimmed := strings.TrimSpace(string(decoded))
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+			var tok CursorToken
+			if jerr := json.Unmarshal([]byte(trimmed), &tok); jerr == nil && tok.ID != "" {
+				if tok.Column == "" {
+					tok.Column = defaultCol
+				}
+				if tok.Direction == "" {
+					tok.Direction = "next"
+				}
+				return tok, true
+			}
+		}
+		return CursorToken{
+			Column:    defaultCol,
+			Value:     string(decoded),
+			ID:        string(decoded),
+			Desc:      defaultDesc,
+			Direction: "next",
+			legacyID:  true,
+		}, true
+	}
+	return CursorToken{
+		Column:    defaultCol,
+		Value:     clean,
+		ID:        clean,
+		Desc:      defaultDesc,
+		Direction: "next",
+		legacyID:  true,
+	}, true
+}
+
+func compareValuesForSort(left, right any) int {
+	if left == nil && right == nil {
+		return 0
+	}
+	if left == nil {
+		return -1
+	}
+	if right == nil {
+		return 1
+	}
+	if evaluateComparison(left, "<", right) {
+		return -1
+	}
+	if evaluateComparison(left, ">", right) {
+		return 1
+	}
+	ls := strings.TrimSpace(fmt.Sprint(left))
+	rs := strings.TrimSpace(fmt.Sprint(right))
+	if ls < rs {
+		return -1
+	}
+	if ls > rs {
+		return 1
+	}
+	return 0
+}
+
+func sortRecordsByColumnAndPK(recs []Record, orderCol, pkCol string, desc bool) {
+	if orderCol == "" {
+		orderCol = pkCol
+	}
+	sort.SliceStable(recs, func(i, j int) bool {
+		cmp := compareValuesForSort(recs[i][orderCol], recs[j][orderCol])
+		if cmp == 0 && orderCol != pkCol {
+			cmp = compareValuesForSort(recs[i][pkCol], recs[j][pkCol])
+		}
+		if desc {
+			return cmp > 0
+		}
+		return cmp < 0
+	})
+}
+
+// compareRecordToCursorTuple returns:
+//   -1 if r comes before tok in the query's sort order (orderCol, pkCol, desc),
+//    0 if r is at the exact cursor tuple (orderVal, ID),
+//   +1 if r comes after tok in the query's sort order.
+func compareRecordToCursorTuple(r Record, orderCol, pkCol string, desc bool, tok CursorToken) int {
+	cmp := compareValuesForSort(r[orderCol], tok.Value)
+	if cmp == 0 {
+		if orderCol != pkCol {
+			cmp = compareValuesForSort(r[pkCol], tok.ID)
+		}
+	}
+	if desc {
+		return -cmp
+	}
+	return cmp
+}
+
+// CursorPageResult holds a bidirectional keyset/cursor-paginated slice of models T
+// along with opaque NextCursor and PrevCursor tokens.
 type CursorPageResult[T any] struct {
 	Items      []T    `json:"items"`
 	PerPage    int    `json:"per_page"`
 	NextCursor string `json:"next_cursor"`
+	PrevCursor string `json:"prev_cursor"`
 	HasMore    bool   `json:"has_more"`
+	HasPrev    bool   `json:"has_prev"`
 }
 
 // CursorPaginate returns a deterministic keyset/cursor page of models T.
-func (mq *ModelQuery[T]) CursorPaginate(ctx context.Context, afterCursor string, perPage int) (CursorPageResult[T], error) {
+// It supports composite `(orderCol, primaryKey)` tie-breaking so duplicate values in orderCol
+// never skip or repeat records across pages, and supports both forward NextCursor and backward PrevCursor tokens.
+func (mq *ModelQuery[T]) CursorPaginate(ctx context.Context, cursor string, perPage int) (CursorPageResult[T], error) {
+	return mq.cursorPaginateInternal(ctx, cursor, perPage, "")
+}
+
+// CursorPaginateBefore returns the page of up to perPage models immediately preceding beforeCursor,
+// ordered in the query's normal forward direction.
+func (mq *ModelQuery[T]) CursorPaginateBefore(ctx context.Context, beforeCursor string, perPage int) (CursorPageResult[T], error) {
+	return mq.cursorPaginateInternal(ctx, beforeCursor, perPage, "prev")
+}
+
+func (mq *ModelQuery[T]) cursorPaginateInternal(ctx context.Context, cursor string, perPage int, forceDir string) (CursorPageResult[T], error) {
 	if perPage <= 0 {
 		perPage = 20
 	}
-	if mq.orderCol == "" {
-		mq.orderCol = "id"
+	pkCol := mq.primaryKeyColumn()
+	orderCol := strings.TrimSpace(mq.orderCol)
+	if orderCol == "" {
+		orderCol = pkCol
 	}
-	allItems, err := mq.Get(ctx)
+	orderDesc := mq.orderDesc
+
+	pageQuery := mq.Clone()
+	pageQuery.OrderBy(orderCol, orderDesc)
+	var recs []Record
+	if err := pageQuery.runRead(ctx, func(tx *Tx) error {
+		var qerr error
+		recs, qerr = pageQuery.matchingRecords(tx)
+		return qerr
+	}); err != nil {
+		return CursorPageResult[T]{}, err
+	}
+	sortRecordsByColumnAndPK(recs, orderCol, pkCol, orderDesc)
+
+	tok, hasCursor := DecodeCursorToken(cursor, orderCol, orderDesc)
+	if forceDir != "" {
+		tok.Direction = forceDir
+	}
+
+	var pageRecs []Record
+	hasMore := false
+	hasPrev := false
+
+	if !hasCursor {
+		hasMore = len(recs) > perPage
+		if hasMore {
+			pageRecs = recs[:perPage]
+		} else {
+			pageRecs = recs
+		}
+		hasPrev = false
+	} else if tok.Direction == "prev" {
+		endIdx := len(recs)
+		found := false
+		if tok.legacyID && orderCol != pkCol {
+			for i, r := range recs {
+				if r.String(pkCol) == tok.ID {
+					endIdx = i
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			for i, r := range recs {
+				if compareRecordToCursorTuple(r, orderCol, pkCol, orderDesc, tok) >= 0 {
+					endIdx = i
+					break
+				}
+			}
+		}
+		startIdx := endIdx - perPage
+		if startIdx < 0 {
+			startIdx = 0
+		}
+		pageRecs = recs[startIdx:endIdx]
+		hasPrev = startIdx > 0
+		hasMore = len(recs) > endIdx
+	} else {
+		startIdx := len(recs)
+		found := false
+		if tok.legacyID && orderCol != pkCol {
+			for i, r := range recs {
+				if r.String(pkCol) == tok.ID {
+					startIdx = i + 1
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			for i, r := range recs {
+				if compareRecordToCursorTuple(r, orderCol, pkCol, orderDesc, tok) > 0 {
+					startIdx = i
+					break
+				}
+			}
+		}
+		if startIdx > len(recs) {
+			startIdx = len(recs)
+		}
+		rem := recs[startIdx:]
+		hasMore = len(rem) > perPage
+		if hasMore {
+			pageRecs = rem[:perPage]
+		} else {
+			pageRecs = rem
+		}
+		hasPrev = startIdx > 0
+	}
+
+	items, err := pageQuery.hydrateRecords(ctx, pageRecs)
 	if err != nil {
 		return CursorPageResult[T]{}, err
 	}
-	startIdx := 0
-	if cleanCur := strings.TrimSpace(afterCursor); cleanCur != "" {
-		decodedBytes, err := base64.RawURLEncoding.DecodeString(cleanCur)
-		cursorID := cleanCur
-		if err == nil && len(decodedBytes) > 0 {
-			cursorID = string(decodedBytes)
+
+	nextCursor := ""
+	if hasMore && len(pageRecs) > 0 {
+		lastRec := pageRecs[len(pageRecs)-1]
+		nextCursor = EncodeCursorToken(CursorToken{
+			Column:    orderCol,
+			Value:     lastRec[orderCol],
+			ID:        lastRec.String(pkCol),
+			Desc:      orderDesc,
+			Direction: "next",
+		})
+	}
+	prevCursor := ""
+	if hasPrev && len(pageRecs) > 0 {
+		firstRec := pageRecs[0]
+		prevCursor = EncodeCursorToken(CursorToken{
+			Column:    orderCol,
+			Value:     firstRec[orderCol],
+			ID:        firstRec.String(pkCol),
+			Desc:      orderDesc,
+			Direction: "prev",
+		})
+	}
+
+	return CursorPageResult[T]{
+		Items:      items,
+		PerPage:    perPage,
+		NextCursor: nextCursor,
+		PrevCursor: prevCursor,
+		HasMore:    hasMore,
+		HasPrev:    hasPrev,
+	}, nil
+}
+
+// UpsertResult summarizes a batch Upsert operation.
+type UpsertResult[T any] struct {
+	Items     []T `json:"items"`
+	Inserted  int `json:"inserted"`
+	Updated   int `json:"updated"`
+	Unchanged int `json:"unchanged"`
+}
+
+// Upsert performs a batch insert-or-update of models matched by uniqueBy columns (defaulting to the primary key).
+// If updateColumns is provided, only those columns (plus updated_at / version) are modified on existing rows;
+// if updateColumns is empty, all non-primary, non-created_at, non-uniqueBy columns are updated.
+// All model hooks, ModelObservers, attribute casts, optimistic version increments, and AfterCommit ModelEvents are honored.
+func (mq *ModelQuery[T]) Upsert(ctx context.Context, models []T, uniqueBy []string, updateColumns ...string) (UpsertResult[T], error) {
+	if mq == nil || mq.meta == nil {
+		return UpsertResult[T]{}, ErrSchemaViolation
+	}
+	if len(models) == 0 {
+		return UpsertResult[T]{Items: []T{}}, nil
+	}
+
+	pkCol := mq.primaryKeyColumn()
+	var uniqueCols []string
+	uniqueSet := make(map[string]bool)
+	for _, col := range uniqueBy {
+		clean := strings.TrimSpace(col)
+		if clean != "" && !uniqueSet[clean] {
+			uniqueCols = append(uniqueCols, clean)
+			uniqueSet[clean] = true
 		}
-		for i, item := range allItems {
-			if extractModelID(item, mq.meta) == cursorID {
-				startIdx = i + 1
+	}
+	if len(uniqueCols) == 0 {
+		uniqueCols = []string{pkCol}
+		uniqueSet[pkCol] = true
+	}
+
+	allowedUpdate := make(map[string]bool)
+	for _, col := range updateColumns {
+		clean := strings.TrimSpace(col)
+		if clean != "" {
+			allowedUpdate[clean] = true
+		}
+	}
+
+	db := mq.effectiveDB()
+	out := UpsertResult[T]{
+		Items: make([]T, 0, len(models)),
+	}
+
+	for _, incoming := range models {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		inRV := reflect.ValueOf(incoming)
+		for inRV.Kind() == reflect.Pointer {
+			inRV = inRV.Elem()
+		}
+		inRec := structToRecordWithDB(inRV, mq.meta, db)
+
+		canMatch := true
+		for _, uCol := range uniqueCols {
+			if strings.TrimSpace(inRec.String(uCol)) == "" {
+				canMatch = false
 				break
 			}
 		}
+
+		var existingRec Record
+		foundExisting := false
+		if canMatch {
+			_ = mq.runRead(ctx, func(tx *Tx) error {
+				if !tx.HasTable(mq.table) {
+					return nil
+				}
+				if len(uniqueCols) == 1 && uniqueCols[0] == pkCol {
+					if r, err := tx.Get(mq.table, inRec.String(pkCol)); err == nil {
+						existingRec = r
+						foundExisting = true
+					}
+					return nil
+				}
+				qb := tx.Query(mq.table)
+				for _, uCol := range uniqueCols {
+					qb.WhereEq(uCol, inRec.String(uCol))
+				}
+				recs, err := qb.Limit(1).All()
+				if err == nil && len(recs) > 0 {
+					existingRec = recs[0]
+					foundExisting = true
+				}
+				return nil
+			})
+		}
+
+		if !foundExisting {
+			candidate := incoming
+			if err := mq.Clone().Create(ctx, &candidate); err != nil {
+				return out, err
+			}
+			out.Items = append(out.Items, candidate)
+			out.Inserted++
+			continue
+		}
+
+		mergedVal := recordToStructValueWithDB(existingRec, mq.meta, db)
+		for _, fm := range mq.meta.Fields {
+			if fm.IsPrimary || fm.AutoNowAdd || fm.VersionLock || uniqueSet[fm.Column] {
+				continue
+			}
+			if len(allowedUpdate) > 0 {
+				if !allowedUpdate[fm.Column] && !allowedUpdate[fm.StructFieldName] {
+					continue
+				}
+			} else if fm.SoftDelete {
+				continue
+			}
+			mergedVal.FieldByIndex(fm.Index).Set(inRV.FieldByIndex(fm.Index))
+		}
+		mergedModel := mergedVal.Interface().(T)
+		oldModel := recordToStructValueWithDB(existingRec, mq.meta, db).Interface().(T)
+		diff := DiffModels(oldModel, mergedModel)
+		if diff == nil || !diff.IsDirty() {
+			out.Items = append(out.Items, oldModel)
+			out.Unchanged++
+			continue
+		}
+		if err := mq.Clone().Save(ctx, &mergedModel); err != nil {
+			return out, err
+		}
+		out.Items = append(out.Items, mergedModel)
+		out.Updated++
 	}
-	if startIdx > len(allItems) {
-		startIdx = len(allItems)
+
+	return out, nil
+}
+
+// CreateMany inserts a batch of models in order, executing all model hooks, observers,
+// auto-generated IDs, timestamps, casts, and AfterCommit ModelEvents for each created record.
+func (mq *ModelQuery[T]) CreateMany(ctx context.Context, models []T) ([]T, error) {
+	if mq == nil || mq.meta == nil {
+		return nil, ErrSchemaViolation
 	}
-	rem := allItems[startIdx:]
-	hasMore := len(rem) > perPage
-	if hasMore {
-		rem = rem[:perPage]
+	out := make([]T, 0, len(models))
+	for _, m := range models {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		candidate := m
+		if err := mq.Clone().Create(ctx, &candidate); err != nil {
+			return out, err
+		}
+		out = append(out, candidate)
 	}
-	nextCursor := ""
-	if hasMore && len(rem) > 0 {
-		lastID := extractModelID(rem[len(rem)-1], mq.meta)
-		nextCursor = base64.RawURLEncoding.EncodeToString([]byte(lastID))
+	return out, nil
+}
+
+// InsertOrIgnore inserts each model in models only if no existing record matches uniqueBy
+// (defaulting to the model's primary key), returning the number of newly inserted records.
+func (mq *ModelQuery[T]) InsertOrIgnore(ctx context.Context, models []T, uniqueBy ...string) (int, error) {
+	if mq == nil || mq.meta == nil {
+		return 0, ErrSchemaViolation
 	}
-	return CursorPageResult[T]{
-		Items:      rem,
-		PerPage:    perPage,
-		NextCursor: nextCursor,
-		HasMore:    hasMore,
-	}, nil
+	pkCol := mq.primaryKeyColumn()
+	var uniqueCols []string
+	for _, col := range uniqueBy {
+		if clean := strings.TrimSpace(col); clean != "" {
+			uniqueCols = append(uniqueCols, clean)
+		}
+	}
+	if len(uniqueCols) == 0 {
+		uniqueCols = []string{pkCol}
+	}
+	db := mq.effectiveDB()
+	inserted := 0
+
+	for _, incoming := range models {
+		if err := ctx.Err(); err != nil {
+			return inserted, err
+		}
+		inRV := reflect.ValueOf(incoming)
+		for inRV.Kind() == reflect.Pointer {
+			inRV = inRV.Elem()
+		}
+		inRec := structToRecordWithDB(inRV, mq.meta, db)
+
+		canCheck := true
+		for _, uCol := range uniqueCols {
+			if strings.TrimSpace(inRec.String(uCol)) == "" {
+				canCheck = false
+				break
+			}
+		}
+		exists := false
+		if canCheck {
+			_ = mq.runRead(ctx, func(tx *Tx) error {
+				if !tx.HasTable(mq.table) {
+					return nil
+				}
+				qb := tx.Query(mq.table)
+				for _, uCol := range uniqueCols {
+					qb.WhereEq(uCol, inRec.String(uCol))
+				}
+				cnt, err := qb.Count()
+				if err == nil && cnt > 0 {
+					exists = true
+				}
+				return nil
+			})
+		}
+		if exists {
+			continue
+		}
+		candidate := incoming
+		if err := mq.Clone().Create(ctx, &candidate); err != nil {
+			if errors.Is(err, ErrUniqueViolation) {
+				continue
+			}
+			return inserted, err
+		}
+		inserted++
+	}
+	return inserted, nil
 }
 
 // ============================================================================
@@ -3216,4 +4347,371 @@ func (h *LiveQueryHub) Subscribe(ctx context.Context, spec LiveQuerySpec, onDelt
 
 	return snapDelta, unsub, nil
 }
+
+// CursorPaginateSpec defines a transport-serializable cursor pagination query over a LiveQuerySpec.
+type CursorPaginateSpec struct {
+	Query     LiveQuerySpec `json:"query"`
+	Cursor    string        `json:"cursor,omitempty"`
+	PerPage   int           `json:"per_page,omitempty"`
+	Direction string        `json:"direction,omitempty"` // optional override: "next" or "prev"
+}
+
+// PluckSpec defines a transport-serializable pluck query over a LiveQuerySpec.
+type PluckSpec struct {
+	Query     LiveQuerySpec `json:"query"`
+	Column    string        `json:"column"`
+	KeyColumn string        `json:"key_column,omitempty"`
+}
+
+// StreamSpec defines a transport-serializable chunked streaming query over a LiveQuerySpec.
+type StreamSpec struct {
+	StreamID  string        `json:"stream_id,omitempty"`
+	Query     LiveQuerySpec `json:"query"`
+	ChunkSize int           `json:"chunk_size,omitempty"`
+	ByID      bool          `json:"by_id,omitempty"`
+	IDColumn  string        `json:"id_column,omitempty"`
+	Desc      bool          `json:"desc,omitempty"`
+}
+
+// StreamChunkFrame represents a single streamed chunk frame emitted by LiveQueryHub.StreamSpec.
+type StreamChunkFrame struct {
+	StreamID  string           `json:"stream_id"`
+	Table     string           `json:"table"`
+	Page      int              `json:"page"`
+	Items     []map[string]any `json:"items"`
+	Count     int              `json:"count"`
+	HasMore   bool             `json:"has_more"`
+	Timestamp time.Time        `json:"timestamp"`
+}
+
+// StreamSummary summarizes a completed LiveQueryHub.StreamSpec execution.
+type StreamSummary struct {
+	StreamID    string `json:"stream_id"`
+	Table       string `json:"table"`
+	TotalItems  int    `json:"total_items"`
+	TotalChunks int    `json:"total_chunks"`
+}
+
+// CursorPaginateSpec evaluates spec.Query and returns a bidirectional CursorPageResult[map[string]any]
+// with composite (order_by, id) tie-breaking.
+func (h *LiveQueryHub) CursorPaginateSpec(ctx context.Context, spec CursorPaginateSpec) (CursorPageResult[map[string]any], error) {
+	if h == nil || h.db == nil {
+		return CursorPageResult[map[string]any]{}, ErrClosed
+	}
+	perPage := spec.PerPage
+	if perPage <= 0 {
+		perPage = 20
+	}
+	pkCol := "id"
+	orderCol := strings.TrimSpace(spec.Query.OrderBy)
+	if orderCol == "" {
+		orderCol = pkCol
+	}
+	orderDesc := spec.Query.OrderDesc
+
+	qSpec := spec.Query
+	qSpec.OrderBy = orderCol
+	qSpec.OrderDesc = orderDesc
+	items, _, err := h.evaluateSpec(ctx, qSpec)
+	if err != nil {
+		return CursorPageResult[map[string]any]{}, err
+	}
+
+	sort.SliceStable(items, func(i, j int) bool {
+		cmp := compareValuesForSort(items[i][orderCol], items[j][orderCol])
+		if cmp == 0 && orderCol != pkCol {
+			cmp = compareValuesForSort(items[i][pkCol], items[j][pkCol])
+		}
+		if orderDesc {
+			return cmp > 0
+		}
+		return cmp < 0
+	})
+
+	tok, hasCursor := DecodeCursorToken(spec.Cursor, orderCol, orderDesc)
+	if dir := strings.TrimSpace(spec.Direction); dir != "" {
+		tok.Direction = dir
+	}
+
+	compareMapToCursor := func(m map[string]any) int {
+		cmp := compareValuesForSort(m[orderCol], tok.Value)
+		if cmp == 0 && orderCol != pkCol {
+			cmp = compareValuesForSort(m[pkCol], tok.ID)
+		}
+		if orderDesc {
+			return -cmp
+		}
+		return cmp
+	}
+
+	var pageItems []map[string]any
+	hasMore := false
+	hasPrev := false
+
+	if !hasCursor {
+		hasMore = len(items) > perPage
+		if hasMore {
+			pageItems = items[:perPage]
+		} else {
+			pageItems = items
+		}
+		hasPrev = false
+	} else if tok.Direction == "prev" {
+		endIdx := len(items)
+		for i, m := range items {
+			if compareMapToCursor(m) >= 0 {
+				endIdx = i
+				break
+			}
+		}
+		startIdx := endIdx - perPage
+		if startIdx < 0 {
+			startIdx = 0
+		}
+		pageItems = items[startIdx:endIdx]
+		hasPrev = startIdx > 0
+		hasMore = len(items) > endIdx
+	} else {
+		startIdx := len(items)
+		for i, m := range items {
+			if compareMapToCursor(m) > 0 {
+				startIdx = i
+				break
+			}
+		}
+		if startIdx > len(items) {
+			startIdx = len(items)
+		}
+		rem := items[startIdx:]
+		hasMore = len(rem) > perPage
+		if hasMore {
+			pageItems = rem[:perPage]
+		} else {
+			pageItems = rem
+		}
+		hasPrev = startIdx > 0
+	}
+	if pageItems == nil {
+		pageItems = []map[string]any{}
+	}
+
+	nextCursor := ""
+	if hasMore && len(pageItems) > 0 {
+		lastItem := pageItems[len(pageItems)-1]
+		nextCursor = EncodeCursorToken(CursorToken{
+			Column:    orderCol,
+			Value:     lastItem[orderCol],
+			ID:        fmt.Sprint(lastItem[pkCol]),
+			Desc:      orderDesc,
+			Direction: "next",
+		})
+	}
+	prevCursor := ""
+	if hasPrev && len(pageItems) > 0 {
+		firstItem := pageItems[0]
+		prevCursor = EncodeCursorToken(CursorToken{
+			Column:    orderCol,
+			Value:     firstItem[orderCol],
+			ID:        fmt.Sprint(firstItem[pkCol]),
+			Desc:      orderDesc,
+			Direction: "prev",
+		})
+	}
+
+	return CursorPageResult[map[string]any]{
+		Items:      pageItems,
+		PerPage:    perPage,
+		NextCursor: nextCursor,
+		PrevCursor: prevCursor,
+		HasMore:    hasMore,
+		HasPrev:    hasPrev,
+	}, nil
+}
+
+// PluckSpec evaluates spec.Query and extracts either a []any slice of spec.Column
+// or a map[string]any keyed by spec.KeyColumn when KeyColumn is non-empty.
+func (h *LiveQueryHub) PluckSpec(ctx context.Context, spec PluckSpec) (any, error) {
+	if h == nil || h.db == nil {
+		return nil, ErrClosed
+	}
+	col := strings.TrimSpace(spec.Column)
+	if col == "" {
+		return nil, ErrSchemaViolation
+	}
+	items, _, err := h.evaluateSpec(ctx, spec.Query)
+	if err != nil {
+		return nil, err
+	}
+	keyCol := strings.TrimSpace(spec.KeyColumn)
+	if keyCol != "" {
+		out := make(map[string]any, len(items))
+		for _, m := range items {
+			out[fmt.Sprint(m[keyCol])] = m[col]
+		}
+		return out, nil
+	}
+	out := make([]any, 0, len(items))
+	for _, m := range items {
+		out = append(out, m[col])
+	}
+	return out, nil
+}
+
+// StreamSpec evaluates spec.Query in bounded chunks (using keyset ID seeking when spec.ByID is true)
+// and invokes onChunk for each non-empty StreamChunkFrame.
+func (h *LiveQueryHub) StreamSpec(ctx context.Context, spec StreamSpec, onChunk func(frame StreamChunkFrame) error) (StreamSummary, error) {
+	if h == nil || h.db == nil {
+		return StreamSummary{}, ErrClosed
+	}
+	streamID := strings.TrimSpace(spec.StreamID)
+	if streamID == "" {
+		h.mu.Lock()
+		h.nextSeq++
+		streamID = fmt.Sprintf("stream_%d", h.nextSeq)
+		h.mu.Unlock()
+	}
+	table := strings.TrimSpace(spec.Query.Table)
+	chunkSize := spec.ChunkSize
+	if chunkSize <= 0 {
+		chunkSize = 50
+	}
+	idCol := strings.TrimSpace(spec.IDColumn)
+	if idCol == "" {
+		idCol = "id"
+	}
+
+	summary := StreamSummary{
+		StreamID: streamID,
+		Table:    table,
+	}
+
+	if spec.ByID {
+		var lastID any
+		hasLast := false
+		page := 1
+		maxLimit := spec.Query.Limit
+
+		for {
+			if err := ctx.Err(); err != nil {
+				return summary, err
+			}
+			batchSize := chunkSize
+			if maxLimit > 0 {
+				rem := maxLimit - summary.TotalItems
+				if rem <= 0 {
+					break
+				}
+				if batchSize > rem {
+					batchSize = rem
+				}
+			}
+			qSpec := spec.Query
+			qSpec.OrderBy = idCol
+			qSpec.OrderDesc = spec.Desc
+			qSpec.Limit = 0
+			qSpec.Filters = append([]LiveQueryFilter(nil), spec.Query.Filters...)
+			if hasLast {
+				qSpec.Offset = 0
+				op := ">"
+				if spec.Desc {
+					op = "<"
+				}
+				qSpec.Filters = append(qSpec.Filters, LiveQueryFilter{
+					Column:   idCol,
+					Operator: op,
+					Value:    lastID,
+				})
+			}
+			allMatching, _, err := h.evaluateSpec(ctx, qSpec)
+			if err != nil {
+				return summary, err
+			}
+			if len(allMatching) == 0 {
+				break
+			}
+			sort.SliceStable(allMatching, func(i, j int) bool {
+				cmp := compareValuesForSort(allMatching[i][idCol], allMatching[j][idCol])
+				if spec.Desc {
+					return cmp > 0
+				}
+				return cmp < 0
+			})
+			hasMore := len(allMatching) > batchSize
+			if maxLimit > 0 && summary.TotalItems+batchSize >= maxLimit {
+				hasMore = false
+			}
+			batch := allMatching
+			if len(batch) > batchSize {
+				batch = batch[:batchSize]
+			}
+			lastID = batch[len(batch)-1][idCol]
+			hasLast = true
+
+			summary.TotalItems += len(batch)
+			summary.TotalChunks++
+			if onChunk != nil {
+				frame := StreamChunkFrame{
+					StreamID:  streamID,
+					Table:     table,
+					Page:      page,
+					Items:     batch,
+					Count:     len(batch),
+					HasMore:   hasMore,
+					Timestamp: time.Now().UTC(),
+				}
+				if err := onChunk(frame); err != nil {
+					if errors.Is(err, ErrStopChunk) {
+						return summary, nil
+					}
+					return summary, err
+				}
+			}
+			page++
+			if !hasMore {
+				break
+			}
+		}
+		return summary, nil
+	}
+
+	// Offset-based chunking
+	allItems, _, err := h.evaluateSpec(ctx, spec.Query)
+	if err != nil {
+		return summary, err
+	}
+	page := 1
+	for start := 0; start < len(allItems); start += chunkSize {
+		if err := ctx.Err(); err != nil {
+			return summary, err
+		}
+		end := start + chunkSize
+		if end > len(allItems) {
+			end = len(allItems)
+		}
+		batch := allItems[start:end]
+		hasMore := end < len(allItems)
+		summary.TotalItems += len(batch)
+		summary.TotalChunks++
+		if onChunk != nil {
+			frame := StreamChunkFrame{
+				StreamID:  streamID,
+				Table:     table,
+				Page:      page,
+				Items:     batch,
+				Count:     len(batch),
+				HasMore:   hasMore,
+				Timestamp: time.Now().UTC(),
+			}
+			if err := onChunk(frame); err != nil {
+				if errors.Is(err, ErrStopChunk) {
+					return summary, nil
+				}
+				return summary, err
+			}
+		}
+		page++
+	}
+	return summary, nil
+}
+
 

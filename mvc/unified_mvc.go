@@ -387,6 +387,133 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	})
 
+	// Wire Multiprotocol Eloquent Cursor Pagination, Pluck, and Chunked Batch Streaming onto WebSocket, TCP, and UDP on the shared unified port.
+	srv.WS().On("eloquent.query.cursor_paginate", func(c *rawunified.WSContext) error {
+		var spec store.CursorPaginateSpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		page, err := app.ModelEventHub.CursorPaginateSpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyError(400, "CURSOR_PAGINATE_FAILED", err.Error())
+		}
+		return c.Reply(200, page)
+	})
+
+	srv.WS().On("eloquent.query.pluck", func(c *rawunified.WSContext) error {
+		var spec store.PluckSpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		values, err := app.ModelEventHub.PluckSpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyError(400, "PLUCK_FAILED", err.Error())
+		}
+		return c.Reply(200, map[string]any{
+			"table":      spec.Query.Table,
+			"column":     spec.Column,
+			"key_column": spec.KeyColumn,
+			"values":     values,
+		})
+	})
+
+	srv.WS().On("eloquent.query.stream", func(c *rawunified.WSContext) error {
+		var spec store.StreamSpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		summary, err := app.ModelEventHub.StreamQueryWS(c.Context(), c.Session(), c.Conn(), spec)
+		if err != nil {
+			return c.ReplyError(400, "STREAM_FAILED", err.Error())
+		}
+		return c.Reply(200, summary)
+	})
+
+	srv.TCP().Route("ELOQUENT.QUERY.CURSOR_PAGINATE", func(c *rawunified.TCPContext) error {
+		var spec store.CursorPaginateSpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		page, err := app.ModelEventHub.CursorPaginateSpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, page)
+	})
+
+	srv.TCP().Route("ELOQUENT.QUERY.PLUCK", func(c *rawunified.TCPContext) error {
+		var spec store.PluckSpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		values, err := app.ModelEventHub.PluckSpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"table":      spec.Query.Table,
+			"column":     spec.Column,
+			"key_column": spec.KeyColumn,
+			"values":     values,
+		})
+	})
+
+	srv.TCP().Route("ELOQUENT.QUERY.STREAM", func(c *rawunified.TCPContext) error {
+		var spec store.StreamSpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		summary, err := app.ModelEventHub.StreamQueryTCP(c.Context(), c.Conn, spec)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, summary)
+	})
+
+	srv.UDP().Route("ELOQUENT.QUERY.CURSOR_PAGINATE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var spec store.CursorPaginateSpec
+		if err := c.BindJSON(&spec); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		page, err := app.ModelEventHub.CursorPaginateSpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, page)
+	})
+
+	srv.UDP().Route("ELOQUENT.QUERY.PLUCK", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var spec store.PluckSpec
+		if err := c.BindJSON(&spec); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		values, err := app.ModelEventHub.PluckSpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"table":      spec.Query.Table,
+			"column":     spec.Column,
+			"key_column": spec.KeyColumn,
+			"values":     values,
+		})
+	})
+
+	srv.UDP().Route("ELOQUENT.QUERY.STREAM", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var spec store.StreamSpec
+		if err := c.BindJSON(&spec); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		summary, err := app.ModelEventHub.StreamQueryUDP(c.Context(), c.PacketConn, c.RemoteAddr, spec)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, summary)
+	})
+
 	app.UnifiedServer = srv
 
 	app.Router.Get("/api/unified/metrics", func(w http.ResponseWriter, _ *http.Request) {

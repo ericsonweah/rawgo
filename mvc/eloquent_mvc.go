@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"net"
 	"strings"
 	"sync"
@@ -90,6 +91,75 @@ func ToJSON[T any](model T) ([]byte, error) {
 // DiffModels computes the column-level *store.DirtyChanges between oldModel and newModel.
 func DiffModels[T any](oldModel, newModel T) *store.DirtyChanges {
 	return store.DiffModels(oldModel, newModel)
+}
+
+// ErrStopChunk can be returned by a Chunk, ChunkById, Each, EachById, or Stream callback
+// to stop batch iteration early without returning an error to the caller.
+var ErrStopChunk = store.ErrStopChunk
+
+// CursorPaginate executes a bidirectional keyset cursor pagination query on app.DB for model T.
+func CursorPaginate[T any](ctx context.Context, app *App, cursor string, perPage int) (store.CursorPageResult[T], error) {
+	return Model[T](app).CursorPaginate(ctx, cursor, perPage)
+}
+
+// CursorPaginateBefore returns the page of up to perPage models T immediately preceding beforeCursor.
+func CursorPaginateBefore[T any](ctx context.Context, app *App, beforeCursor string, perPage int) (store.CursorPageResult[T], error) {
+	return Model[T](app).CursorPaginateBefore(ctx, beforeCursor, perPage)
+}
+
+// Chunk processes models T in bounded pages of size on app.DB.
+func Chunk[T any](ctx context.Context, app *App, size int, fn func(batch []T, page int) error) error {
+	return Model[T](app).Chunk(ctx, size, fn)
+}
+
+// ChunkById processes models T in mutation-safe keyset batches ordered by idColumn on app.DB.
+func ChunkById[T any](ctx context.Context, app *App, size int, fn func(batch []T, page int) error, idColumn ...string) error {
+	return Model[T](app).ChunkById(ctx, size, fn, idColumn...)
+}
+
+// ChunkByIdDesc processes models T in descending mutation-safe keyset batches ordered by idColumn on app.DB.
+func ChunkByIdDesc[T any](ctx context.Context, app *App, size int, fn func(batch []T, page int) error, idColumn ...string) error {
+	return Model[T](app).ChunkByIdDesc(ctx, size, fn, idColumn...)
+}
+
+// Cursor returns a Go iter.Seq2[T, error] streaming iterator for model T on app.DB.
+func Cursor[T any](ctx context.Context, app *App) iter.Seq2[T, error] {
+	return Model[T](app).Cursor(ctx)
+}
+
+// Lazy returns a Go iter.Seq2[T, error] chunk-backed iterator for model T on app.DB.
+func Lazy[T any](ctx context.Context, app *App, chunkSize ...int) iter.Seq2[T, error] {
+	return Model[T](app).Lazy(ctx, chunkSize...)
+}
+
+// LazyById returns a mutation-safe keyset-backed Go iter.Seq2[T, error] iterator for model T on app.DB.
+func LazyById[T any](ctx context.Context, app *App, chunkSize int, idColumn ...string) iter.Seq2[T, error] {
+	return Model[T](app).LazyById(ctx, chunkSize, idColumn...)
+}
+
+// Upsert performs a batch insert-or-update of models T on app.DB matched by uniqueBy columns.
+func Upsert[T any](ctx context.Context, app *App, models []T, uniqueBy []string, updateColumns ...string) (store.UpsertResult[T], error) {
+	return Model[T](app).Upsert(ctx, models, uniqueBy, updateColumns...)
+}
+
+// CreateMany inserts a batch of models T in order on app.DB.
+func CreateMany[T any](ctx context.Context, app *App, models []T) ([]T, error) {
+	return Model[T](app).CreateMany(ctx, models)
+}
+
+// InsertOrIgnore inserts each model T on app.DB only if no existing record matches uniqueBy.
+func InsertOrIgnore[T any](ctx context.Context, app *App, models []T, uniqueBy ...string) (int, error) {
+	return Model[T](app).InsertOrIgnore(ctx, models, uniqueBy...)
+}
+
+// Pluck extracts a strongly typed slice []V for column from all models matching mq.
+func Pluck[T any, V any](ctx context.Context, mq *store.ModelQuery[T], column string) ([]V, error) {
+	return store.Pluck[T, V](ctx, mq, column)
+}
+
+// PluckKeyed extracts a strongly typed map[K]V keyed by keyColumn with values from valueColumn.
+func PluckKeyed[T any, K comparable, V any](ctx context.Context, mq *store.ModelQuery[T], keyColumn, valueColumn string) (map[K]V, error) {
+	return store.PluckKeyed[T, K, V](ctx, mq, keyColumn, valueColumn)
 }
 
 // ============================================================================
@@ -882,6 +952,119 @@ func (h *MultiprotocolModelEventHub) SubscribeBladeComponentUDP(ctx context.Cont
 	h.registerBladeComponentSub(keyPrefix, initial.ComponentID, sub)
 	compactInit, _, _ := compactBladePatchForUDP(initial)
 	return compactInit, nil
+}
+
+// CursorPaginateSpec executes a declarative store.CursorPaginateSpec against app.DB.LiveQueries().
+func (h *MultiprotocolModelEventHub) CursorPaginateSpec(ctx context.Context, spec store.CursorPaginateSpec) (store.CursorPageResult[map[string]any], error) {
+	if h == nil || h.app == nil || h.app.DB == nil {
+		return store.CursorPageResult[map[string]any]{}, errors.New("mvc: app.DB is not initialized")
+	}
+	return h.app.DB.LiveQueries().CursorPaginateSpec(ctx, spec)
+}
+
+// PluckSpec executes a declarative store.PluckSpec against app.DB.LiveQueries().
+func (h *MultiprotocolModelEventHub) PluckSpec(ctx context.Context, spec store.PluckSpec) (any, error) {
+	if h == nil || h.app == nil || h.app.DB == nil {
+		return nil, errors.New("mvc: app.DB is not initialized")
+	}
+	return h.app.DB.LiveQueries().PluckSpec(ctx, spec)
+}
+
+// StreamQueryWS streams a query's results in bounded chunks over a unified WebSocket connection,
+// sending an "eloquent.query.chunk" envelope for each batch and returning the final store.StreamSummary.
+func (h *MultiprotocolModelEventHub) StreamQueryWS(ctx context.Context, session *rawunified.WSSession, conn *rawunified.WSConn, spec store.StreamSpec) (store.StreamSummary, error) {
+	if h == nil || h.app == nil || h.app.DB == nil {
+		return store.StreamSummary{}, errors.New("mvc: app.DB is not initialized")
+	}
+	return h.app.DB.LiveQueries().StreamSpec(ctx, spec, func(frame store.StreamChunkFrame) error {
+		wsEnv, err := rawunified.NewWSEventEnvelope("eloquent.query.chunk", frame)
+		if err != nil {
+			return err
+		}
+		var sendErr error
+		if session != nil {
+			sendErr = session.SendEnvelope(wsEnv)
+		} else if conn != nil {
+			raw, _ := json.Marshal(frame)
+			sendErr = conn.WriteText(ctx, string(raw))
+		}
+		if sendErr != nil {
+			return sendErr
+		}
+		if h.app.Metrics != nil {
+			h.app.Metrics.Counter("rawgo_eloquent_stream_ws_chunks_total").Inc()
+		}
+		return nil
+	})
+}
+
+// StreamQueryTCP streams a query's results in bounded chunks over a unified TCP connection,
+// pushing a MsgServerPush frame ("eloquent.query.chunk.<table>") for each batch and returning the final store.StreamSummary.
+func (h *MultiprotocolModelEventHub) StreamQueryTCP(ctx context.Context, conn *rawunified.TCPConn, spec store.StreamSpec) (store.StreamSummary, error) {
+	if h == nil || h.app == nil || h.app.DB == nil {
+		return store.StreamSummary{}, errors.New("mvc: app.DB is not initialized")
+	}
+	if conn == nil {
+		return store.StreamSummary{}, errors.New("mvc: TCP connection is required")
+	}
+	return h.app.DB.LiveQueries().StreamSpec(ctx, spec, func(frame store.StreamChunkFrame) error {
+		raw, err := json.Marshal(frame)
+		if err != nil {
+			return err
+		}
+		meta := map[string]string{
+			"stream_id": frame.StreamID,
+			"table":     frame.Table,
+			"page":      fmt.Sprint(frame.Page),
+		}
+		if err := conn.SendPush("eloquent.query.chunk."+frame.Table, raw, meta); err != nil {
+			return err
+		}
+		if h.app.Metrics != nil {
+			h.app.Metrics.Counter("rawgo_eloquent_stream_tcp_chunks_total").Inc()
+		}
+		return nil
+	})
+}
+
+// StreamQueryUDP streams a query's results in bounded chunks over a unified UDP endpoint,
+// transmitting a UDPMsgDatagram ("eloquent.query.chunk.<table>") for each batch and returning the final store.StreamSummary.
+func (h *MultiprotocolModelEventHub) StreamQueryUDP(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, spec store.StreamSpec) (store.StreamSummary, error) {
+	if h == nil || h.app == nil || h.app.DB == nil {
+		return store.StreamSummary{}, errors.New("mvc: app.DB is not initialized")
+	}
+	if pc == nil || remoteAddr == nil {
+		return store.StreamSummary{}, errors.New("mvc: UDP packetConn and remoteAddr are required")
+	}
+	return h.app.DB.LiveQueries().StreamSpec(ctx, spec, func(frame store.StreamChunkFrame) error {
+		raw, err := json.Marshal(frame)
+		if err != nil {
+			return err
+		}
+		wire, err := rawunified.EncodeUDPEnvelope(&rawunified.UDPEnvelope{
+			Version:    1,
+			Type:       rawunified.UDPMsgDatagram,
+			Flags:      1, // uudp.FlagCompressed
+			StatusCode: rawunified.UDPStatusOK,
+			Route:      "eloquent.query.chunk." + frame.Table,
+			Metadata: map[string]string{
+				"stream_id": frame.StreamID,
+				"table":     frame.Table,
+				"page":      fmt.Sprint(frame.Page),
+			},
+			Payload: raw,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := pc.WriteTo(wire, remoteAddr); err != nil {
+			return err
+		}
+		if h.app.Metrics != nil {
+			h.app.Metrics.Counter("rawgo_eloquent_stream_udp_chunks_total").Inc()
+		}
+		return nil
+	})
 }
 
 

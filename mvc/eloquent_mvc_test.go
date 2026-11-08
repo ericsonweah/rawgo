@@ -1028,5 +1028,313 @@ func TestEloquentReactiveBladeComponentsOverLiveWSAndMultiprotocolUnifiedPort(t 
 	}
 }
 
+func TestEloquentMultiprotocolCursorPaginationChunkStreamUpsertAndPluck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "RawGoBatchStreamingMVC",
+		"APP_SECRET": "0123456789abcdef0123456789abcdef",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app, err := mvc.New(mvc.Options{
+		Config: cfg,
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() {
+		_ = app.Shutdown(context.Background())
+	}()
+
+	if err := mvc.AutoMigrate[mvcWorkspace](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcWorkspace: %v", err)
+	}
+	if err := mvc.AutoMigrate[mvcTicket](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcTicket: %v", err)
+	}
+	store.RegisterModel[mvcWorkspace](app.DB)
+	store.RegisterModel[mvcTicket](app.DB)
+
+	// 1. Seed workspace & batch-create/upsert tickets via mvc.CreateMany, mvc.Upsert, and mvc.InsertOrIgnore
+	ws := mvcWorkspace{
+		ID:         "ws-stream-1",
+		Name:       "Stream Core",
+		Slug:       "stream-core",
+		WebhookKey: "whsec_stream_hidden",
+		Active:     true,
+	}
+	if err := mvc.Model[mvcWorkspace](app).Create(ctx, &ws); err != nil {
+		t.Fatalf("Create workspace: %v", err)
+	}
+
+	_, err = mvc.CreateMany(ctx, app, []mvcTicket{
+		{ID: "tk-01", WorkspaceID: ws.ID, Title: "Alpha Job", Priority: 10},
+		{ID: "tk-02", WorkspaceID: ws.ID, Title: "Beta Job", Priority: 10},
+		{ID: "tk-03", WorkspaceID: ws.ID, Title: "Gamma Job", Priority: 20},
+	})
+	if err != nil {
+		t.Fatalf("mvc.CreateMany failed: %v", err)
+	}
+
+	upRes, err := mvc.Upsert(ctx, app, []mvcTicket{
+		{ID: "tk-01", WorkspaceID: ws.ID, Title: "Alpha Job v2", Priority: 15},
+		{ID: "tk-02", WorkspaceID: ws.ID, Title: "Beta Job", Priority: 10},
+		{ID: "tk-04", WorkspaceID: ws.ID, Title: "Delta Job", Priority: 15},
+		{ID: "tk-05", WorkspaceID: ws.ID, Title: "Epsilon Job", Priority: 30},
+	}, []string{"id"}, "title", "priority")
+	if err != nil {
+		t.Fatalf("mvc.Upsert failed: %v", err)
+	}
+	if upRes.Inserted != 2 || upRes.Updated != 1 || upRes.Unchanged != 1 {
+		t.Fatalf("expected Upsert Inserted=2 Updated=1 Unchanged=1, got %+v", upRes)
+	}
+
+	insCount, err := mvc.InsertOrIgnore(ctx, app, []mvcTicket{
+		{ID: "tk-01", WorkspaceID: ws.ID, Title: "Ignored", Priority: 1},
+		{ID: "tk-06", WorkspaceID: ws.ID, Title: "Zeta Job", Priority: 15},
+	}, "id")
+	if err != nil || insCount != 1 {
+		t.Fatalf("expected mvc.InsertOrIgnore count=1, got %d (err=%v)", insCount, err)
+	}
+
+	// 2. Verify mvc.Pluck, mvc.PluckKeyed, mvc.Cursor, mvc.LazyById, and mvc.ChunkById
+	prioritiesByID, err := mvc.PluckKeyed[mvcTicket, string, int](ctx, mvc.Model[mvcTicket](app), "id", "priority")
+	if err != nil || len(prioritiesByID) != 6 || prioritiesByID["tk-05"] != 30 {
+		t.Fatalf("mvc.PluckKeyed failed: %v (err=%v)", prioritiesByID, err)
+	}
+
+	var iterIDs []string
+	for tk, cErr := range mvc.LazyById[mvcTicket](ctx, app, 2) {
+		if cErr != nil {
+			t.Fatalf("mvc.LazyById error: %v", cErr)
+		}
+		iterIDs = append(iterIDs, tk.ID)
+	}
+	if len(iterIDs) != 6 || iterIDs[0] != "tk-01" || iterIDs[5] != "tk-06" {
+		t.Fatalf("unexpected mvc.LazyById order: %v", iterIDs)
+	}
+
+	// 3. Start UnifiedServer and verify Multiprotocol Cursor Pagination, Pluck, and Chunked Streaming over WS, TCP, and UDP on the SAME host:port!
+	if err := app.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("UnifiedServer.Start: %v", err)
+	}
+	addr := app.UnifiedServer.Addr()
+
+	// 3a. Unified WebSocket (/ws): CursorPaginate (forward + backward), Pluck, and Stream
+	uniWS, err := rawunified.DialWS(ctx, "ws://"+addr+"/ws", rawunified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS: %v", err)
+	}
+	defer uniWS.Close(rawunified.CloseNormalClosure, "done")
+
+	wsChunks := make(chan store.StreamChunkFrame, 8)
+	uniWS.On("eloquent.query.chunk", func(c *rawunified.WSContext) error {
+		var frame store.StreamChunkFrame
+		if err := c.Bind(&frame); err == nil {
+			wsChunks <- frame
+		}
+		return nil
+	})
+
+	wsPage1Resp, err := uniWS.Call(ctx, "eloquent.query.cursor_paginate", store.CursorPaginateSpec{
+		Query: store.LiveQuerySpec{
+			Table:     "mvc_tickets",
+			OrderBy:   "priority",
+			OrderDesc: true,
+		},
+		PerPage: 2,
+	})
+	if err != nil {
+		t.Fatalf("WS eloquent.query.cursor_paginate page1: %v", err)
+	}
+	var wsPage1 store.CursorPageResult[map[string]any]
+	if err := json.Unmarshal(wsPage1Resp.Payload, &wsPage1); err != nil {
+		t.Fatalf("unmarshal wsPage1: %v", err)
+	}
+	if len(wsPage1.Items) != 2 || wsPage1.Items[0]["id"] != "tk-05" || wsPage1.Items[1]["id"] != "tk-03" || !wsPage1.HasMore || wsPage1.HasPrev {
+		t.Fatalf("unexpected wsPage1: %+v", wsPage1)
+	}
+
+	wsPage2Resp, err := uniWS.Call(ctx, "eloquent.query.cursor_paginate", store.CursorPaginateSpec{
+		Query: store.LiveQuerySpec{
+			Table:     "mvc_tickets",
+			OrderBy:   "priority",
+			OrderDesc: true,
+		},
+		Cursor:  wsPage1.NextCursor,
+		PerPage: 2,
+	})
+	if err != nil {
+		t.Fatalf("WS eloquent.query.cursor_paginate page2: %v", err)
+	}
+	var wsPage2 store.CursorPageResult[map[string]any]
+	if err := json.Unmarshal(wsPage2Resp.Payload, &wsPage2); err != nil {
+		t.Fatalf("unmarshal wsPage2: %v", err)
+	}
+	if len(wsPage2.Items) != 2 || wsPage2.Items[0]["id"] != "tk-06" || wsPage2.Items[1]["id"] != "tk-04" || !wsPage2.HasMore || !wsPage2.HasPrev {
+		t.Fatalf("unexpected wsPage2: %+v", wsPage2)
+	}
+
+	wsStreamResp, err := uniWS.Call(ctx, "eloquent.query.stream", store.StreamSpec{
+		StreamID:  "ws-stream-tickets",
+		Query:     store.LiveQuerySpec{Table: "mvc_tickets"},
+		ChunkSize: 2,
+		ByID:      true,
+	})
+	if err != nil {
+		t.Fatalf("WS eloquent.query.stream: %v", err)
+	}
+	var wsSummary store.StreamSummary
+	if err := json.Unmarshal(wsStreamResp.Payload, &wsSummary); err != nil {
+		t.Fatalf("unmarshal wsSummary: %v", err)
+	}
+	if wsSummary.TotalItems != 6 || wsSummary.TotalChunks != 3 {
+		t.Fatalf("unexpected WS stream summary=%+v", wsSummary)
+	}
+	for i := 0; i < 3; i++ {
+		select {
+		case f := <-wsChunks:
+			if f.Count != 2 {
+				t.Fatalf("expected WS chunk Count=2, got %+v", f)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for WS chunk #%d", i+1)
+		}
+	}
+
+	// 3b. Unified TCP: CursorPaginate (backward using wsPage2.PrevCursor), Pluck, and Stream
+	tcpChunks := make(chan store.StreamChunkFrame, 8)
+	tcpCfg := rawunified.DefaultTCPClientConfig(addr)
+	tcpCfg.PushHandler = func(env *rawunified.TCPEnvelope) {
+		if strings.HasPrefix(env.Route, "eloquent.query.chunk.") {
+			var frame store.StreamChunkFrame
+			if json.Unmarshal(env.Payload, &frame) == nil {
+				tcpChunks <- frame
+			}
+		}
+	}
+	tcpClient, err := rawunified.NewTCPClient(tcpCfg)
+	if err != nil {
+		t.Fatalf("NewTCPClient: %v", err)
+	}
+	defer tcpClient.Close()
+
+	var tcpBackToPage1 store.CursorPageResult[map[string]any]
+	if _, err := tcpClient.CallJSON(ctx, "ELOQUENT.QUERY.CURSOR_PAGINATE", store.CursorPaginateSpec{
+		Query: store.LiveQuerySpec{
+			Table:     "mvc_tickets",
+			OrderBy:   "priority",
+			OrderDesc: true,
+		},
+		Cursor:  wsPage2.PrevCursor,
+		PerPage: 2,
+	}, &tcpBackToPage1); err != nil {
+		t.Fatalf("TCP ELOQUENT.QUERY.CURSOR_PAGINATE failed: %v", err)
+	}
+	if len(tcpBackToPage1.Items) != 2 || tcpBackToPage1.Items[0]["id"] != "tk-05" || tcpBackToPage1.Items[1]["id"] != "tk-03" {
+		t.Fatalf("unexpected tcpBackToPage1: %+v", tcpBackToPage1)
+	}
+
+	var tcpPluckResp map[string]any
+	if _, err := tcpClient.CallJSON(ctx, "ELOQUENT.QUERY.PLUCK", store.PluckSpec{
+		Query:     store.LiveQuerySpec{Table: "mvc_workspaces"},
+		KeyColumn: "id",
+		Column:    "public_url", // virtual Appends() attribute on mvcWorkspace!
+	}, &tcpPluckResp); err != nil {
+		t.Fatalf("TCP ELOQUENT.QUERY.PLUCK failed: %v", err)
+	}
+	pluckValues, _ := tcpPluckResp["values"].(map[string]any)
+	if pluckValues["ws-stream-1"] != "https://rawgo.local/w/stream-core" {
+		t.Fatalf("expected virtual Appends() public_url in TCP pluck response, got %#v", tcpPluckResp)
+	}
+
+	var tcpSummary store.StreamSummary
+	if _, err := tcpClient.CallJSON(ctx, "ELOQUENT.QUERY.STREAM", store.StreamSpec{
+		StreamID:  "tcp-stream-tickets",
+		Query:     store.LiveQuerySpec{Table: "mvc_tickets"},
+		ChunkSize: 2,
+		ByID:      true,
+	}, &tcpSummary); err != nil {
+		t.Fatalf("TCP ELOQUENT.QUERY.STREAM failed: %v", err)
+	}
+	if tcpSummary.TotalItems != 6 || tcpSummary.TotalChunks != 3 {
+		t.Fatalf("unexpected TCP stream summary=%+v", tcpSummary)
+	}
+	for i := 0; i < 3; i++ {
+		select {
+		case f := <-tcpChunks:
+			if f.Count != 2 {
+				t.Fatalf("expected TCP chunk Count=2, got %+v", f)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for TCP chunk #%d", i+1)
+		}
+	}
+
+	// 3c. Unified UDP: CursorPaginate, Pluck, and Stream
+	udpChunks := make(chan store.StreamChunkFrame, 8)
+	udpCfg := rawunified.DefaultUDPClientConfig(addr)
+	udpCfg.PushHandler = func(env *rawunified.UDPEnvelope) {
+		if strings.HasPrefix(env.Route, "eloquent.query.chunk.") {
+			var frame store.StreamChunkFrame
+			if json.Unmarshal(env.Payload, &frame) == nil {
+				udpChunks <- frame
+			}
+		}
+	}
+	udpClient, err := rawunified.NewUDPClient(udpCfg)
+	if err != nil {
+		t.Fatalf("NewUDPClient: %v", err)
+	}
+	defer udpClient.Close()
+
+	var udpPage3 store.CursorPageResult[map[string]any]
+	if _, err := udpClient.CallJSON(ctx, "ELOQUENT.QUERY.CURSOR_PAGINATE", store.CursorPaginateSpec{
+		Query: store.LiveQuerySpec{
+			Table:     "mvc_tickets",
+			OrderBy:   "priority",
+			OrderDesc: true,
+		},
+		Cursor:  wsPage2.NextCursor,
+		PerPage: 2,
+	}, &udpPage3); err != nil {
+		t.Fatalf("UDP ELOQUENT.QUERY.CURSOR_PAGINATE failed: %v", err)
+	}
+	if len(udpPage3.Items) != 2 || udpPage3.Items[0]["id"] != "tk-01" || udpPage3.Items[1]["id"] != "tk-02" || udpPage3.HasMore || !udpPage3.HasPrev {
+		t.Fatalf("unexpected udpPage3: %+v", udpPage3)
+	}
+
+	var udpSummary store.StreamSummary
+	if _, err := udpClient.CallJSON(ctx, "ELOQUENT.QUERY.STREAM", store.StreamSpec{
+		StreamID:  "udp-stream-tickets",
+		Query:     store.LiveQuerySpec{Table: "mvc_tickets"},
+		ChunkSize: 3,
+		ByID:      true,
+	}, &udpSummary); err != nil {
+		t.Fatalf("UDP ELOQUENT.QUERY.STREAM failed: %v", err)
+	}
+	if udpSummary.TotalItems != 6 || udpSummary.TotalChunks != 2 {
+		t.Fatalf("unexpected UDP stream summary=%+v", udpSummary)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case f := <-udpChunks:
+			if f.Count != 3 {
+				t.Fatalf("expected UDP chunk Count=3, got %+v", f)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for UDP chunk #%d", i+1)
+		}
+	}
+}
+
+
 
 
