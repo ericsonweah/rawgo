@@ -47,6 +47,67 @@ func (a *App) configureStorageIntegration() {
 			return nil
 		})
 	}
+
+	// Register reusable MVC storage operations
+	a.RegisterOperation("storage.put", func(ctx context.Context, _ *App, m map[string]any) (any, error) {
+		diskName, _ := m["disk"].(string)
+		if diskName == "" {
+			diskName = "local"
+		}
+		vpath, _ := m["path"].(string)
+		content, _ := m["content"].(string)
+		d, err := mounts.Disk(diskName)
+		if err != nil {
+			return nil, err
+		}
+		return d.Put(ctx, vpath, []byte(content))
+	})
+
+	a.RegisterOperation("storage.get", func(ctx context.Context, _ *App, m map[string]any) (any, error) {
+		diskName, _ := m["disk"].(string)
+		if diskName == "" {
+			diskName = "local"
+		}
+		vpath, _ := m["path"].(string)
+		d, err := mounts.Disk(diskName)
+		if err != nil {
+			return nil, err
+		}
+		data, err := d.Get(ctx, vpath)
+		if err != nil {
+			return nil, err
+		}
+		info, _ := d.Stat(ctx, vpath)
+		return map[string]any{
+			"content": string(data),
+			"info":    info,
+		}, nil
+	})
+
+	a.RegisterOperation("storage.list", func(ctx context.Context, _ *App, m map[string]any) (any, error) {
+		diskName, _ := m["disk"].(string)
+		if diskName == "" {
+			diskName = "local"
+		}
+		prefix, _ := m["prefix"].(string)
+		recursive, _ := m["recursive"].(bool)
+		d, err := mounts.Disk(diskName)
+		if err != nil {
+			return nil, err
+		}
+		return d.ListContents(ctx, prefix, recursive)
+	})
+
+	a.RegisterOperation("storage.sync", func(ctx context.Context, _ *App, m map[string]any) (any, error) {
+		srcDisk, _ := m["src_disk"].(string)
+		srcPrefix, _ := m["src_prefix"].(string)
+		dstDisk, _ := m["dst_disk"].(string)
+		dstPrefix, _ := m["dst_prefix"].(string)
+		delExtra, _ := m["delete_extraneous"].(bool)
+		return a.SyncDisks(ctx, srcDisk, srcPrefix, dstDisk, dstPrefix, storage.SyncOptions{
+			DeleteExtraneous: delExtra,
+		})
+	})
 }
 
 // ObservedDisk wraps inner in a storage.ObservedDisk that increments MVC Prometheus-compatible counters
@@ -120,6 +181,130 @@ func (a *App) SyncDisks(ctx context.Context, srcDisk, srcPrefix, dstDisk, dstPre
 		return storage.SyncReport{}, err
 	}
 	return storage.SyncDisk(ctx, sd, srcPrefix, dd, dstPrefix, opts)
+}
+
+// MountWebDAVServer exposes the named storage Disk on `a.Router` at `prefix` (e.g. "/dav")
+// as an RFC 4918 Class 1 & Class 2 WebDAV server.
+func (a *App) MountWebDAVServer(prefix, diskName string, opts ...storage.WebDAVServerOptions) (*storage.WebDAVServer, error) {
+	disk, err := a.Storage.Mounts().Disk(diskName)
+	if err != nil {
+		return nil, err
+	}
+	var cfg storage.WebDAVServerOptions
+	if len(opts) > 0 {
+		cfg = opts[0]
+	}
+	if cfg.Prefix == "" {
+		cfg.Prefix = prefix
+	}
+	srv, err := storage.NewWebDAVServer(disk, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if a.Router != nil && prefix != "" {
+		a.Router.Mount(prefix, srv)
+	}
+	return srv, nil
+}
+
+// MountWebDAVDisk constructs a remote RFC 4918 WebDAVDisk wrapped in ObservedDisk and mounts it under name.
+func (a *App) MountWebDAVDisk(name string, cfg storage.WebDAVConfig) (*storage.WebDAVDisk, error) {
+	wd, err := storage.NewWebDAVDisk(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if obs, err := a.ObservedDisk(name, wd); err == nil {
+		a.Storage.Mounts().Mount(name, obs)
+	} else {
+		a.Storage.Mounts().Mount(name, wd)
+	}
+	return wd, nil
+}
+
+// MountS3Disk constructs an AWS SigV4 S3Disk wrapped in ObservedDisk and mounts it under name.
+func (a *App) MountS3Disk(name string, cfg storage.S3Config) (*storage.S3Disk, error) {
+	sd, err := storage.NewS3Disk(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if obs, err := a.ObservedDisk(name, sd); err == nil {
+		a.Storage.Mounts().Mount(name, obs)
+	} else {
+		a.Storage.Mounts().Mount(name, sd)
+	}
+	return sd, nil
+}
+
+// MountPrefixDisk wraps baseDiskName in a chrooted storage.PrefixDisk + ObservedDisk and mounts it under name.
+func (a *App) MountPrefixDisk(name, baseDiskName, prefix string) (*storage.PrefixDisk, error) {
+	base, err := a.Storage.Mounts().Disk(baseDiskName)
+	if err != nil {
+		return nil, err
+	}
+	pd, err := storage.NewPrefixDisk(base, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if obs, err := a.ObservedDisk(name, pd); err == nil {
+		a.Storage.Mounts().Mount(name, obs)
+	} else {
+		a.Storage.Mounts().Mount(name, pd)
+	}
+	return pd, nil
+}
+
+// MountReadOnlyDisk wraps baseDiskName in an immutable storage.ReadOnlyDisk and mounts it under name.
+func (a *App) MountReadOnlyDisk(name, baseDiskName string) (*storage.ReadOnlyDisk, error) {
+	base, err := a.Storage.Mounts().Disk(baseDiskName)
+	if err != nil {
+		return nil, err
+	}
+	ro, err := storage.NewReadOnlyDisk(base)
+	if err != nil {
+		return nil, err
+	}
+	a.Storage.Mounts().Mount(name, ro)
+	return ro, nil
+}
+
+// MountTieredDisk mounts a two-tier L1 hot cache + L2 cold origin TieredDisk under name.
+func (a *App) MountTieredDisk(name, hotDiskName, coldDiskName string, opts storage.TieredOptions) (*storage.TieredDisk, error) {
+	hot, err := a.Storage.Mounts().Disk(hotDiskName)
+	if err != nil {
+		return nil, err
+	}
+	cold, err := a.Storage.Mounts().Disk(coldDiskName)
+	if err != nil {
+		return nil, err
+	}
+	td, err := storage.NewTieredDisk(hot, cold, opts)
+	if err != nil {
+		return nil, err
+	}
+	a.Storage.Mounts().Mount(name, td)
+	return td, nil
+}
+
+// MountReplicatedDisk mounts a primary + multi-replica ReplicatedDisk under name.
+func (a *App) MountReplicatedDisk(name, primaryDiskName string, replicaDiskNames []string, opts storage.ReplicatedOptions) (*storage.ReplicatedDisk, error) {
+	pri, err := a.Storage.Mounts().Disk(primaryDiskName)
+	if err != nil {
+		return nil, err
+	}
+	var reps []storage.Disk
+	for _, rn := range replicaDiskNames {
+		r, err := a.Storage.Mounts().Disk(rn)
+		if err != nil {
+			return nil, err
+		}
+		reps = append(reps, r)
+	}
+	rd, err := storage.NewReplicatedDisk(pri, reps, opts)
+	if err != nil {
+		return nil, err
+	}
+	a.Storage.Mounts().Mount(name, rd)
+	return rd, nil
 }
 
 // ServeStorageDiskRange returns an http.HandlerFunc that streams the virtual path extracted from

@@ -102,9 +102,9 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "access" || n == "faker" || n == "storage" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "queue" || n == "router" {
+		if n == "access" || n == "faker" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "queue" || n == "router" {
 			ver = "v0.2.0"
-		} else if n == "tcp" || n == "auth" {
+		} else if n == "tcp" || n == "auth" || n == "storage" {
 			ver = "v0.3.0"
 		} else if n == "js" {
 			ver = "v1.0.0"
@@ -1584,6 +1584,10 @@ func New(opts Options) (*App, error) {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/api/") && (strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if (strings.HasPrefix(r.URL.Path, "/dav") || strings.HasPrefix(r.URL.Path, "/api/dav")) && (r.Header.Get("X-RawGo-WebDAV") != "" || r.Header.Get("Authorization") != "") {
 				next.ServeHTTP(w, r)
 				return
 			}

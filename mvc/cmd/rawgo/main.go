@@ -110,6 +110,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdPDFInspect(args[1:], stdout, stderr)
 	case "image-inspect":
 		return cmdImageInspect(args[1:], stdout, stderr)
+	case "storage-inspect":
+		return cmdStorageInspect(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":

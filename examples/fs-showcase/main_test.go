@@ -31,6 +31,15 @@ func TestRunShowcaseStandalone(t *testing.T) {
 	if !report.S3PresignedVerified {
 		t.Fatalf("expected S3PresignedVerified=true")
 	}
+	if !report.WebDAVVerified {
+		t.Fatalf("expected WebDAVVerified=true")
+	}
+	if report.TieredHotHits == 0 {
+		t.Fatalf("expected TieredHotHits > 0")
+	}
+	if report.ReplicatedWrites != 2 {
+		t.Fatalf("expected ReplicatedWrites == 2, got %d", report.ReplicatedWrites)
+	}
 	if report.ObservedOps == 0 {
 		t.Fatalf("expected ObservedOps > 0")
 	}

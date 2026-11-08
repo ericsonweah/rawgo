@@ -309,8 +309,8 @@ func TestRawGoCLI_AI_Search_AndReleasePrepareSelfTests(t *testing.T) {
 		t.Fatalf("unexpected release-prepare --self-test output: %s", out.String())
 	}
 
-	// 4. Next-frontier inspect commands (i18n, feature, vector, pdf, image)
-	for _, sub := range []string{"i18n-inspect", "feature-inspect", "vector-inspect", "pdf-inspect", "image-inspect"} {
+	// 4. Next-frontier inspect commands (i18n, feature, vector, pdf, image, storage)
+	for _, sub := range []string{"i18n-inspect", "feature-inspect", "vector-inspect", "pdf-inspect", "image-inspect", "storage-inspect"} {
 		out.Reset()
 		errBuf.Reset()
 		if code := Run([]string{sub, "--self-test", "--json"}, &out, &errBuf); code != 0 {

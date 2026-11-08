@@ -1,5 +1,16 @@
 # Changelog — `rawgo.local/primitives/storage` (`rawgo-fs`)
 
+## `v0.3.0` (2026-11-07)
+
+### Added
+- **RFC 4918 WebDAV Server (`WebDAVServer`)**: Exposes any `storage.Disk` (`LocalDisk`, `MemoryDisk`, `CASDisk`, `S3Disk`, `EncryptedDisk`, `TieredDisk`, etc.) as an RFC 4918 Class 1 & Class 2 WebDAV `http.Handler` supporting `OPTIONS` (`DAV: 1, 2`), `PROPFIND` (`Depth: 0`, `1`, `infinity`), `PROPPATCH` (`<D:set>` and `<D:remove>` dead properties), `MKCOL`, `GET`, `HEAD`, `PUT`, `DELETE`, `COPY`, `MOVE` (`Destination` & `Overwrite: T|F`), and `LOCK` / `UNLOCK` (`opaquelocktoken:...` lease manager with `If` / `Lock-Token` enforcement).
+- **RFC 4918 WebDAV Client (`WebDAVDisk`)**: Implements `storage.Disk` and `io/fs.FS` over HTTP/HTTPS WebDAV endpoints with Basic/Bearer authentication, automatic parent collection creation (`MKCOL`), `PROPFIND` XML multistatus parsing, server-side `COPY`/`MOVE`, `PropPatch`, and Class 2 `Lock`/`Unlock`/`PutLocked`.
+- **Composite Topology Drivers**:
+  - `PrefixDisk` (`NewPrefixDisk`): Multi-tenant chroot wrapper isolating callers under a virtual subpath on any underlying `Disk`.
+  - `ReadOnlyDisk` (`NewReadOnlyDisk`): Immutable write guard rejecting all mutating operations with `ErrReadOnlyDisk`.
+  - `TieredDisk` (`NewTieredDisk`): Two-tier L1 hot cache + L2 cold origin storage with `ReadThroughPopulate`, `WriteThrough`, `EvictFromHot`, and `TieredStats`.
+  - `ReplicatedDisk` (`NewReplicatedDisk`): Multi-backend write replication across a primary `Disk` and $N$ replicas with `ReadFallbackToReplicas`, `RepairReplica`, and `ReplicatedStats`.
+
 ## `v0.2.0` (2026-11-03)
 
 ### Added

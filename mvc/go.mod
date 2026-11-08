@@ -60,7 +60,7 @@ require (
 	rawgo.local/primitives/security v0.2.0
 	rawgo.local/primitives/session v0.1.0
 	rawgo.local/primitives/sql v0.1.0
-	rawgo.local/primitives/storage v0.2.0
+	rawgo.local/primitives/storage v0.3.0
 	rawgo.local/primitives/store v0.1.0
 	rawgo.local/primitives/support v0.2.0
 	rawgo.local/primitives/tcp v0.3.0

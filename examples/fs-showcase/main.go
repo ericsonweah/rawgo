@@ -25,6 +25,9 @@ type ShowcaseReport struct {
 	SyncedCopied        int                         `json:"synced_copied"`
 	HTTPRangeStatusCode int                         `json:"http_range_status_code"`
 	S3PresignedVerified bool                        `json:"s3_presigned_verified"`
+	WebDAVVerified      bool                        `json:"webdav_verified"`
+	TieredHotHits       uint64                      `json:"tiered_hot_hits"`
+	ReplicatedWrites    uint64                      `json:"replicated_writes"`
 	ObservedOps         uint64                      `json:"observed_ops"`
 	Metrics             storage.DiskMetricsSnapshot `json:"metrics"`
 }
@@ -138,6 +141,49 @@ func runShowcase(rootDir string) (ShowcaseReport, error) {
 	}
 	_ = resp.Body.Close()
 
+	// 6. RFC 4918 WebDAVServer + WebDAVDisk + PrefixDisk + TieredDisk + ReplicatedDisk
+	davBacking := storage.NewMemoryDisk()
+	davSrv, err := storage.NewWebDAVServer(davBacking, storage.WebDAVServerOptions{Prefix: "/dav"})
+	if err != nil {
+		return ShowcaseReport{}, err
+	}
+	davTS := httptest.NewServer(davSrv)
+	defer davTS.Close()
+
+	davDisk, err := storage.NewWebDAVDisk(storage.WebDAVConfig{Endpoint: davTS.URL + "/dav"})
+	if err != nil {
+		return ShowcaseReport{}, err
+	}
+	tenantDav, err := storage.NewPrefixDisk(davDisk, "tenants/acme")
+	if err != nil {
+		return ShowcaseReport{}, err
+	}
+	tieredDisk, err := storage.NewTieredDisk(storage.NewMemoryDisk(), tenantDav, storage.TieredOptions{
+		ReadThroughPopulate: true,
+		WriteThrough:        true,
+	})
+	if err != nil {
+		return ShowcaseReport{}, err
+	}
+	if _, err := tieredDisk.Put(ctx, "contracts/msa.txt", []byte("Master Services Agreement v1")); err != nil {
+		return ShowcaseReport{}, err
+	}
+	davOut, err := tieredDisk.Get(ctx, "contracts/msa.txt")
+	if err != nil {
+		return ShowcaseReport{}, err
+	}
+
+	replicatedDisk, err := storage.NewReplicatedDisk(storage.NewMemoryDisk(), []storage.Disk{storage.NewMemoryDisk(), storage.NewMemoryDisk()}, storage.ReplicatedOptions{
+		RequireAllReplicasOnWrite: true,
+		ReadFallbackToReplicas:    true,
+	})
+	if err != nil {
+		return ShowcaseReport{}, err
+	}
+	if _, err := replicatedDisk.Put(ctx, "audit/entry-1.json", []byte(`{"seq":1}`)); err != nil {
+		return ShowcaseReport{}, err
+	}
+
 	snap := observedLocal.MetricsSnapshot()
 	return ShowcaseReport{
 		LocalDiskFiles:      usage.ObjectCount,
@@ -148,6 +194,9 @@ func runShowcase(rootDir string) (ShowcaseReport, error) {
 		SyncedCopied:        syncRep.Copied,
 		HTTPRangeStatusCode: rec.Code,
 		S3PresignedVerified: resp.StatusCode == http.StatusOK,
+		WebDAVVerified:      string(davOut) == "Master Services Agreement v1",
+		TieredHotHits:       tieredDisk.Stats().HotHits,
+		ReplicatedWrites:    replicatedDisk.Stats().ReplicaWrites,
 		ObservedOps:         snap.TotalOps,
 		Metrics:             snap,
 	}, nil

@@ -80,4 +80,83 @@ func TestMVCStorageQuotaVersioningSyncAndRangeStreaming(t *testing.T) {
 	if app.Metrics.Counter("rawgo_storage_operations_total").Value() == 0 {
 		t.Fatalf("expected rawgo_storage_operations_total > 0")
 	}
+
+	// 6. MountWebDAVServer on app.Router ("/dav") + MountWebDAVDisk + PrefixDisk + TieredDisk + ReplicatedDisk
+	davSrv, err := app.MountWebDAVServer("/dav", "local")
+	if err != nil {
+		t.Fatalf("MountWebDAVServer: %v", err)
+	}
+	mvcServer := httptest.NewServer(app.Router)
+	defer mvcServer.Close()
+
+	davClient, err := app.MountWebDAVDisk("remote_dav", storage.WebDAVConfig{
+		Endpoint:    mvcServer.URL + "/dav",
+		BearerToken: "dav-mvc-token",
+	})
+	if err != nil {
+		t.Fatalf("MountWebDAVDisk: %v", err)
+	}
+	// Verify PROPFIND and PUT through MVC Router -> WebDAVServer
+	if _, err := davClient.Put(ctx, "mvc_dav/readme.txt", []byte("Served over MVC Router WebDAV")); err != nil {
+		t.Fatalf("davClient.Put over MVC Router: %v", err)
+	}
+	lockTok, err := davClient.Lock(ctx, "mvc_dav/readme.txt", "mvc-test-user", 0)
+	if err != nil || len(davSrv.ActiveLocks()) != 1 {
+		t.Fatalf("davClient.Lock over MVC Router failed: tok=%q err=%v", lockTok, err)
+	}
+	if err := davClient.Unlock(ctx, "mvc_dav/readme.txt", lockTok); err != nil {
+		t.Fatalf("davClient.Unlock over MVC Router failed: %v", err)
+	}
+
+	// PrefixDisk, ReadOnlyDisk, TieredDisk, ReplicatedDisk via MVC helpers
+	if _, err := app.MountPrefixDisk("tenant_scoped", "remote_dav", "mvc_dav"); err != nil {
+		t.Fatalf("MountPrefixDisk: %v", err)
+	}
+	roDisk, err := app.MountReadOnlyDisk("tenant_ro", "tenant_scoped")
+	if err != nil {
+		t.Fatalf("MountReadOnlyDisk: %v", err)
+	}
+	if _, err := roDisk.Put(ctx, "blocked.txt", []byte("no")); !errors.Is(err, storage.ErrReadOnlyDisk) {
+		t.Fatalf("expected ErrReadOnlyDisk from MountReadOnlyDisk, got %v", err)
+	}
+	app.Storage.Mounts().Mount("hot_cache", storage.NewMemoryDisk())
+	td, err := app.MountTieredDisk("tiered_dav", "hot_cache", "tenant_scoped", storage.TieredOptions{
+		ReadThroughPopulate: true,
+		WriteThrough:        true,
+	})
+	if err != nil {
+		t.Fatalf("MountTieredDisk: %v", err)
+	}
+	readOut, err := td.Get(ctx, "readme.txt")
+	if err != nil || string(readOut) != "Served over MVC Router WebDAV" {
+		t.Fatalf("TieredDisk read-through over WebDAV failed: %q (%v)", string(readOut), err)
+	}
+
+	app.Storage.Mounts().Mount("rep_primary", storage.NewMemoryDisk())
+	app.Storage.Mounts().Mount("rep_mirror", storage.NewMemoryDisk())
+	if _, err := app.MountReplicatedDisk("replicated_cluster", "rep_primary", []string{"rep_mirror"}, storage.ReplicatedOptions{
+		RequireAllReplicasOnWrite: true,
+		ReadFallbackToReplicas:    true,
+	}); err != nil {
+		t.Fatalf("MountReplicatedDisk: %v", err)
+	}
+
+	// Reusable MVC operations: storage.put, storage.get, storage.list
+	if _, err := app.ExecuteOperation(ctx, "storage.put", map[string]any{
+		"disk":    "replicated_cluster",
+		"path":    "cluster/state.json",
+		"content": `{"ok":true}`,
+	}); err != nil {
+		t.Fatalf("ExecuteOperation(storage.put): %v", err)
+	}
+	getRes, err := app.ExecuteOperation(ctx, "storage.get", map[string]any{
+		"disk": "replicated_cluster",
+		"path": "cluster/state.json",
+	})
+	if err != nil {
+		t.Fatalf("ExecuteOperation(storage.get): %v", err)
+	}
+	if getRes.(map[string]any)["content"] != `{"ok":true}` {
+		t.Fatalf("unexpected storage.get result: %+v", getRes)
+	}
 }

@@ -9,13 +9,20 @@
 //     configurable symlink containment policy), MemoryDisk (concurrent in-memory store),
 //     CASDisk (SHA-256 content-addressable storage with reference counting and O(1)
 //     copy/move), S3Disk (native AWS Signature Version 4 HTTP object storage client with
-//     configurable retry/backoff and pre-signed GET/PUT URLs), and MountManager for
-//     cross-disk streaming CopyAcross, MoveAcross, and incremental SyncDisk.
-//   - Composable Decorator Pipelines: EncryptedDisk (AES-256-GCM + HKDF-SHA256 with
-//     normalized virtual path bound as AAD), CompressedDisk (transparent gzip),
+//     configurable retry/backoff and pre-signed GET/PUT URLs), WebDAVDisk (RFC 4918
+//     WebDAV client with PROPFIND/PROPPATCH/MKCOL/COPY/MOVE/LOCK/UNLOCK), and
+//     MountManager for cross-disk streaming CopyAcross, MoveAcross, and incremental SyncDisk.
+//   - RFC 4918 WebDAV Server (WebDAVServer): Exposes any Disk over HTTP/HTTPS with
+//     Class 1 & Class 2 locking (OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, COPY, MOVE,
+//     PROPFIND Depth 0/1/infinity, PROPPATCH custom dead properties, LOCK, UNLOCK).
+//   - Composable Decorator & Topology Pipelines: EncryptedDisk (AES-256-GCM + HKDF-SHA256
+//     with normalized virtual path bound as AAD), CompressedDisk (transparent gzip),
 //     QuotaDisk (byte, object-count, and single-file size quotas), VersionedDisk
-//     (immutable object revision history with restore and retention pruning), and
-//     ObservedDisk (structured operation telemetry and latency hooks).
+//     (immutable object revision history with restore and retention pruning),
+//     ObservedDisk (structured operation telemetry and latency hooks), PrefixDisk
+//     (multi-tenant chroot sub-filesystem), ReadOnlyDisk (immutable write guard),
+//     TieredDisk (hot L1 cache + cold L2 origin with read-through population), and
+//     ReplicatedDisk (primary + multi-replica write fanout, failover reads, and RepairReplica).
 //   - Rich Filesystem Operations: Put, PutStream, Get, GetStream, Append, Touch,
 //     Chmod, Chtimes, Equal (streaming comparison), Stat, Exists, Missing, Copy, Move,
 //     Delete, DeleteMany, DeleteByPrefix, MakeDirectory, DeleteDirectory, ListContents,
