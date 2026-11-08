@@ -304,6 +304,7 @@ type App struct {
 	UDPServer               *rawudp.Server
 	WSServer                *rawws.Server
 	UnifiedServer           *rawunified.Server
+	ModelEventHub           *MultiprotocolModelEventHub
 	Payment                 *payment.Engine
 	PaymentDeterministic    *payment.DeterministicProvider
 	ProcessManager          *pm.Supervisor
@@ -2191,6 +2192,9 @@ func (app *App) shutdownLocked(ctx context.Context) error {
 		if err := app.UDPServer.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if app.ModelEventHub != nil {
+		app.ModelEventHub.Close()
 	}
 	if app.UnifiedServer != nil {
 		if err := app.UnifiedServer.Shutdown(ctx); err != nil {

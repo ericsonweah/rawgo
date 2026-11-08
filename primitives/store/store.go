@@ -226,6 +226,27 @@ type DB struct {
 	globalScopes     map[reflect.Type]map[string]any
 	globalScopeOrder map[reflect.Type][]string
 	encryptionKey    []byte
+	modelEventHub    *ModelEventHub
+}
+
+// ModelEvents returns the realtime Eloquent ModelEventHub for subscribing to
+// pattern-filtered model lifecycle events (e.g. "eloquent.users.*", "eloquent.*.updated").
+func (db *DB) ModelEvents() *ModelEventHub {
+	if db == nil {
+		return nil
+	}
+	db.eloquentMu.RLock()
+	hub := db.modelEventHub
+	db.eloquentMu.RUnlock()
+	if hub != nil {
+		return hub
+	}
+	db.eloquentMu.Lock()
+	defer db.eloquentMu.Unlock()
+	if db.modelEventHub == nil {
+		db.modelEventHub = NewModelEventHub()
+	}
+	return db.modelEventHub
 }
 
 // SetEncryptionKey configures the key used by Eloquent `db:"cast=encrypted"` columns

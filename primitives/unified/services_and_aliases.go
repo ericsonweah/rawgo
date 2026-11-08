@@ -304,6 +304,9 @@ type (
 )
 
 const (
+	UDPMsgDatagram             = uudp.MsgDatagram
+	UDPMsgRequest              = uudp.MsgRequest
+	UDPMsgResponse             = uudp.MsgResponse
 	UDPStatusOK                = uudp.StatusOK
 	UDPErrCodeBadRequest       = uudp.ErrCodeBadRequest
 	UDPErrCodeUnauthorized     = uudp.ErrCodeUnauthorized
@@ -339,4 +342,6 @@ var (
 	UDPRateLimitMiddleware            = uudp.RateLimitMiddleware
 	NewUDPIdempotencyStore            = uudp.NewIdempotencyStore
 	UDPIdempotencyMiddleware          = uudp.IdempotencyMiddleware
+	EncodeUDPEnvelope                 = uudp.EncodeEnvelope
+	DecodeUDPEnvelope                 = uudp.DecodeEnvelope
 )

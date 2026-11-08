@@ -137,6 +137,8 @@ type ClientConfig struct {
 	OutboundBurst int
 	// Protector optionally signs/encrypts outgoing Envelopes and verifies incoming replies.
 	Protector *PacketProtector
+	// PushHandler receives unsolicited server-pushed MsgDatagram envelopes on the client socket.
+	PushHandler func(env *Envelope)
 	// EventHook receives client diagnostic events.
 	EventHook func(ev Event)
 }
@@ -379,6 +381,14 @@ func (c *Client) readLoop() {
 		waiter, ok := c.pending[env.RequestID]
 		c.mu.Unlock()
 		if !ok {
+			if env.Type == MsgDatagram && c.cfg.PushHandler != nil {
+				if c.cfg.VerifyResponsePeer && c.targetAddr != nil && !sameUDPPeer(c.targetAddr, addr) {
+					c.metrics.SpoofedResponsesRejected.Add(1)
+					continue
+				}
+				c.cfg.PushHandler(env)
+				continue
+			}
 			c.metrics.LateResponsesDiscarded.Add(1)
 			continue
 		}

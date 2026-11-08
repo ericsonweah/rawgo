@@ -2,6 +2,7 @@ package mvc_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/store"
+	rawunified "rawgo.local/primitives/unified"
 )
 
 type mvcWorkspace struct {
@@ -191,3 +193,175 @@ func TestEloquentMVCCompositionObserversEventBusEncryptionAndRelations(t *testin
 		}
 	}
 }
+
+func TestEloquentMultiprotocolRealtimeModelObserverHubWS_TCP_UDP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "EloquentMultiprotocolHubTest",
+		"APP_SECRET": "0123456789abcdef0123456789abcdef",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app, err := mvc.New(mvc.Options{
+		Config: cfg,
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(context.Background()) }()
+
+	if err := app.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("UnifiedServer.Start: %v", err)
+	}
+
+	addr := app.UnifiedServer.Addr()
+	if app.UnifiedServer.TCPAddr().String() != app.UnifiedServer.UDPAddr().String() {
+		t.Fatalf("expected identical TCP and UDP host:port, got tcp=%s udp=%s", app.UnifiedServer.TCPAddr(), app.UnifiedServer.UDPAddr())
+	}
+
+	if err := mvc.AutoMigrate[mvcWorkspace](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcWorkspace: %v", err)
+	}
+	if err := mvc.AutoMigrate[mvcTicket](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcTicket: %v", err)
+	}
+
+	// 1. Connect WebSocket client on the shared unified port and subscribe to "eloquent.mvc_workspaces.*"
+	wsEvents := make(chan store.ModelEvent, 16)
+	wsCli, err := rawunified.DialWS(ctx, "ws://"+addr+"/ws", rawunified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS failed: %v", err)
+	}
+	defer wsCli.Close(rawunified.CloseNormalClosure, "done")
+
+	wsCli.On("eloquent.event", func(c *rawunified.WSContext) error {
+		var ev store.ModelEvent
+		if err := c.Bind(&ev); err == nil {
+			wsEvents <- ev
+		}
+		return nil
+	})
+	if _, err := wsCli.Call(ctx, "eloquent.subscribe", map[string]any{
+		"pattern": "eloquent.mvc_workspaces.*",
+	}); err != nil {
+		t.Fatalf("wsCli eloquent.subscribe failed: %v", err)
+	}
+
+	// 2. Connect TCP Envelope v1 client on the exact same unified port and subscribe to "eloquent.mvc_workspaces.*"
+	tcpEvents := make(chan store.ModelEvent, 16)
+	tcpCfg := rawunified.DefaultTCPClientConfig(addr)
+	tcpCfg.PushHandler = func(env *rawunified.TCPEnvelope) {
+		var ev store.ModelEvent
+		if err := json.Unmarshal(env.Payload, &ev); err == nil {
+			tcpEvents <- ev
+		}
+	}
+	tcpCli, err := rawunified.NewTCPClient(tcpCfg)
+	if err != nil {
+		t.Fatalf("NewTCPClient failed: %v", err)
+	}
+	defer tcpCli.Close()
+
+	var tcpSubAck map[string]any
+	if _, err := tcpCli.CallJSON(ctx, "ELOQUENT.SUBSCRIBE eloquent.mvc_workspaces.*", nil, &tcpSubAck); err != nil {
+		t.Fatalf("tcpCli ELOQUENT.SUBSCRIBE failed: %v", err)
+	}
+
+	// 3. Connect UDP Envelope v1 client on the exact same unified port and subscribe to "eloquent.mvc_workspaces.*"
+	udpEvents := make(chan store.ModelEvent, 16)
+	udpCfg := rawunified.DefaultUDPClientConfig(addr)
+	udpCfg.PushHandler = func(env *rawunified.UDPEnvelope) {
+		var ev store.ModelEvent
+		if err := json.Unmarshal(env.Payload, &ev); err == nil {
+			udpEvents <- ev
+		}
+	}
+	udpCli, err := rawunified.NewUDPClient(udpCfg)
+	if err != nil {
+		t.Fatalf("NewUDPClient failed: %v", err)
+	}
+	defer udpCli.Close()
+
+	var udpSubAck map[string]any
+	if _, err := udpCli.CallJSON(ctx, "ELOQUENT.SUBSCRIBE eloquent.mvc_workspaces.*", nil, &udpSubAck); err != nil {
+		t.Fatalf("udpCli ELOQUENT.SUBSCRIBE failed: %v", err)
+	}
+
+	// 4. Verify AfterCommit rollback safety: a rolled-back transaction must NOT broadcast to WS, TCP, or UDP!
+	_ = app.DB.WithTx(ctx, func(tx *store.Tx) error {
+		ghost := mvcWorkspace{
+			ID:         "ws-rollback",
+			Name:       "Rolled Back Workspace",
+			Slug:       "rolled-back",
+			WebhookKey: "whsec_should_never_leak",
+		}
+		if err := mvc.ModelTx[mvcWorkspace](tx).Create(ctx, &ghost); err != nil {
+			return err
+		}
+		return errors.New("rollback workspace creation")
+	})
+
+	// 5. Verify pattern filtering: creating an mvcTicket ("eloquent.mvc_tickets.created") must NOT match "eloquent.mvc_workspaces.*"
+	unrelatedTicket := mvcTicket{ID: "t-unrelated", WorkspaceID: "none", Title: "Unrelated Ticket"}
+	if err := mvc.Model[mvcTicket](app).Create(ctx, &unrelatedTicket); err != nil {
+		t.Fatalf("Create unrelated mvcTicket: %v", err)
+	}
+
+	// 6. Perform a committed Eloquent Create on mvcWorkspace -> WS, TCP, and UDP all receive it in real time!
+	ws := mvcWorkspace{
+		ID:         "ws-live-1",
+		Name:       "  Multiprotocol Realtime Hub  ",
+		Slug:       "MULTIPROTOCOL-HUB",
+		WebhookKey: "whsec_top_secret_hidden_key",
+		Settings:   map[string]any{"region": "us-east"},
+	}
+	if err := mvc.Model[mvcWorkspace](app).Create(ctx, &ws); err != nil {
+		t.Fatalf("mvc.Model.Create failed: %v", err)
+	}
+
+	waitCreated := func(name string, ch <-chan store.ModelEvent) store.ModelEvent {
+		t.Helper()
+		timeout := time.After(3 * time.Second)
+		for {
+			select {
+			case ev := <-ch:
+				if ev.Stage == "created" {
+					return ev
+				}
+			case <-timeout:
+				t.Fatalf("%s timed out waiting for eloquent.mvc_workspaces.created event", name)
+			}
+		}
+	}
+
+	wsEv := waitCreated("WebSocket", wsEvents)
+	tcpEv := waitCreated("TCP", tcpEvents)
+	udpEv := waitCreated("UDP", udpEvents)
+
+	for proto, ev := range map[string]store.ModelEvent{
+		"WebSocket": wsEv,
+		"TCP":       tcpEv,
+		"UDP":       udpEv,
+	} {
+		if ev.EventName != "eloquent.mvc_workspaces.created" || ev.ModelID != "ws-live-1" || !ev.Committed {
+			t.Fatalf("%s received unexpected ModelEvent: %+v", proto, ev)
+		}
+		if ev.Model["name"] != "Multiprotocol Realtime Hub" || ev.Model["slug"] != "multiprotocol-hub" {
+			t.Fatalf("%s received unexpected cast model fields: %+v", proto, ev.Model)
+		}
+		if ev.Model["public_url"] != "https://rawgo.local/w/multiprotocol-hub" {
+			t.Fatalf("%s missing Appends public_url: %+v", proto, ev.Model)
+		}
+		if _, leaked := ev.Model["webhook_key"]; leaked {
+			t.Fatalf("%s leaked db:hidden webhook_key in realtime payload!", proto)
+		}
+	}
+}
+

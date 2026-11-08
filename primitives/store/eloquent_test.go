@@ -671,3 +671,107 @@ func TestEloquentPillar3QueryBuilderGlobalScopesAggregatesUpsertsAndCursorPagina
 		t.Fatalf("CursorPaginate page 2 failed: %+v (%v)", cp2, err)
 	}
 }
+
+func TestEloquentModelEventHubPatternFilteringRedactionAndAfterCommitSafety(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+	db.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+
+	if err := AutoMigrate[eloquentAuthor](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+
+	var received []ModelEvent
+	unsub := db.ModelEvents().Subscribe("eloquent.eloquent_authors.*", func(_ context.Context, ev ModelEvent) {
+		received = append(received, ev)
+	})
+	defer unsub()
+
+	// 1. Rolled-back transaction must NOT emit any committed post-mutation events (created/saved/updated/deleted)
+	err = db.WithTx(ctx, func(tx *Tx) error {
+		ghost := eloquentAuthor{
+			ID:           "ghost-1",
+			Name:         "Ghost Author",
+			Email:        "ghost@example.com",
+			PasswordHash: "secret_hash",
+			APIToken:     "secret_token",
+		}
+		if err := ModelTx[eloquentAuthor](tx).Create(ctx, &ghost); err != nil {
+			return err
+		}
+		return errors.New("abort transaction before commit")
+	})
+	if err == nil {
+		t.Fatalf("expected transaction rollback error")
+	}
+	if len(received) != 0 {
+		t.Fatalf("expected 0 committed ModelEvents after transaction rollback, got %d: %+v", len(received), received)
+	}
+
+	// 2. Committed transaction emits post-mutation events strictly after commit with hidden fields redacted
+	err = db.WithTx(ctx, func(tx *Tx) error {
+		realAuthor := eloquentAuthor{
+			ID:           "real-1",
+			Name:         "Grace Hopper",
+			Email:        "grace@example.com",
+			PasswordHash: "argon2id$do_not_leak",
+			APIToken:     "tok_live_do_not_leak",
+		}
+		if err := ModelTx[eloquentAuthor](tx).Create(ctx, &realAuthor); err != nil {
+			return err
+		}
+		// Inside the uncommitted transaction, received must still be 0!
+		if len(received) != 0 {
+			t.Fatalf("expected 0 events before WithTx returns/commits, got %d", len(received))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx failed: %v", err)
+	}
+	if len(received) != 2 || received[0].Stage != "created" || received[1].Stage != "saved" {
+		t.Fatalf("expected [created, saved] after transaction commit, got %+v", received)
+	}
+	createdEv := received[0]
+	if createdEv.ModelID != "real-1" || !createdEv.Committed {
+		t.Fatalf("unexpected created ModelEvent: %+v", createdEv)
+	}
+	if _, hasPW := createdEv.Model["password_hash"]; hasPW {
+		t.Fatalf("expected password_hash (db:hidden) to be redacted from ModelEvent.Model")
+	}
+	if _, hasTok := createdEv.Model["api_token"]; hasTok {
+		t.Fatalf("expected api_token (db:hidden) to be redacted from ModelEvent.Model")
+	}
+	if createdEv.Model["display_badge"] != "Grace Hopper <grace@example.com>" {
+		t.Fatalf("expected Appends display_badge in ModelEvent.Model, got %v", createdEv.Model["display_badge"])
+	}
+
+	// 3. Update redacts hidden columns from DirtyColumns and Diff
+	received = nil
+	if _, err := Model[eloquentAuthor](db).Update(ctx, "real-1", map[string]any{
+		"name":          "Admiral Grace Hopper",
+		"password_hash": "rotated_secret_hash",
+	}); err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	if len(received) == 0 || received[0].Stage != "updated" {
+		t.Fatalf("expected updated event, got %+v", received)
+	}
+	updEv := received[0]
+	for _, col := range updEv.DirtyColumns {
+		if col == "password_hash" {
+			t.Fatalf("expected password_hash (db:hidden) redacted from DirtyColumns, got %v", updEv.DirtyColumns)
+		}
+	}
+	if _, hasName := updEv.Diff["name"]; !hasName {
+		t.Fatalf("expected 'name' in ModelEvent.Diff, got %+v", updEv.Diff)
+	}
+	if _, leakedPW := updEv.Diff["password_hash"]; leakedPW {
+		t.Fatalf("expected password_hash redacted from ModelEvent.Diff")
+	}
+}
+

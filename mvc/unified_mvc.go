@@ -103,6 +103,74 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	})
 
+	// Wire the Multiprotocol Realtime ModelObserver Hub onto WebSocket, TCP, and UDP on the shared unified port.
+	app.ModelEventHub = NewMultiprotocolModelEventHub(app)
+
+	srv.WS().On("eloquent.subscribe", func(c *rawunified.WSContext) error {
+		var req struct {
+			Pattern string `json:"pattern"`
+		}
+		_ = c.Bind(&req)
+		pat := app.ModelEventHub.SubscribeWS(c.Session(), c.Conn(), req.Pattern)
+		return c.Reply(200, map[string]any{
+			"status":    "subscribed",
+			"transport": "ws",
+			"pattern":   pat,
+		})
+	})
+
+	srv.WS().On("eloquent.unsubscribe", func(c *rawunified.WSContext) error {
+		var req struct {
+			Pattern string `json:"pattern"`
+		}
+		_ = c.Bind(&req)
+		app.ModelEventHub.UnsubscribeWS(c.Session(), c.Conn(), req.Pattern)
+		return c.Reply(200, map[string]any{
+			"status":    "unsubscribed",
+			"transport": "ws",
+			"pattern":   req.Pattern,
+		})
+	})
+
+	srv.TCP().Route("ELOQUENT.SUBSCRIBE :pattern", func(c *rawunified.TCPContext) error {
+		pat := app.ModelEventHub.SubscribeTCP(c.Conn, c.Param("pattern"))
+		return c.ReplyJSON(200, map[string]any{
+			"status":    "subscribed",
+			"transport": "tcp",
+			"pattern":   pat,
+		})
+	})
+
+	srv.TCP().Route("ELOQUENT.UNSUBSCRIBE :pattern", func(c *rawunified.TCPContext) error {
+		pat := c.Param("pattern")
+		app.ModelEventHub.UnsubscribeTCP(c.Conn, pat)
+		return c.ReplyJSON(200, map[string]any{
+			"status":    "unsubscribed",
+			"transport": "tcp",
+			"pattern":   pat,
+		})
+	})
+
+	srv.UDP().Route("ELOQUENT.SUBSCRIBE :pattern", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		pat := app.ModelEventHub.SubscribeUDP(c.PacketConn, c.RemoteAddr, c.Param("pattern"))
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"status":    "subscribed",
+			"transport": "udp",
+			"pattern":   pat,
+		})
+	})
+
+	srv.UDP().Route("ELOQUENT.UNSUBSCRIBE :pattern", func(c *rawunified.UDPContext) error {
+		pat := c.Param("pattern")
+		app.ModelEventHub.UnsubscribeUDP(c.RemoteAddr, pat)
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"status":    "unsubscribed",
+			"transport": "udp",
+			"pattern":   pat,
+		})
+	})
+
 	app.UnifiedServer = srv
 
 	app.Router.Get("/api/unified/metrics", func(w http.ResponseWriter, _ *http.Request) {

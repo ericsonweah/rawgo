@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -317,20 +318,274 @@ func (mq *ModelQuery[T]) getObservers() []Observer[T] {
 	return out
 }
 
+// ModelEvent represents a transport-ready Eloquent model lifecycle notification
+// with automatic `db:"hidden"` field redaction, `Appends()` computed attributes,
+// dirty column diffing, and transaction commit awareness.
+type ModelEvent struct {
+	EventName    string                `json:"event_name"`              // e.g. "eloquent.users.updated"
+	Table        string                `json:"table"`                   // e.g. "users"
+	Stage        string                `json:"stage"`                   // e.g. "updated"
+	ModelID      string                `json:"model_id"`                // primary key of the model
+	Model        map[string]any        `json:"model"`                   // sanitized via ToMap (db:"hidden" stripped, Appends included)
+	DirtyColumns []string              `json:"dirty_columns,omitempty"` // changed non-hidden column names
+	Diff         map[string]DirtyField `json:"diff,omitempty"`          // old/new values for changed non-hidden columns
+	Committed    bool                  `json:"committed"`               // true once transaction has durably committed
+	Timestamp    time.Time             `json:"timestamp"`
+}
+
+// ModelEventHandler handles a matching ModelEvent.
+type ModelEventHandler func(ctx context.Context, ev ModelEvent)
+
+type modelEventSub struct {
+	id                 uint64
+	pattern            string
+	includeUncommitted bool
+	fn                 ModelEventHandler
+}
+
+// ModelEventHub is a concurrency-safe pub/sub hub for Eloquent ModelEvents
+// supporting wildcard pattern matching (e.g., "eloquent.users.*", "eloquent.*.updated", "*").
+type ModelEventHub struct {
+	mu     sync.RWMutex
+	nextID uint64
+	subs   map[uint64]modelEventSub
+}
+
+// NewModelEventHub creates an initialized ModelEventHub.
+func NewModelEventHub() *ModelEventHub {
+	return &ModelEventHub{
+		subs: make(map[uint64]modelEventSub),
+	}
+}
+
+// Subscribe registers a callback for committed post-mutation model events matching pattern
+// (e.g. "eloquent.users.*", "eloquent.*.updated", "eloquent.users.created", "*").
+// It returns an idempotent unsubscribe function.
+func (h *ModelEventHub) Subscribe(pattern string, fn ModelEventHandler) func() {
+	return h.subscribeInternal(pattern, false, fn)
+}
+
+// SubscribeAll registers a callback for both pre-mutation (uncommitted) and committed
+// post-mutation model events matching pattern.
+func (h *ModelEventHub) SubscribeAll(pattern string, fn ModelEventHandler) func() {
+	return h.subscribeInternal(pattern, true, fn)
+}
+
+func (h *ModelEventHub) subscribeInternal(pattern string, includeUncommitted bool, fn ModelEventHandler) func() {
+	if h == nil || fn == nil {
+		return func() {}
+	}
+	clean := strings.TrimSpace(pattern)
+	if clean == "" {
+		clean = "eloquent.*"
+	}
+	h.mu.Lock()
+	h.nextID++
+	id := h.nextID
+	if h.subs == nil {
+		h.subs = make(map[uint64]modelEventSub)
+	}
+	h.subs[id] = modelEventSub{
+		id:                 id,
+		pattern:            clean,
+		includeUncommitted: includeUncommitted,
+		fn:                 fn,
+	}
+	h.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.mu.Lock()
+			delete(h.subs, id)
+			h.mu.Unlock()
+		})
+	}
+}
+
+// SubscriberCount returns the number of active subscribers on the hub.
+func (h *ModelEventHub) SubscriberCount() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.subs)
+}
+
+// Publish dispatches ev to all matching subscribers.
+func (h *ModelEventHub) Publish(ctx context.Context, ev ModelEvent) {
+	if h == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.mu.RLock()
+	if len(h.subs) == 0 {
+		h.mu.RUnlock()
+		return
+	}
+	matched := make([]ModelEventHandler, 0, len(h.subs))
+	for _, sub := range h.subs {
+		if !ev.Committed && !sub.includeUncommitted {
+			continue
+		}
+		if MatchModelEventPattern(sub.pattern, ev.EventName) {
+			matched = append(matched, sub.fn)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, fn := range matched {
+		fn(ctx, ev)
+	}
+}
+
+// MatchModelEventPattern reports whether eventName (e.g. "eloquent.users.updated")
+// matches pattern (e.g. "*", "eloquent.*", "eloquent.users.*", "eloquent.*.updated",
+// or comma-separated patterns like "eloquent.users.created,eloquent.users.deleted").
+func MatchModelEventPattern(pattern, eventName string) bool {
+	eventName = strings.TrimSpace(eventName)
+	if eventName == "" {
+		return false
+	}
+	for _, rawPart := range strings.Split(pattern, ",") {
+		p := strings.TrimSpace(rawPart)
+		if p == "" {
+			continue
+		}
+		if p == "*" || p == "**" || p == eventName {
+			return true
+		}
+		pTokens := strings.Split(p, ".")
+		eTokens := strings.Split(eventName, ".")
+		if matchModelTokens(pTokens, eTokens) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchModelTokens(pTokens, eTokens []string) bool {
+	for i := 0; i < len(pTokens); i++ {
+		pt := pTokens[i]
+		if pt == "**" {
+			return true
+		}
+		if i >= len(eTokens) {
+			return false
+		}
+		if pt == "*" {
+			// Trailing "*" matches one or more remaining segments (e.g. "eloquent.*" matches "eloquent.users.created")
+			if i == len(pTokens)-1 {
+				return true
+			}
+			continue
+		}
+		if pt != eTokens[i] {
+			return false
+		}
+	}
+	return len(pTokens) == len(eTokens)
+}
+
+func isPostMutationStage(stage string) bool {
+	switch stage {
+	case "created", "updated", "saved", "deleted", "restored", "force_deleted":
+		return true
+	default:
+		return false
+	}
+}
+
 func (mq *ModelQuery[T]) emitLifecycleEvent(ctx context.Context, stage string, model *T, changes *DirtyChanges) {
 	db := mq.effectiveDB()
 	if db == nil || model == nil {
 		return
 	}
-	payload := map[string]any{
-		"table": mq.table,
-		"stage": stage,
-		"model": *model,
+	sanitizedModel := ToMap(*model)
+	modelID := ""
+	if mq.meta != nil && mq.meta.PrimaryField != nil {
+		rv := reflect.ValueOf(*model)
+		if rv.Kind() == reflect.Pointer && !rv.IsNil() {
+			rv = rv.Elem()
+		}
+		if rv.Kind() == reflect.Struct {
+			modelID = strings.TrimSpace(fmt.Sprint(rv.FieldByIndex(mq.meta.PrimaryField.Index).Interface()))
+		}
 	}
-	if changes != nil {
-		payload["dirty_columns"] = changes.ChangedColumns()
+	if modelID == "" && sanitizedModel != nil {
+		if rawID, ok := sanitizedModel["id"]; ok && rawID != nil {
+			modelID = strings.TrimSpace(fmt.Sprint(rawID))
+		}
 	}
-	db.emitEvent(ctx, "eloquent."+mq.table+"."+stage, payload)
+
+	hiddenCols := make(map[string]bool)
+	if mq.meta != nil {
+		for _, fm := range mq.meta.Fields {
+			if fm.Hidden {
+				hiddenCols[fm.Column] = true
+			}
+		}
+	}
+
+	var dirtyCols []string
+	var diffMap map[string]DirtyField
+	if changes != nil && len(changes.changed) > 0 {
+		for _, col := range changes.ChangedColumns() {
+			if hiddenCols[col] {
+				continue
+			}
+			dirtyCols = append(dirtyCols, col)
+			if diffMap == nil {
+				diffMap = make(map[string]DirtyField)
+			}
+			diffMap[col] = changes.changed[col]
+		}
+	}
+
+	postMutation := isPostMutationStage(stage)
+	ev := ModelEvent{
+		EventName:    "eloquent." + mq.table + "." + stage,
+		Table:        mq.table,
+		Stage:        stage,
+		ModelID:      modelID,
+		Model:        sanitizedModel,
+		DirtyColumns: dirtyCols,
+		Diff:         diffMap,
+		Committed:    postMutation,
+		Timestamp:    time.Now().UTC(),
+	}
+
+	publishFn := func(emitCtx context.Context) {
+		payload := map[string]any{
+			"event_name": ev.EventName,
+			"table":      ev.Table,
+			"stage":      ev.Stage,
+			"model_id":   ev.ModelID,
+			"model":      ev.Model,
+			"committed":  ev.Committed,
+			"timestamp":  ev.Timestamp,
+		}
+		if len(ev.DirtyColumns) > 0 {
+			payload["dirty_columns"] = ev.DirtyColumns
+			payload["diff"] = ev.Diff
+		}
+		db.emitEvent(emitCtx, ev.EventName, payload)
+		db.ModelEvents().Publish(emitCtx, ev)
+	}
+
+	// If executing inside an explicit uncommitted transaction, defer post-mutation
+	// realtime broadcasts until AfterCommit so rolled-back transactions never leak phantom events.
+	if postMutation && mq.tx != nil && !mq.tx.readOnly {
+		mq.tx.AfterCommit(func(commitCtx context.Context) {
+			ev.Timestamp = time.Now().UTC()
+			publishFn(commitCtx)
+		})
+		return
+	}
+	publishFn(ctx)
 }
 
 func (mq *ModelQuery[T]) fireObserverRetrieved(ctx context.Context, model *T) error {
