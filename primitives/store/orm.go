@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,44 +61,61 @@ type AfterDeleteHook interface {
 type relationKind string
 
 const (
-	relNone         relationKind = ""
-	relHasOne       relationKind = "has_one"
-	relHasMany      relationKind = "has_many"
-	relBelongsTo    relationKind = "belongs_to"
-	relBelongsToMany relationKind = "many_to_many"
+	relNone           relationKind = ""
+	relHasOne         relationKind = "has_one"
+	relHasMany        relationKind = "has_many"
+	relBelongsTo      relationKind = "belongs_to"
+	relBelongsToMany  relationKind = "many_to_many"
+	relMorphOne       relationKind = "morph_one"
+	relMorphMany      relationKind = "morph_many"
+	relMorphTo        relationKind = "morph_to"
+	relHasManyThrough relationKind = "has_many_through"
+	relHasOneThrough  relationKind = "has_one_through"
 )
 
 type fieldMeta struct {
-	StructFieldName string
-	Index           []int
-	FieldType       reflect.Type
-	Column          string
-	IsPrimary       bool
-	Required        bool
-	Unique          bool
-	Indexed         bool
-	HasDefault      bool
-	DefaultValue    any
-	AutoNowAdd      bool
-	AutoNow         bool
-	SoftDelete      bool
-	Ignored         bool
-	RelKind         relationKind
-	RelTargetTable  string
-	ForeignKey      string
-	OwnerKey        string
-	PivotTable      string
-	RelatedKey      string
+	StructFieldName   string
+	Index             []int
+	FieldType         reflect.Type
+	Column            string
+	IsPrimary         bool
+	Required          bool
+	Unique            bool
+	Indexed           bool
+	HasDefault        bool
+	DefaultValue      any
+	AutoNowAdd        bool
+	AutoNow           bool
+	SoftDelete        bool
+	Ignored           bool
+	RelKind           relationKind
+	RelTargetTable    string
+	ForeignKey        string
+	OwnerKey          string
+	PivotTable        string
+	RelatedKey        string
+	MorphName         string
+	ThroughTable      string
+	ThroughForeignKey string
+	SecondKey         string
+	CountOfRelation   string
+	Touches           []string
+	Cast              string
+	Hidden            bool
+	VersionLock       bool
 }
 
 type modelMeta struct {
-	StructType     reflect.Type
-	TableName      string
-	PrimaryField   *fieldMeta
+	StructType      reflect.Type
+	TableName       string
+	PrimaryField    *fieldMeta
 	SoftDeleteField *fieldMeta
-	Fields         []*fieldMeta
-	ByColumn       map[string]*fieldMeta
-	Relations      map[string]*fieldMeta
+	VersionField    *fieldMeta
+	Fields          []*fieldMeta
+	ByColumn        map[string]*fieldMeta
+	Relations       map[string]*fieldMeta
+	CountFields     map[string]*fieldMeta
+	Touches         []string
 }
 
 var modelMetaCache sync.Map // map[reflect.Type]*modelMeta
@@ -128,10 +144,11 @@ func inspectModelType(t reflect.Type) (*modelMeta, error) {
 	}
 
 	meta := &modelMeta{
-		StructType: t,
-		TableName:  tableName,
-		ByColumn:   make(map[string]*fieldMeta),
-		Relations:  make(map[string]*fieldMeta),
+		StructType:  t,
+		TableName:   tableName,
+		ByColumn:    make(map[string]*fieldMeta),
+		Relations:   make(map[string]*fieldMeta),
+		CountFields: make(map[string]*fieldMeta),
 	}
 
 	parseStructFields(t, nil, meta)
@@ -199,6 +216,17 @@ func parseStructFields(t reflect.Type, prefixIndex []int, meta *modelMeta) {
 			}
 		}
 
+		if len(fm.Touches) > 0 {
+			meta.Touches = append(meta.Touches, fm.Touches...)
+		}
+
+		if fm.CountOfRelation != "" {
+			fm.Ignored = true
+			meta.CountFields[fm.CountOfRelation] = fm
+			meta.CountFields[strings.ToLower(fm.CountOfRelation)] = fm
+			continue
+		}
+
 		// Auto-detect conventions if not explicitly tagged
 		switch fm.Column {
 		case "id":
@@ -226,13 +254,18 @@ func parseStructFields(t reflect.Type, prefixIndex []int, meta *modelMeta) {
 		if fm.SoftDelete && meta.SoftDeleteField == nil {
 			meta.SoftDeleteField = fm
 		}
+		if fm.VersionLock && meta.VersionField == nil {
+			meta.VersionField = fm
+		}
 	}
 }
 
 func isDBFlagKeyword(s string) bool {
 	switch strings.ToLower(s) {
 	case "primary", "pk", "required", "notnull", "not_null", "unique", "index", "auto_now_add", "auto_now", "soft_delete",
-		"has_one", "has_many", "belongs_to", "many_to_many", "belongs_to_many":
+		"has_one", "has_many", "belongs_to", "many_to_many", "belongs_to_many",
+		"morph_one", "morph_many", "morph_to", "has_many_through", "has_one_through",
+		"hidden", "version", "encrypted":
 		return true
 	default:
 		return false
@@ -259,6 +292,18 @@ func applyDBTagOption(fm *fieldMeta, opt string, meta *modelMeta) {
 		fm.AutoNow = true
 	case lower == "soft_delete":
 		fm.SoftDelete = true
+	case lower == "hidden":
+		fm.Hidden = true
+	case lower == "version":
+		fm.VersionLock = true
+		if !fm.HasDefault {
+			fm.HasDefault = true
+			fm.DefaultValue = 1
+		}
+	case lower == "encrypted":
+		fm.Cast = "encrypted"
+	case strings.HasPrefix(lower, "cast="):
+		fm.Cast = strings.ToLower(strings.TrimSpace(opt[len("cast="):]))
 	case strings.HasPrefix(lower, "default="):
 		fm.HasDefault = true
 		fm.DefaultValue = parseTagDefaultValue(opt[len("default="):], fm.FieldType)
@@ -282,6 +327,47 @@ func applyDBTagOption(fm *fieldMeta, opt string, meta *modelMeta) {
 		fm.PivotTable = strings.TrimSpace(opt[len("many_to_many="):])
 	case lower == "many_to_many" || lower == "belongs_to_many":
 		fm.RelKind = relBelongsToMany
+	case strings.HasPrefix(lower, "morph_one="):
+		fm.RelKind = relMorphOne
+		fm.RelTargetTable = strings.TrimSpace(opt[len("morph_one="):])
+	case lower == "morph_one":
+		fm.RelKind = relMorphOne
+	case strings.HasPrefix(lower, "morph_many="):
+		fm.RelKind = relMorphMany
+		fm.RelTargetTable = strings.TrimSpace(opt[len("morph_many="):])
+	case lower == "morph_many":
+		fm.RelKind = relMorphMany
+	case strings.HasPrefix(lower, "morph_to="):
+		fm.RelKind = relMorphTo
+		fm.MorphName = strings.TrimSpace(opt[len("morph_to="):])
+	case lower == "morph_to":
+		fm.RelKind = relMorphTo
+	case strings.HasPrefix(lower, "morph="):
+		fm.MorphName = strings.TrimSpace(opt[len("morph="):])
+	case strings.HasPrefix(lower, "has_many_through="):
+		fm.RelKind = relHasManyThrough
+		fm.RelTargetTable = strings.TrimSpace(opt[len("has_many_through="):])
+	case lower == "has_many_through":
+		fm.RelKind = relHasManyThrough
+	case strings.HasPrefix(lower, "has_one_through="):
+		fm.RelKind = relHasOneThrough
+		fm.RelTargetTable = strings.TrimSpace(opt[len("has_one_through="):])
+	case lower == "has_one_through":
+		fm.RelKind = relHasOneThrough
+	case strings.HasPrefix(lower, "through="):
+		fm.ThroughTable = strings.TrimSpace(opt[len("through="):])
+	case strings.HasPrefix(lower, "through_fk="):
+		fm.ThroughForeignKey = strings.TrimSpace(opt[len("through_fk="):])
+	case strings.HasPrefix(lower, "second_key="):
+		fm.SecondKey = strings.TrimSpace(opt[len("second_key="):])
+	case strings.HasPrefix(lower, "count_of="):
+		fm.CountOfRelation = strings.TrimSpace(opt[len("count_of="):])
+	case strings.HasPrefix(lower, "touches="):
+		for _, p := range strings.Split(opt[len("touches="):], "|") {
+			if clean := strings.TrimSpace(p); clean != "" {
+				fm.Touches = append(fm.Touches, clean)
+			}
+		}
 	case strings.HasPrefix(lower, "pivot="):
 		fm.PivotTable = strings.TrimSpace(opt[len("pivot="):])
 	case strings.HasPrefix(lower, "foreign_key="):
@@ -380,6 +466,10 @@ func newModelID(prefix string) string {
 }
 
 func structToRecord(val reflect.Value, meta *modelMeta) Record {
+	return structToRecordWithDB(val, meta, nil)
+}
+
+func structToRecordWithDB(val reflect.Value, meta *modelMeta, db *DB) Record {
 	for val.Kind() == reflect.Pointer {
 		val = val.Elem()
 	}
@@ -393,6 +483,10 @@ func structToRecord(val reflect.Value, meta *modelMeta) Record {
 		actual := fv
 		for actual.Kind() == reflect.Pointer {
 			actual = actual.Elem()
+		}
+		if fm.Cast != "" {
+			rec[fm.Column] = encodeCastValue(actual, fm, db)
+			continue
 		}
 		if t, ok := actual.Interface().(time.Time); ok {
 			if t.IsZero() {
@@ -408,6 +502,10 @@ func structToRecord(val reflect.Value, meta *modelMeta) Record {
 }
 
 func recordToStructValue(rec Record, meta *modelMeta) reflect.Value {
+	return recordToStructValueWithDB(rec, meta, nil)
+}
+
+func recordToStructValueWithDB(rec Record, meta *modelMeta, db *DB) reflect.Value {
 	ptrVal := reflect.New(meta.StructType)
 	elem := ptrVal.Elem()
 	for _, fm := range meta.Fields {
@@ -416,6 +514,10 @@ func recordToStructValue(rec Record, meta *modelMeta) reflect.Value {
 			continue
 		}
 		fv := elem.FieldByIndex(fm.Index)
+		if fm.Cast != "" {
+			decodeCastValue(fv, raw, fm, db)
+			continue
+		}
 		assignReflectedValue(fv, raw)
 	}
 	return elem
@@ -575,19 +677,27 @@ type ModelScope[T any] func(q *ModelQuery[T]) *ModelQuery[T]
 
 // ModelQuery provides an Eloquent-style generic query builder and repository for model T.
 type ModelQuery[T any] struct {
-	db          *DB
-	tx          *Tx
-	meta        *modelMeta
-	table       string
-	eqFilters   []eqFilter
-	predicates  []func(Record) bool
-	orderCol    string
-	orderDesc   bool
-	limit       int
-	offset      int
-	withTrashed bool
-	onlyTrashed bool
-	preloads    []string
+	db                  *DB
+	tx                  *Tx
+	meta                *modelMeta
+	table               string
+	eqFilters           []eqFilter
+	predicates          []func(Record) bool
+	orPredicates        []func(Record) bool
+	txPredicates        []func(*Tx, Record) bool
+	orderCol            string
+	orderDesc           bool
+	limit               int
+	offset              int
+	withTrashed         bool
+	onlyTrashed         bool
+	preloads            []string
+	preloadConstraints  map[string]func(*QueryBuilder)
+	withCounts          []string
+	withoutEvents       bool
+	withoutGlobalScopes bool
+	excludedScopes      map[string]bool
+	appliedGlobalScopes bool
 }
 
 // Model starts a new Eloquent-style ModelQuery[T] bound to db.
@@ -613,11 +723,26 @@ func ModelTx[T any](tx *Tx) *ModelQuery[T] {
 	if err == nil && meta != nil {
 		table = meta.TableName
 	}
+	var db *DB
+	if tx != nil {
+		db = tx.db
+	}
 	return &ModelQuery[T]{
+		db:    db,
 		tx:    tx,
 		meta:  meta,
 		table: table,
 	}
+}
+
+func (mq *ModelQuery[T]) effectiveDB() *DB {
+	if mq.db != nil {
+		return mq.db
+	}
+	if mq.tx != nil {
+		return mq.tx.db
+	}
+	return nil
 }
 
 // Table overrides the target table name for the query.
@@ -637,7 +762,7 @@ func (mq *ModelQuery[T]) Scopes(scopes ...ModelScope[T]) *ModelQuery[T] {
 	return cur
 }
 
-// With registers relationship names to eager-load without N+1 queries (HasOne, HasMany, BelongsTo, BelongsToMany).
+// With registers relationship names (including nested dot-paths like "Posts.Comments.Author") to eager-load without N+1 queries.
 func (mq *ModelQuery[T]) With(relations ...string) *ModelQuery[T] {
 	for _, r := range relations {
 		for _, part := range strings.Split(r, ",") {
@@ -727,13 +852,47 @@ func (mq *ModelQuery[T]) runWrite(ctx context.Context, fn func(tx *Tx) error) er
 	return mq.db.WithTx(ctx, fn)
 }
 
-func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
-	qb := tx.Query(mq.table)
+func (mq *ModelQuery[T]) recordMatchesBase(tx *Tx, r Record) bool {
 	for _, eq := range mq.eqFilters {
-		qb.WhereEq(eq.column, eq.value)
+		if r.String(eq.column) != eq.value {
+			return false
+		}
 	}
 	for _, pred := range mq.predicates {
-		qb.Where(pred)
+		if !pred(r) {
+			return false
+		}
+	}
+	for _, txPred := range mq.txPredicates {
+		if !txPred(tx, r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
+	mq.applyRegisteredGlobalScopes()
+	qb := tx.Query(mq.table)
+	if len(mq.orPredicates) == 0 && len(mq.txPredicates) == 0 {
+		for _, eq := range mq.eqFilters {
+			qb.WhereEq(eq.column, eq.value)
+		}
+		for _, pred := range mq.predicates {
+			qb.Where(pred)
+		}
+	} else {
+		qb.Where(func(r Record) bool {
+			if mq.recordMatchesBase(tx, r) {
+				return true
+			}
+			for _, orPred := range mq.orPredicates {
+				if orPred(r) {
+					return true
+				}
+			}
+			return false
+		})
 	}
 	if mq.meta != nil && mq.meta.SoftDeleteField != nil {
 		sdCol := mq.meta.SoftDeleteField.Column
@@ -766,18 +925,26 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 	return all, nil
 }
 
-// Create inserts a new model into the database, executing BeforeSave/BeforeCreate and AfterCreate/AfterSave hooks.
+// Create inserts a new model into the database, executing BeforeSave/BeforeCreate, Observer Creating/Saving, and AfterCreate/AfterSave hooks.
 func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
 	if model == nil || mq.meta == nil {
 		return ErrSchemaViolation
 	}
-	if h, ok := any(model).(BeforeSaveHook); ok {
-		if err := h.BeforeSave(ctx); err != nil {
+	if !mq.withoutEvents {
+		if h, ok := any(model).(BeforeSaveHook); ok {
+			if err := h.BeforeSave(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverSaving(ctx, model); err != nil {
 			return err
 		}
-	}
-	if h, ok := any(model).(BeforeCreateHook); ok {
-		if err := h.BeforeCreate(ctx); err != nil {
+		if h, ok := any(model).(BeforeCreateHook); ok {
+			if err := h.BeforeCreate(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverCreating(ctx, model); err != nil {
 			return err
 		}
 	}
@@ -786,8 +953,17 @@ func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
 	rv := reflect.ValueOf(model).Elem()
 	for _, fm := range mq.meta.Fields {
 		fv := rv.FieldByIndex(fm.Index)
-		if fm.IsPrimary && strings.TrimSpace( fmt.Sprint(fv.Interface()) ) == "" {
+		if fm.IsPrimary && strings.TrimSpace(fmt.Sprint(fv.Interface())) == "" {
 			assignReflectedValue(fv, newModelID(singularSnake(mq.table)))
+		}
+		if fm.VersionLock {
+			curVer := int64(0)
+			if fv.CanInt() {
+				curVer = fv.Int()
+			}
+			if curVer <= 0 {
+				assignReflectedValue(fv, 1)
+			}
 		}
 		if fm.AutoNowAdd || fm.AutoNow {
 			if fv.Type() == reflect.TypeOf(time.Time{}) {
@@ -802,55 +978,116 @@ func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
 		}
 	}
 
-	rec := structToRecord(rv, mq.meta)
+	db := mq.effectiveDB()
+	rec := structToRecordWithDB(rv, mq.meta, db)
 	var inserted Record
 	if err := mq.runWrite(ctx, func(tx *Tx) error {
 		var ierr error
 		inserted, ierr = tx.Insert(mq.table, rec)
-		return ierr
+		if ierr != nil {
+			return ierr
+		}
+		return mq.touchParentTimestamps(tx, inserted, now)
 	}); err != nil {
 		return err
 	}
-	rv.Set(recordToStructValue(inserted, mq.meta))
+	rv.Set(recordToStructValueWithDB(inserted, mq.meta, db))
 
-	if h, ok := any(model).(AfterCreateHook); ok {
-		if err := h.AfterCreate(ctx); err != nil {
+	if !mq.withoutEvents {
+		if h, ok := any(model).(AfterCreateHook); ok {
+			if err := h.AfterCreate(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverCreated(ctx, model); err != nil {
 			return err
 		}
-	}
-	if h, ok := any(model).(AfterSaveHook); ok {
-		if err := h.AfterSave(ctx); err != nil {
+		if h, ok := any(model).(AfterSaveHook); ok {
+			if err := h.AfterSave(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverSaved(ctx, model); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Save inserts or updates model in the database, executing BeforeSave/BeforeUpdate and AfterUpdate/AfterSave hooks.
+// Save inserts or updates model in the database, executing hooks, observers, dirty tracking, and optimistic locking.
 func (mq *ModelQuery[T]) Save(ctx context.Context, model *T) error {
 	if model == nil || mq.meta == nil {
 		return ErrSchemaViolation
 	}
-	if h, ok := any(model).(BeforeSaveHook); ok {
-		if err := h.BeforeSave(ctx); err != nil {
+	db := mq.effectiveDB()
+	rv := reflect.ValueOf(model).Elem()
+	var id string
+	if mq.meta.PrimaryField != nil {
+		id = strings.TrimSpace(fmt.Sprint(rv.FieldByIndex(mq.meta.PrimaryField.Index).Interface()))
+	}
+
+	var existingRec Record
+	isExisting := false
+	if id != "" {
+		_ = mq.runRead(ctx, func(tx *Tx) error {
+			if r, err := tx.Get(mq.table, id); err == nil {
+				existingRec = r
+				isExisting = true
+			}
+			return nil
+		})
+	}
+	if !isExisting {
+		return mq.Create(ctx, model)
+	}
+
+	oldModel := recordToStructValueWithDB(existingRec, mq.meta, db).Interface().(T)
+	changes := DiffModels(oldModel, *model)
+
+	if !mq.withoutEvents {
+		if h, ok := any(model).(BeforeSaveHook); ok {
+			if err := h.BeforeSave(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverSaving(ctx, model); err != nil {
 			return err
 		}
-	}
-	if h, ok := any(model).(BeforeUpdateHook); ok {
-		if err := h.BeforeUpdate(ctx); err != nil {
+		if h, ok := any(model).(BeforeUpdateHook); ok {
+			if err := h.BeforeUpdate(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverUpdating(ctx, model, changes); err != nil {
 			return err
 		}
 	}
 
 	now := time.Now().UTC()
-	rv := reflect.ValueOf(model).Elem()
+	var expectedVersion int64
+	if mq.meta.VersionField != nil {
+		vf := rv.FieldByIndex(mq.meta.VersionField.Index)
+		if vf.CanInt() {
+			expectedVersion = vf.Int()
+		}
+		if expectedVersion <= 0 {
+			expectedVersion = int64(existingRec.Int(mq.meta.VersionField.Column))
+		}
+	}
+
 	for _, fm := range mq.meta.Fields {
 		fv := rv.FieldByIndex(fm.Index)
 		if fm.IsPrimary && strings.TrimSpace(fmt.Sprint(fv.Interface())) == "" {
 			assignReflectedValue(fv, newModelID(singularSnake(mq.table)))
 		}
 		if fm.AutoNow {
-			assignReflectedValue(fv, now)
+			if fv.Type() == reflect.TypeOf(time.Time{}) {
+				fv.Set(reflect.ValueOf(now))
+			} else if fv.Kind() == reflect.String {
+				fv.SetString(now.Format(time.RFC3339Nano))
+			} else {
+				assignReflectedValue(fv, now)
+			}
 		}
 		if fm.AutoNowAdd {
 			if fv.Type() == reflect.TypeOf(time.Time{}) && fv.Interface().(time.Time).IsZero() {
@@ -861,60 +1098,155 @@ func (mq *ModelQuery[T]) Save(ctx context.Context, model *T) error {
 		}
 	}
 
-	rec := structToRecord(rv, mq.meta)
 	var saved Record
 	if err := mq.runWrite(ctx, func(tx *Tx) error {
+		if mq.meta.VersionField != nil {
+			curRec, gerr := tx.Get(mq.table, id)
+			if gerr != nil {
+				return gerr
+			}
+			storedVersion := int64(curRec.Int(mq.meta.VersionField.Column))
+			if storedVersion != expectedVersion {
+				return fmt.Errorf("%w: table %s id %s expected version %d but found %d", ErrOptimisticLock, mq.table, id, expectedVersion, storedVersion)
+			}
+			assignReflectedValue(rv.FieldByIndex(mq.meta.VersionField.Index), storedVersion+1)
+		}
+		rec := structToRecordWithDB(rv, mq.meta, db)
 		var uerr error
 		saved, uerr = tx.Upsert(mq.table, rec)
-		return uerr
+		if uerr != nil {
+			return uerr
+		}
+		return mq.touchParentTimestamps(tx, saved, now)
 	}); err != nil {
 		return err
 	}
-	rv.Set(recordToStructValue(saved, mq.meta))
+	rv.Set(recordToStructValueWithDB(saved, mq.meta, db))
+	finalChanges := DiffModels(oldModel, *model)
 
-	if h, ok := any(model).(AfterUpdateHook); ok {
-		if err := h.AfterUpdate(ctx); err != nil {
+	if !mq.withoutEvents {
+		if h, ok := any(model).(AfterUpdateHook); ok {
+			if err := h.AfterUpdate(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverUpdated(ctx, model, finalChanges); err != nil {
 			return err
 		}
-	}
-	if h, ok := any(model).(AfterSaveHook); ok {
-		if err := h.AfterSave(ctx); err != nil {
+		if h, ok := any(model).(AfterSaveHook); ok {
+			if err := h.AfterSave(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverSaved(ctx, model); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Update updates a record by id with patch (automatically refreshing updated_at if present).
+// Update updates a record by id with patch (automatically refreshing updated_at, checking version locks, and firing observers).
 func (mq *ModelQuery[T]) Update(ctx context.Context, id string, patch map[string]any) (T, error) {
 	var zero T
-	if mq.meta != nil {
-		if _, hasUpdatedAt := mq.meta.ByColumn["updated_at"]; hasUpdatedAt {
-			cp := make(map[string]any, len(patch)+1)
-			for k, v := range patch {
-				cp[k] = v
-			}
-			cp["updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-			patch = cp
-		}
-	}
-	var updated Record
-	if err := mq.runWrite(ctx, func(tx *Tx) error {
-		var uerr error
-		updated, uerr = tx.Update(mq.table, id, patch)
-		return uerr
+	db := mq.effectiveDB()
+	now := time.Now().UTC()
+
+	var existingRec Record
+	if err := mq.runRead(ctx, func(tx *Tx) error {
+		var gerr error
+		existingRec, gerr = tx.Get(mq.table, id)
+		return gerr
 	}); err != nil {
 		return zero, err
 	}
-	out := recordToStructValue(updated, mq.meta).Interface().(T)
+
+	oldModel := recordToStructValueWithDB(existingRec, mq.meta, db).Interface().(T)
+	previewRec := cloneRecord(existingRec)
+	cp := make(map[string]any, len(patch)+2)
+	for k, v := range patch {
+		if mq.meta != nil {
+			if fm, ok := mq.meta.ByColumn[k]; ok && fm.Cast != "" {
+				v = encodeRawCastValue(v, fm, db)
+			}
+		}
+		cp[k] = v
+		previewRec[k] = v
+	}
+	if mq.meta != nil {
+		if _, hasUpdatedAt := mq.meta.ByColumn["updated_at"]; hasUpdatedAt {
+			cp["updated_at"] = now.Format(time.RFC3339Nano)
+			previewRec["updated_at"] = cp["updated_at"]
+		}
+	}
+	previewModel := recordToStructValueWithDB(previewRec, mq.meta, db).Interface().(T)
+	changes := DiffModels(oldModel, previewModel)
+
+	if !mq.withoutEvents {
+		if err := mq.fireObserverSaving(ctx, &previewModel); err != nil {
+			return zero, err
+		}
+		if err := mq.fireObserverUpdating(ctx, &previewModel, changes); err != nil {
+			return zero, err
+		}
+	}
+
+	var updated Record
+	if err := mq.runWrite(ctx, func(tx *Tx) error {
+		if mq.meta != nil && mq.meta.VersionField != nil {
+			vCol := mq.meta.VersionField.Column
+			curRec, gerr := tx.Get(mq.table, id)
+			if gerr != nil {
+				return gerr
+			}
+			storedVer := curRec.Int(vCol)
+			if reqVer, hasVer := patch[vCol]; hasVer {
+				reqInt, _ := strconv.Atoi(fmt.Sprint(reqVer))
+				if reqInt != storedVer {
+					return fmt.Errorf("%w: table %s id %s expected version %d but found %d", ErrOptimisticLock, mq.table, id, reqInt, storedVer)
+				}
+			}
+			cp[vCol] = storedVer + 1
+		}
+		var uerr error
+		updated, uerr = tx.Update(mq.table, id, cp)
+		if uerr != nil {
+			return uerr
+		}
+		return mq.touchParentTimestamps(tx, updated, now)
+	}); err != nil {
+		return zero, err
+	}
+	out := recordToStructValueWithDB(updated, mq.meta, db).Interface().(T)
+	finalChanges := DiffModels(oldModel, out)
+	if !mq.withoutEvents {
+		if err := mq.fireObserverUpdated(ctx, &out, finalChanges); err != nil {
+			return zero, err
+		}
+		if err := mq.fireObserverSaved(ctx, &out); err != nil {
+			return zero, err
+		}
+	}
 	return out, nil
 }
 
 // Delete soft-deletes the record by id if T has a soft_delete field (`deleted_at`), or hard-deletes it otherwise.
 func (mq *ModelQuery[T]) Delete(ctx context.Context, id string) error {
-	var inst T
-	if h, ok := any(&inst).(BeforeDeleteHook); ok {
-		if err := h.BeforeDelete(ctx); err != nil {
+	db := mq.effectiveDB()
+	var target T
+	_ = mq.runRead(ctx, func(tx *Tx) error {
+		if r, err := tx.Get(mq.table, id); err == nil {
+			target = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
+		}
+		return nil
+	})
+
+	if !mq.withoutEvents {
+		if h, ok := any(&target).(BeforeDeleteHook); ok {
+			if err := h.BeforeDelete(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverDeleting(ctx, &target); err != nil {
 			return err
 		}
 	}
@@ -936,8 +1268,13 @@ func (mq *ModelQuery[T]) Delete(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	if h, ok := any(&inst).(AfterDeleteHook); ok {
-		if err := h.AfterDelete(ctx); err != nil {
+	if !mq.withoutEvents {
+		if h, ok := any(&target).(AfterDeleteHook); ok {
+			if err := h.AfterDelete(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverDeleted(ctx, &target); err != nil {
 			return err
 		}
 	}
@@ -946,9 +1283,46 @@ func (mq *ModelQuery[T]) Delete(ctx context.Context, id string) error {
 
 // ForceDelete permanently removes the record from the database even on soft-deletable models.
 func (mq *ModelQuery[T]) ForceDelete(ctx context.Context, id string) error {
-	return mq.runWrite(ctx, func(tx *Tx) error {
-		return tx.Delete(mq.table, id)
+	db := mq.effectiveDB()
+	var target T
+	_ = mq.runRead(ctx, func(tx *Tx) error {
+		if r, err := tx.Get(mq.table, id); err == nil {
+			target = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
+		}
+		return nil
 	})
+	if !mq.withoutEvents {
+		if h, ok := any(&target).(BeforeDeleteHook); ok {
+			if err := h.BeforeDelete(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverDeleting(ctx, &target); err != nil {
+			return err
+		}
+		if err := mq.fireObserverForceDeleting(ctx, &target); err != nil {
+			return err
+		}
+	}
+	if err := mq.runWrite(ctx, func(tx *Tx) error {
+		return tx.Delete(mq.table, id)
+	}); err != nil {
+		return err
+	}
+	if !mq.withoutEvents {
+		if h, ok := any(&target).(AfterDeleteHook); ok {
+			if err := h.AfterDelete(ctx); err != nil {
+				return err
+			}
+		}
+		if err := mq.fireObserverDeleted(ctx, &target); err != nil {
+			return err
+		}
+		if err := mq.fireObserverForceDeleted(ctx, &target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Restore clears the soft-delete timestamp (`deleted_at`) on a soft-deleted record.
@@ -956,16 +1330,41 @@ func (mq *ModelQuery[T]) Restore(ctx context.Context, id string) error {
 	if mq.meta == nil || mq.meta.SoftDeleteField == nil {
 		return nil
 	}
-	sdCol := mq.meta.SoftDeleteField.Column
-	return mq.runWrite(ctx, func(tx *Tx) error {
-		_, err := tx.Update(mq.table, id, map[string]any{sdCol: ""})
-		return err
+	db := mq.effectiveDB()
+	var target T
+	_ = mq.runRead(ctx, func(tx *Tx) error {
+		if r, err := tx.Get(mq.table, id); err == nil {
+			target = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
+		}
+		return nil
 	})
+	if !mq.withoutEvents {
+		if err := mq.fireObserverRestoring(ctx, &target); err != nil {
+			return err
+		}
+	}
+	sdCol := mq.meta.SoftDeleteField.Column
+	var restoredRec Record
+	if err := mq.runWrite(ctx, func(tx *Tx) error {
+		var err error
+		restoredRec, err = tx.Update(mq.table, id, map[string]any{sdCol: ""})
+		return err
+	}); err != nil {
+		return err
+	}
+	if !mq.withoutEvents {
+		target = recordToStructValueWithDB(restoredRec, mq.meta, db).Interface().(T)
+		if err := mq.fireObserverRestored(ctx, &target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Find retrieves a single model by primary key id (and eager-loads any configured With relations).
 func (mq *ModelQuery[T]) Find(ctx context.Context, id string) (T, error) {
 	var zero T
+	mq.applyRegisteredGlobalScopes()
 	var rec Record
 	err := mq.runRead(ctx, func(tx *Tx) error {
 		r, gerr := tx.Get(mq.table, id)
@@ -977,17 +1376,19 @@ func (mq *ModelQuery[T]) Find(ctx context.Context, id string) (T, error) {
 				return ErrNotFound
 			}
 		}
+		if !mq.recordMatchesBase(tx, r) {
+			return ErrNotFound
+		}
 		rec = r
 		return nil
 	})
 	if err != nil {
 		return zero, err
 	}
-	items := []T{recordToStructValue(rec, mq.meta).Interface().(T)}
-	if len(mq.preloads) > 0 {
-		if err := mq.eagerLoadAll(ctx, items, []Record{rec}); err != nil {
-			return zero, err
-		}
+	db := mq.effectiveDB()
+	items := []T{recordToStructValueWithDB(rec, mq.meta, db).Interface().(T)}
+	if err := mq.hydrateRelationsCountsAndObservers(ctx, items, []Record{rec}); err != nil {
+		return zero, err
 	}
 	return items[0], nil
 }
@@ -1019,12 +1420,13 @@ func (mq *ModelQuery[T]) Get(ctx context.Context) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}
+	db := mq.effectiveDB()
 	items := make([]T, len(recs))
 	for i, r := range recs {
-		items[i] = recordToStructValue(r, mq.meta).Interface().(T)
+		items[i] = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
 	}
-	if len(items) > 0 && len(mq.preloads) > 0 {
-		if err := mq.eagerLoadAll(ctx, items, recs); err != nil {
+	if len(items) > 0 {
+		if err := mq.hydrateRelationsCountsAndObservers(ctx, items, recs); err != nil {
 			return nil, err
 		}
 	}
@@ -1081,12 +1483,13 @@ func (mq *ModelQuery[T]) Paginate(ctx context.Context, page, perPage int) (Model
 		pageRecs = allRecs[start:end]
 	}
 
+	db := mq.effectiveDB()
 	items := make([]T, len(pageRecs))
 	for i, r := range pageRecs {
-		items[i] = recordToStructValue(r, mq.meta).Interface().(T)
+		items[i] = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
 	}
-	if len(items) > 0 && len(mq.preloads) > 0 {
-		if err := mq.eagerLoadAll(ctx, items, pageRecs); err != nil {
+	if len(items) > 0 {
+		if err := mq.hydrateRelationsCountsAndObservers(ctx, items, pageRecs); err != nil {
 			return ModelPageResult[T]{}, err
 		}
 	}
@@ -1106,218 +1509,17 @@ func (mq *ModelQuery[T]) eagerLoadAll(ctx context.Context, items []T, parentRecs
 		return nil
 	}
 	return mq.runRead(ctx, func(tx *Tx) error {
-		for _, relName := range mq.preloads {
-			relField, ok := mq.meta.Relations[relName]
-			if !ok {
-				relField, ok = mq.meta.Relations[strings.ToLower(relName)]
-			}
-			if !ok {
-				return fmt.Errorf("%w: unknown relation %q on model %s", ErrSchemaViolation, relName, mq.meta.StructType.Name())
-			}
-			if err := mq.eagerLoadRelation(tx, items, parentRecs, relField); err != nil {
+		itemVals := make([]reflect.Value, len(items))
+		for i := range items {
+			itemVals[i] = reflect.ValueOf(&items[i]).Elem()
+		}
+		for _, relPath := range mq.preloads {
+			if err := eagerLoadPathReflect(tx, mq.effectiveDB(), mq.meta, mq.table, itemVals, parentRecs, relPath, mq.preloadConstraints); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-}
-
-func (mq *ModelQuery[T]) eagerLoadRelation(tx *Tx, items []T, parentRecs []Record, rel *fieldMeta) error {
-	elemType := rel.FieldType
-	isSlice := elemType.Kind() == reflect.Slice
-	if isSlice {
-		elemType = elemType.Elem()
-	}
-	isPtr := elemType.Kind() == reflect.Pointer
-	targetStructType := elemType
-	for targetStructType.Kind() == reflect.Pointer {
-		targetStructType = targetStructType.Elem()
-	}
-
-	targetMeta, err := inspectModelType(targetStructType)
-	if err != nil {
-		return err
-	}
-	targetTable := rel.RelTargetTable
-	if targetTable == "" {
-		targetTable = targetMeta.TableName
-	}
-
-	switch rel.RelKind {
-	case relHasMany, relHasOne:
-		fk := rel.ForeignKey
-		if fk == "" {
-			fk = singularSnake(mq.table) + "_id"
-		}
-		ownerKey := rel.OwnerKey
-		if ownerKey == "" {
-			ownerKey = "id"
-		}
-		ownerIDs := make(map[string]bool, len(parentRecs))
-		for _, pr := range parentRecs {
-			if id := pr.String(ownerKey); id != "" {
-				ownerIDs[id] = true
-			}
-		}
-		if len(ownerIDs) == 0 || !tx.HasTable(targetTable) {
-			return nil
-		}
-		relatedRecs, err := tx.Find(targetTable, func(r Record) bool {
-			return ownerIDs[r.String(fk)]
-		}, nil, 0)
-		if err != nil {
-			return err
-		}
-		byOwner := make(map[string][]reflect.Value)
-		for _, rr := range relatedRecs {
-			key := rr.String(fk)
-			val := recordToStructValue(rr, targetMeta)
-			if isPtr {
-				ptr := reflect.New(targetStructType)
-				ptr.Elem().Set(val)
-				byOwner[key] = append(byOwner[key], ptr)
-			} else {
-				byOwner[key] = append(byOwner[key], val)
-			}
-		}
-		for i := range items {
-			ownerID := parentRecs[i].String(ownerKey)
-			matches := byOwner[ownerID]
-			itemVal := reflect.ValueOf(&items[i]).Elem()
-			fieldVal := itemVal.FieldByIndex(rel.Index)
-			if isSlice {
-				sliceVal := reflect.MakeSlice(rel.FieldType, len(matches), len(matches))
-				for j, m := range matches {
-					sliceVal.Index(j).Set(m)
-				}
-				fieldVal.Set(sliceVal)
-			} else if len(matches) > 0 {
-				fieldVal.Set(matches[0])
-			}
-		}
-
-	case relBelongsTo:
-		fk := rel.ForeignKey
-		if fk == "" {
-			fk = toSnakeCase(rel.StructFieldName) + "_id"
-		}
-		ownerKey := rel.OwnerKey
-		if ownerKey == "" {
-			ownerKey = "id"
-		}
-		fkValues := make(map[string]bool, len(parentRecs))
-		for _, pr := range parentRecs {
-			if v := pr.String(fk); v != "" {
-				fkValues[v] = true
-			}
-		}
-		if len(fkValues) == 0 || !tx.HasTable(targetTable) {
-			return nil
-		}
-		relatedRecs, err := tx.Find(targetTable, func(r Record) bool {
-			return fkValues[r.String(ownerKey)]
-		}, nil, 0)
-		if err != nil {
-			return err
-		}
-		byKey := make(map[string]reflect.Value, len(relatedRecs))
-		for _, rr := range relatedRecs {
-			val := recordToStructValue(rr, targetMeta)
-			if isPtr {
-				ptr := reflect.New(targetStructType)
-				ptr.Elem().Set(val)
-				byKey[rr.String(ownerKey)] = ptr
-			} else {
-				byKey[rr.String(ownerKey)] = val
-			}
-		}
-		for i := range items {
-			fkVal := parentRecs[i].String(fk)
-			if match, ok := byKey[fkVal]; ok {
-				itemVal := reflect.ValueOf(&items[i]).Elem()
-				itemVal.FieldByIndex(rel.Index).Set(match)
-			}
-		}
-
-	case relBelongsToMany:
-		pivot := rel.PivotTable
-		if pivot == "" {
-			names := []string{singularSnake(mq.table), singularSnake(targetTable)}
-			sort.Strings(names)
-			pivot = names[0] + "_" + names[1] + "s"
-		}
-		fk := rel.ForeignKey
-		if fk == "" {
-			fk = singularSnake(mq.table) + "_id"
-		}
-		relatedKey := rel.RelatedKey
-		if relatedKey == "" {
-			relatedKey = singularSnake(targetTable) + "_id"
-		}
-		if !tx.HasTable(pivot) || !tx.HasTable(targetTable) {
-			return nil
-		}
-		parentIDs := make(map[string]bool, len(parentRecs))
-		for _, pr := range parentRecs {
-			parentIDs[pr.String("id")] = true
-		}
-		pivotRecs, err := tx.Find(pivot, func(r Record) bool {
-			return parentIDs[r.String(fk)]
-		}, nil, 0)
-		if err != nil {
-			return err
-		}
-		targetIDs := make(map[string]bool)
-		parentToTargets := make(map[string][]string)
-		for _, pRec := range pivotRecs {
-			pID := pRec.String(fk)
-			tID := pRec.String(relatedKey)
-			if pID != "" && tID != "" {
-				targetIDs[tID] = true
-				parentToTargets[pID] = append(parentToTargets[pID], tID)
-			}
-		}
-		if len(targetIDs) == 0 {
-			return nil
-		}
-		relatedRecs, err := tx.Find(targetTable, func(r Record) bool {
-			return targetIDs[r.String("id")]
-		}, nil, 0)
-		if err != nil {
-			return err
-		}
-		byTargetID := make(map[string]reflect.Value, len(relatedRecs))
-		for _, rr := range relatedRecs {
-			val := recordToStructValue(rr, targetMeta)
-			if isPtr {
-				ptr := reflect.New(targetStructType)
-				ptr.Elem().Set(val)
-				byTargetID[rr.String("id")] = ptr
-			} else {
-				byTargetID[rr.String("id")] = val
-			}
-		}
-		for i := range items {
-			pID := parentRecs[i].String("id")
-			tIDs := parentToTargets[pID]
-			var matches []reflect.Value
-			for _, tID := range tIDs {
-				if mv, ok := byTargetID[tID]; ok {
-					matches = append(matches, mv)
-				}
-			}
-			itemVal := reflect.ValueOf(&items[i]).Elem()
-			fieldVal := itemVal.FieldByIndex(rel.Index)
-			if isSlice {
-				sliceVal := reflect.MakeSlice(rel.FieldType, len(matches), len(matches))
-				for j, m := range matches {
-					sliceVal.Index(j).Set(m)
-				}
-				fieldVal.Set(sliceVal)
-			}
-		}
-	}
-	return nil
 }
 
 func evaluateComparison(rawActual any, op string, rawExpected any) bool {

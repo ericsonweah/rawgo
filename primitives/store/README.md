@@ -1,23 +1,37 @@
-# `rawgo.local/primitives/store`
+# `rawgo.local/primitives/store` (`v0.2.0` — RawGo Eloquent v2.0)
 
-Standalone, zero-dependency durable ACID storage engine, generic Eloquent-style ORM (`rawgo-orm`), embedded SQL engine (`database/sql` driver `"rawgo"`), native PostgreSQL v3.0 wire-protocol driver (`"rawgo-postgres"`), and schema migration/seeding primitive for Go.
+Standalone, zero-dependency durable ACID storage engine, full Laravel Eloquent-inspired generic ORM (`rawgo-orm` v2.0), embedded SQL engine (`database/sql` driver `"rawgo"`), native PostgreSQL v3.0 wire-protocol driver (`"rawgo-postgres"`), and schema migration/seeding primitive for Go.
 
 ## Capabilities
 
-- **ACID Transactions (`WithTx`, `WithReadTx`)**: Copy-on-write transaction staging with automatic rollback on error or context cancellation.
+- **ACID Transactions (`WithTx`, `WithReadTx`)**: Copy-on-write transaction staging with automatic rollback on error or context cancellation, plus `AfterCommit` and `AfterRollback` transactional outbox hooks.
 - **Durability & Crash Recovery**: Checksummed Write-Ahead Log (`store.wal`) + atomic `fsync` snapshot checkpoints (`snapshot.json`). Incomplete trailing WAL frames from interrupted writes are safely ignored on recovery.
 - **Schema, Constraints & Secondary Indexes**: Required columns, default values, primary keys, unique secondary constraints, `Index: true` `O(1)` secondary indexes (`FindByIndex`), `DropTable`, and `AlterTableAddColumn`.
 - **Fluent Query Builder & Pagination (`Tx.Query`)**: Chainable `.WhereEq(col, val)` (automatically accelerated via secondary indexes when indexed), `.Where(fn)`, `.OrderBy(col, desc)`, `.Limit(n)`, `.All()`, `.Count()`, and `.Paginate(page, perPage)` (`PageResult`).
-- **Pillar 1 — `rawgo-orm` (`Model[T]`, `ModelTx[T]`, `AutoMigrate[T]`)**:
-  - Type-safe generic Eloquent/GORM-style struct models with `db:"..."` struct tags (`primary`, `unique`, `index`, `required`, `default=...`, `auto_now_add`, `auto_now`, `soft_delete`).
-  - Model lifecycle hooks (`BeforeCreate`, `AfterCreate`, `BeforeUpdate`, `AfterUpdate`, `BeforeSave`, `AfterSave`, `BeforeDelete`, `AfterDelete`).
-  - Automatic soft deletes (`Delete`, `WithTrashed`, `OnlyTrashed`, `Restore`, `ForceDelete`) and reusable query scopes (`Scopes(...)`).
-  - Zero-N+1 Eager-Loaded Relationships (`With("Profile", "Posts", "Author", "Tags")`) across `has_one`, `has_many`, `belongs_to`, and `many_to_many` (`pivot=...`) relations.
-- **Pillar 2A — Embedded SQL Engine & `database/sql` Driver (`"rawgo"`, `db.OpenSQL()`, `ExecSQL`, `QuerySQL`)**:
+- **RawGo Eloquent v2.0 (`Model[T]`, `ModelTx[T]`, `AutoMigrate[T]`, `Observe[T]`, `RegisterGlobalScope[T]`, `Pivot[T]`)**:
+  - **Pillar 1 — Dedicated Model Observers & 13-Stage Lifecycle Pipeline**:
+    - External observers via `store.Observe[T](db, obs)` implementing `Observer[T]` (embed `BaseObserver[T]` or use `FuncObserver[T]`) across all 13 Eloquent stages: `Retrieved`, `Creating`, `Created`, `Updating` (with `*DirtyChanges`), `Updated` (with `*DirtyChanges`), `Saving`, `Saved`, `Deleting`, `Deleted`, `Restoring`, `Restored`, `ForceDeleting`, and `ForceDeleted`.
+    - Inline struct hooks (`BeforeCreate`, `AfterCreate`, `BeforeUpdate`, `AfterUpdate`, `BeforeSave`, `AfterSave`, `BeforeDelete`, `AfterDelete`).
+    - Quiet execution (`WithoutEvents()`, `CreateQuietly`, `SaveQuietly`, `UpdateQuietly`, `DeleteQuietly`) suppressing hooks and observers.
+  - **Pillar 2 — Deep Nested Eager Loading, Polymorphic Relations, Through Relations, `WhereHas`, `WithCount` & Pivot Manipulation**:
+    - Arbitrary-depth dot-path eager loading (`With("Roles", "Posts.Comments.Author", "Posts.CoverImage")`) and constrained eager loading (`WithConstrained("Comments", func(qb *QueryBuilder))`) with zero N+1 queries.
+    - Polymorphic relationships (`morph_one`, `morph_many`, `morph_to`) and Through relationships (`has_many_through`, `has_one_through`).
+    - Relationship existence & count queries (`WhereHas`, `OrWhereHas`, `WhereDoesntHave`, and `WithCount` populating `db:"count_of=..."` fields).
+    - First-class `BelongsToMany` pivot manipulation via `store.Pivot[T](db, modelOrID, "Roles")` (`Attach`, `Detach`, `Sync`, `Toggle`, `UpdateExistingPivot`, `PivotRecords`) and automatic parent `updated_at` propagation via `db:"touches=..."`.
+  - **Pillar 3 — Rich Eloquent Query Builder, Global Scopes, Aggregates & Cursor Pagination**:
+    - `RegisterGlobalScope[T](db, name, scope)` and `WithoutGlobalScopes(names...)`.
+    - `OrWhere`, `WhereGroup`, `OrWhereGroup`, `WhereBetween`, `WhereNotBetween`, `WhereNull`, `WhereNotNull`, `WhereNotIn`, `WhereDate`, `Latest`, `Oldest`, `When`, `Unless`.
+    - `FindOrFail`, `FirstOrFail`, `FirstOrNew`, `FirstOrCreate`, `UpdateOrCreate`, `Increment`, `Decrement`, `Exists`, `DoesntExist`, `PluckStrings`, `Sum`, `Avg`, `Min`, `Max`, `Chunk`, and `CursorPaginate` (`CursorPageResult[T]`).
+  - **Pillar 4 — Attribute Casts, AES-256-GCM Encrypted Columns, Optimistic Locking & `$hidden`/`$appends` Serialization**:
+    - Declarative `db:"..."` casts: `cast=json`, `cast=encrypted` / `encrypted` (transparent AES-256-GCM encryption-at-rest via `db.SetEncryptionKey(key)`), `cast=lowercase`, `cast=uppercase`, and `cast=trim`.
+    - Optimistic concurrency control (`db:"version"`) returning `ErrOptimisticLock` on stale writes.
+    - Attribute dirty tracking (`DirtyChanges`: `IsDirty`, `IsClean`, `ChangedColumns`, `Original`, `Current`, `DiffMap`, `DiffModels[T]`).
+    - Safe serialization (`ToMap[T]`, `ToJSON[T]`, `SliceToMaps[T]`) omitting `db:"hidden"` columns and merging computed `AppendsProvider` (`Appends() map[string]any`) attributes.
+- **Embedded SQL Engine & `database/sql` Driver (`"rawgo"`, `db.OpenSQL()`, `ExecSQL`, `QuerySQL`)**:
   - Full zero-dependency SQL tokenizer, parser, and relational executor supporting `CREATE TABLE`, `ALTER TABLE ADD COLUMN`, `DROP TABLE`, `INSERT ... VALUES (...) RETURNING ...`, `UPDATE`, `DELETE`, `SELECT DISTINCT ... FROM ... INNER/LEFT JOIN ... WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT ... OFFSET ...`, aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`), positional parameters (`?` and `$1`), and `database/sql` transactions (`BeginTx`, `Commit`, `Rollback`).
-- **Pillar 2B — Native PostgreSQL v3.0 Wire-Protocol Driver (`"rawgo-postgres"`, `TestPGServer`)**:
+- **Native PostgreSQL v3.0 Wire-Protocol Driver (`"rawgo-postgres"`, `TestPGServer`)**:
   - Pure standard-library `database/sql` driver speaking the PostgreSQL v3.0 wire protocol (`196608`) over TCP/TLS with Cleartext, MD5, and **SCRAM-SHA-256** (`AuthenticationSASL` `10`/`11`/`12`, PBKDF2-HMAC-SHA256) authentication, plus an in-process `TestPGServer` protocol fixture backed by `store.DB`.
-- **Pillar 3 — Schema Blueprint DSL, Model Factories & Idempotent Seeders**:
+- **Schema Blueprint DSL, Model Factories & Idempotent Seeders**:
   - Fluent Laravel-style `db.Schema().Create(ctx, "table", func(t *store.Blueprint) { ... })`, `Table`, `DropIfExists`, `HasTable`.
   - Generic `store.NewFactory[T](db, fn).State(...).Count(n).Create(ctx)` and idempotent `store.NewSeederRunner(db).Register(...).Run(ctx)` tracked in `_database_seeders`.
 - **Database Evolution (`Migrator`)**: Ordered forward (`Up`) and reversible (`Down`) migrations running atomically with `_schema_migrations` ledger updates, SHA-256 checksum verification, idempotent repeat runs, and `DB.Compact(ctx)` online WAL checkpointing.

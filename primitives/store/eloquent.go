@@ -1,0 +1,2391 @@
+package store
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Int returns the integer value of field k, or 0 if absent or non-numeric.
+func (r Record) Int(k string) int {
+	v, ok := r[k]
+	if !ok || v == nil {
+		return 0
+	}
+	switch tv := v.(type) {
+	case int:
+		return tv
+	case int64:
+		return int(tv)
+	case float64:
+		return int(tv)
+	default:
+		n, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
+		return n
+	}
+}
+
+func cloneRecord(r Record) Record {
+	return r.Clone()
+}
+
+// ============================================================================
+// Pillar 1: Dedicated Model Observers, Dirty Tracking & Quiet Execution
+// ============================================================================
+
+// DirtyField captures the before and after values of a modified column.
+type DirtyField struct {
+	Old any `json:"old"`
+	New any `json:"new"`
+}
+
+// DirtyChanges tracks attribute modifications between two model states.
+type DirtyChanges struct {
+	original map[string]any
+	current  map[string]any
+	changed  map[string]DirtyField
+}
+
+// DiffModels computes the column-level DirtyChanges between oldModel and newModel.
+func DiffModels[T any](oldModel, newModel T) *DirtyChanges {
+	meta, err := inspectModelType(reflect.TypeOf(oldModel))
+	if err != nil || meta == nil {
+		return &DirtyChanges{
+			original: map[string]any{},
+			current:  map[string]any{},
+			changed:  map[string]DirtyField{},
+		}
+	}
+	oldRec := structToRecord(reflect.ValueOf(oldModel), meta)
+	newRec := structToRecord(reflect.ValueOf(newModel), meta)
+	changed := make(map[string]DirtyField)
+	for _, fm := range meta.Fields {
+		col := fm.Column
+		ov := oldRec[col]
+		nv := newRec[col]
+		if fmt.Sprint(ov) != fmt.Sprint(nv) {
+			changed[col] = DirtyField{Old: ov, New: nv}
+		}
+	}
+	return &DirtyChanges{
+		original: oldRec,
+		current:  newRec,
+		changed:  changed,
+	}
+}
+
+// IsDirty reports whether the model has any modified columns (or whether any of the specified columns changed).
+func (dc *DirtyChanges) IsDirty(columns ...string) bool {
+	if dc == nil || len(dc.changed) == 0 {
+		return false
+	}
+	if len(columns) == 0 {
+		return true
+	}
+	for _, c := range columns {
+		if _, ok := dc.changed[strings.TrimSpace(c)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// IsClean reports whether the model (or the specified columns) has no modifications.
+func (dc *DirtyChanges) IsClean(columns ...string) bool {
+	return !dc.IsDirty(columns...)
+}
+
+// ChangedColumns returns the sorted list of modified column names.
+func (dc *DirtyChanges) ChangedColumns() []string {
+	if dc == nil || len(dc.changed) == 0 {
+		return nil
+	}
+	cols := make([]string, 0, len(dc.changed))
+	for k := range dc.changed {
+		cols = append(cols, k)
+	}
+	sort.Strings(cols)
+	return cols
+}
+
+// Original returns the original value of column before mutation.
+func (dc *DirtyChanges) Original(column string) any {
+	if dc == nil {
+		return nil
+	}
+	return dc.original[column]
+}
+
+// Current returns the new value of column.
+func (dc *DirtyChanges) Current(column string) any {
+	if dc == nil {
+		return nil
+	}
+	return dc.current[column]
+}
+
+// DiffMap returns a copy of the changed columns map (column -> DirtyField{Old, New}).
+func (dc *DirtyChanges) DiffMap() map[string]DirtyField {
+	if dc == nil {
+		return nil
+	}
+	out := make(map[string]DirtyField, len(dc.changed))
+	for k, v := range dc.changed {
+		out[k] = v
+	}
+	return out
+}
+
+// Observer defines the full 13-event Laravel Eloquent lifecycle contract for model T.
+// Embed BaseObserver[T] to implement only the methods you need.
+type Observer[T any] interface {
+	Retrieved(ctx context.Context, model *T) error
+	Creating(ctx context.Context, model *T) error
+	Created(ctx context.Context, model *T) error
+	Updating(ctx context.Context, model *T, changes *DirtyChanges) error
+	Updated(ctx context.Context, model *T, changes *DirtyChanges) error
+	Saving(ctx context.Context, model *T) error
+	Saved(ctx context.Context, model *T) error
+	Deleting(ctx context.Context, model *T) error
+	Deleted(ctx context.Context, model *T) error
+	Restoring(ctx context.Context, model *T) error
+	Restored(ctx context.Context, model *T) error
+	ForceDeleting(ctx context.Context, model *T) error
+	ForceDeleted(ctx context.Context, model *T) error
+}
+
+// BaseObserver provides no-op default implementations for all 13 Observer[T] methods.
+type BaseObserver[T any] struct{}
+
+func (BaseObserver[T]) Retrieved(context.Context, *T) error                  { return nil }
+func (BaseObserver[T]) Creating(context.Context, *T) error                   { return nil }
+func (BaseObserver[T]) Created(context.Context, *T) error                    { return nil }
+func (BaseObserver[T]) Updating(context.Context, *T, *DirtyChanges) error    { return nil }
+func (BaseObserver[T]) Updated(context.Context, *T, *DirtyChanges) error     { return nil }
+func (BaseObserver[T]) Saving(context.Context, *T) error                     { return nil }
+func (BaseObserver[T]) Saved(context.Context, *T) error                      { return nil }
+func (BaseObserver[T]) Deleting(context.Context, *T) error                   { return nil }
+func (BaseObserver[T]) Deleted(context.Context, *T) error                    { return nil }
+func (BaseObserver[T]) Restoring(context.Context, *T) error                  { return nil }
+func (BaseObserver[T]) Restored(context.Context, *T) error                   { return nil }
+func (BaseObserver[T]) ForceDeleting(context.Context, *T) error              { return nil }
+func (BaseObserver[T]) ForceDeleted(context.Context, *T) error               { return nil }
+
+// FuncObserver allows registering inline callback functions as an Observer[T].
+type FuncObserver[T any] struct {
+	OnRetrieved     func(ctx context.Context, model *T) error
+	OnCreating      func(ctx context.Context, model *T) error
+	OnCreated       func(ctx context.Context, model *T) error
+	OnUpdating      func(ctx context.Context, model *T, changes *DirtyChanges) error
+	OnUpdated       func(ctx context.Context, model *T, changes *DirtyChanges) error
+	OnSaving        func(ctx context.Context, model *T) error
+	OnSaved         func(ctx context.Context, model *T) error
+	OnDeleting      func(ctx context.Context, model *T) error
+	OnDeleted       func(ctx context.Context, model *T) error
+	OnRestoring     func(ctx context.Context, model *T) error
+	OnRestored      func(ctx context.Context, model *T) error
+	OnForceDeleting func(ctx context.Context, model *T) error
+	OnForceDeleted  func(ctx context.Context, model *T) error
+}
+
+func (f FuncObserver[T]) Retrieved(ctx context.Context, m *T) error {
+	if f.OnRetrieved != nil {
+		return f.OnRetrieved(ctx, m)
+	}
+	return nil
+}
+func (f FuncObserver[T]) Creating(ctx context.Context, m *T) error {
+	if f.OnCreating != nil {
+		return f.OnCreating(ctx, m)
+	}
+	return nil
+}
+func (f FuncObserver[T]) Created(ctx context.Context, m *T) error {
+	if f.OnCreated != nil {
+		return f.OnCreated(ctx, m)
+	}
+	return nil
+}
+func (f FuncObserver[T]) Updating(ctx context.Context, m *T, c *DirtyChanges) error {
+	if f.OnUpdating != nil {
+		return f.OnUpdating(ctx, m, c)
+	}
+	return nil
+}
+func (f FuncObserver[T]) Updated(ctx context.Context, m *T, c *DirtyChanges) error {
+	if f.OnUpdated != nil {
+		return f.OnUpdated(ctx, m, c)
+	}
+	return nil
+}
+func (f FuncObserver[T]) Saving(ctx context.Context, m *T) error {
+	if f.OnSaving != nil {
+		return f.OnSaving(ctx, m)
+	}
+	return nil
+}
+func (f FuncObserver[T]) Saved(ctx context.Context, m *T) error {
+	if f.OnSaved != nil {
+		return f.OnSaved(ctx, m)
+	}
+	return nil
+}
+func (f FuncObserver[T]) Deleting(ctx context.Context, m *T) error {
+	if f.OnDeleting != nil {
+		return f.OnDeleting(ctx, m)
+	}
+	return nil
+}
+func (f FuncObserver[T]) Deleted(ctx context.Context, m *T) error {
+	if f.OnDeleted != nil {
+		return f.OnDeleted(ctx, m)
+	}
+	return nil
+}
+func (f FuncObserver[T]) Restoring(ctx context.Context, m *T) error {
+	if f.OnRestoring != nil {
+		return f.OnRestoring(ctx, m)
+	}
+	return nil
+}
+func (f FuncObserver[T]) Restored(ctx context.Context, m *T) error {
+	if f.OnRestored != nil {
+		return f.OnRestored(ctx, m)
+	}
+	return nil
+}
+func (f FuncObserver[T]) ForceDeleting(ctx context.Context, m *T) error {
+	if f.OnForceDeleting != nil {
+		return f.OnForceDeleting(ctx, m)
+	}
+	return nil
+}
+func (f FuncObserver[T]) ForceDeleted(ctx context.Context, m *T) error {
+	if f.OnForceDeleted != nil {
+		return f.OnForceDeleted(ctx, m)
+	}
+	return nil
+}
+
+// Observe registers an external Observer[T] on db for model T.
+func Observe[T any](db *DB, obs Observer[T]) {
+	if db == nil || obs == nil {
+		return
+	}
+	var zero T
+	meta, err := inspectModelType(reflect.TypeOf(zero))
+	if err != nil || meta == nil {
+		return
+	}
+	db.eloquentMu.Lock()
+	defer db.eloquentMu.Unlock()
+	if db.modelObservers == nil {
+		db.modelObservers = make(map[reflect.Type][]any)
+	}
+	db.modelObservers[meta.StructType] = append(db.modelObservers[meta.StructType], obs)
+}
+
+func (mq *ModelQuery[T]) getObservers() []Observer[T] {
+	db := mq.effectiveDB()
+	if db == nil || mq.meta == nil {
+		return nil
+	}
+	db.eloquentMu.RLock()
+	rawList := db.modelObservers[mq.meta.StructType]
+	db.eloquentMu.RUnlock()
+	if len(rawList) == 0 {
+		return nil
+	}
+	out := make([]Observer[T], 0, len(rawList))
+	for _, item := range rawList {
+		if obs, ok := item.(Observer[T]); ok {
+			out = append(out, obs)
+		}
+	}
+	return out
+}
+
+func (mq *ModelQuery[T]) emitLifecycleEvent(ctx context.Context, stage string, model *T, changes *DirtyChanges) {
+	db := mq.effectiveDB()
+	if db == nil || model == nil {
+		return
+	}
+	payload := map[string]any{
+		"table": mq.table,
+		"stage": stage,
+		"model": *model,
+	}
+	if changes != nil {
+		payload["dirty_columns"] = changes.ChangedColumns()
+	}
+	db.emitEvent(ctx, "eloquent."+mq.table+"."+stage, payload)
+}
+
+func (mq *ModelQuery[T]) fireObserverRetrieved(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Retrieved(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "retrieved", model, nil)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverCreating(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Creating(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "creating", model, nil)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverCreated(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Created(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "created", model, nil)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverUpdating(ctx context.Context, model *T, changes *DirtyChanges) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Updating(ctx, model, changes); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "updating", model, changes)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverUpdated(ctx context.Context, model *T, changes *DirtyChanges) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Updated(ctx, model, changes); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "updated", model, changes)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverSaving(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Saving(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "saving", model, nil)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverSaved(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Saved(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "saved", model, nil)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverDeleting(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Deleting(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "deleting", model, nil)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverDeleted(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Deleted(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "deleted", model, nil)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverRestoring(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Restoring(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "restoring", model, nil)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverRestored(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.Restored(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "restored", model, nil)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverForceDeleting(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.ForceDeleting(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "force_deleting", model, nil)
+	return nil
+}
+
+func (mq *ModelQuery[T]) fireObserverForceDeleted(ctx context.Context, model *T) error {
+	for _, obs := range mq.getObservers() {
+		if err := obs.ForceDeleted(ctx, model); err != nil {
+			return err
+		}
+	}
+	mq.emitLifecycleEvent(ctx, "force_deleted", model, nil)
+	return nil
+}
+
+// WithoutEvents disables model hooks and registered observers for all operations on this query.
+func (mq *ModelQuery[T]) WithoutEvents() *ModelQuery[T] {
+	mq.withoutEvents = true
+	return mq
+}
+
+// CreateQuietly inserts model without firing any hooks or observers.
+func (mq *ModelQuery[T]) CreateQuietly(ctx context.Context, model *T) error {
+	prev := mq.withoutEvents
+	mq.withoutEvents = true
+	defer func() { mq.withoutEvents = prev }()
+	return mq.Create(ctx, model)
+}
+
+// SaveQuietly inserts or updates model without firing any hooks or observers.
+func (mq *ModelQuery[T]) SaveQuietly(ctx context.Context, model *T) error {
+	prev := mq.withoutEvents
+	mq.withoutEvents = true
+	defer func() { mq.withoutEvents = prev }()
+	return mq.Save(ctx, model)
+}
+
+// UpdateQuietly updates a record by id without firing any hooks or observers.
+func (mq *ModelQuery[T]) UpdateQuietly(ctx context.Context, id string, patch map[string]any) (T, error) {
+	prev := mq.withoutEvents
+	mq.withoutEvents = true
+	defer func() { mq.withoutEvents = prev }()
+	return mq.Update(ctx, id, patch)
+}
+
+// DeleteQuietly deletes a record by id without firing any hooks or observers.
+func (mq *ModelQuery[T]) DeleteQuietly(ctx context.Context, id string) error {
+	prev := mq.withoutEvents
+	mq.withoutEvents = true
+	defer func() { mq.withoutEvents = prev }()
+	return mq.Delete(ctx, id)
+}
+
+// ============================================================================
+// Pillar 2: Deep Relationships, Polymorphic Relations, WhereHas, WithCount & Pivot
+// ============================================================================
+
+// WithConstrained registers an eager-loaded relationship with a custom query constraint.
+func (mq *ModelQuery[T]) WithConstrained(relation string, constraint func(qb *QueryBuilder)) *ModelQuery[T] {
+	clean := strings.TrimSpace(relation)
+	if clean == "" {
+		return mq
+	}
+	mq.preloads = append(mq.preloads, clean)
+	if constraint != nil {
+		if mq.preloadConstraints == nil {
+			mq.preloadConstraints = make(map[string]func(*QueryBuilder))
+		}
+		mq.preloadConstraints[clean] = constraint
+		mq.preloadConstraints[strings.ToLower(clean)] = constraint
+	}
+	return mq
+}
+
+// WithCount populates integer fields tagged with `db:"count_of=<Relation>"` without loading full related slices.
+func (mq *ModelQuery[T]) WithCount(relations ...string) *ModelQuery[T] {
+	for _, r := range relations {
+		for _, part := range strings.Split(r, ",") {
+			if clean := strings.TrimSpace(part); clean != "" {
+				mq.withCounts = append(mq.withCounts, clean)
+			}
+		}
+	}
+	return mq
+}
+
+// WhereHas filters parent models to those having at least one matching related record on relation.
+func (mq *ModelQuery[T]) WhereHas(relation string, constraint func(qb *QueryBuilder)) *ModelQuery[T] {
+	mq.txPredicates = append(mq.txPredicates, func(tx *Tx, parentRec Record) bool {
+		return mq.evaluateRelationExistence(tx, parentRec, relation, constraint) > 0
+	})
+	return mq
+}
+
+// OrWhereHas adds an OR filter matching parent models that have at least one matching related record.
+func (mq *ModelQuery[T]) OrWhereHas(relation string, constraint func(qb *QueryBuilder)) *ModelQuery[T] {
+	mq.orPredicates = append(mq.orPredicates, func(parentRec Record) bool {
+		db := mq.effectiveDB()
+		if db == nil {
+			return false
+		}
+		matched := false
+		_ = mq.runRead(context.Background(), func(tx *Tx) error {
+			matched = mq.evaluateRelationExistence(tx, parentRec, relation, constraint) > 0
+			return nil
+		})
+		return matched
+	})
+	return mq
+}
+
+// WhereDoesntHave filters parent models to those having zero matching related records on relation.
+func (mq *ModelQuery[T]) WhereDoesntHave(relation string, constraint func(qb *QueryBuilder)) *ModelQuery[T] {
+	mq.txPredicates = append(mq.txPredicates, func(tx *Tx, parentRec Record) bool {
+		return mq.evaluateRelationExistence(tx, parentRec, relation, constraint) == 0
+	})
+	return mq
+}
+
+func (mq *ModelQuery[T]) evaluateRelationExistence(tx *Tx, parentRec Record, relation string, constraint func(qb *QueryBuilder)) int {
+	if mq.meta == nil {
+		return 0
+	}
+	relField := lookupRelationField(mq.meta, relation)
+	if relField == nil {
+		return 0
+	}
+	recs, err := fetchRelatedRecordsForParent(tx, mq.meta, mq.table, parentRec, relField, constraint)
+	if err != nil {
+		return 0
+	}
+	return len(recs)
+}
+
+func lookupRelationField(meta *modelMeta, name string) *fieldMeta {
+	if meta == nil {
+		return nil
+	}
+	if rf, ok := meta.Relations[name]; ok {
+		return rf
+	}
+	if rf, ok := meta.Relations[strings.ToLower(name)]; ok {
+		return rf
+	}
+	return nil
+}
+
+func resolveRelationTargetMeta(rel *fieldMeta) (*modelMeta, reflect.Type, bool, bool, error) {
+	elemType := rel.FieldType
+	isSlice := elemType.Kind() == reflect.Slice
+	if isSlice {
+		elemType = elemType.Elem()
+	}
+	isPtr := elemType.Kind() == reflect.Pointer
+	targetStructType := elemType
+	for targetStructType.Kind() == reflect.Pointer {
+		targetStructType = targetStructType.Elem()
+	}
+	if targetStructType.Kind() != reflect.Struct {
+		return nil, targetStructType, isSlice, isPtr, nil
+	}
+	targetMeta, err := inspectModelType(targetStructType)
+	return targetMeta, targetStructType, isSlice, isPtr, err
+}
+
+func fetchRelatedRecordsForParent(tx *Tx, parentMeta *modelMeta, parentTable string, parentRec Record, rel *fieldMeta, constraint func(*QueryBuilder)) ([]Record, error) {
+	targetMeta, _, _, _, err := resolveRelationTargetMeta(rel)
+	if err != nil {
+		return nil, err
+	}
+	targetTable := rel.RelTargetTable
+	if targetTable == "" && targetMeta != nil {
+		targetTable = targetMeta.TableName
+	}
+
+	switch rel.RelKind {
+	case relHasMany, relHasOne:
+		if !tx.HasTable(targetTable) {
+			return nil, nil
+		}
+		fk := rel.ForeignKey
+		if fk == "" {
+			fk = singularSnake(parentTable) + "_id"
+		}
+		ownerKey := rel.OwnerKey
+		if ownerKey == "" {
+			ownerKey = "id"
+		}
+		ownerID := parentRec.String(ownerKey)
+		if ownerID == "" {
+			return nil, nil
+		}
+		qb := tx.Query(targetTable).WhereEq(fk, ownerID)
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		return qb.All()
+
+	case relBelongsTo:
+		if !tx.HasTable(targetTable) {
+			return nil, nil
+		}
+		fk := rel.ForeignKey
+		if fk == "" {
+			fk = toSnakeCase(rel.StructFieldName) + "_id"
+		}
+		ownerKey := rel.OwnerKey
+		if ownerKey == "" {
+			ownerKey = "id"
+		}
+		fkVal := parentRec.String(fk)
+		if fkVal == "" {
+			return nil, nil
+		}
+		qb := tx.Query(targetTable).WhereEq(ownerKey, fkVal)
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		return qb.All()
+
+	case relBelongsToMany:
+		pivot, fk, relatedKey := resolvePivotNames(parentTable, targetTable, rel)
+		if !tx.HasTable(pivot) || !tx.HasTable(targetTable) {
+			return nil, nil
+		}
+		pID := parentRec.String("id")
+		if pID == "" {
+			return nil, nil
+		}
+		pivots, err := tx.Query(pivot).WhereEq(fk, pID).All()
+		if err != nil || len(pivots) == 0 {
+			return nil, err
+		}
+		targetIDs := make(map[string]bool, len(pivots))
+		for _, pr := range pivots {
+			if tid := pr.String(relatedKey); tid != "" {
+				targetIDs[tid] = true
+			}
+		}
+		qb := tx.Query(targetTable).Where(func(r Record) bool {
+			return targetIDs[r.String("id")]
+		})
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		return qb.All()
+
+	case relMorphMany, relMorphOne:
+		if !tx.HasTable(targetTable) {
+			return nil, nil
+		}
+		morphPrefix := rel.MorphName
+		if morphPrefix == "" {
+			morphPrefix = singularSnake(targetTable) + "able"
+		}
+		typeCol := morphPrefix + "_type"
+		idCol := morphPrefix + "_id"
+		ownerID := parentRec.String("id")
+		if ownerID == "" {
+			return nil, nil
+		}
+		qb := tx.Query(targetTable).WhereEq(idCol, ownerID).Where(func(r Record) bool {
+			mt := r.String(typeCol)
+			return mt == parentTable || strings.EqualFold(mt, parentMeta.StructType.Name())
+		})
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		return qb.All()
+
+	case relHasManyThrough, relHasOneThrough:
+		throughTable := rel.ThroughTable
+		if throughTable == "" || !tx.HasTable(throughTable) || !tx.HasTable(targetTable) {
+			return nil, nil
+		}
+		firstKey := rel.ThroughForeignKey
+		if firstKey == "" {
+			firstKey = singularSnake(parentTable) + "_id"
+		}
+		secondKey := rel.SecondKey
+		if secondKey == "" {
+			secondKey = singularSnake(throughTable) + "_id"
+		}
+		ownerID := parentRec.String("id")
+		if ownerID == "" {
+			return nil, nil
+		}
+		midRecs, err := tx.Query(throughTable).WhereEq(firstKey, ownerID).All()
+		if err != nil || len(midRecs) == 0 {
+			return nil, err
+		}
+		midIDs := make(map[string]bool, len(midRecs))
+		for _, mr := range midRecs {
+			if mid := mr.String("id"); mid != "" {
+				midIDs[mid] = true
+			}
+		}
+		qb := tx.Query(targetTable).Where(func(r Record) bool {
+			return midIDs[r.String(secondKey)]
+		})
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		return qb.All()
+	}
+	return nil, nil
+}
+
+func applySoftDeleteFilter(qb *QueryBuilder, meta *modelMeta) {
+	if meta != nil && meta.SoftDeleteField != nil {
+		sdCol := meta.SoftDeleteField.Column
+		qb.Where(func(r Record) bool {
+			return strings.TrimSpace(r.String(sdCol)) == ""
+		})
+	}
+}
+
+func resolvePivotNames(parentTable, targetTable string, rel *fieldMeta) (pivot, fk, relatedKey string) {
+	pivot = rel.PivotTable
+	if pivot == "" {
+		names := []string{singularSnake(parentTable), singularSnake(targetTable)}
+		sort.Strings(names)
+		pivot = names[0] + "_" + names[1] + "s"
+	}
+	fk = rel.ForeignKey
+	if fk == "" {
+		fk = singularSnake(parentTable) + "_id"
+	}
+	relatedKey = rel.RelatedKey
+	if relatedKey == "" {
+		relatedKey = singularSnake(targetTable) + "_id"
+	}
+	return pivot, fk, relatedKey
+}
+
+func (mq *ModelQuery[T]) hydrateRelationsCountsAndObservers(ctx context.Context, items []T, recs []Record) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if len(mq.preloads) > 0 {
+		if err := mq.eagerLoadAll(ctx, items, recs); err != nil {
+			return err
+		}
+	}
+	if len(mq.withCounts) > 0 && mq.meta != nil {
+		if err := mq.runRead(ctx, func(tx *Tx) error {
+			for _, relName := range mq.withCounts {
+				relField := lookupRelationField(mq.meta, relName)
+				if relField == nil {
+					return fmt.Errorf("%w: unknown relation %q for WithCount on %s", ErrSchemaViolation, relName, mq.meta.StructType.Name())
+				}
+				countField := mq.meta.CountFields[relName]
+				if countField == nil {
+					countField = mq.meta.CountFields[strings.ToLower(relName)]
+				}
+				var constraint func(*QueryBuilder)
+				if mq.preloadConstraints != nil {
+					constraint = mq.preloadConstraints[relName]
+					if constraint == nil {
+						constraint = mq.preloadConstraints[strings.ToLower(relName)]
+					}
+				}
+				for i := range items {
+					relatedRecs, err := fetchRelatedRecordsForParent(tx, mq.meta, mq.table, recs[i], relField, constraint)
+					if err != nil {
+						return err
+					}
+					if countField != nil {
+						rv := reflect.ValueOf(&items[i]).Elem()
+						assignReflectedValue(rv.FieldByIndex(countField.Index), len(relatedRecs))
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if !mq.withoutEvents {
+		for i := range items {
+			if err := mq.fireObserverRetrieved(ctx, &items[i]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func eagerLoadPathReflect(
+	tx *Tx,
+	db *DB,
+	parentMeta *modelMeta,
+	parentTable string,
+	parentVals []reflect.Value,
+	parentRecs []Record,
+	relPath string,
+	constraints map[string]func(*QueryBuilder),
+) error {
+	if parentMeta == nil || len(parentVals) == 0 || relPath == "" {
+		return nil
+	}
+	parts := strings.SplitN(relPath, ".", 2)
+	head := strings.TrimSpace(parts[0])
+	tail := ""
+	if len(parts) > 1 {
+		tail = strings.TrimSpace(parts[1])
+	}
+
+	rel := lookupRelationField(parentMeta, head)
+	if rel == nil {
+		return fmt.Errorf("%w: unknown relation %q on model %s", ErrSchemaViolation, head, parentMeta.StructType.Name())
+	}
+
+	var constraint func(*QueryBuilder)
+	if constraints != nil {
+		constraint = constraints[relPath]
+		if constraint == nil {
+			constraint = constraints[head]
+		}
+		if constraint == nil {
+			constraint = constraints[strings.ToLower(head)]
+		}
+	}
+
+	targetMeta, targetStructType, isSlice, isPtr, err := resolveRelationTargetMeta(rel)
+	if err != nil {
+		return err
+	}
+	targetTable := rel.RelTargetTable
+	if targetTable == "" && targetMeta != nil {
+		targetTable = targetMeta.TableName
+	}
+
+	var childVals []reflect.Value
+	var childRecs []Record
+
+	switch rel.RelKind {
+	case relHasMany, relHasOne:
+		fk := rel.ForeignKey
+		if fk == "" {
+			fk = singularSnake(parentTable) + "_id"
+		}
+		ownerKey := rel.OwnerKey
+		if ownerKey == "" {
+			ownerKey = "id"
+		}
+		ownerIDs := make(map[string]bool, len(parentRecs))
+		for _, pr := range parentRecs {
+			if id := pr.String(ownerKey); id != "" {
+				ownerIDs[id] = true
+			}
+		}
+		if len(ownerIDs) == 0 || !tx.HasTable(targetTable) {
+			return nil
+		}
+		qb := tx.Query(targetTable).Where(func(r Record) bool {
+			return ownerIDs[r.String(fk)]
+		})
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		relatedRecs, err := qb.All()
+		if err != nil {
+			return err
+		}
+		byOwner := make(map[string][]Record)
+		for _, rr := range relatedRecs {
+			byOwner[rr.String(fk)] = append(byOwner[rr.String(fk)], rr)
+		}
+		for i, pv := range parentVals {
+			ownerID := parentRecs[i].String(ownerKey)
+			matches := byOwner[ownerID]
+			fieldVal := pv.FieldByIndex(rel.Index)
+			assignHydratedRelationSliceOrItem(fieldVal, matches, targetMeta, targetStructType, isSlice, isPtr, db, &childVals, &childRecs)
+		}
+
+	case relBelongsTo:
+		fk := rel.ForeignKey
+		if fk == "" {
+			fk = toSnakeCase(rel.StructFieldName) + "_id"
+		}
+		ownerKey := rel.OwnerKey
+		if ownerKey == "" {
+			ownerKey = "id"
+		}
+		fkValues := make(map[string]bool, len(parentRecs))
+		for _, pr := range parentRecs {
+			if v := pr.String(fk); v != "" {
+				fkValues[v] = true
+			}
+		}
+		if len(fkValues) == 0 || !tx.HasTable(targetTable) {
+			return nil
+		}
+		qb := tx.Query(targetTable).Where(func(r Record) bool {
+			return fkValues[r.String(ownerKey)]
+		})
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		relatedRecs, err := qb.All()
+		if err != nil {
+			return err
+		}
+		byKey := make(map[string]Record, len(relatedRecs))
+		for _, rr := range relatedRecs {
+			byKey[rr.String(ownerKey)] = rr
+		}
+		for i, pv := range parentVals {
+			fkVal := parentRecs[i].String(fk)
+			if matchRec, ok := byKey[fkVal]; ok {
+				fieldVal := pv.FieldByIndex(rel.Index)
+				assignHydratedRelationSliceOrItem(fieldVal, []Record{matchRec}, targetMeta, targetStructType, isSlice, isPtr, db, &childVals, &childRecs)
+			}
+		}
+
+	case relBelongsToMany:
+		pivot, fk, relatedKey := resolvePivotNames(parentTable, targetTable, rel)
+		if !tx.HasTable(pivot) || !tx.HasTable(targetTable) {
+			return nil
+		}
+		parentIDs := make(map[string]bool, len(parentRecs))
+		for _, pr := range parentRecs {
+			parentIDs[pr.String("id")] = true
+		}
+		pivotRecs, err := tx.Find(pivot, func(r Record) bool {
+			return parentIDs[r.String(fk)]
+		}, nil, 0)
+		if err != nil {
+			return err
+		}
+		targetIDs := make(map[string]bool)
+		parentToTargets := make(map[string][]string)
+		for _, pRec := range pivotRecs {
+			pID := pRec.String(fk)
+			tID := pRec.String(relatedKey)
+			if pID != "" && tID != "" {
+				targetIDs[tID] = true
+				parentToTargets[pID] = append(parentToTargets[pID], tID)
+			}
+		}
+		if len(targetIDs) == 0 {
+			return nil
+		}
+		qb := tx.Query(targetTable).Where(func(r Record) bool {
+			return targetIDs[r.String("id")]
+		})
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		relatedRecs, err := qb.All()
+		if err != nil {
+			return err
+		}
+		byTargetID := make(map[string]Record, len(relatedRecs))
+		for _, rr := range relatedRecs {
+			byTargetID[rr.String("id")] = rr
+		}
+		for i, pv := range parentVals {
+			pID := parentRecs[i].String("id")
+			var matches []Record
+			for _, tID := range parentToTargets[pID] {
+				if mr, ok := byTargetID[tID]; ok {
+					matches = append(matches, mr)
+				}
+			}
+			fieldVal := pv.FieldByIndex(rel.Index)
+			assignHydratedRelationSliceOrItem(fieldVal, matches, targetMeta, targetStructType, isSlice, isPtr, db, &childVals, &childRecs)
+		}
+
+	case relMorphMany, relMorphOne:
+		if !tx.HasTable(targetTable) {
+			return nil
+		}
+		morphPrefix := rel.MorphName
+		if morphPrefix == "" {
+			morphPrefix = singularSnake(targetTable) + "able"
+		}
+		typeCol := morphPrefix + "_type"
+		idCol := morphPrefix + "_id"
+		ownerIDs := make(map[string]bool, len(parentRecs))
+		for _, pr := range parentRecs {
+			if id := pr.String("id"); id != "" {
+				ownerIDs[id] = true
+			}
+		}
+		if len(ownerIDs) == 0 {
+			return nil
+		}
+		qb := tx.Query(targetTable).Where(func(r Record) bool {
+			mt := r.String(typeCol)
+			return ownerIDs[r.String(idCol)] && (mt == parentTable || strings.EqualFold(mt, parentMeta.StructType.Name()))
+		})
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		relatedRecs, err := qb.All()
+		if err != nil {
+			return err
+		}
+		byOwner := make(map[string][]Record)
+		for _, rr := range relatedRecs {
+			byOwner[rr.String(idCol)] = append(byOwner[rr.String(idCol)], rr)
+		}
+		for i, pv := range parentVals {
+			ownerID := parentRecs[i].String("id")
+			matches := byOwner[ownerID]
+			fieldVal := pv.FieldByIndex(rel.Index)
+			assignHydratedRelationSliceOrItem(fieldVal, matches, targetMeta, targetStructType, isSlice, isPtr, db, &childVals, &childRecs)
+		}
+
+	case relMorphTo:
+		morphPrefix := rel.MorphName
+		if morphPrefix == "" {
+			morphPrefix = toSnakeCase(rel.StructFieldName)
+		}
+		typeCol := morphPrefix + "_type"
+		idCol := morphPrefix + "_id"
+		for i, pv := range parentVals {
+			mType := strings.TrimSpace(parentRecs[i].String(typeCol))
+			mID := strings.TrimSpace(parentRecs[i].String(idCol))
+			if mType == "" || mID == "" {
+				continue
+			}
+			resolvedTable := pluralizeSnake(mType)
+			if tx.HasTable(mType) {
+				resolvedTable = mType
+			}
+			if !tx.HasTable(resolvedTable) {
+				continue
+			}
+			rec, gerr := tx.Get(resolvedTable, mID)
+			if gerr != nil {
+				continue
+			}
+			fieldVal := pv.FieldByIndex(rel.Index)
+			if targetMeta != nil {
+				assignHydratedRelationSliceOrItem(fieldVal, []Record{rec}, targetMeta, targetStructType, false, isPtr, db, &childVals, &childRecs)
+			} else if fieldVal.CanSet() {
+				fieldVal.Set(reflect.ValueOf(rec))
+			}
+		}
+
+	case relHasManyThrough, relHasOneThrough:
+		throughTable := rel.ThroughTable
+		if throughTable == "" || !tx.HasTable(throughTable) || !tx.HasTable(targetTable) {
+			return nil
+		}
+		firstKey := rel.ThroughForeignKey
+		if firstKey == "" {
+			firstKey = singularSnake(parentTable) + "_id"
+		}
+		secondKey := rel.SecondKey
+		if secondKey == "" {
+			secondKey = singularSnake(throughTable) + "_id"
+		}
+		ownerIDs := make(map[string]bool, len(parentRecs))
+		for _, pr := range parentRecs {
+			if id := pr.String("id"); id != "" {
+				ownerIDs[id] = true
+			}
+		}
+		midRecs, err := tx.Query(throughTable).Where(func(r Record) bool {
+			return ownerIDs[r.String(firstKey)]
+		}).All()
+		if err != nil || len(midRecs) == 0 {
+			return err
+		}
+		midToParent := make(map[string]string, len(midRecs))
+		midIDs := make(map[string]bool, len(midRecs))
+		for _, mr := range midRecs {
+			midID := mr.String("id")
+			pID := mr.String(firstKey)
+			if midID != "" && pID != "" {
+				midIDs[midID] = true
+				midToParent[midID] = pID
+			}
+		}
+		qb := tx.Query(targetTable).Where(func(r Record) bool {
+			return midIDs[r.String(secondKey)]
+		})
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		farRecs, err := qb.All()
+		if err != nil {
+			return err
+		}
+		byParent := make(map[string][]Record)
+		for _, fr := range farRecs {
+			pID := midToParent[fr.String(secondKey)]
+			if pID != "" {
+				byParent[pID] = append(byParent[pID], fr)
+			}
+		}
+		for i, pv := range parentVals {
+			pID := parentRecs[i].String("id")
+			matches := byParent[pID]
+			fieldVal := pv.FieldByIndex(rel.Index)
+			assignHydratedRelationSliceOrItem(fieldVal, matches, targetMeta, targetStructType, isSlice, isPtr, db, &childVals, &childRecs)
+		}
+	}
+
+	if tail != "" && targetMeta != nil && len(childVals) > 0 {
+		return eagerLoadPathReflect(tx, db, targetMeta, targetTable, childVals, childRecs, tail, constraints)
+	}
+	return nil
+}
+
+func assignHydratedRelationSliceOrItem(
+	fieldVal reflect.Value,
+	matches []Record,
+	targetMeta *modelMeta,
+	targetStructType reflect.Type,
+	isSlice bool,
+	isPtr bool,
+	db *DB,
+	childVals *[]reflect.Value,
+	childRecs *[]Record,
+) {
+	if targetMeta == nil {
+		return
+	}
+	if isSlice {
+		if fieldVal.Len() == len(matches) && len(matches) > 0 {
+			for j, mr := range matches {
+				elem := fieldVal.Index(j)
+				if isPtr {
+					*childVals = append(*childVals, elem.Elem())
+				} else {
+					*childVals = append(*childVals, elem)
+				}
+				*childRecs = append(*childRecs, mr)
+			}
+			return
+		}
+		sliceVal := reflect.MakeSlice(fieldVal.Type(), len(matches), len(matches))
+		for j, mr := range matches {
+			structVal := recordToStructValueWithDB(mr, targetMeta, db)
+			if isPtr {
+				ptr := reflect.New(targetStructType)
+				ptr.Elem().Set(structVal)
+				sliceVal.Index(j).Set(ptr)
+				*childVals = append(*childVals, ptr.Elem())
+			} else {
+				sliceVal.Index(j).Set(structVal)
+				*childVals = append(*childVals, sliceVal.Index(j))
+			}
+			*childRecs = append(*childRecs, mr)
+		}
+		fieldVal.Set(sliceVal)
+		return
+	}
+	if len(matches) > 0 {
+		if isPtr && !fieldVal.IsNil() {
+			*childVals = append(*childVals, fieldVal.Elem())
+			*childRecs = append(*childRecs, matches[0])
+			return
+		}
+		structVal := recordToStructValueWithDB(matches[0], targetMeta, db)
+		if isPtr {
+			ptr := reflect.New(targetStructType)
+			ptr.Elem().Set(structVal)
+			fieldVal.Set(ptr)
+			*childVals = append(*childVals, ptr.Elem())
+		} else {
+			fieldVal.Set(structVal)
+			*childVals = append(*childVals, fieldVal)
+		}
+		*childRecs = append(*childRecs, matches[0])
+	}
+}
+
+func (mq *ModelQuery[T]) touchParentTimestamps(tx *Tx, childRec Record, now time.Time) error {
+	if mq.meta == nil || len(mq.meta.Touches) == 0 {
+		return nil
+	}
+	ts := now.UTC().Format(time.RFC3339Nano)
+	for _, touchTarget := range mq.meta.Touches {
+		rel := lookupRelationField(mq.meta, touchTarget)
+		var targetTable, fk string
+		if rel != nil && rel.RelKind == relBelongsTo {
+			targetMeta, _, _, _, _ := resolveRelationTargetMeta(rel)
+			targetTable = rel.RelTargetTable
+			if targetTable == "" && targetMeta != nil {
+				targetTable = targetMeta.TableName
+			}
+			fk = rel.ForeignKey
+			if fk == "" {
+				fk = toSnakeCase(rel.StructFieldName) + "_id"
+			}
+		} else {
+			targetTable = pluralizeSnake(touchTarget)
+			if tx.HasTable(touchTarget) {
+				targetTable = touchTarget
+			}
+			fk = singularSnake(targetTable) + "_id"
+		}
+		parentID := childRec.String(fk)
+		if parentID == "" || !tx.HasTable(targetTable) {
+			continue
+		}
+		_, _ = tx.Update(targetTable, parentID, map[string]any{"updated_at": ts})
+	}
+	return nil
+}
+
+// PivotQuery provides Laravel-style BelongsToMany pivot table manipulation (Attach, Detach, Sync, Toggle).
+type PivotQuery[T any] struct {
+	db         *DB
+	meta       *modelMeta
+	parentID   string
+	pivotTable string
+	foreignKey string
+	relatedKey string
+}
+
+// Pivot returns a PivotQuery[T] for managing a BelongsToMany relationship on parentModelOrID.
+func Pivot[T any](db *DB, parentModelOrID any, relation string) *PivotQuery[T] {
+	var zero T
+	meta, _ := inspectModelType(reflect.TypeOf(zero))
+	parentTable := "records"
+	if meta != nil {
+		parentTable = meta.TableName
+	}
+
+	parentID := extractModelID(parentModelOrID, meta)
+	rel := lookupRelationField(meta, relation)
+	var pivotTable, fk, relatedKey string
+	if rel != nil {
+		targetMeta, _, _, _, _ := resolveRelationTargetMeta(rel)
+		targetTable := rel.RelTargetTable
+		if targetTable == "" && targetMeta != nil {
+			targetTable = targetMeta.TableName
+		}
+		pivotTable, fk, relatedKey = resolvePivotNames(parentTable, targetTable, rel)
+	} else {
+		targetTable := pluralizeSnake(relation)
+		names := []string{singularSnake(parentTable), singularSnake(targetTable)}
+		sort.Strings(names)
+		pivotTable = names[0] + "_" + names[1] + "s"
+		fk = singularSnake(parentTable) + "_id"
+		relatedKey = singularSnake(targetTable) + "_id"
+	}
+
+	return &PivotQuery[T]{
+		db:         db,
+		meta:       meta,
+		parentID:   parentID,
+		pivotTable: pivotTable,
+		foreignKey: fk,
+		relatedKey: relatedKey,
+	}
+}
+
+func extractModelID(modelOrID any, meta *modelMeta) string {
+	if modelOrID == nil {
+		return ""
+	}
+	if s, ok := modelOrID.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	rv := reflect.ValueOf(modelOrID)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return ""
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() == reflect.Struct {
+		if meta != nil && meta.PrimaryField != nil {
+			return strings.TrimSpace(fmt.Sprint(rv.FieldByIndex(meta.PrimaryField.Index).Interface()))
+		}
+		if f := rv.FieldByName("ID"); f.IsValid() {
+			return strings.TrimSpace(fmt.Sprint(f.Interface()))
+		}
+	}
+	return strings.TrimSpace(fmt.Sprint(modelOrID))
+}
+
+func (pq *PivotQuery[T]) ensurePivotTable(tx *Tx, extra map[string]any) error {
+	if !tx.HasTable(pq.pivotTable) {
+		cols := []ColumnDef{
+			{Name: pq.foreignKey, Required: true, Index: true},
+			{Name: pq.relatedKey, Required: true, Index: true},
+			{Name: "created_at"},
+			{Name: "updated_at"},
+		}
+		for k := range extra {
+			if k != "id" && k != pq.foreignKey && k != pq.relatedKey && k != "created_at" && k != "updated_at" {
+				cols = append(cols, ColumnDef{Name: k})
+			}
+		}
+		return tx.CreateTable(TableSchema{Name: pq.pivotTable, Columns: cols})
+	}
+	for k := range extra {
+		if k != "id" {
+			_ = tx.AlterTableAddColumn(pq.pivotTable, ColumnDef{Name: k})
+		}
+	}
+	return nil
+}
+
+// Attach inserts pivot rows linking parentID to relatedIDs (with optional extra pivot attributes).
+func (pq *PivotQuery[T]) Attach(ctx context.Context, relatedIDs []string, extra ...map[string]any) error {
+	var extraAttrs map[string]any
+	if len(extra) > 0 {
+		extraAttrs = extra[0]
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	return pq.db.WithTx(ctx, func(tx *Tx) error {
+		if err := pq.ensurePivotTable(tx, extraAttrs); err != nil {
+			return err
+		}
+		existing, err := tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID).All()
+		if err != nil {
+			return err
+		}
+		byRel := make(map[string]Record, len(existing))
+		for _, r := range existing {
+			byRel[r.String(pq.relatedKey)] = r
+		}
+		for _, rid := range relatedIDs {
+			rid = strings.TrimSpace(rid)
+			if rid == "" {
+				continue
+			}
+			if cur, exists := byRel[rid]; exists {
+				if len(extraAttrs) > 0 {
+					patch := make(map[string]any, len(extraAttrs)+1)
+					for k, v := range extraAttrs {
+						patch[k] = v
+					}
+					patch["updated_at"] = now
+					if _, err := tx.Update(pq.pivotTable, cur.String("id"), patch); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			rec := Record{
+				"id":           newModelID("piv"),
+				pq.foreignKey:  pq.parentID,
+				pq.relatedKey:  rid,
+				"created_at":   now,
+				"updated_at":   now,
+			}
+			for k, v := range extraAttrs {
+				rec[k] = v
+			}
+			if _, err := tx.Insert(pq.pivotTable, rec); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Detach removes pivot links for relatedIDs (or all links for parentID if relatedIDs is empty).
+func (pq *PivotQuery[T]) Detach(ctx context.Context, relatedIDs ...string) (int, error) {
+	targetSet := make(map[string]bool, len(relatedIDs))
+	for _, id := range relatedIDs {
+		if clean := strings.TrimSpace(id); clean != "" {
+			targetSet[clean] = true
+		}
+	}
+	removed := 0
+	err := pq.db.WithTx(ctx, func(tx *Tx) error {
+		if !tx.HasTable(pq.pivotTable) {
+			return nil
+		}
+		rows, err := tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID).All()
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if len(targetSet) == 0 || targetSet[r.String(pq.relatedKey)] {
+				if err := tx.Delete(pq.pivotTable, r.String("id")); err != nil {
+					return err
+				}
+				removed++
+			}
+		}
+		return nil
+	})
+	return removed, err
+}
+
+// SyncResult summarizes the changes applied by a BelongsToMany Sync or Toggle operation.
+type SyncResult struct {
+	Attached []string `json:"attached"`
+	Detached []string `json:"detached"`
+	Updated  []string `json:"updated"`
+}
+
+// Sync ensures only the specified relatedIDs remain attached to parentID, returning attached/detached IDs.
+func (pq *PivotQuery[T]) Sync(ctx context.Context, relatedIDs []string, extra ...map[string]any) (SyncResult, error) {
+	var extraAttrs map[string]any
+	if len(extra) > 0 {
+		extraAttrs = extra[0]
+	}
+	desired := make(map[string]bool, len(relatedIDs))
+	var orderedDesired []string
+	for _, id := range relatedIDs {
+		clean := strings.TrimSpace(id)
+		if clean != "" && !desired[clean] {
+			desired[clean] = true
+			orderedDesired = append(orderedDesired, clean)
+		}
+	}
+
+	var res SyncResult
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	err := pq.db.WithTx(ctx, func(tx *Tx) error {
+		if err := pq.ensurePivotTable(tx, extraAttrs); err != nil {
+			return err
+		}
+		existing, err := tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID).All()
+		if err != nil {
+			return err
+		}
+		currentMap := make(map[string]Record, len(existing))
+		for _, r := range existing {
+			relID := r.String(pq.relatedKey)
+			currentMap[relID] = r
+			if !desired[relID] {
+				if err := tx.Delete(pq.pivotTable, r.String("id")); err != nil {
+					return err
+				}
+				res.Detached = append(res.Detached, relID)
+			}
+		}
+		for _, relID := range orderedDesired {
+			if curRec, ok := currentMap[relID]; ok {
+				if len(extraAttrs) > 0 {
+					patch := make(map[string]any, len(extraAttrs)+1)
+					for k, v := range extraAttrs {
+						patch[k] = v
+					}
+					patch["updated_at"] = now
+					if _, err := tx.Update(pq.pivotTable, curRec.String("id"), patch); err != nil {
+						return err
+					}
+					res.Updated = append(res.Updated, relID)
+				}
+				continue
+			}
+			rec := Record{
+				"id":          newModelID("piv"),
+				pq.foreignKey: pq.parentID,
+				pq.relatedKey: relID,
+				"created_at":  now,
+				"updated_at":  now,
+			}
+			for k, v := range extraAttrs {
+				rec[k] = v
+			}
+			if _, err := tx.Insert(pq.pivotTable, rec); err != nil {
+				return err
+			}
+			res.Attached = append(res.Attached, relID)
+		}
+		return nil
+	})
+	return res, err
+}
+
+// Toggle attaches any relatedIDs not currently attached and detaches any that are already attached.
+func (pq *PivotQuery[T]) Toggle(ctx context.Context, relatedIDs []string, extra ...map[string]any) (SyncResult, error) {
+	var extraAttrs map[string]any
+	if len(extra) > 0 {
+		extraAttrs = extra[0]
+	}
+	var res SyncResult
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	err := pq.db.WithTx(ctx, func(tx *Tx) error {
+		if err := pq.ensurePivotTable(tx, extraAttrs); err != nil {
+			return err
+		}
+		existing, err := tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID).All()
+		if err != nil {
+			return err
+		}
+		currentMap := make(map[string]Record, len(existing))
+		for _, r := range existing {
+			currentMap[r.String(pq.relatedKey)] = r
+		}
+		for _, relID := range relatedIDs {
+			relID = strings.TrimSpace(relID)
+			if relID == "" {
+				continue
+			}
+			if curRec, exists := currentMap[relID]; exists {
+				if err := tx.Delete(pq.pivotTable, curRec.String("id")); err != nil {
+					return err
+				}
+				res.Detached = append(res.Detached, relID)
+			} else {
+				rec := Record{
+					"id":          newModelID("piv"),
+					pq.foreignKey: pq.parentID,
+					pq.relatedKey: relID,
+					"created_at":  now,
+					"updated_at":  now,
+				}
+				for k, v := range extraAttrs {
+					rec[k] = v
+				}
+				if _, err := tx.Insert(pq.pivotTable, rec); err != nil {
+					return err
+				}
+				res.Attached = append(res.Attached, relID)
+			}
+		}
+		return nil
+	})
+	return res, err
+}
+
+// UpdateExistingPivot updates extra columns on an existing pivot row between parentID and relatedID.
+func (pq *PivotQuery[T]) UpdateExistingPivot(ctx context.Context, relatedID string, attrs map[string]any) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	return pq.db.WithTx(ctx, func(tx *Tx) error {
+		if err := pq.ensurePivotTable(tx, attrs); err != nil {
+			return err
+		}
+		rows, err := tx.Query(pq.pivotTable).
+			WhereEq(pq.foreignKey, pq.parentID).
+			WhereEq(pq.relatedKey, strings.TrimSpace(relatedID)).
+			All()
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return ErrNotFound
+		}
+		patch := make(map[string]any, len(attrs)+1)
+		for k, v := range attrs {
+			patch[k] = v
+		}
+		patch["updated_at"] = now
+		_, err = tx.Update(pq.pivotTable, rows[0].String("id"), patch)
+		return err
+	})
+}
+
+// PivotRecords returns all raw pivot table rows for parentID.
+func (pq *PivotQuery[T]) PivotRecords(ctx context.Context) ([]Record, error) {
+	var out []Record
+	err := pq.db.WithReadTx(ctx, func(tx *Tx) error {
+		if !tx.HasTable(pq.pivotTable) {
+			return nil
+		}
+		var qerr error
+		out, qerr = tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID).All()
+		return qerr
+	})
+	return out, err
+}
+
+// ============================================================================
+// Pillar 3: Full Eloquent Query Builder, Global Scopes, Aggregates & Cursor Pagination
+// ============================================================================
+
+// RegisterGlobalScope registers a named ModelScope[T] that is automatically applied to all queries for model T.
+func RegisterGlobalScope[T any](db *DB, name string, scope ModelScope[T]) {
+	if db == nil || scope == nil {
+		return
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = "default"
+	}
+	var zero T
+	meta, err := inspectModelType(reflect.TypeOf(zero))
+	if err != nil || meta == nil {
+		return
+	}
+	db.eloquentMu.Lock()
+	defer db.eloquentMu.Unlock()
+	if db.globalScopes == nil {
+		db.globalScopes = make(map[reflect.Type]map[string]any)
+		db.globalScopeOrder = make(map[reflect.Type][]string)
+	}
+	if db.globalScopes[meta.StructType] == nil {
+		db.globalScopes[meta.StructType] = make(map[string]any)
+	}
+	if _, exists := db.globalScopes[meta.StructType][cleanName]; !exists {
+		db.globalScopeOrder[meta.StructType] = append(db.globalScopeOrder[meta.StructType], cleanName)
+	}
+	db.globalScopes[meta.StructType][cleanName] = scope
+}
+
+// WithoutGlobalScopes disables all registered global scopes (or the specific named scopes) on this query.
+func (mq *ModelQuery[T]) WithoutGlobalScopes(names ...string) *ModelQuery[T] {
+	if len(names) == 0 {
+		mq.withoutGlobalScopes = true
+		return mq
+	}
+	if mq.excludedScopes == nil {
+		mq.excludedScopes = make(map[string]bool, len(names))
+	}
+	for _, n := range names {
+		if clean := strings.TrimSpace(n); clean != "" {
+			mq.excludedScopes[clean] = true
+		}
+	}
+	return mq
+}
+
+func (mq *ModelQuery[T]) applyRegisteredGlobalScopes() {
+	if mq.appliedGlobalScopes || mq.withoutGlobalScopes || mq.meta == nil {
+		return
+	}
+	mq.appliedGlobalScopes = true
+	db := mq.effectiveDB()
+	if db == nil {
+		return
+	}
+	db.eloquentMu.RLock()
+	order := append([]string(nil), db.globalScopeOrder[mq.meta.StructType]...)
+	scopeMap := db.globalScopes[mq.meta.StructType]
+	var toApply []ModelScope[T]
+	for _, name := range order {
+		if mq.excludedScopes != nil && mq.excludedScopes[name] {
+			continue
+		}
+		if raw, ok := scopeMap[name]; ok {
+			if fn, ok := raw.(ModelScope[T]); ok {
+				toApply = append(toApply, fn)
+			}
+		}
+	}
+	db.eloquentMu.RUnlock()
+
+	for _, fn := range toApply {
+		fn(mq)
+	}
+}
+
+// OrWhere adds a disjunctive (OR) comparison filter to the query.
+func (mq *ModelQuery[T]) OrWhere(column, operator string, value any) *ModelQuery[T] {
+	op := strings.ToUpper(strings.TrimSpace(operator))
+	mq.orPredicates = append(mq.orPredicates, func(r Record) bool {
+		return evaluateComparison(r[column], op, value)
+	})
+	return mq
+}
+
+// WhereGroup adds a nested parenthesized AND group of conditions to the query.
+func (mq *ModelQuery[T]) WhereGroup(fn func(q *ModelQuery[T])) *ModelQuery[T] {
+	if fn == nil {
+		return mq
+	}
+	sub := &ModelQuery[T]{meta: mq.meta, table: mq.table, db: mq.db, tx: mq.tx}
+	fn(sub)
+	mq.txPredicates = append(mq.txPredicates, func(tx *Tx, r Record) bool {
+		if sub.recordMatchesBase(tx, r) {
+			return true
+		}
+		for _, orPred := range sub.orPredicates {
+			if orPred(r) {
+				return true
+			}
+		}
+		return false
+	})
+	return mq
+}
+
+// OrWhereGroup adds a nested parenthesized OR group of conditions to the query.
+func (mq *ModelQuery[T]) OrWhereGroup(fn func(q *ModelQuery[T])) *ModelQuery[T] {
+	if fn == nil {
+		return mq
+	}
+	sub := &ModelQuery[T]{meta: mq.meta, table: mq.table, db: mq.db, tx: mq.tx}
+	fn(sub)
+	mq.orPredicates = append(mq.orPredicates, func(r Record) bool {
+		for _, eq := range sub.eqFilters {
+			if r.String(eq.column) != eq.value {
+				return false
+			}
+		}
+		for _, pred := range sub.predicates {
+			if !pred(r) {
+				return false
+			}
+		}
+		return true
+	})
+	return mq
+}
+
+// WhereBetween filters records where column is inclusively between minVal and maxVal.
+func (mq *ModelQuery[T]) WhereBetween(column string, minVal, maxVal any) *ModelQuery[T] {
+	mq.predicates = append(mq.predicates, func(r Record) bool {
+		return evaluateComparison(r[column], ">=", minVal) && evaluateComparison(r[column], "<=", maxVal)
+	})
+	return mq
+}
+
+// WhereNotBetween filters records where column is outside [minVal, maxVal].
+func (mq *ModelQuery[T]) WhereNotBetween(column string, minVal, maxVal any) *ModelQuery[T] {
+	mq.predicates = append(mq.predicates, func(r Record) bool {
+		return evaluateComparison(r[column], "<", minVal) || evaluateComparison(r[column], ">", maxVal)
+	})
+	return mq
+}
+
+// WhereNull filters records where column is nil or empty.
+func (mq *ModelQuery[T]) WhereNull(column string) *ModelQuery[T] {
+	return mq.Where(column, "IS NULL", nil)
+}
+
+// WhereNotNull filters records where column is non-nil and non-empty.
+func (mq *ModelQuery[T]) WhereNotNull(column string) *ModelQuery[T] {
+	return mq.Where(column, "IS NOT NULL", nil)
+}
+
+// WhereNotIn filters records where column's value is not in values.
+func (mq *ModelQuery[T]) WhereNotIn(column string, values ...any) *ModelQuery[T] {
+	set := make(map[string]bool, len(values))
+	for _, v := range values {
+		set[fmt.Sprint(v)] = true
+	}
+	mq.predicates = append(mq.predicates, func(r Record) bool {
+		return !set[r.String(column)]
+	})
+	return mq
+}
+
+// WhereDate filters records where the YYYY-MM-DD date prefix of column equals yyyyMMDD.
+func (mq *ModelQuery[T]) WhereDate(column, yyyyMMDD string) *ModelQuery[T] {
+	want := strings.TrimSpace(yyyyMMDD)
+	mq.predicates = append(mq.predicates, func(r Record) bool {
+		val := strings.TrimSpace(r.String(column))
+		return len(val) >= 10 && val[:10] == want
+	})
+	return mq
+}
+
+// Latest orders results descending by column (defaulting to "created_at").
+func (mq *ModelQuery[T]) Latest(column ...string) *ModelQuery[T] {
+	col := "created_at"
+	if len(column) > 0 && strings.TrimSpace(column[0]) != "" {
+		col = strings.TrimSpace(column[0])
+	}
+	return mq.OrderBy(col, true)
+}
+
+// Oldest orders results ascending by column (defaulting to "created_at").
+func (mq *ModelQuery[T]) Oldest(column ...string) *ModelQuery[T] {
+	col := "created_at"
+	if len(column) > 0 && strings.TrimSpace(column[0]) != "" {
+		col = strings.TrimSpace(column[0])
+	}
+	return mq.OrderBy(col, false)
+}
+
+// When conditionally applies fn to the query only when condition is true.
+func (mq *ModelQuery[T]) When(condition bool, fn func(q *ModelQuery[T]) *ModelQuery[T]) *ModelQuery[T] {
+	if condition && fn != nil {
+		return fn(mq)
+	}
+	return mq
+}
+
+// Unless conditionally applies fn to the query only when condition is false.
+func (mq *ModelQuery[T]) Unless(condition bool, fn func(q *ModelQuery[T]) *ModelQuery[T]) *ModelQuery[T] {
+	if !condition && fn != nil {
+		return fn(mq)
+	}
+	return mq
+}
+
+// FindOrFail retrieves a model by primary key id or returns a descriptive ErrNotFound error.
+func (mq *ModelQuery[T]) FindOrFail(ctx context.Context, id string) (T, error) {
+	item, err := mq.Find(ctx, id)
+	if err != nil {
+		var zero T
+		return zero, fmt.Errorf("%w: model %s [%s] not found", err, mq.table, id)
+	}
+	return item, nil
+}
+
+// FirstOrFail returns the first matching model or a descriptive ErrNotFound error.
+func (mq *ModelQuery[T]) FirstOrFail(ctx context.Context) (T, error) {
+	item, err := mq.First(ctx)
+	if err != nil {
+		var zero T
+		return zero, fmt.Errorf("%w: no matching %s record found", err, mq.table)
+	}
+	return item, nil
+}
+
+// FirstOrNew finds the first model matching searchAttrs or returns an unpersisted model merged with defaults.
+func (mq *ModelQuery[T]) FirstOrNew(ctx context.Context, searchAttrs map[string]any, defaults ...map[string]any) (T, bool, error) {
+	q := Model[T](mq.effectiveDB()).Table(mq.table)
+	q.tx = mq.tx
+	for k, v := range searchAttrs {
+		q.WhereEq(k, v)
+	}
+	existing, err := q.First(ctx)
+	if err == nil {
+		return existing, false, nil
+	}
+	merged := make(Record, len(searchAttrs))
+	for k, v := range searchAttrs {
+		merged[k] = v
+	}
+	if len(defaults) > 0 {
+		for k, v := range defaults[0] {
+			merged[k] = v
+		}
+	}
+	inst := recordToStructValueWithDB(merged, mq.meta, mq.effectiveDB()).Interface().(T)
+	return inst, true, nil
+}
+
+// FirstOrCreate finds the first model matching searchAttrs or creates and persists a new one with defaults.
+func (mq *ModelQuery[T]) FirstOrCreate(ctx context.Context, searchAttrs map[string]any, defaults ...map[string]any) (T, bool, error) {
+	inst, created, err := mq.FirstOrNew(ctx, searchAttrs, defaults...)
+	if err != nil || !created {
+		return inst, false, err
+	}
+	if err := mq.Create(ctx, &inst); err != nil {
+		var zero T
+		return zero, false, err
+	}
+	return inst, true, nil
+}
+
+// UpdateOrCreate finds a model matching searchAttrs and updates it with values, or creates a new model if none exists.
+func (mq *ModelQuery[T]) UpdateOrCreate(ctx context.Context, searchAttrs map[string]any, values map[string]any) (T, bool, error) {
+	q := Model[T](mq.effectiveDB()).Table(mq.table)
+	q.tx = mq.tx
+	for k, v := range searchAttrs {
+		q.WhereEq(k, v)
+	}
+	existing, err := q.First(ctx)
+	if err == nil {
+		id := extractModelID(existing, mq.meta)
+		updated, uerr := mq.Update(ctx, id, values)
+		return updated, false, uerr
+	}
+	merged := make(Record, len(searchAttrs)+len(values))
+	for k, v := range searchAttrs {
+		merged[k] = v
+	}
+	for k, v := range values {
+		merged[k] = v
+	}
+	inst := recordToStructValueWithDB(merged, mq.meta, mq.effectiveDB()).Interface().(T)
+	if err := mq.Create(ctx, &inst); err != nil {
+		var zero T
+		return zero, false, err
+	}
+	return inst, true, nil
+}
+
+// Increment atomically adds delta (default 1) to column on the record identified by id.
+func (mq *ModelQuery[T]) Increment(ctx context.Context, id, column string, delta ...int) (T, error) {
+	step := 1
+	if len(delta) > 0 {
+		step = delta[0]
+	}
+	var curVal int
+	if err := mq.runRead(ctx, func(tx *Tx) error {
+		r, err := tx.Get(mq.table, id)
+		if err != nil {
+			return err
+		}
+		curVal = r.Int(column)
+		return nil
+	}); err != nil {
+		var zero T
+		return zero, err
+	}
+	return mq.Update(ctx, id, map[string]any{column: curVal + step})
+}
+
+// Decrement atomically subtracts delta (default 1) from column on the record identified by id.
+func (mq *ModelQuery[T]) Decrement(ctx context.Context, id, column string, delta ...int) (T, error) {
+	step := 1
+	if len(delta) > 0 {
+		step = delta[0]
+	}
+	return mq.Increment(ctx, id, column, -step)
+}
+
+// Exists reports whether at least one record matches the query.
+func (mq *ModelQuery[T]) Exists(ctx context.Context) (bool, error) {
+	c, err := mq.Count(ctx)
+	return c > 0, err
+}
+
+// DoesntExist reports whether zero records match the query.
+func (mq *ModelQuery[T]) DoesntExist(ctx context.Context) (bool, error) {
+	c, err := mq.Count(ctx)
+	return c == 0, err
+}
+
+// Sum computes the numeric sum of column across all matching records.
+func (mq *ModelQuery[T]) Sum(ctx context.Context, column string) (float64, error) {
+	var sum float64
+	err := mq.runRead(ctx, func(tx *Tx) error {
+		recs, err := mq.matchingRecords(tx)
+		if err != nil {
+			return err
+		}
+		for _, r := range recs {
+			if f, err := strconv.ParseFloat(strings.TrimSpace(r.String(column)), 64); err == nil {
+				sum += f
+			}
+		}
+		return nil
+	})
+	return sum, err
+}
+
+// Avg computes the arithmetic mean of column across all matching records.
+func (mq *ModelQuery[T]) Avg(ctx context.Context, column string) (float64, error) {
+	var sum float64
+	var count int
+	err := mq.runRead(ctx, func(tx *Tx) error {
+		recs, err := mq.matchingRecords(tx)
+		if err != nil {
+			return err
+		}
+		for _, r := range recs {
+			if f, err := strconv.ParseFloat(strings.TrimSpace(r.String(column)), 64); err == nil {
+				sum += f
+				count++
+			}
+		}
+		return nil
+	})
+	if err != nil || count == 0 {
+		return 0, err
+	}
+	return sum / float64(count), nil
+}
+
+// Min returns the minimum numeric value of column across all matching records.
+func (mq *ModelQuery[T]) Min(ctx context.Context, column string) (float64, error) {
+	minVal := math.Inf(1)
+	found := false
+	err := mq.runRead(ctx, func(tx *Tx) error {
+		recs, err := mq.matchingRecords(tx)
+		if err != nil {
+			return err
+		}
+		for _, r := range recs {
+			if f, err := strconv.ParseFloat(strings.TrimSpace(r.String(column)), 64); err == nil {
+				if !found || f < minVal {
+					minVal = f
+					found = true
+				}
+			}
+		}
+		return nil
+	})
+	if !found {
+		return 0, err
+	}
+	return minVal, err
+}
+
+// Max returns the maximum numeric value of column across all matching records.
+func (mq *ModelQuery[T]) Max(ctx context.Context, column string) (float64, error) {
+	maxVal := math.Inf(-1)
+	found := false
+	err := mq.runRead(ctx, func(tx *Tx) error {
+		recs, err := mq.matchingRecords(tx)
+		if err != nil {
+			return err
+		}
+		for _, r := range recs {
+			if f, err := strconv.ParseFloat(strings.TrimSpace(r.String(column)), 64); err == nil {
+				if !found || f > maxVal {
+					maxVal = f
+					found = true
+				}
+			}
+		}
+		return nil
+	})
+	if !found {
+		return 0, err
+	}
+	return maxVal, err
+}
+
+// PluckStrings extracts a slice of string values for column from all matching records.
+func (mq *ModelQuery[T]) PluckStrings(ctx context.Context, column string) ([]string, error) {
+	var out []string
+	err := mq.runRead(ctx, func(tx *Tx) error {
+		recs, err := mq.matchingRecords(tx)
+		if err != nil {
+			return err
+		}
+		out = make([]string, 0, len(recs))
+		for _, r := range recs {
+			out = append(out, r.String(column))
+		}
+		return nil
+	})
+	return out, err
+}
+
+// Chunk processes matching models in batches of size, stopping early if fn returns an error.
+func (mq *ModelQuery[T]) Chunk(ctx context.Context, size int, fn func(batch []T, page int) error) error {
+	if size <= 0 {
+		size = 100
+	}
+	items, err := mq.Get(ctx)
+	if err != nil {
+		return err
+	}
+	page := 1
+	for start := 0; start < len(items); start += size {
+		end := start + size
+		if end > len(items) {
+			end = len(items)
+		}
+		if err := fn(items[start:end], page); err != nil {
+			return err
+		}
+		page++
+	}
+	return nil
+}
+
+// CursorPageResult holds a cursor-paginated slice of models T and the next opaque cursor token.
+type CursorPageResult[T any] struct {
+	Items      []T    `json:"items"`
+	PerPage    int    `json:"per_page"`
+	NextCursor string `json:"next_cursor"`
+	HasMore    bool   `json:"has_more"`
+}
+
+// CursorPaginate returns a deterministic keyset/cursor page of models T.
+func (mq *ModelQuery[T]) CursorPaginate(ctx context.Context, afterCursor string, perPage int) (CursorPageResult[T], error) {
+	if perPage <= 0 {
+		perPage = 20
+	}
+	if mq.orderCol == "" {
+		mq.orderCol = "id"
+	}
+	allItems, err := mq.Get(ctx)
+	if err != nil {
+		return CursorPageResult[T]{}, err
+	}
+	startIdx := 0
+	if cleanCur := strings.TrimSpace(afterCursor); cleanCur != "" {
+		decodedBytes, err := base64.RawURLEncoding.DecodeString(cleanCur)
+		cursorID := cleanCur
+		if err == nil && len(decodedBytes) > 0 {
+			cursorID = string(decodedBytes)
+		}
+		for i, item := range allItems {
+			if extractModelID(item, mq.meta) == cursorID {
+				startIdx = i + 1
+				break
+			}
+		}
+	}
+	if startIdx > len(allItems) {
+		startIdx = len(allItems)
+	}
+	rem := allItems[startIdx:]
+	hasMore := len(rem) > perPage
+	if hasMore {
+		rem = rem[:perPage]
+	}
+	nextCursor := ""
+	if hasMore && len(rem) > 0 {
+		lastID := extractModelID(rem[len(rem)-1], mq.meta)
+		nextCursor = base64.RawURLEncoding.EncodeToString([]byte(lastID))
+	}
+	return CursorPageResult[T]{
+		Items:      rem,
+		PerPage:    perPage,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
+	}, nil
+}
+
+// ============================================================================
+// Pillar 4: Attribute Casts (JSON, AES-256-GCM Encrypted), $hidden & $appends
+// ============================================================================
+
+const encryptedValuePrefix = "enc:v1:"
+
+func deriveStoreAESKey(rawKey []byte) []byte {
+	if len(rawKey) == 0 {
+		sum := sha256.Sum256([]byte("rawgo-store-default-dev-key-v2"))
+		return sum[:]
+	}
+	if len(rawKey) == 32 {
+		return rawKey
+	}
+	sum := sha256.Sum256(rawKey)
+	return sum[:]
+}
+
+func encryptColumnString(plaintext string, db *DB) string {
+	if plaintext == "" || strings.HasPrefix(plaintext, encryptedValuePrefix) {
+		return plaintext
+	}
+	var rawKey []byte
+	if db != nil {
+		rawKey = db.getEncryptionKey()
+	}
+	key := deriveStoreAESKey(rawKey)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return plaintext
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return plaintext
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return plaintext
+	}
+	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
+	return encryptedValuePrefix + base64.RawStdEncoding.EncodeToString(sealed)
+}
+
+func decryptColumnString(ciphertext string, db *DB) string {
+	if !strings.HasPrefix(ciphertext, encryptedValuePrefix) {
+		return ciphertext
+	}
+	rawB64 := strings.TrimPrefix(ciphertext, encryptedValuePrefix)
+	data, err := base64.RawStdEncoding.DecodeString(rawB64)
+	if err != nil {
+		return ciphertext
+	}
+	var rawKey []byte
+	if db != nil {
+		rawKey = db.getEncryptionKey()
+	}
+	key := deriveStoreAESKey(rawKey)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return ciphertext
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil || len(data) < gcm.NonceSize() {
+		return ciphertext
+	}
+	nonce := data[:gcm.NonceSize()]
+	plain, err := gcm.Open(nil, nonce, data[gcm.NonceSize():], nil)
+	if err != nil {
+		return ciphertext
+	}
+	return string(plain)
+}
+
+func encodeCastValue(actual reflect.Value, fm *fieldMeta, db *DB) any {
+	switch fm.Cast {
+	case "json":
+		b, err := json.Marshal(actual.Interface())
+		if err != nil {
+			return "{}"
+		}
+		return string(b)
+	case "encrypted":
+		return encryptColumnString(fmt.Sprint(actual.Interface()), db)
+	case "lowercase":
+		return strings.ToLower(fmt.Sprint(actual.Interface()))
+	case "uppercase":
+		return strings.ToUpper(fmt.Sprint(actual.Interface()))
+	case "trim":
+		return strings.TrimSpace(fmt.Sprint(actual.Interface()))
+	default:
+		return actual.Interface()
+	}
+}
+
+func encodeRawCastValue(raw any, fm *fieldMeta, db *DB) any {
+	if raw == nil {
+		return nil
+	}
+	switch fm.Cast {
+	case "json":
+		if s, ok := raw.(string); ok && (strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[")) {
+			return s
+		}
+		b, err := json.Marshal(raw)
+		if err != nil {
+			return "{}"
+		}
+		return string(b)
+	case "encrypted":
+		return encryptColumnString(fmt.Sprint(raw), db)
+	case "lowercase":
+		return strings.ToLower(fmt.Sprint(raw))
+	case "uppercase":
+		return strings.ToUpper(fmt.Sprint(raw))
+	case "trim":
+		return strings.TrimSpace(fmt.Sprint(raw))
+	default:
+		return raw
+	}
+}
+
+func decodeCastValue(target reflect.Value, raw any, fm *fieldMeta, db *DB) {
+	if !target.CanSet() || raw == nil {
+		return
+	}
+	switch fm.Cast {
+	case "json":
+		switch tv := raw.(type) {
+		case string:
+			if strings.TrimSpace(tv) == "" {
+				return
+			}
+			ptr := reflect.New(target.Type())
+			if err := json.Unmarshal([]byte(tv), ptr.Interface()); err == nil {
+				target.Set(ptr.Elem())
+			}
+		default:
+			b, err := json.Marshal(raw)
+			if err == nil {
+				ptr := reflect.New(target.Type())
+				if json.Unmarshal(b, ptr.Interface()) == nil {
+					target.Set(ptr.Elem())
+				}
+			}
+		}
+	case "encrypted":
+		decrypted := decryptColumnString(fmt.Sprint(raw), db)
+		assignReflectedValue(target, decrypted)
+	case "lowercase":
+		assignReflectedValue(target, strings.ToLower(fmt.Sprint(raw)))
+	case "uppercase":
+		assignReflectedValue(target, strings.ToUpper(fmt.Sprint(raw)))
+	case "trim":
+		assignReflectedValue(target, strings.TrimSpace(fmt.Sprint(raw)))
+	default:
+		assignReflectedValue(target, raw)
+	}
+}
+
+// AppendsProvider can be implemented by models to append computed virtual attributes during ToMap/ToJSON serialization.
+type AppendsProvider interface {
+	Appends() map[string]any
+}
+
+// ToMap serializes model into a map[string]any, omitting any fields tagged with `db:"hidden"` and merging Appends().
+func ToMap[T any](model T) map[string]any {
+	meta, err := inspectModelType(reflect.TypeOf(model))
+	if err != nil || meta == nil {
+		return map[string]any{}
+	}
+	rv := reflect.ValueOf(model)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return map[string]any{}
+		}
+		rv = rv.Elem()
+	}
+	out := make(map[string]any, len(meta.Fields)+len(meta.CountFields))
+	for _, fm := range meta.Fields {
+		if fm.Hidden {
+			continue
+		}
+		fv := rv.FieldByIndex(fm.Index)
+		if fv.Kind() == reflect.Pointer && fv.IsNil() {
+			out[fm.Column] = nil
+			continue
+		}
+		actual := fv
+		for actual.Kind() == reflect.Pointer {
+			actual = actual.Elem()
+		}
+		if t, ok := actual.Interface().(time.Time); ok {
+			if t.IsZero() {
+				out[fm.Column] = ""
+			} else {
+				out[fm.Column] = t.UTC().Format(time.RFC3339Nano)
+			}
+			continue
+		}
+		out[fm.Column] = actual.Interface()
+	}
+	for _, cf := range meta.CountFields {
+		if cf.Hidden {
+			continue
+		}
+		fv := rv.FieldByIndex(cf.Index)
+		out[cf.Column] = fv.Interface()
+	}
+	if ap, ok := any(model).(AppendsProvider); ok {
+		for k, v := range ap.Appends() {
+			out[k] = v
+		}
+	} else if rv.CanAddr() {
+		if ap, ok := rv.Addr().Interface().(AppendsProvider); ok {
+			for k, v := range ap.Appends() {
+				out[k] = v
+			}
+		}
+	} else {
+		ptr := reflect.New(rv.Type())
+		ptr.Elem().Set(rv)
+		if ap, ok := ptr.Interface().(AppendsProvider); ok {
+			for k, v := range ap.Appends() {
+				out[k] = v
+			}
+		}
+	}
+	return out
+}
+
+// SliceToMaps serializes a slice of models into []map[string]any respecting `db:"hidden"` and Appends().
+func SliceToMaps[T any](models []T) []map[string]any {
+	out := make([]map[string]any, len(models))
+	for i, m := range models {
+		out[i] = ToMap(m)
+	}
+	return out
+}
+
+// ToJSON serializes model to JSON bytes while omitting `db:"hidden"` fields and including Appends() attributes.
+func ToJSON[T any](model T) ([]byte, error) {
+	return json.Marshal(ToMap(model))
+}

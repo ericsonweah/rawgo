@@ -726,6 +726,9 @@ func New(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	if storeAESKey, derr := security.DeriveKey(secretBytes, "rawgo-mvc-store-column-aes256", 32); derr == nil {
+		db.SetEncryptionKey(storeAESKey)
+	}
 	health.Register("store", db.Ping)
 
 	// Standalone rawgo-rawmongo primitive (rawgo.local/primitives/rawmongo) composed via its public API.

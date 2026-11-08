@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -37,6 +38,8 @@ var (
 	ErrMigrationIncompatible = errors.New("store: incompatible migration state or checksum mismatch")
 	// ErrClosed indicates the database has been closed.
 	ErrClosed = errors.New("store: database is closed")
+	// ErrOptimisticLock indicates an optimistic concurrency control version mismatch during Save or Update.
+	ErrOptimisticLock = errors.New("store: optimistic lock version mismatch")
 )
 
 // Record represents a row/document stored in a table. Every record has a string "id" primary key.
@@ -209,15 +212,49 @@ type ObserverFunc func(ctx context.Context, eventName string, meta map[string]an
 
 // DB is a durable, transactional storage engine backed by a snapshot file and write-ahead log.
 type DB struct {
-	mu         sync.RWMutex
-	dir        string
-	closed     bool
-	lastTxID   uint64
-	tables     map[string]*tableData
-	walFile    *os.File
-	faultHook  func(stage string) error
-	observerMu sync.RWMutex
-	observer   ObserverFunc
+	mu               sync.RWMutex
+	dir              string
+	closed           bool
+	lastTxID         uint64
+	tables           map[string]*tableData
+	walFile          *os.File
+	faultHook        func(stage string) error
+	observerMu       sync.RWMutex
+	observer         ObserverFunc
+	eloquentMu       sync.RWMutex
+	modelObservers   map[reflect.Type][]any
+	globalScopes     map[reflect.Type]map[string]any
+	globalScopeOrder map[reflect.Type][]string
+	encryptionKey    []byte
+}
+
+// SetEncryptionKey configures the key used by Eloquent `db:"cast=encrypted"` columns
+// for transparent AES-256-GCM encryption at rest. Any non-empty key is normalized to
+// 32 bytes via SHA-256 if its length is not already 32 bytes.
+func (db *DB) SetEncryptionKey(key []byte) {
+	db.eloquentMu.Lock()
+	defer db.eloquentMu.Unlock()
+	if len(key) == 0 {
+		db.encryptionKey = nil
+		return
+	}
+	if len(key) == 32 {
+		cp := make([]byte, 32)
+		copy(cp, key)
+		db.encryptionKey = cp
+		return
+	}
+	sum := sha256.Sum256(key)
+	db.encryptionKey = sum[:]
+}
+
+func (db *DB) getEncryptionKey() []byte {
+	if db == nil {
+		return nil
+	}
+	db.eloquentMu.RLock()
+	defer db.eloquentMu.RUnlock()
+	return db.encryptionKey
 }
 
 // SetObserver installs an optional observer hook invoked after transactions, record mutations,

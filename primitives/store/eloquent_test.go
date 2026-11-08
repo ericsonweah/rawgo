@@ -1,0 +1,673 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+// ============================================================================
+// Test Models for Eloquent v2.0 Verification
+// ============================================================================
+
+type eloquentAuthor struct {
+	ID           string            `db:"id,primary"`
+	Name         string            `db:"name,required,cast=trim"`
+	Email        string            `db:"email,required,unique,cast=lowercase"`
+	RoleCode     string            `db:"role_code,cast=uppercase"`
+	PasswordHash string            `db:"password_hash,hidden"`
+	APIToken     string            `db:"api_token,encrypted,hidden"`
+	Preferences  map[string]string `db:"preferences,cast=json"`
+	LoginCount   int               `db:"login_count,default=0"`
+	Version      int               `db:"version,version"`
+	TenantID     string            `db:"tenant_id,index"`
+	CreatedAt    time.Time         `db:"created_at,auto_now_add"`
+	UpdatedAt    time.Time         `db:"updated_at,auto_now"`
+	DeletedAt    string            `db:"deleted_at,soft_delete"`
+
+	Posts      []eloquentPost `db:"has_many=eloquent_posts,foreign_key=author_id"`
+	Roles      []eloquentRole `db:"many_to_many=eloquent_author_roles,foreign_key=author_id,related_key=role_id"`
+	PostsCount int            `db:"count_of=Posts" json:"posts_count"`
+	RolesCount int            `db:"count_of=Roles" json:"roles_count"`
+}
+
+func (a eloquentAuthor) TableName() string { return "eloquent_authors" }
+
+func (a eloquentAuthor) Appends() map[string]any {
+	return map[string]any{
+		"display_badge": a.Name + " <" + a.Email + ">",
+	}
+}
+
+type eloquentRole struct {
+	ID   string `db:"id,primary"`
+	Name string `db:"name,required,unique"`
+}
+
+func (eloquentRole) TableName() string { return "eloquent_roles" }
+
+type eloquentPost struct {
+	ID            string            `db:"id,primary"`
+	AuthorID      string            `db:"author_id,required,index"`
+	Title         string            `db:"title,required"`
+	Status        string            `db:"status,default=draft"`
+	Views         int               `db:"views,default=0"`
+	Rating        float64           `db:"rating,default=0"`
+	PublishedDate string            `db:"published_date"`
+	CreatedAt     time.Time         `db:"created_at,auto_now_add"`
+	UpdatedAt     time.Time         `db:"updated_at,auto_now"`
+	Author        *eloquentAuthor   `db:"belongs_to=eloquent_authors,foreign_key=author_id,touches=Author"`
+	Comments      []eloquentComment `db:"morph_many=eloquent_comments,morph=commentable"`
+	CoverImage    *eloquentImage    `db:"morph_one=eloquent_images,morph=imageable"`
+	CommentsCount int               `db:"count_of=Comments"`
+}
+
+func (eloquentPost) TableName() string { return "eloquent_posts" }
+
+type eloquentVideo struct {
+	ID         string            `db:"id,primary"`
+	Title      string            `db:"title,required"`
+	Comments   []eloquentComment `db:"morph_many=eloquent_comments,morph=commentable"`
+	CoverImage *eloquentImage    `db:"morph_one=eloquent_images,morph=imageable"`
+}
+
+func (eloquentVideo) TableName() string { return "eloquent_videos" }
+
+type eloquentComment struct {
+	ID              string          `db:"id,primary"`
+	AuthorID        string          `db:"author_id,index"`
+	CommentableType string          `db:"commentable_type,index"`
+	CommentableID   string          `db:"commentable_id,index"`
+	Body            string          `db:"body,required"`
+	Approved        bool            `db:"approved,default=true"`
+	Author          *eloquentAuthor `db:"belongs_to=eloquent_authors,foreign_key=author_id"`
+	Commentable     Record          `db:"morph_to=commentable"`
+}
+
+func (eloquentComment) TableName() string { return "eloquent_comments" }
+
+type eloquentImage struct {
+	ID            string `db:"id,primary"`
+	ImageableType string `db:"imageable_type,index"`
+	ImageableID   string `db:"imageable_id,index"`
+	URL           string `db:"url,required"`
+}
+
+func (eloquentImage) TableName() string { return "eloquent_images" }
+
+type eloquentProject struct {
+	ID               string               `db:"id,primary"`
+	Name             string               `db:"name,required"`
+	Deployments      []eloquentDeployment `db:"has_many_through=eloquent_deployments,through=eloquent_environments,through_fk=project_id,second_key=environment_id"`
+	LatestDeployment *eloquentDeployment  `db:"has_one_through=eloquent_deployments,through=eloquent_environments,through_fk=project_id,second_key=environment_id"`
+	DeploymentsCount int                  `db:"count_of=Deployments"`
+}
+
+func (eloquentProject) TableName() string { return "eloquent_projects" }
+
+type eloquentEnvironment struct {
+	ID        string `db:"id,primary"`
+	ProjectID string `db:"project_id,required,index"`
+	Name      string `db:"name,required"`
+}
+
+func (eloquentEnvironment) TableName() string { return "eloquent_environments" }
+
+type eloquentDeployment struct {
+	ID            string `db:"id,primary"`
+	EnvironmentID string `db:"environment_id,required,index"`
+	CommitHash    string `db:"commit_hash,required"`
+}
+
+func (eloquentDeployment) TableName() string { return "eloquent_deployments" }
+
+type auditObserver struct {
+	BaseObserver[eloquentAuthor]
+	events       []string
+	lastDirty    []string
+	oldEmail     string
+	newEmail     string
+	rejectTitle  string
+}
+
+func (o *auditObserver) Retrieved(_ context.Context, _ *eloquentAuthor) error {
+	o.events = append(o.events, "retrieved")
+	return nil
+}
+func (o *auditObserver) Creating(_ context.Context, m *eloquentAuthor) error {
+	o.events = append(o.events, "creating")
+	if m.Name == o.rejectTitle && o.rejectTitle != "" {
+		return errors.New("observer rejected author creation")
+	}
+	return nil
+}
+func (o *auditObserver) Created(_ context.Context, _ *eloquentAuthor) error {
+	o.events = append(o.events, "created")
+	return nil
+}
+func (o *auditObserver) Updating(_ context.Context, _ *eloquentAuthor, changes *DirtyChanges) error {
+	o.events = append(o.events, "updating")
+	if changes != nil {
+		o.lastDirty = changes.ChangedColumns()
+		o.oldEmail = strings.TrimSpace(changes.Original("email").(string))
+		o.newEmail = strings.TrimSpace(changes.Current("email").(string))
+	}
+	return nil
+}
+func (o *auditObserver) Updated(_ context.Context, _ *eloquentAuthor, _ *DirtyChanges) error {
+	o.events = append(o.events, "updated")
+	return nil
+}
+func (o *auditObserver) Saving(_ context.Context, _ *eloquentAuthor) error {
+	o.events = append(o.events, "saving")
+	return nil
+}
+func (o *auditObserver) Saved(_ context.Context, _ *eloquentAuthor) error {
+	o.events = append(o.events, "saved")
+	return nil
+}
+func (o *auditObserver) Deleting(_ context.Context, _ *eloquentAuthor) error {
+	o.events = append(o.events, "deleting")
+	return nil
+}
+func (o *auditObserver) Deleted(_ context.Context, _ *eloquentAuthor) error {
+	o.events = append(o.events, "deleted")
+	return nil
+}
+func (o *auditObserver) Restoring(_ context.Context, _ *eloquentAuthor) error {
+	o.events = append(o.events, "restoring")
+	return nil
+}
+func (o *auditObserver) Restored(_ context.Context, _ *eloquentAuthor) error {
+	o.events = append(o.events, "restored")
+	return nil
+}
+func (o *auditObserver) ForceDeleting(_ context.Context, _ *eloquentAuthor) error {
+	o.events = append(o.events, "force_deleting")
+	return nil
+}
+func (o *auditObserver) ForceDeleted(_ context.Context, _ *eloquentAuthor) error {
+	o.events = append(o.events, "force_deleted")
+	return nil
+}
+
+// ============================================================================
+// Pillar 1 & 4 Test: Observers, Dirty Tracking, Quiet Execution, Casts, Encryption, Version Lock & Serialization
+// ============================================================================
+
+func TestEloquentPillar1And4ObserversDirtyTrackingCastsEncryptionAndOptimisticLocking(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+
+	db.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+
+	if err := AutoMigrate[eloquentAuthor](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate eloquentAuthor: %v", err)
+	}
+
+	obs := &auditObserver{rejectTitle: "BlockedUser"}
+	Observe[eloquentAuthor](db, obs)
+
+	funcCalled := 0
+	Observe[eloquentAuthor](db, FuncObserver[eloquentAuthor]{
+		OnCreated: func(_ context.Context, _ *eloquentAuthor) error {
+			funcCalled++
+			return nil
+		},
+	})
+
+	// 1. Observer rejection aborts Create
+	blocked := eloquentAuthor{Name: "BlockedUser", Email: "blocked@example.com"}
+	if err := Model[eloquentAuthor](db).Create(ctx, &blocked); err == nil {
+		t.Fatalf("expected observer rejection error, got nil")
+	}
+
+	// 2. Create with attribute casts (trim, lowercase, uppercase, json, encrypted) and initial version = 1
+	obs.events = nil
+	author := eloquentAuthor{
+		Name:         "  Ada Lovelace  ",
+		Email:        "ADA@EXAMPLE.COM",
+		RoleCode:     "principal_architect",
+		PasswordHash: "argon2id$secret",
+		APIToken:     "tok_live_super_secret_999",
+		Preferences:  map[string]string{"theme": "solarized", "tz": "UTC"},
+		TenantID:     "t1",
+	}
+	if err := Model[eloquentAuthor](db).Create(ctx, &author); err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if author.Name != "Ada Lovelace" {
+		t.Fatalf("expected trimmed Name 'Ada Lovelace', got %q", author.Name)
+	}
+	if author.Email != "ada@example.com" {
+		t.Fatalf("expected lowercased Email 'ada@example.com', got %q", author.Email)
+	}
+	if author.RoleCode != "PRINCIPAL_ARCHITECT" {
+		t.Fatalf("expected uppercased RoleCode 'PRINCIPAL_ARCHITECT', got %q", author.RoleCode)
+	}
+	if author.Version != 1 {
+		t.Fatalf("expected initial Version 1, got %d", author.Version)
+	}
+	if author.APIToken != "tok_live_super_secret_999" {
+		t.Fatalf("expected decrypted APIToken on struct, got %q", author.APIToken)
+	}
+	if funcCalled != 1 {
+		t.Fatalf("expected FuncObserver OnCreated count 1, got %d", funcCalled)
+	}
+
+	// Verify encryption-at-rest in raw storage
+	_ = db.WithReadTx(ctx, func(tx *Tx) error {
+		raw, rerr := tx.Get("eloquent_authors", author.ID)
+		if rerr != nil {
+			t.Fatalf("raw tx.Get failed: %v", rerr)
+		}
+		cipherToken := raw.String("api_token")
+		if !strings.HasPrefix(cipherToken, encryptedValuePrefix) || strings.Contains(cipherToken, "super_secret") {
+			t.Fatalf("expected AES-256-GCM ciphertext in storage, got %q", cipherToken)
+		}
+		return nil
+	})
+
+	// 3. Save with DirtyChanges inspection and Optimistic Locking version increment
+	obs.events = nil
+	author.Email = "ADA.LOVELACE@ AnalyticalEngine.ORG"
+	author.Preferences = map[string]string{"theme": "dark", "tz": "Europe/London"}
+	if err := Model[eloquentAuthor](db).Save(ctx, &author); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	if author.Version != 2 {
+		t.Fatalf("expected incremented Version 2 after Save, got %d", author.Version)
+	}
+	if obs.oldEmail != "ada@example.com" {
+		t.Fatalf("expected dirty Original('email') = 'ada@example.com', got %q", obs.oldEmail)
+	}
+	if len(obs.lastDirty) == 0 {
+		t.Fatalf("expected dirty columns recorded during Updating observer")
+	}
+
+	// 4. Optimistic lock conflict when saving stale version
+	staleCopy := author
+	staleCopy.Version = 1 // stale!
+	staleCopy.Name = "Stale Write"
+	if err := Model[eloquentAuthor](db).Save(ctx, &staleCopy); !errors.Is(err, ErrOptimisticLock) {
+		t.Fatalf("expected ErrOptimisticLock on stale version save, got %v", err)
+	}
+
+	// 5. Quiet execution suppresses observer events
+	beforeQuietLen := len(obs.events)
+	quietAuthor := eloquentAuthor{Name: "Quiet Writer", Email: "quiet@example.com", TenantID: "t1"}
+	if err := Model[eloquentAuthor](db).CreateQuietly(ctx, &quietAuthor); err != nil {
+		t.Fatalf("CreateQuietly failed: %v", err)
+	}
+	if _, err := Model[eloquentAuthor](db).UpdateQuietly(ctx, quietAuthor.ID, map[string]any{"name": "Still Quiet"}); err != nil {
+		t.Fatalf("UpdateQuietly failed: %v", err)
+	}
+	if err := Model[eloquentAuthor](db).DeleteQuietly(ctx, quietAuthor.ID); err != nil {
+		t.Fatalf("DeleteQuietly failed: %v", err)
+	}
+	if len(obs.events) != beforeQuietLen {
+		t.Fatalf("expected zero observer events during Quiet operations, got %v", obs.events[beforeQuietLen:])
+	}
+
+	// 6. Delete, Restore, ForceDelete lifecycle pipeline
+	obs.events = nil
+	if err := Model[eloquentAuthor](db).Delete(ctx, author.ID); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+	if err := Model[eloquentAuthor](db).Restore(ctx, author.ID); err != nil {
+		t.Fatalf("Restore failed: %v", err)
+	}
+	fetched, err := Model[eloquentAuthor](db).Find(ctx, author.ID)
+	if err != nil {
+		t.Fatalf("Find after Restore failed: %v", err)
+	}
+	if fetched.Preferences["tz"] != "Europe/London" {
+		t.Fatalf("expected JSON cast preferences tz=Europe/London, got %v", fetched.Preferences)
+	}
+
+	// 7. Serialization: ToMap / ToJSON respects db:"hidden" and includes Appends()
+	serializedMap := ToMap(fetched)
+	if _, hasPass := serializedMap["password_hash"]; hasPass {
+		t.Fatalf("expected hidden field password_hash to be omitted from ToMap")
+	}
+	if _, hasToken := serializedMap["api_token"]; hasToken {
+		t.Fatalf("expected hidden field api_token to be omitted from ToMap")
+	}
+	if badge, _ := serializedMap["display_badge"].(string); !strings.Contains(badge, "Ada Lovelace") {
+		t.Fatalf("expected Appends() display_badge in ToMap, got %v", serializedMap["display_badge"])
+	}
+	jsonBytes, err := ToJSON(fetched)
+	if err != nil {
+		t.Fatalf("ToJSON failed: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(jsonBytes, &parsed); err != nil {
+		t.Fatalf("Unmarshal ToJSON failed: %v", err)
+	}
+	if _, exists := parsed["password_hash"]; exists {
+		t.Fatalf("expected password_hash absent from JSON output")
+	}
+
+	if err := Model[eloquentAuthor](db).ForceDelete(ctx, author.ID); err != nil {
+		t.Fatalf("ForceDelete failed: %v", err)
+	}
+	wantStages := []string{"deleting", "deleted", "restoring", "restored", "retrieved", "deleting", "force_deleting", "deleted", "force_deleted"}
+	if strings.Join(obs.events, ",") != strings.Join(wantStages, ",") {
+		t.Fatalf("unexpected lifecycle stage sequence:\ngot:  %v\nwant: %v", obs.events, wantStages)
+	}
+}
+
+// ============================================================================
+// Pillar 2 Test: Deep Nested Eager Loading, Polymorphic, Through, WhereHas, WithCount, Pivot & Touches
+// ============================================================================
+
+func TestEloquentPillar2DeepRelationsPolymorphicThroughWhereHasWithCountAndPivot(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+
+	for _, migrateFn := range []func() error{
+		func() error { return AutoMigrate[eloquentAuthor](ctx, db) },
+		func() error { return AutoMigrate[eloquentRole](ctx, db) },
+		func() error { return AutoMigrate[eloquentPost](ctx, db) },
+		func() error { return AutoMigrate[eloquentVideo](ctx, db) },
+		func() error { return AutoMigrate[eloquentComment](ctx, db) },
+		func() error { return AutoMigrate[eloquentImage](ctx, db) },
+		func() error { return AutoMigrate[eloquentProject](ctx, db) },
+		func() error { return AutoMigrate[eloquentEnvironment](ctx, db) },
+		func() error { return AutoMigrate[eloquentDeployment](ctx, db) },
+	} {
+		if err := migrateFn(); err != nil {
+			t.Fatalf("AutoMigrate failed: %v", err)
+		}
+	}
+
+	// Create Authors
+	alice := eloquentAuthor{Name: "Alice", Email: "alice@example.com", TenantID: "t1"}
+	bob := eloquentAuthor{Name: "Bob", Email: "bob@example.com", TenantID: "t1"}
+	_ = Model[eloquentAuthor](db).Create(ctx, &alice)
+	_ = Model[eloquentAuthor](db).Create(ctx, &bob)
+	initialAliceUpdatedAt := alice.UpdatedAt
+
+	// Create Roles & test BelongsToMany Pivot Attach / Sync / Toggle / Detach
+	roleAdmin := eloquentRole{Name: "Admin"}
+	roleEditor := eloquentRole{Name: "Editor"}
+	roleViewer := eloquentRole{Name: "Viewer"}
+	_ = Model[eloquentRole](db).Create(ctx, &roleAdmin)
+	_ = Model[eloquentRole](db).Create(ctx, &roleEditor)
+	_ = Model[eloquentRole](db).Create(ctx, &roleViewer)
+
+	piv := Pivot[eloquentAuthor](db, alice, "Roles")
+	if err := piv.Attach(ctx, []string{roleAdmin.ID, roleEditor.ID}, map[string]any{"granted_by": "system"}); err != nil {
+		t.Fatalf("Pivot.Attach failed: %v", err)
+	}
+	if err := piv.UpdateExistingPivot(ctx, roleAdmin.ID, map[string]any{"granted_by": "founder"}); err != nil {
+		t.Fatalf("Pivot.UpdateExistingPivot failed: %v", err)
+	}
+	pivRows, err := piv.PivotRecords(ctx)
+	if err != nil || len(pivRows) != 2 {
+		t.Fatalf("expected 2 pivot rows after Attach, got %d (%v)", len(pivRows), err)
+	}
+	syncRes, err := piv.Sync(ctx, []string{roleEditor.ID, roleViewer.ID})
+	if err != nil {
+		t.Fatalf("Pivot.Sync failed: %v", err)
+	}
+	if len(syncRes.Attached) != 1 || syncRes.Attached[0] != roleViewer.ID || len(syncRes.Detached) != 1 || syncRes.Detached[0] != roleAdmin.ID {
+		t.Fatalf("unexpected SyncResult: %+v", syncRes)
+	}
+	toggleRes, err := piv.Toggle(ctx, []string{roleAdmin.ID, roleViewer.ID})
+	if err != nil {
+		t.Fatalf("Pivot.Toggle failed: %v", err)
+	}
+	if len(toggleRes.Attached) != 1 || len(toggleRes.Detached) != 1 {
+		t.Fatalf("unexpected ToggleResult: %+v", toggleRes)
+	}
+
+	// Create Post (which has touches=Author on its BelongsTo relation!)
+	time.Sleep(5 * time.Millisecond)
+	post := eloquentPost{AuthorID: alice.ID, Title: "RawGo Eloquent Deep Dive", Status: "published", Views: 250}
+	if err := Model[eloquentPost](db).Create(ctx, &post); err != nil {
+		t.Fatalf("Create post failed: %v", err)
+	}
+	refreshedAlice, _ := Model[eloquentAuthor](db).Find(ctx, alice.ID)
+	if !refreshedAlice.UpdatedAt.After(initialAliceUpdatedAt) {
+		t.Fatalf("expected child post creation with touches=Author to advance parent UpdatedAt (%v vs %v)", refreshedAlice.UpdatedAt, initialAliceUpdatedAt)
+	}
+
+	// Create Video & Polymorphic Comments + Images
+	video := eloquentVideo{Title: "Keynote Stream"}
+	_ = Model[eloquentVideo](db).Create(ctx, &video)
+
+	c1 := eloquentComment{ID: "c-1", AuthorID: bob.ID, CommentableType: "eloquent_posts", CommentableID: post.ID, Body: "First approved comment", Approved: true}
+	c2 := eloquentComment{ID: "c-2", AuthorID: alice.ID, CommentableType: "eloquent_posts", CommentableID: post.ID, Body: "Hidden unapproved comment", Approved: false}
+	c3 := eloquentComment{ID: "c-3", AuthorID: alice.ID, CommentableType: "eloquent_videos", CommentableID: video.ID, Body: "Video comment", Approved: true}
+	_ = Model[eloquentComment](db).Create(ctx, &c1)
+	_ = Model[eloquentComment](db).Create(ctx, &c2)
+	_ = Model[eloquentComment](db).Create(ctx, &c3)
+
+	img := eloquentImage{ImageableType: "eloquent_posts", ImageableID: post.ID, URL: "https://example.com/banner.png"}
+	_ = Model[eloquentImage](db).Create(ctx, &img)
+
+	// Test 3-level nested dot-path eager loading: Author -> Posts -> Comments -> Author + Roles + CoverImage + WithCount
+	loadedAlice, err := Model[eloquentAuthor](db).
+		With("Roles", "Posts.Comments.Author", "Posts.CoverImage").
+		WithCount("Posts", "Roles").
+		Find(ctx, alice.ID)
+	if err != nil {
+		t.Fatalf("nested With Find failed: %v", err)
+	}
+	if loadedAlice.PostsCount != 1 || loadedAlice.RolesCount != 2 {
+		t.Fatalf("expected PostsCount=1 and RolesCount=2, got %d and %d", loadedAlice.PostsCount, loadedAlice.RolesCount)
+	}
+	if len(loadedAlice.Posts) != 1 || len(loadedAlice.Posts[0].Comments) != 2 {
+		t.Fatalf("expected 1 post with 2 morph_many comments, got %+v", loadedAlice.Posts)
+	}
+	if loadedAlice.Posts[0].CoverImage == nil || loadedAlice.Posts[0].CoverImage.URL != "https://example.com/banner.png" {
+		t.Fatalf("expected morph_one CoverImage hydrated, got %+v", loadedAlice.Posts[0].CoverImage)
+	}
+	if loadedAlice.Posts[0].Comments[0].Author == nil || loadedAlice.Posts[0].Comments[0].Author.Name != "Bob" {
+		t.Fatalf("expected 3rd-level nested Posts.Comments.Author to be Bob, got %+v", loadedAlice.Posts[0].Comments[0].Author)
+	}
+
+	// Test MorphTo eager loading on Comment
+	loadedComment, err := Model[eloquentComment](db).With("Commentable").Find(ctx, c1.ID)
+	if err != nil {
+		t.Fatalf("Find comment with MorphTo failed: %v", err)
+	}
+	if loadedComment.Commentable.String("title") != "RawGo Eloquent Deep Dive" {
+		t.Fatalf("expected MorphTo Commentable title 'RawGo Eloquent Deep Dive', got %v", loadedComment.Commentable)
+	}
+
+	// Test Constrained Eager Loading (only Approved comments)
+	constrainedPost, err := Model[eloquentPost](db).
+		WithConstrained("Comments", func(qb *QueryBuilder) {
+			qb.WhereEq("approved", "true")
+		}).
+		WithCount("Comments").
+		Find(ctx, post.ID)
+	if err != nil {
+		t.Fatalf("WithConstrained Find failed: %v", err)
+	}
+	if len(constrainedPost.Comments) != 1 || constrainedPost.Comments[0].Body != "First approved comment" {
+		t.Fatalf("expected 1 approved comment from WithConstrained, got %+v", constrainedPost.Comments)
+	}
+
+	// Test WhereHas and WhereDoesntHave
+	authorsWithPublishedPosts, err := Model[eloquentAuthor](db).
+		WhereHas("Posts", func(qb *QueryBuilder) {
+			qb.WhereEq("status", "published")
+		}).
+		Get(ctx)
+	if err != nil || len(authorsWithPublishedPosts) != 1 || authorsWithPublishedPosts[0].ID != alice.ID {
+		t.Fatalf("expected only Alice from WhereHas(Posts, published), got %+v (%v)", authorsWithPublishedPosts, err)
+	}
+
+	authorsWithoutPosts, err := Model[eloquentAuthor](db).
+		WhereDoesntHave("Posts", nil).
+		Get(ctx)
+	if err != nil || len(authorsWithoutPosts) != 1 || authorsWithoutPosts[0].ID != bob.ID {
+		t.Fatalf("expected only Bob from WhereDoesntHave(Posts), got %+v (%v)", authorsWithoutPosts, err)
+	}
+
+	// Test HasManyThrough & HasOneThrough (Project -> Environment -> Deployment)
+	proj := eloquentProject{Name: "RawGo Cloud"}
+	_ = Model[eloquentProject](db).Create(ctx, &proj)
+	envProd := eloquentEnvironment{ProjectID: proj.ID, Name: "production"}
+	envStage := eloquentEnvironment{ProjectID: proj.ID, Name: "staging"}
+	_ = Model[eloquentEnvironment](db).Create(ctx, &envProd)
+	_ = Model[eloquentEnvironment](db).Create(ctx, &envStage)
+	dep1 := eloquentDeployment{EnvironmentID: envProd.ID, CommitHash: "sha-111"}
+	dep2 := eloquentDeployment{EnvironmentID: envStage.ID, CommitHash: "sha-222"}
+	_ = Model[eloquentDeployment](db).Create(ctx, &dep1)
+	_ = Model[eloquentDeployment](db).Create(ctx, &dep2)
+
+	loadedProj, err := Model[eloquentProject](db).
+		With("Deployments", "LatestDeployment").
+		WithCount("Deployments").
+		Find(ctx, proj.ID)
+	if err != nil {
+		t.Fatalf("HasManyThrough Find failed: %v", err)
+	}
+	if loadedProj.DeploymentsCount != 2 || len(loadedProj.Deployments) != 2 || loadedProj.LatestDeployment == nil {
+		t.Fatalf("expected 2 HasManyThrough deployments and non-nil HasOneThrough LatestDeployment, got %+v", loadedProj)
+	}
+}
+
+// ============================================================================
+// Pillar 3 Test: Full Eloquent Query Builder, Global Scopes, Aggregates & Cursor Pagination
+// ============================================================================
+
+func TestEloquentPillar3QueryBuilderGlobalScopesAggregatesUpsertsAndCursorPagination(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+
+	if err := AutoMigrate[eloquentPost](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate eloquentPost: %v", err)
+	}
+
+	// Seed 5 posts
+	posts := []eloquentPost{
+		{ID: "post-1", AuthorID: "a1", Title: "Alpha", Status: "published", Views: 100, Rating: 4.5, PublishedDate: "2026-11-01T10:00:00Z"},
+		{ID: "post-2", AuthorID: "a1", Title: "Beta", Status: "published", Views: 200, Rating: 4.0, PublishedDate: "2026-11-02T10:00:00Z"},
+		{ID: "post-3", AuthorID: "a2", Title: "Gamma", Status: "published", Views: 300, Rating: 5.0, PublishedDate: "2026-11-03T10:00:00Z"},
+		{ID: "post-4", AuthorID: "a2", Title: "Delta", Status: "draft", Views: 50, Rating: 3.5, PublishedDate: ""},
+		{ID: "post-5", AuthorID: "a3", Title: "Epsilon", Status: "archived", Views: 400, Rating: 4.8, PublishedDate: "2026-11-05T10:00:00Z"},
+	}
+	for i := range posts {
+		if err := Model[eloquentPost](db).Create(ctx, &posts[i]); err != nil {
+			t.Fatalf("seed post %d: %v", i, err)
+		}
+	}
+
+	// 1. RegisterGlobalScope & WithoutGlobalScopes
+	RegisterGlobalScope[eloquentPost](db, "published_only", func(q *ModelQuery[eloquentPost]) *ModelQuery[eloquentPost] {
+		return q.WhereEq("status", "published")
+	})
+
+	pubCount, err := Model[eloquentPost](db).Count(ctx)
+	if err != nil || pubCount != 3 {
+		t.Fatalf("expected global scope published_only to return 3 posts, got %d (%v)", pubCount, err)
+	}
+	allCount, err := Model[eloquentPost](db).WithoutGlobalScopes("published_only").Count(ctx)
+	if err != nil || allCount != 5 {
+		t.Fatalf("expected WithoutGlobalScopes to return 5 posts, got %d (%v)", allCount, err)
+	}
+
+	// 2. Rich clauses: OrWhere, WhereGroup, WhereBetween, WhereNull, WhereNotNull, WhereNotIn, WhereDate, When, Unless
+	grouped, err := Model[eloquentPost](db).
+		WithoutGlobalScopes().
+		WhereGroup(func(q *ModelQuery[eloquentPost]) {
+			q.WhereBetween("views", 150, 350)
+		}).
+		OrWhere("status", "=", "draft").
+		OrderBy("id", false).
+		PluckStrings(ctx, "title")
+	if err != nil || strings.Join(grouped, ",") != "Beta,Gamma,Delta" {
+		t.Fatalf("expected [Beta,Gamma,Delta] from WhereGroup+OrWhere, got %v (%v)", grouped, err)
+	}
+
+	dateFiltered, err := Model[eloquentPost](db).
+		WhereDate("published_date", "2026-11-02").
+		When(true, func(q *ModelQuery[eloquentPost]) *ModelQuery[eloquentPost] {
+			return q.WhereNotNull("published_date")
+		}).
+		Unless(false, func(q *ModelQuery[eloquentPost]) *ModelQuery[eloquentPost] {
+			return q.WhereNotIn("title", "Excluded")
+		}).
+		FirstOrFail(ctx)
+	if err != nil || dateFiltered.Title != "Beta" {
+		t.Fatalf("expected Beta from WhereDate+When+Unless, got %+v (%v)", dateFiltered, err)
+	}
+
+	// 3. Aggregates: Sum, Avg, Min, Max
+	totalViews, _ := Model[eloquentPost](db).Sum(ctx, "views")
+	avgRating, _ := Model[eloquentPost](db).Avg(ctx, "rating")
+	minViews, _ := Model[eloquentPost](db).Min(ctx, "views")
+	maxViews, _ := Model[eloquentPost](db).Max(ctx, "views")
+	if totalViews != 600 || avgRating != 4.5 || minViews != 100 || maxViews != 300 {
+		t.Fatalf("unexpected aggregates on published posts: sum=%v avg=%v min=%v max=%v", totalViews, avgRating, minViews, maxViews)
+	}
+
+	// 4. FirstOrCreate, UpdateOrCreate, Increment, Decrement
+	createdPost, wasCreated, err := Model[eloquentPost](db).WithoutGlobalScopes().FirstOrCreate(
+		ctx,
+		map[string]any{"title": "Zeta"},
+		map[string]any{"author_id": "a1", "status": "published", "views": 10},
+	)
+	if err != nil || !wasCreated || createdPost.Views != 10 {
+		t.Fatalf("FirstOrCreate failed: created=%v post=%+v err=%v", wasCreated, createdPost, err)
+	}
+	incPost, err := Model[eloquentPost](db).Increment(ctx, createdPost.ID, "views", 15)
+	if err != nil || incPost.Views != 25 {
+		t.Fatalf("Increment failed: views=%d err=%v", incPost.Views, err)
+	}
+	decPost, err := Model[eloquentPost](db).Decrement(ctx, createdPost.ID, "views", 5)
+	if err != nil || decPost.Views != 20 {
+		t.Fatalf("Decrement failed: views=%d err=%v", decPost.Views, err)
+	}
+	uocPost, wasCreated2, err := Model[eloquentPost](db).WithoutGlobalScopes().UpdateOrCreate(
+		ctx,
+		map[string]any{"title": "Zeta"},
+		map[string]any{"views": 99},
+	)
+	if err != nil || wasCreated2 || uocPost.Views != 99 {
+		t.Fatalf("UpdateOrCreate failed: created=%v views=%d err=%v", wasCreated2, uocPost.Views, err)
+	}
+
+	// 5. Chunk & CursorPaginate
+	var chunkPages int
+	var chunkTotal int
+	if err := Model[eloquentPost](db).WithoutGlobalScopes().OrderBy("id", false).Chunk(ctx, 2, func(batch []eloquentPost, page int) error {
+		chunkPages = page
+		chunkTotal += len(batch)
+		return nil
+	}); err != nil {
+		t.Fatalf("Chunk failed: %v", err)
+	}
+	if chunkPages != 3 || chunkTotal != 6 {
+		t.Fatalf("expected 3 chunk pages and 6 total items, got pages=%d total=%d", chunkPages, chunkTotal)
+	}
+
+	cp1, err := Model[eloquentPost](db).WithoutGlobalScopes().Where("id", "LIKE", "post-%").OrderBy("id", false).CursorPaginate(ctx, "", 2)
+	if err != nil || len(cp1.Items) != 2 || !cp1.HasMore || cp1.NextCursor == "" {
+		t.Fatalf("CursorPaginate page 1 failed: %+v (%v)", cp1, err)
+	}
+	cp2, err := Model[eloquentPost](db).WithoutGlobalScopes().Where("id", "LIKE", "post-%").OrderBy("id", false).CursorPaginate(ctx, cp1.NextCursor, 2)
+	if err != nil || len(cp2.Items) != 2 || cp2.Items[0].ID != "post-3" {
+		t.Fatalf("CursorPaginate page 2 failed: %+v (%v)", cp2, err)
+	}
+}
