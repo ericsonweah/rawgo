@@ -1,6 +1,6 @@
-# `rawgo.local/primitives/store` (`v0.2.0` — RawGo Eloquent v2.0)
+# `rawgo.local/primitives/store` (`v0.2.1` — RawGo Eloquent v2.1)
 
-Standalone, zero-dependency durable ACID storage engine, full Laravel Eloquent-inspired generic ORM (`rawgo-orm` v2.0), embedded SQL engine (`database/sql` driver `"rawgo"`), native PostgreSQL v3.0 wire-protocol driver (`"rawgo-postgres"`), and schema migration/seeding primitive for Go.
+Standalone, zero-dependency durable ACID storage engine, full Laravel Eloquent-inspired generic ORM (`rawgo-orm` v2.1), embedded SQL engine (`database/sql` driver `"rawgo"`), native PostgreSQL v3.0 wire-protocol driver (`"rawgo-postgres"`), and schema migration/seeding primitive for Go.
 
 ## Capabilities
 
@@ -8,16 +8,16 @@ Standalone, zero-dependency durable ACID storage engine, full Laravel Eloquent-i
 - **Durability & Crash Recovery**: Checksummed Write-Ahead Log (`store.wal`) + atomic `fsync` snapshot checkpoints (`snapshot.json`). Incomplete trailing WAL frames from interrupted writes are safely ignored on recovery.
 - **Schema, Constraints & Secondary Indexes**: Required columns, default values, primary keys, unique secondary constraints, `Index: true` `O(1)` secondary indexes (`FindByIndex`), `DropTable`, and `AlterTableAddColumn`.
 - **Fluent Query Builder & Pagination (`Tx.Query`)**: Chainable `.WhereEq(col, val)` (automatically accelerated via secondary indexes when indexed), `.Where(fn)`, `.OrderBy(col, desc)`, `.Limit(n)`, `.All()`, `.Count()`, and `.Paginate(page, perPage)` (`PageResult`).
-- **RawGo Eloquent v2.0 (`Model[T]`, `ModelTx[T]`, `AutoMigrate[T]`, `Observe[T]`, `RegisterGlobalScope[T]`, `Pivot[T]`)**:
+- **RawGo Eloquent v2.1 (`Model[T]`, `ModelTx[T]`, `AutoMigrate[T]`, `Observe[T]`, `RegisterGlobalScope[T]`, `Pivot[T]`, `MorphToMany[T]`, `MorphedByMany[T]`)**:
   - **Pillar 1 — Dedicated Model Observers & 13-Stage Lifecycle Pipeline**:
     - External observers via `store.Observe[T](db, obs)` implementing `Observer[T]` (embed `BaseObserver[T]` or use `FuncObserver[T]`) across all 13 Eloquent stages: `Retrieved`, `Creating`, `Created`, `Updating` (with `*DirtyChanges`), `Updated` (with `*DirtyChanges`), `Saving`, `Saved`, `Deleting`, `Deleted`, `Restoring`, `Restored`, `ForceDeleting`, and `ForceDeleted`.
     - Inline struct hooks (`BeforeCreate`, `AfterCreate`, `BeforeUpdate`, `AfterUpdate`, `BeforeSave`, `AfterSave`, `BeforeDelete`, `AfterDelete`).
     - Quiet execution (`WithoutEvents()`, `CreateQuietly`, `SaveQuietly`, `UpdateQuietly`, `DeleteQuietly`) suppressing hooks and observers.
-  - **Pillar 2 — Deep Nested Eager Loading, Polymorphic Relations, Through Relations, `WhereHas`, `WithCount` & Pivot Manipulation**:
-    - Arbitrary-depth dot-path eager loading (`With("Roles", "Posts.Comments.Author", "Posts.CoverImage")`) and constrained eager loading (`WithConstrained("Comments", func(qb *QueryBuilder))`) with zero N+1 queries.
-    - Polymorphic relationships (`morph_one`, `morph_many`, `morph_to`) and Through relationships (`has_many_through`, `has_one_through`).
-    - Relationship existence & count queries (`WhereHas`, `OrWhereHas`, `WhereDoesntHave`, and `WithCount` populating `db:"count_of=..."` fields).
-    - First-class `BelongsToMany` pivot manipulation via `store.Pivot[T](db, modelOrID, "Roles")` (`Attach`, `Detach`, `Sync`, `Toggle`, `UpdateExistingPivot`, `PivotRecords`) and automatic parent `updated_at` propagation via `db:"touches=..."`.
+  - **Pillar 2 — Deep Nested Eager Loading, Polymorphic Relations (`MorphOne`, `MorphMany`, `MorphTo`, `MorphToMany`, `MorphedByMany`), Through Relations, `WhereHas`, `WithCount` & Pivot Manipulation**:
+    - Arbitrary-depth dot-path eager loading (`With("Roles", "Posts.Comments.Author", "Tags.Videos")`) and constrained eager loading (`WithConstrained("Comments", func(qb *QueryBuilder))`) with zero N+1 queries.
+    - Polymorphic relationships (`morph_one`, `morph_many`, `morph_to`, `morph_to_many`, `morphed_by_many`) and Through relationships (`has_many_through`, `has_one_through`).
+    - Relationship existence & count queries (`WhereHas`, `OrWhereHas`, `WhereDoesntHave`, and `WithCount` populating `db:"count_of=..."` fields across all relation types including `morph_to_many` and `morphed_by_many`).
+    - First-class `BelongsToMany`, `MorphToMany`, and `MorphedByMany` pivot manipulation via `store.Pivot[T]`, `store.MorphToMany[T]`, and `store.MorphedByMany[T]` (`Attach`, `Detach`, `Sync`, `Toggle`, `UpdateExistingPivot`, `PivotRecords`) with `AfterCommit` `ModelEvent` publication and automatic parent `updated_at` propagation via `db:"touches=..."`.
   - **Pillar 3 — Rich Eloquent Query Builder, Global Scopes, Aggregates, Keyset Cursor Pagination, `ChunkById` & Streaming Iterators**:
     - `RegisterGlobalScope[T](db, name, scope)` and `WithoutGlobalScopes(names...)`.
     - `OrWhere`, `WhereGroup`, `OrWhereGroup`, `WhereBetween`, `WhereNotBetween`, `WhereNull`, `WhereNotNull`, `WhereNotIn`, `WhereDate`, `Latest`, `Oldest`, `When`, `Unless`.

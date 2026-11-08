@@ -42,6 +42,43 @@ func float64SliceToFloat32(in []float64) []float32 {
 	return out
 }
 
+func matchesRAGTermFilters(metadata map[string]string, termFilters map[string][]string) bool {
+	if len(termFilters) == 0 {
+		return true
+	}
+	for k, allowed := range termFilters {
+		if len(allowed) == 0 {
+			continue
+		}
+		rawVal, ok := metadata[k]
+		if !ok {
+			return false
+		}
+		tokens := strings.Split(rawVal, ",")
+		matched := false
+		for _, want := range allowed {
+			wantClean := strings.TrimSpace(want)
+			if rawVal == wantClean {
+				matched = true
+				break
+			}
+			for _, tok := range tokens {
+				if strings.TrimSpace(tok) == wantClean {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
 func (app *App) configureVectorIntegration(customOpts *vector.Options, persistent bool) error {
 	var opts vector.Options
 	if customOpts != nil {
@@ -165,6 +202,17 @@ func (app *App) IndexHybridDocument(ctx context.Context, id, title, body string,
 // search (`app.Vectors` + `app.AI.Embed`), fuses the rankings via Reciprocal Rank Fusion
 // (RRF, k=60), and synthesizes a grounded answer via `app.AI.Generate`.
 func (app *App) HybridSearchRAG(ctx context.Context, queryText string, topK int) (HybridRAGResponse, error) {
+	return app.HybridSearchRAGFiltered(ctx, queryText, topK, nil, nil)
+}
+
+// HybridSearchRAGFiltered executes a filtered hybrid BM25F + HNSW RRF search and AI answer synthesis.
+func (app *App) HybridSearchRAGFiltered(
+	ctx context.Context,
+	queryText string,
+	topK int,
+	termFilters map[string][]string,
+	metadataFilter map[string]string,
+) (HybridRAGResponse, error) {
 	if topK <= 0 {
 		topK = 5
 	}
@@ -173,7 +221,17 @@ func (app *App) HybridSearchRAG(ctx context.Context, queryText string, topK int)
 
 	// 1. Lexical BM25F leg
 	if app.Search != nil && strings.TrimSpace(queryText) != "" {
-		if sRes, err := app.Search.Search(ctx, search.SearchRequest{Query: queryText, Limit: topK * 2}); err == nil {
+		var sFilters []search.TermFilter
+		for k, vals := range termFilters {
+			if len(vals) > 0 {
+				sFilters = append(sFilters, search.TermFilter{Field: k, Values: vals})
+			}
+		}
+		if sRes, err := app.Search.Search(ctx, search.SearchRequest{
+			Query:       queryText,
+			Limit:       topK * 2,
+			TermFilters: sFilters,
+		}); err == nil {
 			for rankIdx, h := range sRes.Hits {
 				rank := rankIdx + 1
 				entry := byID[h.ID]
@@ -181,7 +239,7 @@ func (app *App) HybridSearchRAG(ctx context.Context, queryText string, topK int)
 					meta := make(map[string]string, len(h.Document.Facets))
 					for k, vals := range h.Document.Facets {
 						if len(vals) > 0 {
-							meta[k] = vals[0]
+							meta[k] = strings.Join(vals, ",")
 						}
 					}
 					entry = &HybridRAGHit{
@@ -201,9 +259,18 @@ func (app *App) HybridSearchRAG(ctx context.Context, queryText string, topK int)
 	// 2. Semantic HNSW vector leg
 	if app.Vectors != nil && app.AI != nil && strings.TrimSpace(queryText) != "" {
 		if embRes, err := app.AI.Embed(ctx, &ai.EmbedRequest{Inputs: []string{queryText}}); err == nil && len(embRes.Embeddings) > 0 {
-			if vHits, err := app.Vectors.Search(vector.SearchRequest{Vector: float64SliceToFloat32(embRes.Embeddings[0]), TopK: topK * 2}); err == nil {
-				for rankIdx, vh := range vHits {
-					rank := rankIdx + 1
+			if vHits, err := app.Vectors.Search(vector.SearchRequest{
+				Vector: float64SliceToFloat32(embRes.Embeddings[0]),
+				TopK:   topK * 2,
+				Filter: metadataFilter,
+			}); err == nil {
+				vecRank := 0
+				for _, vh := range vHits {
+					if !matchesRAGTermFilters(vh.Metadata, termFilters) {
+						continue
+					}
+					vecRank++
+					rank := vecRank
 					entry := byID[vh.ID]
 					if entry == nil {
 						entry = &HybridRAGHit{
@@ -213,6 +280,15 @@ func (app *App) HybridSearchRAG(ctx context.Context, queryText string, topK int)
 							Metadata: vh.Metadata,
 						}
 						byID[vh.ID] = entry
+					} else if len(vh.Metadata) > 0 {
+						if entry.Metadata == nil {
+							entry.Metadata = make(map[string]string, len(vh.Metadata))
+						}
+						for mk, mv := range vh.Metadata {
+							if _, exists := entry.Metadata[mk]; !exists {
+								entry.Metadata[mk] = mv
+							}
+						}
 					}
 					entry.VectorRank = rank
 					entry.RRFScore += 1.0 / (rrfK + float64(rank))

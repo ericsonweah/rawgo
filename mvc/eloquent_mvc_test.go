@@ -1335,6 +1335,305 @@ func TestEloquentMultiprotocolCursorPaginationChunkStreamUpsertAndPluck(t *testi
 	}
 }
 
+type mvcPolyTag struct {
+	ID            string               `db:"id,primary"`
+	Name          string               `db:"name,required,unique"`
+	Slug          string               `db:"slug,required,unique"`
+	Docs          []mvcKnowledgeDoc    `db:"morphed_by_many=mvc_taggables,morph=taggable,foreign_key=tag_id"`
+	Runbooks      []mvcIncidentRunbook `db:"morphed_by_many=mvc_taggables,morph=taggable,foreign_key=tag_id"`
+	DocsCount     int                  `db:"count_of=Docs"`
+	RunbooksCount int                  `db:"count_of=Runbooks"`
+}
+
+func (mvcPolyTag) TableName() string { return "mvc_poly_tags" }
+
+type mvcKnowledgeDoc struct {
+	ID        string       `db:"id,primary"`
+	Title     string       `db:"title,required"`
+	Body      string       `db:"body,required"`
+	Category  string       `db:"category,default=engineering"`
+	Status    string       `db:"status,default=published"`
+	Tags      []mvcPolyTag `db:"morph_to_many=mvc_taggables,morph=taggable,related_key=tag_id"`
+	TagsCount int          `db:"count_of=Tags"`
+}
+
+func (mvcKnowledgeDoc) TableName() string { return "mvc_knowledge_docs" }
+
+func (d mvcKnowledgeDoc) ShouldBeSearchable() bool {
+	return d.Status == "published"
+}
+
+type mvcIncidentRunbook struct {
+	ID        string       `db:"id,primary"`
+	Title     string       `db:"title,required"`
+	Summary   string       `db:"summary,required"`
+	Severity  string       `db:"severity,default=sev2"`
+	Tags      []mvcPolyTag `db:"morph_to_many=mvc_taggables,morph=taggable,related_key=tag_id"`
+	TagsCount int          `db:"count_of=Tags"`
+}
+
+func (mvcIncidentRunbook) TableName() string { return "mvc_incident_runbooks" }
+
+func TestEloquentMorphToManyAndAutomaticSearchVectorRAGSync(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":     "EloquentRAGSyncTest",
+		"APP_ENV":      "testing",
+		"APP_SECRET":   "super-secret-mvc-rag-key-32bytes!",
+		"DATA_DIR":     t.TempDir(),
+		"UNIFIED_ADDR": "127.0.0.1:0",
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app, err := mvc.New(mvc.Options{
+		Config:                  cfg,
+		EnablePersistentSearch:  true,
+		EnablePersistentVectors: true,
+	})
+	if err != nil {
+		t.Fatalf("mvc.New failed: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(context.Background()) }()
+
+	if err := mvc.AutoMigrate[mvcPolyTag](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcPolyTag: %v", err)
+	}
+	if err := mvc.AutoMigrate[mvcKnowledgeDoc](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcKnowledgeDoc: %v", err)
+	}
+	if err := mvc.AutoMigrate[mvcIncidentRunbook](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate mvcIncidentRunbook: %v", err)
+	}
+
+	// Register declarative AfterCommit Hybrid RAG observer (with polymorphic Tags preload) on mvcKnowledgeDoc,
+	// and declarative AfterCommit BM25F Search observer on mvcIncidentRunbook!
+	unsubRAG := mvc.ObserveHybridRAG[mvcKnowledgeDoc](app, mvc.WithRAGPreloads[mvcKnowledgeDoc]("Tags"))
+	defer unsubRAG()
+
+	unsubSearch := mvc.ObserveSearchable[mvcIncidentRunbook](app, mvc.WithSearchPreloads[mvcIncidentRunbook]("Tags"))
+	defer unsubSearch()
+
+	// 1. Create polymorphic tags
+	tagWebAuthn := &mvcPolyTag{ID: "tag-webauthn", Name: "WebAuthn Passkeys", Slug: "webauthn"}
+	tagWAL := &mvcPolyTag{ID: "tag-wal", Name: "WAL Storage", Slug: "wal-storage"}
+	for _, tg := range []*mvcPolyTag{tagWebAuthn, tagWAL} {
+		if err := mvc.Model[mvcPolyTag](app).Create(ctx, tg); err != nil {
+			t.Fatalf("Create tag %s: %v", tg.ID, err)
+		}
+	}
+
+	// 2. Create two published mvcKnowledgeDoc records -> AfterCommit automatically indexes them into app.Search + app.Vectors!
+	doc1 := &mvcKnowledgeDoc{
+		ID:       "doc-passkeys",
+		Title:    "FIDO2 WebAuthn Hardware Passkeys Architecture",
+		Body:     "Verify COSE ES256 signatures and enforce resident discoverable credentials during login.",
+		Category: "security",
+		Status:   "published",
+	}
+	if err := mvc.Model[mvcKnowledgeDoc](app).Create(ctx, doc1); err != nil {
+		t.Fatalf("Create doc1: %v", err)
+	}
+
+	doc2 := &mvcKnowledgeDoc{
+		ID:       "doc-wal",
+		Title:    "CRC32 Write-Ahead Log Recovery Protocol",
+		Body:     "Replay committed frames and truncate torn tail segments during crash recovery.",
+		Category: "storage",
+		Status:   "published",
+	}
+	if err := mvc.Model[mvcKnowledgeDoc](app).Create(ctx, doc2); err != nil {
+		t.Fatalf("Create doc2: %v", err)
+	}
+
+	// Attach polymorphic tags via mvc.MorphToMany -> AfterCommit event ("eloquent.mvc_knowledge_docs.updated")
+	// automatically reloads doc1/doc2 with With("Tags") and re-indexes their tag facets into app.Search & app.Vectors!
+	if err := mvc.MorphToMany[mvcKnowledgeDoc](app, doc1, "Tags").Attach(ctx, []string{tagWebAuthn.ID}, nil); err != nil {
+		t.Fatalf("MorphToMany Attach on doc1: %v", err)
+	}
+	if err := mvc.MorphToMany[mvcKnowledgeDoc](app, doc2, "Tags").Attach(ctx, []string{tagWAL.ID}, nil); err != nil {
+		t.Fatalf("MorphToMany Attach on doc2: %v", err)
+	}
+
+	// Also create a runbook and attach tagWebAuthn via inverse MorphedByMany!
+	rb1 := &mvcIncidentRunbook{
+		ID:       "rb-auth-outage",
+		Title:    "Passkey Assertion Verification Incident Runbook",
+		Summary:  "Rotate RP ID origin certificates and validate WebAuthn attestation roots.",
+		Severity: "sev1",
+	}
+	if err := mvc.Model[mvcIncidentRunbook](app).Create(ctx, rb1); err != nil {
+		t.Fatalf("Create rb1: %v", err)
+	}
+	if err := mvc.MorphedByMany[mvcPolyTag](app, tagWebAuthn, "Runbooks").Attach(ctx, []string{rb1.ID}, nil); err != nil {
+		t.Fatalf("MorphedByMany Attach rb1: %v", err)
+	}
+
+	// Verify MorphedByMany eager loading on mvcPolyTag (both Docs and Runbooks share mvc_taggables!)
+	loadedTag, err := mvc.Model[mvcPolyTag](app).
+		With("Docs", "Runbooks").
+		WithCount("Docs", "Runbooks").
+		Find(ctx, tagWebAuthn.ID)
+	if err != nil {
+		t.Fatalf("Find tagWebAuthn: %v", err)
+	}
+	if loadedTag.DocsCount != 1 || loadedTag.RunbooksCount != 1 || len(loadedTag.Docs) != 1 || loadedTag.Docs[0].ID != doc1.ID || len(loadedTag.Runbooks) != 1 || loadedTag.Runbooks[0].ID != rb1.ID {
+		t.Fatalf("expected tagWebAuthn to have 1 Doc (%s) and 1 Runbook (%s), got %+v", doc1.ID, rb1.ID, loadedTag)
+	}
+
+	// 3. Transaction Rollback Safety: a rolled-back Create MUST NOT enter app.Search or app.Vectors!
+	_ = app.DB.WithTx(ctx, func(tx *store.Tx) error {
+		ghost := &mvcKnowledgeDoc{
+			ID:       "doc-ghost-rollback",
+			Title:    "Rolled Back Quantum Hypervisor Secret",
+			Body:     "This rolled back transaction must never appear in BM25F or HNSW vector indices.",
+			Category: "classified",
+			Status:   "published",
+		}
+		if err := mvc.ModelTx[mvcKnowledgeDoc](tx).Create(ctx, ghost); err != nil {
+			return err
+		}
+		return errors.New("simulated transaction rollback")
+	})
+
+	ghostRAG, err := app.HybridSearchRAG(ctx, "Quantum Hypervisor Secret", 5)
+	if err != nil {
+		t.Fatalf("HybridSearchRAG for ghost query failed: %v", err)
+	}
+	for _, h := range ghostRAG.Hits {
+		if h.ID == "doc-ghost-rollback" {
+			t.Fatalf("rolled-back record doc-ghost-rollback leaked into HybridRAG index: %+v", h)
+		}
+	}
+
+	// 4. Verify HybridSearchRAG Filtered by Polymorphic Tag Facet ("tags": ["webauthn"])
+	ragRes, err := app.HybridSearchRAGFiltered(
+		ctx,
+		"COSE ES256 resident discoverable credentials",
+		3,
+		map[string][]string{"tags": {"webauthn"}},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("HybridSearchRAGFiltered failed: %v", err)
+	}
+	if len(ragRes.Hits) == 0 || ragRes.Hits[0].ID != "doc-passkeys" {
+		t.Fatalf("expected top hit doc-passkeys, got %+v", ragRes.Hits)
+	}
+	if ragRes.Hits[0].BM25Rank == 0 || ragRes.Hits[0].VectorRank == 0 {
+		t.Fatalf("expected both BM25Rank and VectorRank > 0 on top hit, got %+v", ragRes.Hits[0])
+	}
+	if ragRes.Hits[0].Metadata["tags"] != "webauthn" {
+		t.Fatalf("expected polymorphic tag metadata 'webauthn' on top hit, got %+v", ragRes.Hits[0].Metadata)
+	}
+	if ragRes.Answer == "" {
+		t.Fatalf("expected synthesized AI answer in ragRes")
+	}
+
+	// 5. ConditionalSearchable (ShouldBeSearchable() == false): archiving doc2 automatically removes it from app.Search & app.Vectors!
+	if _, err := mvc.Model[mvcKnowledgeDoc](app).Update(ctx, doc2.ID, map[string]any{"status": "archived"}); err != nil {
+		t.Fatalf("Update doc2 status=archived: %v", err)
+	}
+	walRAG, err := app.HybridSearchRAG(ctx, "CRC32 Write-Ahead Log torn tail", 5)
+	if err != nil {
+		t.Fatalf("HybridSearchRAG after archiving doc2: %v", err)
+	}
+	for _, h := range walRAG.Hits {
+		if h.ID == doc2.ID {
+			t.Fatalf("expected archived doc2 to be automatically removed from HybridRAG indices, but still found hit: %+v", h)
+		}
+	}
+
+	// Restore doc2 back to "published" -> automatically re-indexed into app.Search & app.Vectors!
+	if _, err := mvc.Model[mvcKnowledgeDoc](app).Update(ctx, doc2.ID, map[string]any{"status": "published"}); err != nil {
+		t.Fatalf("Update doc2 status=published: %v", err)
+	}
+
+	// 6. Verify Multiprotocol Unified Server ("eloquent.rag.search" on WS and "ELOQUENT.RAG.SEARCH" on TCP & UDP) on the shared port!
+	if err := app.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("UnifiedServer.Start: %v", err)
+	}
+	addr := app.UnifiedServer.Addr()
+
+	// 6a. WebSocket: "eloquent.rag.search"
+	uniWS, err := rawunified.DialWS(ctx, "ws://"+addr+"/ws", rawunified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS failed: %v", err)
+	}
+	defer uniWS.Close(rawunified.CloseNormalClosure, "done")
+
+	wsEnv, err := uniWS.Call(ctx, "eloquent.rag.search", mvc.HybridRAGSearchSpec{
+		Query:       "COSE ES256 discoverable credentials",
+		TopK:        2,
+		TermFilters: map[string][]string{"tags": {"webauthn"}},
+	})
+	if err != nil {
+		t.Fatalf("WS eloquent.rag.search failed: %v", err)
+	}
+	var wsRAG mvc.HybridRAGResponse
+	if err := json.Unmarshal(wsEnv.Payload, &wsRAG); err != nil {
+		t.Fatalf("unmarshal wsRAG: %v", err)
+	}
+	if len(wsRAG.Hits) == 0 || wsRAG.Hits[0].ID != "doc-passkeys" || wsRAG.Answer == "" {
+		t.Fatalf("unexpected WS RAG response: %+v", wsRAG)
+	}
+
+	// 6b. TCP: "ELOQUENT.RAG.SEARCH"
+	tcpClient, err := rawunified.NewTCPClient(rawunified.DefaultTCPClientConfig(addr))
+	if err != nil {
+		t.Fatalf("NewTCPClient failed: %v", err)
+	}
+	defer tcpClient.Close()
+
+	var tcpRAG mvc.HybridRAGResponse
+	if _, err := tcpClient.CallJSON(ctx, "ELOQUENT.RAG.SEARCH", mvc.HybridRAGSearchSpec{
+		Query:       "CRC32 Write-Ahead Log crash recovery",
+		TopK:        2,
+		TermFilters: map[string][]string{"tags": {"wal-storage"}},
+	}, &tcpRAG); err != nil {
+		t.Fatalf("TCP ELOQUENT.RAG.SEARCH failed: %v", err)
+	}
+	if len(tcpRAG.Hits) == 0 || tcpRAG.Hits[0].ID != "doc-wal" || tcpRAG.Answer == "" {
+		t.Fatalf("unexpected TCP RAG response: %+v", tcpRAG)
+	}
+
+	// 6c. UDP: "ELOQUENT.RAG.SEARCH"
+	udpClient, err := rawunified.NewUDPClient(rawunified.DefaultUDPClientConfig(addr))
+	if err != nil {
+		t.Fatalf("NewUDPClient failed: %v", err)
+	}
+	defer udpClient.Close()
+
+	var udpRAG mvc.HybridRAGResponse
+	if _, err := udpClient.CallJSON(ctx, "ELOQUENT.RAG.SEARCH", mvc.HybridRAGSearchSpec{
+		Query: "FIDO2 WebAuthn Hardware Passkeys",
+		TopK:  2,
+	}, &udpRAG); err != nil {
+		t.Fatalf("UDP ELOQUENT.RAG.SEARCH failed: %v", err)
+	}
+	if len(udpRAG.Hits) == 0 || udpRAG.Hits[0].ID != "doc-passkeys" {
+		t.Fatalf("unexpected UDP RAG response: %+v", udpRAG)
+	}
+
+	// 7. Delete doc2 -> automatically removes doc2 from both app.Search and app.Vectors!
+	if err := mvc.Model[mvcKnowledgeDoc](app).Delete(ctx, doc2.ID); err != nil {
+		t.Fatalf("Delete doc2: %v", err)
+	}
+	afterDeleteRAG, err := app.HybridSearchRAG(ctx, "CRC32 Write-Ahead Log", 5)
+	if err != nil {
+		t.Fatalf("HybridSearchRAG after Delete: %v", err)
+	}
+	for _, h := range afterDeleteRAG.Hits {
+		if h.ID == doc2.ID {
+			t.Fatalf("expected deleted doc2 to be removed from HybridRAG indices, found: %+v", h)
+		}
+	}
+}
+
+
 
 
 

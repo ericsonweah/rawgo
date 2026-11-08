@@ -69,6 +69,8 @@ const (
 	relMorphOne       relationKind = "morph_one"
 	relMorphMany      relationKind = "morph_many"
 	relMorphTo        relationKind = "morph_to"
+	relMorphToMany    relationKind = "morph_to_many"
+	relMorphedByMany  relationKind = "morphed_by_many"
 	relHasManyThrough relationKind = "has_many_through"
 	relHasOneThrough  relationKind = "has_one_through"
 )
@@ -264,7 +266,7 @@ func isDBFlagKeyword(s string) bool {
 	switch strings.ToLower(s) {
 	case "primary", "pk", "required", "notnull", "not_null", "unique", "index", "auto_now_add", "auto_now", "soft_delete",
 		"has_one", "has_many", "belongs_to", "many_to_many", "belongs_to_many",
-		"morph_one", "morph_many", "morph_to", "has_many_through", "has_one_through",
+		"morph_one", "morph_many", "morph_to", "morph_to_many", "morphed_by_many", "has_many_through", "has_one_through",
 		"hidden", "version", "encrypted":
 		return true
 	default:
@@ -342,6 +344,24 @@ func applyDBTagOption(fm *fieldMeta, opt string, meta *modelMeta) {
 		fm.MorphName = strings.TrimSpace(opt[len("morph_to="):])
 	case lower == "morph_to":
 		fm.RelKind = relMorphTo
+	case strings.HasPrefix(lower, "morph_to_many="):
+		fm.RelKind = relMorphToMany
+		if fm.PivotTable == "" {
+			fm.PivotTable = strings.TrimSpace(opt[len("morph_to_many="):])
+		} else {
+			fm.RelTargetTable = strings.TrimSpace(opt[len("morph_to_many="):])
+		}
+	case lower == "morph_to_many":
+		fm.RelKind = relMorphToMany
+	case strings.HasPrefix(lower, "morphed_by_many="):
+		fm.RelKind = relMorphedByMany
+		if fm.PivotTable == "" {
+			fm.PivotTable = strings.TrimSpace(opt[len("morphed_by_many="):])
+		} else {
+			fm.RelTargetTable = strings.TrimSpace(opt[len("morphed_by_many="):])
+		}
+	case lower == "morphed_by_many":
+		fm.RelKind = relMorphedByMany
 	case strings.HasPrefix(lower, "morph="):
 		fm.MorphName = strings.TrimSpace(opt[len("morph="):])
 	case strings.HasPrefix(lower, "has_many_through="):
@@ -369,6 +389,9 @@ func applyDBTagOption(fm *fieldMeta, opt string, meta *modelMeta) {
 			}
 		}
 	case strings.HasPrefix(lower, "pivot="):
+		if fm.PivotTable != "" && fm.RelTargetTable == "" {
+			fm.RelTargetTable = fm.PivotTable
+		}
 		fm.PivotTable = strings.TrimSpace(opt[len("pivot="):])
 	case strings.HasPrefix(lower, "foreign_key="):
 		fm.ForeignKey = strings.TrimSpace(opt[len("foreign_key="):])

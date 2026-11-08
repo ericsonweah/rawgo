@@ -514,6 +514,44 @@ func (app *App) configureUnifiedIntegration() error {
 		return c.ReplyJSON(rawunified.UDPStatusOK, summary)
 	})
 
+	// Wire Multiprotocol Eloquent Hybrid RAG Search (BM25F + HNSW RRF + AI Answer Synthesis) onto WebSocket, TCP, and UDP on the shared unified port.
+	srv.WS().On("eloquent.rag.search", func(c *rawunified.WSContext) error {
+		var spec HybridRAGSearchSpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		res, err := app.ModelEventHub.SearchHybridRAGSpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyError(400, "RAG_SEARCH_FAILED", err.Error())
+		}
+		return c.Reply(200, res)
+	})
+
+	srv.TCP().Route("ELOQUENT.RAG.SEARCH", func(c *rawunified.TCPContext) error {
+		var spec HybridRAGSearchSpec
+		if err := c.Bind(&spec); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		res, err := app.ModelEventHub.SearchHybridRAGSpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, res)
+	})
+
+	srv.UDP().Route("ELOQUENT.RAG.SEARCH", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var spec HybridRAGSearchSpec
+		if err := c.BindJSON(&spec); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		res, err := app.ModelEventHub.SearchHybridRAGSpec(c.Context(), spec)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, res)
+	})
+
 	app.UnifiedServer = srv
 
 	app.Router.Get("/api/unified/metrics", func(w http.ResponseWriter, _ *http.Request) {

@@ -10,9 +10,12 @@ import (
 	"strings"
 	"sync"
 
+	"rawgo.local/primitives/ai"
 	"rawgo.local/primitives/realtime"
+	"rawgo.local/primitives/search"
 	"rawgo.local/primitives/store"
 	rawunified "rawgo.local/primitives/unified"
+	"rawgo.local/primitives/vector"
 )
 
 // Model starts a new Eloquent v2.0 *store.ModelQuery[T] bound to app.DB through the
@@ -64,13 +67,31 @@ func NewFactory[T any](app *App, definition func(seq int) T) *store.Factory[T] {
 	return store.NewFactory[T](app.DB, definition)
 }
 
-// Pivot returns a *store.PivotQuery[T] for managing a BelongsToMany pivot relationship
+// Pivot returns a *store.PivotQuery[T] for managing a BelongsToMany, MorphToMany, or MorphedByMany pivot relationship
 // (Attach, Detach, Sync, Toggle, UpdateExistingPivot, PivotRecords) on app.DB.
 func Pivot[T any](app *App, parentModelOrID any, relation string) *store.PivotQuery[T] {
 	if app == nil {
 		return store.Pivot[T](nil, parentModelOrID, relation)
 	}
 	return store.Pivot[T](app.DB, parentModelOrID, relation)
+}
+
+// MorphToMany returns a *store.PivotQuery[T] for managing a polymorphic many-to-many relationship
+// (`db:"morph_to_many=...,morph=..."`) on app.DB.
+func MorphToMany[T any](app *App, parentModelOrID any, relation string) *store.PivotQuery[T] {
+	if app == nil {
+		return store.MorphToMany[T](nil, parentModelOrID, relation)
+	}
+	return store.MorphToMany[T](app.DB, parentModelOrID, relation)
+}
+
+// MorphedByMany returns a *store.PivotQuery[T] for managing the inverse of a polymorphic many-to-many relationship
+// (`db:"morphed_by_many=...,morph=..."`) on app.DB.
+func MorphedByMany[T any](app *App, parentModelOrID any, relation string) *store.PivotQuery[T] {
+	if app == nil {
+		return store.MorphedByMany[T](nil, parentModelOrID, relation)
+	}
+	return store.MorphedByMany[T](app.DB, parentModelOrID, relation)
 }
 
 // ToMap serializes model T to a map[string]any, omitting `db:"hidden"` fields and merging Appends().
@@ -1066,6 +1087,655 @@ func (h *MultiprotocolModelEventHub) StreamQueryUDP(ctx context.Context, pc net.
 		return nil
 	})
 }
+
+// ============================================================================
+// Eloquent v2.1: Automatic AfterCommit Search (BM25F) & Vector (HNSW) RAG Sync
+// ============================================================================
+
+// SearchableModel may be implemented by an Eloquent struct model to customize how it is
+// indexed into app.Search (Okapi BM25F). If not implemented, ObserveSearchable[T] and
+// SyncSearchIndex[T] automatically extract fields, facets, and numeric attributes from ToMap(model).
+type SearchableModel interface {
+	ToSearchDocument() search.Document
+}
+
+// ConditionalSearchable may be implemented by an Eloquent struct model to control whether
+// a particular record should be indexed (e.g. only when Status == "published").
+// When a previously indexed record transitions to ShouldBeSearchable() == false on Update,
+// ObserveSearchable[T] and ObserveHybridRAG[T] automatically remove it from app.Search and app.Vectors.
+type ConditionalSearchable interface {
+	ShouldBeSearchable() bool
+}
+
+// HybridRAGDocument describes a unified lexical (BM25F) + semantic (HNSW) document representation
+// derived from an Eloquent model T.
+type HybridRAGDocument struct {
+	ID       string              `json:"id"`
+	Title    string              `json:"title"`
+	Body     string              `json:"body"`
+	Fields   map[string]string   `json:"fields,omitempty"`
+	Facets   map[string][]string `json:"facets,omitempty"`
+	Numbers  map[string]float64  `json:"numbers,omitempty"`
+	Metadata map[string]string   `json:"metadata,omitempty"`
+	Vector   []float32           `json:"vector,omitempty"`
+}
+
+// HybridRAGModel may be implemented by an Eloquent struct model to customize how it is
+// indexed into both app.Search (BM25F) and app.Vectors (HNSW).
+type HybridRAGModel interface {
+	ToHybridRAGDocument() HybridRAGDocument
+}
+
+type searchableConfig[T any] struct {
+	preloads    []string
+	idPrefix    string
+	mapper      func(T) search.Document
+	shouldIndex func(T) bool
+}
+
+// SearchableOption configures ObserveSearchable[T] and SyncSearchIndex[T].
+type SearchableOption[T any] func(*searchableConfig[T])
+
+// WithSearchPreloads specifies Eloquent relationships (e.g. "Tags", "Author") to eager-load
+// before converting model T into a search.Document.
+func WithSearchPreloads[T any](relations ...string) SearchableOption[T] {
+	return func(c *searchableConfig[T]) {
+		c.preloads = append(c.preloads, relations...)
+	}
+}
+
+// WithSearchIDPrefix prepends prefix to the model primary key when indexing/deleting in app.Search.
+func WithSearchIDPrefix[T any](prefix string) SearchableOption[T] {
+	return func(c *searchableConfig[T]) {
+		c.idPrefix = prefix
+	}
+}
+
+// WithSearchMapper provides a custom mapping function from model T to search.Document.
+func WithSearchMapper[T any](fn func(T) search.Document) SearchableOption[T] {
+	return func(c *searchableConfig[T]) {
+		c.mapper = fn
+	}
+}
+
+// WithSearchShouldIndex provides a custom predicate controlling whether model T is indexed.
+func WithSearchShouldIndex[T any](fn func(T) bool) SearchableOption[T] {
+	return func(c *searchableConfig[T]) {
+		c.shouldIndex = fn
+	}
+}
+
+type hybridRAGConfig[T any] struct {
+	preloads    []string
+	idPrefix    string
+	mapper      func(T) HybridRAGDocument
+	shouldIndex func(T) bool
+}
+
+// HybridRAGOption configures ObserveHybridRAG[T] and SyncHybridRAGIndex[T].
+type HybridRAGOption[T any] func(*hybridRAGConfig[T])
+
+// WithRAGPreloads specifies Eloquent relationships (such as polymorphic "Tags") to eager-load
+// before converting model T into a HybridRAGDocument.
+func WithRAGPreloads[T any](relations ...string) HybridRAGOption[T] {
+	return func(c *hybridRAGConfig[T]) {
+		c.preloads = append(c.preloads, relations...)
+	}
+}
+
+// WithRAGIDPrefix prepends prefix to the model primary key when indexing/deleting in app.Search and app.Vectors.
+func WithRAGIDPrefix[T any](prefix string) HybridRAGOption[T] {
+	return func(c *hybridRAGConfig[T]) {
+		c.idPrefix = prefix
+	}
+}
+
+// WithRAGMapper provides a custom mapping function from model T to HybridRAGDocument.
+func WithRAGMapper[T any](fn func(T) HybridRAGDocument) HybridRAGOption[T] {
+	return func(c *hybridRAGConfig[T]) {
+		c.mapper = fn
+	}
+}
+
+// WithRAGShouldIndex provides a custom predicate controlling whether model T is indexed in app.Search and app.Vectors.
+func WithRAGShouldIndex[T any](fn func(T) bool) HybridRAGOption[T] {
+	return func(c *hybridRAGConfig[T]) {
+		c.shouldIndex = fn
+	}
+}
+
+func checkModelShouldIndex[T any](item T, customFn func(T) bool) bool {
+	if customFn != nil && !customFn(item) {
+		return false
+	}
+	if cs, ok := any(item).(ConditionalSearchable); ok {
+		return cs.ShouldBeSearchable()
+	}
+	if cs, ok := any(&item).(ConditionalSearchable); ok {
+		return cs.ShouldBeSearchable()
+	}
+	return true
+}
+
+func buildDefaultHybridRAGDocument[T any](item T) HybridRAGDocument {
+	if hm, ok := any(item).(HybridRAGModel); ok {
+		return hm.ToHybridRAGDocument()
+	}
+	if hm, ok := any(&item).(HybridRAGModel); ok {
+		return hm.ToHybridRAGDocument()
+	}
+	if sm, ok := any(item).(SearchableModel); ok {
+		sdoc := sm.ToSearchDocument()
+		meta := make(map[string]string, len(sdoc.Facets))
+		for k, vals := range sdoc.Facets {
+			if len(vals) > 0 {
+				meta[k] = strings.Join(vals, ",")
+			}
+		}
+		return HybridRAGDocument{
+			ID:       sdoc.ID,
+			Title:    sdoc.Fields["title"],
+			Body:     sdoc.Fields["body"],
+			Fields:   sdoc.Fields,
+			Facets:   sdoc.Facets,
+			Numbers:  sdoc.Numbers,
+			Metadata: meta,
+		}
+	}
+	if sm, ok := any(&item).(SearchableModel); ok {
+		sdoc := sm.ToSearchDocument()
+		meta := make(map[string]string, len(sdoc.Facets))
+		for k, vals := range sdoc.Facets {
+			if len(vals) > 0 {
+				meta[k] = strings.Join(vals, ",")
+			}
+		}
+		return HybridRAGDocument{
+			ID:       sdoc.ID,
+			Title:    sdoc.Fields["title"],
+			Body:     sdoc.Fields["body"],
+			Fields:   sdoc.Fields,
+			Facets:   sdoc.Facets,
+			Numbers:  sdoc.Numbers,
+			Metadata: meta,
+		}
+	}
+
+	m := store.ToMap(item)
+	id := store.PrimaryKeyValue(item)
+	if id == "" {
+		if rawID, ok := m["id"]; ok && rawID != nil {
+			id = strings.TrimSpace(fmt.Sprint(rawID))
+		}
+	}
+
+	fields := make(map[string]string)
+	facets := make(map[string][]string)
+	numbers := make(map[string]float64)
+	metadata := make(map[string]string)
+
+	var title, body string
+	var bodyParts []string
+
+	for k, v := range m {
+		if v == nil || k == "id" || strings.HasSuffix(k, "_at") {
+			continue
+		}
+		switch tv := v.(type) {
+		case string:
+			clean := strings.TrimSpace(tv)
+			if clean == "" {
+				continue
+			}
+			fields[k] = clean
+			lk := strings.ToLower(k)
+			switch lk {
+			case "title", "name", "subject", "headline":
+				if title == "" {
+					title = clean
+				}
+			case "body", "content", "description", "summary", "text":
+				if body == "" {
+					body = clean
+				} else {
+					bodyParts = append(bodyParts, clean)
+				}
+			case "status", "category", "type", "role", "tenant_id", "author_id", "slug":
+				facets[lk] = []string{clean}
+				metadata[lk] = clean
+			default:
+				if len(clean) <= 64 && !strings.Contains(clean, " ") {
+					facets[lk] = []string{clean}
+					metadata[lk] = clean
+				} else {
+					bodyParts = append(bodyParts, clean)
+				}
+			}
+		case int:
+			numbers[k] = float64(tv)
+		case int64:
+			numbers[k] = float64(tv)
+		case float64:
+			numbers[k] = tv
+		case []string:
+			if len(tv) > 0 {
+				facets[strings.ToLower(k)] = tv
+				metadata[strings.ToLower(k)] = strings.Join(tv, ",")
+				fields[strings.ToLower(k)] = strings.Join(tv, " ")
+				bodyParts = append(bodyParts, strings.Join(tv, " "))
+			}
+		case []map[string]any:
+			extractNestedRelationFacets(strings.ToLower(k), tv, fields, facets, metadata, &bodyParts)
+		case []any:
+			var nestedMaps []map[string]any
+			for _, elem := range tv {
+				if em, ok := elem.(map[string]any); ok {
+					nestedMaps = append(nestedMaps, em)
+				}
+			}
+			if len(nestedMaps) > 0 {
+				extractNestedRelationFacets(strings.ToLower(k), nestedMaps, fields, facets, metadata, &bodyParts)
+			}
+		}
+	}
+
+	if body == "" && len(bodyParts) > 0 {
+		body = strings.Join(bodyParts, "\n")
+	} else if len(bodyParts) > 0 {
+		body = body + "\n" + strings.Join(bodyParts, "\n")
+	}
+	if title != "" {
+		fields["title"] = title
+		metadata["title"] = title
+	}
+	if body != "" {
+		fields["body"] = body
+		metadata["body"] = body
+	}
+
+	return HybridRAGDocument{
+		ID:       id,
+		Title:    title,
+		Body:     body,
+		Fields:   fields,
+		Facets:   facets,
+		Numbers:  numbers,
+		Metadata: metadata,
+	}
+}
+
+func extractNestedRelationFacets(
+	relKey string,
+	items []map[string]any,
+	fields map[string]string,
+	facets map[string][]string,
+	metadata map[string]string,
+	bodyParts *[]string,
+) {
+	var tokens []string
+	var textTokens []string
+	for _, item := range items {
+		if slug, ok := item["slug"].(string); ok && strings.TrimSpace(slug) != "" {
+			tokens = append(tokens, strings.TrimSpace(slug))
+		} else if name, ok := item["name"].(string); ok && strings.TrimSpace(name) != "" {
+			tokens = append(tokens, strings.TrimSpace(name))
+		} else if id, ok := item["id"].(string); ok && strings.TrimSpace(id) != "" {
+			tokens = append(tokens, strings.TrimSpace(id))
+		}
+		if name, ok := item["name"].(string); ok && strings.TrimSpace(name) != "" {
+			textTokens = append(textTokens, strings.TrimSpace(name))
+		}
+		if title, ok := item["title"].(string); ok && strings.TrimSpace(title) != "" {
+			textTokens = append(textTokens, strings.TrimSpace(title))
+		}
+	}
+	if len(tokens) > 0 {
+		facets[relKey] = tokens
+		metadata[relKey] = strings.Join(tokens, ",")
+	}
+	if len(textTokens) > 0 {
+		joined := strings.Join(textTokens, " ")
+		fields[relKey] = joined
+		*bodyParts = append(*bodyParts, joined)
+	}
+}
+
+func toSearchDocFromRAGDoc(doc HybridRAGDocument) search.Document {
+	fields := make(map[string]string, len(doc.Fields)+2)
+	for k, v := range doc.Fields {
+		fields[k] = v
+	}
+	if doc.Title != "" && fields["title"] == "" {
+		fields["title"] = doc.Title
+	}
+	if doc.Body != "" && fields["body"] == "" {
+		fields["body"] = doc.Body
+	}
+	facets := make(map[string][]string, len(doc.Facets)+len(doc.Metadata))
+	for k, v := range doc.Facets {
+		facets[k] = v
+	}
+	for k, v := range doc.Metadata {
+		if k == "title" || k == "body" || strings.TrimSpace(v) == "" {
+			continue
+		}
+		if _, exists := facets[k]; !exists {
+			if strings.Contains(v, ",") {
+				facets[k] = strings.Split(v, ",")
+			} else {
+				facets[k] = []string{v}
+			}
+		}
+	}
+	return search.Document{
+		ID:      doc.ID,
+		Fields:  fields,
+		Facets:  facets,
+		Numbers: doc.Numbers,
+	}
+}
+
+func indexSingleSearchModel[T any](ctx context.Context, app *App, item T, cfg searchableConfig[T]) error {
+	if app == nil || app.Search == nil {
+		return nil
+	}
+	var doc search.Document
+	if cfg.mapper != nil {
+		doc = cfg.mapper(item)
+	} else if sm, ok := any(item).(SearchableModel); ok {
+		doc = sm.ToSearchDocument()
+	} else if sm, ok := any(&item).(SearchableModel); ok {
+		doc = sm.ToSearchDocument()
+	} else {
+		doc = toSearchDocFromRAGDoc(buildDefaultHybridRAGDocument(item))
+	}
+	if doc.ID == "" {
+		doc.ID = store.PrimaryKeyValue(item)
+	}
+	if cfg.idPrefix != "" && !strings.HasPrefix(doc.ID, cfg.idPrefix) {
+		doc.ID = cfg.idPrefix + doc.ID
+	}
+	if doc.ID == "" {
+		return nil
+	}
+	if !checkModelShouldIndex(item, cfg.shouldIndex) {
+		_ = app.Search.Delete(ctx, doc.ID)
+		return nil
+	}
+	if err := app.Search.Index(ctx, doc); err != nil {
+		return err
+	}
+	if app.Metrics != nil {
+		app.Metrics.Counter("rawgo_eloquent_search_synced_total").Inc()
+	}
+	return nil
+}
+
+func indexSingleHybridRAGModel[T any](ctx context.Context, app *App, item T, cfg hybridRAGConfig[T]) error {
+	if app == nil {
+		return nil
+	}
+	var doc HybridRAGDocument
+	if cfg.mapper != nil {
+		doc = cfg.mapper(item)
+	} else {
+		doc = buildDefaultHybridRAGDocument(item)
+	}
+	if doc.ID == "" {
+		doc.ID = store.PrimaryKeyValue(item)
+	}
+	if cfg.idPrefix != "" && !strings.HasPrefix(doc.ID, cfg.idPrefix) {
+		doc.ID = cfg.idPrefix + doc.ID
+	}
+	if doc.ID == "" {
+		return nil
+	}
+	if !checkModelShouldIndex(item, cfg.shouldIndex) {
+		if app.Search != nil {
+			_ = app.Search.Delete(ctx, doc.ID)
+		}
+		if app.Vectors != nil {
+			_ = app.Vectors.Delete(doc.ID)
+		}
+		return nil
+	}
+
+	sdoc := toSearchDocFromRAGDoc(doc)
+	if app.Search != nil {
+		if err := app.Search.Index(ctx, sdoc); err != nil {
+			return err
+		}
+	}
+
+	if app.Vectors != nil {
+		vec := doc.Vector
+		if len(vec) == 0 && app.AI != nil {
+			embedInput := strings.TrimSpace(doc.Title + "\n" + doc.Body)
+			if len(doc.Fields) > 0 {
+				if tagText, ok := doc.Fields["tags"]; ok && tagText != "" && !strings.Contains(embedInput, tagText) {
+					embedInput = strings.TrimSpace(embedInput + "\n" + tagText)
+				}
+			}
+			if embedInput == "" {
+				embedInput = doc.ID
+			}
+			if embRes, err := app.AI.Embed(ctx, &ai.EmbedRequest{Inputs: []string{embedInput}}); err == nil && len(embRes.Embeddings) > 0 && len(embRes.Embeddings[0]) > 0 {
+				vec = float64SliceToFloat32(embRes.Embeddings[0])
+			}
+		}
+		if len(vec) > 0 {
+			meta := make(map[string]string, len(doc.Metadata)+len(doc.Facets)+2)
+			for k, vals := range doc.Facets {
+				if len(vals) > 0 {
+					meta[k] = strings.Join(vals, ",")
+				}
+			}
+			for k, v := range doc.Metadata {
+				meta[k] = v
+			}
+			if doc.Title != "" {
+				meta["title"] = doc.Title
+			}
+			if doc.Body != "" {
+				meta["body"] = doc.Body
+			}
+			if err := app.Vectors.Upsert(vector.Record{
+				ID:       doc.ID,
+				Vector:   vec,
+				Metadata: meta,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+
+	if app.Metrics != nil {
+		app.Metrics.Counter("rawgo_eloquent_rag_synced_total").Inc()
+	}
+	return nil
+}
+
+// ObserveSearchable registers an AfterCommit observer on app.DB.ModelEvents() for model T
+// that automatically keeps app.Search (Okapi BM25F) synchronized whenever a record of T is
+// created, updated, restored, deleted, force-deleted, or has a pivot/morph_to_many relation mutated.
+// Because it subscribes to app.DB.ModelEvents(), rolled-back transactions never pollute app.Search.
+// Returns an unsubscribe function.
+func ObserveSearchable[T any](app *App, opts ...SearchableOption[T]) func() {
+	if app == nil || app.DB == nil {
+		return func() {}
+	}
+	var cfg searchableConfig[T]
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	store.RegisterModel[T](app.DB)
+	table := store.TableNameOf[T]()
+	if table == "" {
+		return func() {}
+	}
+
+	return app.DB.ModelEvents().Subscribe("eloquent."+table+".*", func(ctx context.Context, ev store.ModelEvent) {
+		if !ev.Committed || strings.TrimSpace(ev.ModelID) == "" {
+			return
+		}
+		docID := cfg.idPrefix + ev.ModelID
+		switch ev.Stage {
+		case "deleted", "force_deleted":
+			if app.Search != nil {
+				_ = app.Search.Delete(ctx, docID)
+			}
+		case "created", "updated", "restored":
+			mq := Model[T](app).WithoutEvents()
+			if len(cfg.preloads) > 0 {
+				mq.With(cfg.preloads...)
+			}
+			item, err := mq.Find(ctx, ev.ModelID)
+			if err != nil {
+				if app.Search != nil {
+					_ = app.Search.Delete(ctx, docID)
+				}
+				return
+			}
+			_ = indexSingleSearchModel(ctx, app, item, cfg)
+		}
+	})
+}
+
+// ObserveHybridRAG registers an AfterCommit observer on app.DB.ModelEvents() for model T
+// that automatically keeps both app.Search (Okapi BM25F) and app.Vectors (HNSW embeddings)
+// synchronized whenever a record of T is created, updated, restored, deleted, force-deleted,
+// or has a BelongsToMany / MorphToMany / MorphedByMany pivot relation mutated.
+// Because it subscribes to app.DB.ModelEvents(), rolled-back transactions never pollute the RAG indices.
+// Returns an unsubscribe function.
+func ObserveHybridRAG[T any](app *App, opts ...HybridRAGOption[T]) func() {
+	if app == nil || app.DB == nil {
+		return func() {}
+	}
+	var cfg hybridRAGConfig[T]
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	store.RegisterModel[T](app.DB)
+	table := store.TableNameOf[T]()
+	if table == "" {
+		return func() {}
+	}
+
+	return app.DB.ModelEvents().Subscribe("eloquent."+table+".*", func(ctx context.Context, ev store.ModelEvent) {
+		if !ev.Committed || strings.TrimSpace(ev.ModelID) == "" {
+			return
+		}
+		docID := cfg.idPrefix + ev.ModelID
+		switch ev.Stage {
+		case "deleted", "force_deleted":
+			if app.Search != nil {
+				_ = app.Search.Delete(ctx, docID)
+			}
+			if app.Vectors != nil {
+				_ = app.Vectors.Delete(docID)
+			}
+		case "created", "updated", "restored":
+			mq := Model[T](app).WithoutEvents()
+			if len(cfg.preloads) > 0 {
+				mq.With(cfg.preloads...)
+			}
+			item, err := mq.Find(ctx, ev.ModelID)
+			if err != nil {
+				if app.Search != nil {
+					_ = app.Search.Delete(ctx, docID)
+				}
+				if app.Vectors != nil {
+					_ = app.Vectors.Delete(docID)
+				}
+				return
+			}
+			_ = indexSingleHybridRAGModel(ctx, app, item, cfg)
+		}
+	})
+}
+
+// SyncSearchIndex batch-indexes all existing records of model T in app.DB into app.Search (BM25F)
+// using mutation-safe keyset batches (ChunkById). Returns the number of indexed records.
+func SyncSearchIndex[T any](ctx context.Context, app *App, opts ...SearchableOption[T]) (int, error) {
+	if app == nil || app.DB == nil {
+		return 0, errors.New("mvc: app.DB is not initialized")
+	}
+	var cfg searchableConfig[T]
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	mq := Model[T](app).WithoutEvents()
+	if len(cfg.preloads) > 0 {
+		mq.With(cfg.preloads...)
+	}
+	indexed := 0
+	err := mq.ChunkById(ctx, 100, func(batch []T, _ int) error {
+		for _, item := range batch {
+			if err := indexSingleSearchModel(ctx, app, item, cfg); err != nil {
+				return err
+			}
+			if checkModelShouldIndex(item, cfg.shouldIndex) {
+				indexed++
+			}
+		}
+		return nil
+	})
+	return indexed, err
+}
+
+// SyncHybridRAGIndex batch-indexes all existing records of model T in app.DB into both
+// app.Search (BM25F) and app.Vectors (HNSW) using mutation-safe keyset batches (ChunkById).
+func SyncHybridRAGIndex[T any](ctx context.Context, app *App, opts ...HybridRAGOption[T]) (int, error) {
+	if app == nil || app.DB == nil {
+		return 0, errors.New("mvc: app.DB is not initialized")
+	}
+	var cfg hybridRAGConfig[T]
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	mq := Model[T](app).WithoutEvents()
+	if len(cfg.preloads) > 0 {
+		mq.With(cfg.preloads...)
+	}
+	indexed := 0
+	err := mq.ChunkById(ctx, 100, func(batch []T, _ int) error {
+		for _, item := range batch {
+			if err := indexSingleHybridRAGModel(ctx, app, item, cfg); err != nil {
+				return err
+			}
+			if checkModelShouldIndex(item, cfg.shouldIndex) {
+				indexed++
+			}
+		}
+		return nil
+	})
+	return indexed, err
+}
+
+// HybridRAGSearchSpec defines a multiprotocol Hybrid RAG search request over WS, TCP, or UDP.
+type HybridRAGSearchSpec struct {
+	Query          string              `json:"query"`
+	TopK           int                 `json:"top_k,omitempty"`
+	TermFilters    map[string][]string `json:"term_filters,omitempty"`
+	MetadataFilter map[string]string   `json:"metadata_filter,omitempty"`
+}
+
+// SearchHybridRAGSpec executes a HybridRAGSearchSpec (BM25F + HNSW RRF + AI synthesis) against h.app.
+func (h *MultiprotocolModelEventHub) SearchHybridRAGSpec(ctx context.Context, spec HybridRAGSearchSpec) (HybridRAGResponse, error) {
+	if h == nil || h.app == nil {
+		return HybridRAGResponse{}, errors.New("mvc: app is not initialized")
+	}
+	return h.app.HybridSearchRAGFiltered(ctx, spec.Query, spec.TopK, spec.TermFilters, spec.MetadataFilter)
+}
+
 
 
 

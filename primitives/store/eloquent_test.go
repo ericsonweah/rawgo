@@ -62,7 +62,9 @@ type eloquentPost struct {
 	Author        *eloquentAuthor   `db:"belongs_to=eloquent_authors,foreign_key=author_id,touches=Author"`
 	Comments      []eloquentComment `db:"morph_many=eloquent_comments,morph=commentable"`
 	CoverImage    *eloquentImage    `db:"morph_one=eloquent_images,morph=imageable"`
+	Tags          []eloquentTag     `db:"morph_to_many=eloquent_taggables,morph=taggable,related_key=tag_id"`
 	CommentsCount int               `db:"count_of=Comments"`
+	TagsCount     int               `db:"count_of=Tags"`
 }
 
 func (eloquentPost) TableName() string { return "eloquent_posts" }
@@ -72,9 +74,23 @@ type eloquentVideo struct {
 	Title      string            `db:"title,required"`
 	Comments   []eloquentComment `db:"morph_many=eloquent_comments,morph=commentable"`
 	CoverImage *eloquentImage    `db:"morph_one=eloquent_images,morph=imageable"`
+	Tags       []eloquentTag     `db:"morph_to_many=eloquent_taggables,morph=taggable,related_key=tag_id"`
+	TagsCount  int               `db:"count_of=Tags"`
 }
 
 func (eloquentVideo) TableName() string { return "eloquent_videos" }
+
+type eloquentTag struct {
+	ID          string          `db:"id,primary"`
+	Name        string          `db:"name,required,unique"`
+	Slug        string          `db:"slug,required,unique"`
+	Posts       []eloquentPost  `db:"morphed_by_many=eloquent_taggables,morph=taggable,foreign_key=tag_id"`
+	Videos      []eloquentVideo `db:"morphed_by_many=eloquent_taggables,morph=taggable,foreign_key=tag_id"`
+	PostsCount  int             `db:"count_of=Posts"`
+	VideosCount int             `db:"count_of=Videos"`
+}
+
+func (eloquentTag) TableName() string { return "eloquent_tags" }
 
 type eloquentComment struct {
 	ID              string          `db:"id,primary"`
@@ -1164,6 +1180,256 @@ func TestEloquentCursorPaginationChunkByIdStreamingUpsertAndPluck(t *testing.T) 
 		t.Fatalf("StreamSpec failed: summary=%+v pages=%d total=%d err=%v", summary, streamedPages, streamedTotal, err)
 	}
 }
+
+func TestEloquentPolymorphicManyToManyMorphToManyAndMorphedByMany(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+
+	if err := AutoMigrate[eloquentAuthor](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate author failed: %v", err)
+	}
+	if err := AutoMigrate[eloquentPost](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate post failed: %v", err)
+	}
+	if err := AutoMigrate[eloquentVideo](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate video failed: %v", err)
+	}
+	if err := AutoMigrate[eloquentTag](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate tag failed: %v", err)
+	}
+
+	author := &eloquentAuthor{
+		ID:    "auth-poly-1",
+		Name:  "Grace Hopper",
+		Email: "grace@rawgo.dev",
+	}
+	if err := Model[eloquentAuthor](db).Create(ctx, author); err != nil {
+		t.Fatalf("create author failed: %v", err)
+	}
+
+	// Deliberately use the same ID ("entity-1") for both a Post and a Video to prove polymorphic isolation
+	// via taggable_type + taggable_id in the shared eloquent_taggables table!
+	post1 := &eloquentPost{
+		ID:       "entity-1",
+		AuthorID: author.ID,
+		Title:    "Compiler Design in Go",
+		Status:   "published",
+	}
+	if err := Model[eloquentPost](db).Create(ctx, post1); err != nil {
+		t.Fatalf("create post1 failed: %v", err)
+	}
+	post2 := &eloquentPost{
+		ID:       "post-poly-2",
+		AuthorID: author.ID,
+		Title:    "Zero-Dependency Architecture",
+		Status:   "published",
+	}
+	if err := Model[eloquentPost](db).Create(ctx, post2); err != nil {
+		t.Fatalf("create post2 failed: %v", err)
+	}
+
+	video1 := &eloquentVideo{
+		ID:    "entity-1",
+		Title: "Live Keynote: Multiprotocol Servers",
+	}
+	if err := Model[eloquentVideo](db).Create(ctx, video1); err != nil {
+		t.Fatalf("create video1 failed: %v", err)
+	}
+
+	tagGo := &eloquentTag{ID: "tag-go", Name: "GoLang", Slug: "golang"}
+	tagSys := &eloquentTag{ID: "tag-sys", Name: "Systems", Slug: "systems"}
+	tagAI := &eloquentTag{ID: "tag-ai", Name: "Hybrid RAG", Slug: "hybrid-rag"}
+	if err := Model[eloquentTag](db).Create(ctx, tagGo); err != nil {
+		t.Fatalf("create tagGo failed: %v", err)
+	}
+	if err := Model[eloquentTag](db).Create(ctx, tagSys); err != nil {
+		t.Fatalf("create tagSys failed: %v", err)
+	}
+	if err := Model[eloquentTag](db).Create(ctx, tagAI); err != nil {
+		t.Fatalf("create tagAI failed: %v", err)
+	}
+
+	// 1. Subscribe a LiveQuery watcher on eloquentPost with With("Tags") and WithCount("Tags")
+	watchCh := make(chan LiveQueryEvent[eloquentPost], 8)
+	cancelWatch, err := Model[eloquentPost](db).
+		WhereEq("id", post1.ID).
+		With("Tags").
+		WithCount("Tags").
+		Watch(ctx, func(ev LiveQueryEvent[eloquentPost]) {
+			watchCh <- ev
+		})
+	if err != nil {
+		t.Fatalf("Watch failed: %v", err)
+	}
+	defer cancelWatch()
+
+	// Drain initial snapshot
+	select {
+	case snap := <-watchCh:
+		if snap.Kind != "snapshot" || len(snap.Items) != 1 || snap.Items[0].TagsCount != 0 {
+			t.Fatalf("unexpected initial snapshot: %+v", snap)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial live query snapshot")
+	}
+
+	// 2. Attach tags to post1 ("entity-1") and video1 ("entity-1") via MorphToMany
+	if err := MorphToMany[eloquentPost](db, post1, "Tags").Attach(ctx, []string{tagGo.ID, tagSys.ID}, map[string]any{
+		"added_by": "editor",
+	}); err != nil {
+		t.Fatalf("MorphToMany Attach on post1 failed: %v", err)
+	}
+
+	// Verify LiveQuery watcher immediately receives a delta with Tags preloaded and TagsCount == 2!
+	select {
+	case delta := <-watchCh:
+		if delta.Kind != "delta" || len(delta.Items) != 1 || delta.Items[0].TagsCount != 2 || len(delta.Items[0].Tags) != 2 {
+			t.Fatalf("expected live query delta with 2 tags on post1, got %+v", delta)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for live query delta after MorphToMany Attach")
+	}
+
+	if err := MorphToMany[eloquentVideo](db, video1, "Tags").Attach(ctx, []string{tagGo.ID, tagAI.ID}, map[string]any{
+		"added_by": "producer",
+	}); err != nil {
+		t.Fatalf("MorphToMany Attach on video1 failed: %v", err)
+	}
+
+	// 3. Verify PivotRecords & UpdateExistingPivot isolate by taggable_type even though post1.ID == video1.ID == "entity-1"
+	if err := MorphToMany[eloquentPost](db, post1, "Tags").UpdateExistingPivot(ctx, tagGo.ID, map[string]any{
+		"added_by": "chief-editor",
+	}); err != nil {
+		t.Fatalf("UpdateExistingPivot failed: %v", err)
+	}
+
+	postPivots, err := MorphToMany[eloquentPost](db, post1, "Tags").PivotRecords(ctx)
+	if err != nil || len(postPivots) != 2 {
+		t.Fatalf("expected 2 post pivot records, got %d (%v)", len(postPivots), err)
+	}
+	videoPivots, err := MorphToMany[eloquentVideo](db, video1, "Tags").PivotRecords(ctx)
+	if err != nil || len(videoPivots) != 2 {
+		t.Fatalf("expected 2 video pivot records, got %d (%v)", len(videoPivots), err)
+	}
+	for _, r := range videoPivots {
+		if r.String("tag_id") == tagGo.ID && r.String("added_by") != "producer" {
+			t.Fatalf("expected video pivot added_by to remain 'producer', got %v", r["added_by"])
+		}
+	}
+
+	// 4. Inverse MorphedByMany: attach post2 to tagAI from the Tag side!
+	if err := MorphedByMany[eloquentTag](db, tagAI, "Posts").Attach(ctx, []string{post2.ID}, map[string]any{
+		"added_by": "rag-indexer",
+	}); err != nil {
+		t.Fatalf("MorphedByMany Attach failed: %v", err)
+	}
+
+	// 5. Eager load MorphedByMany on Tag (With("Posts", "Videos") + WithCount("Posts", "Videos"))
+	tags, err := Model[eloquentTag](db).
+		With("Posts", "Videos").
+		WithCount("Posts", "Videos").
+		OrderBy("id", false).
+		Get(ctx)
+	if err != nil {
+		t.Fatalf("Get tags with Posts and Videos failed: %v", err)
+	}
+	if len(tags) != 3 {
+		t.Fatalf("expected 3 tags, got %d", len(tags))
+	}
+	// tag-ai: 1 post (post2), 1 video (video1)
+	// tag-go: 1 post (post1), 1 video (video1)
+	// tag-sys: 1 post (post1), 0 videos
+	for _, tg := range tags {
+		switch tg.ID {
+		case "tag-ai":
+			if tg.PostsCount != 1 || tg.VideosCount != 1 || len(tg.Posts) != 1 || tg.Posts[0].ID != post2.ID || len(tg.Videos) != 1 || tg.Videos[0].ID != video1.ID {
+				t.Fatalf("unexpected tag-ai relations: %+v", tg)
+			}
+		case "tag-go":
+			if tg.PostsCount != 1 || tg.VideosCount != 1 || len(tg.Posts) != 1 || tg.Posts[0].ID != post1.ID || len(tg.Videos) != 1 || tg.Videos[0].ID != video1.ID {
+				t.Fatalf("unexpected tag-go relations: %+v", tg)
+			}
+		case "tag-sys":
+			if tg.PostsCount != 1 || tg.VideosCount != 0 || len(tg.Posts) != 1 || tg.Posts[0].ID != post1.ID || len(tg.Videos) != 0 {
+				t.Fatalf("unexpected tag-sys relations: %+v", tg)
+			}
+		}
+	}
+
+	// 6. Deep nested polymorphic eager loading: Post -> Tags -> Videos
+	loadedPost1, err := Model[eloquentPost](db).
+		With("Tags.Videos").
+		WithCount("Tags").
+		Find(ctx, post1.ID)
+	if err != nil {
+		t.Fatalf("Find post1 with Tags.Videos failed: %v", err)
+	}
+	if loadedPost1.TagsCount != 2 || len(loadedPost1.Tags) != 2 {
+		t.Fatalf("expected 2 tags on loadedPost1, got count=%d len=%d", loadedPost1.TagsCount, len(loadedPost1.Tags))
+	}
+	foundVideoViaTag := false
+	for _, tg := range loadedPost1.Tags {
+		if tg.ID == tagGo.ID && len(tg.Videos) == 1 && tg.Videos[0].ID == video1.ID {
+			foundVideoViaTag = true
+		}
+	}
+	if !foundVideoViaTag {
+		t.Fatalf("expected nested Tags.Videos preload to populate video1 under tag-go, got %+v", loadedPost1.Tags)
+	}
+
+	// 7. WhereHas & WhereDoesntHave across MorphToMany and MorphedByMany
+	aiPosts, err := Model[eloquentPost](db).
+		WhereHas("Tags", func(qb *QueryBuilder) {
+			qb.WhereEq("slug", "hybrid-rag")
+		}).
+		Get(ctx)
+	if err != nil || len(aiPosts) != 1 || aiPosts[0].ID != post2.ID {
+		t.Fatalf("expected WhereHas(Tags, slug=hybrid-rag) to return [post2], got %+v (err=%v)", aiPosts, err)
+	}
+
+	tagsWithVideos, err := Model[eloquentTag](db).
+		WhereHas("Videos", nil).
+		OrderBy("id", false).
+		Get(ctx)
+	if err != nil || len(tagsWithVideos) != 2 || tagsWithVideos[0].ID != "tag-ai" || tagsWithVideos[1].ID != "tag-go" {
+		t.Fatalf("expected WhereHas(Videos) to return [tag-ai, tag-go], got %+v (err=%v)", tagsWithVideos, err)
+	}
+
+	tagsWithoutVideos, err := Model[eloquentTag](db).
+		WhereDoesntHave("Videos", nil).
+		Get(ctx)
+	if err != nil || len(tagsWithoutVideos) != 1 || tagsWithoutVideos[0].ID != "tag-sys" {
+		t.Fatalf("expected WhereDoesntHave(Videos) to return [tag-sys], got %+v (err=%v)", tagsWithoutVideos, err)
+	}
+
+	// 8. Toggle & Sync on MorphToMany without disturbing video1's rows in eloquent_taggables
+	toggleRes, err := MorphToMany[eloquentPost](db, post1, "Tags").Toggle(ctx, []string{tagSys.ID, tagAI.ID})
+	if err != nil {
+		t.Fatalf("Toggle failed: %v", err)
+	}
+	if len(toggleRes.Detached) != 1 || toggleRes.Detached[0] != tagSys.ID || len(toggleRes.Attached) != 1 || toggleRes.Attached[0] != tagAI.ID {
+		t.Fatalf("unexpected Toggle result: %+v", toggleRes)
+	}
+
+	syncRes, err := MorphToMany[eloquentPost](db, post1, "Tags").Sync(ctx, []string{tagGo.ID})
+	if err != nil {
+		t.Fatalf("Sync failed: %v", err)
+	}
+	if len(syncRes.Detached) != 1 || syncRes.Detached[0] != tagAI.ID {
+		t.Fatalf("unexpected Sync result: %+v", syncRes)
+	}
+
+	// Verify video1 still has both tagGo and tagAI intact!
+	reloadedVideo1, err := Model[eloquentVideo](db).With("Tags").WithCount("Tags").Find(ctx, video1.ID)
+	if err != nil || reloadedVideo1.TagsCount != 2 || len(reloadedVideo1.Tags) != 2 {
+		t.Fatalf("expected video1 to still have 2 tags after post1 Sync, got %+v (err=%v)", reloadedVideo1, err)
+	}
+}
+
 
 
 

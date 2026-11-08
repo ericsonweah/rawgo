@@ -971,7 +971,37 @@ func fetchRelatedRecordsForParent(tx *Tx, parentMeta *modelMeta, parentTable str
 		}
 		qb := tx.Query(targetTable).WhereEq(idCol, ownerID).Where(func(r Record) bool {
 			mt := r.String(typeCol)
-			return mt == parentTable || strings.EqualFold(mt, parentMeta.StructType.Name())
+			return mt == parentTable || (parentMeta != nil && strings.EqualFold(mt, parentMeta.StructType.Name()))
+		})
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		return qb.All()
+
+	case relMorphToMany, relMorphedByMany:
+		pivot, typeCol, parentKeyCol, childKeyCol, morphTypeVal, morphAltType := resolveMorphPivotNames(parentMeta, parentTable, targetMeta, targetTable, rel)
+		if !tx.HasTable(pivot) || !tx.HasTable(targetTable) {
+			return nil, nil
+		}
+		pID := parentRec.String("id")
+		if pID == "" {
+			return nil, nil
+		}
+		pivots, err := tx.Query(pivot).WhereEq(parentKeyCol, pID).Where(func(r Record) bool {
+			return matchesMorphType(r.String(typeCol), morphTypeVal, morphAltType)
+		}).All()
+		if err != nil || len(pivots) == 0 {
+			return nil, err
+		}
+		targetIDs := make(map[string]bool, len(pivots))
+		for _, pr := range pivots {
+			if tid := pr.String(childKeyCol); tid != "" {
+				targetIDs[tid] = true
+			}
+		}
+		qb := tx.Query(targetTable).Where(func(r Record) bool {
+			return targetIDs[r.String("id")]
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		if constraint != nil {
@@ -1043,6 +1073,76 @@ func resolvePivotNames(parentTable, targetTable string, rel *fieldMeta) (pivot, 
 		relatedKey = singularSnake(targetTable) + "_id"
 	}
 	return pivot, fk, relatedKey
+}
+
+func matchesMorphType(actual, canonicalTable, structName string) bool {
+	clean := strings.TrimSpace(actual)
+	if clean == "" {
+		return false
+	}
+	if clean == canonicalTable || strings.EqualFold(clean, canonicalTable) {
+		return true
+	}
+	if structName != "" && strings.EqualFold(clean, structName) {
+		return true
+	}
+	return false
+}
+
+func resolveMorphPivotNames(
+	parentMeta *modelMeta,
+	parentTable string,
+	targetMeta *modelMeta,
+	targetTable string,
+	rel *fieldMeta,
+) (pivot, typeCol, parentKeyCol, childKeyCol, morphTypeVal, morphAltType string) {
+	morphPrefix := strings.TrimSpace(rel.MorphName)
+	if morphPrefix == "" {
+		if rel.PivotTable != "" {
+			morphPrefix = singularSnake(rel.PivotTable)
+		} else if rel.RelKind == relMorphedByMany {
+			morphPrefix = singularSnake(parentTable) + "able"
+		} else {
+			morphPrefix = singularSnake(targetTable) + "able"
+		}
+	}
+	pivot = strings.TrimSpace(rel.PivotTable)
+	if pivot == "" {
+		pivot = pluralizeSnake(morphPrefix)
+	}
+	typeCol = morphPrefix + "_type"
+	idCol := morphPrefix + "_id"
+
+	if rel.RelKind == relMorphedByMany {
+		parentKeyCol = strings.TrimSpace(rel.ForeignKey)
+		if parentKeyCol == "" {
+			parentKeyCol = strings.TrimSpace(rel.RelatedKey)
+		}
+		if parentKeyCol == "" {
+			parentKeyCol = singularSnake(parentTable) + "_id"
+		}
+		childKeyCol = idCol
+		morphTypeVal = targetTable
+		if targetMeta != nil {
+			morphAltType = targetMeta.StructType.Name()
+		}
+		return pivot, typeCol, parentKeyCol, childKeyCol, morphTypeVal, morphAltType
+	}
+
+	// Default: relMorphToMany (parent is the morphable entity, target is the tag/category)
+	parentKeyCol = idCol
+	childKeyCol = strings.TrimSpace(rel.RelatedKey)
+	if childKeyCol == "" {
+		childKeyCol = strings.TrimSpace(rel.ForeignKey)
+	}
+	if childKeyCol == "" {
+		childKeyCol = singularSnake(targetTable) + "_id"
+	}
+	morphTypeVal = parentTable
+	if parentMeta != nil {
+		morphAltType = parentMeta.StructType.Name()
+	}
+	return pivot, typeCol, parentKeyCol, childKeyCol, morphTypeVal, morphAltType
 }
 
 func (mq *ModelQuery[T]) hydrateRelationsCountsAndObservers(ctx context.Context, items []T, recs []Record) error {
@@ -1325,6 +1425,61 @@ func eagerLoadPathReflect(
 			assignHydratedRelationSliceOrItem(fieldVal, matches, targetMeta, targetStructType, isSlice, isPtr, db, &childVals, &childRecs)
 		}
 
+	case relMorphToMany, relMorphedByMany:
+		pivot, typeCol, parentKeyCol, childKeyCol, morphTypeVal, morphAltType := resolveMorphPivotNames(parentMeta, parentTable, targetMeta, targetTable, rel)
+		if !tx.HasTable(pivot) || !tx.HasTable(targetTable) {
+			return nil
+		}
+		parentIDs := make(map[string]bool, len(parentRecs))
+		for _, pr := range parentRecs {
+			parentIDs[pr.String("id")] = true
+		}
+		pivotRecs, err := tx.Find(pivot, func(r Record) bool {
+			return parentIDs[r.String(parentKeyCol)] && matchesMorphType(r.String(typeCol), morphTypeVal, morphAltType)
+		}, nil, 0)
+		if err != nil {
+			return err
+		}
+		targetIDs := make(map[string]bool)
+		parentToTargets := make(map[string][]string)
+		for _, pRec := range pivotRecs {
+			pID := pRec.String(parentKeyCol)
+			tID := pRec.String(childKeyCol)
+			if pID != "" && tID != "" {
+				targetIDs[tID] = true
+				parentToTargets[pID] = append(parentToTargets[pID], tID)
+			}
+		}
+		if len(targetIDs) == 0 {
+			return nil
+		}
+		qb := tx.Query(targetTable).Where(func(r Record) bool {
+			return targetIDs[r.String("id")]
+		})
+		applySoftDeleteFilter(qb, targetMeta)
+		if constraint != nil {
+			constraint(qb)
+		}
+		relatedRecs, err := qb.All()
+		if err != nil {
+			return err
+		}
+		byTargetID := make(map[string]Record, len(relatedRecs))
+		for _, rr := range relatedRecs {
+			byTargetID[rr.String("id")] = rr
+		}
+		for i, pv := range parentVals {
+			pID := parentRecs[i].String("id")
+			var matches []Record
+			for _, tID := range parentToTargets[pID] {
+				if mr, ok := byTargetID[tID]; ok {
+					matches = append(matches, mr)
+				}
+			}
+			fieldVal := pv.FieldByIndex(rel.Index)
+			assignHydratedRelationSliceOrItem(fieldVal, matches, targetMeta, targetStructType, isSlice, isPtr, db, &childVals, &childRecs)
+		}
+
 	case relMorphTo:
 		morphPrefix := rel.MorphName
 		if morphPrefix == "" {
@@ -1522,17 +1677,22 @@ func (mq *ModelQuery[T]) touchParentTimestamps(tx *Tx, childRec Record, now time
 	return nil
 }
 
-// PivotQuery provides Laravel-style BelongsToMany pivot table manipulation (Attach, Detach, Sync, Toggle).
+// PivotQuery provides Laravel-style BelongsToMany and Polymorphic MorphToMany / MorphedByMany
+// pivot table manipulation (Attach, Detach, Sync, Toggle, UpdateExistingPivot, PivotRecords).
 type PivotQuery[T any] struct {
-	db         *DB
-	meta       *modelMeta
-	parentID   string
-	pivotTable string
-	foreignKey string
-	relatedKey string
+	db           *DB
+	meta         *modelMeta
+	parentTable  string
+	parentID     string
+	pivotTable   string
+	foreignKey   string
+	relatedKey   string
+	morphTypeCol string
+	morphTypeVal string
+	morphAltType string
 }
 
-// Pivot returns a PivotQuery[T] for managing a BelongsToMany relationship on parentModelOrID.
+// Pivot returns a PivotQuery[T] for managing a BelongsToMany, MorphToMany, or MorphedByMany relationship on parentModelOrID.
 func Pivot[T any](db *DB, parentModelOrID any, relation string) *PivotQuery[T] {
 	var zero T
 	meta, _ := inspectModelType(reflect.TypeOf(zero))
@@ -1543,14 +1703,18 @@ func Pivot[T any](db *DB, parentModelOrID any, relation string) *PivotQuery[T] {
 
 	parentID := extractModelID(parentModelOrID, meta)
 	rel := lookupRelationField(meta, relation)
-	var pivotTable, fk, relatedKey string
+	var pivotTable, fk, relatedKey, morphTypeCol, morphTypeVal, morphAltType string
 	if rel != nil {
 		targetMeta, _, _, _, _ := resolveRelationTargetMeta(rel)
 		targetTable := rel.RelTargetTable
 		if targetTable == "" && targetMeta != nil {
 			targetTable = targetMeta.TableName
 		}
-		pivotTable, fk, relatedKey = resolvePivotNames(parentTable, targetTable, rel)
+		if rel.RelKind == relMorphToMany || rel.RelKind == relMorphedByMany {
+			pivotTable, morphTypeCol, fk, relatedKey, morphTypeVal, morphAltType = resolveMorphPivotNames(meta, parentTable, targetMeta, targetTable, rel)
+		} else {
+			pivotTable, fk, relatedKey = resolvePivotNames(parentTable, targetTable, rel)
+		}
 	} else {
 		targetTable := pluralizeSnake(relation)
 		names := []string{singularSnake(parentTable), singularSnake(targetTable)}
@@ -1561,13 +1725,27 @@ func Pivot[T any](db *DB, parentModelOrID any, relation string) *PivotQuery[T] {
 	}
 
 	return &PivotQuery[T]{
-		db:         db,
-		meta:       meta,
-		parentID:   parentID,
-		pivotTable: pivotTable,
-		foreignKey: fk,
-		relatedKey: relatedKey,
+		db:           db,
+		meta:         meta,
+		parentTable:  parentTable,
+		parentID:     parentID,
+		pivotTable:   pivotTable,
+		foreignKey:   fk,
+		relatedKey:   relatedKey,
+		morphTypeCol: morphTypeCol,
+		morphTypeVal: morphTypeVal,
+		morphAltType: morphAltType,
 	}
+}
+
+// MorphToMany is an explicit alias for Pivot[T] on a polymorphic MorphToMany relationship.
+func MorphToMany[T any](db *DB, parentModelOrID any, relation string) *PivotQuery[T] {
+	return Pivot[T](db, parentModelOrID, relation)
+}
+
+// MorphedByMany is an explicit alias for Pivot[T] on an inverse polymorphic MorphedByMany relationship.
+func MorphedByMany[T any](db *DB, parentModelOrID any, relation string) *PivotQuery[T] {
+	return Pivot[T](db, parentModelOrID, relation)
 }
 
 func extractModelID(modelOrID any, meta *modelMeta) string {
@@ -1603,12 +1781,18 @@ func (pq *PivotQuery[T]) ensurePivotTable(tx *Tx, extra map[string]any) error {
 			{Name: "created_at"},
 			{Name: "updated_at"},
 		}
+		if pq.morphTypeCol != "" {
+			cols = append(cols, ColumnDef{Name: pq.morphTypeCol, Required: true, Index: true})
+		}
 		for k := range extra {
-			if k != "id" && k != pq.foreignKey && k != pq.relatedKey && k != "created_at" && k != "updated_at" {
+			if k != "id" && k != pq.foreignKey && k != pq.relatedKey && k != pq.morphTypeCol && k != "created_at" && k != "updated_at" {
 				cols = append(cols, ColumnDef{Name: k})
 			}
 		}
 		return tx.CreateTable(TableSchema{Name: pq.pivotTable, Columns: cols})
+	}
+	if pq.morphTypeCol != "" {
+		_ = tx.AlterTableAddColumn(pq.pivotTable, ColumnDef{Name: pq.morphTypeCol, Index: true})
 	}
 	for k := range extra {
 		if k != "id" {
@@ -1616,6 +1800,47 @@ func (pq *PivotQuery[T]) ensurePivotTable(tx *Tx, extra map[string]any) error {
 		}
 	}
 	return nil
+}
+
+func (pq *PivotQuery[T]) matchingPivotRows(tx *Tx) ([]Record, error) {
+	qb := tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID)
+	if pq.morphTypeCol != "" {
+		qb.Where(func(r Record) bool {
+			return matchesMorphType(r.String(pq.morphTypeCol), pq.morphTypeVal, pq.morphAltType)
+		})
+	}
+	return qb.All()
+}
+
+func (pq *PivotQuery[T]) notifyPivotCommitted(ctx context.Context, tx *Tx, stage string) {
+	if pq == nil || pq.db == nil || tx == nil {
+		return
+	}
+	pivotTable := pq.pivotTable
+	parentTable := pq.parentTable
+	parentID := pq.parentID
+	db := pq.db
+	tx.AfterCommit(func(commitCtx context.Context) {
+		now := time.Now().UTC()
+		db.ModelEvents().Publish(commitCtx, ModelEvent{
+			EventName: "eloquent." + pivotTable + "." + stage,
+			Table:     pivotTable,
+			Stage:     stage,
+			ModelID:   parentID,
+			Committed: true,
+			Timestamp: now,
+		})
+		if parentTable != "" && parentTable != pivotTable {
+			db.ModelEvents().Publish(commitCtx, ModelEvent{
+				EventName: "eloquent." + parentTable + ".updated",
+				Table:     parentTable,
+				Stage:     "updated",
+				ModelID:   parentID,
+				Committed: true,
+				Timestamp: now,
+			})
+		}
+	})
 }
 
 // Attach inserts pivot rows linking parentID to relatedIDs (with optional extra pivot attributes).
@@ -1629,7 +1854,7 @@ func (pq *PivotQuery[T]) Attach(ctx context.Context, relatedIDs []string, extra 
 		if err := pq.ensurePivotTable(tx, extraAttrs); err != nil {
 			return err
 		}
-		existing, err := tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID).All()
+		existing, err := pq.matchingPivotRows(tx)
 		if err != nil {
 			return err
 		}
@@ -1637,6 +1862,7 @@ func (pq *PivotQuery[T]) Attach(ctx context.Context, relatedIDs []string, extra 
 		for _, r := range existing {
 			byRel[r.String(pq.relatedKey)] = r
 		}
+		changed := false
 		for _, rid := range relatedIDs {
 			rid = strings.TrimSpace(rid)
 			if rid == "" {
@@ -1652,15 +1878,19 @@ func (pq *PivotQuery[T]) Attach(ctx context.Context, relatedIDs []string, extra 
 					if _, err := tx.Update(pq.pivotTable, cur.String("id"), patch); err != nil {
 						return err
 					}
+					changed = true
 				}
 				continue
 			}
 			rec := Record{
-				"id":           newModelID("piv"),
-				pq.foreignKey:  pq.parentID,
-				pq.relatedKey:  rid,
-				"created_at":   now,
-				"updated_at":   now,
+				"id":          newModelID("piv"),
+				pq.foreignKey: pq.parentID,
+				pq.relatedKey: rid,
+				"created_at":  now,
+				"updated_at":  now,
+			}
+			if pq.morphTypeCol != "" {
+				rec[pq.morphTypeCol] = pq.morphTypeVal
 			}
 			for k, v := range extraAttrs {
 				rec[k] = v
@@ -1668,6 +1898,10 @@ func (pq *PivotQuery[T]) Attach(ctx context.Context, relatedIDs []string, extra 
 			if _, err := tx.Insert(pq.pivotTable, rec); err != nil {
 				return err
 			}
+			changed = true
+		}
+		if changed {
+			pq.notifyPivotCommitted(ctx, tx, "attached")
 		}
 		return nil
 	})
@@ -1686,7 +1920,7 @@ func (pq *PivotQuery[T]) Detach(ctx context.Context, relatedIDs ...string) (int,
 		if !tx.HasTable(pq.pivotTable) {
 			return nil
 		}
-		rows, err := tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID).All()
+		rows, err := pq.matchingPivotRows(tx)
 		if err != nil {
 			return err
 		}
@@ -1698,12 +1932,15 @@ func (pq *PivotQuery[T]) Detach(ctx context.Context, relatedIDs ...string) (int,
 				removed++
 			}
 		}
+		if removed > 0 {
+			pq.notifyPivotCommitted(ctx, tx, "detached")
+		}
 		return nil
 	})
 	return removed, err
 }
 
-// SyncResult summarizes the changes applied by a BelongsToMany Sync or Toggle operation.
+// SyncResult summarizes the changes applied by a BelongsToMany or MorphToMany Sync or Toggle operation.
 type SyncResult struct {
 	Attached []string `json:"attached"`
 	Detached []string `json:"detached"`
@@ -1732,7 +1969,7 @@ func (pq *PivotQuery[T]) Sync(ctx context.Context, relatedIDs []string, extra ..
 		if err := pq.ensurePivotTable(tx, extraAttrs); err != nil {
 			return err
 		}
-		existing, err := tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID).All()
+		existing, err := pq.matchingPivotRows(tx)
 		if err != nil {
 			return err
 		}
@@ -1769,6 +2006,9 @@ func (pq *PivotQuery[T]) Sync(ctx context.Context, relatedIDs []string, extra ..
 				"created_at":  now,
 				"updated_at":  now,
 			}
+			if pq.morphTypeCol != "" {
+				rec[pq.morphTypeCol] = pq.morphTypeVal
+			}
 			for k, v := range extraAttrs {
 				rec[k] = v
 			}
@@ -1776,6 +2016,9 @@ func (pq *PivotQuery[T]) Sync(ctx context.Context, relatedIDs []string, extra ..
 				return err
 			}
 			res.Attached = append(res.Attached, relID)
+		}
+		if len(res.Attached) > 0 || len(res.Detached) > 0 || len(res.Updated) > 0 {
+			pq.notifyPivotCommitted(ctx, tx, "synced")
 		}
 		return nil
 	})
@@ -1794,7 +2037,7 @@ func (pq *PivotQuery[T]) Toggle(ctx context.Context, relatedIDs []string, extra 
 		if err := pq.ensurePivotTable(tx, extraAttrs); err != nil {
 			return err
 		}
-		existing, err := tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID).All()
+		existing, err := pq.matchingPivotRows(tx)
 		if err != nil {
 			return err
 		}
@@ -1820,6 +2063,9 @@ func (pq *PivotQuery[T]) Toggle(ctx context.Context, relatedIDs []string, extra 
 					"created_at":  now,
 					"updated_at":  now,
 				}
+				if pq.morphTypeCol != "" {
+					rec[pq.morphTypeCol] = pq.morphTypeVal
+				}
 				for k, v := range extraAttrs {
 					rec[k] = v
 				}
@@ -1828,6 +2074,9 @@ func (pq *PivotQuery[T]) Toggle(ctx context.Context, relatedIDs []string, extra 
 				}
 				res.Attached = append(res.Attached, relID)
 			}
+		}
+		if len(res.Attached) > 0 || len(res.Detached) > 0 {
+			pq.notifyPivotCommitted(ctx, tx, "toggled")
 		}
 		return nil
 	})
@@ -1841,14 +2090,19 @@ func (pq *PivotQuery[T]) UpdateExistingPivot(ctx context.Context, relatedID stri
 		if err := pq.ensurePivotTable(tx, attrs); err != nil {
 			return err
 		}
-		rows, err := tx.Query(pq.pivotTable).
-			WhereEq(pq.foreignKey, pq.parentID).
-			WhereEq(pq.relatedKey, strings.TrimSpace(relatedID)).
-			All()
+		existing, err := pq.matchingPivotRows(tx)
 		if err != nil {
 			return err
 		}
-		if len(rows) == 0 {
+		cleanRel := strings.TrimSpace(relatedID)
+		var targetRow Record
+		for _, r := range existing {
+			if r.String(pq.relatedKey) == cleanRel {
+				targetRow = r
+				break
+			}
+		}
+		if targetRow == nil {
 			return ErrNotFound
 		}
 		patch := make(map[string]any, len(attrs)+1)
@@ -1856,12 +2110,15 @@ func (pq *PivotQuery[T]) UpdateExistingPivot(ctx context.Context, relatedID stri
 			patch[k] = v
 		}
 		patch["updated_at"] = now
-		_, err = tx.Update(pq.pivotTable, rows[0].String("id"), patch)
-		return err
+		if _, err := tx.Update(pq.pivotTable, targetRow.String("id"), patch); err != nil {
+			return err
+		}
+		pq.notifyPivotCommitted(ctx, tx, "updated")
+		return nil
 	})
 }
 
-// PivotRecords returns all raw pivot table rows for parentID.
+// PivotRecords returns all raw pivot table rows for parentID (filtered by morph type when polymorphic).
 func (pq *PivotQuery[T]) PivotRecords(ctx context.Context) ([]Record, error) {
 	var out []Record
 	err := pq.db.WithReadTx(ctx, func(tx *Tx) error {
@@ -1869,7 +2126,7 @@ func (pq *PivotQuery[T]) PivotRecords(ctx context.Context) ([]Record, error) {
 			return nil
 		}
 		var qerr error
-		out, qerr = tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID).All()
+		out, qerr = pq.matchingPivotRows(tx)
 		return qerr
 	})
 	return out, err
@@ -3889,6 +4146,22 @@ func RegisterModel[T any](db *DB) {
 	registerModelEvaluator[T](db)
 }
 
+// TableNameOf returns the resolved database table name for struct model T.
+func TableNameOf[T any]() string {
+	var zero T
+	meta, err := inspectModelType(reflect.TypeOf(zero))
+	if err != nil || meta == nil {
+		return ""
+	}
+	return meta.TableName
+}
+
+// PrimaryKeyValue extracts the primary key value of model T as a string.
+func PrimaryKeyValue[T any](model T) string {
+	meta, _ := inspectModelType(reflect.TypeOf(model))
+	return extractModelID(model, meta)
+}
+
 func registerModelEvaluator[T any](db *DB) {
 	if db == nil {
 		return
@@ -3992,6 +4265,9 @@ func collectWatchedTablesForMeta(meta *modelMeta, preloads []string, withCounts 
 			if rel.PivotTable != "" {
 				watched[rel.PivotTable] = true
 			}
+			if (rel.RelKind == relMorphToMany || rel.RelKind == relMorphedByMany) && rel.MorphName != "" {
+				watched[pluralizeSnake(rel.MorphName)] = true
+			}
 			if rel.ThroughTable != "" {
 				watched[rel.ThroughTable] = true
 			}
@@ -4002,7 +4278,10 @@ func collectWatchedTablesForMeta(meta *modelMeta, preloads []string, withCounts 
 				}
 				if ft.Kind() == reflect.Struct {
 					nextMeta, err := inspectModelType(ft)
-					if err == nil {
+					if err == nil && nextMeta != nil {
+						if nextMeta.TableName != "" {
+							watched[nextMeta.TableName] = true
+						}
 						curMeta = nextMeta
 					} else {
 						curMeta = nil
