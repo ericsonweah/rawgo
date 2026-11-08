@@ -15,10 +15,89 @@ import (
 	"rawgo.local/primitives/graphql"
 	rawhttp "rawgo.local/primitives/http"
 	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/store"
 	rawtcp "rawgo.local/primitives/tcp"
 	rawunified "rawgo.local/primitives/unified"
 )
+
+// PresenceSubscribeRequest configures a presence channel subscription (with optional member join).
+type PresenceSubscribeRequest struct {
+	Channel  string                   `json:"channel"`
+	Member   *realtime.PresenceMember `json:"member,omitempty"`
+	ClientID string                   `json:"client_id,omitempty"`
+	UserID   string                   `json:"user_id,omitempty"`
+	Name     string                   `json:"name,omitempty"`
+	Role     string                   `json:"role,omitempty"`
+	Avatar   string                   `json:"avatar,omitempty"`
+	Status   string                   `json:"status,omitempty"`
+	Meta     map[string]any           `json:"meta,omitempty"`
+}
+
+func (r PresenceSubscribeRequest) resolveMember() *realtime.PresenceMember {
+	if r.Member != nil {
+		cp := r.Member.Clone()
+		return &cp
+	}
+	if strings.TrimSpace(r.ClientID) == "" {
+		return nil
+	}
+	return &realtime.PresenceMember{
+		ClientID: strings.TrimSpace(r.ClientID),
+		UserID:   strings.TrimSpace(r.UserID),
+		Name:     strings.TrimSpace(r.Name),
+		Role:     strings.TrimSpace(r.Role),
+		Avatar:   strings.TrimSpace(r.Avatar),
+		Status:   strings.TrimSpace(r.Status),
+		Meta:     r.Meta,
+	}
+}
+
+// PresenceTypingRequest updates a collaborator's real-time typing indicator in a channel.
+type PresenceTypingRequest struct {
+	Channel      string `json:"channel"`
+	ClientID     string `json:"client_id"`
+	Field        string `json:"field,omitempty"`
+	IsTyping     bool   `json:"is_typing"`
+	DraftPreview string `json:"draft_preview,omitempty"`
+}
+
+// PresenceCursorRequest updates a collaborator's real-time cursor/selection coordinates in a channel.
+type PresenceCursorRequest struct {
+	Channel  string                  `json:"channel"`
+	ClientID string                  `json:"client_id"`
+	Cursor   realtime.CursorPosition `json:"cursor"`
+}
+
+// PresenceCRDTRequest executes a conflict-free CRDT mutation on a collaborative channel.
+type PresenceCRDTRequest struct {
+	Channel   string                  `json:"channel"`
+	Operation *realtime.CRDTOperation `json:"operation,omitempty"`
+	Op        string                  `json:"op,omitempty"`
+	Key       string                  `json:"key,omitempty"`
+	Value     any                     `json:"value,omitempty"`
+	Delta     int64                   `json:"delta,omitempty"`
+	Element   string                  `json:"element,omitempty"`
+	AfterID   string                  `json:"after_id,omitempty"`
+	ElementID string                  `json:"element_id,omitempty"`
+	ClientID  string                  `json:"client_id,omitempty"`
+}
+
+func (r PresenceCRDTRequest) resolveOperation() realtime.CRDTOperation {
+	if r.Operation != nil {
+		return *r.Operation
+	}
+	return realtime.CRDTOperation{
+		Op:        r.Op,
+		Key:       r.Key,
+		Value:     r.Value,
+		Delta:     r.Delta,
+		Element:   r.Element,
+		AfterID:   r.AfterID,
+		ElementID: r.ElementID,
+		ClientID:  r.ClientID,
+	}
+}
 
 func (app *App) configureUnifiedIntegration() error {
 	addr := app.Config.String("UNIFIED_ADDR", "127.0.0.1:0")
@@ -1338,7 +1417,446 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	})
 
+	// =========================================================================
+	// 6. Realtime Collaborative Presence & CRDT Channels (WS + TCP + UDP + HTTP)
+	// =========================================================================
+
+	// Cluster peer-to-peer Presence & CRDT replication routes (TCP & UDP)
+	srv.TCP().Route("CLUSTER.PRESENCE.DELTA", func(c *rawunified.TCPContext) error {
+		var delta realtime.PresenceChannelDelta
+		if err := json.Unmarshal(c.Envelope.Payload, &delta); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		if app.Cluster.IsPeerIsolated(delta.OriginNodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
+		}
+		app.Cluster.presenceDeltasReceived.Add(1)
+		applied, err := app.Presence.ApplyDelta(c.Context(), delta)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		if applied {
+			app.Cluster.presenceDeltasApplied.Add(1)
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"applied": applied,
+			"node_id": app.Cluster.NodeID(),
+		})
+	})
+
+	srv.TCP().Route("CLUSTER.PRESENCE.SNAPSHOT", func(c *rawunified.TCPContext) error {
+		var req struct {
+			NodeID   string   `json:"node_id"`
+			Channels []string `json:"channels"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			_ = json.Unmarshal(c.Envelope.Payload, &req)
+		}
+		if app.Cluster.IsPeerIsolated(req.NodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
+		}
+		snaps := app.Presence.ExportSnapshot(req.Channels...)
+		return c.ReplyJSON(200, map[string]any{
+			"node_id":   app.Cluster.NodeID(),
+			"snapshots": snaps,
+		})
+	})
+
+	srv.UDP().Route("CLUSTER.PRESENCE.DELTA", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var delta realtime.PresenceChannelDelta
+		if err := c.BindJSON(&delta); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		if app.Cluster.IsPeerIsolated(delta.OriginNodeID) {
+			return c.ReplyError(rawunified.UDPErrCodeUnauthorized, "cluster: peer isolated by partition")
+		}
+		app.Cluster.presenceDeltasReceived.Add(1)
+		applied, err := app.Presence.ApplyDelta(c.Context(), delta)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		if applied {
+			app.Cluster.presenceDeltasApplied.Add(1)
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"applied": applied,
+			"node_id": app.Cluster.NodeID(),
+		})
+	})
+
+	// WebSocket Presence & CRDT client routes
+	srv.WS().On("presence.subscribe", func(c *rawunified.WSContext) error {
+		var req PresenceSubscribeRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		snap, err := app.Cluster.SubscribePresenceWS(c.Context(), c.Session(), c.Conn(), req.Channel, req.resolveMember())
+		if err != nil {
+			return c.ReplyError(400, "PRESENCE_SUBSCRIBE_FAILED", err.Error())
+		}
+		return c.Reply(200, snap)
+	})
+
+	srv.WS().On("presence.unsubscribe", func(c *rawunified.WSContext) error {
+		var req struct {
+			Channel string `json:"channel"`
+		}
+		_ = c.Bind(&req)
+		peerID := ""
+		if c.Session() != nil {
+			peerID = c.Session().ID()
+		} else if c.Conn() != nil {
+			peerID = c.Conn().RemoteAddr()
+		}
+		app.Cluster.UnsubscribePresence("ws:"+peerID, req.Channel)
+		return c.Reply(200, map[string]any{
+			"status":  "unsubscribed",
+			"channel": req.Channel,
+		})
+	})
+
+	srv.WS().On("presence.leave", func(c *rawunified.WSContext) error {
+		var req struct {
+			Channel  string `json:"channel"`
+			ClientID string `json:"client_id"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		delta, removed := app.Presence.Leave(c.Context(), req.Channel, req.ClientID)
+		return c.Reply(200, map[string]any{
+			"removed":  removed,
+			"delta":    delta,
+			"snapshot": app.Presence.ChannelSnapshot(req.Channel),
+		})
+	})
+
+	srv.WS().On("presence.typing", func(c *rawunified.WSContext) error {
+		var req PresenceTypingRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		delta, err := app.Presence.UpdateTyping(c.Context(), req.Channel, req.ClientID, req.Field, req.IsTyping, req.DraftPreview)
+		if err != nil {
+			return c.ReplyError(400, "PRESENCE_TYPING_FAILED", err.Error())
+		}
+		return c.Reply(200, delta)
+	})
+
+	srv.WS().On("presence.cursor", func(c *rawunified.WSContext) error {
+		var req PresenceCursorRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		delta, err := app.Presence.UpdateCursor(c.Context(), req.Channel, req.ClientID, req.Cursor)
+		if err != nil {
+			return c.ReplyError(400, "PRESENCE_CURSOR_FAILED", err.Error())
+		}
+		return c.Reply(200, delta)
+	})
+
+	srv.WS().On("presence.crdt.mutate", func(c *rawunified.WSContext) error {
+		var req PresenceCRDTRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyError(400, "BAD_REQUEST", err.Error())
+		}
+		snap, _, err := app.Presence.MutateCRDT(c.Context(), req.Channel, req.resolveOperation())
+		if err != nil {
+			return c.ReplyError(400, "PRESENCE_CRDT_FAILED", err.Error())
+		}
+		return c.Reply(200, snap)
+	})
+
+	srv.WS().On("presence.snapshot", func(c *rawunified.WSContext) error {
+		var req struct {
+			Channel string `json:"channel"`
+		}
+		_ = c.Bind(&req)
+		return c.Reply(200, app.Presence.ChannelSnapshot(req.Channel))
+	})
+
+	// TCP Envelope v1 Presence & CRDT client routes
+	srv.TCP().Route("PRESENCE.SUBSCRIBE", func(c *rawunified.TCPContext) error {
+		var req PresenceSubscribeRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		snap, err := app.Cluster.SubscribePresenceTCP(c.Context(), c.Conn, req.Channel, req.resolveMember())
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, snap)
+	})
+
+	srv.TCP().Route("PRESENCE.UNSUBSCRIBE", func(c *rawunified.TCPContext) error {
+		var req struct {
+			Channel string `json:"channel"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			_ = c.Bind(&req)
+		}
+		app.Cluster.UnsubscribePresence(fmt.Sprintf("tcp:%d", c.Conn.ID()), req.Channel)
+		return c.ReplyJSON(200, map[string]any{
+			"status":  "unsubscribed",
+			"channel": req.Channel,
+		})
+	})
+
+	srv.TCP().Route("PRESENCE.LEAVE", func(c *rawunified.TCPContext) error {
+		var req struct {
+			Channel  string `json:"channel"`
+			ClientID string `json:"client_id"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		delta, removed := app.Presence.Leave(c.Context(), req.Channel, req.ClientID)
+		return c.ReplyJSON(200, map[string]any{
+			"removed":  removed,
+			"delta":    delta,
+			"snapshot": app.Presence.ChannelSnapshot(req.Channel),
+		})
+	})
+
+	srv.TCP().Route("PRESENCE.TYPING", func(c *rawunified.TCPContext) error {
+		var req PresenceTypingRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		delta, err := app.Presence.UpdateTyping(c.Context(), req.Channel, req.ClientID, req.Field, req.IsTyping, req.DraftPreview)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, delta)
+	})
+
+	srv.TCP().Route("PRESENCE.CURSOR", func(c *rawunified.TCPContext) error {
+		var req PresenceCursorRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		delta, err := app.Presence.UpdateCursor(c.Context(), req.Channel, req.ClientID, req.Cursor)
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, delta)
+	})
+
+	srv.TCP().Route("PRESENCE.CRDT.MUTATE", func(c *rawunified.TCPContext) error {
+		var req PresenceCRDTRequest
+		if err := c.Bind(&req); err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		snap, _, err := app.Presence.MutateCRDT(c.Context(), req.Channel, req.resolveOperation())
+		if err != nil {
+			return c.ReplyString(400, err.Error())
+		}
+		return c.ReplyJSON(200, snap)
+	})
+
+	srv.TCP().Route("PRESENCE.SNAPSHOT", func(c *rawunified.TCPContext) error {
+		var req struct {
+			Channel string `json:"channel"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			_ = c.Bind(&req)
+		}
+		return c.ReplyJSON(200, app.Presence.ChannelSnapshot(req.Channel))
+	})
+
+	// UDP Envelope v1 Presence & CRDT client routes
+	srv.UDP().Route("PRESENCE.SUBSCRIBE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req PresenceSubscribeRequest
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		snap, err := app.Cluster.SubscribePresenceUDP(c.Context(), c.PacketConn, c.RemoteAddr, req.Channel, req.resolveMember())
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, snap)
+	})
+
+	srv.UDP().Route("PRESENCE.UNSUBSCRIBE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req struct {
+			Channel string `json:"channel"`
+		}
+		if len(c.Payload) > 0 {
+			_ = c.BindJSON(&req)
+		}
+		app.Cluster.UnsubscribePresence("udp:"+c.RemoteAddr.String(), req.Channel)
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"status":  "unsubscribed",
+			"channel": req.Channel,
+		})
+	})
+
+	srv.UDP().Route("PRESENCE.LEAVE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req struct {
+			Channel  string `json:"channel"`
+			ClientID string `json:"client_id"`
+		}
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		delta, removed := app.Presence.Leave(c.Context(), req.Channel, req.ClientID)
+		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
+			"removed":  removed,
+			"delta":    delta,
+			"snapshot": app.Presence.ChannelSnapshot(req.Channel),
+		})
+	})
+
+	srv.UDP().Route("PRESENCE.TYPING", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req PresenceTypingRequest
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		delta, err := app.Presence.UpdateTyping(c.Context(), req.Channel, req.ClientID, req.Field, req.IsTyping, req.DraftPreview)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, delta)
+	})
+
+	srv.UDP().Route("PRESENCE.CURSOR", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req PresenceCursorRequest
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		delta, err := app.Presence.UpdateCursor(c.Context(), req.Channel, req.ClientID, req.Cursor)
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, delta)
+	})
+
+	srv.UDP().Route("PRESENCE.CRDT.MUTATE", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req PresenceCRDTRequest
+		if err := c.BindJSON(&req); err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		snap, _, err := app.Presence.MutateCRDT(c.Context(), req.Channel, req.resolveOperation())
+		if err != nil {
+			return c.ReplyError(rawunified.UDPErrCodeBadRequest, err.Error())
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, snap)
+	})
+
+	srv.UDP().Route("PRESENCE.SNAPSHOT", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
+		var req struct {
+			Channel string `json:"channel"`
+		}
+		if len(c.Payload) > 0 {
+			_ = c.BindJSON(&req)
+		}
+		return c.ReplyJSON(rawunified.UDPStatusOK, app.Presence.ChannelSnapshot(req.Channel))
+	})
+
 	app.UnifiedServer = srv
+
+	// HTTP Presence & CRDT REST API endpoints
+	app.Router.Get("/api/presence/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		ch := strings.TrimSpace(r.URL.Query().Get("channel"))
+		if ch == "" {
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+				"node_id":   app.Cluster.NodeID(),
+				"channels":  app.Presence.Channels(),
+				"snapshots": app.Presence.ExportSnapshot(),
+			})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, app.Presence.ChannelSnapshot(ch))
+	}).Name("presence.snapshot")
+
+	app.Router.Post("/api/presence/join", func(w http.ResponseWriter, r *http.Request) {
+		var req PresenceSubscribeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		m := req.resolveMember()
+		if m == nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": "member or client_id is required"})
+			return
+		}
+		if m.Transport == "" {
+			m.Transport = "http"
+		}
+		snap, _, err := app.Presence.Join(r.Context(), req.Channel, *m)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, snap)
+	}).Name("presence.join")
+
+	app.Router.Post("/api/presence/leave", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Channel  string `json:"channel"`
+			ClientID string `json:"client_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		delta, removed := app.Presence.Leave(r.Context(), req.Channel, req.ClientID)
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"removed":  removed,
+			"delta":    delta,
+			"snapshot": app.Presence.ChannelSnapshot(req.Channel),
+		})
+	}).Name("presence.leave")
+
+	app.Router.Post("/api/presence/typing", func(w http.ResponseWriter, r *http.Request) {
+		var req PresenceTypingRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		delta, err := app.Presence.UpdateTyping(r.Context(), req.Channel, req.ClientID, req.Field, req.IsTyping, req.DraftPreview)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, delta)
+	}).Name("presence.typing")
+
+	app.Router.Post("/api/presence/cursor", func(w http.ResponseWriter, r *http.Request) {
+		var req PresenceCursorRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		delta, err := app.Presence.UpdateCursor(r.Context(), req.Channel, req.ClientID, req.Cursor)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, delta)
+	}).Name("presence.cursor")
+
+	app.Router.Post("/api/presence/crdt", func(w http.ResponseWriter, r *http.Request) {
+		var req PresenceCRDTRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		snap, _, err := app.Presence.MutateCRDT(r.Context(), req.Channel, req.resolveOperation())
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, snap)
+	}).Name("presence.crdt")
 
 	app.Router.Get("/api/unified/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, app.UnifiedServer.MetricsSnapshot())

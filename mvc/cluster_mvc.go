@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/scheduler"
 	"rawgo.local/primitives/store"
 	rawunified "rawgo.local/primitives/unified"
@@ -167,9 +169,12 @@ type ClusterMetricsSnapshot struct {
 	JobsStolenOut       uint64 `json:"jobs_stolen_out"`
 	JobsDispatchedPeer  uint64 `json:"jobs_dispatched_peer"`
 	DLQJobsReplayed     uint64 `json:"dlq_jobs_replayed"`
-	LocksAcquired       uint64 `json:"locks_acquired"`
-	LocksRejected       uint64 `json:"locks_rejected"`
-	LocksReleased       uint64 `json:"locks_released"`
+	LocksAcquired          uint64 `json:"locks_acquired"`
+	LocksRejected          uint64 `json:"locks_rejected"`
+	LocksReleased          uint64 `json:"locks_released"`
+	PresenceDeltasPushed   uint64 `json:"presence_deltas_pushed"`
+	PresenceDeltasReceived uint64 `json:"presence_deltas_received"`
+	PresenceDeltasApplied  uint64 `json:"presence_deltas_applied"`
 }
 
 // ClusterStatus summarizes the local node and its view of the multi-node cluster mesh.
@@ -230,31 +235,37 @@ type ClusterMesh struct {
 	activeLocks        map[string]*ClusterDistributedLock
 	claimedOccurrences map[string]time.Time
 
-	heartbeatsSent      atomic.Uint64
-	heartbeatsReceived  atomic.Uint64
-	walFramesPushed     atomic.Uint64
-	walFramesReceived   atomic.Uint64
-	walFramesApplied    atomic.Uint64
-	modelEventsPushed   atomic.Uint64
-	modelEventsReceived atomic.Uint64
-	modelEventsApplied  atomic.Uint64
-	snapshotsExported   atomic.Uint64
-	snapshotsApplied    atomic.Uint64
-	electionsStarted    atomic.Uint64
-	electionsWon        atomic.Uint64
-	votesGranted        atomic.Uint64
-	votesRejected       atomic.Uint64
-	quorumCommits       atomic.Uint64
-	quorumFailures      atomic.Uint64
-	fencingRejections   atomic.Uint64
-	stepDowns           atomic.Uint64
-	jobsStolenIn        atomic.Uint64
-	jobsStolenOut       atomic.Uint64
-	jobsDispatchedPeer  atomic.Uint64
-	dlqJobsReplayed     atomic.Uint64
-	locksAcquired       atomic.Uint64
-	locksRejected       atomic.Uint64
-	locksReleased       atomic.Uint64
+	presenceSubMu sync.Mutex
+	presenceSubs  map[string]func()
+
+	heartbeatsSent         atomic.Uint64
+	heartbeatsReceived     atomic.Uint64
+	walFramesPushed        atomic.Uint64
+	walFramesReceived      atomic.Uint64
+	walFramesApplied       atomic.Uint64
+	modelEventsPushed      atomic.Uint64
+	modelEventsReceived    atomic.Uint64
+	modelEventsApplied     atomic.Uint64
+	snapshotsExported      atomic.Uint64
+	snapshotsApplied       atomic.Uint64
+	electionsStarted       atomic.Uint64
+	electionsWon           atomic.Uint64
+	votesGranted           atomic.Uint64
+	votesRejected          atomic.Uint64
+	quorumCommits          atomic.Uint64
+	quorumFailures         atomic.Uint64
+	fencingRejections      atomic.Uint64
+	stepDowns              atomic.Uint64
+	jobsStolenIn           atomic.Uint64
+	jobsStolenOut          atomic.Uint64
+	jobsDispatchedPeer     atomic.Uint64
+	dlqJobsReplayed        atomic.Uint64
+	locksAcquired          atomic.Uint64
+	locksRejected          atomic.Uint64
+	locksReleased          atomic.Uint64
+	presenceDeltasPushed   atomic.Uint64
+	presenceDeltasReceived atomic.Uint64
+	presenceDeltasApplied  atomic.Uint64
 }
 
 func newClusterNodeID() string {
@@ -311,6 +322,7 @@ func NewClusterMesh(app *App, cfg ClusterConfig) *ClusterMesh {
 		tcpClients:         make(map[string]*rawunified.TCPClient),
 		activeLocks:        make(map[string]*ClusterDistributedLock),
 		claimedOccurrences: make(map[string]time.Time),
+		presenceSubs:       make(map[string]func()),
 	}
 	if cfg.Role == "primary" {
 		cm.leaderID = cfg.NodeID
@@ -318,6 +330,12 @@ func NewClusterMesh(app *App, cfg ClusterConfig) *ClusterMesh {
 	}
 	if app != nil && app.Scheduler != nil {
 		app.Scheduler.SetClusterLeaseCoordinator(cm.SchedulerLeaseCoordinator())
+	}
+	if app != nil && app.Presence != nil {
+		app.Presence.SetNodeID(cfg.NodeID)
+		app.Presence.SetReplicationHook(func(ctx context.Context, delta realtime.PresenceChannelDelta) {
+			cm.broadcastLocalPresenceDelta(ctx, delta)
+		})
 	}
 
 	if app != nil && app.DB != nil {
@@ -533,6 +551,9 @@ func (cm *ClusterMesh) SetNodeID(nodeID string) {
 	cm.mu.Unlock()
 	if cm.app != nil && cm.app.DB != nil {
 		cm.app.DB.SetNodeID(clean)
+	}
+	if cm.app != nil && cm.app.Presence != nil {
+		cm.app.Presence.SetNodeID(clean)
 	}
 }
 
@@ -990,9 +1011,12 @@ func (cm *ClusterMesh) Status() ClusterStatus {
 			JobsStolenOut:       cm.jobsStolenOut.Load(),
 			JobsDispatchedPeer:  cm.jobsDispatchedPeer.Load(),
 			DLQJobsReplayed:     cm.dlqJobsReplayed.Load(),
-			LocksAcquired:       cm.locksAcquired.Load(),
-			LocksRejected:       cm.locksRejected.Load(),
-			LocksReleased:       cm.locksReleased.Load(),
+			LocksAcquired:          cm.locksAcquired.Load(),
+			LocksRejected:          cm.locksRejected.Load(),
+			LocksReleased:          cm.locksReleased.Load(),
+			PresenceDeltasPushed:   cm.presenceDeltasPushed.Load(),
+			PresenceDeltasReceived: cm.presenceDeltasReceived.Load(),
+			PresenceDeltasApplied:  cm.presenceDeltasApplied.Load(),
 		},
 	}
 	cm.mu.RUnlock()
@@ -1542,6 +1566,14 @@ func (cm *ClusterMesh) Close() {
 	if cm.eventUnsub != nil {
 		cm.eventUnsub()
 	}
+	cm.presenceSubMu.Lock()
+	for k, unsub := range cm.presenceSubs {
+		if unsub != nil {
+			unsub()
+		}
+		delete(cm.presenceSubs, k)
+	}
+	cm.presenceSubMu.Unlock()
 	cm.clientMu.Lock()
 	for addr, cli := range cm.tcpClients {
 		_ = cli.Close()
@@ -1596,6 +1628,19 @@ func (cm *ClusterMesh) getOrCreateTCPClient(peerAddr string) (*rawunified.TCPCli
 				if cm.app != nil && cm.app.DB != nil {
 					if cm.app.DB.ApplyReplicatedModelEvent(context.Background(), ev) {
 						cm.modelEventsApplied.Add(1)
+					}
+				}
+			}
+		case "cluster.presence.delta":
+			var delta realtime.PresenceChannelDelta
+			if err := json.Unmarshal(env.Payload, &delta); err == nil {
+				if cm.IsPeerIsolated(delta.OriginNodeID) {
+					return
+				}
+				cm.presenceDeltasReceived.Add(1)
+				if cm.app != nil && cm.app.Presence != nil {
+					if applied, err := cm.app.Presence.ApplyDelta(context.Background(), delta); err == nil && applied {
+						cm.presenceDeltasApplied.Add(1)
 					}
 				}
 			}
@@ -1678,6 +1723,7 @@ func (cm *ClusterMesh) SyncFromPeerTCP(ctx context.Context, peerAddr string) err
 		}
 		_ = json.Unmarshal(resp.Payload, &subOut)
 		if subOut.NeedSnapshot {
+			_ = cm.SyncPresenceFromPeerTCP(ctx, peerAddr)
 			return cm.PullSnapshotTCP(ctx, peerAddr)
 		}
 	}
@@ -1705,6 +1751,7 @@ func (cm *ClusterMesh) SyncFromPeerTCP(ctx context.Context, peerAddr string) err
 		return err
 	}
 	if pullOut.NeedSnapshot {
+		_ = cm.SyncPresenceFromPeerTCP(ctx, peerAddr)
 		return cm.PullSnapshotTCP(ctx, peerAddr)
 	}
 	if cm.app != nil && cm.app.DB != nil {
@@ -1720,6 +1767,7 @@ func (cm *ClusterMesh) SyncFromPeerTCP(ctx context.Context, peerAddr string) err
 			}
 		}
 	}
+	_ = cm.SyncPresenceFromPeerTCP(ctx, peerAddr)
 	return nil
 }
 
@@ -3210,5 +3258,299 @@ func (cm *ClusterMesh) ReplayClusterDeadLetters(ctx context.Context, jobID strin
 	}
 	return totalReplayed, firstErr
 }
+
+// =============================================================================
+// Realtime Collaborative Presence & CRDT Channels (ClusterMesh + Multiprotocol)
+// =============================================================================
+
+func (cm *ClusterMesh) broadcastLocalPresenceDelta(ctx context.Context, delta realtime.PresenceChannelDelta) {
+	if cm == nil || delta.Replicated {
+		return
+	}
+	if delta.OriginNodeID == "" {
+		delta.OriginNodeID = cm.NodeID()
+	}
+	// Strip the full Snapshot from peer-to-peer delta broadcasts to keep payloads compact;
+	// receiving peers reconstruct the converged snapshot locally from Member/RemovedMember/CRDTDelta.
+	wireDelta := delta
+	wireDelta.Snapshot = nil
+	wireDelta.CRDT = nil
+	rawDelta, err := json.Marshal(wireDelta)
+	if err != nil {
+		return
+	}
+
+	// 1. Push to all subscribed TCP connections ("cluster.presence.delta")
+	cm.tcpSubMu.RLock()
+	subs := make([]*clusterTCPSubscriber, 0, len(cm.tcpSubscribers))
+	for _, s := range cm.tcpSubscribers {
+		subs = append(subs, s)
+	}
+	cm.tcpSubMu.RUnlock()
+
+	for _, sub := range subs {
+		if sub.nodeID != "" && sub.nodeID == delta.OriginNodeID {
+			continue
+		}
+		if cm.IsPeerIsolated(sub.nodeID) || cm.IsPeerIsolated(sub.addr) {
+			continue
+		}
+		if err := sub.conn.SendPush("cluster.presence.delta", rawDelta, nil); err == nil {
+			cm.presenceDeltasPushed.Add(1)
+		}
+	}
+
+	// 2. Actively push over TCP Envelope v1 ("CLUSTER.PRESENCE.DELTA") with UDP fallback to all alive peers
+	peers := cm.Peers()
+	localAddr := cm.LocalAddr()
+	for _, p := range peers {
+		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
+			continue
+		}
+		if p.NodeID == delta.OriginNodeID {
+			continue
+		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+			continue
+		}
+		pushed := false
+		if cli, _, err := cm.getOrCreateTCPClient(p.Addr); err == nil {
+			pushCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			if _, callErr := cli.Call(pushCtx, rawunified.TCPRequest{
+				Route:      "CLUSTER.PRESENCE.DELTA",
+				Payload:    rawDelta,
+				Idempotent: true,
+			}); callErr == nil {
+				cm.presenceDeltasPushed.Add(1)
+				pushed = true
+			}
+			cancel()
+		}
+		if !pushed {
+			uCfg := rawunified.DefaultUDPClientConfig(p.Addr)
+			uCfg.DefaultTimeout = 500 * time.Millisecond
+			if uClient, err := rawunified.NewUDPClient(uCfg); err == nil {
+				pushCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+				if _, uErr := uClient.Call(pushCtx, rawunified.UDPRequest{
+					Route:      "CLUSTER.PRESENCE.DELTA",
+					Payload:    rawDelta,
+					Idempotent: true,
+				}); uErr == nil {
+					cm.presenceDeltasPushed.Add(1)
+				}
+				cancel()
+				_ = uClient.Close()
+			}
+		}
+	}
+}
+
+// SyncPresenceFromPeerTCP pulls the converged Presence & CRDT ChannelStateSnapshots from peerAddr
+// over TCP Envelope v1 (`CLUSTER.PRESENCE.SNAPSHOT`) and merges them into `app.Presence` (anti-entropy).
+func (cm *ClusterMesh) SyncPresenceFromPeerTCP(ctx context.Context, peerAddr string, channels ...string) error {
+	if cm == nil || cm.app == nil || cm.app.Presence == nil {
+		return nil
+	}
+	peerAddr = strings.TrimSpace(peerAddr)
+	if peerAddr == "" || peerAddr == cm.LocalAddr() || cm.IsPeerIsolated(peerAddr) {
+		return nil
+	}
+	cli, _, err := cm.getOrCreateTCPClient(peerAddr)
+	if err != nil {
+		return err
+	}
+	reqPayload, _ := json.Marshal(map[string]any{
+		"node_id":  cm.NodeID(),
+		"channels": channels,
+	})
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	resp, err := cli.Call(callCtx, rawunified.TCPRequest{
+		Route:      "CLUSTER.PRESENCE.SNAPSHOT",
+		Payload:    reqPayload,
+		Idempotent: true,
+	})
+	if err != nil {
+		return err
+	}
+	var out struct {
+		NodeID    string                                  `json:"node_id"`
+		Snapshots map[string]realtime.ChannelStateSnapshot `json:"snapshots"`
+	}
+	if err := json.Unmarshal(resp.Payload, &out); err != nil {
+		return err
+	}
+	if len(out.Snapshots) > 0 {
+		merged, err := cm.app.Presence.MergeSnapshot(ctx, out.Snapshots)
+		if err != nil {
+			return err
+		}
+		if merged > 0 {
+			cm.presenceDeltasApplied.Add(uint64(merged))
+		}
+	}
+	return nil
+}
+
+func (cm *ClusterMesh) registerPresenceSub(key string, unsub func()) {
+	cm.presenceSubMu.Lock()
+	if prev, ok := cm.presenceSubs[key]; ok && prev != nil {
+		prev()
+	}
+	cm.presenceSubs[key] = unsub
+	cm.presenceSubMu.Unlock()
+}
+
+// UnsubscribePresence removes a client's real-time presence subscription for channel (and marks the member departed if joined).
+func (cm *ClusterMesh) UnsubscribePresence(peerKey, channel string) {
+	if cm == nil {
+		return
+	}
+	key := peerKey + "|" + strings.TrimSpace(channel)
+	cm.presenceSubMu.Lock()
+	unsub, ok := cm.presenceSubs[key]
+	if ok {
+		delete(cm.presenceSubs, key)
+	}
+	cm.presenceSubMu.Unlock()
+	if ok && unsub != nil {
+		unsub()
+	}
+}
+
+// SubscribePresenceWS subscribes a WebSocket session/connection to real-time Presence & CRDT updates on channel,
+// optionally joining member, and streaming `"presence.delta"` envelopes.
+func (cm *ClusterMesh) SubscribePresenceWS(
+	ctx context.Context,
+	session *rawunified.WSSession,
+	conn *rawunified.WSConn,
+	channel string,
+	member *realtime.PresenceMember,
+) (realtime.ChannelStateSnapshot, error) {
+	if cm == nil || cm.app == nil || cm.app.Presence == nil {
+		return realtime.ChannelStateSnapshot{}, errors.New("mvc: PresenceHub is not initialized")
+	}
+	peerID := ""
+	if session != nil {
+		peerID = session.ID()
+	} else if conn != nil {
+		peerID = conn.RemoteAddr()
+	}
+	if member != nil && strings.TrimSpace(member.Transport) == "" {
+		member.Transport = "ws"
+	}
+	subKey := "ws:" + peerID + "|" + strings.TrimSpace(channel)
+	snap, unsub, err := cm.app.Presence.Subscribe(ctx, channel, member, func(dCtx context.Context, delta realtime.PresenceChannelDelta) {
+		wsEnv, err := rawunified.NewWSEventEnvelope("presence.delta", delta)
+		if err != nil {
+			return
+		}
+		var sendErr error
+		if session != nil {
+			sendErr = session.SendEnvelope(wsEnv)
+		} else if conn != nil {
+			raw, _ := json.Marshal(delta)
+			sendErr = conn.WriteText(dCtx, string(raw))
+		}
+		if sendErr != nil {
+			go cm.UnsubscribePresence("ws:"+peerID, channel)
+		}
+	})
+	if err != nil {
+		return realtime.ChannelStateSnapshot{}, err
+	}
+	cm.registerPresenceSub(subKey, unsub)
+	return snap, nil
+}
+
+// SubscribePresenceTCP subscribes a TCP Envelope v1 connection to real-time Presence & CRDT updates on channel,
+// optionally joining member, and pushing `"presence.delta.<channel>"` MsgServerPush frames.
+func (cm *ClusterMesh) SubscribePresenceTCP(
+	ctx context.Context,
+	conn *rawunified.TCPConn,
+	channel string,
+	member *realtime.PresenceMember,
+) (realtime.ChannelStateSnapshot, error) {
+	if cm == nil || cm.app == nil || cm.app.Presence == nil || conn == nil {
+		return realtime.ChannelStateSnapshot{}, errors.New("mvc: TCP connection and PresenceHub are required")
+	}
+	if member != nil && strings.TrimSpace(member.Transport) == "" {
+		member.Transport = "tcp"
+	}
+	cleanCh := strings.TrimSpace(channel)
+	subKey := fmt.Sprintf("tcp:%d|%s", conn.ID(), cleanCh)
+	snap, unsub, err := cm.app.Presence.Subscribe(ctx, cleanCh, member, func(_ context.Context, delta realtime.PresenceChannelDelta) {
+		raw, err := json.Marshal(delta)
+		if err != nil {
+			return
+		}
+		if err := conn.SendPush("presence.delta."+cleanCh, raw, map[string]string{
+			"channel": cleanCh,
+			"kind":    delta.Kind,
+		}); err != nil {
+			go cm.UnsubscribePresence(fmt.Sprintf("tcp:%d", conn.ID()), cleanCh)
+		}
+	})
+	if err != nil {
+		return realtime.ChannelStateSnapshot{}, err
+	}
+	cm.registerPresenceSub(subKey, unsub)
+	return snap, nil
+}
+
+// SubscribePresenceUDP subscribes a UDP Envelope v1 endpoint to real-time Presence & CRDT updates on channel,
+// optionally joining member, and pushing `"presence.delta.<channel>"` UDPMsgDatagram frames.
+func (cm *ClusterMesh) SubscribePresenceUDP(
+	ctx context.Context,
+	pc net.PacketConn,
+	remoteAddr net.Addr,
+	channel string,
+	member *realtime.PresenceMember,
+) (realtime.ChannelStateSnapshot, error) {
+	if cm == nil || cm.app == nil || cm.app.Presence == nil || pc == nil || remoteAddr == nil {
+		return realtime.ChannelStateSnapshot{}, errors.New("mvc: UDP packetConn, remoteAddr, and PresenceHub are required")
+	}
+	if member != nil && strings.TrimSpace(member.Transport) == "" {
+		member.Transport = "udp"
+	}
+	cleanCh := strings.TrimSpace(channel)
+	subKey := "udp:" + remoteAddr.String() + "|" + cleanCh
+	snap, unsub, err := cm.app.Presence.Subscribe(ctx, cleanCh, member, func(_ context.Context, delta realtime.PresenceChannelDelta) {
+		udpDelta := delta
+		raw, err := json.Marshal(udpDelta)
+		if err != nil {
+			return
+		}
+		// Keep UDP push datagrams comfortably within MTU by omitting redundant full Snapshot if large.
+		if len(raw) > 1024 {
+			udpDelta.Snapshot = nil
+			raw, _ = json.Marshal(udpDelta)
+		}
+		wire, err := rawunified.EncodeUDPEnvelope(&rawunified.UDPEnvelope{
+			Version:    1,
+			Type:       rawunified.UDPMsgDatagram,
+			Flags:      1, // uudp.FlagCompressed
+			StatusCode: rawunified.UDPStatusOK,
+			Route:      "presence.delta." + cleanCh,
+			Metadata: map[string]string{
+				"channel": cleanCh,
+				"kind":    delta.Kind,
+			},
+			Payload: raw,
+		})
+		if err != nil {
+			return
+		}
+		if _, err := pc.WriteTo(wire, remoteAddr); err != nil {
+			go cm.UnsubscribePresence("udp:"+remoteAddr.String(), cleanCh)
+		}
+	})
+	if err != nil {
+		return realtime.ChannelStateSnapshot{}, err
+	}
+	cm.registerPresenceSub(subKey, unsub)
+	return snap, nil
+}
+
 
 

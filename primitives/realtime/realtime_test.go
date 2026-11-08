@@ -570,4 +570,322 @@ func TestDeclarativeAndCustomLiveQueryReactiveComponents(t *testing.T) {
 	}
 }
 
+func TestPresenceHubTypingCursorAndCRDTConvergence(t *testing.T) {
+	ctx := context.Background()
+	hubA := realtime.NewPresenceHub("node-a")
+	hubB := realtime.NewPresenceHub("node-b")
+	hubC := realtime.NewPresenceHub("node-c")
+
+	const channel = "doc:architecture-v2"
+
+	var receivedOnA []realtime.PresenceChannelDelta
+	var muA sync.Mutex
+	_, unsubA, err := hubA.Subscribe(ctx, channel, nil, func(_ context.Context, d realtime.PresenceChannelDelta) {
+		muA.Lock()
+		receivedOnA = append(receivedOnA, d)
+		muA.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("Subscribe on hubA: %v", err)
+	}
+	defer unsubA()
+
+	// 1. Presence Joins, Typing, Cursor, and Tombstone LWW Semantics
+	_, joinAlice, err := hubA.Join(ctx, channel, realtime.PresenceMember{
+		ClientID: "client-alice",
+		UserID:   "u-alice",
+		Name:     "Alice Vance",
+		Role:     "architect",
+	})
+	if err != nil {
+		t.Fatalf("Join Alice: %v", err)
+	}
+	typingAlice, err := hubA.UpdateTyping(ctx, channel, "client-alice", "section:consensus", true, "Quorum fencing ensures...")
+	if err != nil {
+		t.Fatalf("UpdateTyping: %v", err)
+	}
+	cursorAlice, err := hubA.UpdateCursor(ctx, channel, "client-alice", realtime.CursorPosition{
+		X:              420.5,
+		Y:              188.0,
+		Line:           42,
+		Column:         18,
+		SelectionStart: 100,
+		SelectionEnd:   124,
+		ElementID:      "editor-main",
+		Color:          "#10b981",
+	})
+	if err != nil {
+		t.Fatalf("UpdateCursor: %v", err)
+	}
+
+	_, joinBob, err := hubB.Join(ctx, channel, realtime.PresenceMember{
+		ClientID: "client-bob",
+		UserID:   "u-bob",
+		Name:     "Bob Chen",
+		Role:     "reviewer",
+	})
+	if err != nil {
+		t.Fatalf("Join Bob: %v", err)
+	}
+	_, joinCharlie, err := hubC.Join(ctx, channel, realtime.PresenceMember{
+		ClientID: "client-charlie",
+		UserID:   "u-charlie",
+		Name:     "Charlie Day",
+		Role:     "observer",
+	})
+	if err != nil {
+		t.Fatalf("Join Charlie: %v", err)
+	}
+	leaveCharlie, ok := hubC.Leave(ctx, channel, "client-charlie")
+	if !ok {
+		t.Fatalf("expected Leave for client-charlie to succeed")
+	}
+
+	// Replicate presence deltas to all hubs, intentionally applying joinCharlie AFTER leaveCharlie on hubA
+	// to prove LWW tombstone prevents out-of-order join resurrection!
+	for _, d := range []realtime.PresenceChannelDelta{joinBob, leaveCharlie, joinCharlie} {
+		if _, err := hubA.ApplyDelta(ctx, d); err != nil {
+			t.Fatalf("hubA ApplyDelta: %v", err)
+		}
+	}
+	for _, d := range []realtime.PresenceChannelDelta{joinAlice, typingAlice, cursorAlice, joinCharlie, leaveCharlie} {
+		if _, err := hubB.ApplyDelta(ctx, d); err != nil {
+			t.Fatalf("hubB ApplyDelta: %v", err)
+		}
+	}
+	for _, d := range []realtime.PresenceChannelDelta{joinAlice, typingAlice, cursorAlice, joinBob} {
+		if _, err := hubC.ApplyDelta(ctx, d); err != nil {
+			t.Fatalf("hubC ApplyDelta: %v", err)
+		}
+	}
+
+	snapA := hubA.ChannelSnapshot(channel)
+	if len(snapA.Members) != 2 {
+		t.Fatalf("expected 2 active members (Alice & Bob, with Charlie tombstoned), got %d: %+v", len(snapA.Members), snapA.Members)
+	}
+
+	// 2. Concurrent CRDT Mutations across Node A, Node B, and Node C:
+	// (a) LWW-Element-Map: concurrent updates and deletes
+	_, dMapA, err := hubA.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:       "lww_set",
+		Key:      "title",
+		ClientID: "client-alice",
+		Value:    "Draft v1",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT lww_set A: %v", err)
+	}
+	// Apply dMapA to B first so B advances its Lamport clock and wins LWW on "title"
+	_, _ = hubB.ApplyDelta(ctx, dMapA)
+	_, dMapB, err := hubB.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:       "lww_set",
+		Key:      "title",
+		ClientID: "client-bob",
+		Value:    "Final Architecture Spec v2",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT lww_set B: %v", err)
+	}
+	_, dMapBStatus, err := hubB.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:       "lww_set",
+		Key:      "status",
+		ClientID: "client-bob",
+		Value:    "approved",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT lww_set status B: %v", err)
+	}
+	_, dMapTempA, err := hubA.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:       "lww_set",
+		Key:      "legacy_flag",
+		ClientID: "client-alice",
+		Value:    true,
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT lww_set legacy_flag A: %v", err)
+	}
+	_, _ = hubC.ApplyDelta(ctx, dMapTempA)
+	_, dMapDelC, err := hubC.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:       "lww_delete",
+		Key:      "legacy_flag",
+		ClientID: "client-charlie",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT lww_delete legacy_flag C: %v", err)
+	}
+
+	// (b) PN-Counter: concurrent positive and negative increments across all 3 nodes
+	_, dCntA, err := hubA.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:       "pn_increment",
+		Key:      "active_edits",
+		ClientID: "client-alice",
+		Delta:    10,
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT pn_increment A: %v", err)
+	}
+	_, dCntB, err := hubB.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:       "pn_increment",
+		Key:      "active_edits",
+		ClientID: "client-bob",
+		Delta:    5,
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT pn_increment B: %v", err)
+	}
+	_, dCntC, err := hubC.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:       "pn_increment",
+		Key:      "active_edits",
+		ClientID: "client-charlie",
+		Delta:    -3,
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT pn_increment C: %v", err)
+	}
+
+	// (c) OR-Set: add-wins observed-remove semantics
+	_, dSetAddA, err := hubA.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:      "orset_add",
+		Key:     "tags",
+		Element: "consensus",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT orset_add consensus: %v", err)
+	}
+	_, dSetAddTemp, err := hubA.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:      "orset_add",
+		Key:     "tags",
+		Element: "obsolete-tag",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT orset_add obsolete-tag: %v", err)
+	}
+	_, _ = hubB.ApplyDelta(ctx, dSetAddTemp)
+	// Node B removes "obsolete-tag" after observing Node A's add tag, while Node C adds "crdt-verified"
+	_, dSetRemB, err := hubB.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:      "orset_remove",
+		Key:     "tags",
+		Element: "obsolete-tag",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT orset_remove B: %v", err)
+	}
+	_, dSetAddConcurrentC, err := hubC.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:      "orset_add",
+		Key:     "tags",
+		Element: "crdt-verified",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT orset_add C: %v", err)
+	}
+
+	// (d) RGA Sequence: collaborative ordered outline with concurrent insertions after the same anchor
+	_, dRga1, err := hubA.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:        "rga_insert",
+		Key:       "outline",
+		AfterID:   "",
+		ElementID: "sec-1",
+		Value:     "1. Introduction",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT rga_insert sec-1: %v", err)
+	}
+	_, _ = hubB.ApplyDelta(ctx, dRga1)
+	_, _ = hubC.ApplyDelta(ctx, dRga1)
+
+	// Node B and Node C concurrently insert after "sec-1"
+	_, dRgaB, err := hubB.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:        "rga_insert",
+		Key:       "outline",
+		AfterID:   "sec-1",
+		ElementID: "sec-2b",
+		Value:     "2. Raft Consensus",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT rga_insert sec-2b: %v", err)
+	}
+	_, dRgaC, err := hubC.MutateCRDT(ctx, channel, realtime.CRDTOperation{
+		Op:        "rga_insert",
+		Key:       "outline",
+		AfterID:   "sec-1",
+		ElementID: "sec-2c",
+		Value:     "3. CRDT Replication",
+	})
+	if err != nil {
+		t.Fatalf("MutateCRDT rga_insert sec-2c: %v", err)
+	}
+
+	// Exchange all CRDT deltas in different orders and duplicate times across hubA, hubB, hubC
+	allDeltas := []realtime.PresenceChannelDelta{
+		dMapA, dMapB, dMapBStatus, dMapTempA, dMapDelC,
+		dCntA, dCntB, dCntC,
+		dSetAddA, dSetAddTemp, dSetRemB, dSetAddConcurrentC,
+		dRga1, dRgaB, dRgaC,
+	}
+	for _, d := range allDeltas {
+		_, _ = hubA.ApplyDelta(ctx, d)
+		_, _ = hubB.ApplyDelta(ctx, d)
+	}
+	// Apply in reverse order + duplicate on hubC to verify commutativity and idempotency
+	for i := len(allDeltas) - 1; i >= 0; i-- {
+		_, _ = hubC.ApplyDelta(ctx, allDeltas[i])
+		_, _ = hubC.ApplyDelta(ctx, allDeltas[i])
+	}
+
+	// Also test full anti-entropy ExportSnapshot / MergeSnapshot onto a 4th node hubD
+	hubD := realtime.NewPresenceHub("node-d")
+	if _, err := hubD.MergeSnapshot(ctx, hubA.ExportSnapshot()); err != nil {
+		t.Fatalf("hubD MergeSnapshot: %v", err)
+	}
+
+	for name, h := range map[string]*realtime.PresenceHub{
+		"hubA": hubA,
+		"hubB": hubB,
+		"hubC": hubC,
+		"hubD": hubD,
+	} {
+		snap := h.ChannelSnapshot(channel)
+		if len(snap.Members) != 2 {
+			t.Fatalf("%s: expected 2 members, got %d", name, len(snap.Members))
+		}
+		if got := snap.CRDT.Map["title"]; got != "Final Architecture Spec v2" {
+			t.Fatalf("%s: expected LWW title 'Final Architecture Spec v2', got %v", name, got)
+		}
+		if got := snap.CRDT.Map["status"]; got != "approved" {
+			t.Fatalf("%s: expected LWW status 'approved', got %v", name, got)
+		}
+		if _, exists := snap.CRDT.Map["legacy_flag"]; exists {
+			t.Fatalf("%s: expected legacy_flag to be deleted via lww_delete tombstone", name)
+		}
+		if got := snap.CRDT.Counters["active_edits"]; got != 12 {
+			t.Fatalf("%s: expected PNCounter active_edits = 12 (10 + 5 - 3), got %d", name, got)
+		}
+		tags := snap.CRDT.Sets["tags"]
+		if len(tags) != 2 || tags[0] != "consensus" || tags[1] != "crdt-verified" {
+			t.Fatalf("%s: expected ORSet tags [consensus crdt-verified], got %v", name, tags)
+		}
+		outline := snap.CRDT.Lists["outline"]
+		if len(outline) != 3 || outline[0] != "1. Introduction" {
+			t.Fatalf("%s: expected RGA outline of 3 items starting with '1. Introduction', got %v", name, outline)
+		}
+	}
+
+	// Ensure RGA order is identical across all 4 nodes
+	outlineA := hubA.ChannelSnapshot(channel).CRDT.Lists["outline"]
+	outlineC := hubC.ChannelSnapshot(channel).CRDT.Lists["outline"]
+	for i := range outlineA {
+		if outlineA[i] != outlineC[i] {
+			t.Fatalf("RGA sequence diverged between hubA (%v) and hubC (%v)", outlineA, outlineC)
+		}
+	}
+
+	muA.Lock()
+	subCount := len(receivedOnA)
+	muA.Unlock()
+	if subCount == 0 {
+		t.Fatalf("expected subscriber on hubA to receive realtime PresenceChannelDelta callbacks")
+	}
+}
+
+
 

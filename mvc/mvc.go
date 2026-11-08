@@ -276,6 +276,7 @@ type App struct {
 	EventFabricSecret       []byte
 	EventFabricSeen         *event.SeenEventWindow
 	Realtime                *realtime.Broker
+	Presence                *realtime.PresenceHub
 	Live                    *realtime.LiveHub
 	LiveEngine              *live.Engine
 	Mailer                  *mail.SMTPClient
@@ -1379,6 +1380,7 @@ func New(opts Options) (*App, error) {
 		Scheduler:            appScheduler,
 		Events:               events,
 		Realtime:             rtBroker,
+		Presence:             realtime.NewPresenceHub(cfg.String("CLUSTER_NODE_ID", "node-local")),
 		Live:                 liveHub,
 		LiveEngine:           liveEngine,
 		Mailer:               mailer,

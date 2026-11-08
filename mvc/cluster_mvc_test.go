@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/scheduler"
 	"rawgo.local/primitives/store"
 	rawunified "rawgo.local/primitives/unified"
@@ -858,5 +860,462 @@ func TestClusterDistributedJobQueueWorkStealingOnOneServerCronAndDLQReplay(t *te
 		t.Fatalf("expected 0 remaining DLQ jobs across cluster after replay, got %+v (err=%v)", remainingDLQ, err)
 	}
 }
+
+func TestClusterRealtimePresenceTypingCursorAndCRDTMeshAcrossWS_TCP_UDP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	const clusterID = "rawgo-presence-crdt-cluster"
+	const secret = "presence-crdt-hmac-secret-key-2026"
+	const channel = "doc:collab-rfc"
+
+	nodeA, addrA := newClusterTestNode(t, ctx, "node-a", clusterID, secret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeA.Shutdown(shCtx)
+	}()
+	nodeB, addrB := newClusterTestNode(t, ctx, "node-b", clusterID, secret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeB.Shutdown(shCtx)
+	}()
+	nodeC, addrC := newClusterTestNode(t, ctx, "node-c", clusterID, secret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeC.Shutdown(shCtx)
+	}()
+
+	if err := nodeB.Cluster.Join(ctx, addrA); err != nil {
+		t.Fatalf("nodeB Join(addrA): %v", err)
+	}
+	if err := nodeC.Cluster.Join(ctx, addrB); err != nil {
+		t.Fatalf("nodeC Join(addrB): %v", err)
+	}
+	if err := nodeA.Cluster.Join(ctx, addrB, addrC); err != nil {
+		t.Fatalf("nodeA Join(addrB, addrC): %v", err)
+	}
+
+	// =========================================================================
+	// 1. Subscribe WebSocket Client on NodeA, TCP Client on NodeB, UDP Client on NodeC
+	// =========================================================================
+
+	// (a) WebSocket Client on NodeA ("client-ws-alice")
+	wsClientA, err := rawunified.DialWS(ctx, "ws://"+addrA+"/ws", rawunified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS to NodeA: %v", err)
+	}
+	defer wsClientA.Close(rawunified.CloseNormalClosure, "done")
+
+	var wsDeltasMu sync.Mutex
+	var wsDeltas []realtime.PresenceChannelDelta
+	wsClientA.On("presence.delta", func(c *rawunified.WSContext) error {
+		var d realtime.PresenceChannelDelta
+		if err := c.Bind(&d); err == nil {
+			wsDeltasMu.Lock()
+			wsDeltas = append(wsDeltas, d)
+			wsDeltasMu.Unlock()
+		}
+		return nil
+	})
+
+	if _, err := wsClientA.Call(ctx, "presence.subscribe", PresenceSubscribeRequest{
+		Channel:  channel,
+		ClientID: "client-ws-alice",
+		UserID:   "u-alice",
+		Name:     "Alice (WS@NodeA)",
+		Role:     "editor",
+	}); err != nil {
+		t.Fatalf("wsClientA presence.subscribe: %v", err)
+	}
+
+	// (b) TCP Envelope v1 Client on NodeB ("client-tcp-bob")
+	var tcpDeltasMu sync.Mutex
+	var tcpDeltas []realtime.PresenceChannelDelta
+
+	tcpCfg := rawunified.DefaultTCPClientConfig(addrB)
+	tcpCfg.PushHandler = func(env *rawunified.TCPEnvelope) {
+		if env != nil && env.Route == "presence.delta."+channel {
+			var d realtime.PresenceChannelDelta
+			if err := json.Unmarshal(env.Payload, &d); err == nil {
+				tcpDeltasMu.Lock()
+				tcpDeltas = append(tcpDeltas, d)
+				tcpDeltasMu.Unlock()
+			}
+		}
+	}
+	tcpClient, err := rawunified.NewTCPClient(tcpCfg)
+	if err != nil {
+		t.Fatalf("NewTCPClient to NodeB: %v", err)
+	}
+	defer tcpClient.Close()
+
+	tcpSubPayload, _ := json.Marshal(PresenceSubscribeRequest{
+		Channel:  channel,
+		ClientID: "client-tcp-bob",
+		UserID:   "u-bob",
+		Name:     "Bob (TCP@NodeB)",
+		Role:     "reviewer",
+	})
+	if _, err := tcpClient.Call(ctx, rawunified.TCPRequest{
+		Route:   "PRESENCE.SUBSCRIBE",
+		Payload: tcpSubPayload,
+	}); err != nil {
+		t.Fatalf("TCP PRESENCE.SUBSCRIBE on NodeB: %v", err)
+	}
+
+	// (c) UDP Envelope v1 Client on NodeC ("client-udp-charlie")
+	udpRemoteAddr, err := net.ResolveUDPAddr("udp", addrC)
+	if err != nil {
+		t.Fatalf("ResolveUDPAddr NodeC: %v", err)
+	}
+	udpConn, err := net.DialUDP("udp", nil, udpRemoteAddr)
+	if err != nil {
+		t.Fatalf("DialUDP NodeC: %v", err)
+	}
+	defer udpConn.Close()
+
+	var udpDeltasMu sync.Mutex
+	var udpDeltas []realtime.PresenceChannelDelta
+	udpSubAckCh := make(chan struct{}, 1)
+	udpMutAckCh := make(chan struct{}, 8)
+
+	go func() {
+		buf := make([]byte, 65535)
+		for {
+			n, err := udpConn.Read(buf)
+			if err != nil {
+				return
+			}
+			env, err := rawunified.DecodeUDPEnvelope(buf[:n], 65535)
+			if err != nil {
+				continue
+			}
+			if env.Type == rawunified.UDPMsgResponse && env.RequestID == 7001 {
+				select {
+				case udpSubAckCh <- struct{}{}:
+				default:
+				}
+				continue
+			}
+			if env.Type == rawunified.UDPMsgResponse {
+				select {
+				case udpMutAckCh <- struct{}{}:
+				default:
+				}
+				continue
+			}
+			if env.Type == rawunified.UDPMsgDatagram && env.Route == "presence.delta."+channel {
+				var d realtime.PresenceChannelDelta
+				if err := json.Unmarshal(env.Payload, &d); err == nil {
+					udpDeltasMu.Lock()
+					udpDeltas = append(udpDeltas, d)
+					udpDeltasMu.Unlock()
+				}
+			}
+		}
+	}()
+
+	udpSubPayload, _ := json.Marshal(PresenceSubscribeRequest{
+		Channel:  channel,
+		ClientID: "client-udp-charlie",
+		UserID:   "u-charlie",
+		Name:     "Charlie (UDP@NodeC)",
+		Role:     "observer",
+	})
+	udpSubWire, err := rawunified.EncodeUDPEnvelope(&rawunified.UDPEnvelope{
+		Version:   1,
+		Type:      rawunified.UDPMsgRequest,
+		Flags:     1,
+		RequestID: 7001,
+		Route:     "PRESENCE.SUBSCRIBE",
+		Payload:   udpSubPayload,
+	})
+	if err != nil {
+		t.Fatalf("EncodeUDPEnvelope subscribe: %v", err)
+	}
+	if _, err := udpConn.Write(udpSubWire); err != nil {
+		t.Fatalf("udpConn.Write subscribe: %v", err)
+	}
+	select {
+	case <-udpSubAckCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for UDP PRESENCE.SUBSCRIBE response on NodeC")
+	}
+
+	// =========================================================================
+	// 2. Typing Indicator (WS on NodeA) & Cursor Position (TCP on NodeB)
+	// =========================================================================
+	if _, err := wsClientA.Call(ctx, "presence.typing", PresenceTypingRequest{
+		Channel:      channel,
+		ClientID:     "client-ws-alice",
+		Field:        "title-input",
+		IsTyping:     true,
+		DraftPreview: "Distributed CRDT...",
+	}); err != nil {
+		t.Fatalf("wsClientA presence.typing: %v", err)
+	}
+
+	cursorPayload, _ := json.Marshal(PresenceCursorRequest{
+		Channel:  channel,
+		ClientID: "client-tcp-bob",
+		Cursor: realtime.CursorPosition{
+			X:              512.0,
+			Y:              256.0,
+			Line:           19,
+			Column:         8,
+			SelectionStart: 40,
+			SelectionEnd:   55,
+			ElementID:      "code-pane",
+			Color:          "#3b82f6",
+		},
+	})
+	if _, err := tcpClient.Call(ctx, rawunified.TCPRequest{
+		Route:   "PRESENCE.CURSOR",
+		Payload: cursorPayload,
+	}); err != nil {
+		t.Fatalf("TCP PRESENCE.CURSOR on NodeB: %v", err)
+	}
+
+	// =========================================================================
+	// 3. Mutate All 4 CRDT Types Across WS (NodeA), TCP (NodeB), and UDP (NodeC)
+	// =========================================================================
+
+	// (a) LWW-Element-Map on NodeA (WS) and NodeB (TCP)
+	if _, err := wsClientA.Call(ctx, "presence.crdt.mutate", PresenceCRDTRequest{
+		Channel:  channel,
+		Op:       "lww_set",
+		Key:      "doc_title",
+		Value:    "RawGo Realtime CRDT Mesh",
+		ClientID: "client-ws-alice",
+	}); err != nil {
+		t.Fatalf("wsClientA lww_set: %v", err)
+	}
+
+	tcpLWWPayload, _ := json.Marshal(PresenceCRDTRequest{
+		Channel:  channel,
+		Op:       "lww_set",
+		Key:      "doc_stage",
+		Value:    "verified",
+		ClientID: "client-tcp-bob",
+	})
+	if _, err := tcpClient.Call(ctx, rawunified.TCPRequest{
+		Route:   "PRESENCE.CRDT.MUTATE",
+		Payload: tcpLWWPayload,
+	}); err != nil {
+		t.Fatalf("TCP lww_set on NodeB: %v", err)
+	}
+
+	// (b) PN-Counter across NodeA (+10 via WS), NodeB (+7 via TCP), and NodeC (-2 via UDP) => net 15
+	if _, err := wsClientA.Call(ctx, "presence.crdt.mutate", PresenceCRDTRequest{
+		Channel:  channel,
+		Op:       "pn_increment",
+		Key:      "revisions",
+		Delta:    10,
+		ClientID: "client-ws-alice",
+	}); err != nil {
+		t.Fatalf("wsClientA pn_increment: %v", err)
+	}
+
+	tcpPNPayload, _ := json.Marshal(PresenceCRDTRequest{
+		Channel:  channel,
+		Op:       "pn_increment",
+		Key:      "revisions",
+		Delta:    7,
+		ClientID: "client-tcp-bob",
+	})
+	if _, err := tcpClient.Call(ctx, rawunified.TCPRequest{
+		Route:   "PRESENCE.CRDT.MUTATE",
+		Payload: tcpPNPayload,
+	}); err != nil {
+		t.Fatalf("TCP pn_increment on NodeB: %v", err)
+	}
+
+	sendUDPCRDT := func(reqID uint64, req PresenceCRDTRequest) {
+		raw, _ := json.Marshal(req)
+		wire, err := rawunified.EncodeUDPEnvelope(&rawunified.UDPEnvelope{
+			Version:   1,
+			Type:      rawunified.UDPMsgRequest,
+			Flags:     1,
+			RequestID: reqID,
+			Route:     "PRESENCE.CRDT.MUTATE",
+			Payload:   raw,
+		})
+		if err != nil {
+			t.Fatalf("EncodeUDPEnvelope CRDT: %v", err)
+		}
+		if _, err := udpConn.Write(wire); err != nil {
+			t.Fatalf("udpConn.Write CRDT: %v", err)
+		}
+		select {
+		case <-udpMutAckCh:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for UDP CRDT ack %d", reqID)
+		}
+	}
+
+	sendUDPCRDT(7002, PresenceCRDTRequest{
+		Channel:  channel,
+		Op:       "pn_increment",
+		Key:      "revisions",
+		Delta:    -2,
+		ClientID: "client-udp-charlie",
+	})
+
+	// (c) OR-Set across NodeA (WS) and NodeC (UDP)
+	if _, err := wsClientA.Call(ctx, "presence.crdt.mutate", PresenceCRDTRequest{
+		Channel:  channel,
+		Op:       "orset_add",
+		Key:      "badges",
+		Element:  "zero-deps",
+		ClientID: "client-ws-alice",
+	}); err != nil {
+		t.Fatalf("wsClientA orset_add: %v", err)
+	}
+
+	sendUDPCRDT(7003, PresenceCRDTRequest{
+		Channel:  channel,
+		Op:       "orset_add",
+		Key:      "badges",
+		Element:  "multiprotocol",
+		ClientID: "client-udp-charlie",
+	})
+
+	// (d) RGA Sequence across NodeA (WS), NodeB (TCP), and NodeC (UDP)
+	if _, err := wsClientA.Call(ctx, "presence.crdt.mutate", PresenceCRDTRequest{
+		Channel:   channel,
+		Op:        "rga_insert",
+		Key:       "checklist",
+		AfterID:   "",
+		ElementID: "item-1",
+		Value:     "1. Handshake",
+		ClientID:  "client-ws-alice",
+	}); err != nil {
+		t.Fatalf("wsClientA rga_insert: %v", err)
+	}
+
+	tcpRGAPayload, _ := json.Marshal(PresenceCRDTRequest{
+		Channel:   channel,
+		Op:        "rga_insert",
+		Key:       "checklist",
+		AfterID:   "item-1",
+		ElementID: "item-2",
+		Value:     "2. Quorum",
+		ClientID:  "client-tcp-bob",
+	})
+	if _, err := tcpClient.Call(ctx, rawunified.TCPRequest{
+		Route:   "PRESENCE.CRDT.MUTATE",
+		Payload: tcpRGAPayload,
+	}); err != nil {
+		t.Fatalf("TCP rga_insert on NodeB: %v", err)
+	}
+
+	sendUDPCRDT(7004, PresenceCRDTRequest{
+		Channel:   channel,
+		Op:        "rga_insert",
+		Key:       "checklist",
+		AfterID:   "item-2",
+		ElementID: "item-3",
+		Value:     "3. CRDT Merge",
+		ClientID:  "client-udp-charlie",
+	})
+
+	// =========================================================================
+	// 4. Verify Real-Time Convergence Across NodeA, NodeB, NodeC & Multiprotocol Pushes
+	// =========================================================================
+	convergeDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(convergeDeadline) {
+		sA := nodeA.Presence.ChannelSnapshot(channel)
+		sB := nodeB.Presence.ChannelSnapshot(channel)
+		sC := nodeC.Presence.ChannelSnapshot(channel)
+		if len(sA.Members) == 3 && len(sB.Members) == 3 && len(sC.Members) == 3 &&
+			sA.CRDT.Counters["revisions"] == 15 &&
+			sB.CRDT.Counters["revisions"] == 15 &&
+			sC.CRDT.Counters["revisions"] == 15 &&
+			len(sA.CRDT.Lists["checklist"]) == 3 &&
+			len(sB.CRDT.Lists["checklist"]) == 3 &&
+			len(sC.CRDT.Lists["checklist"]) == 3 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Spin up a 4th node (NodeD) that joins late and syncs via anti-entropy CLUSTER.PRESENCE.SNAPSHOT over TCP!
+	nodeD, _ := newClusterTestNode(t, ctx, "node-d", clusterID, secret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeD.Shutdown(shCtx)
+	}()
+	if err := nodeD.Cluster.Join(ctx, addrA); err != nil {
+		t.Fatalf("nodeD Join(addrA): %v", err)
+	}
+
+	for name, n := range map[string]*App{
+		"nodeA": nodeA,
+		"nodeB": nodeB,
+		"nodeC": nodeC,
+		"nodeD": nodeD,
+	} {
+		snap := n.Presence.ChannelSnapshot(channel)
+		if len(snap.Members) != 3 {
+			t.Fatalf("%s: expected 3 active members (Alice, Bob, Charlie), got %d: %+v", name, len(snap.Members), snap.Members)
+		}
+		// Verify Alice's typing indicator and Bob's cursor position replicated across all nodes
+		var foundAliceTyping, foundBobCursor bool
+		for _, m := range snap.Members {
+			if m.ClientID == "client-ws-alice" && m.Typing.IsTyping && m.Typing.Field == "title-input" {
+				foundAliceTyping = true
+			}
+			if m.ClientID == "client-tcp-bob" && m.Cursor != nil && m.Cursor.Line == 19 && m.Cursor.ElementID == "code-pane" {
+				foundBobCursor = true
+			}
+		}
+		if !foundAliceTyping {
+			t.Fatalf("%s: expected Alice's typing state to be replicated, got %+v", name, snap.Members)
+		}
+		if !foundBobCursor {
+			t.Fatalf("%s: expected Bob's cursor state to be replicated, got %+v", name, snap.Members)
+		}
+		if got := snap.CRDT.Map["doc_title"]; got != "RawGo Realtime CRDT Mesh" {
+			t.Fatalf("%s: expected doc_title='RawGo Realtime CRDT Mesh', got %v", name, got)
+		}
+		if got := snap.CRDT.Map["doc_stage"]; got != "verified" {
+			t.Fatalf("%s: expected doc_stage='verified', got %v", name, got)
+		}
+		if got := snap.CRDT.Counters["revisions"]; got != 15 {
+			t.Fatalf("%s: expected PNCounter revisions=15, got %d", name, got)
+		}
+		badges := snap.CRDT.Sets["badges"]
+		if len(badges) != 2 || badges[0] != "multiprotocol" || badges[1] != "zero-deps" {
+			t.Fatalf("%s: expected ORSet badges [multiprotocol zero-deps], got %v", name, badges)
+		}
+		checklist := snap.CRDT.Lists["checklist"]
+		if len(checklist) != 3 || checklist[0] != "1. Handshake" || checklist[1] != "2. Quorum" || checklist[2] != "3. CRDT Merge" {
+			t.Fatalf("%s: expected RGA checklist [1. Handshake, 2. Quorum, 3. CRDT Merge], got %v", name, checklist)
+		}
+	}
+
+	// Verify all 3 client transports (WS on NodeA, TCP on NodeB, UDP on NodeC) received live delta pushes
+	wsDeltasMu.Lock()
+	wsCount := len(wsDeltas)
+	wsDeltasMu.Unlock()
+
+	tcpDeltasMu.Lock()
+	tcpCount := len(tcpDeltas)
+	tcpDeltasMu.Unlock()
+
+	udpDeltasMu.Lock()
+	udpCount := len(udpDeltas)
+	udpDeltasMu.Unlock()
+
+	if wsCount < 4 || tcpCount < 4 || udpCount < 4 {
+		t.Fatalf("expected WS, TCP, and UDP subscribers to each receive >=4 live presence/CRDT deltas, got ws=%d tcp=%d udp=%d",
+			wsCount, tcpCount, udpCount)
+	}
+}
+
 
 
