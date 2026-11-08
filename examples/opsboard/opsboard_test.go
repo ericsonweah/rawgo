@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,8 +22,10 @@ import (
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/mail"
 	"rawgo.local/primitives/realtime"
+	"rawgo.local/primitives/security"
 	"rawgo.local/primitives/storage"
 	"rawgo.local/primitives/store"
+	"rawgo.local/primitives/validation"
 )
 
 type syncBuffer struct {
@@ -872,5 +875,369 @@ func runHeadlessChrome(t *testing.T, chromeBin string, extraArgs ...string) stri
 	}
 	return string(out)
 }
+
+func TestAuthenticatedEditWorkflowEndToEndCLIAndBrowserParity(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":      "RawGo OpsBoard Edit Workflow Test",
+		"APP_ENV":       "test",
+		"APP_SECRET":    "opsboard-edit-workflow-secret-2026",
+		"DATA_DIR":      dataDir,
+		"QUEUE_WORKERS": "1",
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	app, err := opsboard.NewApp(cfg, &logBuf)
+	if err != nil {
+		t.Fatalf("opsboard.NewApp: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer app.Shutdown(ctx)
+
+	if err := opsboard.SeedDefaultUsers(ctx, app); err != nil {
+		t.Fatalf("SeedDefaultUsers: %v", err)
+	}
+
+	// Create initial incident owned by Alice via the reusable business operation
+	createdAny, err := app.ExecuteOperation(ctx, "incident.create", map[string]any{
+		"title":       "Initial DNS Resolver Degradation",
+		"summary":     "Upstream recursive resolvers returning SERVFAIL in us-east.",
+		"severity":    "medium",
+		"owner_id":    "u-alice",
+		"owner_email": "alice@ops.rawgo.local",
+	})
+	if err != nil {
+		t.Fatalf("ExecuteOperation(incident.create): %v", err)
+	}
+	createdRec := createdAny.(store.Record)
+	incID := createdRec.String("id")
+
+	assertStoredRecordUnchanged := func(step string, wantTitle, wantSummary, wantSeverity, wantStatus string) {
+		t.Helper()
+		var rec store.Record
+		if err := app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+			var gerr error
+			rec, gerr = tx.Get("incidents", incID)
+			return gerr
+		}); err != nil {
+			t.Fatalf("[%s] DB read failed: %v", step, err)
+		}
+		if rec.String("title") != wantTitle ||
+			rec.String("summary") != wantSummary ||
+			rec.String("severity") != wantSeverity ||
+			rec.String("status") != wantStatus {
+			t.Fatalf("[%s] stored record mutated unexpectedly: got title=%q summary=%q severity=%q status=%q",
+				step, rec.String("title"), rec.String("summary"), rec.String("severity"), rec.String("status"))
+		}
+	}
+
+	// =========================================================================
+	// CASE A: Named route resolution, route grouping, and accessible edit form
+	// =========================================================================
+	editPath, err := app.Router.URL("incidents.edit", "id", incID)
+	if err != nil || editPath != "/incidents/"+incID+"/edit" {
+		t.Fatalf("Router.URL(incidents.edit) = %q, %v; want /incidents/%s/edit", editPath, err, incID)
+	}
+	updatePath, err := app.Router.URL("incidents.update", "id", incID)
+	if err != nil || updatePath != "/incidents/"+incID {
+		t.Fatalf("Router.URL(incidents.update) = %q, %v; want /incidents/%s", updatePath, err, incID)
+	}
+
+	aliceClient := testkit.NewClient(t, app)
+	aliceClient.Get("/login")
+	loginRes := aliceClient.PostForm("/login", url.Values{
+		"email":    {"alice@ops.rawgo.local"},
+		"password": {"AlicePassword!123"},
+	}, true)
+	if loginRes.Code != http.StatusSeeOther || loginRes.Headers.Get("Location") != "/dashboard" {
+		t.Fatalf("login failed: code=%d loc=%q", loginRes.Code, loginRes.Headers.Get("Location"))
+	}
+
+	editPage := aliceClient.Get(editPath)
+	if editPage.Code != http.StatusOK {
+		t.Fatalf("GET %s status = %d, want 200", editPath, editPage.Code)
+	}
+	for _, want := range []string{
+		`<h1>Edit Operational Incident</h1>`,
+		`action="/incidents/` + incID + `"`,
+		`name="_method" value="PUT"`,
+		`<label for="title">Incident Title</label>`,
+		`aria-describedby="title-hint title-error"`,
+		`<legend style="font-weight:600; padding-inline:0.4rem;">Severity Level</legend>`,
+		`<label for="status">Operational Status</label>`,
+		`aria-describedby="status-hint status-error"`,
+		`<label for="summary">Impact &amp; Diagnostic Summary</label>`,
+		`aria-describedby="summary-hint summary-error"`,
+		`<label for="audit_token">Security Audit Passphrase (Optional)</label>`,
+		`data-rawgo-shared-view="partials/incident-preview-card"`,
+		`Initial DNS Resolver Degradation`,
+	} {
+		if !strings.Contains(editPage.Body, want) {
+			t.Errorf("editPage missing %q", want)
+		}
+	}
+
+	// =========================================================================
+	// CASE B: Negative matrix (Unauthenticated, Unauthorized, Invalid CSRF, Invalid Input)
+	//         Each rejected request must leave the stored record in app.DB intact.
+	// =========================================================================
+
+	// B.1: Unauthenticated GET and PUT -> 303 See Other to /login
+	anonClient := testkit.NewClient(t, app)
+	anonGet := anonClient.Get(editPath)
+	if anonGet.Code != http.StatusSeeOther || anonGet.Headers.Get("Location") != "/login" {
+		t.Fatalf("anon GET %s: code=%d loc=%q", editPath, anonGet.Code, anonGet.Headers.Get("Location"))
+	}
+	assertStoredRecordUnchanged("B.1-anon-get", "Initial DNS Resolver Degradation", "Upstream recursive resolvers returning SERVFAIL in us-east.", "medium", "open")
+
+	// B.2: Authenticated user lacking permission (Bob is engineer but not owner; Viewer lacks engineer/admin role)
+	bobClient := testkit.NewClient(t, app)
+	bobClient.Get("/login")
+	bobLogin := bobClient.PostForm("/login", url.Values{
+		"email":    {"bob@ops.rawgo.local"},
+		"password": {"BobPassword!123"},
+	}, true)
+	if bobLogin.Code != http.StatusSeeOther {
+		t.Fatalf("bob login code=%d", bobLogin.Code)
+	}
+
+	bobEditGet := bobClient.Get(editPath)
+	if bobEditGet.Code != http.StatusForbidden {
+		t.Fatalf("bob GET %s: code=%d, want 403", editPath, bobEditGet.Code)
+	}
+	bobEditPut := bobClient.PostForm(updatePath, url.Values{
+		"_method":  {"PUT"},
+		"title":    {"Unauthorized Bob Edit Attempt"},
+		"summary":  {"Bob should not be allowed to modify Alice's incident."},
+		"severity": {"critical"},
+		"status":   {"resolved"},
+	}, true)
+	if bobEditPut.Code != http.StatusForbidden {
+		t.Fatalf("bob PUT %s: code=%d, want 403", updatePath, bobEditPut.Code)
+	}
+	assertStoredRecordUnchanged("B.2-bob-forbidden", "Initial DNS Resolver Degradation", "Upstream recursive resolvers returning SERVFAIL in us-east.", "medium", "open")
+
+	viewerClient := testkit.NewClient(t, app)
+	viewerClient.Get("/login")
+	viewerLogin := viewerClient.PostForm("/login", url.Values{
+		"email":    {"viewer@ops.rawgo.local"},
+		"password": {"ViewerPassword!123"},
+	}, true)
+	if viewerLogin.Code != http.StatusSeeOther {
+		t.Fatalf("viewer login code=%d", viewerLogin.Code)
+	}
+	if got := viewerClient.Get(editPath).Code; got != http.StatusForbidden {
+		t.Fatalf("viewer GET %s: code=%d, want 403", editPath, got)
+	}
+	if got := viewerClient.PostForm(updatePath, url.Values{
+		"_method":  {"PUT"},
+		"title":    {"Unauthorized Viewer Edit Attempt"},
+		"summary":  {"Viewer should not be allowed to modify Alice's incident."},
+		"severity": {"low"},
+		"status":   {"resolved"},
+	}, true).Code; got != http.StatusForbidden {
+		t.Fatalf("viewer PUT %s: code=%d, want 403", updatePath, got)
+	}
+	assertStoredRecordUnchanged("B.2-viewer-forbidden", "Initial DNS Resolver Degradation", "Upstream recursive resolvers returning SERVFAIL in us-east.", "medium", "open")
+
+	// B.3: Invalid CSRF submission by authorized owner (Alice) -> 403 Forbidden
+	csrfDenied := aliceClient.PostForm(updatePath, url.Values{
+		"_method":  {"PUT"},
+		"title":    {"CSRF Tampered Title"},
+		"summary":  {"Should be blocked at the HTTP boundary by CSRF middleware."},
+		"severity": {"critical"},
+		"status":   {"resolved"},
+	}, false) // includeCSRF = false
+	if csrfDenied.Code != http.StatusForbidden {
+		t.Fatalf("CSRF tampered PUT %s: code=%d, want 403", updatePath, csrfDenied.Code)
+	}
+	assertStoredRecordUnchanged("B.3-invalid-csrf", "Initial DNS Resolver Degradation", "Upstream recursive resolvers returning SERVFAIL in us-east.", "medium", "open")
+
+	// B.4: Invalid field input by Alice -> 422 Unprocessable Entity, field errors, safe values restored, sensitive audit_token excluded
+	invalidSub := aliceClient.PostForm(updatePath, url.Values{
+		"_method":     {"PUT"},
+		"title":       {"ab"},
+		"summary":     {"short"},
+		"severity":    {"not-a-severity"},
+		"status":      {"not-a-status"},
+		"audit_token": {"SensitiveAuditSecretNeverRepopulate!999"},
+	}, true)
+	if invalidSub.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid field PUT %s: code=%d, want 422", updatePath, invalidSub.Code)
+	}
+	for _, want := range []string{
+		`aria-invalid="true"`,
+		`value="ab"`,
+		`>short</textarea>`,
+		`Incident Title`,
+		`Summary`,
+		`Severity`,
+		`Status`,
+	} {
+		if !strings.Contains(invalidSub.Body, want) {
+			t.Errorf("invalidSub body missing %q", want)
+		}
+	}
+	if strings.Contains(invalidSub.Body, "SensitiveAuditSecretNeverRepopulate!999") {
+		t.Fatalf("SECURITY VIOLATION: invalid edit response repopulated sensitive audit_token field!")
+	}
+	assertStoredRecordUnchanged("B.4-invalid-fields", "Initial DNS Resolver Degradation", "Upstream recursive resolvers returning SERVFAIL in us-east.", "medium", "open")
+
+	// =========================================================================
+	// CASE C: Valid submission, redirect, fresh DB read, and shared Blade view
+	//         rendering & escaping in both server and Headless Chrome (JS off & JS on)
+	// =========================================================================
+	validSub := aliceClient.PostForm(updatePath, url.Values{
+		"_method":  {"PUT"},
+		"title":    {"BGP Edge Route Flap Mitigated"},
+		"summary":  {"Rerouted traffic to secondary transit peer and stabilized latency."},
+		"severity": {"critical"},
+		"status":   {"investigating"},
+	}, true)
+	if validSub.Code != http.StatusSeeOther || validSub.Headers.Get("Location") != "/dashboard" {
+		t.Fatalf("valid PUT %s: code=%d loc=%q", updatePath, validSub.Code, validSub.Headers.Get("Location"))
+	}
+	assertStoredRecordUnchanged("C.1-valid-update", "BGP Edge Route Flap Mitigated", "Rerouted traffic to secondary transit peer and stabilized latency.", "critical", "investigating")
+
+	dashAfterEdit := aliceClient.Get("/dashboard")
+	if dashAfterEdit.Code != http.StatusOK {
+		t.Fatalf("GET /dashboard after edit: code=%d", dashAfterEdit.Code)
+	}
+	for _, want := range []string{
+		"Incident updated.",
+		"BGP Edge Route Flap Mitigated",
+		"Tier-1 (15m)",
+	} {
+		if !strings.Contains(dashAfterEdit.Body, want) {
+			t.Errorf("dashboard after edit missing %q", want)
+		}
+	}
+
+	// Verify server-side Blade escaping on the shared partial (partials/incident-preview-card)
+	xssState := map[string]any{
+		"title":      `<script>alert("xss")</script>`,
+		"summary":    `<img src=x onerror="alert(1)">`,
+		"severity":   "critical",
+		"status":     "investigating",
+		"ownerEmail": "alice@ops.rawgo.local",
+	}
+	ssrFragment, err := app.Views.RenderBladeFragment("partials/incident-preview-card", xssState)
+	if err != nil {
+		t.Fatalf("RenderBladeFragment(partials/incident-preview-card): %v", err)
+	}
+	if !strings.Contains(ssrFragment, `&lt;script&gt;alert(&#34;xss&#34;)&lt;/script&gt;`) || strings.Contains(ssrFragment, `<script>alert`) {
+		t.Fatalf("server Blade renderer failed to escape XSS payload: %s", ssrFragment)
+	}
+
+	// Exercise Headless Chrome with JavaScript DISABLED (--disable-javascript) and ENABLED against the real edit route
+	chromeBin := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+	if _, statErr := os.Stat(chromeBin); statErr == nil {
+		srv := httptest.NewServer(app)
+		defer srv.Close()
+
+		aliceTok, err := app.TokenSigner.Sign("u-alice", 10*time.Minute, nil)
+		if err != nil {
+			t.Fatalf("TokenSigner.Sign: %v", err)
+		}
+		authedEditURL := srv.URL + editPath + "?access_token=" + url.QueryEscape(aliceTok)
+
+		// 1. Headless Chrome with JavaScript DISABLED (enforced via CSP script-src 'none' + --disable-javascript)
+		noJSDOM := runHeadlessChrome(t, chromeBin, "--disable-javascript", "--dump-dom", authedEditURL+"&nojs=1")
+		for _, want := range []string{
+			`Edit Operational Incident`,
+			`BGP Edge Route Flap Mitigated`,
+			`Tier-1 Immediate Pager`,
+			`data-rawgo-shared-view="partials/incident-preview-card"`,
+		} {
+			if !strings.Contains(noJSDOM, want) {
+				t.Errorf("Headless Chrome (--disable-javascript) edit page missing %q", want)
+			}
+		}
+		if strings.Contains(noJSDOM, `data-opsboard-edit-preview="verified"`) {
+			t.Errorf("expected data-opsboard-edit-preview NOT to be set when --disable-javascript is active")
+		}
+
+		// 2. Headless Chrome with JavaScript ENABLED (compiles shared partials/incident-preview-card via @rawgo/reactive)
+		jsDOM := runHeadlessChrome(t, chromeBin, "--virtual-time-budget=3000", "--dump-dom", authedEditURL)
+		for _, want := range []string{
+			`data-opsboard-edit-parity="true"`,
+			`data-opsboard-edit-xss-escaped="true"`,
+			`data-opsboard-edit-preview="verified"`,
+			`Tier-1 Immediate Pager`,
+		} {
+			if !strings.Contains(jsDOM, want) {
+				t.Errorf("Headless Chrome (JS enabled) edit page missing %q; DOM:\n%s", want, jsDOM)
+			}
+		}
+		// Verify only authorized state was supplied to the browser
+		for _, forbidden := range []string{"password_hash", "totp_secret", "BobPassword", "u-bob"} {
+			if strings.Contains(jsDOM, forbidden) {
+				t.Errorf("SECURITY VIOLATION: edit page DOM leaked unauthorized data %q", forbidden)
+			}
+		}
+	}
+
+	// =========================================================================
+	// CASE D: CLI update-incident command calling the same business operation
+	//         (Must shut down the running app first so the CLI can open the durable WAL store)
+	// =========================================================================
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatalf("app.Shutdown before CLI test: %v", err)
+	}
+
+	// D.1: CLI with unauthorized actor (--actor=u-bob) is rejected by Gate.Authorize("incident.modify")
+	var cliOut, cliErr bytes.Buffer
+	err = opsboard.RunCLI(ctx, cfg, []string{
+		"update-incident", incID,
+		"Bob CLI Unauthorized Title",
+		"Bob should be denied by Gate in CLI mode too.",
+		"low", "open",
+		"--actor=u-bob",
+	}, &cliOut, &cliErr)
+	if !errors.Is(err, security.ErrForbidden) {
+		t.Fatalf("expected security.ErrForbidden from CLI with --actor=u-bob, got %v", err)
+	}
+
+	// D.2: CLI with invalid domain input (title too short) is rejected by validation
+	cliOut.Reset()
+	cliErr.Reset()
+	err = opsboard.RunCLI(ctx, cfg, []string{
+		"update-incident", incID,
+		"no",
+		"Valid summary text for CLI validation check.",
+		"high", "open",
+		"--actor=u-alice",
+	}, &cliOut, &cliErr)
+	var cliValErrs validation.Errors
+	if !errors.As(err, &cliValErrs) || len(cliValErrs["title"]) == 0 {
+		t.Fatalf("expected validation.Errors on title from CLI, got %v", err)
+	}
+
+	// D.3: CLI with authorized actor (--actor=u-alice) and valid inputs updates and verifies the stored record
+	cliOut.Reset()
+	cliErr.Reset()
+	err = opsboard.RunCLI(ctx, cfg, []string{
+		"update-incident", incID,
+		"CLI Resolved Edge Outage",
+		"Confirmed full BGP convergence and closed incident via CLI.",
+		"high", "resolved",
+		"--actor=u-alice",
+	}, &cliOut, &cliErr)
+	if err != nil {
+		t.Fatalf("opsboard.RunCLI(update-incident) failed: %v (stderr: %s)", err, cliErr.String())
+	}
+	if !strings.Contains(cliOut.String(), `title="CLI Resolved Edge Outage"`) ||
+		!strings.Contains(cliOut.String(), `status=resolved`) ||
+		!strings.Contains(cliOut.String(), `sla=Tier-2 (1h)`) {
+		t.Fatalf("unexpected CLI stdout: %s", cliOut.String())
+	}
+}
+
 
 

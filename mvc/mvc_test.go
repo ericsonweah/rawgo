@@ -1044,3 +1044,171 @@ func BenchmarkDotEnvVsLegacyConfigParseDotEnv(b *testing.B) {
 		}
 	})
 }
+
+func TestMVCHTTPInteroperabilityDefaultOverrideCancellationAndCleanup(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Construct MVC App with a customized default (Options.TemplateFuncs & Options.RateLimitPerMin)
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "InteropMVCApp",
+		"APP_SECRET": "interop-mvc-secret-key-2026-test",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app, err := mvc.New(mvc.Options{
+		Config:          cfg,
+		RateLimitPerMin: 250,
+		TemplateFuncs: template.FuncMap{
+			"customBadge": func(label string) string {
+				return "[CUSTOM:" + strings.ToUpper(strings.TrimSpace(label)) + "]"
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer app.Shutdown(ctx)
+
+	if err := app.Views.RegisterPage("interop/badge", `{{-- Blade --}}<div>{{ customBadge($Data) }}</div>`); err != nil {
+		t.Fatalf("RegisterPage: %v", err)
+	}
+
+	// 2. Direction A: Register ordinary Go http.Handler and standard func(http.Handler) http.Handler middleware in MVC
+	var traceOrder []string
+	groupMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			traceOrder = append(traceOrder, "group-mw")
+			w.Header().Set("X-Group-MW", "applied")
+			next.ServeHTTP(w, r)
+		})
+	}
+	routeMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			traceOrder = append(traceOrder, "route-mw")
+			w.Header().Set("X-Route-MW", "applied")
+			next.ServeHTTP(w, r)
+		})
+	}
+	stdHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		traceOrder = append(traceOrder, "handler")
+		app.RenderView(w, r, http.StatusOK, "interop/badge", "Interop", "ops-ready", nil, nil)
+	})
+
+	grp := app.Router.Group("/std", groupMW)
+	grp.Handle(http.MethodGet, "/badge", stdHandler, routeMW).Name("std.badge")
+
+	if gotURL, err := app.Router.URL("std.badge"); err != nil || gotURL != "/std/badge" {
+		t.Fatalf("Router.URL(std.badge) = %q, %v; want /std/badge", gotURL, err)
+	}
+
+	// 3. Direction B: Mount MVC (app implements http.Handler) inside an existing net/http ServeMux alongside an ordinary handler
+	rootMux := http.NewServeMux()
+	rootMux.HandleFunc("/native-go/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Native-Mux", "true")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("native-net-http-ok"))
+	})
+	rootMux.Handle("/mvc/", http.StripPrefix("/mvc", app))
+
+	reqNative := httptest.NewRequest(http.MethodGet, "/native-go/health", nil)
+	recNative := httptest.NewRecorder()
+	rootMux.ServeHTTP(recNative, reqNative)
+	if recNative.Code != http.StatusOK || recNative.Body.String() != "native-net-http-ok" {
+		t.Fatalf("native mux handler = %d %q", recNative.Code, recNative.Body.String())
+	}
+
+	reqMVC := httptest.NewRequest(http.MethodGet, "/mvc/std/badge", nil)
+	recMVC := httptest.NewRecorder()
+	rootMux.ServeHTTP(recMVC, reqMVC)
+	if recMVC.Code != http.StatusOK || !strings.Contains(recMVC.Body.String(), "[CUSTOM:OPS-READY]") {
+		t.Fatalf("mounted MVC handler = %d %q", recMVC.Code, recMVC.Body.String())
+	}
+	if recMVC.Header().Get("X-Group-MW") != "applied" || recMVC.Header().Get("X-Route-MW") != "applied" {
+		t.Fatalf("expected group and route middleware headers, got %+v", recMVC.Header())
+	}
+	if strings.Join(traceOrder, "->") != "group-mw->route-mw->handler" {
+		t.Fatalf("middleware execution order = %v, want [group-mw route-mw handler]", traceOrder)
+	}
+
+	// 4. Context cancellation propagation through HTTP -> ExecuteOperation -> store.DB.WithTx
+	if err := app.DB.WithTx(ctx, func(tx *store.Tx) error {
+		if err := tx.CreateTable(store.TableSchema{
+			Name:    "items",
+			Columns: []store.ColumnDef{{Name: "code", Required: true}},
+		}); err != nil {
+			return err
+		}
+		_, err := tx.Insert("items", store.Record{"id": "item-1", "code": "INITIAL"})
+		return err
+	}); err != nil {
+		t.Fatalf("seed items: %v", err)
+	}
+	app.RegisterOperation("item.update_cancellable", func(opCtx context.Context, a *mvc.App, input map[string]any) (any, error) {
+		if err := opCtx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, a.DB.WithTx(opCtx, func(tx *store.Tx) error {
+			_, err := tx.Update("items", "item-1", map[string]any{"code": "MUTATED"})
+			return err
+		})
+	})
+	app.Router.Get("/std/cancellable", func(w http.ResponseWriter, r *http.Request) {
+		_, err := app.ExecuteOperation(r.Context(), "item.update_cancellable", nil)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusRequestTimeout)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel() // pre-cancel request context
+	reqCancel := httptest.NewRequest(http.MethodGet, "/std/cancellable", nil).WithContext(cancelCtx)
+	recCancel := httptest.NewRecorder()
+	app.ServeHTTP(recCancel, reqCancel)
+	if recCancel.Code != http.StatusRequestTimeout {
+		t.Fatalf("cancelled request status = %d, want 408", recCancel.Code)
+	}
+	var itemRec store.Record
+	_ = app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+		var gerr error
+		itemRec, gerr = tx.Get("items", "item-1")
+		return gerr
+	})
+	if itemRec.String("code") != "INITIAL" {
+		t.Fatalf("cancelled request mutated stored record: got %q, want INITIAL", itemRec.String("code"))
+	}
+
+	// 5. Startup-failure resource cleanup: a failing migration during Start(ctx) cleans up opened resources
+	failCfg, _ := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":   "FailStartMVCApp",
+		"APP_SECRET": "fail-start-mvc-secret-key-2026-test",
+		"DATA_DIR":   t.TempDir(),
+	}))
+	failApp, err := mvc.New(mvc.Options{Config: failCfg})
+	if err != nil {
+		t.Fatalf("mvc.New(failApp): %v", err)
+	}
+	if err := failApp.RegisterMigrations(store.Migration{
+		Version: 1,
+		Name:    "broken_migration",
+		Up: func(tx *store.Tx) error {
+			return errors.New("simulated migration failure")
+		},
+	}); err != nil {
+		t.Fatalf("RegisterMigrations: %v", err)
+	}
+	startErr := failApp.Start(ctx)
+	if startErr == nil || !strings.Contains(startErr.Error(), "simulated migration failure") {
+		t.Fatalf("expected simulated migration failure from Start(ctx), got %v", startErr)
+	}
+	if failApp.IsStarted() {
+		t.Fatalf("expected failApp.IsStarted() == false after failed Start")
+	}
+	if !failApp.IsStopped() {
+		t.Fatalf("expected failApp.IsStopped() == true (resources cleaned up) after failed Start")
+	}
+}
+

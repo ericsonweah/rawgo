@@ -1719,6 +1719,30 @@ func (app *App) SetPrincipalResolver(fn PrincipalResolver) {
 	app.principalResolver = fn
 }
 
+// ResolvePrincipal resolves a *security.Principal for the given userID using the
+// configured PrincipalResolver callback. This allows both HTTP middleware and CLI
+// commands / background operations to resolve principals through a single contract.
+func (app *App) ResolvePrincipal(ctx context.Context, userID string) (*security.Principal, error) {
+	if app.principalResolver == nil {
+		return nil, errors.New("mvc: no principal resolver configured")
+	}
+	return app.principalResolver(ctx, strings.TrimSpace(userID))
+}
+
+// IsStarted reports whether Start(ctx) has been called and background workers/scheduler are active.
+func (app *App) IsStarted() bool {
+	app.lifecycleMu.Lock()
+	defer app.lifecycleMu.Unlock()
+	return app.started && !app.stopped
+}
+
+// IsStopped reports whether Shutdown(ctx) (or startup-failure cleanup) has closed the App.
+func (app *App) IsStopped() bool {
+	app.lifecycleMu.Lock()
+	defer app.lifecycleMu.Unlock()
+	return app.stopped
+}
+
 func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var userID string
@@ -1745,6 +1769,12 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 					}
 				} else if claims, err := app.TokenSigner.Verify(tok); err == nil {
 					userID = claims.Subject
+				}
+			} else if (r.Method == http.MethodGet || r.Method == http.MethodHead) && app.TokenSigner != nil {
+				if qTok := strings.TrimSpace(r.URL.Query().Get("access_token")); qTok != "" {
+					if claims, err := app.TokenSigner.Verify(qTok); err == nil {
+						userID = claims.Subject
+					}
 				}
 			}
 		}
@@ -1980,7 +2010,8 @@ func (app *App) wireEventDrivenTelemetry() {
 }
 
 // Start initializes migrations (if registered) and starts background queue workers,
-// event workers, and the periodic scheduler.
+// event workers, and the periodic scheduler. If any startup step fails, all opened
+// resources and partially started workers are cleaned up before returning the error.
 func (app *App) Start(ctx context.Context) error {
 	app.lifecycleMu.Lock()
 	defer app.lifecycleMu.Unlock()
@@ -1990,24 +2021,28 @@ func (app *App) Start(ctx context.Context) error {
 	if app.started {
 		return nil
 	}
+	cleanupOnErr := func(startErr error) error {
+		_ = app.shutdownLocked(ctx)
+		return startErr
+	}
 	if app.Migrator != nil {
 		if _, err := app.Migrator.Up(ctx); err != nil {
-			return err
+			return cleanupOnErr(err)
 		}
 	}
 	if app.mongoActive && app.MongoClient != nil {
 		if err := app.MongoClient.Connect(ctx); err != nil {
-			return err
+			return cleanupOnErr(err)
 		}
 		if app.MongoMigrator != nil && app.mongoMigrationsCount > 0 {
 			if _, err := app.MongoMigrator.Up(ctx); err != nil {
-				return err
+				return cleanupOnErr(err)
 			}
 		}
 	}
 	if app.redisPoolActive && app.RedisPool != nil {
 		if err := app.RedisPool.Connect(ctx); err != nil {
-			return err
+			return cleanupOnErr(err)
 		}
 		if app.enableRedisCacheTier && app.Cache != nil {
 			app.Cache.WithDistributedBackend(NewRedisCacheBackend(app.RedisPool))
@@ -2034,12 +2069,12 @@ func (app *App) Start(ctx context.Context) error {
 	if app.Reconcile != nil {
 		_, _ = app.Reconcile.Recover(bgCtx)
 		if err := app.Reconcile.Start(bgCtx); err != nil {
-			return err
+			return cleanupOnErr(err)
 		}
 	}
 	if app.Proxy != nil {
 		if err := app.Proxy.Start(bgCtx); err != nil {
-			return err
+			return cleanupOnErr(err)
 		}
 	}
 	app.started = true
@@ -2052,6 +2087,10 @@ func (app *App) Start(ctx context.Context) error {
 func (app *App) Shutdown(ctx context.Context) error {
 	app.lifecycleMu.Lock()
 	defer app.lifecycleMu.Unlock()
+	return app.shutdownLocked(ctx)
+}
+
+func (app *App) shutdownLocked(ctx context.Context) error {
 	if app.stopped {
 		return nil
 	}

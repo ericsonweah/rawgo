@@ -4,9 +4,11 @@
 package opsboard
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -559,6 +561,109 @@ func registerOperationsEventsAndJobs(app *mvc.App) {
 		return created, nil
 	})
 
+	// Shared business operation 1b: Update Incident (used by HTTP PUT/PATCH /incidents/:id and CLI update-incident)
+	// Enforces the exact same actor resolution, RBAC/ownership gate ("incident.modify"), and domain validation
+	// across HTTP and CLI entry points.
+	app.RegisterOperation("incident.update", func(ctx context.Context, a *mvc.App, input map[string]any) (any, error) {
+		incID, _ := input["id"].(string)
+		incID = strings.TrimSpace(incID)
+		if incID == "" {
+			return nil, store.ErrNotFound
+		}
+
+		var existing store.Record
+		err := a.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+			var gerr error
+			existing, gerr = tx.Get("incidents", incID)
+			return gerr
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		// Resolve actor Principal from context (HTTP) or explicit actor_id (CLI/background)
+		actor, _ := security.PrincipalFromContext(ctx)
+		if actor == nil {
+			if actorID, _ := input["actor_id"].(string); strings.TrimSpace(actorID) != "" {
+				actor, _ = a.ResolvePrincipal(ctx, actorID)
+			}
+		}
+		if err := a.Gate.Authorize(ctx, actor, "incident.modify", existing); err != nil {
+			return nil, err
+		}
+
+		title := existing.String("title")
+		if rawTitle, ok := input["title"]; ok {
+			title, _ = rawTitle.(string)
+			title = strings.TrimSpace(title)
+		}
+		summary := existing.String("summary")
+		if rawSummary, ok := input["summary"]; ok {
+			summary, _ = rawSummary.(string)
+			summary = strings.TrimSpace(summary)
+		}
+		severity := existing.String("severity")
+		if rawSev, ok := input["severity"]; ok {
+			severity, _ = rawSev.(string)
+			severity = strings.TrimSpace(severity)
+		}
+		status := existing.String("status")
+		if rawStatus, ok := input["status"]; ok {
+			status, _ = rawStatus.(string)
+			status = strings.TrimSpace(status)
+		}
+
+		v := validation.New().
+			Required("title", title, "Incident Title").
+			MinLen("title", title, 4, "Incident Title").
+			MaxLen("title", title, 120, "Incident Title").
+			NoControlChars("title", title, "Incident Title").
+			Required("summary", summary, "Summary").
+			MinLen("summary", summary, 6, "Summary").
+			MaxLen("summary", summary, 2000, "Summary").
+			Required("severity", severity, "Severity").
+			In("severity", severity, []string{"low", "medium", "high", "critical"}, "Severity").
+			Required("status", status, "Status").
+			In("status", status, []string{"open", "investigating", "resolved"}, "Status")
+
+		if !v.Valid() {
+			return nil, v.Errors()
+		}
+
+		slaTier := "Tier-3 (24h)"
+		switch severity {
+		case "critical":
+			slaTier = "Tier-1 (15m)"
+		case "high":
+			slaTier = "Tier-2 (1h)"
+		}
+
+		var updated store.Record
+		err = a.DB.WithTx(ctx, func(tx *store.Tx) error {
+			var uerr error
+			updated, uerr = tx.Update("incidents", incID, map[string]any{
+				"title":      title,
+				"summary":    summary,
+				"severity":   severity,
+				"status":     status,
+				"sla_tier":   slaTier,
+				"updated_at": time.Now().UTC().Format(time.RFC3339),
+			})
+			return uerr
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		_, _ = a.Cache.InvalidateTag(ctx, "incidents")
+		_ = a.Events.Publish(ctx, event.Event{
+			ID:      randomID("ev"),
+			Name:    "incident.updated",
+			Payload: updated,
+		})
+		return updated, nil
+	})
+
 	// Shared business operation 2: Generate Incident Export Digest
 	app.RegisterOperation("incident.generate_export", func(ctx context.Context, a *mvc.App, input map[string]any) (any, error) {
 		incID, _ := input["incident_id"].(string)
@@ -851,7 +956,7 @@ func registerRoutes(app *mvc.App) {
 		app.RedirectWithFlash(w, r, "/dashboard", "success", "Incident created and notifications dispatched.")
 	}).Name("incidents.create")
 
-	authed.Patch("/incidents/:id", func(w http.ResponseWriter, r *http.Request) {
+	authed.Get("/incidents/:id/edit", func(w http.ResponseWriter, r *http.Request) {
 		p, _ := security.PrincipalFromContext(r.Context())
 		incID := router.Param(r, "id")
 		var existing store.Record
@@ -864,28 +969,73 @@ func registerRoutes(app *mvc.App) {
 			http.NotFound(w, r)
 			return
 		}
-		if err := app.Gate.Authorize(r.Context(), p, "incident.modify", existing); err != nil {
-			http.Error(w, "Forbidden: you do not own this incident", http.StatusForbidden)
-			return
-		}
-		_ = r.ParseForm()
-		newStatus := strings.TrimSpace(r.FormValue("status"))
-		v := validation.New().Required("status", newStatus, "Status").In("status", newStatus, []string{"open", "investigating", "resolved"}, "Status")
-		if !v.Valid() {
-			http.Error(w, v.Errors().Error(), http.StatusUnprocessableEntity)
-			return
-		}
-		err = app.DB.WithTx(r.Context(), func(tx *store.Tx) error {
-			_, uerr := tx.Update("incidents", incID, map[string]any{"status": newStatus})
-			return uerr
-		})
 		if err != nil {
+			http.Error(w, "Failed to load incident", http.StatusInternalServerError)
+			return
+		}
+		if err := app.Gate.Authorize(r.Context(), p, "incident.modify", existing); err != nil {
+			http.Error(w, "Forbidden: you do not have permission to edit this incident", http.StatusForbidden)
+			return
+		}
+		if r.URL.Query().Get("nojs") == "1" {
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'")
+		}
+		app.RenderView(w, r, http.StatusOK, "incidents/edit", "Edit Incident — RawGo OpsBoard", buildIncidentEditViewData(app, existing, nil), nil, nil)
+	}).Name("incidents.edit")
+
+	handleIncidentUpdate := func(w http.ResponseWriter, r *http.Request) {
+		incID := router.Param(r, "id")
+		_ = r.ParseForm()
+		_, isFullEditForm := r.Form["title"]
+
+		opInput := map[string]any{
+			"id":     incID,
+			"status": r.FormValue("status"),
+		}
+		if isFullEditForm {
+			opInput["title"] = r.FormValue("title")
+			opInput["summary"] = r.FormValue("summary")
+			opInput["severity"] = r.FormValue("severity")
+		}
+
+		_, err := app.ExecuteOperation(r.Context(), "incident.update", opInput)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				http.NotFound(w, r)
+				return
+			}
+			if errors.Is(err, security.ErrForbidden) || errors.Is(err, security.ErrUnauthenticated) {
+				http.Error(w, "Forbidden: you do not own this incident", http.StatusForbidden)
+				return
+			}
+			var valErrs validation.Errors
+			if errors.As(err, &valErrs) {
+				if isFullEditForm {
+					var existing store.Record
+					_ = app.DB.WithReadTx(r.Context(), func(tx *store.Tx) error {
+						var gerr error
+						existing, gerr = tx.Get("incidents", incID)
+						return gerr
+					})
+					safeOld := validation.OnlySafeOldInput(r.Form, "title", "summary", "severity", "status")
+					app.RenderView(w, r, http.StatusUnprocessableEntity, "incidents/edit", "Edit Incident — RawGo OpsBoard", buildIncidentEditViewData(app, existing, safeOld), valErrs, safeOld)
+					return
+				}
+				http.Error(w, valErrs.Error(), http.StatusUnprocessableEntity)
+				return
+			}
 			http.Error(w, "Update failed", http.StatusInternalServerError)
 			return
 		}
-		_, _ = app.Cache.InvalidateTag(r.Context(), "incidents")
+		if isFullEditForm {
+			app.RedirectWithFlash(w, r, "/dashboard", "success", "Incident updated.")
+			return
+		}
 		app.RedirectWithFlash(w, r, "/dashboard", "success", "Incident status updated.")
-	}).Name("incidents.update")
+	}
+
+	authed.Put("/incidents/:id", handleIncidentUpdate).Name("incidents.update")
+	authed.Patch("/incidents/:id", handleIncidentUpdate).Name("incidents.update")
 
 	authed.Delete("/incidents/:id", func(w http.ResponseWriter, r *http.Request) {
 		p, _ := security.PrincipalFromContext(r.Context())
@@ -1274,6 +1424,137 @@ func registerRoutes(app *mvc.App) {
 
 const opsboardIsomorphicJS = `
 (async function bootOpsBoardIsomorphic() {
+  const editForm = document.querySelector('form[data-rawgo-edit-form="true"]');
+  if (editForm) {
+    try {
+      const [{ Lexer }, { Parser }, { Compiler }] = await Promise.all([
+        import('/_frontend/reactive/parser/Lexer.js'),
+        import('/_frontend/reactive/parser/Parser.js'),
+        import('/_frontend/reactive/compiler/Compiler.js'),
+      ]);
+      const tmplEl = document.getElementById('shared-incident-preview-template');
+      const stateEl = document.getElementById('shared-incident-preview-state');
+      const previewRegion = document.getElementById('incident-live-preview-region');
+      if (tmplEl && stateEl && previewRegion) {
+        const tmplSrc = tmplEl.textContent || '';
+        const initialState = JSON.parse(stateEl.textContent || '{}');
+        const ast = new Parser(new Lexer(tmplSrc).tokenize()).parse();
+        const compiledESM = new Compiler(ast).compile();
+        if (typeof compiledESM !== 'string' || !compiledESM.includes('export function render')) {
+          throw new Error('Unexpected Compiler output');
+        }
+        const escapeBladeHtml = (v) => String(v ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&#34;')
+          .replace(/'/g, '&#39;');
+
+        const evalBladeExpr = (rawExpr, state) => {
+          const expr = String(rawExpr || '').trim();
+          if ((expr.startsWith("'") && expr.endsWith("'")) || (expr.startsWith('"') && expr.endsWith('"'))) {
+            return expr.slice(1, -1);
+          }
+          const eqMatch = expr.match(/^(\$?[A-Za-z_][A-Za-z0-9_.]*)\s*(===|==|!==|!=)\s*(.+)$/);
+          if (eqMatch) {
+            const lhs = evalBladeExpr(eqMatch[1], state);
+            const rhs = evalBladeExpr(eqMatch[3], state);
+            return (eqMatch[2] === '==' || eqMatch[2] === '===') ? String(lhs) === String(rhs) : String(lhs) !== String(rhs);
+          }
+          const key = expr.replace(/^\$/, '');
+          return state && key in state ? state[key] : '';
+        };
+
+        const evalBladeNodes = (nodes, state) => {
+          let out = '';
+          for (const node of (nodes || [])) {
+            if (node.type === 'TEXT') {
+              out += node.value || '';
+            } else if (node.type === 'INTERPOLATION') {
+              out += escapeBladeHtml(evalBladeExpr(node.value, state));
+            } else if (node.type === 'RAW_INTERPOLATION') {
+              out += String(evalBladeExpr(node.value, state) ?? '');
+            } else if (node.type === 'DIRECTIVE' && node.name === 'if') {
+              const branches = [{ cond: node.args, children: [] }];
+              for (const child of (node.children || [])) {
+                if (child.type === 'DIRECTIVE' && child.name === 'elseif') {
+                  branches.push({ cond: child.args, children: [] });
+                } else if (child.type === 'DIRECTIVE' && child.name === 'else') {
+                  branches.push({ cond: null, children: [] });
+                } else {
+                  branches[branches.length - 1].children.push(child);
+                }
+              }
+              for (const b of branches) {
+                if (b.cond === null || Boolean(evalBladeExpr(b.cond, state))) {
+                  out += evalBladeNodes(b.children, state);
+                  break;
+                }
+              }
+            }
+          }
+          return out;
+        };
+
+        const renderBlade = (state) => evalBladeNodes(ast.children, state);
+        const normalizeDOMHTML = (rawHTML) => {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = rawHTML.trim();
+          return tmp.innerHTML.trim();
+        };
+
+        const ssrHTML = normalizeDOMHTML(previewRegion.innerHTML);
+        const initialBrowserHTML = normalizeDOMHTML(renderBlade(initialState));
+        const parityMatch = ssrHTML === initialBrowserHTML;
+        document.documentElement.dataset.opsboardEditParity = parityMatch ? 'true' : 'false';
+
+        // Verify XSS escaping parity against user-controlled input before attaching live handlers
+        const xssProbeHTML = renderBlade({
+          ...initialState,
+          title: '<script>alert("xss")</script>',
+          summary: '<img src=x onerror="alert(1)">',
+        });
+        const xssEscaped = xssProbeHTML.includes('&lt;script&gt;alert(&#34;xss&#34;)&lt;/script&gt;') &&
+          !xssProbeHTML.includes('<script>alert');
+        document.documentElement.dataset.opsboardEditXssEscaped = xssEscaped ? 'true' : 'false';
+
+        const readFormState = (override) => {
+          const checkedSeverity = editForm.querySelector('input[name="severity"]:checked');
+          const titleInput = editForm.querySelector('#title');
+          const summaryInput = editForm.querySelector('#summary');
+          const statusSelect = editForm.querySelector('#status');
+          return Object.assign({}, initialState, {
+            title: titleInput ? titleInput.value : initialState.title,
+            summary: summaryInput ? summaryInput.value : initialState.summary,
+            severity: checkedSeverity ? checkedSeverity.value : initialState.severity,
+            status: statusSelect ? statusSelect.value : initialState.status,
+          }, override || {});
+        };
+
+        const updatePreview = (override) => {
+          const nextState = readFormState(override);
+          previewRegion.innerHTML = renderBlade(nextState);
+          previewRegion.dataset.browserRendered = 'true';
+          return previewRegion.innerHTML;
+        };
+
+        editForm.addEventListener('input', () => updatePreview());
+        editForm.addEventListener('change', () => updatePreview());
+        window.RawGoOpsBoardEditPreview = {
+          render: updatePreview,
+          getTemplateSource: () => tmplSrc,
+          getInitialState: () => Object.assign({}, initialState),
+        };
+        if (parityMatch && xssEscaped) {
+          updatePreview();
+          document.documentElement.dataset.opsboardEditPreview = 'verified';
+        }
+      }
+    } catch (editErr) {
+      document.documentElement.dataset.opsboardEditError = String(editErr && editErr.message ? editErr.message : editErr);
+    }
+  }
+
   const rootEl = document.querySelector('[data-rawgo-view-root="uv-opsboard-dashboard"]');
   if (!rootEl) return;
 
@@ -1466,3 +1747,217 @@ const opsboardIsomorphicJS = `
   }
 })();
 `
+
+// IncidentEditViewData holds view data for the authenticated incident edit page (incidents/edit)
+// and its shared Blade preview card (partials/incident-preview-card).
+type IncidentEditViewData struct {
+	ID                    string
+	Title                 string
+	Summary               string
+	Severity              string
+	Status                string
+	SLATier               string
+	OwnerID               string
+	OwnerEmail            string
+	PreviewTemplateSource template.HTML
+	PreviewStateJSON      template.HTML
+}
+
+func buildIncidentEditViewData(app *mvc.App, existing store.Record, safeOld map[string]string) IncidentEditViewData {
+	title := existing.String("title")
+	summary := existing.String("summary")
+	severity := existing.String("severity")
+	status := existing.String("status")
+	if safeOld != nil {
+		if v, ok := safeOld["title"]; ok {
+			title = v
+		}
+		if v, ok := safeOld["summary"]; ok {
+			summary = v
+		}
+		if v, ok := safeOld["severity"]; ok {
+			severity = v
+		}
+		if v, ok := safeOld["status"]; ok {
+			status = v
+		}
+	}
+	tmplSrc, _ := app.Views.TemplateSource("partials/incident-preview-card")
+	// Supply only data authorized for the current user viewing this incident
+	authorizedState := map[string]string{
+		"id":         existing.String("id"),
+		"title":      title,
+		"summary":    summary,
+		"severity":   severity,
+		"status":     status,
+		"ownerEmail": existing.String("owner_email"),
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(authorizedState)
+	safeJSON := strings.TrimSuffix(buf.String(), "\n")
+	safeJSON = strings.ReplaceAll(safeJSON, "<", `\u003c`)
+	safeJSON = strings.ReplaceAll(safeJSON, ">", `\u003e`)
+	safeJSON = strings.ReplaceAll(safeJSON, "&", `\u0026`)
+
+	return IncidentEditViewData{
+		ID:                    existing.String("id"),
+		Title:                 existing.String("title"),
+		Summary:               existing.String("summary"),
+		Severity:              existing.String("severity"),
+		Status:                existing.String("status"),
+		SLATier:               existing.String("sla_tier"),
+		OwnerID:               existing.String("owner_id"),
+		OwnerEmail:            existing.String("owner_email"),
+		PreviewTemplateSource: template.HTML(tmplSrc),
+		PreviewStateJSON:      template.HTML(safeJSON),
+	}
+}
+
+// RunCLI executes an OpsBoard CLI subcommand ("create-incident", "update-incident", "routes")
+// against the configured application without starting the HTTP listener, background queue workers,
+// or periodic scheduler. It initializes only the persistence schema needed for the command and
+// invokes the same registered business operations and authorization gates as the HTTP controllers.
+func RunCLI(ctx context.Context, cfg *config.Config, args []string, stdout, stderr io.Writer) error {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if len(args) == 0 {
+		return errors.New("opsboard cli: subcommand required (create-incident, update-incident, routes)")
+	}
+	app, err := NewApp(cfg, stdout)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = app.Shutdown(context.Background())
+	}()
+
+	subcmd := strings.TrimSpace(args[0])
+	switch subcmd {
+	case "routes":
+		for _, rt := range app.Router.Routes() {
+			_, _ = fmt.Fprintf(stdout, "%-6s %-32s (name: %s)\n", rt.Method, rt.Pattern, rt.Name)
+		}
+		return nil
+
+	case "create-incident":
+		if app.Migrator != nil {
+			if _, err := app.Migrator.Up(ctx); err != nil {
+				return err
+			}
+		}
+		if err := SeedDefaultUsers(ctx, app); err != nil {
+			return err
+		}
+		title := "CLI Triggered Outage"
+		summary := "Reported directly from opsboard CLI subcommand"
+		severity := "critical"
+		actorID := "u-alice"
+		var positional []string
+		for _, a := range args[1:] {
+			if strings.HasPrefix(a, "--actor=") {
+				actorID = strings.TrimSpace(strings.TrimPrefix(a, "--actor="))
+				continue
+			}
+			positional = append(positional, a)
+		}
+		if len(positional) >= 1 {
+			title = positional[0]
+		}
+		if len(positional) >= 2 {
+			summary = positional[1]
+		}
+		if len(positional) >= 3 {
+			severity = positional[2]
+		}
+		actor, err := app.ResolvePrincipal(ctx, actorID)
+		if err != nil || actor == nil {
+			return fmt.Errorf("opsboard cli: unknown actor %q", actorID)
+		}
+		res, err := app.ExecuteOperation(security.WithPrincipal(ctx, actor), "incident.create", map[string]any{
+			"title":       title,
+			"summary":     summary,
+			"severity":    severity,
+			"owner_id":    actor.ID,
+			"owner_email": actor.Email,
+		})
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "create-incident failed: %v\n", err)
+			return err
+		}
+		rec, _ := res.(store.Record)
+		_, _ = fmt.Fprintf(stdout, "CLI created incident: id=%s title=%q severity=%s sla=%s\n", rec.String("id"), rec.String("title"), rec.String("severity"), rec.String("sla_tier"))
+		return nil
+
+	case "update-incident":
+		if app.Migrator != nil {
+			if _, err := app.Migrator.Up(ctx); err != nil {
+				return err
+			}
+		}
+		if err := SeedDefaultUsers(ctx, app); err != nil {
+			return err
+		}
+		actorID := "u-alice"
+		var positional []string
+		for _, a := range args[1:] {
+			if strings.HasPrefix(a, "--actor=") {
+				actorID = strings.TrimSpace(strings.TrimPrefix(a, "--actor="))
+				continue
+			}
+			positional = append(positional, a)
+		}
+		if len(positional) < 5 {
+			err := errors.New("usage: opsboard update-incident <id> <title> <summary> <severity> <status> [--actor=u-alice]")
+			_, _ = fmt.Fprintln(stderr, err.Error())
+			return err
+		}
+		incID := positional[0]
+		title := positional[1]
+		summary := positional[2]
+		severity := positional[3]
+		status := positional[4]
+
+		_, err := app.ExecuteOperation(ctx, "incident.update", map[string]any{
+			"id":       incID,
+			"title":    title,
+			"summary":  summary,
+			"severity": severity,
+			"status":   status,
+			"actor_id": actorID,
+		})
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "update-incident failed: %v\n", err)
+			return err
+		}
+
+		// Verify persisted record via a fresh read from app.DB
+		var persisted store.Record
+		if rerr := app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+			var gerr error
+			persisted, gerr = tx.Get("incidents", incID)
+			return gerr
+		}); rerr != nil {
+			return rerr
+		}
+		_, _ = fmt.Fprintf(stdout, "CLI updated incident: id=%s title=%q summary=%q severity=%s status=%s sla=%s actor=%s\n",
+			persisted.String("id"),
+			persisted.String("title"),
+			persisted.String("summary"),
+			persisted.String("severity"),
+			persisted.String("status"),
+			persisted.String("sla_tier"),
+			actorID,
+		)
+		return nil
+
+	default:
+		return fmt.Errorf("opsboard cli: unknown subcommand %q", subcmd)
+	}
+}
+

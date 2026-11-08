@@ -36,6 +36,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	if len(os.Args) > 1 {
+		if err := opsboard.RunCLI(ctx, cfg, os.Args[1:], os.Stdout, os.Stderr); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+
 	app, err := opsboard.NewApp(cfg, os.Stdout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "opsboard initialization error: %v\n", err)
@@ -54,37 +61,6 @@ func main() {
 	if err := opsboard.SeedDefaultUsers(ctx, app); err != nil {
 		fmt.Fprintf(os.Stderr, "opsboard seed error: %v\n", err)
 		os.Exit(1)
-	}
-
-	if len(os.Args) > 1 && os.Args[1] == "create-incident" {
-		if len(os.Args) < 4 {
-			fmt.Fprintln(os.Stderr, "usage: opsboard create-incident <title> <summary>")
-			os.Exit(2)
-		}
-		rec, err := app.ExecuteOperation(ctx, "incident.create", map[string]any{
-			"title":       os.Args[2],
-			"summary":     os.Args[3],
-			"severity":    "high",
-			"owner_id":    "u-alice",
-			"owner_email": "alice@ops.rawgo.local",
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "create-incident failed: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Fprintf(os.Stdout, "Created incident via CLI: %+v\n", rec)
-		return
-	}
-
-	if len(os.Args) > 1 && os.Args[1] == "routes" {
-		for _, rt := range app.Router.Routes() {
-			name := rt.Name
-			if name == "" {
-				name = "-"
-			}
-			fmt.Fprintf(os.Stdout, "%-8s %-32s %s\n", rt.Method, rt.Pattern, name)
-		}
-		return
 	}
 
 	addr := cfg.String("HTTP_ADDR", "127.0.0.1:8080")

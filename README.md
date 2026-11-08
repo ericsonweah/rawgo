@@ -7,6 +7,7 @@
 ## Durable Engineering Progress Record & Documentation
 
 - **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory, 25-capability scope ledger, verification evidence, negative-path matrix results, limitations, and continuation state.
+- **[MVC Authenticated Edit Workflow Implementation & Verification Report](docs/MVC_WORKFLOW_REPORT.md)** — Complete implementation and Prompt 2 acceptance report for the Laravel-inspired, Go-native RawGo MVC authenticated edit workflow (`incidents.edit` / `incidents.update`, shared Blade partial `partials/incident-preview-card`, CLI `update-incident`, and `net/http` interoperability).
 - **[RawPress Forge -> RawGo Capability Map & Boundary Architecture](docs/FORGE_CAPABILITY_MAP.md)** — Maps multi-tenant infrastructure provisioning and zero-downtime deployment requirements to general-purpose RawGo primitives (`primitives/queue` `v0.2.0`), MVC operational lifecycle orchestration (`mvc/operations_lifecycle.go`), and the `examples/rawpress-forge` reference application.
 - **[Architecture & Module Boundaries](docs/ARCHITECTURE.md)** — Detailed specification of the standalone primitive independence guarantees, native Go contracts, MVC composition model, and local module resolution.
 - **[Verification & Qualification Guide](docs/VERIFICATION.md)** — Reproducible commands for isolated primitive verification (`GOWORK=off GOPROXY=off`), race detection, dependency auditing, and end-to-end reference workflow checks.

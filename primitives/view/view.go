@@ -2741,3 +2741,12 @@ func NewModuleDirHandler(dir string, urlPrefix string) http.Handler {
 		}
 	})
 }
+
+// TemplateSource returns the raw Blade/template source string registered under
+// the given page or partial name (normalizing slashes/dots via lookupBladeView).
+// This enables server-side views and browser-side @rawgo/reactive universal/Blade
+// compilers to share the exact same registered template source without duplication.
+func (e *Engine) TemplateSource(name string) (string, bool) {
+	return e.lookupBladeView(name)
+}
+

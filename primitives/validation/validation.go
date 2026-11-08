@@ -859,6 +859,24 @@ func SanitizeOldInput(form url.Values, extraExclude ...string) map[string]string
 	return out
 }
 
+// OnlySafeOldInput extracts single-value fields from form values for only the
+// explicitly allowlisted safeFields while still enforcing sensitive-field and
+// sensitive-value exclusions (passwords, tokens, secrets, CSRF tokens).
+func OnlySafeOldInput(form url.Values, safeFields ...string) map[string]string {
+	sanitized := SanitizeOldInput(form)
+	out := make(map[string]string, len(safeFields))
+	for _, field := range safeFields {
+		f := strings.TrimSpace(field)
+		if f == "" || IsSensitiveFieldName(f) {
+			continue
+		}
+		if val, ok := sanitized[f]; ok && !IsSensitiveValueString(val) {
+			out[f] = val
+		}
+	}
+	return out
+}
+
 // Rule applies a validation check against a Validator and field map.
 type Rule func(v *Validator, fields map[string]string)
 
