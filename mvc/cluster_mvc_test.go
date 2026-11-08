@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"rawgo.local/primitives/scheduler"
 	"rawgo.local/primitives/search"
 	"rawgo.local/primitives/store"
+	"rawgo.local/primitives/telemetry"
 	rawunified "rawgo.local/primitives/unified"
 )
 
@@ -1785,6 +1787,424 @@ func TestClusterDistributedBM25FAndHNSWShardReplicaSyncAndScatterGatherRAGAcross
 	}
 	assertValidFederatedRAG("UDP", &udpRAGResp)
 }
+
+func TestClusterDistributedTracingWaterfallAndFlamegraphAcrossHTTP_WS_TCP_UDP_Eloquent_Queue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	clusterID := "rawgo-telemetry-mesh-v1"
+	secret := "super-secret-telemetry-cluster-hmac-key"
+
+	nodeA, addrA := newClusterTestNode(t, ctx, "node-a", clusterID, secret)
+	nodeB, addrB := newClusterTestNode(t, ctx, "node-b", clusterID, secret)
+	nodeC, addrC := newClusterTestNode(t, ctx, "node-c", clusterID, secret)
+
+	// Configure 2 shards across the 3-node cluster so ScatterGatherHybridRAG exercises cross-node TCP/UDP shard RPCs.
+	nodeA.Cluster.SetAutoReplicateIndexes(false)
+	nodeB.Cluster.SetAutoReplicateIndexes(false)
+	nodeC.Cluster.SetAutoReplicateIndexes(false)
+	nodeA.Cluster.ConfigureIndexSharding(2, []int{0}, true)
+	nodeB.Cluster.ConfigureIndexSharding(2, []int{1}, true)
+	nodeC.Cluster.ConfigureIndexSharding(2, []int{0, 1}, true)
+
+	if err := nodeA.Cluster.Join(ctx, addrB, addrC); err != nil {
+		t.Fatalf("nodeA Join: %v", err)
+	}
+	if err := nodeB.Cluster.Join(ctx, addrA, addrC); err != nil {
+		t.Fatalf("nodeB Join: %v", err)
+	}
+	if err := nodeC.Cluster.Join(ctx, addrA, addrB); err != nil {
+		t.Fatalf("nodeC Join: %v", err)
+	}
+
+	// Seed a document on nodeA (shard 0) and nodeB (shard 1) for ScatterGatherHybridRAG.
+	var shard0DocID, shard1DocID string
+	for i := 1; shard0DocID == "" || shard1DocID == ""; i++ {
+		id := fmt.Sprintf("trace-doc-%d", i)
+		if search.ShardForID(id, 2) == 0 && shard0DocID == "" {
+			shard0DocID = id
+		} else if search.ShardForID(id, 2) == 1 && shard1DocID == "" {
+			shard1DocID = id
+		}
+	}
+	if err := nodeA.IndexHybridDocument(ctx, shard0DocID,
+		"Distributed Tracing & W3C Traceparent",
+		"OpenTelemetry-compatible W3C traceparent and Envelope v1 propagation across HTTP, WS, TCP, and UDP.",
+		map[string]string{"topic": "telemetry"},
+	); err != nil {
+		t.Fatalf("nodeA IndexHybridDocument: %v", err)
+	}
+	if err := nodeB.IndexHybridDocument(ctx, shard1DocID,
+		"Cluster Flamegraphs & Critical Path",
+		"Multi-node flamegraph aggregation across Eloquent queries, Queue workers, and ClusterMesh RPCs.",
+		map[string]string{"topic": "flamegraph"},
+	); err != nil {
+		t.Fatalf("nodeB IndexHybridDocument: %v", err)
+	}
+
+	// Register a business operation on nodeA that performs a scatter-gather federated RAG query across the cluster.
+	nodeA.RegisterOperation("workflow.federated_rag", func(opCtx context.Context, a *App, input map[string]any) (any, error) {
+		q, _ := input["query"].(string)
+		return a.Cluster.ScatterGatherHybridRAG(opCtx, FederatedRAGRequest{
+			Query: q,
+			TopK:  4,
+		})
+	})
+
+	// Register a background queue job handler on nodeB that processes a stolen job from nodeA,
+	// queries Eloquent on nodeB, and invokes a UDP Envelope v1 RPC on nodeC!
+	var jobProcessed TraceIDCapture
+	nodeB.Queue.Register("audit.index_sync", func(jobCtx context.Context, job queue.Job) error {
+		// 1. Eloquent read inside the background queue worker on nodeB (linked to parent Queue.Process span!)
+		_, err := Model[clusterTenantAccount](nodeB).Where("tier", "=", "enterprise").Get(jobCtx)
+		if err != nil {
+			return err
+		}
+		// 2. Outbound UDP Envelope v1 RPC from nodeB worker to nodeC ("OP.EXEC cluster.status")
+		udpCliBC, err := rawunified.NewUDPClient(rawunified.DefaultUDPClientConfig(addrC))
+		if err != nil {
+			return err
+		}
+		defer udpCliBC.Close()
+		uResp, err := udpCliBC.Call(jobCtx, rawunified.UDPRequest{
+			Route:      "OP.EXEC cluster.status",
+			Payload:    []byte(`{}`),
+			Idempotent: true,
+		})
+		if err != nil {
+			return err
+		}
+		if uResp.StatusCode != rawunified.UDPStatusOK {
+			return fmt.Errorf("unexpected UDP status %d", uResp.StatusCode)
+		}
+		if sc, ok := telemetry.SpanContextFromContext(jobCtx); ok {
+			jobProcessed.Store(sc.TraceID, sc.SpanID)
+		}
+		return nil
+	})
+
+	// Register an HTTP endpoint on nodeA that orchestrates:
+	//   HTTP Request -> Eloquent Create + Select -> Business Operation (Scatter-Gather Cluster RAG over TCP) -> Queue.Enqueue
+	nodeA.Router.Get("/api/distributed-workflow", func(w http.ResponseWriter, r *http.Request) {
+		reqCtx := r.Context()
+
+		// 1. Eloquent Write on nodeA
+		acct := &clusterTenantAccount{
+			ID:        "acct-trace-1",
+			Name:      "Acme Distributed Telemetry",
+			Tier:      "enterprise",
+			Region:    "us-east",
+			SecretKey: "sk_live_redact_me",
+		}
+		if err := Model[clusterTenantAccount](nodeA).Create(reqCtx, acct); err != nil {
+			_ = rawunified.JSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+
+		// 2. Eloquent Read on nodeA
+		rows, err := Model[clusterTenantAccount](nodeA).Where("tier", "=", "enterprise").Get(reqCtx)
+		if err != nil {
+			_ = rawunified.JSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+
+		// 3. Reusable Operation on nodeA that scatter-gathers across nodeB & nodeC over TCP Envelope v1
+		ragRes, err := nodeA.ExecuteOperation(reqCtx, "workflow.federated_rag", map[string]any{
+			"query": "Distributed Tracing Flamegraphs W3C traceparent",
+		})
+		if err != nil {
+			_ = rawunified.JSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+
+		// 4. Enqueue a background job on nodeA (to be stolen and executed by nodeB!)
+		job, err := nodeA.Queue.Enqueue(reqCtx, queue.Job{
+			Queue: "default",
+			Type:  "audit.index_sync",
+			Payload: map[string]string{
+				"account_id": acct.ID,
+			},
+		})
+		if err != nil {
+			_ = rawunified.JSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+
+		_ = rawunified.JSON(w, http.StatusOK, map[string]any{
+			"accounts": len(rows),
+			"job_id":   job.ID,
+			"rag":      ragRes,
+		})
+	})
+
+	// Initiate the distributed trace from an upstream W3C traceparent header over HTTP to nodeA!
+	upstreamTraceID := "4bf92f3577b34da6a3ce929d0e0e4736"
+	upstreamSpanID := "00f067aa0ba902b7"
+	upstreamTraceparent := fmt.Sprintf("00-%s-%s-01", upstreamTraceID, upstreamSpanID)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addrA+"/api/distributed-workflow", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("traceparent", upstreamTraceparent)
+	req.Header.Set("tracestate", "vendor=upstream")
+
+	httpResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/distributed-workflow: %v", err)
+	}
+	defer httpResp.Body.Close()
+	if httpResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(httpResp.Body)
+		t.Fatalf("expected 200 OK from /api/distributed-workflow, got %d: %s", httpResp.StatusCode, string(body))
+	}
+
+	// Verify HTTP response headers include propagated W3C traceparent and X-Trace-Id.
+	if gotTraceID := httpResp.Header.Get("X-Trace-Id"); gotTraceID != upstreamTraceID {
+		t.Fatalf("expected X-Trace-Id=%s, got %q", upstreamTraceID, gotTraceID)
+	}
+	if respTP := httpResp.Header.Get("Traceparent"); !strings.HasPrefix(respTP, "00-"+upstreamTraceID+"-") {
+		t.Fatalf("expected response Traceparent to carry traceID %s, got %q", upstreamTraceID, respTP)
+	}
+
+	// Wait briefly for WAL replication of clusterTenantAccount to reach nodeB, then steal the queued job from nodeA to nodeB!
+	_ = nodeB.Cluster.SyncFromPeerTCP(ctx, addrA)
+	stolen, err := nodeB.Cluster.StealWorkFromPeerTCP(ctx, addrA, 5, "default")
+	if err != nil {
+		t.Fatalf("nodeB StealWorkFromPeerTCP from nodeA: %v", err)
+	}
+	if len(stolen) != 1 {
+		t.Fatalf("expected nodeB to steal 1 job from nodeA, got %d", len(stolen))
+	}
+	// Verify stolen job preserved W3C traceparent metadata across nodes!
+	if !strings.HasPrefix(stolen[0].Metadata["traceparent"], "00-"+upstreamTraceID+"-") {
+		t.Fatalf("expected stolen job Metadata[traceparent] to carry trace %s, got %q", upstreamTraceID, stolen[0].Metadata["traceparent"])
+	}
+
+	// Process the stolen job on nodeB (which also queries Eloquent on nodeB and calls nodeC over UDP Envelope v1!).
+	processed, err := nodeB.Queue.ProcessNext(ctx)
+	if err != nil || !processed {
+		t.Fatalf("nodeB ProcessNext failed: processed=%v err=%v", processed, err)
+	}
+	if gotJobTrace, _ := jobProcessed.Load(); gotJobTrace != upstreamTraceID {
+		t.Fatalf("expected nodeB queue worker to execute under TraceID %s, got %q", upstreamTraceID, gotJobTrace)
+	}
+
+	// Also verify direct client-to-server W3C traceparent propagation over WebSocket, TCP, and UDP!
+	wsClient, err := rawunified.DialWS(ctx, "ws://"+addrA+"/ws", rawunified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS to nodeA: %v", err)
+	}
+	defer wsClient.Close(rawunified.CloseNormalClosure, "done")
+
+	tcpClient, err := rawunified.NewTCPClient(rawunified.DefaultTCPClientConfig(addrA))
+	if err != nil {
+		t.Fatalf("NewTCPClient to nodeA: %v", err)
+	}
+	defer tcpClient.Close()
+
+	udpClient, err := rawunified.NewUDPClient(rawunified.DefaultUDPClientConfig(addrA))
+	if err != nil {
+		t.Fatalf("NewUDPClient to nodeA: %v", err)
+	}
+	defer udpClient.Close()
+
+	// Execute a WebSocket RPC inside the same distributed trace context so WS also appears in the trace waterfall!
+	wsTraceCtx := telemetry.ContextWithSpanContext(ctx, telemetry.SpanContext{
+		TraceID:    upstreamTraceID,
+		SpanID:     upstreamSpanID,
+		TraceFlags: telemetry.FlagSampled,
+		NodeID:     "external-client",
+	})
+	wsTraceCtx = telemetry.ContextWithTracer(wsTraceCtx, nodeA.Telemetry)
+	wsOpResp, err := wsClient.Call(wsTraceCtx, "op.exec", map[string]any{
+		"operation": "cluster.status",
+		"input":     map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("wsClient.Call op.exec: %v", err)
+	}
+	if wsOpResp.Meta["trace_id"] != upstreamTraceID {
+		t.Fatalf("expected WS response Meta[trace_id]=%s, got %+v", upstreamTraceID, wsOpResp.Meta)
+	}
+
+	// Assert helper to validate the multi-node TraceWaterfall and Cluster Flamegraph across all 4 protocols.
+	assertValidWaterfallAndFlamegraph := func(proto string, wf *telemetry.TraceWaterfall, fg *telemetry.FlamegraphReport) {
+		t.Helper()
+		if wf == nil {
+			t.Fatalf("[%s] nil TraceWaterfall", proto)
+		}
+		if wf.TraceID != upstreamTraceID {
+			t.Fatalf("[%s] expected TraceID=%s, got %s", proto, upstreamTraceID, wf.TraceID)
+		}
+		if wf.SpanCount < 10 {
+			t.Fatalf("[%s] expected at least 10 spans across HTTP, Eloquent, TCP, UDP, WS, and Queue, got %d", proto, wf.SpanCount)
+		}
+		// Must include all 3 cluster nodes (node-a, node-b, node-c).
+		nodeSet := make(map[string]bool)
+		for _, n := range wf.Nodes {
+			nodeSet[n] = true
+		}
+		for _, expectedNode := range []string{"node-a", "node-b", "node-c"} {
+			if !nodeSet[expectedNode] {
+				t.Fatalf("[%s] expected Nodes to include %q, got %v", proto, expectedNode, wf.Nodes)
+			}
+		}
+		if wf.CrossNodeHops < 3 {
+			t.Fatalf("[%s] expected CrossNodeHops >= 3 (node-a->node-b/node-c RAG, node-a->node-b Queue steal, node-b->node-c UDP), got %d", proto, wf.CrossNodeHops)
+		}
+		// Must include all transports: http, db, tcp, udp, ws, queue, internal.
+		trSet := make(map[string]bool)
+		for _, tr := range wf.Transports {
+			trSet[tr] = true
+		}
+		for _, tr := range []string{"http", "db", "tcp", "udp", "ws", "queue", "internal"} {
+			if !trSet[tr] {
+				t.Fatalf("[%s] expected Transports to include %q, got %v", proto, tr, wf.Transports)
+			}
+		}
+		if len(wf.CriticalPathSpanIDs) == 0 {
+			t.Fatalf("[%s] expected non-empty CriticalPathSpanIDs", proto)
+		}
+		if fg == nil {
+			t.Fatalf("[%s] nil FlamegraphReport", proto)
+		}
+		if fg.SpanCount < 10 {
+			t.Fatalf("[%s] expected Flamegraph SpanCount >= 10, got %d", proto, fg.SpanCount)
+		}
+		joinedFolded := strings.Join(fg.FoldedStacks, "\n")
+		if !strings.Contains(joinedFolded, "[node-a|") || !strings.Contains(joinedFolded, "[node-b|") || !strings.Contains(joinedFolded, "[node-c|") {
+			t.Fatalf("[%s] expected FoldedStacks to contain [node-a|, [node-b|, and [node-c|, got:\n%s", proto, joinedFolded)
+		}
+	}
+
+	// 1. Query Distributed Trace Waterfall & Flamegraph over HTTP (`GET /api/telemetry/traces/:traceID`)
+	traceHTTPResp, err := http.Get("http://" + addrA + "/api/telemetry/traces/" + upstreamTraceID)
+	if err != nil {
+		t.Fatalf("GET /api/telemetry/traces/:traceID: %v", err)
+	}
+	defer traceHTTPResp.Body.Close()
+	if traceHTTPResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/telemetry/traces/:traceID status=%d", traceHTTPResp.StatusCode)
+	}
+	var httpTraceOut struct {
+		Waterfall  *telemetry.TraceWaterfall   `json:"waterfall"`
+		Flamegraph *telemetry.FlamegraphReport `json:"flamegraph"`
+	}
+	if err := json.NewDecoder(traceHTTPResp.Body).Decode(&httpTraceOut); err != nil {
+		t.Fatalf("decode HTTP trace response: %v", err)
+	}
+	assertValidWaterfallAndFlamegraph("HTTP", httpTraceOut.Waterfall, httpTraceOut.Flamegraph)
+
+	// Verify HTTP SVG Flamegraph (`GET /api/telemetry/flamegraph?trace_id=...&format=svg`)
+	svgResp, err := http.Get("http://" + addrB + "/api/telemetry/flamegraph?trace_id=" + upstreamTraceID + "&format=svg")
+	if err != nil {
+		t.Fatalf("GET /api/telemetry/flamegraph?format=svg: %v", err)
+	}
+	defer svgResp.Body.Close()
+	svgBytes, _ := io.ReadAll(svgResp.Body)
+	if svgResp.StatusCode != http.StatusOK || !strings.Contains(string(svgBytes), "<svg") || !strings.Contains(string(svgBytes), "[node-b|") {
+		t.Fatalf("expected valid SVG flamegraph from nodeB, got status=%d len=%d", svgResp.StatusCode, len(svgBytes))
+	}
+
+	// Verify HTTP OTLP/JSON export (`GET /api/telemetry/otlp?trace_id=...`)
+	otlpResp, err := http.Get("http://" + addrC + "/api/telemetry/otlp?trace_id=" + upstreamTraceID)
+	if err != nil {
+		t.Fatalf("GET /api/telemetry/otlp: %v", err)
+	}
+	defer otlpResp.Body.Close()
+	otlpBytes, _ := io.ReadAll(otlpResp.Body)
+	if otlpResp.StatusCode != http.StatusOK || !strings.Contains(string(otlpBytes), `"resourceSpans"`) || !strings.Contains(string(otlpBytes), upstreamTraceID) {
+		t.Fatalf("expected valid OTLP/JSON export from nodeC, got status=%d body=%s", otlpResp.StatusCode, string(otlpBytes))
+	}
+
+	// Verify Interactive HTML Inspector (`GET /_telemetry?trace_id=...`)
+	htmlResp, err := http.Get("http://" + addrA + "/_telemetry?trace_id=" + upstreamTraceID)
+	if err != nil {
+		t.Fatalf("GET /_telemetry: %v", err)
+	}
+	defer htmlResp.Body.Close()
+	htmlBytes, _ := io.ReadAll(htmlResp.Body)
+	if htmlResp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBytes), "Trace Waterfall") || !strings.Contains(string(htmlBytes), "Cluster Flamegraph") {
+		t.Fatalf("expected valid HTML inspector at /_telemetry, got status=%d", htmlResp.StatusCode)
+	}
+
+	// 2. Query Distributed Trace Waterfall & Flamegraph over WebSocket (`telemetry.trace.get`)
+	wsTraceResp, err := wsClient.Call(ctx, "telemetry.trace.get", map[string]any{
+		"trace_id": upstreamTraceID,
+	})
+	if err != nil {
+		t.Fatalf("WS telemetry.trace.get: %v", err)
+	}
+	var wsTraceOut struct {
+		Waterfall  *telemetry.TraceWaterfall   `json:"waterfall"`
+		Flamegraph *telemetry.FlamegraphReport `json:"flamegraph"`
+	}
+	if err := json.Unmarshal(wsTraceResp.Payload, &wsTraceOut); err != nil {
+		t.Fatalf("unmarshal WS telemetry.trace.get: %v", err)
+	}
+	assertValidWaterfallAndFlamegraph("WebSocket", wsTraceOut.Waterfall, wsTraceOut.Flamegraph)
+
+	// 3. Query Distributed Trace Waterfall & Flamegraph over TCP Envelope v1 (`TELEMETRY.TRACE.GET`)
+	reqTraceBytes, _ := json.Marshal(map[string]string{"trace_id": upstreamTraceID})
+	tcpTraceResp, err := tcpClient.Call(ctx, rawunified.TCPRequest{
+		Route:      "TELEMETRY.TRACE.GET",
+		Payload:    reqTraceBytes,
+		Idempotent: true,
+	})
+	if err != nil {
+		t.Fatalf("TCP TELEMETRY.TRACE.GET: %v", err)
+	}
+	var tcpTraceOut struct {
+		Waterfall  *telemetry.TraceWaterfall   `json:"waterfall"`
+		Flamegraph *telemetry.FlamegraphReport `json:"flamegraph"`
+	}
+	if err := json.Unmarshal(tcpTraceResp.Payload, &tcpTraceOut); err != nil {
+		t.Fatalf("unmarshal TCP TELEMETRY.TRACE.GET: %v", err)
+	}
+	assertValidWaterfallAndFlamegraph("TCP", tcpTraceOut.Waterfall, tcpTraceOut.Flamegraph)
+
+	// 4. Query Distributed Trace Waterfall & Flamegraph over UDP Envelope v1 (`TELEMETRY.TRACE.GET`)
+	udpTraceResp, err := udpClient.Call(ctx, rawunified.UDPRequest{
+		Route:      "TELEMETRY.TRACE.GET",
+		Payload:    reqTraceBytes,
+		Idempotent: true,
+	})
+	if err != nil {
+		t.Fatalf("UDP TELEMETRY.TRACE.GET: %v", err)
+	}
+	if udpTraceResp.StatusCode != rawunified.UDPStatusOK {
+		t.Fatalf("UDP TELEMETRY.TRACE.GET status=%d payload=%s", udpTraceResp.StatusCode, string(udpTraceResp.Payload))
+	}
+	var udpTraceOut struct {
+		Waterfall  *telemetry.TraceWaterfall   `json:"waterfall"`
+		Flamegraph *telemetry.FlamegraphReport `json:"flamegraph"`
+	}
+	if err := json.Unmarshal(udpTraceResp.Payload, &udpTraceOut); err != nil {
+		t.Fatalf("unmarshal UDP TELEMETRY.TRACE.GET: %v", err)
+	}
+	assertValidWaterfallAndFlamegraph("UDP", udpTraceOut.Waterfall, udpTraceOut.Flamegraph)
+}
+
+type TraceIDCapture struct {
+	mu      sync.Mutex
+	traceID string
+	spanID  string
+}
+
+func (c *TraceIDCapture) Store(traceID, spanID string) {
+	c.mu.Lock()
+	c.traceID = traceID
+	c.spanID = spanID
+	c.mu.Unlock()
+}
+
+func (c *TraceIDCapture) Load() (string, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.traceID, c.spanID
+}
+
 
 
 

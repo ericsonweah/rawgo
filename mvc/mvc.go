@@ -76,6 +76,7 @@ import (
 	"rawgo.local/primitives/store"
 	"rawgo.local/primitives/support"
 	rawtcp "rawgo.local/primitives/tcp"
+	"rawgo.local/primitives/telemetry"
 	rawudp "rawgo.local/primitives/udp"
 	rawunified "rawgo.local/primitives/unified"
 	"rawgo.local/primitives/validation"
@@ -97,7 +98,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
 		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test", "ai", "search",
-		"i18n", "feature", "vector", "pdf", "image", "graphql",
+		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -267,6 +268,7 @@ type App struct {
 	ImageProcessor          *rawimage.Processor
 	GraphQL                 *GraphQLEngine
 	Cluster                 *ClusterMesh
+	Telemetry               *telemetry.Tracer
 	MIMERegistry            *rawmime.Registry
 	Views                   *view.Engine
 	SDSPA                   *sdspa.Engine
@@ -1440,6 +1442,7 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	app.configureTelemetryIntegration()
 	if err := app.configureUnifiedIntegration(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1587,6 +1590,7 @@ func New(opts Options) (*App, error) {
 	app.wireEventDrivenTelemetry()
 
 	// Assemble standard MVC middleware stack on Router
+	rt.Use(app.telemetryHTTPMiddleware)
 	rt.Use(observe.HTTPMiddleware(logger, metrics))
 	if app.Monitor != nil {
 		rt.Use(app.Monitor.HTTPMiddleware(monitor.HTTPMiddlewareOptions{SLOName: "http_availability"}))
@@ -1875,8 +1879,25 @@ func (app *App) ExecuteOperation(ctx context.Context, name string, input map[str
 	if !ok {
 		return nil, fmt.Errorf("mvc: unknown operation %q", name)
 	}
+	var opSpan *telemetry.Span
+	if app.Telemetry != nil {
+		ctx, opSpan = app.Telemetry.Start(ctx, "Operation "+opName,
+			telemetry.WithSpanKind(telemetry.SpanKindInternal),
+			telemetry.WithTransport("internal"),
+			telemetry.WithOperation(opName),
+			telemetry.WithNodeID(app.NodeID()),
+		)
+	}
 	start := time.Now()
 	res, err := fn(ctx, app, input)
+	if opSpan != nil {
+		if err != nil {
+			opSpan.RecordError(err)
+		} else {
+			opSpan.SetStatus(telemetry.StatusOK, "")
+		}
+		opSpan.End()
+	}
 	durMS := float64(time.Since(start).Microseconds()) / 1000.0
 	evName := "operation.completed"
 	meta := map[string]any{
@@ -1973,6 +1994,9 @@ func (app *App) wireEventDrivenTelemetry() {
 		return func(ctx context.Context, eventName string, meta map[string]any) {
 			if ctx == nil {
 				ctx = context.Background()
+			}
+			if source == "store" {
+				app.recordStoreTelemetrySpan(ctx, eventName, meta)
 			}
 			app.Metrics.Counter(metricCounter).Inc()
 			_ = app.Events.Publish(ctx, event.Event{

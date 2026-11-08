@@ -174,6 +174,8 @@ type (
 	WSRouter           = uws.Router
 	WSRouteGroup       = uws.RouteGroup
 	WSContext          = uws.Context
+	WSHandlerFunc      = uws.HandlerFunc
+	WSMiddlewareFunc   = uws.MiddlewareFunc
 	WSSession          = uws.Session
 	WSConn             = uws.Conn
 	WSHub              = uws.Hub
@@ -237,6 +239,8 @@ type (
 	TCPRouter          = utcp.Router
 	TCPRouteGroup      = utcp.RouteGroup
 	TCPContext         = utcp.Context
+	TCPHandler         = utcp.HandlerFunc
+	TCPMiddleware      = utcp.Middleware
 	TCPConn            = utcp.Conn
 	TCPEnvelope        = utcp.Envelope
 	TCPRequest         = utcp.Request
@@ -287,6 +291,8 @@ type (
 	UDPRouter                  = uudp.Router
 	UDPRouteGroup              = uudp.RouteGroup
 	UDPContext                 = uudp.Context
+	UDPHandler                 = uudp.HandlerFunc
+	UDPMiddleware              = uudp.Middleware
 	UDPEnvelope                = uudp.Envelope
 	UDPRequest                 = uudp.Request
 	UDPResponse                = uudp.Response
@@ -345,3 +351,28 @@ var (
 	EncodeUDPEnvelope                 = uudp.EncodeEnvelope
 	DecodeUDPEnvelope                 = uudp.DecodeEnvelope
 )
+
+// ClientTraceHook is an optional hook invoked on outbound Client.Call requests across
+// TCP, UDP, and WebSocket to inject W3C traceparent/tracestate into Envelope v1 metadata
+// and record distributed client RPC spans.
+type ClientTraceHook func(ctx context.Context, transport, route, peerAddr string, meta map[string]string) (context.Context, map[string]string, func(status int, err error))
+
+// SetClientTraceHook installs or clears the default outbound client trace hook for
+// TCP, UDP, and WebSocket Envelope v1 clients.
+func SetClientTraceHook(fn ClientTraceHook) {
+	if fn == nil {
+		utcp.SetDefaultClientTraceHook(nil)
+		uudp.SetDefaultClientTraceHook(nil)
+		uws.SetDefaultClientTraceHook(nil)
+		return
+	}
+	utcp.SetDefaultClientTraceHook(func(ctx context.Context, route, peerAddr string, meta map[string]string) (context.Context, map[string]string, func(status int, err error)) {
+		return fn(ctx, "tcp", route, peerAddr, meta)
+	})
+	uudp.SetDefaultClientTraceHook(func(ctx context.Context, route, peerAddr string, meta map[string]string) (context.Context, map[string]string, func(status int, err error)) {
+		return fn(ctx, "udp", route, peerAddr, meta)
+	})
+	uws.SetDefaultClientTraceHook(func(ctx context.Context, route, peerAddr string, meta map[string]string) (context.Context, map[string]string, func(status int, err error)) {
+		return fn(ctx, "ws", route, peerAddr, meta)
+	})
+}

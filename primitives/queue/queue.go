@@ -643,6 +643,7 @@ type Queue struct {
 	observerMu  sync.RWMutex
 	observer    ObserverFunc
 	hasObserver atomic.Bool
+	enqueueHook func(ctx context.Context, job *Job)
 
 	configuredWorkers int
 	workersRunning    bool
@@ -658,6 +659,23 @@ func (q *Queue) SetObserver(fn ObserverFunc) {
 	q.observer = fn
 	q.hasObserver.Store(fn != nil)
 	q.observerMu.Unlock()
+}
+
+// SetEnqueueHook installs an optional hook invoked on Enqueue before a job is persisted,
+// allowing distributed tracing (W3C traceparent / CorrelationID) metadata injection.
+func (q *Queue) SetEnqueueHook(fn func(ctx context.Context, job *Job)) {
+	q.observerMu.Lock()
+	q.enqueueHook = fn
+	q.observerMu.Unlock()
+}
+
+func (q *Queue) invokeEnqueueHook(ctx context.Context, job *Job) {
+	q.observerMu.RLock()
+	fn := q.enqueueHook
+	q.observerMu.RUnlock()
+	if fn != nil && job != nil {
+		fn(ctx, job)
+	}
 }
 
 // SetCompactionHook installs or clears an optional CompactionHook invoked at each stage of snapshot compaction.
@@ -1836,6 +1854,7 @@ func (q *Queue) Enqueue(ctx context.Context, job Job) (Job, error) {
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
 	}
+	q.invokeEnqueueHook(ctx, &job)
 	var (
 		cloned  Job
 		ticket  persistTicket

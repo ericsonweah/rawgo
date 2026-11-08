@@ -150,6 +150,7 @@ type Context struct {
 	Envelope     *Envelope
 	Route        string
 	Params       map[string]string
+	ResponseMeta map[string]string
 	Truncated      bool
 	PrincipalID    string
 	peerVerified   bool
@@ -169,6 +170,24 @@ func (c *Context) WithContext(ctx context.Context) *Context {
 	cp := *c
 	cp.ctx = ctx
 	return &cp
+}
+
+// SetContext updates the Context's context.Context in place.
+func (c *Context) SetContext(ctx context.Context) {
+	if c != nil && ctx != nil {
+		c.ctx = ctx
+	}
+}
+
+// SetResponseMeta attaches a key/value header to the outbound MsgResponse Envelope.
+func (c *Context) SetResponseMeta(key, val string) {
+	if c == nil || key == "" {
+		return
+	}
+	if c.ResponseMeta == nil {
+		c.ResponseMeta = make(map[string]string)
+	}
+	c.ResponseMeta[key] = val
 }
 
 // Param returns a named route parameter extracted from a tokenized route pattern (e.g. ":id" or "*rest").
@@ -316,6 +335,7 @@ func (c *Context) ReplyBytes(status uint16, payload []byte) error {
 		Type:       MsgResponse,
 		Flags:      flags,
 		StatusCode: status,
+		Metadata:   c.ResponseMeta,
 		Payload:    payload,
 	})
 }

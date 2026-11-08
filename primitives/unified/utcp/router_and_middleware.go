@@ -166,6 +166,7 @@ type Context struct {
 	MatchedPattern string
 	Params         map[string]string
 	RouteMeta      map[string]any
+	ResponseMeta   map[string]string
 	Codec          Codec
 }
 
@@ -198,6 +199,24 @@ func (c *Context) WithContext(ctx context.Context) *Context {
 	cp := *c
 	cp.ctx = ctx
 	return &cp
+}
+
+// SetContext updates the Context's context.Context in place.
+func (c *Context) SetContext(ctx context.Context) {
+	if c != nil && ctx != nil {
+		c.ctx = ctx
+	}
+}
+
+// SetResponseMeta attaches a key/value header to the outbound MsgResponse Envelope.
+func (c *Context) SetResponseMeta(key, val string) {
+	if c == nil || key == "" {
+		return
+	}
+	if c.ResponseMeta == nil {
+		c.ResponseMeta = make(map[string]string)
+	}
+	c.ResponseMeta[key] = val
 }
 
 // Param returns a named parameter extracted from the matched route pattern (e.g. ":id" or "*rest").
@@ -257,6 +276,7 @@ func (c *Context) Reply(status uint16, payload []byte) error {
 			Status:        status,
 			CorrelationID: corrID,
 			Route:         route,
+			Meta:          c.ResponseMeta,
 			Payload:       payload,
 		})
 	}

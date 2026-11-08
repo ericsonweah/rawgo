@@ -339,13 +339,14 @@ type BinaryOpcodeHandler func(ctx context.Context, session *Session, op uint16, 
 // Context carries per-message state, route parameters, request-scoped context,
 // and reply helpers for a routed WebSocket message or RPC call.
 type Context struct {
-	ctx       context.Context
-	session   *Session
-	conn      *Conn
-	envelope  Envelope
-	params    map[string]string
-	replied   *atomic.Bool
-	startTime time.Time
+	ctx          context.Context
+	session      *Session
+	conn         *Conn
+	envelope     Envelope
+	params       map[string]string
+	ResponseMeta map[string]string
+	replied      *atomic.Bool
+	startTime    time.Time
 }
 
 // NewContext creates a new message Context.
@@ -378,6 +379,24 @@ func (c *Context) WithContext(ctx context.Context) *Context {
 	cp := *c
 	cp.ctx = ctx
 	return &cp
+}
+
+// SetContext updates the Context's context.Context in place.
+func (c *Context) SetContext(ctx context.Context) {
+	if c != nil && ctx != nil {
+		c.ctx = ctx
+	}
+}
+
+// SetResponseMeta attaches a key/value header to the outbound response Envelope.
+func (c *Context) SetResponseMeta(key, val string) {
+	if c == nil || key == "" {
+		return
+	}
+	if c.ResponseMeta == nil {
+		c.ResponseMeta = make(map[string]string)
+	}
+	c.ResponseMeta[key] = val
 }
 
 // Session returns the Session associated with the message.
@@ -447,6 +466,12 @@ func (c *Context) Reply(status int, payload any) error {
 	resp, err := NewResponseEnvelope(c.envelope.ID, c.envelope.Route, status, payload)
 	if err != nil {
 		return err
+	}
+	if len(c.ResponseMeta) > 0 {
+		resp.Meta = make(map[string]string, len(c.ResponseMeta))
+		for k, v := range c.ResponseMeta {
+			resp.Meta[k] = v
+		}
 	}
 	return c.sendEnvelope(resp)
 }

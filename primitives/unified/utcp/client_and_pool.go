@@ -881,6 +881,21 @@ func (c *Client) evictMuxConn(target *muxConn) {
 	}
 }
 
+// ClientTraceHook is an optional hook invoked on outbound Client.Call / SendOneWay requests
+// to inject W3C traceparent/tracestate into Envelope v1 Meta and record client RPC spans.
+type ClientTraceHook func(ctx context.Context, route, peerAddr string, meta map[string]string) (context.Context, map[string]string, func(status int, err error))
+
+var defaultTCPClientTraceHook atomic.Pointer[ClientTraceHook]
+
+// SetDefaultClientTraceHook installs a process-wide default ClientTraceHook for TCP clients.
+func SetDefaultClientTraceHook(fn ClientTraceHook) {
+	if fn == nil {
+		defaultTCPClientTraceHook.Store(nil)
+		return
+	}
+	defaultTCPClientTraceHook.Store(&fn)
+}
+
 // Call executes a request-response exchange with the server.
 //   - When using EnvelopeFramer (the default), Call multiplexes concurrent requests over
 //     pooled connections with per-request correlation IDs, connection generation protection,
@@ -889,9 +904,24 @@ func (c *Client) evictMuxConn(target *muxConn) {
 //     idle socket before write), Call reconnects with bounded backoff + jitter up to RetryPolicy.MaxAttempts.
 //     If an attempt fails in StageWriteInProgress or StageWriteCommitted, Call returns
 //     ErrUncertainOutcome immediately unless req.Idempotent && RetryPolicy.RetryIdempotentOnUncertain.
-func (c *Client) Call(ctx context.Context, req Request) (*Response, error) {
+func (c *Client) Call(ctx context.Context, req Request) (finalResp *Response, finalErr error) {
 	if c.closed.Load() {
 		return nil, ErrClosed
+	}
+	if hookPtr := defaultTCPClientTraceHook.Load(); hookPtr != nil && *hookPtr != nil {
+		var finishSpan func(status int, err error)
+		ctx, req.Meta, finishSpan = (*hookPtr)(ctx, req.Route, c.cfg.Addr, req.Meta)
+		if finishSpan != nil {
+			defer func() {
+				st := 200
+				if finalResp != nil && finalResp.Status > 0 {
+					st = int(finalResp.Status)
+				} else if finalErr != nil {
+					st = 500
+				}
+				finishSpan(st, finalErr)
+			}()
+		}
 	}
 	reqCtx := ctx
 	var cancel context.CancelFunc

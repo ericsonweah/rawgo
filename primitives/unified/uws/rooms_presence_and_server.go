@@ -1293,6 +1293,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sess.SetPrincipal(principal)
 	sess.SetNamespace(namespace)
 	sess.SetCredentialExpiry(expiresAt)
+	for _, hdrKey := range []string{"traceparent", "tracestate", "x-trace-id", "x-node-id"} {
+		if v := strings.TrimSpace(r.Header.Get(hdrKey)); v != "" {
+			sess.SetMeta(hdrKey, v)
+		}
+	}
 	for k, v := range meta {
 		sess.SetMeta(k, v)
 	}

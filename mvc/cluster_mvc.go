@@ -373,6 +373,9 @@ func NewClusterMesh(app *App, cfg ClusterConfig) *ClusterMesh {
 			cm.broadcastLocalVectorDelta(ctx, delta)
 		})
 	}
+	if app != nil && app.Telemetry != nil {
+		app.Telemetry.SetNodeID(cfg.NodeID)
+	}
 
 	if app != nil && app.DB != nil {
 		app.DB.SetNodeID(cfg.NodeID)
@@ -686,6 +689,9 @@ func (cm *ClusterMesh) SetNodeID(nodeID string) {
 	}
 	if cm.app != nil && cm.app.Vectors != nil {
 		cm.app.Vectors.SetNodeID(clean)
+	}
+	if cm.app != nil && cm.app.Telemetry != nil {
+		cm.app.Telemetry.SetNodeID(clean)
 	}
 }
 

@@ -39,6 +39,7 @@ RawGo/
 │   ├── observe/      # Redacting slog logger, correlation IDs, metrics & health checks
 │   ├── logger/       # Standalone structured logging primitive: slog.Handler, 100% recursive redaction,RotatingFileSink & RingSink
 │   ├── monitor/      # Dimensional APM, W3C tracing, runtime/metrics, multi-tier probes, SLOs, alerts & dashboard
+│   ├── telemetry/    # Standalone OTel-compatible distributed tracing, W3C traceparent/tracestate, Envelope v1 carriers, OTLP/JSON, waterfall & cluster flamegraphs
 │   ├── validation/   # High-performance struct/schema/fluent validation engine, 0-alloc formats, cross-field & i18n
 │   ├── support/      # Generic collections, 0-alloc iter.Seq, acronym case/slug, dot-path maps, Optional, Pipeline & concurrency
 │   ├── helpers/      # Ergonomic strings/tokenization, overflow-safe math & Welford stats, business-day time, slice diff & URL/path helpers
@@ -136,6 +137,7 @@ RawGo/
     ├── discovery-showcase/   # Standalone rawgo-discovery networked control plane, Agent, Watch, Prober, CachingResolver & WAL crash recovery showcase
     ├── phone-showcase/       # Standalone rawgo-phone 52-region E.164 parsing, disambiguation, OTP verification & HTML form showcase
     ├── monitor-showcase/     # Standalone rawgo-monitor dimensional metrics, W3C tracing, runtime/health, SLOs, alerts & dashboard
+    ├── telemetry-showcase/   # Standalone rawgo-telemetry W3C traceparent, multi-node waterfall, Brendan Gregg flamegraph SVG & OTLP/JSON showcase
     ├── logger-showcase/      # Standalone rawgo-logger structured JSON/text logging, recursive redaction, rotation & HTTP middleware showcase
     ├── journal-showcase/     # Standalone rawgo-journal event-sourced ledger, checkpoint resume, io.ReadCloser streaming, live follow & retention showcase
     ├── queue-showcase/       # Standalone rawgo-queue durable WAL, Reserve/Ack/RenewLease, IdempotencyKey, ReplayJob & online backup showcase

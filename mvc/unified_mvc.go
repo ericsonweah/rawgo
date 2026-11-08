@@ -130,6 +130,8 @@ func (app *App) configureUnifiedIntegration() error {
 		return err
 	}
 
+	app.configureUnifiedTelemetry(srv)
+
 	// Route any unmatched HTTP requests on the unified server to the MVC application Router
 	// so MVC HTTP controllers, views, sessions, and CSRF work on the shared unified port
 	// alongside WebSocket (/ws), Custom TCP, and UDP.
@@ -177,6 +179,7 @@ func (app *App) configureUnifiedIntegration() error {
 
 	// Bridge MVC reusable business operations ("OP.EXEC :name") onto the unified UDP Envelope v1 router.
 	srv.UDP().Route("OP.EXEC :name", func(c *rawunified.UDPContext) error {
+		c.MarkPeerVerified()
 		opName := c.Param("name")
 		var input map[string]any
 		if len(c.Payload) > 0 {

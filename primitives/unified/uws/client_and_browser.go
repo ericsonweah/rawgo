@@ -492,10 +492,25 @@ func (c *Client) SendEvent(ctx context.Context, route string, payload any) error
 	return c.SendEnvelope(ctx, env)
 }
 
+// ClientTraceHook is an optional hook invoked on outbound Client.Call / SendEvent requests
+// to inject W3C traceparent/tracestate into Envelope Meta and record client spans.
+type ClientTraceHook func(ctx context.Context, route, peerAddr string, meta map[string]string) (context.Context, map[string]string, func(status int, err error))
+
+var defaultWSClientTraceHook atomic.Pointer[ClientTraceHook]
+
+// SetDefaultClientTraceHook installs a process-wide default ClientTraceHook for WebSocket clients.
+func SetDefaultClientTraceHook(fn ClientTraceHook) {
+	if fn == nil {
+		defaultWSClientTraceHook.Store(nil)
+		return
+	}
+	defaultWSClientTraceHook.Store(&fn)
+}
+
 // Call executes a Client-to-Server RPC request, waiting for a correlated response
 // or until ctx expires/is cancelled. When ctx is cancelled prior to receiving a
 // response, Call sends a KindCancel Envelope to cancel the server's in-flight handler.
-func (c *Client) Call(ctx context.Context, route string, payload any) (Envelope, error) {
+func (c *Client) Call(ctx context.Context, route string, payload any) (finalResp Envelope, finalErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -503,6 +518,23 @@ func (c *Client) Call(ctx context.Context, route string, payload any) (Envelope,
 	reqEnv, err := NewRequestEnvelope(reqID, route, payload)
 	if err != nil {
 		return Envelope{}, err
+	}
+	if hookPtr := defaultWSClientTraceHook.Load(); hookPtr != nil && *hookPtr != nil {
+		var finishSpan func(status int, err error)
+		ctx, reqEnv.Meta, finishSpan = (*hookPtr)(ctx, route, c.rawURL, reqEnv.Meta)
+		if finishSpan != nil {
+			defer func() {
+				st := finalResp.Status
+				if st == 0 {
+					if finalErr != nil {
+						st = 500
+					} else {
+						st = 200
+					}
+				}
+				finishSpan(st, finalErr)
+			}()
+		}
 	}
 	ch, err := c.rpc.registerPending(reqID)
 	if err != nil {

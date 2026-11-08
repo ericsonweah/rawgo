@@ -337,7 +337,8 @@ func (c *Client) nextRequestID() uint64 {
 
 func (c *Client) readLoop() {
 	defer c.wg.Done()
-	buf := make([]byte, min(c.cfg.MaxPacketBytes+1, 65536))
+	readCap := max(c.cfg.MaxPacketBytes, MaxUDPPayloadSize)
+	buf := make([]byte, min(readCap+1, 65536))
 
 	for {
 		n, addr, err := c.pc.ReadFrom(buf)
@@ -355,7 +356,7 @@ func (c *Client) readLoop() {
 		c.metrics.PacketsReceived.Add(1)
 		c.metrics.BytesReceived.Add(uint64(n))
 
-		if n > c.cfg.MaxPacketBytes {
+		if n > readCap {
 			c.metrics.OversizedDropped.Add(1)
 			continue
 		}
@@ -780,7 +781,22 @@ func (c *Client) CallMulti(ctx context.Context, req Request, maxResponses int, w
 	return out, nil
 }
 
-func (c *Client) executeExchange(ctx context.Context, msgType MsgType, req Request, wantAckOnly bool) (*Response, error) {
+// ClientTraceHook is an optional hook invoked on outbound UDP Client.Call / Send requests
+// to inject W3C traceparent/tracestate into Envelope v1 Metadata and record client spans.
+type ClientTraceHook func(ctx context.Context, route, peerAddr string, meta map[string]string) (context.Context, map[string]string, func(status int, err error))
+
+var defaultUDPClientTraceHook atomic.Pointer[ClientTraceHook]
+
+// SetDefaultClientTraceHook installs a process-wide default ClientTraceHook for UDP clients.
+func SetDefaultClientTraceHook(fn ClientTraceHook) {
+	if fn == nil {
+		defaultUDPClientTraceHook.Store(nil)
+		return
+	}
+	defaultUDPClientTraceHook.Store(&fn)
+}
+
+func (c *Client) executeExchange(ctx context.Context, msgType MsgType, req Request, wantAckOnly bool) (finalResp *Response, finalErr error) {
 	if c.closed.Load() {
 		return nil, &DeliveryError{Stage: StageNotSent, Err: ErrClientClosed}
 	}
@@ -793,6 +809,21 @@ func (c *Client) executeExchange(ctx context.Context, msgType MsgType, req Reque
 	}
 	if dst == nil {
 		return nil, &DeliveryError{Stage: StageNotSent, Err: errors.New("rawudp: missing target address")}
+	}
+	if hookPtr := defaultUDPClientTraceHook.Load(); hookPtr != nil && *hookPtr != nil {
+		var finishSpan func(status int, err error)
+		ctx, req.Metadata, finishSpan = (*hookPtr)(ctx, req.Route, dst.String(), req.Metadata)
+		if finishSpan != nil {
+			defer func() {
+				st := 200
+				if finalResp != nil && finalResp.StatusCode > 0 {
+					st = int(finalResp.StatusCode)
+				} else if finalErr != nil {
+					st = 500
+				}
+				finishSpan(st, finalErr)
+			}()
+		}
 	}
 
 	reqID := c.nextRequestID()

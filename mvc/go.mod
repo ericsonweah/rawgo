@@ -65,6 +65,7 @@ require (
 	rawgo.local/primitives/store v0.1.0
 	rawgo.local/primitives/support v0.2.0
 	rawgo.local/primitives/tcp v0.3.0
+	rawgo.local/primitives/telemetry v0.1.0
 	rawgo.local/primitives/test v0.1.0
 	rawgo.local/primitives/udp v0.1.0
 	rawgo.local/primitives/unified v0.1.0
@@ -137,6 +138,7 @@ replace (
 	rawgo.local/primitives/store => ../primitives/store
 	rawgo.local/primitives/support => ../primitives/support
 	rawgo.local/primitives/tcp => ../primitives/tcp
+	rawgo.local/primitives/telemetry => ../primitives/telemetry
 	rawgo.local/primitives/test => ../primitives/test
 	rawgo.local/primitives/udp => ../primitives/udp
 	rawgo.local/primitives/unified => ../primitives/unified

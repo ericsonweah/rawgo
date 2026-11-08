@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -901,23 +902,59 @@ func (mq *ModelQuery[T]) isTimeTravel() bool {
 }
 
 func (mq *ModelQuery[T]) runRead(ctx context.Context, fn func(tx *Tx) error) error {
+	start := time.Now().UTC()
+	var err error
 	if mq.isTimeTravel() {
-		return mq.effectiveDB().WithHistoricalReadTx(ctx, mq.asOfTx, mq.asOfTime, fn)
+		err = mq.effectiveDB().WithHistoricalReadTx(ctx, mq.asOfTx, mq.asOfTime, fn)
+	} else if mq.tx != nil {
+		err = fn(mq.tx)
+	} else {
+		err = mq.db.WithReadTx(ctx, fn)
 	}
-	if mq.tx != nil {
-		return fn(mq.tx)
+	if db := mq.effectiveDB(); db != nil {
+		end := time.Now().UTC()
+		meta := map[string]any{
+			"op":              "select",
+			"table":           mq.table,
+			"time_travel":     mq.isTimeTravel(),
+			"start_unix_nano": start.UnixNano(),
+			"end_unix_nano":   end.UnixNano(),
+			"duration_ns":     end.Sub(start).Nanoseconds(),
+		}
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			meta["error"] = err.Error()
+		}
+		db.emitEvent(ctx, "store.eloquent.query", meta)
 	}
-	return mq.db.WithReadTx(ctx, fn)
+	return err
 }
 
 func (mq *ModelQuery[T]) runWrite(ctx context.Context, fn func(tx *Tx) error) error {
 	if mq.isTimeTravel() {
 		return ErrTimeTravelReadOnly
 	}
+	start := time.Now().UTC()
+	var err error
 	if mq.tx != nil {
-		return fn(mq.tx)
+		err = fn(mq.tx)
+	} else {
+		err = mq.db.WithTx(ctx, fn)
 	}
-	return mq.db.WithTx(ctx, fn)
+	if db := mq.effectiveDB(); db != nil {
+		end := time.Now().UTC()
+		meta := map[string]any{
+			"op":              "write",
+			"table":           mq.table,
+			"start_unix_nano": start.UnixNano(),
+			"end_unix_nano":   end.UnixNano(),
+			"duration_ns":     end.Sub(start).Nanoseconds(),
+		}
+		if err != nil {
+			meta["error"] = err.Error()
+		}
+		db.emitEvent(ctx, "store.eloquent.query", meta)
+	}
+	return err
 }
 
 func (mq *ModelQuery[T]) recordMatchesBase(tx *Tx, r Record) bool {
