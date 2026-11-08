@@ -510,6 +510,14 @@ func (l *BladeLexer) readDirectiveOrText() {
 		l.readRawUntilEndDirective("endphp")
 		return
 	}
+	if (name == "presence" || name == "livePresence") && hasMatchingEndDirective(l.input, l.cursor, name, "endpresence") {
+		l.readRawUntilEndDirective("endpresence")
+		return
+	}
+	if (name == "crdt" || name == "liveCrdt") && hasMatchingEndDirective(l.input, l.cursor, name, "endcrdt") {
+		l.readRawUntilEndDirective("endcrdt")
+		return
+	}
 	if name == "island" {
 		l.maybeReadIslandFallbackChain()
 	}
@@ -693,6 +701,73 @@ func (l *BladeLexer) readComponentOpen() {
 		Attrs:       attrs,
 		SelfClosing: selfClosing,
 	})
+	if !selfClosing && isRawLiveBodyComponent(name) {
+		l.readRawUntilComponentClose(name)
+	}
+}
+
+func isRawLiveBodyComponent(name string) bool {
+	clean := strings.TrimSpace(name)
+	switch clean {
+	case "presence", "live-presence", "live:presence", "live.presence",
+		"crdt", "live-crdt", "live:crdt", "live.crdt":
+		return true
+	}
+	return false
+}
+
+func (l *BladeLexer) readRawUntilComponentClose(name string) {
+	closeHyphen := "</x-" + name + ">"
+	closeColon := "</x:" + name + ">"
+	start := l.cursor
+	idx := strings.Index(l.input[start:], closeHyphen)
+	closeLen := len(closeHyphen)
+	if idx == -1 {
+		idx = strings.Index(l.input[start:], closeColon)
+		closeLen = len(closeColon)
+	}
+	if idx == -1 {
+		return
+	}
+	absIdx := start + idx
+	if absIdx > start {
+		l.tokens = append(l.tokens, BladeToken{Type: TokenText, Value: l.input[start:absIdx]})
+	}
+	l.cursor = absIdx + closeLen
+	l.tokens = append(l.tokens, BladeToken{
+		Type: TokenComponentClose,
+		Name: name,
+	})
+}
+
+func hasMatchingEndDirective(input string, start int, openName, endName string) bool {
+	endIdx := findDirectiveAt(input, start, endName)
+	if endIdx == -1 {
+		return false
+	}
+	nextOpenIdx := findDirectiveAt(input, start, openName)
+	if nextOpenIdx != -1 && nextOpenIdx < endIdx {
+		return false
+	}
+	return true
+}
+
+func findDirectiveAt(input string, start int, name string) int {
+	needle := "@" + name
+	pos := start
+	for pos < len(input) {
+		idx := strings.Index(input[pos:], needle)
+		if idx == -1 {
+			return -1
+		}
+		abs := pos + idx
+		after := abs + len(needle)
+		if after >= len(input) || !isDirectiveIdentChar(input[after]) {
+			return abs
+		}
+		pos = abs + 1
+	}
+	return -1
 }
 
 func (l *BladeLexer) readComponentClose() {
@@ -791,6 +866,10 @@ var bladeBlockClosers = map[string][]string{
 	"php":            {"endphp"},
 	"fragment":       {"endfragment"},
 	"persist":        {"endpersist"},
+	"presence":       {"endpresence"},
+	"livePresence":   {"endpresence"},
+	"crdt":           {"endcrdt"},
+	"liveCrdt":       {"endcrdt"},
 }
 
 // BladeParser parses BladeTokens into a BladeNode AST.
@@ -881,6 +960,9 @@ func (p *BladeParser) parseDirective() *BladeNode {
 
 	closers, isBlock := bladeBlockClosers[name]
 	if !isBlock {
+		return &BladeNode{Type: NodeDirective, Name: name, Args: args, HasArgs: hasArgs}
+	}
+	if (name == "presence" || name == "livePresence" || name == "crdt" || name == "liveCrdt") && !p.hasUpcomingCloser(name, closers) {
 		return &BladeNode{Type: NodeDirective, Name: name, Args: args, HasArgs: hasArgs}
 	}
 
@@ -1029,6 +1111,21 @@ func (p *BladeParser) parseSwitch(args string) *BladeNode {
 		node.Cases = append(node.Cases, *current)
 	}
 	return node
+}
+
+func (p *BladeParser) hasUpcomingCloser(openName string, closers []string) bool {
+	for i := p.cursor; i < len(p.tokens); i++ {
+		t := p.tokens[i]
+		if t.Type == TokenDirective {
+			if containsString(closers, t.Name) {
+				return true
+			}
+			if t.Name == openName {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 func containsString(list []string, target string) bool {

@@ -453,6 +453,18 @@ func (env *bladeRenderEnv) renderComponent(rawName string, props map[string]any,
 	if cleanName == "live-query" || cleanName == "livewire-query" || cleanName == "live:query" || cleanName == "live.query" {
 		return env.mountLiveComponent("live-query", props)
 	}
+	if cleanName == "presence" || cleanName == "live-presence" || cleanName == "live:presence" || cleanName == "live.presence" {
+		if strings.TrimSpace(defaultSlot) != "" && props["template"] == nil && props["view"] == nil {
+			props["template"] = strings.TrimSpace(defaultSlot)
+		}
+		return env.mountLiveComponent("presence", props)
+	}
+	if cleanName == "crdt" || cleanName == "live-crdt" || cleanName == "live:crdt" || cleanName == "live.crdt" {
+		if strings.TrimSpace(defaultSlot) != "" && props["template"] == nil && props["view"] == nil {
+			props["template"] = strings.TrimSpace(defaultSlot)
+		}
+		return env.mountLiveComponent("crdt", props)
+	}
 	if strings.HasPrefix(cleanName, "live:") || strings.HasPrefix(cleanName, "live.") {
 		liveName := strings.TrimPrefix(strings.TrimPrefix(cleanName, "live:"), "live.")
 		return env.mountLiveComponent(liveName, props)
@@ -1214,6 +1226,113 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 			props["view"] = fmt.Sprint(firstVal)
 		}
 		mounted, err := env.mountLiveComponent("live-query", props)
+		if err != nil {
+			return err
+		}
+		buf.WriteString(mounted)
+		return nil
+
+	case "presence", "livePresence":
+		parts := splitTopLevelCSV(node.Args)
+		props := make(map[string]any)
+		if len(parts) >= 1 {
+			firstVal, _ := env.evalExpr(parts[0], scope)
+			if mp := toStringAnyMap(firstVal); mp != nil {
+				for k, v := range mp {
+					props[k] = v
+				}
+			} else if s := strings.TrimSpace(fmt.Sprint(firstVal)); s != "" {
+				props["channel"] = s
+			}
+		}
+		if len(parts) >= 2 {
+			secondVal, _ := env.evalExpr(parts[1], scope)
+			if mp := toStringAnyMap(secondVal); mp != nil {
+				for k, v := range mp {
+					props[k] = v
+				}
+			} else if s := strings.TrimSpace(fmt.Sprint(secondVal)); s != "" {
+				props["view"] = s
+			}
+		}
+		if len(parts) >= 3 {
+			thirdVal, _ := env.evalExpr(parts[2], scope)
+			if mp := toStringAnyMap(thirdVal); mp != nil {
+				for k, v := range mp {
+					props[k] = v
+				}
+			}
+		}
+		if len(node.Children) > 0 {
+			var rawTpl strings.Builder
+			for _, child := range node.Children {
+				rawTpl.WriteString(child.Value)
+			}
+			if trimmed := strings.TrimSpace(rawTpl.String()); trimmed != "" {
+				props["template"] = trimmed
+			}
+		}
+		mounted, err := env.mountLiveComponent("presence", props)
+		if err != nil {
+			return err
+		}
+		buf.WriteString(mounted)
+		return nil
+
+	case "crdt", "liveCrdt":
+		parts := splitTopLevelCSV(node.Args)
+		props := make(map[string]any)
+		if len(parts) == 1 {
+			firstVal, _ := env.evalExpr(parts[0], scope)
+			if mp := toStringAnyMap(firstVal); mp != nil {
+				for k, v := range mp {
+					props[k] = v
+				}
+			} else if s := strings.TrimSpace(fmt.Sprint(firstVal)); s != "" {
+				props["channel"] = s
+			}
+		} else if len(parts) >= 2 {
+			firstVal, _ := env.evalExpr(parts[0], scope)
+			if s := strings.TrimSpace(fmt.Sprint(firstVal)); s != "" {
+				props["channel"] = s
+			}
+			secondVal, _ := env.evalExpr(parts[1], scope)
+			if mp := toStringAnyMap(secondVal); mp != nil {
+				for k, v := range mp {
+					props[k] = v
+				}
+			} else if s := strings.TrimSpace(fmt.Sprint(secondVal)); s != "" {
+				props["doc"] = s
+			}
+			if len(parts) >= 3 {
+				thirdVal, _ := env.evalExpr(parts[2], scope)
+				if mp := toStringAnyMap(thirdVal); mp != nil {
+					for k, v := range mp {
+						props[k] = v
+					}
+				} else if s := strings.TrimSpace(fmt.Sprint(thirdVal)); s != "" {
+					props["view"] = s
+				}
+			}
+			if len(parts) >= 4 {
+				fourthVal, _ := env.evalExpr(parts[3], scope)
+				if mp := toStringAnyMap(fourthVal); mp != nil {
+					for k, v := range mp {
+						props[k] = v
+					}
+				}
+			}
+		}
+		if len(node.Children) > 0 {
+			var rawTpl strings.Builder
+			for _, child := range node.Children {
+				rawTpl.WriteString(child.Value)
+			}
+			if trimmed := strings.TrimSpace(rawTpl.String()); trimmed != "" {
+				props["template"] = trimmed
+			}
+		}
+		mounted, err := env.mountLiveComponent("crdt", props)
 		if err != nil {
 			return err
 		}

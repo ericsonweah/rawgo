@@ -608,6 +608,81 @@ func TestBladeLiveQueryDirectivesAndComponentTags(t *testing.T) {
 	}
 }
 
+func TestBladePresenceAndCRDTDirectivesInlineBlockAndComponents(t *testing.T) {
+	eng := view.NewEngine(nil, nil)
+	var mountedCalls []struct {
+		name  string
+		props map[string]any
+	}
+	eng.SetLiveMounter(func(_ context.Context, name string, props map[string]any) (string, error) {
+		copied := make(map[string]any, len(props))
+		for k, v := range props {
+			copied[k] = v
+		}
+		mountedCalls = append(mountedCalls, struct {
+			name  string
+			props map[string]any
+		}{name: name, props: copied})
+		ch, _ := props["channel"].(string)
+		doc, _ := props["doc"].(string)
+		return `<div raw-live="` + name + `" data-channel="` + ch + `" data-doc="` + doc + `">mounted</div>`, nil
+	})
+
+	src := strings.Join([]string{
+		`@presence('design-room', ['name' => 'Alice', 'role' => 'architect'])`,
+		`@presence('ops-room')`,
+		`  <div class="custom-presence">{{ $online_count }} online</div>`,
+		`@endpresence`,
+		`@crdt('design-room', 'spec-v1', ['type' => 'counter', 'name' => 'Bob'])`,
+		`@crdt('ops-room', 'runbook-v2')`,
+		`  <section class="custom-crdt">{{ $doc }}</section>`,
+		`@endcrdt`,
+		`<x-presence channel="qa-room" name="Charlie" />`,
+		`<x-crdt channel="qa-room" doc="checklist">{{ $doc_counter }}</x-crdt>`,
+	}, "\n")
+
+	out, err := eng.RenderBladeFragment(src, map[string]any{})
+	if err != nil {
+		t.Fatalf("RenderBladeFragment failed: %v", err)
+	}
+	if len(mountedCalls) != 6 {
+		t.Fatalf("expected 6 live mount calls, got %d (%+v)", len(mountedCalls), mountedCalls)
+	}
+
+	// 1. Inline @presence('design-room', [...])
+	if mountedCalls[0].name != "presence" || mountedCalls[0].props["channel"] != "design-room" || mountedCalls[0].props["name"] != "Alice" {
+		t.Fatalf("unexpected inline @presence call: %+v", mountedCalls[0])
+	}
+	// 2. Block @presence('ops-room') ... @endpresence preserves raw inner Blade template
+	if mountedCalls[1].name != "presence" || mountedCalls[1].props["channel"] != "ops-room" || mountedCalls[1].props["template"] != `<div class="custom-presence">{{ $online_count }} online</div>` {
+		t.Fatalf("unexpected block @presence call: %+v", mountedCalls[1])
+	}
+	// 3. Inline @crdt('design-room', 'spec-v1', [...])
+	if mountedCalls[2].name != "crdt" || mountedCalls[2].props["channel"] != "design-room" || mountedCalls[2].props["doc"] != "spec-v1" || mountedCalls[2].props["type"] != "counter" {
+		t.Fatalf("unexpected inline @crdt call: %+v", mountedCalls[2])
+	}
+	// 4. Block @crdt('ops-room', 'runbook-v2') ... @endcrdt preserves raw inner Blade template
+	if mountedCalls[3].name != "crdt" || mountedCalls[3].props["channel"] != "ops-room" || mountedCalls[3].props["doc"] != "runbook-v2" || mountedCalls[3].props["template"] != `<section class="custom-crdt">{{ $doc }}</section>` {
+		t.Fatalf("unexpected block @crdt call: %+v", mountedCalls[3])
+	}
+	// 5. <x-presence channel="qa-room" name="Charlie" />
+	if mountedCalls[4].name != "presence" || mountedCalls[4].props["channel"] != "qa-room" || mountedCalls[4].props["name"] != "Charlie" {
+		t.Fatalf("unexpected <x-presence> call: %+v", mountedCalls[4])
+	}
+	// 6. <x-crdt channel="qa-room" doc="checklist">{{ $doc_counter }}</x-crdt>
+	if mountedCalls[5].name != "crdt" || mountedCalls[5].props["channel"] != "qa-room" || mountedCalls[5].props["doc"] != "checklist" || mountedCalls[5].props["template"] != `{{ $doc_counter }}` {
+		t.Fatalf("unexpected <x-crdt> call: %+v", mountedCalls[5])
+	}
+
+	if !strings.Contains(out, `data-channel="design-room"`) || !strings.Contains(out, `data-doc="spec-v1"`) {
+		t.Fatalf("unexpected rendered output:\n%s", out)
+	}
+	if !strings.Contains(view.BuiltinReactiveBootJS, "raw:live:presence-delta") || !strings.Contains(view.BuiltinCSS, ".raw-presence-widget") {
+		t.Fatalf("expected BuiltinReactiveBootJS and BuiltinCSS to include presence/CRDT support")
+	}
+}
+
+
 
 
 

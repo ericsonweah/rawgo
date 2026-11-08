@@ -341,6 +341,47 @@ func (e *Engine) defaultFuncs() template.FuncMap {
 			out, err := mounter(context.Background(), "live-query", p)
 			return template.HTML(out), err
 		},
+		"presence": func(channel string, props ...map[string]any) (template.HTML, error) {
+			e.mu.RLock()
+			mounter := e.liveMounter
+			e.mu.RUnlock()
+			if mounter == nil {
+				return "", errors.New("view: liveMounter is not configured on Engine")
+			}
+			p := make(map[string]any)
+			if len(props) > 0 && props[0] != nil {
+				for k, v := range props[0] {
+					p[k] = v
+				}
+			}
+			if strings.TrimSpace(channel) != "" {
+				p["channel"] = strings.TrimSpace(channel)
+			}
+			out, err := mounter(context.Background(), "presence", p)
+			return template.HTML(out), err
+		},
+		"crdt": func(channel, doc string, props ...map[string]any) (template.HTML, error) {
+			e.mu.RLock()
+			mounter := e.liveMounter
+			e.mu.RUnlock()
+			if mounter == nil {
+				return "", errors.New("view: liveMounter is not configured on Engine")
+			}
+			p := make(map[string]any)
+			if len(props) > 0 && props[0] != nil {
+				for k, v := range props[0] {
+					p[k] = v
+				}
+			}
+			if strings.TrimSpace(channel) != "" {
+				p["channel"] = strings.TrimSpace(channel)
+			}
+			if strings.TrimSpace(doc) != "" {
+				p["doc"] = strings.TrimSpace(doc)
+			}
+			out, err := mounter(context.Background(), "crdt", p)
+			return template.HTML(out), err
+		},
 	}
 }
 
@@ -920,6 +961,98 @@ tbody th {
   ::view-transition-new(*) {
     animation: none !important;
   }
+}
+
+/* Collaborative Presence & CRDT Reactive UI Primitives */
+.raw-presence-widget,
+.raw-crdt-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--raw-border);
+  border-radius: 0.5rem;
+  background: var(--raw-surface);
+}
+
+.raw-presence-header,
+.raw-crdt-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.raw-presence-avatars {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.raw-presence-avatar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 9999px;
+  border: 2px solid var(--presence-color, var(--raw-primary));
+  background: var(--raw-bg);
+  font-size: 0.875rem;
+}
+
+.raw-presence-initials {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border-radius: 50%;
+  background: var(--presence-color, var(--raw-primary));
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.raw-presence-typing {
+  font-size: 0.875rem;
+  color: var(--raw-muted);
+  font-style: italic;
+}
+
+.raw-presence-cursors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.raw-remote-cursor {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 0.25rem;
+  background: var(--cursor-color, var(--raw-primary));
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.raw-crdt-orset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.raw-crdt-set-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 9999px;
+  background: #e2e8f0;
+  font-size: 0.85rem;
 }
 `
 
@@ -1686,6 +1819,21 @@ import { MorphCoordinator } from '#reactive/rendering';
       },
       leave(room) {
         return liveRuntime ? liveRuntime.leave(room) : Promise.resolve();
+      },
+      presenceJoin(channel, member = {}) {
+        return liveRuntime ? liveRuntime.connection.send('presence_join', Object.assign({ channel }, member), { ack: true }) : Promise.resolve();
+      },
+      presenceLeave(channel, clientId = '') {
+        return liveRuntime ? liveRuntime.connection.send('presence_leave', { channel, client_id: clientId }, { ack: true }) : Promise.resolve();
+      },
+      presenceTyping(channel, isTyping, field = '', draftPreview = '', clientId = '') {
+        return liveRuntime ? liveRuntime.connection.send('presence_typing', { channel, is_typing: !!isTyping, field, draft_preview: draftPreview, client_id: clientId }, { ack: true }) : Promise.resolve();
+      },
+      presenceCursor(channel, cursor = {}, clientId = '') {
+        return liveRuntime ? liveRuntime.connection.send('presence_cursor', { channel, cursor, client_id: clientId }, { ack: true }) : Promise.resolve();
+      },
+      crdtMutate(channel, op = {}) {
+        return liveRuntime ? liveRuntime.connection.send('crdt_mutate', { channel, op }, { ack: true }) : Promise.resolve();
       }
     };
 
@@ -1839,6 +1987,41 @@ import { MorphCoordinator } from '#reactive/rendering';
       };
       document.addEventListener('input', (e) => handleModelEvent(e, true));
       document.addEventListener('change', (e) => handleModelEvent(e, false));
+
+      // Declarative [raw:typing] / [data-raw-typing] and [raw:cursor] / [data-raw-cursor] bindings
+      const typingTimers = new WeakMap();
+      document.addEventListener('input', (e) => {
+        const target = e.target;
+        if (!target || !target.getAttribute) return;
+        const fieldAttr = target.getAttribute('raw:typing') ?? target.getAttribute('data-raw-typing');
+        if (fieldAttr === null) return;
+        const root = target.closest?.('[raw-live]');
+        if (!root) return;
+        const field = fieldAttr || target.getAttribute('name') || '';
+        const draft = String(target.value || '').slice(0, 80);
+        void sendLiveAction(root, 'SetTyping', [true, field, draft]).catch(() => {});
+        const prev = typingTimers.get(target);
+        if (prev) clearTimeout(prev);
+        typingTimers.set(target, setTimeout(() => {
+          void sendLiveAction(root, 'SetTyping', [false, field, '']).catch(() => {});
+        }, 1800));
+      });
+
+      const handleCursorSync = (e) => {
+        const target = e.target?.closest?.('[raw\\:cursor],[data-raw-cursor]');
+        if (!target) return;
+        const root = target.closest?.('[raw-live]');
+        if (!root) return;
+        const field = target.getAttribute('raw:cursor') || target.getAttribute('data-raw-cursor') || target.getAttribute('name') || '';
+        const rect = target.getBoundingClientRect?.() || { left: 0, top: 0 };
+        const x = typeof e.clientX === 'number' ? Math.round(e.clientX - rect.left) : 0;
+        const y = typeof e.clientY === 'number' ? Math.round(e.clientY - rect.top) : 0;
+        const start = typeof target.selectionStart === 'number' ? target.selectionStart : 0;
+        const end = typeof target.selectionEnd === 'number' ? target.selectionEnd : start;
+        void sendLiveAction(root, 'MoveCursor', [x, y, start, end, field]).catch(() => {});
+      };
+      document.addEventListener('pointerup', handleCursorSync);
+      document.addEventListener('keyup', handleCursorSync);
     };
 
     const ensureLiveRuntime = async () => {
@@ -1975,6 +2158,14 @@ import { MorphCoordinator } from '#reactive/rendering';
               if (lqd.total != null) root.setAttribute('data-rn-query-total', String(lqd.total));
               document.dispatchEvent(new CustomEvent('raw:live:query-delta', {
                 detail: { cid, component: root, queryName: packet.payload.queryName || 'items', delta: lqd }
+              }));
+            }
+            if (packet.payload.presenceDelta) {
+              const pd = packet.payload.presenceDelta;
+              if (pd.channel) root.setAttribute('data-rn-presence-channel', String(pd.channel));
+              if (pd.clock != null) root.setAttribute('data-rn-presence-clock', String(pd.clock));
+              document.dispatchEvent(new CustomEvent('raw:live:presence-delta', {
+                detail: { cid, component: root, channel: packet.payload.presenceChannel || pd.channel, delta: pd }
               }));
             }
             root.removeAttribute('data-raw-loading');

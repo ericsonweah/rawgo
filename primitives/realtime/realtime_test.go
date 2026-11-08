@@ -887,5 +887,184 @@ func TestPresenceHubTypingCursorAndCRDTConvergence(t *testing.T) {
 	}
 }
 
+func TestLiveHubDeclarativePresenceAndCRDTComponentsOverWS(t *testing.T) {
+	ctx := context.Background()
+	presenceHub := realtime.NewPresenceHub("node-test")
+
+	liveHub, err := realtime.NewLiveHub(realtime.LiveOptions{
+		Secret:   []byte("0123456789abcdef0123456789abcdef"),
+		Presence: presenceHub,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveHub: %v", err)
+	}
+
+	// 1. Mount a declarative "presence" component via MountHTML with auto-join enabled
+	presHTML, err := liveHub.MountHTML(ctx, "presence", map[string]any{
+		"id":      "live-presence-room-1",
+		"channel": "design-room",
+		"user_id": "u-alice",
+		"name":    "Alice Cooper",
+		"role":    "architect",
+		"color":   "#7c3aed",
+	})
+	if err != nil {
+		t.Fatalf("MountHTML presence: %v", err)
+	}
+	for _, want := range []string{
+		`id="live-presence-room-1"`,
+		`raw-live="presence"`,
+		`data-rn-presence-channel="design-room"`,
+		`data-rn-presence-members="1"`,
+		`Alice Cooper`,
+	} {
+		if !strings.Contains(presHTML, want) {
+			t.Fatalf("expected mounted presence HTML to contain %s, got:\n%s", want, presHTML)
+		}
+	}
+
+	// 2. Subscribe programmatically to a declarative "crdt" component on the same room
+	var patchMu sync.Mutex
+	var receivedPatches []realtime.LivePatchPacket
+	initialCRDT, crdtSub, err := liveHub.SubscribeComponent(ctx, "crdt", map[string]any{
+		"id":      "live-crdt-doc-1",
+		"channel": "design-room",
+		"doc":     "spec-v1",
+		"user_id": "u-bob",
+		"name":    "Bob Martin",
+	}, func(_ context.Context, patch realtime.LivePatchPacket) {
+		patchMu.Lock()
+		receivedPatches = append(receivedPatches, patch)
+		patchMu.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("SubscribeComponent crdt: %v", err)
+	}
+	defer crdtSub.Close()
+
+	if !strings.Contains(initialCRDT.HTML, `data-raw-crdt-doc="spec-v1"`) || !strings.Contains(initialCRDT.HTML, `2 online`) {
+		t.Fatalf("unexpected initial CRDT HTML:\n%s", initialCRDT.HTML)
+	}
+
+	// 3. Spin up an HTTP test server for /ws/live and connect a WebSocket client hydrating the presence component
+	srv := httptest.NewServer(liveHub)
+	defer srv.Close()
+
+	ws, err := realtime.DialWebSocket(ctx, srv.URL, nil)
+	if err != nil {
+		t.Fatalf("DialWebSocket: %v", err)
+	}
+	defer ws.Close()
+
+	snapRe := regexp.MustCompile(`raw-snapshot="([^"]+)"`)
+	sigRe := regexp.MustCompile(`raw-signature="([^"]+)"`)
+	rawSnap := snapRe.FindStringSubmatch(presHTML)[1]
+	rawSig := sigRe.FindStringSubmatch(presHTML)[1]
+
+	if err := ws.WriteJSON(realtime.LiveEnvelope{
+		Version:     2,
+		ID:          "rec_1",
+		Type:        "recovery_sync",
+		ComponentID: "live-presence-room-1",
+		AckID:       "rec_1",
+		Payload: map[string]any{
+			"snapshot":  rawSnap,
+			"signature": rawSig,
+		},
+	}); err != nil {
+		t.Fatalf("WriteJSON recovery_sync: %v", err)
+	}
+	var recAck realtime.LiveEnvelope
+	if err := ws.ReadJSON(&recAck); err != nil || recAck.Type != "ack" {
+		t.Fatalf("expected recovery_sync ack, got %+v (err=%v)", recAck, err)
+	}
+
+	// 4. Execute CRDT mutations via crdtSub.Action (SetValue, Increment, AddItem, AppendItem)
+	// and verify both crdtSub and the WebSocket client receive real-time patches!
+	if _, _, err := crdtSub.Action(ctx, "SetValue", []any{"Distributed Consensus Spec"}, nil); err != nil {
+		t.Fatalf("crdtSub SetValue: %v", err)
+	}
+	// Read the real-time patch pushed to the WebSocket client subscribed to "design-room"
+	var wsPatch realtime.LiveEnvelope
+	if err := ws.ReadJSON(&wsPatch); err != nil {
+		t.Fatalf("ws ReadJSON patch after SetValue: %v", err)
+	}
+	if wsPatch.Type != "patch" || wsPatch.ComponentID != "live-presence-room-1" {
+		t.Fatalf("expected patch on ws for live-presence-room-1, got %+v", wsPatch)
+	}
+
+	pktInc, _, err := crdtSub.Action(ctx, "Increment", []any{5}, nil)
+	if err != nil {
+		t.Fatalf("crdtSub Increment: %v", err)
+	}
+	if !strings.Contains(pktInc.HTML, `data-crdt-counter-value="5"`) {
+		t.Fatalf("expected counter value 5 in CRDT HTML, got:\n%s", pktInc.HTML)
+	}
+	_ = ws.ReadJSON(&wsPatch)
+
+	pktSet, _, err := crdtSub.Action(ctx, "AddItem", []any{"raft-quorum"}, nil)
+	if err != nil {
+		t.Fatalf("crdtSub AddItem: %v", err)
+	}
+	if !strings.Contains(pktSet.HTML, `data-crdt-set-item="raft-quorum"`) {
+		t.Fatalf("expected raft-quorum in OR-Set HTML, got:\n%s", pktSet.HTML)
+	}
+	_ = ws.ReadJSON(&wsPatch)
+
+	pktRGA, _, err := crdtSub.Action(ctx, "AppendItem", []any{"Section 1: Overview"}, nil)
+	if err != nil {
+		t.Fatalf("crdtSub AppendItem: %v", err)
+	}
+	if !strings.Contains(pktRGA.HTML, `Section 1: Overview`) {
+		t.Fatalf("expected RGA text in HTML, got:\n%s", pktRGA.HTML)
+	}
+	_ = ws.ReadJSON(&wsPatch)
+
+	// 5. Send direct presence_typing and presence_cursor envelopes over /ws/live
+	if err := ws.WriteJSON(realtime.LiveEnvelope{
+		Version: 2,
+		ID:      "typ_1",
+		Type:    "presence_typing",
+		AckID:   "typ_1",
+		Payload: map[string]any{
+			"channel":       "design-room",
+			"client_id":     "client-u-alice",
+			"is_typing":     true,
+			"field":         "spec-v1",
+			"draft_preview": "editing section 2...",
+		},
+	}); err != nil {
+		t.Fatalf("ws WriteJSON presence_typing: %v", err)
+	}
+
+	// Read until we get the patch reflecting Alice typing
+	foundTypingPatch := false
+	for i := 0; i < 3; i++ {
+		var env realtime.LiveEnvelope
+		if err := ws.ReadJSON(&env); err != nil {
+			t.Fatalf("ws ReadJSON after presence_typing: %v", err)
+		}
+		if env.Type == "patch" {
+			pm, _ := env.Payload.(map[string]any)
+			htmlStr, _ := pm["html"].(string)
+			if strings.Contains(htmlStr, "Alice Cooper is typing...") {
+				foundTypingPatch = true
+				break
+			}
+		}
+	}
+	if !foundTypingPatch {
+		t.Fatalf("expected WebSocket patch containing 'Alice Cooper is typing...'")
+	}
+
+	patchMu.Lock()
+	crdtPatchCount := len(receivedPatches)
+	patchMu.Unlock()
+	if crdtPatchCount == 0 {
+		t.Fatalf("expected crdtSub to receive real-time patches")
+	}
+}
+
+
 
 

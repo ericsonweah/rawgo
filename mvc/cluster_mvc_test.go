@@ -1317,5 +1317,208 @@ func TestClusterRealtimePresenceTypingCursorAndCRDTMeshAcrossWS_TCP_UDP(t *testi
 	}
 }
 
+func TestMVCReactiveBladePresenceAndCRDTDirectivesAcrossClusterMeshAndWSLive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	const clusterID = "rawgo-blade-presence-crdt-cluster"
+	const secret = "blade-presence-crdt-hmac-secret-2026"
+	const room = "collab-room"
+	const docKey = "architecture-doc"
+
+	nodeA, addrA := newClusterTestNode(t, ctx, "node-a", clusterID, secret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeA.Shutdown(shCtx)
+	}()
+	nodeB, addrB := newClusterTestNode(t, ctx, "node-b", clusterID, secret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeB.Shutdown(shCtx)
+	}()
+
+	if err := nodeB.Cluster.Join(ctx, addrA); err != nil {
+		t.Fatalf("nodeB Join(addrA): %v", err)
+	}
+	if err := nodeA.Cluster.Join(ctx, addrB); err != nil {
+		t.Fatalf("nodeA Join(addrB): %v", err)
+	}
+
+	// 1. Render a Blade view on NodeA using declarative @presence('collab-room') and @crdt('collab-room', 'architecture-doc')
+	bladeSource := strings.Join([]string{
+		`<div class="workspace-collab">`,
+		`  @presence('collab-room', ['id' => 'pres-collab-1', 'user_id' => 'u-alice', 'name' => 'Alice (NodeA)', 'role' => 'lead', 'color' => '#0b57d0'])`,
+		`  @crdt('collab-room', 'architecture-doc', ['id' => 'crdt-collab-1', 'user_id' => 'u-alice', 'name' => 'Alice (NodeA)'])`,
+		`</div>`,
+	}, "\n")
+
+	ssrHTML, err := nodeA.Views.RenderBladeFragment(bladeSource, map[string]any{})
+	if err != nil {
+		t.Fatalf("RenderBladeFragment on NodeA: %v", err)
+	}
+
+	for _, want := range []string{
+		`id="pres-collab-1"`,
+		`raw-live="presence"`,
+		`data-raw-presence-room="collab-room"`,
+		`Alice (NodeA)`,
+		`id="crdt-collab-1"`,
+		`raw-live="crdt"`,
+		`data-raw-crdt-room="collab-room"`,
+		`data-raw-crdt-doc="architecture-doc"`,
+	} {
+		if !strings.Contains(ssrHTML, want) {
+			t.Fatalf("expected SSR HTML from @presence / @crdt to contain %q, got:\n%s", want, ssrHTML)
+		}
+	}
+
+	// Extract snapshots and signatures for pres-collab-1 and crdt-collab-1
+	extractCompSnap := func(compID string) (string, string) {
+		idx := strings.Index(ssrHTML, `id="`+compID+`"`)
+		if idx == -1 {
+			t.Fatalf("component %s not found in SSR HTML", compID)
+		}
+		sub := ssrHTML[idx:]
+		snapIdx := strings.Index(sub, `raw-snapshot="`)
+		sigIdx := strings.Index(sub, `raw-signature="`)
+		if snapIdx == -1 || sigIdx == -1 {
+			t.Fatalf("snapshot/signature missing for %s", compID)
+		}
+		snapSub := sub[snapIdx+len(`raw-snapshot="`):]
+		snapEnd := strings.IndexByte(snapSub, '"')
+		sigSub := sub[sigIdx+len(`raw-signature="`):]
+		sigEnd := strings.IndexByte(sigSub, '"')
+		return snapSub[:snapEnd], sigSub[:sigEnd]
+	}
+
+	presSnap, presSig := extractCompSnap("pres-collab-1")
+	crdtSnap, crdtSig := extractCompSnap("crdt-collab-1")
+
+	// 2. Connect a browser WebSocket client to /ws/live on NodeA and hydrate both components
+	wsLiveA, err := realtime.DialWebSocket(ctx, "http://"+addrA+"/ws/live", nil)
+	if err != nil {
+		t.Fatalf("DialWebSocket /ws/live on NodeA: %v", err)
+	}
+	defer wsLiveA.Close()
+
+	if err := wsLiveA.WriteJSON(realtime.LiveEnvelope{
+		Version: 2,
+		ID:      "sync_collab",
+		Type:    "recovery_sync",
+		AckID:   "sync_collab",
+		Payload: map[string]any{
+			"snapshots": map[string]any{
+				"pres-collab-1": map[string]any{
+					"snapshot":  presSnap,
+					"signature": presSig,
+				},
+				"crdt-collab-1": map[string]any{
+					"snapshot":  crdtSnap,
+					"signature": crdtSig,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("wsLiveA WriteJSON recovery_sync: %v", err)
+	}
+
+	var recAck realtime.LiveEnvelope
+	if err := wsLiveA.ReadJSON(&recAck); err != nil || recAck.Type != "ack" {
+		t.Fatalf("expected recovery_sync ack from /ws/live on NodeA, got %+v (err=%v)", recAck, err)
+	}
+
+	// 3. On NodeB (remote peer in ClusterMesh), mount a programmatic @crdt subscription for Bob
+	// and execute collaborative actions (Join, SetTyping, MoveCursor, SetValue, Increment, AddItem, AppendItem)
+	_, bobSub, err := nodeB.Live.SubscribeComponent(ctx, "crdt", map[string]any{
+		"id":      "crdt-bob-nodeb",
+		"channel": room,
+		"doc":     docKey,
+		"user_id": "u-bob",
+		"name":    "Bob (NodeB)",
+		"role":    "reviewer",
+		"color":   "#16a34a",
+	}, nil)
+	if err != nil {
+		t.Fatalf("nodeB SubscribeComponent crdt: %v", err)
+	}
+	defer bobSub.Close()
+
+	if _, _, err := bobSub.Action(ctx, "SetTyping", []any{true, docKey, "drafting CRDT section..."}, nil); err != nil {
+		t.Fatalf("bobSub SetTyping: %v", err)
+	}
+	if _, _, err := bobSub.Action(ctx, "MoveCursor", []any{140, 64, 12, 24, "editor-canvas"}, nil); err != nil {
+		t.Fatalf("bobSub MoveCursor: %v", err)
+	}
+	if _, _, err := bobSub.Action(ctx, "SetValue", []any{"Zero-Boilerplate Collaborative UI"}, nil); err != nil {
+		t.Fatalf("bobSub SetValue: %v", err)
+	}
+	if _, _, err := bobSub.Action(ctx, "Increment", []any{7}, nil); err != nil {
+		t.Fatalf("bobSub Increment: %v", err)
+	}
+	if _, _, err := bobSub.Action(ctx, "AddItem", []any{"crdt-ui"}, nil); err != nil {
+		t.Fatalf("bobSub AddItem: %v", err)
+	}
+	if _, _, err := bobSub.Action(ctx, "AppendItem", []any{"Step 1: Mount @crdt"}, nil); err != nil {
+		t.Fatalf("bobSub AppendItem: %v", err)
+	}
+
+	// 4. Read real-time LiveProtocol v2 "patch" envelopes pushed over /ws/live on NodeA
+	// and verify that both @presence and @crdt DOM roots morph with Bob's avatar, typing indicator,
+	// remote cursor coordinates, and conflict-free CRDT state!
+	latestHTMLByComp := make(map[string]string)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var env realtime.LiveEnvelope
+		if err := wsLiveA.ReadJSON(&env); err != nil {
+			t.Fatalf("wsLiveA ReadJSON: %v", err)
+		}
+		if env.Type == "patch" {
+			pm, _ := env.Payload.(map[string]any)
+			htmlStr, _ := pm["html"].(string)
+			latestHTMLByComp[env.ComponentID] = htmlStr
+
+			presHTML := latestHTMLByComp["pres-collab-1"]
+			crdtHTML := latestHTMLByComp["crdt-collab-1"]
+			if strings.Contains(presHTML, "Bob (NodeB) is typing...") &&
+				strings.Contains(presHTML, `data-cursor-x="140"`) &&
+				strings.Contains(crdtHTML, "Zero-Boilerplate Collaborative UI") &&
+				strings.Contains(crdtHTML, `data-crdt-counter-value="7"`) &&
+				strings.Contains(crdtHTML, `data-crdt-set-item="crdt-ui"`) &&
+				strings.Contains(crdtHTML, "Step 1: Mount @crdt") {
+				break
+			}
+		}
+	}
+
+	presHTML := latestHTMLByComp["pres-collab-1"]
+	crdtHTML := latestHTMLByComp["crdt-collab-1"]
+	for _, want := range []string{
+		`2 online`,
+		`Alice (NodeA)`,
+		`Bob (NodeB)`,
+		`Bob (NodeB) is typing...`,
+		`drafting CRDT section...`,
+		`data-cursor-x="140"`,
+		`data-cursor-y="64"`,
+	} {
+		if !strings.Contains(presHTML, want) {
+			t.Fatalf("expected morphed @presence HTML on NodeA /ws/live to contain %q, got:\n%s", want, presHTML)
+		}
+	}
+	for _, want := range []string{
+		`Zero-Boilerplate Collaborative UI`,
+		`data-crdt-counter-value="7"`,
+		`data-crdt-set-item="crdt-ui"`,
+		`Step 1: Mount @crdt`,
+	} {
+		if !strings.Contains(crdtHTML, want) {
+			t.Fatalf("expected morphed @crdt HTML on NodeA /ws/live to contain %q, got:\n%s", want, crdtHTML)
+		}
+	}
+}
+
+
 
 

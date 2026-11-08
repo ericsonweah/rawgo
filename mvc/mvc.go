@@ -1101,6 +1101,7 @@ func New(opts Options) (*App, error) {
 			prevLiveKeys = append(prevLiveKeys, pk)
 		}
 	}
+	presenceHub := realtime.NewPresenceHub(cfg.String("CLUSTER_NODE_ID", "node-local"))
 	liveHub, err := realtime.NewLiveHub(realtime.LiveOptions{
 		Secret:          liveKey,
 		PreviousSecrets: prevLiveKeys,
@@ -1108,6 +1109,7 @@ func New(opts Options) (*App, error) {
 			return views.RenderBladeFragment(viewOrSource, data)
 		},
 		QueryAdapter: newStoreLiveQueryAdapter(db),
+		Presence:     presenceHub,
 	})
 	if err != nil {
 		_ = db.Close()
@@ -1380,7 +1382,7 @@ func New(opts Options) (*App, error) {
 		Scheduler:            appScheduler,
 		Events:               events,
 		Realtime:             rtBroker,
-		Presence:             realtime.NewPresenceHub(cfg.String("CLUSTER_NODE_ID", "node-local")),
+		Presence:             presenceHub,
 		Live:                 liveHub,
 		LiveEngine:           liveEngine,
 		Mailer:               mailer,

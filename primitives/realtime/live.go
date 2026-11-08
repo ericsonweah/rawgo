@@ -129,20 +129,22 @@ type LiveQueryDeltaObserver interface {
 type LiveQueryAdapter func(ctx context.Context, spec LiveQuerySpec, onDelta func(ctx context.Context, delta LiveQueryDelta)) (initial LiveQueryDelta, unsubscribe func(), err error)
 
 // LivePatchPacket represents a server-rendered Blade component HTML patch emitted upon initial
-// mount, client action, or reactive LiveQueryDelta.
+// mount, client action, reactive LiveQueryDelta, or collaborative PresenceChannelDelta.
 type LivePatchPacket struct {
-	ComponentID    string              `json:"component_id"`
-	Name           string              `json:"name"`
-	HTML           string              `json:"html"`
-	State          map[string]any      `json:"state"`
-	Snapshot       string              `json:"snapshot"`
-	Signature      string              `json:"signature"`
-	Generation     int                 `json:"generation"`
-	Sequence       uint64              `json:"sequence"`
-	Errors         map[string][]string `json:"errors,omitempty"`
-	Effects        *LiveEffects        `json:"effects,omitempty"`
-	QueryName      string              `json:"query_name,omitempty"`
-	LiveQueryDelta *LiveQueryDelta     `json:"live_query_delta,omitempty"`
+	ComponentID     string                `json:"component_id"`
+	Name            string                `json:"name"`
+	HTML            string                `json:"html"`
+	State           map[string]any        `json:"state"`
+	Snapshot        string                `json:"snapshot"`
+	Signature       string                `json:"signature"`
+	Generation      int                   `json:"generation"`
+	Sequence        uint64                `json:"sequence"`
+	Errors          map[string][]string   `json:"errors,omitempty"`
+	Effects         *LiveEffects          `json:"effects,omitempty"`
+	QueryName       string                `json:"query_name,omitempty"`
+	LiveQueryDelta  *LiveQueryDelta       `json:"live_query_delta,omitempty"`
+	PresenceChannel string                `json:"presence_channel,omitempty"`
+	PresenceDelta   *PresenceChannelDelta `json:"presence_delta,omitempty"`
 }
 
 // LiveValidationError represents field-level validation failures returned by a LiveComponent
@@ -421,6 +423,7 @@ type LiveOptions struct {
 	PreviousSecrets [][]byte
 	Renderer        TemplateRenderer
 	QueryAdapter    LiveQueryAdapter
+	Presence        *PresenceHub
 	Authorize       func(r *http.Request) error
 	AuthorizeRoom   func(r *http.Request, room string) error
 	CheckOrigin     func(r *http.Request) bool
@@ -429,23 +432,31 @@ type LiveOptions struct {
 }
 
 type mountedInstance struct {
-	mu          sync.Mutex
-	id          string
-	name        string
-	comp        LiveComponent
-	props       map[string]any
-	errors      map[string][]string
-	generation  int
-	sequence    uint64
-	closed      bool
-	inAction    atomic.Bool
-	pendingMu   sync.Mutex
-	pendingData map[string]LiveQueryDelta
-	queryData   map[string]LiveQueryDelta
-	querySpecs  map[string]string
-	queryUnsubs map[string]func()
-	lastDelta   *LiveQueryDelta
-	lastQuery   string
+	mu                sync.Mutex
+	id                string
+	name              string
+	comp              LiveComponent
+	props             map[string]any
+	errors            map[string][]string
+	generation        int
+	sequence          uint64
+	closed            bool
+	inAction          atomic.Bool
+	pendingMu         sync.Mutex
+	pendingData       map[string]LiveQueryDelta
+	queryData         map[string]LiveQueryDelta
+	querySpecs        map[string]string
+	queryUnsubs       map[string]func()
+	lastDelta         *LiveQueryDelta
+	lastQuery         string
+	pendingPresence   map[string]PresenceChannelDelta
+	presenceData      map[string]ChannelStateSnapshot
+	presenceSpecs     map[string]LivePresenceSpec
+	presenceSpecKeys  map[string]string
+	presenceUnsubs    map[string]func()
+	presenceJoinedIDs map[string]string
+	lastPresenceDelta *PresenceChannelDelta
+	lastPresenceChan  string
 }
 
 func (inst *mountedInstance) recordPendingDelta(qName string, delta LiveQueryDelta) {
@@ -457,24 +468,50 @@ func (inst *mountedInstance) recordPendingDelta(qName string, delta LiveQueryDel
 	inst.pendingMu.Unlock()
 }
 
+func (inst *mountedInstance) recordPendingPresenceDelta(pName string, delta PresenceChannelDelta) {
+	inst.pendingMu.Lock()
+	if inst.pendingPresence == nil {
+		inst.pendingPresence = make(map[string]PresenceChannelDelta)
+	}
+	inst.pendingPresence[pName] = delta
+	inst.pendingMu.Unlock()
+}
+
 func (inst *mountedInstance) drainPendingDeltas(ctx context.Context) {
 	inst.pendingMu.Lock()
 	pending := inst.pendingData
 	inst.pendingData = nil
+	pendingPres := inst.pendingPresence
+	inst.pendingPresence = nil
 	inst.pendingMu.Unlock()
-	if len(pending) == 0 {
-		return
+	if len(pending) > 0 {
+		if inst.queryData == nil {
+			inst.queryData = make(map[string]LiveQueryDelta)
+		}
+		for qName, delta := range pending {
+			inst.queryData[qName] = delta
+			dCopy := delta
+			inst.lastDelta = &dCopy
+			inst.lastQuery = qName
+			if obs, ok := inst.comp.(LiveQueryDeltaObserver); ok {
+				_ = obs.OnLiveQueryDelta(ctx, qName, delta)
+			}
+		}
 	}
-	if inst.queryData == nil {
-		inst.queryData = make(map[string]LiveQueryDelta)
-	}
-	for qName, delta := range pending {
-		inst.queryData[qName] = delta
-		dCopy := delta
-		inst.lastDelta = &dCopy
-		inst.lastQuery = qName
-		if obs, ok := inst.comp.(LiveQueryDeltaObserver); ok {
-			_ = obs.OnLiveQueryDelta(ctx, qName, delta)
+	if len(pendingPres) > 0 {
+		if inst.presenceData == nil {
+			inst.presenceData = make(map[string]ChannelStateSnapshot)
+		}
+		for pName, delta := range pendingPres {
+			if delta.Snapshot != nil {
+				inst.presenceData[pName] = *delta.Snapshot
+			}
+			dCopy := delta
+			inst.lastPresenceDelta = &dCopy
+			inst.lastPresenceChan = delta.Channel
+			if obs, ok := inst.comp.(LivePresenceDeltaObserver); ok {
+				_ = obs.OnPresenceDelta(ctx, delta.Channel, delta)
+			}
 		}
 	}
 }
@@ -486,6 +523,24 @@ func (inst *mountedInstance) closeQueriesLocked() {
 			unsub()
 		}
 		delete(inst.queryUnsubs, k)
+	}
+}
+
+func (inst *mountedInstance) closePresenceLocked(pHub *PresenceHub) {
+	inst.closed = true
+	for k, unsub := range inst.presenceUnsubs {
+		if unsub != nil {
+			unsub()
+		}
+		delete(inst.presenceUnsubs, k)
+	}
+	if pHub != nil {
+		for ch, cid := range inst.presenceJoinedIDs {
+			if strings.TrimSpace(ch) != "" && strings.TrimSpace(cid) != "" {
+				_, _ = pHub.Leave(context.Background(), ch, cid)
+			}
+			delete(inst.presenceJoinedIDs, ch)
+		}
 	}
 }
 
@@ -527,9 +582,14 @@ func (s *liveSession) closeAllInstances() {
 	s.components = make(map[string]*mountedInstance)
 	s.mu.Unlock()
 
+	var pHub *PresenceHub
+	if s.hub != nil {
+		pHub = s.hub.PresenceHub()
+	}
 	for _, inst := range instances {
 		inst.mu.Lock()
 		inst.closeQueriesLocked()
+		inst.closePresenceLocked(pHub)
 		inst.mu.Unlock()
 	}
 }
@@ -545,6 +605,7 @@ type LiveHub struct {
 	previousSecrets [][]byte
 	renderer        TemplateRenderer
 	queryAdapter    LiveQueryAdapter
+	presence        *PresenceHub
 	authorize       func(r *http.Request) error
 	authorizeRoom   func(r *http.Request, room string) error
 	maxAge          time.Duration
@@ -554,11 +615,12 @@ type LiveHub struct {
 	factories map[string]LiveComponentFactory
 	sessions  map[uint64]*liveSession
 
-	nextSessionID     atomic.Uint64
-	nextComponentID   atomic.Uint64
-	actionsTotal      atomic.Int64
-	patchesTotal      atomic.Int64
-	queryPatchesTotal atomic.Int64
+	nextSessionID        atomic.Uint64
+	nextComponentID      atomic.Uint64
+	actionsTotal         atomic.Int64
+	patchesTotal         atomic.Int64
+	queryPatchesTotal    atomic.Int64
+	presencePatchesTotal atomic.Int64
 }
 
 // SetObserver installs an optional observer hook invoked when live components mount or execute actions.
@@ -590,11 +652,16 @@ func NewLiveHub(opts LiveOptions) (*LiveHub, error) {
 	if len(opts.Secret) < 16 {
 		return nil, errors.New("realtime/live: Secret must be at least 16 bytes")
 	}
+	presenceHub := opts.Presence
+	if presenceHub == nil {
+		presenceHub = NewPresenceHub("live-local")
+	}
 	hub := &LiveHub{
 		secret:          append([]byte(nil), opts.Secret...),
 		previousSecrets: opts.PreviousSecrets,
 		renderer:        opts.Renderer,
 		queryAdapter:    opts.QueryAdapter,
+		presence:        presenceHub,
 		authorize:       opts.Authorize,
 		authorizeRoom:   opts.AuthorizeRoom,
 		maxAge:          opts.MaxAge,
@@ -612,6 +679,20 @@ func NewLiveHub(opts LiveOptions) (*LiveHub, error) {
 	hub.factories["live-query"] = declFactory
 	hub.factories["query"] = declFactory
 	hub.factories["__rawgo_declarative_live_query__"] = declFactory
+
+	presenceFactory := func() LiveComponent {
+		return &DeclarativePresenceComponent{}
+	}
+	hub.factories["presence"] = presenceFactory
+	hub.factories["live-presence"] = presenceFactory
+	hub.factories["__rawgo_declarative_presence__"] = presenceFactory
+
+	crdtFactory := func() LiveComponent {
+		return &DeclarativeCRDTComponent{}
+	}
+	hub.factories["crdt"] = crdtFactory
+	hub.factories["live-crdt"] = crdtFactory
+	hub.factories["__rawgo_declarative_crdt__"] = crdtFactory
 	return hub, nil
 }
 
@@ -715,10 +796,12 @@ func (h *LiveHub) MountHTML(ctx context.Context, name string, props map[string]a
 	if props == nil {
 		props = make(map[string]any)
 	}
+	mountCtx := withPresenceHubContext(ctx, h.PresenceHub())
+	bindHubToDeclarativeComponent(comp, h.PresenceHub())
 	// Apply initial props onto matching struct fields before calling Mount
 	_ = applyStateMapToComponent(comp, props)
 	if mounter, ok := comp.(LiveMounter); ok {
-		if err := mounter.Mount(ctx, props); err != nil {
+		if err := mounter.Mount(mountCtx, props); err != nil {
 			return "", err
 		}
 	}
@@ -739,8 +822,9 @@ func (h *LiveHub) MountHTML(ctx context.Context, name string, props map[string]a
 		generation: 1,
 		sequence:   0,
 	}
-	h.evaluateInstanceQueriesOnce(ctx, inst)
-	htmlOut, _, _, _, err := h.renderInstance(ctx, inst)
+	h.evaluateInstanceQueriesOnce(mountCtx, inst)
+	h.evaluateInstancePresenceOnce(mountCtx, inst)
+	htmlOut, _, _, _, err := h.renderInstance(mountCtx, inst)
 	if err == nil {
 		h.emitEvent(ctx, "live.mounted", map[string]any{
 			"component_id":   compID,
@@ -860,6 +944,7 @@ func (h *LiveHub) renderInstance(ctx context.Context, inst *mountedInstance) (fu
 			)
 		}
 	}
+	presenceAttr := populatePresenceViewData(viewData, inst)
 	h.mu.RLock()
 	renderer := h.renderer
 	h.mu.RUnlock()
@@ -871,6 +956,8 @@ func (h *LiveHub) renderInstance(ctx context.Context, inst *mountedInstance) (fu
 		if err != nil {
 			return "", nil, "", "", err
 		}
+	} else if fb, ok := inst.comp.(LiveFallbackRenderer); ok {
+		innerHTML = fb.FallbackRender(viewData)
 	} else {
 		innerHTML = viewSpec
 	}
@@ -883,7 +970,7 @@ func (h *LiveHub) renderInstance(ctx context.Context, inst *mountedInstance) (fu
 	}
 
 	fullHTML = fmt.Sprintf(
-		`<div id="%s" data-rn-component-id="%s" data-rn-cid="%s" raw-live="%s" raw-name="%s" raw-snapshot="%s" raw-signature="%s" data-rn-generation="%d" data-rn-sequence="%d"%s%s>%s</div>`,
+		`<div id="%s" data-rn-component-id="%s" data-rn-cid="%s" raw-live="%s" raw-name="%s" raw-snapshot="%s" raw-signature="%s" data-rn-generation="%d" data-rn-sequence="%d"%s%s%s>%s</div>`,
 		html.EscapeString(inst.id),
 		html.EscapeString(inst.id),
 		html.EscapeString(inst.id),
@@ -895,6 +982,7 @@ func (h *LiveHub) renderInstance(ctx context.Context, inst *mountedInstance) (fu
 		inst.sequence,
 		roomsAttr,
 		queryAttr,
+		presenceAttr,
 		innerHTML,
 	)
 	return fullHTML, state, rawSnap, rawSig, nil
@@ -1039,6 +1127,13 @@ func (s *liveSession) handleEnvelope(ctx context.Context, env LiveEnvelope) {
 
 	case "action":
 		s.handleAction(ctx, env)
+
+	case "presence_join", "presence.join",
+		"presence_leave", "presence.leave",
+		"presence_typing", "presence.typing",
+		"presence_cursor", "presence.cursor",
+		"crdt_mutate", "crdt.mutate":
+		s.handlePresenceEnvelope(ctx, env)
 
 	default:
 		if env.AckID != "" {
@@ -1264,6 +1359,7 @@ func (s *liveSession) resolveOrHydrateInstance(compID, rawSnap, rawSig string, c
 			inst.generation = *clientGen
 		}
 		s.syncInstanceQueriesLocked(s.sessionContext(), inst)
+		s.syncInstancePresenceLocked(s.sessionContext(), inst)
 		inst.mu.Unlock()
 		return inst, nil
 	}
@@ -1280,8 +1376,15 @@ func (s *liveSession) resolveOrHydrateInstance(compID, rawSnap, rawSig string, c
 	}
 
 	comp := factory()
+	bindHubToDeclarativeComponent(comp, s.hub.PresenceHub())
 	if err := applyStateMapToComponent(comp, verifiedSnap.State); err != nil {
 		return nil, err
+	}
+	if len(verifiedSnap.Props) > 0 {
+		if mounter, ok := comp.(LiveMounter); ok {
+			_ = mounter.Mount(withPresenceHubContext(s.sessionContext(), s.hub.PresenceHub()), verifiedSnap.Props)
+		}
+		_ = applyStateMapToComponent(comp, verifiedSnap.State)
 	}
 
 	gen := verifiedSnap.Generation
@@ -1318,6 +1421,7 @@ func (s *liveSession) resolveOrHydrateInstance(compID, rawSnap, rawSig string, c
 
 	inst.mu.Lock()
 	s.syncInstanceQueriesLocked(s.sessionContext(), inst)
+	s.syncInstancePresenceLocked(s.sessionContext(), inst)
 	inst.mu.Unlock()
 	return inst, nil
 }
@@ -1414,8 +1518,9 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 		return
 	}
 
-	// Re-sync reactive LiveQuerySpec subscriptions if action mutated filter/sort/pagination state
+	// Re-sync reactive LiveQuerySpec and LivePresenceSpec subscriptions if action mutated state
 	s.syncInstanceQueriesLocked(actionCtx, inst)
+	s.syncInstancePresenceLocked(actionCtx, inst)
 
 	// Collect any field errors recorded via LiveErrorBag or AddLiveError(ctx, ...)
 	if ep, ok := inst.comp.(LiveErrorProvider); ok {
@@ -1440,6 +1545,13 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 		dCopy := *inst.lastDelta
 		latestDelta = &dCopy
 		latestQueryName = inst.lastQuery
+	}
+	var latestPresenceDelta *PresenceChannelDelta
+	var latestPresenceChan string
+	if inst.lastPresenceDelta != nil {
+		pCopy := *inst.lastPresenceDelta
+		latestPresenceDelta = &pCopy
+		latestPresenceChan = inst.lastPresenceChan
 	}
 	compName := inst.name
 	currentErrors := copyErrorsMap(inst.errors)
@@ -1488,6 +1600,12 @@ func (s *liveSession) handleAction(ctx context.Context, env LiveEnvelope) {
 		ackPayload["liveQueryDelta"] = *latestDelta
 		patchPayload["liveQueryDelta"] = *latestDelta
 		patchPayload["queryName"] = latestQueryName
+	}
+	if latestPresenceDelta != nil {
+		ackPayload["presenceDelta"] = *latestPresenceDelta
+		ackPayload["presenceChannel"] = latestPresenceChan
+		patchPayload["presenceDelta"] = *latestPresenceDelta
+		patchPayload["presenceChannel"] = latestPresenceChan
 	}
 	if len(currentErrors) > 0 {
 		ackPayload["errors"] = currentErrors
@@ -1701,10 +1819,11 @@ func (h *LiveHub) Shutdown(ctx context.Context) error {
 
 // LiveStats reports active WebSocket sessions, processed actions, and emitted DOM patches.
 type LiveStats struct {
-	ActiveSessions    int   `json:"active_sessions"`
-	ActionsTotal      int64 `json:"actions_total"`
-	PatchesTotal      int64 `json:"patches_total"`
-	QueryPatchesTotal int64 `json:"query_patches_total"`
+	ActiveSessions       int   `json:"active_sessions"`
+	ActionsTotal         int64 `json:"actions_total"`
+	PatchesTotal         int64 `json:"patches_total"`
+	QueryPatchesTotal    int64 `json:"query_patches_total"`
+	PresencePatchesTotal int64 `json:"presence_patches_total"`
 }
 
 // Stats returns a snapshot of LiveHub counters.
@@ -1713,10 +1832,11 @@ func (h *LiveHub) Stats() LiveStats {
 	active := len(h.sessions)
 	h.mu.RUnlock()
 	return LiveStats{
-		ActiveSessions:    active,
-		ActionsTotal:      h.actionsTotal.Load(),
-		PatchesTotal:      h.patchesTotal.Load(),
-		QueryPatchesTotal: h.queryPatchesTotal.Load(),
+		ActiveSessions:       active,
+		ActionsTotal:         h.actionsTotal.Load(),
+		PatchesTotal:         h.patchesTotal.Load(),
+		QueryPatchesTotal:    h.queryPatchesTotal.Load(),
+		PresencePatchesTotal: h.presencePatchesTotal.Load(),
 	}
 }
 
@@ -1785,6 +1905,9 @@ func invokeComponentAction(ctx context.Context, comp LiveComponent, action strin
 		"Rooms":                true,
 		"LiveQueries":          true,
 		"OnLiveQueryDelta":     true,
+		"LivePresenceChannels": true,
+		"OnPresenceDelta":      true,
+		"FallbackRender":       true,
 		"BroadcastAfterAction": true,
 		"ValidationErrors":     true,
 		"AddError":             true,
@@ -2583,6 +2706,7 @@ func (s *LiveComponentSubscription) Action(ctx context.Context, action string, p
 	}
 
 	s.sess.syncInstanceQueriesLocked(actionCtx, inst)
+	s.sess.syncInstancePresenceLocked(actionCtx, inst)
 
 	if ep, ok := inst.comp.(LiveErrorProvider); ok {
 		mergeValidationErrors(&inst.errors, ep.ValidationErrors())
@@ -2603,6 +2727,13 @@ func (s *LiveComponentSubscription) Action(ctx context.Context, action string, p
 		latestDelta = &dCopy
 		latestQueryName = inst.lastQuery
 	}
+	var latestPresenceDelta *PresenceChannelDelta
+	var latestPresenceChan string
+	if inst.lastPresenceDelta != nil {
+		pCopy := *inst.lastPresenceDelta
+		latestPresenceDelta = &pCopy
+		latestPresenceChan = inst.lastPresenceChan
+	}
 	currentErrors := copyErrorsMap(inst.errors)
 	inst.mu.Unlock()
 	if renderErr != nil {
@@ -2614,18 +2745,20 @@ func (s *LiveComponentSubscription) Action(ctx context.Context, action string, p
 		effectsPtr = &effects
 	}
 	pkt := LivePatchPacket{
-		ComponentID:    inst.id,
-		Name:           inst.name,
-		HTML:           fullHTML,
-		State:          newState,
-		Snapshot:       newSnap,
-		Signature:      newSig,
-		Generation:     gen,
-		Sequence:       seq,
-		Errors:         currentErrors,
-		Effects:        effectsPtr,
-		QueryName:      latestQueryName,
-		LiveQueryDelta: latestDelta,
+		ComponentID:     inst.id,
+		Name:            inst.name,
+		HTML:            fullHTML,
+		State:           newState,
+		Snapshot:        newSnap,
+		Signature:       newSig,
+		Generation:      gen,
+		Sequence:        seq,
+		Errors:          currentErrors,
+		Effects:         effectsPtr,
+		QueryName:       latestQueryName,
+		LiveQueryDelta:  latestDelta,
+		PresenceChannel: latestPresenceChan,
+		PresenceDelta:   latestPresenceDelta,
 	}
 	s.sess.hub.patchesTotal.Add(1)
 	return pkt, actionResult, nil
@@ -2650,9 +2783,11 @@ func (h *LiveHub) SubscribeComponent(ctx context.Context, name string, props map
 	if props == nil {
 		props = make(map[string]any)
 	}
+	mountCtx := withPresenceHubContext(ctx, h.PresenceHub())
+	bindHubToDeclarativeComponent(comp, h.PresenceHub())
 	_ = applyStateMapToComponent(comp, props)
 	if mounter, ok := comp.(LiveMounter); ok {
-		if err := mounter.Mount(ctx, props); err != nil {
+		if err := mounter.Mount(mountCtx, props); err != nil {
 			return LivePatchPacket{}, nil, err
 		}
 	}
@@ -2726,19 +2861,34 @@ func (h *LiveHub) SubscribeComponent(ctx context.Context, name string, props map
 			vCopy := v
 			pkt.LiveQueryDelta = &vCopy
 		}
+		if v, ok := pm["presenceChannel"].(string); ok {
+			pkt.PresenceChannel = v
+		}
+		if v, ok := pm["presenceDelta"].(PresenceChannelDelta); ok {
+			vCopy := v
+			pkt.PresenceDelta = &vCopy
+		}
 		onPatch(sessCtx, pkt)
 		return nil
 	}
 
 	inst.mu.Lock()
 	sess.syncInstanceQueriesLocked(sessCtx, inst)
-	fullHTML, state, rawSnap, rawSig, err := h.renderInstance(ctx, inst)
+	sess.syncInstancePresenceLocked(sessCtx, inst)
+	fullHTML, state, rawSnap, rawSig, err := h.renderInstance(mountCtx, inst)
 	var initialDelta *LiveQueryDelta
 	var initialQueryName string
 	if inst.lastDelta != nil {
 		dCopy := *inst.lastDelta
 		initialDelta = &dCopy
 		initialQueryName = inst.lastQuery
+	}
+	var initialPresenceDelta *PresenceChannelDelta
+	var initialPresenceChan string
+	if inst.lastPresenceDelta != nil {
+		pCopy := *inst.lastPresenceDelta
+		initialPresenceDelta = &pCopy
+		initialPresenceChan = inst.lastPresenceChan
 	}
 	inst.mu.Unlock()
 	if err != nil {
@@ -2760,16 +2910,18 @@ func (h *LiveHub) SubscribeComponent(ctx context.Context, name string, props map
 	}()
 
 	initialPkt := LivePatchPacket{
-		ComponentID:    compID,
-		Name:           name,
-		HTML:           fullHTML,
-		State:          state,
-		Snapshot:       rawSnap,
-		Signature:      rawSig,
-		Generation:     1,
-		Sequence:       1,
-		QueryName:      initialQueryName,
-		LiveQueryDelta: initialDelta,
+		ComponentID:     compID,
+		Name:            name,
+		HTML:            fullHTML,
+		State:           state,
+		Snapshot:        rawSnap,
+		Signature:       rawSig,
+		Generation:      1,
+		Sequence:        1,
+		QueryName:       initialQueryName,
+		LiveQueryDelta:  initialDelta,
+		PresenceChannel: initialPresenceChan,
+		PresenceDelta:   initialPresenceDelta,
 	}
 	return initialPkt, sub, nil
 }
