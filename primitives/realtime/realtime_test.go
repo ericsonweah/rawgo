@@ -3,6 +3,7 @@ package realtime_test
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1064,6 +1065,102 @@ func TestLiveHubDeclarativePresenceAndCRDTComponentsOverWS(t *testing.T) {
 		t.Fatalf("expected crdtSub to receive real-time patches")
 	}
 }
+
+func TestRealtimeLiveAgentTraceStreamingAndDeclarativeComponent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	hub, err := realtime.NewLiveHub(realtime.LiveOptions{
+		Secret: []byte("0123456789abcdef0123456789abcdef"),
+	})
+	if err != nil {
+		t.Fatalf("NewLiveHub: %v", err)
+	}
+	defer hub.Shutdown(ctx)
+
+	hub.SetAgentBridge(realtime.LiveAgentBridge{
+		StartRun: func(ctx context.Context, graphID, runID, prompt string, memory map[string]any, async bool) (map[string]any, error) {
+			return map[string]any{
+				"run_id":   runID,
+				"graph_id": graphID,
+				"status":   "waiting_approval",
+				"revision": 2,
+				"pending_approvals": []map[string]any{{
+					"approval_id": "appr_ws_1",
+					"tool_name":   "eloquent_tickets_update",
+					"reason":      "Supervisor approval required",
+				}},
+			}, nil
+		},
+		SubmitApproval: func(ctx context.Context, runID, approvalID string, approved bool, reviewer, comment string, _ json.RawMessage) (map[string]any, error) {
+			return map[string]any{
+				"run_id":       runID,
+				"status":       "completed",
+				"revision":     4,
+				"final_output": "Approved by " + reviewer,
+			}, nil
+		},
+	})
+
+	htmlOut, err := hub.MountHTML(ctx, "ai-agent", map[string]any{
+		"id":       "agent-comp-1",
+		"graph_id": "triage-graph",
+		"run_id":   "run_ws_1",
+	})
+	if err != nil {
+		t.Fatalf("MountHTML(ai-agent): %v", err)
+	}
+	if !strings.Contains(htmlOut, `data-raw-agent-graph="triage-graph"`) || !strings.Contains(htmlOut, `raw:stream="agent-thoughts"`) {
+		t.Fatalf("unexpected ai-agent MountHTML:\n%s", htmlOut)
+	}
+
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	ws, err := realtime.DialWebSocket(ctx, srv.URL, nil)
+	if err != nil {
+		t.Fatalf("DialWebSocket: %v", err)
+	}
+	defer ws.Close()
+
+	// Subscribe to run_ws_1 traces
+	if err := ws.WriteJSON(realtime.LiveEnvelope{
+		Version: 2,
+		ID:      "sub_1",
+		AckID:   "sub_1",
+		Type:    "agent_subscribe",
+		Payload: map[string]any{"run_id": "run_ws_1", "graph_id": "triage-graph"},
+	}); err != nil {
+		t.Fatalf("WriteJSON agent_subscribe: %v", err)
+	}
+	var ackEnv realtime.LiveEnvelope
+	if err := ws.ReadJSON(&ackEnv); err != nil || ackEnv.Type != "ack" {
+		t.Fatalf("ReadJSON sub ack: %+v err=%v", ackEnv, err)
+	}
+
+	// Stream a thought delta and verify both "stream" and "event" frames arrive over /ws/live
+	hub.StreamAgentTrace(ctx, realtime.LiveAgentTraceEvent{
+		Sequence:  1,
+		RunID:     "run_ws_1",
+		GraphID:   "triage-graph",
+		NodeID:    "reason",
+		Type:      "thought.delta",
+		Thought:   "Analyzing SLA policy...",
+		Timestamp: time.Now().UTC(),
+	})
+
+	var f1, f2 realtime.LiveEnvelope
+	if err := ws.ReadJSON(&f1); err != nil {
+		t.Fatalf("ReadJSON frame 1: %v", err)
+	}
+	if err := ws.ReadJSON(&f2); err != nil {
+		t.Fatalf("ReadJSON frame 2: %v", err)
+	}
+	if (f1.Type != "stream" && f2.Type != "stream") || (f1.Type != "event" && f2.Type != "event") {
+		t.Fatalf("expected stream + event frames on /ws/live, got %q and %q", f1.Type, f2.Type)
+	}
+}
+
 
 
 

@@ -80,12 +80,72 @@ func (p *DeterministicProvider) Stream(ctx context.Context, req *Request) (Strea
 		return nil, err
 	}
 	words := strings.Fields(resp.Text)
-	events := make([]StreamEvent, 0, len(words)+2)
+	events := make([]StreamEvent, 0, len(words)+len(resp.Thoughts)+len(resp.ToolCalls)+2)
 	events = append(events, StreamEvent{
 		Type:          EventCreated,
 		InteractionID: resp.ID,
 		Model:         resp.Model,
 	})
+	for i, th := range resp.Thoughts {
+		if strings.TrimSpace(th) != "" {
+			events = append(events, StreamEvent{
+				Type:          EventThoughtDelta,
+				InteractionID: resp.ID,
+				Model:         resp.Model,
+				Delta:         th,
+			})
+		}
+		if i < len(resp.ThoughtSignatures) && resp.ThoughtSignatures[i] != "" {
+			events = append(events, StreamEvent{
+				Type:          EventThoughtSignature,
+				InteractionID: resp.ID,
+				Model:         resp.Model,
+				Signature:     resp.ThoughtSignatures[i],
+			})
+		}
+	}
+	for _, st := range resp.Steps {
+		if st.Type == StepThought && len(resp.Thoughts) == 0 {
+			if st.ThoughtSummary != "" {
+				events = append(events, StreamEvent{
+					Type:          EventThoughtDelta,
+					InteractionID: resp.ID,
+					Model:         resp.Model,
+					Delta:         st.ThoughtSummary,
+				})
+			}
+			if st.Signature != "" {
+				events = append(events, StreamEvent{
+					Type:          EventThoughtSignature,
+					InteractionID: resp.ID,
+					Model:         resp.Model,
+					Signature:     st.Signature,
+				})
+			}
+		}
+	}
+	for _, tc := range resp.ToolCalls {
+		tcCopy := tc
+		events = append(events, StreamEvent{
+			Type:          EventToolCall,
+			InteractionID: resp.ID,
+			Model:         resp.Model,
+			ToolCall:      &tcCopy,
+		})
+	}
+	if len(resp.ToolCalls) == 0 {
+		for _, st := range resp.Steps {
+			if st.Type == StepFunctionCall && st.FunctionCall != nil {
+				tcCopy := *st.FunctionCall
+				events = append(events, StreamEvent{
+					Type:          EventToolCall,
+					InteractionID: resp.ID,
+					Model:         resp.Model,
+					ToolCall:      &tcCopy,
+				})
+			}
+		}
+	}
 	for i, w := range words {
 		chunk := w
 		if i > 0 {

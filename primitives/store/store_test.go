@@ -938,4 +938,70 @@ func TestTransactionalCommitRollbackHooksAndObserverTelemetry(t *testing.T) {
 	}
 }
 
+func TestStoreAgentCheckpointsPersistenceAndMultiTenantRLS(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	tenantAlpha := store.WithTenant(context.Background(), "tenant-alpha")
+	tenantBeta := store.WithTenant(context.Background(), "tenant-beta")
+
+	cp1 := store.AgentCheckpointRecord{
+		CheckpointID: "run-1:rev-1",
+		RunID:        "run-1",
+		GraphID:      "triage-graph",
+		Revision:     1,
+		NodeID:       "intake",
+		Reason:       "run.initialized",
+		StateJSON:    []byte(`{"run_id":"run-1","status":"running","revision":1}`),
+	}
+	if err := db.SaveAgentCheckpoint(tenantAlpha, cp1); err != nil {
+		t.Fatalf("SaveAgentCheckpoint rev-1: %v", err)
+	}
+
+	cp2 := store.AgentCheckpointRecord{
+		CheckpointID: "run-1:rev-2",
+		RunID:        "run-1",
+		GraphID:      "triage-graph",
+		Revision:     2,
+		NodeID:       "resolve",
+		Reason:       "run.completed",
+		StateJSON:    []byte(`{"run_id":"run-1","status":"completed","revision":2}`),
+	}
+	if err := db.SaveAgentCheckpoint(tenantAlpha, cp2); err != nil {
+		t.Fatalf("SaveAgentCheckpoint rev-2: %v", err)
+	}
+
+	latest, err := db.LoadLatestAgentRun(tenantAlpha, "run-1")
+	if err != nil || latest.Revision != 2 || latest.TenantID != "tenant-alpha" {
+		t.Fatalf("LoadLatestAgentRun: got %+v err=%v", latest, err)
+	}
+
+	rev1, err := db.LoadAgentCheckpoint(tenantAlpha, "run-1", 1)
+	if err != nil || rev1.NodeID != "intake" {
+		t.Fatalf("LoadAgentCheckpoint(rev=1): got %+v err=%v", rev1, err)
+	}
+
+	cps, err := db.ListAgentCheckpoints(tenantAlpha, "run-1")
+	if err != nil || len(cps) != 2 || cps[0].Revision != 1 || cps[1].Revision != 2 {
+		t.Fatalf("ListAgentCheckpoints: got %+v err=%v", cps, err)
+	}
+
+	// Cross-tenant RLS isolation: tenant-beta cannot load or list tenant-alpha's checkpoints
+	if _, err := db.LoadLatestAgentRun(tenantBeta, "run-1"); !errors.Is(err, store.ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess on LoadLatestAgentRun from tenant-beta, got %v", err)
+	}
+	if _, err := db.LoadAgentCheckpoint(tenantBeta, "run-1", 1); !errors.Is(err, store.ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess on LoadAgentCheckpoint from tenant-beta, got %v", err)
+	}
+	betaRuns, err := db.ListAgentRuns(tenantBeta, "triage-graph")
+	if err != nil || len(betaRuns) != 0 {
+		t.Fatalf("expected 0 runs visible to tenant-beta, got %+v (err=%v)", betaRuns, err)
+	}
+}
+
+
 

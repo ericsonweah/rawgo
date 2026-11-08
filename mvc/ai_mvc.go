@@ -145,6 +145,8 @@ func (app *App) configureAIIntegration(customCfg *ai.ClientConfig) error {
 		})
 	})
 
+	app.configureAgentWorkflowIntegration()
+
 	return nil
 }
 

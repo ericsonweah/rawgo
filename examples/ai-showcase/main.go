@@ -139,6 +139,34 @@ func NewShowcaseHandler(customProviders ...ai.Provider) (http.Handler, *ai.Clien
 		}, nil
 	})
 
+	// Standalone stateful AgentGraph with checkpointed memory and human-in-the-loop approval gate
+	agentRunner := ai.NewAgentRunner(client, ai.NewMemoryCheckpointStore())
+	agentGraph := ai.NewAgentGraph("showcase-ops-graph").
+		SetDescription("Standalone multi-step ops remediation graph").
+		SetDefaults(defaultProv, ai.DefaultGeminiModel, "Inspect subsystem health and remediate.").
+		SetTools(tools)
+	agentGraph.AddNode(ai.AgentNode{
+		ID:             "diagnose",
+		Kind:           ai.NodeKindLLM,
+		StoreOutputKey: "diagnosis",
+	})
+	agentGraph.AddNode(ai.AgentNode{
+		ID:             "approval_gate",
+		Kind:           ai.NodeKindApprovalGate,
+		ApprovalReason: "Approve production subsystem remediation",
+	})
+	agentGraph.AddNode(ai.AgentNode{
+		ID:   "finalize",
+		Kind: ai.NodeKindCustom,
+		Handler: func(ctx context.Context, state *ai.AgentRunState, emit func(ai.AgentTraceEvent)) (string, error) {
+			state.FinalOutput = fmt.Sprintf("Remediation finalized after approval (diagnosis: %v)", state.Memory["diagnosis"])
+			return ai.AgentEndNode, nil
+		},
+	})
+	agentGraph.AddEdge("diagnose", "approval_gate")
+	agentGraph.AddEdge("approval_gate", "finalize")
+	agentRunner.RegisterGraph(agentGraph)
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +259,39 @@ func NewShowcaseHandler(customProviders ...ai.Provider) (http.Handler, *ai.Clien
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(resp)
+	})
+
+	mux.HandleFunc("POST /api/ai/agent/graph", func(w http.ResponseWriter, r *http.Request) {
+		var req ai.AgentRunRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.GraphID == "" {
+			req.GraphID = "showcase-ops-graph"
+		}
+		st, err := agentRunner.Run(r.Context(), req)
+		if err != nil && st == nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(st)
+	})
+
+	mux.HandleFunc("POST /api/ai/agent/approve", func(w http.ResponseWriter, r *http.Request) {
+		var dec ai.ApprovalDecision
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&dec); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		st, err := agentRunner.SubmitApproval(r.Context(), dec, nil)
+		if err != nil && st == nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(st)
 	})
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {

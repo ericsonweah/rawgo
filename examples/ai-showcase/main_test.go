@@ -62,6 +62,39 @@ func TestStandaloneAIShowcase_EndToEnd(t *testing.T) {
 		t.Fatalf("POST /api/ai/stream status=%d body=%s", sRec.Code, sRec.Body.String())
 	}
 
+	// 5. Stateful AgentGraph with checkpointed memory and human-in-the-loop approval (/api/ai/agent/graph + /api/ai/agent/approve)
+	gRec := httptest.NewRecorder()
+	h.ServeHTTP(gRec, httptest.NewRequest(http.MethodPost, "/api/ai/agent/graph", bytes.NewBufferString(`{"run_id":"run_showcase_1","prompt":"Diagnose auth subsystem"}`)))
+	if gRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/ai/agent/graph status=%d body=%s", gRec.Code, gRec.Body.String())
+	}
+	var pausedState ai.AgentRunState
+	if err := json.Unmarshal(gRec.Body.Bytes(), &pausedState); err != nil {
+		t.Fatalf("decode pausedState: %v", err)
+	}
+	if pausedState.Status != ai.AgentStatusWaitingApproval || len(pausedState.PendingApprovals) != 1 {
+		t.Fatalf("expected waiting_approval, got %+v", pausedState)
+	}
+
+	appRec := httptest.NewRecorder()
+	approveBody, _ := json.Marshal(ai.ApprovalDecision{
+		RunID:      "run_showcase_1",
+		ApprovalID: pausedState.PendingApprovals[0].ApprovalID,
+		Approved:   true,
+		Reviewer:   "ops-lead",
+	})
+	h.ServeHTTP(appRec, httptest.NewRequest(http.MethodPost, "/api/ai/agent/approve", bytes.NewReader(approveBody)))
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/ai/agent/approve status=%d body=%s", appRec.Code, appRec.Body.String())
+	}
+	var doneState ai.AgentRunState
+	if err := json.Unmarshal(appRec.Body.Bytes(), &doneState); err != nil {
+		t.Fatalf("decode doneState: %v", err)
+	}
+	if doneState.Status != ai.AgentStatusCompleted || !strings.Contains(doneState.FinalOutput, "Remediation finalized") {
+		t.Fatalf("unexpected doneState: %+v", doneState)
+	}
+
 	if client.Budget().Snapshot().RequestsUsed < 4 {
 		t.Fatalf("expected >= 4 metered requests, got %d", client.Budget().Snapshot().RequestsUsed)
 	}

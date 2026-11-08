@@ -263,6 +263,7 @@ type App struct {
 	EditorRegistry          *editor.ExtensionRegistry
 	AI                      *ai.Client
 	AIBudget                *ai.BudgetTracker
+	Agents                  *AgentWorkflowEngine
 	Search                  *search.Engine
 	I18n                    *i18n.Catalog
 	Features                *feature.Engine
@@ -1456,6 +1457,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureAIIntegration(opts.AIConfig); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := app.configureUnifiedIntegration(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1540,10 +1545,6 @@ func New(opts Options) (*App, error) {
 	app.configureColorsIntegration()
 	app.configureHighlightIntegration()
 	if err := app.configureEditorIntegration(opts.EditorConfig); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if err := app.configureAIIntegration(opts.AIConfig); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

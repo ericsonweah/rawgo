@@ -468,3 +468,232 @@ func TestOpenAIAndAnthropicProviders_GenerateAndStream(t *testing.T) {
 	}
 }
 
+func TestAgentGraphMultiStepCheckpointsApprovalGatesAndTraceStream(t *testing.T) {
+	ctx := context.Background()
+
+	type LookupInput struct {
+		CustomerID string `json:"customer_id" ai:"description=Customer identifier,required"`
+	}
+	type LookupOutput struct {
+		CustomerID string  `json:"customer_id"`
+		Tier       string  `json:"tier"`
+		Balance    float64 `json:"balance"`
+	}
+	type RefundInput struct {
+		CustomerID string  `json:"customer_id" ai:"required"`
+		Amount     float64 `json:"amount" ai:"required"`
+		Reason     string  `json:"reason" ai:"required"`
+	}
+	type RefundOutput struct {
+		RefundID string  `json:"refund_id"`
+		Amount   float64 `json:"amount"`
+		Status   string  `json:"status"`
+	}
+
+	var refundExecuted atomic.Int32
+	var lastRefundAmount atomic.Int64
+
+	tools := ai.NewToolRegistry()
+	if err := ai.RegisterTool(tools, "lookup_customer", "Lookup customer tier and balance", func(ctx context.Context, in LookupInput) (LookupOutput, error) {
+		return LookupOutput{
+			CustomerID: in.CustomerID,
+			Tier:       "enterprise",
+			Balance:    1250.00,
+		}, nil
+	}); err != nil {
+		t.Fatalf("RegisterTool lookup_customer: %v", err)
+	}
+
+	if err := ai.RegisterApprovedTool(tools, "issue_refund", "Issue a customer refund", ai.ToolApprovalPolicy{
+		RequireApproval: true,
+		Reason:          "Refunds above $100 require human supervisor approval",
+		RejectBehavior:  "continue",
+	}, func(ctx context.Context, in RefundInput) (RefundOutput, error) {
+		refundExecuted.Add(1)
+		lastRefundAmount.Store(int64(in.Amount))
+		return RefundOutput{
+			RefundID: "ref_9001",
+			Amount:   in.Amount,
+			Status:   "processed",
+		}, nil
+	}); err != nil {
+		t.Fatalf("RegisterApprovedTool issue_refund: %v", err)
+	}
+
+	prov := ai.NewDeterministicProvider("agent-mock")
+	prov.Responder = func(ctx context.Context, req *ai.Request) (*ai.Response, error) {
+		steps := req.EffectiveSteps()
+		hasLookup := false
+		hasRefund := false
+		for _, s := range steps {
+			if s.Type == ai.StepFunctionResult && s.FunctionResult != nil {
+				switch s.FunctionResult.Name {
+				case "lookup_customer":
+					hasLookup = true
+				case "issue_refund":
+					hasRefund = true
+				}
+			}
+		}
+		if !hasLookup {
+			return &ai.Response{
+				ID:                "turn_1",
+				Provider:          "agent-mock",
+				Model:             ai.DefaultGeminiModel,
+				Thoughts:          []string{"First I should inspect customer cust_42's account tier."},
+				ThoughtSignatures: []string{"sig_turn_1"},
+				ToolCalls: []ai.ToolCall{{
+					ID:        "call_lookup_1",
+					Name:      "lookup_customer",
+					Arguments: json.RawMessage(`{"customer_id":"cust_42"}`),
+				}},
+				Usage: ai.Usage{InputTokens: 20, OutputTokens: 15, ThoughtTokens: 10, TotalTokens: 45},
+			}, nil
+		}
+		if !hasRefund {
+			return &ai.Response{
+				ID:                "turn_2",
+				Provider:          "agent-mock",
+				Model:             ai.DefaultGeminiModel,
+				Thoughts:          []string{"Customer cust_42 is enterprise with $1250 balance; requesting $250 refund."},
+				ThoughtSignatures: []string{"sig_turn_2"},
+				ToolCalls: []ai.ToolCall{{
+					ID:        "call_refund_1",
+					Name:      "issue_refund",
+					Arguments: json.RawMessage(`{"customer_id":"cust_42","amount":250,"reason":"service SLA credit"}`),
+				}},
+				Usage: ai.Usage{InputTokens: 35, OutputTokens: 20, ThoughtTokens: 12, TotalTokens: 67},
+			}, nil
+		}
+		return &ai.Response{
+			ID:                "turn_3",
+			Provider:          "agent-mock",
+			Model:             ai.DefaultGeminiModel,
+			Thoughts:          []string{"Refund has been processed; summarizing resolution."},
+			ThoughtSignatures: []string{"sig_turn_3"},
+			Text:              "Refund ref_9001 for $200 has been approved and processed for cust_42.",
+			Usage:             ai.Usage{InputTokens: 50, OutputTokens: 25, ThoughtTokens: 8, TotalTokens: 83},
+		}, nil
+	}
+
+	client, err := ai.NewClient(ai.ClientConfig{
+		DefaultProvider: "agent-mock",
+		Providers:       []ai.Provider{prov},
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	graph := ai.NewAgentGraph("support-refund-workflow").
+		SetDescription("Autonomous support agent with human-in-the-loop refund approval").
+		SetDefaults("agent-mock", ai.DefaultGeminiModel, "You are an autonomous billing specialist.").
+		SetTools(tools)
+
+	graph.AddNode(ai.AgentNode{
+		ID:   "intake",
+		Kind: ai.NodeKindCustom,
+		Handler: func(ctx context.Context, state *ai.AgentRunState, emit func(ai.AgentTraceEvent)) (string, error) {
+			state.Memory["intake_verified"] = true
+			state.Memory["ticket_priority"] = "high"
+			return "triage_and_execute", nil
+		},
+	})
+	graph.AddNode(ai.AgentNode{
+		ID:             "triage_and_execute",
+		Kind:           ai.NodeKindLLM,
+		StoreOutputKey: "triage_summary",
+	})
+	graph.AddNode(ai.AgentNode{
+		ID:   "finalize_audit",
+		Kind: ai.NodeKindCustom,
+		Handler: func(ctx context.Context, state *ai.AgentRunState, emit func(ai.AgentTraceEvent)) (string, error) {
+			state.Memory["audit_logged"] = true
+			return ai.AgentEndNode, nil
+		},
+	})
+	graph.AddEdge("intake", "triage_and_execute")
+	graph.AddConditionalEdge("triage_and_execute", func(ctx context.Context, state *ai.AgentRunState) string {
+		if state.Memory["intake_verified"] == true {
+			return "finalize_audit"
+		}
+		return ai.AgentEndNode
+	})
+
+	cpStore := ai.NewMemoryCheckpointStore()
+	runner := ai.NewAgentRunner(client, cpStore)
+	runner.RegisterGraph(graph)
+
+	var streamedThoughts int
+	var streamedToolCalls int
+	var streamedApprovals int
+	unsub := runner.Subscribe("", func(ev ai.AgentTraceEvent) {
+		switch ev.Type {
+		case ai.TraceThoughtDelta:
+			streamedThoughts++
+		case ai.TraceToolCall:
+			streamedToolCalls++
+		case ai.TraceApprovalRequired:
+			streamedApprovals++
+		}
+	})
+	defer unsub()
+
+	// 1. Run until human-in-the-loop approval gate pauses execution on issue_refund
+	pausedState, err := runner.Run(ctx, ai.AgentRunRequest{
+		RunID:         "run_refund_42",
+		GraphID:       "support-refund-workflow",
+		TenantID:      "tenant-acme",
+		Prompt:        "Customer cust_42 requested a $250 SLA credit refund.",
+		InitialMemory: map[string]any{"channel": "vip-support"},
+	})
+	if err != nil {
+		t.Fatalf("runner.Run expected pause at approval gate, got err: %v", err)
+	}
+	if pausedState.Status != ai.AgentStatusWaitingApproval {
+		t.Fatalf("pausedState.Status = %q, want %q", pausedState.Status, ai.AgentStatusWaitingApproval)
+	}
+	if refundExecuted.Load() != 0 {
+		t.Fatalf("issue_refund must NOT execute before human approval, got %d", refundExecuted.Load())
+	}
+	if len(pausedState.PendingApprovals) != 1 {
+		t.Fatalf("expected 1 PendingApproval, got %+v", pausedState.PendingApprovals)
+	}
+	approval := pausedState.PendingApprovals[0]
+	if approval.ToolCall == nil || approval.ToolCall.Name != "issue_refund" {
+		t.Fatalf("unexpected PendingApproval ToolCall: %+v", approval)
+	}
+
+	// 2. Verify human operator can approve with modified arguments ($200 instead of $250) and resume to completion
+	finalState, err := runner.SubmitApproval(ctx, ai.ApprovalDecision{
+		RunID:             "run_refund_42",
+		ApprovalID:        approval.ApprovalID,
+		Approved:          true,
+		Reviewer:          "alice@acme.example",
+		Comment:           "Approved with adjusted $200 SLA cap",
+		ModifiedArguments: json.RawMessage(`{"customer_id":"cust_42","amount":200,"reason":"service SLA credit (adjusted)"}`),
+	}, nil)
+	if err != nil {
+		t.Fatalf("runner.SubmitApproval: %v", err)
+	}
+	if finalState.Status != ai.AgentStatusCompleted {
+		t.Fatalf("finalState.Status = %q, want %q", finalState.Status, ai.AgentStatusCompleted)
+	}
+	if refundExecuted.Load() != 1 || lastRefundAmount.Load() != 200 {
+		t.Fatalf("expected 1 refund execution with modified amount=200, got count=%d amount=%d", refundExecuted.Load(), lastRefundAmount.Load())
+	}
+	if finalState.Memory["audit_logged"] != true || finalState.Memory["triage_summary"] == "" {
+		t.Fatalf("expected memory to contain audit_logged=true and triage_summary, got %+v", finalState.Memory)
+	}
+	if streamedThoughts < 3 || streamedToolCalls < 2 || streamedApprovals != 1 {
+		t.Fatalf("expected live trace events (thoughts>=3, tools>=2, approvals=1), got thoughts=%d tools=%d approvals=%d",
+			streamedThoughts, streamedToolCalls, streamedApprovals)
+	}
+
+	// 3. Verify durable checkpoint history
+	checkpoints, err := cpStore.ListCheckpoints(ctx, "run_refund_42")
+	if err != nil || len(checkpoints) < 5 {
+		t.Fatalf("expected >=5 durable checkpoints, got len=%d err=%v", len(checkpoints), err)
+	}
+}
+
+

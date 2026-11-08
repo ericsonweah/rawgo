@@ -693,6 +693,14 @@ func NewLiveHub(opts LiveOptions) (*LiveHub, error) {
 	hub.factories["crdt"] = crdtFactory
 	hub.factories["live-crdt"] = crdtFactory
 	hub.factories["__rawgo_declarative_crdt__"] = crdtFactory
+
+	agentFactory := func() LiveComponent {
+		return &DeclarativeAgentComponent{hub: hub}
+	}
+	hub.factories["ai-agent"] = agentFactory
+	hub.factories["live-agent"] = agentFactory
+	hub.factories["agent"] = agentFactory
+	hub.factories["__rawgo_declarative_agent__"] = agentFactory
 	return hub, nil
 }
 
@@ -1134,6 +1142,13 @@ func (s *liveSession) handleEnvelope(ctx context.Context, env LiveEnvelope) {
 		"presence_cursor", "presence.cursor",
 		"crdt_mutate", "crdt.mutate":
 		s.handlePresenceEnvelope(ctx, env)
+
+	case "agent_subscribe", "agent.subscribe", "ai.agent.subscribe",
+		"agent_start", "agent.start", "ai.agent.run",
+		"agent_approve", "agent.approve", "ai.agent.approve",
+		"agent_reject", "agent.reject", "ai.agent.reject",
+		"agent_state", "agent.state", "ai.agent.state":
+		s.handleAgentEnvelope(ctx, env)
 
 	default:
 		if env.AckID != "" {
