@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,6 +111,8 @@ type fieldMeta struct {
 	CipherAlg         string
 	BlindIndexColumn  string
 	IsRLS             bool
+	IsGeo             bool
+	GeohashColumn     string
 }
 
 type modelMeta struct {
@@ -119,11 +122,13 @@ type modelMeta struct {
 	SoftDeleteField     *fieldMeta
 	VersionField        *fieldMeta
 	RLSField            *fieldMeta
+	GeoField            *fieldMeta
 	OutboxEnabled       bool
 	OutboxTopic         string
 	Fields              []*fieldMeta
 	ByColumn            map[string]*fieldMeta
 	BlindIndexForColumn map[string]string
+	GeohashForColumn    map[string]string
 	Relations           map[string]*fieldMeta
 	CountFields         map[string]*fieldMeta
 	Touches             []string
@@ -169,6 +174,7 @@ func inspectModelType(t reflect.Type) (*modelMeta, error) {
 		TableName:           tableName,
 		ByColumn:            make(map[string]*fieldMeta),
 		BlindIndexForColumn: make(map[string]string),
+		GeohashForColumn:    make(map[string]string),
 		Relations:           make(map[string]*fieldMeta),
 		CountFields:         make(map[string]*fieldMeta),
 	}
@@ -305,6 +311,18 @@ func parseStructFields(t reflect.Type, prefixIndex []int, meta *modelMeta) {
 		if fm.IsRLS && meta.RLSField == nil {
 			meta.RLSField = fm
 		}
+		if fm.IsGeo {
+			if fm.GeohashColumn == "_geohash" || fm.GeohashColumn == "" {
+				fm.GeohashColumn = fm.Column + "_geohash"
+			}
+			meta.GeohashForColumn[fm.Column] = fm.GeohashColumn
+			meta.GeohashForColumn[strings.ToLower(fm.Column)] = fm.GeohashColumn
+			meta.GeohashForColumn[fm.StructFieldName] = fm.GeohashColumn
+			meta.GeohashForColumn[strings.ToLower(fm.StructFieldName)] = fm.GeohashColumn
+			if meta.GeoField == nil {
+				meta.GeoField = fm
+			}
+		}
 	}
 }
 
@@ -313,7 +331,8 @@ func isDBFlagKeyword(s string) bool {
 	case "primary", "pk", "required", "notnull", "not_null", "unique", "index", "auto_now_add", "auto_now", "soft_delete",
 		"has_one", "has_many", "belongs_to", "many_to_many", "belongs_to_many",
 		"morph_one", "morph_many", "morph_to", "morph_to_many", "morphed_by_many", "has_many_through", "has_one_through",
-		"hidden", "version", "encrypted", "blind_index", "bidx", "rls", "tenant", "row_level_security", "outbox", "cdc":
+		"hidden", "version", "encrypted", "blind_index", "bidx", "rls", "tenant", "row_level_security", "outbox", "cdc",
+		"geo", "geospatial", "spatial", "geohash":
 		return true
 	default:
 		return false
@@ -338,6 +357,19 @@ func applyDBTagOption(fm *fieldMeta, opt string, meta *modelMeta) {
 		fm.IsRLS = true
 		fm.Required = true
 		fm.Indexed = true
+	case lower == "geo" || lower == "geospatial" || lower == "spatial" || lower == "geohash":
+		fm.IsGeo = true
+		fm.Indexed = true
+		if fm.GeohashColumn == "" {
+			fm.GeohashColumn = fm.Column + "_geohash"
+		}
+	case strings.HasPrefix(lower, "geohash="):
+		fm.IsGeo = true
+		fm.Indexed = true
+		fm.GeohashColumn = strings.TrimSpace(opt[len("geohash="):])
+		if fm.GeohashColumn == "" {
+			fm.GeohashColumn = fm.Column + "_geohash"
+		}
 	case lower == "outbox" || lower == "cdc":
 		if meta != nil {
 			meta.OutboxEnabled = true
@@ -669,7 +701,33 @@ func structToRecordWithDB(val reflect.Value, meta *modelMeta, db *DB) Record {
 			}
 			continue
 		}
+		if gp, ok := actual.Interface().(GeoPoint); ok {
+			if gp.IsZero() {
+				rec[fm.Column] = ""
+			} else {
+				rec[fm.Column] = gp.String()
+			}
+			continue
+		}
 		rec[fm.Column] = actual.Interface()
+	}
+	for _, fm := range meta.Fields {
+		if fm.GeohashColumn == "" {
+			continue
+		}
+		fv := val.FieldByIndex(fm.Index)
+		if fv.Kind() == reflect.Pointer && fv.IsNil() {
+			continue
+		}
+		actual := fv
+		for actual.Kind() == reflect.Pointer {
+			actual = actual.Elem()
+		}
+		if pt, ok := ParseGeoPoint(actual.Interface()); ok && !pt.IsZero() {
+			rec[fm.GeohashColumn] = EncodeStoreGeohash(pt.Lat, pt.Lon, 9)
+		} else if existing, hasExisting := rec[fm.GeohashColumn]; !hasExisting || strings.TrimSpace(fmt.Sprint(existing)) == "" {
+			rec[fm.GeohashColumn] = ""
+		}
 	}
 	for _, fm := range meta.Fields {
 		if fm.BlindIndexColumn == "" {
@@ -760,6 +818,12 @@ func assignReflectedValue(target reflect.Value, raw any) {
 					}
 				}
 			}
+		}
+		return
+	}
+	if target.Type() == reflect.TypeOf(GeoPoint{}) {
+		if pt, ok := ParseGeoPoint(raw); ok {
+			target.Set(reflect.ValueOf(pt))
 		}
 		return
 	}
@@ -862,6 +926,20 @@ func BuildTableSchema[T any]() (TableSchema, error) {
 			Unique: fm.Unique,
 		})
 	}
+	for _, fm := range meta.Fields {
+		if fm.GeohashColumn == "" {
+			continue
+		}
+		if idx, exists := seen[fm.GeohashColumn]; exists {
+			cols[idx].Index = true
+			continue
+		}
+		seen[fm.GeohashColumn] = len(cols)
+		cols = append(cols, ColumnDef{
+			Name:  fm.GeohashColumn,
+			Index: true,
+		})
+	}
 	return TableSchema{
 		Name:    meta.TableName,
 		Columns: cols,
@@ -921,6 +999,7 @@ type ModelQuery[T any] struct {
 	txPredicates        []func(*Tx, Record) bool
 	orderCol            string
 	orderDesc           bool
+	customRecordSorter  func(a, b Record) bool
 	limit               int
 	offset              int
 	withTrashed         bool
@@ -1509,6 +1588,11 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
+	if mq.customRecordSorter != nil && len(all) > 1 {
+		sort.SliceStable(all, func(i, j int) bool {
+			return mq.customRecordSorter(all[i], all[j])
+		})
+	}
 	if rlsCol != "" && len(all) > 0 {
 		for _, r := range all {
 			rowTenant := tenantID
@@ -1846,6 +1930,16 @@ func (mq *ModelQuery[T]) Update(ctx context.Context, id string, patch map[string
 					bidx := db.ComputeBlindIndexForTenant(rowTenant, mq.table, fm.BlindIndexColumn, plainStr)
 					cp[fm.BlindIndexColumn] = bidx
 					previewRec[fm.BlindIndexColumn] = bidx
+				}
+				if fm.GeohashColumn != "" {
+					if gp, ok := plainVal.(GeoPoint); ok {
+						v = gp.String()
+					}
+					if pt, ok := ParseGeoPoint(plainVal); ok && !pt.IsZero() {
+						gh := EncodeStoreGeohash(pt.Lat, pt.Lon, 9)
+						cp[fm.GeohashColumn] = gh
+						previewRec[fm.GeohashColumn] = gh
+					}
 				}
 			}
 		}

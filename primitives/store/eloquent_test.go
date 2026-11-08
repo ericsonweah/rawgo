@@ -2734,3 +2734,134 @@ func TestEloquentDeclarativeCDCOutboxAfterCommitAndRollbackSafety(t *testing.T) 
 	}
 }
 
+type geoStoreHub struct {
+	ID              string   `db:"id,primary" json:"id"`
+	TenantID        string   `db:"tenant_id,rls" json:"tenant_id"`
+	Name            string   `db:"name,required" json:"name"`
+	Location        GeoPoint `db:"location,geo,geohash=location_geohash" json:"location"`
+	LocationGeohash string   `db:"location_geohash,index" json:"location_geohash"`
+	Status          string   `db:"status,default=active" json:"status"`
+}
+
+func (geoStoreHub) TableName() string { return "geo_hubs" }
+
+func TestEloquentDeclarativeGeoSpatialQueriesRadiusPolygonAndOrderByDistance(t *testing.T) {
+	baseCtx := context.Background()
+	acmeCtx := WithTenant(baseCtx, "acme")
+	globexCtx := WithTenant(baseCtx, "globex")
+
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open db: %v", err)
+	}
+	defer db.Close()
+
+	if err := AutoMigrate[geoStoreHub](baseCtx, db); err != nil {
+		t.Fatalf("AutoMigrate[geoStoreHub]: %v", err)
+	}
+
+	hubs := []geoStoreHub{
+		{ID: "hub_sf_ferry", Name: "SF Ferry Building", Location: NewGeoPoint(37.7955, -122.3937)},
+		{ID: "hub_sf_soma", Name: "SF SoMa Depot", Location: NewGeoPoint(37.7785, -122.4056)},
+		{ID: "hub_sf_mission", Name: "SF Mission Hub", Location: NewGeoPoint(37.7599, -122.4148)},
+		{ID: "hub_oak_port", Name: "Oakland Port Hub", Location: NewGeoPoint(37.7952, -122.2791)},
+		{ID: "hub_sjc_airport", Name: "San Jose Airport Hub", Location: NewGeoPoint(37.3639, -121.9289)},
+	}
+	for i := range hubs {
+		if err := Model[geoStoreHub](db).Create(acmeCtx, &hubs[i]); err != nil {
+			t.Fatalf("Create %s: %v", hubs[i].ID, err)
+		}
+		if hubs[i].LocationGeohash == "" || !strings.HasPrefix(hubs[i].LocationGeohash, "9q") {
+			t.Fatalf("expected auto-populated Base-32 geohash starting with '9q' for %s, got %q", hubs[i].ID, hubs[i].LocationGeohash)
+		}
+	}
+
+	// Create a rival tenant hub right at SF Ferry Building to verify Multi-Tenant RLS isolation on spatial queries!
+	globexHub := geoStoreHub{
+		ID:       "hub_globex_sf",
+		Name:     "Globex SF Hub",
+		Location: NewGeoPoint(37.7955, -122.3937),
+	}
+	if err := Model[geoStoreHub](db).Create(globexCtx, &globexHub); err != nil {
+		t.Fatalf("Create globexHub: %v", err)
+	}
+
+	// 1. WhereWithinRadius (5km around SF Ferry Building) + OrderByDistance ascending
+	nearFerry, err := Model[geoStoreHub](db).
+		WhereWithinRadius("location", 37.7955, -122.3937, 5000).
+		OrderByDistance("location", 37.7955, -122.3937).
+		Get(acmeCtx)
+	if err != nil {
+		t.Fatalf("WhereWithinRadius + OrderByDistance: %v", err)
+	}
+	if len(nearFerry) != 3 {
+		t.Fatalf("expected 3 acme hubs within 5km of SF Ferry Building (Ferry, SoMa, Mission), got %d: %+v", len(nearFerry), nearFerry)
+	}
+	if nearFerry[0].ID != "hub_sf_ferry" || nearFerry[1].ID != "hub_sf_soma" || nearFerry[2].ID != "hub_sf_mission" {
+		t.Fatalf("expected distance-ordered [hub_sf_ferry, hub_sf_soma, hub_sf_mission], got [%s, %s, %s]",
+			nearFerry[0].ID, nearFerry[1].ID, nearFerry[2].ID)
+	}
+
+	// 2. WhereWithinVincentyRadius (15km around SF Ferry Building — includes Oakland across the bay, excludes San Jose)
+	bayAreaHubs, err := Model[geoStoreHub](db).
+		WhereWithinVincentyRadius("location", 37.7955, -122.3937, 15000).
+		OrderByDistance("location", 37.7955, -122.3937, true). // descending
+		Get(acmeCtx)
+	if err != nil {
+		t.Fatalf("WhereWithinVincentyRadius: %v", err)
+	}
+	if len(bayAreaHubs) != 4 || bayAreaHubs[0].ID != "hub_oak_port" || bayAreaHubs[3].ID != "hub_sf_ferry" {
+		t.Fatalf("expected 4 hubs ordered farthest-to-nearest [hub_oak_port ... hub_sf_ferry], got %+v", bayAreaHubs)
+	}
+
+	// 3. WhereInPolygon (San Francisco peninsula polygon — excludes Oakland & San Jose)
+	sfPolygon := [][2]float64{
+		{37.8150, -122.5200},
+		{37.8150, -122.3500},
+		{37.7000, -122.3500},
+		{37.7000, -122.5200},
+	}
+	inSF, err := Model[geoStoreHub](db).
+		WhereInPolygon("location", sfPolygon).
+		OrderByDistance("location", 37.7955, -122.3937).
+		Get(acmeCtx)
+	if err != nil {
+		t.Fatalf("WhereInPolygon: %v", err)
+	}
+	if len(inSF) != 3 {
+		t.Fatalf("expected 3 SF peninsula hubs inside polygon, got %d: %+v", len(inSF), inSF)
+	}
+
+	// 4. WhereGeohashPrefix ("9q8" covers all 3 San Francisco hubs; "9q8y" narrows to SoMa + Mission)
+	sfGeohashHubs, err := Model[geoStoreHub](db).
+		WhereGeohashPrefix("location", "9q8").
+		Get(acmeCtx)
+	if err != nil {
+		t.Fatalf("WhereGeohashPrefix(9q8): %v", err)
+	}
+	if len(sfGeohashHubs) != 3 {
+		t.Fatalf("expected 3 SF hubs with geohash prefix '9q8', got %d", len(sfGeohashHubs))
+	}
+	southSFGeohashHubs, err := Model[geoStoreHub](db).
+		WhereGeohashPrefix("location", "9q8y").
+		Get(acmeCtx)
+	if err != nil {
+		t.Fatalf("WhereGeohashPrefix(9q8y): %v", err)
+	}
+	if len(southSFGeohashHubs) != 2 {
+		t.Fatalf("expected 2 southern SF hubs (SoMa + Mission) with geohash prefix '9q8y', got %d", len(southSFGeohashHubs))
+	}
+
+	// 5. Verify Globex tenant only sees its own hub in the exact same radius query
+	globexNearFerry, err := Model[geoStoreHub](db).
+		WhereWithinRadius("location", 37.7955, -122.3937, 5000).
+		Get(globexCtx)
+	if err != nil {
+		t.Fatalf("WhereWithinRadius globexCtx: %v", err)
+	}
+	if len(globexNearFerry) != 1 || globexNearFerry[0].ID != "hub_globex_sf" {
+		t.Fatalf("expected only hub_globex_sf for globex tenant, got %+v", globexNearFerry)
+	}
+}
+
+

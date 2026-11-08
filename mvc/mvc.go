@@ -100,7 +100,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
 		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test", "ai", "search",
-		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry", "crypto", "analytics",
+		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry", "crypto", "analytics", "geo",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -331,6 +331,7 @@ type App struct {
 	ReconcileLedger         *reconcile.FileEffectLedger
 	ReconcileRouter         *ReconcileRouter
 	Sagas                   *SagaEngine
+	Geo                     *GeoEngine
 	Concurrency                *concurrency.Executor
 	ConcurrencyBudget          *concurrency.Budget
 	Resilience                 *resilience.Pipeline
@@ -1596,6 +1597,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureGeoIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1635,7 +1640,7 @@ func New(opts Options) (*App, error) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/")) &&
+			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/") || strings.HasPrefix(r.URL.Path, "/api/geo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geo/")) &&
 				(strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/json") ||
 					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/graphql")) {
 				next.ServeHTTP(w, r)
