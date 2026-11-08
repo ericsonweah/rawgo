@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"rawgo.local/primitives/event"
 	"rawgo.local/primitives/graphql"
 	rawhttp "rawgo.local/primitives/http"
+	"rawgo.local/primitives/queue"
 	"rawgo.local/primitives/store"
 	rawtcp "rawgo.local/primitives/tcp"
 	rawunified "rawgo.local/primitives/unified"
@@ -913,6 +915,173 @@ func (app *App) configureUnifiedIntegration() error {
 		return c.ReplyJSON(200, app.Cluster.Status())
 	})
 
+	// 3. Distributed Cron Singleton Locks (`OnOneServer()`) over TCP Envelope v1
+	srv.TCP().Route("CLUSTER.LOCK.ACQUIRE", func(c *rawunified.TCPContext) error {
+		var req ClusterLockRequest
+		if len(c.Envelope.Payload) > 0 {
+			if err := json.Unmarshal(c.Envelope.Payload, &req); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		resp, err := app.Cluster.HandleLockAcquire(req)
+		if err != nil {
+			return c.ReplyString(503, err.Error())
+		}
+		return c.ReplyJSON(200, resp)
+	})
+
+	srv.TCP().Route("CLUSTER.LOCK.RENEW", func(c *rawunified.TCPContext) error {
+		var req ClusterLockRequest
+		if len(c.Envelope.Payload) > 0 {
+			if err := json.Unmarshal(c.Envelope.Payload, &req); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		resp, err := app.Cluster.HandleLockRenew(req)
+		if err != nil {
+			return c.ReplyString(503, err.Error())
+		}
+		return c.ReplyJSON(200, resp)
+	})
+
+	srv.TCP().Route("CLUSTER.LOCK.RELEASE", func(c *rawunified.TCPContext) error {
+		var req ClusterLockRequest
+		if len(c.Envelope.Payload) > 0 {
+			if err := json.Unmarshal(c.Envelope.Payload, &req); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		if err := app.Cluster.HandleLockRelease(req); err != nil {
+			return c.ReplyString(503, err.Error())
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"released": true,
+		})
+	})
+
+	// 4. Cluster-Wide Work Stealing & Job Dispatch over TCP Envelope v1
+	srv.TCP().Route("CLUSTER.QUEUE.STEAL", func(c *rawunified.TCPContext) error {
+		var req struct {
+			NodeID string   `json:"node_id"`
+			Max    int      `json:"max"`
+			Queues []string `json:"queues"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			if err := json.Unmarshal(c.Envelope.Payload, &req); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		if app.Cluster.IsPeerIsolated(req.NodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
+		}
+		stolen, err := app.Queue.StealPending(c.Context(), req.Max, req.Queues...)
+		if err != nil {
+			return c.ReplyString(500, err.Error())
+		}
+		if len(stolen) > 0 {
+			app.Cluster.jobsStolenOut.Add(uint64(len(stolen)))
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"node_id": app.Cluster.NodeID(),
+			"stolen":  len(stolen),
+			"jobs":    stolen,
+		})
+	})
+
+	srv.TCP().Route("CLUSTER.QUEUE.DISPATCH", func(c *rawunified.TCPContext) error {
+		var req struct {
+			NodeID string      `json:"node_id"`
+			Jobs   []queue.Job `json:"jobs"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			if err := json.Unmarshal(c.Envelope.Payload, &req); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		if app.Cluster.IsPeerIsolated(req.NodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
+		}
+		accepted, err := app.Queue.AcceptStolenJobs(c.Context(), req.Jobs...)
+		if err != nil {
+			return c.ReplyString(500, err.Error())
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"node_id":  app.Cluster.NodeID(),
+			"accepted": len(accepted),
+			"jobs":     accepted,
+		})
+	})
+
+	srv.TCP().Route("CLUSTER.QUEUE.STATUS", func(c *rawunified.TCPContext) error {
+		return c.ReplyJSON(200, map[string]any{
+			"node_id": app.Cluster.NodeID(),
+			"stats":   app.Queue.Stats(),
+		})
+	})
+
+	// 5. Cluster-Wide Dead-Letter Queue (DLQ) Inspection & Replay over TCP Envelope v1
+	srv.TCP().Route("CLUSTER.DLQ.LIST", func(c *rawunified.TCPContext) error {
+		dlq := app.Queue.DeadLetters()
+		return c.ReplyJSON(200, map[string]any{
+			"node_id": app.Cluster.NodeID(),
+			"addr":    app.Cluster.LocalAddr(),
+			"count":   len(dlq),
+			"jobs":    dlq,
+		})
+	})
+
+	srv.TCP().Route("CLUSTER.DLQ.REPLAY", func(c *rawunified.TCPContext) error {
+		var req struct {
+			NodeID        string `json:"node_id"`
+			JobID         string `json:"job_id"`
+			StealToCaller bool   `json:"steal_to_caller"`
+		}
+		if len(c.Envelope.Payload) > 0 {
+			if err := json.Unmarshal(c.Envelope.Payload, &req); err != nil {
+				return c.ReplyString(400, err.Error())
+			}
+		}
+		if app.Cluster.IsPeerIsolated(req.NodeID) {
+			return c.ReplyString(503, "cluster: peer isolated by partition")
+		}
+		if req.StealToCaller {
+			var jobIDs []string
+			if clean := strings.TrimSpace(req.JobID); clean != "" && clean != "*" {
+				jobIDs = []string{clean}
+			}
+			extracted, err := app.Queue.ExtractDeadLetters(c.Context(), 0, jobIDs...)
+			if err != nil {
+				return c.ReplyString(500, err.Error())
+			}
+			return c.ReplyJSON(200, map[string]any{
+				"node_id":   app.Cluster.NodeID(),
+				"replayed":  len(extracted),
+				"extracted": extracted,
+			})
+		}
+
+		replayed := 0
+		jobID := strings.TrimSpace(req.JobID)
+		if jobID == "" || jobID == "*" {
+			n, err := app.Queue.ReplayAllDeadLetters(c.Context())
+			if err != nil {
+				return c.ReplyString(500, err.Error())
+			}
+			replayed = n
+		} else {
+			if _, err := app.Queue.ReplayDeadLetter(c.Context(), jobID); err == nil {
+				replayed = 1
+			}
+		}
+		if replayed > 0 {
+			app.Cluster.dlqJobsReplayed.Add(uint64(replayed))
+		}
+		return c.ReplyJSON(200, map[string]any{
+			"node_id":  app.Cluster.NodeID(),
+			"replayed": replayed,
+		})
+	})
+
 	srv.WS().On("cluster.status", func(c *rawunified.WSContext) error {
 		return c.Reply(200, app.Cluster.Status())
 	})
@@ -923,6 +1092,52 @@ func (app *App) configureUnifiedIntegration() error {
 			"won":    won,
 			"error":  errString(err),
 			"status": app.Cluster.Status(),
+		})
+	})
+
+	srv.WS().On("cluster.queue.steal", func(c *rawunified.WSContext) error {
+		var req struct {
+			PeerAddr   string   `json:"peer_addr"`
+			MaxPerPeer int      `json:"max_per_peer"`
+			Queues     []string `json:"queues"`
+		}
+		_ = c.Bind(&req)
+		if req.MaxPerPeer <= 0 {
+			req.MaxPerPeer = 10
+		}
+		var stolen []queue.Job
+		var err error
+		if strings.TrimSpace(req.PeerAddr) != "" {
+			stolen, err = app.Cluster.StealWorkFromPeerTCP(c.Context(), req.PeerAddr, req.MaxPerPeer, req.Queues...)
+		} else {
+			stolen, err = app.Cluster.StealWorkFromPeers(c.Context(), req.MaxPerPeer, req.Queues...)
+		}
+		return c.Reply(200, map[string]any{
+			"stolen": len(stolen),
+			"jobs":   stolen,
+			"error":  errString(err),
+		})
+	})
+
+	srv.WS().On("cluster.dlq.list", func(c *rawunified.WSContext) error {
+		entries, err := app.Cluster.ClusterDeadLetters(c.Context())
+		return c.Reply(200, map[string]any{
+			"count":   len(entries),
+			"entries": entries,
+			"error":   errString(err),
+		})
+	})
+
+	srv.WS().On("cluster.dlq.replay", func(c *rawunified.WSContext) error {
+		var req struct {
+			JobID        string `json:"job_id"`
+			StealToLocal bool   `json:"steal_to_local"`
+		}
+		_ = c.Bind(&req)
+		replayed, err := app.Cluster.ReplayClusterDeadLetters(c.Context(), req.JobID, req.StealToLocal)
+		return c.Reply(200, map[string]any{
+			"replayed": replayed,
+			"error":    errString(err),
 		})
 	})
 

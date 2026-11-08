@@ -293,6 +293,12 @@ type Definition struct {
 	RecoverInterrupted bool `json:"recover_interrupted,omitempty"`
 	// Paused starts the schedule in a paused state when true.
 	Paused bool `json:"paused,omitempty"`
+	// OnOneServer ensures that when running across a multi-node cluster with a
+	// configured LeaseCoordinator / ClusterLeaseCoordinator, each scheduled occurrence
+	// executes on at most one server across the cluster.
+	OnOneServer bool `json:"on_one_server,omitempty"`
+	// LeaseTTL overrides Options.LeaseTTL for this schedule's distributed singleton lock.
+	LeaseTTL time.Duration `json:"lease_ttl,omitempty"`
 	// Durable persists this schedule when durable storage is configured on the Scheduler.
 	// Defaults to true when durable storage is enabled unless EphemeralOnly is set.
 	EphemeralOnly bool `json:"ephemeral_only,omitempty"`
@@ -304,6 +310,15 @@ type Definition struct {
 	Handler HandlerFunc `json:"-"`
 	// Fn is a convenience simple callback (`func(ctx context.Context) error`) wrapped into Handler.
 	Fn func(ctx context.Context) error `json:"-"`
+}
+
+// WithOnOneServer returns a copy of Definition marked to execute on at most one server per occurrence across a cluster.
+func (d Definition) WithOnOneServer(ttl ...time.Duration) Definition {
+	d.OnOneServer = true
+	if len(ttl) > 0 && ttl[0] > 0 {
+		d.LeaseTTL = ttl[0]
+	}
+	return d
 }
 
 // Occurrence represents a single scheduled or manually triggered occurrence of a [Definition].
@@ -594,12 +609,23 @@ type ScheduledTask struct {
 	TimeZone      string
 	Jitter        time.Duration
 	SkipIfRunning bool
+	OnOneServer   bool
+	LeaseTTL      time.Duration
 	OverlapPolicy OverlapPolicy
 	MisfirePolicy MisfirePolicy
 	Timeout       time.Duration
 	Durable       bool
 	Args          map[string]string
 	Fn            func(ctx context.Context) error
+}
+
+// WithOnOneServer returns a copy of ScheduledTask configured to execute on at most one server across a cluster per occurrence.
+func (t ScheduledTask) WithOnOneServer(ttl ...time.Duration) ScheduledTask {
+	t.OnOneServer = true
+	if len(ttl) > 0 && ttl[0] > 0 {
+		t.LeaseTTL = ttl[0]
+	}
+	return t
 }
 
 // TaskStats provides a concise per-task summary snapshot.
@@ -611,6 +637,7 @@ type TaskStats struct {
 	Interval       string         `json:"interval"`
 	Cron           string         `json:"cron,omitempty"`
 	TimeZone       string         `json:"time_zone"`
+	OnOneServer    bool           `json:"on_one_server,omitempty"`
 	Runs           int64          `json:"runs"`
 	Failures       int64          `json:"failures"`
 	SkippedOverlap int64          `json:"skipped_overlap"`

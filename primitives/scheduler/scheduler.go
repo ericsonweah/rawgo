@@ -130,12 +130,13 @@ type Scheduler struct {
 	runCtx           context.Context
 	runCancel        context.CancelFunc
 	wg               sync.WaitGroup
-	schedulesByID    map[string]*scheduleState
-	schedulesByName  map[string]*scheduleState
-	handlers         map[string]HandlerFunc
-	dispatcher       Dispatcher
-	leaseCoord       LeaseCoordinator
-	observer         atomic.Value // holds Observer
+	schedulesByID     map[string]*scheduleState
+	schedulesByName   map[string]*scheduleState
+	handlers          map[string]HandlerFunc
+	dispatcher        Dispatcher
+	leaseCoord        LeaseCoordinator
+	clusterLeaseCoord LeaseCoordinator
+	observer          atomic.Value // holds Observer
 	store            *durableStore
 	recoveryReport   RecoveryReport
 	activeExecutions int
@@ -494,6 +495,33 @@ func (s *Scheduler) SetLeaseCoordinator(lc LeaseCoordinator) {
 	s.mu.Unlock()
 }
 
+// SetClusterLeaseCoordinator sets or updates the cluster [LeaseCoordinator] used by schedules
+// that opt into distributed singleton execution via [Definition.OnOneServer] or [Scheduler.OnOneServer].
+func (s *Scheduler) SetClusterLeaseCoordinator(lc LeaseCoordinator) {
+	s.mu.Lock()
+	s.clusterLeaseCoord = lc
+	s.mu.Unlock()
+}
+
+// OnOneServer marks an existing registered schedule identified by idOrName to execute on at most
+// one server per scheduled occurrence across the cluster.
+func (s *Scheduler) OnOneServer(idOrName string, ttl ...time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state == "stopping" || s.state == "stopped" {
+		return ErrSchedulerClosed
+	}
+	st := s.lookupLocked(idOrName)
+	if st == nil {
+		return fmt.Errorf("%w: %q", ErrScheduleNotFound, idOrName)
+	}
+	st.def.OnOneServer = true
+	if len(ttl) > 0 && ttl[0] > 0 {
+		st.def.LeaseTTL = ttl[0]
+	}
+	return s.persistScheduleUpsertLocked(st, s.clock.Now().UTC())
+}
+
 // SetObserver registers or replaces the telemetry [Observer] callback.
 func (s *Scheduler) SetObserver(obs Observer) {
 	if obs == nil {
@@ -640,6 +668,8 @@ func (s *Scheduler) RegisterTask(task ScheduledTask) error {
 		CronExpr:      cronExpr,
 		TimeZone:      task.TimeZone,
 		Jitter:        task.Jitter,
+		OnOneServer:   task.OnOneServer,
+		LeaseTTL:      task.LeaseTTL,
 		OverlapPolicy: overlap,
 		MisfirePolicy: task.MisfirePolicy,
 		Timeout:       task.Timeout,
@@ -1187,6 +1217,7 @@ func (s *Scheduler) Stats() []TaskStats {
 			Interval:       intervalStr,
 			Cron:           info.Definition.CronExpr,
 			TimeZone:       info.Definition.TimeZone,
+			OnOneServer:    info.Definition.OnOneServer,
 			Runs:           info.CompletedCount + info.DispatchedCount + info.FailedCount + info.PanickedCount,
 			Failures:       info.FailedCount + info.PanickedCount + info.TimedOutCount,
 			SkippedOverlap: info.SkippedOverlapCount,
@@ -2042,7 +2073,13 @@ func (s *Scheduler) executeOccurrence(parentCtx context.Context, st *scheduleSta
 	handler := s.handlers[def.TaskName]
 	dispatcher := s.dispatcher
 	leaseCoord := s.leaseCoord
+	if leaseCoord == nil && def.OnOneServer {
+		leaseCoord = s.clusterLeaseCoord
+	}
 	leaseTTL := s.opts.LeaseTTL
+	if def.LeaseTTL > 0 {
+		leaseTTL = def.LeaseTTL
+	}
 	useDispatch := def.ExecutionMode == ExecutionModeDispatch || (def.ExecutionMode == ExecutionModeAuto && handler == nil && dispatcher != nil)
 	baseCtx := parentCtx
 	if s.runCtx != nil && parentCtx == context.Background() {

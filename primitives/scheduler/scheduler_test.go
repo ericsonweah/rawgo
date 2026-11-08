@@ -1166,3 +1166,120 @@ func TestCrashInterruptedExecutionRecoveryCapacityLimitsAndManualTriggers(t *tes
 		t.Fatalf("expected ErrUnsupportedStateVersion, got %v", err)
 	}
 }
+
+type slotAwareLeaseCoordinator struct {
+	mu      sync.Mutex
+	active  map[string]scheduler.LeaseToken
+	claimed map[string]bool
+	seq     uint64
+}
+
+func (c *slotAwareLeaseCoordinator) Acquire(_ context.Context, scheduleID, occurrenceID string, ttl time.Duration) (scheduler.LeaseToken, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.active == nil {
+		c.active = make(map[string]scheduler.LeaseToken)
+		c.claimed = make(map[string]bool)
+	}
+	slotKey := scheduleID + "::" + occurrenceID
+	if c.claimed[slotKey] {
+		return scheduler.LeaseToken{}, false, nil
+	}
+	if _, busy := c.active[scheduleID]; busy {
+		return scheduler.LeaseToken{}, false, nil
+	}
+	c.seq++
+	tok := scheduler.LeaseToken{
+		OwnerID:    "cluster",
+		ScheduleID: scheduleID,
+		FenceToken: c.seq,
+		ExpiresAt:  time.Now().UTC().Add(ttl),
+	}
+	c.active[scheduleID] = tok
+	c.claimed[slotKey] = true
+	return tok, true, nil
+}
+
+func (c *slotAwareLeaseCoordinator) Renew(_ context.Context, tok scheduler.LeaseToken, ttl time.Duration) (scheduler.LeaseToken, error) {
+	tok.ExpiresAt = time.Now().UTC().Add(ttl)
+	return tok, nil
+}
+
+func (c *slotAwareLeaseCoordinator) Release(_ context.Context, tok scheduler.LeaseToken) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.active, tok.ScheduleID)
+	return nil
+}
+
+func TestOnOneServerSingletonScheduleWithClusterLeaseCoordinator(t *testing.T) {
+	ctx := context.Background()
+	start := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+	sharedCoord := &slotAwareLeaseCoordinator{}
+
+	var singletonRuns atomic.Int32
+	var localNodeRuns atomic.Int32
+
+	nodes := make([]*scheduler.Scheduler, 3)
+	clocks := make([]*scheduler.ManualClock, 3)
+	for i := 0; i < 3; i++ {
+		clocks[i] = scheduler.NewManualClock(start)
+		s, err := scheduler.New(scheduler.Options{Clock: clocks[i]})
+		if err != nil {
+			t.Fatalf("New node %d: %v", i, err)
+		}
+		defer func(sc *scheduler.Scheduler) { _ = sc.Shutdown(ctx) }(s)
+		s.SetClusterLeaseCoordinator(sharedCoord)
+
+		// 1. Register singleton task (OnOneServer) on all 3 nodes
+		err = s.RegisterTask((scheduler.ScheduledTask{
+			ID:       "cluster.digest",
+			Name:     "Cluster Digest",
+			Interval: 1 * time.Minute,
+			Fn: func(ctx context.Context) error {
+				singletonRuns.Add(1)
+				return nil
+			},
+		}).WithOnOneServer(30 * time.Second))
+		if err != nil {
+			t.Fatalf("RegisterTask singleton on node %d: %v", i, err)
+		}
+
+		// 2. Register per-node local task (OnOneServer = false) on all 3 nodes
+		err = s.RegisterTask(scheduler.ScheduledTask{
+			ID:       "local.heartbeat",
+			Name:     "Local Heartbeat",
+			Interval: 1 * time.Minute,
+			Fn: func(ctx context.Context) error {
+				localNodeRuns.Add(1)
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("RegisterTask local on node %d: %v", i, err)
+		}
+		nodes[i] = s
+	}
+
+	// Tick all 3 nodes at +1m -> singleton runs ONCE across all 3 nodes, local task runs 3 times (once per node)!
+	for i := 0; i < 3; i++ {
+		nodes[i].Tick(ctx, clocks[i].Advance(1*time.Minute), false)
+	}
+	if singletonRuns.Load() != 1 {
+		t.Fatalf("singletonRuns after tick 1 = %d, want 1", singletonRuns.Load())
+	}
+	if localNodeRuns.Load() != 3 {
+		t.Fatalf("localNodeRuns after tick 1 = %d, want 3", localNodeRuns.Load())
+	}
+
+	// Tick all 3 nodes at +2m -> singleton runs ONCE more (total 2), local task runs 3 more times (total 6)!
+	for i := 0; i < 3; i++ {
+		nodes[i].Tick(ctx, clocks[i].Advance(1*time.Minute), false)
+	}
+	if singletonRuns.Load() != 2 {
+		t.Fatalf("singletonRuns after tick 2 = %d, want 2", singletonRuns.Load())
+	}
+	if localNodeRuns.Load() != 6 {
+		t.Fatalf("localNodeRuns after tick 2 = %d, want 6", localNodeRuns.Load())
+	}
+}

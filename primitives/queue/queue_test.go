@@ -444,6 +444,82 @@ func TestRawGoQueuePillar4DeadLetterQueueReplayCancelPurgeAndStats(t *testing.T)
 	}
 }
 
+func TestStealPendingAcceptStolenJobsAndDLQExtractionAndImportReplay(t *testing.T) {
+	ctx := context.Background()
+	qSource, err := queue.New(queue.Options{MaxPending: 100, DefaultMaxRetries: 1})
+	if err != nil {
+		t.Fatalf("New qSource: %v", err)
+	}
+	qPeer, err := queue.New(queue.Options{MaxPending: 100, DefaultMaxRetries: 1})
+	if err != nil {
+		t.Fatalf("New qPeer: %v", err)
+	}
+
+	var peerExecuted atomic.Int32
+	qPeer.Register("compute.chunk", func(ctx context.Context, job queue.Job) error {
+		peerExecuted.Add(1)
+		return nil
+	})
+
+	// Enqueue 5 jobs on qSource
+	_, err = qSource.EnqueueBatch(ctx, []queue.Job{
+		{ID: "job-1", Type: "compute.chunk", Payload: map[string]string{"part": "1"}},
+		{ID: "job-2", Type: "compute.chunk", Payload: map[string]string{"part": "2"}},
+		{ID: "job-3", Type: "compute.chunk", Payload: map[string]string{"part": "3"}},
+		{ID: "job-4", Type: "compute.chunk", Payload: map[string]string{"part": "4"}},
+		{ID: "job-5", Type: "compute.chunk", Payload: map[string]string{"part": "5"}},
+	}, queue.BatchEnqueueOptions{})
+	if err != nil {
+		t.Fatalf("EnqueueBatch: %v", err)
+	}
+
+	// qPeer steals 3 jobs from qSource
+	stolen, err := qSource.StealPending(ctx, 3)
+	if err != nil || len(stolen) != 3 {
+		t.Fatalf("StealPending = %d, err=%v, want 3", len(stolen), err)
+	}
+	if qSource.Stats().Pending != 2 {
+		t.Fatalf("qSource Pending after steal = %d, want 2", qSource.Stats().Pending)
+	}
+
+	accepted, err := qPeer.AcceptStolenJobs(ctx, stolen...)
+	if err != nil || len(accepted) != 3 {
+		t.Fatalf("AcceptStolenJobs = %d, err=%v, want 3", len(accepted), err)
+	}
+	for i := 0; i < 3; i++ {
+		_, _ = qPeer.ProcessNext(ctx)
+	}
+	if peerExecuted.Load() != 3 || qPeer.Stats().Completed != 3 {
+		t.Fatalf("qPeer executed=%d completed=%d, want 3", peerExecuted.Load(), qPeer.Stats().Completed)
+	}
+
+	// Remaining 2 jobs on qSource fail into DLQ (no handler registered on qSource)
+	_, _ = qSource.ProcessNext(ctx)
+	_, _ = qSource.ProcessNext(ctx)
+	if len(qSource.DeadLetters()) != 2 {
+		t.Fatalf("qSource DeadLetters = %d, want 2", len(qSource.DeadLetters()))
+	}
+
+	// Extract DLQ jobs from qSource and import+replay them on qPeer (which has the handler registered)
+	extracted, err := qSource.ExtractDeadLetters(ctx, 0)
+	if err != nil || len(extracted) != 2 {
+		t.Fatalf("ExtractDeadLetters = %d, err=%v, want 2", len(extracted), err)
+	}
+	if len(qSource.DeadLetters()) != 0 {
+		t.Fatalf("qSource DeadLetters after extract = %d, want 0", len(qSource.DeadLetters()))
+	}
+	for _, dj := range extracted {
+		if _, err := qPeer.ImportAndReplayDeadLetter(ctx, dj); err != nil {
+			t.Fatalf("ImportAndReplayDeadLetter(%s): %v", dj.ID, err)
+		}
+	}
+	_, _ = qPeer.ProcessNext(ctx)
+	_, _ = qPeer.ProcessNext(ctx)
+	if peerExecuted.Load() != 5 || qPeer.Stats().Completed != 5 {
+		t.Fatalf("after DLQ import+replay on qPeer: executed=%d completed=%d, want 5", peerExecuted.Load(), qPeer.Stats().Completed)
+	}
+}
+
 func BenchmarkQueueEnqueueAndProcessNext(b *testing.B) {
 	ctx := context.Background()
 	q, _ := queue.New(queue.Options{MaxPending: b.N + 1024})

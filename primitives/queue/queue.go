@@ -3541,6 +3541,412 @@ func (q *Queue) PurgeCompleted(ctx context.Context, olderThan time.Duration) (in
 	return purged, nil
 }
 
+// ReplayDeadLetter resets a Failed, Cancelled, or Expired job back to StatusPending for immediate re-execution.
+func (q *Queue) ReplayDeadLetter(ctx context.Context, jobID string) (Job, error) {
+	return q.RetryJob(ctx, jobID)
+}
+
+// ReplayAllDeadLetters replays all jobs currently in the Dead-Letter Queue (StatusFailed) back to StatusPending.
+func (q *Queue) ReplayAllDeadLetters(ctx context.Context) (int, error) {
+	return q.RetryAllFailed(ctx)
+}
+
+// PurgeDeadLetters removes permanently failed jobs (StatusFailed) older than olderThan (pass 0 to remove all failed jobs).
+func (q *Queue) PurgeDeadLetters(ctx context.Context, olderThan time.Duration) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	cutoff := time.Now().UTC().Add(-olderThan)
+	q.mu.Lock()
+	purged := 0
+	var purgedIDs []string
+	keptOrder := make([]string, 0, len(q.order))
+	for _, id := range q.order {
+		j := q.jobs[id]
+		if j == nil {
+			continue
+		}
+		if j.Status == StatusFailed && (olderThan <= 0 || !j.UpdatedAt.After(cutoff)) {
+			if j.IdempotencyKey != "" {
+				iKey := idempotencyScopeKey(j.TenantID, j.Queue, j.IdempotencyKey)
+				if q.idempotencyIndex[iKey] == id {
+					delete(q.idempotencyIndex, iKey)
+				}
+			}
+			if j.DedupKey != "" && q.dedupActive[j.DedupKey] == id {
+				delete(q.dedupActive, j.DedupKey)
+			}
+			delete(q.jobs, id)
+			delete(q.activeSet, id)
+			delete(q.pendingSet, id)
+			purgedIDs = append(purgedIDs, id)
+			purged++
+			continue
+		}
+		keptOrder = append(keptOrder, id)
+	}
+	q.order = keptOrder
+	var ticket persistTicket
+	if purged > 0 {
+		ticket, _ = q.preparePersistPurgeLocked(purgedIDs)
+	}
+	q.mu.Unlock()
+	if purged > 0 {
+		_ = q.commitPersistTicket(ticket)
+	}
+	return purged, nil
+}
+
+// ExtractDeadLetters atomically pops up to max failed jobs (or the specified jobIDs) from the Dead-Letter Queue
+// so they can be replayed on another node across a cluster mesh.
+func (q *Queue) ExtractDeadLetters(ctx context.Context, max int, jobIDs ...string) ([]Job, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var wanted map[string]bool
+	if len(jobIDs) > 0 {
+		wanted = make(map[string]bool, len(jobIDs))
+		for _, id := range jobIDs {
+			if clean := strings.TrimSpace(id); clean != "" {
+				wanted[clean] = true
+			}
+		}
+	}
+
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return nil, ErrQueueClosed
+	}
+	var extracted []Job
+	var extractedIDs []string
+	var extractedMap map[string]bool
+	for i := len(q.order) - 1; i >= 0; i-- {
+		if max > 0 && len(extracted) >= max {
+			break
+		}
+		id := q.order[i]
+		j := q.jobs[id]
+		if j == nil || j.Status != StatusFailed {
+			continue
+		}
+		if len(wanted) > 0 && !wanted[id] {
+			continue
+		}
+		if extractedMap == nil {
+			extractedMap = make(map[string]bool)
+		}
+		extractedMap[id] = true
+		extractedIDs = append(extractedIDs, id)
+		extracted = append(extracted, j.Clone())
+	}
+
+	if len(extracted) == 0 {
+		q.mu.Unlock()
+		return nil, nil
+	}
+
+	for _, id := range extractedIDs {
+		j := q.jobs[id]
+		if j != nil {
+			if j.IdempotencyKey != "" {
+				iKey := idempotencyScopeKey(j.TenantID, j.Queue, j.IdempotencyKey)
+				if q.idempotencyIndex[iKey] == id {
+					delete(q.idempotencyIndex, iKey)
+				}
+			}
+			if j.DedupKey != "" && q.dedupActive[j.DedupKey] == id {
+				delete(q.dedupActive, j.DedupKey)
+			}
+		}
+		delete(q.jobs, id)
+		delete(q.activeSet, id)
+		delete(q.pendingSet, id)
+	}
+	keptOrder := make([]string, 0, len(q.order)-len(extractedIDs))
+	for _, id := range q.order {
+		if !extractedMap[id] {
+			keptOrder = append(keptOrder, id)
+		}
+	}
+	q.order = keptOrder
+	ticket, prepErr := q.preparePersistPurgeLocked(extractedIDs)
+	q.mu.Unlock()
+	if prepErr != nil {
+		return nil, prepErr
+	}
+	if err := q.commitPersistTicket(ticket); err != nil {
+		return nil, err
+	}
+	return extracted, nil
+}
+
+// ImportAndReplayDeadLetter imports a failed job (e.g. extracted from a remote cluster peer's DLQ)
+// and enqueues it locally in StatusPending with ReplayCount incremented and AttemptHistory preserved.
+func (q *Queue) ImportAndReplayDeadLetter(ctx context.Context, job Job) (Job, error) {
+	if err := ctx.Err(); err != nil {
+		return Job{}, err
+	}
+	q.mu.Lock()
+	if existing, ok := q.jobs[job.ID]; ok && existing != nil && existing.Status == StatusFailed {
+		q.mu.Unlock()
+		return q.RetryJob(ctx, job.ID)
+	}
+	q.mu.Unlock()
+
+	now := time.Now().UTC()
+	cp := job.Clone()
+	if len(cp.AttemptHistory) == 0 && cp.Attempts > 0 {
+		cp.AttemptHistory = append(cp.AttemptHistory, JobAttemptRecord{
+			Attempt:     cp.Attempts,
+			ReplayCount: cp.ReplayCount,
+			LeaseEpoch:  cp.LeaseEpoch,
+			Outcome:     string(cp.Status),
+			Error:       cp.LastError,
+			StartedAt:   cp.CreatedAt,
+			FinishedAt:  cp.UpdatedAt,
+		})
+	}
+	if cp.ReplayedFromJobID == "" {
+		cp.ReplayedFromJobID = cp.ID
+	}
+	cp.ReplayCount++
+	cp.Status = StatusPending
+	cp.Attempts = 0
+	cp.LastError = ""
+	cp.RunAt = now
+	if !cp.ExpiresAt.IsZero() && !now.Before(cp.ExpiresAt) {
+		cp.ExpiresAt = time.Time{}
+	}
+	enq, err := q.AcceptStolenJobs(ctx, cp)
+	if err != nil {
+		return Job{}, err
+	}
+	if len(enq) == 0 {
+		return Job{}, ErrJobNotFound
+	}
+	return enq[0], nil
+}
+
+// StealPending atomically claims and removes up to max ready StatusPending jobs from the queue
+// (optionally filtered by named queues) so an idle peer node in a distributed cluster can execute them.
+// Jobs belonging to paused queues, in-flight local batches, or serialized resources with active local runs are skipped.
+func (q *Queue) StealPending(ctx context.Context, max int, queues ...string) ([]Job, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if max <= 0 {
+		return nil, nil
+	}
+	var allowed map[string]bool
+	if len(queues) > 0 {
+		allowed = make(map[string]bool, len(queues))
+		for _, qn := range queues {
+			if clean := strings.TrimSpace(qn); clean != "" {
+				allowed[clean] = true
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return nil, ErrQueueClosed
+	}
+
+	// Collect active running resource keys so we never steal a job that must serialize behind an in-flight local job.
+	busyResources := make(map[string]bool)
+	for _, aj := range q.activeSet {
+		if aj != nil && (aj.Status == StatusRunning || aj.Status == StatusCancelling || aj.Status == StatusUncertain) && aj.ResourceKey != "" {
+			busyResources[resourceScopeKey(aj.TenantID, aj.ResourceKey)] = true
+		}
+	}
+
+	var candidates []*Job
+	for _, j := range q.pendingSet {
+		if j == nil || j.Status != StatusPending {
+			continue
+		}
+		qName := j.Queue
+		if qName == "" {
+			qName = "default"
+		}
+		if q.paused[qName] {
+			continue
+		}
+		if len(allowed) > 0 && !allowed[qName] {
+			continue
+		}
+		if now.Before(j.RunAt) {
+			continue
+		}
+		if !j.ExpiresAt.IsZero() && !now.Before(j.ExpiresAt) {
+			continue
+		}
+		if j.BatchID != "" && q.batches[j.BatchID] != nil {
+			continue
+		}
+		if j.ResourceKey != "" && busyResources[resourceScopeKey(j.TenantID, j.ResourceKey)] {
+			continue
+		}
+		candidates = append(candidates, j)
+	}
+
+	if len(candidates) == 0 {
+		q.mu.Unlock()
+		return nil, nil
+	}
+
+	// Sort candidates so work-stealing pops from the tail of the ready queue (newest Seq / lowest priority first)
+	// or highest priority when priorities differ, avoiding head contention with local workers.
+	sort.Slice(candidates, func(i, k int) bool {
+		if candidates[i].Priority != candidates[k].Priority {
+			return candidates[i].Priority > candidates[k].Priority
+		}
+		return candidates[i].Seq > candidates[k].Seq
+	})
+
+	if len(candidates) > max {
+		candidates = candidates[:max]
+	}
+
+	stolen := make([]Job, 0, len(candidates))
+	stolenIDs := make([]string, 0, len(candidates))
+	stolenMap := make(map[string]bool, len(candidates))
+	for _, j := range candidates {
+		cp := j.Clone()
+		if cp.Metadata == nil {
+			cp.Metadata = make(map[string]string, 1)
+		}
+		cp.Metadata["stolen_at"] = now.Format(time.RFC3339Nano)
+		stolen = append(stolen, cp)
+		stolenIDs = append(stolenIDs, j.ID)
+		stolenMap[j.ID] = true
+
+		if j.IdempotencyKey != "" {
+			iKey := idempotencyScopeKey(j.TenantID, j.Queue, j.IdempotencyKey)
+			if q.idempotencyIndex[iKey] == j.ID {
+				delete(q.idempotencyIndex, iKey)
+			}
+		}
+		if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
+			delete(q.dedupActive, j.DedupKey)
+		}
+		delete(q.jobs, j.ID)
+		delete(q.pendingSet, j.ID)
+		delete(q.activeSet, j.ID)
+		q.notifyCapacityFreed()
+	}
+
+	keptOrder := make([]string, 0, len(q.order)-len(stolenIDs))
+	for _, id := range q.order {
+		if !stolenMap[id] {
+			keptOrder = append(keptOrder, id)
+		}
+	}
+	q.order = keptOrder
+
+	ticket, prepErr := q.preparePersistPurgeLocked(stolenIDs)
+	q.mu.Unlock()
+	if prepErr != nil {
+		return nil, prepErr
+	}
+	if err := q.commitPersistTicket(ticket); err != nil {
+		return nil, err
+	}
+
+	q.emitEvent(ctx, "queue.jobs.stolen", map[string]any{
+		"count":   len(stolen),
+		"job_ids": stolenIDs,
+	})
+	return stolen, nil
+}
+
+// AcceptStolenJobs enqueues one or more jobs stolen or forwarded from a remote cluster peer,
+// preserving their original Job IDs, AttemptHistory, ReplayCount, and metadata.
+func (q *Queue) AcceptStolenJobs(ctx context.Context, jobs ...Job) ([]Job, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	now := time.Now().UTC()
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return nil, ErrQueueClosed
+	}
+
+	accepted := make([]Job, 0, len(jobs))
+	mutated := make([]*Job, 0, len(jobs))
+	for _, incoming := range jobs {
+		job := incoming.Clone()
+		jobType := strings.TrimSpace(job.Type)
+		if jobType == "" {
+			continue
+		}
+		queueName := strings.TrimSpace(job.Queue)
+		if queueName == "" {
+			queueName = "default"
+		}
+		job.Type = jobType
+		job.Queue = queueName
+		if job.ID == "" {
+			job.ID = newJobID()
+		}
+		if existing, exists := q.jobs[job.ID]; exists && existing != nil && existing.Status != StatusFailed && existing.Status != StatusCancelled && existing.Status != StatusExpired {
+			accepted = append(accepted, existing.Clone())
+			continue
+		}
+		if len(q.pendingSet) >= q.maxPending {
+			break
+		}
+		job.Status = StatusPending
+		if job.MaxAttempts <= 0 {
+			job.MaxAttempts = q.defaultMaxRetries
+		}
+		if job.RunAt.IsZero() {
+			job.RunAt = now
+		}
+		if job.CreatedAt.IsZero() {
+			job.CreatedAt = now
+		}
+		job.UpdatedAt = now
+		job.Seq = q.seq.Add(1)
+		q.appendJobEventLocked(&job, "job.accepted_peer", "Job accepted into local queue from cluster peer", "", job.Progress, nil)
+
+		stored := job.Clone()
+		if _, existed := q.jobs[stored.ID]; !existed {
+			q.order = append(q.order, stored.ID)
+		}
+		q.jobs[stored.ID] = &stored
+		q.syncJobIndexesLocked(&stored)
+		mutated = append(mutated, &stored)
+		accepted = append(accepted, stored.Clone())
+	}
+
+	if len(mutated) == 0 {
+		q.mu.Unlock()
+		return accepted, nil
+	}
+
+	ticket, prepErr := q.preparePersistJobsLocked(mutated...)
+	q.mu.Unlock()
+	if prepErr != nil {
+		return nil, prepErr
+	}
+	if err := q.commitPersistTicket(ticket); err != nil {
+		return nil, err
+	}
+	select {
+	case q.wakeCh <- struct{}{}:
+	default:
+	}
+	return accepted, nil
+}
+
 // Stats returns a Horizon-style QueueStats snapshot across all jobs and named queues.
 func (q *Queue) Stats() QueueStats {
 	now := time.Now().UTC()
@@ -3792,6 +4198,9 @@ func (cs *CronSchedule) Next(after time.Time) time.Time {
 	return time.Time{}
 }
 
+// DistributedLockFunc acquires a distributed singleton lock for taskName (and slotKey) for up to ttl.
+type DistributedLockFunc func(ctx context.Context, taskName, slotKey string, ttl time.Duration) (acquired bool, release func(), err error)
+
 // ScheduledTask defines a periodic or cron-scheduled task managed by Scheduler.
 type ScheduledTask struct {
 	Name          string
@@ -3799,8 +4208,19 @@ type ScheduledTask struct {
 	Cron          string
 	Jitter        time.Duration
 	SkipIfRunning bool
+	OnOneServer   bool
+	LeaseTTL      time.Duration
 	Timeout       time.Duration
 	Fn            func(ctx context.Context) error
+}
+
+// WithOnOneServer returns a copy of ScheduledTask configured to execute on at most one server across a cluster per tick window.
+func (t ScheduledTask) WithOnOneServer(ttl ...time.Duration) ScheduledTask {
+	t.OnOneServer = true
+	if len(ttl) > 0 && ttl[0] > 0 {
+		t.LeaseTTL = ttl[0]
+	}
+	return t
 }
 
 // TaskStats reports execution metrics for a registered ScheduledTask.
@@ -3808,9 +4228,11 @@ type TaskStats struct {
 	Name           string    `json:"name"`
 	Interval       string    `json:"interval"`
 	Cron           string    `json:"cron,omitempty"`
+	OnOneServer    bool      `json:"on_one_server,omitempty"`
 	Runs           int64     `json:"runs"`
 	Failures       int64     `json:"failures"`
 	SkippedOverlap int64     `json:"skipped_overlap"`
+	SkippedCluster int64     `json:"skipped_cluster,omitempty"`
 	LastRunAt      time.Time `json:"last_run_at,omitempty"`
 	LastError      string    `json:"last_error,omitempty"`
 }
@@ -3823,9 +4245,11 @@ type taskState struct {
 	nextRun        time.Time
 	lastRun        time.Time
 	lastError      string
+	seq            uint64
 	runs           int64
 	failures       int64
 	skippedOverlap int64
+	skippedCluster int64
 }
 
 func (ts *taskState) computeNextRun(from time.Time) time.Time {
@@ -3851,6 +4275,7 @@ func (ts *taskState) computeNextRun(from time.Time) time.Time {
 type Scheduler struct {
 	mu      sync.Mutex
 	tasks   map[string]*taskState
+	locker  DistributedLockFunc
 	running bool
 	stopCh  chan struct{}
 	wg      sync.WaitGroup
@@ -3861,6 +4286,30 @@ func NewScheduler() *Scheduler {
 	return &Scheduler{
 		tasks: make(map[string]*taskState),
 	}
+}
+
+// SetDistributedLocker installs an optional DistributedLockFunc used by tasks marked OnOneServer.
+func (s *Scheduler) SetDistributedLocker(fn DistributedLockFunc) {
+	s.mu.Lock()
+	s.locker = fn
+	s.mu.Unlock()
+}
+
+// OnOneServer marks an existing registered task by name to execute on at most one server per scheduled slot.
+func (s *Scheduler) OnOneServer(name string, ttl ...time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.tasks[strings.TrimSpace(name)]
+	if !ok {
+		return fmt.Errorf("queue: scheduled task %q not found", name)
+	}
+	st.mu.Lock()
+	st.def.OnOneServer = true
+	if len(ttl) > 0 && ttl[0] > 0 {
+		st.def.LeaseTTL = ttl[0]
+	}
+	st.mu.Unlock()
+	return nil
 }
 
 // Register adds a ScheduledTask to the Scheduler.
@@ -3897,6 +4346,7 @@ func (s *Scheduler) Register(task ScheduledTask) error {
 // When async is true, due tasks run in tracked goroutines so slow tasks can be overlap-checked.
 func (s *Scheduler) Tick(ctx context.Context, now time.Time, async bool) {
 	s.mu.Lock()
+	locker := s.locker
 	states := make([]*taskState, 0, len(s.tasks))
 	for _, st := range s.tasks {
 		states = append(states, st)
@@ -3906,9 +4356,18 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time, async bool) {
 	for _, st := range states {
 		st.mu.Lock()
 		due := !st.nextRun.IsZero() && !now.Before(st.nextRun)
+		var slotSeq uint64
 		if due {
+			st.seq++
+			slotSeq = st.seq
 			st.nextRun = st.computeNextRun(now)
 		}
+		onOneServer := st.def.OnOneServer
+		leaseTTL := st.def.LeaseTTL
+		if leaseTTL <= 0 {
+			leaseTTL = 30 * time.Second
+		}
+		taskName := st.def.Name
 		st.mu.Unlock()
 		if !due {
 			continue
@@ -3925,9 +4384,24 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time, async bool) {
 			st.activeRuns.Add(1)
 		}
 
-		runFn := func(ts *taskState) {
+		runFn := func(ts *taskState, seq uint64) {
 			defer ts.activeRuns.Add(-1)
 			defer s.wg.Done()
+
+			if onOneServer && locker != nil {
+				slotKey := fmt.Sprintf("occ-%s-%d", taskName, seq)
+				acquired, release, lerr := locker(ctx, taskName, slotKey, leaseTTL)
+				if lerr != nil || !acquired {
+					ts.mu.Lock()
+					ts.skippedCluster++
+					ts.mu.Unlock()
+					return
+				}
+				if release != nil {
+					defer release()
+				}
+			}
+
 			tctx, cancel := context.WithTimeout(ctx, ts.def.Timeout)
 			err := invokeTaskSafe(tctx, ts.def.Fn)
 			cancel()
@@ -3946,9 +4420,9 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time, async bool) {
 
 		s.wg.Add(1)
 		if async {
-			go runFn(st)
+			go runFn(st, slotSeq)
 		} else {
-			runFn(st)
+			runFn(st, slotSeq)
 		}
 	}
 }
@@ -4039,9 +4513,11 @@ func (s *Scheduler) Stats() []TaskStats {
 			Name:           st.def.Name,
 			Interval:       intervalStr,
 			Cron:           st.def.Cron,
+			OnOneServer:    st.def.OnOneServer,
 			Runs:           st.runs,
 			Failures:       st.failures,
 			SkippedOverlap: st.skippedOverlap,
+			SkippedCluster: st.skippedCluster,
 			LastRunAt:      st.lastRun,
 			LastError:      st.lastError,
 		})

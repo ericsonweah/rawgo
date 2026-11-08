@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/scheduler"
 	"rawgo.local/primitives/store"
 	rawunified "rawgo.local/primitives/unified"
 )
@@ -50,6 +52,8 @@ type ClusterPeerInfo struct {
 	FencingToken   uint64            `json:"fencing_token,omitempty"`
 	LastTxID       uint64            `json:"last_tx_id"`
 	ReplicatedTxID uint64            `json:"replicated_tx_id"`
+	PendingJobs    int               `json:"pending_jobs,omitempty"`
+	DeadLetterJobs int               `json:"dead_letter_jobs,omitempty"`
 	JoinedAt       time.Time         `json:"joined_at"`
 	LastSeenAt     time.Time         `json:"last_seen_at"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
@@ -57,20 +61,22 @@ type ClusterPeerInfo struct {
 
 // ClusterBeacon is the UDP Envelope v1 heartbeat & gossip discovery payload exchanged between nodes.
 type ClusterBeacon struct {
-	ClusterID    string            `json:"cluster_id"`
-	NodeID       string            `json:"node_id"`
-	Addr         string            `json:"addr"`
-	Role         string            `json:"role"`
-	Term         uint64            `json:"term"`
-	FencingToken uint64            `json:"fencing_token,omitempty"`
-	LeaderID     string            `json:"leader_id,omitempty"`
-	LeaderAddr   string            `json:"leader_addr,omitempty"`
-	LastTxID     uint64            `json:"last_tx_id"`
-	JoinedAt     time.Time         `json:"joined_at"`
-	SentAt       time.Time         `json:"sent_at"`
-	Metadata     map[string]string `json:"metadata,omitempty"`
-	KnownPeers   []ClusterPeerInfo `json:"known_peers,omitempty"`
-	Signature    string            `json:"signature,omitempty"`
+	ClusterID      string            `json:"cluster_id"`
+	NodeID         string            `json:"node_id"`
+	Addr           string            `json:"addr"`
+	Role           string            `json:"role"`
+	Term           uint64            `json:"term"`
+	FencingToken   uint64            `json:"fencing_token,omitempty"`
+	LeaderID       string            `json:"leader_id,omitempty"`
+	LeaderAddr     string            `json:"leader_addr,omitempty"`
+	LastTxID       uint64            `json:"last_tx_id"`
+	PendingJobs    int               `json:"pending_jobs,omitempty"`
+	DeadLetterJobs int               `json:"dead_letter_jobs,omitempty"`
+	JoinedAt       time.Time         `json:"joined_at"`
+	SentAt         time.Time         `json:"sent_at"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
+	KnownPeers     []ClusterPeerInfo `json:"known_peers,omitempty"`
+	Signature      string            `json:"signature,omitempty"`
 }
 
 // ClusterVoteRequest is exchanged over UDP/TCP Envelope v1 (`CLUSTER.VOTE.REQUEST`) during Raft-lite leader elections.
@@ -98,6 +104,45 @@ type ClusterVoteResponse struct {
 	Signature    string `json:"signature,omitempty"`
 }
 
+// ClusterDistributedLock represents a cluster-wide singleton lock lease held by a node.
+type ClusterDistributedLock struct {
+	Key          string    `json:"key"`
+	ScheduleID   string    `json:"schedule_id"`
+	OccurrenceID string    `json:"occurrence_id"`
+	HolderNodeID string    `json:"holder_node_id"`
+	HolderAddr   string    `json:"holder_addr"`
+	Token        string    `json:"token"`
+	FencingToken uint64    `json:"fencing_token"`
+	AcquiredAt   time.Time `json:"acquired_at"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+// ClusterLockRequest is exchanged over TCP Envelope v1 (`CLUSTER.LOCK.ACQUIRE`, `CLUSTER.LOCK.RENEW`, `CLUSTER.LOCK.RELEASE`).
+type ClusterLockRequest struct {
+	ClusterID    string        `json:"cluster_id"`
+	ScheduleID   string        `json:"schedule_id"`
+	OccurrenceID string        `json:"occurrence_id"`
+	NodeID       string        `json:"node_id"`
+	NodeAddr     string        `json:"node_addr"`
+	Token        string        `json:"token,omitempty"`
+	TTL          time.Duration `json:"ttl"`
+}
+
+// ClusterLockResponse is returned by the lock coordinator over TCP Envelope v1.
+type ClusterLockResponse struct {
+	Acquired    bool                   `json:"acquired"`
+	Reason      string                 `json:"reason,omitempty"`
+	Coordinator string                 `json:"coordinator_node_id"`
+	Lock        ClusterDistributedLock `json:"lock"`
+}
+
+// ClusterDeadLetterEntry wraps a dead-lettered queue.Job with the cluster node where it resides.
+type ClusterDeadLetterEntry struct {
+	NodeID   string    `json:"node_id"`
+	NodeAddr string    `json:"node_addr"`
+	Job      queue.Job `json:"job"`
+}
+
 // ClusterMetricsSnapshot reports operational counters for UDP discovery/heartbeats, consensus, and TCP WAL replication.
 type ClusterMetricsSnapshot struct {
 	HeartbeatsSent      uint64 `json:"heartbeats_sent"`
@@ -118,6 +163,13 @@ type ClusterMetricsSnapshot struct {
 	QuorumFailures      uint64 `json:"quorum_failures"`
 	FencingRejections   uint64 `json:"fencing_rejections"`
 	StepDowns           uint64 `json:"step_downs"`
+	JobsStolenIn        uint64 `json:"jobs_stolen_in"`
+	JobsStolenOut       uint64 `json:"jobs_stolen_out"`
+	JobsDispatchedPeer  uint64 `json:"jobs_dispatched_peer"`
+	DLQJobsReplayed     uint64 `json:"dlq_jobs_replayed"`
+	LocksAcquired       uint64 `json:"locks_acquired"`
+	LocksRejected       uint64 `json:"locks_rejected"`
+	LocksReleased       uint64 `json:"locks_released"`
 }
 
 // ClusterStatus summarizes the local node and its view of the multi-node cluster mesh.
@@ -174,6 +226,10 @@ type ClusterMesh struct {
 	hbCancel context.CancelFunc
 	hbDone   chan struct{}
 
+	lockMu             sync.Mutex
+	activeLocks        map[string]*ClusterDistributedLock
+	claimedOccurrences map[string]time.Time
+
 	heartbeatsSent      atomic.Uint64
 	heartbeatsReceived  atomic.Uint64
 	walFramesPushed     atomic.Uint64
@@ -192,6 +248,13 @@ type ClusterMesh struct {
 	quorumFailures      atomic.Uint64
 	fencingRejections   atomic.Uint64
 	stepDowns           atomic.Uint64
+	jobsStolenIn        atomic.Uint64
+	jobsStolenOut       atomic.Uint64
+	jobsDispatchedPeer  atomic.Uint64
+	dlqJobsReplayed     atomic.Uint64
+	locksAcquired       atomic.Uint64
+	locksRejected       atomic.Uint64
+	locksReleased       atomic.Uint64
 }
 
 func newClusterNodeID() string {
@@ -238,18 +301,23 @@ func NewClusterMesh(app *App, cfg ClusterConfig) *ClusterMesh {
 
 	now := time.Now().UTC()
 	cm := &ClusterMesh{
-		app:               app,
-		cfg:               cfg,
-		joinedAt:          now,
-		lastLeaderContact: now,
-		isolatedPeers:     make(map[string]bool),
-		peers:             make(map[string]*ClusterPeerInfo),
-		tcpSubscribers:    make(map[uint64]*clusterTCPSubscriber),
-		tcpClients:        make(map[string]*rawunified.TCPClient),
+		app:                app,
+		cfg:                cfg,
+		joinedAt:           now,
+		lastLeaderContact:  now,
+		isolatedPeers:      make(map[string]bool),
+		peers:              make(map[string]*ClusterPeerInfo),
+		tcpSubscribers:     make(map[uint64]*clusterTCPSubscriber),
+		tcpClients:         make(map[string]*rawunified.TCPClient),
+		activeLocks:        make(map[string]*ClusterDistributedLock),
+		claimedOccurrences: make(map[string]time.Time),
 	}
 	if cfg.Role == "primary" {
 		cm.leaderID = cfg.NodeID
 		cm.leaderAddr = cfg.Addr
+	}
+	if app != nil && app.Scheduler != nil {
+		app.Scheduler.SetClusterLeaseCoordinator(cm.SchedulerLeaseCoordinator())
 	}
 
 	if app != nil && app.DB != nil {
@@ -374,6 +442,61 @@ func (app *App) configureClusterIntegration() error {
 			"won":    won,
 			"status": a.Cluster.Status(),
 		}, err
+	})
+
+	app.Router.Post("/api/cluster/queue/steal", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			PeerAddr   string   `json:"peer_addr,omitempty"`
+			MaxPerPeer int      `json:"max_per_peer,omitempty"`
+			Queues     []string `json:"queues,omitempty"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.MaxPerPeer <= 0 {
+			req.MaxPerPeer = 10
+		}
+		var stolen []queue.Job
+		var err error
+		if strings.TrimSpace(req.PeerAddr) != "" {
+			stolen, err = app.Cluster.StealWorkFromPeerTCP(r.Context(), req.PeerAddr, req.MaxPerPeer, req.Queues...)
+		} else {
+			stolen, err = app.Cluster.StealWorkFromPeers(r.Context(), req.MaxPerPeer, req.Queues...)
+		}
+		if err != nil {
+			_ = rawunified.JSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "stolen": len(stolen)})
+			return
+		}
+		_ = rawunified.JSON(w, http.StatusOK, map[string]any{
+			"stolen": len(stolen),
+			"jobs":   stolen,
+		})
+	})
+
+	app.Router.Get("/api/cluster/dlq", func(w http.ResponseWriter, r *http.Request) {
+		entries, err := app.Cluster.ClusterDeadLetters(r.Context())
+		if err != nil {
+			_ = rawunified.JSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "entries": entries})
+			return
+		}
+		_ = rawunified.JSON(w, http.StatusOK, map[string]any{
+			"count":   len(entries),
+			"entries": entries,
+		})
+	})
+
+	app.Router.Post("/api/cluster/dlq/replay", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JobID        string `json:"job_id,omitempty"`
+			StealToLocal bool   `json:"steal_to_local,omitempty"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		replayed, err := app.Cluster.ReplayClusterDeadLetters(r.Context(), req.JobID, req.StealToLocal)
+		if err != nil {
+			_ = rawunified.JSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "replayed": replayed})
+			return
+		}
+		_ = rawunified.JSON(w, http.StatusOK, map[string]any{
+			"replayed": replayed,
+		})
 	})
 
 	return nil
@@ -719,6 +842,12 @@ func (cm *ClusterMesh) BuildBeacon() ClusterBeacon {
 	if cm.app != nil && cm.app.DB != nil {
 		lastTxID = cm.app.DB.LastTxID()
 	}
+	var pendingJobs, dlqJobs int
+	if cm.app != nil && cm.app.Queue != nil {
+		qStats := cm.app.Queue.Stats()
+		pendingJobs = qStats.Pending
+		dlqJobs = qStats.Failed
+	}
 
 	cm.mu.RLock()
 	leaderID := cm.leaderID
@@ -728,19 +857,21 @@ func (cm *ClusterMesh) BuildBeacon() ClusterBeacon {
 		leaderAddr = addr
 	}
 	b := ClusterBeacon{
-		ClusterID:    cm.cfg.ClusterID,
-		NodeID:       cm.cfg.NodeID,
-		Addr:         addr,
-		Role:         cm.cfg.Role,
-		Term:         cm.cfg.Term,
-		FencingToken: cm.cfg.FencingToken,
-		LeaderID:     leaderID,
-		LeaderAddr:   leaderAddr,
-		LastTxID:     lastTxID,
-		JoinedAt:     cm.joinedAt,
-		SentAt:       time.Now().UTC(),
-		Metadata:     cloneStringMap(cm.cfg.Metadata),
-		KnownPeers:   cm.snapshotPeersLocked(),
+		ClusterID:      cm.cfg.ClusterID,
+		NodeID:         cm.cfg.NodeID,
+		Addr:           addr,
+		Role:           cm.cfg.Role,
+		Term:           cm.cfg.Term,
+		FencingToken:   cm.cfg.FencingToken,
+		LeaderID:       leaderID,
+		LeaderAddr:     leaderAddr,
+		LastTxID:       lastTxID,
+		PendingJobs:    pendingJobs,
+		DeadLetterJobs: dlqJobs,
+		JoinedAt:       cm.joinedAt,
+		SentAt:         time.Now().UTC(),
+		Metadata:       cloneStringMap(cm.cfg.Metadata),
+		KnownPeers:     cm.snapshotPeersLocked(),
 	}
 	cm.mu.RUnlock()
 	b.Signature = cm.signBeacon(b)
@@ -855,6 +986,13 @@ func (cm *ClusterMesh) Status() ClusterStatus {
 			QuorumFailures:      cm.quorumFailures.Load(),
 			FencingRejections:   cm.fencingRejections.Load(),
 			StepDowns:           cm.stepDowns.Load(),
+			JobsStolenIn:        cm.jobsStolenIn.Load(),
+			JobsStolenOut:       cm.jobsStolenOut.Load(),
+			JobsDispatchedPeer:  cm.jobsDispatchedPeer.Load(),
+			DLQJobsReplayed:     cm.dlqJobsReplayed.Load(),
+			LocksAcquired:       cm.locksAcquired.Load(),
+			LocksRejected:       cm.locksRejected.Load(),
+			LocksReleased:       cm.locksReleased.Load(),
 		},
 	}
 	cm.mu.RUnlock()
@@ -965,17 +1103,19 @@ func (cm *ClusterMesh) IngestBeacon(b ClusterBeacon, remoteFallbackAddr string) 
 	existing, exists := cm.peers[b.NodeID]
 	if !exists {
 		info := &ClusterPeerInfo{
-			NodeID:       b.NodeID,
-			ClusterID:    b.ClusterID,
-			Addr:         peerAddr,
-			Role:         b.Role,
-			Status:       "alive",
-			Term:         b.Term,
-			FencingToken: b.FencingToken,
-			LastTxID:     b.LastTxID,
-			JoinedAt:     b.JoinedAt,
-			LastSeenAt:   now,
-			Metadata:     cloneStringMap(b.Metadata),
+			NodeID:         b.NodeID,
+			ClusterID:      b.ClusterID,
+			Addr:           peerAddr,
+			Role:           b.Role,
+			Status:         "alive",
+			Term:           b.Term,
+			FencingToken:   b.FencingToken,
+			LastTxID:       b.LastTxID,
+			PendingJobs:    b.PendingJobs,
+			DeadLetterJobs: b.DeadLetterJobs,
+			JoinedAt:       b.JoinedAt,
+			LastSeenAt:     now,
+			Metadata:       cloneStringMap(b.Metadata),
 		}
 		cm.peers[b.NodeID] = info
 		if peerAddr != "" && peerAddr != localAddr {
@@ -996,6 +1136,8 @@ func (cm *ClusterMesh) IngestBeacon(b ClusterBeacon, remoteFallbackAddr string) 
 		if b.LastTxID > existing.LastTxID {
 			existing.LastTxID = b.LastTxID
 		}
+		existing.PendingJobs = b.PendingJobs
+		existing.DeadLetterJobs = b.DeadLetterJobs
 		existing.LastSeenAt = now
 		if len(b.Metadata) > 0 {
 			existing.Metadata = cloneStringMap(b.Metadata)
@@ -2332,4 +2474,741 @@ func (cm *ClusterMesh) replicateQuorumWALFrame(ctx context.Context, frame store.
 	cm.quorumFailures.Add(1)
 	return fmt.Errorf("%w: got %d/%d acks across %d cluster members", store.ErrWriteQuorumFailed, acks, acksNeeded, totalVoters)
 }
+
+// =============================================================================
+// Distributed Cron Singleton Locks (`OnOneServer()`) over TCP Envelope v1
+// =============================================================================
+
+func (cm *ClusterMesh) cleanupExpiredLocksLocked(now time.Time) {
+	for k, lock := range cm.activeLocks {
+		if lock == nil || !now.Before(lock.ExpiresAt) {
+			delete(cm.activeLocks, k)
+		}
+	}
+	for k, exp := range cm.claimedOccurrences {
+		if !now.Before(exp) {
+			delete(cm.claimedOccurrences, k)
+		}
+	}
+}
+
+// HandleLockAcquire processes an incoming singleton schedule lock acquisition request (`CLUSTER.LOCK.ACQUIRE`)
+// on the coordinator node. It tracks both active locks (`scheduleID`) and claimed occurrence slots
+// (`scheduleID::occurrenceID`) so fast tasks that finish and release before slower peers tick for the same
+// occurrence still prevent duplicate execution across the cluster.
+func (cm *ClusterMesh) HandleLockAcquire(req ClusterLockRequest) (ClusterLockResponse, error) {
+	if cm == nil {
+		return ClusterLockResponse{}, errors.New("cluster: nil ClusterMesh")
+	}
+	scheduleID := strings.TrimSpace(req.ScheduleID)
+	if scheduleID == "" {
+		return ClusterLockResponse{}, errors.New("cluster: empty schedule_id")
+	}
+	occID := strings.TrimSpace(req.OccurrenceID)
+	holderID := strings.TrimSpace(req.NodeID)
+	if holderID == "" {
+		holderID = cm.NodeID()
+	}
+	if cm.IsPeerIsolated(holderID) || cm.IsPeerIsolated(req.NodeAddr) {
+		return ClusterLockResponse{}, errors.New("cluster: lock requester isolated by partition")
+	}
+	ttl := req.TTL
+	if ttl <= 0 {
+		ttl = 30 * time.Second
+	}
+
+	now := time.Now().UTC()
+	occKey := scheduleID + "::" + occID
+
+	cm.lockMu.Lock()
+	defer cm.lockMu.Unlock()
+	cm.cleanupExpiredLocksLocked(now)
+
+	// 1. Check if this specific occurrence slot was already claimed by another server.
+	if occID != "" {
+		if exp, claimed := cm.claimedOccurrences[occKey]; claimed && now.Before(exp) {
+			if existing, ok := cm.activeLocks[scheduleID]; ok && existing.HolderNodeID == holderID && existing.OccurrenceID == occID {
+				return ClusterLockResponse{
+					Acquired:    true,
+					Reason:      "reacquired_same_holder",
+					Coordinator: cm.NodeID(),
+					Lock:        *existing,
+				}, nil
+			}
+			cm.locksRejected.Add(1)
+			var curLock ClusterDistributedLock
+			if existing, ok := cm.activeLocks[scheduleID]; ok && existing != nil {
+				curLock = *existing
+			}
+			return ClusterLockResponse{
+				Acquired:    false,
+				Reason:      "occurrence_already_claimed",
+				Coordinator: cm.NodeID(),
+				Lock:        curLock,
+			}, nil
+		}
+	}
+
+	// 2. Check if another node currently holds an active lock for this schedule.
+	if existing, active := cm.activeLocks[scheduleID]; active && existing != nil && now.Before(existing.ExpiresAt) {
+		if existing.HolderNodeID != holderID {
+			cm.locksRejected.Add(1)
+			return ClusterLockResponse{
+				Acquired:    false,
+				Reason:      "schedule_lock_held",
+				Coordinator: cm.NodeID(),
+				Lock:        *existing,
+			}, nil
+		}
+	}
+
+	// 3. Grant singleton lock & claim the occurrence slot.
+	var randBytes [4]byte
+	_, _ = rand.Read(randBytes[:])
+	fencing := cm.FencingToken()
+	token := fmt.Sprintf("lock-%s-%d-%s", cm.NodeID(), fencing, hex.EncodeToString(randBytes[:]))
+	expiresAt := now.Add(ttl)
+	lock := ClusterDistributedLock{
+		Key:          occKey,
+		ScheduleID:   scheduleID,
+		OccurrenceID: occID,
+		HolderNodeID: holderID,
+		HolderAddr:   strings.TrimSpace(req.NodeAddr),
+		Token:        token,
+		FencingToken: fencing,
+		AcquiredAt:   now,
+		ExpiresAt:    expiresAt,
+	}
+	cm.activeLocks[scheduleID] = &lock
+	if occID != "" {
+		cm.claimedOccurrences[occKey] = expiresAt
+	}
+	cm.locksAcquired.Add(1)
+	return ClusterLockResponse{
+		Acquired:    true,
+		Reason:      "granted",
+		Coordinator: cm.NodeID(),
+		Lock:        lock,
+	}, nil
+}
+
+// HandleLockRenew processes a singleton lock lease renewal (`CLUSTER.LOCK.RENEW`) on the coordinator node.
+func (cm *ClusterMesh) HandleLockRenew(req ClusterLockRequest) (ClusterLockResponse, error) {
+	if cm == nil {
+		return ClusterLockResponse{}, errors.New("cluster: nil ClusterMesh")
+	}
+	scheduleID := strings.TrimSpace(req.ScheduleID)
+	holderID := strings.TrimSpace(req.NodeID)
+	ttl := req.TTL
+	if ttl <= 0 {
+		ttl = 30 * time.Second
+	}
+	now := time.Now().UTC()
+
+	cm.lockMu.Lock()
+	defer cm.lockMu.Unlock()
+	cm.cleanupExpiredLocksLocked(now)
+
+	existing, active := cm.activeLocks[scheduleID]
+	if !active || existing == nil || existing.HolderNodeID != holderID || (req.Token != "" && existing.Token != req.Token) {
+		return ClusterLockResponse{
+			Acquired:    false,
+			Reason:      "lock_not_held",
+			Coordinator: cm.NodeID(),
+		}, nil
+	}
+	existing.ExpiresAt = now.Add(ttl)
+	if existing.OccurrenceID != "" {
+		cm.claimedOccurrences[scheduleID+"::"+existing.OccurrenceID] = existing.ExpiresAt
+	}
+	return ClusterLockResponse{
+		Acquired:    true,
+		Reason:      "renewed",
+		Coordinator: cm.NodeID(),
+		Lock:        *existing,
+	}, nil
+}
+
+// HandleLockRelease releases the active lock for scheduleID (`CLUSTER.LOCK.RELEASE`) while preserving
+// the claimed occurrence slot until its TTL expires so other servers ticking slightly later for the same
+// occurrence still skip duplicate execution.
+func (cm *ClusterMesh) HandleLockRelease(req ClusterLockRequest) error {
+	if cm == nil {
+		return errors.New("cluster: nil ClusterMesh")
+	}
+	scheduleID := strings.TrimSpace(req.ScheduleID)
+	holderID := strings.TrimSpace(req.NodeID)
+
+	cm.lockMu.Lock()
+	defer cm.lockMu.Unlock()
+	existing, active := cm.activeLocks[scheduleID]
+	if active && existing != nil && existing.HolderNodeID == holderID && (req.Token == "" || existing.Token == req.Token) {
+		delete(cm.activeLocks, scheduleID)
+		cm.locksReleased.Add(1)
+	}
+	return nil
+}
+
+// lockCoordinatorCandidates returns the ordered list of candidate coordinator addresses (elected primary first,
+// followed by alive non-isolated cluster members ordered deterministically by NodeID ascending).
+func (cm *ClusterMesh) lockCoordinatorCandidates() []string {
+	localAddr := cm.LocalAddr()
+	localID := cm.NodeID()
+
+	type member struct {
+		nodeID string
+		addr   string
+	}
+	var members []member
+	if localID != "" {
+		members = append(members, member{nodeID: localID, addr: localAddr})
+	}
+
+	cm.mu.RLock()
+	leaderID := cm.leaderID
+	leaderAddr := cm.leaderAddr
+	if cm.cfg.Role == "primary" {
+		leaderID = localID
+		leaderAddr = localAddr
+	}
+	for _, p := range cm.peers {
+		if p.Status == "left" || p.Status == "dead" || p.Addr == "" {
+			continue
+		}
+		if cm.isolatedPeers[p.NodeID] || cm.isolatedPeers[p.Addr] {
+			continue
+		}
+		members = append(members, member{nodeID: p.NodeID, addr: p.Addr})
+	}
+	cm.mu.RUnlock()
+
+	sort.Slice(members, func(i, j int) bool {
+		return members[i].nodeID < members[j].nodeID
+	})
+
+	var out []string
+	seen := make(map[string]bool)
+	if leaderAddr != "" && !cm.IsPeerIsolated(leaderID) && !cm.IsPeerIsolated(leaderAddr) {
+		out = append(out, leaderAddr)
+		seen[leaderAddr] = true
+	}
+	for _, m := range members {
+		key := m.addr
+		if key == "" {
+			key = "local"
+		}
+		if !seen[key] {
+			out = append(out, m.addr)
+			seen[key] = true
+		}
+	}
+	return out
+}
+
+// AcquireDistributedLock acquires a cluster-wide singleton lock (`CLUSTER.LOCK.ACQUIRE`) over TCP Envelope v1.
+func (cm *ClusterMesh) AcquireDistributedLock(ctx context.Context, scheduleID, occurrenceID string, ttl time.Duration) (ClusterLockResponse, error) {
+	if cm == nil {
+		return ClusterLockResponse{}, errors.New("cluster: nil ClusterMesh")
+	}
+	if ttl <= 0 {
+		ttl = 30 * time.Second
+	}
+	req := ClusterLockRequest{
+		ClusterID:    cm.Status().ClusterID,
+		ScheduleID:   scheduleID,
+		OccurrenceID: occurrenceID,
+		NodeID:       cm.NodeID(),
+		NodeAddr:     cm.LocalAddr(),
+		TTL:          ttl,
+	}
+	localAddr := cm.LocalAddr()
+	candidates := cm.lockCoordinatorCandidates()
+	if len(candidates) == 0 {
+		return cm.HandleLockAcquire(req)
+	}
+
+	rawReq, _ := json.Marshal(req)
+	for _, coordAddr := range candidates {
+		if coordAddr == "" || coordAddr == localAddr {
+			return cm.HandleLockAcquire(req)
+		}
+		cli, _, err := cm.getOrCreateTCPClient(coordAddr)
+		if err != nil {
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		resp, callErr := cli.Call(callCtx, rawunified.TCPRequest{
+			Route:      "CLUSTER.LOCK.ACQUIRE",
+			Payload:    rawReq,
+			Idempotent: true,
+		})
+		cancel()
+		if callErr != nil {
+			continue
+		}
+		var lockResp ClusterLockResponse
+		if err := json.Unmarshal(resp.Payload, &lockResp); err == nil {
+			if lockResp.Acquired {
+				cm.locksAcquired.Add(1)
+			} else {
+				cm.locksRejected.Add(1)
+			}
+			return lockResp, nil
+		}
+	}
+	return cm.HandleLockAcquire(req)
+}
+
+// RenewDistributedLock renews a cluster-wide singleton lock (`CLUSTER.LOCK.RENEW`) over TCP Envelope v1.
+func (cm *ClusterMesh) RenewDistributedLock(ctx context.Context, scheduleID, occurrenceID, token string, ttl time.Duration) (ClusterLockResponse, error) {
+	if cm == nil {
+		return ClusterLockResponse{}, errors.New("cluster: nil ClusterMesh")
+	}
+	if ttl <= 0 {
+		ttl = 30 * time.Second
+	}
+	req := ClusterLockRequest{
+		ClusterID:    cm.Status().ClusterID,
+		ScheduleID:   scheduleID,
+		OccurrenceID: occurrenceID,
+		NodeID:       cm.NodeID(),
+		NodeAddr:     cm.LocalAddr(),
+		Token:        token,
+		TTL:          ttl,
+	}
+	localAddr := cm.LocalAddr()
+	candidates := cm.lockCoordinatorCandidates()
+	rawReq, _ := json.Marshal(req)
+	for _, coordAddr := range candidates {
+		if coordAddr == "" || coordAddr == localAddr {
+			return cm.HandleLockRenew(req)
+		}
+		cli, _, err := cm.getOrCreateTCPClient(coordAddr)
+		if err != nil {
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		resp, callErr := cli.Call(callCtx, rawunified.TCPRequest{
+			Route:      "CLUSTER.LOCK.RENEW",
+			Payload:    rawReq,
+			Idempotent: true,
+		})
+		cancel()
+		if callErr != nil {
+			continue
+		}
+		var lockResp ClusterLockResponse
+		if err := json.Unmarshal(resp.Payload, &lockResp); err == nil {
+			return lockResp, nil
+		}
+	}
+	return cm.HandleLockRenew(req)
+}
+
+// ReleaseDistributedLock releases a cluster-wide singleton lock (`CLUSTER.LOCK.RELEASE`) over TCP Envelope v1.
+func (cm *ClusterMesh) ReleaseDistributedLock(ctx context.Context, scheduleID, occurrenceID, token string) error {
+	if cm == nil {
+		return nil
+	}
+	req := ClusterLockRequest{
+		ClusterID:    cm.Status().ClusterID,
+		ScheduleID:   scheduleID,
+		OccurrenceID: occurrenceID,
+		NodeID:       cm.NodeID(),
+		NodeAddr:     cm.LocalAddr(),
+		Token:        token,
+	}
+	localAddr := cm.LocalAddr()
+	candidates := cm.lockCoordinatorCandidates()
+	rawReq, _ := json.Marshal(req)
+	for _, coordAddr := range candidates {
+		if coordAddr == "" || coordAddr == localAddr {
+			return cm.HandleLockRelease(req)
+		}
+		cli, _, err := cm.getOrCreateTCPClient(coordAddr)
+		if err != nil {
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		_, callErr := cli.Call(callCtx, rawunified.TCPRequest{
+			Route:      "CLUSTER.LOCK.RELEASE",
+			Payload:    rawReq,
+			Idempotent: true,
+		})
+		cancel()
+		if callErr == nil {
+			cm.locksReleased.Add(1)
+			return nil
+		}
+	}
+	return cm.HandleLockRelease(req)
+}
+
+type clusterSchedulerLeaseCoordinator struct {
+	cm *ClusterMesh
+}
+
+func (c *clusterSchedulerLeaseCoordinator) Acquire(ctx context.Context, scheduleID, occurrenceID string, ttl time.Duration) (scheduler.LeaseToken, bool, error) {
+	resp, err := c.cm.AcquireDistributedLock(ctx, scheduleID, occurrenceID, ttl)
+	if err != nil {
+		return scheduler.LeaseToken{}, false, err
+	}
+	if !resp.Acquired {
+		return scheduler.LeaseToken{}, false, nil
+	}
+	return scheduler.LeaseToken{
+		OwnerID:    c.cm.NodeID(),
+		ScheduleID: scheduleID,
+		FenceToken: resp.Lock.FencingToken,
+		ExpiresAt:  resp.Lock.ExpiresAt,
+	}, true, nil
+}
+
+func (c *clusterSchedulerLeaseCoordinator) Renew(ctx context.Context, token scheduler.LeaseToken, ttl time.Duration) (scheduler.LeaseToken, error) {
+	resp, err := c.cm.RenewDistributedLock(ctx, token.ScheduleID, "", "", ttl)
+	if err != nil {
+		return scheduler.LeaseToken{}, err
+	}
+	if !resp.Acquired {
+		return scheduler.LeaseToken{}, errors.New("cluster: lease renewal rejected")
+	}
+	token.ExpiresAt = resp.Lock.ExpiresAt
+	return token, nil
+}
+
+func (c *clusterSchedulerLeaseCoordinator) Release(ctx context.Context, token scheduler.LeaseToken) error {
+	return c.cm.ReleaseDistributedLock(ctx, token.ScheduleID, "", "")
+}
+
+// SchedulerLeaseCoordinator returns a scheduler.LeaseCoordinator backed by the ClusterMesh over TCP Envelope v1.
+func (cm *ClusterMesh) SchedulerLeaseCoordinator() scheduler.LeaseCoordinator {
+	return &clusterSchedulerLeaseCoordinator{cm: cm}
+}
+
+// QueueDistributedLocker returns a queue.DistributedLockFunc backed by the ClusterMesh over TCP Envelope v1.
+func (cm *ClusterMesh) QueueDistributedLocker() queue.DistributedLockFunc {
+	return func(ctx context.Context, taskName, slotKey string, ttl time.Duration) (bool, func(), error) {
+		resp, err := cm.AcquireDistributedLock(ctx, taskName, slotKey, ttl)
+		if err != nil || !resp.Acquired {
+			return false, nil, err
+		}
+		release := func() {
+			relCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			defer cancel()
+			_ = cm.ReleaseDistributedLock(relCtx, taskName, slotKey, resp.Lock.Token)
+		}
+		return true, release, nil
+	}
+}
+
+// =============================================================================
+// Cluster-Wide Work Stealing & Job Dispatch over TCP Envelope v1
+// =============================================================================
+
+// StealWorkFromPeerTCP steals up to max ready pending jobs from peerAddr over TCP Envelope v1 (`CLUSTER.QUEUE.STEAL`)
+// and enqueues them into the local node's queue for execution.
+func (cm *ClusterMesh) StealWorkFromPeerTCP(ctx context.Context, peerAddr string, max int, queues ...string) ([]queue.Job, error) {
+	if cm == nil || cm.app == nil || cm.app.Queue == nil {
+		return nil, errors.New("cluster: queue not initialized")
+	}
+	peerAddr = strings.TrimSpace(peerAddr)
+	if peerAddr == "" || peerAddr == cm.LocalAddr() {
+		return nil, nil
+	}
+	if cm.IsPeerIsolated(peerAddr) {
+		return nil, errors.New("cluster: peer isolated by partition")
+	}
+	if max <= 0 {
+		max = 10
+	}
+	cli, _, err := cm.getOrCreateTCPClient(peerAddr)
+	if err != nil {
+		return nil, err
+	}
+	reqPayload, _ := json.Marshal(map[string]any{
+		"node_id": cm.NodeID(),
+		"max":     max,
+		"queues":  queues,
+	})
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	resp, err := cli.Call(callCtx, rawunified.TCPRequest{
+		Route:      "CLUSTER.QUEUE.STEAL",
+		Payload:    reqPayload,
+		Idempotent: false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var stealOut struct {
+		NodeID string      `json:"node_id"`
+		Stolen int         `json:"stolen"`
+		Jobs   []queue.Job `json:"jobs"`
+	}
+	if err := json.Unmarshal(resp.Payload, &stealOut); err != nil {
+		return nil, err
+	}
+	if len(stealOut.Jobs) == 0 {
+		return nil, nil
+	}
+	accepted, err := cm.app.Queue.AcceptStolenJobs(ctx, stealOut.Jobs...)
+	if len(accepted) > 0 {
+		cm.jobsStolenIn.Add(uint64(len(accepted)))
+	}
+	return accepted, err
+}
+
+// StealWorkFromPeers scans all alive, non-isolated peers in the cluster (prioritizing busy peers with
+// the most pending jobs) and steals up to maxPerPeer ready jobs from each over TCP Envelope v1.
+func (cm *ClusterMesh) StealWorkFromPeers(ctx context.Context, maxPerPeer int, queues ...string) ([]queue.Job, error) {
+	if cm == nil {
+		return nil, errors.New("cluster: nil ClusterMesh")
+	}
+	if maxPerPeer <= 0 {
+		maxPerPeer = 10
+	}
+	peers := cm.Peers()
+	localAddr := cm.LocalAddr()
+
+	var candidates []ClusterPeerInfo
+	for _, p := range peers {
+		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
+			continue
+		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+			continue
+		}
+		candidates = append(candidates, p)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].PendingJobs != candidates[j].PendingJobs {
+			return candidates[i].PendingJobs > candidates[j].PendingJobs
+		}
+		return candidates[i].NodeID < candidates[j].NodeID
+	})
+
+	var allStolen []queue.Job
+	var firstErr error
+	for _, p := range candidates {
+		stolen, err := cm.StealWorkFromPeerTCP(ctx, p.Addr, maxPerPeer, queues...)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if len(stolen) > 0 {
+			allStolen = append(allStolen, stolen...)
+		}
+	}
+	return allStolen, firstErr
+}
+
+// DispatchJobToPeerTCP dispatches one or more jobs directly to peerAddr's queue over TCP Envelope v1 (`CLUSTER.QUEUE.DISPATCH`).
+func (cm *ClusterMesh) DispatchJobToPeerTCP(ctx context.Context, peerAddr string, jobs ...queue.Job) ([]queue.Job, error) {
+	if cm == nil {
+		return nil, errors.New("cluster: nil ClusterMesh")
+	}
+	peerAddr = strings.TrimSpace(peerAddr)
+	if peerAddr == "" {
+		return nil, errors.New("cluster: empty peer address")
+	}
+	if cm.IsPeerIsolated(peerAddr) {
+		return nil, errors.New("cluster: peer isolated by partition")
+	}
+	cli, _, err := cm.getOrCreateTCPClient(peerAddr)
+	if err != nil {
+		return nil, err
+	}
+	rawReq, _ := json.Marshal(map[string]any{
+		"node_id": cm.NodeID(),
+		"jobs":    jobs,
+	})
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	resp, err := cli.Call(callCtx, rawunified.TCPRequest{
+		Route:      "CLUSTER.QUEUE.DISPATCH",
+		Payload:    rawReq,
+		Idempotent: false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Accepted int         `json:"accepted"`
+		Jobs     []queue.Job `json:"jobs"`
+	}
+	if err := json.Unmarshal(resp.Payload, &out); err != nil {
+		return nil, err
+	}
+	cm.jobsDispatchedPeer.Add(uint64(len(out.Jobs)))
+	return out.Jobs, nil
+}
+
+// =============================================================================
+// Cluster-Wide Dead-Letter Queue (DLQ) Inspection & Replay over TCP Envelope v1
+// =============================================================================
+
+// ClusterDeadLetters inspects dead-letter queues across the local node and all alive peers over TCP Envelope v1 (`CLUSTER.DLQ.LIST`).
+func (cm *ClusterMesh) ClusterDeadLetters(ctx context.Context) ([]ClusterDeadLetterEntry, error) {
+	if cm == nil {
+		return nil, errors.New("cluster: nil ClusterMesh")
+	}
+	var entries []ClusterDeadLetterEntry
+	localID := cm.NodeID()
+	localAddr := cm.LocalAddr()
+	if cm.app != nil && cm.app.Queue != nil {
+		for _, j := range cm.app.Queue.DeadLetters() {
+			entries = append(entries, ClusterDeadLetterEntry{
+				NodeID:   localID,
+				NodeAddr: localAddr,
+				Job:      j,
+			})
+		}
+	}
+
+	peers := cm.Peers()
+	var firstErr error
+	for _, p := range peers {
+		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
+			continue
+		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+			continue
+		}
+		cli, _, err := cm.getOrCreateTCPClient(p.Addr)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		resp, callErr := cli.Call(callCtx, rawunified.TCPRequest{
+			Route:      "CLUSTER.DLQ.LIST",
+			Payload:    []byte("{}"),
+			Idempotent: true,
+		})
+		cancel()
+		if callErr != nil {
+			if firstErr == nil {
+				firstErr = callErr
+			}
+			continue
+		}
+		var peerDLQ struct {
+			NodeID string      `json:"node_id"`
+			Addr   string      `json:"addr"`
+			Jobs   []queue.Job `json:"jobs"`
+		}
+		if err := json.Unmarshal(resp.Payload, &peerDLQ); err == nil {
+			nID := peerDLQ.NodeID
+			if nID == "" {
+				nID = p.NodeID
+			}
+			nAddr := peerDLQ.Addr
+			if nAddr == "" {
+				nAddr = p.Addr
+			}
+			for _, j := range peerDLQ.Jobs {
+				entries = append(entries, ClusterDeadLetterEntry{
+					NodeID:   nID,
+					NodeAddr: nAddr,
+					Job:      j,
+				})
+			}
+		}
+	}
+	return entries, firstErr
+}
+
+// ReplayClusterDeadLetters replays dead-lettered jobs matching jobID (or all dead-lettered jobs across the cluster
+// when jobID is "" or "*") over TCP Envelope v1 (`CLUSTER.DLQ.REPLAY`).
+// When stealToLocal is true, dead-lettered jobs on remote peers are extracted over TCP and imported/replayed
+// directly on the local node's queue!
+func (cm *ClusterMesh) ReplayClusterDeadLetters(ctx context.Context, jobID string, stealToLocal ...bool) (int, error) {
+	if cm == nil {
+		return 0, errors.New("cluster: nil ClusterMesh")
+	}
+	jobID = strings.TrimSpace(jobID)
+	steal := len(stealToLocal) > 0 && stealToLocal[0]
+	totalReplayed := 0
+
+	// 1. Replay matching dead-letter jobs on the local node first.
+	if cm.app != nil && cm.app.Queue != nil {
+		if jobID == "" || jobID == "*" {
+			n, err := cm.app.Queue.ReplayAllDeadLetters(ctx)
+			if err == nil && n > 0 {
+				totalReplayed += n
+				cm.dlqJobsReplayed.Add(uint64(n))
+			}
+		} else {
+			if _, err := cm.app.Queue.ReplayDeadLetter(ctx, jobID); err == nil {
+				totalReplayed++
+				cm.dlqJobsReplayed.Add(1)
+				return totalReplayed, nil
+			}
+		}
+	}
+
+	// 2. Replay or extract-and-replay across all alive cluster peers over TCP Envelope v1 (`CLUSTER.DLQ.REPLAY`).
+	peers := cm.Peers()
+	localAddr := cm.LocalAddr()
+	var firstErr error
+	reqPayload, _ := json.Marshal(map[string]any{
+		"node_id":         cm.NodeID(),
+		"job_id":          jobID,
+		"steal_to_caller": steal,
+	})
+
+	for _, p := range peers {
+		if p.Addr == "" || p.Addr == localAddr || p.Status == "left" || p.Status == "dead" {
+			continue
+		}
+		if cm.IsPeerIsolated(p.NodeID) || cm.IsPeerIsolated(p.Addr) {
+			continue
+		}
+		cli, _, err := cm.getOrCreateTCPClient(p.Addr)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		resp, callErr := cli.Call(callCtx, rawunified.TCPRequest{
+			Route:      "CLUSTER.DLQ.REPLAY",
+			Payload:    reqPayload,
+			Idempotent: false,
+		})
+		cancel()
+		if callErr != nil {
+			if firstErr == nil {
+				firstErr = callErr
+			}
+			continue
+		}
+		var replayOut struct {
+			NodeID    string      `json:"node_id"`
+			Replayed  int         `json:"replayed"`
+			Extracted []queue.Job `json:"extracted,omitempty"`
+		}
+		if err := json.Unmarshal(resp.Payload, &replayOut); err != nil {
+			continue
+		}
+		if steal && len(replayOut.Extracted) > 0 && cm.app != nil && cm.app.Queue != nil {
+			for _, extJob := range replayOut.Extracted {
+				if _, impErr := cm.app.Queue.ImportAndReplayDeadLetter(ctx, extJob); impErr == nil {
+					totalReplayed++
+					cm.dlqJobsReplayed.Add(1)
+				}
+			}
+		} else if replayOut.Replayed > 0 {
+			totalReplayed += replayOut.Replayed
+			cm.dlqJobsReplayed.Add(uint64(replayOut.Replayed))
+		}
+		if jobID != "" && jobID != "*" && totalReplayed > 0 {
+			break
+		}
+	}
+	return totalReplayed, firstErr
+}
+
 

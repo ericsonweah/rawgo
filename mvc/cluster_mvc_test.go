@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/scheduler"
 	"rawgo.local/primitives/store"
 	rawunified "rawgo.local/primitives/unified"
 )
@@ -552,4 +556,307 @@ func TestClusterConsensusLeaderElectionQuorumWritesFailoverAndSplitBrainFencing(
 		}
 	}
 }
+
+func TestClusterDistributedJobQueueWorkStealingOnOneServerCronAndDLQReplay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	const clusterID = "rawgo-dist-queue-sched-v1"
+	const sharedSecret = "cluster-queue-sched-secret-2026"
+
+	nodeA, addrA := newClusterTestNode(t, ctx, "node-a", clusterID, sharedSecret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeA.Shutdown(shCtx)
+	}()
+
+	nodeB, addrB := newClusterTestNode(t, ctx, "node-b", clusterID, sharedSecret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeB.Shutdown(shCtx)
+	}()
+
+	nodeC, addrC := newClusterTestNode(t, ctx, "node-c", clusterID, sharedSecret)
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shCancel()
+		_ = nodeC.Shutdown(shCtx)
+	}()
+
+	// Form full 3-node mesh and elect NodeA as primary coordinator.
+	if err := nodeB.Cluster.Join(ctx, addrA); err != nil {
+		t.Fatalf("nodeB.Join(addrA) failed: %v", err)
+	}
+	if err := nodeC.Cluster.Join(ctx, addrB); err != nil {
+		t.Fatalf("nodeC.Join(addrB) failed: %v", err)
+	}
+	_, _ = nodeA.Cluster.PingPeerUDP(ctx, addrC)
+
+	for _, n := range []*App{nodeA, nodeB, nodeC} {
+		n.Cluster.EnableConsensus(true)
+	}
+	if won, err := nodeA.Cluster.StartElection(ctx); err != nil || !won {
+		t.Fatalf("expected NodeA to win election, won=%v err=%v", won, err)
+	}
+
+	// =========================================================================
+	// Part 1: Cluster-Wide Work Stealing over TCP Envelope v1 (`CLUSTER.QUEUE.STEAL`)
+	// =========================================================================
+	var executedByNode sync.Map
+	var stolenCompletedCount atomic.Int32
+
+	for _, n := range []*App{nodeA, nodeB, nodeC} {
+		nodeName := n.Cluster.NodeID()
+		n.Queue.Register("cluster.compute", func(ctx context.Context, job queue.Job) error {
+			executedByNode.Store(job.Payload["task_key"], nodeName)
+			stolenCompletedCount.Add(1)
+			return nil
+		})
+	}
+
+	// Enqueue 6 jobs onto NodeA while NodeA's workers are NOT started (simulating a backlogged node).
+	for i := 1; i <= 6; i++ {
+		key := fmt.Sprintf("task-%d", i)
+		if _, err := nodeA.Queue.Enqueue(ctx, queue.Job{
+			Type:    "cluster.compute",
+			Queue:   "default",
+			Payload: map[string]string{"task_key": key},
+		}); err != nil {
+			t.Fatalf("nodeA.Queue.Enqueue(%s) failed: %v", key, err)
+		}
+	}
+	if got := nodeA.Queue.Stats().Pending; got != 6 {
+		t.Fatalf("expected 6 pending jobs on NodeA before work stealing, got %d", got)
+	}
+
+	// Exchange heartbeats so NodeB and NodeC see NodeA's PendingJobs=6 in ClusterPeerInfo.
+	_, _ = nodeB.Cluster.PingPeerUDP(ctx, addrA)
+	_, _ = nodeC.Cluster.PingPeerUDP(ctx, addrA)
+
+	// NodeB steals up to 3 jobs from peers; NodeC steals up to 3 jobs via HTTP POST /api/cluster/queue/steal!
+	stolenB, err := nodeB.Cluster.StealWorkFromPeers(ctx, 3, "default")
+	if err != nil || len(stolenB) != 3 {
+		t.Fatalf("expected NodeB to steal 3 jobs from NodeA, got %d (err=%v)", len(stolenB), err)
+	}
+
+	stealReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addrC+"/api/cluster/queue/steal",
+		strings.NewReader(fmt.Sprintf(`{"peer_addr":%q,"max_per_peer":3,"queues":["default"]}`, addrA)))
+	stealReq.Header.Set("Content-Type", "application/json")
+	stealReq.Header.Set("X-Requested-With", "RawGo-Cluster")
+	httpResp, err := http.DefaultClient.Do(stealReq)
+	if err != nil {
+		t.Fatalf("POST /api/cluster/queue/steal on NodeC failed: %v", err)
+	}
+	var stealHTTPOut struct {
+		Stolen int         `json:"stolen"`
+		Jobs   []queue.Job `json:"jobs"`
+	}
+	_ = json.NewDecoder(httpResp.Body).Decode(&stealHTTPOut)
+	_ = httpResp.Body.Close()
+	if httpResp.StatusCode != http.StatusOK || stealHTTPOut.Stolen != 3 {
+		t.Fatalf("expected HTTP work steal on NodeC to steal 3 jobs, status=%d out=%+v", httpResp.StatusCode, stealHTTPOut)
+	}
+
+	if got := nodeA.Queue.Stats().Pending; got != 0 {
+		t.Fatalf("expected 0 pending jobs remaining on NodeA after work stealing, got %d", got)
+	}
+	if got := nodeA.Cluster.Status().Metrics.JobsStolenOut; got != 6 {
+		t.Fatalf("expected NodeA JobsStolenOut == 6, got %d", got)
+	}
+
+	// Start workers on NodeB and NodeC to execute the stolen jobs.
+	nodeB.Queue.StartWorkers(ctx, 2)
+	nodeC.Queue.StartWorkers(ctx, 2)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && stolenCompletedCount.Load() < 6 {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := stolenCompletedCount.Load(); got != 6 {
+		t.Fatalf("expected all 6 stolen jobs to complete on NodeB & NodeC, got %d", got)
+	}
+	for i := 1; i <= 6; i++ {
+		key := fmt.Sprintf("task-%d", i)
+		val, ok := executedByNode.Load(key)
+		if !ok || (val != "node-b" && val != "node-c") {
+			t.Fatalf("expected %s to be executed by node-b or node-c, got %v (ok=%v)", key, val, ok)
+		}
+	}
+
+	// =========================================================================
+	// Part 2: Distributed Cron Singleton Locks (`OnOneServer()`) across ClusterMesh
+	// =========================================================================
+	var singletonRuns atomic.Int32
+	var everyServerRuns atomic.Int32
+
+	baseNow := time.Now().UTC().Add(-50 * time.Millisecond)
+	for _, n := range []*App{nodeA, nodeB, nodeC} {
+		// 1) Singleton schedule with OnOneServer() enabled: must run on at most 1 node per occurrence!
+		_, err := n.Scheduler.Register(scheduler.Definition{
+			ID:          "cluster.singleton.billing",
+			Name:        "cluster.singleton.billing",
+			Kind:        scheduler.KindFixedRate,
+			Interval:    100 * time.Millisecond,
+			RunAt:       baseNow,
+			OnOneServer: true,
+			LeaseTTL:    5 * time.Second,
+			Handler: func(ctx context.Context, exec scheduler.ExecutionContext) error {
+				singletonRuns.Add(1)
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("Scheduler.Register(singleton) on %s failed: %v", n.Cluster.NodeID(), err)
+		}
+
+		// 2) Standard non-singleton schedule: runs locally on every node!
+		_, err = n.Scheduler.Register(scheduler.Definition{
+			ID:          "cluster.local.telemetry",
+			Name:        "cluster.local.telemetry",
+			Kind:        scheduler.KindFixedRate,
+			Interval:    100 * time.Millisecond,
+			RunAt:       baseNow,
+			OnOneServer: false,
+			Handler: func(ctx context.Context, exec scheduler.ExecutionContext) error {
+				everyServerRuns.Add(1)
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("Scheduler.Register(telemetry) on %s failed: %v", n.Cluster.NodeID(), err)
+		}
+	}
+
+	// Tick all 3 nodes for Occurrence #1 (`baseNow + 10ms`)
+	tick1 := baseNow.Add(10 * time.Millisecond)
+	nodeA.Scheduler.Tick(ctx, tick1, false)
+	nodeB.Scheduler.Tick(ctx, tick1, false)
+	nodeC.Scheduler.Tick(ctx, tick1, false)
+
+	if got := singletonRuns.Load(); got != 1 {
+		t.Fatalf("expected OnOneServer singleton schedule to run exactly 1 time across 3 nodes on Tick #1, got %d", got)
+	}
+	if got := everyServerRuns.Load(); got != 3 {
+		t.Fatalf("expected non-singleton schedule to run 3 times across 3 nodes on Tick #1, got %d", got)
+	}
+
+	// Tick all 3 nodes for Occurrence #2 (`baseNow + 110ms`)
+	tick2 := baseNow.Add(110 * time.Millisecond)
+	nodeB.Scheduler.Tick(ctx, tick2, false)
+	nodeC.Scheduler.Tick(ctx, tick2, false)
+	nodeA.Scheduler.Tick(ctx, tick2, false)
+
+	if got := singletonRuns.Load(); got != 2 {
+		t.Fatalf("expected OnOneServer singleton schedule to run 2 times total after Tick #2, got %d", got)
+	}
+	if got := everyServerRuns.Load(); got != 6 {
+		t.Fatalf("expected non-singleton schedule to run 6 times total after Tick #2, got %d", got)
+	}
+
+	// Verify coordinator lock metrics on NodeA
+	coordMetrics := nodeA.Cluster.Status().Metrics
+	if coordMetrics.LocksAcquired < 2 || coordMetrics.LocksRejected < 4 {
+		t.Fatalf("expected coordinator NodeA LocksAcquired>=2 and LocksRejected>=4, got %+v", coordMetrics)
+	}
+
+	// =========================================================================
+	// Part 3: Dead-Letter Queue (DLQ) Inspection & Replay over TCP Envelope v1
+	// =========================================================================
+	var allowFlakySuccess atomic.Bool
+	var dlqRecoveredBy sync.Map
+
+	nodeA.Queue.StartWorkers(ctx, 1)
+	for _, n := range []*App{nodeA, nodeB, nodeC} {
+		nodeName := n.Cluster.NodeID()
+		n.Queue.Register("cluster.webhook.flaky", func(ctx context.Context, job queue.Job) error {
+			if !allowFlakySuccess.Load() {
+				return errors.New("webhook endpoint 503 unavailable")
+			}
+			dlqRecoveredBy.Store(job.Payload["webhook_id"], nodeName)
+			return nil
+		})
+	}
+
+	// Enqueue failing jobs on NodeA ("wh-alpha") and NodeB ("wh-beta") with MaxAttempts: 1
+	jobAlpha, err := nodeA.Queue.Enqueue(ctx, queue.Job{
+		Type:        "cluster.webhook.flaky",
+		Queue:       "default",
+		MaxAttempts: 1,
+		Payload:     map[string]string{"webhook_id": "wh-alpha"},
+	})
+	if err != nil {
+		t.Fatalf("Enqueue wh-alpha on NodeA failed: %v", err)
+	}
+	jobBeta, err := nodeB.Queue.Enqueue(ctx, queue.Job{
+		Type:        "cluster.webhook.flaky",
+		Queue:       "default",
+		MaxAttempts: 1,
+		Payload:     map[string]string{"webhook_id": "wh-beta"},
+	})
+	if err != nil {
+		t.Fatalf("Enqueue wh-beta on NodeB failed: %v", err)
+	}
+
+	// Wait for both jobs to exhaust retries and enter Dead-Letter Queues on NodeA and NodeB
+	dlqDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(dlqDeadline) {
+		if nodeA.Queue.Stats().Failed == 1 && nodeB.Queue.Stats().Failed == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if nodeA.Queue.Stats().Failed != 1 || nodeB.Queue.Stats().Failed != 1 {
+		t.Fatalf("expected 1 DLQ job on NodeA and 1 DLQ job on NodeB, got A=%d B=%d",
+			nodeA.Queue.Stats().Failed, nodeB.Queue.Stats().Failed)
+	}
+
+	// Inspect cluster-wide DLQ from NodeC via `ClusterDeadLetters` (and HTTP GET /api/cluster/dlq)
+	dlqEntries, err := nodeC.Cluster.ClusterDeadLetters(ctx)
+	if err != nil || len(dlqEntries) != 2 {
+		t.Fatalf("expected NodeC ClusterDeadLetters to discover 2 DLQ jobs across cluster, got %+v (err=%v)", dlqEntries, err)
+	}
+
+	// Now allow flaky webhook handler to succeed and replay across the cluster over TCP Envelope v1!
+	allowFlakySuccess.Store(true)
+
+	// 1) Replay jobAlpha in-place on NodeA triggered remotely from NodeC
+	replayedAlpha, err := nodeC.Cluster.ReplayClusterDeadLetters(ctx, jobAlpha.ID, false)
+	if err != nil || replayedAlpha != 1 {
+		t.Fatalf("expected ReplayClusterDeadLetters(jobAlpha) from NodeC to replay 1 job, got %d (err=%v)", replayedAlpha, err)
+	}
+
+	// 2) Replay remaining DLQ jobs (jobBeta on NodeB) with stealToLocal=true so NodeC extracts it over TCP and executes it locally!
+	replayedBeta, err := nodeC.Cluster.ReplayClusterDeadLetters(ctx, jobBeta.ID, true)
+	if err != nil || replayedBeta != 1 {
+		t.Fatalf("expected ReplayClusterDeadLetters(jobBeta, stealToLocal=true) on NodeC to replay 1 job, got %d (err=%v)", replayedBeta, err)
+	}
+
+	replayDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(replayDeadline) {
+		_, okA := dlqRecoveredBy.Load("wh-alpha")
+		_, okB := dlqRecoveredBy.Load("wh-beta")
+		if okA && okB {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	execAlpha, okA := dlqRecoveredBy.Load("wh-alpha")
+	execBeta, okB := dlqRecoveredBy.Load("wh-beta")
+	if !okA || execAlpha != "node-a" {
+		t.Fatalf("expected wh-alpha to be replayed in-place on node-a, got %v (ok=%v)", execAlpha, okA)
+	}
+	if !okB || execBeta != "node-c" {
+		t.Fatalf("expected wh-beta to be extracted from node-b and replayed locally on node-c, got %v (ok=%v)", execBeta, okB)
+	}
+
+	// Verify cluster-wide DLQ is now completely empty across all 3 nodes!
+	remainingDLQ, err := nodeC.Cluster.ClusterDeadLetters(ctx)
+	if err != nil || len(remainingDLQ) != 0 {
+		t.Fatalf("expected 0 remaining DLQ jobs across cluster after replay, got %+v (err=%v)", remainingDLQ, err)
+	}
+}
+
 
