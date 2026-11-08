@@ -45,6 +45,9 @@ type operationActorContextKey struct{}
 
 // WithOperationActor attaches an OperationActor to ctx for multi-tenant operation authorization.
 func WithOperationActor(ctx context.Context, actor OperationActor) context.Context {
+	if cleanTenant := strings.TrimSpace(actor.TenantID); cleanTenant != "" && CurrentTenantID(ctx) == "" {
+		ctx = WithTenant(ctx, cleanTenant)
+	}
 	return context.WithValue(ctx, operationActorContextKey{}, actor)
 }
 

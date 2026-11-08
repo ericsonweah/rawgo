@@ -4196,6 +4196,9 @@ func (cm *ClusterMesh) ScatterGatherHybridRAG(ctx context.Context, req Federated
 	if cm == nil || cm.app == nil {
 		return HybridRAGResponse{}, errors.New("mvc: ClusterMesh is not initialized")
 	}
+	if _, _, err := resolveRAGRequestTenant(ctx, &req); err != nil {
+		return HybridRAGResponse{}, err
+	}
 	cm.scatterGatherQueries.Add(1)
 
 	if req.TopK <= 0 {

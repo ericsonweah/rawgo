@@ -1819,6 +1819,24 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 				r = r.WithContext(security.WithPrincipal(r.Context(), p))
 			}
 		}
+		tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+		if tenantID == "" {
+			tenantID = strings.TrimSpace(r.Header.Get("X-RawGo-Tenant"))
+		}
+		if tenantID == "" {
+			if p, ok := security.PrincipalFromContext(r.Context()); ok && p != nil && p.Attributes != nil {
+				tenantID = strings.TrimSpace(p.Attributes["tenant_id"])
+			}
+		}
+		if tenantID == "" {
+			if sess := session.FromContext(r.Context()); sess != nil {
+				tenantID = strings.TrimSpace(sess.Get("tenant_id"))
+			}
+		}
+		if tenantID != "" {
+			r = r.WithContext(store.WithTenant(r.Context(), tenantID))
+			w.Header().Set("X-Tenant-ID", tenantID)
+		}
 		next.ServeHTTP(w, r)
 	})
 }

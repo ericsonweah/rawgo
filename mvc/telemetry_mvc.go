@@ -66,6 +66,12 @@ func ensureUnifiedClientTraceHookInstalled() {
 					ctx, _ = telemetry.Extract(ctx, telemetry.MapCarrier(meta))
 				}
 			}
+			// Propagate active multi-tenant RLS context across outbound WS/TCP/UDP client calls.
+			if tid := CurrentTenantID(ctx); tid != "" {
+				if strings.TrimSpace(meta["x-tenant-id"]) == "" && strings.TrimSpace(meta["tenant_id"]) == "" {
+					meta["x-tenant-id"] = tid
+				}
+			}
 
 			tracer := telemetry.TracerFromContext(ctx)
 			if tracer == nil {

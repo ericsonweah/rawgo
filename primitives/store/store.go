@@ -1133,8 +1133,10 @@ type PageResult struct {
 }
 
 type eqFilter struct {
-	column string
-	value  string
+	column   string
+	value    string
+	blindCol string
+	plainVal string
 }
 
 // QueryBuilder provides a fluent, index-aware query and pagination builder over a table within a Tx.

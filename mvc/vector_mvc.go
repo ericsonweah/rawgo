@@ -33,6 +33,7 @@ type HybridRAGHit struct {
 
 // HybridRAGResponse contains the fused retrieval hits and the AI-synthesized answer.
 type HybridRAGResponse struct {
+	TenantID           string         `json:"tenant_id,omitempty"`
 	Query              string         `json:"query"`
 	Hits               []HybridRAGHit `json:"hits"`
 	Answer             string         `json:"answer"`
@@ -44,6 +45,7 @@ type HybridRAGResponse struct {
 
 // FederatedRAGRequest specifies a local or cluster-wide scatter-gather Hybrid RAG query (`CLUSTER.RAG.SEARCH`).
 type FederatedRAGRequest struct {
+	TenantID       string              `json:"tenant_id,omitempty"`
 	Query          string              `json:"query"`
 	QueryVector    []float32           `json:"query_vector,omitempty"`
 	TopK           int                 `json:"top_k,omitempty"`
@@ -184,6 +186,23 @@ func (app *App) configureVectorIntegration(customOpts *vector.Options, persisten
 // IndexHybridDocument indexes a document simultaneously into `app.Search` (Okapi BM25F)
 // and `app.Vectors` (HNSW semantic embedding via `app.AI.Embed`).
 func (app *App) IndexHybridDocument(ctx context.Context, id, title, body string, metadata map[string]string) error {
+	if ctxTenant := CurrentTenantID(ctx); ctxTenant != "" {
+		if metadata == nil {
+			metadata = make(map[string]string, 2)
+		} else {
+			cp := make(map[string]string, len(metadata)+2)
+			for k, v := range metadata {
+				cp[k] = v
+			}
+			metadata = cp
+		}
+		if strings.TrimSpace(metadata["tenant_id"]) == "" {
+			metadata["tenant_id"] = ctxTenant
+		}
+		if strings.TrimSpace(metadata["rls_tenant_id"]) == "" {
+			metadata["rls_tenant_id"] = ctxTenant
+		}
+	}
 	if app.Search != nil {
 		facets := make(map[string][]string, len(metadata))
 		for k, v := range metadata {
@@ -226,6 +245,63 @@ func (app *App) IndexHybridDocument(ctx context.Context, id, title, body string,
 	return nil
 }
 
+func resolveRAGRequestTenant(ctx context.Context, req *FederatedRAGRequest) (string, bool, error) {
+	bypass := IsRLSBypassed(ctx)
+	ctxTenant := CurrentTenantID(ctx)
+	reqTenant := strings.TrimSpace(req.TenantID)
+	if !bypass && reqTenant != "" && ctxTenant != "" && reqTenant != ctxTenant {
+		return "", false, ErrCrossTenantAccess
+	}
+	activeTenant := reqTenant
+	if activeTenant == "" {
+		activeTenant = ctxTenant
+	}
+	if !bypass && activeTenant != "" {
+		if fTenant := strings.TrimSpace(req.MetadataFilter["tenant_id"]); fTenant != "" && fTenant != activeTenant {
+			return "", false, ErrCrossTenantAccess
+		}
+		if tVals := req.TermFilters["tenant_id"]; len(tVals) > 0 {
+			for _, tv := range tVals {
+				if strings.TrimSpace(tv) != "" && strings.TrimSpace(tv) != activeTenant {
+					return "", false, ErrCrossTenantAccess
+				}
+			}
+		}
+	}
+	if activeTenant != "" {
+		req.TenantID = activeTenant
+	}
+	return activeTenant, bypass, nil
+}
+
+func ragHitAllowedForTenant(facets map[string][]string, metadata map[string]string, activeTenant string, bypassRLS bool) bool {
+	if bypassRLS {
+		return true
+	}
+	docTenant := ""
+	if metadata != nil {
+		docTenant = strings.TrimSpace(metadata["rls_tenant_id"])
+		if docTenant == "" {
+			docTenant = strings.TrimSpace(metadata["tenant_id"])
+		}
+	}
+	if docTenant == "" && facets != nil {
+		if vals := facets["rls_tenant_id"]; len(vals) > 0 {
+			docTenant = strings.TrimSpace(vals[0])
+		}
+		if docTenant == "" {
+			if vals := facets["tenant_id"]; len(vals) > 0 {
+				docTenant = strings.TrimSpace(vals[0])
+			}
+		}
+	}
+	cleanActive := strings.TrimSpace(activeTenant)
+	if docTenant != "" {
+		return cleanActive != "" && docTenant == cleanActive
+	}
+	return true
+}
+
 // HybridSearchRAG executes lexical BM25F search (`app.Search`) and HNSW vector similarity
 // search (`app.Vectors` + `app.AI.Embed`), fuses the rankings via Reciprocal Rank Fusion
 // (RRF, k=60), and synthesizes a grounded answer via `app.AI.Generate`.
@@ -241,23 +317,28 @@ func (app *App) HybridSearchRAGFiltered(
 	termFilters map[string][]string,
 	metadataFilter map[string]string,
 ) (HybridRAGResponse, error) {
-	shardResp := app.executeLocalShardRAG(ctx, FederatedRAGRequest{
+	req := FederatedRAGRequest{
 		Query:          queryText,
 		TopK:           topK,
 		TermFilters:    termFilters,
 		MetadataFilter: metadataFilter,
 		LocalOnly:      true,
 		SkipSynthesis:  true,
-	})
-	return app.fuseShardRAGResponses(ctx, FederatedRAGRequest{
-		Query:          queryText,
-		TopK:           topK,
-		TermFilters:    termFilters,
-		MetadataFilter: metadataFilter,
-	}, []ShardRAGQueryResponse{shardResp}, false)
+	}
+	if _, _, err := resolveRAGRequestTenant(ctx, &req); err != nil {
+		return HybridRAGResponse{}, err
+	}
+	shardResp := app.executeLocalShardRAG(ctx, req)
+	fuseReq := req
+	fuseReq.SkipSynthesis = false
+	return app.fuseShardRAGResponses(ctx, fuseReq, []ShardRAGQueryResponse{shardResp}, false)
 }
 
 func (app *App) executeLocalShardRAG(ctx context.Context, req FederatedRAGRequest) ShardRAGQueryResponse {
+	activeTenant, bypassRLS, tenantErr := resolveRAGRequestTenant(ctx, &req)
+	if tenantErr != nil {
+		return ShardRAGQueryResponse{}
+	}
 	topK := req.TopK
 	if topK <= 0 {
 		topK = 5
@@ -298,12 +379,15 @@ func (app *App) executeLocalShardRAG(ctx context.Context, req FederatedRAGReques
 		}
 		if sRes, err := app.Search.Search(ctx, search.SearchRequest{
 			Query:           req.Query,
-			Limit:           topK * 3,
+			Limit:           topK * 4,
 			TermFilters:     sFilters,
 			HighlightFields: []string{"title", "body"},
 		}); err == nil {
 			for _, h := range sRes.Hits {
 				if !matchesShard(h.Shard) {
+					continue
+				}
+				if !ragHitAllowedForTenant(h.Document.Facets, h.Document.Fields, activeTenant, bypassRLS) {
 					continue
 				}
 				if len(req.MetadataFilter) > 0 {
@@ -342,11 +426,14 @@ func (app *App) executeLocalShardRAG(ctx context.Context, req FederatedRAGReques
 	if app.Vectors != nil && len(qVec) > 0 {
 		if vHits, err := app.Vectors.Search(vector.SearchRequest{
 			Vector: qVec,
-			TopK:   topK * 3,
+			TopK:   topK * 4,
 			Filter: req.MetadataFilter,
 		}); err == nil {
 			for _, vh := range vHits {
 				if !matchesShard(vh.Shard) {
+					continue
+				}
+				if !ragHitAllowedForTenant(nil, vh.Metadata, activeTenant, bypassRLS) {
 					continue
 				}
 				if !matchesRAGTermFilters(vh.Metadata, req.TermFilters) {
@@ -368,6 +455,10 @@ func (app *App) fuseShardRAGResponses(
 	shardResponses []ShardRAGQueryResponse,
 	federated bool,
 ) (HybridRAGResponse, error) {
+	activeTenant, bypassRLS, err := resolveRAGRequestTenant(ctx, &req)
+	if err != nil {
+		return HybridRAGResponse{}, err
+	}
 	topK := req.TopK
 	if topK <= 0 {
 		topK = 5
@@ -470,6 +561,9 @@ func (app *App) fuseShardRAGResponses(
 
 	fused := make([]HybridRAGHit, 0, len(byID))
 	for _, item := range byID {
+		if !ragHitAllowedForTenant(nil, item.Metadata, activeTenant, bypassRLS) {
+			continue
+		}
 		fused = append(fused, *item)
 	}
 	sort.Slice(fused, func(i, j int) bool {
@@ -510,6 +604,7 @@ func (app *App) fuseShardRAGResponses(
 	}
 
 	return HybridRAGResponse{
+		TenantID:           activeTenant,
 		Query:              req.Query,
 		Hits:               fused,
 		Answer:             answer,
@@ -523,6 +618,9 @@ func (app *App) fuseShardRAGResponses(
 // FederatedHybridSearchRAG executes a scatter-gather Hybrid RAG search across the local node and all
 // reachable peers in `app.Cluster` (or locally if `req.LocalOnly` is true or `app.Cluster` is nil).
 func (app *App) FederatedHybridSearchRAG(ctx context.Context, req FederatedRAGRequest) (HybridRAGResponse, error) {
+	if _, _, err := resolveRAGRequestTenant(ctx, &req); err != nil {
+		return HybridRAGResponse{}, err
+	}
 	if app.Cluster != nil && !req.LocalOnly {
 		return app.Cluster.ScatterGatherHybridRAG(ctx, req)
 	}

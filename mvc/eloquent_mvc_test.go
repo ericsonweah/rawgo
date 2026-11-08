@@ -18,6 +18,7 @@ import (
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/crypto"
 	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/graphql"
 	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/store"
 	rawunified "rawgo.local/primitives/unified"
@@ -2133,6 +2134,284 @@ func TestMVCEloquentEncryptedColumnsBlindIndexAndKeyRotation(t *testing.T) {
 		t.Fatalf("expected decrypted Grace Hopper after rotation, got %+v (err=%v)", afterRot, err)
 	}
 }
+
+type mvcTenantDocument struct {
+	ID            string            `db:"id,primary" json:"id"`
+	TenantID      string            `db:"tenant_id,rls" json:"tenant_id"`
+	Title         string            `db:"title,required" json:"title"`
+	Body          string            `db:"body,required" json:"body"`
+	ContactEmail  string            `db:"contact_email,encrypted,blind_index=email_bidx" json:"contact_email"`
+	SecretPayload string            `db:"secret_payload,encrypted=chacha20-poly1305,blind_index=secret_bidx" json:"secret_payload"`
+	Confidential  map[string]string `db:"confidential,cast=encrypted_json" json:"confidential"`
+	CreatedAt     time.Time         `db:"created_at,auto_now_add" json:"created_at"`
+	UpdatedAt     time.Time         `db:"updated_at,auto_now" json:"updated_at"`
+}
+
+func (mvcTenantDocument) TableName() string { return "mvc_tenant_documents" }
+
+func TestMVCMultiTenantRLSCryptographicIsolationLiveQueryGraphQLAndRAG(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":     "RawGo-MultiTenant-RLS-Test",
+		"APP_ENV":      "testing",
+		"APP_SECRET":   "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+		"UNIFIED_ADDR": "127.0.0.1:0",
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer func() { _ = app.Shutdown(context.Background()) }()
+
+	if err := mvc.AutoMigrate[mvcTenantDocument](ctx, app); err != nil {
+		t.Fatalf("AutoMigrate[mvcTenantDocument]: %v", err)
+	}
+	mvc.RegisterGraphQLModel[mvcTenantDocument](app, mvc.GraphQLModelConfig[mvcTenantDocument]{
+		TypeName: "TenantDocument",
+		Singular: "tenantDocument",
+		Plural:   "tenantDocuments",
+	})
+	unsubRAG := mvc.ObserveHybridRAG[mvcTenantDocument](app)
+	defer unsubRAG()
+
+	// 1. Unscoped Eloquent and GraphQL operations must fail with ErrTenantRequired
+	if _, err := mvc.Model[mvcTenantDocument](app).Get(ctx); !errors.Is(err, mvc.ErrTenantRequired) {
+		t.Fatalf("expected unscoped Get to fail with ErrTenantRequired, got %v", err)
+	}
+	unscopedGQL := app.GraphQL.Execute(ctx, graphql.Request{
+		Query: `query { tenantDocuments { id title } }`,
+	})
+	if !unscopedGQL.HasErrors() {
+		t.Fatalf("expected unscoped GraphQL query on RLS model to fail with error")
+	}
+
+	ctxAlpha := mvc.WithTenant(ctx, "tenant-alpha")
+	ctxBeta := mvc.WithTenant(ctx, "tenant-beta")
+
+	// 2. Subscribe LiveQuery & GraphQL Subscription for tenant-alpha before inserting records
+	alphaLiveEvents := make(chan store.LiveQueryDelta, 8)
+	_, unsubAlphaLive, err := app.DB.LiveQueries().Subscribe(ctxAlpha, store.LiveQuerySpec{
+		Table: "mvc_tenant_documents",
+	}, func(_ context.Context, d store.LiveQueryDelta) {
+		alphaLiveEvents <- d
+	})
+	if err != nil {
+		t.Fatalf("LiveQueries().Subscribe(ctxAlpha): %v", err)
+	}
+	defer unsubAlphaLive()
+
+	alphaGQLSubCh, err := app.GraphQL.Subscribe(ctxAlpha, graphql.Request{
+		Query: `subscription { tenantDocumentEvents(stage: "created") }`,
+	})
+	if err != nil {
+		t.Fatalf("GraphQL.Subscribe(ctxAlpha): %v", err)
+	}
+
+	// 3. Create records for tenant-alpha and tenant-beta with IDENTICAL email & secret payload
+	docAlpha := mvcTenantDocument{
+		Title:         "Alpha Sovereign Architecture",
+		Body:          "Alpha orbital telemetry protocol with zero-knowledge encryption.",
+		ContactEmail:  "security@shared-enterprise.io",
+		SecretPayload: "shared-plaintext-vault-token-999",
+		Confidential:  map[string]string{"compartment": "alpha-core"},
+	}
+	if err := mvc.Model[mvcTenantDocument](app).Create(ctxAlpha, &docAlpha); err != nil {
+		t.Fatalf("Create docAlpha: %v", err)
+	}
+	if docAlpha.TenantID != "tenant-alpha" {
+		t.Fatalf("expected docAlpha.TenantID auto-populated to 'tenant-alpha', got %q", docAlpha.TenantID)
+	}
+
+	docBeta := mvcTenantDocument{
+		Title:         "Beta Quantum Ledger",
+		Body:          "Beta distributed settlement engine for planetary clearing.",
+		ContactEmail:  "security@shared-enterprise.io",
+		SecretPayload: "shared-plaintext-vault-token-999",
+		Confidential:  map[string]string{"compartment": "beta-core"},
+	}
+	if err := mvc.Model[mvcTenantDocument](app).Create(ctxBeta, &docBeta); err != nil {
+		t.Fatalf("Create docBeta: %v", err)
+	}
+	if docBeta.TenantID != "tenant-beta" {
+		t.Fatalf("expected docBeta.TenantID auto-populated to 'tenant-beta', got %q", docBeta.TenantID)
+	}
+
+	// 4. Verify LiveQuery and GraphQL subscription for tenant-alpha ONLY received docAlpha (never docBeta!)
+	select {
+	case delta := <-alphaLiveEvents:
+		if len(delta.Added) != 1 || fmt.Sprint(delta.Added[0]["id"]) != docAlpha.ID {
+			t.Fatalf("expected alpha LiveQuery delta for docAlpha only, got %+v", delta)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for alpha LiveQuery delta")
+	}
+	select {
+	case leak := <-alphaLiveEvents:
+		t.Fatalf("cross-tenant LiveQuery leak! tenant-alpha received event from tenant-beta: %+v", leak)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	select {
+	case gqlEv := <-alphaGQLSubCh:
+		raw, _ := json.Marshal(gqlEv.Data)
+		if !strings.Contains(string(raw), docAlpha.ID) || strings.Contains(string(raw), docBeta.ID) {
+			t.Fatalf("unexpected GraphQL subscription payload for tenant-alpha: %s", string(raw))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for tenant-alpha GraphQL subscription event")
+	}
+	select {
+	case leak := <-alphaGQLSubCh:
+		t.Fatalf("cross-tenant GraphQL subscription leak! received: %+v", leak)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// 5. Verify on-disk cryptographic tenant isolation (distinct blind indexes + HKDF subkeys + tenant AAD)
+	_ = app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+		rawAlpha, err := tx.Get("mvc_tenant_documents", docAlpha.ID)
+		if err != nil {
+			t.Fatalf("tx.Get docAlpha: %v", err)
+		}
+		rawBeta, err := tx.Get("mvc_tenant_documents", docBeta.ID)
+		if err != nil {
+			t.Fatalf("tx.Get docBeta: %v", err)
+		}
+		if rawAlpha.String("email_bidx") == rawBeta.String("email_bidx") {
+			t.Fatalf("expected distinct tenant-isolated email_bidx tokens for identical email across tenants, got %q", rawAlpha.String("email_bidx"))
+		}
+		if rawAlpha.String("secret_bidx") == rawBeta.String("secret_bidx") {
+			t.Fatalf("expected distinct tenant-isolated secret_bidx tokens across tenants, got %q", rawAlpha.String("secret_bidx"))
+		}
+		betaRing, err := app.TenantKeyRing("tenant-beta")
+		if err != nil {
+			t.Fatalf("TenantKeyRing(tenant-beta): %v", err)
+		}
+		if _, _, _, err := betaRing.Decrypt(rawAlpha.String("contact_email"), []byte("tenant:tenant-alpha|mvc_tenant_documents.contact_email")); err == nil {
+			t.Fatalf("expected tenant-beta HKDF key ring to fail decrypting tenant-alpha ciphertext")
+		}
+		return nil
+	})
+
+	// 6. Verify blind-index search is strictly isolated per tenant
+	foundAlpha, err := mvc.Model[mvcTenantDocument](app).WhereEq("contact_email", "security@shared-enterprise.io").Get(ctxAlpha)
+	if err != nil || len(foundAlpha) != 1 || foundAlpha[0].ID != docAlpha.ID || foundAlpha[0].Confidential["compartment"] != "alpha-core" {
+		t.Fatalf("expected tenant-alpha blind-index lookup to return only docAlpha, got %+v (err=%v)", foundAlpha, err)
+	}
+	foundBeta, err := mvc.Model[mvcTenantDocument](app).WhereEq("contact_email", "security@shared-enterprise.io").Get(ctxBeta)
+	if err != nil || len(foundBeta) != 1 || foundBeta[0].ID != docBeta.ID || foundBeta[0].Confidential["compartment"] != "beta-core" {
+		t.Fatalf("expected tenant-beta blind-index lookup to return only docBeta, got %+v (err=%v)", foundBeta, err)
+	}
+
+	// 7. Verify HTTP X-Tenant-ID automatic context binding on GraphQL & Crypto endpoints
+	gqlBody, _ := json.Marshal(map[string]any{
+		"query": `query { tenantDocuments { id tenant_id title contact_email } }`,
+	})
+	httpReq := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(gqlBody))
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Requested-With", "RawGo-Test")
+	httpReq.Header.Set("X-Tenant-ID", "tenant-alpha")
+	httpRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(httpRec, httpReq)
+	if httpRec.Code != http.StatusOK || httpRec.Header().Get("X-Tenant-ID") != "tenant-alpha" {
+		t.Fatalf("expected HTTP 200 with X-Tenant-ID=tenant-alpha, got status=%d body=%s", httpRec.Code, httpRec.Body.String())
+	}
+	if !strings.Contains(httpRec.Body.String(), docAlpha.ID) || strings.Contains(httpRec.Body.String(), docBeta.ID) {
+		t.Fatalf("expected HTTP /graphql with X-Tenant-ID: tenant-alpha to return only docAlpha, got %s", httpRec.Body.String())
+	}
+
+	// 8. Per-tenant online key rotation for tenant-alpha via HTTP POST /_rawgo/crypto/rotate with X-Tenant-ID
+	rotPayload, _ := json.Marshal(map[string]any{
+		"key_id":     "k2-alpha",
+		"key_secret": "alpha-dedicated-byok-secret-key-32b",
+		"algorithm":  string(crypto.XChaCha20Poly1305),
+		"tables":     []string{"mvc_tenant_documents"},
+	})
+	rotReq := httptest.NewRequest(http.MethodPost, "/_rawgo/crypto/rotate", bytes.NewReader(rotPayload))
+	rotReq.Header.Set("Content-Type", "application/json")
+	rotReq.Header.Set("X-Requested-With", "RawGo-Test")
+	rotReq.Header.Set("X-Tenant-ID", "tenant-alpha")
+	rotRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(rotRec, rotReq)
+	if rotRec.Code != http.StatusOK {
+		t.Fatalf("per-tenant POST /_rawgo/crypto/rotate failed: status=%d body=%s", rotRec.Code, rotRec.Body.String())
+	}
+
+	// Verify only tenant-alpha's record rotated to k2-alpha while tenant-beta remained on k1
+	_ = app.DB.WithReadTx(ctx, func(tx *store.Tx) error {
+		rawAlpha, _ := tx.Get("mvc_tenant_documents", docAlpha.ID)
+		rawBeta, _ := tx.Get("mvc_tenant_documents", docBeta.ID)
+		if !strings.HasPrefix(rawAlpha.String("contact_email"), "enc:v1:k2-alpha:xchacha20-poly1305:") {
+			t.Fatalf("expected docAlpha contact_email rotated to k2-alpha, got %q", rawAlpha.String("contact_email"))
+		}
+		if !strings.HasPrefix(rawBeta.String("contact_email"), "enc:v1:k1:aes-256-gcm:") {
+			t.Fatalf("expected docBeta contact_email untouched on k1, got %q", rawBeta.String("contact_email"))
+		}
+		return nil
+	})
+
+	// 9. Verify Hybrid RAG tenant isolation (Alpha vs Beta vs Unscoped vs WithRLSBypass)
+	ragAlpha, err := app.HybridSearchRAG(ctxAlpha, "orbital telemetry quantum settlement", 5)
+	if err != nil {
+		t.Fatalf("HybridSearchRAG(ctxAlpha): %v", err)
+	}
+	if ragAlpha.TenantID != "tenant-alpha" || len(ragAlpha.Hits) != 1 || ragAlpha.Hits[0].ID != docAlpha.ID {
+		t.Fatalf("expected HybridSearchRAG(ctxAlpha) to return only docAlpha, got %+v", ragAlpha)
+	}
+
+	ragBeta, err := app.HybridSearchRAG(ctxBeta, "orbital telemetry quantum settlement", 5)
+	if err != nil {
+		t.Fatalf("HybridSearchRAG(ctxBeta): %v", err)
+	}
+	if ragBeta.TenantID != "tenant-beta" || len(ragBeta.Hits) != 1 || ragBeta.Hits[0].ID != docBeta.ID {
+		t.Fatalf("expected HybridSearchRAG(ctxBeta) to return only docBeta, got %+v", ragBeta)
+	}
+
+	// Unscoped RAG query must NOT leak RLS tenant documents
+	ragUnscoped, err := app.HybridSearchRAG(ctx, "orbital telemetry quantum settlement", 5)
+	if err != nil {
+		t.Fatalf("HybridSearchRAG(unscoped): %v", err)
+	}
+	if len(ragUnscoped.Hits) != 0 {
+		t.Fatalf("expected unscoped HybridSearchRAG to return 0 RLS tenant documents, got %+v", ragUnscoped.Hits)
+	}
+
+	// Explicit WithRLSBypass can inspect across all tenants
+	ragBypass, err := app.HybridSearchRAG(mvc.WithRLSBypass(ctx), "orbital telemetry quantum settlement", 5)
+	if err != nil || len(ragBypass.Hits) != 2 {
+		t.Fatalf("expected WithRLSBypass HybridSearchRAG to return both tenant documents, got %+v (err=%v)", ragBypass.Hits, err)
+	}
+
+	// 10. Verify TCP Envelope v1 automatic tenant propagation from ctxAlpha -> server handler
+	if err := app.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("UnifiedServer.Start: %v", err)
+	}
+	tcpClient, err := rawunified.NewTCPClient(rawunified.DefaultTCPClientConfig(app.UnifiedServer.Addr()))
+	if err != nil {
+		t.Fatalf("NewTCPClient: %v", err)
+	}
+	defer tcpClient.Close()
+
+	var tcpBidx map[string]any
+	if _, err := tcpClient.CallJSON(ctxAlpha, "CRYPTO.BLIND_INDEX", map[string]any{
+		"table":     "mvc_tenant_documents",
+		"column":    "email_bidx",
+		"plaintext": "security@shared-enterprise.io",
+	}, &tcpBidx); err != nil {
+		t.Fatalf("TCP CRYPTO.BLIND_INDEX with ctxAlpha: %v", err)
+	}
+	if tcpBidx["tenant_id"] != "tenant-alpha" || tcpBidx["primary_key_id"] != "k2-alpha" {
+		t.Fatalf("expected TCP CRYPTO.BLIND_INDEX to auto-propagate tenant-alpha (primary_key_id=k2-alpha), got %+v", tcpBidx)
+	}
+}
+
 
 
 

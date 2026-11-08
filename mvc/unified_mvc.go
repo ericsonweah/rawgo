@@ -203,14 +203,20 @@ func (app *App) configureUnifiedIntegration() error {
 
 	srv.WS().On("eloquent.subscribe", func(c *rawunified.WSContext) error {
 		var req struct {
-			Pattern string `json:"pattern"`
+			Pattern  string `json:"pattern"`
+			TenantID string `json:"tenant_id,omitempty"`
 		}
 		_ = c.Bind(&req)
-		pat := app.ModelEventHub.SubscribeWS(c.Session(), c.Conn(), req.Pattern)
+		tenantID := strings.TrimSpace(req.TenantID)
+		if tenantID == "" {
+			tenantID = store.CurrentTenantID(c.Context())
+		}
+		pat := app.ModelEventHub.SubscribeWSWithTenant(c.Session(), c.Conn(), req.Pattern, tenantID)
 		return c.Reply(200, map[string]any{
 			"status":    "subscribed",
 			"transport": "ws",
 			"pattern":   pat,
+			"tenant_id": tenantID,
 		})
 	})
 
@@ -228,11 +234,13 @@ func (app *App) configureUnifiedIntegration() error {
 	})
 
 	srv.TCP().Route("ELOQUENT.SUBSCRIBE :pattern", func(c *rawunified.TCPContext) error {
-		pat := app.ModelEventHub.SubscribeTCP(c.Conn, c.Param("pattern"))
+		tenantID := store.CurrentTenantID(c.Context())
+		pat := app.ModelEventHub.SubscribeTCPWithTenant(c.Conn, c.Param("pattern"), tenantID)
 		return c.ReplyJSON(200, map[string]any{
 			"status":    "subscribed",
 			"transport": "tcp",
 			"pattern":   pat,
+			"tenant_id": tenantID,
 		})
 	})
 
@@ -248,11 +256,13 @@ func (app *App) configureUnifiedIntegration() error {
 
 	srv.UDP().Route("ELOQUENT.SUBSCRIBE :pattern", func(c *rawunified.UDPContext) error {
 		c.MarkPeerVerified()
-		pat := app.ModelEventHub.SubscribeUDP(c.PacketConn, c.RemoteAddr, c.Param("pattern"))
+		tenantID := store.CurrentTenantID(c.Context())
+		pat := app.ModelEventHub.SubscribeUDPWithTenant(c.PacketConn, c.RemoteAddr, c.Param("pattern"), tenantID)
 		return c.ReplyJSON(rawunified.UDPStatusOK, map[string]any{
 			"status":    "subscribed",
 			"transport": "udp",
 			"pattern":   pat,
+			"tenant_id": tenantID,
 		})
 	})
 

@@ -27,9 +27,29 @@ type GraphQLOptions struct {
 // GraphQLSubscriptionRequest represents a multiprotocol GraphQL subscription request over WS, TCP, or UDP.
 type GraphQLSubscriptionRequest struct {
 	SubscriptionID string         `json:"subscription_id,omitempty"`
+	TenantID       string         `json:"tenant_id,omitempty"`
 	Query          string         `json:"query"`
 	OperationName  string         `json:"operationName,omitempty"`
 	Variables      map[string]any `json:"variables,omitempty"`
+}
+
+func resolveGraphQLSubscriptionContext(ctx context.Context, req GraphQLSubscriptionRequest) (context.Context, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqTenant := strings.TrimSpace(req.TenantID)
+	if reqTenant == "" && req.Variables != nil {
+		if tv, ok := req.Variables["tenant_id"].(string); ok {
+			reqTenant = strings.TrimSpace(tv)
+		}
+	}
+	if reqTenant != "" {
+		if cur := store.CurrentTenantID(ctx); cur != "" && cur != reqTenant && !store.IsRLSBypassed(ctx) {
+			return ctx, store.ErrCrossTenantAccess
+		}
+		ctx = store.WithTenant(ctx, reqTenant)
+	}
+	return ctx, nil
 }
 
 // GraphQLSubscriptionEvent represents a server-pushed GraphQL subscription payload over WS, TCP, or UDP.
@@ -197,6 +217,11 @@ func (g *GraphQLEngine) SubscribeWS(
 	if g == nil || (session == nil && conn == nil) {
 		return "", errors.New("mvc: WebSocket session or connection is required")
 	}
+	var err error
+	ctx, err = resolveGraphQLSubscriptionContext(ctx, req)
+	if err != nil {
+		return "", err
+	}
 	subID := g.nextSubID(req.SubscriptionID)
 	peerID := ""
 	if session != nil {
@@ -260,6 +285,11 @@ func (g *GraphQLEngine) SubscribeTCP(
 	if g == nil || conn == nil {
 		return "", errors.New("mvc: TCP connection is required")
 	}
+	var err error
+	ctx, err = resolveGraphQLSubscriptionContext(ctx, req)
+	if err != nil {
+		return "", err
+	}
 	subID := g.nextSubID(req.SubscriptionID)
 	subCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	ch, err := g.Subscribe(subCtx, graphql.Request{
@@ -312,6 +342,11 @@ func (g *GraphQLEngine) SubscribeUDP(
 ) (string, error) {
 	if g == nil || pc == nil || remoteAddr == nil {
 		return "", errors.New("mvc: UDP packetConn and remoteAddr are required")
+	}
+	var err error
+	ctx, err = resolveGraphQLSubscriptionContext(ctx, req)
+	if err != nil {
+		return "", err
 	}
 	subID := g.nextSubID(req.SubscriptionID)
 	subCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -499,8 +534,13 @@ func (app *App) configureGraphQLIntegration(opts *GraphQLOptions) error {
 						if strings.TrimSpace(pattern) == "" {
 							pattern = "eloquent.*"
 						}
+						subTenant := store.CurrentTenantID(ctx)
+						bypassRLS := store.IsRLSBypassed(ctx)
 						out := make(chan any, 16)
 						unsub := app.DB.ModelEvents().Subscribe(pattern, func(_ context.Context, ev store.ModelEvent) {
+							if !bypassRLS && ev.TenantID != "" && ev.TenantID != subTenant {
+								return
+							}
 							select {
 							case out <- ev:
 							default:
@@ -882,6 +922,11 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 				"stage": {Type: graphql.GraphQLString, DefaultValue: "*"},
 			},
 			Subscribe: func(ctx context.Context, p graphql.ResolveParams) (<-chan any, error) {
+				subTenant := store.CurrentTenantID(ctx)
+				bypassRLS := store.IsRLSBypassed(ctx)
+				if !bypassRLS && store.IsRLSTable(table) && subTenant == "" {
+					return nil, store.ErrTenantRequired
+				}
 				stage, _ := p.Args["stage"].(string)
 				if strings.TrimSpace(stage) == "" {
 					stage = "*"
@@ -889,6 +934,9 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 				pattern := "eloquent." + table + "." + strings.TrimSpace(stage)
 				out := make(chan any, 16)
 				unsub := app.DB.ModelEvents().Subscribe(pattern, func(_ context.Context, ev store.ModelEvent) {
+					if !bypassRLS && ev.TenantID != "" && ev.TenantID != subTenant {
+						return
+					}
 					select {
 					case out <- ev:
 					default:

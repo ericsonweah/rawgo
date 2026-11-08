@@ -228,24 +228,45 @@ func IsEncryptedEnvelope(s string) bool {
 }
 
 // KeyRing manages versioned encryption and blind-index keys, supporting zero-downtime key rotation,
-// multi-algorithm AEAD (AES-256-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305), and multi-key blind-index queries.
+// multi-algorithm AEAD (AES-256-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305), multi-key blind-index queries,
+// and per-tenant HKDF-SHA256 cryptographic isolation (TenantKeyRing).
 type KeyRing struct {
 	mu           sync.RWMutex
+	tenantID     string
 	primaryKeyID string
 	keys         map[string]*KeyVersion
-	order        []string // insertion order (oldest to newest)
+	order        []string            // insertion order (oldest to newest)
+	tenantRings  map[string]*KeyRing // cached per-tenant HKDF-derived child KeyRings
 }
 
 // NewKeyRing creates a new KeyRing initialized with primaryKeyID and masterKey.
 // If alg is omitted, AlgAES256GCM is used as the default algorithm for primaryKeyID.
 func NewKeyRing(primaryKeyID string, masterKey []byte, alg ...Algorithm) (*KeyRing, error) {
 	kr := &KeyRing{
-		keys: make(map[string]*KeyVersion),
+		keys:        make(map[string]*KeyVersion),
+		tenantRings: make(map[string]*KeyRing),
 	}
 	if err := kr.AddKey(primaryKeyID, masterKey, alg...); err != nil {
 		return nil, err
 	}
 	return kr, nil
+}
+
+// TenantID returns the tenant identifier bound to this KeyRing (or "" for the root KeyRing).
+func (kr *KeyRing) TenantID() string {
+	if kr == nil {
+		return ""
+	}
+	kr.mu.RLock()
+	defer kr.mu.RUnlock()
+	return kr.tenantID
+}
+
+func deriveTenantMasterKey(rootMaster []byte, tenantID, keyID string) ([]byte, error) {
+	cleanTenant := strings.TrimSpace(tenantID)
+	salt := []byte("rawgo-tenant-salt-v1:" + cleanTenant)
+	info := "rawgo:crypto:tenant:v1:" + cleanTenant + ":" + strings.TrimSpace(keyID)
+	return DeriveSubkey(rootMaster, salt, info, KeySize)
 }
 
 func buildKeyVersion(keyID string, masterKey []byte, alg Algorithm) (*KeyVersion, error) {
@@ -312,6 +333,11 @@ func (kr *KeyRing) AddKey(keyID string, masterKey []byte, alg ...Algorithm) erro
 		kv.Primary = true
 	}
 	kr.keys[kv.ID] = kv
+	for tID, tRing := range kr.tenantRings {
+		if subMaster, derr := deriveTenantMasterKey(kv.MasterKey, tID, kv.ID); derr == nil {
+			_ = tRing.AddKey(kv.ID, subMaster, kv.Algorithm)
+		}
+	}
 	return nil
 }
 
@@ -350,6 +376,11 @@ func (kr *KeyRing) RotateKey(newKeyID string, newMasterKey []byte, alg ...Algori
 	kv.Primary = true
 	kr.keys[kv.ID] = kv
 	kr.primaryKeyID = kv.ID
+	for tID, tRing := range kr.tenantRings {
+		if subMaster, derr := deriveTenantMasterKey(kv.MasterKey, tID, kv.ID); derr == nil {
+			_ = tRing.RotateKey(kv.ID, subMaster, kv.Algorithm)
+		}
+	}
 	return nil
 }
 
@@ -370,6 +401,9 @@ func (kr *KeyRing) PromoteKey(keyID string) error {
 	}
 	target.Primary = true
 	kr.primaryKeyID = cleanID
+	for _, tRing := range kr.tenantRings {
+		_ = tRing.PromoteKey(cleanID)
+	}
 	return nil
 }
 
@@ -752,3 +786,151 @@ func (kr *KeyRing) VerifyBlindIndex(token, indexName, plaintext string, opts ...
 	}
 	return false
 }
+
+// =============================================================================
+// Per-Tenant HKDF-SHA256 KeyRing Isolation (TenantKeyRing)
+// =============================================================================
+
+// TenantKeyRing returns a cryptographically isolated child *KeyRing for tenantID,
+// deriving per-tenant encryption and blind-index keys via RFC 5869 HKDF-SHA256 from every key version in kr.
+// If tenantID is empty, kr itself is returned.
+func (kr *KeyRing) TenantKeyRing(tenantID string) (*KeyRing, error) {
+	if kr == nil {
+		return nil, ErrEmptyKeyRing
+	}
+	cleanTenant := strings.TrimSpace(tenantID)
+	if cleanTenant == "" {
+		return kr, nil
+	}
+
+	kr.mu.RLock()
+	if kr.tenantID == cleanTenant {
+		kr.mu.RUnlock()
+		return kr, nil
+	}
+	if existing, ok := kr.tenantRings[cleanTenant]; ok && existing != nil {
+		kr.mu.RUnlock()
+		return existing, nil
+	}
+	kr.mu.RUnlock()
+
+	kr.mu.Lock()
+	defer kr.mu.Unlock()
+	if kr.tenantRings == nil {
+		kr.tenantRings = make(map[string]*KeyRing)
+	}
+	if existing, ok := kr.tenantRings[cleanTenant]; ok && existing != nil {
+		return existing, nil
+	}
+	if len(kr.order) == 0 {
+		return nil, ErrEmptyKeyRing
+	}
+
+	child := &KeyRing{
+		tenantID:    cleanTenant,
+		keys:        make(map[string]*KeyVersion, len(kr.order)),
+		tenantRings: make(map[string]*KeyRing),
+	}
+	for _, id := range kr.order {
+		kv := kr.keys[id]
+		if kv == nil {
+			continue
+		}
+		subMaster, err := deriveTenantMasterKey(kv.MasterKey, cleanTenant, kv.ID)
+		if err != nil {
+			return nil, err
+		}
+		if err := child.AddKey(kv.ID, subMaster, kv.Algorithm); err != nil {
+			return nil, err
+		}
+	}
+	if kr.primaryKeyID != "" {
+		_ = child.PromoteKey(kr.primaryKeyID)
+	}
+	kr.tenantRings[cleanTenant] = child
+	return child, nil
+}
+
+// MustTenantKeyRing returns the HKDF-derived child *KeyRing for tenantID (or kr if tenantID is empty).
+func (kr *KeyRing) MustTenantKeyRing(tenantID string) *KeyRing {
+	tr, err := kr.TenantKeyRing(tenantID)
+	if err != nil {
+		return kr
+	}
+	return tr
+}
+
+// RotateTenantKey rotates only tenantID's isolated TenantKeyRing to a new primary key version
+// (supporting Bring-Your-Own-Key / per-tenant key rotation while retaining the tenant's previous keys).
+func (kr *KeyRing) RotateTenantKey(tenantID, newKeyID string, newMasterKey []byte, alg ...Algorithm) error {
+	tr, err := kr.TenantKeyRing(tenantID)
+	if err != nil {
+		return err
+	}
+	subMaster, err := deriveTenantMasterKey(newMasterKey, tenantID, newKeyID)
+	if err != nil {
+		return err
+	}
+	return tr.RotateKey(newKeyID, subMaster, alg...)
+}
+
+// EncryptForTenant encrypts plaintext using tenantID's HKDF-isolated TenantKeyRing.
+func (kr *KeyRing) EncryptForTenant(tenantID string, plaintext, aad []byte) (string, error) {
+	return kr.EncryptForTenantWithAlgorithm(tenantID, "", plaintext, aad)
+}
+
+// EncryptForTenantWithAlgorithm encrypts plaintext using tenantID's HKDF-isolated TenantKeyRing and alg.
+func (kr *KeyRing) EncryptForTenantWithAlgorithm(tenantID string, alg Algorithm, plaintext, aad []byte) (string, error) {
+	tr, err := kr.TenantKeyRing(tenantID)
+	if err != nil {
+		return "", err
+	}
+	return tr.EncryptWithAlgorithm(alg, plaintext, aad)
+}
+
+// DecryptForTenant decrypts and authenticates envelope using tenantID's HKDF-isolated TenantKeyRing.
+// Attempting to decrypt a ciphertext belonging to tenant A using tenant B's TenantKeyRing fails with ErrAuthFailed.
+func (kr *KeyRing) DecryptForTenant(tenantID, envelope string, aad []byte) ([]byte, string, Algorithm, error) {
+	tr, err := kr.TenantKeyRing(tenantID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return tr.Decrypt(envelope, aad)
+}
+
+// NeedsRotationForTenant reports whether envelope needs key or algorithm rotation under tenantID's TenantKeyRing.
+func (kr *KeyRing) NeedsRotationForTenant(tenantID, envelope string, targetAlg ...Algorithm) bool {
+	tr, err := kr.TenantKeyRing(tenantID)
+	if err != nil {
+		return false
+	}
+	return tr.NeedsRotation(envelope, targetAlg...)
+}
+
+// ComputeTenantBlindIndex computes a tenant-isolated HMAC-SHA256 blind index token using tenantID's TenantKeyRing.
+func (kr *KeyRing) ComputeTenantBlindIndex(tenantID, indexName, plaintext string, opts ...BlindIndexOptions) string {
+	tr, err := kr.TenantKeyRing(tenantID)
+	if err != nil {
+		return ""
+	}
+	domain := strings.TrimSpace(indexName)
+	if cleanTenant := strings.TrimSpace(tenantID); cleanTenant != "" {
+		domain = "tenant:" + cleanTenant + ":" + domain
+	}
+	return tr.ComputeBlindIndex(domain, plaintext, opts...)
+}
+
+// ComputeTenantBlindIndexCandidates computes all candidate blind index tokens across active and historical keys
+// in tenantID's TenantKeyRing.
+func (kr *KeyRing) ComputeTenantBlindIndexCandidates(tenantID, indexName, plaintext string, opts ...BlindIndexOptions) []string {
+	tr, err := kr.TenantKeyRing(tenantID)
+	if err != nil {
+		return nil
+	}
+	domain := strings.TrimSpace(indexName)
+	if cleanTenant := strings.TrimSpace(tenantID); cleanTenant != "" {
+		domain = "tenant:" + cleanTenant + ":" + domain
+	}
+	return tr.ComputeBlindIndexCandidates(domain, plaintext, opts...)
+}
+

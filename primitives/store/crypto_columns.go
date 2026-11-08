@@ -52,9 +52,24 @@ type FieldCipherProvider interface {
 	ComputeBlindIndexCandidates(indexName, plaintext string) []string
 }
 
+// TenantFieldCipherProvider extends FieldCipherProvider with per-tenant HKDF subkey
+// derivation, encryption, decryption, blind indexing, and online key rotation for RLS models.
+type TenantFieldCipherProvider interface {
+	FieldCipherProvider
+	TenantPrimaryKeyID(tenantID string) string
+	TenantPrimaryAlgorithmName(tenantID string) string
+	EncryptFieldForTenant(tenantID, alg string, plaintext, aad []byte) (string, error)
+	DecryptFieldForTenant(tenantID, envelope string, aad []byte) (plaintext []byte, keyID string, alg string, err error)
+	NeedsFieldRotationForTenant(tenantID, envelope, targetAlg string) bool
+	ComputeTenantBlindIndex(tenantID, indexName, plaintext string) string
+	ComputeTenantBlindIndexCandidates(tenantID, indexName, plaintext string) []string
+	RotateTenantKey(tenantID, newKeyID string, newKey []byte, alg ...string) error
+}
+
 // KeyRotationReport summarizes an online encryption & blind-index key rotation pass on a table.
 type KeyRotationReport struct {
 	Table               string    `json:"table"`
+	TenantID            string    `json:"tenant_id,omitempty"`
 	ActiveKeyID         string    `json:"active_key_id"`
 	ActiveAlgorithm     string    `json:"active_algorithm"`
 	RecordsScanned      int       `json:"records_scanned"`
@@ -469,15 +484,18 @@ type storeKeyEntry struct {
 // StoreKeyRing manages versioned encryption and HMAC blind-index keys on a store.DB instance.
 type StoreKeyRing struct {
 	mu           sync.RWMutex
+	tenantID     string
 	primaryKeyID string
 	keys         map[string]*storeKeyEntry
 	order        []string
+	tenantRings  map[string]*StoreKeyRing
 }
 
 // NewStoreKeyRing creates a new StoreKeyRing with an initial primary key.
 func NewStoreKeyRing(primaryKeyID string, rawKey []byte, alg ...string) *StoreKeyRing {
 	kr := &StoreKeyRing{
-		keys: make(map[string]*storeKeyEntry),
+		keys:        make(map[string]*storeKeyEntry),
+		tenantRings: make(map[string]*StoreKeyRing),
 	}
 	_ = kr.AddKey(primaryKeyID, rawKey, alg...)
 	return kr
@@ -502,6 +520,82 @@ func buildStoreKeyEntry(keyID string, rawKey []byte, alg string) *storeKeyEntry 
 	}
 }
 
+func buildTenantStoreKeyEntry(tenantID string, parentEntry *storeKeyEntry) *storeKeyEntry {
+	cleanTenant := strings.TrimSpace(tenantID)
+	salt := []byte("rawgo-crypto-tenant-salt-v1:" + cleanTenant)
+	encSub := storeHKDFSubkey(parentEntry.MasterKey, salt, "rawgo:crypto:tenant:"+cleanTenant+":enc:v1:"+parentEntry.ID)
+	blindSub := storeHKDFSubkey(parentEntry.MasterKey, salt, "rawgo:crypto:tenant:"+cleanTenant+":bidx:v1:"+parentEntry.ID)
+	return &storeKeyEntry{
+		ID:        parentEntry.ID,
+		Algorithm: parentEntry.Algorithm,
+		MasterKey: parentEntry.MasterKey,
+		EncKey:    encSub,
+		BlindKey:  blindSub,
+		LegacyKey: encSub,
+	}
+}
+
+// TenantID returns the tenant identifier if this StoreKeyRing was derived via TenantKeyRing, or "" for the root ring.
+func (kr *StoreKeyRing) TenantID() string {
+	if kr == nil {
+		return ""
+	}
+	kr.mu.RLock()
+	defer kr.mu.RUnlock()
+	return kr.tenantID
+}
+
+// TenantKeyRing derives (or returns a cached) cryptographically isolated per-tenant StoreKeyRing
+// whose encryption and blind-index subkeys are derived via HKDF-SHA256 from this ring's master keys.
+func (kr *StoreKeyRing) TenantKeyRing(tenantID string) *StoreKeyRing {
+	if kr == nil {
+		return NewStoreKeyRing("k1", nil, CipherAES256GCM).TenantKeyRing(tenantID)
+	}
+	cleanTenant := strings.TrimSpace(tenantID)
+	if cleanTenant == "" {
+		return kr
+	}
+	kr.mu.RLock()
+	if kr.tenantID == cleanTenant {
+		kr.mu.RUnlock()
+		return kr
+	}
+	if existing, ok := kr.tenantRings[cleanTenant]; ok && existing != nil {
+		kr.mu.RUnlock()
+		return existing
+	}
+	kr.mu.RUnlock()
+
+	kr.mu.Lock()
+	defer kr.mu.Unlock()
+	if kr.tenantRings == nil {
+		kr.tenantRings = make(map[string]*StoreKeyRing)
+	}
+	if existing, ok := kr.tenantRings[cleanTenant]; ok && existing != nil {
+		return existing
+	}
+	if len(kr.keys) == 0 {
+		defEntry := buildStoreKeyEntry("k1", nil, CipherAES256GCM)
+		kr.keys = map[string]*storeKeyEntry{defEntry.ID: defEntry}
+		kr.order = []string{defEntry.ID}
+		kr.primaryKeyID = defEntry.ID
+	}
+	derived := &StoreKeyRing{
+		tenantID:     cleanTenant,
+		primaryKeyID: kr.primaryKeyID,
+		keys:         make(map[string]*storeKeyEntry, len(kr.keys)),
+		order:        append([]string(nil), kr.order...),
+		tenantRings:  make(map[string]*StoreKeyRing),
+	}
+	for _, id := range kr.order {
+		if e := kr.keys[id]; e != nil {
+			derived.keys[id] = buildTenantStoreKeyEntry(cleanTenant, e)
+		}
+	}
+	kr.tenantRings[cleanTenant] = derived
+	return derived
+}
+
 // AddKey registers a key version in the StoreKeyRing.
 func (kr *StoreKeyRing) AddKey(keyID string, rawKey []byte, alg ...string) error {
 	if kr == nil {
@@ -511,9 +605,13 @@ func (kr *StoreKeyRing) AddKey(keyID string, rawKey []byte, alg ...string) error
 	if len(alg) > 0 && strings.TrimSpace(alg[0]) != "" {
 		chosenAlg = normalizeStoreCipherAlg(alg[0])
 	}
-	entry := buildStoreKeyEntry(keyID, rawKey, chosenAlg)
 	kr.mu.Lock()
 	defer kr.mu.Unlock()
+	baseEntry := buildStoreKeyEntry(keyID, rawKey, chosenAlg)
+	entry := baseEntry
+	if kr.tenantID != "" {
+		entry = buildTenantStoreKeyEntry(kr.tenantID, baseEntry)
+	}
 	if kr.keys == nil {
 		kr.keys = make(map[string]*storeKeyEntry)
 	}
@@ -523,6 +621,21 @@ func (kr *StoreKeyRing) AddKey(keyID string, rawKey []byte, alg ...string) error
 	kr.keys[entry.ID] = entry
 	if kr.primaryKeyID == "" {
 		kr.primaryKeyID = entry.ID
+	}
+	for tID, tr := range kr.tenantRings {
+		if tr == nil {
+			continue
+		}
+		tr.mu.Lock()
+		tEntry := buildTenantStoreKeyEntry(tID, baseEntry)
+		if _, exists := tr.keys[tEntry.ID]; !exists {
+			tr.order = append(tr.order, tEntry.ID)
+		}
+		tr.keys[tEntry.ID] = tEntry
+		if tr.primaryKeyID == "" {
+			tr.primaryKeyID = tEntry.ID
+		}
+		tr.mu.Unlock()
 	}
 	return nil
 }
@@ -542,9 +655,13 @@ func (kr *StoreKeyRing) RotateKey(newKeyID string, newKey []byte, alg ...string)
 		}
 		kr.mu.RUnlock()
 	}
-	entry := buildStoreKeyEntry(newKeyID, newKey, chosenAlg)
 	kr.mu.Lock()
 	defer kr.mu.Unlock()
+	baseEntry := buildStoreKeyEntry(newKeyID, newKey, chosenAlg)
+	entry := baseEntry
+	if kr.tenantID != "" {
+		entry = buildTenantStoreKeyEntry(kr.tenantID, baseEntry)
+	}
 	if kr.keys == nil {
 		kr.keys = make(map[string]*storeKeyEntry)
 	}
@@ -553,7 +670,64 @@ func (kr *StoreKeyRing) RotateKey(newKeyID string, newKey []byte, alg ...string)
 	}
 	kr.keys[entry.ID] = entry
 	kr.primaryKeyID = entry.ID
+	for tID, tr := range kr.tenantRings {
+		if tr == nil {
+			continue
+		}
+		tr.mu.Lock()
+		tEntry := buildTenantStoreKeyEntry(tID, baseEntry)
+		if _, exists := tr.keys[tEntry.ID]; !exists {
+			tr.order = append(tr.order, tEntry.ID)
+		}
+		tr.keys[tEntry.ID] = tEntry
+		tr.primaryKeyID = tEntry.ID
+		tr.mu.Unlock()
+	}
 	return nil
+}
+
+// RotateTenantKey rotates the active key specifically for tenantID without modifying other tenants' active keys.
+func (kr *StoreKeyRing) RotateTenantKey(tenantID, newKeyID string, newKey []byte, alg ...string) error {
+	if kr == nil {
+		return nil
+	}
+	tr := kr.TenantKeyRing(tenantID)
+	return tr.RotateKey(newKeyID, newKey, alg...)
+}
+
+// TenantPrimaryKeyID returns the active primary key ID for tenantID.
+func (kr *StoreKeyRing) TenantPrimaryKeyID(tenantID string) string {
+	return kr.TenantKeyRing(tenantID).PrimaryKeyID()
+}
+
+// TenantPrimaryAlgorithmName returns the active primary cipher algorithm for tenantID.
+func (kr *StoreKeyRing) TenantPrimaryAlgorithmName(tenantID string) string {
+	return kr.TenantKeyRing(tenantID).PrimaryAlgorithmName()
+}
+
+// EncryptFieldForTenant encrypts plaintext using tenantID's HKDF-derived encryption subkey.
+func (kr *StoreKeyRing) EncryptFieldForTenant(tenantID, alg string, plaintext, aad []byte) (string, error) {
+	return kr.TenantKeyRing(tenantID).EncryptField(alg, plaintext, aad)
+}
+
+// DecryptFieldForTenant decrypts envelope using tenantID's HKDF-derived encryption subkeys.
+func (kr *StoreKeyRing) DecryptFieldForTenant(tenantID, envelope string, aad []byte) ([]byte, string, string, error) {
+	return kr.TenantKeyRing(tenantID).DecryptField(envelope, aad)
+}
+
+// NeedsFieldRotationForTenant reports whether envelope requires rotation for tenantID.
+func (kr *StoreKeyRing) NeedsFieldRotationForTenant(tenantID, envelope, targetAlg string) bool {
+	return kr.TenantKeyRing(tenantID).NeedsFieldRotation(envelope, targetAlg)
+}
+
+// ComputeTenantBlindIndex computes the HMAC-SHA256 blind index token for tenantID.
+func (kr *StoreKeyRing) ComputeTenantBlindIndex(tenantID, indexName, plaintext string) string {
+	return kr.TenantKeyRing(tenantID).ComputeBlindIndex(indexName, plaintext)
+}
+
+// ComputeTenantBlindIndexCandidates returns all candidate blind index tokens across active and historical keys for tenantID.
+func (kr *StoreKeyRing) ComputeTenantBlindIndexCandidates(tenantID, indexName, plaintext string) []string {
+	return kr.TenantKeyRing(tenantID).ComputeBlindIndexCandidates(indexName, plaintext)
 }
 
 // PrimaryKeyID returns the active primary key ID.
@@ -667,7 +841,7 @@ func (kr *StoreKeyRing) DecryptField(envelope string, aad []byte) ([]byte, strin
 				if plain, oerr := aead.Open(nil, nonce, ct, aad); oerr == nil {
 					return plain, entry.ID, CipherAES256GCM, nil
 				}
-				if len(aad) > 0 {
+				if len(aad) > 0 && kr.tenantID == "" {
 					if plain, oerr := aead.Open(nil, nonce, ct, nil); oerr == nil {
 						return plain, entry.ID, CipherAES256GCM, nil
 					}
@@ -707,7 +881,7 @@ func (kr *StoreKeyRing) DecryptField(envelope string, aad []byte) ([]byte, strin
 	nonce := raw[:aead.NonceSize()]
 	ct := raw[aead.NonceSize():]
 	plain, err := aead.Open(nil, nonce, ct, aad)
-	if err != nil && len(aad) > 0 {
+	if err != nil && len(aad) > 0 && kr.tenantID == "" {
 		plain, err = aead.Open(nil, nonce, ct, nil)
 	}
 	if err != nil {
@@ -1009,12 +1183,25 @@ func (db *DB) RotateTableEncryption(ctx context.Context, tableName string) (KeyR
 	return db.rotateTableWithMeta(ctx, clean, meta)
 }
 
-func (db *DB) rotateTableWithMeta(ctx context.Context, tableName string, meta *modelMeta) (KeyRotationReport, error) {
+func (db *DB) rotateTableWithMeta(ctx context.Context, tableName string, meta *modelMeta, filterTenant ...string) (KeyRotationReport, error) {
 	provider := db.activeCipherProvider()
+	targetTenant := ""
+	if len(filterTenant) > 0 {
+		targetTenant = strings.TrimSpace(filterTenant[0])
+	}
+	activeKeyID := provider.PrimaryKeyID()
+	activeAlg := provider.PrimaryAlgorithmName()
+	if targetTenant != "" {
+		if tp, ok := provider.(TenantFieldCipherProvider); ok {
+			activeKeyID = tp.TenantPrimaryKeyID(targetTenant)
+			activeAlg = tp.TenantPrimaryAlgorithmName(targetTenant)
+		}
+	}
 	report := KeyRotationReport{
 		Table:           tableName,
-		ActiveKeyID:     provider.PrimaryKeyID(),
-		ActiveAlgorithm: provider.PrimaryAlgorithmName(),
+		TenantID:        targetTenant,
+		ActiveKeyID:     activeKeyID,
+		ActiveAlgorithm: activeAlg,
 		RotatedAt:       time.Now().UTC(),
 	}
 
@@ -1028,13 +1215,15 @@ func (db *DB) rotateTableWithMeta(ctx context.Context, tableName string, meta *m
 		return report, nil
 	}
 
-	activePrefix := blindIndexPrefix + provider.PrimaryKeyID() + ":"
-
 	err := db.WithTx(ctx, func(tx *Tx) error {
 		if !tx.HasTable(tableName) {
 			return nil
 		}
-		recs, err := tx.Query(tableName).All()
+		qb := tx.Query(tableName)
+		if targetTenant != "" && meta.RLSField != nil {
+			qb.WhereEq(meta.RLSField.Column, targetTenant)
+		}
+		recs, err := qb.All()
 		if err != nil {
 			return err
 		}
@@ -1049,6 +1238,23 @@ func (db *DB) rotateTableWithMeta(ctx context.Context, tableName string, meta *m
 				continue
 			}
 
+			rowTenant := targetTenant
+			if meta.RLSField != nil {
+				rt := strings.TrimSpace(rec.String(meta.RLSField.Column))
+				if targetTenant != "" && rt != targetTenant {
+					continue
+				}
+				rowTenant = rt
+			}
+
+			rowKeyID := activeKeyID
+			if rowTenant != "" && targetTenant == "" {
+				if tp, ok := provider.(TenantFieldCipherProvider); ok {
+					rowKeyID = tp.TenantPrimaryKeyID(rowTenant)
+				}
+			}
+			rowActivePrefix := blindIndexPrefix + rowKeyID + ":"
+
 			patch := make(map[string]any)
 			rowColsRotated := 0
 			rowBidxUpdated := 0
@@ -1058,10 +1264,27 @@ func (db *DB) rotateTableWithMeta(ctx context.Context, tableName string, meta *m
 				if rawVal == "" {
 					continue
 				}
-				plain := db.decryptFieldValue(rawVal, tableName, fm.Column)
+				var plain string
+				if rowTenant != "" {
+					plain = db.decryptFieldValueForTenant(rowTenant, rawVal, tableName, fm.Column)
+				} else {
+					plain = db.decryptFieldValue(rawVal, tableName, fm.Column)
+				}
 				targetAlg := fm.CipherAlg
-				if provider.NeedsFieldRotation(rawVal, targetAlg) {
-					newEnv, encErr := provider.EncryptField(targetAlg, []byte(plain), columnAAD(tableName, fm.Column))
+				needsRot := false
+				if rowTenant != "" {
+					needsRot = db.needsFieldRotationForTenant(rowTenant, rawVal, targetAlg)
+				} else {
+					needsRot = provider.NeedsFieldRotation(rawVal, targetAlg)
+				}
+				if needsRot {
+					var newEnv string
+					var encErr error
+					if rowTenant != "" {
+						newEnv, encErr = db.encryptFieldValueForTenantErr(rowTenant, plain, tableName, fm.Column, targetAlg)
+					} else {
+						newEnv, encErr = provider.EncryptField(targetAlg, []byte(plain), columnAAD(tableName, fm.Column))
+					}
 					if encErr != nil {
 						return encErr
 					}
@@ -1070,8 +1293,13 @@ func (db *DB) rotateTableWithMeta(ctx context.Context, tableName string, meta *m
 				}
 				if fm.BlindIndexColumn != "" {
 					curBidx := rec.String(fm.BlindIndexColumn)
-					newBidx := db.ComputeBlindIndex(tableName, fm.BlindIndexColumn, plain)
-					if newBidx != "" && (curBidx != newBidx || !strings.HasPrefix(curBidx, activePrefix)) {
+					var newBidx string
+					if rowTenant != "" {
+						newBidx = db.ComputeBlindIndexForTenant(rowTenant, tableName, fm.BlindIndexColumn, plain)
+					} else {
+						newBidx = db.ComputeBlindIndex(tableName, fm.BlindIndexColumn, plain)
+					}
+					if newBidx != "" && (curBidx != newBidx || !strings.HasPrefix(curBidx, rowActivePrefix)) {
 						patch[fm.BlindIndexColumn] = newBidx
 						rowBidxUpdated++
 					}

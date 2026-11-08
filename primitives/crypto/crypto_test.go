@@ -135,3 +135,63 @@ func TestKeyRingAES256GCMChaCha20Poly1305RotationAndBlindIndexing(t *testing.T) 
 		t.Fatalf("expected rotatedEnv to report NeedsRotation=false")
 	}
 }
+
+func TestTenantKeyRingCryptographicIsolationAndPerTenantRotation(t *testing.T) {
+	kr, err := NewKeyRing("k1-2025", []byte("root-master-key-version-1-32b!!!"), AlgAES256GCM)
+	if err != nil {
+		t.Fatalf("NewKeyRing failed: %v", err)
+	}
+
+	acmeRing := kr.MustTenantKeyRing("tenant-acme")
+	globexRing := kr.MustTenantKeyRing("tenant-globex")
+	if acmeRing.TenantID() != "tenant-acme" || globexRing.TenantID() != "tenant-globex" {
+		t.Fatalf("unexpected TenantID: acme=%q globex=%q", acmeRing.TenantID(), globexRing.TenantID())
+	}
+
+	// 1. Encrypt for tenant-acme and verify tenant-globex or root ring cannot decrypt
+	envAcme, err := kr.EncryptForTenant("tenant-acme", []byte("acme-secret-api-key"), []byte("tenants.api_key"))
+	if err != nil {
+		t.Fatalf("EncryptForTenant(tenant-acme) failed: %v", err)
+	}
+	decAcme, keyID, _, err := kr.DecryptForTenant("tenant-acme", envAcme, []byte("tenants.api_key"))
+	if err != nil || string(decAcme) != "acme-secret-api-key" || keyID != "k1-2025" {
+		t.Fatalf("DecryptForTenant(tenant-acme) failed: plain=%q keyID=%q err=%v", string(decAcme), keyID, err)
+	}
+	if _, _, _, err := kr.DecryptForTenant("tenant-globex", envAcme, []byte("tenants.api_key")); err == nil {
+		t.Fatalf("SECURITY VIOLATION: expected DecryptForTenant(tenant-globex) to fail on tenant-acme ciphertext")
+	}
+	if _, _, _, err := kr.Decrypt(envAcme, []byte("tenants.api_key")); err == nil {
+		t.Fatalf("SECURITY VIOLATION: expected root KeyRing.Decrypt to fail on tenant-acme ciphertext")
+	}
+
+	// 2. Blind index tokens for identical plaintext must differ across tenants
+	bidxAcme := kr.ComputeTenantBlindIndex("tenant-acme", "customers.email_bidx", "alice@example.com")
+	bidxGlobex := kr.ComputeTenantBlindIndex("tenant-globex", "customers.email_bidx", "alice@example.com")
+	bidxRoot := kr.ComputeBlindIndex("customers.email_bidx", "alice@example.com")
+	if bidxAcme == bidxGlobex || bidxAcme == bidxRoot || bidxGlobex == bidxRoot {
+		t.Fatalf("expected cryptographically isolated blind indexes across tenants:\nacme=%s\nglobex=%s\nroot=%s", bidxAcme, bidxGlobex, bidxRoot)
+	}
+
+	// 3. Root KeyRing rotation cascades to derived TenantKeyRings
+	if err := kr.RotateKey("k2-2026", []byte("root-master-key-version-2-32b!!!"), AlgChaCha20Poly1305); err != nil {
+		t.Fatalf("RotateKey failed: %v", err)
+	}
+	if !kr.NeedsRotationForTenant("tenant-acme", envAcme) {
+		t.Fatalf("expected envAcme to report NeedsRotationForTenant=true after root key rotation")
+	}
+	candidatesAcme := kr.ComputeTenantBlindIndexCandidates("tenant-acme", "customers.email_bidx", "alice@example.com")
+	if len(candidatesAcme) != 2 {
+		t.Fatalf("expected 2 blind index candidates for tenant-acme after root rotation, got %v", candidatesAcme)
+	}
+
+	// 4. Independent per-tenant BYOK rotation isolates key version to tenant-acme
+	if err := kr.RotateTenantKey("tenant-acme", "k3-acme-byok", []byte("acme-byok-custom-secret-key-32b!"), AlgAES256GCM); err != nil {
+		t.Fatalf("RotateTenantKey failed: %v", err)
+	}
+	if acmeRing.PrimaryKeyID() != "k3-acme-byok" {
+		t.Fatalf("expected acmeRing primary key to be k3-acme-byok, got %q", acmeRing.PrimaryKeyID())
+	}
+	if globexRing.PrimaryKeyID() != "k2-2026" {
+		t.Fatalf("expected globexRing primary key to remain k2-2026, got %q", globexRing.PrimaryKeyID())
+	}
+}

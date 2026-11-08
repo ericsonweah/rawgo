@@ -2248,5 +2248,266 @@ func TestEloquentEncryptedAtRestAES256GCMChaCha20Poly1305BlindIndexingAndKeyRota
 	}
 }
 
+type rlsCustomer struct {
+	ID            string            `db:"id,primary"`
+	TenantID      string            `db:"tenant_id,rls"`
+	Name          string            `db:"name,required,index"`
+	Email         string            `db:"email,encrypted,blind_index=email_bidx,unique"`
+	EmailBidx     string            `db:"email_bidx"`
+	TaxID         string            `db:"tax_id,encrypted=chacha20-poly1305,blind_index=tax_id_bidx"`
+	SecretProfile map[string]string `db:"secret_profile,cast=encrypted_json"`
+	Credits       int               `db:"credits"`
+	Invoices      []rlsInvoice      `db:"has_many=rls_invoices,foreign_key=customer_id"`
+	InvoicesCount int               `db:"count_of=Invoices"`
+	CreatedAt     time.Time         `db:"created_at,auto_now_add"`
+	UpdatedAt     time.Time         `db:"updated_at,auto_now"`
+	DeletedAt     string            `db:"deleted_at,soft_delete"`
+}
+
+func (rlsCustomer) TableName() string { return "rls_customers" }
+
+type rlsInvoice struct {
+	ID         string       `db:"id,primary"`
+	TenantID   string       `db:"tenant_id,rls"`
+	CustomerID string       `db:"customer_id,index"`
+	Amount     int          `db:"amount"`
+	Memo       string       `db:"memo,encrypted"`
+	Customer   *rlsCustomer `db:"belongs_to=rls_customers,foreign_key=customer_id"`
+	CreatedAt  time.Time    `db:"created_at,auto_now_add"`
+	UpdatedAt  time.Time    `db:"updated_at,auto_now"`
+}
+
+func (rlsInvoice) TableName() string { return "rls_invoices" }
+
+func TestEloquentMultiTenantRLSAndCryptographicTenantIsolation(t *testing.T) {
+	rootKey := []byte("0123456789abcdef0123456789abcdef")
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open db: %v", err)
+	}
+	defer db.Close()
+	db.SetEncryptionKey(rootKey)
+
+	baseCtx := context.Background()
+	if err := AutoMigrate[rlsCustomer](baseCtx, db); err != nil {
+		t.Fatalf("AutoMigrate rlsCustomer: %v", err)
+	}
+	if err := AutoMigrate[rlsInvoice](baseCtx, db); err != nil {
+		t.Fatalf("AutoMigrate rlsInvoice: %v", err)
+	}
+
+	// 1. Verify fail-closed ErrTenantRequired when querying or mutating without tenant context
+	if _, err := Model[rlsCustomer](db).Get(baseCtx); !errors.Is(err, ErrTenantRequired) {
+		t.Fatalf("expected ErrTenantRequired on Get without tenant context, got %v", err)
+	}
+	if err := Model[rlsCustomer](db).Create(baseCtx, &rlsCustomer{Name: "NoTenant"}); !errors.Is(err, ErrTenantRequired) {
+		t.Fatalf("expected ErrTenantRequired on Create without tenant context, got %v", err)
+	}
+
+	acmeCtx := WithTenant(baseCtx, "acme")
+	globexCtx := WithTenant(baseCtx, "globex")
+
+	// 2. Create customers with IDENTICAL plaintext Email and TaxID in both tenants
+	acmeCust := rlsCustomer{
+		Name:          "Acme Ops",
+		Email:         "billing@company.org",
+		TaxID:         "EIN-99-1234567",
+		SecretProfile: map[string]string{"tier": "enterprise", "region": "us-east"},
+		Credits:       100,
+	}
+	if err := Model[rlsCustomer](db).Create(acmeCtx, &acmeCust); err != nil {
+		t.Fatalf("Create acmeCust: %v", err)
+	}
+	if acmeCust.TenantID != "acme" {
+		t.Fatalf("expected acmeCust.TenantID='acme', got %q", acmeCust.TenantID)
+	}
+
+	globexCust := rlsCustomer{
+		Name:          "Globex Corp",
+		Email:         "billing@company.org",
+		TaxID:         "EIN-99-1234567",
+		SecretProfile: map[string]string{"tier": "strategic", "region": "eu-west"},
+		Credits:       250,
+	}
+	if err := Model[rlsCustomer](db).Create(globexCtx, &globexCust); err != nil {
+		t.Fatalf("Create globexCust with identical email in second tenant: %v", err)
+	}
+	if globexCust.TenantID != "globex" {
+		t.Fatalf("expected globexCust.TenantID='globex', got %q", globexCust.TenantID)
+	}
+
+	// Verify per-tenant HKDF blind indexes and ciphertexts are distinct on disk
+	_ = db.WithReadTx(baseCtx, func(tx *Tx) error {
+		rawAcme, err := tx.Get("rls_customers", acmeCust.ID)
+		if err != nil {
+			t.Fatalf("raw Get acme: %v", err)
+		}
+		rawGlobex, err := tx.Get("rls_customers", globexCust.ID)
+		if err != nil {
+			t.Fatalf("raw Get globex: %v", err)
+		}
+		if rawAcme.String("email_bidx") == rawGlobex.String("email_bidx") {
+			t.Fatalf("expected distinct per-tenant HKDF blind indexes for identical email, both were %q", rawAcme.String("email_bidx"))
+		}
+		if rawAcme.String("tax_id_bidx") == rawGlobex.String("tax_id_bidx") {
+			t.Fatalf("expected distinct per-tenant HKDF blind indexes for identical tax_id, both were %q", rawAcme.String("tax_id_bidx"))
+		}
+		return nil
+	})
+
+	// Create related invoices for each tenant
+	acmeInv := rlsInvoice{CustomerID: acmeCust.ID, Amount: 1500, Memo: "Acme Q1"}
+	if err := Model[rlsInvoice](db).Create(acmeCtx, &acmeInv); err != nil {
+		t.Fatalf("Create acmeInv: %v", err)
+	}
+	globexInv := rlsInvoice{CustomerID: globexCust.ID, Amount: 4200, Memo: "Globex Q1"}
+	if err := Model[rlsInvoice](db).Create(globexCtx, &globexInv); err != nil {
+		t.Fatalf("Create globexInv: %v", err)
+	}
+
+	// 3. Verify query isolation, blind-index search isolation, OrWhere containment, and eager-loading isolation
+	acmeFound, err := Model[rlsCustomer](db).
+		With("Invoices").
+		WithCount("Invoices").
+		WhereEq("email", "billing@company.org").
+		OrWhere("name", "=", "Globex Corp").
+		Get(acmeCtx)
+	if err != nil {
+		t.Fatalf("Get acmeFound: %v", err)
+	}
+	if len(acmeFound) != 1 || acmeFound[0].ID != acmeCust.ID || acmeFound[0].Name != "Acme Ops" {
+		t.Fatalf("expected only acmeCust (OrWhere must not escape tenant boundary), got %+v", acmeFound)
+	}
+	if len(acmeFound[0].Invoices) != 1 || acmeFound[0].Invoices[0].Memo != "Acme Q1" || acmeFound[0].InvoicesCount != 1 {
+		t.Fatalf("expected 1 hydrated Acme invoice, got %+v (count=%d)", acmeFound[0].Invoices, acmeFound[0].InvoicesCount)
+	}
+
+	// Cross-tenant Find returns ErrNotFound
+	if _, err := Model[rlsCustomer](db).Find(acmeCtx, globexCust.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when acme Finds globexCust.ID, got %v", err)
+	}
+
+	// 4. Verify cross-tenant write/mutation/delete rejection (ErrCrossTenantAccess)
+	spoofCust := rlsCustomer{TenantID: "globex", Name: "Spoof", Email: "spoof@acme.org"}
+	if err := Model[rlsCustomer](db).Create(acmeCtx, &spoofCust); !errors.Is(err, ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess when creating globex row in acme context, got %v", err)
+	}
+	if _, err := Model[rlsCustomer](db).Update(acmeCtx, globexCust.ID, map[string]any{"name": "Pwned"}); !errors.Is(err, ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess when acme updates globex record, got %v", err)
+	}
+	if _, err := Model[rlsCustomer](db).Update(acmeCtx, acmeCust.ID, map[string]any{"tenant_id": "globex"}); !errors.Is(err, ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess when reassigning tenant_id on Update, got %v", err)
+	}
+	if _, err := Model[rlsCustomer](db).Increment(acmeCtx, globexCust.ID, "credits", 50); !errors.Is(err, ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess when acme increments globex record, got %v", err)
+	}
+	if err := Model[rlsCustomer](db).Delete(acmeCtx, globexCust.ID); !errors.Is(err, ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess when acme deletes globex record, got %v", err)
+	}
+	if err := Model[rlsCustomer](db).ForceDelete(acmeCtx, globexCust.ID); !errors.Is(err, ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess when acme force-deletes globex record, got %v", err)
+	}
+
+	// 5. Verify disk-level tenant_id tampering is caught by per-tenant AEAD AAD & subkey verification
+	_ = db.WithTx(baseCtx, func(tx *Tx) error {
+		_, err := tx.Update("rls_customers", globexCust.ID, map[string]any{"tenant_id": "acme"})
+		return err
+	})
+	if _, err := Model[rlsCustomer](db).Find(acmeCtx, globexCust.ID); !errors.Is(err, ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess when reading record with tampered tenant_id, got %v", err)
+	}
+	if _, err := Model[rlsCustomer](db).Get(acmeCtx); !errors.Is(err, ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess on Get when a row has tampered tenant_id, got %v", err)
+	}
+	// Restore globexCust's legitimate tenant_id
+	_ = db.WithTx(baseCtx, func(tx *Tx) error {
+		_, err := tx.Update("rls_customers", globexCust.ID, map[string]any{"tenant_id": "globex"})
+		return err
+	})
+
+	// 6. Verify WithoutRLS / WithRLSBypass administrative inspection decrypts each row with its own tenant subkey
+	allCusts, err := Model[rlsCustomer](db).WithoutRLS().OrderBy("tenant_id", false).Get(baseCtx)
+	if err != nil || len(allCusts) != 2 {
+		t.Fatalf("WithoutRLS Get expected 2 customers, got %d (err=%v)", len(allCusts), err)
+	}
+	if allCusts[0].Email != "billing@company.org" || allCusts[1].Email != "billing@company.org" {
+		t.Fatalf("WithoutRLS failed to decrypt per-tenant emails: %+v", allCusts)
+	}
+
+	// 7. Verify reactive Watch & LiveQueryHub tenant isolation
+	var acmeEvents []LiveQueryDelta
+	var lqMu sync.Mutex
+	snap, unsub, err := db.LiveQueries().Subscribe(acmeCtx, LiveQuerySpec{
+		Table: "rls_customers",
+	}, func(_ context.Context, delta LiveQueryDelta) {
+		lqMu.Lock()
+		acmeEvents = append(acmeEvents, delta)
+		lqMu.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("LiveQueries.Subscribe acme: %v", err)
+	}
+	defer unsub()
+	if len(snap.Items) != 1 || snap.Items[0]["name"] != "Acme Ops" {
+		t.Fatalf("expected acme LiveQuery snapshot to contain only Acme Ops, got %+v", snap.Items)
+	}
+
+	// Mutating globex must NOT trigger a delta for acme subscriber
+	if _, err := Model[rlsCustomer](db).Increment(globexCtx, globexCust.ID, "credits", 10); err != nil {
+		t.Fatalf("Increment globex credits: %v", err)
+	}
+	lqMu.Lock()
+	if len(acmeEvents) != 0 {
+		t.Fatalf("expected 0 acme LiveQuery deltas after globex mutation, got %d", len(acmeEvents))
+	}
+	lqMu.Unlock()
+
+	// Mutating acme MUST trigger a delta for acme subscriber
+	if _, err := Model[rlsCustomer](db).Increment(acmeCtx, acmeCust.ID, "credits", 25); err != nil {
+		t.Fatalf("Increment acme credits: %v", err)
+	}
+	lqMu.Lock()
+	if len(acmeEvents) != 1 || len(acmeEvents[0].Updated) != 1 {
+		t.Fatalf("expected 1 acme LiveQuery delta after acme mutation, got %+v", acmeEvents)
+	}
+	lqMu.Unlock()
+
+	// 8. Verify independent per-tenant key rotation (rotating only "acme" to "acme-k2")
+	acmeKey2 := []byte("99998888777766665555444433332222")
+	if err := db.RotateTenantEncryptionKey("acme", "acme-k2", acmeKey2, CipherChaCha20Poly1305); err != nil {
+		t.Fatalf("RotateTenantEncryptionKey: %v", err)
+	}
+	rotReport, err := RotateTenantModelEncryption[rlsCustomer](baseCtx, db, "acme")
+	if err != nil {
+		t.Fatalf("RotateTenantModelEncryption acme: %v", err)
+	}
+	if rotReport.TenantID != "acme" || rotReport.ActiveKeyID != "acme-k2" || rotReport.RecordsScanned != 1 || rotReport.RecordsRotated != 1 {
+		t.Fatalf("unexpected RotateTenantModelEncryption report: %+v", rotReport)
+	}
+
+	// Verify acme is now encrypted with acme-k2 while globex remains on k1, and both remain searchable!
+	_ = db.WithReadTx(baseCtx, func(tx *Tx) error {
+		rawAcme, _ := tx.Get("rls_customers", acmeCust.ID)
+		rawGlobex, _ := tx.Get("rls_customers", globexCust.ID)
+		if !strings.HasPrefix(rawAcme.String("email"), "enc:v1:acme-k2:") || !strings.HasPrefix(rawAcme.String("email_bidx"), "bidx:v1:acme-k2:") {
+			t.Fatalf("expected acme row rotated to acme-k2, got email=%q bidx=%q", rawAcme.String("email"), rawAcme.String("email_bidx"))
+		}
+		if !strings.HasPrefix(rawGlobex.String("email"), "enc:v1:k1:") || !strings.HasPrefix(rawGlobex.String("email_bidx"), "bidx:v1:k1:") {
+			t.Fatalf("expected globex row untouched on k1, got email=%q bidx=%q", rawGlobex.String("email"), rawGlobex.String("email_bidx"))
+		}
+		return nil
+	})
+
+	acmeAfterRot, err := Model[rlsCustomer](db).WhereEq("email", "billing@company.org").First(acmeCtx)
+	if err != nil || acmeAfterRot.ID != acmeCust.ID || acmeAfterRot.SecretProfile["tier"] != "enterprise" {
+		t.Fatalf("acme WhereEq after tenant key rotation failed: %+v (err=%v)", acmeAfterRot, err)
+	}
+	globexAfterRot, err := Model[rlsCustomer](db).WhereEq("email", "billing@company.org").First(globexCtx)
+	if err != nil || globexAfterRot.ID != globexCust.ID || globexAfterRot.SecretProfile["tier"] != "strategic" {
+		t.Fatalf("globex WhereEq after acme key rotation failed: %+v (err=%v)", globexAfterRot, err)
+	}
+}
+
+
 
 

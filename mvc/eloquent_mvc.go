@@ -189,21 +189,24 @@ func PluckKeyed[T any, K comparable, V any](ctx context.Context, mq *store.Model
 // ============================================================================
 
 type wsModelSubscriber struct {
-	key     string
-	pattern string
-	session *rawunified.WSSession
-	conn    *rawunified.WSConn
+	key      string
+	pattern  string
+	tenantID string
+	session  *rawunified.WSSession
+	conn     *rawunified.WSConn
 }
 
 type tcpModelSubscriber struct {
-	key     string
-	pattern string
-	conn    *rawunified.TCPConn
+	key      string
+	pattern  string
+	tenantID string
+	conn     *rawunified.TCPConn
 }
 
 type udpModelSubscriber struct {
 	key        string
 	pattern    string
+	tenantID   string
 	packetConn net.PacketConn
 	remoteAddr net.Addr
 }
@@ -277,6 +280,15 @@ func normalizeModelPattern(pattern string) string {
 
 // SubscribeWS registers a WebSocket session/connection to receive realtime Eloquent ModelEvents matching pattern.
 func (h *MultiprotocolModelEventHub) SubscribeWS(session *rawunified.WSSession, conn *rawunified.WSConn, pattern string) string {
+	tenantID := ""
+	if session != nil {
+		tenantID = extractUnifiedTenantFromMap(session.Metadata())
+	}
+	return h.SubscribeWSWithTenant(session, conn, pattern, tenantID)
+}
+
+// SubscribeWSWithTenant registers a tenant-scoped WebSocket session/connection to receive realtime Eloquent ModelEvents matching pattern.
+func (h *MultiprotocolModelEventHub) SubscribeWSWithTenant(session *rawunified.WSSession, conn *rawunified.WSConn, pattern, tenantID string) string {
 	if h == nil || (session == nil && conn == nil) {
 		return ""
 	}
@@ -284,16 +296,20 @@ func (h *MultiprotocolModelEventHub) SubscribeWS(session *rawunified.WSSession, 
 	peerID := ""
 	if session != nil {
 		peerID = session.ID()
+		if strings.TrimSpace(tenantID) == "" {
+			tenantID = extractUnifiedTenantFromMap(session.Metadata())
+		}
 	} else if conn != nil {
 		peerID = conn.RemoteAddr()
 	}
 	key := peerID + "|" + pat
 	h.mu.Lock()
 	h.wsSubs[key] = wsModelSubscriber{
-		key:     key,
-		pattern: pat,
-		session: session,
-		conn:    conn,
+		key:      key,
+		pattern:  pat,
+		tenantID: strings.TrimSpace(tenantID),
+		session:  session,
+		conn:     conn,
 	}
 	h.mu.Unlock()
 	return pat
@@ -327,6 +343,11 @@ func (h *MultiprotocolModelEventHub) UnsubscribeWS(session *rawunified.WSSession
 
 // SubscribeTCP registers a persistent TCP Envelope v1 connection to receive server-pushed ModelEvents matching pattern.
 func (h *MultiprotocolModelEventHub) SubscribeTCP(conn *rawunified.TCPConn, pattern string) string {
+	return h.SubscribeTCPWithTenant(conn, pattern, "")
+}
+
+// SubscribeTCPWithTenant registers a tenant-scoped persistent TCP Envelope v1 connection to receive server-pushed ModelEvents matching pattern.
+func (h *MultiprotocolModelEventHub) SubscribeTCPWithTenant(conn *rawunified.TCPConn, pattern, tenantID string) string {
 	if h == nil || conn == nil {
 		return ""
 	}
@@ -334,9 +355,10 @@ func (h *MultiprotocolModelEventHub) SubscribeTCP(conn *rawunified.TCPConn, patt
 	key := fmt.Sprintf("%d|%s", conn.ID(), pat)
 	h.mu.Lock()
 	h.tcpSubs[key] = tcpModelSubscriber{
-		key:     key,
-		pattern: pat,
-		conn:    conn,
+		key:      key,
+		pattern:  pat,
+		tenantID: strings.TrimSpace(tenantID),
+		conn:     conn,
 	}
 	h.mu.Unlock()
 	return pat
@@ -364,6 +386,11 @@ func (h *MultiprotocolModelEventHub) UnsubscribeTCP(conn *rawunified.TCPConn, pa
 
 // SubscribeUDP registers a UDP peer address on pc to receive UDP Envelope v1 datagrams for ModelEvents matching pattern.
 func (h *MultiprotocolModelEventHub) SubscribeUDP(pc net.PacketConn, remoteAddr net.Addr, pattern string) string {
+	return h.SubscribeUDPWithTenant(pc, remoteAddr, pattern, "")
+}
+
+// SubscribeUDPWithTenant registers a tenant-scoped UDP peer address on pc to receive UDP Envelope v1 datagrams for ModelEvents matching pattern.
+func (h *MultiprotocolModelEventHub) SubscribeUDPWithTenant(pc net.PacketConn, remoteAddr net.Addr, pattern, tenantID string) string {
 	if h == nil || pc == nil || remoteAddr == nil {
 		return ""
 	}
@@ -373,6 +400,7 @@ func (h *MultiprotocolModelEventHub) SubscribeUDP(pc net.PacketConn, remoteAddr 
 	h.udpSubs[key] = udpModelSubscriber{
 		key:        key,
 		pattern:    pat,
+		tenantID:   strings.TrimSpace(tenantID),
 		packetConn: pc,
 		remoteAddr: remoteAddr,
 	}
@@ -400,6 +428,18 @@ func (h *MultiprotocolModelEventHub) UnsubscribeUDP(remoteAddr net.Addr, pattern
 	}
 }
 
+func subscriberMatchesEventTenant(subTenant, eventTenant string) bool {
+	evT := strings.TrimSpace(eventTenant)
+	subT := strings.TrimSpace(subTenant)
+	if evT == "" {
+		return true
+	}
+	if subT == "*" {
+		return true
+	}
+	return subT != "" && subT == evT
+}
+
 // Broadcast fans out a committed store.ModelEvent to all matching WebSocket, TCP, and UDP subscribers.
 func (h *MultiprotocolModelEventHub) Broadcast(ctx context.Context, ev store.ModelEvent) {
 	if h == nil || !ev.Committed {
@@ -412,19 +452,19 @@ func (h *MultiprotocolModelEventHub) Broadcast(ctx context.Context, ev store.Mod
 	h.mu.RLock()
 	var matchedWS []wsModelSubscriber
 	for _, sub := range h.wsSubs {
-		if store.MatchModelEventPattern(sub.pattern, ev.EventName) {
+		if store.MatchModelEventPattern(sub.pattern, ev.EventName) && subscriberMatchesEventTenant(sub.tenantID, ev.TenantID) {
 			matchedWS = append(matchedWS, sub)
 		}
 	}
 	var matchedTCP []tcpModelSubscriber
 	for _, sub := range h.tcpSubs {
-		if store.MatchModelEventPattern(sub.pattern, ev.EventName) {
+		if store.MatchModelEventPattern(sub.pattern, ev.EventName) && subscriberMatchesEventTenant(sub.tenantID, ev.TenantID) {
 			matchedTCP = append(matchedTCP, sub)
 		}
 	}
 	var matchedUDP []udpModelSubscriber
 	for _, sub := range h.udpSubs {
-		if store.MatchModelEventPattern(sub.pattern, ev.EventName) {
+		if store.MatchModelEventPattern(sub.pattern, ev.EventName) && subscriberMatchesEventTenant(sub.tenantID, ev.TenantID) {
 			matchedUDP = append(matchedUDP, sub)
 		}
 	}
@@ -443,6 +483,9 @@ func (h *MultiprotocolModelEventHub) Broadcast(ctx context.Context, ev store.Mod
 		"table":      ev.Table,
 		"stage":      ev.Stage,
 		"model_id":   ev.ModelID,
+	}
+	if ev.TenantID != "" {
+		meta["tenant_id"] = ev.TenantID
 	}
 
 	// 1. WebSocket fan-out (Envelope route: "eloquent.event")
@@ -1463,6 +1506,13 @@ func indexSingleSearchModel[T any](ctx context.Context, app *App, item T, cfg se
 		_ = app.Search.Delete(ctx, doc.ID)
 		return nil
 	}
+	if rlsTenant := store.ModelTenantID(item); rlsTenant != "" {
+		if doc.Facets == nil {
+			doc.Facets = make(map[string][]string, 2)
+		}
+		doc.Facets["tenant_id"] = []string{rlsTenant}
+		doc.Facets["rls_tenant_id"] = []string{rlsTenant}
+	}
 	if err := app.Search.Index(ctx, doc); err != nil {
 		return err
 	}
@@ -1499,6 +1549,19 @@ func indexSingleHybridRAGModel[T any](ctx context.Context, app *App, item T, cfg
 			_ = app.Vectors.Delete(doc.ID)
 		}
 		return nil
+	}
+	rlsTenant := store.ModelTenantID(item)
+	if rlsTenant != "" {
+		if doc.Facets == nil {
+			doc.Facets = make(map[string][]string, 2)
+		}
+		doc.Facets["tenant_id"] = []string{rlsTenant}
+		doc.Facets["rls_tenant_id"] = []string{rlsTenant}
+		if doc.Metadata == nil {
+			doc.Metadata = make(map[string]string, 2)
+		}
+		doc.Metadata["tenant_id"] = rlsTenant
+		doc.Metadata["rls_tenant_id"] = rlsTenant
 	}
 
 	sdoc := toSearchDocFromRAGDoc(doc)
@@ -1589,6 +1652,11 @@ func ObserveSearchable[T any](app *App, opts ...SearchableOption[T]) func() {
 			}
 		case "created", "updated", "restored":
 			mq := Model[T](app).WithoutEvents()
+			if ev.TenantID != "" {
+				mq = mq.ForTenant(ev.TenantID)
+			} else {
+				mq = mq.WithoutRLS()
+			}
 			if len(cfg.preloads) > 0 {
 				mq.With(cfg.preloads...)
 			}
@@ -1641,6 +1709,11 @@ func ObserveHybridRAG[T any](app *App, opts ...HybridRAGOption[T]) func() {
 			}
 		case "created", "updated", "restored":
 			mq := Model[T](app).WithoutEvents()
+			if ev.TenantID != "" {
+				mq = mq.ForTenant(ev.TenantID)
+			} else {
+				mq = mq.WithoutRLS()
+			}
 			if len(cfg.preloads) > 0 {
 				mq.With(cfg.preloads...)
 			}
@@ -1672,6 +1745,9 @@ func SyncSearchIndex[T any](ctx context.Context, app *App, opts ...SearchableOpt
 		}
 	}
 	mq := Model[T](app).WithoutEvents()
+	if store.CurrentTenantID(ctx) == "" {
+		mq = mq.WithoutRLS()
+	}
 	if len(cfg.preloads) > 0 {
 		mq.With(cfg.preloads...)
 	}
@@ -1703,6 +1779,9 @@ func SyncHybridRAGIndex[T any](ctx context.Context, app *App, opts ...HybridRAGO
 		}
 	}
 	mq := Model[T](app).WithoutEvents()
+	if store.CurrentTenantID(ctx) == "" {
+		mq = mq.WithoutRLS()
+	}
 	if len(cfg.preloads) > 0 {
 		mq.With(cfg.preloads...)
 	}
@@ -1723,6 +1802,7 @@ func SyncHybridRAGIndex[T any](ctx context.Context, app *App, opts ...HybridRAGO
 
 // HybridRAGSearchSpec defines a multiprotocol Hybrid RAG search request over WS, TCP, or UDP.
 type HybridRAGSearchSpec struct {
+	TenantID       string              `json:"tenant_id,omitempty"`
 	Query          string              `json:"query"`
 	TopK           int                 `json:"top_k,omitempty"`
 	TermFilters    map[string][]string `json:"term_filters,omitempty"`
@@ -1733,6 +1813,12 @@ type HybridRAGSearchSpec struct {
 func (h *MultiprotocolModelEventHub) SearchHybridRAGSpec(ctx context.Context, spec HybridRAGSearchSpec) (HybridRAGResponse, error) {
 	if h == nil || h.app == nil {
 		return HybridRAGResponse{}, errors.New("mvc: app is not initialized")
+	}
+	if strings.TrimSpace(spec.TenantID) != "" {
+		if cur := store.CurrentTenantID(ctx); cur != "" && cur != strings.TrimSpace(spec.TenantID) && !store.IsRLSBypassed(ctx) {
+			return HybridRAGResponse{}, store.ErrCrossTenantAccess
+		}
+		ctx = store.WithTenant(ctx, spec.TenantID)
 	}
 	return h.app.HybridSearchRAGFiltered(ctx, spec.Query, spec.TopK, spec.TermFilters, spec.MetadataFilter)
 }

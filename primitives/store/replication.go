@@ -891,6 +891,9 @@ func (db *DB) publishReplicatedModelEvent(ctx context.Context, ev ModelEvent) bo
 		payload["dirty_columns"] = ev.DirtyColumns
 		payload["diff"] = ev.Diff
 	}
+	if ev.TenantID != "" {
+		payload["tenant_id"] = ev.TenantID
+	}
 	db.emitEvent(ctx, ev.EventName, payload)
 	db.ModelEvents().Publish(ctx, ev)
 	return true
@@ -903,6 +906,7 @@ func (db *DB) diffTableRecordsToModelEventsLocked(table string, oldTD, newTD *ta
 	meta := lookupTableMeta(table)
 	hiddenCols := make(map[string]bool)
 	softDeleteCol := ""
+	rlsCol := ""
 	if meta != nil {
 		for _, fm := range meta.Fields {
 			if fm.Hidden {
@@ -912,6 +916,18 @@ func (db *DB) diffTableRecordsToModelEventsLocked(table string, oldTD, newTD *ta
 		if meta.SoftDeleteField != nil {
 			softDeleteCol = meta.SoftDeleteField.Column
 		}
+		if meta.RLSField != nil {
+			rlsCol = meta.RLSField.Column
+		}
+	}
+	extractRecTenant := func(rec Record) string {
+		if rec == nil {
+			return ""
+		}
+		if rlsCol != "" {
+			return strings.TrimSpace(rec.String(rlsCol))
+		}
+		return strings.TrimSpace(rec.String("tenant_id"))
 	}
 
 	var oldRecs map[string]Record
@@ -941,6 +957,7 @@ func (db *DB) diffTableRecordsToModelEventsLocked(table string, oldTD, newTD *ta
 				Table:        table,
 				Stage:        "created",
 				ModelID:      id,
+				TenantID:     extractRecTenant(newRec),
 				Model:        db.sanitizeReplicatedRecord(newRec, meta, hiddenCols),
 				Committed:    true,
 				Replicated:   true,
@@ -999,6 +1016,7 @@ func (db *DB) diffTableRecordsToModelEventsLocked(table string, oldTD, newTD *ta
 			Table:        table,
 			Stage:        stage,
 			ModelID:      id,
+			TenantID:     extractRecTenant(newRec),
 			Model:        db.sanitizeReplicatedRecord(newRec, meta, hiddenCols),
 			DirtyColumns: dirtyCols,
 			Diff:         diffMap,
@@ -1024,6 +1042,7 @@ func (db *DB) diffTableRecordsToModelEventsLocked(table string, oldTD, newTD *ta
 			Table:        table,
 			Stage:        "deleted",
 			ModelID:      id,
+			TenantID:     extractRecTenant(oldRec),
 			Model:        db.sanitizeReplicatedRecord(oldRec, meta, hiddenCols),
 			Committed:    true,
 			Replicated:   true,
