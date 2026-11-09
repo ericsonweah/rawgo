@@ -534,3 +534,116 @@ func toFloat64Value(t *testing.T, v any) float64 {
 	}
 	return f
 }
+
+func TestCEPStreamWindowPatternAndJoinMaterializationWithLateRefinementRollupRetraction(t *testing.T) {
+	eng := NewEngine()
+	base := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+
+	// Define an OLAP MaterializedRollup over _cep_window_rollups
+	if _, err := eng.DefineRollup(RollupDefinition{
+		Name:    "cep_pipeline_revenue_rollup",
+		Table:   DefaultCEPWindowTable,
+		GroupBy: []string{"pipeline_name", "key"},
+		Aggregates: []AggSpec{
+			{Function: AggSum, Column: "revenue_sum", Alias: "total_revenue"},
+			{Function: AggSum, Column: "event_count", Alias: "total_events"},
+		},
+	}); err != nil {
+		t.Fatalf("DefineRollup failed: %v", err)
+	}
+
+	// 1. Materialize initial Revision=1 window emission
+	winID := "orders_tumbling_10s|acme|us-east|1000"
+	if err := eng.MaterializeStreamWindow(StreamWindowRecord{
+		ID:               winID,
+		PipelineName:     "orders_tumbling_10s",
+		WindowType:       "tumbling",
+		Key:              "us-east",
+		TenantID:         "acme",
+		WindowStart:      base,
+		WindowEnd:        base.Add(10 * time.Second),
+		Watermark:        base.Add(11 * time.Second),
+		EventCount:       2,
+		Revision:         1,
+		IsLateRefinement: false,
+		Aggregates: map[string]any{
+			"revenue_sum": 300.0,
+		},
+		EmittedAt: base.Add(11 * time.Second),
+	}); err != nil {
+		t.Fatalf("MaterializeStreamWindow rev 1 failed: %v", err)
+	}
+
+	// 2. Materialize out-of-order late arrival refinement (Revision=2, IsLateRefinement=true) for the SAME window ID!
+	// The rollup MUST retract 300.0 and accumulate 450.0 (resulting in total_revenue=450.0, NOT 750.0)!
+	if err := eng.MaterializeStreamWindow(StreamWindowRecord{
+		ID:               winID,
+		PipelineName:     "orders_tumbling_10s",
+		WindowType:       "tumbling",
+		Key:              "us-east",
+		TenantID:         "acme",
+		WindowStart:      base,
+		WindowEnd:        base.Add(10 * time.Second),
+		Watermark:        base.Add(12 * time.Second),
+		EventCount:       3,
+		Revision:         2,
+		IsLateRefinement: true,
+		Aggregates: map[string]any{
+			"revenue_sum": 450.0,
+		},
+		EmittedAt: base.Add(12 * time.Second),
+	}); err != nil {
+		t.Fatalf("MaterializeStreamWindow rev 2 failed: %v", err)
+	}
+
+	ruRes, err := eng.QueryRollup("cep_pipeline_revenue_rollup", QueryRequest{})
+	if err != nil || len(ruRes.Rows) != 1 {
+		t.Fatalf("QueryRollup failed: rows=%+v err=%v", ruRes.Rows, err)
+	}
+	if ruRes.Rows[0]["total_revenue"] != 450.0 || ruRes.Rows[0]["total_events"] != 3.0 {
+		t.Fatalf("expected late refinement retraction to yield total_revenue=450.0 total_events=3.0, got %+v", ruRes.Rows[0])
+	}
+
+	winRes, err := eng.QueryStreamWindows("orders_tumbling_10s", "acme", "us-east", 10)
+	if err != nil || len(winRes.Rows) != 1 || winRes.Rows[0]["revision"] != int64(2) || winRes.Rows[0]["is_late_refinement"] != true {
+		t.Fatalf("unexpected QueryStreamWindows result: %+v (err=%v)", winRes.Rows, err)
+	}
+
+	// 3. Materialize CEP Pattern Match & Stream Join
+	if err := eng.MaterializeCEPPattern(CEPPatternRecord{
+		ID:             "pat-1",
+		PatternName:    "account_takeover_wire",
+		Key:            "victim-1",
+		TenantID:       "acme",
+		EventCount:     4,
+		FirstEventTime: base,
+		LastEventTime:  base.Add(50 * time.Second),
+		SpanMs:         50000,
+		StageSummary:   "auth.login_failed->auth.login_succeeded->payment.wire_transfer",
+		Attributes:     map[string]any{"amount": 8500.0},
+	}); err != nil {
+		t.Fatalf("MaterializeCEPPattern failed: %v", err)
+	}
+	patRes, err := eng.QueryCEPPatterns("account_takeover_wire", "acme", "victim-1", 10)
+	if err != nil || len(patRes.Rows) != 1 || patRes.Rows[0]["amount"] != 8500.0 {
+		t.Fatalf("unexpected QueryCEPPatterns result: %+v (err=%v)", patRes.Rows, err)
+	}
+
+	if err := eng.MaterializeStreamJoin(StreamJoinRecord{
+		ID:            "join-1",
+		JoinName:      "order_shipment_left_join",
+		JoinType:      "left",
+		Key:           "ord-unshipped",
+		TenantID:      "acme",
+		LeftEventID:   "left-2",
+		UnmatchedLeft: true,
+		EventTime:     base.Add(12 * time.Second),
+		Projected:     map[string]any{"total": 340.0},
+	}); err != nil {
+		t.Fatalf("MaterializeStreamJoin failed: %v", err)
+	}
+	joinRes, err := eng.QueryStreamJoins("order_shipment_left_join", "acme", "ord-unshipped", 10)
+	if err != nil || len(joinRes.Rows) != 1 || joinRes.Rows[0]["unmatched_left"] != true {
+		t.Fatalf("unexpected QueryStreamJoins result: %+v (err=%v)", joinRes.Rows, err)
+	}
+}
