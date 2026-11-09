@@ -96,6 +96,10 @@ require (
 	rawgo.local/primitives/spatial v0.1.0
 	rawgo.local/primitives/sim v0.1.0
 	rawgo.local/primitives/fmindex v0.1.0
+	rawgo.local/primitives/bdd v0.1.0
+	rawgo.local/primitives/dsp v0.1.0
+	rawgo.local/primitives/automata v0.1.0
+	rawgo.local/primitives/gossip v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
@@ -219,6 +223,10 @@ replace (
 	rawgo.local/primitives/spatial => ../primitives/spatial
 	rawgo.local/primitives/sim => ../primitives/sim
 	rawgo.local/primitives/fmindex => ../primitives/fmindex
+	rawgo.local/primitives/bdd => ../primitives/bdd
+	rawgo.local/primitives/dsp => ../primitives/dsp
+	rawgo.local/primitives/automata => ../primitives/automata
+	rawgo.local/primitives/gossip => ../primitives/gossip
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/reconcile => ../primitives/reconcile
