@@ -222,4 +222,13 @@ func TestMultiNodeTraceWaterfallFlamegraphAndOTLPExport(t *testing.T) {
 	if recJSON.Code != http.StatusOK || !strings.Contains(recJSON.Body.String(), traceID) {
 		t.Fatalf("unexpected JSON inspector response: status=%d", recJSON.Code)
 	}
+
+	// Verify SpanMetrics RED aggregation
+	redSnap := tracerA.SpanMetrics()
+	if redSnap.TotalSpans != 7 || redSnap.TotalErrors != 1 {
+		t.Fatalf("unexpected SpanMetrics RED snapshot: %+v", redSnap)
+	}
+	if len(redSnap.ByTransport) == 0 || len(redSnap.ByOperation) == 0 {
+		t.Fatalf("expected non-empty RED transport and operation breakdowns: %+v", redSnap)
+	}
 }

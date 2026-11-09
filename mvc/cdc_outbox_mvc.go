@@ -230,6 +230,22 @@ func (e *CDCOutboxEngine) EnableTable(table string, opts ...store.OutboxOption) 
 	return e.app.DB.EnableOutboxTable(table, opts...)
 }
 
+// PublishEvent durably appends ev to `_rawgo_cdc_outbox` and immediately dispatches it through the WebhookFanOutMesh.
+func (e *CDCOutboxEngine) PublishEvent(ctx context.Context, ev store.CDCOutboxEvent) (store.CDCOutboxEvent, error) {
+	if e == nil || e.app == nil || e.app.DB == nil {
+		return store.CDCOutboxEvent{}, store.ErrClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	saved, err := e.app.DB.AppendOutboxEvent(store.WithRLSBypass(ctx), ev)
+	if err != nil {
+		return store.CDCOutboxEvent{}, err
+	}
+	e.dispatchCommittedOutboxEvent(ctx, saved)
+	return saved, nil
+}
+
 func (e *CDCOutboxEngine) dispatchCommittedOutboxEvent(ctx context.Context, ev store.CDCOutboxEvent) {
 	if e == nil || e.app == nil || e.Mesh == nil {
 		return

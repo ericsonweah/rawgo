@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -363,3 +364,178 @@ func TestExportersBackpressureProfilerAndDashboard(t *testing.T) {
 		t.Fatalf("mon.Shutdown failed: %v", err)
 	}
 }
+
+func TestGorillaTimeSeriesRingBufferEWMAZScoreHoltWintersAnomalyAndDeclarativeSLOBurnRateAlerts(t *testing.T) {
+	// 1. Gorilla Bitstream Compression & Ring Buffer Round-Trip
+	baseTS := int64(1700000000000)
+	inputPts := make([]TSPoint, 200)
+	for i := 0; i < len(inputPts); i++ {
+		// Regular 10s interval with small jitter on some points and realistic float values
+		jitter := int64(0)
+		if i%17 == 0 {
+			jitter = 25
+		} else if i%31 == 0 {
+			jitter = -300
+		}
+		val := 42.5
+		if i%5 == 0 {
+			val = 42.5 + float64(i%7)*0.125
+		}
+		inputPts[i] = TSPoint{
+			Timestamp: baseTS + int64(i)*10000 + jitter,
+			Value:     val,
+		}
+	}
+
+	compressed, stats := CompressPoints(inputPts)
+	if stats.PointCount != 200 {
+		t.Fatalf("expected 200 points, got %d", stats.PointCount)
+	}
+	if stats.CompressionRatio <= 2.5 {
+		t.Fatalf("expected Gorilla compression ratio > 2.5x, got %.2fx (uncomp=%d, comp=%d, bpp=%.2f)",
+			stats.CompressionRatio, stats.UncompressedBytes, stats.CompressedBytes, stats.BitsPerPoint)
+	}
+	decoded, err := DecompressPoints(compressed)
+	if err != nil {
+		t.Fatalf("DecompressPoints failed: %v", err)
+	}
+	if len(decoded) != len(inputPts) {
+		t.Fatalf("decoded length mismatch: got %d, want %d", len(decoded), len(inputPts))
+	}
+	for i := range inputPts {
+		if decoded[i].Timestamp != inputPts[i].Timestamp || math.Float64bits(decoded[i].Value) != math.Float64bits(inputPts[i].Value) {
+			t.Fatalf("point[%d] mismatch: got (%d, %v), want (%d, %v)",
+				i, decoded[i].Timestamp, decoded[i].Value, inputPts[i].Timestamp, inputPts[i].Value)
+		}
+	}
+
+	// Verify GorillaRingBuffer chunk rotation & eviction (maxChunks=3, chunkCapacity=10 -> max 30 points)
+	rb := NewGorillaRingBuffer("cpu.usage", map[string]string{"host": "node-1"}, 3, 10)
+	for i := 0; i < 45; i++ {
+		rb.Append(baseTS+int64(i)*1000, float64(i))
+	}
+	rbPts := rb.AllPoints()
+	if len(rbPts) != 25 { // 2 sealed chunks of 10 + 5 in head
+		t.Fatalf("expected 25 retained points after ring rotation, got %d", len(rbPts))
+	}
+	if rbPts[0].Value != 20 || rbPts[len(rbPts)-1].Value != 44 {
+		t.Fatalf("unexpected ring buffer range: first=%v last=%v", rbPts[0].Value, rbPts[len(rbPts)-1].Value)
+	}
+
+	// 2. Anomaly Detection: EWMA, Z-Score & Seasonal Holt-Winters
+	mon := New(Config{ServiceName: "anomaly-svc", Environment: "production"})
+
+	// Build a 48-point series with baseline ~50 and a sharp spike at index 47 (value = 280)
+	for i := 0; i < 47; i++ {
+		v := 50.0 + math.Sin(float64(i))*1.5
+		mon.TimeSeries.Record("db.query_latency_ms", baseTS+int64(i)*1000, v, Labels{"shard": "primary"})
+	}
+	mon.TimeSeries.Record("db.query_latency_ms", baseTS+47*1000, 280.0, Labels{"shard": "primary"})
+
+	ewmaRes := mon.TimeSeries.DetectSeriesAnomalies("db.query_latency_ms", AnomalyDetectorSpec{
+		Algorithm:      AnomalyEWMA,
+		Alpha:          0.2,
+		ThresholdSigma: 3.5,
+	}, Labels{"shard": "primary"})
+	if len(ewmaRes) != 48 || !ewmaRes[47].IsAnomaly || ewmaRes[47].Direction != "spike" {
+		t.Fatalf("expected EWMA spike anomaly at index 47, got %+v", ewmaRes[len(ewmaRes)-1])
+	}
+
+	zscoreRes := mon.TimeSeries.DetectSeriesAnomalies("db.query_latency_ms", AnomalyDetectorSpec{
+		Algorithm:      AnomalyZScore,
+		WindowSize:     20,
+		ThresholdSigma: 3.5,
+	}, Labels{"shard": "primary"})
+	if len(zscoreRes) != 48 || !zscoreRes[47].IsAnomaly || zscoreRes[47].Direction != "spike" {
+		t.Fatalf("expected Z-Score spike anomaly at index 47, got %+v", zscoreRes[len(zscoreRes)-1])
+	}
+
+	// Seasonal Holt-Winters: period L=12 with strong seasonal wave (amplitude 30) + linear trend
+	seasonLen := 12
+	for i := 0; i < 48; i++ {
+		seasonal := 30.0 * math.Sin(2.0*math.Pi*float64(i%seasonLen)/float64(seasonLen))
+		trend := 0.5 * float64(i)
+		val := 100.0 + trend + seasonal
+		if i == 47 {
+			// Inject severe drop anomaly relative to seasonal expectation
+			val -= 95.0
+		}
+		mon.TimeSeries.Record("traffic.rps", baseTS+int64(i)*60000, val)
+	}
+	hwRes := mon.TimeSeries.DetectSeriesAnomalies("traffic.rps", AnomalyDetectorSpec{
+		Algorithm:      AnomalyHoltWinters,
+		Alpha:          0.25,
+		Beta:           0.05,
+		Gamma:          0.25,
+		SeasonLength:   seasonLen,
+		ThresholdSigma: 3.0,
+	})
+	if len(hwRes) != 48 || !hwRes[47].IsAnomaly || hwRes[47].Direction != "drop" {
+		t.Fatalf("expected seasonal Holt-Winters drop anomaly at index 47, got %+v", hwRes[len(hwRes)-1])
+	}
+
+	// 3. Declarative Threshold, Anomaly & Multi-Window SLO Burn-Rate Alert Rules
+	mon.SLOs.Register(SLODefinition{
+		Name:               "checkout_slo",
+		TargetRatio:        0.99, // 1% error budget
+		LatencyThresholdMs: 250.0,
+	})
+	now := time.Now().UTC()
+	// Record 90 good events and 10 bad events within the last 5 minutes -> 10% bad ratio -> 10x burn rate
+	for i := 0; i < 90; i++ {
+		mon.SLOs.RecordEventAt("checkout_slo", now.Add(-2*time.Minute), true, 40.0)
+	}
+	for i := 0; i < 10; i++ {
+		mon.SLOs.RecordEventAt("checkout_slo", now.Add(-1*time.Minute), false, 600.0)
+	}
+
+	if err := mon.RegisterDeclarativeRule(AlertRuleSpec{
+		Name:              "CheckoutSLOFastBurn",
+		Kind:              "slo_burn_rate",
+		Severity:          SeverityCritical,
+		SLOName:           "checkout_slo",
+		BurnRateThreshold: 5.0,
+		ShortWindow:       5 * time.Minute,
+		LongWindow:        1 * time.Hour,
+		RouteToNotifier:   true,
+		NotifyChannels:    []string{"in_app", "realtime"},
+		NotifyRecipients:  []string{"sre-oncall"},
+		RouteToOutbox:     true,
+		OutboxTopic:       "monitor.alert.slo_burn",
+	}); err != nil {
+		t.Fatalf("RegisterDeclarativeRule(CheckoutSLOFastBurn): %v", err)
+	}
+
+	if err := mon.RegisterDeclarativeRule(AlertRuleSpec{
+		Name:            "TrafficSeasonalDrop",
+		Kind:            "holt_winters",
+		Severity:        SeverityWarning,
+		Metric:          "traffic.rps",
+		Anomaly:         &AnomalyDetectorSpec{Algorithm: AnomalyHoltWinters, SeasonLength: 12, ThresholdSigma: 3.0},
+		RouteToNotifier: true,
+		RouteToOutbox:   true,
+	}); err != nil {
+		t.Fatalf("RegisterDeclarativeRule(TrafficSeasonalDrop): %v", err)
+	}
+
+	if err := mon.RegisterDeclarativeRule(AlertRuleSpec{
+		Name:            "DBLatencyThreshold",
+		Kind:            "threshold",
+		Severity:        SeverityCritical,
+		Metric:          "db.query_latency_ms",
+		Labels:          map[string]string{"shard": "primary"},
+		Operator:        ">",
+		Threshold:       200.0,
+		RouteToNotifier: true,
+		RouteToOutbox:   true,
+	}); err != nil {
+		t.Fatalf("RegisterDeclarativeRule(DBLatencyThreshold): %v", err)
+	}
+
+	snap := mon.Snapshot(context.Background())
+	emitted := mon.Alerts.Evaluate(snap)
+	if len(emitted) != 3 {
+		t.Fatalf("expected all 3 declarative rules (threshold, holt_winters, slo_burn_rate) to fire, got %d: %+v", len(emitted), emitted)
+	}
+}
+

@@ -138,6 +138,7 @@ type Options struct {
 	DotEnvApplyToProcess      bool
 	DotEnvOverrideProcess     bool
 	DataDir                   string
+	ViewsDir                  string
 	ReactiveDir               string
 	FrontendDir               string
 	LogWriter                 io.Writer
@@ -200,6 +201,7 @@ type App struct {
 	DotEnvApplied           *dotenv.AppliedChanges
 	Config                  *config.Config
 	DataDir                 string
+	ViewsDir                string
 	FrontendDir             string
 	Logger                  *observe.Logger
 	Metrics                 *observe.MetricsRegistry
@@ -293,6 +295,7 @@ type App struct {
 	MailQueue               *mail.MailQueue
 	MailCapture             *mail.MemoryTransport
 	Notifications           *notify.Dispatcher
+	Notifier                *notify.Dispatcher
 	NotificationPreferences *notify.MemoryPreferenceStore
 	NotificationOutbox      *notify.MemoryOutboxStore
 	Push                    *push.Sender
@@ -1096,10 +1099,26 @@ func New(opts Options) (*App, error) {
 	extraFuncs["rawgoUniversalHTML"] = func(id int, trustedHTML template.HTML) template.HTML {
 		return view.UniversalMarkerHTML(id, trustedHTML)
 	}
+	extraFuncs["rawgoViewArtifactScript"] = func(id, viewName string, state any, allowedKeys ...string) (template.HTML, error) {
+		if appRef == nil || appRef.Views == nil {
+			return "", nil
+		}
+		art, err := appRef.Views.BuildBrowserViewArtifact(viewName, state, allowedKeys...)
+		if err != nil {
+			return "", err
+		}
+		return view.RenderBrowserViewArtifactScript(id, art)
+	}
 	for k, v := range opts.TemplateFuncs {
 		extraFuncs[k] = v
 	}
 	views := view.NewEngine(assets, extraFuncs)
+	viewsDir := strings.TrimSpace(opts.ViewsDir)
+	if viewsDir == "" {
+		viewsDir = strings.TrimSpace(cfg.String("VIEWS_DIR", "resources/views"))
+	}
+	views.SetRoot(viewsDir)
+	views.SetDevReload(!strings.EqualFold(cfg.String("APP_ENV", "development"), "production"))
 
 	liveKey, err := security.DeriveKey(secretBytes, "rawgo-mvc-live-snapshot", 32)
 	if err != nil {
@@ -1351,6 +1370,7 @@ func New(opts Options) (*App, error) {
 		DotEnvApplied:        appliedEnv,
 		Config:               cfg,
 		DataDir:              dataDir,
+		ViewsDir:             viewsDir,
 		Logger:               logger,
 		Metrics:              metrics,
 		Health:               health,
@@ -1398,6 +1418,7 @@ func New(opts Options) (*App, error) {
 		LiveEngine:           liveEngine,
 		Mailer:               mailer,
 		Notifications:        notifier,
+		Notifier:             notifier,
 		Storage:              fileStorage,
 		principalResolver:    opts.PrincipalResolver,
 		operations:           make(map[string]OperationFunc),
@@ -1601,6 +1622,7 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	app.wireTelemetryAndMonitorIntegration()
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1640,7 +1662,7 @@ func New(opts Options) (*App, error) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/") || strings.HasPrefix(r.URL.Path, "/api/geo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geo/")) &&
+			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/") || strings.HasPrefix(r.URL.Path, "/api/geo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geo/") || strings.HasPrefix(r.URL.Path, "/api/monitor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/monitor/")) &&
 				(strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/json") ||
 					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/graphql")) {
 				next.ServeHTTP(w, r)
@@ -1713,6 +1735,7 @@ func New(opts Options) (*App, error) {
 	rt.Handle(http.MethodGet, "/ws/live", liveHub).Name("realtime.live")
 	rt.Mount("/_sdspa", sdspaEngine)
 	rt.Mount("/_live", liveEngine)
+	rt.Mount("/_view/artifacts", views.BrowserArtifactHandler("/_view/artifacts"))
 
 	app.registerTestOperations()
 

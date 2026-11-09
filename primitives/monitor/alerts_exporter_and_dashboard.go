@@ -47,7 +47,12 @@ type sloRecord struct {
 	total atomic.Int64
 	good  atomic.Int64
 	bad   atomic.Int64
+
+	winMu   sync.Mutex
+	samples []sloEventSample
 }
+
+const maxSLORecordSamples = 4096
 
 // SLOTracker tracks Service-Level Indicators and error budgets across named objectives.
 type SLOTracker struct {
@@ -73,17 +78,28 @@ func (st *SLOTracker) Register(def SLODefinition) {
 	}
 	def.Name = name
 	st.mu.Lock()
-	st.slos[name] = &sloRecord{def: def}
+	st.slos[name] = &sloRecord{
+		def:     def,
+		samples: make([]sloEventSample, 0, 256),
+	}
 	st.mu.Unlock()
 }
 
 // RecordEvent records an operation outcome (success and durationMs) against a registered SLO.
 func (st *SLOTracker) RecordEvent(name string, success bool, durationMs float64) {
+	st.RecordEventAt(name, time.Now().UTC(), success, durationMs)
+}
+
+// RecordEventAt records an operation outcome at a specific timestamp against a registered SLO.
+func (st *SLOTracker) RecordEventAt(name string, ts time.Time, success bool, durationMs float64) {
 	st.mu.RLock()
 	rec, ok := st.slos[name]
 	st.mu.RUnlock()
 	if !ok {
 		return
+	}
+	if ts.IsZero() {
+		ts = time.Now().UTC()
 	}
 	rec.total.Add(1)
 	isGood := success
@@ -95,6 +111,87 @@ func (st *SLOTracker) RecordEvent(name string, success bool, durationMs float64)
 	} else {
 		rec.bad.Add(1)
 	}
+
+	rec.winMu.Lock()
+	if len(rec.samples) >= maxSLORecordSamples {
+		copy(rec.samples, rec.samples[maxSLORecordSamples/4:])
+		rec.samples = rec.samples[:len(rec.samples)-maxSLORecordSamples/4]
+	}
+	rec.samples = append(rec.samples, sloEventSample{
+		timestampMs: ts.UTC().UnixMilli(),
+		good:        isGood,
+	})
+	rec.winMu.Unlock()
+}
+
+// BurnRateWindow computes the windowed burn rate for a named SLO over window ending at now.
+func (st *SLOTracker) BurnRateWindow(name string, window time.Duration, now time.Time) (SLOBurnRateStatus, bool) {
+	return st.MultiWindowBurnRate(name, window, 0, now)
+}
+
+// MultiWindowBurnRate computes short-window, long-window, and cumulative burn rates for a named SLO.
+func (st *SLOTracker) MultiWindowBurnRate(name string, shortWindow, longWindow time.Duration, now time.Time) (SLOBurnRateStatus, bool) {
+	st.mu.RLock()
+	rec, ok := st.slos[name]
+	st.mu.RUnlock()
+	if !ok {
+		return SLOBurnRateStatus{}, false
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowMs := now.UTC().UnixMilli()
+	cum := computeSLOStatus(rec)
+	errBudgetFraction := 1.0 - rec.def.TargetRatio
+	if errBudgetFraction <= 0 {
+		errBudgetFraction = 0.001
+	}
+
+	out := SLOBurnRateStatus{
+		Name:                rec.def.Name,
+		TargetRatio:         rec.def.TargetRatio,
+		ShortWindow:         shortWindow,
+		LongWindow:          longWindow,
+		CumulativeBurnRate:  cum.BurnRate,
+		ErrorBudgetRemRatio: cum.ErrorBudgetRemainingRatio,
+	}
+
+	rec.winMu.Lock()
+	samples := make([]sloEventSample, len(rec.samples))
+	copy(samples, rec.samples)
+	rec.winMu.Unlock()
+
+	if shortWindow > 0 {
+		cutoff := nowMs - shortWindow.Milliseconds()
+		for _, s := range samples {
+			if s.timestampMs >= cutoff && s.timestampMs <= nowMs {
+				out.ShortWindowEvents++
+				if !s.good {
+					out.ShortWindowBad++
+				}
+			}
+		}
+		if out.ShortWindowEvents > 0 {
+			badRatio := float64(out.ShortWindowBad) / float64(out.ShortWindowEvents)
+			out.ShortWindowBurnRate = badRatio / errBudgetFraction
+		}
+	}
+	if longWindow > 0 {
+		cutoff := nowMs - longWindow.Milliseconds()
+		for _, s := range samples {
+			if s.timestampMs >= cutoff && s.timestampMs <= nowMs {
+				out.LongWindowEvents++
+				if !s.good {
+					out.LongWindowBad++
+				}
+			}
+		}
+		if out.LongWindowEvents > 0 {
+			badRatio := float64(out.LongWindowBad) / float64(out.LongWindowEvents)
+			out.LongWindowBurnRate = badRatio / errBudgetFraction
+		}
+	}
+	return out, true
 }
 
 // Status returns the current SLOStatus for a named objective.
@@ -188,36 +285,79 @@ const (
 
 // AlertRule defines a condition evaluated against a MonitorSnapshot.
 type AlertRule struct {
-	Name        string
-	Description string
-	Severity    AlertSeverity
-	ForDuration time.Duration
-	Cooldown    time.Duration
-	Condition   func(snap MonitorSnapshot) (triggered bool, value float64, summary string)
+	Name             string
+	Description      string
+	Kind             string
+	Severity         AlertSeverity
+	Metric           string
+	Labels           map[string]string
+	SLOName          string
+	ForDuration      time.Duration
+	Cooldown         time.Duration
+	RouteToNotifier  bool
+	NotifyChannels   []string
+	NotifyRecipients []string
+	RouteToOutbox    bool
+	OutboxTopic      string
+	Annotations      map[string]string
+	Spec             *AlertRuleSpec
+	Condition        func(snap MonitorSnapshot) (triggered bool, value float64, summary string)
 }
 
 // AlertEvent represents a state transition or notification emitted by the AlertEngine.
 type AlertEvent struct {
-	RuleName    string        `json:"rule_name"`
-	Severity    AlertSeverity `json:"severity"`
-	State       AlertState    `json:"state"`
-	Value       float64       `json:"value"`
-	Summary     string        `json:"summary"`
-	TriggeredAt time.Time     `json:"triggered_at"`
-	ResolvedAt  *time.Time    `json:"resolved_at,omitempty"`
+	RuleName         string            `json:"rule_name"`
+	Kind             string            `json:"kind,omitempty"`
+	Severity         AlertSeverity     `json:"severity"`
+	State            AlertState        `json:"state"`
+	Metric           string            `json:"metric,omitempty"`
+	Labels           map[string]string `json:"labels,omitempty"`
+	SLOName          string            `json:"slo_name,omitempty"`
+	Value            float64           `json:"value"`
+	Summary          string            `json:"summary"`
+	TriggeredAt      time.Time         `json:"triggered_at"`
+	ResolvedAt       *time.Time        `json:"resolved_at,omitempty"`
+	RouteToNotifier  bool              `json:"route_to_notifier,omitempty"`
+	NotifyChannels   []string          `json:"notify_channels,omitempty"`
+	NotifyRecipients []string          `json:"notify_recipients,omitempty"`
+	RouteToOutbox    bool              `json:"route_to_outbox,omitempty"`
+	OutboxTopic      string            `json:"outbox_topic,omitempty"`
+	Annotations      map[string]string `json:"annotations,omitempty"`
+}
+
+func buildAlertEvent(rule AlertRule, state AlertState, val float64, summary string, triggeredAt time.Time, resolvedAt *time.Time) AlertEvent {
+	return AlertEvent{
+		RuleName:         rule.Name,
+		Kind:             rule.Kind,
+		Severity:         rule.Severity,
+		State:            state,
+		Metric:           rule.Metric,
+		Labels:           cloneStringMap(rule.Labels),
+		SLOName:          rule.SLOName,
+		Value:            val,
+		Summary:          summary,
+		TriggeredAt:      triggeredAt,
+		ResolvedAt:       resolvedAt,
+		RouteToNotifier:  rule.RouteToNotifier,
+		NotifyChannels:   append([]string(nil), rule.NotifyChannels...),
+		NotifyRecipients: append([]string(nil), rule.NotifyRecipients...),
+		RouteToOutbox:    rule.RouteToOutbox,
+		OutboxTopic:      rule.OutboxTopic,
+		Annotations:      cloneStringMap(rule.Annotations),
+	}
 }
 
 // AlertHandler is invoked when an alert fires or resolves.
 type AlertHandler func(evt AlertEvent)
 
 type ruleEvalState struct {
-	rule          AlertRule
-	state         AlertState
-	pendingSince  time.Time
-	lastNotified  time.Time
-	lastValue     float64
-	lastSummary   string
-	firingSince   time.Time
+	rule         AlertRule
+	state        AlertState
+	pendingSince time.Time
+	lastNotified time.Time
+	lastValue    float64
+	lastSummary  string
+	firingSince  time.Time
 }
 
 // AlertEngine evaluates alert rules with hold-duration timers, deduplication, cooldown suppression,
@@ -262,6 +402,42 @@ func (ae *AlertEngine) RegisterRule(rule AlertRule) {
 	ae.mu.Unlock()
 }
 
+// RemoveRule removes a registered alert rule by name.
+func (ae *AlertEngine) RemoveRule(name string) bool {
+	name = strings.TrimSpace(name)
+	ae.mu.Lock()
+	defer ae.mu.Unlock()
+	if _, ok := ae.rules[name]; !ok {
+		return false
+	}
+	delete(ae.rules, name)
+	return true
+}
+
+// ListDeclarativeRules returns all registered declarative AlertRuleSpecs sorted by rule name.
+func (ae *AlertEngine) ListDeclarativeRules() []AlertRuleSpec {
+	ae.mu.RLock()
+	defer ae.mu.RUnlock()
+	names := sortedMapKeys(ae.rules)
+	var out []AlertRuleSpec
+	for _, n := range names {
+		rs := ae.rules[n]
+		if rs.rule.Spec != nil {
+			out = append(out, *rs.rule.Spec)
+		} else {
+			out = append(out, AlertRuleSpec{
+				Name:        rs.rule.Name,
+				Description: rs.rule.Description,
+				Kind:        rs.rule.Kind,
+				Severity:    rs.rule.Severity,
+				ForDuration: rs.rule.ForDuration,
+				Cooldown:    rs.rule.Cooldown,
+			})
+		}
+	}
+	return out
+}
+
 // OnAlert registers a callback invoked whenever an alert fires or resolves.
 func (ae *AlertEngine) OnAlert(fn AlertHandler) {
 	if fn == nil {
@@ -294,14 +470,7 @@ func (ae *AlertEngine) Evaluate(snap MonitorSnapshot) []AlertEvent {
 					rs.firingSince = now
 					if rs.lastNotified.IsZero() || now.Sub(rs.lastNotified) >= rs.rule.Cooldown {
 						rs.lastNotified = now
-						evt := AlertEvent{
-							RuleName:    rs.rule.Name,
-							Severity:    rs.rule.Severity,
-							State:       StateFiring,
-							Value:       val,
-							Summary:     summary,
-							TriggeredAt: now,
-						}
+						evt := buildAlertEvent(rs.rule, StateFiring, val, summary, now, nil)
 						ae.appendHistoryLocked(evt)
 						emitted = append(emitted, evt)
 					}
@@ -315,14 +484,7 @@ func (ae *AlertEngine) Evaluate(snap MonitorSnapshot) []AlertEvent {
 					rs.firingSince = now
 					if rs.lastNotified.IsZero() || now.Sub(rs.lastNotified) >= rs.rule.Cooldown {
 						rs.lastNotified = now
-						evt := AlertEvent{
-							RuleName:    rs.rule.Name,
-							Severity:    rs.rule.Severity,
-							State:       StateFiring,
-							Value:       val,
-							Summary:     summary,
-							TriggeredAt: now,
-						}
+						evt := buildAlertEvent(rs.rule, StateFiring, val, summary, now, nil)
 						ae.appendHistoryLocked(evt)
 						emitted = append(emitted, evt)
 					}
@@ -330,14 +492,7 @@ func (ae *AlertEngine) Evaluate(snap MonitorSnapshot) []AlertEvent {
 			case StateFiring:
 				if rs.rule.Cooldown > 0 && now.Sub(rs.lastNotified) >= rs.rule.Cooldown {
 					rs.lastNotified = now
-					evt := AlertEvent{
-						RuleName:    rs.rule.Name,
-						Severity:    rs.rule.Severity,
-						State:       StateFiring,
-						Value:       val,
-						Summary:     summary,
-						TriggeredAt: rs.firingSince,
-					}
+					evt := buildAlertEvent(rs.rule, StateFiring, val, summary, rs.firingSince, nil)
 					ae.appendHistoryLocked(evt)
 					emitted = append(emitted, evt)
 				}
@@ -346,15 +501,7 @@ func (ae *AlertEngine) Evaluate(snap MonitorSnapshot) []AlertEvent {
 			if rs.state == StateFiring {
 				rs.state = StateResolved
 				resolvedAt := now
-				evt := AlertEvent{
-					RuleName:    rs.rule.Name,
-					Severity:    rs.rule.Severity,
-					State:       StateResolved,
-					Value:       val,
-					Summary:     "resolved: " + summary,
-					TriggeredAt: rs.firingSince,
-					ResolvedAt:  &resolvedAt,
-				}
+				evt := buildAlertEvent(rs.rule, StateResolved, val, "resolved: "+summary, rs.firingSince, &resolvedAt)
 				ae.appendHistoryLocked(evt)
 				emitted = append(emitted, evt)
 			} else if rs.state == StatePending {
@@ -397,14 +544,7 @@ func (ae *AlertEngine) ActiveAlerts() []AlertEvent {
 			if rs.state == StatePending {
 				ts = rs.pendingSince
 			}
-			out = append(out, AlertEvent{
-				RuleName:    rs.rule.Name,
-				Severity:    rs.rule.Severity,
-				State:       rs.state,
-				Value:       rs.lastValue,
-				Summary:     rs.lastSummary,
-				TriggeredAt: ts,
-			})
+			out = append(out, buildAlertEvent(rs.rule, rs.state, rs.lastValue, rs.lastSummary, ts, nil))
 		}
 	}
 	return out
@@ -588,19 +728,20 @@ type Config struct {
 
 // MonitorSnapshot is a comprehensive, JSON-serializable operational intelligence snapshot.
 type MonitorSnapshot struct {
-	Service        string          `json:"service"`
-	Environment    string          `json:"environment"`
-	Timestamp      time.Time       `json:"timestamp"`
-	Health         HealthReport    `json:"health"`
-	Runtime        RuntimeSample   `json:"runtime"`
-	Metrics        MetricsSnapshot `json:"metrics"`
-	SLOs           []SLOStatus     `json:"slos,omitempty"`
-	ActiveAlerts   []AlertEvent    `json:"active_alerts,omitempty"`
-	RecentSpans    []SpanSnapshot  `json:"recent_spans,omitempty"`
-	SlowSpans      []SpanSnapshot  `json:"slow_spans,omitempty"`
-	ExportedCount  int64           `json:"exported_batches_total"`
-	ExportErrors   int64           `json:"export_errors_total"`
-	ExportDropped  int64           `json:"export_dropped_batches_total"`
+	Service         string          `json:"service"`
+	Environment     string          `json:"environment"`
+	Timestamp       time.Time       `json:"timestamp"`
+	Health          HealthReport    `json:"health"`
+	Runtime         RuntimeSample   `json:"runtime"`
+	Metrics         MetricsSnapshot `json:"metrics"`
+	TimeSeriesStats []GorillaStats  `json:"timeseries_stats,omitempty"`
+	SLOs            []SLOStatus     `json:"slos,omitempty"`
+	ActiveAlerts    []AlertEvent    `json:"active_alerts,omitempty"`
+	RecentSpans     []SpanSnapshot  `json:"recent_spans,omitempty"`
+	SlowSpans       []SpanSnapshot  `json:"slow_spans,omitempty"`
+	ExportedCount   int64           `json:"exported_batches_total"`
+	ExportErrors    int64           `json:"export_errors_total"`
+	ExportDropped   int64           `json:"export_dropped_batches_total"`
 }
 
 // Monitor is the unified RawGo monitoring, APM, metrics, tracing, health, SLO, alerting,
@@ -609,6 +750,7 @@ type Monitor struct {
 	ServiceName string
 	Environment string
 	Metrics     *MetricsRegistry
+	TimeSeries  *TimeSeriesDB
 	Tracer      *Tracer
 	Runtime     *RuntimeMonitor
 	Health      *HealthManager
@@ -649,6 +791,7 @@ func New(cfg ...Config) *Monitor {
 	}
 
 	reg := NewMetricsRegistry(c.Metrics)
+	tsDB := NewTimeSeriesDB(16, 128)
 	tracer := NewTracer(TracerConfig{
 		Sampler:                c.Sampler,
 		SlowOperationThreshold: c.SlowOperationThreshold,
@@ -666,6 +809,7 @@ func New(cfg ...Config) *Monitor {
 		ServiceName: c.ServiceName,
 		Environment: c.Environment,
 		Metrics:     reg,
+		TimeSeries:  tsDB,
 		Tracer:      tracer,
 		Runtime:     rtMon,
 		Health:      healthMgr,
@@ -829,22 +973,33 @@ func (m *Monitor) Snapshot(ctx context.Context) MonitorSnapshot {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	now := time.Now().UTC()
 	rtSample := m.Runtime.Collect()
+	if m.TimeSeries != nil {
+		tsMs := now.UnixMilli()
+		m.TimeSeries.Record("runtime.goroutines", tsMs, float64(rtSample.Goroutines))
+		m.TimeSeries.Record("runtime.heap_alloc_bytes", tsMs, float64(rtSample.HeapAllocBytes))
+	}
 	healthRep, _ := m.Health.Evaluate(ctx, "", true)
+	var tsStats []GorillaStats
+	if m.TimeSeries != nil {
+		tsStats = m.TimeSeries.AllSeriesStats()
+	}
 	return MonitorSnapshot{
-		Service:       m.ServiceName,
-		Environment:   m.Environment,
-		Timestamp:     time.Now().UTC(),
-		Health:        healthRep,
-		Runtime:       rtSample,
-		Metrics:       m.Metrics.Snapshot(),
-		SLOs:          m.SLOs.AllStatuses(),
-		ActiveAlerts:  m.Alerts.ActiveAlerts(),
-		RecentSpans:   m.Tracer.RecentSpans(25),
-		SlowSpans:     m.Tracer.SlowSpans(25),
-		ExportedCount: m.exportedTotal.Load(),
-		ExportErrors:  m.exportErrors.Load(),
-		ExportDropped: m.exportDropped.Load(),
+		Service:         m.ServiceName,
+		Environment:     m.Environment,
+		Timestamp:       now,
+		Health:          healthRep,
+		Runtime:         rtSample,
+		Metrics:         m.Metrics.Snapshot(),
+		TimeSeriesStats: tsStats,
+		SLOs:            m.SLOs.AllStatuses(),
+		ActiveAlerts:    m.Alerts.ActiveAlerts(),
+		RecentSpans:     m.Tracer.RecentSpans(25),
+		SlowSpans:       m.Tracer.SlowSpans(25),
+		ExportedCount:   m.exportedTotal.Load(),
+		ExportErrors:    m.exportErrors.Load(),
+		ExportDropped:   m.exportDropped.Load(),
 	}
 }
 
@@ -944,6 +1099,9 @@ func (m *Monitor) HTTPMiddleware(opts ...HTTPMiddlewareOptions) func(http.Handle
 				"method": r.Method,
 				"route":  route,
 			}).Observe(durMs)
+			if m.TimeSeries != nil {
+				m.TimeSeries.RecordNow("http_request_duration_ms", durMs, Labels{"method": r.Method, "route": route})
+			}
 
 			if rec.status >= 500 {
 				m.Metrics.Counter("http_errors_total", Labels{"class": "5xx", "route": route}).Inc()
@@ -993,6 +1151,9 @@ func (m *Monitor) TrackOperation(ctx context.Context, category, name string, fn 
 		"category": category,
 		"name":     name,
 	}).Observe(durMs)
+	if m.TimeSeries != nil {
+		m.TimeSeries.RecordNow("operation_duration_ms", durMs, Labels{"category": category, "name": name})
+	}
 	return err
 }
 
@@ -1025,6 +1186,9 @@ func (m *Monitor) TrackJob(ctx context.Context, queueName, jobType string, fn fu
 		"queue": queueName,
 		"type":  jobType,
 	}).Observe(durMs)
+	if m.TimeSeries != nil {
+		m.TimeSeries.RecordNow("job_duration_ms", durMs, Labels{"queue": queueName, "type": jobType})
+	}
 	return err
 }
 
