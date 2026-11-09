@@ -99,6 +99,10 @@ require (
 	rawgo.local/primitives/webrtc v0.1.0
 	rawgo.local/primitives/ledger v0.1.0
 	rawgo.local/primitives/analyzer v0.1.0
+	rawgo.local/primitives/roaring v0.1.0
+	rawgo.local/primitives/quic v0.1.0
+	rawgo.local/primitives/privacy v0.1.0
+	rawgo.local/primitives/formula v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -199,5 +203,9 @@ replace (
 	rawgo.local/primitives/webrtc => ../../primitives/webrtc
 	rawgo.local/primitives/ledger => ../../primitives/ledger
 	rawgo.local/primitives/analyzer => ../../primitives/analyzer
+	rawgo.local/primitives/roaring => ../../primitives/roaring
+	rawgo.local/primitives/quic => ../../primitives/quic
+	rawgo.local/primitives/privacy => ../../primitives/privacy
+	rawgo.local/primitives/formula => ../../primitives/formula
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
