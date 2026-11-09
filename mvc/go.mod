@@ -100,6 +100,10 @@ require (
 	rawgo.local/primitives/dsp v0.1.0
 	rawgo.local/primitives/automata v0.1.0
 	rawgo.local/primitives/gossip v0.1.0
+	rawgo.local/primitives/pgm v0.1.0
+	rawgo.local/primitives/opt v0.1.0
+	rawgo.local/primitives/wavelet v0.1.0
+	rawgo.local/primitives/oram v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
@@ -227,6 +231,10 @@ replace (
 	rawgo.local/primitives/dsp => ../primitives/dsp
 	rawgo.local/primitives/automata => ../primitives/automata
 	rawgo.local/primitives/gossip => ../primitives/gossip
+	rawgo.local/primitives/pgm => ../primitives/pgm
+	rawgo.local/primitives/opt => ../primitives/opt
+	rawgo.local/primitives/wavelet => ../primitives/wavelet
+	rawgo.local/primitives/oram => ../primitives/oram
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/reconcile => ../primitives/reconcile

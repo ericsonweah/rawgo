@@ -127,6 +127,10 @@ require (
 	rawgo.local/primitives/dsp v0.1.0
 	rawgo.local/primitives/automata v0.1.0
 	rawgo.local/primitives/gossip v0.1.0
+	rawgo.local/primitives/pgm v0.1.0
+	rawgo.local/primitives/opt v0.1.0
+	rawgo.local/primitives/wavelet v0.1.0
+	rawgo.local/primitives/oram v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -255,5 +259,9 @@ replace (
 	rawgo.local/primitives/dsp => ../../primitives/dsp
 	rawgo.local/primitives/automata => ../../primitives/automata
 	rawgo.local/primitives/gossip => ../../primitives/gossip
+	rawgo.local/primitives/pgm => ../../primitives/pgm
+	rawgo.local/primitives/opt => ../../primitives/opt
+	rawgo.local/primitives/wavelet => ../../primitives/wavelet
+	rawgo.local/primitives/oram => ../../primitives/oram
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
