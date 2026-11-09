@@ -372,3 +372,64 @@ func TestSearchShardReplicaDeltaSnapshotSyncAndScatterGatherMerge(t *testing.T) 
 		t.Fatalf("expected lateNode to converge to 7 docs after snapshot merge, got %d", lateNode.Stats().Documents)
 	}
 }
+
+func TestSearchPositionalPhraseSlopBM25FFieldScoresAndReciprocalRankFusion(t *testing.T) {
+	ctx := context.Background()
+	eng := search.NewMemory(search.Options{})
+	defer eng.Close()
+
+	docs := []search.Document{
+		{
+			ID: "doc-raft",
+			Fields: map[string]string{
+				"title":   "Distributed Raft Consensus Engine",
+				"summary": "Leader election and log replication with ReadIndex lease reads",
+				"body":    "Raft elects a single leader per term and replicates log entries across a majority quorum.",
+			},
+		},
+		{
+			ID: "doc-hnsw",
+			Fields: map[string]string{
+				"title":   "Hierarchical Navigable Small World Vector Index",
+				"summary": "Approximate nearest neighbor search and Reciprocal Rank Fusion",
+				"body":    "Hybrid search fuses BM25F lexical rankings with HNSW vector similarity.",
+			},
+		},
+	}
+	if err := eng.BatchIndex(ctx, docs); err != nil {
+		t.Fatalf("BatchIndex: %v", err)
+	}
+
+	// 1. Exact phrase vs slop proximity matching
+	phraseHits, err := eng.SearchPhraseWithSlop(ctx, search.PhraseQueryRequest{
+		Phrase: "Distributed Consensus Engine",
+		Slop:   1, // "Raft" sits between "Distributed" and "Consensus"
+	})
+	if err != nil || len(phraseHits) != 1 || phraseHits[0].ID != "doc-raft" {
+		t.Fatalf("expected doc-raft on Slop=1 proximity phrase query, got %+v (err=%v)", phraseHits, err)
+	}
+	if phraseHits[0].FieldScores["title"] <= 0 {
+		t.Fatalf("expected positive title BM25F score, got %+v", phraseHits[0].FieldScores)
+	}
+
+	// 2. Hybrid Search with RRF fusion
+	hybridRes, err := eng.SearchHybrid(ctx, search.HybridSearchRequest{
+		Query: "raft consensus quorum",
+		VectorHits: []search.VectorCandidate{
+			{ID: "doc-raft", Score: 0.94},
+			{ID: "doc-hnsw", Score: 0.42},
+		},
+		RRFK:            60,
+		HighlightFields: []string{"title", "body"},
+	})
+	if err != nil {
+		t.Fatalf("SearchHybrid: %v", err)
+	}
+	if len(hybridRes.Hits) < 2 || hybridRes.Hits[0].ID != "doc-raft" {
+		t.Fatalf("expected doc-raft as #1 RRF hit, got %+v", hybridRes.Hits)
+	}
+	if hybridRes.Hits[0].LexicalRank != 1 || hybridRes.Hits[0].VectorRank != 1 || hybridRes.Hits[0].RRFScore <= 0 {
+		t.Fatalf("unexpected RRF ranks/score on top hit: %+v", hybridRes.Hits[0])
+	}
+}
+

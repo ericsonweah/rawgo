@@ -1128,6 +1128,176 @@ func TestStoreWorkflowTablesPersistenceAndMultiTenantRLS(t *testing.T) {
 	}
 }
 
+func TestStoreRaftTablesPersistenceAndMultiTenantRLS(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	tenantAlpha := store.WithTenant(context.Background(), "tenant-alpha")
+	tenantBeta := store.WithTenant(context.Background(), "tenant-beta")
+
+	if err := db.SaveRaftHardState(tenantAlpha, store.RaftHardStateRecord{
+		NodeID:      "raft-1",
+		Term:        3,
+		VotedFor:    "raft-1",
+		CommitIndex: 5,
+	}); err != nil {
+		t.Fatalf("SaveRaftHardState: %v", err)
+	}
+	hs, found, err := db.LoadRaftHardState(tenantAlpha, "raft-1")
+	if err != nil || !found || hs.Term != 3 || hs.VotedFor != "raft-1" || hs.CommitIndex != 5 {
+		t.Fatalf("LoadRaftHardState: found=%v hs=%+v err=%v", found, hs, err)
+	}
+	if _, foundBeta, err := db.LoadRaftHardState(tenantBeta, "raft-1"); err != nil || foundBeta {
+		t.Fatalf("expected tenant-beta not to see tenant-alpha hard state, got found=%v err=%v", foundBeta, err)
+	}
+
+	for i := uint64(1); i <= 4; i++ {
+		if err := db.AppendRaftLogEntry(tenantAlpha, store.RaftLogRecord{
+			NodeID:      "raft-1",
+			Index:       i,
+			Term:        1,
+			EntryType:   "command",
+			Key:         "k",
+			CommandJSON: []byte(`{"op":"kv_put","key":"k"}`),
+		}); err != nil {
+			t.Fatalf("AppendRaftLogEntry(%d): %v", i, err)
+		}
+	}
+	entries, err := db.ListRaftLogEntries(tenantAlpha, "raft-1", 1)
+	if err != nil || len(entries) != 4 {
+		t.Fatalf("expected 4 log entries, got %d (err=%v)", len(entries), err)
+	}
+
+	// Save snapshot at index 3 -> should compact log entries <= 3
+	if err := db.SaveRaftSnapshot(tenantAlpha, store.RaftSnapshotRecord{
+		NodeID:            "raft-1",
+		LastIncludedIndex: 3,
+		LastIncludedTerm:  1,
+		Peers:             []string{"raft-1", "raft-2", "raft-3"},
+		StateJSON:         []byte(`{"kv":{"k":"v"}}`),
+	}); err != nil {
+		t.Fatalf("SaveRaftSnapshot: %v", err)
+	}
+	snap, foundSnap, err := db.LoadRaftSnapshot(tenantAlpha, "raft-1")
+	if err != nil || !foundSnap || snap.LastIncludedIndex != 3 {
+		t.Fatalf("LoadRaftSnapshot: found=%v snap=%+v err=%v", foundSnap, snap, err)
+	}
+	remaining, err := db.ListRaftLogEntries(tenantAlpha, "raft-1", 1)
+	if err != nil || len(remaining) != 1 || remaining[0].Index != 4 {
+		t.Fatalf("expected only entry #4 after snapshot compaction, got %+v (err=%v)", remaining, err)
+	}
+
+	// Lease persistence
+	if err := db.SaveRaftLease(tenantAlpha, store.RaftLeaseRecord{
+		Resource:          "lock:orders",
+		Owner:             "worker-1",
+		FencingToken:      12,
+		AcquiredTerm:      3,
+		ExpiresAtUnixNano: 9999999999,
+	}); err != nil {
+		t.Fatalf("SaveRaftLease: %v", err)
+	}
+	leases, err := db.ListRaftLeases(tenantAlpha)
+	if err != nil || len(leases) != 1 || leases[0].FencingToken != 12 {
+		t.Fatalf("ListRaftLeases: got %+v err=%v", leases, err)
+	}
+}
+
+type hybridArticleModel struct {
+	ID        string    `db:"id,primary"`
+	TenantID  string    `db:"tenant_id,rls"`
+	Title     string    `db:"title"`
+	Summary   string    `db:"summary"`
+	Body      string    `db:"body"`
+	Embedding []float32 `db:"embedding"`
+}
+
+func (hybridArticleModel) TableName() string { return "hybrid_articles" }
+
+func TestEloquentDeclarativeSearchHybridBM25AndVectorRRFFusionWithRLS(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	ctxAlpha := store.WithTenant(context.Background(), "tenant-alpha")
+	ctxBeta := store.WithTenant(context.Background(), "tenant-beta")
+	if err := store.AutoMigrate[hybridArticleModel](ctxAlpha, db); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+
+	docs := []hybridArticleModel{
+		{
+			ID:        "art-raft",
+			Title:     "Distributed Raft Consensus Engine",
+			Summary:   "Leader election, log replication, and linearizable ReadIndex lease reads",
+			Body:      "Raft achieves consensus across a quorum of replicated state machines with monotonic fencing tokens.",
+			Embedding: []float32{0.95, 0.15, 0.05, 0.0},
+		},
+		{
+			ID:        "art-vector",
+			Title:     "Hierarchical Navigable Small World Vector Index",
+			Summary:   "Approximate nearest neighbor HNSW graphs and Reciprocal Rank Fusion",
+			Body:      "Hybrid retrieval combines lexical BM25F phrase scoring with dense vector embeddings.",
+			Embedding: []float32{0.10, 0.92, 0.12, 0.0},
+		},
+		{
+			ID:        "art-otlp",
+			Title:     "OpenTelemetry OTLP Binary Wire Protocol",
+			Summary:   "Continuous CPU and heap profiler with differential flamegraphs",
+			Body:      "Correlates distributed trace spans, slow database queries, and runtime probes.",
+			Embedding: []float32{0.05, 0.10, 0.96, 0.0},
+		},
+	}
+	for i := range docs {
+		if err := store.Model[hybridArticleModel](db).Create(ctxAlpha, &docs[i]); err != nil {
+			t.Fatalf("Create(%s): %v", docs[i].ID, err)
+		}
+	}
+	// Create a doc in tenant-beta to verify RLS isolation
+	betaDoc := hybridArticleModel{
+		ID:        "art-beta-secret",
+		Title:     "Distributed Raft Consensus Engine Secret",
+		Summary:   "Leader election and linearizable ReadIndex lease reads",
+		Body:      "Confidential tenant-beta document.",
+		Embedding: []float32{0.99, 0.05, 0.0, 0.0},
+	}
+	if err := store.Model[hybridArticleModel](db).Create(ctxBeta, &betaDoc); err != nil {
+		t.Fatalf("Create betaDoc: %v", err)
+	}
+
+	// Execute declarative SearchHybrid combining exact phrase + BM25F + vector embedding
+	q := store.Model[hybridArticleModel](db).SearchHybrid(
+		ctxAlpha,
+		`"leader election" raft consensus`,
+		[]float32{0.92, 0.18, 0.02, 0.0},
+	)
+	results, err := q.Get(ctxAlpha)
+	if err != nil {
+		t.Fatalf("SearchHybrid Get: %v", err)
+	}
+	if len(results) == 0 || results[0].ID != "art-raft" {
+		t.Fatalf("expected top hybrid match to be art-raft, got %+v", results)
+	}
+	for _, r := range results {
+		if r.ID == "art-beta-secret" {
+			t.Fatalf("RLS violation: tenant-beta record leaked into tenant-alpha SearchHybrid")
+		}
+	}
+	scores := q.LastHybridScores()
+	raftScore, ok := scores["art-raft"]
+	if !ok || !raftScore.PhraseMatched || raftScore.RRFScore <= 0 || raftScore.LexicalRank != 1 || raftScore.VectorRank != 1 {
+		t.Fatalf("expected art-raft to have PhraseMatched=true, LexicalRank=1, VectorRank=1, got %+v", raftScore)
+	}
+}
+
+
 
 
 

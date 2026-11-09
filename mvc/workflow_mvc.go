@@ -253,6 +253,9 @@ func (app *App) configureWorkflowIntegration() error {
 		if app.Live != nil {
 			_, _ = app.PublishLiveEnvelope(ctx, "workflows:events", "workflow.run", run.RunID, run)
 		}
+		if app.Raft != nil {
+			_, _ = app.Raft.RecordWorkflowTransition(ctx, run.RunID, run.WorkflowName, string(run.Status), uint64(run.HistoryLength), run.Output)
+		}
 	})
 
 	app.Workflows = &WorkflowEngine{

@@ -593,6 +593,10 @@ func (app *App) registerInspectorHTTPRoutes() {
 		app.Router.Get(prefix+"/flamegraph", adapt)
 		app.Router.Get(prefix+"/hot-reload", adapt)
 		app.Router.Post(prefix+"/hot-reload", adapt)
+		app.Router.Get(prefix+"/rca", adapt)
+		app.Router.Get(prefix+"/probes", adapt)
+		app.Router.Get(prefix+"/profiler", adapt)
+		app.Router.Get(prefix+"/otlp/logs", adapt)
 	}
 	mountPrefix("/_rawgo/inspector")
 	mountPrefix("/api/inspector")

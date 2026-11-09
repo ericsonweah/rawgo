@@ -696,4 +696,46 @@ func TestAgentGraphMultiStepCheckpointsApprovalGatesAndTraceStream(t *testing.T)
 	}
 }
 
+func TestRAGPipelineChunkingHybridRRFRetrievalAndGroundedCitations(t *testing.T) {
+	ctx := context.Background()
+	pipeline := ai.NewRAGPipeline(nil, ai.ChunkConfig{ChunkSizeWords: 24, OverlapWords: 6}, 64)
+
+	_, err := pipeline.IngestDocument(
+		ctx,
+		"raft-spec",
+		"Raft Consensus Protocol",
+		"Raft achieves distributed consensus via leader election, log replication, and safety invariants. Linearizable ReadIndex confirms quorum leadership before serving reads.",
+		map[string]string{"topic": "consensus"},
+	)
+	if err != nil {
+		t.Fatalf("IngestDocument raft-spec: %v", err)
+	}
+	_, err = pipeline.IngestDocument(
+		ctx,
+		"otlp-spec",
+		"OpenTelemetry OTLP Wire Protocol",
+		"OTLP encodes distributed trace spans, metrics, and structured logs in binary Protobuf frames and correlates differential CPU and heap flamegraphs.",
+		map[string]string{"topic": "observability"},
+	)
+	if err != nil {
+		t.Fatalf("IngestDocument otlp-spec: %v", err)
+	}
+
+	resp, err := pipeline.Query(ctx, ai.RAGQueryRequest{
+		Query: "How does Raft confirm linearizable ReadIndex reads?",
+		TopK:  2,
+		RRFK:  60,
+	})
+	if err != nil {
+		t.Fatalf("RAGPipeline.Query: %v", err)
+	}
+	if len(resp.Retrieved) == 0 || resp.Retrieved[0].Chunk.DocID != "raft-spec" {
+		t.Fatalf("expected top retrieved chunk from raft-spec, got %+v", resp.Retrieved)
+	}
+	if len(resp.Citations) == 0 || resp.Citations[0].DocID != "raft-spec" {
+		t.Fatalf("expected verified citation from raft-spec, got %+v", resp.Citations)
+	}
+}
+
+
 

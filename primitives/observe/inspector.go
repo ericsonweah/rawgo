@@ -310,6 +310,9 @@ type InspectorHub struct {
 	traces          []TraceInspectorRecord
 	traceIndex      map[string]int
 	hotReloads      []HotReloadEvent
+	probeEvents     []InspectorProbeRecord
+	profileDiffs    []InspectorProfileDiffRecord
+	otlpLogs        []InspectorOTLPLogRecord
 
 	subMu       sync.RWMutex
 	nextSubID   uint64
@@ -796,6 +799,7 @@ func (h *InspectorHub) RecordSpan(span InspectorSpan) TraceInspectorRecord {
 	var rec TraceInspectorRecord
 	if idx, ok := h.traceIndex[span.TraceID]; ok && idx >= 0 && idx < len(h.traces) {
 		rec = h.traces[idx]
+		rec.Spans = append([]InspectorSpan(nil), rec.Spans...)
 	} else {
 		rec = TraceInspectorRecord{
 			TraceID:     span.TraceID,
@@ -854,6 +858,7 @@ func (h *InspectorHub) RecordTrace(rec TraceInspectorRecord) TraceInspectorRecor
 	h.mu.Unlock()
 
 	cp := rec
+	cp.Spans = append([]InspectorSpan(nil), rec.Spans...)
 	h.broadcast(InspectorEvent{
 		ID:        h.nextID("iev"),
 		Category:  "trace",
@@ -1550,6 +1555,33 @@ func (h *InspectorHub) Handler() http.Handler {
 			writeInspectorJSON(w, http.StatusOK, map[string]any{
 				"revision":    snap.Summary.HotReloadRevision,
 				"hot_reloads": snap.HotReloads,
+			})
+
+		case path == "/rca":
+			traceID := strings.TrimSpace(r.URL.Query().Get("trace_id"))
+			rep := h.CorrelateRootCause(traceID)
+			writeInspectorJSON(w, http.StatusOK, rep)
+
+		case path == "/probes":
+			writeInspectorJSON(w, http.StatusOK, map[string]any{
+				"probes": h.ProbeEvents(),
+			})
+
+		case path == "/profiler":
+			diffs := h.ProfileDiffs()
+			if r.URL.Query().Get("format") == "svg" && len(diffs) > 0 {
+				w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(diffs[0].DiffFlamegraphSVG))
+				return
+			}
+			writeInspectorJSON(w, http.StatusOK, map[string]any{
+				"profile_diffs": diffs,
+			})
+
+		case path == "/otlp/logs":
+			writeInspectorJSON(w, http.StatusOK, map[string]any{
+				"logs": h.OTLPLogs(),
 			})
 
 		default:

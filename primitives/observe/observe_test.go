@@ -422,5 +422,39 @@ func TestInspectorHubLiveQueriesTimeTravelOutboxAgentsFlamegraphAndConsole(t *te
 	if !strings.Contains(pageRes.Body.String(), `id="rawgo-dev-toolbar"`) || !strings.HasSuffix(strings.TrimSpace(pageRes.Body.String()), "</body></html>") {
 		t.Fatalf("expected ToolbarInjectionMiddleware to inject toolbar before </body>, got: %s", pageRes.Body.String())
 	}
+
+	// 8. Verify Automated Root-Cause Correlation (/rca), Runtime Probes (/probes), and Profiler Diffs (/profiler)
+	hub.RecordProbeEvent(observe.InspectorProbeRecord{
+		Probe:     "lock_contention",
+		Point:     "tracepoint:sync.lock_contention",
+		Symbol:    "store.(*DB).WithTx",
+		TraceID:   "4bf92f3577b34da6a3ce929d0e0e4736",
+		SpanID:    "00f067aa0ba902b7",
+		LatencyMs: 65.2,
+		Error:     "lock contention threshold exceeded",
+	})
+	hub.RecordOTLPLog(observe.InspectorOTLPLogRecord{
+		SeverityText: "ERROR",
+		Body:         "invoice webhook delivery timeout",
+		TraceID:      "4bf92f3577b34da6a3ce929d0e0e4736",
+		SpanID:       "00f067aa0ba902b7",
+		ServiceName:  "billing-svc",
+	})
+	hub.RecordProfileDiff(observe.InspectorProfileDiffRecord{
+		ProfileType:       "cpu",
+		BaselineID:        "prof-cpu-1",
+		CurrentID:         "prof-cpu-2",
+		TotalDelta:        340,
+		TopRegressedStack: "main;InvoiceController.Update;store.Update",
+		TopRegressedDelta: 340,
+		DiffFlamegraphSVG: "<svg><text>Differential Flamegraph</text></svg>",
+	})
+
+	rcaRec := httptest.NewRecorder()
+	handler.ServeHTTP(rcaRec, httptest.NewRequest(http.MethodGet, "/_rawgo/inspector/rca?trace_id=4bf92f3577b34da6a3ce929d0e0e4736", nil))
+	if rcaRec.Code != http.StatusOK || !strings.Contains(rcaRec.Body.String(), `"top_suspect"`) || !strings.Contains(rcaRec.Body.String(), `"runtime_probe"`) {
+		t.Fatalf("unexpected RCA response: status=%d body=%s", rcaRec.Code, rcaRec.Body.String())
+	}
 }
+
 

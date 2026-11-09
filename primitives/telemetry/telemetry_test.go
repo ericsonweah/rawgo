@@ -232,3 +232,117 @@ func TestMultiNodeTraceWaterfallFlamegraphAndOTLPExport(t *testing.T) {
 		t.Fatalf("expected non-empty RED transport and operation breakdowns: %+v", redSnap)
 	}
 }
+
+func TestOTLPBinaryProtobufWireProtocolContinuousProfilerDiffFlamegraphAndRuntimeProbes(t *testing.T) {
+	ctx := context.Background()
+	tr1 := NewTracer(TracerConfig{ServiceName: "orders-svc", NodeID: "node-1"})
+	tr2 := NewTracer(TracerConfig{ServiceName: "orders-svc", NodeID: "node-2"})
+
+	ctxRoot, rootSpan := tr1.Start(ctx, "POST /api/orders", WithSpanKind(SpanKindServer), WithTransport("http"))
+	rootSpan.SetAttribute("http.status_code", 500)
+	rootSpan.RecordError(http.ErrHandlerTimeout)
+	_, dbSpan := tr1.Start(ctxRoot, "SELECT * FROM orders", WithSpanKind(SpanKindClient), WithTransport("db"))
+	dbSpan.SetAttribute("db.table", "orders")
+	dbSpan.End()
+	rootSpan.End()
+
+	traceID := rootSpan.SpanContext().TraceID
+	spanID := rootSpan.SpanContext().SpanID
+	pbBytes, err := tr1.ExportOTLPProtobuf(traceID)
+	if err != nil || len(pbBytes) == 0 {
+		t.Fatalf("ExportOTLPProtobuf failed: len=%d err=%v", len(pbBytes), err)
+	}
+
+	// Ingest binary Protobuf OTLP spans into tr2
+	count, err := tr2.IngestOTLPTraces(pbBytes, "application/x-protobuf")
+	if err != nil || count != 2 {
+		t.Fatalf("IngestOTLPTraces protobuf failed: count=%d err=%v", count, err)
+	}
+	ingested := tr2.TraceSpans(traceID)
+	if len(ingested) != 2 {
+		t.Fatalf("expected 2 spans in tr2 after OTLP protobuf ingestion, got %d", len(ingested))
+	}
+
+	// Verify OTLP Metrics & Logs binary Protobuf round-trip
+	metricsPB, err := MarshalOTLPMetricsProtobuf([]OTLPMetricPoint{
+		{
+			Name:        "http.server.duration_ms",
+			Unit:        "ms",
+			Kind:        "histogram",
+			Value:       142.5,
+			Count:       12,
+			ServiceName: "orders-svc",
+			NodeID:      "node-1",
+			TraceID:     traceID,
+			Attributes:  map[string]any{"route": "/api/orders"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("MarshalOTLPMetricsProtobuf: %v", err)
+	}
+	decodedMetrics, err := UnmarshalOTLPMetricsProtobuf(metricsPB)
+	if err != nil || len(decodedMetrics) != 1 || decodedMetrics[0].Value != 142.5 || decodedMetrics[0].TraceID != traceID {
+		t.Fatalf("UnmarshalOTLPMetricsProtobuf: got %+v err=%v", decodedMetrics, err)
+	}
+
+	logsPB, err := MarshalOTLPLogsProtobuf([]OTLPLogRecord{
+		{
+			SeverityNumber: 17,
+			SeverityText:   "ERROR",
+			Body:           "database lock timeout on table orders",
+			TraceID:        traceID,
+			SpanID:         spanID,
+			ServiceName:    "orders-svc",
+			NodeID:         "node-1",
+			Attributes:     map[string]any{"db.table": "orders"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("MarshalOTLPLogsProtobuf: %v", err)
+	}
+	decodedLogs, err := UnmarshalOTLPLogsProtobuf(logsPB)
+	if err != nil || len(decodedLogs) != 1 || decodedLogs[0].TraceID != traceID {
+		t.Fatalf("UnmarshalOTLPLogsProtobuf: got %+v err=%v", decodedLogs, err)
+	}
+
+	// Verify ContinuousProfiler & Differential Flamegraph SVG
+	prof := NewContinuousProfiler(32)
+	baseSnap := prof.CaptureSnapshot(ProfileCPU, map[string]int64{
+		"main;OrderController.Create;store.Select": 100,
+		"main;OrderController.Create;json.Marshal": 30,
+	})
+	currSnap := prof.CaptureSnapshot(ProfileCPU, map[string]int64{
+		"main;OrderController.Create;store.Select": 480, // +380 regression
+		"main;OrderController.Create;json.Marshal": 15,  // -15 improvement
+	})
+	diff, err := prof.DiffSnapshots(baseSnap.ID, currSnap.ID)
+	if err != nil {
+		t.Fatalf("DiffSnapshots: %v", err)
+	}
+	if len(diff.RegressedStacks) == 0 || diff.RegressedStacks[0].Delta < 380 {
+		t.Fatalf("expected top regressed stack delta >= 380, got %+v", diff.RegressedStacks)
+	}
+	diffSVG := RenderDiffFlamegraphSVG(diff, 1000)
+	if !strings.Contains(diffSVG, "Differential Flamegraph") || !strings.Contains(diffSVG, "#dc2626") {
+		t.Fatalf("expected Differential Flamegraph SVG with regression color #dc2626, got len=%d", len(diffSVG))
+	}
+
+	// Verify eBPF-style RuntimeProbeTracer
+	probes := NewRuntimeProbeTracer(128)
+	ev, ok := probes.Emit(ProbeEvent{
+		Point:     ProbeLockContention,
+		Symbol:    "store.(*DB).WithTx",
+		TraceID:   traceID,
+		SpanID:    spanID,
+		LatencyMs: 85.4,
+		Error:     "lock contention threshold exceeded",
+	})
+	if !ok || ev.ID == "" {
+		t.Fatalf("expected ProbeEvent to be captured")
+	}
+	byTrace := probes.EventsByTraceID(traceID)
+	if len(byTrace) != 1 || byTrace[0].Symbol != "store.(*DB).WithTx" {
+		t.Fatalf("EventsByTraceID: got %+v", byTrace)
+	}
+}
+

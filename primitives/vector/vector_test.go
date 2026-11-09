@@ -239,3 +239,39 @@ func TestVectorShardReplicaDeltaSnapshotSyncAndScatterGatherMerge(t *testing.T) 
 		t.Fatalf("expected lateNode to converge to 9 vectors after snapshot merge, got %d", lateNode.Stats().Count)
 	}
 }
+
+func TestVectorDeterministicTextEmbeddingHNSWGraphInspectAndHybridFusion(t *testing.T) {
+	ctx := context.Background()
+	idx := NewMemory(Options{Dimension: 64, Metric: MetricCosine, M: 8, EfConstruction: 32, EfSearch: 16})
+	defer idx.Close()
+
+	corpus := []struct {
+		id   string
+		text string
+	}{
+		{"doc-raft", "Distributed Raft consensus leader election log replication and ReadIndex lease reads"},
+		{"doc-hnsw", "Hierarchical Navigable Small World HNSW approximate nearest neighbor vector search and RRF"},
+		{"doc-otlp", "OpenTelemetry OTLP binary protobuf traces metrics logs continuous CPU heap profiler"},
+	}
+	for _, item := range corpus {
+		if err := idx.UpsertText(ctx, item.id, item.text, map[string]string{"id": item.id}); err != nil {
+			t.Fatalf("UpsertText(%s): %v", item.id, err)
+		}
+	}
+
+	diag := idx.InspectGraph()
+	if diag.NodeCount != 3 || diag.EntryNodeID == "" {
+		t.Fatalf("unexpected HNSWGraphDiagnostic: %+v", diag)
+	}
+
+	hits, err := idx.SearchText(ctx, "HNSW nearest neighbor vector search", 3, nil)
+	if err != nil || len(hits) == 0 || hits[0].ID != "doc-hnsw" {
+		t.Fatalf("expected doc-hnsw as top semantic vector hit, got %+v (err=%v)", hits, err)
+	}
+
+	fused := HybridFuseHits(60, []string{"doc-hnsw", "doc-raft"}, hits)
+	if len(fused) == 0 || fused[0].ID != "doc-hnsw" {
+		t.Fatalf("expected doc-hnsw as top RRF fused hit, got %+v", fused)
+	}
+}
+

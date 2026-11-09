@@ -1023,10 +1023,12 @@ type ModelQuery[T any] struct {
 	orPredicates        []func(Record) bool
 	txPredicates        []func(*Tx, Record) bool
 	orTxPredicates      []func(*Tx, Record) bool
-	orderCol            string
-	orderDesc           bool
-	customRecordSorter  func(a, b Record) bool
-	limit               int
+	orderCol                string
+	orderDesc               bool
+	customRecordSorter      func(a, b Record) bool
+	customRecordBatchFilter func(all []Record) []Record
+	lastHybridScores        map[string]HybridScoreBreakdown
+	limit                   int
 	offset              int
 	withTrashed         bool
 	onlyTrashed         bool
@@ -1653,6 +1655,9 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 	all, err := qb.All()
 	if err != nil {
 		return nil, err
+	}
+	if mq.customRecordBatchFilter != nil && len(all) > 0 {
+		all = mq.customRecordBatchFilter(all)
 	}
 	if mq.customRecordSorter != nil && len(all) > 1 {
 		sort.SliceStable(all, func(i, j int) bool {
