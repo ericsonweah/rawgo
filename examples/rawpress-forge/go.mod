@@ -103,6 +103,10 @@ require (
 	rawgo.local/primitives/quic v0.1.0
 	rawgo.local/primitives/privacy v0.1.0
 	rawgo.local/primitives/formula v0.1.0
+	rawgo.local/primitives/pqc v0.1.0
+	rawgo.local/primitives/sketch v0.1.0
+	rawgo.local/primitives/twopc v0.1.0
+	rawgo.local/primitives/wire v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -207,5 +211,9 @@ replace (
 	rawgo.local/primitives/quic => ../../primitives/quic
 	rawgo.local/primitives/privacy => ../../primitives/privacy
 	rawgo.local/primitives/formula => ../../primitives/formula
+	rawgo.local/primitives/pqc => ../../primitives/pqc
+	rawgo.local/primitives/sketch => ../../primitives/sketch
+	rawgo.local/primitives/twopc => ../../primitives/twopc
+	rawgo.local/primitives/wire => ../../primitives/wire
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
