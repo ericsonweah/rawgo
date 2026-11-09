@@ -147,6 +147,10 @@ require (
 	rawgo.local/primitives/fountain v0.1.0
 	rawgo.local/primitives/egraph v0.1.0
 	rawgo.local/primitives/dkg v0.1.0
+	rawgo.local/primitives/processmine v0.1.0
+	rawgo.local/primitives/sde v0.1.0
+	rawgo.local/primitives/gametheory v0.1.0
+	rawgo.local/primitives/csa v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -295,5 +299,9 @@ replace (
 	rawgo.local/primitives/fountain => ../../primitives/fountain
 	rawgo.local/primitives/egraph => ../../primitives/egraph
 	rawgo.local/primitives/dkg => ../../primitives/dkg
+	rawgo.local/primitives/processmine => ../../primitives/processmine
+	rawgo.local/primitives/sde => ../../primitives/sde
+	rawgo.local/primitives/gametheory => ../../primitives/gametheory
+	rawgo.local/primitives/csa => ../../primitives/csa
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
