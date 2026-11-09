@@ -100,7 +100,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
 		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "reconcile", "test", "ai", "search",
-		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry", "crypto", "analytics", "geo", "workflow", "wasm", "raft", "lsm", "stream", "policy", "mesh", "graph", "crdt", "waf", "deploy", "tsdb", "actor", "vcs", "vault",
+		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry", "crypto", "analytics", "geo", "workflow", "wasm", "raft", "lsm", "stream", "policy", "mesh", "graph", "crdt", "waf", "deploy", "tsdb", "actor", "vcs", "vault", "olap", "servicemesh", "eventsource", "solver",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -357,6 +357,10 @@ type App struct {
 	Actors                  *ActorManager
 	VCS                     *VCSManager
 	Vault                   *VaultManager
+	OLAP                    *OLAPManager
+	ServiceMesh             *ServiceMeshManager
+	EventSourcing           *EventSourcingManager
+	Solver                  *SolverManager
 	Concurrency                *concurrency.Executor
 	ConcurrencyBudget          *concurrency.Budget
 	Resilience                 *resilience.Pipeline
@@ -1776,6 +1780,22 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureOLAPIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureServiceMeshIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureEventSourcingIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureSolverIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1818,7 +1838,7 @@ func New(opts Options) (*App, error) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || r.URL.Path == "/v1/traces" || r.URL.Path == "/v1/metrics" || r.URL.Path == "/v1/logs" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/") || strings.HasPrefix(r.URL.Path, "/api/geo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geo/") || strings.HasPrefix(r.URL.Path, "/api/monitor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/monitor/") || strings.HasPrefix(r.URL.Path, "/api/inspector/") || strings.HasPrefix(r.URL.Path, "/_rawgo/inspector/") || strings.HasPrefix(r.URL.Path, "/api/rebac/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rebac/") || strings.HasPrefix(r.URL.Path, "/api/cep/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cep/") || strings.HasPrefix(r.URL.Path, "/api/workflows/") || strings.HasPrefix(r.URL.Path, "/_rawgo/workflows/") || strings.HasPrefix(r.URL.Path, "/api/wasm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/wasm/") || strings.HasPrefix(r.URL.Path, "/api/chaos/") || strings.HasPrefix(r.URL.Path, "/_rawgo/chaos/") || strings.HasPrefix(r.URL.Path, "/api/raft/") || strings.HasPrefix(r.URL.Path, "/_rawgo/raft/") || strings.HasPrefix(r.URL.Path, "/api/rag/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rag/") || strings.HasPrefix(r.URL.Path, "/api/search/") || strings.HasPrefix(r.URL.Path, "/_rawgo/search/") || strings.HasPrefix(r.URL.Path, "/api/otlp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/otlp/") || strings.HasPrefix(r.URL.Path, "/api/profiler/") || strings.HasPrefix(r.URL.Path, "/_rawgo/profiler/") || strings.HasPrefix(r.URL.Path, "/api/lsm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lsm/") || strings.HasPrefix(r.URL.Path, "/api/streams/") || strings.HasPrefix(r.URL.Path, "/_rawgo/streams/") || strings.HasPrefix(r.URL.Path, "/api/policy/") || strings.HasPrefix(r.URL.Path, "/_rawgo/policy/") || strings.HasPrefix(r.URL.Path, "/api/mesh/") || strings.HasPrefix(r.URL.Path, "/_rawgo/mesh/") || strings.HasPrefix(r.URL.Path, "/api/graph/") || strings.HasPrefix(r.URL.Path, "/_rawgo/graph/") || strings.HasPrefix(r.URL.Path, "/api/crdt/") || strings.HasPrefix(r.URL.Path, "/_rawgo/crdt/") || strings.HasPrefix(r.URL.Path, "/api/waf/") || strings.HasPrefix(r.URL.Path, "/_rawgo/waf/") || strings.HasPrefix(r.URL.Path, "/api/deploy/") || strings.HasPrefix(r.URL.Path, "/_rawgo/deploy/") || strings.HasPrefix(r.URL.Path, "/api/tsdb/") || strings.HasPrefix(r.URL.Path, "/_rawgo/tsdb/") || strings.HasPrefix(r.URL.Path, "/api/actor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/actor/") || strings.HasPrefix(r.URL.Path, "/api/vcs/") || strings.HasPrefix(r.URL.Path, "/_rawgo/vcs/") || strings.HasPrefix(r.URL.Path, "/api/vault/") || strings.HasPrefix(r.URL.Path, "/_rawgo/vault/")) &&
+			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || r.URL.Path == "/v1/traces" || r.URL.Path == "/v1/metrics" || r.URL.Path == "/v1/logs" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/") || strings.HasPrefix(r.URL.Path, "/api/geo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geo/") || strings.HasPrefix(r.URL.Path, "/api/monitor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/monitor/") || strings.HasPrefix(r.URL.Path, "/api/inspector/") || strings.HasPrefix(r.URL.Path, "/_rawgo/inspector/") || strings.HasPrefix(r.URL.Path, "/api/rebac/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rebac/") || strings.HasPrefix(r.URL.Path, "/api/cep/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cep/") || strings.HasPrefix(r.URL.Path, "/api/workflows/") || strings.HasPrefix(r.URL.Path, "/_rawgo/workflows/") || strings.HasPrefix(r.URL.Path, "/api/wasm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/wasm/") || strings.HasPrefix(r.URL.Path, "/api/chaos/") || strings.HasPrefix(r.URL.Path, "/_rawgo/chaos/") || strings.HasPrefix(r.URL.Path, "/api/raft/") || strings.HasPrefix(r.URL.Path, "/_rawgo/raft/") || strings.HasPrefix(r.URL.Path, "/api/rag/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rag/") || strings.HasPrefix(r.URL.Path, "/api/search/") || strings.HasPrefix(r.URL.Path, "/_rawgo/search/") || strings.HasPrefix(r.URL.Path, "/api/otlp/") || strings.HasPrefix(r.URL.Path, "/_rawgo/otlp/") || strings.HasPrefix(r.URL.Path, "/api/profiler/") || strings.HasPrefix(r.URL.Path, "/_rawgo/profiler/") || strings.HasPrefix(r.URL.Path, "/api/lsm/") || strings.HasPrefix(r.URL.Path, "/_rawgo/lsm/") || strings.HasPrefix(r.URL.Path, "/api/streams/") || strings.HasPrefix(r.URL.Path, "/_rawgo/streams/") || strings.HasPrefix(r.URL.Path, "/api/policy/") || strings.HasPrefix(r.URL.Path, "/_rawgo/policy/") || strings.HasPrefix(r.URL.Path, "/api/mesh/") || strings.HasPrefix(r.URL.Path, "/_rawgo/mesh/") || strings.HasPrefix(r.URL.Path, "/api/graph/") || strings.HasPrefix(r.URL.Path, "/_rawgo/graph/") || strings.HasPrefix(r.URL.Path, "/api/crdt/") || strings.HasPrefix(r.URL.Path, "/_rawgo/crdt/") || strings.HasPrefix(r.URL.Path, "/api/waf/") || strings.HasPrefix(r.URL.Path, "/_rawgo/waf/") || strings.HasPrefix(r.URL.Path, "/api/deploy/") || strings.HasPrefix(r.URL.Path, "/_rawgo/deploy/") || strings.HasPrefix(r.URL.Path, "/api/tsdb/") || strings.HasPrefix(r.URL.Path, "/_rawgo/tsdb/") || strings.HasPrefix(r.URL.Path, "/api/actor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/actor/") || strings.HasPrefix(r.URL.Path, "/api/vcs/") || strings.HasPrefix(r.URL.Path, "/_rawgo/vcs/") || strings.HasPrefix(r.URL.Path, "/api/vault/") || strings.HasPrefix(r.URL.Path, "/_rawgo/vault/") || strings.HasPrefix(r.URL.Path, "/api/olap/") || strings.HasPrefix(r.URL.Path, "/_rawgo/olap/") || strings.HasPrefix(r.URL.Path, "/api/servicemesh/") || strings.HasPrefix(r.URL.Path, "/_rawgo/servicemesh/") || strings.HasPrefix(r.URL.Path, "/api/eventsource/") || strings.HasPrefix(r.URL.Path, "/_rawgo/eventsource/") || strings.HasPrefix(r.URL.Path, "/api/solver/") || strings.HasPrefix(r.URL.Path, "/_rawgo/solver/")) &&
 				(strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/json") ||
 					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/graphql") ||
 					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/octet-stream") ||

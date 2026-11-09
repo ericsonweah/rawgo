@@ -64,6 +64,10 @@ require (
 	rawgo.local/primitives/actor v0.1.0
 	rawgo.local/primitives/vcs v0.1.0
 	rawgo.local/primitives/vault v0.1.0
+	rawgo.local/primitives/olap v0.1.0
+	rawgo.local/primitives/servicemesh v0.1.0
+	rawgo.local/primitives/eventsource v0.1.0
+	rawgo.local/primitives/solver v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
@@ -155,6 +159,10 @@ replace (
 	rawgo.local/primitives/actor => ../primitives/actor
 	rawgo.local/primitives/vcs => ../primitives/vcs
 	rawgo.local/primitives/vault => ../primitives/vault
+	rawgo.local/primitives/olap => ../primitives/olap
+	rawgo.local/primitives/servicemesh => ../primitives/servicemesh
+	rawgo.local/primitives/eventsource => ../primitives/eventsource
+	rawgo.local/primitives/solver => ../primitives/solver
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/reconcile => ../primitives/reconcile
