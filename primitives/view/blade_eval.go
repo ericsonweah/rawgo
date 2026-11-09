@@ -261,6 +261,9 @@ func (e *Engine) renderBladeSource(templateSource, fragmentName string, data any
 			return env.includeView(fragmentName, nil, scope)
 		}
 	}
+	if e != nil && e.AutoInjectDevToolbar() {
+		out = InjectDevToolbarBeforeBodyClose(out, e.RenderDevToolbar(nil))
+	}
 	return out, nil
 }
 
@@ -496,6 +499,12 @@ func (env *bladeRenderEnv) renderComponent(rawName string, props map[string]any,
 	if strings.HasPrefix(cleanName, "live:") || strings.HasPrefix(cleanName, "live.") {
 		liveName := strings.TrimPrefix(strings.TrimPrefix(cleanName, "live:"), "live.")
 		return env.mountLiveComponent(liveName, props)
+	}
+	if cleanName == "dev-toolbar" || cleanName == "rawgo-dev-toolbar" || cleanName == "inspector-toolbar" || cleanName == "devtoolbar" {
+		if env.engine != nil {
+			return env.engine.RenderDevToolbar(props), nil
+		}
+		return "", nil
 	}
 	slashName := strings.ReplaceAll(strings.ReplaceAll(cleanName, ".", "/"), ":", "/")
 	bareName := strings.TrimPrefix(slashName, "components/")
@@ -1471,6 +1480,18 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 
 	case "prefetch":
 		buf.WriteString(`raw:prefetch`)
+		return nil
+
+	case "devtoolbar", "devToolbar", "rawgoDevToolbar", "inspectorToolbar":
+		var props map[string]any
+		if strings.TrimSpace(node.Args) != "" {
+			if v, err := env.evalExpr(node.Args, scope); err == nil {
+				props = toStringAnyMap(v)
+			}
+		}
+		if env.engine != nil {
+			buf.WriteString(env.engine.RenderDevToolbar(props))
+		}
 		return nil
 
 	default:
@@ -3628,6 +3649,7 @@ func isBladeTemplate(src string) bool {
 		"@slot", "@push", "@prepend", "@stack", "@once", "@verbatim",
 		"@island", "@json", "@php", "@auth", "@guest", "@isset", "@empty",
 		"@reactiveImportMap", "@reactiveState", "@fragment",
+		"@devtoolbar", "@devToolbar", "@rawgoDevToolbar", "@inspectorToolbar",
 	} {
 		if strings.Contains(src, marker) {
 			return true

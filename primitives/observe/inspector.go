@@ -1947,13 +1947,13 @@ func (h *InspectorHub) RenderToolbarHTML() string {
     var ws = new WebSocket(proto + location.host + wsPath);
     ws.addEventListener('open', function() {
       ['inspector:events','inspector:queries','inspector:timetravel','inspector:outbox','inspector:agents','inspector:traces','inspector:hot_reload'].forEach(function(ch) {
-        ws.send(JSON.stringify({ type: 'subscribe', channel: ch }));
+        ws.send(JSON.stringify({ type: 'join', payload: { room: ch } }));
       });
     });
     ws.addEventListener('message', function(msg) {
       try {
         var frame = JSON.parse(msg.data);
-        var ev = frame.data || frame;
+        var ev = (frame.payload && frame.payload.payload) || frame.payload || frame.data || frame;
         if (ev && ev.summary) {
           var s = ev.summary;
           var qEl = document.getElementById('rawgo-badge-queries');

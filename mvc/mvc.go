@@ -206,6 +206,7 @@ type App struct {
 	Logger                  *observe.Logger
 	Metrics                 *observe.MetricsRegistry
 	Health                  *observe.HealthChecker
+	Inspector               *observe.InspectorHub
 	Hasher                  *security.PasswordHasher
 	Passwords               *hash.PasswordManager
 	KeyHierarchy            *hash.KeyHierarchy
@@ -290,6 +291,7 @@ type App struct {
 	Presence                *realtime.PresenceHub
 	Live                    *realtime.LiveHub
 	LiveEngine              *live.Engine
+	LiveStore               *MVCLiveStore
 	Mailer                  *mail.SMTPClient
 	MailTemplates           *mail.TemplateRegistry
 	MailQueue               *mail.MailQueue
@@ -1145,7 +1147,20 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	views.SetLiveMounter(liveHub.MountHTML)
+	views.RegisterPartial("workspace_editor", MVCWorkspaceEditorBladeTemplate)
+	views.SetLiveMounter(func(ctx context.Context, name string, props map[string]any) (string, error) {
+		if appRef != nil && appRef.LiveEngine != nil && appRef.LiveEngine.HasComponent(name) {
+			return appRef.mountLiveEngineComponentFromBlade(ctx, name, props)
+		}
+		return liveHub.MountHTML(ctx, name, props)
+	})
+
+	liveStore := &MVCLiveStore{}
+
+	requireSecureWS, _ := cfg.Bool("LIVE_REQUIRE_WSS", false)
+	if strings.EqualFold(cfg.String("APP_ENV", ""), "production") {
+		requireSecureWS = true
+	}
 
 	// Standalone rawgo-live primitive (rawgo.local/primitives/live) composed via its public API
 	liveEngine, err := live.NewEngine(live.Config{
@@ -1153,7 +1168,23 @@ func New(opts Options) (*App, error) {
 		PreviousSecrets:  prevLiveKeys,
 		Endpoint:         "/_live",
 		EncryptSnapshots: true,
+		RequireSecureWS:  requireSecureWS,
+		StateStore:       liveStore,
+		ActionStore:      liveStore,
+		ViewRenderer: func(_ context.Context, viewName string, data any) (live.HTML, error) {
+			out, err := views.RenderBladeFragment(viewName, data)
+			if err != nil {
+				return "", err
+			}
+			if !strings.ContainsAny(viewName, "<@{") && strings.TrimSpace(out) == strings.TrimSpace(viewName) {
+				return "", view.ErrTemplateNotFound
+			}
+			return live.HTML(out), nil
+		},
 		PrincipalExtractor: func(r *http.Request) live.Principal {
+			if appRef != nil {
+				return appRef.ExtractLivePrincipal(r)
+			}
 			var lp live.Principal
 			if sess := session.FromContext(r.Context()); sess != nil {
 				if !sess.Has("_live") {
@@ -1168,16 +1199,28 @@ func New(opts Options) (*App, error) {
 			}
 			return lp
 		},
+		SessionValidator: func(ctx context.Context, p live.Principal) error {
+			if appRef != nil {
+				return appRef.ValidateLivePrincipal(ctx, p)
+			}
+			return nil
+		},
 		CSRFTokenProvider: func(_ http.ResponseWriter, r *http.Request) string {
 			return security.CSRFTokenFromContext(r.Context())
 		},
 		CSRFVerifier: func(r *http.Request, token string) bool {
 			expected := security.CSRFTokenFromContext(r.Context())
+			if expected == "" && token != "" {
+				return live.VerifyCSRF(liveKey, prevLiveKeys, "", token, 12*time.Hour, time.Now().UTC())
+			}
 			return csrf.VerifyTokens(expected, token)
 		},
 		RoomAuthorizer: func(_ context.Context, p live.Principal, room string) error {
 			if strings.HasPrefix(room, "public:") {
 				return nil
+			}
+			if strings.HasPrefix(room, "tenant:") {
+				return live.AuthorizeWorkspaceRoom(p, room)
 			}
 			if p.UserID == "" {
 				return errors.New("unauthenticated")
@@ -1205,6 +1248,7 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	liveEngine.Register("workspace-editor", live.NewWorkspaceEditorFactory(liveStore, liveEngine))
 
 	// Standalone rawgo-sdspa primitive (rawgo.local/primitives/sdspa) composed via its public API
 	sdspaEngine, err := sdspa.NewEngine(sdspa.Config{
@@ -1416,6 +1460,7 @@ func New(opts Options) (*App, error) {
 		Presence:             presenceHub,
 		Live:                 liveHub,
 		LiveEngine:           liveEngine,
+		LiveStore:            liveStore,
 		Mailer:               mailer,
 		Notifications:        notifier,
 		Notifier:             notifier,
@@ -1429,6 +1474,12 @@ func New(opts Options) (*App, error) {
 		logWriter:            opts.LogWriter,
 	}
 	app.AuthBridge = NewMVCSessionBridge(sessMgr)
+	if initLiveStore, err := NewMVCLiveStore(app); err != nil {
+		_ = db.Close()
+		return nil, err
+	} else {
+		liveStore.app = initLiveStore.app
+	}
 	app.configureStorageIntegration()
 	if err := app.configureMailIntegration(); err != nil {
 		_ = db.Close()
@@ -1623,6 +1674,7 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	app.wireTelemetryAndMonitorIntegration()
+	app.configureInspectorIntegration()
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1662,7 +1714,7 @@ func New(opts Options) (*App, error) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/") || strings.HasPrefix(r.URL.Path, "/api/geo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geo/") || strings.HasPrefix(r.URL.Path, "/api/monitor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/monitor/")) &&
+			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/") || strings.HasPrefix(r.URL.Path, "/api/geo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geo/") || strings.HasPrefix(r.URL.Path, "/api/monitor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/monitor/") || strings.HasPrefix(r.URL.Path, "/api/inspector/") || strings.HasPrefix(r.URL.Path, "/_rawgo/inspector/")) &&
 				(strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/json") ||
 					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/graphql")) {
 				next.ServeHTTP(w, r)

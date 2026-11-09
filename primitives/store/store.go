@@ -221,6 +221,8 @@ type DB struct {
 	faultHook         func(stage string) error
 	observerMu        sync.RWMutex
 	observer          ObserverFunc
+	extraObservers    map[uint64]ObserverFunc
+	nextObserverID    uint64
 	eloquentMu        sync.RWMutex
 	modelObservers    map[reflect.Type][]any
 	globalScopes       map[reflect.Type]map[string]any
@@ -327,14 +329,48 @@ func (db *DB) SetObserver(fn ObserverFunc) {
 	db.observer = fn
 }
 
-func (db *DB) getObserver() ObserverFunc {
+// AddObserver registers an additional observer hook without replacing any existing observer
+// and returns an unsubscribe function.
+func (db *DB) AddObserver(fn ObserverFunc) func() {
+	if db == nil || fn == nil {
+		return func() {}
+	}
+	db.observerMu.Lock()
+	if db.extraObservers == nil {
+		db.extraObservers = make(map[uint64]ObserverFunc)
+	}
+	db.nextObserverID++
+	id := db.nextObserverID
+	db.extraObservers[id] = fn
+	db.observerMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			db.observerMu.Lock()
+			delete(db.extraObservers, id)
+			db.observerMu.Unlock()
+		})
+	}
+}
+
+func (db *DB) getObservers() []ObserverFunc {
 	db.observerMu.RLock()
 	defer db.observerMu.RUnlock()
-	return db.observer
+	var list []ObserverFunc
+	if db.observer != nil {
+		list = append(list, db.observer)
+	}
+	for _, fn := range db.extraObservers {
+		if fn != nil {
+			list = append(list, fn)
+		}
+	}
+	return list
 }
 
 func (db *DB) emitEvent(ctx context.Context, eventName string, meta map[string]any) {
-	if obs := db.getObserver(); obs != nil {
+	for _, obs := range db.getObservers() {
 		obs(ctx, eventName, meta)
 	}
 }

@@ -1406,17 +1406,7 @@ func (mq *ModelQuery[T]) runRead(ctx context.Context, fn func(tx *Tx) error) err
 	}
 	if db := mq.effectiveDB(); db != nil {
 		end := time.Now().UTC()
-		meta := map[string]any{
-			"op":              "select",
-			"table":           mq.table,
-			"time_travel":     mq.isTimeTravel(),
-			"start_unix_nano": start.UnixNano(),
-			"end_unix_nano":   end.UnixNano(),
-			"duration_ns":     end.Sub(start).Nanoseconds(),
-		}
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			meta["error"] = err.Error()
-		}
+		meta := mq.buildObserverMeta(ctx, "select", start, end, err, true)
 		db.emitEvent(ctx, "store.eloquent.query", meta)
 	}
 	return err
@@ -1440,19 +1430,63 @@ func (mq *ModelQuery[T]) runWrite(ctx context.Context, fn func(tx *Tx) error) er
 	}
 	if db := mq.effectiveDB(); db != nil {
 		end := time.Now().UTC()
-		meta := map[string]any{
-			"op":              "write",
-			"table":           mq.table,
-			"start_unix_nano": start.UnixNano(),
-			"end_unix_nano":   end.UnixNano(),
-			"duration_ns":     end.Sub(start).Nanoseconds(),
-		}
-		if err != nil {
-			meta["error"] = err.Error()
-		}
+		meta := mq.buildObserverMeta(ctx, "write", start, end, err, false)
 		db.emitEvent(ctx, "store.eloquent.query", meta)
 	}
 	return err
+}
+
+func (mq *ModelQuery[T]) buildObserverMeta(ctx context.Context, op string, start, end time.Time, err error, ignoreNotFound bool) map[string]any {
+	orderBy := ""
+	if mq.orderCol != "" {
+		dir := "ASC"
+		if mq.orderDesc {
+			dir = "DESC"
+		}
+		orderBy = mq.orderCol + " " + dir
+	}
+	var asOfTx uint64
+	if mq.asOfTx != nil {
+		asOfTx = *mq.asOfTx
+	}
+	asOfTime := ""
+	if mq.asOfTime != nil {
+		asOfTime = mq.asOfTime.UTC().Format(time.RFC3339)
+	}
+	tid := strings.TrimSpace(mq.tenantID)
+	if tid == "" && ctx != nil {
+		tid = CurrentTenantID(ctx)
+	}
+	rlsEnforced := mq.meta != nil && mq.meta.RLSField != nil && !mq.withoutRLS && !IsRLSBypassed(ctx)
+	blindUsed := false
+	for _, f := range mq.eqFilters {
+		if f.blindCol != "" || strings.HasSuffix(f.column, "_bidx") {
+			blindUsed = true
+			break
+		}
+	}
+	meta := map[string]any{
+		"op":               op,
+		"table":            mq.table,
+		"time_travel":      mq.isTimeTravel(),
+		"as_of_tx":         asOfTx,
+		"as_of_time":       asOfTime,
+		"order_by":         orderBy,
+		"limit":            mq.limit,
+		"offset":           mq.offset,
+		"tenant_id":        tid,
+		"rls_enforced":     rlsEnforced,
+		"blind_index_used": blindUsed,
+		"filters_count":    len(mq.eqFilters) + len(mq.predicates) + len(mq.txPredicates),
+		"preloads":         strings.Join(mq.preloads, ","),
+		"start_unix_nano":  start.UnixNano(),
+		"end_unix_nano":    end.UnixNano(),
+		"duration_ns":      end.Sub(start).Nanoseconds(),
+	}
+	if err != nil && (!ignoreNotFound || !errors.Is(err, ErrNotFound)) {
+		meta["error"] = err.Error()
+	}
+	return meta
 }
 
 func (mq *ModelQuery[T]) recordMatchesBase(tx *Tx, r Record) bool {

@@ -682,6 +682,73 @@ func TestBladePresenceAndCRDTDirectivesInlineBlockAndComponents(t *testing.T) {
 	}
 }
 
+func TestBladeDevToolbarDirectiveAndComponent(t *testing.T) {
+	eng := view.NewEngine(nil, nil)
+
+	// Default standalone built-in toolbar via @devtoolbar and <x-dev-toolbar />
+	out1, err := eng.RenderBladeFragment(`<div>@devtoolbar</div>`, nil)
+	if err != nil {
+		t.Fatalf("RenderBladeFragment(@devtoolbar) failed: %v", err)
+	}
+	if !strings.Contains(out1, `id="rawgo-dev-toolbar"`) || !strings.Contains(out1, `commandfor="rawgo-dev-drawer"`) {
+		t.Fatalf("expected @devtoolbar to render toolbar HTML, got:\n%s", out1)
+	}
+
+	out2, err := eng.RenderBladeFragment(`<x-dev-toolbar consolePath="/_custom/inspector" wsPath="/ws/custom" />`, nil)
+	if err != nil {
+		t.Fatalf("RenderBladeFragment(<x-dev-toolbar />) failed: %v", err)
+	}
+	if !strings.Contains(out2, `data-console-path="/_custom/inspector"`) || !strings.Contains(out2, `data-ws-path="/ws/custom"`) {
+		t.Fatalf("expected <x-dev-toolbar /> props to configure paths, got:\n%s", out2)
+	}
+
+	// Custom DevToolbarRenderer hook
+	eng.SetDevToolbarRenderer(func(ctx context.Context, props map[string]any) string {
+		return `<aside id="rawgo-dev-toolbar" data-custom="true">Custom Inspector Toolbar</aside>`
+	})
+	out3, err := eng.RenderBladeFragment(`@rawgoDevToolbar`, nil)
+	if err != nil {
+		t.Fatalf("RenderBladeFragment(@rawgoDevToolbar) failed: %v", err)
+	}
+	if !strings.Contains(out3, `data-custom="true"`) {
+		t.Fatalf("expected custom dev toolbar renderer output, got:\n%s", out3)
+	}
+}
+
+func TestViewEngineDevToolbarAutoInjectAndHotReloadRevision(t *testing.T) {
+	eng := view.NewEngine(nil, nil)
+	eng.SetAutoInjectDevToolbar(true)
+
+	var observedRev uint64
+	eng.SetObserver(func(ctx context.Context, eventName string, meta map[string]any) {
+		if eventName == "view.hot_reload" {
+			if r, ok := meta["revision"].(uint64); ok {
+				observedRev = r
+			}
+		}
+	})
+
+	rev := eng.BumpReloadRevision()
+	if rev != 1 || eng.ReloadRevision() != 1 || observedRev != 1 {
+		t.Fatalf("unexpected reload revision: rev=%d engine=%d observed=%d", rev, eng.ReloadRevision(), observedRev)
+	}
+
+	if err := eng.RegisterPage("dashboard", `<!doctype html><html><body><main><h1>Ops</h1></main></body></html>`); err != nil {
+		t.Fatalf("RegisterPage: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
+	if err := eng.Render(rec, req, http.StatusOK, "dashboard", nil); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `id="rawgo-dev-toolbar"`) || !strings.Contains(body, `data-hot-reload-rev="1"`) {
+		t.Fatalf("expected auto-injected dev toolbar with revision 1 before </body>, got:\n%s", body)
+	}
+}
+
+
 
 
 

@@ -179,6 +179,7 @@ func (app *App) configureCDCOutboxIntegration() error {
 					app.Metrics.Counter("rawgo_cdc_webhook_dead_letter_total").Inc()
 				}
 			}
+			app.recordInspectorWebhookDelivery(res)
 		},
 	})
 	if err != nil {
