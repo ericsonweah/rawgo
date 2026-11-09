@@ -1297,6 +1297,79 @@ func TestEloquentDeclarativeSearchHybridBM25AndVectorRRFFusionWithRLS(t *testing
 	}
 }
 
+func TestStoreLSMAndStreamTablesPersistenceWithMultiTenantRLS(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	ctxAlpha := store.WithTenant(context.Background(), "tenant-alpha")
+	ctxBeta := store.WithTenant(context.Background(), "tenant-beta")
+
+	if err := db.EnsureLSMTables(ctxAlpha); err != nil {
+		t.Fatalf("EnsureLSMTables: %v", err)
+	}
+	if err := db.SaveLSMManifestEntry(ctxAlpha, store.LSMManifestRecord{
+		SSTableID:  "sst_L1_000001",
+		Level:      1,
+		EntryCount: 120,
+		ByteSize:   4096,
+		MinKey:     "a",
+		MaxKey:     "z",
+		MaxSeq:     120,
+	}); err != nil {
+		t.Fatalf("SaveLSMManifestEntry: %v", err)
+	}
+	if err := db.PutLSMKeyValue(ctxAlpha, store.LSMKVRecord{
+		Key:    "cache:user:1",
+		Value:  `{"name":"Ada"}`,
+		SeqNum: 10,
+	}); err != nil {
+		t.Fatalf("PutLSMKeyValue: %v", err)
+	}
+	kv, found, err := db.GetLSMKeyValue(ctxAlpha, "cache:user:1")
+	if err != nil || !found || kv.Value != `{"name":"Ada"}` {
+		t.Fatalf("GetLSMKeyValue alpha: found=%v kv=%+v err=%v", found, kv, err)
+	}
+	if _, foundBeta, _ := db.GetLSMKeyValue(ctxBeta, "cache:user:1"); foundBeta {
+		t.Fatalf("expected tenant-beta not to see tenant-alpha LSM KV")
+	}
+
+	if err := db.EnsureStreamTables(ctxAlpha); err != nil {
+		t.Fatalf("EnsureStreamTables: %v", err)
+	}
+	if err := db.AppendStreamRecord(ctxAlpha, store.StreamLogRecord{
+		Topic:     "orders.events",
+		Partition: 0,
+		Offset:    0,
+		Key:       "ord-1",
+		ValueJSON: []byte(`{"id":"ord-1"}`),
+	}); err != nil {
+		t.Fatalf("AppendStreamRecord: %v", err)
+	}
+	if err := db.SaveStreamConsumerOffset(ctxAlpha, store.StreamConsumerOffsetRecord{
+		GroupID:      "cg-orders",
+		Topic:        "orders.events",
+		Partition:    0,
+		NextOffset:   1,
+		GenerationID: 1,
+		MemberID:     "worker-1",
+	}); err != nil {
+		t.Fatalf("SaveStreamConsumerOffset: %v", err)
+	}
+	recsAlpha, err := db.ListStreamRecords(ctxAlpha, "orders.events", 0, 0)
+	if err != nil || len(recsAlpha) != 1 {
+		t.Fatalf("expected 1 stream record for alpha, got %d err=%v", len(recsAlpha), err)
+	}
+	recsBeta, err := db.ListStreamRecords(ctxBeta, "orders.events", 0, 0)
+	if err != nil || len(recsBeta) != 0 {
+		t.Fatalf("expected 0 stream records for beta, got %d err=%v", len(recsBeta), err)
+	}
+}
+
+
 
 
 

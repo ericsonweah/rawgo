@@ -51,7 +51,11 @@ require (
 	rawgo.local/primitives/push v0.1.0
 	rawgo.local/primitives/pwa v0.1.0
 	rawgo.local/primitives/queue v0.2.0
+	rawgo.local/primitives/lsm v0.1.0
+	rawgo.local/primitives/mesh v0.1.0
+	rawgo.local/primitives/policy v0.1.0
 	rawgo.local/primitives/raft v0.1.0
+	rawgo.local/primitives/stream v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
@@ -130,7 +134,11 @@ replace (
 	rawgo.local/primitives/push => ../primitives/push
 	rawgo.local/primitives/pwa => ../primitives/pwa
 	rawgo.local/primitives/queue => ../primitives/queue
+	rawgo.local/primitives/lsm => ../primitives/lsm
+	rawgo.local/primitives/mesh => ../primitives/mesh
+	rawgo.local/primitives/policy => ../primitives/policy
 	rawgo.local/primitives/raft => ../primitives/raft
+	rawgo.local/primitives/stream => ../primitives/stream
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/reconcile => ../primitives/reconcile

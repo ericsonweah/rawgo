@@ -195,3 +195,22 @@ func TestTenantKeyRingCryptographicIsolationAndPerTenantRotation(t *testing.T) {
 		t.Fatalf("expected globexRing primary key to remain k2-2026, got %q", globexRing.PrimaryKeyID())
 	}
 }
+
+func TestNoiseHKDFAndCounterNonce(t *testing.T) {
+	ck0, _ := NoiseHKDF2(make([]byte, 32), []byte("Noise_IK_25519_ChaChaPoly_SHA256"))
+	ck1, k1, k2 := NoiseHKDF3(ck0[:], []byte("ephemeral-dh-shared-secret"))
+	if ck1 == ck0 || k1 == k2 || k1 == ck1 {
+		t.Fatalf("expected distinct HKDF outputs")
+	}
+	nonce := EncodeCounterNonce(42)
+	aead, err := NewChaCha20Poly1305(k1[:])
+	if err != nil {
+		t.Fatalf("NewChaCha20Poly1305 failed: %v", err)
+	}
+	ct := aead.Seal(nil, nonce[:], []byte("mesh-frame"), []byte("hdr"))
+	pt, err := aead.Open(nil, nonce[:], ct, []byte("hdr"))
+	if err != nil || string(pt) != "mesh-frame" {
+		t.Fatalf("ChaCha20-Poly1305 with counter nonce failed: %v", err)
+	}
+}
+

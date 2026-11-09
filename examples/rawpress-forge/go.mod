@@ -78,7 +78,11 @@ require (
 	rawgo.local/primitives/view v0.1.0
 	rawgo.local/primitives/wasm v0.1.0
 	rawgo.local/primitives/workflow v0.1.0
+	rawgo.local/primitives/lsm v0.1.0
+	rawgo.local/primitives/mesh v0.1.0
+	rawgo.local/primitives/policy v0.1.0
 	rawgo.local/primitives/raft v0.1.0
+	rawgo.local/primitives/stream v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -158,6 +162,10 @@ replace (
 	rawgo.local/primitives/view => ../../primitives/view
 	rawgo.local/primitives/wasm => ../../primitives/wasm
 	rawgo.local/primitives/workflow => ../../primitives/workflow
+	rawgo.local/primitives/lsm => ../../primitives/lsm
+	rawgo.local/primitives/mesh => ../../primitives/mesh
+	rawgo.local/primitives/policy => ../../primitives/policy
 	rawgo.local/primitives/raft => ../../primitives/raft
+	rawgo.local/primitives/stream => ../../primitives/stream
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
