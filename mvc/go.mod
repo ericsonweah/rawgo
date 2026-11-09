@@ -60,6 +60,10 @@ require (
 	rawgo.local/primitives/crdt v0.1.0
 	rawgo.local/primitives/waf v0.1.0
 	rawgo.local/primitives/deploy v0.1.0
+	rawgo.local/primitives/tsdb v0.1.0
+	rawgo.local/primitives/actor v0.1.0
+	rawgo.local/primitives/vcs v0.1.0
+	rawgo.local/primitives/vault v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
@@ -147,6 +151,10 @@ replace (
 	rawgo.local/primitives/crdt => ../primitives/crdt
 	rawgo.local/primitives/waf => ../primitives/waf
 	rawgo.local/primitives/deploy => ../primitives/deploy
+	rawgo.local/primitives/tsdb => ../primitives/tsdb
+	rawgo.local/primitives/actor => ../primitives/actor
+	rawgo.local/primitives/vcs => ../primitives/vcs
+	rawgo.local/primitives/vault => ../primitives/vault
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/reconcile => ../primitives/reconcile
