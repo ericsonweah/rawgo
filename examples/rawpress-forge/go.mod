@@ -143,6 +143,10 @@ require (
 	rawgo.local/primitives/ode v0.1.0
 	rawgo.local/primitives/netcalc v0.1.0
 	rawgo.local/primitives/succinct v0.1.0
+	rawgo.local/primitives/ot v0.1.0
+	rawgo.local/primitives/fountain v0.1.0
+	rawgo.local/primitives/egraph v0.1.0
+	rawgo.local/primitives/dkg v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -287,5 +291,9 @@ replace (
 	rawgo.local/primitives/ode => ../../primitives/ode
 	rawgo.local/primitives/netcalc => ../../primitives/netcalc
 	rawgo.local/primitives/succinct => ../../primitives/succinct
+	rawgo.local/primitives/ot => ../../primitives/ot
+	rawgo.local/primitives/fountain => ../../primitives/fountain
+	rawgo.local/primitives/egraph => ../../primitives/egraph
+	rawgo.local/primitives/dkg => ../../primitives/dkg
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
