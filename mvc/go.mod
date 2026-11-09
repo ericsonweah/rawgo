@@ -124,6 +124,10 @@ require (
 	rawgo.local/primitives/sde v0.1.0
 	rawgo.local/primitives/gametheory v0.1.0
 	rawgo.local/primitives/csa v0.1.0
+	rawgo.local/primitives/control v0.1.0
+	rawgo.local/primitives/ipa v0.1.0
+	rawgo.local/primitives/spectral v0.1.0
+	rawgo.local/primitives/mtl v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
@@ -275,6 +279,10 @@ replace (
 	rawgo.local/primitives/sde => ../primitives/sde
 	rawgo.local/primitives/gametheory => ../primitives/gametheory
 	rawgo.local/primitives/csa => ../primitives/csa
+	rawgo.local/primitives/control => ../primitives/control
+	rawgo.local/primitives/ipa => ../primitives/ipa
+	rawgo.local/primitives/spectral => ../primitives/spectral
+	rawgo.local/primitives/mtl => ../primitives/mtl
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/reconcile => ../primitives/reconcile
