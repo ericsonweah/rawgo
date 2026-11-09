@@ -751,11 +751,14 @@ func RegisterGraphQLHasManyLoader[Child any](app *App, loaderName string, foreig
 
 // GraphQLModelConfig configures automatic GraphQL ObjectType and CRUD/Subscription field generation for an Eloquent model T.
 type GraphQLModelConfig[T any] struct {
-	TypeName string
-	Singular string
-	Plural   string
-	Preloads []string
-	Fields   graphql.FieldMap
+	TypeName         string
+	Singular         string
+	Plural           string
+	Preloads         []string
+	Fields           graphql.FieldMap
+	ViewPermission   string
+	UpdatePermission string
+	DeletePermission string
 }
 
 // RegisterGraphQLModel reflects Eloquent struct model T into a *graphql.ObjectType (automatically omitting `db:"hidden"` fields),
@@ -789,19 +792,28 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 	objType := graphql.StructToObjectType[T](typeName, cfg.Fields)
 	app.GraphQL.Schema.RegisterType(objType)
 
-	// 1. Query: <singular>(id: ID!)
+	// 1. Query: <singular>(id: ID!, whereAuthorized: String)
 	app.GraphQL.Schema.QueryType().AddField(singular, &graphql.FieldDefinition{
 		Name:        singular,
 		Description: fmt.Sprintf("Finds a single %s by primary key ID.", typeName),
 		Type:        objType,
 		Args: graphql.ArgumentConfigMap{
-			"id": {Type: graphql.NewNonNull(graphql.GraphQLID)},
+			"id":              {Type: graphql.NewNonNull(graphql.GraphQLID)},
+			"whereAuthorized": {Type: graphql.GraphQLString, DefaultValue: ""},
 		},
 		Resolve: func(ctx context.Context, p graphql.ResolveParams) (any, error) {
 			id := fmt.Sprint(p.Args["id"])
 			mq := Model[T](app)
 			if len(cfg.Preloads) > 0 {
 				mq.With(cfg.Preloads...)
+			}
+			authAction, _ := p.Args["whereAuthorized"].(string)
+			authAction = strings.TrimSpace(authAction)
+			if authAction == "" {
+				authAction = strings.TrimSpace(cfg.ViewPermission)
+			}
+			if authAction != "" {
+				mq.WhereAuthorized(ctx, authAction)
 			}
 			item, err := mq.Find(ctx, id)
 			if err != nil {
@@ -814,22 +826,31 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 		},
 	})
 
-	// 2. Query: <plural>(where: JSON, orderBy: String, orderDesc: Boolean, limit: Int, offset: Int)
+	// 2. Query: <plural>(where: JSON, whereAuthorized: String, orderBy: String, orderDesc: Boolean, limit: Int, offset: Int)
 	app.GraphQL.Schema.QueryType().AddField(plural, &graphql.FieldDefinition{
 		Name:        plural,
-		Description: fmt.Sprintf("Queries %s records with optional filters, ordering, and pagination.", typeName),
+		Description: fmt.Sprintf("Queries %s records with optional filters, ReBAC WhereAuthorized policy filtering, ordering, and pagination.", typeName),
 		Type:        graphql.NewNonNull(graphql.NewList(graphql.NewNonNull(objType))),
 		Args: graphql.ArgumentConfigMap{
-			"where":     {Type: graphql.GraphQLJSON},
-			"orderBy":   {Type: graphql.GraphQLString, DefaultValue: ""},
-			"orderDesc": {Type: graphql.GraphQLBoolean, DefaultValue: false},
-			"limit":     {Type: graphql.GraphQLInt, DefaultValue: 0},
-			"offset":    {Type: graphql.GraphQLInt, DefaultValue: 0},
+			"where":           {Type: graphql.GraphQLJSON},
+			"whereAuthorized": {Type: graphql.GraphQLString, DefaultValue: ""},
+			"orderBy":         {Type: graphql.GraphQLString, DefaultValue: ""},
+			"orderDesc":       {Type: graphql.GraphQLBoolean, DefaultValue: false},
+			"limit":           {Type: graphql.GraphQLInt, DefaultValue: 0},
+			"offset":          {Type: graphql.GraphQLInt, DefaultValue: 0},
 		},
 		Resolve: func(ctx context.Context, p graphql.ResolveParams) (any, error) {
 			mq := Model[T](app)
 			if len(cfg.Preloads) > 0 {
 				mq.With(cfg.Preloads...)
+			}
+			authAction, _ := p.Args["whereAuthorized"].(string)
+			authAction = strings.TrimSpace(authAction)
+			if authAction == "" {
+				authAction = strings.TrimSpace(cfg.ViewPermission)
+			}
+			if authAction != "" {
+				mq.WhereAuthorized(ctx, authAction)
 			}
 			if whereMap, ok := p.Args["where"].(map[string]any); ok {
 				for k, v := range whereMap {
@@ -875,14 +896,15 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 		},
 	})
 
-	// 4. Mutation: update<TypeName>(id: ID!, input: JSON!)
+	// 4. Mutation: update<TypeName>(id: ID!, input: JSON!, whereAuthorized: String)
 	mutType.AddField("update"+typeName, &graphql.FieldDefinition{
 		Name:        "update" + typeName,
 		Description: fmt.Sprintf("Updates an existing %s record by ID via Eloquent.", typeName),
 		Type:        graphql.NewNonNull(objType),
 		Args: graphql.ArgumentConfigMap{
-			"id":    {Type: graphql.NewNonNull(graphql.GraphQLID)},
-			"input": {Type: graphql.NewNonNull(graphql.GraphQLJSON)},
+			"id":              {Type: graphql.NewNonNull(graphql.GraphQLID)},
+			"input":           {Type: graphql.NewNonNull(graphql.GraphQLJSON)},
+			"whereAuthorized": {Type: graphql.GraphQLString, DefaultValue: ""},
 		},
 		Resolve: func(ctx context.Context, p graphql.ResolveParams) (any, error) {
 			id := fmt.Sprint(p.Args["id"])
@@ -890,21 +912,40 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 			if !ok {
 				return nil, errors.New("input must be a JSON object")
 			}
-			return Model[T](app).Update(ctx, id, updates)
+			mq := Model[T](app)
+			authAction, _ := p.Args["whereAuthorized"].(string)
+			authAction = strings.TrimSpace(authAction)
+			if authAction == "" {
+				authAction = strings.TrimSpace(cfg.UpdatePermission)
+			}
+			if authAction != "" {
+				mq.WhereAuthorized(ctx, authAction)
+			}
+			return mq.Update(ctx, id, updates)
 		},
 	})
 
-	// 5. Mutation: delete<TypeName>(id: ID!)
+	// 5. Mutation: delete<TypeName>(id: ID!, whereAuthorized: String)
 	mutType.AddField("delete"+typeName, &graphql.FieldDefinition{
 		Name:        "delete" + typeName,
 		Description: fmt.Sprintf("Deletes an existing %s record by ID via Eloquent.", typeName),
 		Type:        graphql.NewNonNull(graphql.GraphQLBoolean),
 		Args: graphql.ArgumentConfigMap{
-			"id": {Type: graphql.NewNonNull(graphql.GraphQLID)},
+			"id":              {Type: graphql.NewNonNull(graphql.GraphQLID)},
+			"whereAuthorized": {Type: graphql.GraphQLString, DefaultValue: ""},
 		},
 		Resolve: func(ctx context.Context, p graphql.ResolveParams) (any, error) {
 			id := fmt.Sprint(p.Args["id"])
-			if err := Model[T](app).Delete(ctx, id); err != nil {
+			mq := Model[T](app)
+			authAction, _ := p.Args["whereAuthorized"].(string)
+			authAction = strings.TrimSpace(authAction)
+			if authAction == "" {
+				authAction = strings.TrimSpace(cfg.DeletePermission)
+			}
+			if authAction != "" {
+				mq.WhereAuthorized(ctx, authAction)
+			}
+			if err := mq.Delete(ctx, id); err != nil {
 				return false, err
 			}
 			return true, nil

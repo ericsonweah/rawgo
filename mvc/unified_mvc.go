@@ -2120,6 +2120,7 @@ func (app *App) configureUnifiedIntegration() error {
 	app.configureGeoUnifiedRoutes(srv)
 	app.configureMonitorUnifiedRoutes(srv)
 	app.configureInspectorUnifiedRoutes(srv)
+	app.configureReBACUnifiedRoutes(srv)
 
 	// HTTP Presence & CRDT REST API endpoints
 	app.Router.Get("/api/presence/snapshot", func(w http.ResponseWriter, r *http.Request) {

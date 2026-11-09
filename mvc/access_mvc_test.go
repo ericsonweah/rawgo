@@ -1,6 +1,7 @@
 package mvc_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,8 +17,12 @@ import (
 	"rawgo.local/primitives/access"
 	"rawgo.local/primitives/auth"
 	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/graphql"
+	"rawgo.local/primitives/realtime"
 	"rawgo.local/primitives/router"
 	"rawgo.local/primitives/security"
+	"rawgo.local/primitives/store"
+	rawunified "rawgo.local/primitives/unified"
 )
 
 func TestMVCAccessIntegrationWithAuthSessionsScopedAPIKeysAndOperations(t *testing.T) {
@@ -229,5 +234,314 @@ func TestMVCAccessIntegrationWithAuthSessionsScopedAPIKeysAndOperations(t *testi
 	}
 	if len(app.Events.RecentByPattern("access.decision", 10)) == 0 {
 		t.Fatalf("expected access.decision events in MVC Event Bus")
+	}
+}
+
+type mvcReBACDocument struct {
+	ID       string `json:"id" db:"id,primary,rebac=doc"`
+	TenantID string `json:"tenant_id" db:"tenant_id,rls"`
+	OwnerID  string `json:"owner_id" db:"owner_id,owner"`
+	FolderID string `json:"folder_id" db:"folder_id,index"`
+	Title    string `json:"title" db:"title,required"`
+}
+
+func (mvcReBACDocument) TableName() string {
+	return "mvc_rebac_documents"
+}
+
+func TestMVCZanzibarReBACTupleGraphComputedPermissionsMultiTenantRLSAndEloquentGraphQLWhereAuthorized(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	cfg, _ := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":      "ZanzibarReBACMVCApp",
+		"APP_SECRET":    "mvc-zanzibar-rebac-secret-key-2026",
+		"DATA_DIR":      t.TempDir(),
+		"QUEUE_WORKERS": "0",
+	}))
+	app, err := mvc.New(mvc.Options{Config: cfg})
+	if err != nil {
+		t.Fatalf("mvc.New failed: %v", err)
+	}
+	defer app.Shutdown(ctx)
+
+	if err := store.AutoMigrate[mvcReBACDocument](ctx, app.DB); err != nil {
+		t.Fatalf("AutoMigrate mvcReBACDocument failed: %v", err)
+	}
+
+	// Register mvcReBACDocument on GraphQL Schema
+	mvc.RegisterGraphQLModel[mvcReBACDocument](app, mvc.GraphQLModelConfig[mvcReBACDocument]{
+		TypeName: "Document",
+		Singular: "document",
+		Plural:   "documents",
+	})
+
+	if err := app.UnifiedServer.Start(ctx); err != nil {
+		t.Fatalf("UnifiedServer.Start failed: %v", err)
+	}
+	defer func() { _ = app.UnifiedServer.Shutdown(context.Background()) }()
+
+	addr := app.UnifiedServer.Addr()
+	httpSrv := httptest.NewServer(app.Router)
+	defer httpSrv.Close()
+
+	// Connect a /ws/live client to verify real-time rebac:tuple & rebac:check events
+	wsLiveURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/ws/live"
+	liveConn, err := realtime.DialWebSocket(ctx, wsLiveURL, nil)
+	if err != nil {
+		t.Fatalf("DialWebSocket /ws/live failed: %v", err)
+	}
+	defer func() { _ = liveConn.Close() }()
+
+	liveEvents := make(chan string, 32)
+	go func() {
+		for {
+			var env map[string]any
+			if rerr := liveConn.ReadJSON(&env); rerr != nil {
+				return
+			}
+			if payload, ok := env["payload"].(map[string]any); ok {
+				if evName, ok := payload["event"].(string); ok && strings.HasPrefix(evName, "rebac:") {
+					select {
+					case liveEvents <- evName:
+					default:
+					}
+				}
+			}
+		}
+	}()
+
+	// 1. Define Zanzibar DSL Schemas for "folder" and "doc" in tenant "acme" via HTTP POST /api/rebac/schemas
+	for _, schemaReq := range []mvc.ReBACDSLSchemaRequest{
+		{
+			TenantID:     "acme",
+			ResourceType: "folder",
+			Relations: map[string]string{
+				"editor": "this",
+				"viewer": "this | editor | parent->viewer",
+			},
+			ParentRelations: []string{"parent"},
+		},
+		{
+			TenantID:     "acme",
+			ResourceType: "doc",
+			Relations: map[string]string{
+				"owner":      "this",
+				"editor":     "this",
+				"nda_signed": "this",
+				"suspended":  "this",
+				"blocked":    "this",
+			},
+			ComputedPermissions: map[string]string{
+				"edit": "owner | (editor & nda_signed) - suspended",
+				"view": "(this | owner | edit | parent->viewer) - blocked",
+			},
+			ParentRelations: []string{"parent"},
+		},
+	} {
+		rawBody, _ := json.Marshal(schemaReq)
+		resp, err := http.Post(httpSrv.URL+"/api/rebac/schemas", "application/json", bytes.NewReader(rawBody))
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/rebac/schemas failed: status=%v err=%v", resp, err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	// 2. Seed documents in tenant "acme"
+	acmeCtx := store.WithTenant(ctx, "acme")
+	seedDocs := []mvcReBACDocument{
+		{ID: "doc-arch", OwnerID: "alice", FolderID: "eng", Title: "Architecture Blueprint"},
+		{ID: "doc-sre", OwnerID: "alice", FolderID: "eng", Title: "SRE Runbook"},
+		{ID: "doc-mna", OwnerID: "alice", FolderID: "exec", Title: "M&A Strategy"},
+	}
+	for i := range seedDocs {
+		if err := mvc.Model[mvcReBACDocument](app).Create(acmeCtx, &seedDocs[i]); err != nil {
+			t.Fatalf("Create doc %s failed: %v", seedDocs[i].ID, err)
+		}
+	}
+
+	// 3. Write Zanzibar relationship tuples via HTTP POST /api/rebac/tuples
+	tuplePayload, _ := json.Marshal(mvc.ReBACTupleWriteRequest{
+		TenantID: "acme",
+		Tuples: []string{
+			"team:platform#lead@user:bob",
+			"group:eng#member@team:platform#lead",
+			"folder:eng#viewer@group:eng#member",
+			"doc:doc-arch#parent@folder:eng",
+			"doc:doc-sre#parent@folder:eng",
+			"doc:doc-arch#owner@user:alice",
+			"doc:doc-sre#owner@user:alice",
+			"doc:doc-mna#owner@user:alice",
+			"doc:doc-sre#editor@user:carol",
+			"doc:doc-sre#nda_signed@user:carol",
+			"doc:doc-mna#editor@user:carol", // Carol has NOT signed NDA on doc-mna
+		},
+	})
+	tupleResp, err := http.Post(httpSrv.URL+"/api/rebac/tuples", "application/json", bytes.NewReader(tuplePayload))
+	if err != nil || tupleResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/rebac/tuples failed: status=%v err=%v", tupleResp, err)
+	}
+	_ = tupleResp.Body.Close()
+
+	// Verify durable persistence in _rawgo_rebac_tuples with Multi-Tenant RLS isolation
+	storedAcmeTuples, err := app.DB.ListReBACTuples(acmeCtx, store.ReBACTupleFilter{})
+	if err != nil || len(storedAcmeTuples) != 11 {
+		t.Fatalf("expected 11 durable tuples in _rawgo_rebac_tuples for tenant acme, got %d (err=%v)", len(storedAcmeTuples), err)
+	}
+	otherTenantCtx := store.WithTenant(ctx, "other-corp")
+	if _, err := app.ReBAC.ListTuples(otherTenantCtx, store.ReBACTupleFilter{TenantID: "acme"}); !errors.Is(err, store.ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess when querying acme tuples from other-corp context, got %v", err)
+	}
+
+	// 4. Verify Eloquent WhereAuthorized(ctx, "view") & WhereAuthorized(ctx, "edit")
+	aliceCtx := auth.WithPrincipal(acmeCtx, &auth.Principal{AccountID: "alice", TenantID: "acme"})
+	bobCtx := auth.WithPrincipal(acmeCtx, &auth.Principal{AccountID: "bob", TenantID: "acme"})
+	carolCtx := auth.WithPrincipal(acmeCtx, &auth.Principal{AccountID: "carol", TenantID: "acme"})
+
+	aliceViewDocs, err := mvc.Model[mvcReBACDocument](app).WhereAuthorized(aliceCtx, "view").OrderBy("id", false).Get(aliceCtx)
+	if err != nil || len(aliceViewDocs) != 3 {
+		t.Fatalf("expected alice to view all 3 docs, got %+v (err=%v)", aliceViewDocs, err)
+	}
+
+	bobViewDocs, err := mvc.Model[mvcReBACDocument](app).WhereAuthorized(bobCtx, "view").OrderBy("id", false).Get(bobCtx)
+	if err != nil || len(bobViewDocs) != 2 || bobViewDocs[0].ID != "doc-arch" || bobViewDocs[1].ID != "doc-sre" {
+		t.Fatalf("expected bob to view [doc-arch doc-sre] via team->group->folder->doc, got %+v (err=%v)", bobViewDocs, err)
+	}
+
+	carolEditDocs, err := mvc.Model[mvcReBACDocument](app).WhereAuthorized(carolCtx, "edit").OrderBy("id", false).Get(carolCtx)
+	if err != nil || len(carolEditDocs) != 1 || carolEditDocs[0].ID != "doc-sre" {
+		t.Fatalf("expected carol to edit only [doc-sre] (where editor & nda_signed), got %+v (err=%v)", carolEditDocs, err)
+	}
+
+	// 5. Verify GraphQL declarative `whereAuthorized` filtering on `documents` query
+	gqlBobView := app.GraphQL.Execute(bobCtx, graphql.Request{
+		Query: `query { documents(whereAuthorized: "view", orderBy: "id") { id title } }`,
+	})
+	if gqlBobView.HasErrors() {
+		t.Fatalf("GraphQL documents(whereAuthorized: view) failed: %+v", gqlBobView.Errors)
+	}
+	gqlBobData, _ := gqlBobView.Data.(map[string]any)
+	gqlBobDocs, _ := gqlBobData["documents"].([]any)
+	if len(gqlBobDocs) != 2 {
+		t.Fatalf("expected 2 GraphQL documents for bob, got %+v", gqlBobView.Data)
+	}
+
+	gqlCarolEdit := app.GraphQL.Execute(carolCtx, graphql.Request{
+		Query: `query { documents(whereAuthorized: "edit", orderBy: "id") { id title } }`,
+	})
+	if gqlCarolEdit.HasErrors() {
+		t.Fatalf("GraphQL documents(whereAuthorized: edit) failed: %+v", gqlCarolEdit.Errors)
+	}
+	gqlCarolData, _ := gqlCarolEdit.Data.(map[string]any)
+	gqlCarolDocs, _ := gqlCarolData["documents"].([]any)
+	if len(gqlCarolDocs) != 1 {
+		t.Fatalf("expected 1 editable GraphQL document for carol, got %+v", gqlCarolEdit.Data)
+	}
+
+	// 6. Test HTTP /api/rebac/check, /api/rebac/expand, /api/rebac/lookup-resources, /api/rebac/lookup-subjects
+	checkBody, _ := json.Marshal(access.CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "doc-arch",
+		Relation:     "view",
+		SubjectID:    "bob",
+	})
+	checkResp, err := http.Post(httpSrv.URL+"/api/rebac/check", "application/json", bytes.NewReader(checkBody))
+	if err != nil || checkResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/rebac/check failed: %v", err)
+	}
+	var chkOut access.CheckResult
+	_ = json.NewDecoder(checkResp.Body).Decode(&chkOut)
+	_ = checkResp.Body.Close()
+	if !chkOut.Allowed || len(chkOut.ResolutionPath) == 0 || chkOut.Zookie == "" {
+		t.Fatalf("expected HTTP /api/rebac/check allowed with resolution path and zookie, got %+v", chkOut)
+	}
+
+	// 7. Test WebSocket (`rebac.check`), TCP (`REBAC.CHECK` & `REBAC.TUPLE.WRITE`), and UDP (`REBAC.CHECK`)
+	wsUnifiedURL := "ws://" + addr + "/ws"
+	uWSConn, err := rawunified.DialWS(ctx, wsUnifiedURL, rawunified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS unified /ws failed: %v", err)
+	}
+	defer func() { _ = uWSConn.Close(rawunified.CloseNormalClosure, "done") }()
+
+	wsEnv, err := uWSConn.Call(ctx, "rebac.check", access.CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "doc-sre",
+		Relation:     "edit",
+		SubjectID:    "carol",
+	})
+	if err != nil {
+		t.Fatalf("WS rebac.check failed: %v", err)
+	}
+	if !strings.Contains(string(wsEnv.Payload), `"allowed":true`) {
+		t.Fatalf("expected WS rebac.check allowed:true, got %s", string(wsEnv.Payload))
+	}
+
+	// TCP Envelope v1: Write a `blocked` tuple for bob on doc-arch, then verify REBAC.CHECK denies bob!
+	tcpClient, err := rawunified.NewTCPClient(rawunified.DefaultTCPClientConfig(addr))
+	if err != nil {
+		t.Fatalf("NewTCPClient failed: %v", err)
+	}
+	defer func() { _ = tcpClient.Close() }()
+
+	var tcpWriteReply map[string]any
+	if _, err := tcpClient.CallJSON(ctx, "REBAC.TUPLE.WRITE", mvc.ReBACTupleWriteRequest{
+		TenantID: "acme",
+		Tuple:    "doc:doc-arch#blocked@user:bob",
+	}, &tcpWriteReply); err != nil {
+		t.Fatalf("TCP REBAC.TUPLE.WRITE failed: %v", err)
+	}
+
+	var tcpCheckReply access.CheckResult
+	if _, err := tcpClient.CallJSON(ctx, "REBAC.CHECK", access.CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "doc-arch",
+		Relation:     "view",
+		SubjectID:    "bob",
+	}, &tcpCheckReply); err != nil {
+		t.Fatalf("TCP REBAC.CHECK failed: %v", err)
+	}
+	if tcpCheckReply.Allowed {
+		t.Fatalf("expected TCP REBAC.CHECK allowed:false after blocked tuple, got %+v", tcpCheckReply)
+	}
+
+	// Verify Eloquent WhereAuthorized for Bob now returns ONLY [doc-sre] (since doc-arch is blocked)
+	bobDocsAfterBlock, err := mvc.Model[mvcReBACDocument](app).WhereAuthorized(bobCtx, "view").OrderBy("id", false).Get(bobCtx)
+	if err != nil || len(bobDocsAfterBlock) != 1 || bobDocsAfterBlock[0].ID != "doc-sre" {
+		t.Fatalf("expected bob WhereAuthorized=[doc-sre] after TCP block tuple, got %+v (err=%v)", bobDocsAfterBlock, err)
+	}
+
+	// UDP Envelope v1: REBAC.CHECK for bob on doc-sre (allowed:true)
+	udpClient, err := rawunified.NewUDPClient(rawunified.DefaultUDPClientConfig(addr))
+	if err != nil {
+		t.Fatalf("NewUDPClient failed: %v", err)
+	}
+	defer func() { _ = udpClient.Close() }()
+
+	var udpCheckReply access.CheckResult
+	if _, err := udpClient.CallJSON(ctx, "REBAC.CHECK", access.CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "doc-sre",
+		Relation:     "view",
+		SubjectID:    "bob",
+	}, &udpCheckReply); err != nil {
+		t.Fatalf("UDP REBAC.CHECK failed: %v", err)
+	}
+	if !udpCheckReply.Allowed {
+		t.Fatalf("expected UDP REBAC.CHECK allowed:true, got %+v", udpCheckReply)
+	}
+
+	// Verify /ws/live received real-time rebac:* events
+	select {
+	case ev := <-liveEvents:
+		if !strings.HasPrefix(ev, "rebac:") {
+			t.Fatalf("unexpected live event %q", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for rebac:* event over /ws/live")
 	}
 }

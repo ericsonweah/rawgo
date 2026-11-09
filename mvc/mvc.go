@@ -233,6 +233,7 @@ type App struct {
 	SSRFSafeClient          *http.Client
 	Access                  *access.Engine
 	AccessGuard             *access.OperationGuard
+	ReBAC                   *ReBACEngine
 	Faker                   *faker.Faker
 	Auth                    *auth.Authenticator
 	AuthGate                *auth.Gate
@@ -1675,6 +1676,10 @@ func New(opts Options) (*App, error) {
 	}
 	app.wireTelemetryAndMonitorIntegration()
 	app.configureInspectorIntegration()
+	if err := app.configureReBACIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -1714,7 +1719,7 @@ func New(opts Options) (*App, error) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/") || strings.HasPrefix(r.URL.Path, "/api/geo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geo/") || strings.HasPrefix(r.URL.Path, "/api/monitor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/monitor/") || strings.HasPrefix(r.URL.Path, "/api/inspector/") || strings.HasPrefix(r.URL.Path, "/_rawgo/inspector/")) &&
+			if (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" || strings.HasPrefix(r.URL.Path, "/api/cluster/") || strings.HasPrefix(r.URL.Path, "/api/analytics/") || strings.HasPrefix(r.URL.Path, "/_rawgo/analytics/") || strings.HasPrefix(r.URL.Path, "/api/cdc/") || strings.HasPrefix(r.URL.Path, "/_rawgo/cdc/") || strings.HasPrefix(r.URL.Path, "/api/sagas/") || strings.HasPrefix(r.URL.Path, "/_rawgo/sagas/") || strings.HasPrefix(r.URL.Path, "/api/geo/") || strings.HasPrefix(r.URL.Path, "/_rawgo/geo/") || strings.HasPrefix(r.URL.Path, "/api/monitor/") || strings.HasPrefix(r.URL.Path, "/_rawgo/monitor/") || strings.HasPrefix(r.URL.Path, "/api/inspector/") || strings.HasPrefix(r.URL.Path, "/_rawgo/inspector/") || strings.HasPrefix(r.URL.Path, "/api/rebac/") || strings.HasPrefix(r.URL.Path, "/_rawgo/rebac/")) &&
 				(strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/json") ||
 					strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "application/graphql")) {
 				next.ServeHTTP(w, r)

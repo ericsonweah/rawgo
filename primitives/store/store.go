@@ -246,6 +246,9 @@ type DB struct {
 	mvccRetention      int
 	mvccHistory        []TxAuditEntry
 	mvccFile           *os.File
+	queryAuthorizer    QueryAuthorizer
+	rebacTupleHook     func(ctx context.Context, op string, tuple ReBACTupleRecord)
+	rebacSchemaHook    func(ctx context.Context, schema ReBACSchemaRecord)
 }
 
 // ModelEvents returns the realtime Eloquent ModelEventHub for subscribing to

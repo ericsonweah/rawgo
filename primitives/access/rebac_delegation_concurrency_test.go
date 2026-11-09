@@ -467,3 +467,268 @@ func TestConcurrency_ParallelEvaluationAndLiveMutations(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestZanzibarTupleGraphUsersetRewritesUnionIntersectionExclusionTupleToUsersetCheckExpandAndLookup(t *testing.T) {
+	ctx := context.Background()
+	eng := NewEngine(Config{
+		Store:       NewMemoryStore(),
+		EnableCache: true,
+	})
+
+	editRule, err := ParseRewriteExpression("owner | (editor & nda_signed) - suspended")
+	if err != nil {
+		t.Fatalf("ParseRewriteExpression(edit) failed: %v", err)
+	}
+	viewRule, err := ParseRewriteExpression("(this | owner | edit | parent->viewer) - blocked")
+	if err != nil {
+		t.Fatalf("ParseRewriteExpression(view) failed: %v", err)
+	}
+	folderViewerRule, err := ParseRewriteExpression("this | editor | parent->viewer")
+	if err != nil {
+		t.Fatalf("ParseRewriteExpression(folder viewer) failed: %v", err)
+	}
+
+	if err := eng.Transact(ctx, func(tx *MutationTx) error {
+		if err := tx.SetRelationSchema("acme", RelationSchema{
+			ResourceType: "folder",
+			Relations: map[string]RewriteRule{
+				"editor": This(),
+				"viewer": folderViewerRule,
+			},
+			ParentRelations: []string{"parent"},
+		}); err != nil {
+			return err
+		}
+		if err := tx.SetRelationSchema("acme", RelationSchema{
+			ResourceType: "doc",
+			Relations: map[string]RewriteRule{
+				"owner":      This(),
+				"editor":     This(),
+				"nda_signed": This(),
+				"suspended":  This(),
+				"blocked":    This(),
+			},
+			ComputedPermissions: map[string]RewriteRule{
+				"edit": editRule,
+				"view": viewRule,
+			},
+			ParentRelations: []string{"parent"},
+		}); err != nil {
+			return err
+		}
+
+		tuples := []string{
+			// Multi-hop userset chain: user:bob -> team:core#lead -> group:platform#member -> folder:eng#viewer
+			"team:core#lead@user:bob",
+			"group:platform#member@team:core#lead",
+			"folder:eng#viewer@group:platform#member",
+			// Document hierarchy: doc:spec#parent@folder:eng, doc:roadmap#parent@folder:eng
+			"doc:spec#parent@folder:eng",
+			"doc:roadmap#parent@folder:eng",
+			// Direct ownership & editor relations
+			"doc:spec#owner@user:alice",
+			"doc:roadmap#owner@user:alice",
+			"doc:secret#owner@user:alice",
+			"doc:spec#editor@user:carol",
+		}
+		for _, ts := range tuples {
+			if err := tx.WriteTupleString("acme", ts); err != nil {
+				return fmt.Errorf("WriteTupleString(%q): %w", ts, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Transact setup failed: %v", err)
+	}
+
+	// Verify canonical TupleString round-trip
+	parsedUserset, err := ParseTupleString("acme", "folder:eng#viewer@group:platform#member")
+	if err != nil {
+		t.Fatalf("ParseTupleString failed: %v", err)
+	}
+	if parsedUserset.TupleString() != "folder:eng#viewer@group:platform#member" || parsedUserset.SubjectRelation != "member" {
+		t.Fatalf("unexpected TupleString round-trip: %+v (%s)", parsedUserset, parsedUserset.TupleString())
+	}
+
+	// 1. Alice (owner) can edit and view doc:spec
+	aliceEdit, err := eng.Check(ctx, CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "edit",
+		SubjectID:    "alice",
+	})
+	if err != nil || !aliceEdit.Allowed || len(aliceEdit.ResolutionPath) == 0 || aliceEdit.Zookie == "" {
+		t.Fatalf("expected alice allowed to edit doc:spec, got %+v (err=%v)", aliceEdit, err)
+	}
+
+	// 2. Bob has view on doc:spec via multi-hop userset + parent->viewer TupleToUserset, but NOT edit
+	bobView, err := eng.Check(ctx, CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "view",
+		SubjectID:    "bob",
+		MinZookie:    aliceEdit.Zookie,
+	})
+	if err != nil || !bobView.Allowed {
+		t.Fatalf("expected bob allowed to view doc:spec via parent->viewer + userset chain, got %+v (err=%v)", bobView, err)
+	}
+	bobEdit, err := eng.Check(ctx, CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "edit",
+		SubjectID:    "bob",
+	})
+	if err != nil || bobEdit.Allowed {
+		t.Fatalf("expected bob denied edit on doc:spec, got %+v (err=%v)", bobEdit, err)
+	}
+
+	// 3. Carol is editor on doc:spec, but has NOT signed NDA -> Intersection (editor & nda_signed) denies edit & view
+	carolEditBeforeNDA, err := eng.Check(ctx, CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "edit",
+		SubjectID:    "carol",
+	})
+	if err != nil || carolEditBeforeNDA.Allowed {
+		t.Fatalf("expected carol denied edit before nda_signed, got %+v (err=%v)", carolEditBeforeNDA, err)
+	}
+
+	// Grant doc:spec#nda_signed@user:carol -> Intersection now succeeds!
+	if err := eng.WriteTupleString(ctx, "acme", "doc:spec#nda_signed@user:carol"); err != nil {
+		t.Fatalf("WriteTupleString nda_signed failed: %v", err)
+	}
+	carolEditAfterNDA, err := eng.Check(ctx, CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "edit",
+		SubjectID:    "carol",
+	})
+	if err != nil || !carolEditAfterNDA.Allowed {
+		t.Fatalf("expected carol allowed edit after nda_signed, got %+v (err=%v)", carolEditAfterNDA, err)
+	}
+	carolViewAfterNDA, err := eng.Check(ctx, CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "view",
+		SubjectID:    "carol",
+	})
+	if err != nil || !carolViewAfterNDA.Allowed {
+		t.Fatalf("expected carol allowed view after nda_signed, got %+v (err=%v)", carolViewAfterNDA, err)
+	}
+
+	// 4. LookupResources & LookupSubjects before exclusions
+	bobResources, err := eng.LookupResources(ctx, LookupResourcesRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		Relation:     "view",
+		SubjectID:    "bob",
+	})
+	if err != nil || len(bobResources.ResourceIDs) != 2 || bobResources.ResourceIDs[0] != "roadmap" || bobResources.ResourceIDs[1] != "spec" {
+		t.Fatalf("expected bob LookupResources=[roadmap spec], got %+v (err=%v)", bobResources, err)
+	}
+
+	specViewers, err := eng.LookupSubjects(ctx, LookupSubjectsRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "view",
+		SubjectType:  "user",
+	})
+	if err != nil || len(specViewers.SubjectIDs) != 3 {
+		t.Fatalf("expected 3 viewers [alice bob carol] on doc:spec, got %+v (err=%v)", specViewers, err)
+	}
+
+	// 5. Exclusion (- blocked and - suspended)
+	if err := eng.WriteTupleString(ctx, "acme", "doc:spec#blocked@user:bob"); err != nil {
+		t.Fatalf("WriteTupleString blocked failed: %v", err)
+	}
+	bobViewBlocked, err := eng.Check(ctx, CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "view",
+		SubjectID:    "bob",
+	})
+	if err != nil || bobViewBlocked.Allowed {
+		t.Fatalf("expected bob denied view on doc:spec after exclusion blocked, got %+v (err=%v)", bobViewBlocked, err)
+	}
+	// Bob can still view doc:roadmap
+	bobResourcesAfterBlock, err := eng.LookupResources(ctx, LookupResourcesRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		Relation:     "view",
+		SubjectID:    "bob",
+	})
+	if err != nil || len(bobResourcesAfterBlock.ResourceIDs) != 1 || bobResourcesAfterBlock.ResourceIDs[0] != "roadmap" {
+		t.Fatalf("expected bob LookupResources=[roadmap] after block on spec, got %+v (err=%v)", bobResourcesAfterBlock, err)
+	}
+
+	// Suspend Carol on doc:spec -> edit & view denied
+	if err := eng.WriteTupleString(ctx, "acme", "doc:spec#suspended@user:carol"); err != nil {
+		t.Fatalf("WriteTupleString suspended failed: %v", err)
+	}
+	carolEditSuspended, err := eng.Check(ctx, CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "edit",
+		SubjectID:    "carol",
+	})
+	if err != nil || carolEditSuspended.Allowed {
+		t.Fatalf("expected carol denied edit when suspended, got %+v (err=%v)", carolEditSuspended, err)
+	}
+
+	// 6. Expand userset tree
+	tree, err := eng.Expand(ctx, "acme", "doc", "spec", "view")
+	if err != nil || tree == nil || tree.Type != string(RewriteExclusion) || len(tree.Children) != 2 {
+		t.Fatalf("expected exclusion root in Expand(doc:spec#view), got %+v (err=%v)", tree, err)
+	}
+
+	// 7. Engine.Evaluate integration with Zanzibar computed permissions
+	decAlice := eng.Evaluate(ctx, Request{
+		Subject:  Subject{ID: "alice", TenantID: "acme"},
+		Action:   "view",
+		Resource: Resource{Type: "doc", ID: "spec", TenantID: "acme"},
+	})
+	if !decAlice.Allowed || decAlice.Reason != ReasonAllowedByReBAC {
+		t.Fatalf("expected Engine.Evaluate allowed for alice via Zanzibar computed permission, got %+v", decAlice)
+	}
+	decBobBlocked := eng.Evaluate(ctx, Request{
+		Subject:  Subject{ID: "bob", TenantID: "acme"},
+		Action:   "view",
+		Resource: Resource{Type: "doc", ID: "spec", TenantID: "acme"},
+	})
+	if decBobBlocked.Allowed {
+		t.Fatalf("expected Engine.Evaluate denied for blocked bob, got %+v", decBobBlocked)
+	}
+
+	// 8. Zookie validation on future epoch or tenant mismatch
+	_, err = eng.Check(ctx, CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "view",
+		SubjectID:    "alice",
+		MinZookie:    FormatZookie("acme", 999999),
+	})
+	if !errors.Is(err, ErrStoreUnavailable) {
+		t.Fatalf("expected ErrStoreUnavailable on future MinZookie epoch, got %v", err)
+	}
+	_, err = eng.Check(ctx, CheckRequest{
+		TenantID:     "acme",
+		ResourceType: "doc",
+		ResourceID:   "spec",
+		Relation:     "view",
+		SubjectID:    "alice",
+		MinZookie:    FormatZookie("other-tenant", 1),
+	})
+	if !errors.Is(err, ErrTenantMismatch) {
+		t.Fatalf("expected ErrTenantMismatch on cross-tenant MinZookie, got %v", err)
+	}
+}

@@ -2864,4 +2864,280 @@ func TestEloquentDeclarativeGeoSpatialQueriesRadiusPolygonAndOrderByDistance(t *
 	}
 }
 
+func TestStoreORMFixes_CloneConcurrentFirstPaginateOrWhereHasTxAndPivotTx(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	if err := AutoMigrate[eloquentAuthor](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate author: %v", err)
+	}
+	if err := AutoMigrate[eloquentPost](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate post: %v", err)
+	}
+	if err := AutoMigrate[eloquentRole](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate role: %v", err)
+	}
+
+	a1 := eloquentAuthor{ID: "auth_1", Name: "Ada", Email: "ada@example.org", RoleCode: "ENG"}
+	a2 := eloquentAuthor{ID: "auth_2", Name: "Grace", Email: "grace@example.org", RoleCode: "ENG"}
+	for _, a := range []*eloquentAuthor{&a1, &a2} {
+		if err := Model[eloquentAuthor](db).Create(ctx, a); err != nil {
+			t.Fatalf("Create author: %v", err)
+		}
+	}
+	r1 := eloquentRole{ID: "role_admin", Name: "Admin"}
+	if err := Model[eloquentRole](db).Create(ctx, &r1); err != nil {
+		t.Fatalf("Create role: %v", err)
+	}
+
+	// 1. Concurrent First() and Paginate() on a shared base query + Clone() branch isolation
+	base := Model[eloquentAuthor](db).WhereEq("role_code", "ENG").OrderBy("id", false)
+	branch := base.Clone().WhereEq("id", "auth_2")
+	gotBranch, err := branch.Get(ctx)
+	if err != nil || len(gotBranch) != 1 || gotBranch[0].ID != "auth_2" {
+		t.Fatalf("branch Get failed: %+v (%v)", gotBranch, err)
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 10; i++ {
+				first, err := base.First(ctx)
+				if err != nil || first.ID != "auth_1" {
+					t.Errorf("concurrent First: %+v (%v)", first, err)
+					return
+				}
+				page, err := base.Paginate(ctx, 1, 1)
+				if err != nil || page.Total != 2 || len(page.Items) != 1 {
+					t.Errorf("concurrent Paginate: %+v (%v)", page, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	// 2. OrWhereHas inside an uncommitted transaction (ModelTx) and PivotTx transaction binding
+	err = db.WithTx(ctx, func(tx *Tx) error {
+		// Uncommitted post for auth_2 inside tx
+		p := eloquentPost{ID: "post_tx_1", AuthorID: "auth_2", Title: "Transactional Post", Status: "published"}
+		if err := ModelTx[eloquentPost](tx).Create(ctx, &p); err != nil {
+			return err
+		}
+
+		// OrWhereHas on ModelTx must see the uncommitted post inside tx without deadlocking!
+		matched, err := ModelTx[eloquentAuthor](tx).
+			WhereEq("id", "auth_1").
+			OrWhereHas("Posts", func(qb *QueryBuilder) {
+				qb.WhereEq("status", "published")
+			}).
+			OrderBy("id", false).
+			Get(ctx)
+		if err != nil {
+			return err
+		}
+		if len(matched) != 2 {
+			t.Fatalf("expected OrWhereHas inside tx to match both auth_1 and auth_2 (with uncommitted post), got %d", len(matched))
+		}
+
+		// PivotTx must attach role inside the same active transaction tx without deadlocking!
+		if err := PivotTx[eloquentAuthor](tx, a1, "Roles").Attach(ctx, []string{r1.ID}); err != nil {
+			return err
+		}
+		pivRows, err := PivotTx[eloquentAuthor](tx, a1, "Roles").PivotRecords(ctx)
+		if err != nil || len(pivRows) != 1 {
+			t.Fatalf("expected 1 pivot row inside tx via PivotTx, got %d (%v)", len(pivRows), err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx OrWhereHas + PivotTx failed: %v", err)
+	}
+}
+
+type rebacSecureDocument struct {
+	ID       string `json:"id" db:"id,primary,rebac=doc"`
+	TenantID string `json:"tenant_id" db:"tenant_id,rls"`
+	OwnerID  string `json:"owner_id" db:"owner_id,owner"`
+	Title    string `json:"title" db:"title,required"`
+}
+
+func (rebacSecureDocument) TableName() string {
+	return "rebac_secure_documents"
+}
+
+func TestStoreReBACTuplesMultiTenantRLSAndEloquentWhereAuthorized(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if err := AutoMigrate[rebacSecureDocument](ctx, db); err != nil {
+		t.Fatalf("AutoMigrate rebacSecureDocument failed: %v", err)
+	}
+	if err := db.EnsureReBACTables(ctx); err != nil {
+		t.Fatalf("EnsureReBACTables failed: %v", err)
+	}
+
+	alphaCtx := WithTenant(ctx, "tenant-alpha")
+	betaCtx := WithTenant(ctx, "tenant-beta")
+
+	// 1. Multi-Tenant RLS on _rawgo_rebac_tuples: cross-tenant write or list must fail with ErrCrossTenantAccess
+	if _, err := db.WriteReBACTuple(alphaCtx, ReBACTupleRecord{
+		TenantID:     "tenant-beta",
+		ResourceType: "doc",
+		ResourceID:   "d1",
+		Relation:     "viewer",
+		SubjectType:  "user",
+		SubjectID:    "alice",
+	}); !errors.Is(err, ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess on cross-tenant tuple write, got %v", err)
+	}
+	if _, err := db.ListReBACTuples(alphaCtx, ReBACTupleFilter{TenantID: "tenant-beta"}); !errors.Is(err, ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess on cross-tenant tuple list, got %v", err)
+	}
+
+	// 2. Save Zanzibar schema in _rawgo_rebac_schemas for tenant-alpha
+	baseViewUnion := ReBACRewriteRule{
+		Op: "union",
+		Children: []ReBACRewriteRule{
+			{Op: "this"},
+			{Op: "computed_userset", Relation: "owner"},
+			{Op: "computed_userset", Relation: "edit"},
+			{Op: "tuple_to_userset", TuplesetRelation: "parent", ComputedUsersetRelation: "viewer"},
+		},
+	}
+	blockedRule := ReBACRewriteRule{Op: "computed_userset", Relation: "blocked"}
+	if _, err := db.SaveReBACSchema(alphaCtx, ReBACSchemaRecord{
+		ResourceType: "doc",
+		Relations: map[string]ReBACRewriteRule{
+			"owner":      {Op: "this"},
+			"editor":     {Op: "this"},
+			"nda_signed": {Op: "this"},
+			"blocked":    {Op: "this"},
+		},
+		ComputedPermissions: map[string]ReBACRewriteRule{
+			"edit": {
+				Op: "union",
+				Children: []ReBACRewriteRule{
+					{Op: "computed_userset", Relation: "owner"},
+					{
+						Op: "intersection",
+						Children: []ReBACRewriteRule{
+							{Op: "computed_userset", Relation: "editor"},
+							{Op: "computed_userset", Relation: "nda_signed"},
+						},
+					},
+				},
+			},
+			"view": {
+				Op:       "exclusion",
+				Base:     &baseViewUnion,
+				Subtract: &blockedRule,
+			},
+		},
+		ParentRelations: []string{"parent"},
+	}); err != nil {
+		t.Fatalf("SaveReBACSchema failed: %v", err)
+	}
+
+	// 3. Seed documents in tenant-alpha and tenant-beta
+	docsAlpha := []rebacSecureDocument{
+		{ID: "doc-1", OwnerID: "alice", Title: "Alpha Architecture Spec"},
+		{ID: "doc-2", OwnerID: "alice", Title: "Alpha Platform Roadmap"},
+		{ID: "doc-3", OwnerID: "alice", Title: "Alpha Board Confidential"},
+	}
+	for i := range docsAlpha {
+		if err := Model[rebacSecureDocument](db).Create(alphaCtx, &docsAlpha[i]); err != nil {
+			t.Fatalf("Create alpha doc failed: %v", err)
+		}
+	}
+	docBeta := rebacSecureDocument{ID: "doc-beta-1", OwnerID: "bob", Title: "Beta Secret"}
+	if err := Model[rebacSecureDocument](db).Create(betaCtx, &docBeta); err != nil {
+		t.Fatalf("Create beta doc failed: %v", err)
+	}
+
+	// 4. Write Zanzibar tuples in tenant-alpha and tenant-beta (including overlapping resource ID "doc-1")
+	alphaTuples := []string{
+		"group:platform#member@user:bob",
+		"folder:eng#viewer@group:platform#member",
+		"doc:doc-1#parent@folder:eng",
+		"doc:doc-2#parent@folder:eng",
+		"doc:doc-2#editor@user:carol",
+		"doc:doc-2#nda_signed@user:carol",
+		"doc:doc-3#editor@user:carol", // carol has NOT signed NDA on doc-3
+	}
+	for _, ts := range alphaTuples {
+		if _, err := db.WriteReBACTupleString(alphaCtx, ts); err != nil {
+			t.Fatalf("WriteReBACTupleString(%q) failed: %v", ts, err)
+		}
+	}
+	if _, err := db.WriteReBACTupleString(betaCtx, "doc:doc-1#viewer@user:eve"); err != nil {
+		t.Fatalf("WriteReBACTupleString beta failed: %v", err)
+	}
+
+	// Verify tenant-beta sees only its own 1 tuple and 0 tuples from tenant-alpha
+	betaTuples, err := db.ListReBACTuples(betaCtx, ReBACTupleFilter{})
+	if err != nil || len(betaTuples) != 1 || betaTuples[0].SubjectID != "eve" {
+		t.Fatalf("expected 1 tuple (eve) in tenant-beta, got %+v (err=%v)", betaTuples, err)
+	}
+
+	// 5. Eloquent WhereAuthorized(ctx, "view") and WhereAuthorized(ctx, "edit")
+	aliceCtx := WithSubject(alphaCtx, "user:alice")
+	bobCtx := WithSubject(alphaCtx, "user:bob")
+	carolCtx := WithSubject(alphaCtx, "user:carol")
+
+	// Alice owns all 3 alpha docs -> sees [doc-1, doc-2, doc-3]
+	aliceDocs, err := Model[rebacSecureDocument](db).WhereAuthorized(aliceCtx, "view").OrderBy("id", false).Get(aliceCtx)
+	if err != nil || len(aliceDocs) != 3 {
+		t.Fatalf("expected alice to see 3 docs, got %+v (err=%v)", aliceDocs, err)
+	}
+
+	// Bob inherits viewer on folder:eng via group:platform#member -> sees [doc-1, doc-2]
+	bobDocs, err := Model[rebacSecureDocument](db).WhereAuthorized(bobCtx, "view").OrderBy("id", false).Get(bobCtx)
+	if err != nil || len(bobDocs) != 2 || bobDocs[0].ID != "doc-1" || bobDocs[1].ID != "doc-2" {
+		t.Fatalf("expected bob to see [doc-1 doc-2], got %+v (err=%v)", bobDocs, err)
+	}
+
+	// Block Bob on doc-1 -> Exclusion immediately filters doc-1 out of Bob's WhereAuthorized query!
+	if _, err := db.WriteReBACTupleString(alphaCtx, "doc:doc-1#blocked@user:bob"); err != nil {
+		t.Fatalf("WriteReBACTupleString blocked failed: %v", err)
+	}
+	bobDocsAfterBlock, err := Model[rebacSecureDocument](db).WhereAuthorized(bobCtx, "view").OrderBy("id", false).Get(bobCtx)
+	if err != nil || len(bobDocsAfterBlock) != 1 || bobDocsAfterBlock[0].ID != "doc-2" {
+		t.Fatalf("expected bob to see [doc-2] after block on doc-1, got %+v (err=%v)", bobDocsAfterBlock, err)
+	}
+
+	// Carol has (editor & nda_signed) only on doc-2 -> WhereAuthorized(carolCtx, "edit") returns only [doc-2]
+	carolEditable, err := Model[rebacSecureDocument](db).WhereAuthorized(carolCtx, "edit").OrderBy("id", false).Get(carolCtx)
+	if err != nil || len(carolEditable) != 1 || carolEditable[0].ID != "doc-2" {
+		t.Fatalf("expected carol editable=[doc-2], got %+v (err=%v)", carolEditable, err)
+	}
+
+	// Carol attempting to Update doc-3 with WhereAuthorized(carolCtx, "edit") must fail with ErrUnauthorized
+	if _, err := Model[rebacSecureDocument](db).WhereAuthorized(carolCtx, "edit").Update(carolCtx, "doc-3", map[string]any{"title": "Tampered"}); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized when carol updates doc-3 without nda_signed, got %v", err)
+	}
+	// Carol updating doc-2 with WhereAuthorized(carolCtx, "edit") succeeds
+	updatedDoc2, err := Model[rebacSecureDocument](db).WhereAuthorized(carolCtx, "edit").Update(carolCtx, "doc-2", map[string]any{"title": "Alpha Platform Roadmap v2"})
+	if err != nil || updatedDoc2.Title != "Alpha Platform Roadmap v2" {
+		t.Fatalf("expected carol authorized update on doc-2 to succeed, got %+v (err=%v)", updatedDoc2, err)
+	}
+
+	// Unauthenticated context fails closed (0 results)
+	unauthDocs, err := Model[rebacSecureDocument](db).WhereAuthorized(alphaCtx, "view").Get(alphaCtx)
+	if err != nil || len(unauthDocs) != 0 {
+		t.Fatalf("expected 0 docs for unauthenticated context, got %+v (err=%v)", unauthDocs, err)
+	}
+}
+
+
 

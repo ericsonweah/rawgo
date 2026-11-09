@@ -1113,6 +1113,9 @@ type objRef struct {
 }
 
 func evaluateReBAC(snap *TenantSnapshot, subjID string, effectiveRoles []string, res Resource, action string, maxSteps int) (string, error) {
+	if rule, err := evaluateZanzibarForDecision(snap, subjID, effectiveRoles, res, action, maxSteps); err != nil || rule != "" {
+		return rule, err
+	}
 	queue := []objRef{{resType: strings.TrimSpace(res.Type), resID: strings.TrimSpace(res.ID)}}
 	if res.ParentType != "" && res.ParentID != "" {
 		queue = append(queue, objRef{resType: strings.TrimSpace(res.ParentType), resID: strings.TrimSpace(res.ParentID)})
@@ -1135,7 +1138,7 @@ func evaluateReBAC(snap *TenantSnapshot, subjID string, effectiveRoles []string,
 				return "", ErrDepthExceeded
 			}
 			// Check if tuple grants a relation to this user (or one of the user's groups/roles)
-			subjectMatched := (t.SubjectType == "user" && t.SubjectID == subjID) ||
+			subjectMatched := (t.SubjectType == "user" && (t.SubjectID == subjID || t.SubjectID == "*")) ||
 				(t.SubjectType == "role" && slices.Contains(effectiveRoles, t.SubjectID)) ||
 				(t.SubjectType == "group" && userInGroup(snap, subjID, t.SubjectID))
 

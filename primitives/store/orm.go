@@ -113,16 +113,19 @@ type fieldMeta struct {
 	IsRLS             bool
 	IsGeo             bool
 	GeohashColumn     string
+	IsOwner           bool
 }
 
 type modelMeta struct {
 	StructType          reflect.Type
 	TableName           string
+	ReBACResourceType   string
 	PrimaryField        *fieldMeta
 	SoftDeleteField     *fieldMeta
 	VersionField        *fieldMeta
 	RLSField            *fieldMeta
 	GeoField            *fieldMeta
+	OwnerField          *fieldMeta
 	OutboxEnabled       bool
 	OutboxTopic         string
 	Fields              []*fieldMeta
@@ -188,6 +191,16 @@ func inspectModelType(t reflect.Type) (*modelMeta, error) {
 		if customTopic := strings.TrimSpace(topicNamer.OutboxTopic()); customTopic != "" {
 			meta.OutboxEnabled = true
 			meta.OutboxTopic = customTopic
+		}
+	}
+
+	if rebacNamer, ok := zeroVal.Interface().(ReBACResourceNamer); ok {
+		if customRes := strings.TrimSpace(rebacNamer.ReBACResourceType()); customRes != "" {
+			meta.ReBACResourceType = customRes
+		}
+	} else if rebacNamer, ok := zeroVal.Elem().Interface().(ReBACResourceNamer); ok {
+		if customRes := strings.TrimSpace(rebacNamer.ReBACResourceType()); customRes != "" {
+			meta.ReBACResourceType = customRes
 		}
 	}
 
@@ -323,6 +336,9 @@ func parseStructFields(t reflect.Type, prefixIndex []int, meta *modelMeta) {
 				meta.GeoField = fm
 			}
 		}
+		if (fm.IsOwner || fm.Column == "owner_id") && meta.OwnerField == nil {
+			meta.OwnerField = fm
+		}
 	}
 }
 
@@ -332,7 +348,7 @@ func isDBFlagKeyword(s string) bool {
 		"has_one", "has_many", "belongs_to", "many_to_many", "belongs_to_many",
 		"morph_one", "morph_many", "morph_to", "morph_to_many", "morphed_by_many", "has_many_through", "has_one_through",
 		"hidden", "version", "encrypted", "blind_index", "bidx", "rls", "tenant", "row_level_security", "outbox", "cdc",
-		"geo", "geospatial", "spatial", "geohash":
+		"geo", "geospatial", "spatial", "geohash", "owner":
 		return true
 	default:
 		return false
@@ -357,6 +373,15 @@ func applyDBTagOption(fm *fieldMeta, opt string, meta *modelMeta) {
 		fm.IsRLS = true
 		fm.Required = true
 		fm.Indexed = true
+	case lower == "owner":
+		fm.IsOwner = true
+		fm.Indexed = true
+	case strings.HasPrefix(lower, "rebac="):
+		if meta != nil {
+			if rt := strings.TrimSpace(opt[len("rebac="):]); rt != "" {
+				meta.ReBACResourceType = rt
+			}
+		}
 	case lower == "geo" || lower == "geospatial" || lower == "spatial" || lower == "geohash":
 		fm.IsGeo = true
 		fm.Indexed = true
@@ -997,6 +1022,7 @@ type ModelQuery[T any] struct {
 	predicates          []func(Record) bool
 	orPredicates        []func(Record) bool
 	txPredicates        []func(*Tx, Record) bool
+	orTxPredicates      []func(*Tx, Record) bool
 	orderCol            string
 	orderDesc           bool
 	customRecordSorter  func(a, b Record) bool
@@ -1015,6 +1041,7 @@ type ModelQuery[T any] struct {
 	asOfTime            *time.Time
 	tenantID            string
 	withoutRLS          bool
+	hasAuthFilter       bool
 }
 
 // Model starts a new Eloquent-style ModelQuery[T] bound to db.
@@ -1556,7 +1583,7 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 	if rlsCol != "" && (enforced || tenantID != "") {
 		qb.WhereEq(rlsCol, tenantID)
 	}
-	if len(mq.orPredicates) == 0 && len(mq.txPredicates) == 0 {
+	if len(mq.orPredicates) == 0 && len(mq.orTxPredicates) == 0 && len(mq.txPredicates) == 0 {
 		for _, eq := range mq.eqFilters {
 			if eq.blindCol != "" {
 				if tenantID != "" || rlsCol == "" {
@@ -1597,6 +1624,11 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 			}
 			for _, orPred := range mq.orPredicates {
 				if orPred(r) {
+					return true
+				}
+			}
+			for _, orTxPred := range mq.orTxPredicates {
+				if orTxPred(tx, r) {
 					return true
 				}
 			}
@@ -1921,7 +1953,13 @@ func (mq *ModelQuery[T]) Update(ctx context.Context, id string, patch map[string
 	if err := mq.runRead(ctx, func(tx *Tx) error {
 		var gerr error
 		existingRec, gerr = tx.Get(mq.table, id)
-		return gerr
+		if gerr != nil {
+			return gerr
+		}
+		if mq.hasAuthFilter && !mq.recordMatchesBase(tx, existingRec) {
+			return ErrUnauthorized
+		}
+		return nil
 	}); err != nil {
 		return zero, err
 	}
@@ -2053,6 +2091,9 @@ func (mq *ModelQuery[T]) Delete(ctx context.Context, id string) error {
 		if gerr != nil {
 			return nil
 		}
+		if mq.hasAuthFilter && !mq.recordMatchesBase(tx, r) {
+			return ErrUnauthorized
+		}
 		if rlsCol != "" {
 			existingTenant := strings.TrimSpace(r.String(rlsCol))
 			if (enforced || tenantID != "") && existingTenant != tenantID {
@@ -2125,6 +2166,9 @@ func (mq *ModelQuery[T]) ForceDelete(ctx context.Context, id string) error {
 		if gerr != nil {
 			return nil
 		}
+		if mq.hasAuthFilter && !mq.recordMatchesBase(tx, r) {
+			return ErrUnauthorized
+		}
 		if rlsCol != "" {
 			existingTenant := strings.TrimSpace(r.String(rlsCol))
 			if (enforced || tenantID != "") && existingTenant != tenantID {
@@ -2191,6 +2235,9 @@ func (mq *ModelQuery[T]) Restore(ctx context.Context, id string) error {
 		r, gerr := tx.Get(mq.table, id)
 		if gerr != nil {
 			return nil
+		}
+		if mq.hasAuthFilter && !mq.recordMatchesBase(tx, r) {
+			return ErrUnauthorized
 		}
 		if rlsCol != "" {
 			existingTenant := strings.TrimSpace(r.String(rlsCol))
@@ -2275,12 +2322,12 @@ func (mq *ModelQuery[T]) Find(ctx context.Context, id string) (T, error) {
 }
 
 // First returns the first model matching the query filters, or ErrNotFound.
+// First clones the query so calling First never mutates the receiver's limit.
 func (mq *ModelQuery[T]) First(ctx context.Context) (T, error) {
 	var zero T
-	prevLimit := mq.limit
-	mq.limit = 1
-	defer func() { mq.limit = prevLimit }()
-	items, err := mq.Get(ctx)
+	cloned := mq.Clone()
+	cloned.limit = 1
+	items, err := cloned.Get(ctx)
 	if err != nil {
 		return zero, err
 	}
@@ -2329,6 +2376,7 @@ func (mq *ModelQuery[T]) Count(ctx context.Context) (int, error) {
 }
 
 // Paginate returns a 1-based page of typed models T along with total count and page metadata.
+// Paginate clones the query so calling Paginate never mutates the receiver's limit or offset.
 func (mq *ModelQuery[T]) Paginate(ctx context.Context, page, perPage int) (ModelPageResult[T], error) {
 	if page < 1 {
 		page = 1
@@ -2336,13 +2384,12 @@ func (mq *ModelQuery[T]) Paginate(ctx context.Context, page, perPage int) (Model
 	if perPage <= 0 {
 		perPage = 20
 	}
+	cloned := mq.Clone()
+	cloned.limit, cloned.offset = 0, 0
 	var allRecs []Record
-	err := mq.runRead(ctx, func(tx *Tx) error {
-		prevLim, prevOff := mq.limit, mq.offset
-		mq.limit, mq.offset = 0, 0
-		defer func() { mq.limit, mq.offset = prevLim, prevOff }()
+	err := cloned.runRead(ctx, func(tx *Tx) error {
 		var merr error
-		allRecs, merr = mq.matchingRecords(tx)
+		allRecs, merr = cloned.matchingRecords(tx)
 		return merr
 	})
 	if err != nil {

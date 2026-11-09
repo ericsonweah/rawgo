@@ -149,15 +149,17 @@ func (g PermissionGrant) Validate() error {
 //   - ("acme", "document", "spec-1", "parent", "folder", "eng")
 //   - ("acme", "group", "sre", "member", "user", "bob")
 type RelationshipTuple struct {
-	TenantID     string `json:"tenant_id"`
-	ResourceType string `json:"resource_type"`
-	ResourceID   string `json:"resource_id"`
-	Relation     string `json:"relation"`
-	SubjectType  string `json:"subject_type"`
-	SubjectID    string `json:"subject_id"`
+	TenantID        string `json:"tenant_id"`
+	ResourceType    string `json:"resource_type"`
+	ResourceID      string `json:"resource_id"`
+	Relation        string `json:"relation"`
+	SubjectType     string `json:"subject_type"`
+	SubjectID       string `json:"subject_id"`
+	SubjectRelation string `json:"subject_relation,omitempty"`
+	Condition       string `json:"condition,omitempty"`
 }
 
-// Validate checks that all fields of RelationshipTuple are non-empty.
+// Validate checks that all required fields of RelationshipTuple are non-empty.
 func (t RelationshipTuple) Validate() error {
 	if strings.TrimSpace(t.ResourceType) == "" ||
 		strings.TrimSpace(t.ResourceID) == "" ||
@@ -169,11 +171,14 @@ func (t RelationshipTuple) Validate() error {
 	return nil
 }
 
-// RelationSchema defines how relations on a ResourceType map to permissions and parent inheritance.
+// RelationSchema defines how relations on a ResourceType map to permissions, parent inheritance,
+// and Zanzibar-style recursive userset rewrites (union, intersection, exclusion, tupleToUserset).
 type RelationSchema struct {
-	ResourceType        string              `json:"resource_type"`
-	RelationPermissions map[string][]string `json:"relation_permissions,omitempty"`
-	ParentRelations     []string            `json:"parent_relations,omitempty"`
+	ResourceType        string                 `json:"resource_type"`
+	RelationPermissions map[string][]string    `json:"relation_permissions,omitempty"`
+	ParentRelations     []string               `json:"parent_relations,omitempty"`
+	Relations           map[string]RewriteRule `json:"relations,omitempty"`
+	ComputedPermissions map[string]RewriteRule `json:"computed_permissions,omitempty"`
 }
 
 // Clone returns a deep copy of RelationSchema.
@@ -186,6 +191,18 @@ func (s RelationSchema) Clone() RelationSchema {
 		cp.RelationPermissions = make(map[string][]string, len(s.RelationPermissions))
 		for k, v := range s.RelationPermissions {
 			cp.RelationPermissions[k] = slices.Clone(v)
+		}
+	}
+	if s.Relations != nil {
+		cp.Relations = make(map[string]RewriteRule, len(s.Relations))
+		for k, v := range s.Relations {
+			cp.Relations[k] = v.Clone()
+		}
+	}
+	if s.ComputedPermissions != nil {
+		cp.ComputedPermissions = make(map[string]RewriteRule, len(s.ComputedPermissions))
+		for k, v := range s.ComputedPermissions {
+			cp.ComputedPermissions[k] = v.Clone()
 		}
 	}
 	return cp
@@ -670,6 +687,22 @@ func (tx *MutationTx) SetRelationSchema(tenantID string, schema RelationSchema) 
 			if err := ValidatePattern(p); err != nil {
 				return err
 			}
+		}
+	}
+	for name, rule := range schema.Relations {
+		if strings.TrimSpace(name) == "" {
+			return ErrPolicyMalformed
+		}
+		if err := rule.Validate(0); err != nil {
+			return err
+		}
+	}
+	for name, rule := range schema.ComputedPermissions {
+		if strings.TrimSpace(name) == "" {
+			return ErrPolicyMalformed
+		}
+		if err := rule.Validate(0); err != nil {
+			return err
 		}
 	}
 	snap := tx.tenant(tenantID)
