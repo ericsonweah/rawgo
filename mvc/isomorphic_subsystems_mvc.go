@@ -16,6 +16,7 @@ import (
 	"rawgo.local/primitives/pwa"
 	"rawgo.local/primitives/sdspa"
 	"rawgo.local/primitives/validation"
+	"rawgo.local/primitives/view"
 	rawws "rawgo.local/primitives/ws"
 )
 
@@ -426,4 +427,23 @@ func (app *App) handleHighlightIsomorphicTokensHTTP(w http.ResponseWriter, r *ht
 func (app *App) handleSdspaBrowserConfigHTTP(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(app.ExportSdspaBrowserConfig())
+}
+
+// BuildBrowserViewArtifact delegates to app.Views.BuildBrowserViewArtifact to construct a browser-safe
+// BrowserViewArtifact from the canonical view source tree with filtered hydration state and SHA-256 revision metadata.
+func (app *App) BuildBrowserViewArtifact(viewName string, state any, allowedKeys ...string) (*view.BrowserViewArtifact, error) {
+	if app == nil || app.Views == nil {
+		return nil, fmt.Errorf("mvc: view engine is not configured")
+	}
+	return app.Views.BuildBrowserViewArtifact(viewName, state, allowedKeys...)
+}
+
+// RenderIsomorphicViewScripts renders the HTML-safe <script type="application/json"> artifact block for
+// client-side hydration and browser rendering via @rawgo/reactive / @rawgo/frontend/view/universal.
+func (app *App) RenderIsomorphicViewScripts(id, viewName string, state any, allowedKeys ...string) (template.HTML, error) {
+	art, err := app.BuildBrowserViewArtifact(viewName, state, allowedKeys...)
+	if err != nil {
+		return "", err
+	}
+	return view.RenderBrowserViewArtifactScript(id, art)
 }

@@ -24,5 +24,15 @@ export * from './plugins.js';
 export * from './studio.js';
 export * from './legacy-router.js';
 export { component } from './component.js';
-export { hydrateBladeView, disposeBladeView } from './isomorphic-client.js';
+export {
+  hydrateBladeView,
+  disposeBladeView,
+  RAWGO_VIEW_CONTRACT_VERSION,
+  BladeDiagnosticError,
+  IsomorphicBladeEngine,
+  validateBladeTemplate,
+  normalizeViewHtml,
+  hydrateIsomorphicView,
+} from './isomorphic-client.js';
+export { SchemaValidator, createSchemaValidator } from './mvc.js';
 export { installLegacyGlobals } from './compat.js';

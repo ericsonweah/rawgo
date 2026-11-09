@@ -407,6 +407,7 @@ func registerTemplates(eng *view.Engine) error {
   </div>
   <script id="shared-incident-preview-template" type="text/x-rawgo-blade">{!! $Data.PreviewTemplateSource !!}</script>
   <script id="shared-incident-preview-state" type="application/json">{!! $Data.PreviewStateJSON !!}</script>
+  {!! $Data.PreviewArtifactScript !!}
 </section>
 @endsection`); err != nil {
 		return err

@@ -1,5 +1,13 @@
 /** Browser MVC aggregate. Import is server-safe; DOM/network capabilities require their native environment. */
 export * from './mvc.js';
+export {
+  RAWGO_VIEW_CONTRACT_VERSION,
+  BladeDiagnosticError,
+  IsomorphicBladeEngine,
+  validateBladeTemplate,
+  normalizeViewHtml,
+  hydrateIsomorphicView,
+} from './isomorphic-client.js';
 import type { Dictionary } from './mvc.js';
 
 export interface BladeEngineOptions {

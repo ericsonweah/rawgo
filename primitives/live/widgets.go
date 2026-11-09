@@ -195,6 +195,20 @@ func (v *Validator) OneOf(field, value string, allowed []string, label string) *
 	return v
 }
 
+func (v *Validator) In(field, value string, allowed []string, message string) *Validator {
+	if !slices.Contains(allowed, value) {
+		if message == "" {
+			message = fmt.Sprintf("%s must be one of: %s.", field, strings.Join(allowed, ", "))
+		}
+		v.bag.Add(field, message)
+	}
+	return v
+}
+
+func (v *Validator) HasErrors() bool {
+	return v != nil && v.bag != nil && v.bag.Any()
+}
+
 func (v *Validator) RangeInt(field string, value, minVal, maxVal int, label string) *Validator {
 	if value < minVal || value > maxVal {
 		v.bag.Add(field, fmt.Sprintf("%s must be between %d and %d.", label, minVal, maxVal))

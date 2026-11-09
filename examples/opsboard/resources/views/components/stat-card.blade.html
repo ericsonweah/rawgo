@@ -1,0 +1,5 @@
+@props(['label' => '', 'signal' => '', 'statId' => '', 'danger' => false])
+<div class="raw-card" style="margin:0;">
+  <div>{{ $label }}</div>
+  <strong @style(['font-size:1.75rem' => true, 'color:var(--raw-danger)' => $danger]) data-rn-signal="{{ $signal }}" id="{{ $statId }}">{{ $slot }}</strong>
+</div>

@@ -462,13 +462,17 @@ const ClientJS = `(function () {
 
     const isFocused = document.activeElement === current;
     const isComposing = Boolean(componingMap.get(current));
-    const preserveInput = isFocused && (isComposing || current.matches("input:not([type=checkbox]):not([type=radio]), textarea"));
+    const isDirty = Boolean(current.dataset && current.dataset.liveDirty === "true") && !target.hasAttribute("data-live-force-sync");
+    const preserveInput = (isFocused || isDirty) && (isComposing || current.matches("input:not([type=checkbox]):not([type=radio]), textarea, select"));
+    const savedValue = preserveInput ? current.value : null;
     let selStart = null;
     let selEnd = null;
+    let selDir = null;
     if (preserveInput && typeof current.selectionStart === "number") {
       try {
         selStart = current.selectionStart;
         selEnd = current.selectionEnd;
+        selDir = current.selectionDirection || "none";
       } catch (_) {}
     }
     const prevScrollTop = current.scrollTop;
@@ -480,10 +484,18 @@ const ClientJS = `(function () {
     }
 
     syncAttributes(current, target, preserveInput);
-    morphChildren(current, target);
+    if (isDirty) {
+      current.dataset.liveDirty = "true";
+    }
+    if (!(current.tagName === "TEXTAREA" && preserveInput)) {
+      morphChildren(current, target);
+    }
 
+    if (preserveInput && savedValue !== null && current.value !== savedValue) {
+      current.value = savedValue;
+    }
     if (preserveInput && selStart !== null) {
-      try { current.setSelectionRange(selStart, selEnd); } catch (_) {}
+      try { current.setSelectionRange(selStart, selEnd, selDir || "none"); } catch (_) {}
     }
     if (prevScrollTop > 0) current.scrollTop = prevScrollTop;
     if (prevScrollLeft > 0) current.scrollLeft = prevScrollLeft;
@@ -595,8 +607,9 @@ const ClientJS = `(function () {
     }
   }
 
-  // --- Transport & Runtime Manager ---
+  // --- Transport, Reactive Local State & Runtime Manager ---
   const components = new Map(); // componentId -> state record
+  const inflightActions = new Map(); // actionId -> { msg, rootEl, attempts, maxRetries }
   const debouncers = new Map();
   const throttlers = new Map();
   let ws = null;
@@ -604,10 +617,140 @@ const ClientJS = `(function () {
   let transportMode = "auto"; // "ws", "sse", "http"
   let reconnectAttempts = 0;
   let reconnectTimer = null;
+  let sessionExpired = false;
   let actionSeq = 0;
+
+  function emitLifecycle(targetEl, eventName, detail) {
+    const ev = new CustomEvent(eventName, { detail: detail, bubbles: true });
+    if (targetEl && typeof targetEl.dispatchEvent === "function" && targetEl !== document) {
+      targetEl.dispatchEvent(ev);
+    } else {
+      document.dispatchEvent(ev);
+    }
+  }
 
   function findComponentRoot(el) {
     return el ? el.closest("[data-live-component], [raw\\:live]") : null;
+  }
+
+  function parseLocalStateAttr(rootEl) {
+    const raw = rootEl.getAttribute("data-live-local") || rootEl.getAttribute("r-state") || "";
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function evalLocalExpr(localState, expr) {
+    const trimmed = (expr || "").trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith("!")) {
+      return !evalLocalExpr(localState, trimmed.slice(1));
+    }
+    const eqIdx = trimmed.indexOf("===");
+    if (eqIdx > 0) {
+      const k = trimmed.slice(0, eqIdx).trim();
+      const v = trimmed.slice(eqIdx + 3).trim().replace(/^['"]|['"]$/g, "");
+      return String(localState[k]) === v;
+    }
+    const neqIdx = trimmed.indexOf("!==");
+    if (neqIdx > 0) {
+      const k = trimmed.slice(0, neqIdx).trim();
+      const v = trimmed.slice(neqIdx + 3).trim().replace(/^['"]|['"]$/g, "");
+      return String(localState[k]) !== v;
+    }
+    return localState[trimmed];
+  }
+
+  function syncLocalReactiveDOM(rec) {
+    if (!rec || !rec.el || !rec.localState) return;
+    const root = rec.el;
+    const state = rec.localState;
+
+    root.querySelectorAll("[r-text], [data-live-text]").forEach(function (el) {
+      if (findComponentRoot(el) !== root) return;
+      const key = el.getAttribute("r-text") || el.getAttribute("data-live-text");
+      const val = evalLocalExpr(state, key);
+      if (val !== undefined && val !== null) {
+        el.textContent = String(val);
+      }
+    });
+
+    root.querySelectorAll("[r-show], [data-live-show]").forEach(function (el) {
+      if (findComponentRoot(el) !== root) return;
+      const expr = el.getAttribute("r-show") || el.getAttribute("data-live-show");
+      const show = Boolean(evalLocalExpr(state, expr));
+      el.hidden = !show;
+      el.setAttribute("aria-hidden", show ? "false" : "true");
+    });
+
+    root.querySelectorAll("[r-model], [data-live-local-model]").forEach(function (el) {
+      if (findComponentRoot(el) !== root) return;
+      const key = el.getAttribute("r-model") || el.getAttribute("data-live-local-model");
+      if (!key || !(key in state)) return;
+      if (el.type === "checkbox") {
+        el.checked = Boolean(state[key]);
+      } else if (document.activeElement !== el && el.value !== String(state[key])) {
+        el.value = String(state[key]);
+      }
+    });
+
+    root.querySelectorAll("*").forEach(function (el) {
+      if (!el.attributes || findComponentRoot(el) !== root) return;
+      for (let i = 0; i < el.attributes.length; i++) {
+        const a = el.attributes[i];
+        if (a.name.startsWith("r-class:")) {
+          const cls = a.name.slice("r-class:".length);
+          if (cls) el.classList.toggle(cls, Boolean(evalLocalExpr(state, a.value)));
+        } else if (a.name.startsWith("r-bind:")) {
+          const targetAttr = a.name.slice("r-bind:".length);
+          const v = evalLocalExpr(state, a.value);
+          if (targetAttr) {
+            if (v === false || v === null || v === undefined) el.removeAttribute(targetAttr);
+            else el.setAttribute(targetAttr, v === true ? "" : String(v));
+          }
+        }
+      }
+    });
+  }
+
+  function mutateLocalState(rec, key, val) {
+    if (!rec) return;
+    if (!rec.localState) rec.localState = {};
+    rec.localState[key] = val;
+    if (rec.signals && rec.signals.has(key)) {
+      const sig = rec.signals.get(key);
+      if (typeof sig === "function" && typeof sig.set === "function") {
+        sig.set(val);
+      }
+    }
+    syncLocalReactiveDOM(rec);
+    emitLifecycle(rec.el, "live:local:updated", { id: rec.id, key: key, value: val, state: rec.localState });
+  }
+
+  function initComponentReactiveScope(rec) {
+    if (!rec || rec.reactiveInitialized) return;
+    rec.reactiveInitialized = true;
+    rec.localState = Object.assign({}, parseLocalStateAttr(rec.el), rec.localState || {});
+    rec.signals = new Map();
+    const R = window.RawGoReactive;
+    if (R && typeof R.signal === "function") {
+      Object.keys(rec.localState).forEach(function (k) {
+        rec.signals.set(k, R.signal(rec.localState[k]));
+      });
+      if (typeof R.effect === "function") {
+        rec.reactiveDispose = R.effect(function () {
+          rec.signals.forEach(function (sig, k) {
+            rec.localState[k] = typeof sig === "function" ? sig() : sig.value;
+          });
+          syncLocalReactiveDOM(rec);
+        });
+      }
+    }
+    syncLocalReactiveDOM(rec);
   }
 
   function getComponentRecord(rootEl) {
@@ -625,10 +768,17 @@ const ClientJS = `(function () {
         lastSequence: 0,
         lastRenderId: 0,
         mountedOnSocket: false,
+        reactiveInitialized: false,
+        localState: parseLocalStateAttr(rootEl),
       };
       components.set(id, rec);
+      initComponentReactiveScope(rec);
+      emitLifecycle(rootEl, "live:mounted", { id: id, component: name, revision: rec.revision });
+      emitLifecycle(rootEl, "raw:mounted", { id: id, component: name, revision: rec.revision });
     } else {
       rec.el = rootEl;
+      initComponentReactiveScope(rec);
+      syncLocalReactiveDOM(rec);
     }
     return rec;
   }
@@ -676,6 +826,20 @@ const ClientJS = `(function () {
     if (!env || typeof env !== "object") return;
     if (env.type === "pong") return;
 
+    if (env.errorCode === "session_expired" || env.event === "session_expired") {
+      sessionExpired = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      emitLifecycle(document, "live:session_expired", { error: env.error, errorCode: env.errorCode || "session_expired" });
+      return;
+    }
+
+    if (env.actionId && (env.type === "ack" || env.status === "error")) {
+      inflightActions.delete(env.actionId);
+    }
+
     const rec = env.id ? components.get(env.id) : null;
     if (rec && rec.el) {
       rec.el.removeAttribute("aria-busy");
@@ -686,7 +850,7 @@ const ClientJS = `(function () {
       rec.snapshot = env.snapshot;
       if (rec.el) rec.el.setAttribute("data-live-snapshot", env.snapshot);
     }
-    if (typeof env.revision === "number" && rec) {
+    if (typeof env.revision === "number" && env.revision > 0 && rec) {
       rec.revision = env.revision;
       if (rec.el) rec.el.setAttribute("data-live-rev", String(env.revision));
     }
@@ -698,7 +862,38 @@ const ClientJS = `(function () {
       }
       if (typeof env.sequence === "number") rec.lastSequence = env.sequence;
       applyPatchToRoot(rec.el, env.html || "", env.targets);
+      syncLocalReactiveDOM(rec);
       scanComponents();
+      emitLifecycle(rec.el, "live:updated", { id: rec.id, component: rec.name, revision: rec.revision });
+      emitLifecycle(rec.el, "raw:updated", { id: rec.id, component: rec.el, revision: rec.revision });
+    }
+
+    if (env.type === "ack" && env.status === "duplicate_ignored" && env.html && rec && rec.el) {
+      applyPatchToRoot(rec.el, env.html, env.targets);
+      syncLocalReactiveDOM(rec);
+      scanComponents();
+      emitLifecycle(rec.el, "live:updated", { id: rec.id, component: rec.name, revision: rec.revision, deduplicated: true });
+    }
+
+    if (env.type === "ack") {
+      if (env.status === "recovered") {
+        emitLifecycle(document, "live:resynced", { sequence: env.sequence });
+      }
+      if (env.errorCode === "revision_conflict") {
+        emitLifecycle(rec ? rec.el : document, "live:conflict", {
+          id: env.id,
+          actionId: env.actionId,
+          revision: env.revision,
+          error: env.error,
+        });
+      }
+      emitLifecycle(rec ? rec.el : document, "live:action:finish", {
+        id: env.id,
+        actionId: env.actionId,
+        status: env.status,
+        revision: env.revision,
+        errorCode: env.errorCode,
+      });
     }
 
     if (env.type === "stream" && rec && rec.el && env.stream) {
@@ -707,6 +902,7 @@ const ClientJS = `(function () {
 
     if (env.errors && rec && rec.el) {
       applyServerFieldErrors(rec.el, env.errors, Boolean(env.focusInvalid));
+      emitLifecycle(rec.el, "live:validation:error", { id: rec.id, errors: env.errors });
     }
 
     if (env.effects) {
@@ -714,10 +910,11 @@ const ClientJS = `(function () {
     }
 
     if (env.type === "event" && env.event) {
-      document.dispatchEvent(new CustomEvent("live:" + env.event, { detail: env.payload }));
+      emitLifecycle(document, "live:" + env.event, env.payload);
+      emitLifecycle(document, "live:broadcast", { room: env.room, event: env.event, payload: env.payload });
     }
     if (env.type === "presence_diff" && env.presence) {
-      document.dispatchEvent(new CustomEvent("live:presence", { detail: env.presence }));
+      emitLifecycle(document, "live:presence", env.presence);
     }
   }
 
@@ -780,7 +977,14 @@ const ClientJS = `(function () {
     }));
   }
 
+  function requireSecureWebSocket() {
+    const meta = document.querySelector('meta[name="live-require-wss"]');
+    if (meta && meta.getAttribute("content") === "true") return true;
+    return document.documentElement.getAttribute("data-live-require-wss") === "true";
+  }
+
   function connectTransport() {
+    if (sessionExpired) return;
     const endpoint = resolveEndpoint();
     const forced = document.documentElement.getAttribute("data-live-transport") || "";
     if (forced === "http") {
@@ -796,7 +1000,13 @@ const ClientJS = `(function () {
       return;
     }
 
-    const proto = window.location.protocol === "https:" ? "wss://" : "ws://";
+    const mustWSS = requireSecureWebSocket();
+    if (mustWSS && window.location.protocol !== "https:") {
+      emitLifecycle(document, "live:security_error", { errorCode: "insecure_websocket" });
+      return;
+    }
+
+    const proto = (mustWSS || window.location.protocol === "https:") ? "wss://" : "ws://";
     const wsURL = proto + window.location.host + endpoint + "?csrf=" + encodeURIComponent(getCSRFToken());
     try {
       ws = new WebSocket(wsURL);
@@ -812,8 +1022,11 @@ const ClientJS = `(function () {
       document.querySelectorAll("[data-live-disconnected]").forEach(function (el) {
         el.removeAttribute("data-live-disconnected");
       });
+      emitLifecycle(document, "live:connected", { reconnect: wasReconnect });
+      emitLifecycle(document, "raw:live:connected", { reconnect: wasReconnect });
 
       if (wasReconnect && components.size > 0) {
+        emitLifecycle(document, "live:reconnected", { components: components.size });
         const states = [];
         components.forEach(function (rec) {
           rec.mountedOnSocket = true;
@@ -831,6 +1044,21 @@ const ClientJS = `(function () {
           sendMount(rec);
         });
       }
+
+      // Replay any in-flight unacknowledged actions with bounded retries using their original actionId
+      inflightActions.forEach(function (entry, actId) {
+        if (entry.attempts >= entry.maxRetries) {
+          inflightActions.delete(actId);
+          return;
+        }
+        entry.attempts += 1;
+        const retryJitter = Math.floor(Math.random() * 50);
+        setTimeout(function () {
+          if (ws && ws.readyState === WebSocket.OPEN && inflightActions.has(actId)) {
+            ws.send(JSON.stringify(entry.msg));
+          }
+        }, retryJitter);
+      });
     });
 
     ws.addEventListener("message", function (ev) {
@@ -844,28 +1072,40 @@ const ClientJS = `(function () {
       } catch (_) {}
     });
 
-    ws.addEventListener("close", function () {
+    ws.addEventListener("close", function (ev) {
+      if (ev && ev.code === 4401) {
+        sessionExpired = true;
+        emitLifecycle(document, "live:session_expired", { code: 4401, reason: ev.reason || "session_expired" });
+        return;
+      }
       components.forEach(function (rec) {
         rec.mountedOnSocket = false;
         if (rec.el) rec.el.setAttribute("data-live-disconnected", "true");
       });
+      emitLifecycle(document, "live:disconnected", { code: ev ? ev.code : 0 });
+      emitLifecycle(document, "raw:live:disconnected", { code: ev ? ev.code : 0 });
       scheduleReconnect(endpoint);
     });
 
     ws.addEventListener("error", function () {
-      if (reconnectAttempts >= 1 && transportMode !== "ws") {
+      if (reconnectAttempts >= 3 && transportMode !== "ws") {
         startSSEFallback(endpoint);
       }
     });
   }
 
   function scheduleReconnect(endpoint) {
-    if (reconnectTimer) return;
+    if (reconnectTimer || sessionExpired) return;
+    const maxRetries = Number(document.documentElement.getAttribute("data-live-max-retries") || "20");
+    if (reconnectAttempts >= maxRetries) {
+      emitLifecycle(document, "live:reconnect_exhausted", { attempts: reconnectAttempts });
+      return;
+    }
     reconnectAttempts += 1;
-    if (reconnectAttempts >= 3 && transportMode !== "sse") {
+    if (reconnectAttempts >= 4 && transportMode !== "sse") {
       startSSEFallback(endpoint);
     }
-    const base = Math.min(5000, 250 * Math.pow(2, reconnectAttempts - 1));
+    const base = Math.min(10000, 200 * Math.pow(2, Math.min(reconnectAttempts - 1, 6)));
     const jitter = Math.floor(Math.random() * 200);
     reconnectTimer = setTimeout(function () {
       reconnectTimer = null;
@@ -909,14 +1149,14 @@ const ClientJS = `(function () {
     }
   }
 
-  function dispatchAction(rootEl, actionExpr, extraParams, triggerEl) {
+  function dispatchAction(rootEl, actionExpr, extraParams, triggerEl, explicitActionId) {
     const rec = getComponentRecord(rootEl);
-    if (!rec) return;
+    if (!rec) return null;
 
     const parsed = parseActionExpr(actionExpr);
     const params = Object.assign({}, parsed.params, extraParams || {});
     actionSeq += 1;
-    const actionId = rec.id + "-" + Date.now() + "-" + actionSeq;
+    const actionId = explicitActionId || (rec.id + "-" + Date.now() + "-" + actionSeq);
     const renderId = actionSeq;
     rec.lastRenderId = renderId;
 
@@ -940,7 +1180,10 @@ const ClientJS = `(function () {
       csrf: getCSRFToken()
     };
 
+    emitLifecycle(rootEl, "live:action:start", { id: rec.id, action: parsed.name, actionId: actionId });
+
     if (ws && ws.readyState === WebSocket.OPEN && transportMode === "ws") {
+      inflightActions.set(actionId, { msg: msg, rootEl: rootEl, attempts: 0, maxRetries: 3 });
       ws.send(JSON.stringify(msg));
     } else {
       sendHTTPAction(msg).catch(function () {
@@ -948,6 +1191,7 @@ const ClientJS = `(function () {
         rootEl.removeAttribute("data-live-busy");
       });
     }
+    return actionId;
   }
 
   function parseActionExpr(expr) {
@@ -1044,6 +1288,29 @@ const ClientJS = `(function () {
   document.addEventListener("click", function (ev) {
     let target = ev.target instanceof Element ? ev.target : null;
     while (target && target !== document.body) {
+      // Browser-local reactive directive (r-on:click / live:local)
+      const localClick = target.getAttribute("r-on:click") || target.getAttribute("live:local") || target.getAttribute("data-live-local-click");
+      if (localClick) {
+        const root = findComponentRoot(target);
+        const rec = root ? getComponentRecord(root) : null;
+        if (rec) {
+          ev.preventDefault();
+          const parsed = parseActionExpr(localClick);
+          if (parsed.name === "toggle" && parsed.params.value) {
+            const k = String(parsed.params.value);
+            mutateLocalState(rec, k, !rec.localState[k]);
+          } else if (parsed.name === "set" && Array.isArray(parsed.params.args) && parsed.params.args.length >= 2) {
+            mutateLocalState(rec, String(parsed.params.args[0]), parsed.params.args[1]);
+          } else if (localClick.includes("=")) {
+            const eq = localClick.indexOf("=");
+            const lhs = localClick.slice(0, eq).trim();
+            const rhs = localClick.slice(eq + 1).trim();
+            mutateLocalState(rec, lhs, evalLocalExpr(rec.localState, rhs));
+          }
+          return;
+        }
+      }
+
       const dir = findDirective(target, "click");
       if (dir) {
         const root = findComponentRoot(target);
@@ -1076,6 +1343,9 @@ const ClientJS = `(function () {
     const root = findComponentRoot(form);
     if (!root) return;
     ev.preventDefault();
+    form.querySelectorAll("[data-live-dirty]").forEach(function (inp) {
+      delete inp.dataset.liveDirty;
+    });
     const values = extractFormValues(form);
     values.__focusInvalid = true;
     dispatchAction(root, dir.value, values, form);
@@ -1092,6 +1362,10 @@ const ClientJS = `(function () {
     if (!(el instanceof HTMLElement)) return;
     if (componingMap.get(el)) return;
 
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+      el.dataset.liveDirty = "true";
+    }
+
     // Clear aria-invalid immediately once fixed per Modern Web Guidance
     if (el.hasAttribute("aria-invalid") && (!el.willValidate || el.validity.valid)) {
       el.removeAttribute("aria-invalid");
@@ -1099,6 +1373,12 @@ const ClientJS = `(function () {
 
     const root = findComponentRoot(el);
     if (!root) return;
+
+    const localModel = el.getAttribute("r-model") || el.getAttribute("data-live-local-model");
+    if (localModel) {
+      const rec = getComponentRecord(root);
+      if (rec) mutateLocalState(rec, localModel, readControlValue(el));
+    }
 
     const modelDir = findDirective(el, "model");
     const inputDir = findDirective(el, "input");
@@ -1196,7 +1476,16 @@ const ClientJS = `(function () {
     scan: scanComponents,
     dispatch: dispatchAction,
     announce: announceStatus,
-    toast: pushToast
+    toast: pushToast,
+    reconnect: connectTransport,
+    getLocalState: function (id) {
+      const rec = components.get(id);
+      return rec ? rec.localState : null;
+    },
+    setLocalState: function (id, key, val) {
+      const rec = components.get(id);
+      if (rec) mutateLocalState(rec, key, val);
+    }
   };
 })();
 `

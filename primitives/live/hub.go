@@ -47,6 +47,8 @@ type StateStore interface {
 }
 
 // InstrumentationHooks provides structured lifecycle, performance, and security telemetry callbacks.
+// All fields passed to hooks use safe operational identifiers (connection IDs, component IDs,
+// principal IDs, durations, and queue depths) and never include raw tokens or secret payloads.
 type InstrumentationHooks struct {
 	OnConnect        func(connID string, transport string, p Principal)
 	OnDisconnect     func(connID string, transport string, p Principal, dur time.Duration)
@@ -54,22 +56,34 @@ type InstrumentationHooks struct {
 	OnAction         func(compName, compID, action string, p Principal, dur time.Duration, err error)
 	OnBroadcast      func(scope, target string, recipients int)
 	OnBackpressure   func(connID string, policy BackpressurePolicy)
+	OnQueuePressure  func(ctx context.Context, p Principal, queued, capacity int)
+	OnReconnect      func(ctx context.Context, p Principal, componentCount int)
+	OnResync         func(ctx context.Context, compID, compName string, clientRev, serverRev uint64, reason string)
 	OnSecurityReject func(reason string, err error, r *http.Request)
 	OnError          func(where string, err error)
 }
 
 // EngineStats reports live operational counters in O(1) via atomic reads.
 type EngineStats struct {
-	ActiveConnections  int64  `json:"activeConnections"`
-	ActiveComponents   int64  `json:"activeComponents"`
-	TotalMounts        uint64 `json:"totalMounts"`
-	ActionsProcessed   uint64 `json:"actionsProcessed"`
-	PatchesSent        uint64 `json:"patchesSent"`
-	BroadcastsSent     uint64 `json:"broadcastsSent"`
-	DroppedFrames      uint64 `json:"droppedFrames"`
-	SecurityRejections uint64 `json:"securityRejections"`
-	RateLimitedCount   uint64 `json:"rateLimitedCount"`
-	DuplicateActions   uint64 `json:"duplicateActions"`
+	ActiveConnections    int64  `json:"activeConnections"`
+	ActiveComponents     int64  `json:"activeComponents"`
+	TotalMounts          uint64 `json:"totalMounts"`
+	ActionsProcessed     uint64 `json:"actionsProcessed"`
+	ActionErrorsTotal    uint64 `json:"actionErrorsTotal"`
+	ActionLatencyTotalNs uint64 `json:"actionLatencyTotalNs"`
+	ActionLatencyMaxNs   uint64 `json:"actionLatencyMaxNs"`
+	ActionLatencyAvgNs   uint64 `json:"actionLatencyAvgNs"`
+	PatchesSent          uint64 `json:"patchesSent"`
+	BroadcastsSent       uint64 `json:"broadcastsSent"`
+	ReconnectsTotal      uint64 `json:"reconnectsTotal"`
+	ResyncsTotal         uint64 `json:"resyncsTotal"`
+	ConflictsTotal       uint64 `json:"conflictsTotal"`
+	SessionExpiredTotal  uint64 `json:"sessionExpiredTotal"`
+	QueuePressureEvents  uint64 `json:"queuePressureEvents"`
+	DroppedFrames        uint64 `json:"droppedFrames"`
+	SecurityRejections   uint64 `json:"securityRejections"`
+	RateLimitedCount     uint64 `json:"rateLimitedCount"`
+	DuplicateActions     uint64 `json:"duplicateActions"`
 }
 
 // Config configures a standalone or MVC-integrated RawGo Live Engine.
@@ -82,6 +96,9 @@ type Config struct {
 	Endpoint string
 	// EncryptSnapshots enables AES-256-GCM authenticated encryption of component state snapshots.
 	EncryptSnapshots bool
+	// RequireSecureWS requires secure WebSocket connections (wss:// via TLS or X-Forwarded-Proto: https)
+	// for production deployments, rejecting unencrypted ws:// upgrade handshakes.
+	RequireSecureWS bool
 	// SnapshotMaxAge bounds how long a sealed snapshot remains valid (default 24h).
 	SnapshotMaxAge time.Duration
 	// BindSession binds snapshots to Principal.SessionID to block cross-session replay (default true).
@@ -108,6 +125,10 @@ type Config struct {
 	HeartbeatInterval time.Duration
 	// SessionIdleTTL expires idle server-side component states (default 30m).
 	SessionIdleTTL time.Duration
+	// IdempotencyWindow bounds how long committed action IDs are retained for replay-safe deduplication (default 15m).
+	IdempotencyWindow time.Duration
+	// IdempotencyCapacity bounds the number of committed action outcomes retained in memory per scope (default 256).
+	IdempotencyCapacity int
 	// RateLimitPerSec sets sustained actions/sec allowed per session (default 40).
 	RateLimitPerSec float64
 	// RateLimitBurst sets burst actions allowed per session (default 80).
@@ -122,6 +143,9 @@ type Config struct {
 	Uploads UploadConfig
 	// PrincipalExtractor extracts the caller's session/user/tenant Principal from an HTTP request.
 	PrincipalExtractor func(r *http.Request) Principal
+	// SessionValidator validates whether an active socket's session/principal remains valid and unrevoked.
+	// If it returns a non-nil error, the open socket is notified with session_expired and closed.
+	SessionValidator func(ctx context.Context, p Principal) error
 	// CSRFTokenProvider allows plugging in an external CSRF token issuer (such as MVC's security.CSRFTokenFromContext).
 	CSRFTokenProvider func(w http.ResponseWriter, r *http.Request) string
 	// CSRFVerifier allows plugging in an external CSRF verifier (such as MVC's security.CSRFProtector).
@@ -129,12 +153,21 @@ type Config struct {
 	// RoomAuthorizer authorizes room join requests and presence subscriptions.
 	// If nil, rooms prefixed with "public:" are allowed and all other rooms require explicit authorization.
 	RoomAuthorizer func(ctx context.Context, p Principal, room string) error
+	// ViewRenderer renders named shared templates (such as rawgo-view Blade templates) for ComponentBase.RenderView.
+	ViewRenderer func(ctx context.Context, name string, data any) (HTML, error)
 	// FallbackPageRenderer wraps non-JavaScript HTML <form> POST responses in the host application's layout.
 	FallbackPageRenderer func(w http.ResponseWriter, r *http.Request, componentHTML HTML, status int) error
 	// PubSub provides optional horizontal multi-node broadcast synchronization.
 	PubSub PubSubAdapter
 	// StateStore provides optional external component state storage.
 	StateStore StateStore
+	// ActionStore provides optional durable persistence of committed ActionOutcome records across server restarts.
+	ActionStore ActionRecordStore
+	// AfterActionCommit is an optional hook invoked after an action's state mutation and deduplication
+	// record have been committed, immediately before sending the patch/ack frames to the client socket.
+	// Returning false drops the connection before the client receives its acknowledgment (used to
+	// deterministically verify post-commit pre-ack disconnect & idempotent retry).
+	AfterActionCommit func(ctx context.Context, env Envelope, outcome ActionOutcome) bool
 	// Hooks receives structured lifecycle, security, and diagnostic events.
 	Hooks InstrumentationHooks
 	// Now overrides the clock for deterministic expiration testing.
@@ -197,13 +230,14 @@ func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 // Engine is the standalone RawGo Live component hub, multi-transport HTTP handler,
 // state sealer, room broadcaster, and presence coordinator.
 type Engine struct {
-	cfg       Config
-	endpoint  string
-	codec     *SnapshotCodec
-	limiter   *RateLimiter
-	uploads   *UploadRegistry
-	presence  *PresenceTracker
-	sseReplay *sseReplayRing
+	cfg         Config
+	endpoint    string
+	codec       *SnapshotCodec
+	limiter     *RateLimiter
+	uploads     *UploadRegistry
+	presence    *PresenceTracker
+	sseReplay   *sseReplayRing
+	revocations *RevocationRegistry
 
 	regMu     sync.RWMutex
 	factories map[string]Factory
@@ -211,8 +245,8 @@ type Engine struct {
 	sessMu   sync.RWMutex
 	sessions map[string]*clientSession // connID -> *clientSession
 
-	dedupMu     sync.Mutex
-	httpDedup   map[string]*IdempotencyRing // sessionID -> ring for stateless HTTP fallback
+	dedupMu   sync.Mutex
+	httpDedup map[string]*IdempotencyRing // scopeKey -> ring for replay-safe action deduplication
 
 	pubsubClose func() error
 	hooksPtr    atomic.Pointer[InstrumentationHooks]
@@ -220,17 +254,25 @@ type Engine struct {
 	closed      atomic.Bool
 	closeCh     chan struct{}
 
-	activeConns       atomic.Int64
-	activeComps       atomic.Int64
-	totalMounts       atomic.Uint64
-	actionsProcessed  atomic.Uint64
-	patchesSent       atomic.Uint64
-	broadcastsSent    atomic.Uint64
-	droppedFrames     atomic.Uint64
-	securityRejects   atomic.Uint64
-	rateLimitedCount  atomic.Uint64
-	duplicateActions  atomic.Uint64
-	seqCounter        atomic.Uint64
+	activeConns          atomic.Int64
+	activeComps          atomic.Int64
+	totalMounts          atomic.Uint64
+	actionsProcessed     atomic.Uint64
+	actionErrorsTotal    atomic.Uint64
+	actionLatencyTotalNs atomic.Uint64
+	actionLatencyMaxNs   atomic.Uint64
+	patchesSent          atomic.Uint64
+	broadcastsSent       atomic.Uint64
+	reconnectsTotal      atomic.Uint64
+	resyncsTotal         atomic.Uint64
+	conflictsTotal       atomic.Uint64
+	sessionExpiredTotal  atomic.Uint64
+	queuePressureEvents  atomic.Uint64
+	droppedFrames        atomic.Uint64
+	securityRejects      atomic.Uint64
+	rateLimitedCount     atomic.Uint64
+	duplicateActions     atomic.Uint64
+	seqCounter           atomic.Uint64
 }
 
 // NewEngine constructs a ready-to-use RawGo Live Engine with explicit configuration and zero global state.
@@ -268,6 +310,12 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if cfg.SessionIdleTTL <= 0 {
 		cfg.SessionIdleTTL = 30 * time.Minute
 	}
+	if cfg.IdempotencyWindow <= 0 {
+		cfg.IdempotencyWindow = 15 * time.Minute
+	}
+	if cfg.IdempotencyCapacity <= 0 {
+		cfg.IdempotencyCapacity = 256
+	}
 	if cfg.RateLimitPerSec <= 0 {
 		cfg.RateLimitPerSec = 40
 	}
@@ -301,17 +349,18 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 
 	eng := &Engine{
-		cfg:       cfg,
-		endpoint:  endpoint,
-		codec:     codec,
-		limiter:   NewRateLimiter(cfg.RateLimitPerSec, cfg.RateLimitBurst),
-		uploads:   NewUploadRegistry(cfg.Uploads),
-		presence:  NewPresenceTracker(),
-		sseReplay: newSSEReplayRing(256),
-		factories: make(map[string]Factory),
-		sessions:  make(map[string]*clientSession),
-		httpDedup: make(map[string]*IdempotencyRing),
-		closeCh:   make(chan struct{}),
+		cfg:         cfg,
+		endpoint:    endpoint,
+		codec:       codec,
+		limiter:     NewRateLimiter(cfg.RateLimitPerSec, cfg.RateLimitBurst),
+		uploads:     NewUploadRegistry(cfg.Uploads),
+		presence:    NewPresenceTracker(),
+		sseReplay:   newSSEReplayRing(256),
+		revocations: newRevocationRegistry(),
+		factories:   make(map[string]Factory),
+		sessions:    make(map[string]*clientSession),
+		httpDedup:   make(map[string]*IdempotencyRing),
+		closeCh:     make(chan struct{}),
 	}
 	initialHooks := cfg.Hooks
 	eng.hooksPtr.Store(&initialHooks)
@@ -381,17 +430,46 @@ func (e *Engine) Uploads() *UploadRegistry { return e.uploads }
 
 // Stats returns an atomic point-in-time snapshot of operational counters.
 func (e *Engine) Stats() EngineStats {
+	actions := e.actionsProcessed.Load()
+	totalLat := e.actionLatencyTotalNs.Load()
+	var avgLat uint64
+	if actions > 0 {
+		avgLat = totalLat / actions
+	}
 	return EngineStats{
-		ActiveConnections:  e.activeConns.Load(),
-		ActiveComponents:   e.activeComps.Load(),
-		TotalMounts:        e.totalMounts.Load(),
-		ActionsProcessed:   e.actionsProcessed.Load(),
-		PatchesSent:        e.patchesSent.Load(),
-		BroadcastsSent:     e.broadcastsSent.Load(),
-		DroppedFrames:      e.droppedFrames.Load(),
-		SecurityRejections: e.securityRejects.Load(),
-		RateLimitedCount:   e.rateLimitedCount.Load(),
-		DuplicateActions:   e.duplicateActions.Load(),
+		ActiveConnections:    e.activeConns.Load(),
+		ActiveComponents:     e.activeComps.Load(),
+		TotalMounts:          e.totalMounts.Load(),
+		ActionsProcessed:     actions,
+		ActionErrorsTotal:    e.actionErrorsTotal.Load(),
+		ActionLatencyTotalNs: totalLat,
+		ActionLatencyMaxNs:   e.actionLatencyMaxNs.Load(),
+		ActionLatencyAvgNs:   avgLat,
+		PatchesSent:          e.patchesSent.Load(),
+		BroadcastsSent:       e.broadcastsSent.Load(),
+		ReconnectsTotal:      e.reconnectsTotal.Load(),
+		ResyncsTotal:         e.resyncsTotal.Load(),
+		ConflictsTotal:       e.conflictsTotal.Load(),
+		SessionExpiredTotal:  e.sessionExpiredTotal.Load(),
+		QueuePressureEvents:  e.queuePressureEvents.Load(),
+		DroppedFrames:        e.droppedFrames.Load(),
+		SecurityRejections:   e.securityRejects.Load(),
+		RateLimitedCount:     e.rateLimitedCount.Load(),
+		DuplicateActions:     e.duplicateActions.Load(),
+	}
+}
+
+func (e *Engine) recordActionLatency(dur time.Duration) {
+	if dur < 0 {
+		dur = 0
+	}
+	ns := uint64(dur.Nanoseconds())
+	e.actionLatencyTotalNs.Add(ns)
+	for {
+		cur := e.actionLatencyMaxNs.Load()
+		if ns <= cur || e.actionLatencyMaxNs.CompareAndSwap(cur, ns) {
+			break
+		}
 	}
 }
 
@@ -582,14 +660,20 @@ func (e *Engine) verifyRequestCSRF(r *http.Request, p Principal, explicitToken s
 // RawGo Live on any standard server-rendered HTML page.
 func (e *Engine) BootHeadHTML(w http.ResponseWriter, r *http.Request) HTML {
 	csrf := e.CSRFToken(w, r)
+	reqWSS := ""
+	if e.cfg.RequireSecureWS {
+		reqWSS = `<meta name="live-require-wss" content="true">` + "\n"
+	}
 	return HTML(fmt.Sprintf(
 		`<link rel="stylesheet" href="%s/client.css">`+"\n"+
 			`<meta name="live-endpoint" content="%s">`+"\n"+
 			`<meta name="live-csrf" content="%s">`+"\n"+
+			"%s"+
 			`<script defer src="%s/client.js"></script>`,
 		Escape(e.endpoint),
 		Escape(e.endpoint),
 		Escape(csrf),
+		reqWSS,
 		Escape(e.endpoint),
 	))
 }
@@ -816,7 +900,7 @@ func (e *Engine) renderNestedChild(ctx context.Context, sess *clientSession, p P
 }
 
 // ServeHTTP dispatches WebSocket upgrades, SSE streams, HTTP action/form fallbacks,
-// bounded file uploads, and embedded client JS/CSS assets.
+// bounded file uploads, operational stats, and embedded client JS/CSS assets.
 func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if e.closed.Load() {
 		http.Error(w, "live engine shutting down", http.StatusServiceUnavailable)
@@ -832,6 +916,11 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/client.css":
 		serveStaticAsset(w, r, "text/css; charset=utf-8", clientCSSETag, ClientCSS)
+		return
+	case "/stats":
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_ = json.NewEncoder(w).Encode(e.Stats())
 		return
 	case "/sse":
 		e.handleSSE(w, r)
@@ -852,11 +941,183 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"engine":   "rawgo-live",
 			"protocol": ProtocolVersion,
 			"status":   "ok",
+			"stats":    e.Stats(),
 		})
 		return
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// RevokeSession marks sessionID as revoked and immediately notifies and closes all
+// active WebSocket / SSE connections bound to that sessionID.
+func (e *Engine) RevokeSession(sessionID string) int {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return 0
+	}
+	e.revocations.RevokeSession(sessionID, e.now())
+	e.sessMu.RLock()
+	var targets []*clientSession
+	for _, s := range e.sessions {
+		if s.principal.SessionID == sessionID {
+			targets = append(targets, s)
+		}
+	}
+	e.sessMu.RUnlock()
+
+	code, msg := SanitizeError(ErrSessionExpired)
+	for _, s := range targets {
+		e.sessionExpiredTotal.Add(1)
+		if s.ws != nil {
+			_ = s.ws.WriteJSON(Envelope{
+				Version:   ProtocolVersion,
+				Type:      "event",
+				Event:     "session_expired",
+				Status:    "error",
+				ErrorCode: code,
+				Error:     msg,
+			})
+		}
+		s.closeSessionWithCode(4401, "session_expired")
+	}
+	return len(targets)
+}
+
+// RevokeUser marks userID as revoked and immediately notifies and closes all
+// active WebSocket / SSE connections bound to that userID.
+func (e *Engine) RevokeUser(userID string) int {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return 0
+	}
+	e.revocations.RevokeUser(userID, e.now())
+	e.sessMu.RLock()
+	var targets []*clientSession
+	for _, s := range e.sessions {
+		if s.principal.UserID == userID {
+			targets = append(targets, s)
+		}
+	}
+	e.sessMu.RUnlock()
+
+	code, msg := SanitizeError(ErrSessionExpired)
+	for _, s := range targets {
+		e.sessionExpiredTotal.Add(1)
+		if s.ws != nil {
+			_ = s.ws.WriteJSON(Envelope{
+				Version:   ProtocolVersion,
+				Type:      "event",
+				Event:     "session_expired",
+				Status:    "error",
+				ErrorCode: code,
+				Error:     msg,
+			})
+		}
+		s.closeSessionWithCode(4401, "session_expired")
+	}
+	return len(targets)
+}
+
+// ClearRevocation removes a prior revocation entry for sessionID and/or userID.
+func (e *Engine) ClearRevocation(sessionID, userID string) {
+	e.revocations.Clear(strings.TrimSpace(sessionID), strings.TrimSpace(userID))
+}
+
+func (e *Engine) validatePrincipalSession(ctx context.Context, p Principal) error {
+	if e.revocations.IsRevoked(p) {
+		return ErrSessionExpired
+	}
+	if e.cfg.SessionValidator != nil {
+		if err := e.cfg.SessionValidator(ctx, p); err != nil {
+			return fmt.Errorf("%w: %v", ErrSessionExpired, err)
+		}
+	}
+	return nil
+}
+
+func (e *Engine) isSecureRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
+	if comma := strings.IndexByte(proto, ','); comma >= 0 {
+		proto = strings.TrimSpace(proto[:comma])
+	}
+	return strings.EqualFold(proto, "https") || strings.EqualFold(proto, "wss")
+}
+
+// DedupScopeKey returns the principal- and component-scoped key used for replay-safe action deduplication.
+func (e *Engine) DedupScopeKey(p Principal, compID string) string {
+	switch {
+	case p.UserID != "":
+		return "tid:" + p.TenantID + "|uid:" + p.UserID + "|cid:" + compID
+	case p.SessionID != "":
+		return "sid:" + p.SessionID + "|cid:" + compID
+	default:
+		return "cid:" + compID
+	}
+}
+
+// LookupActionOutcome checks the Engine's in-memory deduplication ring and optional durable
+// ActionStore for a previously committed ActionOutcome within the retention window.
+func (e *Engine) LookupActionOutcome(ctx context.Context, scopeKey, actionID string) (ActionOutcome, bool) {
+	if actionID == "" {
+		return ActionOutcome{}, false
+	}
+	ring := e.sessionDedupRing(scopeKey)
+	if cached, ok := ring.LookupWithTTL(actionID, e.now(), e.cfg.IdempotencyWindow); ok {
+		return ActionOutcome{
+			ActionID:  actionID,
+			ScopeKey:  scopeKey,
+			Revision:  cached.revision,
+			Sequence:  cached.sequence,
+			Snapshot:  cached.snapshot,
+			HTML:      cached.html,
+			CreatedAt: cached.storedAt,
+		}, true
+	}
+	if e.cfg.ActionStore != nil {
+		if out, ok, err := e.cfg.ActionStore.LookupActionOutcome(ctx, scopeKey, actionID); err == nil && ok && out != nil {
+			if e.cfg.IdempotencyWindow <= 0 || out.CreatedAt.IsZero() || e.now().Sub(out.CreatedAt) <= e.cfg.IdempotencyWindow {
+				ring.Store(actionID, cachedActionAck{
+					revision: out.Revision,
+					sequence: out.Sequence,
+					snapshot: out.Snapshot,
+					html:     out.HTML,
+					storedAt: out.CreatedAt,
+				})
+				return *out, true
+			}
+		}
+	}
+	return ActionOutcome{}, false
+}
+
+// RecordActionOutcome stores a committed ActionOutcome in both the Engine's in-memory ring
+// and the optional durable ActionStore.
+func (e *Engine) RecordActionOutcome(ctx context.Context, scopeKey string, outcome ActionOutcome) error {
+	if outcome.ActionID == "" {
+		return nil
+	}
+	if outcome.CreatedAt.IsZero() {
+		outcome.CreatedAt = e.now()
+	}
+	outcome.ScopeKey = scopeKey
+	e.sessionDedupRing(scopeKey).Store(outcome.ActionID, cachedActionAck{
+		revision: outcome.Revision,
+		sequence: outcome.Sequence,
+		snapshot: outcome.Snapshot,
+		html:     outcome.HTML,
+		storedAt: outcome.CreatedAt,
+	})
+	if e.cfg.ActionStore != nil {
+		return e.cfg.ActionStore.SaveActionOutcome(ctx, scopeKey, outcome, e.cfg.IdempotencyWindow)
+	}
+	return nil
 }
 
 // --- Persistent Session (WebSocket & SSE) ---
@@ -869,6 +1130,7 @@ type mountedInstance struct {
 	props       Params
 	revision    uint64
 	lastSnap    string
+	lastHTML    string
 	activeTasks atomic.Int32
 }
 
@@ -908,7 +1170,7 @@ func (e *Engine) newClientSession(transport string, p Principal, ws *WSConn) (*c
 		principal:  p,
 		ws:         ws,
 		sendCh:     make(chan Envelope, e.cfg.SendQueueSize),
-		dedup:      NewIdempotencyRing(128),
+		dedup:      NewIdempotencyRing(e.cfg.IdempotencyCapacity),
 		connected:  e.now(),
 		components: make(map[string]*mountedInstance),
 		rooms:      make(map[string]bool),
@@ -936,11 +1198,21 @@ func (s *clientSession) enqueue(env Envelope) bool {
 	default:
 	}
 
+	capCh := cap(s.sendCh)
+	lenCh := len(s.sendCh)
+	if capCh > 0 && lenCh*4 >= capCh*3 {
+		s.engine.queuePressureEvents.Add(1)
+		if s.engine.hooks().OnQueuePressure != nil {
+			s.engine.hooks().OnQueuePressure(s.ctx, s.principal, lenCh, capCh)
+		}
+	}
+
 	select {
 	case s.sendCh <- env:
 		return true
 	default:
 		s.engine.droppedFrames.Add(1)
+		s.engine.queuePressureEvents.Add(1)
 		if s.engine.hooks().OnBackpressure != nil {
 			s.engine.hooks().OnBackpressure(s.id, s.engine.cfg.Backpressure)
 		}
@@ -952,6 +1224,10 @@ func (s *clientSession) enqueue(env Envelope) bool {
 }
 
 func (s *clientSession) closeSession(reason string) {
+	s.closeSessionWithCode(1000, reason)
+}
+
+func (s *clientSession) closeSessionWithCode(code uint16, reason string) {
 	s.closeOnce.Do(func() {
 		close(s.closedCh)
 		s.cancel()
@@ -992,7 +1268,7 @@ func (s *clientSession) closeSession(reason string) {
 		cancel()
 
 		if s.ws != nil {
-			_ = s.ws.WriteClose(1000, reason)
+			_ = s.ws.WriteClose(code, reason)
 		}
 		if s.engine.hooks().OnDisconnect != nil {
 			s.engine.hooks().OnDisconnect(s.id, s.transport, s.principal, s.engine.now().Sub(s.connected))
@@ -1067,6 +1343,11 @@ func (s *clientSession) refreshInstance(ctx context.Context, inst *mountedInstan
 	if acc, ok := inst.comp.(baseAccessor); ok {
 		acc.liveBase().bindRuntime(s.engine, s, inst.comp, inst.id, inst.revision+1, s.principal, inst.props, nil)
 	}
+	if h, ok := inst.comp.(Hydrater); ok {
+		if err := h.Hydrate(ctx); err != nil {
+			return Envelope{}, err
+		}
+	}
 	rendered, err := inst.comp.Render(ctx)
 	if err != nil {
 		return Envelope{}, err
@@ -1083,19 +1364,24 @@ func (s *clientSession) refreshInstance(ctx context.Context, inst *mountedInstan
 		children = acc.liveBase().copyChildren()
 		effects = acc.liveBase().drainEffects()
 	}
-	snap, err := s.engine.codec.Seal(SnapshotPayload{
+	snapPayload := SnapshotPayload{
 		ID:       inst.id,
 		Name:     inst.name,
 		Revision: inst.revision,
 		State:    extractStateMap(inst.comp),
 		Props:    inst.props,
 		Children: children,
-	}, s.principal)
+	}
+	snap, err := s.engine.codec.Seal(snapPayload, s.principal)
 	if err != nil {
 		return Envelope{}, err
 	}
 	inst.lastSnap = snap
+	if s.engine.cfg.StateStore != nil {
+		_ = s.engine.cfg.StateStore.Save(ctx, inst.id, snapPayload, s.engine.cfg.SessionIdleTTL)
+	}
 	wrapped := s.engine.wrapComponentContainer(inst.name, inst.id, snap, inst.revision, rendered)
+	inst.lastHTML = string(wrapped)
 	seq := s.engine.seqCounter.Add(1)
 	s.engine.patchesSent.Add(1)
 	env := Envelope{
@@ -1117,12 +1403,37 @@ func (s *clientSession) refreshInstance(ctx context.Context, inst *mountedInstan
 // --- WebSocket Transport ---
 
 func (e *Engine) handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	if e.cfg.RequireSecureWS && !e.isSecureRequest(r) {
+		e.recordSecurityReject("ws_insecure_transport", ErrInsecureWebSocket, r)
+		w.Header().Set("Upgrade", "websocket")
+		writeJSONEnvelope(w, http.StatusUpgradeRequired, Envelope{
+			Version:   ProtocolVersion,
+			Type:      "ack",
+			Status:    "error",
+			ErrorCode: "insecure_websocket",
+			Error:     "Secure WebSocket (wss://) connection is required in production.",
+		})
+		return
+	}
 	if !ValidateOrigin(r, e.cfg.AllowedOrigins) {
 		e.recordSecurityReject("ws_origin", ErrOriginRejected, r)
 		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return
 	}
 	p := e.ResolvePrincipal(nil, r)
+	if err := e.validatePrincipalSession(r.Context(), p); err != nil {
+		e.sessionExpiredTotal.Add(1)
+		e.recordSecurityReject("ws_session_expired", err, r)
+		code, msg := SanitizeError(ErrSessionExpired)
+		writeJSONEnvelope(w, http.StatusUnauthorized, Envelope{
+			Version:   ProtocolVersion,
+			Type:      "ack",
+			Status:    "error",
+			ErrorCode: code,
+			Error:     msg,
+		})
+		return
+	}
 	if e.requireCSRF() && r.URL.Query().Get("csrf") != "" {
 		if !e.verifyRequestCSRF(r, p, r.URL.Query().Get("csrf")) {
 			e.recordSecurityReject("ws_csrf", ErrCSRFRejected, r)
@@ -1165,6 +1476,20 @@ func (e *Engine) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			case <-ticker.C:
+				if err := e.validatePrincipalSession(sess.ctx, sess.principal); err != nil {
+					e.sessionExpiredTotal.Add(1)
+					code, msg := SanitizeError(ErrSessionExpired)
+					_ = wsConn.WriteJSON(Envelope{
+						Version:   ProtocolVersion,
+						Type:      "event",
+						Event:     "session_expired",
+						Status:    "error",
+						ErrorCode: code,
+						Error:     msg,
+					})
+					sess.closeSessionWithCode(4401, "session_expired")
+					return
+				}
 				if err := wsConn.WritePing([]byte("hb")); err != nil {
 					sess.closeSession("heartbeat_timeout")
 					return
@@ -1193,6 +1518,25 @@ func (e *Engine) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) dispatchSocketEnvelope(sess *clientSession, r *http.Request, env Envelope) {
+	if err := e.validatePrincipalSession(sess.ctx, sess.principal); err != nil {
+		e.sessionExpiredTotal.Add(1)
+		e.recordSecurityReject("ws_session_expired", err, r)
+		code, msg := SanitizeError(ErrSessionExpired)
+		if sess.ws != nil {
+			_ = sess.ws.WriteJSON(Envelope{
+				Version:   ProtocolVersion,
+				Type:      "ack",
+				ID:        env.ID,
+				ActionID:  env.ActionID,
+				Status:    "error",
+				ErrorCode: code,
+				Error:     msg,
+			})
+		}
+		sess.closeSessionWithCode(4401, "session_expired")
+		return
+	}
+
 	switch env.Type {
 	case "ping":
 		sess.enqueue(Envelope{Type: "pong", Sequence: e.seqCounter.Add(1)})
@@ -1212,23 +1556,58 @@ func (e *Engine) dispatchSocketEnvelope(sess *clientSession, r *http.Request, en
 			})
 			return
 		}
+		sess.mu.RLock()
+		inst := sess.components[env.ID]
+		var rev uint64
+		var snap string
+		if inst != nil {
+			inst.mu.Lock()
+			rev = inst.revision
+			snap = inst.lastSnap
+			inst.mu.Unlock()
+		}
+		sess.mu.RUnlock()
 		sess.enqueue(Envelope{
 			Type:     "ack",
 			ID:       env.ID,
+			Revision: rev,
+			Snapshot: snap,
 			Status:   "mounted",
 			Sequence: e.seqCounter.Add(1),
 		})
 
 	case "recovery_sync":
+		e.reconnectsTotal.Add(1)
+		if e.hooks().OnReconnect != nil {
+			e.hooks().OnReconnect(sess.ctx, sess.principal, len(env.Components))
+		}
 		for _, item := range env.Components {
-			if err := e.mountInSession(sess, item.ID, item.Component, item.Snapshot); err == nil {
-				sess.mu.RLock()
-				inst := sess.components[item.ID]
-				sess.mu.RUnlock()
-				if inst != nil {
-					if patch, pErr := sess.refreshInstance(sess.ctx, inst); pErr == nil {
-						sess.enqueue(patch)
+			mountErr := e.mountInSession(sess, item.ID, item.Component, item.Snapshot)
+			if mountErr != nil && (errors.Is(mountErr, ErrExpiredSnapshot) || item.Snapshot == "") {
+				// Client cannot resume from its expired/missing snapshot; reauthorize and mount a fresh current snapshot.
+				mountErr = e.mountFreshInSession(sess, item.ID, item.Component)
+			}
+			if mountErr != nil {
+				code, msg := SanitizeError(mountErr)
+				sess.enqueue(Envelope{
+					Type:      "ack",
+					ID:        item.ID,
+					Status:    "error",
+					ErrorCode: code,
+					Error:     msg,
+				})
+				continue
+			}
+			sess.mu.RLock()
+			inst := sess.components[item.ID]
+			sess.mu.RUnlock()
+			if inst != nil {
+				if patch, pErr := sess.refreshInstance(sess.ctx, inst); pErr == nil {
+					e.resyncsTotal.Add(1)
+					if e.hooks().OnResync != nil {
+						e.hooks().OnResync(sess.ctx, item.ID, item.Component, item.Revision, patch.Revision, "recovery_sync")
 					}
+					sess.enqueue(patch)
 				}
 			}
 		}
@@ -1304,6 +1683,84 @@ func (e *Engine) dispatchSocketEnvelope(sess *clientSession, r *http.Request, en
 	}
 }
 
+func (e *Engine) mountFreshInSession(sess *clientSession, id, compName string) error {
+	if id == "" || compName == "" {
+		return ErrInvalidSnapshot
+	}
+	factory, ok := e.lookupFactory(compName)
+	if !ok {
+		return fmt.Errorf("unregistered component %q", compName)
+	}
+	comp := factory()
+	var rev uint64 = 1
+	var props Params
+	var children map[string]string
+	loadedFromStore := false
+	if e.cfg.StateStore != nil {
+		if loaded, ok, err := e.cfg.StateStore.Load(sess.ctx, id); err == nil && ok && loaded.Name == compName {
+			_ = restoreStateMap(comp, loaded.State)
+			rev = loaded.Revision
+			props = loaded.Props
+			children = loaded.Children
+			loadedFromStore = true
+		}
+	}
+	if acc, ok := comp.(baseAccessor); ok {
+		acc.liveBase().bindRuntime(e, sess, comp, id, rev, sess.principal, props, children)
+	}
+	if !loadedFromStore {
+		if m, ok := comp.(Mounter); ok {
+			if err := m.Mount(sess.ctx, Params{}); err != nil {
+				return err
+			}
+		}
+	}
+	if h, ok := comp.(Hydrater); ok {
+		if err := h.Hydrate(sess.ctx); err != nil {
+			return err
+		}
+	}
+	if rs, ok := comp.(RoomSubscriber); ok {
+		for _, room := range rs.Rooms() {
+			if e.authorizeRoom(sess.ctx, sess.principal, room) == nil {
+				sess.mu.Lock()
+				sess.rooms[room] = true
+				sess.mu.Unlock()
+			}
+		}
+	}
+	snap, err := e.codec.Seal(SnapshotPayload{
+		ID:       id,
+		Name:     compName,
+		Revision: rev,
+		State:    extractStateMap(comp),
+		Props:    props,
+		Children: children,
+	}, sess.principal)
+	if err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	_, already := sess.components[id]
+	if !already && len(sess.components) >= e.cfg.MaxComponentsPerConnection {
+		sess.mu.Unlock()
+		return NewPublicError("Maximum components per connection exceeded.")
+	}
+	sess.components[id] = &mountedInstance{
+		id:       id,
+		name:     compName,
+		comp:     comp,
+		props:    props,
+		revision: rev,
+		lastSnap: snap,
+	}
+	sess.mu.Unlock()
+	if !already {
+		e.activeComps.Add(1)
+	}
+	return nil
+}
+
 func (e *Engine) mountInSession(sess *clientSession, id, compName, snapshot string) error {
 	if id == "" || compName == "" {
 		return ErrInvalidSnapshot
@@ -1322,6 +1779,14 @@ func (e *Engine) mountInSession(sess *clientSession, id, compName, snapshot stri
 		}
 		if restored.ID != id || restored.Name != compName {
 			return ErrInvalidSnapshot
+		}
+		if e.cfg.StateStore != nil {
+			if loaded, ok, err := e.cfg.StateStore.Load(sess.ctx, id); err == nil && ok && loaded.Name == compName && loaded.Revision > restored.Revision {
+				restored = loaded
+				if sealed, sErr := e.codec.Seal(restored, sess.principal); sErr == nil {
+					snapshot = sealed
+				}
+			}
 		}
 	} else if e.cfg.StateStore != nil {
 		if loaded, ok, err := e.cfg.StateStore.Load(sess.ctx, id); err == nil && ok {
@@ -1381,17 +1846,62 @@ func (e *Engine) mountInSession(sess *clientSession, id, compName, snapshot stri
 
 func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envelope {
 	start := time.Now()
-	dedupKey := env.ID + ":" + env.ActionID
+	scopeKey := e.DedupScopeKey(sess.principal, env.ID)
 	if env.ActionID != "" {
-		if cached, dup := sess.dedup.Lookup(dedupKey); dup {
+		if cached, dup := e.LookupActionOutcome(sess.ctx, scopeKey, env.ActionID); dup {
 			e.duplicateActions.Add(1)
+			// Ensure the session's mounted instance is converged to at least cached.Revision
+			sess.mu.RLock()
+			inst := sess.components[env.ID]
+			sess.mu.RUnlock()
+			compName := env.Component
+			if compName == "" && inst != nil {
+				compName = inst.name
+			}
+			if compName != "" && (inst == nil || (cached.Snapshot != "" && inst.revision < cached.Revision)) {
+				switch {
+				case cached.Snapshot != "":
+					_ = e.mountInSession(sess, env.ID, compName, cached.Snapshot)
+				case env.Snapshot != "":
+					_ = e.mountInSession(sess, env.ID, compName, env.Snapshot)
+				default:
+					_ = e.mountFreshInSession(sess, env.ID, compName)
+				}
+				sess.mu.RLock()
+				inst = sess.components[env.ID]
+				sess.mu.RUnlock()
+			}
+			rev := cached.Revision
+			snap := cached.Snapshot
+			htmlStr := cached.HTML
+			if inst != nil {
+				inst.mu.Lock()
+				if inst.revision >= rev && inst.lastSnap != "" {
+					rev = inst.revision
+					snap = inst.lastSnap
+					if inst.lastHTML != "" {
+						htmlStr = inst.lastHTML
+					}
+				}
+				needRefresh := htmlStr == "" || snap == "" || inst.revision < cached.Revision
+				inst.mu.Unlock()
+				if needRefresh {
+					if patch, err := sess.refreshInstance(sess.ctx, inst); err == nil {
+						rev = patch.Revision
+						snap = patch.Snapshot
+						htmlStr = patch.HTML
+					}
+				}
+			}
 			return []Envelope{{
 				Type:     "ack",
 				ID:       env.ID,
 				ActionID: env.ActionID,
-				Revision: cached.revision,
-				Sequence: cached.sequence,
-				Snapshot: cached.snapshot,
+				RenderID: env.RenderID,
+				Revision: rev,
+				Sequence: cached.Sequence,
+				Snapshot: snap,
+				HTML:     htmlStr,
 				Status:   "duplicate_ignored",
 			}}
 		}
@@ -1423,6 +1933,7 @@ func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envel
 	inst.mu.Lock()
 	var relays []ComponentRelay
 	var pendingTasks []asyncTaskSpec
+	var committedOutcome *ActionOutcome
 	outEnvs, actionErr := func() ([]Envelope, error) {
 		defer inst.mu.Unlock()
 
@@ -1445,6 +1956,17 @@ func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envel
 		cleanParams, focusInvalid := cleanActionParams(env.Params)
 
 		actionCtx := context.WithValue(sess.ctx, activeInstanceContextKey{}, inst)
+		if env.ActionID != "" {
+			actionCtx = ContextWithActionCommitInfo(actionCtx, ActionCommitInfo{
+				ActionID:    env.ActionID,
+				ScopeKey:    scopeKey,
+				ComponentID: inst.id,
+				Component:   inst.name,
+				Action:      env.Action,
+				Revision:    inst.revision + 1,
+				Principal:   sess.principal,
+			})
+		}
 		if authz, ok := inst.comp.(ActionAuthorizer); ok {
 			if err := authz.AuthorizeAction(actionCtx, env.Action, cleanParams); err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrUnauthorizedAction, err)
@@ -1455,7 +1977,7 @@ func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envel
 		var valErr *ValidationError
 		isValErr := errors.As(callErr, &valErr)
 		if callErr != nil && !isValErr {
-			if e.hooks().OnError != nil && !errors.Is(callErr, ErrUnauthorizedAction) {
+			if e.hooks().OnError != nil && !errors.Is(callErr, ErrUnauthorizedAction) && !errors.Is(callErr, ErrRevisionConflict) {
 				e.hooks().OnError("component_action:"+inst.name+"."+env.Action, callErr)
 			}
 			return nil, callErr
@@ -1512,17 +2034,29 @@ func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envel
 				_ = e.cfg.StateStore.Save(sess.ctx, inst.id, snapPayload, e.cfg.SessionIdleTTL)
 			}
 			wrapped = e.wrapComponentContainer(inst.name, inst.id, snap, inst.revision, rendered)
+			inst.lastHTML = string(wrapped)
 		}
 
 		seq := e.seqCounter.Add(1)
 		e.actionsProcessed.Add(1)
-		if env.ActionID != "" {
-			sess.dedup.Store(dedupKey, cachedActionAck{
-				revision: inst.revision,
-				sequence: seq,
-				snapshot: inst.lastSnap,
-				storedAt: e.now(),
-			})
+		if env.ActionID != "" && len(errMap) == 0 {
+			outcome := ActionOutcome{
+				ActionID:    env.ActionID,
+				ScopeKey:    scopeKey,
+				SessionID:   sess.principal.SessionID,
+				UserID:      sess.principal.UserID,
+				TenantID:    sess.principal.TenantID,
+				ComponentID: inst.id,
+				Component:   inst.name,
+				Action:      env.Action,
+				Revision:    inst.revision,
+				Sequence:    seq,
+				Snapshot:    inst.lastSnap,
+				HTML:        string(wrapped),
+				CreatedAt:   e.now(),
+			}
+			_ = e.RecordActionOutcome(sess.ctx, scopeKey, outcome)
+			committedOutcome = &outcome
 		}
 
 		var results []Envelope
@@ -1579,12 +2113,38 @@ func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envel
 		return results, nil
 	}()
 
+	dur := time.Since(start)
+	e.recordActionLatency(dur)
 	if e.hooks().OnAction != nil {
-		e.hooks().OnAction(inst.name, inst.id, env.Action, sess.principal, time.Since(start), actionErr)
+		e.hooks().OnAction(inst.name, inst.id, env.Action, sess.principal, dur, actionErr)
 	}
 
 	if actionErr != nil {
+		e.actionErrorsTotal.Add(1)
 		code, msg := SanitizeError(actionErr)
+		if errors.Is(actionErr, ErrRevisionConflict) {
+			e.conflictsTotal.Add(1)
+			e.resyncsTotal.Add(1)
+			if patch, pErr := sess.refreshInstance(sess.ctx, inst); pErr == nil {
+				if e.hooks().OnResync != nil {
+					e.hooks().OnResync(sess.ctx, inst.id, inst.name, env.Revision, patch.Revision, "revision_conflict")
+				}
+				return []Envelope{
+					patch,
+					{
+						Type:      "ack",
+						ID:        env.ID,
+						ActionID:  env.ActionID,
+						RenderID:  env.RenderID,
+						Revision:  patch.Revision,
+						Snapshot:  patch.Snapshot,
+						Status:    "error",
+						ErrorCode: code,
+						Error:     msg,
+					},
+				}
+			}
+		}
 		return []Envelope{{
 			Type:      "ack",
 			ID:        env.ID,
@@ -1594,6 +2154,16 @@ func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envel
 			ErrorCode: code,
 			Error:     msg,
 		}}
+	}
+
+	if committedOutcome != nil && e.cfg.AfterActionCommit != nil {
+		if !e.cfg.AfterActionCommit(sess.ctx, env, *committedOutcome) {
+			if sess.ws != nil {
+				_ = sess.ws.Close()
+			}
+			sess.closeSession("after_action_commit_drop")
+			return nil
+		}
 	}
 
 	// Launch queued StartTask background goroutines strictly after inst.mu.Unlock()
@@ -1891,18 +2461,25 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 	start := time.Now()
 	ctx = ContextWithPrincipal(ctx, p)
 
+	if err := e.validatePrincipalSession(ctx, p); err != nil {
+		e.sessionExpiredTotal.Add(1)
+		code, msg := SanitizeError(ErrSessionExpired)
+		return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: env.ID, ActionID: env.ActionID, Status: "error", ErrorCode: code, Error: msg}}
+	}
+
+	scopeKey := e.DedupScopeKey(p, env.ID)
 	if env.ActionID != "" {
-		ring := e.sessionDedupRing(p.SessionID)
-		if cached, dup := ring.Lookup(env.ID + ":" + env.ActionID); dup {
+		if cached, dup := e.LookupActionOutcome(ctx, scopeKey, env.ActionID); dup {
 			e.duplicateActions.Add(1)
 			return []Envelope{{
 				Version:  ProtocolVersion,
 				Type:     "ack",
 				ID:       env.ID,
 				ActionID: env.ActionID,
-				Revision: cached.revision,
-				Sequence: cached.sequence,
-				Snapshot: cached.snapshot,
+				Revision: cached.Revision,
+				Sequence: cached.Sequence,
+				Snapshot: cached.Snapshot,
+				HTML:     cached.HTML,
 				Status:   "duplicate_ignored",
 			}}
 		}
@@ -1941,10 +2518,23 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 		}
 	}
 
+	if env.ActionID != "" {
+		ctx = ContextWithActionCommitInfo(ctx, ActionCommitInfo{
+			ActionID:    env.ActionID,
+			ScopeKey:    scopeKey,
+			ComponentID: snap.ID,
+			Component:   snap.Name,
+			Action:      env.Action,
+			Revision:    snap.Revision + 1,
+			Principal:   p,
+		})
+	}
+
 	cleanParams, focusInvalid := cleanActionParams(env.Params)
 	if authz, ok := comp.(ActionAuthorizer); ok {
 		if err := authz.AuthorizeAction(ctx, env.Action, cleanParams); err != nil {
 			authErr := fmt.Errorf("%w: %v", ErrUnauthorizedAction, err)
+			e.actionErrorsTotal.Add(1)
 			if e.hooks().OnAction != nil {
 				e.hooks().OnAction(snap.Name, snap.ID, env.Action, p, time.Since(start), authErr)
 			}
@@ -1957,6 +2547,10 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 	var valErr *ValidationError
 	isValErr := errors.As(callErr, &valErr)
 	if callErr != nil && !isValErr {
+		e.actionErrorsTotal.Add(1)
+		if errors.Is(callErr, ErrRevisionConflict) {
+			e.conflictsTotal.Add(1)
+		}
 		if e.hooks().OnAction != nil {
 			e.hooks().OnAction(snap.Name, snap.ID, env.Action, p, time.Since(start), callErr)
 		}
@@ -2010,20 +2604,30 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 	seq := e.seqCounter.Add(1)
 	e.actionsProcessed.Add(1)
 	e.patchesSent.Add(1)
+	dur := time.Since(start)
+	e.recordActionLatency(dur)
 
-	if env.ActionID != "" {
-		e.sessionDedupRing(p.SessionID).Store(snap.ID+":"+env.ActionID, cachedActionAck{
-			revision: nextRev,
-			sequence: seq,
-			snapshot: nextSnap,
-			storedAt: e.now(),
+	wrapped := e.wrapComponentContainer(snap.Name, snap.ID, nextSnap, nextRev, rendered)
+	if env.ActionID != "" && len(errMap) == 0 {
+		_ = e.RecordActionOutcome(ctx, scopeKey, ActionOutcome{
+			ActionID:    env.ActionID,
+			ScopeKey:    scopeKey,
+			SessionID:   p.SessionID,
+			UserID:      p.UserID,
+			TenantID:    p.TenantID,
+			ComponentID: snap.ID,
+			Component:   snap.Name,
+			Action:      env.Action,
+			Revision:    nextRev,
+			Sequence:    seq,
+			Snapshot:    nextSnap,
+			HTML:        string(wrapped),
+			CreatedAt:   e.now(),
 		})
 	}
 	if e.hooks().OnAction != nil {
-		e.hooks().OnAction(snap.Name, snap.ID, env.Action, p, time.Since(start), callErr)
+		e.hooks().OnAction(snap.Name, snap.ID, env.Action, p, dur, callErr)
 	}
-
-	wrapped := e.wrapComponentContainer(snap.Name, snap.ID, nextSnap, nextRev, rendered)
 	patch := Envelope{
 		Version:      ProtocolVersion,
 		Type:         "patch",
@@ -2411,16 +3015,16 @@ func (e *Engine) authorizeRoom(ctx context.Context, p Principal, room string) er
 	return ErrUnauthorizedRoom
 }
 
-func (e *Engine) sessionDedupRing(sessionID string) *IdempotencyRing {
+func (e *Engine) sessionDedupRing(scopeKey string) *IdempotencyRing {
 	e.dedupMu.Lock()
 	defer e.dedupMu.Unlock()
-	ring, ok := e.httpDedup[sessionID]
+	ring, ok := e.httpDedup[scopeKey]
 	if !ok {
 		if len(e.httpDedup) > 4096 {
 			clear(e.httpDedup)
 		}
-		ring = NewIdempotencyRing(128)
-		e.httpDedup[sessionID] = ring
+		ring = NewIdempotencyRing(e.cfg.IdempotencyCapacity)
+		e.httpDedup[scopeKey] = ring
 	}
 	return ring
 }

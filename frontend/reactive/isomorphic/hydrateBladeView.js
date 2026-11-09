@@ -17,6 +17,23 @@
 
 import { compileAll } from "../directives/compile-all.js";
 import { applyDirectivesTree } from "../directives/directives.js";
+import {
+  IsomorphicBladeEngine,
+  hydrateIsomorphicView,
+  validateBladeTemplate,
+  normalizeViewHtml,
+  BladeDiagnosticError,
+  RAWGO_VIEW_CONTRACT_VERSION,
+} from "./IsomorphicBladeEngine.js";
+
+export {
+  IsomorphicBladeEngine,
+  hydrateIsomorphicView,
+  validateBladeTemplate,
+  normalizeViewHtml,
+  BladeDiagnosticError,
+  RAWGO_VIEW_CONTRACT_VERSION,
+};
 
 const __RN_JS_MODULE_MIME = /^(?:text|application)\/(?:javascript|ecmascript|x-javascript)(?:\s*;|$)/i;
 
@@ -134,6 +151,11 @@ export async function hydrateBladeView({
   root,
   ctx,
   Reactive,
+  artifact = null,
+  template = null,
+  expectedRevision = null,
+  formRoot = null,
+  bindFormNames = false,
   moduleUrl,
   moduleBase = null,
   viewRuntime = null,
@@ -164,6 +186,21 @@ export async function hydrateBladeView({
     (typeof g.__RAWNODE_VIEW_MODULE_BASE__ === "string" && g.__RAWNODE_VIEW_MODULE_BASE__.trim()) ||
     (typeof g.__RAWNODE_VIEW_BASE__ === "string" && g.__RAWNODE_VIEW_BASE__.trim()) ||
     null;
+
+  if (artifact || template) {
+    const isoHandle = hydrateIsomorphicView({
+      root,
+      artifact,
+      template,
+      state: liveCtx,
+      expectedRevision,
+      formRoot,
+      bindFormNames,
+      ...hydrationOptions,
+    });
+    await retain(isoHandle);
+    return isoHandle;
+  }
 
   // A compiled hydration module is optional. SDSPA can hydrate directives and
   // page controllers directly from the server-rendered DOM when no module URL

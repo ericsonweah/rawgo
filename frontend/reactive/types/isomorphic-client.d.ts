@@ -7,3 +7,35 @@ export function hydrateBladeView(options: BladeHydrationOptions): Promise<boolea
 export function disposeBladeView(root: Node): Promise<void>;
 export function hydrateIslands(root: Element,options?: Record<string,unknown>): Promise<boolean | (()=>void)>;
 export function runPageClientController(options?: {root?: Node;ctx?: Record<string,unknown>;Reactive?: unknown;router?: unknown}): Promise<(()=>unknown)|null>;
+export const RAWGO_VIEW_CONTRACT_VERSION: '1.0.0';
+export class BladeDiagnosticError extends Error {
+  code: string;
+  view: string;
+  line: number;
+  column: number;
+  directive: string;
+  constructor(options?: { code?: string; view?: string; line?: number; column?: number; directive?: string; message?: string });
+}
+export class IsomorphicBladeEngine {
+  constructor(options?: Record<string, unknown>);
+  registerView(name: string, source: string): this;
+  registerLayout(name: string, source: string): this;
+  registerPartial(name: string, source: string): this;
+  registerComponent(name: string, source: string): this;
+  directive(name: string, fn: Function): this;
+  helper(name: string, fn: Function): this;
+  markServerOnly(name: string, serverOnly?: boolean): this;
+  validate(source: string, logicalView?: string, target?: string): boolean;
+  renderToString(sourceOrView: string, data?: Record<string, unknown>, options?: Record<string, unknown>): string;
+  renderView(viewName: string, data?: Record<string, unknown>, options?: Record<string, unknown>): string;
+}
+export function validateBladeTemplate(logicalView: string, source: string, target?: string): boolean;
+export function normalizeViewHtml(input: unknown): string;
+export function hydrateIsomorphicView(options: Record<string, unknown>): {
+  engine: IsomorphicBladeEngine;
+  signals: Record<string, [() => unknown, (val: unknown) => void]>;
+  setState(keyOrPatch: string | Record<string, unknown>, val?: unknown): void;
+  getState(): Record<string, unknown>;
+  renderCurrentHtml(): string;
+  dispose(): void;
+};

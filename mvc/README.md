@@ -19,7 +19,7 @@ Every standalone primitive in `primitives/*` has zero `require`/`replace` direct
 | Authentication, Authorization & Crypto | `primitives/auth`, `primitives/access`, `primitives/security`, `primitives/hash`, `primitives/jwt`, `primitives/session` | Session cookie + Bearer token authentication, MFA/WebAuthn/OAuth2/API-key flows (`auth_mvc.go`), RBAC/ABAC policy gates (`access_mvc.go`), Argon2id/scrypt/PBKDF2 password hashing (`hash`), EdDSA/RS256/HS256 JWTs (`jwt`), and durable file-backed sessions (`session`). |
 | Validation, Helpers & Support | `primitives/validation`, `primitives/helpers`, `primitives/support`, `primitives/phone`, `primitives/faker` | Server-side form/JSON/struct validation (`validation`), old-input sanitization (`SanitizeOldInput`), E.164 phone & OTP verification (`phone_mvc.go`), deterministic seeding (`faker_mvc.go`), and collection/value utilities (`helpers`, `support`). |
 | Persistence, Caching & Storage | `primitives/store`, `primitives/bson`, `primitives/rawmongo`, `primitives/cache`, `primitives/redis`, `primitives/storage`, `primitives/journal` | ACID WAL relational store (`app.DB`), transactional outbox (`PublishAfterCommit`, `JournalAfterCommit`), BSON HTTP/cache codecs (`bson`), MongoDB wire-protocol ORM & migrations (`rawmongo_mvc.go`), L1/L2 memory+file+Redis cache (`cache`, `redis`), content-addressed blob storage (`fs_mvc.go`), and CRC32C append-only event journal (`journal_mvc.go`). |
-| Views, Live UI & Browser Transport | `primitives/view`, `primitives/sdspa`, `primitives/live`, `primitives/realtime`, `primitives/ws` | Server-rendered layouts/components/CSRFs (`view`), Server-Driven SPA fragment swap & prefetch (`sdspa`), stateful reactive `live` components over WebSocket (`live`), SSE broker with `Last-Event-ID` replay (`realtime`), and RFC 6455 WebSocket hub (`ws_mvc.go`). |
+| Views, Live UI & Browser Transport | `primitives/view`, `primitives/sdspa`, `primitives/live`, `primitives/realtime`, `primitives/ws` | Canonical `resources/views/` root (`Options.ViewsDir` / `VIEWS_DIR`), isomorphic Blade view contract (`1.0.0`) with `/_view/artifacts` and `RenderIsomorphicViewScripts` (`view`), Server-Driven SPA fragment swap & prefetch (`sdspa`), stateful reactive `live` components over WebSocket (`live`), SSE broker with `Last-Event-ID` replay (`realtime`), and RFC 6455 WebSocket hub (`ws_mvc.go`). |
 | Events, Queue, Scheduling, Mail & Notifications | `primitives/event`, `primitives/queue`, `primitives/scheduler`, `primitives/mail`, `primitives/notify` | In-process synchronous + bounded async event bus (`events_mvc.go`), durable retry/DLQ background job queue (`queue`), standalone one-time/interval/IANA-timezone cron scheduler with queue bridge (`scheduler_mvc.go`), SMTP/MIME/DKIM mailer (`mail_mvc.go`), and multi-channel notifications (`in_app`, `mail`, `realtime`, signed `webhook`). |
 | Observability, Logging & Runtime Ops | `primitives/observe`, `primitives/logger`, `primitives/monitor`, `primitives/console`, `primitives/discovery`, `primitives/microservice`, `primitives/tcp`, `primitives/udp`, `primitives/cicd`, `primitives/payment`, `primitives/reconcile`, `primitives/concurrency` | W3C `traceparent` propagation + metrics (`observe`), redacted rotating structured logs (`logger_mvc.go`), APM alerting (`monitor_mvc.go`), CLI console (`console_mvc.go`), service discovery (`discovery_mvc.go`), in-process RPC/saga orchestration (`microservice_mvc.go`), TCP/UDP servers (`tcp_mvc.go`, `udp_mvc.go`), CI/CD pipelines (`cicd_mvc.go`), idempotent payment ledger (`payment_mvc.go`), state-convergence reconciliation engine (`reconcile_mvc.go`), and bounded task execution, task groups, concurrent pipelines & resource budgets (`concurrency_mvc.go`). |
 
@@ -103,7 +103,18 @@ app.Router.Use(app.TrustBoundaryMiddleware(mvc.TrustBoundaryConfig{
 
 ---
 
-## 5. Verification & CLI Tooling
+## 5. Canonical View Root & Isomorphic View Hydration (`1.0.0`)
+
+`rawgo-mvc` configures a single canonical view root for both Go server-side rendering (`primitives/view`) and browser rendering/hydration (`@rawgo/reactive` / `@rawgo/view/universal`):
+
+- **Default View Root**: `resources/views` (override via `mvc.Options{ViewsDir: "..."}` or `VIEWS_DIR` in configuration; existing programmatic `RegisterLayout`/`RegisterPartial`/`RegisterPage`/`RegisterComponent` calls remain 100% compatible).
+- **Development Reload vs. Production Caching**: Enabled automatically when `APP_ENV` is `development`, `dev`, `local`, or `test` (`app.Views.SetDevReload(true)`), recomputing composite `SHA-256` revisions across transitive layouts, partials, and `<x-*>` components on edit.
+- **Browser Artifact Delivery (`/_view/artifacts`)**: Serves `BrowserViewArtifact` JSON with `ETag`, `304 Not Modified`, `409 Conflict` on revision skew (`RAWGO_VIEW_REVISION_MISMATCH`), and `403 Forbidden` on path traversal (`RAWGO_VIEW_PATH_TRAVERSAL`) or direct/transitive server-only directives (`RAWGO_VIEW_SERVER_ONLY_DIRECTIVE`).
+- **In-Place Browser Hydration**: Use `app.RenderIsomorphicViewScripts(scriptID, viewName, state, allowedKeys...)` (or `{{ rawgoViewArtifactScript ... }}` in templates) paired with `hydrateIsomorphicView` from `@rawgo/view/universal` to hydrate SSR DOM in place while preserving DOM node identity, input focus, and dirty form values.
+
+---
+
+## 6. Verification & CLI Tooling
 
 ```sh
 # Format, vet, and run race-enabled MVC & CLI test suites without workspace or network proxy:

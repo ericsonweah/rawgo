@@ -66,7 +66,16 @@ export {
   useRoute,
   withTransitions,
 } from './router/router.js';
-export { hydrateBladeView, disposeBladeView } from './isomorphic/hydrateBladeView.js';
+export {
+  hydrateBladeView,
+  disposeBladeView,
+  IsomorphicBladeEngine,
+  hydrateIsomorphicView,
+  validateBladeTemplate,
+  normalizeViewHtml,
+  BladeDiagnosticError,
+  RAWGO_VIEW_CONTRACT_VERSION,
+} from './isomorphic/hydrateBladeView.js';
 export { SchemaValidator, createSchemaValidator } from './core/SchemaValidator.js';
 export { installLegacyGlobals } from './compat/v1/installLegacyGlobals.js';
 export { createReactiveRuntime as default } from './runtime/ReactiveRuntime.js';

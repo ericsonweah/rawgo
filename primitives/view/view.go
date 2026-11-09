@@ -211,6 +211,9 @@ type Engine struct {
 	funcs                template.FuncMap
 	liveMounter          LiveMountFunc
 	observer             ObserverFunc
+	devToolbarRenderer   DevToolbarRendererFunc
+	autoInjectDevToolbar bool
+	reloadRevision       uint64
 }
 
 // SetObserver installs an optional observer hook invoked when views are rendered.
@@ -391,6 +394,20 @@ func (e *Engine) defaultFuncs() template.FuncMap {
 			out, err := mounter(context.Background(), "crdt", p)
 			return template.HTML(out), err
 		},
+		"devToolbar": func(props ...map[string]any) template.HTML {
+			var p map[string]any
+			if len(props) > 0 {
+				p = props[0]
+			}
+			return template.HTML(e.RenderDevToolbar(p))
+		},
+		"rawgoDevToolbar": func(props ...map[string]any) template.HTML {
+			var p map[string]any
+			if len(props) > 0 {
+				p = props[0]
+			}
+			return template.HTML(e.RenderDevToolbar(p))
+		},
 	}
 }
 
@@ -412,9 +429,6 @@ func (e *Engine) RegisterLayout(name, layoutSource string) {
 	e.layouts[name] = layoutSource
 	slash := strings.ReplaceAll(name, ".", "/")
 	e.layouts[slash] = layoutSource
-	if e.layout == "" {
-		e.layout = layoutSource
-	}
 }
 
 // RegisterPartial registers a reusable partial template snippet by name.
@@ -650,10 +664,14 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 	if err := tmpl.ExecuteTemplate(&buf, targetBlock, data); err != nil {
 		return err
 	}
+	rendered := buf.String()
+	if frag == "" && !isSPA && e.AutoInjectDevToolbar() {
+		rendered = InjectDevToolbarBeforeBodyClose(rendered, e.RenderDevToolbar(nil))
+	}
 	applySPAHeaders(w, r, data)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_, err = buf.WriteTo(w)
+	_, err = w.Write([]byte(rendered))
 	return err
 }
 

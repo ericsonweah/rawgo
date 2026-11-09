@@ -1,0 +1,129 @@
+@extends('layouts.app')
+@section('content')
+<section class="raw-card">
+  <h1>Edit Operational Incident</h1>
+  <p class="hint">Updating record <code>{{ $Data.ID }}</code> owned by <strong>{{ $Data.OwnerEmail }}</strong>.</p>
+  <form method="POST" action="{{ route('incidents.update', 'id', $Data.ID) }}" data-rawgo-edit-form="true" novalidate>
+    @csrf
+    @method('PUT')
+    <div class="field">
+      <label for="title">Incident Title</label>
+      <span id="title-hint" class="hint">4–120 characters describing the operational impact.</span>
+      <input
+        type="text"
+        id="title"
+        name="title"
+        value="{{ old('title', $Data.Title) }}"
+        minlength="4"
+        maxlength="120"
+        required
+        aria-describedby="title-hint title-error"
+        {{ ariaInvalid('title') }}
+      >
+      <div id="title-error" @class(['error-msg', 'server-error' => hasError('title')])>
+        <span aria-hidden="true">❌</span>
+        @error('title')
+          {{ $message }}
+        @else
+          Incident Title must be between 4 and 120 characters.
+        @enderror
+      </div>
+    </div>
+
+    <fieldset class="field" aria-describedby="severity-hint severity-error" style="border:1px solid var(--raw-border); border-radius:0.375rem; padding:1rem;">
+      <legend style="font-weight:600; padding-inline:0.4rem;">Severity Level</legend>
+      <span id="severity-hint" class="hint">Select the operational impact tier (critical pages Tier-1 on-call immediately).</span>
+      <div style="display:flex; flex-wrap:wrap; gap:1.25rem; margin-block-start:0.25rem;">
+        <label><input type="radio" name="severity" value="low" @checked(old('severity', $Data.Severity) == 'low') required> Low</label>
+        <label><input type="radio" name="severity" value="medium" @checked(old('severity', $Data.Severity) == 'medium') required> Medium</label>
+        <label><input type="radio" name="severity" value="high" @checked(old('severity', $Data.Severity) == 'high') required> High</label>
+        <label><input type="radio" name="severity" value="critical" @checked(old('severity', $Data.Severity) == 'critical') required> Critical</label>
+      </div>
+      <div id="severity-error" @class(['error-msg', 'server-error' => hasError('severity')])>
+        <span aria-hidden="true">❌</span>
+        @error('severity')
+          {{ $message }}
+        @else
+          Severity must be one of: low, medium, high, critical.
+        @enderror
+      </div>
+    </fieldset>
+
+    <div class="field">
+      <label for="status">Operational Status</label>
+      <span id="status-hint" class="hint">Lifecycle state for incident response tracking.</span>
+      <select
+        id="status"
+        name="status"
+        required
+        aria-describedby="status-hint status-error"
+        {{ ariaInvalid('status') }}
+      >
+        <option value="open" @selected(old('status', $Data.Status) == 'open')>Open</option>
+        <option value="investigating" @selected(old('status', $Data.Status) == 'investigating')>Investigating</option>
+        <option value="resolved" @selected(old('status', $Data.Status) == 'resolved')>Resolved</option>
+      </select>
+      <div id="status-error" @class(['error-msg', 'server-error' => hasError('status')])>
+        <span aria-hidden="true">❌</span>
+        @error('status')
+          {{ $message }}
+        @else
+          Status must be one of: open, investigating, resolved.
+        @enderror
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="summary">Impact &amp; Diagnostic Summary</label>
+      <span id="summary-hint" class="hint">At least 6 characters detailing affected systems and customer impact.</span>
+      <textarea
+        id="summary"
+        name="summary"
+        rows="4"
+        minlength="6"
+        maxlength="2000"
+        required
+        aria-describedby="summary-hint summary-error"
+        {{ ariaInvalid('summary') }}
+      >{{ old('summary', $Data.Summary) }}</textarea>
+      <div id="summary-error" @class(['error-msg', 'server-error' => hasError('summary')])>
+        <span aria-hidden="true">❌</span>
+        @error('summary')
+          {{ $message }}
+        @else
+          Summary must be at least 6 characters.
+        @enderror
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="audit_token">Security Audit Passphrase (Optional)</label>
+      <span id="audit-token-hint" class="hint">Sensitive verification secret; never repopulated into HTML if validation fails.</span>
+      <input
+        type="password"
+        id="audit_token"
+        name="audit_token"
+        value=""
+        autocomplete="off"
+        aria-describedby="audit-token-hint"
+      >
+    </div>
+
+    <div style="display:flex; gap:0.75rem; align-items:center;">
+      <button type="submit" id="save-incident-btn">Save Incident Changes</button>
+      <a href="/dashboard" class="raw-btn secondary">Cancel</a>
+    </div>
+  </form>
+</section>
+
+<section class="raw-card" aria-labelledby="live-preview-heading">
+  <h2 id="live-preview-heading" style="margin-block-start:0;">Shared Blade-Like View Preview (<code>partials/incident-preview-card</code>)</h2>
+  <p class="hint">Rendered on the server by <code>primitives/view</code> and enhanced in the browser by <code>&#64;rawgo/reactive</code> using the exact same Blade template source.</p>
+  <div id="incident-live-preview-region" data-rawgo-shared-view="partials/incident-preview-card" aria-live="polite">
+    @include('partials/incident-preview-card', ['title' => old('title', $Data.Title), 'summary' => old('summary', $Data.Summary), 'severity' => old('severity', $Data.Severity), 'status' => old('status', $Data.Status), 'ownerEmail' => $Data.OwnerEmail])
+  </div>
+  <script id="shared-incident-preview-template" type="text/x-rawgo-blade">{!! $Data.PreviewTemplateSource !!}</script>
+  <script id="shared-incident-preview-state" type="application/json">{!! $Data.PreviewStateJSON !!}</script>
+  {!! $Data.PreviewArtifactScript !!}
+</section>
+@endsection

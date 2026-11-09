@@ -15,6 +15,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -132,14 +134,35 @@ func randomID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
+func resolveOpsBoardViewsDir(cfg *config.Config) string {
+	if cfg != nil {
+		if explicit := strings.TrimSpace(cfg.String("VIEWS_DIR", "")); explicit != "" {
+			return explicit
+		}
+	}
+	for _, cand := range []string{"resources/views", "examples/opsboard/resources/views", "../examples/opsboard/resources/views"} {
+		if info, err := os.Stat(filepath.Join(cand, "partials/incident-preview-card.blade.html")); err == nil && !info.IsDir() {
+			return cand
+		}
+	}
+	return "resources/views"
+}
+
 // NewApp constructs and configures a complete OpsBoard MVC application.
 func NewApp(cfg *config.Config, logWriter io.Writer) (*mvc.App, error) {
+	viewsDir := resolveOpsBoardViewsDir(cfg)
 	app, err := mvc.New(mvc.Options{
 		Config:    cfg,
+		ViewsDir:  viewsDir,
 		LogWriter: logWriter,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if app.Views != nil {
+		app.Views.MarkServerOnly("dashboard/index", true)
+		app.Views.MarkServerOnly("live/ops-triage", true)
+		app.Views.SetAllowedHydrationKeys("partials/incident-preview-card", []string{"id", "title", "summary", "severity", "status", "ownerEmail"})
 	}
 
 	// Principal resolution from durable store
@@ -1427,126 +1450,116 @@ const opsboardIsomorphicJS = `
   const editForm = document.querySelector('form[data-rawgo-edit-form="true"]');
   if (editForm) {
     try {
-      const [{ Lexer }, { Parser }, { Compiler }] = await Promise.all([
+      const [{ Lexer }, { Parser }, { Compiler }, {
+        IsomorphicBladeEngine,
+        hydrateIsomorphicView,
+        normalizeViewHtml,
+        RAWGO_VIEW_CONTRACT_VERSION,
+      }] = await Promise.all([
         import('/_frontend/reactive/parser/Lexer.js'),
         import('/_frontend/reactive/parser/Parser.js'),
         import('/_frontend/reactive/compiler/Compiler.js'),
+        import('/_frontend/view/universal/index.js'),
       ]);
+      const artifactEl = document.getElementById('shared-incident-preview-artifact');
       const tmplEl = document.getElementById('shared-incident-preview-template');
       const stateEl = document.getElementById('shared-incident-preview-state');
       const previewRegion = document.getElementById('incident-live-preview-region');
-      if (tmplEl && stateEl && previewRegion) {
-        const tmplSrc = tmplEl.textContent || '';
-        const initialState = JSON.parse(stateEl.textContent || '{}');
+      if ((artifactEl || (tmplEl && stateEl)) && previewRegion) {
+        const artifact = artifactEl ? JSON.parse(artifactEl.textContent || '{}') : null;
+        const tmplSrc = (artifact && artifact.template) ? artifact.template : (tmplEl ? tmplEl.textContent || '' : '');
+        const initialState = (artifact && artifact.state) ? artifact.state : JSON.parse(stateEl ? stateEl.textContent || '{}' : '{}');
         const ast = new Parser(new Lexer(tmplSrc).tokenize()).parse();
         const compiledESM = new Compiler(ast).compile();
         if (typeof compiledESM !== 'string' || !compiledESM.includes('export function render')) {
           throw new Error('Unexpected Compiler output');
         }
-        const escapeBladeHtml = (v) => String(v ?? '')
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&#34;')
-          .replace(/'/g, '&#39;');
 
-        const evalBladeExpr = (rawExpr, state) => {
-          const expr = String(rawExpr || '').trim();
-          if ((expr.startsWith("'") && expr.endsWith("'")) || (expr.startsWith('"') && expr.endsWith('"'))) {
-            return expr.slice(1, -1);
-          }
-          const eqMatch = expr.match(/^(\$?[A-Za-z_][A-Za-z0-9_.]*)\s*(===|==|!==|!=)\s*(.+)$/);
-          if (eqMatch) {
-            const lhs = evalBladeExpr(eqMatch[1], state);
-            const rhs = evalBladeExpr(eqMatch[3], state);
-            return (eqMatch[2] === '==' || eqMatch[2] === '===') ? String(lhs) === String(rhs) : String(lhs) !== String(rhs);
-          }
-          const key = expr.replace(/^\$/, '');
-          return state && key in state ? state[key] : '';
-        };
+        const bladeEngine = new IsomorphicBladeEngine();
+        bladeEngine.registerPartial('partials/incident-preview-card', tmplSrc);
 
-        const evalBladeNodes = (nodes, state) => {
-          let out = '';
-          for (const node of (nodes || [])) {
-            if (node.type === 'TEXT') {
-              out += node.value || '';
-            } else if (node.type === 'INTERPOLATION') {
-              out += escapeBladeHtml(evalBladeExpr(node.value, state));
-            } else if (node.type === 'RAW_INTERPOLATION') {
-              out += String(evalBladeExpr(node.value, state) ?? '');
-            } else if (node.type === 'DIRECTIVE' && node.name === 'if') {
-              const branches = [{ cond: node.args, children: [] }];
-              for (const child of (node.children || [])) {
-                if (child.type === 'DIRECTIVE' && child.name === 'elseif') {
-                  branches.push({ cond: child.args, children: [] });
-                } else if (child.type === 'DIRECTIVE' && child.name === 'else') {
-                  branches.push({ cond: null, children: [] });
-                } else {
-                  branches[branches.length - 1].children.push(child);
-                }
-              }
-              for (const b of branches) {
-                if (b.cond === null || Boolean(evalBladeExpr(b.cond, state))) {
-                  out += evalBladeNodes(b.children, state);
-                  break;
-                }
-              }
-            }
-          }
-          return out;
-        };
-
-        const renderBlade = (state) => evalBladeNodes(ast.children, state);
-        const normalizeDOMHTML = (rawHTML) => {
-          const tmp = document.createElement('div');
-          tmp.innerHTML = rawHTML.trim();
-          return tmp.innerHTML.trim();
-        };
-
-        const ssrHTML = normalizeDOMHTML(previewRegion.innerHTML);
-        const initialBrowserHTML = normalizeDOMHTML(renderBlade(initialState));
-        const parityMatch = ssrHTML === initialBrowserHTML;
+        const ssrNorm = normalizeViewHtml(previewRegion.innerHTML);
+        const browserNorm = normalizeViewHtml(bladeEngine.renderToString(tmplSrc, initialState));
+        const parityMatch = ssrNorm === browserNorm;
         document.documentElement.dataset.opsboardEditParity = parityMatch ? 'true' : 'false';
+        document.documentElement.dataset.opsboardContractVersion = RAWGO_VIEW_CONTRACT_VERSION;
+        if (artifact && artifact.revision) {
+          document.documentElement.dataset.opsboardViewRevision = artifact.revision;
+        }
 
         // Verify XSS escaping parity against user-controlled input before attaching live handlers
-        const xssProbeHTML = renderBlade({
+        const xssProbeHTML = bladeEngine.renderToString(tmplSrc, {
           ...initialState,
           title: '<script>alert("xss")</script>',
           summary: '<img src=x onerror="alert(1)">',
         });
-        const xssEscaped = xssProbeHTML.includes('&lt;script&gt;alert(&#34;xss&#34;)&lt;/script&gt;') &&
+        const xssEscaped = (xssProbeHTML.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;') ||
+          xssProbeHTML.includes('&lt;script&gt;alert(&#34;xss&#34;)&lt;/script&gt;')) &&
           !xssProbeHTML.includes('<script>alert');
         document.documentElement.dataset.opsboardEditXssEscaped = xssEscaped ? 'true' : 'false';
 
-        const readFormState = (override) => {
-          const checkedSeverity = editForm.querySelector('input[name="severity"]:checked');
-          const titleInput = editForm.querySelector('#title');
-          const summaryInput = editForm.querySelector('#summary');
-          const statusSelect = editForm.querySelector('#status');
-          return Object.assign({}, initialState, {
-            title: titleInput ? titleInput.value : initialState.title,
-            summary: summaryInput ? summaryInput.value : initialState.summary,
-            severity: checkedSeverity ? checkedSeverity.value : initialState.severity,
-            status: statusSelect ? statusSelect.value : initialState.status,
-          }, override || {});
-        };
+        // Hydrate the server-rendered DOM in place using @rawgo/reactive hydrateIsomorphicView
+        const initialArticleNode = previewRegion.querySelector('article.incident-preview-card');
+        let handle = hydrateIsomorphicView({
+          root: previewRegion,
+          artifact,
+          template: tmplSrc,
+          state: initialState,
+          form: editForm,
+          engine: bladeEngine,
+        });
+        const postHydrateArticleNode = previewRegion.querySelector('article.incident-preview-card');
+        document.documentElement.dataset.opsboardNodeIdentityPreserved =
+          (initialArticleNode && initialArticleNode === postHydrateArticleNode) ? 'true' : 'false';
 
-        const updatePreview = (override) => {
-          const nextState = readFormState(override);
-          previewRegion.innerHTML = renderBlade(nextState);
-          previewRegion.dataset.browserRendered = 'true';
-          return previewRegion.innerHTML;
-        };
+        // Exercise focus preservation, reactive form input update, and remount cleanup in browser
+        const titleInput = editForm ? editForm.querySelector('#title') : null;
+        if (titleInput) {
+          const origTitle = titleInput.value;
+          titleInput.focus();
+          titleInput.value = origTitle + ' [Live Reactive]';
+          titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+          const updatedPreviewTitle = previewRegion.querySelector('[data-preview-title]')?.textContent || '';
+          const focusPreserved = document.activeElement === titleInput;
+          const identityStillPreserved = previewRegion.querySelector('article.incident-preview-card') === initialArticleNode;
+          document.documentElement.dataset.opsboardReactiveUpdateVerified =
+            (updatedPreviewTitle.includes('[Live Reactive]') && identityStillPreserved) ? 'true' : 'false';
+          document.documentElement.dataset.opsboardFocusPreserved = focusPreserved ? 'true' : 'false';
 
-        editForm.addEventListener('input', () => updatePreview());
-        editForm.addEventListener('change', () => updatePreview());
+          // Verify unmount cleanup and remount
+          handle.dispose();
+          const disposedCleanly = !previewRegion.hasAttribute('data-rawgo-hydrated');
+          titleInput.value = origTitle;
+          handle = hydrateIsomorphicView({
+            root: previewRegion,
+            artifact,
+            template: tmplSrc,
+            state: initialState,
+            form: editForm,
+            engine: bladeEngine,
+          });
+          document.documentElement.dataset.opsboardRemountCleanupVerified =
+            (disposedCleanly && previewRegion.getAttribute('data-rawgo-hydrated') === 'true') ? 'true' : 'false';
+        }
+        if (artifact && artifact.revision) {
+          document.documentElement.dataset.opsboardViewRevision = artifact.revision;
+        }
+
         window.RawGoOpsBoardEditPreview = {
-          render: updatePreview,
+          handle,
+          engine: bladeEngine,
+          render: (override) => {
+            if (override && typeof override === 'object') {
+              handle.setState(override);
+            }
+            return previewRegion.innerHTML;
+          },
           getTemplateSource: () => tmplSrc,
           getInitialState: () => Object.assign({}, initialState),
+          getArtifact: () => artifact,
+          dispose: () => handle.dispose(),
         };
         if (parityMatch && xssEscaped) {
-          updatePreview();
           document.documentElement.dataset.opsboardEditPreview = 'verified';
         }
       }
@@ -1761,6 +1774,7 @@ type IncidentEditViewData struct {
 	OwnerEmail            string
 	PreviewTemplateSource template.HTML
 	PreviewStateJSON      template.HTML
+	PreviewArtifactScript template.HTML
 }
 
 func buildIncidentEditViewData(app *mvc.App, existing store.Record, safeOld map[string]string) IncidentEditViewData {
@@ -1800,6 +1814,12 @@ func buildIncidentEditViewData(app *mvc.App, existing store.Record, safeOld map[
 	safeJSON = strings.ReplaceAll(safeJSON, "<", `\u003c`)
 	safeJSON = strings.ReplaceAll(safeJSON, ">", `\u003e`)
 	safeJSON = strings.ReplaceAll(safeJSON, "&", `\u0026`)
+	artifactScript, _ := app.RenderIsomorphicViewScripts(
+		"shared-incident-preview-artifact",
+		"partials/incident-preview-card",
+		authorizedState,
+		"id", "title", "summary", "severity", "status", "ownerEmail",
+	)
 
 	return IncidentEditViewData{
 		ID:                    existing.String("id"),
@@ -1812,6 +1832,7 @@ func buildIncidentEditViewData(app *mvc.App, existing store.Record, safeOld map[
 		OwnerEmail:            existing.String("owner_email"),
 		PreviewTemplateSource: template.HTML(tmplSrc),
 		PreviewStateJSON:      template.HTML(safeJSON),
+		PreviewArtifactScript: artifactScript,
 	}
 }
 

@@ -1,6 +1,7 @@
 package live
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -32,7 +33,43 @@ var (
 	ErrRateLimited         = errors.New("live/security: action rate limit exceeded")
 	ErrPayloadTooLarge     = errors.New("live/security: payload exceeds configured limit")
 	ErrRevisionConflict    = errors.New("live/security: concurrent state revision conflict")
+	ErrInsecureWebSocket   = errors.New("live/security: secure WebSocket (wss://) required in production")
+	ErrSessionExpired      = errors.New("live/security: session expired or revoked")
 )
+
+// ConflictError represents an optimistic concurrency or revision conflict with a client-safe message.
+type ConflictError struct {
+	Message        string
+	ClientRevision uint64
+	ServerRevision uint64
+}
+
+func (e *ConflictError) Error() string {
+	if e == nil || e.Message == "" {
+		return ErrRevisionConflict.Error()
+	}
+	return e.Message
+}
+
+func (e *ConflictError) Unwrap() error {
+	return ErrRevisionConflict
+}
+
+func (e *ConflictError) PublicMessage() string {
+	if e == nil || e.Message == "" {
+		return "Component was updated concurrently; latest state has been synchronized."
+	}
+	return e.Message
+}
+
+// NewConflictError constructs a ConflictError that unwraps to ErrRevisionConflict.
+func NewConflictError(msg string, clientRev, serverRev uint64) error {
+	return &ConflictError{
+		Message:        msg,
+		ClientRevision: clientRev,
+		ServerRevision: serverRev,
+	}
+}
 
 // PublicError marks an error whose message is safe to display to end users.
 // Errors that do not implement PublicError (and are not ValidationError) have their
@@ -58,6 +95,19 @@ func NewPublicError(msg string) error {
 func SanitizeError(err error) (code string, safeMsg string) {
 	if err == nil {
 		return "", ""
+	}
+	var confErr *ConflictError
+	if errors.As(err, &confErr) {
+		return "revision_conflict", confErr.PublicMessage()
+	}
+	if errors.Is(err, ErrRevisionConflict) {
+		return "revision_conflict", "Component was updated concurrently; latest state has been synchronized."
+	}
+	if errors.Is(err, ErrSessionExpired) {
+		return "session_expired", "Session expired or revoked. Please sign in again."
+	}
+	if errors.Is(err, ErrInsecureWebSocket) {
+		return "insecure_websocket", "Secure WebSocket (wss://) connection is required in production."
 	}
 	var pub PublicError
 	if errors.As(err, &pub) {
@@ -86,8 +136,6 @@ func SanitizeError(err error) (code string, safeMsg string) {
 		return "rate_limited", "Too many actions submitted. Please wait a moment."
 	case errors.Is(err, ErrPayloadTooLarge):
 		return "payload_too_large", "Submitted input exceeds the maximum allowed size."
-	case errors.Is(err, ErrRevisionConflict):
-		return "revision_conflict", "Component was updated concurrently; latest state has been synchronized."
 	default:
 		return "internal_error", "Action could not be completed."
 	}
@@ -490,6 +538,60 @@ func (rl *RateLimiter) Sweep(now time.Time, maxIdle time.Duration) int {
 	return removed
 }
 
+// ActionOutcome records the committed result of a replay-safe action so that retries
+// across socket reconnects or server restarts return a deterministic outcome without
+// re-executing side effects.
+type ActionOutcome struct {
+	ActionID    string    `json:"actionId"`
+	ScopeKey    string    `json:"scopeKey,omitempty"`
+	SessionID   string    `json:"sessionId,omitempty"`
+	UserID      string    `json:"userId,omitempty"`
+	TenantID    string    `json:"tenantId,omitempty"`
+	ComponentID string    `json:"componentId"`
+	Component   string    `json:"component"`
+	Action      string    `json:"action"`
+	Revision    uint64    `json:"revision"`
+	Sequence    uint64    `json:"sequence,omitempty"`
+	Snapshot    string    `json:"snapshot,omitempty"`
+	HTML        string    `json:"html,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// ActionRecordStore is an optional durable store for persisting ActionOutcome records
+// across server restarts (or commits inside the same transaction as domain mutations).
+type ActionRecordStore interface {
+	LookupActionOutcome(ctx context.Context, scopeKey, actionID string) (*ActionOutcome, bool, error)
+	SaveActionOutcome(ctx context.Context, scopeKey string, outcome ActionOutcome, ttl time.Duration) error
+}
+
+// ActionCommitInfo carries the active action deduplication identity in context.Context
+// so domain actions can commit their business mutation and deduplication record atomically.
+type ActionCommitInfo struct {
+	ActionID    string
+	ScopeKey    string
+	ComponentID string
+	Component   string
+	Action      string
+	Revision    uint64
+	Principal   Principal
+}
+
+type actionCommitKey struct{}
+
+// ContextWithActionCommitInfo attaches ActionCommitInfo to ctx.
+func ContextWithActionCommitInfo(ctx context.Context, info ActionCommitInfo) context.Context {
+	return context.WithValue(ctx, actionCommitKey{}, info)
+}
+
+// ActionCommitInfoFromContext retrieves ActionCommitInfo from ctx if present.
+func ActionCommitInfoFromContext(ctx context.Context) (ActionCommitInfo, bool) {
+	if ctx == nil {
+		return ActionCommitInfo{}, false
+	}
+	info, ok := ctx.Value(actionCommitKey{}).(ActionCommitInfo)
+	return info, ok
+}
+
 // IdempotencyRing deduplicates retried action IDs within a session or component.
 type IdempotencyRing struct {
 	mu      sync.Mutex
@@ -502,13 +604,14 @@ type cachedActionAck struct {
 	revision uint64
 	sequence uint64
 	snapshot string
+	html     string
 	storedAt time.Time
 }
 
 // NewIdempotencyRing allocates a bounded ring buffer holding up to capacity action IDs.
 func NewIdempotencyRing(capacity int) *IdempotencyRing {
 	if capacity <= 0 {
-		capacity = 128
+		capacity = 256
 	}
 	return &IdempotencyRing{
 		order: make([]string, capacity),
@@ -517,13 +620,24 @@ func NewIdempotencyRing(capacity int) *IdempotencyRing {
 }
 
 func (r *IdempotencyRing) Lookup(key string) (cachedActionAck, bool) {
+	return r.LookupWithTTL(key, time.Time{}, 0)
+}
+
+func (r *IdempotencyRing) LookupWithTTL(key string, now time.Time, ttl time.Duration) (cachedActionAck, bool) {
 	if r == nil || key == "" {
 		return cachedActionAck{}, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v, ok := r.seen[key]
-	return v, ok
+	if !ok {
+		return cachedActionAck{}, false
+	}
+	if ttl > 0 && !now.IsZero() && !v.storedAt.IsZero() && now.Sub(v.storedAt) > ttl {
+		delete(r.seen, key)
+		return cachedActionAck{}, false
+	}
+	return v, true
 }
 
 func (r *IdempotencyRing) Store(key string, ack cachedActionAck) {
@@ -543,4 +657,70 @@ func (r *IdempotencyRing) Store(key string, ack cachedActionAck) {
 	r.order[r.cursor] = key
 	r.cursor = (r.cursor + 1) % len(r.order)
 	r.seen[key] = ack
+}
+
+// RevocationRegistry tracks revoked session IDs and user IDs so active sockets and subsequent
+// requests for revoked identities are rejected immediately.
+type RevocationRegistry struct {
+	mu       sync.RWMutex
+	sessions map[string]time.Time
+	users    map[string]time.Time
+}
+
+func newRevocationRegistry() *RevocationRegistry {
+	return &RevocationRegistry{
+		sessions: make(map[string]time.Time),
+		users:    make(map[string]time.Time),
+	}
+}
+
+func (rr *RevocationRegistry) RevokeSession(sessionID string, now time.Time) {
+	if rr == nil || sessionID == "" {
+		return
+	}
+	rr.mu.Lock()
+	rr.sessions[sessionID] = now
+	rr.mu.Unlock()
+}
+
+func (rr *RevocationRegistry) RevokeUser(userID string, now time.Time) {
+	if rr == nil || userID == "" {
+		return
+	}
+	rr.mu.Lock()
+	rr.users[userID] = now
+	rr.mu.Unlock()
+}
+
+func (rr *RevocationRegistry) Clear(sessionID, userID string) {
+	if rr == nil {
+		return
+	}
+	rr.mu.Lock()
+	if sessionID != "" {
+		delete(rr.sessions, sessionID)
+	}
+	if userID != "" {
+		delete(rr.users, userID)
+	}
+	rr.mu.Unlock()
+}
+
+func (rr *RevocationRegistry) IsRevoked(p Principal) bool {
+	if rr == nil {
+		return false
+	}
+	rr.mu.RLock()
+	defer rr.mu.RUnlock()
+	if p.SessionID != "" {
+		if _, ok := rr.sessions[p.SessionID]; ok {
+			return true
+		}
+	}
+	if p.UserID != "" {
+		if _, ok := rr.users[p.UserID]; ok {
+			return true
+		}
+	}
+	return false
 }

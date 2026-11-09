@@ -1,0 +1,231 @@
+{
+  "contractVersion": "1.0.0",
+  "layouts": {
+    "layouts/base": "<!DOCTYPE html><html><head><title>@yield('title', 'Default')</title>@stack('styles')</head><body>@section('banner')<span>BaseBanner</span>@show<main>@yield('content')</main>@hasSection('sidebar')<aside>@yield('sidebar')</aside>@endif@sectionMissing('custom_footer')<footer>DefaultFooter</footer>@endif@stack('scripts')</body></html>"
+  },
+  "partials": {
+    "partials/item": "<li class=\"item\" data-idx=\"{{ $key }}\">{{ $item }}</li>",
+    "partials/empty": "<li class=\"empty\">None</li>",
+    "partials/badge": "<span class=\"badge\">{{ $label }}</span>"
+  },
+  "components": {
+    "alert": "@props(['type' => 'info', 'dismissible' => false])\n<div {!! $attributes.merge(['class' => 'alert alert-' + $type]) !!} @disabled(!$dismissible)><strong>{{ $type }}:</strong> {{ $slot }}</div>",
+    "card": "@props(['title' => 'Card'])\n<section class=\"card\">@hasslot('header')<header>{{ $header }}</header>@endhasslot<div class=\"body\">{{ $slot }}</div>@unlessslot('footer')<footer>@slotdefault('footer', 'DefaultCardFooter')</footer>@endunlessslot</section>"
+  },
+  "renderCases": [
+    {
+      "id": "escaping-and-comments",
+      "description": "Escaped interpolation, raw interpolation, comments, verbatim escapes, and attribute escaping",
+      "view": "conformance/escaping",
+      "template": "{{-- comment stripped --}}<div title=\"{{ $attr }}\"><p>{{ $unsafe }}</p><div class=\"raw\">{!! $trusted !!}</div><span>@{{ $literal }}</span><span>@@if(true)</span></div>",
+      "data": {
+        "attr": "Quote \" & 'tag' <x>",
+        "unsafe": "<script>alert(\"xss\" & '1')</script>",
+        "trusted": "<em>TrustedHTML</em>"
+      },
+      "expectedNormalizedHtml": "<div title=\"Quote &quot; &amp; &#39;tag&#39; &lt;x&gt;\"><p>&lt;script&gt;alert(&quot;xss&quot; &amp; &#39;1&#39;)&lt;/script&gt;</p><div class=\"raw\"><em>TrustedHTML</em></div><span>{{ $literal }}</span><span>@if(true)</span></div>"
+    },
+    {
+      "id": "json-and-js-directives",
+      "description": "@json and @js script-safe serialization escaping closing script tags and HTML angle brackets",
+      "view": "conformance/json",
+      "template": "<script id=\"j1\" type=\"application/json\">@json($payload)</script><script id=\"j2\" type=\"application/json\">@js($payload)</script>",
+      "data": {
+        "payload": {
+          "tag": "</script><script>alert(1)</script>",
+          "amp": "a&b"
+        }
+      },
+      "expectedNormalizedHtml": "<script id=\"j1\" type=\"application/json\">{\"amp\":\"a\\u0026b\",\"tag\":\"\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e\"}</script><script id=\"j2\" type=\"application/json\">{\"amp\":\"a\\u0026b\",\"tag\":\"\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e\"}</script>"
+    },
+    {
+      "id": "portable-data-semantics",
+      "description": "Missing/null values, nullish coalescing, optional chaining, elvis, ternary, and deterministic map iteration order",
+      "view": "conformance/data-semantics",
+      "template": "<div><span id=\"missing\">{{ $doesNotExist }}</span><span id=\"nullish\">{{ $nullVal ?? 'FallbackNull' }}</span><span id=\"empty-str\">{{ $emptyStr ?? 'FallbackEmpty' }}</span><span id=\"opt-chain\">{{ $user?.profile?.city ?? 'NoCity' }}</span><span id=\"elvis\">{{ $zeroVal ?: 'ElvisFallback' }}</span><span id=\"ternary\">{{ $count >= 3 ? 'High' : 'Low' }}</span><ul id=\"map-order\">@foreach($scores as $k => $v)<li>{{ $k }}={{ $v }}</li>@endforeach</ul></div>",
+      "data": {
+        "nullVal": null,
+        "emptyStr": "",
+        "zeroVal": 0,
+        "count": 3,
+        "user": {
+          "profile": {
+            "city": "Denver"
+          }
+        },
+        "scores": {
+          "zeta": 10,
+          "alpha": 20,
+          "mu": 30
+        }
+      },
+      "expectedNormalizedHtml": "<div><span id=\"missing\"></span><span id=\"nullish\">FallbackNull</span><span id=\"empty-str\">FallbackEmpty</span><span id=\"opt-chain\">Denver</span><span id=\"elvis\">ElvisFallback</span><span id=\"ternary\">High</span><ul id=\"map-order\"><li>alpha=20</li><li>mu=30</li><li>zeta=10</li></ul></div>"
+    },
+    {
+      "id": "conditionals-and-switch",
+      "description": "@if/@elseif/@else, @unless, @isset, @empty, @auth/@guest, and @switch/@case/@default",
+      "view": "conformance/conditionals",
+      "template": "<div>@if($level == 'critical')<span>P1</span>@elseif($level == 'high')<span>P2</span>@else<span>P3</span>@endif@unless($archived)<span>Active</span>@endunless@isset($owner)<span>Owner:{{ $owner }}</span>@endisset@empty($notes)<span>NoNotes</span>@endempty@auth<span>Authed:{{ $user.name }}</span>@else<span>Anon</span>@endauth@guest<span>GuestView</span>@else<span>MemberView</span>@endguest@switch($status)@case('open')<span>StatusOpen</span>@break@case('closed')<span>StatusClosed</span>@break@default<span>StatusOther</span>@endswitch</div>",
+      "data": {
+        "level": "high",
+        "archived": false,
+        "owner": "alice",
+        "notes": [],
+        "user": {
+          "name": "Alice"
+        },
+        "status": "open"
+      },
+      "expectedNormalizedHtml": "<div><span>P2</span><span>Active</span><span>Owner:alice</span><span>NoNotes</span><span>Authed:Alice</span><span>MemberView</span><span>StatusOpen</span></div>"
+    },
+    {
+      "id": "loops-and-loop-variable",
+      "description": "@foreach with nested $loop metadata, @forelse, and @for",
+      "view": "conformance/loops",
+      "template": "<div><ul class=\"nested\">@foreach($groups as $g)<li data-g=\"{{ $loop.iteration }}/{{ $loop.count }}\">@foreach($g.items as $it)<span data-depth=\"{{ $loop.depth }}\" data-parent=\"{{ $loop.parent.iteration }}\" data-idx=\"{{ $loop.index }}\" data-first=\"{{ $loop.first }}\" data-last=\"{{ $loop.last }}\">{{ $it }}</span>@endforeach</li>@endforeach</ul><ul class=\"forelse-empty\">@forelse($emptyList as $x)<li>{{ $x }}</li>@empty<li>EmptyFallback</li>@endforelse</ul><div class=\"for-loop\">@for($i = 0; $i < 3; $i++)<i>{{ $i }}</i>@endfor</div></div>",
+      "data": {
+        "groups": [
+          { "items": ["a", "b"] },
+          { "items": ["c"] }
+        ],
+        "emptyList": []
+      },
+      "expectedNormalizedHtml": "<div><ul class=\"nested\"><li data-g=\"1/2\"><span data-depth=\"2\" data-first=\"true\" data-idx=\"0\" data-last=\"false\" data-parent=\"1\">a</span><span data-depth=\"2\" data-first=\"false\" data-idx=\"1\" data-last=\"true\" data-parent=\"1\">b</span></li><li data-g=\"2/2\"><span data-depth=\"2\" data-first=\"true\" data-idx=\"0\" data-last=\"true\" data-parent=\"2\">c</span></li></ul><ul class=\"forelse-empty\"><li>EmptyFallback</li></ul><div class=\"for-loop\"><i>0</i><i>1</i><i>2</i></div></div>"
+    },
+    {
+      "id": "layouts-sections-stacks-includes",
+      "description": "@extends, @section/@parent, @hasSection/@sectionMissing, @push/@prepend/@stack, @include/@includeWhen/@each",
+      "view": "conformance/layout-child",
+      "template": "@extends('layouts.base')@section('title', $pageTitle)@section('banner')@parent-ChildBanner@endsection@section('sidebar')<p>SideContent</p>@endsection@push('scripts')<script src=\"/app.js\"></script>@endpush@prepend('scripts')<script src=\"/boot.js\"></script>@endprepend@section('content')<h1>{{ $pageTitle }}</h1>@include('partials/badge', ['label' => 'Included'])@includeWhen($showExtra, 'partials/badge', ['label' => 'Extra'])<ul>@each('partials/item', $list, 'item', 'partials/empty')</ul>@endsection",
+      "data": {
+        "pageTitle": "Ops",
+        "showExtra": true,
+        "list": ["One", "Two"]
+      },
+      "expectedNormalizedHtml": "<!DOCTYPE html><html><head><title>Ops</title></head><body><span>BaseBanner</span>-ChildBanner<main><h1>Ops</h1><span class=\"badge\">Included</span><span class=\"badge\">Extra</span><ul><li class=\"item\" data-idx=\"0\">One</li><li class=\"item\" data-idx=\"1\">Two</li></ul></main><aside><p>SideContent</p></aside><footer>DefaultFooter</footer><script src=\"/boot.js\"></script><script src=\"/app.js\"></script></body></html>"
+    },
+    {
+      "id": "components-props-slots-attributes",
+      "description": "<x-*> components, @props, $attributes.merge, named <x-slot:*>, @hasslot, @unlessslot, @slotdefault",
+      "view": "conformance/components",
+      "template": "<div><x-alert type=\"danger\" class=\"extra-cls\" :dismissible=\"true\" data-id=\"a1\">Disk full</x-alert><x-card title=\"Summary\"><x-slot:header><h2>CustomHeader</h2></x-slot:header><p>BodyText</p></x-card></div>",
+      "data": {},
+      "expectedNormalizedHtml": "<div><div class=\"alert alert-danger extra-cls\" data-id=\"a1\"><strong>danger:</strong> Disk full</div><section class=\"card\"><header><h2>CustomHeader</h2></header><div class=\"body\"><p>BodyText</p></div><footer>DefaultCardFooter</footer></section></div>"
+    },
+    {
+      "id": "forms-validation-classes-styles",
+      "description": "@csrf, @method, @class, @style, boolean attributes, @error, old(), ariaInvalid()",
+      "view": "conformance/forms",
+      "template": "<form method=\"POST\">@csrf@method('PUT')<input id=\"title\" name=\"title\" value=\"{{ old('title', 'DefaultTitle') }}\" {{ ariaInvalid('title') }} @required(true) @readonly(false)><input type=\"checkbox\" name=\"ack\" @checked($acked)><select name=\"sev\"><option value=\"high\" @selected($sev == 'high')>High</option></select><div @class(['msg', 'err' => hasError('title'), 'hidden' => false]) @style(['color:red' => hasError('title'), 'font-weight:600' => true])>@error('title')<span>{{ $message }}</span>@enderror</div></form>",
+      "data": {
+        "CSRFToken": "csrf-tok-123",
+        "acked": true,
+        "sev": "high",
+        "Old": {
+          "title": "RestoredTitle"
+        },
+        "Errors": {
+          "title": ["Title is too short"]
+        }
+      },
+      "expectedNormalizedHtml": "<form method=\"POST\"><input name=\"_csrf\" type=\"hidden\" value=\"csrf-tok-123\"><input name=\"_method\" type=\"hidden\" value=\"PUT\"><input aria-invalid=\"true\" id=\"title\" name=\"title\" required value=\"RestoredTitle\"><input checked name=\"ack\" type=\"checkbox\"><select name=\"sev\"><option selected value=\"high\">High</option></select><div class=\"msg err\" style=\"color:red; font-weight:600\"><span>Title is too short</span></div></form>"
+    },
+    {
+      "id": "sdspa-islands-verbatim-dom-events",
+      "description": "@sdspa, @spaOutlet, @navigate, @persist, @island, @verbatim, @once, DOM @click shorthand, CSS @media",
+      "view": "conformance/sdspa-and-dom",
+      "template": "<div @sdspa><style>@media (min-width: 640px) { .box { display: block; } }</style>@persist('nav')<a href=\"/dash\" @navigate('hover')>Dash</a>@endpersist<main @spaOutlet><button type=\"button\" @click=\"count++\">Inc</button>@island('metrics')<span>IslandBody</span>@endisland@verbatim<span>{{ RawMustache }}</span>@endverbatim@foreach($list as $x)@once('shared-once')<b>OnceOnly</b>@endonce<i>{{ $x }}</i>@endforeach</main></div>",
+      "data": {
+        "list": [1, 2]
+      },
+      "expectedNormalizedHtml": "<div data-raw-spa=\"true\" data-rawgo-live-ws=\"/ws/live\"><style>@media (min-width: 640px) { .box { display: block; } }</style><div data-rn-key=\"raw-persist-nav\" data-rn-permanent=\"nav\" id=\"raw-persist-nav\" raw:permanent=\"nav\"><a href=\"/dash\" raw:navigate.hover=\"\">Dash</a></div><main data-raw-spa-outlet=\"main\"><button @click=\"count++\" type=\"button\">Inc</button><div data-rn-island=\"metrics\"><span>IslandBody</span></div><span>{{ RawMustache }}</span><b>OnceOnly</b><i>1</i><i>2</i></main></div>"
+    }
+  ],
+  "diagnosticCases": [
+    {
+      "id": "diag-unclosed-escaped-expr",
+      "view": "invalid/unclosed-echo",
+      "target": "browser",
+      "template": "<div>{{ $user.name </div>",
+      "expectedCode": "RAWGO_VIEW_UNCLOSED_EXPRESSION",
+      "expectedLine": 1
+    },
+    {
+      "id": "diag-unclosed-raw-expr",
+      "view": "invalid/unclosed-raw",
+      "target": "browser",
+      "template": "<div>\n  {!! $rawHtml \n</div>",
+      "expectedCode": "RAWGO_VIEW_UNCLOSED_EXPRESSION",
+      "expectedLine": 2
+    },
+    {
+      "id": "diag-unclosed-if-directive",
+      "view": "invalid/unclosed-if",
+      "target": "browser",
+      "template": "<div>\n  @if($ready)\n    <p>Ready</p>\n</div>",
+      "expectedCode": "RAWGO_VIEW_UNCLOSED_DIRECTIVE",
+      "expectedLine": 2
+    },
+    {
+      "id": "diag-unexpected-closing-directive",
+      "view": "invalid/unexpected-endif",
+      "target": "browser",
+      "template": "<div>\n  <p>Hello</p>\n  @endif\n</div>",
+      "expectedCode": "RAWGO_VIEW_UNEXPECTED_CLOSING_DIRECTIVE",
+      "expectedLine": 3
+    },
+    {
+      "id": "diag-malformed-expression-operator",
+      "view": "invalid/malformed-expr",
+      "target": "browser",
+      "template": "<p>{{ $count + * }}</p>",
+      "expectedCode": "RAWGO_VIEW_MALFORMED_EXPRESSION",
+      "expectedLine": 1
+    },
+    {
+      "id": "diag-server-only-php",
+      "view": "server/php-block",
+      "target": "browser",
+      "template": "<div>@php($secret = 'internal')<span>{{ $secret }}</span></div>",
+      "expectedCode": "RAWGO_VIEW_SERVER_ONLY_DIRECTIVE",
+      "expectedDirective": "php",
+      "expectedLine": 1
+    },
+    {
+      "id": "diag-server-only-live",
+      "view": "server/live-mount",
+      "target": "browser",
+      "template": "<section>\n  @live('ops-live-triage')\n</section>",
+      "expectedCode": "RAWGO_VIEW_SERVER_ONLY_DIRECTIVE",
+      "expectedDirective": "live",
+      "expectedLine": 2
+    },
+    {
+      "id": "diag-server-only-livequery",
+      "view": "server/live-query",
+      "target": "browser",
+      "template": "<div>@liveQuery('incidents')</div>",
+      "expectedCode": "RAWGO_VIEW_SERVER_ONLY_DIRECTIVE",
+      "expectedDirective": "liveQuery",
+      "expectedLine": 1
+    },
+    {
+      "id": "diag-server-only-presence",
+      "view": "server/presence",
+      "target": "browser",
+      "template": "<div>@presence('room:ops')</div>",
+      "expectedCode": "RAWGO_VIEW_SERVER_ONLY_DIRECTIVE",
+      "expectedDirective": "presence",
+      "expectedLine": 1
+    },
+    {
+      "id": "diag-server-only-crdt",
+      "view": "server/crdt",
+      "target": "browser",
+      "template": "<div>@crdt('room:ops', 'doc:runbook')</div>",
+      "expectedCode": "RAWGO_VIEW_SERVER_ONLY_DIRECTIVE",
+      "expectedDirective": "crdt",
+      "expectedLine": 1
+    }
+  ]
+}

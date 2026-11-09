@@ -16,6 +16,17 @@ export class Lexer {
 
     tokenize() {
         while (this.cursor < this.input.length) {
+            // Comments: {{-- ... --}}
+            if (this._startsWith('{{--')) {
+                const end = this.input.indexOf('--}}', this.cursor + 4);
+                if (end === -1) {
+                    this.cursor = this.input.length;
+                    break;
+                }
+                this.cursor = end + 4;
+                continue;
+            }
+
             // Escapes (Blade-like)
             if (this._startsWith('@@')) {
                 this.tokens.push({ type: 'TEXT', value: '@' });
@@ -52,6 +63,11 @@ export class Lexer {
 
             // Directives: @if(...), @component(...), @verbatim, etc.
             if (this.input[this.cursor] === '@') {
+                if (this._isEmailOrWordAt()) {
+                    this.tokens.push({ type: 'TEXT', value: '@' });
+                    this.cursor++;
+                    continue;
+                }
                 this._readDirectiveOrText();
                 continue;
             }
@@ -67,10 +83,44 @@ export class Lexer {
         return this.input.startsWith(str, this.cursor);
     }
 
+    _isEmailOrWordAt() {
+        if (this.cursor === 0) return false;
+        const prev = this.input[this.cursor - 1];
+        if (!/[A-Za-z0-9_.-]/.test(prev)) return false;
+        let i = this.cursor + 1;
+        while (i < this.input.length && /[A-Za-z0-9_]/.test(this.input[i])) i++;
+        if (i > this.cursor + 1 && i + 1 < this.input.length && this.input[i] === '.' && /[A-Za-z0-9_]/.test(this.input[i + 1])) {
+            return true;
+        }
+        return false;
+    }
+
+    _findClosingDelimiterOutsideQuotes(start, delim) {
+        let quote = '';
+        let esc = false;
+        const max = this.input.length - delim.length;
+        for (let i = start; i <= max; i++) {
+            const ch = this.input[i];
+            if (quote) {
+                if (esc) { esc = false; continue; }
+                if (ch === '\\') { esc = true; continue; }
+                if (ch === quote) quote = '';
+                continue;
+            }
+            if (ch === '"' || ch === "'" || ch === '`') {
+                quote = ch;
+                continue;
+            }
+            if (this.input.startsWith(delim, i)) return i;
+        }
+        return -1;
+    }
+
     _readText() {
         const start = this.cursor;
         while (this.cursor < this.input.length) {
             if (
+                this._startsWith('{{--') ||
                 this._startsWith('@@') ||
                 this._startsWith('@{{') ||
                 this._startsWith('{!!') ||
@@ -89,7 +139,7 @@ export class Lexer {
 
     _readInterpolation() {
         const start = this.cursor + 2;
-        const end = this.input.indexOf('}}', start);
+        const end = this._findClosingDelimiterOutsideQuotes(start, '}}');
         if (end === -1) {
             this.tokens.push({ type: 'TEXT', value: this.input.slice(this.cursor) });
             this.cursor = this.input.length;
@@ -102,7 +152,7 @@ export class Lexer {
 
     _readRawInterpolation() {
         const start = this.cursor + 3;
-        const end = this.input.indexOf('!!}', start);
+        const end = this._findClosingDelimiterOutsideQuotes(start, '!!}');
         if (end === -1) {
             this.tokens.push({ type: 'TEXT', value: this.input.slice(this.cursor) });
             this.cursor = this.input.length;
@@ -159,9 +209,22 @@ export class Lexer {
             return null;
         }
 
+        if (
+            this.cursor < this.input.length &&
+            (this.input[this.cursor] === '=' || (this.input[this.cursor] === '.' && !this.input.startsWith('.fallback', this.cursor)))
+        ) {
+            this.cursor = start;
+            return null;
+        }
+
+        let wsCursor = this.cursor;
+        while (wsCursor < this.input.length && (this.input[wsCursor] === ' ' || this.input[wsCursor] === '\t')) {
+            wsCursor++;
+        }
+
         let args = null;
-        if (this.input[this.cursor] === '(') {
-            const { inner, endPos } = this._readBalancedParens(this.cursor);
+        if (this.input[wsCursor] === '(') {
+            const { inner, endPos } = this._readBalancedParens(wsCursor);
             args = inner.trim();
             this.cursor = endPos;
         }

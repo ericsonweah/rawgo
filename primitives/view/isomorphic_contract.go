@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"html/template"
 	"net/http"
 	"os"
 	"path"
@@ -567,12 +568,19 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 			cursor++
 			continue
 		}
-		// Check email/word @
+		// Check email/word @ (e.g. alice@ops.rawgo.local)
 		if cursor > 0 {
 			prev := src[cursor-1]
-			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' || prev == '.' || prev == '-' {
-				cursor++
-				continue
+			isPrevWord := (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' || prev == '.' || prev == '-'
+			if isPrevWord {
+				domIdx := cursor + 1
+				for domIdx < len(src) && isDirectiveIdentChar(src[domIdx]) {
+					domIdx++
+				}
+				if domIdx > cursor+1 && domIdx+1 < len(src) && src[domIdx] == '.' && isDirectiveIdentChar(src[domIdx+1]) && !strings.HasPrefix(src[domIdx:], ".fallback") {
+					cursor++
+					continue
+				}
 			}
 		}
 		dirOffset := cursor
@@ -774,7 +782,7 @@ func readBalancedParensChecked(input string, pos int) (string, int) {
 	return "", -1
 }
 
-var invalidTrailingOpRe = regexp.MustCompile(`(\+\+|--|\*\*|&&\s*$|^\s*&&|\|\|\s*$|^\s*\|\||===\s*$|!==\s*$|==\s*$|!=\s*$|\?\?\s*$)`)
+var invalidTrailingOpRe = regexp.MustCompile(`([+\-*/%]\s*[*/%]|\*\*|&&\s*$|^\s*&&|\|\|\s*$|^\s*\|\||===\s*$|!==\s*$|==\s*$|!=\s*$|\?\?\s*$|^\s*[*/%]|[*/%]\s*$)`)
 
 func validateBladeExpressionSyntax(logicalView, expr, fullSrc string, exprOffset int) error {
 	trimmed := strings.TrimSpace(expr)
@@ -1311,6 +1319,26 @@ func (e *Engine) BuildBrowserViewArtifact(viewName string, state any, explicitAl
 	}, nil
 }
 
+// RenderBrowserViewArtifactScript serializes a BrowserViewArtifact into a safe <script type="application/json">
+// block suitable for browser hydration or rendering by @rawgo/reactive / @rawgo/frontend/view/universal.
+func RenderBrowserViewArtifactScript(id string, artifact *BrowserViewArtifact) (template.HTML, error) {
+	if artifact == nil {
+		return "", errors.New("view: nil BrowserViewArtifact")
+	}
+	scriptID := strings.TrimSpace(id)
+	if scriptID == "" {
+		scriptID = "__RAWGO_VIEW_ARTIFACT__"
+	}
+	payload := bladeSafeJSON(artifact)
+	escapedID := html.EscapeString(scriptID)
+	escapedView := html.EscapeString(artifact.View)
+	escapedRev := html.EscapeString(artifact.Revision)
+	return template.HTML(fmt.Sprintf(
+		`<script id="%s" type="application/json" data-rawgo-view-artifact="%s" data-rawgo-view-revision="%s">%s</script>`,
+		escapedID, escapedView, escapedRev, payload,
+	)), nil
+}
+
 // BrowserArtifactHandler serves browser-eligible view artifacts as JSON with ETag, Cache-Control,
 // path-traversal protection, server-only boundary enforcement, and revision skew detection (?rev=...).
 func (e *Engine) BrowserArtifactHandler(prefix string) http.Handler {
@@ -1355,7 +1383,11 @@ func (e *Engine) BrowserArtifactHandler(prefix string) http.Handler {
 			return
 		}
 
-		if wantRev := strings.TrimSpace(r.URL.Query().Get("rev")); wantRev != "" && wantRev != artifact.Revision {
+		wantRev := strings.TrimSpace(r.URL.Query().Get("rev"))
+		if wantRev == "" {
+			wantRev = strings.TrimSpace(r.URL.Query().Get("revision"))
+		}
+		if wantRev != "" && wantRev != artifact.Revision {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"error": &ViewDiagnosticError{

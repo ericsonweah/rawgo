@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -1238,6 +1239,141 @@ func TestAuthenticatedEditWorkflowEndToEndCLIAndBrowserParity(t *testing.T) {
 		t.Fatalf("unexpected CLI stdout: %s", cliOut.String())
 	}
 }
+
+func TestOpsBoardSingleSourceCanonicalViewEditAndBrowserHydrationLifecycle(t *testing.T) {
+	ctx := context.Background()
+	tmpViewsDir := filepath.Join(t.TempDir(), "resources", "views")
+	// Copy canonical views from examples/opsboard/resources/views into tmpViewsDir
+	if err := filepath.Walk("resources/views", func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel("resources/views", path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(tmpViewsDir, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	}); err != nil {
+		t.Fatalf("copy canonical views: %v", err)
+	}
+
+	cfg, err := config.Load(config.WithMap(map[string]string{
+		"APP_NAME":      "RawGo OpsBoard Single Source View Test",
+		"APP_ENV":       "development",
+		"APP_SECRET":    "opsboard-single-source-secret-2026",
+		"DATA_DIR":      t.TempDir(),
+		"VIEWS_DIR":     tmpViewsDir,
+		"QUEUE_WORKERS": "1",
+	}))
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	app, err := opsboard.NewApp(cfg, &logBuf)
+	if err != nil {
+		t.Fatalf("opsboard.NewApp: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer app.Shutdown(ctx)
+
+	if err := opsboard.SeedDefaultUsers(ctx, app); err != nil {
+		t.Fatalf("SeedDefaultUsers: %v", err)
+	}
+
+	createdAny, err := app.ExecuteOperation(ctx, "incident.create", map[string]any{
+		"title":       "Canonical View Root Incident",
+		"summary":     "Verifying single-source view edits across Go SSR and Headless Chrome.",
+		"severity":    "critical",
+		"owner_id":    "u-alice",
+		"owner_email": "alice@ops.rawgo.local",
+	})
+	if err != nil {
+		t.Fatalf("ExecuteOperation(incident.create): %v", err)
+	}
+	incID := createdAny.(store.Record).String("id")
+	editPath, _ := app.Router.URL("incidents.edit", "id", incID)
+
+	chromeBin := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+	if _, statErr := os.Stat(chromeBin); statErr != nil {
+		t.Skip("Google Chrome not installed at expected path")
+	}
+
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+
+	aliceTok, err := app.TokenSigner.Sign("u-alice", 10*time.Minute, nil)
+	if err != nil {
+		t.Fatalf("TokenSigner.Sign: %v", err)
+	}
+	authedEditURL := srv.URL + editPath + "?access_token=" + url.QueryEscape(aliceTok)
+
+	// 1. Render initial view in Headless Chrome and verify node identity preservation, reactive update, focus preservation, and remount cleanup
+	dom1 := runHeadlessChrome(t, chromeBin, "--virtual-time-budget=3000", "--dump-dom", authedEditURL)
+	for _, want := range []string{
+		`data-opsboard-edit-parity="true"`,
+		`data-opsboard-node-identity-preserved="true"`,
+		`data-opsboard-reactive-update-verified="true"`,
+		`data-opsboard-focus-preserved="true"`,
+		`data-opsboard-remount-cleanup-verified="true"`,
+		`data-opsboard-edit-preview="verified"`,
+	} {
+		if !strings.Contains(dom1, want) {
+			t.Fatalf("initial Headless Chrome DOM missing %s:\n%s", want, dom1)
+		}
+	}
+
+	revRe := regexp.MustCompile(`data-opsboard-view-revision="([0-9a-f]{64}|sha256-[0-9a-f]+)"`)
+	m1 := revRe.FindStringSubmatch(dom1)
+	if len(m1) < 2 {
+		t.Fatalf("expected data-opsboard-view-revision in dom1:\n%s", dom1)
+	}
+	rev1 := m1[1]
+
+	// 2. Edit the canonical partial once on disk and verify both Go SSR and Headless Chrome reflect the edit and new SHA-256 revision
+	partialPath := filepath.Join(tmpViewsDir, "partials", "incident-preview-card.blade.html")
+	origPartial, err := os.ReadFile(partialPath)
+	if err != nil {
+		t.Fatalf("read partial: %v", err)
+	}
+	editedPartial := strings.Replace(
+		string(origPartial),
+		`<strong data-preview-title>{{ $title }}</strong>`,
+		`<strong data-preview-title>{{ $title }}</strong> <em data-single-source-badge>[Canonical-V2]</em>`,
+		1,
+	)
+	if err := os.WriteFile(partialPath, []byte(editedPartial), 0o644); err != nil {
+		t.Fatalf("write edited partial: %v", err)
+	}
+
+	dom2 := runHeadlessChrome(t, chromeBin, "--virtual-time-budget=3000", "--dump-dom", authedEditURL)
+	for _, want := range []string{
+		`data-single-source-badge`,
+		`[Canonical-V2]`,
+		`data-opsboard-edit-parity="true"`,
+		`data-opsboard-node-identity-preserved="true"`,
+		`data-opsboard-reactive-update-verified="true"`,
+	} {
+		if !strings.Contains(dom2, want) {
+			t.Fatalf("updated Headless Chrome DOM after single-source edit missing %s:\n%s", want, dom2)
+		}
+	}
+	m2 := revRe.FindStringSubmatch(dom2)
+	if len(m2) < 2 || m2[1] == rev1 {
+		t.Fatalf("expected view revision to change after editing canonical partial: rev1=%s m2=%v", rev1, m2)
+	}
+}
+
 
 
 

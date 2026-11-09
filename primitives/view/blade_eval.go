@@ -181,8 +181,19 @@ func (e *Engine) RenderBladeString(templateSource string, data any) (string, err
 	return e.renderBladeSource(templateSource, "", data)
 }
 
+// RenderBlade renders a logical Blade view name from the canonical root (or inline source)
+// including any @extends layout inheritance.
+func (e *Engine) RenderBlade(viewOrSource string, data any) (string, error) {
+	src := viewOrSource
+	if registered, ok := e.lookupBladeView(strings.TrimSpace(viewOrSource)); ok {
+		src = registered
+	}
+	return e.renderBladeSource(src, "", data)
+}
+
 // RenderBladeFragment renders a registered Blade view/component/partial name or an inline
-// Blade template string without wrapping it in the Engine's default page layout.
+// Blade template string without wrapping it in the Engine's default page layout (unless the
+// template itself explicitly declares @extends).
 func (e *Engine) RenderBladeFragment(viewOrSource string, data any) (string, error) {
 	src := viewOrSource
 	if registered, ok := e.lookupBladeView(strings.TrimSpace(viewOrSource)); ok {
@@ -202,6 +213,23 @@ func (e *Engine) RenderBladeFragment(viewOrSource string, data any) (string, err
 	var buf strings.Builder
 	if err := env.evalNodes(ast.Children, scope, &buf); err != nil {
 		return "", err
+	}
+	if env.extendsName != "" {
+		if layoutSrc, ok := e.lookupBladeView(env.extendsName); ok && layoutSrc != "" {
+			childSections := make(map[string]string, len(env.sections))
+			for k, v := range env.sections {
+				childSections[k] = v
+			}
+			layoutTokens := NewBladeLexer(layoutSrc).Tokenize()
+			layoutAST := NewBladeParser(layoutTokens).Parse()
+			env.extendsName = ""
+			var layoutBuf strings.Builder
+			scope.setLocal("__child_sections__", childSections)
+			if err := env.evalNodes(layoutAST.Children, scope, &layoutBuf); err != nil {
+				return "", err
+			}
+			return layoutBuf.String(), nil
+		}
 	}
 	return buf.String(), nil
 }

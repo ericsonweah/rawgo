@@ -12,6 +12,14 @@ export * from './runtime/IslandRuntime.js';
 export * from './runtime/CompanionRuntime.js';
 export * from './runtime/UniversalViewRuntime.js';
 export * from './adapters/platform.js';
+export {
+  IsomorphicBladeEngine,
+  hydrateIsomorphicView,
+  validateBladeTemplate,
+  normalizeViewHtml,
+  BladeDiagnosticError,
+  RAWGO_VIEW_CONTRACT_VERSION,
+} from '../../reactive/isomorphic/IsomorphicBladeEngine.js';
 
 import { UniversalViewRuntime } from './runtime/UniversalViewRuntime.js';
 

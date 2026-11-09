@@ -3,11 +3,14 @@ package mvc
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -644,3 +647,224 @@ if (sdspaRuntime.snapshot().currentUrl !== '/studio/overview') {
 		t.Fatalf("Node MVC isomorphic subsystems verification failed: %v\nOutput: %s", err, string(out))
 	}
 }
+
+func TestMVCIsomorphicViewCanonicalRootArtifactAndNodeBrowserParity(t *testing.T) {
+	// 1. Verify Go and Browser conformance corpus files are byte-for-byte identical
+	goCorpusBytes, err := os.ReadFile(filepath.Join("..", "primitives", "view", "testdata", "view_conformance_v1.json"))
+	if err != nil {
+		t.Fatalf("read Go conformance corpus: %v", err)
+	}
+	jsCorpusBytes, err := os.ReadFile(filepath.Join("..", "frontend", "reactive", "tests", "contract", "fixtures", "view_conformance_v1.json"))
+	if err != nil {
+		t.Fatalf("read JS conformance corpus: %v", err)
+	}
+	if sha256.Sum256(goCorpusBytes) != sha256.Sum256(jsCorpusBytes) {
+		t.Fatal("conformance corpus mismatch between primitives/view and frontend/reactive")
+	}
+
+	// 2. Verify default ViewsDir is "resources/views" and custom ViewsDir works
+	defaultCfg := config.New()
+	defaultCfg.Set("APP_SECRET", "isomorphic-mvc-secret-key-at-least-32-bytes")
+	defaultApp, err := New(Options{
+		Config:  defaultCfg,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New default failed: %v", err)
+	}
+	_ = defaultApp.Shutdown(context.Background())
+	if defaultApp.ViewsDir != "resources/views" || !strings.HasSuffix(filepath.ToSlash(defaultApp.Views.Root()), "/resources/views") {
+		t.Fatalf("expected default ViewsDir=%q and Views.Root() ending in /resources/views, got ViewsDir=%q Root=%q", "resources/views", defaultApp.ViewsDir, defaultApp.Views.Root())
+	}
+
+	// Create canonical view root in a temporary directory
+	viewsRoot := filepath.Join(t.TempDir(), "resources", "views")
+	for _, sub := range []string{"layouts", "partials", "components", "orders", "admin"} {
+		if err := os.MkdirAll(filepath.Join(viewsRoot, sub), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", sub, err)
+		}
+	}
+
+	writeView := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(viewsRoot, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	writeView("layouts/shell.blade.html", `<div class="app-shell"><header>@yield('header')</header><main>@yield('content')</main></div>`)
+	writeView("components/status-pill.blade.html", `@props(['status' => 'pending'])<span @class(['pill', 'pill-paid' => $status === 'paid', 'pill-pending' => $status !== 'paid'])>{{ $status }}</span>`)
+	writeView("partials/order-row.blade.html", `<li class="order-row" data-order-id="{{ $item['id'] }}"><strong>{{ $item['customer'] }}</strong>: <x-status-pill :status="$item['status']" /></li>`)
+	writeView("orders/index.blade.html", `@extends('layouts.shell')@section('header')<h1>{{ $heading }}</h1>@endsection@section('content')<ul class="order-list">@foreach($orders as $item)@include('partials.order-row', ['item' => $item])@endforeach</ul>@endsection`)
+	writeView("admin/secret.blade.html", `@php echo "server secret"; @endphp`)
+	writeView("orders/with-secret.blade.html", `<div>@include('admin.secret')</div>`)
+
+	cfg := config.New()
+	cfg.Set("APP_ENV", "development")
+	cfg.Set("APP_SECRET", "isomorphic-mvc-secret-key-at-least-32-bytes")
+	app, err := New(Options{
+		Config:   cfg,
+		DataDir:  t.TempDir(),
+		ViewsDir: viewsRoot,
+	})
+	if err != nil {
+		t.Fatalf("mvc.New with ViewsDir failed: %v", err)
+	}
+	defer func() { _ = app.Shutdown(context.Background()) }()
+
+	app.Views.SetAllowedHydrationKeys("orders/index", []string{"heading", "orders"})
+
+	ts := httptest.NewServer(app.Router)
+	defer ts.Close()
+
+	renderState := map[string]any{
+		"heading":       "Active Orders <Q4>",
+		"orders":        []map[string]any{{"id": "ord-1", "customer": "Ada & Co", "status": "paid"}, {"id": "ord-2", "customer": "Grace Ltd", "status": "pending"}},
+		"password_hash": "argon2id$secret-never-expose",
+		"totp_secret":   "JBSWY3DPEHPK3PXP",
+		"_internal":     "private-internal-token",
+	}
+
+	// 3. Render on Go server and build browser artifact
+	ssrHTML1, err := app.Views.RenderBladeFragment("orders/index", renderState)
+	if err != nil {
+		t.Fatalf("RenderBlade(orders/index) failed: %v", err)
+	}
+	art1, err := app.BuildBrowserViewArtifact("orders/index", renderState)
+	if err != nil {
+		t.Fatalf("BuildBrowserViewArtifact failed: %v", err)
+	}
+	if _, leaked := art1.State["password_hash"]; leaked {
+		t.Fatal("password_hash leaked into browser view artifact state")
+	}
+	if _, leaked := art1.State["totp_secret"]; leaked {
+		t.Fatal("totp_secret leaked into browser view artifact state")
+	}
+	if _, leaked := art1.State["_internal"]; leaked {
+		t.Fatal("_internal leaked into browser view artifact state")
+	}
+
+	// 4. Verify HTTP artifact endpoint & security boundaries
+	// 4a. Valid browser-eligible view artifact
+	artResp, err := http.Get(ts.URL + "/_view/artifacts?view=orders/index")
+	if err != nil {
+		t.Fatalf("GET /_view/artifacts?view=orders/index: %v", err)
+	}
+	_ = artResp.Body.Close()
+	if artResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /_view/artifacts status = %d, want 200", artResp.StatusCode)
+	}
+
+	// 4b. Path traversal rejected with 403
+	travResp, err := http.Get(ts.URL + "/_view/artifacts?view=../../etc/passwd")
+	if err != nil {
+		t.Fatalf("GET traversal: %v", err)
+	}
+	_ = travResp.Body.Close()
+	if travResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET traversal status = %d, want 403", travResp.StatusCode)
+	}
+
+	// 4c. Direct & transitive server-only directive rejected with 403
+	for _, forbiddenView := range []string{"admin/secret", "orders/with-secret"} {
+		resp, err := http.Get(ts.URL + "/_view/artifacts?view=" + forbiddenView)
+		if err != nil {
+			t.Fatalf("GET %s: %v", forbiddenView, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("GET %s status = %d, want 403", forbiddenView, resp.StatusCode)
+		}
+	}
+
+	// 4d. Revision skew rejected with 409 Conflict
+	skewResp, err := http.Get(ts.URL + "/_view/artifacts?view=orders/index&revision=sha256-stale")
+	if err != nil {
+		t.Fatalf("GET skew: %v", err)
+	}
+	_ = skewResp.Body.Close()
+	if skewResp.StatusCode != http.StatusConflict {
+		t.Fatalf("GET skew status = %d, want 409", skewResp.StatusCode)
+	}
+
+	// 5. Modify shared partial once on disk and verify both Go SSR and browser artifact reflect the edit
+	writeView("partials/order-row.blade.html", `<li class="order-row v2-updated" data-order-id="{{ $item['id'] }}"><strong>{{ $item['customer'] }}</strong> [v2]: <x-status-pill :status="$item['status']" /></li>`)
+	ssrHTML2, err := app.Views.RenderBladeFragment("orders/index", renderState)
+	if err != nil {
+		t.Fatalf("RenderBlade after edit failed: %v", err)
+	}
+	art2, err := app.BuildBrowserViewArtifact("orders/index", renderState)
+	if err != nil {
+		t.Fatalf("BuildBrowserViewArtifact after edit failed: %v", err)
+	}
+	if art1.Revision == art2.Revision {
+		t.Fatalf("expected revision to update after editing shared partial, stayed %s", art1.Revision)
+	}
+	if !strings.Contains(ssrHTML2, "v2-updated") || !strings.Contains(ssrHTML2, "[v2]:") {
+		t.Fatalf("expected Go SSR to reflect edited partial, got: %s", ssrHTML2)
+	}
+
+	// 6. Verify in Node.js that the browser engine renders both art1 and art2 identically to Go SSR
+	if _, err := exec.LookPath("node"); err == nil {
+		art1JSON, _ := json.Marshal(art1)
+		art2JSON, _ := json.Marshal(art2)
+		nodeScript := `
+import { IsomorphicBladeEngine, normalizeViewHtml, hydrateIsomorphicView } from '../frontend/view/universal/index.js';
+import { createReactiveComponentDomHarness } from '../frontend/reactive/testing/ReactiveComponentDomHarness.js';
+
+const art1 = JSON.parse(process.argv[1]);
+const ssr1 = process.argv[2];
+const art2 = JSON.parse(process.argv[3]);
+const ssr2 = process.argv[4];
+
+const engine1 = new IsomorphicBladeEngine();
+engine1.loadArtifact(art1);
+const browser1 = engine1.render(art1.view, art1.state);
+if (normalizeViewHtml(browser1) !== normalizeViewHtml(ssr1)) {
+  throw new Error('art1 SSR vs Browser mismatch:\nSSR: ' + normalizeViewHtml(ssr1) + '\nBrowser: ' + normalizeViewHtml(browser1));
+}
+
+const engine2 = new IsomorphicBladeEngine();
+engine2.loadArtifact(art2);
+const browser2 = engine2.render(art2.view, art2.state);
+if (normalizeViewHtml(browser2) !== normalizeViewHtml(ssr2)) {
+  throw new Error('art2 SSR vs Browser mismatch after single-source edit:\nSSR: ' + normalizeViewHtml(ssr2) + '\nBrowser: ' + normalizeViewHtml(browser2));
+}
+
+// Verify hydration & sdspa:page:leaving navigation teardown
+const dom = createReactiveComponentDomHarness();
+try {
+  const root = dom.document.createElement('div');
+  root.innerHTML = ssr2;
+  dom.document.body.appendChild(root);
+  const firstHeading = root.querySelector('h1');
+  const handle = hydrateIsomorphicView({
+    root,
+    artifact: art2,
+    expectedRevision: art2.revision,
+    engine: engine2,
+  });
+  if (root.querySelector('h1') !== firstHeading) {
+    throw new Error('hydration failed to preserve h1 node identity');
+  }
+  handle.setState({ heading: 'Updated Live Heading' });
+  if (root.querySelector('h1').textContent !== 'Updated Live Heading') {
+    throw new Error('reactive update failed: ' + root.querySelector('h1').textContent);
+  }
+  dom.document.dispatchEvent(new dom.window.CustomEvent('sdspa:page:leaving'));
+  if (root.getAttribute('data-rawgo-hydrated') !== null) {
+    throw new Error('expected sdspa:page:leaving to dispose hydration cleanly');
+  }
+} finally {
+  dom.restore();
+}
+`
+		cmd := exec.Command("node", "--input-type=module", "-e", nodeScript, string(art1JSON), ssrHTML1, string(art2JSON), ssrHTML2)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("Node isomorphic view parity & single-source edit verification failed: %v\nOutput: %s", err, string(out))
+		}
+	}
+}
+

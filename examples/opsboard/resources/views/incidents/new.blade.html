@@ -1,0 +1,70 @@
+@extends('layouts.app')
+@section('content')
+<section class="raw-card">
+  <h1>Report Operational Incident</h1>
+  <form method="POST" action="/incidents">
+    @csrf
+    <div class="field">
+      <label for="title">Incident Title</label>
+      <span id="title-hint" class="hint">4–120 characters describing the operational impact.</span>
+      <input
+        type="text"
+        id="title"
+        name="title"
+        value="{{ old('title', '') }}"
+        minlength="4"
+        maxlength="120"
+        required
+        aria-describedby="title-hint"
+        {{ ariaInvalid('title') }}
+      >
+      <div @class(['error-msg', 'server-error' => hasError('title')])>
+        <span aria-hidden="true">❌</span>
+        @error('title')
+          {{ $message }}
+        @else
+          Incident Title must be between 4 and 120 characters.
+        @enderror
+      </div>
+    </div>
+
+    <fieldset class="field" style="border:1px solid var(--raw-border); border-radius:0.375rem; padding:1rem;">
+      <legend style="font-weight:600; padding-inline:0.4rem;">Severity Level</legend>
+      <div style="display:flex; flex-wrap:wrap; gap:1.25rem; margin-block-start:0.25rem;">
+        <label><input type="radio" name="severity" value="low" @checked(old('severity', '') == 'low') required> Low</label>
+        <label><input type="radio" name="severity" value="medium" @checked(old('severity', 'medium') == 'medium') required> Medium</label>
+        <label><input type="radio" name="severity" value="high" @checked(old('severity', '') == 'high') required> High</label>
+        <label><input type="radio" name="severity" value="critical" @checked(old('severity', '') == 'critical') required> Critical</label>
+      </div>
+      @error('severity')
+        <div class="error-msg server-error"><span aria-hidden="true">❌</span> {{ $message }}</div>
+      @enderror
+    </fieldset>
+
+    <div class="field">
+      <label for="summary">Impact & Diagnostic Summary</label>
+      <span id="summary-hint" class="hint">At least 6 characters detailing affected systems and customer impact.</span>
+      <textarea
+        id="summary"
+        name="summary"
+        rows="4"
+        minlength="6"
+        maxlength="2000"
+        required
+        aria-describedby="summary-hint"
+        {{ ariaInvalid('summary') }}
+      >{{ old('summary', '') }}</textarea>
+      <div @class(['error-msg', 'server-error' => hasError('summary')])>
+        <span aria-hidden="true">❌</span>
+        @error('summary')
+          {{ $message }}
+        @else
+          Summary must be at least 6 characters.
+        @enderror
+      </div>
+    </div>
+
+    <button type="submit">Create Incident</button>
+  </form>
+</section>
+@endsection

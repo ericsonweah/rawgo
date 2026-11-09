@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -83,14 +84,19 @@ func (u *WSUpgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*WSConn, e
 		return nil, ErrWSUpgradeFailed
 	}
 
-	hj, ok := w.(http.Hijacker)
-	if !ok {
-		http.Error(w, "websocket hijack unsupported", http.StatusInternalServerError)
-		return nil, ErrWSUpgradeFailed
+	var netConn net.Conn
+	var brw *bufio.ReadWriter
+	var err error
+	if hj, ok := w.(http.Hijacker); ok {
+		netConn, brw, err = hj.Hijack()
+	} else {
+		netConn, brw, err = http.NewResponseController(w).Hijack()
 	}
-
-	netConn, brw, err := hj.Hijack()
-	if err != nil {
+	if err != nil || netConn == nil || brw == nil {
+		if err == nil {
+			err = ErrWSUpgradeFailed
+		}
+		http.Error(w, "websocket hijack unsupported", http.StatusInternalServerError)
 		return nil, err
 	}
 
@@ -155,32 +161,51 @@ type DialWebSocketOptions struct {
 	ReadTimeout    time.Duration
 	WriteTimeout   time.Duration
 	DialTimeout    time.Duration
+	TLSConfig      *tls.Config
 }
 
-// DialWebSocket connects to a ws:// URL as an RFC 6455 client.
+// DialWebSocket connects to a ws:// or wss:// URL as an RFC 6455 client.
 func DialWebSocket(rawURL string) (*WSConn, error) {
 	return DialWebSocketWithOptions(rawURL, DialWebSocketOptions{})
 }
 
-// DialWebSocketWithOptions connects to a ws:// URL with custom headers and timeouts.
+// DialWebSocketWithOptions connects to a ws:// or wss:// URL with custom headers and timeouts.
 func DialWebSocketWithOptions(rawURL string, opts DialWebSocketOptions) (*WSConn, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	if u.Scheme != "ws" {
-		return nil, fmt.Errorf("live/ws: unsupported scheme %q (expected ws)", u.Scheme)
+	if u.Scheme != "ws" && u.Scheme != "wss" {
+		return nil, fmt.Errorf("live/ws: unsupported scheme %q (expected ws or wss)", u.Scheme)
 	}
 	host := u.Host
 	if !strings.Contains(host, ":") {
-		host += ":80"
+		if u.Scheme == "wss" {
+			host += ":443"
+		} else {
+			host += ":80"
+		}
 	}
 
 	dialTimeout := opts.DialTimeout
 	if dialTimeout <= 0 {
 		dialTimeout = 5 * time.Second
 	}
-	conn, err := net.DialTimeout("tcp", host, dialTimeout)
+	var conn net.Conn
+	if u.Scheme == "wss" {
+		tlsCfg := opts.TLSConfig
+		if tlsCfg == nil {
+			tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
+		} else {
+			tlsCfg = tlsCfg.Clone()
+		}
+		if tlsCfg.ServerName == "" && u.Hostname() != "" {
+			tlsCfg.ServerName = u.Hostname()
+		}
+		conn, err = tls.DialWithDialer(&net.Dialer{Timeout: dialTimeout}, "tcp", host, tlsCfg)
+	} else {
+		conn, err = net.DialTimeout("tcp", host, dialTimeout)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +223,10 @@ func DialWebSocketWithOptions(rawURL string, opts DialWebSocketOptions) (*WSConn
 	}
 
 	originHost := u.Host
+	originScheme := "http"
+	if u.Scheme == "wss" {
+		originScheme = "https"
+	}
 	var reqBuilder strings.Builder
 	fmt.Fprintf(&reqBuilder, "GET %s HTTP/1.1\r\n", path)
 	fmt.Fprintf(&reqBuilder, "Host: %s\r\n", u.Host)
@@ -206,7 +235,7 @@ func DialWebSocketWithOptions(rawURL string, opts DialWebSocketOptions) (*WSConn
 	fmt.Fprintf(&reqBuilder, "Sec-WebSocket-Key: %s\r\n", secKey)
 	reqBuilder.WriteString("Sec-WebSocket-Version: 13\r\n")
 	if opts.Headers == nil || opts.Headers.Get("Origin") == "" {
-		fmt.Fprintf(&reqBuilder, "Origin: http://%s\r\n", originHost)
+		fmt.Fprintf(&reqBuilder, "Origin: %s://%s\r\n", originScheme, originHost)
 	}
 	for k, vals := range opts.Headers {
 		for _, v := range vals {

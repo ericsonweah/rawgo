@@ -9,6 +9,7 @@ export function applyDirectiveAttr(element: HTMLElement, descriptor: DirectiveDe
 export function applyDirectivesToElement(element: HTMLElement, context?: Record<string, unknown>, extra?: Record<string, unknown>): () => void;
 export function applyDirectivesTree(root: Element | DocumentFragment, context?: Record<string, unknown>, extra?: Record<string, unknown>): () => void;
 export function disposeNode(target: Node): void;
+export function disposeTree(target: Node): void;
 export function setDirectiveSchedulerPolicy(policy: { mode?: 'microtask' | 'raf' | 'idle'; budgetMs?: number }): void;
 export function getDirectiveSchedulerPolicy(): { mode: string; budgetMs: number };
 export function rif(element: HTMLElement, source: unknown): unknown;

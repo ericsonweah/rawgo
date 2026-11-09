@@ -13,6 +13,23 @@ import { StyleScoper } from "./StyleScoper.js";
 import { createComponent, mount } from "../component/index.js";
 import { createCache } from "../libs/create-cache.js";
 import { loadView } from "./ViewLoader.js";
+import {
+    IsomorphicBladeEngine,
+    hydrateIsomorphicView,
+    validateBladeTemplate,
+    normalizeViewHtml,
+    BladeDiagnosticError,
+    RAWGO_VIEW_CONTRACT_VERSION,
+} from "../isomorphic/IsomorphicBladeEngine.js";
+
+export {
+    IsomorphicBladeEngine,
+    hydrateIsomorphicView,
+    validateBladeTemplate,
+    normalizeViewHtml,
+    BladeDiagnosticError,
+    RAWGO_VIEW_CONTRACT_VERSION,
+};
 
 const morph = (typeof window !== "undefined" && window.rawnodelivedom) || null;
 
@@ -879,15 +896,47 @@ ${esc(details)}
         return /[\n\r<>{}]|@[A-Za-z_][A-Za-z0-9_]*(?:\s*\(|\b)/.test(template);
     }
 
+    getIsomorphicEngine() {
+        this._isomorphicEngine ||= new IsomorphicBladeEngine(this.options || {});
+        return this._isomorphicEngine;
+    }
+
+    renderIsomorphic(template, data = {}, options = {}) {
+        return this.getIsomorphicEngine().renderString(template, data, options);
+    }
+
     _compileInlineTemplate(template) {
         this._inlineTemplateCache ||= new Map();
         if (this._inlineTemplateCache.has(template)) return this._inlineTemplateCache.get(template);
 
-        const lexer = new Lexer(template);
-        const parser = new Parser(lexer.tokenize());
-        const compiler = new Compiler(parser.parse(), { directives: VanillaBlade._directives });
-        const source = compiler.compile().replace('export function render', 'function render');
-        const render = new Function(`${source}; return render;`)();
+        const useIsomorphicAst =
+            this.options?.profile === 'isomorphic' ||
+            this.options?.cspSafe === true;
+
+        if (!useIsomorphicAst) {
+            try {
+                const lexer = new Lexer(template);
+                const parser = new Parser(lexer.tokenize());
+                const compiler = new Compiler(parser.parse(), { directives: VanillaBlade._directives });
+                const source = compiler.compile().replace('export function render', 'function render');
+                const render = new Function(`${source}; return render;`)();
+                this._inlineTemplateCache.set(template, render);
+                return render;
+            } catch (err) {
+                // Under strict Content-Security-Policy (without 'unsafe-eval'), new Function throws EvalError;
+                // fall back to the CSP-safe IsomorphicBladeEngine AST evaluator.
+            }
+        }
+
+        const isoEngine = this.getIsomorphicEngine();
+        const escapeInterpolation =
+            this.options?.escapeInterpolation ??
+            (this.options?.profile === 'strict' || this.options?.profile === 'isomorphic');
+        const render = (ctx) =>
+            isoEngine.renderString(template, ctx, {
+                escapeInterpolation,
+                validate: false,
+            });
         this._inlineTemplateCache.set(template, render);
         return render;
     }

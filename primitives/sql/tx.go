@@ -31,14 +31,17 @@ func (o TxOptions) toSQL() *sql.TxOptions {
 // Tx wraps a single database transaction (*sql.Tx), keeping all statements and
 // savepoint operations strictly pinned to the transaction's connection.
 type Tx struct {
-	sqlTx     *sql.Tx
-	ownedConn *sql.Conn
-	connOnce  sync.Once
-	dialect   Dialect
-	borrowed  bool
-	settings  handleSettings
-	poolRef   *sql.DB
-	done      atomic.Bool
+	sqlTx                   *sql.Tx
+	ownedConn               *sql.Conn
+	connOnce                sync.Once
+	dialect                 Dialect
+	borrowed                bool
+	settings                handleSettings
+	poolRef                 *sql.DB
+	done                    atomic.Bool
+	afterCommitMu           sync.Mutex
+	afterCommit             []func(context.Context) error
+	savepointAfterCommitIdx map[string]int
 }
 
 func (tx *Tx) releaseOwnedConn() {
@@ -149,9 +152,44 @@ func (tx *Tx) Dialect() Dialect { return tx.dialect }
 // IsBorrowed reports whether the transaction lifecycle belongs to an external caller.
 func (tx *Tx) IsBorrowed() bool { return tx.borrowed }
 
+// OnAfterCommit registers a callback to be invoked strictly AFTER this transaction
+// commits durably on the database server.
+//
+// Lifecycle Guarantees:
+//   - If the transaction is rolled back (via Rollback or a savepoint RollbackTo covering
+//     the registration point), or if Commit fails (including ErrUncertainCommit),
+//     fn is NEVER invoked.
+//   - If the database transaction commits durably and fn returns a non-nil error,
+//     Commit returns an *AfterCommitError (Committed: true, matching ErrAfterCommitFailed)
+//     so callers know the database state is committed and only the post-commit callback failed.
+func (tx *Tx) OnAfterCommit(fn func(ctx context.Context) error) {
+	if tx == nil || fn == nil {
+		return
+	}
+	tx.afterCommitMu.Lock()
+	tx.afterCommit = append(tx.afterCommit, fn)
+	tx.afterCommitMu.Unlock()
+}
+
+// RegisterAfterCommit queues fn on tx.OnAfterCommit when exec is a *Tx, or executes fn
+// immediately when exec is a non-transactional *DB or *Conn.
+func RegisterAfterCommit(ctx context.Context, exec Executor, fn func(ctx context.Context) error) error {
+	if fn == nil {
+		return nil
+	}
+	if tx, ok := exec.(*Tx); ok && tx != nil {
+		tx.OnAfterCommit(fn)
+		return nil
+	}
+	return fn(ctx)
+}
+
 // Exec executes a parameterized statement on the transaction's pinned connection.
 func (tx *Tx) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	rebound, _ := Rebind(tx.dialect, query)
+	if budgetErr := checkQueryBudgetBefore(ctx, "tx_exec", tx.dialect.Name(), rebound); budgetErr != nil {
+		return nil, budgetErr
+	}
 	start := time.Now()
 	res, err := tx.sqlTx.ExecContext(ctx, rebound, args...)
 	var affected int64
@@ -159,6 +197,7 @@ func (tx *Tx) Exec(ctx context.Context, query string, args ...any) (sql.Result, 
 		affected, _ = res.RowsAffected()
 	}
 	wrapped := WrapError("tx_exec", tx.dialect.Name(), tx.settings.redactedTarget, err)
+	recordQueryExecution(ctx, "tx_exec", tx.dialect.Name(), rebound, len(args), affected, time.Since(start), true, wrapped)
 	tx.emitOp(OpExec, start, len(args), affected, ctx, wrapped)
 	return res, wrapped
 }
@@ -166,9 +205,13 @@ func (tx *Tx) Exec(ctx context.Context, query string, args ...any) (sql.Result, 
 // Query executes a parameterized query on the transaction's pinned connection.
 func (tx *Tx) Query(ctx context.Context, query string, args ...any) (*Rows, error) {
 	rebound, _ := Rebind(tx.dialect, query)
+	if budgetErr := checkQueryBudgetBefore(ctx, "tx_query", tx.dialect.Name(), rebound); budgetErr != nil {
+		return nil, budgetErr
+	}
 	start := time.Now()
 	sqlRows, err := tx.sqlTx.QueryContext(ctx, rebound, args...)
 	wrapped := WrapError("tx_query", tx.dialect.Name(), tx.settings.redactedTarget, err)
+	recordQueryExecution(ctx, "tx_query", tx.dialect.Name(), rebound, len(args), 0, time.Since(start), true, wrapped)
 	tx.emitOp(OpQuery, start, len(args), 0, ctx, wrapped)
 	if wrapped != nil {
 		return nil, wrapped
@@ -214,8 +257,37 @@ func (tx *Tx) Commit(ctx context.Context) error {
 	tx.releaseOwnedConn()
 	if err == nil {
 		tx.emitOp(OpCommitTx, start, 0, 0, ctx, nil)
+		tx.afterCommitMu.Lock()
+		callbacks := tx.afterCommit
+		tx.afterCommit = nil
+		tx.savepointAfterCommitIdx = nil
+		tx.afterCommitMu.Unlock()
+
+		var cbErrs []error
+		cbCtx := ctx
+		if cbCtx == nil {
+			cbCtx = context.Background()
+		}
+		for _, fn := range callbacks {
+			if fn != nil {
+				if cbErr := fn(cbCtx); cbErr != nil {
+					cbErrs = append(cbErrs, cbErr)
+				}
+			}
+		}
+		if len(cbErrs) > 0 {
+			return &AfterCommitError{
+				Committed: true,
+				Cause:     errors.Join(cbErrs...),
+			}
+		}
 		return nil
 	}
+
+	tx.afterCommitMu.Lock()
+	tx.afterCommit = nil
+	tx.savepointAfterCommitIdx = nil
+	tx.afterCommitMu.Unlock()
 
 	wrapped := classifyCommitFailure(tx.dialect.Name(), tx.settings.redactedTarget, ctx, err)
 	tx.emitOp(OpCommitTx, start, 0, 0, ctx, wrapped)
@@ -289,6 +361,10 @@ func classifyCommitFailure(dialect, target string, ctx context.Context, err erro
 // returns nil (treating sql.ErrTxDone as already-closed cleanup).
 func (tx *Tx) Rollback() error {
 	tx.done.Store(true)
+	tx.afterCommitMu.Lock()
+	tx.afterCommit = nil
+	tx.savepointAfterCommitIdx = nil
+	tx.afterCommitMu.Unlock()
 	start := time.Now()
 	err := tx.sqlTx.Rollback()
 	tx.releaseOwnedConn()
@@ -315,6 +391,14 @@ func (tx *Tx) Savepoint(ctx context.Context, name string) error {
 	start := time.Now()
 	_, execErr := tx.sqlTx.ExecContext(ctx, "SAVEPOINT "+ident)
 	wrapped := WrapError("savepoint", tx.dialect.Name(), tx.settings.redactedTarget, execErr)
+	if wrapped == nil {
+		tx.afterCommitMu.Lock()
+		if tx.savepointAfterCommitIdx == nil {
+			tx.savepointAfterCommitIdx = make(map[string]int)
+		}
+		tx.savepointAfterCommitIdx[name] = len(tx.afterCommit)
+		tx.afterCommitMu.Unlock()
+	}
 	tx.emitOp(OpSavepoint, start, 0, 0, ctx, wrapped)
 	return wrapped
 }
@@ -328,6 +412,13 @@ func (tx *Tx) RollbackTo(ctx context.Context, name string) error {
 	start := time.Now()
 	_, execErr := tx.sqlTx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+ident)
 	wrapped := WrapError("rollback_to_savepoint", tx.dialect.Name(), tx.settings.redactedTarget, execErr)
+	if wrapped == nil {
+		tx.afterCommitMu.Lock()
+		if idx, ok := tx.savepointAfterCommitIdx[name]; ok && idx >= 0 && idx <= len(tx.afterCommit) {
+			tx.afterCommit = tx.afterCommit[:idx]
+		}
+		tx.afterCommitMu.Unlock()
+	}
 	tx.emitOp(OpSavepoint, start, 0, 0, ctx, wrapped)
 	return wrapped
 }

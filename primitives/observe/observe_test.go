@@ -207,3 +207,220 @@ func TestW3CTraceparentPropagationAndPrometheusTextExposition(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectorHubLiveQueriesTimeTravelOutboxAgentsFlamegraphAndConsole(t *testing.T) {
+	hub := observe.NewInspectorHub(observe.InspectorConfig{
+		ServiceName:          "billing-service",
+		SlowQueryThresholdMs: 10.0,
+	})
+
+	cancel, ch := hub.Subscribe(32)
+	defer cancel()
+
+	// 1. Record Eloquent Query (with RLS + AsOfTx)
+	qRec := hub.RecordQuery(observe.QueryInspectorRecord{
+		Table:          "invoices",
+		Operation:      "SELECT",
+		TenantID:       "tenant-acme",
+		RLSEnforced:    true,
+		BlindIndexUsed: true,
+		AsOfTx:         42,
+		OrderBy:        "amount_cents DESC",
+		Limit:          25,
+		RowCount:       3,
+		DurationMs:     14.5,
+		TraceID:        "4bf92f3577b34da6a3ce929d0e0e4736",
+	})
+	if !qRec.SlowQuery || !qRec.RLSEnforced || !strings.Contains(qRec.QuerySummary, "AS OF TX 42") {
+		t.Fatalf("unexpected query record: %+v", qRec)
+	}
+
+	// 2. Record MVCC Time-Travel Diff
+	ttRec := hub.RecordTimeTravelDiff(observe.TimeTravelInspectorRecord{
+		TxID:      42,
+		Table:     "invoices",
+		Operation: "UPDATE",
+		ModelID:   "inv-101",
+		Before:    map[string]any{"id": "inv-101", "tenant_id": "tenant-acme", "status": "draft", "amount_cents": 1500},
+		After:     map[string]any{"id": "inv-101", "tenant_id": "tenant-acme", "status": "paid", "amount_cents": 2500},
+	})
+	if ttRec.ChangedCount != 2 || ttRec.TenantID != "tenant-acme" || !ttRec.CanRecoverToTx {
+		t.Fatalf("unexpected time-travel diff record: %+v", ttRec)
+	}
+
+	// 3. Record CDC Outbox & Webhook Delivery
+	obRec := hub.RecordOutboxEvent(observe.OutboxInspectorRecord{
+		OutboxID:        "obx-1",
+		DeliveryID:      "dlv-1",
+		Topic:           "invoices.updated",
+		EventName:       "InvoicePaid",
+		Table:           "invoices",
+		Stage:           "dead_letter",
+		ModelID:         "inv-101",
+		TenantID:        "tenant-acme",
+		EndpointID:      "ep-1",
+		EndpointURL:     "https://hooks.acme.internal/events",
+		Status:          "dead_letter",
+		Attempts:        3,
+		MaxAttempts:     3,
+		StatusCode:      502,
+		BreakerState:    "open",
+		SignatureHeader: "t=1700000000,v1=deadbeef",
+	})
+	if obRec.ID == "" {
+		t.Fatal("expected generated outbox inspector ID")
+	}
+
+	// 4. Record AI Agent Execution Graph & Steps
+	hub.RecordAgentRun(observe.AgentInspectorRecord{
+		RunID:       "run-77",
+		GraphName:   "invoice-reconciler",
+		TenantID:    "tenant-acme",
+		Goal:        "Audit and approve invoice inv-101",
+		Status:      "waiting_approval",
+		CurrentNode: "approval_gate",
+		Nodes: []observe.InspectorAgentNode{
+			{Name: "lookup_invoice", Kind: "tool", Next: "approval_gate", Status: "completed"},
+			{Name: "approval_gate", Kind: "approval", Next: "finalize", RequiresApproval: true, Status: "waiting_approval"},
+		},
+	})
+	agRec := hub.RecordAgentStep("run-77", "invoice-reconciler", "tenant-acme", "waiting_approval", observe.InspectorAgentStep{
+		Node:           "lookup_invoice",
+		Kind:           "tool",
+		Thought:        "Querying invoice inv-101 via Eloquent tool",
+		ToolName:       "eloquent.invoices.find",
+		ToolInput:      map[string]any{"id": "inv-101"},
+		ToolOutput:     map[string]any{"status": "paid", "amount_cents": 2500},
+		ApprovalStatus: "pending",
+		DurationMs:     4.2,
+	})
+	if len(agRec.Steps) != 1 || agRec.Status != "waiting_approval" {
+		t.Fatalf("unexpected agent record: %+v", agRec)
+	}
+
+	// 5. Record W3C Distributed Trace Spans & Flamegraph
+	t0 := time.Now().UTC().Add(-20 * time.Millisecond)
+	hub.RecordSpan(observe.InspectorSpan{
+		TraceID:     "4bf92f3577b34da6a3ce929d0e0e4736",
+		SpanID:      "rootspan00000001",
+		Name:        "HTTP POST /api/invoices/pay",
+		Transport:   "http",
+		StartTime:   t0,
+		EndTime:     t0.Add(18 * time.Millisecond),
+		DurationMs:  18.0,
+		Status:      "OK",
+	})
+	trRec := hub.RecordSpan(observe.InspectorSpan{
+		TraceID:      "4bf92f3577b34da6a3ce929d0e0e4736",
+		SpanID:       "childspan0000002",
+		ParentSpanID: "rootspan00000001",
+		Name:         "store.eloquent.update invoices",
+		Transport:    "store",
+		StartTime:    t0.Add(2 * time.Millisecond),
+		EndTime:      t0.Add(12 * time.Millisecond),
+		DurationMs:   10.0,
+		Status:       "OK",
+	})
+	if trRec.SpanCount != 2 || !strings.Contains(trRec.FlamegraphSVG, "<svg") || !strings.Contains(trRec.FoldedStacks, "HTTP POST /api/invoices/pay;store.eloquent.update invoices") {
+		t.Fatalf("unexpected trace flamegraph output: spans=%d folded=%q", trRec.SpanCount, trRec.FoldedStacks)
+	}
+
+	// 6. Trigger Hot-Reload
+	hr := hub.TriggerHotReload("template", "views/invoices/show.blade.html", "invoices.show", "")
+	if hr.Revision != 1 {
+		t.Fatalf("HotReload Revision = %d, want 1", hr.Revision)
+	}
+
+	// Verify real-time subscriber received all events
+	receivedCategories := make(map[string]int)
+	drainLoop:
+	for {
+		select {
+		case ev := <-ch:
+			receivedCategories[ev.Category]++
+		default:
+			break drainLoop
+		}
+	}
+	for _, cat := range []string{"query", "timetravel", "outbox", "agent", "trace", "hot_reload"} {
+		if receivedCategories[cat] == 0 {
+			t.Errorf("expected real-time event for category %q, got counts=%v", cat, receivedCategories)
+		}
+	}
+
+	// 7. Wire Interactive Action Providers and test HTTP Console & Subroutes
+	hub.SetTimeTravelRecoverProvider(func(ctx context.Context, table, modelID string, targetTx uint64) (map[string]any, error) {
+		return map[string]any{"id": modelID, "table": table, "restored_tx": targetTx, "status": "draft"}, nil
+	})
+	hub.SetOutboxReplayProvider(func(ctx context.Context, deliveryID string) (observe.OutboxInspectorRecord, error) {
+		return observe.OutboxInspectorRecord{
+			OutboxID:   "obx-1",
+			DeliveryID: deliveryID,
+			Topic:      "invoices.updated",
+			Stage:      "replayed",
+			Status:     "delivered",
+			StatusCode: 200,
+			Attempts:   4,
+		}, nil
+	})
+	hub.SetAgentApprovalProvider(func(ctx context.Context, runID string, approved bool, reviewer, reason string) (observe.AgentInspectorRecord, error) {
+		return observe.AgentInspectorRecord{
+			RunID:       runID,
+			GraphName:   "invoice-reconciler",
+			Status:      "completed",
+			FinalAnswer: "Approved by " + reviewer + ": " + reason,
+		}, nil
+	})
+
+	handler := hub.Handler()
+
+	// Console HTML
+	consoleRec := httptest.NewRecorder()
+	handler.ServeHTTP(consoleRec, httptest.NewRequest(http.MethodGet, "/_rawgo/inspector", nil))
+	if consoleRec.Code != http.StatusOK || !strings.Contains(consoleRec.Body.String(), "RawGo Developer Inspector Console") || !strings.Contains(consoleRec.Body.String(), `id="rawgo-dev-toolbar"`) {
+		t.Fatalf("unexpected console HTML response: status=%d", consoleRec.Code)
+	}
+
+	// Flamegraph SVG endpoint
+	fgRec := httptest.NewRecorder()
+	handler.ServeHTTP(fgRec, httptest.NewRequest(http.MethodGet, "/_rawgo/inspector/flamegraph?trace_id=4bf92f3577b34da6a3ce929d0e0e4736", nil))
+	if fgRec.Code != http.StatusOK || !strings.Contains(fgRec.Body.String(), "store.eloquent.update invoices") {
+		t.Fatalf("unexpected flamegraph SVG response: status=%d body=%s", fgRec.Code, fgRec.Body.String())
+	}
+
+	// Interactive Time-Travel Recover endpoint
+	recReq := httptest.NewRequest(http.MethodPost, "/_rawgo/inspector/timetravel/recover", strings.NewReader(`{"table":"invoices","model_id":"inv-101","target_tx":41}`))
+	recRes := httptest.NewRecorder()
+	handler.ServeHTTP(recRes, recReq)
+	if recRes.Code != http.StatusOK || !strings.Contains(recRes.Body.String(), `"status":"draft"`) {
+		t.Fatalf("unexpected timetravel recover response: status=%d body=%s", recRes.Code, recRes.Body.String())
+	}
+
+	// Interactive Outbox Replay endpoint
+	repReq := httptest.NewRequest(http.MethodPost, "/_rawgo/inspector/outbox/replay", strings.NewReader(`{"delivery_id":"dlv-1"}`))
+	repRes := httptest.NewRecorder()
+	handler.ServeHTTP(repRes, repReq)
+	if repRes.Code != http.StatusOK || !strings.Contains(repRes.Body.String(), `"status":"delivered"`) {
+		t.Fatalf("unexpected outbox replay response: status=%d body=%s", repRes.Code, repRes.Body.String())
+	}
+
+	// Interactive Agent Approval endpoint
+	appReq := httptest.NewRequest(http.MethodPost, "/_rawgo/inspector/agents/approve", strings.NewReader(`{"run_id":"run-77","approved":true,"reviewer":"alice","reason":"verified invoice"}`))
+	appRes := httptest.NewRecorder()
+	handler.ServeHTTP(appRes, appReq)
+	if appRes.Code != http.StatusOK || !strings.Contains(appRes.Body.String(), "Approved by alice") {
+		t.Fatalf("unexpected agent approval response: status=%d body=%s", appRes.Code, appRes.Body.String())
+	}
+
+	// ToolbarInjectionMiddleware
+	pageHandler := hub.ToolbarInjectionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<html><body><h1>Dashboard</h1></body></html>"))
+	}))
+	pageRes := httptest.NewRecorder()
+	pageHandler.ServeHTTP(pageRes, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
+	if !strings.Contains(pageRes.Body.String(), `id="rawgo-dev-toolbar"`) || !strings.HasSuffix(strings.TrimSpace(pageRes.Body.String()), "</body></html>") {
+		t.Fatalf("expected ToolbarInjectionMiddleware to inject toolbar before </body>, got: %s", pageRes.Body.String())
+	}
+}
+

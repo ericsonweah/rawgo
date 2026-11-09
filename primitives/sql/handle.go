@@ -121,6 +121,7 @@ type handleSettings struct {
 	slowThreshold  time.Duration
 	scanOptions    ScanOptions
 	observer       Observer
+	modelObservers *sync.Map
 }
 
 func defaultHandleSettings() handleSettings {
@@ -128,6 +129,7 @@ func defaultHandleSettings() handleSettings {
 		acquireTimeout: DefaultAcquireTimeout,
 		maxBatchRows:   DefaultMaxBatchRows,
 		slowThreshold:  DefaultSlowOperationThreshold,
+		modelObservers: &sync.Map{},
 	}
 }
 
@@ -390,6 +392,9 @@ func (db *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, 
 		return nil, ErrClosedHandle
 	}
 	rebound, _ := Rebind(db.dialect, query)
+	if budgetErr := checkQueryBudgetBefore(ctx, "exec", db.dialect.Name(), rebound); budgetErr != nil {
+		return nil, budgetErr
+	}
 	start := time.Now()
 
 	var (
@@ -413,6 +418,7 @@ func (db *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, 
 		affected, _ = res.RowsAffected()
 	}
 	wrapped := WrapError("exec", db.dialect.Name(), db.settings.redactedTarget, err)
+	recordQueryExecution(ctx, "exec", db.dialect.Name(), rebound, len(args), affected, time.Since(start), false, wrapped)
 	db.emitOp(OpExec, start, len(args), affected, ctx, wrapped)
 	return res, wrapped
 }
@@ -425,6 +431,9 @@ func (db *DB) Query(ctx context.Context, query string, args ...any) (*Rows, erro
 		return nil, ErrClosedHandle
 	}
 	rebound, _ := Rebind(db.dialect, query)
+	if budgetErr := checkQueryBudgetBefore(ctx, "query", db.dialect.Name(), rebound); budgetErr != nil {
+		return nil, budgetErr
+	}
 	start := time.Now()
 
 	var (
@@ -450,6 +459,7 @@ func (db *DB) Query(ctx context.Context, query string, args ...any) (*Rows, erro
 	}
 
 	wrapped := WrapError("query", db.dialect.Name(), db.settings.redactedTarget, err)
+	recordQueryExecution(ctx, "query", db.dialect.Name(), rebound, len(args), 0, time.Since(start), false, wrapped)
 	db.emitOp(OpQuery, start, len(args), 0, ctx, wrapped)
 	if wrapped != nil {
 		if release != nil {
@@ -605,6 +615,9 @@ func (c *Conn) Exec(ctx context.Context, query string, args ...any) (sql.Result,
 		return nil, ErrClosedHandle
 	}
 	rebound, _ := Rebind(c.dialect, query)
+	if budgetErr := checkQueryBudgetBefore(ctx, "conn_exec", c.dialect.Name(), rebound); budgetErr != nil {
+		return nil, budgetErr
+	}
 	start := time.Now()
 	res, err := c.sqlConn.ExecContext(ctx, rebound, args...)
 	var affected int64
@@ -612,6 +625,7 @@ func (c *Conn) Exec(ctx context.Context, query string, args ...any) (sql.Result,
 		affected, _ = res.RowsAffected()
 	}
 	wrapped := WrapError("conn_exec", c.dialect.Name(), c.settings.redactedTarget, err)
+	recordQueryExecution(ctx, "conn_exec", c.dialect.Name(), rebound, len(args), affected, time.Since(start), false, wrapped)
 	c.emitOp(OpExec, start, len(args), affected, ctx, wrapped)
 	return res, wrapped
 }
@@ -622,9 +636,13 @@ func (c *Conn) Query(ctx context.Context, query string, args ...any) (*Rows, err
 		return nil, ErrClosedHandle
 	}
 	rebound, _ := Rebind(c.dialect, query)
+	if budgetErr := checkQueryBudgetBefore(ctx, "conn_query", c.dialect.Name(), rebound); budgetErr != nil {
+		return nil, budgetErr
+	}
 	start := time.Now()
 	sqlRows, err := c.sqlConn.QueryContext(ctx, rebound, args...)
 	wrapped := WrapError("conn_query", c.dialect.Name(), c.settings.redactedTarget, err)
+	recordQueryExecution(ctx, "conn_query", c.dialect.Name(), rebound, len(args), 0, time.Since(start), false, wrapped)
 	c.emitOp(OpQuery, start, len(args), 0, ctx, wrapped)
 	if wrapped != nil {
 		return nil, wrapped

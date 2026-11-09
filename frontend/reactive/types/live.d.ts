@@ -12,3 +12,6 @@ export class LiveRuntime { constructor(options?: LiveRuntimeOptions); readonly c
 export function createLiveRuntime(options?: LiveRuntimeOptions): LiveRuntime;
 
 export const LIVE_PROTOCOL_VERSION: 2;
+export class LiveClientBridge { constructor(options?: Record<string, unknown>); close(): void; }
+export class LiveClientComponent { constructor(root: Element, options?: Record<string, unknown>); dispose(): void; }
+export function getLiveClientBridgeHub(options?: Record<string, unknown>): LiveClientBridge;

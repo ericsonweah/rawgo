@@ -351,3 +351,8 @@ export function composeAbortSignals(signals?: Array<AbortSignal | null | undefin
 export function withDeadline<T>(operation: T | ((signal?: AbortSignal) => MaybePromise<T>), options?: Dictionary): Promise<T>;
 export function normalizeViewName(input: unknown, options?: Dictionary): string;
 export function cooperativeYield(mode?: 'microtask' | 'raf' | 'idle'): Promise<void>;
+export class SchemaValidator { constructor(schema: Dictionary, options?: Dictionary); validate(data: unknown, options?: Dictionary): Dictionary; }
+export function createSchemaValidator(schema: Dictionary, options?: Dictionary): SchemaValidator;
+export function validateSchemaSync(schema: Dictionary, data: unknown, options?: Dictionary): Dictionary;
+export function validateFieldSync(rules: unknown, value: unknown, field?: string, data?: Dictionary): string[];
+export function syncFormAccessibility(form: Element, errors?: Dictionary): void;

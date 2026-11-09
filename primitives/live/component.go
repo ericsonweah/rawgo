@@ -490,6 +490,28 @@ func (b *ComponentBase) FallbackInputs(action, returnTo string) HTML {
 	}, action, returnTo)
 }
 
+// RenderView renders the named template via the Engine's configured ViewRenderer
+// (such as rawgo-view / Blade when composed in MVC or an application), falling back
+// to RenderTemplate with fallbackTemplate if no ViewRenderer is configured.
+func (b *ComponentBase) RenderView(ctx context.Context, viewName string, data any, fallbackTemplate ...string) (HTML, error) {
+	b.mu.Lock()
+	eng := b.engine
+	b.mu.Unlock()
+	if eng != nil && eng.cfg.ViewRenderer != nil {
+		out, err := eng.cfg.ViewRenderer(ctx, viewName, data)
+		if err == nil {
+			return out, nil
+		}
+		if len(fallbackTemplate) == 0 || fallbackTemplate[0] == "" {
+			return "", err
+		}
+	}
+	if len(fallbackTemplate) > 0 && fallbackTemplate[0] != "" {
+		return RenderTemplate(viewName, fallbackTemplate[0], data)
+	}
+	return "", fmt.Errorf("live: no ViewRenderer configured for view %q and no fallback template supplied", viewName)
+}
+
 func (b *ComponentBase) drainEffects() SideEffects {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -103,7 +103,70 @@ var (
 
 	// ErrIrreversibleMigration indicates a downward migration is marked irreversible or has no DownSQL.
 	ErrIrreversibleMigration = errors.New("rawsql: migration is irreversible")
+
+	// ErrNotFound aliases database/sql.ErrNoRows so ORM and SQL callers can check either sentinel.
+	ErrNotFound = sql.ErrNoRows
+
+	// ErrMultipleRows indicates Sole(ctx) matched more than one row when at most one was expected.
+	ErrMultipleRows = errors.New("rawsql: query returned more than one row for Sole()")
+
+	// ErrQueryBudgetExceeded indicates an operation or preload exceeded the active WithQueryBudget limit.
+	ErrQueryBudgetExceeded = errors.New("rawsql: query budget exceeded")
+
+	// ErrMassAssignmentBlocked indicates an untrusted update map attempted to set a guarded or unallowed column.
+	ErrMassAssignmentBlocked = errors.New("rawsql: column is not allowed for mass assignment")
+
+	// ErrPartialModelWrite indicates a full-model replace was attempted on a partially projected struct.
+	ErrPartialModelWrite = errors.New("rawsql: refusing full-model write from partially projected struct; use Patch or UpdateColumns")
+
+	// ErrOptimisticLockFailed indicates a versioned update matched 0 rows because the record was modified or deleted concurrently.
+	ErrOptimisticLockFailed = errors.New("rawsql: optimistic lock version conflict")
+
+	// ErrCrossTenantAccess indicates a read, write, or association crossed the active tenant scope.
+	ErrCrossTenantAccess = errors.New("rawsql: operation violates tenant isolation scope")
+
+	// ErrMissingTenantScope indicates a tenant-scoped model required a tenant ID that was not provided.
+	ErrMissingTenantScope = errors.New("rawsql: tenant scope is required for this model operation")
+
+	// ErrDisallowedSort indicates an untrusted sort column or direction was rejected by OrderByAllowed.
+	ErrDisallowedSort = errors.New("rawsql: sort column or direction is not in the allowed list")
+
+	// ErrInvalidCursor indicates a keyset pagination cursor is malformed or does not match the query's sort signature.
+	ErrInvalidCursor = errors.New("rawsql: invalid or mismatched keyset pagination cursor")
+
+	// ErrMissingRelationKey indicates a projection omitted the foreign or owner key required to link an eager-loaded relation.
+	ErrMissingRelationKey = errors.New("rawsql: projection omits key required for eager-loaded relation")
+
+	// ErrAmbiguousRelationLimit indicates Limit() was called directly on a multi-parent preload instead of PerParentLimit().
+	ErrAmbiguousRelationLimit = errors.New("rawsql: ambiguous Limit() on preload query; use PerParentLimit(n) for per-parent semantics or GlobalLimit(n)")
+
+	// ErrStopChunk may be returned by a ChunkById or Stream callback to stop iteration cleanly without error.
+	ErrStopChunk = errors.New("rawsql: stop chunk iteration")
+
+	// ErrAfterCommitFailed indicates the database transaction committed durably, but a post-commit callback failed.
+	ErrAfterCommitFailed = errors.New("rawsql: transaction committed, but an AfterCommit callback returned an error")
 )
+
+// AfterCommitError reports that a database transaction committed durably (Committed == true),
+// while one or more registered OnAfterCommit callbacks failed afterward.
+type AfterCommitError struct {
+	Committed bool
+	Cause     error
+}
+
+func (e *AfterCommitError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("rawsql: transaction committed (committed=%v), after-commit callback failed: %v", e.Committed, e.Cause)
+}
+
+func (e *AfterCommitError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return errors.Join(ErrAfterCommitFailed, e.Cause)
+}
 
 // ServerErrorer may be implemented by database driver errors (including rawgo-sql's
 // own MySQL/MariaDB and PostgreSQL drivers) to expose native database error details
