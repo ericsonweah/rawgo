@@ -76,6 +76,8 @@ require (
 	rawgo.local/primitives/validation v0.2.0
 	rawgo.local/primitives/vector v0.1.0
 	rawgo.local/primitives/view v0.1.0
+	rawgo.local/primitives/wasm v0.1.0
+	rawgo.local/primitives/workflow v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -153,5 +155,7 @@ replace (
 	rawgo.local/primitives/validation => ../../primitives/validation
 	rawgo.local/primitives/vector => ../../primitives/vector
 	rawgo.local/primitives/view => ../../primitives/view
+	rawgo.local/primitives/wasm => ../../primitives/wasm
+	rawgo.local/primitives/workflow => ../../primitives/workflow
 	rawgo.local/primitives/ws => ../../primitives/ws
 )

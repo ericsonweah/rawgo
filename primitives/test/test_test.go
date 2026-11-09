@@ -588,3 +588,87 @@ func FuzzValidateSafeRelPath(f *testing.F) {
 		}
 	})
 }
+
+func TestJepsenLinearizabilityVerifierReBACZookiesAndSagaInvariants(t *testing.T) {
+	t.Parallel()
+
+	// 1. Concurrent Register History — Linearizable!
+	// Client 1 writes "v1" at [10, 30]
+	// Client 2 concurrently writes "v2" at [20, 40]
+	// Client 3 concurrently reads "v2" at [25, 35]
+	// Client 4 reads "v1" at [22, 28] (overlaps both writes, so order W(v2) -> R(v2) -> W(v1) -> R(v1) is valid!)
+	validHistory := []HistoryOp{
+		{ID: 1, ClientID: "c1", OpType: "write", Input: "v1", InvokeTime: 10, CompleteTime: 30},
+		{ID: 2, ClientID: "c2", OpType: "write", Input: "v2", InvokeTime: 20, CompleteTime: 40},
+		{ID: 3, ClientID: "c3", OpType: "read", Output: "v2", InvokeTime: 25, CompleteTime: 35},
+		{ID: 4, ClientID: "c4", OpType: "read", Output: "v1", InvokeTime: 22, CompleteTime: 28},
+	}
+	resValid := CheckLinearizability(validHistory, RegisterModel("v0"))
+	RequireTrue(t, resValid.Linearizable, "overlapping concurrent register history must be linearizable")
+	RequireEqual(t, len(resValid.LinearizationOrder), 4)
+
+	// 2. Non-Linearizable Stale Read Violation!
+	// Op 1: W("v1") [10, 20]
+	// Op 2: W("v2") [30, 40] (strictly after W("v1"))
+	// Op 3: R("v1") [50, 60] (strictly after W("v2") completed -> stale read violation!)
+	staleHistory := []HistoryOp{
+		{ID: 1, ClientID: "c1", OpType: "write", Input: "v1", InvokeTime: 10, CompleteTime: 20},
+		{ID: 2, ClientID: "c2", OpType: "write", Input: "v2", InvokeTime: 30, CompleteTime: 40},
+		{ID: 3, ClientID: "c3", OpType: "read", Output: "v1", InvokeTime: 50, CompleteTime: 60},
+	}
+	resStale := CheckLinearizability(staleHistory, RegisterModel("v0"))
+	RequireFalse(t, resStale.Linearizable, "stale read after completed write must fail linearizability")
+	RequireEqual(t, resStale.ViolationOpID, 3)
+
+	// 3. ReBAC Zanzibar Zookie Monotonicity & New-Enemy Verification
+	zookieValid := VerifyReBACZookieConsistency([]ReBACZookieHistoryEvent{
+		{EventID: 1, Kind: "write_tuple", Tuple: "doc:roadmap#viewer@user:eve", Zookie: 10},
+		{EventID: 2, Kind: "check", Tuple: "doc:roadmap#viewer@user:eve", Zookie: 10, MinZookie: 10, Allowed: true},
+		{EventID: 3, Kind: "delete_tuple", Tuple: "doc:roadmap#viewer@user:eve", Zookie: 11},
+		{EventID: 4, Kind: "check", Tuple: "doc:roadmap#viewer@user:eve", Zookie: 11, MinZookie: 11, Allowed: false},
+	})
+	RequireTrue(t, zookieValid.Valid)
+
+	zookieNewEnemy := VerifyReBACZookieConsistency([]ReBACZookieHistoryEvent{
+		{EventID: 1, Kind: "write_tuple", Tuple: "doc:roadmap#viewer@user:eve", Zookie: 10},
+		{EventID: 2, Kind: "delete_tuple", Tuple: "doc:roadmap#viewer@user:eve", Zookie: 11},
+		// New-enemy violation: check at MinZookie=11 still returns Allowed=true!
+		{EventID: 3, Kind: "check", Tuple: "doc:roadmap#viewer@user:eve", Zookie: 11, MinZookie: 11, Allowed: true},
+	})
+	RequireFalse(t, zookieNewEnemy.Valid)
+
+	// 4. Distributed Saga Reverse Compensation & Pivot Invariant Checker
+	sagaRes := VerifySagaInvariants([]SagaTraceRecord{
+		{
+			SagaID:     "saga-ok-compensated",
+			Status:     "compensated",
+			PivotIndex: 2,
+			Events: []SagaStepEvent{
+				{StepIndex: 0, StepName: "reserve_inventory", Phase: "forward", Status: "succeeded", IdempotencyKey: "k0"},
+				{StepIndex: 1, StepName: "authorize_card", Phase: "forward", Status: "succeeded", IdempotencyKey: "k1"},
+				{StepIndex: 2, StepName: "capture_payment", Phase: "forward", Status: "failed"},
+				// Exact reverse order: 1 then 0
+				{StepIndex: 1, StepName: "authorize_card", Phase: "compensate", Status: "compensated", IdempotencyKey: "c1"},
+				{StepIndex: 0, StepName: "reserve_inventory", Phase: "compensate", Status: "compensated", IdempotencyKey: "c0"},
+			},
+		},
+	})
+	RequireTrue(t, sagaRes.Valid)
+
+	// Violation: compensating after pivot passed!
+	sagaPivotViolation := VerifySagaInvariants([]SagaTraceRecord{
+		{
+			SagaID:      "saga-bad-pivot",
+			Status:      "compensated",
+			PivotIndex:  1,
+			PivotPassed: true,
+			Events: []SagaStepEvent{
+				{StepIndex: 0, StepName: "reserve_inventory", Phase: "forward", Status: "succeeded"},
+				{StepIndex: 1, StepName: "capture_payment", Phase: "forward", Status: "succeeded"},
+				{StepIndex: 0, StepName: "reserve_inventory", Phase: "compensate", Status: "compensated"},
+			},
+		},
+	})
+	RequireFalse(t, sagaPivotViolation.Valid)
+}
+

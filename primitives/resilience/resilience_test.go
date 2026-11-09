@@ -1336,3 +1336,60 @@ func TestWebhookFanOutMeshHMACSignatureCircuitBreakingRetriesAndDLQReplay(t *tes
 	}
 }
 
+func TestChaosEngineNetworkPartitionsClockSkewPacketLossAndDeterministicScheduleReplay(t *testing.T) {
+	ctx := context.Background()
+	ce := NewChaosEngine(20261109)
+	ce.SetSimulateDelayOnly(true)
+
+	// 1. Asymmetric and symmetric network partitions
+	ce.PartitionLink("node-a", "node-b", true) // asymmetric: node-a -> node-b blocked, node-b -> node-a open
+	if !ce.IsPartitioned("node-a", "node-b") {
+		t.Fatal("expected node-a -> node-b to be partitioned")
+	}
+	if ce.IsPartitioned("node-b", "node-a") {
+		t.Fatal("expected node-b -> node-a to remain unpartitioned on asymmetric link")
+	}
+	_, _, err := ce.InterceptTransport(ctx, "tcp", "node-a", "node-b", "cluster.gossip", []byte("ping"))
+	if !errors.Is(err, ErrChaosNetworkPartition) {
+		t.Fatalf("expected ErrChaosNetworkPartition on node-a -> node-b, got %v", err)
+	}
+	ce.HealLink("node-a", "node-b")
+
+	// 2. Node clock skew
+	ce.SetNodeClockSkew("node-c", 45*time.Second)
+	decSkew := ce.Evaluate(ctx, ChaosProbe{
+		Protocol:   "ws",
+		SourceNode: "node-c",
+		Route:      "/ws/live",
+	})
+	if decSkew.ClockSkew != 45*time.Second {
+		t.Fatalf("expected 45s clock skew on node-c, got %v", decSkew.ClockSkew)
+	}
+
+	// 3. Deterministic schedule replay with seeded PRNG (Probability = 0.5)
+	ce.ClearRules()
+	ce.AddRule(ChaosRule{
+		ID:          "flaky_udp_loss",
+		FaultType:   FaultPacketLoss,
+		Protocol:    "udp",
+		Probability: 0.5,
+		Enabled:     true,
+	})
+
+	ce.Reseed(99999)
+	run1 := make([]bool, 20)
+	for i := 0; i < 20; i++ {
+		d := ce.Evaluate(ctx, ChaosProbe{Protocol: "udp", Route: "telemetry.emit"})
+		run1[i] = d.PacketDropped
+	}
+
+	ce.Reseed(99999)
+	for i := 0; i < 20; i++ {
+		d := ce.Evaluate(ctx, ChaosProbe{Protocol: "udp", Route: "telemetry.emit"})
+		if d.PacketDropped != run1[i] {
+			t.Fatalf("deterministic schedule replay diverged at step %d: got %v want %v", i, d.PacketDropped, run1[i])
+		}
+	}
+}
+
+

@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -647,3 +648,111 @@ func TestCEPStreamWindowPatternAndJoinMaterializationWithLateRefinementRollupRet
 		t.Fatalf("unexpected QueryStreamJoins result: %+v (err=%v)", joinRes.Rows, err)
 	}
 }
+
+func TestRGColBinaryColumnarFormatPredicatePushdownSchemaEvolutionAndIPCStream(t *testing.T) {
+	eng := NewEngine()
+	base := time.Date(2026, 11, 9, 10, 0, 0, 0, time.UTC)
+
+	rows := make([]map[string]any, 0, 120)
+	for i := 0; i < 120; i++ {
+		region := "us-east"
+		if i >= 60 {
+			region = "eu-central"
+		}
+		var discount any
+		if i%5 == 0 {
+			discount = float64(10.5)
+		}
+		rows = append(rows, map[string]any{
+			"order_id":    fmt.Sprintf("ord-%03d", i),
+			"region":      region,
+			"seq_num":     int64(i + 1),
+			"amount":      float64((i + 1) * 10),
+			"is_priority": i%2 == 0,
+			"discount":    discount,
+			"created_at":  base.Add(time.Duration(i) * time.Minute),
+		})
+	}
+	if _, err := eng.InsertBatch("orders_col", rows); err != nil {
+		t.Fatalf("InsertBatch orders_col: %v", err)
+	}
+
+	// 1. Export .rgcol binary format (RowGroupSize=50 -> 3 row groups: [0..49], [50..99], [100..119])
+	var rgcolBuf bytes.Buffer
+	exportStats, err := eng.ExportRGCol("orders_col", &rgcolBuf, RGColWriteOptions{
+		RowGroupSize: 50,
+	})
+	if err != nil {
+		t.Fatalf("ExportRGCol failed: %v", err)
+	}
+	if exportStats.TotalRows != 120 || exportStats.RowGroupsTotal != 3 {
+		t.Fatalf("expected TotalRows=120 RowGroupsTotal=3, got %+v", exportStats)
+	}
+	rawRGCol := rgcolBuf.Bytes()
+
+	// 2. QueryRGCol directly on binary .rgcol with RowGroup Zone-Map Predicate Pushdown + Schema Evolution!
+	// Filter: seq_num > 105 (should prune RowGroup 0 [1..50] and RowGroup 1 [51..100], scanning only RowGroup 2 [101..120]!)
+	// Plus Schema Evolution: rename 'region' -> 'geo_region' via Aliases, add 'currency' with DefaultValue='USD', and widen 'seq_num' -> TypeFloat64!
+	qRes, qStats, err := QueryRGCol(bytes.NewReader(rawRGCol), RGColReadOptions{
+		Columns: []string{"order_id", "geo_region", "seq_num", "currency", "is_priority"},
+		Where: []Filter{
+			{Column: "seq_num", Operator: ">", Value: int64(105)},
+		},
+		EvolveSchema: []RGColColumnSchema{
+			{Name: "order_id", Type: TypeString},
+			{Name: "geo_region", Type: TypeString, Aliases: []string{"region"}},
+			{Name: "seq_num", Type: TypeFloat64}, // widened from int64 to float64
+			{Name: "currency", Type: TypeString, DefaultValue: "USD"},
+			{Name: "is_priority", Type: TypeBool},
+		},
+	})
+	if err != nil {
+		t.Fatalf("QueryRGCol failed: %v", err)
+	}
+	if qStats.RowGroupsTotal != 3 || qStats.RowGroupsPruned != 2 || qStats.RowGroupsScanned != 1 {
+		t.Fatalf("expected RowGroupsTotal=3 Pruned=2 Scanned=1, got %+v", qStats)
+	}
+	if len(qRes.Rows) != 15 {
+		t.Fatalf("expected 15 rows for seq_num > 105, got %d", len(qRes.Rows))
+	}
+	firstRow := qRes.Rows[0]
+	if firstRow["geo_region"] != "eu-central" || firstRow["currency"] != "USD" || firstRow["seq_num"] != float64(106) {
+		t.Fatalf("schema evolution mismatch on first row: %+v", firstRow)
+	}
+
+	// 3. ImportRGCol into a fresh Engine with schema evolution
+	eng2 := NewEngine()
+	impStats, err := eng2.ImportRGCol("orders_imported", bytes.NewReader(rawRGCol), RGColReadOptions{
+		EvolveSchema: []RGColColumnSchema{
+			{Name: "order_id", Type: TypeString},
+			{Name: "geo_region", Type: TypeString, Aliases: []string{"region"}},
+			{Name: "amount", Type: TypeFloat64},
+			{Name: "tenant_id", Type: TypeString, DefaultValue: "acme-global"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ImportRGCol failed: %v", err)
+	}
+	if impStats.RowsReturned != 120 || impStats.RowGroupsScanned != 3 {
+		t.Fatalf("unexpected ImportRGCol stats: %+v", impStats)
+	}
+
+	// 4. Streaming Arrow-style Binary IPC Frames (RGIPC) over io.Reader / io.Writer
+	var ipcBuf bytes.Buffer
+	ipcExportStats, err := eng.ExportIPCStream("orders_col", &ipcBuf, 45)
+	if err != nil {
+		t.Fatalf("ExportIPCStream failed: %v", err)
+	}
+	if ipcExportStats.RowGroupsTotal != 3 || ipcExportStats.TotalRows != 120 {
+		t.Fatalf("unexpected ExportIPCStream stats: %+v", ipcExportStats)
+	}
+
+	ipcImportStats, err := eng2.ImportIPCStream("orders_ipc", bytes.NewReader(ipcBuf.Bytes()))
+	if err != nil {
+		t.Fatalf("ImportIPCStream failed: %v", err)
+	}
+	if ipcImportStats.RowGroupsScanned != 3 || ipcImportStats.RowsReturned != 120 {
+		t.Fatalf("unexpected ImportIPCStream stats: %+v", ipcImportStats)
+	}
+}
+

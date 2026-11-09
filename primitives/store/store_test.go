@@ -1063,6 +1063,72 @@ func TestStoreSagaExecutionsAndStepIdempotencyWithMultiTenantRLS(t *testing.T) {
 	}
 }
 
+func TestStoreWorkflowTablesPersistenceAndMultiTenantRLS(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	tenantAlpha := store.WithTenant(context.Background(), "tenant-alpha")
+	tenantBeta := store.WithTenant(context.Background(), "tenant-beta")
+
+	runRec := store.WorkflowRunRecord{
+		RunID:         "wf-run-1",
+		WorkflowName:  "subscription_onboarding",
+		Status:        "waiting_signal",
+		HistoryLength: 2,
+		RunJSON:       []byte(`{"run_id":"wf-run-1","workflow_name":"subscription_onboarding","status":"waiting_signal"}`),
+	}
+	if err := db.SaveWorkflowRun(tenantAlpha, runRec); err != nil {
+		t.Fatalf("SaveWorkflowRun: %v", err)
+	}
+
+	loadedRun, found, err := db.LoadWorkflowRun(tenantAlpha, "wf-run-1")
+	if err != nil || !found || loadedRun.RunID != "wf-run-1" || loadedRun.TenantID != "tenant-alpha" {
+		t.Fatalf("LoadWorkflowRun: found=%v got %+v err=%v", found, loadedRun, err)
+	}
+
+	// Cross-tenant RLS isolation
+	if _, _, err := db.LoadWorkflowRun(tenantBeta, "wf-run-1"); !errors.Is(err, store.ErrCrossTenantAccess) {
+		t.Fatalf("expected ErrCrossTenantAccess on LoadWorkflowRun from tenant-beta, got %v", err)
+	}
+
+	// History events
+	if _, err := db.AppendWorkflowEvent(tenantAlpha, store.WorkflowEventRecord{
+		RunID:     "wf-run-1",
+		EventType: "workflow_started",
+		StepKey:   "start",
+		EventJSON: []byte(`{"event_id":1,"event_type":"workflow_started"}`),
+	}); err != nil {
+		t.Fatalf("AppendWorkflowEvent: %v", err)
+	}
+	events, err := db.ListWorkflowEvents(tenantAlpha, "wf-run-1")
+	if err != nil || len(events) != 1 || events[0].EventID != 1 {
+		t.Fatalf("ListWorkflowEvents: got %+v err=%v", events, err)
+	}
+
+	// Signals
+	if err := db.SaveWorkflowSignal(tenantAlpha, store.WorkflowSignalRecord{
+		ID:         "wf-run-1:kyc_approved:1",
+		RunID:      "wf-run-1",
+		SignalName: "kyc_approved",
+		SignalJSON: []byte(`{"verified":true}`),
+	}); err != nil {
+		t.Fatalf("SaveWorkflowSignal: %v", err)
+	}
+	sig, ok, err := db.ConsumeWorkflowSignal(tenantAlpha, "wf-run-1", "kyc_approved")
+	if err != nil || !ok || sig.SignalName != "kyc_approved" {
+		t.Fatalf("ConsumeWorkflowSignal: ok=%v sig=%+v err=%v", ok, sig, err)
+	}
+	_, ok2, err := db.ConsumeWorkflowSignal(tenantAlpha, "wf-run-1", "kyc_approved")
+	if err != nil || ok2 {
+		t.Fatalf("expected second ConsumeWorkflowSignal to return ok=false, got ok=%v err=%v", ok2, err)
+	}
+}
+
+
 
 
 
