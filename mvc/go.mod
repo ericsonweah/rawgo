@@ -104,6 +104,10 @@ require (
 	rawgo.local/primitives/opt v0.1.0
 	rawgo.local/primitives/wavelet v0.1.0
 	rawgo.local/primitives/oram v0.1.0
+	rawgo.local/primitives/tda v0.1.0
+	rawgo.local/primitives/mechanism v0.1.0
+	rawgo.local/primitives/entropy v0.1.0
+	rawgo.local/primitives/pareto v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
@@ -235,6 +239,10 @@ replace (
 	rawgo.local/primitives/opt => ../primitives/opt
 	rawgo.local/primitives/wavelet => ../primitives/wavelet
 	rawgo.local/primitives/oram => ../primitives/oram
+	rawgo.local/primitives/tda => ../primitives/tda
+	rawgo.local/primitives/mechanism => ../primitives/mechanism
+	rawgo.local/primitives/entropy => ../primitives/entropy
+	rawgo.local/primitives/pareto => ../primitives/pareto
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/reconcile => ../primitives/reconcile

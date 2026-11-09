@@ -131,6 +131,10 @@ require (
 	rawgo.local/primitives/opt v0.1.0
 	rawgo.local/primitives/wavelet v0.1.0
 	rawgo.local/primitives/oram v0.1.0
+	rawgo.local/primitives/tda v0.1.0
+	rawgo.local/primitives/mechanism v0.1.0
+	rawgo.local/primitives/entropy v0.1.0
+	rawgo.local/primitives/pareto v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -263,5 +267,9 @@ replace (
 	rawgo.local/primitives/opt => ../../primitives/opt
 	rawgo.local/primitives/wavelet => ../../primitives/wavelet
 	rawgo.local/primitives/oram => ../../primitives/oram
+	rawgo.local/primitives/tda => ../../primitives/tda
+	rawgo.local/primitives/mechanism => ../../primitives/mechanism
+	rawgo.local/primitives/entropy => ../../primitives/entropy
+	rawgo.local/primitives/pareto => ../../primitives/pareto
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
