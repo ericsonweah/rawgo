@@ -1369,6 +1369,93 @@ func TestStoreLSMAndStreamTablesPersistenceWithMultiTenantRLS(t *testing.T) {
 	}
 }
 
+type graphMemberModel struct {
+	ID       string `db:"id,primary"`
+	TenantID string `db:"tenant_id,rls"`
+	Name     string `db:"name"`
+	Role     string `db:"role"`
+}
+
+func (graphMemberModel) TableName() string { return "graph_members" }
+
+func TestStoreGraphPersistenceAndEloquentWhereGraphConnectedWithRLS(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	ctxAlpha := store.WithTenant(context.Background(), "tenant-alpha")
+	ctxBeta := store.WithTenant(context.Background(), "tenant-beta")
+
+	if err := store.AutoMigrate[graphMemberModel](ctxAlpha, db); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	members := []graphMemberModel{
+		{ID: "u-alice", Name: "Alice", Role: "staff"},
+		{ID: "u-bob", Name: "Bob", Role: "senior"},
+		{ID: "u-carol", Name: "Carol", Role: "principal"},
+		{ID: "u-isolated", Name: "Isolated", Role: "guest"},
+	}
+	for i := range members {
+		if err := store.Model[graphMemberModel](db).Create(ctxAlpha, &members[i]); err != nil {
+			t.Fatalf("Create(%s): %v", members[i].ID, err)
+		}
+	}
+	betaMember := graphMemberModel{ID: "u-beta", Name: "Beta", Role: "admin"}
+	if err := store.Model[graphMemberModel](db).Create(ctxBeta, &betaMember); err != nil {
+		t.Fatalf("Create betaMember: %v", err)
+	}
+
+	// Persist nodes and edges in _rawgo_graph_* for tenant-alpha
+	for _, m := range members {
+		if err := db.SaveGraphNode(ctxAlpha, store.GraphNodeRecord{
+			NodeID:     m.ID,
+			Labels:     []string{"User"},
+			Properties: map[string]any{"name": m.Name, "role": m.Role},
+		}); err != nil {
+			t.Fatalf("SaveGraphNode(%s): %v", m.ID, err)
+		}
+	}
+	if err := db.SaveGraphEdge(ctxAlpha, store.GraphEdgeRecord{
+		FromNodeID: "u-alice",
+		ToNodeID:   "u-bob",
+		EdgeType:   "FOLLOWS",
+		Weight:     1.0,
+	}); err != nil {
+		t.Fatalf("SaveGraphEdge(alice->bob): %v", err)
+	}
+	if err := db.SaveGraphEdge(ctxAlpha, store.GraphEdgeRecord{
+		FromNodeID: "u-bob",
+		ToNodeID:   "u-carol",
+		EdgeType:   "FOLLOWS",
+		Weight:     1.0,
+	}); err != nil {
+		t.Fatalf("SaveGraphEdge(bob->carol): %v", err)
+	}
+	if err := db.SaveGraphEdge(ctxBeta, store.GraphEdgeRecord{
+		FromNodeID: "u-alice",
+		ToNodeID:   "u-beta",
+		EdgeType:   "FOLLOWS",
+		Weight:     1.0,
+	}); err != nil {
+		t.Fatalf("SaveGraphEdge beta: %v", err)
+	}
+
+	// Query Eloquent models reachable from u-alice in 1..2 FOLLOWS hops
+	connected, err := store.Model[graphMemberModel](db).
+		Scopes(store.GraphTraversalScope[graphMemberModel](ctxAlpha, "u-alice", "FOLLOWS", 1, 2)).
+		OrderBy("id", false).
+		Get(ctxAlpha)
+	if err != nil {
+		t.Fatalf("WhereGraphConnected Get: %v", err)
+	}
+	if len(connected) != 2 || connected[0].ID != "u-bob" || connected[1].ID != "u-carol" {
+		t.Fatalf("expected [u-bob, u-carol] reachable in 1..2 hops, got %+v", connected)
+	}
+}
+
 
 
 

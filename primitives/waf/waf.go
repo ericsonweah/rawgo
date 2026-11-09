@@ -1,0 +1,766 @@
+package waf
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Verdict represents the WAF decision for a packet or HTTP request.
+type Verdict string
+
+const (
+	VerdictAllow     Verdict = "ALLOW"
+	VerdictChallenge Verdict = "CHALLENGE"
+	VerdictTarpit    Verdict = "TARPIT"
+	VerdictBlock     Verdict = "BLOCK"
+)
+
+// AttackCategory classifies detected L7 threats.
+type AttackCategory string
+
+const (
+	CategorySQLi          AttackCategory = "SQLI"
+	CategoryXSS           AttackCategory = "XSS"
+	CategorySSRF          AttackCategory = "SSRF"
+	CategoryPathTraversal AttackCategory = "PATH_TRAVERSAL"
+	CategoryCmdInjection  AttackCategory = "CMD_INJECTION"
+	CategoryBotAnomaly    AttackCategory = "BOT_ANOMALY"
+	CategoryBPFFilter     AttackCategory = "BPF_FILTER"
+	CategoryRateTarpit    AttackCategory = "RATE_TARPIT"
+)
+
+// ============================================================================
+// 1. BPF-Style Packet & L7 Request Filter Bytecode VM
+// ============================================================================
+
+// BPFOpcode defines an instruction in the pure-Go BPF-style request filter VM.
+type BPFOpcode uint8
+
+const (
+	OpLoadField    BPFOpcode = iota + 1 // Load packet/request field (method, path, query, body, client_ip, ja3, body_len) into reg A
+	OpLoadHeader                        // Load HTTP header[Operand] into reg A
+	OpJumpEq                            // If reg A == Operand (or IntVal), jump +JumpTrue else +JumpFalse
+	OpJumpContains                      // If reg A contains Operand (case-insensitive), jump +JumpTrue else +JumpFalse
+	OpJumpGT                            // If numeric reg A > IntVal, jump +JumpTrue else +JumpFalse
+	OpAddScore                          // Add IntVal to anomaly score accumulator and tag RuleID
+	OpRetVerdict                        // Immediately terminate VM with Verdict(Operand)
+)
+
+// BPFInstruction is a single instruction in a compiled BPFProgram.
+type BPFInstruction struct {
+	Op        BPFOpcode `json:"op"`
+	Operand   string    `json:"operand,omitempty"`
+	IntVal    int       `json:"int_val,omitempty"`
+	JumpTrue  int       `json:"jump_true,omitempty"`
+	JumpFalse int       `json:"jump_false,omitempty"`
+	RuleID    string    `json:"rule_id,omitempty"`
+}
+
+// BPFProgram is a sequence of deterministic BPF filter instructions with an instruction budget.
+type BPFProgram struct {
+	Name         string           `json:"name"`
+	Instructions []BPFInstruction `json:"instructions"`
+	MaxSteps     int              `json:"max_steps"`
+}
+
+// BPFExecutionResult reports the outcome of running a BPFProgram against a RequestPacket.
+type BPFExecutionResult struct {
+	Verdict      Verdict  `json:"verdict"`
+	AddedScore   int      `json:"added_score"`
+	MatchedRules []string `json:"matched_rules,omitempty"`
+	StepsRun     int      `json:"steps_run"`
+}
+
+// RequestPacket represents the normalized L4/L7 packet + request attributes inspected by the BPF VM and WAF.
+type RequestPacket struct {
+	ClientIP    string              `json:"client_ip"`
+	Method      string              `json:"method"`
+	Path        string              `json:"path"`
+	RawQuery    string              `json:"raw_query"`
+	Headers     map[string][]string `json:"headers,omitempty"`
+	Body        string              `json:"body,omitempty"`
+	TLSVersion  uint16              `json:"tls_version,omitempty"`
+	CipherSuite uint16              `json:"cipher_suite,omitempty"`
+	JA3Hash     string              `json:"ja3_hash,omitempty"`
+	HTTP2Window uint32              `json:"http2_window,omitempty"`
+}
+
+// Execute runs the BPF bytecode program against pkt within a bounded step budget.
+func (p BPFProgram) Execute(pkt RequestPacket) BPFExecutionResult {
+	maxSteps := p.MaxSteps
+	if maxSteps <= 0 {
+		maxSteps = 256
+	}
+	var regA string
+	var regInt int
+	var score int
+	var matched []string
+
+	pc := 0
+	steps := 0
+	for pc >= 0 && pc < len(p.Instructions) && steps < maxSteps {
+		steps++
+		inst := p.Instructions[pc]
+		switch inst.Op {
+		case OpLoadField:
+			switch strings.ToLower(strings.TrimSpace(inst.Operand)) {
+			case "method":
+				regA = pkt.Method
+			case "path":
+				regA = pkt.Path
+			case "query":
+				regA = pkt.RawQuery
+			case "body":
+				regA = pkt.Body
+			case "client_ip":
+				regA = pkt.ClientIP
+			case "ja3":
+				regA = pkt.JA3Hash
+			case "body_len":
+				regInt = len(pkt.Body)
+				regA = strconv.Itoa(regInt)
+			default:
+				regA = ""
+				regInt = 0
+			}
+			pc++
+		case OpLoadHeader:
+			regA = firstHeaderCI(pkt.Headers, inst.Operand)
+			regInt, _ = strconv.Atoi(regA)
+			pc++
+		case OpJumpEq:
+			cond := strings.EqualFold(strings.TrimSpace(regA), strings.TrimSpace(inst.Operand))
+			if !cond && inst.IntVal != 0 && regInt == inst.IntVal {
+				cond = true
+			}
+			if cond {
+				pc += 1 + inst.JumpTrue
+			} else {
+				pc += 1 + inst.JumpFalse
+			}
+		case OpJumpContains:
+			if strings.Contains(strings.ToLower(regA), strings.ToLower(inst.Operand)) {
+				pc += 1 + inst.JumpTrue
+			} else {
+				pc += 1 + inst.JumpFalse
+			}
+		case OpJumpGT:
+			if regInt > inst.IntVal {
+				pc += 1 + inst.JumpTrue
+			} else {
+				pc += 1 + inst.JumpFalse
+			}
+		case OpAddScore:
+			score += inst.IntVal
+			if inst.RuleID != "" {
+				matched = append(matched, inst.RuleID)
+			}
+			pc++
+		case OpRetVerdict:
+			v := Verdict(strings.ToUpper(strings.TrimSpace(inst.Operand)))
+			if v == "" {
+				v = VerdictAllow
+			}
+			if inst.RuleID != "" {
+				matched = append(matched, inst.RuleID)
+			}
+			return BPFExecutionResult{
+				Verdict:      v,
+				AddedScore:   score + inst.IntVal,
+				MatchedRules: matched,
+				StepsRun:     steps,
+			}
+		default:
+			pc++
+		}
+	}
+
+	return BPFExecutionResult{
+		Verdict:      VerdictAllow,
+		AddedScore:   score,
+		MatchedRules: matched,
+		StepsRun:     steps,
+	}
+}
+
+func firstHeaderCI(headers map[string][]string, name string) string {
+	for k, vals := range headers {
+		if strings.EqualFold(k, name) && len(vals) > 0 {
+			return vals[0]
+		}
+	}
+	return ""
+}
+
+// ============================================================================
+// 2. OWASP CRS-Style Lexical Taint Analyzer (SQLi, XSS, SSRF, Path Traversal)
+// ============================================================================
+
+// TaintFinding describes a specific OWASP CRS-style lexical taint match.
+type TaintFinding struct {
+	Category    AttackCategory `json:"category"`
+	RuleID      string         `json:"rule_id"`
+	Score       int            `json:"score"`
+	Location    string         `json:"location"`
+	MatchedText string         `json:"matched_text"`
+	Fingerprint string         `json:"fingerprint,omitempty"`
+}
+
+// NormalizePayload performs multi-pass URL, hex, and HTML entity normalization to defeat double-encoding evasions.
+func NormalizePayload(raw string) string {
+	cur := raw
+	for pass := 0; pass < 3; pass++ {
+		decoded, err := url.QueryUnescape(cur)
+		if err == nil && decoded != cur {
+			cur = decoded
+		} else {
+			break
+		}
+	}
+	replacer := strings.NewReplacer(
+		"&lt;", "<",
+		"&gt;", ">",
+		"&quot;", `"`,
+		"&#x27;", "'",
+		"&#39;", "'",
+		"%00", "\x00",
+		"/**/", " ",
+	)
+	cur = replacer.Replace(cur)
+	return cur
+}
+
+// AnalyzeTaint inspects all request locations (path, query, headers, body) for SQLi, XSS, SSRF, Path Traversal, and Command Injection.
+func AnalyzeTaint(pkt RequestPacket) []TaintFinding {
+	locations := []struct {
+		name string
+		val  string
+	}{
+		{"path", pkt.Path},
+		{"query", pkt.RawQuery},
+		{"body", pkt.Body},
+		{"user-agent", firstHeaderCI(pkt.Headers, "User-Agent")},
+		{"referer", firstHeaderCI(pkt.Headers, "Referer")},
+	}
+
+	var findings []TaintFinding
+	for _, loc := range locations {
+		if strings.TrimSpace(loc.val) == "" {
+			continue
+		}
+		norm := NormalizePayload(loc.val)
+		lower := strings.ToLower(norm)
+
+		// 1. SQL Injection (OWASP CRS 942xxx + libinjection token fingerprint)
+		if sqliMatch, fp := detectSQLiTaint(lower); sqliMatch != "" {
+			findings = append(findings, TaintFinding{
+				Category:    CategorySQLi,
+				RuleID:      "CRS-942100-SQLI",
+				Score:       50,
+				Location:    loc.name,
+				MatchedText: sqliMatch,
+				Fingerprint: fp,
+			})
+		}
+
+		// 2. Cross-Site Scripting (OWASP CRS 941xxx)
+		if xssMatch := detectXSSTaint(lower); xssMatch != "" {
+			findings = append(findings, TaintFinding{
+				Category:    CategoryXSS,
+				RuleID:      "CRS-941100-XSS",
+				Score:       50,
+				Location:    loc.name,
+				MatchedText: xssMatch,
+			})
+		}
+
+		// 3. Server-Side Request Forgery (OWASP CRS 934xxx)
+		if ssrfMatch := detectSSRFTaint(lower); ssrfMatch != "" {
+			findings = append(findings, TaintFinding{
+				Category:    CategorySSRF,
+				RuleID:      "CRS-934100-SSRF",
+				Score:       55,
+				Location:    loc.name,
+				MatchedText: ssrfMatch,
+			})
+		}
+
+		// 4. Path Traversal / LFI (OWASP CRS 930xxx)
+		if lfiMatch := detectPathTraversalTaint(lower, norm); lfiMatch != "" {
+			findings = append(findings, TaintFinding{
+				Category:    CategoryPathTraversal,
+				RuleID:      "CRS-930100-LFI",
+				Score:       45,
+				Location:    loc.name,
+				MatchedText: lfiMatch,
+			})
+		}
+
+		// 5. OS Command Injection (OWASP CRS 932xxx)
+		if cmdMatch := detectCmdInjectionTaint(lower); cmdMatch != "" {
+			findings = append(findings, TaintFinding{
+				Category:    CategoryCmdInjection,
+				RuleID:      "CRS-932100-RCE",
+				Score:       55,
+				Location:    loc.name,
+				MatchedText: cmdMatch,
+			})
+		}
+	}
+	return findings
+}
+
+func detectSQLiTaint(lower string) (string, string) {
+	patterns := []struct {
+		token string
+		fp    string
+	}{
+		{"union select", "sUE"},
+		{"union all select", "sUE"},
+		{"' or 1=1", "s&1c"},
+		{"' or '1'='1", "s&sc"},
+		{`" or 1=1`, "s&1c"},
+		{"or 1=1--", "s&1c"},
+		{"'; drop table", "s;K"},
+		{"'; select ", "s;E"},
+		{"sleep(", "f(1)"},
+		{"waitfor delay", "kks"},
+		{"benchmark(", "f(1,k)"},
+		{"information_schema", "svk"},
+		{"pg_sleep(", "f(1)"},
+	}
+	for _, p := range patterns {
+		if strings.Contains(lower, p.token) {
+			return p.token, p.fp
+		}
+	}
+	return "", ""
+}
+
+func detectXSSTaint(lower string) string {
+	for _, pat := range []string{
+		"<script",
+		"javascript:",
+		"vbscript:",
+		"data:text/html",
+		"onerror=",
+		"onload=",
+		"onmouseover=",
+		"onfocus=",
+		"<svg/onload",
+		"<iframe",
+		"document.cookie",
+		"alert(",
+	} {
+		if strings.Contains(lower, pat) {
+			return pat
+		}
+	}
+	return ""
+}
+
+func detectSSRFTaint(lower string) string {
+	for _, pat := range []string{
+		"169.254.169.254",
+		"metadata.google.internal",
+		"100.100.100.200",
+		"gopher://",
+		"dict://",
+		"file:///",
+		"http://127.0.0.1",
+		"http://localhost",
+		"http://[::1]",
+		"http://0.0.0.0",
+	} {
+		if strings.Contains(lower, pat) {
+			return pat
+		}
+	}
+	return ""
+}
+
+func detectPathTraversalTaint(lower, norm string) string {
+	for _, pat := range []string{
+		"../",
+		`..\`,
+		"/etc/passwd",
+		"/etc/shadow",
+		"/proc/self/environ",
+		"c:\\windows\\system32",
+	} {
+		if strings.Contains(lower, pat) {
+			return pat
+		}
+	}
+	if strings.Contains(norm, "\x00") {
+		return "null-byte"
+	}
+	return ""
+}
+
+func detectCmdInjectionTaint(lower string) string {
+	for _, pat := range []string{
+		"; cat /etc/",
+		"| cat /etc/",
+		"$(whoami)",
+		"`whoami`",
+		"; /bin/sh",
+		"| /bin/bash",
+	} {
+		if strings.Contains(lower, pat) {
+			return pat
+		}
+	}
+	return ""
+}
+
+// ============================================================================
+// 3. JA3/TLS & HTTP/2 Client Fingerprint Scorer
+// ============================================================================
+
+// ClientFingerprint captures TLS ClientHello and HTTP/2 framing parameters for bot/scanner detection.
+type ClientFingerprint struct {
+	TLSVersion      uint16   `json:"tls_version"`
+	CipherSuites    []uint16 `json:"cipher_suites"`
+	Extensions      []uint16 `json:"extensions"`
+	EllipticCurves  []uint16 `json:"elliptic_curves"`
+	ECPointFormats  []uint8  `json:"ec_point_formats"`
+	HTTP2WindowSize uint32   `json:"http2_window_size"`
+	UserAgent       string   `json:"user_agent"`
+	AcceptLanguage  string   `json:"accept_language"`
+}
+
+// CanonicalJA3String formats the 5-field JA3 string: TLSVersion,Ciphers,Extensions,EllipticCurves,EllipticCurvePointFormats.
+func (fp ClientFingerprint) CanonicalJA3String() string {
+	joinU16 := func(vals []uint16) string {
+		parts := make([]string, len(vals))
+		for i, v := range vals {
+			parts[i] = strconv.Itoa(int(v))
+		}
+		return strings.Join(parts, "-")
+	}
+	joinU8 := func(vals []uint8) string {
+		parts := make([]string, len(vals))
+		for i, v := range vals {
+			parts[i] = strconv.Itoa(int(v))
+		}
+		return strings.Join(parts, "-")
+	}
+	return fmt.Sprintf("%d,%s,%s,%s,%s",
+		fp.TLSVersion,
+		joinU16(fp.CipherSuites),
+		joinU16(fp.Extensions),
+		joinU16(fp.EllipticCurves),
+		joinU8(fp.ECPointFormats),
+	)
+}
+
+// Digest returns the deterministic hex digest of the canonical JA3 string.
+func (fp ClientFingerprint) Digest() string {
+	sum := sha256.Sum256([]byte(fp.CanonicalJA3String()))
+	return hex.EncodeToString(sum[:16])
+}
+
+// ScoreClientFingerprint evaluates TLS/HTTP2/User-Agent coherence and returns an anomaly risk score (0..100) and reasons.
+func ScoreClientFingerprint(fp ClientFingerprint) (int, []string) {
+	score := 0
+	var reasons []string
+	uaLower := strings.ToLower(strings.TrimSpace(fp.UserAgent))
+
+	for _, scanner := range []string{"sqlmap", "nikto", "nuclei", "masscan", "zgrab", "dirbuster", "acunetix"} {
+		if strings.Contains(uaLower, scanner) {
+			score += 60
+			reasons = append(reasons, "scanner_ua:"+scanner)
+		}
+	}
+
+	// Browser UA claiming Chrome/Firefox/Safari while using obsolete TLS (< 0x0303 / TLS 1.2) or zero extensions
+	isBrowserUA := strings.Contains(uaLower, "mozilla/5.0") &&
+		(strings.Contains(uaLower, "chrome/") || strings.Contains(uaLower, "firefox/") || strings.Contains(uaLower, "safari/"))
+
+	if isBrowserUA {
+		if fp.TLSVersion != 0 && fp.TLSVersion < 0x0303 {
+			score += 35
+			reasons = append(reasons, "browser_ua_legacy_tls")
+		}
+		if len(fp.CipherSuites) > 0 && len(fp.Extensions) == 0 {
+			score += 30
+			reasons = append(reasons, "browser_ua_missing_tls_extensions")
+		}
+		if strings.TrimSpace(fp.AcceptLanguage) == "" {
+			score += 20
+			reasons = append(reasons, "browser_ua_missing_accept_language")
+		}
+	}
+	return score, reasons
+}
+
+// ============================================================================
+// 4. Behavioural Bot/Anomaly Shield & Token-Bucket Tarpit
+// ============================================================================
+
+// ShieldOptions configures the L7 WAF & Behavioural Anomaly Shield.
+type ShieldOptions struct {
+	BlockScoreThreshold     int
+	TarpitScoreThreshold    int
+	ChallengeScoreThreshold int
+	RateBucketCapacity      float64
+	RateRefillPerSecond     float64
+	MaxTarpitDelay          time.Duration
+}
+
+func (o ShieldOptions) withDefaults() ShieldOptions {
+	if o.BlockScoreThreshold <= 0 {
+		o.BlockScoreThreshold = 50
+	}
+	if o.TarpitScoreThreshold <= 0 {
+		o.TarpitScoreThreshold = 30
+	}
+	if o.ChallengeScoreThreshold <= 0 {
+		o.ChallengeScoreThreshold = 20
+	}
+	if o.RateBucketCapacity <= 0 {
+		o.RateBucketCapacity = 30
+	}
+	if o.RateRefillPerSecond <= 0 {
+		o.RateRefillPerSecond = 10
+	}
+	if o.MaxTarpitDelay <= 0 {
+		o.MaxTarpitDelay = 25 * time.Millisecond
+	}
+	return o
+}
+
+// AttackTelemetryEvent captures an inspected threat or tarpit action for /_rawgo/inspector.
+type AttackTelemetryEvent struct {
+	EventID        string         `json:"event_id"`
+	ClientIP       string         `json:"client_ip"`
+	Method         string         `json:"method"`
+	Path           string         `json:"path"`
+	Verdict        Verdict        `json:"verdict"`
+	AnomalyScore   int            `json:"anomaly_score"`
+	TarpitDelay    time.Duration  `json:"tarpit_delay"`
+	JA3Digest      string         `json:"ja3_digest,omitempty"`
+	Findings       []TaintFinding `json:"findings,omitempty"`
+	BPFMatched     []string       `json:"bpf_matched,omitempty"`
+	BotReasons     []string       `json:"bot_reasons,omitempty"`
+	InspectedAtUTC time.Time      `json:"inspected_at_utc"`
+}
+
+type ipBucket struct {
+	tokens     float64
+	lastRefill time.Time
+	strikes    int
+}
+
+// Shield is a concurrency-safe L7 WAF, BPF packet filter VM host, JA3 scorer, and token-bucket tarpit.
+type Shield struct {
+	mu          sync.Mutex
+	opts        ShieldOptions
+	bpfPrograms []BPFProgram
+	buckets     map[string]*ipBucket
+	events      []AttackTelemetryEvent
+	seq         uint64
+}
+
+// NewShield creates a configured WAF & Behavioural Anomaly Shield.
+func NewShield(opts ShieldOptions) *Shield {
+	return &Shield{
+		opts:    opts.withDefaults(),
+		buckets: make(map[string]*ipBucket),
+	}
+}
+
+// RegisterBPFProgram attaches a compiled BPF filter program to the shield pipeline.
+func (s *Shield) RegisterBPFProgram(prog BPFProgram) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bpfPrograms = append(s.bpfPrograms, prog)
+}
+
+// Inspect evaluates a RequestPacket + optional ClientFingerprint through BPF programs, OWASP CRS lexical analyzers, JA3 scoring, and the token-bucket tarpit.
+func (s *Shield) Inspect(pkt RequestPacket, fp *ClientFingerprint) AttackTelemetryEvent {
+	now := time.Now().UTC()
+	if strings.TrimSpace(pkt.ClientIP) == "" {
+		pkt.ClientIP = "127.0.0.1"
+	}
+
+	totalScore := 0
+	var forcedVerdict Verdict
+	var bpfMatched []string
+
+	s.mu.Lock()
+	progs := append([]BPFProgram(nil), s.bpfPrograms...)
+	s.mu.Unlock()
+
+	for _, prog := range progs {
+		res := prog.Execute(pkt)
+		totalScore += res.AddedScore
+		bpfMatched = append(bpfMatched, res.MatchedRules...)
+		if res.Verdict == VerdictBlock {
+			forcedVerdict = VerdictBlock
+		} else if res.Verdict == VerdictTarpit && forcedVerdict == "" {
+			forcedVerdict = VerdictTarpit
+		}
+	}
+
+	findings := AnalyzeTaint(pkt)
+	for _, f := range findings {
+		totalScore += f.Score
+	}
+
+	var ja3Digest string
+	var botReasons []string
+	if fp != nil {
+		ja3Digest = fp.Digest()
+		fpScore, reasons := ScoreClientFingerprint(*fp)
+		totalScore += fpScore
+		botReasons = append(botReasons, reasons...)
+	} else {
+		autoFP := ClientFingerprint{
+			TLSVersion:     pkt.TLSVersion,
+			CipherSuites:   []uint16{pkt.CipherSuite},
+			UserAgent:      firstHeaderCI(pkt.Headers, "User-Agent"),
+			AcceptLanguage: firstHeaderCI(pkt.Headers, "Accept-Language"),
+		}
+		fpScore, reasons := ScoreClientFingerprint(autoFP)
+		totalScore += fpScore
+		botReasons = append(botReasons, reasons...)
+	}
+
+	// Token-bucket rate & strike evaluation
+	s.mu.Lock()
+	b := s.buckets[pkt.ClientIP]
+	if b == nil {
+		b = &ipBucket{
+			tokens:     s.opts.RateBucketCapacity,
+			lastRefill: now,
+		}
+		s.buckets[pkt.ClientIP] = b
+	}
+	elapsed := now.Sub(b.lastRefill).Seconds()
+	if elapsed > 0 {
+		b.tokens += elapsed * s.opts.RateRefillPerSecond
+		if b.tokens > s.opts.RateBucketCapacity {
+			b.tokens = s.opts.RateBucketCapacity
+		}
+		b.lastRefill = now
+	}
+	if b.tokens >= 1.0 {
+		b.tokens -= 1.0
+	} else {
+		b.strikes++
+		totalScore += 30
+		botReasons = append(botReasons, "token_bucket_exhausted")
+	}
+	if totalScore >= s.opts.TarpitScoreThreshold {
+		b.strikes++
+	}
+	strikes := b.strikes
+	s.seq++
+	seq := s.seq
+	s.mu.Unlock()
+
+	verdict := forcedVerdict
+	if verdict == "" {
+		switch {
+		case totalScore >= s.opts.BlockScoreThreshold:
+			verdict = VerdictBlock
+		case totalScore >= s.opts.TarpitScoreThreshold:
+			verdict = VerdictTarpit
+		case totalScore >= s.opts.ChallengeScoreThreshold:
+			verdict = VerdictChallenge
+		default:
+			verdict = VerdictAllow
+		}
+	}
+
+	var tarpitDelay time.Duration
+	if verdict == VerdictTarpit {
+		tarpitDelay = time.Duration(strikes) * 5 * time.Millisecond
+		if tarpitDelay > s.opts.MaxTarpitDelay {
+			tarpitDelay = s.opts.MaxTarpitDelay
+		}
+	}
+
+	ev := AttackTelemetryEvent{
+		EventID:        fmt.Sprintf("waf-%d", seq),
+		ClientIP:       pkt.ClientIP,
+		Method:         pkt.Method,
+		Path:           pkt.Path,
+		Verdict:        verdict,
+		AnomalyScore:   totalScore,
+		TarpitDelay:    tarpitDelay,
+		JA3Digest:      ja3Digest,
+		Findings:       findings,
+		BPFMatched:     bpfMatched,
+		BotReasons:     botReasons,
+		InspectedAtUTC: now,
+	}
+
+	if verdict != VerdictAllow || totalScore > 0 {
+		s.mu.Lock()
+		s.events = append(s.events, ev)
+		if len(s.events) > 512 {
+			s.events = s.events[len(s.events)-512:]
+		}
+		s.mu.Unlock()
+	}
+	return ev
+}
+
+// RecentAttackEvents returns a copy of recorded attack telemetry events.
+func (s *Shield) RecentAttackEvents() []AttackTelemetryEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]AttackTelemetryEvent, len(s.events))
+	copy(out, s.events)
+	return out
+}
+
+// Middleware wraps an http.Handler with L7 WAF inspection, tarpit throttling, and block enforcement.
+func (s *Shield) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clientIP := r.RemoteAddr
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+			clientIP = host
+		}
+		var bodyStr string
+		if r.Body != nil && r.ContentLength != 0 {
+			raw, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+			bodyStr = string(raw)
+			r.Body = io.NopCloser(strings.NewReader(bodyStr))
+		}
+		pkt := RequestPacket{
+			ClientIP: clientIP,
+			Method:   r.Method,
+			Path:     r.URL.Path,
+			RawQuery: r.URL.RawQuery,
+			Headers:  r.Header,
+			Body:     bodyStr,
+		}
+		ev := s.Inspect(pkt, nil)
+		w.Header().Set("X-RawGo-WAF-Verdict", string(ev.Verdict))
+		w.Header().Set("X-RawGo-WAF-Score", strconv.Itoa(ev.AnomalyScore))
+
+		if ev.TarpitDelay > 0 {
+			time.Sleep(ev.TarpitDelay)
+		}
+		if ev.Verdict == VerdictBlock {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprintf(w, `{"error":"request blocked by RawGo WAF","event_id":%q,"score":%d}`, ev.EventID, ev.AnomalyScore)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

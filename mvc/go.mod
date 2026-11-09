@@ -56,6 +56,10 @@ require (
 	rawgo.local/primitives/policy v0.1.0
 	rawgo.local/primitives/raft v0.1.0
 	rawgo.local/primitives/stream v0.1.0
+	rawgo.local/primitives/graph v0.1.0
+	rawgo.local/primitives/crdt v0.1.0
+	rawgo.local/primitives/waf v0.1.0
+	rawgo.local/primitives/deploy v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
@@ -139,6 +143,10 @@ replace (
 	rawgo.local/primitives/policy => ../primitives/policy
 	rawgo.local/primitives/raft => ../primitives/raft
 	rawgo.local/primitives/stream => ../primitives/stream
+	rawgo.local/primitives/graph => ../primitives/graph
+	rawgo.local/primitives/crdt => ../primitives/crdt
+	rawgo.local/primitives/waf => ../primitives/waf
+	rawgo.local/primitives/deploy => ../primitives/deploy
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/reconcile => ../primitives/reconcile
