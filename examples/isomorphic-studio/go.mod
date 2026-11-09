@@ -115,6 +115,10 @@ require (
 	rawgo.local/primitives/bft v0.1.0
 	rawgo.local/primitives/cdc v0.1.0
 	rawgo.local/primitives/petri v0.1.0
+	rawgo.local/primitives/fhe v0.1.0
+	rawgo.local/primitives/datalog v0.1.0
+	rawgo.local/primitives/anomaly v0.1.0
+	rawgo.local/primitives/wasi v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -231,5 +235,9 @@ replace (
 	rawgo.local/primitives/bft => ../../primitives/bft
 	rawgo.local/primitives/cdc => ../../primitives/cdc
 	rawgo.local/primitives/petri => ../../primitives/petri
+	rawgo.local/primitives/fhe => ../../primitives/fhe
+	rawgo.local/primitives/datalog => ../../primitives/datalog
+	rawgo.local/primitives/anomaly => ../../primitives/anomaly
+	rawgo.local/primitives/wasi => ../../primitives/wasi
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
