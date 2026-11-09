@@ -68,6 +68,10 @@ require (
 	rawgo.local/primitives/servicemesh v0.1.0
 	rawgo.local/primitives/eventsource v0.1.0
 	rawgo.local/primitives/solver v0.1.0
+	rawgo.local/primitives/tensor v0.1.0
+	rawgo.local/primitives/webrtc v0.1.0
+	rawgo.local/primitives/ledger v0.1.0
+	rawgo.local/primitives/analyzer v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
@@ -163,6 +167,10 @@ replace (
 	rawgo.local/primitives/servicemesh => ../primitives/servicemesh
 	rawgo.local/primitives/eventsource => ../primitives/eventsource
 	rawgo.local/primitives/solver => ../primitives/solver
+	rawgo.local/primitives/tensor => ../primitives/tensor
+	rawgo.local/primitives/webrtc => ../primitives/webrtc
+	rawgo.local/primitives/ledger => ../primitives/ledger
+	rawgo.local/primitives/analyzer => ../primitives/analyzer
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/reconcile => ../primitives/reconcile
