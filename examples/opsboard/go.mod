@@ -107,6 +107,10 @@ require (
 	rawgo.local/primitives/sketch v0.1.0
 	rawgo.local/primitives/twopc v0.1.0
 	rawgo.local/primitives/wire v0.1.0
+	rawgo.local/primitives/parquet v0.1.0
+	rawgo.local/primitives/stm v0.1.0
+	rawgo.local/primitives/zkp v0.1.0
+	rawgo.local/primitives/sharding v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -215,5 +219,9 @@ replace (
 	rawgo.local/primitives/sketch => ../../primitives/sketch
 	rawgo.local/primitives/twopc => ../../primitives/twopc
 	rawgo.local/primitives/wire => ../../primitives/wire
+	rawgo.local/primitives/parquet => ../../primitives/parquet
+	rawgo.local/primitives/stm => ../../primitives/stm
+	rawgo.local/primitives/zkp => ../../primitives/zkp
+	rawgo.local/primitives/sharding => ../../primitives/sharding
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
