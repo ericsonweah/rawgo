@@ -119,6 +119,10 @@ require (
 	rawgo.local/primitives/datalog v0.1.0
 	rawgo.local/primitives/anomaly v0.1.0
 	rawgo.local/primitives/wasi v0.1.0
+	rawgo.local/primitives/mpc v0.1.0
+	rawgo.local/primitives/spatial v0.1.0
+	rawgo.local/primitives/sim v0.1.0
+	rawgo.local/primitives/fmindex v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -239,5 +243,9 @@ replace (
 	rawgo.local/primitives/datalog => ../../primitives/datalog
 	rawgo.local/primitives/anomaly => ../../primitives/anomaly
 	rawgo.local/primitives/wasi => ../../primitives/wasi
+	rawgo.local/primitives/mpc => ../../primitives/mpc
+	rawgo.local/primitives/spatial => ../../primitives/spatial
+	rawgo.local/primitives/sim => ../../primitives/sim
+	rawgo.local/primitives/fmindex => ../../primitives/fmindex
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
