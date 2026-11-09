@@ -139,6 +139,10 @@ require (
 	rawgo.local/primitives/quantum v0.1.0
 	rawgo.local/primitives/sessiontype v0.1.0
 	rawgo.local/primitives/causal v0.1.0
+	rawgo.local/primitives/absinterp v0.1.0
+	rawgo.local/primitives/ode v0.1.0
+	rawgo.local/primitives/netcalc v0.1.0
+	rawgo.local/primitives/succinct v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -279,5 +283,9 @@ replace (
 	rawgo.local/primitives/quantum => ../../primitives/quantum
 	rawgo.local/primitives/sessiontype => ../../primitives/sessiontype
 	rawgo.local/primitives/causal => ../../primitives/causal
+	rawgo.local/primitives/absinterp => ../../primitives/absinterp
+	rawgo.local/primitives/ode => ../../primitives/ode
+	rawgo.local/primitives/netcalc => ../../primitives/netcalc
+	rawgo.local/primitives/succinct => ../../primitives/succinct
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
