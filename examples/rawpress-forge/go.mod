@@ -155,6 +155,10 @@ require (
 	rawgo.local/primitives/ipa v0.1.0
 	rawgo.local/primitives/spectral v0.1.0
 	rawgo.local/primitives/mtl v0.1.0
+	rawgo.local/primitives/infogeo v0.1.0
+	rawgo.local/primitives/vass v0.1.0
+	rawgo.local/primitives/reedsolomon v0.1.0
+	rawgo.local/primitives/orderbook v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -311,5 +315,9 @@ replace (
 	rawgo.local/primitives/ipa => ../../primitives/ipa
 	rawgo.local/primitives/spectral => ../../primitives/spectral
 	rawgo.local/primitives/mtl => ../../primitives/mtl
+	rawgo.local/primitives/infogeo => ../../primitives/infogeo
+	rawgo.local/primitives/vass => ../../primitives/vass
+	rawgo.local/primitives/reedsolomon => ../../primitives/reedsolomon
+	rawgo.local/primitives/orderbook => ../../primitives/orderbook
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
