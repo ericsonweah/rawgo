@@ -108,6 +108,17 @@ require (
 	rawgo.local/primitives/mechanism v0.1.0
 	rawgo.local/primitives/entropy v0.1.0
 	rawgo.local/primitives/pareto v0.1.0
+	rawgo.local/primitives/cas v0.1.0
+	rawgo.local/primitives/quantum v0.1.0
+	rawgo.local/primitives/sessiontype v0.1.0
+	rawgo.local/primitives/causal v0.1.0
+	rawgo.local/primitives/nexosjs v0.1.0
+	rawgo.local/primitives/iam v0.1.0
+	rawgo.local/primitives/compliance v0.1.0
+	rawgo.local/primitives/sbom v0.1.0
+	rawgo.local/primitives/disruptor v0.1.0
+	rawgo.local/primitives/schemareg v0.1.0
+	rawgo.local/primitives/geodb v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
 	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
@@ -243,6 +254,17 @@ replace (
 	rawgo.local/primitives/mechanism => ../primitives/mechanism
 	rawgo.local/primitives/entropy => ../primitives/entropy
 	rawgo.local/primitives/pareto => ../primitives/pareto
+	rawgo.local/primitives/cas => ../primitives/cas
+	rawgo.local/primitives/quantum => ../primitives/quantum
+	rawgo.local/primitives/sessiontype => ../primitives/sessiontype
+	rawgo.local/primitives/causal => ../primitives/causal
+	rawgo.local/primitives/nexosjs => ../primitives/nexosjs
+	rawgo.local/primitives/iam => ../primitives/iam
+	rawgo.local/primitives/compliance => ../primitives/compliance
+	rawgo.local/primitives/sbom => ../primitives/sbom
+	rawgo.local/primitives/disruptor => ../primitives/disruptor
+	rawgo.local/primitives/schemareg => ../primitives/schemareg
+	rawgo.local/primitives/geodb => ../primitives/geodb
 	rawgo.local/primitives/rawmongo => ../primitives/rawmongo
 	rawgo.local/primitives/realtime => ../primitives/realtime
 	rawgo.local/primitives/reconcile => ../primitives/reconcile

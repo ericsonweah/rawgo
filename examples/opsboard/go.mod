@@ -135,6 +135,10 @@ require (
 	rawgo.local/primitives/mechanism v0.1.0
 	rawgo.local/primitives/entropy v0.1.0
 	rawgo.local/primitives/pareto v0.1.0
+	rawgo.local/primitives/cas v0.1.0
+	rawgo.local/primitives/quantum v0.1.0
+	rawgo.local/primitives/sessiontype v0.1.0
+	rawgo.local/primitives/causal v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -271,5 +275,9 @@ replace (
 	rawgo.local/primitives/mechanism => ../../primitives/mechanism
 	rawgo.local/primitives/entropy => ../../primitives/entropy
 	rawgo.local/primitives/pareto => ../../primitives/pareto
+	rawgo.local/primitives/cas => ../../primitives/cas
+	rawgo.local/primitives/quantum => ../../primitives/quantum
+	rawgo.local/primitives/sessiontype => ../../primitives/sessiontype
+	rawgo.local/primitives/causal => ../../primitives/causal
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
