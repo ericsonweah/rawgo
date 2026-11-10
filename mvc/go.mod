@@ -183,6 +183,10 @@ require (
 	rawgo.local/primitives/tutte v0.1.0
 	rawgo.local/primitives/particlefilter v0.1.0
 	rawgo.local/primitives/aho v0.1.0
+	rawgo.local/primitives/fem v0.1.0
+	rawgo.local/primitives/auction v0.1.0
+	rawgo.local/primitives/changepoint v0.1.0
+	rawgo.local/primitives/hypergraph v0.1.0
 )
 
 replace (
@@ -366,4 +370,8 @@ replace (
 	rawgo.local/primitives/tutte => ../primitives/tutte
 	rawgo.local/primitives/particlefilter => ../primitives/particlefilter
 	rawgo.local/primitives/aho => ../primitives/aho
+	rawgo.local/primitives/fem => ../primitives/fem
+	rawgo.local/primitives/auction => ../primitives/auction
+	rawgo.local/primitives/changepoint => ../primitives/changepoint
+	rawgo.local/primitives/hypergraph => ../primitives/hypergraph
 )
