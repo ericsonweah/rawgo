@@ -163,6 +163,10 @@ require (
 	rawgo.local/primitives/provenance v0.1.0
 	rawgo.local/primitives/queueing v0.1.0
 	rawgo.local/primitives/delaunay v0.1.0
+	rawgo.local/primitives/fca v0.1.0
+	rawgo.local/primitives/evt v0.1.0
+	rawgo.local/primitives/tucker v0.1.0
+	rawgo.local/primitives/timedauto v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -327,5 +331,9 @@ replace (
 	rawgo.local/primitives/provenance => ../../primitives/provenance
 	rawgo.local/primitives/queueing => ../../primitives/queueing
 	rawgo.local/primitives/delaunay => ../../primitives/delaunay
+	rawgo.local/primitives/fca => ../../primitives/fca
+	rawgo.local/primitives/evt => ../../primitives/evt
+	rawgo.local/primitives/tucker => ../../primitives/tucker
+	rawgo.local/primitives/timedauto => ../../primitives/timedauto
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
