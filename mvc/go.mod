@@ -171,6 +171,10 @@ require (
 	rawgo.local/primitives/matroid v0.1.0
 	rawgo.local/primitives/ukkonen v0.1.0
 	rawgo.local/primitives/shapley v0.1.0
+	rawgo.local/primitives/copula v0.1.0
+	rawgo.local/primitives/treewidth v0.1.0
+	rawgo.local/primitives/matching v0.1.0
+	rawgo.local/primitives/tropical v0.1.0
 )
 
 replace (
@@ -342,4 +346,8 @@ replace (
 	rawgo.local/primitives/matroid => ../primitives/matroid
 	rawgo.local/primitives/ukkonen => ../primitives/ukkonen
 	rawgo.local/primitives/shapley => ../primitives/shapley
+	rawgo.local/primitives/copula => ../primitives/copula
+	rawgo.local/primitives/treewidth => ../primitives/treewidth
+	rawgo.local/primitives/matching => ../primitives/matching
+	rawgo.local/primitives/tropical => ../primitives/tropical
 )
