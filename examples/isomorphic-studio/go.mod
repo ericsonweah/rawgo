@@ -167,6 +167,10 @@ require (
 	rawgo.local/primitives/evt v0.1.0
 	rawgo.local/primitives/tucker v0.1.0
 	rawgo.local/primitives/timedauto v0.1.0
+	rawgo.local/primitives/gp v0.1.0
+	rawgo.local/primitives/matroid v0.1.0
+	rawgo.local/primitives/ukkonen v0.1.0
+	rawgo.local/primitives/shapley v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -335,5 +339,9 @@ replace (
 	rawgo.local/primitives/evt => ../../primitives/evt
 	rawgo.local/primitives/tucker => ../../primitives/tucker
 	rawgo.local/primitives/timedauto => ../../primitives/timedauto
+	rawgo.local/primitives/gp => ../../primitives/gp
+	rawgo.local/primitives/matroid => ../../primitives/matroid
+	rawgo.local/primitives/ukkonen => ../../primitives/ukkonen
+	rawgo.local/primitives/shapley => ../../primitives/shapley
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
