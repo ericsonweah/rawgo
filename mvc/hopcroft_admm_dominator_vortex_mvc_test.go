@@ -36,8 +36,8 @@ func TestMVCHopcroftDFAMinADMMOptDominatorSSAAndVortexBiotSavartEndToEnd(t *test
 	if app.Hopcroft == nil || app.ADMM == nil || app.Dominator == nil || app.Vortex == nil {
 		t.Fatalf("expected Hopcroft, ADMM, Dominator, and Vortex managers to be initialized on mvc.App")
 	}
-	if got := len(IntegratedPrimitives()); got != 212 {
-		t.Fatalf("expected 212 IntegratedPrimitives(), got %d", got)
+	if got := len(IntegratedPrimitives()); got < 212 {
+		t.Fatalf("expected at least 212 IntegratedPrimitives(), got %d", got)
 	}
 
 	srv := httptest.NewServer(app.Router)

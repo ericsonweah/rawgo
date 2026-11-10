@@ -215,6 +215,10 @@ require (
 	rawgo.local/primitives/admm v0.1.0
 	rawgo.local/primitives/dominator v0.1.0
 	rawgo.local/primitives/vortex v0.1.0
+	rawgo.local/primitives/angluin v0.1.0
+	rawgo.local/primitives/sinkhorn v0.1.0
+	rawgo.local/primitives/pegger v0.1.0
+	rawgo.local/primitives/dmd v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -431,5 +435,9 @@ replace (
 	rawgo.local/primitives/admm => ../../primitives/admm
 	rawgo.local/primitives/dominator => ../../primitives/dominator
 	rawgo.local/primitives/vortex => ../../primitives/vortex
+	rawgo.local/primitives/angluin => ../../primitives/angluin
+	rawgo.local/primitives/sinkhorn => ../../primitives/sinkhorn
+	rawgo.local/primitives/pegger => ../../primitives/pegger
+	rawgo.local/primitives/dmd => ../../primitives/dmd
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
