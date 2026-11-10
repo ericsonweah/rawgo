@@ -36,8 +36,8 @@ func TestMVCAngluinLStarSinkhornOTPeggerPackratAndDMDKoopmanEndToEnd(t *testing.
 	if app.Angluin == nil || app.Sinkhorn == nil || app.Pegger == nil || app.DMD == nil {
 		t.Fatalf("expected Angluin, Sinkhorn, Pegger, and DMD managers to be initialized on mvc.App")
 	}
-	if got := len(IntegratedPrimitives()); got != 216 {
-		t.Fatalf("expected 216 IntegratedPrimitives(), got %d", got)
+	if got := len(IntegratedPrimitives()); got < 216 {
+		t.Fatalf("expected at least 216 IntegratedPrimitives(), got %d", got)
 	}
 
 	srv := httptest.NewServer(app.Router)

@@ -219,6 +219,10 @@ require (
 	rawgo.local/primitives/sinkhorn v0.1.0
 	rawgo.local/primitives/pegger v0.1.0
 	rawgo.local/primitives/dmd v0.1.0
+	rawgo.local/primitives/karger v0.1.0
+	rawgo.local/primitives/rpca v0.1.0
+	rawgo.local/primitives/glushkov v0.1.0
+	rawgo.local/primitives/rk45 v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -439,5 +443,9 @@ replace (
 	rawgo.local/primitives/sinkhorn => ../../primitives/sinkhorn
 	rawgo.local/primitives/pegger => ../../primitives/pegger
 	rawgo.local/primitives/dmd => ../../primitives/dmd
+	rawgo.local/primitives/karger => ../../primitives/karger
+	rawgo.local/primitives/rpca => ../../primitives/rpca
+	rawgo.local/primitives/glushkov => ../../primitives/glushkov
+	rawgo.local/primitives/rk45 => ../../primitives/rk45
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
