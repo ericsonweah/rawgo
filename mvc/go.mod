@@ -187,6 +187,10 @@ require (
 	rawgo.local/primitives/auction v0.1.0
 	rawgo.local/primitives/changepoint v0.1.0
 	rawgo.local/primitives/hypergraph v0.1.0
+	rawgo.local/primitives/grobner v0.1.0
+	rawgo.local/primitives/belief v0.1.0
+	rawgo.local/primitives/mincostflow v0.1.0
+	rawgo.local/primitives/waveeq v0.1.0
 )
 
 replace (
@@ -374,4 +378,8 @@ replace (
 	rawgo.local/primitives/auction => ../primitives/auction
 	rawgo.local/primitives/changepoint => ../primitives/changepoint
 	rawgo.local/primitives/hypergraph => ../primitives/hypergraph
+	rawgo.local/primitives/grobner => ../primitives/grobner
+	rawgo.local/primitives/belief => ../primitives/belief
+	rawgo.local/primitives/mincostflow => ../primitives/mincostflow
+	rawgo.local/primitives/waveeq => ../primitives/waveeq
 )
