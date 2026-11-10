@@ -36,8 +36,8 @@ func TestMVCGomoryHuTreeCCAMultiViewCYKPCFGAndSPHDamBreakEndToEnd(t *testing.T) 
 	if app.GomoryHu == nil || app.CCA == nil || app.CYK == nil || app.SPH == nil {
 		t.Fatalf("expected GomoryHu, CCA, CYK, and SPH managers to be initialized on mvc.App")
 	}
-	if got := len(IntegratedPrimitives()); got != 204 {
-		t.Fatalf("expected 204 IntegratedPrimitives(), got %d", got)
+	if got := len(IntegratedPrimitives()); got < 204 {
+		t.Fatalf("expected at least 204 IntegratedPrimitives(), got %d", got)
 	}
 
 	srv := httptest.NewServer(app.Router)

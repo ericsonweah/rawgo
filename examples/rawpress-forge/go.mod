@@ -207,6 +207,10 @@ require (
 	rawgo.local/primitives/cca v0.1.0
 	rawgo.local/primitives/cyk v0.1.0
 	rawgo.local/primitives/sph v0.1.0
+	rawgo.local/primitives/stoerwagner v0.1.0
+	rawgo.local/primitives/nmf v0.1.0
+	rawgo.local/primitives/lr1 v0.1.0
+	rawgo.local/primitives/eikonal v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -415,5 +419,9 @@ replace (
 	rawgo.local/primitives/cca => ../../primitives/cca
 	rawgo.local/primitives/cyk => ../../primitives/cyk
 	rawgo.local/primitives/sph => ../../primitives/sph
+	rawgo.local/primitives/stoerwagner => ../../primitives/stoerwagner
+	rawgo.local/primitives/nmf => ../../primitives/nmf
+	rawgo.local/primitives/lr1 => ../../primitives/lr1
+	rawgo.local/primitives/eikonal => ../../primitives/eikonal
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
