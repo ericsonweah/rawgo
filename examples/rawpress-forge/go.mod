@@ -191,6 +191,10 @@ require (
 	rawgo.local/primitives/belief v0.1.0
 	rawgo.local/primitives/mincostflow v0.1.0
 	rawgo.local/primitives/waveeq v0.1.0
+	rawgo.local/primitives/cdcl v0.1.0
+	rawgo.local/primitives/baumwelch v0.1.0
+	rawgo.local/primitives/multigrid v0.1.0
+	rawgo.local/primitives/lyapunov v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -383,5 +387,9 @@ replace (
 	rawgo.local/primitives/belief => ../../primitives/belief
 	rawgo.local/primitives/mincostflow => ../../primitives/mincostflow
 	rawgo.local/primitives/waveeq => ../../primitives/waveeq
+	rawgo.local/primitives/cdcl => ../../primitives/cdcl
+	rawgo.local/primitives/baumwelch => ../../primitives/baumwelch
+	rawgo.local/primitives/multigrid => ../../primitives/multigrid
+	rawgo.local/primitives/lyapunov => ../../primitives/lyapunov
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
