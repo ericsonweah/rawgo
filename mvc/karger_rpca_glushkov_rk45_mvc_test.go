@@ -36,8 +36,8 @@ func TestMVCKargerSteinMinCutRPCAPCPGlushkovNFAMilestone220AndRK45DOPRI5EndToEnd
 	if app.Karger == nil || app.RPCA == nil || app.Glushkov == nil || app.RK45 == nil {
 		t.Fatalf("expected Karger, RPCA, Glushkov, and RK45 managers to be initialized on mvc.App")
 	}
-	if got := len(IntegratedPrimitives()); got != 220 {
-		t.Fatalf("expected 220 IntegratedPrimitives() for the 220 Standalone Primitives Milestone, got %d", got)
+	if got := len(IntegratedPrimitives()); got < 220 {
+		t.Fatalf("expected at least 220 IntegratedPrimitives() for the 220 Standalone Primitives Milestone, got %d", got)
 	}
 
 	srv := httptest.NewServer(app.Router)

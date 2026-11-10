@@ -223,6 +223,10 @@ require (
 	rawgo.local/primitives/rpca v0.1.0
 	rawgo.local/primitives/glushkov v0.1.0
 	rawgo.local/primitives/rk45 v0.1.0
+	rawgo.local/primitives/blossom v0.1.0
+	rawgo.local/primitives/frankwolfe v0.1.0
+	rawgo.local/primitives/bwt v0.1.0
+	rawgo.local/primitives/symplectic v0.1.0
 )
 
 replace (
@@ -446,4 +450,8 @@ replace (
 	rawgo.local/primitives/rpca => ../primitives/rpca
 	rawgo.local/primitives/glushkov => ../primitives/glushkov
 	rawgo.local/primitives/rk45 => ../primitives/rk45
+	rawgo.local/primitives/blossom => ../primitives/blossom
+	rawgo.local/primitives/frankwolfe => ../primitives/frankwolfe
+	rawgo.local/primitives/bwt => ../primitives/bwt
+	rawgo.local/primitives/symplectic => ../primitives/symplectic
 )
