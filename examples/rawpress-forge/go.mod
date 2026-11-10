@@ -227,6 +227,10 @@ require (
 	rawgo.local/primitives/frankwolfe v0.1.0
 	rawgo.local/primitives/bwt v0.1.0
 	rawgo.local/primitives/symplectic v0.1.0
+	rawgo.local/primitives/tarjan v0.1.0
+	rawgo.local/primitives/lbfgs v0.1.0
+	rawgo.local/primitives/lz77 v0.1.0
+	rawgo.local/primitives/chebyshev v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -455,5 +459,9 @@ replace (
 	rawgo.local/primitives/frankwolfe => ../../primitives/frankwolfe
 	rawgo.local/primitives/bwt => ../../primitives/bwt
 	rawgo.local/primitives/symplectic => ../../primitives/symplectic
+	rawgo.local/primitives/tarjan => ../../primitives/tarjan
+	rawgo.local/primitives/lbfgs => ../../primitives/lbfgs
+	rawgo.local/primitives/lz77 => ../../primitives/lz77
+	rawgo.local/primitives/chebyshev => ../../primitives/chebyshev
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
