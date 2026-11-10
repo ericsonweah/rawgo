@@ -159,6 +159,10 @@ require (
 	rawgo.local/primitives/vass v0.1.0
 	rawgo.local/primitives/reedsolomon v0.1.0
 	rawgo.local/primitives/orderbook v0.1.0
+	rawgo.local/primitives/lattice v0.1.0
+	rawgo.local/primitives/provenance v0.1.0
+	rawgo.local/primitives/queueing v0.1.0
+	rawgo.local/primitives/delaunay v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -319,5 +323,9 @@ replace (
 	rawgo.local/primitives/vass => ../../primitives/vass
 	rawgo.local/primitives/reedsolomon => ../../primitives/reedsolomon
 	rawgo.local/primitives/orderbook => ../../primitives/orderbook
+	rawgo.local/primitives/lattice => ../../primitives/lattice
+	rawgo.local/primitives/provenance => ../../primitives/provenance
+	rawgo.local/primitives/queueing => ../../primitives/queueing
+	rawgo.local/primitives/delaunay => ../../primitives/delaunay
 	rawgo.local/primitives/ws => ../../primitives/ws
 )

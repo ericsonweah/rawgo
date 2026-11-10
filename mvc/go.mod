@@ -159,6 +159,10 @@ require (
 	rawgo.local/primitives/wasm v0.1.0
 	rawgo.local/primitives/workflow v0.1.0
 	rawgo.local/primitives/ws v0.2.0
+	rawgo.local/primitives/lattice v0.1.0
+	rawgo.local/primitives/provenance v0.1.0
+	rawgo.local/primitives/queueing v0.1.0
+	rawgo.local/primitives/delaunay v0.1.0
 )
 
 replace (
@@ -318,4 +322,8 @@ replace (
 	rawgo.local/primitives/wasm => ../primitives/wasm
 	rawgo.local/primitives/workflow => ../primitives/workflow
 	rawgo.local/primitives/ws => ../primitives/ws
+	rawgo.local/primitives/lattice => ../primitives/lattice
+	rawgo.local/primitives/provenance => ../primitives/provenance
+	rawgo.local/primitives/queueing => ../primitives/queueing
+	rawgo.local/primitives/delaunay => ../primitives/delaunay
 )
