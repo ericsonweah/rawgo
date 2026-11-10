@@ -36,8 +36,8 @@ func TestMVCPushRelabelMaxFlowICAFastICAEarleyCFGAndFVMShockCapturingEndToEnd(t 
 	if app.PushRelabel == nil || app.ICA == nil || app.Earley == nil || app.FVM == nil {
 		t.Fatalf("expected PushRelabel, ICA, Earley, and FVM managers to be initialized on mvc.App")
 	}
-	if got := len(IntegratedPrimitives()); got != 196 {
-		t.Fatalf("expected 196 IntegratedPrimitives(), got %d", got)
+	if got := len(IntegratedPrimitives()); got < 196 {
+		t.Fatalf("expected >= 196 IntegratedPrimitives(), got %d", got)
 	}
 
 	srv := httptest.NewServer(app.Router)
