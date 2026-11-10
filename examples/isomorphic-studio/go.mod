@@ -195,6 +195,10 @@ require (
 	rawgo.local/primitives/baumwelch v0.1.0
 	rawgo.local/primitives/multigrid v0.1.0
 	rawgo.local/primitives/lyapunov v0.1.0
+	rawgo.local/primitives/pushrelabel v0.1.0
+	rawgo.local/primitives/ica v0.1.0
+	rawgo.local/primitives/earley v0.1.0
+	rawgo.local/primitives/fvm v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -391,5 +395,9 @@ replace (
 	rawgo.local/primitives/baumwelch => ../../primitives/baumwelch
 	rawgo.local/primitives/multigrid => ../../primitives/multigrid
 	rawgo.local/primitives/lyapunov => ../../primitives/lyapunov
+	rawgo.local/primitives/pushrelabel => ../../primitives/pushrelabel
+	rawgo.local/primitives/ica => ../../primitives/ica
+	rawgo.local/primitives/earley => ../../primitives/earley
+	rawgo.local/primitives/fvm => ../../primitives/fvm
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
