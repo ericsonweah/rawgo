@@ -175,6 +175,10 @@ require (
 	rawgo.local/primitives/treewidth v0.1.0
 	rawgo.local/primitives/matching v0.1.0
 	rawgo.local/primitives/tropical v0.1.0
+	rawgo.local/primitives/ergodic v0.1.0
+	rawgo.local/primitives/chordal v0.1.0
+	rawgo.local/primitives/kalmansmooth v0.1.0
+	rawgo.local/primitives/kolmogorov v0.1.0
 )
 
 replace (
@@ -350,4 +354,8 @@ replace (
 	rawgo.local/primitives/treewidth => ../primitives/treewidth
 	rawgo.local/primitives/matching => ../primitives/matching
 	rawgo.local/primitives/tropical => ../primitives/tropical
+	rawgo.local/primitives/ergodic => ../primitives/ergodic
+	rawgo.local/primitives/chordal => ../primitives/chordal
+	rawgo.local/primitives/kalmansmooth => ../primitives/kalmansmooth
+	rawgo.local/primitives/kolmogorov => ../primitives/kolmogorov
 )
