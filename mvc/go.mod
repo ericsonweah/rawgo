@@ -211,6 +211,10 @@ require (
 	rawgo.local/primitives/nmf v0.1.0
 	rawgo.local/primitives/lr1 v0.1.0
 	rawgo.local/primitives/eikonal v0.1.0
+	rawgo.local/primitives/hopcroft v0.1.0
+	rawgo.local/primitives/admm v0.1.0
+	rawgo.local/primitives/dominator v0.1.0
+	rawgo.local/primitives/vortex v0.1.0
 )
 
 replace (
@@ -422,4 +426,8 @@ replace (
 	rawgo.local/primitives/nmf => ../primitives/nmf
 	rawgo.local/primitives/lr1 => ../primitives/lr1
 	rawgo.local/primitives/eikonal => ../primitives/eikonal
+	rawgo.local/primitives/hopcroft => ../primitives/hopcroft
+	rawgo.local/primitives/admm => ../primitives/admm
+	rawgo.local/primitives/dominator => ../primitives/dominator
+	rawgo.local/primitives/vortex => ../primitives/vortex
 )
