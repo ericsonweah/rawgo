@@ -36,8 +36,8 @@ func TestMVCChristofidesTSPNystromKernelKripkeCTLMilestone200AndBEMEndToEnd(t *t
 	if app.Christofides == nil || app.Nystrom == nil || app.Kripke == nil || app.BEM == nil {
 		t.Fatalf("expected Christofides, Nystrom, Kripke, and BEM managers to be initialized on mvc.App")
 	}
-	if got := len(IntegratedPrimitives()); got != 200 {
-		t.Fatalf("expected 200 IntegratedPrimitives() for the 200 Standalone Primitives Milestone, got %d", got)
+	if got := len(IntegratedPrimitives()); got < 200 {
+		t.Fatalf("expected >= 200 IntegratedPrimitives() for the 200 Standalone Primitives Milestone, got %d", got)
 	}
 
 	srv := httptest.NewServer(app.Router)

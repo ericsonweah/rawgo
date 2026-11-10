@@ -203,6 +203,10 @@ require (
 	rawgo.local/primitives/nystrom v0.1.0
 	rawgo.local/primitives/kripke v0.1.0
 	rawgo.local/primitives/bem v0.1.0
+	rawgo.local/primitives/gomoryhu v0.1.0
+	rawgo.local/primitives/cca v0.1.0
+	rawgo.local/primitives/cyk v0.1.0
+	rawgo.local/primitives/sph v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -407,5 +411,9 @@ replace (
 	rawgo.local/primitives/nystrom => ../../primitives/nystrom
 	rawgo.local/primitives/kripke => ../../primitives/kripke
 	rawgo.local/primitives/bem => ../../primitives/bem
+	rawgo.local/primitives/gomoryhu => ../../primitives/gomoryhu
+	rawgo.local/primitives/cca => ../../primitives/cca
+	rawgo.local/primitives/cyk => ../../primitives/cyk
+	rawgo.local/primitives/sph => ../../primitives/sph
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
