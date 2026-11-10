@@ -231,6 +231,10 @@ require (
 	rawgo.local/primitives/lbfgs v0.1.0
 	rawgo.local/primitives/lz77 v0.1.0
 	rawgo.local/primitives/chebyshev v0.1.0
+	rawgo.local/primitives/dinic v0.1.0
+	rawgo.local/primitives/lanczos v0.1.0
+	rawgo.local/primitives/knuthbendix v0.1.0
+	rawgo.local/primitives/weno v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -463,5 +467,9 @@ replace (
 	rawgo.local/primitives/lbfgs => ../../primitives/lbfgs
 	rawgo.local/primitives/lz77 => ../../primitives/lz77
 	rawgo.local/primitives/chebyshev => ../../primitives/chebyshev
+	rawgo.local/primitives/dinic => ../../primitives/dinic
+	rawgo.local/primitives/lanczos => ../../primitives/lanczos
+	rawgo.local/primitives/knuthbendix => ../../primitives/knuthbendix
+	rawgo.local/primitives/weno => ../../primitives/weno
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
