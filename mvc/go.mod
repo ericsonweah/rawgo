@@ -179,6 +179,10 @@ require (
 	rawgo.local/primitives/chordal v0.1.0
 	rawgo.local/primitives/kalmansmooth v0.1.0
 	rawgo.local/primitives/kolmogorov v0.1.0
+	rawgo.local/primitives/lbm v0.1.0
+	rawgo.local/primitives/tutte v0.1.0
+	rawgo.local/primitives/particlefilter v0.1.0
+	rawgo.local/primitives/aho v0.1.0
 )
 
 replace (
@@ -358,4 +362,8 @@ replace (
 	rawgo.local/primitives/chordal => ../primitives/chordal
 	rawgo.local/primitives/kalmansmooth => ../primitives/kalmansmooth
 	rawgo.local/primitives/kolmogorov => ../primitives/kolmogorov
+	rawgo.local/primitives/lbm => ../primitives/lbm
+	rawgo.local/primitives/tutte => ../primitives/tutte
+	rawgo.local/primitives/particlefilter => ../primitives/particlefilter
+	rawgo.local/primitives/aho => ../primitives/aho
 )
