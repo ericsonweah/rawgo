@@ -303,13 +303,17 @@ func (e *Engine) AllowOwnerActions(resourceType string, actions ...string) error
 	return nil
 }
 
-// Transact executes an atomic mutation batch on the underlying MemoryStore.
+type transactionalStore interface {
+	Update(ctx context.Context, fn func(tx *MutationTx) error) (uint64, error)
+}
+
+// Transact executes an atomic mutation batch on the underlying Store (such as MemoryStore or FileStore).
 func (e *Engine) Transact(ctx context.Context, fn func(tx *MutationTx) error) error {
-	ms, ok := e.store.(*MemoryStore)
+	ts, ok := e.store.(transactionalStore)
 	if !ok {
 		return ErrStoreUnavailable
 	}
-	_, err := ms.Update(ctx, fn)
+	_, err := ts.Update(ctx, fn)
 	return err
 }
 

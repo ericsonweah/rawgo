@@ -73,6 +73,10 @@ var (
 	ErrUncooperativeHandlers = errors.New("queue: one or more running handlers ignored cancellation beyond shutdown deadline")
 	// ErrBackupCorrupt indicates a backup file failed framing, version, JSON, or CRC32 verification.
 	ErrBackupCorrupt = errors.New("queue: backup archive failed framing or CRC32 verification")
+	// ErrTenantQuotaExceeded indicates a tenant has reached its configured pending job admission quota.
+	ErrTenantQuotaExceeded = errors.New("queue: tenant pending job quota exceeded")
+	// ErrTenantAccessDenied indicates a caller attempted to access or mutate a job owned by another tenant.
+	ErrTenantAccessDenied = errors.New("queue: cross-tenant job access denied")
 )
 
 const (
@@ -406,6 +410,8 @@ type Options struct {
 	MaxEventBytesPerJob           int
 	MaxConcurrentPerQueue         map[string]int
 	MaxConcurrentPerTenant        int
+	MaxPendingPerTenant           int
+	TenantQuotas                  map[string]TenantQuota
 }
 
 // ObserverFunc receives lifecycle and telemetry notifications from a Queue instance.
@@ -577,6 +583,8 @@ type Queue struct {
 	maxEventBytesPerJob      int
 	maxConcurrentPerQueue    map[string]int
 	maxConcurrentPerTenant   int
+	maxPendingPerTenant      int
+	tenantQuotas             map[string]TenantQuota
 
 	handlers                map[string]HandlerFunc
 	schemaVersions          map[string]map[int]bool
@@ -760,9 +768,9 @@ func (q *Queue) syncJobIndexesLocked(j *Job) {
 		delete(q.activeSet, j.ID)
 	}
 	if isJobActiveForDedup(j.Status) && j.DedupKey != "" {
-		q.dedupActive[j.DedupKey] = j.ID
-	} else if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
-		delete(q.dedupActive, j.DedupKey)
+		q.dedupActive[dedupScopeKey(j.TenantID, j.DedupKey)] = j.ID
+	} else if j.DedupKey != "" && q.dedupActive[dedupScopeKey(j.TenantID, j.DedupKey)] == j.ID {
+		delete(q.dedupActive, dedupScopeKey(j.TenantID, j.DedupKey))
 	}
 	if j.IdempotencyKey != "" {
 		idemKey := idempotencyScopeKey(j.TenantID, j.Queue, j.IdempotencyKey)
@@ -895,6 +903,8 @@ func New(opts Options) (*Queue, error) {
 		maxEventBytesPerJob:      opts.MaxEventBytesPerJob,
 		maxConcurrentPerQueue:    perQueueLimits,
 		maxConcurrentPerTenant:   opts.MaxConcurrentPerTenant,
+		maxPendingPerTenant:      opts.MaxPendingPerTenant,
+		tenantQuotas:             cloneTenantQuotas(opts.TenantQuotas),
 		handlers:                 make(map[string]HandlerFunc),
 		schemaVersions:           make(map[string]map[int]bool),
 		reconcilers:              make(map[string]ReconcileFunc),
@@ -1942,17 +1952,22 @@ func (q *Queue) restorePriorSnapshotsLocked(priors []Job) {
 }
 
 func (q *Queue) rollbackEnqueuedJobLocked(jobID, dedupKey string) {
-	if existing, ok := q.jobs[jobID]; ok && existing != nil && existing.IdempotencyKey != "" {
-		iKey := idempotencyScopeKey(existing.TenantID, existing.Queue, existing.IdempotencyKey)
-		if q.idempotencyIndex[iKey] == jobID {
-			delete(q.idempotencyIndex, iKey)
+	var tenantID string
+	if existing, ok := q.jobs[jobID]; ok && existing != nil {
+		tenantID = existing.TenantID
+		if existing.IdempotencyKey != "" {
+			iKey := idempotencyScopeKey(existing.TenantID, existing.Queue, existing.IdempotencyKey)
+			if q.idempotencyIndex[iKey] == jobID {
+				delete(q.idempotencyIndex, iKey)
+			}
 		}
 	}
 	delete(q.jobs, jobID)
 	delete(q.pendingSet, jobID)
 	delete(q.activeSet, jobID)
-	if dedupKey != "" && q.dedupActive[dedupKey] == jobID {
-		delete(q.dedupActive, dedupKey)
+	dScope := dedupScopeKey(tenantID, dedupKey)
+	if dScope != "" && q.dedupActive[dScope] == jobID {
+		delete(q.dedupActive, dScope)
 	}
 	for i := len(q.order) - 1; i >= 0; i-- {
 		if q.order[i] == jobID {
@@ -2021,11 +2036,12 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 	}
 
 	if job.DedupKey != "" {
-		if existingID, ok := q.dedupActive[job.DedupKey]; ok {
+		dScope := dedupScopeKey(job.TenantID, job.DedupKey)
+		if existingID, ok := q.dedupActive[dScope]; ok {
 			if existing := q.jobs[existingID]; existing != nil && isJobActiveForDedup(existing.Status) {
 				return Job{}, persistTicket{}, nil, ErrDuplicateJob
 			}
-			delete(q.dedupActive, job.DedupKey)
+			delete(q.dedupActive, dScope)
 		}
 	}
 
@@ -2089,9 +2105,13 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 		}
 	}
 
-	if len(q.pendingSet) >= q.maxPending {
+	if q.pendingAdmissionCountLocked() >= q.maxPending {
 		q.restorePriorSnapshotsLocked(priorSnapshots)
 		return Job{}, persistTicket{}, nil, ErrQueueCapacityExceeded
+	}
+	if err := q.checkTenantPendingQuotaLocked(job.TenantID); err != nil {
+		q.restorePriorSnapshotsLocked(priorSnapshots)
+		return Job{}, persistTicket{}, nil, err
 	}
 
 	job.Status = StatusPending
@@ -2115,7 +2135,7 @@ func (q *Queue) enqueuePrepareLocked(ctx context.Context, job Job, deferPendingU
 		q.pendingSet[stored.ID] = &stored
 	}
 	if stored.DedupKey != "" {
-		q.dedupActive[stored.DedupKey] = stored.ID
+		q.dedupActive[dedupScopeKey(stored.TenantID, stored.DedupKey)] = stored.ID
 	}
 	if stored.IdempotencyKey != "" {
 		q.idempotencyIndex[idempotencyScopeKey(stored.TenantID, stored.Queue, stored.IdempotencyKey)] = stored.ID
@@ -3536,8 +3556,8 @@ func (q *Queue) PurgeCompleted(ctx context.Context, olderThan time.Duration) (in
 					delete(q.idempotencyIndex, iKey)
 				}
 			}
-			if j.DedupKey != "" && q.dedupActive[j.DedupKey] == id {
-				delete(q.dedupActive, j.DedupKey)
+			if j.DedupKey != "" && q.dedupActive[dedupScopeKey(j.TenantID, j.DedupKey)] == id {
+				delete(q.dedupActive, dedupScopeKey(j.TenantID, j.DedupKey))
 			}
 			delete(q.jobs, id)
 			delete(q.activeSet, id)
@@ -3592,8 +3612,8 @@ func (q *Queue) PurgeDeadLetters(ctx context.Context, olderThan time.Duration) (
 					delete(q.idempotencyIndex, iKey)
 				}
 			}
-			if j.DedupKey != "" && q.dedupActive[j.DedupKey] == id {
-				delete(q.dedupActive, j.DedupKey)
+			if j.DedupKey != "" && q.dedupActive[dedupScopeKey(j.TenantID, j.DedupKey)] == id {
+				delete(q.dedupActive, dedupScopeKey(j.TenantID, j.DedupKey))
 			}
 			delete(q.jobs, id)
 			delete(q.activeSet, id)
@@ -3674,8 +3694,8 @@ func (q *Queue) ExtractDeadLetters(ctx context.Context, max int, jobIDs ...strin
 					delete(q.idempotencyIndex, iKey)
 				}
 			}
-			if j.DedupKey != "" && q.dedupActive[j.DedupKey] == id {
-				delete(q.dedupActive, j.DedupKey)
+			if j.DedupKey != "" && q.dedupActive[dedupScopeKey(j.TenantID, j.DedupKey)] == id {
+				delete(q.dedupActive, dedupScopeKey(j.TenantID, j.DedupKey))
 			}
 		}
 		delete(q.jobs, id)
@@ -3849,8 +3869,8 @@ func (q *Queue) StealPending(ctx context.Context, max int, queues ...string) ([]
 				delete(q.idempotencyIndex, iKey)
 			}
 		}
-		if j.DedupKey != "" && q.dedupActive[j.DedupKey] == j.ID {
-			delete(q.dedupActive, j.DedupKey)
+		if j.DedupKey != "" && q.dedupActive[dedupScopeKey(j.TenantID, j.DedupKey)] == j.ID {
+			delete(q.dedupActive, dedupScopeKey(j.TenantID, j.DedupKey))
 		}
 		delete(q.jobs, j.ID)
 		delete(q.pendingSet, j.ID)
@@ -3919,7 +3939,7 @@ func (q *Queue) AcceptStolenJobs(ctx context.Context, jobs ...Job) ([]Job, error
 			accepted = append(accepted, existing.Clone())
 			continue
 		}
-		if len(q.pendingSet) >= q.maxPending {
+		if q.pendingAdmissionCountLocked() >= q.maxPending {
 			break
 		}
 		job.Status = StatusPending

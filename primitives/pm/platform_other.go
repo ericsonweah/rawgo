@@ -86,3 +86,14 @@ func extractExitAndResourceUsage(state *os.ProcessState) (exitCode int, signalNa
 func shellCommandArgs(commandLine string) (string, []string) {
 	return "cmd.exe", []string{"/C", commandLine}
 }
+
+func verifyPlatformProcessIdentity(id ProcessIdentity) bool {
+	return id.PID > 0
+}
+
+func tryPlatformFlockExclusive(_ *os.File) error {
+	return nil
+}
+
+func releasePlatformFlock(_ *os.File) {}
+

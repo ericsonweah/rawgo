@@ -145,3 +145,32 @@ func extractExitAndResourceUsage(state *os.ProcessState) (exitCode int, signalNa
 func shellCommandArgs(commandLine string) (string, []string) {
 	return "/bin/sh", []string{"-c", commandLine}
 }
+
+func verifyPlatformProcessIdentity(id ProcessIdentity) bool {
+	if id.PID <= 0 {
+		return false
+	}
+	if id.PGID > 1 {
+		if pgid, err := syscall.Getpgid(id.PID); err == nil && pgid > 0 && pgid != id.PGID {
+			return false
+		}
+	}
+	return true
+}
+
+func tryPlatformFlockExclusive(f *os.File) error {
+	if f == nil {
+		return nil
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("%w: %v", ErrStateDirLocked, err)
+	}
+	return nil
+}
+
+func releasePlatformFlock(f *os.File) {
+	if f != nil {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	}
+}
+

@@ -35,6 +35,7 @@ type ExternalEffectStatus string
 const (
 	EffectInFlight            ExternalEffectStatus = "in_flight"
 	EffectCompleted           ExternalEffectStatus = "completed"
+	EffectAborted             ExternalEffectStatus = "aborted"
 	EffectReconciledCompleted ExternalEffectStatus = "reconciled_completed"
 	EffectReconciledAbsent    ExternalEffectStatus = "reconciled_absent"
 )
@@ -733,6 +734,84 @@ func (q *Queue) CompleteExternalEffectWithLease(ctx context.Context, jobID strin
 		}
 		q.mu.Unlock()
 		return fmt.Errorf("%w: failed to persist external effect completion for %q: %v", ErrUncertainOutcome, effectKey, err)
+	}
+	return nil
+}
+
+// AbortExternalEffect durably marks a previously started external effect as EffectAborted AFTER
+// the worker cleanly cancelled, stopped, or rolled back the external operation with certainty
+// that no uncommitted external mutation remains in flight.
+func AbortExternalEffect(ctx context.Context, effectKey, reason string) error {
+	h, ok := ctx.Value(jobContextKey{}).(activeJobHandle)
+	if !ok || h.queue == nil {
+		return errors.New("queue: AbortExternalEffect called outside an active job handler context")
+	}
+	return h.queue.AbortExternalEffectWithLease(ctx, h.jobID, h.leaseEpoch, h.leaseToken, effectKey, reason)
+}
+
+// AbortExternalEffectWithLease marks an in-flight external effect as cleanly aborted and persists to disk.
+func (q *Queue) AbortExternalEffectWithLease(ctx context.Context, jobID string, leaseEpoch uint64, leaseToken, effectKey, reason string) error {
+	effectKey = strings.TrimSpace(effectKey)
+	if effectKey == "" {
+		return errors.New("queue: effectKey is required")
+	}
+	now := time.Now().UTC()
+
+	tLock := time.Now()
+	q.mu.Lock()
+	j, ok := q.jobs[jobID]
+	if !ok {
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
+		q.mu.Unlock()
+		return ErrJobNotFound
+	}
+	if j.LeaseEpoch != leaseEpoch || (leaseToken != "" && j.LeaseToken != "" && j.LeaseToken != leaseToken) {
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
+		q.mu.Unlock()
+		return ErrLeaseLost
+	}
+	if j.ResourceKey != "" {
+		rKey := resourceScopeKey(j.TenantID, j.ResourceKey)
+		if curEpoch := q.resourceEpochs[rKey]; curEpoch > 0 && j.ResourceEpoch != curEpoch {
+			q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
+			q.mu.Unlock()
+			return ErrLeaseLost
+		}
+	}
+
+	prevJob := j.Clone()
+	for i := range j.Effects {
+		if j.Effects[i].Key == effectKey && j.Effects[i].Status == EffectInFlight {
+			j.Effects[i].Status = EffectAborted
+			j.Effects[i].CompletedAt = now
+			j.Effects[i].ReconcileNote = strings.TrimSpace(reason)
+			break
+		}
+	}
+	j.HeartbeatAt = now
+	j.UpdatedAt = now
+	q.appendJobEventLocked(j, "job.effect.aborted", "External effect cleanly aborted: "+effectKey, effectKey, j.Progress, map[string]string{
+		"effect_key": effectKey,
+		"reason":     reason,
+	})
+	ticket, err := q.preparePersistJobsLocked(j)
+	if err != nil {
+		*j = prevJob
+		q.syncJobIndexesLocked(j)
+		q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
+		q.mu.Unlock()
+		return fmt.Errorf("%w: failed to persist external effect abort for %q: %v", ErrUncertainOutcome, effectKey, err)
+	}
+	q.statsMutexHoldNanos.Add(time.Since(tLock).Nanoseconds())
+	q.mu.Unlock()
+	if err := q.commitPersistTicket(ticket); err != nil {
+		q.mu.Lock()
+		if cur, ok := q.jobs[jobID]; ok && cur.LeaseEpoch == leaseEpoch {
+			*cur = prevJob
+			q.syncJobIndexesLocked(cur)
+		}
+		q.mu.Unlock()
+		return fmt.Errorf("%w: failed to persist external effect abort for %q: %v", ErrUncertainOutcome, effectKey, err)
 	}
 	return nil
 }

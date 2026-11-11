@@ -446,6 +446,8 @@ func ErrorFromWireEnvelope(env WireErrorEnvelope, callID uint64) *RPCError {
 		cause = ErrIdempotencyConflict
 	} else if detailReason == "idempotency_in_flight" {
 		cause = ErrIdempotencyInFlight
+	} else if detailReason == "stale_epoch" {
+		cause = ErrStaleEpoch
 	}
 	return &RPCError{
 		Code:              code,

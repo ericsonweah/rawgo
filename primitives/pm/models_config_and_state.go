@@ -32,6 +32,8 @@ var (
 	ErrCorruptedState        = errors.New("pm: persisted state file failed integrity check")
 	ErrUnauthorizedControl   = errors.New("pm: unauthorized control plane request")
 	ErrUnsupportedPlatformOp = errors.New("pm: operation not supported on this platform")
+	ErrResourceLimitExceeded = errors.New("pm: process exceeded configured resource quota")
+	ErrStateDirLocked        = errors.New("pm: supervisor state directory is already locked by another instance")
 )
 
 // ProcessState represents the lifecycle state of a supervised process instance.
@@ -256,6 +258,29 @@ func DefaultOutputPolicy() OutputPolicy {
 	}
 }
 
+// ResourceLimits defines active runtime resource quotas enforced on a managed process and its process group.
+type ResourceLimits struct {
+	MaxMemoryRSSBytes         int64         `json:"max_memory_rss_bytes,omitempty"`
+	MaxCPUTime                time.Duration `json:"max_cpu_time,omitempty"`
+	MaxChildProcesses         int           `json:"max_child_processes,omitempty"`
+	MaxWorkDirBytes           int64         `json:"max_work_dir_bytes,omitempty"`
+	SampleInterval            time.Duration `json:"sample_interval,omitempty"`
+	DisableRestartOnViolation bool          `json:"disable_restart_on_violation,omitempty"`
+}
+
+// Enabled reports whether at least one active runtime quota or live resource sampler is configured.
+func (r ResourceLimits) Enabled() bool {
+	return r.MaxMemoryRSSBytes > 0 || r.MaxCPUTime > 0 || r.MaxChildProcesses > 0 || r.MaxWorkDirBytes > 0 || r.SampleInterval > 0
+}
+
+// Validate checks that ResourceLimits contains no negative values.
+func (r ResourceLimits) Validate() error {
+	if r.MaxMemoryRSSBytes < 0 || r.MaxCPUTime < 0 || r.MaxChildProcesses < 0 || r.MaxWorkDirBytes < 0 || r.SampleInterval < 0 {
+		return fmt.Errorf("%w: resource limits cannot be negative", ErrInvalidSpec)
+	}
+	return nil
+}
+
 // ProcessSpec defines the complete configuration of a managed process or multi-instance process template.
 type ProcessSpec struct {
 	Name           string            `json:"name"`
@@ -274,6 +299,7 @@ type ProcessSpec struct {
 	Backoff        BackoffPolicy     `json:"backoff"`
 	Signals        SignalPolicy      `json:"signals"`
 	Output         OutputPolicy      `json:"output"`
+	Resources      ResourceLimits    `json:"resources,omitempty"`
 	DependsOn      []string          `json:"depends_on,omitempty"`
 	StartupTimeout time.Duration     `json:"startup_timeout,omitempty"`
 	ReadinessProbe *ProbeSpec        `json:"readiness_probe,omitempty"`
@@ -394,6 +420,12 @@ func (s *ProcessSpec) NormalizeAndValidate() error {
 		s.Output.MaxRotatedFiles = defOut.MaxRotatedFiles
 	}
 
+	if err := s.Resources.Validate(); err != nil {
+		return err
+	}
+	if s.Resources.Enabled() && s.Resources.SampleInterval <= 0 {
+		s.Resources.SampleInterval = 100 * time.Millisecond
+	}
 	if err := s.ReadinessProbe.Validate(); err != nil {
 		return err
 	}
@@ -513,6 +545,9 @@ func ClassifySpecUpdate(oldSpec, newSpec ProcessSpec) UpdateClassification {
 	if oldSpec.Signals != newSpec.Signals {
 		changed = append(changed, "signals")
 	}
+	if oldSpec.Resources != newSpec.Resources {
+		changed = append(changed, "resources")
+	}
 	return UpdateClassification{
 		RequiresRestart: restart,
 		ChangedFields:   changed,
@@ -608,12 +643,15 @@ type RestartRecord struct {
 
 // ResourceUsage captures OS process resource metrics where supported by the platform.
 type ResourceUsage struct {
-	Supported      bool          `json:"supported"`
-	UserCPUTime    time.Duration `json:"user_cpu_time,omitempty"`
-	SystemCPUTime  time.Duration `json:"system_cpu_time,omitempty"`
-	MaxRSSBytes    int64         `json:"max_rss_bytes,omitempty"`
-	OpenFDCount    int           `json:"open_fd_count,omitempty"`
-	CollectedAtUTC time.Time     `json:"collected_at_utc"`
+	Supported         bool          `json:"supported"`
+	UserCPUTime       time.Duration `json:"user_cpu_time,omitempty"`
+	SystemCPUTime     time.Duration `json:"system_cpu_time,omitempty"`
+	MaxRSSBytes       int64         `json:"max_rss_bytes,omitempty"`
+	OpenFDCount       int           `json:"open_fd_count,omitempty"`
+	ProcessGroupCount int           `json:"process_group_count,omitempty"`
+	WorkDirBytes      int64         `json:"work_dir_bytes,omitempty"`
+	ViolationReason   string        `json:"violation_reason,omitempty"`
+	CollectedAtUTC    time.Time     `json:"collected_at_utc"`
 }
 
 // ProcessIdentity records verifiable identity metadata for a running process to prevent signaling reused PIDs.

@@ -445,11 +445,12 @@ type PersistedSupervisorSnapshot struct {
 
 // RecoveryReport summarizes the reconciliation of persisted state upon supervisor startup.
 type RecoveryReport struct {
-	RestoredSpecs       int      `json:"restored_specs"`
-	VerifiedAlivePIDs   []int    `json:"verified_alive_pids,omitempty"`
-	StaleDeadInstances  []string `json:"stale_dead_instances,omitempty"`
-	IdentityMismatches  []string `json:"identity_mismatches,omitempty"`
-	RecoveredAtUTC      time.Time `json:"recovered_at_utc"`
+	RestoredSpecs      int       `json:"restored_specs"`
+	AdoptedInstances   []string  `json:"adopted_instances,omitempty"`
+	VerifiedAlivePIDs  []int     `json:"verified_alive_pids,omitempty"`
+	StaleDeadInstances []string  `json:"stale_dead_instances,omitempty"`
+	IdentityMismatches []string  `json:"identity_mismatches,omitempty"`
+	RecoveredAtUTC     time.Time `json:"recovered_at_utc"`
 }
 
 // StateStore persists supervisor state and per-instance identity leases atomically on disk.
@@ -458,6 +459,7 @@ type StateStore struct {
 	rootDir  string
 	filePath string
 	leaseDir string
+	lockFile *os.File
 }
 
 // NewStateStore initializes a durable StateStore inside rootDir with 0700 directory permissions.
@@ -594,6 +596,9 @@ func (s *StateStore) VerifyPersistedIdentity(id ProcessIdentity, expectedCommand
 		if lease.PID != id.PID || lease.InstanceToken != id.InstanceToken || lease.CommandHash != expectedCommandHash {
 			return true, false
 		}
+	}
+	if !verifyPlatformProcessIdentity(id) {
+		return true, false
 	}
 	return true, true
 }

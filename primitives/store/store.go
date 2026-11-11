@@ -40,6 +40,10 @@ var (
 	ErrClosed = errors.New("store: database is closed")
 	// ErrOptimisticLock indicates an optimistic concurrency control version mismatch during Save or Update.
 	ErrOptimisticLock = errors.New("store: optimistic lock version mismatch")
+	// ErrStoreLocked indicates another exclusive DB handle already holds the directory lock.
+	ErrStoreLocked = errors.New("store: database directory is already locked by another active writer")
+	// ErrCorruptBackup indicates a backup bundle failed JSON framing or SHA-256 digest verification.
+	ErrCorruptBackup = errors.New("store: backup archive failed SHA-256 integrity verification")
 )
 
 // Record represents a row/document stored in a table. Every record has a string "id" primary key.
@@ -246,6 +250,7 @@ type DB struct {
 	mvccRetention      int
 	mvccHistory        []TxAuditEntry
 	mvccFile           *os.File
+	lockFile           *os.File
 	queryAuthorizer    QueryAuthorizer
 	rebacTupleHook     func(ctx context.Context, op string, tuple ReBACTupleRecord)
 	rebacSchemaHook    func(ctx context.Context, schema ReBACSchemaRecord)
@@ -432,8 +437,10 @@ func (db *DB) Close() error {
 		_ = db.walFile.Sync()
 		err := db.walFile.Close()
 		db.walFile = nil
+		db.releaseDirLockLocked()
 		return err
 	}
+	db.releaseDirLockLocked()
 	return nil
 }
 

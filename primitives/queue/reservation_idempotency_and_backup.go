@@ -268,13 +268,19 @@ func (q *Queue) LookupByIdempotencyKey(tenantID, queueName, idempotencyKey strin
 
 // LookupByDedupKey looks up the currently active job holding dedupKey, if any.
 func (q *Queue) LookupByDedupKey(dedupKey string) (Job, bool) {
+	return q.LookupByTenantDedupKey("", dedupKey)
+}
+
+// LookupByTenantDedupKey returns the currently active job matching (tenantID, dedupKey).
+func (q *Queue) LookupByTenantDedupKey(tenantID, dedupKey string) (Job, bool) {
 	dedupKey = strings.TrimSpace(dedupKey)
 	if dedupKey == "" {
 		return Job{}, false
 	}
+	scope := dedupScopeKey(tenantID, dedupKey)
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	jobID, ok := q.dedupActive[dedupKey]
+	jobID, ok := q.dedupActive[scope]
 	if !ok {
 		return Job{}, false
 	}
@@ -682,7 +688,7 @@ func (q *Queue) selectCandidateJobLocked(now time.Time, allowed map[string]bool)
 	var runningByTenant map[string]int
 	activeResources := make(map[string]bool)
 
-	if len(q.maxConcurrentPerQueue) > 0 || q.maxConcurrentPerTenant > 0 {
+	if len(q.maxConcurrentPerQueue) > 0 || q.maxConcurrentPerTenant > 0 || len(q.tenantQuotas) > 0 {
 		runningByQueue = make(map[string]int)
 		runningByTenant = make(map[string]int)
 	}
@@ -737,8 +743,10 @@ func (q *Queue) selectCandidateJobLocked(now time.Time, allowed map[string]bool)
 				continue
 			}
 		}
-		if q.maxConcurrentPerTenant > 0 && j.TenantID != "" && runningByTenant[j.TenantID] >= q.maxConcurrentPerTenant {
-			continue
+		if j.TenantID != "" {
+			if maxConc := q.effectiveTenantMaxConcurrentLocked(j.TenantID); maxConc > 0 && runningByTenant[j.TenantID] >= maxConc {
+				continue
+			}
 		}
 		if j.ResourceKey != "" && j.ConflictPolicy != "" && j.ConflictPolicy != ConflictAllow {
 			if activeResources[resourceScopeKey(j.TenantID, j.ResourceKey)] {
@@ -1614,8 +1622,8 @@ func (q *Queue) ReplayJob(ctx context.Context, jobID string, opts ReplayOptions)
 		if oldIdempKey != "" {
 			delete(q.idempotencyIndex, idempotencyScopeKey(orig.TenantID, orig.Queue, oldIdempKey))
 		}
-		if orig.DedupKey != "" && q.dedupActive[orig.DedupKey] == orig.ID {
-			delete(q.dedupActive, orig.DedupKey)
+		if orig.DedupKey != "" && q.dedupActive[dedupScopeKey(orig.TenantID, orig.DedupKey)] == orig.ID {
+			delete(q.dedupActive, dedupScopeKey(orig.TenantID, orig.DedupKey))
 		}
 		orig.DedupKey = ""
 		orig.IdempotencyKey = ""
@@ -1783,8 +1791,8 @@ func (q *Queue) PurgeTerminal(ctx context.Context, policy RetentionPolicy) (Purg
 				delete(q.idempotencyIndex, iKey)
 			}
 		}
-		if j.DedupKey != "" && q.dedupActive[j.DedupKey] == id {
-			delete(q.dedupActive, j.DedupKey)
+		if j.DedupKey != "" && q.dedupActive[dedupScopeKey(j.TenantID, j.DedupKey)] == id {
+			delete(q.dedupActive, dedupScopeKey(j.TenantID, j.DedupKey))
 		}
 		delete(q.jobs, id)
 		delete(q.activeSet, id)

@@ -30,16 +30,18 @@ type SupervisorMetricsSnapshot struct {
 	ProbesSucceeded     uint64 `json:"probes_succeeded"`
 	ProbesFailed        uint64 `json:"probes_failed"`
 	EscalatedKills      uint64 `json:"escalated_kills"`
+	QuotaViolations     uint64 `json:"quota_violations"`
 	EventsPublished     uint64 `json:"events_published"`
 	EventsDropped       uint64 `json:"events_dropped"`
 }
 
 // SupervisorConfig configures a Supervisor instance.
 type SupervisorConfig struct {
-	StateDir             string
-	MaxConcurrentStarts  int
-	EventBufferSize      int
-	Observer             func(LifecycleEvent)
+	StateDir            string
+	ExclusiveStateLock  bool
+	MaxConcurrentStarts int
+	EventBufferSize     int
+	Observer            func(LifecycleEvent)
 }
 
 type managedInstance struct {
@@ -68,6 +70,7 @@ type managedInstance struct {
 	consecutiveProbeOK int
 	consecutiveProbeNG int
 	lastResourceUsage  ResourceUsage
+	quotaViolated      string
 	stopRequested      bool
 	replacing          bool
 
@@ -103,6 +106,7 @@ type Supervisor struct {
 	startSem            chan struct{}
 	observer            func(LifecycleEvent)
 	closed              bool
+	persistDisallowed   bool
 
 	evMu        sync.RWMutex
 	subscribers map[string]chan LifecycleEvent
@@ -117,6 +121,7 @@ type Supervisor struct {
 	probesSucceeded     atomic.Uint64
 	probesFailed        atomic.Uint64
 	escalatedKills      atomic.Uint64
+	quotaViolations     atomic.Uint64
 	eventsPublished     atomic.Uint64
 	eventsDropped       atomic.Uint64
 }
@@ -126,6 +131,11 @@ func NewSupervisor(cfg SupervisorConfig) (*Supervisor, error) {
 	st, err := NewStateStore(cfg.StateDir)
 	if err != nil {
 		return nil, err
+	}
+	if st != nil && cfg.ExclusiveStateLock {
+		if err := st.AcquireExclusiveLock(); err != nil {
+			return nil, err
+		}
 	}
 	maxConc := cfg.MaxConcurrentStarts
 	if maxConc <= 0 {
@@ -155,6 +165,7 @@ func (s *Supervisor) MetricsSnapshot() SupervisorMetricsSnapshot {
 		ProbesSucceeded:     s.probesSucceeded.Load(),
 		ProbesFailed:        s.probesFailed.Load(),
 		EscalatedKills:      s.escalatedKills.Load(),
+		QuotaViolations:     s.quotaViolations.Load(),
 		EventsPublished:     s.eventsPublished.Load(),
 		EventsDropped:       s.eventsDropped.Load(),
 	}
@@ -333,53 +344,13 @@ func (s *Supervisor) UpdateSpec(ctx context.Context, spec ProcessSpec, restartIf
 }
 
 // RecoverAndReconcile loads persisted state from StateDir (if configured), restores registered
-// ProcessSpecs, and checks whether any previously recorded PIDs are still alive and identity-verified.
+// ProcessSpecs, and re-adopts any previously recorded PIDs that are still alive and identity-verified.
 func (s *Supervisor) RecoverAndReconcile() (*RecoveryReport, error) {
-	if s.stateStore == nil {
-		return &RecoveryReport{RecoveredAtUTC: time.Now().UTC()}, nil
-	}
-	snap, err := s.stateStore.Load()
-	if err != nil {
-		return nil, err
-	}
-	report := &RecoveryReport{
-		RecoveredAtUTC: time.Now().UTC(),
-	}
-	if snap == nil {
-		return report, nil
-	}
-
-	for _, sp := range snap.Specs {
-		if err := s.Register(sp); err == nil {
-			report.RestoredSpecs++
-		}
-	}
-
-	s.mu.Lock()
-	for id, pInst := range snap.Instances {
-		sp, ok := s.specs[pInst.TemplateName]
-		if !ok {
-			continue
-		}
-		alive, verified := s.stateStore.VerifyPersistedIdentity(pInst.Identity, sp.CommandFingerprint())
-		if !alive {
-			report.StaleDeadInstances = append(report.StaleDeadInstances, id)
-			s.stateStore.RemoveInstanceLease(id)
-			continue
-		}
-		if !verified {
-			report.IdentityMismatches = append(report.IdentityMismatches, id)
-			continue
-		}
-		report.VerifiedAlivePIDs = append(report.VerifiedAlivePIDs, pInst.Identity.PID)
-	}
-	s.persistStateLocked()
-	s.mu.Unlock()
-	return report, nil
+	return s.RecoverAndReconcileWithSecrets(nil)
 }
 
 func (s *Supervisor) persistStateLocked() {
-	if s.stateStore == nil {
+	if s.stateStore == nil || s.persistDisallowed {
 		return
 	}
 	snap := PersistedSupervisorSnapshot{
@@ -481,6 +452,7 @@ func (s *Supervisor) startSingleInstance(ctx context.Context, inst *managedInsta
 	inst.ready = false
 	inst.healthy = true
 	inst.lastError = ""
+	inst.quotaViolated = ""
 	inst.nextRestartAt = time.Time{}
 
 	var cmd *exec.Cmd
@@ -630,6 +602,9 @@ func (s *Supervisor) startSingleInstance(ctx context.Context, inst *managedInsta
 	if spec.ReadinessProbe != nil || spec.LivenessProbe != nil {
 		go s.runProbesLoop(probeCtx, inst, readyCh)
 	}
+	if spec.Resources.Enabled() {
+		go s.runResourceQuotaLoop(probeCtx, inst)
+	}
 
 	// Launch single-owner Wait goroutine
 	go s.waitForProcessExit(inst, cmd, pid, pgid, spec, stdoutRead, stderrRead, &outputWG, waitDoneCh, probeCancel)
@@ -712,8 +687,24 @@ func (s *Supervisor) waitForProcessExit(
 	inst.stoppedAt = now
 	inst.lastExitCode = exitCode
 	inst.lastSignal = sigName
+	prevSample := inst.lastResourceUsage
+	if prevSample.MaxRSSBytes > usage.MaxRSSBytes {
+		usage.MaxRSSBytes = prevSample.MaxRSSBytes
+	}
+	if prevSample.ProcessGroupCount > usage.ProcessGroupCount {
+		usage.ProcessGroupCount = prevSample.ProcessGroupCount
+	}
+	if prevSample.WorkDirBytes > usage.WorkDirBytes {
+		usage.WorkDirBytes = prevSample.WorkDirBytes
+	}
+	quotaReason := inst.quotaViolated
+	if quotaReason != "" {
+		usage.ViolationReason = quotaReason
+	}
 	inst.lastResourceUsage = usage
-	if waitErr != nil {
+	if quotaReason != "" {
+		inst.lastError = ErrResourceLimitExceeded.Error() + ": " + quotaReason
+	} else if waitErr != nil {
 		inst.lastError = waitErr.Error()
 	}
 
@@ -722,7 +713,7 @@ func (s *Supervisor) waitForProcessExit(
 	curSpec := inst.spec
 
 	// Reset consecutive failure counter if the process stayed up longer than MinUptimeReset
-	if uptime >= curSpec.Backoff.MinUptimeReset && exitCode == 0 {
+	if uptime >= curSpec.Backoff.MinUptimeReset && exitCode == 0 && quotaReason == "" {
 		inst.consecutiveFails = 0
 	}
 
@@ -730,7 +721,7 @@ func (s *Supervisor) waitForProcessExit(
 	if stopReq || replacing {
 		inst.state = StateStopped
 		s.processesStopped.Add(1)
-	} else if exitCode == 0 && sigName == "" {
+	} else if exitCode == 0 && sigName == "" && quotaReason == "" {
 		inst.state = StateExited
 		s.processesExited.Add(1)
 		if curSpec.Mode == ModeService && curSpec.RestartPolicy == RestartAlways {
@@ -740,7 +731,8 @@ func (s *Supervisor) waitForProcessExit(
 		inst.state = StateFailed
 		inst.consecutiveFails++
 		s.processesFailed.Add(1)
-		if curSpec.RestartPolicy == RestartAlways || curSpec.RestartPolicy == RestartOnFailure {
+		if (curSpec.RestartPolicy == RestartAlways || curSpec.RestartPolicy == RestartOnFailure) &&
+			!(quotaReason != "" && curSpec.Resources.DisableRestartOnViolation) {
 			shouldRestart = true
 		}
 	}
@@ -1504,6 +1496,10 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 		inst.output.Close()
 	}
 	s.persistStateLocked()
+	s.persistDisallowed = true
+	if s.stateStore != nil {
+		s.stateStore.ReleaseExclusiveLock()
+	}
 	s.mu.Unlock()
 
 	s.evMu.Lock()

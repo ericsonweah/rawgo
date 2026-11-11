@@ -25,11 +25,17 @@ const (
 )
 
 var (
-	ErrBlobNotFound      = errors.New("deploy: content-addressable blob not found")
-	ErrDigestMismatch    = errors.New("deploy: OCI blob digest verification failed")
-	ErrPathEscape        = errors.New("deploy: tar entry path escapes sandbox rootfs")
-	ErrRolloutNotFound   = errors.New("deploy: rollout not found")
-	ErrInvalidRollout    = errors.New("deploy: invalid rollout configuration")
+	ErrBlobNotFound               = errors.New("deploy: content-addressable blob not found")
+	ErrDigestMismatch             = errors.New("deploy: OCI blob digest verification failed")
+	ErrPathEscape                 = errors.New("deploy: tar entry path escapes sandbox rootfs")
+	ErrRolloutNotFound            = errors.New("deploy: rollout not found")
+	ErrInvalidRollout             = errors.New("deploy: invalid rollout configuration")
+	ErrStorageQuotaExceeded       = errors.New("deploy: artifact store byte quota exceeded")
+	ErrInvalidSignature           = errors.New("deploy: artifact cryptographic signature verification failed")
+	ErrInvalidDeploymentProfile   = errors.New("deploy: invalid or unsupported deployment profile")
+	ErrStaleReleaseEpoch          = errors.New("deploy: stale release fencing epoch rejected")
+	ErrSchemaRollbackIncompatible = errors.New("deploy: target release requires incompatible database schema version")
+	ErrReleaseNotFound            = errors.New("deploy: release not found in layout history")
 )
 
 // ============================================================================
@@ -68,26 +74,34 @@ type OCIManifest struct {
 
 // LayerStore is a content-addressable OCI blob, layer, and manifest store backed by a directory (or in-memory cache).
 type LayerStore struct {
-	mu        sync.RWMutex
-	rootDir   string
-	blobs     map[string][]byte
-	manifests map[string]OCIManifest
-	tags      map[string]string // tag -> manifest digest
+	mu            sync.RWMutex
+	rootDir       string
+	maxStoreBytes int64
+	blobs         map[string][]byte
+	manifests     map[string]OCIManifest
+	tags          map[string]string // tag -> manifest digest
 }
 
 // NewLayerStore creates a content-addressable OCI LayerStore rooted at rootDir.
 func NewLayerStore(rootDir string) (*LayerStore, error) {
-	if strings.TrimSpace(rootDir) != "" {
-		if err := os.MkdirAll(filepath.Join(rootDir, "blobs", "sha256"), 0o755); err != nil {
+	cleanRoot := strings.TrimSpace(rootDir)
+	if cleanRoot != "" {
+		if err := os.MkdirAll(filepath.Join(cleanRoot, "blobs", "sha256"), 0o755); err != nil {
 			return nil, err
 		}
 	}
-	return &LayerStore{
-		rootDir:   strings.TrimSpace(rootDir),
+	ls := &LayerStore{
+		rootDir:   cleanRoot,
 		blobs:     make(map[string][]byte),
 		manifests: make(map[string]OCIManifest),
 		tags:      make(map[string]string),
-	}, nil
+	}
+	if cleanRoot != "" {
+		if err := ls.loadIndexLocked(); err != nil {
+			return nil, err
+		}
+	}
+	return ls, nil
 }
 
 func computeSHA256Digest(data []byte) string {
@@ -97,15 +111,23 @@ func computeSHA256Digest(data []byte) string {
 
 func (s *LayerStore) putBlobLocked(data []byte) (string, error) {
 	digest := computeSHA256Digest(data)
+	if _, exists := s.blobs[digest]; !exists && s.maxStoreBytes > 0 {
+		used := s.storeBytesUsedLocked()
+		if used+int64(len(data)) > s.maxStoreBytes {
+			return "", fmt.Errorf("%w: %d + %d > %d", ErrStorageQuotaExceeded, used, len(data), s.maxStoreBytes)
+		}
+	}
 	copied := append([]byte(nil), data...)
-	s.blobs[digest] = copied
 	if s.rootDir != "" {
 		hexPart := strings.TrimPrefix(digest, "sha256:")
 		blobPath := filepath.Join(s.rootDir, "blobs", "sha256", hexPart)
-		if err := os.WriteFile(blobPath, copied, 0o644); err != nil {
-			return "", err
+		if _, err := os.Stat(blobPath); err != nil {
+			if err := writeFileAtomicSync(blobPath, copied, 0o644); err != nil {
+				return "", err
+			}
 		}
 	}
+	s.blobs[digest] = copied
 	return digest, nil
 }
 
@@ -308,6 +330,9 @@ func (s *LayerStore) BuildManifest(tag string, cfg OCIImageConfig, layers []OCID
 	if cleanTag := strings.TrimSpace(tag); cleanTag != "" {
 		s.tags[cleanTag] = manifestDigest
 	}
+	if err := s.saveIndexLocked(); err != nil {
+		return OCIDescriptor{}, OCIManifest{}, err
+	}
 	return OCIDescriptor{
 		MediaType: MediaTypeOCIManifestJSON,
 		Digest:    manifestDigest,
@@ -477,9 +502,10 @@ type TrafficShiftHook func(status RolloutStatus)
 
 // RolloutController orchestrates zero-downtime Blue-Green and progressive Canary deployments.
 type RolloutController struct {
-	mu       sync.RWMutex
-	rollouts map[string]*RolloutStatus
-	onShift  TrafficShiftHook
+	mu        sync.RWMutex
+	statePath string
+	rollouts  map[string]*RolloutStatus
+	onShift   TrafficShiftHook
 }
 
 // NewRolloutController creates a Blue-Green & Canary RolloutController.
@@ -541,6 +567,7 @@ func (rc *RolloutController) StartRollout(spec RolloutSpec) (RolloutStatus, erro
 
 	rc.mu.Lock()
 	rc.rollouts[spec.ServiceName] = st
+	_ = rc.saveStateLocked()
 	snapshot := *st
 	hook := rc.onShift
 	rc.mu.Unlock()
@@ -579,6 +606,7 @@ func (rc *RolloutController) AdvanceCanary(serviceName string) (RolloutStatus, e
 		st.StableWeight = 100 - st.CanaryWeight
 	}
 	st.UpdatedAt = time.Now().UTC()
+	_ = rc.saveStateLocked()
 	snapshot := *st
 	hook := rc.onShift
 	rc.mu.Unlock()
@@ -621,6 +649,7 @@ func (rc *RolloutController) EvaluateSLO(serviceName string, metrics SLOMetricsS
 		st.RollbackReason = reason
 		rolledBack = true
 	}
+	_ = rc.saveStateLocked()
 	snapshot := *st
 	hook := rc.onShift
 	rc.mu.Unlock()

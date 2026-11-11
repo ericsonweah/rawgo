@@ -410,6 +410,11 @@ func (ld *LocalDisk) PutStream(ctx context.Context, vpath string, r io.Reader) (
 			return ObjectInfo{}, rerr
 		}
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return ObjectInfo{}, err
+	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return ObjectInfo{}, err

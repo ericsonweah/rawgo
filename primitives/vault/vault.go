@@ -25,6 +25,8 @@ var (
 	ErrLeaseNotFound     = errors.New("vault: lease not found or expired")
 	ErrLeaseMaxRenewals  = errors.New("vault: lease maximum renewals exceeded")
 	ErrOutOfRange        = errors.New("vault: value outside commitment range")
+	ErrAccessDenied      = errors.New("vault: cross-tenant or out-of-scope secret access denied")
+	ErrTokenInvalid      = errors.New("vault: invalid, expired, or revoked scoped credential token")
 )
 
 // ============================================================================
@@ -232,28 +234,32 @@ type keyRing struct {
 // Vault is a concurrency-safe KMS & Secret Vault engine with Shamir threshold unsealing,
 // envelope encryption, dynamic leases, Pedersen commitments, and chained audit logging.
 type Vault struct {
-	mu           sync.RWMutex
-	initialized  bool
-	sealed       bool
-	threshold    int
-	totalShares  int
-	masterHash   [32]byte // SHA-256 of root master key for verification upon unsealing
-	masterKey    []byte   // present only when unsealed; zeroed on Seal()
+	mu            sync.RWMutex
+	storageDir    string
+	initialized   bool
+	sealed        bool
+	threshold     int
+	totalShares   int
+	masterHash    [32]byte // SHA-256 of root master key for verification upon unsealing
+	masterKey     []byte   // present only when unsealed; zeroed on Seal()
 	pendingShares []Share
+	sealedCipher  []byte // AES-256-GCM(masterKey, serialized KEKs + secrets + leases + tokens)
 
-	keyRings map[string]*keyRing
-	secrets  map[string]map[string]string
-	leases   map[string]*SecretLease
-	audit    []AuditEntry
+	keyRings     map[string]*keyRing
+	secrets      map[string]map[string]string
+	leases       map[string]*SecretLease
+	scopedTokens map[string]*ScopedTokenRecord
+	audit        []AuditEntry
 }
 
 // New creates a new uninitialized Vault instance.
 func New() *Vault {
 	return &Vault{
-		sealed:   true,
-		keyRings: make(map[string]*keyRing),
-		secrets:  make(map[string]map[string]string),
-		leases:   make(map[string]*SecretLease),
+		sealed:       true,
+		keyRings:     make(map[string]*keyRing),
+		secrets:      make(map[string]map[string]string),
+		leases:       make(map[string]*SecretLease),
+		scopedTokens: make(map[string]*ScopedTokenRecord),
 	}
 }
 
@@ -297,20 +303,30 @@ func (v *Vault) Initialize(threshold, totalShares int) ([]Share, error) {
 	v.masterKey = rootKey
 	v.pendingShares = nil
 	v.appendAuditLocked("vault.initialize", fmt.Sprintf("k=%d,n=%d", threshold, totalShares))
+	if err := v.persistLocked(); err != nil {
+		return nil, err
+	}
 	return shares, nil
 }
 
-// Seal wipes the in-memory Root Master Key and pending Shamir shares, locking all KMS and secret operations.
+// Seal encrypts active state, wipes in-memory Root Master Key, KEKs, and plaintext secrets, and locks the Vault.
 func (v *Vault) Seal() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if !v.sealed && len(v.masterKey) == 32 {
+		if ct, err := v.encryptSensitiveStateLocked(); err == nil {
+			v.sealedCipher = ct
+		}
+	}
 	for i := range v.masterKey {
 		v.masterKey[i] = 0
 	}
 	v.masterKey = nil
 	v.pendingShares = nil
+	v.wipePlaintextMapsLocked()
 	v.sealed = true
 	v.appendAuditLocked("vault.seal", "master_key_zeroized")
+	_ = v.persistLocked()
 }
 
 // SubmitUnsealShare submits one Shamir share toward unsealing the Vault.
@@ -354,8 +370,16 @@ func (v *Vault) SubmitUnsealShare(sh Share) (bool, int, error) {
 	}
 	v.masterKey = candidate
 	v.pendingShares = nil
+	if err := v.restoreSensitiveStateLocked(); err != nil {
+		for i := range v.masterKey {
+			v.masterKey[i] = 0
+		}
+		v.masterKey = nil
+		return false, v.threshold, err
+	}
 	v.sealed = false
 	v.appendAuditLocked("vault.unseal", "unsealed")
+	_ = v.persistLocked()
 	return true, 0, nil
 }
 
@@ -421,6 +445,9 @@ func (v *Vault) CreateKey(name string) (KeyRingInfo, error) {
 	}
 	v.keyRings[name] = kr
 	v.appendAuditLocked("kms.create_key", name+"@v1")
+	if err := v.persistLocked(); err != nil {
+		return KeyRingInfo{}, err
+	}
 	return KeyRingInfo{
 		Name:          kr.name,
 		LatestVersion: kr.latestVersion,
@@ -453,6 +480,9 @@ func (v *Vault) RotateKey(name string) (KeyRingInfo, error) {
 		rawKey:    raw,
 	}
 	v.appendAuditLocked("kms.rotate_key", fmt.Sprintf("%s@v%d", kr.name, kr.latestVersion))
+	if err := v.persistLocked(); err != nil {
+		return KeyRingInfo{}, err
+	}
 	return KeyRingInfo{
 		Name:          kr.name,
 		LatestVersion: kr.latestVersion,
@@ -632,7 +662,7 @@ func (v *Vault) PutSecret(path string, data map[string]string) error {
 	}
 	v.secrets[path] = copied
 	v.appendAuditLocked("secret.put", path)
-	return nil
+	return v.persistLocked()
 }
 
 // GetSecret retrieves a copy of a secret map at path.
@@ -697,6 +727,9 @@ func (v *Vault) IssueSecretLease(path, clientID string, ttl time.Duration, maxRe
 	}
 	v.leases[leaseID] = lease
 	v.appendAuditLocked("lease.issue", leaseID+":"+path)
+	if err := v.persistLocked(); err != nil {
+		return SecretLease{}, err
+	}
 	return *lease, nil
 }
 
@@ -717,6 +750,9 @@ func (v *Vault) RenewLease(leaseID string, addTTL time.Duration) (SecretLease, e
 	lease.Renewals++
 	lease.ExpiresAt = lease.ExpiresAt.Add(addTTL)
 	v.appendAuditLocked("lease.renew", lease.LeaseID)
+	if err := v.persistLocked(); err != nil {
+		return SecretLease{}, err
+	}
 	return *lease, nil
 }
 
@@ -733,7 +769,7 @@ func (v *Vault) RevokeLease(leaseID string) error {
 	}
 	lease.Revoked = true
 	v.appendAuditLocked("lease.revoke", lease.LeaseID)
-	return nil
+	return v.persistLocked()
 }
 
 // ExpireLeases sweeps all leases past now and marks them revoked, returning the revoked lease IDs.
@@ -747,6 +783,9 @@ func (v *Vault) ExpireLeases(now time.Time) []string {
 			expired = append(expired, l.LeaseID)
 			v.appendAuditLocked("lease.expire", l.LeaseID)
 		}
+	}
+	if len(expired) > 0 {
+		_ = v.persistLocked()
 	}
 	sort.Strings(expired)
 	return expired

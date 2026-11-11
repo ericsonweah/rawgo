@@ -190,8 +190,8 @@ type writeRequest struct {
 	segID       uint64
 	firstOffset int64
 	firstCRC    uint32
-	durable     bool
-	durableSeq  uint64
+	durable     atomic.Bool
+	durableSeq  atomic.Uint64
 	err         error
 	done        chan struct{}
 }
@@ -695,22 +695,25 @@ func (j *Journal) Append(ctx context.Context, entry Entry) (AppendResult, error)
 		done:       make(chan struct{}),
 	}
 	if err := j.executeWriteRequest(req); err != nil {
-		return AppendResult{
-			Seq:        req.firstSeq,
-			Position:   Position{SegmentID: req.segID, Offset: req.firstOffset, Length: prep.framedSize},
-			Timestamp:  now,
-			CRC:        req.firstCRC,
-			Durable:    req.durable,
-			DurableSeq: req.durableSeq,
-		}, err
+		if req.assigned.Load() {
+			return AppendResult{
+				Seq:        req.firstSeq,
+				Position:   Position{SegmentID: req.segID, Offset: req.firstOffset, Length: prep.framedSize},
+				Timestamp:  now,
+				CRC:        req.firstCRC,
+				Durable:    req.durable.Load(),
+				DurableSeq: req.durableSeq.Load(),
+			}, err
+		}
+		return AppendResult{Timestamp: now}, err
 	}
 	return AppendResult{
 		Seq:        req.firstSeq,
 		Position:   Position{SegmentID: req.segID, Offset: req.firstOffset, Length: prep.framedSize},
 		Timestamp:  now,
 		CRC:        req.firstCRC,
-		Durable:    req.durable,
-		DurableSeq: req.durableSeq,
+		Durable:    req.durable.Load(),
+		DurableSeq: req.durableSeq.Load(),
 	}, nil
 }
 
@@ -759,17 +762,20 @@ func (j *Journal) AppendBatch(ctx context.Context, entries []Entry) (BatchAppend
 		done:       make(chan struct{}),
 	}
 	if err := j.executeWriteRequest(req); err != nil {
-		return BatchAppendResult{
-			BatchID:     req.batchID,
-			FirstSeq:    req.firstSeq,
-			LastSeq:     req.lastSeq,
-			Count:       len(entries),
-			SegmentID:   req.segID,
-			FirstOffset: req.firstOffset,
-			TotalBytes:  int(totalBytes),
-			Durable:     req.durable,
-			DurableSeq:  req.durableSeq,
-		}, err
+		if req.assigned.Load() {
+			return BatchAppendResult{
+				BatchID:     req.batchID,
+				FirstSeq:    req.firstSeq,
+				LastSeq:     req.lastSeq,
+				Count:       len(entries),
+				SegmentID:   req.segID,
+				FirstOffset: req.firstOffset,
+				TotalBytes:  int(totalBytes),
+				Durable:     req.durable.Load(),
+				DurableSeq:  req.durableSeq.Load(),
+			}, err
+		}
+		return BatchAppendResult{Count: len(entries), TotalBytes: int(totalBytes)}, err
 	}
 	return BatchAppendResult{
 		BatchID:     req.batchID,
@@ -779,8 +785,8 @@ func (j *Journal) AppendBatch(ctx context.Context, entries []Entry) (BatchAppend
 		SegmentID:   req.segID,
 		FirstOffset: req.firstOffset,
 		TotalBytes:  int(totalBytes),
-		Durable:     req.durable,
-		DurableSeq:  req.durableSeq,
+		Durable:     req.durable.Load(),
+		DurableSeq:  req.durableSeq.Load(),
 	}, nil
 }
 
@@ -1050,7 +1056,6 @@ func (j *Journal) executeSegmentRunLocked(run []*writeRequest, totalBytes int, t
 		req.firstOffset = curOffset
 		req.firstSeq = curSeq + 1
 		req.lastSeq = curSeq + uint64(len(req.entries))
-		req.assigned.Store(true)
 
 		batchCount := uint32(len(req.entries))
 		for idx, pe := range req.entries {
@@ -1081,6 +1086,7 @@ func (j *Journal) executeSegmentRunLocked(run []*writeRequest, totalBytes int, t
 			curOffset += int64(len(frameBytes))
 			runRecords++
 		}
+		req.assigned.Store(true)
 	}
 
 	// Fault injection: short write at the tail of the active segment.
@@ -1184,8 +1190,8 @@ func (j *Journal) executeSegmentRunLocked(run []*writeRequest, totalBytes int, t
 		j.statsBatchesAppended.Add(runBatches)
 		j.statsBytesAppended.Add(int64(len(frameBuf)))
 		for _, req := range run {
-			req.durable = false
-			req.durableSeq = j.durableSeq
+			req.durable.Store(false)
+			req.durableSeq.Store(j.durableSeq)
 			req.err = nil
 		}
 		j.notifyFollowers()
@@ -1199,8 +1205,8 @@ func (j *Journal) executeSegmentRunLocked(run []*writeRequest, totalBytes int, t
 		j.statsSyncFailures.Add(1)
 		j.statsUncertainCommits.Add(int64(len(run)))
 		for _, req := range run {
-			req.durable = false
-			req.durableSeq = j.durableSeq
+			req.durable.Store(false)
+			req.durableSeq.Store(j.durableSeq)
 			req.err = &UncertainCommitError{
 				FirstSeq:  req.firstSeq,
 				LastSeq:   req.lastSeq,
@@ -1256,8 +1262,8 @@ func (j *Journal) executeSegmentRunLocked(run []*writeRequest, totalBytes int, t
 		j.unhealthy.Store(true)
 		j.statsUncertainCommits.Add(int64(len(run)))
 		for _, req := range run {
-			req.durable = false
-			req.durableSeq = j.durableSeq
+			req.durable.Store(false)
+			req.durableSeq.Store(j.durableSeq)
 			req.err = &UncertainCommitError{
 				FirstSeq:  req.firstSeq,
 				LastSeq:   req.lastSeq,
@@ -1282,8 +1288,8 @@ func (j *Journal) executeSegmentRunLocked(run []*writeRequest, totalBytes int, t
 	j.durableSeq = curSeq
 	j.visibleSeq = curSeq
 	for _, req := range run {
-		req.durable = true
-		req.durableSeq = curSeq
+		req.durable.Store(true)
+		req.durableSeq.Store(curSeq)
 		req.err = nil
 	}
 	j.notifyFollowers()
