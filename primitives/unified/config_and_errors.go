@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -15,6 +17,9 @@ import (
 	"rawgo.local/primitives/unified/uudp"
 	"rawgo.local/primitives/unified/uws"
 )
+
+// Version is the semantic version of the standalone rawgo-unified primitive.
+const Version = "0.2.0"
 
 // ErrorCode classifies unified server startup, binding, classification, security, and lifecycle errors.
 type ErrorCode string
@@ -39,8 +44,14 @@ const (
 	ErrCodePlaintextRejectedOnTLSPort   ErrorCode = "PLAINTEXT_REJECTED_ON_TLS_PORT"
 	ErrCodeUnexpectedTLSOnPlaintextPort ErrorCode = "UNEXPECTED_TLS_ON_PLAINTEXT_PORT"
 	ErrCodeTLSHandshakeFailed           ErrorCode = "TLS_HANDSHAKE_FAILED"
+	ErrCodeClientIdentityRejected       ErrorCode = "CLIENT_IDENTITY_REJECTED"
 	ErrCodeOverloaded                   ErrorCode = "OVERLOADED"
 	ErrCodeRateLimited                  ErrorCode = "RATE_LIMITED"
+	ErrCodeServiceNotFound              ErrorCode = "SERVICE_NOT_FOUND"
+	ErrCodeDiagnosticsDisabled          ErrorCode = "DIAGNOSTICS_DISABLED"
+	ErrCodeDiagnosticsUnauthorized      ErrorCode = "DIAGNOSTICS_UNAUTHORIZED"
+	ErrCodeTruncatedDatagram            ErrorCode = "TRUNCATED_DATAGRAM"
+	ErrCodeAmplificationExceeded        ErrorCode = "AMPLIFICATION_EXCEEDED"
 )
 
 // UnifiedError is an inspectable, structured error returned by rawgo-unified.
@@ -122,8 +133,14 @@ var (
 	ErrPlaintextRejectedOnTLSPort   = &UnifiedError{Code: ErrCodePlaintextRejectedOnTLSPort, Transport: "tls", Message: "plaintext traffic rejected on TLS-required endpoint"}
 	ErrUnexpectedTLSOnPlaintextPort = &UnifiedError{Code: ErrCodeUnexpectedTLSOnPlaintextPort, Transport: "tcp", Message: "TLS ClientHello received on plaintext-only endpoint"}
 	ErrTLSHandshakeFailed           = &UnifiedError{Code: ErrCodeTLSHandshakeFailed, Transport: "tls", Message: "TLS handshake failed"}
+	ErrClientIdentityRejected       = &UnifiedError{Code: ErrCodeClientIdentityRejected, Transport: "tls", Message: "TLS client certificate identity rejected"}
 	ErrOverloaded                   = &UnifiedError{Code: ErrCodeOverloaded, Message: "server concurrency or connection capacity exceeded", Temporary: true}
 	ErrRateLimited                  = &UnifiedError{Code: ErrCodeRateLimited, Message: "client rate or per-IP connection limit exceeded", Temporary: true}
+	ErrServiceNotFound              = &UnifiedError{Code: ErrCodeServiceNotFound, Message: "registered protocol service not found"}
+	ErrDiagnosticsDisabled          = &UnifiedError{Code: ErrCodeDiagnosticsDisabled, Transport: "http", Message: "administrative diagnostics are opt-in and currently disabled"}
+	ErrDiagnosticsUnauthorized      = &UnifiedError{Code: ErrCodeDiagnosticsUnauthorized, Transport: "http", Message: "diagnostic request lacks valid authorization"}
+	ErrTruncatedDatagram            = &UnifiedError{Code: ErrCodeTruncatedDatagram, Transport: "udp", Message: "UDP datagram exceeded buffer/limit and was truncated"}
+	ErrAmplificationExceeded        = &UnifiedError{Code: ErrCodeAmplificationExceeded, Transport: "udp", Message: "UDP response exceeds configured anti-amplification budget"}
 )
 
 // TLSMode defines the plaintext vs TLS security policy for the TCP listener.
@@ -183,6 +200,88 @@ type TLSConfig struct {
 	// RequireALPNForCustomTCP, when true, requires TLS custom TCP services to be negotiated via ALPN
 	// rather than post-handshake byte peeking.
 	RequireALPNForCustomTCP bool
+
+	// Optional mTLS peer certificate identity allowlists enforced immediately upon handshake completion
+	// across all TLS-secured TCP paths (HTTPS, WSS, RawGo TCP Envelope v1, and custom TCP services).
+	AllowedClientCNs      []string
+	AllowedClientDNSNames []string
+	AllowedClientURIs     []string
+
+	// VerifyPeerIdentity is an optional callback invoked after TLS handshake completion to inspect
+	// verified peer certificates or negotiated TLS parameters. Returning a non-nil error rejects
+	// the connection with ErrClientIdentityRejected without ever downgrading to plaintext.
+	VerifyPeerIdentity func(cs tls.ConnectionState) error
+}
+
+// VerifyConnectionIdentity validates peer certificate identity constraints configured on TLSConfig.
+func (tc *TLSConfig) VerifyConnectionIdentity(cs tls.ConnectionState) error {
+	if tc == nil {
+		return nil
+	}
+	needAllowlist := len(tc.AllowedClientCNs) > 0 || len(tc.AllowedClientDNSNames) > 0 || len(tc.AllowedClientURIs) > 0
+	if needAllowlist {
+		if len(cs.PeerCertificates) == 0 {
+			return &UnifiedError{
+				Code:      ErrCodeClientIdentityRejected,
+				Transport: "tls",
+				Message:   "peer did not present a client certificate required by identity allowlist",
+			}
+		}
+		leaf := cs.PeerCertificates[0]
+		matched := false
+		for _, cn := range tc.AllowedClientCNs {
+			if strings.TrimSpace(cn) != "" && leaf.Subject.CommonName == strings.TrimSpace(cn) {
+				matched = true
+				break
+			}
+		}
+		if !matched && len(tc.AllowedClientDNSNames) > 0 {
+			for _, allowedDNS := range tc.AllowedClientDNSNames {
+				allowedDNS = strings.TrimSpace(allowedDNS)
+				for _, peerDNS := range leaf.DNSNames {
+					if allowedDNS != "" && strings.EqualFold(peerDNS, allowedDNS) {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					break
+				}
+			}
+		}
+		if !matched && len(tc.AllowedClientURIs) > 0 {
+			for _, allowedURI := range tc.AllowedClientURIs {
+				allowedURI = strings.TrimSpace(allowedURI)
+				for _, u := range leaf.URIs {
+					if u != nil && u.String() == allowedURI {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					break
+				}
+			}
+		}
+		if !matched {
+			return &UnifiedError{
+				Code:      ErrCodeClientIdentityRejected,
+				Transport: "tls",
+				Message:   fmt.Sprintf("client certificate CN=%q SANs=%v not in allowed identity list", leaf.Subject.CommonName, leaf.DNSNames),
+			}
+		}
+	}
+	if tc.VerifyPeerIdentity != nil {
+		if err := tc.VerifyPeerIdentity(cs); err != nil {
+			return &UnifiedError{
+				Code:      ErrCodeClientIdentityRejected,
+				Transport: "tls",
+				Message:   "VerifyPeerIdentity rejected TLS peer",
+				Cause:     err,
+			}
+		}
+	}
+	return nil
 }
 
 // BuildStdTLS constructs a validated *tls.Config enforcing TLS 1.2+ and secure AEAD cipher suites.
@@ -374,7 +473,7 @@ func ProtocolSupportMatrix() []ProtocolSupportEntry {
 			Transport: "tcp",
 			Supported: true,
 			Selection: "Registered non-overlapping byte prefix, custom ProtocolMatcher, TLS ALPN, or explicit ServerFirst policy",
-			Security:  "Plaintext or TLS 1.2/1.3 + per-IP connection limits + non-resetting FrameReadTimeout",
+			Security:  "Plaintext or TLS 1.2/1.3 + per-IP & per-service connection limits + IdleTimeout",
 			Notes:     "Supports LineFramer, LengthPrefixedFramer (1/2/4-byte), FixedLengthFramer, and raw byte streams with half-close (CloseWrite/CloseRead).",
 		},
 		{
@@ -394,6 +493,135 @@ func ProtocolSupportMatrix() []ProtocolSupportEntry {
 			Notes:     "Omitted by design: QUIC/HTTP/3 and DTLS are not in the Go 1.27 standard library (preserving 100% zero third-party dependencies), and browser sandboxes restrict web pages to HTTP/HTTPS and WebSocket (not arbitrary raw TCP/UDP sockets).",
 		},
 	}
+}
+
+// PlatformSupportEntry describes address-family, wildcard binding, and OS transport semantics.
+type PlatformSupportEntry struct {
+	Feature        string `json:"feature"`
+	Supported      bool   `json:"supported"`
+	CurrentOSArch  string `json:"current_os_arch"`
+	SelectionRules string `json:"selection_rules"`
+	Notes          string `json:"notes"`
+}
+
+// PlatformSupportMatrix publishes the verified platform, wildcard, IPv4, IPv6, and socket ownership matrix.
+func PlatformSupportMatrix() []PlatformSupportEntry {
+	osArch := runtime.GOOS + "/" + runtime.GOARCH
+	return []PlatformSupportEntry{
+		{
+			Feature:        "IPv4 Explicit Binding (e.g. 127.0.0.1:port, 0.0.0.0:port)",
+			Supported:      true,
+			CurrentOSArch:  osArch,
+			SelectionRules: "Network: 'ipv4' / 'tcp4' binds tcp4 + udp4 on identical resolved IPv4 and numeric port.",
+			Notes:          "Dynamic port ':0' resolves TCP port first, then binds UDP to exact port with bounded retry & rollback.",
+		},
+		{
+			Feature:        "IPv6 Explicit Binding (e.g. [::1]:port, [::]:port)",
+			Supported:      true,
+			CurrentOSArch:  osArch,
+			SelectionRules: "Network: 'ipv6' / 'tcp6' binds tcp6 + udp6 on identical resolved IPv6 and numeric port.",
+			Notes:          "Rejects IPv4 literals when Network is 'ipv6' and IPv6 literals when Network is 'ipv4'.",
+		},
+		{
+			Feature:        "Wildcard / Dual-Stack Binding (e.g. :port, :0)",
+			Supported:      true,
+			CurrentOSArch:  osArch,
+			SelectionRules: "Network: '' / 'dual' binds Go stdlib 'tcp' + 'udp', following host kernel net.ipv6.bindv6only / dual-stack policy.",
+			Notes:          "Both TCP and UDP resolve to the exact same numeric port reported by Server.Port().",
+		},
+		{
+			Feature:        "Caller-Supplied Listeners (ServeListeners)",
+			Supported:      true,
+			CurrentOSArch:  osArch,
+			SelectionRules: "Enforces TCP port == UDP port when both provided; ownSockets=false leaves caller sockets open on Shutdown.",
+			Notes:          "Supports pre-bound systemd/launchd/supervisor sockets and test harnesses.",
+		},
+		{
+			Feature:        "UDP Datagram Truncation & Boundary Preservation",
+			Supported:      true,
+			CurrentOSArch:  osArch,
+			SelectionRules: "Uses *net.UDPConn.ReadMsgUDP MSG_TRUNC inspection + +1 sentinel byte buffer.",
+			Notes:          "Drops truncated/oversized datagrams by default (AllowTruncated=false); never coalesces or fragments raw UDP datagrams.",
+		},
+	}
+}
+
+// UDPDeliverySemantics explicitly documents UDP transport and security properties independently of TCP.
+type UDPDeliverySemantics struct {
+	UnorderedAndUnreliableByDefault bool   `json:"unordered_and_unreliable_by_default"`
+	DatagramBoundariesPreserved     bool   `json:"datagram_boundaries_preserved"`
+	SecuredByTCPTLS                 bool   `json:"secured_by_tcp_tls"`
+	TruncationPolicy                string `json:"truncation_policy"`
+	SpoofingAndAmplificationDefense string `json:"spoofing_and_amplification_defense"`
+	AuthenticatedEncryptionOption   string `json:"authenticated_encryption_option"`
+}
+
+// DefaultUDPDeliverySemantics returns the authoritative statement of UDP delivery and security behavior.
+func DefaultUDPDeliverySemantics() UDPDeliverySemantics {
+	return UDPDeliverySemantics{
+		UnorderedAndUnreliableByDefault: true,
+		DatagramBoundariesPreserved:     true,
+		SecuredByTCPTLS:                 false,
+		TruncationPolicy:                "Socket MSG_TRUNC and >MaxPacketBytes datagrams are detected via ReadMsgUDP/+1 sentinel byte and dropped + counted by default (AllowTruncated=false).",
+		SpoofingAndAmplificationDefense: "Unverified peers are capped at MaxAmplificationFactor (default 3x request bytes); stateless HMAC-SHA256 CookieProtector verifies source IP before larger replies.",
+		AuthenticatedEncryptionOption:   "Optional AES-256-GCM or HMAC-SHA256 PacketProtector with sliding-window ReplayProtector on RawGo UDP Envelope v1.",
+	}
+}
+
+// DiagnosticsConfig configures opt-in, separately authorized administrative and diagnostic endpoints.
+type DiagnosticsConfig struct {
+	// Enabled must be true before MountAuthorizedDiagnostics exposes /metrics or /protocols (default false).
+	Enabled bool
+
+	// AllowPublicLiveness, when true, allows /healthz and /readyz without credentials while still
+	// requiring authorization on /metrics and /protocols.
+	AllowPublicLiveness bool
+
+	// BearerToken, when non-empty, requires Authorization: Bearer <token> (or HeaderName: <token>)
+	// verified in constant time.
+	BearerToken string
+
+	// HeaderName is an optional alternative header name for BearerToken (e.g., "X-Unified-Diag-Token").
+	HeaderName string
+
+	// AllowedCIDRs restricts diagnostic requests to specific client IP/CIDR ranges (e.g., "127.0.0.1/32", "::1/128").
+	AllowedCIDRs []string
+
+	// RequireMTLSClientCert requires a verified TLS client certificate on the connection.
+	RequireMTLSClientCert bool
+
+	// Authorizer is an optional custom authorization predicate evaluated in addition to configured checks.
+	Authorizer func(r *http.Request) bool
+}
+
+// Validate ensures that when DiagnosticsConfig.Enabled is true, at least one explicit
+// authorization control (BearerToken, AllowedCIDRs, RequireMTLSClientCert, or Authorizer)
+// is configured and all AllowedCIDRs parse cleanly.
+func (dc *DiagnosticsConfig) Validate() error {
+	if dc == nil || !dc.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(dc.BearerToken) == "" && len(dc.AllowedCIDRs) == 0 && !dc.RequireMTLSClientCert && dc.Authorizer == nil {
+		return &UnifiedError{
+			Code:      ErrCodeInvalidConfig,
+			Transport: "http",
+			Message:   "DiagnosticsConfig.Enabled requires BearerToken, AllowedCIDRs, RequireMTLSClientCert, or Authorizer",
+		}
+	}
+	for _, raw := range dc.AllowedCIDRs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "http", Message: "DiagnosticsConfig.AllowedCIDRs contains empty entry"}
+		}
+		if strings.Contains(trimmed, "/") {
+			if _, _, err := net.ParseCIDR(trimmed); err != nil {
+				return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "http", Message: fmt.Sprintf("invalid DiagnosticsConfig CIDR %q", raw), Cause: err}
+			}
+		} else if net.ParseIP(trimmed) == nil {
+			return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "http", Message: fmt.Sprintf("invalid DiagnosticsConfig IP %q", raw)}
+		}
+	}
+	return nil
 }
 
 // ServerConfig defines the complete configuration for a unified multiprotocol Server.
@@ -449,6 +677,9 @@ type ServerConfig struct {
 
 	// Graceful Shutdown Deadline
 	ShutdownTimeout time.Duration
+
+	// Opt-in & separately authorized diagnostic/admin surface configuration
+	Diagnostics DiagnosticsConfig
 
 	// Observability
 	Logger    *slog.Logger
@@ -629,6 +860,10 @@ func (cfg *ServerConfig) Validate() error {
 		return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "udp", Message: "UDPConfig.MaxPacketBytes exceeds 65507"}
 	}
 
+	if err := cfg.Diagnostics.Validate(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -763,4 +998,9 @@ func WithLogger(l *slog.Logger) ServerOption {
 // WithEventHook registers a structured diagnostic event callback across all protocols.
 func WithEventHook(fn func(DiagnosticEvent)) ServerOption {
 	return func(c *ServerConfig) { c.EventHook = fn }
+}
+
+// WithDiagnostics configures opt-in, separately authorized administrative/diagnostic endpoints.
+func WithDiagnostics(diag DiagnosticsConfig) ServerOption {
+	return func(c *ServerConfig) { c.Diagnostics = diag }
 }

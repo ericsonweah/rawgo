@@ -62,6 +62,18 @@ type TCPService struct {
 	// This also serves as the zero-dependency extension point for connecting external or
 	// standalone net.Conn handlers.
 	ConnHandler func(ctx context.Context, conn net.Conn) error
+
+	// MaxConcurrentConns optionally caps concurrent active connections routed to this service
+	// (0 = inherit global ServerConfig.MaxTCPConnections). Exceeding this limit rejects new
+	// connections to this service with RejectedCustomTCPServiceOverload without starving siblings.
+	MaxConcurrentConns int
+
+	// IdleTimeout optionally enforces a rolling per-read and per-write inactivity deadline on
+	// connections handed to ConnHandler so stalled readers or silent peers are reclaimed automatically.
+	IdleTimeout time.Duration
+
+	// DrainTimeout optionally overrides the graceful drain deadline for this service during UnregisterTCPService.
+	DrainTimeout time.Duration
 }
 
 func (svc *TCPService) effectiveMatcher() ProtocolMatcher {
@@ -97,6 +109,57 @@ type UDPService struct {
 
 	// Handler processes matching datagrams with direct access to the shared net.PacketConn.
 	Handler func(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, packet []byte) error
+
+	// AllowTruncated controls whether truncated datagrams (MSG_TRUNC or > MaxPacketBytes)
+	// are delivered to Handler (default false: truncated datagrams are dropped and counted
+	// in CustomUDPTruncatedDropped).
+	AllowTruncated bool
+
+	// MaxPacketBytes optionally caps the maximum datagram payload size accepted by this service
+	// (0 = inherit ServerConfig.UDPConfig.MaxPacketBytes). Larger datagrams are dropped and counted.
+	MaxPacketBytes int
+
+	// MaxInFlight optionally bounds concurrent Handler executions for this service (0 = unbounded
+	// beyond global UDPConfig.MaxInFlight). Excess datagrams increment CustomUDPOverloadDropped.
+	MaxInFlight int
+
+	// MaxAmplificationFactor, when > 0, wraps pc so outgoing WriteTo replies cannot exceed
+	// MaxAmplificationFactor * max(len(packet), 1) bytes, defending against UDP reflection abuse.
+	MaxAmplificationFactor int
+}
+
+type serverDrainCtxKey struct{}
+
+func withServerDrainChan(ctx context.Context, ch <-chan struct{}) context.Context {
+	if ch == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, serverDrainCtxKey{}, ch)
+}
+
+// ServerDrainChanFromContext returns a channel that closes as soon as graceful Shutdown begins
+// on the owning unified Server, allowing long-lived stream or custom TCP handlers to finish work
+// cleanly before their deadline-bounded context is cancelled.
+func ServerDrainChanFromContext(ctx context.Context) <-chan struct{} {
+	if ctx == nil {
+		return nil
+	}
+	ch, _ := ctx.Value(serverDrainCtxKey{}).(<-chan struct{})
+	return ch
+}
+
+// ContextIsServerDraining reports whether the unified Server owning ctx has entered graceful drain.
+func ContextIsServerDraining(ctx context.Context) bool {
+	ch := ServerDrainChanFromContext(ctx)
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 // =============================================================================

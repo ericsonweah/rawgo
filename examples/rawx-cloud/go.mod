@@ -47,6 +47,7 @@ require (
 	rawgo.local/primitives/bicgstab v0.1.0 // indirect
 	rawgo.local/primitives/bitap v0.1.0 // indirect
 	rawgo.local/primitives/blossom v0.1.0 // indirect
+	rawgo.local/primitives/bridge v0.1.0 // indirect
 	rawgo.local/primitives/broyden v0.1.0 // indirect
 	rawgo.local/primitives/bson v0.1.0 // indirect
 	rawgo.local/primitives/buchi v0.1.0 // indirect
@@ -275,7 +276,7 @@ require (
 	rawgo.local/primitives/twopc v0.1.0 // indirect
 	rawgo.local/primitives/udp v0.1.0 // indirect
 	rawgo.local/primitives/ukkonen v0.1.0 // indirect
-	rawgo.local/primitives/unified v0.1.0 // indirect
+	rawgo.local/primitives/unified v0.2.0 // indirect
 	rawgo.local/primitives/validation v0.2.0 // indirect
 	rawgo.local/primitives/vass v0.1.0 // indirect
 	rawgo.local/primitives/vcs v0.1.0 // indirect
@@ -586,3 +587,5 @@ replace (
 	rawgo.local/primitives/yen => ../../primitives/yen
 	rawgo.local/primitives/zkp => ../../primitives/zkp
 )
+
+replace rawgo.local/primitives/bridge => ../../primitives/bridge

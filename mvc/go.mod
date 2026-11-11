@@ -8,6 +8,7 @@ require (
 	rawgo.local/primitives/analytics v0.1.0
 	rawgo.local/primitives/assets v0.1.0
 	rawgo.local/primitives/auth v0.3.0
+	rawgo.local/primitives/bridge v0.1.0
 	rawgo.local/primitives/bson v0.1.0
 	rawgo.local/primitives/cache v0.1.0
 	rawgo.local/primitives/cicd v0.2.0
@@ -152,7 +153,7 @@ require (
 	rawgo.local/primitives/telemetry v0.1.0
 	rawgo.local/primitives/test v0.1.0
 	rawgo.local/primitives/udp v0.1.0
-	rawgo.local/primitives/unified v0.1.0
+	rawgo.local/primitives/unified v0.2.0
 	rawgo.local/primitives/validation v0.2.0
 	rawgo.local/primitives/vector v0.1.0
 	rawgo.local/primitives/view v0.1.0
@@ -580,4 +581,5 @@ replace (
 	rawgo.local/primitives/sdp => ../primitives/sdp
 	rawgo.local/primitives/fst => ../primitives/fst
 	rawgo.local/primitives/dg => ../primitives/dg
+	rawgo.local/primitives/bridge => ../primitives/bridge
 )

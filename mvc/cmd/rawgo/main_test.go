@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -299,14 +300,19 @@ func TestRawGoCLI_AI_Search_AndReleasePrepareSelfTests(t *testing.T) {
 		t.Fatalf("unexpected search-inspect output: %s", out.String())
 	}
 
-	// 3. release-prepare --self-test rehearses namespace rewrite across all 69 primitives + mvc + frontend
+	// 3. release-prepare --self-test rehearses namespace rewrite across all primitives + mvc + frontend
+	primMods, globErr := filepath.Glob("../../../primitives/*/go.mod")
+	if globErr != nil || len(primMods) == 0 {
+		t.Fatalf("failed counting primitives/*/go.mod: %v", globErr)
+	}
 	out.Reset()
 	errBuf.Reset()
 	if code := Run([]string{"release-prepare", "--self-test"}, &out, &errBuf); code != 0 {
 		t.Fatalf("release-prepare --self-test exited %d: %s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), `"self_test": "PASS"`) || !strings.Contains(out.String(), `"primitive_count": 69`) {
-		t.Fatalf("unexpected release-prepare --self-test output: %s", out.String())
+	expectedCountField := fmt.Sprintf(`"primitive_count": %d`, len(primMods))
+	if !strings.Contains(out.String(), `"self_test": "PASS"`) || !strings.Contains(out.String(), expectedCountField) {
+		t.Fatalf("unexpected release-prepare --self-test output (expected %s): %s", expectedCountField, out.String())
 	}
 
 	// 4. Next-frontier inspect commands (i18n, feature, vector, pdf, image, storage)

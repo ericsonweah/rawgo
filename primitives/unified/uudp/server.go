@@ -124,7 +124,8 @@ type Server struct {
 	cancelMu        sync.Mutex
 	inFlightCancels map[string]context.CancelFunc
 
-	preDispatchHook func(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, packet []byte) (bool, error)
+	preDispatchHook   func(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, packet []byte) (bool, error)
+	preDispatchHookEx func(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, packet []byte, truncated bool) (bool, error)
 }
 
 // SetPreDispatchHook registers an optional custom datagram interceptor invoked before standard
@@ -132,6 +133,14 @@ type Server struct {
 func (s *Server) SetPreDispatchHook(fn func(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, packet []byte) (bool, error)) {
 	s.mu.Lock()
 	s.preDispatchHook = fn
+	s.mu.Unlock()
+}
+
+// SetPreDispatchHookWithMeta registers an optional custom datagram interceptor that also receives
+// whether the incoming datagram was truncated (MSG_TRUNC or > MaxPacketBytes when AllowTruncated is true).
+func (s *Server) SetPreDispatchHookWithMeta(fn func(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, packet []byte, truncated bool) (bool, error)) {
+	s.mu.Lock()
+	s.preDispatchHookEx = fn
 	s.mu.Unlock()
 }
 
@@ -390,8 +399,11 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 		isMsgTrunc := (flags & socketMsgTrunc) != 0
 		isOversized := n > s.cfg.MaxPacketBytes
 		truncated := false
+		s.mu.Lock()
+		hasPreHookEx := s.preDispatchHookEx != nil
+		s.mu.Unlock()
 		if isMsgTrunc || isOversized {
-			if !s.cfg.AllowTruncated {
+			if !s.cfg.AllowTruncated && !hasPreHookEx {
 				if isMsgTrunc {
 					s.metrics.TruncatedDropped.Add(1)
 					s.emitEvent(Event{
@@ -413,7 +425,7 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 				continue
 			}
 			truncated = true
-			if n > s.cfg.MaxPacketBytes {
+			if !hasPreHookEx && n > s.cfg.MaxPacketBytes {
 				n = s.cfg.MaxPacketBytes
 			}
 		}
@@ -593,11 +605,45 @@ func (s *Server) dispatchDatagram(parentCtx context.Context, pc net.PacketConn, 
 
 	// Raw datagram mode bypasses classification and routing.
 	s.mu.Lock()
+	preHookEx := s.preDispatchHookEx
 	preHook := s.preDispatchHook
 	rawH := s.cfg.RawHandler
 	s.mu.Unlock()
 
-	if preHook != nil {
+	if preHookEx != nil {
+		handled, err := preHookEx(dCtx, pc, addr, raw, truncated)
+		if handled {
+			if err != nil && s.cfg.ErrorHandler != nil {
+				s.cfg.ErrorHandler(c, err)
+			}
+			return
+		}
+		if truncated && !s.cfg.AllowTruncated {
+			if len(raw) > s.cfg.MaxPacketBytes {
+				s.metrics.OversizedDropped.Add(1)
+				s.emitEvent(Event{
+					Type:       EventPacketOversized,
+					RemoteAddr: addrString(addr),
+					Bytes:      len(raw),
+					Error:      ErrPacketTooLarge,
+				})
+			} else {
+				s.metrics.TruncatedDropped.Add(1)
+				s.emitEvent(Event{
+					Type:       EventPacketTruncated,
+					RemoteAddr: addrString(addr),
+					Bytes:      len(raw),
+					Error:      ErrPacketTruncated,
+				})
+			}
+			return
+		}
+		if truncated && len(raw) > s.cfg.MaxPacketBytes {
+			raw = raw[:s.cfg.MaxPacketBytes]
+			c.RawPacket = raw
+			c.Payload = raw
+		}
+	} else if preHook != nil {
 		handled, err := preHook(dCtx, pc, addr, raw)
 		if handled {
 			if err != nil && s.cfg.ErrorHandler != nil {

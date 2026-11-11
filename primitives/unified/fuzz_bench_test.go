@@ -212,6 +212,8 @@ func BenchmarkUnified_HTTP_EndToEnd(b *testing.B) {
 			_ = resp.Body.Close()
 		}
 	})
+	b.StopTimer()
+	client.CloseIdleConnections()
 }
 
 // BenchmarkDirectStdlib_HTTP_EndToEnd measures direct net/http.Server under identical
@@ -257,6 +259,8 @@ func BenchmarkDirectStdlib_HTTP_EndToEnd(b *testing.B) {
 			_ = resp.Body.Close()
 		}
 	})
+	b.StopTimer()
+	client.CloseIdleConnections()
 }
 
 // BenchmarkUnified_TCP_MultiplexedRPC measures RawGo TCP Envelope v1 multiplexed RPC
@@ -303,6 +307,7 @@ func BenchmarkUnified_TCP_MultiplexedRPC(b *testing.B) {
 			}
 		}
 	})
+	b.StopTimer()
 }
 
 // BenchmarkUnified_WS_RPC measures WebSocket Envelope v1 RPC round-trip over the unified server.
@@ -337,6 +342,7 @@ func BenchmarkUnified_WS_RPC(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+	b.StopTimer()
 }
 
 // BenchmarkUnified_UDP_CorrelatedRPC measures RawGo UDP Envelope v1 correlated RPC over the unified server.
@@ -371,6 +377,7 @@ func BenchmarkUnified_UDP_CorrelatedRPC(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+	b.StopTimer()
 }
 
 // BenchmarkUnified_MixedFourProtocolFairness exercises HTTP, WebSocket, TCP, and UDP
@@ -456,4 +463,6 @@ func BenchmarkUnified_MixedFourProtocolFairness(b *testing.B) {
 			}
 		}
 	})
+	b.StopTimer()
+	httpClient.CloseIdleConnections()
 }

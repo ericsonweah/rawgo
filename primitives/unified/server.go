@@ -104,6 +104,116 @@ type registeredTCPService struct {
 	def     TCPService
 	matcher ProtocolMatcher
 	server  *utcp.Server
+	sem     chan struct{}
+
+	drainCh   chan struct{}
+	drainOnce sync.Once
+
+	mu          sync.Mutex
+	activeConns map[uint64]net.Conn
+	connWG      sync.WaitGroup
+}
+
+func newRegisteredTCPService(def TCPService, matcher ProtocolMatcher, subSrv *utcp.Server) *registeredTCPService {
+	var sem chan struct{}
+	if def.MaxConcurrentConns > 0 {
+		sem = make(chan struct{}, def.MaxConcurrentConns)
+	}
+	return &registeredTCPService{
+		def:         def,
+		matcher:     matcher,
+		server:      subSrv,
+		sem:         sem,
+		drainCh:     make(chan struct{}),
+		activeConns: make(map[uint64]net.Conn),
+	}
+}
+
+func (r *registeredTCPService) signalDrain() {
+	r.drainOnce.Do(func() {
+		close(r.drainCh)
+	})
+}
+
+type registeredUDPService struct {
+	def        UDPService
+	sem        chan struct{}
+	inFlightWG sync.WaitGroup
+}
+
+func newRegisteredUDPService(def UDPService) *registeredUDPService {
+	var sem chan struct{}
+	if def.MaxInFlight > 0 {
+		sem = make(chan struct{}, def.MaxInFlight)
+	}
+	return &registeredUDPService{
+		def: def,
+		sem: sem,
+	}
+}
+
+type compiledMatcherSnapshot struct {
+	matchers        []ProtocolMatcher
+	serverFirstName string
+	serverFirstWait time.Duration
+	alpnMap         map[string]*registeredTCPService
+	tcpByName       map[string]*registeredTCPService
+	extraALPN       []string
+	udpServices     []*registeredUDPService
+}
+
+type idleDeadlineConn struct {
+	*PrebufferedConn
+	idleTimeout time.Duration
+	onTimeout   func()
+}
+
+func (c *idleDeadlineConn) Read(p []byte) (int, error) {
+	if c.idleTimeout > 0 {
+		_ = c.PrebufferedConn.SetReadDeadline(time.Now().Add(c.idleTimeout))
+	}
+	n, err := c.PrebufferedConn.Read(p)
+	if err != nil && c.onTimeout != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			c.onTimeout()
+		}
+	}
+	return n, err
+}
+
+func (c *idleDeadlineConn) Write(p []byte) (int, error) {
+	if c.idleTimeout > 0 {
+		_ = c.PrebufferedConn.SetWriteDeadline(time.Now().Add(c.idleTimeout))
+	}
+	n, err := c.PrebufferedConn.Write(p)
+	if err != nil && c.onTimeout != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			c.onTimeout()
+		}
+	}
+	return n, err
+}
+
+func (c *idleDeadlineConn) Unwrap() net.Conn {
+	return c.PrebufferedConn
+}
+
+type boundedUDPPacketConn struct {
+	net.PacketConn
+	maxBytes  int
+	onBlocked func()
+}
+
+func (b *boundedUDPPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if b.maxBytes > 0 && len(p) > b.maxBytes {
+		if b.onBlocked != nil {
+			b.onBlocked()
+		}
+		return 0, ErrAmplificationExceeded
+	}
+	return b.PacketConn.WriteTo(p, addr)
 }
 
 // Server is RawGo's self-contained multiprotocol server coordinating HTTP, WebSocket,
@@ -121,7 +231,8 @@ type Server struct {
 	tcpServices   map[string]*registeredTCPService
 	tcpSvcOrder   []string
 	alpnToService map[string]string
-	udpServices   []UDPService
+	udpServices   []*registeredUDPService
+	matcherSnap   atomic.Pointer[compiledMatcherSnapshot]
 
 	tcpLn       net.Listener
 	udpPC       net.PacketConn
@@ -132,21 +243,24 @@ type Server struct {
 	stdTLS      *tls.Config
 	classifySem chan struct{}
 
-	connMu      sync.Mutex
-	activeConns map[uint64]net.Conn
-	connsByIP   map[string]int
-	connSeq     atomic.Uint64
+	connMu       sync.Mutex
+	activeConns  map[uint64]net.Conn
+	pendingConns map[uint64]net.Conn
+	connsByIP    map[string]int
+	connSeq      atomic.Uint64
 
-	started       atomic.Bool
-	ready         atomic.Bool
-	draining      atomic.Bool
-	closed        atomic.Bool
-	readyCh       chan struct{}
-	readyOnce     sync.Once
-	serveDoneCh   chan struct{}
-	serveDoneOnce sync.Once
+	started        atomic.Bool
+	ready          atomic.Bool
+	draining       atomic.Bool
+	closed         atomic.Bool
+	readyCh        chan struct{}
+	readyOnce      sync.Once
+	drainCh        chan struct{}
+	drainOnce      sync.Once
+	serveDoneCh    chan struct{}
+	serveDoneOnce  sync.Once
 	serveCtxCancel context.CancelFunc
-	wg            sync.WaitGroup
+	wg             sync.WaitGroup
 }
 
 // New constructs a validated multiprotocol Server modified by opts without opening any
@@ -209,18 +323,29 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		tcpServices:   make(map[string]*registeredTCPService),
 		alpnToService: make(map[string]string),
 		activeConns:   make(map[uint64]net.Conn),
+		pendingConns:  make(map[uint64]net.Conn),
 		connsByIP:     make(map[string]int),
 		classifySem:   make(chan struct{}, cfg.MaxPendingClassifications),
 		readyCh:       make(chan struct{}),
+		drainCh:       make(chan struct{}),
 		serveDoneCh:   make(chan struct{}),
 	}
 
-	udpSrv.SetPreDispatchHook(s.dispatchCustomUDPServices)
+	if cfg.Diagnostics.Enabled && (cfg.Diagnostics.BearerToken != "" || len(cfg.Diagnostics.AllowedCIDRs) > 0 || cfg.Diagnostics.RequireMTLSClientCert || cfg.Diagnostics.Authorizer != nil) {
+		_ = s.MountAuthorizedDiagnostics("/_unified", cfg.Diagnostics)
+	}
 
-	if _, _, _, err := s.compileMatchersLocked(); err != nil {
+	udpSrv.SetPreDispatchHookWithMeta(s.dispatchCustomUDPServices)
+
+	if err := s.rebuildMatcherSnapshotLocked(); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// ShutdownChan returns a read-only channel that closes immediately when graceful Shutdown begins.
+func (s *Server) ShutdownChan() <-chan struct{} {
+	return s.drainCh
 }
 
 // Config returns a copy of the Server's configuration.
@@ -334,14 +459,19 @@ func (s *Server) UDPServer() *uudp.Server {
 }
 
 // RegisterTCPService registers an independently selectable custom TCP service on the shared TCP listener.
-// It validates immediately that the service's byte prefixes, ALPN identifiers, and server-first policies
-// do not conflict with HTTP, HTTP/2, RawGo TCP Envelope v1, TLS records, or any other registered TCP service.
+// It may be called either prior to Start or dynamically while the server is running. It validates
+// atomically that the service's byte prefixes, ALPN identifiers, and server-first policies do not
+// conflict with HTTP, HTTP/2, RawGo TCP Envelope v1, TLS records, or any other registered TCP service;
+// an invalid or conflicting registration is rejected without disturbing healthy active routes.
 func (s *Server) RegisterTCPService(svc TCPService) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.started.Load() {
-		return ErrAlreadyRunning
+	if s.closed.Load() || s.draining.Load() {
+		return ErrServerClosed
+	}
+	if s.started.Load() && s.tcpLn == nil {
+		return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "tcp", Message: "cannot register TCPService dynamically when no TCP listener is bound"}
 	}
 	name := strings.TrimSpace(svc.Name)
 	if name == "" {
@@ -359,6 +489,13 @@ func (s *Server) RegisterTCPService(svc TCPService) error {
 			Code:      ErrCodeConflictingProtocolSelector,
 			Transport: "tcp",
 			Message:   fmt.Sprintf("duplicate TCPService name %q", name),
+		}
+	}
+	if svc.MaxConcurrentConns < 0 || svc.IdleTimeout < 0 || svc.DrainTimeout < 0 {
+		return &UnifiedError{
+			Code:      ErrCodeInvalidConfig,
+			Transport: "tcp",
+			Message:   fmt.Sprintf("TCPService %q limits/timeouts must not be negative", name),
 		}
 	}
 
@@ -411,6 +548,12 @@ func (s *Server) RegisterTCPService(svc TCPService) error {
 		subCfg := s.cfg.TCPConfig
 		subCfg.TLS = nil
 		subCfg.AllowInsecurePlaintext = true
+		if svc.MaxConcurrentConns > 0 {
+			subCfg.MaxConns = svc.MaxConcurrentConns
+		}
+		if svc.IdleTimeout > 0 {
+			subCfg.IdleTimeout = svc.IdleTimeout
+		}
 		if svc.Framer != nil {
 			subCfg.Framer = svc.Framer
 		} else if svc.RawHandler == nil {
@@ -432,20 +575,20 @@ func (s *Server) RegisterTCPService(svc TCPService) error {
 		if err != nil {
 			return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "tcp", Message: fmt.Sprintf("invalid TCPService %q config", name), Cause: err}
 		}
+		if s.started.Load() {
+			subSrv.Router().Freeze()
+		}
 	}
 
-	reg := &registeredTCPService{
-		def:     svc,
-		matcher: matcher,
-		server:  subSrv,
-	}
+	svc.Name = name
+	reg := newRegisteredTCPService(svc, matcher, subSrv)
 	s.tcpServices[name] = reg
 	s.tcpSvcOrder = append(s.tcpSvcOrder, name)
 	for _, alpn := range svc.ALPNProtos {
 		s.alpnToService[strings.TrimSpace(alpn)] = name
 	}
 
-	if _, _, _, err := s.compileMatchersLocked(); err != nil {
+	if err := s.rebuildMatcherSnapshotLocked(); err != nil {
 		delete(s.tcpServices, name)
 		s.tcpSvcOrder = s.tcpSvcOrder[:len(s.tcpSvcOrder)-1]
 		for _, alpn := range svc.ALPNProtos {
@@ -456,13 +599,79 @@ func (s *Server) RegisterTCPService(svc TCPService) error {
 	return nil
 }
 
+// UnregisterTCPService atomically withdraws a registered custom TCP service from new protocol
+// classification and drains any in-flight connections owned by that service within ctx.
+func (s *Server) UnregisterTCPService(ctx context.Context, name string) error {
+	clean := strings.TrimSpace(name)
+	s.mu.Lock()
+	reg, exists := s.tcpServices[clean]
+	if !exists {
+		s.mu.Unlock()
+		return ErrServiceNotFound
+	}
+	delete(s.tcpServices, clean)
+	nextOrder := make([]string, 0, len(s.tcpSvcOrder))
+	for _, n := range s.tcpSvcOrder {
+		if n != clean {
+			nextOrder = append(nextOrder, n)
+		}
+	}
+	s.tcpSvcOrder = nextOrder
+	for _, alpn := range reg.def.ALPNProtos {
+		delete(s.alpnToService, strings.TrimSpace(alpn))
+	}
+	_ = s.rebuildMatcherSnapshotLocked()
+	s.mu.Unlock()
+
+	reg.signalDrain()
+	if ctx == nil {
+		timeout := reg.def.DrainTimeout
+		if timeout <= 0 {
+			timeout = s.cfg.ShutdownTimeout
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+	}
+	if reg.server != nil {
+		return reg.server.Shutdown(ctx)
+	}
+	done := make(chan struct{})
+	go func() {
+		reg.connWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		reg.mu.Lock()
+		for _, c := range reg.activeConns {
+			_ = c.Close()
+		}
+		reg.mu.Unlock()
+		return &UnifiedError{
+			Code:      ErrCodeShutdownTimeout,
+			Transport: "tcp",
+			Message:   fmt.Sprintf("drain deadline exceeded unregistering TCPService %q", clean),
+			Cause:     ctx.Err(),
+			Timeout:   true,
+		}
+	}
+}
+
 // RegisterUDPService registers a custom datagram selector and handler on the shared UDP socket.
+// It may be called either prior to Start or dynamically while the server is running; conflicting
+// or invalid selectors are rejected without affecting healthy active routes.
 func (s *Server) RegisterUDPService(svc UDPService) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.started.Load() {
-		return ErrAlreadyRunning
+	if s.closed.Load() || s.draining.Load() {
+		return ErrServerClosed
+	}
+	if s.started.Load() && s.udpPC == nil {
+		return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "udp", Message: "cannot register UDPService dynamically when no UDP socket is bound"}
 	}
 	name := strings.TrimSpace(svc.Name)
 	if name == "" {
@@ -473,6 +682,9 @@ func (s *Server) RegisterUDPService(svc UDPService) error {
 	}
 	if svc.Handler == nil {
 		return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "udp", Message: fmt.Sprintf("UDPService %q requires a non-nil Handler", name)}
+	}
+	if svc.MaxPacketBytes < 0 || svc.MaxInFlight < 0 || svc.MaxAmplificationFactor < 0 {
+		return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "udp", Message: fmt.Sprintf("UDPService %q limits must not be negative", name)}
 	}
 
 	udpEnvMagic := []byte{'R', 'U', 0x01}
@@ -485,27 +697,75 @@ func (s *Server) RegisterUDPService(svc UDPService) error {
 			}
 		}
 		for _, existing := range s.udpServices {
-			if existing.Name == name {
+			if existing.def.Name == name {
 				return &UnifiedError{Code: ErrCodeConflictingProtocolSelector, Transport: "udp", Message: fmt.Sprintf("duplicate UDPService name %q", name)}
 			}
-			if len(existing.Prefix) > 0 && (bytes.HasPrefix(svc.Prefix, existing.Prefix) || bytes.HasPrefix(existing.Prefix, svc.Prefix)) {
+			if len(existing.def.Prefix) > 0 && (bytes.HasPrefix(svc.Prefix, existing.def.Prefix) || bytes.HasPrefix(existing.def.Prefix, svc.Prefix)) {
 				return &UnifiedError{
 					Code:      ErrCodeConflictingProtocolSelector,
 					Transport: "udp",
-					Message:   fmt.Sprintf("UDPService %q prefix overlaps with existing UDPService %q", name, existing.Name),
+					Message:   fmt.Sprintf("UDPService %q prefix overlaps with existing UDPService %q", name, existing.def.Name),
 				}
 			}
 		}
 	} else {
 		for _, existing := range s.udpServices {
-			if existing.Name == name {
+			if existing.def.Name == name {
 				return &UnifiedError{Code: ErrCodeConflictingProtocolSelector, Transport: "udp", Message: fmt.Sprintf("duplicate UDPService name %q", name)}
 			}
 		}
 	}
 
-	s.udpServices = append(s.udpServices, svc)
-	return nil
+	svc.Name = name
+	svc.Prefix = append([]byte(nil), svc.Prefix...)
+	s.udpServices = append(s.udpServices, newRegisteredUDPService(svc))
+	return s.rebuildMatcherSnapshotLocked()
+}
+
+// UnregisterUDPService atomically withdraws a custom UDP service from new datagram dispatch
+// and waits within ctx for any in-flight datagram handlers on that service to finish.
+func (s *Server) UnregisterUDPService(ctx context.Context, name string) error {
+	clean := strings.TrimSpace(name)
+	s.mu.Lock()
+	var target *registeredUDPService
+	next := make([]*registeredUDPService, 0, len(s.udpServices))
+	for _, u := range s.udpServices {
+		if u.def.Name == clean {
+			target = u
+			continue
+		}
+		next = append(next, u)
+	}
+	if target == nil {
+		s.mu.Unlock()
+		return ErrServiceNotFound
+	}
+	s.udpServices = next
+	_ = s.rebuildMatcherSnapshotLocked()
+	s.mu.Unlock()
+
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
+		defer cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		target.inFlightWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return &UnifiedError{
+			Code:      ErrCodeShutdownTimeout,
+			Transport: "udp",
+			Message:   fmt.Sprintf("drain deadline exceeded unregistering UDPService %q", clean),
+			Cause:     ctx.Err(),
+			Timeout:   true,
+		}
+	}
 }
 
 // RegisteredTCPServiceNames returns the ordered names of registered custom TCP services.
@@ -521,7 +781,7 @@ func (s *Server) RegisteredUDPServiceNames() []string {
 	defer s.mu.RUnlock()
 	names := make([]string, 0, len(s.udpServices))
 	for _, u := range s.udpServices {
-		names = append(names, u.Name)
+		names = append(names, u.def.Name)
 	}
 	return names
 }
@@ -567,25 +827,116 @@ func (s *Server) compileMatchersLocked() ([]ProtocolMatcher, string, time.Durati
 	return matchers, serverFirstName, serverFirstWait, nil
 }
 
-func (s *Server) dispatchCustomUDPServices(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, packet []byte) (bool, error) {
-	s.mu.RLock()
-	services := s.udpServices
-	s.mu.RUnlock()
-	if len(services) == 0 {
+func (s *Server) rebuildMatcherSnapshotLocked() error {
+	matchers, sfName, sfWait, err := s.compileMatchersLocked()
+	if err != nil {
+		return err
+	}
+	alpnMap := make(map[string]*registeredTCPService, len(s.alpnToService))
+	for k, svcName := range s.alpnToService {
+		if reg := s.tcpServices[svcName]; reg != nil {
+			alpnMap[k] = reg
+		}
+	}
+	tcpByName := make(map[string]*registeredTCPService, len(s.tcpServices))
+	var extraALPN []string
+	for _, name := range s.tcpSvcOrder {
+		if reg := s.tcpServices[name]; reg != nil {
+			tcpByName[name] = reg
+			extraALPN = append(extraALPN, reg.def.ALPNProtos...)
+		}
+	}
+	udpSnap := make([]*registeredUDPService, len(s.udpServices))
+	copy(udpSnap, s.udpServices)
+
+	s.matcherSnap.Store(&compiledMatcherSnapshot{
+		matchers:        matchers,
+		serverFirstName: sfName,
+		serverFirstWait: sfWait,
+		alpnMap:         alpnMap,
+		tcpByName:       tcpByName,
+		extraALPN:       extraALPN,
+		udpServices:     udpSnap,
+	})
+	return nil
+}
+
+func (s *Server) dispatchCustomUDPServices(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, packet []byte, truncated bool) (bool, error) {
+	snap := s.matcherSnap.Load()
+	if snap == nil || len(snap.udpServices) == 0 {
 		return false, nil
 	}
-	for i := range services {
-		svc := &services[i]
+	for _, reg := range snap.udpServices {
+		svc := &reg.def
 		matched := false
 		if svc.Matcher != nil {
 			matched = svc.Matcher(packet)
 		} else if len(svc.Prefix) > 0 && bytes.HasPrefix(packet, svc.Prefix) {
 			matched = true
 		}
-		if matched {
-			s.metrics.CustomUDPPacketsHandled.Add(1)
-			return true, svc.Handler(ctx, pc, remoteAddr, packet)
+		if !matched {
+			continue
 		}
+		if (truncated && !svc.AllowTruncated) || (svc.MaxPacketBytes > 0 && len(packet) > svc.MaxPacketBytes) {
+			s.metrics.CustomUDPTruncatedDropped.Add(1)
+			s.emitDiagnostic(DiagnosticEvent{
+				Type:       EventConnRejected,
+				Transport:  "udp",
+				Protocol:   svc.Name,
+				RemoteAddr: remoteAddr.String(),
+				ErrorCode:  ErrCodeTruncatedDatagram,
+				Error:      ErrTruncatedDatagram.Error(),
+			})
+			return true, nil
+		}
+		if reg.sem != nil {
+			select {
+			case reg.sem <- struct{}{}:
+				defer func() { <-reg.sem }()
+			default:
+				s.metrics.CustomUDPOverloadDropped.Add(1)
+				s.emitDiagnostic(DiagnosticEvent{
+					Type:       EventConnRejected,
+					Transport:  "udp",
+					Protocol:   svc.Name,
+					RemoteAddr: remoteAddr.String(),
+					ErrorCode:  ErrCodeOverloaded,
+					Error:      "UDPService MaxInFlight limit reached",
+				})
+				return true, nil
+			}
+		}
+		reg.inFlightWG.Add(1)
+		defer reg.inFlightWG.Done()
+
+		outPC := pc
+		if svc.MaxAmplificationFactor > 0 {
+			reqLen := len(packet)
+			if reqLen < 1 {
+				reqLen = 1
+			}
+			outPC = &boundedUDPPacketConn{
+				PacketConn: pc,
+				maxBytes:   svc.MaxAmplificationFactor * reqLen,
+				onBlocked: func() {
+					s.metrics.CustomUDPAmplificationBlocked.Add(1)
+				},
+			}
+		}
+
+		s.metrics.CustomUDPPacketsHandled.Add(1)
+		handlerCtx := withServerDrainChan(ctx, s.drainCh)
+		var handlerErr error
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					s.metrics.CustomUDPPanicsRecovered.Add(1)
+					handlerErr = fmt.Errorf("unified(udp): recovered panic in UDPService %q: %v", svc.Name, rec)
+				}
+			}()
+			handlerErr = svc.Handler(handlerCtx, outPC, remoteAddr, packet)
+		}()
+		return true, handlerErr
 	}
 	return false, nil
 }
@@ -911,7 +1262,7 @@ func (s *Server) prepareRuntimeLocked() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, _, _, err := s.compileMatchersLocked(); err != nil {
+	if err := s.rebuildMatcherSnapshotLocked(); err != nil {
 		return err
 	}
 	if s.cfg.EnableHTTP {
@@ -943,6 +1294,42 @@ func (s *Server) prepareRuntimeLocked() error {
 		)
 		if err != nil {
 			return err
+		}
+		// Refresh ALPN NextProtos dynamically if new ALPN TCPServices are registered at runtime.
+		if len(s.cfg.TLS.NextProtos) == 0 {
+			baseTLS := stdTLS
+			stdTLS.GetConfigForClient = func(_ *tls.ClientHelloInfo) (*tls.Config, error) {
+				snap := s.matcherSnap.Load()
+				if snap == nil || len(snap.extraALPN) == 0 {
+					return baseTLS, nil
+				}
+				clone := baseTLS.Clone()
+				clone.GetConfigForClient = nil
+				seen := make(map[string]struct{}, len(snap.extraALPN)+3)
+				var protos []string
+				addP := func(p string) {
+					p = strings.TrimSpace(p)
+					if p == "" {
+						return
+					}
+					if _, ok := seen[p]; !ok {
+						seen[p] = struct{}{}
+						protos = append(protos, p)
+					}
+				}
+				for _, p := range snap.extraALPN {
+					addP(p)
+				}
+				addP("rawgo-tcp-v1")
+				if s.cfg.EnableHTTP && s.cfg.HTTPConfig.Protocols.EnableHTTP2 {
+					addP("h2")
+				}
+				if s.cfg.EnableHTTP && s.cfg.HTTPConfig.Protocols.EnableHTTP1 {
+					addP("http/1.1")
+				}
+				clone.NextProtos = protos
+				return clone, nil
+			}
 		}
 		s.stdTLS = stdTLS
 	}
@@ -1006,24 +1393,30 @@ func (s *Server) startWithEndpoints(
 	tcpReady := make(chan struct{})
 	if tcpLn != nil {
 		s.wg.Add(1)
-		go func(ln net.Listener) {
+		go func(ln net.Listener, own bool) {
 			defer s.wg.Done()
+			defer func() {
+				if !own {
+					if dl, ok := ln.(interface{ SetDeadline(time.Time) error }); ok {
+						_ = dl.SetDeadline(time.Time{})
+					}
+				}
+			}()
 			close(tcpReady)
 			s.acceptTCPLoop(serveCtx, ln)
-		}(tcpLn)
+		}(tcpLn, ownSockets)
 	} else {
 		close(tcpReady)
 	}
 
-	// Watch parentCtx cancellation.
-	s.wg.Add(1)
+	// Watch parentCtx cancellation without holding s.wg during s.Shutdown (prevents self-wait deadlock).
 	go func() {
-		defer s.wg.Done()
 		select {
 		case <-parentCtx.Done():
 			shutCtx, cancel := context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
 			defer cancel()
 			_ = s.Shutdown(shutCtx)
+		case <-s.drainCh:
 		case <-serveCtx.Done():
 		}
 	}()
@@ -1104,39 +1497,48 @@ func (s *Server) UDPAddr() net.Addr {
 // MetricsSnapshot returns an atomic point-in-time snapshot of unified and per-protocol telemetry.
 func (s *Server) MetricsSnapshot() UnifiedMetricsSnapshot {
 	return UnifiedMetricsSnapshot{
-		BoundAddr:                      s.Addr(),
-		BoundPort:                      s.Port(),
-		Ready:                          s.Ready(),
-		Draining:                       s.IsDraining(),
-		AcceptedTCPConns:               s.metrics.AcceptedTCPConns.Load(),
-		ActiveTCPConns:                 s.metrics.ActiveTCPConns.Load(),
-		RejectedTCPConnsOverload:       s.metrics.RejectedTCPConnsOverload.Load(),
-		RejectedTCPConnsPerIP:          s.metrics.RejectedTCPConnsPerIP.Load(),
-		PendingClassifications:         s.metrics.PendingClassifications.Load(),
-		TLSHandshakeSuccesses:          s.metrics.TLSHandshakeSuccesses.Load(),
-		TLSHandshakeFailures:           s.metrics.TLSHandshakeFailures.Load(),
-		PlaintextRejections:            s.metrics.PlaintextRejections.Load(),
-		UnexpectedTLSRejections:        s.metrics.UnexpectedTLSRejections.Load(),
-		ClassifiedHTTP1Conns:           s.metrics.ClassifiedHTTP1Conns.Load(),
-		ClassifiedH2Conns:              s.metrics.ClassifiedH2Conns.Load(),
-		ClassifiedH2CConns:             s.metrics.ClassifiedH2CConns.Load(),
-		ClassifiedTCPEnvelopeConns:     s.metrics.ClassifiedTCPEnvelopeConns.Load(),
-		ClassifiedCustomTCPConns:       s.metrics.ClassifiedCustomTCPConns.Load(),
-		UnknownProtocolRejections:      s.metrics.UnknownProtocolRejections.Load(),
-		AmbiguousProtocolRejections:    s.metrics.AmbiguousProtocolRejections.Load(),
-		SilentClientRejections:         s.metrics.SilentClientRejections.Load(),
-		ClassificationTimeouts:         s.metrics.ClassificationTimeouts.Load(),
-		TruncatedHandshakes:            s.metrics.TruncatedHandshakes.Load(),
-		ClassificationLatencyP50Micros: s.metrics.percentileMicros(0.50),
-		ClassificationLatencyP95Micros: s.metrics.percentileMicros(0.95),
-		ClassificationLatencyP99Micros: s.metrics.percentileMicros(0.99),
-		CustomUDPPacketsHandled:        s.metrics.CustomUDPPacketsHandled.Load(),
-		ShutdownCount:                  s.metrics.ShutdownCount.Load(),
-		ShutdownTimeouts:               s.metrics.ShutdownTimeouts.Load(),
-		HTTP:                           s.httpServer.Metrics().Snapshot(),
-		WS:                             s.wsServer.Metrics(),
-		TCP:                            s.tcpServer.Metrics().Snapshot(),
-		UDP:                            s.udpServer.Metrics().Snapshot(),
+		BoundAddr:                        s.Addr(),
+		BoundPort:                        s.Port(),
+		Ready:                            s.Ready(),
+		Draining:                         s.IsDraining(),
+		AcceptedTCPConns:                 s.metrics.AcceptedTCPConns.Load(),
+		ActiveTCPConns:                   s.metrics.ActiveTCPConns.Load(),
+		RejectedTCPConnsOverload:         s.metrics.RejectedTCPConnsOverload.Load(),
+		RejectedTCPConnsPerIP:            s.metrics.RejectedTCPConnsPerIP.Load(),
+		PendingClassifications:           s.metrics.PendingClassifications.Load(),
+		TLSHandshakeSuccesses:            s.metrics.TLSHandshakeSuccesses.Load(),
+		TLSHandshakeFailures:             s.metrics.TLSHandshakeFailures.Load(),
+		ClientIdentityRejections:         s.metrics.ClientIdentityRejections.Load(),
+		PlaintextRejections:              s.metrics.PlaintextRejections.Load(),
+		UnexpectedTLSRejections:          s.metrics.UnexpectedTLSRejections.Load(),
+		ClassifiedHTTP1Conns:             s.metrics.ClassifiedHTTP1Conns.Load(),
+		ClassifiedH2Conns:                s.metrics.ClassifiedH2Conns.Load(),
+		ClassifiedH2CConns               : s.metrics.ClassifiedH2CConns.Load(),
+		ClassifiedTCPEnvelopeConns:       s.metrics.ClassifiedTCPEnvelopeConns.Load(),
+		ClassifiedCustomTCPConns:         s.metrics.ClassifiedCustomTCPConns.Load(),
+		RejectedCustomTCPServiceOverload: s.metrics.RejectedCustomTCPServiceOverload.Load(),
+		CustomTCPIdleTimeouts:            s.metrics.CustomTCPIdleTimeouts.Load(),
+		UnknownProtocolRejections:        s.metrics.UnknownProtocolRejections.Load(),
+		AmbiguousProtocolRejections:      s.metrics.AmbiguousProtocolRejections.Load(),
+		SilentClientRejections:           s.metrics.SilentClientRejections.Load(),
+		ClassificationTimeouts:           s.metrics.ClassificationTimeouts.Load(),
+		TruncatedHandshakes:              s.metrics.TruncatedHandshakes.Load(),
+		ClassificationLatencyP50Micros:   s.metrics.percentileMicros(0.50),
+		ClassificationLatencyP95Micros:   s.metrics.percentileMicros(0.95),
+		ClassificationLatencyP99Micros:   s.metrics.percentileMicros(0.99),
+		CustomUDPPacketsHandled:          s.metrics.CustomUDPPacketsHandled.Load(),
+		CustomUDPTruncatedDropped:        s.metrics.CustomUDPTruncatedDropped.Load(),
+		CustomUDPOverloadDropped:         s.metrics.CustomUDPOverloadDropped.Load(),
+		CustomUDPAmplificationBlocked:    s.metrics.CustomUDPAmplificationBlocked.Load(),
+		CustomUDPPanicsRecovered:         s.metrics.CustomUDPPanicsRecovered.Load(),
+		DiagnosticsAuthorizedRequests:    s.metrics.DiagnosticsAuthorizedRequests.Load(),
+		DiagnosticsRejectedRequests:      s.metrics.DiagnosticsRejectedRequests.Load(),
+		ShutdownCount:                    s.metrics.ShutdownCount.Load(),
+		ShutdownTimeouts:                 s.metrics.ShutdownTimeouts.Load(),
+		HTTP:                             s.httpServer.Metrics().Snapshot(),
+		WS:                               s.wsServer.Metrics(),
+		TCP:                              s.tcpServer.Metrics().Snapshot(),
+		UDP:                              s.udpServer.Metrics().Snapshot(),
 	}
 }
 
@@ -1215,6 +1617,7 @@ func (s *Server) acceptTCPLoop(ctx context.Context, ln net.Listener) {
 		}
 		connID := s.connSeq.Add(1)
 		s.activeConns[connID] = rawConn
+		s.pendingConns[connID] = rawConn
 		if remoteIP != "" {
 			s.connsByIP[remoteIP]++
 		}
@@ -1229,6 +1632,7 @@ func (s *Server) acceptTCPLoop(ctx context.Context, ln net.Listener) {
 			defer func() {
 				s.connMu.Lock()
 				delete(s.activeConns, id)
+				delete(s.pendingConns, id)
 				if ip != "" {
 					s.connsByIP[ip]--
 					if s.connsByIP[ip] <= 0 {
@@ -1257,6 +1661,12 @@ func (s *Server) tuneTCPSocket(c net.Conn) {
 }
 
 func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remoteAddr string, rawConn net.Conn) {
+	markClassified := func() {
+		s.connMu.Lock()
+		delete(s.pendingConns, connID)
+		s.connMu.Unlock()
+	}
+
 	// Acquire bounded classification semaphore.
 	select {
 	case s.classifySem <- struct{}{}:
@@ -1284,6 +1694,7 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 	defer releaseSem()
 
 	startClassify := time.Now()
+	snap := s.matcherSnap.Load()
 
 	var (
 		workConn net.Conn = rawConn
@@ -1331,7 +1742,7 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 			preConn := NewPrebufferedConn(rawConn, peekBuf, nil, "")
 			tlsConn, st, hsErr := s.performTLSHandshake(ctx, preConn, remoteAddr)
 			if hsErr != nil {
-				// Never downgrade a failed TLS handshake to plaintext.
+				// Never downgrade a failed TLS handshake or rejected peer identity to plaintext.
 				_ = rawConn.Close()
 				return
 			}
@@ -1347,6 +1758,7 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 		alpn := tlsState.NegotiatedProtocol
 		switch {
 		case alpn == "h2" && s.cfg.EnableHTTP && s.cfg.HTTPConfig.Protocols.EnableHTTP2:
+			markClassified()
 			s.metrics.ClassifiedH2Conns.Add(1)
 			dur := time.Since(startClassify)
 			s.metrics.RecordClassificationLatency(dur)
@@ -1363,6 +1775,7 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 			return
 
 		case alpn == "rawgo-tcp-v1" && s.cfg.EnableTCP:
+			markClassified()
 			s.metrics.ClassifiedTCPEnvelopeConns.Add(1)
 			dur := time.Since(startClassify)
 			s.metrics.RecordClassificationLatency(dur)
@@ -1374,30 +1787,28 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 				Duration:   dur,
 			})
 			releaseSem()
-			_ = s.tcpServer.HandleConn(ctx, NewPrebufferedConn(workConn, nil, tlsState, "rawgo-tcp-v1"))
+			_ = s.tcpServer.HandleConn(withServerDrainChan(ctx, s.drainCh), NewPrebufferedConn(workConn, nil, tlsState, "rawgo-tcp-v1"))
 			return
 
 		default:
-			s.mu.RLock()
-			svcName, isCustomALPN := s.alpnToService[alpn]
 			var reg *registeredTCPService
-			if isCustomALPN {
-				reg = s.tcpServices[svcName]
+			if snap != nil {
+				reg = snap.alpnMap[alpn]
 			}
-			s.mu.RUnlock()
 			if reg != nil {
+				markClassified()
 				s.metrics.ClassifiedCustomTCPConns.Add(1)
 				dur := time.Since(startClassify)
 				s.metrics.RecordClassificationLatency(dur)
 				s.emitDiagnostic(DiagnosticEvent{
 					Type:       EventConnClassified,
 					Transport:  "tcp",
-					Protocol:   svcName,
+					Protocol:   reg.def.Name,
 					RemoteAddr: remoteAddr,
 					Duration:   dur,
 				})
 				releaseSem()
-				s.dispatchCustomTCPService(ctx, reg, NewPrebufferedConn(workConn, nil, tlsState, svcName))
+				s.dispatchCustomTCPService(ctx, connID, remoteAddr, reg, NewPrebufferedConn(workConn, nil, tlsState, reg.def.Name))
 				return
 			}
 		}
@@ -1412,10 +1823,17 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 		}
 	}
 
-	// Step 3: Deterministic Byte-Prefix Classification
-	s.mu.RLock()
-	matchers, serverFirstName, serverFirstWait, _ := s.compileMatchersLocked()
-	s.mu.RUnlock()
+	// Step 3: Deterministic Lock-Free Byte-Prefix Classification
+	var (
+		matchers        []ProtocolMatcher
+		serverFirstName string
+		serverFirstWait time.Duration
+	)
+	if snap != nil {
+		matchers = snap.matchers
+		serverFirstName = snap.serverFirstName
+		serverFirstWait = snap.serverFirstWait
+	}
 
 	selectedProto, preConn, classifyErr := classifyTCPStream(
 		workConn,
@@ -1436,6 +1854,7 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 		return
 	}
 
+	markClassified()
 	s.emitDiagnostic(DiagnosticEvent{
 		Type:       EventConnClassified,
 		Transport:  "tcp",
@@ -1455,11 +1874,17 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 		s.handoffToHTTP(connID, preConn)
 	case "rawgo-tcp-v1":
 		s.metrics.ClassifiedTCPEnvelopeConns.Add(1)
-		_ = s.tcpServer.HandleConn(ctx, preConn)
+		_ = s.tcpServer.HandleConn(withServerDrainChan(ctx, s.drainCh), preConn)
 	default:
-		s.mu.RLock()
-		reg := s.tcpServices[selectedProto]
-		s.mu.RUnlock()
+		var reg *registeredTCPService
+		if snap != nil {
+			reg = snap.tcpByName[selectedProto]
+		}
+		if reg == nil {
+			s.mu.RLock()
+			reg = s.tcpServices[selectedProto]
+			s.mu.RUnlock()
+		}
 		if reg == nil {
 			s.metrics.UnknownProtocolRejections.Add(1)
 			_ = preConn.Close()
@@ -1479,7 +1904,7 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 			return
 		}
 		s.metrics.ClassifiedCustomTCPConns.Add(1)
-		s.dispatchCustomTCPService(ctx, reg, preConn)
+		s.dispatchCustomTCPService(ctx, connID, remoteAddr, reg, preConn)
 	}
 }
 
@@ -1546,8 +1971,23 @@ func (s *Server) performTLSHandshake(ctx context.Context, conn net.Conn, remoteA
 		})
 		return nil, tls.ConnectionState{}, err
 	}
+	st := tlsConn.ConnectionState()
+	if s.cfg.TLS != nil {
+		if idErr := s.cfg.TLS.VerifyConnectionIdentity(st); idErr != nil {
+			s.metrics.ClientIdentityRejections.Add(1)
+			s.emitDiagnostic(DiagnosticEvent{
+				Type:       EventSecurityRejected,
+				Transport:  "tls",
+				RemoteAddr: remoteAddr,
+				ErrorCode:  ErrCodeClientIdentityRejected,
+				Error:      idErr.Error(),
+			})
+			_ = tlsConn.Close()
+			return nil, tls.ConnectionState{}, idErr
+		}
+	}
 	s.metrics.TLSHandshakeSuccesses.Add(1)
-	return tlsConn, tlsConn.ConnectionState(), nil
+	return tlsConn, st, nil
 }
 
 func (s *Server) recordClassifyFailure(remoteAddr string, err error) {
@@ -1637,16 +2077,86 @@ func (s *Server) handoffToHTTP(connID uint64, conn net.Conn) {
 	<-tc.closeCh
 }
 
-func (s *Server) dispatchCustomTCPService(ctx context.Context, reg *registeredTCPService, conn *PrebufferedConn) {
+func (s *Server) dispatchCustomTCPService(ctx context.Context, connID uint64, remoteAddr string, reg *registeredTCPService, conn *PrebufferedConn) {
 	defer func() {
 		_ = conn.Close()
 	}()
+	if s.draining.Load() {
+		return
+	}
+	if reg.sem != nil {
+		select {
+		case reg.sem <- struct{}{}:
+			defer func() { <-reg.sem }()
+		default:
+			s.metrics.RejectedCustomTCPServiceOverload.Add(1)
+			s.emitDiagnostic(DiagnosticEvent{
+				Type:       EventConnRejected,
+				Transport:  "tcp",
+				Protocol:   reg.def.Name,
+				RemoteAddr: remoteAddr,
+				ErrorCode:  ErrCodeOverloaded,
+				Error:      "TCPService MaxConcurrentConns limit reached",
+			})
+			return
+		}
+	}
+
 	if reg.def.ConnHandler != nil {
-		_ = reg.def.ConnHandler(ctx, conn)
+		var handlerConn net.Conn = conn
+		if reg.def.IdleTimeout > 0 {
+			var timeoutCounted atomic.Bool
+			handlerConn = &idleDeadlineConn{
+				PrebufferedConn: conn,
+				idleTimeout:     reg.def.IdleTimeout,
+				onTimeout: func() {
+					if timeoutCounted.CompareAndSwap(false, true) {
+						s.metrics.CustomTCPIdleTimeouts.Add(1)
+					}
+				},
+			}
+		}
+		reg.mu.Lock()
+		select {
+		case <-reg.drainCh:
+			reg.mu.Unlock()
+			return
+		default:
+		}
+		reg.activeConns[connID] = handlerConn
+		reg.connWG.Add(1)
+		reg.mu.Unlock()
+
+		defer func() {
+			reg.mu.Lock()
+			delete(reg.activeConns, connID)
+			reg.mu.Unlock()
+			reg.connWG.Done()
+		}()
+
+		// Create a per-connection drain notice channel closing when either the service or server drains.
+		svcDrainCh := s.drainCh
+		if reg.drainCh != nil {
+			combined := make(chan struct{})
+			doneWatch := make(chan struct{})
+			defer close(doneWatch)
+			go func() {
+				select {
+				case <-s.drainCh:
+					close(combined)
+				case <-reg.drainCh:
+					close(combined)
+				case <-doneWatch:
+				}
+			}()
+			svcDrainCh = combined
+		}
+
+		_ = reg.def.ConnHandler(withServerDrainChan(ctx, svcDrainCh), handlerConn)
 		return
 	}
 	if reg.server != nil {
-		_ = reg.server.HandleConn(ctx, conn)
+		_ = reg.server.HandleConn(withServerDrainChan(ctx, s.drainCh), conn)
 	}
 }
 
@@ -1662,6 +2172,9 @@ func (s *Server) dispatchCustomTCPService(ctx context.Context, reg *registeredTC
 func (s *Server) Shutdown(ctx context.Context) error {
 	if !s.started.Load() {
 		s.closed.Store(true)
+		s.drainOnce.Do(func() {
+			close(s.drainCh)
+		})
 		return nil
 	}
 	if !s.draining.CompareAndSwap(false, true) {
@@ -1676,6 +2189,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	s.metrics.ShutdownCount.Add(1)
 	s.ready.Store(false)
+	s.drainOnce.Do(func() {
+		close(s.drainCh)
+	})
 
 	if ctx == nil {
 		var cancel context.CancelFunc
@@ -1705,16 +2221,32 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	s.mu.RUnlock()
 
-	if tcpLn != nil && ownSockets {
-		_ = tcpLn.Close()
+	for _, reg := range customServices {
+		reg.signalDrain()
+	}
+
+	if tcpLn != nil {
+		if ownSockets {
+			_ = tcpLn.Close()
+		} else if dl, ok := tcpLn.(interface{ SetDeadline(time.Time) error }); ok {
+			// Wake acceptTCPLoop without closing caller-owned listener.
+			_ = dl.SetDeadline(time.Now())
+		}
 	}
 	if httpChanLn != nil {
 		_ = httpChanLn.Close()
 	}
 
-	// 2. Concurrently drain all four protocol engines (HTTP, hijacked WS, TCP + custom TCP, and UDP).
+	// 2. Abort only unclassified pending handshakes immediately so classified streams drain gracefully.
+	s.connMu.Lock()
+	for _, c := range s.pendingConns {
+		_ = c.SetDeadline(time.Now().Add(50 * time.Millisecond))
+	}
+	s.connMu.Unlock()
+
+	// 3. Concurrently drain all four protocol engines (HTTP, hijacked WS, TCP + custom TCP, and UDP).
 	var drainWG sync.WaitGroup
-	errCh := make(chan error, 4+len(customServices))
+	errCh := make(chan error, 4+2*len(customServices))
 
 	if s.cfg.EnableWS {
 		drainWG.Add(1)
@@ -1755,6 +2287,34 @@ func (s *Server) Shutdown(ctx context.Context) error {
 					errCh <- err
 				}
 			}(reg.server)
+		} else {
+			drainWG.Add(1)
+			go func(r *registeredTCPService) {
+				defer drainWG.Done()
+				svcCtx := ctx
+				var svcCancel context.CancelFunc
+				if r.def.DrainTimeout > 0 {
+					if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > r.def.DrainTimeout {
+						svcCtx, svcCancel = context.WithTimeout(ctx, r.def.DrainTimeout)
+						defer svcCancel()
+					}
+				}
+				done := make(chan struct{})
+				go func() {
+					r.connWG.Wait()
+					close(done)
+				}()
+				select {
+				case <-done:
+				case <-svcCtx.Done():
+					r.mu.Lock()
+					for _, c := range r.activeConns {
+						_ = c.Close()
+					}
+					r.mu.Unlock()
+					errCh <- svcCtx.Err()
+				}
+			}(reg)
 		}
 	}
 
@@ -1767,13 +2327,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			}
 		}()
 	}
-
-	// Wake any connections still in initial classification or custom ConnHandler.
-	s.connMu.Lock()
-	for _, c := range s.activeConns {
-		_ = c.SetDeadline(time.Now().Add(50 * time.Millisecond))
-	}
-	s.connMu.Unlock()
 
 	drainDone := make(chan struct{})
 	go func() {

@@ -7,6 +7,7 @@
 ## Durable Engineering Progress Record & Documentation
 
 - **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory, 25-capability scope ledger, verification evidence, negative-path matrix results, limitations, and continuation state.
+- **[Multiprotocol Server, Cross-Language Bridge & Application Runtime Report](docs/MULTIPROTOCOL_BRIDGE_AND_RUNTIME_REPORT.md)** — Complete baseline audit, `rawgo-unified` (`v0.2.0`) deterministic protocol selection & single-port TCP+UDP matrix, `rawgo-bridge` (`v0.1.0`) `"RBG1"` binary wire contract & uncertain-outcome non-replay proof, `examples/rawgo-runtime` cross-language kernel (Go + PHP `8.4.27` + Python `3.12.4`), threat model, and matched 3-way benchmarks + `pprof` analysis.
 - **[RawGo Beyond the Web — RawX Infrastructure Report](docs/RAWX_INFRASTRUCTURE_REPORT.md)** — Complete baseline gap map, deployment profile (`rawgo-service/v1`), Gate 1 (`examples/rawx-ops` + MVC composition), Gate 2 (`examples/rawx-forge`), Gate 3 (`examples/rawx-cloud`), before-and-after concurrency & saturation benchmarks, threat model, and isolated primitive qualification.
 - **[RawX Infrastructure Operator Runbook](docs/RAWX_OPERATOR_RUNBOOK.md)** — Setup, durable configuration, upgrade procedures, failure diagnosis, release rollback vs. database restore, stale-worker fencing, and tenant teardown runbook for `rawx-ops`, `rawx-forge`, and `rawx-cloud`.
 - **[MVC Authenticated Edit Workflow Implementation & Verification Report](docs/MVC_WORKFLOW_REPORT.md)** — Complete implementation and Prompt 2 acceptance report for the Laravel-inspired, Go-native RawGo MVC authenticated edit workflow (`incidents.edit` / `incidents.update`, shared Blade partial `partials/incident-preview-card`, CLI `update-incident`, and `net/http` interoperability).
@@ -52,7 +53,8 @@ RawGo/
 │   ├── tcp/          # Standalone TCP server & pooled multiplexed client, Envelope v1 wire protocol, TLS/mTLS, slow-peer defense & replay safety
 │   ├── udp/          # Standalone UDP server & client, Envelope v1 wire protocol, stateless cookie challenge, anti-amplification, AEAD & fragmentation
 │   ├── ws/           # Standalone RFC 6455 & RFC 7692 WebSocket server, Go client & vanilla JS browser client, bidirectional RPC, rooms & presence
-│   ├── unified/      # Standalone multiprotocol server & client serving HTTP, WebSocket, Custom TCP & UDP concurrently on the exact same IP and port
+│   ├── unified/      # Standalone multiprotocol server & client (v0.2.0) serving HTTP, WebSocket, Custom TCP & UDP concurrently on the exact same IP and port
+│   ├── bridge/       # Standalone cross-language network bridge (v0.1.0): SSRF/Unix-socket confinement, TCPRelay, UDPRelay, HTTPRelay, rawgo.bridge/v1 ("RBG1") framing & uncertain-outcome non-replay
 │   ├── security/     # Browser/HTTP security, BREACH CSRF, CSP nonces, CORS, 32-shard rate/concurrency limits, webhooks, SSRF guard & crypto
 │   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
 │   ├── router/       # Standalone HTTP router & message dispatcher (v0.2.0): ServeMux/PathValue interop, groups/constraints, TrustedHostPolicy & zero-I/O Dispatcher[M]
@@ -391,6 +393,7 @@ RawGo/
     ├── rawx-forge/           # Gate 2 customer-controlled infrastructure provisioning, multi-ecosystem (rawgo/static/node-ssr/php) cutover, rollback & fencing platform
     ├── rawx-cloud/           # Gate 3 company-operated multi-tenant managed hosting, untrusted WASI/Linux-OCI/Firecracker sandboxes, quotas, metering & recovery platform
     ├── rawx-console/         # Live interactive WCAG 2.2 AA RawX operator console uniting Forge, Cloud, 6 rawx.profile/v1 ecosystems, OCI/Firecracker specs & SSE Sankey topology
+    ├── rawgo-runtime/        # Standalone multiprotocol cross-language runtime kernel & CLI uniting Go, PHP 8.4 (RawPress/RawPHP) & Python 3.12 on a single unified TCP+UDP port
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 
@@ -408,7 +411,13 @@ sh scripts/verify_all.sh
 # 3. Run the RawGo CLI enterprise security, dependency, redaction & handoff auditor
 cd mvc && GOWORK=off go run ./cmd/rawgo audit --root ..
 
-# 4. Run the RawX Beyond-the-Web infrastructure workflows (Gates 1, 2, 3 & Live Operator Console)
+# 4. Run the Multiprotocol Server, Cross-Language Bridge & Runtime Kernel suite + selfcheck
+cd primitives/unified && GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 ./...
+cd primitives/bridge && GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 ./...
+cd examples/rawgo-runtime && GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 ./...
+cd examples/rawgo-runtime && GOWORK=off GOPROXY=off GOSUMDB=off go run ./cmd/rawgo-runtime selfcheck
+
+# 5. Run the RawX Beyond-the-Web infrastructure workflows (Gates 1, 2, 3 & Live Operator Console)
 cd examples/rawx-ops && GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 ./...
 cd examples/rawx-forge && GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 ./...
 cd examples/rawx-cloud && GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 ./...

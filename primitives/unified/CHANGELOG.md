@@ -2,6 +2,22 @@
 
 All notable changes to `rawgo-unified` (`module rawgo.local/primitives/unified`) are documented in this file.
 
+## [v0.2.0] — 2026-11-11
+
+### Added
+- **Lock-Free Hot-Path Protocol Classification & Dynamic Live Service Registration**:
+  - Replaced per-connection lock + slice compilation with `atomic.Pointer[compiledMatcherSnapshot]` for lock-free, zero-allocation ALPN, TCP byte-prefix, and custom UDP dispatch on the hot path.
+  - Enabled live runtime `RegisterTCPService`, `UnregisterTCPService`, `RegisterUDPService`, and `UnregisterUDPService` with atomic conflict validation so invalid or overlapping updates are rejected without disturbing active routes, plus dynamic TLS ALPN refresh via `GetConfigForClient`.
+- **Peer Identity Allowlists & Non-Downgrade Guarantees (`TLSConfig`)**:
+  - Added `AllowedClientCNs`, `AllowedClientDNSNames`, `AllowedClientURIs`, and `VerifyPeerIdentity` enforced immediately after TLS handshake completion across HTTPS, WSS, RawGo TCP Envelope v1, and custom TLS TCP services (`ClientIdentityRejections`), never downgrading failed TLS or rejected peer identities to plaintext.
+- **Per-Service Resource Budgets, Drain Notice & UDP Truncation/Amplification Guards**:
+  - Added `MaxConcurrentConns`, `IdleTimeout`, and `DrainTimeout` on `TCPService`, plus `ServerDrainChanFromContext` / `ContextIsServerDraining` and separated `pendingConns` from classified `activeConns` so classified `ConnHandler` streams drain gracefully within `Shutdown`.
+  - Fixed caller-owned listener (`ServeListeners(..., ownSockets=false)`) wake-up and deadline reset across restarts, and eliminated a `parentCtx` watcher `WaitGroup` self-deadlock during context-triggered shutdown.
+  - Added `AllowTruncated`, `MaxPacketBytes`, `MaxInFlight`, `MaxAmplificationFactor`, and panic recovery (`CustomUDPPanicsRecovered`) on custom `UDPService` via `SetPreDispatchHookWithMeta` (`MSG_TRUNC` + sentinel byte inspection).
+- **Opt-In Separately Authorized Diagnostics & Published Support Matrices**:
+  - Added `DiagnosticsConfig`, `WithDiagnostics`, `AuthorizeDiagnostics`, and `MountAuthorizedDiagnostics` (off by default; requires constant-time bearer token, CIDR allowlist, mTLS client cert, or custom `Authorizer`, with `Cache-Control: no-store`).
+  - Published `PlatformSupportMatrix()` and `DefaultUDPDeliverySemantics()`.
+
 ## [v0.1.0] — 2026-11-06
 
 ### Added
