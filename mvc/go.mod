@@ -235,6 +235,10 @@ require (
 	rawgo.local/primitives/lanczos v0.1.0
 	rawgo.local/primitives/knuthbendix v0.1.0
 	rawgo.local/primitives/weno v0.1.0
+	rawgo.local/primitives/johnson v0.1.0
+	rawgo.local/primitives/arnoldi v0.1.0
+	rawgo.local/primitives/arithcode v0.1.0
+	rawgo.local/primitives/bdf v0.1.0
 )
 
 replace (
@@ -470,4 +474,8 @@ replace (
 	rawgo.local/primitives/lanczos => ../primitives/lanczos
 	rawgo.local/primitives/knuthbendix => ../primitives/knuthbendix
 	rawgo.local/primitives/weno => ../primitives/weno
+	rawgo.local/primitives/johnson => ../primitives/johnson
+	rawgo.local/primitives/arnoldi => ../primitives/arnoldi
+	rawgo.local/primitives/arithcode => ../primitives/arithcode
+	rawgo.local/primitives/bdf => ../primitives/bdf
 )
