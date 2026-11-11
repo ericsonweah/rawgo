@@ -243,6 +243,10 @@ require (
 	rawgo.local/primitives/bicgstab v0.1.0
 	rawgo.local/primitives/myersdiff v0.1.0
 	rawgo.local/primitives/radau v0.1.0
+	rawgo.local/primitives/hopcroftkarp v0.1.0
+	rawgo.local/primitives/fista v0.1.0
+	rawgo.local/primitives/sais v0.1.0
+	rawgo.local/primitives/rosenbrock v0.1.0
 )
 
 replace (
@@ -486,4 +490,8 @@ replace (
 	rawgo.local/primitives/bicgstab => ../primitives/bicgstab
 	rawgo.local/primitives/myersdiff => ../primitives/myersdiff
 	rawgo.local/primitives/radau => ../primitives/radau
+	rawgo.local/primitives/hopcroftkarp => ../primitives/hopcroftkarp
+	rawgo.local/primitives/fista => ../primitives/fista
+	rawgo.local/primitives/sais => ../primitives/sais
+	rawgo.local/primitives/rosenbrock => ../primitives/rosenbrock
 )
