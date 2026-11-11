@@ -259,6 +259,10 @@ require (
 	rawgo.local/primitives/sqp v0.1.0
 	rawgo.local/primitives/bitap v0.1.0
 	rawgo.local/primitives/rkc v0.1.0
+	rawgo.local/primitives/benders v0.1.0
+	rawgo.local/primitives/lobpcg v0.1.0
+	rawgo.local/primitives/repair v0.1.0
+	rawgo.local/primitives/etdrk4 v0.1.0
 )
 
 replace (
@@ -518,4 +522,8 @@ replace (
 	rawgo.local/primitives/sqp => ../primitives/sqp
 	rawgo.local/primitives/bitap => ../primitives/bitap
 	rawgo.local/primitives/rkc => ../primitives/rkc
+	rawgo.local/primitives/benders => ../primitives/benders
+	rawgo.local/primitives/lobpcg => ../primitives/lobpcg
+	rawgo.local/primitives/repair => ../primitives/repair
+	rawgo.local/primitives/etdrk4 => ../primitives/etdrk4
 )
