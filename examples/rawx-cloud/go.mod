@@ -17,6 +17,8 @@ require (
 	rawgo.local/primitives/storage v0.3.0
 	rawgo.local/primitives/store v0.1.0
 	rawgo.local/primitives/vault v0.1.0
+	rawgo.local/primitives/wasi v0.1.0
+	rawgo.local/primitives/wasm v0.1.0
 )
 
 require (
@@ -283,8 +285,6 @@ require (
 	rawgo.local/primitives/voronoi v0.1.0 // indirect
 	rawgo.local/primitives/vortex v0.1.0 // indirect
 	rawgo.local/primitives/waf v0.1.0 // indirect
-	rawgo.local/primitives/wasi v0.1.0 // indirect
-	rawgo.local/primitives/wasm v0.1.0 // indirect
 	rawgo.local/primitives/waveeq v0.1.0 // indirect
 	rawgo.local/primitives/wavelet v0.1.0 // indirect
 	rawgo.local/primitives/webrtc v0.1.0 // indirect

@@ -144,3 +144,25 @@ Adjust per-tenant quotas via `TenantQuotas` (`platform.RegisterTenant` / `queue.
      2. Removes edge proxy routes/pools and internal port mappings (`404` on subsequent traffic).
      3. Purges `storage` directory, `LayerStore` blobs, `Vault` secrets (`DeleteTenantSecrets`), and `Access` RBAC policies (`DeleteTenant`).
      4. Calls `Metering.CeaseTenant` (`ErrTenantMeteringCeased`), rejecting any post-teardown usage ingestion and appending a durable `tenant.torn_down` journal record.
+
+---
+
+## 9. Multi-Ecosystem Profiles, Kernel/WASI Untrusted Workloads & Live Operator Console
+
+1. **Selecting a Versioned `rawx.profile/v1` Ecosystem**:
+   - Inspect built-in profiles via `deploy.BuiltinProfileCatalog()` (`rawgo-service/v1`, `static-edge/v1`, `wasi-worker/v1`, `node-ssr/v1`, `php-web/v1`, `oci-container/v1`).
+   - On **`rawx-forge`**, build and attest multi-ecosystem releases with `svc.BuildAndAttestEcosystemRelease(ctx, req)` (`static-edge/v1` serves immutable files directly with zero child processes; `node-ssr/v1` and `php-web/v1` invoke the host runtime binary with profile-scoped env allowlists).
+2. **Admitting Untrusted Tenant Builds & Workloads (`rawx-cloud`)**:
+   - **Cross-Platform WASI Edge (`wasi-worker/v1`)**: Call `cld.BuildAndProvisionUntrustedWASI(ctx, req)` to validate imports (`wasi_snapshot_preview1` only), enforce per-request instruction fuel (`MaxFuel`) and memory pages (`MaxMemoryPages`), and mount read-only capability-scoped VFS assets.
+   - **Linux Kernel / MicroVM Bundles (`oci-container/v1` / native untrusted)**: Probe host substrates with `deploy.ProbeHostCapabilities(opts)` and materialize verified OCI `1.1.0` (`config.json` + `seccomp-BPF` + `cgroupv2`) and Firecracker (`vm_config.json` + `jailer.json`) bundles via `cld.PrepareUntrustedLinuxKernelBundle(ctx, req)` (fails closed with `ErrUntrustedWorkloadBlocked` on hosts lacking Linux OCI/KVM isolation).
+3. **Operating the Live Interactive RawX Console (`examples/rawx-console`)**:
+   - Start the live operator console:
+     ```sh
+     cd examples/rawx-console
+     GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawx-console --addr 127.0.0.1:8095 --data-dir ./var/rawx-console
+     ```
+   - Run the non-interactive WCAG 2.2 AA & topology self-test:
+     ```sh
+     cd examples/rawx-console
+     GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawx-console --self-test --json
+     ```

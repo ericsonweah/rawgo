@@ -151,8 +151,28 @@ Measured via [`examples/rawx-cloud/benchmark_saturation_test.go`](../examples/ra
   cd mvc && GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root ..
   cd mvc && GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --self-test --root ..
   ```
-  Verified **287 standalone primitives** (`0` sibling/external dependencies), `mvc`, **444 example modules** (`0` third-party dependencies), **6 unmodified handoff files**, and `release-prepare --self-test: PASS`.
-- **Remaining Operational Scope Beyond Local macOS Verification**:
-  1. **Linux Kernel Sandboxing for Untrusted Multi-Tenant Code**: Implementing and verifying rootless Linux `CLONE_NEWUSER`/`CLONE_NEWNS`/`CLONE_NEWPID`/`CLONE_NEWNET` + `cgroup v2` / Firecracker microVM isolation on a Linux host before enabling `AllowUntrustedWorkloads: true` in `RawXCloud`.
-  2. **ACME Let's Encrypt Live DNS/HTTP-01 Automation**: `RawXForge` currently provisions and serves dynamic SNI X.509/TLS 1.3 certificates from a local CA; wiring automated public ACME issuance against live DNS/public IPs belongs to external network staging.
+  Verified **287 standalone primitives** (`0` sibling/external dependencies), `mvc`, **445 example modules** (`0` third-party dependencies), **6 unmodified handoff files**, and `release-prepare --self-test: PASS`.
+
+---
+
+## 7. Multi-Ecosystem `rawx.profile/v1`, Linux Kernel / WASI Untrusted Isolation & Live Operator Console
+
+1. **Six Versioned `rawx.profile/v1` Deployment Ecosystems (`primitives/deploy/ecosystems_and_isolation.go`)**:
+   - `BuiltinProfileCatalog()` & `ResolveProfilePreset(name)` provide versioned contracts for **`rawgo-service/v1`**, **`static-edge/v1`**, **`wasi-worker/v1`**, **`node-ssr/v1`**, **`php-web/v1`**, and **`oci-container/v1`**, plus zero-process symlink-safe `NewStaticReleaseHandler(rootDir, spaFallback)` (`403` on traversal, `ETag` + `304`, SPA fallback).
+   - Verified end-to-end across both **`examples/rawx-forge`** (`TestRawXForge_MultiEcosystemProfiles_StaticEdge_And_NodeSSR` deploying `static-edge/v1` + live `Node.js` `node-ssr/v1` over HTTPS/SNI) and **`examples/rawx-cloud`** (`TestMultiEcosystemAndUntrustedIsolation` serving `static-edge/v1` + `wasi-worker/v1` concurrently).
+2. **Linux Kernel-Isolated (`cgroupv2` / OCI `1.1.0` / `seccomp-BPF` / Firecracker `microVM`) & WASI Capability Untrusted Profiles**:
+   - **`primitives/deploy`**: `ProbeHostCapabilities`, `EvaluateUntrustedAdmission`, `ApplyCgroupV2Limits` (`memory.max`, `memory.swap.max=0`, `cpu.max`, `pids.max`, `io.max`, `cgroup.procs`), `BuildLinuxOCIRuntimeSpec` (OCI `1.1.0` `config.json` with 6 namespaces, rootless userns UID/GID maps, read-only rootfs, `noNewPrivileges: true`, zero Linux capabilities, and default-deny `SCMP_ACT_ERRNO` `seccomp-BPF` syscall allowlists), `BuildFirecrackerMicroVMSpec` (`vm_config.json` with `SMT=false`, rate-limited virtio-net, `vsock` CID + `jailer.json`), and `WriteIsolationBundle`.
+   - **`primitives/pm`**: Build-tagged `ProcessSpec.LinuxIsolation` (`//go:build linux` applying `CLONE_NEWUSER`/`CLONE_NEWNS`/`CLONE_NEWPID`/`CLONE_NEWUTS`/`CLONE_NEWIPC`/`CLONE_NEWNET`, `UidMappings`/`GidMappings`, and `cgroupv2` slice attachment; fails closed with `ErrLinuxIsolationUnsupported` on `!linux`).
+   - **Live Cross-Platform Untrusted Tenant Builds & Execution (`wasi-worker/v1`)**: `RawXCloud.BuildAndProvisionUntrustedWASI` compiles/verifies untrusted WebAssembly modules via `primitives/wasm` + `primitives/wasi` with strict import allowlisting (`wasi_snapshot_preview1` only; rogue host imports rejected at admission), per-invocation instruction fuel caps (`loop { br 0 }` fuel bombs trapped with `508 Loop Detected` in `<5 ms` while sibling tenants serve `200 OK`), linear memory page caps, and capability-scoped VFS preopens (`../../etc/passwd` rejected with WASI `errno=76` `ENOTCAPABLE` / `403`). Untrusted native/OCI profiles continue to fail closed on `darwin/amd64` (`ErrUntrustedWorkloadBlocked`) while materializing verified OCI `1.1.0` + Firecracker bundles when Linux OCI/KVM substrates are present.
+3. **Live Interactive RawX Operator Console (`examples/rawx-console`)**:
+   - Zero-dependency, server-rendered + SSE (`/api/events`) operator workbench built on `rawgo.local/mvc` and `rawgo.local/primitives/live` (`RenderSankeySVG`, `AuditComponentHTML` `100/100` WCAG 2.2 AA), uniting live `RawXForge` release promotion/rollback, `RawXCloud` untrusted WASI invocation/escape/fuel-bomb testing, host substrate inspection (`<dialog popover>`), declarative Invoker Commands (`commandfor`/`command`), native modal confirmations (`<dialog closedby="any">` + pure-CSS `overscroll-behavior: contain` backdrop lock), `focusgroup="tablist nomemory"` + `hidden="until-found"` workbench tabs, `@container` responsive tables, `<meta name="color-scheme">` tri-state dark-mode switcher, and BREACH-masked CSRF protection.
+   - Commands:
+     ```sh
+     cd examples/rawx-console && GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race -v -count=1 ./...
+     cd examples/rawx-console && GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawx-console --self-test --json
+     cd examples/rawx-console && GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawx-console --addr 127.0.0.1:8095
+     ```
+- **Remaining External Staging Scope**:
+  1. **Live Bare-Metal Linux KVM / `runc` Execution**: OCI `1.1.0`, `cgroupv2`, `seccomp-BPF`, Firecracker `vm_config.json`/`jailer.json`, and `GOOS=linux` `pm.LinuxIsolationSpec` build tags are implemented and unit-tested; executing `runc`/`firecracker` against `/dev/kvm` requires a physical or nested-virtualization Linux host.
+  2. **ACME Let's Encrypt Live DNS/HTTP-01 Automation**: `RawXForge` provisions and serves dynamic SNI X.509/TLS 1.3 certificates from a local CA; wiring public ACME issuance belongs to external network staging.
   3. **External Billing Provider Integration**: Usage metering and reconciliation are verified end-to-end in `RawXCloud`; live Stripe/invoicing settlement remains intentionally decoupled at the commercial application boundary.

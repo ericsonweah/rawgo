@@ -482,6 +482,13 @@ func (s *Supervisor) startSingleInstance(ctx context.Context, inst *managedInsta
 	)
 	cmd.Env = envList
 	configurePlatformSysProcAttr(cmd, spec.Signals.KillProcessGroup)
+	if isoErr := applyLinuxIsolationSysProcAttr(cmd, spec.LinuxIsolation); isoErr != nil {
+		inst.state = StateFailed
+		inst.lastError = isoErr.Error()
+		inst.mu.Unlock()
+		s.processesFailed.Add(1)
+		return isoErr
+	}
 
 	if len(spec.StdinBytes) > 0 {
 		cmd.Stdin = bytes.NewReader(spec.StdinBytes)
@@ -532,6 +539,17 @@ func (s *Supervisor) startSingleInstance(ctx context.Context, inst *managedInsta
 
 	now := time.Now().UTC()
 	pid := cmd.Process.Pid
+	if cgErr := attachProcessToCgroupV2Slice(spec.LinuxIsolation, pid); cgErr != nil {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+		_ = stdoutRead.Close()
+		_ = stderrRead.Close()
+		inst.state = StateFailed
+		inst.lastError = cgErr.Error()
+		inst.mu.Unlock()
+		s.processesFailed.Add(1)
+		return cgErr
+	}
 	pgid := resolveProcessGroupID(pid, spec.Signals.KillProcessGroup)
 	identity := ProcessIdentity{
 		InstanceID:     inst.instanceID,

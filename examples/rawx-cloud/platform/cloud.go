@@ -109,18 +109,21 @@ type ProvisionRequest struct {
 }
 
 type tenantRuntime struct {
-	TenantID        string
-	Domain          string
-	Quotas          TenantQuotas
-	Disk            *storage.QuotaDisk
-	LayerStore      *deploy.LayerStore
-	ActiveAppID     string
-	ActiveReleaseID string
-	ActiveProcName  string
-	ActiveHTTPAddr  string
-	DataDir         string
-	TornDown        bool
-	CachedBinLayer  *deploy.OCIDescriptor
+	TenantID            string
+	Domain              string
+	Quotas              TenantQuotas
+	Disk                *storage.QuotaDisk
+	LayerStore          *deploy.LayerStore
+	ActiveAppID         string
+	ActiveReleaseID     string
+	ActiveProfile       string
+	ActiveIsolation     deploy.IsolationTier
+	ActiveProcName      string
+	ActiveHTTPAddr      string
+	ActiveDirectHandler http.Handler
+	DataDir             string
+	TornDown            bool
+	CachedBinLayer      *deploy.OCIDescriptor
 
 	// Authoritative ground-truth resource counters for reconciliation
 	gtRequests    atomic.Int64
@@ -654,20 +657,22 @@ func (c *Cloud) SyncStorageAndComputeMetering(ctx context.Context, tenantID, sam
 	}
 	totalStorage := usage.UsedBytes + tr.LayerStore.StoreBytesUsed()
 
-	// Record delta storage or snapshot storage event
-	_, _, err = c.Metering.QueryTenantTotals(ctx, tenantID, time.Time{}, time.Time{})
+	// Record delta storage against previously metered storage_bytes
+	_, prevTotals, err := c.Metering.QueryTenantTotals(ctx, tenantID, time.Time{}, time.Time{})
 	if err != nil {
 		return err
 	}
-	if _, err := c.Metering.Record(ctx, metering.UsageEvent{
-		EventID:   "storage-" + tenantID + "-" + sampleID,
-		TenantID:  tenantID,
-		AppID:     tr.ActiveAppID,
-		Unit:      metering.UnitStorageBytes,
-		Quantity:  totalStorage,
-		EventTime: eventTime,
-	}); err != nil {
-		return err
+	if deltaStorage := totalStorage - prevTotals[metering.UnitStorageBytes]; deltaStorage > 0 {
+		if _, err := c.Metering.Record(ctx, metering.UsageEvent{
+			EventID:   "storage-" + tenantID + "-" + sampleID,
+			TenantID:  tenantID,
+			AppID:     tr.ActiveAppID,
+			Unit:      metering.UnitStorageBytes,
+			Quantity:  deltaStorage,
+			EventTime: eventTime,
+		}); err != nil {
+			return err
+		}
 	}
 
 	cpuMS := int64(25)
@@ -804,6 +809,9 @@ func (c *Cloud) TeardownTenant(ctx context.Context, callerTenantID, callerActorI
 	tr.TornDown = true
 	tr.ActiveProcName = ""
 	tr.ActiveHTTPAddr = ""
+	tr.ActiveProfile = ""
+	tr.ActiveIsolation = ""
+	tr.ActiveDirectHandler = nil
 	delete(c.domainToTen, domain)
 	delete(c.internalPorts, httpAddr)
 	c.mu.Unlock()
@@ -1021,8 +1029,11 @@ func (c *Cloud) handleProvisionJob(ctx context.Context, job queue.Job) error {
 	prevAddr := tr.ActiveHTTPAddr
 	tr.ActiveAppID = appID
 	tr.ActiveReleaseID = releaseID
+	tr.ActiveProfile = deploy.ProfileRawGoServiceV1
+	tr.ActiveIsolation = deploy.IsolationHostProcess
 	tr.ActiveProcName = procName
 	tr.ActiveHTTPAddr = httpAddr
+	tr.ActiveDirectHandler = nil
 	delete(c.internalPorts, prevAddr)
 	c.internalPorts[httpAddr] = tenantID
 	delete(c.orphanProcs, job.ID)
@@ -1093,12 +1104,18 @@ func (c *Cloud) serveMultiTenantEdge(w http.ResponseWriter, r *http.Request) {
 	c.mu.RLock()
 	tenantID, ok := c.domainToTen[host]
 	var tr *tenantRuntime
+	var directHandler http.Handler
+	var tornDown bool
 	if ok {
 		tr = c.tenants[tenantID]
+		if tr != nil {
+			directHandler = tr.ActiveDirectHandler
+			tornDown = tr.TornDown
+		}
 	}
 	c.mu.RUnlock()
 
-	if !ok || tr == nil || tr.TornDown {
+	if !ok || tr == nil || tornDown {
 		http.Error(w, "tenant route not found", http.StatusNotFound)
 		return
 	}
@@ -1113,7 +1130,11 @@ func (c *Cloud) serveMultiTenantEdge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mw := &meteringResponseWriter{ResponseWriter: w}
-	c.EdgeProxy.ServeHTTP(mw, r)
+	if directHandler != nil {
+		directHandler.ServeHTTP(mw, r)
+	} else {
+		c.EdgeProxy.ServeHTTP(mw, r)
+	}
 
 	seq := c.reqSeq.Add(1)
 	now := time.Now().UTC()

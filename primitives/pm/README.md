@@ -86,6 +86,7 @@ func main() {
 | Process group creation (`Setpgid`) & `-pgid` tree cleanup | Supported | Degrades gracefully to direct process kill (`PlatformCapabilities.ProcessGroups == false`) |
 | POSIX signals (`SIGTERM`, `SIGHUP`, `SIGUSR1`, `SIGKILL`) | Supported | `SIGKILL` / `Process.Kill()` supported; `SIGHUP` returns `ErrUnsupportedPlatformOp` |
 | Wait4 `syscall.Rusage` (`UserCPUTime`, `SystemCPUTime`, `MaxRSSBytes`) | Supported | `ResourceUsage.Supported == false` |
+| Linux Kernel Namespaces (`CLONE_NEWUSER`/`NS`/`PID`/`UTS`/`IPC`/`NET` + UID/GID maps) & Unified `cgroupv2` Slice Attachment (`ProcessSpec.LinuxIsolation`) | Supported natively on `linux`; fails closed with `ErrLinuxIsolationUnsupported` on `darwin`/`*bsd` | Fails closed with `ErrLinuxIsolationUnsupported` |
 | Local Control Plane | Unix domain socket (`0600`) & Loopback TCP | Loopback TCP |
 
 ---

@@ -217,6 +217,16 @@ func TestZenithFrontier4AutomatedWCAGA11yAuditAndEndpoint(t *testing.T) {
 		t.Fatalf("expected >= 4 violations and Passed=false on inaccessible HTML, got %+v", badReport)
 	}
 
+	// 1b. Verify AuditComponentHTML ignores HTML5 raw-text <script>/<style> and <!-- comments -->
+	rawTextDoc := `<!doctype html><html lang="en"><head><style>dialog { padding: 1rem; }</style></head><body>` +
+		`<!-- <dialog><p>commented out</p></dialog> -->` +
+		`<dialog id="ok-dlg" aria-labelledby="ok-title"><h2 id="ok-title">Confirm</h2></dialog>` +
+		`<script>// Native <dialog> helper & <img> comment</script></body></html>`
+	rawTextReport := live.AuditComponentHTML("doc-1", "full-doc", rawTextDoc)
+	if !rawTextReport.Passed || rawTextReport.Score != 100 || len(rawTextReport.Violations) != 0 {
+		t.Fatalf("expected raw-text <script>/<style>/comments to be ignored with 100/100 score, got %+v", rawTextReport)
+	}
+
 	// 2. Verify accessible component passes 100/100 via Engine.AuditComponent and GET /_live/a11y
 	eng := live.MustNewEngine(live.Config{
 		Secret:           []byte("zenith-v4-a11y-secret-key-32bytes"),

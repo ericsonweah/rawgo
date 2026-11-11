@@ -388,8 +388,9 @@ RawGo/
     ├── sovereign-dg-galerkin/          # Flagship #154 (154 Sovereign Flagship Applications Heliosphere v1.2 Wave): Sovereign Hesthaven-Warburton / Cockburn-Shu High-Order LGL Nodal Discontinuous Galerkin (p=3 4th-Order + Burgers TVB Shock), FEM NodalDG Bridge, Borges WENO5-Z, IMEX ARS(4,4,3) & RawGo Live Heliosphere v1.2
     ├── rawpress-forge/       # First-party multi-tenant server provisioning & zero-downtime site release orchestration reference app
     ├── rawx-ops/             # Gate 1 standalone non-web infrastructure CLI & durable host-operation worker (zero MVC dependency)
-    ├── rawx-forge/           # Gate 2 customer-controlled infrastructure provisioning, multi-protocol cutover, rollback & fencing platform
-    ├── rawx-cloud/           # Gate 3 company-operated multi-tenant managed hosting, quotas, window-attributed metering & recovery platform
+    ├── rawx-forge/           # Gate 2 customer-controlled infrastructure provisioning, multi-ecosystem (rawgo/static/node-ssr/php) cutover, rollback & fencing platform
+    ├── rawx-cloud/           # Gate 3 company-operated multi-tenant managed hosting, untrusted WASI/Linux-OCI/Firecracker sandboxes, quotas, metering & recovery platform
+    ├── rawx-console/         # Live interactive WCAG 2.2 AA RawX operator console uniting Forge, Cloud, 6 rawx.profile/v1 ecosystems, OCI/Firecracker specs & SSE Sankey topology
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 
@@ -407,10 +408,11 @@ sh scripts/verify_all.sh
 # 3. Run the RawGo CLI enterprise security, dependency, redaction & handoff auditor
 cd mvc && GOWORK=off go run ./cmd/rawgo audit --root ..
 
-# 4. Run the RawX Beyond-the-Web infrastructure workflows (Gates 1, 2 & 3)
+# 4. Run the RawX Beyond-the-Web infrastructure workflows (Gates 1, 2, 3 & Live Operator Console)
 cd examples/rawx-ops && GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 ./...
 cd examples/rawx-forge && GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 ./...
 cd examples/rawx-cloud && GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 ./...
+cd examples/rawx-console && GOWORK=off GOPROXY=off GOSUMDB=off go test -race -count=1 ./...
 
 # 4. Inspect built-in MVC routes or OpsBoard application routes
 cd mvc && GOWORK=off go run ./cmd/rawgo routes

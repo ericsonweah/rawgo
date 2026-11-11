@@ -298,9 +298,10 @@ type ProcessSpec struct {
 	RestartPolicy  RestartPolicy     `json:"restart_policy"`
 	Backoff        BackoffPolicy     `json:"backoff"`
 	Signals        SignalPolicy      `json:"signals"`
-	Output         OutputPolicy      `json:"output"`
-	Resources      ResourceLimits    `json:"resources,omitempty"`
-	DependsOn      []string          `json:"depends_on,omitempty"`
+	Output         OutputPolicy          `json:"output"`
+	Resources      ResourceLimits        `json:"resources,omitempty"`
+	LinuxIsolation *LinuxIsolationConfig `json:"linux_isolation,omitempty"`
+	DependsOn      []string              `json:"depends_on,omitempty"`
 	StartupTimeout time.Duration     `json:"startup_timeout,omitempty"`
 	ReadinessProbe *ProbeSpec        `json:"readiness_probe,omitempty"`
 	LivenessProbe  *ProbeSpec        `json:"liveness_probe,omitempty"`

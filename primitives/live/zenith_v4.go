@@ -271,6 +271,7 @@ type A11yReport struct {
 }
 
 var (
+	reA11yRawText  = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<!--.*?-->`)
 	reA11yControl  = regexp.MustCompile(`(?is)<(input|select|textarea)\b([^>]*)>`)
 	reA11yLabelFor = regexp.MustCompile(`(?is)<label\b[^>]*\bfor\s*=\s*["']([^"']+)["']`)
 	reA11yImg      = regexp.MustCompile(`(?is)<img\b([^>]*)>`)
@@ -294,8 +295,9 @@ func parseTagAttrs(attrBlob string) map[string]string {
 
 // AuditComponentHTML performs a zero-dependency WCAG 2.2 AA structural accessibility audit
 // on rendered component HTML, checking form control labeling, image alt text, dialog naming,
-// and aria-invalid error association.
+// and aria-invalid error association while ignoring HTML5 raw-text (<script>/<style>) and comments.
 func AuditComponentHTML(componentID, componentName, renderedHTML string) A11yReport {
+	renderedHTML = reA11yRawText.ReplaceAllString(renderedHTML, "")
 	labels := make(map[string]bool)
 	for _, m := range reA11yLabelFor.FindAllStringSubmatch(renderedHTML, -1) {
 		if len(m) >= 2 && strings.TrimSpace(m[1]) != "" {

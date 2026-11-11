@@ -95,10 +95,12 @@ type HostAgent struct {
 	tokenMu      sync.RWMutex
 	validTokens  map[string]bool // hex sha256(token) -> allowed
 
-	mu           sync.Mutex
-	envs         map[string]*envRuntimeState
-	layouts      map[string]*deploy.ReleaseLayout
-	cachedLayers map[string]deploy.OCIDescriptor
+	mu               sync.Mutex
+	envs             map[string]*envRuntimeState
+	layouts          map[string]*deploy.ReleaseLayout
+	cachedLayers     map[string]deploy.OCIDescriptor
+	staticSrvs       map[string]*http.Server
+	defaultHostEnvID string
 
 	tcpTarget    atomic.Value // string ("127.0.0.1:port")
 	udpTarget    atomic.Value // string ("127.0.0.1:port")
@@ -207,6 +209,7 @@ func Start(ctx context.Context, opts Options) (*HostAgent, error) {
 		envs:         make(map[string]*envRuntimeState),
 		layouts:      make(map[string]*deploy.ReleaseLayout),
 		cachedLayers: make(map[string]deploy.OCIDescriptor),
+		staticSrvs:   make(map[string]*http.Server),
 	}
 	ha.loadOrInitTokens(opts.InitialTokenSHA256)
 	ha.loadPersistedEnvs()
@@ -440,33 +443,42 @@ func (ha *HostAgent) rpcStageAndVerify(ctx context.Context, req contracts.StageA
 		}
 	}
 
-	binBytes := req.Files["bin/forge-workload"]
-	binSum := sha256.Sum256(binBytes)
-	binKey := hex.EncodeToString(binSum[:])
-	ha.mu.Lock()
-	binLayer, hasBinLayer := ha.cachedLayers[binKey]
-	ha.mu.Unlock()
-	if !hasBinLayer {
-		var lerr error
-		binLayer, lerr = ha.LayerStore.BuildLayerFromFiles(map[string][]byte{"bin/forge-workload": binBytes}, nil)
-		if lerr != nil {
-			return contracts.StageAndVerifyResp{}, rpc.WrapError(rpc.CodeInternal, "build host base layer failed", lerr)
-		}
+	var manifestLayers []deploy.OCIDescriptor
+	if binBytes, hasForgeBin := req.Files["bin/forge-workload"]; hasForgeBin {
+		binSum := sha256.Sum256(binBytes)
+		binKey := hex.EncodeToString(binSum[:])
 		ha.mu.Lock()
-		ha.cachedLayers[binKey] = binLayer
+		binLayer, hasBinLayer := ha.cachedLayers[binKey]
 		ha.mu.Unlock()
-	}
-	metaFiles := make(map[string][]byte, len(req.Files))
-	for k, v := range req.Files {
-		if k != "bin/forge-workload" {
-			metaFiles[k] = v
+		if !hasBinLayer {
+			var lerr error
+			binLayer, lerr = ha.LayerStore.BuildLayerFromFiles(map[string][]byte{"bin/forge-workload": binBytes}, nil)
+			if lerr != nil {
+				return contracts.StageAndVerifyResp{}, rpc.WrapError(rpc.CodeInternal, "build host base layer failed", lerr)
+			}
+			ha.mu.Lock()
+			ha.cachedLayers[binKey] = binLayer
+			ha.mu.Unlock()
 		}
+		metaFiles := make(map[string][]byte, len(req.Files))
+		for k, v := range req.Files {
+			if k != "bin/forge-workload" {
+				metaFiles[k] = v
+			}
+		}
+		metaLayer, err := ha.LayerStore.BuildLayerFromFiles(metaFiles, req.Annotations)
+		if err != nil {
+			return contracts.StageAndVerifyResp{}, rpc.WrapError(rpc.CodeInternal, "build host config layer failed", err)
+		}
+		manifestLayers = []deploy.OCIDescriptor{binLayer, metaLayer}
+	} else {
+		bundleLayer, err := ha.LayerStore.BuildLayerFromFiles(req.Files, req.Annotations)
+		if err != nil {
+			return contracts.StageAndVerifyResp{}, rpc.WrapError(rpc.CodeInternal, "build host ecosystem layer failed", err)
+		}
+		manifestLayers = []deploy.OCIDescriptor{bundleLayer}
 	}
-	metaLayer, err := ha.LayerStore.BuildLayerFromFiles(metaFiles, req.Annotations)
-	if err != nil {
-		return contracts.StageAndVerifyResp{}, rpc.WrapError(rpc.CodeInternal, "build host config layer failed", err)
-	}
-	manifestDesc, _, err := ha.LayerStore.BuildManifest(req.EnvID+":"+req.ReleaseID, req.ImageConfig, []deploy.OCIDescriptor{binLayer, metaLayer}, req.Annotations)
+	manifestDesc, _, err := ha.LayerStore.BuildManifest(req.EnvID+":"+req.ReleaseID, req.ImageConfig, manifestLayers, req.Annotations)
 	if err != nil {
 		return contracts.StageAndVerifyResp{}, rpc.WrapError(rpc.CodeInternal, "build host manifest failed", err)
 	}
@@ -500,18 +512,18 @@ func (ha *HostAgent) rpcStageAndVerify(ctx context.Context, req contracts.StageA
 		return contracts.StageAndVerifyResp{}, rpc.WrapError(rpc.CodeConflict, "candidate startup failed", err)
 	}
 
-	if err := ha.verifyMultiProtocolHealth(ctx, cand); err != nil {
+	if err := ha.verifyMultiProtocolHealth(ctx, cand, req.Profile); err != nil {
 		var logTail string
-		if entries, lerr := ha.Supervisor.Logs(cand.ProcName, "", 10); lerr == nil && len(entries) > 0 {
-			var lines []string
-			for _, e := range entries {
-				lines = append(lines, e.Line)
+		if !strings.HasPrefix(cand.ProcName, "static:") {
+			if entries, lerr := ha.Supervisor.Logs(cand.ProcName, "", 10); lerr == nil && len(entries) > 0 {
+				var lines []string
+				for _, e := range entries {
+					lines = append(lines, e.Line)
+				}
+				logTail = " (logs: " + strings.Join(lines, " | ") + ")"
 			}
-			logTail = " (logs: " + strings.Join(lines, " | ") + ")"
 		}
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = ha.Supervisor.Stop(stopCtx, cand.ProcName)
-		cancel()
+		ha.stopCandidate(cand.ProcName)
 		return contracts.StageAndVerifyResp{}, rpc.WrapError(rpc.CodeConflict, "pre-cutover health check failed: "+err.Error()+logTail, err)
 	}
 
@@ -596,9 +608,7 @@ func (ha *HostAgent) rpcActivateCutover(ctx context.Context, req contracts.Activ
 	if prevProc != "" && prevProc != cand.ProcName {
 		go func(oldName string) {
 			time.Sleep(100 * time.Millisecond)
-			stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = ha.Supervisor.Stop(stopCtx, oldName)
-			cancel()
+			ha.stopCandidate(oldName)
 		}(prevProc)
 	}
 	_ = ctx
@@ -659,17 +669,13 @@ func (ha *HostAgent) rpcRollbackCutover(ctx context.Context, req contracts.Rollb
 	if err != nil {
 		return contracts.RollbackCutoverResp{}, rpc.WrapError(rpc.CodeInternal, "failed starting rollback target release", err)
 	}
-	if err := ha.verifyMultiProtocolHealth(ctx, cand); err != nil {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = ha.Supervisor.Stop(stopCtx, cand.ProcName)
-		cancel()
+	if err := ha.verifyMultiProtocolHealth(ctx, cand, targetRec.Profile); err != nil {
+		ha.stopCandidate(cand.ProcName)
 		return contracts.RollbackCutoverResp{}, rpc.WrapError(rpc.CodeConflict, "rollback target failed health check", err)
 	}
 
 	if _, err := rl.RollbackToRelease(targetID, req.Epoch, req.AllowIncompatibleSchema); err != nil {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = ha.Supervisor.Stop(stopCtx, cand.ProcName)
-		cancel()
+		ha.stopCandidate(cand.ProcName)
 		if errors.Is(err, deploy.ErrSchemaRollbackIncompatible) {
 			return contracts.RollbackCutoverResp{}, rpc.WrapError(rpc.CodeConflict, err.Error(), deploy.ErrSchemaRollbackIncompatible)
 		}
@@ -692,9 +698,7 @@ func (ha *HostAgent) rpcRollbackCutover(ctx context.Context, req contracts.Rollb
 	if prevProc != "" && prevProc != cand.ProcName {
 		go func(oldName string) {
 			time.Sleep(100 * time.Millisecond)
-			stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = ha.Supervisor.Stop(stopCtx, oldName)
-			cancel()
+			ha.stopCandidate(oldName)
 		}(prevProc)
 	}
 
@@ -762,6 +766,27 @@ func (ha *HostAgent) rpcInspectEnvironment(_ context.Context, req contracts.Insp
 	}, nil
 }
 
+func (ha *HostAgent) stopCandidate(procName string) {
+	if procName == "" {
+		return
+	}
+	if strings.HasPrefix(procName, "static:") {
+		ha.mu.Lock()
+		srv := ha.staticSrvs[procName]
+		delete(ha.staticSrvs, procName)
+		ha.mu.Unlock()
+		if srv != nil {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = srv.Shutdown(stopCtx)
+			cancel()
+		}
+		return
+	}
+	stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = ha.Supervisor.Stop(stopCtx, procName)
+	cancel()
+}
+
 func (ha *HostAgent) startCandidateProcess(
 	ctx context.Context,
 	envID, releaseID string,
@@ -770,6 +795,41 @@ func (ha *HostAgent) startCandidateProcess(
 	secretKeys []string,
 	domain string,
 ) (candidateInstance, error) {
+	relDir := filepath.Join(ha.HostDir, "envs", envID, "releases", releaseID)
+
+	// Zero-process static-edge/v1 runtime served directly via deploy.NewStaticReleaseHandler
+	if prof.Ecosystem == "static" {
+		spaFallback := ""
+		if prof.Metadata != nil {
+			spaFallback = strings.TrimPrefix(prof.Metadata["spa_fallback"], "public/")
+		}
+		h, err := deploy.NewStaticReleaseHandler(relDir, deploy.StaticEdgeOptions{
+			SPAFallback: spaFallback,
+		})
+		if err != nil {
+			return candidateInstance{}, err
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return candidateInstance{}, err
+		}
+		staticAddr := ln.Addr().String()
+		staticKey := fmt.Sprintf("static:%s:%s:%d", sanitizeID(envID), sanitizeID(releaseID), time.Now().UnixNano()%100000)
+		srv := &http.Server{
+			Handler:           h,
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		ha.mu.Lock()
+		ha.staticSrvs[staticKey] = srv
+		ha.mu.Unlock()
+		go func() { _ = srv.Serve(ln) }()
+		return candidateInstance{
+			ProcName: staticKey,
+			HTTPAddr: staticAddr,
+			Domain:   domain,
+		}, nil
+	}
+
 	httpAddr, err := reserveTCPAddr()
 	if err != nil {
 		return candidateInstance{}, err
@@ -783,11 +843,11 @@ func (ha *HostAgent) startCandidateProcess(
 		return candidateInstance{}, err
 	}
 
-	relDir := filepath.Join(ha.HostDir, "envs", envID, "releases", releaseID)
 	binPath := filepath.Join(relDir, filepath.FromSlash(prof.Entrypoint))
 	procName := fmt.Sprintf("wl-%s-%s-%d", sanitizeID(envID), sanitizeID(releaseID), time.Now().UnixNano()%100000)
 
 	mergedEnv := cloneStringMap(envVars)
+	mergedEnv["PORT"] = strings.TrimPrefix(httpAddr, "127.0.0.1:")
 	mergedEnv["WORKLOAD_HTTP_ADDR"] = httpAddr
 	mergedEnv["WORKLOAD_TCP_ADDR"] = tcpAddr
 	mergedEnv["WORKLOAD_UDP_ADDR"] = udpAddr
@@ -798,9 +858,20 @@ func (ha *HostAgent) startCandidateProcess(
 		mergedEnv["WORKLOAD_RELEASE_VERSION"] = releaseID
 	}
 
+	cmd := binPath
+	var cmdArgs []string
+	if prof.Metadata != nil && strings.TrimSpace(prof.Metadata["runtime_binary"]) != "" {
+		cmd = strings.TrimSpace(prof.Metadata["runtime_binary"])
+		cmdArgs = append(cmdArgs, prof.Args...)
+		cmdArgs = append(cmdArgs, binPath)
+	} else {
+		cmdArgs = append(cmdArgs, prof.Args...)
+	}
+
 	spec := pm.ProcessSpec{
 		Name:          procName,
-		Command:       binPath,
+		Command:       cmd,
+		Args:          cmdArgs,
 		WorkingDir:    relDir,
 		Env:           mergedEnv,
 		SecretEnvKeys: secretKeys,
@@ -828,12 +899,28 @@ func (ha *HostAgent) startCandidateProcess(
 	}, nil
 }
 
-func (ha *HostAgent) verifyMultiProtocolHealth(ctx context.Context, cand candidateInstance) error {
+func hasProto(protos []string, want string) bool {
+	for _, p := range protos {
+		if strings.EqualFold(strings.TrimSpace(p), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func (ha *HostAgent) verifyMultiProtocolHealth(ctx context.Context, cand candidateInstance, prof deploy.DeploymentProfile) error {
+	healthPath := strings.TrimSpace(prof.HealthPath)
+	if healthPath == "" {
+		healthPath = "/healthz"
+	}
+	if !strings.HasPrefix(healthPath, "/") {
+		healthPath = "/" + healthPath
+	}
 	httpCli := &http.Client{Timeout: 800 * time.Millisecond}
 	deadline := time.Now().Add(4 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+cand.HTTPAddr+"/healthz", nil)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+cand.HTTPAddr+healthPath, nil)
 		resp, err := httpCli.Do(req)
 		if err == nil {
 			body, _ := io.ReadAll(resp.Body)
@@ -842,7 +929,7 @@ func (ha *HostAgent) verifyMultiProtocolHealth(ctx context.Context, cand candida
 				lastErr = nil
 				break
 			}
-			lastErr = fmt.Errorf("HTTP /healthz returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			lastErr = fmt.Errorf("HTTP %s returned %d: %s", healthPath, resp.StatusCode, strings.TrimSpace(string(body)))
 			// Deterministic 503 means explicit unhealthy build; check once more quickly then fail fast
 			if resp.StatusCode == http.StatusServiceUnavailable {
 				return lastErr
@@ -856,44 +943,51 @@ func (ha *HostAgent) verifyMultiProtocolHealth(ctx context.Context, cand candida
 		return fmt.Errorf("candidate HTTP health failed: %w", lastErr)
 	}
 
-	// Verify WebSocket handshake & RPC ping
 	wsCtx, wsCancel := context.WithTimeout(ctx, 2*time.Second)
 	defer wsCancel()
-	wsCli, err := rawws.Dial(wsCtx, "ws://"+cand.HTTPAddr+"/ws", rawws.DefaultClientConfig())
-	if err != nil {
-		return fmt.Errorf("candidate WS dial failed: %w", err)
-	}
-	wsEnv, err := wsCli.Call(wsCtx, "ping", map[string]string{"probe": "pre-cutover"})
-	_ = wsCli.Close(rawws.CloseNormalClosure, "health-ok")
-	if err != nil || wsEnv.Status != 200 {
-		return fmt.Errorf("candidate WS ping failed: status=%d err=%v", wsEnv.Status, err)
+
+	if hasProto(prof.NetworkProtocols, "ws") {
+		// Verify WebSocket handshake & RPC ping
+		wsCli, err := rawws.Dial(wsCtx, "ws://"+cand.HTTPAddr+"/ws", rawws.DefaultClientConfig())
+		if err != nil {
+			return fmt.Errorf("candidate WS dial failed: %w", err)
+		}
+		wsEnv, err := wsCli.Call(wsCtx, "ping", map[string]string{"probe": "pre-cutover"})
+		_ = wsCli.Close(rawws.CloseNormalClosure, "health-ok")
+		if err != nil || wsEnv.Status != 200 {
+			return fmt.Errorf("candidate WS ping failed: status=%d err=%v", wsEnv.Status, err)
+		}
 	}
 
-	// Verify TCP framed RPC
-	tcpCfg := rawtcp.DefaultClientConfig(cand.TCPAddr)
-	tcpCfg.AllowInsecurePlaintext = true
-	tcpCli, err := rawtcp.NewClient(tcpCfg)
-	if err != nil {
-		return fmt.Errorf("candidate TCP client init failed: %w", err)
-	}
-	var tcpPayload map[string]any
-	tcpResp, err := tcpCli.CallJSON(wsCtx, "status", map[string]string{}, &tcpPayload)
-	_ = tcpCli.Close()
-	if err != nil || tcpResp.Status != 200 {
-		return fmt.Errorf("candidate TCP status failed: %v", err)
+	if hasProto(prof.NetworkProtocols, "tcp") && cand.TCPAddr != "" {
+		// Verify TCP framed RPC
+		tcpCfg := rawtcp.DefaultClientConfig(cand.TCPAddr)
+		tcpCfg.AllowInsecurePlaintext = true
+		tcpCli, err := rawtcp.NewClient(tcpCfg)
+		if err != nil {
+			return fmt.Errorf("candidate TCP client init failed: %w", err)
+		}
+		var tcpPayload map[string]any
+		tcpResp, err := tcpCli.CallJSON(wsCtx, "status", map[string]string{}, &tcpPayload)
+		_ = tcpCli.Close()
+		if err != nil || tcpResp.Status != 200 {
+			return fmt.Errorf("candidate TCP status failed: %v", err)
+		}
 	}
 
-	// Verify UDP datagram RPC
-	udpCfg := rawudp.DefaultClientConfig(cand.UDPAddr)
-	udpCli, err := rawudp.NewClient(udpCfg)
-	if err != nil {
-		return fmt.Errorf("candidate UDP client init failed: %w", err)
-	}
-	var udpPayload map[string]any
-	udpResp, err := udpCli.CallJSON(wsCtx, "ping", map[string]string{}, &udpPayload)
-	_ = udpCli.Close()
-	if err != nil || udpResp.StatusCode != 200 {
-		return fmt.Errorf("candidate UDP ping failed: %v", err)
+	if hasProto(prof.NetworkProtocols, "udp") && cand.UDPAddr != "" {
+		// Verify UDP datagram RPC
+		udpCfg := rawudp.DefaultClientConfig(cand.UDPAddr)
+		udpCli, err := rawudp.NewClient(udpCfg)
+		if err != nil {
+			return fmt.Errorf("candidate UDP client init failed: %w", err)
+		}
+		var udpPayload map[string]any
+		udpResp, err := udpCli.CallJSON(wsCtx, "ping", map[string]string{}, &udpPayload)
+		_ = udpCli.Close()
+		if err != nil || udpResp.StatusCode != 200 {
+			return fmt.Errorf("candidate UDP ping failed: %v", err)
+		}
 	}
 	return nil
 }
@@ -919,7 +1013,17 @@ func (ha *HostAgent) switchEdgeTraffic(envID, domain, releaseID string, cand can
 
 	var hosts []string
 	if cleanDom := strings.TrimSpace(domain); cleanDom != "" {
-		hosts = []string{cleanDom, "localhost", "127.0.0.1"}
+		ha.mu.Lock()
+		if ha.defaultHostEnvID == "" {
+			ha.defaultHostEnvID = envID
+		}
+		isDefault := ha.defaultHostEnvID == envID
+		ha.mu.Unlock()
+		if isDefault {
+			hosts = []string{cleanDom, "localhost", "127.0.0.1"}
+		} else {
+			hosts = []string{cleanDom}
+		}
 	}
 	routeCfg := proxy.RouteConfig{
 		ID:                    "route-" + sanitizeID(envID),
@@ -1108,6 +1212,16 @@ func (ha *HostAgent) Shutdown(ctx context.Context) error {
 		}
 		if ha.httpsSrv != nil {
 			_ = ha.httpsSrv.Shutdown(ctx)
+		}
+		ha.mu.Lock()
+		staticList := make([]*http.Server, 0, len(ha.staticSrvs))
+		for _, s := range ha.staticSrvs {
+			staticList = append(staticList, s)
+		}
+		ha.staticSrvs = make(map[string]*http.Server)
+		ha.mu.Unlock()
+		for _, s := range staticList {
+			_ = s.Shutdown(ctx)
 		}
 		if ha.EdgeProxy != nil {
 			_ = ha.EdgeProxy.Shutdown(ctx)
