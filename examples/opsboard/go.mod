@@ -251,6 +251,10 @@ require (
 	rawgo.local/primitives/cmaes v0.1.0
 	rawgo.local/primitives/manacher v0.1.0
 	rawgo.local/primitives/dirk v0.1.0
+	rawgo.local/primitives/networksimplex v0.1.0
+	rawgo.local/primitives/trustregion v0.1.0
+	rawgo.local/primitives/lyndon v0.1.0
+	rawgo.local/primitives/imex v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -503,5 +507,9 @@ replace (
 	rawgo.local/primitives/cmaes => ../../primitives/cmaes
 	rawgo.local/primitives/manacher => ../../primitives/manacher
 	rawgo.local/primitives/dirk => ../../primitives/dirk
+	rawgo.local/primitives/networksimplex => ../../primitives/networksimplex
+	rawgo.local/primitives/trustregion => ../../primitives/trustregion
+	rawgo.local/primitives/lyndon => ../../primitives/lyndon
+	rawgo.local/primitives/imex => ../../primitives/imex
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
