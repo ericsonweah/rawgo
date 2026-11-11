@@ -247,6 +247,10 @@ require (
 	rawgo.local/primitives/fista v0.1.0
 	rawgo.local/primitives/sais v0.1.0
 	rawgo.local/primitives/rosenbrock v0.1.0
+	rawgo.local/primitives/yen v0.1.0
+	rawgo.local/primitives/cmaes v0.1.0
+	rawgo.local/primitives/manacher v0.1.0
+	rawgo.local/primitives/dirk v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -495,5 +499,9 @@ replace (
 	rawgo.local/primitives/fista => ../../primitives/fista
 	rawgo.local/primitives/sais => ../../primitives/sais
 	rawgo.local/primitives/rosenbrock => ../../primitives/rosenbrock
+	rawgo.local/primitives/yen => ../../primitives/yen
+	rawgo.local/primitives/cmaes => ../../primitives/cmaes
+	rawgo.local/primitives/manacher => ../../primitives/manacher
+	rawgo.local/primitives/dirk => ../../primitives/dirk
 	rawgo.local/primitives/ws => ../../primitives/ws
 )
