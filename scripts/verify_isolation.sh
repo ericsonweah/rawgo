@@ -27,7 +27,15 @@ echo "Isolated Temp Root: $WORK_BASE"
 echo "Fresh GOMODCACHE:   $FRESH_MODCACHE"
 echo ""
 
-PRIMITIVES="dotenv config console colors concurrency resilience css assets bson hash jwt auth access faker observe logger monitor validation support helpers cicd highlight html editor mime http tcp udp ws unified security session router store sql journal rawmongo cache redis view js sdspa queue scheduler event realtime live mail notify push pwa storage microservice discovery phone payment pm rpc proxy reconcile test ai search i18n feature vector pdf image"
+if [ "$#" -gt 0 ]; then
+  PRIMITIVES="$*"
+else
+  PRIMITIVES=""
+  for modfile in "$ROOT_DIR"/primitives/*/go.mod; do
+    prim_name="$(basename "$(dirname "$modfile")")"
+    PRIMITIVES="$PRIMITIVES $prim_name"
+  done
+fi
 COUNT=0
 
 for prim in $PRIMITIVES; do
@@ -85,6 +93,7 @@ echo "--> [Isolation Proof] @rawgo/frontend zero-dependency, export, Passkey, AI
   node tools/test-ai-stream.mjs
   node tools/test-i18n.mjs
   node tools/test-feature.mjs
+  node tools/test-nexos.mjs
 )
 
 echo ""
