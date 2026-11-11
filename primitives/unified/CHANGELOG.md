@@ -2,6 +2,19 @@
 
 All notable changes to `rawgo-unified` (`module rawgo.local/primitives/unified`) are documented in this file.
 
+## [v0.3.0] — 2026-11-11
+
+### Added
+- **Hitless Listener File-Descriptor Export, Inheritance & Unix `SCM_RIGHTS` Socket Passing**:
+  - Added `(*Server).ExportListenerFiles()`, `(*Server).StartInheritedFiles(...)`, `(*Server).ServeInheritedFiles(...)`, `SendListenersUnix(...)`, and `RecvListenersUnix(...)` so successor processes or server generations inherit the exact same TCP+UDP port and accept traffic with zero dropped connections while the retiring generation drains in-flight streams.
+- **Trusted PROXY Protocol v1 & v2 Ingress (`ProxyProtocolConfig`)**:
+  - Added pre-TLS / pre-classification PROXY v1 (`TCP4`/`TCP6`/`UNKNOWN`) and binary PROXY v2 (`AF_INET`/`AF_INET6`/`UNSPEC`) unwrapping + `EncodeProxyV1Header` / `EncodeProxyV2Header` helpers.
+  - Enforces fail-closed `TrustedCIDRs` validation and immediately rejects forged PROXY v1/v2 headers from untrusted peers (`ErrUntrustedProxyProtocol`, `ProxyRejectedConns`).
+- **Automated ACME / Dynamic Certificate Callback (`TLSConfig.GetCertificate`)**:
+  - Added `TLSConfig.GetCertificate` enabling zero-dependency integration with `rawgo.local/primitives/acme` (`"acme-tls/1"` RFC 8737 `TLS-ALPN-01` validation + live certificate rotation) on the shared unified TLS port.
+- **Shared-UDP-Port QUIC Datagram Demultiplexing (`RegisterQUICService` & `QUICPacketMatcher`)**:
+  - Added `QUICPacketMatcher` and `(*Server).RegisterQUICService` (`QUICPacketsHandled`) demultiplexing RawGo-QUIC (`0x01..0x04` `>=42B`) and IETF RFC 9000 QUIC Long Header (`0xC0..0xFF` `>=20B`) datagrams alongside RawGo UDP Envelope v1 (`'RU\x01'`) and custom UDP services on the same UDP socket.
+
 ## [v0.2.0] — 2026-11-11
 
 ### Added

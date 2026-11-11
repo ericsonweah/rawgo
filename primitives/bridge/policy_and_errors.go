@@ -15,7 +15,7 @@ import (
 )
 
 // Version is the semantic version of rawgo.local/primitives/bridge.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // ErrorCategory attributes bridge failures cleanly across selection, policy, transport,
 // contract compatibility, local capacity, cancellation, and post-dispatch uncertainty.
@@ -859,6 +859,8 @@ type BridgeMetrics struct {
 	UDPActiveSessions     atomic.Int64
 	UDPSessionsEvicted    atomic.Uint64
 	UDPAmplificationDrops atomic.Uint64
+	HostCallbacksHandled  atomic.Uint64
+	FastCGIRequests       atomic.Uint64
 }
 
 // BridgeMetricsSnapshot is a JSON-serializable snapshot of BridgeMetrics.
@@ -879,6 +881,8 @@ type BridgeMetricsSnapshot struct {
 	UDPActiveSessions     int64  `json:"udp_active_sessions"`
 	UDPSessionsEvicted    uint64 `json:"udp_sessions_evicted"`
 	UDPAmplificationDrops uint64 `json:"udp_amplification_drops"`
+	HostCallbacksHandled  uint64 `json:"host_callbacks_handled"`
+	FastCGIRequests       uint64 `json:"fastcgi_requests"`
 }
 
 // Snapshot returns an atomic point-in-time copy of m.
@@ -903,6 +907,8 @@ func (m *BridgeMetrics) Snapshot() BridgeMetricsSnapshot {
 		UDPActiveSessions:     m.UDPActiveSessions.Load(),
 		UDPSessionsEvicted:    m.UDPSessionsEvicted.Load(),
 		UDPAmplificationDrops: m.UDPAmplificationDrops.Load(),
+		HostCallbacksHandled:  m.HostCallbacksHandled.Load(),
+		FastCGIRequests:       m.FastCGIRequests.Load(),
 	}
 }
 

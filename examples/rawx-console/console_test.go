@@ -71,6 +71,13 @@ func TestRawXOperatorConsole_EndToEndActions_SSE_And_ModernWebAccessibility(t *t
 		`overscroll-behavior: contain`,
 		`@container (width < 640px)`,
 		`rawx-topology-sankey`,
+		`Ecosystem Catalog (9)`,
+		`id="tab-polyglot"`,
+		`id="panel-polyglot"`,
+		`rawpress-fcgi/v1`,
+		`rawphp-bridge/v1`,
+		`rawpy-bridge/v1`,
+		`rawgo-flamegraph-svg`,
 		`&#34;ociVersion&#34;: &#34;1.1.0&#34;`,
 		`&#34;SCMP_ACT_ERRNO&#34;`,
 	}
@@ -206,5 +213,20 @@ func TestRawXOperatorConsole_EndToEndActions_SSE_And_ModernWebAccessibility(t *t
 		if !rep.Matched {
 			t.Fatalf("expected matched reconciliation for %s, got %+v", tid, rep)
 		}
+	}
+
+	// 5. Exercise cross-language W3C distributed trace waterfall, progressive canary step, and edge WAF SQLi block
+	snapPoly := postAction("/actions/polyglot-trace-waf", nil)
+	if len(snapPoly.Polyglot.Spans) < 5 {
+		t.Fatalf("expected >=5 spans in cross-language W3C waterfall, got %d", len(snapPoly.Polyglot.Spans))
+	}
+	if snapPoly.Polyglot.CanaryWeightPct != 50 {
+		t.Fatalf("expected canary weight to advance from 20%% to 50%%, got %d%%", snapPoly.Polyglot.CanaryWeightPct)
+	}
+	if snapPoly.Polyglot.WAFBlockedCount < 2 {
+		t.Fatalf("expected WAFBlockedCount >= 2 after probe, got %d", snapPoly.Polyglot.WAFBlockedCount)
+	}
+	if !strings.Contains(snapPoly.Polyglot.FlamegraphSVG, "rawgo-flamegraph-svg") {
+		t.Fatalf("expected rendered SVG flamegraph in polyglot snapshot")
 	}
 }

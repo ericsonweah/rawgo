@@ -1,27 +1,26 @@
 # RawGo Cross-Language Application Runtime (`examples/rawgo-runtime`)
 
-Reference Application Runtime Kernel and runnable non-web CLI (`rawgo-runtime`) composing four standalone RawGo primitives strictly through their public APIs without requiring MVC:
+Production-grade Application Runtime Kernel (`kernel.Kernel`) and runnable non-web CLI (`rawgo-runtime`) composing standalone RawGo primitives strictly through their public APIs without requiring MVC:
 
-- **`rawgo.local/primitives/unified` (`v0.2.0`)**: Single-address TCP + UDP listener coordination, TLS/mTLS identity enforcement, deterministic lock-free protocol selection, and dynamic live service registration/withdrawal.
-- **`rawgo.local/primitives/bridge` (`v0.1.0`)**: Destination SSRF/socket confinement (`DestinationPolicy`), header sanitization, full-duplex TCP/UDP/HTTP/SSE/WebSocket relays, the versioned binary cross-language wire contract (`rawgo.bridge/v1`, magic `"RBG1"`), and 3-stage `StageDispatchedUncertain` non-replay.
-- **`rawgo.local/primitives/pm` (`v0.1.0`)**: OS subprocess supervision (`ShellMode=false`), `-pgid` process-group reaping, bounded restart backoff, crash-loop budgets, and ring-buffered log capture.
-- **`rawgo.local/primitives/discovery` (`v0.1.0`)**: Capability catalog, generation-fenced leases, and live readiness/liveness/draining transitions.
+- **`rawgo.local/primitives/unified` (`v0.3.0`)**: Single-address TCP + UDP listener coordination, TLS/mTLS identity enforcement, automated ACME `TLS-ALPN-01` hook, fail-closed PROXY protocol v1/v2 parsing, hitless listener FD export/inheritance (`ExportListenerFiles` / `StartInheritedFiles` / `SCM_RIGHTS`), shared-UDP-port QUIC demultiplexing, and dynamic live service registration/withdrawal.
+- **`rawgo.local/primitives/acme` (`v0.1.0`)**: RFC 8555 ACME v2 `ES256` JWS client, `HTTP-01`, RFC 8737 `TLS-ALPN-01` (`"acme-tls/1"` critical OID `1.3.6.1.5.5.7.1.31`), `DNS-01`, AES-256-GCM at-rest `FileCertStore`, and singleflight renewal `Manager`.
+- **`rawgo.local/primitives/bridge` (`v0.2.0`)**: Destination SSRF/socket confinement (`DestinationPolicy`), header sanitization, full-duplex TCP/UDP/HTTP/SSE/WebSocket relays, native FastCGI v1 (`FastCGIRelay` with `FCGI_KEEP_CONN` pooling for `php-fpm`), bidirectional `"RBG1"` (`rawgo.bridge/v1` minor `1`) host callbacks, and 3-stage `StageDispatchedUncertain` non-replay.
+- **`rawgo.local/primitives/pm` (`v0.2.0`)**: OS subprocess supervision (`ShellMode=false`), `-pgid` process-group reaping, orphanless `Detach` + `RecoverAndReconcileWithSecrets` PID adoption across Kernel restarts, bounded restart backoff, and ring-buffered log capture.
+- **`rawgo.local/primitives/discovery` (`v0.1.0`)**, **`store` (`v0.2.0`)**, **`resilience` (`v0.1.0`)**, **`waf` (`v0.1.0`)**, **`telemetry` (`v0.1.0`)**, **`quic` (`v0.1.0`)**, **`vault` (`v0.2.0`)**, and **`access` (`v0.3.0`)**: Desired-state crash recovery, weighted canary splitting with automatic SLO circuit-breaker rollback, Edge WAF ingress shield, cross-language W3C distributed trace waterfalls/SVG flamegraphs/OTLP export, and scoped-token Admin API (`/_runtime/admin/*`).
 
-## Explicit Architectural Ownership
+## Reusable Zero-Dependency Guest SDKs
 
-1. **`rawgo-unified`**: Owns listeners, protocol classification, and connection handoff.
-2. **`rawgo-bridge`**: Owns forwarding, wire framing (`rawgo.bridge/v1`), and uncertain-outcome error discipline.
-3. **`kernel.Kernel`**: Composes `unified` + `bridge` + `pm` + `discovery`, enforces `ExecutableTrustPolicy` (canonical symlink resolution, non-world-writable permissions, SHA-256 binary/script digest pinning, explicit argv, environment allowlist + secret redaction), provisions `0700` Unix-socket IPC per staged generation, and guarantees non-disruptive atomic service updates.
-4. **Target Frameworks (`RawPress`, `RawPHP`, `RawPy`, Go services)**: Retain 100% ownership of their native entry points, application semantics, and dependencies.
+- **PHP 8.4+ (`sdk/php/RawGoBridge.php`)**: Single-file stdlib-only `RawGoBridge` SDK with `stream_select()` connection multiplexing, unary & streaming handlers, cooperative wire `CANCEL`, W3C `traceparent` child span emission, and bidirectional `$ctx->callHost(...)` callbacks into Go host services (`host.kv.*`, `host.discovery.resolve`, `host.telemetry.span`, plus custom registered handlers).
+- **Python 3.12+ (`sdk/python/rawgo_bridge.py`)**: Single-file stdlib-only sync (`BridgeWorker`, `ThreadingMixIn`) and `asyncio` (`AsyncBridgeWorker`) SDK with unary & streaming handlers, cooperative wire `CANCEL`, W3C `traceparent` propagation, and bidirectional `ctx.call_host(...)` / `await ctx.call_host(...)`.
 
 ## Separate Workload Support Status
 
 | Target Ecosystem | Status | Exercised Profile |
 |---|---|---|
-| **RawPress** | Verified | `testdata/php/rawpress_front.php` (PHP `8.4.27` WordPress/RawPress hooks, constant-time `X-Raw-Secret` `/__rawpress/status`, JSON actions, SSE streaming) + `examples/rawpress-forge` |
-| **RawPHP** | Verified (reference worker) | `testdata/php/rawphp_bridge_worker.php` (PHP `8.4.27` native stream-socket `rawgo.bridge/v1` unary + streaming worker; external `RawPHP` repo outside workspace not accessed) |
-| **RawPy** | Verified (reference workers) | `testdata/python/bridge_worker.py` (`Python 3.12.4` native `rawgo.bridge/v1` compute, streaming & cooperative wire `CANCEL`) + `testdata/python/udp_collector.py` (UDP datagram collector on shared unified port; external `RawPy` repo outside workspace not accessed) |
-| **Native Go / Non-Web CLI** | Verified | `cmd/rawgo-runtime` (`selfcheck`, `matrix`, `serve`) + native HTTP, WebSocket, RawGo TCP Envelope v1, and RawGo UDP Envelope v1 |
+| **RawPress (`php-fpm` FastCGI v1 + HTTP/SSE)** | Verified | Supervised live `php-fpm` (`PHP 8.4.27 (fpm-fcgi)`) via `ServiceModeFastCGI` (`testdata/php/rawpress_fcgi_index.php`, `FCGI_KEEP_CONN`, `Set-Cookie`, `httpoxy` stripping, W3C `HTTP_TRACEPARENT`) + `testdata/php/rawpress_front.php` + `examples/rawpress-forge` |
+| **RawPHP (`RawGoBridge.php` SDK)** | Verified (SDK + reference worker) | Multi-replica (`Replicas=2`, `MaxRequestsPerWorker` recycling) PHP `8.4.27` `testdata/php/rbg1_sdk_worker.php` executing bidirectional `host.kv.*` & `host.telemetry.span` callbacks over Unix domain sockets |
+| **RawPy (`rawgo_bridge.py` SDK + UDP)** | Verified (SDK + reference workers) | Multi-replica Python `3.12.4` `testdata/python/rbg1_sdk_worker.py` executing bidirectional `host.kv.*` callbacks, canary v1/v2 traffic splitting & auto-rollback, orphanless PID adoption across Kernel restarts, and `testdata/python/udp_collector.py` on the shared unified port |
+| **Native Go / Non-Web CLI** | Verified | `cmd/rawgo-runtime` (`selfcheck`, `matrix`, `serve`), automated ACME `TLS-ALPN-01`, Edge WAF, shared-UDP-port QUIC, and scoped-token Admin API |
 
 ## Verification Commands
 

@@ -778,7 +778,10 @@ func RenderConsolePageHTML(snap ConsoleSnapshot) string {
           Live Topology &amp; Operations
         </button>
         <button type="button" role="tab" id="tab-ecosystems" aria-selected="false" tabindex="-1">
-          Ecosystem Catalog (6)
+          Ecosystem Catalog (` + fmt.Sprintf("%d", len(snap.Profiles)) + `)
+        </button>
+        <button type="button" role="tab" id="tab-polyglot" aria-selected="false" tabindex="-1">
+          Polyglot Runtime &amp; W3C Traces
         </button>
         <button type="button" role="tab" id="tab-isolation" aria-selected="false" tabindex="-1">
           Linux OCI / cgroupv2 / Firecracker Specs
@@ -930,7 +933,65 @@ func RenderConsolePageHTML(snap ConsoleSnapshot) string {
         </div>
       </div>
 
-      <!-- Panel 3: Linux Kernel Isolation Specs -->
+      <!-- Panel 3: Polyglot Runtime, Canary Rollouts, Edge WAF & W3C Distributed Traces -->
+      <div role="tabpanel" id="panel-polyglot" aria-labelledby="tab-polyglot" hidden="until-found">
+        <div class="tabpanel-inner">
+          <div class="action-bar" role="group" aria-labelledby="polyglot-actions-heading">
+            <h3 id="polyglot-actions-heading" class="action-bar-title">Polyglot Runtime, Progressive Canary &amp; Edge L7 WAF</h3>
+            <form method="post" action="/actions/polyglot-trace-waf" class="async-action-form">
+              ` + csrfHidden + `
+              <button type="submit" class="btn btn-primary">Record Polyglot W3C Trace &amp; Advance Canary</button>
+            </form>
+            <span class="badge" id="polyglot-canary-badge">Canary ` + fmt.Sprintf("%d%% (%s)", snap.Polyglot.CanaryWeightPct, esc(snap.Polyglot.CanaryPhase)) + `</span>
+            <span class="badge badge-ok" id="polyglot-waf-badge">Edge WAF Blocked: ` + fmt.Sprintf("%d (%s)", snap.Polyglot.WAFBlockedCount, esc(snap.Polyglot.LastWAFRule)) + `</span>
+          </div>
+
+          <h3 id="polyglot-flamegraph-heading">Cross-Language W3C Flamegraph (Go · <code>rawpress-fcgi/v1</code> · <code>rawphp-bridge/v1</code> · <code>rawpy-bridge/v1</code>)</h3>
+          <div class="sankey-shell" id="polyglot-flamegraph" role="region" aria-labelledby="polyglot-flamegraph-heading">
+            ` + snap.Polyglot.FlamegraphSVG + `
+          </div>
+
+          <h3 id="polyglot-trace-table-heading">W3C Trace Waterfall Spans (<code id="polyglot-trace-id">` + esc(snap.Polyglot.TraceID) + `</code>)</h3>
+          <div tabindex="0" role="region" aria-labelledby="polyglot-trace-table-heading" class="table-wrapper">
+            <table class="data-table" style="--label-2:'Service';--label-3:'Operation';--label-4:'Transport';--label-5:'Duration';--label-6:'Status';">
+              <caption class="visually-hidden">Cross-language W3C distributed trace waterfall across Go, PHP-FPM, RawPHP, and RawPy</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Span ID</th>
+                  <th scope="col">Service</th>
+                  <th scope="col">Operation</th>
+                  <th scope="col">Transport</th>
+                  <th scope="col">Duration</th>
+                  <th scope="col">Status</th>
+                </tr>
+              </thead>
+              <tbody id="polyglot-spans-tbody">
+`)
+	for _, sp := range snap.Polyglot.Spans {
+		b.WriteString(fmt.Sprintf(`                <tr>
+                  <th scope="row"><code>%s</code></th>
+                  <td><code>%s</code></td>
+                  <td><code>%s</code></td>
+                  <td><span class="badge">%s</span></td>
+                  <td>%.3f ms</td>
+                  <td><span class="badge badge-ok">%s</span></td>
+                </tr>
+`,
+			esc(sp.SpanID),
+			esc(sp.Service),
+			esc(sp.Operation),
+			esc(sp.Transport),
+			sp.DurationMs,
+			esc(sp.Status),
+		))
+	}
+	b.WriteString(`              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 4: Linux Kernel Isolation Specs -->
       <div role="tabpanel" id="panel-isolation" aria-labelledby="tab-isolation" hidden="until-found">
         <div class="tabpanel-inner">
           <p>Generated natively by <code>primitives/deploy</code> for Linux kernel-isolated builds and untrusted multi-tenant workloads:</p>
@@ -1222,6 +1283,35 @@ func RenderConsolePageHTML(snap ConsoleSnapshot) string {
                 '<td><code>' + escHTML(a.tenant_id) + '</code></td>' +
                 '<td>' + escHTML(a.timestamp) + '</td>' +
                 '<td><code>' + escHTML(a.summary) + '</code></td>' +
+              '</tr>'
+            ).join('');
+          }
+        }
+        if (snap.polyglot) {
+          const tidEl = document.getElementById('polyglot-trace-id');
+          if (tidEl && snap.polyglot.trace_id) tidEl.textContent = snap.polyglot.trace_id;
+          const canBadge = document.getElementById('polyglot-canary-badge');
+          if (canBadge) {
+            canBadge.textContent = 'Canary ' + Number(snap.polyglot.canary_weight_pct || 0) + '% (' + (snap.polyglot.canary_phase || '') + ')';
+          }
+          const wafBadge = document.getElementById('polyglot-waf-badge');
+          if (wafBadge) {
+            wafBadge.textContent = 'Edge WAF Blocked: ' + Number(snap.polyglot.waf_blocked_count || 0) + ' (' + (snap.polyglot.last_waf_rule || '') + ')';
+          }
+          const fgEl = document.getElementById('polyglot-flamegraph');
+          if (fgEl && snap.polyglot.flamegraph_svg) {
+            fgEl.innerHTML = snap.polyglot.flamegraph_svg;
+          }
+          const ptbody = document.getElementById('polyglot-spans-tbody');
+          if (ptbody && Array.isArray(snap.polyglot.spans)) {
+            ptbody.innerHTML = snap.polyglot.spans.map((sp) =>
+              '<tr>' +
+                '<th scope="row"><code>' + escHTML(sp.span_id) + '</code></th>' +
+                '<td><code>' + escHTML(sp.service) + '</code></td>' +
+                '<td><code>' + escHTML(sp.operation) + '</code></td>' +
+                '<td><span class="badge">' + escHTML(sp.transport) + '</span></td>' +
+                '<td>' + Number(sp.duration_ms || 0).toFixed(3) + ' ms</td>' +
+                '<td><span class="badge badge-ok">' + escHTML(sp.status) + '</span></td>' +
               '</tr>'
             ).join('');
           }

@@ -13,8 +13,8 @@ import (
 
 func TestBuiltinProfileCatalogAndStaticEdgeHandler(t *testing.T) {
 	catalog := BuiltinProfileCatalog()
-	if len(catalog) < 6 {
-		t.Fatalf("expected at least 6 builtin profiles, got %d", len(catalog))
+	if len(catalog) < 9 {
+		t.Fatalf("expected at least 9 builtin profiles, got %d", len(catalog))
 	}
 	for _, p := range catalog {
 		if err := p.Validate(); err != nil {
@@ -23,6 +23,15 @@ func TestBuiltinProfileCatalogAndStaticEdgeHandler(t *testing.T) {
 		resolved, err := ResolveProfilePreset(p.Name)
 		if err != nil || resolved.Name != p.Name {
 			t.Fatalf("ResolveProfilePreset(%q) failed: %v", p.Name, err)
+		}
+	}
+	for _, polyPreset := range []string{ProfileRawPressFCGIV1, ProfileRawPHPBridgeV1, ProfileRawPyBridgeV1} {
+		rp, err := ResolveProfilePreset(polyPreset)
+		if err != nil {
+			t.Fatalf("expected polyglot preset %q in catalog: %v", polyPreset, err)
+		}
+		if rp.Metadata["bridge_transport"] == "" {
+			t.Fatalf("expected bridge_transport metadata on %q", polyPreset)
 		}
 	}
 	if _, err := ResolveProfilePreset("nonexistent/v99"); !errors.Is(err, ErrUnknownProfilePreset) {

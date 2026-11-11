@@ -104,6 +104,9 @@ type UnifiedMetrics struct {
 	CustomUDPPanicsRecovered         atomic.Uint64
 	DiagnosticsAuthorizedRequests    atomic.Uint64
 	DiagnosticsRejectedRequests      atomic.Uint64
+	ProxyAcceptedConns               atomic.Uint64
+	ProxyRejectedConns               atomic.Uint64
+	QUICPacketsHandled               atomic.Uint64
 	ShutdownCount                    atomic.Uint64
 	ShutdownTimeouts                 atomic.Uint64
 
@@ -187,6 +190,9 @@ type UnifiedMetricsSnapshot struct {
 	CustomUDPPanicsRecovered         uint64                `json:"custom_udp_panics_recovered"`
 	DiagnosticsAuthorizedRequests    uint64                `json:"diagnostics_authorized_requests"`
 	DiagnosticsRejectedRequests      uint64                `json:"diagnostics_rejected_requests"`
+	ProxyAcceptedConns               uint64                `json:"proxy_accepted_conns"`
+	ProxyRejectedConns               uint64                `json:"proxy_rejected_conns"`
+	QUICPacketsHandled               uint64                `json:"quic_packets_handled"`
 	ShutdownCount                    uint64                `json:"shutdown_count"`
 	ShutdownTimeouts                 uint64                `json:"shutdown_timeouts"`
 	HTTP                             uhttp.MetricsSnapshot `json:"http"`

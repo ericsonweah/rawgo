@@ -1023,6 +1023,44 @@ if (!defined('FORGE_ENABLE_TEST_PROBES')) define('FORGE_ENABLE_TEST_PROBES', %s)
 add_action('init', function () {
     if (!class_exists('RawPress\\Routing\\Router')) return;
 
+    if (defined('RAWPRESS_DAEMON') && RAWPRESS_DAEMON && class_exists('RawPress\\Http\\Kernel') && function_exists('app')) {
+        $existingKernel = app()->make(\RawPress\Http\Kernel::class);
+        if (!($existingKernel instanceof \ForgeDaemonSafeKernel)) {
+            if (!class_exists('ForgeDaemonSafeKernel', false)) {
+                class ForgeDaemonSafeKernel extends \RawPress\Http\Kernel {
+                    public function dispatch(\RawPress\Http\Request $request, ?\RawPress\Routing\Route $route = null): ?\RawPress\Http\Response {
+                        $captured = null;
+                        $outerLevel = ob_get_level();
+                        ob_start(static function (string $chunk, int $phase) use (&$captured): string {
+                            if (!($phase & PHP_OUTPUT_HANDLER_CLEAN) && ($phase & PHP_OUTPUT_HANDLER_FINAL) && $captured instanceof \RawPress\Http\Response && class_exists(\RawPress\Bridge\Http\Outgoing::class)) {
+                                \RawPress\Bridge\Http\Outgoing::status($captured->getStatus());
+                                foreach ($captured->getHeaders() as $hk => $hv) {
+                                    \RawPress\Bridge\Http\Outgoing::headers()->set((string) $hk, $hv, true);
+                                }
+                            }
+                            return $chunk;
+                        });
+                        try {
+                            $captured = parent::dispatch($request, $route);
+                        } catch (\Throwable $e) {
+                            while (ob_get_level() > $outerLevel) {
+                                @ob_end_clean();
+                            }
+                            throw $e;
+                        }
+                        if ($captured === null) {
+                            while (ob_get_level() > $outerLevel) {
+                                @ob_end_flush();
+                            }
+                        }
+                        return $captured;
+                    }
+                }
+            }
+            app()->instance(\RawPress\Http\Kernel::class, new \ForgeDaemonSafeKernel(app()));
+        }
+    }
+
     // Authenticated production management health endpoint (requires X-Forge-Secret or X-Raw-Secret header matching RAW_SOCKET_SECRET)
     \RawPress\Routing\Router::get('/__rawpress/forge-health', function ($request) {
         $expectedSecret = defined('RAW_SOCKET_SECRET') ? (string) RAW_SOCKET_SECRET : (string) getenv('RAW_SOCKET_SECRET');

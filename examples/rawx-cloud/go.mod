@@ -7,7 +7,7 @@ require (
 	rawgo.local/primitives/access v0.2.0
 	rawgo.local/primitives/config v0.1.0
 	rawgo.local/primitives/console v0.1.0
-	rawgo.local/primitives/deploy v0.1.0
+	rawgo.local/primitives/deploy v0.2.0
 	rawgo.local/primitives/journal v0.1.0
 	rawgo.local/primitives/pm v0.1.0
 	rawgo.local/primitives/proxy v0.1.0
@@ -23,6 +23,7 @@ require (
 
 require (
 	rawgo.local/primitives/absinterp v0.1.0 // indirect
+	rawgo.local/primitives/acme v0.1.0 // indirect
 	rawgo.local/primitives/actor v0.1.0 // indirect
 	rawgo.local/primitives/admm v0.1.0 // indirect
 	rawgo.local/primitives/aho v0.1.0 // indirect
@@ -47,7 +48,7 @@ require (
 	rawgo.local/primitives/bicgstab v0.1.0 // indirect
 	rawgo.local/primitives/bitap v0.1.0 // indirect
 	rawgo.local/primitives/blossom v0.1.0 // indirect
-	rawgo.local/primitives/bridge v0.1.0 // indirect
+	rawgo.local/primitives/bridge v0.2.0 // indirect
 	rawgo.local/primitives/broyden v0.1.0 // indirect
 	rawgo.local/primitives/bson v0.1.0 // indirect
 	rawgo.local/primitives/buchi v0.1.0 // indirect
@@ -276,7 +277,7 @@ require (
 	rawgo.local/primitives/twopc v0.1.0 // indirect
 	rawgo.local/primitives/udp v0.1.0 // indirect
 	rawgo.local/primitives/ukkonen v0.1.0 // indirect
-	rawgo.local/primitives/unified v0.2.0 // indirect
+	rawgo.local/primitives/unified v0.3.0 // indirect
 	rawgo.local/primitives/validation v0.2.0 // indirect
 	rawgo.local/primitives/vass v0.1.0 // indirect
 	rawgo.local/primitives/vcs v0.1.0 // indirect
@@ -589,3 +590,5 @@ replace (
 )
 
 replace rawgo.local/primitives/bridge => ../../primitives/bridge
+
+replace rawgo.local/primitives/acme => ../../primitives/acme

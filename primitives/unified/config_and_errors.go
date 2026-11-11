@@ -19,7 +19,7 @@ import (
 )
 
 // Version is the semantic version of the standalone rawgo-unified primitive.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 // ErrorCode classifies unified server startup, binding, classification, security, and lifecycle errors.
 type ErrorCode string
@@ -52,6 +52,8 @@ const (
 	ErrCodeDiagnosticsUnauthorized      ErrorCode = "DIAGNOSTICS_UNAUTHORIZED"
 	ErrCodeTruncatedDatagram            ErrorCode = "TRUNCATED_DATAGRAM"
 	ErrCodeAmplificationExceeded        ErrorCode = "AMPLIFICATION_EXCEEDED"
+	ErrCodeUntrustedProxyProtocol       ErrorCode = "UNTRUSTED_PROXY_PROTOCOL"
+	ErrCodeMalformedProxyProtocol       ErrorCode = "MALFORMED_PROXY_PROTOCOL"
 )
 
 // UnifiedError is an inspectable, structured error returned by rawgo-unified.
@@ -141,6 +143,8 @@ var (
 	ErrDiagnosticsUnauthorized      = &UnifiedError{Code: ErrCodeDiagnosticsUnauthorized, Transport: "http", Message: "diagnostic request lacks valid authorization"}
 	ErrTruncatedDatagram            = &UnifiedError{Code: ErrCodeTruncatedDatagram, Transport: "udp", Message: "UDP datagram exceeded buffer/limit and was truncated"}
 	ErrAmplificationExceeded        = &UnifiedError{Code: ErrCodeAmplificationExceeded, Transport: "udp", Message: "UDP response exceeds configured anti-amplification budget"}
+	ErrUntrustedProxyProtocol       = &UnifiedError{Code: ErrCodeUntrustedProxyProtocol, Transport: "tcp", Message: "PROXY protocol header rejected from untrusted peer address"}
+	ErrMalformedProxyProtocol       = &UnifiedError{Code: ErrCodeMalformedProxyProtocol, Transport: "tcp", Message: "malformed or truncated PROXY protocol header"}
 )
 
 // TLSMode defines the plaintext vs TLS security policy for the TCP listener.
@@ -180,10 +184,11 @@ func (m TLSMode) String() string {
 type TLSConfig struct {
 	CertFile     string
 	KeyFile      string
-	CertPEM      []byte
-	KeyPEM       []byte
-	Certificates []tls.Certificate
-	Reloader     *uhttp.DynamicCertReloader
+	CertPEM        []byte
+	KeyPEM         []byte
+	Certificates   []tls.Certificate
+	Reloader       *uhttp.DynamicCertReloader
+	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 
 	MinVersion uint16
 	MaxVersion uint16
@@ -353,6 +358,8 @@ func (tc *TLSConfig) BuildStdTLS(extraALPN []string, enableH2, enableHTTP1 bool)
 	}
 
 	switch {
+	case tc.GetCertificate != nil:
+		out.GetCertificate = tc.GetCertificate
 	case tc.Reloader != nil:
 		out.GetCertificate = tc.Reloader.GetCertificate
 	case len(tc.Certificates) > 0:
@@ -485,12 +492,36 @@ func ProtocolSupportMatrix() []ProtocolSupportEntry {
 			Notes:     "TCP TLS does NOT secure UDP. Preserves datagram boundaries, detects MSG_TRUNC/oversize truncation, and supports multi-datagram fragmentation/reassembly.",
 		},
 		{
-			Protocol:  "QUIC / HTTP/3 / DTLS / Browser Raw TCP-UDP",
+			Protocol:  "PROXY Protocol v1 & v2 (L4 Load-Balancer Ingress)",
+			Transport: "tcp",
+			Supported: true,
+			Selection: "Pre-TLS / pre-classification PROXY v1 ASCII or v2 12-byte binary header on TrustedCIDRs",
+			Security:  "Fail-closed TrustedCIDRs enforcement; forged PROXY headers from untrusted peers rejected with ErrUntrustedProxyProtocol",
+			Notes:     "Preserves authentic client IP/port across HTTP, WebSocket, TLS/ACME, RawGo TCP Envelope v1, and custom TCP services.",
+		},
+		{
+			Protocol:  "ACME TLS-ALPN-01 ('acme-tls/1', RFC 8737)",
+			Transport: "tcp",
+			Supported: true,
+			Selection: "TLS ALPN 'acme-tls/1' + TLSConfig.GetCertificate hook",
+			Security:  "TLS 1.2/1.3 with critical id-pe-acmeIdentifier (1.3.6.1.5.5.7.1.31) validation certificate",
+			Notes:     "Automates zero-downtime certificate issuance and renewal on the shared unified TLS port via rawgo.local/primitives/acme.",
+		},
+		{
+			Protocol:  "Shared-Port QUIC Datagrams (RawGo-QUIC & RFC 9000 Long Header)",
+			Transport: "udp",
+			Supported: true,
+			Selection: "RegisterQUICService / QUICPacketMatcher (0x01..0x04 >=42B RawGo-QUIC or 0xC0..0xFF >=20B RFC 9000 Long Header)",
+			Security:  "AEAD packet encryption & anti-replay delegated to QUIC handler (e.g. rawgo.local/primitives/quic)",
+			Notes:     "Coexists cleanly on the shared UDP socket alongside RawGo UDP Envelope v1 ('RU\\x01') and ASCII/binary custom UDP services.",
+		},
+		{
+			Protocol:  "HTTP/3 / DTLS / Browser Raw TCP-UDP",
 			Transport: "udp",
 			Supported: false,
 			Selection: "N/A",
 			Security:  "N/A",
-			Notes:     "Omitted by design: QUIC/HTTP/3 and DTLS are not in the Go 1.27 standard library (preserving 100% zero third-party dependencies), and browser sandboxes restrict web pages to HTTP/HTTPS and WebSocket (not arbitrary raw TCP/UDP sockets).",
+			Notes:     "Omitted by design: browser HTTP/3 and DTLS are not in the Go 1.27 standard library (preserving 100% zero third-party dependencies), and browser sandboxes restrict web pages to HTTP/HTTPS and WebSocket.",
 		},
 	}
 }
@@ -535,6 +566,13 @@ func PlatformSupportMatrix() []PlatformSupportEntry {
 			CurrentOSArch:  osArch,
 			SelectionRules: "Enforces TCP port == UDP port when both provided; ownSockets=false leaves caller sockets open on Shutdown.",
 			Notes:          "Supports pre-bound systemd/launchd/supervisor sockets and test harnesses.",
+		},
+		{
+			Feature:        "Hitless Binary Upgrades & Socket Handoff (ExportListenerFiles / SCM_RIGHTS)",
+			Supported:      true,
+			CurrentOSArch:  osArch,
+			SelectionRules: "Exports duplicated TCP/UDP *os.File descriptors or passes via Unix SCM_RIGHTS (SendListenersUnix / RecvListenersUnix).",
+			Notes:          "Allows a new unified Server generation to accept on the exact same TCP+UDP port before the retiring Server drains in-flight work.",
 		},
 		{
 			Feature:        "UDP Datagram Truncation & Boundary Preservation",
@@ -680,6 +718,9 @@ type ServerConfig struct {
 
 	// Opt-in & separately authorized diagnostic/admin surface configuration
 	Diagnostics DiagnosticsConfig
+
+	// Optional L4 load-balancer PROXY protocol v1 & v2 ingress configuration
+	ProxyProtocol ProxyProtocolConfig
 
 	// Observability
 	Logger    *slog.Logger
@@ -863,8 +904,66 @@ func (cfg *ServerConfig) Validate() error {
 	if err := cfg.Diagnostics.Validate(); err != nil {
 		return err
 	}
+	if err := cfg.ProxyProtocol.Validate(); err != nil {
+		return err
+	}
 
 	return nil
+}
+
+// ProxyProtocolConfig configures trusted L4 load-balancer PROXY protocol v1 & v2 header parsing
+// prior to TLS handshakes and protocol byte classification.
+type ProxyProtocolConfig struct {
+	// Enabled turns on PROXY protocol v1 and v2 inspection on accepted TCP connections.
+	Enabled bool
+
+	// TrustedCIDRs lists the load-balancer IP addresses or CIDR blocks authorized to supply
+	// PROXY protocol v1/v2 headers (required when Enabled is true; fail-closed by default).
+	TrustedCIDRs []string
+
+	// AllowDirectUntrusted, when true, allows non-TrustedCIDRs clients to connect directly
+	// using their authentic peer address while still rejecting any forged PROXY v1/v2 header
+	// sent from an untrusted peer with ErrUntrustedProxyProtocol.
+	AllowDirectUntrusted bool
+
+	// HeaderTimeout bounds how long unified waits for a complete PROXY header (default 2s).
+	HeaderTimeout time.Duration
+}
+
+// Validate checks that TrustedCIDRs is non-empty and syntactically valid when Enabled is true.
+func (pp *ProxyProtocolConfig) Validate() error {
+	if pp == nil || !pp.Enabled {
+		return nil
+	}
+	if len(pp.TrustedCIDRs) == 0 {
+		return &UnifiedError{
+			Code:      ErrCodeInvalidConfig,
+			Transport: "tcp",
+			Message:   "ProxyProtocolConfig.Enabled requires at least one TrustedCIDRs entry (fail-closed)",
+		}
+	}
+	for _, raw := range pp.TrustedCIDRs {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "tcp", Message: "ProxyProtocolConfig.TrustedCIDRs contains empty entry"}
+		}
+		if strings.Contains(clean, "/") {
+			if _, _, err := net.ParseCIDR(clean); err != nil {
+				return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "tcp", Message: fmt.Sprintf("invalid ProxyProtocolConfig CIDR %q", raw), Cause: err}
+			}
+		} else if net.ParseIP(clean) == nil {
+			return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "tcp", Message: fmt.Sprintf("invalid ProxyProtocolConfig IP %q", raw)}
+		}
+	}
+	if pp.HeaderTimeout < 0 {
+		return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "tcp", Message: "ProxyProtocolConfig.HeaderTimeout cannot be negative"}
+	}
+	return nil
+}
+
+// WithProxyProtocol enables and configures trusted PROXY protocol v1 & v2 TCP ingress.
+func WithProxyProtocol(pp ProxyProtocolConfig) ServerOption {
+	return func(c *ServerConfig) { c.ProxyProtocol = pp }
 }
 
 // ServerOption mutates a ServerConfig before constructing a unified Server.

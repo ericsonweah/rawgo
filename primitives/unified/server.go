@@ -240,8 +240,10 @@ type Server struct {
 	httpChanLn  *chanListener
 	boundAddr   string
 	boundPort   int
-	stdTLS      *tls.Config
-	classifySem chan struct{}
+	stdTLS           *tls.Config
+	classifySem      chan struct{}
+	trustedProxyNets []*net.IPNet
+	trustedProxyIPs  []net.IP
 
 	connMu       sync.Mutex
 	activeConns  map[uint64]net.Conn
@@ -330,6 +332,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		drainCh:       make(chan struct{}),
 		serveDoneCh:   make(chan struct{}),
 	}
+	s.compileTrustedProxyCIDRs()
 
 	if cfg.Diagnostics.Enabled && (cfg.Diagnostics.BearerToken != "" || len(cfg.Diagnostics.AllowedCIDRs) > 0 || cfg.Diagnostics.RequireMTLSClientCert || cfg.Diagnostics.Authorizer != nil) {
 		_ = s.MountAuthorizedDiagnostics("/_unified", cfg.Diagnostics)
@@ -1533,6 +1536,9 @@ func (s *Server) MetricsSnapshot() UnifiedMetricsSnapshot {
 		CustomUDPPanicsRecovered:         s.metrics.CustomUDPPanicsRecovered.Load(),
 		DiagnosticsAuthorizedRequests:    s.metrics.DiagnosticsAuthorizedRequests.Load(),
 		DiagnosticsRejectedRequests:      s.metrics.DiagnosticsRejectedRequests.Load(),
+		ProxyAcceptedConns:               s.metrics.ProxyAcceptedConns.Load(),
+		ProxyRejectedConns:               s.metrics.ProxyRejectedConns.Load(),
+		QUICPacketsHandled:               s.metrics.QUICPacketsHandled.Load(),
 		ShutdownCount:                    s.metrics.ShutdownCount.Load(),
 		ShutdownTimeouts:                 s.metrics.ShutdownTimeouts.Load(),
 		HTTP:                             s.httpServer.Metrics().Snapshot(),
@@ -1701,13 +1707,26 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 		tlsState *tls.ConnectionState
 	)
 
+	// Step 0: Optional Trusted PROXY Protocol v1 & v2 Unwrapping (prior to TLS & byte classification)
+	if s.cfg.ProxyProtocol.Enabled {
+		unwrapped, resolvedRemote, ppErr := s.unwrapProxyProtocol(rawConn, remoteAddr)
+		if ppErr != nil {
+			_ = rawConn.Close()
+			return
+		}
+		workConn = unwrapped
+		if resolvedRemote != "" {
+			remoteAddr = resolvedRemote
+		}
+	}
+
 	// Step 1: TLS Policy & Handshake Inspection
 	switch s.cfg.TLSMode {
 	case TLSModeRequired:
-		peekBuf, isTLS, peekErr := s.peekForTLSRecord(rawConn, s.cfg.HandshakeTimeout)
+		peekBuf, isTLS, peekErr := s.peekForTLSRecord(workConn, s.cfg.HandshakeTimeout)
 		if peekErr != nil {
 			s.recordClassifyFailure(remoteAddr, peekErr)
-			_ = rawConn.Close()
+			_ = workConn.Close()
 			return
 		}
 		if !isTLS {
@@ -1719,37 +1738,37 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 				ErrorCode:  ErrCodePlaintextRejectedOnTLSPort,
 				Error:      ErrPlaintextRejectedOnTLSPort.Error(),
 			})
-			_ = rawConn.Close()
+			_ = workConn.Close()
 			return
 		}
-		preConn := NewPrebufferedConn(rawConn, peekBuf, nil, "")
+		preConn := NewPrebufferedConn(workConn, peekBuf, nil, "")
 		tlsConn, st, hsErr := s.performTLSHandshake(ctx, preConn, remoteAddr)
 		if hsErr != nil {
-			_ = rawConn.Close()
+			_ = workConn.Close()
 			return
 		}
 		workConn = tlsConn
 		tlsState = &st
 
 	case TLSModeMixedOptional:
-		peekBuf, isTLS, peekErr := s.peekForTLSRecord(rawConn, s.cfg.ClassificationTimeout)
+		peekBuf, isTLS, peekErr := s.peekForTLSRecord(workConn, s.cfg.ClassificationTimeout)
 		if peekErr != nil {
 			s.recordClassifyFailure(remoteAddr, peekErr)
-			_ = rawConn.Close()
+			_ = workConn.Close()
 			return
 		}
 		if isTLS {
-			preConn := NewPrebufferedConn(rawConn, peekBuf, nil, "")
+			preConn := NewPrebufferedConn(workConn, peekBuf, nil, "")
 			tlsConn, st, hsErr := s.performTLSHandshake(ctx, preConn, remoteAddr)
 			if hsErr != nil {
 				// Never downgrade a failed TLS handshake or rejected peer identity to plaintext.
-				_ = rawConn.Close()
+				_ = workConn.Close()
 				return
 			}
 			workConn = tlsConn
 			tlsState = &st
 		} else {
-			workConn = NewPrebufferedConn(rawConn, peekBuf, nil, "")
+			workConn = NewPrebufferedConn(workConn, peekBuf, nil, "")
 		}
 	}
 

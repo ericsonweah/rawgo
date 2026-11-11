@@ -61,6 +61,8 @@ type ClientConfig struct {
 	MaxPayloadBytes      uint32
 	MaxInFlightPerConn   int
 	MaxPoolSize          int
+	HostHandler          UnaryHandler
+	MaxHostCallsInFlight int
 	EventHook            func(DiagnosticEvent)
 }
 
@@ -109,6 +111,10 @@ type Client struct {
 
 	writeMu sync.Mutex
 	inFlSem chan struct{}
+	hostSem chan struct{}
+
+	hostCancelMu sync.Mutex
+	hostCancels  map[uint64]context.CancelFunc
 
 	pendMu   sync.Mutex
 	pending  map[uint64]*pendingCall
@@ -143,6 +149,9 @@ func dialClientWithMetrics(ctx context.Context, cfg ClientConfig, sharedMetrics 
 	if cfg.MaxInFlightPerConn <= 0 {
 		cfg.MaxInFlightPerConn = 64
 	}
+	if cfg.MaxHostCallsInFlight <= 0 {
+		cfg.MaxHostCallsInFlight = 32
+	}
 
 	conn, err := DialValidatedStream(ctx, cfg.Target, cfg.Policy, cfg.DialTimeout)
 	if err != nil {
@@ -157,11 +166,15 @@ func dialClientWithMetrics(ctx context.Context, cfg ClientConfig, sharedMetrics 
 	}
 	_ = conn.SetDeadline(hsDeadline)
 
+	caps := []string{CapUnary, CapStreaming, CapCancel, CapGoAway}
+	if cfg.HostHandler != nil {
+		caps = append(caps, CapBidirectional)
+	}
 	helloMeta, _ := marshalMeta(HelloMeta{
 		Contract:        ContractName,
 		Runtime:         "go",
 		Service:         cfg.ServiceName,
-		Capabilities:    []string{CapUnary, CapStreaming, CapCancel, CapGoAway},
+		Capabilities:    caps,
 		MaxMetaBytes:    cfg.MaxMetaBytes,
 		MaxPayloadBytes: cfg.MaxPayloadBytes,
 	})
@@ -296,6 +309,8 @@ func dialClientWithMetrics(ctx context.Context, cfg ClientConfig, sharedMetrics 
 		negotiatedPay:  negPay,
 		metrics:        sharedMetrics,
 		inFlSem:        make(chan struct{}, cfg.MaxInFlightPerConn),
+		hostSem:        make(chan struct{}, cfg.MaxHostCallsInFlight),
+		hostCancels:    make(map[uint64]context.CancelFunc),
 		pending:        make(map[uint64]*pendingCall),
 		closeCh:        make(chan struct{}),
 	}
@@ -741,6 +756,18 @@ func (c *Client) readLoop() {
 		case FrameGoAway:
 			c.draining.Store(true)
 
+		case FrameCancel:
+			c.hostCancelMu.Lock()
+			fn := c.hostCancels[f.CorrelationID]
+			delete(c.hostCancels, f.CorrelationID)
+			c.hostCancelMu.Unlock()
+			if fn != nil {
+				fn()
+			}
+
+		case FrameCall:
+			c.handleWorkerReverseCall(f)
+
 		case FramePong, FrameResponse:
 			c.pendMu.Lock()
 			pc := c.pending[f.CorrelationID]
@@ -813,7 +840,115 @@ func (c *Client) readLoop() {
 	}
 }
 
+func (c *Client) handleWorkerReverseCall(f *Frame) {
+	if c.cfg.HostHandler == nil {
+		em, _ := marshalMeta(ErrorMeta{
+			Category: CategorySelectionRejected,
+			Code:     "HOST_CALLBACKS_DISABLED",
+			Message:  "host client did not configure HostHandler for bidirectional calls",
+		})
+		_ = c.writeFrameLocked(&Frame{Type: FrameError, CorrelationID: f.CorrelationID, Meta: em})
+		return
+	}
+	select {
+	case c.hostSem <- struct{}{}:
+	default:
+		em, _ := marshalMeta(ErrorMeta{
+			Category:  CategoryLocalOverload,
+			Code:      "HOST_CALLBACK_OVERLOAD",
+			Message:   "MaxHostCallsInFlight exceeded",
+			Retryable: true,
+		})
+		_ = c.writeFrameLocked(&Frame{Type: FrameError, CorrelationID: f.CorrelationID, Meta: em})
+		return
+	}
+
+	var cm CallMeta
+	if err := json.Unmarshal(f.Meta, &cm); err != nil {
+		<-c.hostSem
+		em, _ := marshalMeta(ErrorMeta{
+			Category: CategoryUpstreamProtocolError,
+			Code:     "INVALID_CALL_META",
+			Message:  err.Error(),
+		})
+		_ = c.writeFrameLocked(&Frame{Type: FrameError, CorrelationID: f.CorrelationID, Meta: em})
+		return
+	}
+
+	baseCtx := context.Background()
+	var hCtx context.Context
+	var hCancel context.CancelFunc
+	if cm.DeadlineMs > 0 {
+		hCtx, hCancel = context.WithTimeout(baseCtx, time.Duration(cm.DeadlineMs)*time.Millisecond)
+	} else {
+		hCtx, hCancel = context.WithTimeout(baseCtx, 10*time.Second)
+	}
+	c.hostCancelMu.Lock()
+	c.hostCancels[f.CorrelationID] = hCancel
+	c.hostCancelMu.Unlock()
+
+	go func(frame *Frame, meta CallMeta, ctx context.Context, cancel context.CancelFunc) {
+		defer func() {
+			cancel()
+			c.hostCancelMu.Lock()
+			delete(c.hostCancels, frame.CorrelationID)
+			c.hostCancelMu.Unlock()
+			<-c.hostSem
+		}()
+
+		c.metrics.HostCallbacksHandled.Add(1)
+		cc := &CallContext{
+			CorrelationID: frame.CorrelationID,
+			Operation:     meta.Operation,
+			TraceID:       meta.TraceID,
+			ContentType:   meta.ContentType,
+			Headers:       meta.Headers,
+			Idempotent:    frame.Flags&FlagIdempotent != 0,
+			Payload:       frame.Payload,
+			RemoteAddr:    c.conn.RemoteAddr(),
+		}
+		resp, err := c.cfg.HostHandler(ctx, cc)
+		if err != nil {
+			cat := CategoryOf(err)
+			code := "HOST_HANDLER_ERROR"
+			var be *BridgeError
+			if errors.As(err, &be) && be.Code != "" {
+				code = be.Code
+			}
+			em, _ := marshalMeta(ErrorMeta{Category: cat, Code: code, Message: err.Error()})
+			_ = c.writeFrameLocked(&Frame{Type: FrameError, CorrelationID: frame.CorrelationID, Meta: em})
+			return
+		}
+		status := 200
+		var ctype string
+		var hdrs map[string]string
+		var pay []byte
+		if resp != nil {
+			if resp.Status != 0 {
+				status = resp.Status
+			}
+			ctype = resp.ContentType
+			hdrs = resp.Headers
+			pay = resp.Payload
+		}
+		rm, _ := marshalMeta(ResponseMeta{Status: status, ContentType: ctype, Headers: hdrs})
+		_ = c.writeFrameLocked(&Frame{
+			Type:          FrameResponse,
+			Flags:         FlagEndStream,
+			CorrelationID: frame.CorrelationID,
+			Meta:          rm,
+			Payload:       pay,
+		})
+	}(f, cm, hCtx, hCancel)
+}
+
 func (c *Client) abortAllPending(cause error) {
+	c.hostCancelMu.Lock()
+	for id, fn := range c.hostCancels {
+		fn()
+		delete(c.hostCancels, id)
+	}
+	c.hostCancelMu.Unlock()
 	c.closeMu.Lock()
 	if !c.closed.Swap(true) {
 		c.closeErr = cause
@@ -1008,6 +1143,21 @@ type CallContext struct {
 	Idempotent    bool
 	Payload       []byte
 	RemoteAddr    net.Addr
+	callPeerFn    func(ctx context.Context, req CallRequest) (*CallResponse, error)
+}
+
+// CallPeer invokes a bidirectional host callback over the active rawgo.bridge/v1 connection
+// when the connected peer advertised CapBidirectional.
+func (cc *CallContext) CallPeer(ctx context.Context, req CallRequest) (*CallResponse, error) {
+	if cc == nil || cc.callPeerFn == nil {
+		return nil, &BridgeError{
+			Category: CategoryIncompatibleContract,
+			Code:     "PEER_CALLBACK_UNSUPPORTED",
+			Stage:    StageBeforeWrite,
+			Message:  "connected peer does not support bidirectional callbacks",
+		}
+	}
+	return cc.callPeerFn(ctx, req)
 }
 
 // StreamWriter emits ordered FrameStreamChunk frames for a streaming call.
@@ -1202,7 +1352,7 @@ func (s *Server) HandleConn(ctx context.Context, conn net.Conn) error {
 		Contract:        ContractName,
 		Runtime:         "go",
 		Service:         s.cfg.ServiceName,
-		Capabilities:    []string{CapUnary, CapStreaming, CapCancel, CapGoAway},
+		Capabilities:    []string{CapUnary, CapStreaming, CapCancel, CapGoAway, CapBidirectional},
 		MaxMetaBytes:    negMeta,
 		MaxPayloadBytes: negPay,
 	})
@@ -1211,12 +1361,80 @@ func (s *Server) HandleConn(ctx context.Context, conn net.Conn) error {
 	}
 
 	var (
-		cancelMu sync.Mutex
-		cancels  = make(map[uint64]context.CancelFunc)
-		callWG   sync.WaitGroup
-		sem      = make(chan struct{}, s.cfg.MaxInFlightPerConn)
-		lastCorr atomic.Uint64
+		cancelMu   sync.Mutex
+		cancels    = make(map[uint64]context.CancelFunc)
+		revMu      sync.Mutex
+		revPending = make(map[uint64]*pendingCall)
+		revSeq     atomic.Uint64
+		callWG     sync.WaitGroup
+		sem        = make(chan struct{}, s.cfg.MaxInFlightPerConn)
+		lastCorr   atomic.Uint64
 	)
+
+	callPeer := func(pCtx context.Context, req CallRequest) (*CallResponse, error) {
+		cid := revSeq.Add(1)
+		var dlMs int64
+		if dl, ok := pCtx.Deadline(); ok {
+			dlMs = time.Until(dl).Milliseconds()
+			if dlMs < 1 {
+				dlMs = 1
+			}
+		}
+		mb, mErr := marshalMeta(CallMeta{
+			Operation:   req.Operation,
+			DeadlineMs:  dlMs,
+			TraceID:     req.TraceID,
+			ContentType: req.ContentType,
+			Headers:     req.Headers,
+		})
+		if mErr != nil {
+			return nil, mErr
+		}
+		pc := &pendingCall{
+			corrID: cid,
+			respCh: make(chan *Frame, 1),
+			errCh:  make(chan error, 1),
+		}
+		revMu.Lock()
+		revPending[cid] = pc
+		revMu.Unlock()
+		defer func() {
+			revMu.Lock()
+			delete(revPending, cid)
+			revMu.Unlock()
+		}()
+		if wErr := writeFrame(&Frame{
+			Type:          FrameCall,
+			Flags:         FlagEndStream,
+			CorrelationID: cid,
+			Meta:          mb,
+			Payload:       req.Payload,
+		}); wErr != nil {
+			return nil, wErr
+		}
+		select {
+		case rf := <-pc.respCh:
+			var rm ResponseMeta
+			if len(rf.Meta) > 0 {
+				_ = json.Unmarshal(rf.Meta, &rm)
+			}
+			if rm.Status == 0 {
+				rm.Status = 200
+			}
+			return &CallResponse{
+				CorrelationID: cid,
+				Status:        rm.Status,
+				ContentType:   rm.ContentType,
+				Headers:       rm.Headers,
+				Payload:       rf.Payload,
+			}, nil
+		case e := <-pc.errCh:
+			return nil, e
+		case <-pCtx.Done():
+			_ = writeFrame(&Frame{Type: FrameCancel, CorrelationID: cid})
+			return nil, pCtx.Err()
+		}
+	}
 
 	stopWatch := make(chan struct{})
 	defer close(stopWatch)
@@ -1241,6 +1459,30 @@ func (s *Server) HandleConn(ctx context.Context, conn net.Conn) error {
 		switch f.Type {
 		case FramePing:
 			_ = writeFrame(&Frame{Type: FramePong, CorrelationID: f.CorrelationID, Payload: f.Payload})
+
+		case FrameResponse:
+			revMu.Lock()
+			pc := revPending[f.CorrelationID]
+			revMu.Unlock()
+			if pc != nil {
+				pc.doneOnce.Do(func() { pc.respCh <- f })
+			}
+
+		case FrameError:
+			revMu.Lock()
+			pc := revPending[f.CorrelationID]
+			revMu.Unlock()
+			if pc != nil {
+				var em ErrorMeta
+				_ = json.Unmarshal(f.Meta, &em)
+				pc.fail(&BridgeError{
+					Category:      em.Category,
+					Code:          em.Code,
+					Stage:         StageConfirmed,
+					CorrelationID: f.CorrelationID,
+					Message:       em.Message,
+				})
+			}
 
 		case FrameCancel:
 			cancelMu.Lock()
@@ -1327,6 +1569,7 @@ func (s *Server) HandleConn(ctx context.Context, conn net.Conn) error {
 					Idempotent:    frame.Flags&FlagIdempotent != 0,
 					Payload:       frame.Payload,
 					RemoteAddr:    conn.RemoteAddr(),
+					callPeerFn:    callPeer,
 				}
 
 				s.mu.RLock()
@@ -1426,6 +1669,11 @@ func (s *Server) HandleConn(ctx context.Context, conn net.Conn) error {
 		}
 	}
 
+	revMu.Lock()
+	for _, pc := range revPending {
+		pc.fail(ErrBridgeClosed)
+	}
+	revMu.Unlock()
 	callWG.Wait()
 	return nil
 }

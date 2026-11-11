@@ -249,6 +249,33 @@ func TestMultiEcosystemAndUntrustedIsolation(t *testing.T) {
 		t.Fatalf("missing Firecracker vm_config.json: %v", err)
 	}
 
+	// Verify polyglot rawpy-bridge/v1 also materializes hardened Firecracker + OCI 1.1.0 isolation bundle on Linux KVM host!
+	pyPaths, pyTier, err := cloud.PrepareUntrustedLinuxKernelBundle(ctx, platform.LinuxKernelBundleRequest{
+		CallerTenantID: "tenant-wasi",
+		CallerActorID:  "bob",
+		TargetTenantID: "tenant-wasi",
+		AppID:          "untrusted-rawpy",
+		ReleaseID:      "rel-rawpy-1",
+		ProfileName:    deploy.ProfileRawPyBridgeV1,
+		CgroupRoot:     fakeCg,
+		VsockCID:       8,
+		HostProbe: deploy.HostProbeOptions{
+			GOOSOverride:         "linux",
+			GOARCHOverride:       "amd64",
+			CgroupV2Root:         fakeCg,
+			ProcStatusPath:       fakeProc,
+			KVMDevicePath:        fakeKVM,
+			OCIRuntimeCandidates: []string{fakeCrun},
+			FirecrackerBin:       fakeFC,
+		},
+	})
+	if err != nil || pyTier != deploy.IsolationFirecrackerMicroVM {
+		t.Fatalf("expected IsolationFirecrackerMicroVM for untrusted rawpy-bridge/v1, got tier=%q err=%v", pyTier, err)
+	}
+	if _, err := os.Stat(pyPaths.OCIConfigPath); err != nil {
+		t.Fatalf("missing OCI config.json for rawpy-bridge/v1: %v", err)
+	}
+
 	// Verify metering flush & authoritative reconciliation across both new ecosystems
 	for _, tid := range []string{"tenant-static", "tenant-wasi"} {
 		if err := cloud.SyncStorageAndComputeMetering(ctx, tid, "sample-1", time.Now().UTC()); err != nil {

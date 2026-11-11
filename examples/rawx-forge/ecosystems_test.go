@@ -22,8 +22,8 @@ func TestRawXForge_MultiEcosystemProfiles_StaticEdge_And_NodeSSR(t *testing.T) {
 	defer cancel()
 
 	profiles := control.SupportedEcosystemProfiles()
-	if len(profiles) < 6 {
-		t.Fatalf("expected at least 6 versioned rawx.profile/v1 presets, got %d", len(profiles))
+	if len(profiles) < 9 {
+		t.Fatalf("expected at least 9 versioned rawx.profile/v1 presets, got %d", len(profiles))
 	}
 
 	tmpDir := t.TempDir()
@@ -180,6 +180,34 @@ func TestRawXForge_MultiEcosystemProfiles_StaticEdge_And_NodeSSR(t *testing.T) {
 	_, bodyAfterRB := getHTTPS("docs.forge.local", "/")
 	if !strings.Contains(bodyAfterRB, "Docs Release v1") {
 		t.Fatalf("expected Docs Release v1 after rollback, got %q", bodyAfterRB)
+	}
+
+	// Verify Ed25519 build + attestation of polyglot rawpress-fcgi/v1 and rawpy-bridge/v1 releases!
+	if _, err := svc.BuildAndAttestEcosystemRelease(ctx, control.BuildEcosystemReleaseRequest{
+		TenantID:       tenantID,
+		ActorID:        actorID,
+		ProjectID:      "rawpress-site",
+		ReleaseID:      "rp-fcgi-v1",
+		ProfileName:    deploy.ProfileRawPressFCGIV1,
+		SourceRevision: "sha-rp-fcgi-1",
+		BundleFiles: map[string][]byte{
+			"public/index.php": []byte("<?php echo json_encode(['ok' => true, 'sapi' => PHP_SAPI]);\n"),
+		},
+	}); err != nil {
+		t.Fatalf("BuildAndAttestEcosystemRelease rawpress-fcgi/v1: %v", err)
+	}
+	if _, err := svc.BuildAndAttestEcosystemRelease(ctx, control.BuildEcosystemReleaseRequest{
+		TenantID:       tenantID,
+		ActorID:        actorID,
+		ProjectID:      "rawpy-worker",
+		ReleaseID:      "rpy-v1",
+		ProfileName:    deploy.ProfileRawPyBridgeV1,
+		SourceRevision: "sha-rpy-1",
+		BundleFiles: map[string][]byte{
+			"worker.py": []byte("print('rawpy-bridge/v1 ready')\n"),
+		},
+	}); err != nil {
+		t.Fatalf("BuildAndAttestEcosystemRelease rawpy-bridge/v1: %v", err)
 	}
 
 	// 2. If host has `node` toolchain installed, exercise real node-ssr/v1 deployment end-to-end!

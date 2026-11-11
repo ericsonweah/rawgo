@@ -464,9 +464,10 @@ func postTenantKV(t *testing.T, edgeAddr, host, key, val string) {
 	if err != nil {
 		t.Fatalf("POST /kv (%s): %v", host, err)
 	}
+	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /kv (%s) status=%d", host, resp.StatusCode)
+		t.Fatalf("POST /kv (%s) status=%d body=%s", host, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 }
 

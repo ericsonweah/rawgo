@@ -17,7 +17,7 @@ const (
 
 	// WireMajorVersion and WireMinorVersion identify the binary framing revision.
 	WireMajorVersion uint8 = 1
-	WireMinorVersion uint8 = 0
+	WireMinorVersion uint8 = 1
 
 	// DefaultMaxMetaBytes bounds JSON control metadata per frame (64 KiB).
 	DefaultMaxMetaBytes uint32 = 64 * 1024
@@ -88,10 +88,11 @@ const (
 
 // Standard capability tokens negotiated during HELLO / HELLO_ACK.
 const (
-	CapUnary     = "unary"
-	CapStreaming = "streaming"
-	CapCancel    = "cancel"
-	CapGoAway    = "goaway"
+	CapUnary         = "unary"
+	CapStreaming     = "streaming"
+	CapCancel        = "cancel"
+	CapGoAway        = "goaway"
+	CapBidirectional = "bidirectional"
 )
 
 // HelloMeta is the JSON metadata sent in FrameHello.

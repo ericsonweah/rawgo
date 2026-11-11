@@ -51,6 +51,9 @@ const (
 	ProfileNodeSSRV1      = "node-ssr/v1"
 	ProfilePHPWebV1       = "php-web/v1"
 	ProfileOCIContainerV1 = "oci-container/v1"
+	ProfileRawPressFCGIV1 = "rawpress-fcgi/v1"
+	ProfileRawPHPBridgeV1 = "rawphp-bridge/v1"
+	ProfileRawPyBridgeV1  = "rawpy-bridge/v1"
 )
 
 // ============================================================================
@@ -172,6 +175,71 @@ func BuiltinProfileCatalog() []DeploymentProfile {
 				"default_isolation": string(IsolationLinuxOCI),
 				"untrusted_tier":    string(IsolationFirecrackerMicroVM),
 				"oci_spec_version":  "1.1.0",
+			},
+		},
+		{
+			SchemaVersion:    ProfileSchemaV1,
+			Name:             ProfileRawPressFCGIV1,
+			Ecosystem:        "rawpress-fcgi",
+			BuildCommand:     []string{"php", "-l", "public/index.php"},
+			Entrypoint:       "public/index.php",
+			HealthPath:       "/__rawpress/status",
+			HealthTimeout:    6 * time.Second,
+			PersistentDirs:   []string{"wp-content/uploads", "storage/cache"},
+			NetworkProtocols: []string{"http", "fastcgi"},
+			MinSchemaVersion: 1,
+			AppSchemaVersion: 1,
+			AllowedEnvKeys:   []string{"APP_ENV", "RAW_SOCKET_SECRET", "WP_HOME", "WP_SITEURL"},
+			RequiredHostOS:   []string{"linux", "darwin"},
+			Metadata: map[string]string{
+				"default_isolation": string(IsolationHostProcess),
+				"untrusted_tier":    string(IsolationLinuxOCI),
+				"runtime_binary":    "php-fpm",
+				"bridge_transport":  "fastcgi-v1",
+			},
+		},
+		{
+			SchemaVersion:    ProfileSchemaV1,
+			Name:             ProfileRawPHPBridgeV1,
+			Ecosystem:        "rawphp",
+			BuildCommand:     []string{"php", "-l", "worker.php"},
+			Entrypoint:       "worker.php",
+			Args:             []string{"--unix", "{UNIX_SOCKET}"},
+			HealthTimeout:    5 * time.Second,
+			PersistentDirs:   []string{"storage/state"},
+			NetworkProtocols: []string{"rbg1", "unix"},
+			MinSchemaVersion: 1,
+			AppSchemaVersion: 1,
+			AllowedEnvKeys:   []string{"APP_ENV", "WORKER_VERSION", "RAW_WORKER_HMAC_KEY"},
+			RequiredHostOS:   []string{"linux", "darwin"},
+			Metadata: map[string]string{
+				"default_isolation": string(IsolationHostProcess),
+				"untrusted_tier":    string(IsolationLinuxOCI),
+				"runtime_binary":    "php",
+				"bridge_transport":  "rawgo.bridge/v1",
+				"bidirectional_sdk": "RawGoBridge.php",
+			},
+		},
+		{
+			SchemaVersion:    ProfileSchemaV1,
+			Name:             ProfileRawPyBridgeV1,
+			Ecosystem:        "rawpy",
+			BuildCommand:     []string{"python3", "-m", "py_compile", "worker.py"},
+			Entrypoint:       "worker.py",
+			Args:             []string{"-B", "worker.py", "--unix", "{UNIX_SOCKET}"},
+			HealthTimeout:    5 * time.Second,
+			PersistentDirs:   []string{"var/state"},
+			NetworkProtocols: []string{"rbg1", "unix", "udp"},
+			MinSchemaVersion: 1,
+			AppSchemaVersion: 1,
+			AllowedEnvKeys:   []string{"PYTHONDONTWRITEBYTECODE", "APP_ENV", "WORKER_VERSION"},
+			RequiredHostOS:   []string{"linux", "darwin"},
+			Metadata: map[string]string{
+				"default_isolation": string(IsolationHostProcess),
+				"untrusted_tier":    string(IsolationLinuxOCI),
+				"runtime_binary":    "python3",
+				"bridge_transport":  "rawgo.bridge/v1",
+				"bidirectional_sdk": "rawgo_bridge.py",
 			},
 		},
 	}
@@ -409,7 +477,7 @@ func ProbeHostCapabilities(opts HostProbeOptions) HostCapabilities {
 		Toolchains:       make(map[string]string),
 	}
 
-	for _, bin := range []string{"go", "node", "php"} {
+	for _, bin := range []string{"go", "node", "php", "php-fpm", "python3"} {
 		if p, err := exec.LookPath(bin); err == nil {
 			hc.Toolchains[bin] = p
 		}

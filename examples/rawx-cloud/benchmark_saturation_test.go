@@ -252,6 +252,7 @@ func TestBenchmark_RepresentativeConcurrency_Saturation_RolloutRecovery_AndLeakA
 	if err != nil {
 		t.Fatalf("platform.Open: %v", err)
 	}
+	defer func() { _ = cld.Shutdown(context.Background()) }()
 	_ = cld.RegisterTenant(ctx, "tenant-alpha", "alice", "alpha.bench.local", platform.DefaultTenantQuotas())
 	_ = cld.RegisterTenant(ctx, "tenant-beta", "bob", "beta.bench.local", platform.DefaultTenantQuotas())
 	_, _ = cld.StartWorkers(ctx, 2)
@@ -319,6 +320,9 @@ func TestBenchmark_RepresentativeConcurrency_Saturation_RolloutRecovery_AndLeakA
 	repHTTPElapsed := time.Since(repHTTPStart)
 	repHTTPThroughput := float64(len(repHTTPLat)) / repHTTPElapsed.Seconds()
 
+	// Allow per-tenant token buckets (350 rps, burst 16) to refill cleanly after warmup before saturation test
+	time.Sleep(60 * time.Millisecond)
+
 	// Saturation HTTP Load: 96 concurrent callers flooding tenant-alpha while tenant-beta runs normal traffic
 	var satAlphaOK, satAlpha429, satBetaOK, satBeta429 atomic.Int64
 	var satBetaLat []time.Duration
@@ -351,6 +355,7 @@ func TestBenchmark_RepresentativeConcurrency_Saturation_RolloutRecovery_AndLeakA
 						} else if resp.StatusCode == http.StatusTooManyRequests {
 							satBeta429.Add(1)
 						}
+						time.Sleep(22 * time.Millisecond) // 6 callers * ~45 rps = ~270 rps steady-state (< 350 rps quota)
 					} else {
 						if resp.StatusCode == http.StatusOK {
 							satAlphaOK.Add(1)

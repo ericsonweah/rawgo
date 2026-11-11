@@ -18,10 +18,14 @@ import (
 	"syscall"
 	"time"
 
+	"rawgo.local/primitives/acme"
 	"rawgo.local/primitives/bridge"
 	"rawgo.local/primitives/discovery"
 	"rawgo.local/primitives/pm"
+	"rawgo.local/primitives/quic"
+	"rawgo.local/primitives/telemetry"
 	"rawgo.local/primitives/unified"
+	"rawgo.local/primitives/waf"
 )
 
 // Sentinel errors returned by the Application Runtime Kernel.
@@ -43,6 +47,8 @@ const (
 	ServiceModeNativeGo ServiceMode = "native_go"
 	// ServiceModeHTTPWS bridges HTTP/1.1, SSE, and RFC 6455 WebSocket upgrades under HTTPRoutePrefix.
 	ServiceModeHTTPWS ServiceMode = "http_ws_bridge"
+	// ServiceModeFastCGI bridges HTTP requests over pooled FastCGI v1 (e.g., php-fpm / RawPress / RawPHP).
+	ServiceModeFastCGI ServiceMode = "fastcgi_bridge"
 	// ServiceModeBridgeV1 supervises or connects to a cross-language rawgo.bridge/v1 ("RBG1") worker.
 	ServiceModeBridgeV1 ServiceMode = "bridge_v1"
 	// ServiceModeRawTCP bridges a custom byte-prefixed TCP service via bridge.TCPRelay.
@@ -82,11 +88,13 @@ type ServiceSpec struct {
 	Metadata             map[string]string
 
 	// Unified ingress attachment selectors (optional depending on Mode):
-	HTTPRoutePrefix string
-	StripHTTPPrefix bool
-	TCPPrefix       []byte
-	UDPPrefix       []byte
-	NativeHTTP      http.Handler
+	HTTPRoutePrefix       string
+	StripHTTPPrefix       bool
+	TCPPrefix             []byte
+	UDPPrefix             []byte
+	NativeHTTP            http.Handler `json:"-"`
+	FastCGIDocumentRoot   string
+	FastCGIScriptFilename string
 
 	// Explicit static target when Worker is nil (external or pre-started local process):
 	StaticTarget *bridge.TargetEndpoint
@@ -94,7 +102,11 @@ type ServiceSpec struct {
 	// Supervised worker launch specification (validated against KernelConfig.TrustPolicy):
 	Worker *WorkerLaunchSpec
 
-	// Forwarded header policy (for ServiceModeHTTPWS, e.g. injecting X-Raw-Secret):
+	// Worker pool scaling & automatic recycling:
+	Replicas             int
+	MaxRequestsPerWorker uint64
+
+	// Forwarded header policy (for ServiceModeHTTPWS / ServiceModeFastCGI, e.g. injecting X-Raw-Secret):
 	HeaderPolicy *bridge.ForwardedHeaderPolicy
 
 	// Per-service concurrency, timeout, and pool budgets:
@@ -112,37 +124,52 @@ type ServiceSpec struct {
 
 // KernelConfig configures the Application Runtime Kernel host.
 type KernelConfig struct {
-	ListenAddr       string
-	UnifiedConfig    *unified.ServerConfig
-	TrustPolicy      ExecutableTrustPolicy
-	DestinationPol   *bridge.DestinationPolicy
-	IPCDir           string // Must be short on macOS/BSD (< 60 chars); defaults to /tmp/rawgo-rt-<rand>.
-	StateDir         string
-	Namespace        string
-	EnableRBG1Router bool // Exposes multiplexed rawgo.bridge/v1 ("RBG1") gateway on the unified TCP port.
-	ShutdownTimeout  time.Duration
+	ListenAddr        string
+	UnifiedConfig     *unified.ServerConfig
+	TrustPolicy       ExecutableTrustPolicy
+	DestinationPol    *bridge.DestinationPolicy
+	IPCDir            string // Must be short on macOS/BSD (< 60 chars); defaults to /tmp/rawgo-rt-<rand>.
+	StateDir          string
+	Namespace         string
+	EnableRBG1Router  bool // Exposes multiplexed rawgo.bridge/v1 ("RBG1") gateway on the unified TCP port.
+	EnableWAF         bool
+	WAFOptions        *waf.ShieldOptions
+	ACMEManager       *acme.Manager
+	EnableQUIC        bool
+	QUICSecretKey     []byte
+	QUICStreamHandler func(ctx context.Context, conn net.PacketConn, remote net.Addr, pkt quic.Packet, streams map[uint64][]byte) error
+	EnableAdminAPI    bool
+	ProxyProtocol     *unified.ProxyProtocolConfig
+	ShutdownTimeout   time.Duration
 }
 
 // ServiceRuntimeStatus reports the live operational state, active generation, PID, IPC endpoint,
 // discovery readiness, and bridge telemetry of a hosted service.
 type ServiceRuntimeStatus struct {
-	Name              string                     `json:"name"`
-	RuntimeFamily     string                     `json:"runtime_family"`
-	Version           string                     `json:"version"`
-	Mode              ServiceMode                `json:"mode"`
-	Generation        uint64                     `json:"generation"`
-	ProcessName       string                     `json:"process_name,omitempty"`
-	ProcessState      pm.ProcessState            `json:"process_state,omitempty"`
-	PID               int                        `json:"pid,omitempty"`
-	Target            string                     `json:"target,omitempty"`
-	UnixSocket        string                     `json:"unix_socket,omitempty"`
-	Capabilities      []string                   `json:"capabilities,omitempty"`
-	Stopped           bool                       `json:"stopped"`
-	Ready             bool                       `json:"ready"`
-	RedactedEnv       map[string]string          `json:"redacted_env,omitempty"`
-	DiscoveryLeaseID  string                     `json:"discovery_lease_id,omitempty"`
-	LastRecoveryDur   time.Duration              `json:"last_recovery_duration,omitempty"`
-	BridgeMetrics     bridge.BridgeMetricsSnapshot `json:"bridge_metrics"`
+	Name                string                       `json:"name"`
+	RuntimeFamily       string                       `json:"runtime_family"`
+	Version             string                       `json:"version"`
+	Mode                ServiceMode                  `json:"mode"`
+	Generation          uint64                       `json:"generation"`
+	Replicas            int                          `json:"replicas,omitempty"`
+	ActiveReplicaPIDs   []int                        `json:"active_replica_pids,omitempty"`
+	ProcessName         string                       `json:"process_name,omitempty"`
+	ProcessState        pm.ProcessState              `json:"process_state,omitempty"`
+	PID                 int                          `json:"pid,omitempty"`
+	Target              string                       `json:"target,omitempty"`
+	UnixSocket          string                       `json:"unix_socket,omitempty"`
+	Capabilities        []string                     `json:"capabilities,omitempty"`
+	Stopped             bool                         `json:"stopped"`
+	Ready               bool                         `json:"ready"`
+	RedactedEnv         map[string]string            `json:"redacted_env,omitempty"`
+	DiscoveryLeaseID    string                       `json:"discovery_lease_id,omitempty"`
+	LastRecoveryDur     time.Duration                `json:"last_recovery_duration,omitempty"`
+	CanaryActive        bool                         `json:"canary_active,omitempty"`
+	CanaryGeneration    uint64                       `json:"canary_generation,omitempty"`
+	CanaryVersion       string                       `json:"canary_version,omitempty"`
+	CanaryWeightBps     int                          `json:"canary_weight_bps,omitempty"`
+	CanaryAutoRollbacks uint64                       `json:"canary_auto_rollbacks,omitempty"`
+	BridgeMetrics       bridge.BridgeMetricsSnapshot `json:"bridge_metrics"`
 }
 
 // ResourceSnapshot captures kernel-wide process, socket, session, connection, and goroutine ownership
@@ -168,9 +195,13 @@ type serviceGeneration struct {
 	redactedEnv      map[string]string
 	sem              chan struct{}
 	httpRelay        *bridge.HTTPRelay
+	fcgiRelay        *bridge.FastCGIRelay
 	tcpRelay         *bridge.TCPRelay
 	udpRelay         *bridge.UDPRelay
 	bridgePool       *bridge.ClientPool
+	replicas         []*workerReplica
+	rrSeq            atomic.Uint64
+	reqCount         atomic.Uint64
 	tcpServiceName   string
 	udpServiceName   string
 	discoveryLeaseID string
@@ -182,6 +213,34 @@ type serviceGeneration struct {
 func (g *serviceGeneration) metricsSnapshot() bridge.BridgeMetricsSnapshot {
 	if g == nil {
 		return bridge.BridgeMetricsSnapshot{}
+	}
+	if len(g.replicas) > 0 {
+		var sum bridge.BridgeMetricsSnapshot
+		for _, r := range g.replicas {
+			var sub bridge.BridgeMetricsSnapshot
+			if p := r.pool.Load(); p != nil {
+				sub = p.Metrics().Snapshot()
+			} else if r.httpRelay != nil {
+				sub = r.httpRelay.Metrics().Snapshot()
+			}
+			sum.RequestsStarted += sub.RequestsStarted
+			sum.RequestsCompleted += sub.RequestsCompleted
+			sum.ActiveInFlight += sub.ActiveInFlight
+			sum.OverloadRejections += sub.OverloadRejections
+			sum.PolicyRejections += sub.PolicyRejections
+			sum.IncompatibleRejects += sub.IncompatibleRejects
+			sum.Timeouts += sub.Timeouts
+			sum.DownstreamCancels += sub.DownstreamCancels
+			sum.UncertainOutcomes += sub.UncertainOutcomes
+			sum.HostCallbacksHandled += sub.HostCallbacksHandled
+			sum.FastCGIRequests += sub.FastCGIRequests
+			sum.BytesDownstreamToUp += sub.BytesDownstreamToUp
+			sum.BytesUpstreamToDown += sub.BytesUpstreamToDown
+		}
+		return sum
+	}
+	if g.fcgiRelay != nil {
+		return g.fcgiRelay.Metrics().Snapshot()
 	}
 	if g.httpRelay != nil {
 		return g.httpRelay.Metrics().Snapshot()
@@ -201,25 +260,26 @@ func (g *serviceGeneration) metricsSnapshot() bridge.BridgeMetricsSnapshot {
 // Kernel is RawGo's cross-language application runtime host. It composes rawgo-unified,
 // rawgo-bridge, rawgo-pm, and rawgo-discovery strictly through their public APIs.
 type Kernel struct {
-	cfg            KernelConfig
-	ipcDir         string
-	ownsIPCDir     bool
-	namespace      string
-	destPolicy     bridge.DestinationPolicy
-	unifiedSrv     *unified.Server
-	supervisor     *pm.Supervisor
-	registry       *discovery.Registry
-	rbg1Gateway    *bridge.Server
-	pmSub          *pm.EventSubscription
-	eventLoopStop  chan struct{}
-	eventLoopWG    sync.WaitGroup
+	cfg           KernelConfig
+	ipcDir        string
+	ownsIPCDir    bool
+	namespace     string
+	destPolicy    bridge.DestinationPolicy
+	unifiedSrv    *unified.Server
+	supervisor    *pm.Supervisor
+	registry      *discovery.Registry
+	rbg1Gateway   *bridge.Server
+	enterprise    *enterpriseRuntime
+	pmSub         *pm.EventSubscription
+	eventLoopStop chan struct{}
+	eventLoopWG   sync.WaitGroup
 
-	mu             sync.RWMutex
-	services       map[string]*serviceGeneration
+	mu              sync.RWMutex
+	services        map[string]*serviceGeneration
 	httpPrefixOrder []string // sorted longest-prefix-first
-	genSeq         atomic.Uint64
-	started        atomic.Bool
-	closed         atomic.Bool
+	genSeq          atomic.Uint64
+	started         atomic.Bool
+	closed          atomic.Bool
 }
 
 // New constructs and validates a Kernel without starting network listeners or worker processes.
@@ -272,6 +332,7 @@ func New(cfg KernelConfig) (*Kernel, error) {
 	if strings.TrimSpace(uCfg.Addr) == "" {
 		uCfg.Addr = "127.0.0.1:0"
 	}
+	prepareUnifiedConfigWithACMEAndProxy(&uCfg, cfg)
 
 	uSrv, err := unified.NewServer(uCfg)
 	if err != nil {
@@ -324,6 +385,15 @@ func New(cfg KernelConfig) (*Kernel, error) {
 	})
 	uSrv.HTTP().SetNotFoundHandler(http.HandlerFunc(k.dispatchDynamicHTTP))
 
+	if err := k.initEnterprise(cfg); err != nil {
+		_ = reg.Shutdown(context.Background())
+		_ = sup.Shutdown(context.Background())
+		if ownsIPC {
+			_ = os.RemoveAll(ipcDir)
+		}
+		return nil, err
+	}
+
 	// Optionally expose multiplexed rawgo.bridge/v1 ("RBG1") gateway on the shared unified TCP port
 	// so external CLI tools, agents, and peer services can call any hosted bridge_v1 service over the
 	// single unified port with full streaming and cooperative wire FrameCancel propagation.
@@ -334,6 +404,9 @@ func New(cfg KernelConfig) (*Kernel, error) {
 			Prefix:      bridge.WireMagicBytes[:],
 			ConnHandler: gw.HandleConn,
 		}); err != nil {
+			if k.enterprise != nil && k.enterprise.db != nil {
+				_ = k.enterprise.db.Close()
+			}
 			_ = reg.Shutdown(context.Background())
 			_ = sup.Shutdown(context.Background())
 			if ownsIPC {
@@ -456,6 +529,8 @@ func (k *Kernel) RegisterOrUpdateService(ctx context.Context, spec ServiceSpec) 
 	k.services[normSpec.Name] = staged
 	k.rebuildHTTPPrefixOrderLocked()
 	k.mu.Unlock()
+
+	k.persistDesiredService(ctx, staged)
 
 	// Gracefully drain and tear down replaced generation (if any) outside Kernel lock.
 	if old != nil && old != staged {
@@ -600,6 +675,7 @@ func (k *Kernel) RemoveService(ctx context.Context, name string) error {
 	k.rebuildHTTPPrefixOrderLocked()
 	k.mu.Unlock()
 
+	k.deletePersistedService(ctx, clean)
 	gen.ready.Store(false)
 	gen.stopped.Store(true)
 	k.withdrawUnifiedTransportRoutes(ctx, gen)
@@ -608,14 +684,127 @@ func (k *Kernel) RemoveService(ctx context.Context, name string) error {
 }
 
 // CallBridge dispatches a unary rawgo.bridge/v1 request to a hosted ServiceModeBridgeV1 service,
-// enforcing per-service concurrency budgets and preserving uncertain-outcome non-replay semantics.
+// enforcing per-service concurrency budgets, W3C distributed trace propagation, worker pool
+// round-robin scaling, canary traffic splitting, and uncertain-outcome non-replay semantics.
 func (k *Kernel) CallBridge(ctx context.Context, serviceName string, req bridge.CallRequest) (*bridge.CallResponse, error) {
-	gen, release, err := k.acquireBridgeGeneration(serviceName)
+	stableGen, release, err := k.acquireBridgeGeneration(serviceName)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	return gen.bridgePool.Call(ctx, req)
+
+	canaryOverride := ""
+	if req.Headers != nil {
+		canaryOverride = req.Headers["x-rawgo-canary"]
+		if canaryOverride == "" {
+			canaryOverride = req.Headers["X-RawGo-Canary"]
+		}
+	}
+	targetGen, cSlot := k.selectGenerationForTraffic(stableGen, canaryOverride)
+
+	// Propagate cross-language W3C traceparent into outbound CallRequest!
+	if k.enterprise != nil && k.enterprise.tracer != nil {
+		if req.Headers != nil {
+			ctx, _ = telemetry.Extract(ctx, telemetry.MapCarrier(req.Headers))
+		}
+		var span *telemetry.Span
+		ctx, span = k.enterprise.tracer.Start(
+			ctx,
+			"bridge."+targetGen.spec.Name+"."+req.Operation,
+			telemetry.WithServiceName("rawgo-runtime-kernel"),
+			telemetry.WithSpanKind("CLIENT"),
+			telemetry.WithTransport("rbg1"),
+			telemetry.WithOperation(req.Operation),
+			telemetry.WithAttributes(map[string]any{
+				"bridge.service":    targetGen.spec.Name,
+				"bridge.generation": targetGen.gen,
+				"bridge.canary":     cSlot != nil,
+			}),
+		)
+		defer span.End()
+		if req.Headers == nil {
+			req.Headers = make(map[string]string, 2)
+		}
+		telemetry.Inject(ctx, telemetry.MapCarrier(req.Headers))
+		if req.TraceID == "" {
+			req.TraceID = span.SpanContext().TraceID
+		}
+		resp, callErr := k.executeGenerationBridgeCall(ctx, targetGen, req)
+		if callErr != nil {
+			span.RecordError(callErr)
+			span.SetStatus("ERROR", callErr.Error())
+		} else {
+			span.SetStatus("OK", "")
+		}
+		if cSlot != nil {
+			k.recordCanaryOutcome(cSlot, callErr != nil, bridge.IsUncertainOutcome(callErr))
+		}
+		return resp, callErr
+	}
+
+	resp, callErr := k.executeGenerationBridgeCall(ctx, targetGen, req)
+	if cSlot != nil {
+		k.recordCanaryOutcome(cSlot, callErr != nil, bridge.IsUncertainOutcome(callErr))
+	}
+	return resp, callErr
+}
+
+func (k *Kernel) executeGenerationBridgeCall(ctx context.Context, gen *serviceGeneration, req bridge.CallRequest) (*bridge.CallResponse, error) {
+	if len(gen.replicas) > 0 {
+		n := len(gen.replicas)
+		startIdx := int((gen.rrSeq.Add(1) - 1) % uint64(n))
+		for offset := 0; offset < n; offset++ {
+			rep := gen.replicas[(startIdx+offset)%n]
+			if rep == nil || rep.stopped.Load() || rep.recycling.Load() {
+				continue
+			}
+			p := rep.pool.Load()
+			if p == nil {
+				continue
+			}
+			cnt := rep.reqCount.Add(1)
+			resp, err := p.Call(ctx, req)
+			if gen.spec.MaxRequestsPerWorker > 0 && cnt%gen.spec.MaxRequestsPerWorker == 0 {
+				k.recycleWorkerReplica(gen, rep)
+			}
+			return resp, err
+		}
+		// Fallback if all replicas are transiently recycling: wait briefly for a recycled replica to become ready.
+		for wait := 0; wait < 80; wait++ {
+			for offset := 0; offset < n; offset++ {
+				rep := gen.replicas[(startIdx+offset)%n]
+				if rep != nil && !rep.stopped.Load() && !rep.recycling.Load() {
+					if p := rep.pool.Load(); p != nil {
+						cnt := rep.reqCount.Add(1)
+						resp, err := p.Call(ctx, req)
+						if gen.spec.MaxRequestsPerWorker > 0 && cnt%gen.spec.MaxRequestsPerWorker == 0 {
+							k.recycleWorkerReplica(gen, rep)
+						}
+						return resp, err
+					}
+				}
+			}
+			select {
+			case <-time.After(25 * time.Millisecond):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return nil, fmt.Errorf("%w: %q", ErrServiceUnavailable, gen.spec.Name)
+	}
+	if gen.bridgePool == nil {
+		return nil, fmt.Errorf("%w: %q", ErrServiceUnavailable, gen.spec.Name)
+	}
+	cnt := gen.reqCount.Add(1)
+	resp, err := gen.bridgePool.Call(ctx, req)
+	if gen.spec.MaxRequestsPerWorker > 0 && cnt%gen.spec.MaxRequestsPerWorker == 0 && gen.procName != "" {
+		go func(svcName string) {
+			rCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = k.RestartService(rCtx, svcName)
+		}(gen.spec.Name)
+	}
+	return resp, err
 }
 
 // CallBridgeStream dispatches a streaming rawgo.bridge/v1 request to a hosted ServiceModeBridgeV1
@@ -626,12 +815,34 @@ func (k *Kernel) CallBridgeStream(
 	req bridge.CallRequest,
 	onChunk func(bridge.StreamChunk) error,
 ) (*bridge.CallResponse, error) {
-	gen, release, err := k.acquireBridgeGeneration(serviceName)
+	stableGen, release, err := k.acquireBridgeGeneration(serviceName)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	return gen.bridgePool.CallStream(ctx, req, onChunk)
+
+	targetGen, cSlot := k.selectGenerationForTraffic(stableGen, "")
+	if k.enterprise != nil && k.enterprise.tracer != nil {
+		if req.Headers == nil {
+			req.Headers = make(map[string]string, 2)
+		}
+		telemetry.Inject(ctx, telemetry.MapCarrier(req.Headers))
+	}
+	var pool *bridge.ClientPool
+	if len(targetGen.replicas) > 0 {
+		idx := int((targetGen.rrSeq.Add(1) - 1) % uint64(len(targetGen.replicas)))
+		pool = targetGen.replicas[idx].pool.Load()
+	} else {
+		pool = targetGen.bridgePool
+	}
+	if pool == nil {
+		return nil, fmt.Errorf("%w: %q", ErrServiceUnavailable, serviceName)
+	}
+	resp, callErr := pool.CallStream(ctx, req, onChunk)
+	if cSlot != nil {
+		k.recordCanaryOutcome(cSlot, callErr != nil, bridge.IsUncertainOutcome(callErr))
+	}
+	return resp, callErr
 }
 
 // ServiceStatus returns a redacted runtime status snapshot for name.
@@ -681,7 +892,13 @@ func (k *Kernel) ResourceSnapshot() ResourceSnapshot {
 		if g.ready.Load() && !g.stopped.Load() {
 			readyCount++
 		}
-		if g.bridgePool != nil && !g.stopped.Load() {
+		if len(g.replicas) > 0 && !g.stopped.Load() {
+			for _, r := range g.replicas {
+				if r.pool.Load() != nil {
+					activePools++
+				}
+			}
+		} else if g.bridgePool != nil && !g.stopped.Load() {
 			activePools++
 		}
 		if g.udpRelay != nil {
@@ -747,7 +964,20 @@ func (k *Kernel) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	// 2. Drain and close all service relays and bridge pools.
+	// 2. Drain and close all active canary slots, service relays, and bridge pools.
+	if k.enterprise != nil {
+		k.enterprise.canaryMu.Lock()
+		for kName, cSlot := range k.enterprise.canaries {
+			delete(k.enterprise.canaries, kName)
+			if cSlot != nil && cSlot.gen != nil {
+				cSlot.gen.ready.Store(false)
+				cSlot.gen.stopped.Store(true)
+				k.cleanupGeneration(ctx, cSlot.gen, false)
+			}
+		}
+		k.enterprise.canaryMu.Unlock()
+	}
+
 	k.mu.Lock()
 	gens := make([]*serviceGeneration, 0, len(k.services))
 	for _, g := range k.services {
@@ -764,6 +994,11 @@ func (k *Kernel) Shutdown(ctx context.Context) error {
 		if g.unixSocket != "" {
 			_ = os.Remove(g.unixSocket)
 		}
+		for _, rep := range g.replicas {
+			if rep.unixSocket != "" {
+				_ = os.Remove(rep.unixSocket)
+			}
+		}
 	}
 
 	// 3. Reap all supervised worker process groups via rawgo-pm.
@@ -771,9 +1006,14 @@ func (k *Kernel) Shutdown(ctx context.Context) error {
 		firstErr = err
 	}
 
-	// 4. Close discovery registry.
+	// 4. Close discovery registry and durable state store (if any).
 	if err := k.registry.Shutdown(ctx); err != nil && firstErr == nil {
 		firstErr = err
+	}
+	if k.enterprise != nil && k.enterprise.db != nil {
+		if err := k.enterprise.db.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 
 	// 5. Clean up remaining .sock files and owned IPC directory.
@@ -824,14 +1064,18 @@ func normalizeAndValidateServiceSpec(spec ServiceSpec) (ServiceSpec, error) {
 		spec.ResponseHeaderLimit = 10 * time.Second
 	}
 
+	if spec.Replicas <= 0 {
+		spec.Replicas = 1
+	}
+
 	switch spec.Mode {
 	case ServiceModeNativeGo:
 		if spec.NativeHTTP == nil && len(spec.TCPPrefix) == 0 && len(spec.UDPPrefix) == 0 {
 			return ServiceSpec{}, fmt.Errorf("%w: native_go service %q requires NativeHTTP, TCPPrefix, or UDPPrefix", ErrInvalidServiceSpec, spec.Name)
 		}
-	case ServiceModeHTTPWS:
+	case ServiceModeHTTPWS, ServiceModeFastCGI:
 		if !strings.HasPrefix(spec.HTTPRoutePrefix, "/") {
-			return ServiceSpec{}, fmt.Errorf("%w: http_ws_bridge service %q requires HTTPRoutePrefix starting with '/'", ErrInvalidServiceSpec, spec.Name)
+			return ServiceSpec{}, fmt.Errorf("%w: %s service %q requires HTTPRoutePrefix starting with '/'", ErrInvalidServiceSpec, spec.Mode, spec.Name)
 		}
 		if spec.Worker == nil && spec.StaticTarget == nil {
 			return ServiceSpec{}, fmt.Errorf("%w: service %q requires Worker or StaticTarget", ErrInvalidServiceSpec, spec.Name)
@@ -885,6 +1129,149 @@ func prefixesOverlap(a, b []byte) bool {
 	return string(a[:len(b)]) == string(b)
 }
 
+func (k *Kernel) spawnSupervisedWorkerInstance(
+	ctx context.Context,
+	spec ServiceSpec,
+	procName string,
+	sockSuffix string,
+	trustPol ExecutableTrustPolicy,
+) (target bridge.TargetEndpoint, unixSock string, redactedEnv map[string]string, err error) {
+	w := spec.Worker
+	var allocPort int
+	var tcpAddr, udpAddr string
+
+	if w.UseUnixSocket {
+		shortName := spec.Name
+		if len(shortName) > 14 {
+			shortName = shortName[:14]
+		}
+		unixSock = filepath.Join(k.ipcDir, fmt.Sprintf("%s-%s.sock", shortName, sockSuffix))
+		_ = os.Remove(unixSock)
+	}
+	if w.AllocatePort {
+		if spec.Mode == ServiceModeUDP {
+			allocPort, err = reserveEphemeralUDPPort()
+		} else {
+			allocPort, err = reserveEphemeralTCPPort()
+		}
+		if err != nil {
+			return bridge.TargetEndpoint{}, "", nil, err
+		}
+		tcpAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(allocPort))
+		udpAddr = tcpAddr
+	}
+
+	expand := func(s string) string {
+		out := strings.ReplaceAll(s, "{UNIX_SOCKET}", unixSock)
+		out = strings.ReplaceAll(out, "{IPC_DIR}", k.ipcDir)
+		out = strings.ReplaceAll(out, "{TCP_ADDR}", tcpAddr)
+		out = strings.ReplaceAll(out, "{UDP_ADDR}", udpAddr)
+		if allocPort > 0 {
+			out = strings.ReplaceAll(out, "{PORT}", strconv.Itoa(allocPort))
+		}
+		return out
+	}
+
+	expandedArgs := make([]string, len(w.Args))
+	for i, a := range w.Args {
+		expandedArgs[i] = expand(a)
+	}
+	expandedEnv := make(map[string]string, len(w.Env))
+	for ek, ev := range w.Env {
+		expandedEnv[ek] = expand(ev)
+	}
+
+	validated, vErr := trustPol.ValidateLaunch(w.Command, expandedArgs, w.WorkingDir, expandedEnv)
+	if vErr != nil {
+		return bridge.TargetEndpoint{}, "", nil, vErr
+	}
+
+	if w.UseUnixSocket {
+		target = bridge.TargetEndpoint{Network: "unix", Address: unixSock}
+	} else if w.AllocatePort {
+		if spec.Mode == ServiceModeUDP {
+			target = bridge.TargetEndpoint{Network: "udp", Address: udpAddr}
+		} else {
+			target = bridge.TargetEndpoint{Network: "tcp", Address: tcpAddr}
+		}
+	} else if spec.StaticTarget != nil {
+		target = *spec.StaticTarget
+	} else {
+		return bridge.TargetEndpoint{}, "", nil, fmt.Errorf("%w: Worker for %q must set UseUnixSocket, AllocatePort, or StaticTarget", ErrInvalidServiceSpec, spec.Name)
+	}
+
+	restartPol := w.RestartPolicy
+	if restartPol == "" {
+		restartPol = pm.RestartOnFailure
+	}
+	grace := w.GracePeriod
+	if grace <= 0 {
+		grace = 2 * time.Second
+	}
+	startupTimeout := w.StartupTimeout
+	if startupTimeout <= 0 {
+		startupTimeout = spec.ReadinessTimeout
+	}
+
+	var readinessProbe *pm.ProbeSpec
+	if w.UseUnixSocket {
+		readinessProbe = &pm.ProbeSpec{
+			Type:     pm.ProbeFile,
+			Target:   unixSock,
+			Interval: 20 * time.Millisecond,
+			Timeout:  250 * time.Millisecond,
+		}
+	} else if w.AllocatePort && spec.Mode != ServiceModeUDP {
+		readinessProbe = &pm.ProbeSpec{
+			Type:     pm.ProbeTCP,
+			Target:   tcpAddr,
+			Interval: 20 * time.Millisecond,
+			Timeout:  250 * time.Millisecond,
+		}
+	}
+
+	pmSpec := pm.ProcessSpec{
+		Name:          procName,
+		Group:         spec.RuntimeFamily,
+		Instances:     1,
+		Command:       validated.CanonicalCommand,
+		Args:          validated.Args,
+		ShellMode:     false,
+		WorkingDir:    validated.CanonicalWorkDir,
+		Env:           validated.RuntimeEnv,
+		InheritEnv:    false,
+		SecretEnvKeys: append([]string(nil), trustPol.SecretEnvKeys...),
+		Mode:          pm.ModeService,
+		RestartPolicy: restartPol,
+		Backoff:       w.Backoff,
+		Signals: pm.SignalPolicy{
+			StopSignal:        "SIGTERM",
+			ReloadSignal:      "SIGHUP",
+			GracePeriod:       grace,
+			KillProcessGroup:  true,
+			PipeDrainDeadline: 200 * time.Millisecond,
+		},
+		Resources:      w.Resources,
+		StartupTimeout: startupTimeout,
+		ReadinessProbe: readinessProbe,
+	}
+
+	if rErr := k.supervisor.Register(pmSpec); rErr != nil {
+		return bridge.TargetEndpoint{}, "", nil, rErr
+	}
+	startCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+	sErr := k.supervisor.Start(startCtx, procName)
+	cancel()
+	if sErr != nil {
+		_ = k.supervisor.Stop(context.Background(), procName)
+		if unixSock != "" {
+			_ = os.Remove(unixSock)
+		}
+		return bridge.TargetEndpoint{}, "", nil, sErr
+	}
+	return target, unixSock, validated.RedactedEnv, nil
+}
+
 func (k *Kernel) stageGeneration(
 	ctx context.Context,
 	spec ServiceSpec,
@@ -897,190 +1284,140 @@ func (k *Kernel) stageGeneration(
 		sem:  make(chan struct{}, spec.MaxConcurrent),
 	}
 
-	// 1. Resolve target endpoint and optionally validate + start supervised OS worker.
+	// Multi-worker pool scaling (Replicas > 1) for supervised BridgeV1 / HTTPWS services:
+	if spec.Worker != nil && spec.Replicas > 1 && (spec.Mode == ServiceModeBridgeV1 || spec.Mode == ServiceModeHTTPWS) {
+		staged.replicas = make([]*workerReplica, 0, spec.Replicas)
+		for i := 0; i < spec.Replicas; i++ {
+			procName := fmt.Sprintf("%s-g%d-r%d", spec.Name, genNum, i)
+			sockSuffix := fmt.Sprintf("g%dr%d", genNum, i)
+			tgt, uSock, redEnv, sErr := k.spawnSupervisedWorkerInstance(ctx, spec, procName, sockSuffix, trustPol)
+			if sErr != nil {
+				k.cleanupGeneration(ctx, staged, false)
+				return nil, sErr
+			}
+			if i == 0 {
+				staged.procName = procName
+				staged.unixSocket = uSock
+				staged.target = tgt
+				staged.redactedEnv = redEnv
+			}
+			rep := &workerReplica{
+				index:      i,
+				procName:   procName,
+				unixSocket: uSock,
+				target:     tgt,
+			}
+			if spec.Mode == ServiceModeBridgeV1 {
+				pool, pErr := k.newBridgePoolForSpec(spec, tgt)
+				if pErr != nil {
+					_ = k.supervisor.Stop(ctx, procName)
+					k.cleanupGeneration(ctx, staged, false)
+					return nil, pErr
+				}
+				rep.pool.Store(pool)
+			} else if spec.Mode == ServiceModeHTTPWS {
+				hRelay, hErr := k.buildHTTPRelayForSpec(spec, tgt)
+				if hErr != nil {
+					_ = k.supervisor.Stop(ctx, procName)
+					k.cleanupGeneration(ctx, staged, false)
+					return nil, hErr
+				}
+				rep.httpRelay = hRelay
+			}
+			if rErr := k.verifyTargetReadiness(ctx, spec, tgt); rErr != nil {
+				_ = k.supervisor.Stop(ctx, procName)
+				k.cleanupGeneration(ctx, staged, false)
+				return nil, rErr
+			}
+			staged.replicas = append(staged.replicas, rep)
+		}
+		return staged, nil
+	}
+
+	// Single-worker or StaticTarget path:
 	if spec.Worker != nil {
-		w := spec.Worker
 		procName := fmt.Sprintf("%s-g%d", spec.Name, genNum)
-		var unixSock string
-		var allocPort int
-		var tcpAddr, udpAddr string
-
-		if w.UseUnixSocket {
-			// Keep Unix socket filename concise so sun_path stays well below Darwin's 104-byte limit.
-			shortName := spec.Name
-			if len(shortName) > 18 {
-				shortName = shortName[:18]
-			}
-			unixSock = filepath.Join(k.ipcDir, fmt.Sprintf("%s-g%d.sock", shortName, genNum))
-			_ = os.Remove(unixSock)
-		}
-		if w.AllocatePort {
-			var err error
-			if spec.Mode == ServiceModeUDP {
-				allocPort, err = reserveEphemeralUDPPort()
-			} else {
-				allocPort, err = reserveEphemeralTCPPort()
-			}
-			if err != nil {
-				return nil, err
-			}
-			tcpAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(allocPort))
-			udpAddr = tcpAddr
-		}
-
-		expand := func(s string) string {
-			out := strings.ReplaceAll(s, "{UNIX_SOCKET}", unixSock)
-			out = strings.ReplaceAll(out, "{IPC_DIR}", k.ipcDir)
-			out = strings.ReplaceAll(out, "{TCP_ADDR}", tcpAddr)
-			out = strings.ReplaceAll(out, "{UDP_ADDR}", udpAddr)
-			if allocPort > 0 {
-				out = strings.ReplaceAll(out, "{PORT}", strconv.Itoa(allocPort))
-			}
-			return out
-		}
-
-		expandedArgs := make([]string, len(w.Args))
-		for i, a := range w.Args {
-			expandedArgs[i] = expand(a)
-		}
-		expandedEnv := make(map[string]string, len(w.Env))
-		for ek, ev := range w.Env {
-			expandedEnv[ek] = expand(ev)
-		}
-
-		// Enforce ExecutableTrustPolicy BEFORE registering or spawning any OS process!
-		validated, err := trustPol.ValidateLaunch(w.Command, expandedArgs, w.WorkingDir, expandedEnv)
-		if err != nil {
-			return nil, err
-		}
-
-		if w.UseUnixSocket {
-			staged.target = bridge.TargetEndpoint{Network: "unix", Address: unixSock}
-		} else if w.AllocatePort {
-			if spec.Mode == ServiceModeUDP {
-				staged.target = bridge.TargetEndpoint{Network: "udp", Address: udpAddr}
-			} else {
-				staged.target = bridge.TargetEndpoint{Network: "tcp", Address: tcpAddr}
-			}
-		} else if spec.StaticTarget != nil {
-			staged.target = *spec.StaticTarget
-		} else {
-			return nil, fmt.Errorf("%w: Worker for %q must set UseUnixSocket, AllocatePort, or StaticTarget", ErrInvalidServiceSpec, spec.Name)
-		}
-
-		restartPol := w.RestartPolicy
-		if restartPol == "" {
-			restartPol = pm.RestartOnFailure
-		}
-		grace := w.GracePeriod
-		if grace <= 0 {
-			grace = 2 * time.Second
-		}
-		startupTimeout := w.StartupTimeout
-		if startupTimeout <= 0 {
-			startupTimeout = spec.ReadinessTimeout
-		}
-
-		var readinessProbe *pm.ProbeSpec
-		if w.UseUnixSocket {
-			readinessProbe = &pm.ProbeSpec{
-				Type:     pm.ProbeFile,
-				Target:   unixSock,
-				Interval: 20 * time.Millisecond,
-				Timeout:  250 * time.Millisecond,
-			}
-		} else if w.AllocatePort && spec.Mode != ServiceModeUDP {
-			readinessProbe = &pm.ProbeSpec{
-				Type:     pm.ProbeTCP,
-				Target:   tcpAddr,
-				Interval: 20 * time.Millisecond,
-				Timeout:  250 * time.Millisecond,
-			}
-		}
-
-		pmSpec := pm.ProcessSpec{
-			Name:           procName,
-			Group:          spec.RuntimeFamily,
-			Instances:      1,
-			Command:        validated.CanonicalCommand,
-			Args:           validated.Args,
-			ShellMode:      false, // Unconditionally disabled for command-injection safety
-			WorkingDir:     validated.CanonicalWorkDir,
-			Env:            validated.RuntimeEnv,
-			InheritEnv:     false,
-			SecretEnvKeys:  append([]string(nil), trustPol.SecretEnvKeys...),
-			Mode:           pm.ModeService,
-			RestartPolicy:  restartPol,
-			Backoff:        w.Backoff,
-			Signals: pm.SignalPolicy{
-				StopSignal:        "SIGTERM",
-				ReloadSignal:      "SIGHUP",
-				GracePeriod:       grace,
-				KillProcessGroup:  true,
-				PipeDrainDeadline: 200 * time.Millisecond,
-			},
-			Resources:      w.Resources,
-			StartupTimeout: startupTimeout,
-			ReadinessProbe: readinessProbe,
-		}
-
-		if err := k.supervisor.Register(pmSpec); err != nil {
-			return nil, err
+		sockSuffix := fmt.Sprintf("g%d", genNum)
+		tgt, uSock, redEnv, sErr := k.spawnSupervisedWorkerInstance(ctx, spec, procName, sockSuffix, trustPol)
+		if sErr != nil {
+			return nil, sErr
 		}
 		staged.procName = procName
-		staged.unixSocket = unixSock
-		staged.redactedEnv = validated.RedactedEnv
-
-		startCtx, cancel := context.WithTimeout(ctx, startupTimeout)
-		err = k.supervisor.Start(startCtx, procName)
-		cancel()
-		if err != nil {
-			k.cleanupGeneration(ctx, staged, false)
-			return nil, err
-		}
+		staged.unixSocket = uSock
+		staged.target = tgt
+		staged.redactedEnv = redEnv
 	} else if spec.StaticTarget != nil {
 		staged.target = *spec.StaticTarget
 	}
 
-	// 2. Construct protocol-specific bridge relays / pools and verify wire readiness & capabilities.
+	if err := k.wireRelaysForGeneration(ctx, staged); err != nil {
+		k.cleanupGeneration(ctx, staged, false)
+		return nil, err
+	}
+	return staged, nil
+}
+
+func (k *Kernel) buildHTTPRelayForSpec(spec ServiceSpec, target bridge.TargetEndpoint) (*bridge.HTTPRelay, error) {
+	hCfg := bridge.DefaultHTTPRelayConfig(target)
+	hCfg.Policy = k.destPolicy
+	if spec.HeaderPolicy != nil {
+		hCfg.HeaderPolicy = *spec.HeaderPolicy
+	}
+	if spec.StripHTTPPrefix {
+		hCfg.StripPathPrefix = spec.HTTPRoutePrefix
+	}
+	hCfg.DialTimeout = spec.DialTimeout
+	hCfg.StallTimeout = spec.StallTimeout
+	hCfg.ResponseHeaderLimit = spec.ResponseHeaderLimit
+	hCfg.MaxConcurrent = spec.MaxConcurrent
+	return bridge.NewHTTPRelay(hCfg)
+}
+
+func (k *Kernel) wireRelaysForGeneration(ctx context.Context, staged *serviceGeneration) error {
+	spec := staged.spec
 	switch spec.Mode {
 	case ServiceModeNativeGo:
-		// In-process Go handler; ready immediately.
+		return nil
 
 	case ServiceModeHTTPWS:
-		hCfg := bridge.DefaultHTTPRelayConfig(staged.target)
-		hCfg.Policy = k.destPolicy
-		if spec.HeaderPolicy != nil {
-			hCfg.HeaderPolicy = *spec.HeaderPolicy
-		}
-		if spec.StripHTTPPrefix {
-			hCfg.StripPathPrefix = spec.HTTPRoutePrefix
-		}
-		hCfg.DialTimeout = spec.DialTimeout
-		hCfg.StallTimeout = spec.StallTimeout
-		hCfg.ResponseHeaderLimit = spec.ResponseHeaderLimit
-		hCfg.MaxConcurrent = spec.MaxConcurrent
-		relay, err := bridge.NewHTTPRelay(hCfg)
+		relay, err := k.buildHTTPRelayForSpec(spec, staged.target)
 		if err != nil {
-			k.cleanupGeneration(ctx, staged, false)
-			return nil, err
+			return err
 		}
 		staged.httpRelay = relay
-		if err := k.verifyTargetReadiness(ctx, spec, staged.target); err != nil {
-			k.cleanupGeneration(ctx, staged, false)
-			return nil, err
+		return k.verifyTargetReadiness(ctx, spec, staged.target)
+
+	case ServiceModeFastCGI:
+		docRoot := spec.FastCGIDocumentRoot
+		if strings.TrimSpace(docRoot) == "" && spec.FastCGIScriptFilename != "" {
+			docRoot = filepath.Dir(spec.FastCGIScriptFilename)
 		}
+		fCfg := bridge.DefaultFastCGIConfig(staged.target, docRoot, spec.FastCGIScriptFilename)
+		fCfg.Policy = k.destPolicy
+		if spec.HeaderPolicy != nil {
+			fCfg.HeaderPolicy = *spec.HeaderPolicy
+		}
+		if spec.StripHTTPPrefix {
+			fCfg.StripPathPrefix = spec.HTTPRoutePrefix
+		}
+		fCfg.MaxPoolSize = spec.MaxPoolSize
+		fCfg.MaxConcurrent = spec.MaxConcurrent
+		fCfg.DialTimeout = spec.DialTimeout
+		relay, err := bridge.NewFastCGIRelay(fCfg)
+		if err != nil {
+			return err
+		}
+		staged.fcgiRelay = relay
+		return k.verifyTargetReadiness(ctx, spec, staged.target)
 
 	case ServiceModeBridgeV1:
 		pool, err := k.newBridgePoolForSpec(spec, staged.target)
 		if err != nil {
-			k.cleanupGeneration(ctx, staged, false)
-			return nil, err
+			return err
 		}
 		staged.bridgePool = pool
 		if err := k.verifyTargetReadiness(ctx, spec, staged.target); err != nil {
-			k.cleanupGeneration(ctx, staged, false)
-			return nil, err
+			return err
 		}
 		if len(spec.TCPPrefix) > 0 {
 			tCfg := bridge.DefaultTCPRelayConfig(staged.target)
@@ -1088,17 +1425,16 @@ func (k *Kernel) stageGeneration(
 			tCfg.DialTimeout = spec.DialTimeout
 			tCfg.StallTimeout = spec.StallTimeout
 			tCfg.MaxConcurrentStreams = spec.MaxConcurrent
-			// Strip custom prefix if it isn't rawgo.bridge/v1's own "RBG1" magic.
 			if string(spec.TCPPrefix) != string(bridge.WireMagicBytes[:]) {
 				tCfg.StripInitialPrefix = spec.TCPPrefix
 			}
 			relay, err := bridge.NewTCPRelay(tCfg)
 			if err != nil {
-				k.cleanupGeneration(ctx, staged, false)
-				return nil, err
+				return err
 			}
 			staged.tcpRelay = relay
 		}
+		return nil
 
 	case ServiceModeRawTCP:
 		tCfg := bridge.DefaultTCPRelayConfig(staged.target)
@@ -1108,14 +1444,10 @@ func (k *Kernel) stageGeneration(
 		tCfg.MaxConcurrentStreams = spec.MaxConcurrent
 		relay, err := bridge.NewTCPRelay(tCfg)
 		if err != nil {
-			k.cleanupGeneration(ctx, staged, false)
-			return nil, err
+			return err
 		}
 		staged.tcpRelay = relay
-		if err := k.verifyTargetReadiness(ctx, spec, staged.target); err != nil {
-			k.cleanupGeneration(ctx, staged, false)
-			return nil, err
-		}
+		return k.verifyTargetReadiness(ctx, spec, staged.target)
 
 	case ServiceModeUDP:
 		uCfg := bridge.DefaultUDPRelayConfig(staged.target)
@@ -1131,17 +1463,12 @@ func (k *Kernel) stageGeneration(
 		}
 		relay, err := bridge.NewUDPRelay(uCfg)
 		if err != nil {
-			k.cleanupGeneration(ctx, staged, false)
-			return nil, err
+			return err
 		}
 		staged.udpRelay = relay
-		if err := k.verifyTargetReadiness(ctx, spec, staged.target); err != nil {
-			k.cleanupGeneration(ctx, staged, false)
-			return nil, err
-		}
+		return k.verifyTargetReadiness(ctx, spec, staged.target)
 	}
-
-	return staged, nil
+	return nil
 }
 
 func (k *Kernel) newBridgePoolForSpec(spec ServiceSpec, target bridge.TargetEndpoint) (*bridge.ClientPool, error) {
@@ -1152,6 +1479,7 @@ func (k *Kernel) newBridgePoolForSpec(spec ServiceSpec, target bridge.TargetEndp
 	cCfg.DialTimeout = spec.DialTimeout
 	cCfg.HandshakeTimeout = spec.ReadinessTimeout
 	cCfg.MaxPoolSize = spec.MaxPoolSize
+	cCfg.HostHandler = k.dispatchHostCallback
 	return bridge.NewClientPool(cCfg)
 }
 
@@ -1175,6 +1503,7 @@ func (k *Kernel) verifyTargetReadiness(ctx context.Context, spec ServiceSpec, ta
 			cCfg.RequiredCapabilities = spec.RequiredCapabilities
 			cCfg.DialTimeout = 500 * time.Millisecond
 			cCfg.HandshakeTimeout = 750 * time.Millisecond
+			cCfg.HostHandler = k.dispatchHostCallback
 			cli, err := bridge.DialClient(attemptCtx, cCfg)
 			cancel()
 			if err == nil {
@@ -1188,7 +1517,7 @@ func (k *Kernel) verifyTargetReadiness(ctx context.Context, spec ServiceSpec, ta
 				return fmt.Errorf("%w: %v", ErrIncompatibleContract, err)
 			}
 
-		case ServiceModeHTTPWS, ServiceModeRawTCP:
+		case ServiceModeHTTPWS, ServiceModeFastCGI, ServiceModeRawTCP:
 			conn, err := bridge.DialValidatedStream(attemptCtx, target, k.destPolicy, 400*time.Millisecond)
 			cancel()
 			if err == nil {
@@ -1369,7 +1698,7 @@ func (k *Kernel) registerInDiscovery(ctx context.Context, gen *serviceGeneration
 	proto := "tcp"
 	pathPart := ""
 	switch spec.Mode {
-	case ServiceModeHTTPWS, ServiceModeNativeGo:
+	case ServiceModeHTTPWS, ServiceModeFastCGI, ServiceModeNativeGo:
 		proto = "http"
 		pathPart = spec.HTTPRoutePrefix
 	case ServiceModeUDP:
@@ -1412,7 +1741,7 @@ func (k *Kernel) registerInDiscovery(ctx context.Context, gen *serviceGeneration
 func (k *Kernel) rebuildHTTPPrefixOrderLocked() {
 	var names []string
 	for name, gen := range k.services {
-		if gen.spec.HTTPRoutePrefix != "" && (gen.spec.Mode == ServiceModeHTTPWS || gen.spec.NativeHTTP != nil) {
+		if gen.spec.HTTPRoutePrefix != "" && (gen.spec.Mode == ServiceModeHTTPWS || gen.spec.Mode == ServiceModeFastCGI || gen.spec.NativeHTTP != nil) {
 			names = append(names, name)
 		}
 	}
@@ -1429,6 +1758,14 @@ func (k *Kernel) rebuildHTTPPrefixOrderLocked() {
 }
 
 func (k *Kernel) dispatchDynamicHTTP(w http.ResponseWriter, r *http.Request) {
+	if k.enterprise != nil && k.enterprise.wafShield != nil {
+		k.enterprise.wafShield.Middleware(http.HandlerFunc(k.dispatchDynamicHTTPAfterWAF)).ServeHTTP(w, r)
+		return
+	}
+	k.dispatchDynamicHTTPAfterWAF(w, r)
+}
+
+func (k *Kernel) dispatchDynamicHTTPAfterWAF(w http.ResponseWriter, r *http.Request) {
 	reqPath := r.URL.Path
 	k.mu.RLock()
 	var matched *serviceGeneration
@@ -1455,21 +1792,80 @@ func (k *Kernel) dispatchDynamicHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"error":{"code":"SERVICE_UNAVAILABLE","service":%q}}`, matched.spec.Name)
 		return
 	}
-	if matched.spec.Mode == ServiceModeNativeGo && matched.spec.NativeHTTP != nil {
+
+	targetGen, cSlot := k.selectGenerationForTraffic(matched, r.Header.Get("X-RawGo-Canary"))
+
+	// Start cross-language W3C HTTP ingress span and inject updated traceparent into r.Header!
+	var span *telemetry.Span
+	ctx := r.Context()
+	if k.enterprise != nil && k.enterprise.tracer != nil {
+		ctx, _ = telemetry.Extract(ctx, telemetry.HTTPCarrier(r.Header))
+		ctx, span = k.enterprise.tracer.Start(
+			ctx,
+			"http."+targetGen.spec.Name,
+			telemetry.WithServiceName("rawgo-unified-ingress"),
+			telemetry.WithSpanKind("SERVER"),
+			telemetry.WithTransport("http"),
+			telemetry.WithOperation(r.Method+" "+r.URL.Path),
+			telemetry.WithAttributes(map[string]any{
+				"http.method":     r.Method,
+				"http.path":       r.URL.Path,
+				"runtime.service": targetGen.spec.Name,
+				"runtime.mode":    string(targetGen.spec.Mode),
+				"runtime.canary":  cSlot != nil,
+			}),
+		)
+		r = r.Clone(ctx)
+		telemetry.Inject(ctx, telemetry.HTTPCarrier(r.Header))
+		w.Header().Set("X-Trace-ID", span.SpanContext().TraceID)
+	}
+
+	tw := &traceStatusResponseWriter{
+		ResponseWriter: w,
+		kernel:         k,
+		status:         http.StatusOK,
+	}
+	defer func() {
+		if span != nil {
+			span.SetAttribute("http.status_code", tw.status)
+			if tw.status >= 500 || tw.uncertain {
+				span.SetStatus("ERROR", fmt.Sprintf("HTTP %d", tw.status))
+			} else {
+				span.SetStatus("OK", "")
+			}
+			span.End()
+		}
+		if cSlot != nil {
+			k.recordCanaryOutcome(cSlot, tw.status >= 500, tw.uncertain)
+		}
+	}()
+
+	if targetGen.spec.Mode == ServiceModeNativeGo && targetGen.spec.NativeHTTP != nil {
 		select {
-		case matched.sem <- struct{}{}:
-			defer func() { <-matched.sem }()
-			matched.spec.NativeHTTP.ServeHTTP(w, r)
+		case targetGen.sem <- struct{}{}:
+			defer func() { <-targetGen.sem }()
+			targetGen.spec.NativeHTTP.ServeHTTP(tw, r)
 		default:
-			http.Error(w, `{"error":{"code":"SERVICE_OVERLOADED"}}`, http.StatusServiceUnavailable)
+			http.Error(tw, `{"error":{"code":"SERVICE_OVERLOADED"}}`, http.StatusServiceUnavailable)
 		}
 		return
 	}
-	if matched.httpRelay != nil {
-		matched.httpRelay.ServeHTTP(w, r)
+	if targetGen.fcgiRelay != nil {
+		targetGen.fcgiRelay.ServeHTTP(tw, r)
 		return
 	}
-	http.NotFound(w, r)
+	if len(targetGen.replicas) > 0 {
+		idx := int((targetGen.rrSeq.Add(1) - 1) % uint64(len(targetGen.replicas)))
+		if rep := targetGen.replicas[idx]; rep != nil && rep.httpRelay != nil {
+			rep.httpRelay.ServeHTTP(tw, r)
+			return
+		}
+	}
+	if targetGen.httpRelay != nil {
+		targetGen.httpRelay.ServeHTTP(tw, r)
+		return
+	}
+	http.NotFound(tw, r)
 }
 
 func (k *Kernel) acquireBridgeGeneration(serviceName string) (*serviceGeneration, func(), error) {
@@ -1480,7 +1876,7 @@ func (k *Kernel) acquireBridgeGeneration(serviceName string) (*serviceGeneration
 	if gen == nil {
 		return nil, nil, fmt.Errorf("%w: %q", ErrServiceNotFound, clean)
 	}
-	if gen.stopped.Load() || !gen.ready.Load() || gen.bridgePool == nil {
+	if gen.stopped.Load() || !gen.ready.Load() || (gen.bridgePool == nil && len(gen.replicas) == 0) {
 		return nil, nil, fmt.Errorf("%w: %q", ErrServiceUnavailable, clean)
 	}
 	select {
@@ -1638,6 +2034,18 @@ func (k *Kernel) closeRelaysAndPool(ctx context.Context, gen *serviceGeneration)
 	if gen == nil {
 		return
 	}
+	for _, rep := range gen.replicas {
+		rep.stopped.Store(true)
+		if rep.httpRelay != nil {
+			_ = rep.httpRelay.Shutdown(ctx)
+		}
+		if oldPool := rep.pool.Swap(nil); oldPool != nil {
+			_ = oldPool.Close()
+		}
+	}
+	if gen.fcgiRelay != nil {
+		_ = gen.fcgiRelay.Close()
+	}
 	if gen.httpRelay != nil {
 		_ = gen.httpRelay.Shutdown(ctx)
 	}
@@ -1662,6 +2070,14 @@ func (k *Kernel) cleanupGeneration(ctx context.Context, gen *serviceGeneration, 
 		defer cancel()
 	}
 	k.closeRelaysAndPool(ctx, gen)
+	for _, rep := range gen.replicas {
+		if rep.procName != "" {
+			_ = k.supervisor.Stop(ctx, rep.procName)
+		}
+		if rep.unixSocket != "" {
+			_ = os.Remove(rep.unixSocket)
+		}
+	}
 	if gen.procName != "" {
 		_ = k.supervisor.Stop(ctx, gen.procName)
 	}
@@ -1686,28 +2102,68 @@ func (k *Kernel) snapshotService(gen *serviceGeneration) ServiceRuntimeStatus {
 			pid = st.PID
 		}
 	}
+	var replicaPIDs []int
+	for _, rep := range gen.replicas {
+		if rep.procName != "" {
+			if st, err := k.supervisor.Status(rep.procName); err == nil && st.PID > 0 {
+				replicaPIDs = append(replicaPIDs, st.PID)
+			}
+		}
+	}
 	redacted := make(map[string]string, len(gen.redactedEnv))
 	for ek, ev := range gen.redactedEnv {
 		redacted[ek] = ev
 	}
+
+	var canaryActive bool
+	var canaryGen uint64
+	var canaryVer string
+	var canaryWeight int
+	var autoRollbacks uint64
+	if k.enterprise != nil {
+		k.enterprise.canaryMu.RLock()
+		if slot := k.enterprise.canaries[gen.spec.Name]; slot != nil && !slot.rolledBack.Load() && slot.gen != nil {
+			canaryActive = true
+			canaryGen = slot.gen.gen
+			canaryVer = slot.gen.spec.Version
+			canaryWeight = int(slot.weightBps.Load())
+		}
+		if cnt := k.enterprise.autoRollbacks[gen.spec.Name]; cnt != nil {
+			autoRollbacks = cnt.Load()
+		}
+		k.enterprise.canaryMu.RUnlock()
+	}
+
+	replicasCount := gen.spec.Replicas
+	if replicasCount <= 0 {
+		replicasCount = 1
+	}
+
 	return ServiceRuntimeStatus{
-		Name:             gen.spec.Name,
-		RuntimeFamily:    gen.spec.RuntimeFamily,
-		Version:          gen.spec.Version,
-		Mode:             gen.spec.Mode,
-		Generation:       gen.gen,
-		ProcessName:      gen.procName,
-		ProcessState:     pState,
-		PID:              pid,
-		Target:           gen.target.String(),
-		UnixSocket:       gen.unixSocket,
-		Capabilities:     append([]string(nil), gen.spec.Capabilities...),
-		Stopped:          gen.stopped.Load(),
-		Ready:            gen.ready.Load() && !gen.stopped.Load(),
-		RedactedEnv:      redacted,
-		DiscoveryLeaseID: gen.discoveryLeaseID,
-		LastRecoveryDur:  time.Duration(gen.lastRecoveryNs.Load()),
-		BridgeMetrics:    gen.metricsSnapshot(),
+		Name:                gen.spec.Name,
+		RuntimeFamily:       gen.spec.RuntimeFamily,
+		Version:             gen.spec.Version,
+		Mode:                gen.spec.Mode,
+		Generation:          gen.gen,
+		Replicas:            replicasCount,
+		ActiveReplicaPIDs:   cloneSortedPIDs(replicaPIDs),
+		ProcessName:         gen.procName,
+		ProcessState:        pState,
+		PID:                 pid,
+		Target:              gen.target.String(),
+		UnixSocket:          gen.unixSocket,
+		Capabilities:        append([]string(nil), gen.spec.Capabilities...),
+		Stopped:             gen.stopped.Load(),
+		Ready:               gen.ready.Load() && !gen.stopped.Load(),
+		RedactedEnv:         redacted,
+		DiscoveryLeaseID:    gen.discoveryLeaseID,
+		LastRecoveryDur:     time.Duration(gen.lastRecoveryNs.Load()),
+		CanaryActive:        canaryActive,
+		CanaryGeneration:    canaryGen,
+		CanaryVersion:       canaryVer,
+		CanaryWeightBps:     canaryWeight,
+		CanaryAutoRollbacks: autoRollbacks,
+		BridgeMetrics:       gen.metricsSnapshot(),
 	}
 }
 
