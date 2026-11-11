@@ -255,6 +255,10 @@ require (
 	rawgo.local/primitives/trustregion v0.1.0
 	rawgo.local/primitives/lyndon v0.1.0
 	rawgo.local/primitives/imex v0.1.0
+	rawgo.local/primitives/gomory v0.1.0
+	rawgo.local/primitives/sqp v0.1.0
+	rawgo.local/primitives/bitap v0.1.0
+	rawgo.local/primitives/rkc v0.1.0
 )
 
 replace (
@@ -510,4 +514,8 @@ replace (
 	rawgo.local/primitives/trustregion => ../primitives/trustregion
 	rawgo.local/primitives/lyndon => ../primitives/lyndon
 	rawgo.local/primitives/imex => ../primitives/imex
+	rawgo.local/primitives/gomory => ../primitives/gomory
+	rawgo.local/primitives/sqp => ../primitives/sqp
+	rawgo.local/primitives/bitap => ../primitives/bitap
+	rawgo.local/primitives/rkc => ../primitives/rkc
 )
