@@ -218,10 +218,16 @@ func quoteCompoundIdent(ident string, quoteChar byte) (string, error) {
 // identifiers, backtick-quoted identifiers, PostgreSQL `$$...$$` / `$tag$...$tag$` dollar
 // quotes, `--` and `#` line comments, and `/* ... */` block comments!
 func Rebind(d Dialect, query string) (string, int) {
+	if strings.IndexByte(query, '?') < 0 {
+		return query, 0
+	}
 	if d == nil {
 		d = MySQL
 	}
 	isBackslashEscape := d.PlaceholderStyle() == PlaceholderQuestion
+	if isBackslashEscape && !strings.Contains(query, "??") && !strings.ContainsAny(query, "'\"`-#/*") {
+		return query, strings.Count(query, "?")
+	}
 	isPostgres := d.PlaceholderStyle() == PlaceholderDollar
 
 	var out strings.Builder

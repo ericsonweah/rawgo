@@ -82,6 +82,88 @@ accounts, err := rawsql.All[Account](ctx, db, q)
 
 ---
 
+## 3. Relational ORM (`Model[T]`, Relationships, Unambiguous Writes & Compiled Plans)
+
+`rawgo-sql` includes a full-featured relational ORM over the exact same `Executor` (`*rawsql.DB`, `*rawsql.Conn`, `*rawsql.Tx`) or caller-owned `*sql.DB` (`rawsql.ModelFromSQL[T](stdDB, rawsql.MySQL)`):
+
+### Ordinary Go Structs & Explicit Overrides
+Models are ordinary Go structs with `db` and `rawgo`/`orm` struct tags or programmatic `ModelOption` overrides (`WithTable`, `WithPrimaryKey`, `WithColumnMap`, `WithSoftDeleteColumn`, `WithTenantColumn`, `WithVersionColumn`, `WithFillable`, `WithGuarded`, `WithRelation`):
+
+```go
+type Order struct {
+	ID            int64                  `db:"id,pk,auto"`
+	TenantID      int64                  `db:"tenant_id,tenant"`
+	CustomerID    int64                  `db:"customer_id,fillable"`
+	OrderNumber   string                 `db:"order_number,fillable"`
+	Status        string                 `db:"status,fillable"`
+	DiscountCents int64                  `db:"discount_cents,fillable"`
+	TaxExempt     bool                   `db:"tax_exempt,fillable"`
+	Notes         string                 `db:"notes,fillable"`
+	CouponCode    rawsql.Null[string]    `db:"coupon_code,fillable"`
+	Total         rawsql.Decimal         `db:"total,fillable"`
+	InternalFlag  string                 `db:"internal_flag,guarded"`
+	Version       int64                  `db:"version,version"`
+	ItemsCount    int64                  `db:"items_count" rawgo:"count_of:Items"`
+	Customer      *Customer              `rawgo:"relation:belongs_to,fk:customer_id,ref:id"`
+	Items         []OrderItem            `rawgo:"relation:has_many,fk:order_id,ref:id,order:id asc"`
+	Tags          []Tag                  `rawgo:"relation:many_to_many,pivot:order_tags,fk:order_id,rfk:tag_id,ref:id,rref:id"`
+	CreatedAt     time.Time              `db:"created_at,created_at"`
+	UpdatedAt     time.Time              `db:"updated_at,updated_at"`
+	DeletedAt     rawsql.Null[time.Time] `db:"deleted_at,soft_delete"`
+}
+
+func (Order) TableName() string { return "orders" }
+```
+
+### Immutable Query Chaining, Eager Loading, Per-Parent Window Limits & Query Budgets
+Every `ModelQuery[T]` method clones on write — base queries and scopes (`Scopes(...)`) can be shared across goroutines and request handlers without leaking predicates or pagination state:
+
+```go
+bctx, tracker := rawsql.WithQueryBudget(ctx, 5) // Enforce max 5 SQL round-trips
+
+page, err := rawsql.Model[Order](db).
+	ForTenant(tenantID).
+	WhereEq("status", "paid").
+	WithCount("Items").
+	With("Customer", "Tags").
+	WithConstrained("Items", func(rq *rawsql.RelationQuery) *rawsql.RelationQuery {
+		return rq.OrderBy("unit_price", rawsql.Desc).PerParentLimit(2) // ROW_NUMBER() OVER (PARTITION BY order_id ...)
+	}).
+	WhereHas("Items", func(rq *rawsql.RelationQuery) *rawsql.RelationQuery {
+		return rq.WhereEq("sku", "SRV-BLADE-01") // Single SQL EXISTS (...) subquery
+	}).
+	OrderBy("id", rawsql.Desc).
+	Paginate(bctx, 1, 20)
+```
+
+### Unambiguous Partial Updates (`Changeset[T]` / `Patch[T]`) & Safety Guards
+`Changeset[T]` distinguishes omitted fields from explicit Go zero values (`0`, `false`, `""`), SQL `NULL`, SQL `DEFAULT`, and raw expressions:
+
+```go
+patch := rawsql.NewChangeset[Order]().
+	Set("discount_cents", int64(0)). // Binds 0 (`discount_cents = ?`)
+	Set("tax_exempt", false).        // Binds false (`tax_exempt = ?`)
+	Set("notes", "").                // Binds "" (`notes = ?`)
+	SetNull("coupon_code").          // Emits `coupon_code = NULL`
+	SetDefault("status")             // Emits `status = DEFAULT`
+
+err := rawsql.Model[Order](tx).ForTenant(tenantID).PatchModel(ctx, &order, patch)
+```
+- **Partial Projection Write Guard**: Calling `ReplaceModel` on a struct hydrated via `.Select(...)` / `.Omit(...)` fails closed with `ErrPartialModelWrite` so unloaded columns are never overwritten with zero values.
+- **Mass-Assignment Guard**: `Changeset[T].FromMap(input, allowedCols...)` rejects primary keys, tenant keys, version columns, and `guarded` columns with `ErrMassAssignmentBlocked`.
+
+### Pre-Compiled ORM Plans (`CompiledSelectPlan[T, P]`)
+For latency-critical endpoints, `CompileSelectPlan[T, P]` pre-compiles dialect-specific SQL, column-to-struct-field index paths, and a `sync.Pool` scan buffer once at startup, cutting per-query ORM allocations by **~75%**:
+
+```go
+plan, err := rawsql.CompileSelectPlan[Order, OrderSummaryDTO](
+	rawsql.Model[Order](db).ForTenant(int64(0)).WhereEq("id", int64(0)).Limit(1),
+)
+summary, err := plan.First(ctx, db, tenantID, orderID, 1)
+```
+
+---
+
 ## 3. Transactions, Savepoints, Outcome Certainty, & Retries
 
 ```go

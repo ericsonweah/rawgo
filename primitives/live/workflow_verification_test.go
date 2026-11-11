@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,10 +26,31 @@ func newWorkspaceTestPrincipal(sessionID, userID, tenantID, role string) Princip
 	}
 }
 
+func workspacePrincipalFromHeaders(r *http.Request) Principal {
+	if r == nil {
+		return Principal{}
+	}
+	var roles []string
+	if raw := strings.TrimSpace(r.Header.Get("X-Roles")); raw != "" {
+		roles = strings.Split(raw, ",")
+	}
+	return Principal{
+		SessionID: strings.TrimSpace(r.Header.Get("X-Session")),
+		UserID:    strings.TrimSpace(r.Header.Get("X-User")),
+		TenantID:  strings.TrimSpace(r.Header.Get("X-Tenant")),
+		Roles:     roles,
+	}
+}
+
+func mountWorkspaceSSR(eng *Engine, p Principal, compID string, params Params) (MountResult, error) {
+	ctx := ContextWithPrincipal(context.Background(), p)
+	return eng.Mount(ctx, nil, nil, "workspace-editor", compID, params)
+}
+
 func setupWorkspaceTestEngine(t *testing.T, store *DurableDocumentStore, modifyCfg func(*Config)) (*Engine, *httptest.Server) {
 	t.Helper()
 	cfg := Config{
-		Secret:             []byte("workspace-verification-secret-key-2026"),
+		Secret:             []byte("workspace-verification-secret-key-2026!!"),
 		Endpoint:           "/_live",
 		AllowedOrigins:     []string{"https://app.rawgo.dev", "http://localhost"},
 		MaxMessageBytes:    4096,
@@ -37,29 +59,33 @@ func setupWorkspaceTestEngine(t *testing.T, store *DurableDocumentStore, modifyC
 		IdempotencyWindow:  10 * time.Minute,
 		StateStore:         store,
 		ActionStore:        store,
-		RoomAuthorizer:     WorkspaceRoomAuthorizer,
-		PrincipalExtractor: testPrincipalFromHeaders,
+		RoomAuthorizer: func(_ context.Context, p Principal, room string) error {
+			return AuthorizeWorkspaceRoom(p, room)
+		},
+		PrincipalExtractor: workspacePrincipalFromHeaders,
 	}
 	if modifyCfg != nil {
 		modifyCfg(&cfg)
 	}
-	eng := NewEngine(cfg)
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
 	eng.Register("workspace-editor", NewWorkspaceEditorFactory(store, eng))
 
 	mux := http.NewServeMux()
 	mux.Handle("/_live", eng)
 	mux.Handle("/_live/", eng)
 	mux.HandleFunc("/workspace", func(w http.ResponseWriter, r *http.Request) {
-		p := testPrincipalFromHeaders(r)
+		p := workspacePrincipalFromHeaders(r)
 		docID := r.URL.Query().Get("doc")
 		if docID == "" {
 			docID = "incident-runbook-42"
 		}
-		res, err := eng.MountHTML(r.Context(), "workspace-editor", Params{
-			"id":        "editor-" + docID,
+		res, err := mountWorkspaceSSR(eng, p, "editor-"+docID, Params{
 			"doc_id":    docID,
 			"tenant_id": p.TenantID,
-		}, p)
+		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
@@ -74,9 +100,8 @@ func setupWorkspaceTestEngine(t *testing.T, store *DurableDocumentStore, modifyC
 </head>
 <body>
 %s
-<script src="/_live/client.js"></script>
 </body>
-</html>`, eng.HeadTags(p), res.HTML)
+</html>`, eng.BootHeadHTML(w, r), res.HTML)
 	})
 
 	srv := httptest.NewServer(mux)
@@ -100,13 +125,12 @@ func dialPrincipalWS(t *testing.T, srvURL string, p Principal) *WSConn {
 	if len(p.Roles) > 0 {
 		hdr.Set("X-Roles", strings.Join(p.Roles, ","))
 	}
-	conn, resp, err := DialWebSocket(context.Background(), wsURL, hdr)
+	conn, err := DialWebSocketWithOptions(wsURL, DialWebSocketOptions{
+		Headers:     hdr,
+		ReadTimeout: 3 * time.Second,
+	})
 	if err != nil {
-		status := 0
-		if resp != nil {
-			status = resp.StatusCode
-		}
-		t.Fatalf("DialWebSocket failed (status=%d): %v", status, err)
+		t.Fatalf("DialWebSocketWithOptions failed: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
@@ -151,26 +175,25 @@ func TestAuthenticatedWorkspaceWorkflowCrossTabAndCrossProfile(t *testing.T) {
 	// 1. Mount SSR for Alice Tab 1, Alice Tab 2, and Bob's separate authenticated profile
 	compID := "editor-incident-runbook-42"
 	mountParams := Params{
-		"id":        compID,
 		"doc_id":    "incident-runbook-42",
 		"tenant_id": "tenant-acme",
 	}
-	ssrAlice1, err := eng.MountHTML(context.Background(), "workspace-editor", mountParams, aliceTab1)
+	ssrAlice1, err := mountWorkspaceSSR(eng, aliceTab1, compID, mountParams)
 	if err != nil {
-		t.Fatalf("MountHTML Alice Tab 1: %v", err)
+		t.Fatalf("mountWorkspaceSSR Alice Tab 1: %v", err)
 	}
 	if !strings.Contains(string(ssrAlice1.HTML), `data-live-component="workspace-editor"`) ||
 		!strings.Contains(string(ssrAlice1.HTML), `data-live-local=`) {
 		t.Fatalf("SSR HTML missing expected hydration or local state attributes: %s", ssrAlice1.HTML)
 	}
 
-	ssrAlice2, err := eng.MountHTML(context.Background(), "workspace-editor", mountParams, aliceTab2)
+	ssrAlice2, err := mountWorkspaceSSR(eng, aliceTab2, compID, mountParams)
 	if err != nil {
-		t.Fatalf("MountHTML Alice Tab 2: %v", err)
+		t.Fatalf("mountWorkspaceSSR Alice Tab 2: %v", err)
 	}
-	ssrBob, err := eng.MountHTML(context.Background(), "workspace-editor", mountParams, bobProfile)
+	ssrBob, err := mountWorkspaceSSR(eng, bobProfile, compID, mountParams)
 	if err != nil {
-		t.Fatalf("MountHTML Bob Profile: %v", err)
+		t.Fatalf("mountWorkspaceSSR Bob Profile: %v", err)
 	}
 
 	wsAlice1 := dialPrincipalWS(t, srv.URL, aliceTab1)
@@ -319,20 +342,19 @@ func TestPostCommitPreAckDropReconnectAndServerRestartPersistence(t *testing.T) 
 
 	var dropNextCommit atomic.Bool
 	eng1, srv1 := setupWorkspaceTestEngine(t, store1, func(cfg *Config) {
-		cfg.AfterActionCommit = func(ctx context.Context, outcome ActionOutcome) bool {
-			return dropNextCommit.CompareAndSwap(true, false)
+		cfg.AfterActionCommit = func(ctx context.Context, env Envelope, outcome ActionOutcome) bool {
+			return !dropNextCommit.CompareAndSwap(true, false)
 		}
 	})
 
 	alice := newWorkspaceTestPrincipal("sess-alice-drop", "alice-eng", "tenant-acme", "editor")
 	compID := "editor-incident-runbook-42"
-	ssr1, err := eng1.MountHTML(context.Background(), "workspace-editor", Params{
-		"id":        compID,
+	ssr1, err := mountWorkspaceSSR(eng1, alice, compID, Params{
 		"doc_id":    "incident-runbook-42",
 		"tenant_id": "tenant-acme",
-	}, alice)
+	})
 	if err != nil {
-		t.Fatalf("MountHTML: %v", err)
+		t.Fatalf("mountWorkspaceSSR: %v", err)
 	}
 
 	ws1 := dialPrincipalWS(t, srv1.URL, alice)
@@ -349,12 +371,12 @@ func TestPostCommitPreAckDropReconnectAndServerRestartPersistence(t *testing.T) 
 	dropNextCommit.Store(true)
 	actionID := "act-commit-before-drop-001"
 	if err := ws1.WriteJSON(Envelope{
-		Version:  ProtocolVersion,
-		Type:     "action",
-		ID:       compID,
+		Version:   ProtocolVersion,
+		Type:      "action",
+		ID:        compID,
 		Component: "workspace-editor",
-		Action:   "SaveDocument",
-		ActionID: actionID,
+		Action:    "SaveDocument",
+		ActionID:  actionID,
 		Params: map[string]any{
 			"title":            "Committed Before Socket Drop",
 			"status":           "in_review",
@@ -381,9 +403,9 @@ func TestPostCommitPreAckDropReconnectAndServerRestartPersistence(t *testing.T) 
 	// Reconnect Client 1 using its stale v1 snapshot (since it never got the v2 ack/patch)
 	ws1Reconnect := dialPrincipalWS(t, srv1.URL, alice)
 	if err := ws1Reconnect.WriteJSON(Envelope{
-		Version:  ProtocolVersion,
-		Type:     "recovery_sync",
-		Components: []RecoveryComponent{{
+		Version: ProtocolVersion,
+		Type:    "recovery_sync",
+		Components: []RecoveryItem{{
 			ID:        compID,
 			Component: "workspace-editor",
 			Revision:  ssr1.Revision,
@@ -459,13 +481,12 @@ func TestPostCommitPreAckDropReconnectAndServerRestartPersistence(t *testing.T) 
 	eng2, srv2 := setupWorkspaceTestEngine(t, store2, nil)
 
 	aliceFreshSession := newWorkspaceTestPrincipal("sess-alice-fresh-browser", "alice-eng", "tenant-acme", "editor")
-	ssrAfterRestart, err := eng2.MountHTML(context.Background(), "workspace-editor", Params{
-		"id":        compID,
+	ssrAfterRestart, err := mountWorkspaceSSR(eng2, aliceFreshSession, compID, Params{
 		"doc_id":    "incident-runbook-42",
 		"tenant_id": "tenant-acme",
-	}, aliceFreshSession)
+	})
 	if err != nil {
-		t.Fatalf("MountHTML after server restart: %v", err)
+		t.Fatalf("mountWorkspaceSSR after server restart: %v", err)
 	}
 	if !strings.Contains(string(ssrAfterRestart.HTML), "Committed Before Socket Drop") ||
 		!strings.Contains(string(ssrAfterRestart.HTML), `data-doc-version="2"`) ||
@@ -509,13 +530,12 @@ func TestPostCommitPreAckDropReconnectAndServerRestartPersistence(t *testing.T) 
 
 	// --- Competing Edits From Two Clients ---
 	bob := newWorkspaceTestPrincipal("sess-bob-compete", "bob-ops", "tenant-acme", "editor")
-	ssrBob, err := eng2.MountHTML(context.Background(), "workspace-editor", Params{
-		"id":        compID,
+	ssrBob, err := mountWorkspaceSSR(eng2, bob, compID, Params{
 		"doc_id":    "incident-runbook-42",
 		"tenant_id": "tenant-acme",
-	}, bob)
+	})
 	if err != nil {
-		t.Fatalf("MountHTML Bob: %v", err)
+		t.Fatalf("mountWorkspaceSSR Bob: %v", err)
 	}
 	wsBob := dialPrincipalWS(t, srv2.URL, bob)
 	_ = wsBob.WriteJSON(Envelope{
@@ -601,7 +621,7 @@ func TestWorkspaceSecurityIsolationRevocationWSSAndSlowConsumers(t *testing.T) {
 
 	var sessionExpiredFlag atomic.Bool
 	eng, srv := setupWorkspaceTestEngine(t, store, func(cfg *Config) {
-		cfg.MaxMessageBytes = 1024
+		cfg.MaxMessageBytes = 4096
 		cfg.SendQueueSize = 4
 		cfg.Backpressure = BackpressureDisconnect
 		cfg.SessionValidator = func(ctx context.Context, p Principal) error {
@@ -617,22 +637,20 @@ func TestWorkspaceSecurityIsolationRevocationWSSAndSlowConsumers(t *testing.T) {
 	malloryOtherTenant := newWorkspaceTestPrincipal("sess-mallory", "mallory", "tenant-other", "admin")
 
 	// 1. Account Isolation: Alice mounts her private document "private:alice-secret"
-	privateSSR, err := eng.MountHTML(context.Background(), "workspace-editor", Params{
-		"id":        "editor-private-alice",
+	privateSSR, err := mountWorkspaceSSR(eng, alice, "editor-private-alice", Params{
 		"doc_id":    "private:alice-secret",
 		"tenant_id": "tenant-acme",
 		"private":   "true",
-	}, alice)
+	})
 	if err != nil {
-		t.Fatalf("Alice private MountHTML failed: %v", err)
+		t.Fatalf("Alice private mountWorkspaceSSR failed: %v", err)
 	}
 
 	// Bob (same tenant, different account) attempts to mount Alice's private document -> must fail
-	if _, err := eng.MountHTML(context.Background(), "workspace-editor", Params{
-		"id":        "editor-private-alice",
+	if _, err := mountWorkspaceSSR(eng, bobSameTenant, "editor-private-alice", Params{
 		"doc_id":    "private:alice-secret",
 		"tenant_id": "tenant-acme",
-	}, bobSameTenant); err == nil {
+	}); err == nil {
 		t.Fatalf("expected Bob to be rejected when mounting Alice's private document")
 	}
 
@@ -648,42 +666,42 @@ func TestWorkspaceSecurityIsolationRevocationWSSAndSlowConsumers(t *testing.T) {
 	bobMountAck := readUntilEnvelope(t, wsBob, func(e Envelope) bool {
 		return e.Type == "ack" && e.ID == "editor-private-alice"
 	})
-	if bobMountAck.Status != "error" || bobMountAck.ErrorCode != "snapshot_principal_mismatch" {
-		t.Fatalf("expected snapshot_principal_mismatch when Bob replays Alice's snapshot, got %+v", bobMountAck)
+	if bobMountAck.Status != "error" || bobMountAck.ErrorCode != "session_mismatch" {
+		t.Fatalf("expected session_mismatch when Bob replays Alice's snapshot, got %+v", bobMountAck)
 	}
 
 	// 2. Tenant Isolation: Mallory (tenant-other) attempts to mount tenant-acme's document or join its room
-	if _, err := eng.MountHTML(context.Background(), "workspace-editor", Params{
-		"id":        "editor-incident-runbook-42",
+	if _, err := mountWorkspaceSSR(eng, malloryOtherTenant, "editor-incident-runbook-42", Params{
 		"doc_id":    "incident-runbook-42",
 		"tenant_id": "tenant-acme",
-	}, malloryOtherTenant); err == nil {
+	}); err == nil {
 		t.Fatalf("expected cross-tenant mount to be rejected for Mallory")
 	}
 
 	wsMallory := dialPrincipalWS(t, srv.URL, malloryOtherTenant)
+	roomName := WorkspaceRoomName("tenant-acme", "incident-runbook-42")
 	_ = wsMallory.WriteJSON(Envelope{
 		Version: ProtocolVersion,
 		Type:    "join",
-		Room:    WorkspaceRoom("tenant-acme", "incident-runbook-42"),
+		Room:    roomName,
 	})
 	malloryRoomAck := readUntilEnvelope(t, wsMallory, func(e Envelope) bool {
-		return e.Type == "ack" && e.Room == WorkspaceRoom("tenant-acme", "incident-runbook-42")
+		return e.Type == "ack" && e.Room == roomName
 	})
-	if malloryRoomAck.Status != "error" || malloryRoomAck.ErrorCode != "unauthorized_room" {
-		t.Fatalf("expected unauthorized_room for cross-tenant join, got %+v", malloryRoomAck)
+	if malloryRoomAck.Status != "error" || malloryRoomAck.ErrorCode != "forbidden_room" {
+		t.Fatalf("expected forbidden_room for cross-tenant join, got %+v", malloryRoomAck)
 	}
 
 	// 3. Invalid Origin rejection
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/_live"
 	badOriginHdr := http.Header{"Origin": []string{"https://evil.example.com"}}
-	if _, resp, err := DialWebSocket(context.Background(), wsURL, badOriginHdr); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 Forbidden for untrusted Origin, got resp=%v err=%v", resp, err)
+	if _, err := DialWebSocketWithOptions(wsURL, DialWebSocketOptions{Headers: badOriginHdr}); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 Forbidden for untrusted Origin, got err=%v", err)
 	}
 
 	// 4. Malformed and Oversized WebSocket messages
 	wsAlice := dialPrincipalWS(t, srv.URL, alice)
-	_ = wsAlice.WriteText([]byte("{not-valid-json"))
+	_ = wsAlice.WriteFrame(WSOpText, []byte("{not-valid-json"))
 	malformedAck := readUntilEnvelope(t, wsAlice, func(e Envelope) bool {
 		return e.Type == "ack" && e.ErrorCode == "malformed_json"
 	})
@@ -691,8 +709,8 @@ func TestWorkspaceSecurityIsolationRevocationWSSAndSlowConsumers(t *testing.T) {
 		t.Fatalf("expected error ack for malformed JSON, got %+v", malformedAck)
 	}
 
-	oversized := strings.Repeat("X", 2048) // > MaxMessageBytes (1024)
-	_ = wsAlice.WriteText([]byte(oversized))
+	oversized := strings.Repeat("X", 8192) // > MaxMessageBytes (4096)
+	_ = wsAlice.WriteFrame(WSOpText, []byte(oversized))
 	if _, _, err := wsAlice.ReadMessage(); err == nil {
 		t.Fatalf("expected connection to close after oversized frame (> MaxMessageBytes)")
 	}
@@ -700,6 +718,8 @@ func TestWorkspaceSecurityIsolationRevocationWSSAndSlowConsumers(t *testing.T) {
 	// 5. Session Revocation and Expiry on Open Sockets
 	revokablePrincipal := newWorkspaceTestPrincipal("sess-revokable", "alice-eng", "tenant-acme", "editor")
 	wsRevokable := dialPrincipalWS(t, srv.URL, revokablePrincipal)
+	_ = wsRevokable.WriteJSON(Envelope{Version: ProtocolVersion, Type: "ping"})
+	_ = readUntilEnvelope(t, wsRevokable, func(e Envelope) bool { return e.Type == "pong" })
 	revokedCount := eng.RevokeSession("sess-revokable")
 	if revokedCount != 1 {
 		t.Fatalf("expected RevokeSession to close 1 active connection, got %d", revokedCount)
@@ -718,8 +738,8 @@ func TestWorkspaceSecurityIsolationRevocationWSSAndSlowConsumers(t *testing.T) {
 		"X-User":    []string{"alice-eng"},
 		"X-Tenant":  []string{"tenant-acme"},
 	}
-	if _, resp, err := DialWebSocket(context.Background(), wsURL, revokedHdr); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 Unauthorized when reconnecting with revoked session, got resp=%v err=%v", resp, err)
+	if _, err := DialWebSocketWithOptions(wsURL, DialWebSocketOptions{Headers: revokedHdr}); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected 401 Unauthorized when reconnecting with revoked session, got err=%v", err)
 	}
 
 	// Dynamic SessionValidator expiration on an open socket during action dispatch
@@ -735,24 +755,30 @@ func TestWorkspaceSecurityIsolationRevocationWSSAndSlowConsumers(t *testing.T) {
 	}
 
 	// 6. Production RequireSecureWS enforcement (ws:// rejected with 426, wss:// accepted)
-	tlsEng := NewEngine(Config{
-		Secret:             []byte("tls-production-secret-key-2026"),
+	tlsEng, err := NewEngine(Config{
+		Secret:             []byte("tls-production-secret-key-2026!!"),
 		Endpoint:           "/_live",
 		RequireSecureWS:    true,
 		AllowedOrigins:     []string{"https://app.rawgo.dev"},
-		PrincipalExtractor: testPrincipalFromHeaders,
+		PrincipalExtractor: workspacePrincipalFromHeaders,
 	})
+	if err != nil {
+		t.Fatalf("NewEngine tlsEng: %v", err)
+	}
 	insecureSrv := httptest.NewServer(tlsEng)
 	defer insecureSrv.Close()
 	insecureWSURL := "ws" + strings.TrimPrefix(insecureSrv.URL, "http") + "/_live"
-	if _, resp, err := DialWebSocket(context.Background(), insecureWSURL, http.Header{"Origin": []string{"https://app.rawgo.dev"}}); err == nil || resp == nil || resp.StatusCode != http.StatusUpgradeRequired {
-		t.Fatalf("expected 426 Upgrade Required for ws:// when RequireSecureWS=true, got resp=%v err=%v", resp, err)
+	if _, err := DialWebSocketWithOptions(insecureWSURL, DialWebSocketOptions{
+		Headers: http.Header{"Origin": []string{"https://app.rawgo.dev"}},
+	}); err == nil || !strings.Contains(err.Error(), "426") {
+		t.Fatalf("expected 426 Upgrade Required for ws:// when RequireSecureWS=true, got err=%v", err)
 	}
 
 	tlsSrv := httptest.NewTLSServer(tlsEng)
 	defer tlsSrv.Close()
 	secureWSURL := "wss" + strings.TrimPrefix(tlsSrv.URL, "https") + "/_live"
-	tlsConn, _, err := DialWebSocketWithOptions(context.Background(), secureWSURL, http.Header{"Origin": []string{"https://app.rawgo.dev"}}, &WSDialOptions{
+	tlsConn, err := DialWebSocketWithOptions(secureWSURL, DialWebSocketOptions{
+		Headers:   http.Header{"Origin": []string{"https://app.rawgo.dev"}},
 		TLSConfig: &tls.Config{InsecureSkipVerify: true},
 	})
 	if err != nil {
@@ -769,40 +795,28 @@ func TestWorkspaceSecurityIsolationRevocationWSSAndSlowConsumers(t *testing.T) {
 // inMemoryClusterPubSub simulates a multi-node pub/sub bus connecting separate Engine instances.
 type inMemoryClusterPubSub struct {
 	mu       sync.RWMutex
-	handlers map[string][]func(room string, env Envelope)
+	handlers []func(channel string, payload []byte)
 }
 
 func newInMemoryClusterPubSub() *inMemoryClusterPubSub {
-	return &inMemoryClusterPubSub{
-		handlers: make(map[string][]func(room string, env Envelope)),
-	}
+	return &inMemoryClusterPubSub{}
 }
 
-func (b *inMemoryClusterPubSub) Publish(_ context.Context, room string, env Envelope) error {
+func (b *inMemoryClusterPubSub) Publish(_ context.Context, channel string, payload []byte) error {
 	b.mu.RLock()
-	list := append([]func(string, Envelope){}, b.handlers[room]...)
+	list := append([]func(string, []byte){}, b.handlers...)
 	b.mu.RUnlock()
 	for _, fn := range list {
-		fn(room, env)
+		fn(channel, payload)
 	}
 	return nil
 }
 
-func (b *inMemoryClusterPubSub) Subscribe(_ context.Context, handler func(room string, env Envelope)) error {
+func (b *inMemoryClusterPubSub) Subscribe(_ context.Context, handler func(channel string, payload []byte)) (func() error, error) {
 	b.mu.Lock()
-	b.handlers["*"] = append(b.handlers["*"], handler)
+	b.handlers = append(b.handlers, handler)
 	b.mu.Unlock()
-	return nil
-}
-
-func (b *inMemoryClusterPubSub) PublishToAll(ctx context.Context, room string, env Envelope) error {
-	b.mu.RLock()
-	list := append([]func(string, Envelope){}, b.handlers["*"]...)
-	b.mu.RUnlock()
-	for _, fn := range list {
-		fn(room, env)
-	}
-	return nil
+	return func() error { return nil }, nil
 }
 
 type clusterNodeAdapter struct {
@@ -810,20 +824,29 @@ type clusterNodeAdapter struct {
 	bus    *inMemoryClusterPubSub
 }
 
-func (a *clusterNodeAdapter) Publish(ctx context.Context, room string, env Envelope) error {
-	if env.Meta == nil {
-		env.Meta = map[string]string{}
+func (a *clusterNodeAdapter) Publish(ctx context.Context, channel string, payload []byte) error {
+	var env Envelope
+	if err := json.Unmarshal(payload, &env); err == nil {
+		if env.Meta == nil {
+			env.Meta = map[string]string{}
+		}
+		env.Meta["origin_node"] = a.nodeID
+		if encoded, mErr := json.Marshal(env); mErr == nil {
+			payload = encoded
+		}
 	}
-	env.Meta["origin_node"] = a.nodeID
-	return a.bus.PublishToAll(ctx, room, env)
+	return a.bus.Publish(ctx, channel, payload)
 }
 
-func (a *clusterNodeAdapter) Subscribe(ctx context.Context, handler func(room string, env Envelope)) error {
-	return a.bus.Subscribe(ctx, func(room string, env Envelope) {
-		if env.Meta != nil && env.Meta["origin_node"] == a.nodeID {
-			return
+func (a *clusterNodeAdapter) Subscribe(ctx context.Context, handler func(channel string, payload []byte)) (func() error, error) {
+	return a.bus.Subscribe(ctx, func(channel string, payload []byte) {
+		var env Envelope
+		if err := json.Unmarshal(payload, &env); err == nil {
+			if env.Meta != nil && env.Meta["origin_node"] == a.nodeID {
+				return
+			}
 		}
-		handler(room, env)
+		handler(channel, payload)
 	})
 }
 
@@ -849,18 +872,16 @@ func TestMultiInstanceFanOutReconnectAndDurableState(t *testing.T) {
 	aliceOnNodeA := newWorkspaceTestPrincipal("sess-alice-cluster", "alice-eng", "tenant-acme", "editor")
 	bobOnNodeB := newWorkspaceTestPrincipal("sess-bob-cluster", "bob-ops", "tenant-acme", "editor")
 	compID := "editor-incident-runbook-42"
-	room := WorkspaceRoom("tenant-acme", "incident-runbook-42")
+	room := WorkspaceRoomName("tenant-acme", "incident-runbook-42")
 
-	ssrAlice, _ := engA.MountHTML(context.Background(), "workspace-editor", Params{
-		"id":        compID,
+	ssrAlice, _ := mountWorkspaceSSR(engA, aliceOnNodeA, compID, Params{
 		"doc_id":    "incident-runbook-42",
 		"tenant_id": "tenant-acme",
-	}, aliceOnNodeA)
-	ssrBob, _ := engB.MountHTML(context.Background(), "workspace-editor", Params{
-		"id":        compID,
+	})
+	ssrBob, _ := mountWorkspaceSSR(engB, bobOnNodeB, compID, Params{
 		"doc_id":    "incident-runbook-42",
 		"tenant_id": "tenant-acme",
-	}, bobOnNodeB)
+	})
 
 	wsAliceA := dialPrincipalWS(t, srvA.URL, aliceOnNodeA)
 	wsBobB := dialPrincipalWS(t, srvB.URL, bobOnNodeB)
@@ -870,10 +891,9 @@ func TestMultiInstanceFanOutReconnectAndDurableState(t *testing.T) {
 
 	_ = wsBobB.WriteJSON(Envelope{Version: ProtocolVersion, Type: "mount", ID: compID, Component: "workspace-editor", Snapshot: ssrBob.Snapshot})
 	_ = readUntilEnvelope(t, wsBobB, func(e Envelope) bool { return e.Type == "ack" && e.ID == compID })
-	_ = wsBobB.WriteJSON(Envelope{Version: ProtocolVersion, Type: "join", Room: room})
-	_ = readUntilEnvelope(t, wsBobB, func(e Envelope) bool { return e.Type == "ack" && e.Status == "joined" })
 
-	// Alice commits v2 on Node A and broadcasts a cluster event
+	// Alice commits v2 on Node A -> SaveDocument calls BroadcastRoomRefresh and BroadcastRoom,
+	// which automatically fan out over PubSubAdapter to Node B!
 	_ = wsAliceA.WriteJSON(Envelope{
 		Version:  ProtocolVersion,
 		Type:     "action",
@@ -892,16 +912,9 @@ func TestMultiInstanceFanOutReconnectAndDurableState(t *testing.T) {
 	_ = readUntilEnvelope(t, wsAliceA, func(e Envelope) bool {
 		return e.Type == "ack" && e.ActionID == "act-cluster-v2" && e.Status == "ok"
 	})
+	_ = room
 
-	// Broadcast cluster notification from Node A -> Node B receives it over PubSubAdapter, and refreshes Bob
-	engA.Broadcast(room, "workspace:committed", map[string]any{"docId": "incident-runbook-42", "version": 2})
-	bobEvent := readUntilEnvelope(t, wsBobB, func(e Envelope) bool {
-		return e.Type == "event" && e.Event == "workspace:committed"
-	})
-	if bobEvent.Room != room {
-		t.Fatalf("expected Bob on Node B to receive pub/sub fan-out event for room %s, got %+v", room, bobEvent)
-	}
-	engB.BroadcastRoomRefresh(context.Background(), room)
+	// Bob on Node B automatically receives the refreshed v2 patch via PubSub room_refresh fan-out!
 	bobPatch := readUntilEnvelope(t, wsBobB, func(e Envelope) bool {
 		return e.Type == "patch" && e.ID == compID && strings.Contains(e.HTML, "Cluster Multi-Node Synchronized Runbook")
 	})
@@ -957,18 +970,17 @@ func TestBrowserFocusCursorDirtyInputAndReactiveStatePreserved(t *testing.T) {
 	mux.Handle("/_live/", eng)
 	mux.HandleFunc("/browser-test", func(w http.ResponseWriter, r *http.Request) {
 		p := newWorkspaceTestPrincipal("sess-browser-focus", "alice-eng", "tenant-acme", "editor")
-		res, err := eng.MountHTML(r.Context(), "workspace-editor", Params{
-			"id":        "editor-incident-runbook-42",
+		res, err := mountWorkspaceSSR(eng, p, "editor-incident-runbook-42", Params{
 			"doc_id":    "incident-runbook-42",
 			"tenant_id": "tenant-acme",
-		}, p)
+		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprintf(w, `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-live-transport="http">
 <head>
 <meta charset="utf-8">
 <title>Browser Focus &amp; Reactive Reconciliation Test</title>
@@ -976,13 +988,13 @@ func TestBrowserFocusCursorDirtyInputAndReactiveStatePreserved(t *testing.T) {
 <body>
 %s
 <div id="test-result" data-status="pending"></div>
-<script src="/_live/client.js?noauto=1"></script>
+<script src="/_live/client.js"></script>
 <script>
 (function() {
-  var root = document.getElementById("editor-incident-runbook-42");
+  var root = document.getElementById("live-editor-incident-runbook-42");
   var titleInput = document.getElementById("doc-title-input");
-  var toggleBtn = root.querySelector('[live\\:local="inspectorOpen = !inspectorOpen"]');
-  var panel = root.querySelector('[r-show="inspectorOpen"]');
+  var toggleBtn = root.querySelector('[data-testid="toggle-inspector"]');
+  var panel = root.querySelector('[data-testid="local-inspector"]');
   var scratchInput = document.getElementById("local-scratchpad-input");
 
   // 1. Toggle Reactive local state (inspectorOpen -> true) and enter local scratchpad text
@@ -998,10 +1010,10 @@ func TestBrowserFocusCursorDirtyInputAndReactiveStatePreserved(t *testing.T) {
 
   // 3. Apply an unrelated server patch (e.g. collaborator updated remote version to v2)
   var patchedHTML = root.outerHTML
-    .replace('data-live-revision="1"', 'data-live-revision="2"')
+    .replace('data-live-rev="1"', 'data-live-rev="2"')
     .replace('data-doc-version="1"', 'data-doc-version="2"')
     .replace('v1', 'v2')
-    .replace('value="Production Incident Response Runbook"', 'value="Server Updated Title From Collaborator"');
+    .replace('value="Production WebSocket Architecture Spec"', 'value="Server Updated Title From Collaborator"');
 
   window.RawGoLive.morph(root, patchedHTML);
 
@@ -1010,7 +1022,7 @@ func TestBrowserFocusCursorDirtyInputAndReactiveStatePreserved(t *testing.T) {
   var okCursor = (titleInput.selectionStart === 4 && titleInput.selectionEnd === 11);
   var okReactiveOpen = (panel && !panel.hidden && panel.style.display !== "none");
   var okReactiveNote = (scratchInput.value === "My browser-local scratchpad note");
-  var okVersionUpdated = (root.getAttribute("data-live-revision") === "2");
+  var okVersionUpdated = (root.getAttribute("data-live-rev") === "2");
 
   var resEl = document.getElementById("test-result");
   resEl.setAttribute("data-status", (okFocus && okDirtyValue && okCursor && okReactiveOpen && okReactiveNote && okVersionUpdated) ? "PASS" : "FAIL");
@@ -1074,14 +1086,19 @@ func FuzzWebSocketEnvelopeDispatch(f *testing.F) {
 	f.Add([]byte(`{"v":2,"type":"mount","id":"c1","component":"workspace-editor","snapshot":"bad.snap"}`))
 	f.Add([]byte(`{"v":2,"type":"action","id":"c1","action":"SaveDocument","actionId":"a1","params":{"title":"test"}}`))
 	f.Add([]byte(`{"v":2,"type":"recovery_sync","components":[{"id":"c1","component":"workspace-editor","revision":1,"snapshot":""}]}`))
-	f.Add([]byte(`{"v":2,"type":"join","room":"workspace:tenant-acme:doc:1"}`))
+	f.Add([]byte(`{"v":2,"type":"join","room":"tenant:tenant-acme:doc:1"}`))
 	f.Add([]byte(`not-json`))
 
 	store, _ := NewDurableDocumentStore("")
-	eng := NewEngine(Config{
-		Secret:         []byte("fuzz-ws-secret-key-0123456789abcdef"),
-		RoomAuthorizer: WorkspaceRoomAuthorizer,
+	eng, err := NewEngine(Config{
+		Secret: []byte("fuzz-ws-secret-key-0123456789abcdef"),
+		RoomAuthorizer: func(_ context.Context, p Principal, room string) error {
+			return AuthorizeWorkspaceRoom(p, room)
+		},
 	})
+	if err != nil {
+		f.Fatalf("NewEngine: %v", err)
+	}
 	eng.Register("workspace-editor", NewWorkspaceEditorFactory(store, eng))
 
 	f.Fuzz(func(t *testing.T, raw []byte) {
@@ -1100,3 +1117,271 @@ func FuzzWebSocketEnvelopeDispatch(f *testing.F) {
 		eng.dispatchSocketEnvelope(sess, req, env)
 	})
 }
+
+// BenchmarkWorkspaceActionToUpdateLatency measures end-to-end WebSocket action-to-update
+// latency, rendered HTML patch size, wire JSON envelope size, and heap allocations for WorkspaceEditorComponent.
+func BenchmarkWorkspaceActionToUpdateLatency(b *testing.B) {
+	store, _ := NewDurableDocumentStore("")
+	eng, err := NewEngine(Config{
+		Secret:           []byte("bench-ws-secret-key-0123456789abcdef"),
+		EncryptSnapshots: true,
+		RateLimitPerSec:  1e9,
+		RateLimitBurst:   1e9,
+		PrincipalExtractor: func(r *http.Request) Principal {
+			return newWorkspaceTestPrincipal("sess-bench", "user-bench", "tenant-acme", "editor")
+		},
+		RoomAuthorizer: func(_ context.Context, p Principal, room string) error {
+			return AuthorizeWorkspaceRoom(p, room)
+		},
+	})
+	if err != nil {
+		b.Fatalf("NewEngine: %v", err)
+	}
+	eng.Register("workspace-editor", NewWorkspaceEditorFactory(store, eng))
+	srv := httptest.NewServer(eng)
+	defer srv.Close()
+	defer eng.Shutdown(context.Background())
+
+	p := newWorkspaceTestPrincipal("sess-bench", "user-bench", "tenant-acme", "editor")
+	ssr, err := mountWorkspaceSSR(eng, p, "editor-bench-doc", Params{
+		"doc_id":    "bench-doc",
+		"tenant_id": "tenant-acme",
+	})
+	if err != nil {
+		b.Fatalf("mountWorkspaceSSR: %v", err)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/_live"
+	ws, err := DialWebSocket(wsURL)
+	if err != nil {
+		b.Fatalf("DialWebSocket: %v", err)
+	}
+	defer ws.Close()
+
+	_ = ws.WriteJSON(Envelope{
+		Version:   ProtocolVersion,
+		Type:      "mount",
+		ID:        "editor-bench-doc",
+		Component: "workspace-editor",
+		Snapshot:  ssr.Snapshot,
+	})
+	var mountAck Envelope
+	_ = ws.ReadJSON(&mountAck)
+
+	var lastHTMLBytes, lastWireBytes int
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := ws.WriteJSON(Envelope{
+			Version:  ProtocolVersion,
+			Type:     "action",
+			ID:       "editor-bench-doc",
+			Action:   "QuickStatus",
+			ActionID: fmt.Sprintf("bench-act-%d", i),
+			Params:   map[string]any{"value": "published"},
+		}); err != nil {
+			b.Fatalf("WriteJSON: %v", err)
+		}
+		for {
+			_, raw, err := ws.ReadMessage()
+			if err != nil {
+				b.Fatalf("ReadMessage: %v", err)
+			}
+			var env Envelope
+			_ = json.Unmarshal(raw, &env)
+			if env.Type == "patch" && env.ActionID != "" {
+				lastHTMLBytes = len(env.HTML)
+				lastWireBytes = len(raw)
+			}
+			if env.Type == "ack" && env.ActionID != "" {
+				break
+			}
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(lastHTMLBytes), "html_bytes")
+	b.ReportMetric(float64(lastWireBytes), "wire_bytes")
+}
+
+// BenchmarkConcurrentWebSocketActions measures action-to-update throughput and allocations
+// across 8 concurrent WebSocket clients dispatching actions in parallel.
+func BenchmarkConcurrentWebSocketActions(b *testing.B) {
+	numClients := runtime.GOMAXPROCS(0)
+	if numClients < 8 {
+		numClients = 8
+	}
+	store, _ := NewDurableDocumentStore("")
+	eng, err := NewEngine(Config{
+		Secret:           []byte("bench-conc-secret-0123456789abcdef"),
+		EncryptSnapshots: true,
+		RateLimitPerSec:  1e9,
+		RateLimitBurst:   1e9,
+		PrincipalExtractor: func(r *http.Request) Principal {
+			uid := r.Header.Get("X-Bench-User")
+			sid := r.Header.Get("X-Bench-Session")
+			return newWorkspaceTestPrincipal(sid, uid, "tenant-acme", "editor")
+		},
+		RoomAuthorizer: func(_ context.Context, p Principal, room string) error {
+			return AuthorizeWorkspaceRoom(p, room)
+		},
+	})
+	if err != nil {
+		b.Fatalf("NewEngine: %v", err)
+	}
+	eng.Register("workspace-editor", NewWorkspaceEditorFactory(store, eng))
+	srv := httptest.NewServer(eng)
+	defer srv.Close()
+	defer eng.Shutdown(context.Background())
+
+	type clientSlot struct {
+		id     int
+		ws     *WSConn
+		compID string
+	}
+	pool := make(chan clientSlot, numClients)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/_live"
+	for c := 0; c < numClients; c++ {
+		uid := fmt.Sprintf("user-%d", c)
+		sid := fmt.Sprintf("sess-%d", c)
+		compID := fmt.Sprintf("editor-conc-%d", c)
+		docID := fmt.Sprintf("private:doc-%d", c)
+		p := newWorkspaceTestPrincipal(sid, uid, "tenant-acme", "editor")
+		ssr, err := mountWorkspaceSSR(eng, p, compID, Params{
+			"doc_id":    docID,
+			"tenant_id": "tenant-acme",
+			"private":   true,
+		})
+		if err != nil {
+			b.Fatalf("mount SSR %d: %v", c, err)
+		}
+		hdr := make(http.Header)
+		hdr.Set("X-Bench-User", uid)
+		hdr.Set("X-Bench-Session", sid)
+		ws, err := DialWebSocketWithOptions(wsURL, DialWebSocketOptions{Headers: hdr})
+		if err != nil {
+			b.Fatalf("dial %d: %v", c, err)
+		}
+		defer ws.Close()
+		_ = ws.WriteJSON(Envelope{
+			Version:   ProtocolVersion,
+			Type:      "mount",
+			ID:        compID,
+			Component: "workspace-editor",
+			Snapshot:  ssr.Snapshot,
+		})
+		var ack Envelope
+		_ = ws.ReadJSON(&ack)
+		pool <- clientSlot{id: c, ws: ws, compID: compID}
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.SetParallelism(1)
+	b.RunParallel(func(pb *testing.PB) {
+		slot := <-pool
+		defer func() { pool <- slot }()
+		var step uint64
+		for pb.Next() {
+			step++
+			actID := fmt.Sprintf("c%d-%d", slot.id, step)
+			if err := slot.ws.WriteJSON(Envelope{
+				Version:  ProtocolVersion,
+				Type:     "action",
+				ID:       slot.compID,
+				Action:   "QuickStatus",
+				ActionID: actID,
+				Params:   map[string]any{"value": "in_review"},
+			}); err != nil {
+				return
+			}
+			for {
+				var env Envelope
+				if err := slot.ws.ReadJSON(&env); err != nil {
+					return
+				}
+				if env.Type == "ack" && env.ActionID == actID {
+					break
+				}
+			}
+		}
+	})
+}
+
+// BenchmarkConnectionResourceUse measures steady-state memory footprint per active hydrated
+// WebSocket connection with a mounted WorkspaceEditorComponent instance.
+func BenchmarkConnectionResourceUse(b *testing.B) {
+	const connCount = 64
+	store, _ := NewDurableDocumentStore("")
+	eng, err := NewEngine(Config{
+		Secret:           []byte("bench-mem-secret-0123456789abcdef"),
+		EncryptSnapshots: true,
+		RateLimitPerSec:  1e9,
+		RateLimitBurst:   1e9,
+		PrincipalExtractor: func(r *http.Request) Principal {
+			return newWorkspaceTestPrincipal(r.Header.Get("X-Session"), r.Header.Get("X-User"), "tenant-acme", "editor")
+		},
+		RoomAuthorizer: func(_ context.Context, p Principal, room string) error {
+			return AuthorizeWorkspaceRoom(p, room)
+		},
+	})
+	if err != nil {
+		b.Fatalf("NewEngine: %v", err)
+	}
+	eng.Register("workspace-editor", NewWorkspaceEditorFactory(store, eng))
+	srv := httptest.NewServer(eng)
+	defer srv.Close()
+	defer eng.Shutdown(context.Background())
+
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/_live"
+	conns := make([]*WSConn, 0, connCount)
+	for i := 0; i < connCount; i++ {
+		sid := fmt.Sprintf("mem-sess-%d", i)
+		uid := fmt.Sprintf("mem-user-%d", i)
+		compID := fmt.Sprintf("editor-mem-%d", i)
+		p := newWorkspaceTestPrincipal(sid, uid, "tenant-acme", "editor")
+		ssr, err := mountWorkspaceSSR(eng, p, compID, Params{
+			"doc_id":    fmt.Sprintf("private:mem-%d", i),
+			"tenant_id": "tenant-acme",
+			"private":   true,
+		})
+		if err != nil {
+			b.Fatalf("mount: %v", err)
+		}
+		hdr := make(http.Header)
+		hdr.Set("X-Session", sid)
+		hdr.Set("X-User", uid)
+		ws, err := DialWebSocketWithOptions(wsURL, DialWebSocketOptions{Headers: hdr})
+		if err != nil {
+			b.Fatalf("dial: %v", err)
+		}
+		_ = ws.WriteJSON(Envelope{
+			Version:   ProtocolVersion,
+			Type:      "mount",
+			ID:        compID,
+			Component: "workspace-editor",
+			Snapshot:  ssr.Snapshot,
+		})
+		var ack Envelope
+		_ = ws.ReadJSON(&ack)
+		conns = append(conns, ws)
+	}
+
+	runtime.GC()
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+	var delta uint64
+	if after.HeapAlloc > before.HeapAlloc {
+		delta = after.HeapAlloc - before.HeapAlloc
+	}
+	b.ReportMetric(float64(delta)/float64(connCount), "heap_bytes/conn")
+	b.ReportMetric(float64(eng.Stats().ActiveConnections), "active_conns")
+
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+

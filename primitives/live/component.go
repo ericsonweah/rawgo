@@ -124,11 +124,16 @@ type ComponentRelay struct {
 	Params   map[string]any `json:"params,omitempty"`
 }
 
-// StreamEffect describes an incremental DOM stream fragment (append, prepend, replace).
+// StreamEffect describes an incremental DOM stream fragment (append, prepend, replace, delete, delta).
 type StreamEffect struct {
-	Target string `json:"target"`
-	HTML   string `json:"html"`
-	Mode   string `json:"mode"` // "append", "prepend", "replace"
+	Target   string         `json:"target"`
+	HTML     string         `json:"html,omitempty"`
+	Mode     string         `json:"mode"` // "append", "prepend", "replace", "delete", "delta"
+	ItemID   string         `json:"itemId,omitempty"`
+	Limit    int            `json:"limit,omitempty"`
+	StreamID string         `json:"streamId,omitempty"`
+	Done     bool           `json:"done,omitempty"`
+	Meta     map[string]any `json:"meta,omitempty"`
 }
 
 // ModalEffect instructs the client runtime to open or close a native <dialog> element.
@@ -153,11 +158,16 @@ type asyncTaskSpec struct {
 type SideEffects struct {
 	Events      []DispatchedEvent `json:"events,omitempty"`
 	NavigateURL string            `json:"navigate,omitempty"`
+	PatchURL    string            `json:"patchUrl,omitempty"`
+	ReplaceURL  bool              `json:"replaceUrl,omitempty"`
 	Modals      []ModalEffect     `json:"modals,omitempty"`
 	Toasts      []Toast           `json:"toasts,omitempty"`
 	Announce    *AnnounceEffect   `json:"announce,omitempty"`
 	Streams     []StreamEffect    `json:"streams,omitempty"`
-	Targets     []string          `json:"targets,omitempty"`
+	Teleports      []TeleportEffect      `json:"teleports,omitempty"`
+	Downloads      []DownloadEffect      `json:"downloads,omitempty"`
+	ViewTransition *ViewTransitionEffect `json:"viewTransition,omitempty"`
+	Targets        []string              `json:"targets,omitempty"`
 	SkipRender  bool              `json:"-"`
 	Relays      []ComponentRelay  `json:"-"`
 	Tasks       []asyncTaskSpec   `json:"-"`
@@ -676,9 +686,11 @@ var reservedComponentMethods = map[string]bool{
 	"PeekUpload":     true,
 	"ConsumeUpload":  true,
 	"RenderChild":    true,
-	"StartTask":      true,
-	"Mutate":         true,
-	"FallbackInputs": true,
+	"StartTask":          true,
+	"Mutate":             true,
+	"FallbackInputs":     true,
+	"WithViewTransition": true,
+	"RenderView":         true,
 }
 
 func getComponentMeta(c Component) *componentTypeMeta {
@@ -816,12 +828,17 @@ func extractStateMap(c Component) map[string]any {
 		fm := &meta.fields[i]
 		out[fm.wireName] = rv.Field(fm.index).Interface()
 	}
-	return out
+	return extractSchemaVersionedState(c, out)
 }
 
 func restoreStateMap(c Component, state map[string]any) error {
 	if len(state) == 0 {
 		return nil
+	}
+	var err error
+	state, err = maybeMigrateComponentState(c, state)
+	if err != nil {
+		return err
 	}
 	meta := getComponentMeta(c)
 	rv := reflect.ValueOf(c)

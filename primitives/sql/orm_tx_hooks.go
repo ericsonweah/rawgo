@@ -117,8 +117,6 @@ func RegisterModelObserver[T any](db *DB, obs ModelObserver[T]) {
 }
 
 func lookupHandleModelObserver[T any](exec Executor) (ModelObserver[T], bool) {
-	var m * (struct{ Load(any) (any, bool) })
-	_ = m
 	t := reflect.TypeFor[T]()
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()

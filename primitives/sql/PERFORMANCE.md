@@ -40,6 +40,29 @@ All live-server benchmarks in [`bench_realdb_test.go`](file:///Users/ericsonweah
 | `RawSQL_BuilderAndMapper_50Rows-12` | `1,161,971` | `32,752` | `1,050` | `Select` builder + `rawsql.All[benchItem]` 50-row slice mapping |
 | `RawSQL_Concurrent8_CachedSelectOne-12` | `52,729` | `2,779` | `91` | 8-way parallel `SelectOne` throughput across pooled connections |
 
+### Relational ORM Benchmarks (`BenchmarkORMMySQL84` & `BenchmarkORMMariaDB12` in [`orm_realdb_test.go`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/sql/orm_realdb_test.go))
+
+Reproducible command (`unix` domain socket, warm pool, `-benchtime=200ms`):
+```bash
+cd primitives/sql
+GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOTOOLCHAIN=local go test -run=^$ -bench="BenchmarkORMMySQL84|BenchmarkORMMariaDB12" -benchmem -benchtime=200ms .
+```
+
+| Server | Benchmark Case | Latency (`ns/op`) | Bytes (`B/op`) | Allocs (`allocs/op`) | Comparison & Analysis |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| **Oracle MySQL 8.4.13** | `SingleRow_HandwrittenStdlibSQL-12` | `178,214` | `2,392` | `85` | Handwritten `database/sql` prepared `QueryRowContext` + manual 5-column `Scan` |
+| **Oracle MySQL 8.4.13** | `SingleRow_ORM_DynamicModelQuery-12` | `189,723` | `13,176` | `184` | Dynamic `Model[liveOrder](rDB).ForTenant(1).Select(...).WhereEq("id", id)` + `FirstInto` |
+| **Oracle MySQL 8.4.13** | `SingleRow_ORM_CompiledSelectPlan-12` | `182,698` | `3,338` | `93` | **Beyond-baseline optimization**: cuts allocations by **91 allocs/op (`-49.5%`)** and bytes by **`-74.7%`**, within **8 allocs/op (`+2.5%` latency)** of handwritten `database/sql` |
+| **Oracle MySQL 8.4.13** | `Page20_ORM_DynamicModelQuery-12` | `370,943` | `22,848` | `540` | Dynamic 20-row `ModelQuery` + `SelectInto` DTO slice projection |
+| **Oracle MySQL 8.4.13** | `Page20_ORM_CompiledSelectPlan-12` | `313,768` | `13,424` | `437` | **15.4% faster**, **41.2% fewer bytes**, **103 fewer allocs/op** than dynamic `ModelQuery` |
+| **Oracle MySQL 8.4.13** | `Page20WithRelations_ORM_BatchPreload_4Queries-12` | `2,088,727` | `191,576` | `2,666` | 20 orders + `Customer` (`belongs_to`) + 40 `Items` (`has_many`) + 40 `Tags` (`many_to_many`) in **4 constant SQL queries** (vs. 61 queries under N+1 lazy loading) |
+| **MariaDB 12.3.3** | `SingleRow_HandwrittenStdlibSQL-12` | `177,538` | `2,392` | `85` | Handwritten `database/sql` prepared `QueryRowContext` + manual 5-column `Scan` |
+| **MariaDB 12.3.3** | `SingleRow_ORM_DynamicModelQuery-12` | `253,780` | `13,176` | `184` | Dynamic `ModelQuery` + `FirstInto` |
+| **MariaDB 12.3.3** | `SingleRow_ORM_CompiledSelectPlan-12` | `353,743` | `3,338` | `93` | Pre-compiled `CompiledSelectPlan` (`3,338 B/op`, `93 allocs/op`) |
+| **MariaDB 12.3.3** | `Page20_ORM_DynamicModelQuery-12` | `463,333` | `22,848` | `540` | Dynamic 20-row `ModelQuery` + `SelectInto` |
+| **MariaDB 12.3.3** | `Page20_ORM_CompiledSelectPlan-12` | `465,916` | `13,426` | `437` | Pre-compiled 20-row `CompiledSelectPlan` (`-41.2%` bytes, `-103` allocs/op) |
+| **MariaDB 12.3.3** | `Page20WithRelations_ORM_BatchPreload_4Queries-12` | `2,286,740` | `191,880` | `2,666` | 20 orders + 3 relationships in **4 constant SQL queries** |
+
 ## 3. Cost Breakdown Analysis
 
 1. **Database & Kernel Socket Round-Trip Dominates (~85–90% of single-row latency)**:

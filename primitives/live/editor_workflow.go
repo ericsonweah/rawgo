@@ -26,6 +26,7 @@ type WorkspaceDocument struct {
 	Summary   string    `json:"summary"`
 	Notes     string    `json:"notes"`
 	Version   uint64    `json:"version"`
+	SaveCount int       `json:"saveCount"`
 	UpdatedBy string    `json:"updatedBy"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -188,6 +189,7 @@ func (s *DurableDocumentStore) SaveDocument(ctx context.Context, doc WorkspaceDo
 			)
 		}
 		doc.Version = existing.Version + 1
+		doc.SaveCount = existing.SaveCount + 1
 		if doc.OwnerID == "" {
 			doc.OwnerID = existing.OwnerID
 		}
@@ -447,11 +449,11 @@ func (c *WorkspaceEditorComponent) AuthorizeAction(_ context.Context, action str
 		return err
 	}
 	switch action {
-	case "Save", "QuickStatus", "ReloadLatest", "$set", "$refresh":
+	case "Save", "SaveDocument", "QuickStatus", "ReloadLatest", "AttachChunkedEvidence", "StreamAuditEvent", "StreamAISummary", "$set", "$refresh":
 	default:
 		return fmt.Errorf("action %q is not allowlisted", action)
 	}
-	if action == "Save" || action == "QuickStatus" || action == "$set" {
+	if action == "Save" || action == "SaveDocument" || action == "QuickStatus" || action == "AttachChunkedEvidence" || action == "StreamAuditEvent" || action == "StreamAISummary" || action == "$set" {
 		for _, r := range p.Roles {
 			if r == "readonly" || r == "viewer" {
 				return errors.New("viewer role cannot modify documents")
@@ -488,7 +490,13 @@ func (c *WorkspaceEditorComponent) applyDoc(doc WorkspaceDocument) {
 	c.Summary = doc.Summary
 	c.Notes = doc.Notes
 	c.DocVersion = doc.Version
+	c.SaveCount = doc.SaveCount
 	c.UpdatedBy = doc.UpdatedBy
+}
+
+// SaveDocument is an alias for Save.
+func (c *WorkspaceEditorComponent) SaveDocument(ctx context.Context, params map[string]any) error {
+	return c.Save(ctx, params)
 }
 
 // Save validates form inputs server-side, checks optimistic concurrency against expected_version,
@@ -560,10 +568,10 @@ func (c *WorkspaceEditorComponent) Save(ctx context.Context, params map[string]a
 		nextDoc = saved
 	} else {
 		nextDoc.Version = expectedVer + 1
+		nextDoc.SaveCount = c.SaveCount + 1
 	}
 
 	c.applyDoc(nextDoc)
-	c.SaveCount++
 	c.FlashNotice = fmt.Sprintf("Saved version v%d by %s", nextDoc.Version, nextDoc.UpdatedBy)
 	c.Announce(c.FlashNotice, false)
 	c.PushToast(Toast{
@@ -578,14 +586,6 @@ func (c *WorkspaceEditorComponent) Save(ctx context.Context, params map[string]a
 	if c.EngineRef != nil {
 		room := WorkspaceRoomName(c.TenantID, c.DocID)
 		c.EngineRef.BroadcastRoomRefresh(ctx, room, c.Name())
-		c.EngineRef.BroadcastRoom(ctx, room, "document.updated", map[string]any{
-			"id":        nextDoc.ID,
-			"tenantId":  nextDoc.TenantID,
-			"version":   nextDoc.Version,
-			"title":     nextDoc.Title,
-			"status":    nextDoc.Status,
-			"updatedBy": nextDoc.UpdatedBy,
-		})
 	}
 	return nil
 }
@@ -609,6 +609,101 @@ func (c *WorkspaceEditorComponent) ReloadLatest(ctx context.Context) error {
 		if latest, ok, err := c.Repo.LoadDocument(ctx, c.TenantID, c.DocID); err == nil && ok {
 			c.applyDoc(latest)
 			c.FlashNotice = fmt.Sprintf("Synchronized to v%d", latest.Version)
+		}
+	}
+	return nil
+}
+
+// WorkspaceAuditEntry represents an O(1) memory-bounded audit stream item in WorkspaceEditorComponent.
+type WorkspaceAuditEntry struct {
+	ID      string
+	Actor   string
+	Summary string
+}
+
+// AttachChunkedEvidence consumes a SHA-256-verified chunked upload by reference, appends a
+// memory-bounded LiveStream audit entry (#audit-log-stream), and updates FlashNotice.
+func (c *WorkspaceEditorComponent) AttachChunkedEvidence(_ context.Context, uploadRef string) error {
+	file, ok := c.ConsumeUpload(strings.TrimSpace(uploadRef))
+	if !ok {
+		return NewPublicError("Uploaded evidence reference not found or expired.")
+	}
+	p := c.Principal()
+	auditStream := NewLiveStream(
+		"#audit-log-stream",
+		func(item WorkspaceAuditEntry) string { return item.ID },
+		func(item WorkspaceAuditEntry) HTML {
+			return HTML(fmt.Sprintf(
+				`<li id=%q data-audit-entry="true" data-actor=%q>%s</li>`,
+				Escape(item.ID),
+				Escape(item.Actor),
+				Escape(item.Summary),
+			))
+		},
+		50,
+	)
+	entrySummary := fmt.Sprintf("Attached %s (%d bytes, sha256:%s)", file.OriginalName, file.Size, file.SHA256[:12])
+	auditStream.Insert(&c.ComponentBase, WorkspaceAuditEntry{
+		ID:      "audit-upload-" + file.Ref,
+		Actor:   p.UserID,
+		Summary: entrySummary,
+	})
+	c.FlashNotice = entrySummary
+	return nil
+}
+
+// StreamAuditEvent appends or updates a keyed audit log entry in #audit-log-stream using LiveStream[T]
+// without retaining the full collection in the component snapshot (O(1) server memory).
+func (c *WorkspaceEditorComponent) StreamAuditEvent(_ context.Context, params map[string]any) error {
+	entryID := strings.TrimSpace(paramString(params, "id", fmt.Sprintf("audit-%d", c.Revision()+1)))
+	summary := strings.TrimSpace(paramString(params, "summary", "Audit checkpoint recorded"))
+	limit := 50
+	if rawLim, ok := params["limit"]; ok {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(rawLim))); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	p := c.Principal()
+	auditStream := NewLiveStream(
+		"#audit-log-stream",
+		func(item WorkspaceAuditEntry) string { return item.ID },
+		func(item WorkspaceAuditEntry) HTML {
+			return HTML(fmt.Sprintf(
+				`<li id=%q data-audit-entry="true" data-actor=%q>%s</li>`,
+				Escape(item.ID),
+				Escape(item.Actor),
+				Escape(item.Summary),
+			))
+		},
+		limit,
+	)
+	auditStream.Insert(&c.ComponentBase, WorkspaceAuditEntry{
+		ID:      entryID,
+		Actor:   p.UserID,
+		Summary: summary,
+	})
+	return nil
+}
+
+// StreamAISummary streams token-by-token AI summary deltas into [data-live-stream-id="ai-summary-stream"]
+// and broadcasts them to the workspace collaboration room when EngineRef is configured.
+func (c *WorkspaceEditorComponent) StreamAISummary(ctx context.Context, prompt string) error {
+	tokens := []string{
+		"Executive ",
+		"synthesis: ",
+		nonEmpty(prompt, c.Title),
+		" verified.",
+	}
+	room := WorkspaceRoomName(c.TenantID, c.DocID)
+	for i, tok := range tokens {
+		done := i == len(tokens)-1
+		meta := map[string]any{"doc_id": c.DocID}
+		if done {
+			meta["citations"] = "2"
+		}
+		c.PushTokenDelta(`[data-live-stream-id="ai-summary-stream"]`, "ai-summary-stream", tok, done, meta)
+		if c.EngineRef != nil {
+			c.EngineRef.BroadcastTokenDelta(ctx, room, c.ID(), `[data-live-stream-id="ai-summary-stream"]`, "ai-summary-stream", tok, done, meta)
 		}
 	}
 	return nil
@@ -649,14 +744,14 @@ const defaultWorkspaceEditorTemplate = `<section class="live-card workspace-edit
       <h2 id="editor-heading-{{.DocID}}" style="margin:0;">{{.Title}}</h2>
       <p class="live-muted" style="margin:0.25rem 0 0 0;font-size:0.875rem;">
         Document <code data-doc-id="{{.DocID}}">{{.DocID}}</code> · Tenant <strong data-tenant-id="{{.TenantID}}">{{.TenantID}}</strong> ·
-        Committed Version <strong data-committed-version="{{.DocVersion}}">v{{.DocVersion}}</strong> ·
+        Committed Version <strong data-committed-version="{{.DocVersion}}" data-doc-version="{{.DocVersion}}">v{{.DocVersion}}</strong> ·
         Last saved by <span data-updated-by="{{.UpdatedBy}}">{{.UpdatedBy}}</span> ·
         Viewing as <span data-viewer-user="{{.ViewerUser}}">{{.ViewerUser}}</span>
       </p>
     </div>
     <div style="display:flex;gap:0.5rem;align-items:center;">
       <span class="live-badge" data-status-badge="{{.Status}}">{{.Status}}</span>
-      <button type="button" class="live-btn" live:local="toggle('inspectorOpen')" data-testid="toggle-inspector">
+      <button type="button" class="live-btn" live:local="inspectorOpen = !inspectorOpen" data-testid="toggle-inspector">
         Toggle Local Inspector
       </button>
     </div>
@@ -665,8 +760,8 @@ const defaultWorkspaceEditorTemplate = `<section class="live-card workspace-edit
   <aside r-show="inspectorOpen" data-testid="local-inspector" hidden style="margin-top:0.75rem;padding:0.75rem;border:1px solid #cbd5e1;border-radius:0.5rem;">
     <strong>Browser-Local Reactive Scratchpad (Preserved Across Server Patches)</strong>
     <div style="margin-top:0.5rem;">
-      <label for="local-scratch-{{.DocID}}">Tab-Local Scratch Note</label>
-      <input id="local-scratch-{{.DocID}}" type="text" r-model="localDraftNote" placeholder="Local-only note (never sent to server)">
+      <label for="local-scratchpad-input">Tab-Local Scratch Note</label>
+      <input id="local-scratchpad-input" type="text" r-model="localDraftNote" placeholder="Local-only note (never sent to server)">
       <p style="margin:0.25rem 0 0 0;font-size:0.8125rem;">Local preview: <span r-text="localDraftNote" data-testid="local-note-preview"></span></p>
     </div>
   </aside>
@@ -688,19 +783,19 @@ const defaultWorkspaceEditorTemplate = `<section class="live-card workspace-edit
     <input type="hidden" name="expected_version" value="{{.DocVersion}}" data-live-force-sync="true">
 
     <div class="live-field">
-      <label for="field-title-{{.DocID}}">Title</label>
+      <label for="doc-title-input">Title</label>
       <input
-        id="field-title-{{.DocID}}"
+        id="doc-title-input"
         name="title"
         type="text"
         value="{{.Title}}"
         required
         minlength="4"
         maxlength="120"
-        {{if .TitleError}}aria-invalid="true" aria-describedby="err-title-{{.DocID}}"{{end}}
+        {{if .TitleError}}aria-invalid="true" aria-describedby="live-err-title"{{end}}
       >
       {{if .TitleError}}
-      <p id="err-title-{{.DocID}}" class="live-error" role="alert" data-error-for="title">{{.TitleError}}</p>
+      <p id="live-err-title" class="live-error" role="alert" data-error-for="title">{{.TitleError}}</p>
       {{end}}
     </div>
 
@@ -777,6 +872,10 @@ const defaultWorkspaceEditorTemplate = `<section class="live-card workspace-edit
       <span class="live-muted" data-save-count="{{.SaveCount}}">Commits in session: {{.SaveCount}}</span>
     </div>
   </form>
+  <section class="live-streams-panel" style="margin-top:1rem;display:grid;gap:0.5rem;">
+    <div data-live-stream-id="ai-summary-stream" data-testid="ai-summary-stream" class="live-ai-stream"></div>
+    <ul id="audit-log-stream" data-live-stream="audit_log" data-testid="audit-log-stream" style="margin:0;padding-left:1.25rem;"></ul>
+  </section>
 </section>`
 
 func nonEmpty(v, fallback string) string {

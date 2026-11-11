@@ -171,6 +171,11 @@ func (t *QueryTracker) PreloadQueryCount() int {
 	return t.preloadQueries
 }
 
+// PreloadCount is a concise alias for PreloadQueryCount.
+func (t *QueryTracker) PreloadCount() int {
+	return t.PreloadQueryCount()
+}
+
 // TxQueryCount returns the number of queries executed inside a SQL transaction (*Tx) under this tracker.
 func (t *QueryTracker) TxQueryCount() int {
 	if t == nil {

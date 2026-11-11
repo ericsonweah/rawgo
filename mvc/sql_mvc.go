@@ -364,3 +364,40 @@ func WithSQLRetryTransactionEvents[T any](
 	}
 	return res, nil
 }
+
+// SQLModel starts a typed rawgo-sql ORM ModelQuery[T] bound to app.SQL through its public API.
+func SQLModel[T any](app *App, opts ...rawsql.ModelOption) (*rawsql.ModelQuery[T], error) {
+	if app == nil || app.SQL == nil {
+		return nil, ErrSQLNotConfigured
+	}
+	return rawsql.Model[T](app.SQL, opts...), nil
+}
+
+// MustSQLModel starts a typed rawgo-sql ORM ModelQuery[T] bound to app.SQL.
+// If app or app.SQL is nil, the returned ModelQuery reports a configuration error on execution.
+func MustSQLModel[T any](app *App, opts ...rawsql.ModelOption) *rawsql.ModelQuery[T] {
+	if app == nil || app.SQL == nil {
+		return rawsql.Model[T](nil, opts...)
+	}
+	return rawsql.Model[T](app.SQL, opts...)
+}
+
+// SQLModelTx starts a typed rawgo-sql ORM ModelQuery[T] bound to an active *rawsql.Tx.
+func SQLModelTx[T any](tx *rawsql.Tx, opts ...rawsql.ModelOption) *rawsql.ModelQuery[T] {
+	return rawsql.Model[T](tx, opts...)
+}
+
+// SQLModelForTenant starts a tenant-scoped rawgo-sql ORM ModelQuery[T] bound to app.SQL.
+func SQLModelForTenant[T any](app *App, tenantID any, opts ...rawsql.ModelOption) *rawsql.ModelQuery[T] {
+	return MustSQLModel[T](app, opts...).ForTenant(tenantID)
+}
+
+// ObserveSQLModel registers a typed rawsql.ModelObserver[T] on app.SQL without mutating global package state.
+func ObserveSQLModel[T any](app *App, obs rawsql.ModelObserver[T]) error {
+	if app == nil || app.SQL == nil {
+		return ErrSQLNotConfigured
+	}
+	rawsql.RegisterModelObserver[T](app.SQL, obs)
+	return nil
+}
+

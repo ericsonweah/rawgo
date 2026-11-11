@@ -810,34 +810,30 @@ func (mq *ModelQuery[T]) WithoutEvents() *ModelQuery[T] {
 
 // CreateQuietly inserts model without firing any hooks or observers.
 func (mq *ModelQuery[T]) CreateQuietly(ctx context.Context, model *T) error {
-	prev := mq.withoutEvents
-	mq.withoutEvents = true
-	defer func() { mq.withoutEvents = prev }()
-	return mq.Create(ctx, model)
+	cloned := mq.Clone()
+	cloned.withoutEvents = true
+	return cloned.Create(ctx, model)
 }
 
 // SaveQuietly inserts or updates model without firing any hooks or observers.
 func (mq *ModelQuery[T]) SaveQuietly(ctx context.Context, model *T) error {
-	prev := mq.withoutEvents
-	mq.withoutEvents = true
-	defer func() { mq.withoutEvents = prev }()
-	return mq.Save(ctx, model)
+	cloned := mq.Clone()
+	cloned.withoutEvents = true
+	return cloned.Save(ctx, model)
 }
 
 // UpdateQuietly updates a record by id without firing any hooks or observers.
 func (mq *ModelQuery[T]) UpdateQuietly(ctx context.Context, id string, patch map[string]any) (T, error) {
-	prev := mq.withoutEvents
-	mq.withoutEvents = true
-	defer func() { mq.withoutEvents = prev }()
-	return mq.Update(ctx, id, patch)
+	cloned := mq.Clone()
+	cloned.withoutEvents = true
+	return cloned.Update(ctx, id, patch)
 }
 
 // DeleteQuietly deletes a record by id without firing any hooks or observers.
 func (mq *ModelQuery[T]) DeleteQuietly(ctx context.Context, id string) error {
-	prev := mq.withoutEvents
-	mq.withoutEvents = true
-	defer func() { mq.withoutEvents = prev }()
-	return mq.Delete(ctx, id)
+	cloned := mq.Clone()
+	cloned.withoutEvents = true
+	return cloned.Delete(ctx, id)
 }
 
 // ============================================================================
@@ -881,19 +877,11 @@ func (mq *ModelQuery[T]) WhereHas(relation string, constraint func(qb *QueryBuil
 	return mq
 }
 
-// OrWhereHas adds an OR filter matching parent models that have at least one matching related record.
+// OrWhereHas adds an OR filter matching parent models that have at least one matching related record,
+// evaluating within the active transaction or snapshot without opening an untracked background transaction.
 func (mq *ModelQuery[T]) OrWhereHas(relation string, constraint func(qb *QueryBuilder)) *ModelQuery[T] {
-	mq.orPredicates = append(mq.orPredicates, func(parentRec Record) bool {
-		db := mq.effectiveDB()
-		if db == nil {
-			return false
-		}
-		matched := false
-		_ = mq.runRead(context.Background(), func(tx *Tx) error {
-			matched = mq.evaluateRelationExistence(tx, parentRec, relation, constraint) > 0
-			return nil
-		})
-		return matched
+	mq.orTxPredicates = append(mq.orTxPredicates, func(tx *Tx, parentRec Record) bool {
+		return mq.evaluateRelationExistence(tx, parentRec, relation, constraint) > 0
 	})
 	return mq
 }
@@ -1792,6 +1780,7 @@ func (mq *ModelQuery[T]) touchParentTimestamps(tx *Tx, childRec Record, now time
 // pivot table manipulation (Attach, Detach, Sync, Toggle, UpdateExistingPivot, PivotRecords).
 type PivotQuery[T any] struct {
 	db           *DB
+	tx           *Tx
 	meta         *modelMeta
 	parentTable  string
 	parentID     string
@@ -1801,6 +1790,57 @@ type PivotQuery[T any] struct {
 	morphTypeCol string
 	morphTypeVal string
 	morphAltType string
+}
+
+// PivotTx returns a PivotQuery[T] bound to an active transaction tx so all pivot operations
+// (Attach, Detach, Sync, Toggle, UpdateExistingPivot, PivotRecords) execute within tx.
+func PivotTx[T any](tx *Tx, parentModelOrID any, relation string) *PivotQuery[T] {
+	var db *DB
+	if tx != nil {
+		db = tx.db
+	}
+	pq := Pivot[T](db, parentModelOrID, relation)
+	pq.tx = tx
+	return pq
+}
+
+// WithTx binds pq to an active transaction tx and returns a copy of pq.
+func (pq *PivotQuery[T]) WithTx(tx *Tx) *PivotQuery[T] {
+	if pq == nil {
+		return nil
+	}
+	cp := *pq
+	cp.tx = tx
+	if cp.db == nil && tx != nil {
+		cp.db = tx.db
+	}
+	return &cp
+}
+
+func (pq *PivotQuery[T]) runWrite(ctx context.Context, fn func(tx *Tx) error) error {
+	if pq.tx != nil {
+		prevCtx := pq.tx.ctx
+		if ctx != nil && (prevCtx == nil || CurrentTenantID(ctx) != "" || IsRLSBypassed(ctx)) {
+			pq.tx.ctx = ctx
+		}
+		err := fn(pq.tx)
+		pq.tx.ctx = prevCtx
+		return err
+	}
+	return pq.db.WithTx(ctx, fn)
+}
+
+func (pq *PivotQuery[T]) runRead(ctx context.Context, fn func(tx *Tx) error) error {
+	if pq.tx != nil {
+		prevCtx := pq.tx.ctx
+		if ctx != nil && (prevCtx == nil || CurrentTenantID(ctx) != "" || IsRLSBypassed(ctx)) {
+			pq.tx.ctx = ctx
+		}
+		err := fn(pq.tx)
+		pq.tx.ctx = prevCtx
+		return err
+	}
+	return pq.db.WithReadTx(ctx, fn)
 }
 
 // Pivot returns a PivotQuery[T] for managing a BelongsToMany, MorphToMany, or MorphedByMany relationship on parentModelOrID.
@@ -1961,7 +2001,7 @@ func (pq *PivotQuery[T]) Attach(ctx context.Context, relatedIDs []string, extra 
 		extraAttrs = extra[0]
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	return pq.db.WithTx(ctx, func(tx *Tx) error {
+	return pq.runWrite(ctx, func(tx *Tx) error {
 		if err := pq.ensurePivotTable(tx, extraAttrs); err != nil {
 			return err
 		}
@@ -2027,7 +2067,7 @@ func (pq *PivotQuery[T]) Detach(ctx context.Context, relatedIDs ...string) (int,
 		}
 	}
 	removed := 0
-	err := pq.db.WithTx(ctx, func(tx *Tx) error {
+	err := pq.runWrite(ctx, func(tx *Tx) error {
 		if !tx.HasTable(pq.pivotTable) {
 			return nil
 		}
@@ -2076,7 +2116,7 @@ func (pq *PivotQuery[T]) Sync(ctx context.Context, relatedIDs []string, extra ..
 
 	var res SyncResult
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	err := pq.db.WithTx(ctx, func(tx *Tx) error {
+	err := pq.runWrite(ctx, func(tx *Tx) error {
 		if err := pq.ensurePivotTable(tx, extraAttrs); err != nil {
 			return err
 		}
@@ -2144,7 +2184,7 @@ func (pq *PivotQuery[T]) Toggle(ctx context.Context, relatedIDs []string, extra 
 	}
 	var res SyncResult
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	err := pq.db.WithTx(ctx, func(tx *Tx) error {
+	err := pq.runWrite(ctx, func(tx *Tx) error {
 		if err := pq.ensurePivotTable(tx, extraAttrs); err != nil {
 			return err
 		}
@@ -2197,7 +2237,7 @@ func (pq *PivotQuery[T]) Toggle(ctx context.Context, relatedIDs []string, extra 
 // UpdateExistingPivot updates extra columns on an existing pivot row between parentID and relatedID.
 func (pq *PivotQuery[T]) UpdateExistingPivot(ctx context.Context, relatedID string, attrs map[string]any) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	return pq.db.WithTx(ctx, func(tx *Tx) error {
+	return pq.runWrite(ctx, func(tx *Tx) error {
 		if err := pq.ensurePivotTable(tx, attrs); err != nil {
 			return err
 		}
@@ -2232,7 +2272,7 @@ func (pq *PivotQuery[T]) UpdateExistingPivot(ctx context.Context, relatedID stri
 // PivotRecords returns all raw pivot table rows for parentID (filtered by morph type when polymorphic).
 func (pq *PivotQuery[T]) PivotRecords(ctx context.Context) ([]Record, error) {
 	var out []Record
-	err := pq.db.WithReadTx(ctx, func(tx *Tx) error {
+	err := pq.runRead(ctx, func(tx *Tx) error {
 		if !tx.HasTable(pq.pivotTable) {
 			return nil
 		}
@@ -2802,6 +2842,11 @@ func (mq *ModelQuery[T]) Clone() *ModelQuery[T] {
 		cp.txPredicates = append([]func(*Tx, Record) bool(nil), mq.txPredicates...)
 	} else {
 		cp.txPredicates = nil
+	}
+	if len(mq.orTxPredicates) > 0 {
+		cp.orTxPredicates = append([]func(*Tx, Record) bool(nil), mq.orTxPredicates...)
+	} else {
+		cp.orTxPredicates = nil
 	}
 	if len(mq.preloads) > 0 {
 		cp.preloads = append([]string(nil), mq.preloads...)

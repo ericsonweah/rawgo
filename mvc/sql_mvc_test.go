@@ -453,3 +453,301 @@ func TestSQLMVCFullCompositionAcrossHTTPCLIAndQueue(t *testing.T) {
 		t.Fatalf("expected ErrClosedHandle after app.Shutdown, got %v", err)
 	}
 }
+
+// ============================================================================
+// Coherent Order-Management Reference Application in MVC (`customers`, `orders`,
+// `order_items`, `tags`, `order_tags`)
+// ============================================================================
+
+type mvcCustomer struct {
+	ID        int64                  `db:"id,pk,auto" json:"id"`
+	TenantID  int64                  `db:"tenant_id,tenant" json:"tenant_id"`
+	Name      string                 `db:"name,fillable" json:"name"`
+	Email     string                 `db:"email,fillable" json:"email"`
+	Tier      string                 `db:"tier,fillable" json:"tier"`
+	CreatedAt time.Time              `db:"created_at,created_at" json:"created_at"`
+	UpdatedAt time.Time              `db:"updated_at,updated_at" json:"updated_at"`
+	DeletedAt rawsql.Null[time.Time] `db:"deleted_at,soft_delete" json:"-"`
+}
+
+func (mvcCustomer) TableName() string { return "customers" }
+
+type mvcOrder struct {
+	ID              int64                  `db:"id,pk,auto" json:"id"`
+	TenantID        int64                  `db:"tenant_id,tenant" json:"tenant_id"`
+	CustomerID      int64                  `db:"customer_id,fillable" json:"customer_id"`
+	OrderNumber     string                 `db:"order_number,fillable" json:"order_number"`
+	Status          string                 `db:"status,fillable" json:"status"`
+	DiscountCents   int64                  `db:"discount_cents,fillable" json:"discount_cents"`
+	TaxExempt       bool                   `db:"tax_exempt,fillable" json:"tax_exempt"`
+	Notes           string                 `db:"notes,fillable" json:"notes"`
+	FulfillmentNote string                 `db:"fulfillment_note,fillable" json:"fulfillment_note"`
+	CouponCode      rawsql.Null[string]    `db:"coupon_code,fillable" json:"coupon_code"`
+	Total           rawsql.Decimal         `db:"total,fillable" json:"total"`
+	InternalFlag    string                 `db:"internal_flag,guarded" json:"-"`
+	Version         int64                  `db:"version,version" json:"version"`
+	ItemsCount      int64                  `db:"items_count" rawgo:"count_of:Items" json:"items_count"`
+	Customer        *mvcCustomer           `rawgo:"relation:belongs_to,fk:customer_id,ref:id" json:"customer,omitempty"`
+	Items           []mvcOrderItem         `rawgo:"relation:has_many,fk:order_id,ref:id,order:id asc" json:"items,omitempty"`
+	Tags            []mvcOrderTag          `rawgo:"relation:many_to_many,pivot:order_tags,fk:order_id,rfk:tag_id,ref:id,rref:id,order:id asc" json:"tags,omitempty"`
+	CreatedAt       time.Time              `db:"created_at,created_at" json:"created_at"`
+	UpdatedAt       time.Time              `db:"updated_at,updated_at" json:"updated_at"`
+	DeletedAt       rawsql.Null[time.Time] `db:"deleted_at,soft_delete" json:"-"`
+}
+
+func (mvcOrder) TableName() string { return "orders" }
+
+type mvcOrderItem struct {
+	ID        int64          `db:"id,pk,auto" json:"id"`
+	OrderID   int64          `db:"order_id" json:"order_id"`
+	SKU       string         `db:"sku" json:"sku"`
+	Quantity  int64          `db:"quantity" json:"quantity"`
+	UnitPrice rawsql.Decimal `db:"unit_price" json:"unit_price"`
+}
+
+func (mvcOrderItem) TableName() string { return "order_items" }
+
+type mvcOrderTag struct {
+	ID       int64  `db:"id,pk,auto" json:"id"`
+	TenantID int64  `db:"tenant_id,tenant" json:"tenant_id"`
+	Name     string `db:"name" json:"name"`
+}
+
+func (mvcOrderTag) TableName() string { return "tags" }
+
+type mvcRevenueSummaryRow struct {
+	CustomerName string         `db:"customer_name" json:"customer_name"`
+	OrderCount   int64          `db:"order_count" json:"order_count"`
+	TotalBooked  rawsql.Decimal `db:"total_booked" json:"total_booked"`
+}
+
+func TestMVCSQL_OrderManagementDomainShowcase(t *testing.T) {
+	dsn, dialect := startDisposableMVCSQLServer(t)
+	cfg, dataDir := newMVCSQLTestConfig(t)
+
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: dataDir,
+		SQLConfig: &rawsql.Config{
+			DriverName: "rawgo-mysql",
+			DSN:        dsn,
+			Dialect:    dialect,
+		},
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// 1. Register and apply schema migrations (including schema evolution 0002_add_fulfillment_note)
+	if err := app.RegisterSQLMigrations(
+		rawsql.Migration{
+			Version: "2026110801",
+			Name:    "create_order_management_tables",
+			UpSQL: `CREATE TABLE customers (
+				id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+				tenant_id BIGINT NOT NULL,
+				name VARCHAR(128) NOT NULL,
+				email VARCHAR(160) NOT NULL,
+				tier VARCHAR(32) NOT NULL DEFAULT 'standard',
+				created_at DATETIME(6) NOT NULL,
+				updated_at DATETIME(6) NOT NULL,
+				deleted_at DATETIME(6) NULL,
+				INDEX idx_customers_tenant (tenant_id, id)
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+			CREATE TABLE orders (
+				id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+				tenant_id BIGINT NOT NULL,
+				customer_id BIGINT NOT NULL,
+				order_number VARCHAR(64) NOT NULL,
+				status VARCHAR(32) NOT NULL DEFAULT 'pending',
+				discount_cents BIGINT NOT NULL DEFAULT 0,
+				tax_exempt TINYINT(1) NOT NULL DEFAULT 0,
+				notes VARCHAR(255) NOT NULL DEFAULT '',
+				coupon_code VARCHAR(64) NULL,
+				total DECIMAL(14, 2) NOT NULL,
+				internal_flag VARCHAR(64) NOT NULL DEFAULT 'normal',
+				version BIGINT NOT NULL DEFAULT 1,
+				created_at DATETIME(6) NOT NULL,
+				updated_at DATETIME(6) NOT NULL,
+				deleted_at DATETIME(6) NULL,
+				INDEX idx_orders_tenant_status (tenant_id, status, id),
+				CONSTRAINT fk_mvc_orders_customer FOREIGN KEY (customer_id) REFERENCES customers(id)
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+			CREATE TABLE order_items (
+				id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+				order_id BIGINT NOT NULL,
+				sku VARCHAR(64) NOT NULL,
+				quantity BIGINT NOT NULL,
+				unit_price DECIMAL(14, 2) NOT NULL,
+				INDEX idx_order_items_order (order_id, id),
+				CONSTRAINT fk_mvc_items_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+			CREATE TABLE tags (
+				id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+				tenant_id BIGINT NOT NULL,
+				name VARCHAR(64) NOT NULL,
+				INDEX idx_tags_tenant (tenant_id, id)
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+			CREATE TABLE order_tags (
+				order_id BIGINT NOT NULL,
+				tag_id BIGINT NOT NULL,
+				PRIMARY KEY (order_id, tag_id)
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
+			DownSQL: `DROP TABLE IF EXISTS order_tags; DROP TABLE IF EXISTS order_items; DROP TABLE IF EXISTS orders; DROP TABLE IF EXISTS tags; DROP TABLE IF EXISTS customers;`,
+		},
+		rawsql.Migration{
+			Version: "2026110802",
+			Name:    "add_fulfillment_note_to_orders",
+			UpSQL:   `ALTER TABLE orders ADD COLUMN fulfillment_note VARCHAR(255) NOT NULL DEFAULT '' AFTER notes;`,
+			DownSQL: `ALTER TABLE orders DROP COLUMN fulfillment_note;`,
+		},
+	); err != nil {
+		t.Fatalf("RegisterSQLMigrations: %v", err)
+	}
+
+	var cliOut, cliErr bytes.Buffer
+	if res := app.ExecuteConsole(ctx, console.RunRequest{
+		Args:   []string{"sql", "migrate", "up"},
+		Stdout: &cliOut,
+		Stderr: &cliErr,
+	}); res.ExitCode != 0 {
+		t.Fatalf("sql migrate up failed: %v (%s)", res.Err, cliErr.String())
+	}
+
+	const tenantID = int64(42)
+	var afterCommitPublished atomic.Int32
+	app.Events.Subscribe("orders.placed", func(_ context.Context, _ event.Event) error {
+		afterCommitPublished.Add(1)
+		return nil
+	})
+
+	// Seed customer and tags
+	cust := mvcCustomer{TenantID: tenantID, Name: "Acme Logistics", Email: "ops@acme.example", Tier: "enterprise"}
+	if err := mvc.SQLModelForTenant[mvcCustomer](app, tenantID).Create(ctx, &cust); err != nil {
+		t.Fatalf("Create customer: %v", err)
+	}
+	tagPriority := mvcOrderTag{TenantID: tenantID, Name: "Priority"}
+	tagCustoms := mvcOrderTag{TenantID: tenantID, Name: "CustomsCleared"}
+	_ = mvc.SQLModelForTenant[mvcOrderTag](app, tenantID).Create(ctx, &tagPriority)
+	_ = mvc.SQLModelForTenant[mvcOrderTag](app, tenantID).Create(ctx, &tagCustoms)
+
+	// Workflow 1: Create order with line items & tags in one transaction + after-commit event
+	createdOrder, err := mvc.WithSQLTransaction(ctx, app, rawsql.TxOptions{}, func(tx *rawsql.Tx) (mvcOrder, error) {
+		ord := mvcOrder{
+			TenantID:        tenantID,
+			CustomerID:      cust.ID,
+			OrderNumber:     "MVC-ORD-1001",
+			Status:          "paid",
+			DiscountCents:   250,
+			TaxExempt:       true,
+			Notes:           "Hold at gate 3",
+			FulfillmentNote: "Palletized",
+			CouponCode:      rawsql.Some("ENT250"),
+			Total:           rawsql.MustParseDecimal("450.00"),
+		}
+		if err := mvc.SQLModelTx[mvcOrder](tx).ForTenant(tenantID).Create(ctx, &ord); err != nil {
+			return mvcOrder{}, err
+		}
+		items := []mvcOrderItem{
+			{OrderID: ord.ID, SKU: "RACK-42U", Quantity: 1, UnitPrice: rawsql.MustParseDecimal("350.00")},
+			{OrderID: ord.ID, SKU: "PDU-20A", Quantity: 2, UnitPrice: rawsql.MustParseDecimal("50.00")},
+		}
+		if _, err := mvc.SQLModelTx[mvcOrderItem](tx).CreateMany(ctx, items, 10); err != nil {
+			return mvcOrder{}, err
+		}
+		if err := mvc.SQLModelTx[mvcOrder](tx).ForTenant(tenantID).AttachManyToMany(ctx, ord.ID, "Tags", []any{tagPriority.ID, tagCustoms.ID}); err != nil {
+			return mvcOrder{}, err
+		}
+		tx.OnAfterCommit(func(cCtx context.Context) error {
+			return app.Events.Publish(cCtx, event.Event{
+				Name:    "orders.placed",
+				Source:  "orders",
+				Payload: map[string]any{"order_id": ord.ID, "order_number": ord.OrderNumber},
+			})
+		})
+		return ord, nil
+	})
+	if err != nil {
+		t.Fatalf("Workflow 1 create order transaction failed: %v", err)
+	}
+	if afterCommitPublished.Load() != 1 {
+		t.Fatalf("expected 1 after-commit orders.placed event, got %d", afterCommitPublished.Load())
+	}
+
+	// Workflow 2: Expose HTTP endpoint `/api/orders` returning paginated orders with Customer, Items, Tags & ItemsCount under a 5-query budget
+	app.Router.Handle(http.MethodGet, "/api/orders", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bctx, tracker := rawsql.WithQueryBudget(r.Context(), 5)
+		page, qErr := mvc.SQLModelForTenant[mvcOrder](app, tenantID).
+			WhereEq("status", "paid").
+			WithCount("Items").
+			With("Customer", "Tags").
+			WithConstrained("Items", func(rq *rawsql.RelationQuery) *rawsql.RelationQuery {
+				return rq.PerParentLimit(5)
+			}).
+			OrderBy("id", rawsql.Desc).
+			Paginate(bctx, 1, 10)
+		if qErr != nil {
+			http.Error(w, qErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("X-SQL-Query-Count", fmt.Sprintf("%d", tracker.QueryCount()))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/orders", nil)
+	getRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/orders status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	if getRec.Header().Get("X-SQL-Query-Count") != "5" {
+		t.Fatalf("expected X-SQL-Query-Count=5, got %q", getRec.Header().Get("X-SQL-Query-Count"))
+	}
+
+	// Workflow 3: Partial update preserving omitted columns while writing explicit 0, false, "", and SQL NULL
+	patch := rawsql.NewChangeset[mvcOrder]().
+		Set("discount_cents", int64(0)).
+		Set("tax_exempt", false).
+		Set("notes", "").
+		SetNull("coupon_code")
+	if err := mvc.SQLModelForTenant[mvcOrder](app, tenantID).PatchModel(ctx, &createdOrder, patch); err != nil {
+		t.Fatalf("Workflow 3 PatchModel failed: %v", err)
+	}
+	reloaded, err := mvc.SQLModelForTenant[mvcOrder](app, tenantID).Find(ctx, createdOrder.ID)
+	if err != nil {
+		t.Fatalf("Find reloaded order: %v", err)
+	}
+	if reloaded.DiscountCents != 0 || reloaded.TaxExempt || reloaded.Notes != "" || reloaded.CouponCode.Valid || reloaded.FulfillmentNote != "Palletized" {
+		t.Fatalf("unexpected reloaded state after PatchModel: %+v", reloaded)
+	}
+
+	// Workflow 4: Combine ORM write and handwritten parameterized SQL report in one transaction
+	report, err := mvc.WithSQLTransaction(ctx, app, rawsql.TxOptions{}, func(tx *rawsql.Tx) ([]mvcRevenueSummaryRow, error) {
+		if err := mvc.SQLModelTx[mvcOrder](tx).ForTenant(tenantID).PatchModel(ctx, &reloaded,
+			rawsql.NewChangeset[mvcOrder]().Set("fulfillment_note", "Dispatched via Carrier #7"),
+		); err != nil {
+			return nil, err
+		}
+		return rawsql.SelectAll[mvcRevenueSummaryRow](ctx, tx, `
+			SELECT c.name AS customer_name,
+			       COUNT(o.id) AS order_count,
+			       CAST(COALESCE(SUM(o.total), 0.00) AS DECIMAL(14,2)) AS total_booked
+			FROM customers c
+			INNER JOIN orders o ON o.customer_id = c.id AND o.deleted_at IS NULL
+			WHERE c.tenant_id = ? AND o.tenant_id = ?
+			GROUP BY c.id, c.name`, tenantID, tenantID)
+	})
+	if err != nil || len(report) != 1 || report[0].CustomerName != "Acme Logistics" || report[0].TotalBooked.String() != "450.00" {
+		t.Fatalf("Workflow 4 mixed ORM + handwritten SQL report failed: %+v (%v)", report, err)
+	}
+}
+

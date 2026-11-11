@@ -173,8 +173,15 @@ func buildStructMappingPlan(root reflect.Type) (*structMappingPlan, error) {
 			if !sf.IsExported() {
 				continue
 			}
+			if sf.Type == projectionStateType {
+				continue
+			}
 			tag := sf.Tag.Get("db")
 			if tag == "-" {
+				continue
+			}
+			rawgoTag := strings.TrimSpace(sf.Tag.Get("rawgo"))
+			if rawgoTag == "-" {
 				continue
 			}
 			idxPath := make([]int, len(curr.indexPath)+1)
@@ -190,6 +197,27 @@ func buildStructMappingPlan(root reflect.Type) (*structMappingPlan, error) {
 					explicitName = strings.TrimSpace(tag)
 				}
 				if explicitName == "-" {
+					continue
+				}
+			}
+			if rawgoTag != "" {
+				isRel := false
+				for _, part := range strings.Split(rawgoTag, ",") {
+					kv := strings.SplitN(strings.TrimSpace(part), ":", 2)
+					k := strings.ToLower(strings.TrimSpace(kv[0]))
+					v := ""
+					if len(kv) == 2 {
+						v = strings.TrimSpace(kv[1])
+					}
+					if k == "relation" || k == "rel" {
+						isRel = true
+						break
+					}
+					if (k == "column" || k == "col") && v != "" && explicitName == "" {
+						explicitName = v
+					}
+				}
+				if isRel {
 					continue
 				}
 			}

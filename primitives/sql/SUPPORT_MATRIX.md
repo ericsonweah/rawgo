@@ -62,6 +62,13 @@
 | **Migration Concurrency Lock** | Session-pinned `GET_LOCK(name, timeout)` | Session-pinned `GET_LOCK(name, timeout)` | Session-pinned `pg_try_advisory_lock(key)` |
 | **Savepoints (`WithSavepoint`)** | Supported (`SAVEPOINT` / `ROLLBACK TO` / `RELEASE`) | Supported | Supported |
 | **Query Cancellation** | Out-of-band TCP/Unix `KILL QUERY <conn_id>` | Out-of-band TCP/Unix `KILL QUERY <conn_id>` | Out-of-band `CancelRequest` (`80877102`) |
+| **ORM Batch Preloading (`With` / `WithConstrained`)** | Verified Live (`WHERE fk IN (...)` chunked by `MaxBatchKeys`) | Verified Live (`WHERE fk IN (...)` chunked by `MaxBatchKeys`) | Verified in unit/protocol suite (`$1, $2, ...`) |
+| **ORM `PerParentLimit(k)` Window Preloading** | Verified Live (`ROW_NUMBER() OVER (PARTITION BY fk ORDER BY ...)`) | Verified Live (`ROW_NUMBER() OVER (PARTITION BY fk ORDER BY ...)`) | Verified in unit/protocol suite |
+| **ORM `WhereHas` / `WhereDoesntHave` / `WithCount`** | Verified Live (`EXISTS` / `NOT EXISTS` / scalar `SELECT COUNT(*)`) | Verified Live | Verified in unit/protocol suite |
+| **ORM Composite Keyset `CursorPaginate`** | Verified Live (`(col > ? OR (col = ? AND pk > ?))`) | Verified Live | Verified in unit/protocol suite |
+| **ORM `Changeset[T]` (`0`, `false`, `""`, `NULL`, `DEFAULT`)** | Verified Live (`TestLiveMySQL84AndMariaDB12_ORMFullWorkflow`) | Verified Live (`TestLiveMySQL84AndMariaDB12_ORMFullWorkflow`) | Verified in unit/protocol suite |
+| **ORM `OnAfterCommit` Transaction Callbacks** | Verified Live (savepoint-aware; skipped on rollback or `ErrUncertainCommit`) | Verified Live | Verified in unit/protocol suite |
+| **ORM `Explain(ctx)`** | Verified (`EXPLAIN <SELECT>`) | Verified (`EXPLAIN <SELECT>`) | Verified (`EXPLAIN <SELECT>`) |
 
 ### Additional Explicit Limitations
 - **Multi-Resultset Stored Procedures**: Queries returning multiple sequential result sets are not mapped into heterogeneous struct slices; execute single-resultset queries per call.

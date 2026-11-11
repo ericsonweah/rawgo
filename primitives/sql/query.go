@@ -224,9 +224,13 @@ func (p rawPred) render(_ Dialect, out *strings.Builder, args *[]any) error {
 
 type groupPred struct {
 	items []predConj
+	err   error
 }
 
 func (g groupPred) render(d Dialect, out *strings.Builder, args *[]any) error {
+	if g.err != nil {
+		return g.err
+	}
 	if len(g.items) == 0 {
 		out.WriteString("1 = 1")
 		return nil
@@ -272,9 +276,20 @@ func buildCanonicalSubquery(d Dialect, b SQLBuilder) (string, []any, error) {
 // PredicateGroup builds parenthesized boolean predicate groups for WhereGroup / OrWhereGroup.
 type PredicateGroup struct {
 	items []predConj
+	err   error
+}
+
+func (pg *PredicateGroup) setErr(err error) {
+	if err != nil && pg.err == nil {
+		pg.err = err
+	}
 }
 
 func (pg *PredicateGroup) WhereEq(col string, val any) *PredicateGroup {
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
 	if val == nil {
 		return pg.WhereNull(col)
 	}
@@ -283,6 +298,10 @@ func (pg *PredicateGroup) WhereEq(col string, val any) *PredicateGroup {
 }
 
 func (pg *PredicateGroup) OrWhereEq(col string, val any) *PredicateGroup {
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
 	if val == nil {
 		pg.items = append(pg.items, predConj{or: true, pred: nullPred{col: col}})
 		return pg
@@ -292,22 +311,133 @@ func (pg *PredicateGroup) OrWhereEq(col string, val any) *PredicateGroup {
 }
 
 func (pg *PredicateGroup) WhereOp(col, op string, val any) *PredicateGroup {
-	pg.items = append(pg.items, predConj{pred: cmpPred{col: col, op: op, val: val}})
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	if err := validateComparisonOp(op); err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	pg.items = append(pg.items, predConj{pred: cmpPred{col: col, op: strings.ToUpper(strings.TrimSpace(op)), val: val}})
 	return pg
 }
 
 func (pg *PredicateGroup) OrWhereOp(col, op string, val any) *PredicateGroup {
-	pg.items = append(pg.items, predConj{or: true, pred: cmpPred{col: col, op: op, val: val}})
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	if err := validateComparisonOp(op); err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	pg.items = append(pg.items, predConj{or: true, pred: cmpPred{col: col, op: strings.ToUpper(strings.TrimSpace(op)), val: val}})
+	return pg
+}
+
+func (pg *PredicateGroup) WhereIn(col string, vals ...any) *PredicateGroup {
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	expanded, err := flattenSliceArgs(vals)
+	if err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	pg.items = append(pg.items, predConj{pred: inPred{col: col, vals: expanded}})
+	return pg
+}
+
+func (pg *PredicateGroup) WhereNotIn(col string, vals ...any) *PredicateGroup {
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	expanded, err := flattenSliceArgs(vals)
+	if err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	pg.items = append(pg.items, predConj{pred: inPred{col: col, notIn: true, vals: expanded}})
+	return pg
+}
+
+func (pg *PredicateGroup) WhereBetween(col string, low, high any) *PredicateGroup {
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	pg.items = append(pg.items, predConj{pred: betweenPred{col: col, low: low, high: high}})
 	return pg
 }
 
 func (pg *PredicateGroup) WhereNull(col string) *PredicateGroup {
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
 	pg.items = append(pg.items, predConj{pred: nullPred{col: col}})
 	return pg
 }
 
+func (pg *PredicateGroup) OrWhereNull(col string) *PredicateGroup {
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	pg.items = append(pg.items, predConj{or: true, pred: nullPred{col: col}})
+	return pg
+}
+
 func (pg *PredicateGroup) WhereNotNull(col string) *PredicateGroup {
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
 	pg.items = append(pg.items, predConj{pred: nullPred{col: col, notNull: true}})
+	return pg
+}
+
+func (pg *PredicateGroup) OrWhereNotNull(col string) *PredicateGroup {
+	if err := ValidateColumnIdent(col); err != nil {
+		pg.setErr(err)
+		return pg
+	}
+	pg.items = append(pg.items, predConj{or: true, pred: nullPred{col: col, notNull: true}})
+	return pg
+}
+
+func (pg *PredicateGroup) WhereGroup(fn func(*PredicateGroup)) *PredicateGroup {
+	if fn == nil {
+		return pg
+	}
+	sub := &PredicateGroup{}
+	fn(sub)
+	if sub.err != nil {
+		pg.setErr(sub.err)
+		return pg
+	}
+	if len(sub.items) > 0 {
+		pg.items = append(pg.items, predConj{pred: groupPred{items: sub.items}})
+	}
+	return pg
+}
+
+func (pg *PredicateGroup) OrWhereGroup(fn func(*PredicateGroup)) *PredicateGroup {
+	if fn == nil {
+		return pg
+	}
+	sub := &PredicateGroup{}
+	fn(sub)
+	if sub.err != nil {
+		pg.setErr(sub.err)
+		return pg
+	}
+	if len(sub.items) > 0 {
+		pg.items = append(pg.items, predConj{or: true, pred: groupPred{items: sub.items}})
+	}
 	return pg
 }
 
@@ -629,7 +759,11 @@ func (q SelectQuery) WhereGroup(fn func(g *PredicateGroup)) SelectQuery {
 	if fn != nil {
 		fn(pg)
 	}
-	cp.wheres = append(cp.wheres, predConj{pred: groupPred{items: pg.items}})
+	if pg.err != nil && cp.buildErr == nil {
+		cp.buildErr = pg.err
+		return cp
+	}
+	cp.wheres = append(cp.wheres, predConj{pred: groupPred{items: pg.items, err: pg.err}})
 	return cp
 }
 
@@ -640,7 +774,11 @@ func (q SelectQuery) OrWhereGroup(fn func(g *PredicateGroup)) SelectQuery {
 	if fn != nil {
 		fn(pg)
 	}
-	cp.wheres = append(cp.wheres, predConj{or: true, pred: groupPred{items: pg.items}})
+	if pg.err != nil && cp.buildErr == nil {
+		cp.buildErr = pg.err
+		return cp
+	}
+	cp.wheres = append(cp.wheres, predConj{or: true, pred: groupPred{items: pg.items, err: pg.err}})
 	return cp
 }
 
@@ -1053,6 +1191,7 @@ type UpsertSpec struct {
 	ConflictColumns []string // Required by Postgres; informational/optional on MySQL & MariaDB
 	UpdateColumns   []string // Columns to overwrite with proposed insert values
 	DoNothing       bool     // Ignore duplicate key conflict without modifying existing row
+	BatchSize       int      // Optional maximum rows per statement when used with ModelQuery.Upsert
 }
 
 // InsertQuery is an immutable, concurrency-safe SQL INSERT builder.

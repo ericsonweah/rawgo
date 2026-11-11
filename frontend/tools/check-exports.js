@@ -71,6 +71,7 @@ for (const symbol of [
   'AI',
   'I18n',
   'Feature',
+  'Nexos',
   'installRawGoFrontendGlobals',
 ]) {
   if (!(symbol in rootMod)) {

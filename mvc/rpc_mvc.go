@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	"rawgo.local/primitives/event"
@@ -18,6 +19,21 @@ func (app *App) configureRPCIntegration() error {
 	}
 
 	srvCfg := rpc.DefaultServerConfig()
+	if strings.TrimSpace(app.DataDir) != "" {
+		idemStore, err := rpc.OpenFileIdempotencyStore(
+			filepath.Join(app.DataDir, "rpc", "idempotency.json"),
+			rpc.DefaultIdempotencyConfig(),
+		)
+		if err != nil {
+			return err
+		}
+		srvCfg.Idempotency = idemStore
+		fenceStore, err := rpc.OpenFileEpochFenceStore(filepath.Join(app.DataDir, "rpc", "epoch_fence.json"))
+		if err != nil {
+			return err
+		}
+		app.RPCEpochFence = fenceStore
+	}
 	srvCfg.EnableHTTPIntrospection = app.Config == nil || app.Config.String("APP_ENV", "development") != "production"
 	srvCfg.Hooks = rpc.Hooks{
 		OnCallStart: func(_ context.Context, _ *rpc.CallInfo) {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -728,15 +729,643 @@ func (r *ReconnectProbeComponent) Render(_ context.Context) (live.HTML, error) {
 </section>`, r)
 }
 
+// --- 8. Skyline v0.3 Interactive Control Deck (LiveStream[T], Chunked Upload, Time-Travel & 60fps Token Deltas) ---
+
+type SkylineTelemetryItem struct {
+	ID       string
+	Node     string
+	Event    string
+	Duration string
+}
+
+type SkylineControlDeckComponent struct {
+	live.ComponentBase `live:"-"`
+	eng                *live.Engine
+	Stage              int                     `live:"stage"`
+	StageLabel         string                  `live:"stageLabel"`
+	StreamSeq          int                     `live:"streamSeq"`
+	VirtualOffset      int                     `live:"virtualOffset"`
+	LastChunkedFile    string                  `live:"lastChunkedFile"`
+	LastPrompt         string                  `live:"lastPrompt"`
+	PaletteQuery       string                  `live:"paletteQuery"`
+	LastPaletteCommand string                  `live:"lastPaletteCommand"`
+	SplitPane          *live.SplitPane         `live:"splitPane"`
+	TreeInspector      *live.TreeInspector     `live:"treeInspector"`
+	TreeGrid           *live.TreeGridInspector `live:"treeGrid"`
+	WorkbenchTabs      *live.WorkbenchTabs     `live:"workbenchTabs"`
+}
+
+func defaultMagnetosphereTreeGrid() *live.TreeGridInspector {
+	return live.NewTreeGridInspector(live.TreeGridSpec{
+		ID:      "skyline-magnetosphere-treegrid",
+		Caption: "Magnetosphere v1.1 Hierarchical Multi-Column Quorum & SLA TreeGrid",
+		Columns: []live.TreeGridColumn{
+			{Key: "subsystem", Label: "Subsystem / Shard"},
+			{Key: "latency", Label: "P99 Latency", Align: "end"},
+			{Key: "verdict", Label: "Quorum State", Align: "center"},
+		},
+		Rows: []live.TreeGridRowSpec{
+			{
+				ID:       "tg-control-plane",
+				Cells:    []string{"Global Control Plane", "1.18 ms", "HEALTHY"},
+				Badge:    "LEADER",
+				Expanded: true,
+				Children: []live.TreeGridRowSpec{
+					{ID: "tg-us-east", Cells: []string{"US-East Primary Ring", "0.94 ms", "SYNCED"}},
+					{
+						ID:       "tg-eu-sovereign",
+						Cells:    []string{"EU-Central Sovereign Ring", "1.42 ms", "GUARDED"},
+						Badge:    "GDPR",
+						Expanded: false,
+						Children: []live.TreeGridRowSpec{
+							{ID: "tg-fra-az1", Cells: []string{"Frankfurt AZ-1 Voter", "1.39 ms", "VOTING"}},
+						},
+					},
+				},
+			},
+		},
+	})
+}
+
+func defaultExobaseTreeInspector() *live.TreeInspector {
+	return live.NewTreeInspector(live.TreeInspectorSpec{
+		ID:    "skyline-exobase-tree",
+		Label: "Exobase v1.0 ClusterMesh & Sovereign DAG Topology",
+		Roots: []live.TreeNodeSpec{
+			{
+				ID:       "mesh-root",
+				Label:    "Control-Plane Quorum",
+				Badge:    "RAFT_OK",
+				Expanded: true,
+				Children: []live.TreeNodeSpec{
+					{ID: "region-us-east", Label: "US-East Primary Hub", Badge: "P99=1.4ms"},
+					{
+						ID:       "region-eu-central",
+						Label:    "EU-Central Sovereign Shard",
+						Badge:    "EU_ONLY",
+						Expanded: false,
+						Children: []live.TreeNodeSpec{
+							{ID: "replica-fra-1", Label: "Frankfurt Replica #1", Badge: "SYNC"},
+						},
+					},
+				},
+			},
+		},
+		CrossEdges: []live.DAGEdgeSpec{
+			{From: "region-us-east", To: "region-eu-central", Label: "gossip-merkle-sync"},
+		},
+	})
+}
+
+func defaultHeliosphereWorkbenchTabs() *live.WorkbenchTabs {
+	return live.NewWorkbenchTabs(live.WorkbenchTabsSpec{
+		ID:             "skyline-heliosphere-tabs",
+		Label:          "Heliosphere v1.2 Multi-View Telemetry Workbench",
+		SelectedID:     "sankey-flow",
+		ActivationMode: "auto",
+		Tabs: []live.WorkbenchTabSpec{
+			{ID: "sankey-flow", Label: "Conservation Sankey", Badge: "FLOW"},
+			{ID: "quorum-audit", Label: "Quorum Diagnostics", Badge: "RAFT"},
+			{ID: "search-archive", Label: "Until-Found Deep Ledger", Badge: "SEARCH"},
+		},
+	})
+}
+
+func NewSkylineControlDeckComponent(eng *live.Engine) *SkylineControlDeckComponent {
+	return &SkylineControlDeckComponent{
+		eng:           eng,
+		Stage:         1,
+		StageLabel:    "Stage 1: Baseline Zero-Dependency Core",
+		TreeInspector: defaultExobaseTreeInspector(),
+		TreeGrid:      defaultMagnetosphereTreeGrid(),
+		WorkbenchTabs: defaultHeliosphereWorkbenchTabs(),
+		SplitPane: live.NewSplitPane(live.SplitPaneSpec{
+			ID:           "skyline-thermo-split",
+			Label:        "Resize telemetry sparkline and Thermosphere 2D heatmap",
+			Orientation:  "horizontal",
+			InitialRatio: 50,
+			MinRatio:     25,
+			MaxRatio:     75,
+		}),
+	}
+}
+
+func (s *SkylineControlDeckComponent) Name() string { return "skyline-deck" }
+
+func (s *SkylineControlDeckComponent) Mount(_ context.Context, _ live.Params) error {
+	if s.Stage <= 0 {
+		s.Stage = 1
+	}
+	if s.StageLabel == "" {
+		s.StageLabel = "Stage 1: Baseline Zero-Dependency Core"
+	}
+	return nil
+}
+
+func (s *SkylineControlDeckComponent) telemetryStream() *live.LiveStream[SkylineTelemetryItem] {
+	return live.NewLiveStream[SkylineTelemetryItem](
+		"#skyline-telemetry-stream",
+		func(item SkylineTelemetryItem) string { return item.ID },
+		func(item SkylineTelemetryItem) live.HTML {
+			return live.HTML(fmt.Sprintf(
+				`<li id="skyline-item-%s" data-live-stream-item="%s" style="padding:0.35rem 0.5rem;border-bottom:1px solid #e2e8f0;font-family:monospace;font-size:0.85rem;"><strong>[%s]</strong> %s <span style="color:#0f766e;">(%s)</span></li>`,
+				live.Escape(item.ID),
+				live.Escape(item.ID),
+				live.Escape(item.Node),
+				live.Escape(item.Event),
+				live.Escape(item.Duration),
+			))
+		},
+		6,
+	)
+}
+
+func (s *SkylineControlDeckComponent) AdvanceArchitectureStage() {
+	s.Stage++
+	s.WithViewTransition("skyline-stage", "stage-advance")
+	labels := map[int]string{
+		1: "Stage 1: Baseline Zero-Dependency Core",
+		2: "Stage 2: Active-Active ClusterMesh Replicated",
+		3: "Stage 3: 60fps AI Token Deltas & O(1) LiveStream",
+		4: "Stage 4: Full Skyline v0.3 Production Flight Deck",
+	}
+	if lbl, ok := labels[s.Stage]; ok {
+		s.StageLabel = lbl
+	} else {
+		s.StageLabel = fmt.Sprintf("Stage %d: Autonomous Skyline Orbit", s.Stage)
+	}
+}
+
+func (s *SkylineControlDeckComponent) StreamBurst() {
+	st := s.telemetryStream()
+	nodes := []string{"node-us-east-1", "node-eu-central-1", "node-ap-south-1"}
+	for i := 0; i < 3; i++ {
+		s.StreamSeq++
+		id := fmt.Sprintf("ev-%d", s.StreamSeq)
+		item := SkylineTelemetryItem{
+			ID:       id,
+			Node:     nodes[s.StreamSeq%len(nodes)],
+			Event:    fmt.Sprintf("Keyed O(1) LiveStream frame #%d committed", s.StreamSeq),
+			Duration: fmt.Sprintf("%d.%dms", (s.StreamSeq%3)+1, (s.StreamSeq*7)%9),
+		}
+		st.Insert(&s.ComponentBase, item, live.StreamInsertOptions{Prepend: true, Limit: 6})
+	}
+}
+
+func (s *SkylineControlDeckComponent) StreamClear() {
+	s.telemetryStream().Reset(&s.ComponentBase, nil, 6)
+}
+
+func (s *SkylineControlDeckComponent) TeleportSummaryPortal() {
+	s.Teleport("#skyline-portal-host", "skyline-live-portal", live.HTML(fmt.Sprintf(
+		`<div role="status" data-testid="skyline-teleported-banner" style="padding:0.65rem 1rem;background:#0f172a;color:#5eead4;border-radius:0.5rem;margin-top:0.75rem;display:flex;justify-content:space-between;align-items:center;">
+		  <span><strong>Teleported Portal Active:</strong> %s · %d stream events emitted</span>
+		  <button type="button" live:click="CloseSummaryPortal" style="background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:0.375rem;padding:0.25rem 0.6rem;">Dismiss Portal</button>
+		</div>`,
+		live.Escape(s.StageLabel),
+		s.StreamSeq,
+	)))
+}
+
+func (s *SkylineControlDeckComponent) CloseSummaryPortal() {
+	s.RemoveTeleport("#skyline-portal-host", "skyline-live-portal")
+}
+
+func (s *SkylineControlDeckComponent) ExportTelemetryCSV() {
+	csvData := fmt.Sprintf("stage,label,stream_seq,virtual_offset\n%d,%q,%d,%d\n", s.Stage, s.StageLabel, s.StreamSeq, s.VirtualOffset)
+	s.TriggerDownload("skyline-telemetry.csv", "text/csv; charset=utf-8", []byte(csvData))
+}
+
+func (s *SkylineControlDeckComponent) JumpVirtualRow(row int) {
+	if row < 0 {
+		row = 0
+	}
+	if row > 99990 {
+		row = 99990
+	}
+	s.VirtualOffset = row
+}
+
+func (s *SkylineControlDeckComponent) ResizeThermoSplit(params map[string]any) {
+	if s.SplitPane == nil {
+		s.SplitPane = live.NewSplitPane(live.SplitPaneSpec{ID: "skyline-thermo-split", InitialRatio: 50, MinRatio: 25, MaxRatio: 75})
+	}
+	if tog, ok := params["toggleCollapse"].(bool); ok && tog {
+		s.SplitPane.ToggleCollapse()
+		return
+	}
+	switch r := params["ratio"].(type) {
+	case float64:
+		s.SplitPane.SetRatio(r)
+	case int:
+		s.SplitPane.SetRatio(float64(r))
+	}
+}
+
+func (s *SkylineControlDeckComponent) SelectTreeNode(params map[string]any) {
+	if s.TreeInspector == nil {
+		s.TreeInspector = defaultExobaseTreeInspector()
+	}
+	if nid, ok := params["nodeId"].(string); ok {
+		s.TreeInspector.Select(nid)
+	}
+}
+
+func (s *SkylineControlDeckComponent) ToggleTreeNode(params map[string]any) {
+	if s.TreeInspector == nil {
+		s.TreeInspector = defaultExobaseTreeInspector()
+	}
+	if nid, ok := params["nodeId"].(string); ok {
+		s.TreeInspector.ToggleExpand(nid)
+	}
+}
+
+func (s *SkylineControlDeckComponent) SelectTreeGridCell(params map[string]any) {
+	if s.TreeGrid == nil {
+		s.TreeGrid = defaultMagnetosphereTreeGrid()
+	}
+	rowID, _ := params["rowId"].(string)
+	colIdx := 0
+	switch v := params["colIndex"].(type) {
+	case float64:
+		colIdx = int(v)
+	case int:
+		colIdx = v
+	}
+	if rowID != "" {
+		s.TreeGrid.SelectCell(rowID, colIdx)
+	}
+}
+
+func (s *SkylineControlDeckComponent) ToggleTreeGridRow(params map[string]any) {
+	if s.TreeGrid == nil {
+		s.TreeGrid = defaultMagnetosphereTreeGrid()
+	}
+	rowID, _ := params["rowId"].(string)
+	if rowID == "" {
+		rowID, _ = params["rowid"].(string)
+	}
+	if rowID != "" {
+		s.TreeGrid.ToggleExpand(rowID)
+	}
+}
+
+func (s *SkylineControlDeckComponent) FilterPaletteCommands(params map[string]any) {
+	if q, ok := params["value"].(string); ok {
+		s.PaletteQuery = q
+	}
+}
+
+func (s *SkylineControlDeckComponent) ExecutePaletteCommand(params map[string]any) {
+	cmd, _ := params["command"].(string)
+	s.LastPaletteCommand = cmd
+	switch cmd {
+	case "advance-stage":
+		s.AdvanceArchitectureStage()
+	case "burst-stream":
+		s.StreamBurst()
+	}
+}
+
+func (s *SkylineControlDeckComponent) SelectHelioTab(params map[string]any) {
+	if s.WorkbenchTabs == nil {
+		s.WorkbenchTabs = defaultHeliosphereWorkbenchTabs()
+	}
+	tabID, _ := params["tabId"].(string)
+	if tabID == "" {
+		tabID, _ = params["tab-id"].(string)
+	}
+	if tabID != "" {
+		s.WorkbenchTabs.SelectTab(tabID)
+	}
+}
+
+func (s *SkylineControlDeckComponent) RunAISynthesis(ctx context.Context, prompt string) {
+	p := strings.TrimSpace(prompt)
+	if p == "" {
+		p = "Synthesize RawGo Live Skyline v0.3 architecture telemetry"
+	}
+	s.LastPrompt = p
+	tokens := []string{
+		"[Skyline AI] ",
+		"Analyzing ",
+		p + " -> ",
+		"O(1) LiveStream[T] verified, ",
+		"Active-Active ClusterMesh online, ",
+		"FlightRecorder ready for time-travel.",
+	}
+	for i, tok := range tokens {
+		done := i == len(tokens)-1
+		if s.eng != nil {
+			s.eng.BroadcastTokenDelta(ctx, "", s.ID(), `[data-live-stream-id="skyline-ai-output"]`, "skyline-ai-output", tok, done, map[string]any{
+				"tokenIndex": i,
+			})
+		} else {
+			s.PushTokenDelta(`[data-live-stream-id="skyline-ai-output"]`, "skyline-ai-output", tok, done, nil)
+		}
+	}
+}
+
+func (s *SkylineControlDeckComponent) AttachChunkedArtifact(ref string) error {
+	uf, ok := s.ConsumeUpload(strings.TrimSpace(ref))
+	if !ok {
+		return live.NewPublicError("Chunked upload reference not found or already consumed.")
+	}
+	s.LastChunkedFile = fmt.Sprintf("%s (%d bytes, verified SHA-256)", uf.OriginalName, uf.Size)
+	st := s.telemetryStream()
+	s.StreamSeq++
+	st.Insert(&s.ComponentBase, SkylineTelemetryItem{
+		ID:       fmt.Sprintf("upload-%d", s.StreamSeq),
+		Node:     "chunk-verifier",
+		Event:    "Promoted chunked upload " + uf.OriginalName,
+		Duration: fmt.Sprintf("%d B", uf.Size),
+	}, live.StreamInsertOptions{Prepend: true, Limit: 6})
+	return nil
+}
+
+func (s *SkylineControlDeckComponent) Render(_ context.Context) (live.HTML, error) {
+	vp := live.NewLiveVirtualViewport[string](100_000, 32, 5, 2, func(start, count int) []string {
+		out := make([]string, count)
+		for i := 0; i < count; i++ {
+			idx := start + i + 1
+			out[i] = fmt.Sprintf("AuditFrame #%06d · stage=%d · node-cluster-ok", idx, s.Stage)
+		}
+		return out
+	})
+	virtualGrid := vp.RenderGridHTML("skyline-virtual-grid", "100,000-Row Virtualized Audit Log", s.VirtualOffset, func(_ int, item string) live.HTML {
+		return live.HTML(`<span style="font-family:monospace;font-size:0.8rem;color:#0f172a;">` + live.Escape(item) + `</span>`)
+	})
+	sparkSVG := live.RenderSparklineSVG(live.SparklineSpec{
+		ID:          "skyline-live-spark",
+		Title:       "Real-Time Telemetry Throughput Sparkline",
+		Description: "Server-rendered SVG sparkline morphing in-place at 60fps",
+		Width:       280,
+		Height:      68,
+		Points: []live.ChartPoint{
+			{Key: "p1", Label: "T-4", Value: float64(1100 + s.Stage*80)},
+			{Key: "p2", Label: "T-3", Value: float64(1250 + s.StreamSeq*40)},
+			{Key: "p3", Label: "T-2", Value: float64(1180 + s.Stage*110)},
+			{Key: "p4", Label: "T-1", Value: float64(1420 + s.StreamSeq*65)},
+			{Key: "p5", Label: "Now", Value: float64(1600 + s.Stage*150 + s.StreamSeq*90)},
+		},
+	})
+	heatmapSVG := live.RenderHeatmapSVG(live.HeatmapSpec{
+		ID:          "skyline-thermo-heatmap",
+		Title:       "Thermosphere v0.9 Cluster Latency Heatmap",
+		Description: "Server-rendered 2D SVG scalar heatmap across regions and quantiles",
+		Width:       280,
+		Height:      120,
+		Palette:     "viridis",
+		RowLabels:   []string{"US-E", "EU-C", "AP-S"},
+		ColLabels:   []string{"P50", "P90", "P99"},
+		Matrix: [][]float64{
+			{1.2 + float64(s.Stage)*0.1, 2.4 + float64(s.StreamSeq)*0.05, 4.1 + float64(s.Stage)*0.2},
+			{1.5 + float64(s.Stage)*0.1, 2.8 + float64(s.StreamSeq)*0.06, 4.8 + float64(s.Stage)*0.2},
+			{1.9 + float64(s.Stage)*0.1, 3.2 + float64(s.StreamSeq)*0.07, 5.4 + float64(s.Stage)*0.2},
+		},
+		ShowLegend: true,
+	})
+	if s.SplitPane == nil {
+		s.SplitPane = live.NewSplitPane(live.SplitPaneSpec{
+			ID:           "skyline-thermo-split",
+			Label:        "Resize telemetry sparkline and Thermosphere 2D heatmap",
+			Orientation:  "horizontal",
+			InitialRatio: 50,
+			MinRatio:     25,
+			MaxRatio:     75,
+		})
+	}
+	thermoSplitHTML := s.SplitPane.RenderSplitPaneHTML("ResizeThermoSplit", sparkSVG, heatmapSVG)
+	advShortcut := live.ShortcutAttrs(live.ShortcutSpec{Key: "Alt+A", Action: "AdvanceArchitectureStage", PreventDefault: true})
+	if s.TreeInspector == nil {
+		s.TreeInspector = defaultExobaseTreeInspector()
+	}
+	treeHTML := s.TreeInspector.RenderTreeInspectorHTML("SelectTreeNode", "ToggleTreeNode")
+	vectorSVG := live.RenderVectorFieldSVG(live.VectorFieldSpec{
+		ID:          "skyline-exobase-quiver",
+		Title:       "Exobase v1.0 Inter-Region Replication Flow Field",
+		Description: "2D directional throughput vectors across sovereign cluster shards",
+		Width:       300,
+		Height:      150,
+		Palette:     "ocean",
+		ShowLegend:  true,
+		Vectors: []live.VectorSample{
+			{Key: "q-us-eu", Label: "US->EU", X: 0.2, Y: 0.8, U: 1.0 + float64(s.Stage)*0.2, V: -0.3},
+			{Key: "q-eu-ap", Label: "EU->AP", X: 0.5, Y: 0.5, U: 0.8, V: -0.6 - float64(s.StreamSeq)*0.05},
+			{Key: "q-ap-us", Label: "AP->US", X: 0.8, Y: 0.2, U: -0.9, V: 0.7 + float64(s.Stage)*0.1},
+		},
+	})
+	var presenceHTML live.HTML
+	if s.eng != nil {
+		presenceHTML = s.eng.RenderRoomPresenceHTML("skyline-presence-bar", "comp:"+s.ID(), "Flight Deck Operators")
+	} else {
+		presenceHTML = live.RenderPresenceBarHTML(live.PresenceBarSpec{ID: "skyline-presence-bar", Room: "comp:" + s.ID(), Label: "Flight Deck Operators"})
+	}
+
+	// Magnetosphere v1.1: Marching-Squares Contour SVG + WAI-ARIA TreeGrid + Native Command Palette <dialog>
+	contourGrid := make([][]float64, 7)
+	for r := 0; r < 7; r++ {
+		contourGrid[r] = make([]float64, 7)
+		y := -1.0 + 2.0*float64(r)/6.0
+		for c := 0; c < 7; c++ {
+			x := -1.0 + 2.0*float64(c)/6.0
+			contourGrid[r][c] = math.Exp(-(x*x+y*y))*(1.0+0.12*float64(s.Stage)) + 0.18*x*y + 0.04*float64(s.StreamSeq)
+		}
+	}
+	contourSVG := live.RenderContourSVG(live.ContourSpec{
+		ID:           "skyline-magnetosphere-contour",
+		Title:        "Magnetosphere v1.1 Scalar Potential Contour Isolines",
+		Description:  "2D Marching-Squares isolines across cluster load potential",
+		Width:        300,
+		Height:       165,
+		Palette:      "plasma",
+		Grid:         contourGrid,
+		NumLevels:    4,
+		ShowGridFill: true,
+		ShowLegend:   true,
+	})
+	if s.TreeGrid == nil {
+		s.TreeGrid = defaultMagnetosphereTreeGrid()
+	}
+	treeGridHTML := s.TreeGrid.RenderTreeGridHTML("SelectTreeGridCell", "ToggleTreeGridRow")
+	cmdDialogHTML := live.RenderCommandDialogHTML(live.CommandDialogSpec{
+		ID:            "skyline-command-palette",
+		TriggerLabel:  "Command Palette (⌘K)",
+		Title:         "Magnetosphere v1.1 Flight Command Palette",
+		Description:   "Invoke declarative native <dialog closedby=\"any\"> actions.",
+		FilterLabel:   "Filter flight deck commands",
+		FilterQuery:   s.PaletteQuery,
+		FilterAction:  "FilterPaletteCommands",
+		ExecuteAction: "ExecutePaletteCommand",
+		Items: []live.CommandPaletteItem{
+			{ID: "advance-stage", Label: "Advance Architecture Stage", Shortcut: "Alt+A", Description: "Promote orbit stage and record snapshot"},
+			{ID: "burst-stream", Label: "Emit 3 O(1) Telemetry Frames", Shortcut: "Alt+B", Description: "Push bounded LiveStream[T] burst"},
+		},
+	})
+
+	// Heliosphere v1.2: Conservation Sankey SVG + Non-Modal <dialog popover> Inspector + Workbench Tabs
+	sankeyHTML := live.RenderSankeySVG(live.SankeySpec{
+		ID:          "skyline-heliosphere-sankey",
+		Title:       "Heliosphere v1.2 Multi-Region Conservation Flow",
+		Description: "Directed ingress-to-quorum packet conservation ribbons",
+		Width:       420,
+		Height:      185,
+		Palette:     "ocean",
+		Unit:        "Gbps",
+		AutoLayer:   true,
+		ShowLegend:  true,
+		Nodes: []live.SankeyNode{
+			{ID: "ing-us", Label: "US Ingress"},
+			{ID: "ing-eu", Label: "EU Ingress"},
+			{ID: "raft-core", Label: "Raft Core"},
+			{ID: "wal-tier", Label: "Durable WAL"},
+			{ID: "edge-cdn", Label: "Edge Read"},
+		},
+		Links: []live.SankeyLink{
+			{Source: "ing-us", Target: "raft-core", Value: 48.0 + float64(s.Stage)*4.0},
+			{Source: "ing-eu", Target: "raft-core", Value: 32.0 + float64(s.StreamSeq)*2.0},
+			{Source: "raft-core", Target: "wal-tier", Value: 45.0 + float64(s.Stage)*3.0},
+			{Source: "raft-core", Target: "edge-cdn", Value: 35.0 + float64(s.Stage)*1.0 + float64(s.StreamSeq)*2.0},
+		},
+	})
+	inspectorPopHTML := live.RenderInspectorPopoverHTML(live.InspectorPopoverSpec{
+		ID:           "skyline-heliosphere-inspector",
+		TriggerLabel: "Shard Inspector (Popover)",
+		Title:        "Heliosphere v1.2 Non-Modal Shard Inspector",
+		Subtitle:     "Top-layer <dialog popover=\"auto\"> keeps Flight Deck controls live.",
+		Mode:         "auto",
+		Fields: []live.InspectorPopoverField{
+			{Label: "Orbit Stage", Value: fmt.Sprintf("%d", s.Stage)},
+			{Label: "Stream Seq", Value: fmt.Sprintf("%d", s.StreamSeq)},
+			{Label: "Anchor Fallback", Value: "flip-block / flip-inline"},
+		},
+		Actions: []live.InspectorPopoverAction{
+			{ID: "pop-burst", Label: "Burst 3 Frames", Action: "StreamBurst"},
+		},
+	})
+	if s.WorkbenchTabs == nil {
+		s.WorkbenchTabs = defaultHeliosphereWorkbenchTabs()
+	}
+	s.WorkbenchTabs.SetTabs([]live.WorkbenchTabSpec{
+		{ID: "sankey-flow", Label: "Conservation Sankey", Badge: "FLOW", Content: sankeyHTML},
+		{ID: "quorum-audit", Label: "Quorum Diagnostics", Badge: "RAFT", Content: live.HTML(fmt.Sprintf(`<p style="margin:0;font-size:0.88rem;">Active Quorum Stage <strong>%d</strong> (%s) — zero packet loss verified.</p>`, s.Stage, live.Escape(s.StageLabel)))},
+		{ID: "search-archive", Label: "Until-Found Deep Ledger", Badge: "SEARCH", Content: live.HTML(`<p style="margin:0;font-size:0.88rem;">HeliosphereDeepSearchToken-9942: discoverable via browser Find-in-Page while hidden="until-found".</p>`)},
+	})
+	helioTabsHTML := s.WorkbenchTabs.RenderWorkbenchTabsHTML("SelectHelioTab")
+
+	return live.RenderTemplate("skyline-deck", `<section aria-labelledby="skyline-deck-heading" data-skyline-stage="{{.Stage}}" style="border:2px solid #0f766e;border-radius:0.75rem;padding:1.25rem;background:#f8fafc;margin-block:1rem;">
+  <header style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
+    <div>
+      <h2 id="skyline-deck-heading" style="margin:0;color:#0f766e;">Skyline v0.3 Interactive Flight Deck (Zenith · Apex · Horizon · Stratosphere · Exosphere · Thermosphere · Exobase v1.0 · Magnetosphere v1.1 · Heliosphere v1.2)</h2>
+      <p style="margin:0.25rem 0 0 0;font-size:0.9rem;color:#334155;">
+        Current State: <strong data-skyline-label>{{.StageLabel}}</strong> · Stream Events Emitted: <strong data-skyline-seq>{{.StreamSeq}}</strong>
+        {{if .LastChunkedFile}} · Last Chunked Artifact: <strong data-skyline-upload>{{.LastChunkedFile}}</strong>{{end}}
+        {{if .LastPaletteCommand}} · Last Command: <strong data-skyline-cmd>{{.LastPaletteCommand}}</strong>{{end}}
+      </p>
+    </div>
+    <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
+      {{.CmdDialogHTML}}
+      {{.InspectorPopHTML}}
+      <button type="button" live:click="AdvanceArchitectureStage" {{.AdvShortcut}} data-testid="btn-advance-stage">Advance Stage (Record Flight Snapshot)</button>
+      <button type="button" live:click="StreamBurst" data-testid="btn-stream-burst">Stream 3 O(1) Telemetry Frames</button>
+      <button type="button" live:click="StreamClear" data-testid="btn-stream-clear">Clear Stream</button>
+      <button type="button" live:click="RunAISynthesis('Skyline Cluster Health')" data-testid="btn-ai-stream">Stream 60fps AI Synthesis</button>
+      <button type="button" live:click="TeleportSummaryPortal" data-testid="btn-teleport-portal">Teleport Summary Portal</button>
+      <button type="button" live:click="ExportTelemetryCSV" data-testid="btn-export-csv">Signed CSV Download</button>
+    </div>
+  </header>
+  <div id="skyline-portal-host"></div>
+
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(18rem,1fr));gap:1rem;margin-top:1rem;">
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:0.5rem;padding:0.85rem;">
+      <h3 style="margin-top:0;font-size:1rem;">1. O(1) Memory-Bounded <code>LiveStream[T]</code> (Limit: 6 DOM rows)</h3>
+      <ul id="skyline-telemetry-stream" data-live-stream="skyline-telemetry" style="list-style:none;padding:0;margin:0;min-height:4rem;"></ul>
+    </div>
+
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:0.5rem;padding:0.85rem;">
+      <h3 style="margin-top:0;font-size:1rem;">2. 60fps Token-by-Token AI Delta Stream</h3>
+      <div data-live-stream-id="skyline-ai-output" data-testid="skyline-ai-output" style="min-height:3.5rem;padding:0.6rem;background:#0f172a;color:#38bdf8;border-radius:0.375rem;font-family:monospace;font-size:0.875rem;">Click "Stream 60fps AI Synthesis" to stream token deltas...</div>
+      <div style="margin-top:0.75rem;display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
+        <button type="button" onclick="if(window.RawGoLive && window.RawGoLive.devtools){ window.RawGoLive.devtools.timeTravel('{{.CompID}}', 1); }" data-testid="btn-time-travel-r1">Time-Travel Back to Revision 1</button>
+        <a href="/_live/devtools?componentId={{.CompID}}" target="_blank" rel="noopener" style="font-size:0.85rem;color:#0f766e;">Inspect Flight Recorder JSON ↗</a>
+        <a href="/_live/a11y?componentId={{.CompID}}" target="_blank" rel="noopener" style="font-size:0.85rem;color:#2563eb;">Inspect WCAG 2.2 AA Audit JSON ↗</a>
+        <a href="/_live/metrics" target="_blank" rel="noopener" style="font-size:0.85rem;color:#7c3aed;">Prometheus Metrics ↗</a>
+      </div>
+      <div data-live-cursors="comp:{{.CompID}}" style="margin-top:0.5rem;min-height:1.25rem;"></div>
+    </div>
+
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:0.5rem;padding:0.85rem;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;flex-wrap:wrap;gap:0.4rem;">
+        <h3 style="margin:0;font-size:1rem;">3. 100,000-Row Virtualized Grid (Row {{.VirtualOffset}})</h3>
+        <div style="display:flex;gap:0.35rem;">
+          <button type="button" live:click="JumpVirtualRow(0)" style="font-size:0.75rem;padding:0.2rem 0.45rem;">Row 1</button>
+          <button type="button" live:click="JumpVirtualRow(50000)" data-testid="btn-jump-50k" style="font-size:0.75rem;padding:0.2rem 0.45rem;">Row 50,000</button>
+          <button type="button" live:click="JumpVirtualRow(99990)" style="font-size:0.75rem;padding:0.2rem 0.45rem;">Row 99,990</button>
+        </div>
+      </div>
+      {{.VirtualGrid}}
+    </div>
+
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:0.5rem;padding:0.85rem;grid-column:1 / -1;">
+      <h3 style="margin-top:0;font-size:1rem;">4. Zero-JS Reactive Split-Pane: Sparkline + 2D Heatmap (<code>Stratosphere v0.7 · Thermosphere v0.9</code>)</h3>
+      {{.ThermoSplitHTML}}
+    </div>
+
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:0.5rem;padding:0.85rem;grid-column:1 / -1;">
+      <h3 style="margin-top:0;font-size:1rem;">5. Exobase v1.0 Vector-Field Quiver, WAI-ARIA Tree/DAG Inspector &amp; Collaborator Presence</h3>
+      {{.PresenceHTML}}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:0.85rem;margin-top:0.75rem;">
+        <div>{{.VectorSVG}}</div>
+        <div>{{.TreeHTML}}</div>
+      </div>
+    </div>
+
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:0.5rem;padding:0.85rem;grid-column:1 / -1;">
+      <h3 style="margin-top:0;font-size:1rem;">6. Magnetosphere v1.1 Marching-Squares Contour SVG &amp; 2D Spatial WAI-ARIA <code>treegrid</code></h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(18rem,1fr));gap:0.85rem;">
+        <div>{{.ContourSVG}}</div>
+        <div>{{.TreeGridHTML}}</div>
+      </div>
+    </div>
+
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:0.5rem;padding:0.85rem;grid-column:1 / -1;">
+      <h3 style="margin-top:0;font-size:1rem;">7. Heliosphere v1.2 Conservation Sankey SVG, Non-Modal <code>&lt;dialog popover&gt;</code> &amp; <code>until-found</code> Workbench Tabs</h3>
+      {{.HelioTabsHTML}}
+    </div>
+  </div>
+</section>`, map[string]any{
+		"CompID":             s.ID(),
+		"Stage":              s.Stage,
+		"StageLabel":         s.StageLabel,
+		"StreamSeq":          s.StreamSeq,
+		"VirtualOffset":      s.VirtualOffset,
+		"VirtualGrid":        virtualGrid,
+		"ThermoSplitHTML":    thermoSplitHTML,
+		"VectorSVG":          vectorSVG,
+		"TreeHTML":           treeHTML,
+		"PresenceHTML":       presenceHTML,
+		"ContourSVG":         contourSVG,
+		"TreeGridHTML":       treeGridHTML,
+		"CmdDialogHTML":      cmdDialogHTML,
+		"InspectorPopHTML":   inspectorPopHTML,
+		"HelioTabsHTML":      helioTabsHTML,
+		"AdvShortcut":        advShortcut,
+		"LastChunkedFile":    s.LastChunkedFile,
+		"LastPaletteCommand": s.LastPaletteCommand,
+		"LastPrompt":         s.LastPrompt,
+	})
+}
+
 // --- Complete Standalone HTTP Application Wiring ---
 
 // ShowcaseApp bundles the standalone HTTP mux, Live Engine, and domain stores.
 type ShowcaseApp struct {
-	Engine        *live.Engine
-	Feed          *TelemetryFeed
-	BoardStore    *TeamBoardStore
-	ProbeUnmounts atomic.Int64
-	Mux           *http.ServeMux
+	Engine         *live.Engine
+	Feed           *TelemetryFeed
+	BoardStore     *TeamBoardStore
+	WorkspaceStore *live.DurableDocumentStore
+	ProbeUnmounts  atomic.Int64
+	Mux            *http.ServeMux
 }
 
 // NewShowcaseApp builds a complete multi-demo server using only net/http and rawgo.local/primitives/live.
@@ -744,10 +1373,15 @@ func NewShowcaseApp(secret []byte) (*ShowcaseApp, error) {
 	if len(secret) == 0 {
 		secret = []byte("rawgo-live-standalone-showcase-secret-32b!")
 	}
+	wsStore, err := live.NewDurableDocumentStore("")
+	if err != nil {
+		return nil, err
+	}
 	app := &ShowcaseApp{
-		Feed:       &TelemetryFeed{RequestsSec: 1240, ActiveNodes: 12},
-		BoardStore: NewTeamBoardStore(),
-		Mux:        http.NewServeMux(),
+		Feed:           &TelemetryFeed{RequestsSec: 1240, ActiveNodes: 12},
+		BoardStore:     NewTeamBoardStore(),
+		WorkspaceStore: wsStore,
+		Mux:            http.NewServeMux(),
 	}
 
 	eng, err := live.NewEngine(live.Config{
@@ -755,6 +1389,8 @@ func NewShowcaseApp(secret []byte) (*ShowcaseApp, error) {
 		Endpoint:          "/_live",
 		EncryptSnapshots:  true,
 		HeartbeatInterval: 15 * time.Second,
+		StateStore:        wsStore,
+		ActionStore:       wsStore,
 		PrincipalExtractor: func(r *http.Request) live.Principal {
 			// Demo header/query auth extractor for multi-user tests; session ID falls back to signed HttpOnly _live_sid cookie
 			uid := strings.TrimSpace(r.Header.Get("X-Demo-User"))
@@ -779,6 +1415,9 @@ func NewShowcaseApp(secret []byte) (*ShowcaseApp, error) {
 			if strings.HasPrefix(room, "public:") {
 				return nil
 			}
+			if strings.HasPrefix(room, "tenant:") {
+				return live.AuthorizeWorkspaceRoom(p, room)
+			}
 			if strings.HasPrefix(room, "team:") {
 				wantTenant := strings.TrimPrefix(room, "team:")
 				if p.UserID == "" || p.TenantID != wantTenant {
@@ -802,9 +1441,23 @@ func NewShowcaseApp(secret []byte) (*ShowcaseApp, error) {
 	eng.Register("live-dashboard", func() live.Component { return NewDashboardComponent(app.Feed) })
 	eng.Register("collab-board", func() live.Component { return NewCollaborationBoardComponent(app.BoardStore, eng) })
 	eng.Register("reconnect-probe", func() live.Component { return NewReconnectProbeComponent(&app.ProbeUnmounts) })
+	eng.Register("workspace-editor", live.NewWorkspaceEditorFactory(wsStore, eng))
+	eng.Register("skyline-deck", func() live.Component { return NewSkylineControlDeckComponent(eng) })
 
 	app.Mux.Handle("/_live", eng.Handler())
 	app.Mux.Handle("/_live/", eng.Handler())
+
+	navBar := `<nav aria-label="Showcase" data-live-permanent="showcase-nav" style="display:flex;gap:1rem;flex-wrap:wrap;padding:0.75rem 1rem;background:#0f172a;color:#f8fafc;border-radius:0.5rem;margin-block-end:1.25rem;font-size:0.9rem;">
+  <strong style="color:#38bdf8;">RawGo Live v1.0 Exobase · v1.1 Magnetosphere · v1.2 Heliosphere</strong>
+  <a href="/" live:navigate style="color:#e2e8f0;">All Interactive Demos</a>
+  <a href="/skyline" live:navigate style="color:#5eead4;">Skyline / Zenith / Apex Flight Deck</a>
+  <a href="/workspace?doc_id=doc-standalone-1&as_user=user-alice&tenant=acme" style="color:#e2e8f0;">Workspace Editor (Alice)</a>
+  <a href="/workspace?doc_id=doc-standalone-1&as_user=user-bob&tenant=acme" style="color:#e2e8f0;">Workspace Editor (Bob)</a>
+  <a href="/collab?room=team:alpha&as_user=user-alice&tenant=alpha" style="color:#e2e8f0;">Team Collaboration Room</a>
+  <a href="/_live/devtools?componentId=demo-skyline" target="_blank" rel="noopener" style="color:#fde047;">Flight Recorder JSON ↗</a>
+  <a href="/_live/a11y?componentId=demo-skyline" target="_blank" rel="noopener" style="color:#93c5fd;">WCAG 2.2 AA Audit JSON ↗</a>
+  <a href="/_live/metrics" target="_blank" rel="noopener" style="color:#86efac;">Prometheus OpenMetrics ↗</a>
+</nav>`
 
 	app.Mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -821,10 +1474,21 @@ func NewShowcaseApp(secret []byte) (*ShowcaseApp, error) {
 		c3, _ := eng.MountHTML(ctx, w, r, "live-search", "demo-search", nil)
 		c4, _ := eng.MountHTML(ctx, w, r, "live-table", "demo-table", live.Params{"pageSize": 3})
 		c5, _ := eng.MountHTML(ctx, w, r, "live-dashboard", "demo-dashboard", nil)
+		c6, _ := eng.MountHTML(ctx, w, r, "skyline-deck", "demo-skyline", nil)
 
-		body := live.HTML("<h1>RawGo Live — Standalone Interactive Showcase</h1>" +
-			string(c1) + "<hr>" + string(c2) + "<hr>" + string(c3) + "<hr>" + string(c4) + "<hr>" + string(c5))
+		body := live.HTML(navBar + "<h1>RawGo Live — Standalone Interactive Showcase</h1>" +
+			string(c6) + "<hr>" + string(c1) + "<hr>" + string(c2) + "<hr>" + string(c3) + "<hr>" + string(c4) + "<hr>" + string(c5))
 		live.WriteStandalonePage(w, r, eng, "RawGo Live Showcase", body, http.StatusOK)
+	})
+
+	app.Mux.HandleFunc("/skyline", func(w http.ResponseWriter, r *http.Request) {
+		deck, err := eng.MountHTML(r.Context(), w, r, "skyline-deck", "demo-skyline", nil)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		body := live.HTML(navBar + "<h1>RawGo Live — Skyline v0.3 Flight Deck</h1>" + string(deck))
+		live.WriteStandalonePage(w, r, eng, "Skyline v0.3 Flight Deck", body, http.StatusOK)
 	})
 
 	app.Mux.HandleFunc("/collab", func(w http.ResponseWriter, r *http.Request) {
@@ -847,6 +1511,22 @@ func NewShowcaseApp(secret []byte) (*ShowcaseApp, error) {
 			return
 		}
 		live.WriteStandalonePage(w, r, eng, "Recovery Probe", probe, http.StatusOK)
+	})
+
+	app.Mux.HandleFunc("/workspace", func(w http.ResponseWriter, r *http.Request) {
+		docID := strings.TrimSpace(r.URL.Query().Get("doc_id"))
+		if docID == "" {
+			docID = strings.TrimSpace(r.URL.Query().Get("doc"))
+		}
+		if docID == "" {
+			docID = "doc-standalone-1"
+		}
+		editorHTML, err := eng.MountHTML(r.Context(), w, r, "workspace-editor", "editor-"+docID, live.Params{"doc_id": docID})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		live.WriteStandalonePage(w, r, eng, "Standalone Workspace Editor", editorHTML, http.StatusOK)
 	})
 
 	return app, nil

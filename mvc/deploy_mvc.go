@@ -51,13 +51,29 @@ func (app *App) configureDeployIntegration() error {
 		SlotTracker: slotTracker,
 	}
 
-	dm.Rollouts = deploy.NewRolloutController(func(st deploy.RolloutStatus) {
-		dm.onTrafficShift(st)
-	})
+	if strings.TrimSpace(app.DataDir) != "" {
+		rc, err := deploy.NewDurableRolloutController(
+			filepath.Join(app.DataDir, "deploy", "rollouts.json"),
+			func(st deploy.RolloutStatus) { dm.onTrafficShift(st) },
+		)
+		if err != nil {
+			return err
+		}
+		dm.Rollouts = rc
+	} else {
+		dm.Rollouts = deploy.NewRolloutController(func(st deploy.RolloutStatus) {
+			dm.onTrafficShift(st)
+		})
+	}
 
 	app.Deploy = dm
 	app.registerDeployRoutes()
 	return nil
+}
+
+// OpenReleaseLayout opens a crash-safe immutable release directory layout (releases/, current, shared/) under rootDir.
+func (dm *DeployManager) OpenReleaseLayout(rootDir string) (*deploy.ReleaseLayout, error) {
+	return deploy.OpenReleaseLayout(rootDir)
 }
 
 func (dm *DeployManager) onTrafficShift(st deploy.RolloutStatus) {

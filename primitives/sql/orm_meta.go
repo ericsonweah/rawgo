@@ -12,6 +12,67 @@ import (
 	"unicode"
 )
 
+// OrderDirection specifies deterministic sort direction (`ASC` or `DESC`).
+type OrderDirection string
+
+const (
+	Asc  OrderDirection = "ASC"
+	Desc OrderDirection = "DESC"
+)
+
+// OrderSpec pairs a validated column identifier with an OrderDirection.
+type OrderSpec struct {
+	Column    string
+	Direction OrderDirection
+}
+
+// ValidateColumnIdent validates a column identifier (`col` or `table.col` or `schema.table.col`).
+func ValidateColumnIdent(ident string) error {
+	trimmed := strings.TrimSpace(ident)
+	if trimmed == "" {
+		return fmt.Errorf("%w: empty column identifier", ErrInvalidIdentifier)
+	}
+	identPart, _, err := splitIdentAlias(trimmed)
+	if err != nil {
+		return err
+	}
+	parts := strings.Split(identPart, ".")
+	if len(parts) > 3 {
+		return fmt.Errorf("%w: too many dot segments in %q", ErrInvalidIdentifier, ident)
+	}
+	for idx, p := range parts {
+		if p == "*" && idx == len(parts)-1 {
+			continue
+		}
+		if err := ValidateSimpleIdent(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateTableIdent validates a table identifier (`table` or `schema.table` or `table AS alias`).
+func ValidateTableIdent(ident string) error {
+	trimmed := strings.TrimSpace(ident)
+	if trimmed == "" {
+		return fmt.Errorf("%w: empty table identifier", ErrInvalidIdentifier)
+	}
+	tblPart, _, err := splitIdentAlias(trimmed)
+	if err != nil {
+		return err
+	}
+	parts := strings.Split(tblPart, ".")
+	if len(parts) > 2 {
+		return fmt.Errorf("%w: too many dot segments in table %q", ErrInvalidIdentifier, ident)
+	}
+	for _, p := range parts {
+		if err := ValidateSimpleIdent(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // TableNamer may be implemented by a model struct (on value T or pointer *T)
 // to specify its canonical SQL table name.
 type TableNamer interface {
@@ -313,16 +374,17 @@ func buildBaseModelMeta(t reflect.Type) (*modelMeta, error) {
 
 	// Default PK to "id" column if no column explicitly marked `pk`.
 	if len(meta.pkColumns) == 0 {
-		if idCol, ok := meta.colByName["id"]; ok {
-			idCol.IsPK = true
-			if isIntegerKind(idCol.FieldType) {
-				idCol.AutoIncrement = true
+		for i := range meta.columns {
+			if meta.columns[i].Name == "id" {
+				meta.columns[i].IsPK = true
+				if isIntegerKind(meta.columns[i].FieldType) {
+					meta.columns[i].AutoIncrement = true
+				}
+				break
 			}
-			meta.pkColumns = append(meta.pkColumns, *idCol)
 		}
 	}
 
-	// Re-link pointers inside meta after slice population completes.
 	rebuildModelMetaIndexPointers(meta)
 	return meta, nil
 }
@@ -378,10 +440,21 @@ func inspectModelStructFields(t reflect.Type, prefix []int, meta *modelMeta) err
 		if sf.PkgPath != "" && !sf.Anonymous {
 			continue
 		}
+		if sf.Type == projectionStateType {
+			continue
+		}
 		idxPath := append(slices.Clone(prefix), i)
 
 		dbTag := strings.TrimSpace(sf.Tag.Get("db"))
 		ormTag := strings.TrimSpace(sf.Tag.Get("orm"))
+		rawgoTag := strings.TrimSpace(sf.Tag.Get("rawgo"))
+		if rawgoTag != "" {
+			if ormTag == "" {
+				ormTag = rawgoTag
+			} else if rawgoTag != "-" {
+				ormTag = ormTag + ";" + rawgoTag
+			}
+		}
 
 		// Check if field declares a relationship via `orm:"relation:..."` or `db:"-,belongs_to,..."`
 		relMeta, isRel, err := parseFieldRelationMeta(sf, idxPath, dbTag, ormTag, meta.modelType)
@@ -431,9 +504,8 @@ func inspectModelStructFields(t reflect.Type, prefix []int, meta *modelMeta) err
 func parseFieldRelationMeta(sf reflect.StructField, idxPath []int, dbTag, ormTag string, parentType reflect.Type) (*relationMeta, bool, error) {
 	kv := make(map[string]string)
 
-	// Parse orm:"relation:has_many;foreign_key:order_id;..." or orm:"belongs_to;..."
 	if ormTag != "" && ormTag != "-" {
-		parts := strings.Split(ormTag, ";")
+		parts := strings.FieldsFunc(ormTag, func(r rune) bool { return r == ';' || r == ',' })
 		for _, rawPart := range parts {
 			p := strings.TrimSpace(rawPart)
 			if p == "" {
@@ -453,7 +525,6 @@ func parseFieldRelationMeta(sf reflect.StructField, idxPath []int, dbTag, ormTag
 		}
 	}
 
-	// Also allow db:"-,belongs_to,fk=customer_id,owner_key=id"
 	if strings.HasPrefix(dbTag, "-,") {
 		opts := strings.Split(dbTag[2:], ",")
 		for _, rawOpt := range opts {
@@ -480,7 +551,6 @@ func parseFieldRelationMeta(sf reflect.StructField, idxPath []int, dbTag, ormTag
 		return nil, false, nil
 	}
 
-	// Determine target model struct type
 	ft := sf.Type
 	isSlice := false
 	isPointer := false
@@ -503,11 +573,11 @@ func parseFieldRelationMeta(sf reflect.StructField, idxPath []int, dbTag, ormTag
 
 	kind := RelationKind(relKindStr)
 	fk := firstNonEmpty(kv["foreign_key"], kv["fk"], kv["foreign_pivot_key"])
-	ownerKey := firstNonEmpty(kv["owner_key"], kv["references"], "id")
-	localKey := firstNonEmpty(kv["local_key"], kv["parent_key"], "id")
+	ownerKey := firstNonEmpty(kv["owner_key"], kv["references"], kv["ref"], "id")
+	localKey := firstNonEmpty(kv["local_key"], kv["parent_key"], kv["ref"], "id")
 	pivotTable := firstNonEmpty(kv["pivot_table"], kv["pivot"], kv["join_table"])
 	relatedPivotKey := firstNonEmpty(kv["related_pivot_key"], kv["rfk"], kv["association_foreign_key"])
-	relatedKey := firstNonEmpty(kv["related_key"], "id")
+	relatedKey := firstNonEmpty(kv["related_key"], kv["rref"], "id")
 
 	parentSnake := toSnakeCase(parentType.Name())
 	targetSnake := toSnakeCase(targetType.Name())
@@ -653,7 +723,6 @@ func parseScalarColumnMeta(sf reflect.StructField, idxPath []int, dbTag, ormTag 
 		}
 	}
 
-	// Default timestamp & soft-delete conventions by canonical column name when type is time-compatible:
 	switch col.Name {
 	case "created_at":
 		if isTimeCompatibleType(sf.Type) {
@@ -928,7 +997,14 @@ func isIntegerKind(t reflect.Type) bool {
 var driverValuerType = reflect.TypeFor[driver.Valuer]()
 
 func isAtomicSQLStruct(t reflect.Type) bool {
-	if isAtomicScannerOrTime(t) {
+	deref := t
+	for deref.Kind() == reflect.Pointer {
+		deref = deref.Elem()
+	}
+	if deref == timeValueType || deref == decimalValueType {
+		return true
+	}
+	if t.Implements(scannerInterfaceType) || reflect.PointerTo(t).Implements(scannerInterfaceType) {
 		return true
 	}
 	if t.Implements(driverValuerType) || reflect.PointerTo(t).Implements(driverValuerType) {
@@ -958,6 +1034,28 @@ func isNullableTimeType(t reflect.Type) bool {
 		return true
 	}
 	return false
+}
+
+func fieldByIndexMustAlloc(v reflect.Value, index []int) reflect.Value {
+	fv, err := fieldByIndexAlloc(v, index)
+	if err != nil {
+		return reflect.Value{}
+	}
+	return fv
+}
+
+func assignGeneratedIntPK(fv reflect.Value, id int64) {
+	if !fv.IsValid() || !fv.CanSet() {
+		return
+	}
+	switch fv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		fv.SetInt(id)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		if id >= 0 {
+			fv.SetUint(uint64(id))
+		}
+	}
 }
 
 // ============================================================================
@@ -1011,7 +1109,6 @@ func markStructPartialProjection(v reflect.Value, meta *modelMeta, loadedCols ma
 	if v.Kind() != reflect.Struct {
 		return
 	}
-	// 1. If struct embeds ModelProjectionState, populate it directly on the struct value.
 	for i := 0; i < v.NumField(); i++ {
 		f := v.Field(i)
 		if f.Type() == projectionStateType && f.CanSet() {
@@ -1022,7 +1119,6 @@ func markStructPartialProjection(v reflect.Value, meta *modelMeta, loadedCols ma
 			break
 		}
 	}
-	// 2. Also record (table, pkValue) in the bounded ring for plain structs without embedded fields.
 	pkKey, ok := extractPKKeyString(v, meta)
 	if !ok {
 		return
@@ -1096,7 +1192,6 @@ func isStructPartialProjection(v reflect.Value, meta *modelMeta) (map[string]boo
 	if !exists {
 		return nil, false
 	}
-	// Verify at least one omitted column is still zero on v (confirming v is the partial struct):
 	for _, col := range meta.columns {
 		if col.CountOfRel != "" || col.IsPK || cols[col.Name] {
 			continue
@@ -1167,7 +1262,7 @@ func unwrapComparableKey(fv reflect.Value) (any, bool) {
 }
 
 func setTimestampValue(fv reflect.Value, now time.Time) {
-	if !fv.CanSet() {
+	if !fv.IsValid() || !fv.CanSet() {
 		return
 	}
 	if fv.Type() == timeValueType {

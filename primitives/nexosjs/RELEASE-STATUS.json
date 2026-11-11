@@ -1,0 +1,34 @@
+{
+  "activation": "CLIENT_BARRIER_UNQUALIFIED",
+  "clientRecovery": "Offline implementation complete; native HTTP/WebSocket two-tab qualification remains open.",
+  "codeTestsRerun": false,
+  "excluded": [
+    "Git administrative history",
+    "untracked working files and earlier experimental drafts",
+    "later native harness/provisioning/execution trees",
+    "private keys and actual credentials",
+    "retained stores/backups/service logs/browser profiles",
+    "unrelated projects"
+  ],
+  "independentOpenGates": [
+    "NX-022 owner/release decisions",
+    "Separately blocked R1.5 independent HTTP-entry cybersecurity review",
+    "Other supported client profiles and broader release gates remain independently unqualified"
+  ],
+  "localProductImportLink": 1,
+  "nativeExecution": false,
+  "ownerLocalLinks": 22,
+  "ownerRegularFiles": 3221,
+  "package": "nexosjs",
+  "packagingChecksOnly": true,
+  "priorRecoveryLab": "Frozen R1.48 scoped synthetic native backup/restore lab passed; not rerun and not all-client qualification.",
+  "productSourceUnmodified": true,
+  "publication": "NOT_READY_NOT_AUTHORIZED",
+  "selectedAs": "Latest complete product found in project product checkout/reference metadata; later work is client harness and TLS preparation.",
+  "sourceCommit": "f5431594db16557cde8cf3569ad296107845b1b4",
+  "sourceFiles": 1076,
+  "sourceTree": "b771a8d0b0dcbc12c7f94e24aa2b5ff692da5aaa",
+  "syntheticFixtures": "Committed toy credentials, rejection-test marker strings and documented placeholders remain part of source; no provisioned credentials or runtime stores were collected.",
+  "thirdPartyPackagesAdded": false,
+  "version": "0.1.0-r1.49"
+}

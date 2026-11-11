@@ -5,18 +5,10 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
-
-// sqlDefaultSentinel represents an explicit SQL `DEFAULT` keyword in a Changeset or INSERT.
-type sqlDefaultSentinel struct{}
-
-// DefaultVal returns a marker instructing Changeset or INSERT to emit the SQL `DEFAULT` keyword
-// for that column instead of binding a parameter value.
-func DefaultVal() any {
-	return sqlDefaultSentinel{}
-}
 
 type columnMutationKind int
 
@@ -95,7 +87,7 @@ func (cs *Changeset[T]) Set(column string, value any) *Changeset[T] {
 	if value == nil {
 		return cs.SetNull(column)
 	}
-	if _, isDef := value.(sqlDefaultSentinel); isDef {
+	if _, isDef := value.(DefaultMarker); isDef {
 		return cs.SetDefault(column)
 	}
 	return cs.put(columnMutation{
@@ -294,20 +286,20 @@ func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	if !mq.withoutTimestamps {
 		if mq.meta.createdAtCol != nil {
-			fv := fieldByIndexAlloc(v, mq.meta.createdAtCol.IndexPath)
+			fv := fieldByIndexMustAlloc(v, mq.meta.createdAtCol.IndexPath)
 			if isEffectiveZero(fv) {
 				setTimestampValue(fv, now)
 			}
 		}
 		if mq.meta.updatedAtCol != nil {
-			fv := fieldByIndexAlloc(v, mq.meta.updatedAtCol.IndexPath)
+			fv := fieldByIndexMustAlloc(v, mq.meta.updatedAtCol.IndexPath)
 			if isEffectiveZero(fv) {
 				setTimestampValue(fv, now)
 			}
 		}
 	}
 	if mq.meta.versionCol != nil {
-		fv := fieldByIndexAlloc(v, mq.meta.versionCol.IndexPath)
+		fv := fieldByIndexMustAlloc(v, mq.meta.versionCol.IndexPath)
 		if isEffectiveZero(fv) {
 			assignGeneratedIntPK(fv, 1)
 		}
@@ -320,8 +312,10 @@ func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
 
 	ins := InsertInto(mq.meta.tableName).Columns(cols...).Values(vals...)
 	d := mq.exec.Dialect()
+	caps := d.Capabilities()
 
-	if autoPKCol != nil && d.Capabilities().SupportsInsertReturning {
+	// Use INSERT ... RETURNING on dialects that support RETURNING and do not use MySQL's LastInsertId protocol (e.g. PostgreSQL).
+	if autoPKCol != nil && caps.SupportsReturning && !caps.SupportsOnDuplicateKey {
 		ins = ins.Returning(autoPKCol.Name)
 		sqlStr, args, err := ins.Build(d)
 		if err != nil {
@@ -332,7 +326,7 @@ func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
 			return err
 		}
 		if rows.Next() {
-			pkField := fieldByIndexAlloc(v, autoPKCol.IndexPath)
+			pkField := fieldByIndexMustAlloc(v, autoPKCol.IndexPath)
 			if scanErr := rows.Scan(pkField.Addr().Interface()); scanErr != nil {
 				_ = rows.Close()
 				return scanErr
@@ -348,7 +342,7 @@ func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
 		}
 		if autoPKCol != nil && res != nil {
 			if lastID, idErr := res.LastInsertId(); idErr == nil && lastID > 0 {
-				pkField := fieldByIndexAlloc(v, autoPKCol.IndexPath)
+				pkField := fieldByIndexMustAlloc(v, autoPKCol.IndexPath)
 				assignGeneratedIntPK(pkField, lastID)
 			}
 		}
@@ -383,20 +377,20 @@ func (mq *ModelQuery[T]) CreateMany(ctx context.Context, models []T, batchSize .
 		}
 		if !mq.withoutTimestamps {
 			if mq.meta.createdAtCol != nil {
-				fv := fieldByIndexAlloc(v, mq.meta.createdAtCol.IndexPath)
+				fv := fieldByIndexMustAlloc(v, mq.meta.createdAtCol.IndexPath)
 				if isEffectiveZero(fv) {
 					setTimestampValue(fv, now)
 				}
 			}
 			if mq.meta.updatedAtCol != nil {
-				fv := fieldByIndexAlloc(v, mq.meta.updatedAtCol.IndexPath)
+				fv := fieldByIndexMustAlloc(v, mq.meta.updatedAtCol.IndexPath)
 				if isEffectiveZero(fv) {
 					setTimestampValue(fv, now)
 				}
 			}
 		}
 		if mq.meta.versionCol != nil {
-			fv := fieldByIndexAlloc(v, mq.meta.versionCol.IndexPath)
+			fv := fieldByIndexMustAlloc(v, mq.meta.versionCol.IndexPath)
 			if isEffectiveZero(fv) {
 				assignGeneratedIntPK(fv, 1)
 			}
@@ -478,7 +472,7 @@ func (mq *ModelQuery[T]) enforceAndAssignModelTenant(ctx context.Context, v refl
 	if err != nil {
 		return err
 	}
-	fv := fieldByIndexAlloc(v, mq.meta.tenantCol.IndexPath)
+	fv := fieldByIndexMustAlloc(v, mq.meta.tenantCol.IndexPath)
 	if !hasTenant {
 		if mq.requireTenant && isEffectiveZero(fv) {
 			return &Error{
@@ -606,7 +600,7 @@ func (mq *ModelQuery[T]) PatchModel(ctx context.Context, model *T, patch *Change
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	if !mq.withoutTimestamps && mq.meta.updatedAtCol != nil {
 		if _, alreadySet := patch.byCol[mq.meta.updatedAtCol.Name]; !alreadySet {
-			fv := fieldByIndexAlloc(v, mq.meta.updatedAtCol.IndexPath)
+			fv := fieldByIndexMustAlloc(v, mq.meta.updatedAtCol.IndexPath)
 			setTimestampValue(fv, now)
 			patch = patch.Set(mq.meta.updatedAtCol.Name, fv.Interface())
 		}
@@ -632,7 +626,7 @@ func (mq *ModelQuery[T]) PatchModel(ctx context.Context, model *T, patch *Change
 				Sentinel:  ErrOptimisticLockFailed,
 			}
 		}
-		verFV := fieldByIndexAlloc(v, mq.meta.versionCol.IndexPath)
+		verFV := fieldByIndexMustAlloc(v, mq.meta.versionCol.IndexPath)
 		assignGeneratedIntPK(verFV, expectedNextVersion)
 	}
 
@@ -676,7 +670,7 @@ func (mq *ModelQuery[T]) buildModelPatchSQL(ctx context.Context, v reflect.Value
 			fv, ok := fieldByIndexReadOnly(v, mq.meta.versionCol.IndexPath)
 			if ok && !isEffectiveZero(fv) {
 				if kv, valid := unwrapComparableKey(fv); valid {
-					if parsed, pErr := parseSQLSignedInt(kv, 64); pErr == nil {
+					if parsed, pErr := strconv.ParseInt(fmt.Sprint(kv), 10, 64); pErr == nil {
 						currentVersion = parsed
 						nextVersion = currentVersion + 1
 						hasVersion = true
@@ -742,7 +736,7 @@ func applyMutationsToStructValue(v reflect.Value, meta *modelMeta, mutations []c
 		if !ok {
 			continue
 		}
-		fv := fieldByIndexAlloc(v, cm.IndexPath)
+		fv := fieldByIndexMustAlloc(v, cm.IndexPath)
 		if !fv.CanSet() {
 			continue
 		}
@@ -760,8 +754,7 @@ func applyMutationsToStructValue(v reflect.Value, meta *modelMeta, mutations []c
 			} else if mv.Type().ConvertibleTo(fv.Type()) {
 				fv.Set(mv.Convert(fv.Type()))
 			} else {
-				cell := fieldCellScanner{dest: fv, colName: cm.Name}
-				_ = cell.Scan(m.value)
+				_ = convertAssignStrict(fv, m.value, ScanOptions{})
 			}
 		}
 	}
@@ -853,7 +846,8 @@ func (mq *ModelQuery[T]) UpdateWhere(ctx context.Context, patch *Changeset[T]) (
 		rawSQL += " WHERE " + whereSQL
 	}
 	allArgs := append(setArgs, whereArgs...)
-	res, err := mq.exec.Exec(ctx, rawSQL, allArgs...)
+	rebound, _ := Rebind(d, rawSQL)
+	res, err := mq.exec.Exec(ctx, rebound, allArgs...)
 	if err != nil {
 		return 0, err
 	}
@@ -862,11 +856,11 @@ func (mq *ModelQuery[T]) UpdateWhere(ctx context.Context, patch *Changeset[T]) (
 }
 
 func (mq *ModelQuery[T]) buildMutationWhereSQL(ctx context.Context, hasTenant bool, tenantVal any) (string, []any, error) {
-	var clauses []whereClause
+	var clauses []predConj
 	if hasTenant && mq.meta.tenantCol != nil {
 		var g PredicateGroup
 		g.WhereEq(mq.meta.tenantCol.Name, tenantVal)
-		clauses = append(clauses, g.clauses...)
+		clauses = append(clauses, g.items...)
 	}
 	if mq.meta.softDeleteCol != nil {
 		var g PredicateGroup
@@ -875,16 +869,15 @@ func (mq *ModelQuery[T]) buildMutationWhereSQL(ctx context.Context, hasTenant bo
 		} else if !mq.withTrashed {
 			g.WhereNull(mq.meta.softDeleteCol.Name)
 		}
-		clauses = append(clauses, g.clauses...)
+		clauses = append(clauses, g.items...)
 	}
 	if len(mq.wheres) > 0 {
-		clauses = append(clauses, whereClause{
-			connector: "AND",
-			group:     cloneWhereClauses(mq.wheres),
+		clauses = append(clauses, predConj{
+			pred: groupPred{items: clonePredConjs(mq.wheres)},
 		})
 	}
 	if len(mq.whereHasList) > 0 {
-		var sel *SelectQuery = Select().From(mq.meta.tableName)
+		sel := Select().From(mq.meta.tableName)
 		if err := mq.appendWhereHasClauses(ctx, &sel, hasTenant, tenantVal); err != nil {
 			return "", nil, err
 		}
@@ -895,9 +888,8 @@ func (mq *ModelQuery[T]) buildMutationWhereSQL(ctx context.Context, hasTenant bo
 	}
 	var wBuf strings.Builder
 	var wArgs []any
-	paramIdx := 0
-	qDialect := questionIdentDialect{base: mq.exec.Dialect()}
-	if err := renderWhereList(qDialect, &wBuf, &wArgs, &paramIdx, clauses); err != nil {
+	qDialect := canonicalQuestionWrapper{Dialect: mq.exec.Dialect()}
+	if err := renderPredList(qDialect, clauses, &wBuf, &wArgs); err != nil {
 		return "", nil, err
 	}
 	return wBuf.String(), wArgs, nil
@@ -906,22 +898,6 @@ func (mq *ModelQuery[T]) buildMutationWhereSQL(ctx context.Context, hasTenant bo
 // ============================================================================
 // Conflict-Safe Upsert (Dialect-Honest across MySQL 8.4, MariaDB 12.3, Postgres)
 // ============================================================================
-
-// UpsertSpec defines conflict columns and update policy for Upsert.
-type UpsertSpec struct {
-	// ConflictColumns lists the unique/primary key column(s) defining a conflict.
-	ConflictColumns []string
-
-	// UpdateColumns lists the columns to update from the proposed row when a conflict occurs.
-	// Required unless DoNothing is true.
-	UpdateColumns []string
-
-	// DoNothing preserves the existing row without updating any columns when a conflict occurs.
-	DoNothing bool
-
-	// BatchSize bounds the number of rows per multi-row UPSERT statement (default 500).
-	BatchSize int
-}
 
 // Upsert performs a conflict-safe multi-row INSERT / ON CONFLICT / ON DUPLICATE KEY UPDATE
 // on mq.Executor() across MySQL 8.4, MariaDB 12.3, and PostgreSQL.
@@ -960,13 +936,13 @@ func (mq *ModelQuery[T]) Upsert(ctx context.Context, models []T, spec UpsertSpec
 		}
 		if !mq.withoutTimestamps {
 			if mq.meta.createdAtCol != nil {
-				fv := fieldByIndexAlloc(v, mq.meta.createdAtCol.IndexPath)
+				fv := fieldByIndexMustAlloc(v, mq.meta.createdAtCol.IndexPath)
 				if isEffectiveZero(fv) {
 					setTimestampValue(fv, now)
 				}
 			}
 			if mq.meta.updatedAtCol != nil {
-				fv := fieldByIndexAlloc(v, mq.meta.updatedAtCol.IndexPath)
+				fv := fieldByIndexMustAlloc(v, mq.meta.updatedAtCol.IndexPath)
 				if isEffectiveZero(fv) {
 					setTimestampValue(fv, now)
 				}
@@ -981,27 +957,46 @@ func (mq *ModelQuery[T]) Upsert(ctx context.Context, models []T, spec UpsertSpec
 	}
 	colSet := toStringSet(cols)
 
+	updateCols := slices.Clone(spec.UpdateColumns)
+	if !spec.DoNothing && !mq.withoutTimestamps && mq.meta.updatedAtCol != nil {
+		if !slices.Contains(updateCols, mq.meta.updatedAtCol.Name) && colSet[mq.meta.updatedAtCol.Name] {
+			updateCols = append(updateCols, mq.meta.updatedAtCol.Name)
+		}
+	}
+
+	effectiveSpec := UpsertSpec{
+		ConflictColumns: spec.ConflictColumns,
+		UpdateColumns:   updateCols,
+		DoNothing:       spec.DoNothing,
+		BatchSize:       spec.BatchSize,
+	}
+
+	ins := InsertInto(mq.meta.tableName).Columns(cols...).OnConflict(effectiveSpec)
+	for i := range models {
+		v := reflect.ValueOf(&models[i]).Elem()
+		rowVals := make([]any, 0, len(cols))
+		for _, c := range mq.meta.columns {
+			if !colSet[c.Name] {
+				continue
+			}
+			fv, ok := fieldByIndexReadOnly(v, c.IndexPath)
+			if !ok {
+				rowVals = append(rowVals, nil)
+			} else {
+				rowVals = append(rowVals, fv.Interface())
+			}
+		}
+		ins = ins.Values(rowVals...)
+	}
+
 	bSize := spec.BatchSize
 	if bSize <= 0 {
 		bSize = mq.preloadBatchSize
 	}
 
-	var totalAffected int64
-	for start := 0; start < len(models); start += bSize {
-		end := min(start+bSize, len(models))
-		chunk := models[start:end]
-		sqlStr, args, err := mq.buildUpsertBatchSQL(cols, colSet, chunk, spec)
-		if err != nil {
-			return totalAffected, err
-		}
-		res, err := mq.exec.Exec(ctx, sqlStr, args...)
-		if err != nil {
-			return totalAffected, err
-		}
-		if res != nil {
-			aff, _ := res.RowsAffected()
-			totalAffected += aff
-		}
+	totalAffected, err := ins.ExecBatch(ctx, mq.exec, bSize)
+	if err != nil {
+		return totalAffected, err
 	}
 
 	for i := range models {
@@ -1010,134 +1005,6 @@ func (mq *ModelQuery[T]) Upsert(ctx context.Context, models []T, spec UpsertSpec
 		}
 	}
 	return totalAffected, nil
-}
-
-func (mq *ModelQuery[T]) buildUpsertBatchSQL(cols []string, colSet map[string]bool, chunk []T, spec UpsertSpec) (string, []any, error) {
-	d := mq.exec.Dialect()
-	qTable, err := d.QuoteIdent(mq.meta.tableName)
-	if err != nil {
-		return "", nil, err
-	}
-	qCols := make([]string, len(cols))
-	for i, c := range cols {
-		qc, err := d.QuoteIdent(c)
-		if err != nil {
-			return "", nil, err
-		}
-		qCols[i] = qc
-	}
-
-	var b strings.Builder
-	var args []any
-	b.WriteString("INSERT INTO ")
-	b.WriteString(qTable)
-	b.WriteString(" (")
-	b.WriteString(strings.Join(qCols, ", "))
-	b.WriteString(") VALUES ")
-
-	for rIdx := range chunk {
-		if rIdx > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteByte('(')
-		v := reflect.ValueOf(&chunk[rIdx]).Elem()
-		colPos := 0
-		for _, c := range mq.meta.columns {
-			if !colSet[c.Name] {
-				continue
-			}
-			if colPos > 0 {
-				b.WriteString(", ")
-			}
-			b.WriteByte('?')
-			colPos++
-			fv, ok := fieldByIndexReadOnly(v, c.IndexPath)
-			if !ok {
-				args = append(args, nil)
-			} else {
-				args = append(args, fv.Interface())
-			}
-		}
-		b.WriteByte(')')
-	}
-
-	updateCols := slices.Clone(spec.UpdateColumns)
-	if !spec.DoNothing && !mq.withoutTimestamps && mq.meta.updatedAtCol != nil {
-		if !slices.Contains(updateCols, mq.meta.updatedAtCol.Name) && colSet[mq.meta.updatedAtCol.Name] {
-			updateCols = append(updateCols, mq.meta.updatedAtCol.Name)
-		}
-	}
-
-	switch d.Name() {
-	case "postgres":
-		qConflicts := make([]string, len(spec.ConflictColumns))
-		for i, cc := range spec.ConflictColumns {
-			qcc, err := d.QuoteIdent(cc)
-			if err != nil {
-				return "", nil, err
-			}
-			qConflicts[i] = qcc
-		}
-		b.WriteString(" ON CONFLICT (")
-		b.WriteString(strings.Join(qConflicts, ", "))
-		b.WriteByte(')')
-		if spec.DoNothing {
-			b.WriteString(" DO NOTHING")
-		} else {
-			b.WriteString(" DO UPDATE SET ")
-			for i, uc := range updateCols {
-				if i > 0 {
-					b.WriteString(", ")
-				}
-				quc, err := d.QuoteIdent(uc)
-				if err != nil {
-					return "", nil, err
-				}
-				b.WriteString(quc + " = EXCLUDED." + quc)
-			}
-		}
-
-	case "mysql":
-		// MySQL 8.4 LTS supports row alias `AS _rawgo_new` (avoiding deprecated VALUES(col) warnings)
-		b.WriteString(" AS _rawgo_new ON DUPLICATE KEY UPDATE ")
-		if spec.DoNothing {
-			qcc, _ := d.QuoteIdent(spec.ConflictColumns[0])
-			b.WriteString(qcc + " = " + qTable + "." + qcc)
-		} else {
-			for i, uc := range updateCols {
-				if i > 0 {
-					b.WriteString(", ")
-				}
-				quc, err := d.QuoteIdent(uc)
-				if err != nil {
-					return "", nil, err
-				}
-				b.WriteString(quc + " = _rawgo_new." + quc)
-			}
-		}
-
-	default:
-		// MariaDB 12.3 uses standard `ON DUPLICATE KEY UPDATE col = VALUES(col)`
-		b.WriteString(" ON DUPLICATE KEY UPDATE ")
-		if spec.DoNothing {
-			qcc, _ := d.QuoteIdent(spec.ConflictColumns[0])
-			b.WriteString(qcc + " = " + qTable + "." + qcc)
-		} else {
-			for i, uc := range updateCols {
-				if i > 0 {
-					b.WriteString(", ")
-				}
-				quc, err := d.QuoteIdent(uc)
-				if err != nil {
-					return "", nil, err
-				}
-				b.WriteString(quc + " = VALUES(" + quc + ")")
-			}
-		}
-	}
-
-	rebound, _ := Rebind(d, b.String())
-	return rebound, args, nil
 }
 
 // ============================================================================
@@ -1182,12 +1049,12 @@ func (mq *ModelQuery[T]) deleteModelInternal(ctx context.Context, model *T, forc
 
 	if mq.meta.softDeleteCol != nil && !forceHard {
 		now := time.Now().UTC().Truncate(time.Microsecond)
-		sdFV := fieldByIndexAlloc(v, mq.meta.softDeleteCol.IndexPath)
+		sdFV := fieldByIndexMustAlloc(v, mq.meta.softDeleteCol.IndexPath)
 		setTimestampValue(sdFV, now)
 
 		upd := Update(mq.meta.tableName).Set(mq.meta.softDeleteCol.Name, now)
 		if !mq.withoutTimestamps && mq.meta.updatedAtCol != nil {
-			upFV := fieldByIndexAlloc(v, mq.meta.updatedAtCol.IndexPath)
+			upFV := fieldByIndexMustAlloc(v, mq.meta.updatedAtCol.IndexPath)
 			setTimestampValue(upFV, now)
 			upd = upd.Set(mq.meta.updatedAtCol.Name, now)
 		}
@@ -1243,7 +1110,7 @@ func (mq *ModelQuery[T]) RestoreModel(ctx context.Context, model *T) error {
 	if err := mq.WithTrashed().PatchModel(ctx, model, cs); err != nil {
 		return err
 	}
-	sdFV := fieldByIndexAlloc(v, mq.meta.softDeleteCol.IndexPath)
+	sdFV := fieldByIndexMustAlloc(v, mq.meta.softDeleteCol.IndexPath)
 	if sdFV.CanSet() {
 		sdFV.Set(reflect.Zero(sdFV.Type()))
 	}
@@ -1294,7 +1161,8 @@ func (mq *ModelQuery[T]) ForceDeleteWhere(ctx context.Context) (int64, error) {
 	if whereSQL != "" {
 		rawSQL += " WHERE " + whereSQL
 	}
-	res, err := mq.exec.Exec(ctx, rawSQL, whereArgs...)
+	rebound, _ := Rebind(d, rawSQL)
+	res, err := mq.exec.Exec(ctx, rebound, whereArgs...)
 	if err != nil {
 		return 0, err
 	}

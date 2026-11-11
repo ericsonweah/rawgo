@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"rawgo.local/primitives/event"
@@ -16,19 +19,63 @@ import (
 // envelope encryption KMS with automated DEK/KEK key-rotation epochs, dynamic short-lived leases,
 // Pedersen homomorphic commitments, and tamper-evident audit logging) into mvc.App.
 type VaultManager struct {
-	app            *App
-	Engine         *vault.Vault
+	app             *App
+	Engine          *vault.Vault
 	BootstrapShares []vault.Share
 }
 
 func (app *App) configureVaultIntegration() error {
-	v := vault.New()
-	shares, err := v.Initialize(3, 5)
-	if err != nil {
-		return err
-	}
-	if _, err := v.CreateKey("default-app-kek"); err != nil {
-		return err
+	var v *vault.Vault
+	var shares []vault.Share
+	var err error
+
+	if strings.TrimSpace(app.DataDir) != "" {
+		vaultDir := filepath.Join(app.DataDir, "vault")
+		v, err = vault.Open(vaultDir)
+		if err != nil {
+			return err
+		}
+		autoSealPath := filepath.Join(vaultDir, "auto_unseal.enc")
+		st := v.Status()
+		if !st.Initialized {
+			shares, err = v.Initialize(3, 5)
+			if err != nil {
+				return err
+			}
+			if _, err := v.CreateKey("default-app-kek"); err != nil {
+				return err
+			}
+			if !app.disableAutoVaultUnseal && app.AESCipher != nil {
+				if rawShares, merr := json.Marshal(shares[:3]); merr == nil {
+					if enc, serr := app.AESCipher.Seal(rawShares, []byte("mvc:vault:auto-unseal:v1")); serr == nil {
+						_ = os.WriteFile(autoSealPath, []byte(enc), 0o600)
+					}
+				}
+			}
+		} else if st.Sealed && !app.disableAutoVaultUnseal && app.AESCipher != nil {
+			if rawEnc, rerr := os.ReadFile(autoSealPath); rerr == nil {
+				if pt, oerr := app.AESCipher.Open(strings.TrimSpace(string(rawEnc)), []byte("mvc:vault:auto-unseal:v1")); oerr == nil {
+					var savedShares []vault.Share
+					if json.Unmarshal(pt, &savedShares) == nil {
+						for _, sh := range savedShares {
+							if unsealed, _, uerr := v.SubmitUnsealShare(sh); uerr == nil && unsealed {
+								break
+							}
+						}
+						shares = savedShares
+					}
+				}
+			}
+		}
+	} else {
+		v = vault.New()
+		shares, err = v.Initialize(3, 5)
+		if err != nil {
+			return err
+		}
+		if _, err := v.CreateKey("default-app-kek"); err != nil {
+			return err
+		}
 	}
 
 	vm := &VaultManager{

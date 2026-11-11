@@ -45,6 +45,9 @@ func (app *App) LoginSession(r *http.Request, userID string, deviceName ...strin
 	if len(deviceName) > 0 && strings.TrimSpace(deviceName[0]) != "" {
 		sess.SetDeviceName(deviceName[0])
 	}
+	if app.LiveEngine != nil {
+		app.LiveEngine.ClearRevocation(sess.ID(), strings.TrimSpace(userID))
+	}
 	return sess, nil
 }
 
@@ -58,7 +61,12 @@ func (app *App) LogoutSession(r *http.Request) error {
 	if sess == nil {
 		return nil
 	}
-	return sess.Destroy(r.Context())
+	sid := sess.ID()
+	err := sess.Destroy(r.Context())
+	if app.LiveEngine != nil && sid != "" {
+		app.LiveEngine.RevokeSession(sid)
+	}
+	return err
 }
 
 // SessionCSRFToken returns a BREACH-resistant masked CSRF token bound to the
@@ -96,12 +104,32 @@ func (app *App) RevokeOtherUserDevices(r *http.Request) (int, error) {
 	if sess == nil {
 		return 0, nil
 	}
-	return sess.DestroyOtherSessions(r.Context())
+	var otherIDs []string
+	if app.Sessions != nil && sess.UserID() != "" {
+		if devices, err := app.Sessions.ListUserSessions(r.Context(), sess.UserID(), sess.ID()); err == nil {
+			for _, dev := range devices {
+				if !dev.Current && dev.ID != "" {
+					otherIDs = append(otherIDs, dev.ID)
+				}
+			}
+		}
+	}
+	n, err := sess.DestroyOtherSessions(r.Context())
+	if app.LiveEngine != nil {
+		for _, id := range otherIDs {
+			app.LiveEngine.RevokeSession(id)
+		}
+	}
+	return n, err
 }
 
 // RevokeAllUserDevices revokes all active sessions for userID across all devices.
 func (app *App) RevokeAllUserDevices(ctx context.Context, userID string) (int, error) {
-	return app.Sessions.DestroyUserSessions(ctx, userID)
+	n, err := app.Sessions.DestroyUserSessions(ctx, userID)
+	if app.LiveEngine != nil && strings.TrimSpace(userID) != "" {
+		app.LiveEngine.RevokeUser(strings.TrimSpace(userID))
+	}
+	return n, err
 }
 
 // SessionStats returns live operational and security counters from the App's session Manager.

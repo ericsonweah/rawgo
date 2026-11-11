@@ -23,6 +23,7 @@ import * as Auth from './auth/index.js';
 import * as AI from './ai/index.js';
 import * as I18n from './i18n/index.js';
 import * as Feature from './feature/index.js';
+import * as Nexos from './nexos/index.js';
 
 export const RAWGO_FRONTEND_VERSION = '1.2.0';
 
@@ -50,6 +51,7 @@ export {
   AI,
   I18n,
   Feature,
+  Nexos,
 };
 
 export function installRawGoFrontendGlobals(target = globalThis) {
@@ -79,6 +81,7 @@ export function installRawGoFrontendGlobals(target = globalThis) {
     AI,
     I18n,
     Feature,
+    Nexos,
     ...(target.RawGo || {}),
     ...(target.RawNode || {}),
   };
@@ -116,5 +119,6 @@ export default {
   AI,
   I18n,
   Feature,
+  Nexos,
   installRawGoFrontendGlobals,
 };

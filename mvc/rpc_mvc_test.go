@@ -50,13 +50,13 @@ func TestMVCRPCIntegration(t *testing.T) {
 	// Verify "rpc" is listed in IntegratedPrimitives()
 	foundPrimitive := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "rpc" && p.ModulePath == "rawgo.local/primitives/rpc" && p.Version == "v0.1.0" {
+		if p.Name == "rpc" && p.ModulePath == "rawgo.local/primitives/rpc" && p.Version == "v0.2.0" {
 			foundPrimitive = true
 			break
 		}
 	}
 	if !foundPrimitive {
-		t.Fatalf("expected rawgo.local/primitives/rpc v0.1.0 in IntegratedPrimitives()")
+		t.Fatalf("expected rawgo.local/primitives/rpc v0.2.0 in IntegratedPrimitives()")
 	}
 
 	var completedEvents atomic.Int32

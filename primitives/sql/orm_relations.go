@@ -2,10 +2,10 @@ package rawsql
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -13,16 +13,16 @@ import (
 // RelationQuery configures constraints, projections, ordering, per-parent limits,
 // and nested eager loads for a relationship in WithConstrained, WhereHas, WhereDoesntHave, or WithCount.
 type RelationQuery struct {
-	selectedCols      []string
-	wheres            []whereClause
-	orders            []OrderSpec
-	perParentLimit    *int
-	globalLimit       *int
-	ambiguousLimit    bool
-	withTrashed       bool
-	onlyTrashed       bool
-	nestedPreloads    []preloadRequest
-	initErr           error
+	selectedCols   []string
+	wheres         []predConj
+	orders         []OrderSpec
+	perParentLimit *int
+	globalLimit    *int
+	ambiguousLimit bool
+	withTrashed    bool
+	onlyTrashed    bool
+	nestedPreloads []preloadRequest
+	initErr        error
 }
 
 // NewRelationQuery returns an empty, immutable *RelationQuery.
@@ -36,7 +36,7 @@ func (rq *RelationQuery) clone() *RelationQuery {
 	}
 	cp := *rq
 	cp.selectedCols = slices.Clone(rq.selectedCols)
-	cp.wheres = cloneWhereClauses(rq.wheres)
+	cp.wheres = clonePredConjs(rq.wheres)
 	cp.orders = slices.Clone(rq.orders)
 	if rq.perParentLimit != nil {
 		v := *rq.perParentLimit
@@ -67,11 +67,17 @@ func (rq *RelationQuery) Select(columns ...string) *RelationQuery {
 
 // WhereEq appends `column = ?` to the relation query.
 func (rq *RelationQuery) WhereEq(column string, value any) *RelationQuery {
+	if value == nil {
+		return rq.WhereNull(column)
+	}
 	return rq.WhereOp(column, "=", value)
 }
 
 // WhereNotEq appends `column <> ?` to the relation query.
 func (rq *RelationQuery) WhereNotEq(column string, value any) *RelationQuery {
+	if value == nil {
+		return rq.WhereNotNull(column)
+	}
 	return rq.WhereOp(column, "<>", value)
 }
 
@@ -84,7 +90,7 @@ func (rq *RelationQuery) WhereOp(column, op string, value any) *RelationQuery {
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -97,7 +103,7 @@ func (rq *RelationQuery) WhereIn(column string, values ...any) *RelationQuery {
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -110,7 +116,7 @@ func (rq *RelationQuery) WhereNotIn(column string, values ...any) *RelationQuery
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -123,7 +129,7 @@ func (rq *RelationQuery) WhereBetween(column string, low, high any) *RelationQue
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -136,7 +142,7 @@ func (rq *RelationQuery) WhereNull(column string) *RelationQuery {
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -149,7 +155,7 @@ func (rq *RelationQuery) WhereNotNull(column string) *RelationQuery {
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -162,7 +168,7 @@ func (rq *RelationQuery) WhereGroup(fn func(g *PredicateGroup)) *RelationQuery {
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -175,20 +181,21 @@ func (rq *RelationQuery) OrWhereGroup(fn func(g *PredicateGroup)) *RelationQuery
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
 // WhereRaw appends a parameterized raw SQL predicate.
 func (rq *RelationQuery) WhereRaw(fragment string, args ...any) *RelationQuery {
 	cp := rq.clone()
-	var g PredicateGroup
-	g.WhereRaw(fragment, args...)
-	if g.err != nil && cp.initErr == nil {
-		cp.initErr = g.err
+	trimmed := strings.TrimSpace(fragment)
+	if trimmed == "" {
+		if cp.initErr == nil {
+			cp.initErr = &Error{Kind: KindConfig, Operation: "where_raw", Message: "empty WHERE fragment"}
+		}
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, predConj{pred: rawPred{expr: Raw(trimmed, args...)}})
 	return cp
 }
 
@@ -246,7 +253,7 @@ func (rq *RelationQuery) GlobalLimit(n int) *RelationQuery {
 // Limit is intentionally rejected on multi-parent preloads with ErrAmbiguousRelationLimit
 // because a naive global LIMIT on `WHERE parent_id IN (...)` silently starves subsequent parents.
 // Call PerParentLimit(n) for per-parent top-N semantics or GlobalLimit(n) if a global cap is intended.
-func (rq *RelationQuery) Limit(n int) *RelationQuery {
+func (rq *RelationQuery) Limit(_ int) *RelationQuery {
 	cp := rq.clone()
 	cp.ambiguousLimit = true
 	return cp
@@ -425,7 +432,7 @@ func splitRelationPath(path string) (string, string) {
 // Correlated Subquery Builders for WhereHas / WhereDoesntHave / WithCount
 // ============================================================================
 
-func (mq *ModelQuery[T]) appendWhereHasClauses(ctx context.Context, sel **SelectQuery, hasTenant bool, tenantVal any) error {
+func (mq *ModelQuery[T]) appendWhereHasClauses(ctx context.Context, sel *SelectQuery, hasTenant bool, tenantVal any) error {
 	for _, spec := range mq.whereHasList {
 		subSQL, subArgs, err := mq.buildCorrelatedRelationSubquery(ctx, spec.relationName, spec.constraint, "1", hasTenant, tenantVal)
 		if err != nil {
@@ -440,7 +447,7 @@ func (mq *ModelQuery[T]) appendWhereHasClauses(ctx context.Context, sel **Select
 	return nil
 }
 
-func (mq *ModelQuery[T]) appendWithCountSubqueries(ctx context.Context, sel **SelectQuery, hasTenant bool, tenantVal any) error {
+func (mq *ModelQuery[T]) appendWithCountSubqueries(ctx context.Context, sel *SelectQuery, hasTenant bool, tenantVal any) error {
 	d := mq.exec.Dialect()
 	for _, wc := range mq.withCounts {
 		subSQL, subArgs, err := mq.buildCorrelatedRelationSubquery(ctx, wc.relationName, wc.constraint, "COUNT(*)", hasTenant, tenantVal)
@@ -451,9 +458,9 @@ func (mq *ModelQuery[T]) appendWithCountSubqueries(ctx context.Context, sel **Se
 		if err != nil {
 			return err
 		}
-		(*sel).columns = append((*sel).columns, selectExpr{
-			rawExpr: "(" + subSQL + ") AS " + qAlias,
-			rawArgs: subArgs,
+		(*sel).columns = append((*sel).columns, exprNode{
+			isRaw: true,
+			raw:   Raw("("+subSQL+") AS "+qAlias, subArgs...),
 		})
 	}
 	return nil
@@ -595,20 +602,11 @@ func (mq *ModelQuery[T]) buildCorrelatedRelationSubquery(
 
 	// Append user RelationQuery WHERE clauses inside a parenthesized group
 	if len(rq.wheres) > 0 {
-		qualified := qualifyClausesWithAlias(rq.wheres, targetAlias, targetMeta)
-		// Render using Question dialect first so parent query's final Build(d) rebinds $1..$N sequentially!
+		qualified := qualifyPredsWithAlias(rq.wheres, targetAlias, targetMeta)
 		var wBuf strings.Builder
 		var wArgs []any
-		paramIdx := 0
-		if err := renderWhereList(MySQL, &wBuf, &wArgs, &paramIdx, qualified); err != nil {
-			return "", nil, err
-		}
-		// If Active dialect is Postgres, re-quote identifiers inside wBuf using d while keeping '?' placeholders!
-		wBuf.Reset()
-		wArgs = nil
-		paramIdx = 0
-		qDialect := questionIdentDialect{base: d}
-		if err := renderWhereList(qDialect, &wBuf, &wArgs, &paramIdx, qualified); err != nil {
+		qDialect := canonicalQuestionWrapper{Dialect: d}
+		if err := renderPredList(qDialect, qualified, &wBuf, &wArgs); err != nil {
 			return "", nil, err
 		}
 		b.WriteString(" AND (")
@@ -620,36 +618,46 @@ func (mq *ModelQuery[T]) buildCorrelatedRelationSubquery(
 	return b.String(), args, nil
 }
 
-// questionIdentDialect wraps a Dialect to quote identifiers with base.QuoteIdent
-// while always emitting `?` placeholders so outer SelectQuery.Build rebinds all
-// parameters in one pass.
-type questionIdentDialect struct {
-	base Dialect
-}
-
-func (q questionIdentDialect) Name() string                       { return q.base.Name() }
-func (q questionIdentDialect) PlaceholderStyle() PlaceholderStyle { return PlaceholderQuestion }
-func (q questionIdentDialect) Placeholder(_ int) string           { return "?" }
-func (q questionIdentDialect) QuoteIdent(ident string) (string, error) {
-	return q.base.QuoteIdent(ident)
-}
-func (q questionIdentDialect) Capabilities() Capabilities { return q.base.Capabilities() }
-func (q questionIdentDialect) SupportsIsolation(l sql.IsolationLevel, ro bool) error {
-	return q.base.SupportsIsolation(l, ro)
-}
-
-func qualifyClausesWithAlias(clauses []whereClause, alias string, meta *modelMeta) []whereClause {
-	out := make([]whereClause, len(clauses))
-	for i, c := range clauses {
-		cp := c
-		cp.args = slices.Clone(c.args)
-		if c.column != "" && !strings.ContainsRune(c.column, '.') {
-			if _, ok := meta.colByName[c.column]; ok {
-				cp.column = alias + "." + c.column
+func qualifyPredsWithAlias(items []predConj, alias string, meta *modelMeta) []predConj {
+	out := make([]predConj, len(items))
+	for i, item := range items {
+		cp := item
+		switch p := item.pred.(type) {
+		case cmpPred:
+			if !strings.ContainsRune(p.col, '.') {
+				if _, ok := meta.colByName[p.col]; ok {
+					p.col = alias + "." + p.col
+				}
 			}
-		}
-		if len(c.group) > 0 {
-			cp.group = qualifyClausesWithAlias(c.group, alias, meta)
+			cp.pred = p
+		case nullPred:
+			if !strings.ContainsRune(p.col, '.') {
+				if _, ok := meta.colByName[p.col]; ok {
+					p.col = alias + "." + p.col
+				}
+			}
+			cp.pred = p
+		case betweenPred:
+			if !strings.ContainsRune(p.col, '.') {
+				if _, ok := meta.colByName[p.col]; ok {
+					p.col = alias + "." + p.col
+				}
+			}
+			cp.pred = p
+		case inPred:
+			p.vals = slices.Clone(p.vals)
+			if !strings.ContainsRune(p.col, '.') {
+				if _, ok := meta.colByName[p.col]; ok {
+					p.col = alias + "." + p.col
+				}
+			}
+			cp.pred = p
+		case rawPred:
+			p.expr = Raw(p.expr.SQL, p.expr.Args...)
+			cp.pred = p
+		case groupPred:
+			p.items = qualifyPredsWithAlias(p.items, alias, meta)
+			cp.pred = p
 		}
 		out[i] = cp
 	}
@@ -862,7 +870,7 @@ func executePreloadsOnReflectPtrs(
 	preloads []preloadRequest,
 	batchSize int,
 	parentWithTrashed bool,
-	parentOnlyTrashed bool,
+	_ bool,
 	hasTenant bool,
 	tenantVal any,
 	pathPrefix string,
@@ -902,7 +910,7 @@ func executePreloadsOnReflectPtrs(
 		if rel.IsSlice {
 			emptySlice := reflect.MakeSlice(rel.FieldType, 0, 0)
 			for _, pPtr := range parentPtrs {
-				fVal := fieldByIndexAlloc(pPtr.Elem(), rel.FieldIndexPath)
+				fVal := fieldByIndexMustAlloc(pPtr.Elem(), rel.FieldIndexPath)
 				if fVal.CanSet() {
 					fVal.Set(emptySlice)
 				}
@@ -1122,13 +1130,12 @@ func buildPreloadBatchSQL(
 		}
 		sel = sel.WhereIn(matchKey, chunkKeys...)
 		if len(rq.wheres) > 0 {
-			sel.wheres = append(sel.wheres, whereClause{
-				connector: "AND",
-				group:     cloneWhereClauses(rq.wheres),
+			sel.wheres = append(sel.wheres, predConj{
+				pred: groupPred{items: clonePredConjs(rq.wheres)},
 			})
 		}
 		for _, ord := range orders {
-			sel = sel.OrderBy(ord.Column, ord.Direction)
+			sel = sel.OrderBy(ord.Column, ord.Direction == Desc)
 		}
 		if rq.globalLimit != nil {
 			sel = sel.Limit(*rq.globalLimit)
@@ -1157,7 +1164,7 @@ func buildWindowPerParentPreloadSQL(
 	}
 	var orderParts []string
 	for _, ord := range orders {
-		qOrdCol, err := quoteColumnRef(d, ord.Column)
+		qOrdCol, err := d.QuoteIdent(ord.Column)
 		if err != nil {
 			return "", nil, err
 		}
@@ -1167,7 +1174,7 @@ func buildWindowPerParentPreloadSQL(
 	rnExpr := "ROW_NUMBER() OVER (PARTITION BY " + qPartCol + " ORDER BY " + orderClause + ") AS _rawgo_rn"
 
 	inner := Select(chosenCols...).From(targetMeta.tableName)
-	inner.columns = append(inner.columns, selectExpr{rawExpr: rnExpr})
+	inner.columns = append(inner.columns, exprNode{isRaw: true, raw: Raw(rnExpr)})
 	if hasTenant && targetMeta.tenantCol != nil {
 		inner = inner.WhereEq(targetMeta.tenantCol.Name, tenantVal)
 	}
@@ -1180,14 +1187,13 @@ func buildWindowPerParentPreloadSQL(
 	}
 	inner = inner.WhereIn(partitionCol, chunkKeys...)
 	if len(rq.wheres) > 0 {
-		inner.wheres = append(inner.wheres, whereClause{
-			connector: "AND",
-			group:     cloneWhereClauses(rq.wheres),
+		inner.wheres = append(inner.wheres, predConj{
+			pred: groupPred{items: clonePredConjs(rq.wheres)},
 		})
 	}
 
 	// Build inner SQL with Question placeholders first, then wrap and rebind for d!
-	qDialect := questionIdentDialect{base: d}
+	qDialect := canonicalQuestionWrapper{Dialect: d}
 	innerSQL, innerArgs, err := inner.Build(qDialect)
 	if err != nil {
 		return "", nil, err
@@ -1222,7 +1228,7 @@ func buildManyToManyPreloadSQL(
 ) (string, []any, error) {
 	sel := Select().From(targetMeta.tableName)
 	for _, c := range chosenCols {
-		sel = sel.Select(targetMeta.tableName + "." + shortColumnName(c))
+		sel = sel.Columns(targetMeta.tableName + "." + shortColumnName(c))
 	}
 	qPivotTable, err := d.QuoteIdent(rel.PivotTable)
 	if err != nil {
@@ -1233,8 +1239,9 @@ func buildManyToManyPreloadSQL(
 		return "", nil, err
 	}
 	qPivotAlias, _ := d.QuoteIdent("_rawgo_pivot_fk")
-	sel.columns = append(sel.columns, selectExpr{
-		rawExpr: qPivotTable + "." + qPivotFK + " AS " + qPivotAlias,
+	sel.columns = append(sel.columns, exprNode{
+		isRaw: true,
+		raw:   Raw(qPivotTable + "." + qPivotFK + " AS " + qPivotAlias),
 	})
 
 	sel = sel.InnerJoin(
@@ -1258,21 +1265,20 @@ func buildManyToManyPreloadSQL(
 	sel = sel.WhereIn(rel.PivotTable+"."+rel.ForeignKey, chunkKeys...)
 
 	if len(rq.wheres) > 0 {
-		qualified := qualifyClausesWithAlias(rq.wheres, targetMeta.tableName, targetMeta)
-		sel.wheres = append(sel.wheres, whereClause{
-			connector: "AND",
-			group:     qualified,
+		qualified := qualifyPredsWithAlias(rq.wheres, targetMeta.tableName, targetMeta)
+		sel.wheres = append(sel.wheres, predConj{
+			pred: groupPred{items: qualified},
 		})
 	}
 
 	if rq.perParentLimit == nil {
-		sel = sel.OrderBy(rel.PivotTable+"."+rel.ForeignKey, Asc)
+		sel = sel.OrderBy(rel.PivotTable+"."+rel.ForeignKey, false)
 		for _, ord := range orders {
 			col := ord.Column
 			if !strings.ContainsRune(col, '.') {
 				col = targetMeta.tableName + "." + col
 			}
-			sel = sel.OrderBy(col, ord.Direction)
+			sel = sel.OrderBy(col, ord.Direction == Desc)
 		}
 		if rq.globalLimit != nil {
 			sel = sel.Limit(*rq.globalLimit)
@@ -1287,16 +1293,16 @@ func buildManyToManyPreloadSQL(
 		if !strings.ContainsRune(col, '.') {
 			col = targetMeta.tableName + "." + col
 		}
-		qCol, err := quoteColumnRef(d, col)
+		qCol, err := d.QuoteIdent(col)
 		if err != nil {
 			return "", nil, err
 		}
 		orderParts = append(orderParts, qCol+" "+string(ord.Direction))
 	}
 	rnExpr := "ROW_NUMBER() OVER (PARTITION BY " + qPivotTable + "." + qPivotFK + " ORDER BY " + strings.Join(orderParts, ", ") + ") AS _rawgo_rn"
-	sel.columns = append(sel.columns, selectExpr{rawExpr: rnExpr})
+	sel.columns = append(sel.columns, exprNode{isRaw: true, raw: Raw(rnExpr)})
 
-	qDialect := questionIdentDialect{base: d}
+	qDialect := canonicalQuestionWrapper{Dialect: d}
 	innerSQL, innerArgs, err := sel.Build(qDialect)
 	if err != nil {
 		return "", nil, err
@@ -1330,10 +1336,6 @@ func scanAndAttachPreloadRows(
 	if err != nil {
 		return nil, WrapError("preload_columns", rows.dialect.Name(), rows.target, err)
 	}
-	sm, err := getStructMeta(rel.TargetType)
-	if err != nil {
-		return nil, err
-	}
 
 	pivotFKIdx := -1
 	fieldIndices := make([][]int, len(cols))
@@ -1342,9 +1344,16 @@ func scanAndAttachPreloadRows(
 			pivotFKIdx = i
 			continue
 		}
-		norm := strings.ToLower(c)
-		if path, ok := sm.fieldsByColumn[norm]; ok {
-			fieldIndices[i] = path
+		if cm, ok := targetMeta.colByName[c]; ok {
+			fieldIndices[i] = cm.IndexPath
+		} else if cm, ok := targetMeta.colByName[strings.ToLower(c)]; ok {
+			fieldIndices[i] = cm.IndexPath
+		} else if plan, pErr := getStructMappingPlan(rel.TargetType); pErr == nil {
+			if fp, ok := plan.byColumn[c]; ok {
+				fieldIndices[i] = fp.indexPath
+			} else if fp, ok := plan.byLower[strings.ToLower(c)]; ok {
+				fieldIndices[i] = fp.indexPath
+			}
 		}
 	}
 
@@ -1357,44 +1366,46 @@ func scanAndAttachPreloadRows(
 		matchColPath = mc.IndexPath
 	}
 
-	scanTargets := make([]any, len(cols))
-	wrappers := make([]fieldCellScanner, len(cols))
-	var discard any
-	var pivotKeyRaw any
-	var pivotKeyCell fieldCellScanner
+	rawVals := make([]any, len(cols))
+	scanPtrs := make([]any, len(cols))
+	for i := range rawVals {
+		scanPtrs[i] = &rawVals[i]
+	}
 
+	opts := rows.scanOpts
+	opts.AllowUnmappedColumns = true
 	var loadedChildPtrs []reflect.Value
 
 	for rows.Next() {
+		for i := range rawVals {
+			rawVals[i] = nil
+		}
+		if err := rows.Scan(scanPtrs...); err != nil {
+			return nil, WrapError("preload_scan", rows.dialect.Name(), rows.target, err)
+		}
+
 		childPtr := reflect.New(rel.TargetType)
 		childElem := childPtr.Elem()
+		var pivotKeyRaw any
 
 		for i := range cols {
 			if i == pivotFKIdx {
-				pivotKeyRaw = nil
-				pivotKeyCell = fieldCellScanner{
-					dest:     reflect.ValueOf(&pivotKeyRaw).Elem(),
-					scanOpts: rows.scanOpts,
-				}
-				scanTargets[i] = &pivotKeyCell
+				pivotKeyRaw = rawVals[i]
 				continue
 			}
 			path := fieldIndices[i]
 			if path == nil {
-				scanTargets[i] = &discard
 				continue
 			}
-			fv := fieldByIndexAlloc(childElem, path)
-			wrappers[i] = fieldCellScanner{
-				dest:     fv,
-				colName:  cols[i],
-				scanOpts: rows.scanOpts,
+			fv := fieldByIndexMustAlloc(childElem, path)
+			if err := convertAssignStrict(fv, rawVals[i], opts); err != nil {
+				return nil, &Error{
+					Kind:      KindMapping,
+					Operation: "preload_scan_field",
+					Message:   fmt.Sprintf("column %q into %s", cols[i], rel.TargetType),
+					Cause:     err,
+				}
 			}
-			scanTargets[i] = &wrappers[i]
-		}
-
-		if err := rows.Rows.Scan(scanTargets...); err != nil {
-			return nil, WrapError("preload_scan", rows.dialect.Name(), rows.target, err)
 		}
 
 		var matchVal any
@@ -1418,7 +1429,7 @@ func scanAndAttachPreloadRows(
 		loadedChildPtrs = append(loadedChildPtrs, childPtr)
 		for _, pIdx := range parentIdxs {
 			pElem := parentPtrs[pIdx].Elem()
-			relField := fieldByIndexAlloc(pElem, rel.FieldIndexPath)
+			relField := fieldByIndexMustAlloc(pElem, rel.FieldIndexPath)
 			if !relField.CanSet() {
 				continue
 			}
@@ -1462,12 +1473,12 @@ func normalizeRawPivotKey(raw any, _ []reflect.Value, parentsByKey map[any][]int
 		if _, exists := parentsByKey[s]; exists {
 			return s, true
 		}
-		if v, err := parseSQLSignedInt(s, 64); err == nil {
+		if v, err := strconv.ParseInt(s, 10, 64); err == nil {
 			if _, exists := parentsByKey[v]; exists {
 				return v, true
 			}
 		}
-		if u, err := parseSQLUnsignedInt(s, 64); err == nil {
+		if u, err := strconv.ParseUint(s, 10, 64); err == nil {
 			if _, exists := parentsByKey[u]; exists {
 				return u, true
 			}
@@ -1572,10 +1583,25 @@ func (mq *ModelQuery[T]) SyncManyToMany(ctx context.Context, parentPK any, relat
 		return err
 	}
 
-	// 1. Delete pivot rows not in relatedPKs
+	// 1. Delete pivot rows not in relatedPKs (in DeleteFrom we can use WhereRaw for NOT IN)
+	var notInPred strings.Builder
+	qRelCol, err := mq.exec.Dialect().QuoteIdent(rel.RelatedPivotKey)
+	if err != nil {
+		return err
+	}
+	notInPred.WriteString(qRelCol)
+	notInPred.WriteString(" NOT IN (")
+	for i := range relatedPKs {
+		if i > 0 {
+			notInPred.WriteString(", ")
+		}
+		notInPred.WriteByte('?')
+	}
+	notInPred.WriteByte(')')
+
 	del := DeleteFrom(rel.PivotTable).
 		WhereEq(rel.ForeignKey, parentPK).
-		WhereNotIn(rel.RelatedPivotKey, relatedPKs...)
+		WhereRaw(notInPred.String(), relatedPKs...)
 	if _, err := del.Exec(ctx, mq.exec); err != nil {
 		return err
 	}
@@ -1741,7 +1767,7 @@ func CreateRelated[Parent any, Child any](ctx context.Context, mq *ModelQuery[Pa
 		return &Error{Kind: KindMapping, Operation: "create_related", Message: fmt.Sprintf("related model %s lacks foreign key column %q", childQuery.meta.modelType.Name(), rel.ForeignKey)}
 	}
 	cVal := reflect.ValueOf(child).Elem()
-	fkFV := fieldByIndexAlloc(cVal, fkCol.IndexPath)
+	fkFV := fieldByIndexMustAlloc(cVal, fkCol.IndexPath)
 	if fkFV.CanSet() && fkFV.Type() == localFV.Type() {
 		fkFV.Set(localFV)
 	}

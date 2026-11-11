@@ -197,11 +197,14 @@ type Envelope struct {
 	Event        string            `json:"event,omitempty"`
 	Payload      any               `json:"payload,omitempty"`
 	Presence     *PresenceDiff     `json:"presence,omitempty"`
+	Cursor       *CursorDiff       `json:"cursor,omitempty"`
 	Status       string            `json:"status,omitempty"`
 	Error        string            `json:"error,omitempty"`
 	ErrorCode    string            `json:"errorCode,omitempty"`
-	Components   []RecoveryItem    `json:"components,omitempty"`
-	CSRF         string            `json:"csrf,omitempty"`
+	Components    []RecoveryItem     `json:"components,omitempty"`
+	Outbox        []OutboxItem       `json:"outbox,omitempty"`
+	OutboxResults []OutboxItemResult `json:"outboxResults,omitempty"`
+	CSRF          string             `json:"csrf,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
 }
 
@@ -233,9 +236,14 @@ type Engine struct {
 	cfg         Config
 	endpoint    string
 	codec       *SnapshotCodec
-	limiter     *RateLimiter
-	uploads     *UploadRegistry
-	presence    *PresenceTracker
+	limiter        *RateLimiter
+	actionWindows  *actionWindowTracker
+	uploads        *UploadRegistry
+	chunkUploads   *ChunkedUploadRegistry
+	downloads      *DownloadRegistry
+	flightRecorder *FlightRecorder
+	presence       *PresenceTracker
+	cursors        *CursorTracker
 	sseReplay   *sseReplayRing
 	revocations *RevocationRegistry
 
@@ -248,9 +256,14 @@ type Engine struct {
 	dedupMu   sync.Mutex
 	httpDedup map[string]*IdempotencyRing // scopeKey -> ring for replay-safe action deduplication
 
-	pubsubClose func() error
-	hooksPtr    atomic.Pointer[InstrumentationHooks]
-	shutdownMu  sync.Mutex
+	pubsubClose          func() error
+	hooksPtr             atomic.Pointer[InstrumentationHooks]
+	chaosPolicy          atomic.Pointer[ChaosPolicy]
+	chaosActionSeq       atomic.Uint64
+	quotaPolicy          atomic.Pointer[ComponentQuotaPolicy]
+	actionRatePolicy     atomic.Pointer[ActionRatePolicy]
+	afterActionCommitPtr atomic.Pointer[func(ctx context.Context, env Envelope, outcome ActionOutcome) bool]
+	shutdownMu           sync.Mutex
 	closed      atomic.Bool
 	closeCh     chan struct{}
 
@@ -352,9 +365,14 @@ func NewEngine(cfg Config) (*Engine, error) {
 		cfg:         cfg,
 		endpoint:    endpoint,
 		codec:       codec,
-		limiter:     NewRateLimiter(cfg.RateLimitPerSec, cfg.RateLimitBurst),
-		uploads:     NewUploadRegistry(cfg.Uploads),
-		presence:    NewPresenceTracker(),
+		limiter:        NewRateLimiter(cfg.RateLimitPerSec, cfg.RateLimitBurst),
+		actionWindows:  newActionWindowTracker(),
+		uploads:        NewUploadRegistry(cfg.Uploads),
+		chunkUploads:   NewChunkedUploadRegistry(cfg.Uploads),
+		downloads:      NewDownloadRegistry(cfg.Secret, 5*time.Minute),
+		flightRecorder: NewFlightRecorder(DefaultFlightRecorderCapacity),
+		presence:       NewPresenceTracker(),
+		cursors:        NewCursorTracker(),
 		sseReplay:   newSSEReplayRing(256),
 		revocations: newRevocationRegistry(),
 		factories:   make(map[string]Factory),
@@ -364,6 +382,10 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 	initialHooks := cfg.Hooks
 	eng.hooksPtr.Store(&initialHooks)
+	if cfg.AfterActionCommit != nil {
+		fn := cfg.AfterActionCommit
+		eng.afterActionCommitPtr.Store(&fn)
+	}
 
 	if cfg.PubSub != nil {
 		unsub, err := cfg.PubSub.Subscribe(context.Background(), eng.handlePubSubMessage)
@@ -425,6 +447,23 @@ func (e *Engine) hooks() InstrumentationHooks {
 	return InstrumentationHooks{}
 }
 
+// SetAfterActionCommit installs or updates the post-commit pre-ack hook atomically.
+func (e *Engine) SetAfterActionCommit(fn func(ctx context.Context, env Envelope, outcome ActionOutcome) bool) {
+	if fn == nil {
+		e.afterActionCommitPtr.Store(nil)
+		return
+	}
+	cp := fn
+	e.afterActionCommitPtr.Store(&cp)
+}
+
+func (e *Engine) afterActionCommit() func(ctx context.Context, env Envelope, outcome ActionOutcome) bool {
+	if p := e.afterActionCommitPtr.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
 // Uploads returns the Engine's bounded UploadRegistry.
 func (e *Engine) Uploads() *UploadRegistry { return e.uploads }
 
@@ -483,6 +522,12 @@ func (e *Engine) Register(name string, factory Factory) {
 	e.regMu.Unlock()
 }
 
+// HasComponent reports whether a component factory is registered under name.
+func (e *Engine) HasComponent(name string) bool {
+	_, ok := e.lookupFactory(name)
+	return ok
+}
+
 func (e *Engine) lookupFactory(name string) (Factory, bool) {
 	e.regMu.RLock()
 	f, ok := e.factories[name]
@@ -539,6 +584,9 @@ func (e *Engine) Sweep() {
 	now := e.now()
 	e.uploads.Sweep(now)
 	e.limiter.Sweep(now, e.cfg.SessionIdleTTL)
+	if e.actionWindows != nil {
+		e.actionWindows.sweep(now, e.cfg.SessionIdleTTL)
+	}
 }
 
 // ResolvePrincipal resolves the caller's Principal from r, falling back to a signed
@@ -791,6 +839,9 @@ func (e *Engine) Mount(ctx context.Context, w http.ResponseWriter, r *http.Reque
 
 	wrapped := e.wrapComponentContainer(name, instanceID, snapToken, 1, innerHTML)
 	e.totalMounts.Add(1)
+	if e.flightRecorder != nil {
+		e.flightRecorder.RecordMount(instanceID, name, p, 1, extractStateMap(comp), snapToken, string(wrapped), time.Since(start))
+	}
 	if e.hooks().OnMount != nil {
 		e.hooks().OnMount(name, instanceID, p, time.Since(start))
 	}
@@ -931,6 +982,24 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/upload":
 		e.handleHTTPUpload(w, r)
 		return
+	case "/upload/chunk":
+		e.handleHTTPChunkedUpload(w, r)
+		return
+	case "/devtools":
+		e.handleHTTPDevTools(w, r)
+		return
+	case "/a11y":
+		e.handleHTTPA11y(w, r)
+		return
+	case "/outbox":
+		e.handleHTTPOutbox(w, r)
+		return
+	case "/download":
+		e.handleHTTPDownload(w, r)
+		return
+	case "/metrics":
+		e.handleHTTPMetrics(w, r)
+		return
 	case "/":
 		if headerContainsToken(r.Header, "Upgrade", "websocket") {
 			e.handleWebSocket(w, r)
@@ -967,17 +1036,20 @@ func (e *Engine) RevokeSession(sessionID string) int {
 	e.sessMu.RUnlock()
 
 	code, msg := SanitizeError(ErrSessionExpired)
+	expiredEnv := Envelope{
+		Version:   ProtocolVersion,
+		Type:      "event",
+		Event:     "session_expired",
+		Status:    "error",
+		ErrorCode: code,
+		Error:     msg,
+	}
 	for _, s := range targets {
 		e.sessionExpiredTotal.Add(1)
 		if s.ws != nil {
-			_ = s.ws.WriteJSON(Envelope{
-				Version:   ProtocolVersion,
-				Type:      "event",
-				Event:     "session_expired",
-				Status:    "error",
-				ErrorCode: code,
-				Error:     msg,
-			})
+			_ = s.ws.WriteJSON(expiredEnv)
+		} else if s.onRevoke != nil {
+			s.onRevoke(expiredEnv)
 		}
 		s.closeSessionWithCode(4401, "session_expired")
 	}
@@ -1002,17 +1074,20 @@ func (e *Engine) RevokeUser(userID string) int {
 	e.sessMu.RUnlock()
 
 	code, msg := SanitizeError(ErrSessionExpired)
+	expiredEnv := Envelope{
+		Version:   ProtocolVersion,
+		Type:      "event",
+		Event:     "session_expired",
+		Status:    "error",
+		ErrorCode: code,
+		Error:     msg,
+	}
 	for _, s := range targets {
 		e.sessionExpiredTotal.Add(1)
 		if s.ws != nil {
-			_ = s.ws.WriteJSON(Envelope{
-				Version:   ProtocolVersion,
-				Type:      "event",
-				Event:     "session_expired",
-				Status:    "error",
-				ErrorCode: code,
-				Error:     msg,
-			})
+			_ = s.ws.WriteJSON(expiredEnv)
+		} else if s.onRevoke != nil {
+			s.onRevoke(expiredEnv)
 		}
 		s.closeSessionWithCode(4401, "session_expired")
 	}
@@ -1136,10 +1211,12 @@ type mountedInstance struct {
 
 type clientSession struct {
 	id         string
-	transport  string // "ws" or "sse"
+	transport  string // "ws", "sse", or "tcp"
 	engine     *Engine
 	principal  Principal
 	ws         *WSConn
+	onRevoke   func(Envelope)
+	rawClose   func(code uint16, reason string)
 	sendCh     chan Envelope
 	dedup      *IdempotencyRing
 	connected  time.Time
@@ -1246,6 +1323,17 @@ func (s *clientSession) closeSessionWithCode(code uint16, reason string) {
 				Presence: &diff,
 			})
 		}
+		if s.engine.cursors != nil {
+			cDiffs := s.engine.cursors.UntrackAll(s.id)
+			for _, cd := range cDiffs {
+				cp := cd
+				s.engine.broadcastRoomEnvelope(cd.Room, Envelope{
+					Type:   "cursor_diff",
+					Room:   cd.Room,
+					Cursor: &cp,
+				})
+			}
+		}
 
 		s.mu.Lock()
 		comps := make([]*mountedInstance, 0, len(s.components))
@@ -1269,6 +1357,9 @@ func (s *clientSession) closeSessionWithCode(code uint16, reason string) {
 
 		if s.ws != nil {
 			_ = s.ws.WriteClose(code, reason)
+		}
+		if s.rawClose != nil {
+			s.rawClose(code, reason)
 		}
 		if s.engine.hooks().OnDisconnect != nil {
 			s.engine.hooks().OnDisconnect(s.id, s.transport, s.principal, s.engine.now().Sub(s.connected))
@@ -1522,16 +1613,19 @@ func (e *Engine) dispatchSocketEnvelope(sess *clientSession, r *http.Request, en
 		e.sessionExpiredTotal.Add(1)
 		e.recordSecurityReject("ws_session_expired", err, r)
 		code, msg := SanitizeError(ErrSessionExpired)
+		expiredEnv := Envelope{
+			Version:   ProtocolVersion,
+			Type:      "ack",
+			ID:        env.ID,
+			ActionID:  env.ActionID,
+			Status:    "error",
+			ErrorCode: code,
+			Error:     msg,
+		}
 		if sess.ws != nil {
-			_ = sess.ws.WriteJSON(Envelope{
-				Version:   ProtocolVersion,
-				Type:      "ack",
-				ID:        env.ID,
-				ActionID:  env.ActionID,
-				Status:    "error",
-				ErrorCode: code,
-				Error:     msg,
-			})
+			_ = sess.ws.WriteJSON(expiredEnv)
+		} else if sess.onRevoke != nil {
+			sess.onRevoke(expiredEnv)
 		}
 		sess.closeSessionWithCode(4401, "session_expired")
 		return
@@ -1659,11 +1753,71 @@ func (e *Engine) dispatchSocketEnvelope(sess *clientSession, r *http.Request, en
 				Presence: &diff,
 			})
 		}
+		if e.cursors != nil {
+			if cd, ok := e.cursors.Remove(room, sess.id); ok {
+				e.broadcastRoomEnvelope(room, Envelope{
+					Type:   "cursor_diff",
+					Room:   room,
+					Cursor: &cd,
+				})
+			}
+		}
 		sess.enqueue(Envelope{Type: "ack", Room: room, Status: "left"})
 
+	case "cursor_move":
+		room := strings.TrimSpace(env.Room)
+		if room == "" {
+			room = "comp:" + strings.TrimSpace(env.ID)
+		}
+		sess.mu.RLock()
+		inRoom := sess.rooms[room]
+		_, hasComp := sess.components[env.ID]
+		sess.mu.RUnlock()
+		if !inRoom && !hasComp {
+			if err := e.authorizeRoom(sess.ctx, sess.principal, room); err != nil {
+				e.recordSecurityReject("cursor_move_room", err, r)
+				code, msg := SanitizeError(err)
+				sess.enqueue(Envelope{Type: "ack", Room: room, Status: "error", ErrorCode: code, Error: msg})
+				return
+			}
+		}
+		field, _ := env.Params["field"].(string)
+		selStart := intParam(env.Params["selectionStart"], 0)
+		selEnd := intParam(env.Params["selectionEnd"], selStart)
+		typing, _ := env.Params["typing"].(bool)
+		displayName := sess.principal.UserID
+		if env.Meta != nil && env.Meta["displayName"] != "" {
+			displayName = env.Meta["displayName"]
+		}
+		cDiff := e.cursors.Update(room, CollaboratorCursor{
+			ConnectionID:   sess.id,
+			UserID:         sess.principal.UserID,
+			DisplayName:    displayName,
+			ComponentID:    env.ID,
+			Field:          field,
+			SelectionStart: selStart,
+			SelectionEnd:   selEnd,
+			Typing:         typing,
+			UpdatedAt:      e.now().UnixMilli(),
+		})
+		e.broadcastRoomEnvelope(room, Envelope{
+			Type:   "cursor_diff",
+			Room:   room,
+			ID:     env.ID,
+			Cursor: &cDiff,
+		})
+		sess.enqueue(Envelope{
+			Type:   "ack",
+			Room:   room,
+			ID:     env.ID,
+			Status: "ok",
+			Cursor: &cDiff,
+		})
+
 	case "action":
-		allowed, _ := e.limiter.Allow(sess.principal.SessionID, e.now())
-		if !allowed {
+		now := e.now()
+		allowed, _ := e.limiter.Allow(sess.principal.SessionID, now)
+		if !allowed || !e.allowActionByPolicy(sess.principal.SessionID, env.ID, env.Action, now) {
 			e.rateLimitedCount.Add(1)
 			code, msg := SanitizeError(ErrRateLimited)
 			sess.enqueue(Envelope{
@@ -1677,6 +1831,12 @@ func (e *Engine) dispatchSocketEnvelope(sess *clientSession, r *http.Request, en
 			return
 		}
 		responses := e.executeSessionAction(sess, env)
+		for _, out := range responses {
+			sess.enqueue(out)
+		}
+
+	case "sync_outbox":
+		responses := e.executeSessionOutboxSync(sess, env.Outbox)
 		for _, out := range responses {
 			sess.enqueue(out)
 		}
@@ -1846,6 +2006,29 @@ func (e *Engine) mountInSession(sess *clientSession, id, compName, snapshot stri
 
 func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envelope {
 	start := time.Now()
+	if cp := e.ChaosPolicy(); cp.Enabled {
+		seqNum := e.chaosActionSeq.Add(1)
+		if cp.ActionLatency > 0 {
+			time.Sleep(cp.ActionLatency)
+		}
+		if cp.DropEveryNthAction > 0 && seqNum%cp.DropEveryNthAction == 0 {
+			e.droppedFrames.Add(1)
+			return nil
+		}
+		if cp.ForceConflictOnAction != "" && cp.ForceConflictOnAction == env.Action {
+			e.conflictsTotal.Add(1)
+			code, msg := SanitizeError(ErrRevisionConflict)
+			return []Envelope{{
+				Type:      "ack",
+				ID:        env.ID,
+				ActionID:  env.ActionID,
+				RenderID:  env.RenderID,
+				Status:    "error",
+				ErrorCode: code,
+				Error:     msg,
+			}}
+		}
+	}
 	scopeKey := e.DedupScopeKey(sess.principal, env.ID)
 	if env.ActionID != "" {
 		if cached, dup := e.LookupActionOutcome(sess.ctx, scopeKey, env.ActionID); dup {
@@ -2034,11 +2217,17 @@ func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envel
 				_ = e.cfg.StateStore.Save(sess.ctx, inst.id, snapPayload, e.cfg.SessionIdleTTL)
 			}
 			wrapped = e.wrapComponentContainer(inst.name, inst.id, snap, inst.revision, rendered)
+			if qp := e.QuotaPolicy(); qp.Enabled && qp.MaxPatchBytes > 0 && len(wrapped) > qp.MaxPatchBytes {
+				return nil, ErrPayloadTooLarge
+			}
 			inst.lastHTML = string(wrapped)
 		}
 
 		seq := e.seqCounter.Add(1)
 		e.actionsProcessed.Add(1)
+		if e.flightRecorder != nil {
+			e.flightRecorder.RecordAction(inst.id, inst.name, env.Action, env.ActionID, sess.principal, inst.revision, extractStateMap(inst.comp), inst.lastSnap, inst.lastHTML, time.Since(start))
+		}
 		if env.ActionID != "" && len(errMap) == 0 {
 			outcome := ActionOutcome{
 				ActionID:    env.ActionID,
@@ -2126,6 +2315,8 @@ func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envel
 			e.conflictsTotal.Add(1)
 			e.resyncsTotal.Add(1)
 			if patch, pErr := sess.refreshInstance(sess.ctx, inst); pErr == nil {
+				patch.ActionID = env.ActionID
+				patch.RenderID = env.RenderID
 				if e.hooks().OnResync != nil {
 					e.hooks().OnResync(sess.ctx, inst.id, inst.name, env.Revision, patch.Revision, "revision_conflict")
 				}
@@ -2156,13 +2347,15 @@ func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envel
 		}}
 	}
 
-	if committedOutcome != nil && e.cfg.AfterActionCommit != nil {
-		if !e.cfg.AfterActionCommit(sess.ctx, env, *committedOutcome) {
-			if sess.ws != nil {
-				_ = sess.ws.Close()
+	if committedOutcome != nil {
+		if afterFn := e.afterActionCommit(); afterFn != nil {
+			if !afterFn(sess.ctx, env, *committedOutcome) {
+				if sess.ws != nil {
+					_ = sess.ws.Close()
+				}
+				sess.closeSession("after_action_commit_drop")
+				return nil
 			}
-			sess.closeSession("after_action_commit_drop")
-			return nil
 		}
 	}
 
@@ -2467,6 +2660,12 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 		return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: env.ID, ActionID: env.ActionID, Status: "error", ErrorCode: code, Error: msg}}
 	}
 
+	if !e.allowActionByPolicy(p.SessionID, env.ID, env.Action, e.now()) {
+		e.rateLimitedCount.Add(1)
+		code, msg := SanitizeError(ErrRateLimited)
+		return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: env.ID, ActionID: env.ActionID, Status: "error", ErrorCode: code, Error: msg}}
+	}
+
 	scopeKey := e.DedupScopeKey(p, env.ID)
 	if env.ActionID != "" {
 		if cached, dup := e.LookupActionOutcome(ctx, scopeKey, env.ActionID); dup {
@@ -2608,6 +2807,9 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 	e.recordActionLatency(dur)
 
 	wrapped := e.wrapComponentContainer(snap.Name, snap.ID, nextSnap, nextRev, rendered)
+	if e.flightRecorder != nil {
+		e.flightRecorder.RecordAction(snap.ID, snap.Name, env.Action, env.ActionID, p, nextRev, extractStateMap(comp), nextSnap, string(wrapped), dur)
+	}
 	if env.ActionID != "" && len(errMap) == 0 {
 		_ = e.RecordActionOutcome(ctx, scopeKey, ActionOutcome{
 			ActionID:    env.ActionID,
@@ -2940,6 +3142,9 @@ func (e *Engine) BroadcastRoomRefresh(ctx context.Context, room, componentName s
 		}
 	}
 	e.broadcastsSent.Add(1)
+	if e.cfg.PubSub != nil {
+		e.publishDistributed(ctx, "room_refresh:"+room, Envelope{Type: "refresh", Room: room, Component: componentName})
+	}
 	return sent
 }
 
@@ -2970,6 +3175,34 @@ func (e *Engine) handlePubSubMessage(topic string, payload []byte) {
 			}
 		}
 		e.sessMu.RUnlock()
+	case strings.HasPrefix(topic, "room_refresh:"):
+		room := strings.TrimPrefix(topic, "room_refresh:")
+		e.sessMu.RLock()
+		var sessions []*clientSession
+		for _, s := range e.sessions {
+			s.mu.RLock()
+			inRoom := s.rooms[room]
+			s.mu.RUnlock()
+			if inRoom {
+				sessions = append(sessions, s)
+			}
+		}
+		e.sessMu.RUnlock()
+		for _, s := range sessions {
+			s.mu.RLock()
+			var matches []*mountedInstance
+			for _, inst := range s.components {
+				if env.Component == "" || inst.name == env.Component {
+					matches = append(matches, inst)
+				}
+			}
+			s.mu.RUnlock()
+			for _, inst := range matches {
+				if patch, err := s.refreshInstance(context.Background(), inst); err == nil {
+					s.enqueue(patch)
+				}
+			}
+		}
 	case strings.HasPrefix(topic, "refresh:"):
 		compName := strings.TrimPrefix(topic, "refresh:")
 		e.sessMu.RLock()
@@ -3043,7 +3276,7 @@ func cleanActionParams(raw map[string]any) (map[string]any, bool) {
 	out := make(map[string]any, len(raw))
 	focusInvalid := false
 	for k, v := range raw {
-		if k == "__focusInvalid" {
+		if k == "__focusInvalid" || k == "__live_form_submit" {
 			if b, ok := v.(bool); ok && b {
 				focusInvalid = true
 			}
@@ -3057,10 +3290,14 @@ func cleanActionParams(raw map[string]any) (map[string]any, bool) {
 func hasVisibleEffects(eff SideEffects) bool {
 	return len(eff.Events) > 0 ||
 		eff.NavigateURL != "" ||
+		eff.PatchURL != "" ||
 		len(eff.Modals) > 0 ||
 		len(eff.Toasts) > 0 ||
 		eff.Announce != nil ||
-		len(eff.Streams) > 0
+		len(eff.Streams) > 0 ||
+		len(eff.Teleports) > 0 ||
+		len(eff.Downloads) > 0 ||
+		eff.ViewTransition != nil
 }
 
 func sanitizeDOMID(id string) string {

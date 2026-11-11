@@ -1,7 +1,7 @@
 {
   "name": "@rawgo/frontend",
   "version": "1.2.0",
-  "description": "RawGo Unified Zero-Dependency Isomorphic Frontend Suite (Reactive, Universal View, Live Control Plane, Event Fabric, Editor Studio, Highlighter, WebSocket MVC, PWA, Push, Helpers, Auth, AI, I18n, Feature)",
+  "description": "RawGo Unified Zero-Dependency Isomorphic Frontend Suite (Reactive, Universal View, Live Control Plane, Event Fabric, Editor Studio, Highlighter, WebSocket MVC, PWA, Push, Helpers, Auth, AI, I18n, Feature, NexosJS)",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -29,13 +29,17 @@
     "./auth": "./auth/index.js",
     "./ai": "./ai/index.js",
     "./i18n": "./i18n/index.js",
-    "./feature": "./feature/index.js"
+    "./feature": "./feature/index.js",
+    "./nexos": "./nexos/index.js",
+    "./nexos/*": "./nexos/*"
   },
   "imports": {
     "#auth": "./auth/index.js",
     "#ai": "./ai/index.js",
     "#i18n": "./i18n/index.js",
     "#feature": "./feature/index.js",
+    "#nexos": "./nexos/index.js",
+    "#nexos/*": "./nexos/*",
     "#ws": "./ws-client/index.js",
     "#reactivity": "./reactive/libs/reactivity.js",
     "#directives": "./reactive/directives/directives.js",

@@ -86,6 +86,56 @@ func main() {
 | `data-live-key="..."` | Stable element identity for keyed DOM morphing | Also honors `raw:key` and `id` |
 | `data-live-ignore` | Excludes subtree from server DOM morphing | Also honors `raw:ignore` |
 | `data-live-loading` | Shown automatically while `[aria-busy="true"]` | Uses `<progress>` without noisy SR spam |
+| `data-live-local='{"open":false}'` | Declares tab-local reactive state preserved across server morphs | Paired with `live:local-toggle`, `live:local-show`, `live:local-model`, `live:local-text` |
+| `data-live-hook=" HookName "` | Attaches client lifecycle callbacks (`mounted`, `updated`, `reconnected`, `destroyed`) | Registered via `window.RawGoLive.registerHook(name, spec)` |
+
+---
+
+## Authenticated Editing Workflow (`WorkspaceEditorComponent`: Standalone & MVC Parity)
+
+`primitives/live` includes `WorkspaceEditorComponent` (`NewWorkspaceEditorFactory(repo, eng)`), a production reference component demonstrating:
+- Server-rendered initial HTML + WebSocket hydration (`/_live`).
+- Shared template grammar (`ComponentBase.RenderView` rendering `rawgo-view` Blade templates in MVC and `html/template` in standalone apps).
+- Accessible server-side validation (`aria-invalid="true"`, `aria-describedby`, `role="alert"`).
+- Optimistic concurrency conflict detection (`ResolveConflict`, `ErrRevisionConflict`, and automatic resync patch).
+- Replay-safe idempotent action deduplication (`ActionID` + atomic `ActionRecordStore` persistence across server restarts).
+- Permission-scoped cross-tab and cross-user room broadcasts (`tenant:<tenantID>:doc:<docID>` and `tenant:<tenantID>:user:<ownerID>:doc:<docID>`).
+
+### Standalone Usage
+```go
+store, _ := live.NewDurableDocumentStore("/path/to/workspace-store.json")
+eng, _ := live.NewEngine(live.Config{
+	Secret:           []byte("0123456789abcdef0123456789abcdef"),
+	EncryptSnapshots: true,
+	StateStore:       store,
+	ActionStore:      store,
+	RoomAuthorizer: func(_ context.Context, p live.Principal, room string) error {
+		return live.AuthorizeWorkspaceRoom(p, room)
+	},
+})
+eng.Register("workspace-editor", live.NewWorkspaceEditorFactory(store, eng))
+```
+
+### MVC Usage (`rawgo.local/mvc`)
+In `mvc.App`, `app.LiveStore` (`*mvc.MVCLiveStore`) composes `app.DB` (`store.DB` ACID transactions), `app.Cache` (`cache.Cache` read-through with scoped invalidation), `app.Events` (`event.Bus` post-commit `"live.document.committed"` events), `app.Views` (`view.Engine` Blade `@live('workspace-editor', ...)` directive), `app.Sessions` (immediate socket termination on `RevokeSession` / `RevokeUser`), and `app.UnifiedServer` (serving HTTP + WebSocket on the same host and numeric TCP port):
+```go
+app.MountLiveWorkspaceRoutes("/workspace")
+
+// Optional: bind multiple MVC App nodes into an active-active HMAC-authenticated Live ClusterMesh
+mesh := live.NewClusterMesh([]byte("32-byte-cluster-shared-secret!!!"))
+_, _ = app.BindLiveClusterMesh(mesh, "node-a")
+```
+
+### Skyline v0.3 & Zenith v0.4 Capabilities
+- **Memory-Bounded `LiveStream[T]`**: `live.NewLiveStream[T](selector, idFn, renderFn, limit)` + `stream.Insert(&c.ComponentBase, item, opts)` for infinite feeds, logs, and tables with O(1) server snapshot retention.
+- **Chunked & Resumable Live Uploads**: `POST /_live/upload/chunk` (`init` / `chunk` / `status` / `complete`) with per-chunk and whole-file SHA-256 verification and automatic promotion into `c.ConsumeUpload(ref)`.
+- **Multi-Node Active-Active Cluster & Failover Mesh**: `live.NewClusterMesh(secret)` + `eng.BindClusterNode(adapter)` / `app.BindLiveClusterMesh(mesh, nodeID)` for cross-node pub/sub fan-out, state failover, and replay-safe action deduplication across nodes.
+- **Time-Travel DevTools & Flight Recorder**: `eng.FlightRecorder()`, `eng.TimeTravel(ctx, compID, targetRev)`, and `GET/POST /_live/devtools` (`window.RawGoLive.devtools`).
+- **60fps Token-by-Token AI & RAG Delta Streaming**: `c.PushTokenDelta(selector, streamID, token, done, meta)` and `eng.BroadcastTokenDelta(...)` for O(1) token appending without full-component re-renders.
+- **Collaborative Cursors & Selection Sync**: `eng.Cursors()`, `cursor_move` / `cursor_diff` WebSocket envelopes, and `window.RawGoLive.cursors`.
+- **Declarative Optimistic UI & Automatic Rollback**: `live.OptimisticAttrs(live.OptimisticSpec{...})` with automatic rollback on `validation_failed` or `error`.
+- **Server-Driven Live Navigation**: `<a live:navigate href="...">`, `c.PatchURL(path, replace)`, and `window.RawGoLive.navigate(url, opts)` over persistent WebSockets.
+- **Automated WCAG 2.2 AA Accessibility Inspector**: `live.AuditComponentHTML(...)`, `eng.AuditComponent(compID)`, and `GET /_live/a11y?componentId=<id>` (`window.RawGoLive.devtools.auditA11y`).
 
 ---
 

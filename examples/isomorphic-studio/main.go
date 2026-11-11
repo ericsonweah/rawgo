@@ -23,7 +23,9 @@ import (
 	"rawgo.local/mvc"
 	"rawgo.local/primitives/config"
 	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/live"
 	"rawgo.local/primitives/rawmongo"
+	"rawgo.local/primitives/security"
 	"rawgo.local/primitives/validation"
 	"rawgo.local/primitives/view"
 )
@@ -64,9 +66,36 @@ func NewStudioApp(ctx context.Context, dataDir string, mongoURI string) (*Studio
 		Config:        cfg,
 		DataDir:       dataDir,
 		MongoDatabase: "studio_db",
+		PrincipalResolver: func(_ context.Context, userID string) (*security.Principal, error) {
+			if userID == "" {
+				userID = "architect-studio"
+			}
+			return &security.Principal{
+				ID:    userID,
+				Roles: []string{"editor", "admin"},
+				Attributes: map[string]string{
+					"tenant_id": "default",
+				},
+			}, nil
+		},
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// Seed initial server-authoritative Live WorkspaceDocument in app.LiveStore
+	if err := app.LiveStore.SeedDocument(ctx, live.WorkspaceDocument{
+		ID:       "studio-doc-1",
+		TenantID: "default",
+		OwnerID:  "architect-studio",
+		Title:    "Live Sovereign Runbook",
+		Summary:  "Initial server-authoritative summary rendered by rawgo-view Blade.",
+		Status:   "draft",
+		Severity: "medium",
+		Notes:    "Initial scratch note",
+	}); err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("seed live workspace document: %w", err)
 	}
 
 	isoSchema, err := app.ExportStructValidationSchema(ArticleProposalInput{})
@@ -80,8 +109,14 @@ func NewStudioApp(ctx context.Context, dataDir string, mongoURI string) (*Studio
 		ProposalSchema: isoSchema,
 	}
 
-	// Subscribe to browser-originated UniversalEventEnvelope v3 events on Go app.Events
+	// Subscribe to browser-originated UniversalEventEnvelope v3 events and Live commits on Go app.Events
 	app.Events.Subscribe("studio.**", func(_ context.Context, ev event.Event) error {
+		studio.mu.Lock()
+		studio.receivedEvents = append(studio.receivedEvents, ev)
+		studio.mu.Unlock()
+		return nil
+	})
+	app.Events.Subscribe("live.document.committed", func(_ context.Context, ev event.Event) error {
 		studio.mu.Lock()
 		studio.receivedEvents = append(studio.receivedEvents, ev)
 		studio.mu.Unlock()
@@ -222,7 +257,17 @@ func (s *StudioApp) registerRoutes() {
 
 	// 4. Server-Rendered Universal View HTML Baseline + Progressive Isomorphic Hydration (GET /)
 	app.Router.Get("/", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+		if sess, sErr := app.LoginSession(r, "architect-studio", "IsomorphicStudioBrowser"); sErr == nil && sess != nil {
+			sess.Set("tenant_id", "default")
+		}
+		ctx := security.WithPrincipal(r.Context(), &security.Principal{
+			ID:    "architect-studio",
+			Roles: []string{"editor", "admin"},
+			Attributes: map[string]string{
+				"tenant_id": "default",
+			},
+		})
+		r = r.WithContext(ctx)
 		storeQ, _ := app.ExecuteIsomorphicQuery(ctx, mvc.IsomorphicQuerySpec{
 			Backend:    "store",
 			Collection: "studio_articles_store",
@@ -264,6 +309,16 @@ func (s *StudioApp) registerRoutes() {
 		schemaJSON, _ := s.ProposalSchema.JSON()
 		liveFormsAttr, _ := s.ProposalSchema.LiveFormsAttributeJSON("proposalForm")
 
+		liveBootHead := app.LiveEngine.BootHeadHTML(w, r)
+		liveMount, err := app.LiveEngine.Mount(ctx, w, r, "workspace-editor", "studio-live-doc-1", live.Params{
+			"doc_id":    "studio-doc-1",
+			"tenant_id": "default",
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprintf(w, `<!DOCTYPE html>
 <html lang="en">
@@ -271,6 +326,7 @@ func (s *StudioApp) registerRoutes() {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RawGo Isomorphic Studio</title>
+  %s
   %s
   <link rel="stylesheet" href="%s">
   <link rel="stylesheet" href="/api/editor/assets/rawgo-editor.css">
@@ -324,6 +380,10 @@ func (s *StudioApp) registerRoutes() {
       <textarea id="studio-code-editor" data-rawgo-editor="true" data-mode="markdown" data-language="markdown" data-document-id="welcome"># Welcome to RawGo Isomorphic Studio</textarea>
     </section>
 
+    <section id="live-workspace-section" aria-label="Server-Authoritative Live Workspace Editor">
+      %s
+    </section>
+
     <pre id="studio-verification-log">SSR_BASELINE_RENDERED</pre>
   </main>
 
@@ -333,6 +393,7 @@ func (s *StudioApp) registerRoutes() {
 </body>
 </html>`,
 			view.FrontendImportMap("/_frontend"),
+			liveBootHead,
 			app.Assets.Path("rawgo.css"),
 			view.UniversalMarkerText(1, "RawGo Isomorphic Studio"),
 			safeStateSHA(storeQ), safeTotal(storeQ),
@@ -345,6 +406,7 @@ func (s *StudioApp) registerRoutes() {
 			s.ProposalSchema.HTMLAttributesString("authorEmail"),
 			s.ProposalSchema.HTMLAttributesString("category"),
 			s.ProposalSchema.HTMLAttributesString("priority"),
+			liveMount.HTML,
 			uvScriptsHTML,
 			app.Assets.Path("studio-client.js"),
 		)
@@ -522,6 +584,75 @@ const studioClientJS = `
       body: JSON.stringify(clientEnvelope),
     });
     assert(ingestResp.status === 202, 'Expected 202 Accepted from POST /api/events/fabric, got ' + ingestResp.status);
+
+    // 5. Verify NexosJS R1.49 Browser Runtime (@rawgo/nexos) & Studio Overview
+    const { NEXOS_VERSION, safeData, sanitizeUntrustedHtml } = await import('@rawgo/nexos');
+    assert(NEXOS_VERSION === '0.2.0-r1.49', 'Unexpected NEXOS_VERSION: ' + NEXOS_VERSION);
+    const cleanedHtml = sanitizeUntrustedHtml('<p onclick="evil()">Safe<b>Text</b><script>alert(1)<\/script></p>');
+    assert(cleanedHtml.includes('<b>Text</b>') && !cleanedHtml.includes('<script') && !cleanedHtml.includes('onclick'), 'Unexpected sanitizeUntrustedHtml output: ' + cleanedHtml);
+    const nexosResp = await fetch('/_nexos/studio?area=overview');
+    assert(nexosResp.status === 200, 'Expected 200 OK from GET /_nexos/studio?area=overview');
+    const nexosSnap = await nexosResp.json();
+    assert(nexosSnap && nexosSnap.value && nexosSnap.value.buildId, 'Expected NexosJS Studio overview buildId');
+
+    // 6. Verify Server-Authoritative RawGo Live Protocol v2 (WebSocket + Reactive Local State + Dirty Input Reconciliation)
+    let liveWait = 0;
+    while (!window.RawGoLive && liveWait < 50) {
+      await new Promise((r) => setTimeout(r, 20));
+      liveWait += 1;
+    }
+    assert(window.RawGoLive && window.RawGoLive.version === 2, 'Expected window.RawGoLive Protocol v2');
+
+    const liveRoot = document.querySelector('[data-live-id="studio-live-doc-1"]');
+    assert(liveRoot !== null, 'Expected [data-live-id="studio-live-doc-1"] container');
+
+    // Toggle browser-local reactive inspector and update r-model scratchpad
+    const toggleBtn = liveRoot.querySelector('[data-testid="toggle-inspector"]');
+    assert(toggleBtn !== null, 'Expected [data-testid="toggle-inspector"]');
+    toggleBtn.click();
+    const inspectorEl = liveRoot.querySelector('[data-testid="local-inspector"]');
+    assert(inspectorEl && !inspectorEl.hidden, 'Expected local inspector to become visible after toggle');
+
+    const scratchInput = liveRoot.querySelector('#local-scratchpad-input');
+    scratchInput.value = 'Chrome tab-local note';
+    scratchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const notePreview = liveRoot.querySelector('[data-testid="local-note-preview"]');
+    assert(notePreview && notePreview.textContent === 'Chrome tab-local note', 'Expected r-text local note preview to update');
+
+    // Focus unrelated operator notes input, enter dirty pending text, and set cursor selection [8, 13]
+    const dirtyNotes = liveRoot.querySelector('#field-notes-studio-doc-1');
+    assert(dirtyNotes !== null, 'Expected #field-notes-studio-doc-1');
+    dirtyNotes.focus();
+    dirtyNotes.value = 'Unsaved dirty operator note';
+    dirtyNotes.setSelectionRange(8, 13);
+    dirtyNotes.dispatchEvent(new Event('input', { bubbles: true }));
+
+    // Trigger QuickStatus('published') over Live and wait for server patch (revision >= 2)
+    let lastLiveFinish = null;
+    document.addEventListener('live:action:finish', (ev) => {
+      lastLiveFinish = ev.detail;
+    });
+    const quickPubBtn = liveRoot.querySelector('[data-testid="quick-publish"]');
+    assert(quickPubBtn !== null, 'Expected [data-testid="quick-publish"]');
+    quickPubBtn.click();
+
+    let patchWait = 0;
+    while (Number(liveRoot.getAttribute('data-live-rev') || '1') < 2 && patchWait < 40) {
+      await fetch('/healthz');
+      await new Promise((r) => setTimeout(r, 15));
+      patchWait += 1;
+    }
+    assert(Number(liveRoot.getAttribute('data-live-rev') || '1') >= 2, 'Expected Live revision >= 2 after QuickStatus, finish=' + JSON.stringify(lastLiveFinish));
+    const statusBadge = liveRoot.querySelector('[data-status-badge]');
+    assert(statusBadge && statusBadge.getAttribute('data-status-badge') === 'published', 'Expected status badge to update to published');
+
+    // Verify dirty pending input value, focus, cursor selection, and local reactive scratchpad survived server DOM morph!
+    const notesAfter = liveRoot.querySelector('#field-notes-studio-doc-1');
+    assert(notesAfter.value === 'Unsaved dirty operator note', 'Expected dirty input value to survive server patch, got: ' + notesAfter.value);
+    assert(document.activeElement === notesAfter, 'Expected focus on #field-notes-studio-doc-1 to survive server patch');
+    assert(notesAfter.selectionStart === 8 && notesAfter.selectionEnd === 13, 'Expected selection range [8, 13] to survive server patch');
+    const previewAfter = liveRoot.querySelector('[data-testid="local-note-preview"]');
+    assert(previewAfter && previewAfter.textContent === 'Chrome tab-local note', 'Expected local reactive scratchpad to survive server patch');
 
     logEl.textContent = 'ISOMORPHIC_STUDIO_ALL_CHECKS_PASSED';
     document.body.dataset.studioReady = 'PASS';

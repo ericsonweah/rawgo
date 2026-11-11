@@ -57,17 +57,17 @@ type ModelQuery[T any] struct {
 	distinct           bool
 	selectedCols       []string
 	omittedCols        []string
-	rawSelects         []selectExpr
+	rawSelects         []exprNode
 	joins              []joinClause
-	wheres             []whereClause
+	wheres             []predConj
 	whereHasList       []whereHasSpec
 	withCounts         []withCountSpec
 	groupBy            []string
-	havings            []whereClause
+	havings            []predConj
 	orders             []OrderSpec
 	limit              *int
 	offset             *int
-	lock               lockMode
+	lockClause         string
 	allowUnrestricted  bool
 	withTrashed        bool
 	onlyTrashed        bool
@@ -143,14 +143,17 @@ func (mq *ModelQuery[T]) clone() *ModelQuery[T] {
 	cp.rawSelects = slices.Clone(mq.rawSelects)
 	cp.joins = make([]joinClause, len(mq.joins))
 	for i, j := range mq.joins {
-		j.args = slices.Clone(j.args)
+		if j.rawOn != nil {
+			r := Raw(j.rawOn.SQL, j.rawOn.Args...)
+			j.rawOn = &r
+		}
 		cp.joins[i] = j
 	}
-	cp.wheres = cloneWhereClauses(mq.wheres)
+	cp.wheres = clonePredConjs(mq.wheres)
 	cp.whereHasList = slices.Clone(mq.whereHasList)
 	cp.withCounts = slices.Clone(mq.withCounts)
 	cp.groupBy = slices.Clone(mq.groupBy)
-	cp.havings = cloneWhereClauses(mq.havings)
+	cp.havings = clonePredConjs(mq.havings)
 	cp.orders = slices.Clone(mq.orders)
 	if mq.limit != nil {
 		v := *mq.limit
@@ -166,6 +169,29 @@ func (mq *ModelQuery[T]) clone() *ModelQuery[T] {
 		cp.observer = &obsCopy
 	}
 	return &cp
+}
+
+func clonePredConjs(items []predConj) []predConj {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]predConj, len(items))
+	for i, item := range items {
+		cp := item
+		switch p := item.pred.(type) {
+		case inPred:
+			p.vals = slices.Clone(p.vals)
+			cp.pred = p
+		case rawPred:
+			p.expr = Raw(p.expr.SQL, p.expr.Args...)
+			cp.pred = p
+		case groupPred:
+			p.items = clonePredConjs(p.items)
+			cp.pred = p
+		}
+		out[i] = cp
+	}
+	return out
 }
 
 // WithExecutor returns a cloned *ModelQuery[T] bound to exec (for example binding a reusable
@@ -264,10 +290,10 @@ func (mq *ModelQuery[T]) SelectAggregate(fn, columnOrStar, alias string) *ModelQ
 		cp.initErr = err
 		return cp
 	}
-	cp.rawSelects = append(cp.rawSelects, selectExpr{
-		aggFunc: upFn,
-		column:  columnOrStar,
-		alias:   alias,
+	cp.rawSelects = append(cp.rawSelects, exprNode{
+		op:    upFn,
+		ident: columnOrStar,
+		alias: alias,
 	})
 	return cp
 }
@@ -286,18 +312,24 @@ func (mq *ModelQuery[T]) Scopes(scopes ...ScopeFunc[T]) *ModelQuery[T] {
 	return cur
 }
 
-// WhereEq appends a parameterized `column = ?` predicate.
+// WhereEq appends a parameterized `column = ?` predicate (or `IS NULL` if value is nil).
 func (mq *ModelQuery[T]) WhereEq(column string, value any) *ModelQuery[T] {
+	if value == nil {
+		return mq.WhereNull(column)
+	}
 	return mq.WhereOp(column, "=", value)
 }
 
-// WhereNotEq appends a parameterized `column <> ?` predicate.
+// WhereNotEq appends a parameterized `column <> ?` predicate (or `IS NOT NULL` if value is nil).
 func (mq *ModelQuery[T]) WhereNotEq(column string, value any) *ModelQuery[T] {
+	if value == nil {
+		return mq.WhereNotNull(column)
+	}
 	return mq.WhereOp(column, "<>", value)
 }
 
 // WhereOp appends a parameterized comparison predicate with a whitelisted SQL operator
-// (`=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`).
+// (`=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`, `ILIKE`, `NOT ILIKE`).
 func (mq *ModelQuery[T]) WhereOp(column, op string, value any) *ModelQuery[T] {
 	cp := mq.clone()
 	var g PredicateGroup
@@ -306,7 +338,7 @@ func (mq *ModelQuery[T]) WhereOp(column, op string, value any) *ModelQuery[T] {
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -320,7 +352,7 @@ func (mq *ModelQuery[T]) WhereIn(column string, values ...any) *ModelQuery[T] {
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -334,7 +366,7 @@ func (mq *ModelQuery[T]) WhereNotIn(column string, values ...any) *ModelQuery[T]
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -347,7 +379,7 @@ func (mq *ModelQuery[T]) WhereBetween(column string, low, high any) *ModelQuery[
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -360,7 +392,7 @@ func (mq *ModelQuery[T]) WhereNull(column string) *ModelQuery[T] {
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -373,7 +405,7 @@ func (mq *ModelQuery[T]) WhereNotNull(column string) *ModelQuery[T] {
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -386,7 +418,7 @@ func (mq *ModelQuery[T]) WhereGroup(fn func(g *PredicateGroup)) *ModelQuery[T] {
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -402,7 +434,7 @@ func (mq *ModelQuery[T]) OrWhereGroup(fn func(g *PredicateGroup)) *ModelQuery[T]
 		cp.initErr = g.err
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, g.items...)
 	return cp
 }
 
@@ -410,26 +442,33 @@ func (mq *ModelQuery[T]) OrWhereGroup(fn func(g *PredicateGroup)) *ModelQuery[T]
 // the active dialect's syntax).
 func (mq *ModelQuery[T]) WhereRaw(fragment string, args ...any) *ModelQuery[T] {
 	cp := mq.clone()
-	var g PredicateGroup
-	g.WhereRaw(fragment, args...)
-	if g.err != nil && cp.initErr == nil {
-		cp.initErr = g.err
+	trimmed := strings.TrimSpace(fragment)
+	if trimmed == "" {
+		if cp.initErr == nil {
+			cp.initErr = &Error{Kind: KindConfig, Operation: "where_raw", Message: "empty WHERE fragment"}
+		}
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	cp.wheres = append(cp.wheres, predConj{pred: rawPred{expr: Raw(trimmed, args...)}})
 	return cp
 }
 
 // WhereInSubquery appends `column IN (SELECT ...)`.
-func (mq *ModelQuery[T]) WhereInSubquery(column string, sub *SelectQuery) *ModelQuery[T] {
+func (mq *ModelQuery[T]) WhereInSubquery(column string, sub SQLBuilder) *ModelQuery[T] {
 	cp := mq.clone()
-	var g PredicateGroup
-	g.WhereInSubquery(column, sub)
-	if g.err != nil && cp.initErr == nil {
-		cp.initErr = g.err
+	if err := ValidateColumnIdent(column); err != nil {
+		if cp.initErr == nil {
+			cp.initErr = err
+		}
 		return cp
 	}
-	cp.wheres = append(cp.wheres, g.clauses...)
+	if sub == nil {
+		if cp.initErr == nil {
+			cp.initErr = &Error{Kind: KindConfig, Operation: "where_in_subquery", Message: "subquery must not be nil"}
+		}
+		return cp
+	}
+	cp.wheres = append(cp.wheres, predConj{pred: inPred{col: column, sub: sub}})
 	return cp
 }
 
@@ -445,8 +484,14 @@ func (mq *ModelQuery[T]) LeftJoin(table, leftCol, op, rightCol string) *ModelQue
 
 func (mq *ModelQuery[T]) addJoin(joinKind, table, leftCol, op, rightCol string) *ModelQuery[T] {
 	cp := mq.clone()
-	tblName, tblAlias, err := parseTableAndOptionalAlias(table)
+	tblName, tblAlias, err := splitIdentAlias(table)
 	if err != nil {
+		if cp.initErr == nil {
+			cp.initErr = err
+		}
+		return cp
+	}
+	if err := ValidateTableIdent(tblName); err != nil {
 		if cp.initErr == nil {
 			cp.initErr = err
 		}
@@ -464,20 +509,19 @@ func (mq *ModelQuery[T]) addJoin(joinKind, table, leftCol, op, rightCol string) 
 		}
 		return cp
 	}
-	normOp, err := normalizeComparisonOp(op)
-	if err != nil {
+	if err := validateComparisonOp(op); err != nil {
 		if cp.initErr == nil {
 			cp.initErr = err
 		}
 		return cp
 	}
 	cp.joins = append(cp.joins, joinClause{
-		joinType: joinKind,
-		table:    tblName,
-		alias:    tblAlias,
-		leftCol:  leftCol,
-		op:       normOp,
-		rightCol: rightCol,
+		kind:    joinKind,
+		table:   tblName,
+		alias:   tblAlias,
+		onLeft:  leftCol,
+		onOp:    strings.ToUpper(strings.TrimSpace(op)),
+		onRight: rightCol,
 	})
 	return cp
 }
@@ -505,11 +549,7 @@ func (mq *ModelQuery[T]) HavingRaw(fragment string, args ...any) *ModelQuery[T] 
 		}
 		return cp
 	}
-	cp.havings = append(cp.havings, whereClause{
-		connector: "AND",
-		rawSQL:    trimmed,
-		args:      slices.Clone(args),
-	})
+	cp.havings = append(cp.havings, predConj{pred: rawPred{expr: Raw(trimmed, args...)}})
 	return cp
 }
 
@@ -615,21 +655,21 @@ func (mq *ModelQuery[T]) Page(page, perPage int) *ModelQuery[T] {
 // ForUpdate appends `FOR UPDATE` row locking to the SELECT query.
 func (mq *ModelQuery[T]) ForUpdate() *ModelQuery[T] {
 	cp := mq.clone()
-	cp.lock = lockForUpdate
+	cp.lockClause = "FOR UPDATE"
 	return cp
 }
 
 // ForUpdateSkipLocked appends `FOR UPDATE SKIP LOCKED` to the SELECT query.
 func (mq *ModelQuery[T]) ForUpdateSkipLocked() *ModelQuery[T] {
 	cp := mq.clone()
-	cp.lock = lockForUpdateSkipLocked
+	cp.lockClause = "FOR UPDATE SKIP LOCKED"
 	return cp
 }
 
-// LockInShareMode appends shared row locking (`FOR SHARE` / `LOCK IN SHARE MODE`).
+// LockInShareMode appends shared row locking (`FOR SHARE`).
 func (mq *ModelQuery[T]) LockInShareMode() *ModelQuery[T] {
 	cp := mq.clone()
-	cp.lock = lockInShareMode
+	cp.lockClause = "FOR SHARE"
 	return cp
 }
 
@@ -850,10 +890,14 @@ func (mq *ModelQuery[T]) buildSelectQuery(ctx context.Context, projMeta *modelMe
 	}
 
 	for _, c := range chosenCols {
-		sel = sel.Select(mq.qualifyColIfJoined(c))
+		sel = sel.Columns(mq.qualifyColIfJoined(c))
 	}
 	for _, rc := range mq.rawSelects {
-		sel = sel.SelectAggregate(rc.aggFunc, mq.qualifyColIfJoined(rc.column), rc.alias)
+		colIdent := rc.ident
+		if colIdent != "*" {
+			colIdent = mq.qualifyColIfJoined(colIdent)
+		}
+		sel = sel.SelectAggregate(rc.op, colIdent, rc.alias)
 	}
 
 	// Append correlated scalar subqueries for WithCount(...)
@@ -869,11 +913,11 @@ func (mq *ModelQuery[T]) buildSelectQuery(ctx context.Context, projMeta *modelMe
 		if j.alias != "" {
 			tblSpec = j.table + " AS " + j.alias
 		}
-		switch j.joinType {
+		switch j.kind {
 		case "INNER JOIN":
-			sel = sel.InnerJoin(tblSpec, j.leftCol, j.op, j.rightCol)
+			sel = sel.InnerJoin(tblSpec, j.onLeft, j.onOp, j.onRight)
 		case "LEFT JOIN":
-			sel = sel.LeftJoin(tblSpec, j.leftCol, j.op, j.rightCol)
+			sel = sel.LeftJoin(tblSpec, j.onLeft, j.onOp, j.onRight)
 		}
 	}
 
@@ -894,10 +938,9 @@ func (mq *ModelQuery[T]) buildSelectQuery(ctx context.Context, projMeta *modelMe
 
 	// 3. User predicates (wrapped in a parenthesized group so OR clauses never escape tenant/soft-delete!)
 	if len(mq.wheres) > 0 {
-		qualifiedWheres := qualifyWhereClausesIfJoined(mq.wheres, mq)
-		sel.wheres = append(sel.wheres, whereClause{
-			connector: "AND",
-			group:     qualifiedWheres,
+		qualifiedWheres := qualifyPredConjsIfJoined(mq.wheres, mq)
+		sel.wheres = append(sel.wheres, predConj{
+			pred: groupPred{items: qualifiedWheres},
 		})
 	}
 
@@ -913,10 +956,10 @@ func (mq *ModelQuery[T]) buildSelectQuery(ctx context.Context, projMeta *modelMe
 		sel = sel.GroupBy(mq.qualifyColIfJoined(gb))
 	}
 	if len(mq.havings) > 0 {
-		sel.havings = append(sel.havings, cloneWhereClauses(mq.havings)...)
+		sel.havings = append(sel.havings, clonePredConjs(mq.havings)...)
 	}
 	for _, ord := range mq.orders {
-		sel = sel.OrderBy(mq.qualifyColIfJoined(ord.Column), ord.Direction)
+		sel = sel.OrderBy(mq.qualifyColIfJoined(ord.Column), ord.Direction == Desc)
 	}
 	if mq.limit != nil {
 		sel = sel.Limit(*mq.limit)
@@ -924,30 +967,53 @@ func (mq *ModelQuery[T]) buildSelectQuery(ctx context.Context, projMeta *modelMe
 	if mq.offset != nil {
 		sel = sel.Offset(*mq.offset)
 	}
-	switch mq.lock {
-	case lockForUpdate:
-		sel = sel.ForUpdate()
-	case lockForUpdateSkipLocked:
-		sel = sel.ForUpdateSkipLocked()
-	case lockInShareMode:
-		sel = sel.LockInShareMode()
+	if mq.lockClause != "" {
+		sel.lockClause = mq.lockClause
 	}
 
-	return sel, chosenCols, isPartialSelect, nil
+	return &sel, chosenCols, isPartialSelect, nil
 }
 
-func qualifyWhereClausesIfJoined[T any](clauses []whereClause, mq *ModelQuery[T]) []whereClause {
-	out := make([]whereClause, len(clauses))
-	for i, c := range clauses {
-		cp := c
-		cp.args = slices.Clone(c.args)
-		if c.column != "" && !strings.ContainsRune(c.column, '.') {
-			if _, isBaseCol := mq.meta.colByName[c.column]; isBaseCol {
-				cp.column = mq.qualifyColIfJoined(c.column)
+func qualifyPredConjsIfJoined[T any](items []predConj, mq *ModelQuery[T]) []predConj {
+	out := make([]predConj, len(items))
+	for i, item := range items {
+		cp := item
+		switch p := item.pred.(type) {
+		case cmpPred:
+			if !strings.ContainsRune(p.col, '.') {
+				if _, isBaseCol := mq.meta.colByName[p.col]; isBaseCol {
+					p.col = mq.qualifyColIfJoined(p.col)
+				}
 			}
-		}
-		if len(c.group) > 0 {
-			cp.group = qualifyWhereClausesIfJoined(c.group, mq)
+			cp.pred = p
+		case nullPred:
+			if !strings.ContainsRune(p.col, '.') {
+				if _, isBaseCol := mq.meta.colByName[p.col]; isBaseCol {
+					p.col = mq.qualifyColIfJoined(p.col)
+				}
+			}
+			cp.pred = p
+		case betweenPred:
+			if !strings.ContainsRune(p.col, '.') {
+				if _, isBaseCol := mq.meta.colByName[p.col]; isBaseCol {
+					p.col = mq.qualifyColIfJoined(p.col)
+				}
+			}
+			cp.pred = p
+		case inPred:
+			p.vals = slices.Clone(p.vals)
+			if !strings.ContainsRune(p.col, '.') {
+				if _, isBaseCol := mq.meta.colByName[p.col]; isBaseCol {
+					p.col = mq.qualifyColIfJoined(p.col)
+				}
+			}
+			cp.pred = p
+		case rawPred:
+			p.expr = Raw(p.expr.SQL, p.expr.Args...)
+			cp.pred = p
+		case groupPred:
+			p.items = qualifyPredConjsIfJoined(p.items, mq)
+			cp.pred = p
 		}
 		out[i] = cp
 	}
@@ -1026,8 +1092,7 @@ func (mq *ModelQuery[T]) Explain(ctx context.Context) ([]map[string]any, error) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return ScanAllMaps(rows)
+	return ScanMaps(ctx, rows)
 }
 
 // Get executes the query on mq.Executor(), runs any requested eager loads in bounded batches,
@@ -1045,7 +1110,7 @@ func (mq *ModelQuery[T]) Get(ctx context.Context) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}
-	items, scanErr := scanModelRows[T](rows)
+	items, scanErr := scanModelRows[T](ctx, rows, mq.meta)
 	closeErr := rows.Close()
 	if scanErr != nil {
 		return nil, scanErr
@@ -1156,8 +1221,8 @@ func (mq *ModelQuery[T]) Exists(ctx context.Context) (bool, error) {
 	sel.columns = nil
 	sel.orders = nil
 	one := 1
-	sel.limit = &one
-	sel.offset = nil
+	sel.limitVal = &one
+	sel.offsetVal = nil
 
 	subSQL, args, err := sel.Build(mq.exec.Dialect())
 	if err != nil {
@@ -1201,7 +1266,7 @@ func (mq *ModelQuery[T]) Count(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	if !cp.distinct && len(cp.groupBy) == 0 {
-		sel.columns = []selectExpr{{aggFunc: "COUNT", column: "*", alias: "_rawgo_cnt"}}
+		sel.columns = []exprNode{{op: "COUNT", ident: "*", alias: "_rawgo_cnt"}}
 		sqlStr, args, err := sel.Build(cp.exec.Dialect())
 		if err != nil {
 			return 0, err
@@ -1241,7 +1306,7 @@ func (mq *ModelQuery[T]) aggregateDecimal(ctx context.Context, fn, column string
 	if err != nil {
 		return Decimal{}, err
 	}
-	sel.columns = []selectExpr{{aggFunc: fn, column: cp.qualifyColIfJoined(column), alias: "_rawgo_agg"}}
+	sel.columns = []exprNode{{op: fn, ident: cp.qualifyColIfJoined(column), alias: "_rawgo_agg"}}
 	sqlStr, args, err := sel.Build(cp.exec.Dialect())
 	if err != nil {
 		return Decimal{}, err
@@ -1251,7 +1316,7 @@ func (mq *ModelQuery[T]) aggregateDecimal(ctx context.Context, fn, column string
 		return Decimal{}, err
 	}
 	if !nd.Valid {
-		return ZeroDecimal(), nil
+		return Decimal{}, nil
 	}
 	return nd.V, nil
 }
@@ -1279,7 +1344,7 @@ func (mq *ModelQuery[T]) aggregateInto(ctx context.Context, fn, column string, d
 	if err != nil {
 		return err
 	}
-	sel.columns = []selectExpr{{aggFunc: fn, column: cp.qualifyColIfJoined(column), alias: "_rawgo_agg"}}
+	sel.columns = []exprNode{{op: fn, ident: cp.qualifyColIfJoined(column), alias: "_rawgo_agg"}}
 	sqlStr, args, err := sel.Build(cp.exec.Dialect())
 	if err != nil {
 		return err
@@ -1321,23 +1386,7 @@ func Pluck[T any, V any](ctx context.Context, mq *ModelQuery[T], column string) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	out := make([]V, 0, 16)
-	for rows.Next() {
-		var val V
-		if err := rows.Scan(&val); err != nil {
-			return nil, err
-		}
-		out = append(out, val)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return ScanAll[V](ctx, rows)
 }
 
 // SelectInto executes mq projecting only the columns mapped by ordinary struct P
@@ -1367,7 +1416,7 @@ func SelectInto[T any, P any](ctx context.Context, mq *ModelQuery[T]) ([]P, erro
 	if err != nil {
 		return nil, err
 	}
-	items, scanErr := scanModelRows[P](rows)
+	items, scanErr := scanModelRows[P](ctx, rows, projMeta)
 	closeErr := rows.Close()
 	if scanErr != nil {
 		return nil, scanErr
@@ -1406,13 +1455,93 @@ func FirstInto[T any, P any](ctx context.Context, mq *ModelQuery[T]) (P, error) 
 	return items[0], nil
 }
 
-func scanModelRows[M any](rows *Rows) ([]M, error) {
+func scanModelRows[M any](ctx context.Context, rows *Rows, meta *modelMeta) ([]M, error) {
+	if rows == nil || rows.Rows == nil {
+		return []M{}, nil
+	}
+	defer rows.Close()
+
+	if meta == nil {
+		opts := rows.scanOpts
+		opts.AllowUnmappedColumns = true
+		return ScanAll[M](ctx, rows.WithScanOptions(opts))
+	}
+
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+
+	targetType := reflect.TypeFor[M]()
+	isPtr := targetType.Kind() == reflect.Pointer
+	elemType := targetType
+	if isPtr {
+		elemType = elemType.Elem()
+	}
+
+	paths := make([][]int, len(cols))
+	for i, c := range cols {
+		if cm, ok := meta.colByName[c]; ok {
+			paths[i] = cm.IndexPath
+		} else if cm, ok := meta.colByName[strings.ToLower(c)]; ok {
+			paths[i] = cm.IndexPath
+		} else if plan, pErr := getStructMappingPlan(elemType); pErr == nil {
+			if fp, ok := plan.byColumn[c]; ok {
+				paths[i] = fp.indexPath
+			} else if fp, ok := plan.byLower[strings.ToLower(c)]; ok {
+				paths[i] = fp.indexPath
+			}
+		}
+	}
+
+	rawVals := make([]any, len(cols))
+	scanPtrs := make([]any, len(cols))
+	for i := range rawVals {
+		scanPtrs[i] = &rawVals[i]
+	}
+
 	opts := rows.scanOpts
 	opts.AllowUnmappedColumns = true
-	oldOpts := rows.scanOpts
-	rows.scanOpts = opts
-	defer func() { rows.scanOpts = oldOpts }()
-	return ScanAll[M](rows)
+	out := make([]M, 0, 16)
+
+	for rows.Next() {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		for i := range rawVals {
+			rawVals[i] = nil
+		}
+		if err := rows.Scan(scanPtrs...); err != nil {
+			return nil, &Error{Kind: KindMapping, Operation: "scan_row", Cause: err}
+		}
+		structPtr := reflect.New(elemType)
+		structVal := structPtr.Elem()
+		for i, path := range paths {
+			if path == nil {
+				continue
+			}
+			fv := fieldByIndexMustAlloc(structVal, path)
+			if err := convertAssignStrict(fv, rawVals[i], opts); err != nil {
+				return nil, &Error{
+					Kind:      KindMapping,
+					Operation: "scan_field",
+					Message:   fmt.Sprintf("column %q into %s", cols[i], elemType),
+					Cause:     err,
+				}
+			}
+		}
+		if isPtr {
+			out = append(out, structPtr.Interface().(M))
+		} else {
+			out = append(out, structVal.Interface().(M))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (mq *ModelQuery[T]) dialectName() string {

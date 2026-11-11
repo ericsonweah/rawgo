@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -29,14 +31,14 @@ type CursorPageResult[T any] struct {
 }
 
 type keysetCursorPayload struct {
-	Table    string `json:"t"`
-	OrderCol string `json:"oc"`
-	Dir      string `json:"d"`
+	Table     string `json:"t"`
+	OrderCol  string `json:"oc"`
+	Dir       string `json:"d"`
 	OrderKind string `json:"ok"`
-	OrderVal string `json:"ov"`
-	PKCol    string `json:"pkc"`
-	PKKind   string `json:"pkk"`
-	PKVal    string `json:"pkv"`
+	OrderVal  string `json:"ov"`
+	PKCol     string `json:"pkc"`
+	PKKind    string `json:"pkk"`
+	PKVal     string `json:"pkv"`
 }
 
 // Paginate executes offset pagination on a cloned query branch (never mutating mq),
@@ -219,7 +221,7 @@ func (mq *ModelQuery[T]) CursorPaginate(ctx context.Context, perPage int, afterC
 	if err != nil {
 		return CursorPageResult[T]{}, err
 	}
-	items, scanErr := scanModelRows[T](rows)
+	items, scanErr := scanModelRows[T](ctx, rows, cp.meta)
 	closeErr := rows.Close()
 	if scanErr != nil {
 		return CursorPageResult[T]{}, scanErr
@@ -340,11 +342,23 @@ func encodeCursorScalarValue(fv reflect.Value) (string, string, error) {
 func decodeCursorScalarValue(kind, raw string) (any, error) {
 	switch kind {
 	case "int64":
-		return parseSQLSignedInt(raw, 64)
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return nil, &Error{Kind: KindConfig, Operation: "decode_cursor", Message: "invalid int64 in cursor", Sentinel: ErrInvalidCursor, Cause: err}
+		}
+		return v, nil
 	case "uint64":
-		return parseSQLUnsignedInt(raw, 64)
+		v, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			return nil, &Error{Kind: KindConfig, Operation: "decode_cursor", Message: "invalid uint64 in cursor", Sentinel: ErrInvalidCursor, Cause: err}
+		}
+		return v, nil
 	case "decimal":
-		return ParseDecimal(raw)
+		d, err := ParseDecimal(raw)
+		if err != nil {
+			return nil, &Error{Kind: KindConfig, Operation: "decode_cursor", Message: "invalid decimal in cursor", Sentinel: ErrInvalidCursor, Cause: err}
+		}
+		return d, nil
 	case "time":
 		tm, err := time.Parse(time.RFC3339Nano, raw)
 		if err != nil {
@@ -511,15 +525,19 @@ func (mq *ModelQuery[T]) Stream(ctx context.Context, fn func(item T) error) erro
 	if err != nil {
 		return WrapError("stream_columns", rows.dialect.Name(), rows.target, err)
 	}
-	sm, err := getStructMeta(mq.meta.modelType)
-	if err != nil {
-		return err
-	}
 
 	fieldIndices := make([][]int, len(cols))
 	for i, c := range cols {
-		if path, ok := sm.fieldsByColumn[strings.ToLower(c)]; ok {
-			fieldIndices[i] = path
+		if cm, ok := mq.meta.colByName[c]; ok {
+			fieldIndices[i] = cm.IndexPath
+		} else if cm, ok := mq.meta.colByName[strings.ToLower(c)]; ok {
+			fieldIndices[i] = cm.IndexPath
+		} else if plan, pErr := getStructMappingPlan(mq.meta.modelType); pErr == nil {
+			if fp, ok := plan.byColumn[c]; ok {
+				fieldIndices[i] = fp.indexPath
+			} else if fp, ok := plan.byLower[strings.ToLower(c)]; ok {
+				fieldIndices[i] = fp.indexPath
+			}
 		}
 	}
 
@@ -531,9 +549,12 @@ func (mq *ModelQuery[T]) Stream(ctx context.Context, fn func(item T) error) erro
 		}
 	}
 
-	scanTargets := make([]any, len(cols))
-	wrappers := make([]fieldCellScanner, len(cols))
-	var discard any
+	rawVals := make([]any, len(cols))
+	scanPtrs := make([]any, len(cols))
+	for i := range rawVals {
+		scanPtrs[i] = &rawVals[i]
+	}
+
 	scanOpts := rows.scanOpts
 	scanOpts.AllowUnmappedColumns = true
 
@@ -542,27 +563,31 @@ func (mq *ModelQuery[T]) Stream(ctx context.Context, fn func(item T) error) erro
 			_ = rows.Close()
 			return WrapError("stream_context", rows.dialect.Name(), rows.target, err)
 		}
+		for i := range rawVals {
+			rawVals[i] = nil
+		}
+		if err := rows.Scan(scanPtrs...); err != nil {
+			_ = rows.Close()
+			return WrapError("stream_scan", rows.dialect.Name(), rows.target, err)
+		}
 
 		var item T
 		elem := reflect.ValueOf(&item).Elem()
 		for i := range cols {
 			path := fieldIndices[i]
 			if path == nil {
-				scanTargets[i] = &discard
 				continue
 			}
-			fv := fieldByIndexAlloc(elem, path)
-			wrappers[i] = fieldCellScanner{
-				dest:     fv,
-				colName:  cols[i],
-				scanOpts: scanOpts,
+			fv := fieldByIndexMustAlloc(elem, path)
+			if err := convertAssignStrict(fv, rawVals[i], scanOpts); err != nil {
+				_ = rows.Close()
+				return &Error{
+					Kind:      KindMapping,
+					Operation: "stream_scan_field",
+					Message:   fmt.Sprintf("column %q into %s", cols[i], mq.meta.modelType),
+					Cause:     err,
+				}
 			}
-			scanTargets[i] = &wrappers[i]
-		}
-
-		if err := rows.Rows.Scan(scanTargets...); err != nil {
-			_ = rows.Close()
-			return WrapError("stream_scan", rows.dialect.Name(), rows.target, err)
 		}
 		if isPartial {
 			markStructPartialProjection(elem, mq.meta, loadedSet)

@@ -120,8 +120,21 @@ func (app *App) configurePMIntegration() error {
 		}
 		return a.ProcessManager.Logs(name, pm.StreamName(stream), limit)
 	})
+	app.RegisterOperation("pm.recover", func(_ context.Context, a *App, _ map[string]any) (any, error) {
+		return a.ProcessManager.RecoverAndReconcile()
+	})
 
 	return nil
+}
+
+// RecoverManagedProcesses adopts surviving OS child processes from supervisor_state.json without restarting them.
+func (app *App) RecoverManagedProcesses(secretProvider func(processName string) map[string]string) (*pm.RecoveryReport, error) {
+	return app.ProcessManager.RecoverAndReconcileWithSecrets(secretProvider)
+}
+
+// DetachManagedProcesses closes supervisor file locks and monitors while leaving running child processes alive.
+func (app *App) DetachManagedProcesses(ctx context.Context) error {
+	return app.ProcessManager.Detach(ctx)
 }
 
 // RegisterManagedProcess registers a standalone OS process specification with the App's ProcessManager.

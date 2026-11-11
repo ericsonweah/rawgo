@@ -239,6 +239,21 @@ require (
 	rawgo.local/primitives/arnoldi v0.1.0
 	rawgo.local/primitives/arithcode v0.1.0
 	rawgo.local/primitives/bdf v0.1.0
+	rawgo.local/primitives/voronoi v0.1.0
+	rawgo.local/primitives/riccati v0.1.0
+	rawgo.local/primitives/chowliu v0.1.0
+	rawgo.local/primitives/mcts v0.1.0
+	rawgo.local/primitives/nexosjs v0.1.0
+	rawgo.local/primitives/iam v0.1.0
+	rawgo.local/primitives/compliance v0.1.0
+	rawgo.local/primitives/sbom v0.1.0
+	rawgo.local/primitives/disruptor v0.1.0
+	rawgo.local/primitives/schemareg v0.1.0
+	rawgo.local/primitives/geodb v0.1.0
+	rawgo.local/primitives/chuliu v0.1.0
+	rawgo.local/primitives/mehrotra v0.1.0
+	rawgo.local/primitives/buchi v0.1.0
+	rawgo.local/primitives/ldpc v0.1.0
 	rawgo.local/primitives/suurballe v0.1.0
 	rawgo.local/primitives/bicgstab v0.1.0
 	rawgo.local/primitives/myersdiff v0.1.0
@@ -255,6 +270,14 @@ require (
 	rawgo.local/primitives/trustregion v0.1.0
 	rawgo.local/primitives/lyndon v0.1.0
 	rawgo.local/primitives/imex v0.1.0
+	rawgo.local/primitives/vf2 v0.1.0
+	rawgo.local/primitives/pade v0.1.0
+	rawgo.local/primitives/pdr v0.1.0
+	rawgo.local/primitives/polar v0.1.0
+	rawgo.local/primitives/dlx v0.1.0
+	rawgo.local/primitives/broyden v0.1.0
+	rawgo.local/primitives/smt v0.1.0
+	rawgo.local/primitives/ntt v0.1.0
 	rawgo.local/primitives/gomory v0.1.0
 	rawgo.local/primitives/sqp v0.1.0
 	rawgo.local/primitives/bitap v0.1.0
@@ -263,6 +286,10 @@ require (
 	rawgo.local/primitives/lobpcg v0.1.0
 	rawgo.local/primitives/repair v0.1.0
 	rawgo.local/primitives/etdrk4 v0.1.0
+	rawgo.local/primitives/planarity v0.1.0
+	rawgo.local/primitives/sdp v0.1.0
+	rawgo.local/primitives/fst v0.1.0
+	rawgo.local/primitives/dg v0.1.0
 )
 
 replace (
@@ -502,6 +529,21 @@ replace (
 	rawgo.local/primitives/arnoldi => ../primitives/arnoldi
 	rawgo.local/primitives/arithcode => ../primitives/arithcode
 	rawgo.local/primitives/bdf => ../primitives/bdf
+	rawgo.local/primitives/voronoi => ../primitives/voronoi
+	rawgo.local/primitives/riccati => ../primitives/riccati
+	rawgo.local/primitives/chowliu => ../primitives/chowliu
+	rawgo.local/primitives/mcts => ../primitives/mcts
+	rawgo.local/primitives/nexosjs => ../primitives/nexosjs
+	rawgo.local/primitives/iam => ../primitives/iam
+	rawgo.local/primitives/compliance => ../primitives/compliance
+	rawgo.local/primitives/sbom => ../primitives/sbom
+	rawgo.local/primitives/disruptor => ../primitives/disruptor
+	rawgo.local/primitives/schemareg => ../primitives/schemareg
+	rawgo.local/primitives/geodb => ../primitives/geodb
+	rawgo.local/primitives/chuliu => ../primitives/chuliu
+	rawgo.local/primitives/mehrotra => ../primitives/mehrotra
+	rawgo.local/primitives/buchi => ../primitives/buchi
+	rawgo.local/primitives/ldpc => ../primitives/ldpc
 	rawgo.local/primitives/suurballe => ../primitives/suurballe
 	rawgo.local/primitives/bicgstab => ../primitives/bicgstab
 	rawgo.local/primitives/myersdiff => ../primitives/myersdiff
@@ -518,6 +560,14 @@ replace (
 	rawgo.local/primitives/trustregion => ../primitives/trustregion
 	rawgo.local/primitives/lyndon => ../primitives/lyndon
 	rawgo.local/primitives/imex => ../primitives/imex
+	rawgo.local/primitives/vf2 => ../primitives/vf2
+	rawgo.local/primitives/pade => ../primitives/pade
+	rawgo.local/primitives/pdr => ../primitives/pdr
+	rawgo.local/primitives/polar => ../primitives/polar
+	rawgo.local/primitives/dlx => ../primitives/dlx
+	rawgo.local/primitives/broyden => ../primitives/broyden
+	rawgo.local/primitives/smt => ../primitives/smt
+	rawgo.local/primitives/ntt => ../primitives/ntt
 	rawgo.local/primitives/gomory => ../primitives/gomory
 	rawgo.local/primitives/sqp => ../primitives/sqp
 	rawgo.local/primitives/bitap => ../primitives/bitap
@@ -526,4 +576,8 @@ replace (
 	rawgo.local/primitives/lobpcg => ../primitives/lobpcg
 	rawgo.local/primitives/repair => ../primitives/repair
 	rawgo.local/primitives/etdrk4 => ../primitives/etdrk4
+	rawgo.local/primitives/planarity => ../primitives/planarity
+	rawgo.local/primitives/sdp => ../primitives/sdp
+	rawgo.local/primitives/fst => ../primitives/fst
+	rawgo.local/primitives/dg => ../primitives/dg
 )
