@@ -239,6 +239,10 @@ require (
 	rawgo.local/primitives/arnoldi v0.1.0
 	rawgo.local/primitives/arithcode v0.1.0
 	rawgo.local/primitives/bdf v0.1.0
+	rawgo.local/primitives/suurballe v0.1.0
+	rawgo.local/primitives/bicgstab v0.1.0
+	rawgo.local/primitives/myersdiff v0.1.0
+	rawgo.local/primitives/radau v0.1.0
 	rawgo.local/primitives/ws v0.2.0
 )
 
@@ -479,5 +483,9 @@ replace (
 	rawgo.local/primitives/arnoldi => ../../primitives/arnoldi
 	rawgo.local/primitives/arithcode => ../../primitives/arithcode
 	rawgo.local/primitives/bdf => ../../primitives/bdf
+	rawgo.local/primitives/suurballe => ../../primitives/suurballe
+	rawgo.local/primitives/bicgstab => ../../primitives/bicgstab
+	rawgo.local/primitives/myersdiff => ../../primitives/myersdiff
+	rawgo.local/primitives/radau => ../../primitives/radau
 	rawgo.local/primitives/ws => ../../primitives/ws
 )

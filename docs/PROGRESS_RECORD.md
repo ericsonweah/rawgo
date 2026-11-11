@@ -727,23 +727,8 @@ All 12 workflows and their required negative/boundary checks are implemented and
     - `primitives/arnoldi` (`Solve`, `ComputeHessenbergRitzEigenvalues`, `BuildConvectionDiffusionGMRESBenchmark` Walter Edwin Arnoldi Non-Symmetric Krylov Upper-Hessenberg Reduction $A V_m = V_m H_m + h_{m+1,m} v_{m+1} e_m^\top$ + Two-Pass DGKS Reorthogonalization + Saad-Schultz Restarted `GMRES(m)` with Progressive Givens-Rotation Least Squares + Shifted Hessenberg Real-Schur Complex Ritz Eigenvalues & Monotonic Residual Verifier) + `examples/arnoldi-showcase` + `primitives/solver/arnoldi_gmres.go` (`SolveNonSymmetricGMRES`) + `mvc/arnoldi_mvc.go` (`ArnoldiManager`).
     - `primitives/arithcode` (`Compress`, `EncodeAdaptiveArithmetic`/`DecodeAdaptiveArithmetic`, `EncodeStaticArithmetic`/`DecodeStaticArithmetic`, `EncodeRANS`/`DecodeRANS`, `ComputeShannonEntropy`, `BuildSkewedSourceArithmeticBenchmark` Rissanen-Langdon & Witten-Neal-Cleary Exact 32-Bit Integer Arithmetic Coding + $O(\log |\Sigma|)$ Fenwick-Tree Adaptive Cumulative Frequency Modeling + Jarek Duda 64-Bit Byte-Aligned `rANS` + Sub-Bit-Per-Symbol & Shannon Source-Coding Rate Verifier) + `examples/arithcode-showcase` + `primitives/entropy/arithmetic_ans.go` (`ArithmeticEncodeAdaptive`, `ArithmeticDecodeAdaptive`, `CompressArithmeticAndCompareEntropyCodecs`) + `mvc/arithcode_mvc.go` (`ArithCodeManager`).
     - `primitives/bdf` (`Integrate`, `IntegrateFunc`, `GearCoefficients`, `VerifyGearOrderConditions`, `AuditDahlquistStability`, `BuildRobertsonStiffKineticsBenchmark` C. William Gear Stiff Backward Differentiation Formulas `BDF1`–`BDF5` Exact Variable-Step Lagrange-Differentiated Adaptive Implicit Multi-Step ODE Integrator + Modified Newton-LU Jacobian Solver + Dahlquist $A(\alpha)$-Stability Root-Locus Wedge Audit & Robertson Stiff Chemical-Kinetics Mass-Conservation Verifier) + `examples/bdf-showcase` + `primitives/ode/gear_bdf.go` (`IntegrateGearBDF`) + `mvc/bdf_mvc.go` (`BDFManager`), verified end-to-end by `TestMVCJohnsonAPSPArnoldiGMRESArithCodeAndGearBDFEndToEnd` (`mvc/johnson_arnoldi_arithcode_bdf_mvc_test.go`).
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+  - **Batch 38 (`236 -> 240` Standalone Primitives: `suurballe`, `bicgstab`, `myersdiff`, `radau`)**:
+    - `primitives/suurballe` (`SolveDisjointPair`, `BuildSuurballeProtectionTrapBenchmark` J. W. Suurballe & R. E. Tarjan $O(E + V \log V)$ Minimum-Total-Cost Edge-Disjoint & Internally Vertex-Disjoint $s$-$t$ Path Pairs via Shortest-Path Potential Reweighting + Residual Shared-Arc Uncrossing for 1+1 Diverse Network Protection Routing + Menger Cut-Separation Bottleneck Witness & Global Optimality Verifier) + `examples/suurballe-showcase` + `primitives/graph/suurballe_disjoint.go` (`ComputeSuurballeDisjointPaths`) + `mvc/suurballe_mvc.go` (`SuurballeManager`).
+    - `primitives/bicgstab` (`Solve`, `Build2DAdvectionDiffusionBiCGSTABBenchmark`, `Build2DPoissonSPDPCGBenchmark` Henk van der Vorst Right-Preconditioned Bi-Conjugate Gradient Stabilized `BiCGSTAB` & Hestenes-Stiefel Preconditioned Conjugate Gradient `PCG` + Zero-Fill Incomplete LU `ILU(0)`, Incomplete Cholesky `IC(0)`, `SSOR`, & `Jacobi` Preconditioners + Local Minimal-Residual & $A$-Conjugacy Acceleration Verifier) + `examples/bicgstab-showcase` + `primitives/solver/bicgstab_pcg.go` (`SolveILU0BiCGSTAB`) + `mvc/bicgstab_mvc.go` (`BiCGSTABManager`).
+    - `primitives/myersdiff` (`Diff`, `DiffMyersLinearSpace`, `DiffMyersForward`, `DiffPatience`, `FormatUnifiedDiff`, `ApplyUnifiedDiff`, `ApplyEditScript`, `ReverseEditScript`, `BuildSourceRefactoringDiffBenchmark` Eugene W. Myers $O(N D)$ Linear-Space Middle-Snake Divide-and-Conquer Shortest Edit Script `SES` & `LCS` + Patience Unique-Line Structural Anchor Diff + Lossless Bidirectional Unified Patch Verifier) + `examples/myersdiff-showcase` + `primitives/vcs/myers_diff.go` (`ComputeMyersUnifiedDiff`, `ApplyMyersUnifiedPatch`) + `mvc/myersdiff_mvc.go` (`MyersDiffManager`).
+    - `primitives/radau` (`Integrate`, `IntegrateDAE`, `VerifyRadauIIATableau`, `BuildRobertsonIndex1DAEBenchmark`, `BuildProtheroRobinsonStiffOrder5Benchmark` Ernst Hairer & Gerhard Wanner 3-Stage Order-5 $L$-Stable Collocation `Radau IIA` `RADAU5` Integrator for Stiff ODEs & Singular-Mass-Matrix Index-1 Differential-Algebraic Equations $M y' = f(t, y)$ + Decoupled $(n \times n\text{ Real}) + (n \times n\text{ Complex})$ Eigen-Transformed Newton-LU Solver & $|R(\infty)| = 0$ Verifier) + `examples/radau-showcase` + `primitives/ode/radau_iia.go` (`IntegrateRadauIIA`) + `mvc/radau_mvc.go` (`RadauManager`), verified end-to-end by `TestMVCSuurballeProtectionBiCGSTABMyersDiffAndRadauIIAEndToEnd` (`mvc/suurballe_bicgstab_myersdiff_radau_mvc_test.go`).
