@@ -38,7 +38,7 @@ require (
 	rawgo.local/primitives/security v0.2.0 // indirect
 	rawgo.local/primitives/session v0.1.0 // indirect
 	rawgo.local/primitives/sql v0.2.0 // indirect
-	rawgo.local/primitives/sqlite v0.2.0 // indirect
+	rawgo.local/primitives/sqlite v0.3.0 // indirect
 	rawgo.local/primitives/store v0.1.0 // indirect
 	rawgo.local/primitives/telemetry v0.1.0 // indirect
 	rawgo.local/primitives/unified v0.3.0 // indirect

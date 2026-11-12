@@ -20,11 +20,13 @@ type NamedParam struct {
 }
 
 type tableBinding struct {
-	schema    *tableSchema // nil for subquery derived tables
-	tableName string
-	alias     string
-	colNames  []string
-	colIndex  map[string]int
+	schema     *tableSchema // nil for subquery, view, or FTS derived tables
+	schemaName string
+	tableName  string
+	alias      string
+	colNames   []string
+	colIndex   map[string]int
+	isFTS      bool
 }
 
 type rowSlice struct {
@@ -32,6 +34,7 @@ type rowSlice struct {
 	hasRowID  bool
 	isNullRow bool
 	values    []Value
+	fts       *ftsRowMeta
 }
 
 type evalRow struct {
@@ -136,6 +139,10 @@ func exprContainsAggregate(e Expr) bool {
 		return false
 	case *CastExpr:
 		return exprContainsAggregate(n.Expr)
+	case *MatchExpr:
+		return exprContainsAggregate(n.Expr) || exprContainsAggregate(n.Pattern)
+	case *RaiseExpr:
+		return exprContainsAggregate(n.Message)
 	default:
 		return false
 	}
@@ -168,6 +175,11 @@ func collectWindowExprs(e Expr, out *[]*WindowExpr) {
 		collectWindowExprs(n.Expr, out)
 		collectWindowExprs(n.Pattern, out)
 		collectWindowExprs(n.Escape, out)
+	case *MatchExpr:
+		collectWindowExprs(n.Expr, out)
+		collectWindowExprs(n.Pattern, out)
+	case *RaiseExpr:
+		collectWindowExprs(n.Message, out)
 	case *FuncCallExpr:
 		for _, a := range n.Args {
 			collectWindowExprs(a, out)
@@ -212,11 +224,41 @@ func (ec *evalContext) resolveIdent(id *IdentExpr) (Value, ColumnAffinity, bool,
 	colLow := strings.ToLower(id.Name)
 
 	// 1. excluded.col inside ON CONFLICT DO UPDATE
-	if strings.EqualFold(id.Table, "excluded") && ec.excluded != nil {
+	if id.Schema == "" && strings.EqualFold(id.Table, "excluded") && ec.excluded != nil {
 		if v, ok := ec.excluded[colLow]; ok {
 			return v, AffinityBlob, true, nil
 		}
 		return Value{}, AffinityBlob, false, fmt.Errorf("%w: excluded.%s", ErrNoSuchColumn, id.Name)
+	}
+
+	// 1b. NEW.col and OLD.col inside trigger WHEN / body execution
+	if id.Schema == "" && (strings.EqualFold(id.Table, "new") || strings.EqualFold(id.Table, "old")) {
+		if sc := triggerScopeFromContext(ec.ctx); sc != nil {
+			if strings.EqualFold(id.Table, "new") && sc.hasNew {
+				if v, ok := sc.newCols[colLow]; ok {
+					return v, AffinityBlob, true, nil
+				}
+				if isRowIDPseudoCol(colLow) {
+					if sc.hasNewRowID {
+						return IntValue(sc.newRowID), AffinityInteger, true, nil
+					}
+					return NullValue(), AffinityInteger, true, nil
+				}
+				return Value{}, AffinityBlob, false, fmt.Errorf("%w: NEW.%s", ErrNoSuchColumn, id.Name)
+			}
+			if strings.EqualFold(id.Table, "old") && sc.hasOld {
+				if v, ok := sc.oldCols[colLow]; ok {
+					return v, AffinityBlob, true, nil
+				}
+				if isRowIDPseudoCol(colLow) {
+					if sc.hasOldRowID {
+						return IntValue(sc.oldRowID), AffinityInteger, true, nil
+					}
+					return NullValue(), AffinityInteger, true, nil
+				}
+				return Value{}, AffinityBlob, false, fmt.Errorf("%w: OLD.%s", ErrNoSuchColumn, id.Name)
+			}
+		}
 	}
 
 	row := ec.row
@@ -224,13 +266,15 @@ func (ec *evalContext) resolveIdent(id *IdentExpr) (Value, ColumnAffinity, bool,
 		row = ec.groupRows[0]
 	}
 
-	// 2. Qualified table/alias lookup
+	// 2. Qualified [schema.]table/alias lookup
 	if id.Table != "" {
 		tLow := strings.ToLower(id.Table)
 		for bi, b := range ec.bindings {
-			matchAlias := b.alias != "" && strings.ToLower(b.alias) == tLow
+			if id.Schema != "" && b.schemaName != "" && !strings.EqualFold(id.Schema, b.schemaName) {
+				continue
+			}
+			matchAlias := id.Schema == "" && b.alias != "" && strings.ToLower(b.alias) == tLow
 			matchTable := b.alias == "" && strings.ToLower(b.tableName) == tLow
-			// SQLite also permits original table name if alias isn't shadowing another table, check alias first:
 			if !matchAlias && !matchTable && strings.ToLower(b.tableName) != tLow {
 				continue
 			}
@@ -240,12 +284,21 @@ func (ec *evalContext) resolveIdent(id *IdentExpr) (Value, ColumnAffinity, bool,
 				}
 				return row.slices[bi].values[ci], b.colAffinity(ci), true, nil
 			}
-			if isRowIDPseudoCol(colLow) && b.schema != nil {
+			if isRowIDPseudoCol(colLow) && (b.schema != nil || b.isFTS) {
 				if row == nil || bi >= len(row.slices) || row.slices[bi].isNullRow || !row.slices[bi].hasRowID {
 					return NullValue(), AffinityInteger, true, nil
 				}
 				return IntValue(row.slices[bi].rowid), AffinityInteger, true, nil
 			}
+			if colLow == "rank" && b.isFTS {
+				if row == nil || bi >= len(row.slices) || row.slices[bi].isNullRow || row.slices[bi].fts == nil {
+					return FloatValue(0), AffinityReal, true, nil
+				}
+				return FloatValue(row.slices[bi].fts.bm25), AffinityReal, true, nil
+			}
+		}
+		if id.Schema != "" {
+			return Value{}, AffinityBlob, false, fmt.Errorf("%w: %s.%s.%s", ErrNoSuchColumn, id.Schema, id.Table, id.Name)
 		}
 		return Value{}, AffinityBlob, false, fmt.Errorf("%w: %s.%s", ErrNoSuchColumn, id.Table, id.Name)
 	}
@@ -279,12 +332,29 @@ func (ec *evalContext) resolveIdent(id *IdentExpr) (Value, ColumnAffinity, bool,
 		}
 	}
 
-	// 5. Unqualified rowid / _rowid_ / oid on single table
-	if isRowIDPseudoCol(colLow) && len(ec.bindings) == 1 && ec.bindings[0].schema != nil {
+	// 5. Unqualified rowid / _rowid_ / oid on single table or FTS virtual table
+	if isRowIDPseudoCol(colLow) && len(ec.bindings) == 1 && (ec.bindings[0].schema != nil || ec.bindings[0].isFTS) {
 		if row == nil || len(row.slices) == 0 || row.slices[0].isNullRow || !row.slices[0].hasRowID {
 			return NullValue(), AffinityInteger, true, nil
 		}
 		return IntValue(row.slices[0].rowid), AffinityInteger, true, nil
+	}
+
+	// 6. Unqualified rank hidden column on an unambiguous FTS virtual table
+	if colLow == "rank" {
+		ftsHits := 0
+		var ftsScore float64
+		for bi, b := range ec.bindings {
+			if b.isFTS {
+				ftsHits++
+				if row != nil && bi < len(row.slices) && !row.slices[bi].isNullRow && row.slices[bi].fts != nil {
+					ftsScore = row.slices[bi].fts.bm25
+				}
+			}
+		}
+		if ftsHits == 1 {
+			return FloatValue(ftsScore), AffinityReal, true, nil
+		}
 	}
 
 	return Value{}, AffinityBlob, false, fmt.Errorf("%w: %s", ErrNoSuchColumn, id.Name)
@@ -553,6 +623,12 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 		}
 		return evalCast(v, n.TypeName), nil
 
+	case *MatchExpr:
+		return evalMatchExpr(ec, n)
+
+	case *RaiseExpr:
+		return evalRaiseExpr(ec, n)
+
 	case *SubqueryExpr:
 		if ec.engine == nil {
 			return Value{}, fmt.Errorf("sqlite: subquery requires active engine")
@@ -619,6 +695,14 @@ func evalBinaryExpr(ec *evalContext, n *BinaryExpr) (Value, error) {
 			return NullValue(), nil
 		}
 		return IntValue(0), nil
+	}
+
+	if n.Op == OpEq {
+		if id, ok := n.Left.(*IdentExpr); ok && id.Table == "" {
+			if rs, colScope, found := resolveFTSBindingForExpr(ec, id); found && rs != nil && colScope < 0 {
+				return evalMatchExpr(ec, &MatchExpr{Expr: n.Left, Pattern: n.Right})
+			}
+		}
 	}
 
 	lv, err := evalExpr(ec, n.Left)
@@ -1171,15 +1255,24 @@ func evalScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 	case "SQLITE_VERSION":
 		return TextValue("3.43.2"), nil
 
+	case "BM25":
+		return evalFTSBM25(ec, fc)
+
+	case "HIGHLIGHT":
+		return evalFTSHighlight(ec, fc)
+
+	case "SNIPPET":
+		return evalFTSSnippet(ec, fc)
+
 	case "LAST_INSERT_ROWID":
 		if ec.engine != nil {
-			return IntValue(ec.engine.getLastInsertID()), nil
+			return IntValue(ec.engine.rootCoordinator().getLastInsertID()), nil
 		}
 		return IntValue(0), nil
 
 	case "CHANGES":
 		if ec.engine != nil {
-			return IntValue(ec.engine.getLastChanges()), nil
+			return IntValue(ec.engine.rootCoordinator().getLastChanges()), nil
 		}
 		return IntValue(0), nil
 

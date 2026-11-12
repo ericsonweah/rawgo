@@ -69,8 +69,8 @@ func cmdSQLiteInspect(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	fmt.Fprintf(stdout, "sqlite-inspect OK: file=%s size=%d pages=%d page_size=%d journal_mode=%s wal_frames=%d tables=%d indexes=%d integrity_ok=%v\n",
-		rep.Path, rep.FileSizeBytes, rep.PageCount, rep.Header.PageSize, rep.JournalMode, rep.WALFrameCount, len(rep.Tables), len(rep.Indexes), rep.IntegrityOK)
+	fmt.Fprintf(stdout, "sqlite-inspect OK: file=%s size=%d pages=%d page_size=%d journal_mode=%s wal_frames=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d integrity_ok=%v\n",
+		rep.Path, rep.FileSizeBytes, rep.PageCount, rep.Header.PageSize, rep.JournalMode, rep.WALFrameCount, len(rep.Tables), len(rep.Indexes), len(rep.Triggers), len(rep.Views), len(rep.VirtualTables), rep.IntegrityOK)
 	return 0
 }
 
@@ -83,6 +83,7 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 	defer os.RemoveAll(tmpDir)
 
 	dbPath := filepath.Join(tmpDir, "ledger_check.sqlite")
+	archivePath := filepath.Join(tmpDir, "ledger_archive.sqlite")
 	sqlDB, err := sqlite.Open(dbPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test Open FAILED: %v\n", err)
@@ -113,11 +114,22 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 			code TEXT NOT NULL UNIQUE,
 			amount_cents INTEGER NOT NULL
 		);
+		CREATE TABLE invoice_audit (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			invoice_code TEXT NOT NULL,
+			amount_cents INTEGER NOT NULL
+		);
 		CREATE INDEX idx_invoices_amount ON invoices (amount_cents);
 		ALTER TABLE invoices ADD COLUMN region TEXT DEFAULT 'us-east';
+		CREATE VIRTUAL TABLE invoice_fts USING fts5(code, memo, tokenize = 'porter');
+		CREATE TRIGGER trg_invoices_audit AFTER INSERT ON invoices BEGIN
+			INSERT INTO invoice_audit (invoice_code, amount_cents) VALUES (NEW.code, NEW.amount_cents);
+			INSERT INTO invoice_fts (rowid, code, memo) VALUES (NEW.id, NEW.code, 'settlement deployment ' || NEW.region);
+		END;
+		CREATE VIEW v_high_value_invoices AS SELECT code, amount_cents, region FROM invoices WHERE amount_cents >= 20000;
 	`); err != nil {
 		_ = sqlDB.Close()
-		fmt.Fprintf(stderr, "sqlite-inspect self-test DDL/ALTER FAILED: %v\n", err)
+		fmt.Fprintf(stderr, "sqlite-inspect self-test DDL/ALTER/TRIGGER/FTS5 FAILED: %v\n", err)
 		return 1
 	}
 
@@ -164,6 +176,64 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
+	// Verify v0.3.0 Trigger + FTS5 Porter stemming + View + ATTACH DATABASE cross-DB JOIN
+	var auditCount, ftsHits, viewCount int
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM invoice_audit`).Scan(&auditCount); err != nil || auditCount != 250 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test Trigger audit FAILED: count=%d err=%v\n", auditCount, err)
+		return 1
+	}
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM invoice_fts WHERE invoice_fts MATCH 'deploying AND settlement'`).Scan(&ftsHits); err != nil || ftsHits != 250 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test FTS5 MATCH FAILED: hits=%d err=%v\n", ftsHits, err)
+		return 1
+	}
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM v_high_value_invoices`).Scan(&viewCount); err != nil || viewCount != 51 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test View FAILED: count=%d err=%v\n", viewCount, err)
+		return 1
+	}
+
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test Conn FAILED: %v\n", err)
+		return 1
+	}
+	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS archive_db`, archivePath); err != nil {
+		_ = conn.Close()
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test ATTACH DATABASE FAILED: %v\n", err)
+		return 1
+	}
+	if _, err := conn.ExecContext(ctx, `
+		CREATE TABLE archive_db.settled_invoices (code TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL);
+		INSERT INTO archive_db.settled_invoices (code, amount_cents)
+		SELECT code, amount_cents FROM main.invoices WHERE amount_cents >= 20000;
+	`); err != nil {
+		_ = conn.Close()
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test cross-DB INSERT FAILED: %v\n", err)
+		return 1
+	}
+	var joinedCount int
+	if err := conn.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM main.invoices m
+		INNER JOIN archive_db.settled_invoices a ON m.code = a.code
+	`).Scan(&joinedCount); err != nil || joinedCount != 51 {
+		_ = conn.Close()
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test cross-DB JOIN FAILED: count=%d err=%v\n", joinedCount, err)
+		return 1
+	}
+	if _, err := conn.ExecContext(ctx, `DETACH DATABASE archive_db`); err != nil {
+		_ = conn.Close()
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test DETACH DATABASE FAILED: %v\n", err)
+		return 1
+	}
+	_ = conn.Close()
+
 	// Checkpoint WAL before closing so /usr/bin/sqlite3 can inspect cleanly without residual -wal if desired
 	if _, err := sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		_ = sqlDB.Close()
@@ -173,17 +243,19 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 	_ = sqlDB.Close()
 
 	rep, err := sqlite.InspectFile(dbPath)
-	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 {
+	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test InspectFile FAILED: %+v err=%v\n", rep, err)
 		return 1
 	}
 
 	cliIntegrity := "skipped"
 	if bin, berr := exec.LookPath("sqlite3"); berr == nil {
-		out, cerr := exec.Command(bin, dbPath, "PRAGMA integrity_check;").CombinedOutput()
-		if cerr != nil || strings.TrimSpace(string(out)) != "ok" {
-			fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 integrity_check FAILED: %v (%s)\n", cerr, string(out))
-			return 1
+		for _, p := range []string{dbPath, archivePath} {
+			out, cerr := exec.Command(bin, p, "PRAGMA integrity_check;").CombinedOutput()
+			if cerr != nil || strings.TrimSpace(string(out)) != "ok" {
+				fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 integrity_check (%s) FAILED: %v (%s)\n", p, cerr, string(out))
+				return 1
+			}
 		}
 		cliIntegrity = "ok"
 	}
@@ -200,12 +272,15 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 			"page_size":         rep.Header.PageSize,
 			"tables":            len(rep.Tables),
 			"indexes":           len(rep.Indexes),
+			"triggers":          len(rep.Triggers),
+			"views":             len(rep.Views),
+			"virtual_tables":    len(rep.VirtualTables),
 			"integrity_ok":      rep.IntegrityOK,
 			"system_sqlite3":    cliIntegrity,
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d integrity=%v system_sqlite3=%s\n",
-		sqlite.DriverName, sqlite.Version, rep.JournalMode, rep.PageCount, len(rep.Tables), len(rep.Indexes), rep.IntegrityOK, cliIntegrity)
+	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d integrity=%v system_sqlite3=%s\n",
+		sqlite.DriverName, sqlite.Version, rep.JournalMode, rep.PageCount, len(rep.Tables), len(rep.Indexes), len(rep.Triggers), len(rep.Views), len(rep.VirtualTables), rep.IntegrityOK, cliIntegrity)
 	return 0
 }

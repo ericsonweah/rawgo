@@ -11,24 +11,35 @@ import (
 	"rawgo.local/primitives/sqlite"
 )
 
-// ShowcaseSummary captures the verified metrics produced by RunShowcase.
+// ShowcaseSummary captures the verified metrics produced by RunShowcase across SQLite v0.1.0–v0.3.0.
 type ShowcaseSummary struct {
-	EngineVersion         string
-	JournalMode           string
-	UserVersion           uint32
-	PageSize              uint32
-	PageCount             uint32
-	TableInteriorPages    uint32
-	TableLeafPages        uint32
-	IndexInteriorPages    uint32
-	IndexLeafPages        uint32
-	TotalOrders           int
-	WALSnapshotOrderCount int
-	CascadedDeletedSKUs   int
-	MaxHierarchyDepth     int
-	DeepestRegionPath     string
-	WarehouseSummaries    []WarehouseStats
-	IntegrityOK           bool
+	EngineVersion           string
+	JournalMode             string
+	UserVersion             uint32
+	PageSize                uint32
+	PageCount               uint32
+	TableInteriorPages      uint32
+	TableLeafPages          uint32
+	IndexInteriorPages      uint32
+	IndexLeafPages          uint32
+	TotalOrders             int
+	WALSnapshotOrderCount   int
+	CascadedDeletedSKUs     int
+	MaxHierarchyDepth       int
+	DeepestRegionPath       string
+	WarehouseSummaries      []WarehouseStats
+	TriggerCount            int
+	ViewCount               int
+	VirtualTableCount       int
+	AuditEventCount         int
+	TriggerRejectedNegative bool
+	FTSTopSKU               string
+	FTSHighlightedTitle     string
+	FTSSnippet              string
+	ArchivedHighValueOrders int
+	ArchivePath             string
+	ArchiveIntegrityOK      bool
+	IntegrityOK             bool
 }
 
 // WarehouseStats holds aggregated and window-ranked fulfillment statistics per warehouse.
@@ -43,10 +54,11 @@ type WarehouseStats struct {
 	MaxOrderRef         sql.NullString
 }
 
-// RunShowcase executes an end-to-end SQLite3 v0.2.0 workflow at dbPath using both database/sql
+// RunShowcase executes an end-to-end SQLite3 v0.3.0 workflow at dbPath using both database/sql
 // ("rawgo-sqlite") and sqlite.InspectFile, demonstrating WAL mode, concurrent snapshot reads,
 // ALTER TABLE schema evolution, enforced Foreign Keys with ON DELETE CASCADE, WITH RECURSIVE
-// hierarchy traversal, and SQL Window Functions (DENSE_RANK & windowed SUM OVER).
+// hierarchy traversal, SQL Window Functions, BEFORE/AFTER triggers & RAISE, views, pure-Go FTS5
+// search (Porter stemming, BM25, highlight, snippet), and ATTACH DATABASE multi-DB archival.
 func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 	db, err := sqlite.Open(dbPath)
 	if err != nil {
@@ -84,6 +96,14 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 			stock INTEGER NOT NULL DEFAULT 0
 		);
 
+		CREATE TABLE inventory_audit (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			sku TEXT NOT NULL,
+			old_stock INTEGER NOT NULL,
+			new_stock INTEGER NOT NULL,
+			op TEXT NOT NULL
+		);
+
 		CREATE TABLE orders (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
@@ -94,20 +114,66 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 		);
 
 		CREATE INDEX idx_orders_warehouse ON orders(warehouse_id);
+
+		CREATE TABLE catalog_docs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			sku TEXT NOT NULL UNIQUE,
+			title TEXT NOT NULL,
+			summary TEXT NOT NULL
+		);
+
+		CREATE VIRTUAL TABLE catalog_fts USING fts5(
+			sku,
+			title,
+			summary,
+			tokenize = 'porter'
+		);
+
+		CREATE TRIGGER trg_inventory_guard
+		BEFORE INSERT ON inventory
+		WHEN NEW.stock < 0
+		BEGIN
+			SELECT RAISE(ABORT, 'negative stock prohibited');
+		END;
+
+		CREATE TRIGGER trg_inventory_ai
+		AFTER INSERT ON inventory
+		BEGIN
+			INSERT INTO inventory_audit(sku, old_stock, new_stock, op)
+			VALUES (NEW.sku, 0, NEW.stock, 'INSERT');
+		END;
+
+		CREATE TRIGGER trg_inventory_au
+		AFTER UPDATE OF stock ON inventory
+		BEGIN
+			INSERT INTO inventory_audit(sku, old_stock, new_stock, op)
+			VALUES (NEW.sku, OLD.stock, NEW.stock, 'UPDATE');
+		END;
+
+		CREATE TRIGGER trg_catalog_fts_ai
+		AFTER INSERT ON catalog_docs
+		BEGIN
+			INSERT INTO catalog_fts(rowid, sku, title, summary)
+			VALUES (NEW.id, NEW.sku, NEW.title, NEW.summary);
+		END;
 	`)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
 
-	// 1. Evolve warehouses table using ALTER TABLE (ADD COLUMN, RENAME COLUMN, DROP COLUMN).
+	// 1. Evolve warehouses table using ALTER TABLE (ADD COLUMN, RENAME COLUMN, DROP COLUMN),
+	// then define a persistent SQL view over flagship fulfillment centers.
 	if _, err := db.ExecContext(ctx, `
 		ALTER TABLE warehouses ADD COLUMN fulfillment_tier TEXT NOT NULL DEFAULT 'regional';
 		ALTER TABLE warehouses RENAME COLUMN location_city TO city;
 		ALTER TABLE warehouses DROP COLUMN legacy_flag;
+
+		CREATE VIEW v_flagship_warehouses AS
+		SELECT id, code, city FROM warehouses WHERE fulfillment_tier = 'flagship';
 	`); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("alter table warehouses: %w", err)
+		return nil, fmt.Errorf("alter table warehouses & create view: %w", err)
 	}
 
 	// 2. Seed hierarchical supply regions & warehouses (including temporary 'BOS' to showcase ON DELETE CASCADE).
@@ -134,6 +200,10 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 		return nil, fmt.Errorf("seed regions & warehouses: %w", err)
 	}
 
+	// Verify BEFORE INSERT trigger guard rejects negative stock via RAISE(ABORT, ...).
+	_, negErr := db.ExecContext(ctx, `INSERT INTO inventory (warehouse_id, sku, stock) VALUES (1, 'BAD-NEG-SKU', -5)`)
+	triggerRejectedNegative := negErr != nil && strings.Contains(negErr.Error(), "negative stock prohibited")
+
 	// Delete 'BOS' warehouse -> enforced PRAGMA foreign_keys = ON cascades and deletes both BOS inventory SKUs!
 	if _, err := db.ExecContext(ctx, `DELETE FROM warehouses WHERE code = 'BOS'`); err != nil {
 		_ = db.Close()
@@ -146,7 +216,7 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 	}
 	cascadedDeleted := 2 - remainingBosSKUs
 
-	// 3. Demonstrate ON CONFLICT DO UPDATE + RETURNING upsert on SFO inventory.
+	// 3. Demonstrate ON CONFLICT DO UPDATE + RETURNING upsert on SFO inventory (firing AFTER INSERT & AFTER UPDATE triggers).
 	for _, delta := range []int64{50, 25, 30} {
 		var updatedStock int64
 		err := db.QueryRowContext(ctx, `
@@ -158,6 +228,23 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 		if err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("inventory upsert: %w", err)
+		}
+	}
+
+	// Seed hardware catalog documents -> AFTER INSERT trigger populates pure-Go FTS5 index automatically.
+	catalogItems := [][3]string{
+		{"RAWGO-MOD-01", "Autonomous Robotics Controller", "Supports zero downtime deployments and autonomous conveyor routing across flagship fulfillment hubs."},
+		{"RAWGO-COLD-02", "Cryogenic Cold-Chain Sensor", "Monitors sub-zero thermal envelopes with continuous telemetry alerts for regional storage."},
+		{"RAWGO-SORT-03", "Legacy Barcode Scanner", "Manual handheld optical scanner for legacy batch receiving stations."},
+		{"RAWGO-TELEM-04", "Autonomous Edge Telemetry Gateway", "Deploying autonomous sensor meshes that stream real-time warehouse telemetry over SQLite WAL."},
+	}
+	for _, item := range catalogItems {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO catalog_docs (sku, title, summary) VALUES (?, ?, ?)`,
+			item[0], item[1], item[2],
+		); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("seed catalog doc %s: %w", item[0], err)
 		}
 	}
 
@@ -247,7 +334,8 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 		return nil, fmt.Errorf("close after write: %w", err)
 	}
 
-	// 5. Reopen from disk and execute WITH RECURSIVE hierarchy traversal + CTE with DENSE_RANK() & SUM() OVER.
+	// 5. Reopen from disk and execute WITH RECURSIVE hierarchy traversal, CTE + Window Functions,
+	// FTS5 BM25/highlight/snippet search, and ATTACH DATABASE cross-database archival.
 	dbRead, err := sql.Open(sqlite.DriverName, dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("reopen via sql.Open: %w", err)
@@ -258,6 +346,71 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 	if err := dbRead.QueryRowContext(ctx, `SELECT COUNT(*) FROM orders`).Scan(&totalOrders); err != nil {
 		return nil, fmt.Errorf("count orders: %w", err)
 	}
+
+	var auditEvents int
+	if err := dbRead.QueryRowContext(ctx, `SELECT COUNT(*) FROM inventory_audit`).Scan(&auditEvents); err != nil {
+		return nil, fmt.Errorf("count inventory_audit: %w", err)
+	}
+
+	var ftsTopSKU, ftsHighlight, ftsSnippet string
+	err = dbRead.QueryRowContext(ctx, `
+		SELECT
+			d.sku,
+			highlight(catalog_fts, 1, '<b>', '</b>'),
+			snippet(catalog_fts, 2, '<mark>', '</mark>', '...', 8)
+		FROM catalog_fts
+		JOIN catalog_docs AS d ON d.id = catalog_fts.rowid
+		WHERE catalog_fts MATCH 'autonomous AND deploy NOT legacy'
+		ORDER BY bm25(catalog_fts, 1.0, 5.0, 1.0) ASC
+		LIMIT 1;
+	`).Scan(&ftsTopSKU, &ftsHighlight, &ftsSnippet)
+	if err != nil {
+		return nil, fmt.Errorf("fts5 search query: %w", err)
+	}
+
+	// Attach a dedicated archive SQLite3 database on a pinned connection and archive high-value orders
+	// (>= 21,000 cents) inside a coordinated multi-database transaction.
+	archivePath := filepath.Join(filepath.Dir(dbPath), "fulfillment_archive.sqlite")
+	conn, err := dbRead.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire dedicated conn for ATTACH: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS archive`, archivePath); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("attach archive database: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		CREATE TABLE archive.high_value_orders (
+			order_ref TEXT PRIMARY KEY,
+			warehouse_code TEXT NOT NULL,
+			amount_cents INTEGER NOT NULL
+		);
+		BEGIN IMMEDIATE;
+		INSERT INTO archive.high_value_orders (order_ref, warehouse_code, amount_cents)
+		SELECT o.order_ref, fw.code, o.amount_cents
+		FROM main.orders AS o
+		JOIN main.v_flagship_warehouses AS fw ON fw.id = o.warehouse_id
+		WHERE o.amount_cents >= 21000;
+		COMMIT;
+	`); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("archive high-value orders across databases: %w", err)
+	}
+
+	var archivedCount int
+	if err := conn.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM archive.high_value_orders AS a
+		JOIN main.v_flagship_warehouses AS fw ON fw.code = a.warehouse_code
+	`).Scan(&archivedCount); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("cross-database join count: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `DETACH DATABASE archive`); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("detach archive database: %w", err)
+	}
+	_ = conn.Close()
 
 	var maxDepth int
 	var deepestPath string
@@ -327,29 +480,44 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 		return nil, err
 	}
 
-	// 6. Inspect binary file format v3 header, WAL status, page breakdown, and B-Tree integrity.
+	// 6. Inspect binary file format v3 header, WAL status, triggers, views, FTS virtual tables, and B-Tree integrity.
 	report, err := sqlite.InspectFile(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("inspect file: %w", err)
 	}
+	archReport, err := sqlite.InspectFile(archivePath)
+	if err != nil {
+		return nil, fmt.Errorf("inspect archive file: %w", err)
+	}
 
 	return &ShowcaseSummary{
-		EngineVersion:         sqlite.Version,
-		JournalMode:           journalMode,
-		UserVersion:           report.Header.UserVersion,
-		PageSize:              report.Header.PageSize,
-		PageCount:             report.PageCount,
-		TableInteriorPages:    report.Pages.TableInteriorPages,
-		TableLeafPages:        report.Pages.TableLeafPages,
-		IndexInteriorPages:    report.Pages.IndexInteriorPages,
-		IndexLeafPages:        report.Pages.IndexLeafPages,
-		TotalOrders:           totalOrders,
-		WALSnapshotOrderCount: walSnapshotOrders,
-		CascadedDeletedSKUs:   cascadedDeleted,
-		MaxHierarchyDepth:     maxDepth,
-		DeepestRegionPath:     deepestPath,
-		WarehouseSummaries:    stats,
-		IntegrityOK:           report.IntegrityOK,
+		EngineVersion:           sqlite.Version,
+		JournalMode:             journalMode,
+		UserVersion:             report.Header.UserVersion,
+		PageSize:                report.Header.PageSize,
+		PageCount:               report.PageCount,
+		TableInteriorPages:      report.Pages.TableInteriorPages,
+		TableLeafPages:          report.Pages.TableLeafPages,
+		IndexInteriorPages:      report.Pages.IndexInteriorPages,
+		IndexLeafPages:          report.Pages.IndexLeafPages,
+		TotalOrders:             totalOrders,
+		WALSnapshotOrderCount:   walSnapshotOrders,
+		CascadedDeletedSKUs:     cascadedDeleted,
+		MaxHierarchyDepth:       maxDepth,
+		DeepestRegionPath:       deepestPath,
+		WarehouseSummaries:      stats,
+		TriggerCount:            len(report.Triggers),
+		ViewCount:               len(report.Views),
+		VirtualTableCount:       len(report.VirtualTables),
+		AuditEventCount:         auditEvents,
+		TriggerRejectedNegative: triggerRejectedNegative,
+		FTSTopSKU:               ftsTopSKU,
+		FTSHighlightedTitle:     ftsHighlight,
+		FTSSnippet:              ftsSnippet,
+		ArchivedHighValueOrders: archivedCount,
+		ArchivePath:             archivePath,
+		ArchiveIntegrityOK:      archReport.IntegrityOK,
+		IntegrityOK:             report.IntegrityOK,
 	}, nil
 }
 
@@ -379,6 +547,12 @@ func main() {
 		summary.IndexLeafPages,
 		summary.IntegrityOK,
 	)
+	fmt.Printf("  Catalog Objects: Triggers=%d Views=%d VirtualTables=%d | Trigger Audit Events=%d (Negative Stock Guard=%v)\n",
+		summary.TriggerCount, summary.ViewCount, summary.VirtualTableCount, summary.AuditEventCount, summary.TriggerRejectedNegative)
+	fmt.Printf("  FTS5 Top Match: SKU=%s Title=%q Snippet=%q\n",
+		summary.FTSTopSKU, summary.FTSHighlightedTitle, summary.FTSSnippet)
+	fmt.Printf("  ATTACH Archive: HighValueOrders=%d ArchiveIntegrityOK=%v\n",
+		summary.ArchivedHighValueOrders, summary.ArchiveIntegrityOK)
 	fmt.Printf("  Persisted Orders=%d (Concurrent Pre-Commit WAL Snapshot Saw=%d) | FK Cascaded SKUs=%d\n",
 		summary.TotalOrders, summary.WALSnapshotOrderCount, summary.CascadedDeletedSKUs)
 	fmt.Printf("  Recursive Region Lineage (depth=%d): %s\n", summary.MaxHierarchyDepth, summary.DeepestRegionPath)

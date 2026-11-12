@@ -128,7 +128,8 @@ var reservedClauseKeywords = map[string]bool{
 	"INSERT": true, "CREATE": true, "DROP": true, "ALTER": true, "WITH": true,
 	"WINDOW": true, "AS": true, "AND": true,
 	"OR": true, "NOT": true, "NULL": true, "IS": true, "IN": true, "BETWEEN": true,
-	"LIKE": true, "CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true,
+	"LIKE": true, "MATCH": true, "CASE": true, "WHEN": true, "THEN": true,
+	"ELSE": true, "END": true, "BEGIN": true,
 }
 
 func (p *parser) parseOptionalAlias() string {
@@ -196,28 +197,92 @@ func (p *parser) parseStatement() (Statement, error) {
 		return &ReleaseStmt{Name: name}, nil
 	case "PRAGMA":
 		return p.parsePragma()
+	case "ATTACH":
+		return p.parseAttach()
+	case "DETACH":
+		return p.parseDetach()
 	default:
 		return nil, fmt.Errorf("%w: unsupported statement %q at %d", ErrSyntax, t.text, t.pos)
 	}
+}
+
+func (p *parser) parseQualifiedName() (schema string, name string, err error) {
+	first, err := p.expectIdent()
+	if err != nil {
+		return "", "", err
+	}
+	if p.matchKind(tokDot) {
+		second, err := p.expectIdent()
+		if err != nil {
+			return "", "", err
+		}
+		return first, second, nil
+	}
+	return "", first, nil
+}
+
+func (p *parser) parseAttach() (*AttachStmt, error) {
+	p.next() // ATTACH
+	p.matchKeyword("DATABASE")
+	expr, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("AS"); err != nil {
+		return nil, err
+	}
+	schemaName, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	return &AttachStmt{Expr: expr, SchemaName: schemaName}, nil
+}
+
+func (p *parser) parseDetach() (*DetachStmt, error) {
+	p.next() // DETACH
+	p.matchKeyword("DATABASE")
+	schemaName, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	return &DetachStmt{SchemaName: schemaName}, nil
 }
 
 func (p *parser) parseCreate() (Statement, error) {
 	startPos := p.peek().pos
 	p.next() // CREATE
 
+	if p.matchKeyword("VIRTUAL") {
+		if err := p.expectKeyword("TABLE"); err != nil {
+			return nil, err
+		}
+		return p.parseCreateVirtualTable()
+	}
+
+	temp := p.matchKeyword("TEMP") || p.matchKeyword("TEMPORARY")
+
 	if p.matchKeyword("TABLE") {
-		return p.parseCreateTable(startPos)
+		return p.parseCreateTable(startPos, temp)
 	}
 	unique := p.matchKeyword("UNIQUE")
 	if p.matchKeyword("INDEX") {
+		if temp {
+			return nil, fmt.Errorf("%w: TEMPORARY is not allowed on CREATE INDEX", ErrSyntax)
+		}
 		return p.parseCreateIndex(startPos, unique)
 	}
+	if !unique && p.matchKeyword("VIEW") {
+		return p.parseCreateView(temp)
+	}
+	if !unique && p.matchKeyword("TRIGGER") {
+		return p.parseCreateTrigger(temp)
+	}
 	t := p.peek()
-	return nil, fmt.Errorf("%w: expected TABLE or INDEX after CREATE, got %q", ErrSyntax, t.text)
+	return nil, fmt.Errorf("%w: expected TABLE, INDEX, VIEW, TRIGGER, or VIRTUAL TABLE after CREATE, got %q", ErrSyntax, t.text)
 }
 
-func (p *parser) parseCreateTable(startPos int) (*CreateTableStmt, error) {
-	stmt := &CreateTableStmt{}
+func (p *parser) parseCreateTable(startPos int, temp bool) (*CreateTableStmt, error) {
+	stmt := &CreateTableStmt{Temp: temp}
 	if p.matchKeyword("IF") {
 		if err := p.expectKeyword("NOT"); err != nil {
 			return nil, err
@@ -228,17 +293,17 @@ func (p *parser) parseCreateTable(startPos int) (*CreateTableStmt, error) {
 		stmt.IfNotExists = true
 	}
 
-	name, err := p.expectIdent()
+	schema, name, err := p.parseQualifiedName()
 	if err != nil {
 		return nil, err
 	}
-	// Optional schema prefix main.tbl
-	if p.matchKind(tokDot) {
-		name, err = p.expectIdent()
-		if err != nil {
-			return nil, err
+	if temp {
+		if schema != "" && !strings.EqualFold(schema, "temp") {
+			return nil, fmt.Errorf("%w: temporary table name must be unqualified", ErrSyntax)
 		}
+		schema = "temp"
 	}
+	stmt.Schema = schema
 	stmt.Name = name
 
 	if _, err := p.expectKind(tokLParen, "("); err != nil {
@@ -276,7 +341,363 @@ func (p *parser) parseCreateTable(startPos int) (*CreateTableStmt, error) {
 		endPos = p.prev().end
 	}
 
-	stmt.RawSQL = normalizeSchemaSQL(p.input[startPos:endPos], stmt.IfNotExists)
+	if temp || stmt.Schema != "" {
+		stmt.RawSQL = formatCreateTableSQL(stmt)
+	} else {
+		stmt.RawSQL = normalizeSchemaSQL(p.input[startPos:endPos], stmt.IfNotExists)
+	}
+	return stmt, nil
+}
+
+func (p *parser) parseCreateView(temp bool) (*CreateViewStmt, error) {
+	stmt := &CreateViewStmt{Temp: temp}
+	if p.matchKeyword("IF") {
+		if err := p.expectKeyword("NOT"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("EXISTS"); err != nil {
+			return nil, err
+		}
+		stmt.IfNotExists = true
+	}
+	schema, name, err := p.parseQualifiedName()
+	if err != nil {
+		return nil, err
+	}
+	if temp {
+		if schema != "" && !strings.EqualFold(schema, "temp") {
+			return nil, fmt.Errorf("%w: temporary view name must be unqualified", ErrSyntax)
+		}
+		schema = "temp"
+	}
+	stmt.Schema = schema
+	stmt.Name = name
+
+	if p.matchKind(tokLParen) {
+		for !p.atEOF() && p.peek().kind != tokRParen {
+			col, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Columns = append(stmt.Columns, col)
+			if !p.matchKind(tokComma) {
+				break
+			}
+		}
+		if _, err := p.expectKind(tokRParen, ")"); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := p.expectKeyword("AS"); err != nil {
+		return nil, err
+	}
+	selStart := p.peek().pos
+	sel, err := p.parseSelect()
+	if err != nil {
+		return nil, err
+	}
+	selEnd := p.prev().end
+	stmt.Select = sel
+
+	var hdr strings.Builder
+	hdr.WriteString("CREATE VIEW ")
+	hdr.WriteString(formatSQLIdent(stmt.Name))
+	if len(stmt.Columns) > 0 {
+		hdr.WriteString(" (")
+		for i, c := range stmt.Columns {
+			if i > 0 {
+				hdr.WriteString(", ")
+			}
+			hdr.WriteString(formatSQLIdent(c))
+		}
+		hdr.WriteByte(')')
+	}
+	hdr.WriteString(" AS ")
+	hdr.WriteString(strings.TrimSpace(p.input[selStart:selEnd]))
+	stmt.RawSQL = hdr.String()
+	return stmt, nil
+}
+
+func (p *parser) parseCreateTrigger(temp bool) (*CreateTriggerStmt, error) {
+	savedNextParam := p.nextParam
+	defer func() { p.nextParam = savedNextParam }()
+
+	stmt := &CreateTriggerStmt{Temp: temp}
+	if p.matchKeyword("IF") {
+		if err := p.expectKeyword("NOT"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("EXISTS"); err != nil {
+			return nil, err
+		}
+		stmt.IfNotExists = true
+	}
+
+	schema, name, err := p.parseQualifiedName()
+	if err != nil {
+		return nil, err
+	}
+	if temp {
+		if schema != "" && !strings.EqualFold(schema, "temp") {
+			return nil, fmt.Errorf("%w: temporary trigger name must be unqualified", ErrSyntax)
+		}
+		schema = "temp"
+	}
+	stmt.Schema = schema
+	stmt.Name = name
+
+	switch {
+	case p.matchKeyword("BEFORE"):
+		stmt.Timing = TriggerBefore
+	case p.matchKeyword("AFTER"):
+		stmt.Timing = TriggerAfter
+	case p.matchKeyword("INSTEAD"):
+		if err := p.expectKeyword("OF"); err != nil {
+			return nil, err
+		}
+		stmt.Timing = TriggerInsteadOf
+	default:
+		stmt.Timing = TriggerAfter
+	}
+
+	switch {
+	case p.matchKeyword("INSERT"):
+		stmt.Event = TriggerInsert
+	case p.matchKeyword("DELETE"):
+		stmt.Event = TriggerDelete
+	case p.matchKeyword("UPDATE"):
+		stmt.Event = TriggerUpdate
+		if p.matchKeyword("OF") {
+			for {
+				col, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				stmt.UpdateCols = append(stmt.UpdateCols, col)
+				if !p.matchKind(tokComma) {
+					break
+				}
+			}
+		}
+	default:
+		return nil, fmt.Errorf("%w: expected INSERT, UPDATE, or DELETE in CREATE TRIGGER, got %q", ErrSyntax, p.peek().text)
+	}
+
+	if err := p.expectKeyword("ON"); err != nil {
+		return nil, err
+	}
+	tblSchema, tblName, err := p.parseQualifiedName()
+	if err != nil {
+		return nil, err
+	}
+	if tblSchema != "" {
+		if stmt.Schema == "" {
+			stmt.Schema = tblSchema
+		} else if !stmt.Temp && !strings.EqualFold(stmt.Schema, tblSchema) {
+			return nil, fmt.Errorf("%w: trigger %s cannot reference table in another schema %s", ErrSyntax, stmt.Name, tblSchema)
+		}
+	}
+	stmt.Table = tblName
+
+	if p.matchKeyword("FOR") {
+		if err := p.expectKeyword("EACH"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("ROW"); err != nil {
+			return nil, err
+		}
+		stmt.ForEachRow = true
+	}
+
+	tailStart := p.peek().pos
+	if p.matchKeyword("WHEN") {
+		wExpr, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		stmt.When = wExpr
+	}
+
+	if err := p.expectKeyword("BEGIN"); err != nil {
+		return nil, err
+	}
+	for !p.atEOF() && !p.isKeyword("END") {
+		for p.matchKind(tokSemicolon) {
+		}
+		if p.isKeyword("END") || p.atEOF() {
+			break
+		}
+		bodyTok := p.peek()
+		if bodyTok.kind != tokIdent {
+			return nil, fmt.Errorf("%w: unexpected token %q in trigger body", ErrSyntax, bodyTok.text)
+		}
+		var bodyStmt Statement
+		switch bodyTok.upper {
+		case "INSERT", "REPLACE":
+			bodyStmt, err = p.parseInsert()
+		case "UPDATE":
+			bodyStmt, err = p.parseUpdate()
+		case "DELETE":
+			bodyStmt, err = p.parseDelete()
+		case "SELECT", "WITH", "VALUES":
+			bodyStmt, err = p.parseSelect()
+		default:
+			return nil, fmt.Errorf("%w: statement %q is not allowed inside trigger body", ErrSyntax, bodyTok.text)
+		}
+		if err != nil {
+			return nil, err
+		}
+		stmt.Body = append(stmt.Body, bodyStmt)
+		if !p.matchKind(tokSemicolon) {
+			return nil, fmt.Errorf("%w: expected ';' after trigger statement, got %q", ErrSyntax, p.peek().text)
+		}
+	}
+	if len(stmt.Body) == 0 {
+		return nil, fmt.Errorf("%w: trigger body requires at least one statement", ErrSyntax)
+	}
+	if err := p.expectKeyword("END"); err != nil {
+		return nil, err
+	}
+	endPos := p.prev().end
+
+	var hdr strings.Builder
+	hdr.WriteString("CREATE TRIGGER ")
+	hdr.WriteString(formatSQLIdent(stmt.Name))
+	switch stmt.Timing {
+	case TriggerBefore:
+		hdr.WriteString(" BEFORE ")
+	case TriggerAfter:
+		hdr.WriteString(" AFTER ")
+	case TriggerInsteadOf:
+		hdr.WriteString(" INSTEAD OF ")
+	}
+	switch stmt.Event {
+	case TriggerInsert:
+		hdr.WriteString("INSERT")
+	case TriggerDelete:
+		hdr.WriteString("DELETE")
+	case TriggerUpdate:
+		hdr.WriteString("UPDATE")
+		if len(stmt.UpdateCols) > 0 {
+			hdr.WriteString(" OF ")
+			for i, uc := range stmt.UpdateCols {
+				if i > 0 {
+					hdr.WriteString(", ")
+				}
+				hdr.WriteString(formatSQLIdent(uc))
+			}
+		}
+	}
+	hdr.WriteString(" ON ")
+	hdr.WriteString(formatSQLIdent(stmt.Table))
+	if stmt.ForEachRow {
+		hdr.WriteString(" FOR EACH ROW")
+	}
+	hdr.WriteByte(' ')
+	hdr.WriteString(strings.TrimSpace(p.input[tailStart:endPos]))
+	stmt.RawSQL = hdr.String()
+	return stmt, nil
+}
+
+func (p *parser) parseCreateVirtualTable() (*CreateVirtualTableStmt, error) {
+	stmt := &CreateVirtualTableStmt{Tokenizer: "unicode61"}
+	if p.matchKeyword("IF") {
+		if err := p.expectKeyword("NOT"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("EXISTS"); err != nil {
+			return nil, err
+		}
+		stmt.IfNotExists = true
+	}
+
+	schema, name, err := p.parseQualifiedName()
+	if err != nil {
+		return nil, err
+	}
+	stmt.Schema = schema
+	stmt.Name = name
+
+	if err := p.expectKeyword("USING"); err != nil {
+		return nil, err
+	}
+	modName, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	stmt.Module = modName
+
+	if _, err := p.expectKind(tokLParen, "("); err != nil {
+		return nil, err
+	}
+	for !p.atEOF() && p.peek().kind != tokRParen {
+		// Detect option key = value (e.g. tokenize = 'porter', prefix = '2 3')
+		if (p.peek().kind == tokIdent || p.peek().kind == tokQuotedIdent) &&
+			p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].kind == tokEq {
+			optKey := p.next().text
+			p.next() // '='
+			var valParts []string
+			for !p.atEOF() && p.peek().kind != tokComma && p.peek().kind != tokRParen {
+				tok := p.next()
+				valParts = append(valParts, tok.text)
+			}
+			optVal := strings.TrimSpace(strings.Join(valParts, " "))
+			if strings.EqualFold(optKey, "tokenize") {
+				lowVal := strings.ToLower(optVal)
+				switch {
+				case strings.Contains(lowVal, "porter"):
+					stmt.Tokenizer = "porter"
+				case strings.Contains(lowVal, "ascii"):
+					stmt.Tokenizer = "ascii"
+				case strings.Contains(lowVal, "unicode61") || lowVal == "":
+					stmt.Tokenizer = "unicode61"
+				default:
+					return nil, fmt.Errorf("%w: unsupported FTS tokenizer %q", ErrSyntax, optVal)
+				}
+			}
+		} else {
+			colName, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			unindexed := false
+			for !p.atEOF() && p.peek().kind != tokComma && p.peek().kind != tokRParen {
+				if p.matchKeyword("UNINDEXED") {
+					unindexed = true
+					continue
+				}
+				p.next()
+			}
+			stmt.Columns = append(stmt.Columns, VirtualColumnDef{
+				Name:      colName,
+				Unindexed: unindexed,
+			})
+		}
+		if !p.matchKind(tokComma) {
+			break
+		}
+	}
+	if _, err := p.expectKind(tokRParen, ")"); err != nil {
+		return nil, err
+	}
+	if len(stmt.Columns) == 0 {
+		return nil, fmt.Errorf("%w: virtual table %s requires at least one column", ErrSyntax, stmt.Name)
+	}
+
+	// Build /usr/bin/sqlite3-compatible schema SQL using rawgo_fts(...)
+	var args []string
+	for _, c := range stmt.Columns {
+		entry := formatSQLIdent(c.Name)
+		if c.Unindexed {
+			entry += " UNINDEXED"
+		}
+		args = append(args, entry)
+	}
+	if stmt.Tokenizer != "" && stmt.Tokenizer != "unicode61" {
+		args = append(args, fmt.Sprintf("tokenize = '%s'", stmt.Tokenizer))
+	}
+	stmt.RawSQL = fmt.Sprintf("CREATE VIRTUAL TABLE %s USING rawgo_fts(%s)", formatSQLIdent(stmt.Name), strings.Join(args, ", "))
 	return stmt, nil
 }
 
@@ -715,23 +1136,25 @@ func (p *parser) parseCreateIndex(startPos int, unique bool) (*CreateIndexStmt, 
 		}
 		stmt.IfNotExists = true
 	}
-	name, err := p.expectIdent()
+	schema, name, err := p.parseQualifiedName()
 	if err != nil {
 		return nil, err
 	}
-	if p.matchKind(tokDot) {
-		name, err = p.expectIdent()
-		if err != nil {
-			return nil, err
-		}
-	}
+	stmt.Schema = schema
 	stmt.Name = name
 	if err := p.expectKeyword("ON"); err != nil {
 		return nil, err
 	}
-	tbl, err := p.expectIdent()
+	tblSchema, tbl, err := p.parseQualifiedName()
 	if err != nil {
 		return nil, err
+	}
+	if tblSchema != "" {
+		if stmt.Schema == "" {
+			stmt.Schema = tblSchema
+		} else if !strings.EqualFold(stmt.Schema, tblSchema) {
+			return nil, fmt.Errorf("%w: index %s cannot reference table in another schema %s", ErrSyntax, stmt.Name, tblSchema)
+		}
 	}
 	stmt.Table = tbl
 	cols, err := p.parseIndexedColumnList()
@@ -740,19 +1163,28 @@ func (p *parser) parseCreateIndex(startPos int, unique bool) (*CreateIndexStmt, 
 	}
 	stmt.Columns = cols
 	endPos := p.prev().end
-	stmt.RawSQL = normalizeSchemaSQL(p.input[startPos:endPos], stmt.IfNotExists)
+	if stmt.Schema != "" {
+		stmt.RawSQL = formatCreateIndexSQL(stmt)
+	} else {
+		stmt.RawSQL = normalizeSchemaSQL(p.input[startPos:endPos], stmt.IfNotExists)
+	}
 	return stmt, nil
 }
 
 func (p *parser) parseDrop() (Statement, error) {
 	p.next() // DROP
-	isTable := p.matchKeyword("TABLE")
-	isIndex := false
-	if !isTable {
-		isIndex = p.matchKeyword("INDEX")
-	}
-	if !isTable && !isIndex {
-		return nil, fmt.Errorf("%w: expected TABLE or INDEX after DROP", ErrSyntax)
+	var kind string
+	switch {
+	case p.matchKeyword("TABLE"):
+		kind = "TABLE"
+	case p.matchKeyword("INDEX"):
+		kind = "INDEX"
+	case p.matchKeyword("VIEW"):
+		kind = "VIEW"
+	case p.matchKeyword("TRIGGER"):
+		kind = "TRIGGER"
+	default:
+		return nil, fmt.Errorf("%w: expected TABLE, INDEX, VIEW, or TRIGGER after DROP", ErrSyntax)
 	}
 	ifExists := false
 	if p.matchKeyword("IF") {
@@ -761,20 +1193,20 @@ func (p *parser) parseDrop() (Statement, error) {
 		}
 		ifExists = true
 	}
-	name, err := p.expectIdent()
+	schema, name, err := p.parseQualifiedName()
 	if err != nil {
 		return nil, err
 	}
-	if p.matchKind(tokDot) {
-		name, err = p.expectIdent()
-		if err != nil {
-			return nil, err
-		}
+	switch kind {
+	case "TABLE":
+		return &DropTableStmt{IfExists: ifExists, Schema: schema, Name: name}, nil
+	case "INDEX":
+		return &DropIndexStmt{IfExists: ifExists, Schema: schema, Name: name}, nil
+	case "VIEW":
+		return &DropViewStmt{IfExists: ifExists, Schema: schema, Name: name}, nil
+	default:
+		return &DropTriggerStmt{IfExists: ifExists, Schema: schema, Name: name}, nil
 	}
-	if isTable {
-		return &DropTableStmt{IfExists: ifExists, Name: name}, nil
-	}
-	return &DropIndexStmt{IfExists: ifExists, Name: name}, nil
 }
 
 func (p *parser) parseAlterTable() (*AlterTableStmt, error) {
@@ -782,17 +1214,11 @@ func (p *parser) parseAlterTable() (*AlterTableStmt, error) {
 	if err := p.expectKeyword("TABLE"); err != nil {
 		return nil, err
 	}
-	tbl, err := p.expectIdent()
+	schema, tbl, err := p.parseQualifiedName()
 	if err != nil {
 		return nil, err
 	}
-	if p.matchKind(tokDot) {
-		tbl, err = p.expectIdent()
-		if err != nil {
-			return nil, err
-		}
-	}
-	stmt := &AlterTableStmt{Table: tbl}
+	stmt := &AlterTableStmt{Schema: schema, Table: tbl}
 	switch {
 	case p.matchKeyword("ADD"):
 		p.matchKeyword("COLUMN")
@@ -866,16 +1292,11 @@ func (p *parser) parseInsert() (*InsertStmt, error) {
 	if err := p.expectKeyword("INTO"); err != nil {
 		return nil, err
 	}
-	tbl, err := p.expectIdent()
+	schema, tbl, err := p.parseQualifiedName()
 	if err != nil {
 		return nil, err
 	}
-	if p.matchKind(tokDot) {
-		tbl, err = p.expectIdent()
-		if err != nil {
-			return nil, err
-		}
-	}
+	stmt.Schema = schema
 	stmt.Table = tbl
 	if p.matchKeyword("AS") {
 		al, err := p.expectIdent()
@@ -1388,18 +1809,12 @@ func (p *parser) parseTableRef() (TableRef, error) {
 		alias := p.parseOptionalAlias()
 		return TableRef{Subquery: sub, Alias: alias}, nil
 	}
-	name, err := p.expectIdent()
+	schema, name, err := p.parseQualifiedName()
 	if err != nil {
 		return TableRef{}, err
 	}
-	if p.matchKind(tokDot) {
-		name, err = p.expectIdent()
-		if err != nil {
-			return TableRef{}, err
-		}
-	}
 	alias := p.parseOptionalAlias()
-	return TableRef{Name: name, Alias: alias}, nil
+	return TableRef{Schema: schema, Name: name, Alias: alias}, nil
 }
 
 func (p *parser) parseSelectItems() ([]SelectItem, error) {
@@ -1408,6 +1823,18 @@ func (p *parser) parseSelectItems() ([]SelectItem, error) {
 		start := p.peek().pos
 		if p.matchKind(tokStar) {
 			items = append(items, SelectItem{Star: true, RawLabel: "*"})
+		} else if (p.peek().kind == tokIdent || p.peek().kind == tokQuotedIdent) &&
+			p.pos+4 < len(p.tokens) &&
+			p.tokens[p.pos+1].kind == tokDot &&
+			(p.tokens[p.pos+2].kind == tokIdent || p.tokens[p.pos+2].kind == tokQuotedIdent) &&
+			p.tokens[p.pos+3].kind == tokDot &&
+			p.tokens[p.pos+4].kind == tokStar {
+			sch := p.next().text
+			p.next() // .
+			tbl := p.next().text
+			p.next() // .
+			p.next() // *
+			items = append(items, SelectItem{SchemaStar: sch, TableStar: tbl, RawLabel: sch + "." + tbl + ".*"})
 		} else if (p.peek().kind == tokIdent || p.peek().kind == tokQuotedIdent) &&
 			p.pos+2 < len(p.tokens) && p.tokens[p.pos+1].kind == tokDot && p.tokens[p.pos+2].kind == tokStar {
 			tbl := p.next().text
@@ -1436,15 +1863,9 @@ func (p *parser) parseSelectItems() ([]SelectItem, error) {
 
 func (p *parser) parseUpdate() (*UpdateStmt, error) {
 	p.next() // UPDATE
-	tbl, err := p.expectIdent()
+	schema, tbl, err := p.parseQualifiedName()
 	if err != nil {
 		return nil, err
-	}
-	if p.matchKind(tokDot) {
-		tbl, err = p.expectIdent()
-		if err != nil {
-			return nil, err
-		}
 	}
 	alias := p.parseOptionalAlias()
 	if err := p.expectKeyword("SET"); err != nil {
@@ -1455,6 +1876,7 @@ func (p *parser) parseUpdate() (*UpdateStmt, error) {
 		return nil, err
 	}
 	stmt := &UpdateStmt{
+		Schema:      schema,
 		Table:       tbl,
 		Alias:       alias,
 		Assignments: assigns,
@@ -1481,18 +1903,12 @@ func (p *parser) parseDelete() (*DeleteStmt, error) {
 	if err := p.expectKeyword("FROM"); err != nil {
 		return nil, err
 	}
-	tbl, err := p.expectIdent()
+	schema, tbl, err := p.parseQualifiedName()
 	if err != nil {
 		return nil, err
 	}
-	if p.matchKind(tokDot) {
-		tbl, err = p.expectIdent()
-		if err != nil {
-			return nil, err
-		}
-	}
 	alias := p.parseOptionalAlias()
-	stmt := &DeleteStmt{Table: tbl, Alias: alias}
+	stmt := &DeleteStmt{Schema: schema, Table: tbl, Alias: alias}
 	if p.matchKeyword("WHERE") {
 		w, err := p.parseExpr()
 		if err != nil {
@@ -1542,17 +1958,11 @@ func (p *parser) parseRollback() (*RollbackStmt, error) {
 
 func (p *parser) parsePragma() (*PragmaStmt, error) {
 	p.next() // PRAGMA
-	name, err := p.expectIdent()
+	schema, name, err := p.parseQualifiedName()
 	if err != nil {
 		return nil, err
 	}
-	if p.matchKind(tokDot) {
-		name, err = p.expectIdent()
-		if err != nil {
-			return nil, err
-		}
-	}
-	stmt := &PragmaStmt{Name: name}
+	stmt := &PragmaStmt{Schema: schema, Name: name}
 	if p.matchKind(tokLParen) {
 		t := p.peek()
 		if t.kind == tokString || t.kind == tokIdent || t.kind == tokQuotedIdent || t.kind == tokNumber {
@@ -1779,6 +2189,15 @@ func (p *parser) parseEquality() (Expr, error) {
 			continue
 		}
 
+		if p.matchKeyword("MATCH") {
+			pat, err := p.parseConcat()
+			if err != nil {
+				return nil, err
+			}
+			left = &MatchExpr{Expr: left, Pattern: pat, Not: notMod}
+			continue
+		}
+
 		if notMod {
 			p.pos = saved
 		}
@@ -1991,6 +2410,10 @@ func (p *parser) parsePrimary() (Expr, error) {
 				return p.parseCaseExpr()
 			case "CAST":
 				return p.parseCastExpr()
+			case "RAISE":
+				if p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].kind == tokLParen {
+					return p.parseRaiseExpr()
+				}
 			}
 		}
 
@@ -2050,19 +2473,61 @@ func (p *parser) parsePrimary() (Expr, error) {
 			return fc, nil
 		}
 
-		// Qualified identifier: table.column
+		// Qualified identifier: table.column or schema.table.column
 		if p.matchKind(tokDot) {
-			colName, err := p.expectIdent()
+			secondName, err := p.expectIdent()
 			if err != nil {
 				return nil, err
 			}
-			return &IdentExpr{Table: t.text, Name: colName}, nil
+			if p.matchKind(tokDot) {
+				thirdName, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				return &IdentExpr{Schema: t.text, Table: secondName, Name: thirdName}, nil
+			}
+			return &IdentExpr{Table: t.text, Name: secondName}, nil
 		}
 		return &IdentExpr{Name: t.text}, nil
 
 	default:
 		return nil, fmt.Errorf("%w: unexpected token %q in expression at %d", ErrSyntax, t.text, t.pos)
 	}
+}
+
+func (p *parser) parseRaiseExpr() (Expr, error) {
+	p.next() // RAISE
+	if _, err := p.expectKind(tokLParen, "("); err != nil {
+		return nil, err
+	}
+	var kind RaiseKind
+	switch {
+	case p.matchKeyword("IGNORE"):
+		kind = RaiseIgnore
+	case p.matchKeyword("ROLLBACK"):
+		kind = RaiseRollback
+	case p.matchKeyword("ABORT"):
+		kind = RaiseAbort
+	case p.matchKeyword("FAIL"):
+		kind = RaiseFail
+	default:
+		return nil, fmt.Errorf("%w: expected IGNORE, ROLLBACK, ABORT, or FAIL in RAISE(), got %q", ErrSyntax, p.peek().text)
+	}
+	var msg Expr
+	if kind != RaiseIgnore {
+		if _, err := p.expectKind(tokComma, ","); err != nil {
+			return nil, err
+		}
+		var err error
+		msg, err = p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := p.expectKind(tokRParen, ")"); err != nil {
+		return nil, err
+	}
+	return &RaiseExpr{Kind: kind, Message: msg}, nil
 }
 
 func (p *parser) parseCaseExpr() (Expr, error) {

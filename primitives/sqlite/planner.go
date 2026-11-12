@@ -194,7 +194,7 @@ func (e *Engine) execCreateTable(stmt *CreateTableStmt) error {
 	if low == "sqlite_schema" || low == "sqlite_master" {
 		return fmt.Errorf("%w: table %s may not be created", ErrSyntax, stmt.Name)
 	}
-	if e.catalog.tables[low] != nil {
+	if e.catalog.tables[low] != nil || e.catalog.views[low] != nil || e.catalog.vtabs[low] != nil {
 		if stmt.IfNotExists {
 			return nil
 		}
@@ -254,12 +254,22 @@ func (e *Engine) execDropTable(stmt *DropTableStmt) error {
 	if low == "sqlite_schema" || low == "sqlite_master" {
 		return fmt.Errorf("sqlite: table %s may not be dropped", stmt.Name)
 	}
+	if vt := e.catalog.vtabs[low]; vt != nil {
+		return e.execDropVirtualTable(vt)
+	}
+	if e.catalog.views[low] != nil {
+		return fmt.Errorf("sqlite: use DROP VIEW to delete view %s", stmt.Name)
+	}
 	ts := e.catalog.tables[low]
 	if ts == nil {
 		if stmt.IfExists {
 			return nil
 		}
 		return fmt.Errorf("%w: %s", ErrNoSuchTable, stmt.Name)
+	}
+
+	if err := e.dropTriggersForObject(ts.Name); err != nil {
+		return err
 	}
 
 	for _, idx := range ts.Indexes {
@@ -489,13 +499,21 @@ func upsertTargetMatches(targetCols []string, conflictCols map[string]bool) bool
 }
 
 func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []NamedParam) (*QueryResult, error) {
-	ts := e.catalog.tables[strings.ToLower(stmt.Table)]
+	tblLow := strings.ToLower(stmt.Table)
+	if vt := e.catalog.vtabs[tblLow]; vt != nil {
+		return e.execInsertFTS(ctx, vt, stmt, params)
+	}
+	if vs := e.catalog.views[tblLow]; vs != nil {
+		return e.execInsertView(ctx, vs, stmt, params)
+	}
+	ts := e.catalog.tables[tblLow]
 	if ts == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNoSuchTable, stmt.Table)
 	}
 
-	// Map target columns
+	// Map target columns (supporting explicit rowid / _rowid_ / oid when no INTEGER PRIMARY KEY alias shadows it)
 	var targetColIdx []int
+	explicitRowIDSlot := -1
 	if len(stmt.Columns) == 0 {
 		targetColIdx = make([]int, len(ts.Columns))
 		for i := range ts.Columns {
@@ -505,11 +523,20 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 		targetColIdx = make([]int, len(stmt.Columns))
 		seen := make(map[int]bool, len(stmt.Columns))
 		for i, cname := range stmt.Columns {
-			ci, ok := ts.ColIndex[strings.ToLower(cname)]
+			cLow := strings.ToLower(cname)
+			ci, ok := ts.ColIndex[cLow]
 			if !ok {
+				if isRowIDPseudoCol(cLow) {
+					if explicitRowIDSlot >= 0 || (ts.RowIDColIdx >= 0 && seen[ts.RowIDColIdx]) {
+						return nil, fmt.Errorf("%w: duplicate rowid column %s in INSERT", ErrSyntax, cname)
+					}
+					explicitRowIDSlot = i
+					targetColIdx[i] = -1
+					continue
+				}
 				return nil, fmt.Errorf("%w: %s", ErrNoSuchColumn, cname)
 			}
-			if seen[ci] {
+			if seen[ci] || (ci == ts.RowIDColIdx && explicitRowIDSlot >= 0) {
 				return nil, fmt.Errorf("%w: duplicate column %s in INSERT", ErrSyntax, cname)
 			}
 			seen[ci] = true
@@ -558,7 +585,8 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 	}
 
 	var rowsAffected int64
-	var lastID int64 = e.getLastInsertID()
+	root := e.rootCoordinator()
+	var lastID int64 = root.getLastInsertID()
 
 	for _, tup := range inputRows {
 		if err := ctx.Err(); err != nil {
@@ -567,8 +595,15 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 
 		logicalVals := make([]Value, len(ts.Columns))
 		supplied := make([]bool, len(ts.Columns))
+		var explicitPseudoRowID Value
+		hasExplicitPseudoRowID := false
 		if !stmt.DefaultValues {
 			for i, ci := range targetColIdx {
+				if ci < 0 {
+					explicitPseudoRowID = tup[i]
+					hasExplicitPseudoRowID = true
+					continue
+				}
 				logicalVals[ci] = tup[i]
 				supplied[ci] = true
 			}
@@ -592,7 +627,17 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 		// Resolve rowid vs INTEGER PRIMARY KEY alias
 		var rowid int64
 		explicitRowID := false
-		if ts.RowIDColIdx >= 0 && !logicalVals[ts.RowIDColIdx].IsNull() {
+		if hasExplicitPseudoRowID && !explicitPseudoRowID.IsNull() {
+			coerced := ApplyAffinity(explicitPseudoRowID, AffinityInteger)
+			if coerced.Kind() != KindInt64 {
+				return nil, fmt.Errorf("%w: rowid must be integer", ErrTypeMismatch)
+			}
+			rowid = coerced.Int64()
+			if ts.RowIDColIdx >= 0 {
+				logicalVals[ts.RowIDColIdx] = IntValue(rowid)
+			}
+			explicitRowID = true
+		} else if ts.RowIDColIdx >= 0 && !logicalVals[ts.RowIDColIdx].IsNull() {
 			coerced := ApplyAffinity(logicalVals[ts.RowIDColIdx], AffinityInteger)
 			if coerced.Kind() != KindInt64 {
 				return nil, fmt.Errorf("%w: INTEGER PRIMARY KEY must be integer", ErrTypeMismatch)
@@ -617,6 +662,34 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 				continue
 			}
 			logicalVals[i] = ApplyAffinity(logicalVals[i], col.Affinity)
+		}
+
+		// Fire BEFORE INSERT triggers (with defaults and column affinities resolved in NEW.*)
+		beforeScope := &triggerRowScope{
+			hasNew:      true,
+			newRowID:    rowid,
+			hasNewRowID: explicitRowID,
+			newCols:     buildTriggerColMap(ts.Columns, logicalVals),
+		}
+		skippedBefore, err := e.fireRowTriggers(ctx, ts.Name, TriggerBefore, TriggerInsert, nil, beforeScope)
+		if err != nil {
+			return nil, err
+		}
+		if skippedBefore {
+			continue
+		}
+
+		// If rowid was auto-assigned and a BEFORE INSERT trigger inserted into ts, advance auto-rowid cleanly.
+		if !explicitRowID {
+			if _, existsNow, err := e.pager.tableGet(ts.RootPage, rowid); err == nil && existsNow {
+				rowid, err = e.nextAutoRowID(ts)
+				if err != nil {
+					return nil, err
+				}
+				if ts.RowIDColIdx >= 0 {
+					logicalVals[ts.RowIDColIdx] = IntValue(rowid)
+				}
+			}
 		}
 
 		// Check uniqueness conflicts first so ON CONFLICT can intercept them cleanly.
@@ -667,10 +740,38 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 				if err != nil {
 					return nil, err
 				}
+				upsertModCols := make(map[string]bool, len(stmt.Upsert.Assignments))
+				for _, a := range stmt.Upsert.Assignments {
+					cLow := strings.ToLower(a.Column)
+					upsertModCols[cLow] = true
+					if isRowIDPseudoCol(cLow) && ts.RowIDColIdx >= 0 {
+						upsertModCols[strings.ToLower(ts.Columns[ts.RowIDColIdx].Name)] = true
+					}
+				}
+				upScope := &triggerRowScope{
+					hasOld:      true,
+					oldRowID:    conflict.rowid,
+					hasOldRowID: true,
+					oldCols:     buildTriggerColMap(ts.Columns, existingVals),
+					hasNew:      true,
+					newRowID:    newRowID,
+					hasNewRowID: true,
+					newCols:     buildTriggerColMap(ts.Columns, updatedVals),
+				}
+				skippedUpsert, err := e.fireRowTriggers(ctx, ts.Name, TriggerBefore, TriggerUpdate, upsertModCols, upScope)
+				if err != nil {
+					return nil, err
+				}
+				if skippedUpsert {
+					continue
+				}
 				if err := e.updateSingleRow(ctx, ts, conflict.rowid, existingVals, newRowID, updatedVals, params); err != nil {
 					return nil, err
 				}
 				rowsAffected++
+				if _, err := e.fireRowTriggers(ctx, ts.Name, TriggerAfter, TriggerUpdate, upsertModCols, upScope); err != nil {
+					return nil, err
+				}
 				if len(stmt.Returning) > 0 {
 					rRow, err := e.evalReturningRow(ctx, ts, stmt.Alias, newRowID, updatedVals, stmt.Returning, params)
 					if err != nil {
@@ -741,7 +842,19 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 
 		lastID = rowid
 		e.setLastInsertID(rowid)
+		root.setLastInsertID(rowid)
 		rowsAffected++
+
+		// Fire AFTER INSERT triggers with the newly assigned rowid and INTEGER PRIMARY KEY populated in NEW.*
+		afterScope := &triggerRowScope{
+			hasNew:      true,
+			newRowID:    rowid,
+			hasNewRowID: true,
+			newCols:     buildTriggerColMap(ts.Columns, logicalVals),
+		}
+		if _, err := e.fireRowTriggers(ctx, ts.Name, TriggerAfter, TriggerInsert, nil, afterScope); err != nil {
+			return nil, err
+		}
 
 		if len(stmt.Returning) > 0 {
 			rRow, err := e.evalReturningRow(ctx, ts, stmt.Alias, rowid, logicalVals, stmt.Returning, params)
@@ -753,6 +866,7 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 	}
 
 	e.setLastChanges(rowsAffected)
+	root.setLastChanges(rowsAffected)
 	return &QueryResult{
 		Columns:  retCols,
 		Rows:     retRows,
@@ -890,9 +1004,25 @@ func (e *Engine) deleteSingleRowWithDepth(
 }
 
 func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []NamedParam) (*QueryResult, error) {
-	ts := e.catalog.tables[strings.ToLower(stmt.Table)]
+	tblLow := strings.ToLower(stmt.Table)
+	if vt := e.catalog.vtabs[tblLow]; vt != nil {
+		return e.execUpdateFTS(ctx, vt, stmt, params)
+	}
+	if vs := e.catalog.views[tblLow]; vs != nil {
+		return e.execUpdateView(ctx, vs, stmt, params)
+	}
+	ts := e.catalog.tables[tblLow]
 	if ts == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNoSuchTable, stmt.Table)
+	}
+
+	modCols := make(map[string]bool, len(stmt.Assignments))
+	for _, a := range stmt.Assignments {
+		cLow := strings.ToLower(a.Column)
+		modCols[cLow] = true
+		if isRowIDPseudoCol(cLow) && ts.RowIDColIdx >= 0 {
+			modCols[strings.ToLower(ts.Columns[ts.RowIDColIdx].Name)] = true
+		}
 	}
 
 	bindings := singleTableBinding(ts, stmt.Alias)
@@ -923,6 +1053,7 @@ func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Name
 		bindings: bindings,
 	}
 
+	var affected int64
 	for _, t := range targets {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -932,9 +1063,34 @@ func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Name
 		if err != nil {
 			return nil, err
 		}
+
+		scope := &triggerRowScope{
+			hasOld:      true,
+			oldRowID:    t.rowid,
+			hasOldRowID: true,
+			oldCols:     buildTriggerColMap(ts.Columns, t.vals),
+			hasNew:      true,
+			newRowID:    newRowID,
+			hasNewRowID: true,
+			newCols:     buildTriggerColMap(ts.Columns, newVals),
+		}
+		skippedBefore, err := e.fireRowTriggers(ctx, ts.Name, TriggerBefore, TriggerUpdate, modCols, scope)
+		if err != nil {
+			return nil, err
+		}
+		if skippedBefore {
+			continue
+		}
+
 		if err := e.updateSingleRow(ctx, ts, t.rowid, t.vals, newRowID, newVals, params); err != nil {
 			return nil, err
 		}
+		affected++
+
+		if _, err := e.fireRowTriggers(ctx, ts.Name, TriggerAfter, TriggerUpdate, modCols, scope); err != nil {
+			return nil, err
+		}
+
 		if len(stmt.Returning) > 0 {
 			rRow, err := e.evalReturningRow(ctx, ts, stmt.Alias, newRowID, newVals, stmt.Returning, params)
 			if err != nil {
@@ -944,18 +1100,26 @@ func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Name
 		}
 	}
 
-	affected := int64(len(targets))
+	root := e.rootCoordinator()
 	e.setLastChanges(affected)
+	root.setLastChanges(affected)
 	return &QueryResult{
 		Columns:  retCols,
 		Rows:     retRows,
-		LastID:   e.getLastInsertID(),
+		LastID:   root.getLastInsertID(),
 		Affected: affected,
 	}, nil
 }
 
 func (e *Engine) execDelete(ctx context.Context, stmt *DeleteStmt, params []NamedParam) (*QueryResult, error) {
-	ts := e.catalog.tables[strings.ToLower(stmt.Table)]
+	tblLow := strings.ToLower(stmt.Table)
+	if vt := e.catalog.vtabs[tblLow]; vt != nil {
+		return e.execDeleteFTS(ctx, vt, stmt, params)
+	}
+	if vs := e.catalog.views[tblLow]; vs != nil {
+		return e.execDeleteView(ctx, vs, stmt, params)
+	}
+	ts := e.catalog.tables[tblLow]
 	if ts == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNoSuchTable, stmt.Table)
 	}
@@ -971,10 +1135,26 @@ func (e *Engine) execDelete(ctx context.Context, stmt *DeleteStmt, params []Name
 		retCols = buildReturningHeader(ts, stmt.Alias, stmt.Returning)
 	}
 
+	var affected int64
 	for _, rs := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+
+		scope := &triggerRowScope{
+			hasOld:      true,
+			oldRowID:    rs.rowid,
+			hasOldRowID: true,
+			oldCols:     buildTriggerColMap(ts.Columns, rs.values),
+		}
+		skippedBefore, err := e.fireRowTriggers(ctx, ts.Name, TriggerBefore, TriggerDelete, nil, scope)
+		if err != nil {
+			return nil, err
+		}
+		if skippedBefore {
+			continue
+		}
+
 		if len(stmt.Returning) > 0 {
 			rRow, err := e.evalReturningRow(ctx, ts, stmt.Alias, rs.rowid, rs.values, stmt.Returning, params)
 			if err != nil {
@@ -985,14 +1165,20 @@ func (e *Engine) execDelete(ctx context.Context, stmt *DeleteStmt, params []Name
 		if err := e.deleteSingleRowWithDepth(ctx, ts, rs.rowid, rs.values, params, 0); err != nil {
 			return nil, err
 		}
+		affected++
+
+		if _, err := e.fireRowTriggers(ctx, ts.Name, TriggerAfter, TriggerDelete, nil, scope); err != nil {
+			return nil, err
+		}
 	}
 
-	affected := int64(len(rows))
+	root := e.rootCoordinator()
 	e.setLastChanges(affected)
+	root.setLastChanges(affected)
 	return &QueryResult{
 		Columns:  retCols,
 		Rows:     retRows,
-		LastID:   e.getLastInsertID(),
+		LastID:   root.getLastInsertID(),
 		Affected: affected,
 	}, nil
 }
@@ -1067,8 +1253,8 @@ func (e *Engine) tryExtractColumnEqConst(ctx context.Context, ts *tableSchema, a
 				return 0, false, Value{}, false
 			}
 		}
-		// Ensure valSide does not reference columns
-		if exprReferencesIdent(valSide) {
+		// Ensure valSide does not reference target table columns (allow NEW.* / OLD.* when inside a trigger).
+		if exprReferencesIdentCtx(ctx, valSide) {
 			return 0, false, Value{}, false
 		}
 		ec := &evalContext{ctx: ctx, engine: e, params: params}
@@ -1103,6 +1289,10 @@ func (e *Engine) tryExtractColumnEqConst(ctx context.Context, ts *tableSchema, a
 }
 
 func exprReferencesIdent(e Expr) bool {
+	return exprReferencesIdentCtx(nil, e)
+}
+
+func exprReferencesIdentCtx(ctx context.Context, e Expr) bool {
 	if e == nil {
 		return false
 	}
@@ -1110,20 +1300,25 @@ func exprReferencesIdent(e Expr) bool {
 	case *LiteralExpr, *PlaceholderExpr:
 		return false
 	case *IdentExpr:
+		if n.Schema == "" && triggerScopeFromContext(ctx) != nil {
+			if strings.EqualFold(n.Table, "new") || strings.EqualFold(n.Table, "old") {
+				return false
+			}
+		}
 		return true
 	case *UnaryExpr:
-		return exprReferencesIdent(n.Expr)
+		return exprReferencesIdentCtx(ctx, n.Expr)
 	case *BinaryExpr:
-		return exprReferencesIdent(n.Left) || exprReferencesIdent(n.Right)
+		return exprReferencesIdentCtx(ctx, n.Left) || exprReferencesIdentCtx(ctx, n.Right)
 	case *FuncCallExpr:
 		for _, a := range n.Args {
-			if exprReferencesIdent(a) {
+			if exprReferencesIdentCtx(ctx, a) {
 				return true
 			}
 		}
-		return exprReferencesIdent(n.Filter)
+		return exprReferencesIdentCtx(ctx, n.Filter)
 	case *CastExpr:
-		return exprReferencesIdent(n.Expr)
+		return exprReferencesIdentCtx(ctx, n.Expr)
 	default:
 		return true
 	}
@@ -1260,10 +1455,21 @@ func (e *Engine) scanSingleTableWithFilterCTE(
 	return out, err
 }
 
+func combineAndExpr(a, b Expr) Expr {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return &BinaryExpr{Op: OpAnd, Left: a, Right: b}
+}
+
 func (e *Engine) loadTableRef(
 	ctx context.Context,
 	ref TableRef,
 	singleWhere Expr,
+	ftsPushdownWhere Expr,
 	params []NamedParam,
 	cteScope map[string]*materializedCTE,
 ) (tableBinding, []rowSlice, error) {
@@ -1292,8 +1498,8 @@ func (e *Engine) loadTableRef(
 		return b, slices, nil
 	}
 
-	// Check active CTE scope first (CTEs shadow catalog tables of the same name per SQLite rules).
-	if cteScope != nil {
+	// Check active CTE scope first when unqualified (CTEs shadow catalog tables of the same name per SQLite rules).
+	if ref.Schema == "" && cteScope != nil {
 		if cte, ok := cteScope[strings.ToLower(ref.Name)]; ok {
 			b := tableBinding{
 				tableName: cte.name,
@@ -1331,30 +1537,51 @@ func (e *Engine) loadTableRef(
 		}
 	}
 
-	// Special handling for SELECT ... FROM sqlite_schema / sqlite_master virtual table.
+	relEng, schName, err := e.resolveRelationEngine(ref.Schema, ref.Name)
+	if err != nil {
+		return tableBinding{}, nil, err
+	}
+
+	// Special handling for SELECT ... FROM [schema.]sqlite_schema / sqlite_master / sqlite_temp_schema.
 	lowRef := strings.ToLower(ref.Name)
-	if lowRef == "sqlite_schema" || lowRef == "sqlite_master" {
+	if lowRef == "sqlite_schema" || lowRef == "sqlite_master" || lowRef == "sqlite_temp_schema" || lowRef == "sqlite_temp_master" {
 		ts := sqliteSchemaVirtualTable()
 		colNames := make([]string, len(ts.Columns))
 		for i, c := range ts.Columns {
 			colNames[i] = c.Name
 		}
 		b := tableBinding{
-			schema:    ts,
-			tableName: ts.Name,
-			alias:     ref.Alias,
-			colNames:  colNames,
-			colIndex:  ts.ColIndex,
+			schema:     ts,
+			schemaName: schName,
+			tableName:  ref.Name,
+			alias:      ref.Alias,
+			colNames:   colNames,
+			colIndex:   ts.ColIndex,
 		}
-		slices, err := e.scanSingleTableWithFilterCTE(ctx, ts, ref.Alias, singleWhere, params, cteScope)
+		slices, err := relEng.scanSingleTableWithFilterCTE(ctx, ts, ref.Alias, singleWhere, params, cteScope)
 		if err != nil {
 			return tableBinding{}, nil, err
 		}
 		return b, slices, nil
 	}
 
-	ts := e.catalog.getTable(ref.Name)
+	if vt := relEng.catalog.vtabs[lowRef]; vt != nil {
+		ftsPred := singleWhere
+		if ftsPushdownWhere != nil {
+			ftsPred = ftsPushdownWhere
+		}
+		return relEng.loadFTSTableRef(ctx, vt, schName, ref.Alias, ftsPred, params)
+	}
+
+	if vs := relEng.catalog.views[lowRef]; vs != nil {
+		return relEng.loadViewTableRef(ctx, vs, schName, ref.Alias, singleWhere, params, cteScope)
+	}
+
+	ts := relEng.catalog.getTable(ref.Name)
 	if ts == nil {
+		if ref.Schema != "" {
+			return tableBinding{}, nil, fmt.Errorf("%w: %s.%s", ErrNoSuchTable, ref.Schema, ref.Name)
+		}
 		return tableBinding{}, nil, fmt.Errorf("%w: %s", ErrNoSuchTable, ref.Name)
 	}
 	colNames := make([]string, len(ts.Columns))
@@ -1362,13 +1589,14 @@ func (e *Engine) loadTableRef(
 		colNames[i] = c.Name
 	}
 	b := tableBinding{
-		schema:    ts,
-		tableName: ts.Name,
-		alias:     ref.Alias,
-		colNames:  colNames,
-		colIndex:  ts.ColIndex,
+		schema:     ts,
+		schemaName: schName,
+		tableName:  ts.Name,
+		alias:      ref.Alias,
+		colNames:   colNames,
+		colIndex:   ts.ColIndex,
 	}
-	slices, err := e.scanSingleTableWithFilterCTE(ctx, ts, ref.Alias, singleWhere, params, cteScope)
+	slices, err := relEng.scanSingleTableWithFilterCTE(ctx, ts, ref.Alias, singleWhere, params, cteScope)
 	if err != nil {
 		return tableBinding{}, nil, err
 	}
@@ -1468,7 +1696,7 @@ func (e *Engine) execSingleSelectQuery(
 		if len(stmt.Joins) == 0 {
 			pushdownWhere = stmt.Where
 		}
-		firstBind, firstSlices, err := e.loadTableRef(ctx, *stmt.From, pushdownWhere, params, cteScope)
+		firstBind, firstSlices, err := e.loadTableRef(ctx, *stmt.From, pushdownWhere, stmt.Where, params, cteScope)
 		if err != nil {
 			return nil, err
 		}
@@ -1483,7 +1711,13 @@ func (e *Engine) execSingleSelectQuery(
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			rBind, rSlices, err := e.loadTableRef(ctx, jc.Right, nil, params, cteScope)
+			var joinFTSPred Expr
+			if jc.Type == JoinLeft {
+				joinFTSPred = jc.On
+			} else {
+				joinFTSPred = combineAndExpr(jc.On, stmt.Where)
+			}
+			rBind, rSlices, err := e.loadTableRef(ctx, jc.Right, nil, joinFTSPred, params, cteScope)
 			if err != nil {
 				return nil, err
 			}
@@ -1591,7 +1825,12 @@ func (e *Engine) execSingleSelectQuery(
 		} else if it.TableStar != "" {
 			matched := false
 			for bi, b := range bindings {
-				if strings.EqualFold(b.alias, it.TableStar) || (b.alias == "" && strings.EqualFold(b.tableName, it.TableStar)) {
+				if it.SchemaStar != "" && b.schemaName != "" && !strings.EqualFold(b.schemaName, it.SchemaStar) {
+					continue
+				}
+				matchAlias := it.SchemaStar == "" && strings.EqualFold(b.alias, it.TableStar)
+				matchTbl := (b.alias == "" || it.SchemaStar != "") && strings.EqualFold(b.tableName, it.TableStar)
+				if matchAlias || matchTbl {
 					matched = true
 					for ci, cname := range b.colNames {
 						cType := ""
@@ -1609,6 +1848,9 @@ func (e *Engine) execSingleSelectQuery(
 				}
 			}
 			if !matched {
+				if it.SchemaStar != "" {
+					return nil, fmt.Errorf("%w: %s.%s", ErrNoSuchTable, it.SchemaStar, it.TableStar)
+				}
 				return nil, fmt.Errorf("%w: %s", ErrNoSuchTable, it.TableStar)
 			}
 		} else {
@@ -2011,9 +2253,42 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 				tblName = v.AsString()
 			}
 		}
-		ts := e.catalog.getTable(tblName)
 		cols := []string{"cid", "name", "type", "notnull", "dflt_value", "pk"}
+		ts := e.catalog.getTable(tblName)
 		if ts == nil {
+			low := strings.ToLower(tblName)
+			if vt := e.catalog.vtabs[low]; vt != nil {
+				rows := make([][]Value, len(vt.ColNames))
+				for i, cname := range vt.ColNames {
+					rows[i] = []Value{
+						IntValue(int64(i)),
+						TextValue(cname),
+						TextValue(""),
+						IntValue(0),
+						NullValue(),
+						IntValue(0),
+					}
+				}
+				return &QueryResult{Columns: cols, Rows: rows}, false, nil
+			}
+			if vs := e.catalog.views[low]; vs != nil {
+				vCols, _, err := e.materializeView(ctx, vs)
+				if err != nil {
+					return nil, false, err
+				}
+				rows := make([][]Value, len(vCols))
+				for i, cname := range vCols {
+					rows[i] = []Value{
+						IntValue(int64(i)),
+						TextValue(cname),
+						TextValue(""),
+						IntValue(0),
+						NullValue(),
+						IntValue(0),
+					}
+				}
+				return &QueryResult{Columns: cols, Rows: rows}, false, nil
+			}
 			return &QueryResult{Columns: cols}, false, nil
 		}
 		rows := make([][]Value, len(ts.Columns))
@@ -2060,6 +2335,39 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 			Columns: []string{"user_version"},
 			Rows:    [][]Value{{IntValue(int64(hdr.UserVersion))}},
 		}, false, nil
+
+	case "RECURSIVE_TRIGGERS":
+		if stmt.HasValue || stmt.Arg != "" {
+			var enabled bool
+			if stmt.HasValue {
+				v, err := evalExpr(ec, stmt.Value)
+				if err != nil {
+					return nil, false, err
+				}
+				if v.Kind() == KindText {
+					s := strings.ToUpper(strings.TrimSpace(v.Text()))
+					enabled = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+				} else {
+					enabled = toNumericValue(v).Int64() != 0
+				}
+			} else {
+				s := strings.ToUpper(strings.TrimSpace(stmt.Arg))
+				enabled = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+			}
+			e.setRecursiveTriggersEnabled(enabled)
+			return &QueryResult{}, false, nil
+		}
+		flag := int64(0)
+		if e.recursiveTriggersEnabled() {
+			flag = 1
+		}
+		return &QueryResult{
+			Columns: []string{"recursive_triggers"},
+			Rows:    [][]Value{{IntValue(flag)}},
+		}, false, nil
+
+	case "DATABASE_LIST":
+		return e.execPragmaDatabaseList(), false, nil
 
 	case "FOREIGN_KEYS":
 		if stmt.HasValue || stmt.Arg != "" {

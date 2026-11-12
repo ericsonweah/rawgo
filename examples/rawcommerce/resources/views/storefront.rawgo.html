@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="{{ .Locale }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script src="/static/theme-init.js"></script>
+  <title>{{ .StoreTitle }} — {{ .Title }}</title>
+  <link rel="stylesheet" href="/static/rawcommerce.css">
+  <script type="module" src="/static/rawcommerce.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-badge" aria-hidden="true">RC</span>
+        <div>
+          <h1 class="brand-title">{{ .StoreTitle }}</h1>
+          <p class="brand-sub">
+            {{ .StoreSubtitle }} · Signed in as <strong>{{ .UserName }}</strong> ({{ .UserRoles }}) · <code>{{ .Stats.ActivePrimitives }}</code> primitives
+          </p>
+        </div>
+      </div>
+
+      <div class="toolbar-actions">
+        <nav class="locale-strip" aria-label="Storefront locale">
+          <a href="{{ route "commerce.storefront" }}?locale=en-US" class="btn btn-sm {{ if .IsLocaleEN }}btn-primary{{ end }}">EN</a>
+          <a href="{{ route "commerce.storefront" }}?locale=fr-FR" class="btn btn-sm {{ if .IsLocaleFR }}btn-primary{{ end }}">FR</a>
+          <a href="{{ route "commerce.storefront" }}?locale=es-ES" class="btn btn-sm {{ if .IsLocaleES }}btn-primary{{ end }}">ES</a>
+        </nav>
+
+        <button
+          type="button"
+          class="btn btn-primary"
+          commandfor="new-product-dialog"
+          command="show-modal"
+          {{ if not .CanManageCatalog }}disabled{{ end }}
+        >New Product SKU</button>
+
+        {{ if .CanToggleFlags }}
+        <form method="post" action="{{ route "flags.toggle" }}" class="m-0">
+          {{ csrfField .CSRFToken }}
+          <input type="hidden" name="key" value="{{ .FlagKey }}">
+          <input type="hidden" name="enabled" value="{{ if .NextRebateState }}true{{ else }}false{{ end }}">
+          <button type="submit" class="btn">{{ .RebateLabel }}</button>
+        </form>
+        {{ else }}
+        <span class="pill {{ if .RebateActive }}pill-paid{{ end }}">{{ .RebateLabel }}</span>
+        {{ end }}
+
+        <button type="button" class="btn" commandfor="settings-dialog" command="show-modal">Settings</button>
+
+        <form method="post" action="{{ route "auth.logout" }}" class="m-0">
+          {{ csrfField .CSRFToken }}
+          <button type="submit" class="btn">Sign Out</button>
+        </form>
+      </div>
+    </header>
+
+    {{ if .FlashMessage }}
+    <div class="banner" role="status">{{ .FlashMessage }}</div>
+    {{ end }}
+    {{ if .ErrorBanner }}
+    <div class="banner banner-error" role="alert">{{ .ErrorBanner }}</div>
+    {{ end }}
+    <div id="live-stream-banner" class="banner banner-live" role="status" hidden></div>
+
+    <section class="kpi-grid" aria-label="Commerce and ledger telemetry">
+      <div class="kpi-card">
+        <div class="kpi-label">Catalog SKUs</div>
+        <div class="kpi-value">{{ .Stats.ProductsCount }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Paid Orders</div>
+        <div class="kpi-value">{{ .Stats.PaidOrders }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Fulfilled / Refunded</div>
+        <div class="kpi-value">{{ .Stats.FulfilledOrders }} / {{ .Stats.RefundedOrders }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Ledger Trigger Events</div>
+        <div class="kpi-value">{{ .Stats.LedgerEvents }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Active Primitives</div>
+        <div class="kpi-value">{{ .Stats.ActivePrimitives }}</div>
+      </div>
+    </section>
+
+    <main>
+      <div class="tablist" focusgroup="tablist nomemory" aria-label="Commerce console sections">
+        <button
+          type="button"
+          id="tab-catalog"
+          data-panel="panel-catalog"
+          aria-selected="{{ if .TabCatalog }}true{{ else }}false{{ end }}"
+          {{ if .TabCatalog }}focusgroupstart{{ end }}
+        >Catalog &amp; FTS5 Search</button>
+        <button
+          type="button"
+          id="tab-orders"
+          data-panel="panel-orders"
+          aria-selected="{{ if .TabOrders }}true{{ else }}false{{ end }}"
+          {{ if .TabOrders }}focusgroupstart{{ end }}
+        >Orders &amp; PDF 1.7 Invoices</button>
+        <button
+          type="button"
+          id="tab-ledger"
+          data-panel="panel-ledger"
+          aria-selected="{{ if .TabLedger }}true{{ else }}false{{ end }}"
+          {{ if .TabLedger }}focusgroupstart{{ end }}
+        >Ledger Audit &amp; Settlement Archive</button>
+      </div>
+
+      <!-- Tab Panel 1: Catalog & SQLite v0.3.0 FTS5 Search -->
+      <div
+        id="panel-catalog"
+        role="tabpanel"
+        aria-labelledby="tab-catalog"
+        {{ if not .TabCatalog }}hidden="until-found"{{ end }}
+      >
+        <div class="panel-card">
+          <form method="get" action="{{ route "commerce.storefront" }}" class="search-bar">
+            <input type="hidden" name="locale" value="{{ .Locale }}">
+            <label for="catalog-query" class="visually-hidden">{{ .SearchLabel }}</label>
+            <input
+              type="search"
+              id="catalog-query"
+              name="q"
+              value="{{ .SearchQuery }}"
+              placeholder="{{ .SearchLabel }} — e.g. signing, &quot;offline settlement&quot;, telemet*, treasury AND reconciliation"
+            >
+            <button type="submit" class="btn btn-primary">{{ .SearchLabel }}</button>
+          </form>
+
+          <div class="catalog-grid">
+            {{ range .CatalogHits }}
+            <article class="product-card">
+              <div class="product-meta">
+                <span><code>{{ .SKU }}</code> · {{ .Category }}</span>
+                <span>Stock: <strong>{{ .StockQty }}</strong></span>
+              </div>
+              <h2 class="product-title">{{ .Title }}</h2>
+              <p class="product-desc">{{ .Description }}</p>
+              {{ if $.HasSearch }}
+              <p class="hint">FTS5 BM25: <code>{{ printf "%.4f" .BM25Score }}</code> · Snippet: <code>{{ .Snippet }}</code></p>
+              {{ end }}
+              <div class="product-footer">
+                <strong class="price-tag">{{ .FormattedPrice }}</strong>
+                <form method="post" action="{{ route "orders.checkout" }}" class="checkout-inline-form">
+                  {{ csrfField $.CSRFToken }}
+                  <input type="hidden" name="sku" value="{{ .SKU }}">
+                  <input type="hidden" name="locale" value="{{ $.Locale }}">
+                  <label for="qty-{{ .SKU }}" class="visually-hidden">Quantity for {{ .SKU }}</label>
+                  <input
+                    type="number"
+                    id="qty-{{ .SKU }}"
+                    name="qty"
+                    value="1"
+                    min="1"
+                    max="100"
+                    required
+                    class="qty-input"
+                    data-error="qty-err-{{ .SKU }}"
+                  >
+                  <label for="curr-{{ .SKU }}" class="visually-hidden">Currency for {{ .SKU }}</label>
+                  <select id="curr-{{ .SKU }}" name="currency" class="curr-select">
+                    <option value="USD" selected>USD</option>
+                    <option value="EUR">EUR</option>
+                    <option value="GBP">GBP</option>
+                  </select>
+                  <button type="submit" class="btn btn-primary btn-sm">{{ $.CheckoutCTA }}</button>
+                  <div id="qty-err-{{ .SKU }}" class="error-msg">Enter a valid quantity (1-100).</div>
+                </form>
+              </div>
+            </article>
+            {{ else }}
+            <p class="hint">No catalog items matched "{{ .SearchQuery }}".</p>
+            {{ end }}
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab Panel 2: Orders, Fulfillment, Refunds & Localized PDF 1.7 Invoices -->
+      <div
+        id="panel-orders"
+        role="tabpanel"
+        aria-labelledby="tab-orders"
+        {{ if not .TabOrders }}hidden="until-found"{{ end }}
+      >
+        <div class="panel-card">
+          <div tabindex="0" role="region" aria-labelledby="orders-table-caption" class="table-wrapper">
+            <table class="commerce-table">
+              <caption id="orders-table-caption">Captured multi-currency orders with ISO 32000-1 PDF 1.7 invoices</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Order</th>
+                  <th scope="col">SKU &amp; Qty</th>
+                  <th scope="col">Total (Rebate)</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Actions &amp; PDF 1.7</th>
+                </tr>
+              </thead>
+              <tbody>
+                {{ range .Orders }}
+                <tr>
+                  <th scope="row">
+                    <div><code>{{ .Code }}</code></div>
+                    <div class="hint mt-xs">{{ .BuyerEmail }} · <code>{{ .PaymentID }}</code></div>
+                  </th>
+                  <td><code>{{ .SKU }}</code> &times; {{ .Qty }}</td>
+                  <td>
+                    <strong>{{ .FormattedTotal }}</strong>
+                    <div class="hint mt-xs">Rebate: {{ .FormattedDiscount }}</div>
+                  </td>
+                  <td><span class="pill pill-{{ .Status }}" data-order-status="{{ .Code }}">{{ .Status }}</span></td>
+                  <td>
+                    <div class="flex-actions">
+                      <a href="{{ route "orders.invoice.pdf" "code" .Code }}?locale={{ $.Locale }}" class="btn btn-sm">PDF 1.7 Invoice</a>
+                      {{ if $.CanManageOrders }}
+                      <form method="post" action="{{ route "orders.fulfill" "code" .Code }}" class="m-0">
+                        {{ csrfField $.CSRFToken }}
+                        <button type="submit" class="btn btn-sm">Fulfill</button>
+                      </form>
+                      <form method="post" action="{{ route "orders.refund" "code" .Code }}" class="m-0">
+                        {{ csrfField $.CSRFToken }}
+                        <button type="submit" class="btn btn-sm">Refund</button>
+                      </form>
+                      {{ end }}
+                    </div>
+                  </td>
+                </tr>
+                {{ end }}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab Panel 3: Trigger-Driven Ledger Audit & ATTACH DATABASE Settlement Archive -->
+      <div
+        id="panel-ledger"
+        role="tabpanel"
+        aria-labelledby="tab-ledger"
+        {{ if not .TabLedger }}hidden="until-found"{{ end }}
+      >
+        <div class="panel-card">
+          <div class="ledger-toolbar">
+            <div>
+              <h2 class="section-heading">Immutable SQLite Trigger Ledger &amp; Cross-DB Settlement Reconciliation</h2>
+              <p class="hint">
+                MCP: <code>{{ .MCPEndpoint }}</code> · OTLP Traces: <code>{{ .OTLPEndpoint }}</code> · SSE Feed: <code>{{ route "events.stream" }}</code> · Stats: <code>{{ route "api.stats" }}</code> · i18n: <code>{{ route "api.i18n.bundle" }}</code>
+              </p>
+            </div>
+            {{ if .CanArchiveLedger }}
+            <form method="post" action="{{ route "ledger.archive" }}" class="m-0">
+              {{ csrfField .CSRFToken }}
+              <button type="submit" class="btn btn-primary">{{ .ArchiveCTA }}</button>
+            </form>
+            {{ end }}
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="ledger-table-caption" class="table-wrapper">
+            <table class="commerce-table">
+              <caption id="ledger-table-caption">Append-only ledger_audit entries populated by trg_orders_ledger_insert and trg_orders_ledger_update</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Entry ID</th>
+                  <th scope="col">Order Code</th>
+                  <th scope="col">Trigger Event</th>
+                  <th scope="col">Amount</th>
+                  <th scope="col">Recorded At</th>
+                </tr>
+              </thead>
+              <tbody>
+                {{ range .LedgerEntries }}
+                <tr>
+                  <th scope="row"><code>#{{ .ID }}</code></th>
+                  <td><code>{{ .OrderCode }}</code></td>
+                  <td><span class="pill">{{ .EventType }}</span></td>
+                  <td><strong>{{ .FormattedAmount }}</strong> ({{ .Currency }})</td>
+                  <td><code>{{ .CreatedAt }}</code></td>
+                </tr>
+                {{ end }}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal 1: New Catalog Product SKU (trg_products_fts_sync indexes automatically into catalog_fts) -->
+  <dialog id="new-product-dialog" closedby="any" aria-labelledby="new-product-title">
+    <div class="dialog-header">
+      <h2 id="new-product-title">Register Sovereign Catalog SKU</h2>
+      <button type="button" class="btn btn-sm" commandfor="new-product-dialog" command="close">Close</button>
+    </div>
+    <form method="post" action="{{ route "products.create" }}">
+      {{ csrfField .CSRFToken }}
+
+      <div class="field">
+        <label for="prod-sku">SKU Code</label>
+        <span id="prod-sku-hint" class="hint">3 to 32 characters (e.g. SKU-VAULT-09)</span>
+        <input
+          type="text"
+          id="prod-sku"
+          name="sku"
+          required
+          minlength="3"
+          maxlength="32"
+          aria-describedby="prod-sku-hint"
+          data-error="prod-sku-error"
+        >
+        <div id="prod-sku-error" class="error-msg">
+          <span role="img" aria-label="Error">!</span> Enter a SKU code between 3 and 32 characters.
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="prod-title">Product Title</label>
+        <span id="prod-title-hint" class="hint">4 to 140 characters</span>
+        <input
+          type="text"
+          id="prod-title"
+          name="title"
+          required
+          minlength="4"
+          maxlength="140"
+          aria-describedby="prod-title-hint"
+          data-error="prod-title-error"
+        >
+        <div id="prod-title-error" class="error-msg">
+          <span role="img" aria-label="Error">!</span> Enter a product title between 4 and 140 characters.
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="prod-category">Category</label>
+          <input
+            type="text"
+            id="prod-category"
+            name="category"
+            value="security"
+            required
+            minlength="2"
+            maxlength="48"
+            data-error="prod-category-error"
+          >
+          <div id="prod-category-error" class="error-msg">Enter a category name.</div>
+        </div>
+
+        <div class="field">
+          <label for="prod-price">Unit Price (Minor Cents)</label>
+          <input
+            type="number"
+            id="prod-price"
+            name="price_minor"
+            value="14900"
+            required
+            min="50"
+            data-error="prod-price-error"
+          >
+          <div id="prod-price-error" class="error-msg">Minimum price is 50 minor units.</div>
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="prod-currency">Base Currency</label>
+          <select id="prod-currency" name="currency" required>
+            <option value="USD" selected>USD</option>
+            <option value="EUR">EUR</option>
+            <option value="GBP">GBP</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="prod-stock">Initial Stock Qty</label>
+          <input
+            type="number"
+            id="prod-stock"
+            name="stock_qty"
+            value="10"
+            required
+            min="0"
+            max="100000"
+            data-error="prod-stock-error"
+          >
+          <div id="prod-stock-error" class="error-msg">Stock must be 0 or greater.</div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="prod-desc">Technical Description (Indexed in SQLite FTS5 Porter)</label>
+        <span id="prod-desc-hint" class="hint">Minimum 10 characters; automatically synced by trg_products_fts_sync</span>
+        <textarea
+          id="prod-desc"
+          name="description"
+          rows="3"
+          required
+          minlength="10"
+          maxlength="2000"
+          aria-describedby="prod-desc-hint"
+          data-error="prod-desc-error"
+        ></textarea>
+        <div id="prod-desc-error" class="error-msg">
+          <span role="img" aria-label="Error">!</span> Provide at least 10 characters for FTS5 indexing.
+        </div>
+      </div>
+
+      <div class="dialog-actions">
+        <button type="button" class="btn" commandfor="new-product-dialog" command="close">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create SKU &amp; Index FTS5</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal 2: Color-Scheme Settings -->
+  <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-title">
+    <div class="dialog-header">
+      <h2 id="settings-title">Display &amp; Theme Preferences</h2>
+      <button type="button" class="btn btn-sm" commandfor="settings-dialog" command="close">Close</button>
+    </div>
+    <fieldset class="theme-fieldset">
+      <legend class="hint">Color Scheme Override</legend>
+      <label class="radio-row">
+        <input type="radio" name="theme-preference" value="system" checked>
+        <span>System Automatic (<code>light dark</code>)</span>
+      </label>
+      <label class="radio-row">
+        <input type="radio" name="theme-preference" value="light">
+        <span>Light Mode</span>
+      </label>
+      <label class="radio-row">
+        <input type="radio" name="theme-preference" value="dark">
+        <span>Dark Mode</span>
+      </label>
+    </fieldset>
+  </dialog>
+
+  <div id="form-error-announcer" class="visually-hidden" aria-live="polite"></div>
+</body>
+</html>

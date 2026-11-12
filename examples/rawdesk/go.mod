@@ -15,7 +15,7 @@ require (
 	rawgo.local/primitives/security v0.2.0
 	rawgo.local/primitives/session v0.1.0
 	rawgo.local/primitives/sql v0.2.0
-	rawgo.local/primitives/sqlite v0.2.0
+	rawgo.local/primitives/sqlite v0.3.0
 	rawgo.local/primitives/vector v0.1.0
 )
 

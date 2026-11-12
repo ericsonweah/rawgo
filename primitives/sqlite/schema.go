@@ -72,15 +72,22 @@ type tableSchema struct {
 }
 
 type catalog struct {
-	objects []SchemaObject
-	tables  map[string]*tableSchema // lowercase table name -> *tableSchema
-	indexes map[string]*indexSchema // lowercase index name -> *indexSchema
+	objects      []SchemaObject
+	tables       map[string]*tableSchema   // lowercase table name -> *tableSchema
+	indexes      map[string]*indexSchema   // lowercase index name -> *indexSchema
+	views        map[string]*viewSchema    // lowercase view name -> *viewSchema
+	triggers     map[string]*triggerSchema // lowercase trigger name -> *triggerSchema
+	triggerOrder []*triggerSchema          // triggers in sqlite_schema creation order
+	vtabs        map[string]*vtabSchema    // lowercase virtual table name -> *vtabSchema
 }
 
 func newEmptyCatalog() *catalog {
 	return &catalog{
-		tables:  make(map[string]*tableSchema),
-		indexes: make(map[string]*indexSchema),
+		tables:   make(map[string]*tableSchema),
+		indexes:  make(map[string]*indexSchema),
+		views:    make(map[string]*viewSchema),
+		triggers: make(map[string]*triggerSchema),
+		vtabs:    make(map[string]*vtabSchema),
 	}
 }
 
@@ -286,7 +293,7 @@ func (p *pager) loadCatalog() (*catalog, error) {
 		return nil, err
 	}
 
-	// Pass 1: Tables
+	// Pass 1: Physical Tables & Virtual Tables
 	for _, obj := range cat.objects {
 		if !strings.EqualFold(obj.Type, "table") || obj.SQL == "" {
 			continue
@@ -295,17 +302,24 @@ func (p *pager) loadCatalog() (*catalog, error) {
 		if err != nil || len(stmts) == 0 {
 			return nil, fmt.Errorf("sqlite: parsing table %q schema SQL: %w", obj.Name, err)
 		}
-		ct, ok := stmts[0].(*CreateTableStmt)
-		if !ok {
-			return nil, fmt.Errorf("sqlite: unexpected AST for table %q", obj.Name)
+		switch st := stmts[0].(type) {
+		case *CreateTableStmt:
+			ts, specs, err := buildTableSchemaFromAST(obj.RowID, obj.RootPage, obj.SQL, st)
+			if err != nil {
+				return nil, err
+			}
+			low := strings.ToLower(ts.Name)
+			cat.tables[low] = ts
+			autoSpecsByTable[low] = specs
+		case *CreateVirtualTableStmt:
+			vt, err := buildVTabSchemaFromAST(obj.RowID, obj.SQL, st)
+			if err != nil {
+				return nil, err
+			}
+			cat.vtabs[strings.ToLower(vt.Name)] = vt
+		default:
+			return nil, fmt.Errorf("sqlite: unexpected AST %T for table %q", stmts[0], obj.Name)
 		}
-		ts, specs, err := buildTableSchemaFromAST(obj.RowID, obj.RootPage, obj.SQL, ct)
-		if err != nil {
-			return nil, err
-		}
-		low := strings.ToLower(ts.Name)
-		cat.tables[low] = ts
-		autoSpecsByTable[low] = specs
 	}
 
 	// Pass 2: Indexes (both autoindexes and explicit CREATE INDEX)
@@ -345,6 +359,67 @@ func (p *pager) loadCatalog() (*catalog, error) {
 		idx := buildIndexSchema(obj.RowID, ci.Name, ts, obj.RootPage, ci.Unique, false, ci.Columns, obj.SQL)
 		ts.Indexes = append(ts.Indexes, idx)
 		cat.indexes[strings.ToLower(idx.Name)] = idx
+	}
+
+	// Enrich loaded virtual tables with persisted <name>_meta attributes (original module & tokenizer).
+	for _, vt := range cat.vtabs {
+		readVTabMetaInto(p, cat, vt)
+	}
+
+	// Pass 3: Views
+	for _, obj := range cat.objects {
+		if !strings.EqualFold(obj.Type, "view") || obj.SQL == "" {
+			continue
+		}
+		stmts, err := ParseSQL(obj.SQL)
+		if err != nil || len(stmts) == 0 {
+			return nil, fmt.Errorf("sqlite: parsing view %q schema SQL: %w", obj.Name, err)
+		}
+		cv, ok := stmts[0].(*CreateViewStmt)
+		if !ok {
+			return nil, fmt.Errorf("sqlite: unexpected AST for view %q", obj.Name)
+		}
+		vs := &viewSchema{
+			SchemaRowID: obj.RowID,
+			Name:        cv.Name,
+			Columns:     cv.Columns,
+			Select:      cv.Select,
+			SQL:         obj.SQL,
+		}
+		cat.views[strings.ToLower(vs.Name)] = vs
+	}
+
+	// Pass 4: Triggers
+	for _, obj := range cat.objects {
+		if !strings.EqualFold(obj.Type, "trigger") || obj.SQL == "" {
+			continue
+		}
+		stmts, err := ParseSQL(obj.SQL)
+		if err != nil || len(stmts) == 0 {
+			return nil, fmt.Errorf("sqlite: parsing trigger %q schema SQL: %w", obj.Name, err)
+		}
+		ctr, ok := stmts[0].(*CreateTriggerStmt)
+		if !ok {
+			return nil, fmt.Errorf("sqlite: unexpected AST for trigger %q", obj.Name)
+		}
+		tblName := ctr.Table
+		if obj.TblName != "" {
+			tblName = obj.TblName
+		}
+		trg := &triggerSchema{
+			SchemaRowID: obj.RowID,
+			Name:        ctr.Name,
+			TblName:     tblName,
+			Timing:      ctr.Timing,
+			Event:       ctr.Event,
+			UpdateCols:  ctr.UpdateCols,
+			ForEachRow:  ctr.ForEachRow,
+			When:        ctr.When,
+			Body:        ctr.Body,
+			SQL:         obj.SQL,
+		}
+		cat.triggers[strings.ToLower(trg.Name)] = trg
+		cat.triggerOrder = append(cat.triggerOrder, trg)
 	}
 
 	return cat, nil
@@ -680,6 +755,9 @@ func formatExprSQL(e Expr) string {
 		}
 		return "NULL"
 	case *IdentExpr:
+		if n.Schema != "" && n.Table != "" {
+			return formatSQLIdent(n.Schema) + "." + formatSQLIdent(n.Table) + "." + formatSQLIdent(n.Name)
+		}
 		if n.Table != "" {
 			return formatSQLIdent(n.Table) + "." + formatSQLIdent(n.Name)
 		}
@@ -800,6 +878,23 @@ func formatExprSQL(e Expr) string {
 		return b.String()
 	case *CastExpr:
 		return "CAST(" + formatExprSQL(n.Expr) + " AS " + n.TypeName + ")"
+	case *MatchExpr:
+		notStr := ""
+		if n.Not {
+			notStr = "NOT "
+		}
+		return "(" + formatExprSQL(n.Expr) + " " + notStr + "MATCH " + formatExprSQL(n.Pattern) + ")"
+	case *RaiseExpr:
+		switch n.Kind {
+		case RaiseIgnore:
+			return "RAISE(IGNORE)"
+		case RaiseRollback:
+			return "RAISE(ROLLBACK, " + formatExprSQL(n.Message) + ")"
+		case RaiseFail:
+			return "RAISE(FAIL, " + formatExprSQL(n.Message) + ")"
+		default:
+			return "RAISE(ABORT, " + formatExprSQL(n.Message) + ")"
+		}
 	}
 	return "NULL"
 }
@@ -831,6 +926,10 @@ func exprReferencesColumnName(e Expr, colName string) bool {
 		return false
 	case *LikeExpr:
 		return exprReferencesColumnName(n.Expr, colName) || exprReferencesColumnName(n.Pattern, colName) || exprReferencesColumnName(n.Escape, colName)
+	case *MatchExpr:
+		return exprReferencesColumnName(n.Expr, colName) || exprReferencesColumnName(n.Pattern, colName)
+	case *RaiseExpr:
+		return exprReferencesColumnName(n.Message, colName)
 	case *FuncCallExpr:
 		for _, a := range n.Args {
 			if exprReferencesColumnName(a, colName) {
@@ -883,6 +982,11 @@ func renameColumnInExpr(e Expr, oldCol, newCol string) {
 		renameColumnInExpr(n.Expr, oldCol, newCol)
 		renameColumnInExpr(n.Pattern, oldCol, newCol)
 		renameColumnInExpr(n.Escape, oldCol, newCol)
+	case *MatchExpr:
+		renameColumnInExpr(n.Expr, oldCol, newCol)
+		renameColumnInExpr(n.Pattern, oldCol, newCol)
+	case *RaiseExpr:
+		renameColumnInExpr(n.Message, oldCol, newCol)
 	case *FuncCallExpr:
 		for _, a := range n.Args {
 			renameColumnInExpr(a, oldCol, newCol)

@@ -8,7 +8,7 @@ import (
 )
 
 // Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.2.0"
+const Version = "v0.3.0"
 
 // ColumnReport summarizes a table column discovered when inspecting a SQLite3 database file.
 type ColumnReport struct {
@@ -36,6 +36,28 @@ type IndexReport struct {
 	Unique    bool
 	AutoIndex bool
 	SQL       string
+}
+
+// TriggerReport summarizes a SQLite trigger persisted in sqlite_schema.
+type TriggerReport struct {
+	Name  string
+	Table string
+	SQL   string
+}
+
+// ViewReport summarizes a SQLite view persisted in sqlite_schema.
+type ViewReport struct {
+	Name string
+	SQL  string
+}
+
+// VirtualTableReport summarizes an FTS virtual table persisted in sqlite_schema.
+type VirtualTableReport struct {
+	Name     string
+	Module   string
+	Columns  []string
+	RowCount int64
+	SQL      string
 }
 
 // PageBreakdown counts each physical page role in the database file.
@@ -77,6 +99,9 @@ type FileReport struct {
 	Schema            []SchemaObject
 	Tables            []TableReport
 	Indexes           []IndexReport
+	Triggers          []TriggerReport
+	Views             []ViewReport
+	VirtualTables     []VirtualTableReport
 	Pages             PageBreakdown
 	IntegrityOK       bool
 	IntegrityMessages []string
@@ -167,42 +192,94 @@ func InspectFile(path string) (*FileReport, error) {
 	for _, k := range tblKeys {
 		ts := cat.tables[k]
 		countTreePages(p, ts.RootPage, &breakdown)
+		isShadow := isFTSShadowTable(cat, ts.Name)
 
-		var rowCount int64
-		_ = p.tableScan(ts.RootPage, func(_ int64, _ []byte) (bool, error) {
-			rowCount++
-			return true, nil
-		})
+		if !isShadow {
+			var rowCount int64
+			_ = p.tableScan(ts.RootPage, func(_ int64, _ []byte) (bool, error) {
+				rowCount++
+				return true, nil
+			})
 
-		cols := make([]ColumnReport, len(ts.Columns))
-		for i, c := range ts.Columns {
-			cols[i] = ColumnReport{
-				Name:       c.Name,
-				Type:       c.TypeName,
-				NotNull:    c.NotNull,
-				PrimaryKey: c.PrimaryKeyOrd > 0,
-				Default:    c.DefaultRaw,
+			cols := make([]ColumnReport, len(ts.Columns))
+			for i, c := range ts.Columns {
+				cols[i] = ColumnReport{
+					Name:       c.Name,
+					Type:       c.TypeName,
+					NotNull:    c.NotNull,
+					PrimaryKey: c.PrimaryKeyOrd > 0,
+					Default:    c.DefaultRaw,
+				}
 			}
+			tables = append(tables, TableReport{
+				Name:     ts.Name,
+				RootPage: ts.RootPage,
+				RowCount: rowCount,
+				SQL:      ts.SQL,
+				Columns:  cols,
+			})
 		}
-		tables = append(tables, TableReport{
-			Name:     ts.Name,
-			RootPage: ts.RootPage,
-			RowCount: rowCount,
-			SQL:      ts.SQL,
-			Columns:  cols,
-		})
 
 		for _, idx := range ts.Indexes {
 			countTreePages(p, idx.RootPage, &breakdown)
-			indexes = append(indexes, IndexReport{
-				Name:      idx.Name,
-				Table:     idx.Table,
-				RootPage:  idx.RootPage,
-				Unique:    idx.Unique,
-				AutoIndex: idx.AutoIndex,
-				SQL:       idx.SQL,
-			})
+			if !isShadow {
+				indexes = append(indexes, IndexReport{
+					Name:      idx.Name,
+					Table:     idx.Table,
+					RootPage:  idx.RootPage,
+					Unique:    idx.Unique,
+					AutoIndex: idx.AutoIndex,
+					SQL:       idx.SQL,
+				})
+			}
 		}
+	}
+
+	var triggers []TriggerReport
+	for _, trg := range cat.triggerOrder {
+		triggers = append(triggers, TriggerReport{
+			Name:  trg.Name,
+			Table: trg.TblName,
+			SQL:   trg.SQL,
+		})
+	}
+
+	var viewKeys []string
+	for k := range cat.views {
+		viewKeys = append(viewKeys, k)
+	}
+	sort.Strings(viewKeys)
+	var views []ViewReport
+	for _, k := range viewKeys {
+		vs := cat.views[k]
+		views = append(views, ViewReport{
+			Name: vs.Name,
+			SQL:  vs.SQL,
+		})
+	}
+
+	var vtabKeys []string
+	for k := range cat.vtabs {
+		vtabKeys = append(vtabKeys, k)
+	}
+	sort.Strings(vtabKeys)
+	var vtabs []VirtualTableReport
+	for _, k := range vtabKeys {
+		vt := cat.vtabs[k]
+		rc, _ := countFTSRows(p, cat, vt)
+		colsCopy := make([]string, len(vt.ColNames))
+		copy(colsCopy, vt.ColNames)
+		mod := vt.OriginalModule
+		if mod == "" {
+			mod = vt.Module
+		}
+		vtabs = append(vtabs, VirtualTableReport{
+			Name:     vt.Name,
+			Module:   mod,
+			Columns:  colsCopy,
+			RowCount: rc,
+			SQL:      vt.SQL,
+		})
 	}
 
 	breakdown.FreelistPages = p.header.TotalFreelistPages
@@ -222,6 +299,9 @@ func InspectFile(path string) (*FileReport, error) {
 		Schema:            schemaCopy,
 		Tables:            tables,
 		Indexes:           indexes,
+		Triggers:          triggers,
+		Views:             views,
+		VirtualTables:     vtabs,
 		Pages:             breakdown,
 		IntegrityOK:       ok,
 		IntegrityMessages: msgs,

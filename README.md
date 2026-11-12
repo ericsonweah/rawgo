@@ -63,7 +63,7 @@ RawGo/
 │   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
 │   ├── router/       # Standalone HTTP router & message dispatcher (v0.2.0): ServeMux/PathValue interop, groups/constraints, TrustedHostPolicy & zero-I/O Dispatcher[M]
 │   ├── store/        # Durable ACID WAL transactional document/table store & schema migrations
-│   ├── sqlite/       # Standalone 100% pure-Go (zero-CGo) SQLite 3 engine (v0.2.0): B-Trees, WAL mode (-wal + checkpoints), CTEs/window functions, ALTER TABLE, enforced FKs & database/sql driver
+│   ├── sqlite/       # Standalone 100% pure-Go (zero-CGo) SQLite 3 engine (v0.3.0): B-Trees, WAL mode, CTEs/window functions, ALTER TABLE, enforced FKs, triggers/views, FTS5 virtual tables, ATTACH DATABASE & database/sql driver
 │   ├── sql/          # Standalone SQL persistence: pure-Go MySQL 8.4/MariaDB 12.3 & graduated PostgreSQL v3 wire drivers (SCRAM-SHA-256-PLUS, binary protocol, LISTEN/NOTIFY, COPY), SQLiteDialect, ORM/builder & Migrator
 │   ├── journal/      # Standalone append-only durable journal: segmented CRC32C Format v1, atomic batches, recovery, checkpoints & retention
 │   ├── bson/         # BSON 1.1 & Extended JSON v2 engine: all 21 types, Decimal128, ObjectID, 0-alloc Raw & codecs
@@ -426,7 +426,9 @@ RawGo/
     ├── rawx-cloud/           # Gate 3 company-operated multi-tenant managed hosting, untrusted WASI/Linux-OCI/Firecracker sandboxes, quotas, metering & recovery platform
     ├── rawx-console/         # Live interactive WCAG 2.2 AA RawX operator console uniting Forge, Cloud, 6 rawx.profile/v1 ecosystems, OCI/Firecracker specs & SSE Sankey topology
     ├── rawgo-runtime/        # Standalone multiprotocol cross-language runtime kernel & CLI uniting Go, PHP 8.4 (RawPress/RawPHP) & Python 3.12 on a single unified TCP+UDP port
-    ├── rawdesk/              # Standalone zero-MVC multi-protocol incident & knowledge helpdesk uniting pure-Go SQLite 3, QUIC/HTTP/3, MCP Server, BM25F Search & Live Components
+    ├── rawdesk/              # Full-stack mvc/core + packs/{data,ai,protocol} AI issue & knowledge workspace uniting pure-Go SQLite 3, QUIC/HTTP/3 WebTransport, MCP Server, Hybrid RAG & AOT typegen
+    ├── rawcommerce/          # Full-stack mvc/core + packs/{data,commerce,observability,ai} sovereign multi-currency commerce, ledger & fulfillment platform (SQLite v0.3.0 FTS5/triggers/ATTACH, payments, PDF 1.7, i18n, WAF & MCP)
+    ├── rawcloud/             # Full-stack mvc/core + all 6 packs/{data,ai,protocol,ops,observability,commerce} zero-trust cloud control plane, Shamir/Envelope Vault KMS, ACME PKI, HTTP/3 WebTransport & immutable SQLite v0.3.0 compliance vault
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

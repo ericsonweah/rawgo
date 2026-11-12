@@ -13,6 +13,8 @@ func FuzzSQLite(f *testing.F) {
 	f.Add([]byte("SELECT * FROM sqlite_schema WHERE type = 'table' ORDER BY name DESC LIMIT 5;"))
 	f.Add([]byte("WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 5) SELECT x, ROW_NUMBER() OVER (ORDER BY x DESC) FROM cnt;"))
 	f.Add([]byte("PRAGMA foreign_keys = ON; CREATE TABLE p(id INT PRIMARY KEY); CREATE TABLE c(id INT, pid INT REFERENCES p(id) ON DELETE CASCADE); ALTER TABLE c ADD COLUMN note TEXT DEFAULT 'x';"))
+	f.Add([]byte("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT); CREATE VIRTUAL TABLE items_fts USING fts5(name, tokenize='porter'); CREATE TRIGGER trg_ai AFTER INSERT ON items BEGIN INSERT INTO items_fts(rowid, name) VALUES (NEW.id, NEW.name); END; INSERT INTO items(name) VALUES ('Deploying servers'); SELECT rowid, bm25(items_fts), highlight(items_fts, 0, '[', ']') FROM items_fts WHERE items_fts MATCH 'deploy*';"))
+	f.Add([]byte("ATTACH DATABASE ':memory:' AS aux; CREATE TABLE aux.log(msg TEXT); CREATE VIEW v_log AS SELECT msg FROM aux.log; CREATE TRIGGER trg_v INSTEAD OF INSERT ON v_log BEGIN INSERT INTO aux.log VALUES (NEW.msg); END; INSERT INTO v_log VALUES ('hello'); SELECT * FROM v_log; DETACH DATABASE aux;"))
 	f.Add([]byte{0x04, 0x00, 0x08, 0x09, 0x17, 'h', 'e', 'l', 'l', 'o'})
 	f.Add([]byte{0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0xff})
 
@@ -44,7 +46,7 @@ func FuzzSQLite(f *testing.F) {
 		// 4. SQL Lexer, Parser & in-memory Engine execution safety (must never panic)
 		sqlStr := string(data)
 		if _, err := ParseSQL(sqlStr); err == nil {
-			eng, err := OpenEngine(":memory:")
+			eng, err := OpenEngine("file::memory:?_memory_only=1")
 			if err == nil {
 				_, _ = eng.Query(context.Background(), sqlStr)
 				_ = eng.Close()

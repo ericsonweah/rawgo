@@ -44,7 +44,7 @@ func TestSQLiteV020MVCIntegration_WALCTEsAlterAndForeignKeys(t *testing.T) {
 	}
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
-	// 1. Verify /_rawgo/sqlite/status reports v0.2.0 and all four graduated SQLite capabilities.
+	// 1. Verify /_rawgo/sqlite/status reports v0.3.0 and all graduated SQLite capabilities.
 	statusReq := httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil)
 	statusRec := httptest.NewRecorder()
 	app.Router.ServeHTTP(statusRec, statusReq)
@@ -55,11 +55,15 @@ func TestSQLiteV020MVCIntegration_WALCTEsAlterAndForeignKeys(t *testing.T) {
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusPayload); err != nil {
 		t.Fatalf("unmarshal sqlite status: %v", err)
 	}
-	if statusPayload["primitive_version"] != "v0.2.0" ||
+	if statusPayload["primitive_version"] != "v0.3.0" ||
 		statusPayload["wal_supported"] != true ||
 		statusPayload["cte_window_supported"] != true ||
 		statusPayload["alter_table_supported"] != true ||
-		statusPayload["foreign_keys_supported"] != true {
+		statusPayload["foreign_keys_supported"] != true ||
+		statusPayload["triggers_supported"] != true ||
+		statusPayload["views_supported"] != true ||
+		statusPayload["fts5_supported"] != true ||
+		statusPayload["attach_database_supported"] != true {
 		t.Fatalf("unexpected /_rawgo/sqlite/status payload: %#v", statusPayload)
 	}
 
@@ -533,5 +537,164 @@ func TestPostgresV3GraduatedMVCIntegration_LiveSCRAMPlusBinaryListenNotifyAndCop
 	decodedRows, err := postgres.DecodeBinaryCopyRows(copyOutBuf.Bytes(), []uint32{postgres.OIDInt8, postgres.OIDNumeric})
 	if err != nil || len(decodedRows) != 2 {
 		t.Fatalf("DecodeBinaryCopyRows failed: rows=%d err=%v", len(decodedRows), err)
+	}
+}
+
+func TestSQLiteV030MVCIntegration_TriggersViewsFTS5AndAttachDatabase(t *testing.T) {
+	cfg, dataDir := newMVCSQLTestConfig(t)
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: dataDir,
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer func() { _ = app.Shutdown(context.Background()) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	rawDB, err := app.SQLite.OpenRawSQL(ctx, "catalog_v030.sqlite")
+	if err != nil {
+		t.Fatalf("OpenRawSQL: %v", err)
+	}
+	defer rawDB.Close()
+
+	sqlDB := rawDB.SQLDB()
+	if _, err := sqlDB.ExecContext(ctx, `PRAGMA journal_mode = WAL`); err != nil {
+		t.Fatalf("PRAGMA journal_mode = WAL: %v", err)
+	}
+
+	for _, ddl := range []string{
+		`CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT UNIQUE NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, stock INTEGER NOT NULL)`,
+		`CREATE TABLE audit_events (id INTEGER PRIMARY KEY, sku TEXT NOT NULL, event_kind TEXT NOT NULL, stock_after INTEGER NOT NULL)`,
+		`CREATE VIRTUAL TABLE products_fts USING fts5(sku, title, summary, tokenize = 'porter')`,
+		`CREATE TRIGGER trg_products_stock_guard BEFORE UPDATE OF stock ON products WHEN NEW.stock < 0 BEGIN
+			SELECT RAISE(ABORT, 'negative stock prohibited');
+		END`,
+		`CREATE TRIGGER trg_products_insert_sync AFTER INSERT ON products BEGIN
+			INSERT INTO products_fts(rowid, sku, title, summary) VALUES (NEW.id, NEW.sku, NEW.title, NEW.summary);
+			INSERT INTO audit_events(sku, event_kind, stock_after) VALUES (NEW.sku, 'INSERT', NEW.stock);
+		END`,
+		`CREATE TRIGGER trg_products_update_audit AFTER UPDATE OF stock ON products WHEN NEW.stock != OLD.stock BEGIN
+			INSERT INTO audit_events(sku, event_kind, stock_after) VALUES (NEW.sku, 'STOCK_DELTA', NEW.stock);
+		END`,
+		`CREATE VIEW v_in_stock_products AS SELECT id, sku, title, stock FROM products WHERE stock > 0`,
+	} {
+		if _, err := rawDB.Exec(ctx, ddl); err != nil {
+			t.Fatalf("DDL (%s): %v", ddl, err)
+		}
+	}
+
+	for _, ins := range []string{
+		`INSERT INTO products (id, sku, title, summary, stock) VALUES (1, 'SKU-HSM-01', 'Zero-Trust Vault HSM', 'Envelope key rotation and Shamir quorum deploying safely', 8)`,
+		`INSERT INTO products (id, sku, title, summary, stock) VALUES (2, 'SKU-QIC-02', 'QUIC HTTP/3 Edge Gateway', 'TLS 1.3 WebTransport datagram multiplexing and congestion control', 4)`,
+		`INSERT INTO products (id, sku, title, summary, stock) VALUES (3, 'SKU-SQL-03', 'Pure-Go SQLite Engine', 'B-Tree WAL checkpoints, triggers, FTS5 search, and attached archives', 0)`,
+	} {
+		if _, err := rawDB.Exec(ctx, ins); err != nil {
+			t.Fatalf("INSERT (%s): %v", ins, err)
+		}
+	}
+
+	// Verify BEFORE UPDATE trigger RAISE(ABORT, ...) blocks negative stock.
+	if _, err := rawDB.Exec(ctx, `UPDATE products SET stock = -2 WHERE sku = 'SKU-QIC-02'`); err == nil || !strings.Contains(err.Error(), "negative stock prohibited") {
+		t.Fatalf("expected BEFORE UPDATE trigger RAISE(ABORT), got err=%v", err)
+	}
+
+	// Valid stock decrement fires AFTER UPDATE trigger.
+	if _, err := rawDB.Exec(ctx, `UPDATE products SET stock = 3 WHERE sku = 'SKU-QIC-02'`); err != nil {
+		t.Fatalf("valid UPDATE stock: %v", err)
+	}
+
+	// Verify FTS5 Porter-stemmed MATCH + bm25() + snippet() via rawgo-sql SelectAll.
+	type ftsHit struct {
+		SKU     string  `db:"sku"`
+		Score   float64 `db:"score"`
+		Snippet string  `db:"snip"`
+	}
+	hits, err := rawsql.SelectAll[ftsHit](ctx, rawDB, `
+		SELECT p.sku AS sku,
+		       bm25(products_fts) AS score,
+		       snippet(products_fts, 2, '<mark>', '</mark>', '...', 10) AS snip
+		FROM products_fts
+		JOIN products p ON p.id = products_fts.rowid
+		WHERE products_fts MATCH ?
+		ORDER BY bm25(products_fts)
+	`, "deployment AND quorum")
+	if err != nil {
+		t.Fatalf("FTS5 SelectAll: %v", err)
+	}
+	if len(hits) != 1 || hits[0].SKU != "SKU-HSM-01" || hits[0].Score >= 0 || !strings.Contains(hits[0].Snippet, "<mark>") {
+		t.Fatalf("unexpected FTS5 hits: %+v", hits)
+	}
+
+	// Verify View query.
+	var viewRows int
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM v_in_stock_products`).Scan(&viewRows); err != nil || viewRows != 2 {
+		t.Fatalf("expected 2 rows in v_in_stock_products, got %d (err=%v)", viewRows, err)
+	}
+
+	// Verify ATTACH DATABASE cross-DB archival + JOIN + DETACH DATABASE.
+	archiveFile := filepath.Join(dataDir, "sqlite", "audit_archive_v030.sqlite")
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		t.Fatalf("sqlDB.Conn: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS audit_archive`, archiveFile); err != nil {
+		_ = conn.Close()
+		t.Fatalf("ATTACH DATABASE: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		CREATE TABLE audit_archive.archived_events (id INTEGER PRIMARY KEY, sku TEXT NOT NULL, event_kind TEXT NOT NULL, stock_after INTEGER NOT NULL);
+		INSERT INTO audit_archive.archived_events SELECT id, sku, event_kind, stock_after FROM main.audit_events;
+	`); err != nil {
+		_ = conn.Close()
+		t.Fatalf("cross-DB INSERT SELECT: %v", err)
+	}
+	var joinedEvents int
+	if err := conn.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM main.audit_events m
+		INNER JOIN audit_archive.archived_events a ON m.id = a.id AND m.event_kind = a.event_kind
+	`).Scan(&joinedEvents); err != nil || joinedEvents != 4 {
+		_ = conn.Close()
+		t.Fatalf("expected 4 joined cross-DB audit events (3 INSERT + 1 STOCK_DELTA), got %d (err=%v)", joinedEvents, err)
+	}
+	if _, err := conn.ExecContext(ctx, `DETACH DATABASE audit_archive`); err != nil {
+		_ = conn.Close()
+		t.Fatalf("DETACH DATABASE: %v", err)
+	}
+	_ = conn.Close()
+
+	if _, err := sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatalf("wal_checkpoint: %v", err)
+	}
+
+	// Verify POST /api/sqlite/inspect returns v0.3.0 Triggers, Views, VirtualTables, and IntegrityOK == true.
+	inspectBody, _ := json.Marshal(map[string]string{"database": "catalog_v030.sqlite"})
+	inspectReq := httptest.NewRequest(http.MethodPost, "/api/sqlite/inspect", bytes.NewReader(inspectBody))
+	inspectReq.Header.Set("X-Requested-With", "XMLHttpRequest")
+	inspectRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(inspectRec, inspectReq)
+	if inspectRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/sqlite/inspect = %d: %s", inspectRec.Code, inspectRec.Body.String())
+	}
+	var rep sqlite.FileReport
+	if err := json.Unmarshal(inspectRec.Body.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal FileReport: %v", err)
+	}
+	if !rep.IntegrityOK || len(rep.Triggers) != 3 || len(rep.Views) != 1 || len(rep.VirtualTables) != 1 {
+		t.Fatalf("unexpected FileReport v0.3.0 counts: integrity=%v triggers=%d views=%d vtabs=%d",
+			rep.IntegrityOK, len(rep.Triggers), len(rep.Views), len(rep.VirtualTables))
+	}
+
+	// Verify binary compatibility with system /usr/bin/sqlite3 on both primary and attached files.
+	primaryPath := filepath.Join(dataDir, "sqlite", "catalog_v030.sqlite")
+	if sqliteBin, lookErr := exec.LookPath("sqlite3"); lookErr == nil {
+		for _, p := range []string{primaryPath, archiveFile} {
+			out, cmdErr := exec.CommandContext(ctx, sqliteBin, p, "PRAGMA integrity_check;").CombinedOutput()
+			if cmdErr != nil || strings.TrimSpace(string(out)) != "ok" {
+				t.Fatalf("/usr/bin/sqlite3 integrity_check (%s) failed: err=%v out=%q", p, cmdErr, string(out))
+			}
+		}
 	}
 }

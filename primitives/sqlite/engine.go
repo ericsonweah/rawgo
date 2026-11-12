@@ -11,9 +11,10 @@ import (
 )
 
 type savepointFrame struct {
-	name   string
-	snap   pagerSnapshot
-	lastID int64
+	name     string
+	snap     pagerSnapshot
+	attSnaps map[string]pagerSnapshot
+	lastID   int64
 }
 
 type readTxSession struct {
@@ -22,9 +23,10 @@ type readTxSession struct {
 }
 
 type dsnConfig struct {
-	path        string
-	readOnly    bool
-	foreignKeys bool
+	path             string
+	readOnly         bool
+	foreignKeys      bool
+	memoryOnlyAttach bool
 }
 
 func parseDSN(dsn string) dsnConfig {
@@ -62,6 +64,10 @@ func parseDSN(dsn string) dsnConfig {
 			if fk == "1" || fk == "ON" || fk == "TRUE" {
 				cfg.foreignKeys = true
 			}
+			mo := strings.ToUpper(vals.Get("_memory_only"))
+			if mo == "1" || mo == "ON" || mo == "TRUE" {
+				cfg.memoryOnlyAttach = true
+			}
 		}
 	} else if isURI {
 		if unesc, err := url.PathUnescape(raw); err == nil {
@@ -93,9 +99,15 @@ type engineShared struct {
 	writeOwner uint64                    // callerID owning active write tx (0 when none)
 	readTxs    map[uint64]*readTxSession // callerID -> active concurrent WAL read-only tx
 
-	foreignKeys  atomic.Bool
-	lastInsertID atomic.Int64
-	lastChanges  atomic.Int64
+	foreignKeys       atomic.Bool
+	recursiveTriggers atomic.Bool
+	lastInsertID      atomic.Int64
+	lastChanges       atomic.Int64
+
+	attachMu   sync.RWMutex
+	tempEngine *Engine
+	attached   []*attachedDB
+	nextAttSeq int
 }
 
 // Engine is RawGo's standalone, pure-Go SQLite3 storage and SQL execution engine.
@@ -104,6 +116,8 @@ type Engine struct {
 	pager      *pager
 	catalog    *catalog
 	shared     *engineShared
+	coord      *Engine
+	schemaName string
 	explicitTx bool
 	savepoints []savepointFrame
 }
@@ -172,6 +186,23 @@ func (e *Engine) setForeignKeysEnabled(v bool) {
 	e.shared.foreignKeys.Store(v)
 }
 
+func (e *Engine) recursiveTriggersEnabled() bool {
+	return e.rootCoordinator().shared.recursiveTriggers.Load()
+}
+
+func (e *Engine) setRecursiveTriggersEnabled(v bool) {
+	root := e.rootCoordinator()
+	root.shared.recursiveTriggers.Store(v)
+	root.shared.attachMu.RLock()
+	if root.shared.tempEngine != nil {
+		root.shared.tempEngine.shared.recursiveTriggers.Store(v)
+	}
+	for _, att := range root.shared.attached {
+		att.engine.shared.recursiveTriggers.Store(v)
+	}
+	root.shared.attachMu.RUnlock()
+}
+
 func (e *Engine) publishCommittedCatalog() {
 	e.shared.catMu.Lock()
 	e.shared.committedCat = e.catalog
@@ -231,6 +262,7 @@ func (e *Engine) Close() error {
 	e.shared.writeOwner = 0
 	e.shared.stateMu.Unlock()
 	<-e.shared.writeSem
+	e.closeAttachedEngines()
 	return err
 }
 
@@ -319,31 +351,33 @@ func (e *Engine) beginReadOnlyTx(ctx context.Context, callerID uint64) error {
 	}
 	e.shared.stateMu.Unlock()
 
-	readEng, release, ok, err := e.tryAcquireWALReadSnapshot()
-	if err != nil {
-		return err
-	}
-	if ok {
-		e.shared.stateMu.Lock()
-		if e.shared.closed {
+	if !e.hasAttachedOrTemp() {
+		readEng, release, ok, err := e.tryAcquireWALReadSnapshot()
+		if err != nil {
+			return err
+		}
+		if ok {
+			e.shared.stateMu.Lock()
+			if e.shared.closed {
+				e.shared.stateMu.Unlock()
+				release()
+				return fmt.Errorf("sqlite: database is closed")
+			}
+			if e.shared.writeOwner == callerID || e.shared.readTxs[callerID] != nil {
+				e.shared.stateMu.Unlock()
+				release()
+				return fmt.Errorf("%w: cannot start a transaction within a transaction", ErrTransactionState)
+			}
+			e.shared.readTxs[callerID] = &readTxSession{
+				eng:     readEng,
+				release: release,
+			}
 			e.shared.stateMu.Unlock()
-			release()
-			return fmt.Errorf("sqlite: database is closed")
+			return nil
 		}
-		if e.shared.writeOwner == callerID || e.shared.readTxs[callerID] != nil {
-			e.shared.stateMu.Unlock()
-			release()
-			return fmt.Errorf("%w: cannot start a transaction within a transaction", ErrTransactionState)
-		}
-		e.shared.readTxs[callerID] = &readTxSession{
-			eng:     readEng,
-			release: release,
-		}
-		e.shared.stateMu.Unlock()
-		return nil
 	}
 
-	_, err = e.execWithCaller(ctx, callerID, "BEGIN DEFERRED", nil)
+	_, err := e.execWithCaller(ctx, callerID, "BEGIN DEFERRED", nil)
 	return err
 }
 
@@ -478,6 +512,7 @@ func (e *Engine) abortCallerTxIfOwned(callerID uint64) {
 		e.pager.rollbackTx()
 		_ = e.reloadCatalog()
 	}
+	_ = e.rollbackAllManagedEngines()
 	e.explicitTx = false
 	e.savepoints = nil
 
@@ -673,7 +708,7 @@ func (e *Engine) execWithCaller(ctx context.Context, callerID uint64, sqlText st
 	}
 
 	// Lock-free concurrent WAL snapshot path for read-only statements when caller does not own an active write tx.
-	if !ownsWriteTx && allStatementsReadOnly(stmts) {
+	if !ownsWriteTx && !e.hasAttachedOrTemp() && allStatementsReadOnly(stmts) {
 		readEng, release, ok, err := e.tryAcquireWALReadSnapshot()
 		if err != nil {
 			return nil, err
@@ -742,12 +777,11 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		if !e.explicitTx && len(e.savepoints) == 0 {
 			return nil, fmt.Errorf("%w: cannot commit - no transaction is active", ErrTransactionState)
 		}
-		if err := e.pager.commitTx(); err != nil {
+		if err := e.commitAllManagedEngines(); err != nil {
 			return nil, err
 		}
 		e.explicitTx = false
 		e.savepoints = nil
-		e.publishCommittedCatalog()
 		return &QueryResult{LastID: e.getLastInsertID()}, nil
 
 	case *RollbackStmt:
@@ -759,6 +793,9 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 			frame := e.savepoints[idx]
 			e.pager.restore(frame.snap)
 			e.setLastInsertID(frame.lastID)
+			if err := e.restoreAuxMap(frame.attSnaps); err != nil {
+				return nil, err
+			}
 			// Keep the target savepoint active on top of the stack; discard inner savepoints.
 			e.savepoints = e.savepoints[:idx+1]
 			if err := e.reloadCatalog(); err != nil {
@@ -770,10 +807,10 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		if !e.explicitTx && len(e.savepoints) == 0 {
 			return nil, fmt.Errorf("%w: cannot rollback - no transaction is active", ErrTransactionState)
 		}
-		e.pager.rollbackTx()
+		err := e.rollbackAllManagedEngines()
 		e.explicitTx = false
 		e.savepoints = nil
-		if err := e.reloadCatalog(); err != nil {
+		if err != nil {
 			return nil, err
 		}
 		return &QueryResult{LastID: e.getLastInsertID()}, nil
@@ -785,9 +822,10 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 			}
 		}
 		e.savepoints = append(e.savepoints, savepointFrame{
-			name:   s.Name,
-			snap:   e.pager.snapshot(),
-			lastID: e.getLastInsertID(),
+			name:     s.Name,
+			snap:     e.pager.snapshot(),
+			attSnaps: e.snapshotAuxMap(),
+			lastID:   e.getLastInsertID(),
 		})
 		return &QueryResult{LastID: e.getLastInsertID()}, nil
 
@@ -798,83 +836,218 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		}
 		e.savepoints = e.savepoints[:idx]
 		if !e.explicitTx && len(e.savepoints) == 0 {
-			if err := e.pager.commitTx(); err != nil {
+			if err := e.commitAllManagedEngines(); err != nil {
 				return nil, err
 			}
-			e.publishCommittedCatalog()
 		}
 		return &QueryResult{LastID: e.getLastInsertID()}, nil
+
+	case *AttachStmt:
+		return e.execAttach(ctx, s, params)
+
+	case *DetachStmt:
+		return e.execDetach(s)
 
 	case *SelectStmt:
 		return e.execSelectInternal(ctx, s, params)
 
 	case *PragmaStmt:
-		// Check if this PRAGMA mutates persistent header state (e.g. PRAGMA user_version = N)
+		if strings.EqualFold(s.Name, "database_list") {
+			return e.execPragmaDatabaseList(), nil
+		}
+		target := e
+		if s.Schema != "" {
+			var err error
+			target, _, err = e.resolveDatabase(s.Schema)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if strings.EqualFold(s.Name, "user_version") && (s.HasValue || s.Arg != "") {
-			return e.runMutatingOp(func() (*QueryResult, error) {
-				_, _, err := e.execPragma(ctx, s, params)
+			return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+				_, _, err := target.execPragma(ctx, s, params)
 				if err != nil {
 					return nil, err
 				}
 				return &QueryResult{LastID: e.getLastInsertID()}, nil
 			})
 		}
-		res, _, err := e.execPragma(ctx, s, params)
+		res, _, err := target.execPragma(ctx, s, params)
 		return res, err
 
 	case *CreateTableStmt:
-		return e.runMutatingOp(func() (*QueryResult, error) {
-			if err := e.execCreateTable(s); err != nil {
+		sch := s.Schema
+		if s.Temp && sch == "" {
+			sch = "temp"
+		}
+		target, _, err := e.resolveDatabase(sch)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execCreateTable(s); err != nil {
+				return nil, err
+			}
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
+		})
+
+	case *CreateVirtualTableStmt:
+		target, _, err := e.resolveDatabase(s.Schema)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execCreateVirtualTable(s); err != nil {
+				return nil, err
+			}
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
+		})
+
+	case *CreateViewStmt:
+		sch := s.Schema
+		if s.Temp && sch == "" {
+			sch = "temp"
+		}
+		target, _, err := e.resolveDatabase(sch)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execCreateView(s); err != nil {
+				return nil, err
+			}
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
+		})
+
+	case *DropViewStmt:
+		target, _, err := e.resolveRelationEngine(s.Schema, s.Name)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execDropView(s); err != nil {
+				return nil, err
+			}
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
+		})
+
+	case *CreateTriggerStmt:
+		var (
+			target *Engine
+			err    error
+		)
+		sch := s.Schema
+		if s.Temp && sch == "" {
+			sch = "temp"
+		}
+		if sch != "" {
+			target, _, err = e.resolveDatabase(sch)
+		} else {
+			target, _, err = e.resolveRelationEngine("", s.Table)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execCreateTrigger(s); err != nil {
+				return nil, err
+			}
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
+		})
+
+	case *DropTriggerStmt:
+		target, _, err := e.resolveTriggerEngine(s.Schema, s.Name)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execDropTrigger(s); err != nil {
 				return nil, err
 			}
 			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		})
 
 	case *AlterTableStmt:
-		return e.runMutatingOp(func() (*QueryResult, error) {
-			if err := e.execAlterTable(ctx, s, params); err != nil {
+		target, _, err := e.resolveRelationEngine(s.Schema, s.Table)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execAlterTable(ctx, s, params); err != nil {
 				return nil, err
 			}
 			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		})
 
 	case *DropTableStmt:
-		return e.runMutatingOp(func() (*QueryResult, error) {
-			if err := e.execDropTable(s); err != nil {
+		target, _, err := e.resolveRelationEngine(s.Schema, s.Name)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execDropTable(s); err != nil {
 				return nil, err
 			}
 			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		})
 
 	case *CreateIndexStmt:
-		return e.runMutatingOp(func() (*QueryResult, error) {
-			if err := e.execCreateIndex(s); err != nil {
+		var (
+			target *Engine
+			err    error
+		)
+		if s.Schema != "" {
+			target, _, err = e.resolveDatabase(s.Schema)
+		} else {
+			target, _, err = e.resolveRelationEngine("", s.Table)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execCreateIndex(s); err != nil {
 				return nil, err
 			}
 			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		})
 
 	case *DropIndexStmt:
-		return e.runMutatingOp(func() (*QueryResult, error) {
-			if err := e.execDropIndex(s); err != nil {
+		target, _, err := e.resolveIndexEngine(s.Schema, s.Name)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.execDropIndex(s); err != nil {
 				return nil, err
 			}
 			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		})
 
 	case *InsertStmt:
-		return e.runMutatingOp(func() (*QueryResult, error) {
-			return e.execInsert(ctx, s, params)
+		target, _, err := e.resolveRelationEngine(s.Schema, s.Table)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			return target.execInsert(ctx, s, params)
 		})
 
 	case *UpdateStmt:
-		return e.runMutatingOp(func() (*QueryResult, error) {
-			return e.execUpdate(ctx, s, params)
+		target, _, err := e.resolveRelationEngine(s.Schema, s.Table)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			return target.execUpdate(ctx, s, params)
 		})
 
 	case *DeleteStmt:
-		return e.runMutatingOp(func() (*QueryResult, error) {
-			return e.execDelete(ctx, s, params)
+		target, _, err := e.resolveRelationEngine(s.Schema, s.Table)
+		if err != nil {
+			return nil, err
+		}
+		return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			return target.execDelete(ctx, s, params)
 		})
 
 	default:
@@ -891,47 +1064,62 @@ func (e *Engine) findSavepoint(name string) int {
 	return -1
 }
 
-// runMutatingOp provides both auto-commit atomicity (when outside an explicit transaction)
-// and statement-level savepoint rollback (when inside an active transaction).
+// runMutatingOp provides auto-commit atomicity and statement-level savepoint rollback on e.
 func (e *Engine) runMutatingOp(fn func() (*QueryResult, error)) (*QueryResult, error) {
-	if e.pager.inTx {
-		stmtSnap := e.pager.snapshot()
-		prevLastID := e.getLastInsertID()
-		res, err := fn()
-		if err != nil {
-			e.pager.restore(stmtSnap)
-			e.setLastInsertID(prevLastID)
-			_ = e.reloadCatalog()
+	return e.runTargetMutatingOp(e, fn)
+}
+
+// runTargetMutatingOp coordinates statement-level and multi-database transaction atomicity across main,
+// temp, and attached engines, including trigger RAISE(ROLLBACK) full-transaction aborts.
+func (e *Engine) runTargetMutatingOp(target *Engine, fn func() (*QueryResult, error)) (*QueryResult, error) {
+	root := e.rootCoordinator()
+	inExplicit := root.explicitTx || len(root.savepoints) > 0 || root.pager.inTx
+
+	if inExplicit {
+		snaps := root.snapshotManagedEngines()
+		prevLastID := root.getLastInsertID()
+		if err := root.ensureEngineInTx(target); err != nil {
 			return nil, err
 		}
-		// In WAL mode, spill intermediate uncommitted frames (DBSizeAfterCommit=0) beyond
-		// maxCommittedFrame during multi-statement explicit write transactions.
-		if err := e.pager.spillUncommittedWAL(); err != nil {
-			e.pager.restore(stmtSnap)
-			e.setLastInsertID(prevLastID)
-			_ = e.reloadCatalog()
+		res, err := fn()
+		if err != nil {
+			if isRaiseRollback(err) {
+				_ = root.rollbackAllManagedEngines()
+				root.explicitTx = false
+				root.savepoints = nil
+				root.setLastInsertID(prevLastID)
+				return nil, err
+			}
+			root.restoreManagedEngines(snaps)
+			root.setLastInsertID(prevLastID)
 			return nil, err
+		}
+		for _, eng := range root.allManagedEngines() {
+			if eng.pager.inTx {
+				if err := eng.pager.spillUncommittedWAL(); err != nil {
+					root.restoreManagedEngines(snaps)
+					root.setLastInsertID(prevLastID)
+					return nil, err
+				}
+			}
 		}
 		return res, nil
 	}
 
-	if err := e.pager.beginTx(); err != nil {
+	prevLastID := root.getLastInsertID()
+	if err := root.ensureEngineInTx(target); err != nil {
 		return nil, err
 	}
-	prevLastID := e.getLastInsertID()
 	res, err := fn()
 	if err != nil {
-		e.pager.rollbackTx()
-		e.setLastInsertID(prevLastID)
-		_ = e.reloadCatalog()
+		_ = root.rollbackAllManagedEngines()
+		root.setLastInsertID(prevLastID)
 		return nil, err
 	}
-	if err := e.pager.commitTx(); err != nil {
-		e.pager.rollbackTx()
-		e.setLastInsertID(prevLastID)
-		_ = e.reloadCatalog()
+	if err := root.commitAllManagedEngines(); err != nil {
+		_ = root.rollbackAllManagedEngines()
+		root.setLastInsertID(prevLastID)
 		return nil, err
 	}
-	e.publishCommittedCatalog()
 	return res, nil
 }

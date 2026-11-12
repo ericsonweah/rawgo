@@ -55,7 +55,9 @@ type TableConstraint struct {
 }
 
 type CreateTableStmt struct {
+	Temp        bool
 	IfNotExists bool
+	Schema      string
 	Name        string
 	Columns     []ColumnDef
 	Constraints []TableConstraint
@@ -66,6 +68,7 @@ func (*CreateTableStmt) stmtNode() {}
 
 type DropTableStmt struct {
 	IfExists bool
+	Schema   string
 	Name     string
 }
 
@@ -74,6 +77,7 @@ func (*DropTableStmt) stmtNode() {}
 type CreateIndexStmt struct {
 	Unique      bool
 	IfNotExists bool
+	Schema      string
 	Name        string
 	Table       string
 	Columns     []IndexedColumn
@@ -84,10 +88,102 @@ func (*CreateIndexStmt) stmtNode() {}
 
 type DropIndexStmt struct {
 	IfExists bool
+	Schema   string
 	Name     string
 }
 
 func (*DropIndexStmt) stmtNode() {}
+
+type CreateViewStmt struct {
+	Temp        bool
+	IfNotExists bool
+	Schema      string
+	Name        string
+	Columns     []string
+	Select      *SelectStmt
+	RawSQL      string
+}
+
+func (*CreateViewStmt) stmtNode() {}
+
+type DropViewStmt struct {
+	IfExists bool
+	Schema   string
+	Name     string
+}
+
+func (*DropViewStmt) stmtNode() {}
+
+type TriggerTiming uint8
+
+const (
+	TriggerBefore TriggerTiming = iota + 1
+	TriggerAfter
+	TriggerInsteadOf
+)
+
+type TriggerEvent uint8
+
+const (
+	TriggerInsert TriggerEvent = iota + 1
+	TriggerUpdate
+	TriggerDelete
+)
+
+type CreateTriggerStmt struct {
+	Temp        bool
+	IfNotExists bool
+	Schema      string
+	Name        string
+	Timing      TriggerTiming
+	Event       TriggerEvent
+	UpdateCols  []string
+	Table       string
+	ForEachRow  bool
+	When        Expr
+	Body        []Statement
+	RawSQL      string
+}
+
+func (*CreateTriggerStmt) stmtNode() {}
+
+type DropTriggerStmt struct {
+	IfExists bool
+	Schema   string
+	Name     string
+}
+
+func (*DropTriggerStmt) stmtNode() {}
+
+type VirtualColumnDef struct {
+	Name      string
+	Unindexed bool
+}
+
+type CreateVirtualTableStmt struct {
+	IfNotExists bool
+	Schema      string
+	Name        string
+	Module      string
+	Columns     []VirtualColumnDef
+	Tokenizer   string
+	RawSQL      string
+}
+
+func (*CreateVirtualTableStmt) stmtNode() {}
+
+type AttachStmt struct {
+	Expr       Expr
+	SchemaName string
+}
+
+func (*AttachStmt) stmtNode() {}
+
+type DetachStmt struct {
+	SchemaName string
+}
+
+func (*DetachStmt) stmtNode() {}
 
 type ConflictAction uint8
 
@@ -111,6 +207,7 @@ type UpsertClause struct {
 
 type InsertStmt struct {
 	OrAction      ConflictAction
+	Schema        string
 	Table         string
 	Alias         string
 	Columns       []string
@@ -124,14 +221,16 @@ type InsertStmt struct {
 func (*InsertStmt) stmtNode() {}
 
 type SelectItem struct {
-	Star      bool
-	TableStar string
-	Expr      Expr
-	Alias     string
-	RawLabel  string
+	Star       bool
+	SchemaStar string
+	TableStar  string
+	Expr       Expr
+	Alias      string
+	RawLabel   string
 }
 
 type TableRef struct {
+	Schema   string
 	Name     string
 	Alias    string
 	Subquery *SelectStmt
@@ -216,6 +315,7 @@ const (
 )
 
 type AlterTableStmt struct {
+	Schema         string
 	Table          string
 	Action         AlterAction
 	NewColumn      ColumnDef
@@ -228,6 +328,7 @@ type AlterTableStmt struct {
 func (*AlterTableStmt) stmtNode() {}
 
 type UpdateStmt struct {
+	Schema      string
 	Table       string
 	Alias       string
 	Assignments []Assignment
@@ -238,6 +339,7 @@ type UpdateStmt struct {
 func (*UpdateStmt) stmtNode() {}
 
 type DeleteStmt struct {
+	Schema    string
 	Table     string
 	Alias     string
 	Where     Expr
@@ -275,6 +377,7 @@ type ReleaseStmt struct {
 func (*ReleaseStmt) stmtNode() {}
 
 type PragmaStmt struct {
+	Schema   string
 	Name     string
 	Arg      string
 	HasValue bool
@@ -306,8 +409,9 @@ type PlaceholderExpr struct {
 func (*PlaceholderExpr) exprNode() {}
 
 type IdentExpr struct {
-	Table string
-	Name  string
+	Schema string
+	Table  string
+	Name   string
 }
 
 func (*IdentExpr) exprNode() {}
@@ -389,6 +493,30 @@ type LikeExpr struct {
 }
 
 func (*LikeExpr) exprNode() {}
+
+type MatchExpr struct {
+	Expr    Expr
+	Pattern Expr
+	Not     bool
+}
+
+func (*MatchExpr) exprNode() {}
+
+type RaiseKind uint8
+
+const (
+	RaiseIgnore RaiseKind = iota + 1
+	RaiseRollback
+	RaiseAbort
+	RaiseFail
+)
+
+type RaiseExpr struct {
+	Kind    RaiseKind
+	Message Expr
+}
+
+func (*RaiseExpr) exprNode() {}
 
 type FuncCallExpr struct {
 	Name     string

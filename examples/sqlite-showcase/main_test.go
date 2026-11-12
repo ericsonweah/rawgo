@@ -17,14 +17,14 @@ func TestRunShowcaseEndToEnd(t *testing.T) {
 		t.Fatalf("RunShowcase failed: %v", err)
 	}
 
-	if summary.EngineVersion != "v0.2.0" {
-		t.Fatalf("EngineVersion = %q, want %q", summary.EngineVersion, "v0.2.0")
+	if summary.EngineVersion != "v0.3.0" {
+		t.Fatalf("EngineVersion = %q, want %q", summary.EngineVersion, "v0.3.0")
 	}
 	if summary.JournalMode != "wal" {
 		t.Fatalf("JournalMode = %q, want %q", summary.JournalMode, "wal")
 	}
-	if !summary.IntegrityOK {
-		t.Fatalf("expected IntegrityOK=true")
+	if !summary.IntegrityOK || !summary.ArchiveIntegrityOK {
+		t.Fatalf("expected IntegrityOK=true and ArchiveIntegrityOK=true, got %v / %v", summary.IntegrityOK, summary.ArchiveIntegrityOK)
 	}
 	if summary.PageSize != 4096 {
 		t.Fatalf("PageSize = %d, want 4096", summary.PageSize)
@@ -53,6 +53,37 @@ func TestRunShowcaseEndToEnd(t *testing.T) {
 			summary.IndexInteriorPages, summary.IndexLeafPages)
 	}
 
+	// Verify v0.3.0 triggers, views, FTS5 search, and ATTACH DATABASE archival metrics.
+	if summary.TriggerCount != 4 {
+		t.Fatalf("TriggerCount = %d, want 4", summary.TriggerCount)
+	}
+	if summary.ViewCount != 1 {
+		t.Fatalf("ViewCount = %d, want 1", summary.ViewCount)
+	}
+	if summary.VirtualTableCount != 1 {
+		t.Fatalf("VirtualTableCount = %d, want 1", summary.VirtualTableCount)
+	}
+	// 2 BOS inserts + 1 RAWGO-MOD-01 insert + 2 RAWGO-MOD-01 upsert updates = 5 trigger audit events!
+	if summary.AuditEventCount != 5 {
+		t.Fatalf("AuditEventCount = %d, want 5", summary.AuditEventCount)
+	}
+	if !summary.TriggerRejectedNegative {
+		t.Fatalf("expected BEFORE INSERT trigger guard to reject negative stock")
+	}
+	if summary.FTSTopSKU != "RAWGO-MOD-01" && summary.FTSTopSKU != "RAWGO-TELEM-04" {
+		t.Fatalf("unexpected FTSTopSKU = %q", summary.FTSTopSKU)
+	}
+	if !strings.Contains(summary.FTSHighlightedTitle, "<b>Autonomous</b>") {
+		t.Fatalf("FTSHighlightedTitle = %q, expected <b>Autonomous</b>", summary.FTSHighlightedTitle)
+	}
+	if !strings.Contains(summary.FTSSnippet, "<mark>") {
+		t.Fatalf("FTSSnippet = %q, expected <mark> tags", summary.FTSSnippet)
+	}
+	// Orders with amount_cents >= 21000: i%25 in {20, 21, 22, 23, 24} -> 5 per 25 orders * 42 cycles = 210 orders!
+	if summary.ArchivedHighValueOrders != 210 {
+		t.Fatalf("ArchivedHighValueOrders = %d, want 210", summary.ArchivedHighValueOrders)
+	}
+
 	if len(summary.WarehouseSummaries) != 3 {
 		t.Fatalf("expected 3 warehouse summary rows, got %d", len(summary.WarehouseSummaries))
 	}
@@ -73,10 +104,18 @@ func TestRunShowcaseEndToEnd(t *testing.T) {
 	if sqliteBin, err := exec.LookPath("sqlite3"); err == nil {
 		out, err := exec.Command(sqliteBin, dbPath, "PRAGMA integrity_check; SELECT stock FROM inventory WHERE sku = 'RAWGO-MOD-01';").CombinedOutput()
 		if err != nil {
-			t.Fatalf("system sqlite3 check failed: %v (%s)", err, string(out))
+			t.Fatalf("system sqlite3 check on primary DB failed: %v (%s)", err, string(out))
 		}
 		if got := strings.TrimSpace(string(out)); got != "ok\n105" {
-			t.Fatalf("system sqlite3 output = %q, want %q", got, "ok\n105")
+			t.Fatalf("system sqlite3 primary output = %q, want %q", got, "ok\n105")
+		}
+
+		archOut, err := exec.Command(sqliteBin, summary.ArchivePath, "PRAGMA integrity_check; SELECT COUNT(*) FROM high_value_orders;").CombinedOutput()
+		if err != nil {
+			t.Fatalf("system sqlite3 check on attached archive DB failed: %v (%s)", err, string(archOut))
+		}
+		if got := strings.TrimSpace(string(archOut)); got != "ok\n210" {
+			t.Fatalf("system sqlite3 archive output = %q, want %q", got, "ok\n210")
 		}
 	}
 }

@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script src="/static/theme-init.js"></script>
+  <title>{{ .Title }}</title>
+  <link rel="stylesheet" href="/static/rawcloud.css">
+  <script type="module" src="/static/rawcloud.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <span class="brand-badge" aria-hidden="true">RC</span>
+      <div>
+        <h1 class="brand-title">{{ .Title }}</h1>
+        <p class="brand-sub">
+          <span>{{ .Stats.ActivePrimitives }} Active Primitives</span> ·
+          <span>Packs: {{ .Stats.ExtensionCSV }}</span> ·
+          <span id="live-stream-pill" class="badge badge-ok">SSE Ready</span>
+        </p>
+      </div>
+    </div>
+
+    <div class="toolbar-actions">
+      <span class="operator-pill">{{ .UserName }} ({{ .UserRoles }})</span>
+
+      {{ if .CanManageSecrets }}
+      <button type="button" class="btn btn-primary" commandfor="new-secret-dialog" command="show-modal">
+        + Seal Secret
+      </button>
+      {{ end }}
+
+      {{ if .CanManageRollouts }}
+      <button type="button" class="btn" commandfor="new-rollout-dialog" command="show-modal">
+        + Canary Rollout
+      </button>
+      {{ end }}
+
+      {{ if .CanCreateRunbook }}
+      <button type="button" class="btn" commandfor="new-runbook-dialog" command="show-modal">
+        + SRE Runbook
+      </button>
+      {{ end }}
+
+      <a class="btn" href="{{ route "compliance.attestation.pdf" }}">SOC2 PDF 1.7</a>
+
+      <button type="button" class="btn btn-sm" commandfor="console-settings-dialog" command="show-modal">
+        Theme
+      </button>
+
+      <form method="post" action="{{ route "auth.logout" }}" style="display: inline;">
+        {{ csrfField .CSRFToken }}
+        <button type="submit" class="btn btn-sm">Sign Out</button>
+      </form>
+    </div>
+  </header>
+
+  <main class="console-shell">
+    {{ if .FlashMessage }}
+    <div class="banner banner-ok" role="status">{{ .FlashMessage }}</div>
+    {{ end }}
+    {{ if .ErrorBanner }}
+    <div class="banner banner-error" role="alert">{{ .ErrorBanner }}</div>
+    {{ end }}
+
+    <section class="kpi-grid" aria-label="Sovereign Control Plane Telemetry">
+      <article class="kpi-card">
+        <span class="kpi-label">Vault KMS Envelopes</span>
+        <strong class="kpi-value" id="stat-secrets">{{ .Stats.ManagedSecrets }}</strong>
+        <span class="kpi-meta">KEK Epoch v<span id="stat-kek-version">{{ .Stats.LatestKEKVersion }}</span> · Unsealed</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Canary &amp; Promoted Slots</span>
+        <strong class="kpi-value"><span id="stat-active-rollouts">{{ .Stats.ActiveRollouts }}</span> / <span id="stat-promoted-rollouts">{{ .Stats.PromotedRollouts }}</span></strong>
+        <span class="kpi-meta">Gate: {{ if .Stats.CanaryGateEnabled }}Enabled{{ else }}Blocked{{ end }}</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">FTS5 + HNSW Runbooks</span>
+        <strong class="kpi-value" id="stat-runbooks">{{ .Stats.IncidentRunbooks }}</strong>
+        <span class="kpi-meta">{{ .Stats.VectorCount }} Vectors · Porter Stemmer</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Immutable Audit / Cold Vault</span>
+        <strong class="kpi-value"><span id="stat-compliance-events">{{ .Stats.ComplianceEvents }}</span> / <span id="stat-cold-events">{{ .Stats.ColdArchivedEvents }}</span></strong>
+        <span class="kpi-meta">WAF Blocks: {{ .Stats.WAFBlockedEvents }} · Spans: {{ .Stats.StoredSpans }}</span>
+      </article>
+    </section>
+
+    <div
+      class="tablist-bar"
+      role="tablist"
+      aria-label="Control Plane Domains"
+      focusgroup="tablist nomemory"
+    >
+      <button
+        type="button"
+        role="tab"
+        id="tab-btn-vault"
+        aria-controls="panel-vault"
+        aria-selected="{{ if .TabVault }}true{{ else }}false{{ end }}"
+        data-panel="panel-vault"
+        class="tab-btn {{ if .TabVault }}is-active{{ end }}"
+      >Vault KMS &amp; Envelopes</button>
+      <button
+        type="button"
+        role="tab"
+        id="tab-btn-rollouts"
+        aria-controls="panel-rollouts"
+        aria-selected="{{ if .TabRollouts }}true{{ else }}false{{ end }}"
+        data-panel="panel-rollouts"
+        class="tab-btn {{ if .TabRollouts }}is-active{{ end }}"
+      >Blue-Green &amp; Canary Rollouts</button>
+      <button
+        type="button"
+        role="tab"
+        id="tab-btn-runbooks"
+        aria-controls="panel-runbooks"
+        aria-selected="{{ if .TabRunbooks }}true{{ else }}false{{ end }}"
+        data-panel="panel-runbooks"
+        class="tab-btn {{ if .TabRunbooks }}is-active{{ end }}"
+      >Incident Runbooks (FTS5 + AI)</button>
+      <button
+        type="button"
+        role="tab"
+        id="tab-btn-compliance"
+        aria-controls="panel-compliance"
+        aria-selected="{{ if .TabCompliance }}true{{ else }}false{{ end }}"
+        data-panel="panel-compliance"
+        class="tab-btn {{ if .TabCompliance }}is-active{{ end }}"
+      >Immutable Ledger &amp; Cold Vault</button>
+    </div>
+
+    <!-- Panel 1: Vault KMS -->
+    <section
+      id="panel-vault"
+      role="tabpanel"
+      aria-labelledby="tab-btn-vault"
+      class="panel-card"
+      {{ if not .TabVault }}hidden="until-found"{{ end }}
+    >
+      <div class="panel-header">
+        <div>
+          <h2>Shamir GF(2^8) Vault KMS &amp; Envelope-Encrypted Secrets</h2>
+          <p class="muted">Rotating a secret advances <code>default-ops-kek</code>, re-wraps the DEK, and fires SQLite trigger <code>trg_secrets_rotation_audit</code>.</p>
+        </div>
+      </div>
+
+      <div class="table-region" role="region" aria-label="Managed KMS Secrets" tabindex="0">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Secret Name</th>
+              <th>KEK Ring</th>
+              <th>Key Epoch</th>
+              <th>Rotated By</th>
+              <th>Updated UTC</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{ range .Secrets }}
+            <tr>
+              <td><code>{{ .Name }}</code></td>
+              <td>{{ .KEKName }}</td>
+              <td><span class="badge badge-accent">v{{ .KeyVersion }}</span></td>
+              <td>{{ .RotatedBy }}</td>
+              <td>{{ .UpdatedAt }}</td>
+              <td>
+                {{ if $.CanManageSecrets }}
+                <form method="post" action="{{ route "secrets.rotate" "name" .Name }}" style="display: inline;">
+                  {{ csrfField $.CSRFToken }}
+                  <button type="submit" class="btn btn-sm">Rotate KEK &amp; Rewrap</button>
+                </form>
+                {{ else }}
+                <span class="muted">Auditor Read-Only</span>
+                {{ end }}
+              </td>
+            </tr>
+            {{ end }}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Panel 2: Canary Rollouts -->
+    <section
+      id="panel-rollouts"
+      role="tabpanel"
+      aria-labelledby="tab-btn-rollouts"
+      class="panel-card"
+      {{ if not .TabRollouts }}hidden="until-found"{{ end }}
+    >
+      <div class="panel-header">
+        <div>
+          <h2>Progressive Blue-Green &amp; Canary Service Rollouts</h2>
+          <p class="muted">Gated by <code>zero-trust-canary-gate</code> feature flag and <code>Observability.Monitor.SLOs</code> burn-rate telemetry.</p>
+        </div>
+      </div>
+
+      <div class="table-region" role="region" aria-label="Service Rollouts" tabindex="0">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th>Version Tag</th>
+              <th>Phase</th>
+              <th>Canary Split</th>
+              <th>Updated UTC</th>
+              <th>Controls</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{ range .Rollouts }}
+            <tr>
+              <td><strong>{{ .ServiceName }}</strong></td>
+              <td><code>{{ .VersionTag }}</code></td>
+              <td><span class="badge">{{ .Phase }}</span></td>
+              <td>{{ .CanaryWeight }}% canary / {{ .StableWeight }}% stable</td>
+              <td>{{ .UpdatedAt }}</td>
+              <td>
+                {{ if $.CanManageRollouts }}
+                <form method="post" action="{{ route "rollouts.advance" "service" .ServiceName }}" style="display: inline;">
+                  {{ csrfField $.CSRFToken }}
+                  <button type="submit" class="btn btn-sm btn-primary">Advance Wave</button>
+                </form>
+                <form method="post" action="{{ route "rollouts.rollback" "service" .ServiceName }}" style="display: inline;">
+                  {{ csrfField $.CSRFToken }}
+                  <input type="hidden" name="reason" value="Manual zero-trust blast-radius abort">
+                  <button type="submit" class="btn btn-sm btn-danger">Rollback</button>
+                </form>
+                {{ else }}
+                <span class="muted">Auditor Read-Only</span>
+                {{ end }}
+              </td>
+            </tr>
+            {{ end }}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Panel 3: Hybrid FTS5 + AI Incident Runbooks -->
+    <section
+      id="panel-runbooks"
+      role="tabpanel"
+      aria-labelledby="tab-btn-runbooks"
+      class="panel-card"
+      {{ if not .TabRunbooks }}hidden="until-found"{{ end }}
+    >
+      <div class="panel-header">
+        <div>
+          <h2>SQLite v0.3.0 FTS5 (BM25 + Porter) &amp; HNSW Vector Runbooks</h2>
+          <p class="muted">Combines <code>runbooks_fts MATCH</code> snippets with <code>AI.Vectors</code> cosine similarity via Reciprocal Rank Fusion.</p>
+        </div>
+      </div>
+
+      <form id="runbook-search-form" method="get" action="{{ route "cloud.console" }}" class="search-bar">
+        <input type="hidden" name="tab" value="runbooks">
+        <label for="runbook-query" class="visually-hidden">Search SRE Incident Runbooks</label>
+        <input
+          type="search"
+          id="runbook-query"
+          name="q"
+          value="{{ .SearchQuery }}"
+          placeholder="Search symptoms (e.g. vault rotation envelope, canary rollback, waf env)..."
+        >
+        <button type="submit" class="btn btn-primary">Hybrid Search</button>
+      </form>
+
+      <div id="live-runbook-results" class="runbook-list">
+        {{ if .HasSearch }}
+          {{ range .SearchHits }}
+          <article class="runbook-card">
+            <div class="runbook-meta">
+              <code>{{ .Code }}</code>
+              <span class="badge">{{ .Severity }}</span>
+              <span class="muted">RRF {{ .HybridScore }} · FTS#{{ .FTSRank }} · Vec#{{ .VectorRank }}</span>
+            </div>
+            <h3>{{ .Title }}</h3>
+            <p>{{ .Snippet }}</p>
+            <p class="muted">{{ .Remediation }}</p>
+          </article>
+          {{ end }}
+        {{ else }}
+          {{ range .Runbooks }}
+          <article class="runbook-card">
+            <div class="runbook-meta">
+              <code>{{ .Code }}</code>
+              <span class="badge">{{ .Severity }}</span>
+            </div>
+            <h3>{{ .Title }}</h3>
+            <p>{{ .Summary }}</p>
+            <p class="muted">{{ .Remediation }}</p>
+          </article>
+          {{ end }}
+        {{ end }}
+      </div>
+    </section>
+
+    <!-- Panel 4: Immutable Compliance Ledger & Cold Vault -->
+    <section
+      id="panel-compliance"
+      role="tabpanel"
+      aria-labelledby="tab-btn-compliance"
+      class="panel-card"
+      {{ if not .TabCompliance }}hidden="until-found"{{ end }}
+    >
+      <div class="panel-header">
+        <div>
+          <h2>Trigger-Immutable Compliance Ledger &amp; Cold Vault Archive</h2>
+          <p class="muted">Protected by <code>trg_compliance_immutable_delete</code> &amp; <code>trg_compliance_immutable_update</code>; archived via <code>ATTACH DATABASE</code>.</p>
+        </div>
+        <div class="toolbar-actions">
+          {{ if .CanSnapshotCold }}
+          <form method="post" action="{{ route "compliance.snapshot" }}">
+            {{ csrfField .CSRFToken }}
+            <button type="submit" class="btn btn-primary">Snapshot Cold Vault (ATTACH DB)</button>
+          </form>
+          {{ end }}
+          <a class="btn" href="{{ route "compliance.attestation.pdf" }}">Download Attestation PDF</a>
+        </div>
+      </div>
+
+      <div class="table-region" role="region" aria-label="Immutable Compliance Ledger" tabindex="0">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Event Kind</th>
+              <th>Target</th>
+              <th>Actor</th>
+              <th>Detail</th>
+              <th>Timestamp</th>
+            </tr>
+          </thead>
+          <tbody id="compliance-ledger-body">
+            {{ range .ComplianceEvents }}
+            <tr>
+              <td>#{{ .ID }}</td>
+              <td><code>{{ .EventKind }}</code></td>
+              <td>{{ .Target }}</td>
+              <td>{{ .Actor }}</td>
+              <td>{{ .Detail }}</td>
+              <td>{{ .CreatedAt }}</td>
+            </tr>
+            {{ end }}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div id="live-event-announcer" class="live-feed" aria-live="polite">
+      Ready · MCP <code>{{ .MCPEndpoint }}</code> · RPC <code>{{ .RPCEndpoint }}</code> · OTLP <code>{{ .OTLPEndpoint }}</code>
+    </div>
+  </main>
+
+  <!-- Modal 1: Seal New Vault Secret -->
+  <dialog id="new-secret-dialog" class="modal-dialog" closedby="any" aria-labelledby="dlg-secret-title">
+    <form method="post" action="{{ route "secrets.create" }}" class="modal-body">
+      {{ csrfField .CSRFToken }}
+      <h2 id="dlg-secret-title">Seal Envelope-Encrypted Secret</h2>
+      <div class="field">
+        <label for="secret-name-input">Secret Identifier</label>
+        <input
+          type="text"
+          id="secret-name-input"
+          name="name"
+          required
+          minlength="3"
+          maxlength="64"
+          placeholder="prod-redis-tls-key"
+          data-error="secret-name-error"
+        >
+        <div id="secret-name-error" class="error-msg">Secret name must be 3–64 characters.</div>
+      </div>
+      <div class="field">
+        <label for="secret-plaintext-input">Plaintext Material (encrypted via AES-256-GCM DEK + KEK)</label>
+        <textarea
+          id="secret-plaintext-input"
+          name="plaintext"
+          required
+          minlength="4"
+          rows="3"
+          data-error="secret-plaintext-error"
+        ></textarea>
+        <div id="secret-plaintext-error" class="error-msg">Enter at least 4 characters of secret material.</div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" commandfor="new-secret-dialog" command="close">Cancel</button>
+        <button type="submit" class="btn btn-primary">Encrypt &amp; Persist</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal 2: Start Canary Rollout -->
+  <dialog id="new-rollout-dialog" class="modal-dialog" closedby="any" aria-labelledby="dlg-rollout-title">
+    <form method="post" action="{{ route "rollouts.start" }}" class="modal-body">
+      {{ csrfField .CSRFToken }}
+      <h2 id="dlg-rollout-title">Start Blue-Green Canary Rollout</h2>
+      <div class="field">
+        <label for="rollout-service-input">Service Name</label>
+        <input
+          type="text"
+          id="rollout-service-input"
+          name="service_name"
+          required
+          minlength="3"
+          placeholder="zero-trust-auth-proxy"
+          data-error="rollout-service-error"
+        >
+        <div id="rollout-service-error" class="error-msg">Enter a valid service name (3–64 chars).</div>
+      </div>
+      <div class="field">
+        <label for="rollout-version-input">Candidate Version Tag</label>
+        <input
+          type="text"
+          id="rollout-version-input"
+          name="version_tag"
+          required
+          minlength="2"
+          placeholder="v3.1.0-rc1"
+          data-error="rollout-version-error"
+        >
+        <div id="rollout-version-error" class="error-msg">Enter a candidate version tag.</div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" commandfor="new-rollout-dialog" command="close">Cancel</button>
+        <button type="submit" class="btn btn-primary">Launch 10% Canary</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal 3: Publish SRE Runbook -->
+  <dialog id="new-runbook-dialog" class="modal-dialog" closedby="any" aria-labelledby="dlg-runbook-title">
+    <form method="post" action="{{ route "runbooks.create" }}" class="modal-body">
+      {{ csrfField .CSRFToken }}
+      <h2 id="dlg-runbook-title">Publish SRE Incident Runbook</h2>
+      <div class="field">
+        <label for="rb-code-input">Runbook Code</label>
+        <input type="text" id="rb-code-input" name="code" required minlength="4" placeholder="RB-PKI-05" data-error="rb-code-error">
+        <div id="rb-code-error" class="error-msg">Enter a 4–24 character runbook code.</div>
+      </div>
+      <div class="field">
+        <label for="rb-title-input">Title</label>
+        <input type="text" id="rb-title-input" name="title" required minlength="6" placeholder="ACME HTTP-01 Renewal &amp; OCSP Stapling Recovery">
+      </div>
+      <div class="field">
+        <label for="rb-severity-input">Severity</label>
+        <select id="rb-severity-input" name="severity">
+          <option value="high">high</option>
+          <option value="critical">critical</option>
+          <option value="medium">medium</option>
+          <option value="low">low</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="rb-summary-input">Executive Summary</label>
+        <input type="text" id="rb-summary-input" name="summary" required minlength="10" placeholder="Diagnose RFC 8555 challenge validation and zero-downtime TLS reload.">
+      </div>
+      <div class="field">
+        <label for="rb-remediation-input">Remediation Playbook</label>
+        <textarea id="rb-remediation-input" name="remediation" required minlength="16" rows="3"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" commandfor="new-runbook-dialog" command="close">Cancel</button>
+        <button type="submit" class="btn btn-primary">Publish to FTS5 &amp; HNSW</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal 4: Theme Settings -->
+  <dialog id="console-settings-dialog" class="modal-dialog" closedby="any" aria-labelledby="dlg-settings-title">
+    <div class="modal-body">
+      <h2 id="dlg-settings-title">Color Scheme Preference</h2>
+      <fieldset class="theme-fieldset">
+        <legend class="muted">Select Sovereign Console Theme</legend>
+        <label><input type="radio" name="theme-preference" value="system" checked> System Automatic (light-dark)</label>
+        <label><input type="radio" name="theme-preference" value="light"> High-Clarity Light</label>
+        <label><input type="radio" name="theme-preference" value="dark"> Deep Operations Dark</label>
+      </fieldset>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-primary" commandfor="console-settings-dialog" command="close">Done</button>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>

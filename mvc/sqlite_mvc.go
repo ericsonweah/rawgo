@@ -188,16 +188,20 @@ func (m *SQLiteManager) registerRoutes() {
 		openCount := len(m.dbs)
 		m.mu.Unlock()
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"driver":                 sqlite.DriverName,
-			"primitive_version":      sqlite.Version,
-			"format":                 "SQLite format 3",
-			"cgo_enabled":            false,
-			"open_databases":         openCount,
-			"sqlite_version":         sqlite.SQLiteVersionNumber,
-			"wal_supported":          true,
-			"cte_window_supported":   true,
-			"alter_table_supported":  true,
-			"foreign_keys_supported": true,
+			"driver":                    sqlite.DriverName,
+			"primitive_version":         sqlite.Version,
+			"format":                    "SQLite format 3",
+			"cgo_enabled":               false,
+			"open_databases":            openCount,
+			"sqlite_version":            sqlite.SQLiteVersionNumber,
+			"wal_supported":             true,
+			"cte_window_supported":      true,
+			"alter_table_supported":     true,
+			"foreign_keys_supported":    true,
+			"triggers_supported":        true,
+			"views_supported":           true,
+			"fts5_supported":            true,
+			"attach_database_supported": true,
 		})
 	})
 

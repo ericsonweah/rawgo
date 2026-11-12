@@ -1,7 +1,7 @@
 #!/bin/sh
 # verify_all.sh — Runs go vet, go test -race, @rawgo/frontend + @rawgo/reactive
 # zero-dependency and export checks, and rawgo verify-deps + audit + release-prepare
-# across all 300 standalone primitives, mvc (root + core + packs), and all 465 reference applications (766 Go modules).
+# across all 300 standalone primitives, mvc (root + core + packs), and all 467 reference applications (768 Go modules).
 
 set -eu
 

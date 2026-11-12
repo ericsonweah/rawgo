@@ -43,7 +43,7 @@ func (p *Pack) Name() string { return "data" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "sqlite", ModulePath: "rawgo.local/primitives/sqlite", Version: "v0.2.0"},
+		{Name: "sqlite", ModulePath: "rawgo.local/primitives/sqlite", Version: "v0.3.0"},
 		{Name: "sql", ModulePath: "rawgo.local/primitives/sql", Version: "v0.2.0"},
 		{Name: "search", ModulePath: "rawgo.local/primitives/search", Version: "v0.1.0"},
 	}
@@ -77,10 +77,11 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodGet, "/_packs/data/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"pack":          "data",
-			"sqlite_driver": sqlite.DriverName,
-			"sqlite_path":   p.SQLitePath,
-			"sql_dialects":  []string{rawsql.MySQL.Name(), rawsql.Postgres.Name(), "sqlite"},
+			"pack":           "data",
+			"sqlite_driver":  sqlite.DriverName,
+			"sqlite_version": sqlite.Version,
+			"sqlite_path":    p.SQLitePath,
+			"sql_dialects":   []string{rawsql.MySQL.Name(), rawsql.Postgres.Name(), "sqlite"},
 		})
 	}))
 	return nil

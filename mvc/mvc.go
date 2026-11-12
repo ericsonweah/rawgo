@@ -1,5 +1,5 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
-// composed directly from the public APIs of RawGo's 292 standalone primitives.
+// composed directly from the public APIs of RawGo's 300 standalone primitives.
 // For lean applications needing only the 20 core web/application primitives with
 // opt-in domain packs, see rawgo.local/mvc/core and rawgo.local/mvc/packs/*.
 package mvc
@@ -108,9 +108,9 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "faker" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "router" || n == "pm" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "sql" || n == "sqlite" {
+		if n == "faker" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "router" || n == "pm" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "sql" {
 			ver = "v0.2.0"
-		} else if n == "tcp" || n == "auth" || n == "access" || n == "queue" || n == "unified" {
+		} else if n == "tcp" || n == "auth" || n == "access" || n == "queue" || n == "unified" || n == "sqlite" {
 			ver = "v0.3.0"
 		} else if n == "storage" {
 			ver = "v0.4.0"

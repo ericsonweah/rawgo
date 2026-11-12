@@ -253,7 +253,7 @@ require (
 	rawgo.local/primitives/spectral v0.1.0
 	rawgo.local/primitives/sph v0.1.0
 	rawgo.local/primitives/sql v0.2.0
-	rawgo.local/primitives/sqlite v0.2.0
+	rawgo.local/primitives/sqlite v0.3.0
 	rawgo.local/primitives/sqp v0.1.0
 	rawgo.local/primitives/stm v0.1.0
 	rawgo.local/primitives/stoerwagner v0.1.0
@@ -324,6 +324,7 @@ replace (
 	rawgo.local/primitives/auth => ../primitives/auth
 	rawgo.local/primitives/automata => ../primitives/automata
 	rawgo.local/primitives/baumwelch => ../primitives/baumwelch
+	rawgo.local/primitives/bch => ../primitives/bch
 	rawgo.local/primitives/bdd => ../primitives/bdd
 	rawgo.local/primitives/bdf => ../primitives/bdf
 	rawgo.local/primitives/belief => ../primitives/belief
@@ -334,6 +335,7 @@ replace (
 	rawgo.local/primitives/bitap => ../primitives/bitap
 	rawgo.local/primitives/blossom => ../primitives/blossom
 	rawgo.local/primitives/bridge => ../primitives/bridge
+	rawgo.local/primitives/bronkerbosch => ../primitives/bronkerbosch
 	rawgo.local/primitives/broyden => ../primitives/broyden
 	rawgo.local/primitives/bson => ../primitives/bson
 	rawgo.local/primitives/buchi => ../primitives/buchi
@@ -396,12 +398,15 @@ replace (
 	rawgo.local/primitives/fhe => ../primitives/fhe
 	rawgo.local/primitives/fista => ../primitives/fista
 	rawgo.local/primitives/fmindex => ../primitives/fmindex
+	rawgo.local/primitives/fmm => ../primitives/fmm
 	rawgo.local/primitives/formula => ../primitives/formula
 	rawgo.local/primitives/fountain => ../primitives/fountain
 	rawgo.local/primitives/frankwolfe => ../primitives/frankwolfe
 	rawgo.local/primitives/fst => ../primitives/fst
 	rawgo.local/primitives/fvm => ../primitives/fvm
 	rawgo.local/primitives/gametheory => ../primitives/gametheory
+	rawgo.local/primitives/gaussquad => ../primitives/gaussquad
+	rawgo.local/primitives/gentzen => ../primitives/gentzen
 	rawgo.local/primitives/geo => ../primitives/geo
 	rawgo.local/primitives/geodb => ../primitives/geodb
 	rawgo.local/primitives/glushkov => ../primitives/glushkov
@@ -483,11 +488,13 @@ replace (
 	rawgo.local/primitives/orderbook => ../primitives/orderbook
 	rawgo.local/primitives/ot => ../primitives/ot
 	rawgo.local/primitives/pade => ../primitives/pade
+	rawgo.local/primitives/parareal => ../primitives/parareal
 	rawgo.local/primitives/pareto => ../primitives/pareto
 	rawgo.local/primitives/parquet => ../primitives/parquet
 	rawgo.local/primitives/particlefilter => ../primitives/particlefilter
 	rawgo.local/primitives/payment => ../primitives/payment
 	rawgo.local/primitives/pdf => ../primitives/pdf
+	rawgo.local/primitives/pdhg => ../primitives/pdhg
 	rawgo.local/primitives/pdr => ../primitives/pdr
 	rawgo.local/primitives/pegger => ../primitives/pegger
 	rawgo.local/primitives/petri => ../primitives/petri
@@ -559,6 +566,7 @@ replace (
 	rawgo.local/primitives/succinct => ../primitives/succinct
 	rawgo.local/primitives/support => ../primitives/support
 	rawgo.local/primitives/suurballe => ../primitives/suurballe
+	rawgo.local/primitives/sylvester => ../primitives/sylvester
 	rawgo.local/primitives/symplectic => ../primitives/symplectic
 	rawgo.local/primitives/tarjan => ../primitives/tarjan
 	rawgo.local/primitives/tcp => ../primitives/tcp
@@ -598,12 +606,4 @@ replace (
 	rawgo.local/primitives/ws => ../primitives/ws
 	rawgo.local/primitives/yen => ../primitives/yen
 	rawgo.local/primitives/zkp => ../primitives/zkp
-	rawgo.local/primitives/bch => ../primitives/bch
-	rawgo.local/primitives/bronkerbosch => ../primitives/bronkerbosch
-	rawgo.local/primitives/fmm => ../primitives/fmm
-	rawgo.local/primitives/gaussquad => ../primitives/gaussquad
-	rawgo.local/primitives/gentzen => ../primitives/gentzen
-	rawgo.local/primitives/parareal => ../primitives/parareal
-	rawgo.local/primitives/pdhg => ../primitives/pdhg
-	rawgo.local/primitives/sylvester => ../primitives/sylvester
 )
