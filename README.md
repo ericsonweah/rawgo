@@ -53,14 +53,18 @@ RawGo/
 │   ├── tcp/          # Standalone TCP server & pooled multiplexed client, Envelope v1 wire protocol, TLS/mTLS, slow-peer defense & replay safety
 │   ├── udp/          # Standalone UDP server & client, Envelope v1 wire protocol, stateless cookie challenge, anti-amplification, AEAD & fragmentation
 │   ├── ws/           # Standalone RFC 6455 & RFC 7692 WebSocket server, Go client & vanilla JS browser client, bidirectional RPC, rooms & presence
+│   ├── quic/         # Standalone RFC 9000/9001 TLS 1.3 QUIC (v0.2.0), RFC 9114 HTTP/3, RFC 9204 QPACK, RFC 9297 WebTransport & 0-RTT/1-RTT UDP
 │   ├── acme/          # Standalone RFC 8555 ACME v2 TLS lifecycle: ES256 JWS, HTTP-01, RFC 8737 TLS-ALPN-01, DNS-01, AES-256-GCM FileCertStore, singleflight Manager & LocalTestCA
 │   ├── unified/      # Standalone multiprotocol server & client (v0.3.0): single-port HTTP/WS/TCP/UDP + QUIC demux, hitless FD/SCM_RIGHTS handoff, PROXY v1/v2 & GetCertificate
 │   ├── bridge/       # Standalone cross-language network bridge (v0.2.0): SSRF/Unix confinement, TCPRelay/UDPRelay/HTTPRelay, bidirectional "RBG1" callbacks & native FastCGI v1 (php-fpm)
+│   ├── mcp/          # Standalone Model Context Protocol (MCP 2025-03-26 / 2024-11-05) Server & Client: Stdio, Streamable HTTP+SSE, MemoryPipe, typed tools, RFC 6570 resources, prompts & sampling
+│   ├── lsp/          # Standalone Language Server Protocol (LSP 3.17) server, workspace AST indexer, UTF-16 incremental sync, Blade/.rawgo.html/.env/i18n diagnostics, completions, hover & definition
 │   ├── security/     # Browser/HTTP security, BREACH CSRF, CSP nonces, CORS, 32-shard rate/concurrency limits, webhooks, SSRF guard & crypto
 │   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
 │   ├── router/       # Standalone HTTP router & message dispatcher (v0.2.0): ServeMux/PathValue interop, groups/constraints, TrustedHostPolicy & zero-I/O Dispatcher[M]
 │   ├── store/        # Durable ACID WAL transactional document/table store & schema migrations
-│   ├── sql/          # Standalone SQL persistence: pure-Go MySQL 8.4/MariaDB 12.3 wire driver, exp PG v3, query builder, Decimal mapper, tx/savepoints & Migrator
+│   ├── sqlite/       # Standalone 100% pure-Go (zero-CGo) SQLite 3 binary file engine ("SQLite format 3\x00" B-Trees, rollback journal, SQL planner & database/sql driver)
+│   ├── sql/          # Standalone SQL persistence: pure-Go MySQL 8.4/MariaDB 12.3 wire driver, exp PG v3, SQLiteDialect, query builder, Decimal mapper, tx/savepoints & Migrator
 │   ├── journal/      # Standalone append-only durable journal: segmented CRC32C Format v1, atomic batches, recovery, checkpoints & retention
 │   ├── bson/         # BSON 1.1 & Extended JSON v2 engine: all 21 types, Decimal128, ObjectID, 0-alloc Raw & codecs
 │   ├── hash/         # Cryptographic digests, BLAKE2b, Argon2id/PBKDF2 passwords, HMAC/MACRing, HKDF & FS manifests
@@ -138,8 +142,13 @@ RawGo/
 │   └── test/         # Standalone testing toolkit: 0-alloc assertions, cycle-safe diffs, SafeTB, ResourceStack, Spy, dual-mode HTTP, synctest/Eventually, golden snapshots, property shrinking & go test -json reporter
 ├── frontend/         # @rawgo/frontend v1.2.0: 17-package zero-dependency ESM browser runtime (reactive, view, live, events, editor, highlighter, ws-client, pwa, push, helpers, components, sdspa, auth, ai, i18n, feature, nexos)
 │   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
-├── mvc/              # Integrated MVC framework & CLI tooling (cmd/rawgo) composed from primitives
+├── mvc/              # Integrated 292-primitive MVC framework, lean 20-primitive kernel (mvc/core), opt-in packs (mvc/packs/{ai,data,protocol}) & CLI tooling (cmd/rawgo)
 └── examples/
+    ├── mvc-core-showcase/    # Lean 20-primitive Core MVC Kernel + opt-in Extension showcase (Go 1.27 lazy module pruning)
+    ├── sqlite-showcase/      # Standalone pure-Go SQLite 3 B-Tree engine, database/sql & /usr/bin/sqlite3 bidirectional interop showcase
+    ├── mcp-showcase/         # Standalone Model Context Protocol (MCP) Stdio & Streamable HTTP+SSE server/client, typed tools, RFC 6570 resources & sampling showcase
+    ├── lsp-showcase/         # Standalone Language Server Protocol (LSP 3.17) server/client, Blade/.rawgo.html/.env diagnostics & cross-file Go-to-Definition showcase
+    ├── quic-showcase/        # Standalone RFC 9000/9001 TLS 1.3 QUIC v0.2.0, RFC 9114 HTTP/3, RFC 9204 QPACK & RFC 9297 WebTransport showcase
     ├── isomorphic-studio/    # Flagship full-stack isomorphic studio: Universal Views, Editor Studio, SchemaValidator, UniversalEventFabric & SQL+NoSQL in Headless Chrome
     ├── standalone-showcase/  # Ordinary Go app consuming primitives directly without MVC
     ├── live-showcase/        # All standalone rawgo-live interactive demonstrations (zero MVC/sibling deps)
@@ -432,7 +441,16 @@ cd examples/opsboard && GOWORK=off go run ./cmd/opsboard routes
 cd examples/opsboard && GOWORK=off go run ./cmd/opsboard
 cd examples/isomorphic-studio && GOWORK=off go run .
 
-# 6. Isomorphic Developer CLI generators, schema exporter, AI/Search/NexosJS inspectors & release rehearsal
+# 7. Next-Level DX, Modular Kernel & Wire-Standard Primitives (LSP, Typegen, Hot-Reload Dev, SQLite, MCP, HTTP/3)
+cd mvc && GOWORK=off go run ./cmd/rawgo lsp --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo typegen --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo dev --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo sqlite-inspect --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo mcp-inspect --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo h3-inspect --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo scaffold --dir /tmp/core-app --profile core
+
+# 8. Isomorphic Developer CLI generators, schema exporter, AI/Search/NexosJS inspectors & release rehearsal
 cd mvc && GOWORK=off go run ./cmd/rawgo make:universal-view --dir /tmp/uv-demo --name studio.workspace
 cd mvc && GOWORK=off go run ./cmd/rawgo make:live --dir /tmp/live-demo --name ProposalCounter
 cd mvc && GOWORK=off go run ./cmd/rawgo export:schemas --preset proposal --name articleProposal

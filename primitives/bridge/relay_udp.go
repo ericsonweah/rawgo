@@ -68,13 +68,15 @@ type UDPRelay struct {
 	sessions map[string]*udpPeerSession
 	lru      *list.List // front = most recently active, back = least recently active
 
-	stopSweep chan struct{}
-	stopOnce  sync.Once
-	wg        sync.WaitGroup
-	closed    atomic.Bool
+	stopSweep    chan struct{}
+	stopOnce     sync.Once
+	sweepStarted bool
+	wg           sync.WaitGroup
+	closed       atomic.Bool
 }
 
-// NewUDPRelay validates cfg against DestinationPolicy and starts bounded idle-session reclamation.
+// NewUDPRelay validates cfg against DestinationPolicy without starting background goroutines
+// until the first UDP datagram session is created.
 func NewUDPRelay(cfg UDPRelayConfig) (*UDPRelay, error) {
 	netName := strings.ToLower(strings.TrimSpace(cfg.Target.Network))
 	if netName == "" {
@@ -126,8 +128,6 @@ func NewUDPRelay(cfg UDPRelayConfig) (*UDPRelay, error) {
 		lru:        list.New(),
 		stopSweep:  make(chan struct{}),
 	}
-	r.wg.Add(1)
-	go r.sweepIdleLoop()
 	return r, nil
 }
 
@@ -299,6 +299,11 @@ func (r *UDPRelay) getOrCreateSession(downstreamPC net.PacketConn, remoteAddr ne
 	sess.lruElem = r.lru.PushFront(sess)
 	r.sessions[key] = sess
 	r.metrics.UDPActiveSessions.Store(int64(len(r.sessions)))
+	if !r.sweepStarted {
+		r.sweepStarted = true
+		r.wg.Add(1)
+		go r.sweepIdleLoop()
+	}
 	r.wg.Add(1)
 	r.mu.Unlock()
 

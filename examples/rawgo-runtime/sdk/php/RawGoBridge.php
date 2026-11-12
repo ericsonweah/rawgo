@@ -4,14 +4,17 @@ declare(strict_types=1);
 namespace RawGo\Bridge;
 
 /**
- * RawGoBridge — Reusable Zero-Dependency PHP 8.1+ Guest SDK for rawgo.bridge/v1 ("RBG1" v1.1).
+ * RawGoBridge — Reusable Zero-Dependency PHP 8.1+ Guest SDK for rawgo.bridge/v1 ("RBG1" v1.2).
  *
  * Capabilities:
  *  - Binary 24-byte "RBG1" framing over Unix domain sockets or TCP streams
- *  - HELLO / HELLO_ACK capability & size-bound negotiation
+ *  - HELLO / HELLO_ACK capability & size-bound negotiation (v1.0, v1.1, and v1.2 compatible)
  *  - Unary handlers, ordered server-streaming ($ctx->sendChunk), cooperative wire CANCEL
  *  - Bidirectional Worker -> Go Host RPC ($ctx->callHost) with deferred frame queueing
- *    so multiplexed inbound calls never deadlock a single-threaded PHP worker
+ *    so multiplexed inbound calls or events never deadlock a single-threaded PHP worker
+ *  - Asynchronous bidirectional pub/sub event push (FRAME_EVENT = 0x0C, "event_push"):
+ *    $worker->onEvent($pattern, $fn), $worker->subscribeTopics([...]), $ctx->publishEvent(...)
+ *  - Polyglot durable queue & compensating saga helpers: $ctx->enqueueJob(...), $ctx->executeSaga(...)
  *  - W3C Trace Context (traceparent) extraction, child span generation, and remote span reporting
  */
 final class Wire
@@ -19,7 +22,7 @@ final class Wire
     public const MAGIC = 'RBG1';
     public const CONTRACT = 'rawgo.bridge/v1';
     public const VERSION_MAJOR = 1;
-    public const VERSION_MINOR = 1;
+    public const VERSION_MINOR = 2;
     public const HEADER_SIZE = 24;
 
     public const FRAME_HELLO        = 0x01;
@@ -33,6 +36,7 @@ final class Wire
     public const FRAME_PONG         = 0x09;
     public const FRAME_ERROR        = 0x0A;
     public const FRAME_GOAWAY       = 0x0B;
+    public const FRAME_EVENT        = 0x0C;
 
     public const FLAG_END_STREAM = 0x01;
     public const FLAG_IDEMPOTENT = 0x02;
@@ -139,6 +143,52 @@ final class Wire
     {
         return bin2hex(random_bytes($bytes));
     }
+
+    public static function matchesTopic(string $pattern, string $topic): bool
+    {
+        $pattern = trim($pattern);
+        $topic = trim($topic);
+        if ($pattern === '' || $topic === '') {
+            return false;
+        }
+        if ($pattern === '**' || $pattern === $topic) {
+            return true;
+        }
+        $pParts = explode('.', $pattern);
+        $tParts = explode('.', $topic);
+        return self::matchSegments($pParts, 0, $tParts, 0);
+    }
+
+    /**
+     * @param list<string> $p
+     * @param list<string> $t
+     */
+    private static function matchSegments(array $p, int $pi, array $t, int $ti): bool
+    {
+        while ($pi < count($p)) {
+            $seg = $p[$pi];
+            if ($seg === '**') {
+                if ($pi === count($p) - 1) {
+                    return true;
+                }
+                for ($k = $ti; $k <= count($t); $k++) {
+                    if (self::matchSegments($p, $pi + 1, $t, $k)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if ($ti >= count($t)) {
+                return false;
+            }
+            if ($seg !== '*' && $seg !== $t[$ti]) {
+                return false;
+            }
+            $pi++;
+            $ti++;
+        }
+        return $ti === count($t);
+    }
 }
 
 final class CallContext
@@ -152,6 +202,7 @@ final class CallContext
     /** @param callable(string,string,array<string,string>,int):array $callHostFn */
     /** @param callable(int,string,string):bool $sendChunkFn */
     /** @param callable(int):bool $isCancelledFn */
+    /** @param null|callable(string,string,string,array<string,string>,string):bool $publishEventFn */
     public function __construct(
         public readonly int $correlationId,
         public readonly string $operation,
@@ -162,6 +213,7 @@ final class CallContext
         private $callHostFn,
         private $sendChunkFn,
         private $isCancelledFn,
+        private $publishEventFn = null,
     ) {
         $tpHeader = (string)($headers['traceparent'] ?? $headers['Traceparent'] ?? '');
         $parsed = $tpHeader !== '' ? Wire::parseTraceparent($tpHeader) : null;
@@ -194,6 +246,62 @@ final class CallContext
         return ($this->callHostFn)($operation, $payload, $headers, $deadlineMs);
     }
 
+    public function publishEvent(
+        string $topic,
+        string|array $payload = '',
+        array $headers = [],
+        string $eventId = '',
+        string $contentType = 'application/json'
+    ): bool {
+        $rawPayload = is_array($payload)
+            ? (string)json_encode($payload, JSON_UNESCAPED_SLASHES)
+            : $payload;
+        $headers['traceparent'] = $this->childTraceparent;
+        if ($this->publishEventFn !== null) {
+            return ($this->publishEventFn)($topic, $rawPayload, $contentType, $headers, $eventId);
+        }
+        $res = $this->callHost('host.event.publish', (string)json_encode([
+            'event_id'     => $eventId,
+            'topic'        => $topic,
+            'content_type' => $contentType,
+            'headers'      => $headers,
+            'payload'      => is_array($payload) ? $payload : $rawPayload,
+        ], JSON_UNESCAPED_SLASHES), ['content-type' => 'application/json']);
+        return ($res['status'] ?? 500) < 400;
+    }
+
+    public function enqueueJob(string $jobType, array|string $payload = [], array $options = [], int $deadlineMs = 5000): array
+    {
+        $req = array_merge($options, [
+            'type'    => $jobType,
+            'payload' => $payload,
+        ]);
+        $res = $this->callHost(
+            'host.queue.enqueue',
+            (string)json_encode($req, JSON_UNESCAPED_SLASHES),
+            ['content-type' => 'application/json'],
+            $deadlineMs
+        );
+        $decoded = json_decode((string)($res['payload'] ?? ''), true);
+        return is_array($decoded) ? $decoded : ['status' => $res['status'] ?? 200];
+    }
+
+    public function executeSaga(string $sagaName, array|string $input = [], array $options = [], int $deadlineMs = 10000): array
+    {
+        $req = array_merge($options, [
+            'saga'  => $sagaName,
+            'input' => $input,
+        ]);
+        $res = $this->callHost(
+            'host.saga.execute',
+            (string)json_encode($req, JSON_UNESCAPED_SLASHES),
+            ['content-type' => 'application/json'],
+            $deadlineMs
+        );
+        $decoded = json_decode((string)($res['payload'] ?? ''), true);
+        return is_array($decoded) ? $decoded : ['status' => $res['status'] ?? 200];
+    }
+
     public function sendChunk(string $payload, string $contentType = 'application/octet-stream'): bool
     {
         $this->seq++;
@@ -206,12 +314,112 @@ final class CallContext
     }
 }
 
+final class EventContext
+{
+    public readonly string $spanId;
+    public readonly string $traceId;
+    public readonly string $parentSpanId;
+    public readonly string $childTraceparent;
+
+    /** @param callable(string,string,array<string,string>,int):array $callHostFn */
+    /** @param null|callable(string,string,string,array<string,string>,string):bool $publishEventFn */
+    public function __construct(
+        public readonly string $eventId,
+        public readonly string $topic,
+        public readonly string $source,
+        public readonly int $timestampMs,
+        public readonly string $payload,
+        public readonly string $contentType,
+        public readonly array $headers,
+        string $wireTraceId,
+        private $callHostFn,
+        private $publishEventFn = null,
+    ) {
+        $tpHeader = (string)($headers['traceparent'] ?? $headers['Traceparent'] ?? '');
+        $parsed = $tpHeader !== '' ? Wire::parseTraceparent($tpHeader) : null;
+        $this->spanId = Wire::randomHex(8);
+        if ($parsed !== null) {
+            $this->traceId = $parsed['trace_id'];
+            $this->parentSpanId = $parsed['parent_id'];
+        } elseif (strlen($wireTraceId) === 32) {
+            $this->traceId = strtolower($wireTraceId);
+            $this->parentSpanId = '';
+        } else {
+            $this->traceId = Wire::randomHex(16);
+            $this->parentSpanId = '';
+        }
+        $this->childTraceparent = sprintf('00-%s-%s-01', $this->traceId, $this->spanId);
+    }
+
+    public function json(): array
+    {
+        if ($this->payload === '') {
+            return [];
+        }
+        $decoded = json_decode($this->payload, true);
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    public function callHost(string $operation, string $payload = '', array $headers = [], int $deadlineMs = 5000): array
+    {
+        $headers['traceparent'] = $this->childTraceparent;
+        return ($this->callHostFn)($operation, $payload, $headers, $deadlineMs);
+    }
+
+    public function publishEvent(
+        string $topic,
+        string|array $payload = '',
+        array $headers = [],
+        string $eventId = '',
+        string $contentType = 'application/json'
+    ): bool {
+        $rawPayload = is_array($payload)
+            ? (string)json_encode($payload, JSON_UNESCAPED_SLASHES)
+            : $payload;
+        $headers['traceparent'] = $this->childTraceparent;
+        if ($this->publishEventFn !== null) {
+            return ($this->publishEventFn)($topic, $rawPayload, $contentType, $headers, $eventId);
+        }
+        return false;
+    }
+
+    public function enqueueJob(string $jobType, array|string $payload = [], array $options = [], int $deadlineMs = 5000): array
+    {
+        $req = array_merge($options, ['type' => $jobType, 'payload' => $payload]);
+        $res = $this->callHost(
+            'host.queue.enqueue',
+            (string)json_encode($req, JSON_UNESCAPED_SLASHES),
+            ['content-type' => 'application/json'],
+            $deadlineMs
+        );
+        $decoded = json_decode((string)($res['payload'] ?? ''), true);
+        return is_array($decoded) ? $decoded : ['status' => $res['status'] ?? 200];
+    }
+
+    public function executeSaga(string $sagaName, array|string $input = [], array $options = [], int $deadlineMs = 10000): array
+    {
+        $req = array_merge($options, ['saga' => $sagaName, 'input' => $input]);
+        $res = $this->callHost(
+            'host.saga.execute',
+            (string)json_encode($req, JSON_UNESCAPED_SLASHES),
+            ['content-type' => 'application/json'],
+            $deadlineMs
+        );
+        $decoded = json_decode((string)($res['payload'] ?? ''), true);
+        return is_array($decoded) ? $decoded : ['status' => $res['status'] ?? 200];
+    }
+}
+
 final class BridgeWorker
 {
     /** @var array<string, callable(CallContext):array> */
     private array $unaryHandlers = [];
     /** @var array<string, callable(CallContext):array> */
     private array $streamHandlers = [];
+    /** @var list<array{pattern: string, handler: callable(EventContext):void}> */
+    private array $eventHandlers = [];
+    /** @var list<string> */
+    private array $subscribedTopics = [];
 
     public function __construct(
         private readonly string $serviceName = 'rawphp-sdk-worker',
@@ -227,6 +435,29 @@ final class BridgeWorker
     public function onStream(string $operation, callable $handler): self
     {
         $this->streamHandlers[$operation] = $handler;
+        return $this;
+    }
+
+    public function onEvent(string $topicPattern, callable $handler): self
+    {
+        $this->eventHandlers[] = ['pattern' => $topicPattern, 'handler' => $handler];
+        if (!in_array($topicPattern, $this->subscribedTopics, true)) {
+            $this->subscribedTopics[] = $topicPattern;
+        }
+        return $this;
+    }
+
+    /**
+     * @param list<string> $topics
+     */
+    public function subscribeTopics(array $topics): self
+    {
+        foreach ($topics as $t) {
+            $trimmed = trim((string)$t);
+            if ($trimmed !== '' && !in_array($trimmed, $this->subscribedTopics, true)) {
+                $this->subscribedTopics[] = $trimmed;
+            }
+        }
         return $this;
     }
 
@@ -295,14 +526,16 @@ final class BridgeWorker
                         stream_set_blocking($conn, true);
                         $id = (int)$conn;
                         $clients[$id] = [
-                            'conn'             => $conn,
-                            'handshaked'       => false,
-                            'peerSupportsBidi' => false,
-                            'negMeta'          => 65536,
-                            'negPay'           => 16777216,
-                            'deferred'         => [],
-                            'cancelled'        => [],
-                            'nextHostCorr'     => 0,
+                            'conn'                  => $conn,
+                            'handshaked'            => false,
+                            'peerSupportsBidi'      => false,
+                            'peerSupportsEventPush' => false,
+                            'negMeta'               => 65536,
+                            'negPay'                => 16777216,
+                            'deferred'              => [],
+                            'cancelled'             => [],
+                            'ignoredHostCorrs'      => [],
+                            'nextHostCorr'          => 0,
                         ];
                     }
                     continue;
@@ -376,19 +609,33 @@ final class BridgeWorker
 
         $peerCaps = is_array($helloMeta['capabilities'] ?? null) ? $helloMeta['capabilities'] : [];
         $st['peerSupportsBidi'] = in_array('bidirectional', $peerCaps, true);
+        $st['peerSupportsEventPush'] = in_array('event_push', $peerCaps, true);
         $st['negMeta'] = min(65536, max(4096, (int)($helloMeta['max_meta_bytes'] ?? 65536)));
         $st['negPay'] = min(16777216, max(4096, (int)($helloMeta['max_payload_bytes'] ?? 16777216)));
         $st['handshaked'] = true;
 
-        return Wire::writeFrame($conn, Wire::FRAME_HELLO_ACK, 0, 0, [
+        $ok = Wire::writeFrame($conn, Wire::FRAME_HELLO_ACK, 0, 0, [
             'accepted'          => true,
             'contract'          => Wire::CONTRACT,
             'runtime'           => 'php-' . PHP_VERSION,
             'service'           => $this->serviceName,
-            'capabilities'      => ['unary', 'streaming', 'cancel', 'goaway', 'bidirectional'],
+            'capabilities'      => ['unary', 'streaming', 'cancel', 'goaway', 'bidirectional', 'event_push'],
             'max_meta_bytes'    => $st['negMeta'],
             'max_payload_bytes' => $st['negPay'],
         ]);
+        if ($ok && $st['peerSupportsBidi'] && !empty($this->subscribedTopics)) {
+            $subCorr = ++$st['nextHostCorr'];
+            $st['ignoredHostCorrs'][$subCorr] = true;
+            Wire::writeFrame($conn, Wire::FRAME_CALL, Wire::FLAG_END_STREAM, $subCorr, [
+                'operation'    => 'host.event.subscribe',
+                'deadline_ms'  => 3000,
+                'content_type' => 'application/json',
+            ], (string)json_encode([
+                'service' => $this->serviceName,
+                'topics'  => $this->subscribedTopics,
+            ], JSON_UNESCAPED_SLASHES));
+        }
+        return $ok;
     }
 
     /**
@@ -401,6 +648,7 @@ final class BridgeWorker
         $negMeta = (int)$st['negMeta'];
         $negPay = (int)$st['negPay'];
         $peerSupportsBidi = (bool)$st['peerSupportsBidi'];
+        $peerSupportsEventPush = (bool)$st['peerSupportsEventPush'];
 
         $type = $frame['type'];
         $corr = $frame['corr'];
@@ -415,7 +663,8 @@ final class BridgeWorker
         if ($type === Wire::FRAME_GOAWAY) {
             return false;
         }
-        if ($type !== Wire::FRAME_CALL) {
+        if ($type === Wire::FRAME_RESPONSE || $type === Wire::FRAME_ERROR) {
+            unset($st['ignoredHostCorrs'][$corr]);
             return true;
         }
 
@@ -447,6 +696,10 @@ final class BridgeWorker
                     $st['cancelled'][$f['corr']] = true;
                     continue;
                 }
+                if (($f['type'] === Wire::FRAME_RESPONSE || $f['type'] === Wire::FRAME_ERROR) && !empty($st['ignoredHostCorrs'][$f['corr']])) {
+                    unset($st['ignoredHostCorrs'][$f['corr']]);
+                    continue;
+                }
                 if ($f['type'] === Wire::FRAME_RESPONSE && $f['corr'] === $hCorr) {
                     return [
                         'status'       => (int)($f['meta']['status'] ?? 200),
@@ -460,9 +713,104 @@ final class BridgeWorker
                     $msg = (string)($f['meta']['message'] ?? 'host callback error');
                     throw new \RuntimeException("{$code}: {$msg}");
                 }
+                // Queue interleaved inbound CALL or EVENT frames for safe outer-loop execution.
                 $st['deferred'][] = $f;
             }
         };
+
+        $publishEvent = function (
+            string $topic,
+            string $rawPayload,
+            string $contentType,
+            array $headers,
+            string $eventId
+        ) use ($conn, $peerSupportsEventPush, $peerSupportsBidi, &$st, $callHost): bool {
+            $eid = $eventId !== '' ? $eventId : ('evt-' . Wire::randomHex(8));
+            if ($peerSupportsEventPush) {
+                $evCorr = ++$st['nextHostCorr'];
+                $tp = (string)($headers['traceparent'] ?? '');
+                $parsedTp = $tp !== '' ? Wire::parseTraceparent($tp) : null;
+                return Wire::writeFrame($conn, Wire::FRAME_EVENT, Wire::FLAG_END_STREAM, $evCorr, [
+                    'event_id'     => $eid,
+                    'topic'        => $topic,
+                    'source'       => $this->serviceName,
+                    'trace_id'     => $parsedTp['trace_id'] ?? '',
+                    'timestamp_ms' => (int)(microtime(true) * 1000),
+                    'content_type' => $contentType,
+                    'headers'      => $headers,
+                ], $rawPayload);
+            }
+            if ($peerSupportsBidi) {
+                $res = $callHost('host.event.publish', (string)json_encode([
+                    'event_id'     => $eid,
+                    'topic'        => $topic,
+                    'source'       => $this->serviceName,
+                    'content_type' => $contentType,
+                    'headers'      => $headers,
+                    'payload_raw'  => base64_encode($rawPayload),
+                ], JSON_UNESCAPED_SLASHES), $headers, 3000);
+                return ($res['status'] ?? 500) < 400;
+            }
+            return false;
+        };
+
+        if ($type === Wire::FRAME_EVENT) {
+            $meta = $frame['meta'];
+            $topic = (string)($meta['topic'] ?? '');
+            if ($topic === '') {
+                return true;
+            }
+            $headers = is_array($meta['headers'] ?? null) ? $meta['headers'] : [];
+            $evCtx = new EventContext(
+                eventId: (string)($meta['event_id'] ?? ''),
+                topic: $topic,
+                source: (string)($meta['source'] ?? ''),
+                timestampMs: (int)($meta['timestamp_ms'] ?? 0),
+                payload: $frame['payload'],
+                contentType: (string)($meta['content_type'] ?? ''),
+                headers: $headers,
+                wireTraceId: (string)($meta['trace_id'] ?? ''),
+                callHostFn: $callHost,
+                publishEventFn: $publishEvent,
+            );
+            $matched = false;
+            $startNs = (int)(microtime(true) * 1_000_000_000);
+            foreach ($this->eventHandlers as $entry) {
+                if (Wire::matchesTopic($entry['pattern'], $topic)) {
+                    $matched = true;
+                    try {
+                        ($entry['handler'])($evCtx);
+                    } catch (\Throwable) {
+                        // Event listener exceptions are isolated per subscriber.
+                    }
+                }
+            }
+            $endNs = (int)(microtime(true) * 1_000_000_000);
+            if ($matched && $this->autoReportSpans && $peerSupportsBidi && $evCtx->parentSpanId !== '') {
+                try {
+                    $callHost('host.telemetry.span', (string)json_encode([
+                        'trace_id'        => $evCtx->traceId,
+                        'span_id'         => $evCtx->spanId,
+                        'parent_span_id'  => $evCtx->parentSpanId,
+                        'name'            => 'php.event.' . $topic,
+                        'service'         => $this->serviceName,
+                        'start_unix_nano' => $startNs,
+                        'end_unix_nano'   => max($startNs + 1000, $endNs),
+                        'status'          => 'OK',
+                        'attributes'      => [
+                            'runtime' => 'php',
+                            'topic'   => $topic,
+                        ],
+                    ], JSON_UNESCAPED_SLASHES), ['content-type' => 'application/json'], 1500);
+                } catch (\Throwable) {
+                }
+            }
+            return true;
+        }
+
+        if ($type !== Wire::FRAME_CALL) {
+            return true;
+        }
 
         $meta = $frame['meta'];
         $op = (string)($meta['operation'] ?? '');
@@ -504,6 +852,7 @@ final class BridgeWorker
                 }
                 return !empty($st['cancelled'][$cid]);
             },
+            publishEventFn: $publishEvent,
         );
 
         $startNs = (int)(microtime(true) * 1_000_000_000);

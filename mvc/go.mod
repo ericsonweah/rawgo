@@ -144,6 +144,7 @@ require (
 	rawgo.local/primitives/logger v0.1.0
 	rawgo.local/primitives/lr1 v0.1.0
 	rawgo.local/primitives/lsm v0.1.0
+	rawgo.local/primitives/lsp v0.1.0
 	rawgo.local/primitives/lyapunov v0.1.0
 	rawgo.local/primitives/lyndon v0.1.0
 	rawgo.local/primitives/lz77 v0.1.0
@@ -151,6 +152,7 @@ require (
 	rawgo.local/primitives/manacher v0.1.0
 	rawgo.local/primitives/matching v0.1.0
 	rawgo.local/primitives/matroid v0.1.0
+	rawgo.local/primitives/mcp v0.1.0
 	rawgo.local/primitives/mcts v0.1.0
 	rawgo.local/primitives/mechanism v0.1.0
 	rawgo.local/primitives/mehrotra v0.1.0
@@ -203,7 +205,7 @@ require (
 	rawgo.local/primitives/quantum v0.1.0
 	rawgo.local/primitives/queue v0.2.0
 	rawgo.local/primitives/queueing v0.1.0
-	rawgo.local/primitives/quic v0.1.0
+	rawgo.local/primitives/quic v0.2.0
 	rawgo.local/primitives/radau v0.1.0
 	rawgo.local/primitives/raft v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
@@ -244,6 +246,7 @@ require (
 	rawgo.local/primitives/spectral v0.1.0
 	rawgo.local/primitives/sph v0.1.0
 	rawgo.local/primitives/sql v0.1.0
+	rawgo.local/primitives/sqlite v0.1.0
 	rawgo.local/primitives/sqp v0.1.0
 	rawgo.local/primitives/stm v0.1.0
 	rawgo.local/primitives/stoerwagner v0.1.0
@@ -436,6 +439,7 @@ replace (
 	rawgo.local/primitives/logger => ../primitives/logger
 	rawgo.local/primitives/lr1 => ../primitives/lr1
 	rawgo.local/primitives/lsm => ../primitives/lsm
+	rawgo.local/primitives/lsp => ../primitives/lsp
 	rawgo.local/primitives/lyapunov => ../primitives/lyapunov
 	rawgo.local/primitives/lyndon => ../primitives/lyndon
 	rawgo.local/primitives/lz77 => ../primitives/lz77
@@ -443,6 +447,7 @@ replace (
 	rawgo.local/primitives/manacher => ../primitives/manacher
 	rawgo.local/primitives/matching => ../primitives/matching
 	rawgo.local/primitives/matroid => ../primitives/matroid
+	rawgo.local/primitives/mcp => ../primitives/mcp
 	rawgo.local/primitives/mcts => ../primitives/mcts
 	rawgo.local/primitives/mechanism => ../primitives/mechanism
 	rawgo.local/primitives/mehrotra => ../primitives/mehrotra
@@ -536,6 +541,7 @@ replace (
 	rawgo.local/primitives/spectral => ../primitives/spectral
 	rawgo.local/primitives/sph => ../primitives/sph
 	rawgo.local/primitives/sql => ../primitives/sql
+	rawgo.local/primitives/sqlite => ../primitives/sqlite
 	rawgo.local/primitives/sqp => ../primitives/sqp
 	rawgo.local/primitives/stm => ../primitives/stm
 	rawgo.local/primitives/stoerwagner => ../primitives/stoerwagner

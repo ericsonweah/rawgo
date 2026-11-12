@@ -17,7 +17,7 @@ const (
 
 	// WireMajorVersion and WireMinorVersion identify the binary framing revision.
 	WireMajorVersion uint8 = 1
-	WireMinorVersion uint8 = 1
+	WireMinorVersion uint8 = 2
 
 	// DefaultMaxMetaBytes bounds JSON control metadata per frame (64 KiB).
 	DefaultMaxMetaBytes uint32 = 64 * 1024
@@ -44,6 +44,7 @@ const (
 	FramePong        FrameType = 0x09
 	FrameError       FrameType = 0x0A
 	FrameGoAway      FrameType = 0x0B
+	FrameEvent       FrameType = 0x0C
 )
 
 func (ft FrameType) String() string {
@@ -70,13 +71,15 @@ func (ft FrameType) String() string {
 		return "ERROR"
 	case FrameGoAway:
 		return "GOAWAY"
+	case FrameEvent:
+		return "EVENT"
 	default:
 		return fmt.Sprintf("UNKNOWN(0x%02x)", uint8(ft))
 	}
 }
 
 func (ft FrameType) valid() bool {
-	return ft >= FrameHello && ft <= FrameGoAway
+	return ft >= FrameHello && ft <= FrameEvent
 }
 
 // FrameFlags bitmask values carried in header byte 7.
@@ -93,6 +96,7 @@ const (
 	CapCancel        = "cancel"
 	CapGoAway        = "goaway"
 	CapBidirectional = "bidirectional"
+	CapEventPush     = "event_push"
 )
 
 // HelloMeta is the JSON metadata sent in FrameHello.
@@ -152,6 +156,17 @@ type ErrorMeta struct {
 type GoAwayMeta struct {
 	LastCorrelationID uint64 `json:"last_correlation_id"`
 	Reason            string `json:"reason"`
+}
+
+// EventMeta is the JSON metadata carried in FrameEvent (asynchronous pub/sub event push).
+type EventMeta struct {
+	EventID     string            `json:"event_id,omitempty"`
+	Topic       string            `json:"topic"`
+	Source      string            `json:"source,omitempty"`
+	TraceID     string            `json:"trace_id,omitempty"`
+	TimestampMs int64             `json:"timestamp_ms,omitempty"`
+	ContentType string            `json:"content_type,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
 }
 
 // Frame represents a complete rawgo.bridge/v1 wire frame.

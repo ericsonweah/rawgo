@@ -1,5 +1,15 @@
 # Changelog — `rawgo-bridge`
 
+## [v0.3.0] — 2026-11-12
+
+### Added
+- **Asynchronous Bidirectional Pub/Sub Event Push (`WireMinorVersion = 2`, `FrameEvent = 0x0C`, `CapEventPush = "event_push"`)**:
+  - Added `FrameEvent` (`0x0C`, `"EVENT"`), `CapEventPush` (`"event_push"`), `EventMeta`, `EventMessage`, and `EventHandler` while maintaining 100% backward compatibility with `v1.0` and `v1.1` `"RBG1"` peers.
+  - Added `(*Client).SupportsEventPush()`, `(*Client).PublishEvent(ctx, ev)`, `ClientConfig.EventHandler`, and `ClientConfig.MaxEventsInFlight` with non-blocking bounded dispatch in `readLoop` so event bursts never head-of-line-block unary or streaming RPCs.
+  - Added `(*ClientPool).EnsureConnected(ctx, count)`, `(*ClientPool).PublishEvent(ctx, ev)`, and `(*ClientPool).BroadcastEvent(ctx, ev)` for multi-connection pub/sub fan-out.
+  - Added `(*Server).OnEvent(fn)`, `(*Server).BroadcastEvent(ctx, ev)`, `(*CallContext).PublishEvent(ctx, ev)`, `ServerConfig.EventHandler`, `ServerConfig.MaxEventsInFlight`, and `ServerConfig.DisableEventPush`.
+  - Added atomic `EventsSent`, `EventsReceived`, and `EventsDropped` counters to `BridgeMetrics` and `BridgeMetricsSnapshot`.
+
 ## [v0.2.0] — 2026-11-11
 
 ### Added
@@ -10,6 +20,12 @@
 - **Native Zero-Dependency FastCGI v1 (`php-fpm` / RawPress / RawPHP) Bridge**:
   - `FastCGIConfig`, `DefaultFastCGIConfig`, and `FastCGIRelay` (`net/http.Handler`) with `FCGI_KEEP_CONN` connection pooling, `DestinationPolicy` enforcement, `CVE-2016-5385` (`httpoxy`) `Proxy` header stripping, `..` / `DocumentRoot` escape rejection, W3C `HTTP_TRACEPARENT` propagation, streaming `FCGI_STDOUT`, bounded `FCGI_STDERR` capture, and strict `StageDispatchedUncertain` non-replay discipline (`X-RawGo-Bridge-Uncertain: true`).
   - `EncodeFastCGINameValues`, `DecodeFastCGINameValues`, and pure-Go `FastCGIServer` (`FastCGIResponderFunc`) for standalone verification and reference responders.
+
+### Fixed
+- **Prefixed FastCGI Mount `REQUEST_URI` Rewriting (`FastCGIRelay.buildCGIParams`)**:
+  - Stripped `StripPathPrefix` from `REQUEST_URI` (matching `SCRIPT_NAME` while preserving `RawQuery`) and set `HTTP_X_FORWARDED_PREFIX` when `StripPathPrefix` is configured, preventing Symfony/Laravel/`RawPress` `Request::capture()` routers from returning `404` on prefixed FastCGI mounts (`TestFastCGIRelayStripPathPrefixRewritesRequestURI`).
+- **Lazy `UDPRelay` Idle-Session Sweeper Startup**:
+  - Deferred `UDPRelay.sweepIdleLoop` goroutine startup until the first UDP session is created (`sweepStarted`), guaranteeing `NewUDPRelay` spawns zero background goroutines when constructed (`TestNewUDPRelayZeroBackgroundGoroutinesBeforeTraffic`).
 
 ## [v0.1.0] — 2026-11-11
 

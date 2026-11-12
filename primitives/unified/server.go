@@ -1586,12 +1586,9 @@ func (s *Server) acceptTCPLoop(ctx context.Context, ln net.Listener) {
 		remoteIP := ""
 		if rawConn.RemoteAddr() != nil {
 			remoteAddrStr = rawConn.RemoteAddr().String()
-			if h, _, splitErr := net.SplitHostPort(remoteAddrStr); splitErr == nil {
-				remoteIP = h
-			} else {
-				remoteIP = remoteAddrStr
-			}
+			remoteIP = extractHostIP(remoteAddrStr)
 		}
+		deferPerIPLimit := s.cfg.ProxyProtocol.Enabled && s.isTrustedProxyPeer(rawConn.RemoteAddr())
 
 		// Global and per-IP connection admission control.
 		s.connMu.Lock()
@@ -1608,7 +1605,7 @@ func (s *Server) acceptTCPLoop(ctx context.Context, ln net.Listener) {
 			_ = rawConn.Close()
 			continue
 		}
-		if s.cfg.MaxConnectionsPerIP > 0 && remoteIP != "" && s.connsByIP[remoteIP] >= s.cfg.MaxConnectionsPerIP {
+		if !deferPerIPLimit && s.cfg.MaxConnectionsPerIP > 0 && remoteIP != "" && s.connsByIP[remoteIP] >= s.cfg.MaxConnectionsPerIP {
 			s.connMu.Unlock()
 			s.metrics.RejectedTCPConnsPerIP.Add(1)
 			s.emitDiagnostic(DiagnosticEvent{
@@ -1621,11 +1618,17 @@ func (s *Server) acceptTCPLoop(ctx context.Context, ln net.Listener) {
 			_ = rawConn.Close()
 			continue
 		}
+		tracked := &trackedHTTPConn{
+			Conn:    rawConn,
+			closeCh: make(chan struct{}),
+		}
 		connID := s.connSeq.Add(1)
-		s.activeConns[connID] = rawConn
-		s.pendingConns[connID] = rawConn
-		if remoteIP != "" {
-			s.connsByIP[remoteIP]++
+		s.activeConns[connID] = tracked
+		s.pendingConns[connID] = tracked
+		trackedIP := ""
+		if !deferPerIPLimit && remoteIP != "" {
+			trackedIP = remoteIP
+			s.connsByIP[trackedIP]++
 		}
 		s.connMu.Unlock()
 
@@ -1634,7 +1637,8 @@ func (s *Server) acceptTCPLoop(ctx context.Context, ln net.Listener) {
 		s.tuneTCPSocket(rawConn)
 
 		s.wg.Add(1)
-		go func(id uint64, ip, rAddr string, c net.Conn) {
+		go func(id uint64, initialIP string, deferPerIP bool, rAddr string, c *trackedHTTPConn) {
+			ip := initialIP
 			defer func() {
 				s.connMu.Lock()
 				delete(s.activeConns, id)
@@ -1649,9 +1653,19 @@ func (s *Server) acceptTCPLoop(ctx context.Context, ln net.Listener) {
 				s.metrics.ActiveTCPConns.Add(-1)
 				s.wg.Done()
 			}()
-			s.classifyAndDispatchTCP(ctx, id, rAddr, c)
-		}(connID, remoteIP, remoteAddrStr, rawConn)
+			s.classifyAndDispatchTCP(ctx, id, &ip, deferPerIP, rAddr, c, c.closeCh)
+		}(connID, trackedIP, deferPerIPLimit, remoteAddrStr, tracked)
 	}
+}
+
+func extractHostIP(addrStr string) string {
+	if addrStr == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(addrStr); err == nil {
+		return strings.Trim(h, "[]")
+	}
+	return strings.Trim(addrStr, "[]")
 }
 
 func (s *Server) tuneTCPSocket(c net.Conn) {
@@ -1666,7 +1680,15 @@ func (s *Server) tuneTCPSocket(c net.Conn) {
 	}
 }
 
-func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remoteAddr string, rawConn net.Conn) {
+func (s *Server) classifyAndDispatchTCP(
+	ctx context.Context,
+	connID uint64,
+	trackedIPPtr *string,
+	deferPerIPLimit bool,
+	remoteAddr string,
+	rawConn net.Conn,
+	rawCloseCh <-chan struct{},
+) {
 	markClassified := func() {
 		s.connMu.Lock()
 		delete(s.pendingConns, connID)
@@ -1717,6 +1739,30 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 		workConn = unwrapped
 		if resolvedRemote != "" {
 			remoteAddr = resolvedRemote
+		}
+		if deferPerIPLimit {
+			clientIP := extractHostIP(remoteAddr)
+			s.connMu.Lock()
+			if s.cfg.MaxConnectionsPerIP > 0 && clientIP != "" && s.connsByIP[clientIP] >= s.cfg.MaxConnectionsPerIP {
+				s.connMu.Unlock()
+				s.metrics.RejectedTCPConnsPerIP.Add(1)
+				s.emitDiagnostic(DiagnosticEvent{
+					Type:       EventConnRejected,
+					Transport:  "tcp",
+					RemoteAddr: remoteAddr,
+					ErrorCode:  ErrCodeRateLimited,
+					Error:      ErrRateLimited.Error(),
+				})
+				_ = workConn.Close()
+				return
+			}
+			if clientIP != "" {
+				s.connsByIP[clientIP]++
+				if trackedIPPtr != nil {
+					*trackedIPPtr = clientIP
+				}
+			}
+			s.connMu.Unlock()
 		}
 	}
 
@@ -1790,7 +1836,7 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 			})
 			releaseSem()
 			// Hand the unwrapped *tls.Conn directly to net/http.Server so TLSNextProto["h2"] executes natively.
-			s.handoffToHTTP(connID, workConn)
+			s.handoffToHTTP(workConn, rawCloseCh)
 			return
 
 		case alpn == "rawgo-tcp-v1" && s.cfg.EnableTCP:
@@ -1887,10 +1933,10 @@ func (s *Server) classifyAndDispatchTCP(ctx context.Context, connID uint64, remo
 	switch selectedProto {
 	case "http/1.1":
 		s.metrics.ClassifiedHTTP1Conns.Add(1)
-		s.handoffToHTTP(connID, preConn)
+		s.handoffToHTTP(preConn, rawCloseCh)
 	case "h2c":
 		s.metrics.ClassifiedH2CConns.Add(1)
-		s.handoffToHTTP(connID, preConn)
+		s.handoffToHTTP(preConn, rawCloseCh)
 	case "rawgo-tcp-v1":
 		s.metrics.ClassifiedTCPEnvelopeConns.Add(1)
 		_ = s.tcpServer.HandleConn(withServerDrainChan(ctx, s.drainCh), preConn)
@@ -2058,6 +2104,34 @@ func (c *trackedHTTPConn) Unwrap() net.Conn {
 	return c.Conn
 }
 
+func (c *trackedHTTPConn) CloseWrite() error {
+	for cur := c.Conn; cur != nil; {
+		if cw, ok := cur.(interface{ CloseWrite() error }); ok {
+			return cw.CloseWrite()
+		}
+		if uw, ok := cur.(interface{ Unwrap() net.Conn }); ok {
+			cur = uw.Unwrap()
+			continue
+		}
+		break
+	}
+	return errors.New("unified: underlying connection does not support CloseWrite")
+}
+
+func (c *trackedHTTPConn) CloseRead() error {
+	for cur := c.Conn; cur != nil; {
+		if cr, ok := cur.(interface{ CloseRead() error }); ok {
+			return cr.CloseRead()
+		}
+		if uw, ok := cur.(interface{ Unwrap() net.Conn }); ok {
+			cur = uw.Unwrap()
+			continue
+		}
+		break
+	}
+	return errors.New("unified: underlying connection does not support CloseRead")
+}
+
 func (c *trackedHTTPConn) TLSConnectionState() (tls.ConnectionState, bool) {
 	if tp, ok := c.Conn.(interface{ TLSConnectionState() (tls.ConnectionState, bool) }); ok {
 		return tp.TLSConnectionState()
@@ -2068,19 +2142,22 @@ func (c *trackedHTTPConn) TLSConnectionState() (tls.ConnectionState, bool) {
 	return tls.ConnectionState{}, false
 }
 
-func (s *Server) handoffToHTTP(connID uint64, conn net.Conn) {
+func (s *Server) handoffToHTTP(conn net.Conn, rawCloseCh <-chan struct{}) {
 	if s.httpChanLn == nil {
 		_ = conn.Close()
 		return
 	}
 	// If conn is a direct *tls.Conn (for example, ALPN "h2"), pass it directly to httpChanLn
-	// so net/http.Server's c.rwc.(*tls.Conn) check succeeds for HTTP/2 dispatch.
+	// so net/http.Server's c.rwc.(*tls.Conn) check succeeds for HTTP/2 dispatch, while blocking
+	// on rawCloseCh so ActiveTCPConns, MaxTCPConnections, and per-IP connection counters remain
+	// accurate for the entire HTTP/2 connection lifetime.
 	if _, isDirectTLS := conn.(*tls.Conn); isDirectTLS {
-		// Remove from s.activeConns before handing ownership to net/http + WSServer.
-		s.connMu.Lock()
-		delete(s.activeConns, connID)
-		s.connMu.Unlock()
-		_ = s.httpChanLn.Enqueue(conn)
+		if !s.httpChanLn.Enqueue(conn) {
+			return
+		}
+		if rawCloseCh != nil {
+			<-rawCloseCh
+		}
 		return
 	}
 
@@ -2432,5 +2509,9 @@ func ReadLineHelper(r io.Reader, maxBytes int) (string, error) {
 			return "", err
 		}
 	}
-	return "", ErrAmbiguousProtocol
+	return "", &UnifiedError{
+		Code:      ErrCodeInvalidConfig,
+		Transport: "tcp",
+		Message:   fmt.Sprintf("line exceeded maxBytes (%d)", maxBytes),
+	}
 }

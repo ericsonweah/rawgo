@@ -153,6 +153,7 @@ require (
 	rawgo.local/primitives/logger v0.1.0 // indirect
 	rawgo.local/primitives/lr1 v0.1.0 // indirect
 	rawgo.local/primitives/lsm v0.1.0 // indirect
+	rawgo.local/primitives/lsp v0.1.0 // indirect
 	rawgo.local/primitives/lyapunov v0.1.0 // indirect
 	rawgo.local/primitives/lyndon v0.1.0 // indirect
 	rawgo.local/primitives/lz77 v0.1.0 // indirect
@@ -160,6 +161,7 @@ require (
 	rawgo.local/primitives/manacher v0.1.0 // indirect
 	rawgo.local/primitives/matching v0.1.0 // indirect
 	rawgo.local/primitives/matroid v0.1.0 // indirect
+	rawgo.local/primitives/mcp v0.1.0 // indirect
 	rawgo.local/primitives/mcts v0.1.0 // indirect
 	rawgo.local/primitives/mechanism v0.1.0 // indirect
 	rawgo.local/primitives/mehrotra v0.1.0 // indirect
@@ -211,7 +213,7 @@ require (
 	rawgo.local/primitives/pwa v0.1.0 // indirect
 	rawgo.local/primitives/quantum v0.1.0 // indirect
 	rawgo.local/primitives/queueing v0.1.0 // indirect
-	rawgo.local/primitives/quic v0.1.0 // indirect
+	rawgo.local/primitives/quic v0.2.0 // indirect
 	rawgo.local/primitives/radau v0.1.0 // indirect
 	rawgo.local/primitives/raft v0.1.0 // indirect
 	rawgo.local/primitives/rawmongo v0.1.0 // indirect
@@ -252,6 +254,7 @@ require (
 	rawgo.local/primitives/spectral v0.1.0 // indirect
 	rawgo.local/primitives/sph v0.1.0 // indirect
 	rawgo.local/primitives/sql v0.1.0 // indirect
+	rawgo.local/primitives/sqlite v0.1.0 // indirect
 	rawgo.local/primitives/sqp v0.1.0 // indirect
 	rawgo.local/primitives/stm v0.1.0 // indirect
 	rawgo.local/primitives/stoerwagner v0.1.0 // indirect
@@ -596,3 +599,9 @@ replace (
 replace rawgo.local/primitives/bridge => ../../primitives/bridge
 
 replace rawgo.local/primitives/acme => ../../primitives/acme
+
+replace rawgo.local/primitives/lsp => ../../primitives/lsp
+
+replace rawgo.local/primitives/mcp => ../../primitives/mcp
+
+replace rawgo.local/primitives/sqlite => ../../primitives/sqlite

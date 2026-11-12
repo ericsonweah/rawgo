@@ -583,7 +583,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	if s.primaryAddr == nil {
 		s.primaryAddr = ln.Addr()
 	}
+	s.wg.Add(1)
 	s.mu.Unlock()
+	defer s.wg.Done()
 
 	s.router.Freeze()
 	s.emitEvent(Event{Type: EventServerStarted, RemoteAddr: ln.Addr().String()})
@@ -638,7 +640,16 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // HandleConn runs admission control, optional TLS handshake, lifecycle hooks, and message
 // dispatch on a caller-supplied net.Conn.
 func (s *Server) HandleConn(ctx context.Context, rawConn net.Conn) error {
+	s.mu.Lock()
+	if s.shuttingDown.Load() || s.closed.Load() {
+		s.mu.Unlock()
+		if rawConn != nil {
+			_ = rawConn.Close()
+		}
+		return ErrClosed
+	}
 	s.wg.Add(1)
+	s.mu.Unlock()
 	defer s.wg.Done()
 	return s.handleAcceptedConn(ctx, rawConn)
 }
@@ -1028,10 +1039,8 @@ func (s *Server) dispatchSingleFrame(parentCtx context.Context, conn *Conn, fram
 // in-flight handlers without starting new frame reads, and waits up to ctx's deadline before
 // force-closing any remaining sockets. Repeated calls are safe.
 func (s *Server) Shutdown(ctx context.Context) error {
-	s.shuttingDown.Store(true)
-	s.emitEvent(Event{Type: EventServerStopping})
-
 	s.mu.Lock()
+	s.shuttingDown.Store(true)
 	for ln := range s.listeners {
 		_ = ln.Close()
 	}
@@ -1040,6 +1049,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		conns = append(conns, c)
 	}
 	s.mu.Unlock()
+
+	s.emitEvent(Event{Type: EventServerStopping})
 
 	for _, c := range conns {
 		c.draining.Store(true)

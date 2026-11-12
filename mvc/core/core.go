@@ -1,0 +1,921 @@
+// Package core provides RawGo's lean, fast-compiling Core Web & Application MVC Kernel.
+//
+// Unlike root package mvc (which pre-wires all 292 RawGo standalone primitives into a
+// kitchen-sink full-stack runtime), core composes only the 20 essential web/application
+// primitives directly via their supported public APIs and provides an explicit Extension
+// contract so domain packs (such as mvc/packs/ai, mvc/packs/data, and mvc/packs/protocol)
+// attach strictly on demand.
+package core
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing/fstest"
+	"time"
+
+	"rawgo.local/primitives/access"
+	rawassets "rawgo.local/primitives/assets"
+	"rawgo.local/primitives/auth"
+	"rawgo.local/primitives/cache"
+	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/console"
+	"rawgo.local/primitives/dotenv"
+	"rawgo.local/primitives/event"
+	"rawgo.local/primitives/hash"
+	rawhttp "rawgo.local/primitives/http"
+	"rawgo.local/primitives/jwt"
+	"rawgo.local/primitives/observe"
+	"rawgo.local/primitives/queue"
+	"rawgo.local/primitives/router"
+	"rawgo.local/primitives/scheduler"
+	"rawgo.local/primitives/security"
+	"rawgo.local/primitives/session"
+	"rawgo.local/primitives/store"
+	"rawgo.local/primitives/validation"
+	"rawgo.local/primitives/view"
+)
+
+// PrimitiveRef describes a standalone primitive composed by core or an Extension pack.
+type PrimitiveRef struct {
+	Name       string `json:"name"`
+	ModulePath string `json:"module_path"`
+	Version    string `json:"version"`
+}
+
+// CorePrimitives returns the 20 foundational standalone primitives composed by core.App.
+func CorePrimitives() []PrimitiveRef {
+	specs := []struct {
+		name string
+		ver  string
+	}{
+		{"dotenv", "v0.1.0"},
+		{"config", "v0.1.0"},
+		{"observe", "v0.1.0"},
+		{"hash", "v0.1.0"},
+		{"jwt", "v0.1.0"},
+		{"security", "v0.2.0"},
+		{"auth", "v0.3.0"},
+		{"access", "v0.3.0"},
+		{"session", "v0.1.0"},
+		{"validation", "v0.2.0"},
+		{"router", "v0.2.0"},
+		{"http", "v0.2.0"},
+		{"store", "v0.2.0"},
+		{"cache", "v0.1.0"},
+		{"view", "v0.1.0"},
+		{"assets", "v0.1.0"},
+		{"event", "v0.1.0"},
+		{"queue", "v0.3.0"},
+		{"scheduler", "v0.1.0"},
+		{"console", "v0.1.0"},
+	}
+	out := make([]PrimitiveRef, len(specs))
+	for i, s := range specs {
+		out[i] = PrimitiveRef{
+			Name:       s.name,
+			ModulePath: "rawgo.local/primitives/" + s.name,
+			Version:    s.ver,
+		}
+	}
+	return out
+}
+
+// Extension is an opt-in domain capability pack (e.g., AI/MCP, Data/SQLite/Search,
+// Protocol/HTTP3/Unified) that attaches to a core.App with explicit lifecycle ownership.
+type Extension interface {
+	Name() string
+	Primitives() []PrimitiveRef
+	Attach(app *App) error
+	Start(ctx context.Context) error
+	Shutdown(ctx context.Context) error
+}
+
+// PrincipalResolver resolves a security.Principal for a verified userID.
+type PrincipalResolver func(ctx context.Context, userID string) (*security.Principal, error)
+
+// OperationFunc is a reusable domain operation callable from HTTP handlers, CLI commands, and queue jobs.
+type OperationFunc func(ctx context.Context, app *App, input map[string]any) (any, error)
+
+// Options configures a lean core.App instance.
+type Options struct {
+	Config                *config.Config
+	DotEnvDir             string
+	DotEnvOverrideProcess bool
+	DataDir               string
+	ViewsDir              string
+	FrontendDir           string
+	LogWriter             io.Writer
+	PrincipalResolver     PrincipalResolver
+	TemplateFuncs         template.FuncMap
+	EnableRateLimit       bool
+	RateLimitPerMin       int
+	Extensions            []Extension
+}
+
+// DefaultSchema returns the lean core configuration schema.
+func DefaultSchema() []config.Rule {
+	return []config.Rule{
+		{Key: "APP_NAME", Default: "RawGo Core Application", Type: config.TypeString},
+		{Key: "APP_ENV", Default: "development", AllowedValues: []string{"development", "test", "testing", "production"}},
+		{Key: "HTTP_ADDR", Default: "127.0.0.1:8080", Type: config.TypeString},
+		{Key: "APP_SECRET", Required: true, Sensitive: true, Validator: func(val string) error {
+			if len(strings.TrimSpace(val)) < 16 {
+				return errors.New("must be at least 16 characters")
+			}
+			return nil
+		}},
+		{Key: "APP_PREVIOUS_SECRET", Default: "", Sensitive: true, Type: config.TypeString},
+		{Key: "DATA_DIR", Required: true, Type: config.TypeString},
+		{Key: "QUEUE_WORKERS", Default: "2", Type: config.TypeInt},
+		{Key: "MAX_UPLOAD_BYTES", Default: "5242880", Type: config.TypeInt},
+	}
+}
+
+// App is RawGo's lean Core MVC application kernel with zero global state and explicit lifecycle ownership.
+type App struct {
+	DotEnv        *dotenv.Environment
+	Config        *config.Config
+	DataDir       string
+	ViewsDir      string
+	Logger        *observe.Logger
+	Metrics       *observe.MetricsRegistry
+	Health        *observe.HealthChecker
+	Hasher        *security.PasswordHasher
+	Passwords     *hash.PasswordManager
+	TokenSigner   *security.TokenSigner
+	JWT           *security.JWTManager
+	JWTService    *jwt.Manager
+	CSRF          *security.CSRFProtector
+	RateLimiter   *security.RateLimiter
+	Gate          *security.Gate
+	Auth          *auth.Authenticator
+	AuthGate      *auth.Gate
+	Access        *access.Engine
+	AccessGuard   *access.OperationGuard
+	Sessions      *session.Manager
+	Validator     *validation.Engine
+	Router        *router.Router
+	HTTPServer    *rawhttp.Server
+	DB            *store.DB
+	Migrator      *store.Migrator
+	Cache         *cache.Cache
+	Views         *view.Engine
+	Assets        *view.AssetManager
+	AssetServer   *rawassets.Server
+	Events        *event.Bus
+	Queue         *queue.Queue
+	Scheduler     *scheduler.Scheduler
+	Console       *console.App
+	enableLimiter bool
+
+	principalResolver PrincipalResolver
+
+	operationsMu sync.RWMutex
+	operations   map[string]OperationFunc
+
+	extMu      sync.RWMutex
+	extensions []Extension
+	extByName  map[string]Extension
+
+	lifecycleMu sync.Mutex
+	started     bool
+	stopped     bool
+	bgCancel    context.CancelFunc
+}
+
+// New constructs a lean core.App without opening network sockets or starting background workers.
+func New(opts Options) (*App, error) {
+	cfg := opts.Config
+	if cfg == nil {
+		cfg = config.New()
+	}
+
+	var loadedEnv *dotenv.Environment
+	if opts.DotEnvDir != "" {
+		explicitEnv, _ := cfg.Get("APP_ENV")
+		var err error
+		loadedEnv, err = dotenv.LoadLayered(dotenv.LayerOptions{
+			Dir:                  opts.DotEnvDir,
+			Environment:          explicitEnv,
+			DetectEnvironmentKey: "APP_ENV",
+			EnableLocalOverrides: true,
+			OverrideProcessEnv:   opts.DotEnvOverrideProcess,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range loadedEnv.Entries() {
+			if _, exists := cfg.Get(entry.Key); !exists {
+				cfg.Set(entry.Key, entry.Value)
+			}
+			if entry.Sensitive {
+				cfg.MarkSensitive(entry.Key)
+			}
+		}
+	}
+
+	if opts.DataDir != "" {
+		cfg.Set("DATA_DIR", opts.DataDir)
+	}
+	if err := cfg.Validate(DefaultSchema()...); err != nil {
+		return nil, err
+	}
+
+	dataDir := cfg.String("DATA_DIR", "")
+	secretBytes := []byte(cfg.Secret("APP_SECRET").Expose())
+	var prevSecrets [][]byte
+	if prev := strings.TrimSpace(cfg.Secret("APP_PREVIOUS_SECRET").Expose()); len(prev) >= 16 {
+		prevSecrets = append(prevSecrets, []byte(prev))
+	}
+
+	logger := observe.NewLogger(observe.LoggerOptions{
+		Writer:       opts.LogWriter,
+		Level:        slog.LevelInfo,
+		JSONFormat:   true,
+		RingCapacity: 256,
+	})
+	metrics := observe.NewMetricsRegistry()
+	health := observe.NewHealthChecker(2 * time.Second)
+
+	isProd := strings.EqualFold(cfg.String("APP_ENV", ""), "production")
+	iters := 15000
+	if isProd {
+		iters = security.DefaultPBKDF2Iterations
+	}
+	hasher := security.NewPasswordHasher(iters)
+
+	pwCfg := hash.PasswordConfig{
+		Algorithm: hash.PasswordArgon2id,
+		Argon2: hash.Argon2Params{
+			MemoryKiB: 1024,
+			TimeCost:  2,
+			Threads:   2,
+			KeyLength: 32,
+		},
+		PBKDF2Iterations: iters,
+		SaltLength:       16,
+		KeyLength:        32,
+	}
+	if isProd {
+		pwCfg = hash.DefaultPasswordConfig()
+	}
+	passwords, err := hash.NewPasswordManager(pwCfg)
+	if err != nil {
+		return nil, err
+	}
+
+	signer, err := security.NewTokenSignerRing(secretBytes, prevSecrets...)
+	if err != nil {
+		return nil, err
+	}
+
+	jwtSecret, err := security.DeriveKey(secretBytes, "rawgo-core-jwt-hs256", 32)
+	if err != nil {
+		return nil, err
+	}
+	secJWTKey, err := security.NewHMACKey("core-primary", security.AlgHS256, jwtSecret)
+	if err != nil {
+		return nil, err
+	}
+	jwtMgr, err := security.NewJWTManager(security.JWTManagerOptions{
+		KeyRing:    security.NewKeyRing(secJWTKey),
+		Issuer:     cfg.String("APP_NAME", "rawgo.local"),
+		AccessTTL:  15 * time.Minute,
+		RefreshTTL: 7 * 24 * time.Hour,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	rawJWTKey, err := jwt.NewHMACKey("core-primary", jwt.HS256, jwtSecret)
+	if err != nil {
+		return nil, err
+	}
+	rawJWTRing, err := jwt.NewKeyRing(rawJWTKey)
+	if err != nil {
+		return nil, err
+	}
+	rawJWTSvc, err := jwt.NewManager(jwt.ManagerConfig{
+		KeyRing:           rawJWTRing,
+		Issuer:            cfg.String("APP_NAME", "rawgo.local"),
+		AccessTTL:         15 * time.Minute,
+		RefreshTTL:        7 * 24 * time.Hour,
+		ClockSkew:         30 * time.Second,
+		AllowedAlgorithms: []jwt.Algorithm{jwt.HS256, jwt.EdDSA, jwt.ES256, jwt.RS256},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	csrf, err := security.NewCSRFProtector(security.CSRFOptions{
+		Secret:       secretBytes,
+		SecureCookie: isProd,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ratePerMin := opts.RateLimitPerMin
+	if ratePerMin <= 0 {
+		ratePerMin = 300
+	}
+	limiter := security.NewRateLimiter(ratePerMin, time.Minute, 2048)
+	gate := security.NewGate("admin")
+
+	events := event.NewBus(false)
+
+	fsStore, err := session.NewFileStore(filepath.Join(dataDir, "sessions"))
+	if err != nil {
+		return nil, err
+	}
+	sessKey, err := security.DeriveKey(secretBytes, "rawgo-core-session-cookie", 32)
+	if err != nil {
+		return nil, err
+	}
+	sessMgr, err := session.NewManager(session.Options{
+		Store:            fsStore,
+		Secret:           sessKey,
+		IdleTimeout:      2 * time.Hour,
+		AbsoluteLifetime: 24 * time.Hour,
+		SecureCookie:     isProd,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	db, err := store.Open(filepath.Join(dataDir, "db"))
+	if err != nil {
+		return nil, err
+	}
+	if storeAES, derr := security.DeriveKey(secretBytes, "rawgo-core-store-aes256", 32); derr == nil {
+		db.SetEncryptionKey(storeAES)
+	}
+	health.Register("store", db.Ping)
+
+	appCache, err := cache.NewChecked(cache.Options{MaxCapacity: 2048})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	health.Register("cache", appCache.HealthCheck)
+
+	var authHasher *auth.PasswordHasher
+	if isProd {
+		authHasher = auth.DefaultPasswordHasher()
+	} else {
+		authHasher = auth.TestPasswordHasher()
+	}
+	authKey, err := security.DeriveKey(secretBytes, "rawgo-core-auth-mfa", 32)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	authSvc, err := auth.NewAuthenticator(auth.Config{
+		Store:         auth.NewMemoryStore(),
+		Hasher:        authHasher,
+		EncryptionKey: authKey,
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	authGate := auth.NewGate()
+	authGate.GrantRolePermissions("admin", "*")
+
+	accessStore, err := access.OpenFileStore(filepath.Join(dataDir, "access", "policies.json"))
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	accessEngine := access.NewEngine(access.Config{
+		Store:          accessStore,
+		SuperAdminRole: "admin",
+		EnableCache:    true,
+		CacheTTL:       5 * time.Minute,
+	})
+	accessGuard := access.NewOperationGuard(accessEngine)
+
+	valEngine := validation.NewEngine(validation.EngineOptions{
+		TagName:          "validate",
+		LabelTag:         "label",
+		UseJSONFieldPath: true,
+		MaxDepth:         32,
+		Locale:           "en",
+	})
+
+	maxUpload, _ := cfg.Int("MAX_UPLOAD_BYTES", 5<<20)
+	rt := router.New(router.Options{
+		MaxBodyBytes:         int64(maxUpload) + (1 << 20),
+		EnableMethodSpoofing: true,
+		Observer: func(ev router.RouteEvent) {
+			metrics.Counter("rawgo_core_requests_total").Inc()
+			if ev.Status >= 500 || ev.Outcome == router.OutcomePanicked {
+				metrics.Counter("rawgo_core_errors_total").Inc()
+			}
+		},
+	})
+
+	assetsMgr := view.NewAssetManager("/assets")
+	extraFuncs := make(template.FuncMap)
+	extraFuncs["route"] = func(name string, kv ...string) string {
+		u, uerr := rt.URL(name, kv...)
+		if uerr != nil {
+			return "#"
+		}
+		return u
+	}
+	extraFuncs["rawgoFrontendImportMap"] = func(prefix ...string) template.HTML {
+		p := "/_frontend"
+		if len(prefix) > 0 && strings.TrimSpace(prefix[0]) != "" {
+			p = prefix[0]
+		}
+		return view.FrontendImportMap(p)
+	}
+	for k, v := range opts.TemplateFuncs {
+		extraFuncs[k] = v
+	}
+	views := view.NewEngine(assetsMgr, extraFuncs)
+	viewsDir := strings.TrimSpace(opts.ViewsDir)
+	if viewsDir == "" {
+		viewsDir = strings.TrimSpace(cfg.String("VIEWS_DIR", "resources/views"))
+	}
+	views.SetRoot(viewsDir)
+	views.SetDevReload(!isProd)
+
+	builtinFS := fstest.MapFS{
+		"rawgo.css": &fstest.MapFile{Data: []byte(view.BuiltinCSS)},
+		"rawgo.js":  &fstest.MapFile{Data: []byte(view.BuiltinJS)},
+	}
+	builtinSrc, err := rawassets.NewFSSource(builtinFS, rawassets.FSSourceOptions{Name: "core-builtin"})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	assetMode := rawassets.ModeProduction
+	if !isProd {
+		assetMode = rawassets.ModeDevelopment
+	}
+	assetSrv, err := rawassets.NewServer(rawassets.ServerConfig{
+		Sources:             []*rawassets.Source{builtinSrc},
+		URLPrefix:           "/assets",
+		Mode:                assetMode,
+		AllowLogicalURLs:    true,
+		AllowUnlistedAssets: true,
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	jobQueue, err := queue.New(queue.Options{
+		StoragePath:       filepath.Join(dataDir, "queue", "jobs.json"),
+		MaxPending:        500,
+		DefaultMaxRetries: 3,
+		RetryBackoff:      25 * time.Millisecond,
+		PollInterval:      20 * time.Millisecond,
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	qDispatcher := scheduler.DispatcherFunc(func(ctx context.Context, env scheduler.DispatchEnvelope) error {
+		payload := make(map[string]string, len(env.Args)+3)
+		for k, v := range env.Args {
+			payload[k] = v
+		}
+		payload["_schedule_id"] = env.ScheduleID
+		payload["_occurrence_id"] = env.OccurrenceID
+		payload["_sequence"] = strconv.FormatUint(env.Sequence, 10)
+		_, qerr := jobQueue.Enqueue(ctx, queue.Job{
+			Type:           env.TaskName,
+			Queue:          "default",
+			DedupKey:       env.IdempotencyKey,
+			IdempotencyKey: env.IdempotencyKey,
+			Timeout:        env.Timeout,
+			Payload:        payload,
+		})
+		if errors.Is(qerr, queue.ErrDuplicateJob) {
+			return nil
+		}
+		return qerr
+	})
+	appSched, err := scheduler.New(scheduler.Options{
+		DefaultTimeZone: "UTC",
+		Dispatcher:      qDispatcher,
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	rootCmd := console.NewCommand("app", cfg.String("APP_NAME", "RawGo Core Application"))
+	consoleApp := console.NewApp(rootCmd)
+
+	app := &App{
+		DotEnv:            loadedEnv,
+		Config:            cfg,
+		DataDir:           dataDir,
+		ViewsDir:          viewsDir,
+		Logger:            logger,
+		Metrics:           metrics,
+		Health:            health,
+		Hasher:            hasher,
+		Passwords:         passwords,
+		TokenSigner:       signer,
+		JWT:               jwtMgr,
+		JWTService:        rawJWTSvc,
+		CSRF:              csrf,
+		RateLimiter:       limiter,
+		Gate:              gate,
+		Auth:              authSvc,
+		AuthGate:          authGate,
+		Access:            accessEngine,
+		AccessGuard:       accessGuard,
+		Sessions:          sessMgr,
+		Validator:         valEngine,
+		Router:            rt,
+		DB:                db,
+		Cache:             appCache,
+		Views:             views,
+		Assets:            assetsMgr,
+		AssetServer:       assetSrv,
+		Events:            events,
+		Queue:             jobQueue,
+		Scheduler:         appSched,
+		Console:           consoleApp,
+		enableLimiter:     opts.EnableRateLimit,
+		principalResolver: opts.PrincipalResolver,
+		operations:        make(map[string]OperationFunc),
+		extByName:         make(map[string]Extension),
+	}
+
+	// Standard middleware assembly on core.Router
+	rt.Use(
+		observe.HTTPMiddleware(logger, metrics),
+		security.SecurityHeadersMiddleware(security.SecurityHeadersOptions{}),
+	)
+	if opts.EnableRateLimit {
+		rt.Use(limiter.Middleware)
+	}
+	rt.Use(
+		sessMgr.Middleware,
+		app.authAndTenantMiddleware,
+		func(next http.Handler) http.Handler {
+			csrfHandler := csrf.Middleware(next)
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || r.URL.Path == "/_rpc" || strings.HasPrefix(r.URL.Path, "/_rpc/") || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
+					next.ServeHTTP(w, r)
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, "/api/") && (strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "") {
+					next.ServeHTTP(w, r)
+					return
+				}
+				csrfHandler.ServeHTTP(w, r)
+			})
+		},
+	)
+
+	// Built-in core system routes
+	rt.Mount("/assets", assetSrv)
+	if feDir := resolveFrontendDir(opts.FrontendDir); feDir != "" {
+		rt.Mount("/_frontend", view.NewModuleDirHandler(feDir, "/_frontend"))
+	}
+	rt.Handle(http.MethodGet, "/healthz", health.Handler()).Name("system.health")
+	rt.Handle(http.MethodGet, "/.well-known/jwks.json", jwtMgr.JWKSHandler()).Name("system.jwks")
+	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
+	rt.Handle(http.MethodGet, "/_core/manifest", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"kernel":            "rawgo.local/mvc/core",
+			"core_primitives":   len(CorePrimitives()),
+			"active_primitives": len(app.ActivePrimitives()),
+			"extensions":        app.ExtensionNames(),
+		})
+	})).Name("core.manifest")
+
+	httpCfg := rawhttp.DefaultServerConfig()
+	httpCfg.Addr = cfg.String("HTTP_ADDR", "127.0.0.1:8080")
+	httpCfg.MaxBodyBytes = int64(maxUpload)
+	httpSrv, err := rawhttp.NewServer(httpCfg, rt)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	app.HTTPServer = httpSrv
+
+	// Wire job queue runner for registered operations
+	jobQueue.Register("core.operation", func(ctx context.Context, job queue.Job) error {
+		opName := job.Payload["operation"]
+		in := make(map[string]any, len(job.Payload))
+		for k, v := range job.Payload {
+			in[k] = v
+		}
+		_, opErr := app.ExecuteOperation(ctx, opName, in)
+		return opErr
+	})
+
+	for _, ext := range opts.Extensions {
+		if err := app.Use(ext); err != nil {
+			_ = app.Shutdown(context.Background())
+			return nil, err
+		}
+	}
+
+	return app, nil
+}
+
+func resolveFrontendDir(explicit string) string {
+	candidates := []string{explicit, "frontend", "../frontend", "../../frontend", "../../../frontend"}
+	for _, c := range candidates {
+		if strings.TrimSpace(c) == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(c, "index.js")); err == nil && !info.IsDir() {
+			if abs, err := filepath.Abs(c); err == nil {
+				return abs
+			}
+			return c
+		}
+	}
+	return ""
+}
+
+func (app *App) authAndTenantMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var userID string
+		if sess := session.FromContext(r.Context()); sess != nil {
+			userID = sess.UserID()
+		}
+		if userID == "" {
+			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+			if strings.HasPrefix(authHeader, "Bearer ") {
+				tok := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+				if strings.Count(tok, ".") == 2 && app.JWTService != nil {
+					if vt, err := app.JWTService.VerifyAccessToken(r.Context(), tok); err == nil {
+						r = r.WithContext(jwt.WithVerifiedClaims(r.Context(), vt))
+						userID = vt.Registered.Subject
+					}
+				} else if app.TokenSigner != nil {
+					if claims, err := app.TokenSigner.Verify(tok); err == nil {
+						userID = claims.Subject
+					}
+				}
+			}
+		}
+		if userID != "" && app.principalResolver != nil {
+			if p, err := app.principalResolver(r.Context(), userID); err == nil && p != nil {
+				r = r.WithContext(security.WithPrincipal(r.Context(), p))
+			}
+		}
+		if tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID")); tenantID != "" {
+			r = r.WithContext(store.WithTenant(r.Context(), tenantID))
+			w.Header().Set("X-Tenant-ID", tenantID)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Use attaches an opt-in domain Extension pack to the Core App.
+func (app *App) Use(ext Extension) error {
+	if ext == nil {
+		return errors.New("core: nil extension")
+	}
+	name := strings.TrimSpace(ext.Name())
+	if name == "" {
+		return errors.New("core: extension name must not be empty")
+	}
+	app.extMu.Lock()
+	if _, exists := app.extByName[name]; exists {
+		app.extMu.Unlock()
+		return fmt.Errorf("core: extension %q already attached", name)
+	}
+	app.extMu.Unlock()
+
+	if err := ext.Attach(app); err != nil {
+		return fmt.Errorf("core: attach extension %q: %w", name, err)
+	}
+
+	app.extMu.Lock()
+	app.extensions = append(app.extensions, ext)
+	app.extByName[name] = ext
+	app.extMu.Unlock()
+	return nil
+}
+
+// Extension returns an attached Extension pack by name.
+func (app *App) Extension(name string) (Extension, bool) {
+	app.extMu.RLock()
+	defer app.extMu.RUnlock()
+	ext, ok := app.extByName[strings.TrimSpace(name)]
+	return ext, ok
+}
+
+// ExtensionNames returns the ordered names of attached domain Extension packs.
+func (app *App) ExtensionNames() []string {
+	app.extMu.RLock()
+	defer app.extMu.RUnlock()
+	out := make([]string, len(app.extensions))
+	for i, e := range app.extensions {
+		out[i] = e.Name()
+	}
+	return out
+}
+
+// ActivePrimitives returns the deduplicated list of CorePrimitives plus any attached Extension pack primitives.
+func (app *App) ActivePrimitives() []PrimitiveRef {
+	base := CorePrimitives()
+	seen := make(map[string]struct{}, len(base)+16)
+	out := make([]PrimitiveRef, 0, len(base)+16)
+	for _, p := range base {
+		seen[p.Name] = struct{}{}
+		out = append(out, p)
+	}
+	app.extMu.RLock()
+	defer app.extMu.RUnlock()
+	for _, ext := range app.extensions {
+		for _, p := range ext.Primitives() {
+			if _, ok := seen[p.Name]; !ok {
+				seen[p.Name] = struct{}{}
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// RegisterMigrations registers versioned store migrations on the Core App.
+func (app *App) RegisterMigrations(migrations ...store.Migration) error {
+	m, err := store.NewMigrator(app.DB, migrations...)
+	if err != nil {
+		return err
+	}
+	app.Migrator = m
+	return nil
+}
+
+// RegisterOperation registers a reusable business operation by name.
+func (app *App) RegisterOperation(name string, fn OperationFunc) {
+	app.operationsMu.Lock()
+	defer app.operationsMu.Unlock()
+	app.operations[strings.TrimSpace(name)] = fn
+}
+
+// OperationNames returns all registered operation names.
+func (app *App) OperationNames() []string {
+	app.operationsMu.RLock()
+	defer app.operationsMu.RUnlock()
+	out := make([]string, 0, len(app.operations))
+	for k := range app.operations {
+		out = append(out, k)
+	}
+	return out
+}
+
+// ExecuteOperation runs a registered business operation and publishes a completion/failure event.
+func (app *App) ExecuteOperation(ctx context.Context, name string, input map[string]any) (any, error) {
+	opName := strings.TrimSpace(name)
+	app.operationsMu.RLock()
+	fn, ok := app.operations[opName]
+	app.operationsMu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("core: unknown operation %q", name)
+	}
+	start := time.Now()
+	res, err := fn(ctx, app, input)
+	evtName := "operation.completed"
+	meta := map[string]any{
+		"operation":   opName,
+		"duration_ms": float64(time.Since(start).Microseconds()) / 1000.0,
+	}
+	if err != nil {
+		evtName = "operation.failed"
+		meta["error"] = err.Error()
+	}
+	_ = app.Events.Publish(ctx, event.Event{
+		Name:     evtName,
+		Source:   "core",
+		Payload:  res,
+		Metadata: meta,
+	})
+	return res, err
+}
+
+// OpenSQL returns a standard library *sql.DB handle backed by app.DB.
+func (app *App) OpenSQL() *sql.DB {
+	return app.DB.OpenSQL()
+}
+
+// Handler returns the standard net/http.Handler for the Core App.
+func (app *App) Handler() http.Handler {
+	return app.Router
+}
+
+// ServeHTTP implements standard net/http.Handler directly on *core.App.
+func (app *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	app.Router.ServeHTTP(w, r)
+}
+
+// Start runs store migrations, starts queue workers & scheduler, and starts attached Extension packs.
+func (app *App) Start(ctx context.Context) error {
+	app.lifecycleMu.Lock()
+	if app.stopped {
+		app.lifecycleMu.Unlock()
+		return errors.New("core: cannot restart a stopped App")
+	}
+	if app.started {
+		app.lifecycleMu.Unlock()
+		return nil
+	}
+	app.lifecycleMu.Unlock()
+
+	if app.Migrator != nil {
+		if _, err := app.Migrator.Up(ctx); err != nil {
+			return err
+		}
+	}
+
+	bgCtx, cancel := context.WithCancel(context.Background())
+	workers, _ := app.Config.Int("QUEUE_WORKERS", 2)
+	if workers <= 0 {
+		workers = 1
+	}
+	app.Queue.StartWorkers(bgCtx, workers)
+	app.Scheduler.Start(bgCtx)
+
+	app.extMu.RLock()
+	exts := append([]Extension(nil), app.extensions...)
+	app.extMu.RUnlock()
+
+	for i, ext := range exts {
+		if err := ext.Start(ctx); err != nil {
+			cancel()
+			for j := i - 1; j >= 0; j-- {
+				_ = exts[j].Shutdown(ctx)
+			}
+			return fmt.Errorf("core: start extension %q: %w", ext.Name(), err)
+		}
+	}
+
+	app.lifecycleMu.Lock()
+	app.bgCancel = cancel
+	app.started = true
+	app.lifecycleMu.Unlock()
+	return nil
+}
+
+// Shutdown stops attached Extension packs in reverse order, drains background workers, and closes durable stores.
+func (app *App) Shutdown(ctx context.Context) error {
+	app.lifecycleMu.Lock()
+	if app.stopped {
+		app.lifecycleMu.Unlock()
+		return nil
+	}
+	app.stopped = true
+	cancel := app.bgCancel
+	app.lifecycleMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+
+	var errs []error
+	app.extMu.RLock()
+	exts := append([]Extension(nil), app.extensions...)
+	app.extMu.RUnlock()
+	for i := len(exts) - 1; i >= 0; i-- {
+		if err := exts[i].Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	if app.Scheduler != nil {
+		if err := app.Scheduler.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Queue != nil {
+		if err := app.Queue.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Cache != nil {
+		app.Cache.Close()
+	}
+	if app.DB != nil {
+		if err := app.DB.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}

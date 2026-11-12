@@ -15,6 +15,14 @@ All notable changes to `rawgo-unified` (`module rawgo.local/primitives/unified`)
 - **Shared-UDP-Port QUIC Datagram Demultiplexing (`RegisterQUICService` & `QUICPacketMatcher`)**:
   - Added `QUICPacketMatcher` and `(*Server).RegisterQUICService` (`QUICPacketsHandled`) demultiplexing RawGo-QUIC (`0x01..0x04` `>=42B`) and IETF RFC 9000 QUIC Long Header (`0xC0..0xFF` `>=20B`) datagrams alongside RawGo UDP Envelope v1 (`'RU\x01'`) and custom UDP services on the same UDP socket.
 
+### Fixed
+- **HTTP/2 (`alpn == "h2"`) Active Connection Accounting & Per-IP Limits**:
+  - Tracked HTTP/2 TLS connections via `trackedHTTPConn` + `rawCloseCh` so `ActiveTCPConnections` and `MaxConnectionsPerIP` enforce and release accurately on `h2` connections without breaking `net/http` `TLSNextProto["h2"]` `*tls.Conn` type assertions (`TestHTTP2TLSActiveConnAccountingAndPerIPLimit`).
+- **PROXY Protocol v1/v2 Unwrapped Client IP Admission**:
+  - Moved `MaxConnectionsPerIP` admission after `unwrapProxyProtocol` so per-IP connection budgets track the real unwrapped client IP rather than bucketing all proxied clients behind a trusted load balancer (`TestProxyProtocolPerIPConnectionLimitUsesUnwrappedClientIP`).
+- **Structured `ReadLineHelper` Line-Length Overflow Error & `utcp` Shutdown Race**:
+  - Returned a structured `*UnifiedError` (`Code: ErrCodeInvalidConfig`, `Transport: "tcp"`) when `ReadLineHelper` exceeds `maxBytes`, and synchronized `s.wg.Add(1)` with `s.shuttingDown.Store(true)` under `s.mu.Lock()` in both `utcp/server.go` and standalone `primitives/tcp/server.go`.
+
 ## [v0.2.0] — 2026-11-11
 
 ### Added

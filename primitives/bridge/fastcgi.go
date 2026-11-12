@@ -453,11 +453,25 @@ func (f *FastCGIRelay) buildCGIParams(r *http.Request, scriptFile, scriptName st
 	for k, v := range f.cfg.Env {
 		params[k] = v
 	}
+	reqURI := r.URL.RequestURI()
+	if f.cfg.StripPathPrefix != "" && strings.HasPrefix(r.URL.Path, f.cfg.StripPathPrefix) {
+		strippedPath := strings.TrimPrefix(r.URL.Path, f.cfg.StripPathPrefix)
+		if strippedPath == "" || !strings.HasPrefix(strippedPath, "/") {
+			strippedPath = "/" + strippedPath
+		}
+		reqURI = strippedPath
+		if r.URL.RawQuery != "" {
+			reqURI += "?" + r.URL.RawQuery
+		}
+		if _, exists := params["HTTP_X_FORWARDED_PREFIX"]; !exists {
+			params["HTTP_X_FORWARDED_PREFIX"] = f.cfg.StripPathPrefix
+		}
+	}
 	params["GATEWAY_INTERFACE"] = "CGI/1.1"
 	params["SERVER_SOFTWARE"] = "RawGo-Unified-Bridge/" + Version
 	params["SERVER_PROTOCOL"] = r.Proto
 	params["REQUEST_METHOD"] = r.Method
-	params["REQUEST_URI"] = r.URL.RequestURI()
+	params["REQUEST_URI"] = reqURI
 	params["DOCUMENT_ROOT"] = f.docRoot
 	params["SCRIPT_FILENAME"] = scriptFile
 	params["SCRIPT_NAME"] = scriptName

@@ -17,15 +17,17 @@ Production-grade Application Runtime Kernel (`kernel.Kernel`) and runnable non-w
 
 | Target Ecosystem | Status | Exercised Profile |
 |---|---|---|
-| **RawPress (`php-fpm` FastCGI v1 + HTTP/SSE)** | Verified | Supervised live `php-fpm` (`PHP 8.4.27 (fpm-fcgi)`) via `ServiceModeFastCGI` (`testdata/php/rawpress_fcgi_index.php`, `FCGI_KEEP_CONN`, `Set-Cookie`, `httpoxy` stripping, W3C `HTTP_TRACEPARENT`) + `testdata/php/rawpress_front.php` + `examples/rawpress-forge` |
-| **RawPHP (`RawGoBridge.php` SDK)** | Verified (SDK + reference worker) | Multi-replica (`Replicas=2`, `MaxRequestsPerWorker` recycling) PHP `8.4.27` `testdata/php/rbg1_sdk_worker.php` executing bidirectional `host.kv.*` & `host.telemetry.span` callbacks over Unix domain sockets |
-| **RawPy (`rawgo_bridge.py` SDK + UDP)** | Verified (SDK + reference workers) | Multi-replica Python `3.12.4` `testdata/python/rbg1_sdk_worker.py` executing bidirectional `host.kv.*` callbacks, canary v1/v2 traffic splitting & auto-rollback, orphanless PID adoption across Kernel restarts, and `testdata/python/udp_collector.py` on the shared unified port |
-| **Native Go / Non-Web CLI** | Verified | `cmd/rawgo-runtime` (`selfcheck`, `matrix`, `serve`), automated ACME `TLS-ALPN-01`, Edge WAF, shared-UDP-port QUIC, and scoped-token Admin API |
+| **RawPress (`/Users/ericsonweah/sites/projects/php/rawpress` + `php-fpm` FastCGI v1)** | **Verified (Real Checkout + Reference Fixture)** | Real Laravel 12 + Jetstream + Livewire 3 `RawPress` application booted through `bootstrap/app.php` under supervised `php-fpm` (`PHP 8.4.27 (fpm-fcgi)`, `ServiceModeFastCGI`, `StripHTTPPrefix`, ephemeral `/tmp` storage & cache overrides with zero writes to checkout via `testdata/php/real_rawpress_runner.php`) + standalone `testdata/php/rawpress_fcgi_index.php` & `testdata/php/rawpress_front.php` |
+| **RawPHP (`/Users/ericsonweah/sites/projects/php/rawphp` `v1.2.0` + `RawGoBridge.php` SDK)** | **Verified (Real Checkout + `"RBG1"` SDK)** | Real `RawPHP\Mvc\Application` + `RawPHP\Validation\Validator` + `RawPHP\Mvc\Bridge\HttpServerKernelBridge` running on `RawPHP\HttpServer\HttpServer` (`testdata/php/real_rawphp_mvc_daemon.php`: JSON API, HTTP `422` validation errors, SSE `/events`, fault-isolated `250.5 ms` crash recovery) + multi-replica `sdk/php/RawGoBridge.php` (`testdata/php/rbg1_sdk_worker.php` bidirectional `host.kv.*` callbacks) |
+| **RawPy (`/Users/ericsonweah/sites/projects/python/RawPy` Web/WS + Non-Web `RPT1`/`RPU1` + SDK)** | **Verified (Real Checkout Web & Non-Web + `"RBG1"` SDK)** | Real `RawPy` `examples/inventory_app` (`RawPyMVCApp` + `rawpy-http` + ephemeral seeded SQLite `ProductRepository` + RFC 6455 `/ws/inventory` via `testdata/python/real_rawpy_mvc_runner.py`), real non-web `rawpy_tcp` (`AsyncTCPServer`/`AsyncTCPClient` `"RPT1"` framed RPC) & `rawpy_udp` (`AsyncUDPServer`/`AsyncUDPClient` `"RPU1"` HMAC-SHA256 telemetry) on the same unified IP:port (`testdata/python/real_rawpy_nonweb_workers.py`), plus `sdk/python/rawgo_bridge.py` |
+| **Standalone Reference Consumers & Native Go CLI** | **Verified** | Self-contained stdlib-only PHP/Python workers (`testdata/{php,python}`) runnable when sibling checkouts are absent, plus `cmd/rawgo-runtime` (`selfcheck`, `matrix`, `serve`), automated ACME `TLS-ALPN-01`, Edge WAF, shared-UDP-port QUIC, and scoped-token Admin API |
 
 ## Verification Commands
 
 ```sh
 cd examples/rawgo-runtime
+GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo-runtime matrix
 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo-runtime selfcheck
-GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race -v ./...
+GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race -v -count=1 -run TestRealCheckedOutFrameworksAndNonWebWorkloadsSimultaneousUnifiedPort .
+GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race -count=1 ./...
 ```

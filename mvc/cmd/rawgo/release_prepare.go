@@ -262,8 +262,8 @@ func stageDistributables(rootDir, outDir, targetNS string, runVerify, fastVerify
 		isoSamples := primNames
 		if fastVerify {
 			// In --self-test mode, verify representative newly-delivered standalone primitives in total isolation
-			// AND verify all 68 rewritten primitives + mvc together via `mvc` `go vet ./...`!
-			isoSamples = []string{"auth", "ai", "search", "i18n", "feature", "vector", "pdf", "image", "graphql", "queue", "pm", "deploy", "vault", "rpc", "store", "access", "storage"}
+			// AND verify all 292 rewritten primitives + mvc (including core + packs) together via `mvc` `go vet ./...`!
+			isoSamples = []string{"auth", "ai", "search", "i18n", "feature", "vector", "pdf", "image", "graphql", "queue", "pm", "deploy", "vault", "rpc", "store", "access", "storage", "sqlite", "mcp", "lsp", "quic"}
 		}
 		tmpIsoBase, err := os.MkdirTemp("", "rawgo-stage-iso-*")
 		if err != nil {

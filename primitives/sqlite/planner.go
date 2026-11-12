@@ -1,0 +1,2090 @@
+package sqlite
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// ExecResult summarizes the outcome of a non-query statement execution.
+type ExecResult struct {
+	LastInsertID int64
+	RowsAffected int64
+}
+
+// QueryResult holds column metadata and materialized rows from a SELECT, PRAGMA, or RETURNING statement.
+type QueryResult struct {
+	Columns   []string
+	ColTypes  []string
+	Rows      [][]Value
+	LastID    int64
+	Affected  int64
+}
+
+func encodeTableRow(ts *tableSchema, logicalVals []Value) []byte {
+	stored := make([]Value, len(ts.Columns))
+	for i := range ts.Columns {
+		if i == ts.RowIDColIdx {
+			// SQLite stores NULL in the record slot of an INTEGER PRIMARY KEY (rowid alias).
+			stored[i] = NullValue()
+		} else if i < len(logicalVals) {
+			stored[i] = logicalVals[i]
+		} else {
+			stored[i] = NullValue()
+		}
+	}
+	return EncodeRecord(stored)
+}
+
+func decodeTableRow(ts *tableSchema, rowid int64, payload []byte) ([]Value, error) {
+	raw, err := DecodeRecord(payload)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Value, len(ts.Columns))
+	for i := range ts.Columns {
+		if i == ts.RowIDColIdx {
+			out[i] = IntValue(rowid)
+		} else if i < len(raw) {
+			out[i] = raw[i]
+		} else {
+			out[i] = NullValue()
+		}
+	}
+	return out, nil
+}
+
+func extractIndexKeyCols(idx *indexSchema, logicalVals []Value) []Value {
+	keys := make([]Value, len(idx.ColIndices))
+	for i, ci := range idx.ColIndices {
+		if ci >= 0 && ci < len(logicalVals) {
+			keys[i] = logicalVals[ci]
+		} else {
+			keys[i] = NullValue()
+		}
+	}
+	return keys
+}
+
+func (e *Engine) nextAutoRowID(ts *tableSchema) (int64, error) {
+	maxID, ok, err := e.pager.tableMaxRowID(ts.RootPage)
+	if err != nil {
+		return 0, err
+	}
+	next := int64(1)
+	if ok && maxID >= 0 {
+		next = maxID + 1
+	}
+	if ts.AutoIncrement {
+		seqVal, found, err := e.readSqliteSequence(ts.Name)
+		if err != nil {
+			return 0, err
+		}
+		if found && seqVal+1 > next {
+			next = seqVal + 1
+		}
+	}
+	return next, nil
+}
+
+func (e *Engine) readSqliteSequence(tblName string) (int64, bool, error) {
+	seqTbl := e.catalog.tables["sqlite_sequence"]
+	if seqTbl == nil {
+		return 0, false, nil
+	}
+	var seq int64
+	var found bool
+	err := e.pager.tableScan(seqTbl.RootPage, func(rowid int64, payload []byte) (bool, error) {
+		vals, err := decodeTableRow(seqTbl, rowid, payload)
+		if err != nil {
+			return false, err
+		}
+		if len(vals) >= 2 && strings.EqualFold(vals[0].AsString(), tblName) {
+			seq = toNumericValue(vals[1]).Int64()
+			found = true
+			return false, nil
+		}
+		return true, nil
+	})
+	return seq, found, err
+}
+
+func (e *Engine) updateSqliteSequence(tblName string, insertedRowID int64) error {
+	seqTbl := e.catalog.tables["sqlite_sequence"]
+	if seqTbl == nil {
+		return nil
+	}
+	var existingRowID int64
+	var existingSeq int64
+	var found bool
+	err := e.pager.tableScan(seqTbl.RootPage, func(rowid int64, payload []byte) (bool, error) {
+		vals, err := decodeTableRow(seqTbl, rowid, payload)
+		if err != nil {
+			return false, err
+		}
+		if len(vals) >= 2 && strings.EqualFold(vals[0].AsString(), tblName) {
+			existingRowID = rowid
+			existingSeq = toNumericValue(vals[1]).Int64()
+			found = true
+			return false, nil
+		}
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	if found {
+		if insertedRowID > existingSeq {
+			rec := EncodeRecord([]Value{TextValue(tblName), IntValue(insertedRowID)})
+			_, err = e.pager.tableInsert(seqTbl.RootPage, existingRowID, rec, true)
+			return err
+		}
+		return nil
+	}
+	maxID, ok, err := e.pager.tableMaxRowID(seqTbl.RootPage)
+	if err != nil {
+		return err
+	}
+	rid := int64(1)
+	if ok {
+		rid = maxID + 1
+	}
+	rec := EncodeRecord([]Value{TextValue(tblName), IntValue(insertedRowID)})
+	_, err = e.pager.tableInsert(seqTbl.RootPage, rid, rec, false)
+	return err
+}
+
+func (e *Engine) deleteSqliteSequence(tblName string) error {
+	seqTbl := e.catalog.tables["sqlite_sequence"]
+	if seqTbl == nil {
+		return nil
+	}
+	var delIDs []int64
+	err := e.pager.tableScan(seqTbl.RootPage, func(rowid int64, payload []byte) (bool, error) {
+		vals, err := decodeTableRow(seqTbl, rowid, payload)
+		if err != nil {
+			return false, err
+		}
+		if len(vals) >= 1 && strings.EqualFold(vals[0].AsString(), tblName) {
+			delIDs = append(delIDs, rowid)
+		}
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, rid := range delIDs {
+		if _, err := e.pager.tableDelete(seqTbl.RootPage, rid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ============================================================================
+// DDL Execution
+// ============================================================================
+
+func (e *Engine) execCreateTable(stmt *CreateTableStmt) error {
+	low := strings.ToLower(stmt.Name)
+	if low == "sqlite_schema" || low == "sqlite_master" {
+		return fmt.Errorf("%w: table %s may not be created", ErrSyntax, stmt.Name)
+	}
+	if e.catalog.tables[low] != nil {
+		if stmt.IfNotExists {
+			return nil
+		}
+		return fmt.Errorf("sqlite: table %s already exists", stmt.Name)
+	}
+
+	rootPg, err := e.pager.allocPage()
+	if err != nil {
+		return err
+	}
+	if err := e.pager.initBTreeRootPage(rootPg, PageTypeLeafTable); err != nil {
+		return err
+	}
+
+	ts, autoSpecs, err := buildTableSchemaFromAST(0, rootPg, stmt.RawSQL, stmt)
+	if err != nil {
+		return err
+	}
+
+	if _, err := e.pager.insertSchemaEntry("table", stmt.Name, stmt.Name, rootPg, TextValue(stmt.RawSQL)); err != nil {
+		return err
+	}
+
+	for i := range autoSpecs {
+		idxRoot, err := e.pager.allocPage()
+		if err != nil {
+			return err
+		}
+		if err := e.pager.initBTreeRootPage(idxRoot, PageTypeLeafIndex); err != nil {
+			return err
+		}
+		autoName := fmt.Sprintf("sqlite_autoindex_%s_%d", stmt.Name, i+1)
+		if _, err := e.pager.insertSchemaEntry("index", autoName, stmt.Name, idxRoot, NullValue()); err != nil {
+			return err
+		}
+	}
+
+	if ts.AutoIncrement && e.catalog.tables["sqlite_sequence"] == nil {
+		seqRoot, err := e.pager.allocPage()
+		if err != nil {
+			return err
+		}
+		if err := e.pager.initBTreeRootPage(seqRoot, PageTypeLeafTable); err != nil {
+			return err
+		}
+		const seqSQL = "CREATE TABLE sqlite_sequence(name,seq)"
+		if _, err := e.pager.insertSchemaEntry("table", "sqlite_sequence", "sqlite_sequence", seqRoot, TextValue(seqSQL)); err != nil {
+			return err
+		}
+	}
+
+	return e.reloadCatalog()
+}
+
+func (e *Engine) execDropTable(stmt *DropTableStmt) error {
+	low := strings.ToLower(stmt.Name)
+	if low == "sqlite_schema" || low == "sqlite_master" {
+		return fmt.Errorf("sqlite: table %s may not be dropped", stmt.Name)
+	}
+	ts := e.catalog.tables[low]
+	if ts == nil {
+		if stmt.IfExists {
+			return nil
+		}
+		return fmt.Errorf("%w: %s", ErrNoSuchTable, stmt.Name)
+	}
+
+	for _, idx := range ts.Indexes {
+		if err := e.pager.freeBTree(idx.RootPage); err != nil {
+			return err
+		}
+		if err := e.pager.deleteSchemaEntry(idx.SchemaRowID); err != nil {
+			return err
+		}
+	}
+	if err := e.pager.freeBTree(ts.RootPage); err != nil {
+		return err
+	}
+	if err := e.pager.deleteSchemaEntry(ts.SchemaRowID); err != nil {
+		return err
+	}
+	if err := e.deleteSqliteSequence(ts.Name); err != nil {
+		return err
+	}
+	return e.reloadCatalog()
+}
+
+func (e *Engine) execCreateIndex(stmt *CreateIndexStmt) error {
+	idxLow := strings.ToLower(stmt.Name)
+	if e.catalog.indexes[idxLow] != nil {
+		if stmt.IfNotExists {
+			return nil
+		}
+		return fmt.Errorf("sqlite: index %s already exists", stmt.Name)
+	}
+	ts := e.catalog.tables[strings.ToLower(stmt.Table)]
+	if ts == nil {
+		return fmt.Errorf("%w: %s", ErrNoSuchTable, stmt.Table)
+	}
+	for _, ic := range stmt.Columns {
+		if _, ok := ts.ColIndex[strings.ToLower(ic.Name)]; !ok {
+			return fmt.Errorf("%w: %s", ErrNoSuchColumn, ic.Name)
+		}
+	}
+
+	idxRoot, err := e.pager.allocPage()
+	if err != nil {
+		return err
+	}
+	if err := e.pager.initBTreeRootPage(idxRoot, PageTypeLeafIndex); err != nil {
+		return err
+	}
+
+	idxSchema := buildIndexSchema(0, stmt.Name, ts, idxRoot, stmt.Unique, false, stmt.Columns, stmt.RawSQL)
+
+	// Backfill existing rows from ts into the new index B-Tree.
+	err = e.pager.tableScan(ts.RootPage, func(rowid int64, payload []byte) (bool, error) {
+		vals, err := decodeTableRow(ts, rowid, payload)
+		if err != nil {
+			return false, err
+		}
+		keys := extractIndexKeyCols(idxSchema, vals)
+		if err := e.pager.indexInsert(idxRoot, keys, rowid, stmt.Unique, idxSchema.Desc, stmt.Name); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+
+	if _, err := e.pager.insertSchemaEntry("index", stmt.Name, ts.Name, idxRoot, TextValue(stmt.RawSQL)); err != nil {
+		return err
+	}
+	return e.reloadCatalog()
+}
+
+func (e *Engine) execDropIndex(stmt *DropIndexStmt) error {
+	idx := e.catalog.indexes[strings.ToLower(stmt.Name)]
+	if idx == nil {
+		if stmt.IfExists {
+			return nil
+		}
+		return fmt.Errorf("sqlite: no such index: %s", stmt.Name)
+	}
+	if idx.AutoIndex {
+		return fmt.Errorf("sqlite: index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped")
+	}
+	if err := e.pager.freeBTree(idx.RootPage); err != nil {
+		return err
+	}
+	if err := e.pager.deleteSchemaEntry(idx.SchemaRowID); err != nil {
+		return err
+	}
+	return e.reloadCatalog()
+}
+
+// ============================================================================
+// Constraint Enforcement Helpers
+// ============================================================================
+
+func singleTableBinding(ts *tableSchema, alias string) []tableBinding {
+	names := make([]string, len(ts.Columns))
+	for i, c := range ts.Columns {
+		names[i] = c.Name
+	}
+	return []tableBinding{{
+		schema:    ts,
+		tableName: ts.Name,
+		alias:     alias,
+		colNames:  names,
+		colIndex:  ts.ColIndex,
+	}}
+}
+
+func (e *Engine) validateRowConstraints(ctx context.Context, ts *tableSchema, rowid int64, logicalVals []Value, params []NamedParam) error {
+	for i, col := range ts.Columns {
+		if col.NotNull && logicalVals[i].IsNull() {
+			return fmt.Errorf("%w: NOT NULL constraint failed: %s.%s", ErrConstraint, ts.Name, col.Name)
+		}
+	}
+	if len(ts.Checks) > 0 {
+		ec := &evalContext{
+			ctx:      ctx,
+			engine:   e,
+			params:   params,
+			bindings: singleTableBinding(ts, ""),
+			row:      &evalRow{slices: []rowSlice{{rowid: rowid, hasRowID: true, values: logicalVals}}},
+		}
+		for _, chk := range ts.Checks {
+			v, err := evalExpr(ec, chk)
+			if err != nil {
+				return err
+			}
+			// In SQLite, CHECK passes if expression is NULL or non-zero; fails ONLY if definitively false (0).
+			b, isNull := evalTruth(v)
+			if !isNull && !b {
+				return fmt.Errorf("%w: CHECK constraint failed: %s", ErrConstraint, ts.Name)
+			}
+		}
+	}
+	if e.foreignKeys && len(ts.ForeignKeys) > 0 {
+		for _, fk := range ts.ForeignKeys {
+			allNonNull := true
+			fkVals := make([]Value, len(fk.LocalCols))
+			for i, ci := range fk.LocalCols {
+				fkVals[i] = logicalVals[ci]
+				if fkVals[i].IsNull() {
+					allNonNull = false
+				}
+			}
+			if !allNonNull {
+				continue
+			}
+			parent := e.catalog.tables[strings.ToLower(fk.RefTable)]
+			if parent == nil {
+				return fmt.Errorf("%w: FOREIGN KEY constraint failed (missing parent table %s)", ErrConstraint, fk.RefTable)
+			}
+			refColIndices := make([]int, len(fk.LocalCols))
+			if len(fk.RefCols) == 0 {
+				if len(parent.PKColIndices) != len(fk.LocalCols) {
+					return fmt.Errorf("%w: FOREIGN KEY target mismatch on %s", ErrConstraint, parent.Name)
+				}
+				copy(refColIndices, parent.PKColIndices)
+			} else {
+				for i, rc := range fk.RefCols {
+					ci, ok := parent.ColIndex[strings.ToLower(rc)]
+					if !ok {
+						return fmt.Errorf("%w: FOREIGN KEY unknown column %s.%s", ErrConstraint, parent.Name, rc)
+					}
+					refColIndices[i] = ci
+				}
+			}
+			matched := false
+			if len(refColIndices) == 1 && refColIndices[0] == parent.RowIDColIdx && fkVals[0].Kind() == KindInt64 {
+				_, ok, err := e.pager.tableGet(parent.RootPage, fkVals[0].Int64())
+				if err != nil {
+					return err
+				}
+				matched = ok
+			} else {
+				err := e.pager.tableScan(parent.RootPage, func(prid int64, payload []byte) (bool, error) {
+					pvals, err := decodeTableRow(parent, prid, payload)
+					if err != nil {
+						return false, err
+					}
+					eq := true
+					for i, rci := range refColIndices {
+						if CompareValues(ApplyAffinity(fkVals[i], parent.Columns[rci].Affinity), pvals[rci]) != 0 {
+							eq = false
+							break
+						}
+					}
+					if eq {
+						matched = true
+						return false, nil
+					}
+					return true, nil
+				})
+				if err != nil {
+					return err
+				}
+			}
+			if !matched {
+				return fmt.Errorf("%w: FOREIGN KEY constraint failed", ErrConstraint)
+			}
+		}
+	}
+	return nil
+}
+
+func (e *Engine) checkForeignKeysOnParentDelete(parent *tableSchema, parentRowID int64, parentVals []Value) error {
+	if !e.foreignKeys {
+		return nil
+	}
+	for _, child := range e.catalog.tables {
+		for _, fk := range child.ForeignKeys {
+			if !strings.EqualFold(fk.RefTable, parent.Name) {
+				continue
+			}
+			refColIndices := make([]int, len(fk.LocalCols))
+			if len(fk.RefCols) == 0 {
+				if len(parent.PKColIndices) != len(fk.LocalCols) {
+					continue
+				}
+				copy(refColIndices, parent.PKColIndices)
+			} else {
+				okAll := true
+				for i, rc := range fk.RefCols {
+					ci, ok := parent.ColIndex[strings.ToLower(rc)]
+					if !ok {
+						okAll = false
+						break
+					}
+					refColIndices[i] = ci
+				}
+				if !okAll {
+					continue
+				}
+			}
+
+			var depRowIDs []int64
+			err := e.pager.tableScan(child.RootPage, func(crid int64, payload []byte) (bool, error) {
+				cvals, err := decodeTableRow(child, crid, payload)
+				if err != nil {
+					return false, err
+				}
+				eq := true
+				for i, lci := range fk.LocalCols {
+					if cvals[lci].IsNull() || CompareValues(ApplyAffinity(cvals[lci], parent.Columns[refColIndices[i]].Affinity), parentVals[refColIndices[i]]) != 0 {
+						eq = false
+						break
+					}
+				}
+				if eq {
+					depRowIDs = append(depRowIDs, crid)
+				}
+				return true, nil
+			})
+			if err != nil {
+				return err
+			}
+			if len(depRowIDs) == 0 {
+				continue
+			}
+
+			switch fk.OnDelete {
+			case "CASCADE":
+				for _, crid := range depRowIDs {
+					raw, ok, err := e.pager.tableGet(child.RootPage, crid)
+					if err != nil || !ok {
+						continue
+					}
+					cvals, err := decodeTableRow(child, crid, raw)
+					if err != nil {
+						return err
+					}
+					if err := e.deleteSingleRow(child, crid, cvals); err != nil {
+						return err
+					}
+				}
+			case "SET NULL":
+				for _, crid := range depRowIDs {
+					raw, ok, err := e.pager.tableGet(child.RootPage, crid)
+					if err != nil || !ok {
+						continue
+					}
+					cvals, err := decodeTableRow(child, crid, raw)
+					if err != nil {
+						return err
+					}
+					newVals := make([]Value, len(cvals))
+					copy(newVals, cvals)
+					for _, lci := range fk.LocalCols {
+						newVals[lci] = NullValue()
+					}
+					if err := e.updateSingleRow(context.Background(), child, crid, cvals, crid, newVals, nil); err != nil {
+						return err
+					}
+				}
+			default:
+				return fmt.Errorf("%w: FOREIGN KEY constraint failed", ErrConstraint)
+			}
+		}
+	}
+	return nil
+}
+
+// ============================================================================
+// DML Execution: INSERT, UPDATE, DELETE
+// ============================================================================
+
+type uniquenessConflict struct {
+	rowid   int64
+	colSet  map[string]bool
+	summary string
+}
+
+func (e *Engine) findUniquenessConflict(ts *tableSchema, rowid int64, explicitRowID bool, logicalVals []Value, ignoreRowID int64) (*uniquenessConflict, error) {
+	if explicitRowID && rowid != ignoreRowID {
+		_, exists, err := e.pager.tableGet(ts.RootPage, rowid)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			cols := make(map[string]bool)
+			summary := "rowid"
+			if ts.RowIDColIdx >= 0 {
+				cName := ts.Columns[ts.RowIDColIdx].Name
+				cols[strings.ToLower(cName)] = true
+				summary = ts.Name + "." + cName
+			}
+			return &uniquenessConflict{rowid: rowid, colSet: cols, summary: summary}, nil
+		}
+	}
+
+	for _, idx := range ts.Indexes {
+		if !idx.Unique || len(idx.ColIndices) == 0 {
+			continue
+		}
+		keys := extractIndexKeyCols(idx, logicalVals)
+		allNonNull := true
+		for _, kv := range keys {
+			if kv.IsNull() {
+				allNonNull = false
+				break
+			}
+		}
+		if !allNonNull {
+			continue
+		}
+		var foundID int64
+		var conflict bool
+		err := e.pager.indexLookupEqual(idx.RootPage, keys, idx.Desc, func(_ []Value, existingID int64) (bool, error) {
+			if existingID != ignoreRowID {
+				foundID = existingID
+				conflict = true
+				return false, nil
+			}
+			return true, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if conflict {
+			cols := make(map[string]bool, len(idx.Columns))
+			var names []string
+			for _, ic := range idx.Columns {
+				cols[strings.ToLower(ic.Name)] = true
+				names = append(names, ts.Name+"."+ic.Name)
+			}
+			return &uniquenessConflict{
+				rowid:   foundID,
+				colSet:  cols,
+				summary: strings.Join(names, ", "),
+			}, nil
+		}
+	}
+
+	return nil, nil
+}
+
+func upsertTargetMatches(targetCols []string, conflictCols map[string]bool) bool {
+	if len(targetCols) == 0 {
+		return true
+	}
+	if len(targetCols) != len(conflictCols) {
+		return false
+	}
+	for _, tc := range targetCols {
+		if !conflictCols[strings.ToLower(tc)] {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []NamedParam) (*QueryResult, error) {
+	ts := e.catalog.tables[strings.ToLower(stmt.Table)]
+	if ts == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNoSuchTable, stmt.Table)
+	}
+
+	// Map target columns
+	var targetColIdx []int
+	if len(stmt.Columns) == 0 {
+		targetColIdx = make([]int, len(ts.Columns))
+		for i := range ts.Columns {
+			targetColIdx[i] = i
+		}
+	} else {
+		targetColIdx = make([]int, len(stmt.Columns))
+		seen := make(map[int]bool, len(stmt.Columns))
+		for i, cname := range stmt.Columns {
+			ci, ok := ts.ColIndex[strings.ToLower(cname)]
+			if !ok {
+				return nil, fmt.Errorf("%w: %s", ErrNoSuchColumn, cname)
+			}
+			if seen[ci] {
+				return nil, fmt.Errorf("%w: duplicate column %s in INSERT", ErrSyntax, cname)
+			}
+			seen[ci] = true
+			targetColIdx[i] = ci
+		}
+	}
+
+	// Materialize source value tuples
+	var inputRows [][]Value
+	baseEC := &evalContext{ctx: ctx, engine: e, params: params}
+
+	if stmt.DefaultValues {
+		inputRows = [][]Value{nil}
+	} else if stmt.Select != nil {
+		selRes, err := e.execSelectInternal(ctx, stmt.Select, params)
+		if err != nil {
+			return nil, err
+		}
+		if len(selRes.Columns) != len(targetColIdx) {
+			return nil, fmt.Errorf("%w: INSERT has %d target columns but SELECT returns %d",
+				ErrSyntax, len(targetColIdx), len(selRes.Columns))
+		}
+		inputRows = selRes.Rows
+	} else {
+		inputRows = make([][]Value, len(stmt.Values))
+		for ri, exprList := range stmt.Values {
+			if len(exprList) != len(targetColIdx) {
+				return nil, fmt.Errorf("%w: %d values for %d columns", ErrSyntax, len(exprList), len(targetColIdx))
+			}
+			vals := make([]Value, len(exprList))
+			for ci, ex := range exprList {
+				v, err := evalExpr(baseEC, ex)
+				if err != nil {
+					return nil, err
+				}
+				vals[ci] = v
+			}
+			inputRows[ri] = vals
+		}
+	}
+
+	var retCols []string
+	var retRows [][]Value
+	if len(stmt.Returning) > 0 {
+		retCols = buildReturningHeader(ts, stmt.Alias, stmt.Returning)
+	}
+
+	var rowsAffected int64
+	var lastID int64 = e.lastInsertID
+
+	for _, tup := range inputRows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		logicalVals := make([]Value, len(ts.Columns))
+		supplied := make([]bool, len(ts.Columns))
+		if !stmt.DefaultValues {
+			for i, ci := range targetColIdx {
+				logicalVals[ci] = tup[i]
+				supplied[ci] = true
+			}
+		}
+
+		// Fill defaults for unsupplied columns
+		for i, col := range ts.Columns {
+			if !supplied[i] {
+				if col.HasDefault && col.DefaultExpr != nil {
+					dv, err := evalExpr(baseEC, col.DefaultExpr)
+					if err != nil {
+						return nil, err
+					}
+					logicalVals[i] = dv
+				} else {
+					logicalVals[i] = NullValue()
+				}
+			}
+		}
+
+		// Resolve rowid vs INTEGER PRIMARY KEY alias
+		var rowid int64
+		explicitRowID := false
+		if ts.RowIDColIdx >= 0 && !logicalVals[ts.RowIDColIdx].IsNull() {
+			coerced := ApplyAffinity(logicalVals[ts.RowIDColIdx], AffinityInteger)
+			if coerced.Kind() != KindInt64 {
+				return nil, fmt.Errorf("%w: INTEGER PRIMARY KEY must be integer", ErrTypeMismatch)
+			}
+			rowid = coerced.Int64()
+			logicalVals[ts.RowIDColIdx] = IntValue(rowid)
+			explicitRowID = true
+		} else {
+			var err error
+			rowid, err = e.nextAutoRowID(ts)
+			if err != nil {
+				return nil, err
+			}
+			if ts.RowIDColIdx >= 0 {
+				logicalVals[ts.RowIDColIdx] = IntValue(rowid)
+			}
+		}
+
+		// Apply column affinities
+		for i, col := range ts.Columns {
+			if i == ts.RowIDColIdx {
+				continue
+			}
+			logicalVals[i] = ApplyAffinity(logicalVals[i], col.Affinity)
+		}
+
+		// Check uniqueness conflicts first so ON CONFLICT can intercept them cleanly.
+		conflict, err := e.findUniquenessConflict(ts, rowid, explicitRowID, logicalVals, -1<<63)
+		if err != nil {
+			return nil, err
+		}
+
+		if conflict != nil {
+			if stmt.Upsert != nil {
+				if !upsertTargetMatches(stmt.Upsert.TargetCols, conflict.colSet) {
+					return nil, fmt.Errorf("%w: UNIQUE constraint failed: %s", ErrConstraint, conflict.summary)
+				}
+				if stmt.Upsert.DoNothing {
+					continue
+				}
+				// DO UPDATE SET ...
+				rawExisting, ok, err := e.pager.tableGet(ts.RootPage, conflict.rowid)
+				if err != nil || !ok {
+					return nil, fmt.Errorf("sqlite: conflict row %d vanished: %w", conflict.rowid, err)
+				}
+				existingVals, err := decodeTableRow(ts, conflict.rowid, rawExisting)
+				if err != nil {
+					return nil, err
+				}
+				exclMap := make(map[string]Value, len(ts.Columns))
+				for i, c := range ts.Columns {
+					exclMap[strings.ToLower(c.Name)] = logicalVals[i]
+				}
+				upEC := &evalContext{
+					ctx:      ctx,
+					engine:   e,
+					params:   params,
+					bindings: singleTableBinding(ts, stmt.Alias),
+					row:      &evalRow{slices: []rowSlice{{rowid: conflict.rowid, hasRowID: true, values: existingVals}}},
+					excluded: exclMap,
+				}
+				if stmt.Upsert.Where != nil {
+					wv, err := evalExpr(upEC, stmt.Upsert.Where)
+					if err != nil {
+						return nil, err
+					}
+					if !isTruthyWhere(wv) {
+						continue
+					}
+				}
+				newRowID, updatedVals, err := e.evalRowAssignments(upEC, ts, conflict.rowid, existingVals, stmt.Upsert.Assignments)
+				if err != nil {
+					return nil, err
+				}
+				if err := e.updateSingleRow(ctx, ts, conflict.rowid, existingVals, newRowID, updatedVals, params); err != nil {
+					return nil, err
+				}
+				rowsAffected++
+				if len(stmt.Returning) > 0 {
+					rRow, err := e.evalReturningRow(ctx, ts, stmt.Alias, newRowID, updatedVals, stmt.Returning, params)
+					if err != nil {
+						return nil, err
+					}
+					retRows = append(retRows, rRow)
+				}
+				continue
+			}
+
+			switch stmt.OrAction {
+			case ConflictIgnore:
+				continue
+			case ConflictReplace:
+				// Delete all conflicting rows and re-check until clear.
+				for conflict != nil {
+					rawOld, ok, err := e.pager.tableGet(ts.RootPage, conflict.rowid)
+					if err != nil {
+						return nil, err
+					}
+					if ok {
+						oldVals, err := decodeTableRow(ts, conflict.rowid, rawOld)
+						if err != nil {
+							return nil, err
+						}
+						if err := e.deleteSingleRow(ts, conflict.rowid, oldVals); err != nil {
+							return nil, err
+						}
+					}
+					conflict, err = e.findUniquenessConflict(ts, rowid, true, logicalVals, -1<<63)
+					if err != nil {
+						return nil, err
+					}
+				}
+			default:
+				return nil, fmt.Errorf("%w: UNIQUE constraint failed: %s", ErrConstraint, conflict.summary)
+			}
+		}
+
+		// Validate NOT NULL, CHECK, FOREIGN KEY
+		if err := e.validateRowConstraints(ctx, ts, rowid, logicalVals, params); err != nil {
+			if stmt.OrAction == ConflictIgnore {
+				continue
+			}
+			return nil, err
+		}
+
+		// Write to table B-Tree and secondary/auto indexes
+		if _, err := e.pager.tableInsert(ts.RootPage, rowid, encodeTableRow(ts, logicalVals), false); err != nil {
+			return nil, err
+		}
+		for _, idx := range ts.Indexes {
+			keys := extractIndexKeyCols(idx, logicalVals)
+			if err := e.pager.indexInsert(idx.RootPage, keys, rowid, idx.Unique, idx.Desc, idx.Name); err != nil {
+				return nil, err
+			}
+		}
+		if ts.AutoIncrement {
+			if err := e.updateSqliteSequence(ts.Name, rowid); err != nil {
+				return nil, err
+			}
+		}
+
+		lastID = rowid
+		e.lastInsertID = rowid
+		rowsAffected++
+
+		if len(stmt.Returning) > 0 {
+			rRow, err := e.evalReturningRow(ctx, ts, stmt.Alias, rowid, logicalVals, stmt.Returning, params)
+			if err != nil {
+				return nil, err
+			}
+			retRows = append(retRows, rRow)
+		}
+	}
+
+	e.lastChanges = rowsAffected
+	return &QueryResult{
+		Columns:  retCols,
+		Rows:     retRows,
+		LastID:   lastID,
+		Affected: rowsAffected,
+	}, nil
+}
+
+func (e *Engine) evalRowAssignments(ec *evalContext, ts *tableSchema, oldRowID int64, oldVals []Value, assigns []Assignment) (int64, []Value, error) {
+	newVals := make([]Value, len(oldVals))
+	copy(newVals, oldVals)
+	newRowID := oldRowID
+
+	for _, a := range assigns {
+		colLow := strings.ToLower(a.Column)
+		val, err := evalExpr(ec, a.Expr)
+		if err != nil {
+			return 0, nil, err
+		}
+		if ci, ok := ts.ColIndex[colLow]; ok {
+			if ci == ts.RowIDColIdx {
+				coerced := ApplyAffinity(val, AffinityInteger)
+				if coerced.Kind() != KindInt64 {
+					return 0, nil, fmt.Errorf("%w: INTEGER PRIMARY KEY must be integer", ErrTypeMismatch)
+				}
+				newRowID = coerced.Int64()
+				newVals[ci] = IntValue(newRowID)
+			} else {
+				newVals[ci] = ApplyAffinity(val, ts.Columns[ci].Affinity)
+			}
+		} else if isRowIDPseudoCol(colLow) {
+			coerced := ApplyAffinity(val, AffinityInteger)
+			if coerced.Kind() != KindInt64 {
+				return 0, nil, fmt.Errorf("%w: rowid must be integer", ErrTypeMismatch)
+			}
+			newRowID = coerced.Int64()
+			if ts.RowIDColIdx >= 0 {
+				newVals[ts.RowIDColIdx] = IntValue(newRowID)
+			}
+		} else {
+			return 0, nil, fmt.Errorf("%w: %s", ErrNoSuchColumn, a.Column)
+		}
+	}
+	return newRowID, newVals, nil
+}
+
+func (e *Engine) updateSingleRow(ctx context.Context, ts *tableSchema, oldRowID int64, oldVals []Value, newRowID int64, newVals []Value, params []NamedParam) error {
+	conflict, err := e.findUniquenessConflict(ts, newRowID, true, newVals, oldRowID)
+	if err != nil {
+		return err
+	}
+	if conflict != nil {
+		return fmt.Errorf("%w: UNIQUE constraint failed: %s", ErrConstraint, conflict.summary)
+	}
+	if err := e.validateRowConstraints(ctx, ts, newRowID, newVals, params); err != nil {
+		return err
+	}
+
+	// Remove old index entries
+	for _, idx := range ts.Indexes {
+		oldKeys := extractIndexKeyCols(idx, oldVals)
+		if _, err := e.pager.indexDelete(idx.RootPage, oldKeys, oldRowID, idx.Desc); err != nil {
+			return err
+		}
+	}
+
+	if oldRowID != newRowID {
+		if _, err := e.pager.tableDelete(ts.RootPage, oldRowID); err != nil {
+			return err
+		}
+		if _, err := e.pager.tableInsert(ts.RootPage, newRowID, encodeTableRow(ts, newVals), false); err != nil {
+			return err
+		}
+	} else {
+		if _, err := e.pager.tableInsert(ts.RootPage, newRowID, encodeTableRow(ts, newVals), true); err != nil {
+			return err
+		}
+	}
+
+	// Insert updated index entries
+	for _, idx := range ts.Indexes {
+		newKeys := extractIndexKeyCols(idx, newVals)
+		if err := e.pager.indexInsert(idx.RootPage, newKeys, newRowID, idx.Unique, idx.Desc, idx.Name); err != nil {
+			return err
+		}
+	}
+	if ts.AutoIncrement && newRowID > oldRowID {
+		if err := e.updateSqliteSequence(ts.Name, newRowID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) deleteSingleRow(ts *tableSchema, rowid int64, oldVals []Value) error {
+	if err := e.checkForeignKeysOnParentDelete(ts, rowid, oldVals); err != nil {
+		return err
+	}
+	for _, idx := range ts.Indexes {
+		oldKeys := extractIndexKeyCols(idx, oldVals)
+		if _, err := e.pager.indexDelete(idx.RootPage, oldKeys, rowid, idx.Desc); err != nil {
+			return err
+		}
+	}
+	_, err := e.pager.tableDelete(ts.RootPage, rowid)
+	return err
+}
+
+func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []NamedParam) (*QueryResult, error) {
+	ts := e.catalog.tables[strings.ToLower(stmt.Table)]
+	if ts == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNoSuchTable, stmt.Table)
+	}
+
+	bindings := singleTableBinding(ts, stmt.Alias)
+	type matchedRow struct {
+		rowid int64
+		vals  []Value
+	}
+	var targets []matchedRow
+
+	rows, err := e.scanSingleTableWithFilter(ctx, ts, stmt.Alias, stmt.Where, params)
+	if err != nil {
+		return nil, err
+	}
+	for _, rs := range rows {
+		targets = append(targets, matchedRow{rowid: rs.rowid, vals: rs.values})
+	}
+
+	var retCols []string
+	var retRows [][]Value
+	if len(stmt.Returning) > 0 {
+		retCols = buildReturningHeader(ts, stmt.Alias, stmt.Returning)
+	}
+
+	ec := &evalContext{
+		ctx:      ctx,
+		engine:   e,
+		params:   params,
+		bindings: bindings,
+	}
+
+	for _, t := range targets {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ec.row = &evalRow{slices: []rowSlice{{rowid: t.rowid, hasRowID: true, values: t.vals}}}
+		newRowID, newVals, err := e.evalRowAssignments(ec, ts, t.rowid, t.vals, stmt.Assignments)
+		if err != nil {
+			return nil, err
+		}
+		if err := e.updateSingleRow(ctx, ts, t.rowid, t.vals, newRowID, newVals, params); err != nil {
+			return nil, err
+		}
+		if len(stmt.Returning) > 0 {
+			rRow, err := e.evalReturningRow(ctx, ts, stmt.Alias, newRowID, newVals, stmt.Returning, params)
+			if err != nil {
+				return nil, err
+			}
+			retRows = append(retRows, rRow)
+		}
+	}
+
+	affected := int64(len(targets))
+	e.lastChanges = affected
+	return &QueryResult{
+		Columns:  retCols,
+		Rows:     retRows,
+		LastID:   e.lastInsertID,
+		Affected: affected,
+	}, nil
+}
+
+func (e *Engine) execDelete(ctx context.Context, stmt *DeleteStmt, params []NamedParam) (*QueryResult, error) {
+	ts := e.catalog.tables[strings.ToLower(stmt.Table)]
+	if ts == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNoSuchTable, stmt.Table)
+	}
+
+	rows, err := e.scanSingleTableWithFilter(ctx, ts, stmt.Alias, stmt.Where, params)
+	if err != nil {
+		return nil, err
+	}
+
+	var retCols []string
+	var retRows [][]Value
+	if len(stmt.Returning) > 0 {
+		retCols = buildReturningHeader(ts, stmt.Alias, stmt.Returning)
+	}
+
+	for _, rs := range rows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(stmt.Returning) > 0 {
+			rRow, err := e.evalReturningRow(ctx, ts, stmt.Alias, rs.rowid, rs.values, stmt.Returning, params)
+			if err != nil {
+				return nil, err
+			}
+			retRows = append(retRows, rRow)
+		}
+		if err := e.deleteSingleRow(ts, rs.rowid, rs.values); err != nil {
+			return nil, err
+		}
+	}
+
+	affected := int64(len(rows))
+	e.lastChanges = affected
+	return &QueryResult{
+		Columns:  retCols,
+		Rows:     retRows,
+		LastID:   e.lastInsertID,
+		Affected: affected,
+	}, nil
+}
+
+func buildReturningHeader(ts *tableSchema, alias string, items []SelectItem) []string {
+	var cols []string
+	for _, it := range items {
+		if it.Star || it.TableStar != "" {
+			for _, c := range ts.Columns {
+				cols = append(cols, c.Name)
+			}
+		} else if it.Alias != "" {
+			cols = append(cols, it.Alias)
+		} else {
+			cols = append(cols, it.RawLabel)
+		}
+	}
+	return cols
+}
+
+func (e *Engine) evalReturningRow(ctx context.Context, ts *tableSchema, alias string, rowid int64, vals []Value, items []SelectItem, params []NamedParam) ([]Value, error) {
+	ec := &evalContext{
+		ctx:      ctx,
+		engine:   e,
+		params:   params,
+		bindings: singleTableBinding(ts, alias),
+		row:      &evalRow{slices: []rowSlice{{rowid: rowid, hasRowID: true, values: vals}}},
+	}
+	var out []Value
+	for _, it := range items {
+		if it.Star || it.TableStar != "" {
+			out = append(out, vals...)
+		} else {
+			v, err := evalExpr(ec, it.Expr)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+// ============================================================================
+// Index-Accelerated Single-Table Scan & Full SELECT Planner
+// ============================================================================
+
+func splitConjuncts(e Expr) []Expr {
+	if e == nil {
+		return nil
+	}
+	if b, ok := e.(*BinaryExpr); ok && b.Op == OpAnd {
+		return append(splitConjuncts(b.Left), splitConjuncts(b.Right)...)
+	}
+	return []Expr{e}
+}
+
+func (e *Engine) tryExtractColumnEqConst(ctx context.Context, ts *tableSchema, alias string, conj Expr, params []NamedParam) (colIdx int, isRowID bool, val Value, ok bool) {
+	be, isBin := conj.(*BinaryExpr)
+	if !isBin || be.Op != OpEq {
+		return 0, false, Value{}, false
+	}
+
+	checkSide := func(colSide, valSide Expr) (int, bool, Value, bool) {
+		id, isID := colSide.(*IdentExpr)
+		if !isID {
+			return 0, false, Value{}, false
+		}
+		if id.Table != "" {
+			tMatch := strings.EqualFold(id.Table, ts.Name) || (alias != "" && strings.EqualFold(id.Table, alias))
+			if !tMatch {
+				return 0, false, Value{}, false
+			}
+		}
+		// Ensure valSide does not reference columns
+		if exprReferencesIdent(valSide) {
+			return 0, false, Value{}, false
+		}
+		ec := &evalContext{ctx: ctx, engine: e, params: params}
+		v, err := evalExpr(ec, valSide)
+		if err != nil || v.IsNull() {
+			return 0, false, Value{}, false
+		}
+		cLow := strings.ToLower(id.Name)
+		if ci, exists := ts.ColIndex[cLow]; exists {
+			if ci == ts.RowIDColIdx {
+				co := ApplyAffinity(v, AffinityInteger)
+				if co.Kind() == KindInt64 {
+					return ci, true, co, true
+				}
+				return 0, false, Value{}, false
+			}
+			return ci, false, ApplyAffinity(v, ts.Columns[ci].Affinity), true
+		}
+		if isRowIDPseudoCol(cLow) {
+			co := ApplyAffinity(v, AffinityInteger)
+			if co.Kind() == KindInt64 {
+				return -1, true, co, true
+			}
+		}
+		return 0, false, Value{}, false
+	}
+
+	if ci, isRID, v, ok := checkSide(be.Left, be.Right); ok {
+		return ci, isRID, v, true
+	}
+	return checkSide(be.Right, be.Left)
+}
+
+func exprReferencesIdent(e Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch n := e.(type) {
+	case *IdentExpr:
+		return true
+	case *UnaryExpr:
+		return exprReferencesIdent(n.Expr)
+	case *BinaryExpr:
+		return exprReferencesIdent(n.Left) || exprReferencesIdent(n.Right)
+	case *FuncCallExpr:
+		for _, a := range n.Args {
+			if exprReferencesIdent(a) {
+				return true
+			}
+		}
+		return false
+	case *CastExpr:
+		return exprReferencesIdent(n.Expr)
+	default:
+		return true
+	}
+}
+
+func (e *Engine) scanSingleTableWithFilter(ctx context.Context, ts *tableSchema, alias string, where Expr, params []NamedParam) ([]rowSlice, error) {
+	bindings := singleTableBinding(ts, alias)
+	ec := &evalContext{
+		ctx:      ctx,
+		engine:   e,
+		params:   params,
+		bindings: bindings,
+	}
+
+	matchesFilter := func(rs rowSlice) (bool, error) {
+		if where == nil {
+			return true, nil
+		}
+		ec.row = &evalRow{slices: []rowSlice{rs}}
+		v, err := evalExpr(ec, where)
+		if err != nil {
+			return false, err
+		}
+		return isTruthyWhere(v), nil
+	}
+
+	// Attempt O(log N) rowid or B-Tree index seek using equality conjuncts.
+	if where != nil {
+		conjuncts := splitConjuncts(where)
+		eqByCol := make(map[int]Value)
+		for _, c := range conjuncts {
+			ci, isRID, val, ok := e.tryExtractColumnEqConst(ctx, ts, alias, c, params)
+			if !ok {
+				continue
+			}
+			if isRID {
+				targetID := val.Int64()
+				payload, exists, err := e.pager.tableGet(ts.RootPage, targetID)
+				if err != nil || !exists {
+					return nil, err
+				}
+				vals, err := decodeTableRow(ts, targetID, payload)
+				if err != nil {
+					return nil, err
+				}
+				rs := rowSlice{rowid: targetID, hasRowID: true, values: vals}
+				ok, err := matchesFilter(rs)
+				if err != nil || !ok {
+					return nil, err
+				}
+				return []rowSlice{rs}, nil
+			}
+			eqByCol[ci] = val
+		}
+
+		// Check if any B-Tree index has a matching leading column prefix in eqByCol.
+		var bestIdx *indexSchema
+		var bestPrefix []Value
+		for _, idx := range ts.Indexes {
+			var prefix []Value
+			for _, ci := range idx.ColIndices {
+				if v, ok := eqByCol[ci]; ok {
+					prefix = append(prefix, v)
+				} else {
+					break
+				}
+			}
+			if len(prefix) > len(bestPrefix) {
+				bestIdx = idx
+				bestPrefix = prefix
+			}
+		}
+
+		if bestIdx != nil && len(bestPrefix) > 0 {
+			var out []rowSlice
+			err := e.pager.indexLookupEqual(bestIdx.RootPage, bestPrefix, bestIdx.Desc, func(_ []Value, rowid int64) (bool, error) {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				payload, exists, err := e.pager.tableGet(ts.RootPage, rowid)
+				if err != nil || !exists {
+					return true, err
+				}
+				vals, err := decodeTableRow(ts, rowid, payload)
+				if err != nil {
+					return false, err
+				}
+				rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
+				ok, err := matchesFilter(rs)
+				if err != nil {
+					return false, err
+				}
+				if ok {
+					out = append(out, rs)
+				}
+				return true, nil
+			})
+			return out, err
+		}
+	}
+
+	// Full B-Tree table scan
+	var out []rowSlice
+	err := e.pager.tableScan(ts.RootPage, func(rowid int64, payload []byte) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		vals, err := decodeTableRow(ts, rowid, payload)
+		if err != nil {
+			return false, err
+		}
+		rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
+		ok, err := matchesFilter(rs)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			out = append(out, rs)
+		}
+		return true, nil
+	})
+	return out, err
+}
+
+func (e *Engine) loadTableRef(ctx context.Context, ref TableRef, singleWhere Expr, params []NamedParam) (tableBinding, []rowSlice, error) {
+	if ref.Subquery != nil {
+		qr, err := e.execSelectInternal(ctx, ref.Subquery, params)
+		if err != nil {
+			return tableBinding{}, nil, err
+		}
+		colIdx := make(map[string]int, len(qr.Columns))
+		for i, c := range qr.Columns {
+			low := strings.ToLower(c)
+			if _, exists := colIdx[low]; !exists {
+				colIdx[low] = i
+			}
+		}
+		b := tableBinding{
+			tableName: ref.Alias,
+			alias:     ref.Alias,
+			colNames:  qr.Columns,
+			colIndex:  colIdx,
+		}
+		slices := make([]rowSlice, len(qr.Rows))
+		for i, r := range qr.Rows {
+			slices[i] = rowSlice{values: r}
+		}
+		return b, slices, nil
+	}
+
+	ts := e.catalog.getTable(ref.Name)
+	if ts == nil {
+		return tableBinding{}, nil, fmt.Errorf("%w: %s", ErrNoSuchTable, ref.Name)
+	}
+	colNames := make([]string, len(ts.Columns))
+	for i, c := range ts.Columns {
+		colNames[i] = c.Name
+	}
+	b := tableBinding{
+		schema:    ts,
+		tableName: ts.Name,
+		alias:     ref.Alias,
+		colNames:  colNames,
+		colIndex:  ts.ColIndex,
+	}
+	slices, err := e.scanSingleTableWithFilter(ctx, ts, ref.Alias, singleWhere, params)
+	if err != nil {
+		return tableBinding{}, nil, err
+	}
+	return b, slices, nil
+}
+
+func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, params []NamedParam) (*QueryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	var bindings []tableBinding
+	var workingRows []*evalRow
+
+	if stmt.From == nil {
+		workingRows = []*evalRow{{}}
+	} else {
+		var pushdownWhere Expr
+		if len(stmt.Joins) == 0 {
+			pushdownWhere = stmt.Where
+		}
+		firstBind, firstSlices, err := e.loadTableRef(ctx, *stmt.From, pushdownWhere, params)
+		if err != nil {
+			return nil, err
+		}
+		bindings = append(bindings, firstBind)
+		workingRows = make([]*evalRow, len(firstSlices))
+		for i, s := range firstSlices {
+			workingRows[i] = &evalRow{slices: []rowSlice{s}}
+		}
+
+		// Execute JOINs sequentially (INNER, LEFT, CROSS)
+		for _, jc := range stmt.Joins {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			rBind, rSlices, err := e.loadTableRef(ctx, jc.Right, nil, params)
+			if err != nil {
+				return nil, err
+			}
+			bindings = append(bindings, rBind)
+			var joined []*evalRow
+			joinEC := &evalContext{
+				ctx:      ctx,
+				engine:   e,
+				params:   params,
+				bindings: bindings,
+			}
+
+			nullRight := rowSlice{
+				isNullRow: true,
+				values:    make([]Value, len(rBind.colNames)),
+			}
+
+			for _, lRow := range workingRows {
+				matchedAny := false
+				for _, rSlice := range rSlices {
+					candSlices := make([]rowSlice, len(lRow.slices)+1)
+					copy(candSlices, lRow.slices)
+					candSlices[len(lRow.slices)] = rSlice
+					cand := &evalRow{slices: candSlices}
+
+					if jc.On != nil {
+						joinEC.row = cand
+						onVal, err := evalExpr(joinEC, jc.On)
+						if err != nil {
+							return nil, err
+						}
+						if !isTruthyWhere(onVal) {
+							continue
+						}
+					}
+					matchedAny = true
+					joined = append(joined, cand)
+				}
+				if !matchedAny && jc.Type == JoinLeft {
+					candSlices := make([]rowSlice, len(lRow.slices)+1)
+					copy(candSlices, lRow.slices)
+					candSlices[len(lRow.slices)] = nullRight
+					joined = append(joined, &evalRow{slices: candSlices})
+				}
+			}
+			workingRows = joined
+		}
+
+		// Apply post-JOIN WHERE filter (if not already pushed down on single table)
+		if stmt.Where != nil && len(stmt.Joins) > 0 {
+			whereEC := &evalContext{
+				ctx:      ctx,
+				engine:   e,
+				params:   params,
+				bindings: bindings,
+			}
+			filtered := make([]*evalRow, 0, len(workingRows))
+			for _, r := range workingRows {
+				whereEC.row = r
+				v, err := evalExpr(whereEC, stmt.Where)
+				if err != nil {
+					return nil, err
+				}
+				if isTruthyWhere(v) {
+					filtered = append(filtered, r)
+				}
+			}
+			workingRows = filtered
+		}
+	}
+
+	// Expand SELECT * and tbl.* into concrete output columns
+	type expandedItem struct {
+		label    string
+		alias    string
+		colType  string
+		bindIdx  int
+		colIdx   int
+		isDirect bool
+		expr     Expr
+	}
+	var expItems []expandedItem
+	for _, it := range stmt.Items {
+		if it.Star {
+			for bi, b := range bindings {
+				for ci, cname := range b.colNames {
+					cType := ""
+					if b.schema != nil && ci < len(b.schema.Columns) {
+						cType = b.schema.Columns[ci].TypeName
+					}
+					expItems = append(expItems, expandedItem{
+						label:    cname,
+						colType:  cType,
+						bindIdx:  bi,
+						colIdx:   ci,
+						isDirect: true,
+					})
+				}
+			}
+		} else if it.TableStar != "" {
+			matched := false
+			for bi, b := range bindings {
+				if strings.EqualFold(b.alias, it.TableStar) || (b.alias == "" && strings.EqualFold(b.tableName, it.TableStar)) {
+					matched = true
+					for ci, cname := range b.colNames {
+						cType := ""
+						if b.schema != nil && ci < len(b.schema.Columns) {
+							cType = b.schema.Columns[ci].TypeName
+						}
+						expItems = append(expItems, expandedItem{
+							label:    cname,
+							colType:  cType,
+							bindIdx:  bi,
+							colIdx:   ci,
+							isDirect: true,
+						})
+					}
+				}
+			}
+			if !matched {
+				return nil, fmt.Errorf("%w: %s", ErrNoSuchTable, it.TableStar)
+			}
+		} else {
+			lbl := it.RawLabel
+			if it.Alias != "" {
+				lbl = it.Alias
+			} else if id, ok := it.Expr.(*IdentExpr); ok {
+				lbl = id.Name
+			}
+			expItems = append(expItems, expandedItem{
+				label: lbl,
+				alias: it.Alias,
+				expr:  it.Expr,
+			})
+		}
+	}
+
+	outCols := make([]string, len(expItems))
+	outTypes := make([]string, len(expItems))
+	for i, ei := range expItems {
+		outCols[i] = ei.label
+		outTypes[i] = ei.colType
+	}
+
+	// Determine whether query uses grouping/aggregation
+	isAggQuery := len(stmt.GroupBy) > 0 || stmt.Having != nil
+	if !isAggQuery {
+		for _, ei := range expItems {
+			if !ei.isDirect && exprContainsAggregate(ei.expr) {
+				isAggQuery = true
+				break
+			}
+		}
+	}
+	if !isAggQuery {
+		for _, ob := range stmt.OrderBy {
+			if exprContainsAggregate(ob.Expr) {
+				isAggQuery = true
+				break
+			}
+		}
+	}
+
+	type resultCandidate struct {
+		proj      []Value
+		repRow    *evalRow
+		groupRows []*evalRow
+		aliases   map[string]Value
+	}
+	var candidates []resultCandidate
+
+	evalProjection := func(ec *evalContext) ([]Value, map[string]Value, error) {
+		proj := make([]Value, len(expItems))
+		aliases := make(map[string]Value, len(expItems))
+		for i, ei := range expItems {
+			var v Value
+			if ei.isDirect {
+				r := ec.row
+				if r == nil && len(ec.groupRows) > 0 {
+					r = ec.groupRows[0]
+				}
+				if r == nil || ei.bindIdx >= len(r.slices) || r.slices[ei.bindIdx].isNullRow {
+					v = NullValue()
+				} else {
+					v = r.slices[ei.bindIdx].values[ei.colIdx]
+				}
+			} else {
+				var err error
+				v, err = evalExpr(ec, ei.expr)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			proj[i] = v
+			if ei.alias != "" {
+				aliases[strings.ToLower(ei.alias)] = v
+			}
+			aliases[strings.ToLower(ei.label)] = v
+		}
+		return proj, aliases, nil
+	}
+
+	if isAggQuery {
+		type groupBucket struct {
+			rows []*evalRow
+		}
+		var groups []groupBucket
+
+		if len(stmt.GroupBy) == 0 {
+			// Single implicit group (produces 1 row even when workingRows is empty, per SQL standard).
+			groups = []groupBucket{{rows: workingRows}}
+		} else {
+			groupMap := make(map[string]int)
+			grpEC := &evalContext{
+				ctx:      ctx,
+				engine:   e,
+				params:   params,
+				bindings: bindings,
+			}
+			// Precompute temporary aliases for GROUP BY ordinal / alias references
+			for _, r := range workingRows {
+				grpEC.row = r
+				keyVals := make([]Value, len(stmt.GroupBy))
+				for gi, ge := range stmt.GroupBy {
+					if lit, ok := ge.(*LiteralExpr); ok && lit.Val.Kind() == KindInt64 {
+						ord := int(lit.Val.Int64())
+						if ord >= 1 && ord <= len(expItems) {
+							ei := expItems[ord-1]
+							if ei.isDirect {
+								if r.slices[ei.bindIdx].isNullRow {
+									keyVals[gi] = NullValue()
+								} else {
+									keyVals[gi] = r.slices[ei.bindIdx].values[ei.colIdx]
+								}
+								continue
+							}
+							v, err := evalExpr(grpEC, ei.expr)
+							if err != nil {
+								return nil, err
+							}
+							keyVals[gi] = canonicalGroupValue(v)
+							continue
+						}
+					}
+					v, err := evalExpr(grpEC, ge)
+					if err != nil {
+						// Fallback: check SELECT alias
+						if id, ok := ge.(*IdentExpr); ok && id.Table == "" {
+							matchedAlias := false
+							for _, ei := range expItems {
+								if strings.EqualFold(ei.alias, id.Name) && !ei.isDirect {
+									av, aerr := evalExpr(grpEC, ei.expr)
+									if aerr == nil {
+										v = av
+										matchedAlias = true
+										break
+									}
+								}
+							}
+							if !matchedAlias {
+								return nil, err
+							}
+						} else {
+							return nil, err
+						}
+					}
+					keyVals[gi] = canonicalGroupValue(v)
+				}
+				kBytes := string(EncodeRecord(keyVals))
+				if idx, exists := groupMap[kBytes]; exists {
+					groups[idx].rows = append(groups[idx].rows, r)
+				} else {
+					groupMap[kBytes] = len(groups)
+					groups = append(groups, groupBucket{rows: []*evalRow{r}})
+				}
+			}
+		}
+
+		for _, g := range groups {
+			var rep *evalRow
+			if len(g.rows) > 0 {
+				rep = g.rows[0]
+			}
+			ec := &evalContext{
+				ctx:       ctx,
+				engine:    e,
+				params:    params,
+				bindings:  bindings,
+				row:       rep,
+				groupRows: g.rows,
+			}
+			proj, aliases, err := evalProjection(ec)
+			if err != nil {
+				return nil, err
+			}
+			ec.aliases = aliases
+			if stmt.Having != nil {
+				hv, err := evalExpr(ec, stmt.Having)
+				if err != nil {
+					return nil, err
+				}
+				if !isTruthyWhere(hv) {
+					continue
+				}
+			}
+			candidates = append(candidates, resultCandidate{
+				proj:      proj,
+				repRow:    rep,
+				groupRows: g.rows,
+				aliases:   aliases,
+			})
+		}
+	} else {
+		ec := &evalContext{
+			ctx:      ctx,
+			engine:   e,
+			params:   params,
+			bindings: bindings,
+		}
+		candidates = make([]resultCandidate, 0, len(workingRows))
+		for _, r := range workingRows {
+			ec.row = r
+			proj, aliases, err := evalProjection(ec)
+			if err != nil {
+				return nil, err
+			}
+			candidates = append(candidates, resultCandidate{
+				proj:    proj,
+				repRow:  r,
+				aliases: aliases,
+			})
+		}
+	}
+
+	// ORDER BY evaluation & stable sort
+	if len(stmt.OrderBy) > 0 && len(candidates) > 1 {
+		sortKeys := make([][]Value, len(candidates))
+		for ci, cand := range candidates {
+			ec := &evalContext{
+				ctx:       ctx,
+				engine:    e,
+				params:    params,
+				bindings:  bindings,
+				row:       cand.repRow,
+				groupRows: cand.groupRows,
+				aliases:   cand.aliases,
+			}
+			keys := make([]Value, len(stmt.OrderBy))
+			for oi, ob := range stmt.OrderBy {
+				if lit, ok := ob.Expr.(*LiteralExpr); ok && lit.Val.Kind() == KindInt64 {
+					ord := int(lit.Val.Int64())
+					if ord < 1 || ord > len(cand.proj) {
+						return nil, fmt.Errorf("%w: ORDER BY term %d out of range (1..%d)", ErrSyntax, ord, len(cand.proj))
+					}
+					keys[oi] = cand.proj[ord-1]
+					continue
+				}
+				if id, ok := ob.Expr.(*IdentExpr); ok && id.Table == "" {
+					if v, exists := cand.aliases[strings.ToLower(id.Name)]; exists {
+						keys[oi] = v
+						continue
+					}
+				}
+				kv, err := evalExpr(ec, ob.Expr)
+				if err != nil {
+					return nil, err
+				}
+				keys[oi] = kv
+			}
+			sortKeys[ci] = keys
+		}
+
+		indices := make([]int, len(candidates))
+		for i := range indices {
+			indices[i] = i
+		}
+		sort.SliceStable(indices, func(a, b int) bool {
+			ka, kb := sortKeys[indices[a]], sortKeys[indices[b]]
+			for oi, ob := range stmt.OrderBy {
+				va, vb := ka[oi], kb[oi]
+				if va.IsNull() && vb.IsNull() {
+					continue
+				}
+				if va.IsNull() || vb.IsNull() {
+					nullsFirst := !ob.Desc
+					if ob.NullsFirst != nil {
+						nullsFirst = *ob.NullsFirst
+					}
+					if va.IsNull() {
+						return nullsFirst
+					}
+					return !nullsFirst
+				}
+				cmp := CompareValues(va, vb)
+				if cmp != 0 {
+					if ob.Desc {
+						return cmp > 0
+					}
+					return cmp < 0
+				}
+			}
+			return false
+		})
+
+		sorted := make([]resultCandidate, len(candidates))
+		for i, origIdx := range indices {
+			sorted[i] = candidates[origIdx]
+		}
+		candidates = sorted
+	}
+
+	// DISTINCT deduplication
+	outRows := make([][]Value, 0, len(candidates))
+	if stmt.Distinct {
+		seen := make(map[string]bool, len(candidates))
+		for _, c := range candidates {
+			norm := make([]Value, len(c.proj))
+			for i, v := range c.proj {
+				norm[i] = canonicalGroupValue(v)
+			}
+			key := string(EncodeRecord(norm))
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			outRows = append(outRows, c.proj)
+		}
+	} else {
+		for _, c := range candidates {
+			outRows = append(outRows, c.proj)
+		}
+	}
+
+	// OFFSET & LIMIT
+	constEC := &evalContext{ctx: ctx, engine: e, params: params}
+	if stmt.Offset != nil {
+		ov, err := evalExpr(constEC, stmt.Offset)
+		if err != nil {
+			return nil, err
+		}
+		off := int(toNumericValue(ov).Int64())
+		if off < 0 {
+			off = 0
+		}
+		if off >= len(outRows) {
+			outRows = nil
+		} else {
+			outRows = outRows[off:]
+		}
+	}
+	if stmt.Limit != nil {
+		lv, err := evalExpr(constEC, stmt.Limit)
+		if err != nil {
+			return nil, err
+		}
+		lim := int(toNumericValue(lv).Int64())
+		if lim >= 0 && lim < len(outRows) {
+			outRows = outRows[:lim]
+		}
+	}
+
+	return &QueryResult{
+		Columns:  outCols,
+		ColTypes: outTypes,
+		Rows:     outRows,
+	}, nil
+}
+
+func canonicalGroupValue(v Value) Value {
+	if v.Kind() == KindFloat64 {
+		return ApplyAffinity(v, AffinityNumeric)
+	}
+	return v
+}
+
+// ============================================================================
+// PRAGMA Execution
+// ============================================================================
+
+func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []NamedParam) (*QueryResult, bool, error) {
+	up := strings.ToUpper(stmt.Name)
+	ec := &evalContext{ctx: ctx, engine: e, params: params}
+
+	switch up {
+	case "INTEGRITY_CHECK", "QUICK_CHECK":
+		msgs, err := e.pager.runIntegrityCheck()
+		if err != nil {
+			return nil, false, err
+		}
+		rows := make([][]Value, len(msgs))
+		for i, m := range msgs {
+			rows[i] = []Value{TextValue(m)}
+		}
+		return &QueryResult{
+			Columns: []string{"integrity_check"},
+			Rows:    rows,
+		}, false, nil
+
+	case "TABLE_INFO":
+		tblName := stmt.Arg
+		if tblName == "" && stmt.HasValue && stmt.Value != nil {
+			v, err := evalExpr(ec, stmt.Value)
+			if err == nil {
+				tblName = v.AsString()
+			}
+		}
+		ts := e.catalog.getTable(tblName)
+		cols := []string{"cid", "name", "type", "notnull", "dflt_value", "pk"}
+		if ts == nil {
+			return &QueryResult{Columns: cols}, false, nil
+		}
+		rows := make([][]Value, len(ts.Columns))
+		for i, c := range ts.Columns {
+			nn := int64(0)
+			if c.NotNull {
+				nn = 1
+			}
+			dflt := NullValue()
+			if c.HasDefault {
+				dflt = TextValue(c.DefaultRaw)
+			}
+			rows[i] = []Value{
+				IntValue(int64(i)),
+				TextValue(c.Name),
+				TextValue(c.TypeName),
+				IntValue(nn),
+				dflt,
+				IntValue(int64(c.PrimaryKeyOrd)),
+			}
+		}
+		return &QueryResult{Columns: cols, Rows: rows}, false, nil
+
+	case "USER_VERSION":
+		if stmt.HasValue {
+			v, err := evalExpr(ec, stmt.Value)
+			if err != nil {
+				return nil, false, err
+			}
+			uv := uint32(toNumericValue(v).Int64())
+			return nil, true, e.setUserVersionInTx(uv)
+		}
+		hdr := e.pager.currentHeader()
+		return &QueryResult{
+			Columns: []string{"user_version"},
+			Rows:    [][]Value{{IntValue(int64(hdr.UserVersion))}},
+		}, false, nil
+
+	case "FOREIGN_KEYS":
+		if stmt.HasValue {
+			v, err := evalExpr(ec, stmt.Value)
+			if err != nil {
+				return nil, false, err
+			}
+			if v.Kind() == KindText {
+				s := strings.ToUpper(strings.TrimSpace(v.Text()))
+				e.foreignKeys = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+			} else {
+				e.foreignKeys = toNumericValue(v).Int64() != 0
+			}
+			return &QueryResult{}, false, nil
+		}
+		flag := int64(0)
+		if e.foreignKeys {
+			flag = 1
+		}
+		return &QueryResult{
+			Columns: []string{"foreign_keys"},
+			Rows:    [][]Value{{IntValue(flag)}},
+		}, false, nil
+
+	case "PAGE_SIZE":
+		hdr := e.pager.currentHeader()
+		return &QueryResult{
+			Columns: []string{"page_size"},
+			Rows:    [][]Value{{IntValue(int64(hdr.PageSize))}},
+		}, false, nil
+
+	case "PAGE_COUNT":
+		return &QueryResult{
+			Columns: []string{"page_count"},
+			Rows:    [][]Value{{IntValue(int64(e.pager.currentPageCount()))}},
+		}, false, nil
+
+	case "FREELIST_COUNT":
+		hdr := e.pager.currentHeader()
+		return &QueryResult{
+			Columns: []string{"freelist_count"},
+			Rows:    [][]Value{{IntValue(int64(hdr.TotalFreelistPages))}},
+		}, false, nil
+
+	case "SCHEMA_VERSION":
+		hdr := e.pager.currentHeader()
+		return &QueryResult{
+			Columns: []string{"schema_version"},
+			Rows:    [][]Value{{IntValue(int64(hdr.SchemaCookie))}},
+		}, false, nil
+
+	case "ENCODING":
+		return &QueryResult{
+			Columns: []string{"encoding"},
+			Rows:    [][]Value{{TextValue("UTF-8")}},
+		}, false, nil
+
+	case "JOURNAL_MODE":
+		mode := "delete"
+		if e.pager.inMemory {
+			mode = "memory"
+		}
+		if stmt.HasValue {
+			return &QueryResult{
+				Columns: []string{"journal_mode"},
+				Rows:    [][]Value{{TextValue(mode)}},
+			}, false, nil
+		}
+		return &QueryResult{
+			Columns: []string{"journal_mode"},
+			Rows:    [][]Value{{TextValue(mode)}},
+		}, false, nil
+
+	default:
+		// SQLite ignores unknown PRAGMAs gracefully without error.
+		if stmt.Arg != "" {
+			if n, err := strconv.ParseInt(stmt.Arg, 10, 64); err == nil && up == "CACHE_SIZE" {
+				_ = n
+			}
+		}
+		return &QueryResult{}, false, nil
+	}
+}
+
+func (e *Engine) setUserVersionInTx(uv uint32) error {
+	e.pager.txHeader.UserVersion = uv
+	return e.pager.syncTxHeaderToPage1()
+}

@@ -120,6 +120,10 @@ type ServiceSpec struct {
 	UDPMaxSessions      int
 	UDPMaxAmplification int
 	UDPProbePayload     []byte // Optional readiness datagram probe for ServiceModeUDP
+
+	// Polyglot Event Mesh topic subscriptions and HTTP/FastCGI webhook route (v3):
+	EventSubscriptions []string `json:"event_subscriptions,omitempty"`
+	EventWebhookPath   string   `json:"event_webhook_path,omitempty"`
 }
 
 // KernelConfig configures the Application Runtime Kernel host.
@@ -234,6 +238,9 @@ func (g *serviceGeneration) metricsSnapshot() bridge.BridgeMetricsSnapshot {
 			sum.UncertainOutcomes += sub.UncertainOutcomes
 			sum.HostCallbacksHandled += sub.HostCallbacksHandled
 			sum.FastCGIRequests += sub.FastCGIRequests
+			sum.EventsSent += sub.EventsSent
+			sum.EventsReceived += sub.EventsReceived
+			sum.EventsDropped += sub.EventsDropped
 			sum.BytesDownstreamToUp += sub.BytesDownstreamToUp
 			sum.BytesUpstreamToDown += sub.BytesUpstreamToDown
 		}
@@ -270,6 +277,7 @@ type Kernel struct {
 	registry      *discovery.Registry
 	rbg1Gateway   *bridge.Server
 	enterprise    *enterpriseRuntime
+	mesh          *polyglotMesh
 	pmSub         *pm.EventSubscription
 	eventLoopStop chan struct{}
 	eventLoopWG   sync.WaitGroup
@@ -393,6 +401,17 @@ func New(cfg KernelConfig) (*Kernel, error) {
 		}
 		return nil, err
 	}
+	if err := k.initPolyglotMesh(cfg); err != nil {
+		if k.enterprise != nil && k.enterprise.db != nil {
+			_ = k.enterprise.db.Close()
+		}
+		_ = reg.Shutdown(context.Background())
+		_ = sup.Shutdown(context.Background())
+		if ownsIPC {
+			_ = os.RemoveAll(ipcDir)
+		}
+		return nil, err
+	}
 
 	// Optionally expose multiplexed rawgo.bridge/v1 ("RBG1") gateway on the shared unified TCP port
 	// so external CLI tools, agents, and peer services can call any hosted bridge_v1 service over the
@@ -436,6 +455,7 @@ func (k *Kernel) Start(ctx context.Context) error {
 		k.started.Store(false)
 		return err
 	}
+	k.startPolyglotMesh()
 	return nil
 }
 
@@ -530,6 +550,7 @@ func (k *Kernel) RegisterOrUpdateService(ctx context.Context, spec ServiceSpec) 
 	k.rebuildHTTPPrefixOrderLocked()
 	k.mu.Unlock()
 
+	k.syncServiceMeshSubscriptions(ctx, staged)
 	k.persistDesiredService(ctx, staged)
 
 	// Gracefully drain and tear down replaced generation (if any) outside Kernel lock.
@@ -749,10 +770,22 @@ func (k *Kernel) CallBridge(ctx context.Context, serviceName string, req bridge.
 	return resp, callErr
 }
 
+func isBeforeWriteUnavailable(err error) bool {
+	if err == nil || bridge.IsUncertainOutcome(err) {
+		return false
+	}
+	var bErr *bridge.BridgeError
+	if errors.As(err, &bErr) {
+		return bErr.Stage == bridge.StageBeforeWrite && bErr.Category == bridge.CategoryUpstreamUnavailable
+	}
+	return false
+}
+
 func (k *Kernel) executeGenerationBridgeCall(ctx context.Context, gen *serviceGeneration, req bridge.CallRequest) (*bridge.CallResponse, error) {
 	if len(gen.replicas) > 0 {
 		n := len(gen.replicas)
 		startIdx := int((gen.rrSeq.Add(1) - 1) % uint64(n))
+		var lastBeforeWriteErr error
 		for offset := 0; offset < n; offset++ {
 			rep := gen.replicas[(startIdx+offset)%n]
 			if rep == nil || rep.stopped.Load() || rep.recycling.Load() {
@@ -767,7 +800,14 @@ func (k *Kernel) executeGenerationBridgeCall(ctx context.Context, gen *serviceGe
 			if gen.spec.MaxRequestsPerWorker > 0 && cnt%gen.spec.MaxRequestsPerWorker == 0 {
 				k.recycleWorkerReplica(gen, rep)
 			}
+			if err != nil && isBeforeWriteUnavailable(err) {
+				lastBeforeWriteErr = err
+				continue
+			}
 			return resp, err
+		}
+		if lastBeforeWriteErr != nil {
+			return nil, lastBeforeWriteErr
 		}
 		// Fallback if all replicas are transiently recycling: wait briefly for a recycled replica to become ready.
 		for wait := 0; wait < 80; wait++ {
@@ -1006,7 +1046,8 @@ func (k *Kernel) Shutdown(ctx context.Context) error {
 		firstErr = err
 	}
 
-	// 4. Close discovery registry and durable state store (if any).
+	// 4. Close polyglot mesh, discovery registry, and durable state store (if any).
+	k.shutdownPolyglotMesh(ctx)
 	if err := k.registry.Shutdown(ctx); err != nil && firstErr == nil {
 		firstErr = err
 	}
@@ -1479,7 +1520,16 @@ func (k *Kernel) newBridgePoolForSpec(spec ServiceSpec, target bridge.TargetEndp
 	cCfg.DialTimeout = spec.DialTimeout
 	cCfg.HandshakeTimeout = spec.ReadinessTimeout
 	cCfg.MaxPoolSize = spec.MaxPoolSize
-	cCfg.HostHandler = k.dispatchHostCallback
+	cCfg.HostHandler = func(ctx context.Context, call *bridge.CallContext) (*bridge.CallResponse, error) {
+		if call != nil {
+			if call.Headers == nil {
+				call.Headers = make(map[string]string, 1)
+			}
+			call.Headers["x-rawgo-caller-service"] = spec.Name
+		}
+		return k.dispatchHostCallback(ctx, call)
+	}
+	cCfg.EventHandler = k.makeBridgeWorkerEventHandler(spec.Name)
 	return bridge.NewClientPool(cCfg)
 }
 
@@ -1889,6 +1939,7 @@ func (k *Kernel) acquireBridgeGeneration(serviceName string) (*serviceGeneration
 
 func (k *Kernel) buildRBG1UnifiedGateway() *bridge.Server {
 	cfg := bridge.DefaultServerConfig("rawgo-runtime-kernel")
+	cfg.EventHandler = k.makeBridgeWorkerEventHandler("rbg1-gateway-peer")
 	srv := bridge.NewServer(cfg)
 
 	resolveTargetCall := func(call *bridge.CallContext) (string, bridge.CallRequest, error) {
@@ -1925,6 +1976,13 @@ func (k *Kernel) buildRBG1UnifiedGateway() *bridge.Server {
 	}
 
 	srv.SetFallbackUnaryHandler(func(ctx context.Context, call *bridge.CallContext) (*bridge.CallResponse, error) {
+		if call.Operation == "kernel.ping" {
+			return &bridge.CallResponse{
+				Status:      200,
+				ContentType: "application/json",
+				Payload:     []byte(fmt.Sprintf(`{"ok":true,"service":"rawgo-runtime-kernel","pid":%d,"addr":%q,"trace_id":%q}`, os.Getpid(), k.Addr(), call.TraceID)),
+			}, nil
+		}
 		svcName, fwdReq, err := resolveTargetCall(call)
 		if err != nil {
 			return nil, err

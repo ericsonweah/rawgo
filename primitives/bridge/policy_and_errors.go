@@ -861,6 +861,9 @@ type BridgeMetrics struct {
 	UDPAmplificationDrops atomic.Uint64
 	HostCallbacksHandled  atomic.Uint64
 	FastCGIRequests       atomic.Uint64
+	EventsSent            atomic.Uint64
+	EventsReceived        atomic.Uint64
+	EventsDropped         atomic.Uint64
 }
 
 // BridgeMetricsSnapshot is a JSON-serializable snapshot of BridgeMetrics.
@@ -883,6 +886,9 @@ type BridgeMetricsSnapshot struct {
 	UDPAmplificationDrops uint64 `json:"udp_amplification_drops"`
 	HostCallbacksHandled  uint64 `json:"host_callbacks_handled"`
 	FastCGIRequests       uint64 `json:"fastcgi_requests"`
+	EventsSent            uint64 `json:"events_sent"`
+	EventsReceived        uint64 `json:"events_received"`
+	EventsDropped         uint64 `json:"events_dropped"`
 }
 
 // Snapshot returns an atomic point-in-time copy of m.
@@ -909,6 +915,9 @@ func (m *BridgeMetrics) Snapshot() BridgeMetricsSnapshot {
 		UDPAmplificationDrops: m.UDPAmplificationDrops.Load(),
 		HostCallbacksHandled:  m.HostCallbacksHandled.Load(),
 		FastCGIRequests:       m.FastCGIRequests.Load(),
+		EventsSent:            m.EventsSent.Load(),
+		EventsReceived:        m.EventsReceived.Load(),
+		EventsDropped:         m.EventsDropped.Load(),
 	}
 }
 

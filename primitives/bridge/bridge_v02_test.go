@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -419,4 +420,82 @@ func FuzzFastCGICodec(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestNewUDPRelayZeroBackgroundGoroutinesBeforeTraffic(t *testing.T) {
+	runtime.GC()
+	time.Sleep(20 * time.Millisecond)
+	before := runtime.NumGoroutine()
+
+	relays := make([]*UDPRelay, 16)
+	for i := range relays {
+		r, err := NewUDPRelay(DefaultUDPRelayConfig(TargetEndpoint{
+			Network: "udp",
+			Address: "127.0.0.1:19999",
+		}))
+		if err != nil {
+			t.Fatalf("NewUDPRelay: %v", err)
+		}
+		relays[i] = r
+	}
+
+	afterConstruct := runtime.NumGoroutine()
+	if afterConstruct > before+2 {
+		t.Fatalf("NewUDPRelay spawned background goroutines before traffic: before=%d after=%d", before, afterConstruct)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for _, r := range relays {
+		if err := r.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown before traffic failed: %v", err)
+		}
+	}
+}
+
+func TestFastCGIRelayStripPathPrefixRewritesRequestURI(t *testing.T) {
+	sock := shortUnixSocketPath(t, "fcgi_strip")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	fcgiSrv := NewFastCGIServer(func(_ context.Context, params map[string]string, _ []byte, stdout, _ io.Writer) int {
+		out, _ := json.Marshal(map[string]string{
+			"request_uri":      params["REQUEST_URI"],
+			"script_name":      params["SCRIPT_NAME"],
+			"query_string":     params["QUERY_STRING"],
+			"forwarded_prefix": params["HTTP_X_FORWARDED_PREFIX"],
+		})
+		_, _ = io.WriteString(stdout, "Status: 200 OK\r\nContent-Type: application/json\r\n\r\n")
+		_, _ = stdout.Write(out)
+		return 0
+	})
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	go func() { _ = fcgiSrv.Serve(srvCtx, ln) }()
+
+	docRoot := t.TempDir()
+	cfg := DefaultFastCGIConfig(TargetEndpoint{Network: "unix", Address: sock}, docRoot, filepath.Join(docRoot, "index.php"))
+	cfg.StripPathPrefix = "/rawpress"
+
+	relay, err := NewFastCGIRelay(cfg)
+	if err != nil {
+		t.Fatalf("NewFastCGIRelay: %v", err)
+	}
+	defer func() { _ = relay.Close() }()
+
+	rec := httptest.NewRecorder()
+	relay.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rawpress/up?probe=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", rec.Code)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("json decode: %v", err)
+	}
+	if got["request_uri"] != "/up?probe=1" || got["script_name"] != "/up" || got["query_string"] != "probe=1" || got["forwarded_prefix"] != "/rawpress" {
+		t.Fatalf("unexpected CGI params after StripPathPrefix: %+v", got)
+	}
 }

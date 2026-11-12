@@ -909,6 +909,7 @@ func (k *Kernel) StartInherited(ctx context.Context, tcpFile, udpFile *os.File) 
 		k.started.Store(false)
 		return err
 	}
+	k.startPolyglotMesh()
 	return nil
 }
 
@@ -955,6 +956,7 @@ func (k *Kernel) Detach(ctx context.Context) error {
 	if err := k.supervisor.Detach(ctx); err != nil && firstErr == nil {
 		firstErr = err
 	}
+	k.shutdownPolyglotMesh(ctx)
 	if err := k.registry.Shutdown(ctx); err != nil && firstErr == nil {
 		firstErr = err
 	}
@@ -1013,6 +1015,7 @@ func (k *Kernel) RecoverPersistedServices(
 				k.services[spec.Name] = gen
 				k.rebuildHTTPPrefixOrderLocked()
 				k.mu.Unlock()
+				k.syncServiceMeshSubscriptions(ctx, gen)
 				restored++
 				continue
 			}
@@ -1237,6 +1240,12 @@ func (tw *traceStatusResponseWriter) WriteHeader(code int) {
 		tw.Header().Del("X-RawGo-Remote-Span")
 		if tw.kernel != nil {
 			tw.kernel.ingestGuestSpanJSON([]byte(remoteSpanJSON))
+		}
+	}
+	if pubEvJSON := tw.Header().Get("X-RawGo-Publish-Event"); pubEvJSON != "" {
+		tw.Header().Del("X-RawGo-Publish-Event")
+		if tw.kernel != nil {
+			tw.kernel.ingestHTTPResponseEventHeader([]byte(pubEvJSON))
 		}
 	}
 	tw.ResponseWriter.WriteHeader(code)

@@ -1,0 +1,132 @@
+// Package ai provides an opt-in AI, Model Context Protocol (MCP), and Vector RAG
+// domain composition pack for RawGo's lean Core MVC Kernel (rawgo.local/mvc/core).
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+
+	"rawgo.local/mvc/core"
+	rawai "rawgo.local/primitives/ai"
+	rawhttp "rawgo.local/primitives/http"
+	"rawgo.local/primitives/mcp"
+	"rawgo.local/primitives/vector"
+)
+
+// Options configures the AI & MCP Extension pack.
+type Options struct {
+	AIConfig      *rawai.ClientConfig
+	MCPHTTPConfig mcp.HTTPConfig
+	VectorOptions *vector.Options
+}
+
+// Pack attaches rawgo-ai, rawgo-mcp, and rawgo-vector onto a core.App instance.
+type Pack struct {
+	opts       Options
+	Client     *rawai.Client
+	MCPServer  *mcp.Server
+	MCPHandler *mcp.HTTPHandler
+	Vectors    *vector.Index
+}
+
+// New creates an opt-in AI + MCP + Vector Extension pack for core.App.
+func New(opts ...Options) *Pack {
+	var cfg Options
+	if len(opts) > 0 {
+		cfg = opts[0]
+	}
+	return &Pack{opts: cfg}
+}
+
+func (p *Pack) Name() string { return "ai" }
+
+func (p *Pack) Primitives() []core.PrimitiveRef {
+	return []core.PrimitiveRef{
+		{Name: "ai", ModulePath: "rawgo.local/primitives/ai", Version: "v0.1.0"},
+		{Name: "mcp", ModulePath: "rawgo.local/primitives/mcp", Version: "v0.1.0"},
+		{Name: "vector", ModulePath: "rawgo.local/primitives/vector", Version: "v0.1.0"},
+	}
+}
+
+func (p *Pack) Attach(app *core.App) error {
+	var aiCfg rawai.ClientConfig
+	if p.opts.AIConfig != nil {
+		aiCfg = *p.opts.AIConfig
+	}
+	if len(aiCfg.Providers) == 0 {
+		aiCfg.Providers = []rawai.Provider{rawai.NewDeterministicProvider("mock")}
+	}
+	if aiCfg.DefaultProvider == "" {
+		aiCfg.DefaultProvider = aiCfg.Providers[0].Name()
+	}
+	cli, err := rawai.NewClient(aiCfg)
+	if err != nil {
+		return err
+	}
+	p.Client = cli
+
+	vOpts := vector.Options{
+		Metric:         vector.MetricCosine,
+		M:              16,
+		EfConstruction: 64,
+		EfSearch:       32,
+	}
+	if p.opts.VectorOptions != nil {
+		vOpts = *p.opts.VectorOptions
+	}
+	p.Vectors = vector.NewMemory(vOpts)
+
+	mcpSrv := mcp.NewServer(mcp.ServerConfig{
+		Name:    app.Config.String("APP_NAME", "rawgo-core") + "-mcp",
+		Version: "0.1.0",
+	})
+	_ = mcpSrv.RegisterTool(mcp.Tool{
+		Name:        "core.execute_operation",
+		Description: "Executes a registered core.App business operation by name",
+		InputSchema: &mcp.Schema{
+			Type: "object",
+			Properties: map[string]*mcp.Schema{
+				"operation": {Type: "string", Description: "Registered operation name"},
+				"input":     {Type: "object", Description: "Operation input map"},
+			},
+			Required: []string{"operation"},
+		},
+	}, func(ctx context.Context, _ *mcp.CallContext, args map[string]any) (*mcp.CallToolResult, error) {
+		op, _ := args["operation"].(string)
+		in, _ := args["input"].(map[string]any)
+		if in == nil {
+			in = map[string]any{}
+		}
+		res, opErr := app.ExecuteOperation(ctx, op, in)
+		if opErr != nil {
+			return &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.Content{mcp.TextContent{Text: opErr.Error()}},
+			}, nil
+		}
+		raw, _ := json.Marshal(res)
+		return mcp.NewTextResult(string(raw)), nil
+	})
+	p.MCPServer = mcpSrv
+	p.MCPHandler = mcp.NewHTTPHandler(mcpSrv, p.opts.MCPHTTPConfig)
+
+	app.Router.Mount("/_mcp", p.MCPHandler)
+	app.Router.Handle(http.MethodGet, "/_packs/ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"pack":         "ai",
+			"mcp_endpoint": "/_mcp",
+			"operations":   app.OperationNames(),
+		})
+	}))
+	return nil
+}
+
+func (p *Pack) Start(_ context.Context) error { return nil }
+
+func (p *Pack) Shutdown(_ context.Context) error {
+	if p.MCPHandler != nil {
+		return p.MCPHandler.Close()
+	}
+	return nil
+}

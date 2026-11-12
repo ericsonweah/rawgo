@@ -327,3 +327,48 @@ func TestRawGoCLI_AI_Search_AndReleasePrepareSelfTests(t *testing.T) {
 		}
 	}
 }
+
+func TestRawGoCLINextLevelThreeTracks(t *testing.T) {
+	var out, errBuf bytes.Buffer
+
+	for _, sub := range []string{
+		"lsp",
+		"typegen",
+		"dev",
+		"sqlite-inspect",
+		"mcp-inspect",
+		"h3-inspect",
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := Run([]string{sub, "--self-test", "--json"}, &out, &errBuf); code != 0 {
+			t.Fatalf("%s --self-test --json exited %d: %s", sub, code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), `"status": "ok"`) && !strings.Contains(out.String(), `"self_test": "PASS"`) {
+			t.Fatalf("unexpected %s --self-test output: %s", sub, out.String())
+		}
+	}
+
+	// Verify scaffold --profile core generates a lean 20-primitive Core Kernel starter that passes go test offline
+	coreStarterDir := filepath.Join(t.TempDir(), "core-starter")
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"scaffold", "--dir", coreStarterDir, "--name", "leanapp", "--profile", "core", "--rawgo-root", "../../.."}, &out, &errBuf); code != 0 {
+		t.Fatalf("scaffold --profile core exited %d: %s", code, errBuf.String())
+	}
+
+	tidyCmd := exec.Command("go", "mod", "tidy")
+	tidyCmd.Dir = coreStarterDir
+	tidyCmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+	if tidyOut, err := tidyCmd.CombinedOutput(); err != nil {
+		t.Fatalf("core starter go mod tidy failed: %v\n%s", err, string(tidyOut))
+	}
+
+	testCmd := exec.Command("go", "test", "-v", "./...")
+	testCmd.Dir = coreStarterDir
+	testCmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+	if testOut, err := testCmd.CombinedOutput(); err != nil {
+		t.Fatalf("core starter go test failed: %v\n%s", err, string(testOut))
+	}
+}
+

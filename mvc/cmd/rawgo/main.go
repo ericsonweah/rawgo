@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"rawgo.local/mvc"
+	"rawgo.local/mvc/core"
 	"rawgo.local/primitives/bson"
 	"rawgo.local/primitives/concurrency"
 	"rawgo.local/primitives/config"
@@ -112,6 +113,18 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdImageInspect(args[1:], stdout, stderr)
 	case "storage-inspect":
 		return cmdStorageInspect(args[1:], stdout, stderr)
+	case "sqlite-inspect":
+		return cmdSQLiteInspect(args[1:], stdout, stderr)
+	case "mcp-inspect":
+		return cmdMCPInspect(args[1:], stdout, stderr)
+	case "h3-inspect":
+		return cmdH3Inspect(args[1:], stdout, stderr)
+	case "lsp":
+		return cmdLSP(args[1:], stdout, stderr)
+	case "typegen":
+		return cmdTypegen(args[1:], stdout, stderr)
+	case "dev":
+		return cmdDev(args[1:], stdout, stderr)
 	case "verify-deps":
 		return cmdVerifyDeps(args[1:], stdout, stderr)
 	case "audit":
@@ -168,9 +181,15 @@ Commands:
   pdf-inspect     Run standalone PDF 1.7 layout, FlateDecode & xref inspection self-test (--self-test | --json)
   image-inspect   Run standalone image pipeline, EXIF strip & LCP priority markup self-test (--self-test | --json)
   pwa-inspect     Audit a Web App Manifest JSON file or run a rawgo-pwa self-test (--manifest <path> | --self-test)
+  sqlite-inspect  Inspect a pure-Go SQLite3 file, run SQL, or execute B-Tree/sqlite3 interop self-test (--file <path> | --self-test)
+  mcp-inspect     Run Model Context Protocol (2025-03-26) Streamable HTTP+SSE & typed tool self-test (--self-test)
+  h3-inspect      Run RFC 9001 TLS 1.3 QUIC + RFC 9114 HTTP/3 + RFC 9297 WebTransport UDP self-test (--self-test)
+  lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
+  typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
+  dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)
   verify-deps     Audit go.mod manifests and package dependency graphs (--root <dir>)
   audit          Run full enterprise security, dependency, redaction & handoff audit (--root <dir>)
-  scaffold       Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app>)
+  scaffold       Generate a runnable, policy-compliant RawGo starter app (--dir <path> --name <app> --profile stdlib|core|mvc)
   make:universal-view Generate an isomorphic Universal View builder, template & browser companion (--dir <path> --name <view.name>)
   make:live      Generate a server-driven rawgo-live component and browser companion (--dir <path> --name <ComponentName>)
   export:schemas Export portable validation schemas for SchemaValidator.js & LiveFormController.js (--rules <spec> | --preset <name>)
@@ -210,6 +229,12 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"vector-inspect", "Run standalone HNSW vector search, SQ8 quantization & WAL self-test"},
 		{"pdf-inspect", "Run standalone PDF 1.7 layout, FlateDecode & xref inspection self-test"},
 		{"image-inspect", "Run standalone image pipeline, EXIF strip & LCP priority markup self-test"},
+		{"sqlite-inspect", "Inspect a pure-Go SQLite3 file or run B-Tree/sqlite3 interop self-test"},
+		{"mcp-inspect", "Run Model Context Protocol (2025-03-26) Streamable HTTP+SSE & typed tool self-test"},
+		{"h3-inspect", "Run RFC 9001 TLS 1.3 QUIC + RFC 9114 HTTP/3 + RFC 9297 WebTransport self-test"},
+		{"lsp", "Start LSP 3.17 language server over stdio or run workspace template/.env diagnostics"},
+		{"typegen", "Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts"},
+		{"dev", "Run native OS watcher, incremental builder, and SSE/CSS live reload server"},
 		{"verify-deps", "Audit go.mod manifests and package dependency graphs"},
 		{"audit", "Run full enterprise security, dependency, redaction & handoff audit"},
 		{"scaffold", "Generate a runnable, policy-compliant RawGo starter app"},
@@ -502,6 +527,8 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	targetDir := fs.String("dir", "", "Target directory for generated application")
 	appName := fs.String("name", "starter", "Application name")
+	profile := fs.String("profile", "stdlib", "Starter profile: stdlib (default), core (20-primitive Core Kernel), or mvc (full 292-primitive MVC)")
+	rawgoRoot := fs.String("rawgo-root", "", "Optional RawGo repo root for local replace directives in core/mvc profiles")
 	force := fs.Bool("force", false, "Allow overwriting existing scaffold files")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -515,6 +542,14 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "scaffold error: --name must be a valid single-word identifier")
 		return 2
 	}
+	prof := strings.ToLower(strings.TrimSpace(*profile))
+	if prof == "" {
+		prof = "stdlib"
+	}
+	if prof != "stdlib" && prof != "core" && prof != "mvc" {
+		fmt.Fprintf(stderr, "scaffold error: unsupported --profile %q (expected stdlib, core, or mvc)\n", *profile)
+		return 2
+	}
 
 	absTarget, err := filepath.Abs(*targetDir)
 	if err != nil {
@@ -526,8 +561,37 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	goMod := fmt.Sprintf("module rawgo.local/generated/%s\n\ngo 1.27\n", cleanName)
-	mainGo := fmt.Sprintf(`package main
+	goMod, mainGo, mainTestGo := buildScaffoldFiles(cleanName, prof, *rawgoRoot)
+
+	files := map[string]string{
+		"go.mod":       goMod,
+		"main.go":      mainGo,
+		"main_test.go": mainTestGo,
+	}
+	if !*force {
+		for _, name := range []string{"go.mod", "main.go", "main_test.go"} {
+			dst := filepath.Join(absTarget, name)
+			if _, err := os.Stat(dst); err == nil {
+				fmt.Fprintf(stderr, "scaffold error: file %s already exists (use --force to overwrite)\n", dst)
+				return 1
+			}
+		}
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(absTarget, name), []byte(content), 0o644); err != nil {
+			fmt.Fprintf(stderr, "scaffold error writing %s: %v\n", name, err)
+			return 1
+		}
+	}
+
+	fmt.Fprintf(stdout, "Generated RawGo starter application %q (profile=%s) in %s\n", cleanName, prof, absTarget)
+	return 0
+}
+
+func buildScaffoldFiles(cleanName, profile, rawgoRootFlag string) (string, string, string) {
+	if profile == "stdlib" {
+		goMod := fmt.Sprintf("module rawgo.local/generated/%s\n\ngo 1.27\n", cleanName)
+		mainGo := fmt.Sprintf(`package main
 
 import (
 	"fmt"
@@ -563,8 +627,7 @@ func main() {
 	_ = http.ListenAndServe(addr, NewHandler())
 }
 `, cleanName)
-
-	mainTestGo := fmt.Sprintf(`package main
+		mainTestGo := fmt.Sprintf(`package main
 
 import (
 	"net/http"
@@ -589,30 +652,200 @@ func TestGeneratedStarterApp(t *testing.T) {
 	}
 }
 `, cleanName)
-
-	files := map[string]string{
-		"go.mod":       goMod,
-		"main.go":      mainGo,
-		"main_test.go": mainTestGo,
+		return goMod, mainGo, mainTestGo
 	}
-	if !*force {
-		for _, name := range []string{"go.mod", "main.go", "main_test.go"} {
-			dst := filepath.Join(absTarget, name)
-			if _, err := os.Stat(dst); err == nil {
-				fmt.Fprintf(stderr, "scaffold error: file %s already exists (use --force to overwrite)\n", dst)
-				return 1
+
+	repoRoot := strings.TrimSpace(rawgoRootFlag)
+	if repoRoot == "" {
+		if detected, err := resolveRepoRoot("."); err == nil {
+			repoRoot = detected
+		}
+	} else if absR, err := filepath.Abs(repoRoot); err == nil {
+		repoRoot = absR
+	}
+
+	var modBuf strings.Builder
+	fmt.Fprintf(&modBuf, "module rawgo.local/generated/%s\n\ngo 1.27\n\nrequire (\n\trawgo.local/mvc v0.1.0\n", cleanName)
+	if profile == "core" {
+		for _, p := range core.CorePrimitives() {
+			fmt.Fprintf(&modBuf, "\t%s %s\n", p.ModulePath, p.Version)
+		}
+	} else {
+		fmt.Fprintf(&modBuf, "\trawgo.local/primitives/config v0.1.0\n")
+	}
+	modBuf.WriteString(")\n")
+
+	if repoRoot != "" {
+		modBuf.WriteString("\nreplace (\n")
+		fmt.Fprintf(&modBuf, "\trawgo.local/mvc => %s\n", filepath.ToSlash(filepath.Join(repoRoot, "mvc")))
+		if profile == "core" {
+			for _, p := range core.CorePrimitives() {
+				fmt.Fprintf(&modBuf, "\t%s => %s\n", p.ModulePath, filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
+			}
+		} else {
+			for _, p := range mvc.IntegratedPrimitives() {
+				fmt.Fprintf(&modBuf, "\t%s => %s\n", p.ModulePath, filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
 			}
 		}
-	}
-	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(absTarget, name), []byte(content), 0o644); err != nil {
-			fmt.Fprintf(stderr, "scaffold error writing %s: %v\n", name, err)
-			return 1
-		}
+		modBuf.WriteString(")\n")
 	}
 
-	fmt.Fprintf(stdout, "Generated RawGo starter application %q in %s\n", cleanName, absTarget)
-	return 0
+	if profile == "core" {
+		mainGo := fmt.Sprintf(`package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+
+	"rawgo.local/mvc/core"
+	"rawgo.local/primitives/config"
+)
+
+func NewCoreApp(dataDir string) (*core.App, error) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", %q)
+	cfg.Set("APP_SECRET", "generated-core-starter-secret-key-2026")
+	cfg.Set("DATA_DIR", dataDir)
+	app, err := core.New(core.Options{Config: cfg})
+	if err != nil {
+		return nil, err
+	}
+	app.Router.Get("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<h1>" + %q + " (Core Kernel)</h1>"))
+	}).Name("home")
+	return app, nil
+}
+
+func main() {
+	dataDir := os.Getenv("DATA_DIR")
+	if dataDir == "" {
+		dataDir = "./tmp/data"
+	}
+	app, err := NewCoreApp(dataDir)
+	if err != nil {
+		panic(err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		panic(err)
+	}
+	defer app.Shutdown(ctx)
+	_ = http.ListenAndServe("127.0.0.1:8080", app.Handler())
+}
+`, cleanName, cleanName)
+
+		mainTestGo := fmt.Sprintf(`package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestGeneratedCoreStarterApp(t *testing.T) {
+	app, err := NewCoreApp(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewCoreApp: %%v", err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %%v", err)
+	}
+	defer app.Shutdown(context.Background())
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), %q) {
+		t.Fatalf("GET / status=%%d body=%%s", rec.Code, rec.Body.String())
+	}
+
+	mRec := httptest.NewRecorder()
+	app.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/_core/manifest", nil))
+	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), "\"core_primitives\":20") {
+		t.Fatalf("GET /_core/manifest status=%%d body=%%s", mRec.Code, mRec.Body.String())
+	}
+}
+`, cleanName)
+		return modBuf.String(), mainGo, mainTestGo
+	}
+
+	// profile == "mvc"
+	mainGo := fmt.Sprintf(`package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+
+	"rawgo.local/mvc"
+	"rawgo.local/primitives/config"
+)
+
+func NewMVCApp(dataDir string) (*mvc.App, error) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", %q)
+	cfg.Set("APP_SECRET", "generated-mvc-starter-secret-key-2026")
+	cfg.Set("DATA_DIR", dataDir)
+	app, err := mvc.New(mvc.Options{Config: cfg})
+	if err != nil {
+		return nil, err
+	}
+	app.Router.Get("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<h1>" + %q + " (Full MVC)</h1>"))
+	}).Name("home")
+	return app, nil
+}
+
+func main() {
+	dataDir := os.Getenv("DATA_DIR")
+	if dataDir == "" {
+		dataDir = "./tmp/data"
+	}
+	app, err := NewMVCApp(dataDir)
+	if err != nil {
+		panic(err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		panic(err)
+	}
+	defer app.Shutdown(ctx)
+	_ = app.ListenAndServeGraceful(ctx, "127.0.0.1:8080")
+}
+`, cleanName, cleanName)
+
+	mainTestGo := fmt.Sprintf(`package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestGeneratedMVCStarterApp(t *testing.T) {
+	app, err := NewMVCApp(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMVCApp: %%v", err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %%v", err)
+	}
+	defer app.Shutdown(context.Background())
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), %q) {
+		t.Fatalf("GET / status=%%d body=%%s", rec.Code, rec.Body.String())
+	}
+}
+`, cleanName)
+	return modBuf.String(), mainGo, mainTestGo
 }
 
 func cmdAudit(args []string, stdout, stderr io.Writer) int {

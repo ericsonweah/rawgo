@@ -1,0 +1,130 @@
+// Package protocol provides an opt-in Multiprotocol & Real-Time transport pack
+// (TLS 1.3 QUIC/HTTP3/WebTransport, WebSocket, RPC, and Unified Polyglot Listener)
+// for RawGo's lean Core MVC Kernel (rawgo.local/mvc/core).
+package protocol
+
+import (
+	"context"
+	"crypto/tls"
+	"net"
+	"net/http"
+	"sync"
+
+	"rawgo.local/mvc/core"
+	rawhttp "rawgo.local/primitives/http"
+	"rawgo.local/primitives/quic"
+	"rawgo.local/primitives/rpc"
+	"rawgo.local/primitives/unified"
+	rawws "rawgo.local/primitives/ws"
+)
+
+// Options configures the Protocol Extension pack.
+type Options struct {
+	HTTP3Addr       string
+	TLSConfig       *tls.Config
+	EnableDatagrams bool
+}
+
+// Pack attaches rawgo-quic (v0.2.0 HTTP/3 & WebTransport), rawgo-ws, rawgo-rpc, and rawgo-unified onto core.App.
+type Pack struct {
+	opts      Options
+	app       *core.App
+	RPCServer *rpc.Server
+	WSUpgrader *rawws.Upgrader
+	Unified   *unified.Server
+
+	mu    sync.Mutex
+	h3Srv *quic.HTTP3Server
+}
+
+// New creates an opt-in Protocol Extension pack for core.App.
+func New(opts ...Options) *Pack {
+	var cfg Options
+	if len(opts) > 0 {
+		cfg = opts[0]
+	}
+	return &Pack{opts: cfg}
+}
+
+func (p *Pack) Name() string { return "protocol" }
+
+func (p *Pack) Primitives() []core.PrimitiveRef {
+	return []core.PrimitiveRef{
+		{Name: "quic", ModulePath: "rawgo.local/primitives/quic", Version: "v0.2.0"},
+		{Name: "ws", ModulePath: "rawgo.local/primitives/ws", Version: "v0.2.0"},
+		{Name: "rpc", ModulePath: "rawgo.local/primitives/rpc", Version: "v0.2.0"},
+		{Name: "unified", ModulePath: "rawgo.local/primitives/unified", Version: "v0.3.0"},
+	}
+}
+
+func (p *Pack) Attach(app *core.App) error {
+	p.app = app
+	rpcSrv, err := rpc.NewServer(rpc.ServerConfig{})
+	if err != nil {
+		return err
+	}
+	p.RPCServer = rpcSrv
+	p.WSUpgrader = rawws.NewUpgrader(rawws.UpgraderConfig{})
+
+	uCfg := unified.DefaultServerConfig()
+	uCfg.Addr = "127.0.0.1:0"
+	uSrv, err := unified.NewServer(uCfg)
+	if err != nil {
+		return err
+	}
+	p.Unified = uSrv
+
+	app.Router.Mount("/_rpc", p.RPCServer)
+	app.Router.Handle(http.MethodGet, "/_packs/protocol/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"pack":       "protocol",
+			"http3_addr": p.HTTP3Addr(),
+			"rpc_mount":  "/_rpc",
+		})
+	}))
+	return nil
+}
+
+// HTTP3Addr returns the active UDP HTTP/3 bind address if TLSConfig was supplied.
+func (p *Pack) HTTP3Addr() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.h3Srv == nil || p.h3Srv.Addr() == nil {
+		return ""
+	}
+	return p.h3Srv.Addr().String()
+}
+
+func (p *Pack) Start(_ context.Context) error {
+	if p.opts.TLSConfig == nil {
+		return nil
+	}
+	addr := p.opts.HTTP3Addr
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	pc, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return err
+	}
+	srv := quic.NewHTTP3Server(p.app.Handler(), p.opts.TLSConfig)
+	if err := srv.StartPacketConn(pc, p.opts.EnableDatagrams); err != nil {
+		_ = pc.Close()
+		return err
+	}
+	p.mu.Lock()
+	p.h3Srv = srv
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *Pack) Shutdown(_ context.Context) error {
+	p.mu.Lock()
+	srv := p.h3Srv
+	p.h3Srv = nil
+	p.mu.Unlock()
+	if srv != nil {
+		return srv.Close()
+	}
+	return nil
+}

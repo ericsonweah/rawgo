@@ -44,6 +44,32 @@ type StreamChunk struct {
 	Payload       []byte
 }
 
+// EventMessage describes an asynchronous pub/sub event pushed over rawgo.bridge/v1 (FrameEvent = 0x0C).
+type EventMessage struct {
+	EventID     string
+	Topic       string
+	Source      string
+	TraceID     string
+	TimestampMs int64
+	ContentType string
+	Headers     map[string]string
+	Payload     []byte
+	RemoteAddr  net.Addr
+}
+
+// EventHandler handles an inbound asynchronous FrameEvent pushed by a connected peer.
+type EventHandler func(ctx context.Context, ev *EventMessage)
+
+func hasCapability(caps []string, target string) bool {
+	want := strings.TrimSpace(target)
+	for _, c := range caps {
+		if strings.EqualFold(strings.TrimSpace(c), want) {
+			return true
+		}
+	}
+	return false
+}
+
 // =============================================================================
 // rawgo.bridge/v1 Multiplexed Client & Bounded ClientPool
 // =============================================================================
@@ -63,6 +89,8 @@ type ClientConfig struct {
 	MaxPoolSize          int
 	HostHandler          UnaryHandler
 	MaxHostCallsInFlight int
+	EventHandler         EventHandler
+	MaxEventsInFlight    int
 	EventHook            func(DiagnosticEvent)
 }
 
@@ -102,16 +130,18 @@ func (p *pendingCall) fail(err error) {
 
 // Client is a multiplexed, capability-negotiated rawgo.bridge/v1 client connection.
 type Client struct {
-	cfg            ClientConfig
-	conn           net.Conn
-	peerAck        HelloAckMeta
-	negotiatedMeta uint32
-	negotiatedPay  uint32
-	metrics        *BridgeMetrics
+	cfg                ClientConfig
+	conn               net.Conn
+	peerAck            HelloAckMeta
+	peerSupportsEvents bool
+	negotiatedMeta     uint32
+	negotiatedPay      uint32
+	metrics            *BridgeMetrics
 
-	writeMu sync.Mutex
-	inFlSem chan struct{}
-	hostSem chan struct{}
+	writeMu  sync.Mutex
+	inFlSem  chan struct{}
+	hostSem  chan struct{}
+	eventSem chan struct{}
 
 	hostCancelMu sync.Mutex
 	hostCancels  map[uint64]context.CancelFunc
@@ -152,6 +182,9 @@ func dialClientWithMetrics(ctx context.Context, cfg ClientConfig, sharedMetrics 
 	if cfg.MaxHostCallsInFlight <= 0 {
 		cfg.MaxHostCallsInFlight = 32
 	}
+	if cfg.MaxEventsInFlight <= 0 {
+		cfg.MaxEventsInFlight = 64
+	}
 
 	conn, err := DialValidatedStream(ctx, cfg.Target, cfg.Policy, cfg.DialTimeout)
 	if err != nil {
@@ -169,6 +202,9 @@ func dialClientWithMetrics(ctx context.Context, cfg ClientConfig, sharedMetrics 
 	caps := []string{CapUnary, CapStreaming, CapCancel, CapGoAway}
 	if cfg.HostHandler != nil {
 		caps = append(caps, CapBidirectional)
+	}
+	if cfg.EventHandler != nil {
+		caps = append(caps, CapEventPush)
 	}
 	helloMeta, _ := marshalMeta(HelloMeta{
 		Contract:        ContractName,
@@ -302,17 +338,19 @@ func dialClientWithMetrics(ctx context.Context, cfg ClientConfig, sharedMetrics 
 	}
 
 	c := &Client{
-		cfg:            cfg,
-		conn:           conn,
-		peerAck:        ack,
-		negotiatedMeta: negMeta,
-		negotiatedPay:  negPay,
-		metrics:        sharedMetrics,
-		inFlSem:        make(chan struct{}, cfg.MaxInFlightPerConn),
-		hostSem:        make(chan struct{}, cfg.MaxHostCallsInFlight),
-		hostCancels:    make(map[uint64]context.CancelFunc),
-		pending:        make(map[uint64]*pendingCall),
-		closeCh:        make(chan struct{}),
+		cfg:                cfg,
+		conn:               conn,
+		peerAck:            ack,
+		peerSupportsEvents: hasCapability(ack.Capabilities, CapEventPush),
+		negotiatedMeta:     negMeta,
+		negotiatedPay:      negPay,
+		metrics:            sharedMetrics,
+		inFlSem:            make(chan struct{}, cfg.MaxInFlightPerConn),
+		hostSem:            make(chan struct{}, cfg.MaxHostCallsInFlight),
+		eventSem:           make(chan struct{}, cfg.MaxEventsInFlight),
+		hostCancels:        make(map[uint64]context.CancelFunc),
+		pending:            make(map[uint64]*pendingCall),
+		closeCh:            make(chan struct{}),
 	}
 	go c.readLoop()
 	return c, nil
@@ -321,6 +359,87 @@ func dialClientWithMetrics(ctx context.Context, cfg ClientConfig, sharedMetrics 
 // PeerHandshake returns the negotiated HelloAckMeta reported by the worker.
 func (c *Client) PeerHandshake() HelloAckMeta {
 	return c.peerAck
+}
+
+// SupportsEventPush reports whether the connected peer negotiated CapEventPush ("event_push").
+func (c *Client) SupportsEventPush() bool {
+	return !c.closed.Load() && c.peerSupportsEvents
+}
+
+// PublishEvent transmits an asynchronous FrameEvent (0x0C) to the connected peer if it negotiated
+// CapEventPush. If the peer lacks CapEventPush, PublishEvent rejects deterministically in StageBeforeWrite.
+func (c *Client) PublishEvent(ctx context.Context, ev EventMessage) error {
+	topic := strings.TrimSpace(ev.Topic)
+	if topic == "" {
+		bErr := &BridgeError{
+			Category: CategoryPolicyRejected,
+			Code:     "EMPTY_EVENT_TOPIC",
+			Stage:    StageBeforeWrite,
+			Target:   c.cfg.Target.String(),
+			Message:  "event topic must not be empty",
+		}
+		c.metrics.recordError(bErr)
+		return bErr
+	}
+	if c.closed.Load() {
+		return ErrBridgeClosed
+	}
+	if !c.peerSupportsEvents {
+		bErr := &BridgeError{
+			Category: CategoryIncompatibleContract,
+			Code:     "EVENT_PUSH_UNSUPPORTED",
+			Stage:    StageBeforeWrite,
+			Target:   c.cfg.Target.String(),
+			Message:  fmt.Sprintf("peer %q does not advertise %q capability", c.peerAck.Service, CapEventPush),
+			Cause:    ErrIncompatiblePeer,
+		}
+		c.metrics.recordError(bErr)
+		return bErr
+	}
+	if err := ctx.Err(); err != nil {
+		bErr := &BridgeError{
+			Category: CategoryDownstreamCancelled,
+			Code:     "EVENT_CONTEXT_DONE",
+			Stage:    StageBeforeWrite,
+			Target:   c.cfg.Target.String(),
+			Message:  "context ended before publishing event",
+			Cause:    err,
+		}
+		c.metrics.recordError(bErr)
+		return bErr
+	}
+
+	ts := ev.TimestampMs
+	if ts == 0 {
+		ts = time.Now().UnixMilli()
+	}
+	metaBytes, err := marshalMeta(EventMeta{
+		EventID:     ev.EventID,
+		Topic:       topic,
+		Source:      ev.Source,
+		TraceID:     ev.TraceID,
+		TimestampMs: ts,
+		ContentType: ev.ContentType,
+		Headers:     ev.Headers,
+	})
+	if err != nil {
+		return err
+	}
+	corrID := c.corrSeq.Add(1)
+	if err := c.writeFrameLocked(&Frame{
+		VersionMajor:  WireMajorVersion,
+		VersionMinor:  WireMinorVersion,
+		Type:          FrameEvent,
+		Flags:         FlagEndStream,
+		CorrelationID: corrID,
+		Meta:          metaBytes,
+		Payload:       ev.Payload,
+	}); err != nil {
+		c.metrics.recordError(err)
+		return err
+	}
+	c.metrics.EventsSent.Add(1)
+	return nil
 }
 
 // Healthy reports whether the client connection is open and not draining.
@@ -768,6 +887,9 @@ func (c *Client) readLoop() {
 		case FrameCall:
 			c.handleWorkerReverseCall(f)
 
+		case FrameEvent:
+			c.handleInboundEvent(f)
+
 		case FramePong, FrameResponse:
 			c.pendMu.Lock()
 			pc := c.pending[f.CorrelationID]
@@ -898,14 +1020,15 @@ func (c *Client) handleWorkerReverseCall(f *Frame) {
 
 		c.metrics.HostCallbacksHandled.Add(1)
 		cc := &CallContext{
-			CorrelationID: frame.CorrelationID,
-			Operation:     meta.Operation,
-			TraceID:       meta.TraceID,
-			ContentType:   meta.ContentType,
-			Headers:       meta.Headers,
-			Idempotent:    frame.Flags&FlagIdempotent != 0,
-			Payload:       frame.Payload,
-			RemoteAddr:    c.conn.RemoteAddr(),
+			CorrelationID:  frame.CorrelationID,
+			Operation:      meta.Operation,
+			TraceID:        meta.TraceID,
+			ContentType:    meta.ContentType,
+			Headers:        meta.Headers,
+			Idempotent:     frame.Flags&FlagIdempotent != 0,
+			Payload:        frame.Payload,
+			RemoteAddr:     c.conn.RemoteAddr(),
+			publishEventFn: c.PublishEvent,
 		}
 		resp, err := c.cfg.HostHandler(ctx, cc)
 		if err != nil {
@@ -940,6 +1063,45 @@ func (c *Client) handleWorkerReverseCall(f *Frame) {
 			Payload:       pay,
 		})
 	}(f, cm, hCtx, hCancel)
+}
+
+func (c *Client) handleInboundEvent(f *Frame) {
+	c.metrics.EventsReceived.Add(1)
+	if c.cfg.EventHandler == nil {
+		c.metrics.EventsDropped.Add(1)
+		return
+	}
+	select {
+	case c.eventSem <- struct{}{}:
+	default:
+		c.metrics.EventsDropped.Add(1)
+		return
+	}
+
+	var em EventMeta
+	if err := json.Unmarshal(f.Meta, &em); err != nil || strings.TrimSpace(em.Topic) == "" {
+		<-c.eventSem
+		c.metrics.EventsDropped.Add(1)
+		return
+	}
+
+	msg := &EventMessage{
+		EventID:     em.EventID,
+		Topic:       em.Topic,
+		Source:      em.Source,
+		TraceID:     em.TraceID,
+		TimestampMs: em.TimestampMs,
+		ContentType: em.ContentType,
+		Headers:     em.Headers,
+		Payload:     f.Payload,
+		RemoteAddr:  c.conn.RemoteAddr(),
+	}
+	go func(ev *EventMessage) {
+		defer func() { <-c.eventSem }()
+		evCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		c.cfg.EventHandler(evCtx, ev)
+	}(msg)
 }
 
 func (c *Client) abortAllPending(cause error) {
@@ -1110,6 +1272,116 @@ func (p *ClientPool) CallStream(ctx context.Context, req CallRequest, onChunk fu
 	return cli.CallStream(ctx, req, onChunk)
 }
 
+// EnsureConnected dials pooled connections until at least count (capped at MaxPoolSize) healthy
+// connections are established and actively listening for inbound reverse calls or FrameEvent pushes.
+func (p *ClientPool) EnsureConnected(ctx context.Context, count int) error {
+	if count <= 0 {
+		count = 1
+	}
+	if count > p.cfg.MaxPoolSize {
+		count = p.cfg.MaxPoolSize
+	}
+	for {
+		p.mu.Lock()
+		if p.closed.Load() {
+			p.mu.Unlock()
+			return ErrBridgeClosed
+		}
+		healthy := 0
+		alive := p.clients[:0]
+		for _, c := range p.clients {
+			if c.Healthy() {
+				healthy++
+				alive = append(alive, c)
+			} else if c.closed.Load() {
+				_ = c.Close()
+			} else {
+				alive = append(alive, c)
+			}
+		}
+		p.clients = alive
+		if healthy >= count {
+			p.mu.Unlock()
+			return nil
+		}
+		p.mu.Unlock()
+
+		fresh, err := dialClientWithMetrics(ctx, p.cfg, &p.metrics)
+		if err != nil {
+			return err
+		}
+		p.mu.Lock()
+		if p.closed.Load() {
+			p.mu.Unlock()
+			_ = fresh.Close()
+			return ErrBridgeClosed
+		}
+		p.clients = append(p.clients, fresh)
+		p.mu.Unlock()
+	}
+}
+
+// PublishEvent publishes ev over a single healthy pooled connection (selecting round-robin).
+// Like Call, it retries connection acquisition only if zero bytes entered the socket (StageBeforeWrite).
+func (p *ClientPool) PublishEvent(ctx context.Context, ev EventMessage) error {
+	cli, err := p.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	pubErr := cli.PublishEvent(ctx, ev)
+	if pubErr == nil {
+		return nil
+	}
+	if StageOf(pubErr) == StageBeforeWrite && !IsUncertainOutcome(pubErr) &&
+		CategoryOf(pubErr) == CategoryUpstreamUnavailable && ctx.Err() == nil {
+		_ = cli.Close()
+		cli2, err2 := p.acquire(ctx)
+		if err2 != nil {
+			return pubErr
+		}
+		return cli2.PublishEvent(ctx, ev)
+	}
+	return pubErr
+}
+
+// BroadcastEvent fans ev out across all currently healthy pooled connections (dialing at least
+// one connection first if the pool has none). It returns the number of connections delivered to.
+func (p *ClientPool) BroadcastEvent(ctx context.Context, ev EventMessage) (int, error) {
+	p.mu.Lock()
+	if p.closed.Load() {
+		p.mu.Unlock()
+		return 0, ErrBridgeClosed
+	}
+	var targets []*Client
+	for _, c := range p.clients {
+		if c.Healthy() {
+			targets = append(targets, c)
+		}
+	}
+	p.mu.Unlock()
+
+	if len(targets) == 0 {
+		cli, err := p.acquire(ctx)
+		if err != nil {
+			return 0, err
+		}
+		targets = []*Client{cli}
+	}
+
+	delivered := 0
+	var firstErr error
+	for _, c := range targets {
+		if err := c.PublishEvent(ctx, ev); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		delivered++
+	}
+	return delivered, firstErr
+}
+
 // Close closes all pooled connections and reclaims their sockets.
 func (p *ClientPool) Close() error {
 	p.closed.Store(true)
@@ -1135,15 +1407,16 @@ type StreamHandler func(ctx context.Context, call *CallContext, stream *StreamWr
 
 // CallContext carries per-call metadata and payload into a Server handler.
 type CallContext struct {
-	CorrelationID uint64
-	Operation     string
-	TraceID       string
-	ContentType   string
-	Headers       map[string]string
-	Idempotent    bool
-	Payload       []byte
-	RemoteAddr    net.Addr
-	callPeerFn    func(ctx context.Context, req CallRequest) (*CallResponse, error)
+	CorrelationID  uint64
+	Operation      string
+	TraceID        string
+	ContentType    string
+	Headers        map[string]string
+	Idempotent     bool
+	Payload        []byte
+	RemoteAddr     net.Addr
+	callPeerFn     func(ctx context.Context, req CallRequest) (*CallResponse, error)
+	publishEventFn func(ctx context.Context, ev EventMessage) error
 }
 
 // CallPeer invokes a bidirectional host callback over the active rawgo.bridge/v1 connection
@@ -1158,6 +1431,21 @@ func (cc *CallContext) CallPeer(ctx context.Context, req CallRequest) (*CallResp
 		}
 	}
 	return cc.callPeerFn(ctx, req)
+}
+
+// PublishEvent pushes an asynchronous FrameEvent (0x0C) to the connected peer over the active
+// rawgo.bridge/v1 connection when the peer advertised CapEventPush.
+func (cc *CallContext) PublishEvent(ctx context.Context, ev EventMessage) error {
+	if cc == nil || cc.publishEventFn == nil {
+		return &BridgeError{
+			Category: CategoryIncompatibleContract,
+			Code:     "EVENT_PUSH_UNSUPPORTED",
+			Stage:    StageBeforeWrite,
+			Message:  "connected peer does not support asynchronous event push",
+			Cause:    ErrIncompatiblePeer,
+		}
+	}
+	return cc.publishEventFn(ctx, ev)
 }
 
 // StreamWriter emits ordered FrameStreamChunk frames for a streaming call.
@@ -1180,6 +1468,9 @@ type ServerConfig struct {
 	MaxMetaBytes       uint32
 	MaxPayloadBytes    uint32
 	MaxInFlightPerConn int
+	EventHandler       EventHandler
+	MaxEventsInFlight  int
+	DisableEventPush   bool
 }
 
 // DefaultServerConfig returns safe defaults for a rawgo.bridge/v1 Server.
@@ -1191,7 +1482,17 @@ func DefaultServerConfig(serviceName string) ServerConfig {
 		MaxMetaBytes:       DefaultMaxMetaBytes,
 		MaxPayloadBytes:    DefaultMaxPayloadBytes,
 		MaxInFlightPerConn: 64,
+		MaxEventsInFlight:  64,
 	}
+}
+
+type serverPeerSession struct {
+	id           uint64
+	service      string
+	remoteAddr   net.Addr
+	supportsPush bool
+	corrSeq      atomic.Uint64
+	writeFrame   func(*Frame) error
 }
 
 // Server serves the rawgo.bridge/v1 wire protocol over any net.Conn (TCP, TLS, Unix socket, or
@@ -1205,8 +1506,14 @@ type Server struct {
 	streams        map[string]StreamHandler
 	fallbackUnary  UnaryHandler
 	fallbackStream StreamHandler
-	draining       atomic.Bool
-	connWG         sync.WaitGroup
+	eventFn        EventHandler
+
+	peersMu sync.RWMutex
+	peers   map[uint64]*serverPeerSession
+	peerSeq atomic.Uint64
+
+	draining atomic.Bool
+	connWG   sync.WaitGroup
 }
 
 // NewServer constructs a rawgo.bridge/v1 Server.
@@ -1226,11 +1533,120 @@ func NewServer(cfg ServerConfig) *Server {
 	if cfg.MaxInFlightPerConn <= 0 {
 		cfg.MaxInFlightPerConn = 64
 	}
+	if cfg.MaxEventsInFlight <= 0 {
+		cfg.MaxEventsInFlight = 64
+	}
 	return &Server{
 		cfg:     cfg,
 		unary:   make(map[string]UnaryHandler),
 		streams: make(map[string]StreamHandler),
+		eventFn: cfg.EventHandler,
+		peers:   make(map[uint64]*serverPeerSession),
 	}
+}
+
+// OnEvent registers an inbound EventHandler invoked for asynchronous FrameEvent pushes from peers.
+func (s *Server) OnEvent(fn EventHandler) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.eventFn = fn
+}
+
+func (s *Server) sendEventToSession(ctx context.Context, sess *serverPeerSession, ev EventMessage) error {
+	topic := strings.TrimSpace(ev.Topic)
+	if topic == "" {
+		bErr := &BridgeError{
+			Category: CategoryPolicyRejected,
+			Code:     "EMPTY_EVENT_TOPIC",
+			Stage:    StageBeforeWrite,
+			Message:  "event topic must not be empty",
+		}
+		s.metrics.recordError(bErr)
+		return bErr
+	}
+	if !sess.supportsPush {
+		bErr := &BridgeError{
+			Category: CategoryIncompatibleContract,
+			Code:     "EVENT_PUSH_UNSUPPORTED",
+			Stage:    StageBeforeWrite,
+			Message:  fmt.Sprintf("peer %q does not advertise %q capability", sess.service, CapEventPush),
+			Cause:    ErrIncompatiblePeer,
+		}
+		s.metrics.recordError(bErr)
+		return bErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ts := ev.TimestampMs
+	if ts == 0 {
+		ts = time.Now().UnixMilli()
+	}
+	mb, err := marshalMeta(EventMeta{
+		EventID:     ev.EventID,
+		Topic:       topic,
+		Source:      ev.Source,
+		TraceID:     ev.TraceID,
+		TimestampMs: ts,
+		ContentType: ev.ContentType,
+		Headers:     ev.Headers,
+	})
+	if err != nil {
+		return err
+	}
+	if err := sess.writeFrame(&Frame{
+		VersionMajor:  WireMajorVersion,
+		VersionMinor:  WireMinorVersion,
+		Type:          FrameEvent,
+		Flags:         FlagEndStream,
+		CorrelationID: sess.corrSeq.Add(1),
+		Meta:          mb,
+		Payload:       ev.Payload,
+	}); err != nil {
+		s.metrics.recordError(err)
+		return err
+	}
+	s.metrics.EventsSent.Add(1)
+	return nil
+}
+
+// BroadcastEvent pushes ev asynchronously to all currently connected peer sessions that negotiated
+// CapEventPush ("event_push"), returning the number of peers delivered to.
+func (s *Server) BroadcastEvent(ctx context.Context, ev EventMessage) (int, error) {
+	if strings.TrimSpace(ev.Topic) == "" {
+		bErr := &BridgeError{
+			Category: CategoryPolicyRejected,
+			Code:     "EMPTY_EVENT_TOPIC",
+			Stage:    StageBeforeWrite,
+			Message:  "event topic must not be empty",
+		}
+		s.metrics.recordError(bErr)
+		return 0, bErr
+	}
+	if s.draining.Load() {
+		return 0, ErrBridgeClosed
+	}
+	s.peersMu.RLock()
+	targets := make([]*serverPeerSession, 0, len(s.peers))
+	for _, sess := range s.peers {
+		if sess.supportsPush {
+			targets = append(targets, sess)
+		}
+	}
+	s.peersMu.RUnlock()
+
+	delivered := 0
+	var firstErr error
+	for _, sess := range targets {
+		if err := s.sendEventToSession(ctx, sess, ev); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		delivered++
+	}
+	return delivered, firstErr
 }
 
 // Handle registers a unary operation handler.
@@ -1347,18 +1763,43 @@ func (s *Server) HandleConn(ctx context.Context, conn net.Conn) error {
 		negPay = hm.MaxPayloadBytes
 	}
 
+	serverCaps := []string{CapUnary, CapStreaming, CapCancel, CapGoAway, CapBidirectional}
+	if !s.cfg.DisableEventPush {
+		serverCaps = append(serverCaps, CapEventPush)
+	}
 	ackMeta, _ := marshalMeta(HelloAckMeta{
 		Accepted:        true,
 		Contract:        ContractName,
 		Runtime:         "go",
 		Service:         s.cfg.ServiceName,
-		Capabilities:    []string{CapUnary, CapStreaming, CapCancel, CapGoAway, CapBidirectional},
+		Capabilities:    serverCaps,
 		MaxMetaBytes:    negMeta,
 		MaxPayloadBytes: negPay,
 	})
-	if err := writeFrame(&Frame{Type: FrameHelloAck, Meta: ackMeta}); err != nil {
+	if err := writeFrame(&Frame{
+		VersionMajor: WireMajorVersion,
+		VersionMinor: WireMinorVersion,
+		Type:         FrameHelloAck,
+		Meta:         ackMeta,
+	}); err != nil {
 		return err
 	}
+
+	sess := &serverPeerSession{
+		id:           s.peerSeq.Add(1),
+		service:      hm.Service,
+		remoteAddr:   conn.RemoteAddr(),
+		supportsPush: hasCapability(hm.Capabilities, CapEventPush),
+		writeFrame:   writeFrame,
+	}
+	s.peersMu.Lock()
+	s.peers[sess.id] = sess
+	s.peersMu.Unlock()
+	defer func() {
+		s.peersMu.Lock()
+		delete(s.peers, sess.id)
+		s.peersMu.Unlock()
+	}()
 
 	var (
 		cancelMu   sync.Mutex
@@ -1368,6 +1809,7 @@ func (s *Server) HandleConn(ctx context.Context, conn net.Conn) error {
 		revSeq     atomic.Uint64
 		callWG     sync.WaitGroup
 		sem        = make(chan struct{}, s.cfg.MaxInFlightPerConn)
+		eventSem   = make(chan struct{}, s.cfg.MaxEventsInFlight)
 		lastCorr   atomic.Uint64
 	)
 
@@ -1494,6 +1936,49 @@ func (s *Server) HandleConn(ctx context.Context, conn net.Conn) error {
 				fn()
 			}
 
+		case FrameEvent:
+			s.metrics.EventsReceived.Add(1)
+			s.mu.RLock()
+			eh := s.eventFn
+			s.mu.RUnlock()
+			if eh == nil || s.draining.Load() {
+				s.metrics.EventsDropped.Add(1)
+				continue
+			}
+			select {
+			case eventSem <- struct{}{}:
+			default:
+				s.metrics.EventsDropped.Add(1)
+				continue
+			}
+			var em EventMeta
+			if err := json.Unmarshal(f.Meta, &em); err != nil || strings.TrimSpace(em.Topic) == "" {
+				<-eventSem
+				s.metrics.EventsDropped.Add(1)
+				continue
+			}
+			evMsg := &EventMessage{
+				EventID:     em.EventID,
+				Topic:       em.Topic,
+				Source:      em.Source,
+				TraceID:     em.TraceID,
+				TimestampMs: em.TimestampMs,
+				ContentType: em.ContentType,
+				Headers:     em.Headers,
+				Payload:     f.Payload,
+				RemoteAddr:  conn.RemoteAddr(),
+			}
+			callWG.Add(1)
+			go func(msg *EventMessage) {
+				defer func() {
+					<-eventSem
+					callWG.Done()
+				}()
+				evCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				eh(evCtx, msg)
+			}(evMsg)
+
 		case FrameCall:
 			lastCorr.Store(f.CorrelationID)
 			if s.draining.Load() {
@@ -1570,6 +2055,9 @@ func (s *Server) HandleConn(ctx context.Context, conn net.Conn) error {
 					Payload:       frame.Payload,
 					RemoteAddr:    conn.RemoteAddr(),
 					callPeerFn:    callPeer,
+					publishEventFn: func(pCtx context.Context, ev EventMessage) error {
+						return s.sendEventToSession(pCtx, sess, ev)
+					},
 				}
 
 				s.mu.RLock()

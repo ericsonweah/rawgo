@@ -1,0 +1,1871 @@
+package sqlite
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+type parser struct {
+	input     string
+	tokens    []token
+	pos       int
+	nextParam int
+}
+
+// ParseSQL parses one or more semicolon-delimited SQL statements.
+func ParseSQL(sql string) ([]Statement, error) {
+	toks, err := tokenizeSQL(sql)
+	if err != nil {
+		return nil, err
+	}
+	p := &parser{
+		input:  sql,
+		tokens: toks,
+	}
+	var stmts []Statement
+	for !p.atEOF() {
+		for p.matchKind(tokSemicolon) {
+		}
+		if p.atEOF() {
+			break
+		}
+		// Reset positional parameter counter per top-level statement.
+		p.nextParam = 0
+		stmt, err := p.parseStatement()
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, stmt)
+		if !p.atEOF() && !p.matchKind(tokSemicolon) {
+			tok := p.peek()
+			return nil, fmt.Errorf("%w: unexpected token %q at position %d", ErrSyntax, tok.text, tok.pos)
+		}
+	}
+	return stmts, nil
+}
+
+func (p *parser) peek() token {
+	if p.pos >= len(p.tokens) {
+		return token{kind: tokEOF, pos: len(p.input), end: len(p.input)}
+	}
+	return p.tokens[p.pos]
+}
+
+func (p *parser) prev() token {
+	if p.pos == 0 {
+		return p.tokens[0]
+	}
+	return p.tokens[p.pos-1]
+}
+
+func (p *parser) next() token {
+	t := p.peek()
+	if p.pos < len(p.tokens) {
+		p.pos++
+	}
+	return t
+}
+
+func (p *parser) atEOF() bool {
+	return p.peek().kind == tokEOF
+}
+
+func (p *parser) matchKind(k tokenKind) bool {
+	if p.peek().kind == k {
+		p.pos++
+		return true
+	}
+	return false
+}
+
+func (p *parser) expectKind(k tokenKind, desc string) (token, error) {
+	t := p.peek()
+	if t.kind != k {
+		return token{}, fmt.Errorf("%w: expected %s, got %q at %d", ErrSyntax, desc, t.text, t.pos)
+	}
+	p.pos++
+	return t, nil
+}
+
+func (p *parser) isKeyword(kw string) bool {
+	t := p.peek()
+	return t.kind == tokIdent && t.upper == kw
+}
+
+func (p *parser) matchKeyword(kw string) bool {
+	if p.isKeyword(kw) {
+		p.pos++
+		return true
+	}
+	return false
+}
+
+func (p *parser) expectKeyword(kw string) error {
+	if !p.matchKeyword(kw) {
+		t := p.peek()
+		return fmt.Errorf("%w: expected %s, got %q at %d", ErrSyntax, kw, t.text, t.pos)
+	}
+	return nil
+}
+
+func (p *parser) expectIdent() (string, error) {
+	t := p.peek()
+	if t.kind == tokIdent || t.kind == tokQuotedIdent {
+		p.pos++
+		return t.text, nil
+	}
+	return "", fmt.Errorf("%w: expected identifier, got %q at %d", ErrSyntax, t.text, t.pos)
+}
+
+var reservedClauseKeywords = map[string]bool{
+	"SELECT": true, "FROM": true, "WHERE": true, "JOIN": true, "INNER": true,
+	"LEFT": true, "RIGHT": true, "FULL": true, "OUTER": true, "CROSS": true,
+	"NATURAL": true, "ON": true, "USING": true, "GROUP": true, "HAVING": true,
+	"ORDER": true, "LIMIT": true, "OFFSET": true, "UNION": true, "EXCEPT": true,
+	"INTERSECT": true, "SET": true, "VALUES": true, "INTO": true, "RETURNING": true,
+	"CONFLICT": true, "DO": true, "NOTHING": true, "UPDATE": true, "DELETE": true,
+	"INSERT": true, "CREATE": true, "DROP": true, "AS": true, "AND": true,
+	"OR": true, "NOT": true, "NULL": true, "IS": true, "IN": true, "BETWEEN": true,
+	"LIKE": true, "CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true,
+}
+
+func (p *parser) parseOptionalAlias() string {
+	if p.matchKeyword("AS") {
+		name, err := p.expectIdent()
+		if err == nil {
+			return name
+		}
+		return ""
+	}
+	t := p.peek()
+	if t.kind == tokQuotedIdent {
+		p.pos++
+		return t.text
+	}
+	if t.kind == tokIdent && !reservedClauseKeywords[t.upper] {
+		p.pos++
+		return t.text
+	}
+	return ""
+}
+
+func (p *parser) parseStatement() (Statement, error) {
+	t := p.peek()
+	if t.kind != tokIdent {
+		return nil, fmt.Errorf("%w: expected statement keyword, got %q at %d", ErrSyntax, t.text, t.pos)
+	}
+	switch t.upper {
+	case "CREATE":
+		return p.parseCreate()
+	case "DROP":
+		return p.parseDrop()
+	case "INSERT", "REPLACE":
+		return p.parseInsert()
+	case "SELECT":
+		return p.parseSelect()
+	case "UPDATE":
+		return p.parseUpdate()
+	case "DELETE":
+		return p.parseDelete()
+	case "BEGIN":
+		return p.parseBegin()
+	case "COMMIT", "END":
+		p.next()
+		p.matchKeyword("TRANSACTION")
+		return &CommitStmt{}, nil
+	case "ROLLBACK":
+		return p.parseRollback()
+	case "SAVEPOINT":
+		p.next()
+		name, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		return &SavepointStmt{Name: name}, nil
+	case "RELEASE":
+		p.next()
+		p.matchKeyword("SAVEPOINT")
+		name, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		return &ReleaseStmt{Name: name}, nil
+	case "PRAGMA":
+		return p.parsePragma()
+	default:
+		return nil, fmt.Errorf("%w: unsupported statement %q at %d", ErrSyntax, t.text, t.pos)
+	}
+}
+
+func (p *parser) parseCreate() (Statement, error) {
+	startPos := p.peek().pos
+	p.next() // CREATE
+
+	if p.matchKeyword("TABLE") {
+		return p.parseCreateTable(startPos)
+	}
+	unique := p.matchKeyword("UNIQUE")
+	if p.matchKeyword("INDEX") {
+		return p.parseCreateIndex(startPos, unique)
+	}
+	t := p.peek()
+	return nil, fmt.Errorf("%w: expected TABLE or INDEX after CREATE, got %q", ErrSyntax, t.text)
+}
+
+func (p *parser) parseCreateTable(startPos int) (*CreateTableStmt, error) {
+	stmt := &CreateTableStmt{}
+	if p.matchKeyword("IF") {
+		if err := p.expectKeyword("NOT"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("EXISTS"); err != nil {
+			return nil, err
+		}
+		stmt.IfNotExists = true
+	}
+
+	name, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	// Optional schema prefix main.tbl
+	if p.matchKind(tokDot) {
+		name, err = p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+	}
+	stmt.Name = name
+
+	if _, err := p.expectKind(tokLParen, "("); err != nil {
+		return nil, err
+	}
+
+	for !p.atEOF() && p.peek().kind != tokRParen {
+		if p.isTableConstraintStart() {
+			tc, err := p.parseTableConstraint()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Constraints = append(stmt.Constraints, tc)
+		} else {
+			col, err := p.parseColumnDef()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Columns = append(stmt.Columns, col)
+		}
+		if !p.matchKind(tokComma) {
+			break
+		}
+	}
+
+	rp, err := p.expectKind(tokRParen, ")")
+	if err != nil {
+		return nil, err
+	}
+	endPos := rp.end
+	if p.isKeyword("WITHOUT") {
+		return nil, fmt.Errorf("%w: WITHOUT ROWID tables are not supported", ErrSyntax)
+	}
+	if p.matchKeyword("STRICT") {
+		endPos = p.prev().end
+	}
+
+	stmt.RawSQL = normalizeSchemaSQL(p.input[startPos:endPos], stmt.IfNotExists)
+	return stmt, nil
+}
+
+func normalizeSchemaSQL(raw string, stripIfNotExists bool) string {
+	s := strings.TrimSpace(raw)
+	if !stripIfNotExists {
+		return s
+	}
+	// SQLite strips IF NOT EXISTS when storing CREATE TABLE / CREATE INDEX in sqlite_schema.
+	toks, err := tokenizeSQL(s)
+	if err != nil {
+		return s
+	}
+	for i := 0; i+2 < len(toks); i++ {
+		if toks[i].kind == tokIdent && toks[i].upper == "IF" &&
+			toks[i+1].kind == tokIdent && toks[i+1].upper == "NOT" &&
+			toks[i+2].kind == tokIdent && toks[i+2].upper == "EXISTS" {
+			left := strings.TrimRight(s[:toks[i].pos], " \t")
+			right := strings.TrimLeft(s[toks[i+2].end:], " \t")
+			return left + " " + right
+		}
+	}
+	return s
+}
+
+func (p *parser) isTableConstraintStart() bool {
+	t := p.peek()
+	if t.kind != tokIdent {
+		return false
+	}
+	switch t.upper {
+	case "CONSTRAINT", "PRIMARY", "UNIQUE", "FOREIGN", "CHECK":
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *parser) parseColumnDef() (ColumnDef, error) {
+	name, err := p.expectIdent()
+	if err != nil {
+		return ColumnDef{}, err
+	}
+	col := ColumnDef{Name: name}
+
+	// Optional column type (may have multiple words and optional (len[, scale]))
+	var typeParts []string
+	for !p.atEOF() {
+		t := p.peek()
+		if t.kind == tokComma || t.kind == tokRParen {
+			break
+		}
+		if t.kind == tokLParen {
+			p.next()
+			var args []string
+			for !p.atEOF() && p.peek().kind != tokRParen {
+				tok := p.next()
+				args = append(args, tok.text)
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return ColumnDef{}, err
+			}
+			if len(typeParts) > 0 {
+				typeParts[len(typeParts)-1] += "(" + strings.Join(args, "") + ")"
+			}
+			break
+		}
+		if t.kind == tokIdent && isColumnConstraintKeyword(t.upper) {
+			break
+		}
+		if t.kind == tokIdent || t.kind == tokQuotedIdent {
+			p.next()
+			typeParts = append(typeParts, t.text)
+		} else {
+			break
+		}
+	}
+	col.TypeName = strings.Join(typeParts, " ")
+
+	// Column constraints
+	for !p.atEOF() {
+		t := p.peek()
+		if t.kind == tokComma || t.kind == tokRParen {
+			break
+		}
+		if p.matchKeyword("CONSTRAINT") {
+			if _, err := p.expectIdent(); err != nil {
+				return ColumnDef{}, err
+			}
+			continue
+		}
+		if p.matchKeyword("PRIMARY") {
+			if err := p.expectKeyword("KEY"); err != nil {
+				return ColumnDef{}, err
+			}
+			col.PrimaryKey = true
+			if p.matchKeyword("ASC") {
+				col.PKDesc = false
+			} else if p.matchKeyword("DESC") {
+				col.PKDesc = true
+			}
+			if p.matchKeyword("AUTOINCREMENT") {
+				col.AutoIncrement = true
+			}
+			continue
+		}
+		if p.matchKeyword("AUTOINCREMENT") {
+			col.AutoIncrement = true
+			continue
+		}
+		if p.matchKeyword("NOT") {
+			if err := p.expectKeyword("NULL"); err != nil {
+				return ColumnDef{}, err
+			}
+			col.NotNull = true
+			continue
+		}
+		if p.matchKeyword("NULL") {
+			continue
+		}
+		if p.matchKeyword("UNIQUE") {
+			col.Unique = true
+			continue
+		}
+		if p.matchKeyword("DEFAULT") {
+			col.HasDefault = true
+			dStart := p.peek().pos
+			if p.matchKind(tokLParen) {
+				expr, err := p.parseExpr()
+				if err != nil {
+					return ColumnDef{}, err
+				}
+				rp, err := p.expectKind(tokRParen, ")")
+				if err != nil {
+					return ColumnDef{}, err
+				}
+				col.DefaultExpr = expr
+				col.DefaultRaw = strings.TrimSpace(p.input[dStart:rp.end])
+			} else {
+				expr, endOff, err := p.parseDefaultLiteralOrSigned()
+				if err != nil {
+					return ColumnDef{}, err
+				}
+				col.DefaultExpr = expr
+				col.DefaultRaw = strings.TrimSpace(p.input[dStart:endOff])
+			}
+			continue
+		}
+		if p.matchKeyword("REFERENCES") {
+			fk, err := p.parseReferencesBody()
+			if err != nil {
+				return ColumnDef{}, err
+			}
+			col.References = fk
+			continue
+		}
+		if p.matchKeyword("CHECK") {
+			if _, err := p.expectKind(tokLParen, "("); err != nil {
+				return ColumnDef{}, err
+			}
+			ce, err := p.parseExpr()
+			if err != nil {
+				return ColumnDef{}, err
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return ColumnDef{}, err
+			}
+			col.CheckExpr = ce
+			continue
+		}
+		if p.matchKeyword("COLLATE") {
+			if _, err := p.expectIdent(); err != nil {
+				return ColumnDef{}, err
+			}
+			continue
+		}
+		return ColumnDef{}, fmt.Errorf("%w: unexpected token %q in column definition", ErrSyntax, t.text)
+	}
+
+	return col, nil
+}
+
+func isColumnConstraintKeyword(up string) bool {
+	switch up {
+	case "CONSTRAINT", "PRIMARY", "NOT", "NULL", "UNIQUE", "CHECK", "DEFAULT", "COLLATE", "REFERENCES", "AUTOINCREMENT", "GENERATED", "AS":
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *parser) parseDefaultLiteralOrSigned() (Expr, int, error) {
+	sign := UnaryOp(0)
+	if p.matchKind(tokMinus) {
+		sign = OpNeg
+	} else if p.matchKind(tokPlus) {
+		sign = OpPos
+	}
+	t := p.peek()
+	switch t.kind {
+	case tokNumber:
+		p.next()
+		lit, err := parseNumberLiteral(t.text)
+		if err != nil {
+			return nil, 0, err
+		}
+		if sign == OpNeg {
+			return &UnaryExpr{Op: OpNeg, Expr: lit}, t.end, nil
+		}
+		return lit, t.end, nil
+	case tokString:
+		p.next()
+		return &LiteralExpr{Val: TextValue(t.text), Raw: "'" + t.text + "'"}, t.end, nil
+	case tokBlob:
+		p.next()
+		return &LiteralExpr{Val: BlobValue(t.blob)}, t.end, nil
+	case tokIdent:
+		p.next()
+		switch t.upper {
+		case "NULL":
+			return &LiteralExpr{Val: NullValue(), Raw: "NULL"}, t.end, nil
+		case "TRUE":
+			return &LiteralExpr{Val: IntValue(1), Raw: "TRUE"}, t.end, nil
+		case "FALSE":
+			return &LiteralExpr{Val: IntValue(0), Raw: "FALSE"}, t.end, nil
+		case "CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME":
+			return &FuncCallExpr{Name: t.upper}, t.end, nil
+		default:
+			return &LiteralExpr{Val: TextValue(t.text), Raw: t.text}, t.end, nil
+		}
+	default:
+		return nil, 0, fmt.Errorf("%w: invalid DEFAULT value at %d", ErrSyntax, t.pos)
+	}
+}
+
+func (p *parser) parseReferencesBody() (*ForeignKeyRef, error) {
+	tbl, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	fk := &ForeignKeyRef{Table: tbl}
+	if p.matchKind(tokLParen) {
+		for !p.atEOF() && p.peek().kind != tokRParen {
+			c, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			fk.Columns = append(fk.Columns, c)
+			if !p.matchKind(tokComma) {
+				break
+			}
+		}
+		if _, err := p.expectKind(tokRParen, ")"); err != nil {
+			return nil, err
+		}
+	}
+	for p.matchKeyword("ON") {
+		isDel := p.matchKeyword("DELETE")
+		isUpd := false
+		if !isDel {
+			isUpd = p.matchKeyword("UPDATE")
+		}
+		if !isDel && !isUpd {
+			return nil, fmt.Errorf("%w: expected DELETE or UPDATE after ON", ErrSyntax)
+		}
+		action := p.parseFKAction()
+		if isDel {
+			fk.OnDelete = action
+		} else {
+			fk.OnUpdate = action
+		}
+	}
+	return fk, nil
+}
+
+func (p *parser) parseFKAction() string {
+	if p.matchKeyword("CASCADE") {
+		return "CASCADE"
+	}
+	if p.matchKeyword("RESTRICT") {
+		return "RESTRICT"
+	}
+	if p.matchKeyword("SET") {
+		if p.matchKeyword("NULL") {
+			return "SET NULL"
+		}
+		if p.matchKeyword("DEFAULT") {
+			return "SET DEFAULT"
+		}
+	}
+	if p.matchKeyword("NO") {
+		p.matchKeyword("ACTION")
+		return "NO ACTION"
+	}
+	return ""
+}
+
+func (p *parser) parseTableConstraint() (TableConstraint, error) {
+	var tc TableConstraint
+	if p.matchKeyword("CONSTRAINT") {
+		name, err := p.expectIdent()
+		if err != nil {
+			return tc, err
+		}
+		tc.Name = name
+	}
+	switch {
+	case p.matchKeyword("PRIMARY"):
+		if err := p.expectKeyword("KEY"); err != nil {
+			return tc, err
+		}
+		tc.Kind = ConstraintPrimaryKey
+		cols, err := p.parseIndexedColumnList()
+		if err != nil {
+			return tc, err
+		}
+		tc.Columns = cols
+	case p.matchKeyword("UNIQUE"):
+		tc.Kind = ConstraintUnique
+		cols, err := p.parseIndexedColumnList()
+		if err != nil {
+			return tc, err
+		}
+		tc.Columns = cols
+	case p.matchKeyword("FOREIGN"):
+		if err := p.expectKeyword("KEY"); err != nil {
+			return tc, err
+		}
+		tc.Kind = ConstraintForeignKey
+		ic, err := p.parseIndexedColumnList()
+		if err != nil {
+			return tc, err
+		}
+		for _, c := range ic {
+			tc.LocalCols = append(tc.LocalCols, c.Name)
+		}
+		if err := p.expectKeyword("REFERENCES"); err != nil {
+			return tc, err
+		}
+		fk, err := p.parseReferencesBody()
+		if err != nil {
+			return tc, err
+		}
+		tc.ForeignKey = fk
+	case p.matchKeyword("CHECK"):
+		tc.Kind = ConstraintCheck
+		if _, err := p.expectKind(tokLParen, "("); err != nil {
+			return tc, err
+		}
+		ce, err := p.parseExpr()
+		if err != nil {
+			return tc, err
+		}
+		if _, err := p.expectKind(tokRParen, ")"); err != nil {
+			return tc, err
+		}
+		tc.CheckExpr = ce
+	default:
+		return tc, fmt.Errorf("%w: unexpected table constraint %q", ErrSyntax, p.peek().text)
+	}
+	return tc, nil
+}
+
+func (p *parser) parseIndexedColumnList() ([]IndexedColumn, error) {
+	if _, err := p.expectKind(tokLParen, "("); err != nil {
+		return nil, err
+	}
+	var cols []IndexedColumn
+	for !p.atEOF() && p.peek().kind != tokRParen {
+		name, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		if p.matchKeyword("COLLATE") {
+			_, _ = p.expectIdent()
+		}
+		desc := false
+		if p.matchKeyword("ASC") {
+			desc = false
+		} else if p.matchKeyword("DESC") {
+			desc = true
+		}
+		cols = append(cols, IndexedColumn{Name: name, Desc: desc})
+		if !p.matchKind(tokComma) {
+			break
+		}
+	}
+	if _, err := p.expectKind(tokRParen, ")"); err != nil {
+		return nil, err
+	}
+	return cols, nil
+}
+
+func (p *parser) parseCreateIndex(startPos int, unique bool) (*CreateIndexStmt, error) {
+	stmt := &CreateIndexStmt{Unique: unique}
+	if p.matchKeyword("IF") {
+		if err := p.expectKeyword("NOT"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("EXISTS"); err != nil {
+			return nil, err
+		}
+		stmt.IfNotExists = true
+	}
+	name, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if p.matchKind(tokDot) {
+		name, err = p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+	}
+	stmt.Name = name
+	if err := p.expectKeyword("ON"); err != nil {
+		return nil, err
+	}
+	tbl, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	stmt.Table = tbl
+	cols, err := p.parseIndexedColumnList()
+	if err != nil {
+		return nil, err
+	}
+	stmt.Columns = cols
+	endPos := p.prev().end
+	stmt.RawSQL = normalizeSchemaSQL(p.input[startPos:endPos], stmt.IfNotExists)
+	return stmt, nil
+}
+
+func (p *parser) parseDrop() (Statement, error) {
+	p.next() // DROP
+	isTable := p.matchKeyword("TABLE")
+	isIndex := false
+	if !isTable {
+		isIndex = p.matchKeyword("INDEX")
+	}
+	if !isTable && !isIndex {
+		return nil, fmt.Errorf("%w: expected TABLE or INDEX after DROP", ErrSyntax)
+	}
+	ifExists := false
+	if p.matchKeyword("IF") {
+		if err := p.expectKeyword("EXISTS"); err != nil {
+			return nil, err
+		}
+		ifExists = true
+	}
+	name, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if p.matchKind(tokDot) {
+		name, err = p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if isTable {
+		return &DropTableStmt{IfExists: ifExists, Name: name}, nil
+	}
+	return &DropIndexStmt{IfExists: ifExists, Name: name}, nil
+}
+
+func (p *parser) parseInsert() (*InsertStmt, error) {
+	stmt := &InsertStmt{}
+	if p.matchKeyword("REPLACE") {
+		stmt.OrAction = ConflictReplace
+	} else {
+		p.next() // INSERT
+		if p.matchKeyword("OR") {
+			switch {
+			case p.matchKeyword("IGNORE"):
+				stmt.OrAction = ConflictIgnore
+			case p.matchKeyword("REPLACE"):
+				stmt.OrAction = ConflictReplace
+			default:
+				return nil, fmt.Errorf("%w: unsupported INSERT OR %s", ErrSyntax, p.peek().text)
+			}
+		}
+	}
+	if err := p.expectKeyword("INTO"); err != nil {
+		return nil, err
+	}
+	tbl, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if p.matchKind(tokDot) {
+		tbl, err = p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+	}
+	stmt.Table = tbl
+	if p.matchKeyword("AS") {
+		al, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Alias = al
+	}
+
+	if p.matchKind(tokLParen) {
+		for !p.atEOF() && p.peek().kind != tokRParen {
+			col, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Columns = append(stmt.Columns, col)
+			if !p.matchKind(tokComma) {
+				break
+			}
+		}
+		if _, err := p.expectKind(tokRParen, ")"); err != nil {
+			return nil, err
+		}
+	}
+
+	if p.matchKeyword("DEFAULT") {
+		if err := p.expectKeyword("VALUES"); err != nil {
+			return nil, err
+		}
+		stmt.DefaultValues = true
+	} else if p.isKeyword("SELECT") {
+		sel, err := p.parseSelect()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Select = sel
+	} else {
+		if err := p.expectKeyword("VALUES"); err != nil {
+			return nil, err
+		}
+		for {
+			if _, err := p.expectKind(tokLParen, "("); err != nil {
+				return nil, err
+			}
+			var row []Expr
+			for !p.atEOF() && p.peek().kind != tokRParen {
+				e, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				row = append(row, e)
+				if !p.matchKind(tokComma) {
+					break
+				}
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return nil, err
+			}
+			stmt.Values = append(stmt.Values, row)
+			if !p.matchKind(tokComma) {
+				break
+			}
+		}
+	}
+
+	if p.matchKeyword("ON") {
+		if err := p.expectKeyword("CONFLICT"); err != nil {
+			return nil, err
+		}
+		up := &UpsertClause{}
+		if p.matchKind(tokLParen) {
+			for !p.atEOF() && p.peek().kind != tokRParen {
+				c, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				p.matchKeyword("ASC")
+				p.matchKeyword("DESC")
+				up.TargetCols = append(up.TargetCols, c)
+				if !p.matchKind(tokComma) {
+					break
+				}
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return nil, err
+			}
+		}
+		// Optional conflict target WHERE (ignored or matched)
+		if p.matchKeyword("WHERE") {
+			if _, err := p.parseExpr(); err != nil {
+				return nil, err
+			}
+		}
+		if err := p.expectKeyword("DO"); err != nil {
+			return nil, err
+		}
+		if p.matchKeyword("NOTHING") {
+			up.DoNothing = true
+		} else if p.matchKeyword("UPDATE") {
+			if err := p.expectKeyword("SET"); err != nil {
+				return nil, err
+			}
+			assigns, err := p.parseAssignments()
+			if err != nil {
+				return nil, err
+			}
+			up.Assignments = assigns
+			if p.matchKeyword("WHERE") {
+				w, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				up.Where = w
+			}
+		} else {
+			return nil, fmt.Errorf("%w: expected NOTHING or UPDATE after ON CONFLICT DO", ErrSyntax)
+		}
+		stmt.Upsert = up
+	}
+
+	if p.matchKeyword("RETURNING") {
+		ret, err := p.parseSelectItems()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Returning = ret
+	}
+
+	return stmt, nil
+}
+
+func (p *parser) parseAssignments() ([]Assignment, error) {
+	var list []Assignment
+	for {
+		col, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expectKind(tokEq, "="); err != nil {
+			return nil, err
+		}
+		val, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, Assignment{Column: col, Expr: val})
+		if !p.matchKind(tokComma) {
+			break
+		}
+	}
+	return list, nil
+}
+
+func (p *parser) parseSelect() (*SelectStmt, error) {
+	if err := p.expectKeyword("SELECT"); err != nil {
+		return nil, err
+	}
+	stmt := &SelectStmt{}
+	if p.matchKeyword("DISTINCT") {
+		stmt.Distinct = true
+	} else {
+		p.matchKeyword("ALL")
+	}
+
+	items, err := p.parseSelectItems()
+	if err != nil {
+		return nil, err
+	}
+	stmt.Items = items
+
+	if p.matchKeyword("FROM") {
+		first, err := p.parseTableRef()
+		if err != nil {
+			return nil, err
+		}
+		stmt.From = &first
+
+		for {
+			if p.matchKind(tokComma) {
+				right, err := p.parseTableRef()
+				if err != nil {
+					return nil, err
+				}
+				stmt.Joins = append(stmt.Joins, JoinClause{Type: JoinCross, Right: right})
+				continue
+			}
+			jt, ok, err := p.matchJoinType()
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				break
+			}
+			right, err := p.parseTableRef()
+			if err != nil {
+				return nil, err
+			}
+			var onExpr Expr
+			if p.matchKeyword("ON") {
+				onExpr, err = p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+			}
+			stmt.Joins = append(stmt.Joins, JoinClause{Type: jt, Right: right, On: onExpr})
+		}
+	}
+
+	if p.matchKeyword("WHERE") {
+		w, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Where = w
+	}
+
+	if p.matchKeyword("GROUP") {
+		if err := p.expectKeyword("BY"); err != nil {
+			return nil, err
+		}
+		for {
+			ge, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			stmt.GroupBy = append(stmt.GroupBy, ge)
+			if !p.matchKind(tokComma) {
+				break
+			}
+		}
+	}
+
+	if p.matchKeyword("HAVING") {
+		h, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Having = h
+	}
+
+	if p.matchKeyword("ORDER") {
+		if err := p.expectKeyword("BY"); err != nil {
+			return nil, err
+		}
+		for {
+			oe, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			desc := false
+			if p.matchKeyword("ASC") {
+				desc = false
+			} else if p.matchKeyword("DESC") {
+				desc = true
+			}
+			var nf *bool
+			if p.matchKeyword("NULLS") {
+				if p.matchKeyword("FIRST") {
+					v := true
+					nf = &v
+				} else if p.matchKeyword("LAST") {
+					v := false
+					nf = &v
+				} else {
+					return nil, fmt.Errorf("%w: expected FIRST or LAST after NULLS", ErrSyntax)
+				}
+			}
+			stmt.OrderBy = append(stmt.OrderBy, OrderByItem{Expr: oe, Desc: desc, NullsFirst: nf})
+			if !p.matchKind(tokComma) {
+				break
+			}
+		}
+	}
+
+	if p.matchKeyword("LIMIT") {
+		lim, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		if p.matchKind(tokComma) {
+			// SQLite syntax: LIMIT offset, count
+			cnt, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Offset = lim
+			stmt.Limit = cnt
+		} else {
+			stmt.Limit = lim
+			if p.matchKeyword("OFFSET") {
+				off, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				stmt.Offset = off
+			}
+		}
+	}
+
+	return stmt, nil
+}
+
+func (p *parser) matchJoinType() (JoinType, bool, error) {
+	if p.matchKeyword("JOIN") {
+		return JoinInner, true, nil
+	}
+	if p.matchKeyword("INNER") {
+		if err := p.expectKeyword("JOIN"); err != nil {
+			return 0, false, err
+		}
+		return JoinInner, true, nil
+	}
+	if p.matchKeyword("LEFT") {
+		p.matchKeyword("OUTER")
+		if err := p.expectKeyword("JOIN"); err != nil {
+			return 0, false, err
+		}
+		return JoinLeft, true, nil
+	}
+	if p.matchKeyword("CROSS") {
+		if err := p.expectKeyword("JOIN"); err != nil {
+			return 0, false, err
+		}
+		return JoinCross, true, nil
+	}
+	return 0, false, nil
+}
+
+func (p *parser) parseTableRef() (TableRef, error) {
+	if p.matchKind(tokLParen) {
+		sub, err := p.parseSelect()
+		if err != nil {
+			return TableRef{}, err
+		}
+		if _, err := p.expectKind(tokRParen, ")"); err != nil {
+			return TableRef{}, err
+		}
+		alias := p.parseOptionalAlias()
+		return TableRef{Subquery: sub, Alias: alias}, nil
+	}
+	name, err := p.expectIdent()
+	if err != nil {
+		return TableRef{}, err
+	}
+	if p.matchKind(tokDot) {
+		name, err = p.expectIdent()
+		if err != nil {
+			return TableRef{}, err
+		}
+	}
+	alias := p.parseOptionalAlias()
+	return TableRef{Name: name, Alias: alias}, nil
+}
+
+func (p *parser) parseSelectItems() ([]SelectItem, error) {
+	var items []SelectItem
+	for {
+		start := p.peek().pos
+		if p.matchKind(tokStar) {
+			items = append(items, SelectItem{Star: true, RawLabel: "*"})
+		} else if (p.peek().kind == tokIdent || p.peek().kind == tokQuotedIdent) &&
+			p.pos+2 < len(p.tokens) && p.tokens[p.pos+1].kind == tokDot && p.tokens[p.pos+2].kind == tokStar {
+			tbl := p.next().text
+			p.next() // .
+			p.next() // *
+			items = append(items, SelectItem{TableStar: tbl, RawLabel: tbl + ".*"})
+		} else {
+			expr, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			end := p.prev().end
+			rawLabel := strings.TrimSpace(p.input[start:end])
+			if id, ok := expr.(*IdentExpr); ok && id.Table == "" {
+				rawLabel = id.Name
+			}
+			alias := p.parseOptionalAlias()
+			items = append(items, SelectItem{Expr: expr, Alias: alias, RawLabel: rawLabel})
+		}
+		if !p.matchKind(tokComma) {
+			break
+		}
+	}
+	return items, nil
+}
+
+func (p *parser) parseUpdate() (*UpdateStmt, error) {
+	p.next() // UPDATE
+	tbl, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if p.matchKind(tokDot) {
+		tbl, err = p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+	}
+	alias := p.parseOptionalAlias()
+	if err := p.expectKeyword("SET"); err != nil {
+		return nil, err
+	}
+	assigns, err := p.parseAssignments()
+	if err != nil {
+		return nil, err
+	}
+	stmt := &UpdateStmt{
+		Table:       tbl,
+		Alias:       alias,
+		Assignments: assigns,
+	}
+	if p.matchKeyword("WHERE") {
+		w, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Where = w
+	}
+	if p.matchKeyword("RETURNING") {
+		ret, err := p.parseSelectItems()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Returning = ret
+	}
+	return stmt, nil
+}
+
+func (p *parser) parseDelete() (*DeleteStmt, error) {
+	p.next() // DELETE
+	if err := p.expectKeyword("FROM"); err != nil {
+		return nil, err
+	}
+	tbl, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if p.matchKind(tokDot) {
+		tbl, err = p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+	}
+	alias := p.parseOptionalAlias()
+	stmt := &DeleteStmt{Table: tbl, Alias: alias}
+	if p.matchKeyword("WHERE") {
+		w, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Where = w
+	}
+	if p.matchKeyword("RETURNING") {
+		ret, err := p.parseSelectItems()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Returning = ret
+	}
+	return stmt, nil
+}
+
+func (p *parser) parseBegin() (*BeginStmt, error) {
+	p.next() // BEGIN
+	mode := "DEFERRED"
+	switch {
+	case p.matchKeyword("DEFERRED"):
+		mode = "DEFERRED"
+	case p.matchKeyword("IMMEDIATE"):
+		mode = "IMMEDIATE"
+	case p.matchKeyword("EXCLUSIVE"):
+		mode = "EXCLUSIVE"
+	}
+	p.matchKeyword("TRANSACTION")
+	return &BeginStmt{Mode: mode}, nil
+}
+
+func (p *parser) parseRollback() (*RollbackStmt, error) {
+	p.next() // ROLLBACK
+	p.matchKeyword("TRANSACTION")
+	stmt := &RollbackStmt{}
+	if p.matchKeyword("TO") {
+		p.matchKeyword("SAVEPOINT")
+		sp, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		stmt.ToSavepoint = sp
+	}
+	return stmt, nil
+}
+
+func (p *parser) parsePragma() (*PragmaStmt, error) {
+	p.next() // PRAGMA
+	name, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if p.matchKind(tokDot) {
+		name, err = p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+	}
+	stmt := &PragmaStmt{Name: name}
+	if p.matchKind(tokLParen) {
+		t := p.peek()
+		if t.kind == tokString || t.kind == tokIdent || t.kind == tokQuotedIdent || t.kind == tokNumber {
+			p.next()
+			stmt.Arg = t.text
+		}
+		if _, err := p.expectKind(tokRParen, ")"); err != nil {
+			return nil, err
+		}
+	} else if p.matchKind(tokEq) {
+		stmt.HasValue = true
+		if p.peek().kind == tokIdent {
+			tok := p.next()
+			switch tok.upper {
+			case "ON", "TRUE", "YES":
+				stmt.Value = &LiteralExpr{Val: IntValue(1)}
+			case "OFF", "FALSE", "NO":
+				stmt.Value = &LiteralExpr{Val: IntValue(0)}
+			default:
+				stmt.Value = &LiteralExpr{Val: TextValue(tok.text)}
+			}
+		} else {
+			val, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Value = val
+		}
+	}
+	return stmt, nil
+}
+
+// ============================================================================
+// Expression Recursive-Descent Parser
+// ============================================================================
+
+func (p *parser) parseExpr() (Expr, error) {
+	return p.parseOr()
+}
+
+func (p *parser) parseOr() (Expr, error) {
+	left, err := p.parseAnd()
+	if err != nil {
+		return nil, err
+	}
+	for p.matchKeyword("OR") {
+		right, err := p.parseAnd()
+		if err != nil {
+			return nil, err
+		}
+		left = &BinaryExpr{Op: OpOr, Left: left, Right: right}
+	}
+	return left, nil
+}
+
+func (p *parser) parseAnd() (Expr, error) {
+	left, err := p.parseNot()
+	if err != nil {
+		return nil, err
+	}
+	for p.matchKeyword("AND") {
+		right, err := p.parseNot()
+		if err != nil {
+			return nil, err
+		}
+		left = &BinaryExpr{Op: OpAnd, Left: left, Right: right}
+	}
+	return left, nil
+}
+
+func (p *parser) parseNot() (Expr, error) {
+	if p.matchKeyword("NOT") {
+		if p.matchKeyword("EXISTS") {
+			if _, err := p.expectKind(tokLParen, "("); err != nil {
+				return nil, err
+			}
+			sub, err := p.parseSelect()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return nil, err
+			}
+			return &SubqueryExpr{Select: sub, Exists: true, Not: true}, nil
+		}
+		sub, err := p.parseNot()
+		if err != nil {
+			return nil, err
+		}
+		return &UnaryExpr{Op: OpNot, Expr: sub}, nil
+	}
+	return p.parseEquality()
+}
+
+func (p *parser) parseEquality() (Expr, error) {
+	left, err := p.parseRelational()
+	if err != nil {
+		return nil, err
+	}
+
+	for {
+		if p.matchKind(tokEq) {
+			right, err := p.parseRelational()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpEq, Left: left, Right: right}
+			continue
+		}
+		if p.matchKind(tokNeq) {
+			right, err := p.parseRelational()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpNeq, Left: left, Right: right}
+			continue
+		}
+		if p.matchKeyword("ISNULL") {
+			left = &IsNullExpr{Expr: left, Not: false}
+			continue
+		}
+		if p.matchKeyword("NOTNULL") {
+			left = &IsNullExpr{Expr: left, Not: true}
+			continue
+		}
+		if p.matchKeyword("IS") {
+			not := p.matchKeyword("NOT")
+			if p.matchKeyword("DISTINCT") {
+				if err := p.expectKeyword("FROM"); err != nil {
+					return nil, err
+				}
+				right, err := p.parseRelational()
+				if err != nil {
+					return nil, err
+				}
+				op := OpIsNot
+				if not {
+					op = OpIs
+				}
+				left = &BinaryExpr{Op: op, Left: left, Right: right}
+				continue
+			}
+			if p.matchKeyword("NULL") {
+				left = &IsNullExpr{Expr: left, Not: not}
+				continue
+			}
+			right, err := p.parseRelational()
+			if err != nil {
+				return nil, err
+			}
+			op := OpIs
+			if not {
+				op = OpIsNot
+			}
+			left = &BinaryExpr{Op: op, Left: left, Right: right}
+			continue
+		}
+
+		notMod := false
+		saved := p.pos
+		if p.matchKeyword("NOT") {
+			notMod = true
+		}
+
+		if p.matchKeyword("IN") {
+			if _, err := p.expectKind(tokLParen, "("); err != nil {
+				return nil, err
+			}
+			inNode := &InExpr{Expr: left, Not: notMod}
+			if p.isKeyword("SELECT") {
+				sub, err := p.parseSelect()
+				if err != nil {
+					return nil, err
+				}
+				inNode.Subquery = sub
+			} else if p.peek().kind != tokRParen {
+				for {
+					item, err := p.parseExpr()
+					if err != nil {
+						return nil, err
+					}
+					inNode.List = append(inNode.List, item)
+					if !p.matchKind(tokComma) {
+						break
+					}
+				}
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return nil, err
+			}
+			left = inNode
+			continue
+		}
+
+		if p.matchKeyword("BETWEEN") {
+			low, err := p.parseConcat()
+			if err != nil {
+				return nil, err
+			}
+			if err := p.expectKeyword("AND"); err != nil {
+				return nil, err
+			}
+			high, err := p.parseConcat()
+			if err != nil {
+				return nil, err
+			}
+			left = &BetweenExpr{Expr: left, Low: low, High: high, Not: notMod}
+			continue
+		}
+
+		if p.matchKeyword("LIKE") {
+			pat, err := p.parseConcat()
+			if err != nil {
+				return nil, err
+			}
+			var esc Expr
+			if p.matchKeyword("ESCAPE") {
+				esc, err = p.parseConcat()
+				if err != nil {
+					return nil, err
+				}
+			}
+			left = &LikeExpr{Expr: left, Pattern: pat, Escape: esc, Not: notMod}
+			continue
+		}
+
+		if notMod {
+			p.pos = saved
+		}
+		break
+	}
+	return left, nil
+}
+
+func (p *parser) parseRelational() (Expr, error) {
+	left, err := p.parseConcat()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		switch {
+		case p.matchKind(tokLt):
+			right, err := p.parseConcat()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpLt, Left: left, Right: right}
+		case p.matchKind(tokLte):
+			right, err := p.parseConcat()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpLte, Left: left, Right: right}
+		case p.matchKind(tokGt):
+			right, err := p.parseConcat()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpGt, Left: left, Right: right}
+		case p.matchKind(tokGte):
+			right, err := p.parseConcat()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpGte, Left: left, Right: right}
+		default:
+			return left, nil
+		}
+	}
+}
+
+func (p *parser) parseConcat() (Expr, error) {
+	left, err := p.parseAdditive()
+	if err != nil {
+		return nil, err
+	}
+	for p.matchKind(tokConcat) {
+		right, err := p.parseAdditive()
+		if err != nil {
+			return nil, err
+		}
+		left = &BinaryExpr{Op: OpConcat, Left: left, Right: right}
+	}
+	return left, nil
+}
+
+func (p *parser) parseAdditive() (Expr, error) {
+	left, err := p.parseMultiplicative()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if p.matchKind(tokPlus) {
+			right, err := p.parseMultiplicative()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpAdd, Left: left, Right: right}
+		} else if p.matchKind(tokMinus) {
+			right, err := p.parseMultiplicative()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpSub, Left: left, Right: right}
+		} else {
+			return left, nil
+		}
+	}
+}
+
+func (p *parser) parseMultiplicative() (Expr, error) {
+	left, err := p.parseUnary()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if p.matchKind(tokStar) {
+			right, err := p.parseUnary()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpMul, Left: left, Right: right}
+		} else if p.matchKind(tokSlash) {
+			right, err := p.parseUnary()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpDiv, Left: left, Right: right}
+		} else if p.matchKind(tokPercent) {
+			right, err := p.parseUnary()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpMod, Left: left, Right: right}
+		} else {
+			return left, nil
+		}
+	}
+}
+
+func (p *parser) parseUnary() (Expr, error) {
+	if p.matchKind(tokMinus) {
+		sub, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		return &UnaryExpr{Op: OpNeg, Expr: sub}, nil
+	}
+	if p.matchKind(tokPlus) {
+		sub, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		return &UnaryExpr{Op: OpPos, Expr: sub}, nil
+	}
+	if p.matchKeyword("NOT") {
+		sub, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		return &UnaryExpr{Op: OpNot, Expr: sub}, nil
+	}
+	return p.parsePrimary()
+}
+
+func (p *parser) parsePrimary() (Expr, error) {
+	t := p.peek()
+
+	switch t.kind {
+	case tokNumber:
+		p.next()
+		return parseNumberLiteral(t.text)
+
+	case tokString:
+		p.next()
+		return &LiteralExpr{Val: TextValue(t.text), Raw: "'" + t.text + "'"}, nil
+
+	case tokBlob:
+		p.next()
+		return &LiteralExpr{Val: BlobValue(t.blob)}, nil
+
+	case tokPlaceholder:
+		p.next()
+		return p.makePlaceholder(t.text)
+
+	case tokLParen:
+		p.next()
+		if p.isKeyword("SELECT") {
+			sub, err := p.parseSelect()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return nil, err
+			}
+			return &SubqueryExpr{Select: sub}, nil
+		}
+		inner, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expectKind(tokRParen, ")"); err != nil {
+			return nil, err
+		}
+		return inner, nil
+
+	case tokIdent, tokQuotedIdent:
+		if t.kind == tokIdent {
+			switch t.upper {
+			case "NULL":
+				p.next()
+				return &LiteralExpr{Val: NullValue(), Raw: "NULL"}, nil
+			case "TRUE":
+				p.next()
+				return &LiteralExpr{Val: IntValue(1), Raw: "TRUE"}, nil
+			case "FALSE":
+				p.next()
+				return &LiteralExpr{Val: IntValue(0), Raw: "FALSE"}, nil
+			case "CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME":
+				p.next()
+				return &FuncCallExpr{Name: t.upper}, nil
+			case "EXISTS":
+				p.next()
+				if _, err := p.expectKind(tokLParen, "("); err != nil {
+					return nil, err
+				}
+				sub, err := p.parseSelect()
+				if err != nil {
+					return nil, err
+				}
+				if _, err := p.expectKind(tokRParen, ")"); err != nil {
+					return nil, err
+				}
+				return &SubqueryExpr{Select: sub, Exists: true}, nil
+			case "CASE":
+				return p.parseCaseExpr()
+			case "CAST":
+				return p.parseCastExpr()
+			}
+		}
+
+		p.next()
+		// Function call: ident(...)
+		if p.matchKind(tokLParen) {
+			fc := &FuncCallExpr{Name: strings.ToUpper(t.text)}
+			if p.matchKind(tokStar) {
+				fc.Star = true
+			} else if p.peek().kind != tokRParen {
+				if p.matchKeyword("DISTINCT") {
+					fc.Distinct = true
+				} else {
+					p.matchKeyword("ALL")
+				}
+				for {
+					arg, err := p.parseExpr()
+					if err != nil {
+						return nil, err
+					}
+					fc.Args = append(fc.Args, arg)
+					if !p.matchKind(tokComma) {
+						break
+					}
+				}
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return nil, err
+			}
+			return fc, nil
+		}
+
+		// Qualified identifier: table.column
+		if p.matchKind(tokDot) {
+			colName, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			return &IdentExpr{Table: t.text, Name: colName}, nil
+		}
+		return &IdentExpr{Name: t.text}, nil
+
+	default:
+		return nil, fmt.Errorf("%w: unexpected token %q in expression at %d", ErrSyntax, t.text, t.pos)
+	}
+}
+
+func (p *parser) parseCaseExpr() (Expr, error) {
+	p.next() // CASE
+	ce := &CaseExpr{}
+	if !p.isKeyword("WHEN") {
+		op, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		ce.Operand = op
+	}
+	for p.matchKeyword("WHEN") {
+		cond, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("THEN"); err != nil {
+			return nil, err
+		}
+		thenExpr, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		ce.Whens = append(ce.Whens, CaseWhen{Cond: cond, Then: thenExpr})
+	}
+	if len(ce.Whens) == 0 {
+		return nil, fmt.Errorf("%w: CASE requires at least one WHEN", ErrSyntax)
+	}
+	if p.matchKeyword("ELSE") {
+		el, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		ce.Else = el
+	}
+	if err := p.expectKeyword("END"); err != nil {
+		return nil, err
+	}
+	return ce, nil
+}
+
+func (p *parser) parseCastExpr() (Expr, error) {
+	p.next() // CAST
+	if _, err := p.expectKind(tokLParen, "("); err != nil {
+		return nil, err
+	}
+	inner, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("AS"); err != nil {
+		return nil, err
+	}
+	var typeParts []string
+	for !p.atEOF() && p.peek().kind != tokRParen {
+		if p.peek().kind == tokLParen {
+			p.next()
+			for !p.atEOF() && p.peek().kind != tokRParen {
+				p.next()
+			}
+			_, _ = p.expectKind(tokRParen, ")")
+			break
+		}
+		tok := p.next()
+		typeParts = append(typeParts, tok.text)
+	}
+	if _, err := p.expectKind(tokRParen, ")"); err != nil {
+		return nil, err
+	}
+	return &CastExpr{Expr: inner, TypeName: strings.Join(typeParts, " ")}, nil
+}
+
+func (p *parser) makePlaceholder(raw string) (*PlaceholderExpr, error) {
+	if raw == "?" {
+		p.nextParam++
+		return &PlaceholderExpr{Index: p.nextParam}, nil
+	}
+	prefix := raw[0]
+	rest := raw[1:]
+	if prefix == '?' || prefix == '$' {
+		if idx, err := strconv.Atoi(rest); err == nil && idx >= 1 {
+			if idx > p.nextParam {
+				p.nextParam = idx
+			}
+			return &PlaceholderExpr{Index: idx}, nil
+		}
+	}
+	p.nextParam++
+	return &PlaceholderExpr{Index: p.nextParam, Name: rest}, nil
+}
+
+func parseNumberLiteral(raw string) (*LiteralExpr, error) {
+	if strings.HasPrefix(raw, "0x") || strings.HasPrefix(raw, "0X") {
+		u, err := strconv.ParseUint(raw[2:], 16, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid hex integer %q", ErrSyntax, raw)
+		}
+		return &LiteralExpr{Val: IntValue(int64(u)), Raw: raw}, nil
+	}
+	if !strings.ContainsAny(raw, ".eE") {
+		if i, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return &LiteralExpr{Val: IntValue(i), Raw: raw}, nil
+		}
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid numeric literal %q", ErrSyntax, raw)
+	}
+	return &LiteralExpr{Val: FloatValue(f), Raw: raw}, nil
+}

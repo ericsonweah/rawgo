@@ -40,6 +40,8 @@ func resolveDialectByName(raw string, driverName string) (rawsql.Dialect, error)
 		return rawsql.MariaDB, nil
 	case "postgres", "postgresql", "pg":
 		return rawsql.Postgres, nil
+	case "sqlite", "sqlite3":
+		return SQLiteDialect, nil
 	case "":
 		drv := strings.ToLower(strings.TrimSpace(driverName))
 		switch {
@@ -49,11 +51,13 @@ func resolveDialectByName(raw string, driverName string) (rawsql.Dialect, error)
 			return rawsql.MySQL, nil
 		case strings.Contains(drv, "pg") || strings.Contains(drv, "postgres"):
 			return rawsql.Postgres, nil
+		case strings.Contains(drv, "sqlite"):
+			return SQLiteDialect, nil
 		default:
-			return nil, fmt.Errorf("mvc: SQL_DIALECT is required when driver %q does not imply mysql, mariadb, or postgres", driverName)
+			return nil, fmt.Errorf("mvc: SQL_DIALECT is required when driver %q does not imply mysql, mariadb, postgres, or sqlite", driverName)
 		}
 	default:
-		return nil, fmt.Errorf("mvc: unsupported SQL_DIALECT %q (expected mysql, mariadb, or postgres)", raw)
+		return nil, fmt.Errorf("mvc: unsupported SQL_DIALECT %q (expected mysql, mariadb, postgres, or sqlite)", raw)
 	}
 }
 
@@ -70,9 +74,12 @@ func (app *App) configureSQLIntegration(explicit *rawsql.Config) error {
 		}
 		drv := strings.TrimSpace(app.Config.String("SQL_DRIVER", ""))
 		if drv == "" {
+			lowerDSN := strings.ToLower(dsn)
 			switch {
-			case strings.HasPrefix(strings.ToLower(dsn), "postgres://"), strings.HasPrefix(strings.ToLower(dsn), "postgresql://"):
+			case strings.HasPrefix(lowerDSN, "postgres://"), strings.HasPrefix(lowerDSN, "postgresql://"):
 				drv = "rawgo-pg"
+			case lowerDSN == ":memory:", strings.HasSuffix(lowerDSN, ".sqlite"), strings.HasSuffix(lowerDSN, ".sqlite3"), strings.HasSuffix(lowerDSN, ".db"):
+				drv = "rawgo-sqlite"
 			default:
 				drv = "rawgo-mysql"
 			}

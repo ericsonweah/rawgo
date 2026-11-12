@@ -544,3 +544,217 @@ func FuzzProxyProtocolParsers(f *testing.F) {
 		_ = QUICPacketMatcher(data)
 	})
 }
+
+func TestHTTP2TLSActiveConnAccountingAndPerIPLimit(t *testing.T) {
+	ctx := context.Background()
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(777),
+		Subject:      pkix.Name{CommonName: "h2.rawgo.test"},
+		DNSNames:     []string{"h2.rawgo.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, _ := x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(leaf)
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv, Leaf: leaf}
+
+	srv, err := New(
+		WithAddr("127.0.0.1:0"),
+		WithConnectionLimits(8, 1), // Max 1 concurrent connection per IP!
+		WithTLS(TLSConfig{
+			GetCertificate: func(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return &cert, nil
+			},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	inHandler := make(chan struct{})
+	releaseHandler := make(chan struct{})
+	var enteredOnce sync.Once
+	srv.HTTP().Get("/hold-h2", func(w http.ResponseWriter, r *http.Request) {
+		enteredOnce.Do(func() { close(inHandler) })
+		<-releaseHandler
+		_ = Text(w, http.StatusOK, fmt.Sprintf("proto=%s", r.Proto))
+	})
+
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer srv.Shutdown(context.Background())
+
+	tr1 := &http.Transport{
+		ForceAttemptHTTP2: true,
+		TLSClientConfig: &tls.Config{
+			RootCAs:    pool,
+			ServerName: "h2.rawgo.test",
+			NextProtos: []string{"h2"},
+		},
+	}
+	cli1 := &http.Client{Transport: tr1}
+
+	type h2Res struct {
+		body string
+		err  error
+	}
+	resCh := make(chan h2Res, 1)
+	go func() {
+		resp, gErr := cli1.Get("https://" + srv.Addr() + "/hold-h2")
+		if gErr != nil {
+			resCh <- h2Res{err: gErr}
+			return
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		resCh <- h2Res{body: string(b)}
+	}()
+
+	select {
+	case <-inHandler:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for HTTP/2 handler entry")
+	}
+
+	// While the HTTP/2 stream is open, ActiveTCPConns MUST remain 1 (not prematurely decremented to 0!).
+	snap := srv.MetricsSnapshot()
+	if snap.ClassifiedH2Conns != 1 {
+		t.Fatalf("expected ClassifiedH2Conns == 1, got %d", snap.ClassifiedH2Conns)
+	}
+	if snap.ActiveTCPConns != 1 {
+		t.Fatalf("expected ActiveTCPConns == 1 while HTTP/2 stream is active, got %d", snap.ActiveTCPConns)
+	}
+
+	// A second distinct TCP/TLS dial from the same IP must be rejected by MaxConnectionsPerIP == 1!
+	conn2, dErr := tls.DialWithDialer(&net.Dialer{Timeout: 500 * time.Millisecond}, "tcp", srv.Addr(), &tls.Config{
+		RootCAs:    pool,
+		ServerName: "h2.rawgo.test",
+		NextProtos: []string{"h2"},
+	})
+	if dErr == nil {
+		_ = conn2.Close()
+		t.Fatal("expected 2nd concurrent connection from same IP to be rejected while h2 connection is open")
+	}
+	if srv.MetricsSnapshot().RejectedTCPConnsPerIP == 0 {
+		t.Fatalf("expected RejectedTCPConnsPerIP > 0, got 0")
+	}
+
+	close(releaseHandler)
+	r1 := <-resCh
+	if r1.err != nil || r1.body != "proto=HTTP/2.0" {
+		t.Fatalf("unexpected HTTP/2 response: body=%q err=%v", r1.body, r1.err)
+	}
+
+	tr1.CloseIdleConnections()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.MetricsSnapshot().ActiveTCPConns == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := srv.MetricsSnapshot().ActiveTCPConns; got != 0 {
+		t.Fatalf("expected ActiveTCPConns == 0 after HTTP/2 connection closed, got %d", got)
+	}
+}
+
+func TestProxyProtocolPerIPConnectionLimitUsesUnwrappedClientIP(t *testing.T) {
+	ctx := context.Background()
+	srv, err := New(
+		WithAddr("127.0.0.1:0"),
+		WithConnectionLimits(16, 1), // Max 1 concurrent connection per real unwrapped client IP!
+		WithProxyProtocol(ProxyProtocolConfig{
+			Enabled:      true,
+			TrustedCIDRs: []string{"127.0.0.1/32"},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	holdCh := make(chan struct{})
+	readyCount := make(chan string, 4)
+	if err := srv.RegisterTCPService(TCPService{
+		Name:   "pp-hold",
+		Prefix: []byte("HOLD\n"),
+		ConnHandler: func(_ context.Context, conn net.Conn) error {
+			defer conn.Close()
+			_, _ = ReadLineHelper(conn, 64)
+			readyCount <- conn.RemoteAddr().String()
+			_, _ = conn.Write([]byte("HOLDING\n"))
+			<-holdCh
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("RegisterTCPService: %v", err)
+	}
+
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer srv.Shutdown(context.Background())
+
+	dialProxied := func(clientIP string, clientPort int) (net.Conn, error) {
+		c, err := net.DialTimeout("tcp", srv.Addr(), time.Second)
+		if err != nil {
+			return nil, err
+		}
+		hdr := fmt.Sprintf("PROXY TCP4 %s 127.0.0.1 %d %d\r\nHOLD\n", clientIP, clientPort, srv.Port())
+		if _, err := c.Write([]byte(hdr)); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		return c, nil
+	}
+
+	// Client A (203.0.113.10) and Client B (203.0.113.20) BOTH arrive through trusted LB 127.0.0.1
+	// and MUST both succeed simultaneously even though MaxConnectionsPerIP == 1!
+	cA1, err := dialProxied("203.0.113.10", 40001)
+	if err != nil {
+		t.Fatalf("dialProxied A1: %v", err)
+	}
+	defer cA1.Close()
+	lineA1, err := ReadLineHelper(cA1, 64)
+	if err != nil || lineA1 != "HOLDING" {
+		t.Fatalf("expected HOLDING for Client A1, got %q (%v)", lineA1, err)
+	}
+
+	cB1, err := dialProxied("203.0.113.20", 40002)
+	if err != nil {
+		t.Fatalf("dialProxied B1: %v", err)
+	}
+	defer cB1.Close()
+	lineB1, err := ReadLineHelper(cB1, 64)
+	if err != nil || lineB1 != "HOLDING" {
+		t.Fatalf("expected HOLDING for Client B1 (distinct unwrapped IP), got %q (%v)", lineB1, err)
+	}
+
+	// A second concurrent connection from Client A (203.0.113.10) MUST be rate-limited!
+	cA2, err := dialProxied("203.0.113.10", 40003)
+	if err == nil {
+		_ = cA2.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		_, rErr := ReadLineHelper(cA2, 64)
+		_ = cA2.Close()
+		if rErr == nil {
+			t.Fatal("expected second concurrent connection from 203.0.113.10 to be rejected by MaxConnectionsPerIP")
+		}
+	}
+	if srv.MetricsSnapshot().RejectedTCPConnsPerIP != 1 {
+		t.Fatalf("expected RejectedTCPConnsPerIP == 1, got %d", srv.MetricsSnapshot().RejectedTCPConnsPerIP)
+	}
+
+	close(holdCh)
+}
