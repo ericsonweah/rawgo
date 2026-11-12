@@ -125,7 +125,8 @@ var reservedClauseKeywords = map[string]bool{
 	"ORDER": true, "LIMIT": true, "OFFSET": true, "UNION": true, "EXCEPT": true,
 	"INTERSECT": true, "SET": true, "VALUES": true, "INTO": true, "RETURNING": true,
 	"CONFLICT": true, "DO": true, "NOTHING": true, "UPDATE": true, "DELETE": true,
-	"INSERT": true, "CREATE": true, "DROP": true, "AS": true, "AND": true,
+	"INSERT": true, "CREATE": true, "DROP": true, "ALTER": true, "WITH": true,
+	"WINDOW": true, "AS": true, "AND": true,
 	"OR": true, "NOT": true, "NULL": true, "IS": true, "IN": true, "BETWEEN": true,
 	"LIKE": true, "CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true,
 }
@@ -158,11 +159,13 @@ func (p *parser) parseStatement() (Statement, error) {
 	switch t.upper {
 	case "CREATE":
 		return p.parseCreate()
+	case "ALTER":
+		return p.parseAlterTable()
 	case "DROP":
 		return p.parseDrop()
 	case "INSERT", "REPLACE":
 		return p.parseInsert()
-	case "SELECT":
+	case "SELECT", "WITH", "VALUES":
 		return p.parseSelect()
 	case "UPDATE":
 		return p.parseUpdate()
@@ -323,7 +326,7 @@ func (p *parser) parseColumnDef() (ColumnDef, error) {
 	var typeParts []string
 	for !p.atEOF() {
 		t := p.peek()
-		if t.kind == tokComma || t.kind == tokRParen {
+		if t.kind == tokComma || t.kind == tokRParen || t.kind == tokSemicolon {
 			break
 		}
 		if t.kind == tokLParen {
@@ -356,7 +359,7 @@ func (p *parser) parseColumnDef() (ColumnDef, error) {
 	// Column constraints
 	for !p.atEOF() {
 		t := p.peek()
-		if t.kind == tokComma || t.kind == tokRParen {
+		if t.kind == tokComma || t.kind == tokRParen || t.kind == tokSemicolon {
 			break
 		}
 		if p.matchKeyword("CONSTRAINT") {
@@ -530,45 +533,79 @@ func (p *parser) parseReferencesBody() (*ForeignKeyRef, error) {
 			return nil, err
 		}
 	}
-	for p.matchKeyword("ON") {
-		isDel := p.matchKeyword("DELETE")
-		isUpd := false
-		if !isDel {
-			isUpd = p.matchKeyword("UPDATE")
+	for !p.atEOF() {
+		if p.matchKeyword("ON") {
+			isDel := p.matchKeyword("DELETE")
+			isUpd := false
+			if !isDel {
+				isUpd = p.matchKeyword("UPDATE")
+			}
+			if !isDel && !isUpd {
+				return nil, fmt.Errorf("%w: expected DELETE or UPDATE after ON", ErrSyntax)
+			}
+			action, err := p.parseFKAction()
+			if err != nil {
+				return nil, err
+			}
+			if isDel {
+				fk.OnDelete = action
+			} else {
+				fk.OnUpdate = action
+			}
+			continue
 		}
-		if !isDel && !isUpd {
-			return nil, fmt.Errorf("%w: expected DELETE or UPDATE after ON", ErrSyntax)
+		if p.matchKeyword("MATCH") {
+			if _, err := p.expectIdent(); err != nil {
+				return nil, err
+			}
+			continue
 		}
-		action := p.parseFKAction()
-		if isDel {
-			fk.OnDelete = action
-		} else {
-			fk.OnUpdate = action
+		if p.isKeyword("NOT") && p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].kind == tokIdent && p.tokens[p.pos+1].upper == "DEFERRABLE" {
+			p.next() // NOT
+			p.next() // DEFERRABLE
+			if p.matchKeyword("INITIALLY") {
+				if !p.matchKeyword("DEFERRED") && !p.matchKeyword("IMMEDIATE") {
+					return nil, fmt.Errorf("%w: expected DEFERRED or IMMEDIATE after INITIALLY", ErrSyntax)
+				}
+			}
+			continue
 		}
+		if p.matchKeyword("DEFERRABLE") {
+			if p.matchKeyword("INITIALLY") {
+				if !p.matchKeyword("DEFERRED") && !p.matchKeyword("IMMEDIATE") {
+					return nil, fmt.Errorf("%w: expected DEFERRED or IMMEDIATE after INITIALLY", ErrSyntax)
+				}
+			}
+			continue
+		}
+		break
 	}
 	return fk, nil
 }
 
-func (p *parser) parseFKAction() string {
+func (p *parser) parseFKAction() (string, error) {
 	if p.matchKeyword("CASCADE") {
-		return "CASCADE"
+		return "CASCADE", nil
 	}
 	if p.matchKeyword("RESTRICT") {
-		return "RESTRICT"
+		return "RESTRICT", nil
 	}
 	if p.matchKeyword("SET") {
 		if p.matchKeyword("NULL") {
-			return "SET NULL"
+			return "SET NULL", nil
 		}
 		if p.matchKeyword("DEFAULT") {
-			return "SET DEFAULT"
+			return "SET DEFAULT", nil
 		}
+		return "", fmt.Errorf("%w: expected NULL or DEFAULT after SET", ErrSyntax)
 	}
 	if p.matchKeyword("NO") {
-		p.matchKeyword("ACTION")
-		return "NO ACTION"
+		if err := p.expectKeyword("ACTION"); err != nil {
+			return "", err
+		}
+		return "NO ACTION", nil
 	}
-	return ""
+	return "", fmt.Errorf("%w: invalid foreign key action %q", ErrSyntax, p.peek().text)
 }
 
 func (p *parser) parseTableConstraint() (TableConstraint, error) {
@@ -740,6 +777,75 @@ func (p *parser) parseDrop() (Statement, error) {
 	return &DropIndexStmt{IfExists: ifExists, Name: name}, nil
 }
 
+func (p *parser) parseAlterTable() (*AlterTableStmt, error) {
+	p.next() // ALTER
+	if err := p.expectKeyword("TABLE"); err != nil {
+		return nil, err
+	}
+	tbl, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if p.matchKind(tokDot) {
+		tbl, err = p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+	}
+	stmt := &AlterTableStmt{Table: tbl}
+	switch {
+	case p.matchKeyword("ADD"):
+		p.matchKeyword("COLUMN")
+		col, err := p.parseColumnDef()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Action = AlterAddColumn
+		stmt.NewColumn = col
+		return stmt, nil
+
+	case p.matchKeyword("RENAME"):
+		if p.matchKeyword("TO") {
+			newName, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Action = AlterRenameTable
+			stmt.NewTableName = newName
+			return stmt, nil
+		}
+		p.matchKeyword("COLUMN")
+		oldCol, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("TO"); err != nil {
+			return nil, err
+		}
+		newCol, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Action = AlterRenameColumn
+		stmt.OldColumnName = oldCol
+		stmt.NewColumnName = newCol
+		return stmt, nil
+
+	case p.matchKeyword("DROP"):
+		p.matchKeyword("COLUMN")
+		colName, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Action = AlterDropColumn
+		stmt.DropColumnName = colName
+		return stmt, nil
+
+	default:
+		return nil, fmt.Errorf("%w: unsupported ALTER TABLE action %q", ErrSyntax, p.peek().text)
+	}
+}
+
 func (p *parser) parseInsert() (*InsertStmt, error) {
 	stmt := &InsertStmt{}
 	if p.matchKeyword("REPLACE") {
@@ -800,7 +906,7 @@ func (p *parser) parseInsert() (*InsertStmt, error) {
 			return nil, err
 		}
 		stmt.DefaultValues = true
-	} else if p.isKeyword("SELECT") {
+	} else if p.isKeyword("SELECT") || p.isKeyword("WITH") {
 		sel, err := p.parseSelect()
 		if err != nil {
 			return nil, err
@@ -923,7 +1029,185 @@ func (p *parser) parseAssignments() ([]Assignment, error) {
 	return list, nil
 }
 
+func (p *parser) parseWithClause() (*WithClause, error) {
+	if err := p.expectKeyword("WITH"); err != nil {
+		return nil, err
+	}
+	wc := &WithClause{
+		Recursive: p.matchKeyword("RECURSIVE"),
+	}
+	seen := make(map[string]bool)
+	for {
+		name, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		low := strings.ToLower(name)
+		if seen[low] {
+			return nil, fmt.Errorf("%w: duplicate WITH table name: %s", ErrSyntax, name)
+		}
+		seen[low] = true
+
+		var cols []string
+		if p.matchKind(tokLParen) {
+			for !p.atEOF() && p.peek().kind != tokRParen {
+				c, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				cols = append(cols, c)
+				if !p.matchKind(tokComma) {
+					break
+				}
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return nil, err
+			}
+		}
+		if err := p.expectKeyword("AS"); err != nil {
+			return nil, err
+		}
+		if p.matchKeyword("NOT") {
+			if err := p.expectKeyword("MATERIALIZED"); err != nil {
+				return nil, err
+			}
+		} else {
+			p.matchKeyword("MATERIALIZED")
+		}
+		if _, err := p.expectKind(tokLParen, "("); err != nil {
+			return nil, err
+		}
+		sub, err := p.parseSelect()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expectKind(tokRParen, ")"); err != nil {
+			return nil, err
+		}
+		wc.CTEs = append(wc.CTEs, CTEDef{
+			Name:    name,
+			Columns: cols,
+			Select:  sub,
+		})
+		if !p.matchKind(tokComma) {
+			break
+		}
+	}
+	return wc, nil
+}
+
 func (p *parser) parseSelect() (*SelectStmt, error) {
+	var wc *WithClause
+	if p.isKeyword("WITH") {
+		var err error
+		wc, err = p.parseWithClause()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	stmt, err := p.parseSelectCore()
+	if err != nil {
+		return nil, err
+	}
+	stmt.With = wc
+
+	for {
+		var op CompoundOp
+		if p.matchKeyword("UNION") {
+			if p.matchKeyword("ALL") {
+				op = CompoundUnionAll
+			} else {
+				op = CompoundUnion
+			}
+		} else if p.matchKeyword("INTERSECT") {
+			op = CompoundIntersect
+		} else if p.matchKeyword("EXCEPT") {
+			op = CompoundExcept
+		} else {
+			break
+		}
+		rhs, err := p.parseSelectCore()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Compounds = append(stmt.Compounds, CompoundBranch{Op: op, Core: rhs})
+	}
+
+	if p.matchKeyword("ORDER") {
+		if err := p.expectKeyword("BY"); err != nil {
+			return nil, err
+		}
+		items, err := p.parseOrderByItems()
+		if err != nil {
+			return nil, err
+		}
+		stmt.OrderBy = items
+	}
+
+	if p.matchKeyword("LIMIT") {
+		lim, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		if p.matchKind(tokComma) {
+			// SQLite syntax: LIMIT offset, count
+			cnt, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Offset = lim
+			stmt.Limit = cnt
+		} else {
+			stmt.Limit = lim
+			if p.matchKeyword("OFFSET") {
+				off, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				stmt.Offset = off
+			}
+		}
+	}
+
+	return stmt, nil
+}
+
+func (p *parser) parseSelectCore() (*SelectStmt, error) {
+	if p.matchKeyword("VALUES") {
+		stmt := &SelectStmt{}
+		for {
+			if _, err := p.expectKind(tokLParen, "("); err != nil {
+				return nil, err
+			}
+			var row []Expr
+			for !p.atEOF() && p.peek().kind != tokRParen {
+				e, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				row = append(row, e)
+				if !p.matchKind(tokComma) {
+					break
+				}
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return nil, err
+			}
+			if len(row) == 0 {
+				return nil, fmt.Errorf("%w: VALUES row cannot be empty", ErrSyntax)
+			}
+			if len(stmt.ValuesRows) > 0 && len(row) != len(stmt.ValuesRows[0]) {
+				return nil, fmt.Errorf("%w: all VALUES must have the same number of terms", ErrSyntax)
+			}
+			stmt.ValuesRows = append(stmt.ValuesRows, row)
+			if !p.matchKind(tokComma) {
+				break
+			}
+		}
+		return stmt, nil
+	}
+
 	if err := p.expectKeyword("SELECT"); err != nil {
 		return nil, err
 	}
@@ -1010,66 +1294,60 @@ func (p *parser) parseSelect() (*SelectStmt, error) {
 		stmt.Having = h
 	}
 
-	if p.matchKeyword("ORDER") {
-		if err := p.expectKeyword("BY"); err != nil {
-			return nil, err
-		}
+	if p.matchKeyword("WINDOW") {
 		for {
-			oe, err := p.parseExpr()
+			wName, err := p.expectIdent()
 			if err != nil {
 				return nil, err
 			}
-			desc := false
-			if p.matchKeyword("ASC") {
-				desc = false
-			} else if p.matchKeyword("DESC") {
-				desc = true
+			if err := p.expectKeyword("AS"); err != nil {
+				return nil, err
 			}
-			var nf *bool
-			if p.matchKeyword("NULLS") {
-				if p.matchKeyword("FIRST") {
-					v := true
-					nf = &v
-				} else if p.matchKeyword("LAST") {
-					v := false
-					nf = &v
-				} else {
-					return nil, fmt.Errorf("%w: expected FIRST or LAST after NULLS", ErrSyntax)
-				}
+			wSpec, err := p.parseWindowSpecParens()
+			if err != nil {
+				return nil, err
 			}
-			stmt.OrderBy = append(stmt.OrderBy, OrderByItem{Expr: oe, Desc: desc, NullsFirst: nf})
+			stmt.NamedWindows = append(stmt.NamedWindows, NamedWindowDef{Name: wName, Spec: wSpec})
 			if !p.matchKind(tokComma) {
 				break
 			}
 		}
 	}
 
-	if p.matchKeyword("LIMIT") {
-		lim, err := p.parseExpr()
+	return stmt, nil
+}
+
+func (p *parser) parseOrderByItems() ([]OrderByItem, error) {
+	var items []OrderByItem
+	for {
+		oe, err := p.parseExpr()
 		if err != nil {
 			return nil, err
 		}
-		if p.matchKind(tokComma) {
-			// SQLite syntax: LIMIT offset, count
-			cnt, err := p.parseExpr()
-			if err != nil {
-				return nil, err
-			}
-			stmt.Offset = lim
-			stmt.Limit = cnt
-		} else {
-			stmt.Limit = lim
-			if p.matchKeyword("OFFSET") {
-				off, err := p.parseExpr()
-				if err != nil {
-					return nil, err
-				}
-				stmt.Offset = off
+		desc := false
+		if p.matchKeyword("ASC") {
+			desc = false
+		} else if p.matchKeyword("DESC") {
+			desc = true
+		}
+		var nf *bool
+		if p.matchKeyword("NULLS") {
+			if p.matchKeyword("FIRST") {
+				v := true
+				nf = &v
+			} else if p.matchKeyword("LAST") {
+				v := false
+				nf = &v
+			} else {
+				return nil, fmt.Errorf("%w: expected FIRST or LAST after NULLS", ErrSyntax)
 			}
 		}
+		items = append(items, OrderByItem{Expr: oe, Desc: desc, NullsFirst: nf})
+		if !p.matchKind(tokComma) {
+			break
+		}
 	}
-
-	return stmt, nil
+	return items, nil
 }
 
 func (p *parser) matchJoinType() (JoinType, bool, error) {
@@ -1444,7 +1722,7 @@ func (p *parser) parseEquality() (Expr, error) {
 				return nil, err
 			}
 			inNode := &InExpr{Expr: left, Not: notMod}
-			if p.isKeyword("SELECT") {
+			if p.isKeyword("SELECT") || p.isKeyword("WITH") || p.isKeyword("VALUES") {
 				sub, err := p.parseSelect()
 				if err != nil {
 					return nil, err
@@ -1662,7 +1940,7 @@ func (p *parser) parsePrimary() (Expr, error) {
 
 	case tokLParen:
 		p.next()
-		if p.isKeyword("SELECT") {
+		if p.isKeyword("SELECT") || p.isKeyword("WITH") || p.isKeyword("VALUES") {
 			sub, err := p.parseSelect()
 			if err != nil {
 				return nil, err
@@ -1741,6 +2019,33 @@ func (p *parser) parsePrimary() (Expr, error) {
 			}
 			if _, err := p.expectKind(tokRParen, ")"); err != nil {
 				return nil, err
+			}
+			if p.matchKeyword("FILTER") {
+				if _, err := p.expectKind(tokLParen, "("); err != nil {
+					return nil, err
+				}
+				if err := p.expectKeyword("WHERE"); err != nil {
+					return nil, err
+				}
+				fe, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				if _, err := p.expectKind(tokRParen, ")"); err != nil {
+					return nil, err
+				}
+				fc.Filter = fe
+			}
+			if p.matchKeyword("OVER") {
+				spec, err := p.parseOverClause()
+				if err != nil {
+					return nil, err
+				}
+				return &WindowExpr{
+					Func:   fc,
+					Filter: fc.Filter,
+					Spec:   spec,
+				}, nil
 			}
 			return fc, nil
 		}
@@ -1868,4 +2173,161 @@ func parseNumberLiteral(raw string) (*LiteralExpr, error) {
 		return nil, fmt.Errorf("%w: invalid numeric literal %q", ErrSyntax, raw)
 	}
 	return &LiteralExpr{Val: FloatValue(f), Raw: raw}, nil
+}
+
+func (p *parser) parseOverClause() (WindowSpec, error) {
+	if p.peek().kind == tokLParen {
+		return p.parseWindowSpecParens()
+	}
+	name, err := p.expectIdent()
+	if err != nil {
+		return WindowSpec{}, err
+	}
+	return WindowSpec{BaseName: name}, nil
+}
+
+func (p *parser) parseWindowSpecParens() (WindowSpec, error) {
+	if _, err := p.expectKind(tokLParen, "("); err != nil {
+		return WindowSpec{}, err
+	}
+	var spec WindowSpec
+
+	// Optional base window name if next token is an identifier that does not start a window clause.
+	t := p.peek()
+	if t.kind == tokQuotedIdent || (t.kind == tokIdent &&
+		t.upper != "PARTITION" && t.upper != "ORDER" &&
+		t.upper != "ROWS" && t.upper != "RANGE" && t.upper != "GROUPS") {
+		p.next()
+		spec.BaseName = t.text
+	}
+
+	if p.matchKeyword("PARTITION") {
+		if err := p.expectKeyword("BY"); err != nil {
+			return WindowSpec{}, err
+		}
+		for {
+			pe, err := p.parseExpr()
+			if err != nil {
+				return WindowSpec{}, err
+			}
+			spec.PartitionBy = append(spec.PartitionBy, pe)
+			if !p.matchKind(tokComma) {
+				break
+			}
+		}
+	}
+
+	if p.matchKeyword("ORDER") {
+		if err := p.expectKeyword("BY"); err != nil {
+			return WindowSpec{}, err
+		}
+		ob, err := p.parseOrderByItems()
+		if err != nil {
+			return WindowSpec{}, err
+		}
+		spec.OrderBy = ob
+	}
+
+	var mode FrameMode
+	if p.matchKeyword("ROWS") {
+		mode = FrameRows
+	} else if p.matchKeyword("RANGE") {
+		mode = FrameRange
+	} else if p.matchKeyword("GROUPS") {
+		mode = FrameGroups
+	}
+
+	if mode != 0 {
+		var startB, endB FrameBound
+		if p.matchKeyword("BETWEEN") {
+			var err error
+			startB, err = p.parseFrameBound()
+			if err != nil {
+				return WindowSpec{}, err
+			}
+			if startB.Kind == BoundUnboundedFollowing {
+				return WindowSpec{}, fmt.Errorf("%w: frame start cannot be UNBOUNDED FOLLOWING", ErrSyntax)
+			}
+			if err := p.expectKeyword("AND"); err != nil {
+				return WindowSpec{}, err
+			}
+			endB, err = p.parseFrameBound()
+			if err != nil {
+				return WindowSpec{}, err
+			}
+			if endB.Kind == BoundUnboundedPreceding {
+				return WindowSpec{}, fmt.Errorf("%w: frame end cannot be UNBOUNDED PRECEDING", ErrSyntax)
+			}
+			if (startB.Kind == BoundCurrentRow && endB.Kind == BoundPreceding) ||
+				(startB.Kind == BoundFollowing && (endB.Kind == BoundPreceding || endB.Kind == BoundCurrentRow)) {
+				return WindowSpec{}, fmt.Errorf("%w: invalid window frame bounds", ErrSyntax)
+			}
+		} else {
+			var err error
+			startB, err = p.parseFrameBound()
+			if err != nil {
+				return WindowSpec{}, err
+			}
+			if startB.Kind == BoundFollowing || startB.Kind == BoundUnboundedFollowing {
+				return WindowSpec{}, fmt.Errorf("%w: FOLLOWING frame bound requires BETWEEN", ErrSyntax)
+			}
+			endB = FrameBound{Kind: BoundCurrentRow}
+		}
+
+		if p.matchKeyword("EXCLUDE") {
+			switch {
+			case p.matchKeyword("NO"):
+				if err := p.expectKeyword("OTHERS"); err != nil {
+					return WindowSpec{}, err
+				}
+			case p.matchKeyword("CURRENT"):
+				if err := p.expectKeyword("ROW"); err != nil {
+					return WindowSpec{}, err
+				}
+			case p.matchKeyword("GROUP"), p.matchKeyword("TIES"):
+			default:
+				return WindowSpec{}, fmt.Errorf("%w: invalid EXCLUDE clause", ErrSyntax)
+			}
+		}
+
+		spec.Frame = &FrameSpec{
+			Mode:  mode,
+			Start: startB,
+			End:   endB,
+		}
+	}
+
+	if _, err := p.expectKind(tokRParen, ")"); err != nil {
+		return WindowSpec{}, err
+	}
+	return spec, nil
+}
+
+func (p *parser) parseFrameBound() (FrameBound, error) {
+	if p.matchKeyword("UNBOUNDED") {
+		if p.matchKeyword("PRECEDING") {
+			return FrameBound{Kind: BoundUnboundedPreceding}, nil
+		}
+		if p.matchKeyword("FOLLOWING") {
+			return FrameBound{Kind: BoundUnboundedFollowing}, nil
+		}
+		return FrameBound{}, fmt.Errorf("%w: expected PRECEDING or FOLLOWING after UNBOUNDED", ErrSyntax)
+	}
+	if p.matchKeyword("CURRENT") {
+		if err := p.expectKeyword("ROW"); err != nil {
+			return FrameBound{}, err
+		}
+		return FrameBound{Kind: BoundCurrentRow}, nil
+	}
+	off, err := p.parseConcat()
+	if err != nil {
+		return FrameBound{}, err
+	}
+	if p.matchKeyword("PRECEDING") {
+		return FrameBound{Kind: BoundPreceding, Offset: off}, nil
+	}
+	if p.matchKeyword("FOLLOWING") {
+		return FrameBound{Kind: BoundFollowing, Offset: off}, nil
+	}
+	return FrameBound{}, fmt.Errorf("%w: expected PRECEDING or FOLLOWING in frame bound", ErrSyntax)
 }

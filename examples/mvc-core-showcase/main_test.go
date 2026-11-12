@@ -10,10 +10,10 @@ func TestRunDemo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runDemo failed: %v", err)
 	}
-	if activeCount != 26 {
-		t.Fatalf("expected 26 active primitives (20 core + 3 data + 3 ai), got %d", activeCount)
+	if activeCount != 41 {
+		t.Fatalf("expected 41 active primitives (20 core + 6 domain packs), got %d", activeCount)
 	}
-	if !strings.Contains(mcpText, "Lean Core + Pure-Go SQLite + MCP") {
+	if !strings.Contains(mcpText, "Lean Core + 6 Domain Packs + Pure-Go SQLite + MCP") {
 		t.Fatalf("unexpected MCP tool result: %s", mcpText)
 	}
 }

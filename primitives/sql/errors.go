@@ -370,6 +370,12 @@ func classifyCodes(sqlState string, vendorCode int, category string) ErrorKind {
 		return KindNetworkTimeout
 	case "canceled":
 		return KindCanceled
+	case "deadlock":
+		return KindDeadlock
+	case "serialization":
+		return KindSerialization
+	case "constraint":
+		return KindConstraint
 	case "config":
 		return KindConfig
 	case "unsupported":
@@ -403,6 +409,8 @@ func classifyCodes(sqlState string, vendorCode int, category string) ErrorKind {
 		return KindLockTimeout
 	case "57014", "70100":
 		return KindCanceled
+	case "57P01", "57P02", "57P03":
+		return KindConnect
 	case "28000", "28P01":
 		return KindAuth
 	}
@@ -416,6 +424,8 @@ func classifyCodes(sqlState string, vendorCode int, category string) ErrorKind {
 			return KindSyntax
 		case "08":
 			return KindConnect
+		case "0A":
+			return KindUnsupported
 		}
 	}
 	return KindUnknown

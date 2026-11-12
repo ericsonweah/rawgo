@@ -1,0 +1,204 @@
+package ops_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"rawgo.local/mvc/core"
+	aipack "rawgo.local/mvc/packs/ai"
+	commercepack "rawgo.local/mvc/packs/commerce"
+	datapack "rawgo.local/mvc/packs/data"
+	obspack "rawgo.local/mvc/packs/observability"
+	opspack "rawgo.local/mvc/packs/ops"
+	protocolpack "rawgo.local/mvc/packs/protocol"
+	"rawgo.local/primitives/acme"
+	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/feature"
+	"rawgo.local/primitives/i18n"
+	"rawgo.local/primitives/payment"
+)
+
+func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
+	ca, err := acme.StartLocalTestCA(acme.LocalTestCAConfig{})
+	if err != nil {
+		t.Fatalf("StartLocalTestCA: %v", err)
+	}
+	defer ca.Close()
+
+	cfg := config.New()
+	cfg.Set("APP_NAME", "CoreSixPacksApp")
+	cfg.Set("APP_SECRET", "core-six-packs-secret-key-2026-test")
+	cfg.Set("DATA_DIR", t.TempDir())
+
+	dp := datapack.New()
+	ap := aipack.New()
+	pp := protocolpack.New()
+	op := opspack.New(opspack.Options{
+		ACMEConfig: &acme.ManagerConfig{
+			DirectoryURL: ca.DirectoryURL(),
+			HostPolicy:   acme.AllowDomains("app.rawgo.local"),
+		},
+	})
+	obp := obspack.New(obspack.Options{
+		NodeID:     "node-core-test",
+		RedactKeys: []string{"api_secret"},
+	})
+	cp := commercepack.New(commercepack.Options{
+		DefaultLocale:   "en-US",
+		PersistentFlags: true,
+	})
+
+	app, err := core.New(core.Options{
+		Config:     cfg,
+		Extensions: []core.Extension{dp, ap, pp, op, obp, cp},
+	})
+	if err != nil {
+		t.Fatalf("core.New with 6 packs: %v", err)
+	}
+
+	// 20 core + 3 data + 3 ai + 4 protocol + 4 ops + 3 observability + 4 commerce = 41 active primitives
+	if got := len(app.ActivePrimitives()); got != 41 {
+		t.Fatalf("expected 41 active primitives across core + 6 domain packs, got %d", got)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() {
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatalf("app.Shutdown: %v", err)
+		}
+	}()
+
+	// 1. Ops pack: Vault secret storage, release layout & built-in deployment profiles
+	if err := op.Vault.PutSecret("prod/db", map[string]string{"password": "s3cr3t-ops-val"}); err != nil {
+		t.Fatalf("Vault.PutSecret: %v", err)
+	}
+	sec, err := op.Vault.GetSecret("prod/db")
+	if err != nil || sec["password"] != "s3cr3t-ops-val" {
+		t.Fatalf("Vault.GetSecret mismatch: err=%v sec=%v", err, sec)
+	}
+	profsRaw, err := app.ExecuteOperation(ctx, "ops.deploy.profiles", nil)
+	if err != nil {
+		t.Fatalf("ops.deploy.profiles: %v", err)
+	}
+	rawJSON, _ := json.Marshal(profsRaw)
+	if !strings.Contains(string(rawJSON), "rawgo-service/v1") {
+		t.Fatalf("expected rawgo-service/v1 profile in ops.deploy.profiles, got %s", string(rawJSON))
+	}
+
+	// 2. Observability pack: Middleware WAF blocking + W3C traceparent + OTLP export
+	wrapped := obp.Middleware(app.Handler())
+	srv := httptest.NewServer(wrapped)
+	defer srv.Close()
+
+	// Attack request to /.env must be blocked by BPF rule with 403 Forbidden
+	wafResp, err := http.Get(srv.URL + "/.env")
+	if err != nil {
+		t.Fatalf("GET /.env: %v", err)
+	}
+	wafResp.Body.Close()
+	if wafResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden from observability WAF on /.env, got %d", wafResp.StatusCode)
+	}
+
+	// Normal request records W3C traceparent and span metric
+	okResp, err := http.Get(srv.URL + "/_packs/ops/status")
+	if err != nil {
+		t.Fatalf("GET /_packs/ops/status: %v", err)
+	}
+	var opsStatus map[string]any
+	_ = json.NewDecoder(okResp.Body).Decode(&opsStatus)
+	okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK || opsStatus["acme_configured"] != true {
+		t.Fatalf("unexpected /_packs/ops/status: code=%d body=%v", okResp.StatusCode, opsStatus)
+	}
+	if tp := okResp.Header.Get("traceparent"); !strings.HasPrefix(tp, "00-") {
+		t.Fatalf("expected W3C traceparent response header, got %q", tp)
+	}
+
+	otlpResp, err := http.Get(srv.URL + "/_packs/observability/traces/otlp")
+	if err != nil {
+		t.Fatalf("GET /_packs/observability/traces/otlp: %v", err)
+	}
+	var otlpBuf bytes.Buffer
+	_, _ = otlpBuf.ReadFrom(otlpResp.Body)
+	otlpResp.Body.Close()
+	if otlpResp.StatusCode != http.StatusOK || !strings.Contains(otlpBuf.String(), "resourceSpans") {
+		t.Fatalf("expected OTLP JSON resourceSpans, got status=%d body=%s", otlpResp.StatusCode, otlpBuf.String())
+	}
+
+	// 3. Commerce pack: Feature flags, i18n formatting, deterministic payment intent & PDF 1.7 invoice
+	if err := cp.Features.Upsert(feature.Flag{
+		Key:                "instant_checkout",
+		Enabled:            true,
+		RolloutBasisPoints: 10000,
+	}); err != nil {
+		t.Fatalf("Features.Upsert: %v", err)
+	}
+	evalRes, err := app.ExecuteOperation(ctx, "commerce.feature.evaluate", map[string]any{
+		"flag_key":    "instant_checkout",
+		"subject_key": "cust_42",
+	})
+	if err != nil {
+		t.Fatalf("commerce.feature.evaluate: %v", err)
+	}
+	evalDec, ok := evalRes.(feature.EvaluationResult)
+	if !ok || !evalDec.Enabled {
+		t.Fatalf("expected instant_checkout enabled, got %#v", evalRes)
+	}
+
+	if err := cp.I18n.SetMessages("en-US", map[string]string{
+		"order.paid": "Order {id} confirmed",
+	}); err != nil {
+		t.Fatalf("I18n.SetMessages: %v", err)
+	}
+	trOut, err := app.ExecuteOperation(ctx, "commerce.i18n.translate", map[string]any{
+		"locale": "en-US",
+		"key":    "order.paid",
+		"args":   map[string]any{"id": "INV-2026"},
+	})
+	if err != nil {
+		t.Fatalf("commerce.i18n.translate: %v", err)
+	}
+	trMap, _ := trOut.(map[string]any)
+	if trMap["text"] != "Order INV-2026 confirmed" {
+		t.Fatalf("unexpected translation: %v", trOut)
+	}
+	if formatted := i18n.FormatCurrency("en-US", 129.00, "USD"); !strings.Contains(formatted, "129") {
+		t.Fatalf("unexpected currency format: %s", formatted)
+	}
+
+	payRec, err := cp.Payments.CreatePayment(ctx, payment.CreatePaymentInput{
+		MerchantID:         commercepack.DefaultMerchantID,
+		TenantID:           "default",
+		IdempotencyKey:     "idem-inv-2026-01",
+		Amount:             payment.Money{Amount: 12900, Currency: payment.Currency("USD")},
+		PaymentMethodRef:   "pm_tok_visa_ok",
+		PaymentMethodType:  payment.MethodCard,
+		ConfirmImmediately: true,
+		CustomerID:         "cust_42",
+		Description:        "RawGo Enterprise Seat",
+	})
+	if err != nil || payRec == nil || payRec.ID == "" {
+		t.Fatalf("CreatePayment failed: err=%v rec=%+v", err, payRec)
+	}
+
+	pdfRes, err := cp.RenderInvoicePDF("INV-2026-01", "en-US", "USD", []commercepack.InvoiceLine{
+		{Description: "RawGo Enterprise Seat", Quantity: 1, UnitMinor: 12900},
+	})
+	if err != nil {
+		t.Fatalf("RenderInvoicePDF: %v", err)
+	}
+	if !bytes.HasPrefix(pdfRes.Bytes, []byte("%PDF-1.7")) || pdfRes.PageCount < 1 {
+		t.Fatalf("expected valid PDF 1.7 document, got pages=%d prefix=%q", pdfRes.PageCount, pdfRes.Bytes[:8])
+	}
+}

@@ -38,6 +38,13 @@ type evalRow struct {
 	slices []rowSlice
 }
 
+type materializedCTE struct {
+	name     string
+	columns  []string
+	colIndex map[string]int
+	rows     [][]Value
+}
+
 type evalContext struct {
 	ctx        context.Context
 	engine     *Engine
@@ -45,8 +52,10 @@ type evalContext struct {
 	bindings   []tableBinding
 	row        *evalRow
 	groupRows  []*evalRow
-	excluded   map[string]Value // lowercase col -> Value for ON CONFLICT DO UPDATE
-	aliases    map[string]Value // lowercase SELECT alias -> Value for HAVING / ORDER BY
+	excluded   map[string]Value          // lowercase col -> Value for ON CONFLICT DO UPDATE
+	aliases    map[string]Value          // lowercase SELECT alias -> Value for HAVING / ORDER BY
+	cteScope   map[string]*materializedCTE // lowercase CTE name -> materialized rows
+	windowVals map[*WindowExpr]Value     // precomputed window function values for current row
 }
 
 func isAggregateFuncName(up string) bool {
@@ -69,6 +78,28 @@ func exprContainsAggregate(e Expr) bool {
 		}
 		for _, a := range n.Args {
 			if exprContainsAggregate(a) {
+				return true
+			}
+		}
+		return exprContainsAggregate(n.Filter)
+	case *WindowExpr:
+		if n.Func != nil {
+			for _, a := range n.Func.Args {
+				if exprContainsAggregate(a) {
+					return true
+				}
+			}
+		}
+		if exprContainsAggregate(n.Filter) {
+			return true
+		}
+		for _, pe := range n.Spec.PartitionBy {
+			if exprContainsAggregate(pe) {
+				return true
+			}
+		}
+		for _, ob := range n.Spec.OrderBy {
+			if exprContainsAggregate(ob.Expr) {
 				return true
 			}
 		}
@@ -107,6 +138,50 @@ func exprContainsAggregate(e Expr) bool {
 		return exprContainsAggregate(n.Expr)
 	default:
 		return false
+	}
+}
+
+func collectWindowExprs(e Expr, out *[]*WindowExpr) {
+	if e == nil {
+		return
+	}
+	switch n := e.(type) {
+	case *WindowExpr:
+		*out = append(*out, n)
+	case *UnaryExpr:
+		collectWindowExprs(n.Expr, out)
+	case *BinaryExpr:
+		collectWindowExprs(n.Left, out)
+		collectWindowExprs(n.Right, out)
+	case *IsNullExpr:
+		collectWindowExprs(n.Expr, out)
+	case *BetweenExpr:
+		collectWindowExprs(n.Expr, out)
+		collectWindowExprs(n.Low, out)
+		collectWindowExprs(n.High, out)
+	case *InExpr:
+		collectWindowExprs(n.Expr, out)
+		for _, it := range n.List {
+			collectWindowExprs(it, out)
+		}
+	case *LikeExpr:
+		collectWindowExprs(n.Expr, out)
+		collectWindowExprs(n.Pattern, out)
+		collectWindowExprs(n.Escape, out)
+	case *FuncCallExpr:
+		for _, a := range n.Args {
+			collectWindowExprs(a, out)
+		}
+		collectWindowExprs(n.Filter, out)
+	case *CaseExpr:
+		collectWindowExprs(n.Operand, out)
+		for _, w := range n.Whens {
+			collectWindowExprs(w.Cond, out)
+			collectWindowExprs(w.Then, out)
+		}
+		collectWindowExprs(n.Else, out)
+	case *CastExpr:
+		collectWindowExprs(n.Expr, out)
 	}
 }
 
@@ -329,7 +404,7 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 			if ec.engine == nil {
 				return Value{}, fmt.Errorf("sqlite: subquery requires active engine")
 			}
-			qr, err := ec.engine.execSelectInternal(ec.ctx, n.Subquery, ec.params)
+			qr, err := ec.engine.execSelectWithCTEs(ec.ctx, n.Subquery, ec.params, ec.cteScope)
 			if err != nil {
 				return Value{}, err
 			}
@@ -429,6 +504,18 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 		}
 		return evalScalarFunc(ec, n)
 
+	case *WindowExpr:
+		if ec.windowVals != nil {
+			if v, ok := ec.windowVals[n]; ok {
+				return v, nil
+			}
+		}
+		fnName := ""
+		if n.Func != nil {
+			fnName = n.Func.Name
+		}
+		return Value{}, fmt.Errorf("%w: misuse of window function %s()", ErrSyntax, fnName)
+
 	case *CaseExpr:
 		var opVal Value
 		hasOp := n.Operand != nil
@@ -470,7 +557,7 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 		if ec.engine == nil {
 			return Value{}, fmt.Errorf("sqlite: subquery requires active engine")
 		}
-		qr, err := ec.engine.execSelectInternal(ec.ctx, n.Select, ec.params)
+		qr, err := ec.engine.execSelectWithCTEs(ec.ctx, n.Select, ec.params, ec.cteScope)
 		if err != nil {
 			return Value{}, err
 		}
@@ -1086,13 +1173,13 @@ func evalScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 
 	case "LAST_INSERT_ROWID":
 		if ec.engine != nil {
-			return IntValue(ec.engine.lastInsertID), nil
+			return IntValue(ec.engine.getLastInsertID()), nil
 		}
 		return IntValue(0), nil
 
 	case "CHANGES":
 		if ec.engine != nil {
-			return IntValue(ec.engine.lastChanges), nil
+			return IntValue(ec.engine.getLastChanges()), nil
 		}
 		return IntValue(0), nil
 
@@ -1114,6 +1201,23 @@ func evalAggregateFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		rows = []*evalRow{ec.row}
 	}
 
+	subEC := *ec
+	subEC.groupRows = nil
+	if fc.Filter != nil && len(rows) > 0 {
+		filtered := make([]*evalRow, 0, len(rows))
+		for _, r := range rows {
+			subEC.row = r
+			fv, err := evalExpr(&subEC, fc.Filter)
+			if err != nil {
+				return Value{}, err
+			}
+			if isTruthyWhere(fv) {
+				filtered = append(filtered, r)
+			}
+		}
+		rows = filtered
+	}
+
 	if fc.Name == "COUNT" && fc.Star {
 		return IntValue(int64(len(rows))), nil
 	}
@@ -1122,8 +1226,6 @@ func evalAggregateFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 	}
 
 	var vals []Value
-	subEC := *ec
-	subEC.groupRows = nil
 	for _, r := range rows {
 		subEC.row = r
 		v, err := evalExpr(&subEC, fc.Args[0])

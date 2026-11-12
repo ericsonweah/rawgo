@@ -21,6 +21,7 @@ require (
 	rawgo.local/primitives/auth v0.3.0
 	rawgo.local/primitives/automata v0.1.0
 	rawgo.local/primitives/baumwelch v0.1.0
+	rawgo.local/primitives/bch v0.1.0
 	rawgo.local/primitives/bdd v0.1.0
 	rawgo.local/primitives/bdf v0.1.0
 	rawgo.local/primitives/belief v0.1.0
@@ -31,6 +32,7 @@ require (
 	rawgo.local/primitives/bitap v0.1.0
 	rawgo.local/primitives/blossom v0.1.0
 	rawgo.local/primitives/bridge v0.2.0
+	rawgo.local/primitives/bronkerbosch v0.1.0
 	rawgo.local/primitives/broyden v0.1.0
 	rawgo.local/primitives/bson v0.1.0
 	rawgo.local/primitives/buchi v0.1.0
@@ -93,12 +95,15 @@ require (
 	rawgo.local/primitives/fhe v0.1.0
 	rawgo.local/primitives/fista v0.1.0
 	rawgo.local/primitives/fmindex v0.1.0
+	rawgo.local/primitives/fmm v0.1.0
 	rawgo.local/primitives/formula v0.1.0
 	rawgo.local/primitives/fountain v0.1.0
 	rawgo.local/primitives/frankwolfe v0.1.0
 	rawgo.local/primitives/fst v0.1.0
 	rawgo.local/primitives/fvm v0.1.0
 	rawgo.local/primitives/gametheory v0.1.0
+	rawgo.local/primitives/gaussquad v0.1.0
+	rawgo.local/primitives/gentzen v0.1.0
 	rawgo.local/primitives/geo v0.1.0
 	rawgo.local/primitives/geodb v0.1.0
 	rawgo.local/primitives/glushkov v0.1.0
@@ -180,11 +185,13 @@ require (
 	rawgo.local/primitives/orderbook v0.1.0
 	rawgo.local/primitives/ot v0.1.0
 	rawgo.local/primitives/pade v0.1.0
+	rawgo.local/primitives/parareal v0.1.0
 	rawgo.local/primitives/pareto v0.1.0
 	rawgo.local/primitives/parquet v0.1.0
 	rawgo.local/primitives/particlefilter v0.1.0
 	rawgo.local/primitives/payment v0.1.0
 	rawgo.local/primitives/pdf v0.1.0
+	rawgo.local/primitives/pdhg v0.1.0
 	rawgo.local/primitives/pdr v0.1.0
 	rawgo.local/primitives/pegger v0.1.0
 	rawgo.local/primitives/petri v0.1.0
@@ -210,7 +217,7 @@ require (
 	rawgo.local/primitives/raft v0.1.0
 	rawgo.local/primitives/rawmongo v0.1.0
 	rawgo.local/primitives/realtime v0.1.0
-	rawgo.local/primitives/reconcile v0.0.0-00010101000000-000000000000
+	rawgo.local/primitives/reconcile v0.1.0
 	rawgo.local/primitives/redis v0.1.0
 	rawgo.local/primitives/reedsolomon v0.1.0
 	rawgo.local/primitives/repair v0.1.0
@@ -245,8 +252,8 @@ require (
 	rawgo.local/primitives/spatial v0.1.0
 	rawgo.local/primitives/spectral v0.1.0
 	rawgo.local/primitives/sph v0.1.0
-	rawgo.local/primitives/sql v0.1.0
-	rawgo.local/primitives/sqlite v0.1.0
+	rawgo.local/primitives/sql v0.2.0
+	rawgo.local/primitives/sqlite v0.2.0
 	rawgo.local/primitives/sqp v0.1.0
 	rawgo.local/primitives/stm v0.1.0
 	rawgo.local/primitives/stoerwagner v0.1.0
@@ -256,6 +263,7 @@ require (
 	rawgo.local/primitives/succinct v0.1.0
 	rawgo.local/primitives/support v0.2.0
 	rawgo.local/primitives/suurballe v0.1.0
+	rawgo.local/primitives/sylvester v0.1.0
 	rawgo.local/primitives/symplectic v0.1.0
 	rawgo.local/primitives/tarjan v0.1.0
 	rawgo.local/primitives/tcp v0.3.0
@@ -590,4 +598,12 @@ replace (
 	rawgo.local/primitives/ws => ../primitives/ws
 	rawgo.local/primitives/yen => ../primitives/yen
 	rawgo.local/primitives/zkp => ../primitives/zkp
+	rawgo.local/primitives/bch => ../primitives/bch
+	rawgo.local/primitives/bronkerbosch => ../primitives/bronkerbosch
+	rawgo.local/primitives/fmm => ../primitives/fmm
+	rawgo.local/primitives/gaussquad => ../primitives/gaussquad
+	rawgo.local/primitives/gentzen => ../primitives/gentzen
+	rawgo.local/primitives/parareal => ../primitives/parareal
+	rawgo.local/primitives/pdhg => ../primitives/pdhg
+	rawgo.local/primitives/sylvester => ../primitives/sylvester
 )

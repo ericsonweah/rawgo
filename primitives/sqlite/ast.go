@@ -157,20 +157,75 @@ type OrderByItem struct {
 	NullsFirst *bool
 }
 
+type WithClause struct {
+	Recursive bool
+	CTEs      []CTEDef
+}
+
+type CTEDef struct {
+	Name    string
+	Columns []string
+	Select  *SelectStmt
+}
+
+type CompoundOp uint8
+
+const (
+	CompoundUnion CompoundOp = iota + 1
+	CompoundUnionAll
+	CompoundIntersect
+	CompoundExcept
+)
+
+type CompoundBranch struct {
+	Op   CompoundOp
+	Core *SelectStmt
+}
+
+type NamedWindowDef struct {
+	Name string
+	Spec WindowSpec
+}
+
 type SelectStmt struct {
-	Distinct bool
-	Items    []SelectItem
-	From     *TableRef
-	Joins    []JoinClause
-	Where    Expr
-	GroupBy  []Expr
-	Having   Expr
-	OrderBy  []OrderByItem
-	Limit    Expr
-	Offset   Expr
+	With         *WithClause
+	Distinct     bool
+	Items        []SelectItem
+	ValuesRows   [][]Expr
+	From         *TableRef
+	Joins        []JoinClause
+	Where        Expr
+	GroupBy      []Expr
+	Having       Expr
+	NamedWindows []NamedWindowDef
+	Compounds    []CompoundBranch
+	OrderBy      []OrderByItem
+	Limit        Expr
+	Offset       Expr
 }
 
 func (*SelectStmt) stmtNode() {}
+
+type AlterAction uint8
+
+const (
+	AlterAddColumn AlterAction = iota + 1
+	AlterRenameTable
+	AlterRenameColumn
+	AlterDropColumn
+)
+
+type AlterTableStmt struct {
+	Table          string
+	Action         AlterAction
+	NewColumn      ColumnDef
+	NewTableName   string
+	OldColumnName  string
+	NewColumnName  string
+	DropColumnName string
+}
+
+func (*AlterTableStmt) stmtNode() {}
 
 type UpdateStmt struct {
 	Table       string
@@ -340,9 +395,54 @@ type FuncCallExpr struct {
 	Star     bool
 	Distinct bool
 	Args     []Expr
+	Filter   Expr
 }
 
 func (*FuncCallExpr) exprNode() {}
+
+type FrameMode uint8
+
+const (
+	FrameRows FrameMode = iota + 1
+	FrameRange
+	FrameGroups
+)
+
+type FrameBoundKind uint8
+
+const (
+	BoundUnboundedPreceding FrameBoundKind = iota + 1
+	BoundPreceding
+	BoundCurrentRow
+	BoundFollowing
+	BoundUnboundedFollowing
+)
+
+type FrameBound struct {
+	Kind   FrameBoundKind
+	Offset Expr
+}
+
+type FrameSpec struct {
+	Mode  FrameMode
+	Start FrameBound
+	End   FrameBound
+}
+
+type WindowSpec struct {
+	BaseName    string
+	PartitionBy []Expr
+	OrderBy     []OrderByItem
+	Frame       *FrameSpec
+}
+
+type WindowExpr struct {
+	Func   *FuncCallExpr
+	Filter Expr
+	Spec   WindowSpec
+}
+
+func (*WindowExpr) exprNode() {}
 
 type CaseWhen struct {
 	Cond Expr

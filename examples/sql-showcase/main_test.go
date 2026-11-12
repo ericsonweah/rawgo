@@ -11,33 +11,67 @@ import (
 )
 
 func TestSQLShowcaseOfflineContracts(t *testing.T) {
-	redacted := rawsql.RedactDSN("mysql://app:Showcase%23Pass1@127.0.0.1:3306/showcase")
-	if strings.Contains(redacted, "Showcase") {
-		t.Fatalf("expected secret redacted, got %q", redacted)
+	redactedMySQL := rawsql.RedactDSN("mysql://app:Showcase%23Pass1@127.0.0.1:3306/showcase")
+	if strings.Contains(redactedMySQL, "Showcase") {
+		t.Fatalf("expected MySQL secret redacted, got %q", redactedMySQL)
 	}
-	q, args, err := rawsql.Select("id", "balance").
+	redactedPG := rawsql.RedactDSN("postgres://app:Showcase%23PGv3!Pass1@127.0.0.1:5432/showcase?sslmode=verify-full&channel_binding=require")
+	if strings.Contains(redactedPG, "Showcase") || strings.Contains(redactedPG, "Pass1") {
+		t.Fatalf("expected PostgreSQL secret redacted, got %q", redactedPG)
+	}
+
+	qMySQL, argsMySQL, err := rawsql.Select("id", "balance").
 		From("ledger_accounts").
 		WhereEq("id", int64(1)).
 		Build(rawsql.MySQL)
-	if err != nil || len(args) != 1 || !strings.Contains(q, "`ledger_accounts`") {
-		t.Fatalf("unexpected built SQL: %q args=%v err=%v", q, args, err)
+	if err != nil || len(argsMySQL) != 1 || !strings.Contains(qMySQL, "`ledger_accounts`") {
+		t.Fatalf("unexpected MySQL SQL: %q args=%v err=%v", qMySQL, argsMySQL, err)
+	}
+
+	qPG, argsPG, err := rawsql.Select("id", "balance").
+		From("ledger_accounts").
+		WhereEq("id", int64(1)).
+		Build(rawsql.Postgres)
+	if err != nil || len(argsPG) != 1 || !strings.Contains(qPG, `"ledger_accounts"`) || !strings.Contains(qPG, "$1") {
+		t.Fatalf("unexpected PostgreSQL SQL: %q args=%v err=%v", qPG, argsPG, err)
 	}
 }
 
 func TestSQLShowcaseEndToEndScenarios(t *testing.T) {
 	srv, err := startEphemeralServer()
 	if err != nil {
-		t.Skipf("UNVERIFIED: local MySQL/MariaDB server binary unavailable for live showcase test: %v", err)
+		t.Skipf("UNVERIFIED: local database server binary unavailable for live showcase test: %v", err)
 	}
 	t.Cleanup(srv.Close)
 
+	assertShowcaseSummary(t, srv)
+}
+
+func TestSQLShowcasePostgresEndToEndScenarios(t *testing.T) {
+	srv, err := startEphemeralPostgres()
+	if err != nil {
+		t.Skipf("UNVERIFIED: local PostgreSQL server binary unavailable for live showcase test: %v", err)
+	}
+	t.Cleanup(srv.Close)
+
+	summary := assertShowcaseSummary(t, srv)
+	if !summary.PostgresListenNotifyVerified {
+		t.Fatalf("expected PostgreSQL LISTEN/NOTIFY pub/sub verification")
+	}
+	if !summary.PostgresCopyVerified {
+		t.Fatalf("expected PostgreSQL binary COPY OUT / DecodeBinaryCopyRows verification")
+	}
+}
+
+func assertShowcaseSummary(t *testing.T, srv *ephemeralServer) ShowcaseSummary {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
 	var logs bytes.Buffer
 	summary, err := ExecuteAllScenarios(ctx, srv.DSN, srv.Dialect, &logs)
 	if err != nil {
-		t.Fatalf("ExecuteAllScenarios failed: %v\nlogs:\n%s", err, logs.String())
+		t.Fatalf("ExecuteAllScenarios (%s) failed: %v\nlogs:\n%s", srv.Dialect.Name(), err, logs.String())
 	}
 
 	if summary.DirectDriverComputedSum != 42 {
@@ -66,4 +100,5 @@ func TestSQLShowcaseEndToEndScenarios(t *testing.T) {
 	if !summary.QueryCancellationVerified {
 		t.Fatalf("expected out-of-band query cancellation verification")
 	}
+	return summary
 }

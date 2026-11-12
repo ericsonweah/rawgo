@@ -51,7 +51,7 @@ var (
 	// MariaDB targets MariaDB 12.3 (live-server verified as a distinct engine/dialect in RawGo's support matrix).
 	MariaDB Dialect = mariadbDialect{}
 
-	// Postgres targets PostgreSQL 16+ (protocol-verified in unit/fault tests; live-server unverified on hosts without postgres).
+	// Postgres targets PostgreSQL 16+/18+ (graduated production wire driver & live-server verified).
 	Postgres Dialect = postgresDialect{}
 )
 
@@ -132,7 +132,7 @@ func (postgresDialect) Capabilities() DialectCapabilities {
 		SupportsOnDuplicateKey:   false,
 		UsesRowAliasInUpsert:     false,
 		SupportsSkipLocked:       true,
-		LiveServerVerified:       false,
+		LiveServerVerified:       true,
 	}
 }
 func (postgresDialect) SupportsIsolation(level sql.IsolationLevel, _ bool) error {

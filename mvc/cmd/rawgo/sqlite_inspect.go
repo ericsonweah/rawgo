@@ -69,8 +69,8 @@ func cmdSQLiteInspect(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	fmt.Fprintf(stdout, "sqlite-inspect OK: file=%s size=%d pages=%d page_size=%d tables=%d indexes=%d integrity_ok=%v\n",
-		rep.Path, rep.FileSizeBytes, rep.PageCount, rep.Header.PageSize, len(rep.Tables), len(rep.Indexes), rep.IntegrityOK)
+	fmt.Fprintf(stdout, "sqlite-inspect OK: file=%s size=%d pages=%d page_size=%d journal_mode=%s wal_frames=%d tables=%d indexes=%d integrity_ok=%v\n",
+		rep.Path, rep.FileSizeBytes, rep.PageCount, rep.Header.PageSize, rep.JournalMode, rep.WALFrameCount, len(rep.Tables), len(rep.Indexes), rep.IntegrityOK)
 	return 0
 }
 
@@ -90,16 +90,40 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 	}
 
 	ctx := context.Background()
+	var jMode string
+	if err := sqlDB.QueryRowContext(ctx, `PRAGMA journal_mode = WAL`).Scan(&jMode); err != nil || !strings.EqualFold(jMode, "wal") {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test PRAGMA journal_mode=WAL FAILED: mode=%q err=%v\n", jMode, err)
+		return 1
+	}
+	if _, err := sqlDB.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test PRAGMA foreign_keys=ON FAILED: %v\n", err)
+		return 1
+	}
+
 	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE TABLE customers (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			slug TEXT NOT NULL UNIQUE
+		);
 		CREATE TABLE invoices (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
 			code TEXT NOT NULL UNIQUE,
 			amount_cents INTEGER NOT NULL
 		);
 		CREATE INDEX idx_invoices_amount ON invoices (amount_cents);
+		ALTER TABLE invoices ADD COLUMN region TEXT DEFAULT 'us-east';
 	`); err != nil {
 		_ = sqlDB.Close()
-		fmt.Fprintf(stderr, "sqlite-inspect self-test DDL FAILED: %v\n", err)
+		fmt.Fprintf(stderr, "sqlite-inspect self-test DDL/ALTER FAILED: %v\n", err)
+		return 1
+	}
+
+	if _, err := sqlDB.ExecContext(ctx, `INSERT INTO customers (slug) VALUES ('acme'), ('globex')`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test seed customers FAILED: %v\n", err)
 		return 1
 	}
 
@@ -110,8 +134,9 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 	for i := 1; i <= 250; i++ {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO invoices (code, amount_cents) VALUES (?, ?)`,
-			fmt.Sprintf("INV-%04d", i), i*100); err != nil {
+		custID := 1 + (i % 2)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO invoices (customer_id, code, amount_cents) VALUES (?, ?, ?)`,
+			custID, fmt.Sprintf("INV-%04d", i), i*100); err != nil {
 			_ = tx.Rollback()
 			_ = sqlDB.Close()
 			fmt.Fprintf(stderr, "sqlite-inspect self-test INSERT FAILED: %v\n", err)
@@ -121,6 +146,28 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 	if err := tx.Commit(); err != nil {
 		_ = sqlDB.Close()
 		fmt.Fprintf(stderr, "sqlite-inspect self-test Commit FAILED: %v\n", err)
+		return 1
+	}
+
+	// Verify CTE + Window function evaluation on WAL database
+	var topCode, topRegion string
+	var topRank int
+	if err := sqlDB.QueryRowContext(ctx, `
+		WITH ranked AS (
+			SELECT code, region, DENSE_RANK() OVER (ORDER BY amount_cents DESC) AS rnk
+			FROM invoices
+		)
+		SELECT code, region, rnk FROM ranked WHERE rnk = 1
+	`).Scan(&topCode, &topRegion, &topRank); err != nil || topCode != "INV-0250" || topRegion != "us-east" || topRank != 1 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test CTE/Window FAILED: code=%q region=%q rnk=%d err=%v\n", topCode, topRegion, topRank, err)
+		return 1
+	}
+
+	// Checkpoint WAL before closing so /usr/bin/sqlite3 can inspect cleanly without residual -wal if desired
+	if _, err := sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test wal_checkpoint FAILED: %v\n", err)
 		return 1
 	}
 	_ = sqlDB.Close()
@@ -145,18 +192,20 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(map[string]any{
-			"status":           "ok",
-			"driver":           sqlite.DriverName,
-			"page_count":       rep.PageCount,
-			"page_size":        rep.Header.PageSize,
-			"tables":           len(rep.Tables),
-			"indexes":          len(rep.Indexes),
-			"integrity_ok":     rep.IntegrityOK,
-			"system_sqlite3":   cliIntegrity,
+			"status":            "ok",
+			"driver":            sqlite.DriverName,
+			"primitive_version": sqlite.Version,
+			"journal_mode":      rep.JournalMode,
+			"page_count":        rep.PageCount,
+			"page_size":         rep.Header.PageSize,
+			"tables":            len(rep.Tables),
+			"indexes":           len(rep.Indexes),
+			"integrity_ok":      rep.IntegrityOK,
+			"system_sqlite3":    cliIntegrity,
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s pages=%d tables=%d indexes=%d integrity=%v system_sqlite3=%s\n",
-		sqlite.DriverName, rep.PageCount, len(rep.Tables), len(rep.Indexes), rep.IntegrityOK, cliIntegrity)
+	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d integrity=%v system_sqlite3=%s\n",
+		sqlite.DriverName, sqlite.Version, rep.JournalMode, rep.PageCount, len(rep.Tables), len(rep.Indexes), rep.IntegrityOK, cliIntegrity)
 	return 0
 }

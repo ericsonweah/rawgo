@@ -340,8 +340,23 @@ func isScalarTargetType(t reflect.Type) bool {
 	if deref == timeValueType || deref == decimalValueType || deref == byteSliceType || deref == rawBytesType {
 		return true
 	}
-	if deref.Kind() == reflect.Slice && deref.Elem().Kind() == reflect.Uint8 {
+	if deref.Kind() == reflect.Array && deref.Len() == 16 && deref.Elem().Kind() == reflect.Uint8 {
 		return true
+	}
+	if deref.Kind() == reflect.Slice {
+		if deref.Elem().Kind() == reflect.Uint8 {
+			return true
+		}
+		// 1D slice of scalar values (e.g. []int64, []string, []*int64) is a single-column array value,
+		// whereas []MyStruct is not.
+		elem := deref.Elem()
+		for elem.Kind() == reflect.Pointer {
+			elem = elem.Elem()
+		}
+		if elem.Kind() != reflect.Slice && isScalarTargetType(deref.Elem()) {
+			return true
+		}
+		return false
 	}
 	switch deref.Kind() {
 	case reflect.Bool,

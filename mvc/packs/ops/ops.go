@@ -1,0 +1,209 @@
+// Package ops provides an opt-in Infrastructure & Operations domain composition pack
+// (OCI/Release Deployments, OS Process Supervisor, Shamir/Envelope Vault KMS, and RFC 8555 ACME TLS)
+// for RawGo's lean Core MVC Kernel (rawgo.local/mvc/core).
+package ops
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"rawgo.local/mvc/core"
+	"rawgo.local/primitives/acme"
+	"rawgo.local/primitives/deploy"
+	rawhttp "rawgo.local/primitives/http"
+	"rawgo.local/primitives/pm"
+	"rawgo.local/primitives/vault"
+)
+
+// Options configures the Infrastructure & Operations Extension pack.
+type Options struct {
+	DeployDir     string
+	PMStateDir    string
+	VaultDir      string
+	DisableUnseal bool
+	ACMEConfig    *acme.ManagerConfig
+}
+
+// Pack attaches rawgo-deploy, rawgo-pm, rawgo-vault, and rawgo-acme onto a core.App instance.
+type Pack struct {
+	opts            Options
+	app             *core.App
+	Layers          *deploy.LayerStore
+	Rollouts        *deploy.RolloutController
+	SlotTracker     *pm.RolloutSlotTracker
+	Supervisor      *pm.Supervisor
+	Vault           *vault.Vault
+	BootstrapShares []vault.Share
+	ACME            *acme.Manager
+}
+
+// New creates an opt-in Operations Extension pack for core.App.
+func New(opts ...Options) *Pack {
+	var cfg Options
+	if len(opts) > 0 {
+		cfg = opts[0]
+	}
+	return &Pack{opts: cfg}
+}
+
+func (p *Pack) Name() string { return "ops" }
+
+func (p *Pack) Primitives() []core.PrimitiveRef {
+	return []core.PrimitiveRef{
+		{Name: "deploy", ModulePath: "rawgo.local/primitives/deploy", Version: "v0.2.0"},
+		{Name: "pm", ModulePath: "rawgo.local/primitives/pm", Version: "v0.2.0"},
+		{Name: "vault", ModulePath: "rawgo.local/primitives/vault", Version: "v0.2.0"},
+		{Name: "acme", ModulePath: "rawgo.local/primitives/acme", Version: "v0.1.0"},
+	}
+}
+
+func (p *Pack) Attach(app *core.App) error {
+	p.app = app
+
+	deployBase := strings.TrimSpace(p.opts.DeployDir)
+	if deployBase == "" {
+		deployBase = filepath.Join(app.DataDir, "ops", "deploy")
+	}
+	if err := os.MkdirAll(filepath.Join(deployBase, "layers"), 0o755); err != nil {
+		return err
+	}
+	layers, err := deploy.NewLayerStore(filepath.Join(deployBase, "layers"))
+	if err != nil {
+		return err
+	}
+	p.Layers = layers
+	p.SlotTracker = pm.NewRolloutSlotTracker()
+
+	rc, err := deploy.NewDurableRolloutController(
+		filepath.Join(deployBase, "rollouts.json"),
+		func(st deploy.RolloutStatus) {
+			p.SlotTracker.RecordSlotUpdate(pm.RolloutSlotStatus{
+				ServiceName:      st.ServiceName,
+				Phase:            string(st.Phase),
+				ActiveStableSlot: st.ActiveStableSlot,
+				CandidateSlot:    st.CandidateSlot,
+				StableWeight:     st.StableWeight,
+				CanaryWeight:     st.CanaryWeight,
+				UpdatedAt:        st.UpdatedAt,
+			})
+		},
+	)
+	if err != nil {
+		return err
+	}
+	p.Rollouts = rc
+
+	pmDir := strings.TrimSpace(p.opts.PMStateDir)
+	if pmDir == "" {
+		pmDir = filepath.Join(app.DataDir, "ops", "pm")
+	}
+	sup, err := pm.NewSupervisor(pm.SupervisorConfig{
+		StateDir: pmDir,
+		Observer: func(_ pm.LifecycleEvent) {
+			if app.Metrics != nil {
+				app.Metrics.Counter("rawgo_core_ops_pm_events_total").Inc()
+			}
+		},
+	})
+	if err != nil {
+		return err
+	}
+	p.Supervisor = sup
+
+	app.Health.Register("ops.pm", func(_ context.Context) error {
+		for _, st := range p.Supervisor.List() {
+			if st.State == pm.StateCrashLoop {
+				return fmt.Errorf("process %s is in crash_loop", st.InstanceID)
+			}
+		}
+		return nil
+	})
+
+	vaultDir := strings.TrimSpace(p.opts.VaultDir)
+	if vaultDir == "" {
+		vaultDir = filepath.Join(app.DataDir, "ops", "vault")
+	}
+	v, err := vault.Open(vaultDir)
+	if err != nil {
+		return err
+	}
+	st := v.Status()
+	if !st.Initialized {
+		shares, initErr := v.Initialize(3, 5)
+		if initErr != nil {
+			return initErr
+		}
+		p.BootstrapShares = shares
+		if _, kErr := v.CreateKey("default-ops-kek"); kErr != nil {
+			return kErr
+		}
+		if p.opts.DisableUnseal {
+			v.Seal()
+		}
+	}
+	p.Vault = v
+
+	if p.opts.ACMEConfig != nil {
+		mgr, aErr := acme.NewManager(*p.opts.ACMEConfig)
+		if aErr != nil {
+			return aErr
+		}
+		p.ACME = mgr
+		app.Router.Mount("/.well-known/acme-challenge/", mgr.HTTP01Handler(http.NotFoundHandler()))
+	}
+
+	app.RegisterOperation("ops.pm.list", func(_ context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return p.Supervisor.List(), nil
+	})
+	app.RegisterOperation("ops.deploy.profiles", func(_ context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return deploy.BuiltinProfileCatalog(), nil
+	})
+
+	app.Router.Handle(http.MethodGet, "/_packs/ops/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		vStatus := p.Vault.Status()
+		profiles := deploy.BuiltinProfileCatalog()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"pack":            "ops",
+			"vault_initialized": vStatus.Initialized,
+			"vault_sealed":    vStatus.Sealed,
+			"pm_processes":    len(p.Supervisor.List()),
+			"deploy_profiles": len(profiles),
+			"acme_configured": p.ACME != nil,
+		})
+	}))
+	return nil
+}
+
+// OpenReleaseLayout opens a crash-safe immutable release directory layout (releases/, current, shared/) under rootDir.
+func (p *Pack) OpenReleaseLayout(rootDir string) (*deploy.ReleaseLayout, error) {
+	return deploy.OpenReleaseLayout(rootDir)
+}
+
+func (p *Pack) Start(ctx context.Context) error {
+	if p.ACME != nil {
+		return p.ACME.Start(ctx)
+	}
+	return nil
+}
+
+func (p *Pack) Shutdown(ctx context.Context) error {
+	var firstErr error
+	if p.ACME != nil {
+		if err := p.ACME.Shutdown(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if p.Supervisor != nil {
+		if err := p.Supervisor.Shutdown(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if p.Vault != nil {
+		p.Vault.Seal()
+	}
+	return firstErr
+}

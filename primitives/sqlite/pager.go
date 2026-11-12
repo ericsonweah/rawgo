@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 var journalMagic = [8]byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7}
@@ -19,36 +20,51 @@ type pagerSnapshot struct {
 	dirty     map[uint32][]byte
 }
 
-// pager manages 4096-byte pages, the SQLite hot rollback journal, freelist pages,
-// and overflow chains for both file-backed and :memory: databases.
+// pager manages 4096-byte pages, the SQLite hot rollback journal, SQLite3 WAL mode,
+// freelist pages, and overflow chains for both file-backed and :memory: databases.
 type pager struct {
-	path      string
-	inMemory  bool
-	readOnly  bool
-	file      *os.File
-	header    Header
-	pageCount uint32
-	baseCache map[uint32][]byte
+	path        string
+	inMemory    bool
+	readOnly    bool
+	journalMode string // "delete", "truncate", "memory", "wal"
+	file        *os.File
+	header      Header
+	pageCount   uint32
+	baseStore   *basePageStore
+	wal         *walManager
 
-	inTx        bool
-	txHeader    Header
-	txPageCount uint32
-	txDirty     map[uint32][]byte
+	// Read-only WAL snapshot fields (used by concurrent snapshot readers).
+	isSnapshot   bool
+	snapWALFrame uint32
+
+	inTx              bool
+	holdsWALWriteLock bool
+	txBaseWALFrame    uint32
+	txSpilledCount    int
+	txHeader          Header
+	txPageCount       uint32
+	txDirty           map[uint32][]byte
 
 	// Test hook invoked after journal fsync (and optional partial main-file write)
 	// before journal deletion to test crash recovery deterministically.
 	crashAfterJournalSync func(dbFile *os.File) error
+
+	// Test hook invoked after intermediate uncommitted WAL frames (DBSizeAfterCommit=0)
+	// are written to <db>-wal before the commit frame is written.
+	crashAfterWALUncommittedWrite func(walFile *os.File) error
 }
 
 func openPager(path string, readOnly bool) (*pager, error) {
 	inMem := path == "" || path == ":memory:"
 	p := &pager{
-		path:      path,
-		inMemory:  inMem,
-		readOnly:  readOnly,
-		baseCache: make(map[uint32][]byte),
+		path:        path,
+		inMemory:    inMem,
+		readOnly:    readOnly,
+		journalMode: "delete",
+		baseStore:   newBasePageStore(),
 	}
 	if inMem {
+		p.journalMode = "memory"
 		p.initFreshMemory()
 		return p, nil
 	}
@@ -108,16 +124,85 @@ func openPager(path string, readOnly bool) (*pager, error) {
 	}
 	p.header = hdr
 	p.pageCount = filePages
+
+	// Activate WAL mode if header indicates WAL (WriteVersion=2 or ReadVersion=2) or <path>-wal exists on disk.
+	hasWALFile := false
+	if walInfo, werr := os.Stat(path + "-wal"); werr == nil && walInfo.Size() >= WALHeaderSize {
+		hasWALFile = true
+	}
+	if hdr.WriteVersion == 2 || hdr.ReadVersion == 2 || hasWALFile {
+		wal, err := acquireSharedWAL(path, readOnly, hdr, filePages)
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		p.wal = wal
+		p.baseStore = wal.baseStore
+		p.journalMode = "wal"
+		maxF, _, _, dbPages, dbHdr := wal.currentCommittedState()
+		p.header = dbHdr
+		p.pageCount = dbPages
+		if readOnly {
+			p.isSnapshot = true
+			p.snapWALFrame = maxF
+		}
+	}
+
 	return p, nil
 }
 
 func (p *pager) close() error {
-	if p.file != nil {
+	if p.inTx {
+		p.rollbackTx()
+	}
+	var walErr error
+	if p.wal != nil && !p.isSnapshot {
+		walErr = p.wal.release()
+		p.wal = nil
+	}
+	if p.file != nil && !p.isSnapshot {
 		err := p.file.Close()
 		p.file = nil
-		return err
+		if err != nil {
+			return err
+		}
 	}
-	return nil
+	return walErr
+}
+
+// newSnapshotPager creates a lightweight, lock-free read-only pager pinned at a consistent WAL snapshot.
+func (p *pager) newSnapshotPager() (*pager, func()) {
+	if p.wal != nil {
+		pinID, maxF, dbPages, dbHdr := p.wal.acquirePin()
+		snap := &pager{
+			path:         p.path,
+			inMemory:     false,
+			readOnly:     true,
+			journalMode:  "wal",
+			file:         p.file,
+			header:       dbHdr,
+			pageCount:    dbPages,
+			baseStore:    p.baseStore,
+			wal:          p.wal,
+			isSnapshot:   true,
+			snapWALFrame: maxF,
+		}
+		return snap, func() {
+			p.wal.releasePin(pinID)
+		}
+	}
+	snap := &pager{
+		path:        p.path,
+		inMemory:    p.inMemory,
+		readOnly:    true,
+		journalMode: p.journalMode,
+		file:        p.file,
+		header:      p.header,
+		pageCount:   p.pageCount,
+		baseStore:   p.baseStore,
+		isSnapshot:  true,
+	}
+	return snap, func() {}
 }
 
 func makeEmptyLeafTablePage1(hdr Header) ([]byte, error) {
@@ -146,7 +231,7 @@ func (p *pager) initFreshMemory() {
 	page1, _ := makeEmptyLeafTablePage1(hdr)
 	p.header = hdr
 	p.pageCount = 1
-	p.baseCache[1] = page1
+	p.baseStore.put(1, page1)
 }
 
 func (p *pager) initFreshFile() error {
@@ -163,7 +248,7 @@ func (p *pager) initFreshFile() error {
 	}
 	p.header = hdr
 	p.pageCount = 1
-	p.baseCache[1] = page1
+	p.baseStore.put(1, page1)
 	return nil
 }
 
@@ -270,12 +355,26 @@ func (p *pager) currentHeader() Header {
 	if p.inTx {
 		return p.txHeader
 	}
+	if p.isSnapshot {
+		return p.header
+	}
+	if p.wal != nil {
+		_, _, _, _, hdr := p.wal.currentCommittedState()
+		return hdr
+	}
 	return p.header
 }
 
 func (p *pager) currentPageCount() uint32 {
 	if p.inTx {
 		return p.txPageCount
+	}
+	if p.isSnapshot {
+		return p.pageCount
+	}
+	if p.wal != nil {
+		_, _, _, pages, _ := p.wal.currentCommittedState()
+		return pages
 	}
 	return p.pageCount
 }
@@ -289,12 +388,33 @@ func (p *pager) pageSize() int {
 }
 
 func (p *pager) beginTx() error {
-	if p.readOnly {
+	if p.readOnly || p.isSnapshot {
 		return errors.New("sqlite: cannot start write transaction on read-only database")
 	}
 	if p.inTx {
 		return fmt.Errorf("%w: transaction already active", ErrTransactionState)
 	}
+
+	if p.wal != nil {
+		p.wal.writeMu.Lock()
+		p.holdsWALWriteLock = true
+		if err := p.refreshFromDiskIfChanged(); err != nil {
+			p.holdsWALWriteLock = false
+			p.wal.writeMu.Unlock()
+			return err
+		}
+		maxF, _, _, dbPages, dbHdr := p.wal.currentCommittedState()
+		p.header = dbHdr
+		p.pageCount = dbPages
+		p.txBaseWALFrame = maxF
+		p.txSpilledCount = 0
+		p.inTx = true
+		p.txHeader = dbHdr
+		p.txPageCount = dbPages
+		p.txDirty = make(map[uint32][]byte)
+		return nil
+	}
+
 	// Reload disk header if another external process (such as /usr/bin/sqlite3) modified the file.
 	if !p.inMemory && p.file != nil {
 		if err := p.refreshFromDiskIfChanged(); err != nil {
@@ -309,7 +429,7 @@ func (p *pager) beginTx() error {
 }
 
 func (p *pager) refreshFromDiskIfChanged() error {
-	if p.inMemory || p.file == nil {
+	if p.inMemory || p.file == nil || p.isSnapshot {
 		return nil
 	}
 	info, err := p.file.Stat()
@@ -328,18 +448,76 @@ func (p *pager) refreshFromDiskIfChanged() error {
 		return err
 	}
 	filePages := uint32(info.Size() / int64(diskHdr.PageSize))
+	if diskHdr.DatabaseSizePages == 0 || diskHdr.VersionValidFor != diskHdr.FileChangeCounter {
+		diskHdr.DatabaseSizePages = filePages
+	}
+
+	if p.wal != nil {
+		walChanged, werr := p.wal.refreshFromDiskIfExternal(diskHdr, filePages)
+		if werr != nil {
+			return werr
+		}
+		_, _, _, dbPages, dbHdr := p.wal.currentCommittedState()
+		if walChanged || dbHdr.FileChangeCounter != p.header.FileChangeCounter || dbPages != p.pageCount || dbHdr.SchemaCookie != p.header.SchemaCookie {
+			p.header = dbHdr
+			p.pageCount = dbPages
+			if walChanged {
+				p.baseStore.clear()
+			}
+		}
+		return nil
+	}
+
+	// Check if an external process switched the database to WAL mode while idle.
+	if diskHdr.WriteVersion == 2 || diskHdr.ReadVersion == 2 {
+		wal, werr := acquireSharedWAL(p.path, p.readOnly, diskHdr, filePages)
+		if werr == nil {
+			p.wal = wal
+			p.baseStore = wal.baseStore
+			p.journalMode = "wal"
+			_, _, _, dbPages, dbHdr := wal.currentCommittedState()
+			p.header = dbHdr
+			p.pageCount = dbPages
+			return nil
+		}
+	}
+
 	if diskHdr.FileChangeCounter != p.header.FileChangeCounter || filePages != p.pageCount || diskHdr.SchemaCookie != p.header.SchemaCookie {
 		diskHdr.DatabaseSizePages = filePages
 		p.header = diskHdr
 		p.pageCount = filePages
-		p.baseCache = make(map[uint32][]byte)
+		p.baseStore.clear()
 	}
 	return nil
 }
 
 func (p *pager) rollbackTx() {
+	if p.wal != nil && p.holdsWALWriteLock {
+		p.wal.rollbackUncommitted()
+	}
 	p.inTx = false
 	p.txDirty = nil
+	p.txSpilledCount = 0
+	if p.holdsWALWriteLock {
+		p.holdsWALWriteLock = false
+		p.wal.writeMu.Unlock()
+	}
+}
+
+// spillUncommittedWAL appends uncommitted frames (DBSizeAfterCommit=0) beyond maxCommittedFrame
+// during an active multi-page WAL write transaction without advancing maxCommittedFrame.
+func (p *pager) spillUncommittedWAL() error {
+	if !p.inTx || p.wal == nil || !p.holdsWALWriteLock || len(p.txDirty) == 0 {
+		return nil
+	}
+	if len(p.txDirty) <= p.txSpilledCount {
+		return nil
+	}
+	if err := p.wal.appendUncommittedFrames(p.txDirty, p.txHeader.PageSize); err != nil {
+		return err
+	}
+	p.txSpilledCount = len(p.txDirty)
+	return nil
 }
 
 func (p *pager) snapshot() pagerSnapshot {
@@ -369,22 +547,26 @@ func (p *pager) restore(snap pagerSnapshot) {
 }
 
 func (p *pager) getBasePage(pgno uint32) ([]byte, error) {
-	if pgno == 0 || pgno > p.pageCount {
-		return nil, fmt.Errorf("%w: base page %d out of range (1..%d)", ErrCorruptPage, pgno, p.pageCount)
+	maxPg := p.currentPageCount()
+	if pgno == 0 || pgno > maxPg {
+		return nil, fmt.Errorf("%w: base page %d out of range (1..%d)", ErrCorruptPage, pgno, maxPg)
 	}
-	if cached, ok := p.baseCache[pgno]; ok {
+	if cached, ok := p.baseStore.get(pgno); ok {
 		return cached, nil
 	}
 	if p.inMemory {
 		return nil, fmt.Errorf("%w: missing in-memory page %d", ErrCorruptPage, pgno)
 	}
-	ps := int(p.header.PageSize)
+	ps := p.pageSize()
 	buf := make([]byte, ps)
 	offset := int64(pgno-1) * int64(ps)
 	if _, err := p.file.ReadAt(buf, offset); err != nil {
+		if errors.Is(err, io.EOF) && p.wal != nil {
+			return buf, nil
+		}
 		return nil, err
 	}
-	p.baseCache[pgno] = buf
+	p.baseStore.put(pgno, buf)
 	return buf, nil
 }
 
@@ -397,6 +579,25 @@ func (p *pager) readPage(pgno uint32) ([]byte, error) {
 	if p.inTx {
 		if dirty, ok := p.txDirty[pgno]; ok {
 			return dirty, nil
+		}
+	}
+	if p.wal != nil {
+		var walLimit uint32
+		if p.isSnapshot {
+			walLimit = p.snapWALFrame
+		} else if p.inTx {
+			walLimit = p.txBaseWALFrame
+		} else {
+			walLimit, _, _, _, _ = p.wal.currentCommittedState()
+		}
+		if walLimit > 0 {
+			buf, found, err := p.wal.lookupPage(pgno, walLimit)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				return buf, nil
+			}
 		}
 	}
 	return p.getBasePage(pgno)
@@ -448,8 +649,7 @@ func (p *pager) commitTx() error {
 		return fmt.Errorf("%w: commitTx with no active transaction", ErrTransactionState)
 	}
 	if len(p.txDirty) == 0 && p.txHeader == p.header && p.txPageCount == p.pageCount {
-		p.inTx = false
-		p.txDirty = nil
+		p.rollbackTx()
 		return nil
 	}
 
@@ -462,16 +662,7 @@ func (p *pager) commitTx() error {
 	}
 
 	if p.inMemory {
-		for pgno, data := range p.txDirty {
-			cp := make([]byte, len(data))
-			copy(cp, data)
-			p.baseCache[pgno] = cp
-		}
-		for pgno := range p.baseCache {
-			if pgno > p.txPageCount {
-				delete(p.baseCache, pgno)
-			}
-		}
+		p.baseStore.applyBatch(p.txDirty, p.txPageCount)
 		p.header = p.txHeader
 		p.pageCount = p.txPageCount
 		p.inTx = false
@@ -479,17 +670,37 @@ func (p *pager) commitTx() error {
 		return nil
 	}
 
-	// File-backed atomic commit using SQLite rollback journal (<path>-journal).
+	// WAL Mode Commit: append frames to <path>-wal, fsync, and publish new committed watermark.
+	if p.wal != nil {
+		err := p.wal.commitTransaction(p.txDirty, p.txHeader, p.txPageCount, p.crashAfterWALUncommittedWrite)
+		if err != nil {
+			return err
+		}
+		p.header = p.txHeader
+		p.pageCount = p.txPageCount
+		p.inTx = false
+		p.txDirty = nil
+		p.txSpilledCount = 0
+		if p.holdsWALWriteLock {
+			p.holdsWALWriteLock = false
+			p.wal.writeMu.Unlock()
+		}
+		return nil
+	}
+
+	// Classic Rollback Journal Commit (DELETE / TRUNCATE / MEMORY).
 	jPath := p.path + "-journal"
-	if err := p.writeAndSyncJournal(jPath); err != nil {
-		return err
+	if p.journalMode != "memory" {
+		if err := p.writeAndSyncJournal(jPath); err != nil {
+			return err
+		}
 	}
 
 	if p.crashAfterJournalSync != nil {
 		if err := p.crashAfterJournalSync(p.file); err != nil {
 			p.inTx = false
 			p.txDirty = nil
-			p.baseCache = make(map[uint32][]byte)
+			p.baseStore.clear()
 			return err
 		}
 	}
@@ -512,25 +723,177 @@ func (p *pager) commitTx() error {
 	if err := p.file.Sync(); err != nil {
 		return err
 	}
-	if err := os.Remove(jPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
-	for pgno, data := range p.txDirty {
-		cp := make([]byte, len(data))
-		copy(cp, data)
-		p.baseCache[pgno] = cp
-	}
-	for pgno := range p.baseCache {
-		if pgno > p.txPageCount {
-			delete(p.baseCache, pgno)
+	if p.journalMode == "truncate" {
+		if err := os.Truncate(jPath, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else if p.journalMode != "memory" {
+		if err := os.Remove(jPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	}
+
+	p.baseStore.applyBatch(p.txDirty, p.txPageCount)
 	p.header = p.txHeader
 	p.pageCount = p.txPageCount
 	p.inTx = false
 	p.txDirty = nil
 	return nil
+}
+
+// setJournalMode transitions the pager between WAL, DELETE, TRUNCATE, and MEMORY journal modes.
+func (p *pager) setJournalMode(requested string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(requested))
+	if p.inMemory {
+		return "memory", nil
+	}
+	if p.readOnly || p.isSnapshot {
+		return p.journalMode, errors.New("sqlite: cannot change journal_mode on read-only database")
+	}
+
+	switch mode {
+	case "wal", "delete", "truncate", "memory":
+	default:
+		return p.journalMode, fmt.Errorf("%w: unsupported journal_mode %q", ErrSyntax, requested)
+	}
+
+	if mode == p.journalMode {
+		return p.journalMode, nil
+	}
+	if p.inTx && (mode == "wal" || p.journalMode == "wal") {
+		return p.journalMode, fmt.Errorf("%w: cannot change into or out of wal mode from within a transaction", ErrTransactionState)
+	}
+
+	if mode == "wal" {
+		// Remove any stale 0-byte journal file left by TRUNCATE mode.
+		_ = os.Remove(p.path + "-journal")
+
+		pg1, err := p.getBasePage(1)
+		if err != nil {
+			return p.journalMode, err
+		}
+		cp1 := make([]byte, len(pg1))
+		copy(cp1, pg1)
+
+		newHdr := p.header
+		newHdr.WriteVersion = 2
+		newHdr.ReadVersion = 2
+		newHdr.FileChangeCounter++
+		newHdr.DatabaseSizePages = p.pageCount
+		newHdr.VersionValidFor = newHdr.FileChangeCounter
+		newHdr.SQLiteVersion = SQLiteVersionNumber
+		hb, err := newHdr.MarshalBinary()
+		if err != nil {
+			return p.journalMode, err
+		}
+		copy(cp1[0:HeaderSize], hb[:])
+		if _, err := p.file.WriteAt(cp1, 0); err != nil {
+			return p.journalMode, err
+		}
+		if err := p.file.Sync(); err != nil {
+			return p.journalMode, err
+		}
+
+		wal, err := acquireSharedWAL(p.path, false, newHdr, p.pageCount)
+		if err != nil {
+			return p.journalMode, err
+		}
+		if err := wal.ensureHeaderInitialized(newHdr.PageSize); err != nil {
+			_ = wal.release()
+			return p.journalMode, err
+		}
+		wal.baseStore.put(1, cp1)
+
+		p.header = newHdr
+		p.wal = wal
+		p.baseStore = wal.baseStore
+		p.journalMode = "wal"
+		return "wal", nil
+	}
+
+	// Leaving WAL mode -> checkpoint all committed frames into main DB file, delete <db>-wal, restore WriteVersion=1, ReadVersion=1.
+	if p.journalMode == "wal" && p.wal != nil {
+		busy, _, _, newHdr, newPages, err := p.wal.checkpoint(WALCheckpointTruncate, p.file)
+		if err != nil {
+			return p.journalMode, err
+		}
+		if busy != 0 {
+			return p.journalMode, errors.New("sqlite: database is locked by active WAL snapshot readers")
+		}
+		if err := p.wal.closeAndRemoveFiles(); err != nil {
+			return p.journalMode, err
+		}
+		p.wal = nil
+		p.baseStore = newBasePageStore()
+
+		ps := int(newHdr.PageSize)
+		pg1 := make([]byte, ps)
+		if _, err := p.file.ReadAt(pg1, 0); err != nil {
+			return p.journalMode, err
+		}
+		newHdr.WriteVersion = 1
+		newHdr.ReadVersion = 1
+		newHdr.FileChangeCounter++
+		newHdr.DatabaseSizePages = newPages
+		newHdr.VersionValidFor = newHdr.FileChangeCounter
+		newHdr.SQLiteVersion = SQLiteVersionNumber
+		hb, err := newHdr.MarshalBinary()
+		if err != nil {
+			return p.journalMode, err
+		}
+		copy(pg1[0:HeaderSize], hb[:])
+		if _, err := p.file.WriteAt(pg1, 0); err != nil {
+			return p.journalMode, err
+		}
+		if err := p.file.Sync(); err != nil {
+			return p.journalMode, err
+		}
+		p.header = newHdr
+		p.pageCount = newPages
+		p.baseStore.put(1, pg1)
+		p.journalMode = mode
+		return mode, nil
+	}
+
+	if p.journalMode == "truncate" && mode != "truncate" {
+		_ = os.Remove(p.path + "-journal")
+	}
+	p.journalMode = mode
+	return mode, nil
+}
+
+// walCheckpoint executes PRAGMA wal_checkpoint(PASSIVE|FULL|RESTART|TRUNCATE).
+func (p *pager) walCheckpoint(modeStr string) (busy int, logFrames int, ckptFrames int, err error) {
+	if p.inTx {
+		return 0, 0, 0, fmt.Errorf("%w: cannot checkpoint from within an active write transaction", ErrTransactionState)
+	}
+	var mode WALCheckpointMode
+	switch strings.ToUpper(strings.TrimSpace(modeStr)) {
+	case "", "PASSIVE":
+		mode = WALCheckpointPassive
+	case "FULL":
+		mode = WALCheckpointFull
+	case "RESTART":
+		mode = WALCheckpointRestart
+	case "TRUNCATE":
+		mode = WALCheckpointTruncate
+	default:
+		return 0, 0, 0, fmt.Errorf("%w: unknown wal_checkpoint mode %q", ErrSyntax, modeStr)
+	}
+
+	if p.wal == nil || p.inMemory {
+		return 0, -1, -1, nil
+	}
+	if p.readOnly || p.isSnapshot {
+		return 1, 0, 0, errors.New("sqlite: cannot checkpoint read-only database")
+	}
+	b, l, c, newHdr, newPages, err := p.wal.checkpoint(mode, p.file)
+	if err != nil {
+		return b, l, c, err
+	}
+	p.header = newHdr
+	p.pageCount = newPages
+	return b, l, c, nil
 }
 
 func (p *pager) writeAndSyncJournal(jPath string) error {

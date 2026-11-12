@@ -68,17 +68,17 @@ func generateMVCHTTP3TLS(t *testing.T) (*tls.Config, *tls.Config) {
 }
 
 func TestNextLevelThreeTracksEndToEndMVCIntegration(t *testing.T) {
-	// 1. Verify 292 integrated standalone primitives with sqlite, mcp, lsp, and quic v0.2.0.
+	// 1. Verify 300 integrated standalone primitives with sqlite, mcp, lsp, and quic.
 	prims := mvc.IntegratedPrimitives()
-	if len(prims) != 292 {
-		t.Fatalf("IntegratedPrimitives count = %d, want 292", len(prims))
+	if len(prims) != 300 {
+		t.Fatalf("IntegratedPrimitives count = %d, want 300", len(prims))
 	}
 	byName := make(map[string]string, len(prims))
 	for _, p := range prims {
 		byName[p.Name] = p.Version
 	}
 	for wantName, wantVer := range map[string]string{
-		"sqlite": "v0.1.0",
+		"sqlite": "v0.2.0",
 		"mcp":    "v0.1.0",
 		"lsp":    "v0.1.0",
 		"quic":   "v0.2.0",

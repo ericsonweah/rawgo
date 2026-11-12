@@ -1,16 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"time"
 
 	"rawgo.local/mvc/core"
 	aipack "rawgo.local/mvc/packs/ai"
+	commercepack "rawgo.local/mvc/packs/commerce"
 	datapack "rawgo.local/mvc/packs/data"
+	obspack "rawgo.local/mvc/packs/observability"
+	opspack "rawgo.local/mvc/packs/ops"
+	protocolpack "rawgo.local/mvc/packs/protocol"
 	"rawgo.local/primitives/config"
+	"rawgo.local/primitives/feature"
 	"rawgo.local/primitives/mcp"
 )
 
@@ -28,10 +35,14 @@ func runDemo() (int, string, error) {
 
 	dp := datapack.New()
 	ap := aipack.New()
+	pp := protocolpack.New()
+	op := opspack.New()
+	obp := obspack.New()
+	cp := commercepack.New()
 
 	app, err := core.New(core.Options{
 		Config:     cfg,
-		Extensions: []core.Extension{dp, ap},
+		Extensions: []core.Extension{dp, ap, pp, op, obp, cp},
 	})
 	if err != nil {
 		return 0, "", err
@@ -47,8 +58,20 @@ func runDemo() (int, string, error) {
 	if _, err := dp.SQLiteDB.ExecContext(ctx, `CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)`); err != nil {
 		return 0, "", err
 	}
-	if _, err := dp.SQLiteDB.ExecContext(ctx, `INSERT INTO notes (title) VALUES (?)`, "Lean Core + Pure-Go SQLite + MCP"); err != nil {
+	if _, err := dp.SQLiteDB.ExecContext(ctx, `INSERT INTO notes (title) VALUES (?)`, "Lean Core + 6 Domain Packs + Pure-Go SQLite + MCP"); err != nil {
 		return 0, "", err
+	}
+	if err := op.Vault.PutSecret("app/stripe", map[string]string{"mode": "deterministic"}); err != nil {
+		return 0, "", err
+	}
+	if err := cp.Features.Upsert(feature.Flag{Key: "pdf_invoices", Enabled: true, RolloutBasisPoints: 10000}); err != nil {
+		return 0, "", err
+	}
+	pdfOut, err := cp.RenderInvoicePDF("INV-CORE-01", "en-US", "USD", []commercepack.InvoiceLine{
+		{Description: "Core Domain Pack Suite", Quantity: 1, UnitMinor: 9900},
+	})
+	if err != nil || !bytes.HasPrefix(pdfOut.Bytes, []byte("%PDF-1.7")) {
+		return 0, "", fmt.Errorf("RenderInvoicePDF failed: %v", err)
 	}
 
 	app.RegisterOperation("notes.latest", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
@@ -56,11 +79,20 @@ func runDemo() (int, string, error) {
 		if qerr := dp.SQLiteDB.QueryRowContext(opCtx, `SELECT title FROM notes ORDER BY id DESC LIMIT 1`).Scan(&title); qerr != nil {
 			return nil, qerr
 		}
-		return map[string]any{"title": title}, nil
+		return map[string]any{"title": title, "invoice_pages": pdfOut.PageCount}, nil
 	})
 
-	srv := httptest.NewServer(app.Handler())
+	srv := httptest.NewServer(obp.Middleware(app.Handler()))
 	defer srv.Close()
+
+	wafResp, err := http.Get(srv.URL + "/.env")
+	if err != nil {
+		return 0, "", err
+	}
+	wafResp.Body.Close()
+	if wafResp.StatusCode != http.StatusForbidden {
+		return 0, "", fmt.Errorf("expected WAF 403 on /.env, got %d", wafResp.StatusCode)
+	}
 
 	mcpCli, err := mcp.DialHTTP(ctx, srv.URL+"/_mcp", mcp.HTTPClientConfig{})
 	if err != nil {

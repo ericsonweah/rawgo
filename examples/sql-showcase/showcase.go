@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"embed"
@@ -15,9 +16,10 @@ import (
 
 	rawsql "rawgo.local/primitives/sql"
 	_ "rawgo.local/primitives/sql/mysql"
+	"rawgo.local/primitives/sql/postgres"
 )
 
-//go:embed migrations/*.sql
+//go:embed migrations/*.sql migrations_postgres/*.sql
 var showcaseMigrationsFS embed.FS
 
 // AccountMeta holds structured JSON metadata stored in the ledger_accounts.meta column.
@@ -272,43 +274,56 @@ func (s *LedgerService) RunSettlementWorker(ctx context.Context, jobs <-chan Tra
 	}
 }
 
-// ShowcaseSummary captures verified outcomes across all 5 standalone showcase scenarios.
+// ShowcaseSummary captures verified outcomes across all standalone showcase scenarios.
 type ShowcaseSummary struct {
-	DirectDriverServerVersion string
-	DirectDriverComputedSum   int64
-	BorrowedHandlePreservedDB bool
-	FinalAccount1Balance      string
-	FinalAccount2Balance      string
-	AppliedMigrations         int
-	DirtyRecoveryVerified     bool
-	StreamedAccountCount      int
-	QueryCancellationVerified bool
+	DirectDriverServerVersion    string
+	DirectDriverComputedSum      int64
+	BorrowedHandlePreservedDB    bool
+	FinalAccount1Balance         string
+	FinalAccount2Balance         string
+	AppliedMigrations            int
+	DirtyRecoveryVerified        bool
+	StreamedAccountCount         int
+	QueryCancellationVerified    bool
+	PostgresListenNotifyVerified bool
+	PostgresCopyVerified         bool
 }
 
-// ExecuteAllScenarios runs all 5 standalone rawgo-sql verification scenarios end-to-end.
+// ExecuteAllScenarios runs all standalone rawgo-sql verification scenarios end-to-end.
 func ExecuteAllScenarios(ctx context.Context, dsn string, dialect rawsql.Dialect, logOut io.Writer) (ShowcaseSummary, error) {
 	var summary ShowcaseSummary
+	isPostgres := dialect.Name() == "postgres"
+	driverName := "rawgo-mysql"
+	directQuery := "SELECT VERSION(), ? + ?"
+	migrationsDir := "migrations"
+	sleepQuery := "SELECT SLEEP(5)"
+	if isPostgres {
+		driverName = "rawgo-pg"
+		directQuery = "SELECT VERSION(), $1::bigint + $2::bigint"
+		migrationsDir = "migrations_postgres"
+		sleepQuery = "SELECT pg_sleep(5)"
+	}
 
 	// -------------------------------------------------------------------------
 	// Scenario 1: Plain Go program using RawGo's wire driver via database/sql
 	// -------------------------------------------------------------------------
-	plainDB, err := sql.Open("rawgo-mysql", dsn)
+	plainDB, err := sql.Open(driverName, dsn)
 	if err != nil {
 		return summary, fmt.Errorf("scenario 1 open: %w", err)
 	}
-	if err := plainDB.QueryRowContext(ctx, "SELECT VERSION(), ? + ?", 19, 23).
+	if err := plainDB.QueryRowContext(ctx, directQuery, int64(19), int64(23)).
 		Scan(&summary.DirectDriverServerVersion, &summary.DirectDriverComputedSum); err != nil {
 		_ = plainDB.Close()
 		return summary, fmt.Errorf("scenario 1 query: %w", err)
 	}
-	fmt.Fprintf(logOut, "[1/5] Direct database/sql driver verified against %s (19+23=%d)\n",
-		summary.DirectDriverServerVersion, summary.DirectDriverComputedSum)
+	fmt.Fprintf(logOut, "[1/5] Direct database/sql driver (%s) verified against %s (19+23=%d)\n",
+		driverName, summary.DirectDriverServerVersion, summary.DirectDriverComputedSum)
 
 	// -------------------------------------------------------------------------
 	// Scenario 4: Safe embedded migrations & dirty-state recovery
 	// -------------------------------------------------------------------------
 	ownedDB, err := rawsql.OpenAndVerify(ctx, rawsql.Config{
-		DriverName:             "rawgo-mysql",
+		DriverName:             driverName,
 		DSN:                    dsn,
 		Dialect:                dialect,
 		MaxOpenConns:           8,
@@ -322,7 +337,7 @@ func ExecuteAllScenarios(ctx context.Context, dsn string, dialect rawsql.Dialect
 	}
 	defer ownedDB.Close()
 
-	migs, err := rawsql.LoadMigrationsFS(showcaseMigrationsFS, "migrations")
+	migs, err := rawsql.LoadMigrationsFS(showcaseMigrationsFS, migrationsDir)
 	if err != nil {
 		_ = plainDB.Close()
 		return summary, fmt.Errorf("load embedded migrations: %w", err)
@@ -496,21 +511,54 @@ func ExecuteAllScenarios(ctx context.Context, dsn string, dialect rawsql.Dialect
 	}
 
 	cancelCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-	_, cancelErr := ownedDB.Exec(cancelCtx, "SELECT SLEEP(5)")
+	_, cancelErr := ownedDB.Exec(cancelCtx, sleepQuery)
 	cancel()
 	if !errors.Is(cancelErr, context.DeadlineExceeded) {
-		return summary, fmt.Errorf("expected DeadlineExceeded on canceled SLEEP(5), got: %v", cancelErr)
+		return summary, fmt.Errorf("expected DeadlineExceeded on canceled %s, got: %v", sleepQuery, cancelErr)
 	}
-	// Verify pool remains healthy immediately after out-of-band KILL QUERY cancellation!
+	// Verify pool remains healthy immediately after out-of-band query cancellation!
 	if err := ownedDB.Ping(ctx); err != nil {
 		return summary, fmt.Errorf("pool unhealthy after cancellation: %w", err)
 	}
 	summary.QueryCancellationVerified = true
 
+	// On PostgreSQL, additionally verify asynchronous LISTEN/NOTIFY and streaming COPY OUT / PGCOPY!
+	if isPostgres {
+		listener, err := postgres.DialListener(ctx, dsn)
+		if err != nil {
+			return summary, fmt.Errorf("postgres DialListener: %w", err)
+		}
+		if err := listener.Listen(ctx, "showcase_settlement"); err != nil {
+			_ = listener.Close()
+			return summary, fmt.Errorf("postgres Listen: %w", err)
+		}
+		if err := listener.Notify(ctx, "showcase_settlement", summary.FinalAccount1Balance); err != nil {
+			_ = listener.Close()
+			return summary, fmt.Errorf("postgres Notify: %w", err)
+		}
+		notif, err := listener.WaitForNotification(ctx)
+		_ = listener.Close()
+		if err != nil || notif.Channel != "showcase_settlement" || notif.Payload != summary.FinalAccount1Balance {
+			return summary, fmt.Errorf("postgres WaitForNotification mismatch: %+v (err=%v)", notif, err)
+		}
+		summary.PostgresListenNotifyVerified = true
+
+		var copyBuf bytes.Buffer
+		copyRows, err := postgres.CopyOut(ctx, ownedDB, "COPY (SELECT id, balance FROM ledger_accounts ORDER BY id) TO STDOUT WITH (FORMAT binary)", &copyBuf)
+		if err != nil || copyRows != 2 {
+			return summary, fmt.Errorf("postgres CopyOut binary failed: rows=%d err=%v", copyRows, err)
+		}
+		decoded, err := postgres.DecodeBinaryCopyRows(copyBuf.Bytes(), []uint32{postgres.OIDInt8, postgres.OIDNumeric})
+		if err != nil || len(decoded) != 2 || decoded[0][1] != "875.0000" || decoded[1][1] != "375.5000" {
+			return summary, fmt.Errorf("postgres DecodeBinaryCopyRows mismatch: %+v (err=%v)", decoded, err)
+		}
+		summary.PostgresCopyVerified = true
+	}
+
 	if err := ownedDB.Close(); err != nil {
 		return summary, fmt.Errorf("graceful shutdown failed: %w", err)
 	}
-	fmt.Fprintf(logOut, "[5/5] Incremental streaming (%d rows), out-of-band KILL QUERY cancellation, and graceful shutdown verified\n",
+	fmt.Fprintf(logOut, "[5/5] Incremental streaming (%d rows), out-of-band query cancellation, and graceful shutdown verified\n",
 		summary.StreamedAccountCount)
 
 	return summary, nil

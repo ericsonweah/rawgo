@@ -28,7 +28,8 @@ SQL wire protocols do not allow binding table or column identifiers as query par
 
 ## 5. Authentication Hardening
 
-- **Insecure Legacy Plugins Refused**: `mysql_old_password` (pre-4.1 broken hash) and `mysql_clear_password` are rejected unconditionally (`KindAuth`).
+- **Insecure Legacy Plugins Refused**: `mysql_old_password` (pre-4.1 broken hash) and `mysql_clear_password` are rejected unconditionally (`KindAuth`). On `rawgo-pg`, cleartext (`R=3`) and MD5 (`R=5`) password requests are refused unless `AllowCleartextPassword` / `AllowLegacyMD5` is explicitly enabled (`KindAuth`).
+- **PostgreSQL `SCRAM-SHA-256-PLUS` Channel Binding**: Over TLS (`*tls.Conn`), `rawgo-pg` negotiates `SCRAM-SHA-256-PLUS` (`p=tls-server-end-point` per RFC 5929 §4.1 binding the server leaf X.509 certificate digest into the SASL proof) when advertised by the server, enforces `channel_binding=require` against mechanism-stripping downgrades, and validates the server's final `v=` `ServerSignature` with constant-time `hmac.Equal`.
 - **`caching_sha2_password` Key Protection**: Over non-TLS TCP (`tls=disable`), if the server cache misses (`0x04`), `rawgo-mysql` **refuses** to fetch an unauthenticated RSA public key from the wire by default (preventing active MITM public-key substitution). Configure TLS (`tls=verify-full`), pin the server's RSA public key via `serverPubKeyFile=/path/to/public_key.pem`, or explicitly opt in via `allowPublicKeyRetrieval=true` on trusted loopback networks.
 
 ## 6. Secret Redaction & Bounded Wire Allocations

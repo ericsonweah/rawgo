@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -13,8 +14,8 @@ import (
 )
 
 func main() {
-	dsnFlag := flag.String("dsn", os.Getenv("RAWGO_SQL_DSN"), "MySQL/MariaDB DSN (if empty, provisions a disposable local server)")
-	dialectFlag := flag.String("dialect", "mysql", "SQL dialect: mysql or mariadb")
+	dsnFlag := flag.String("dsn", os.Getenv("RAWGO_SQL_DSN"), "MySQL/MariaDB/PostgreSQL DSN (if empty, provisions a disposable local server)")
+	dialectFlag := flag.String("dialect", "mysql", "SQL dialect: mysql, mariadb, or postgres")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -22,14 +23,17 @@ func main() {
 
 	dsn := *dsnFlag
 	dialect := rawsql.MySQL
-	if *dialectFlag == "mariadb" {
+	switch strings.ToLower(strings.TrimSpace(*dialectFlag)) {
+	case "mariadb":
 		dialect = rawsql.MariaDB
+	case "postgres", "postgresql", "pg":
+		dialect = rawsql.Postgres
 	}
 
 	var ephemeral *ephemeralServer
 	if dsn == "" {
 		var err error
-		ephemeral, err = startEphemeralServer()
+		ephemeral, err = startEphemeralServerForDialect(*dialectFlag)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "rawgo-sql showcase: %v\n", err)
 			os.Exit(1)
@@ -52,6 +56,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "showcase failed: %s\n", rawsql.SanitizeText(err.Error()))
 		os.Exit(1)
 	}
-	fmt.Printf("All 5 standalone rawgo-sql scenarios succeeded (Acct1=%s, Acct2=%s).\n",
-		summary.FinalAccount1Balance, summary.FinalAccount2Balance)
+	fmt.Printf("All standalone rawgo-sql scenarios succeeded on %s (Acct1=%s, Acct2=%s).\n",
+		dialect.Name(), summary.FinalAccount1Balance, summary.FinalAccount2Balance)
 }

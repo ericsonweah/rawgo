@@ -522,13 +522,34 @@ func auditModuleDeps(modDir string, allowFirstPartyPrimitives bool) error {
 	return nil
 }
 
+type scaffoldBuildOptions struct {
+	RawgoRoot          string
+	ModulePrefix       string
+	MVCVersion         string
+	StripLocalReplaces bool
+	Packs              []string
+}
+
+var supportedCorePackPrimitives = map[string][]string{
+	"ai":            {"ai", "vector", "search"},
+	"commerce":      {"payment", "pdf", "i18n", "feature"},
+	"data":          {"sql", "sqlite", "rawmongo", "bson"},
+	"observability": {"telemetry", "monitor", "waf"},
+	"ops":           {"deploy", "pm", "vault", "acme"},
+	"protocol":      {"rpc", "graphql", "ws", "quic"},
+}
+
 func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("scaffold", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	targetDir := fs.String("dir", "", "Target directory for generated application")
 	appName := fs.String("name", "starter", "Application name")
-	profile := fs.String("profile", "stdlib", "Starter profile: stdlib (default), core (20-primitive Core Kernel), or mvc (full 292-primitive MVC)")
+	profile := fs.String("profile", "stdlib", "Starter profile: stdlib (default), core (20-primitive Core Kernel), or mvc (full MVC)")
 	rawgoRoot := fs.String("rawgo-root", "", "Optional RawGo repo root for local replace directives in core/mvc profiles")
+	modulePrefix := fs.String("module-prefix", "rawgo.local", "Module namespace prefix for generated imports and requires")
+	mvcVersion := fs.String("mvc-version", "v0.1.0", "Target rawgo mvc module version in generated go.mod")
+	stripReplaces := fs.Bool("strip-local-replaces", false, "Omit local replace directives in generated go.mod (post-tag published mode)")
+	packsFlag := fs.String("packs", "", "Optional comma-separated domain packs for --profile core (ai,commerce,data,observability,ops,protocol)")
 	force := fs.Bool("force", false, "Allow overwriting existing scaffold files")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -551,6 +572,29 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	var packs []string
+	if strings.TrimSpace(*packsFlag) != "" {
+		if prof != "core" {
+			fmt.Fprintln(stderr, "scaffold error: --packs is only supported with --profile core")
+			return 2
+		}
+		seen := make(map[string]bool)
+		for _, rawP := range strings.Split(*packsFlag, ",") {
+			p := strings.ToLower(strings.TrimSpace(rawP))
+			if p == "" {
+				continue
+			}
+			if _, ok := supportedCorePackPrimitives[p]; !ok {
+				fmt.Fprintf(stderr, "scaffold error: unknown domain pack %q (expected ai, commerce, data, observability, ops, or protocol)\n", p)
+				return 2
+			}
+			if !seen[p] {
+				seen[p] = true
+				packs = append(packs, p)
+			}
+		}
+	}
+
 	absTarget, err := filepath.Abs(*targetDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "scaffold error: %v\n", err)
@@ -561,7 +605,13 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	goMod, mainGo, mainTestGo := buildScaffoldFiles(cleanName, prof, *rawgoRoot)
+	goMod, mainGo, mainTestGo := buildScaffoldFilesWithOptions(cleanName, prof, scaffoldBuildOptions{
+		RawgoRoot:          *rawgoRoot,
+		ModulePrefix:       strings.Trim(strings.TrimSpace(*modulePrefix), "/"),
+		MVCVersion:         strings.TrimSpace(*mvcVersion),
+		StripLocalReplaces: *stripReplaces,
+		Packs:              packs,
+	})
 
 	files := map[string]string{
 		"go.mod":       goMod,
@@ -589,8 +639,31 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 }
 
 func buildScaffoldFiles(cleanName, profile, rawgoRootFlag string) (string, string, string) {
+	return buildScaffoldFilesWithOptions(cleanName, profile, scaffoldBuildOptions{
+		RawgoRoot:    rawgoRootFlag,
+		ModulePrefix: "rawgo.local",
+		MVCVersion:   "v0.1.0",
+	})
+}
+
+func buildScaffoldFilesWithOptions(cleanName, profile string, opts scaffoldBuildOptions) (string, string, string) {
+	modPrefix := strings.Trim(strings.TrimSpace(opts.ModulePrefix), "/")
+	if modPrefix == "" {
+		modPrefix = "rawgo.local"
+	}
+	mvcVer := strings.TrimSpace(opts.MVCVersion)
+	if mvcVer == "" {
+		mvcVer = "v0.1.0"
+	}
+	rewriteMod := func(p string) string {
+		if modPrefix == "rawgo.local" {
+			return p
+		}
+		return strings.ReplaceAll(p, "rawgo.local/", modPrefix+"/")
+	}
+
 	if profile == "stdlib" {
-		goMod := fmt.Sprintf("module rawgo.local/generated/%s\n\ngo 1.27\n", cleanName)
+		goMod := fmt.Sprintf("module %s/generated/%s\n\ngo 1.27\n", modPrefix, cleanName)
 		mainGo := fmt.Sprintf(`package main
 
 import (
@@ -655,42 +728,93 @@ func TestGeneratedStarterApp(t *testing.T) {
 		return goMod, mainGo, mainTestGo
 	}
 
-	repoRoot := strings.TrimSpace(rawgoRootFlag)
-	if repoRoot == "" {
-		if detected, err := resolveRepoRoot("."); err == nil {
-			repoRoot = detected
+	repoRoot := strings.TrimSpace(opts.RawgoRoot)
+	if !opts.StripLocalReplaces {
+		if repoRoot == "" {
+			if detected, err := resolveRepoRoot("."); err == nil {
+				repoRoot = detected
+			}
+		} else if absR, err := filepath.Abs(repoRoot); err == nil {
+			repoRoot = absR
 		}
-	} else if absR, err := filepath.Abs(repoRoot); err == nil {
-		repoRoot = absR
+	}
+
+	versionByPrim := make(map[string]string)
+	for _, p := range mvc.IntegratedPrimitives() {
+		versionByPrim[p.Name] = p.Version
+	}
+	modLookupRoot := strings.TrimSpace(opts.RawgoRoot)
+	if modLookupRoot == "" {
+		modLookupRoot = repoRoot
+	}
+	if modLookupRoot != "" {
+		for k, v := range parseGoModPrimitiveVersions(filepath.Join(modLookupRoot, "mvc", "go.mod")) {
+			versionByPrim[k] = v
+		}
 	}
 
 	var modBuf strings.Builder
-	fmt.Fprintf(&modBuf, "module rawgo.local/generated/%s\n\ngo 1.27\n\nrequire (\n\trawgo.local/mvc v0.1.0\n", cleanName)
+	fmt.Fprintf(&modBuf, "module %s/generated/%s\n\ngo 1.27\n\nrequire (\n\t%s/mvc %s\n", modPrefix, cleanName, modPrefix, mvcVer)
 	if profile == "core" {
+		reqSeen := make(map[string]bool)
 		for _, p := range core.CorePrimitives() {
-			fmt.Fprintf(&modBuf, "\t%s %s\n", p.ModulePath, p.Version)
+			reqSeen[p.Name] = true
+			ver := versionByPrim[p.Name]
+			if ver == "" {
+				ver = p.Version
+			}
+			fmt.Fprintf(&modBuf, "\t%s %s\n", rewriteMod(p.ModulePath), ver)
+		}
+		for _, pk := range opts.Packs {
+			for _, primName := range supportedCorePackPrimitives[pk] {
+				if reqSeen[primName] {
+					continue
+				}
+				reqSeen[primName] = true
+				ver := versionByPrim[primName]
+				if ver == "" {
+					ver = "v0.1.0"
+				}
+				fmt.Fprintf(&modBuf, "\t%s/primitives/%s %s\n", modPrefix, primName, ver)
+			}
 		}
 	} else {
-		fmt.Fprintf(&modBuf, "\trawgo.local/primitives/config v0.1.0\n")
+		cfgVer := versionByPrim["config"]
+		if cfgVer == "" {
+			cfgVer = "v0.1.0"
+		}
+		fmt.Fprintf(&modBuf, "\t%s/primitives/config %s\n", modPrefix, cfgVer)
 	}
 	modBuf.WriteString(")\n")
 
-	if repoRoot != "" {
+	if !opts.StripLocalReplaces && repoRoot != "" {
 		modBuf.WriteString("\nreplace (\n")
-		fmt.Fprintf(&modBuf, "\trawgo.local/mvc => %s\n", filepath.ToSlash(filepath.Join(repoRoot, "mvc")))
-		if profile == "core" {
+		fmt.Fprintf(&modBuf, "\t%s/mvc => %s\n", modPrefix, filepath.ToSlash(filepath.Join(repoRoot, "mvc")))
+		if profile == "core" && len(opts.Packs) == 0 {
 			for _, p := range core.CorePrimitives() {
-				fmt.Fprintf(&modBuf, "\t%s => %s\n", p.ModulePath, filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
+				fmt.Fprintf(&modBuf, "\t%s => %s\n", rewriteMod(p.ModulePath), filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
 			}
 		} else {
 			for _, p := range mvc.IntegratedPrimitives() {
-				fmt.Fprintf(&modBuf, "\t%s => %s\n", p.ModulePath, filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
+				fmt.Fprintf(&modBuf, "\t%s => %s\n", rewriteMod(p.ModulePath), filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
 			}
 		}
 		modBuf.WriteString(")\n")
 	}
 
 	if profile == "core" {
+		var packImports strings.Builder
+		var packExprs []string
+		for _, pk := range opts.Packs {
+			alias := pk + "pack"
+			fmt.Fprintf(&packImports, "\t%s %q\n", alias, modPrefix+"/mvc/packs/"+pk)
+			packExprs = append(packExprs, alias+".New()")
+		}
+		coreOptsBody := "Config: cfg"
+		if len(packExprs) > 0 {
+			coreOptsBody = fmt.Sprintf("Config: cfg, Extensions: []core.Extension{%s}", strings.Join(packExprs, ", "))
+		}
+
 		mainGo := fmt.Sprintf(`package main
 
 import (
@@ -698,8 +822,8 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/mvc/core"
-	"rawgo.local/primitives/config"
+	%q
+%s	%q
 )
 
 func NewCoreApp(dataDir string) (*core.App, error) {
@@ -707,7 +831,7 @@ func NewCoreApp(dataDir string) (*core.App, error) {
 	cfg.Set("APP_NAME", %q)
 	cfg.Set("APP_SECRET", "generated-core-starter-secret-key-2026")
 	cfg.Set("DATA_DIR", dataDir)
-	app, err := core.New(core.Options{Config: cfg})
+	app, err := core.New(core.Options{%s})
 	if err != nil {
 		return nil, err
 	}
@@ -734,7 +858,7 @@ func main() {
 	defer app.Shutdown(ctx)
 	_ = http.ListenAndServe("127.0.0.1:8080", app.Handler())
 }
-`, cleanName, cleanName)
+`, modPrefix+"/mvc/core", packImports.String(), modPrefix+"/primitives/config", cleanName, coreOptsBody, cleanName)
 
 		mainTestGo := fmt.Sprintf(`package main
 
@@ -780,8 +904,8 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
+	%q
+	%q
 )
 
 func NewMVCApp(dataDir string) (*mvc.App, error) {
@@ -816,7 +940,7 @@ func main() {
 	defer app.Shutdown(ctx)
 	_ = app.ListenAndServeGraceful(ctx, "127.0.0.1:8080")
 }
-`, cleanName, cleanName)
+`, modPrefix+"/mvc", modPrefix+"/primitives/config", cleanName, cleanName)
 
 	mainTestGo := fmt.Sprintf(`package main
 

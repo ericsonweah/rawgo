@@ -1,0 +1,61 @@
+package observability_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"rawgo.local/mvc/core"
+	obspack "rawgo.local/mvc/packs/observability"
+	"rawgo.local/primitives/config"
+)
+
+func TestObservabilityPackStandaloneWithCore(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "ObsPackTest")
+	cfg.Set("APP_SECRET", "obs-pack-secret-key-2026-testing")
+	cfg.Set("DATA_DIR", t.TempDir())
+
+	pack := obspack.New(obspack.Options{NodeID: "obs-node-1"})
+	app, err := core.New(core.Options{
+		Config:     cfg,
+		Extensions: []core.Extension{pack},
+	})
+	if err != nil {
+		t.Fatalf("core.New: %v", err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	handler := pack.Middleware(app.Handler())
+
+	// 1. BPF rule blocks /.git/config
+	blockRec := httptest.NewRecorder()
+	reqBlock := httptest.NewRequest(http.MethodGet, "/.git/config", nil)
+	reqBlock.RemoteAddr = "127.0.0.1:54321"
+	handler.ServeHTTP(blockRec, reqBlock)
+	if blockRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on /.git/config, got %d (%s)", blockRec.Code, blockRec.Body.String())
+	}
+
+	// 2. Clean request emits traceparent and records span
+	okRec := httptest.NewRecorder()
+	reqOK := httptest.NewRequest(http.MethodGet, "/_packs/observability/status", nil)
+	reqOK.RemoteAddr = "127.0.0.1:54322"
+	handler.ServeHTTP(okRec, reqOK)
+	if okRec.Code != http.StatusOK || !strings.HasPrefix(okRec.Header().Get("traceparent"), "00-") {
+		t.Fatalf("expected 200 + traceparent, got code=%d tp=%q body=%s", okRec.Code, okRec.Header().Get("traceparent"), okRec.Body.String())
+	}
+
+	// 3. OTLP JSON endpoint exports recorded spans
+	otlpRec := httptest.NewRecorder()
+	app.ServeHTTP(otlpRec, httptest.NewRequest(http.MethodGet, "/_packs/observability/traces/otlp", nil))
+	if otlpRec.Code != http.StatusOK || !strings.Contains(otlpRec.Body.String(), "resourceSpans") {
+		t.Fatalf("unexpected OTLP export: code=%d body=%s", otlpRec.Code, otlpRec.Body.String())
+	}
+}

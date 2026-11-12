@@ -49,6 +49,8 @@ func decodeTableRow(ts *tableSchema, rowid int64, payload []byte) ([]Value, erro
 			out[i] = IntValue(rowid)
 		} else if i < len(raw) {
 			out[i] = raw[i]
+		} else if ts.Columns[i].HasLiteralDefault {
+			out[i] = ts.Columns[i].DefaultVal
 		} else {
 			out[i] = NullValue()
 		}
@@ -394,170 +396,6 @@ func (e *Engine) validateRowConstraints(ctx context.Context, ts *tableSchema, ro
 			}
 		}
 	}
-	if e.foreignKeys && len(ts.ForeignKeys) > 0 {
-		for _, fk := range ts.ForeignKeys {
-			allNonNull := true
-			fkVals := make([]Value, len(fk.LocalCols))
-			for i, ci := range fk.LocalCols {
-				fkVals[i] = logicalVals[ci]
-				if fkVals[i].IsNull() {
-					allNonNull = false
-				}
-			}
-			if !allNonNull {
-				continue
-			}
-			parent := e.catalog.tables[strings.ToLower(fk.RefTable)]
-			if parent == nil {
-				return fmt.Errorf("%w: FOREIGN KEY constraint failed (missing parent table %s)", ErrConstraint, fk.RefTable)
-			}
-			refColIndices := make([]int, len(fk.LocalCols))
-			if len(fk.RefCols) == 0 {
-				if len(parent.PKColIndices) != len(fk.LocalCols) {
-					return fmt.Errorf("%w: FOREIGN KEY target mismatch on %s", ErrConstraint, parent.Name)
-				}
-				copy(refColIndices, parent.PKColIndices)
-			} else {
-				for i, rc := range fk.RefCols {
-					ci, ok := parent.ColIndex[strings.ToLower(rc)]
-					if !ok {
-						return fmt.Errorf("%w: FOREIGN KEY unknown column %s.%s", ErrConstraint, parent.Name, rc)
-					}
-					refColIndices[i] = ci
-				}
-			}
-			matched := false
-			if len(refColIndices) == 1 && refColIndices[0] == parent.RowIDColIdx && fkVals[0].Kind() == KindInt64 {
-				_, ok, err := e.pager.tableGet(parent.RootPage, fkVals[0].Int64())
-				if err != nil {
-					return err
-				}
-				matched = ok
-			} else {
-				err := e.pager.tableScan(parent.RootPage, func(prid int64, payload []byte) (bool, error) {
-					pvals, err := decodeTableRow(parent, prid, payload)
-					if err != nil {
-						return false, err
-					}
-					eq := true
-					for i, rci := range refColIndices {
-						if CompareValues(ApplyAffinity(fkVals[i], parent.Columns[rci].Affinity), pvals[rci]) != 0 {
-							eq = false
-							break
-						}
-					}
-					if eq {
-						matched = true
-						return false, nil
-					}
-					return true, nil
-				})
-				if err != nil {
-					return err
-				}
-			}
-			if !matched {
-				return fmt.Errorf("%w: FOREIGN KEY constraint failed", ErrConstraint)
-			}
-		}
-	}
-	return nil
-}
-
-func (e *Engine) checkForeignKeysOnParentDelete(parent *tableSchema, parentRowID int64, parentVals []Value) error {
-	if !e.foreignKeys {
-		return nil
-	}
-	for _, child := range e.catalog.tables {
-		for _, fk := range child.ForeignKeys {
-			if !strings.EqualFold(fk.RefTable, parent.Name) {
-				continue
-			}
-			refColIndices := make([]int, len(fk.LocalCols))
-			if len(fk.RefCols) == 0 {
-				if len(parent.PKColIndices) != len(fk.LocalCols) {
-					continue
-				}
-				copy(refColIndices, parent.PKColIndices)
-			} else {
-				okAll := true
-				for i, rc := range fk.RefCols {
-					ci, ok := parent.ColIndex[strings.ToLower(rc)]
-					if !ok {
-						okAll = false
-						break
-					}
-					refColIndices[i] = ci
-				}
-				if !okAll {
-					continue
-				}
-			}
-
-			var depRowIDs []int64
-			err := e.pager.tableScan(child.RootPage, func(crid int64, payload []byte) (bool, error) {
-				cvals, err := decodeTableRow(child, crid, payload)
-				if err != nil {
-					return false, err
-				}
-				eq := true
-				for i, lci := range fk.LocalCols {
-					if cvals[lci].IsNull() || CompareValues(ApplyAffinity(cvals[lci], parent.Columns[refColIndices[i]].Affinity), parentVals[refColIndices[i]]) != 0 {
-						eq = false
-						break
-					}
-				}
-				if eq {
-					depRowIDs = append(depRowIDs, crid)
-				}
-				return true, nil
-			})
-			if err != nil {
-				return err
-			}
-			if len(depRowIDs) == 0 {
-				continue
-			}
-
-			switch fk.OnDelete {
-			case "CASCADE":
-				for _, crid := range depRowIDs {
-					raw, ok, err := e.pager.tableGet(child.RootPage, crid)
-					if err != nil || !ok {
-						continue
-					}
-					cvals, err := decodeTableRow(child, crid, raw)
-					if err != nil {
-						return err
-					}
-					if err := e.deleteSingleRow(child, crid, cvals); err != nil {
-						return err
-					}
-				}
-			case "SET NULL":
-				for _, crid := range depRowIDs {
-					raw, ok, err := e.pager.tableGet(child.RootPage, crid)
-					if err != nil || !ok {
-						continue
-					}
-					cvals, err := decodeTableRow(child, crid, raw)
-					if err != nil {
-						return err
-					}
-					newVals := make([]Value, len(cvals))
-					copy(newVals, cvals)
-					for _, lci := range fk.LocalCols {
-						newVals[lci] = NullValue()
-					}
-					if err := e.updateSingleRow(context.Background(), child, crid, cvals, crid, newVals, nil); err != nil {
-						return err
-					}
-				}
-			default:
-				return fmt.Errorf("%w: FOREIGN KEY constraint failed", ErrConstraint)
-			}
-		}
-	}
 	return nil
 }
 
@@ -720,7 +558,7 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 	}
 
 	var rowsAffected int64
-	var lastID int64 = e.lastInsertID
+	var lastID int64 = e.getLastInsertID()
 
 	for _, tup := range inputRows {
 		if err := ctx.Err(); err != nil {
@@ -858,7 +696,7 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 						if err != nil {
 							return nil, err
 						}
-						if err := e.deleteSingleRow(ts, conflict.rowid, oldVals); err != nil {
+						if err := e.deleteSingleRowWithDepth(ctx, ts, conflict.rowid, oldVals, params, 0); err != nil {
 							return nil, err
 						}
 					}
@@ -872,7 +710,7 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 			}
 		}
 
-		// Validate NOT NULL, CHECK, FOREIGN KEY
+		// Validate NOT NULL and CHECK constraints prior to insert so INSERT OR IGNORE can skip cleanly.
 		if err := e.validateRowConstraints(ctx, ts, rowid, logicalVals, params); err != nil {
 			if stmt.OrAction == ConflictIgnore {
 				continue
@@ -890,6 +728,11 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 				return nil, err
 			}
 		}
+		// Validate enforced FOREIGN KEY constraints after B-Tree insert (enabling self-referential inserts;
+		// any violation aborts the statement and rolls back via runMutatingOp).
+		if err := e.validateChildForeignKeys(ts, logicalVals); err != nil {
+			return nil, err
+		}
 		if ts.AutoIncrement {
 			if err := e.updateSqliteSequence(ts.Name, rowid); err != nil {
 				return nil, err
@@ -897,7 +740,7 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 		}
 
 		lastID = rowid
-		e.lastInsertID = rowid
+		e.setLastInsertID(rowid)
 		rowsAffected++
 
 		if len(stmt.Returning) > 0 {
@@ -909,7 +752,7 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 		}
 	}
 
-	e.lastChanges = rowsAffected
+	e.setLastChanges(rowsAffected)
 	return &QueryResult{
 		Columns:  retCols,
 		Rows:     retRows,
@@ -957,6 +800,19 @@ func (e *Engine) evalRowAssignments(ec *evalContext, ts *tableSchema, oldRowID i
 }
 
 func (e *Engine) updateSingleRow(ctx context.Context, ts *tableSchema, oldRowID int64, oldVals []Value, newRowID int64, newVals []Value, params []NamedParam) error {
+	return e.updateSingleRowWithDepth(ctx, ts, oldRowID, oldVals, newRowID, newVals, params, 0)
+}
+
+func (e *Engine) updateSingleRowWithDepth(
+	ctx context.Context,
+	ts *tableSchema,
+	oldRowID int64,
+	oldVals []Value,
+	newRowID int64,
+	newVals []Value,
+	params []NamedParam,
+	depth int,
+) error {
 	conflict, err := e.findUniquenessConflict(ts, newRowID, true, newVals, oldRowID)
 	if err != nil {
 		return err
@@ -1001,21 +857,36 @@ func (e *Engine) updateSingleRow(ctx context.Context, ts *tableSchema, oldRowID 
 			return err
 		}
 	}
-	return nil
+
+	// Validate child-side foreign keys on ts and enforce parent-side ON UPDATE actions on referencing child tables.
+	if err := e.validateChildForeignKeys(ts, newVals); err != nil {
+		return err
+	}
+	return e.handleForeignKeysAfterParentUpdate(ctx, ts, oldVals, newVals, params, depth)
 }
 
 func (e *Engine) deleteSingleRow(ts *tableSchema, rowid int64, oldVals []Value) error {
-	if err := e.checkForeignKeysOnParentDelete(ts, rowid, oldVals); err != nil {
-		return err
-	}
+	return e.deleteSingleRowWithDepth(context.Background(), ts, rowid, oldVals, nil, 0)
+}
+
+func (e *Engine) deleteSingleRowWithDepth(
+	ctx context.Context,
+	ts *tableSchema,
+	rowid int64,
+	oldVals []Value,
+	params []NamedParam,
+	depth int,
+) error {
 	for _, idx := range ts.Indexes {
 		oldKeys := extractIndexKeyCols(idx, oldVals)
 		if _, err := e.pager.indexDelete(idx.RootPage, oldKeys, rowid, idx.Desc); err != nil {
 			return err
 		}
 	}
-	_, err := e.pager.tableDelete(ts.RootPage, rowid)
-	return err
+	if _, err := e.pager.tableDelete(ts.RootPage, rowid); err != nil {
+		return err
+	}
+	return e.handleForeignKeysAfterParentDelete(ctx, ts, oldVals, params, depth)
 }
 
 func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []NamedParam) (*QueryResult, error) {
@@ -1074,11 +945,11 @@ func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Name
 	}
 
 	affected := int64(len(targets))
-	e.lastChanges = affected
+	e.setLastChanges(affected)
 	return &QueryResult{
 		Columns:  retCols,
 		Rows:     retRows,
-		LastID:   e.lastInsertID,
+		LastID:   e.getLastInsertID(),
 		Affected: affected,
 	}, nil
 }
@@ -1111,17 +982,17 @@ func (e *Engine) execDelete(ctx context.Context, stmt *DeleteStmt, params []Name
 			}
 			retRows = append(retRows, rRow)
 		}
-		if err := e.deleteSingleRow(ts, rs.rowid, rs.values); err != nil {
+		if err := e.deleteSingleRowWithDepth(ctx, ts, rs.rowid, rs.values, params, 0); err != nil {
 			return nil, err
 		}
 	}
 
 	affected := int64(len(rows))
-	e.lastChanges = affected
+	e.setLastChanges(affected)
 	return &QueryResult{
 		Columns:  retCols,
 		Rows:     retRows,
-		LastID:   e.lastInsertID,
+		LastID:   e.getLastInsertID(),
 		Affected: affected,
 	}, nil
 }
@@ -1236,6 +1107,8 @@ func exprReferencesIdent(e Expr) bool {
 		return false
 	}
 	switch n := e.(type) {
+	case *LiteralExpr, *PlaceholderExpr:
+		return false
 	case *IdentExpr:
 		return true
 	case *UnaryExpr:
@@ -1248,7 +1121,7 @@ func exprReferencesIdent(e Expr) bool {
 				return true
 			}
 		}
-		return false
+		return exprReferencesIdent(n.Filter)
 	case *CastExpr:
 		return exprReferencesIdent(n.Expr)
 	default:
@@ -1257,12 +1130,24 @@ func exprReferencesIdent(e Expr) bool {
 }
 
 func (e *Engine) scanSingleTableWithFilter(ctx context.Context, ts *tableSchema, alias string, where Expr, params []NamedParam) ([]rowSlice, error) {
+	return e.scanSingleTableWithFilterCTE(ctx, ts, alias, where, params, nil)
+}
+
+func (e *Engine) scanSingleTableWithFilterCTE(
+	ctx context.Context,
+	ts *tableSchema,
+	alias string,
+	where Expr,
+	params []NamedParam,
+	cteScope map[string]*materializedCTE,
+) ([]rowSlice, error) {
 	bindings := singleTableBinding(ts, alias)
 	ec := &evalContext{
 		ctx:      ctx,
 		engine:   e,
 		params:   params,
 		bindings: bindings,
+		cteScope: cteScope,
 	}
 
 	matchesFilter := func(rs rowSlice) (bool, error) {
@@ -1375,9 +1260,15 @@ func (e *Engine) scanSingleTableWithFilter(ctx context.Context, ts *tableSchema,
 	return out, err
 }
 
-func (e *Engine) loadTableRef(ctx context.Context, ref TableRef, singleWhere Expr, params []NamedParam) (tableBinding, []rowSlice, error) {
+func (e *Engine) loadTableRef(
+	ctx context.Context,
+	ref TableRef,
+	singleWhere Expr,
+	params []NamedParam,
+	cteScope map[string]*materializedCTE,
+) (tableBinding, []rowSlice, error) {
 	if ref.Subquery != nil {
-		qr, err := e.execSelectInternal(ctx, ref.Subquery, params)
+		qr, err := e.execSelectWithCTEs(ctx, ref.Subquery, params, cteScope)
 		if err != nil {
 			return tableBinding{}, nil, err
 		}
@@ -1401,6 +1292,67 @@ func (e *Engine) loadTableRef(ctx context.Context, ref TableRef, singleWhere Exp
 		return b, slices, nil
 	}
 
+	// Check active CTE scope first (CTEs shadow catalog tables of the same name per SQLite rules).
+	if cteScope != nil {
+		if cte, ok := cteScope[strings.ToLower(ref.Name)]; ok {
+			b := tableBinding{
+				tableName: cte.name,
+				alias:     ref.Alias,
+				colNames:  cte.columns,
+				colIndex:  cte.colIndex,
+			}
+			if singleWhere == nil {
+				slices := make([]rowSlice, len(cte.rows))
+				for i, r := range cte.rows {
+					slices[i] = rowSlice{values: r}
+				}
+				return b, slices, nil
+			}
+			ec := &evalContext{
+				ctx:      ctx,
+				engine:   e,
+				params:   params,
+				bindings: []tableBinding{b},
+				cteScope: cteScope,
+			}
+			var slices []rowSlice
+			for _, r := range cte.rows {
+				rs := rowSlice{values: r}
+				ec.row = &evalRow{slices: []rowSlice{rs}}
+				v, err := evalExpr(ec, singleWhere)
+				if err != nil {
+					return tableBinding{}, nil, err
+				}
+				if isTruthyWhere(v) {
+					slices = append(slices, rs)
+				}
+			}
+			return b, slices, nil
+		}
+	}
+
+	// Special handling for SELECT ... FROM sqlite_schema / sqlite_master virtual table.
+	lowRef := strings.ToLower(ref.Name)
+	if lowRef == "sqlite_schema" || lowRef == "sqlite_master" {
+		ts := sqliteSchemaVirtualTable()
+		colNames := make([]string, len(ts.Columns))
+		for i, c := range ts.Columns {
+			colNames[i] = c.Name
+		}
+		b := tableBinding{
+			schema:    ts,
+			tableName: ts.Name,
+			alias:     ref.Alias,
+			colNames:  colNames,
+			colIndex:  ts.ColIndex,
+		}
+		slices, err := e.scanSingleTableWithFilterCTE(ctx, ts, ref.Alias, singleWhere, params, cteScope)
+		if err != nil {
+			return tableBinding{}, nil, err
+		}
+		return b, slices, nil
+	}
+
 	ts := e.catalog.getTable(ref.Name)
 	if ts == nil {
 		return tableBinding{}, nil, fmt.Errorf("%w: %s", ErrNoSuchTable, ref.Name)
@@ -1416,7 +1368,7 @@ func (e *Engine) loadTableRef(ctx context.Context, ref TableRef, singleWhere Exp
 		colNames:  colNames,
 		colIndex:  ts.ColIndex,
 	}
-	slices, err := e.scanSingleTableWithFilter(ctx, ts, ref.Alias, singleWhere, params)
+	slices, err := e.scanSingleTableWithFilterCTE(ctx, ts, ref.Alias, singleWhere, params, cteScope)
 	if err != nil {
 		return tableBinding{}, nil, err
 	}
@@ -1424,8 +1376,86 @@ func (e *Engine) loadTableRef(ctx context.Context, ref TableRef, singleWhere Exp
 }
 
 func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, params []NamedParam) (*QueryResult, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	return e.execSelectWithCTEs(ctx, stmt, params, nil)
+}
+
+func (e *Engine) execSelectWithCTEs(
+	ctx context.Context,
+	stmt *SelectStmt,
+	params []NamedParam,
+	outerCTEs map[string]*materializedCTE,
+) (*QueryResult, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	cteScope := outerCTEs
+	if stmt.With != nil {
+		var err error
+		cteScope, err = e.materializeWithClause(ctx, stmt.With, params, outerCTEs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if len(stmt.Compounds) > 0 || len(stmt.ValuesRows) > 0 {
+		firstCore := *stmt
+		firstCore.With = nil
+		firstCore.Compounds = nil
+		firstCore.OrderBy = nil
+		firstCore.Limit = nil
+		firstCore.Offset = nil
+
+		res, err := e.execSelectCore(ctx, &firstCore, params, cteScope)
+		if err != nil {
+			return nil, err
+		}
+		for _, cb := range stmt.Compounds {
+			rhs, err := e.execSelectCore(ctx, cb.Core, params, cteScope)
+			if err != nil {
+				return nil, err
+			}
+			if len(rhs.Columns) != len(res.Columns) {
+				return nil, fmt.Errorf("%w: SELECTs to the left and right of compound operator do not have the same number of result columns", ErrSyntax)
+			}
+			res.Rows = applyCompoundOp(cb.Op, res.Rows, rhs.Rows)
+		}
+		if len(stmt.OrderBy) > 0 || stmt.Limit != nil || stmt.Offset != nil {
+			res.Rows, err = e.applyCompoundOrderAndLimit(ctx, res.Columns, res.Rows, stmt.OrderBy, stmt.Offset, stmt.Limit, params, cteScope)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return res, nil
+	}
+
+	return e.execSingleSelectQuery(ctx, stmt, params, cteScope)
+}
+
+func (e *Engine) execSelectCore(
+	ctx context.Context,
+	stmt *SelectStmt,
+	params []NamedParam,
+	cteScope map[string]*materializedCTE,
+) (*QueryResult, error) {
+	if len(stmt.ValuesRows) > 0 {
+		return e.evalValuesCore(ctx, stmt, params, cteScope)
+	}
+	return e.execSingleSelectQuery(ctx, stmt, params, cteScope)
+}
+
+func (e *Engine) execSingleSelectQuery(
+	ctx context.Context,
+	stmt *SelectStmt,
+	params []NamedParam,
+	cteScope map[string]*materializedCTE,
+) (*QueryResult, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 
 	var bindings []tableBinding
@@ -1438,7 +1468,7 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 		if len(stmt.Joins) == 0 {
 			pushdownWhere = stmt.Where
 		}
-		firstBind, firstSlices, err := e.loadTableRef(ctx, *stmt.From, pushdownWhere, params)
+		firstBind, firstSlices, err := e.loadTableRef(ctx, *stmt.From, pushdownWhere, params, cteScope)
 		if err != nil {
 			return nil, err
 		}
@@ -1453,7 +1483,7 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			rBind, rSlices, err := e.loadTableRef(ctx, jc.Right, nil, params)
+			rBind, rSlices, err := e.loadTableRef(ctx, jc.Right, nil, params, cteScope)
 			if err != nil {
 				return nil, err
 			}
@@ -1464,6 +1494,7 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 				engine:   e,
 				params:   params,
 				bindings: bindings,
+				cteScope: cteScope,
 			}
 
 			nullRight := rowSlice{
@@ -1509,6 +1540,7 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 				engine:   e,
 				params:   params,
 				bindings: bindings,
+				cteScope: cteScope,
 			}
 			filtered := make([]*evalRow, 0, len(workingRows))
 			for _, r := range workingRows {
@@ -1527,15 +1559,18 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 
 	// Expand SELECT * and tbl.* into concrete output columns
 	type expandedItem struct {
-		label    string
-		alias    string
-		colType  string
-		bindIdx  int
-		colIdx   int
-		isDirect bool
-		expr     Expr
+		label     string
+		alias     string
+		colType   string
+		bindIdx   int
+		colIdx    int
+		isDirect  bool
+		hasWindow bool
+		expr      Expr
 	}
 	var expItems []expandedItem
+	var allWindowExprs []*WindowExpr
+
 	for _, it := range stmt.Items {
 		if it.Star {
 			for bi, b := range bindings {
@@ -1583,12 +1618,18 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 			} else if id, ok := it.Expr.(*IdentExpr); ok {
 				lbl = id.Name
 			}
+			prevWinLen := len(allWindowExprs)
+			collectWindowExprs(it.Expr, &allWindowExprs)
 			expItems = append(expItems, expandedItem{
-				label: lbl,
-				alias: it.Alias,
-				expr:  it.Expr,
+				label:     lbl,
+				alias:     it.Alias,
+				hasWindow: len(allWindowExprs) > prevWinLen,
+				expr:      it.Expr,
 			})
 		}
+	}
+	for _, ob := range stmt.OrderBy {
+		collectWindowExprs(ob.Expr, &allWindowExprs)
 	}
 
 	outCols := make([]string, len(expItems))
@@ -1617,44 +1658,8 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 		}
 	}
 
-	type resultCandidate struct {
-		proj      []Value
-		repRow    *evalRow
-		groupRows []*evalRow
-		aliases   map[string]Value
-	}
-	var candidates []resultCandidate
-
-	evalProjection := func(ec *evalContext) ([]Value, map[string]Value, error) {
-		proj := make([]Value, len(expItems))
-		aliases := make(map[string]Value, len(expItems))
-		for i, ei := range expItems {
-			var v Value
-			if ei.isDirect {
-				r := ec.row
-				if r == nil && len(ec.groupRows) > 0 {
-					r = ec.groupRows[0]
-				}
-				if r == nil || ei.bindIdx >= len(r.slices) || r.slices[ei.bindIdx].isNullRow {
-					v = NullValue()
-				} else {
-					v = r.slices[ei.bindIdx].values[ei.colIdx]
-				}
-			} else {
-				var err error
-				v, err = evalExpr(ec, ei.expr)
-				if err != nil {
-					return nil, nil, err
-				}
-			}
-			proj[i] = v
-			if ei.alias != "" {
-				aliases[strings.ToLower(ei.alias)] = v
-			}
-			aliases[strings.ToLower(ei.label)] = v
-		}
-		return proj, aliases, nil
-	}
+	// Build pre-window rows (post-GROUP BY and post-HAVING).
+	var preWindowRows []windowInputRow
 
 	if isAggQuery {
 		type groupBucket struct {
@@ -1672,8 +1677,8 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 				engine:   e,
 				params:   params,
 				bindings: bindings,
+				cteScope: cteScope,
 			}
-			// Precompute temporary aliases for GROUP BY ordinal / alias references
 			for _, r := range workingRows {
 				grpEC.row = r
 				keyVals := make([]Value, len(stmt.GroupBy))
@@ -1700,11 +1705,10 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 					}
 					v, err := evalExpr(grpEC, ge)
 					if err != nil {
-						// Fallback: check SELECT alias
 						if id, ok := ge.(*IdentExpr); ok && id.Table == "" {
 							matchedAlias := false
 							for _, ei := range expItems {
-								if strings.EqualFold(ei.alias, id.Name) && !ei.isDirect {
+								if strings.EqualFold(ei.alias, id.Name) && !ei.isDirect && !ei.hasWindow {
 									av, aerr := evalExpr(grpEC, ei.expr)
 									if aerr == nil {
 										v = av
@@ -1737,20 +1741,40 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 			if len(g.rows) > 0 {
 				rep = g.rows[0]
 			}
-			ec := &evalContext{
-				ctx:       ctx,
-				engine:    e,
-				params:    params,
-				bindings:  bindings,
-				row:       rep,
-				groupRows: g.rows,
-			}
-			proj, aliases, err := evalProjection(ec)
-			if err != nil {
-				return nil, err
-			}
-			ec.aliases = aliases
 			if stmt.Having != nil {
+				ec := &evalContext{
+					ctx:       ctx,
+					engine:    e,
+					params:    params,
+					bindings:  bindings,
+					row:       rep,
+					groupRows: g.rows,
+					cteScope:  cteScope,
+				}
+				// Populate non-window SELECT aliases for HAVING resolution.
+				havingAliases := make(map[string]Value, len(expItems))
+				for _, ei := range expItems {
+					if ei.hasWindow {
+						continue
+					}
+					var v Value
+					if ei.isDirect {
+						if rep == nil || ei.bindIdx >= len(rep.slices) || rep.slices[ei.bindIdx].isNullRow {
+							v = NullValue()
+						} else {
+							v = rep.slices[ei.bindIdx].values[ei.colIdx]
+						}
+					} else if av, aerr := evalExpr(ec, ei.expr); aerr == nil {
+						v = av
+					} else {
+						continue
+					}
+					if ei.alias != "" {
+						havingAliases[strings.ToLower(ei.alias)] = v
+					}
+					havingAliases[strings.ToLower(ei.label)] = v
+				}
+				ec.aliases = havingAliases
 				hv, err := evalExpr(ec, stmt.Having)
 				if err != nil {
 					return nil, err
@@ -1759,33 +1783,86 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 					continue
 				}
 			}
-			candidates = append(candidates, resultCandidate{
-				proj:      proj,
+			preWindowRows = append(preWindowRows, windowInputRow{
 				repRow:    rep,
 				groupRows: g.rows,
-				aliases:   aliases,
 			})
 		}
 	} else {
+		preWindowRows = make([]windowInputRow, len(workingRows))
+		for i, r := range workingRows {
+			preWindowRows[i] = windowInputRow{repRow: r}
+		}
+	}
+
+	// Evaluate Window Functions across surviving rows/groups.
+	var winValsPerRow []map[*WindowExpr]Value
+	if len(allWindowExprs) > 0 && len(preWindowRows) > 0 {
+		var err error
+		winValsPerRow, err = e.evaluateWindowFunctions(ctx, allWindowExprs, stmt.NamedWindows, preWindowRows, bindings, params, cteScope)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	type resultCandidate struct {
+		proj       []Value
+		repRow     *evalRow
+		groupRows  []*evalRow
+		aliases    map[string]Value
+		windowVals map[*WindowExpr]Value
+	}
+	candidates := make([]resultCandidate, 0, len(preWindowRows))
+
+	for i, wr := range preWindowRows {
+		var wMap map[*WindowExpr]Value
+		if i < len(winValsPerRow) {
+			wMap = winValsPerRow[i]
+		}
 		ec := &evalContext{
-			ctx:      ctx,
-			engine:   e,
-			params:   params,
-			bindings: bindings,
+			ctx:        ctx,
+			engine:     e,
+			params:     params,
+			bindings:   bindings,
+			row:        wr.repRow,
+			groupRows:  wr.groupRows,
+			cteScope:   cteScope,
+			windowVals: wMap,
 		}
-		candidates = make([]resultCandidate, 0, len(workingRows))
-		for _, r := range workingRows {
-			ec.row = r
-			proj, aliases, err := evalProjection(ec)
-			if err != nil {
-				return nil, err
+		proj := make([]Value, len(expItems))
+		aliases := make(map[string]Value, len(expItems))
+		for colIdx, ei := range expItems {
+			var v Value
+			if ei.isDirect {
+				r := ec.row
+				if r == nil && len(ec.groupRows) > 0 {
+					r = ec.groupRows[0]
+				}
+				if r == nil || ei.bindIdx >= len(r.slices) || r.slices[ei.bindIdx].isNullRow {
+					v = NullValue()
+				} else {
+					v = r.slices[ei.bindIdx].values[ei.colIdx]
+				}
+			} else {
+				var err error
+				v, err = evalExpr(ec, ei.expr)
+				if err != nil {
+					return nil, err
+				}
 			}
-			candidates = append(candidates, resultCandidate{
-				proj:    proj,
-				repRow:  r,
-				aliases: aliases,
-			})
+			proj[colIdx] = v
+			if ei.alias != "" {
+				aliases[strings.ToLower(ei.alias)] = v
+			}
+			aliases[strings.ToLower(ei.label)] = v
 		}
+		candidates = append(candidates, resultCandidate{
+			proj:       proj,
+			repRow:     wr.repRow,
+			groupRows:  wr.groupRows,
+			aliases:    aliases,
+			windowVals: wMap,
+		})
 	}
 
 	// ORDER BY evaluation & stable sort
@@ -1793,13 +1870,15 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 		sortKeys := make([][]Value, len(candidates))
 		for ci, cand := range candidates {
 			ec := &evalContext{
-				ctx:       ctx,
-				engine:    e,
-				params:    params,
-				bindings:  bindings,
-				row:       cand.repRow,
-				groupRows: cand.groupRows,
-				aliases:   cand.aliases,
+				ctx:        ctx,
+				engine:     e,
+				params:     params,
+				bindings:   bindings,
+				row:        cand.repRow,
+				groupRows:  cand.groupRows,
+				aliases:    cand.aliases,
+				cteScope:   cteScope,
+				windowVals: cand.windowVals,
 			}
 			keys := make([]Value, len(stmt.OrderBy))
 			for oi, ob := range stmt.OrderBy {
@@ -1831,31 +1910,7 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 			indices[i] = i
 		}
 		sort.SliceStable(indices, func(a, b int) bool {
-			ka, kb := sortKeys[indices[a]], sortKeys[indices[b]]
-			for oi, ob := range stmt.OrderBy {
-				va, vb := ka[oi], kb[oi]
-				if va.IsNull() && vb.IsNull() {
-					continue
-				}
-				if va.IsNull() || vb.IsNull() {
-					nullsFirst := !ob.Desc
-					if ob.NullsFirst != nil {
-						nullsFirst = *ob.NullsFirst
-					}
-					if va.IsNull() {
-						return nullsFirst
-					}
-					return !nullsFirst
-				}
-				cmp := CompareValues(va, vb)
-				if cmp != 0 {
-					if ob.Desc {
-						return cmp > 0
-					}
-					return cmp < 0
-				}
-			}
-			return false
+			return compareOrderKeysLess(sortKeys[indices[a]], sortKeys[indices[b]], stmt.OrderBy)
 		})
 
 		sorted := make([]resultCandidate, len(candidates))
@@ -1870,11 +1925,7 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 	if stmt.Distinct {
 		seen := make(map[string]bool, len(candidates))
 		for _, c := range candidates {
-			norm := make([]Value, len(c.proj))
-			for i, v := range c.proj {
-				norm[i] = canonicalGroupValue(v)
-			}
-			key := string(EncodeRecord(norm))
+			key := canonicalRowKey(c.proj)
 			if seen[key] {
 				continue
 			}
@@ -1888,7 +1939,7 @@ func (e *Engine) execSelectInternal(ctx context.Context, stmt *SelectStmt, param
 	}
 
 	// OFFSET & LIMIT
-	constEC := &evalContext{ctx: ctx, engine: e, params: params}
+	constEC := &evalContext{ctx: ctx, engine: e, params: params, cteScope: cteScope}
 	if stmt.Offset != nil {
 		ov, err := evalExpr(constEC, stmt.Offset)
 		if err != nil {
@@ -1987,12 +2038,21 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 		return &QueryResult{Columns: cols, Rows: rows}, false, nil
 
 	case "USER_VERSION":
-		if stmt.HasValue {
-			v, err := evalExpr(ec, stmt.Value)
-			if err != nil {
-				return nil, false, err
+		if stmt.HasValue || stmt.Arg != "" {
+			var uv uint32
+			if stmt.HasValue {
+				v, err := evalExpr(ec, stmt.Value)
+				if err != nil {
+					return nil, false, err
+				}
+				uv = uint32(toNumericValue(v).Int64())
+			} else {
+				n, err := strconv.ParseInt(stmt.Arg, 10, 64)
+				if err != nil {
+					return nil, false, err
+				}
+				uv = uint32(n)
 			}
-			uv := uint32(toNumericValue(v).Int64())
 			return nil, true, e.setUserVersionInTx(uv)
 		}
 		hdr := e.pager.currentHeader()
@@ -2002,27 +2062,44 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 		}, false, nil
 
 	case "FOREIGN_KEYS":
-		if stmt.HasValue {
-			v, err := evalExpr(ec, stmt.Value)
-			if err != nil {
-				return nil, false, err
-			}
-			if v.Kind() == KindText {
-				s := strings.ToUpper(strings.TrimSpace(v.Text()))
-				e.foreignKeys = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+		if stmt.HasValue || stmt.Arg != "" {
+			var enabled bool
+			if stmt.HasValue {
+				v, err := evalExpr(ec, stmt.Value)
+				if err != nil {
+					return nil, false, err
+				}
+				if v.Kind() == KindText {
+					s := strings.ToUpper(strings.TrimSpace(v.Text()))
+					enabled = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+				} else {
+					enabled = toNumericValue(v).Int64() != 0
+				}
 			} else {
-				e.foreignKeys = toNumericValue(v).Int64() != 0
+				s := strings.ToUpper(strings.TrimSpace(stmt.Arg))
+				enabled = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
 			}
+			e.setForeignKeysEnabled(enabled)
 			return &QueryResult{}, false, nil
 		}
 		flag := int64(0)
-		if e.foreignKeys {
+		if e.foreignKeysEnabled() {
 			flag = 1
 		}
 		return &QueryResult{
 			Columns: []string{"foreign_keys"},
 			Rows:    [][]Value{{IntValue(flag)}},
 		}, false, nil
+
+	case "FOREIGN_KEY_CHECK":
+		tblArg := stmt.Arg
+		if tblArg == "" && stmt.HasValue && stmt.Value != nil {
+			if v, err := evalExpr(ec, stmt.Value); err == nil {
+				tblArg = v.AsString()
+			}
+		}
+		qr, err := e.execForeignKeyCheck(ctx, tblArg)
+		return qr, false, err
 
 	case "PAGE_SIZE":
 		hdr := e.pager.currentHeader()
@@ -2058,19 +2135,47 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 		}, false, nil
 
 	case "JOURNAL_MODE":
-		mode := "delete"
-		if e.pager.inMemory {
-			mode = "memory"
-		}
-		if stmt.HasValue {
+		if stmt.HasValue || stmt.Arg != "" {
+			reqMode := stmt.Arg
+			if stmt.HasValue {
+				v, err := evalExpr(ec, stmt.Value)
+				if err != nil {
+					return nil, false, err
+				}
+				reqMode = v.AsString()
+			}
+			newMode, err := e.switchJournalMode(reqMode)
+			if err != nil {
+				return nil, false, err
+			}
 			return &QueryResult{
 				Columns: []string{"journal_mode"},
-				Rows:    [][]Value{{TextValue(mode)}},
+				Rows:    [][]Value{{TextValue(newMode)}},
 			}, false, nil
 		}
 		return &QueryResult{
 			Columns: []string{"journal_mode"},
-			Rows:    [][]Value{{TextValue(mode)}},
+			Rows:    [][]Value{{TextValue(e.pager.journalMode)}},
+		}, false, nil
+
+	case "WAL_CHECKPOINT":
+		modeArg := stmt.Arg
+		if modeArg == "" && stmt.HasValue && stmt.Value != nil {
+			if v, err := evalExpr(ec, stmt.Value); err == nil {
+				modeArg = v.AsString()
+			}
+		}
+		busy, logFrames, ckptFrames, err := e.pager.walCheckpoint(modeArg)
+		if err != nil {
+			return nil, false, err
+		}
+		return &QueryResult{
+			Columns: []string{"busy", "log", "checkpointed"},
+			Rows: [][]Value{{
+				IntValue(int64(busy)),
+				IntValue(int64(logFrames)),
+				IntValue(int64(ckptFrames)),
+			}},
 		}, false, nil
 
 	default:

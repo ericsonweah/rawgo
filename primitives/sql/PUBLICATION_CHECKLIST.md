@@ -1,6 +1,6 @@
 # Publication & Qualification Checklist — `rawgo-sql`
 
-Per RawGo standing engineering instructions, **no external repository, public module path, license grant, or remote publishing authority has been supplied**. `rawgo-sql` is prepared as a complete local candidate (`rawgo.local/primitives/sql` `v0.1.0`) without pushing or publishing externally.
+Per RawGo standing engineering instructions, **no external repository, public module path, license grant, or remote publishing authority has been supplied**. `rawgo-sql` is prepared as a complete local candidate (`rawgo.local/primitives/sql` `v0.2.0`) without pushing or publishing externally.
 
 ## 1. Verified Local Gates (`PASS`)
 

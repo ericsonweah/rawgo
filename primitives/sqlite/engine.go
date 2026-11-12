@@ -4,14 +4,21 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 type savepointFrame struct {
 	name   string
 	snap   pagerSnapshot
 	lastID int64
+}
+
+type readTxSession struct {
+	eng     *Engine
+	release func()
 }
 
 type dsnConfig struct {
@@ -69,21 +76,36 @@ func parseDSN(dsn string) dsnConfig {
 	return cfg
 }
 
+type engineShared struct {
+	dsn       dsnConfig
+	writeSem  chan struct{} // 1-slot semaphore serializing writers, checkpoints, mode switches, and non-WAL ops
+	snapMu    sync.RWMutex  // RLock to mint a concurrent WAL read snapshot; Lock only on Close or journal_mode switch
+	wal       *walManager
+	dbFile    *os.File
+	baseStore *basePageStore
+
+	catMu         sync.RWMutex
+	committedCat  *catalog
+	committedCook uint32
+
+	stateMu    sync.Mutex
+	closed     bool
+	writeOwner uint64                    // callerID owning active write tx (0 when none)
+	readTxs    map[uint64]*readTxSession // callerID -> active concurrent WAL read-only tx
+
+	foreignKeys  atomic.Bool
+	lastInsertID atomic.Int64
+	lastChanges  atomic.Int64
+}
+
 // Engine is RawGo's standalone, pure-Go SQLite3 storage and SQL execution engine.
 type Engine struct {
-	dsn         dsnConfig
-	pager       *pager
-	catalog     *catalog
-	foreignKeys bool
-
-	opSem        chan struct{}
-	stateMu      sync.Mutex
-	closed       bool
-	txOwner      uint64 // 0 when no multi-call transaction is active
-	explicitTx   bool
-	savepoints   []savepointFrame
-	lastInsertID int64
-	lastChanges  int64
+	dsn        dsnConfig
+	pager      *pager
+	catalog    *catalog
+	shared     *engineShared
+	explicitTx bool
+	savepoints []savepointFrame
 }
 
 const directCallerID uint64 = 1
@@ -100,40 +122,115 @@ func OpenEngine(path string) (*Engine, error) {
 		_ = p.close()
 		return nil, err
 	}
+	sh := &engineShared{
+		dsn:           cfg,
+		writeSem:      make(chan struct{}, 1),
+		wal:           p.wal,
+		dbFile:        p.file,
+		baseStore:     p.baseStore,
+		committedCat:  cat,
+		committedCook: p.header.SchemaCookie,
+		readTxs:       make(map[uint64]*readTxSession),
+	}
+	sh.foreignKeys.Store(cfg.foreignKeys)
 	return &Engine{
-		dsn:         cfg,
-		pager:       p,
-		catalog:     cat,
-		foreignKeys: cfg.foreignKeys,
-		opSem:       make(chan struct{}, 1),
+		dsn:     cfg,
+		pager:   p,
+		catalog: cat,
+		shared:  sh,
 	}, nil
+}
+
+func (e *Engine) isClosed() bool {
+	e.shared.stateMu.Lock()
+	closed := e.shared.closed
+	e.shared.stateMu.Unlock()
+	return closed
+}
+
+func (e *Engine) getLastInsertID() int64 {
+	return e.shared.lastInsertID.Load()
+}
+
+func (e *Engine) setLastInsertID(v int64) {
+	e.shared.lastInsertID.Store(v)
+}
+
+func (e *Engine) getLastChanges() int64 {
+	return e.shared.lastChanges.Load()
+}
+
+func (e *Engine) setLastChanges(v int64) {
+	e.shared.lastChanges.Store(v)
+}
+
+func (e *Engine) foreignKeysEnabled() bool {
+	return e.shared.foreignKeys.Load()
+}
+
+func (e *Engine) setForeignKeysEnabled(v bool) {
+	e.shared.foreignKeys.Store(v)
+}
+
+func (e *Engine) publishCommittedCatalog() {
+	e.shared.catMu.Lock()
+	e.shared.committedCat = e.catalog
+	e.shared.committedCook = e.pager.header.SchemaCookie
+	e.shared.catMu.Unlock()
+}
+
+func (e *Engine) switchJournalMode(reqMode string) (string, error) {
+	e.shared.snapMu.Lock()
+	defer e.shared.snapMu.Unlock()
+
+	newMode, err := e.pager.setJournalMode(reqMode)
+	e.shared.wal = e.pager.wal
+	e.shared.dbFile = e.pager.file
+	e.shared.baseStore = e.pager.baseStore
+	return newMode, err
 }
 
 // Close rolls back any uncommitted transaction and closes the underlying database file.
 func (e *Engine) Close() error {
-	e.stateMu.Lock()
-	if e.closed {
-		e.stateMu.Unlock()
+	e.shared.stateMu.Lock()
+	if e.shared.closed {
+		e.shared.stateMu.Unlock()
 		return nil
 	}
-	e.closed = true
-	hadOwner := e.txOwner != 0
-	e.stateMu.Unlock()
-
-	if !hadOwner {
-		e.opSem <- struct{}{}
+	e.shared.closed = true
+	hadWriteOwner := e.shared.writeOwner != 0
+	var readReleases []func()
+	for id, sess := range e.shared.readTxs {
+		if sess != nil && sess.release != nil {
+			readReleases = append(readReleases, sess.release)
+		}
+		delete(e.shared.readTxs, id)
 	}
+	e.shared.stateMu.Unlock()
+
+	for _, rel := range readReleases {
+		rel()
+	}
+
+	if !hadWriteOwner {
+		e.shared.writeSem <- struct{}{}
+	}
+
+	e.shared.snapMu.Lock()
 	if e.pager.inTx {
 		e.pager.rollbackTx()
 	}
 	e.explicitTx = false
 	e.savepoints = nil
 	err := e.pager.close()
+	e.shared.wal = nil
+	e.shared.dbFile = nil
+	e.shared.snapMu.Unlock()
 
-	e.stateMu.Lock()
-	e.txOwner = 0
-	e.stateMu.Unlock()
-	<-e.opSem
+	e.shared.stateMu.Lock()
+	e.shared.writeOwner = 0
+	e.shared.stateMu.Unlock()
+	<-e.shared.writeSem
 	return err
 }
 
@@ -146,6 +243,142 @@ func (e *Engine) reloadCatalog() error {
 	return nil
 }
 
+// tryAcquireWALReadSnapshot mints a lock-free concurrent read-only Engine pinned at maxCommittedFrame
+// when the database is operating in WAL mode.
+func (e *Engine) tryAcquireWALReadSnapshot() (*Engine, func(), bool, error) {
+	sh := e.shared
+	sh.snapMu.RLock()
+	if sh.closed {
+		sh.snapMu.RUnlock()
+		return nil, nil, false, fmt.Errorf("sqlite: database is closed")
+	}
+	wal := sh.wal
+	if wal == nil {
+		sh.snapMu.RUnlock()
+		return nil, nil, false, nil
+	}
+	pinID, maxF, dbPages, dbHdr := wal.acquirePin()
+	snapPager := &pager{
+		path:         sh.dsn.path,
+		inMemory:     false,
+		readOnly:     true,
+		journalMode:  "wal",
+		file:         sh.dbFile,
+		header:       dbHdr,
+		pageCount:    dbPages,
+		baseStore:    sh.baseStore,
+		wal:          wal,
+		isSnapshot:   true,
+		snapWALFrame: maxF,
+	}
+	sh.snapMu.RUnlock()
+
+	release := func() {
+		wal.releasePin(pinID)
+	}
+
+	sh.catMu.RLock()
+	snapCat := sh.committedCat
+	cook := sh.committedCook
+	sh.catMu.RUnlock()
+
+	if snapCat == nil || cook != dbHdr.SchemaCookie {
+		loaded, err := snapPager.loadCatalog()
+		if err != nil {
+			release()
+			return nil, nil, false, err
+		}
+		snapCat = loaded
+	}
+
+	readEng := &Engine{
+		dsn:     e.dsn,
+		pager:   snapPager,
+		catalog: snapCat,
+		shared:  sh,
+	}
+	return readEng, release, true, nil
+}
+
+func (e *Engine) beginReadOnlyTx(ctx context.Context, callerID uint64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	e.shared.stateMu.Lock()
+	if e.shared.closed {
+		e.shared.stateMu.Unlock()
+		return fmt.Errorf("sqlite: database is closed")
+	}
+	if e.shared.writeOwner == callerID || e.shared.readTxs[callerID] != nil {
+		e.shared.stateMu.Unlock()
+		return fmt.Errorf("%w: cannot start a transaction within a transaction", ErrTransactionState)
+	}
+	e.shared.stateMu.Unlock()
+
+	readEng, release, ok, err := e.tryAcquireWALReadSnapshot()
+	if err != nil {
+		return err
+	}
+	if ok {
+		e.shared.stateMu.Lock()
+		if e.shared.closed {
+			e.shared.stateMu.Unlock()
+			release()
+			return fmt.Errorf("sqlite: database is closed")
+		}
+		if e.shared.writeOwner == callerID || e.shared.readTxs[callerID] != nil {
+			e.shared.stateMu.Unlock()
+			release()
+			return fmt.Errorf("%w: cannot start a transaction within a transaction", ErrTransactionState)
+		}
+		e.shared.readTxs[callerID] = &readTxSession{
+			eng:     readEng,
+			release: release,
+		}
+		e.shared.stateMu.Unlock()
+		return nil
+	}
+
+	_, err = e.execWithCaller(ctx, callerID, "BEGIN DEFERRED", nil)
+	return err
+}
+
+func isReadOnlyStatement(stmt Statement) bool {
+	switch s := stmt.(type) {
+	case *SelectStmt:
+		return true
+	case *PragmaStmt:
+		up := strings.ToUpper(s.Name)
+		if s.HasValue || s.Arg != "" {
+			switch up {
+			case "TABLE_INFO", "FOREIGN_KEY_CHECK", "INTEGRITY_CHECK", "QUICK_CHECK":
+				return true
+			default:
+				return false
+			}
+		}
+		if up == "WAL_CHECKPOINT" {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func allStatementsReadOnly(stmts []Statement) bool {
+	for _, st := range stmts {
+		if !isReadOnlyStatement(st) {
+			return false
+		}
+	}
+	return true
+}
+
 func (e *Engine) acquireForCaller(ctx context.Context, callerID uint64) (alreadyOwned bool, err error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -154,44 +387,53 @@ func (e *Engine) acquireForCaller(ctx context.Context, callerID uint64) (already
 		return false, err
 	}
 
-	e.stateMu.Lock()
-	if e.closed {
-		e.stateMu.Unlock()
+	e.shared.stateMu.Lock()
+	if e.shared.closed {
+		e.shared.stateMu.Unlock()
 		return false, fmt.Errorf("sqlite: database is closed")
 	}
-	if e.txOwner == callerID {
-		e.stateMu.Unlock()
+	if e.shared.writeOwner == callerID {
+		e.shared.stateMu.Unlock()
 		return true, nil
 	}
-	e.stateMu.Unlock()
+	e.shared.stateMu.Unlock()
 
 	select {
-	case e.opSem <- struct{}{}:
+	case e.shared.writeSem <- struct{}{}:
 	case <-ctx.Done():
 		return false, ctx.Err()
 	}
 
-	e.stateMu.Lock()
-	if e.closed {
-		e.stateMu.Unlock()
-		<-e.opSem
+	e.shared.stateMu.Lock()
+	if e.shared.closed {
+		e.shared.stateMu.Unlock()
+		<-e.shared.writeSem
 		return false, fmt.Errorf("sqlite: database is closed")
 	}
-	e.stateMu.Unlock()
+	e.shared.stateMu.Unlock()
 
-	// Refresh catalog if external process updated the database file while idle.
+	// Refresh catalog if an external process updated the database file while idle.
 	if !e.pager.inTx && !e.pager.inMemory {
 		oldCookie := e.pager.header.SchemaCookie
 		oldCounter := e.pager.header.FileChangeCounter
+		oldWAL := e.pager.wal
 		if err := e.pager.refreshFromDiskIfChanged(); err != nil {
-			<-e.opSem
+			<-e.shared.writeSem
 			return false, err
+		}
+		if e.pager.wal != oldWAL {
+			e.shared.snapMu.Lock()
+			e.shared.wal = e.pager.wal
+			e.shared.baseStore = e.pager.baseStore
+			e.shared.dbFile = e.pager.file
+			e.shared.snapMu.Unlock()
 		}
 		if e.pager.header.SchemaCookie != oldCookie || e.pager.header.FileChangeCounter != oldCounter {
 			if err := e.reloadCatalog(); err != nil {
-				<-e.opSem
+				<-e.shared.writeSem
 				return false, err
 			}
+			e.publishCommittedCatalog()
 		}
 	}
 	return false, nil
@@ -199,30 +441,38 @@ func (e *Engine) acquireForCaller(ctx context.Context, callerID uint64) (already
 
 func (e *Engine) finishForCaller(callerID uint64) {
 	keepHeld := e.explicitTx || len(e.savepoints) > 0
-	e.stateMu.Lock()
+	e.shared.stateMu.Lock()
 	if keepHeld {
-		e.txOwner = callerID
-		e.stateMu.Unlock()
+		e.shared.writeOwner = callerID
+		e.shared.stateMu.Unlock()
 		return
 	}
-	wasHeld := (e.txOwner == callerID || e.txOwner == 0)
-	e.txOwner = 0
-	e.stateMu.Unlock()
+	wasHeld := (e.shared.writeOwner == callerID || e.shared.writeOwner == 0)
+	e.shared.writeOwner = 0
+	e.shared.stateMu.Unlock()
 	if wasHeld {
 		select {
-		case <-e.opSem:
+		case <-e.shared.writeSem:
 		default:
 		}
 	}
 }
 
 func (e *Engine) abortCallerTxIfOwned(callerID uint64) {
-	e.stateMu.Lock()
-	if e.txOwner != callerID {
-		e.stateMu.Unlock()
+	e.shared.stateMu.Lock()
+	if sess, ok := e.shared.readTxs[callerID]; ok {
+		delete(e.shared.readTxs, callerID)
+		e.shared.stateMu.Unlock()
+		if sess != nil && sess.release != nil {
+			sess.release()
+		}
 		return
 	}
-	e.stateMu.Unlock()
+	if e.shared.writeOwner != callerID {
+		e.shared.stateMu.Unlock()
+		return
+	}
+	e.shared.stateMu.Unlock()
 
 	if e.pager.inTx {
 		e.pager.rollbackTx()
@@ -231,11 +481,11 @@ func (e *Engine) abortCallerTxIfOwned(callerID uint64) {
 	e.explicitTx = false
 	e.savepoints = nil
 
-	e.stateMu.Lock()
-	e.txOwner = 0
-	e.stateMu.Unlock()
+	e.shared.stateMu.Lock()
+	e.shared.writeOwner = 0
+	e.shared.stateMu.Unlock()
 	select {
-	case <-e.opSem:
+	case <-e.shared.writeSem:
 	default:
 	}
 }
@@ -286,6 +536,16 @@ func (e *Engine) Query(ctx context.Context, sqlText string, args ...any) (*Query
 
 // Header returns a snapshot of the 100-byte SQLite3 database header.
 func (e *Engine) Header() Header {
+	e.shared.stateMu.Lock()
+	isWriter := e.shared.writeOwner == directCallerID
+	e.shared.stateMu.Unlock()
+	if !isWriter {
+		if readEng, release, ok, err := e.tryAcquireWALReadSnapshot(); err == nil && ok {
+			hdr := readEng.pager.currentHeader()
+			release()
+			return hdr
+		}
+	}
 	if _, err := e.acquireForCaller(context.Background(), directCallerID); err != nil {
 		return e.pager.currentHeader()
 	}
@@ -295,6 +555,16 @@ func (e *Engine) Header() Header {
 
 // PageCount returns the current size of the database in pages.
 func (e *Engine) PageCount() uint32 {
+	e.shared.stateMu.Lock()
+	isWriter := e.shared.writeOwner == directCallerID
+	e.shared.stateMu.Unlock()
+	if !isWriter {
+		if readEng, release, ok, err := e.tryAcquireWALReadSnapshot(); err == nil && ok {
+			pc := readEng.pager.currentPageCount()
+			release()
+			return pc
+		}
+	}
 	if _, err := e.acquireForCaller(context.Background(), directCallerID); err != nil {
 		return e.pager.currentPageCount()
 	}
@@ -304,6 +574,17 @@ func (e *Engine) PageCount() uint32 {
 
 // Schema returns all table and index entries currently stored in sqlite_schema on Page 1.
 func (e *Engine) Schema() ([]SchemaObject, error) {
+	e.shared.stateMu.Lock()
+	isWriter := e.shared.writeOwner == directCallerID
+	e.shared.stateMu.Unlock()
+	if !isWriter {
+		if readEng, release, ok, err := e.tryAcquireWALReadSnapshot(); err == nil && ok {
+			out := make([]SchemaObject, len(readEng.catalog.objects))
+			copy(out, readEng.catalog.objects)
+			release()
+			return out, nil
+		}
+	}
 	if _, err := e.acquireForCaller(context.Background(), directCallerID); err != nil {
 		return nil, err
 	}
@@ -316,6 +597,15 @@ func (e *Engine) Schema() ([]SchemaObject, error) {
 // IntegrityCheck runs a full structural B-Tree, freelist, overflow, record, constraint, and index consistency check.
 // Returns []string{"ok"} when healthy.
 func (e *Engine) IntegrityCheck() ([]string, error) {
+	e.shared.stateMu.Lock()
+	isWriter := e.shared.writeOwner == directCallerID
+	e.shared.stateMu.Unlock()
+	if !isWriter {
+		if readEng, release, ok, err := e.tryAcquireWALReadSnapshot(); err == nil && ok {
+			defer release()
+			return readEng.pager.runIntegrityCheck()
+		}
+	}
 	if _, err := e.acquireForCaller(context.Background(), directCallerID); err != nil {
 		return nil, err
 	}
@@ -324,12 +614,90 @@ func (e *Engine) IntegrityCheck() ([]string, error) {
 }
 
 func (e *Engine) execWithCaller(ctx context.Context, callerID uint64, sqlText string, params []NamedParam) (*QueryResult, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	stmts, err := ParseSQL(sqlText)
 	if err != nil {
 		return nil, err
 	}
 	if len(stmts) == 0 {
 		return &QueryResult{}, nil
+	}
+
+	e.shared.stateMu.Lock()
+	if e.shared.closed {
+		e.shared.stateMu.Unlock()
+		return nil, fmt.Errorf("sqlite: database is closed")
+	}
+	ownsWriteTx := e.shared.writeOwner == callerID
+	readSess := e.shared.readTxs[callerID]
+	e.shared.stateMu.Unlock()
+
+	// Active WAL read-only transaction session (BeginTx with ReadOnly: true).
+	if readSess != nil {
+		var lastRes *QueryResult
+		for _, stmt := range stmts {
+			if ctx != nil {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			switch s := stmt.(type) {
+			case *CommitStmt:
+				e.abortCallerTxIfOwned(callerID)
+				lastRes = &QueryResult{LastID: e.getLastInsertID()}
+			case *RollbackStmt:
+				if s.ToSavepoint != "" {
+					return nil, fmt.Errorf("%w: no such savepoint: %s", ErrTransactionState, s.ToSavepoint)
+				}
+				e.abortCallerTxIfOwned(callerID)
+				lastRes = &QueryResult{LastID: e.getLastInsertID()}
+			default:
+				if !isReadOnlyStatement(stmt) {
+					return nil, fmt.Errorf("%w: attempt to write a readonly database", ErrTransactionState)
+				}
+				res, err := readSess.eng.execSingleStatement(ctx, stmt, params)
+				if err != nil {
+					return nil, err
+				}
+				lastRes = res
+			}
+		}
+		if lastRes == nil {
+			lastRes = &QueryResult{}
+		}
+		return lastRes, nil
+	}
+
+	// Lock-free concurrent WAL snapshot path for read-only statements when caller does not own an active write tx.
+	if !ownsWriteTx && allStatementsReadOnly(stmts) {
+		readEng, release, ok, err := e.tryAcquireWALReadSnapshot()
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			defer release()
+			var lastRes *QueryResult
+			for _, stmt := range stmts {
+				if ctx != nil {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+				}
+				res, err := readEng.execSingleStatement(ctx, stmt, params)
+				if err != nil {
+					return nil, err
+				}
+				lastRes = res
+			}
+			if lastRes == nil {
+				lastRes = &QueryResult{}
+			}
+			return lastRes, nil
+		}
 	}
 
 	if _, err := e.acquireForCaller(ctx, callerID); err != nil {
@@ -368,7 +736,7 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 			}
 		}
 		e.explicitTx = true
-		return &QueryResult{LastID: e.lastInsertID}, nil
+		return &QueryResult{LastID: e.getLastInsertID()}, nil
 
 	case *CommitStmt:
 		if !e.explicitTx && len(e.savepoints) == 0 {
@@ -379,7 +747,8 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		}
 		e.explicitTx = false
 		e.savepoints = nil
-		return &QueryResult{LastID: e.lastInsertID}, nil
+		e.publishCommittedCatalog()
+		return &QueryResult{LastID: e.getLastInsertID()}, nil
 
 	case *RollbackStmt:
 		if s.ToSavepoint != "" {
@@ -389,13 +758,13 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 			}
 			frame := e.savepoints[idx]
 			e.pager.restore(frame.snap)
-			e.lastInsertID = frame.lastID
+			e.setLastInsertID(frame.lastID)
 			// Keep the target savepoint active on top of the stack; discard inner savepoints.
 			e.savepoints = e.savepoints[:idx+1]
 			if err := e.reloadCatalog(); err != nil {
 				return nil, err
 			}
-			return &QueryResult{LastID: e.lastInsertID}, nil
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		}
 
 		if !e.explicitTx && len(e.savepoints) == 0 {
@@ -407,7 +776,7 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		if err := e.reloadCatalog(); err != nil {
 			return nil, err
 		}
-		return &QueryResult{LastID: e.lastInsertID}, nil
+		return &QueryResult{LastID: e.getLastInsertID()}, nil
 
 	case *SavepointStmt:
 		if !e.pager.inTx {
@@ -418,9 +787,9 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		e.savepoints = append(e.savepoints, savepointFrame{
 			name:   s.Name,
 			snap:   e.pager.snapshot(),
-			lastID: e.lastInsertID,
+			lastID: e.getLastInsertID(),
 		})
-		return &QueryResult{LastID: e.lastInsertID}, nil
+		return &QueryResult{LastID: e.getLastInsertID()}, nil
 
 	case *ReleaseStmt:
 		idx := e.findSavepoint(s.Name)
@@ -432,21 +801,22 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 			if err := e.pager.commitTx(); err != nil {
 				return nil, err
 			}
+			e.publishCommittedCatalog()
 		}
-		return &QueryResult{LastID: e.lastInsertID}, nil
+		return &QueryResult{LastID: e.getLastInsertID()}, nil
 
 	case *SelectStmt:
 		return e.execSelectInternal(ctx, s, params)
 
 	case *PragmaStmt:
 		// Check if this PRAGMA mutates persistent header state (e.g. PRAGMA user_version = N)
-		if strings.EqualFold(s.Name, "user_version") && s.HasValue {
+		if strings.EqualFold(s.Name, "user_version") && (s.HasValue || s.Arg != "") {
 			return e.runMutatingOp(func() (*QueryResult, error) {
 				_, _, err := e.execPragma(ctx, s, params)
 				if err != nil {
 					return nil, err
 				}
-				return &QueryResult{LastID: e.lastInsertID}, nil
+				return &QueryResult{LastID: e.getLastInsertID()}, nil
 			})
 		}
 		res, _, err := e.execPragma(ctx, s, params)
@@ -457,7 +827,15 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 			if err := e.execCreateTable(s); err != nil {
 				return nil, err
 			}
-			return &QueryResult{LastID: e.lastInsertID}, nil
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
+		})
+
+	case *AlterTableStmt:
+		return e.runMutatingOp(func() (*QueryResult, error) {
+			if err := e.execAlterTable(ctx, s, params); err != nil {
+				return nil, err
+			}
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		})
 
 	case *DropTableStmt:
@@ -465,7 +843,7 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 			if err := e.execDropTable(s); err != nil {
 				return nil, err
 			}
-			return &QueryResult{LastID: e.lastInsertID}, nil
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		})
 
 	case *CreateIndexStmt:
@@ -473,7 +851,7 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 			if err := e.execCreateIndex(s); err != nil {
 				return nil, err
 			}
-			return &QueryResult{LastID: e.lastInsertID}, nil
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		})
 
 	case *DropIndexStmt:
@@ -481,7 +859,7 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 			if err := e.execDropIndex(s); err != nil {
 				return nil, err
 			}
-			return &QueryResult{LastID: e.lastInsertID}, nil
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
 		})
 
 	case *InsertStmt:
@@ -518,11 +896,19 @@ func (e *Engine) findSavepoint(name string) int {
 func (e *Engine) runMutatingOp(fn func() (*QueryResult, error)) (*QueryResult, error) {
 	if e.pager.inTx {
 		stmtSnap := e.pager.snapshot()
-		prevLastID := e.lastInsertID
+		prevLastID := e.getLastInsertID()
 		res, err := fn()
 		if err != nil {
 			e.pager.restore(stmtSnap)
-			e.lastInsertID = prevLastID
+			e.setLastInsertID(prevLastID)
+			_ = e.reloadCatalog()
+			return nil, err
+		}
+		// In WAL mode, spill intermediate uncommitted frames (DBSizeAfterCommit=0) beyond
+		// maxCommittedFrame during multi-statement explicit write transactions.
+		if err := e.pager.spillUncommittedWAL(); err != nil {
+			e.pager.restore(stmtSnap)
+			e.setLastInsertID(prevLastID)
 			_ = e.reloadCatalog()
 			return nil, err
 		}
@@ -532,19 +918,20 @@ func (e *Engine) runMutatingOp(fn func() (*QueryResult, error)) (*QueryResult, e
 	if err := e.pager.beginTx(); err != nil {
 		return nil, err
 	}
-	prevLastID := e.lastInsertID
+	prevLastID := e.getLastInsertID()
 	res, err := fn()
 	if err != nil {
 		e.pager.rollbackTx()
-		e.lastInsertID = prevLastID
+		e.setLastInsertID(prevLastID)
 		_ = e.reloadCatalog()
 		return nil, err
 	}
 	if err := e.pager.commitTx(); err != nil {
 		e.pager.rollbackTx()
-		e.lastInsertID = prevLastID
+		e.setLastInsertID(prevLastID)
 		_ = e.reloadCatalog()
 		return nil, err
 	}
+	e.publishCommittedCatalog()
 	return res, nil
 }

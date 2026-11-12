@@ -99,12 +99,6 @@ func (d *Driver) Open(dsn string) (driver.Conn, error) {
 	}, nil
 }
 
-func (e *Engine) isClosed() bool {
-	e.stateMu.Lock()
-	defer e.stateMu.Unlock()
-	return e.closed
-}
-
 type connector struct {
 	dsn       string
 	driver    *Driver
@@ -294,11 +288,13 @@ func (c *driverConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	if c.closed || c.engine.isClosed() {
 		return nil, driver.ErrBadConn
 	}
-	beginSQL := "BEGIN IMMEDIATE"
 	if opts.ReadOnly {
-		beginSQL = "BEGIN DEFERRED"
+		if err := c.engine.beginReadOnlyTx(ctx, c.id); err != nil {
+			return nil, err
+		}
+		return &driverTx{conn: c}, nil
 	}
-	if _, err := c.engine.execWithCaller(ctx, c.id, beginSQL, nil); err != nil {
+	if _, err := c.engine.execWithCaller(ctx, c.id, "BEGIN IMMEDIATE", nil); err != nil {
 		return nil, err
 	}
 	return &driverTx{conn: c}, nil

@@ -388,7 +388,7 @@ func TestPostgresExtendedQuerySCRAMTLSNumericAndCancelProtocol(t *testing.T) {
 func TestLivePostgresIntegration(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("RAWGO_SQL_TEST_POSTGRES_DSN"))
 	if dsn == "" {
-		t.Skip("UNVERIFIED: RAWGO_SQL_TEST_POSTGRES_DSN is not set and no PostgreSQL server binary is installed on this host; PostgreSQL remains protocol-verified only on this machine.")
+		dsn = startEphemeralPostgresCluster(t).tlsDSN("prefer", true)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -1,4 +1,4 @@
-# Database & Platform Support Matrix — `rawgo-sql` (`v0.1.0`)
+# Database & Platform Support Matrix — `rawgo-sql` (`v0.2.0`)
 
 `rawgo-sql` distinguishes strictly between **Live-Server Verified**, **Protocol-Simulator Verified (Live-Server Unverified)**, and **Unsupported** backends and platforms. Compatible forks and cloud-hosted derivatives are separate compatibility claims requiring independent verification.
 
@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Oracle MySQL 8.4 LTS** (`8.4.13`) | `rawgo.local/primitives/sql/mysql` (`"rawgo-mysql"`) | `rawsql.MySQL` | **SUPPORTED — Live-Server Verified** | `TestRealMySQL84EndToEnd` & `BenchmarkMySQL84Layers` against disposable `mysqld 8.4.13` |
 | **MariaDB 12.3** (`12.3.3-MariaDB`) | `rawgo.local/primitives/sql/mysql` (`"rawgo-mysql"`) | `rawsql.MariaDB` | **SUPPORTED — Live-Server Verified** | `TestRealMariaDB12EndToEnd` & `BenchmarkMariaDB12Layers` against disposable `mariadbd 12.3.3` |
-| **PostgreSQL 14–17** (Protocol v3.0) | `rawgo.local/primitives/sql/postgres` (`"rawgo-pg"`) | `rawsql.Postgres` | **EXPERIMENTAL — Protocol-Verified / Live-Server Unverified** | `postgres_test.go` Extended Query + TLS + SCRAM-SHA-256 + `CancelRequest` wire simulator; `postgres` binary absent on build host (`TestLivePostgresIntegration` skips unless `RAWGO_SQL_TEST_POSTGRES_DSN` is set) |
+| **PostgreSQL 14–18** (`18.6`, Protocol v3.0) | `rawgo.local/primitives/sql/postgres` (`"rawgo-pg"`) | `rawsql.Postgres` | **SUPPORTED — Live-Server Verified** | `TestLivePostgres18EndToEndGraduationSuite`, `TestLivePostgresIntegration`, deterministic wire fixture suite (`wire_server_test.go`), and fuzz targets (`fuzz_test.go`) verified live against disposable `PostgreSQL 18.6` |
 | **SQLite** | *(none built-in)* | *(custom `Dialect`)* | **UNSUPPORTED Built-In Driver** | No CGo or external CLI allowed; external consumer-supplied `database/sql` drivers can wrap `*sql.DB` via `rawsql.FromSQL` |
 | **SQL Server / Oracle / CockroachDB / TiDB / Aurora / Vitess** | *(none built-in)* | *(unverified)* | **UNSUPPORTED / UNVERIFIED** | Treated as distinct products; not claimed without dedicated live-server verification |
 
@@ -19,7 +19,7 @@
 | **Go Toolchain** | `go1.27.3` (`go 1.27` module directive, `CGO_ENABLED=0`) | Older Go minor toolchains (`1.25.x`, `1.26.x`) |
 | **OS / Architecture** | `darwin/amd64` (macOS, Intel Core i9-8950HK) | `linux/amd64`, `linux/arm64`, `darwin/arm64`, `windows/amd64` |
 
-## 3. Transport, Authentication, and TLS Matrix (`rawgo-mysql`)
+## 3a. Transport, Authentication, and TLS Matrix (`rawgo-mysql`)
 
 | Capability | Oracle MySQL 8.4.13 | MariaDB 12.3.3 | Notes & Security Enforcement |
 | :--- | :--- | :--- | :--- |
@@ -36,41 +36,60 @@
 | **`mysql_native_password`** | Verified (`--mysql-native-password=ON`) | Verified | Initial greeting & `AuthSwitchRequest` (`0xfe`) SHA-1 challenge-response |
 | **`mysql_old_password` / `mysql_clear_password`** | Rejected (`KindAuth`) | Rejected (`KindAuth`) | Explicitly refused as insecure legacy mechanisms |
 
-## 4. Data Types & Encoding Fidelity (`rawgo-mysql` + `rawsql` Mapper)
+## 3b. Transport, Authentication, TLS, and Wire Protocol Matrix (`rawgo-pg`)
+
+| Capability | PostgreSQL 18.6 | Wire Fixture Suite | Notes & Security Enforcement |
+| :--- | :--- | :--- | :--- |
+| **TCP (`127.0.0.1` / host:port)** | Verified | Verified | Bounded `ConnectTimeout` (default `10s`), `ReadTimeout`, `WriteTimeout`, `MaxMessageBytes` (`32 MiB`) |
+| **TLS `verify-ca` & `verify-full` (`SSLRequest` `80877103`)** | Verified (TLS 1.3) | Verified | Default `verify-full` when `sslmode=` omitted; `prefer`/`allow` silent TLS downgrade rejected (`KindTLS`); mTLS (`CertFile`+`KeyFile`) supported |
+| **`SCRAM-SHA-256` (RFC 5802 / RFC 7677)** | Verified | Verified | Constant-time `hmac.Equal` check on server's final `v=` `ServerSignature`; rejects invalid iteration counts/salts/nonces |
+| **`SCRAM-SHA-256-PLUS` (`p=tls-server-end-point`, RFC 5929 §4.1)** | Verified (ECDSA-SHA384) | Verified (RSA-SHA256, ECDSA-SHA384, ECDSA-SHA512, Ed25519) | Selected automatically over `*tls.Conn` when advertised (`channel_binding=prefer` default); enforced strictly when `channel_binding=require` |
+| **Cleartext (`R=3`) & MD5 (`R=5`) Password Guards** | N/A | Verified | Refused unless `AllowCleartextPassword` / `AllowLegacyMD5` is explicitly enabled (`KindAuth`); incompatible with `channel_binding=require` |
+| **Extended Query (`'P'`, `'B'`, `'D'`, `'E'`, `'C'`, `'H'`, `'S'`) + LRU Cache** | Verified | Verified | Per-connection bounded LRU statement cache (`MaxCachedStatements = 128`, evicting via `'C'` `Close`); automatic invalidation on `0A000`/`26000` |
+| **Simple Query (`'Q'`)** | Verified | Verified | Used automatically for zero-arg transaction/savepoint/session/DDL/multi-statement SQL (allowing `ROLLBACK TO SAVEPOINT` in `'E'` state) or `prefer_simple_protocol=true` |
+| **Out-of-Band `CancelRequest` (`80877102`)** | Verified (TLS) | Verified (TLS + TCP) | Dials short-lived TLS/TCP socket with `BackendKeyData` (`processID`, `secretKey`), drains `57014` + `ReadyForQuery` (`'Z'`) within `500ms` keeping pooled connection healthy, or poisons (`driver.ErrBadConn`) if unresponsive |
+| **Asynchronous `LISTEN` / `NOTIFY` (`*postgres.Listener`)** | Verified | Verified | Real-time idle `NotificationResponse` (`'A'`) delivery via `WaitForNotification` / `Notifications()` + mid-query `'A'` buffering (`DrainNotifications`) with zero leaked goroutines |
+| **Streaming `COPY IN` & `COPY OUT` (`postgres.CopyIn` / `CopyOut`)** | Verified | Verified | Chunked `CopyData` (`'d'`) streaming over `*rawsql.DB` / `*sql.DB` / `*sql.Conn`, `CopyFail` (`'f'`) rollback recovery keeping connection healthy, plus pure-Go `PGCOPY` binary `EncodeBinaryCopyRows` / `DecodeBinaryCopyRows` |
+
+## 4. Data Types & Encoding Fidelity (`rawgo-mysql`, `rawgo-pg` Binary/Text OIDs, & `rawsql` Mapper)
 
 | SQL Type | Go Target Type(s) | Exact Behavior & Edge Cases Verified |
 | :--- | :--- | :--- |
-| `TINYINT(1)` / `BOOLEAN` | `bool`, `int8`..`int64`, `Null[bool]` | Binary `0`/`1` mapped losslessly |
-| `TINYINT`..`BIGINT` (Signed) | `int8`, `int16`, `int32`, `int64`, `int` | Range-checked per target width; out-of-range fails with `ErrOverflow` (never wraps) |
-| `BIGINT UNSIGNED` | `uint64` (up to `math.MaxUint64`), `int64` (<= `MaxInt64`) | `18446744073709551615` (`MaxUint64`) round-tripped via unsigned binary flag (`0x8000`); scanning `> MaxInt64` into `int64` fails with `ErrOverflow` |
-| `FLOAT` / `DOUBLE` | `float32`, `float64` | IEEE-754 binary encoding; `NaN`/`±Inf` rejected before wire bind (`ErrNonFiniteFloat`); scanning into `Decimal` rejected to prevent binary float imprecision |
-| `DECIMAL(p, s)` / `NUMERIC` | `rawsql.Decimal`, `string` | Exact base-10 `math/big.Int` fixed-point (`DECIMAL(38,18)` verified); zero float64 intermediate |
-| `VARCHAR` / `TEXT` / `CHAR` | `string`, `Null[string]` | Full UTF-8 (`utf8mb4`) fidelity including 4-byte emoji & NUL bytes |
-| `VARBINARY` / `BLOB` / `LONGBLOB` | `[]byte` | Multi-megabyte binary payload (`2 MiB`) verified; mapper defensively copies `[]byte` so row buffer reuse never mutates scanned structs |
-| `JSON` | `rawsql.JSONColumn[T]`, `string`, `[]byte` | Typed JSON encode/decode via `driver.Valuer` / `sql.Scanner` |
-| `DATETIME(6)` / `TIMESTAMP(6)` / `DATE` | `time.Time`, `Null[time.Time]` | Microsecond precision preserved in configured `Loc` (default `time.UTC`); zero implicit local-timezone drift |
+| `BOOLEAN` / `BOOL` (`OID 16`) / `TINYINT(1)` | `bool`, `int8`..`int64`, `Null[bool]` | Binary `0`/`1` mapped losslessly |
+| `SMALLINT` / `INTEGER` / `BIGINT` (`OID 21, 23, 20`) / `OID` (`26`) | `int8`, `int16`, `int32`, `int64`, `int`, `uint32` | Network-byte-order (`rawgo-pg`) & little-endian (`rawgo-mysql`) binary codecs; range-checked (`ErrOverflow`) |
+| `BIGINT UNSIGNED` (MySQL/MariaDB) | `uint64` (up to `math.MaxUint64`), `int64` (<= `MaxInt64`) | `18446744073709551615` (`MaxUint64`) round-tripped via unsigned binary flag (`0x8000`) |
+| `REAL` / `DOUBLE PRECISION` (`OID 700, 701`) / `FLOAT` / `DOUBLE` | `float32`, `float64` | IEEE-754 4B/8B binary encoding; `NaN`/`±Inf` rejected before wire bind (`ErrNonFiniteFloat`); scanning into `Decimal` rejected |
+| `DECIMAL(p, s)` / `NUMERIC` (`OID 1700`) | `rawsql.Decimal`, `string` | Exact base-10000 (`rawgo-pg` binary `ndigits`/`weight`/`sign`/`dscale`) and base-10 (`math/big.Int`) fixed-point (`NUMERIC(38,18)` verified live); PostgreSQL `NUMERIC NaN` (`0xC000`) rejected explicitly; zero `float64` precision loss |
+| `UUID` (`OID 2950`) | `postgres.UUID`, `[16]byte`, `string`, `Null[string]` | Native 16-byte binary `UUID` (`formatCode = 1`) <-> canonical 36-char RFC 4122 string and `[16]byte` |
+| `VARCHAR` / `TEXT` / `BPCHAR` (`OID 25, 1043, 1042`) | `string`, `Null[string]` | Full UTF-8 fidelity including 4-byte emoji; NUL bytes rejected cleanly on PostgreSQL (`22021`) |
+| `BYTEA` (`OID 17`) / `VARBINARY` / `BLOB` | `[]byte` | Raw binary bytes in `formatCode = 1` (and `\x` hex in text mode); mapper defensively copies `[]byte` |
+| `JSON` (`OID 114`) / `JSONB` (`OID 3802`) | `rawsql.JSONColumn[T]`, `string`, `[]byte` | Binary `JSONB` version byte `0x01` prefix handled natively alongside typed `JSONColumn[T]` |
+| `DATE` (`OID 1082`), `TIMESTAMP` (`1114`), `TIMESTAMPTZ` (`1184`), `DATETIME(6)` | `time.Time`, `Null[time.Time]` | Binary int32 days / int64 microseconds since `2000-01-01 00:00:00 UTC` (including negative pre-2000 epochs) & MySQL binary temporal frames |
+| **PostgreSQL 1D Arrays** (`_BOOL` `1000`, `_INT2` `1005`, `_INT4` `1007`, `_TEXT` `1009`, `_INT8` `1016`, `_FLOAT8` `1022`) | `[]T`, `[]*T`, `[]Null[T]`, `postgres.Array[T]` | Native 20-byte binary array header (`ndim`, `flags`, `elemOID`, `dimLen`, `lbound`) + length-prefixed elements including `-1` `NULL` elements, plus `{...}` text array parser |
 
 ## 5. Dialect Capabilities & Known Limitations
 
-| Feature | Oracle MySQL 8.4 (`rawsql.MySQL`) | MariaDB 12.3 (`rawsql.MariaDB`) | PostgreSQL (`rawsql.Postgres` — Protocol-Verified) |
+| Feature | Oracle MySQL 8.4 (`rawsql.MySQL`) | MariaDB 12.3 (`rawsql.MariaDB`) | PostgreSQL 14–18 (`rawsql.Postgres`) |
 | :--- | :--- | :--- | :--- |
 | **Identifier Quoting** | `` `ident` `` | `` `ident` `` | `"ident"` |
 | **Wire Placeholders** | `?` (`COM_STMT_PREPARE`) | `?` (`COM_STMT_PREPARE`) | `$1, $2, ...` (`Rebind` lexical scanner) |
-| **Upsert (`InsertQuery.OnConflict`)** | `AS _rawgo_new ON DUPLICATE KEY UPDATE col = _rawgo_new.col` | `ON DUPLICATE KEY UPDATE col = VALUES(col)` | `ON CONFLICT (cols) DO UPDATE SET col = EXCLUDED.col` |
-| **`INSERT/DELETE ... RETURNING`** | **Unsupported** (fails fast with `ErrUnsupportedFeature`; use `LastInsertId()` or follow-up `SELECT`) | **Supported & Verified Live** | Supported in dialect/protocol |
+| **Upsert (`InsertQuery.OnConflict`)** | `AS _rawgo_new ON DUPLICATE KEY UPDATE col = _rawgo_new.col` | `ON DUPLICATE KEY UPDATE col = VALUES(col)` | **Supported & Verified Live** (`ON CONFLICT (cols) DO UPDATE SET col = EXCLUDED.col`) |
+| **`INSERT/DELETE ... RETURNING`** | **Unsupported** (fails fast with `ErrUnsupportedFeature`; use `LastInsertId()` or follow-up `SELECT`) | **Supported & Verified Live** | **Supported & Verified Live** |
 | **Transactional DDL in Migrations** | **No** (server implicitly commits DDL; `Migrator` uses pre-intent `applying` / `failed_uncertain` dirty tracking) | **No** (implicit DDL commit; pre-intent dirty tracking) | **Yes** (except `CONCURRENTLY` / `DisableTransaction: true`) |
 | **Migration Concurrency Lock** | Session-pinned `GET_LOCK(name, timeout)` | Session-pinned `GET_LOCK(name, timeout)` | Session-pinned `pg_try_advisory_lock(key)` |
-| **Savepoints (`WithSavepoint`)** | Supported (`SAVEPOINT` / `ROLLBACK TO` / `RELEASE`) | Supported | Supported |
-| **Query Cancellation** | Out-of-band TCP/Unix `KILL QUERY <conn_id>` | Out-of-band TCP/Unix `KILL QUERY <conn_id>` | Out-of-band `CancelRequest` (`80877102`) |
-| **ORM Batch Preloading (`With` / `WithConstrained`)** | Verified Live (`WHERE fk IN (...)` chunked by `MaxBatchKeys`) | Verified Live (`WHERE fk IN (...)` chunked by `MaxBatchKeys`) | Verified in unit/protocol suite (`$1, $2, ...`) |
-| **ORM `PerParentLimit(k)` Window Preloading** | Verified Live (`ROW_NUMBER() OVER (PARTITION BY fk ORDER BY ...)`) | Verified Live (`ROW_NUMBER() OVER (PARTITION BY fk ORDER BY ...)`) | Verified in unit/protocol suite |
-| **ORM `WhereHas` / `WhereDoesntHave` / `WithCount`** | Verified Live (`EXISTS` / `NOT EXISTS` / scalar `SELECT COUNT(*)`) | Verified Live | Verified in unit/protocol suite |
-| **ORM Composite Keyset `CursorPaginate`** | Verified Live (`(col > ? OR (col = ? AND pk > ?))`) | Verified Live | Verified in unit/protocol suite |
-| **ORM `Changeset[T]` (`0`, `false`, `""`, `NULL`, `DEFAULT`)** | Verified Live (`TestLiveMySQL84AndMariaDB12_ORMFullWorkflow`) | Verified Live (`TestLiveMySQL84AndMariaDB12_ORMFullWorkflow`) | Verified in unit/protocol suite |
-| **ORM `OnAfterCommit` Transaction Callbacks** | Verified Live (savepoint-aware; skipped on rollback or `ErrUncertainCommit`) | Verified Live | Verified in unit/protocol suite |
+| **Savepoints (`WithSavepoint`)** | Supported (`SAVEPOINT` / `ROLLBACK TO` / `RELEASE`) | Supported | **Supported & Verified Live** (recovers `'E'`/`25P02` aborted transaction block via Simple Query `ROLLBACK TO SAVEPOINT`) |
+| **Query Cancellation** | Out-of-band TCP/Unix `KILL QUERY <conn_id>` | Out-of-band TCP/Unix `KILL QUERY <conn_id>` | **Verified Live**: Out-of-band TLS/TCP `CancelRequest` (`80877102`) + graceful `ReadyForQuery` drain |
+| **Pub/Sub & Bulk Streaming** | N/A | N/A | **Verified Live**: `LISTEN` / `NOTIFY` (`*postgres.Listener`) & `COPY IN` / `COPY OUT` (`PGCOPY` binary + CSV/text) |
+| **ORM Batch Preloading (`With` / `WithConstrained`)** | Verified Live (`WHERE fk IN (...)` chunked by `MaxBatchKeys`) | Verified Live (`WHERE fk IN (...)` chunked by `MaxBatchKeys`) | Verified (`$1, $2, ...`) |
+| **ORM `PerParentLimit(k)` Window Preloading** | Verified Live (`ROW_NUMBER() OVER (PARTITION BY fk ORDER BY ...)`) | Verified Live (`ROW_NUMBER() OVER (PARTITION BY fk ORDER BY ...)`) | Verified |
+| **ORM `WhereHas` / `WhereDoesntHave` / `WithCount`** | Verified Live (`EXISTS` / `NOT EXISTS` / scalar `SELECT COUNT(*)`) | Verified Live | Verified |
+| **ORM Composite Keyset `CursorPaginate`** | Verified Live (`(col > ? OR (col = ? AND pk > ?))`) | Verified Live | Verified |
+| **ORM `Changeset[T]` (`0`, `false`, `""`, `NULL`, `DEFAULT`)** | Verified Live (`TestLiveMySQL84AndMariaDB12_ORMFullWorkflow`) | Verified Live (`TestLiveMySQL84AndMariaDB12_ORMFullWorkflow`) | Verified |
+| **ORM `OnAfterCommit` Transaction Callbacks** | Verified Live (savepoint-aware; skipped on rollback or `ErrUncertainCommit`) | Verified Live | Verified |
 | **ORM `Explain(ctx)`** | Verified (`EXPLAIN <SELECT>`) | Verified (`EXPLAIN <SELECT>`) | Verified (`EXPLAIN <SELECT>`) |
 
 ### Additional Explicit Limitations
 - **Multi-Resultset Stored Procedures**: Queries returning multiple sequential result sets are not mapped into heterogeneous struct slices; execute single-resultset queries per call.
+- **Multi-Dimensional PostgreSQL Arrays (`ndim > 1`)**: Native binary/text array codecs target 1D arrays (`ndim <= 1`); multi-dimensional (`ndim >= 2`) binary arrays return an explicit protocol error rather than flattening dimensions silently.
 - **Distributed / Cross-Database Transactions (XA / 2PC)**: Not implemented or claimed; transactions apply strictly to a single `*rawsql.DB` connection.
-- **MySQL Packet Cap**: Payloads exceeding `MaxAllowedPacket` (default `16 MiB`, configurable up to `64 MiB`) are rejected before allocation to protect process memory.
+- **Wire Frame Caps**: Payloads exceeding `MaxAllowedPacket` (`16 MiB` default, `64 MiB` cap on `rawgo-mysql`) or `MaxMessageBytes` (`32 MiB` default, `256 MiB` cap on `rawgo-pg`) are rejected before allocation to protect process memory.

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -346,9 +348,204 @@ func convertAssignStrict(dstVal reflect.Value, src any, opts ScanOptions) error 
 		}
 		dstVal.SetFloat(fv)
 		return nil
+
+	case reflect.Array:
+		if dstType.Len() == 16 && dstType.Elem().Kind() == reflect.Uint8 {
+			u16, err := parseSQLUUID16(src)
+			if err != nil {
+				return err
+			}
+			reflect.Copy(dstVal, reflect.ValueOf(u16[:]))
+			return nil
+		}
+
+	case reflect.Slice:
+		// 1D PostgreSQL array literal ("{a,b,NULL}") -> typed Go slice ([]int64, []string, []*int64, etc.)
+		if dstType.Elem().Kind() != reflect.Uint8 {
+			return scanPG1DArrayIntoSlice(dstVal, src, opts)
+		}
 	}
 
 	return fmt.Errorf("rawsql: unsupported scan from %T into %s", src, dstType)
+}
+
+func parseSQLUUID16(src any) ([16]byte, error) {
+	var out [16]byte
+	switch v := src.(type) {
+	case [16]byte:
+		return v, nil
+	case []byte:
+		if len(v) == 16 {
+			copy(out[:], v)
+			return out, nil
+		}
+		return parseUUIDText16(string(v))
+	case string:
+		return parseUUIDText16(v)
+	default:
+		return out, fmt.Errorf("rawsql: cannot scan %T into [16]byte UUID", src)
+	}
+}
+
+func parseUUIDText16(s string) ([16]byte, error) {
+	var out [16]byte
+	s = strings.TrimSpace(s)
+	if len(s) == 38 && s[0] == '{' && s[37] == '}' {
+		s = s[1:37]
+	}
+	if len(s) == 36 {
+		if s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+			return out, fmt.Errorf("rawsql: invalid UUID format %q", s)
+		}
+		var compact [32]byte
+		copy(compact[0:8], s[0:8])
+		copy(compact[8:12], s[9:13])
+		copy(compact[12:16], s[14:18])
+		copy(compact[16:20], s[19:23])
+		copy(compact[20:32], s[24:36])
+		if _, err := hex.Decode(out[:], compact[:]); err != nil {
+			return out, fmt.Errorf("rawsql: invalid UUID hex in %q: %w", s, err)
+		}
+		return out, nil
+	}
+	if len(s) == 32 {
+		if _, err := hex.Decode(out[:], []byte(s)); err != nil {
+			return out, fmt.Errorf("rawsql: invalid 32-char UUID hex %q: %w", s, err)
+		}
+		return out, nil
+	}
+	return out, fmt.Errorf("rawsql: invalid UUID length %d", len(s))
+}
+
+func scanPG1DArrayIntoSlice(dstVal reflect.Value, src any, opts ScanOptions) error {
+	var raw string
+	switch v := src.(type) {
+	case string:
+		raw = v
+	case []byte:
+		raw = string(v)
+	default:
+		return fmt.Errorf("rawsql: cannot scan %T into slice %s", src, dstVal.Type())
+	}
+
+	tokens, err := parsePG1DArrayTokens(raw)
+	if err != nil {
+		return err
+	}
+
+	sliceType := dstVal.Type()
+	elemType := sliceType.Elem()
+	elemOpts := opts
+	derefElem := elemType
+	for derefElem.Kind() == reflect.Pointer {
+		derefElem = derefElem.Elem()
+	}
+	if derefElem.Kind() == reflect.Float32 || derefElem.Kind() == reflect.Float64 {
+		elemOpts.AllowFloatDecimalLoss = true
+	}
+
+	out := reflect.MakeSlice(sliceType, len(tokens), len(tokens))
+	for i, tok := range tokens {
+		var elemSrc any
+		if !tok.isNull {
+			elemSrc = tok.val
+		}
+		if err := convertAssignStrict(out.Index(i), elemSrc, elemOpts); err != nil {
+			return fmt.Errorf("array index %d: %w", i, err)
+		}
+	}
+	dstVal.Set(out)
+	return nil
+}
+
+type pgArrayTok struct {
+	val    string
+	isNull bool
+}
+
+func parsePG1DArrayTokens(input string) ([]pgArrayTok, error) {
+	s := strings.TrimSpace(input)
+	if eq := strings.IndexByte(s, '='); eq > 0 && s[0] == '[' {
+		s = s[eq+1:]
+	}
+	if len(s) < 2 || s[0] != '{' || s[len(s)-1] != '}' {
+		return nil, fmt.Errorf("rawsql: malformed PostgreSQL 1D array literal %q", input)
+	}
+	inner := s[1 : len(s)-1]
+	if inner == "" {
+		return []pgArrayTok{}, nil
+	}
+	var out []pgArrayTok
+	i := 0
+	n := len(inner)
+	for i < n {
+		if inner[i] == '{' {
+			return nil, errors.New("rawsql: multidimensional PostgreSQL arrays are not supported for 1D slice scan")
+		}
+		if inner[i] == '"' {
+			i++
+			var sb strings.Builder
+			closed := false
+			for i < n {
+				ch := inner[i]
+				if ch == '\\' {
+					if i+1 >= n {
+						return nil, errors.New("rawsql: unterminated escape in PostgreSQL array literal")
+					}
+					i++
+					sb.WriteByte(inner[i])
+					i++
+					continue
+				}
+				if ch == '"' {
+					if i+1 < n && inner[i+1] == '"' {
+						sb.WriteByte('"')
+						i += 2
+						continue
+					}
+					closed = true
+					i++
+					break
+				}
+				sb.WriteByte(ch)
+				i++
+			}
+			if !closed {
+				return nil, errors.New("rawsql: unterminated quoted element in PostgreSQL array literal")
+			}
+			out = append(out, pgArrayTok{val: sb.String()})
+			if i < n {
+				if inner[i] != ',' {
+					return nil, errors.New("rawsql: expected ',' after quoted PostgreSQL array element")
+				}
+				i++
+				if i == n {
+					return nil, errors.New("rawsql: trailing ',' in PostgreSQL array literal")
+				}
+			}
+		} else {
+			start := i
+			for i < n && inner[i] != ',' {
+				if inner[i] == '"' || inner[i] == '{' || inner[i] == '}' {
+					return nil, errors.New("rawsql: unexpected delimiter in PostgreSQL array literal")
+				}
+				i++
+			}
+			elem := inner[start:i]
+			if strings.EqualFold(elem, "NULL") {
+				out = append(out, pgArrayTok{isNull: true})
+			} else {
+				out = append(out, pgArrayTok{val: elem})
+			}
+			if i < n && inner[i] == ',' {
+				i++
+				if i == n {
+					return nil, errors.New("rawsql: trailing ',' in PostgreSQL array literal")
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func parseSQLBool(src any) (bool, error) {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# verify_isolation.sh — Proves every RawGo standalone primitive (all 292 Go
+# verify_isolation.sh — Proves every RawGo standalone primitive (all 300 Go
 # modules) builds, vets, and passes tests from an isolated temporary directory
 # copy with NO sibling modules, NO workspace (GOWORK=off), NO proxy/network
 # downloads (GOPROXY=off), a brand-new empty GOMODCACHE, and CGO_ENABLED=0, and

@@ -43,8 +43,8 @@ func (p *Pack) Name() string { return "data" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "sqlite", ModulePath: "rawgo.local/primitives/sqlite", Version: "v0.1.0"},
-		{Name: "sql", ModulePath: "rawgo.local/primitives/sql", Version: "v0.1.0"},
+		{Name: "sqlite", ModulePath: "rawgo.local/primitives/sqlite", Version: "v0.2.0"},
+		{Name: "sql", ModulePath: "rawgo.local/primitives/sql", Version: "v0.2.0"},
 		{Name: "search", ModulePath: "rawgo.local/primitives/search", Version: "v0.1.0"},
 	}
 }

@@ -63,8 +63,8 @@ RawGo/
 │   ├── session/      # 32-shard bounded MemoryStore, cross-process FileStore, ContextKVStore, AES-GCM cookies, tombstones & CSRF
 │   ├── router/       # Standalone HTTP router & message dispatcher (v0.2.0): ServeMux/PathValue interop, groups/constraints, TrustedHostPolicy & zero-I/O Dispatcher[M]
 │   ├── store/        # Durable ACID WAL transactional document/table store & schema migrations
-│   ├── sqlite/       # Standalone 100% pure-Go (zero-CGo) SQLite 3 binary file engine ("SQLite format 3\x00" B-Trees, rollback journal, SQL planner & database/sql driver)
-│   ├── sql/          # Standalone SQL persistence: pure-Go MySQL 8.4/MariaDB 12.3 wire driver, exp PG v3, SQLiteDialect, query builder, Decimal mapper, tx/savepoints & Migrator
+│   ├── sqlite/       # Standalone 100% pure-Go (zero-CGo) SQLite 3 engine (v0.2.0): B-Trees, WAL mode (-wal + checkpoints), CTEs/window functions, ALTER TABLE, enforced FKs & database/sql driver
+│   ├── sql/          # Standalone SQL persistence: pure-Go MySQL 8.4/MariaDB 12.3 & graduated PostgreSQL v3 wire drivers (SCRAM-SHA-256-PLUS, binary protocol, LISTEN/NOTIFY, COPY), SQLiteDialect, ORM/builder & Migrator
 │   ├── journal/      # Standalone append-only durable journal: segmented CRC32C Format v1, atomic batches, recovery, checkpoints & retention
 │   ├── bson/         # BSON 1.1 & Extended JSON v2 engine: all 21 types, Decimal128, ObjectID, 0-alloc Raw & codecs
 │   ├── hash/         # Cryptographic digests, BLAKE2b, Argon2id/PBKDF2 passwords, HMAC/MACRing, HKDF & FS manifests
@@ -139,12 +139,20 @@ RawGo/
 │   ├── sdp/          # Standalone HKM Primal-Dual Path-Following Semidefinite Programming (SDP) over S_+^n, Goemans-Williamson 0.87856 MAX-CUT Hyperplane Rounding & Lovász Theta theta(G)
 │   ├── fst/          # Standalone Daciuk-Mihov Minimal Acyclic Subsequential FST (MA-FST) + Levenshtein Intersection & Mehryar Mohri 3-State Epsilon-Filtered Tropical/Log Semiring WFST
 │   ├── dg/           # Standalone Hesthaven-Warburton & Cockburn-Shu High-Order LGL Nodal Discontinuous Galerkin (DG-FEM): Vandermonde LIFT, Rusanov Flux, TVB Minmod Limiter & SSP-RK3
+│   ├── bronkerbosch/ # Standalone Tomita-Pivoted & Eppstein-Löffler-Strash Degeneracy-Ordered Bron-Kerbosch Maximal Clique Enumeration & Östergård Branch-and-Bound Maximum-Weight Clique
+│   ├── pdhg/         # Standalone Chambolle-Pock Primal-Dual Hybrid Gradient (PDHG) & Malitsky-Pock Adaptive Linesearch Saddle-Point Optimizer (2D ROF-TV, L1-TV & Basis Pursuit)
+│   ├── bch/          # Standalone Bose-Chaudhuri-Hocquenghem (BCH) Cyclic Algebraic Block Codes over GF(2^m), Berlekamp-Massey Syndrome LFSR Synthesis & Chien Root Search
+│   ├── fmm/          # Standalone Greengard-Rokhlin 2D Hierarchical Fast Multipole Method (O(N) Adaptive Quadtree P2M -> M2M -> M2L -> L2L -> L2P + P2P)
+│   ├── sylvester/    # Standalone Bartels-Stewart Real-Schur Francis Double-Shift QR Continuous (AX+XB=C) & Discrete (AXB+X=C) Sylvester Matrix Equation Solvers
+│   ├── gentzen/      # Standalone Gerhard Gentzen Classical (LK) & Intuitionistic (LJ) Sequent Calculus, Cut-Elimination (Hauptsatz), Kripke Countermodels & Maehara-Craig Interpolation
+│   ├── gaussquad/    # Standalone Golub-Welsch Jacobi-Matrix Orthogonal Polynomial Gaussian Quadrature (Legendre/Chebyshev/Laguerre/Hermite/Jacobi) & Embedded Adaptive Gauss-Kronrod G7-K15
+│   ├── parareal/     # Standalone Lions-Maday-Turinici Parallel-in-Time (PinT) Coarse-Fine Predictor-Corrector ODE/PDE Time Integrator (Primitive #300 Tercentennial Milestone)
 │   └── test/         # Standalone testing toolkit: 0-alloc assertions, cycle-safe diffs, SafeTB, ResourceStack, Spy, dual-mode HTTP, synctest/Eventually, golden snapshots, property shrinking & go test -json reporter
 ├── frontend/         # @rawgo/frontend v1.2.0: 17-package zero-dependency ESM browser runtime (reactive, view, live, events, editor, highlighter, ws-client, pwa, push, helpers, components, sdspa, auth, ai, i18n, feature, nexos)
 │   └── reactive/     # @rawgo/reactive v2.1.0: 100% zero-dependency isomorphic JS reactivity, SSR, hydration & Live v2
-├── mvc/              # Integrated 292-primitive MVC framework, lean 20-primitive kernel (mvc/core), opt-in packs (mvc/packs/{ai,data,protocol}) & CLI tooling (cmd/rawgo)
+├── mvc/              # Integrated 300-primitive MVC framework, lean 20-primitive kernel (mvc/core), 6 opt-in domain packs (mvc/packs/{ai,commerce,data,observability,ops,protocol}) & CLI tooling (cmd/rawgo)
 └── examples/
-    ├── mvc-core-showcase/    # Lean 20-primitive Core MVC Kernel + opt-in Extension showcase (Go 1.27 lazy module pruning)
+    ├── mvc-core-showcase/    # Lean 20-primitive Core MVC Kernel + all 6 opt-in Domain Packs (ai, commerce, data, observability, ops, protocol) showcase (Go 1.27 lazy module pruning)
     ├── sqlite-showcase/      # Standalone pure-Go SQLite 3 B-Tree engine, database/sql & /usr/bin/sqlite3 bidirectional interop showcase
     ├── mcp-showcase/         # Standalone Model Context Protocol (MCP) Stdio & Streamable HTTP+SSE server/client, typed tools, RFC 6570 resources & sampling showcase
     ├── lsp-showcase/         # Standalone Language Server Protocol (LSP 3.17) server/client, Blade/.rawgo.html/.env diagnostics & cross-file Go-to-Definition showcase
@@ -244,6 +252,14 @@ RawGo/
     ├── sdp-showcase/         # Standalone rawgo.local/primitives/sdp HKM Primal-Dual PSD Cone, Goemans-Williamson C5/Petersen MAX-CUT & Lovász theta(C5)=sqrt(5) showcase
     ├── fst-showcase/         # Standalone rawgo.local/primitives/fst Daciuk-Mihov Minimal Subsequential FST & Mohri Tropical/Log Semiring 3-State Epsilon-Filter WFST showcase
     ├── dg-showcase/          # Standalone rawgo.local/primitives/dg Degree-3 4th-Order LGL Nodal Discontinuous Galerkin & Burgers Cockburn-Shu TVB Shock showcase
+    ├── bronkerbosch-showcase/# Standalone rawgo.local/primitives/bronkerbosch Moon-Moser K_{3,3,3} 27 Maximal Cliques, Degeneracy Bound & Östergård Weighted Clique showcase
+    ├── pdhg-showcase/        # Standalone rawgo.local/primitives/pdhg Chambolle-Pock 2D ROF-TV, Outlier-Robust L1-TV & Basis Pursuit Saddle-Point showcase
+    ├── bch-showcase/         # Standalone rawgo.local/primitives/bch BCH(15,7,2) & BCH(63,45,3) GF(2^m) Cyclic Encoding, Berlekamp-Massey & Chien Search showcase
+    ├── fmm-showcase/         # Standalone rawgo.local/primitives/fmm Greengard-Rokhlin 2D Adaptive Quadtree Fast Multipole & Spectral Order-p Convergence showcase
+    ├── sylvester-showcase/   # Standalone rawgo.local/primitives/sylvester Bartels-Stewart Real-Schur Continuous AX+XB=C & Discrete AXB+X=C Observer showcase
+    ├── gentzen-showcase/     # Standalone rawgo.local/primitives/gentzen Gentzen LK/LJ Sequent Calculus, Hauptsatz Cut-Elimination, Peirce Kripke Countermodel & Craig Interpolation showcase
+    ├── gaussquad-showcase/   # Standalone rawgo.local/primitives/gaussquad Golub-Welsch 5-Family Orthogonal Quadrature & Embedded Adaptive Gauss-Kronrod G7-K15 showcase
+    ├── parareal-showcase/    # Standalone rawgo.local/primitives/parareal Lions-Maday-Turinici Parallel-in-Time Coarse-Fine Predictor-Corrector (#300 Tercentennial) showcase
     ├── enterprise-cloud/     # Flagship Multi-Tenant Enterprise Control Plane uniting NexosJS v0.2.0 (RSC Flight, Nested Layouts, Out-of-Order Suspense), IAM SCIM/SAML, Compliance Crypto-Shredding, SBOM/SLSA, Disruptor LOB + Ledger, GeoDB EU-ONLY, Hybrid RAG, PBFT + Raft, WAF + Chaos & Live Flamegraphs
     ├── sovereign-exchange/   # Flagship Sovereign FinTech Exchange, Clearinghouse & Treasury Platform uniting Multi-Symbol LMAX Disruptor LOB (BTC-USD, ETH-USD), Double-Entry Clearinghouse + Merkle StateRoot, Beaver-Triple MPC Dark-Pool, R1CS/QAP ZKP Proof-of-Solvency, MiCA/CFTC GeoDB Sovereignty, SchemaReg v1->v2 CDC, IAM/Compliance Crypto-Shredding, PBFT 3f+1 Finality & NexosJS v0.2.0 Live Trading Terminal
     ├── sovereign-healthcare/ # Flagship Sovereign Healthcare, Genomics & Federated Clinical AI Platform uniting DP Federated Learning + k-Anonymity, Reverse-Mode Tensor Autograd + INT8 Quantization, Paillier FHE Encrypted Biomarker Tally, BWT/FM-Index + Myers Bit-Parallel Genomic Search, Roaring Cohort Bitmaps, EHDS/HIPAA GeoDB Residency, HIPAA PHI Crypto-Shredding & NexosJS v0.2.0 Clinical Portal
@@ -398,12 +414,19 @@ RawGo/
     ├── sovereign-sdp-maxcut/           # Flagship #152 (154 Sovereign Flagship Applications Heliosphere v1.2 Wave): Sovereign HKM Primal-Dual Semidefinite Programming, Goemans-Williamson 0.87856 MAX-CUT Hyperplane Rounding, Lovász theta(C5)=sqrt(5), Opt SDP Bridge, Mehrotra Markowitz QP, Lanczos PSD Spectrum & RawGo Live Heliosphere v1.2
     ├── sovereign-fst-transducer/       # Flagship #153 (154 Sovereign Flagship Applications Heliosphere v1.2 Wave): Sovereign Daciuk-Mihov Minimal Acyclic Subsequential FST (MA-FST), Levenshtein Intersection, Mohri 3-State Epsilon-Filtered Tropical/Log WFST, Automata WFST Bridge, BM25F Search, O(N) SA-IS & RawGo Live Heliosphere v1.2
     ├── sovereign-dg-galerkin/          # Flagship #154 (154 Sovereign Flagship Applications Heliosphere v1.2 Wave): Sovereign Hesthaven-Warburton / Cockburn-Shu High-Order LGL Nodal Discontinuous Galerkin (p=3 4th-Order + Burgers TVB Shock), FEM NodalDG Bridge, Borges WENO5-Z, IMEX ARS(4,4,3) & RawGo Live Heliosphere v1.2
+    ├── sovereign-bronkerbosch-clique/  # Flagship #155 (160 Sovereign Flagship Applications Tercentennial Wave): Sovereign Protein-Interaction & Conflict-Graph Maximal Clique Studio uniting Bron-Kerbosch Degeneracy/Tomita Enumeration, Östergård Max-Weight Clique, Graph Clique Bridge, LexBFS Chordal & RawGo Live Heliosphere v1.2
+    ├── sovereign-pdhg-primaldual/      # Flagship #156 (160 Sovereign Flagship Applications Tercentennial Wave): Sovereign Chambolle-Pock Primal-Dual Hybrid Gradient (PDHG) & Malitsky-Pock Adaptive Linesearch Imaging Studio uniting 2D ROF-TV, Outlier L1-TV, Opt PDHG Bridge, Beck-Teboulle FISTA & RawGo Live Heliosphere v1.2
+    ├── sovereign-bch-algebraic/        # Flagship #157 (160 Sovereign Flagship Applications Tercentennial Wave): Sovereign Algebraic Bose-Chaudhuri-Hocquenghem BCH(n,k,t) Cyclic ECC, Berlekamp-Massey LFSR & Chien Root Studio uniting GF(2^m) Cosets, Erasure BCH Bridge, Arikan CA-SCL Polar, Gallager LDPC & RawGo Live Heliosphere v1.2
+    ├── sovereign-fmm-multipole/        # Flagship #158 (160 Sovereign Flagship Applications Tercentennial Wave): Sovereign Greengard-Rokhlin O(N) 2D Adaptive Quadtree Fast Multipole Electrostatics & N-Body Plume Lab uniting P2M/M2M/M2L/L2L/L2P, Spatial FMM Bridge, BEM Green's Integral, Point-Vortex & RawGo Live Heliosphere v1.2
+    ├── sovereign-sylvester-gentzen/    # Flagship #159 (160 Sovereign Flagship Applications Tercentennial Wave): Sovereign Bartels-Stewart Real-Schur Sylvester Observer & Gentzen LK/LJ Cut-Elimination / Craig Interpolation Certifier uniting Sylvester AX+XB=C, Control Schur Bridge, Gentzen Hauptsatz, CDCL Interpolation Bridge & RawGo Live Heliosphere v1.2
+    ├── sovereign-parareal-tercentennial/ # Flagship #160 (160 Sovereign Flagships & 300 Primitives Tercentennial Milestone): Sovereign Lions-Maday-Turinici Parallel-in-Time Parareal & Golub-Welsch / Gauss-Kronrod Quadrature Lab uniting Concurrent PinT Parareal, ODE PinT Bridge, Golub-Welsch 5-Family Quadrature, FEM G7-K15 Bridge & RawGo Live Heliosphere v1.2
     ├── rawpress-forge/       # First-party multi-tenant server provisioning & zero-downtime site release orchestration reference app
     ├── rawx-ops/             # Gate 1 standalone non-web infrastructure CLI & durable host-operation worker (zero MVC dependency)
     ├── rawx-forge/           # Gate 2 customer-controlled infrastructure provisioning, multi-ecosystem (rawgo/static/node-ssr/php) cutover, rollback & fencing platform
     ├── rawx-cloud/           # Gate 3 company-operated multi-tenant managed hosting, untrusted WASI/Linux-OCI/Firecracker sandboxes, quotas, metering & recovery platform
     ├── rawx-console/         # Live interactive WCAG 2.2 AA RawX operator console uniting Forge, Cloud, 6 rawx.profile/v1 ecosystems, OCI/Firecracker specs & SSE Sankey topology
     ├── rawgo-runtime/        # Standalone multiprotocol cross-language runtime kernel & CLI uniting Go, PHP 8.4 (RawPress/RawPHP) & Python 3.12 on a single unified TCP+UDP port
+    ├── rawdesk/              # Standalone zero-MVC multi-protocol incident & knowledge helpdesk uniting pure-Go SQLite 3, QUIC/HTTP/3, MCP Server, BM25F Search & Live Components
     └── opsboard/             # Full-stack MVC reference application (Incident & Project Operations)
 ```
 

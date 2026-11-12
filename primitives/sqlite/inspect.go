@@ -2,9 +2,13 @@ package sqlite
 
 import (
 	"encoding/binary"
+	"io"
 	"os"
 	"sort"
 )
+
+// Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
+const Version = "v0.2.0"
 
 // ColumnReport summarizes a table column discovered when inspecting a SQLite3 database file.
 type ColumnReport struct {
@@ -44,13 +48,32 @@ type PageBreakdown struct {
 	FreelistPages      uint32
 }
 
+// WALSummary reports the on-disk Write-Ahead Log (<path>-wal) state when inspecting a database file.
+type WALSummary struct {
+	Enabled           bool
+	FileExists        bool
+	Path              string
+	FileSizeBytes     int64
+	Magic             uint32
+	CheckpointSeq     uint32
+	Salt1             uint32
+	Salt2             uint32
+	TotalFrames       uint32
+	CommittedFrames   uint32
+	UncommittedFrames uint32
+}
+
 // FileReport contains full binary format metadata, schema objects, page statistics,
-// and integrity verification results for an on-disk SQLite3 file.
+// WAL status, and integrity verification results for an on-disk SQLite3 file.
 type FileReport struct {
 	Path              string
 	FileSizeBytes     int64
 	Header            Header
 	PageCount         uint32
+	JournalMode       string
+	WALEnabled        bool
+	WALFrameCount     uint32
+	WAL               WALSummary
 	Schema            []SchemaObject
 	Tables            []TableReport
 	Indexes           []IndexReport
@@ -59,9 +82,12 @@ type FileReport struct {
 	IntegrityMessages []string
 }
 
+// DatabaseSummary is an alias for FileReport providing database and WAL inspection metadata.
+type DatabaseSummary = FileReport
+
 // InspectFile opens an on-disk SQLite3 database file in read-only mode, decodes its
-// 100-byte v3 header, enumerates sqlite_schema tables and indexes, classifies B-Tree pages,
-// and runs a complete IntegrityCheck.
+// 100-byte v3 header (and any active <path>-wal Write-Ahead Log), enumerates sqlite_schema
+// tables and indexes, classifies B-Tree pages, and runs a complete IntegrityCheck.
 func InspectFile(path string) (*FileReport, error) {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -73,6 +99,47 @@ func InspectFile(path string) (*FileReport, error) {
 		return nil, err
 	}
 	defer p.close()
+
+	walPath := path + "-wal"
+	walSummary := WALSummary{
+		Enabled: p.journalMode == "wal" || p.header.WriteVersion == 2 || p.header.ReadVersion == 2,
+		Path:    walPath,
+	}
+	if walSt, werr := os.Stat(walPath); werr == nil {
+		walSummary.FileExists = true
+		walSummary.FileSizeBytes = walSt.Size()
+		if walSt.Size() >= WALHeaderSize {
+			if wf, ferr := os.Open(walPath); ferr == nil {
+				var rawHdr [WALHeaderSize]byte
+				if _, rerr := io.ReadFull(wf, rawHdr[:]); rerr == nil {
+					if whdr, perr := ParseWALHeader(rawHdr[:]); perr == nil && whdr.PageSize > 0 {
+						walSummary.Enabled = true
+						walSummary.Magic = whdr.Magic
+						walSummary.CheckpointSeq = whdr.CheckpointSeq
+						walSummary.Salt1 = whdr.Salt1
+						walSummary.Salt2 = whdr.Salt2
+						frameBytes := int64(WALFrameHeaderSize) + int64(whdr.PageSize)
+						walSummary.TotalFrames = uint32((walSt.Size() - WALHeaderSize) / frameBytes)
+					}
+				}
+				_ = wf.Close()
+			}
+		}
+	}
+	if p.wal != nil {
+		maxF, totalF, ckptSeq, _, _ := p.wal.currentCommittedState()
+		walSummary.Enabled = true
+		walSummary.CommittedFrames = maxF
+		if walSummary.CheckpointSeq == 0 && ckptSeq != 0 {
+			walSummary.CheckpointSeq = ckptSeq
+		}
+		if totalF > walSummary.TotalFrames {
+			walSummary.TotalFrames = totalF
+		}
+		if walSummary.TotalFrames >= maxF {
+			walSummary.UncommittedFrames = walSummary.TotalFrames - maxF
+		}
+	}
 
 	cat, err := p.loadCatalog()
 	if err != nil {
@@ -148,6 +215,10 @@ func InspectFile(path string) (*FileReport, error) {
 		FileSizeBytes:     st.Size(),
 		Header:            p.header,
 		PageCount:         p.pageCount,
+		JournalMode:       p.journalMode,
+		WALEnabled:        walSummary.Enabled,
+		WALFrameCount:     walSummary.CommittedFrames,
+		WAL:               walSummary,
 		Schema:            schemaCopy,
 		Tables:            tables,
 		Indexes:           indexes,

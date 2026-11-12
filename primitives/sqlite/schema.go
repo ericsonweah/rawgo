@@ -19,18 +19,20 @@ type SchemaObject struct {
 }
 
 type columnSchema struct {
-	Name          string
-	TypeName      string
-	Affinity      ColumnAffinity
-	PrimaryKeyOrd int // 0 = not PK, 1..N = 1-based position in PK
-	IsRowIDAlias  bool
-	AutoIncrement bool
-	NotNull       bool
-	HasDefault    bool
-	DefaultExpr   Expr
-	DefaultRaw    string
-	References    *ForeignKeyRef
-	CheckExpr     Expr
+	Name              string
+	TypeName          string
+	Affinity          ColumnAffinity
+	PrimaryKeyOrd     int // 0 = not PK, 1..N = 1-based position in PK
+	IsRowIDAlias      bool
+	AutoIncrement     bool
+	NotNull           bool
+	HasDefault        bool
+	DefaultExpr       Expr
+	DefaultRaw        string
+	HasLiteralDefault bool
+	DefaultVal        Value
+	References        *ForeignKeyRef
+	CheckExpr         Expr
 }
 
 type indexSchema struct {
@@ -146,6 +148,12 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 			DefaultRaw:    cd.DefaultRaw,
 			References:    cd.References,
 			CheckExpr:     cd.CheckExpr,
+		}
+		if cd.HasDefault && cd.DefaultExpr != nil {
+			if dv, ok := evalStaticLiteralDefault(cd.DefaultExpr, cs.Affinity); ok {
+				cs.HasLiteralDefault = true
+				cs.DefaultVal = dv
+			}
 		}
 		if cd.PrimaryKey {
 			inlinePKIdx = i
@@ -408,6 +416,490 @@ func (p *pager) deleteSchemaEntry(schemaRowID int64) error {
 	return nil
 }
 
+func (p *pager) updateSchemaEntry(schemaRowID int64, typ, name, tblName string, rootPage uint32, sqlVal Value) error {
+	rec := EncodeRecord([]Value{
+		TextValue(typ),
+		TextValue(name),
+		TextValue(tblName),
+		IntValue(int64(rootPage)),
+		sqlVal,
+	})
+	if _, err := p.tableInsert(1, schemaRowID, rec, true); err != nil {
+		return err
+	}
+	p.txHeader.SchemaCookie++
+	if p.txHeader.SchemaCookie == 0 {
+		p.txHeader.SchemaCookie = 1
+	}
+	p.txHeader.SchemaFormat = 4
+	return p.syncTxHeaderToPage1()
+}
+
+func evalStaticLiteralDefault(e Expr, aff ColumnAffinity) (Value, bool) {
+	switch n := e.(type) {
+	case *LiteralExpr:
+		if n.Val.IsNull() {
+			return NullValue(), true
+		}
+		return ApplyAffinity(n.Val, aff), true
+	case *UnaryExpr:
+		if lit, ok := n.Expr.(*LiteralExpr); ok {
+			switch n.Op {
+			case OpPos:
+				return ApplyAffinity(lit.Val, aff), true
+			case OpNeg:
+				num := toNumericValue(lit.Val)
+				if num.Kind() == KindInt64 {
+					return ApplyAffinity(IntValue(-num.Int64()), aff), true
+				}
+				return ApplyAffinity(FloatValue(-num.Float64()), aff), true
+			}
+		}
+	}
+	return Value{}, false
+}
+
+func isSimpleSQLIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 0 {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+				return false
+			}
+		} else {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+				return false
+			}
+		}
+	}
+	up := strings.ToUpper(s)
+	if reservedClauseKeywords[up] || isColumnConstraintKeyword(up) {
+		return false
+	}
+	return true
+}
+
+func formatSQLIdent(s string) string {
+	if isSimpleSQLIdent(s) {
+		return s
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
+func formatReferencesSQL(fk *ForeignKeyRef) string {
+	var b strings.Builder
+	b.WriteString("REFERENCES ")
+	b.WriteString(formatSQLIdent(fk.Table))
+	if len(fk.Columns) > 0 {
+		b.WriteByte('(')
+		for i, c := range fk.Columns {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(formatSQLIdent(c))
+		}
+		b.WriteByte(')')
+	}
+	if fk.OnDelete != "" {
+		b.WriteString(" ON DELETE ")
+		b.WriteString(fk.OnDelete)
+	}
+	if fk.OnUpdate != "" {
+		b.WriteString(" ON UPDATE ")
+		b.WriteString(fk.OnUpdate)
+	}
+	return b.String()
+}
+
+func formatColumnDefSQL(cd ColumnDef) string {
+	var b strings.Builder
+	b.WriteString(formatSQLIdent(cd.Name))
+	if strings.TrimSpace(cd.TypeName) != "" {
+		b.WriteByte(' ')
+		b.WriteString(strings.TrimSpace(cd.TypeName))
+	}
+	if cd.PrimaryKey {
+		b.WriteString(" PRIMARY KEY")
+		if cd.PKDesc {
+			b.WriteString(" DESC")
+		}
+		if cd.AutoIncrement {
+			b.WriteString(" AUTOINCREMENT")
+		}
+	}
+	if cd.NotNull {
+		b.WriteString(" NOT NULL")
+	}
+	if cd.Unique && !cd.PrimaryKey {
+		b.WriteString(" UNIQUE")
+	}
+	if cd.HasDefault {
+		b.WriteString(" DEFAULT ")
+		if cd.DefaultRaw != "" {
+			b.WriteString(cd.DefaultRaw)
+		} else if cd.DefaultExpr != nil {
+			b.WriteByte('(')
+			b.WriteString(formatExprSQL(cd.DefaultExpr))
+			b.WriteByte(')')
+		} else {
+			b.WriteString("NULL")
+		}
+	}
+	if cd.References != nil {
+		b.WriteByte(' ')
+		b.WriteString(formatReferencesSQL(cd.References))
+	}
+	if cd.CheckExpr != nil {
+		b.WriteString(" CHECK (")
+		b.WriteString(formatExprSQL(cd.CheckExpr))
+		b.WriteByte(')')
+	}
+	return b.String()
+}
+
+func formatTableConstraintSQL(tc TableConstraint) string {
+	var b strings.Builder
+	if tc.Name != "" {
+		b.WriteString("CONSTRAINT ")
+		b.WriteString(formatSQLIdent(tc.Name))
+		b.WriteByte(' ')
+	}
+	switch tc.Kind {
+	case ConstraintPrimaryKey:
+		b.WriteString("PRIMARY KEY (")
+		for i, c := range tc.Columns {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(formatSQLIdent(c.Name))
+			if c.Desc {
+				b.WriteString(" DESC")
+			}
+		}
+		b.WriteByte(')')
+	case ConstraintUnique:
+		b.WriteString("UNIQUE (")
+		for i, c := range tc.Columns {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(formatSQLIdent(c.Name))
+			if c.Desc {
+				b.WriteString(" DESC")
+			}
+		}
+		b.WriteByte(')')
+	case ConstraintForeignKey:
+		b.WriteString("FOREIGN KEY (")
+		for i, c := range tc.LocalCols {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(formatSQLIdent(c))
+		}
+		b.WriteString(") ")
+		if tc.ForeignKey != nil {
+			b.WriteString(formatReferencesSQL(tc.ForeignKey))
+		}
+	case ConstraintCheck:
+		b.WriteString("CHECK (")
+		b.WriteString(formatExprSQL(tc.CheckExpr))
+		b.WriteByte(')')
+	}
+	return b.String()
+}
+
+func formatCreateTableSQL(ct *CreateTableStmt) string {
+	var b strings.Builder
+	b.WriteString("CREATE TABLE ")
+	b.WriteString(formatSQLIdent(ct.Name))
+	b.WriteString(" (")
+	for i, cd := range ct.Columns {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(formatColumnDefSQL(cd))
+	}
+	for _, tc := range ct.Constraints {
+		if len(ct.Columns) > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(formatTableConstraintSQL(tc))
+	}
+	b.WriteByte(')')
+	return b.String()
+}
+
+func formatCreateIndexSQL(ci *CreateIndexStmt) string {
+	var b strings.Builder
+	b.WriteString("CREATE ")
+	if ci.Unique {
+		b.WriteString("UNIQUE ")
+	}
+	b.WriteString("INDEX ")
+	b.WriteString(formatSQLIdent(ci.Name))
+	b.WriteString(" ON ")
+	b.WriteString(formatSQLIdent(ci.Table))
+	b.WriteString(" (")
+	for i, col := range ci.Columns {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(formatSQLIdent(col.Name))
+		if col.Desc {
+			b.WriteString(" DESC")
+		}
+	}
+	b.WriteByte(')')
+	return b.String()
+}
+
+func formatExprSQL(e Expr) string {
+	if e == nil {
+		return "NULL"
+	}
+	switch n := e.(type) {
+	case *LiteralExpr:
+		if n.Raw != "" {
+			return n.Raw
+		}
+		switch n.Val.Kind() {
+		case KindNull:
+			return "NULL"
+		case KindInt64:
+			return fmt.Sprintf("%d", n.Val.Int64())
+		case KindFloat64:
+			return fmt.Sprintf("%g", n.Val.Float64())
+		case KindText:
+			return "'" + strings.ReplaceAll(n.Val.Text(), "'", "''") + "'"
+		case KindBlob:
+			return fmt.Sprintf("X'%X'", n.Val.Bytes())
+		}
+		return "NULL"
+	case *IdentExpr:
+		if n.Table != "" {
+			return formatSQLIdent(n.Table) + "." + formatSQLIdent(n.Name)
+		}
+		return formatSQLIdent(n.Name)
+	case *UnaryExpr:
+		switch n.Op {
+		case OpNeg:
+			return "-" + formatExprSQL(n.Expr)
+		case OpPos:
+			return "+" + formatExprSQL(n.Expr)
+		case OpNot:
+			return "NOT (" + formatExprSQL(n.Expr) + ")"
+		}
+	case *BinaryExpr:
+		opStr := "="
+		switch n.Op {
+		case OpEq:
+			opStr = "="
+		case OpNeq:
+			opStr = "!="
+		case OpLt:
+			opStr = "<"
+		case OpLte:
+			opStr = "<="
+		case OpGt:
+			opStr = ">"
+		case OpGte:
+			opStr = ">="
+		case OpAnd:
+			opStr = "AND"
+		case OpOr:
+			opStr = "OR"
+		case OpAdd:
+			opStr = "+"
+		case OpSub:
+			opStr = "-"
+		case OpMul:
+			opStr = "*"
+		case OpDiv:
+			opStr = "/"
+		case OpMod:
+			opStr = "%"
+		case OpConcat:
+			opStr = "||"
+		case OpIs:
+			opStr = "IS"
+		case OpIsNot:
+			opStr = "IS NOT"
+		}
+		return "(" + formatExprSQL(n.Left) + " " + opStr + " " + formatExprSQL(n.Right) + ")"
+	case *IsNullExpr:
+		if n.Not {
+			return "(" + formatExprSQL(n.Expr) + " IS NOT NULL)"
+		}
+		return "(" + formatExprSQL(n.Expr) + " IS NULL)"
+	case *BetweenExpr:
+		notStr := ""
+		if n.Not {
+			notStr = "NOT "
+		}
+		return "(" + formatExprSQL(n.Expr) + " " + notStr + "BETWEEN " + formatExprSQL(n.Low) + " AND " + formatExprSQL(n.High) + ")"
+	case *InExpr:
+		notStr := ""
+		if n.Not {
+			notStr = "NOT "
+		}
+		var parts []string
+		for _, it := range n.List {
+			parts = append(parts, formatExprSQL(it))
+		}
+		return "(" + formatExprSQL(n.Expr) + " " + notStr + "IN (" + strings.Join(parts, ", ") + "))"
+	case *LikeExpr:
+		notStr := ""
+		if n.Not {
+			notStr = "NOT "
+		}
+		s := "(" + formatExprSQL(n.Expr) + " " + notStr + "LIKE " + formatExprSQL(n.Pattern)
+		if n.Escape != nil {
+			s += " ESCAPE " + formatExprSQL(n.Escape)
+		}
+		return s + ")"
+	case *FuncCallExpr:
+		if n.Name == "CURRENT_TIMESTAMP" || n.Name == "CURRENT_DATE" || n.Name == "CURRENT_TIME" {
+			if len(n.Args) == 0 && !n.Star {
+				return n.Name
+			}
+		}
+		if n.Star {
+			return n.Name + "(*)"
+		}
+		var args []string
+		for _, a := range n.Args {
+			args = append(args, formatExprSQL(a))
+		}
+		dist := ""
+		if n.Distinct {
+			dist = "DISTINCT "
+		}
+		return n.Name + "(" + dist + strings.Join(args, ", ") + ")"
+	case *CaseExpr:
+		var b strings.Builder
+		b.WriteString("CASE")
+		if n.Operand != nil {
+			b.WriteByte(' ')
+			b.WriteString(formatExprSQL(n.Operand))
+		}
+		for _, w := range n.Whens {
+			b.WriteString(" WHEN ")
+			b.WriteString(formatExprSQL(w.Cond))
+			b.WriteString(" THEN ")
+			b.WriteString(formatExprSQL(w.Then))
+		}
+		if n.Else != nil {
+			b.WriteString(" ELSE ")
+			b.WriteString(formatExprSQL(n.Else))
+		}
+		b.WriteString(" END")
+		return b.String()
+	case *CastExpr:
+		return "CAST(" + formatExprSQL(n.Expr) + " AS " + n.TypeName + ")"
+	}
+	return "NULL"
+}
+
+func exprReferencesColumnName(e Expr, colName string) bool {
+	if e == nil {
+		return false
+	}
+	switch n := e.(type) {
+	case *IdentExpr:
+		return strings.EqualFold(n.Name, colName)
+	case *UnaryExpr:
+		return exprReferencesColumnName(n.Expr, colName)
+	case *BinaryExpr:
+		return exprReferencesColumnName(n.Left, colName) || exprReferencesColumnName(n.Right, colName)
+	case *IsNullExpr:
+		return exprReferencesColumnName(n.Expr, colName)
+	case *BetweenExpr:
+		return exprReferencesColumnName(n.Expr, colName) || exprReferencesColumnName(n.Low, colName) || exprReferencesColumnName(n.High, colName)
+	case *InExpr:
+		if exprReferencesColumnName(n.Expr, colName) {
+			return true
+		}
+		for _, it := range n.List {
+			if exprReferencesColumnName(it, colName) {
+				return true
+			}
+		}
+		return false
+	case *LikeExpr:
+		return exprReferencesColumnName(n.Expr, colName) || exprReferencesColumnName(n.Pattern, colName) || exprReferencesColumnName(n.Escape, colName)
+	case *FuncCallExpr:
+		for _, a := range n.Args {
+			if exprReferencesColumnName(a, colName) {
+				return true
+			}
+		}
+		return exprReferencesColumnName(n.Filter, colName)
+	case *CaseExpr:
+		if exprReferencesColumnName(n.Operand, colName) || exprReferencesColumnName(n.Else, colName) {
+			return true
+		}
+		for _, w := range n.Whens {
+			if exprReferencesColumnName(w.Cond, colName) || exprReferencesColumnName(w.Then, colName) {
+				return true
+			}
+		}
+		return false
+	case *CastExpr:
+		return exprReferencesColumnName(n.Expr, colName)
+	}
+	return false
+}
+
+func renameColumnInExpr(e Expr, oldCol, newCol string) {
+	if e == nil {
+		return
+	}
+	switch n := e.(type) {
+	case *IdentExpr:
+		if strings.EqualFold(n.Name, oldCol) {
+			n.Name = newCol
+		}
+	case *UnaryExpr:
+		renameColumnInExpr(n.Expr, oldCol, newCol)
+	case *BinaryExpr:
+		renameColumnInExpr(n.Left, oldCol, newCol)
+		renameColumnInExpr(n.Right, oldCol, newCol)
+	case *IsNullExpr:
+		renameColumnInExpr(n.Expr, oldCol, newCol)
+	case *BetweenExpr:
+		renameColumnInExpr(n.Expr, oldCol, newCol)
+		renameColumnInExpr(n.Low, oldCol, newCol)
+		renameColumnInExpr(n.High, oldCol, newCol)
+	case *InExpr:
+		renameColumnInExpr(n.Expr, oldCol, newCol)
+		for _, it := range n.List {
+			renameColumnInExpr(it, oldCol, newCol)
+		}
+	case *LikeExpr:
+		renameColumnInExpr(n.Expr, oldCol, newCol)
+		renameColumnInExpr(n.Pattern, oldCol, newCol)
+		renameColumnInExpr(n.Escape, oldCol, newCol)
+	case *FuncCallExpr:
+		for _, a := range n.Args {
+			renameColumnInExpr(a, oldCol, newCol)
+		}
+		renameColumnInExpr(n.Filter, oldCol, newCol)
+	case *CaseExpr:
+		renameColumnInExpr(n.Operand, oldCol, newCol)
+		for _, w := range n.Whens {
+			renameColumnInExpr(w.Cond, oldCol, newCol)
+			renameColumnInExpr(w.Then, oldCol, newCol)
+		}
+		renameColumnInExpr(n.Else, oldCol, newCol)
+	case *CastExpr:
+		renameColumnInExpr(n.Expr, oldCol, newCol)
+	}
+}
+
 // ============================================================================
 // Comprehensive SQLite3 Binary & Logical Integrity Check
 // ============================================================================
@@ -592,6 +1084,8 @@ func (p *pager) runIntegrityCheck() ([]string, error) {
 					v = IntValue(rowid)
 				} else if ci < len(vals) {
 					v = vals[ci]
+				} else if col.HasLiteralDefault {
+					v = col.DefaultVal
 				} else {
 					v = NullValue()
 				}
@@ -663,6 +1157,8 @@ func (p *pager) runIntegrityCheck() ([]string, error) {
 							want = IntValue(rid)
 						} else if colIdx >= 0 && colIdx < len(tVals) {
 							want = tVals[colIdx]
+						} else if colIdx >= 0 && colIdx < len(ts.Columns) && ts.Columns[colIdx].HasLiteralDefault {
+							want = ts.Columns[colIdx].DefaultVal
 						} else {
 							want = NullValue()
 						}

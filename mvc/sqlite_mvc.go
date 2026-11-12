@@ -132,7 +132,10 @@ func (m *SQLiteManager) Open(nameOrDSN string) (*sql.DB, error) {
 // OpenRawSQL opens a full rawgo-sql *rawsql.DB query builder & ORM handle over RawGo's pure-Go SQLite3 engine.
 func (m *SQLiteManager) OpenRawSQL(_ context.Context, nameOrDSN string) (*rawsql.DB, error) {
 	dsn := m.resolvePath(nameOrDSN)
-	if dsn != ":memory:" && !strings.HasPrefix(dsn, "file::memory:") {
+	maxOpen, maxIdle := 8, 4
+	if dsn == ":memory:" || strings.HasPrefix(dsn, "file::memory:") {
+		maxOpen, maxIdle = 1, 1
+	} else {
 		if err := os.MkdirAll(filepath.Dir(dsn), 0o755); err != nil {
 			return nil, err
 		}
@@ -141,8 +144,8 @@ func (m *SQLiteManager) OpenRawSQL(_ context.Context, nameOrDSN string) (*rawsql
 		DriverName:   sqlite.DriverName,
 		DSN:          dsn,
 		Dialect:      SQLiteDialect,
-		MaxOpenConns: 1,
-		MaxIdleConns: 1,
+		MaxOpenConns: maxOpen,
+		MaxIdleConns: maxIdle,
 	})
 }
 
@@ -185,11 +188,16 @@ func (m *SQLiteManager) registerRoutes() {
 		openCount := len(m.dbs)
 		m.mu.Unlock()
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"driver":         sqlite.DriverName,
-			"format":         "SQLite format 3",
-			"cgo_enabled":    false,
-			"open_databases": openCount,
-			"sqlite_version": sqlite.SQLiteVersionNumber,
+			"driver":                 sqlite.DriverName,
+			"primitive_version":      sqlite.Version,
+			"format":                 "SQLite format 3",
+			"cgo_enabled":            false,
+			"open_databases":         openCount,
+			"sqlite_version":         sqlite.SQLiteVersionNumber,
+			"wal_supported":          true,
+			"cte_window_supported":   true,
+			"alter_table_supported":  true,
+			"foreign_keys_supported": true,
 		})
 	})
 

@@ -6,8 +6,8 @@
 - **Two-Way Standard Library Interop**: Use RawGo's drivers (`rawgo-mysql`, `rawgo-pg`) directly through `database/sql`, or wrap any consumer-supplied `*sql.DB` / `*sql.Conn` / `*sql.Tx` via `rawsql.FromSQL`, `rawsql.FromConn`, and `rawsql.FromTx`.
 
 See also:
-- [`SUPPORT_MATRIX.md`](./SUPPORT_MATRIX.md) — Live-verified backends (**Oracle MySQL 8.4.13**, **MariaDB 12.3.3**), protocol-verified experimental PostgreSQL (`rawgo-pg`), TLS/auth modes, data types, and limitations.
-- [`SECURITY.md`](./SECURITY.md) — Wire parameter binding, identifier validation vs. `*Raw` trust boundaries, TLS anti-downgrade, `caching_sha2_password` RSA safety, and secret redaction.
+- [`SUPPORT_MATRIX.md`](./SUPPORT_MATRIX.md) — Live-verified backends (**Oracle MySQL 8.4.13**, **MariaDB 12.3.3**, **PostgreSQL 18.6**), TLS/`SCRAM-SHA-256-PLUS` auth modes, binary OIDs, `LISTEN`/`NOTIFY`, `COPY`, and limitations.
+- [`SECURITY.md`](./SECURITY.md) — Wire parameter binding, identifier validation vs. `*Raw` trust boundaries, TLS anti-downgrade, `SCRAM-SHA-256-PLUS` channel binding, `caching_sha2_password` RSA safety, and secret redaction.
 - [`MIGRATIONS.md`](./MIGRATIONS.md) — Session-pinned advisory locks, non-transactional MySQL/MariaDB DDL dirty-state tracking, operator recovery runbook, and expand/contract guidance.
 - [`PERFORMANCE.md`](./PERFORMANCE.md) — Reproducible live-server layer benchmarks and explicit memory/pool/cache bounds.
 - [`ORIGIN_AND_PROVENANCE.md`](./ORIGIN_AND_PROVENANCE.md) & [`PUBLICATION_CHECKLIST.md`](./PUBLICATION_CHECKLIST.md).
@@ -28,13 +28,14 @@ import (
 
 	rawsql "rawgo.local/primitives/sql"
 	_ "rawgo.local/primitives/sql/mysql"
+	_ "rawgo.local/primitives/sql/postgres"
 )
 
-func openDB(ctx context.Context, dsn string) (*rawsql.DB, error) {
+func openDB(ctx context.Context, driverName, dsn string, dialect rawsql.Dialect) (*rawsql.DB, error) {
 	return rawsql.OpenAndVerify(ctx, rawsql.Config{
-		DriverName:             "rawgo-mysql",
+		DriverName:             driverName, // "rawgo-mysql" or "rawgo-pg"
 		DSN:                    dsn,
-		Dialect:                rawsql.MySQL, // or rawsql.MariaDB
+		Dialect:                dialect, // rawsql.MySQL, rawsql.MariaDB, or rawsql.Postgres
 		MaxOpenConns:           25,
 		MaxIdleConns:           5,
 		AcquireTimeout:         5 * time.Second,
@@ -172,9 +173,9 @@ err := rawsql.WithTx(ctx, db, rawsql.TxOptions{}, func(tx *rawsql.Tx) error {
 		return err // automatic Rollback
 	}
 	// Intra-transaction savepoint (disclosed partial rollback on the same connection; not an independent tx):
-	_ = tx.WithSavepoint(ctx, "audit_attempt", func() error {
-		_, err := tx.Exec(ctx, "INSERT INTO optional_audit(account_id) VALUES (?)", id)
-		return err // rolls back to SAVEPOINT audit_attempt without aborting outer tx
+	_ = tx.WithSavepoint(ctx, "audit_attempt", func(spTx *rawsql.Tx) error {
+		_, err := spTx.Exec(ctx, "INSERT INTO optional_audit(account_id) VALUES (?)", id)
+		return err // rolls back to SAVEPOINT audit_attempt without aborting outer tx (including PostgreSQL 25P02 recovery)
 	})
 	return nil // Commit(ctx)
 })
@@ -185,7 +186,38 @@ err := rawsql.WithTx(ctx, db, rawsql.TxOptions{}, func(tx *rawsql.Tx) error {
 
 ---
 
-## 4. Standalone Migration CLI (`cmd/rawgo-sql`)
+## 4. PostgreSQL v3 Wire Driver Capabilities (`rawgo.local/primitives/sql/postgres`)
+
+`rawgo-pg` provides full production parity alongside `rawgo-mysql`:
+
+- **`SCRAM-SHA-256` & `SCRAM-SHA-256-PLUS` Channel Binding**: Negotiates `SCRAM-SHA-256-PLUS` (`p=tls-server-end-point` per RFC 5929 §4.1 across RSA/ECDSA SHA-256, SHA-384, SHA-512, and Ed25519 leaf certificates) automatically over TLS when advertised (`channel_binding=prefer`, or enforce strictly with `channel_binding=require`), verifying `ServerSignature` via `hmac.Equal`.
+- **Extended Query Binary Wire Codec + Bounded LRU Cache**: Encodes and decodes network-byte-order `formatCode = 1` frames for `BOOL`, `BYTEA`, `INT2`/`INT4`/`INT8`, `OID`, `FLOAT4`/`FLOAT8`, `TEXT`/`VARCHAR`/`BPCHAR`, `DATE`, `TIMESTAMP`/`TIMESTAMPTZ`, exact base-10000 `NUMERIC` (`rawsql.Decimal` with zero `float64` loss), `UUID` (`postgres.UUID` / `[16]byte`), `JSON`/`JSONB`, and 1D arrays (`[]T` / `[]*T` / `postgres.Array[T]`), backed by a per-connection LRU statement cache (`MaxCachedStatements = 128`, evicting via `'C'` `Close`).
+- **Asynchronous `LISTEN` / `NOTIFY` Pub/Sub**:
+  ```go
+  listener, err := postgres.DialListener(ctx, dsn)
+  if err != nil {
+      return err
+  }
+  defer listener.Close()
+
+  _ = listener.Listen(ctx, "ledger_events")
+  _ = listener.Notify(ctx, "ledger_events", `{"tx_id":42}`)
+  notif, err := listener.WaitForNotification(ctx) // or select on <-listener.Notifications()
+  ```
+- **Streaming `COPY IN` / `COPY OUT` & Binary `PGCOPY`**:
+  ```go
+  // Stream CSV/text or PGCOPY binary over *rawsql.DB, *sql.DB, *rawsql.Conn, or *sql.Conn:
+  rowsIn, err := postgres.CopyIn(ctx, db, "COPY ledger_entries (id, code, amount) FROM STDIN WITH (FORMAT csv)", reader)
+  rowsOut, err := postgres.CopyOut(ctx, db, "COPY ledger_entries TO STDOUT WITH (FORMAT csv)", writer)
+
+  // Pure-Go PGCOPY ("PGCOPY\n\xff\r\n\x00") binary encoder & decoder:
+  payload, err := postgres.EncodeBinaryCopyRows([]uint32{postgres.OIDInt8, postgres.OIDNumeric}, rows)
+  decoded, err := postgres.DecodeBinaryCopyRows(payload, []uint32{postgres.OIDInt8, postgres.OIDNumeric})
+  ```
+
+---
+
+## 5. Standalone Migration CLI (`cmd/rawgo-sql`)
 
 `cmd/rawgo-sql` uses only Go's standard `flag` package and `rawsql.Migrator`:
 
@@ -198,10 +230,10 @@ GOWORK=off GOPROXY=off CGO_ENABLED=0 go run ./cmd/rawgo-sql down   --dsn "$DSN" 
 
 ---
 
-## 5. Standalone Verification Commands
+## 6. Standalone Verification Commands
 
 ```bash
 cd primitives/sql
 GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOTOOLCHAIN=local go vet ./...
-GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOTOOLCHAIN=local go test -race -v ./...
+GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOTOOLCHAIN=local go test -race -count=1 ./...
 ```
