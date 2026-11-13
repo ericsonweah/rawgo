@@ -1,4 +1,4 @@
-# rawgo.local/primitives/fmm
+# github.com/ericsonweah/rawgo/primitives/fmm
 
 Zero-dependency standalone Go implementation of **Leslie Greengard & Vladimir Rokhlin's (1987)** 2D Adaptive Quadtree **Fast Multipole Method (`FMM`)** for $O(N)$ logarithmic/electrostatic and gravitational $N$-body evaluation $\Phi(z_i) = \operatorname{Re}\sum_{j \ne i} q_j \ln(z_i - z_j)$ and $-\nabla \Phi(z_i)$:
 

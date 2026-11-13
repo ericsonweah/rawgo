@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-buchi-ltl
+module github.com/ericsonweah/rawgo/examples/sovereign-buchi-ltl
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/buchi v0.0.0
-	rawgo.local/primitives/cdcl v0.0.0
-	rawgo.local/primitives/kripke v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/tarjan v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/buchi v0.0.0
+	github.com/ericsonweah/rawgo/primitives/cdcl v0.0.0
+	github.com/ericsonweah/rawgo/primitives/kripke v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tarjan v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/buchi => ../../primitives/buchi
-	rawgo.local/primitives/cdcl => ../../primitives/cdcl
-	rawgo.local/primitives/kripke => ../../primitives/kripke
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/tarjan => ../../primitives/tarjan
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/buchi => ../../primitives/buchi
+	github.com/ericsonweah/rawgo/primitives/cdcl => ../../primitives/cdcl
+	github.com/ericsonweah/rawgo/primitives/kripke => ../../primitives/kripke
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/tarjan => ../../primitives/tarjan
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

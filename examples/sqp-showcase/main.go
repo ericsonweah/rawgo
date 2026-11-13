@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/sqp"
+	"github.com/ericsonweah/rawgo/primitives/sqp"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/sqp",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/sqp",
 		"hs71": map[string]any{
 			"iterations":                       hs71.Iterations,
 			"final_objective":                  hs71.FinalObjective,

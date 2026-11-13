@@ -1,6 +1,6 @@
 package spatial
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/fmm
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/fmm
 // (Greengard & Rokhlin 1987 2D Adaptive Quadtree Fast Multipole Method P2M/M2M/M2L/L2L/L2P+P2P).
 
 import (

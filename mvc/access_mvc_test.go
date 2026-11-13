@@ -12,17 +12,17 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/mvc/testkit"
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/auth"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/graphql"
-	"rawgo.local/primitives/realtime"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/mvc/testkit"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/graphql"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func TestMVCAccessIntegrationWithAuthSessionsScopedAPIKeysAndOperations(t *testing.T) {

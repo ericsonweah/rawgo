@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/admm"
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/dominator"
-	"rawgo.local/primitives/hopcroft"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/sim"
-	"rawgo.local/primitives/vortex"
+	"github.com/ericsonweah/rawgo/primitives/admm"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/dominator"
+	"github.com/ericsonweah/rawgo/primitives/hopcroft"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/vortex"
 )
 
 func TestMVCHopcroftDFAMinADMMOptDominatorSSAAndVortexBiotSavartEndToEnd(t *testing.T) {

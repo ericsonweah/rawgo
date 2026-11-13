@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/cmaes"
+	"github.com/ericsonweah/rawgo/primitives/cmaes"
 )
 
 type ShowcaseOutput struct {

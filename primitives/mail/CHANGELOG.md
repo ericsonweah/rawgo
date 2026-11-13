@@ -1,4 +1,4 @@
-# Changelog — `rawgo-mail` (`rawgo.local/primitives/mail`)
+# Changelog — `rawgo-mail` (`github.com/ericsonweah/rawgo/primitives/mail`)
 
 ## `v0.2.0` (2026-11-03)
 

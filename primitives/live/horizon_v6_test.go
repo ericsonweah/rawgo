@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 func newHorizonTestEngine(t *testing.T, fn func(cfg *live.Config)) *live.Engine {

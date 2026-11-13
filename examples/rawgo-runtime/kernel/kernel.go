@@ -18,14 +18,14 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/primitives/acme"
-	"rawgo.local/primitives/bridge"
-	"rawgo.local/primitives/discovery"
-	"rawgo.local/primitives/pm"
-	"rawgo.local/primitives/quic"
-	"rawgo.local/primitives/telemetry"
-	"rawgo.local/primitives/unified"
-	"rawgo.local/primitives/waf"
+	"github.com/ericsonweah/rawgo/primitives/acme"
+	"github.com/ericsonweah/rawgo/primitives/bridge"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
+	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	"github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/waf"
 )
 
 // Sentinel errors returned by the Application Runtime Kernel.

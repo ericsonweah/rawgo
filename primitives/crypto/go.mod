@@ -1,3 +1,3 @@
-module rawgo.local/primitives/crypto
+module github.com/ericsonweah/rawgo/primitives/crypto
 
 go 1.27

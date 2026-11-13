@@ -1,4 +1,4 @@
-# rawgo.local/primitives/lyndon
+# github.com/ericsonweah/rawgo/primitives/lyndon
 
 Zero-dependency standalone Go primitive implementing **Jean-Pierre Duval's $O(N)$ Chen-Fox-Lyndon Factorization**, **Kellogg S. Booth's $O(N)$ KMP-Failure Lexicographically Minimal Cyclic Rotation** (canonical necklace representative), **Fredricksen-Maiorana De Bruijn Necklace Sequence Generation**, and **Dan Gusfield's $O(N)$ `Z-Algorithm` Prefix-Match & Sentinel-Free Pattern Matcher**.
 

@@ -1,7 +1,7 @@
-module rawgo.local/examples/bson-showcase
+module github.com/ericsonweah/rawgo/examples/bson-showcase
 
 go 1.27
 
-require rawgo.local/primitives/bson v0.1.0
+require github.com/ericsonweah/rawgo/primitives/bson v0.1.0
 
-replace rawgo.local/primitives/bson => ../../primitives/bson
+replace github.com/ericsonweah/rawgo/primitives/bson => ../../primitives/bson

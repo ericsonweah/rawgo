@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/chowliu"
+	"github.com/ericsonweah/rawgo/primitives/chowliu"
 )
 
 func runSummary() (map[string]any, error) {
@@ -14,7 +14,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive":                             "rawgo.local/primitives/chowliu",
+		"primitive":                             "github.com/ericsonweah/rawgo/primitives/chowliu",
 		"num_variables":                         res.NumVariables,
 		"total_tree_mutual_info_nats":           res.TotalTreeMutualInfoNats,
 		"direct_kl_divergence_nats":             res.DirectKLDivergenceNats,

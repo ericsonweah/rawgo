@@ -1,7 +1,7 @@
-module rawgo.local/examples/phone-showcase
+module github.com/ericsonweah/rawgo/examples/phone-showcase
 
 go 1.27
 
-require rawgo.local/primitives/phone v0.2.0
+require github.com/ericsonweah/rawgo/primitives/phone v0.2.0
 
-replace rawgo.local/primitives/phone => ../../primitives/phone
+replace github.com/ericsonweah/rawgo/primitives/phone => ../../primitives/phone

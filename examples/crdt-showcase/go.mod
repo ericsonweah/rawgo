@@ -1,7 +1,7 @@
-module rawgo.local/examples/crdt-showcase
+module github.com/ericsonweah/rawgo/examples/crdt-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/crdt v0.0.0
+require github.com/ericsonweah/rawgo/primitives/crdt v0.0.0
 
-replace rawgo.local/primitives/crdt => ../../primitives/crdt
+replace github.com/ericsonweah/rawgo/primitives/crdt => ../../primitives/crdt

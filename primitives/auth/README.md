@@ -1,8 +1,8 @@
-# `rawgo-auth` (`rawgo.local/primitives/auth`)
+# `rawgo-auth` (`github.com/ericsonweah/rawgo/primitives/auth`)
 
 `rawgo-auth` is RawGo's production-grade, 100% zero-third-party-dependency authentication, account lifecycle, multifactor (TOTP + recovery codes), token/API-key, OIDC Relying Party, and authorization (`Gate`) primitive.
 
-It is completely self-contained (`primitives/auth/go.mod` has **zero `require` and zero `replace` directives**) and operates equally well in standalone standard-library `net/http` applications and inside the composed `rawgo.local/mvc` framework.
+It is completely self-contained (`primitives/auth/go.mod` has **zero `require` and zero `replace` directives**) and operates equally well in standalone standard-library `net/http` applications and inside the composed `github.com/ericsonweah/rawgo/mvc` framework.
 
 ---
 
@@ -53,7 +53,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/auth"
 )
 
 func main() {
@@ -107,9 +107,9 @@ func main() {
 
 ---
 
-## MVC Composition (`rawgo.local/mvc`)
+## MVC Composition (`github.com/ericsonweah/rawgo/mvc`)
 
-Inside `rawgo.local/mvc`, `app.Auth`, `app.AuthGate`, and `app.AuthBridge` (`MVCSessionBridge` backed by `rawgo-session`) are pre-configured and wired into `app.Events` and `app.Metrics`:
+Inside `github.com/ericsonweah/rawgo/mvc`, `app.Auth`, `app.AuthGate`, and `app.AuthBridge` (`MVCSessionBridge` backed by `rawgo-session`) are pre-configured and wired into `app.Events` and `app.Metrics`:
 
 ```go
 app.Router.Use(app.AuthMiddleware(true, "/login"))

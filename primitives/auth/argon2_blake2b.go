@@ -8,7 +8,7 @@ import (
 )
 
 // First-party RawGo RFC 7693 BLAKE2b & RFC 9106 Argon2id/Argon2i implementation
-// incorporated from rawgo.local/primitives/hash (tracked in ORIGIN_AND_PROVENANCE.md).
+// incorporated from github.com/ericsonweah/rawgo/primitives/hash (tracked in ORIGIN_AND_PROVENANCE.md).
 
 const (
 	blake2bBlockSize = 128

@@ -810,7 +810,7 @@ func PopulateDefaultPassingLedger(ledger *ConformanceLedger) {
 			Status:   "PASS",
 			Required: true,
 			Summary:  fmt.Sprintf("Verified %s gate in RawGo native NexosJS.", gate),
-			Evidence: []string{"rawgo.local/primitives/nexosjs"},
+			Evidence: []string{"github.com/ericsonweah/rawgo/primitives/nexosjs"},
 		})
 	}
 }

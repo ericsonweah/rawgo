@@ -1,3 +1,3 @@
-module rawgo.local/primitives/bft
+module github.com/ericsonweah/rawgo/primitives/bft
 
 go 1.24.0

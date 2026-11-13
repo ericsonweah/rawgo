@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/microservice"
+	"github.com/ericsonweah/rawgo/primitives/microservice"
 )
 
 type ReserveItemReq struct {

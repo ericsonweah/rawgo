@@ -1,3 +1,3 @@
-module rawgo.local/primitives/ntt
+module github.com/ericsonweah/rawgo/primitives/ntt
 
 go 1.26

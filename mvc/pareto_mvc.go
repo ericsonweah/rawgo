@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/pareto"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/pareto"
 )
 
 // ParetoManager integrates primitives/pareto (NSGA-II Non-Dominated Sorting, Hypervolume & Simulated Annealing) and primitives/deploy into MVC.

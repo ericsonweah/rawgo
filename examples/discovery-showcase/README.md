@@ -1,6 +1,6 @@
 # `examples/discovery-showcase`
 
-Standalone ordinary-Go showcase for **`rawgo.local/primitives/discovery`** with zero MVC or third-party dependencies.
+Standalone ordinary-Go showcase for **`github.com/ericsonweah/rawgo/primitives/discovery`** with zero MVC or third-party dependencies.
 
 ## Scenarios Demonstrated
 1. **Direct Local Registry**: Multi-endpoint instance registration, generation replacement, stale deregistration rejection (`ErrStaleGeneration`), and filtered resolution.

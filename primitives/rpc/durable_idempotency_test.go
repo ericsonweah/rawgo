@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
 )
 
 func TestFileIdempotencyStoreAndEpochFencePersistenceAcrossRestarts(t *testing.T) {

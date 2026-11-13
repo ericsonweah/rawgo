@@ -1,5 +1,5 @@
 // Package search includes self-contained Ukkonen Generalized Suffix Tree multi-document longest
-// common substring and Eertree palindromic analysis incorporated from rawgo.local/primitives/ukkonen
+// common substring and Eertree palindromic analysis incorporated from github.com/ericsonweah/rawgo/primitives/ukkonen
 // per RawGo's zero-dependency policy.
 package search
 

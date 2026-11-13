@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/yen"
+	"github.com/ericsonweah/rawgo/primitives/yen"
 )
 
 // YenManager exposes Jin Y. Yen's O(K*V*(E + V log V)) loop-free K-shortest simple paths
@@ -45,7 +45,7 @@ func (a *App) configureYenIntegration() error {
 		bench, err := yen.Solve(yen.BuildOpticalMeshKShortestBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                      "rawgo.local/primitives/yen",
+			"primitive":                      "github.com/ericsonweah/rawgo/primitives/yen",
 			"solves_served":                  m.solves.Load(),
 			"last_paths_served":              m.lastPathsServed.Load(),
 			"loop_free_simple_verified":      err == nil && bench.LoopFreeSimpleVerified,

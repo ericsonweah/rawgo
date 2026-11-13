@@ -1,7 +1,7 @@
-module rawgo.local/examples/sdp-showcase
+module github.com/ericsonweah/rawgo/examples/sdp-showcase
 
 go 1.26
 
-require rawgo.local/primitives/sdp v0.0.0
+require github.com/ericsonweah/rawgo/primitives/sdp v0.0.0
 
-replace rawgo.local/primitives/sdp => ../../primitives/sdp
+replace github.com/ericsonweah/rawgo/primitives/sdp => ../../primitives/sdp

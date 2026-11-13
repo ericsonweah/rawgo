@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/christofides"
-	"rawgo.local/primitives/delaunay"
-	"rawgo.local/primitives/geo"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mincostflow"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/christofides"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/geo"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mincostflow"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // LogisticsStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Christofides TSP and fleet flow stages.

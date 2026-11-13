@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"rawgo.local/primitives/sde"
+	"github.com/ericsonweah/rawgo/primitives/sde"
 )
 
 func TestSDEShowcase(t *testing.T) {

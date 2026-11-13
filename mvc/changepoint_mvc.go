@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/changepoint"
+	"github.com/ericsonweah/rawgo/primitives/changepoint"
 )
 
 // ChangepointManager exposes PELT exact penalized segmentation, BOCPD, and CUSUM endpoints in MVC.

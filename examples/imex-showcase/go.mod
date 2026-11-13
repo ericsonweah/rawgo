@@ -1,7 +1,7 @@
-module rawgo.local/examples/imex-showcase
+module github.com/ericsonweah/rawgo/examples/imex-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/imex v0.0.0
+require github.com/ericsonweah/rawgo/primitives/imex v0.0.0
 
-replace rawgo.local/primitives/imex => ../../primitives/imex
+replace github.com/ericsonweah/rawgo/primitives/imex => ../../primitives/imex

@@ -1,6 +1,6 @@
 # `examples/security-showcase` — Standalone `rawgo-security` Reference Application
 
-This standalone Go application demonstrates consuming `rawgo.local/primitives/security` (`v0.2.0`) directly in a standard library `net/http` server with **zero MVC or third-party dependencies**.
+This standalone Go application demonstrates consuming `github.com/ericsonweah/rawgo/primitives/security` (`v0.2.0`) directly in a standard library `net/http` server with **zero MVC or third-party dependencies**.
 
 ## Capabilities Demonstrated
 

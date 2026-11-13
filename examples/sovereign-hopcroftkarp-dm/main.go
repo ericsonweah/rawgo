@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/dinic"
-	"rawgo.local/primitives/hopcroftkarp"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tarjan"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/dinic"
+	"github.com/ericsonweah/rawgo/primitives/hopcroftkarp"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tarjan"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // DMStageRow summarizes one stage of the Sovereign Hopcroft-Karp & Dulmage-Mendelsohn Structural DAE Studio.

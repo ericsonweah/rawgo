@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/auth"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/iam"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/iam"
 )
 
-// IAMManager integrates `rawgo.local/primitives/iam` (SCIM 2.0 Provisioning, SAML 2.0 Federation & JIT Role Mapping)
+// IAMManager integrates `github.com/ericsonweah/rawgo/primitives/iam` (SCIM 2.0 Provisioning, SAML 2.0 Federation & JIT Role Mapping)
 // with `App.Auth` (`auth.JITProvisioner`) and `App.Router`.
 type IAMManager struct {
 	app            *App

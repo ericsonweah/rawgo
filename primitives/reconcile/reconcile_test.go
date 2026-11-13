@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
 )
 
 func TestKeyValidationParsingAndOperationIDDerivation(t *testing.T) {
@@ -1062,9 +1062,9 @@ func TestExternalConsumerStandaloneReconcileImport(t *testing.T) {
 
 go 1.27
 
-require rawgo.local/primitives/reconcile v0.1.0
+require github.com/ericsonweah/rawgo/primitives/reconcile v0.1.0
 
-replace rawgo.local/primitives/reconcile => %s
+replace github.com/ericsonweah/rawgo/primitives/reconcile => %s
 `, primDir)
 
 	mainTest := `package main
@@ -1073,7 +1073,7 @@ import (
 	"context"
 	"testing"
 
-	"rawgo.local/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
 )
 
 func TestExternalConsumerReconcile(t *testing.T) {

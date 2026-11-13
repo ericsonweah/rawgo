@@ -1,7 +1,7 @@
-module rawgo.local/examples/tensor-showcase
+module github.com/ericsonweah/rawgo/examples/tensor-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/tensor v0.0.0
+require github.com/ericsonweah/rawgo/primitives/tensor v0.0.0
 
-replace rawgo.local/primitives/tensor => ../../primitives/tensor
+replace github.com/ericsonweah/rawgo/primitives/tensor => ../../primitives/tensor

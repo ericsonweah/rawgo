@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/benders"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/etdrk4"
-	"rawgo.local/primitives/lobpcg"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/repair"
-	"rawgo.local/primitives/solver"
-	"rawgo.local/primitives/spectral"
-	"rawgo.local/primitives/succinct"
+	"github.com/ericsonweah/rawgo/primitives/benders"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/etdrk4"
+	"github.com/ericsonweah/rawgo/primitives/lobpcg"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/repair"
+	"github.com/ericsonweah/rawgo/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/spectral"
+	"github.com/ericsonweah/rawgo/primitives/succinct"
 )
 
 func TestMVCBendersLOBPCGRePairSLGAndETDRK4EndToEnd(t *testing.T) {

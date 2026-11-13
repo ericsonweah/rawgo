@@ -1,8 +1,8 @@
-# `rawgo-faker` (`rawgo.local/primitives/faker`)
+# `rawgo-faker` (`github.com/ericsonweah/rawgo/primitives/faker`)
 
 **`rawgo-faker`** (`v0.2.0`) is RawGo's zero-third-party-dependency, deterministic, locale-aware synthetic data, model factory, and relational dataset generation primitive.
 
-It is 100% self-contained (`0` `require` and `0` `replace` directives in [`go.mod`](./go.mod), `0` imports of `golang.org/x/...`, CGo, or sibling RawGo modules) and operates identically in standalone Go applications ([`examples/faker-showcase`](../../examples/faker-showcase)) and inside the composed [`rawgo.local/mvc`](../../mvc) framework.
+It is 100% self-contained (`0` `require` and `0` `replace` directives in [`go.mod`](./go.mod), `0` imports of `golang.org/x/...`, CGo, or sibling RawGo modules) and operates identically in standalone Go applications ([`examples/faker-showcase`](../../examples/faker-showcase)) and inside the composed [`github.com/ericsonweah/rawgo/mvc`](../../mvc) framework.
 
 ---
 
@@ -40,7 +40,7 @@ import (
 	"context"
 	"fmt"
 
-	"rawgo.local/primitives/faker"
+	"github.com/ericsonweah/rawgo/primitives/faker"
 )
 
 func main() {

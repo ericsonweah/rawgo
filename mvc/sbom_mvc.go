@@ -11,12 +11,12 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/cicd"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/sbom"
+	"github.com/ericsonweah/rawgo/primitives/cicd"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/sbom"
 )
 
-// SBOMManager integrates `rawgo.local/primitives/sbom` (SPDX 2.3, CycloneDX 1.5, DSSE v1.0 & SLSA v1.0 Provenance)
+// SBOMManager integrates `github.com/ericsonweah/rawgo/primitives/sbom` (SPDX 2.3, CycloneDX 1.5, DSSE v1.0 & SLSA v1.0 Provenance)
 // with `primitives/cicd` (`SupplyChainAdmissionGate`) and `App.Nexos`.
 type SBOMManager struct {
 	app            *App
@@ -44,7 +44,7 @@ func (a *App) configureSBOMIntegration() error {
 			Version:            ip.Version,
 			Kind:               sbom.KindGoModule,
 			PURL:               fmt.Sprintf("pkg:golang/%s@%s", ip.ModulePath, ip.Version),
-			License:            "Apache-2.0",
+			License:            "MIT",
 			Supplier:           "Organization: RawGo First-Party",
 			SHA256:             hex.EncodeToString(sum[:]),
 			ZeroThirdPartyDeps: true,
@@ -52,15 +52,15 @@ func (a *App) configureSBOMIntegration() error {
 		mvcDeps = append(mvcDeps, ip.ModulePath)
 	}
 
-	mvcSum := sha256.Sum256([]byte("rawgo.local/mvc@v0.1.0"))
+	mvcSum := sha256.Sum256([]byte("github.com/ericsonweah/rawgo/mvc@v0.1.0"))
 	comps = append(comps,
 		sbom.Component{
 			ID:                 "SPDXRef-Go-mvc",
-			Name:               "rawgo.local/mvc",
+			Name:               "github.com/ericsonweah/rawgo/mvc",
 			Version:            "v0.1.0",
 			Kind:               sbom.KindGoModule,
-			PURL:               "pkg:golang/rawgo.local/mvc@v0.1.0",
-			License:            "Apache-2.0",
+			PURL:               "pkg:golang/github.com/ericsonweah/rawgo/mvc@v0.1.0",
+			License:            "MIT",
 			Supplier:           "Organization: RawGo First-Party",
 			SHA256:             hex.EncodeToString(mvcSum[:]),
 			ZeroThirdPartyDeps: true,
@@ -72,7 +72,7 @@ func (a *App) configureSBOMIntegration() error {
 			Version:            "1.2.0",
 			Kind:               sbom.KindESMPackage,
 			PURL:               "pkg:npm/%40rawgo/frontend@1.2.0",
-			License:            "Apache-2.0",
+			License:            "MIT",
 			Supplier:           "Organization: RawGo First-Party",
 			SHA256:             hex.EncodeToString(mvcSum[:]),
 			ZeroThirdPartyDeps: true,
@@ -83,7 +83,7 @@ func (a *App) configureSBOMIntegration() error {
 			Version:            "2.1.0",
 			Kind:               sbom.KindESMPackage,
 			PURL:               "pkg:npm/%40rawgo/reactive@2.1.0",
-			License:            "Apache-2.0",
+			License:            "MIT",
 			Supplier:           "Organization: RawGo First-Party",
 			SHA256:             hex.EncodeToString(mvcSum[:]),
 			ZeroThirdPartyDeps: true,

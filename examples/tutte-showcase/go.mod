@@ -1,7 +1,7 @@
-module rawgo.local/examples/tutte-showcase
+module github.com/ericsonweah/rawgo/examples/tutte-showcase
 
 go 1.25.0
 
-require rawgo.local/primitives/tutte v0.1.0
+require github.com/ericsonweah/rawgo/primitives/tutte v0.1.0
 
-replace rawgo.local/primitives/tutte => ../../primitives/tutte
+replace github.com/ericsonweah/rawgo/primitives/tutte => ../../primitives/tutte

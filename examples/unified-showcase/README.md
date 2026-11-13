@@ -1,6 +1,6 @@
 # `examples/unified-showcase` — Standalone Multiprotocol Consumer & Browser Showcase
 
-This standalone Go application consumes `rawgo.local/primitives/unified` directly (without MVC) and serves **HTTP**, **WebSocket**, **Custom TCP** (`RT\x01` Envelope v1 + custom `LINE ` prefix protocol), and **UDP** (`RU` Envelope v1 + custom `DGRAM:` datagrams) concurrently on the **exact same local IP and numeric port**.
+This standalone Go application consumes `github.com/ericsonweah/rawgo/primitives/unified` directly (without MVC) and serves **HTTP**, **WebSocket**, **Custom TCP** (`RT\x01` Envelope v1 + custom `LINE ` prefix protocol), and **UDP** (`RU` Envelope v1 + custom `DGRAM:` datagrams) concurrently on the **exact same local IP and numeric port**.
 
 ## What It Demonstrates
 

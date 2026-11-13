@@ -2,9 +2,9 @@
 
 ## 1. Dependency & Isolation Compliance
 
-- [x] `primitives/css/go.mod` declares `module rawgo.local/primitives/css` (`go 1.27`) with **zero** `require` and **zero** `replace` directives.
+- [x] `primitives/css/go.mod` declares `module github.com/ericsonweah/rawgo/primitives/css` (`go 1.27`) with **zero** `require` and **zero** `replace` directives.
 - [x] Zero third-party Go packages, zero `golang.org/x/...` packages, zero npm packages, zero preprocessors, and zero external build executables.
-- [x] Importing `rawgo.local/primitives/css` performs zero network or filesystem I/O, starts zero background goroutines, and registers zero global `http.DefaultServeMux` routes.
+- [x] Importing `github.com/ericsonweah/rawgo/primitives/css` performs zero network or filesystem I/O, starts zero background goroutines, and registers zero global `http.DefaultServeMux` routes.
 
 ## 2. Plain CSS & Browser Compatibility
 
@@ -15,5 +15,5 @@
 
 ## 3. Unresolved Public Metadata Before External Hosting
 
-- Public repository owner/path (`rawgo.local/primitives/css` is the local canonical module path per `AGENTS.md`).
+- Public repository owner/path (`github.com/ericsonweah/rawgo/primitives/css` is the local canonical module path per `AGENTS.md`).
 - No remote git push or external CDN upload has been performed.

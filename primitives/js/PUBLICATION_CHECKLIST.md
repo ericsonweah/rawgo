@@ -1,4 +1,4 @@
-# Publication & Release Readiness Checklist (`rawgo.local/primitives/js`)
+# Publication & Release Readiness Checklist (`github.com/ericsonweah/rawgo/primitives/js`)
 
 | Gate | Requirement | Status | Evidence |
 |---|---|---|---|
@@ -13,5 +13,5 @@
 ## Remaining Public Metadata Before External Publishing
 
 Per `AGENTS.md`, no public Git remote or public Go module domain has been authorized yet:
-- Module path is currently `rawgo.local/primitives/js` (`v1.0.0` candidate).
-- Before external publication, replace `rawgo.local/primitives/js` with the user-designated public module domain.
+- Module path is currently `github.com/ericsonweah/rawgo/primitives/js` (`v1.0.0` candidate).
+- Before external publication, replace `github.com/ericsonweah/rawgo/primitives/js` with the user-designated public module domain.

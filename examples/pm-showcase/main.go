@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/pm"
 )
 
 // ShowcaseSummary captures the verified execution results of the standalone rawgo-pm showcase.

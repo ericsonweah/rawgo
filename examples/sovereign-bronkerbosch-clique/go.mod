@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-bronkerbosch-clique
+module github.com/ericsonweah/rawgo/examples/sovereign-bronkerbosch-clique
 
 go 1.27
 
 require (
-	rawgo.local/primitives/bronkerbosch v0.0.0
-	rawgo.local/primitives/dlx v0.0.0
-	rawgo.local/primitives/graph v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/planarity v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/vf2 v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/bronkerbosch v0.0.0
+	github.com/ericsonweah/rawgo/primitives/dlx v0.0.0
+	github.com/ericsonweah/rawgo/primitives/graph v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/planarity v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/vf2 v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/bronkerbosch => ../../primitives/bronkerbosch
-	rawgo.local/primitives/dlx => ../../primitives/dlx
-	rawgo.local/primitives/graph => ../../primitives/graph
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/planarity => ../../primitives/planarity
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/vf2 => ../../primitives/vf2
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/bronkerbosch => ../../primitives/bronkerbosch
+	github.com/ericsonweah/rawgo/primitives/dlx => ../../primitives/dlx
+	github.com/ericsonweah/rawgo/primitives/graph => ../../primitives/graph
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/planarity => ../../primitives/planarity
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/vf2 => ../../primitives/vf2
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

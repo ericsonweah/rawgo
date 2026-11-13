@@ -1,6 +1,6 @@
 // Package protocol provides an opt-in Multiprotocol & Real-Time transport pack
 // (TLS 1.3 QUIC/HTTP3/WebTransport, WebSocket, RPC, and Unified Polyglot Listener)
-// for RawGo's lean Core MVC Kernel (rawgo.local/mvc/core).
+// for RawGo's lean Core MVC Kernel (github.com/ericsonweah/rawgo/mvc/core).
 package protocol
 
 import (
@@ -10,12 +10,12 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/mvc/core"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/quic"
-	"rawgo.local/primitives/rpc"
-	"rawgo.local/primitives/unified"
-	rawws "rawgo.local/primitives/ws"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/unified"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 // Options configures the Protocol Extension pack.
@@ -50,10 +50,10 @@ func (p *Pack) Name() string { return "protocol" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "quic", ModulePath: "rawgo.local/primitives/quic", Version: "v0.2.0"},
-		{Name: "ws", ModulePath: "rawgo.local/primitives/ws", Version: "v0.2.0"},
-		{Name: "rpc", ModulePath: "rawgo.local/primitives/rpc", Version: "v0.2.0"},
-		{Name: "unified", ModulePath: "rawgo.local/primitives/unified", Version: "v0.3.0"},
+		{Name: "quic", ModulePath: "github.com/ericsonweah/rawgo/primitives/quic", Version: "v0.2.0"},
+		{Name: "ws", ModulePath: "github.com/ericsonweah/rawgo/primitives/ws", Version: "v0.2.0"},
+		{Name: "rpc", ModulePath: "github.com/ericsonweah/rawgo/primitives/rpc", Version: "v0.2.0"},
+		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.3.0"},
 	}
 }
 

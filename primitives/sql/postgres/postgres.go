@@ -157,7 +157,7 @@ func (c Config) RedactedDSN() string {
 	)
 }
 
-// Redacted is an alias for RedactedDSN matching rawgo.local/primitives/sql/mysql.Config.Redacted.
+// Redacted is an alias for RedactedDSN matching github.com/ericsonweah/rawgo/primitives/sql/mysql.Config.Redacted.
 func (c Config) Redacted() string {
 	return c.RedactedDSN()
 }

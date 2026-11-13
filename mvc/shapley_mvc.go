@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/shapley"
+	"github.com/ericsonweah/rawgo/primitives/shapley"
 )
 
 // ShapleyManager exposes exact Shapley Value attribution, Core coalitional stability, and

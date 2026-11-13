@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/assets"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/assets"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 func TestMVCAssetsCompositionPipelineAndRollback(t *testing.T) {

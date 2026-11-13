@@ -1,6 +1,6 @@
 // Package discovery provides RawGo's zero-dependency service registration,
 // endpoint discovery, lease management, change observation, and endpoint
-// lifecycle primitive (rawgo.local/primitives/discovery).
+// lifecycle primitive (github.com/ericsonweah/rawgo/primitives/discovery).
 //
 // # Product Boundary & Responsibilities
 //

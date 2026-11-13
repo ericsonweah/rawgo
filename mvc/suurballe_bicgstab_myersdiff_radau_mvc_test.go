@@ -10,15 +10,15 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/bicgstab"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/myersdiff"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/radau"
-	"rawgo.local/primitives/solver"
-	"rawgo.local/primitives/suurballe"
-	"rawgo.local/primitives/vcs"
+	"github.com/ericsonweah/rawgo/primitives/bicgstab"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/myersdiff"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/radau"
+	"github.com/ericsonweah/rawgo/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/suurballe"
+	"github.com/ericsonweah/rawgo/primitives/vcs"
 )
 
 func TestMVCSuurballeProtectionBiCGSTABMyersDiffAndRadauIIAEndToEnd(t *testing.T) {

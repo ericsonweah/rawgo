@@ -1,3 +1,3 @@
-module rawgo.local/primitives/fmindex
+module github.com/ericsonweah/rawgo/primitives/fmindex
 
 go 1.24.0

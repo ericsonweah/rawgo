@@ -1,6 +1,6 @@
 package mincostflow
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/networksimplex
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/networksimplex
 // (Cunningham Strongly-Feasible Spanning-Tree Network Simplex minimum-cost circulation solver).
 
 import "fmt"

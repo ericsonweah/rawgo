@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/aho"
+	"github.com/ericsonweah/rawgo/primitives/aho"
 )
 
 // AhoManager exposes Aho-Corasick multi-pattern scanning and redaction endpoints in MVC.

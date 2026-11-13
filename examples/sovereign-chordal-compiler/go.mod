@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-chordal-compiler
+module github.com/ericsonweah/rawgo/examples/sovereign-chordal-compiler
 
 go 1.27
 
 require (
-	rawgo.local/primitives/chordal v0.0.0
-	rawgo.local/primitives/pgm v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/solver v0.0.0
-	rawgo.local/primitives/treewidth v0.0.0
-	rawgo.local/primitives/tropical v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/chordal v0.0.0
+	github.com/ericsonweah/rawgo/primitives/pgm v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/solver v0.0.0
+	github.com/ericsonweah/rawgo/primitives/treewidth v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tropical v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/chordal => ../../primitives/chordal
-	rawgo.local/primitives/pgm => ../../primitives/pgm
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/solver => ../../primitives/solver
-	rawgo.local/primitives/treewidth => ../../primitives/treewidth
-	rawgo.local/primitives/tropical => ../../primitives/tropical
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/chordal => ../../primitives/chordal
+	github.com/ericsonweah/rawgo/primitives/pgm => ../../primitives/pgm
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/solver => ../../primitives/solver
+	github.com/ericsonweah/rawgo/primitives/treewidth => ../../primitives/treewidth
+	github.com/ericsonweah/rawgo/primitives/tropical => ../../primitives/tropical
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

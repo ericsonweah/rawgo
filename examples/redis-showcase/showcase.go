@@ -1,5 +1,5 @@
 // Package showcase demonstrates a realistic, ordinary Go HTTP service built
-// directly on standard library net/http and rawgo.local/primitives/redis without
+// directly on standard library net/http and github.com/ericsonweah/rawgo/primitives/redis without
 // RawGo MVC or any other RawGo primitive.
 package showcase
 
@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/redis"
+	"github.com/ericsonweah/rawgo/primitives/redis"
 )
 
 // ErrOutOfStock indicates an item does not have enough inventory for the requested checkout quantity.

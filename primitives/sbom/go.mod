@@ -1,3 +1,3 @@
-module rawgo.local/primitives/sbom
+module github.com/ericsonweah/rawgo/primitives/sbom
 
 go 1.27

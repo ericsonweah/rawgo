@@ -1,6 +1,6 @@
 # `rawgo-pwa` Publication & Release Readiness Checklist
 
-- **Module Path (Local)**: `rawgo.local/primitives/pwa`
+- **Module Path (Local)**: `github.com/ericsonweah/rawgo/primitives/pwa`
 - **Target Version**: `v0.1.0`
 - **Go Toolchain**: `go 1.27` (`go1.27.3`)
 
@@ -15,4 +15,4 @@
 
 ## Unresolved Public Metadata (Local Handoff Constraint)
 
-Per `AGENTS.md`, no remote repository owner, public module path, or license file has been supplied by the user. No remote git push or external module publication has been performed. When public metadata is supplied, replace `rawgo.local/primitives/pwa` with the canonical public module path and tag `v0.1.0`.
+Per `AGENTS.md`, no remote repository owner, public module path, or license file has been supplied by the user. No remote git push or external module publication has been performed. When public metadata is supplied, replace `github.com/ericsonweah/rawgo/primitives/pwa` with the canonical public module path and tag `v0.1.0`.

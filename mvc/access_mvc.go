@@ -7,10 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/auth"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 // AccessSubjectFromContext resolves an access.Subject from ctx using the following precedence:

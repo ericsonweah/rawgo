@@ -13,13 +13,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/dg"
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/imex"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/weno"
+	"github.com/ericsonweah/rawgo/primitives/dg"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/imex"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/weno"
 )
 
 // DGStageRow summarizes one high-order PDE conservation-law stage in Flagship #154.

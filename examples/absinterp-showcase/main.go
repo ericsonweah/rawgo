@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/absinterp"
+	"github.com/ericsonweah/rawgo/primitives/absinterp"
 )
 
 func newAbsInterpShowcaseMux() *http.ServeMux {
@@ -14,7 +14,7 @@ func newAbsInterpShowcaseMux() *http.ServeMux {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status":    "ok",
-			"primitive": "rawgo.local/primitives/absinterp",
+			"primitive": "github.com/ericsonweah/rawgo/primitives/absinterp",
 		})
 	})
 	mux.HandleFunc("/verify", func(w http.ResponseWriter, r *http.Request) {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func TestMVCFrameworkConfigEnvironmentsSubsystemsAndReload(t *testing.T) {

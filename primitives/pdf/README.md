@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/pdf` (`v0.1.0`)
+# `github.com/ericsonweah/rawgo/primitives/pdf` (`v0.1.0`)
 
 Pure-Go ISO 32000-1 PDF 1.7 document, invoice, and report generation engine with zero third-party dependencies.
 

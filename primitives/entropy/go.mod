@@ -1,3 +1,3 @@
-module rawgo.local/primitives/entropy
+module github.com/ericsonweah/rawgo/primitives/entropy
 
 go 1.27

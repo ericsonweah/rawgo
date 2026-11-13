@@ -1,4 +1,4 @@
-# `rawgo-test` (`rawgo.local/primitives/test`)
+# `rawgo-test` (`github.com/ericsonweah/rawgo/primitives/test`)
 
 **`rawgo-test`** is RawGo's standalone, 100% zero-third-party-dependency testing toolkit for Go (`go 1.27`). It extends Go's native `testing` (`testing.T`, `testing.B`, `testing.F`, `testing.TB`, `testing/synctest`, and `net/http/httptest`) with zero-allocation fast-path assertions, cycle-safe deep structural comparison, goroutine-safe fatal/late-call guards (`SafeTB`), deterministic LIFO resource fixtures and concurrency-safe spies, dual-mode HTTP handler/loopback testing, bounded asynchronous polling, atomic golden-file snapshots, reproducible property-based testing with shrinking, and streaming `go test -json` reporting.
 
@@ -7,8 +7,8 @@
 ## Non-Negotiable Architecture Guarantees
 
 1. **100% Zero Third-Party Dependencies**: Uses only the Go standard library (`go 1.27`). Zero `golang.org/x/...` packages, zero external assertion or mocking libraries, zero CGo requirements (`CGO_ENABLED=0` compatible).
-2. **Complete Standalone Independence**: `rawgo.local/primitives/test` imports zero other RawGo primitives and zero MVC packages. Simultaneously, no other RawGo primitive depends on `rawgo-test`.
-3. **Zero Side Effects on Import**: Importing `rawgo.local/primitives/test` starts no goroutines, opens no sockets, mutates no global clocks, and writes no files.
+2. **Complete Standalone Independence**: `github.com/ericsonweah/rawgo/primitives/test` imports zero other RawGo primitives and zero MVC packages. Simultaneously, no other RawGo primitive depends on `rawgo-test`.
+3. **Zero Side Effects on Import**: Importing `github.com/ericsonweah/rawgo/primitives/test` starts no goroutines, opens no sockets, mutates no global clocks, and writes no files.
 4. **Native `go test` First**: Works directly with standard `*_test.go` files, table-driven tests, `t.Run` subtests, `t.Parallel()`, `t.Cleanup()`, `t.Context()`, and `testing/synctest`.
 
 ---
@@ -36,7 +36,7 @@ import (
 	"net/http"
 	"testing"
 
-	"rawgo.local/primitives/test"
+	"github.com/ericsonweah/rawgo/primitives/test"
 )
 
 func TestHealthEndpoint(t *testing.T) {

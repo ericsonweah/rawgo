@@ -1,4 +1,4 @@
-# `rawgo-udp` (`rawgo.local/primitives/udp`)
+# `rawgo-udp` (`github.com/ericsonweah/rawgo/primitives/udp`)
 
 `rawgo-udp` (`v0.1.0`) is RawGo's standalone, 100% zero-third-party-dependency UDP server and client primitive. It provides both raw byte-level UDP datagram handling and a structured, CRC32C-verified binary wire protocol (`Envelope` v1) with deterministic routing, composable middleware, correlated request-response exchanges, bounded multi-datagram fragmentation/reassembly, stateless source-address cookie verification, anti-amplification enforcement, and AES-256-GCM / HMAC-SHA256 packet protection.
 
@@ -24,7 +24,7 @@ import (
 	"fmt"
 	"time"
 
-	rawudp "rawgo.local/primitives/udp"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
 )
 
 func main() {

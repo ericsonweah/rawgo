@@ -1,6 +1,6 @@
 # RawGo Live — Standalone Interactive Showcase (`examples/live-showcase`)
 
-Demonstrates **`rawgo.local/primitives/live`** used directly inside an ordinary Go `net/http` application—with **zero** MVC, router, view, or third-party dependencies (`go.mod` requires only `rawgo.local/primitives/live`).
+Demonstrates **`github.com/ericsonweah/rawgo/primitives/live`** used directly inside an ordinary Go `net/http` application—with **zero** MVC, router, view, or third-party dependencies (`go.mod` requires only `github.com/ericsonweah/rawgo/primitives/live`).
 
 ## Demonstrations Included
 
@@ -11,7 +11,7 @@ Demonstrates **`rawgo.local/primitives/live`** used directly inside an ordinary 
 5. **Real-Time Fleet Dashboard (`DashboardComponent`)**: Server-pushed telemetry (`BroadcastComponentRefresh`) to multiple simultaneous clients while preserving per-client state (`PinnedMetric`).
 6. **Multi-User Collaboration Board (`CollaborationBoardComponent` at `/collab`)**: Tenant-isolated `RoomAuthorizer` (`team:alpha` vs `team:beta`), real-time `PresenceTracker`, role-gated `ClearBoard` (`ActionAuthorizer`), and strict per-user private scratchpad isolation (`DraftNote`).
 7. **Disconnect / Reconnect Recovery (`ReconnectProbeComponent` at `/probe`)**: Server `Unmount` cleanup on socket drop and seamless state restoration via `recovery_sync`.
-8. **MVC Integration**: Verified alongside standalone usage in `../../mvc/mvc_test.go` (`TestMVCLiveEngineIntegration`), composing the exact same `rawgo.local/primitives/live` engine inside `mvc.App`.
+8. **MVC Integration**: Verified alongside standalone usage in `../../mvc/mvc_test.go` (`TestMVCLiveEngineIntegration`), composing the exact same `github.com/ericsonweah/rawgo/primitives/live` engine inside `mvc.App`.
 
 ## Run & Test
 

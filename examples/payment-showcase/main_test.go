@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"rawgo.local/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/payment"
 )
 
 func TestRunShowcase(t *testing.T) {

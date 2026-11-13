@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/gomoryhu"
+	"github.com/ericsonweah/rawgo/primitives/gomoryhu"
 )
 
 func runDemo() (gomoryhu.CutTreeResult, error) {

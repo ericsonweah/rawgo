@@ -1,6 +1,6 @@
 # rawgo-feature (`primitives/feature`)
 
-`rawgo.local/primitives/feature` is a 100% zero-third-party-dependency feature flag, progressive rollout, deterministic SHA-256 percentage bucketing, multivariate A/B/n experimentation, attribute targeting, and crash-safe WAL persistence engine for Go applications and RawGo MVC.
+`github.com/ericsonweah/rawgo/primitives/feature` is a 100% zero-third-party-dependency feature flag, progressive rollout, deterministic SHA-256 percentage bucketing, multivariate A/B/n experimentation, attribute targeting, and crash-safe WAL persistence engine for Go applications and RawGo MVC.
 
 ## Capabilities
 

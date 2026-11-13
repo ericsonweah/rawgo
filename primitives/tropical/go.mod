@@ -1,3 +1,3 @@
-module rawgo.local/primitives/tropical
+module github.com/ericsonweah/rawgo/primitives/tropical
 
 go 1.27

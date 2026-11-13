@@ -1,7 +1,7 @@
-module rawgo.local/examples/ntt-showcase
+module github.com/ericsonweah/rawgo/examples/ntt-showcase
 
 go 1.26
 
-require rawgo.local/primitives/ntt v0.0.0
+require github.com/ericsonweah/rawgo/primitives/ntt v0.0.0
 
-replace rawgo.local/primitives/ntt => ../../primitives/ntt
+replace github.com/ericsonweah/rawgo/primitives/ntt => ../../primitives/ntt

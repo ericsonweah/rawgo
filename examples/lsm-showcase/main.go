@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/lsm"
+	"github.com/ericsonweah/rawgo/primitives/lsm"
 )
 
 func runLSMShowcase(dir string) (lsm.Stats, int, error) {

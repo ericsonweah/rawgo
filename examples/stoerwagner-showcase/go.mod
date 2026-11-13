@@ -1,7 +1,7 @@
-module rawgo.local/examples/stoerwagner-showcase
+module github.com/ericsonweah/rawgo/examples/stoerwagner-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/stoerwagner v0.0.0
+require github.com/ericsonweah/rawgo/primitives/stoerwagner v0.0.0
 
-replace rawgo.local/primitives/stoerwagner => ../../primitives/stoerwagner
+replace github.com/ericsonweah/rawgo/primitives/stoerwagner => ../../primitives/stoerwagner

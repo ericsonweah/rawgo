@@ -9,15 +9,15 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/cdc"
-	"rawgo.local/primitives/entropy"
-	"rawgo.local/primitives/erasure"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sharding"
-	"rawgo.local/primitives/sketch"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/wavelet"
-	"rawgo.local/primitives/webrtc"
+	"github.com/ericsonweah/rawgo/primitives/cdc"
+	"github.com/ericsonweah/rawgo/primitives/entropy"
+	"github.com/ericsonweah/rawgo/primitives/erasure"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sharding"
+	"github.com/ericsonweah/rawgo/primitives/sketch"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/wavelet"
+	"github.com/ericsonweah/rawgo/primitives/webrtc"
 )
 
 // MediaCDNSummary captures the verified state of the Global Real-Time Streaming Media,

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/mvc/testkit"
-	rawtest "rawgo.local/primitives/test"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/mvc/testkit"
+	rawtest "github.com/ericsonweah/rawgo/primitives/test"
 )
 
 func TestMVCTestPrimitiveIntegrationAndBackwardCompat(t *testing.T) {
@@ -20,7 +20,7 @@ func TestMVCTestPrimitiveIntegrationAndBackwardCompat(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true,"mode":"mvc"}`))
 	})
 
-	// 1. Direct rawgo.local/primitives/test HandlerClient and LoopbackClient via TestHarness
+	// 1. Direct github.com/ericsonweah/rawgo/primitives/test HandlerClient and LoopbackClient via TestHarness
 	resInProc := harness.HandlerClient.GetJSON("/test-demo/ping").RequireStatus(http.StatusOK)
 	rawtest.RequireTrue(t, resInProc.AssertJSONPath("ok", true))
 	rawtest.RequireTrue(t, resInProc.AssertJSONPath("mode", "mvc"))
@@ -37,10 +37,10 @@ func TestMVCTestPrimitiveIntegrationAndBackwardCompat(t *testing.T) {
 
 	// 3. Reusable MVC operation test.parse_json_report
 	stream := strings.Join([]string{
-		`{"Action":"start","Package":"rawgo.local/mvc"}`,
-		`{"Action":"run","Package":"rawgo.local/mvc","Test":"TestSample"}`,
-		`{"Action":"pass","Package":"rawgo.local/mvc","Test":"TestSample","Elapsed":0.002}`,
-		`{"Action":"pass","Package":"rawgo.local/mvc","Elapsed":0.003}`,
+		`{"Action":"start","Package":"github.com/ericsonweah/rawgo/mvc"}`,
+		`{"Action":"run","Package":"github.com/ericsonweah/rawgo/mvc","Test":"TestSample"}`,
+		`{"Action":"pass","Package":"github.com/ericsonweah/rawgo/mvc","Test":"TestSample","Elapsed":0.002}`,
+		`{"Action":"pass","Package":"github.com/ericsonweah/rawgo/mvc","Elapsed":0.003}`,
 	}, "\n")
 	opOut, err := app.ExecuteOperation(context.Background(), "test.parse_json_report", map[string]any{
 		"stream":    stream,

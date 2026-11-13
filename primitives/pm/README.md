@@ -1,8 +1,8 @@
-# `rawgo-pm` (`rawgo.local/primitives/pm`) — Zero-Dependency Process Management & Supervision Primitive
+# `rawgo-pm` (`github.com/ericsonweah/rawgo/primitives/pm`) — Zero-Dependency Process Management & Supervision Primitive
 
 `rawgo-pm` (`v0.1.0`) is RawGo's standalone, 100% zero-third-party-dependency OS process management, supervision, health-probing, log-rotation, and orchestration primitive.
 
-It works directly in any standard Go application without MVC, and integrates into `rawgo.local/mvc` (`app.ProcessManager`) through its supported public API.
+It works directly in any standard Go application without MVC, and integrates into `github.com/ericsonweah/rawgo/mvc` (`app.ProcessManager`) through its supported public API.
 
 ---
 
@@ -43,7 +43,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/pm"
 )
 
 func main() {

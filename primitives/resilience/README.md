@@ -1,4 +1,4 @@
-# `rawgo-resilience` (`rawgo.local/primitives/resilience`)
+# `rawgo-resilience` (`github.com/ericsonweah/rawgo/primitives/resilience`)
 
 `rawgo-resilience` is a zero-third-party-dependency Go resilience primitive providing **context-aware retries with explicit uncertain-outcome policies, generation-fenced circuit breakers, concurrency isolation (bulkheads), local/keyed token-bucket rate control, deliberate policy composition, and standard-library `net/http` integration**.
 
@@ -17,7 +17,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
 )
 
 func main() {

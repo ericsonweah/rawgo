@@ -1,7 +1,7 @@
 package opsboard
 
 import (
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 func registerTemplates(eng *view.Engine) error {

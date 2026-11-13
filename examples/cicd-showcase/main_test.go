@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/cicd"
+	"github.com/ericsonweah/rawgo/primitives/cicd"
 )
 
 func TestStandaloneCICDShowcaseWebhookPipelineAndProvenance(t *testing.T) {

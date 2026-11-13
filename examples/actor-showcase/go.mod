@@ -1,7 +1,7 @@
-module rawgo.local/examples/actor-showcase
+module github.com/ericsonweah/rawgo/examples/actor-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/actor v0.0.0
+require github.com/ericsonweah/rawgo/primitives/actor v0.0.0
 
-replace rawgo.local/primitives/actor => ../../primitives/actor
+replace github.com/ericsonweah/rawgo/primitives/actor => ../../primitives/actor

@@ -1,5 +1,5 @@
 // Package ai provides an opt-in AI, Model Context Protocol (MCP), and Vector RAG
-// domain composition pack for RawGo's lean Core MVC Kernel (rawgo.local/mvc/core).
+// domain composition pack for RawGo's lean Core MVC Kernel (github.com/ericsonweah/rawgo/mvc/core).
 package ai
 
 import (
@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/mvc/core"
-	rawai "rawgo.local/primitives/ai"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/mcp"
-	"rawgo.local/primitives/vector"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	rawai "github.com/ericsonweah/rawgo/primitives/ai"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/vector"
 )
 
 // Options configures the AI & MCP Extension pack.
@@ -43,9 +43,9 @@ func (p *Pack) Name() string { return "ai" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "ai", ModulePath: "rawgo.local/primitives/ai", Version: "v0.1.0"},
-		{Name: "mcp", ModulePath: "rawgo.local/primitives/mcp", Version: "v0.1.0"},
-		{Name: "vector", ModulePath: "rawgo.local/primitives/vector", Version: "v0.1.0"},
+		{Name: "ai", ModulePath: "github.com/ericsonweah/rawgo/primitives/ai", Version: "v0.1.0"},
+		{Name: "mcp", ModulePath: "github.com/ericsonweah/rawgo/primitives/mcp", Version: "v0.1.0"},
+		{Name: "vector", ModulePath: "github.com/ericsonweah/rawgo/primitives/vector", Version: "v0.1.0"},
 	}
 }
 

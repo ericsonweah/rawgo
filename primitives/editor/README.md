@@ -1,4 +1,4 @@
-# `rawgo-editor` (`rawgo.local/primitives/editor`)
+# `rawgo-editor` (`github.com/ericsonweah/rawgo/primitives/editor`)
 
 `rawgo-editor` is RawGo's 100% zero-third-party-dependency, independently usable, embeddable browser editing system and Go backend for **source-code / plain-text editing**, **CommonMark + GFM Markdown authoring with safe live preview**, and **canonical structured rich-text authoring**.
 
@@ -8,7 +8,7 @@ Prior to `primitives/editor` (`v0.1.0`), the repository contained only a partial
 
 | Capability | Legacy `frontend/editor/` | `primitives/editor` (`rawgo-editor v0.1.0`) | Status |
 | :--- | :--- | :--- | :--- |
-| **Standalone Go Module (`go.mod`)** | Missing (unpackaged JS files only) | `rawgo.local/primitives/editor` (zero external or sibling deps) | **Verified** |
+| **Standalone Go Module (`go.mod`)** | Missing (unpackaged JS files only) | `github.com/ericsonweah/rawgo/primitives/editor` (zero external or sibling deps) | **Verified** |
 | **Source Code & Plain-Text Editing** | Basic `<textarea>` inside code block | `TextBuffer` + `RawGoEditor` (`code`, `plaintext`) with line numbers, wrap, indent/outdent | **Verified** |
 | **Bounded Undo/Redo & Grouping** | Missing (delegated to unimplemented method) | Bounded `HistoryEntry` stack (200 steps), 600ms typing grouping, `AddToHistory` control | **Verified** |
 | **Unicode, Emoji, BiDi & IME Composition** | Unhandled | Surrogate-pair safe `RuneOffsetFromUTF16`, `compositionstart`/`compositionend` tracking | **Verified** |
@@ -44,7 +44,7 @@ package main
 
 import (
 	"net/http"
-	"rawgo.local/primitives/editor"
+	"github.com/ericsonweah/rawgo/primitives/editor"
 )
 
 func main() {

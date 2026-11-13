@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/mail"
+	"github.com/ericsonweah/rawgo/primitives/mail"
 )
 
 func TestSMTPWireDeliveryMIMEAttachmentsHeaderInjectionAndFailure(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/rosenbrock"
+	"github.com/ericsonweah/rawgo/primitives/rosenbrock"
 )
 
 // RosenbrockManager exposes Hairer-Wanner stiffly-accurate 4th-order L-stable linearly-implicit
@@ -46,7 +46,7 @@ func (a *App) configureRosenbrockIntegration() error {
 		bench, err := rosenbrock.Integrate(rosenbrock.BuildRobertsonRosenbrockDAEBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/rosenbrock",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/rosenbrock",
 			"runs_served":                m.runs.Load(),
 			"last_algebraic_or_exact_err": math.Float64frombits(m.lastErrBits.Load()),
 			"single_lu_per_step_verified": err == nil && bench.SingleLUPerStepVerified,

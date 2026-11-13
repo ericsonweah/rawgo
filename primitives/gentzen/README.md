@@ -1,4 +1,4 @@
-# rawgo.local/primitives/gentzen
+# github.com/ericsonweah/rawgo/primitives/gentzen
 
 Zero-third-party-dependency standalone Go implementation of **Gerhard Gentzen's (1935) Propositional Sequent Calculus (`LK` & Intuitionistic `LJ`), Constructive `Hauptsatz` Cut-Elimination, Kripke Countermodels, and Shin'ichi Maehara / William Craig Logical Interpolation**:
 

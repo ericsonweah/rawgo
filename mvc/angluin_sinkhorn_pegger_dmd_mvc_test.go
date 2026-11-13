@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/angluin"
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/dmd"
-	"rawgo.local/primitives/dsp"
-	"rawgo.local/primitives/infogeo"
-	"rawgo.local/primitives/pegger"
-	"rawgo.local/primitives/sinkhorn"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/angluin"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/dmd"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/infogeo"
+	"github.com/ericsonweah/rawgo/primitives/pegger"
+	"github.com/ericsonweah/rawgo/primitives/sinkhorn"
 )
 
 func TestMVCAngluinLStarSinkhornOTPeggerPackratAndDMDKoopmanEndToEnd(t *testing.T) {

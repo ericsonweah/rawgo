@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-rpca-pursuit
+module github.com/ericsonweah/rawgo/examples/sovereign-rpca-pursuit
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/admm v0.0.0
-	rawgo.local/primitives/dmd v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/rpca v0.0.0
-	rawgo.local/primitives/tensor v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/admm v0.0.0
+	github.com/ericsonweah/rawgo/primitives/dmd v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/rpca v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tensor v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/admm => ../../primitives/admm
-	rawgo.local/primitives/dmd => ../../primitives/dmd
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/rpca => ../../primitives/rpca
-	rawgo.local/primitives/tensor => ../../primitives/tensor
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/admm => ../../primitives/admm
+	github.com/ericsonweah/rawgo/primitives/dmd => ../../primitives/dmd
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/rpca => ../../primitives/rpca
+	github.com/ericsonweah/rawgo/primitives/tensor => ../../primitives/tensor
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

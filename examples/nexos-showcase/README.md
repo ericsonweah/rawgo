@@ -1,6 +1,6 @@
 # `examples/nexos-showcase` — Standalone Go + Vanilla JS NexosJS Showcase
 
-This example demonstrates an ordinary Go application consuming [`rawgo.local/primitives/nexosjs`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/nexosjs) directly without importing `rawgo.local/mvc`.
+This example demonstrates an ordinary Go application consuming [`github.com/ericsonweah/rawgo/primitives/nexosjs`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/nexosjs) directly without importing `github.com/ericsonweah/rawgo/mvc`.
 
 ## Demonstrated Workflows
 

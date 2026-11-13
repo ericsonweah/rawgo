@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
 )
 
 // ShowcaseService bundles a standalone durable Scheduler, an optional application-level

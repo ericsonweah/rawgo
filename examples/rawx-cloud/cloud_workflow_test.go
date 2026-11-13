@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/rawx-cloud/metering"
-	"rawgo.local/examples/rawx-cloud/platform"
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/pm"
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/examples/rawx-cloud/metering"
+	"github.com/ericsonweah/rawgo/examples/rawx-cloud/platform"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 func TestGate3_RawXCloud_TwoTenantIsolation_Quotas_MeteringReconciliation_BackupRestore_AndTeardown(t *testing.T) {

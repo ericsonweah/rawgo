@@ -2,7 +2,7 @@
 
 ## `v0.1.0` (2026-11-06)
 
-- Initial release of `rawgo.local/primitives/scheduler` as a standalone, zero-third-party-dependency RawGo scheduling primitive.
+- Initial release of `github.com/ericsonweah/rawgo/primitives/scheduler` as a standalone, zero-third-party-dependency RawGo scheduling primitive.
 - Added explicit domain model separating `Definition` (schedule definition), `Occurrence` (scheduled occurrence), and `Attempt` (execution attempt).
 - Added support for `KindOneTimeAt`, `KindOneTimeDelay`, `KindFixedRate`, `KindFixedDelay` (measured from completion), and `KindCron` (5-field minute precision, optional 6-field second precision, `@descriptors`, `L` last day of month, `DOMDOWOr` and `DOMDOWAnd`, and impossible calendar date rejection).
 - Added IANA time-zone and fixed-offset resolution with standard-library `time/tzdata` fallback, custom `RegisterTZData` support, and configurable DST transition policies (`DSTSkipForwardRunOnce`, `DSTSkipNonexistent`, `DSTRepeatFold`).

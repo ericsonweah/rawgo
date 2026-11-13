@@ -1,7 +1,7 @@
-module rawgo.local/examples/tcp-showcase
+module github.com/ericsonweah/rawgo/examples/tcp-showcase
 
 go 1.27
 
-require rawgo.local/primitives/tcp v0.3.0
+require github.com/ericsonweah/rawgo/primitives/tcp v0.3.0
 
-replace rawgo.local/primitives/tcp => ../../primitives/tcp
+replace github.com/ericsonweah/rawgo/primitives/tcp => ../../primitives/tcp

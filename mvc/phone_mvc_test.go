@@ -6,11 +6,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/notify"
-	"rawgo.local/primitives/phone"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/phone"
 )
 
 func TestMVCPhoneIntegrationOperationsNotificationsAndVerification(t *testing.T) {

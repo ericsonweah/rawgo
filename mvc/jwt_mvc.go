@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/jwt"
-	"rawgo.local/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/jwt"
+	"github.com/ericsonweah/rawgo/primitives/router"
 )
 
 // IssueJWTPair issues a coordinated Access + Refresh TokenPair using the MVC

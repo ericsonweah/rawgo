@@ -1,11 +1,11 @@
 # Changelog (`rawgo-proxy`)
 
-All notable changes to `rawgo.local/primitives/proxy` are documented in this file.
+All notable changes to `github.com/ericsonweah/rawgo/primitives/proxy` are documented in this file.
 
 ## [v0.1.0] - 2026-11-06
 
 ### Added
-- **Standalone Reverse-Proxy Primitive (`rawgo.local/primitives/proxy`)**:
+- **Standalone Reverse-Proxy Primitive (`github.com/ericsonweah/rawgo/primitives/proxy`)**:
   - Built on `net/http`, `net/http/httputil.ReverseProxy` (`Rewrite`), and per-backend `*http.Transport` with zero third-party dependencies.
   - Full protocol coverage for HTTP/1.1, HTTPS (TLS 1.2/1.3, custom Root CAs, mTLS), HTTP/2 (`h2`), full-duplex streaming uploads/downloads, Server-Sent Events (`text/event-stream`), HTTP/1.1 WebSocket `101 Switching Protocols` raw byte tunneling, HTTP trailers, `1xx` responses, `HEAD`, and bodyless responses.
 - **Deterministic Routing & Rewriting**:

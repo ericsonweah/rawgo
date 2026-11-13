@@ -10,7 +10,7 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/cicd"
+	"github.com/ericsonweah/rawgo/primitives/cicd"
 )
 
 // NewShowcaseServer constructs a standalone net/http CI/CD automation server

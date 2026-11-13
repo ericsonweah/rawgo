@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/datalog"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/policy"
+	"github.com/ericsonweah/rawgo/primitives/datalog"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/policy"
 )
 
 // DatalogManager integrates the standalone Declarative Datalog Deductive Database &

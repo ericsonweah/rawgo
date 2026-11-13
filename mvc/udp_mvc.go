@@ -4,9 +4,9 @@ import (
 	"context"
 	"net/http"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	rawudp "rawgo.local/primitives/udp"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
 )
 
 func (app *App) configureUDPIntegration() error {

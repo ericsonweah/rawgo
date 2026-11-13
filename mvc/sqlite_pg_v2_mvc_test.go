@@ -25,12 +25,12 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/event"
-	rawsql "rawgo.local/primitives/sql"
-	"rawgo.local/primitives/sql/postgres"
-	"rawgo.local/primitives/sqlite"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/sql/postgres"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
 )
 
 func TestSQLiteV020MVCIntegration_WALCTEsAlterAndForeignKeys(t *testing.T) {

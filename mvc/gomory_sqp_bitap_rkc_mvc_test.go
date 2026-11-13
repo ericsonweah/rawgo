@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/bitap"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/gomory"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/rkc"
-	"rawgo.local/primitives/solver"
-	"rawgo.local/primitives/sqp"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/bitap"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/gomory"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/rkc"
+	"github.com/ericsonweah/rawgo/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/sqp"
 )
 
 func TestMVCGomoryCutsSQPBitapMyersAndRKC2EndToEnd(t *testing.T) {

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/bdf`
+# `github.com/ericsonweah/rawgo/primitives/bdf`
 
 Zero-dependency standalone Go primitive implementing **C. William Gear's Stiff Backward Differentiation Formulas (`BDF1`–`BDF5`)** with exact variable-step Lagrange differentiation weights, variable-order adaptive step control, Modified Newton-LU implicit solving, Dahlquist $A(\alpha)$-stability root-locus wedge verification, and stiff chemical-kinetics conservation auditing.
 

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/css"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/css"
 )
 
 func TestMVCCSSIntegrationAndOperations(t *testing.T) {

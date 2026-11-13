@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/gaussquad"
+	"github.com/ericsonweah/rawgo/primitives/gaussquad"
 )
 
 // GaussQuadManager exposes Golub-Welsch Jacobi-Matrix Orthogonal Polynomial Gaussian Quadrature
@@ -49,7 +49,7 @@ func (a *App) configureGaussQuadIntegration() error {
 		adp, errA := gaussquad.BuildAdaptiveGaussKronrodOscillatoryCuspsBenchmark()
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                                "rawgo.local/primitives/gaussquad",
+			"primitive":                                "github.com/ericsonweah/rawgo/primitives/gaussquad",
 			"rules_built":                              m.rulesBuilt.Load(),
 			"last_order_n":                             m.lastOrderN.Load(),
 			"positive_weights_sorted_nodes_verified":   errF == nil && fam.PositiveWeightsAndSortedNodesVerified,

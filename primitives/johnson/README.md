@@ -1,4 +1,4 @@
-# rawgo.local/primitives/johnson
+# github.com/ericsonweah/rawgo/primitives/johnson
 
 Zero-third-party-dependency standalone **Donald B. Johnson (1977) Sparse All-Pairs Shortest Paths (`APSP`) on Negatively-Weighted Digraphs ($O(V E + V^2 \log V)$)**, **Bellman-Ford Potential Reweighting**, **Negative-Cycle Witness Extraction**, **Richard Karp (1978) $O(V E)$ Minimum Mean-Weight Cycle $\mu^*(G)$**, and **Floyd-Warshall / Reduced-Cost Dual Verifier** primitive.
 

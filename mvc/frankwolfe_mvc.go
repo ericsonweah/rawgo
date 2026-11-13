@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/frankwolfe"
+	"github.com/ericsonweah/rawgo/primitives/frankwolfe"
 )
 
 // FrankWolfeManager exposes primitives/frankwolfe through the MVC application layer.
@@ -41,7 +41,7 @@ func (a *App) configureFrankWolfeIntegration() error {
 		a.Router.Get("/_rawgo/frankwolfe/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":           "rawgo.local/primitives/frankwolfe",
+				"primitive":           "github.com/ericsonweah/rawgo/primitives/frankwolfe",
 				"status":              "ready",
 				"solves":              mgr.solves.Load(),
 				"last_frankwolfe_gap": math.Float64frombits(mgr.lastGapBits.Load()),

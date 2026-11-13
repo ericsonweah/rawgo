@@ -14,14 +14,14 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/discovery"
-	"rawgo.local/primitives/raft"
-	"rawgo.local/primitives/reconcile"
-	"rawgo.local/primitives/resilience"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/telemetry"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
+	"github.com/ericsonweah/rawgo/primitives/raft"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // AutonomousCloudAuditReport summarizes the end-to-end verification of the Self-Healing Sovereign Cloud Orchestrator.

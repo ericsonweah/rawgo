@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/lbm"
+	"github.com/ericsonweah/rawgo/primitives/lbm"
 )
 
 func runSummary() (lbm.FieldSummary, error) {

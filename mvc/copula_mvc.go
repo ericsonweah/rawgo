@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/copula"
 )
 
 // CopulaManager exposes Sklar rank-correlation, Gaussian/Clayton/Gumbel/Frank copula calibration,

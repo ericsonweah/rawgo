@@ -1,9 +1,9 @@
-# Changelog — `rawgo-jwt` (`rawgo.local/primitives/jwt`)
+# Changelog — `rawgo-jwt` (`github.com/ericsonweah/rawgo/primitives/jwt`)
 
 ## [v0.1.0] — 2026-11-03
 
 ### Added
-- Standalone zero-dependency Go module `rawgo.local/primitives/jwt` (package `jwt`).
+- Standalone zero-dependency Go module `github.com/ericsonweah/rawgo/primitives/jwt` (package `jwt`).
 - Support for 14 JWS algorithms (`HS256`, `HS384`, `HS512`, `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, `Ed25519`, `EdDSA`) and `crypto.Signer` (`NewSignerKey`).
 - Strict compact JWS parser (`ParseLimits`, canonical trailing-bit Base64URL decoder, and zero-allocation byte-level duplicate-key-rejecting JSON scanner).
 - RFC 7519 `RegisteredClaims`, `NumericDate`, `ClaimStrings`, RFC 7800 `Confirmation` (`cnf.jkt`), `NewAccessTokenPolicy`, `NewRefreshTokenPolicy`, and distinct `UnverifiedToken[T]` (`InspectUnverified`).

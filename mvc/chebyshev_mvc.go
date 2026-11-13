@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/chebyshev"
+	"github.com/ericsonweah/rawgo/primitives/chebyshev"
 )
 
 // ChebyshevManager exposes primitives/chebyshev through the MVC application layer.
@@ -41,7 +41,7 @@ func (a *App) configureChebyshevIntegration() error {
 		a.Router.Get("/_rawgo/chebyshev/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":       "rawgo.local/primitives/chebyshev",
+				"primitive":       "github.com/ericsonweah/rawgo/primitives/chebyshev",
 				"status":          "ready",
 				"solves":          mgr.solves.Load(),
 				"last_error_linf": math.Float64frombits(mgr.lastErrBits.Load()),

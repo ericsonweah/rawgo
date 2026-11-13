@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/lz77"
+	"github.com/ericsonweah/rawgo/primitives/lz77"
 )
 
 // LZ77Manager exposes primitives/lz77 through the MVC application layer.
@@ -41,7 +41,7 @@ func (a *App) configureLZ77Integration() error {
 		a.Router.Get("/_rawgo/lz77/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":              "rawgo.local/primitives/lz77",
+				"primitive":              "github.com/ericsonweah/rawgo/primitives/lz77",
 				"status":                 "ready",
 				"compressions":           mgr.compressions.Load(),
 				"last_lzss_ratio":        math.Float64frombits(mgr.lastRatioBits.Load()),

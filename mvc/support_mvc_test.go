@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/support"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/support"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 func TestMVCSupportIntegrationOperationsTemplatesPaginationAndPipeline(t *testing.T) {

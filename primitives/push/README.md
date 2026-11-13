@@ -1,4 +1,4 @@
-# `rawgo-push` (`rawgo.local/primitives/push`)
+# `rawgo-push` (`github.com/ericsonweah/rawgo/primitives/push`)
 
 `rawgo-push` is RawGo's **100% zero-third-party-dependency, standalone Web Push delivery primitive** (`v0.1.0`). It implements the IETF and W3C Web Push application-server standards using only the Go 1.27 standard library (`crypto/ecdh`, `crypto/ecdsa`, `crypto/elliptic`, `crypto/hkdf`, `crypto/aes`, `crypto/cipher`, `crypto/sha256`, `crypto/rand`, `net/http`, `net/netip`).
 

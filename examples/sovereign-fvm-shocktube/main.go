@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/fvm"
-	"rawgo.local/primitives/lbm"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sim"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/waveeq"
+	"github.com/ericsonweah/rawgo/primitives/fvm"
+	"github.com/ericsonweah/rawgo/primitives/lbm"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/waveeq"
 )
 
 // ShockSolverRow represents a row in the Stratosphere v0.7 LiveDataGrid for hyperbolic conservation & continuum solvers.

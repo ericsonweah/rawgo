@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/ai"
 )
 
 func (app *App) configureAIIntegration(customCfg *ai.ClientConfig) error {

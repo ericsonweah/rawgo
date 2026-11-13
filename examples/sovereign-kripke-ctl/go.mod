@@ -1,21 +1,21 @@
-module rawgo.local/examples/sovereign-kripke-ctl
+module github.com/ericsonweah/rawgo/examples/sovereign-kripke-ctl
 
 go 1.27
 
 require (
-	rawgo.local/primitives/cdcl v0.0.0
-	rawgo.local/primitives/kripke v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/view v0.0.0
-	rawgo.local/primitives/workflow v0.0.0
+	github.com/ericsonweah/rawgo/primitives/cdcl v0.0.0
+	github.com/ericsonweah/rawgo/primitives/kripke v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/workflow v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/cdcl => ../../primitives/cdcl
-	rawgo.local/primitives/kripke => ../../primitives/kripke
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
-	rawgo.local/primitives/workflow => ../../primitives/workflow
+	github.com/ericsonweah/rawgo/primitives/cdcl => ../../primitives/cdcl
+	github.com/ericsonweah/rawgo/primitives/kripke => ../../primitives/kripke
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/workflow => ../../primitives/workflow
 )

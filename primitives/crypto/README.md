@@ -1,6 +1,6 @@
 # `primitives/crypto` — Standalone Authenticated Field Encryption & Zero-Knowledge Blind Indexing
 
-`rawgo.local/primitives/crypto` (`v0.1.0`) is a 100% zero-third-party-dependency cryptographic vault primitive for authenticated column/field encryption (`AES-256-GCM`, RFC 8439 `ChaCha20-Poly1305`, and `XChaCha20-Poly1305`), RFC 5869 `HKDF-SHA256` domain-separated key derivation, versioned `KeyRing` rotation, and zero-knowledge `HMAC-SHA256` blind indexing.
+`github.com/ericsonweah/rawgo/primitives/crypto` (`v0.1.0`) is a 100% zero-third-party-dependency cryptographic vault primitive for authenticated column/field encryption (`AES-256-GCM`, RFC 8439 `ChaCha20-Poly1305`, and `XChaCha20-Poly1305`), RFC 5869 `HKDF-SHA256` domain-separated key derivation, versioned `KeyRing` rotation, and zero-knowledge `HMAC-SHA256` blind indexing.
 
 ## Highlights
 

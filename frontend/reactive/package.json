@@ -248,8 +248,8 @@
   "bugs": {
     "url": "https://github.com/rawnode/reactive/issues"
   },
-  "license": "Apache-2.0",
-  "author": "Ericson Weah <ericson.weah@firstprinciplelab.org>",
+  "license": "MIT",
+  "author": "Ericson Weah",
   "publishConfig": {
     "access": "public"
   },

@@ -2,7 +2,7 @@
 
 ## 1. Zero Third-Party Dependency Policy Compliance
 
-`rawgo.local/primitives/auth` (`primitives/auth`) is a 100% zero-third-party-dependency Go module. Every source file, test, benchmark, and fuzz target in this module relies exclusively on the Go standard library (`go 1.27`) and RawGo-owned first-party implementation.
+`github.com/ericsonweah/rawgo/primitives/auth` (`primitives/auth`) is a 100% zero-third-party-dependency Go module. Every source file, test, benchmark, and fuzz target in this module relies exclusively on the Go standard library (`go 1.27`) and RawGo-owned first-party implementation.
 
 - **No `golang.org/x/...` packages** (`golang.org/x/crypto`, `golang.org/x/oauth2`, etc. are strictly excluded).
 - **No CGo or external binaries**.

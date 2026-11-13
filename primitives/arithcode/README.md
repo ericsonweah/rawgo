@@ -1,4 +1,4 @@
-# rawgo.local/primitives/arithcode
+# github.com/ericsonweah/rawgo/primitives/arithcode
 
 Zero-third-party-dependency standalone **Rissanen-Langdon & Witten-Neal-Cleary Exact 32-Bit Integer Arithmetic Coding**, **Adaptive Fenwick-Tree Cumulative Frequency Modeling**, **Jarek Duda Range Asymmetric Numeral Systems (`rANS`)**, and **Shannon Source-Coding Sub-Bit Efficiency Verifier** primitive.
 

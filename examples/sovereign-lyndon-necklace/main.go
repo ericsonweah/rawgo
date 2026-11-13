@@ -7,13 +7,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/lyndon"
-	"rawgo.local/primitives/manacher"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sais"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/lyndon"
+	"github.com/ericsonweah/rawgo/primitives/manacher"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sais"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // LyndonStageRow summarizes one stage of the Sovereign Duval Lyndon Factorization & De Bruijn Necklace Studio.

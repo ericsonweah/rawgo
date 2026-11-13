@@ -1,6 +1,6 @@
-# `rawgo.local/examples/logger-showcase` — Standalone `rawgo-logger` Showcase
+# `github.com/ericsonweah/rawgo/examples/logger-showcase` — Standalone `rawgo-logger` Showcase
 
-Demonstrates direct consumption of `rawgo.local/primitives/logger` in an ordinary Go application without `rawgo.local/mvc`:
+Demonstrates direct consumption of `github.com/ericsonweah/rawgo/primitives/logger` in an ordinary Go application without `github.com/ericsonweah/rawgo/mvc`:
 
 - Native `log/slog` interoperability (`WithGroup`, `With`, `InfoContext`, `WarnContext`).
 - Multi-mode redaction (`RedactRemove`, `RedactMaskPartial`, `RedactHash`, `RedactReplace`, URL credential scrubbing) and dynamic policy updates (`Redactor().UpdatePolicy`) affecting prebound child loggers.

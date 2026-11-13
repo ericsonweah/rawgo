@@ -1,4 +1,4 @@
-# rawgo.local/primitives/disruptor
+# github.com/ericsonweah/rawgo/primitives/disruptor
 
 Standalone zero-dependency LMAX Disruptor-style lock-free ring buffer and deterministic price-time priority Limit-Order Book (LOB) matching engine for RawGo.
 

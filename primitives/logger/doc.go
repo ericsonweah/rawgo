@@ -34,7 +34,7 @@
 //
 // # Zero Side Effects on Import
 //
-// Importing rawgo.local/primitives/logger starts zero goroutines, opens zero
+// Importing github.com/ericsonweah/rawgo/primitives/logger starts zero goroutines, opens zero
 // files, and does not modify log.Default() or slog.Default(). All workers,
 // file descriptors, locks, and global bridges are activated explicitly.
 //
@@ -44,7 +44,7 @@
 // library. Two small mechanisms were adapted from RawGo first-party primitives
 // and are owned and maintained independently within this module:
 //   - Unix advisory file locking (flock_unix.go / flock_other.go) adapted from
-//     rawgo.local/primitives/queue (v0.2.0).
+//     github.com/ericsonweah/rawgo/primitives/queue (v0.2.0).
 //   - Default sensitive key fragment baseline and W3C traceparent / correlation
-//     context extraction conventions adapted from rawgo.local/primitives/observe (v0.1.0).
+//     context extraction conventions adapted from github.com/ericsonweah/rawgo/primitives/observe (v0.1.0).
 package logger

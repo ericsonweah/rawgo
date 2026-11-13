@@ -9,11 +9,11 @@ import (
 	"strconv"
 	"strings"
 
-	"rawgo.local/primitives/faker"
+	"github.com/ericsonweah/rawgo/primitives/faker"
 )
 
 // ShowcaseServer demonstrates using rawgo-faker directly with Go's standard net/http
-// and context packages without importing rawgo.local/mvc or any sibling primitive.
+// and context packages without importing github.com/ericsonweah/rawgo/mvc or any sibling primitive.
 type ShowcaseServer struct {
 	baseFaker *faker.Faker
 	mux       *http.ServeMux

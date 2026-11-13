@@ -5,7 +5,7 @@
 //
 // Architectural Properties:
 //   - 100% Go standard library implementation (no third-party or golang.org/x dependencies).
-//   - Completely standalone Go module (rawgo.local/primitives/ws) with zero imports from
+//   - Completely standalone Go module (github.com/ericsonweah/rawgo/primitives/ws) with zero imports from
 //     sibling RawGo primitives or MVC packages.
 //   - Strictly enforces RFC 6455 opening handshakes, Origin policies, frame masking
 //     directions, minimal payload length encodings, interleaved control frames during

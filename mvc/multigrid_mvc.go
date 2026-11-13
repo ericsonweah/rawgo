@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/multigrid"
-	"rawgo.local/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/multigrid"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
 )
 
 // MultigridManager exposes 2D Geometric Multigrid elliptic PDE solving in MVC.

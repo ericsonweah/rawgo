@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/pegger"
+	"github.com/ericsonweah/rawgo/primitives/pegger"
 )
 
 // PeggerManager exposes primitives/pegger through the MVC application layer.
@@ -44,7 +44,7 @@ func (a *App) configurePeggerIntegration() error {
 		a.Router.Get("/_rawgo/pegger/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":     "rawgo.local/primitives/pegger",
+				"primitive":     "github.com/ericsonweah/rawgo/primitives/pegger",
 				"status":        "ready",
 				"parses":        mgr.parses.Load(),
 				"last_consumed": mgr.lastConsumed.Load(),

@@ -1,4 +1,4 @@
-# rawgo.local/primitives/gomory
+# github.com/ericsonweah/rawgo/primitives/gomory
 
 Zero-dependency Ralph E. Gomory Fractional & Mixed-Integer (`GMI`) Cutting-Plane and Branch-and-Cut exact `ILP`/`MILP` solver using Two-Phase Primal Simplex, Lexicographic/Bland Dual-Simplex Cut Re-Optimization, and LP-to-IP Integrality-Gap Certificate Verification.
 

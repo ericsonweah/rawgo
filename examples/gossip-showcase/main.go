@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/gossip"
+	"github.com/ericsonweah/rawgo/primitives/gossip"
 )
 
 func runShowcase() (float64, uint64, bool) {

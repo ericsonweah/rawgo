@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/lsp"
+	"github.com/ericsonweah/rawgo/primitives/lsp"
 )
 
 // ShowcaseReport captures the end-to-end artifacts produced by a live Content-Length

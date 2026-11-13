@@ -2,7 +2,7 @@
 
 ## 1. Release Candidate Summary
 
-- **Candidate Module Path**: `rawgo.local/primitives/auth` (local placeholder pending public domain/owner assignment)
+- **Candidate Module Path**: `github.com/ericsonweah/rawgo/primitives/auth` (local placeholder pending public domain/owner assignment)
 - **Package Name**: `auth`
 - **Target Version**: `v0.2.0`
 - **Minimum Supported Go Version**: `go 1.27`
@@ -30,5 +30,5 @@
 
 Per `AGENTS.md` ("No remote owner, repository, public module path, license grant, credentials, or publishing authority has been supplied... Prepare concrete local candidates and identify unresolved public metadata"):
 
-1. **Canonical Public Module Path**: Currently uses `rawgo.local/primitives/auth` for offline local resolution. Before public `pkg.go.dev` indexing, replace `rawgo.local/primitives/auth` with the user-designated public repository path (e.g., `github.com/<org>/rawgo-auth`).
+1. **Canonical Public Module Path**: Currently uses `github.com/ericsonweah/rawgo/primitives/auth` for offline local resolution. Before public `pkg.go.dev` indexing, replace `github.com/ericsonweah/rawgo/primitives/auth` with the user-designated public repository path (e.g., `github.com/<org>/rawgo-auth`).
 2. **Copyright Holder Name**: Currently attributed to `The RawGo Authors` in `LICENSE`.

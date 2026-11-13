@@ -1,6 +1,6 @@
 # `examples/editor-showcase` — Standalone `rawgo-editor` Consumer
 
-This standalone application demonstrates consuming `rawgo.local/primitives/editor` (`rawgo-editor`) directly in an ordinary Go `net/http` server **without** MVC.
+This standalone application demonstrates consuming `github.com/ericsonweah/rawgo/primitives/editor` (`rawgo-editor`) directly in an ordinary Go `net/http` server **without** MVC.
 
 ## Demonstrated Workflows
 

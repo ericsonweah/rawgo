@@ -1,4 +1,4 @@
-# `rawgo-code-highlighter` (`rawgo.local/primitives/highlight`)
+# `rawgo-code-highlighter` (`github.com/ericsonweah/rawgo/primitives/highlight`)
 
 `rawgo-code-highlighter` (`package highlight`, `v0.1.0`) is RawGo's zero-third-party-dependency, standalone lexical tokenization and syntax-highlighting primitive.
 
@@ -13,10 +13,10 @@
 
 ## Architecture & Zero-Dependency Guarantee
 
-- **Module**: `rawgo.local/primitives/highlight` (`go 1.27`)
+- **Module**: `github.com/ericsonweah/rawgo/primitives/highlight` (`go 1.27`)
 - **Zero External Dependencies**: Uses only the Go standard library (`bytes`, `context`, `crypto/sha256`, `encoding/hex`, `errors`, `fmt`, `html/template`, `io`, `net/http`, `path/filepath`, `sort`, `strconv`, `strings`, `sync`, `unicode`, `unicode/utf8`).
 - **Zero Sibling Dependencies**: Does not import `rawgo-html`, `rawgo-css`, `rawgo-js`, `rawgo-assets`, `mvc`, or any shared RawGo runtime.
-- **Zero Import Side Effects**: Importing `rawgo.local/primitives/highlight` starts no goroutines, opens no sockets or files, and mutates no global state.
+- **Zero Import Side Effects**: Importing `github.com/ericsonweah/rawgo/primitives/highlight` starts no goroutines, opens no sockets or files, and mutates no global state.
 
 ## Supported Languages (v0.1.0)
 
@@ -43,7 +43,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/highlight"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
 )
 
 func main() {

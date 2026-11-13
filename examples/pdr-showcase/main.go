@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/pdr"
+	"github.com/ericsonweah/rawgo/primitives/pdr"
 )
 
 // ShowcaseSummary pairs a proven non-1-inductive hardware invariant with a multi-cycle hazard trace.

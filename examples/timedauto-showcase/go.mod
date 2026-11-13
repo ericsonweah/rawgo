@@ -1,7 +1,7 @@
-module rawgo.local/examples/timedauto-showcase
+module github.com/ericsonweah/rawgo/examples/timedauto-showcase
 
 go 1.25.8
 
-require rawgo.local/primitives/timedauto v0.0.0
+require github.com/ericsonweah/rawgo/primitives/timedauto v0.0.0
 
-replace rawgo.local/primitives/timedauto => ../../primitives/timedauto
+replace github.com/ericsonweah/rawgo/primitives/timedauto => ../../primitives/timedauto

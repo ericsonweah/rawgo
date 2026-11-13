@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 func main() {

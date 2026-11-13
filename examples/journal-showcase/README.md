@@ -1,6 +1,6 @@
 # `examples/journal-showcase` — Standalone Non-Queue Journal Consumer
 
-This standalone Go application consumes `rawgo.local/primitives/journal` directly through its public API without MVC or `rawgo-queue`.
+This standalone Go application consumes `github.com/ericsonweah/rawgo/primitives/journal` directly through its public API without MVC or `rawgo-queue`.
 
 ## Demonstrated Non-Queue Workflows
 

@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/journal"
-	"rawgo.local/primitives/ledger"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
 )
 
 // LedgerManager integrates the standalone Double-Entry Immutable Financial Ledger,

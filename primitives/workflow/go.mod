@@ -1,3 +1,3 @@
-module rawgo.local/primitives/workflow
+module github.com/ericsonweah/rawgo/primitives/workflow
 
 go 1.27

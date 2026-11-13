@@ -6,12 +6,12 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/search"
-	rawunified "rawgo.local/primitives/unified"
-	"rawgo.local/primitives/vector"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/vector"
 )
 
 // HybridRAGCoordinator integrates primitives/search (BM25F + positional phrase matching),

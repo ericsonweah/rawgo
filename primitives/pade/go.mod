@@ -1,3 +1,3 @@
-module rawgo.local/primitives/pade
+module github.com/ericsonweah/rawgo/primitives/pade
 
 go 1.26.1

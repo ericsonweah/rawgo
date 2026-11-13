@@ -1,7 +1,7 @@
-module rawgo.local/examples/events-showcase
+module github.com/ericsonweah/rawgo/examples/events-showcase
 
 go 1.27
 
-require rawgo.local/primitives/event v0.2.0
+require github.com/ericsonweah/rawgo/primitives/event v0.2.0
 
-replace rawgo.local/primitives/event => ../../primitives/event
+replace github.com/ericsonweah/rawgo/primitives/event => ../../primitives/event

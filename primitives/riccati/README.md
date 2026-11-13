@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/riccati`
+# `github.com/ericsonweah/rawgo/primitives/riccati`
 
 Standalone, zero-dependency **Continuous-Time (`CARE`) & Discrete-Time (`DARE`) Algebraic Riccati Equation** solver and **Infinite-Horizon Linear-Quadratic Regulator (`LQR`)** engine.
 

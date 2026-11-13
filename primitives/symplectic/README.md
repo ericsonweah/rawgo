@@ -1,4 +1,4 @@
-# rawgo.local/primitives/symplectic
+# github.com/ericsonweah/rawgo/primitives/symplectic
 
 Zero-dependency standalone Go primitive implementing **Symplectic Geometric Integrators** for canonical Hamiltonian systems $\dot{q} = +\nabla_p H(q,p)$, $\dot{p} = -\nabla_q H(q,p)$.
 

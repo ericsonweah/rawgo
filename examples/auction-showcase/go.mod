@@ -1,7 +1,7 @@
-module rawgo.local/examples/auction-showcase
+module github.com/ericsonweah/rawgo/examples/auction-showcase
 
 go 1.25.0
 
-require rawgo.local/primitives/auction v0.1.0
+require github.com/ericsonweah/rawgo/primitives/auction v0.1.0
 
-replace rawgo.local/primitives/auction => ../../primitives/auction
+replace github.com/ericsonweah/rawgo/primitives/auction => ../../primitives/auction

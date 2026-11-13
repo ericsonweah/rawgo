@@ -1,7 +1,7 @@
-module rawgo.local/examples/chowliu-showcase
+module github.com/ericsonweah/rawgo/examples/chowliu-showcase
 
 go 1.27
 
-require rawgo.local/primitives/chowliu v0.0.0
+require github.com/ericsonweah/rawgo/primitives/chowliu v0.0.0
 
-replace rawgo.local/primitives/chowliu => ../../primitives/chowliu
+replace github.com/ericsonweah/rawgo/primitives/chowliu => ../../primitives/chowliu

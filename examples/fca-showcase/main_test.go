@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/fca"
+	"github.com/ericsonweah/rawgo/primitives/fca"
 )
 
 func TestFCAShowcaseEndToEnd(t *testing.T) {

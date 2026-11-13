@@ -1,7 +1,7 @@
-module rawgo.local/examples/hash-showcase
+module github.com/ericsonweah/rawgo/examples/hash-showcase
 
 go 1.27
 
-require rawgo.local/primitives/hash v0.1.0
+require github.com/ericsonweah/rawgo/primitives/hash v0.1.0
 
-replace rawgo.local/primitives/hash => ../../primitives/hash
+replace github.com/ericsonweah/rawgo/primitives/hash => ../../primitives/hash

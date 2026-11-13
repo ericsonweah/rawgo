@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"testing"
 
-	"rawgo.local/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/router"
 )
 
 type noopBenchWriter struct {

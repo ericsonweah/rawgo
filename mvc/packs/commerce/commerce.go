@@ -1,6 +1,6 @@
 // Package commerce provides an opt-in FinTech Payments, ISO 32000-1 PDF 1.7 Invoicing,
 // BCP 47 / CLDR Internationalization (i18n), and Progressive Feature Flag domain composition pack
-// for RawGo's lean Core MVC Kernel (rawgo.local/mvc/core).
+// for RawGo's lean Core MVC Kernel (github.com/ericsonweah/rawgo/mvc/core).
 package commerce
 
 import (
@@ -11,13 +11,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/mvc/core"
-	"rawgo.local/primitives/feature"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/i18n"
-	"rawgo.local/primitives/payment"
-	"rawgo.local/primitives/pdf"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	"github.com/ericsonweah/rawgo/primitives/feature"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/i18n"
+	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 // DefaultMerchantID is the default sandbox merchant registered on Pack.Payments.
@@ -63,10 +63,10 @@ func (p *Pack) Name() string { return "commerce" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "payment", ModulePath: "rawgo.local/primitives/payment", Version: "v0.1.0"},
-		{Name: "pdf", ModulePath: "rawgo.local/primitives/pdf", Version: "v0.1.0"},
-		{Name: "i18n", ModulePath: "rawgo.local/primitives/i18n", Version: "v0.1.0"},
-		{Name: "feature", ModulePath: "rawgo.local/primitives/feature", Version: "v0.1.0"},
+		{Name: "payment", ModulePath: "github.com/ericsonweah/rawgo/primitives/payment", Version: "v0.1.0"},
+		{Name: "pdf", ModulePath: "github.com/ericsonweah/rawgo/primitives/pdf", Version: "v0.1.0"},
+		{Name: "i18n", ModulePath: "github.com/ericsonweah/rawgo/primitives/i18n", Version: "v0.1.0"},
+		{Name: "feature", ModulePath: "github.com/ericsonweah/rawgo/primitives/feature", Version: "v0.1.0"},
 	}
 }
 

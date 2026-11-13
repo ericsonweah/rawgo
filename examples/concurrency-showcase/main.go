@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/concurrency"
+	"github.com/ericsonweah/rawgo/primitives/concurrency"
 )
 
 // ShowcaseReport summarizes the verified outcomes of the standalone concurrency showcase.

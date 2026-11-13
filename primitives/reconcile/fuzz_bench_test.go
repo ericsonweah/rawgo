@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"rawgo.local/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
 )
 
 func FuzzKeyParserAndOperationID(f *testing.F) {

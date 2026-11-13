@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-ai-studio
+module github.com/ericsonweah/rawgo/examples/sovereign-ai-studio
 
 go 1.27
 
 require (
-	rawgo.local/primitives/crdt v0.1.0
-	rawgo.local/primitives/formula v0.1.0
-	rawgo.local/primitives/nexosjs v0.2.0
-	rawgo.local/primitives/pdf v0.1.0
-	rawgo.local/primitives/search v0.1.0
-	rawgo.local/primitives/vector v0.1.0
-	rawgo.local/primitives/webrtc v0.1.0
+	github.com/ericsonweah/rawgo/primitives/crdt v0.1.0
+	github.com/ericsonweah/rawgo/primitives/formula v0.1.0
+	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
+	github.com/ericsonweah/rawgo/primitives/pdf v0.1.0
+	github.com/ericsonweah/rawgo/primitives/search v0.1.0
+	github.com/ericsonweah/rawgo/primitives/vector v0.1.0
+	github.com/ericsonweah/rawgo/primitives/webrtc v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/crdt => ../../primitives/crdt
-	rawgo.local/primitives/formula => ../../primitives/formula
-	rawgo.local/primitives/nexosjs => ../../primitives/nexosjs
-	rawgo.local/primitives/pdf => ../../primitives/pdf
-	rawgo.local/primitives/search => ../../primitives/search
-	rawgo.local/primitives/vector => ../../primitives/vector
-	rawgo.local/primitives/webrtc => ../../primitives/webrtc
+	github.com/ericsonweah/rawgo/primitives/crdt => ../../primitives/crdt
+	github.com/ericsonweah/rawgo/primitives/formula => ../../primitives/formula
+	github.com/ericsonweah/rawgo/primitives/nexosjs => ../../primitives/nexosjs
+	github.com/ericsonweah/rawgo/primitives/pdf => ../../primitives/pdf
+	github.com/ericsonweah/rawgo/primitives/search => ../../primitives/search
+	github.com/ericsonweah/rawgo/primitives/vector => ../../primitives/vector
+	github.com/ericsonweah/rawgo/primitives/webrtc => ../../primitives/webrtc
 )

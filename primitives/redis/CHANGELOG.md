@@ -1,4 +1,4 @@
-# Changelog — `rawgo-redis` (`rawgo.local/primitives/redis`)
+# Changelog — `rawgo-redis` (`github.com/ericsonweah/rawgo/primitives/redis`)
 
 All notable changes to `rawgo-redis` follow Semantic Versioning (`MAJOR.MINOR.PATCH`).
 

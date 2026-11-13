@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/roaring"
+	"github.com/ericsonweah/rawgo/primitives/roaring"
 )
 
 func runDemo() ([]uint32, int, error) {

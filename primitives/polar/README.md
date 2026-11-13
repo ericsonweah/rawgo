@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/polar`
+# `github.com/ericsonweah/rawgo/primitives/polar`
 
 Zero-dependency **Erdal Arıkan Channel-Polarizing Codes ($G_N = F^{\otimes n}$)** + **Bhattacharyya Synthetic Channel-Reliability Construction** + **Tal-Vardy `CRC`-Aided Successive-Cancellation List (`CA-SCL`) Decoder**.
 

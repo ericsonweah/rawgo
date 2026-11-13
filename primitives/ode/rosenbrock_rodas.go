@@ -1,6 +1,6 @@
 package ode
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/rosenbrock
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/rosenbrock
 // (Hairer & Wanner stiffly-accurate 4th-order L-stable linearly-implicit Rosenbrock RODAS4 integrator).
 
 import (

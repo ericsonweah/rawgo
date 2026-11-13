@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/wire"
+	"github.com/ericsonweah/rawgo/primitives/wire"
 )
 
 func runDemo() (uint64, string, error) {

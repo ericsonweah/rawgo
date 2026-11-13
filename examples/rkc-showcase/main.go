@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/rkc"
+	"github.com/ericsonweah/rawgo/primitives/rkc"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/rkc",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/rkc",
 		"heat_2d_256_states": map[string]any{
 			"dimension":                             heat2d.Dimension,
 			"accepted_steps":                        heat2d.AcceptedSteps,

@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/fvm"
-	"rawgo.local/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/fvm"
+	"github.com/ericsonweah/rawgo/primitives/sim"
 )
 
 // FVMManager coordinates 1D Finite Volume Method (Rusanov/Godunov + MUSCL Minmod TVD) conservation law simulations in MVC.

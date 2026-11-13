@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
-	"rawgo.local/primitives/workflow"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 // StoreWorkflowStore adapts store.DB (_rawgo_workflow_runs, _rawgo_workflow_events, _rawgo_workflow_signals,

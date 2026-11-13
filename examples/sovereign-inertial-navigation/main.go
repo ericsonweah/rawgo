@@ -7,13 +7,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/copula"
-	"rawgo.local/primitives/ergodic"
-	"rawgo.local/primitives/kalmansmooth"
-	"rawgo.local/primitives/kolmogorov"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tsdb"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/ergodic"
+	"github.com/ericsonweah/rawgo/primitives/kalmansmooth"
+	"github.com/ericsonweah/rawgo/primitives/kolmogorov"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tsdb"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // InertialNavigationAuditReport captures the post-mission and fixed-lag inertial-optical

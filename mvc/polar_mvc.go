@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/polar"
+	"github.com/ericsonweah/rawgo/primitives/polar"
 )
 
 // PolarManager exposes Erdal Arikan's channel-polarizing codes and Tal-Vardy
@@ -46,7 +46,7 @@ func (a *App) configurePolarIntegration() error {
 		bench, err := polar.Run(polar.Build5GControlChannelCASCLBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/polar",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/polar",
 			"runs_served":                      m.runs.Load(),
 			"last_cascl_path_metric":           math.Float64frombits(m.lastPMBits.Load()),
 			"polarization_and_ml_verified":     err == nil && bench.PolarizationConservationVerified && bench.MatchesMaximumLikelihoodVerified,

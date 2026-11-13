@@ -6,11 +6,11 @@ import (
 	"net"
 	"net/http"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/security"
-	rawunified "rawgo.local/primitives/unified"
-	"rawgo.local/primitives/waf"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/waf"
 )
 
 // WAFManager integrates primitives/waf (BPF-style packet/request filter VM, OWASP CRS-style

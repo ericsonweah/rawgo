@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/dsp"
-	"rawgo.local/primitives/tsdb"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/tsdb"
 )
 
 // DSPManager integrates primitives/dsp and primitives/tsdb FFT/Kalman spectral analysis into MVC.

@@ -1,5 +1,5 @@
 // Package scheduler includes self-contained Mean Value Analysis (MVA) and Erlang-C worker pool
-// capacity planning incorporated from rawgo.local/primitives/queueing per RawGo's zero-dependency policy.
+// capacity planning incorporated from github.com/ericsonweah/rawgo/primitives/queueing per RawGo's zero-dependency policy.
 package scheduler
 
 // WorkerPoolCapacityPlan holds Erlang-C and Closed MVA capacity metrics for a scheduled job pipeline.

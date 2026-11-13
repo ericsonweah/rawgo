@@ -22,27 +22,27 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/mvc/core"
-	"rawgo.local/primitives/bson"
-	"rawgo.local/primitives/concurrency"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/dotenv"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/faker"
-	"rawgo.local/primitives/hash"
-	"rawgo.local/primitives/journal"
-	"rawgo.local/primitives/jwt"
-	"rawgo.local/primitives/pwa"
-	"rawgo.local/primitives/rawmongo"
-	"rawgo.local/primitives/reconcile"
-	"rawgo.local/primitives/resilience"
-	"rawgo.local/primitives/scheduler"
-	"rawgo.local/primitives/security"
-	rawtest "rawgo.local/primitives/test"
-	"rawgo.local/primitives/validation"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	"github.com/ericsonweah/rawgo/primitives/bson"
+	"github.com/ericsonweah/rawgo/primitives/concurrency"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/dotenv"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/faker"
+	"github.com/ericsonweah/rawgo/primitives/hash"
+	"github.com/ericsonweah/rawgo/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/jwt"
+	"github.com/ericsonweah/rawgo/primitives/pwa"
+	"github.com/ericsonweah/rawgo/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	rawtest "github.com/ericsonweah/rawgo/primitives/test"
+	"github.com/ericsonweah/rawgo/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 func main() {
@@ -141,6 +141,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdStudio(args[1:], stdout, stderr)
 	case "release-prepare":
 		return cmdReleasePrepare(args[1:], stdout, stderr)
+	case "staging-check":
+		return cmdStagingCheck(args[1:], stdout, stderr)
 	case "completion", "__complete":
 		return buildRawGoCompletionMetaApp().Run(context.Background(), args, stdout, stderr)
 	default:
@@ -195,6 +197,7 @@ Commands:
   export:schemas Export portable validation schemas for SchemaValidator.js & LiveFormController.js (--rules <spec> | --preset <name>)
   studio         Run or verify the RawGo Isomorphic Studio inspector (--self-test | --addr <host:port>)
   release-prepare Stage clean distributables, rehearse namespace rewrites & emit RELEASE_MANIFEST.json (--out <dir> | --self-test)
+  staging-check   Qualify external staging endpoints: Let's Encrypt v2, OIDC/JWKS, AI, ESMTP & billing (--live | --self-test)
   completion     Generate shell completion script (bash, zsh, fish) via rawgo-console`)
 }
 
@@ -243,6 +246,7 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"export:schemas", "Export portable validation schemas for SchemaValidator.js & LiveFormController.js"},
 		{"studio", "Run or verify the RawGo Isomorphic Studio inspector"},
 		{"release-prepare", "Stage clean distributables, rehearse namespace rewrites & emit RELEASE_MANIFEST.json"},
+		{"staging-check", "Qualify external staging endpoints (Let's Encrypt v2, OIDC/JWKS, AI, ESMTP, billing)"},
 	} {
 		cmd := console.NewCommand(spec.name, spec.desc)
 		cmd.Handler = noop
@@ -475,7 +479,60 @@ type goListPkg struct {
 	Deps       []string `json:"Deps"`
 }
 
+const defaultModulePrefix = "github.com/ericsonweah/rawgo"
+
+func readGoModModulePath(goModPath string) string {
+	raw, err := os.ReadFile(goModPath)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if idx := strings.Index(trimmed, "//"); idx >= 0 {
+			trimmed = strings.TrimSpace(trimmed[:idx])
+		}
+		if strings.HasPrefix(trimmed, "module ") {
+			fields := strings.Fields(trimmed)
+			if len(fields) >= 2 {
+				return strings.Trim(fields[1], "\"`")
+			}
+		}
+	}
+	return ""
+}
+
+func inferRepoPrefixFromModulePath(modPath string) string {
+	if strings.HasSuffix(modPath, "/mvc") {
+		return strings.TrimSuffix(modPath, "/mvc")
+	}
+	for _, marker := range []string{"/primitives/", "/examples/", "/generated/"} {
+		if idx := strings.Index(modPath, marker); idx > 0 {
+			return modPath[:idx]
+		}
+	}
+	return ""
+}
+
+func detectRepoModulePrefix(dir string) string {
+	if modPath := readGoModModulePath(filepath.Join(dir, "go.mod")); modPath != "" {
+		if pref := inferRepoPrefixFromModulePath(modPath); pref != "" {
+			return pref
+		}
+	}
+	if root, err := resolveRepoRoot(dir); err == nil {
+		if modPath := readGoModModulePath(filepath.Join(root, "mvc", "go.mod")); modPath != "" {
+			if pref := inferRepoPrefixFromModulePath(modPath); pref != "" {
+				return pref
+			}
+		}
+	}
+	return defaultModulePrefix
+}
+
 func auditModuleDeps(modDir string, allowFirstPartyPrimitives bool) error {
+	declaredMod := readGoModModulePath(filepath.Join(modDir, "go.mod"))
+	repoPrefix := detectRepoModulePrefix(modDir)
+
 	cmd := exec.Command("go", "list", "-deps", "-test", "-json", "./...")
 	cmd.Dir = modDir
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local")
@@ -485,7 +542,6 @@ func auditModuleDeps(modDir string, allowFirstPartyPrimitives bool) error {
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(out))
-	var selfPrefix string
 	for {
 		var pkg goListPkg
 		if err := dec.Decode(&pkg); err != nil {
@@ -500,21 +556,17 @@ func auditModuleDeps(modDir string, allowFirstPartyPrimitives bool) error {
 		if strings.HasPrefix(pkg.ImportPath, "golang.org/x/") {
 			return fmt.Errorf("forbidden golang.org/x dependency: %s", pkg.ImportPath)
 		}
-		if !strings.HasPrefix(pkg.ImportPath, "rawgo.local/") {
+		if !strings.HasPrefix(pkg.ImportPath, repoPrefix+"/") {
 			return fmt.Errorf("forbidden third-party package: %s", pkg.ImportPath)
 		}
 		if !allowFirstPartyPrimitives {
-			// Inside a standalone primitive, only its own module path is allowed
+			// Inside a standalone primitive, only its own declared module path (and subpackages) is allowed
 			basePath := strings.Split(pkg.ImportPath, " ")[0]
 			basePath = strings.TrimSuffix(basePath, ".test")
 			basePath = strings.TrimSuffix(basePath, "_test")
-			parts := strings.Split(basePath, "/")
-			if len(parts) >= 3 {
-				modRoot := strings.Join(parts[:3], "/")
-				if selfPrefix == "" {
-					selfPrefix = modRoot
-				} else if modRoot != selfPrefix {
-					return fmt.Errorf("inter-primitive dependency prohibited: %s imported %s", selfPrefix, modRoot)
+			if declaredMod != "" {
+				if basePath != declaredMod && !strings.HasPrefix(basePath, declaredMod+"/") {
+					return fmt.Errorf("inter-primitive dependency prohibited: %s imported %s", declaredMod, basePath)
 				}
 			}
 		}
@@ -546,7 +598,7 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 	appName := fs.String("name", "starter", "Application name")
 	profile := fs.String("profile", "stdlib", "Starter profile: stdlib (default), core (20-primitive Core Kernel), or mvc (full MVC)")
 	rawgoRoot := fs.String("rawgo-root", "", "Optional RawGo repo root for local replace directives in core/mvc profiles")
-	modulePrefix := fs.String("module-prefix", "rawgo.local", "Module namespace prefix for generated imports and requires")
+	modulePrefix := fs.String("module-prefix", defaultModulePrefix, "Module namespace prefix for generated imports and requires")
 	mvcVersion := fs.String("mvc-version", "v0.1.0", "Target rawgo mvc module version in generated go.mod")
 	stripReplaces := fs.Bool("strip-local-replaces", false, "Omit local replace directives in generated go.mod (post-tag published mode)")
 	packsFlag := fs.String("packs", "", "Optional comma-separated domain packs for --profile core (ai,commerce,data,observability,ops,protocol)")
@@ -641,7 +693,7 @@ func cmdScaffold(args []string, stdout, stderr io.Writer) int {
 func buildScaffoldFiles(cleanName, profile, rawgoRootFlag string) (string, string, string) {
 	return buildScaffoldFilesWithOptions(cleanName, profile, scaffoldBuildOptions{
 		RawgoRoot:    rawgoRootFlag,
-		ModulePrefix: "rawgo.local",
+		ModulePrefix: defaultModulePrefix,
 		MVCVersion:   "v0.1.0",
 	})
 }
@@ -649,17 +701,11 @@ func buildScaffoldFiles(cleanName, profile, rawgoRootFlag string) (string, strin
 func buildScaffoldFilesWithOptions(cleanName, profile string, opts scaffoldBuildOptions) (string, string, string) {
 	modPrefix := strings.Trim(strings.TrimSpace(opts.ModulePrefix), "/")
 	if modPrefix == "" {
-		modPrefix = "rawgo.local"
+		modPrefix = defaultModulePrefix
 	}
 	mvcVer := strings.TrimSpace(opts.MVCVersion)
 	if mvcVer == "" {
 		mvcVer = "v0.1.0"
-	}
-	rewriteMod := func(p string) string {
-		if modPrefix == "rawgo.local" {
-			return p
-		}
-		return strings.ReplaceAll(p, "rawgo.local/", modPrefix+"/")
 	}
 
 	if profile == "stdlib" {
@@ -763,7 +809,7 @@ func TestGeneratedStarterApp(t *testing.T) {
 			if ver == "" {
 				ver = p.Version
 			}
-			fmt.Fprintf(&modBuf, "\t%s %s\n", rewriteMod(p.ModulePath), ver)
+			fmt.Fprintf(&modBuf, "\t%s/primitives/%s %s\n", modPrefix, p.Name, ver)
 		}
 		for _, pk := range opts.Packs {
 			for _, primName := range supportedCorePackPrimitives[pk] {
@@ -792,11 +838,11 @@ func TestGeneratedStarterApp(t *testing.T) {
 		fmt.Fprintf(&modBuf, "\t%s/mvc => %s\n", modPrefix, filepath.ToSlash(filepath.Join(repoRoot, "mvc")))
 		if profile == "core" && len(opts.Packs) == 0 {
 			for _, p := range core.CorePrimitives() {
-				fmt.Fprintf(&modBuf, "\t%s => %s\n", rewriteMod(p.ModulePath), filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
+				fmt.Fprintf(&modBuf, "\t%s/primitives/%s => %s\n", modPrefix, p.Name, filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
 			}
 		} else {
 			for _, p := range mvc.IntegratedPrimitives() {
-				fmt.Fprintf(&modBuf, "\t%s => %s\n", rewriteMod(p.ModulePath), filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
+				fmt.Fprintf(&modBuf, "\t%s/primitives/%s => %s\n", modPrefix, p.Name, filepath.ToSlash(filepath.Join(repoRoot, "primitives", p.Name)))
 			}
 		}
 		modBuf.WriteString(")\n")
@@ -1599,10 +1645,10 @@ func cmdTestInspect(args []string, stdout, stderr io.Writer) int {
 	okEq, _ := rawtest.DeepCompare([]int(nil), []int{}, rawtest.WithEquateEmpty())
 	diff := rawtest.DiffStrings("line A\nline B", "line A\nline C", 1024)
 	stream := strings.Join([]string{
-		`{"Action":"start","Package":"rawgo.local/primitives/test"}`,
-		`{"Action":"run","Package":"rawgo.local/primitives/test","Test":"TestProbe"}`,
-		`{"Action":"pass","Package":"rawgo.local/primitives/test","Test":"TestProbe","Elapsed":0.001}`,
-		`{"Action":"pass","Package":"rawgo.local/primitives/test","Elapsed":0.002}`,
+		`{"Action":"start","Package":"github.com/ericsonweah/rawgo/primitives/test"}`,
+		`{"Action":"run","Package":"github.com/ericsonweah/rawgo/primitives/test","Test":"TestProbe"}`,
+		`{"Action":"pass","Package":"github.com/ericsonweah/rawgo/primitives/test","Test":"TestProbe","Elapsed":0.001}`,
+		`{"Action":"pass","Package":"github.com/ericsonweah/rawgo/primitives/test","Elapsed":0.002}`,
 	}, "\n")
 	rep, err := rawtest.ParseTestJSONStream(strings.NewReader(stream), rawtest.ReportParseOptions{ProcessExitCode: 0})
 	if err != nil || !rep.OverallPassed || !okEq || !strings.Contains(diff, "+ line C") {
@@ -1959,7 +2005,7 @@ func cmdMakeUniversalView(args []string, stdout, stderr io.Writer) int {
 	goContent := fmt.Sprintf(`package %s
 
 import (
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // Build%sUniversalView constructs a verified UniversalViewBundle for %q

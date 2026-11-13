@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/dkg"
+	"github.com/ericsonweah/rawgo/primitives/dkg"
 )
 
-// DKGManager integrates the standalone rawgo.local/primitives/dkg Feldman VSS,
+// DKGManager integrates the standalone github.com/ericsonweah/rawgo/primitives/dkg Feldman VSS,
 // Joint-Feldman Distributed Key Generation, and Threshold Schnorr Signing engine into RawGo MVC.
 type DKGManager struct {
 	app        *App
@@ -53,7 +53,7 @@ func (m *DKGManager) registerRoutes() {
 		res, _, verified, err := m.RunThresholdCeremony(3, 5, "rawgo-dkg-status-check")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":          "rawgo.local/primitives/dkg",
+			"primitive":          "github.com/ericsonweah/rawgo/primitives/dkg",
 			"status":             "ready",
 			"ceremonies":         m.ceremonies.Load(),
 			"threshold_verified": err == nil && verified,

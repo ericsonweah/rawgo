@@ -1,11 +1,11 @@
 # Changelog — `rawgo-dotenv`
 
-All notable changes to `rawgo.local/primitives/dotenv` are documented in this file.
+All notable changes to `github.com/ericsonweah/rawgo/primitives/dotenv` are documented in this file.
 
 ## [v0.1.0] — Local Release Candidate
 
 ### Added
-- **Standalone Zero-Dependency Module**: Created `primitives/dotenv` (`module rawgo.local/primitives/dotenv`, `go 1.27`) with zero third-party, `golang.org/x/*`, CGo, or sibling RawGo dependencies and zero import-time side effects.
+- **Standalone Zero-Dependency Module**: Created `primitives/dotenv` (`module github.com/ericsonweah/rawgo/primitives/dotenv`, `go 1.27`) with zero third-party, `golang.org/x/*`, CGo, or sibling RawGo dependencies and zero import-time side effects.
 - **Linear-Time Single-Pass Parser**:
   - Support for `KEY=VALUE`, `export KEY=VALUE`, empty values, unquoted values with inline `#` comments and `\#`/`\$`/`\ ` escapes, single-quoted multiline raw strings, double-quoted multiline strings with full escape sequences (`\n`, `\r`, `\t`, `\"`, `\'`, `\\`, `\$`, `\a`, `\b`, `\f`, `\v`, `\uXXXX`, `\UXXXXXXXX`, line continuations), and optional literal backtick strings.
   - Automatic UTF-8 BOM stripping, UTF-16 BOM & NUL-byte rejection, SIMD/word-accelerated UTF-8 validation, `ModeStrict` and `ModePermissive` modes, and `DuplicateLastWins`, `DuplicateFirstWins`, and `DuplicateError` policies.

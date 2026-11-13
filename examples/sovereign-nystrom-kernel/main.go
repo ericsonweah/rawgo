@@ -10,12 +10,12 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/gp"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/nystrom"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/gp"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/nystrom"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // KernelExperimentRow represents a row in the Stratosphere v0.7 LiveDataGrid for Nyström KRR and GP models.

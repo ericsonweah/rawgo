@@ -10,14 +10,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/actor"
-	"rawgo.local/primitives/geo"
-	"rawgo.local/primitives/processmine"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sketch"
-	"rawgo.local/primitives/stm"
-	"rawgo.local/primitives/tsdb"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/actor"
+	"github.com/ericsonweah/rawgo/primitives/geo"
+	"github.com/ericsonweah/rawgo/primitives/processmine"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sketch"
+	"github.com/ericsonweah/rawgo/primitives/stm"
+	"github.com/ericsonweah/rawgo/primitives/tsdb"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SmartCityAuditReport summarizes the multi-primitive verification of the Sovereign Smart-City Digital Twin.

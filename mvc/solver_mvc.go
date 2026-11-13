@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"sync"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/scheduler"
-	"rawgo.local/primitives/solver"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/solver"
 )
 
 // SolverManager integrates the standalone Simplex/Branch-and-Bound MILP Solver, AC-3 Constraint

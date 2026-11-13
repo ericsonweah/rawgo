@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/lr1"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/lr1"
 )
 
 // LR1Manager coordinates Donald Knuth Canonical LR(1) & DeRemer LALR(1) shift-reduce parsing in MVC applications.

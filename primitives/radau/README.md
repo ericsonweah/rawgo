@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/radau`
+# `github.com/ericsonweah/rawgo/primitives/radau`
 
 Zero-dependency standalone Go primitive implementing **Ernst Hairer & Gerhard Wanner's 3-Stage Order-5 Implicit `Radau IIA` (`RADAU5`) Collocation Runge-Kutta Integrator** for stiff ODEs and singular-mass-matrix **Index-1 Differential-Algebraic Equations (`DAE`s $M y' = f(t, y)$)**, featuring real/complex eigen-split Modified Newton-LU solving and $L$-stability ($|R(\infty)| = 0$) verification.
 

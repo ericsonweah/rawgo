@@ -13,16 +13,16 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/chebyshev"
-	"rawgo.local/primitives/dg"
-	"rawgo.local/primitives/etdrk4"
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/gaussquad"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/parareal"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/chebyshev"
+	"github.com/ericsonweah/rawgo/primitives/dg"
+	"github.com/ericsonweah/rawgo/primitives/etdrk4"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/gaussquad"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/parareal"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // TercentennialStageRow summarizes one space-time / spectral quadrature stage in Flagship #160.

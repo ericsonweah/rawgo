@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/yen"
+	"github.com/ericsonweah/rawgo/primitives/yen"
 )
 
 func runShowcase() (yen.KShortestResult, error) {

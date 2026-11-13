@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/primitives/lsp"
+	"github.com/ericsonweah/rawgo/primitives/lsp"
 )
 
 func cmdLSP(args []string, stdout, stderr io.Writer) int {

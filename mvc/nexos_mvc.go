@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func (a *App) configureNexosIntegration(secretBytes []byte) error {

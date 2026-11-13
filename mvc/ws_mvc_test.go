@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	rawws "rawgo.local/primitives/ws"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 func TestMVCWebSocketIntegrationEndToEnd(t *testing.T) {

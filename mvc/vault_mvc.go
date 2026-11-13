@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	rawunified "rawgo.local/primitives/unified"
-	"rawgo.local/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/vault"
 )
 
 // VaultManager integrates primitives/vault (GF(2^8) Shamir secret sharing, hardware/enclave-style

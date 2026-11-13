@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/tucker"
+	"github.com/ericsonweah/rawgo/primitives/tucker"
 )
 
 func runReport() (map[string]any, error) {

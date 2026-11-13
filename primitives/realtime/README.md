@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/realtime`
+# `github.com/ericsonweah/rawgo/primitives/realtime`
 
 Standalone, zero-dependency real-time communication primitive for Go providing **Server-Sent Events (`text/event-stream`)**, a **native RFC 6455 WebSocket Server & Client** (`websocket.go`), and the **`rawgo-live` Server-Driven Live Component Runtime** (`live.go`).
 

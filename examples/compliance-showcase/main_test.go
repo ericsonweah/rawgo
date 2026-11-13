@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/compliance"
+	"github.com/ericsonweah/rawgo/primitives/compliance"
 )
 
 func TestComplianceShowcaseClassifyCryptoShredAndEvidence(t *testing.T) {

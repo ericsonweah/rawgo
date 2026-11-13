@@ -1,6 +1,6 @@
 package spectral
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/lobpcg
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/lobpcg
 // (Andrew V. Knyazev Locally Optimal Block Preconditioned Conjugate Gradient LOBPCG).
 
 import (

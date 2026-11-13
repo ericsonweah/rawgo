@@ -1,6 +1,6 @@
 # `examples/assets-showcase` — Standalone `rawgo-assets` Consumer
 
-This ordinary Go application imports `rawgo.local/primitives/assets` directly without RawGo MVC or any other RawGo primitive.
+This ordinary Go application imports `github.com/ericsonweah/rawgo/primitives/assets` directly without RawGo MVC or any other RawGo primitive.
 
 ## What It Demonstrates
 

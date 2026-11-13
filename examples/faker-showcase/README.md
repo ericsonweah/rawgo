@@ -1,6 +1,6 @@
 # `examples/faker-showcase` — Standalone `rawgo-faker` Application
 
-This standalone Go application demonstrates using [`rawgo.local/primitives/faker`](../../primitives/faker) directly with the Go standard library (`net/http`, `encoding/json`, `encoding/csv`, `context`) **without** importing `rawgo.local/mvc` or any sibling RawGo primitive.
+This standalone Go application demonstrates using [`github.com/ericsonweah/rawgo/primitives/faker`](../../primitives/faker) directly with the Go standard library (`net/http`, `encoding/json`, `encoding/csv`, `context`) **without** importing `github.com/ericsonweah/rawgo/mvc` or any sibling RawGo primitive.
 
 ## Capabilities Demonstrated
 

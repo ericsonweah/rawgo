@@ -1,3 +1,3 @@
-module rawgo.local/primitives/unified
+module github.com/ericsonweah/rawgo/primitives/unified
 
 go 1.27

@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/auth"
 )
 
 func TestStandaloneShowcase_EndToEndBrowserAPIAndMFAWorkflows(t *testing.T) {

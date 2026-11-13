@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/copula"
 )
 
 func main() {

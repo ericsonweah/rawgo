@@ -24,26 +24,26 @@ import (
 	"testing/fstest"
 	"time"
 
-	"rawgo.local/primitives/access"
-	rawassets "rawgo.local/primitives/assets"
-	"rawgo.local/primitives/auth"
-	"rawgo.local/primitives/cache"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/dotenv"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/hash"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/jwt"
-	"rawgo.local/primitives/observe"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/scheduler"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/session"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/validation"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	rawassets "github.com/ericsonweah/rawgo/primitives/assets"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/cache"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/dotenv"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/hash"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/jwt"
+	"github.com/ericsonweah/rawgo/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // PrimitiveRef describes a standalone primitive composed by core or an Extension pack.
@@ -84,7 +84,7 @@ func CorePrimitives() []PrimitiveRef {
 	for i, s := range specs {
 		out[i] = PrimitiveRef{
 			Name:       s.name,
-			ModulePath: "rawgo.local/primitives/" + s.name,
+			ModulePath: "github.com/ericsonweah/rawgo/primitives/" + s.name,
 			Version:    s.ver,
 		}
 	}
@@ -597,7 +597,7 @@ func New(opts Options) (*App, error) {
 	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
 	rt.Handle(http.MethodGet, "/_core/manifest", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"kernel":            "rawgo.local/mvc/core",
+			"kernel":            "github.com/ericsonweah/rawgo/mvc/core",
 			"core_primitives":   len(CorePrimitives()),
 			"active_primitives": len(app.ActivePrimitives()),
 			"extensions":        app.ExtensionNames(),

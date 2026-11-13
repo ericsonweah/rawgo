@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/quantum"
+	"github.com/ericsonweah/rawgo/primitives/quantum"
 )
 
 func TestQuantumShowcaseHTTP(t *testing.T) {

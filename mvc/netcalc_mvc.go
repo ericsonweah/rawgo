@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/netcalc"
-	"rawgo.local/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/netcalc"
+	"github.com/ericsonweah/rawgo/primitives/quic"
 )
 
-// NetCalcManager integrates `rawgo.local/primitives/netcalc` and `quic.ComputeQUICPacingAndDelayBound` into MVC.
+// NetCalcManager integrates `github.com/ericsonweah/rawgo/primitives/netcalc` and `quic.ComputeQUICPacingAndDelayBound` into MVC.
 type NetCalcManager struct {
 	app *App
 }
@@ -37,7 +37,7 @@ func (m *NetCalcManager) registerRoutes() {
 	m.app.Router.Get("/_rawgo/netcalc/status", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive": "rawgo.local/primitives/netcalc",
+			"primitive": "github.com/ericsonweah/rawgo/primitives/netcalc",
 			"status":    "ready",
 		})
 	}))

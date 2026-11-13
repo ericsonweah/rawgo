@@ -1,4 +1,4 @@
-# rawgo.local/primitives/lanczos
+# github.com/ericsonweah/rawgo/primitives/lanczos
 
 Zero-dependency standalone Go primitive implementing **Cornelius Lanczos's Symmetric Tridiagonalization & Golub-Kahan-Lanczos (`GKL`) Bidiagonalization**:
 

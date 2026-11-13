@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/dominator"
+	"github.com/ericsonweah/rawgo/primitives/dominator"
 )
 
 func runShowcase() (dominator.AnalyzeResult, error) {

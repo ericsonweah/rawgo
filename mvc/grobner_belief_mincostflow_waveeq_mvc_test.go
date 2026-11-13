@@ -8,15 +8,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/belief"
-	"rawgo.local/primitives/cas"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/dsp"
-	"rawgo.local/primitives/grobner"
-	"rawgo.local/primitives/mincostflow"
-	"rawgo.local/primitives/sharding"
-	"rawgo.local/primitives/waveeq"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/belief"
+	"github.com/ericsonweah/rawgo/primitives/cas"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/grobner"
+	"github.com/ericsonweah/rawgo/primitives/mincostflow"
+	"github.com/ericsonweah/rawgo/primitives/sharding"
+	"github.com/ericsonweah/rawgo/primitives/waveeq"
 )
 
 func TestMVCGrobnerBuchbergerBeliefDempsterMinCostFlowAndWaveEqFDTDEndToEnd(t *testing.T) {

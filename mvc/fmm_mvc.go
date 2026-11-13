@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/fmm"
+	"github.com/ericsonweah/rawgo/primitives/fmm"
 )
 
 // FMMManager exposes Greengard-Rokhlin 2D Hierarchical Fast Multipole Method (O(N) Quadtree
@@ -45,7 +45,7 @@ func (a *App) configureFMMIntegration() error {
 		conv, err := fmm.BuildOrderPConvergenceFMMBenchmark()
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                                   "rawgo.local/primitives/fmm",
+			"primitive":                                   "github.com/ericsonweah/rawgo/primitives/fmm",
 			"solves_served":                               m.solves.Load(),
 			"last_particles":                              m.lastParticles.Load(),
 			"well_separated_criterion_verified":           err == nil && conv.WellSeparatedCriterionVerified,

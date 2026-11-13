@@ -1,6 +1,6 @@
 package ode
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/radau
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/radau
 // (Hairer & Wanner 3-stage Order-5 L-stable Radau IIA stiff ODE & Index-1 DAE integrator).
 
 import (

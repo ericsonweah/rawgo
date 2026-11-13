@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
 )
 
 func FuzzReadWireFrame(f *testing.F) {

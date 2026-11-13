@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/egraph"
+	"github.com/ericsonweah/rawgo/primitives/egraph"
 )
 
 func TestEGraphShowcase(t *testing.T) {

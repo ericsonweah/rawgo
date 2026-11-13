@@ -17,7 +17,7 @@
 
 ## 3. Standalone & MVC Composition
 - [x] Standalone application verified in [`examples/session-showcase`](../../examples/session-showcase).
-- [x] MVC integration verified in [`mvc/session_mvc.go`](../../mvc/session_mvc.go), [`mvc/redis_integration.go`](../../mvc/redis_integration.go), and [`mvc/session_mvc_test.go`](../../mvc/session_mvc_test.go) using the exact same `rawgo.local/primitives/session` package via its public API.
+- [x] MVC integration verified in [`mvc/session_mvc.go`](../../mvc/session_mvc.go), [`mvc/redis_integration.go`](../../mvc/redis_integration.go), and [`mvc/session_mvc_test.go`](../../mvc/session_mvc_test.go) using the exact same `github.com/ericsonweah/rawgo/primitives/session` package via its public API.
 
 ## 4. Remaining External Metadata Required Before Public Hosting
-- **Public Module Path**: Currently `rawgo.local/primitives/session` for local workspace-free resolution; update to final public repository path (e.g. `github.com/<owner>/rawgo-session`) once repository owner/hosting is designated.
+- **Public Module Path**: Currently `github.com/ericsonweah/rawgo/primitives/session` for local workspace-free resolution; update to final public repository path (e.g. `github.com/<owner>/rawgo-session`) once repository owner/hosting is designated.

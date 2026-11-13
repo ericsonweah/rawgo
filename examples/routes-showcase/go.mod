@@ -1,7 +1,7 @@
-module rawgo.local/examples/routes-showcase
+module github.com/ericsonweah/rawgo/examples/routes-showcase
 
 go 1.27
 
-require rawgo.local/primitives/router v0.2.0
+require github.com/ericsonweah/rawgo/primitives/router v0.2.0
 
-replace rawgo.local/primitives/router => ../../primitives/router
+replace github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router

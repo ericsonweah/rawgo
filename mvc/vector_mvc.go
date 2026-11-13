@@ -10,9 +10,9 @@ import (
 	"sort"
 	"strings"
 
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/vector"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/vector"
 )
 
 // HybridRAGHit represents a fused BM25F + HNSW document hit produced by Reciprocal Rank Fusion (RRF).

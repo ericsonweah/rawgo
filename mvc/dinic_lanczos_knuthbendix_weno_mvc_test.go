@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/dinic"
-	"rawgo.local/primitives/egraph"
-	"rawgo.local/primitives/fvm"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/knuthbendix"
-	"rawgo.local/primitives/lanczos"
-	"rawgo.local/primitives/spectral"
-	"rawgo.local/primitives/weno"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/dinic"
+	"github.com/ericsonweah/rawgo/primitives/egraph"
+	"github.com/ericsonweah/rawgo/primitives/fvm"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/knuthbendix"
+	"github.com/ericsonweah/rawgo/primitives/lanczos"
+	"github.com/ericsonweah/rawgo/primitives/spectral"
+	"github.com/ericsonweah/rawgo/primitives/weno"
 )
 
 func TestMVCDinicMaxFlowLanczosRitzKnuthBendixAndWENO5EndToEnd(t *testing.T) {

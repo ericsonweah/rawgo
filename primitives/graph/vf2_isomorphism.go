@@ -1,6 +1,6 @@
 package graph
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/vf2
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/vf2
 // (Cordella-Foggia-Sansone-Vento VF2 graph/induced-subgraph isomorphism + 1-WL color refinement).
 
 import (

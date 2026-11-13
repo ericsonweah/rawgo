@@ -11,13 +11,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/dinic"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/johnson"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tarjan"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/dinic"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/johnson"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tarjan"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // JohnsonStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Johnson APSP & Cycle stages.

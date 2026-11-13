@@ -1,4 +1,4 @@
-# rawgo.local/primitives/weno
+# github.com/ericsonweah/rawgo/primitives/weno
 
 Zero-third-party-dependency standalone **Guang-Shan Jiang & Chi-Wang Shu (1996) 5th-Order Weighted Essentially Non-Oscillatory (`WENO5-JS` & `WENO5-Z`) Hyperbolic Conservation-Law Solver**, **Lax-Friedrichs Flux Splitting**, **Shu-Osher 3rd-Order Strong-Stability-Preserving Runge-Kutta (`SSP-RK3`)**, and **5th-Order Convergence & Shock-Capturing Conservation Verifier** primitive.
 

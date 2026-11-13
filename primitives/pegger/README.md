@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/pegger`
+# `github.com/ericsonweah/rawgo/primitives/pegger`
 
 Zero-dependency **Bryan Ford Parsing Expression Grammar (`PEG`) Packrat Memoized Parser, Ordered Choice (`/`), Syntactic Predicates (`&e`, `!e`), Linear-Time $O(N)$ Memoization Table & Left-Recursion Detector** primitive for the RawGo ecosystem.
 

@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"time"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/tsdb"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/tsdb"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // TSDBManager integrates primitives/tsdb (Gorilla-style XOR float & delta-of-delta timestamp compression

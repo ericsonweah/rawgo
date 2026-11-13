@@ -1,7 +1,7 @@
-module rawgo.local/examples/bitap-showcase
+module github.com/ericsonweah/rawgo/examples/bitap-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/bitap v0.0.0
+require github.com/ericsonweah/rawgo/primitives/bitap v0.0.0
 
-replace rawgo.local/primitives/bitap => ../../primitives/bitap
+replace github.com/ericsonweah/rawgo/primitives/bitap => ../../primitives/bitap

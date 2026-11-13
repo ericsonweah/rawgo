@@ -1,4 +1,4 @@
-// Origin: rawgo.local/primitives/cas (Symbolic Polynomial Differentiation & Sensitivity Analysis)
+// Origin: github.com/ericsonweah/rawgo/primitives/cas (Symbolic Polynomial Differentiation & Sensitivity Analysis)
 package formula
 
 import "math"

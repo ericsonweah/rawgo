@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-gomory-cuts
+module github.com/ericsonweah/rawgo/examples/sovereign-gomory-cuts
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/dlx v0.1.0
-	rawgo.local/primitives/gomory v0.1.0
-	rawgo.local/primitives/live v0.11.0
-	rawgo.local/primitives/router v0.1.0
-	rawgo.local/primitives/smt v0.1.0
-	rawgo.local/primitives/solver v0.1.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/dlx v0.1.0
+	github.com/ericsonweah/rawgo/primitives/gomory v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.11.0
+	github.com/ericsonweah/rawgo/primitives/router v0.1.0
+	github.com/ericsonweah/rawgo/primitives/smt v0.1.0
+	github.com/ericsonweah/rawgo/primitives/solver v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/dlx => ../../primitives/dlx
-	rawgo.local/primitives/gomory => ../../primitives/gomory
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/smt => ../../primitives/smt
-	rawgo.local/primitives/solver => ../../primitives/solver
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/dlx => ../../primitives/dlx
+	github.com/ericsonweah/rawgo/primitives/gomory => ../../primitives/gomory
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/smt => ../../primitives/smt
+	github.com/ericsonweah/rawgo/primitives/solver => ../../primitives/solver
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

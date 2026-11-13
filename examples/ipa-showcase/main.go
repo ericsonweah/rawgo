@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/ipa"
+	"github.com/ericsonweah/rawgo/primitives/ipa"
 )
 
 func runShowcase() error {

@@ -1,6 +1,6 @@
-# `rawgo.local/examples/sqlite-showcase` (`v0.3.0`)
+# `github.com/ericsonweah/rawgo/examples/sqlite-showcase` (`v0.3.0`)
 
-Standalone Go application demonstrating direct consumption of `rawgo.local/primitives/sqlite` (`v0.3.0`) via standard `database/sql` (`"rawgo-sqlite"`) and `sqlite.InspectFile` with zero third-party dependencies (`CGO_ENABLED=0`).
+Standalone Go application demonstrating direct consumption of `github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.3.0`) via standard `database/sql` (`"rawgo-sqlite"`) and `sqlite.InspectFile` with zero third-party dependencies (`CGO_ENABLED=0`).
 
 ## Capabilities Demonstrated
 

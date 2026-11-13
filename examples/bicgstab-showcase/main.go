@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/bicgstab"
+	"github.com/ericsonweah/rawgo/primitives/bicgstab"
 )
 
 func runSummary() (bicgstab.SolveResult, error) {

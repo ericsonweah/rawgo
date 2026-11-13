@@ -11,13 +11,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/buchi"
-	"rawgo.local/primitives/chowliu"
-	"rawgo.local/primitives/kripke"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mcts"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/buchi"
+	"github.com/ericsonweah/rawgo/primitives/chowliu"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mcts"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // FormalStageRow represents a row in the LiveDataGrid for temporal model-checking & probabilistic fault stages.

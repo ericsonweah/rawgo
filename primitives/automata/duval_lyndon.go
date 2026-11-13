@@ -1,6 +1,6 @@
 package automata
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/lyndon
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/lyndon
 // (Jean-Pierre Duval O(N) Chen-Fox-Lyndon factorization, Kellogg Booth minimal cyclic rotation, and Z-array).
 
 // AutomataLyndonReport summarizes Duval's O(N) Lyndon factorization, Booth's minimal rotation,

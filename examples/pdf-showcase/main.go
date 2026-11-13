@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
 )
 
 func buildInvoiceDocument(invoiceID, customer string) *pdf.Document {

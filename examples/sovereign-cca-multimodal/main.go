@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/analytics"
-	"rawgo.local/primitives/cca"
-	"rawgo.local/primitives/ica"
-	"rawgo.local/primitives/kalmansmooth"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
+	"github.com/ericsonweah/rawgo/primitives/cca"
+	"github.com/ericsonweah/rawgo/primitives/ica"
+	"github.com/ericsonweah/rawgo/primitives/kalmansmooth"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // MultimodalSensorRow represents a row in the Stratosphere v0.7 LiveDataGrid for CCA, FastICA, and RTS stages.

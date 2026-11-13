@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/image"
-	"rawgo.local/primitives/wavelet"
+	"github.com/ericsonweah/rawgo/primitives/image"
+	"github.com/ericsonweah/rawgo/primitives/wavelet"
 )
 
 // WaveletManager integrates primitives/wavelet (Haar/Daubechies-D4 DWT, DCT2D, 64-bit pHash) and primitives/image into MVC.

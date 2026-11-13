@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/cache"
+	"github.com/ericsonweah/rawgo/primitives/cache"
 )
 
 func FuzzEnvelopeCodecCompressionAndEncryption(f *testing.F) {

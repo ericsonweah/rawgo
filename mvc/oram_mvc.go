@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/oram"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/oram"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 // ORAMManager integrates primitives/oram (Stefanov Path ORAM, 2-Server PIR, Curtmola SSE) and primitives/store into MVC.

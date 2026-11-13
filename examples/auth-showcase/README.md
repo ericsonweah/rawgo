@@ -1,6 +1,6 @@
 # RawGo Auth Standalone Showcase (`examples/auth-showcase`)
 
-This standalone Go application demonstrates [`rawgo.local/primitives/auth`](../../primitives/auth) operating directly with the Go standard library (`net/http`) and **zero dependency on `rawgo.local/mvc` or any other RawGo primitive**.
+This standalone Go application demonstrates [`github.com/ericsonweah/rawgo/primitives/auth`](../../primitives/auth) operating directly with the Go standard library (`net/http`) and **zero dependency on `github.com/ericsonweah/rawgo/mvc` or any other RawGo primitive**.
 
 ## Capabilities Demonstrated
 

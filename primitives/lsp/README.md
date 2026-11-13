@@ -1,11 +1,11 @@
-# `rawgo.local/primitives/lsp`
+# `github.com/ericsonweah/rawgo/primitives/lsp`
 
 **Standalone, Zero-Third-Party-Dependency Language Server Protocol (LSP 3.17) Primitive & Full-Stack Workspace Intelligence Engine for Go.**
 
-`rawgo.local/primitives/lsp` (`package lsp`) implements the LSP 3.17 base wire protocol, JSON-RPC 2.0 session & request-cancellation lifecycle, exact UTF-16 <-> UTF-8 position math, incremental document synchronization, full-stack cross-language workspace indexing (Go AST + Blade/RawGo HTML templates + i18n JSON catalogs + `.env` schemas), and pluggable custom DSL intelligence interfaces using **only the Go standard library**.
+`github.com/ericsonweah/rawgo/primitives/lsp` (`package lsp`) implements the LSP 3.17 base wire protocol, JSON-RPC 2.0 session & request-cancellation lifecycle, exact UTF-16 <-> UTF-8 position math, incremental document synchronization, full-stack cross-language workspace indexing (Go AST + Blade/RawGo HTML templates + i18n JSON catalogs + `.env` schemas), and pluggable custom DSL intelligence interfaces using **only the Go standard library**.
 
 - **100% Go Standard Library Only**: Zero third-party packages, zero `golang.org/x/...` dependencies, `CGO_ENABLED=0`, and zero sibling RawGo imports.
-- **Zero Import Side Effects**: Importing `rawgo.local/primitives/lsp` starts zero goroutines, opens zero sockets, and touches zero filesystem paths. Sessions run explicitly under caller-supplied `context.Context`.
+- **Zero Import Side Effects**: Importing `github.com/ericsonweah/rawgo/primitives/lsp` starts zero goroutines, opens zero sockets, and touches zero filesystem paths. Sessions run explicitly under caller-supplied `context.Context`.
 - **Standalone & Composable**: Use `Server` out-of-the-box for full-stack RawGo workspaces, drive LSP servers headlessly in tests via `Client` / `ConnectPipe`, or set `DisableBuiltinProviders: true` and register custom `Analyzer`, `CompletionProvider`, `HoverProvider`, and `DefinitionProvider` implementations for custom domain-specific languages.
 
 ---
@@ -62,7 +62,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"rawgo.local/primitives/lsp"
+	"github.com/ericsonweah/rawgo/primitives/lsp"
 )
 
 func main() {

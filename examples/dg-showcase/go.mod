@@ -1,7 +1,7 @@
-module rawgo.local/examples/dg-showcase
+module github.com/ericsonweah/rawgo/examples/dg-showcase
 
 go 1.26
 
-require rawgo.local/primitives/dg v0.0.0
+require github.com/ericsonweah/rawgo/primitives/dg v0.0.0
 
-replace rawgo.local/primitives/dg => ../../primitives/dg
+replace github.com/ericsonweah/rawgo/primitives/dg => ../../primitives/dg

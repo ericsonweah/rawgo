@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/networksimplex"
+	"github.com/ericsonweah/rawgo/primitives/networksimplex"
 )
 
 type ShowcaseOutput struct {

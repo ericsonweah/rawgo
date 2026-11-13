@@ -1,7 +1,7 @@
-module rawgo.local/examples/faker-showcase
+module github.com/ericsonweah/rawgo/examples/faker-showcase
 
 go 1.27
 
-require rawgo.local/primitives/faker v0.2.0
+require github.com/ericsonweah/rawgo/primitives/faker v0.2.0
 
-replace rawgo.local/primitives/faker => ../../primitives/faker
+replace github.com/ericsonweah/rawgo/primitives/faker => ../../primitives/faker

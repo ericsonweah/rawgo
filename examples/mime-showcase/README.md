@@ -1,6 +1,6 @@
 # `examples/mime-showcase` — Standalone `rawgo-mime` Application
 
-This example demonstrates [`rawgo.local/primitives/mime`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime) in an ordinary Go `net/http` application **without** adopting RawGo MVC, a container, or any third-party packages.
+This example demonstrates [`github.com/ericsonweah/rawgo/primitives/mime`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime) in an ordinary Go `net/http` application **without** adopting RawGo MVC, a container, or any third-party packages.
 
 ## Capabilities Demonstrated
 1. **HTTP `Accept` Negotiation (`NegotiateAccept`)**: Ranks client media ranges, honors `q=0` exclusions, and writes `Vary: Accept` + `X-Content-Type-Options: nosniff`.

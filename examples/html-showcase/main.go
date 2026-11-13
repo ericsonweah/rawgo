@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/html"
+	"github.com/ericsonweah/rawgo/primitives/html"
 )
 
 // DeploymentRecord represents a row in the server-rendered deployment table.

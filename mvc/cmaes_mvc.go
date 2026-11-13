@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/cmaes"
+	"github.com/ericsonweah/rawgo/primitives/cmaes"
 )
 
 // CMAESManager exposes Nikolaus Hansen's (mu/mu_W, lambda)-CMA-ES derivative-free
@@ -46,7 +46,7 @@ func (a *App) configureCMAESIntegration() error {
 		bench, err := cmaes.Minimize(cmaes.BuildRotatedEllipsoidMetricBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                       "rawgo.local/primitives/cmaes",
+			"primitive":                       "github.com/ericsonweah/rawgo/primitives/cmaes",
 			"solves_served":                   m.solves.Load(),
 			"last_best_fitness":               math.Float64frombits(m.lastBestBits.Load()),
 			"covariance_spd_verified":         err == nil && bench.CovarianceSPDVerified,

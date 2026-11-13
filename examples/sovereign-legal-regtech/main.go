@@ -10,15 +10,15 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/fhe"
-	"rawgo.local/primitives/journal"
-	"rawgo.local/primitives/pdf"
-	"rawgo.local/primitives/policy"
-	"rawgo.local/primitives/privacy"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/vault"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/zkp"
+	"github.com/ericsonweah/rawgo/primitives/fhe"
+	"github.com/ericsonweah/rawgo/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/policy"
+	"github.com/ericsonweah/rawgo/primitives/privacy"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/zkp"
 )
 
 // LegalRegTechAuditReport summarizes the end-to-end verification of the Sovereign RegTech,

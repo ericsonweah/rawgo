@@ -1,4 +1,4 @@
-# rawgo.local/primitives/blossom
+# github.com/ericsonweah/rawgo/primitives/blossom
 
 Zero-dependency standalone Go primitive implementing Jack Edmonds' Blossom Shrinking algorithm for **Maximum-Cardinality** and **Maximum-Weight General-Graph Matching** over arbitrary undirected graphs with odd cycles.
 

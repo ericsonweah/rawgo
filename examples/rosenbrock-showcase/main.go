@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/rosenbrock"
+	"github.com/ericsonweah/rawgo/primitives/rosenbrock"
 )
 
 func main() {

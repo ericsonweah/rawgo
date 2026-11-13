@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/buchi`
+# `github.com/ericsonweah/rawgo/primitives/buchi`
 
 Standalone zero-dependency Go primitive implementing **Linear Temporal Logic (`LTL`) to Generalized & Nondeterministic Büchi Automata (`GPVW` Tableau + Track Degeneralization)** and **Courcoubetis-Vardi-Wolper-Yannakakis Nested-DFS (`NDFS`) $\omega$-Regular Model Checking**.
 

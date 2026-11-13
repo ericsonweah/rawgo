@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/colors"
+	"github.com/ericsonweah/rawgo/primitives/colors"
 )
 
 func TestRunShowcaseSeparateStreamsAndPolicies(t *testing.T) {

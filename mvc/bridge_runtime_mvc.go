@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	rawbridge "rawgo.local/primitives/bridge"
-	rawunified "rawgo.local/primitives/unified"
+	rawbridge "github.com/ericsonweah/rawgo/primitives/bridge"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // MountBridgeHTTPRoute mounts a validated bridge.HTTPRelay (supporting HTTP/1.1, SSE streaming,

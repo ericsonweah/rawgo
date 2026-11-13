@@ -10,14 +10,14 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/highlight"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/push"
-	"rawgo.local/primitives/pwa"
-	"rawgo.local/primitives/sdspa"
-	"rawgo.local/primitives/validation"
-	"rawgo.local/primitives/view"
-	rawws "rawgo.local/primitives/ws"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/push"
+	"github.com/ericsonweah/rawgo/primitives/pwa"
+	"github.com/ericsonweah/rawgo/primitives/sdspa"
+	"github.com/ericsonweah/rawgo/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 func registerIsomorphicSubsystemsTemplateFuncs(funcs template.FuncMap, appRef **App) {

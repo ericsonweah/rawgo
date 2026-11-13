@@ -2,7 +2,7 @@
 
 **Zero-Third-Party-Dependency, Production-Grade HTTP Server, Routing, Request/Response, Middleware, Security, CORS, File/Upload/SSE, and Observability Primitive for Go.**
 
-`rawgo-http` (`module rawgo.local/primitives/http`, `package rawhttp`, `v0.2.0`) extends Go's native `net/http` foundation into a complete, self-contained HTTP application server and toolkit. It requires **zero third-party or sibling RawGo dependencies**, preserves 100% compatibility with standard `http.Handler`, `http.HandlerFunc`, `*http.Request`, `http.ResponseWriter`, `context.Context`, and `fs.FS`, and starts zero background goroutines or network listeners on import.
+`rawgo-http` (`module github.com/ericsonweah/rawgo/primitives/http`, `package rawhttp`, `v0.2.0`) extends Go's native `net/http` foundation into a complete, self-contained HTTP application server and toolkit. It requires **zero third-party or sibling RawGo dependencies**, preserves 100% compatibility with standard `http.Handler`, `http.HandlerFunc`, `*http.Request`, `http.ResponseWriter`, `context.Context`, and `fs.FS`, and starts zero background goroutines or network listeners on import.
 
 ---
 
@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/http"
 )
 
 func main() {

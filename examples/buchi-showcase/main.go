@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/buchi"
+	"github.com/ericsonweah/rawgo/primitives/buchi"
 )
 
 func buildSummary() (map[string]any, error) {
@@ -14,7 +14,7 @@ func buildSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive":                     "rawgo.local/primitives/buchi",
+		"primitive":                     "github.com/ericsonweah/rawgo/primitives/buchi",
 		"num_model_states":              res.NumModelStates,
 		"specs_evaluated":               len(res.Results),
 		"all_specs_hold":                res.AllSpecsHold,

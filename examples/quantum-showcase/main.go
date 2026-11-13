@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/quantum"
+	"github.com/ericsonweah/rawgo/primitives/quantum"
 )
 
 type groverRequest struct {

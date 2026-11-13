@@ -1,7 +1,7 @@
-module rawgo.local/examples/rk45-showcase
+module github.com/ericsonweah/rawgo/examples/rk45-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/rk45 v0.1.0
+require github.com/ericsonweah/rawgo/primitives/rk45 v0.1.0
 
-replace rawgo.local/primitives/rk45 => ../../primitives/rk45
+replace github.com/ericsonweah/rawgo/primitives/rk45 => ../../primitives/rk45

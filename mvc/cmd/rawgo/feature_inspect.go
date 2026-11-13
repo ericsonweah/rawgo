@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"rawgo.local/primitives/feature"
+	"github.com/ericsonweah/rawgo/primitives/feature"
 )
 
 func cmdFeatureInspect(args []string, stdout, stderr io.Writer) int {
@@ -53,7 +53,7 @@ func cmdFeatureInspect(args []string, stdout, stderr io.Writer) int {
 	}
 
 	report := map[string]any{
-		"primitive": "rawgo.local/primitives/feature",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/feature",
 		"version":   "v0.1.0",
 		"sample":    res,
 		"self_test": "PASS",

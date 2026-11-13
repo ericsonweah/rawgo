@@ -1,7 +1,7 @@
-module rawgo.local/examples/suurballe-showcase
+module github.com/ericsonweah/rawgo/examples/suurballe-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/suurballe v0.1.0
+require github.com/ericsonweah/rawgo/primitives/suurballe v0.1.0
 
-replace rawgo.local/primitives/suurballe => ../../primitives/suurballe
+replace github.com/ericsonweah/rawgo/primitives/suurballe => ../../primitives/suurballe

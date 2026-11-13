@@ -6,15 +6,15 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/absinterp"
-	"rawgo.local/primitives/bdd"
-	"rawgo.local/primitives/egraph"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/petri"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/spatial"
-	"rawgo.local/primitives/spectral"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/absinterp"
+	"github.com/ericsonweah/rawgo/primitives/bdd"
+	"github.com/ericsonweah/rawgo/primitives/egraph"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/petri"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/spectral"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // EDASiliconSummary captures the verified state of the Sovereign Semiconductor EDA,

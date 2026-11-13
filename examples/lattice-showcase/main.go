@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/lattice"
+	"github.com/ericsonweah/rawgo/primitives/lattice"
 )
 
 func runReport() (map[string]any, error) {

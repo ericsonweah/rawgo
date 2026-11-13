@@ -7,12 +7,12 @@ import (
 	"log/slog"
 	"strings"
 
-	"rawgo.local/primitives/discovery"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/proxy"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/proxy"
 )
 
-// configureProxyIntegration composes rawgo.local/primitives/proxy into the MVC App
+// configureProxyIntegration composes github.com/ericsonweah/rawgo/primitives/proxy into the MVC App
 // using its public API.
 //
 // MVC-specific defaults:

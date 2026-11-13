@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/sbom"
+	"github.com/ericsonweah/rawgo/primitives/sbom"
 )
 
 func buildSBOMShowcaseMux() (http.Handler, ed25519.PublicKey, ed25519.PrivateKey) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	comp1, _ := sbom.ParseGoModComponent([]byte("module rawgo.local/primitives/sbom\n\ngo 1.27\n"), "v0.1.0", "Apache-2.0", "1111aaaa", "rawgo.local/")
+	comp1, _ := sbom.ParseGoModComponent([]byte("module github.com/ericsonweah/rawgo/primitives/sbom\n\ngo 1.27\n"), "v0.1.0", "Apache-2.0", "1111aaaa", "rawgo.local/")
 	comp2, _ := sbom.ParsePackageJSONComponent([]byte(`{"name":"@rawgo/frontend","version":"1.2.0","license":"Apache-2.0"}`), "2222bbbb")
 	inv := sbom.Inventory{
 		DocumentName: "RawGo-Sovereign-Build",

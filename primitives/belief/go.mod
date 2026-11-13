@@ -1,3 +1,3 @@
-module rawgo.local/primitives/belief
+module github.com/ericsonweah/rawgo/primitives/belief
 
 go 1.26.1

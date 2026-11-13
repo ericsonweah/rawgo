@@ -1,7 +1,7 @@
-module rawgo.local/examples/ldpc-showcase
+module github.com/ericsonweah/rawgo/examples/ldpc-showcase
 
 go 1.27
 
-require rawgo.local/primitives/ldpc v0.1.0
+require github.com/ericsonweah/rawgo/primitives/ldpc v0.1.0
 
-replace rawgo.local/primitives/ldpc => ../../primitives/ldpc
+replace github.com/ericsonweah/rawgo/primitives/ldpc => ../../primitives/ldpc

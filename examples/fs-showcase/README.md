@@ -1,6 +1,6 @@
-# `examples/fs-showcase` — Standalone `rawgo-fs` (`rawgo.local/primitives/storage`) Showcase
+# `examples/fs-showcase` — Standalone `rawgo-fs` (`github.com/ericsonweah/rawgo/primitives/storage`) Showcase
 
-Demonstrates `rawgo-fs` (`rawgo.local/primitives/storage` `v0.3.0`) in a plain Go application **without** importing `rawgo.local/mvc` or any other RawGo primitive:
+Demonstrates `rawgo-fs` (`github.com/ericsonweah/rawgo/primitives/storage` `v0.3.0`) in a plain Go application **without** importing `github.com/ericsonweah/rawgo/mvc` or any other RawGo primitive:
 
 1. **Composable Disk Pipeline**: `LocalDisk` wrapped in `ObservedDisk` -> `QuotaDisk` -> `VersionedDisk`.
 2. **CAS Deduplication & Envelope Encryption**: `CASDisk` (SHA-256 content-addressable storage) and `EncryptedDisk` (`AES-256-GCM` + `HKDF-SHA256` with path `AAD`).

@@ -3,7 +3,7 @@
 //
 // Architectural Properties:
 //   - 100% Go standard library implementation (no third-party or golang.org/x dependencies).
-//   - Completely standalone Go module (rawgo.local/primitives/tcp) with zero imports
+//   - Completely standalone Go module (github.com/ericsonweah/rawgo/primitives/tcp) with zero imports
 //     from sibling RawGo primitives or MVC packages.
 //   - Supports both raw byte-stream protocols (via RawHandler and exclusive client
 //     connection checkout) and framed, routed, multiplexed messaging (via EnvelopeFramer,

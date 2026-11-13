@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"html/template"
 
-	"rawgo.local/primitives/helpers"
+	"github.com/ericsonweah/rawgo/primitives/helpers"
 )
 
 func registerHelpersTemplateFuncs(funcs template.FuncMap) {

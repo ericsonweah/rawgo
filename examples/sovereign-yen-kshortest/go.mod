@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-yen-kshortest
+module github.com/ericsonweah/rawgo/examples/sovereign-yen-kshortest
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/dinic v0.1.0
-	rawgo.local/primitives/graph v0.1.0
-	rawgo.local/primitives/johnson v0.1.0
-	rawgo.local/primitives/live v0.10.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/view v0.1.0
-	rawgo.local/primitives/yen v0.1.0
+	github.com/ericsonweah/rawgo/primitives/dinic v0.1.0
+	github.com/ericsonweah/rawgo/primitives/graph v0.1.0
+	github.com/ericsonweah/rawgo/primitives/johnson v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.10.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/yen v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/dinic => ../../primitives/dinic
-	rawgo.local/primitives/graph => ../../primitives/graph
-	rawgo.local/primitives/johnson => ../../primitives/johnson
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
-	rawgo.local/primitives/yen => ../../primitives/yen
+	github.com/ericsonweah/rawgo/primitives/dinic => ../../primitives/dinic
+	github.com/ericsonweah/rawgo/primitives/graph => ../../primitives/graph
+	github.com/ericsonweah/rawgo/primitives/johnson => ../../primitives/johnson
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/yen => ../../primitives/yen
 )

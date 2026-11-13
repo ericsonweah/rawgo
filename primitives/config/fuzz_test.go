@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 func FuzzJSONAndInterpolation(f *testing.F) {

@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
 )
 
 // ShowcaseReport summarizes the verified scenarios executed by the standalone resilience showcase.

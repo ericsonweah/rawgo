@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/hopcroftkarp`
+# `github.com/ericsonweah/rawgo/primitives/hopcroftkarp`
 
 Zero-third-party-dependency **John E. Hopcroft & Richard M. Karp (1973)** $O(E \sqrt{V})$ shortest-augmenting-path maximum bipartite matching, **König** minimum vertex cover & maximum independent set, **Gallai** minimum edge cover, **Hall's Marriage Theorem** maximum-deficiency subset witness, and **Dulmage-Mendelsohn (Pothen-Fan)** canonical coarse & fine block-triangular structural decomposition.
 

@@ -20,7 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	rawtcp "rawgo.local/primitives/tcp"
+	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
 )
 
 // RunShowcase executes all five standalone rawgo-tcp demonstrations and returns a summary map.

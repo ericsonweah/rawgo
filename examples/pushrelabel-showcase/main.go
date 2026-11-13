@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/pushrelabel"
+	"github.com/ericsonweah/rawgo/primitives/pushrelabel"
 )
 
 func runShowcase() (pushrelabel.MaxFlowResult, error) {

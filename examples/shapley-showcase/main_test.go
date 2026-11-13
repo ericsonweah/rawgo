@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/shapley"
+	"github.com/ericsonweah/rawgo/primitives/shapley"
 )
 
 func TestShapleyShowcaseEndToEnd(t *testing.T) {

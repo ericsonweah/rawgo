@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/notify"
-	"rawgo.local/primitives/push"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/push"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 // ReconcileAction classifies the recommended browser subscription action on page revisit.
@@ -33,7 +33,7 @@ type ReconcileDecision struct {
 
 // MVCSubscriptionRegistry manages authenticated user/tenant Web Push subscriptions
 // in the MVC composition layer while keeping persistence outside the standalone
-// rawgo.local/primitives/push module.
+// github.com/ericsonweah/rawgo/primitives/push module.
 type MVCSubscriptionRegistry struct {
 	mu      sync.RWMutex
 	records map[string]push.Subscription // key: endpoint

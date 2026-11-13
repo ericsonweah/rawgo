@@ -10,14 +10,14 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/bft"
-	"rawgo.local/primitives/dsp"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/petri"
-	"rawgo.local/primitives/pqc"
-	"rawgo.local/primitives/quic"
-	"rawgo.local/primitives/solver"
-	"rawgo.local/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/bft"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/petri"
+	"github.com/ericsonweah/rawgo/primitives/pqc"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
 )
 
 // SovereignAerospacePlatform is a flagship Autonomous Aerospace, Spatial Radar & Post-Quantum Command Mesh built on RawGo:

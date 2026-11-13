@@ -1,7 +1,7 @@
-module rawgo.local/examples/belief-showcase
+module github.com/ericsonweah/rawgo/examples/belief-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/belief v0.0.0
+require github.com/ericsonweah/rawgo/primitives/belief v0.0.0
 
-replace rawgo.local/primitives/belief => ../../primitives/belief
+replace github.com/ericsonweah/rawgo/primitives/belief => ../../primitives/belief

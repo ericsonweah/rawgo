@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/http"
 )
 
 func (app *App) configureHTTPIntegration() error {

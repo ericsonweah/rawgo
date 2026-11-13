@@ -1,6 +1,6 @@
 package erasure
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/polar
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/polar
 // (Erdal Arikan channel-polarizing codes + Tal-Vardy CRC-8 Successive-Cancellation List decoder).
 
 import (

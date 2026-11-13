@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/ai"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
 )
 
 // TensorManager integrates the standalone Tensor Autograd, Neural Network Training,

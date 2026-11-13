@@ -12,7 +12,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"rawgo.local/primitives/dotenv"
+	"github.com/ericsonweah/rawgo/primitives/dotenv"
 )
 
 // Service holds an isolated *dotenv.Environment and structured logger without

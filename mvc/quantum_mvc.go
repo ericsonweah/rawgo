@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/pqc"
-	"rawgo.local/primitives/quantum"
+	"github.com/ericsonweah/rawgo/primitives/pqc"
+	"github.com/ericsonweah/rawgo/primitives/quantum"
 )
 
 // QuantumManager integrates primitives/quantum (Statevector Simulator, QFT, Grover Search & CHSH Bell Verifier) and primitives/pqc into MVC.

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/lbfgs"
+	"github.com/ericsonweah/rawgo/primitives/lbfgs"
 )
 
 func runShowcase() (lbfgs.MinimizeResult, error) {

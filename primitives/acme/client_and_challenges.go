@@ -32,8 +32,19 @@ const (
 	ChallengeTLSALPN01 = "tls-alpn-01"
 	ChallengeDNS01     = "dns-01"
 
+	// LetsEncryptStagingDirectoryURL is the official Let's Encrypt ACME v2 Staging directory endpoint.
+	LetsEncryptStagingDirectoryURL = "https://acme-staging-v02.api.letsencrypt.org/directory"
+	// LetsEncryptProductionDirectoryURL is the official Let's Encrypt ACME v2 Production directory endpoint.
+	LetsEncryptProductionDirectoryURL = "https://acme-v02.api.letsencrypt.org/directory"
+
 	maxACMEResponseBytes = 2 << 20 // 2 MiB bounded ACME payload read
 )
+
+// Account represents an RFC 8555 ACME v2 account resource.
+type Account struct {
+	Status  string   `json:"status"`
+	Contact []string `json:"contact,omitempty"`
+}
 
 // Directory holds the RFC 8555 ACME v2 endpoint URLs discovered from the directory URL.
 type Directory struct {
@@ -523,6 +534,85 @@ func (c *Client) RegisterAccount(ctx context.Context) (string, error) {
 	c.cfg.AccountKID = kid
 	c.dirMu.Unlock()
 	return kid, nil
+}
+
+// FetchAccount performs an RFC 8555 Section 7.3.2 POST-as-GET against the registered Account KID URL.
+func (c *Client) FetchAccount(ctx context.Context) (Account, error) {
+	kid, err := c.RegisterAccount(ctx)
+	if err != nil {
+		return Account{}, err
+	}
+	raw, _, _, err := c.postJWS(ctx, kid, false, nil)
+	if err != nil {
+		return Account{}, err
+	}
+	var acct Account
+	if err := json.Unmarshal(raw, &acct); err != nil {
+		return Account{}, err
+	}
+	return acct, nil
+}
+
+// DeactivateAccount performs an RFC 8555 Section 7.3.6 account deactivation (`{"status":"deactivated"}`).
+func (c *Client) DeactivateAccount(ctx context.Context) (Account, error) {
+	kid := c.AccountKID()
+	if kid == "" {
+		return Account{}, errors.New("acme: cannot deactivate unregistered account")
+	}
+	raw, _, _, err := c.postJWS(ctx, kid, false, map[string]string{"status": "deactivated"})
+	if err != nil {
+		return Account{}, err
+	}
+	var acct Account
+	if err := json.Unmarshal(raw, &acct); err != nil {
+		return Account{}, err
+	}
+	return acct, nil
+}
+
+// CreateOrder submits an RFC 8555 Section 7.4 newOrder request and fetches its initial Authorization objects.
+func (c *Client) CreateOrder(ctx context.Context, domains []string) (Order, string, []Authorization, error) {
+	if len(domains) == 0 {
+		return Order{}, "", nil, errors.New("acme: at least one domain is required")
+	}
+	if _, err := c.RegisterAccount(ctx); err != nil {
+		return Order{}, "", nil, err
+	}
+	dir, err := c.DiscoverDirectory(ctx)
+	if err != nil {
+		return Order{}, "", nil, err
+	}
+	idents := make([]Identifier, len(domains))
+	for i, d := range domains {
+		nd := normalizeDomainKey(d)
+		if net.ParseIP(nd) != nil {
+			idents[i] = Identifier{Type: "ip", Value: nd}
+		} else {
+			idents[i] = Identifier{Type: "dns", Value: nd}
+		}
+	}
+	orderRaw, hdr, _, err := c.postJWS(ctx, dir.NewOrder, false, map[string]any{"identifiers": idents})
+	if err != nil {
+		return Order{}, "", nil, err
+	}
+	orderURL := strings.TrimSpace(hdr.Get("Location"))
+	var ord Order
+	if err := json.Unmarshal(orderRaw, &ord); err != nil {
+		return Order{}, "", nil, err
+	}
+	authzs := make([]Authorization, 0, len(ord.Authorizations))
+	for _, authzURL := range ord.Authorizations {
+		authRaw, _, _, err := c.postJWS(ctx, authzURL, false, nil)
+		if err != nil {
+			return Order{}, "", nil, err
+		}
+		var authz Authorization
+		if err := json.Unmarshal(authRaw, &authz); err != nil {
+			return Order{}, "", nil, err
+		}
+		authzs = append(authzs, authz)
+	}
+	return ord, orderURL, authzs, nil
 }
 
 // ObtainCertificate executes the complete RFC 8555 order -> challenge -> CSR finalize -> cert download flow.

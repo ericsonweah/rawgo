@@ -1,7 +1,7 @@
-module rawgo.local/examples/bft-showcase
+module github.com/ericsonweah/rawgo/examples/bft-showcase
 
 go 1.24.0
 
-require rawgo.local/primitives/bft v0.1.0
+require github.com/ericsonweah/rawgo/primitives/bft v0.1.0
 
-replace rawgo.local/primitives/bft => ../../primitives/bft
+replace github.com/ericsonweah/rawgo/primitives/bft => ../../primitives/bft

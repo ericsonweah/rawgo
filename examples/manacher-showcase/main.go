@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/manacher"
+	"github.com/ericsonweah/rawgo/primitives/manacher"
 )
 
 func runShowcase() (manacher.AnalyzeResult, error) {

@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/vcs"
+	"github.com/ericsonweah/rawgo/primitives/vcs"
 )
 
 func runDemo() (vcs.BranchMergeReport, string, error) {

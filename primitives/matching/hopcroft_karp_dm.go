@@ -1,6 +1,6 @@
 package matching
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/hopcroftkarp
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/hopcroftkarp
 // (Hopcroft-Karp O(E*sqrt(V)) matching, Hall deficiency witness & Dulmage-Mendelsohn Pothen-Fan decomposition).
 
 import "sort"

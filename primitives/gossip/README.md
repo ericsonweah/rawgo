@@ -1,4 +1,4 @@
-# rawgo.local/primitives/gossip
+# github.com/ericsonweah/rawgo/primitives/gossip
 
 Zero-dependency SWIM epidemic membership protocol, Hayashibara $\Phi$-accrual adaptive heartbeat failure detector, and bucketed Merkle-tree anti-entropy state synchronization.
 

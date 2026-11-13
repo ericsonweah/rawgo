@@ -1,7 +1,7 @@
-module rawgo.local/examples/deploy-showcase
+module github.com/ericsonweah/rawgo/examples/deploy-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/deploy v0.0.0
+require github.com/ericsonweah/rawgo/primitives/deploy v0.0.0
 
-replace rawgo.local/primitives/deploy => ../../primitives/deploy
+replace github.com/ericsonweah/rawgo/primitives/deploy => ../../primitives/deploy

@@ -30,7 +30,7 @@
 ## [v0.1.0] — 2026-11-11
 
 ### Added
-- Initial standalone zero-dependency release of `rawgo.local/primitives/bridge`:
+- Initial standalone zero-dependency release of `github.com/ericsonweah/rawgo/primitives/bridge`:
   - `DestinationPolicy` (SSRF, link-local metadata, private network, Unix path traversal, and upstream TLS peer identity enforcement).
   - `SanitizeForwardedHeaders` & `RedactHeaders` (inbound spoofing defense + secret redaction).
   - `TCPRelay` (bidirectional TCP/TLS/Unix stream relay with `CloseWrite` half-close, backpressure, `StallTimeout`, and uncertain-outcome tracking).

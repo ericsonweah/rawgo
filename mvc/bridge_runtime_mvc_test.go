@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	rawbridge "rawgo.local/primitives/bridge"
-	"rawgo.local/primitives/config"
+	rawbridge "github.com/ericsonweah/rawgo/primitives/bridge"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 func TestMVCBridgeUnifiedCompositionThroughPublicAPIs(t *testing.T) {

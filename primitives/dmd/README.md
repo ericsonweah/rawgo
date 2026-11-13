@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/dmd`
+# `github.com/ericsonweah/rawgo/primitives/dmd`
 
 Zero-dependency **Peter Schmid Dynamic Mode Decomposition (`DMD`) & Koopman Spectral Analysis, SVD Rank-Truncated Operator $\tilde{A} = U_r^\top X' V_r \Sigma_r^{-1}$, Complex Eigenmodes & Spatiotemporal Reconstruction Verifier** primitive for the RawGo ecosystem.
 

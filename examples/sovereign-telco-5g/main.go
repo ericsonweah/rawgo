@@ -13,14 +13,14 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/gossip"
-	"rawgo.local/primitives/netcalc"
-	"rawgo.local/primitives/phone"
-	"rawgo.local/primitives/quic"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/servicemesh"
-	"rawgo.local/primitives/sharding"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/gossip"
+	"github.com/ericsonweah/rawgo/primitives/netcalc"
+	"github.com/ericsonweah/rawgo/primitives/phone"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/servicemesh"
+	"github.com/ericsonweah/rawgo/primitives/sharding"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // TelcoSliceTelemetry summarizes a 5G/6G Network Slice QoS and Min-Plus Network Calculus evaluation.

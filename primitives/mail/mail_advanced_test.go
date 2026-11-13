@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/mail"
+	"github.com/ericsonweah/rawgo/primitives/mail"
 )
 
 func TestCompositionEnvelopeSeparationBccPrivacyInlineCIDAndTemplates(t *testing.T) {

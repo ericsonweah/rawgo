@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 var sensitiveEventMetadataFragments = []string{

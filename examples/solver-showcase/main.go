@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/solver"
 )
 
 func runDemo() (float64, map[string]string, error) {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/analyzer-showcase
+module github.com/ericsonweah/rawgo/examples/analyzer-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/analyzer v0.0.0
+require github.com/ericsonweah/rawgo/primitives/analyzer v0.0.0
 
-replace rawgo.local/primitives/analyzer => ../../primitives/analyzer
+replace github.com/ericsonweah/rawgo/primitives/analyzer => ../../primitives/analyzer

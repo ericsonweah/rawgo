@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/fca"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/shapley"
-	"rawgo.local/primitives/ukkonen"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/fca"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/shapley"
+	"github.com/ericsonweah/rawgo/primitives/ukkonen"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // GenomicStringologyReport summarizes the Ukkonen suffix tree, multi-strain GST LCS, Eertree palindromic CRISPR hairpins, FCA clade lattice, and Shapley epistatic attribution.

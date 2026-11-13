@@ -1,4 +1,4 @@
-# rawgo.local/primitives/yen
+# github.com/ericsonweah/rawgo/primitives/yen
 
 Zero-dependency standalone Go primitive implementing **Jin Y. Yen's $O(K V (E + V \log V))$ Loop-Free $K$-Shortest Simple Paths** alongside **David Eppstein's Shortest-Path-Tree Sidetrack $K$-Shortest Walks**, supporting multi-graphs with parallel arcs, strict cost monotonicity & walk-vs-simple dominance checks, potential telescoping verification, and exhaustive branch-and-bound oracle cross-verification.
 

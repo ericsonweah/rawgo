@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/validation"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/validation"
 )
 
 type MVCAccountSignup struct {

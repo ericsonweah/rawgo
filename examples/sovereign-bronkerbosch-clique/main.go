@@ -1,6 +1,6 @@
 // Package main implements the Sovereign Degeneracy-Pivoted Bron-Kerbosch Maximal Clique,
 // Weighted-Coloring Maximum-Weight Clique, Kuratowski Planarity, VF2 Isomorphism & DLX
-// Triangle-Cover Workbench (Flagship #155), uniting rawgo.local/primitives/bronkerbosch,
+// Triangle-Cover Workbench (Flagship #155), uniting github.com/ericsonweah/rawgo/primitives/bronkerbosch,
 // graph (EnumerateCliquesBronKerbosch), planarity, vf2, dlx, live (Heliosphere v1.2),
 // router, and view with zero third-party dependencies.
 package main
@@ -13,14 +13,14 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/bronkerbosch"
-	"rawgo.local/primitives/dlx"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/planarity"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/vf2"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bronkerbosch"
+	"github.com/ericsonweah/rawgo/primitives/dlx"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/planarity"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/vf2"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // CliqueStageRow summarizes one combinatorial graph verification stage in Flagship #155.

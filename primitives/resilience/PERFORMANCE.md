@@ -36,7 +36,7 @@ Executed with `GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -run=^$ -fuzz=<T
 
 ## Bounded Memory & Resource Guarantees
 
-1. **Zero Background Goroutines**: Importing `rawgo.local/primitives/resilience` or constructing any policy (`Retryer`, `CircuitBreaker`, `Bulkhead`, `RateLimiter`, `Pipeline`, `Keyed*`) starts zero background goroutines and opens zero network connections.
+1. **Zero Background Goroutines**: Importing `github.com/ericsonweah/rawgo/primitives/resilience` or constructing any policy (`Retryer`, `CircuitBreaker`, `Bulkhead`, `RateLimiter`, `Pipeline`, `Keyed*`) starts zero background goroutines and opens zero network connections.
 2. **Pre-Allocated Ring Window in `CircuitBreaker`**: Rolling failure rates use a fixed-size ring of `BucketCount` (`1..120`, default `10`) time buckets allocated once at construction time—never an unbounded per-request event slice.
 3. **Bounded Waiters**: `Bulkhead` enforces `MaxWaiters` (`0` = fail-fast; `> 0` = bounded FIFO queue). `RateLimiter` enforces `MaxWaiters` and `MaxWaitDuration`.
 4. **Bounded Keyed Registries**: `KeyedRateLimiter`, `KeyedCircuitBreakers`, and `KeyedBulkheads` cap tracked keys at `MaxKeys` (`DefaultMaxKeys = 4096`) and refuse to evict actively constrained keys during untrusted key floods.

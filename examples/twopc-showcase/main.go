@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/twopc"
+	"github.com/ericsonweah/rawgo/primitives/twopc"
 )
 
 func runDemo() (twopc.TxState, int, error) {

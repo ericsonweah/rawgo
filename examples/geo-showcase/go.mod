@@ -1,7 +1,7 @@
-module rawgo.local/examples/geo-showcase
+module github.com/ericsonweah/rawgo/examples/geo-showcase
 
 go 1.27
 
-require rawgo.local/primitives/geo v0.1.0
+require github.com/ericsonweah/rawgo/primitives/geo v0.1.0
 
-replace rawgo.local/primitives/geo => ../../primitives/geo
+replace github.com/ericsonweah/rawgo/primitives/geo => ../../primitives/geo

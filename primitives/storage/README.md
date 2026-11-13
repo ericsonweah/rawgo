@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/storage` (`rawgo-fs` `v0.3.0`)
+# `github.com/ericsonweah/rawgo/primitives/storage` (`rawgo-fs` `v0.3.0`)
 
 `rawgo-fs` (`package storage`) is RawGo's zero-third-party-dependency, production-grade filesystem and storage primitive. It works identically in standalone Go applications and when composed into RawGo MVC (`mvc.App.Storage`).
 
@@ -43,7 +43,7 @@ import (
 	"context"
 	"fmt"
 
-	"rawgo.local/primitives/storage"
+	"github.com/ericsonweah/rawgo/primitives/storage"
 )
 
 func main() {

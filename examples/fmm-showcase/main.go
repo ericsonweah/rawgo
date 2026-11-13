@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/fmm"
+	"github.com/ericsonweah/rawgo/primitives/fmm"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/fmm",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/fmm",
 		"clustered_dipole_plume": map[string]any{
 			"num_particles":                               plume.NumParticles,
 			"order_p":                                     plume.OrderP,

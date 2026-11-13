@@ -1,6 +1,6 @@
-# `rpc-showcase` (`rawgo.local/examples/rpc-showcase`)
+# `rpc-showcase` (`github.com/ericsonweah/rawgo/examples/rpc-showcase`)
 
-Standalone reference application demonstrating `rawgo-rpc` (`rawgo.local/primitives/rpc`) in an ordinary Go application **without** RawGo MVC or any sibling primitives.
+Standalone reference application demonstrating `rawgo-rpc` (`github.com/ericsonweah/rawgo/primitives/rpc`) in an ordinary Go application **without** RawGo MVC or any sibling primitives.
 
 ## What It Demonstrates
 

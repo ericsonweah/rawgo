@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/fista"
+	"github.com/ericsonweah/rawgo/primitives/fista"
 )
 
 func main() {

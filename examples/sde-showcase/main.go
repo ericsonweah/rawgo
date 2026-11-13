@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/sde"
+	"github.com/ericsonweah/rawgo/primitives/sde"
 )
 
 func main() {

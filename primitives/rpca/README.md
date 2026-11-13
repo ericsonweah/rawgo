@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/rpca`
+# `github.com/ericsonweah/rawgo/primitives/rpca`
 
 Zero-dependency **Emmanuel Candès & Yi Ma Robust Principal Component Analysis (`RPCA`) via Principal Component Pursuit (`PCP`) $\min \|L\|_* + \lambda \|S\|_1 \text{ s.t. } M = L + S$, Singular Value Thresholding (`SVT`) & Inexact Augmented Lagrange Multiplier (`IALM`) Verifier** primitive for the RawGo ecosystem.
 

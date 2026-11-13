@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/push"
+	"github.com/ericsonweah/rawgo/primitives/push"
 )
 
 func mustB64URL(t *testing.T, s string) []byte {

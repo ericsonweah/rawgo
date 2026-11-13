@@ -11,14 +11,14 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/chordal"
-	"rawgo.local/primitives/datalog"
-	"rawgo.local/primitives/hypergraph"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tropical"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/chordal"
+	"github.com/ericsonweah/rawgo/primitives/datalog"
+	"github.com/ericsonweah/rawgo/primitives/hypergraph"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tropical"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // StabilizerPatchRow represents a row in the Stratosphere v0.7 LiveDataGrid for quantum code patches.

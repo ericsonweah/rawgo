@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/wasm`
+# `github.com/ericsonweah/rawgo/primitives/wasm`
 
 Zero-dependency WebAssembly (Wasm 1.0 MVP + WASI subset) binary bytecode parser, assembler, stack-machine interpreter, and hot-swappable sandboxed plugin runtime for Go.
 

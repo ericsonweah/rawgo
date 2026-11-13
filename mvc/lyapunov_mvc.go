@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/control"
-	"rawgo.local/primitives/lyapunov"
+	"github.com/ericsonweah/rawgo/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/lyapunov"
 )
 
 // LyapunovManager exposes continuous/discrete Lyapunov stability and H2 Gramian analysis in MVC.

@@ -1,7 +1,7 @@
-module rawgo.local/examples/lbfgs-showcase
+module github.com/ericsonweah/rawgo/examples/lbfgs-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/lbfgs v0.1.0
+require github.com/ericsonweah/rawgo/primitives/lbfgs v0.1.0
 
-replace rawgo.local/primitives/lbfgs => ../../primitives/lbfgs
+replace github.com/ericsonweah/rawgo/primitives/lbfgs => ../../primitives/lbfgs

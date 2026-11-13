@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 func ExampleLoadSources() {

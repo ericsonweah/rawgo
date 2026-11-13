@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 func TestOpenExclusiveBackupVerifyAndRestore(t *testing.T) {

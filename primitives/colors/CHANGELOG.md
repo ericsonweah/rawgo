@@ -1,4 +1,4 @@
-# Changelog — `rawgo-colors` (`rawgo.local/primitives/colors`)
+# Changelog — `rawgo-colors` (`github.com/ericsonweah/rawgo/primitives/colors`)
 
 ## `v0.1.0` (2026-11-06) — Initial Standalone Release Candidate
 

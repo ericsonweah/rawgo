@@ -1,3 +1,3 @@
-module rawgo.local/primitives/event
+module github.com/ericsonweah/rawgo/primitives/event
 
 go 1.27

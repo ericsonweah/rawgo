@@ -2,7 +2,7 @@
 
 ## Scope & Security Posture
 
-`rawgo-js` (`rawgo.local/primitives/js`) runs in untrusted browser environments and renders server-provided or user-derived state into the DOM. Its default posture is **safe by default**:
+`rawgo-js` (`github.com/ericsonweah/rawgo/primitives/js`) runs in untrusted browser environments and renders server-provided or user-derived state into the DOM. Its default posture is **safe by default**:
 
 1. **Zero `eval()` and Zero `new Function()` (Strict CSP Compatibility)**
    - Declarative bindings (`data-rg-text`, `data-rg-show`, `data-rg-class:*`, `data-rg-bind:*`, `data-rg-on:*`) are parsed and evaluated by a dedicated recursive-descent expression parser (`evalExpr` / `execStatement` in `assets/dom.mjs`).

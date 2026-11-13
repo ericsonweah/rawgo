@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/ukkonen"
+	"github.com/ericsonweah/rawgo/primitives/ukkonen"
 )
 
 func runReport() (map[string]any, error) {

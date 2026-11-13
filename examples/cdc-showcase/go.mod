@@ -1,7 +1,7 @@
-module rawgo.local/examples/cdc-showcase
+module github.com/ericsonweah/rawgo/examples/cdc-showcase
 
 go 1.24.0
 
-require rawgo.local/primitives/cdc v0.1.0
+require github.com/ericsonweah/rawgo/primitives/cdc v0.1.0
 
-replace rawgo.local/primitives/cdc => ../../primitives/cdc
+replace github.com/ericsonweah/rawgo/primitives/cdc => ../../primitives/cdc

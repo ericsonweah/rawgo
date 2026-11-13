@@ -1,7 +1,7 @@
-module rawgo.local/examples/riccati-showcase
+module github.com/ericsonweah/rawgo/examples/riccati-showcase
 
 go 1.27
 
-require rawgo.local/primitives/riccati v0.0.0
+require github.com/ericsonweah/rawgo/primitives/riccati v0.0.0
 
-replace rawgo.local/primitives/riccati => ../../primitives/riccati
+replace github.com/ericsonweah/rawgo/primitives/riccati => ../../primitives/riccati

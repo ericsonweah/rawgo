@@ -9,14 +9,14 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/dlx"
-	"rawgo.local/primitives/ntt"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/pqc"
-	"rawgo.local/primitives/smt"
-	"rawgo.local/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/dlx"
+	"github.com/ericsonweah/rawgo/primitives/ntt"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/pqc"
+	"github.com/ericsonweah/rawgo/primitives/smt"
+	"github.com/ericsonweah/rawgo/primitives/solver"
 )
 
 func TestMVCDLXExactCoverBroydenAndersonDPLLTSMTAndNTTRingEndToEnd(t *testing.T) {

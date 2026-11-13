@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/vass"
+	"github.com/ericsonweah/rawgo/primitives/vass"
 )
 
 // VASSManager exposes Petri-Net / Vector Addition System Karp-Miller coverability and Farkas place invariants in MVC.

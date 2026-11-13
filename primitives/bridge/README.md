@@ -2,7 +2,7 @@
 
 **Standalone Zero-Dependency Cross-Language Network Bridge, FastCGI Pool & Wire Contract Primitive (`v0.2.0`)**
 
-`rawgo.local/primitives/bridge` is an independently versioned, 100% Go standard-library network bridge primitive with zero third-party or sibling RawGo dependencies. It cleanly separates:
+`github.com/ericsonweah/rawgo/primitives/bridge` is an independently versioned, 100% Go standard-library network bridge primitive with zero third-party or sibling RawGo dependencies. It cleanly separates:
 
 1. **Outbound Destination Security & Header Policy**:
    - `DestinationPolicy` & `DialValidatedStream`: DNS-rebinding-safe SSRF/open-proxy protection blocking link-local metadata endpoints (`169.254.0.0/16`, `fe80::/10`), unspecified/broadcast/multicast IPs, private/CGNAT ranges by default, non-canonical or `..`-traversing Unix socket paths, and untrusted upstream TLS peer certificates (`AllowedPeerCNs`, `AllowedPeerDNSNames`).

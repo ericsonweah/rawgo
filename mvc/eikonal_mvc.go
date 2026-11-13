@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/eikonal"
-	"rawgo.local/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/eikonal"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
 )
 
 // EikonalManager coordinates James Sethian Fast Marching Method (FMM) 2D Eikonal PDE solving in MVC applications.

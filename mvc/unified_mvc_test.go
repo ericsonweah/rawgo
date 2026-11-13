@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	rawtcp "rawgo.local/primitives/tcp"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func TestMVCUnifiedAllFourProtocolsAndAdapter(t *testing.T) {

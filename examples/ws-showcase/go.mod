@@ -1,7 +1,7 @@
-module rawgo.local/examples/ws-showcase
+module github.com/ericsonweah/rawgo/examples/ws-showcase
 
 go 1.27
 
-require rawgo.local/primitives/ws v0.0.0
+require github.com/ericsonweah/rawgo/primitives/ws v0.0.0
 
-replace rawgo.local/primitives/ws => ../../primitives/ws
+replace github.com/ericsonweah/rawgo/primitives/ws => ../../primitives/ws

@@ -1,37 +1,37 @@
-module rawgo.local/examples/sovereign-exchange
+module github.com/ericsonweah/rawgo/examples/sovereign-exchange
 
 go 1.27
 
 require (
-	rawgo.local/primitives/auth v0.3.0
-	rawgo.local/primitives/bft v0.1.0
-	rawgo.local/primitives/compliance v0.1.0
-	rawgo.local/primitives/disruptor v0.1.0
-	rawgo.local/primitives/geodb v0.1.0
-	rawgo.local/primitives/iam v0.1.0
-	rawgo.local/primitives/ledger v0.1.0
-	rawgo.local/primitives/mpc v0.1.0
-	rawgo.local/primitives/nexosjs v0.1.0
-	rawgo.local/primitives/schemareg v0.1.0
-	rawgo.local/primitives/telemetry v0.1.0
-	rawgo.local/primitives/vault v0.1.0
-	rawgo.local/primitives/waf v0.1.0
-	rawgo.local/primitives/zkp v0.1.0
+	github.com/ericsonweah/rawgo/primitives/auth v0.3.0
+	github.com/ericsonweah/rawgo/primitives/bft v0.1.0
+	github.com/ericsonweah/rawgo/primitives/compliance v0.1.0
+	github.com/ericsonweah/rawgo/primitives/disruptor v0.1.0
+	github.com/ericsonweah/rawgo/primitives/geodb v0.1.0
+	github.com/ericsonweah/rawgo/primitives/iam v0.1.0
+	github.com/ericsonweah/rawgo/primitives/ledger v0.1.0
+	github.com/ericsonweah/rawgo/primitives/mpc v0.1.0
+	github.com/ericsonweah/rawgo/primitives/nexosjs v0.1.0
+	github.com/ericsonweah/rawgo/primitives/schemareg v0.1.0
+	github.com/ericsonweah/rawgo/primitives/telemetry v0.1.0
+	github.com/ericsonweah/rawgo/primitives/vault v0.1.0
+	github.com/ericsonweah/rawgo/primitives/waf v0.1.0
+	github.com/ericsonweah/rawgo/primitives/zkp v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/auth => ../../primitives/auth
-	rawgo.local/primitives/bft => ../../primitives/bft
-	rawgo.local/primitives/compliance => ../../primitives/compliance
-	rawgo.local/primitives/disruptor => ../../primitives/disruptor
-	rawgo.local/primitives/geodb => ../../primitives/geodb
-	rawgo.local/primitives/iam => ../../primitives/iam
-	rawgo.local/primitives/ledger => ../../primitives/ledger
-	rawgo.local/primitives/mpc => ../../primitives/mpc
-	rawgo.local/primitives/nexosjs => ../../primitives/nexosjs
-	rawgo.local/primitives/schemareg => ../../primitives/schemareg
-	rawgo.local/primitives/telemetry => ../../primitives/telemetry
-	rawgo.local/primitives/vault => ../../primitives/vault
-	rawgo.local/primitives/waf => ../../primitives/waf
-	rawgo.local/primitives/zkp => ../../primitives/zkp
+	github.com/ericsonweah/rawgo/primitives/auth => ../../primitives/auth
+	github.com/ericsonweah/rawgo/primitives/bft => ../../primitives/bft
+	github.com/ericsonweah/rawgo/primitives/compliance => ../../primitives/compliance
+	github.com/ericsonweah/rawgo/primitives/disruptor => ../../primitives/disruptor
+	github.com/ericsonweah/rawgo/primitives/geodb => ../../primitives/geodb
+	github.com/ericsonweah/rawgo/primitives/iam => ../../primitives/iam
+	github.com/ericsonweah/rawgo/primitives/ledger => ../../primitives/ledger
+	github.com/ericsonweah/rawgo/primitives/mpc => ../../primitives/mpc
+	github.com/ericsonweah/rawgo/primitives/nexosjs => ../../primitives/nexosjs
+	github.com/ericsonweah/rawgo/primitives/schemareg => ../../primitives/schemareg
+	github.com/ericsonweah/rawgo/primitives/telemetry => ../../primitives/telemetry
+	github.com/ericsonweah/rawgo/primitives/vault => ../../primitives/vault
+	github.com/ericsonweah/rawgo/primitives/waf => ../../primitives/waf
+	github.com/ericsonweah/rawgo/primitives/zkp => ../../primitives/zkp
 )

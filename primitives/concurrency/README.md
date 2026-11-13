@@ -1,4 +1,4 @@
-# `rawgo-concurrency` (`rawgo.local/primitives/concurrency`)
+# `rawgo-concurrency` (`github.com/ericsonweah/rawgo/primitives/concurrency`)
 
 `rawgo-concurrency` is RawGo's zero-dependency, standalone in-process concurrency primitive providing **bounded task execution, scoped task groups, composable concurrent pipelines with bounded reordering and backpressure, cooperative context cancellation, and weighted resource budgets**.
 
@@ -24,7 +24,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"rawgo.local/primitives/concurrency"
+	"github.com/ericsonweah/rawgo/primitives/concurrency"
 )
 
 func main() {
@@ -64,7 +64,7 @@ func main() {
 
 ## 3. Core Contracts & Invariants
 
-1. **Zero Import or Constructor Side Effects**: Importing `rawgo.local/primitives/concurrency` or calling `NewBudget`, `NewRateBudget`, `NewExecutor`, `NewTaskGroup`, or `NewResultGroup` starts **zero** background goroutines or timers.
+1. **Zero Import or Constructor Side Effects**: Importing `github.com/ericsonweah/rawgo/primitives/concurrency` or calling `NewBudget`, `NewRateBudget`, `NewExecutor`, `NewTaskGroup`, or `NewResultGroup` starts **zero** background goroutines or timers.
 2. **Zero Per-Waiter Goroutines**: Callers blocked in `Budget.Acquire` or `Executor.Submit` wait on their own goroutine stack via an intrusive doubly-linked waiter queue and `select` over `ctx.Done()`.
 3. **Acceptance vs. Rejection**:
    - Any submission returning a non-nil error (`ErrOverloaded`, `ErrQueueFull`, `ErrNoIdleWorker`, `ErrInsufficientCapacity`, `ErrWaiterQueueFull`, `ErrWeightExceedsCapacity`, `ErrExecutorClosed`, or `ctx.Err()`) is **guaranteed never to execute**.

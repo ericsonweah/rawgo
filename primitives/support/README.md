@@ -1,4 +1,4 @@
-# `rawgo-support` (`rawgo.local/primitives/support` `v0.2.0`)
+# `rawgo-support` (`github.com/ericsonweah/rawgo/primitives/support` `v0.2.0`)
 
 **`rawgo-support`** is RawGo's zero-dependency, generic foundational support toolkit for Go 1.23+ applications. It extends the Go standard library (`slices`, `maps`, `iter`, `strings`, `unicode`) with allocation-conscious generic collections, lazy `iter.Seq` combinators, acronym-aware string case and slug transformations, nested dot-path map inspection and overflow-checked type coercion, explicit `Optional[T]` / `Outcome[T]` value wrappers, context-aware `Pipeline[T]` orchestration, and bounded concurrent execution (`ParallelMap`, `Batcher[T]`, `Retry[T]`, and generic singleflight `Group[K, V]`).
 
@@ -49,7 +49,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rawgo.local/primitives/support"
+	"github.com/ericsonweah/rawgo/primitives/support"
 )
 
 func main() {

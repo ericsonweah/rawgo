@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/dotenv"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/dotenv"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 // FrameworkConfig provides strongly typed hierarchical and flat-key-compatible

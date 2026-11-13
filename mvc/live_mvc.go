@@ -11,12 +11,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/session"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 const (

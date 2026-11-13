@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/js"
+	"github.com/ericsonweah/rawgo/primitives/js"
 )
 
 func TestShowcaseEndToEndHTTP(t *testing.T) {

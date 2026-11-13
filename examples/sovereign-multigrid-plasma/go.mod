@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-multigrid-plasma
+module github.com/ericsonweah/rawgo/examples/sovereign-multigrid-plasma
 
 go 1.27
 
 require (
-	rawgo.local/primitives/fem v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/multigrid v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/tensor v0.0.0
-	rawgo.local/primitives/view v0.0.0
-	rawgo.local/primitives/waveeq v0.0.0
+	github.com/ericsonweah/rawgo/primitives/fem v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/multigrid v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tensor v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/waveeq v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/fem => ../../primitives/fem
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/multigrid => ../../primitives/multigrid
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/tensor => ../../primitives/tensor
-	rawgo.local/primitives/view => ../../primitives/view
-	rawgo.local/primitives/waveeq => ../../primitives/waveeq
+	github.com/ericsonweah/rawgo/primitives/fem => ../../primitives/fem
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/multigrid => ../../primitives/multigrid
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/tensor => ../../primitives/tensor
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/waveeq => ../../primitives/waveeq
 )

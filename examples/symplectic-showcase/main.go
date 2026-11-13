@@ -6,7 +6,7 @@ import (
 	"math"
 	"os"
 
-	"rawgo.local/primitives/symplectic"
+	"github.com/ericsonweah/rawgo/primitives/symplectic"
 )
 
 func runShowcase() (symplectic.IntegrateResult, error) {

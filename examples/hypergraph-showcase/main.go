@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/hypergraph"
+	"github.com/ericsonweah/rawgo/primitives/hypergraph"
 )
 
 func runSummary() (hypergraph.Analysis, error) {

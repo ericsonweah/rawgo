@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 // --- Reproducible Go Benchmarks (-bench=. -benchmem) ---

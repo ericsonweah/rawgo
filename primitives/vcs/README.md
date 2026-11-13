@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/vcs`
+# `github.com/ericsonweah/rawgo/primitives/vcs`
 
 Zero-dependency Git-compatible SHA-256 content-addressable object store (`blob`, `tree`, `commit`, `tag`), zlib packfile codec, Myers $O(ND)$ diff engine, deterministic 3-way merge with conflict markers, and branch/commit DAG version control engine for Go.
 

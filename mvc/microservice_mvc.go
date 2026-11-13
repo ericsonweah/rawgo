@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/microservice"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/microservice"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func (a *App) configureMicroserviceIntegration() error {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/solver-showcase
+module github.com/ericsonweah/rawgo/examples/solver-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/solver v0.0.0
+require github.com/ericsonweah/rawgo/primitives/solver v0.0.0
 
-replace rawgo.local/primitives/solver => ../../primitives/solver
+replace github.com/ericsonweah/rawgo/primitives/solver => ../../primitives/solver

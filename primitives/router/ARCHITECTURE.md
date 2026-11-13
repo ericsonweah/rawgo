@@ -2,7 +2,7 @@
 
 ## 1. Purpose & What `rawgo-routes` Adds Beyond `net/http.ServeMux`
 
-Go's `net/http.ServeMux` (enhanced in Go 1.22+) provides basic method + brace-wildcard path routing. `rawgo-routes` (`module rawgo.local/primitives/router`, `package router`) preserves 100% native `http.Handler` / `http.ServeMux` / `r.PathValue` interoperability while adding application-grade routing and pure message dispatch that `ServeMux` deliberately omits:
+Go's `net/http.ServeMux` (enhanced in Go 1.22+) provides basic method + brace-wildcard path routing. `rawgo-routes` (`module github.com/ericsonweah/rawgo/primitives/router`, `package router`) preserves 100% native `http.Handler` / `http.ServeMux` / `r.PathValue` interoperability while adding application-grade routing and pure message dispatch that `ServeMux` deliberately omits:
 
 1. **Scoped Route Groups & Compile-Time Middleware Pre-Chaining**: Hierarchical prefixes, subdomain groups (`Domain("{tenant}.api.example.com")`), API version groups (`Version("v1")`), route-name prefixes (`NamePrefix`), named middleware aliases (`AliasMiddleware`), and middleware bundles (`MiddlewareGroup`) pre-chained once at compile time so route-specific authorization evaluates the exact route selected to execute.
 2. **Typed & Validated Parameter Constraints with Radix Backtracking**: Regex, numeric, alpha, UUID, allowlist (`WhereIn`), and custom predicate (`WhereFunc`) constraints ordered deterministically (`literal > constrained param > unconstrained param > catch-all`) with full backtracking when a higher-priority constrained branch fails on a deeper segment.

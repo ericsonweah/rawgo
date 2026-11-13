@@ -1,7 +1,7 @@
-module rawgo.local/examples/raft-showcase
+module github.com/ericsonweah/rawgo/examples/raft-showcase
 
 go 1.27
 
-require rawgo.local/primitives/raft v0.1.0
+require github.com/ericsonweah/rawgo/primitives/raft v0.1.0
 
-replace rawgo.local/primitives/raft => ../../primitives/raft
+replace github.com/ericsonweah/rawgo/primitives/raft => ../../primitives/raft

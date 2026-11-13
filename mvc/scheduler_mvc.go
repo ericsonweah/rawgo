@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
 )
 
 // NewQueueDispatcher creates a cross-primitive [scheduler.Dispatcher] that routes

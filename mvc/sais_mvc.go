@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/sais"
+	"github.com/ericsonweah/rawgo/primitives/sais"
 )
 
 // SAISManager exposes Nong-Zhang-Chan O(N) Suffix Array by Induced Sorting (SA-IS),
@@ -45,7 +45,7 @@ func (a *App) configureSAISIntegration() error {
 		bench, err := sais.BuildIndex(sais.BuildRepetitiveGenomicSAISBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/sais",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/sais",
 			"indexes_served":             m.indexes.Load(),
 			"last_distinct_substrings":   m.lastDistinctSub.Load(),
 			"lexicographic_lcp_verified": err == nil && bench.StrictLexicographicAndLCPVerified,

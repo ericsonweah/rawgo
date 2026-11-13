@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/tsdb"
+	"github.com/ericsonweah/rawgo/primitives/tsdb"
 )
 
 func RunShowcase() (string, error) {

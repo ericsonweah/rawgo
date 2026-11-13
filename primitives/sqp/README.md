@@ -1,4 +1,4 @@
-# rawgo.local/primitives/sqp
+# github.com/ericsonweah/rawgo/primitives/sqp
 
 Zero-dependency Sequential Quadratic Programming (`SQP`) nonlinear equality and inequality constrained optimizer featuring a Schur-Complement Primal Active-Set Convex QP subproblem solver, Powell (1978) Damped-BFGS Lagrangian Hessian updates, Han-Powell Exact $\ell_1$ Merit Line-Search with Maratos Second-Order Correction (`SOC`), and Nonlinear KKT + `LICQ` Verification.
 

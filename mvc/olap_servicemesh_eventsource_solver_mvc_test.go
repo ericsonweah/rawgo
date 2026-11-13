@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/eventsource"
-	"rawgo.local/primitives/olap"
-	"rawgo.local/primitives/servicemesh"
-	"rawgo.local/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/eventsource"
+	"github.com/ericsonweah/rawgo/primitives/olap"
+	"github.com/ericsonweah/rawgo/primitives/servicemesh"
+	"github.com/ericsonweah/rawgo/primitives/solver"
 )
 
 func TestMVCOLAPPlannerServiceMeshSidecarEventSourcingTimeTravelAndConstraintSolverEndToEnd(t *testing.T) {

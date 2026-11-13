@@ -2,7 +2,7 @@
 
 **Zero-Third-Party-Dependency HTTP Routing and Transport-Appropriate Message Dispatch for Go.**
 
-`rawgo-routes` (`module rawgo.local/primitives/router`, `package router`) is RawGo's standalone routing and dispatch primitive. It makes conventional Go `net/http` (`http.Handler`, `http.HandlerFunc`, `http.ServeMux`, `r.PathValue`, `context.Context`) a first-class citizen while adding expressive groups, validated parameter constraints, host/version routing, named reverse URLs, capability-exact `ResponseWriter` tracking, and a pure zero-I/O `Dispatcher[M]` for application-defined message keys across WebSocket, framed TCP, and decoded UDP workflows.
+`rawgo-routes` (`module github.com/ericsonweah/rawgo/primitives/router`, `package router`) is RawGo's standalone routing and dispatch primitive. It makes conventional Go `net/http` (`http.Handler`, `http.HandlerFunc`, `http.ServeMux`, `r.PathValue`, `context.Context`) a first-class citizen while adding expressive groups, validated parameter constraints, host/version routing, named reverse URLs, capability-exact `ResponseWriter` tracking, and a pure zero-I/O `Dispatcher[M]` for application-defined message keys across WebSocket, framed TCP, and decoded UDP workflows.
 
 - **100% Go Standard Library Only**: Zero third-party runtime, test, or build dependencies; zero `golang.org/x/...` imports; `CGO_ENABLED=0`.
 - **100% Standalone**: Zero sibling RawGo imports, zero `import` side effects, zero global routes, and zero hidden goroutines.
@@ -50,7 +50,7 @@ package main
 import (
 	"net/http"
 
-	"rawgo.local/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/router"
 )
 
 func main() {

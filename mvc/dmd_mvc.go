@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/dmd"
+	"github.com/ericsonweah/rawgo/primitives/dmd"
 )
 
 // DMDManager exposes primitives/dmd through the MVC application layer.
@@ -40,7 +40,7 @@ func (a *App) configureDMDIntegration() error {
 		a.Router.Get("/_rawgo/dmd/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":      "rawgo.local/primitives/dmd",
+				"primitive":      "github.com/ericsonweah/rawgo/primitives/dmd",
 				"status":         "ready",
 				"analyses":       mgr.analyses.Load(),
 				"last_modes_len": mgr.lastModesLen.Load(),

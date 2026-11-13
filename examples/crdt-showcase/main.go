@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/crdt"
+	"github.com/ericsonweah/rawgo/primitives/crdt"
 )
 
 func RunShowcase() (string, error) {

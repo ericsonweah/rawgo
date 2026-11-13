@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/bitap"
+	"github.com/ericsonweah/rawgo/primitives/bitap"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/bitap",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/bitap",
 		"crispr_off_target": map[string]any{
 			"hits_found":                              len(crispr.Hits),
 			"min_semi_global_distance":                crispr.MinSemiGlobalDistance,

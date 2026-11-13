@@ -1,4 +1,4 @@
-// Origin: Native RawGo companion implementation aligned with rawgo.local/primitives/gentzen
+// Origin: Native RawGo companion implementation aligned with github.com/ericsonweah/rawgo/primitives/gentzen
 // (Gentzen LK/LJ Sequent Calculus + Maehara-Craig Logical Interpolation cross-checked with CDCL Tseitin refutation).
 // Maintained independently inside primitives/cdcl with zero sibling-module imports per AGENTS.md.
 package cdcl

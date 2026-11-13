@@ -1,7 +1,7 @@
-module rawgo.local/examples/buchi-showcase
+module github.com/ericsonweah/rawgo/examples/buchi-showcase
 
 go 1.27
 
-require rawgo.local/primitives/buchi v0.1.0
+require github.com/ericsonweah/rawgo/primitives/buchi v0.1.0
 
-replace rawgo.local/primitives/buchi => ../../primitives/buchi
+replace github.com/ericsonweah/rawgo/primitives/buchi => ../../primitives/buchi

@@ -1,3 +1,3 @@
-module rawgo.local/primitives/lz77
+module github.com/ericsonweah/rawgo/primitives/lz77
 
 go 1.26.1

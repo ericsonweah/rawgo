@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/deploy`
+# `github.com/ericsonweah/rawgo/primitives/deploy`
 
 Zero-dependency content-addressable OCI layer store, sandbox rootfs assembler, and Blue-Green / Canary rollout controller with automatic SLO rollback for Go.
 

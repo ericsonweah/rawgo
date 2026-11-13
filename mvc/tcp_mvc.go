@@ -4,9 +4,9 @@ import (
 	"context"
 	"net/http"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/http"
-	"rawgo.local/primitives/tcp"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/tcp"
 )
 
 func (app *App) configureTCPIntegration() error {

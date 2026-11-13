@@ -1,3 +1,3 @@
-module rawgo.local/primitives/fmm
+module github.com/ericsonweah/rawgo/primitives/fmm
 
 go 1.27

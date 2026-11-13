@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/actor"
+	"github.com/ericsonweah/rawgo/primitives/actor"
 )
 
 func RunShowcase() (string, error) {

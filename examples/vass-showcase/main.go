@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/vass"
+	"github.com/ericsonweah/rawgo/primitives/vass"
 )
 
 func runShowcase() error {

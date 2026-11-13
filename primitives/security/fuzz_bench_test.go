@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func FuzzValidateRedirectTarget(f *testing.F) {

@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/faker"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/privacy"
-	"rawgo.local/primitives/search"
-	rawudp "rawgo.local/primitives/udp"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/faker"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/privacy"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
 )
 
 func TestMVCRoaringBitmapsQUICTransportDifferentialPrivacyAndReactiveFormulaDAGEndToEnd(t *testing.T) {

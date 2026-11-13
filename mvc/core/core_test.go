@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc/core"
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 type testExtension struct {
@@ -23,7 +23,7 @@ type testExtension struct {
 
 func (e *testExtension) Name() string { return e.name }
 func (e *testExtension) Primitives() []core.PrimitiveRef {
-	return []core.PrimitiveRef{{Name: "ai", ModulePath: "rawgo.local/primitives/ai", Version: "v0.1.0"}}
+	return []core.PrimitiveRef{{Name: "ai", ModulePath: "github.com/ericsonweah/rawgo/primitives/ai", Version: "v0.1.0"}}
 }
 func (e *testExtension) Attach(app *core.App) error {
 	e.attached = true
@@ -121,11 +121,11 @@ func TestCoreKernelLifecycleExtensionsAndReducedDependencyClosure(t *testing.T) 
 	}
 
 	// Verify authentic Go package dependency closure reduction:
-	// rawgo.local/mvc/core must depend on <= 30 rawgo.local/* packages (vs 290+ for rawgo.local/mvc).
-	cmd := exec.Command("go", "list", "-deps", "rawgo.local/mvc/core")
+	// github.com/ericsonweah/rawgo/mvc/core must depend on <= 30 rawgo.local/* packages (vs 290+ for github.com/ericsonweah/rawgo/mvc).
+	cmd := exec.Command("go", "list", "-deps", "github.com/ericsonweah/rawgo/mvc/core")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("go list -deps rawgo.local/mvc/core failed: %v\n%s", err, string(out))
+		t.Fatalf("go list -deps github.com/ericsonweah/rawgo/mvc/core failed: %v\n%s", err, string(out))
 	}
 	rawgoDeps := 0
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -134,6 +134,6 @@ func TestCoreKernelLifecycleExtensionsAndReducedDependencyClosure(t *testing.T) 
 		}
 	}
 	if rawgoDeps > 30 {
-		t.Fatalf("expected rawgo.local/mvc/core to depend on <= 30 rawgo.local packages, got %d", rawgoDeps)
+		t.Fatalf("expected github.com/ericsonweah/rawgo/mvc/core to depend on <= 30 rawgo.local packages, got %d", rawgoDeps)
 	}
 }

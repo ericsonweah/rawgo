@@ -1,4 +1,4 @@
-# rawgo.local/primitives/schemareg
+# github.com/ericsonweah/rawgo/primitives/schemareg
 
 Standalone zero-dependency Distributed Change-Data-Capture (CDC) Log Miner, Versioned Schema Registry (`AVRO`/`JSON`/`WIRE`), Upcaster/Downcaster Pipeline, and Outbox Router for RawGo.
 

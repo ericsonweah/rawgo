@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/analytics"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
 )
 
 func TestAnalyticsShowcase(t *testing.T) {

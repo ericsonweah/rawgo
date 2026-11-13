@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/vf2`
+# `github.com/ericsonweah/rawgo/primitives/vf2`
 
 Zero-dependency **Cordella-Foggia-Sansone-Vento `VF2` Exact Graph Isomorphism, Induced Subgraph Isomorphism, & Subgraph Monomorphism** paired with **1-Dimensional Weisfeiler-Leman (`1-WL`) Color Refinement** and **Automorphism Group Orbit Enumeration (`|Aut(G)|`)**.
 

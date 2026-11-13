@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/rkc"
+	"github.com/ericsonweah/rawgo/primitives/rkc"
 )
 
 // RKCManager exposes Sommeijer-Shampine-Verwer RKC2 Damped Chebyshev Explicit Stabilized
@@ -45,7 +45,7 @@ func (a *App) configureRKCIntegration() error {
 		bench, err := rkc.Integrate(rkc.Build2DAnisotropicHeatDiffusionRKCBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                            "rawgo.local/primitives/rkc",
+			"primitive":                            "github.com/ericsonweah/rawgo/primitives/rkc",
 			"integrations_served":                  m.integrations.Load(),
 			"last_max_stages_used":                 m.lastMaxStages.Load(),
 			"zero_matrix_factorizations_verified":  err == nil && bench.ZeroMatrixFactorizationsVerified,

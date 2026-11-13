@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/discovery"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
 )
 
 func TestMVCDiscoveryIntegrationAndBridge(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/vf2"
+	"github.com/ericsonweah/rawgo/primitives/vf2"
 )
 
 // ShowcaseSummary captures VF2 isomorphism, |Aut(GP(5,2))|=120, and 1-WL regular-graph separation.

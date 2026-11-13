@@ -1,7 +1,7 @@
-module rawgo.local/examples/cicd-showcase
+module github.com/ericsonweah/rawgo/examples/cicd-showcase
 
 go 1.27
 
-require rawgo.local/primitives/cicd v0.2.0
+require github.com/ericsonweah/rawgo/primitives/cicd v0.2.0
 
-replace rawgo.local/primitives/cicd => ../../primitives/cicd
+replace github.com/ericsonweah/rawgo/primitives/cicd => ../../primitives/cicd

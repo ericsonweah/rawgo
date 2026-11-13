@@ -1,4 +1,4 @@
-# Changelog — `rawgo.local/primitives/event` (`rawgo-events`)
+# Changelog — `github.com/ericsonweah/rawgo/primitives/event` (`rawgo-events`)
 
 ## `v0.2.0` (2026-11-05)
 

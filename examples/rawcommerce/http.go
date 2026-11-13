@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	commercepack "rawgo.local/mvc/packs/commerce"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/payment"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/session"
+	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 func (c *CommerceApp) registerHTTPRoutes() error {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/stoerwagner"
+	"github.com/ericsonweah/rawgo/primitives/stoerwagner"
 )
 
 func runShowcase() (stoerwagner.GlobalMinCutResult, error) {

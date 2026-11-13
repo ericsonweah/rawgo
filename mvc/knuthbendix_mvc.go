@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/knuthbendix"
+	"github.com/ericsonweah/rawgo/primitives/knuthbendix"
 )
 
 // KnuthBendixManager exposes Donald Knuth & Peter Bendix equational completion (LPO/KBO),
@@ -44,7 +44,7 @@ func (a *App) configureKnuthBendixIntegration() error {
 	a.Router.Get("/_rawgo/knuthbendix/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		bench, err := knuthbendix.Complete(knuthbendix.BuildGroupTheoryCompletionBenchmark())
 		status := map[string]any{
-			"primitive":                  "rawgo.local/primitives/knuthbendix",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/knuthbendix",
 			"completions_served":         m.completions.Load(),
 			"last_completed_rule_count":  m.lastRules.Load(),
 			"group_benchmark_rule_count": bench.CompletedRuleCount,

@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
 )
 
 type CreateOrderReq struct {

@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/geodb"
+	"github.com/ericsonweah/rawgo/primitives/geodb"
 )
 
 func TestGeoDBShowcaseEndToEnd(t *testing.T) {

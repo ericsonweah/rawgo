@@ -15,11 +15,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/editor"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/rawmongo"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/editor"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 func TestMVCIsomorphicFrontendUniversalViewAndEditorStudio(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/admm"
+	"github.com/ericsonweah/rawgo/primitives/admm"
 )
 
 func runShowcase() (admm.ADMMResult, error) {

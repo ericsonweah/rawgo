@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/dinic"
+	"github.com/ericsonweah/rawgo/primitives/dinic"
 )
 
 // DinicManager exposes primitives/dinic through the MVC application layer.
@@ -41,7 +41,7 @@ func (a *App) configureDinicIntegration() error {
 		a.Router.Get("/_rawgo/dinic/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":     "rawgo.local/primitives/dinic",
+				"primitive":     "github.com/ericsonweah/rawgo/primitives/dinic",
 				"status":        "ready",
 				"solves":        mgr.solves.Load(),
 				"last_max_flow": math.Float64frombits(mgr.lastFlowBits.Load()),

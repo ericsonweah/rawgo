@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/html"
+	"github.com/ericsonweah/rawgo/primitives/html"
 )
 
 func FuzzEscapeAndRender(f *testing.F) {

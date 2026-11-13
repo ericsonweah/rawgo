@@ -1,6 +1,6 @@
-# `rawgo-mvc` (`rawgo.local/mvc`)
+# `rawgo-mvc` (`github.com/ericsonweah/rawgo/mvc`)
 
-`rawgo-mvc` (`rawgo.local/mvc`) is RawGo's opinionated, batteries-included full-stack MVC application composition framework and CLI (`mvc/cmd/rawgo`).
+`rawgo-mvc` (`github.com/ericsonweah/rawgo/mvc`) is RawGo's opinionated, batteries-included full-stack MVC application composition framework and CLI (`mvc/cmd/rawgo`).
 
 It is **not** another standalone primitive and does not re-implement foundational capabilities. Instead, it connects RawGo's **42 standalone zero-third-party-dependency primitives** through their public APIs into a cohesive developer experience covering configuration, dependency injection, modular boundaries, selective runtime lifecycle, HTTP trust boundaries, server-rendered + reactive browser workflows, background work, and operational tooling.
 
@@ -10,7 +10,7 @@ It is **not** another standalone primitive and does not re-implement foundationa
 
 Every standalone primitive in `primitives/*` has zero `require`/`replace` directives in its `go.mod` and builds/tests in complete isolation (`GOWORK=off GOPROXY=off`). `rawgo-mvc` composes them strictly one-way (`mvc -> primitives/*`):
 
-| Capability Domain | Owning Standalone Primitive(s) | MVC Composition Responsibility (`rawgo.local/mvc`) |
+| Capability Domain | Owning Standalone Primitive(s) | MVC Composition Responsibility (`github.com/ericsonweah/rawgo/mvc`) |
 |---|---|---|
 | Environment & Typed Config | `primitives/dotenv`, `primitives/config` | `WithDotEnv` adapter (`dotenv.Environment` -> `config.LoaderFunc`), `DefaultSchema()` validation, secret redaction (`APP_SECRET`, `APP_PREVIOUS_SECRET`, `MONGO_URI`, `REDIS_URL`), and startup validation in `mvc.New`. |
 | Dependency Injection & Modules | Go generics + `mvc.Container` / `mvc.ModuleSpec` | Explicit constructor injection (`Provide`, `ProvideTyped`, `Resolve`, `ResolveTyped`) with `LifetimeSingleton`, `LifetimeScoped` (per-request/per-operation), and `LifetimeTransient`; topological cycle/duplicate/missing-dependency diagnostics (`Validate`, `BootEager`); bounded `ModuleSpec` registration (`RegisterModule`). |

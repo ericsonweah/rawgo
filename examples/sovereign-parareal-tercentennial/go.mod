@@ -1,29 +1,29 @@
-module rawgo.local/examples/sovereign-parareal-tercentennial
+module github.com/ericsonweah/rawgo/examples/sovereign-parareal-tercentennial
 
 go 1.27
 
 require (
-	rawgo.local/primitives/chebyshev v0.0.0
-	rawgo.local/primitives/dg v0.0.0
-	rawgo.local/primitives/etdrk4 v0.0.0
-	rawgo.local/primitives/fem v0.0.0
-	rawgo.local/primitives/gaussquad v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/ode v0.0.0
-	rawgo.local/primitives/parareal v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/chebyshev v0.0.0
+	github.com/ericsonweah/rawgo/primitives/dg v0.0.0
+	github.com/ericsonweah/rawgo/primitives/etdrk4 v0.0.0
+	github.com/ericsonweah/rawgo/primitives/fem v0.0.0
+	github.com/ericsonweah/rawgo/primitives/gaussquad v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/ode v0.0.0
+	github.com/ericsonweah/rawgo/primitives/parareal v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/chebyshev => ../../primitives/chebyshev
-	rawgo.local/primitives/dg => ../../primitives/dg
-	rawgo.local/primitives/etdrk4 => ../../primitives/etdrk4
-	rawgo.local/primitives/fem => ../../primitives/fem
-	rawgo.local/primitives/gaussquad => ../../primitives/gaussquad
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/ode => ../../primitives/ode
-	rawgo.local/primitives/parareal => ../../primitives/parareal
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/chebyshev => ../../primitives/chebyshev
+	github.com/ericsonweah/rawgo/primitives/dg => ../../primitives/dg
+	github.com/ericsonweah/rawgo/primitives/etdrk4 => ../../primitives/etdrk4
+	github.com/ericsonweah/rawgo/primitives/fem => ../../primitives/fem
+	github.com/ericsonweah/rawgo/primitives/gaussquad => ../../primitives/gaussquad
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/ode => ../../primitives/ode
+	github.com/ericsonweah/rawgo/primitives/parareal => ../../primitives/parareal
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

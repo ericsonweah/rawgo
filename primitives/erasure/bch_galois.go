@@ -1,6 +1,6 @@
 package erasure
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/bch
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/bch
 // (Bose-Chaudhuri-Hocquenghem BCH(n, k, t) binary cyclic codes over GF(2^m) with Berlekamp-Massey + Chien search).
 
 import (

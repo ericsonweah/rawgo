@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/karger`
+# `github.com/ericsonweah/rawgo/primitives/karger`
 
 Zero-dependency **David Karger Randomized Contraction & Karger-Stein $O(N^2 \log^3 N)$ Recursive Global Minimum Cut, High-Probability Cut Amplification & Deterministic Stoer-Wagner/Cut-Capacity Cross-Verifier** primitive for the RawGo ecosystem.
 

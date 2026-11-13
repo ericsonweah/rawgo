@@ -1,8 +1,8 @@
-# `rawgo-session` (`rawgo.local/primitives/session`)
+# `rawgo-session` (`github.com/ericsonweah/rawgo/primitives/session`)
 
 `rawgo-session` is a zero-third-party-dependency, standalone HTTP session management, multi-store persistence, concurrency-coherent, and security-hardened primitive for Go applications and the RawGo ecosystem.
 
-- **Module Path**: `rawgo.local/primitives/session` (local pre-publication module path; publication candidate: `github.com/<owner>/rawgo-session`)
+- **Module Path**: `github.com/ericsonweah/rawgo/primitives/session` (local pre-publication module path; publication candidate: `github.com/<owner>/rawgo-session`)
 - **Package Name**: `session`
 - **Go Toolchain**: Go 1.27.3 (`stdlib` only; zero external or `golang.org/x` dependencies; zero sibling RawGo primitive imports)
 
@@ -42,7 +42,7 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 func main() {

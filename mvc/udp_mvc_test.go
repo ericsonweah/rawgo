@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	rawudp "rawgo.local/primitives/udp"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
 )
 
 func TestMVCUDPIntegration(t *testing.T) {

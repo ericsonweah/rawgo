@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-myersdiff-patch
+module github.com/ericsonweah/rawgo/examples/sovereign-myersdiff-patch
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/bwt v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/lz77 v0.0.0
-	rawgo.local/primitives/myersdiff v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/vcs v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/bwt v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/lz77 v0.0.0
+	github.com/ericsonweah/rawgo/primitives/myersdiff v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/vcs v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/bwt => ../../primitives/bwt
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/lz77 => ../../primitives/lz77
-	rawgo.local/primitives/myersdiff => ../../primitives/myersdiff
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/vcs => ../../primitives/vcs
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/bwt => ../../primitives/bwt
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/lz77 => ../../primitives/lz77
+	github.com/ericsonweah/rawgo/primitives/myersdiff => ../../primitives/myersdiff
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/vcs => ../../primitives/vcs
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

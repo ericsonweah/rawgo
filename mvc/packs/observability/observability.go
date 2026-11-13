@@ -1,5 +1,5 @@
 // Package observability provides an opt-in Distributed Tracing, Dimensional APM/SLO Monitoring,
-// and Edge Web Application Firewall (WAF) domain composition pack for rawgo.local/mvc/core.
+// and Edge Web Application Firewall (WAF) domain composition pack for github.com/ericsonweah/rawgo/mvc/core.
 package observability
 
 import (
@@ -11,11 +11,11 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/mvc/core"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/telemetry"
-	"rawgo.local/primitives/waf"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	"github.com/ericsonweah/rawgo/primitives/waf"
 )
 
 // Options configures the Observability & WAF Extension pack.
@@ -50,9 +50,9 @@ func (p *Pack) Name() string { return "observability" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "telemetry", ModulePath: "rawgo.local/primitives/telemetry", Version: "v0.1.0"},
-		{Name: "monitor", ModulePath: "rawgo.local/primitives/monitor", Version: "v0.2.0"},
-		{Name: "waf", ModulePath: "rawgo.local/primitives/waf", Version: "v0.1.0"},
+		{Name: "telemetry", ModulePath: "github.com/ericsonweah/rawgo/primitives/telemetry", Version: "v0.1.0"},
+		{Name: "monitor", ModulePath: "github.com/ericsonweah/rawgo/primitives/monitor", Version: "v0.2.0"},
+		{Name: "waf", ModulePath: "github.com/ericsonweah/rawgo/primitives/waf", Version: "v0.1.0"},
 	}
 }
 

@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 
-	"rawgo.local/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/pm"
 )
 
 func main() {

@@ -1,6 +1,6 @@
 # `rawgo-sdspa` — Server-Driven Single Page Application Primitive
 
-`rawgo-sdspa` (`rawgo.local/primitives/sdspa`) is RawGo's standalone, 100% zero-third-party-dependency Server-Driven Single Page Application (SDSPA) primitive for Go. It extends Go's `net/http`, `html/template`, and native browser APIs so server-rendered HTML applications deliver fluid SPA navigation, multi-outlet DOM morphing, accessible progressive form enhancement, asset lifecycle management, intent/viewport prefetching, and optional Server-Sent Events (SSE) push updates—without client-side JavaScript frameworks, virtual DOM duplication, npm packages, bundlers, or mandatory WebSockets.
+`rawgo-sdspa` (`github.com/ericsonweah/rawgo/primitives/sdspa`) is RawGo's standalone, 100% zero-third-party-dependency Server-Driven Single Page Application (SDSPA) primitive for Go. It extends Go's `net/http`, `html/template`, and native browser APIs so server-rendered HTML applications deliver fluid SPA navigation, multi-outlet DOM morphing, accessible progressive form enhancement, asset lifecycle management, intent/viewport prefetching, and optional Server-Sent Events (SSE) push updates—without client-side JavaScript frameworks, virtual DOM duplication, npm packages, bundlers, or mandatory WebSockets.
 
 ---
 
@@ -38,7 +38,7 @@ Modern server-rendered Go web applications excel at reliability, SEO, fast first
 Within a Go module using local or published RawGo primitives:
 
 ```go
-import "rawgo.local/primitives/sdspa"
+import "github.com/ericsonweah/rawgo/primitives/sdspa"
 ```
 
 Initialize an `Engine` explicitly (importing `sdspa` starts zero background goroutines and creates zero global state):
@@ -114,7 +114,7 @@ err := eng.RenderPage(w, r, sdspa.Page{
 
 ## 5. RawGo MVC Integration
 
-`mvc.New` composes `rawgo.local/primitives/sdspa` directly onto `app.SDSPA` (`*sdspa.Engine`), mounts `/_sdspa`, installs `app.SDSPA.Wrap` on `app.Router`, wires session/principal state into `IsAuthenticated`, `SessionEpochProvider`, and `TopicAuthorizer`, forwards `sdspa.navigation` events onto `app.Events`, and calls `app.SDSPA.Shutdown(ctx)` during `app.Shutdown(ctx)`.
+`mvc.New` composes `github.com/ericsonweah/rawgo/primitives/sdspa` directly onto `app.SDSPA` (`*sdspa.Engine`), mounts `/_sdspa`, installs `app.SDSPA.Wrap` on `app.Router`, wires session/principal state into `IsAuthenticated`, `SessionEpochProvider`, and `TopicAuthorizer`, forwards `sdspa.navigation` events onto `app.Events`, and calls `app.SDSPA.Shutdown(ctx)` during `app.Shutdown(ctx)`.
 
 MVC controllers use the exact same `app.SDSPA.RenderPage`, `sdspa.Redirect`, `sdspa.ForceReload`, and `app.SDSPA.PushOOB` APIs as standalone Go handlers.
 
@@ -265,4 +265,4 @@ See [PERFORMANCE.md](PERFORMANCE.md) for full benchmark tables and methodology. 
 
 1. **Automatic Extraction Buffer Cap**: `Engine.Wrap` buffers HTML responses up to `MaxBufferedHTMLBytes` (default `4 MiB`) on SDSPA requests to extract outlets safely; responses larger than `4 MiB` or handlers calling `http.Flusher.Flush()` automatically fall back to direct unbuffered full-document streaming.
 2. **Inline Script Re-Execution**: Inline `<script>` tags inside morphed outlets do not auto-execute unless opted in via `data-sdspa-eval="always"` so third-party analytics snippets or non-idempotent inline scripts never double-execute unexpectedly.
-3. **External Module Path & License**: Uses local `rawgo.local/primitives/sdspa` until the repository owner selects a public domain module path and `LICENSE` grant (see [PUBLICATION_CHECKLIST.md](PUBLICATION_CHECKLIST.md)).
+3. **External Module Path & License**: Uses local `github.com/ericsonweah/rawgo/primitives/sdspa` until the repository owner selects a public domain module path and `LICENSE` grant (see [PUBLICATION_CHECKLIST.md](PUBLICATION_CHECKLIST.md)).

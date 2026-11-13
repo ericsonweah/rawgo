@@ -1,4 +1,4 @@
-# Changelog — `rawgo.local/primitives/storage` (`rawgo-fs`)
+# Changelog — `github.com/ericsonweah/rawgo/primitives/storage` (`rawgo-fs`)
 
 ## `v0.3.0` (2026-11-07)
 

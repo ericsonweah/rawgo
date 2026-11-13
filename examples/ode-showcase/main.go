@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/ode"
 )
 
 func newODEShowcaseMux() *http.ServeMux {
@@ -14,7 +14,7 @@ func newODEShowcaseMux() *http.ServeMux {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status":    "ok",
-			"primitive": "rawgo.local/primitives/ode",
+			"primitive": "github.com/ericsonweah/rawgo/primitives/ode",
 		})
 	})
 	mux.HandleFunc("/simulate", func(w http.ResponseWriter, r *http.Request) {

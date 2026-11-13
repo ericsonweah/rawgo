@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/fountain"
+	"github.com/ericsonweah/rawgo/primitives/fountain"
 )
 
-// FountainManager integrates the standalone rawgo.local/primitives/fountain Luby Transform
+// FountainManager integrates the standalone github.com/ericsonweah/rawgo/primitives/fountain Luby Transform
 // rateless erasure coding & algebraic syndrome subsystem into the RawGo MVC container.
 type FountainManager struct {
 	app            *App
@@ -67,7 +67,7 @@ func (m *FountainManager) registerRoutes() {
 		nib, syn, _ := fountain.Hamming74DecodeWithSyndrome(cw ^ (1 << 2))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":          "rawgo.local/primitives/fountain",
+			"primitive":          "github.com/ericsonweah/rawgo/primitives/fountain",
 			"status":             "ready",
 			"decoded_streams":    m.decodedStreams.Load(),
 			"sample_recovered":   err == nil && string(out) == string(sample),

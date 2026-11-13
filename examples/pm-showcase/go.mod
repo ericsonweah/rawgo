@@ -1,7 +1,7 @@
-module rawgo.local/examples/pm-showcase
+module github.com/ericsonweah/rawgo/examples/pm-showcase
 
 go 1.27
 
-require rawgo.local/primitives/pm v0.0.0
+require github.com/ericsonweah/rawgo/primitives/pm v0.0.0
 
-replace rawgo.local/primitives/pm => ../../primitives/pm
+replace github.com/ericsonweah/rawgo/primitives/pm => ../../primitives/pm

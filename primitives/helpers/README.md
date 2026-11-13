@@ -1,4 +1,4 @@
-# `rawgo-helpers` (`rawgo.local/primitives/helpers` `v0.2.0`)
+# `rawgo-helpers` (`github.com/ericsonweah/rawgo/primitives/helpers` `v0.2.0`)
 
 **`rawgo-helpers`** is RawGo's zero-dependency, high-performance collection of idiomatic Go utilities across strings and text formatting, overflow-safe mathematics and statistical aggregation, DST-safe calendar and business-day time handling, generic slice/map diffing and transformations, diagnostic type conversions, URL/path builders, and panic-safe/context-aware control flow.
 

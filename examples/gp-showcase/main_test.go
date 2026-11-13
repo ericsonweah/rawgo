@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"rawgo.local/primitives/gp"
+	"github.com/ericsonweah/rawgo/primitives/gp"
 )
 
 func TestGPShowcaseEndToEnd(t *testing.T) {

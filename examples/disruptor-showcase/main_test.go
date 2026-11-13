@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/disruptor"
+	"github.com/ericsonweah/rawgo/primitives/disruptor"
 )
 
 func TestDisruptorShowcaseEndToEnd(t *testing.T) {

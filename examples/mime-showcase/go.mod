@@ -1,7 +1,7 @@
-module rawgo.local/examples/mime-showcase
+module github.com/ericsonweah/rawgo/examples/mime-showcase
 
 go 1.27
 
-require rawgo.local/primitives/mime v0.1.0
+require github.com/ericsonweah/rawgo/primitives/mime v0.1.0
 
-replace rawgo.local/primitives/mime => ../../primitives/mime
+replace github.com/ericsonweah/rawgo/primitives/mime => ../../primitives/mime

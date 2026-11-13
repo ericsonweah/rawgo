@@ -1,4 +1,4 @@
-# rawgo.local/primitives/repair
+# github.com/ericsonweah/rawgo/primitives/repair
 
 Zero-dependency standalone Go implementation of **N. Jesper Larsson & Alistair Moffat's `Re-Pair` (1999) Recursive Digram Pairing Straight-Line Grammar (`SLG`) Compressor** & Compressed Grammar Query Engine:
 

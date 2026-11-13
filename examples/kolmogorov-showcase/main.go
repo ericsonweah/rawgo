@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/kolmogorov"
+	"github.com/ericsonweah/rawgo/primitives/kolmogorov"
 )
 
 func main() {

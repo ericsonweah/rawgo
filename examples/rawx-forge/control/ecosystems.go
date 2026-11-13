@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 // BuildEcosystemReleaseRequest describes inputs for building and Ed25519-signing an OCI release

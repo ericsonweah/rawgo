@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/helpers"
+	"github.com/ericsonweah/rawgo/primitives/helpers"
 )
 
 func FuzzTokenizeQuotedAndSlug(f *testing.F) {

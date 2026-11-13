@@ -1,7 +1,7 @@
-module rawgo.local/examples/sdspa-showcase
+module github.com/ericsonweah/rawgo/examples/sdspa-showcase
 
 go 1.27
 
-require rawgo.local/primitives/sdspa v0.1.0
+require github.com/ericsonweah/rawgo/primitives/sdspa v0.1.0
 
-replace rawgo.local/primitives/sdspa => ../../primitives/sdspa
+replace github.com/ericsonweah/rawgo/primitives/sdspa => ../../primitives/sdspa

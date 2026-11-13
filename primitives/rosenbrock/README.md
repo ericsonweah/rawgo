@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/rosenbrock`
+# `github.com/ericsonweah/rawgo/primitives/rosenbrock`
 
 Zero-third-party-dependency **Hairer & Wanner (1996, Ch. IV.7 & VI.3)** 4th-order stiffly-accurate $L$-stable **Linearly-Implicit Rosenbrock-Wanner (`RODAS4` / `ROS3P`)** integrator for stiff ODEs and singular-mass-matrix Index-1 Differential-Algebraic Equations $M y' = f(t, y)$.
 

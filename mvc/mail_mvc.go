@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/mail"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/mail"
 )
 
 type mvcMailTransport struct {

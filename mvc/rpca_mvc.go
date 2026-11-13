@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/rpca"
+	"github.com/ericsonweah/rawgo/primitives/rpca"
 )
 
 // RPCAManager exposes primitives/rpca through the MVC application layer.
@@ -40,7 +40,7 @@ func (a *App) configureRPCAIntegration() error {
 		a.Router.Get("/_rawgo/rpca/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":           "rawgo.local/primitives/rpca",
+				"primitive":           "github.com/ericsonweah/rawgo/primitives/rpca",
 				"status":              "ready",
 				"decompositions":      mgr.decompositions.Load(),
 				"last_recovered_rank": mgr.lastRecoveredRank.Load(),

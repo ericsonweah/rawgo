@@ -1,7 +1,7 @@
-module rawgo.local/examples/crypto-showcase
+module github.com/ericsonweah/rawgo/examples/crypto-showcase
 
 go 1.27
 
-require rawgo.local/primitives/crypto v0.1.0
+require github.com/ericsonweah/rawgo/primitives/crypto v0.1.0
 
-replace rawgo.local/primitives/crypto => ../../primitives/crypto
+replace github.com/ericsonweah/rawgo/primitives/crypto => ../../primitives/crypto

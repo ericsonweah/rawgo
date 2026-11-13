@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/pdr"
+	"github.com/ericsonweah/rawgo/primitives/pdr"
 )
 
 // PDRManager exposes Aaron Bradley's IC3 / Property-Directed Reachability (PDR)
@@ -45,7 +45,7 @@ func (a *App) configurePDRIntegration() error {
 		bench, err := pdr.Prove(pdr.BuildPipelinedArbiterSafeBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                     "rawgo.local/primitives/pdr",
+			"primitive":                     "github.com/ericsonweah/rawgo/primitives/pdr",
 			"runs_served":                   m.runs.Load(),
 			"last_sat_calls":                m.lastSATCnt.Load(),
 			"inductive_invariant_verified":  err == nil && bench.Safe && bench.InitiationVerified && bench.ConsecutionVerified && bench.SafetyEntailmentVerified,

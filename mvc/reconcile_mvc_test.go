@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/reconcile"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func newReconcileTestApp(t *testing.T, customCfg *reconcile.Config) *App {
@@ -45,13 +45,13 @@ func TestMVCReconcileIntegrationLifecycleOperationsAndHTTP(t *testing.T) {
 	// Verify reconcile is listed in IntegratedPrimitives()
 	foundPrimitive := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "reconcile" && p.ModulePath == "rawgo.local/primitives/reconcile" {
+		if p.Name == "reconcile" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/reconcile" {
 			foundPrimitive = true
 			break
 		}
 	}
 	if !foundPrimitive {
-		t.Fatalf("expected rawgo.local/primitives/reconcile in IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/reconcile in IntegratedPrimitives()")
 	}
 
 	if app.Reconcile == nil || app.ReconcileLedger == nil || app.ReconcileRouter == nil {

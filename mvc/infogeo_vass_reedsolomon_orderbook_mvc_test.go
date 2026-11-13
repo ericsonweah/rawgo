@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 func TestMVCInfoGeoAmariVASSKarpMillerReedSolomonForneyAndOrderBookAlmgrenChrissEndToEnd(t *testing.T) {

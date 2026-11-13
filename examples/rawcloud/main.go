@@ -16,12 +16,12 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/mcp"
-	"rawgo.local/primitives/pdf"
-	"rawgo.local/primitives/quic"
-	"rawgo.local/primitives/rpc"
-	"rawgo.local/primitives/sqlite"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
 )
 
 func main() {
@@ -441,7 +441,7 @@ func cmdSelfCheck(args []string, stdout, stderr io.Writer) int {
 
 	summary := map[string]any{
 		"status":            "PASS",
-		"kernel":            "rawgo.local/mvc/core",
+		"kernel":            "github.com/ericsonweah/rawgo/mvc/core",
 		"active_primitives": 41,
 		"extensions":        rpcStats.Extensions,
 		"sqlite_version":    sqlite.Version,

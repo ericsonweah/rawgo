@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/logger"
+	"github.com/ericsonweah/rawgo/primitives/logger"
 )
 
 func TestRunShowcase(t *testing.T) {

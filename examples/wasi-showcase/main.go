@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/wasi"
+	"github.com/ericsonweah/rawgo/primitives/wasi"
 )
 
 func runDemo() (map[string]any, error) {

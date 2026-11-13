@@ -4,7 +4,7 @@
 
 | Check | Status | Evidence |
 | :--- | :--- | :--- |
-| Module path declared (`rawgo.local/primitives/unified`) | **PASS** | `primitives/unified/go.mod` |
+| Module path declared (`github.com/ericsonweah/rawgo/primitives/unified`) | **PASS** | `primitives/unified/go.mod` |
 | Zero `require` or `replace` directives in `go.mod` | **PASS** | `primitives/unified/go.mod` (only `module` and `go 1.27`) |
 | Zero `go.sum` or external module fetches (`GOPROXY=off`) | **PASS** | Verified with `GOWORK=off GOPROXY=off go test -race ./...` |
 | Zero imports of `rawgo-http`, `rawgo-tcp`, `rawgo-ws`, `rawgo-udp`, or `mvc` | **PASS** | Verified via `go list -deps ./...` and isolated `/tmp` directory build |
@@ -29,6 +29,6 @@
 ## 3. Unresolved Public Metadata (External Publication Blockers)
 
 Per `AGENTS.md`:
-- **Public Module Path**: Currently uses local placeholder `rawgo.local/primitives/unified`. Before pushing to a public VCS host, replace `rawgo.local/primitives/unified` with the user-authorized domain/repository path across `go.mod` and internal subpackage imports (`uhttp`, `utcp`, `uws`, `uudp`).
+- **Public Module Path**: Currently uses local placeholder `github.com/ericsonweah/rawgo/primitives/unified`. Before pushing to a public VCS host, replace `github.com/ericsonweah/rawgo/primitives/unified` with the user-authorized domain/repository path across `go.mod` and internal subpackage imports (`uhttp`, `utcp`, `uws`, `uudp`).
 - **License Owner / Copyright Year**: Placeholder MIT license in `primitives/unified/LICENSE` awaits final legal owner metadata from the user.
 - **Remote VCS / Tagging**: No remote git repository or credentials have been supplied; `v0.1.0` is prepared locally.

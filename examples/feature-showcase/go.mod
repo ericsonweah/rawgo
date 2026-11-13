@@ -1,7 +1,7 @@
-module rawgo.local/examples/feature-showcase
+module github.com/ericsonweah/rawgo/examples/feature-showcase
 
 go 1.27
 
-require rawgo.local/primitives/feature v0.1.0
+require github.com/ericsonweah/rawgo/primitives/feature v0.1.0
 
-replace rawgo.local/primitives/feature => ../../primitives/feature
+replace github.com/ericsonweah/rawgo/primitives/feature => ../../primitives/feature

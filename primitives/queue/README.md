@@ -1,4 +1,4 @@
-# `rawgo-queue` (`rawgo.local/primitives/queue`)
+# `rawgo-queue` (`github.com/ericsonweah/rawgo/primitives/queue`)
 
 `rawgo-queue` is RawGo's self-contained, zero-third-party-dependency background job queue, pull-based reservation engine, workflow orchestrator, and periodic cron scheduler. It uses only the Go standard library and imports zero sibling RawGo primitives or MVC packages.
 
@@ -106,4 +106,4 @@ q.StartWorkers(ctx, 4)
 
 ### MVC Composition vs. Standalone Mode
 
-`rawgo.local/mvc` composes `*queue.Queue` and `*queue.Scheduler` directly via their public APIs (`app.Queue`, `app.Scheduler`). In MVC mode, `mvc.New` defaults `StoragePath` to `<DataDir>/queue.json` (when `DataDir` is configured) and wires `app.Observer` into `q.SetObserver`. Semantics, WAL framing, and APIs are identical in both standalone and MVC modes.
+`github.com/ericsonweah/rawgo/mvc` composes `*queue.Queue` and `*queue.Scheduler` directly via their public APIs (`app.Queue`, `app.Scheduler`). In MVC mode, `mvc.New` defaults `StoragePath` to `<DataDir>/queue.json` (when `DataDir` is configured) and wires `app.Observer` into `q.SetObserver`. Semantics, WAL framing, and APIs are identical in both standalone and MVC modes.

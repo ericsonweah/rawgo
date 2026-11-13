@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/search"
 )
 
 func TestStandaloneSearchShowcase_EndToEnd(t *testing.T) {

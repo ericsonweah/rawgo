@@ -1,4 +1,4 @@
-# Changelog — `rawgo.local/primitives/image`
+# Changelog — `github.com/ericsonweah/rawgo/primitives/image`
 
 ## `v0.1.0`
 

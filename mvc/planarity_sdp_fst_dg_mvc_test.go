@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/dg"
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/fst"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/planarity"
-	"rawgo.local/primitives/sdp"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/dg"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/fst"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/planarity"
+	"github.com/ericsonweah/rawgo/primitives/sdp"
 )
 
 func TestMVCPlanarityLRSDPMaxCutFSTTransducerAndNodalDGEndToEnd(t *testing.T) {

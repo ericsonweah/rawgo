@@ -1,4 +1,4 @@
-# rawgo.local/primitives/geodb
+# github.com/ericsonweah/rawgo/primitives/geodb
 
 Standalone zero-dependency Multi-Region Geo-Distributed SQL/Document Partition Placement, Sovereignty Zone Residency Compiler, and Latency-Aware Causal Read-Replica Router for RawGo.
 

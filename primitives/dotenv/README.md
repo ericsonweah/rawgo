@@ -1,4 +1,4 @@
-# `rawgo-dotenv` (`rawgo.local/primitives/dotenv`)
+# `rawgo-dotenv` (`github.com/ericsonweah/rawgo/primitives/dotenv`)
 
 `rawgo-dotenv` is RawGo's zero-dependency, security-hardened, high-throughput Go environment-file parsing, variable-resolution, multi-file layering, and diagnostic primitive.
 
@@ -20,14 +20,14 @@ It works identically in **standalone Go programs** (standard `net/http`, CLI too
 ## Supported Go Versions & Module Import
 
 - **Go Toolchain**: Go `1.27+` (`CGO_ENABLED=0` supported across Linux, macOS, and Windows).
-- **Local Pre-Publication Module Path**: `rawgo.local/primitives/dotenv` (until the project owner assigns a public domain/repository module path and SPDX license).
+- **Local Pre-Publication Module Path**: `github.com/ericsonweah/rawgo/primitives/dotenv` (until the project owner assigns a public domain/repository module path and SPDX license).
 
 In a local consumer `go.mod`:
 
 ```go
-require rawgo.local/primitives/dotenv v0.1.0
+require github.com/ericsonweah/rawgo/primitives/dotenv v0.1.0
 
-replace rawgo.local/primitives/dotenv => ../primitives/dotenv
+replace github.com/ericsonweah/rawgo/primitives/dotenv => ../primitives/dotenv
 ```
 
 ---
@@ -44,7 +44,7 @@ import (
 	"log/slog"
 	"os"
 
-	"rawgo.local/primitives/dotenv"
+	"github.com/ericsonweah/rawgo/primitives/dotenv"
 )
 
 func main() {

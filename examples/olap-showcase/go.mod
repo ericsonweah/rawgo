@@ -1,7 +1,7 @@
-module rawgo.local/examples/olap-showcase
+module github.com/ericsonweah/rawgo/examples/olap-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/olap v0.0.0
+require github.com/ericsonweah/rawgo/primitives/olap v0.0.0
 
-replace rawgo.local/primitives/olap => ../../primitives/olap
+replace github.com/ericsonweah/rawgo/primitives/olap => ../../primitives/olap

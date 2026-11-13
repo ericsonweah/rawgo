@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-cyk-pcfg
+module github.com/ericsonweah/rawgo/examples/sovereign-cyk-pcfg
 
 go 1.27
 
 require (
-	rawgo.local/primitives/cyk v0.0.0
-	rawgo.local/primitives/earley v0.0.0
-	rawgo.local/primitives/html v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/ukkonen v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/cyk v0.0.0
+	github.com/ericsonweah/rawgo/primitives/earley v0.0.0
+	github.com/ericsonweah/rawgo/primitives/html v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/ukkonen v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/cyk => ../../primitives/cyk
-	rawgo.local/primitives/earley => ../../primitives/earley
-	rawgo.local/primitives/html => ../../primitives/html
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/ukkonen => ../../primitives/ukkonen
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/cyk => ../../primitives/cyk
+	github.com/ericsonweah/rawgo/primitives/earley => ../../primitives/earley
+	github.com/ericsonweah/rawgo/primitives/html => ../../primitives/html
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/ukkonen => ../../primitives/ukkonen
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

@@ -1,7 +1,7 @@
-module rawgo.local/examples/dsp-showcase
+module github.com/ericsonweah/rawgo/examples/dsp-showcase
 
 go 1.27
 
-require rawgo.local/primitives/dsp v0.1.0
+require github.com/ericsonweah/rawgo/primitives/dsp v0.1.0
 
-replace rawgo.local/primitives/dsp => ../../primitives/dsp
+replace github.com/ericsonweah/rawgo/primitives/dsp => ../../primitives/dsp

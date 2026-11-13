@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/mtl"
+	"github.com/ericsonweah/rawgo/primitives/mtl"
 )
 
 // MTLManager exposes Allen's 13 Interval Algebra path-consistency solver and Metric Temporal Logic quantitative robustness monitor in MVC.

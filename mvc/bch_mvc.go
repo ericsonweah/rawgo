@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/bch"
+	"github.com/ericsonweah/rawgo/primitives/bch"
 )
 
 // BCHManager exposes Bose-Chaudhuri-Hocquenghem (BCH) Cyclic Algebraic Block Codes over GF(2^m)
@@ -45,7 +45,7 @@ func (a *App) configureBCHIntegration() error {
 		bench, err := bch.Solve(bch.BuildBCH15_7_2DoubleErrorBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                             "rawgo.local/primitives/bch",
+			"primitive":                             "github.com/ericsonweah/rawgo/primitives/bch",
 			"solves_served":                         m.solves.Load(),
 			"last_corrected_errors":                 m.lastCorrectedT.Load(),
 			"generator_roots_zero_verified":         err == nil && bench.GeneratorRootsZeroVerified,

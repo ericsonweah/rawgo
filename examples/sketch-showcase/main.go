@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/sketch"
+	"github.com/ericsonweah/rawgo/primitives/sketch"
 )
 
 func runDemo() (uint64, uint64, float64, bool) {

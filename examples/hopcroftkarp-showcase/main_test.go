@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/hopcroftkarp"
+	"github.com/ericsonweah/rawgo/primitives/hopcroftkarp"
 )
 
 func TestHopcroftKarpShowcase(t *testing.T) {

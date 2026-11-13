@@ -7,14 +7,14 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/disruptor"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/ledger"
+	"github.com/ericsonweah/rawgo/primitives/disruptor"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
 )
 
 // DisruptorManager integrates the standalone LMAX Disruptor-style lock-free RingBuffer
-// and deterministic price-time priority Limit-Order Book (`rawgo.local/primitives/disruptor`)
-// with `app.Ledger` (`rawgo.local/primitives/ledger`) for instant double-entry settlement.
+// and deterministic price-time priority Limit-Order Book (`github.com/ericsonweah/rawgo/primitives/disruptor`)
+// with `app.Ledger` (`github.com/ericsonweah/rawgo/primitives/ledger`) for instant double-entry settlement.
 type DisruptorManager struct {
 	mu         sync.Mutex
 	app        *App
@@ -127,7 +127,7 @@ func (m *DisruptorManager) registerRoutes() {
 		receipts := len(m.Receipts)
 		m.mu.Unlock()
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"primitive":      "rawgo.local/primitives/disruptor",
+			"primitive":      "github.com/ericsonweah/rawgo/primitives/disruptor",
 			"symbol":         snap.Symbol,
 			"ring_capacity":  m.Engine.Ring.Capacity(),
 			"cursor":         m.Engine.Ring.Cursor(),

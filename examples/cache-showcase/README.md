@@ -1,6 +1,6 @@
 # RawGo Cache Standalone Showcase (`examples/cache-showcase`)
 
-Demonstrates consuming **`rawgo-cache`** (`rawgo.local/primitives/cache`) directly inside an ordinary Go standard-library `net/http` service with **zero RawGo MVC bootstrap, zero sibling primitives, and zero third-party packages**.
+Demonstrates consuming **`rawgo-cache`** (`github.com/ericsonweah/rawgo/primitives/cache`) directly inside an ordinary Go standard-library `net/http` service with **zero RawGo MVC bootstrap, zero sibling primitives, and zero third-party packages**.
 
 ## Capabilities Demonstrated
 

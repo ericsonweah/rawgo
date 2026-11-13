@@ -8,11 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/mcp"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
 )
 
-// MCPManager integrates rawgo.local/primitives/mcp into mvc.App, exposing a Streamable
+// MCPManager integrates github.com/ericsonweah/rawgo/primitives/mcp into mvc.App, exposing a Streamable
 // HTTP + SSE Model Context Protocol server at /_mcp and bridging registered MVC business
 // operations, routes, and redacted config snapshots as native MCP tools and resources.
 type MCPManager struct {

@@ -1,3 +1,3 @@
-module rawgo.local/primitives/geo
+module github.com/ericsonweah/rawgo/primitives/geo
 
 go 1.27

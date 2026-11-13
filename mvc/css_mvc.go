@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"rawgo.local/primitives/css"
+	"github.com/ericsonweah/rawgo/primitives/css"
 )
 
 func (app *App) configureCSSIntegration(opts *css.BundleOptions) error {
@@ -33,7 +33,7 @@ func (app *App) configureCSSIntegration(opts *css.BundleOptions) error {
 	if app.Assets != nil {
 		// Register canonical rawgo-css bundles directly into the MVC AssetManager
 		// so {{asset "rawgo.css"}} and {{asset "rawgo-scoped.css"}} serve the exact
-		// standalone rawgo.local/primitives/css stylesheets.
+		// standalone github.com/ericsonweah/rawgo/primitives/css stylesheets.
 		app.Assets.Register("rawgo.css", "text/css; charset=utf-8", bundle.Bytes)
 		app.Assets.Register("rawgo-scoped.css", "text/css; charset=utf-8", css.ScopedStylesheetBytes())
 	}

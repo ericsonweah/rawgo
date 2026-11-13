@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/pwa"
+	"github.com/ericsonweah/rawgo/primitives/pwa"
 )
 
 func TestStandalonePWAShowcaseEndToEnd(t *testing.T) {

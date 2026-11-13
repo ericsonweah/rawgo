@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/tropical`
+# `github.com/ericsonweah/rawgo/primitives/tropical`
 
 Zero-dependency Tropical Geometry & Idempotent Semiring Algebra ($\min\text{-}\plus$ and $\max\text{-}\plus$), Tropical Matrix Multiplication $A \otimes B$, Kleene Star Closure $A^* = I \oplus A \oplus A^{\otimes 2} \oplus \dots$, Karp's $O(n^3)$ Minimum/Maximum Mean Cycle Weight ($\lambda^*$) Algorithm, and Max-Plus Discrete-Event Throughput Engine.
 

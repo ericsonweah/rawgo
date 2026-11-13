@@ -1,7 +1,7 @@
-module rawgo.local/examples/hopcroftkarp-showcase
+module github.com/ericsonweah/rawgo/examples/hopcroftkarp-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/hopcroftkarp v0.1.0
+require github.com/ericsonweah/rawgo/primitives/hopcroftkarp v0.1.0
 
-replace rawgo.local/primitives/hopcroftkarp => ../../primitives/hopcroftkarp
+replace github.com/ericsonweah/rawgo/primitives/hopcroftkarp => ../../primitives/hopcroftkarp

@@ -1,5 +1,5 @@
 // Command push-showcase demonstrates RawGo's standalone Web Push primitive
-// (rawgo.local/primitives/push) in an ordinary Go net/http application with
+// (github.com/ericsonweah/rawgo/primitives/push) in an ordinary Go net/http application with
 // server-rendered HTML, vanilla JavaScript Service Worker registration,
 // authenticated multi-device subscription management, CSRF protection,
 // VAPID key rotation & revisit reconciliation, and encrypted RFC 8291 delivery.
@@ -24,7 +24,7 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/push"
+	"github.com/ericsonweah/rawgo/primitives/push"
 )
 
 // AuthPrincipal represents the authenticated user and tenant bound to the server session.

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/voronoi`
+# `github.com/ericsonweah/rawgo/primitives/voronoi`
 
 Standalone, zero-dependency Bounded Voronoi Tessellation, **Stuart Lloyd Centroidal Voronoi Tessellation (`CVT`)** Gersho quantization energy minimizer, and **Robin Sibson $C^1$ Natural-Neighbor** stolen-area coordinate engine.
 

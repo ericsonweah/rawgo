@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-hopcroftkarp-dm
+module github.com/ericsonweah/rawgo/examples/sovereign-hopcroftkarp-dm
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/dinic v0.1.0
-	rawgo.local/primitives/hopcroftkarp v0.1.0
-	rawgo.local/primitives/live v0.10.0
-	rawgo.local/primitives/matching v0.1.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/tarjan v0.1.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/dinic v0.1.0
+	github.com/ericsonweah/rawgo/primitives/hopcroftkarp v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.10.0
+	github.com/ericsonweah/rawgo/primitives/matching v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/tarjan v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/dinic => ../../primitives/dinic
-	rawgo.local/primitives/hopcroftkarp => ../../primitives/hopcroftkarp
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/matching => ../../primitives/matching
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/tarjan => ../../primitives/tarjan
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/dinic => ../../primitives/dinic
+	github.com/ericsonweah/rawgo/primitives/hopcroftkarp => ../../primitives/hopcroftkarp
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/matching => ../../primitives/matching
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/tarjan => ../../primitives/tarjan
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

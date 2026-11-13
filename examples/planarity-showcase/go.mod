@@ -1,7 +1,7 @@
-module rawgo.local/examples/planarity-showcase
+module github.com/ericsonweah/rawgo/examples/planarity-showcase
 
 go 1.26
 
-require rawgo.local/primitives/planarity v0.0.0
+require github.com/ericsonweah/rawgo/primitives/planarity v0.0.0
 
-replace rawgo.local/primitives/planarity => ../../primitives/planarity
+replace github.com/ericsonweah/rawgo/primitives/planarity => ../../primitives/planarity

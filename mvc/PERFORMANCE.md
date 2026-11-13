@@ -1,4 +1,4 @@
-# Performance & Composition Overhead — `rawgo-mvc` (`rawgo.local/mvc`)
+# Performance & Composition Overhead — `rawgo-mvc` (`github.com/ericsonweah/rawgo/mvc`)
 
 ## Environment
 

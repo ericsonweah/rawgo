@@ -1,4 +1,4 @@
-# `rawgo-payment` (`rawgo.local/primitives/payment`)
+# `rawgo-payment` (`github.com/ericsonweah/rawgo/primitives/payment`)
 
 **Version:** `v0.1.0`  
 **Go Version:** `go 1.27`  
@@ -40,7 +40,7 @@ import (
 	"context"
 	"fmt"
 
-	"rawgo.local/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/payment"
 )
 
 func main() {

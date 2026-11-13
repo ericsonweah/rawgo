@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/timedauto"
+	"github.com/ericsonweah/rawgo/primitives/timedauto"
 )
 
 // TimedAutoManager exposes Alur-Dill Timed Automata DBM clock-zone reachability and

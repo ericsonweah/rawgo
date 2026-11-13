@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/anomaly"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/anomaly"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
 )
 
 // AnomalyManager integrates the standalone Holt-Winters, Seasonal Hybrid ESD &

@@ -1,4 +1,4 @@
-# `rawgo-assets` (`rawgo.local/primitives/assets`)
+# `rawgo-assets` (`github.com/ericsonweah/rawgo/primitives/assets`)
 
 `rawgo-assets` is a 100% zero-third-party-dependency, standalone Go asset subsystem covering safe source confinement, reproducible preparation and manifests, browser ES module and CSS reference preservation, W3C Subresource Integrity (SRI), RFC 9110 / RFC 9111 HTTP caching/conditional/range/encoding semantics, and zero-downtime release transitions with rollback.
 
@@ -6,9 +6,9 @@
 
 ## 1. Architectural Guarantees
 
-- **Zero External or Sibling Primitive Dependencies**: Uses only the Go standard library (`go 1.27`). Does not import `rawgo-http`, `rawgo-storage`, `rawgo-view`, `rawgo-cache`, `rawgo-config`, `rawgo-logger`, `rawgo-console`, `rawgo-router`, or `rawgo.local/mvc`.
+- **Zero External or Sibling Primitive Dependencies**: Uses only the Go standard library (`go 1.27`). Does not import `rawgo-http`, `rawgo-storage`, `rawgo-view`, `rawgo-cache`, `rawgo-config`, `rawgo-logger`, `rawgo-console`, `rawgo-router`, or `github.com/ericsonweah/rawgo/mvc`.
 - **No Frontend Build Tooling Required**: Requires no npm, Node.js, bundler, or external binary. Developers ship browser-ready ES modules, CSS, fonts, SVG, images, and media directly.
-- **Explicit Lifecycle Ownership**: Importing `rawgo.local/primitives/assets` never starts background goroutines, opens listeners, launches file watchers, or mutates global state.
+- **Explicit Lifecycle Ownership**: Importing `github.com/ericsonweah/rawgo/primitives/assets` never starts background goroutines, opens listeners, launches file watchers, or mutates global state.
 
 ---
 
@@ -37,7 +37,7 @@ import (
 	"fmt"
 	"log"
 
-	"rawgo.local/primitives/assets"
+	"github.com/ericsonweah/rawgo/primitives/assets"
 )
 
 func main() {
@@ -68,7 +68,7 @@ import (
 	"log"
 	"net/http"
 
-	"rawgo.local/primitives/assets"
+	"github.com/ericsonweah/rawgo/primitives/assets"
 )
 
 func main() {
@@ -219,4 +219,4 @@ During `Prepare`, `rawgo-assets` uses dedicated lexical state machines (never na
 
 ### Compatibility & Migration from `view.AssetManager`
 - Existing applications using `view.AssetManager` continue to work unchanged.
-- In RawGo MVC (`rawgo.local/mvc`), `app.Assets` (`*view.AssetManager`) is preserved for backward compatibility while `app.AssetServer` (`*assets.Server`) and `app.AssetResolver` (`*assets.Resolver`) provide the full `rawgo-assets` pipeline, template helpers (`assetUrl`, `assetSRI`, `assetScriptTag`, `assetStyleTag`, `assetPreloadTag`), and CLI commands (`assets:prepare`, `assets:verify`, `assets:prune`, `assets:rollback`).
+- In RawGo MVC (`github.com/ericsonweah/rawgo/mvc`), `app.Assets` (`*view.AssetManager`) is preserved for backward compatibility while `app.AssetServer` (`*assets.Server`) and `app.AssetResolver` (`*assets.Resolver`) provide the full `rawgo-assets` pipeline, template helpers (`assetUrl`, `assetSRI`, `assetScriptTag`, `assetStyleTag`, `assetPreloadTag`), and CLI commands (`assets:prepare`, `assets:verify`, `assets:prune`, `assets:rollback`).

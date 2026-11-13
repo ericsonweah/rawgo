@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/concurrency"
-	"rawgo.local/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/concurrency"
+	"github.com/ericsonweah/rawgo/primitives/event"
 )
 
 func (app *App) configureConcurrencyIntegration(customExecCfg *concurrency.ExecutorConfig, customBudgetCfg *concurrency.BudgetConfig) error {

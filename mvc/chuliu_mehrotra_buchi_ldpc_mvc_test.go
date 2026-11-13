@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/buchi"
-	"rawgo.local/primitives/chuliu"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/fountain"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/kripke"
-	"rawgo.local/primitives/ldpc"
-	"rawgo.local/primitives/mehrotra"
-	"rawgo.local/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/buchi"
+	"github.com/ericsonweah/rawgo/primitives/chuliu"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/fountain"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/ldpc"
+	"github.com/ericsonweah/rawgo/primitives/mehrotra"
+	"github.com/ericsonweah/rawgo/primitives/opt"
 )
 
 func TestMVCChuLiuArborescenceMehrotraIPMBuchiLTLAndLDPCGallagerEndToEnd(t *testing.T) {

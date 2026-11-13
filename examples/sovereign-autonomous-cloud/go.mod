@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-autonomous-cloud
+module github.com/ericsonweah/rawgo/examples/sovereign-autonomous-cloud
 
 go 1.27
 
 require (
-	rawgo.local/primitives/deploy v0.1.0
-	rawgo.local/primitives/discovery v0.1.0
-	rawgo.local/primitives/raft v0.1.0
-	rawgo.local/primitives/reconcile v0.1.0
-	rawgo.local/primitives/resilience v0.1.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/telemetry v0.1.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/deploy v0.1.0
+	github.com/ericsonweah/rawgo/primitives/discovery v0.1.0
+	github.com/ericsonweah/rawgo/primitives/raft v0.1.0
+	github.com/ericsonweah/rawgo/primitives/reconcile v0.1.0
+	github.com/ericsonweah/rawgo/primitives/resilience v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/telemetry v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/deploy => ../../primitives/deploy
-	rawgo.local/primitives/discovery => ../../primitives/discovery
-	rawgo.local/primitives/raft => ../../primitives/raft
-	rawgo.local/primitives/reconcile => ../../primitives/reconcile
-	rawgo.local/primitives/resilience => ../../primitives/resilience
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/telemetry => ../../primitives/telemetry
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/deploy => ../../primitives/deploy
+	github.com/ericsonweah/rawgo/primitives/discovery => ../../primitives/discovery
+	github.com/ericsonweah/rawgo/primitives/raft => ../../primitives/raft
+	github.com/ericsonweah/rawgo/primitives/reconcile => ../../primitives/reconcile
+	github.com/ericsonweah/rawgo/primitives/resilience => ../../primitives/resilience
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/telemetry => ../../primitives/telemetry
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

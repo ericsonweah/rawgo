@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	showcase "rawgo.local/examples/sdspa-showcase"
+	showcase "github.com/ericsonweah/rawgo/examples/sdspa-showcase"
 )
 
 func main() {

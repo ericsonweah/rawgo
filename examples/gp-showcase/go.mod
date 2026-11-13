@@ -1,7 +1,7 @@
-module rawgo.local/examples/gp-showcase
+module github.com/ericsonweah/rawgo/examples/gp-showcase
 
 go 1.25.8
 
-require rawgo.local/primitives/gp v0.0.0
+require github.com/ericsonweah/rawgo/primitives/gp v0.0.0
 
-replace rawgo.local/primitives/gp => ../../primitives/gp
+replace github.com/ericsonweah/rawgo/primitives/gp => ../../primitives/gp

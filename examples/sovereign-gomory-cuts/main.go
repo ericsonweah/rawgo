@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/dlx"
-	"rawgo.local/primitives/gomory"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/smt"
-	"rawgo.local/primitives/solver"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/dlx"
+	"github.com/ericsonweah/rawgo/primitives/gomory"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/smt"
+	"github.com/ericsonweah/rawgo/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // GomoryStageRow summarizes one stage of the Sovereign Gomory Mixed-Integer Cutting-Plane & Polyhedral MILP Studio.

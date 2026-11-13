@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/lbm"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sim"
-	"rawgo.local/primitives/sph"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/vortex"
+	"github.com/ericsonweah/rawgo/primitives/lbm"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/sph"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/vortex"
 )
 
 // VortexContinuumRow represents a row in the Stratosphere v0.7 LiveDataGrid for Biot-Savart Vortex, SPH, and LBM solvers.

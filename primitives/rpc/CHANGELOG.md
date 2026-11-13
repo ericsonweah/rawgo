@@ -1,4 +1,4 @@
-# Changelog — `rawgo-rpc` (`rawgo.local/primitives/rpc`)
+# Changelog — `rawgo-rpc` (`github.com/ericsonweah/rawgo/primitives/rpc`)
 
 All notable changes to `rawgo-rpc` are documented in this file.
 

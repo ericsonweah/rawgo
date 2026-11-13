@@ -1,6 +1,6 @@
 # RawGo Hash Standalone Showcase (`examples/hash-showcase`)
 
-Demonstrates consuming `rawgo.local/primitives/hash` (`rawgo-hash`) directly in an ordinary Go application without RawGo MVC:
+Demonstrates consuming `github.com/ericsonweah/rawgo/primitives/hash` (`rawgo-hash`) directly in an ordinary Go application without RawGo MVC:
 
 1. **Single-Pass Multi-Algorithm Streaming & W3C SRI**: Computes `SHA-256`, `SHA-384`, and `BLAKE2b-256` digests in one streaming pass and verifies W3C Subresource Integrity (`SRI`) attributes.
 2. **Password Hashing & Transparent Migration**: Hashes a password with `PBKDF2-SHA256`, inspects parameters, and transparently upgrades it to `Argon2id` (`v=19`) on login via `PasswordManager.VerifyAndUpgrade`.

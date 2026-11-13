@@ -18,13 +18,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/delaunay"
-	"rawgo.local/primitives/geo"
-	"rawgo.local/primitives/lbm"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sim"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/geo"
+	"github.com/ericsonweah/rawgo/primitives/lbm"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // PorousCFDReport summarizes the complete porous-media LBM CFD and Delaunay-Voronoi sensor mesh verification.

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/matroid"
+	"github.com/ericsonweah/rawgo/primitives/matroid"
 )
 
 // MatroidManager exposes Edmonds-Lawler Matroid Intersection, Rado-Edmonds Greedy Matroid

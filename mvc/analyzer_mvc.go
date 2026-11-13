@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/cicd"
-	rawhttp "rawgo.local/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/cicd"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 )
 
 // AnalyzerManager integrates the standalone Static Program Analyzer, AST Security Taint Scanner,

@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-nmf-hyperspectral
+module github.com/ericsonweah/rawgo/examples/sovereign-nmf-hyperspectral
 
 go 1.27
 
 require (
-	rawgo.local/primitives/gp v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/nmf v0.0.0
-	rawgo.local/primitives/nystrom v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/tensor v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/gp v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/nmf v0.0.0
+	github.com/ericsonweah/rawgo/primitives/nystrom v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tensor v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/gp => ../../primitives/gp
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/nmf => ../../primitives/nmf
-	rawgo.local/primitives/nystrom => ../../primitives/nystrom
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/tensor => ../../primitives/tensor
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/gp => ../../primitives/gp
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/nmf => ../../primitives/nmf
+	github.com/ericsonweah/rawgo/primitives/nystrom => ../../primitives/nystrom
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/tensor => ../../primitives/tensor
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

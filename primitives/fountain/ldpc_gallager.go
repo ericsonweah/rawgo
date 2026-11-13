@@ -1,6 +1,6 @@
 // Package fountain includes self-contained Robert Gallager LDPC Tanner-graph soft-decision
 // Sum-Product belief propagation and GF(2) generator verification incorporated from
-// rawgo.local/primitives/ldpc per RawGo's zero-dependency policy.
+// github.com/ericsonweah/rawgo/primitives/ldpc per RawGo's zero-dependency policy.
 package fountain
 
 import (

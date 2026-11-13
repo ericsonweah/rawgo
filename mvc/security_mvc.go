@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func initSecuritySubsystem(app *App, secretBytes []byte, prevSecretBytes [][]byte, rateLimitPerMin int) error {

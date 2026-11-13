@@ -8,13 +8,13 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/cas"
-	"rawgo.local/primitives/egraph"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/ot"
-	"rawgo.local/primitives/quantum"
-	"rawgo.local/primitives/tda"
+	"github.com/ericsonweah/rawgo/primitives/cas"
+	"github.com/ericsonweah/rawgo/primitives/egraph"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/ot"
+	"github.com/ericsonweah/rawgo/primitives/quantum"
+	"github.com/ericsonweah/rawgo/primitives/tda"
 )
 
 // QuantumLabReport summarizes a complete verification pass across all 7 Quantum & Scientific primitives.

@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/bem"
-	"rawgo.local/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/bem"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
 )
 
 // BEMManager coordinates 2D Boundary Element Method (BEM) Green's function integral equation solving in MVC.

@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
-	"rawgo.local/primitives/pqc"
+	"github.com/ericsonweah/rawgo/primitives/pqc"
 )
 
 func runDemo() (string, bool, error) {

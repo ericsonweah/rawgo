@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/geodb"
+	"github.com/ericsonweah/rawgo/primitives/geodb"
 )
 
 func buildGeoDBShowcaseHandler() (http.Handler, *geodb.GeoRouter) {

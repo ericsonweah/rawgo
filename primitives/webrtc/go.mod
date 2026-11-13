@@ -1,3 +1,3 @@
-module rawgo.local/primitives/webrtc
+module github.com/ericsonweah/rawgo/primitives/webrtc
 
 go 1.26.1

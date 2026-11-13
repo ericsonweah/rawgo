@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-ldpc-satcom
+module github.com/ericsonweah/rawgo/examples/sovereign-ldpc-satcom
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/arithcode v0.0.0
-	rawgo.local/primitives/bdf v0.0.0
-	rawgo.local/primitives/fountain v0.0.0
-	rawgo.local/primitives/ldpc v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/view v0.0.0
-	rawgo.local/primitives/voronoi v0.0.0
+	github.com/ericsonweah/rawgo/primitives/arithcode v0.0.0
+	github.com/ericsonweah/rawgo/primitives/bdf v0.0.0
+	github.com/ericsonweah/rawgo/primitives/fountain v0.0.0
+	github.com/ericsonweah/rawgo/primitives/ldpc v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/voronoi v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/arithcode => ../../primitives/arithcode
-	rawgo.local/primitives/bdf => ../../primitives/bdf
-	rawgo.local/primitives/fountain => ../../primitives/fountain
-	rawgo.local/primitives/ldpc => ../../primitives/ldpc
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
-	rawgo.local/primitives/voronoi => ../../primitives/voronoi
+	github.com/ericsonweah/rawgo/primitives/arithcode => ../../primitives/arithcode
+	github.com/ericsonweah/rawgo/primitives/bdf => ../../primitives/bdf
+	github.com/ericsonweah/rawgo/primitives/fountain => ../../primitives/fountain
+	github.com/ericsonweah/rawgo/primitives/ldpc => ../../primitives/ldpc
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/voronoi => ../../primitives/voronoi
 )

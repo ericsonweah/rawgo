@@ -1,3 +1,3 @@
-module rawgo.local/primitives/oram
+module github.com/ericsonweah/rawgo/primitives/oram
 
 go 1.27

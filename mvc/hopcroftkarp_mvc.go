@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/hopcroftkarp"
+	"github.com/ericsonweah/rawgo/primitives/hopcroftkarp"
 )
 
 // HopcroftKarpManager exposes Hopcroft-Karp O(E*sqrt(V)) bipartite matching, Hall deficiency
@@ -45,7 +45,7 @@ func (a *App) configureHopcroftKarpIntegration() error {
 		bench, err := hopcroftkarp.Solve(hopcroftkarp.BuildSparseDAEBlockTriangularBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/hopcroftkarp",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/hopcroftkarp",
 			"solves_served":              m.solves.Load(),
 			"last_cardinality":           m.lastCardinality.Load(),
 			"konig_duality_verified":     err == nil && bench.KonigStrongDualityVerified,

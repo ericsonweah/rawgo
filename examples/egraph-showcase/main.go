@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/egraph"
+	"github.com/ericsonweah/rawgo/primitives/egraph"
 )
 
 func main() {

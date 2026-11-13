@@ -5,8 +5,8 @@ import (
 	"os"
 	"syscall"
 
-	"rawgo.local/examples/rawx-ops/cli"
-	"rawgo.local/primitives/console"
+	"github.com/ericsonweah/rawgo/examples/rawx-ops/cli"
+	"github.com/ericsonweah/rawgo/primitives/console"
 )
 
 func main() {

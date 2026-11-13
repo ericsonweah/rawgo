@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/mail"
+	"github.com/ericsonweah/rawgo/primitives/mail"
 )
 
 // ShowcaseReport summarizes the standalone rawgo-mail execution.

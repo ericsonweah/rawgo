@@ -1,6 +1,6 @@
 # `colors-showcase` — Standalone `rawgo-colors` Consumer Application
 
-This example is an ordinary Go application that imports **only** `rawgo.local/primitives/colors` and the Go standard library (`bytes`, `encoding/json`, `fmt`, `io`, `os`).
+This example is an ordinary Go application that imports **only** `github.com/ericsonweah/rawgo/primitives/colors` and the Go standard library (`bytes`, `encoding/json`, `fmt`, `io`, `os`).
 
 ## Demonstrated Capabilities
 

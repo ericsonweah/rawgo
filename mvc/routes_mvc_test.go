@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/router"
-	rawudp "rawgo.local/primitives/udp"
-	rawws "rawgo.local/primitives/ws"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 func TestMVCRoutesV2CrossTransportComposition(t *testing.T) {
@@ -35,7 +35,7 @@ func TestMVCRoutesV2CrossTransportComposition(t *testing.T) {
 	defer cancel()
 	defer func() { _ = app.Shutdown(ctx) }()
 
-	// Verify IntegratedPrimitives reports rawgo.local/primitives/router v0.2.0.
+	// Verify IntegratedPrimitives reports github.com/ericsonweah/rawgo/primitives/router v0.2.0.
 	foundV2 := false
 	for _, p := range mvc.IntegratedPrimitives() {
 		if p.Name == "router" && p.Version == "v0.2.0" {

@@ -1,6 +1,6 @@
 # RawGo Redis (`rawgo-redis`) — Architecture & Engineering Tradeoffs
 
-`rawgo-redis` (`rawgo.local/primitives/redis`) is a standalone, zero-third-party-dependency Go primitive providing wire-native RESP2 and RESP3 client networking, connection pooling, Pipelines, `WATCH`/`MULTI`/`EXEC` transactions, Lua/Function evaluation, dedicated-socket Pub/Sub, Redis Streams & Consumer Groups, distributed coordination, Redis Sentinel failover, and 16384-slot Redis Cluster routing.
+`rawgo-redis` (`github.com/ericsonweah/rawgo/primitives/redis`) is a standalone, zero-third-party-dependency Go primitive providing wire-native RESP2 and RESP3 client networking, connection pooling, Pipelines, `WATCH`/`MULTI`/`EXEC` transactions, Lua/Function evaluation, dedicated-socket Pub/Sub, Redis Streams & Consumer Groups, distributed coordination, Redis Sentinel failover, and 16384-slot Redis Cluster routing.
 
 It imports **only the Go standard library** (`go 1.27`), opens **zero background sockets or goroutines on package import or client construction**, and builds/tests in complete isolation (`GOWORK=off GOPROXY=off CGO_ENABLED=0`).
 

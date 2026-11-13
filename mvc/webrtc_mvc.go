@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"time"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/realtime"
-	"rawgo.local/primitives/webrtc"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/webrtc"
 )
 
 // WebRTCManager integrates the standalone WebRTC DataChannel, STUN/ICE NAT Traversal,

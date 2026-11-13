@@ -7,15 +7,15 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/geodb"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/sharding"
-	rawsql "rawgo.local/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/geodb"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/sharding"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
 )
 
 // GeoDBManager integrates the standalone Multi-Region Geo-Distributed SQL/Document
-// Partition Placement & Read-Replica Router (`rawgo.local/primitives/geodb`)
-// with `app.Sharding` (`rawgo.local/primitives/sharding`) and `app.SQL` (`rawgo.local/primitives/sql`).
+// Partition Placement & Read-Replica Router (`github.com/ericsonweah/rawgo/primitives/geodb`)
+// with `app.Sharding` (`github.com/ericsonweah/rawgo/primitives/sharding`) and `app.SQL` (`github.com/ericsonweah/rawgo/primitives/sql`).
 type GeoDBManager struct {
 	app           *App
 	Router        *geodb.GeoRouter
@@ -131,7 +131,7 @@ func (m *GeoDBManager) registerRoutes() {
 
 	m.app.Router.Get("/_rawgo/geodb/status", func(w http.ResponseWriter, r *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"primitive": "rawgo.local/primitives/geodb",
+			"primitive": "github.com/ericsonweah/rawgo/primitives/geodb",
 			"nodes":     m.Router.Nodes(),
 		})
 	})

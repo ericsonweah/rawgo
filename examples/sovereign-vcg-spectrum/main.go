@@ -17,13 +17,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/auction"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/orderbook"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/shapley"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/auction"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/orderbook"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/shapley"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SpectrumLotCard represents a spectrum allocation card on the Stratosphere v0.7 SortableBoard.

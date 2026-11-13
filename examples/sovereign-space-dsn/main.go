@@ -8,15 +8,15 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/bft"
-	"rawgo.local/primitives/control"
-	"rawgo.local/primitives/dsp"
-	"rawgo.local/primitives/fountain"
-	"rawgo.local/primitives/netcalc"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/pqc"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bft"
+	"github.com/ericsonweah/rawgo/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/fountain"
+	"github.com/ericsonweah/rawgo/primitives/netcalc"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/pqc"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SpaceDSNSummary captures the verified state of the Autonomous Deep-Space Network,

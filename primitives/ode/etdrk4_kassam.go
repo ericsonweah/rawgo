@@ -1,6 +1,6 @@
 package ode
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/etdrk4
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/etdrk4
 // (Cox-Matthews & Kassam-Trefethen 4th-Order Exponential Time-Differencing Runge-Kutta Integrator).
 
 import (

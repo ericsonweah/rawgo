@@ -19,11 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/rawgo-runtime/kernel"
-	"rawgo.local/primitives/bridge"
-	"rawgo.local/primitives/discovery"
-	"rawgo.local/primitives/pm"
-	"rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/examples/rawgo-runtime/kernel"
+	"github.com/ericsonweah/rawgo/primitives/bridge"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
+	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func resolveInterpreter(t testing.TB, candidates ...string) string {

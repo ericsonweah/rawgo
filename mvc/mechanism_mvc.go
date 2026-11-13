@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/mechanism"
-	"rawgo.local/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/mechanism"
+	"github.com/ericsonweah/rawgo/primitives/payment"
 )
 
 // MechanismManager integrates primitives/mechanism (VCG Combinatorial Auction, Gale-Shapley & Myerson) and primitives/payment into MVC.

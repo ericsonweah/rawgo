@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/mail"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/mail"
 )
 
 func TestMVCMailTemplatesQueueTransactionalAndInboundBounce(t *testing.T) {

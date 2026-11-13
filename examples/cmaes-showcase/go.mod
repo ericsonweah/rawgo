@@ -1,7 +1,7 @@
-module rawgo.local/examples/cmaes-showcase
+module github.com/ericsonweah/rawgo/examples/cmaes-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/cmaes v0.0.0
+require github.com/ericsonweah/rawgo/primitives/cmaes v0.0.0
 
-replace rawgo.local/primitives/cmaes => ../../primitives/cmaes
+replace github.com/ericsonweah/rawgo/primitives/cmaes => ../../primitives/cmaes

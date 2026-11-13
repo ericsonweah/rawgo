@@ -2,7 +2,7 @@
 
 ## 1. Module & Compatibility Summary
 
-- **Candidate Module Path**: `rawgo.local/primitives/router` (local pre-publication path)
+- **Candidate Module Path**: `github.com/ericsonweah/rawgo/primitives/router` (local pre-publication path)
 - **Version**: `v0.2.0` (pre-`v1.0` minor bump reflecting removal of experimental `v0.2.0-rc1` embedded `WSRouter`/`TCPRouter`/`UDPRouter` servers in favor of pure `Dispatcher[M]`, plus hardened HTTP matching/security fixes)
 - **Go Language Directive**: `go 1.27` (relies only on Go 1.22+ `net/http.Request.PathValue`/`SetPathValue` and Go 1.18+ generics/`sync/atomic.Pointer` from the Go standard library; `CGO_ENABLED=0`)
 - **Verified Platform**: `darwin/amd64` (macOS Darwin 24.6.0 x86_64, Intel Core i9-8950HK, `go1.27.3`)
@@ -27,6 +27,6 @@
 
 Per `AGENTS.md`, no external publishing actions have been taken. Before tagging or publishing externally, the user must supply:
 
-1. **Final Public Module Path & Repository URL**: Confirm owned public path (e.g., `github.com/<owner>/rawgo-routes` or `github.com/<owner>/rawgo/primitives/router`) to replace `rawgo.local/primitives/router`.
+1. **Final Public Module Path & Repository URL**: Confirm owned public path (e.g., `github.com/<owner>/rawgo-routes` or `github.com/<owner>/rawgo/primitives/router`) to replace `github.com/ericsonweah/rawgo/primitives/router`.
 2. **Copyright Holder & License Confirmation**: Confirm final copyright line and SPDX license grant for [`LICENSE`](LICENSE).
 3. **Cross-OS CI Execution & Release Authorization**: Run the reproducible test/fuzz commands on target Linux/macOS-ARM64/Windows runners and authorize git tag creation / module publication.

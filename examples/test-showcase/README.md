@@ -1,6 +1,6 @@
 # `examples/test-showcase` — Standalone `rawgo-test` Reference Application
 
-`examples/test-showcase` is an ordinary Go module (`rawgo.local/examples/test-showcase`) that consumes [`rawgo.local/primitives/test`](../../primitives/test/README.md) directly with native `go test` and zero dependency on `rawgo.local/mvc` or any sibling RawGo primitive.
+`examples/test-showcase` is an ordinary Go module (`github.com/ericsonweah/rawgo/examples/test-showcase`) that consumes [`github.com/ericsonweah/rawgo/primitives/test`](../../primitives/test/README.md) directly with native `go test` and zero dependency on `github.com/ericsonweah/rawgo/mvc` or any sibling RawGo primitive.
 
 ---
 

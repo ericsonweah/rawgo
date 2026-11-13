@@ -11,13 +11,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/blossom"
-	"rawgo.local/primitives/karger"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/mincostflow"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/blossom"
+	"github.com/ericsonweah/rawgo/primitives/karger"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/mincostflow"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // BlossomStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Edmonds Blossom Matching stages.

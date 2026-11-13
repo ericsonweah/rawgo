@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/unified/uhttp"
-	"rawgo.local/primitives/unified/utcp"
-	"rawgo.local/primitives/unified/uudp"
-	"rawgo.local/primitives/unified/uws"
+	"github.com/ericsonweah/rawgo/primitives/unified/uhttp"
+	"github.com/ericsonweah/rawgo/primitives/unified/utcp"
+	"github.com/ericsonweah/rawgo/primitives/unified/uudp"
+	"github.com/ericsonweah/rawgo/primitives/unified/uws"
 )
 
 // Version is the semantic version of the standalone rawgo-unified primitive.
@@ -505,14 +505,14 @@ func ProtocolSupportMatrix() []ProtocolSupportEntry {
 			Supported: true,
 			Selection: "TLS ALPN 'acme-tls/1' + TLSConfig.GetCertificate hook",
 			Security:  "TLS 1.2/1.3 with critical id-pe-acmeIdentifier (1.3.6.1.5.5.7.1.31) validation certificate",
-			Notes:     "Automates zero-downtime certificate issuance and renewal on the shared unified TLS port via rawgo.local/primitives/acme.",
+			Notes:     "Automates zero-downtime certificate issuance and renewal on the shared unified TLS port via github.com/ericsonweah/rawgo/primitives/acme.",
 		},
 		{
 			Protocol:  "Shared-Port QUIC Datagrams (RawGo-QUIC & RFC 9000 Long Header)",
 			Transport: "udp",
 			Supported: true,
 			Selection: "RegisterQUICService / QUICPacketMatcher (0x01..0x04 >=42B RawGo-QUIC or 0xC0..0xFF >=20B RFC 9000 Long Header)",
-			Security:  "AEAD packet encryption & anti-replay delegated to QUIC handler (e.g. rawgo.local/primitives/quic)",
+			Security:  "AEAD packet encryption & anti-replay delegated to QUIC handler (e.g. github.com/ericsonweah/rawgo/primitives/quic)",
 			Notes:     "Coexists cleanly on the shared UDP socket alongside RawGo UDP Envelope v1 ('RU\\x01') and ASCII/binary custom UDP services.",
 		},
 		{

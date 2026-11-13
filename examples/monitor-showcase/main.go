@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
 )
 
 // ShowcaseReport summarizes the standalone rawgo-monitor workflows demonstrated by this showcase.

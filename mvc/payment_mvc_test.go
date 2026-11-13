@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/payment"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func TestMVCPaymentIntegrationLifecycleWebhooksAndReconcile(t *testing.T) {

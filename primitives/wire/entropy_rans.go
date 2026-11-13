@@ -1,4 +1,4 @@
-// Origin: rawgo.local/primitives/entropy (rANS Entropy-Compressed RGWR Wire Frames)
+// Origin: github.com/ericsonweah/rawgo/primitives/entropy (rANS Entropy-Compressed RGWR Wire Frames)
 package wire
 
 import (

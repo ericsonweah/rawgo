@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/chuliu"
-	"rawgo.local/primitives/dinic"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tarjan"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/chuliu"
+	"github.com/ericsonweah/rawgo/primitives/dinic"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tarjan"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // ChuLiuStageRow summarizes one stage of the sovereign Chu-Liu / Edmonds Directed Arborescence & Network Studio.

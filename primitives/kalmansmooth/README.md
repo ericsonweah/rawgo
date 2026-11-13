@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/kalmansmooth`
+# `github.com/ericsonweah/rawgo/primitives/kalmansmooth`
 
 Zero-dependency Rauch-Tung-Striebel (`RTS`) Fixed-Interval Optimal Smoother, Julier-Uhlmann Unscented Kalman Filter (`UKF` $2n+1$ Sigma-Point Transform), and missing-observation window interpolation engine.
 

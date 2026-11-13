@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/fista"
+	"github.com/ericsonweah/rawgo/primitives/fista"
 )
 
 // FISTAManager exposes Beck-Teboulle FISTA O(1/k^2) Nesterov composite proximal-gradient
@@ -46,7 +46,7 @@ func (a *App) configureFISTAIntegration() error {
 		bench, err := fista.Solve(fista.BuildCorrelatedLassoFISTABenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/fista",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/fista",
 			"solves_served":              m.solves.Load(),
 			"last_final_objective":       math.Float64frombits(m.lastObjBits.Load()),
 			"kkt_verified":               err == nil && bench.SubdifferentialKKTVerified,

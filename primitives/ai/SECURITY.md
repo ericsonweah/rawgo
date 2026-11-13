@@ -1,4 +1,4 @@
-# Security Policy & Controls — `rawgo.local/primitives/ai`
+# Security Policy & Controls — `github.com/ericsonweah/rawgo/primitives/ai`
 
 ## Secret Redaction
 

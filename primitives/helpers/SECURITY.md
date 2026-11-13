@@ -1,7 +1,7 @@
 # Security Policy & Hardening — `rawgo-helpers` (`v0.2.0`)
 
 ## 1. Zero Supply-Chain Surface
-`rawgo.local/primitives/helpers` uses exclusively the Go standard library (`CGO_ENABLED=0`, zero `require`/`replace` directives).
+`github.com/ericsonweah/rawgo/primitives/helpers` uses exclusively the Go standard library (`CGO_ENABLED=0`, zero `require`/`replace` directives).
 
 ## 2. Defensive Boundaries
 - **Lexical Path Traversal Protection (`SafeJoinPath`)**: Rejects `..` segments that escape `baseDir`, NUL bytes (`\x00`), and cross-volume paths with `ErrPathTraversal` / `ErrInvalidPath`.

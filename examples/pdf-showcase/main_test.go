@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
 )
 
 func TestPDFShowcaseEndpoints(t *testing.T) {

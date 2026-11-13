@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/sqlite` (`v0.3.0`)
+# `github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.3.0`)
 
 Pure-Go, zero-third-party-dependency SQLite3 storage engine, SQL processor, Write-Ahead Log (`WAL`) engine, Triggers & Views runtime, Full-Text Search (`FTS5`) virtual table engine, multi-database `ATTACH` coordinator, binary file inspector, and `database/sql` driver (`"rawgo-sqlite"`) implementing the **SQLite3 Binary File Format v3** (`4096`-byte pages, `CGO_ENABLED=0`).
 

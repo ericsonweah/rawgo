@@ -1,7 +1,7 @@
-module rawgo.local/examples/mechanism-showcase
+module github.com/ericsonweah/rawgo/examples/mechanism-showcase
 
 go 1.27
 
-require rawgo.local/primitives/mechanism v0.1.0
+require github.com/ericsonweah/rawgo/primitives/mechanism v0.1.0
 
-replace rawgo.local/primitives/mechanism => ../../primitives/mechanism
+replace github.com/ericsonweah/rawgo/primitives/mechanism => ../../primitives/mechanism

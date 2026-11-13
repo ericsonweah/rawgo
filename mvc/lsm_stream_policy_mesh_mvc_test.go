@@ -9,10 +9,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/policy"
-	"rawgo.local/primitives/stream"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/policy"
+	"github.com/ericsonweah/rawgo/primitives/stream"
 )
 
 func TestMVCLSMStorageStreamBrokerPolicyEngineAndNoiseMeshTunnelEndToEnd(t *testing.T) {

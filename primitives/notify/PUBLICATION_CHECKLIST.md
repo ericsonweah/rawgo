@@ -1,7 +1,7 @@
-# Publication Checklist — `rawgo.local/primitives/notify` (`v0.2.0`)
+# Publication Checklist — `github.com/ericsonweah/rawgo/primitives/notify` (`v0.2.0`)
 
 ## Architectural & Dependency Verification
-- [x] **Independent Module Boundary**: `primitives/notify/go.mod` declares `module rawgo.local/primitives/notify` (`go 1.27`) with zero `require` or `replace` directives.
+- [x] **Independent Module Boundary**: `primitives/notify/go.mod` declares `module github.com/ericsonweah/rawgo/primitives/notify` (`go 1.27`) with zero `require` or `replace` directives.
 - [x] **Zero Third-Party or Sibling Dependencies**: Verified via `go list -deps -test -json ./...` and `scripts/verify_isolation.sh` (`GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0` in an isolated temporary directory with an empty `GOMODCACHE`).
 - [x] **Zero Import Side Effects**: Package initialization and `New` / `NewDispatcher` start zero background goroutines, open zero network sockets, and create zero global application state.
 
@@ -14,4 +14,4 @@
 - [x] Full backward compatibility preserved with `v0.1.0` callers (`NewDispatcher`, `Options`, `Dispatch`, `RegisterChannel`, `ListForRecipient`, `GetForRecipient`, `MarkReadForRecipient`, `WebhookChannel`, `VerifyWebhookSignature`).
 
 ## Remaining Release Blockers Before External Publication
-1. **Final Public Module Path**: Currently uses provisional local namespace `rawgo.local/primitives/notify`. Replace with owned public domain/repository path once authorized by the user.
+1. **Final Public Module Path**: Currently uses provisional local namespace `github.com/ericsonweah/rawgo/primitives/notify`. Replace with owned public domain/repository path once authorized by the user.

@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"rawgo.local/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
 )
 
 func cmdMCPInspect(args []string, stdout, stderr io.Writer) int {

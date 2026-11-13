@@ -1,6 +1,6 @@
 package automata
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/bitap
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/bitap
 // (Wu-Manber Shift-And k-Edit Automaton & Gene Myers 1999 Bit-Vector Levenshtein Search).
 
 import "math/bits"

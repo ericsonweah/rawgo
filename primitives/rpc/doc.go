@@ -1,5 +1,5 @@
 // Package rpc provides RawGo's standalone, zero-third-party-dependency Remote
-// Procedure Call (RPC) primitive (rawgo-rpc, rawgo.local/primitives/rpc).
+// Procedure Call (RPC) primitive (rawgo-rpc, github.com/ericsonweah/rawgo/primitives/rpc).
 //
 // It delivers strongly-typed and raw service/method registration, versioned
 // contracts, multiplexed binary frame transport (RawGo-RPC Wire Protocol v1),

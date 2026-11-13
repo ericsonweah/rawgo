@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/evt"
+	"github.com/ericsonweah/rawgo/primitives/evt"
 )
 
 // EVTManager exposes Peaks-Over-Threshold Generalized Pareto (GPD), Hill tail-index, and

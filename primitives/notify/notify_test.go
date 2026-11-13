@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/notify"
 )
 
 func TestMultiChannelDeliveryRetriesAndRecipientIsolation(t *testing.T) {

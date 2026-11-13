@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	rawsql "rawgo.local/primitives/sql"
-	"rawgo.local/primitives/sql/mysql"
-	"rawgo.local/primitives/sql/postgres"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/sql/mysql"
+	"github.com/ericsonweah/rawgo/primitives/sql/postgres"
 )
 
 func FuzzRebind(f *testing.F) {

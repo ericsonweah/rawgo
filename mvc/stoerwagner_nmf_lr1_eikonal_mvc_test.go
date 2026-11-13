@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/eikonal"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/lr1"
-	"rawgo.local/primitives/nmf"
-	"rawgo.local/primitives/spatial"
-	"rawgo.local/primitives/stoerwagner"
-	"rawgo.local/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/eikonal"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/lr1"
+	"github.com/ericsonweah/rawgo/primitives/nmf"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/stoerwagner"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
 )
 
 func TestMVCStoerWagnerGlobalCutNMFLeeSeungLR1ParserAndEikonalFMMEndToEnd(t *testing.T) {

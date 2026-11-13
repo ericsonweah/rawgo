@@ -1,5 +1,5 @@
 // Package tensor includes self-contained Tucker Higher-Order SVD (HOSVD) low-rank tensor compression
-// incorporated from rawgo.local/primitives/tucker per RawGo's zero-dependency policy.
+// incorporated from github.com/ericsonweah/rawgo/primitives/tucker per RawGo's zero-dependency policy.
 package tensor
 
 import "math"

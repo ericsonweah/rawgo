@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
 )
 
 func TestSSEAuthorizationReplayDisconnectAndSlowClientBounds(t *testing.T) {

@@ -1,6 +1,6 @@
 package ode
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/dirk
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/dirk
 // (Hairer-Wanner SDIRK4(3) stiffly-accurate L-stable singly-diagonally-implicit Runge-Kutta integrator).
 
 import (

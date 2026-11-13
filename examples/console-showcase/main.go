@@ -1,5 +1,5 @@
 // Command console-showcase demonstrates standalone usage of rawgo-console
-// (rawgo.local/primitives/console) in an ordinary Go application without MVC.
+// (github.com/ericsonweah/rawgo/primitives/console) in an ordinary Go application without MVC.
 package main
 
 import (
@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/console"
 )
 
 // ReleaseRecord is a domain record managed by the reusable ReleaseCatalogService.

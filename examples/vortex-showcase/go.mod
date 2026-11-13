@@ -1,7 +1,7 @@
-module rawgo.local/examples/vortex-showcase
+module github.com/ericsonweah/rawgo/examples/vortex-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/vortex v0.1.0
+require github.com/ericsonweah/rawgo/primitives/vortex v0.1.0
 
-replace rawgo.local/primitives/vortex => ../../primitives/vortex
+replace github.com/ericsonweah/rawgo/primitives/vortex => ../../primitives/vortex

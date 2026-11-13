@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/graphql"
+	"github.com/ericsonweah/rawgo/primitives/graphql"
 )
 
 func TestGraphQLShowcaseStandalone(t *testing.T) {

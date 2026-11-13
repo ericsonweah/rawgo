@@ -1,7 +1,7 @@
-module rawgo.local/examples/mail-showcase
+module github.com/ericsonweah/rawgo/examples/mail-showcase
 
 go 1.27
 
-require rawgo.local/primitives/mail v0.2.0
+require github.com/ericsonweah/rawgo/primitives/mail v0.2.0
 
-replace rawgo.local/primitives/mail => ../../primitives/mail
+replace github.com/ericsonweah/rawgo/primitives/mail => ../../primitives/mail

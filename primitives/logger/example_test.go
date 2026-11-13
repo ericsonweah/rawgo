@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"rawgo.local/primitives/logger"
+	"github.com/ericsonweah/rawgo/primitives/logger"
 )
 
 func ExampleNew_protectedJSONAndSlogInterop() {

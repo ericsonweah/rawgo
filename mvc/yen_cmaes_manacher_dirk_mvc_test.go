@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/cmaes"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/dirk"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/manacher"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/yen"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/cmaes"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/dirk"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/manacher"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/yen"
 )
 
 func TestMVCYenKShortestCMAESManacherEertreeAndDIRKSDIRKEndToEnd(t *testing.T) {

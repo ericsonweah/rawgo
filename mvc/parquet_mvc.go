@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/parquet"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/parquet"
 )
 
 // ParquetManager integrates the standalone Columnar RGPQ File Format Engine

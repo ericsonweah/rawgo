@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/bdf"
+	"github.com/ericsonweah/rawgo/primitives/bdf"
 )
 
 // BDFManager exposes C. William Gear's variable-step / variable-order Stiff Backward Differentiation
@@ -46,7 +46,7 @@ func (a *App) configureBDFIntegration() error {
 		bench, err := bdf.Integrate(bdf.BuildRobertsonStiffKineticsBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                    "rawgo.local/primitives/bdf",
+			"primitive":                    "github.com/ericsonweah/rawgo/primitives/bdf",
 			"runs_served":                  m.runs.Load(),
 			"last_linear_invariant_drift":  math.Float64frombits(m.lastDriftBits.Load()),
 			"dahlquist_wedge_verified":     err == nil && bench.DahlquistWedgeVerified,

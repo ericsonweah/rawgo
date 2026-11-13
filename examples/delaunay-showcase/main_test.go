@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
 )
 
 func TestDelaunayShowcaseEndToEnd(t *testing.T) {

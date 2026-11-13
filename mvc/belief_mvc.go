@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/belief"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/belief"
 )
 
 // BeliefManager exposes Dempster-Shafer evidence fusion and Smets pignistic transforms in MVC.

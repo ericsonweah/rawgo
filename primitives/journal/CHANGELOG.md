@@ -1,9 +1,9 @@
-# Changelog — `rawgo.local/primitives/journal`
+# Changelog — `github.com/ericsonweah/rawgo/primitives/journal`
 
 ## `v0.1.0` — Initial Release
 
 ### Added
-- Standalone, zero-dependency segmented binary journal primitive (`rawgo.local/primitives/journal`) using `FormatVersion = 1` (`"RGOJNL01"` segments, `"RGRC"`/`"ENDR"` dual-CRC32 record frames, `"RGOIDX01"` derived offset indexes, SHA-256 `MANIFEST` and `checkpoints.json`).
+- Standalone, zero-dependency segmented binary journal primitive (`github.com/ericsonweah/rawgo/primitives/journal`) using `FormatVersion = 1` (`"RGOJNL01"` segments, `"RGRC"`/`"ENDR"` dual-CRC32 record frames, `"RGOIDX01"` derived offset indexes, SHA-256 `MANIFEST` and `checkpoints.json`).
 - Explicit watermarks (`FirstSeq`, `AcceptedSeq`, `VisibleSeq`, `DurableSeq`, `NextSeq`) and three durability policies (`DurabilitySyncEveryAppend`, `DurabilitySyncBatch`, `DurabilitySyncOnDemand`).
 - Single `Append`, `AppendBytes`, and atomic multi-record `AppendBatch` with group-commit coalescing and bounded write admission (`AdmissionBlockWithContext`, `AdmissionRejectImmediate`, `MaxPendingWrites`, `MaxPendingBytes`, `MaxTotalBytes`).
 - Uncertainty contract (`*UncertainCommitError` wrapping `ErrUncertainCommit`) distinguishing pre-write cancellation from ambiguous in-flight disk commit/sync failures, plus fail-closed `ErrJournalUnhealthy` state.

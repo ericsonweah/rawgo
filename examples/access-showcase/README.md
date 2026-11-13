@@ -1,6 +1,6 @@
 # `examples/access-showcase` — Standalone `rawgo-access` Application
 
-This standalone Go application demonstrates using [`rawgo.local/primitives/access`](../../primitives/access) directly with the Go standard library (`net/http`, `encoding/json`, `context`) **without** importing `rawgo.local/mvc` or any sibling RawGo primitive.
+This standalone Go application demonstrates using [`github.com/ericsonweah/rawgo/primitives/access`](../../primitives/access) directly with the Go standard library (`net/http`, `encoding/json`, `context`) **without** importing `github.com/ericsonweah/rawgo/mvc` or any sibling RawGo primitive.
 
 ## Capabilities Demonstrated
 

@@ -2,14 +2,14 @@
 
 ## Authorship and Ownership
 
-`rawgo.local/primitives/resilience` (`rawgo-resilience`) is a first-party, clean-room Go standard-library-only implementation created specifically for the RawGo ecosystem.
+`github.com/ericsonweah/rawgo/primitives/resilience` (`rawgo-resilience`) is a first-party, clean-room Go standard-library-only implementation created specifically for the RawGo ecosystem.
 
 - **Third-Party Code**: None (`0` external module dependencies, `0` vendored/copied third-party packages, `0` `golang.org/x/...` imports, `0` CGo dependencies).
-- **Sibling Primitive Imports**: None. `rawgo.local/primitives/resilience` does not import any other RawGo primitive (`rawgo-concurrency`, `rawgo-microservice`, `rawgo-reconcile`, `rawgo-security`, etc.) or MVC package.
+- **Sibling Primitive Imports**: None. `github.com/ericsonweah/rawgo/primitives/resilience` does not import any other RawGo primitive (`rawgo-concurrency`, `rawgo-microservice`, `rawgo-reconcile`, `rawgo-security`, etc.) or MVC package.
 
 ## Relationship to Existing RawGo Code
 
-Prior to the creation of `rawgo.local/primitives/resilience`, narrower domain-specific helpers existed inside other isolated modules:
+Prior to the creation of `github.com/ericsonweah/rawgo/primitives/resilience`, narrower domain-specific helpers existed inside other isolated modules:
 
 | Location | Scope in Original Module | Relationship to `rawgo-resilience` |
 |---|---|---|

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/kolmogorov"
+	"github.com/ericsonweah/rawgo/primitives/kolmogorov"
 )
 
 // KolmogorovManager exposes Lempel-Ziv (LZ76/LZ78) complexity, Cilibrasi-Vitányi Normalized

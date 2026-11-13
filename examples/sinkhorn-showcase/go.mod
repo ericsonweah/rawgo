@@ -1,7 +1,7 @@
-module rawgo.local/examples/sinkhorn-showcase
+module github.com/ericsonweah/rawgo/examples/sinkhorn-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/sinkhorn v0.1.0
+require github.com/ericsonweah/rawgo/primitives/sinkhorn v0.1.0
 
-replace rawgo.local/primitives/sinkhorn => ../../primitives/sinkhorn
+replace github.com/ericsonweah/rawgo/primitives/sinkhorn => ../../primitives/sinkhorn

@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/blossom"
-	"rawgo.local/primitives/bwt"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/fmindex"
-	"rawgo.local/primitives/frankwolfe"
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/symplectic"
+	"github.com/ericsonweah/rawgo/primitives/blossom"
+	"github.com/ericsonweah/rawgo/primitives/bwt"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/fmindex"
+	"github.com/ericsonweah/rawgo/primitives/frankwolfe"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/symplectic"
 )
 
 func TestMVCBlossomMatchingFrankWolfeOptBWTSAISAndSymplecticYoshidaEndToEnd(t *testing.T) {

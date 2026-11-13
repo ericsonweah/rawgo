@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/arnoldi"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/pade"
-	"rawgo.local/primitives/radau"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/arnoldi"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/pade"
+	"github.com/ericsonweah/rawgo/primitives/radau"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // PadeStageRow summarizes one stage of the Sovereign Higham [13/13] Matrix Exponential & Rational Pade Studio.

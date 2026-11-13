@@ -5,7 +5,7 @@
 //
 // # Architecture & Ownership Boundaries
 //
-// rawgo.local/primitives/notify owns notification decision-making and dispatch
+// github.com/ericsonweah/rawgo/primitives/notify owns notification decision-making and dispatch
 // orchestration:
 //   - Recipient and audience resolution through application-supplied resolvers.
 //   - Per-channel destination lookup, normalization, and validation.

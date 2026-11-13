@@ -11,13 +11,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/dmd"
-	"rawgo.local/primitives/lanczos"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/rpca"
-	"rawgo.local/primitives/spectral"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/dmd"
+	"github.com/ericsonweah/rawgo/primitives/lanczos"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/rpca"
+	"github.com/ericsonweah/rawgo/primitives/spectral"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // KrylovStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Lanczos Krylov & Spectral stages.

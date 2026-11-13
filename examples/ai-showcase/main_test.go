@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/ai"
 )
 
 func TestStandaloneAIShowcase_EndToEnd(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/primitives/sqlite"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
 )
 
 func cmdSQLiteInspect(args []string, stdout, stderr io.Writer) int {

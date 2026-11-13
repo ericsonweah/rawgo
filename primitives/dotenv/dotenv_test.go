@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"rawgo.local/primitives/dotenv"
+	"github.com/ericsonweah/rawgo/primitives/dotenv"
 )
 
 func TestValidParsingQuotesEscapesCommentsAndMultiline(t *testing.T) {

@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/rawx-forge/agent"
-	"rawgo.local/examples/rawx-forge/control"
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/examples/rawx-forge/agent"
+	"github.com/ericsonweah/rawgo/examples/rawx-forge/control"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 func TestRawXForge_MultiEcosystemProfiles_StaticEdge_And_NodeSSR(t *testing.T) {

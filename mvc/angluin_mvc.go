@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/angluin"
+	"github.com/ericsonweah/rawgo/primitives/angluin"
 )
 
 // AngluinManager exposes primitives/angluin through the MVC application layer.
@@ -40,7 +40,7 @@ func (a *App) configureAngluinIntegration() error {
 		a.Router.Get("/_rawgo/angluin/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":        "rawgo.local/primitives/angluin",
+				"primitive":        "github.com/ericsonweah/rawgo/primitives/angluin",
 				"status":           "ready",
 				"learns":           mgr.learns.Load(),
 				"last_learned_dfa": mgr.lastLearnedDFA.Load(),

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/ergodic"
+	"github.com/ericsonweah/rawgo/primitives/ergodic"
 )
 
 func main() {

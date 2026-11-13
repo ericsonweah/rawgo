@@ -2,9 +2,9 @@
 
 ## 1. Architectural Relationship
 
-Prior to `rawgo-jwt`, RawGo's JWT capabilities lived inside [`primitives/security/jwt.go`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/security/jwt.go) (`rawgo.local/primitives/security`). Because `primitives/security/jwt.go` was coupled to `security.Principal`, `security.AESCipher`, and `security.ErrInvalidToken`, consumers who only needed a standalone JWT/JWS/JWKS implementation had to import the entire `rawgo-security` primitive.
+Prior to `rawgo-jwt`, RawGo's JWT capabilities lived inside [`primitives/security/jwt.go`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/security/jwt.go) (`github.com/ericsonweah/rawgo/primitives/security`). Because `primitives/security/jwt.go` was coupled to `security.Principal`, `security.AESCipher`, and `security.ErrInvalidToken`, consumers who only needed a standalone JWT/JWS/JWKS implementation had to import the entire `rawgo-security` primitive.
 
-`rawgo-jwt` (`primitives/jwt`, module `rawgo.local/primitives/jwt`, package `jwt`) was engineered as a completely independent, zero-dependency Go module that satisfies RawGo's primitive-independence rule while preserving [`primitives/security/jwt.go`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/security/jwt.go) for backward compatibility with existing consumers.
+`rawgo-jwt` (`primitives/jwt`, module `github.com/ericsonweah/rawgo/primitives/jwt`, package `jwt`) was engineered as a completely independent, zero-dependency Go module that satisfies RawGo's primitive-independence rule while preserving [`primitives/security/jwt.go`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/security/jwt.go) for backward compatibility with existing consumers.
 
 ## 2. Provenance of Concepts & Enhancements Over `primitives/security/jwt.go`
 

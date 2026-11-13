@@ -7,13 +7,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/bwt"
-	"rawgo.local/primitives/csa"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/lz77"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sais"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bwt"
+	"github.com/ericsonweah/rawgo/primitives/csa"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/lz77"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sais"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SAISStageRow summarizes one stage of the Sovereign O(N) SA-IS Induced-Sorting Genomics & CSA Studio.

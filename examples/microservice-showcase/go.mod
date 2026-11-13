@@ -1,7 +1,7 @@
-module rawgo.local/examples/microservice-showcase
+module github.com/ericsonweah/rawgo/examples/microservice-showcase
 
 go 1.27
 
-require rawgo.local/primitives/microservice v0.2.0
+require github.com/ericsonweah/rawgo/primitives/microservice v0.2.0
 
-replace rawgo.local/primitives/microservice => ../../primitives/microservice
+replace github.com/ericsonweah/rawgo/primitives/microservice => ../../primitives/microservice

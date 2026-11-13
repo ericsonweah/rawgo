@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/resilience"
-	"rawgo.local/primitives/sim"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/sim"
 )
 
 // SimManager integrates the standalone Discrete-Event Queueing Simulator,

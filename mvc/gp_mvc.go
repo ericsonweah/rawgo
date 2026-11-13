@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/gp"
+	"github.com/ericsonweah/rawgo/primitives/gp"
 )
 
 // GPManager exposes Gaussian Process Regression (Kriging) and Bayesian Optimization

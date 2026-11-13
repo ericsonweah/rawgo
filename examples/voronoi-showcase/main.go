@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/voronoi"
+	"github.com/ericsonweah/rawgo/primitives/voronoi"
 )
 
 func runSummary() (map[string]any, error) {
@@ -14,7 +14,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive":                              "rawgo.local/primitives/voronoi",
+		"primitive":                              "github.com/ericsonweah/rawgo/primitives/voronoi",
 		"num_sites":                              res.NumSites,
 		"lloyd_iterations":                       res.LloydIterationsExecuted,
 		"initial_gersho_energy":                  res.InitialGershoEnergy,

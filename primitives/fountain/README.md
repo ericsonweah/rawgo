@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/fountain`
+# `github.com/ericsonweah/rawgo/primitives/fountain`
 
 Zero-dependency Algebraic Coding & Rateless Fountain Codes engine:
 - **Robust Soliton Distribution**: Exact Luby Ideal + Robust spike $\tau(d)$ distribution for $K$ source blocks.

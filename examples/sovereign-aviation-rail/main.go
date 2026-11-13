@@ -7,14 +7,14 @@ import (
 	"math"
 	"net/http"
 
-	"rawgo.local/primitives/crdt"
-	"rawgo.local/primitives/eventsource"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/solver"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/workflow"
+	"github.com/ericsonweah/rawgo/primitives/crdt"
+	"github.com/ericsonweah/rawgo/primitives/eventsource"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 // AviationRailReport captures the end-to-end verification of the Sovereign Global Aviation & High-Speed Rail

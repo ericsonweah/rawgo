@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/feature"
+	"github.com/ericsonweah/rawgo/primitives/feature"
 )
 
 func TestStandaloneFeatureShowcase_EndToEnd(t *testing.T) {

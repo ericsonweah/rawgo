@@ -6,7 +6,7 @@ import (
 	"math"
 	"os"
 
-	"rawgo.local/primitives/fvm"
+	"github.com/ericsonweah/rawgo/primitives/fvm"
 )
 
 func runDemo() (fvm.SimulationResult, error) {

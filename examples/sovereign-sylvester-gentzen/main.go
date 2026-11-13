@@ -12,16 +12,16 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/control"
-	"rawgo.local/primitives/gentzen"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/lyapunov"
-	"rawgo.local/primitives/riccati"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/smt"
-	"rawgo.local/primitives/sylvester"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/gentzen"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/lyapunov"
+	"github.com/ericsonweah/rawgo/primitives/riccati"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/smt"
+	"github.com/ericsonweah/rawgo/primitives/sylvester"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SylvesterGentzenStageRow summarizes one verification stage in Flagship #159.

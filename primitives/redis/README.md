@@ -1,6 +1,6 @@
 # RawGo Redis (`rawgo-redis`)
 
-`rawgo-redis` (`rawgo.local/primitives/redis`) is a zero-third-party-dependency, production-grade Redis primitive for Go. Built exclusively on the Go standard library (`go 1.27`), it delivers full **RESP2 and RESP3** wire framing, zero-allocation command serialization, bounded connection pooling, `io.Reader`/`io.Writer` streaming, Pipelines, `WATCH`/`MULTI`/`EXEC` optimistic transactions, SHA-1 cached Lua scripts & Redis 7+ Functions, dedicated-socket Pub/Sub, Redis Streams & Consumer Groups, distributed locks & server-`TIME` rate limiters, Redis Sentinel failover, and 16384-slot Redis Cluster routing.
+`rawgo-redis` (`github.com/ericsonweah/rawgo/primitives/redis`) is a zero-third-party-dependency, production-grade Redis primitive for Go. Built exclusively on the Go standard library (`go 1.27`), it delivers full **RESP2 and RESP3** wire framing, zero-allocation command serialization, bounded connection pooling, `io.Reader`/`io.Writer` streaming, Pipelines, `WATCH`/`MULTI`/`EXEC` optimistic transactions, SHA-1 cached Lua scripts & Redis 7+ Functions, dedicated-socket Pub/Sub, Redis Streams & Consumer Groups, distributed locks & server-`TIME` rate limiters, Redis Sentinel failover, and 16384-slot Redis Cluster routing.
 
 - **Architecture & Tradeoffs**: [`ARCHITECTURE.md`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/redis/ARCHITECTURE.md)
 - **Security & Reliability Boundaries**: [`SECURITY.md`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/redis/SECURITY.md)
@@ -34,7 +34,7 @@
 
 ## 3. Standalone Installation & Quickstart (No MVC Required)
 
-Importing `rawgo.local/primitives/redis` or calling `NewClient` opens **zero** network sockets and starts **zero** background goroutines. Connections are established lazily on first command or explicitly via `Connect(ctx)`.
+Importing `github.com/ericsonweah/rawgo/primitives/redis` or calling `NewClient` opens **zero** network sockets and starts **zero** background goroutines. Connections are established lazily on first command or explicitly via `Connect(ctx)`.
 
 ```go
 package main
@@ -45,7 +45,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/redis"
+	"github.com/ericsonweah/rawgo/primitives/redis"
 )
 
 func main() {
@@ -235,7 +235,7 @@ go worker.Run(ctx)
 
 ## 10. Optional RawGo MVC Integration
 
-When using `rawgo.local/mvc`, `rawgo-redis` integrates cleanly through its public API ([`mvc/redis_integration.go`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/mvc/redis_integration.go)) without creating any dependency from `primitives/cache` or `primitives/session` onto `primitives/redis`:
+When using `github.com/ericsonweah/rawgo/mvc`, `rawgo-redis` integrates cleanly through its public API ([`mvc/redis_integration.go`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/mvc/redis_integration.go)) without creating any dependency from `primitives/cache` or `primitives/session` onto `primitives/redis`:
 
 ```go
 app, err := mvc.New(mvc.Options{

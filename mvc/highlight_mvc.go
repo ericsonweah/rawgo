@@ -4,7 +4,7 @@ import (
 	"context"
 	"html/template"
 
-	"rawgo.local/primitives/highlight"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
 )
 
 func registerHighlightTemplateFuncs(funcs template.FuncMap, appRef **App) {

@@ -1,3 +1,3 @@
-module rawgo.local/primitives/security
+module github.com/ericsonweah/rawgo/primitives/security
 
 go 1.27

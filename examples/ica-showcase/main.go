@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"rawgo.local/primitives/ica"
+	"github.com/ericsonweah/rawgo/primitives/ica"
 )
 
 func runShowcase() (ica.ICAResult, error) {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/earley-showcase
+module github.com/ericsonweah/rawgo/examples/earley-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/earley v0.0.0
+require github.com/ericsonweah/rawgo/primitives/earley v0.0.0
 
-replace rawgo.local/primitives/earley => ../../primitives/earley
+replace github.com/ericsonweah/rawgo/primitives/earley => ../../primitives/earley

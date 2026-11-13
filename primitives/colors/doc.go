@@ -61,7 +61,7 @@
 //
 // Zero Side Effects:
 //
-// Importing rawgo.local/primitives/colors does not print, start goroutines,
+// Importing github.com/ericsonweah/rawgo/primitives/colors does not print, start goroutines,
 // inspect or mutate terminal modes, read process environment variables at import
 // time, open files, or create global mutable application state.
 package colors

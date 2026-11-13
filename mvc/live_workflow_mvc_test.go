@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 func extractMVCAttr(htmlStr, attr string) string {

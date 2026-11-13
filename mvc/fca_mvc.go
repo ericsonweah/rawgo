@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/fca"
+	"github.com/ericsonweah/rawgo/primitives/fca"
 )
 
 // FCAManager exposes Ganter's Next-Closure Formal Concept Analysis lattice and attribute implication

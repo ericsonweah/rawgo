@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/fmindex"
+	"github.com/ericsonweah/rawgo/primitives/fmindex"
 )
 
 func runDemo() (map[string]any, error) {

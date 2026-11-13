@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/automata"
 )
 
 func runShowcase() (int, int64, string) {

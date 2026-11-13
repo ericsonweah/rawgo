@@ -13,13 +13,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/lanczos"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mehrotra"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sdp"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/lanczos"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mehrotra"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sdp"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SDPStageRow summarizes one conic/spectral optimization stage in Flagship #152.

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/angluin"
+	"github.com/ericsonweah/rawgo/primitives/angluin"
 )
 
 func runShowcase() (angluin.LearnResult, error) {

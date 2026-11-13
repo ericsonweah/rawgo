@@ -1,7 +1,7 @@
-module rawgo.local/examples/lsm-showcase
+module github.com/ericsonweah/rawgo/examples/lsm-showcase
 
 go 1.26.2
 
-require rawgo.local/primitives/lsm v0.1.0
+require github.com/ericsonweah/rawgo/primitives/lsm v0.1.0
 
-replace rawgo.local/primitives/lsm => ../../primitives/lsm
+replace github.com/ericsonweah/rawgo/primitives/lsm => ../../primitives/lsm

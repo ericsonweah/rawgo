@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/sdspa"
+	"github.com/ericsonweah/rawgo/primitives/sdspa"
 )
 
 func TestHTML5ScannerAndPartialExtraction(t *testing.T) {

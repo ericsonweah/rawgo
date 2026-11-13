@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/copula"
 )
 
 func TestCopulaShowcase(t *testing.T) {

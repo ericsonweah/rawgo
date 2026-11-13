@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/analytics"
-	"rawgo.local/primitives/cca"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/cyk"
-	"rawgo.local/primitives/gomoryhu"
-	rawhtml "rawgo.local/primitives/html"
-	"rawgo.local/primitives/mesh"
-	"rawgo.local/primitives/sim"
-	"rawgo.local/primitives/sph"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
+	"github.com/ericsonweah/rawgo/primitives/cca"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/cyk"
+	"github.com/ericsonweah/rawgo/primitives/gomoryhu"
+	rawhtml "github.com/ericsonweah/rawgo/primitives/html"
+	"github.com/ericsonweah/rawgo/primitives/mesh"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/sph"
 )
 
 func TestMVCGomoryHuTreeCCAMultiViewCYKPCFGAndSPHDamBreakEndToEnd(t *testing.T) {

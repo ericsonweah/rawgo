@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/gomoryhu"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mincostflow"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/stoerwagner"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/gomoryhu"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mincostflow"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/stoerwagner"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // GridIslandingRow represents a row in the Stratosphere v0.7 LiveDataGrid for Stoer-Wagner, Gomory-Hu, and Min-Cost Flow stages.

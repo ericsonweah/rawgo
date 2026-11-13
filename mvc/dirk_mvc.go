@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/dirk"
+	"github.com/ericsonweah/rawgo/primitives/dirk"
 )
 
 // DIRKManager exposes SDIRK4(3) and ESDIRK3(2) stiffly-accurate L-stable singly-diagonally-implicit
@@ -45,7 +45,7 @@ func (a *App) configureDIRKIntegration() error {
 		bench, err := dirk.Integrate(dirk.BuildRobertsonSDIRKDAEBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":               "rawgo.local/primitives/dirk",
+			"primitive":               "github.com/ericsonweah/rawgo/primitives/dirk",
 			"integrations_served":     m.integrations.Load(),
 			"last_accepted_steps":     m.lastAccepted.Load(),
 			"tableau_order_verified":  err == nil && bench.TableauOrderVerified,

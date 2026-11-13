@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-llm-foundry
+module github.com/ericsonweah/rawgo/examples/sovereign-llm-foundry
 
 go 1.27
 
 require (
-	rawgo.local/primitives/infogeo v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/search v0.0.0
-	rawgo.local/primitives/succinct v0.0.0
-	rawgo.local/primitives/tensor v0.0.0
-	rawgo.local/primitives/vector v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/infogeo v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/search v0.0.0
+	github.com/ericsonweah/rawgo/primitives/succinct v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tensor v0.0.0
+	github.com/ericsonweah/rawgo/primitives/vector v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/infogeo => ../../primitives/infogeo
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/search => ../../primitives/search
-	rawgo.local/primitives/succinct => ../../primitives/succinct
-	rawgo.local/primitives/tensor => ../../primitives/tensor
-	rawgo.local/primitives/vector => ../../primitives/vector
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/infogeo => ../../primitives/infogeo
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/search => ../../primitives/search
+	github.com/ericsonweah/rawgo/primitives/succinct => ../../primitives/succinct
+	github.com/ericsonweah/rawgo/primitives/tensor => ../../primitives/tensor
+	github.com/ericsonweah/rawgo/primitives/vector => ../../primitives/vector
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

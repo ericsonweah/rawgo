@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 func TestViewEngineEscapingLayoutsFragmentsAndFingerprintedAssets(t *testing.T) {

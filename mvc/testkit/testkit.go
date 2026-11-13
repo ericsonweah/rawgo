@@ -1,6 +1,6 @@
 // Package testkit provides MVC's backward-compatible HTTP, cookie, CSRF, form,
 // and multipart test client composed directly from the standalone rawgo-test
-// primitive (rawgo.local/primitives/test).
+// primitive (github.com/ericsonweah/rawgo/primitives/test).
 package testkit
 
 import (
@@ -8,12 +8,12 @@ import (
 	"net/url"
 	"testing"
 
-	"rawgo.local/primitives/test"
+	"github.com/ericsonweah/rawgo/primitives/test"
 )
 
 // Client is a stateful test HTTP client that tracks cookies and extracts CSRF tokens
 // across requests against an in-process http.Handler or loopback server, backed by
-// rawgo.local/primitives/test.HTTPClient.
+// github.com/ericsonweah/rawgo/primitives/test.HTTPClient.
 type Client struct {
 	inner *test.HTTPClient
 }
@@ -34,7 +34,7 @@ func NewLoopbackClient(t testing.TB, handler http.Handler, opts ...test.HTTPClie
 	}
 }
 
-// Underlying returns the underlying *test.HTTPClient from rawgo.local/primitives/test.
+// Underlying returns the underlying *test.HTTPClient from github.com/ericsonweah/rawgo/primitives/test.
 func (c *Client) Underlying() *test.HTTPClient {
 	return c.inner
 }

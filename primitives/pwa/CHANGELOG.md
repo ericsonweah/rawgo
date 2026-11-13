@@ -1,4 +1,4 @@
-# Changelog — `rawgo-pwa` (`rawgo.local/primitives/pwa`)
+# Changelog — `rawgo-pwa` (`github.com/ericsonweah/rawgo/primitives/pwa`)
 
 ## `v0.1.0` — Initial Release
 

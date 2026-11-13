@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"rawgo.local/primitives/bson"
+	"github.com/ericsonweah/rawgo/primitives/bson"
 )
 
 func FuzzRawValidateAndDecode(f *testing.F) {

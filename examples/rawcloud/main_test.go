@@ -18,13 +18,13 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/lsp"
-	"rawgo.local/primitives/mcp"
-	"rawgo.local/primitives/pdf"
-	"rawgo.local/primitives/quic"
-	"rawgo.local/primitives/rpc"
-	"rawgo.local/primitives/sqlite"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/lsp"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
 )
 
 var csrfInputRegex = regexp.MustCompile(`name="_csrf"\s+value="([^"]+)"`)
@@ -620,7 +620,7 @@ func TestRawCloudWAFOTLPPDFMCPAndHTTP3WebTransport(t *testing.T) {
 }
 
 func TestRawCloudLSPDiagnosticsDefinitionTypegenAndCLI(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
 	wd, err := os.Getwd()

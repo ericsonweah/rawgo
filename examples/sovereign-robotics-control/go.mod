@@ -1,27 +1,27 @@
-module rawgo.local/examples/sovereign-robotics-control
+module github.com/ericsonweah/rawgo/examples/sovereign-robotics-control
 
 go 1.27
 
 require (
-	rawgo.local/primitives/control v0.1.0
-	rawgo.local/primitives/csa v0.1.0
-	rawgo.local/primitives/ipa v0.1.0
-	rawgo.local/primitives/mtl v0.1.0
-	rawgo.local/primitives/processmine v0.1.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/spectral v0.1.0
-	rawgo.local/primitives/view v0.1.0
-	rawgo.local/primitives/wavelet v0.1.0
+	github.com/ericsonweah/rawgo/primitives/control v0.1.0
+	github.com/ericsonweah/rawgo/primitives/csa v0.1.0
+	github.com/ericsonweah/rawgo/primitives/ipa v0.1.0
+	github.com/ericsonweah/rawgo/primitives/mtl v0.1.0
+	github.com/ericsonweah/rawgo/primitives/processmine v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/spectral v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/wavelet v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/control => ../../primitives/control
-	rawgo.local/primitives/csa => ../../primitives/csa
-	rawgo.local/primitives/ipa => ../../primitives/ipa
-	rawgo.local/primitives/mtl => ../../primitives/mtl
-	rawgo.local/primitives/processmine => ../../primitives/processmine
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/spectral => ../../primitives/spectral
-	rawgo.local/primitives/view => ../../primitives/view
-	rawgo.local/primitives/wavelet => ../../primitives/wavelet
+	github.com/ericsonweah/rawgo/primitives/control => ../../primitives/control
+	github.com/ericsonweah/rawgo/primitives/csa => ../../primitives/csa
+	github.com/ericsonweah/rawgo/primitives/ipa => ../../primitives/ipa
+	github.com/ericsonweah/rawgo/primitives/mtl => ../../primitives/mtl
+	github.com/ericsonweah/rawgo/primitives/processmine => ../../primitives/processmine
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/spectral => ../../primitives/spectral
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/wavelet => ../../primitives/wavelet
 )

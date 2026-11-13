@@ -1,6 +1,6 @@
 # `rawgo-cicd` Standalone Showcase
 
-This directory contains a standalone ordinary Go `net/http` CI/CD server that consumes `rawgo.local/primitives/cicd` (`v0.2.0`) directly without RawGo MVC or any third-party dependency.
+This directory contains a standalone ordinary Go `net/http` CI/CD server that consumes `github.com/ericsonweah/rawgo/primitives/cicd` (`v0.2.0`) directly without RawGo MVC or any third-party dependency.
 
 ## Demonstrated Capabilities
 

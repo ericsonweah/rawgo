@@ -18,15 +18,15 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/opsboard"
-	"rawgo.local/mvc/testkit"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/mail"
-	"rawgo.local/primitives/realtime"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/storage"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/validation"
+	"github.com/ericsonweah/rawgo/examples/opsboard"
+	"github.com/ericsonweah/rawgo/mvc/testkit"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/mail"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/storage"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/validation"
 )
 
 type syncBuffer struct {

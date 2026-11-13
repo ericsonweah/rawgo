@@ -1,7 +1,7 @@
-module rawgo.local/examples/fem-showcase
+module github.com/ericsonweah/rawgo/examples/fem-showcase
 
 go 1.25.0
 
-require rawgo.local/primitives/fem v0.1.0
+require github.com/ericsonweah/rawgo/primitives/fem v0.1.0
 
-replace rawgo.local/primitives/fem => ../../primitives/fem
+replace github.com/ericsonweah/rawgo/primitives/fem => ../../primitives/fem

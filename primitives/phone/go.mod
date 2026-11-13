@@ -1,3 +1,3 @@
-module rawgo.local/primitives/phone
+module github.com/ericsonweah/rawgo/primitives/phone
 
 go 1.27

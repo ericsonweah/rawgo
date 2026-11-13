@@ -1,6 +1,6 @@
 # Standalone Reverse-Proxy Showcase (`examples/proxy-showcase`)
 
-Demonstrates consuming `rawgo.local/primitives/proxy` directly inside a plain Go application without RawGo MVC or any sibling primitive imports.
+Demonstrates consuming `github.com/ericsonweah/rawgo/primitives/proxy` directly inside a plain Go application without RawGo MVC or any sibling primitive imports.
 
 ## Capabilities Demonstrated
 - Weighted Round-Robin pool (`3:1`) with active health checks (`/healthz`) and prefix stripping (`/api` -> `/`).

@@ -1,3 +1,3 @@
-module rawgo.local/primitives/egraph
+module github.com/ericsonweah/rawgo/primitives/egraph
 
 go 1.25.0

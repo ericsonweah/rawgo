@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/mime"
+	"github.com/ericsonweah/rawgo/primitives/mime"
 )
 
 func TestStandaloneMIMEShowcase_UploadAndSpoofRejection(t *testing.T) {

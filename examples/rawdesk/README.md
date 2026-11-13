@@ -1,10 +1,10 @@
 # RawDesk — AI-Native Issue & Knowledge Workspace (`mvc/core`)
 
-`rawgo.local/examples/rawdesk` is a reference full-stack application built on RawGo's lean **`mvc/core`** kernel (`20` foundational primitives) plus all three opt-in domain packs (`30` active primitives total, vs. `292` in kitchen-sink `rawgo.local/mvc`):
+`github.com/ericsonweah/rawgo/examples/rawdesk` is a reference full-stack application built on RawGo's lean **`mvc/core`** kernel (`20` foundational primitives) plus all three opt-in domain packs (`30` active primitives total, vs. `292` in kitchen-sink `github.com/ericsonweah/rawgo/mvc`):
 
-- **`rawgo.local/mvc/packs/data`** — Pure-Go `sqlite` (`rawgo-sqlite` file-format 3 B-Tree + rollback journal), `sql` query builder (`deskSQLiteDialect`), and `search` (`BM25F` + positional phrase slop + Reciprocal Rank Fusion).
-- **`rawgo.local/mvc/packs/ai`** — Deterministic `ai` synthesis, `vector` (`16`-dim HNSW Cosine nearest-neighbor index), and Streamable HTTP + SSE **`mcp`** (`/_mcp`) exposing typed tools (`desk.search_kb`, `desk.create_ticket`, `desk.triage_ticket`, `desk.list_tickets`), RFC 6570 resource templates (`rawdesk://tickets/{code}`, `rawdesk://kb/{code}`), and prompt `triage-incident`.
-- **`rawgo.local/mvc/packs/protocol`** — Wire-standard TLS 1.3 **`quic` `v0.2.0`** HTTP/3 & Extended `CONNECT` WebTransport UDP datagrams (`/wt/live`), `rpc` (`/_rpc`), `ws`, and `unified`.
+- **`github.com/ericsonweah/rawgo/mvc/packs/data`** — Pure-Go `sqlite` (`rawgo-sqlite` file-format 3 B-Tree + rollback journal), `sql` query builder (`deskSQLiteDialect`), and `search` (`BM25F` + positional phrase slop + Reciprocal Rank Fusion).
+- **`github.com/ericsonweah/rawgo/mvc/packs/ai`** — Deterministic `ai` synthesis, `vector` (`16`-dim HNSW Cosine nearest-neighbor index), and Streamable HTTP + SSE **`mcp`** (`/_mcp`) exposing typed tools (`desk.search_kb`, `desk.create_ticket`, `desk.triage_ticket`, `desk.list_tickets`), RFC 6570 resource templates (`rawdesk://tickets/{code}`, `rawdesk://kb/{code}`), and prompt `triage-incident`.
+- **`github.com/ericsonweah/rawgo/mvc/packs/protocol`** — Wire-standard TLS 1.3 **`quic` `v0.2.0`** HTTP/3 & Extended `CONNECT` WebTransport UDP datagrams (`/wt/live`), `rpc` (`/_rpc`), `ws`, and `unified`.
 - **Compiler & Language Tooling DX** — Ahead-of-time Go + Vanilla JS ESM `@typedef` contracts generated via `rawgo typegen --strict` (`contracts.gen.go` + `static/rawdesk-contracts.gen.js`), plus zero-diagnostic template/route/`.env.example` validation via `primitives/lsp`.
 
 ## Seeded Local Accounts

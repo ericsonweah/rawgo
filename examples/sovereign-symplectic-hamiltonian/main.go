@@ -11,13 +11,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/kalmansmooth"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/rk45"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/symplectic"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/kalmansmooth"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/rk45"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/symplectic"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SymplecticStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Symplectic Hamiltonian stages.

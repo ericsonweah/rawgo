@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/auth"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func TestMVCAuthIntegration_SessionBridgeMFAAPIKeyAndEpochRevocation(t *testing.T) {

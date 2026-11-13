@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/anomaly"
-	"rawgo.local/primitives/tda"
+	"github.com/ericsonweah/rawgo/primitives/anomaly"
+	"github.com/ericsonweah/rawgo/primitives/tda"
 )
 
 // TDAManager integrates primitives/tda (Vietoris-Rips Persistent Homology & Betti Curves) and primitives/anomaly into MVC.

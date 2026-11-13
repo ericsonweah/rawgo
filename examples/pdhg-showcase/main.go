@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/pdhg"
+	"github.com/ericsonweah/rawgo/primitives/pdhg"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/pdhg",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/pdhg",
 		"rof_2d_tv": map[string]any{
 			"iterations":                        rof.Iterations,
 			"operator_norm_k":                   rof.OperatorNormK,

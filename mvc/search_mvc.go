@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"rawgo.local/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/search"
 )
 
 func (app *App) configureSearchIntegration(customOpts *search.Options, persistent bool) error {

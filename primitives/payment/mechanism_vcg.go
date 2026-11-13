@@ -1,4 +1,4 @@
-// Origin: rawgo.local/primitives/mechanism (VCG Combinatorial Settlement & Clarke Pivot Clearing)
+// Origin: github.com/ericsonweah/rawgo/primitives/mechanism (VCG Combinatorial Settlement & Clarke Pivot Clearing)
 package payment
 
 import "errors"

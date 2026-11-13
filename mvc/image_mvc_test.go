@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	rawimage "rawgo.local/primitives/image"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	rawimage "github.com/ericsonweah/rawgo/primitives/image"
 )
 
 func TestMVCImageIntegrationAndViewHelpers(t *testing.T) {

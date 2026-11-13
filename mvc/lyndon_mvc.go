@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/lyndon"
+	"github.com/ericsonweah/rawgo/primitives/lyndon"
 )
 
 // LyndonManager exposes Jean-Pierre Duval's O(N) Chen-Fox-Lyndon factorization,
@@ -45,7 +45,7 @@ func (a *App) configureLyndonIntegration() error {
 		bench, err := lyndon.Analyze(lyndon.BuildDeBruijnAndPlasmidLyndonBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/lyndon",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/lyndon",
 			"analyses_served":                  m.analyses.Load(),
 			"last_factor_count":                m.lastFactorCount.Load(),
 			"chen_fox_lyndon_unique_verified":  err == nil && bench.ChenFoxLyndonUniqueVerified,

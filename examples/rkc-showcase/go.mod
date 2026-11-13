@@ -1,7 +1,7 @@
-module rawgo.local/examples/rkc-showcase
+module github.com/ericsonweah/rawgo/examples/rkc-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/rkc v0.0.0
+require github.com/ericsonweah/rawgo/primitives/rkc v0.0.0
 
-replace rawgo.local/primitives/rkc => ../../primitives/rkc
+replace github.com/ericsonweah/rawgo/primitives/rkc => ../../primitives/rkc

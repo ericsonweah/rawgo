@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/quic"
 )
 
 func generateEphemeralLoopbackTLS() (*tls.Config, *tls.Config, error) {

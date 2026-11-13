@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/dg"
+	"github.com/ericsonweah/rawgo/primitives/dg"
 )
 
 func NewHandler() http.Handler {

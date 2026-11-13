@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	testshowcase "rawgo.local/examples/test-showcase"
-	"rawgo.local/primitives/test"
+	testshowcase "github.com/ericsonweah/rawgo/examples/test-showcase"
+	"github.com/ericsonweah/rawgo/primitives/test"
 )
 
 func main() {
@@ -40,10 +40,10 @@ func main() {
 	}
 
 	sampleStream := strings.Join([]string{
-		`{"Action":"start","Package":"rawgo.local/examples/test-showcase"}`,
-		`{"Action":"run","Package":"rawgo.local/examples/test-showcase","Test":"TestInventoryServiceWithRawGoTest"}`,
-		`{"Action":"pass","Package":"rawgo.local/examples/test-showcase","Test":"TestInventoryServiceWithRawGoTest","Elapsed":0.012}`,
-		`{"Action":"pass","Package":"rawgo.local/examples/test-showcase","Elapsed":0.015}`,
+		`{"Action":"start","Package":"github.com/ericsonweah/rawgo/examples/test-showcase"}`,
+		`{"Action":"run","Package":"github.com/ericsonweah/rawgo/examples/test-showcase","Test":"TestInventoryServiceWithRawGoTest"}`,
+		`{"Action":"pass","Package":"github.com/ericsonweah/rawgo/examples/test-showcase","Test":"TestInventoryServiceWithRawGoTest","Elapsed":0.012}`,
+		`{"Action":"pass","Package":"github.com/ericsonweah/rawgo/examples/test-showcase","Elapsed":0.015}`,
 	}, "\n")
 	rep, err := test.ParseTestJSONStream(strings.NewReader(sampleStream), test.ReportParseOptions{ProcessExitCode: 0})
 	if err != nil || !rep.OverallPassed {

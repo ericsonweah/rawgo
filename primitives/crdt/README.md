@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/crdt`
+# `github.com/ericsonweah/rawgo/primitives/crdt`
 
 Zero-dependency distributed Conflict-Free Replicated Data Types (CRDT) state engine and multi-master replication runtime for Go.
 

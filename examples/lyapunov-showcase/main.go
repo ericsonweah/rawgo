@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/lyapunov"
+	"github.com/ericsonweah/rawgo/primitives/lyapunov"
 )
 
 func runShowcase() (lyapunov.LyapunovResult, error) {

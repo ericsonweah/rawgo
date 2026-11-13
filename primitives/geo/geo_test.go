@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"rawgo.local/primitives/geo"
+	"github.com/ericsonweah/rawgo/primitives/geo"
 )
 
 func TestGeodesicHaversineVincentyGeohashS2CellIDAndRTreeGeofences(t *testing.T) {

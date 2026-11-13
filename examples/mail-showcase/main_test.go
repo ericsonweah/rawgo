@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/mail"
+	"github.com/ericsonweah/rawgo/primitives/mail"
 )
 
 func TestRunMailShowcaseStandalone(t *testing.T) {

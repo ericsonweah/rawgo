@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/mail"
+	"github.com/ericsonweah/rawgo/primitives/mail"
 )
 
 func FuzzMessageValidationAndHeaderInjection(f *testing.F) {

@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/kolmogorov"
+	"github.com/ericsonweah/rawgo/primitives/kolmogorov"
 )
 
 func TestKolmogorovShowcase(t *testing.T) {

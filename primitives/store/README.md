@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/store` (`v0.2.1` — RawGo Eloquent v2.1)
+# `github.com/ericsonweah/rawgo/primitives/store` (`v0.2.1` — RawGo Eloquent v2.1)
 
 Standalone, zero-dependency durable ACID storage engine, full Laravel Eloquent-inspired generic ORM (`rawgo-orm` v2.1), embedded SQL engine (`database/sql` driver `"rawgo"`), native PostgreSQL v3.0 wire-protocol driver (`"rawgo-postgres"`), and schema migration/seeding primitive for Go.
 

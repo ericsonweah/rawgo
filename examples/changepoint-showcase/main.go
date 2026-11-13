@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/changepoint"
+	"github.com/ericsonweah/rawgo/primitives/changepoint"
 )
 
 func runSummary() (changepoint.Analysis, error) {

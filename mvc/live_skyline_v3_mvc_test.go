@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 func TestMVCLiveSkylineV3ClusterFailoverTimeTravelChunkedUploadAndTokenStreaming(t *testing.T) {

@@ -15,14 +15,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/observe"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 var (
@@ -424,7 +423,7 @@ func (app *App) RunSupervisedStepCommand(jctx context.Context, spec SupervisedSt
 	if len(spec.Env) > 0 {
 		cmd.Env = spec.Env
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureSupervisedProcessGroup(cmd)
 
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
@@ -555,11 +554,11 @@ waitLoop:
 			if lerr := queue.VerifyLease(jctx); lerr != nil {
 				terminatedByCancel = true
 				terminationCause = lerr
-				_ = syscall.Kill(-pid, syscall.SIGTERM)
+				terminateSupervisedProcessGroup(cmd, pid, false)
 				select {
 				case waitErr = <-procWaitDone:
 				case <-time.After(grace):
-					_ = syscall.Kill(-pid, syscall.SIGKILL)
+					terminateSupervisedProcessGroup(cmd, pid, true)
 					waitErr = <-procWaitDone
 				}
 				break waitLoop
@@ -571,11 +570,11 @@ waitLoop:
 				terminationCause = jctx.Err()
 			}
 			// Terminate the entire process group (-pid) so child processes are cleaned up.
-			_ = syscall.Kill(-pid, syscall.SIGTERM)
+			terminateSupervisedProcessGroup(cmd, pid, false)
 			select {
 			case waitErr = <-procWaitDone:
 			case <-time.After(grace):
-				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				terminateSupervisedProcessGroup(cmd, pid, true)
 				waitErr = <-procWaitDone
 			}
 			break waitLoop
@@ -592,7 +591,7 @@ waitLoop:
 	select {
 	case <-pipeDone:
 	case <-time.After(drainDeadline):
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		terminateSupervisedProcessGroup(cmd, pid, true)
 		_ = stdoutR.Close()
 		_ = stderrR.Close()
 		<-pipeDone

@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/grobner"
-	"rawgo.local/primitives/hypergraph"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/policy"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/grobner"
+	"github.com/ericsonweah/rawgo/primitives/hypergraph"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/policy"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // VerificationObligationRow represents a row in the Stratosphere v0.7 LiveDataGrid for formal verification obligations.

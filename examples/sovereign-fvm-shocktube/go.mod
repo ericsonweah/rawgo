@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-fvm-shocktube
+module github.com/ericsonweah/rawgo/examples/sovereign-fvm-shocktube
 
 go 1.27
 
 require (
-	rawgo.local/primitives/fvm v0.1.0
-	rawgo.local/primitives/lbm v0.1.0
-	rawgo.local/primitives/live v0.1.0
-	rawgo.local/primitives/router v0.1.0
-	rawgo.local/primitives/sim v0.1.0
-	rawgo.local/primitives/view v0.1.0
-	rawgo.local/primitives/waveeq v0.1.0
+	github.com/ericsonweah/rawgo/primitives/fvm v0.1.0
+	github.com/ericsonweah/rawgo/primitives/lbm v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.1.0
+	github.com/ericsonweah/rawgo/primitives/sim v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/waveeq v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/fvm => ../../primitives/fvm
-	rawgo.local/primitives/lbm => ../../primitives/lbm
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/sim => ../../primitives/sim
-	rawgo.local/primitives/view => ../../primitives/view
-	rawgo.local/primitives/waveeq => ../../primitives/waveeq
+	github.com/ericsonweah/rawgo/primitives/fvm => ../../primitives/fvm
+	github.com/ericsonweah/rawgo/primitives/lbm => ../../primitives/lbm
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/sim => ../../primitives/sim
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/waveeq => ../../primitives/waveeq
 )

@@ -11,9 +11,9 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/examples/rawx-cloud/platform"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/examples/rawx-cloud/platform"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 func main() {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/radau-showcase
+module github.com/ericsonweah/rawgo/examples/radau-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/radau v0.1.0
+require github.com/ericsonweah/rawgo/primitives/radau v0.1.0
 
-replace rawgo.local/primitives/radau => ../../primitives/radau
+replace github.com/ericsonweah/rawgo/primitives/radau => ../../primitives/radau

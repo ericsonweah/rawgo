@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/admm"
+	"github.com/ericsonweah/rawgo/primitives/admm"
 )
 
 // ADMMManager exposes primitives/admm through the MVC application layer.
@@ -40,7 +40,7 @@ func (a *App) configureADMMIntegration() error {
 		a.Router.Get("/_rawgo/admm/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":     "rawgo.local/primitives/admm",
+				"primitive":     "github.com/ericsonweah/rawgo/primitives/admm",
 				"status":        "ready",
 				"solves":        mgr.solves.Load(),
 				"last_non_zero": mgr.lastNonZero.Load(),

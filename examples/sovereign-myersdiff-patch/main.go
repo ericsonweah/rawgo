@@ -7,13 +7,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/bwt"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/lz77"
-	"rawgo.local/primitives/myersdiff"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/vcs"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bwt"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/lz77"
+	"github.com/ericsonweah/rawgo/primitives/myersdiff"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/vcs"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // MyersDiffStageRow summarizes one stage of the sovereign Myers Linear-Space SES/LCS, Patience Diff & VCS Patch Studio.

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/grobner"
+	"github.com/ericsonweah/rawgo/primitives/grobner"
 )
 
 // GrobnerManager exposes Buchberger reduced Grobner basis and ideal membership endpoints in MVC.

@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/copula"
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/timedauto"
-	"rawgo.local/primitives/tropical"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/workflow"
+	"github.com/ericsonweah/rawgo/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/timedauto"
+	"github.com/ericsonweah/rawgo/primitives/tropical"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 // TropicalTimetableReport captures the synchronous Periodic Event Scheduling Problem (PESP)

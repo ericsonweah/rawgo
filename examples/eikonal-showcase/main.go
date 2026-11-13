@@ -6,7 +6,7 @@ import (
 	"math"
 	"os"
 
-	"rawgo.local/primitives/eikonal"
+	"github.com/ericsonweah/rawgo/primitives/eikonal"
 )
 
 func runShowcase() (eikonal.EikonalResult, error) {

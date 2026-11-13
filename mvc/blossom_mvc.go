@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/blossom"
+	"github.com/ericsonweah/rawgo/primitives/blossom"
 )
 
 // BlossomManager exposes primitives/blossom through the MVC application layer.
@@ -41,7 +41,7 @@ func (a *App) configureBlossomIntegration() error {
 		a.Router.Get("/_rawgo/blossom/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":         "rawgo.local/primitives/blossom",
+				"primitive":         "github.com/ericsonweah/rawgo/primitives/blossom",
 				"status":            "ready",
 				"matchings":         mgr.matchings.Load(),
 				"last_total_weight": math.Float64frombits(mgr.lastWeightBits.Load()),

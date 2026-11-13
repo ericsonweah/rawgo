@@ -1,7 +1,7 @@
 # `rawgo-journal` Publication & Release Readiness Checklist (`v0.1.0`)
 
 ## 1. Architectural & Dependency Compliance
-- [x] **Zero Third-Party Dependencies**: `primitives/journal/go.mod` contains zero `require` and zero `replace` directives (`go list -deps -test ./...` resolves solely to the Go 1.27 standard library and `rawgo.local/primitives/journal`).
+- [x] **Zero Third-Party Dependencies**: `primitives/journal/go.mod` contains zero `require` and zero `replace` directives (`go list -deps -test ./...` resolves solely to the Go 1.27 standard library and `github.com/ericsonweah/rawgo/primitives/journal`).
 - [x] **Zero Inter-Primitive Dependencies**: `primitives/journal` imports no other RawGo primitive, and `primitives/queue` imports nothing from `primitives/journal`.
 - [x] **Complete Standalone Isolation**: Builds, vets, tests, runs `-race`, fuzzes, and benchmarks in isolation with `GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0`.
 - [x] **Cross-Platform Compilation**: Verified clean compilation across `GOOS=darwin GOARCH=amd64`, `GOOS=linux GOARCH=amd64`, and `GOOS=windows GOARCH=amd64`.
@@ -20,4 +20,4 @@
 - [x] **Fuzzing & Race Detection**: `FuzzFrameDecoderAndRecovery`, `FuzzHeadersCodec`, and `go test -race ./...` pass with bounded memory.
 
 ## 3. Unresolved Public Release Metadata
-- Local module path `rawgo.local/primitives/journal` (`v0.1.0`) is prepared for local verification. Public repository URL, module namespace, and tag publication are deferred until supplied by the user per `AGENTS.md`.
+- Local module path `github.com/ericsonweah/rawgo/primitives/journal` (`v0.1.0`) is prepared for local verification. Public repository URL, module namespace, and tag publication are deferred until supplied by the user per `AGENTS.md`.

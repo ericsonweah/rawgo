@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"rawgo.local/primitives/storage"
+	"github.com/ericsonweah/rawgo/primitives/storage"
 )
 
 func cmdStorageInspect(args []string, stdout, stderr io.Writer) int {
@@ -109,7 +109,7 @@ func cmdStorageInspect(args []string, stdout, stderr io.Writer) int {
 
 	report := map[string]any{
 		"self_test":        "PASS",
-		"primitive":        "rawgo.local/primitives/storage",
+		"primitive":        "github.com/ericsonweah/rawgo/primitives/storage",
 		"version":          "v0.3.0",
 		"drivers_verified": []string{"LocalDisk", "MemoryDisk", "CASDisk", "S3Disk", "WebDAVDisk", "WebDAVServer", "EncryptedDisk", "CompressedDisk", "QuotaDisk", "VersionedDisk", "ObservedDisk", "PrefixDisk", "ReadOnlyDisk", "TieredDisk", "ReplicatedDisk"},
 		"tiered_stats":     tieredDisk.Stats(),
@@ -121,6 +121,6 @@ func cmdStorageInspect(args []string, stdout, stderr io.Writer) int {
 		_ = enc.Encode(report)
 		return 0
 	}
-	fmt.Fprintf(stdout, "[OK] rawgo.local/primitives/storage v0.3.0 verified (WebDAV RFC 4918 Server+Client, S3 SigV4, CAS, Local, Tiered, Replicated, Prefix, ReadOnly)\n")
+	fmt.Fprintf(stdout, "[OK] github.com/ericsonweah/rawgo/primitives/storage v0.3.0 verified (WebDAV RFC 4918 Server+Client, S3 SigV4, CAS, Local, Tiered, Replicated, Prefix, ReadOnly)\n")
 	return 0
 }

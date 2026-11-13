@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/dkg"
+	"github.com/ericsonweah/rawgo/primitives/dkg"
 )
 
 func TestDKGShowcase(t *testing.T) {

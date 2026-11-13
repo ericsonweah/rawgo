@@ -1,7 +1,7 @@
 // Package mvc provides RawGo's opinionated full-stack MVC application framework
 // composed directly from the public APIs of RawGo's 300 standalone primitives.
 // For lean applications needing only the 20 core web/application primitives with
-// opt-in domain packs, see rawgo.local/mvc/core and rawgo.local/mvc/packs/*.
+// opt-in domain packs, see github.com/ericsonweah/rawgo/mvc/core and github.com/ericsonweah/rawgo/mvc/packs/*.
 package mvc
 
 import (
@@ -21,73 +21,73 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/analytics"
-	rawassets "rawgo.local/primitives/assets"
-	"rawgo.local/primitives/auth"
-	"rawgo.local/primitives/cache"
-	"rawgo.local/primitives/cicd"
-	"rawgo.local/primitives/colors"
-	"rawgo.local/primitives/concurrency"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/crypto"
-	"rawgo.local/primitives/css"
-	"rawgo.local/primitives/discovery"
-	"rawgo.local/primitives/dotenv"
-	"rawgo.local/primitives/editor"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/faker"
-	"rawgo.local/primitives/feature"
-	"rawgo.local/primitives/hash"
-	"rawgo.local/primitives/highlight"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/i18n"
-	rawimage "rawgo.local/primitives/image"
-	"rawgo.local/primitives/journal"
-	"rawgo.local/primitives/jwt"
-	"rawgo.local/primitives/live"
-	rawlogger "rawgo.local/primitives/logger"
-	"rawgo.local/primitives/mail"
-	"rawgo.local/primitives/microservice"
-	rawmime "rawgo.local/primitives/mime"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/notify"
-	"rawgo.local/primitives/observe"
-	"rawgo.local/primitives/payment"
-	"rawgo.local/primitives/pdf"
-	"rawgo.local/primitives/phone"
-	"rawgo.local/primitives/pm"
-	"rawgo.local/primitives/proxy"
-	"rawgo.local/primitives/push"
-	"rawgo.local/primitives/pwa"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/rawmongo"
-	"rawgo.local/primitives/realtime"
-	"rawgo.local/primitives/reconcile"
-	"rawgo.local/primitives/redis"
-	"rawgo.local/primitives/resilience"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/rpc"
-	"rawgo.local/primitives/scheduler"
-	"rawgo.local/primitives/sdspa"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/session"
-	rawsql "rawgo.local/primitives/sql"
-	"rawgo.local/primitives/storage"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/support"
-	rawtcp "rawgo.local/primitives/tcp"
-	"rawgo.local/primitives/telemetry"
-	rawudp "rawgo.local/primitives/udp"
-	rawunified "rawgo.local/primitives/unified"
-	"rawgo.local/primitives/validation"
-	"rawgo.local/primitives/vector"
-	"rawgo.local/primitives/view"
-	rawws "rawgo.local/primitives/ws"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
+	rawassets "github.com/ericsonweah/rawgo/primitives/assets"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/cache"
+	"github.com/ericsonweah/rawgo/primitives/cicd"
+	"github.com/ericsonweah/rawgo/primitives/colors"
+	"github.com/ericsonweah/rawgo/primitives/concurrency"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/crypto"
+	"github.com/ericsonweah/rawgo/primitives/css"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
+	"github.com/ericsonweah/rawgo/primitives/dotenv"
+	"github.com/ericsonweah/rawgo/primitives/editor"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/faker"
+	"github.com/ericsonweah/rawgo/primitives/feature"
+	"github.com/ericsonweah/rawgo/primitives/hash"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/i18n"
+	rawimage "github.com/ericsonweah/rawgo/primitives/image"
+	"github.com/ericsonweah/rawgo/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/jwt"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	rawlogger "github.com/ericsonweah/rawgo/primitives/logger"
+	"github.com/ericsonweah/rawgo/primitives/mail"
+	"github.com/ericsonweah/rawgo/primitives/microservice"
+	rawmime "github.com/ericsonweah/rawgo/primitives/mime"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/phone"
+	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/proxy"
+	"github.com/ericsonweah/rawgo/primitives/push"
+	"github.com/ericsonweah/rawgo/primitives/pwa"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/redis"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/sdspa"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/session"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/storage"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/support"
+	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/vector"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 // IntegratedPrimitive records the module path and version of a primitive composed by MVC.
@@ -119,7 +119,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 		}
 		out[i] = IntegratedPrimitive{
 			Name:       n,
-			ModulePath: "rawgo.local/primitives/" + n,
+			ModulePath: "github.com/ericsonweah/rawgo/primitives/" + n,
 			Version:    ver,
 		}
 	}
@@ -841,7 +841,7 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 
-	// Standalone rawgo-jwt primitive (rawgo.local/primitives/jwt) composed via its public API.
+	// Standalone rawgo-jwt primitive (github.com/ericsonweah/rawgo/primitives/jwt) composed via its public API.
 	rawPrimaryJWTKey, err := jwt.NewHMACKey("mvc-primary", jwt.HS256, jwtKeySecret)
 	if err != nil {
 		return nil, err
@@ -895,7 +895,7 @@ func New(opts Options) (*App, error) {
 	// Event Bus primitive (created ahead of RedisPool so Redis telemetry observer can publish events)
 	events := event.NewBus(false)
 
-	// Standalone rawgo-redis primitive (rawgo.local/primitives/redis) composed via its public API.
+	// Standalone rawgo-redis primitive (github.com/ericsonweah/rawgo/primitives/redis) composed via its public API.
 	// Construction opens zero sockets or goroutines; connections start explicitly on Start(ctx) or command use.
 	var rOpts redis.Options
 	redisPoolActive := false
@@ -992,7 +992,7 @@ func New(opts Options) (*App, error) {
 	}
 	health.Register("store", db.Ping)
 
-	// Standalone rawgo-rawmongo primitive (rawgo.local/primitives/rawmongo) composed via its public API.
+	// Standalone rawgo-rawmongo primitive (github.com/ericsonweah/rawgo/primitives/rawmongo) composed via its public API.
 	// Construction opens zero sockets or goroutines; connections start explicitly on Start(ctx) or command use.
 	var mongoClient *rawmongo.Client
 	var mongoDB *rawmongo.Database
@@ -1402,7 +1402,7 @@ func New(opts Options) (*App, error) {
 		requireSecureWS = true
 	}
 
-	// Standalone rawgo-live primitive (rawgo.local/primitives/live) composed via its public API
+	// Standalone rawgo-live primitive (github.com/ericsonweah/rawgo/primitives/live) composed via its public API
 	liveEngine, err := live.NewEngine(live.Config{
 		Secret:           liveKey,
 		PreviousSecrets:  prevLiveKeys,
@@ -1490,7 +1490,7 @@ func New(opts Options) (*App, error) {
 	}
 	liveEngine.Register("workspace-editor", live.NewWorkspaceEditorFactory(liveStore, liveEngine))
 
-	// Standalone rawgo-sdspa primitive (rawgo.local/primitives/sdspa) composed via its public API
+	// Standalone rawgo-sdspa primitive (github.com/ericsonweah/rawgo/primitives/sdspa) composed via its public API
 	sdspaEngine, err := sdspa.NewEngine(sdspa.Config{
 		Endpoint:  "/_sdspa",
 		EnableSSE: true,
@@ -1542,7 +1542,7 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 
-	// Standalone rawgo-auth primitive (rawgo.local/primitives/auth) composed via its public API
+	// Standalone rawgo-auth primitive (github.com/ericsonweah/rawgo/primitives/auth) composed via its public API
 	var authHasher *auth.PasswordHasher
 	if cfg.String("APP_ENV", "") == "production" {
 		authHasher = auth.DefaultPasswordHasher()
@@ -1604,7 +1604,7 @@ func New(opts Options) (*App, error) {
 	authGate := auth.NewGate()
 	authGate.GrantRolePermissions("admin", "*")
 
-	// Standalone rawgo-access primitive (rawgo.local/primitives/access) composed via its public API
+	// Standalone rawgo-access primitive (github.com/ericsonweah/rawgo/primitives/access) composed via its public API
 	var accessStore access.Store
 	var accessFileStore *access.FileStore
 	if strings.TrimSpace(dataDir) != "" {
@@ -1655,7 +1655,7 @@ func New(opts Options) (*App, error) {
 	})
 	accessGuard := access.NewOperationGuard(accessEngine)
 
-	// Standalone rawgo-faker primitive (rawgo.local/primitives/faker) composed via its public API
+	// Standalone rawgo-faker primitive (github.com/ericsonweah/rawgo/primitives/faker) composed via its public API
 	fakerCfg := faker.DefaultConfig()
 	if opts.FakerConfig != nil {
 		fakerCfg = *opts.FakerConfig

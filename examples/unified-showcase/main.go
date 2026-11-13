@@ -22,7 +22,7 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // DomainOperationRequest is a transport-independent business request reusable across

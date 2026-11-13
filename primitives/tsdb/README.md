@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/tsdb`
+# `github.com/ericsonweah/rawgo/primitives/tsdb`
 
 Zero-dependency Time-Series Database (TSDB), Facebook Gorilla-style delta-of-delta timestamp & XOR IEEE-754 float bit-packing codec, inverted tag postings index, downsampling compaction, and PromQL-style instant/range query evaluator for Go.
 

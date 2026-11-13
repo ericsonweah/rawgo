@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-quantum-lab
+module github.com/ericsonweah/rawgo/examples/sovereign-quantum-lab
 
 go 1.27
 
 require (
-	rawgo.local/primitives/cas v0.1.0
-	rawgo.local/primitives/egraph v0.1.0
-	rawgo.local/primitives/nexosjs v0.2.0
-	rawgo.local/primitives/ode v0.1.0
-	rawgo.local/primitives/ot v0.1.0
-	rawgo.local/primitives/quantum v0.1.0
-	rawgo.local/primitives/tda v0.1.0
+	github.com/ericsonweah/rawgo/primitives/cas v0.1.0
+	github.com/ericsonweah/rawgo/primitives/egraph v0.1.0
+	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
+	github.com/ericsonweah/rawgo/primitives/ode v0.1.0
+	github.com/ericsonweah/rawgo/primitives/ot v0.1.0
+	github.com/ericsonweah/rawgo/primitives/quantum v0.1.0
+	github.com/ericsonweah/rawgo/primitives/tda v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/cas => ../../primitives/cas
-	rawgo.local/primitives/egraph => ../../primitives/egraph
-	rawgo.local/primitives/nexosjs => ../../primitives/nexosjs
-	rawgo.local/primitives/ode => ../../primitives/ode
-	rawgo.local/primitives/ot => ../../primitives/ot
-	rawgo.local/primitives/quantum => ../../primitives/quantum
-	rawgo.local/primitives/tda => ../../primitives/tda
+	github.com/ericsonweah/rawgo/primitives/cas => ../../primitives/cas
+	github.com/ericsonweah/rawgo/primitives/egraph => ../../primitives/egraph
+	github.com/ericsonweah/rawgo/primitives/nexosjs => ../../primitives/nexosjs
+	github.com/ericsonweah/rawgo/primitives/ode => ../../primitives/ode
+	github.com/ericsonweah/rawgo/primitives/ot => ../../primitives/ot
+	github.com/ericsonweah/rawgo/primitives/quantum => ../../primitives/quantum
+	github.com/ericsonweah/rawgo/primitives/tda => ../../primitives/tda
 )

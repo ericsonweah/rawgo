@@ -1,6 +1,6 @@
 package graph
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/planarity
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/planarity
 // (Demoucron-Malgrange-Pertuiset & Left-Right planarity testing + Euler V-E+F=2 rotation embedding
 // + Kuratowski K_5 / K_{3,3} subdivision witness verification).
 

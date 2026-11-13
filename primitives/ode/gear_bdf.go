@@ -1,6 +1,6 @@
 package ode
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/bdf
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/bdf
 // (C. William Gear variable-step / variable-order BDF1..BDF5 implicit stiff ODE integrator).
 
 import (

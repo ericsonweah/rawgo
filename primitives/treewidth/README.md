@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/treewidth`
+# `github.com/ericsonweah/rawgo/primitives/treewidth`
 
 Zero-dependency Robertson-Seymour Tree Decomposition, Minimum-Fill-In / Minimum-Degree chordal triangulation elimination ordering, Running-Intersection Property verifier, and exact Fixed-Parameter Tractable ($O(2^{\text{tw}} \cdot n)$) Maximum Weight Independent Set (`MWIS`) dynamic programming solver.
 

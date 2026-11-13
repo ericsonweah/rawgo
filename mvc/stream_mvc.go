@@ -7,11 +7,11 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/stream"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/stream"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // StreamManager integrates primitives/stream (Kafka/JetStream-style partitioned append-only commit log,

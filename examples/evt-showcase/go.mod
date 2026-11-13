@@ -1,7 +1,7 @@
-module rawgo.local/examples/evt-showcase
+module github.com/ericsonweah/rawgo/examples/evt-showcase
 
 go 1.25.8
 
-require rawgo.local/primitives/evt v0.0.0
+require github.com/ericsonweah/rawgo/primitives/evt v0.0.0
 
-replace rawgo.local/primitives/evt => ../../primitives/evt
+replace github.com/ericsonweah/rawgo/primitives/evt => ../../primitives/evt

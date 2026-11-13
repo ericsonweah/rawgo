@@ -1,4 +1,4 @@
-# `rawgo-mail` (`rawgo.local/primitives/mail` — `v0.2.0`)
+# `rawgo-mail` (`github.com/ericsonweah/rawgo/primitives/mail` — `v0.2.0`)
 
 `rawgo-mail` is RawGo's zero-dependency, standalone email composition, rendering, DKIM signing/verification, ESMTP transport, durable background delivery queue, and inbound MIME/bounce processing primitive.
 
@@ -38,7 +38,7 @@ import (
 	"context"
 	"fmt"
 
-	"rawgo.local/primitives/mail"
+	"github.com/ericsonweah/rawgo/primitives/mail"
 )
 
 func main() {

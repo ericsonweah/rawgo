@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/rk45`
+# `github.com/ericsonweah/rawgo/primitives/rk45`
 
 Zero-dependency **Dormand-Prince `DOPRI5(4)` Adaptive Runge-Kutta-Fehlberg Embedded 5th/4th-Order ODE Integrator, `FSAL` (First-Same-As-Last) Step-Size PI Controller, Dense Quartic Hermite Interpolation & Local Truncation Error Verifier** primitive for the RawGo ecosystem.
 

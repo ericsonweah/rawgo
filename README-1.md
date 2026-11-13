@@ -1,6 +1,6 @@
 # RawGo
 
-**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack application ecosystem for Go. It provides self-contained standalone primitives and an opinionated MVC framework (`rawgo.local/mvc`) composed directly from those same primitives through their public APIs.
+**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack application ecosystem for Go. It provides self-contained standalone primitives and an opinionated MVC framework (`github.com/ericsonweah/rawgo/mvc`) composed directly from those same primitives through their public APIs.
 
 ---
 
@@ -18,7 +18,7 @@
 1. **Zero Third-Party Dependencies**: All RawGo source, runtime, tests, generators, examples, and frontend assets use only the Go standard library/toolchain (`go1.27.3`) and native vanilla HTML, CSS, and JavaScript. No `golang.org/x/...` packages, npm packages, bundlers, or vendored third-party code are used.
 2. **Independent, Self-Contained Primitives**: Every standalone primitive under `primitives/<name>` is an independent Go module with zero `require` directives. No primitive imports or depends on another RawGo primitive, a shared RawGo runtime, or MVC infrastructure.
 3. **Native Go Interoperability**: Integration boundaries use standard Go contracts (`http.Handler`, `context.Context`, `io.Reader`, `io.Writer`, `log/slog`, `io/fs`) and focused consumer-defined interfaces.
-4. **MVC Through Composition**: The `mvc` module (`rawgo.local/mvc`) composes the standalone primitives through their public APIs without forking primitive implementations.
+4. **MVC Through Composition**: The `mvc` module (`github.com/ericsonweah/rawgo/mvc`) composes the standalone primitives through their public APIs without forking primitive implementations.
 5. **Explicit Resource Lifecycle**: Importing any primitive never starts background goroutines, opens network sockets, or mutates global application state. Resources start and stop explicitly with `context.Context` propagation.
 
 ---

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/mehrotra`
+# `github.com/ericsonweah/rawgo/primitives/mehrotra`
 
 Standalone zero-dependency Go primitive implementing **Sanjay Mehrotra's (1992) Predictor-Corrector Primal-Dual Path-Following Interior-Point Solver** for Linear and Separable Convex Quadratic Programs.
 

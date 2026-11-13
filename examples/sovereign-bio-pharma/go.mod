@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-bio-pharma
+module github.com/ericsonweah/rawgo/examples/sovereign-bio-pharma
 
 go 1.27
 
 require (
-	rawgo.local/primitives/cas v0.1.0
-	rawgo.local/primitives/fmindex v0.1.0
-	rawgo.local/primitives/ode v0.1.0
-	rawgo.local/primitives/ot v0.1.0
-	rawgo.local/primitives/privacy v0.1.0
-	rawgo.local/primitives/roaring v0.1.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/cas v0.1.0
+	github.com/ericsonweah/rawgo/primitives/fmindex v0.1.0
+	github.com/ericsonweah/rawgo/primitives/ode v0.1.0
+	github.com/ericsonweah/rawgo/primitives/ot v0.1.0
+	github.com/ericsonweah/rawgo/primitives/privacy v0.1.0
+	github.com/ericsonweah/rawgo/primitives/roaring v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/cas => ../../primitives/cas
-	rawgo.local/primitives/fmindex => ../../primitives/fmindex
-	rawgo.local/primitives/ode => ../../primitives/ode
-	rawgo.local/primitives/ot => ../../primitives/ot
-	rawgo.local/primitives/privacy => ../../primitives/privacy
-	rawgo.local/primitives/roaring => ../../primitives/roaring
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/cas => ../../primitives/cas
+	github.com/ericsonweah/rawgo/primitives/fmindex => ../../primitives/fmindex
+	github.com/ericsonweah/rawgo/primitives/ode => ../../primitives/ode
+	github.com/ericsonweah/rawgo/primitives/ot => ../../primitives/ot
+	github.com/ericsonweah/rawgo/primitives/privacy => ../../primitives/privacy
+	github.com/ericsonweah/rawgo/primitives/roaring => ../../primitives/roaring
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/mcts`
+# `github.com/ericsonweah/rawgo/primitives/mcts`
 
 Standalone, zero-dependency **Monte Carlo Tree Search (`MCTS`)** engine supporting **Kocsis-Szepesvári `UCT`**, **AlphaZero `PUCT`**, and **Gelly-Silver `MC-RAVE` (`AMAF`)**, paired with an exact memoized **Alpha-Beta Minimax** retrograde oracle cross-verifier.
 

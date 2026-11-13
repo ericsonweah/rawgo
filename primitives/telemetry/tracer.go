@@ -1191,7 +1191,7 @@ func ExportSpansOTLPJSON(spans []SpanData) ([]byte, error) {
 			"scopeSpans": []map[string]any{
 				{
 					"scope": map[string]any{
-						"name":    "rawgo.local/primitives/telemetry",
+						"name":    "github.com/ericsonweah/rawgo/primitives/telemetry",
 						"version": "v0.1.0",
 					},
 					"spans": otlpSpans,

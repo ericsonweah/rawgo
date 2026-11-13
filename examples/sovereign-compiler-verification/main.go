@@ -8,15 +8,15 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/absinterp"
-	"rawgo.local/primitives/egraph"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sessiontype"
-	"rawgo.local/primitives/solver"
-	"rawgo.local/primitives/vass"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/wasi"
-	"rawgo.local/primitives/wasm"
+	"github.com/ericsonweah/rawgo/primitives/absinterp"
+	"github.com/ericsonweah/rawgo/primitives/egraph"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sessiontype"
+	"github.com/ericsonweah/rawgo/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/vass"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/wasi"
+	"github.com/ericsonweah/rawgo/primitives/wasm"
 )
 
 // CompilerVerificationAuditReport summarizes the end-to-end verification of the Formal Verification,

@@ -26,14 +26,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/examples/rawx-forge/contracts"
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/pm"
-	"rawgo.local/primitives/proxy"
-	"rawgo.local/primitives/rpc"
-	rawtcp "rawgo.local/primitives/tcp"
-	rawudp "rawgo.local/primitives/udp"
-	rawws "rawgo.local/primitives/ws"
+	"github.com/ericsonweah/rawgo/examples/rawx-forge/contracts"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/proxy"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
+	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 // Options configures a HostAgent instance rooted at HostDir.

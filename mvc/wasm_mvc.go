@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	rawhttp "rawgo.local/primitives/http"
-	rawunified "rawgo.local/primitives/unified"
-	"rawgo.local/primitives/wasm"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/wasm"
 )
 
 // WasmEngine integrates the standalone primitives/wasm WebAssembly bytecode runtime

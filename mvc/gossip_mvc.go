@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/gossip"
-	"rawgo.local/primitives/mesh"
+	"github.com/ericsonweah/rawgo/primitives/gossip"
+	"github.com/ericsonweah/rawgo/primitives/mesh"
 )
 
 // GossipManager integrates primitives/gossip (SWIM, Phi-Accrual, Merkle Anti-Entropy) and primitives/mesh into MVC.

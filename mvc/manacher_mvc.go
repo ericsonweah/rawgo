@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/manacher"
+	"github.com/ericsonweah/rawgo/primitives/manacher"
 )
 
 // ManacherManager exposes Glenn K. Manacher's O(N) center radii, the Rubinchik-Shur Eertree
@@ -45,7 +45,7 @@ func (a *App) configureManacherIntegration() error {
 		bench, err := manacher.Analyze(manacher.BuildCRISPRInvertedRepeatPalindromeBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/manacher",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/manacher",
 			"analyses_served":                  m.analyses.Load(),
 			"last_distinct_palindromes":        m.lastDistinctCount.Load(),
 			"eertree_multiplicity_verified":    err == nil && bench.EertreeMultiplicitySumVerified,

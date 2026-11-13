@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/bdd"
+	"github.com/ericsonweah/rawgo/primitives/bdd"
 )
 
 func runShowcase() (bool, uint64, error) {

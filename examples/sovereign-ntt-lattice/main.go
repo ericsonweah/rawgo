@@ -12,13 +12,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/ldpc"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/ntt"
-	"rawgo.local/primitives/polar"
-	"rawgo.local/primitives/pqc"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/ldpc"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/ntt"
+	"github.com/ericsonweah/rawgo/primitives/polar"
+	"github.com/ericsonweah/rawgo/primitives/pqc"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // NTTStageRow summarizes a post-quantum / coding verification stage in Flagship #146.

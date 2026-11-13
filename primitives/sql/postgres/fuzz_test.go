@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/sql/postgres"
+	"github.com/ericsonweah/rawgo/primitives/sql/postgres"
 )
 
 func FuzzPostgresWireProtocol(f *testing.F) {

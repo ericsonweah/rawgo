@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/mincostflow"
+	"github.com/ericsonweah/rawgo/primitives/mincostflow"
 )
 
 func runShowcase() (mincostflow.FlowResult, error) {

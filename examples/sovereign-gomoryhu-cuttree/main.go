@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/gomoryhu"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mesh"
-	"rawgo.local/primitives/pushrelabel"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tutte"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/gomoryhu"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mesh"
+	"github.com/ericsonweah/rawgo/primitives/pushrelabel"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tutte"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // CutTreeStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Gomory-Hu cut-tree and max-flow stages.

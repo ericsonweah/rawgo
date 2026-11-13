@@ -1,7 +1,7 @@
-module rawgo.local/examples/stream-showcase
+module github.com/ericsonweah/rawgo/examples/stream-showcase
 
 go 1.26.2
 
-require rawgo.local/primitives/stream v0.1.0
+require github.com/ericsonweah/rawgo/primitives/stream v0.1.0
 
-replace rawgo.local/primitives/stream => ../../primitives/stream
+replace github.com/ericsonweah/rawgo/primitives/stream => ../../primitives/stream

@@ -2,7 +2,7 @@
 
 ## 1. Local Technical Qualification (Verified Complete)
 
-- [x] **Zero Third-Party Dependencies**: `go.mod` contains `module rawgo.local/primitives/resilience` and `go 1.27` with zero `require` or `replace` directives.
+- [x] **Zero Third-Party Dependencies**: `go.mod` contains `module github.com/ericsonweah/rawgo/primitives/resilience` and `go 1.27` with zero `require` or `replace` directives.
 - [x] **Complete Standalone Isolation**: Verified in a temporary directory outside the repository (`cp -R primitives/resilience "$TMPDIR" && GOWORK=off GOPROXY=off go test -race ./...`).
 - [x] **Zero Sibling Primitive Imports**: Does not import `rawgo-concurrency`, `rawgo-microservice`, `rawgo-reconcile`, `rawgo-security`, or `mvc`.
 - [x] **Zero Side Effects on Import**: Package initialization starts zero goroutines, timers, or connections.
@@ -21,6 +21,6 @@
 
 In accordance with standing repository policy (`AGENTS.md`), no remote repository or public module path has been invented or pushed. Before publishing `rawgo-resilience` externally, the project owner must supply:
 
-1. **Final Public Module Path**: Replace local development path `rawgo.local/primitives/resilience` with the owner-authorized public module path.
+1. **Final Public Module Path**: Replace local development path `github.com/ericsonweah/rawgo/primitives/resilience` with the owner-authorized public module path.
 2. **Copyright Holder & Final License Confirmation**: Replace placeholder copyright metadata in `LICENSE` if different from the repository default.
 3. **Signed Release Tag**: Tag `v0.1.0` on the authorized remote repository once remote credentials and publishing authority are provided.

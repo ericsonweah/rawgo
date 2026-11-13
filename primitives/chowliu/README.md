@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/chowliu`
+# `github.com/ericsonweah/rawgo/primitives/chowliu`
 
 Standalone, zero-dependency **C.K. Chow & C.N. Liu (1968) Maximum-Weight Mutual-Information Tree Structure Learner**, **Cayley $d^{d-2}$ Global Minimum KL-Divergence Verifier**, and **Judea Pearl Exact Two-Pass Tree Sum-Product & Max-Product (`MAP`) Belief Propagation** engine.
 

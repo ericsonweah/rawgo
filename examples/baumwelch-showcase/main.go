@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/baumwelch"
+	"github.com/ericsonweah/rawgo/primitives/baumwelch"
 )
 
 func runShowcase() (baumwelch.HMMResult, error) {

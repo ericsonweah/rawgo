@@ -1,6 +1,6 @@
 # rawgo-i18n (`primitives/i18n`)
 
-`rawgo.local/primitives/i18n` is a 100% zero-third-party-dependency internationalization, localization, BCP 47 language tag negotiation, CLDR pluralization, ICU message formatting, and isomorphic browser bundle export engine for Go applications and RawGo MVC.
+`github.com/ericsonweah/rawgo/primitives/i18n` is a 100% zero-third-party-dependency internationalization, localization, BCP 47 language tag negotiation, CLDR pluralization, ICU message formatting, and isomorphic browser bundle export engine for Go applications and RawGo MVC.
 
 ## Capabilities
 

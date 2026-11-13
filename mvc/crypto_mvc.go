@@ -7,13 +7,13 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/crypto"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/crypto"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
-// mvcCryptoCipherBridge adapts *crypto.KeyRing (from standalone rawgo.local/primitives/crypto)
+// mvcCryptoCipherBridge adapts *crypto.KeyRing (from standalone github.com/ericsonweah/rawgo/primitives/crypto)
 // to store.FieldCipherProvider so app.DB and app.Crypto share one unified KeyRing for
 // AES-256-GCM / ChaCha20-Poly1305 / XChaCha20-Poly1305 column encryption and HMAC-SHA256 blind indexing.
 type mvcCryptoCipherBridge struct {

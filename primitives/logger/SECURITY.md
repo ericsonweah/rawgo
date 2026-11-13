@@ -1,4 +1,4 @@
-# Security & Sensitive-Data Protection Contract — `rawgo.local/primitives/logger`
+# Security & Sensitive-Data Protection Contract — `github.com/ericsonweah/rawgo/primitives/logger`
 
 ## 1. Redaction Architecture & Fail-Closed Guarantee
 

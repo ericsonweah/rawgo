@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/validation"
 )
 
 func TestValidatorRulesAndUnicodeSupport(t *testing.T) {

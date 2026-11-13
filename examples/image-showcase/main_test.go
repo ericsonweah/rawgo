@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	rawimage "rawgo.local/primitives/image"
+	rawimage "github.com/ericsonweah/rawgo/primitives/image"
 )
 
 func TestImageShowcaseEndpoints(t *testing.T) {

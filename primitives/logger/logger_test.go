@@ -1087,9 +1087,9 @@ func TestExternalOutOfTreeConsumer_StandaloneLogger(t *testing.T) {
 
 go 1.27
 
-require rawgo.local/primitives/logger v0.1.0
+require github.com/ericsonweah/rawgo/primitives/logger v0.1.0
 
-replace rawgo.local/primitives/logger => ../rawgo-logger
+replace github.com/ericsonweah/rawgo/primitives/logger => ../rawgo-logger
 `
 	if err := os.WriteFile(filepath.Join(consumerDir, "go.mod"), []byte(consumerGoMod), 0o644); err != nil {
 		t.Fatalf("write consumer go.mod: %v", err)
@@ -1104,7 +1104,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"rawgo.local/primitives/logger"
+	"github.com/ericsonweah/rawgo/primitives/logger"
 )
 
 func main() {

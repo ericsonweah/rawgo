@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/bem"
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/multigrid"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/spatial"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bem"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/multigrid"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // BoundarySolverRow represents a row in the Stratosphere v0.7 LiveDataGrid for BEM, Multigrid, and FEM solvers.

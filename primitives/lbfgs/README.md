@@ -1,4 +1,4 @@
-# rawgo.local/primitives/lbfgs
+# github.com/ericsonweah/rawgo/primitives/lbfgs
 
 Zero-dependency standalone Go primitive implementing **Jorge Nocedal & Dong Liu's Limited-Memory BFGS (`L-BFGS`) and Box-Constrained `L-BFGS-B` Quasi-Newton Optimizers**:
 

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/multigrid"
+	"github.com/ericsonweah/rawgo/primitives/multigrid"
 )
 
 func runShowcase() (multigrid.MultigridResult, error) {

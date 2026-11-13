@@ -1,5 +1,5 @@
 // Package graph includes self-contained Edmonds-Lawler Graphic + Partition Matroid Intersection
-// (provider-diversified spanning forest synthesis) incorporated from rawgo.local/primitives/matroid
+// (provider-diversified spanning forest synthesis) incorporated from github.com/ericsonweah/rawgo/primitives/matroid
 // per RawGo's zero-dependency policy.
 package graph
 

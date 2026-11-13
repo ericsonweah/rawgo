@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/tropical"
+	"github.com/ericsonweah/rawgo/primitives/tropical"
 )
 
 func TestTropicalShowcase(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/imex"
+	"github.com/ericsonweah/rawgo/primitives/imex"
 )
 
 // IMEXManager exposes ARS(4,4,3) and ARS(2,3,2) Implicit-Explicit Additive Runge-Kutta (IMEX-ARK)
@@ -45,7 +45,7 @@ func (a *App) configureIMEXIntegration() error {
 		bench, err := imex.Integrate(imex.BuildAdvectionDiffusionBurgersIMEXBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                      "rawgo.local/primitives/imex",
+			"primitive":                      "github.com/ericsonweah/rawgo/primitives/imex",
 			"integrations_served":            m.integrations.Load(),
 			"last_accepted_steps":            m.lastAccepted.Load(),
 			"coupled_tableau_order_verified": err == nil && bench.CoupledTableauOrderVerified,

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func TestRawGoJWTPillar1AllAlgorithmsKeyConfusionAndSealedJWTAEAD(t *testing.T) {

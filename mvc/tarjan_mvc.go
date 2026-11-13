@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/tarjan"
+	"github.com/ericsonweah/rawgo/primitives/tarjan"
 )
 
 // TarjanManager exposes primitives/tarjan through the MVC application layer.
@@ -40,7 +40,7 @@ func (a *App) configureTarjanIntegration() error {
 		a.Router.Get("/_rawgo/tarjan/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":      "rawgo.local/primitives/tarjan",
+				"primitive":      "github.com/ericsonweah/rawgo/primitives/tarjan",
 				"status":         "ready",
 				"analyses":       mgr.analyses.Load(),
 				"last_scc_count": mgr.lastSCCCount.Load(),

@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
 )
 
 type mvcOrderQuoteReq struct {
@@ -50,13 +50,13 @@ func TestMVCRPCIntegration(t *testing.T) {
 	// Verify "rpc" is listed in IntegratedPrimitives()
 	foundPrimitive := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "rpc" && p.ModulePath == "rawgo.local/primitives/rpc" && p.Version == "v0.2.0" {
+		if p.Name == "rpc" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/rpc" && p.Version == "v0.2.0" {
 			foundPrimitive = true
 			break
 		}
 	}
 	if !foundPrimitive {
-		t.Fatalf("expected rawgo.local/primitives/rpc v0.2.0 in IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/rpc v0.2.0 in IntegratedPrimitives()")
 	}
 
 	var completedEvents atomic.Int32

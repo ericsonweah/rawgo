@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/chowliu"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/control"
-	"rawgo.local/primitives/delaunay"
-	"rawgo.local/primitives/gametheory"
-	"rawgo.local/primitives/mcts"
-	"rawgo.local/primitives/pgm"
-	"rawgo.local/primitives/riccati"
-	"rawgo.local/primitives/voronoi"
+	"github.com/ericsonweah/rawgo/primitives/chowliu"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/gametheory"
+	"github.com/ericsonweah/rawgo/primitives/mcts"
+	"github.com/ericsonweah/rawgo/primitives/pgm"
+	"github.com/ericsonweah/rawgo/primitives/riccati"
+	"github.com/ericsonweah/rawgo/primitives/voronoi"
 )
 
 func TestMVCVoronoiCVTRiccatiLQRChowLiuTreeAndMCTSUCTEndToEnd(t *testing.T) {

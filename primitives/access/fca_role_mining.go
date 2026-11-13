@@ -1,5 +1,5 @@
 // Package access includes self-contained Formal Concept Analysis (FCA) Galois lattice role mining
-// incorporated from rawgo.local/primitives/fca per RawGo's zero-dependency policy.
+// incorporated from github.com/ericsonweah/rawgo/primitives/fca per RawGo's zero-dependency policy.
 package access
 
 // DiscoveredRoleConcept represents a closed RBAC role discovered via Ganter's Next-Closure algorithm.

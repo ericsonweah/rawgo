@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/ldpc`
+# `github.com/ericsonweah/rawgo/primitives/ldpc`
 
 Standalone zero-dependency Go primitive implementing **Robert Gallager's (1962) Low-Density Parity-Check (`LDPC`) Codes**, $\mathrm{GF}(2)$ Systematic Generator Synthesis, Tanner Bipartite Graph Girth Auditing, and Iterative Log-Likelihood Ratio (`LLR`) **Sum-Product** & **Normalized Min-Sum** Belief Propagation.
 

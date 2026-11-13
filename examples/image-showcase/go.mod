@@ -1,7 +1,7 @@
-module rawgo.local/examples/image-showcase
+module github.com/ericsonweah/rawgo/examples/image-showcase
 
 go 1.27
 
-require rawgo.local/primitives/image v0.1.0
+require github.com/ericsonweah/rawgo/primitives/image v0.1.0
 
-replace rawgo.local/primitives/image => ../../primitives/image
+replace github.com/ericsonweah/rawgo/primitives/image => ../../primitives/image

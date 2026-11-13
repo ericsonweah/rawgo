@@ -4074,7 +4074,7 @@ func (q *Queue) Stats() QueueStats {
 // Cron Schedule Parser & Periodic Task Scheduler (Backward-Compatible Helper)
 // Note: Dedicated full-featured scheduling (one-time, fixed-rate, fixed-delay,
 // IANA time zones, DST policies, misfire recovery, cooperative replacement,
-// and durable state recovery) lives in rawgo.local/primitives/scheduler.
+// and durable state recovery) lives in github.com/ericsonweah/rawgo/primitives/scheduler.
 // ============================================================================
 
 // CronSchedule represents a parsed 5-field POSIX cron schedule (minute hour dom month dow).

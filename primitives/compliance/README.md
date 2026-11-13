@@ -1,6 +1,6 @@
-# `rawgo.local/primitives/compliance` — Immutable Compliance, Data Lineage, PII/PHI Classification & GDPR/HIPAA Crypto-Shredding Engine
+# `github.com/ericsonweah/rawgo/primitives/compliance` — Immutable Compliance, Data Lineage, PII/PHI Classification & GDPR/HIPAA Crypto-Shredding Engine
 
-`rawgo.local/primitives/compliance` is a 100% zero-third-party-dependency standalone Go primitive for sovereign data governance and regulatory compliance:
+`github.com/ericsonweah/rawgo/primitives/compliance` is a 100% zero-third-party-dependency standalone Go primitive for sovereign data governance and regulatory compliance:
 
 - **Automated Column & Payload PII / PHI / PCI Classifier**:
   - Classifies structured payloads and database schemas across `Public`, `Internal`, `ConfidentialPII`, `RestrictedPHI`, and `CriticalPCI` sensitivity tiers (`GDPR`, `HIPAA`, `PCI_DSS`, `SOC2`), including Luhn credit-card validation, SSN, ICD-10/MRN medical identifiers, E.164 phones, and email detection with automatic sample masking.

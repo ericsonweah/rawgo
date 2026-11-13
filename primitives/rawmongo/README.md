@@ -1,10 +1,10 @@
-# `rawgo-rawmongo` (`rawgo.local/primitives/rawmongo`)
+# `rawgo-rawmongo` (`github.com/ericsonweah/rawgo/primitives/rawmongo`)
 
 **`rawgo-rawmongo`** is a production-grade, 100% zero-third-party-dependency MongoDB wire-protocol driver, BSON 1.1 & Extended JSON v2 engine, and generic ORM & persistence system for Go (`go 1.27+`).
 
 It is engineered as a completely self-contained standalone RawGo primitive:
 - **Zero third-party dependencies**: Uses only the Go standard library (`net`, `crypto/tls`, `crypto/hmac`, `crypto/sha256`, `crypto/x509`, `compress/zlib`, `reflect`, `encoding/binary`, `encoding/json`, `context`, `sync`).
-- **Zero inter-primitive dependencies**: `primitives/rawmongo/go.mod` contains **zero** `require` and **zero** `replace` directives. It does not import `rawgo.local/primitives/bson` or `rawgo.local/mvc`; it owns and maintains its complete BSON 1.1 and Extended JSON v2 engine internally (see [`ORIGIN_AND_PROVENANCE.md`](./ORIGIN_AND_PROVENANCE.md)).
+- **Zero inter-primitive dependencies**: `primitives/rawmongo/go.mod` contains **zero** `require` and **zero** `replace` directives. It does not import `github.com/ericsonweah/rawgo/primitives/bson` or `github.com/ericsonweah/rawgo/mvc`; it owns and maintains its complete BSON 1.1 and Extended JSON v2 engine internally (see [`ORIGIN_AND_PROVENANCE.md`](./ORIGIN_AND_PROVENANCE.md)).
 - **Explicit resource ownership**: Importing `rawmongo` or calling `rawmongo.NewClient(...)` opens **zero** network sockets and starts **zero** background goroutines. Connections are established explicitly on `client.Connect(ctx)` or command execution and released cleanly on `client.Close(ctx)`.
 
 ---
@@ -39,7 +39,7 @@ import (
 	"log"
 	"time"
 
-	"rawgo.local/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/primitives/rawmongo"
 )
 
 type Product struct {

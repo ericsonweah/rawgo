@@ -5,15 +5,15 @@
 RawGo is organized into strictly separated, zero-third-party-dependency layers:
 
 1. **68 Standalone Primitives (`primitives/<name>`)**:
-   - Each primitive is an independent Go module (`rawgo.local/primitives/<name>`) with zero `require` or `replace` directives in its `go.mod`.
-   - Each primitive uses only the Go 1.27 standard library (`go1.27.3`). No primitive imports another RawGo primitive, a shared RawGo runtime, or `rawgo.local/mvc`.
+   - Each primitive is an independent Go module (`github.com/ericsonweah/rawgo/primitives/<name>`) with zero `require` or `replace` directives in its `go.mod`.
+   - Each primitive uses only the Go 1.27 standard library (`go1.27.3`). No primitive imports another RawGo primitive, a shared RawGo runtime, or `github.com/ericsonweah/rawgo/mvc`.
    - Where a standalone primitive incorporates first-party RawGo code (such as `primitives/unified` incorporating `uhttp`, `utcp`, `uws`, and `uudp`, or `primitives/rawmongo` incorporating BSON 1.1 codecs), the receiving primitive owns and maintains that source independently with documented provenance (`PROVENANCE.md` / `ORIGIN_AND_PROVENANCE.md`).
    - Importing a primitive never starts background goroutines, opens files/sockets, or mutates global state.
 2. **Unified Zero-Dependency Browser Frontend Suite (`frontend/`)**:
    - `@rawgo/frontend` (`v1.2.0`) and `@rawgo/reactive` (`v2.1.0`) provide a 16-package vanilla ES module browser runtime (`reactive`, `view`, `live`, `events`, `editor`, `highlighter`, `ws-client`, `pwa`, `push`, `helpers`, `components`, `sdspa`, `auth`, `ai`, `i18n`, `feature`) served bundler-free via native `<script type="importmap">` (`view.FrontendImportMap` + `view.FrontendImportMapCSPHash`).
    - Both `frontend/package.json` and `frontend/reactive/package.json` carry zero `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`, and `bundledDependencies`, with zero `node_modules`.
 3. **MVC Composition & 68 Reference Applications (`mvc`, `examples/*` — 69 Go Modules)**:
-   - `rawgo.local/mvc` (`1` Go module, including `mvc/cmd/rawgo`) composes all **68** standalone primitives through their supported public APIs (`mvc.IntegratedPrimitives()`).
+   - `github.com/ericsonweah/rawgo/mvc` (`1` Go module, including `mvc/cmd/rawgo`) composes all **68** standalone primitives through their supported public APIs (`mvc.IntegratedPrimitives()`).
    - Cross-primitive coordination (such as wiring `primitives/mail.SMTPClient` and `primitives/realtime.Broker` into `primitives/notify.Dispatcher`, mounting `primitives/tcp.Server` onto `primitives/unified.Server`, bridging `primitives/auth` WebAuthn Passkeys & OAuth2 SSO into MVC sessions, fusing `primitives/search` BM25F and `primitives/vector` HNSW with `primitives/ai` in `app.HybridSearchRAG`, or orchestrating isomorphic queries across `store`, `sql`, and `rawmongo`) lives exclusively in `mvc` or the consuming application.
    - **68 Reference Applications (`examples/*`)** prove both consumption styles: full-stack MVC & multi-primitive reference applications (`examples/opsboard`, `examples/rawpress-forge`, `examples/isomorphic-studio`, `examples/standalone-showcase`) alongside standalone `net/http` / CLI / protocol showcases for individual primitives (including `examples/auth-showcase`, `examples/ai-showcase`, `examples/search-showcase`, `examples/i18n-showcase`, `examples/feature-showcase`, `examples/vector-showcase`, `examples/pdf-showcase`, `examples/image-showcase`, `examples/unified-showcase`, `examples/editor-showcase`, and `examples/resilience-showcase`).
 
@@ -25,7 +25,7 @@ flowchart TD
     end
 
     subgraph MVCLayer["MVC Composition & Developer Tooling (1 Go Module)"]
-        MVC["rawgo.local/mvc + cmd/rawgo"]
+        MVC["github.com/ericsonweah/rawgo/mvc + cmd/rawgo"]
     end
 
     subgraph FrontendSuite["Zero-Dependency Browser ESM Suite (frontend/)"]

@@ -1,4 +1,4 @@
-# rawgo.local/primitives/wavelet
+# github.com/ericsonweah/rawgo/primitives/wavelet
 
 Zero-dependency Wavelet Multiresolution Transform (`Haar` & `Daubechies D4`), VisuShrink soft-thresholding denoiser, orthonormal 1D/2D Discrete Cosine Transform (`DCT-II`/`IDCT-III`), and 64-bit Perceptual Hash (`pHash`).
 

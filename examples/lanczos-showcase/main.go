@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/lanczos"
+	"github.com/ericsonweah/rawgo/primitives/lanczos"
 )
 
 func runShowcase() (lanczos.SolveResult, error) {

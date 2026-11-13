@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/aho"
-	"rawgo.local/primitives/anomaly"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/lbm"
-	"rawgo.local/primitives/mesh"
-	"rawgo.local/primitives/particlefilter"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/sim"
-	"rawgo.local/primitives/tutte"
+	"github.com/ericsonweah/rawgo/primitives/aho"
+	"github.com/ericsonweah/rawgo/primitives/anomaly"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/lbm"
+	"github.com/ericsonweah/rawgo/primitives/mesh"
+	"github.com/ericsonweah/rawgo/primitives/particlefilter"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/tutte"
 )
 
 func TestMVCLBMTutteParticleFilterAndAhoCorasickEndToEnd(t *testing.T) {

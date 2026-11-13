@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/notify"
-	"rawgo.local/primitives/phone"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/phone"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func (app *App) configurePhoneIntegration(secretBytes []byte) error {

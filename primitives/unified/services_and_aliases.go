@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/unified/uhttp"
-	"rawgo.local/primitives/unified/utcp"
-	"rawgo.local/primitives/unified/uudp"
-	"rawgo.local/primitives/unified/uws"
+	"github.com/ericsonweah/rawgo/primitives/unified/uhttp"
+	"github.com/ericsonweah/rawgo/primitives/unified/utcp"
+	"github.com/ericsonweah/rawgo/primitives/unified/uudp"
+	"github.com/ericsonweah/rawgo/primitives/unified/uws"
 )
 
 // =============================================================================

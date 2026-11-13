@@ -1,6 +1,6 @@
 # `primitives/eventsource` — Zero-Dependency Deterministic Event-Sourcing, CQRS Projection Materializer & Temporal Time-Travel Debugger
 
-`rawgo.local/primitives/eventsource` provides a pure-Go Event-Sourcing & CQRS engine with zero third-party dependencies:
+`github.com/ericsonweah/rawgo/primitives/eventsource` provides a pure-Go Event-Sourcing & CQRS engine with zero third-party dependencies:
 
 - **Optimistic-Concurrency Aggregate Event Streams**: Appends immutable `DomainEvent` records with strict `ExpectedVersion` checking (`ErrConcurrencyConflict`) and global monotonic sequence numbers (`GlobalSeq`).
 - **Rolling Aggregate Snapshots**: Automatically captures state snapshots (`SaveSnapshot`, `LoadLatestSnapshot`) so replay starts from the nearest snapshot at or before the target version.

@@ -6,7 +6,7 @@ import (
 	"math"
 	"os"
 
-	"rawgo.local/primitives/rk45"
+	"github.com/ericsonweah/rawgo/primitives/rk45"
 )
 
 func runShowcase() (rk45.IntegrateResult, error) {

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc/core"
-	obspack "rawgo.local/mvc/packs/observability"
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	obspack "github.com/ericsonweah/rawgo/mvc/packs/observability"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 func TestObservabilityPackStandaloneWithCore(t *testing.T) {

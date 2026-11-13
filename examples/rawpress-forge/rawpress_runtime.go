@@ -26,8 +26,8 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 // DefaultHostWordPressSource is the authoritative local WordPress + RawPress checkout discovered on the host.

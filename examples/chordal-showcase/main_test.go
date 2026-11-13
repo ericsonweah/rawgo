@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/chordal"
+	"github.com/ericsonweah/rawgo/primitives/chordal"
 )
 
 func TestChordalShowcase(t *testing.T) {

@@ -2,7 +2,7 @@
 
 **Complete, Independent, Zero-Dependency Multiprotocol Server & Client System for Go**
 
-`rawgo-unified` (`module rawgo.local/primitives/unified`, `v0.2.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
+`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.2.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
 
 - **100% Zero Third-Party or Sibling Dependencies**: `go.mod` contains zero `require` or `replace` directives. Built exclusively on Go's standard library (`net`, `net/http`, `crypto/tls`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`, `compress/flate`) and RawGo-owned code.
 - **Coordinated Single-Address Architecture**: Binds one TCP listener (`net.Listener`) and one UDP packet endpoint (`net.PacketConn`) to the identical local IP and port (including coordinated `:0` ephemeral port discovery and atomic rollback).Accepted TCP connections create per-connection OS sockets as normal.
@@ -80,7 +80,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func main() {

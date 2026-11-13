@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/zkp"
+	"github.com/ericsonweah/rawgo/primitives/zkp"
 )
 
 func runDemo() (uint64, bool, error) {

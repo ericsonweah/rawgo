@@ -1,5 +1,5 @@
 // Package mime provides RawGo's standalone, zero-third-party-dependency MIME and media-type
-// primitive (rawgo.local/primitives/mime).
+// primitive (github.com/ericsonweah/rawgo/primitives/mime).
 //
 // It extends Go's standard library (mime, mime/multipart, mime/quotedprintable, encoding/base64,
 // net/http) with deterministic, bounded, security-hardened capabilities across six areas:

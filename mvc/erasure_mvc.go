@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/erasure"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/storage"
+	"github.com/ericsonweah/rawgo/primitives/erasure"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/storage"
 )
 
 // ErasureManager integrates the standalone Reed-Solomon GF(2^8) Erasure Coding &

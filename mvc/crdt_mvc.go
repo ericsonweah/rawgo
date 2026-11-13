@@ -7,12 +7,12 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/crdt"
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mesh"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/crdt"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mesh"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // CRDTManager integrates primitives/crdt (PNCounter, LWWElementSet, ORSet, RGAText,

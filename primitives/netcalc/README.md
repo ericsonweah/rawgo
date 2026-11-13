@@ -1,6 +1,6 @@
 # `primitives/netcalc` — Zero-Dependency Datacenter Network Calculus (`Min-Plus` Algebra), Pay-Bursts-Only-Once (`PBOO`) Latency Prover & Weighted Fair Queueing (`WFQ`) Packet Scheduler
 
-`rawgo.local/primitives/netcalc` provides a 100% zero-dependency deterministic network calculus engine and virtual-time Weighted Fair Queueing (`WFQ`) packet scheduler:
+`github.com/ericsonweah/rawgo/primitives/netcalc` provides a 100% zero-dependency deterministic network calculus engine and virtual-time Weighted Fair Queueing (`WFQ`) packet scheduler:
 
 - **Affine Token-Bucket Arrival Curves & Rate-Latency Service Curves**:
   - $\alpha(t) = \sigma + \rho t$ (`ArrivalCurve`) and $\beta(t) = R \cdot \max(0, t - T)$ (`ServiceCurve`).

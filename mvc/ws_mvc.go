@@ -6,11 +6,11 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/session"
-	rawws "rawgo.local/primitives/ws"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/session"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 func (app *App) configureWSIntegration() error {

@@ -1,4 +1,4 @@
-# rawgo.local/primitives/sylvester
+# github.com/ericsonweah/rawgo/primitives/sylvester
 
 Zero-third-party-dependency standalone Go implementation of **Richard H. Bartels & G. W. Stewart's (1972) Real-Schur Sylvester Solver** ($A X + X B = C$) and **Discrete Stein-Sylvester Solver** ($A X B + X = C$):
 

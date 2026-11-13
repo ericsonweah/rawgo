@@ -2,7 +2,7 @@
 
 ## 1. Module Independence & Relationship to Other RawGo Primitives
 
-`rawgo-push` (`primitives/push`, module `rawgo.local/primitives/push`, package `push`) is a completely self-contained Go module with zero `require` or `replace` directives in `go.mod` and zero imports of any sibling RawGo primitive or MVC package.
+`rawgo-push` (`primitives/push`, module `github.com/ericsonweah/rawgo/primitives/push`, package `push`) is a completely self-contained Go module with zero `require` or `replace` directives in `go.mod` and zero imports of any sibling RawGo primitive or MVC package.
 
 Per `AGENTS.md` ("RawGo-owned implementation may be incorporated from one primitive into another as native code owned and maintained by the receiving primitive... Track origins so relevant fixes can be evaluated across copies"), the following RawGo-owned architectural patterns were adapted natively into `primitives/push`:
 

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/vault"
 )
 
 func runDemo() (vault.EnvelopeCiphertext, []byte, vault.SecretLease, bool, error) {

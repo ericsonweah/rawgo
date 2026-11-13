@@ -6,14 +6,14 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/copula"
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/pgm"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/treewidth"
-	"rawgo.local/primitives/tropical"
-	"rawgo.local/primitives/tucker"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/pgm"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/treewidth"
+	"github.com/ericsonweah/rawgo/primitives/tropical"
+	"github.com/ericsonweah/rawgo/primitives/tucker"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // TensorTreewidthAuditReport captures the fault-tolerant quantum surface-code decoder and

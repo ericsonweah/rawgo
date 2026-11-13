@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/radau"
+	"github.com/ericsonweah/rawgo/primitives/radau"
 )
 
 func runSummary() (radau.IntegrateResult, error) {

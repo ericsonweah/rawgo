@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/entropy"
-	"rawgo.local/primitives/wire"
+	"github.com/ericsonweah/rawgo/primitives/entropy"
+	"github.com/ericsonweah/rawgo/primitives/wire"
 )
 
 // EntropyManager integrates primitives/entropy (rANS, Canonical Huffman & LZ77) and primitives/wire into MVC.

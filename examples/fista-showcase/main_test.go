@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/fista"
+	"github.com/ericsonweah/rawgo/primitives/fista"
 )
 
 func TestFISTAShowcase(t *testing.T) {

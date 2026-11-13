@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/waveeq"
+	"github.com/ericsonweah/rawgo/primitives/waveeq"
 )
 
 func runShowcase() (waveeq.WaveSimulationResult, error) {

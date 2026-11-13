@@ -10,16 +10,16 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/auth"
-	"rawgo.local/primitives/compliance"
-	"rawgo.local/primitives/fhe"
-	"rawgo.local/primitives/fmindex"
-	"rawgo.local/primitives/geodb"
-	"rawgo.local/primitives/iam"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/privacy"
-	"rawgo.local/primitives/roaring"
-	"rawgo.local/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/compliance"
+	"github.com/ericsonweah/rawgo/primitives/fhe"
+	"github.com/ericsonweah/rawgo/primitives/fmindex"
+	"github.com/ericsonweah/rawgo/primitives/geodb"
+	"github.com/ericsonweah/rawgo/primitives/iam"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/privacy"
+	"github.com/ericsonweah/rawgo/primitives/roaring"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
 )
 
 // SovereignHealthcarePlatform is a flagship Healthcare, Genomics & Federated Clinical AI Platform built on RawGo:

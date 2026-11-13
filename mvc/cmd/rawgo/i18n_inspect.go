@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"rawgo.local/primitives/i18n"
+	"github.com/ericsonweah/rawgo/primitives/i18n"
 )
 
 func cmdI18nInspect(args []string, stdout, stderr io.Writer) int {
@@ -46,7 +46,7 @@ func cmdI18nInspect(args []string, stdout, stderr io.Writer) int {
 	}
 
 	report := map[string]any{
-		"primitive":         "rawgo.local/primitives/i18n",
+		"primitive":         "github.com/ericsonweah/rawgo/primitives/i18n",
 		"version":           "v0.1.0",
 		"supported_locales": cat.SupportedLocales(),
 		"ru_sample":         ruText,

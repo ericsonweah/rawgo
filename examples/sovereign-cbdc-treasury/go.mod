@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-cbdc-treasury
+module github.com/ericsonweah/rawgo/examples/sovereign-cbdc-treasury
 
 go 1.27
 
 require (
-	rawgo.local/primitives/bft v0.0.0
-	rawgo.local/primitives/ipa v0.0.0
-	rawgo.local/primitives/ledger v0.0.0
-	rawgo.local/primitives/orderbook v0.0.0
-	rawgo.local/primitives/payment v0.0.0
-	rawgo.local/primitives/reedsolomon v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/bft v0.0.0
+	github.com/ericsonweah/rawgo/primitives/ipa v0.0.0
+	github.com/ericsonweah/rawgo/primitives/ledger v0.0.0
+	github.com/ericsonweah/rawgo/primitives/orderbook v0.0.0
+	github.com/ericsonweah/rawgo/primitives/payment v0.0.0
+	github.com/ericsonweah/rawgo/primitives/reedsolomon v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/bft => ../../primitives/bft
-	rawgo.local/primitives/ipa => ../../primitives/ipa
-	rawgo.local/primitives/ledger => ../../primitives/ledger
-	rawgo.local/primitives/orderbook => ../../primitives/orderbook
-	rawgo.local/primitives/payment => ../../primitives/payment
-	rawgo.local/primitives/reedsolomon => ../../primitives/reedsolomon
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/bft => ../../primitives/bft
+	github.com/ericsonweah/rawgo/primitives/ipa => ../../primitives/ipa
+	github.com/ericsonweah/rawgo/primitives/ledger => ../../primitives/ledger
+	github.com/ericsonweah/rawgo/primitives/orderbook => ../../primitives/orderbook
+	github.com/ericsonweah/rawgo/primitives/payment => ../../primitives/payment
+	github.com/ericsonweah/rawgo/primitives/reedsolomon => ../../primitives/reedsolomon
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

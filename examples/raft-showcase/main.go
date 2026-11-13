@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/raft"
+	"github.com/ericsonweah/rawgo/primitives/raft"
 )
 
 func runShowcase() (string, error) {

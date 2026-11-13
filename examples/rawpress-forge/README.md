@@ -1,6 +1,6 @@
 # RawPress Forge (`examples/rawpress-forge`)
 
-First-party multi-tenant server provisioning, real WordPress + RawPress Unified Bridge release orchestration, zero-downtime site cutover, and schema-aware rollback reference application built on `rawgo.local/mvc` and RawGo's standalone primitives (`rawgo-queue` `v0.2.0`, `rawgo-pm` `v0.1.0`, `rawgo-access` `v0.2.0`, `rawgo-realtime` `v0.1.0`, `rawgo-observe` `v0.1.0`, `rawgo-security` `v0.2.0`).
+First-party multi-tenant server provisioning, real WordPress + RawPress Unified Bridge release orchestration, zero-downtime site cutover, and schema-aware rollback reference application built on `github.com/ericsonweah/rawgo/mvc` and RawGo's standalone primitives (`rawgo-queue` `v0.2.0`, `rawgo-pm` `v0.1.0`, `rawgo-access` `v0.2.0`, `rawgo-realtime` `v0.1.0`, `rawgo-observe` `v0.1.0`, `rawgo-security` `v0.2.0`).
 
 ## Execution Classification & Dual-Mode Boundary
 

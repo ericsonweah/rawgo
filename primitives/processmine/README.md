@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/processmine`
+# `github.com/ericsonweah/rawgo/primitives/processmine`
 
 Zero-dependency Process Mining (`Alpha` & `Heuristic` Miner), Token-Replay Conformance Checking, and Bottleneck Discovery Engine:
 - **Van der Aalst $\alpha$-Algorithm (`DiscoverAlphaNet`)**: Footprint relations ($>_L$, $\to_L$, $\parallel_L$, $\#_L$), maximal causal place extraction, and Workflow Net synthesis.

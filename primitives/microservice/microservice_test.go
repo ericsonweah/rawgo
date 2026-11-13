@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/microservice"
+	"github.com/ericsonweah/rawgo/primitives/microservice"
 )
 
 type OrderQuoteReq struct {

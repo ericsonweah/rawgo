@@ -2,7 +2,7 @@
 
 ## 1. Module Identity & Zero-Dependency Attestation
 
-- **Local Module Path**: `rawgo.local/primitives/router` (`go 1.27`)
+- **Local Module Path**: `github.com/ericsonweah/rawgo/primitives/router` (`go 1.27`)
 - **Candidate Version**: `v0.2.0`
 - **Package**: `router` (`primitives/router`)
   - `router.go` — HTTP routing, `net/http` & `http.ServeMux` integration, route groups, parameter constraints, host/version routing, named routes, safe reverse URL generation, conflict detection, and lock-free compiled static + segment-radix dispatch.
@@ -34,7 +34,7 @@ All matching, URL normalization, HTTP method/status semantics, and proxy header 
 ## 3. First-Party Provenance & Boundary Relationship Across RawGo
 
 1. **Relationship to `primitives/http/router.go`**:
-   - On 2026-11-04, `primitives/http` (`rawgo.local/primitives/http`, `package rawhttp`) incorporated an earlier first-party snapshot of `primitives/router`'s HTTP radix matcher as self-contained code owned by `primitives/http` per `AGENTS.md` ("RawGo-owned implementation may be incorporated from one primitive into another as native code owned and maintained by the receiving primitive").
+   - On 2026-11-04, `primitives/http` (`github.com/ericsonweah/rawgo/primitives/http`, `package rawhttp`) incorporated an earlier first-party snapshot of `primitives/router`'s HTTP radix matcher as self-contained code owned by `primitives/http` per `AGENTS.md` ("RawGo-owned implementation may be incorporated from one primitive into another as native code owned and maintained by the receiving primitive").
    - `primitives/router` (`rawgo-routes`) remains completely independent and imports zero packages from `primitives/http` or any other RawGo module.
    - Fixes delivered in `primitives/router` `v0.2.0` (host-specificity ordering, non-wildcard `.`/`..` rejection, interior `//` consistency, IPv6/FQDN host normalization, malformed `%` escape `400` responses, custom-method `Mount`/`MountStrip` raw-path handling, capability-exact `ResponseWriter` tracking, and `TrustedHostPolicy`) are documented here and in `CHANGELOG.md` so maintainers of `primitives/http/router.go` can evaluate and backport them independently.
 2. **Removal of Embedded Transport Servers (`v0.1.0` -> `v0.2.0`)**:

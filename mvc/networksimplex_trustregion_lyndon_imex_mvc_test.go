@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/imex"
-	"rawgo.local/primitives/lyndon"
-	"rawgo.local/primitives/mincostflow"
-	"rawgo.local/primitives/networksimplex"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/trustregion"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/imex"
+	"github.com/ericsonweah/rawgo/primitives/lyndon"
+	"github.com/ericsonweah/rawgo/primitives/mincostflow"
+	"github.com/ericsonweah/rawgo/primitives/networksimplex"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/trustregion"
 )
 
 func TestMVCNetworkSimplexTrustRegionLyndonAndIMEXARKEndToEnd(t *testing.T) {

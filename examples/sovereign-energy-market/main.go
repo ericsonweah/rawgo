@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/auction"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/orderbook"
-	"rawgo.local/primitives/queueing"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/shapley"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/auction"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/orderbook"
+	"github.com/ericsonweah/rawgo/primitives/queueing"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/shapley"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // EnergyTrancheCard represents a card in the Stratosphere v0.7 SortableBoard Kanban ISO clearinghouse.

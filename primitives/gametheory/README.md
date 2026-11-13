@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/gametheory`
+# `github.com/ericsonweah/rawgo/primitives/gametheory`
 
 Zero-dependency Game-Theoretic Regret Minimization, Counterfactual Regret (`CFR`), Bimatrix Support-Enumeration Nash Equilibrium, and Evolutionary Replicator Dynamics Engine:
 - **Regret Matching & Minimax Saddle-Point Solver (`SolveZeroSumRegretMatching`)**: Hart & Mas-Colell positive-regret matching with exact exploitability (NashConv) verification.

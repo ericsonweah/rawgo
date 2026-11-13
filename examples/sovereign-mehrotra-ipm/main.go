@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/frankwolfe"
-	"rawgo.local/primitives/lbfgs"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mehrotra"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/frankwolfe"
+	"github.com/ericsonweah/rawgo/primitives/lbfgs"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mehrotra"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // MehrotraStageRow summarizes one stage of the sovereign Mehrotra Predictor-Corrector IPM & Convex Optimization Studio.

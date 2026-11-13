@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/glushkov"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/karger"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/rk45"
-	"rawgo.local/primitives/rpca"
-	"rawgo.local/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/glushkov"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/karger"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/rk45"
+	"github.com/ericsonweah/rawgo/primitives/rpca"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
 )
 
 func TestMVCKargerSteinMinCutRPCAPCPGlushkovNFAMilestone220AndRK45DOPRI5EndToEnd(t *testing.T) {

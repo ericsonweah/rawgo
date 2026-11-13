@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/olap"
+	"github.com/ericsonweah/rawgo/primitives/olap"
 )
 
 func runDemo() ([]olap.Row, olap.PhysicalPlan, error) {

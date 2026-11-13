@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/tutte"
+	"github.com/ericsonweah/rawgo/primitives/tutte"
 )
 
 func runSummary() (tutte.Analysis, error) {

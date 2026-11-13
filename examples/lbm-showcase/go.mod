@@ -1,7 +1,7 @@
-module rawgo.local/examples/lbm-showcase
+module github.com/ericsonweah/rawgo/examples/lbm-showcase
 
 go 1.25.0
 
-require rawgo.local/primitives/lbm v0.1.0
+require github.com/ericsonweah/rawgo/primitives/lbm v0.1.0
 
-replace rawgo.local/primitives/lbm => ../../primitives/lbm
+replace github.com/ericsonweah/rawgo/primitives/lbm => ../../primitives/lbm

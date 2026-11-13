@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/causal"
+	"github.com/ericsonweah/rawgo/primitives/causal"
 )
 
 func TestCausalShowcaseHTTP(t *testing.T) {

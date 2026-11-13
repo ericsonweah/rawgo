@@ -1,8 +1,8 @@
-# `rawgo-validator` (`rawgo.local/primitives/validation` `v0.2.0`)
+# `rawgo-validator` (`github.com/ericsonweah/rawgo/primitives/validation` `v0.2.0`)
 
 **Production-Grade, High-Performance Validation Engine for Go**
 
-`rawgo-validator` (`rawgo.local/primitives/validation` `v0.2.0`) is RawGo's standalone, zero-third-party-dependency validation primitive. It provides four complementary validation styles in one cohesive package:
+`rawgo-validator` (`github.com/ericsonweah/rawgo/primitives/validation` `v0.2.0`) is RawGo's standalone, zero-third-party-dependency validation primitive. It provides four complementary validation styles in one cohesive package:
 
 1. **Fluent Value & Form Validation (`*Validator`)**: Chainable field checks (`Required`, `MinLen`, `MaxLen`, `ExactLen`, `ByteLen`, `Email`, `In`, `NotIn`, `IntRange`, `FloatRange`, `Pattern`, `HTTPURL`, `UUID`, `IP`, `Hostname`, `Slug`, `EqualsField`, `DateTime`, `NoControlChars`, `Check`) and `SanitizeOldInput`.
 2. **Declarative Struct Tag Validation (`*Engine`)**: Pre-compiled, reflection-cached struct validation (`validate:"..."`, `label:"..."`, `json:"..."`, `sensitive:"true"`) with nested structs, `dive` slice/map traversal, cross-field comparisons (`eqfield`, `nefield`, `gtfield`, `gtefield`, `ltfield`, `ltefield`), conditional presence (`required_if`, `required_unless`, `required_with`, `required_without`, `excluded_with`), cycle detection, and `MaxDepth` enforcement.
@@ -22,7 +22,7 @@ import (
 	"context"
 	"fmt"
 
-	"rawgo.local/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/validation"
 )
 
 type SignupRequest struct {

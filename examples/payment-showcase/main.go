@@ -10,7 +10,7 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/payment"
 )
 
 // ShowcaseReport summarizes the end-to-end payment workflows executed by RunShowcase.

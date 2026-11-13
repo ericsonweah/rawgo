@@ -4,10 +4,10 @@ Per `AGENTS.md` ("RawGo-owned implementation may be incorporated from one primit
 
 ## Standalone Independence Guarantee
 
-- Module path: `rawgo.local/primitives/assets`
+- Module path: `github.com/ericsonweah/rawgo/primitives/assets`
 - Go toolchain: `go 1.27`
 - External package dependencies: **0** (Go standard library only)
-- Sibling RawGo primitive dependencies: **0** (`rawgo-assets` does not import `rawgo-http`, `rawgo-storage`, `rawgo-view`, `rawgo-cache`, `rawgo-config`, `rawgo-logger`, `rawgo-console`, `rawgo-router`, or `rawgo.local/mvc`).
+- Sibling RawGo primitive dependencies: **0** (`rawgo-assets` does not import `rawgo-http`, `rawgo-storage`, `rawgo-view`, `rawgo-cache`, `rawgo-config`, `rawgo-logger`, `rawgo-console`, `rawgo-router`, or `github.com/ericsonweah/rawgo/mvc`).
 
 ## Provenance of Adapted RawGo Patterns
 

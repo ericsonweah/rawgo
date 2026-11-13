@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/formula"
+	"github.com/ericsonweah/rawgo/primitives/formula"
 )
 
 func runDemo() (float64, float64, int, error) {

@@ -16,13 +16,13 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc/core"
-	aipack "rawgo.local/mvc/packs/ai"
-	datapack "rawgo.local/mvc/packs/data"
-	protocolpack "rawgo.local/mvc/packs/protocol"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/mcp"
-	"rawgo.local/primitives/quic"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
+	datapack "github.com/ericsonweah/rawgo/mvc/packs/data"
+	protocolpack "github.com/ericsonweah/rawgo/mvc/packs/protocol"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/quic"
 )
 
 func testLoopbackTLS(t *testing.T) (*tls.Config, *tls.Config) {

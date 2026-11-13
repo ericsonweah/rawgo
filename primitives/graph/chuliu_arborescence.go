@@ -1,6 +1,6 @@
 // Package graph includes self-contained Chu-Liu / Jack Edmonds Minimum-Weight Rooted Directed
 // Spanning Arborescence and Fulkerson dual cut-packing verification incorporated from
-// rawgo.local/primitives/chuliu per RawGo's zero-dependency policy.
+// github.com/ericsonweah/rawgo/primitives/chuliu per RawGo's zero-dependency policy.
 package graph
 
 import (

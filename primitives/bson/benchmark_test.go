@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/bson"
+	"github.com/ericsonweah/rawgo/primitives/bson"
 )
 
 type BenchOrder struct {

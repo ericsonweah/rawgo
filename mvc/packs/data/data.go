@@ -1,5 +1,5 @@
 // Package data provides an opt-in Persistence & Search domain composition pack
-// (pure-Go SQLite3, SQL Query Builder/ORM, and BM25F Full-Text Search) for rawgo.local/mvc/core.
+// (pure-Go SQLite3, SQL Query Builder/ORM, and BM25F Full-Text Search) for github.com/ericsonweah/rawgo/mvc/core.
 package data
 
 import (
@@ -9,11 +9,11 @@ import (
 	"os"
 	"path/filepath"
 
-	"rawgo.local/mvc/core"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/search"
-	rawsql "rawgo.local/primitives/sql"
-	"rawgo.local/primitives/sqlite"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
 )
 
 // Options configures the Data & Search Extension pack.
@@ -43,9 +43,9 @@ func (p *Pack) Name() string { return "data" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "sqlite", ModulePath: "rawgo.local/primitives/sqlite", Version: "v0.3.0"},
-		{Name: "sql", ModulePath: "rawgo.local/primitives/sql", Version: "v0.2.0"},
-		{Name: "search", ModulePath: "rawgo.local/primitives/search", Version: "v0.1.0"},
+		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.3.0"},
+		{Name: "sql", ModulePath: "github.com/ericsonweah/rawgo/primitives/sql", Version: "v0.2.0"},
+		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.1.0"},
 	}
 }
 

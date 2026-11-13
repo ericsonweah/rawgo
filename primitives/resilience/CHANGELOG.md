@@ -1,6 +1,6 @@
 # Changelog — `rawgo-resilience`
 
-All notable changes to `rawgo.local/primitives/resilience` are documented in this file.
+All notable changes to `github.com/ericsonweah/rawgo/primitives/resilience` are documented in this file.
 
 ## [v0.1.0] - 2026-11-06
 

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/dkg"
+	"github.com/ericsonweah/rawgo/primitives/dkg"
 )
 
 func main() {

@@ -1,4 +1,4 @@
-# `rawgo-microservice` (`rawgo.local/primitives/microservice` — `v0.2.0`)
+# `rawgo-microservice` (`github.com/ericsonweah/rawgo/primitives/microservice` — `v0.2.0`)
 
 `rawgo-microservice` is RawGo's zero-dependency, self-contained distributed services foundation. It enables Go developers to build, discover, connect, secure, observe, and evolve distributed microservices or modular monoliths using **100% Go standard library facilities** (`net/http`, `net`, `crypto/tls`, `crypto/ed25519`, `crypto/hmac`, `context`, `log/slog`) with zero third-party or sibling RawGo dependencies.
 

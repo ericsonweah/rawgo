@@ -1,6 +1,6 @@
 // Package main implements the Sovereign Chambolle-Pock PDHG Saddle-Point, Malitsky-Pock
 // Adaptive Primal-Dual, FISTA Proximal-Gradient, ADMM & Semidefinite Optimization Workbench
-// (Flagship #156), uniting rawgo.local/primitives/pdhg, opt (SolveChambollePockPDHG), fista,
+// (Flagship #156), uniting github.com/ericsonweah/rawgo/primitives/pdhg, opt (SolveChambollePockPDHG), fista,
 // admm, sdp, live (Heliosphere v1.2), router, and view with zero third-party dependencies.
 package main
 
@@ -12,14 +12,14 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/admm"
-	"rawgo.local/primitives/fista"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/pdhg"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sdp"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/admm"
+	"github.com/ericsonweah/rawgo/primitives/fista"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/pdhg"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sdp"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // PDHGStageRow summarizes one convex/conic optimization stage in Flagship #156.

@@ -1,9 +1,9 @@
 # `rawgo-sdspa` Publication Readiness Checklist
 
-- [x] **Zero Third-Party Dependencies**: `primitives/sdspa/go.mod` contains only `module rawgo.local/primitives/sdspa` and `go 1.27`—zero `require` or `replace` directives, zero `golang.org/x/...`, zero CGo (`CGO_ENABLED=0` verified), zero npm/CDN frontend dependencies.
+- [x] **Zero Third-Party Dependencies**: `primitives/sdspa/go.mod` contains only `module github.com/ericsonweah/rawgo/primitives/sdspa` and `go 1.27`—zero `require` or `replace` directives, zero `golang.org/x/...`, zero CGo (`CGO_ENABLED=0` verified), zero npm/CDN frontend dependencies.
 - [x] **Zero Sibling RawGo Dependencies**: Verified via `scripts/verify_isolation.sh` (clean temporary directory copy with empty `GOMODCACHE`, `GOWORK=off`, `GOPROXY=off`, `CGO_ENABLED=0`) and `rawgo audit`.
 - [x] **Zero Implicit Global State or Background Goroutines**: Importing `sdspa` starts zero goroutines and opens zero sockets; all resources belong to explicit `Engine` instances and drain cleanly on `Shutdown(ctx)`.
-- [x] **Standalone `net/http` Usability**: Verified in [`examples/sdspa-showcase`](../../examples/sdspa-showcase) importing solely `rawgo.local/primitives/sdspa` and the Go standard library.
+- [x] **Standalone `net/http` Usability**: Verified in [`examples/sdspa-showcase`](../../examples/sdspa-showcase) importing solely `github.com/ericsonweah/rawgo/primitives/sdspa` and the Go standard library.
 - [x] **RawGo MVC Public-API Composition**: Verified in [`mvc/mvc_test.go`](../../mvc/mvc_test.go) (`TestMVCSDSPAIntegration`) and [`examples/opsboard`](../../examples/opsboard) using the exact same `sdspa.Engine` implementation and semantics.
 - [x] **Progressive Enhancement & Failure Recovery Verified**:
   - [x] Full baseline usability verified in real Headless Google Chrome 156 with `--disable-javascript`.
@@ -19,5 +19,5 @@
   - [x] `FuzzAnalyzeAndBuildPartialHTML` (`126,000+` executions) and `FuzzValidateSafeNavigationURL` (`72,600+` executions) verified with zero panics.
   - [x] Reproducible microbenchmarks (`-benchmem`) and loopback HTTP percentile/load measurements documented in [PERFORMANCE.md](PERFORMANCE.md).
 - [ ] **External Publication Metadata (Blocked Only on User Owner Metadata)**:
-  - Final public Go module path (currently `rawgo.local/primitives/sdspa` per `AGENTS.md`).
+  - Final public Go module path (currently `github.com/ericsonweah/rawgo/primitives/sdspa` per `AGENTS.md`).
   - Repository `LICENSE` grant from project owner before external git tag/registry publication.

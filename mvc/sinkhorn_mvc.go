@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/sinkhorn"
+	"github.com/ericsonweah/rawgo/primitives/sinkhorn"
 )
 
 // SinkhornManager exposes primitives/sinkhorn through the MVC application layer.
@@ -40,7 +40,7 @@ func (a *App) configureSinkhornIntegration() error {
 		a.Router.Get("/_rawgo/sinkhorn/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":       "rawgo.local/primitives/sinkhorn",
+				"primitive":       "github.com/ericsonweah/rawgo/primitives/sinkhorn",
 				"status":          "ready",
 				"transports":      mgr.transports.Load(),
 				"last_iterations": mgr.lastIterations.Load(),

@@ -1,7 +1,7 @@
-module rawgo.local/examples/bwt-showcase
+module github.com/ericsonweah/rawgo/examples/bwt-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/bwt v0.1.0
+require github.com/ericsonweah/rawgo/primitives/bwt v0.1.0
 
-replace rawgo.local/primitives/bwt => ../../primitives/bwt
+replace github.com/ericsonweah/rawgo/primitives/bwt => ../../primitives/bwt

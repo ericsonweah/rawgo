@@ -8,9 +8,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/storage"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/storage"
 )
 
 func TestMVCStorageQuotaVersioningSyncAndRangeStreaming(t *testing.T) {

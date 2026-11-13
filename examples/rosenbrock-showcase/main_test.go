@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/rosenbrock"
+	"github.com/ericsonweah/rawgo/primitives/rosenbrock"
 )
 
 func TestRosenbrockShowcase(t *testing.T) {

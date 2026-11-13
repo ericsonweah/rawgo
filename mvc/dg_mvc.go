@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/dg"
+	"github.com/ericsonweah/rawgo/primitives/dg"
 )
 
 // DGManager exposes Hesthaven-Warburton & Cockburn-Shu High-Order Nodal Discontinuous Galerkin
@@ -53,7 +53,7 @@ func (a *App) configureDGIntegration() error {
 		conv, err := dg.BuildSmoothAdvectionHighOrderDGBenchmark()
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":               "rawgo.local/primitives/dg",
+			"primitive":               "github.com/ericsonweah/rawgo/primitives/dg",
 			"simulations_served":      m.simulations.Load(),
 			"last_steps":              m.lastSteps.Load(),
 			"high_order_verified":     err == nil && conv.HighOrderVerified,

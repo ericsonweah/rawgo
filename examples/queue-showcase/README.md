@@ -1,6 +1,6 @@
 # RawGo Standalone Queue Showcase (`examples/queue-showcase`)
 
-This standalone Go application consumes `rawgo.local/primitives/queue` directly without `rawgo.local/mvc`, sibling checkouts, or third-party dependencies.
+This standalone Go application consumes `github.com/ericsonweah/rawgo/primitives/queue` directly without `github.com/ericsonweah/rawgo/mvc`, sibling checkouts, or third-party dependencies.
 
 ## Capabilities Demonstrated
 

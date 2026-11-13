@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	rawmime "rawgo.local/primitives/mime"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	rawmime "github.com/ericsonweah/rawgo/primitives/mime"
 )
 
 func TestMIMEMVC_CompositionParityAndOperations(t *testing.T) {
@@ -31,16 +31,16 @@ func TestMIMEMVC_CompositionParityAndOperations(t *testing.T) {
 		_ = app.Shutdown(context.Background())
 	})
 
-	// 1. Verify rawgo.local/primitives/mime is recorded in IntegratedPrimitives()
+	// 1. Verify github.com/ericsonweah/rawgo/primitives/mime is recorded in IntegratedPrimitives()
 	foundMIME := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "mime" && p.ModulePath == "rawgo.local/primitives/mime" && p.Version == rawmime.Version {
+		if p.Name == "mime" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/mime" && p.Version == rawmime.Version {
 			foundMIME = true
 			break
 		}
 	}
 	if !foundMIME {
-		t.Fatalf("expected rawgo.local/primitives/mime in IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/mime in IntegratedPrimitives()")
 	}
 
 	// 2. Verify app.MIMERegistry is isolated from rawmime.DefaultRegistry()

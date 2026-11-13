@@ -1,8 +1,8 @@
-# `rawgo-console` (`rawgo.local/primitives/console`) — Zero-Dependency Command-Line Foundation
+# `rawgo-console` (`github.com/ericsonweah/rawgo/primitives/console`) — Zero-Dependency Command-Line Foundation
 
 `rawgo-console` (`v0.1.0`) is RawGo's standalone, 100% zero-third-party-dependency command-line primitive. It provides hierarchical command trees, deterministic argument and flag parsing, discoverable help generation, shell completion (`bash`, `zsh`, `fish`), context-aware execution with LIFO cleanup guarantees, predictable exit codes, non-interactive safety, and structured JSON/NDJSON output contracts.
 
-It works directly in any ordinary Go application without MVC (`examples/console-showcase`) and integrates into `rawgo.local/mvc` (`app.Console` and `mvc.NewLazyConsoleKernel`) through its supported public API.
+It works directly in any ordinary Go application without MVC (`examples/console-showcase`) and integrates into `github.com/ericsonweah/rawgo/mvc` (`app.Console` and `mvc.NewLazyConsoleKernel`) through its supported public API.
 
 ---
 
@@ -18,7 +18,7 @@ import (
 	"os"
 	"syscall"
 
-	"rawgo.local/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/console"
 )
 
 func main() {

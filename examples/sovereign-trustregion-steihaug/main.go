@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/cmaes"
-	"rawgo.local/primitives/fista"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/trustregion"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/cmaes"
+	"github.com/ericsonweah/rawgo/primitives/fista"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/trustregion"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // TrustRegionStageRow summarizes one stage of the 140-Flagship Milestone Sovereign Steihaug-Toint Trust-Region Lab.

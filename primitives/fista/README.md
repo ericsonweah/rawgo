@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/fista`
+# `github.com/ericsonweah/rawgo/primitives/fista`
 
 Zero-third-party-dependency **Amir Beck & Marc Teboulle (2009)** Fast Iterative Shrinkage-Thresholding (`FISTA`) $O(1/k^2)$ Nesterov-accelerated composite convex optimizer $\min_x f(x) + g(x)$ with **O'Donoghue & Candès (2015)** adaptive gradient restart, quadratic-majorant backtracking line search, and exact subdifferential KKT verification.
 

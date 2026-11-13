@@ -75,5 +75,6 @@
   "dependencies": {},
   "optionalDependencies": {},
   "peerDependencies": {},
-  "license": "Apache-2.0"
+  "author": "Ericson Weah",
+  "license": "MIT"
 }

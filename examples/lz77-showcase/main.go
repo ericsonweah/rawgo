@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/lz77"
+	"github.com/ericsonweah/rawgo/primitives/lz77"
 )
 
 func runShowcase() (lz77.CompressResult, error) {

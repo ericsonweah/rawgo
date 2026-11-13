@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/rawx-ops/cli"
-	"rawgo.local/examples/rawx-ops/ops"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/examples/rawx-ops/cli"
+	"github.com/ericsonweah/rawgo/examples/rawx-ops/ops"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 func TestGate1_StandaloneCLIEndToEnd_SecretScrubbing_Backup_AndActionableErrors(t *testing.T) {

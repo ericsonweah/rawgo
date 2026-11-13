@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/chordal`
+# `github.com/ericsonweah/rawgo/primitives/chordal`
 
 Zero-dependency Chordal Graph Recognition (`LexBFS` Rose-Tarjan-Lueker Linear-Time Perfect Elimination Ordering), Chordality Verifier, Blair-Peyton Maximal Clique Tree (`Running-Intersection`), and Exact Linear-Time Minimum Vertex Coloring ($\chi(G) = \omega(G)$) & Maximum Clique Solver.
 

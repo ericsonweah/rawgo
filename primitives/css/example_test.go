@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rawgo.local/primitives/css"
+	"github.com/ericsonweah/rawgo/primitives/css"
 )
 
 func ExampleStylesheet() {

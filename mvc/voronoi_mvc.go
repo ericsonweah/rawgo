@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/voronoi"
+	"github.com/ericsonweah/rawgo/primitives/voronoi"
 )
 
 // VoronoiManager exposes Bounded Voronoi Polygon Decomposition, Stuart Lloyd Centroidal Voronoi
@@ -46,7 +46,7 @@ func (a *App) configureVoronoiIntegration() error {
 		bench, err := voronoi.Tessellate(voronoi.BuildLloydCVTAndSibsonBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/voronoi",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/voronoi",
 			"runs_served":                      m.runs.Load(),
 			"last_final_gersho_energy":         math.Float64frombits(m.lastEnergyBits.Load()),
 			"partition_area_conserved":         err == nil && bench.PartitionAreaConservationVerified,

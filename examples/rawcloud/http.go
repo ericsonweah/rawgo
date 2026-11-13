@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/quic"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/session"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 func (c *CloudApp) registerHTTPRoutes() error {

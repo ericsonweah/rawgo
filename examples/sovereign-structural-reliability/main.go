@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/changepoint"
-	"rawgo.local/primitives/delaunay"
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tutte"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/changepoint"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tutte"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // StructuralBayRow represents a row in the Stratosphere v0.7 LiveDataGrid for structural wing/truss bays.

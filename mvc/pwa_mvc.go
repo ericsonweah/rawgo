@@ -13,11 +13,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/notify"
-	"rawgo.local/primitives/pwa"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/pwa"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 func (app *App) registerPWATemplateFuncs(funcs template.FuncMap) {

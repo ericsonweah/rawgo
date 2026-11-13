@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/aho"
+	"github.com/ericsonweah/rawgo/primitives/aho"
 )
 
 func runSummary() (aho.ScanSummary, error) {

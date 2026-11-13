@@ -1,7 +1,7 @@
-module rawgo.local/examples/copula-showcase
+module github.com/ericsonweah/rawgo/examples/copula-showcase
 
 go 1.27
 
-require rawgo.local/primitives/copula v0.1.0
+require github.com/ericsonweah/rawgo/primitives/copula v0.1.0
 
-replace rawgo.local/primitives/copula => ../../primitives/copula
+replace github.com/ericsonweah/rawgo/primitives/copula => ../../primitives/copula

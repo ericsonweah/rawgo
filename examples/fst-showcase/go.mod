@@ -1,7 +1,7 @@
-module rawgo.local/examples/fst-showcase
+module github.com/ericsonweah/rawgo/examples/fst-showcase
 
 go 1.26
 
-require rawgo.local/primitives/fst v0.0.0
+require github.com/ericsonweah/rawgo/primitives/fst v0.0.0
 
-replace rawgo.local/primitives/fst => ../../primitives/fst
+replace github.com/ericsonweah/rawgo/primitives/fst => ../../primitives/fst

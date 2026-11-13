@@ -1,3 +1,3 @@
-module rawgo.local/primitives/copula
+module github.com/ericsonweah/rawgo/primitives/copula
 
 go 1.27

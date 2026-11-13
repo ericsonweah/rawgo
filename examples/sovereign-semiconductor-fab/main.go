@@ -6,13 +6,13 @@ import (
 	"math"
 	"net/http"
 
-	"rawgo.local/primitives/control"
-	"rawgo.local/primitives/delaunay"
-	"rawgo.local/primitives/provenance"
-	"rawgo.local/primitives/queueing"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tsdb"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/provenance"
+	"github.com/ericsonweah/rawgo/primitives/queueing"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tsdb"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SemiconductorFabReport summarizes the end-to-end verification of the Sovereign Autonomous EUV Semiconductor Fab:

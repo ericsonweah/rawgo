@@ -14,26 +14,26 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/realtime"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func TestMVCAIIntegration_GeminiWire_SSEStream_Operations_AndRedaction(t *testing.T) {
-	// 1. Verify rawgo.local/primitives/ai v0.1.0 is registered in IntegratedPrimitives()
+	// 1. Verify github.com/ericsonweah/rawgo/primitives/ai v0.1.0 is registered in IntegratedPrimitives()
 	found := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "ai" && p.ModulePath == "rawgo.local/primitives/ai" && p.Version == "v0.1.0" {
+		if p.Name == "ai" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/ai" && p.Version == "v0.1.0" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected rawgo.local/primitives/ai v0.1.0 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/ai v0.1.0 in mvc.IntegratedPrimitives()")
 	}
 
 	const secretKey = "AIzaMVCIntegrationSecretKey_112233"

@@ -1,7 +1,7 @@
-module rawgo.local/examples/datalog-showcase
+module github.com/ericsonweah/rawgo/examples/datalog-showcase
 
 go 1.24.0
 
-require rawgo.local/primitives/datalog v0.1.0
+require github.com/ericsonweah/rawgo/primitives/datalog v0.1.0
 
-replace rawgo.local/primitives/datalog => ../../primitives/datalog
+replace github.com/ericsonweah/rawgo/primitives/datalog => ../../primitives/datalog

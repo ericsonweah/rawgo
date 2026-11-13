@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"rawgo.local/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 func TestExobaseFrontier1VectorFieldSVGAndA11y(t *testing.T) {

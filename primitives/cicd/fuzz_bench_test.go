@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"rawgo.local/primitives/cicd"
+	"github.com/ericsonweah/rawgo/primitives/cicd"
 )
 
 func FuzzParsePipelineJSON(f *testing.F) {

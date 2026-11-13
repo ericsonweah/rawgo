@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/sylvester"
+	"github.com/ericsonweah/rawgo/primitives/sylvester"
 )
 
 // SylvesterManager exposes Bartels-Stewart Real-Schur Francis Double-Shift QR Continuous (AX+XB=C)
@@ -45,7 +45,7 @@ func (a *App) configureSylvesterIntegration() error {
 		bench, err := sylvester.Solve(sylvester.BuildComplexConjugateObserverSylvesterBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/sylvester",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/sylvester",
 			"solves_served":                    m.solves.Load(),
 			"last_rows_m":                      m.lastRows.Load(),
 			"schur_orthogonality_verified":     err == nil && bench.SchurOrthogonalityVerified,

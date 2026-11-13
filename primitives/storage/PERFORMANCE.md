@@ -1,4 +1,4 @@
-# `rawgo-fs` (`rawgo.local/primitives/storage`) — Performance & Benchmark Evidence
+# `rawgo-fs` (`github.com/ericsonweah/rawgo/primitives/storage`) — Performance & Benchmark Evidence
 
 ## Memory & Streaming Design
 

@@ -1,21 +1,21 @@
-module rawgo.local/examples/sovereign-grobner-kinematics
+module github.com/ericsonweah/rawgo/examples/sovereign-grobner-kinematics
 
 go 1.27
 
 require (
-	rawgo.local/primitives/cas v0.0.0
-	rawgo.local/primitives/chordal v0.0.0
-	rawgo.local/primitives/grobner v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/cas v0.0.0
+	github.com/ericsonweah/rawgo/primitives/chordal v0.0.0
+	github.com/ericsonweah/rawgo/primitives/grobner v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/cas => ../../primitives/cas
-	rawgo.local/primitives/chordal => ../../primitives/chordal
-	rawgo.local/primitives/grobner => ../../primitives/grobner
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/cas => ../../primitives/cas
+	github.com/ericsonweah/rawgo/primitives/chordal => ../../primitives/chordal
+	github.com/ericsonweah/rawgo/primitives/grobner => ../../primitives/grobner
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

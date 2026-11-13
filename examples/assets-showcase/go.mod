@@ -1,7 +1,7 @@
-module rawgo.local/examples/assets-showcase
+module github.com/ericsonweah/rawgo/examples/assets-showcase
 
 go 1.27
 
-require rawgo.local/primitives/assets v0.1.0
+require github.com/ericsonweah/rawgo/primitives/assets v0.1.0
 
-replace rawgo.local/primitives/assets => ../../primitives/assets
+replace github.com/ericsonweah/rawgo/primitives/assets => ../../primitives/assets

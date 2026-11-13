@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/observe"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/validation"
 )
 
 // LifecycleState represents the explicit state of an MVC App instance.

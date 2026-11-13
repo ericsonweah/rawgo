@@ -1,6 +1,6 @@
 package solver
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/benders
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/benders
 // (Jacques F. Benders Two-Stage Decomposition with Farkas Feasibility Cuts & Magnanti-Wong Pareto Tightening).
 
 import (

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/compliance"
+	"github.com/ericsonweah/rawgo/primitives/compliance"
 )
 
 func buildComplianceShowcaseMux() (http.Handler, *compliance.Engine) {

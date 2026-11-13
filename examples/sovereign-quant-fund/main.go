@@ -8,14 +8,14 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/causal"
-	"rawgo.local/primitives/gametheory"
-	"rawgo.local/primitives/mechanism"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/pareto"
-	"rawgo.local/primitives/pgm"
-	"rawgo.local/primitives/sde"
+	"github.com/ericsonweah/rawgo/primitives/causal"
+	"github.com/ericsonweah/rawgo/primitives/gametheory"
+	"github.com/ericsonweah/rawgo/primitives/mechanism"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/pareto"
+	"github.com/ericsonweah/rawgo/primitives/pgm"
+	"github.com/ericsonweah/rawgo/primitives/sde"
 )
 
 // QuantFundReport summarizes a complete verification cycle across all 8 Quantitative Finance primitives.

@@ -8,7 +8,7 @@
 //     http.ResponseWriter, context.Context, io.Reader, io.Writer, and fs.FS at every
 //     boundary. Standard net/http handlers and middlewares compose bidirectionally
 //     with zero adapter boilerplate.
-//   - Explicit Resource Ownership: Importing rawgo.local/primitives/http starts zero
+//   - Explicit Resource Ownership: Importing github.com/ericsonweah/rawgo/primitives/http starts zero
 //     goroutines, opens zero network sockets, and creates zero global state. Every
 //     Server, Router, RateLimiter, and StaticServer owns its state and cleans up
 //     deterministically.

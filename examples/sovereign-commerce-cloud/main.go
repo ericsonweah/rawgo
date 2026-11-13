@@ -9,15 +9,15 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/feature"
-	"rawgo.local/primitives/graphql"
-	"rawgo.local/primitives/i18n"
-	"rawgo.local/primitives/image"
-	"rawgo.local/primitives/payment"
-	"rawgo.local/primitives/push"
-	"rawgo.local/primitives/pwa"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/feature"
+	"github.com/ericsonweah/rawgo/primitives/graphql"
+	"github.com/ericsonweah/rawgo/primitives/i18n"
+	"github.com/ericsonweah/rawgo/primitives/image"
+	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/push"
+	"github.com/ericsonweah/rawgo/primitives/pwa"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 type catalogProduct struct {

@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/kripke"
-	"rawgo.local/primitives/workflow"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 // KripkeManager coordinates Explicit-State Kripke Structure Computation Tree Logic (CTL) model checking in MVC.

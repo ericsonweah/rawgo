@@ -1,6 +1,6 @@
-# Publication Checklist (`rawgo.local/primitives/queue`)
+# Publication Checklist (`github.com/ericsonweah/rawgo/primitives/queue`)
 
-- **Module Path (Local Pre-Publication)**: `rawgo.local/primitives/queue`
+- **Module Path (Local Pre-Publication)**: `github.com/ericsonweah/rawgo/primitives/queue`
 - **Target Release Version**: `v0.3.0`
 - **Go Toolchain**: `go1.27.3` (`go 1.27` in `go.mod`)
 - **Third-Party / `golang.org/x` / CGo Dependencies**: `0` (100% Go standard library)
@@ -33,5 +33,5 @@ CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test ./...
 
 ## Remaining External Publication Inputs (User-Controlled)
 
-1. Final public module domain/path replacement (`rawgo.local/primitives/queue` -> owned public domain).
+1. Final public module domain/path replacement (`github.com/ericsonweah/rawgo/primitives/queue` -> owned public domain).
 2. Remote repository creation, git release tag (`primitives/queue/v0.3.0`), and pushing (withheld per standing local-only engineering policy).

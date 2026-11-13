@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/reconcile"
-	"rawgo.local/primitives/resilience"
-	rawtest "rawgo.local/primitives/test"
-	"rawgo.local/primitives/wasm"
-	"rawgo.local/primitives/workflow"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
+	rawtest "github.com/ericsonweah/rawgo/primitives/test"
+	"github.com/ericsonweah/rawgo/primitives/wasm"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 func buildTestMVCWasmPlugin() []byte {

@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/csa"
+	"github.com/ericsonweah/rawgo/primitives/csa"
 )
 
 func TestCSAShowcase(t *testing.T) {

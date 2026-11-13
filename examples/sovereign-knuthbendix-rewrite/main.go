@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/egraph"
-	"rawgo.local/primitives/knuthbendix"
-	"rawgo.local/primitives/kripke"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/egraph"
+	"github.com/ericsonweah/rawgo/primitives/knuthbendix"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // RewriteStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Knuth-Bendix & Formal Verification stages.

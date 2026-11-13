@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-systemic-contagion
+module github.com/ericsonweah/rawgo/examples/sovereign-systemic-contagion
 
 go 1.27
 
 require (
-	rawgo.local/primitives/copula v0.0.0
-	rawgo.local/primitives/evt v0.0.0
-	rawgo.local/primitives/monitor v0.0.0
-	rawgo.local/primitives/pgm v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/treewidth v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/copula v0.0.0
+	github.com/ericsonweah/rawgo/primitives/evt v0.0.0
+	github.com/ericsonweah/rawgo/primitives/monitor v0.0.0
+	github.com/ericsonweah/rawgo/primitives/pgm v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/treewidth v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/copula => ../../primitives/copula
-	rawgo.local/primitives/evt => ../../primitives/evt
-	rawgo.local/primitives/monitor => ../../primitives/monitor
-	rawgo.local/primitives/pgm => ../../primitives/pgm
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/treewidth => ../../primitives/treewidth
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/copula => ../../primitives/copula
+	github.com/ericsonweah/rawgo/primitives/evt => ../../primitives/evt
+	github.com/ericsonweah/rawgo/primitives/monitor => ../../primitives/monitor
+	github.com/ericsonweah/rawgo/primitives/pgm => ../../primitives/pgm
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/treewidth => ../../primitives/treewidth
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

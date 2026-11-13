@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/observe`
+# `github.com/ericsonweah/rawgo/primitives/observe`
 
 Standalone, zero-dependency observability primitive for Go providing secret-redacting structured logging (`log/slog`), request correlation IDs, in-process metrics (`Counter`, `Gauge`, `Histogram`), and health probes.
 

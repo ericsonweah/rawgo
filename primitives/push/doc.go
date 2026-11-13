@@ -21,7 +21,7 @@
 //
 // # Ownership Boundaries & Scope
 //
-// rawgo.local/primitives/push owns:
+// github.com/ericsonweah/rawgo/primitives/push owns:
 //   - Web Push subscription representation, normalization, cryptographic key
 //     validation (P-256 curve membership and 16-byte auth secret), and
 //     secret-safe redaction.
@@ -69,7 +69,7 @@
 //
 // # Explicit Resource Ownership
 //
-// Importing rawgo.local/primitives/push opens zero network connections, starts
+// Importing github.com/ericsonweah/rawgo/primitives/push opens zero network connections, starts
 // zero goroutines, and creates zero global mutable state. Call NewSender to
 // construct a Sender and Shutdown or Close to drain in-flight work and release
 // Sender-owned HTTP connections.

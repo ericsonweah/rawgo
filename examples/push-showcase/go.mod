@@ -1,7 +1,7 @@
-module rawgo.local/examples/push-showcase
+module github.com/ericsonweah/rawgo/examples/push-showcase
 
 go 1.27
 
-require rawgo.local/primitives/push v0.1.0
+require github.com/ericsonweah/rawgo/primitives/push v0.1.0
 
-replace rawgo.local/primitives/push => ../../primitives/push
+replace github.com/ericsonweah/rawgo/primitives/push => ../../primitives/push

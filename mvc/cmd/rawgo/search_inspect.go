@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/search"
 )
 
 func cmdSearchInspect(args []string, stdout, stderr io.Writer) int {

@@ -1,6 +1,6 @@
-# `rawgo.local/examples/standalone-showcase`
+# `github.com/ericsonweah/rawgo/examples/standalone-showcase`
 
-Demonstrates an ordinary Go `net/http` application consuming RawGo standalone primitives (`config`, `router`, `validation`, `security`, `store`, `cache`) directly without importing `rawgo.local/mvc`.
+Demonstrates an ordinary Go `net/http` application consuming RawGo standalone primitives (`config`, `router`, `validation`, `security`, `store`, `cache`) directly without importing `github.com/ericsonweah/rawgo/mvc`.
 
 ## Verification
 

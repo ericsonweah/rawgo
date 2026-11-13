@@ -11,27 +11,27 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/acme"
-	rawbridge "rawgo.local/primitives/bridge"
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/acme"
+	rawbridge "github.com/ericsonweah/rawgo/primitives/bridge"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 func TestMVCACMEAutoTLSFastCGIRelayAndHitlessExport(t *testing.T) {
-	// 1. Confirm IntegratedPrimitives() includes rawgo.local/primitives/acme (289 total primitives).
+	// 1. Confirm IntegratedPrimitives() includes github.com/ericsonweah/rawgo/primitives/acme (289 total primitives).
 	prims := mvc.IntegratedPrimitives()
 	if len(prims) < 289 {
 		t.Fatalf("expected >= 289 IntegratedPrimitives(), got %d", len(prims))
 	}
 	foundACME := false
 	for _, p := range prims {
-		if p.Name == "acme" && p.ModulePath == "rawgo.local/primitives/acme" && p.Version == "v0.1.0" {
+		if p.Name == "acme" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/acme" && p.Version == "v0.1.0" {
 			foundACME = true
 			break
 		}
 	}
 	if !foundACME {
-		t.Fatalf("expected rawgo.local/primitives/acme v0.1.0 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/acme v0.1.0 in mvc.IntegratedPrimitives()")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

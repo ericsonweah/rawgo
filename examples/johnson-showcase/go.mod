@@ -1,7 +1,7 @@
-module rawgo.local/examples/johnson-showcase
+module github.com/ericsonweah/rawgo/examples/johnson-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/johnson v0.0.0
+require github.com/ericsonweah/rawgo/primitives/johnson v0.0.0
 
-replace rawgo.local/primitives/johnson => ../../primitives/johnson
+replace github.com/ericsonweah/rawgo/primitives/johnson => ../../primitives/johnson

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/symplectic"
+	"github.com/ericsonweah/rawgo/primitives/symplectic"
 )
 
 // SymplecticManager exposes primitives/symplectic through the MVC application layer.
@@ -41,7 +41,7 @@ func (a *App) configureSymplecticIntegration() error {
 		a.Router.Get("/_rawgo/symplectic/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":           "rawgo.local/primitives/symplectic",
+				"primitive":           "github.com/ericsonweah/rawgo/primitives/symplectic",
 				"status":              "ready",
 				"integrations":        mgr.integrations.Load(),
 				"last_max_energy_err": math.Float64frombits(mgr.lastDriftBits.Load()),

@@ -1,4 +1,4 @@
-// Origin: rawgo.local/primitives/quantum (Grover Key-Search Simulation & NIST Post-Quantum Security Level Estimator)
+// Origin: github.com/ericsonweah/rawgo/primitives/quantum (Grover Key-Search Simulation & NIST Post-Quantum Security Level Estimator)
 package pqc
 
 import "math"

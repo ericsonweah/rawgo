@@ -1,4 +1,4 @@
-// Command udp-showcase demonstrates standalone usage of rawgo-udp (rawgo.local/primitives/udp)
+// Command udp-showcase demonstrates standalone usage of rawgo-udp (github.com/ericsonweah/rawgo/primitives/udp)
 // without MVC: raw datagrams, routed command/topic datagrams, correlated request-response RPC,
 // stateless HMAC-SHA256 cookie challenge anti-amplification verification, AES-256-GCM packet
 // encryption + replay protection, idempotency deduplication, and multi-fragment reassembly.
@@ -12,7 +12,7 @@ import (
 	"os"
 	"time"
 
-	rawudp "rawgo.local/primitives/udp"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
 )
 
 // ShowcaseReport summarizes the verified outcomes of RunShowcase.

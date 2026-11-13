@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/dlx"
+	"github.com/ericsonweah/rawgo/primitives/dlx"
 )
 
 // DLXManager exposes Donald Knuth's Dancing Links (Algorithm X Exact Cover & Algorithm C
@@ -53,7 +53,7 @@ func (a *App) configureDLXIntegration() error {
 		qRes, qErr := dlx.Solve(dlx.BuildNQueens8AlgorithmCBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/dlx",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/dlx",
 			"runs_served":                m.runs.Load(),
 			"last_solution_count":        m.lastSolutions.Load(),
 			"knuth_6x7_unique_verified":  kErr == nil && kRes.UniqueSolution && kRes.CertificateVerified,

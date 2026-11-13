@@ -1,7 +1,7 @@
-module rawgo.local/examples/mcts-showcase
+module github.com/ericsonweah/rawgo/examples/mcts-showcase
 
 go 1.27
 
-require rawgo.local/primitives/mcts v0.0.0
+require github.com/ericsonweah/rawgo/primitives/mcts v0.0.0
 
-replace rawgo.local/primitives/mcts => ../../primitives/mcts
+replace github.com/ericsonweah/rawgo/primitives/mcts => ../../primitives/mcts

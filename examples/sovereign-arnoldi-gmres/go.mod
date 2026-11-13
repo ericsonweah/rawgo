@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-arnoldi-gmres
+module github.com/ericsonweah/rawgo/examples/sovereign-arnoldi-gmres
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/arnoldi v0.0.0
-	rawgo.local/primitives/chebyshev v0.0.0
-	rawgo.local/primitives/lanczos v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/solver v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/arnoldi v0.0.0
+	github.com/ericsonweah/rawgo/primitives/chebyshev v0.0.0
+	github.com/ericsonweah/rawgo/primitives/lanczos v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/solver v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/arnoldi => ../../primitives/arnoldi
-	rawgo.local/primitives/chebyshev => ../../primitives/chebyshev
-	rawgo.local/primitives/lanczos => ../../primitives/lanczos
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/solver => ../../primitives/solver
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/arnoldi => ../../primitives/arnoldi
+	github.com/ericsonweah/rawgo/primitives/chebyshev => ../../primitives/chebyshev
+	github.com/ericsonweah/rawgo/primitives/lanczos => ../../primitives/lanczos
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/solver => ../../primitives/solver
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

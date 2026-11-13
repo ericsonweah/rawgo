@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/bitap"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/ntt"
-	"rawgo.local/primitives/polar"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/bitap"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/ntt"
+	"github.com/ericsonweah/rawgo/primitives/polar"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // BitapStageRow summarizes one stage of the Sovereign Wu-Manber Bitap & Gene Myers Bit-Vector Genomics Studio.

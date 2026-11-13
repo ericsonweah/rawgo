@@ -1,6 +1,6 @@
-# `rawgo.local/examples/opsboard` — RawGo OpsBoard
+# `github.com/ericsonweah/rawgo/examples/opsboard` — RawGo OpsBoard
 
-Flagship full-stack MVC reference application built on `rawgo.local/mvc` and all 15 RawGo standalone primitives.
+Flagship full-stack MVC reference application built on `github.com/ericsonweah/rawgo/mvc` and all 15 RawGo standalone primitives.
 
 ## Capabilities Demonstrated End-to-End
 

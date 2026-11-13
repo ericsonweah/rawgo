@@ -6,14 +6,14 @@ import (
 	"math"
 	"net/http"
 
-	"rawgo.local/primitives/gp"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tensor"
-	"rawgo.local/primitives/timedauto"
-	"rawgo.local/primitives/tucker"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/workflow"
+	"github.com/ericsonweah/rawgo/primitives/gp"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/timedauto"
+	"github.com/ericsonweah/rawgo/primitives/tucker"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 // MaterialsDiscoveryReport summarizes the autonomous solid-state electrolyte discovery, tensor compression, and kiln Timed Automaton verification.

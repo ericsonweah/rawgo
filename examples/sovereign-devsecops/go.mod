@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-devsecops
+module github.com/ericsonweah/rawgo/examples/sovereign-devsecops
 
 go 1.27
 
 require (
-	rawgo.local/primitives/analyzer v0.1.0
-	rawgo.local/primitives/bdd v0.1.0
-	rawgo.local/primitives/cdc v0.1.0
-	rawgo.local/primitives/nexosjs v0.2.0
-	rawgo.local/primitives/sbom v0.1.0
-	rawgo.local/primitives/vcs v0.1.0
-	rawgo.local/primitives/wasi v0.1.0
+	github.com/ericsonweah/rawgo/primitives/analyzer v0.1.0
+	github.com/ericsonweah/rawgo/primitives/bdd v0.1.0
+	github.com/ericsonweah/rawgo/primitives/cdc v0.1.0
+	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
+	github.com/ericsonweah/rawgo/primitives/sbom v0.1.0
+	github.com/ericsonweah/rawgo/primitives/vcs v0.1.0
+	github.com/ericsonweah/rawgo/primitives/wasi v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/analyzer => ../../primitives/analyzer
-	rawgo.local/primitives/bdd => ../../primitives/bdd
-	rawgo.local/primitives/cdc => ../../primitives/cdc
-	rawgo.local/primitives/nexosjs => ../../primitives/nexosjs
-	rawgo.local/primitives/sbom => ../../primitives/sbom
-	rawgo.local/primitives/vcs => ../../primitives/vcs
-	rawgo.local/primitives/wasi => ../../primitives/wasi
+	github.com/ericsonweah/rawgo/primitives/analyzer => ../../primitives/analyzer
+	github.com/ericsonweah/rawgo/primitives/bdd => ../../primitives/bdd
+	github.com/ericsonweah/rawgo/primitives/cdc => ../../primitives/cdc
+	github.com/ericsonweah/rawgo/primitives/nexosjs => ../../primitives/nexosjs
+	github.com/ericsonweah/rawgo/primitives/sbom => ../../primitives/sbom
+	github.com/ericsonweah/rawgo/primitives/vcs => ../../primitives/vcs
+	github.com/ericsonweah/rawgo/primitives/wasi => ../../primitives/wasi
 )

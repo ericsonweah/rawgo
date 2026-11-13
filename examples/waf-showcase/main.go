@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/waf"
+	"github.com/ericsonweah/rawgo/primitives/waf"
 )
 
 func RunShowcase() (string, error) {

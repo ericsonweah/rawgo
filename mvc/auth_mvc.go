@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/auth"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 const sessionAuthPrincipalKey = "_auth_principal"

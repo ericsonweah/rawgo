@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/sde`
+# `github.com/ericsonweah/rawgo/primitives/sde`
 
 Zero-dependency Stochastic Calculus, Itô SDE (`Euler-Maruyama` & `Milstein`), Ornstein-Uhlenbeck Mean-Reversion, and Black-Scholes Analytical & Antithetic Monte-Carlo Greeks Engine:
 - **Itô SDE Integrators (`IntegrateEulerMaruyama`, `IntegrateMilstein`)**: Strong-order $0.5$ Euler-Maruyama and strong-order $1.0$ Milstein scheme with Itô-Taylor correction $\frac{1}{2}\sigma\sigma'((\Delta W)^2 - \Delta t)$.

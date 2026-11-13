@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/hash"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/hash"
 )
 
 func TestMVCHashIntegrationAndUpgrade(t *testing.T) {
@@ -36,13 +36,13 @@ func TestMVCHashIntegrationAndUpgrade(t *testing.T) {
 	// 1. Verify IntegratedPrimitives contains "hash"
 	foundHash := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "hash" && p.ModulePath == "rawgo.local/primitives/hash" {
+		if p.Name == "hash" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/hash" {
 			foundHash = true
 			break
 		}
 	}
 	if !foundHash {
-		t.Fatal("expected rawgo.local/primitives/hash in IntegratedPrimitives()")
+		t.Fatal("expected github.com/ericsonweah/rawgo/primitives/hash in IntegratedPrimitives()")
 	}
 
 	// 2. Hash password with Argon2id and transparently upgrade from security.PasswordHasher

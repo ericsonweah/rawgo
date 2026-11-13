@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/dsp"
-	"rawgo.local/primitives/earley"
-	"rawgo.local/primitives/fvm"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/ica"
-	"rawgo.local/primitives/pushrelabel"
-	"rawgo.local/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/earley"
+	"github.com/ericsonweah/rawgo/primitives/fvm"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/ica"
+	"github.com/ericsonweah/rawgo/primitives/pushrelabel"
+	"github.com/ericsonweah/rawgo/primitives/sim"
 )
 
 func TestMVCPushRelabelMaxFlowICAFastICAEarleyCFGAndFVMShockCapturingEndToEnd(t *testing.T) {

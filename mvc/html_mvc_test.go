@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/html"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/html"
 )
 
 func TestHTMLMVCIntegration(t *testing.T) {
@@ -30,13 +30,13 @@ func TestHTMLMVCIntegration(t *testing.T) {
 	// 1. Verify rawgo-html is listed in IntegratedPrimitives()
 	found := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "html" && p.ModulePath == "rawgo.local/primitives/html" && p.Version == "v0.1.0" {
+		if p.Name == "html" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/html" && p.Version == "v0.1.0" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("rawgo.local/primitives/html v0.1.0 not found in mvc.IntegratedPrimitives()")
+		t.Fatalf("github.com/ericsonweah/rawgo/primitives/html v0.1.0 not found in mvc.IntegratedPrimitives()")
 	}
 
 	// 2. Verify app.RenderHTML + CSRFHiddenInput + View Template {{ renderHTML ... }} interoperability

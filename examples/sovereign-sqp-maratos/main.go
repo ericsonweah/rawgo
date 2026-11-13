@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/broyden"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/pade"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sqp"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/broyden"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/pade"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sqp"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SQPStageRow summarizes one stage of the Sovereign Sequential Quadratic Programming & Maratos SOC Lab.

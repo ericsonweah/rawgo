@@ -8,15 +8,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/auction"
-	"rawgo.local/primitives/changepoint"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/datalog"
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/hypergraph"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/orderbook"
-	"rawgo.local/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/auction"
+	"github.com/ericsonweah/rawgo/primitives/changepoint"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/datalog"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/hypergraph"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/orderbook"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
 )
 
 func TestMVCFEMEllipticAuctionVCGChangepointPELTAndHypergraphBergeEndToEnd(t *testing.T) {

@@ -1,4 +1,4 @@
-# Changelog — `rawgo-mime` (`rawgo.local/primitives/mime`)
+# Changelog — `rawgo-mime` (`github.com/ericsonweah/rawgo/primitives/mime`)
 
 ## `v0.1.0` (2026-11-06)
 

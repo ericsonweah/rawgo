@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/mpc"
-	"rawgo.local/primitives/vault"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/mpc"
+	"github.com/ericsonweah/rawgo/primitives/vault"
 )
 
 // MPCManager integrates the standalone Multi-Party Computation (Beaver-Triple

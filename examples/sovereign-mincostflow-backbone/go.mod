@@ -1,21 +1,21 @@
-module rawgo.local/examples/sovereign-mincostflow-backbone
+module github.com/ericsonweah/rawgo/examples/sovereign-mincostflow-backbone
 
 go 1.27
 
 require (
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/mincostflow v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/sharding v0.0.0
-	rawgo.local/primitives/tutte v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/mincostflow v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/sharding v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tutte v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/mincostflow => ../../primitives/mincostflow
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/sharding => ../../primitives/sharding
-	rawgo.local/primitives/tutte => ../../primitives/tutte
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/mincostflow => ../../primitives/mincostflow
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/sharding => ../../primitives/sharding
+	github.com/ericsonweah/rawgo/primitives/tutte => ../../primitives/tutte
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

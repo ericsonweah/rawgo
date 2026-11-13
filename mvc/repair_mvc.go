@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/repair"
+	"github.com/ericsonweah/rawgo/primitives/repair"
 )
 
 // RePairManager exposes Larsson-Moffat Re-Pair Straight-Line Grammar (SLG) compression,
@@ -45,7 +45,7 @@ func (a *App) configureRePairIntegration() error {
 		bench, err := repair.Analyze(repair.BuildFibonacciAndThueMorseGrammarBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                           "rawgo.local/primitives/repair",
+			"primitive":                           "github.com/ericsonweah/rawgo/primitives/repair",
 			"analyses_served":                     m.analyses.Load(),
 			"last_rules_generated":                m.lastRules.Load(),
 			"lossless_round_trip_verified":        err == nil && bench.LosslessRoundTripVerified,

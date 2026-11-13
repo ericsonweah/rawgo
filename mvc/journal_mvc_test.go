@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/journal"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 func TestMVCJournalIntegrationOperationsOutboxAndEndpoints(t *testing.T) {
@@ -50,13 +50,13 @@ func TestMVCJournalIntegrationOperationsOutboxAndEndpoints(t *testing.T) {
 	// 1. Verify rawgo-journal is listed in IntegratedPrimitives() and /healthz includes "journal".
 	foundManifest := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "journal" && p.ModulePath == "rawgo.local/primitives/journal" && p.Version == "v0.1.0" {
+		if p.Name == "journal" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/journal" && p.Version == "v0.1.0" {
 			foundManifest = true
 			break
 		}
 	}
 	if !foundManifest {
-		t.Fatalf("expected rawgo.local/primitives/journal v0.1.0 in IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/journal v0.1.0 in IntegratedPrimitives()")
 	}
 
 	hRec := httptest.NewRecorder()

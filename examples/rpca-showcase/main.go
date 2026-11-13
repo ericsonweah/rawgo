@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/rpca"
+	"github.com/ericsonweah/rawgo/primitives/rpca"
 )
 
 func runShowcase() (rpca.PCPResult, error) {

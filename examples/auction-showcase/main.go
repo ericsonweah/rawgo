@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/auction"
+	"github.com/ericsonweah/rawgo/primitives/auction"
 )
 
 func runSummary() (auction.Outcome, error) {

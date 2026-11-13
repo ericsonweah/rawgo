@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/sinkhorn"
+	"github.com/ericsonweah/rawgo/primitives/sinkhorn"
 )
 
 func runShowcase() (sinkhorn.TransportResult, error) {

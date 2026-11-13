@@ -1,6 +1,6 @@
 # `primitives/ot` — Zero-Dependency Information Geometry, Fisher-Rao Natural Gradient, Sinkhorn-Knopp Entropic Optimal Transport & Wasserstein Barycenter Engine
 
-`rawgo.local/primitives/ot` provides a 100% zero-dependency optimal transport and statistical manifold (information geometry) library:
+`github.com/ericsonweah/rawgo/primitives/ot` provides a 100% zero-dependency optimal transport and statistical manifold (information geometry) library:
 
 - **Sinkhorn-Knopp Entropic Optimal Transport (`SinkhornOptimalTransport`)**:
   - Solves $\min_{P \in U(a,b)} \langle C, P \rangle - \varepsilon H(P)$ via iterative Bregman matrix scaling $P = \text{diag}(u) K \text{diag}(v)$ where $K_{ij} = \exp(-C_{ij}/\varepsilon)$, returning the optimal transport plan $P^*$, regularized transport cost $\langle C, P^* \rangle$, dual potentials, and marginal convergence residual.

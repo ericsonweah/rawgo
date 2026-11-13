@@ -2,13 +2,13 @@
 
 Sovereign Flagship Application **#116**, uniting **7 standalone zero-dependency RawGo primitives**:
 
-1. `rawgo.local/primitives/mehrotra` — Sanjay Mehrotra's (1992) Predictor-Corrector Primal-Dual Path-Following Interior-Point Method for Linear Programs (`LP`) and Separable Convex Quadratic Programs (`QP`) via Cholesky normal-equation solves, affine-scaling predictor, adaptive cubic centering $\sigma = (\mu_{\text{aff}}/\mu)^3$, second-order $\Delta x \circ \Delta s$ cross-term correction, and formal KKT strong-duality certificates.
-2. `rawgo.local/primitives/opt` — Exact companion `SolveLinearProgramMehrotraIPM` cross-primitive parity bridge.
-3. `rawgo.local/primitives/frankwolfe` — Projection-free Away-Step Frank-Wolfe optimization over the probability simplex.
-4. `rawgo.local/primitives/lbfgs` — Nocedal two-loop L-BFGS with Moré-Thuente Strong Wolfe line search.
-5. `rawgo.local/primitives/live` — RawGo Live Thermosphere v0.9 (`RenderHeatmapSVG`, `NewSplitPane`, `ShortcutAttrs`), Exosphere v0.8 (`NewLiveHistory`, `ViewTransitionAttrs`, `IntersectAttrs`), Stratosphere v0.7 (`NewLiveDataGrid`, `RenderSparklineSVG`), and WCAG 2.1 AA `AuditComponentHTML`.
-6. `rawgo.local/primitives/router` — Native HTTP routing for `/`, `/api/mehrotra-ipm`, and `/healthz`.
-7. `rawgo.local/primitives/view` — Server-rendered HTML engine and `FrontendImportMapCSPHash`.
+1. `github.com/ericsonweah/rawgo/primitives/mehrotra` — Sanjay Mehrotra's (1992) Predictor-Corrector Primal-Dual Path-Following Interior-Point Method for Linear Programs (`LP`) and Separable Convex Quadratic Programs (`QP`) via Cholesky normal-equation solves, affine-scaling predictor, adaptive cubic centering $\sigma = (\mu_{\text{aff}}/\mu)^3$, second-order $\Delta x \circ \Delta s$ cross-term correction, and formal KKT strong-duality certificates.
+2. `github.com/ericsonweah/rawgo/primitives/opt` — Exact companion `SolveLinearProgramMehrotraIPM` cross-primitive parity bridge.
+3. `github.com/ericsonweah/rawgo/primitives/frankwolfe` — Projection-free Away-Step Frank-Wolfe optimization over the probability simplex.
+4. `github.com/ericsonweah/rawgo/primitives/lbfgs` — Nocedal two-loop L-BFGS with Moré-Thuente Strong Wolfe line search.
+5. `github.com/ericsonweah/rawgo/primitives/live` — RawGo Live Thermosphere v0.9 (`RenderHeatmapSVG`, `NewSplitPane`, `ShortcutAttrs`), Exosphere v0.8 (`NewLiveHistory`, `ViewTransitionAttrs`, `IntersectAttrs`), Stratosphere v0.7 (`NewLiveDataGrid`, `RenderSparklineSVG`), and WCAG 2.1 AA `AuditComponentHTML`.
+6. `github.com/ericsonweah/rawgo/primitives/router` — Native HTTP routing for `/`, `/api/mehrotra-ipm`, and `/healthz`.
+7. `github.com/ericsonweah/rawgo/primitives/view` — Server-rendered HTML engine and `FrontendImportMapCSPHash`.
 
 ## Isolated Verification
 

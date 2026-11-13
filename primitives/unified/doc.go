@@ -1,4 +1,4 @@
-// Package unified (rawgo-unified, module rawgo.local/primitives/unified) provides
+// Package unified (rawgo-unified, module github.com/ericsonweah/rawgo/primitives/unified) provides
 // RawGo's standalone, 100% zero-third-party-dependency multiprotocol server and client
 // system. It enables a single Go application to serve HTTP (HTTP/1.1, HTTP/2 over TLS,
 // HTTP/2 cleartext h2c, Server-Sent Events), WebSocket (RFC 6455 & RFC 7692), custom

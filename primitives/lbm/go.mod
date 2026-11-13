@@ -1,3 +1,3 @@
-module rawgo.local/primitives/lbm
+module github.com/ericsonweah/rawgo/primitives/lbm
 
 go 1.25.0

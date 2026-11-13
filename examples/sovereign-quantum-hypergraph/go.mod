@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-quantum-hypergraph
+module github.com/ericsonweah/rawgo/examples/sovereign-quantum-hypergraph
 
 go 1.27
 
 require (
-	rawgo.local/primitives/chordal v0.0.0
-	rawgo.local/primitives/datalog v0.0.0
-	rawgo.local/primitives/hypergraph v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/matching v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/tropical v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/chordal v0.0.0
+	github.com/ericsonweah/rawgo/primitives/datalog v0.0.0
+	github.com/ericsonweah/rawgo/primitives/hypergraph v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/matching v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tropical v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/chordal => ../../primitives/chordal
-	rawgo.local/primitives/datalog => ../../primitives/datalog
-	rawgo.local/primitives/hypergraph => ../../primitives/hypergraph
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/matching => ../../primitives/matching
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/tropical => ../../primitives/tropical
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/chordal => ../../primitives/chordal
+	github.com/ericsonweah/rawgo/primitives/datalog => ../../primitives/datalog
+	github.com/ericsonweah/rawgo/primitives/hypergraph => ../../primitives/hypergraph
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/matching => ../../primitives/matching
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/tropical => ../../primitives/tropical
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

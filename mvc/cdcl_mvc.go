@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/policy"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/policy"
 )
 
 // CDCLManager exposes Conflict-Driven Clause Learning (CDCL) SAT solving in MVC.

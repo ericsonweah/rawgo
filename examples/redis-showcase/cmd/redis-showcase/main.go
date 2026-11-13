@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	showcase "rawgo.local/examples/redis-showcase"
-	"rawgo.local/primitives/redis"
+	showcase "github.com/ericsonweah/rawgo/examples/redis-showcase"
+	"github.com/ericsonweah/rawgo/primitives/redis"
 )
 
 func main() {

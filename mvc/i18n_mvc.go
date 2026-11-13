@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/i18n"
+	"github.com/ericsonweah/rawgo/primitives/i18n"
 )
 
 type i18nLocaleCtxKey struct{}

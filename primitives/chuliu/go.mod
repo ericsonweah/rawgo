@@ -1,3 +1,3 @@
-module rawgo.local/primitives/chuliu
+module github.com/ericsonweah/rawgo/primitives/chuliu
 
 go 1.27

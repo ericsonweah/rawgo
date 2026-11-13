@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/tda"
+	"github.com/ericsonweah/rawgo/primitives/tda"
 )
 
 type analyzeRequest struct {

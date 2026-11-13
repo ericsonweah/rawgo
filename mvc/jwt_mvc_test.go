@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/jwt"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/jwt"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func TestMVCJWTIntegration_IssueVerifyRotateRevokeAndMiddleware(t *testing.T) {

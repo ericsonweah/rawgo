@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/hypergraph"
+	"github.com/ericsonweah/rawgo/primitives/hypergraph"
 )
 
 // HypergraphManager exposes Berge minimal transversal, hitting set, and Property B 2-coloring endpoints in MVC.

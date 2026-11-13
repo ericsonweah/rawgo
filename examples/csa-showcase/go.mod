@@ -1,7 +1,7 @@
-module rawgo.local/examples/csa-showcase
+module github.com/ericsonweah/rawgo/examples/csa-showcase
 
 go 1.25.0
 
-require rawgo.local/primitives/csa v0.1.0
+require github.com/ericsonweah/rawgo/primitives/csa v0.1.0
 
-replace rawgo.local/primitives/csa => ../../primitives/csa
+replace github.com/ericsonweah/rawgo/primitives/csa => ../../primitives/csa

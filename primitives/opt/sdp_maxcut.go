@@ -1,6 +1,6 @@
 // Package opt includes self-contained HKM Primal-Dual Semidefinite Programming (SDP) and
 // Goemans-Williamson 0.87856 MAX-CUT hyperplane rounding incorporated from
-// rawgo.local/primitives/sdp per RawGo's zero-dependency policy.
+// github.com/ericsonweah/rawgo/primitives/sdp per RawGo's zero-dependency policy.
 package opt
 
 import (

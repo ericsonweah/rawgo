@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/control"
 )
 
-// ControlManager integrates the standalone rawgo.local/primitives/control Kalman Filter,
+// ControlManager integrates the standalone github.com/ericsonweah/rawgo/primitives/control Kalman Filter,
 // Discrete Algebraic Riccati Equation (LQR), and Anti-Windup PID engine into RawGo MVC.
 type ControlManager struct {
 	app        *App
@@ -49,7 +49,7 @@ func (m *ControlManager) registerRoutes() {
 		)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":    "rawgo.local/primitives/control",
+			"primitive":    "github.com/ericsonweah/rawgo/primitives/control",
 			"status":       "ready",
 			"solves_count": m.solvesCount.Load(),
 			"lqr_gain":     res.GainK,

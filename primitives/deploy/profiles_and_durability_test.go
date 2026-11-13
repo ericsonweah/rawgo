@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"rawgo.local/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
 )
 
 func TestDurableLayerStoreAttestationAndFencedReleaseRollback(t *testing.T) {

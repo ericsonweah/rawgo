@@ -1,7 +1,7 @@
-module rawgo.local/examples/vcs-showcase
+module github.com/ericsonweah/rawgo/examples/vcs-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/vcs v0.0.0
+require github.com/ericsonweah/rawgo/primitives/vcs v0.0.0
 
-replace rawgo.local/primitives/vcs => ../../primitives/vcs
+replace github.com/ericsonweah/rawgo/primitives/vcs => ../../primitives/vcs

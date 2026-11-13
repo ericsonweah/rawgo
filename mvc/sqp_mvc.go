@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/sqp"
+	"github.com/ericsonweah/rawgo/primitives/sqp"
 )
 
 // SQPManager exposes Sequential Quadratic Programming (SQP) nonlinear equality/inequality
@@ -45,7 +45,7 @@ func (a *App) configureSQPIntegration() error {
 		bench, err := sqp.Optimize(sqp.BuildHockSchittkowski71Benchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                     "rawgo.local/primitives/sqp",
+			"primitive":                     "github.com/ericsonweah/rawgo/primitives/sqp",
 			"solves_served":                 m.solves.Load(),
 			"last_iterations":               m.lastIters.Load(),
 			"hessian_spd_verified":          err == nil && bench.HessianSPDVerified,

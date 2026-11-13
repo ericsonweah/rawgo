@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/editor"
+	"github.com/ericsonweah/rawgo/primitives/editor"
 )
 
 // NewShowcaseHandler constructs the complete standalone net/http handler for the editor showcase.

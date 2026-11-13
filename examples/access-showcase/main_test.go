@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/access"
 )
 
 func TestStandaloneShowcaseEndToEnd(t *testing.T) {

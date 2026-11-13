@@ -1,7 +1,7 @@
-module rawgo.local/examples/jwt-showcase
+module github.com/ericsonweah/rawgo/examples/jwt-showcase
 
 go 1.27
 
-require rawgo.local/primitives/jwt v0.1.0
+require github.com/ericsonweah/rawgo/primitives/jwt v0.1.0
 
-replace rawgo.local/primitives/jwt => ../../primitives/jwt
+replace github.com/ericsonweah/rawgo/primitives/jwt => ../../primitives/jwt

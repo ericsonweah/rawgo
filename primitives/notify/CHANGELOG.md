@@ -1,4 +1,4 @@
-# Changelog — `rawgo.local/primitives/notify` (`rawgo-notification`)
+# Changelog — `github.com/ericsonweah/rawgo/primitives/notify` (`rawgo-notification`)
 
 ## `v0.2.0` (2026-11-06)
 

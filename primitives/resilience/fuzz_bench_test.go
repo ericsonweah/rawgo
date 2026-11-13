@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
 )
 
 // ============================================================================

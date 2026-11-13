@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/webrtc"
+	"github.com/ericsonweah/rawgo/primitives/webrtc"
 )
 
 func runDemo() (string, uint16, int, error) {

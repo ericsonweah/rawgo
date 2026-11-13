@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/ldpc"
+	"github.com/ericsonweah/rawgo/primitives/ldpc"
 )
 
 func buildSummary() (map[string]any, error) {
@@ -14,7 +14,7 @@ func buildSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive":                        "rawgo.local/primitives/ldpc",
+		"primitive":                        "github.com/ericsonweah/rawgo/primitives/ldpc",
 		"code_length_n":                    res.CodeLengthN,
 		"dimension_k":                      res.DimensionK,
 		"tanner_girth":                     res.TannerGirth,

@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/processmine"
+	"github.com/ericsonweah/rawgo/primitives/processmine"
 )
 
-// ProcessMineManager integrates the standalone rawgo.local/primitives/processmine Alpha/Heuristic
+// ProcessMineManager integrates the standalone github.com/ericsonweah/rawgo/primitives/processmine Alpha/Heuristic
 // Miner, Token-Replay Conformance Checker, and Bottleneck Analyzer into RawGo MVC.
 type ProcessMineManager struct {
 	app        *App
@@ -57,7 +57,7 @@ func (m *ProcessMineManager) registerRoutes() {
 		net, conf, bn, _ := m.DiscoverAndCheck(sample)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":     "rawgo.local/primitives/processmine",
+			"primitive":     "github.com/ericsonweah/rawgo/primitives/processmine",
 			"status":        "ready",
 			"mined_count":   m.minedCount.Load(),
 			"sample_places": len(net.Places),

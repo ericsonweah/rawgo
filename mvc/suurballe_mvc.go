@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/suurballe"
+	"github.com/ericsonweah/rawgo/primitives/suurballe"
 )
 
 // SuurballeManager exposes J. W. Suurballe & R. E. Tarjan O(E + V log V) minimum-total-cost
@@ -46,7 +46,7 @@ func (a *App) configureSuurballeIntegration() error {
 		bench, err := suurballe.SolveDisjointPair(suurballe.BuildSuurballeProtectionTrapBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":            "rawgo.local/primitives/suurballe",
+			"primitive":            "github.com/ericsonweah/rawgo/primitives/suurballe",
 			"solves_served":        m.solves.Load(),
 			"last_total_cost":      math.Float64frombits(m.lastCostBits.Load()),
 			"disjointness_verified": err == nil && bench.DisjointnessVerified,

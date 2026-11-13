@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/erasure"
+	"github.com/ericsonweah/rawgo/primitives/erasure"
 )
 
 func runDemo() (map[string]any, error) {

@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/stoerwagner"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/stoerwagner"
 )
 
 // StoerWagnerManager coordinates Stoer-Wagner O(V^3) global minimum cut analysis in MVC applications.

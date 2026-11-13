@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/kalmansmooth"
+	"github.com/ericsonweah/rawgo/primitives/kalmansmooth"
 )
 
 // KalmanSmoothManager exposes Rauch-Tung-Striebel (RTS) fixed-interval optimal smoothing

@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/auth"
 )
 
 func buildECDSACOSEKey(t *testing.T, pub *ecdsa.PublicKey) []byte {

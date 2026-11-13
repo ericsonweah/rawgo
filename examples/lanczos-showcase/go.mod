@@ -1,7 +1,7 @@
-module rawgo.local/examples/lanczos-showcase
+module github.com/ericsonweah/rawgo/examples/lanczos-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/lanczos v0.1.0
+require github.com/ericsonweah/rawgo/primitives/lanczos v0.1.0
 
-replace rawgo.local/primitives/lanczos => ../../primitives/lanczos
+replace github.com/ericsonweah/rawgo/primitives/lanczos => ../../primitives/lanczos

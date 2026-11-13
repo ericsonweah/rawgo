@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/johnson"
+	"github.com/ericsonweah/rawgo/primitives/johnson"
 )
 
 func runSummary() (map[string]any, error) {
@@ -14,7 +14,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive":                           "rawgo.local/primitives/johnson",
+		"primitive":                           "github.com/ericsonweah/rawgo/primitives/johnson",
 		"num_vertices":                        res.NumVertices,
 		"dist_0_to_2":                         res.Distances[0][2],
 		"shortest_path_0_to_2":                johnson.ReconstructShortestPath(res, 0, 2),

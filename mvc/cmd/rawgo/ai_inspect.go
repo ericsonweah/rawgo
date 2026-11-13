@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 
-	"rawgo.local/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/ai"
 )
 
 type aiInspectStructuredProbe struct {

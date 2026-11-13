@@ -1,7 +1,7 @@
-module rawgo.local/examples/arithcode-showcase
+module github.com/ericsonweah/rawgo/examples/arithcode-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/arithcode v0.0.0
+require github.com/ericsonweah/rawgo/primitives/arithcode v0.0.0
 
-replace rawgo.local/primitives/arithcode => ../../primitives/arithcode
+replace github.com/ericsonweah/rawgo/primitives/arithcode => ../../primitives/arithcode

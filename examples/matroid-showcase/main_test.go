@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/matroid"
+	"github.com/ericsonweah/rawgo/primitives/matroid"
 )
 
 func TestMatroidShowcaseEndToEnd(t *testing.T) {

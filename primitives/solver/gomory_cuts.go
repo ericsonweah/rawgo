@@ -1,6 +1,6 @@
 package solver
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/gomory
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/gomory
 // (Ralph E. Gomory Mixed-Integer GMI Cutting-Plane & Dual-Simplex Branch-and-Cut MILP solver).
 
 import "math"

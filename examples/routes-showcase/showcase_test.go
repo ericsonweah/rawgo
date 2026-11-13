@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	showcase "rawgo.local/examples/routes-showcase"
+	showcase "github.com/ericsonweah/rawgo/examples/routes-showcase"
 )
 
 func TestStandaloneMultiProtocolShowcaseEndToEnd(t *testing.T) {

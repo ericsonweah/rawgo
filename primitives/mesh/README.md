@@ -1,4 +1,4 @@
-# RawGo Mesh Primitive (`rawgo.local/primitives/mesh`)
+# RawGo Mesh Primitive (`github.com/ericsonweah/rawgo/primitives/mesh`)
 
 Zero-dependency WireGuard-style Noise protocol and mutual-TLS mesh tunnel engine.
 

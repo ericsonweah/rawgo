@@ -1,6 +1,6 @@
 # `examples/payment-showcase` — Standalone `rawgo-payment` Showcase
 
-Demonstrates direct, standalone consumption of [`rawgo.local/primitives/payment`](../../primitives/payment) (`v0.1.0`) in an ordinary Go application without importing `rawgo.local/mvc` or any third-party packages.
+Demonstrates direct, standalone consumption of [`github.com/ericsonweah/rawgo/primitives/payment`](../../primitives/payment) (`v0.1.0`) in an ordinary Go application without importing `github.com/ericsonweah/rawgo/mvc` or any third-party packages.
 
 ## Capabilities Demonstrated
 

@@ -1,7 +1,7 @@
-module rawgo.local/examples/manacher-showcase
+module github.com/ericsonweah/rawgo/examples/manacher-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/manacher v0.0.0
+require github.com/ericsonweah/rawgo/primitives/manacher v0.0.0
 
-replace rawgo.local/primitives/manacher => ../../primitives/manacher
+replace github.com/ericsonweah/rawgo/primitives/manacher => ../../primitives/manacher

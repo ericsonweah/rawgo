@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/multigrid"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tensor"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/waveeq"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/multigrid"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/waveeq"
 )
 
 // PlasmaSolverRow represents a row in the Stratosphere v0.7 LiveDataGrid for geometric multigrid, FEM, and FDTD plasma solvers.

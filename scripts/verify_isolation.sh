@@ -44,7 +44,7 @@ for prim in $PRIMITIVES; do
   mkdir -p "$ISO_DIR"
   cp -R "$SRC_DIR/." "$ISO_DIR/"
 
-  echo "--> [Isolation Proof] rawgo.local/primitives/$prim"
+  echo "--> [Isolation Proof] github.com/ericsonweah/rawgo/primitives/$prim"
   (
     cd "$ISO_DIR"
     export GOWORK=off

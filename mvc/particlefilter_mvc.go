@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/particlefilter"
+	"github.com/ericsonweah/rawgo/primitives/particlefilter"
 )
 
 // ParticleFilterManager exposes Sequential Monte Carlo (SMC) particle filtering endpoints in MVC.

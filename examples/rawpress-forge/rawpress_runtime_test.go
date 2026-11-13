@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 // TestHelperSiteIngressProxyProcess runs as a detached child OS process when spawned by

@@ -1,9 +1,9 @@
-# Changelog — `rawgo-test` (`rawgo.local/primitives/test`)
+# Changelog — `rawgo-test` (`github.com/ericsonweah/rawgo/primitives/test`)
 
 ## `v0.1.0` (2026-11-06) — Release Candidate
 
 ### Added
-- **Standalone Module (`rawgo.local/primitives/test`)**: Extracted and expanded testing capabilities from the internal `mvc/testkit` helper into an independent, zero-dependency Go primitive (`go 1.27`).
+- **Standalone Module (`github.com/ericsonweah/rawgo/primitives/test`)**: Extracted and expanded testing capabilities from the internal `mvc/testkit` helper into an independent, zero-dependency Go primitive (`go 1.27`).
 - **Assertions & Diagnostics (`assert.go`)**:
   - Generic fast-path assertions (`Equal`, `RequireEqual`, `NotEqual`, `RequireNotEqual`) with `0 allocs/op` on passing checks.
   - Reflective cycle-safe `DeepCompare`, `DeepEqual`, and `RequireDeepEqual` with explicit typed-nil vs untyped-nil diagnostics, configurable nil-vs-empty collection handling (`WithEquateEmpty`), float tolerances (`WithFloatDelta`, `WithEquateNaNs`), field exclusions (`WithIgnoreStructFields`), custom comparers (`WithCustomComparer`), and secret redaction (`WithRedactor`).
@@ -29,4 +29,4 @@
   - `RunGoTest` direct `exec.CommandContext` runner without shell interpolation and with diagnostic reruns (`StatusFlakyFailed`) that never mask initial failures.
 
 ### Compatibility & Migration Notes
-- Existing callers of `rawgo.local/mvc/testkit` (`testkit.NewClient`, `Client.Get`, `Client.PostForm`, `Client.UploadMultipart`, `Client.LastCSRFToken`, `Client.ClearCookies`) continue to work with zero breaking changes; `mvc/testkit` now delegates directly to `rawgo.local/primitives/test.HTTPClient` and exposes `Client.Underlying()` and `Response.Raw`.
+- Existing callers of `github.com/ericsonweah/rawgo/mvc/testkit` (`testkit.NewClient`, `Client.Get`, `Client.PostForm`, `Client.UploadMultipart`, `Client.LastCSRFToken`, `Client.ClearCookies`) continue to work with zero breaking changes; `mvc/testkit` now delegates directly to `github.com/ericsonweah/rawgo/primitives/test.HTTPClient` and exposes `Client.Underlying()` and `Response.Raw`.

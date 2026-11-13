@@ -1,6 +1,6 @@
 package opt
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/trustregion
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/trustregion
 // (Trond Steihaug & Philippe Toint Krylov Conjugate-Gradient Trust-Region Newton-CG nonconvex optimizer).
 
 import "math"

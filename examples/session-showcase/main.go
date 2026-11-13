@@ -1,5 +1,5 @@
 // Command session-showcase demonstrates standalone usage of rawgo-session
-// (rawgo.local/primitives/session) in an ordinary Go net/http application
+// (github.com/ericsonweah/rawgo/primitives/session) in an ordinary Go net/http application
 // without RawGo MVC or any sibling primitive.
 package main
 
@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 // CheckoutCart is stored in the session using compile-time generic SetTyped/GetTyped.

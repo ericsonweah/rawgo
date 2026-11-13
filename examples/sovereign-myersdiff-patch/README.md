@@ -2,13 +2,13 @@
 
 Sovereign Flagship Application **#121**, uniting **7 standalone zero-dependency RawGo primitives**:
 
-1. `rawgo.local/primitives/myersdiff` — Eugene W. Myers (1986) $O(ND)$ forward and linear-space middle-snake divide-and-conquer Shortest Edit Script (`SES`) / Longest Common Subsequence (`LCS`), Bram Cohen Patience unique-line LIS structural-anchor diffing, and lossless bidirectional unified diff generation & patch application.
-2. `rawgo.local/primitives/vcs` — Exact companion `ComputeMyersUnifiedDiff` & `ApplyMyersUnifiedPatch` cross-primitive parity bridge.
-3. `rawgo.local/primitives/lz77` — Backward-DP bit-optimal LZ77/LZSS packfile compression.
-4. `rawgo.local/primitives/bwt` — Nong-Zhang-Chan $O(N)$ SA-IS Burrows-Wheeler + Move-to-Front + Zero-RLE archiver.
-5. `rawgo.local/primitives/live` — RawGo Live Thermosphere v0.9 (`RenderHeatmapSVG`, `NewSplitPane`, `ShortcutAttrs`), Exosphere v0.8 (`NewLiveHistory`, `ViewTransitionAttrs`, `IntersectAttrs`), Stratosphere v0.7 (`NewLiveDataGrid`, `RenderSparklineSVG`), and WCAG 2.1 AA `AuditComponentHTML`.
-6. `rawgo.local/primitives/router` — Native HTTP routing for `/`, `/api/myersdiff-patch`, and `/healthz`.
-7. `rawgo.local/primitives/view` — Server-rendered HTML and `FrontendImportMapCSPHash`.
+1. `github.com/ericsonweah/rawgo/primitives/myersdiff` — Eugene W. Myers (1986) $O(ND)$ forward and linear-space middle-snake divide-and-conquer Shortest Edit Script (`SES`) / Longest Common Subsequence (`LCS`), Bram Cohen Patience unique-line LIS structural-anchor diffing, and lossless bidirectional unified diff generation & patch application.
+2. `github.com/ericsonweah/rawgo/primitives/vcs` — Exact companion `ComputeMyersUnifiedDiff` & `ApplyMyersUnifiedPatch` cross-primitive parity bridge.
+3. `github.com/ericsonweah/rawgo/primitives/lz77` — Backward-DP bit-optimal LZ77/LZSS packfile compression.
+4. `github.com/ericsonweah/rawgo/primitives/bwt` — Nong-Zhang-Chan $O(N)$ SA-IS Burrows-Wheeler + Move-to-Front + Zero-RLE archiver.
+5. `github.com/ericsonweah/rawgo/primitives/live` — RawGo Live Thermosphere v0.9 (`RenderHeatmapSVG`, `NewSplitPane`, `ShortcutAttrs`), Exosphere v0.8 (`NewLiveHistory`, `ViewTransitionAttrs`, `IntersectAttrs`), Stratosphere v0.7 (`NewLiveDataGrid`, `RenderSparklineSVG`), and WCAG 2.1 AA `AuditComponentHTML`.
+6. `github.com/ericsonweah/rawgo/primitives/router` — Native HTTP routing for `/`, `/api/myersdiff-patch`, and `/healthz`.
+7. `github.com/ericsonweah/rawgo/primitives/view` — Server-rendered HTML and `FrontendImportMapCSPHash`.
 
 ## Isolated Verification
 

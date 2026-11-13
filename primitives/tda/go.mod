@@ -1,3 +1,3 @@
-module rawgo.local/primitives/tda
+module github.com/ericsonweah/rawgo/primitives/tda
 
 go 1.27

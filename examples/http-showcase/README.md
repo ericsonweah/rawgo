@@ -1,6 +1,6 @@
 # `examples/http-showcase` — Standalone `rawgo-http` Reference Application
 
-Demonstrates `rawgo.local/primitives/http` (`v0.2.0`) used directly in an ordinary Go application without RawGo MVC:
+Demonstrates `github.com/ericsonweah/rawgo/primitives/http` (`v0.2.0`) used directly in an ordinary Go application without RawGo MVC:
 
 - Production-configured `rawhttp.Server` with timeouts, concurrency admission limits, and graceful shutdown.
 - Routed JSON API with strict `DecodeJSON[T]`, `Normalize()`, `Validate()`, and RFC 9457 `ProblemDetails` error handling.

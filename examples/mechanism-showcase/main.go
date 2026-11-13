@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/mechanism"
+	"github.com/ericsonweah/rawgo/primitives/mechanism"
 )
 
 type mechanismRequest struct {

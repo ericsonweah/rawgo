@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/acme` (`v0.1.0`)
+# `github.com/ericsonweah/rawgo/primitives/acme` (`v0.1.0`)
 
 Standalone, zero-third-party-dependency **RFC 8555 ACME v2** automated TLS certificate management primitive for Go `1.27+`.
 
@@ -23,4 +23,4 @@ Standalone, zero-third-party-dependency **RFC 8555 ACME v2** automated TLS certi
 
 ## Isolation Guarantee
 
-`rawgo.local/primitives/acme` imports **only** the Go standard library (`crypto/ecdsa`, `crypto/tls`, `crypto/x509`, `crypto/aes`, `crypto/cipher`, `encoding/asn1`, `net/http`, etc.) and zero sibling RawGo modules or third-party dependencies.
+`github.com/ericsonweah/rawgo/primitives/acme` imports **only** the Go standard library (`crypto/ecdsa`, `crypto/tls`, `crypto/x509`, `crypto/aes`, `crypto/cipher`, `encoding/asn1`, `net/http`, etc.) and zero sibling RawGo modules or third-party dependencies.

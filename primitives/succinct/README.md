@@ -1,6 +1,6 @@
 # `primitives/succinct` — Zero-Dependency Succinct Data Structures: Elias-Fano Monotone Bitvectors, Jacobson/Clark $O(1)$ `Rank`/`Select` Bitmaps, LOUDS Succinct Trees & Wavelet Trees
 
-`rawgo.local/primitives/succinct` provides a 100% zero-dependency succinct and quasi-succinct data structures library:
+`github.com/ericsonweah/rawgo/primitives/succinct` provides a 100% zero-dependency succinct and quasi-succinct data structures library:
 
 - **Jacobson/Clark $O(1)$ `RankBitVector`**:
   - 64-bit word-packed bitvector with precomputed cumulative popcount directory supporting $O(1)$ `Rank1(pos)` / `Rank0(pos)` and `Select1(k)` / `Select0(k)` via `math/bits.OnesCount64`.

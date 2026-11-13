@@ -1,6 +1,6 @@
 # `examples/phone-showcase` — Standalone `rawgo-phone` Consumer Proof
 
-This standalone Go module demonstrates consuming `rawgo.local/primitives/phone` (`rawgo-phone`) directly in an ordinary Go application **without** importing RawGo MVC or any sibling primitive.
+This standalone Go module demonstrates consuming `github.com/ericsonweah/rawgo/primitives/phone` (`rawgo-phone`) directly in an ordinary Go application **without** importing RawGo MVC or any sibling primitive.
 
 ## What It Demonstrates
 

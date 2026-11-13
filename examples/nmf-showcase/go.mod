@@ -1,7 +1,7 @@
-module rawgo.local/examples/nmf-showcase
+module github.com/ericsonweah/rawgo/examples/nmf-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/nmf v0.0.0
+require github.com/ericsonweah/rawgo/primitives/nmf v0.0.0
 
-replace rawgo.local/primitives/nmf => ../../primitives/nmf
+replace github.com/ericsonweah/rawgo/primitives/nmf => ../../primitives/nmf

@@ -1,8 +1,8 @@
-# `rawgo-sql` (`rawgo.local/primitives/sql`)
+# `rawgo-sql` (`github.com/ericsonweah/rawgo/primitives/sql`)
 
 `rawgo-sql` is RawGo's self-contained, **100% zero-third-party-dependency** SQL persistence primitive (`CGO_ENABLED=0`, Go standard library only). It extends `database/sql` and `database/sql/driver` with pure-Go database wire drivers, dialect-honest composable querying, strict reflection-cached mapping with exact `Decimal` support, outcome-aware transactions and savepoints, session-locked schema migrations, and redacted diagnostics.
 
-- **Standalone First**:Zero imports of any sibling RawGo primitive, shared runtime, or MVC package. Importing `rawgo.local/primitives/sql` opens zero connections, starts zero goroutines, and runs zero migrations.
+- **Standalone First**:Zero imports of any sibling RawGo primitive, shared runtime, or MVC package. Importing `github.com/ericsonweah/rawgo/primitives/sql` opens zero connections, starts zero goroutines, and runs zero migrations.
 - **Two-Way Standard Library Interop**: Use RawGo's drivers (`rawgo-mysql`, `rawgo-pg`) directly through `database/sql`, or wrap any consumer-supplied `*sql.DB` / `*sql.Conn` / `*sql.Tx` via `rawsql.FromSQL`, `rawsql.FromConn`, and `rawsql.FromTx`.
 
 See also:
@@ -26,9 +26,9 @@ import (
 	"context"
 	"time"
 
-	rawsql "rawgo.local/primitives/sql"
-	_ "rawgo.local/primitives/sql/mysql"
-	_ "rawgo.local/primitives/sql/postgres"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	_ "github.com/ericsonweah/rawgo/primitives/sql/mysql"
+	_ "github.com/ericsonweah/rawgo/primitives/sql/postgres"
 )
 
 func openDB(ctx context.Context, driverName, dsn string, dialect rawsql.Dialect) (*rawsql.DB, error) {
@@ -186,7 +186,7 @@ err := rawsql.WithTx(ctx, db, rawsql.TxOptions{}, func(tx *rawsql.Tx) error {
 
 ---
 
-## 4. PostgreSQL v3 Wire Driver Capabilities (`rawgo.local/primitives/sql/postgres`)
+## 4. PostgreSQL v3 Wire Driver Capabilities (`github.com/ericsonweah/rawgo/primitives/sql/postgres`)
 
 `rawgo-pg` provides full production parity alongside `rawgo-mysql`:
 

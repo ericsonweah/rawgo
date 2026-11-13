@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/changepoint"
-	"rawgo.local/primitives/dsp"
-	"rawgo.local/primitives/ica"
-	"rawgo.local/primitives/kalmansmooth"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/changepoint"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/ica"
+	"github.com/ericsonweah/rawgo/primitives/kalmansmooth"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // BioChannelRow represents a row in the Stratosphere v0.7 LiveDataGrid for unmixed biomedical & sonar channels.

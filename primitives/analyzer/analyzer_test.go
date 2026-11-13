@@ -11,7 +11,7 @@ func TestAnalyzeGoSourceTaintGoroutineCaptureForbiddenImportsAndASTRefactor(t *t
 import (
 	"database/sql"
 	"net/http"
-	"rawgo.local/mvc"
+	"github.com/ericsonweah/rawgo/mvc"
 )
 
 func HandleUser(w http.ResponseWriter, r *http.Request, db *sql.DB) {
@@ -32,7 +32,7 @@ func HandleUser(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 `
 	rep, err := AnalyzeGoSource(vulnerableSrc, AnalyzeOptions{
 		Filename:         "handler.go",
-		ForbiddenImports: []string{"rawgo.local/mvc"},
+		ForbiddenImports: []string{"github.com/ericsonweah/rawgo/mvc"},
 	})
 	if err != nil {
 		t.Fatalf("AnalyzeGoSource failed: %v", err)

@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 func doForgeJSON(t *testing.T, forge *ForgeApp, method, path, actor, tenant, role string, body any) *httptest.ResponseRecorder {

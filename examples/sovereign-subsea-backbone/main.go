@@ -6,12 +6,12 @@ import (
 	"math"
 	"net/http"
 
-	"rawgo.local/primitives/evt"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/matroid"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/timedauto"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/evt"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/matroid"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/timedauto"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SubseaBackboneReport summarizes the multi-domain subsea cable + LEO backbone synthesis, submodular ground-station selection, and optical handover verification.

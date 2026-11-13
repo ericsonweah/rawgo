@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/copula`
+# `github.com/ericsonweah/rawgo/primitives/copula`
 
 Zero-dependency multivariate Copula theory, Sklar's theorem empirical rank transform, Kendall's $\tau$ & Spearman's $\rho_S$ rank correlation, Gaussian & Archimedean (`Clayton`, `Gumbel`, `Frank`) copula CDF/survival evaluation, and lower/upper tail-dependence ($\lambda_L, \lambda_U$) joint risk engine.
 

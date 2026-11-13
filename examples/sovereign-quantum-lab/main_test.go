@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
 )
 
 func TestSovereignQuantumLabGroverCASODETDAAndOptimalTransport(t *testing.T) {

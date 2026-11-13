@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/notify"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func (app *App) configureNotificationIntegration() error {

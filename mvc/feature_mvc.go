@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/primitives/feature"
+	"github.com/ericsonweah/rawgo/primitives/feature"
 )
 
 func registerFeatureTemplateFuncs(funcs template.FuncMap, appRef **App) {

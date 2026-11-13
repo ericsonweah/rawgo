@@ -8,15 +8,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/bdd"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/erasure"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/pade"
-	"rawgo.local/primitives/pdr"
-	"rawgo.local/primitives/polar"
-	"rawgo.local/primitives/vf2"
+	"github.com/ericsonweah/rawgo/primitives/bdd"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/erasure"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/pade"
+	"github.com/ericsonweah/rawgo/primitives/pdr"
+	"github.com/ericsonweah/rawgo/primitives/polar"
+	"github.com/ericsonweah/rawgo/primitives/vf2"
 )
 
 func TestMVCVF2IsomorphismPadeExpmIC3PDRAndPolarCASCLDecoderEndToEnd(t *testing.T) {

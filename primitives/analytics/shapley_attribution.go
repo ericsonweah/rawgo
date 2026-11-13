@@ -1,5 +1,5 @@
 // Package analytics includes self-contained cooperative game-theoretic Shapley Value multi-touch
-// conversion attribution incorporated from rawgo.local/primitives/shapley per RawGo's zero-dependency policy.
+// conversion attribution incorporated from github.com/ericsonweah/rawgo/primitives/shapley per RawGo's zero-dependency policy.
 package analytics
 
 import (

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"rawgo.local/primitives/mime"
+	"github.com/ericsonweah/rawgo/primitives/mime"
 )
 
 func ExampleParseMediaType() {

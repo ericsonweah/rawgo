@@ -1,6 +1,6 @@
 package ode
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/rkc
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/rkc
 // (Sommeijer-Shampine-Verwer RKC2 Damped Chebyshev Explicit Stabilized Runge-Kutta Integrator).
 
 import (

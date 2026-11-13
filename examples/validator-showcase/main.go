@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/validation"
 )
 
 // RegisterUserRequest demonstrates user registration with cross-field password confirmation,

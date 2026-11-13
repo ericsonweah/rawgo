@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/observe"
-	"rawgo.local/primitives/telemetry"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // OTLPProfilerCoordinator integrates OpenTelemetry binary Protobuf/JSON OTLP ingestion & export,

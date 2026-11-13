@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/tropical"
+	"github.com/ericsonweah/rawgo/primitives/tropical"
 )
 
 // TropicalManager exposes Min-Plus / Max-Plus idempotent semiring algebra, Kleene star closure,

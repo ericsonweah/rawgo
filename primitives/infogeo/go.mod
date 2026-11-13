@@ -1,3 +1,3 @@
-module rawgo.local/primitives/infogeo
+module github.com/ericsonweah/rawgo/primitives/infogeo
 
 go 1.25.8

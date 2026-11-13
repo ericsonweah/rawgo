@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
 )
 
 // DelaunayManager exposes 2D Bowyer-Watson Delaunay triangulation, dual Voronoi diagram extraction,

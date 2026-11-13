@@ -1,6 +1,6 @@
 # `primitives/absinterp` — Zero-Dependency Abstract Interpretation, Numerical Abstract Domains (`Interval` / `DBM` Zone), Widening/Narrowing Fixpoint & Bounds-Safety Verifier
 
-`rawgo.local/primitives/absinterp` provides a 100% zero-dependency abstract interpretation engine for static numerical invariant synthesis and array/division safety verification:
+`github.com/ericsonweah/rawgo/primitives/absinterp` provides a 100% zero-dependency abstract interpretation engine for static numerical invariant synthesis and array/division safety verification:
 
 - **Interval Abstract Domain ($\text{Interval} = [l, u] \cup \{\bot\}$)**:
   - Exact extended-integer lattice with $-\infty$ and $+\infty$ bounds (`Join`, `Meet`, Cousot-Cousot `Widen` $\nabla$, and `Narrow` $\Delta$).

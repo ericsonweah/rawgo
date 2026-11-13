@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/gentzen"
+	"github.com/ericsonweah/rawgo/primitives/gentzen"
 )
 
 func runSummary() (map[string]any, error) {
@@ -22,7 +22,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/gentzen",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/gentzen",
 		"cut_elimination_hauptsatz": map[string]any{
 			"end_sequent":                             hauptsatz.EndSequent,
 			"initial_cut_count":                       hauptsatz.InitialCutCount,

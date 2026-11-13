@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-ica-blindsource
+module github.com/ericsonweah/rawgo/examples/sovereign-ica-blindsource
 
 go 1.27
 
 require (
-	rawgo.local/primitives/changepoint v0.1.0
-	rawgo.local/primitives/dsp v0.1.0
-	rawgo.local/primitives/ica v0.1.0
-	rawgo.local/primitives/kalmansmooth v0.1.0
-	rawgo.local/primitives/live v0.1.0
-	rawgo.local/primitives/router v0.1.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/changepoint v0.1.0
+	github.com/ericsonweah/rawgo/primitives/dsp v0.1.0
+	github.com/ericsonweah/rawgo/primitives/ica v0.1.0
+	github.com/ericsonweah/rawgo/primitives/kalmansmooth v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/changepoint => ../../primitives/changepoint
-	rawgo.local/primitives/dsp => ../../primitives/dsp
-	rawgo.local/primitives/ica => ../../primitives/ica
-	rawgo.local/primitives/kalmansmooth => ../../primitives/kalmansmooth
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/changepoint => ../../primitives/changepoint
+	github.com/ericsonweah/rawgo/primitives/dsp => ../../primitives/dsp
+	github.com/ericsonweah/rawgo/primitives/ica => ../../primitives/ica
+	github.com/ericsonweah/rawgo/primitives/kalmansmooth => ../../primitives/kalmansmooth
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

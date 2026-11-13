@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/rpc"
-	"rawgo.local/primitives/sessiontype"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/sessiontype"
 )
 
 // SessionTypeManager integrates primitives/sessiontype (Session-Type Duality, Milner Bisimulation & CSP Refinement) and primitives/rpc into MVC.

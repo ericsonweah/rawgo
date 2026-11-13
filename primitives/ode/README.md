@@ -1,6 +1,6 @@
 # `primitives/ode` — Zero-Dependency Differential Equations, Symplectic Störmer-Verlet, Adaptive Runge-Kutta (`RK45` Dormand-Prince) & Stiff Backward-Euler Solver
 
-`rawgo.local/primitives/ode` provides a 100% zero-dependency numerical ordinary differential equation (ODE) and Hamiltonian phase-space integration suite:
+`github.com/ericsonweah/rawgo/primitives/ode` provides a 100% zero-dependency numerical ordinary differential equation (ODE) and Hamiltonian phase-space integration suite:
 
 - **Explicit Classical 4th-Order Runge-Kutta (`IntegrateRK4`)**: Fixed-step $O(h^4)$ multi-dimensional trajectory integrator.
 - **Adaptive Dormand-Prince 5(4) (`IntegrateDormandPrinceRK45`)**: 7-stage FSAL embedded 5th/4th-order Runge-Kutta integrator with local truncation error estimation and adaptive step-size control.

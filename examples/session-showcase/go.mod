@@ -1,7 +1,7 @@
-module rawgo.local/examples/session-showcase
+module github.com/ericsonweah/rawgo/examples/session-showcase
 
 go 1.27.3
 
-require rawgo.local/primitives/session v0.1.0
+require github.com/ericsonweah/rawgo/primitives/session v0.1.0
 
-replace rawgo.local/primitives/session => ../../primitives/session
+replace github.com/ericsonweah/rawgo/primitives/session => ../../primitives/session

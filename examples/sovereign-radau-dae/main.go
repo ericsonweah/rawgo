@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/bdf"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/radau"
-	"rawgo.local/primitives/rk45"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bdf"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/radau"
+	"github.com/ericsonweah/rawgo/primitives/rk45"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // RadauStageRow summarizes one stage of the sovereign Hairer-Wanner Radau IIA Stiff ODE & Index-1 DAE Studio.

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/blossom"
+	"github.com/ericsonweah/rawgo/primitives/blossom"
 )
 
 func runShowcase() (blossom.MatchingResult, error) {

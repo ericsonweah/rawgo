@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/lobpcg"
+	"github.com/ericsonweah/rawgo/primitives/lobpcg"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/lobpcg",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/lobpcg",
 		"fem_rod_generalized": map[string]any{
 			"iterations":                     fem.Iterations,
 			"unpreconditioned_iterations":    fem.UnpreconditionedIterations,

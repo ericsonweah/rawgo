@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/reconcile"
-	"rawgo.local/primitives/resilience"
-	rawtest "rawgo.local/primitives/test"
-	rawunified "rawgo.local/primitives/unified"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
+	rawtest "github.com/ericsonweah/rawgo/primitives/test"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // ChaosCoordinator integrates primitives/resilience.ChaosEngine and

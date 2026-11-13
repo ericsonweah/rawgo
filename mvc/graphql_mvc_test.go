@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/graphql"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/graphql"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 type gqlAuthor struct {
@@ -36,16 +36,16 @@ type gqlArticle struct {
 func (gqlArticle) TableName() string { return "gql_articles" }
 
 func TestMVCGraphQLEngineDataLoaderEloquentAndMultiprotocolWS_TCP_UDP(t *testing.T) {
-	// 1. Verify rawgo.local/primitives/graphql is listed in mvc.IntegratedPrimitives()
+	// 1. Verify github.com/ericsonweah/rawgo/primitives/graphql is listed in mvc.IntegratedPrimitives()
 	foundPrimitive := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "graphql" && p.ModulePath == "rawgo.local/primitives/graphql" && p.Version == "v0.1.0" {
+		if p.Name == "graphql" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/graphql" && p.Version == "v0.1.0" {
 			foundPrimitive = true
 			break
 		}
 	}
 	if !foundPrimitive {
-		t.Fatalf("expected rawgo.local/primitives/graphql v0.1.0 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/graphql v0.1.0 in mvc.IntegratedPrimitives()")
 	}
 
 	ctx := context.Background()

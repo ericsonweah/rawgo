@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/treewidth"
+	"github.com/ericsonweah/rawgo/primitives/treewidth"
 )
 
 // TreewidthManager exposes Robertson-Seymour Tree Decomposition, Minimum-Fill-In elimination

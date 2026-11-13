@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/lbm"
+	"github.com/ericsonweah/rawgo/primitives/lbm"
 )
 
 // LBMManager exposes D2Q9 Lattice Boltzmann BGK fluid dynamics simulation endpoints in MVC.

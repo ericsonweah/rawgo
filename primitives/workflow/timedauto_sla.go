@@ -1,5 +1,5 @@
 // Package workflow includes self-contained Alur-Dill Timed Automaton DBM clock-zone SLA reachability
-// verification incorporated from rawgo.local/primitives/timedauto per RawGo's zero-dependency policy.
+// verification incorporated from github.com/ericsonweah/rawgo/primitives/timedauto per RawGo's zero-dependency policy.
 package workflow
 
 // WorkflowStageSLA specifies a stage duration window [MinElapsed, MaxInvariant] and whether the stage resets the SLA clock.

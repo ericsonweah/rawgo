@@ -1,4 +1,4 @@
-// Package showcase demonstrates RawGo Live (rawgo.local/primitives/live) used directly
+// Package showcase demonstrates RawGo Live (github.com/ericsonweah/rawgo/primitives/live) used directly
 // inside an ordinary net/http Go application with zero MVC or sibling primitive dependencies.
 package showcase
 
@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 // --- 1. Live Counter + Nested Child Badge Component ---
@@ -1368,7 +1368,7 @@ type ShowcaseApp struct {
 	Mux            *http.ServeMux
 }
 
-// NewShowcaseApp builds a complete multi-demo server using only net/http and rawgo.local/primitives/live.
+// NewShowcaseApp builds a complete multi-demo server using only net/http and github.com/ericsonweah/rawgo/primitives/live.
 func NewShowcaseApp(secret []byte) (*ShowcaseApp, error) {
 	if len(secret) == 0 {
 		secret = []byte("rawgo-live-standalone-showcase-secret-32b!")

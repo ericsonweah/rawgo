@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/fst"
+	"github.com/ericsonweah/rawgo/primitives/fst"
 )
 
 // FSTManager exposes Daciuk-Mihov Minimal Acyclic Subsequential FSTs (MA-FST) and
@@ -68,7 +68,7 @@ func (a *App) configureFSTIntegration() error {
 		comp, _, err2 := fst.BuildSpellCorrectionWFSTBenchmark(fst.LogSemiring)
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                     "rawgo.local/primitives/fst",
+			"primitive":                     "github.com/ericsonweah/rawgo/primitives/fst",
 			"builds_served":                 m.builds.Load(),
 			"last_minimal_states":           m.lastStates.Load(),
 			"myhill_nerode_minimal_verified": err1 == nil && mfst.MyhillNerodeMinimalVerified,

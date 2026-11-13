@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
 )
 
 func ExampleRetryer_safeDefaultsRefuseUncertainReplay() {

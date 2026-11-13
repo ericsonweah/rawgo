@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/graph`
+# `github.com/ericsonweah/rawgo/primitives/graph`
 
 Zero-dependency distributed property graph database, Cypher/Gremlin-style pattern query evaluator, shortest-path (Dijkstra & A*), PageRank, and label-propagation community detection engine for Go.
 

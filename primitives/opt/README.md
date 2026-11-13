@@ -1,4 +1,4 @@
-# rawgo.local/primitives/opt
+# github.com/ericsonweah/rawgo/primitives/opt
 
 Zero-dependency mathematical optimization: $O(N^3)$ Kuhn-Munkres Hungarian bipartite assignment solver, Duchi $O(N \log N)$ probability simplex projection, convex Quadratic Programming (`SolveSimplexQP`, `SolveBoxQP`), and logarithmic-barrier interior-point optimizer.
 

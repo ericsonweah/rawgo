@@ -1,7 +1,7 @@
-module rawgo.local/examples/fs-showcase
+module github.com/ericsonweah/rawgo/examples/fs-showcase
 
 go 1.27
 
-require rawgo.local/primitives/storage v0.3.0
+require github.com/ericsonweah/rawgo/primitives/storage v0.3.0
 
-replace rawgo.local/primitives/storage => ../../primitives/storage
+replace github.com/ericsonweah/rawgo/primitives/storage => ../../primitives/storage

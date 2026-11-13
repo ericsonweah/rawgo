@@ -7,12 +7,12 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/policy"
-	"rawgo.local/primitives/security"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/policy"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // PolicyManager integrates primitives/policy (Datalog/Rego-style lexer, parser, stratified negation,

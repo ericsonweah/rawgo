@@ -1,6 +1,6 @@
 package vcs
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/myersdiff
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/myersdiff
 // (Eugene W. Myers O(ND) Shortest Edit Script, LCS & unified patch engine).
 
 import (

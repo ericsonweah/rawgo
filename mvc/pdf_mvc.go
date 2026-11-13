@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
 )
 
 func (a *App) configurePDFIntegration(opts *pdf.Options) {

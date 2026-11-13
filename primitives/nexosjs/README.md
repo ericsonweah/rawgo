@@ -1,8 +1,8 @@
-# `rawgo.local/primitives/nexosjs` — Native NexosJS Application & Rendering Primitive
+# `github.com/ericsonweah/rawgo/primitives/nexosjs` — Native NexosJS Application & Rendering Primitive
 
-`rawgo.local/primitives/nexosjs` is the 100% zero-third-party-dependency native Go + Vanilla JS implementation of **NexosJS** (`v0.1.0-r1.49`, *"Reactive by default. Unified by design."*) for the RawGo ecosystem.
+`github.com/ericsonweah/rawgo/primitives/nexosjs` is the 100% zero-third-party-dependency native Go + Vanilla JS implementation of **NexosJS** (`v0.1.0-r1.49`, *"Reactive by default. Unified by design."*) for the RawGo ecosystem.
 
-It operates both as a completely self-contained standalone Go primitive (`GOWORK=off GOPROXY=off CGO_ENABLED=0`) and as an integrated subsystem within [`rawgo.local/mvc`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/mvc/nexos_mvc.go) and [`@rawgo/frontend/nexos`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/frontend/nexos/index.js).
+It operates both as a completely self-contained standalone Go primitive (`GOWORK=off GOPROXY=off CGO_ENABLED=0`) and as an integrated subsystem within [`github.com/ericsonweah/rawgo/mvc`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/mvc/nexos_mvc.go) and [`@rawgo/frontend/nexos`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/frontend/nexos/index.js).
 
 ## Key Capabilities
 

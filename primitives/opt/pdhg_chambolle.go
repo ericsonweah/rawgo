@@ -1,6 +1,6 @@
 package opt
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/pdhg
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/pdhg
 // (Chambolle & Pock 2011 Primal-Dual Hybrid Gradient with adaptive residual balancing & ergodic gap).
 
 import "math"

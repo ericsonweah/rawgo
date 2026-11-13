@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"rawgo.local/primitives/queueing"
+	"github.com/ericsonweah/rawgo/primitives/queueing"
 )
 
 func TestQueueingShowcaseEndToEnd(t *testing.T) {

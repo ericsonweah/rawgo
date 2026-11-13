@@ -18,14 +18,14 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/rawx-forge/agent"
-	"rawgo.local/examples/rawx-forge/control"
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/rpc"
-	rawtcp "rawgo.local/primitives/tcp"
-	rawudp "rawgo.local/primitives/udp"
-	rawws "rawgo.local/primitives/ws"
+	"github.com/ericsonweah/rawgo/examples/rawx-forge/agent"
+	"github.com/ericsonweah/rawgo/examples/rawx-forge/control"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
+	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 func TestGate2_RawXForge_DeployPromoteOutageRollbackSchemaAndCrashFencedReconciliation(t *testing.T) {

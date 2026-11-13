@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	"rawgo.local/primitives/wavelet"
+	"github.com/ericsonweah/rawgo/primitives/wavelet"
 )
 
 func runShowcase() (float64, int, error) {

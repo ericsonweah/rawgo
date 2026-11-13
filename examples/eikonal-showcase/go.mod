@@ -1,7 +1,7 @@
-module rawgo.local/examples/eikonal-showcase
+module github.com/ericsonweah/rawgo/examples/eikonal-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/eikonal v0.0.0
+require github.com/ericsonweah/rawgo/primitives/eikonal v0.0.0
 
-replace rawgo.local/primitives/eikonal => ../../primitives/eikonal
+replace github.com/ericsonweah/rawgo/primitives/eikonal => ../../primitives/eikonal

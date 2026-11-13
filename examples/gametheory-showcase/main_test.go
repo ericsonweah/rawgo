@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/gametheory"
+	"github.com/ericsonweah/rawgo/primitives/gametheory"
 )
 
 func TestGameTheoryShowcase(t *testing.T) {

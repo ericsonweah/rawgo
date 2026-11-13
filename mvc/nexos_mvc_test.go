@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
 )
 
 func TestMVCNexosJSIntegration(t *testing.T) {
@@ -31,7 +31,7 @@ func TestMVCNexosJSIntegration(t *testing.T) {
 	// Verify nexosjs is listed in IntegratedPrimitives()
 	found := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "nexosjs" && p.ModulePath == "rawgo.local/primitives/nexosjs" {
+		if p.Name == "nexosjs" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/nexosjs" {
 			found = true
 			break
 		}

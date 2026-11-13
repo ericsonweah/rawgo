@@ -1,3 +1,3 @@
-module rawgo.local/primitives/dg
+module github.com/ericsonweah/rawgo/primitives/dg
 
 go 1.26

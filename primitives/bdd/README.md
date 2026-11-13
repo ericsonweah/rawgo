@@ -1,4 +1,4 @@
-# rawgo.local/primitives/bdd
+# github.com/ericsonweah/rawgo/primitives/bdd
 
 Zero-dependency Reduced Ordered Binary Decision Diagrams (`ROBDD`), symbolic Boolean equivalence prover, quantifier elimination (`Exists`/`Forall`), and $O(|G|)$ exact `#SAT` model counter.
 

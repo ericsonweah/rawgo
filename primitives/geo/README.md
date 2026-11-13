@@ -1,6 +1,6 @@
 # `primitives/geo` — Zero-Dependency Geospatial & R-Tree Proximity Engine
 
-`rawgo.local/primitives/geo` provides a 100% zero-third-party-dependency geospatial indexing, geodesic math, 2D R-Tree proximity search, and real-time geofencing engine using only the Go standard library:
+`github.com/ericsonweah/rawgo/primitives/geo` provides a 100% zero-third-party-dependency geospatial indexing, geodesic math, 2D R-Tree proximity search, and real-time geofencing engine using only the Go standard library:
 
 - **Geodesic Distance & Navigation**: Haversine great-circle distance, WGS-84 Vincenty ellipsoidal inverse distance & bearings, initial bearing, and destination point projection.
 - **Geohash & S2-Style 64-Bit Hilbert Cell Indexing**: Base-32 Geohash encode/decode/neighbors/radius cover and 64-bit cube-sphere Hilbert curve `CellID` hierarchy (`PointToCellID`, `CellIDToPoint`, `Parent`, `Level`, `RangeMin`, `RangeMax`).

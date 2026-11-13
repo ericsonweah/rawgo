@@ -8,14 +8,14 @@ import (
 	"os"
 	"sync"
 
-	"rawgo.local/primitives/control"
-	"rawgo.local/primitives/dkg"
-	"rawgo.local/primitives/fountain"
-	"rawgo.local/primitives/gametheory"
-	"rawgo.local/primitives/mtl"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sessiontype"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/dkg"
+	"github.com/ericsonweah/rawgo/primitives/fountain"
+	"github.com/ericsonweah/rawgo/primitives/gametheory"
+	"github.com/ericsonweah/rawgo/primitives/mtl"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sessiontype"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // DefenseC4ISRAuditReport summarizes the multi-primitive verification of the Multi-Domain C4ISR Command Mesh.

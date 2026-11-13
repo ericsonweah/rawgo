@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/nmf"
+	"github.com/ericsonweah/rawgo/primitives/nmf"
 )
 
 func runShowcase() (nmf.FactorizeResult, error) {

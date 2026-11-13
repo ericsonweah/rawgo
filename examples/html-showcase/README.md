@@ -1,6 +1,6 @@
 # `examples/html-showcase` — Standalone `rawgo-html` Demonstration
 
-This example proves that `rawgo-html` (`rawgo.local/primitives/html`) works directly in an ordinary `net/http` Go application without requiring RawGo MVC, a container, or any sibling RawGo primitive.
+This example proves that `rawgo-html` (`github.com/ericsonweah/rawgo/primitives/html`) works directly in an ordinary `net/http` Go application without requiring RawGo MVC, a container, or any sibling RawGo primitive.
 
 ## Capabilities Demonstrated
 1. **Complete HTML5 Document**: `html.Document` with `<!DOCTYPE html>`, `<meta charset="utf-8">`, viewport, CSP nonce, inline `<style nonce="...">`, and breakout-safe `<script type="application/json">` initial state.

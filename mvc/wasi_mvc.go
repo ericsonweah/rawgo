@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/wasi"
-	"rawgo.local/primitives/wasm"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/wasi"
+	"github.com/ericsonweah/rawgo/primitives/wasm"
 )
 
 // WASIManager integrates the standalone WebAssembly System Interface (WASI Preview1)

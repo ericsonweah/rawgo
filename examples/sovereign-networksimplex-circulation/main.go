@@ -7,13 +7,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/dinic"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mincostflow"
-	"rawgo.local/primitives/networksimplex"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/yen"
+	"github.com/ericsonweah/rawgo/primitives/dinic"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mincostflow"
+	"github.com/ericsonweah/rawgo/primitives/networksimplex"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/yen"
 )
 
 // NetworkSimplexStageRow summarizes one stage of the Sovereign Cunningham Strongly-Feasible Network Simplex Studio.

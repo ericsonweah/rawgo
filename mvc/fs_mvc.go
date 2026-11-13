@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/storage"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/storage"
 )
 
 func (a *App) configureStorageIntegration() {

@@ -1,4 +1,4 @@
-# Changelog — `rawgo-phone` (`rawgo.local/primitives/phone`)
+# Changelog — `rawgo-phone` (`github.com/ericsonweah/rawgo/primitives/phone`)
 
 ## `v0.2.0` (2026-11-03)
 

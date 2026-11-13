@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/schemareg"
+	"github.com/ericsonweah/rawgo/primitives/schemareg"
 )
 
 func buildSchemaRegShowcaseHandler() (http.Handler, *schemareg.SchemaRegistry, *schemareg.CDCLogMiner) {

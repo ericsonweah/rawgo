@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/myersdiff"
+	"github.com/ericsonweah/rawgo/primitives/myersdiff"
 )
 
 func runSummary() (myersdiff.DiffResult, error) {

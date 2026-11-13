@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/phone"
+	"github.com/ericsonweah/rawgo/primitives/phone"
 )
 
 // ShowcaseReport summarizes the standalone phone primitive capabilities demonstrated by this showcase.

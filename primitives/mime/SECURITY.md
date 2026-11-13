@@ -1,6 +1,6 @@
 # `rawgo-mime` Security Model & Threat Mitigations
 
-`rawgo-mime` (`rawgo.local/primitives/mime`) is engineered as a security-critical boundary for untrusted HTTP requests, file uploads, multipart streams, and MIME messages.
+`rawgo-mime` (`github.com/ericsonweah/rawgo/primitives/mime`) is engineered as a security-critical boundary for untrusted HTTP requests, file uploads, multipart streams, and MIME messages.
 
 ---
 

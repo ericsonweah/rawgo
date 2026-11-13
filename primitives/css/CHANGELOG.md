@@ -3,7 +3,7 @@
 ## `v0.1.0` (2026-11-06)
 
 ### Added
-- Standalone `rawgo.local/primitives/css` Go module (`go 1.27`) with zero third-party dependencies.
+- Standalone `github.com/ericsonweah/rawgo/primitives/css` Go module (`go 1.27`) with zero third-party dependencies.
 - Modular embedded stylesheets (`stylesheets/01-layers.css` through `07-utilities-and-print.css`) and pre-assembled single-file distributions (`stylesheets/rawgo.css` and `stylesheets/rawgo-scoped.css`).
 - Three-tier `--raw-*` design token architecture verified for WCAG AA contrast (`VerifyDefaultTokenContrast`) in both light and dark modes.
 - Safe runtime theme override generator (`BuildThemeCSS`, `ValidateTokenName`, `ValidateTokenValue`, `ValidateScopeSelector`) preventing CSS injection.

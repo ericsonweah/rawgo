@@ -20,14 +20,14 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/aho"
-	"rawgo.local/primitives/fca"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/provenance"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/aho"
+	"github.com/ericsonweah/rawgo/primitives/fca"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/provenance"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // AhoGovernanceReport summarizes the Aho-Corasick DLP scan, FCA role lattice, and N[X] provenance audit.

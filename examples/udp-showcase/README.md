@@ -1,6 +1,6 @@
 # `udp-showcase` — Standalone `rawgo-udp` Reference Application
 
-Demonstrates direct, standalone consumption of `rawgo.local/primitives/udp` (`v0.1.0`) without `mvc`:
+Demonstrates direct, standalone consumption of `github.com/ericsonweah/rawgo/primitives/udp` (`v0.1.0`) without `mvc`:
 - Parameterized UDP routing (`METRIC :region :service`)
 - Correlated request–response (`Client.Call`) and `IdempotencyMiddleware`
 - Explicit receipt acknowledgements (`Client.SendWithAck` -> `StageAckReceived`)

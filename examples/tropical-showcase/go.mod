@@ -1,7 +1,7 @@
-module rawgo.local/examples/tropical-showcase
+module github.com/ericsonweah/rawgo/examples/tropical-showcase
 
 go 1.27
 
-require rawgo.local/primitives/tropical v0.1.0
+require github.com/ericsonweah/rawgo/primitives/tropical v0.1.0
 
-replace rawgo.local/primitives/tropical => ../../primitives/tropical
+replace github.com/ericsonweah/rawgo/primitives/tropical => ../../primitives/tropical

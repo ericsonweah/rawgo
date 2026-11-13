@@ -1,6 +1,6 @@
 # `examples/pm-showcase` — Standalone `rawgo-pm` Process Supervision Showcase
 
-This example demonstrates consuming `rawgo.local/primitives/pm` directly in a standard Go application without the RawGo MVC framework.
+This example demonstrates consuming `github.com/ericsonweah/rawgo/primitives/pm` directly in a standard Go application without the RawGo MVC framework.
 
 ## Capabilities Demonstrated
 

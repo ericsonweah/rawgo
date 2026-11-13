@@ -6,14 +6,14 @@ import (
 	"fmt"
 	"net/http"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/schemareg"
-	"rawgo.local/primitives/stream"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/schemareg"
+	"github.com/ericsonweah/rawgo/primitives/stream"
 )
 
 // SchemaRegManager integrates the standalone Versioned Schema Registry (`AVRO`/`JSON`/`WIRE`),
-// Upcaster/Downcaster Pipeline, and Transactional CDC Log Miner (`rawgo.local/primitives/schemareg`)
-// with `app.DB` (`rawgo.local/primitives/store`) and `app.Streams` (`rawgo.local/primitives/stream`).
+// Upcaster/Downcaster Pipeline, and Transactional CDC Log Miner (`github.com/ericsonweah/rawgo/primitives/schemareg`)
+// with `app.DB` (`github.com/ericsonweah/rawgo/primitives/store`) and `app.Streams` (`github.com/ericsonweah/rawgo/primitives/stream`).
 type SchemaRegManager struct {
 	app      *App
 	Registry *schemareg.SchemaRegistry
@@ -162,7 +162,7 @@ func (m *SchemaRegManager) registerRoutes() {
 
 	m.app.Router.Get("/_rawgo/schemareg/status", func(w http.ResponseWriter, r *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"primitive":      "rawgo.local/primitives/schemareg",
+			"primitive":      "github.com/ericsonweah/rawgo/primitives/schemareg",
 			"subjects":       m.Registry.Subjects(),
 			"checkpoint_lsn": m.Miner.CheckpointLSN(),
 			"dead_letters":   len(m.Miner.DeadLetters()),

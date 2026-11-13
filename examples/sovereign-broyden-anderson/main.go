@@ -12,13 +12,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/broyden"
-	"rawgo.local/primitives/cmaes"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/pade"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/broyden"
+	"github.com/ericsonweah/rawgo/primitives/cmaes"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/pade"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // BroydenStageRow summarizes a nonlinear solver stage in Flagship #144.

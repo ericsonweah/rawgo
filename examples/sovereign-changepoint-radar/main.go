@@ -17,13 +17,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/changepoint"
-	"rawgo.local/primitives/kalmansmooth"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/particlefilter"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/changepoint"
+	"github.com/ericsonweah/rawgo/primitives/kalmansmooth"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/particlefilter"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // ChangepointRadarReport summarizes the PELT, BOCPD, CUSUM, SMC, and RTS telemetry radar verification.

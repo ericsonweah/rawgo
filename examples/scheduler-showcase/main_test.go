@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
 )
 
 func TestStandaloneSchedulerShowcaseWorkflows(t *testing.T) {

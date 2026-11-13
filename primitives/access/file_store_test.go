@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"rawgo.local/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/access"
 )
 
 func TestFileStoreDurabilityTenantIsolationAndTeardown(t *testing.T) {

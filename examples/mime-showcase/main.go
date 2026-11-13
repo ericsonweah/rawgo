@@ -12,7 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	"rawgo.local/primitives/mime"
+	"github.com/ericsonweah/rawgo/primitives/mime"
 )
 
 // UploadInspectionResponse is returned by the standalone HTTP upload inspection handler.

@@ -7,13 +7,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/buchi"
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/kripke"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tarjan"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/buchi"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tarjan"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // BuchiStageRow summarizes one stage of the sovereign Büchi Omega-Automata & LTL Model-Checking Studio.

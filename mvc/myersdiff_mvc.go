@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/myersdiff"
+	"github.com/ericsonweah/rawgo/primitives/myersdiff"
 )
 
 // MyersDiffManager exposes Eugene W. Myers O(ND) linear-space SES/LCS diffing, Patience anchoring,
@@ -45,7 +45,7 @@ func (a *App) configureMyersDiffIntegration() error {
 		bench, err := myersdiff.Diff(myersdiff.BuildSourceRefactoringDiffBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":               "rawgo.local/primitives/myersdiff",
+			"primitive":               "github.com/ericsonweah/rawgo/primitives/myersdiff",
 			"diffs_served":            m.diffs.Load(),
 			"last_edit_distance":      m.lastEditDist.Load(),
 			"ses_identity_verified":   err == nil && bench.SESIdentity2LPlusDEqualsNMVerified,

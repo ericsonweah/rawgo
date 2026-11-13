@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-dlx-exactcover
+module github.com/ericsonweah/rawgo/examples/sovereign-dlx-exactcover
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/dlx v0.1.0
-	rawgo.local/primitives/hopcroftkarp v0.1.0
-	rawgo.local/primitives/live v0.11.0
-	rawgo.local/primitives/router v0.1.0
-	rawgo.local/primitives/solver v0.1.0
-	rawgo.local/primitives/vf2 v0.1.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/dlx v0.1.0
+	github.com/ericsonweah/rawgo/primitives/hopcroftkarp v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.11.0
+	github.com/ericsonweah/rawgo/primitives/router v0.1.0
+	github.com/ericsonweah/rawgo/primitives/solver v0.1.0
+	github.com/ericsonweah/rawgo/primitives/vf2 v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/dlx => ../../primitives/dlx
-	rawgo.local/primitives/hopcroftkarp => ../../primitives/hopcroftkarp
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/solver => ../../primitives/solver
-	rawgo.local/primitives/vf2 => ../../primitives/vf2
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/dlx => ../../primitives/dlx
+	github.com/ericsonweah/rawgo/primitives/hopcroftkarp => ../../primitives/hopcroftkarp
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/solver => ../../primitives/solver
+	github.com/ericsonweah/rawgo/primitives/vf2 => ../../primitives/vf2
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

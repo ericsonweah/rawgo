@@ -1,11 +1,11 @@
 # Changelog — `rawgo-sql`
 
-All notable changes to `rawgo.local/primitives/sql` are documented in this file.
+All notable changes to `github.com/ericsonweah/rawgo/primitives/sql` are documented in this file.
 
 ## [v0.2.0] — 2026-11-12 (PostgreSQL v3 Graduation & Parity Release)
 
 ### Added & Graduated
-- **Graduated Production PostgreSQL v3.0 Wire Driver (`rawgo.local/primitives/sql/postgres`)**:
+- **Graduated Production PostgreSQL v3.0 Wire Driver (`github.com/ericsonweah/rawgo/primitives/sql/postgres`)**:
   - Verified live end-to-end against `PostgreSQL 18.6` (`TestLivePostgres18EndToEndGraduationSuite`, `TestLivePostgresIntegration`, and `examples/sql-showcase` `-dialect postgres`), graduating `rawsql.Postgres` (`LiveServerVerified: true`) to full parity alongside MySQL 8.4 and MariaDB 12.3.
   - **`SCRAM-SHA-256` & `SCRAM-SHA-256-PLUS` Channel Binding (`scram.go`)**: Full RFC 5802 / RFC 7677 SASL exchange plus `p=tls-server-end-point` channel binding (RFC 5929 §4.1 across RSA/ECDSA SHA-256, SHA-384, SHA-512, and Ed25519 X.509 certificates), `ChannelBindingPrefer`/`Require`/`Disable`, constant-time `hmac.Equal` `ServerSignature` verification, and redacted DSN/error hygiene (`Config.RedactedDSN()`, `Config.Redacted()`).
   - **Extended Query Binary Wire Codec & LRU Statement Cache (`codec.go`, `postgres.go`)**: Native network-byte-order `formatCode = 1` parameter encoding and column decoding for `BOOL` (`16`), `BYTEA` (`17`), `INT8` (`20`), `INT2` (`21`), `INT4` (`23`), `TEXT`/`VARCHAR`/`BPCHAR` (`25`/`1043`/`1042`), `OID` (`26`), `FLOAT4` (`700`), `FLOAT8` (`701`), `DATE` (`1082`), `TIMESTAMP`/`TIMESTAMPTZ` (`1114`/`1184`), exact base-10000 `NUMERIC` (`1700` <-> `rawsql.Decimal` without `float64` loss), `UUID` (`2950`, `postgres.UUID`), `JSON` (`114`), `JSONB` (`3802`), and 1D arrays (`_BOOL` `1000`, `_INT2` `1005`, `_INT4` `1007`, `_TEXT` `1009`, `_INT8` `1016`, `_FLOAT8` `1022` with `-1` `NULL` support), plus per-connection LRU statement cache (`MaxCachedStatements = 128`, evicting via `'C'` `Close`).
@@ -20,12 +20,12 @@ All notable changes to `rawgo.local/primitives/sql` are documented in this file.
 - **Core Handle & `database/sql` Interoperability (`package rawsql`)**:
   - Owned (`Open`, `OpenAndVerify`, `db.Conn`, `db.BeginTx`) and borrowed (`FromSQL`, `FromConn`, `FromTx`) handle wrappers reusing standard `database/sql` pooling without duplicate pool state.
   - Bounded pool defaults (`MaxOpenConns=25`, `MaxIdleConns=5`, `ConnMaxLifetime=30m`, `ConnMaxIdleTime=5m`, `AcquireTimeout=5s`) and reference-counted LRU `boundedStmtCache`.
-- **Pure-Go MySQL / MariaDB Protocol v10 Wire Driver (`rawgo.local/primitives/sql/mysql`)**:
+- **Pure-Go MySQL / MariaDB Protocol v10 Wire Driver (`github.com/ericsonweah/rawgo/primitives/sql/mysql`)**:
   - Verified live against Oracle MySQL `8.4.13` and MariaDB `12.3.3` over TCP and Unix domain sockets.
   - TLS (`disable`, `verify-ca`, `verify-full`, mTLS `REQUIRE X509`) with strict anti-downgrade enforcement.
   - `caching_sha2_password` (TLS, fast-auth cache hit, pinned RSA `ServerPubKeyFile`, explicit `AllowPublicKeyRetrieval`) and `mysql_native_password` (`AuthSwitchRequest`).
   - Binary `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` parameter binding, streaming row iteration, `COM_RESET_CONNECTION`, out-of-band `KILL QUERY`, and replay-safe `driver.ErrBadConn` handling.
-- **Experimental Pure-Go PostgreSQL v3.0 Extended Query Wire Driver (`rawgo.local/primitives/sql/postgres`)**:
+- **Experimental Pure-Go PostgreSQL v3.0 Extended Query Wire Driver (`github.com/ericsonweah/rawgo/primitives/sql/postgres`)**:
   - Extended Query (`Parse`/`Bind`/`Describe`/`Execute`/`Sync`), `SCRAM-SHA-256`, MD5, TLS `verify-full`, out-of-band `CancelRequest`, and exact `NUMERIC` preservation (protocol-verified; live-server unverified on hosts without `postgres`).
 - **Composable Query API & Dialect Capabilities**:
   - Immutable copy-on-write `Select`, `InsertInto`, `Update`, and `DeleteFrom` builders with dialect-quoted validated identifiers, lexical placeholder `Rebind`, `In` empty-slice `1=0` policy, `*Raw` visible trust boundaries, `AllowUnrestricted()` write safety guard, bounded `ExecBatch`, and dialect-accurate `OnConflict` / `RETURNING`.

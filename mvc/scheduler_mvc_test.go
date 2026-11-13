@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
 )
 
 func TestMVCSchedulerIntegrationOperationReuseAndQueueDispatch(t *testing.T) {

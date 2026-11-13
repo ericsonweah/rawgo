@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/primitives/rawmongo"
 )
 
 // Organization represents a tenant organization persisted in MongoDB.

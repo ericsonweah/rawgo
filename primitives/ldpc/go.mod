@@ -1,3 +1,3 @@
-module rawgo.local/primitives/ldpc
+module github.com/ericsonweah/rawgo/primitives/ldpc
 
 go 1.27

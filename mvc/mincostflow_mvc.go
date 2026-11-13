@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/mincostflow"
-	"rawgo.local/primitives/sharding"
+	"github.com/ericsonweah/rawgo/primitives/mincostflow"
+	"github.com/ericsonweah/rawgo/primitives/sharding"
 )
 
 // MinCostFlowManager exposes Successive Shortest Path minimum-cost maximum flow in MVC.

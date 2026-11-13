@@ -11,14 +11,14 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/analytics"
-	"rawgo.local/primitives/graphql"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/realtime"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
+	"github.com/ericsonweah/rawgo/primitives/graphql"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 const (

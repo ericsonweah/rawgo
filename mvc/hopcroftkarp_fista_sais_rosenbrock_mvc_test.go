@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/csa"
-	"rawgo.local/primitives/fista"
-	"rawgo.local/primitives/hopcroftkarp"
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/rosenbrock"
-	"rawgo.local/primitives/sais"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/csa"
+	"github.com/ericsonweah/rawgo/primitives/fista"
+	"github.com/ericsonweah/rawgo/primitives/hopcroftkarp"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/rosenbrock"
+	"github.com/ericsonweah/rawgo/primitives/sais"
 )
 
 func TestMVCHopcroftKarpDMFISTASAISAndRosenbrockRODAS4EndToEnd(t *testing.T) {

@@ -1,6 +1,6 @@
 # `examples/pwa-showcase` — Standalone `rawgo-pwa` Consumer Application
 
-`examples/pwa-showcase` demonstrates consuming `rawgo.local/primitives/pwa` directly inside an ordinary Go `net/http` application without adopting the RawGo MVC framework.
+`examples/pwa-showcase` demonstrates consuming `github.com/ericsonweah/rawgo/primitives/pwa` directly inside an ordinary Go `net/http` application without adopting the RawGo MVC framework.
 
 ## Demonstrated Workflows
 

@@ -2,7 +2,7 @@
 
 ## 1. Zero Third-Party Code Guarantee
 
-All source code in `primitives/rawmongo` (`rawgo.local/primitives/rawmongo`) is 100% original RawGo-owned implementation written against the Go standard library and publicly documented specifications:
+All source code in `primitives/rawmongo` (`github.com/ericsonweah/rawgo/primitives/rawmongo`) is 100% original RawGo-owned implementation written against the Go standard library and publicly documented specifications:
 - [BSON 1.1 Specification](https://bsonspec.org/spec.html)
 - [MongoDB Extended JSON v2 Specification](https://github.com/mongodb/specifications/blob/master/source/extended-json/extended-json.md)
 - [MongoDB Wire Protocol (`OP_MSG`, `OP_COMPRESSED`)](https://github.com/mongodb/specifications/blob/master/source/message/OP_MSG.md)
@@ -18,7 +18,7 @@ No code was copied, vendored, renamed, or adapted from `go.mongodb.org/mongo-dri
 Per `AGENTS.md` ("True primitive independence"):
 > *"A standalone primitive must not import, call, require, or depend on another RawGo primitive, shared RawGo runtime, mandatory common contracts package, or MVC infrastructure... RawGo-owned implementation may be incorporated from one primitive into another as native code owned and maintained by the receiving primitive. The resulting copy must be complete and independently usable, not a symlink, generated fetch, or runtime call back to the original. Track origins so relevant fixes can be evaluated across copies."*
 
-To ensure `rawgo-rawmongo` builds and functions as a 100% standalone module with zero `require` and zero `replace` directives in `primitives/rawmongo/go.mod`, the first-party RawGo BSON 1.1 & Extended JSON v2 engine originally authored in `primitives/bson` (`rawgo.local/primitives/bson v0.1.0`) is incorporated directly as native, owned source files inside `primitives/rawmongo`:
+To ensure `rawgo-rawmongo` builds and functions as a 100% standalone module with zero `require` and zero `replace` directives in `primitives/rawmongo/go.mod`, the first-party RawGo BSON 1.1 & Extended JSON v2 engine originally authored in `primitives/bson` (`github.com/ericsonweah/rawgo/primitives/bson v0.1.0`) is incorporated directly as native, owned source files inside `primitives/rawmongo`:
 
 | `primitives/rawmongo` File | First-Party Origin in `primitives/bson` | Notes & Enhancements in `rawmongo` |
 | :--- | :--- | :--- |

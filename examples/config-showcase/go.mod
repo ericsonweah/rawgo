@@ -1,7 +1,7 @@
-module rawgo.local/examples/config-showcase
+module github.com/ericsonweah/rawgo/examples/config-showcase
 
 go 1.27
 
-require rawgo.local/primitives/config v0.1.0
+require github.com/ericsonweah/rawgo/primitives/config v0.1.0
 
-replace rawgo.local/primitives/config => ../../primitives/config
+replace github.com/ericsonweah/rawgo/primitives/config => ../../primitives/config

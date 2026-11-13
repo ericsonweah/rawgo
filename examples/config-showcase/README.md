@@ -1,6 +1,6 @@
 # Standalone `rawgo-config` Showcase
 
-Demonstrates an ordinary Go HTTP service consuming `rawgo.local/primitives/config` directly with **zero RawGo MVC, `rawgo-dotenv`, sibling primitive, or third-party dependencies**.
+Demonstrates an ordinary Go HTTP service consuming `github.com/ericsonweah/rawgo/primitives/config` directly with **zero RawGo MVC, `rawgo-dotenv`, sibling primitive, or third-party dependencies**.
 
 ## Demonstrated Workflows
 

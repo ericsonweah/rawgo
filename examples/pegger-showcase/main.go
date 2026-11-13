@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/pegger"
+	"github.com/ericsonweah/rawgo/primitives/pegger"
 )
 
 func runShowcase() (pegger.ParseResult, error) {

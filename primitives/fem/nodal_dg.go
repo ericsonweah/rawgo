@@ -1,6 +1,6 @@
 // Package fem includes self-contained Hesthaven-Warburton & Cockburn-Shu High-Order Nodal
 // Discontinuous Galerkin (DG-FEM) conservation-law solving on Legendre-Gauss-Lobatto (LGL)
-// nodes incorporated from rawgo.local/primitives/dg per RawGo's zero-dependency policy.
+// nodes incorporated from github.com/ericsonweah/rawgo/primitives/dg per RawGo's zero-dependency policy.
 package fem
 
 import (

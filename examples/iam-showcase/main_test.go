@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/iam"
+	"github.com/ericsonweah/rawgo/primitives/iam"
 )
 
 func TestIAMShowcaseSCIMAndSAML2EndToEnd(t *testing.T) {

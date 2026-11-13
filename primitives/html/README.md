@@ -1,4 +1,4 @@
-# `rawgo-html` (`rawgo.local/primitives/html`)
+# `rawgo-html` (`github.com/ericsonweah/rawgo/primitives/html`)
 
 **Version**: `v0.1.0`  
 **Go Directive**: `go 1.27` (compatible with standard library features in Go `1.26` and `1.27`)  
@@ -36,7 +36,7 @@ import (
 	"context"
 	"net/http"
 
-	"rawgo.local/primitives/html"
+	"github.com/ericsonweah/rawgo/primitives/html"
 )
 
 func UserProfileCard(name, role string, verified bool) html.Node {

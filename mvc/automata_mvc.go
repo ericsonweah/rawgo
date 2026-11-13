@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/waf"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/waf"
 )
 
 // AutomataManager integrates primitives/automata (Aho-Corasick & Blumer SAM) and primitives/waf threat matching into MVC.

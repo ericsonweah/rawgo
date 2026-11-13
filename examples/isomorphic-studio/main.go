@@ -20,14 +20,14 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/rawmongo"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/validation"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // ArticleProposalInput defines a single authoritative Go validation contract that is

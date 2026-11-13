@@ -1,4 +1,4 @@
-// Origin: Native RawGo companion implementation aligned with rawgo.local/primitives/gaussquad
+// Origin: Native RawGo companion implementation aligned with github.com/ericsonweah/rawgo/primitives/gaussquad
 // (Golub-Welsch Jacobi-Matrix Quadrature & Embedded Gauss-Kronrod G7-K15 Adaptive Integrator).
 // Maintained independently inside primitives/fem with zero sibling-module imports per AGENTS.md.
 package fem

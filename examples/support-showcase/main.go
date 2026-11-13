@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/support"
+	"github.com/ericsonweah/rawgo/primitives/support"
 )
 
 // ReleaseAsset represents a deployable software artifact in the standalone showcase.

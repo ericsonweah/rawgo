@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/arnoldi"
+	"github.com/ericsonweah/rawgo/primitives/arnoldi"
 )
 
 // ArnoldiManager exposes Walter Edwin Arnoldi Hessenberg Krylov reduction, Saad-Schultz
@@ -46,7 +46,7 @@ func (a *App) configureArnoldiIntegration() error {
 		bench, err := arnoldi.Solve(arnoldi.BuildConvectionDiffusionGMRESBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/arnoldi",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/arnoldi",
 			"solves_served":              m.solves.Load(),
 			"last_relative_residual":     math.Float64frombits(m.lastRelResBits.Load()),
 			"arnoldi_relation_verified":  err == nil && bench.ArnoldiRelationVerified,

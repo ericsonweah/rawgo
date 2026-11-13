@@ -21,7 +21,7 @@
 3. **Bounded Segment File Descriptors**:
    - Sealed segment read handles are cached in a reference-counted LRU pool (`MaxOpenSegmentFiles`, default `16`) using `os.File.ReadAt` (`pread`), preventing file descriptor exhaustion across large multi-segment journals.
 4. **Zero Implicit Background Goroutines**:
-   - Importing `rawgo.local/primitives/journal` opens no files, starts no goroutines, and creates no global application state. `Open(dir)` starts zero background goroutines unless `Options.AutoSyncInterval > 0` is explicitly configured.
+   - Importing `github.com/ericsonweah/rawgo/primitives/journal` opens no files, starts no goroutines, and creates no global application state. `Open(dir)` starts zero background goroutines unless `Options.AutoSyncInterval > 0` is explicitly configured.
 
 ---
 

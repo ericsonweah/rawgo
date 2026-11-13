@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/sim"
 )
 
-// ODEManager integrates `rawgo.local/primitives/ode` and `sim.SimulateFluidQueueTransientODE` into MVC.
+// ODEManager integrates `github.com/ericsonweah/rawgo/primitives/ode` and `sim.SimulateFluidQueueTransientODE` into MVC.
 type ODEManager struct {
 	app *App
 }
@@ -38,7 +38,7 @@ func (m *ODEManager) registerRoutes() {
 	m.app.Router.Get("/_rawgo/ode/status", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive": "rawgo.local/primitives/ode",
+			"primitive": "github.com/ericsonweah/rawgo/primitives/ode",
 			"status":    "ready",
 		})
 	}))

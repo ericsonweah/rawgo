@@ -1,7 +1,7 @@
-module rawgo.local/examples/bdd-showcase
+module github.com/ericsonweah/rawgo/examples/bdd-showcase
 
 go 1.27
 
-require rawgo.local/primitives/bdd v0.1.0
+require github.com/ericsonweah/rawgo/primitives/bdd v0.1.0
 
-replace rawgo.local/primitives/bdd => ../../primitives/bdd
+replace github.com/ericsonweah/rawgo/primitives/bdd => ../../primitives/bdd

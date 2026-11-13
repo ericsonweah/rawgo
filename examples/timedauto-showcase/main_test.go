@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/timedauto"
+	"github.com/ericsonweah/rawgo/primitives/timedauto"
 )
 
 func TestTimedAutoShowcaseEndToEnd(t *testing.T) {

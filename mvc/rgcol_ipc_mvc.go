@@ -11,10 +11,10 @@ import (
 	"strconv"
 	"strings"
 
-	"rawgo.local/primitives/analytics"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/storage"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/storage"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func (app *App) configureRGColAndIPCIntegration() {

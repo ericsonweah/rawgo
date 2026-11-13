@@ -1,4 +1,4 @@
-// Origin: rawgo.local/primitives/sessiontype (Session-Type Endpoint Duality Verifier for Bidirectional RPC Streams)
+// Origin: github.com/ericsonweah/rawgo/primitives/sessiontype (Session-Type Endpoint Duality Verifier for Bidirectional RPC Streams)
 package rpc
 
 import "fmt"

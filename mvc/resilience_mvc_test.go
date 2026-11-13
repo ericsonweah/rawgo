@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/resilience"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func TestMVCResilienceIntegrationLifecycleOperationsAndHTTP(t *testing.T) {
@@ -64,16 +64,16 @@ func TestMVCResilienceIntegrationLifecycleOperationsAndHTTP(t *testing.T) {
 	}
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
-	// 1. Verify IntegratedPrimitives includes rawgo.local/primitives/resilience
+	// 1. Verify IntegratedPrimitives includes github.com/ericsonweah/rawgo/primitives/resilience
 	found := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "resilience" && p.ModulePath == "rawgo.local/primitives/resilience" {
+		if p.Name == "resilience" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/resilience" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected rawgo.local/primitives/resilience in IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/resilience in IntegratedPrimitives()")
 	}
 
 	// 2. Subscribe to resilience telemetry events on app.Events

@@ -6,9 +6,9 @@
 
 | Database Product | Driver Package & Name | Dialect | Qualification Status | Evidence in This Repository |
 | :--- | :--- | :--- | :--- | :--- |
-| **Oracle MySQL 8.4 LTS** (`8.4.13`) | `rawgo.local/primitives/sql/mysql` (`"rawgo-mysql"`) | `rawsql.MySQL` | **SUPPORTED — Live-Server Verified** | `TestRealMySQL84EndToEnd` & `BenchmarkMySQL84Layers` against disposable `mysqld 8.4.13` |
-| **MariaDB 12.3** (`12.3.3-MariaDB`) | `rawgo.local/primitives/sql/mysql` (`"rawgo-mysql"`) | `rawsql.MariaDB` | **SUPPORTED — Live-Server Verified** | `TestRealMariaDB12EndToEnd` & `BenchmarkMariaDB12Layers` against disposable `mariadbd 12.3.3` |
-| **PostgreSQL 14–18** (`18.6`, Protocol v3.0) | `rawgo.local/primitives/sql/postgres` (`"rawgo-pg"`) | `rawsql.Postgres` | **SUPPORTED — Live-Server Verified** | `TestLivePostgres18EndToEndGraduationSuite`, `TestLivePostgresIntegration`, deterministic wire fixture suite (`wire_server_test.go`), and fuzz targets (`fuzz_test.go`) verified live against disposable `PostgreSQL 18.6` |
+| **Oracle MySQL 8.4 LTS** (`8.4.13`) | `github.com/ericsonweah/rawgo/primitives/sql/mysql` (`"rawgo-mysql"`) | `rawsql.MySQL` | **SUPPORTED — Live-Server Verified** | `TestRealMySQL84EndToEnd` & `BenchmarkMySQL84Layers` against disposable `mysqld 8.4.13` |
+| **MariaDB 12.3** (`12.3.3-MariaDB`) | `github.com/ericsonweah/rawgo/primitives/sql/mysql` (`"rawgo-mysql"`) | `rawsql.MariaDB` | **SUPPORTED — Live-Server Verified** | `TestRealMariaDB12EndToEnd` & `BenchmarkMariaDB12Layers` against disposable `mariadbd 12.3.3` |
+| **PostgreSQL 14–18** (`18.6`, Protocol v3.0) | `github.com/ericsonweah/rawgo/primitives/sql/postgres` (`"rawgo-pg"`) | `rawsql.Postgres` | **SUPPORTED — Live-Server Verified** | `TestLivePostgres18EndToEndGraduationSuite`, `TestLivePostgresIntegration`, deterministic wire fixture suite (`wire_server_test.go`), and fuzz targets (`fuzz_test.go`) verified live against disposable `PostgreSQL 18.6` |
 | **SQLite** | *(none built-in)* | *(custom `Dialect`)* | **UNSUPPORTED Built-In Driver** | No CGo or external CLI allowed; external consumer-supplied `database/sql` drivers can wrap `*sql.DB` via `rawsql.FromSQL` |
 | **SQL Server / Oracle / CockroachDB / TiDB / Aurora / Vitess** | *(none built-in)* | *(unverified)* | **UNSUPPORTED / UNVERIFIED** | Treated as distinct products; not claimed without dedicated live-server verification |
 

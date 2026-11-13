@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 // ExampleNew_ordinaryBackgroundWorkflow demonstrates an ordinary Go application
-// consuming rawgo.local/primitives/queue directly for bounded background work,
+// consuming github.com/ericsonweah/rawgo/primitives/queue directly for bounded background work,
 // step checkpoints, progress events, timeout/cancellation handling, and explicit
 // shutdown cleanup without requiring external-effect fencing or reconciliation.
 func ExampleNew_ordinaryBackgroundWorkflow() {

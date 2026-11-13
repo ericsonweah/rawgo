@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/benders"
+	"github.com/ericsonweah/rawgo/primitives/benders"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/benders",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/benders",
 		"stochastic_facility_milp": map[string]any{
 			"iterations":                      fac.Iterations,
 			"feasibility_cuts_generated":      fac.FeasibilityCutsGenerated,

@@ -5,7 +5,7 @@ import (
 	"html/template"
 	"net/http"
 
-	rawjs "rawgo.local/primitives/js"
+	rawjs "github.com/ericsonweah/rawgo/primitives/js"
 )
 
 func registerJSTemplateFuncs(funcs template.FuncMap) {
@@ -96,7 +96,7 @@ func (app *App) configureJSIntegration() error {
 	return nil
 }
 
-// WriteJSValidationErrors delegates to rawgo.local/primitives/js.WriteValidationErrors
+// WriteJSValidationErrors delegates to github.com/ericsonweah/rawgo/primitives/js.WriteValidationErrors
 // so MVC controllers can emit 422 field validation responses bound by rawgo-js.
 func (app *App) WriteJSValidationErrors(w http.ResponseWriter, message string, fieldErrors map[string][]string) error {
 	return rawjs.WriteValidationErrors(w, http.StatusUnprocessableEntity, message, fieldErrors)

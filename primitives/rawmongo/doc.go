@@ -24,5 +24,5 @@
 //     reconciliation, $jsonSchema validators, checksummed migrations, multi-document ACID
 //     transactions, retryable reads/writes, and resumable Change Streams.
 //   - Dual Integration: Works identically in standalone Go applications and when composed by
-//     RawGo MVC (rawgo.local/mvc).
+//     RawGo MVC (github.com/ericsonweah/rawgo/mvc).
 package rawmongo

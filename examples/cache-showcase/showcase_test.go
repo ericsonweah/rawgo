@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	cacheshowcase "rawgo.local/examples/cache-showcase"
-	"rawgo.local/primitives/cache"
+	cacheshowcase "github.com/ericsonweah/rawgo/examples/cache-showcase"
+	"github.com/ericsonweah/rawgo/primitives/cache"
 )
 
 func TestStandaloneCacheShowcaseEndToEnd(t *testing.T) {

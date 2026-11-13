@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/highlight"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
 )
 
 func TestShowcaseEndToEnd(t *testing.T) {

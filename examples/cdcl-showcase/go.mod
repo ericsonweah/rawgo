@@ -1,7 +1,7 @@
-module rawgo.local/examples/cdcl-showcase
+module github.com/ericsonweah/rawgo/examples/cdcl-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/cdcl v0.0.0
+require github.com/ericsonweah/rawgo/primitives/cdcl v0.0.0
 
-replace rawgo.local/primitives/cdcl => ../../primitives/cdcl
+replace github.com/ericsonweah/rawgo/primitives/cdcl => ../../primitives/cdcl

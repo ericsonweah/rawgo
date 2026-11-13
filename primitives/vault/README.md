@@ -1,6 +1,6 @@
 # `primitives/vault` — Zero-Dependency Shamir Secret Sharing, Envelope KMS, Dynamic Leases & Cryptographic Commitments
 
-`rawgo.local/primitives/vault` provides a pure-Go hardware/enclave-style KMS & Secret Vault engine with zero third-party dependencies:
+`github.com/ericsonweah/rawgo/primitives/vault` provides a pure-Go hardware/enclave-style KMS & Secret Vault engine with zero third-party dependencies:
 
 - **GF($2^8$) Shamir's Secret Sharing ($k$-of-$n$ Threshold Unsealing)**: Splits the Root Master Key into $n$ shares requiring any $k$ shares to reconstruct via Lagrange interpolation over GF($2^8$) (`0x11B`).
 - **Envelope Encryption KMS with Automated DEK/KEK Key-Rotation Epochs**: Per-message 256-bit Data Encryption Keys (DEKs) wrapped by versioned Key Encryption Keys (KEKs) using AES-256-GCM; seamless decryption across historical key epochs and re-wrapping (`RewrapEnvelope`) to the latest epoch without exposing plaintext.

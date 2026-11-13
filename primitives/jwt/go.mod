@@ -1,3 +1,3 @@
-module rawgo.local/primitives/jwt
+module github.com/ericsonweah/rawgo/primitives/jwt
 
 go 1.27

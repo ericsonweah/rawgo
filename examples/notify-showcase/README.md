@@ -1,6 +1,6 @@
-# `rawgo.local/examples/notify-showcase`
+# `github.com/ericsonweah/rawgo/examples/notify-showcase`
 
-Standalone reference application exercising `rawgo.local/primitives/notify` (`rawgo-notification`) without MVC or sibling primitives:
+Standalone reference application exercising `github.com/ericsonweah/rawgo/primitives/notify` (`rawgo-notification`) without MVC or sibling primitives:
 
 1. **Minimal Single-Recipient Dispatch**: Application-owned `DeliveryHandler` with destination normalization, privacy masking, and `OutcomeConfirmed` correlation.
 2. **Multi-Channel Preferences, Explicit Fallback & Uncertainty Safety**: Demonstrates recipient channel preferences, fallback from a permanently failed primary channel to a secondary channel, and verification that an `OutcomeUncertain` primary timeout never triggers a duplicate fallback delivery.

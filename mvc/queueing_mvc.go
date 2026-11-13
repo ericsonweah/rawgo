@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/queueing"
+	"github.com/ericsonweah/rawgo/primitives/queueing"
 )
 
 // QueueingManager exposes Erlang-B/C M/M/c analysis, Open Jackson product-form networks,

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/ntt"
+	"github.com/ericsonweah/rawgo/primitives/ntt"
 )
 
 // NTTManager exposes Number-Theoretic Transforms, Garner 2-prime CRT exact convolution,
@@ -53,7 +53,7 @@ func (a *App) configureNTTIntegration() error {
 		dilRes, dErr := ntt.MultiplyNegacyclic(ntt.BuildDilithiumNegacyclic256Benchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/ntt",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/ntt",
 			"runs_served":                m.runs.Load(),
 			"last_ring_degree":           m.lastDegree.Load(),
 			"garner_2prime_crt_verified": cErr == nil && crtRes.CertificateVerified,

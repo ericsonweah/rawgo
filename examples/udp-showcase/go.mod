@@ -1,7 +1,7 @@
-module rawgo.local/examples/udp-showcase
+module github.com/ericsonweah/rawgo/examples/udp-showcase
 
 go 1.27
 
-require rawgo.local/primitives/udp v0.1.0
+require github.com/ericsonweah/rawgo/primitives/udp v0.1.0
 
-replace rawgo.local/primitives/udp => ../../primitives/udp
+replace github.com/ericsonweah/rawgo/primitives/udp => ../../primitives/udp

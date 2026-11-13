@@ -1,7 +1,7 @@
 # Security Policy & Hardening — `rawgo-support` (`v0.2.0`)
 
 ## 1. Zero Supply-Chain Surface
-`rawgo.local/primitives/support` uses exclusively the Go standard library (`CGO_ENABLED=0`, zero `require`/`replace` directives). There are no third-party transitive dependencies.
+`github.com/ericsonweah/rawgo/primitives/support` uses exclusively the Go standard library (`CGO_ENABLED=0`, zero `require`/`replace` directives). There are no third-party transitive dependencies.
 
 ## 2. Defensive Boundaries & Resource Safety
 - **Recursion Depth Limits (`MaxNestingDepth = 32`)**: `GetPath`, `SetPath`, `FlattenMap`, and `UnflattenMap` enforce an explicit maximum nesting depth (`32`) and return `ErrMaxDepthExceeded` on deeply nested payloads to prevent stack exhaustion.

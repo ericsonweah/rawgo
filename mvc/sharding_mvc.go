@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/discovery"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/sharding"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/sharding"
 )
 
 // ShardingManager integrates the standalone Bounded-Load Consistent Hashing,

@@ -8,22 +8,22 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/search"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/search"
 )
 
 func TestMVCSearchIntegration_DurableRestart_Operations_AndHTTPRoutes(t *testing.T) {
-	// 1. Verify rawgo.local/primitives/search v0.1.0 is registered in IntegratedPrimitives()
+	// 1. Verify github.com/ericsonweah/rawgo/primitives/search v0.1.0 is registered in IntegratedPrimitives()
 	found := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "search" && p.ModulePath == "rawgo.local/primitives/search" && p.Version == "v0.1.0" {
+		if p.Name == "search" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/search" && p.Version == "v0.1.0" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected rawgo.local/primitives/search v0.1.0 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/search v0.1.0 in mvc.IntegratedPrimitives()")
 	}
 
 	dataDir := t.TempDir()

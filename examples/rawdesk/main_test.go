@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/lsp"
-	"rawgo.local/primitives/mcp"
-	"rawgo.local/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/lsp"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/quic"
 )
 
 var csrfHiddenInputRe = regexp.MustCompile(`name="_csrf"\s+value="([^"]+)"`)

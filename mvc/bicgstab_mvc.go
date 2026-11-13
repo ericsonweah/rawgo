@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/bicgstab"
+	"github.com/ericsonweah/rawgo/primitives/bicgstab"
 )
 
 // BiCGSTABManager exposes Henk van der Vorst ILU(0)-BiCGSTAB and Hestenes-Stiefel IC(0)-PCG
@@ -46,7 +46,7 @@ func (a *App) configureBiCGSTABIntegration() error {
 		bench, err := bicgstab.Solve(bicgstab.Build2DAdvectionDiffusionBiCGSTABBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/bicgstab",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/bicgstab",
 			"solves_served":              m.solves.Load(),
 			"last_relative_residual":     math.Float64frombits(m.lastRelResBits.Load()),
 			"zero_fill_sparsity_verified": err == nil && bench.ZeroFillSparsityVerified,

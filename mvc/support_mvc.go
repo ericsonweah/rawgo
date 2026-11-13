@@ -6,7 +6,7 @@ import (
 	"html/template"
 	"net/http"
 
-	"rawgo.local/primitives/support"
+	"github.com/ericsonweah/rawgo/primitives/support"
 )
 
 func registerSupportTemplateFuncs(funcs template.FuncMap) {

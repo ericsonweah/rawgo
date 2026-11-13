@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/primitives/editor"
+	"github.com/ericsonweah/rawgo/primitives/editor"
 )
 
 func (app *App) configureEditorIntegration(cfg *editor.ServerConfig) error {

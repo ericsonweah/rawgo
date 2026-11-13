@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/schemareg"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/schemareg"
 )
 
 func TestSovereignFinTechExchangeClearinghouseAndTreasuryEndToEnd(t *testing.T) {

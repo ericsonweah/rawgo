@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/primitives/rawmongo"
 )
 
 func TestStandaloneRawMongoShowcase(t *testing.T) {

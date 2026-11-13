@@ -1,7 +1,7 @@
-module rawgo.local/examples/ukkonen-showcase
+module github.com/ericsonweah/rawgo/examples/ukkonen-showcase
 
 go 1.25.8
 
-require rawgo.local/primitives/ukkonen v0.0.0
+require github.com/ericsonweah/rawgo/primitives/ukkonen v0.0.0
 
-replace rawgo.local/primitives/ukkonen => ../../primitives/ukkonen
+replace github.com/ericsonweah/rawgo/primitives/ukkonen => ../../primitives/ukkonen

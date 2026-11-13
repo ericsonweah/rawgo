@@ -1,5 +1,5 @@
 // Provenance: First-party RawGo BSON 1.1 implementation incorporated from primitives/bson/objectid.go
-// and maintained independently within rawgo.local/primitives/rawmongo per AGENTS.md.
+// and maintained independently within github.com/ericsonweah/rawgo/primitives/rawmongo per AGENTS.md.
 package rawmongo
 
 import (

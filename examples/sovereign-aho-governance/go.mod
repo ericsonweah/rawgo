@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-aho-governance
+module github.com/ericsonweah/rawgo/examples/sovereign-aho-governance
 
 go 1.27
 
 require (
-	rawgo.local/primitives/access v0.0.0
-	rawgo.local/primitives/aho v0.0.0
-	rawgo.local/primitives/fca v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/provenance v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/security v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/access v0.0.0
+	github.com/ericsonweah/rawgo/primitives/aho v0.0.0
+	github.com/ericsonweah/rawgo/primitives/fca v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/provenance v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/security v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/access => ../../primitives/access
-	rawgo.local/primitives/aho => ../../primitives/aho
-	rawgo.local/primitives/fca => ../../primitives/fca
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/provenance => ../../primitives/provenance
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/security => ../../primitives/security
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/access => ../../primitives/access
+	github.com/ericsonweah/rawgo/primitives/aho => ../../primitives/aho
+	github.com/ericsonweah/rawgo/primitives/fca => ../../primitives/fca
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/provenance => ../../primitives/provenance
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/security => ../../primitives/security
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

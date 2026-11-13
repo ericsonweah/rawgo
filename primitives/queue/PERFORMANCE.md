@@ -1,4 +1,4 @@
-# Performance & Persistence Cost Profile (`rawgo.local/primitives/queue`)
+# Performance & Persistence Cost Profile (`github.com/ericsonweah/rawgo/primitives/queue`)
 
 ## 1. Benchmark Results (`go1.27.3 darwin/amd64`, Intel Core i9-8950HK @ 2.90GHz)
 

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/johnson"
+	"github.com/ericsonweah/rawgo/primitives/johnson"
 )
 
 // JohnsonManager exposes Donald B. Johnson O(V*E + V^2 log V) sparse All-Pairs Shortest Paths,
@@ -46,7 +46,7 @@ func (a *App) configureJohnsonIntegration() error {
 		bench, err := johnson.SolveAPSP(johnson.BuildJohnsonSparseNegativeBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                   "rawgo.local/primitives/johnson",
+			"primitive":                   "github.com/ericsonweah/rawgo/primitives/johnson",
 			"solves_served":               m.solves.Load(),
 			"last_karp_min_mean_cycle":    math.Float64frombits(m.lastKarpBit.Load()),
 			"floyd_warshall_verified":     err == nil && bench.FloydWarshallMatchVerified,

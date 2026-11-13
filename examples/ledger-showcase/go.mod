@@ -1,7 +1,7 @@
-module rawgo.local/examples/ledger-showcase
+module github.com/ericsonweah/rawgo/examples/ledger-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/ledger v0.0.0
+require github.com/ericsonweah/rawgo/primitives/ledger v0.0.0
 
-replace rawgo.local/primitives/ledger => ../../primitives/ledger
+replace github.com/ericsonweah/rawgo/primitives/ledger => ../../primitives/ledger

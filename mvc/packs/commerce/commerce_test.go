@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc/core"
-	commercepack "rawgo.local/mvc/packs/commerce"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/feature"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/feature"
 )
 
 func TestCommercePackStandaloneWithCore(t *testing.T) {

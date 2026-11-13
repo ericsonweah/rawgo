@@ -7,13 +7,13 @@ import (
 	"math"
 	"net/http"
 
-	"rawgo.local/primitives/infogeo"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/succinct"
-	"rawgo.local/primitives/tensor"
-	"rawgo.local/primitives/vector"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/infogeo"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/succinct"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/vector"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // LLMFoundryReport summarizes the end-to-end verification of the Sovereign Foundation Model Pre-Training,

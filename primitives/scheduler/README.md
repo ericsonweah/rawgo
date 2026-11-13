@@ -1,4 +1,4 @@
-# `rawgo-scheduler` (`rawgo.local/primitives/scheduler`)
+# `rawgo-scheduler` (`github.com/ericsonweah/rawgo/primitives/scheduler`)
 
 **`rawgo-scheduler`** is RawGo's zero-third-party-dependency, self-contained scheduling primitive for Go 1.27+. It provides one-time (`KindOneTimeAt`), delayed (`KindOneTimeDelay`), fixed-rate (`KindFixedRate`), fixed-delay (`KindFixedDelay`), and cron-style calendar (`KindCron`) scheduling with explicit overlap policies, missed-run (misfire) recovery, IANA time-zone and Daylight Saving Time (DST) correctness, crash-safe durable state persistence, and bounded lifecycle management.
 
@@ -7,7 +7,7 @@
 ## Non-Negotiable Independence & Resource Guarantees
 
 1. **Zero External or Sibling Dependencies**: Uses only the Go 1.27 standard library (`time`, `time/tzdata`, `context`, `sync`, `crypto/rand`, `hash/crc32`, `encoding/json`, `os`, `syscall`). Zero `require` or `replace` directives in `go.mod`. Does not import `rawgo-queue`, `rawgo-journal`, `rawgo-store`, or `mvc`.
-2. **No Implicit Goroutines or Global State on Import**: Importing `rawgo.local/primitives/scheduler` starts zero background goroutines, opens zero files, and mutates zero global application state.
+2. **No Implicit Goroutines or Global State on Import**: Importing `github.com/ericsonweah/rawgo/primitives/scheduler` starts zero background goroutines, opens zero files, and mutates zero global application state.
 3. **Explicit Lifecycle**: Created via `scheduler.New(opts...)` (or `scheduler.NewScheduler()`), started via `s.Start(ctx)`, evaluated deterministically via `s.Tick(ctx, now, async)`, and drained via `s.Shutdown(ctx)`.
 
 ---

@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 
-	"rawgo.local/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/router"
 )
 
 func ExampleNew() {

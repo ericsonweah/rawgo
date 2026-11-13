@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/eventsource"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/eventsource"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 // EventSourcingManager integrates the standalone Deterministic Event-Sourcing, CQRS Projection

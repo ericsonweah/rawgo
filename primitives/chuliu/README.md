@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/chuliu`
+# `github.com/ericsonweah/rawgo/primitives/chuliu`
 
 Standalone zero-dependency Go primitive implementing **Yoeng-Jin Chu & Tseng-Hong Liu (1965) / Jack Edmonds (1967) Minimum-Weight Rooted Directed Spanning Arborescence** with **D.R. Fulkerson (1974) Dual Cut-Packing Strong Duality** verification.
 

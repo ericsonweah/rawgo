@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"rawgo.local/primitives/servicemesh"
+	"github.com/ericsonweah/rawgo/primitives/servicemesh"
 )
 
 func runDemo() (servicemesh.RouteDecision, []servicemesh.DiscoveryResponse, error) {

@@ -10,7 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	"rawgo.local/primitives/highlight"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
 )
 
 const pageStylesheet = `:root {
@@ -195,7 +195,7 @@ func NewDocServer(h *highlight.Highlighter) http.Handler {
 import (
 	"context"
 	"fmt"
-	"rawgo.local/primitives/highlight"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
 )
 
 func main() {

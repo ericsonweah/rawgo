@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/mechanism"
+	"github.com/ericsonweah/rawgo/primitives/mechanism"
 )
 
 func TestMechanismShowcaseHTTP(t *testing.T) {

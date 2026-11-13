@@ -1,6 +1,6 @@
 # `rawgo-helpers` Standalone Showcase
 
-This directory contains a standalone ordinary Go `net/http` application that consumes `rawgo.local/primitives/helpers` (`v0.2.0`) directly without RawGo MVC or any third-party dependency.
+This directory contains a standalone ordinary Go `net/http` application that consumes `github.com/ericsonweah/rawgo/primitives/helpers` (`v0.2.0`) directly without RawGo MVC or any third-party dependency.
 
 ## Demonstrated Capabilities
 

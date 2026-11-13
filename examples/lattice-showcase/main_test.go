@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/lattice"
+	"github.com/ericsonweah/rawgo/primitives/lattice"
 )
 
 func TestLatticeShowcaseEndToEnd(t *testing.T) {

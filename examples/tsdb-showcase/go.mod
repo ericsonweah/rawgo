@@ -1,7 +1,7 @@
-module rawgo.local/examples/tsdb-showcase
+module github.com/ericsonweah/rawgo/examples/tsdb-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/tsdb v0.0.0
+require github.com/ericsonweah/rawgo/primitives/tsdb v0.0.0
 
-replace rawgo.local/primitives/tsdb => ../../primitives/tsdb
+replace github.com/ericsonweah/rawgo/primitives/tsdb => ../../primitives/tsdb

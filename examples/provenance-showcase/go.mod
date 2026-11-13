@@ -1,7 +1,7 @@
-module rawgo.local/examples/provenance-showcase
+module github.com/ericsonweah/rawgo/examples/provenance-showcase
 
 go 1.25.8
 
-require rawgo.local/primitives/provenance v0.0.0
+require github.com/ericsonweah/rawgo/primitives/provenance v0.0.0
 
-replace rawgo.local/primitives/provenance => ../../primitives/provenance
+replace github.com/ericsonweah/rawgo/primitives/provenance => ../../primitives/provenance

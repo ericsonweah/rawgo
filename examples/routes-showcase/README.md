@@ -1,6 +1,6 @@
 # `examples/routes-showcase` — Standalone HTTP Routing & Message Dispatch Showcase
 
-This standalone Go module demonstrates **`rawgo-routes`** (`rawgo.local/primitives/router v0.2.0`) operating independently of RawGo MVC or any sibling primitive, using **only the Go standard library + `primitives/router`**.
+This standalone Go module demonstrates **`rawgo-routes`** (`github.com/ericsonweah/rawgo/primitives/router v0.2.0`) operating independently of RawGo MVC or any sibling primitive, using **only the Go standard library + `primitives/router`**.
 
 ## Architectural Ownership Boundary
 

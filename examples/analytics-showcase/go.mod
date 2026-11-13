@@ -1,7 +1,7 @@
-module rawgo.local/examples/analytics-showcase
+module github.com/ericsonweah/rawgo/examples/analytics-showcase
 
 go 1.27
 
-require rawgo.local/primitives/analytics v0.1.0
+require github.com/ericsonweah/rawgo/primitives/analytics v0.1.0
 
-replace rawgo.local/primitives/analytics => ../../primitives/analytics
+replace github.com/ericsonweah/rawgo/primitives/analytics => ../../primitives/analytics

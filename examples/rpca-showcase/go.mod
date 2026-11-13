@@ -1,7 +1,7 @@
-module rawgo.local/examples/rpca-showcase
+module github.com/ericsonweah/rawgo/examples/rpca-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/rpca v0.1.0
+require github.com/ericsonweah/rawgo/primitives/rpca v0.1.0
 
-replace rawgo.local/primitives/rpca => ../../primitives/rpca
+replace github.com/ericsonweah/rawgo/primitives/rpca => ../../primitives/rpca

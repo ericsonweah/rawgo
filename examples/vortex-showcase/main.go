@@ -6,7 +6,7 @@ import (
 	"math"
 	"os"
 
-	"rawgo.local/primitives/vortex"
+	"github.com/ericsonweah/rawgo/primitives/vortex"
 )
 
 func runShowcase() (vortex.SimulationResult, error) {

@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/gp"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/nmf"
-	"rawgo.local/primitives/nystrom"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tensor"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/gp"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/nmf"
+	"github.com/ericsonweah/rawgo/primitives/nystrom"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SpectralUnmixingRow represents a row in the Stratosphere v0.7 LiveDataGrid for NMF, Tensor, Nyström, and GP stages.

@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/dinic"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/johnson"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/yen"
+	"github.com/ericsonweah/rawgo/primitives/dinic"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/johnson"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/yen"
 )
 
 // YenStageRow summarizes one stage of the Sovereign Yen Loop-Free K-Shortest & Eppstein Sidetrack Studio.

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 func TestZenithFrontier1CollaborativeCursorsAndDisconnectCleanup(t *testing.T) {

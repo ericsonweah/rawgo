@@ -8,13 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/pm"
-	"rawgo.local/primitives/proxy"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/proxy"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // DeployManager integrates primitives/deploy (content-addressable OCI tar+gzip layer & manifest builder,

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/olap"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/olap"
 )
 
 // OLAPManager integrates the standalone Columnar OLAP SQL Query Planner, Cost-Based Optimizer,

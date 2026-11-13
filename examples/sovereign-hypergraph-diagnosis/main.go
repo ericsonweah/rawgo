@@ -17,13 +17,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/datalog"
-	"rawgo.local/primitives/hypergraph"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/provenance"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tutte"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/datalog"
+	"github.com/ericsonweah/rawgo/primitives/hypergraph"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/provenance"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tutte"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // RepairCard represents a minimal hitting-set fault diagnosis card on the Stratosphere v0.7 Kanban board.

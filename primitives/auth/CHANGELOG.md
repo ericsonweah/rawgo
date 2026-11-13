@@ -1,6 +1,6 @@
 # Changelog (`rawgo-auth`)
 
-All notable changes to `rawgo.local/primitives/auth` are documented in this file.
+All notable changes to `github.com/ericsonweah/rawgo/primitives/auth` are documented in this file.
 
 ## `v0.3.0` — FIDO2 / WebAuthn Passkeys & Multi-Provider OAuth 2.0 + PKCE SSO
 
@@ -18,7 +18,7 @@ All notable changes to `rawgo.local/primitives/auth` are documented in this file
 ## `v0.2.0` — Production & Publication Readiness Release
 
 ### Added
-- **Standalone Module (`rawgo.local/primitives/auth`)**:
+- **Standalone Module (`github.com/ericsonweah/rawgo/primitives/auth`)**:
   - 100% zero-third-party-dependency authentication and authorization engine with zero `require` and zero `replace` directives in `go.mod`.
 - **Identity & Account Lifecycle (`identity_store.go`)**:
   - `Account`, `Principal`, `AccountStatus` (`StatusActive`, `StatusUnverified`, `StatusLocked`, `StatusDisabled`), `AssuranceLevel` (`AssuranceAAL1`, `AssuranceAAL2`, `AssuranceAPIKey`), `AuthMethod`, and monotonic `SecurityEpoch`.

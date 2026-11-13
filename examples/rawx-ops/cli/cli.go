@@ -1,4 +1,4 @@
-// Package cli builds the runnable non-web rawx-ops CLI using rawgo.local/primitives/console.
+// Package cli builds the runnable non-web rawx-ops CLI using github.com/ericsonweah/rawgo/primitives/console.
 package cli
 
 import (
@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/examples/rawx-ops/ops"
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/pm"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/examples/rawx-ops/ops"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 // BuildApp constructs the standalone rawx-ops console.App with zero global state.

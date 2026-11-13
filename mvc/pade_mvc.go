@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/pade"
+	"github.com/ericsonweah/rawgo/primitives/pade"
 )
 
 // PadeManager exposes Henri Pade [L/M] rational approximation, Wynn epsilon acceleration,
@@ -46,7 +46,7 @@ func (a *App) configurePadeIntegration() error {
 		bench, err := pade.Compute(pade.BuildStiffDampedOscillatorAndLogPadeBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/pade",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/pade",
 			"runs_served":                      m.runs.Load(),
 			"last_liouville_jacobi_rel_defect": math.Float64frombits(m.lastLJDefBits.Load()),
 			"higham13_identities_verified":     err == nil && bench.InverseIdentityVerified && bench.LiouvilleJacobiVerified && bench.SemigroupIdentityVerified,

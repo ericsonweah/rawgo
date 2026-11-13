@@ -1,4 +1,4 @@
-# `rawgo-cicd` (`rawgo.local/primitives/cicd` `v0.2.0`)
+# `rawgo-cicd` (`github.com/ericsonweah/rawgo/primitives/cicd` `v0.2.0`)
 
 **`rawgo-cicd`** is RawGo's zero-dependency, production-grade Continuous Integration, Continuous Delivery, and Deployment Automation primitive. It provides declarative JSON and programmatic pipeline definitions, matrix expansion, deterministic topological DAG planning, bounded concurrent execution, manual approval gates, secret-redacting log buffers, content-addressable SHA-256 artifact storage, SLSA-aligned Ed25519/HMAC-SHA256 build provenance attestations, and Rolling/Blue-Green/Canary deployment orchestration with automatic rollback.
 

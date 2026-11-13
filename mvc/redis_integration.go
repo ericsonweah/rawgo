@@ -5,9 +5,9 @@ import (
 	"io"
 	"time"
 
-	"rawgo.local/primitives/cache"
-	"rawgo.local/primitives/redis"
-	"rawgo.local/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/cache"
+	"github.com/ericsonweah/rawgo/primitives/redis"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 // RedisCacheBackend adapts a standalone *redis.Client into cache.DistributedBackend

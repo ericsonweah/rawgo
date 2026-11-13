@@ -1,7 +1,7 @@
-module rawgo.local/examples/polar-showcase
+module github.com/ericsonweah/rawgo/examples/polar-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/polar v0.0.0
+require github.com/ericsonweah/rawgo/primitives/polar v0.0.0
 
-replace rawgo.local/primitives/polar => ../../primitives/polar
+replace github.com/ericsonweah/rawgo/primitives/polar => ../../primitives/polar

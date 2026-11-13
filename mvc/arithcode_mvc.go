@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/arithcode"
+	"github.com/ericsonweah/rawgo/primitives/arithcode"
 )
 
 // ArithCodeManager exposes Witten-Neal-Cleary adaptive Fenwick-tree integer arithmetic coding,
@@ -46,7 +46,7 @@ func (a *App) configureArithCodeIntegration() error {
 		bench, err := arithcode.Compress(arithcode.BuildSkewedSourceArithmeticBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/arithcode",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/arithcode",
 			"runs_served":                m.runs.Load(),
 			"last_static_bits_per_byte":  math.Float64frombits(m.lastBPBBit.Load()),
 			"sub_bit_per_symbol_verified": err == nil && bench.SubBitPerSymbolVerified,

@@ -1,6 +1,6 @@
 # RawCloud — Sovereign Zero-Trust Cloud Control Plane
 
-`examples/rawcloud` is RawGo's flagship **41-primitive full-stack control plane**, composing the lean [`rawgo.local/mvc/core`](../../mvc/core) kernel with **all 6 opt-in domain packs** (`data`, `ai`, `protocol`, `ops`, `observability`, `commerce`) and **100% zero third-party dependencies** across Go and Vanilla Web ES Modules.
+`examples/rawcloud` is RawGo's flagship **41-primitive full-stack control plane**, composing the lean [`github.com/ericsonweah/rawgo/mvc/core`](../../mvc/core) kernel with **all 6 opt-in domain packs** (`data`, `ai`, `protocol`, `ops`, `observability`, `commerce`) and **100% zero third-party dependencies** across Go and Vanilla Web ES Modules.
 
 ## Active Architecture (41 Primitives, Zero Root `mvc` Import)
 

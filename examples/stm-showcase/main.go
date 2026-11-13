@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/stm"
+	"github.com/ericsonweah/rawgo/primitives/stm"
 )
 
 func runDemo() (int, int, error) {

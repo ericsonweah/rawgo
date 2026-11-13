@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/support"
+	"github.com/ericsonweah/rawgo/primitives/support"
 )
 
 func TestSetAlgebraAndDeterministicSort(t *testing.T) {

@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/geo"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/geo"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
 )
 
 // SpatialManager integrates the standalone Hilbert R-Tree Spatial Index &

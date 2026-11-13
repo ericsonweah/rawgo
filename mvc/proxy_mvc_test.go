@@ -9,22 +9,22 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/proxy"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/proxy"
 )
 
 func TestProxyMVCIntegrationAndDiscoveryBridge(t *testing.T) {
 	// 1. Verify "proxy" is registered in IntegratedPrimitives()
 	found := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "proxy" && p.ModulePath == "rawgo.local/primitives/proxy" {
+		if p.Name == "proxy" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/proxy" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected rawgo.local/primitives/proxy in IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/proxy in IntegratedPrimitives()")
 	}
 
 	// 2. Start two test upstream servers

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/crypto"
+	"github.com/ericsonweah/rawgo/primitives/crypto"
 )
 
 func newShowcaseHandler() (http.Handler, error) {

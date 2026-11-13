@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/bem"
+	"github.com/ericsonweah/rawgo/primitives/bem"
 )
 
 func runDemo() (bem.BEMResult, error) {

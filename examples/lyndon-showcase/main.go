@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/lyndon"
+	"github.com/ericsonweah/rawgo/primitives/lyndon"
 )
 
 func runShowcase() (lyndon.AnalyzeResult, error) {

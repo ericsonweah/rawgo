@@ -1,7 +1,7 @@
-module rawgo.local/examples/sqp-showcase
+module github.com/ericsonweah/rawgo/examples/sqp-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/sqp v0.0.0
+require github.com/ericsonweah/rawgo/primitives/sqp v0.0.0
 
-replace rawgo.local/primitives/sqp => ../../primitives/sqp
+replace github.com/ericsonweah/rawgo/primitives/sqp => ../../primitives/sqp

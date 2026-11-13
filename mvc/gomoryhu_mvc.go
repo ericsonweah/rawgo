@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/gomoryhu"
-	"rawgo.local/primitives/mesh"
+	"github.com/ericsonweah/rawgo/primitives/gomoryhu"
+	"github.com/ericsonweah/rawgo/primitives/mesh"
 )
 
 // GomoryHuManager coordinates Gomory-Hu / Gusfield all-pairs minimum s-t cut tree construction in MVC.

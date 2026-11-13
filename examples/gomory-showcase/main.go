@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/gomory"
+	"github.com/ericsonweah/rawgo/primitives/gomory"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/gomory",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/gomory",
 		"chvatal_gomory_polytope": map[string]any{
 			"initial_lp_objective":              poly.InitialLPObjective,
 			"optimal_integer_objective":         poly.OptimalIntegerObjective,

@@ -1,4 +1,4 @@
-// Package main demonstrates an ordinary Go HTTP service using rawgo.local/primitives/config
+// Package main demonstrates an ordinary Go HTTP service using github.com/ericsonweah/rawgo/primitives/config
 // directly—without RawGo MVC, rawgo-dotenv, or any sibling RawGo primitive—covering layered
 // sources, CLI flags, typed struct decoding, pre-startup validation, point-in-time snapshots,
 // atomic hot-reload with rollback safety, and deterministic resource cleanup.
@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 // ServiceSettings represents the strongly typed hierarchical configuration decoded

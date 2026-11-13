@@ -1,6 +1,6 @@
 package opt
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/cmaes
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/cmaes
 // (Nikolaus Hansen & Andreas Ostermeier (mu/mu_W, lambda)-CMA-ES derivative-free covariance adaptation).
 
 import (

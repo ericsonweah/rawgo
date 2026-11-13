@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/microservice"
+	"github.com/ericsonweah/rawgo/primitives/microservice"
 )
 
 func FuzzParseTraceParentAndHMACAuth(f *testing.F) {

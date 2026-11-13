@@ -1,7 +1,7 @@
-module rawgo.local/examples/sais-showcase
+module github.com/ericsonweah/rawgo/examples/sais-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/sais v0.1.0
+require github.com/ericsonweah/rawgo/primitives/sais v0.1.0
 
-replace rawgo.local/primitives/sais => ../../primitives/sais
+replace github.com/ericsonweah/rawgo/primitives/sais => ../../primitives/sais

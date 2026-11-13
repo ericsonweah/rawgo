@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/kalmansmooth"
+	"github.com/ericsonweah/rawgo/primitives/kalmansmooth"
 )
 
 func TestKalmanSmoothShowcase(t *testing.T) {

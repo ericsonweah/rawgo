@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/test"
+	"github.com/ericsonweah/rawgo/primitives/test"
 )
 
 func ExampleEqual() {

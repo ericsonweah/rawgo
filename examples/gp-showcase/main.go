@@ -6,7 +6,7 @@ import (
 	"math"
 	"os"
 
-	"rawgo.local/primitives/gp"
+	"github.com/ericsonweah/rawgo/primitives/gp"
 )
 
 func runReport() (map[string]any, error) {

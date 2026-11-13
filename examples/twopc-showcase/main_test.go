@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/twopc"
+	"github.com/ericsonweah/rawgo/primitives/twopc"
 )
 
 func TestRunDemo(t *testing.T) {

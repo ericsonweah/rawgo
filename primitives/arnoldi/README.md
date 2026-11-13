@@ -1,4 +1,4 @@
-# rawgo.local/primitives/arnoldi
+# github.com/ericsonweah/rawgo/primitives/arnoldi
 
 Zero-third-party-dependency standalone **Walter Edwin Arnoldi (1951) Non-Symmetric Krylov Upper-Hessenberg Reduction**, **Saad-Schultz (1986) Generalized Minimal Residual (`GMRES(m)`) Linear Solver with Progressive Givens Rotations**, **Shifted Hessenberg Real-Schur Complex Ritz Eigenvalue Extraction**, and **Arnoldi Relation / Monotonic Residual Verifier** primitive.
 

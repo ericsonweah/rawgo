@@ -18,10 +18,10 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/primitives/store"
-	rawtcp "rawgo.local/primitives/tcp"
-	rawudp "rawgo.local/primitives/udp"
-	rawws "rawgo.local/primitives/ws"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 func main() {

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/logger` (`rawgo-logger`)
+# `github.com/ericsonweah/rawgo/primitives/logger` (`rawgo-logger`)
 
 `rawgo-logger` is a 100% zero-third-party-dependency, production-hardened structured logging primitive for Go built on `log/slog`.
 
@@ -82,7 +82,7 @@ import (
 	"log/slog"
 	"os"
 
-	"rawgo.local/primitives/logger"
+	"github.com/ericsonweah/rawgo/primitives/logger"
 )
 
 func main() {

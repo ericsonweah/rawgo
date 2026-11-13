@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/etdrk4"
+	"github.com/ericsonweah/rawgo/primitives/etdrk4"
 )
 
 func TestETDRK4ShowcaseBenchmarks(t *testing.T) {

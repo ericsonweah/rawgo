@@ -948,7 +948,7 @@ func computeRespTranscriptHash(sessionID, initiatorID, responderID, ephPubHex, s
 
 // -----------------------------------------------------------------------------
 // Native RFC 8439 ChaCha20-Poly1305 & Noise HKDF-SHA256
-// (Origin: rawgo.local/primitives/crypto/chacha20poly1305.go & noise_kdf.go)
+// (Origin: github.com/ericsonweah/rawgo/primitives/crypto/chacha20poly1305.go & noise_kdf.go)
 // -----------------------------------------------------------------------------
 
 func noiseHKDF2(chainingKey, inputKeyMaterial []byte) (ck, k1 [32]byte) {

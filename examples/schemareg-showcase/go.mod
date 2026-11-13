@@ -1,7 +1,7 @@
-module rawgo.local/examples/schemareg-showcase
+module github.com/ericsonweah/rawgo/examples/schemareg-showcase
 
 go 1.27
 
-require rawgo.local/primitives/schemareg v0.1.0
+require github.com/ericsonweah/rawgo/primitives/schemareg v0.1.0
 
-replace rawgo.local/primitives/schemareg => ../../primitives/schemareg
+replace github.com/ericsonweah/rawgo/primitives/schemareg => ../../primitives/schemareg

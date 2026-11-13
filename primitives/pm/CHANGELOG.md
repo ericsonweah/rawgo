@@ -1,4 +1,4 @@
-# Changelog — `rawgo-pm` (`rawgo.local/primitives/pm`)
+# Changelog — `rawgo-pm` (`github.com/ericsonweah/rawgo/primitives/pm`)
 
 ## `v0.1.0` — 2026-11-04
 

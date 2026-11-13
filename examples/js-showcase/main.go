@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/js"
+	"github.com/ericsonweah/rawgo/primitives/js"
 )
 
 type Task struct {

@@ -11,16 +11,16 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/graphql"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/realtime"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/store"
-	rawtcp "rawgo.local/primitives/tcp"
-	rawunified "rawgo.local/primitives/unified"
-	"rawgo.local/primitives/vector"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/graphql"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/vector"
 )
 
 // PresenceSubscribeRequest configures a presence channel subscription (with optional member join).

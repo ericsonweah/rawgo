@@ -1,7 +1,7 @@
-module rawgo.local/examples/mpc-showcase
+module github.com/ericsonweah/rawgo/examples/mpc-showcase
 
 go 1.24.0
 
-require rawgo.local/primitives/mpc v0.1.0
+require github.com/ericsonweah/rawgo/primitives/mpc v0.1.0
 
-replace rawgo.local/primitives/mpc => ../../primitives/mpc
+replace github.com/ericsonweah/rawgo/primitives/mpc => ../../primitives/mpc

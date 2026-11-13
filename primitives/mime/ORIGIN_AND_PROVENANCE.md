@@ -2,7 +2,7 @@
 
 ## 1. Ownership & Dependency Provenance
 
-- **Module Path**: `rawgo.local/primitives/mime`
+- **Module Path**: `github.com/ericsonweah/rawgo/primitives/mime`
 - **Version**: `v0.1.0`
 - **Origin**: 100% first-party RawGo-owned implementation written natively against the Go standard library (`go 1.27`).
 - **Third-Party Dependencies**: **Zero** (`0` `require` directives, `0` `replace` directives, `0` `golang.org/x/...` packages, `0` vendored/copied third-party libraries, `0` CGo libraries).

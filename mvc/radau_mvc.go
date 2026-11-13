@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/radau"
+	"github.com/ericsonweah/rawgo/primitives/radau"
 )
 
 // RadauManager exposes Hairer & Wanner's 3-stage Order-5 L-stable Radau IIA stiff ODE
@@ -46,7 +46,7 @@ func (a *App) configureRadauIntegration() error {
 		bench, err := radau.Integrate(radau.BuildRobertsonIndex1DAEBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/radau",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/radau",
 			"runs_served":                m.runs.Load(),
 			"last_algebraic_or_exact_err": math.Float64frombits(m.lastErrBits.Load()),
 			"tableau_order5_verified":    err == nil && bench.TableauOrder5Verified,

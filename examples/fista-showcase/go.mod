@@ -1,7 +1,7 @@
-module rawgo.local/examples/fista-showcase
+module github.com/ericsonweah/rawgo/examples/fista-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/fista v0.1.0
+require github.com/ericsonweah/rawgo/primitives/fista v0.1.0
 
-replace rawgo.local/primitives/fista => ../../primitives/fista
+replace github.com/ericsonweah/rawgo/primitives/fista => ../../primitives/fista

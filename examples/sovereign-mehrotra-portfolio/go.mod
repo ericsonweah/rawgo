@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-mehrotra-portfolio
+module github.com/ericsonweah/rawgo/examples/sovereign-mehrotra-portfolio
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/arnoldi v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/mehrotra v0.0.0
-	rawgo.local/primitives/opt v0.0.0
-	rawgo.local/primitives/riccati v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/arnoldi v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/mehrotra v0.0.0
+	github.com/ericsonweah/rawgo/primitives/opt v0.0.0
+	github.com/ericsonweah/rawgo/primitives/riccati v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/arnoldi => ../../primitives/arnoldi
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/mehrotra => ../../primitives/mehrotra
-	rawgo.local/primitives/opt => ../../primitives/opt
-	rawgo.local/primitives/riccati => ../../primitives/riccati
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/arnoldi => ../../primitives/arnoldi
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/mehrotra => ../../primitives/mehrotra
+	github.com/ericsonweah/rawgo/primitives/opt => ../../primitives/opt
+	github.com/ericsonweah/rawgo/primitives/riccati => ../../primitives/riccati
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

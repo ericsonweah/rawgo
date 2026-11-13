@@ -7,4 +7,4 @@
   - Standalone consumption demonstrated in `examples/hash-showcase`.
   - MVC composition demonstrated in `mvc/hash_mvc.go` and `mvc/hash_mvc_test.go`.
 - [x] **Documentation & License**: Includes `LICENSE` (MIT), `doc.go`, `README.md`, `SECURITY.md`, `PERFORMANCE.md`, and `CHANGELOG.md`.
-- [ ] **Public Module Path Replacement**: Replace `rawgo.local/primitives/hash` with the canonical public module path when public repository metadata is finalized.
+- [ ] **Public Module Path Replacement**: Replace `github.com/ericsonweah/rawgo/primitives/hash` with the canonical public module path when public repository metadata is finalized.

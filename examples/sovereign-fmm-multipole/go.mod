@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-fmm-multipole
+module github.com/ericsonweah/rawgo/examples/sovereign-fmm-multipole
 
 go 1.27
 
 require (
-	rawgo.local/primitives/bem v0.0.0
-	rawgo.local/primitives/fmm v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/spatial v0.0.0
-	rawgo.local/primitives/view v0.0.0
-	rawgo.local/primitives/voronoi v0.0.0
-	rawgo.local/primitives/vortex v0.0.0
+	github.com/ericsonweah/rawgo/primitives/bem v0.0.0
+	github.com/ericsonweah/rawgo/primitives/fmm v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/spatial v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/voronoi v0.0.0
+	github.com/ericsonweah/rawgo/primitives/vortex v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/bem => ../../primitives/bem
-	rawgo.local/primitives/fmm => ../../primitives/fmm
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/spatial => ../../primitives/spatial
-	rawgo.local/primitives/view => ../../primitives/view
-	rawgo.local/primitives/voronoi => ../../primitives/voronoi
-	rawgo.local/primitives/vortex => ../../primitives/vortex
+	github.com/ericsonweah/rawgo/primitives/bem => ../../primitives/bem
+	github.com/ericsonweah/rawgo/primitives/fmm => ../../primitives/fmm
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/spatial => ../../primitives/spatial
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/voronoi => ../../primitives/voronoi
+	github.com/ericsonweah/rawgo/primitives/vortex => ../../primitives/vortex
 )

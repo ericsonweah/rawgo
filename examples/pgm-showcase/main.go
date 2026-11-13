@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/pgm"
+	"github.com/ericsonweah/rawgo/primitives/pgm"
 )
 
 func runShowcase() (float64, []int, error) {

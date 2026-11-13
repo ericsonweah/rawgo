@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/validation"
 )
 
 func (app *App) configureValidatorIntegration() error {

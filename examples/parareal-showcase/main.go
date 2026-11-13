@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/parareal"
+	"github.com/ericsonweah/rawgo/primitives/parareal"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive":                 "rawgo.local/primitives/parareal",
+		"primitive":                 "github.com/ericsonweah/rawgo/primitives/parareal",
 		"tercentennial_primitive_id": 300,
 		"viscous_heat_parareal": map[string]any{
 			"num_slices_p":                                  heat.NumSlicesP,

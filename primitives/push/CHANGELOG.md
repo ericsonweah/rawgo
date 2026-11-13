@@ -1,4 +1,4 @@
-# Changelog — `rawgo-push` (`rawgo.local/primitives/push`)
+# Changelog — `rawgo-push` (`github.com/ericsonweah/rawgo/primitives/push`)
 
 ## [v0.1.0] - 2026-11-06
 

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/knuthbendix"
+	"github.com/ericsonweah/rawgo/primitives/knuthbendix"
 )
 
 func runSummary() (map[string]any, error) {
@@ -14,7 +14,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive":                        "rawgo.local/primitives/knuthbendix",
+		"primitive":                        "github.com/ericsonweah/rawgo/primitives/knuthbendix",
 		"ordering":                         res.Ordering,
 		"completed_rule_count":             res.CompletedRuleCount,
 		"critical_pairs_generated":         res.CriticalPairsGenerated,

@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/sharding"
+	"github.com/ericsonweah/rawgo/primitives/sharding"
 )
 
 func runDemo() (string, int32, int) {

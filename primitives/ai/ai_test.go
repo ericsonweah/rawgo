@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/ai"
 )
 
 type IncidentReport struct {

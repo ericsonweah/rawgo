@@ -1,7 +1,7 @@
-module rawgo.local/examples/treewidth-showcase
+module github.com/ericsonweah/rawgo/examples/treewidth-showcase
 
 go 1.27
 
-require rawgo.local/primitives/treewidth v0.1.0
+require github.com/ericsonweah/rawgo/primitives/treewidth v0.1.0
 
-replace rawgo.local/primitives/treewidth => ../../primitives/treewidth
+replace github.com/ericsonweah/rawgo/primitives/treewidth => ../../primitives/treewidth

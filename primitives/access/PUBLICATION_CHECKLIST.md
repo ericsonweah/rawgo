@@ -2,7 +2,7 @@
 
 ## 1. Local Release Candidate Metadata
 
-- **Local Module Path**: `rawgo.local/primitives/access`
+- **Local Module Path**: `github.com/ericsonweah/rawgo/primitives/access`
 - **Target Release Version**: `v0.2.0`
 - **Go Toolchain Baseline**: `go 1.27` (`go1.27.3 darwin/amd64` verified)
 - **License**: MIT ([`LICENSE`](LICENSE))
@@ -11,7 +11,7 @@
 
 ## 2. Verification Gates
 
-- [x] **Zero Third-Party Dependencies**: `primitives/access/go.mod` has 0 `require` and 0 `replace` directives; `go list -deps -test ./...` contains only Go standard library packages and `rawgo.local/primitives/access`.
+- [x] **Zero Third-Party Dependencies**: `primitives/access/go.mod` has 0 `require` and 0 `replace` directives; `go list -deps -test ./...` contains only Go standard library packages and `github.com/ericsonweah/rawgo/primitives/access`.
 - [x] **Complete Standalone Isolation**: Verified via `sh scripts/verify_isolation.sh` in a temporary directory outside the repository with `GOWORK=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0` and an empty `GOMODCACHE`.
 - [x] **Unit & Negative Security Tests**: All tests in `rbac_scopes_ownership_test.go`, `rebac_delegation_concurrency_test.go`, and `http_workflows_negative_test.go` pass.
 - [x] **Race Detector**: `GOWORK=off GOPROXY=off GOSUMDB=off go test -race ./...` passes with 0 data races.

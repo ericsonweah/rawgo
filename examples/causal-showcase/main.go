@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/causal"
+	"github.com/ericsonweah/rawgo/primitives/causal"
 )
 
 type backdoorRequest struct {

@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
 )
 
 // ReserveInventoryReq is the typed request contract for inventory.InventoryService/Reserve.

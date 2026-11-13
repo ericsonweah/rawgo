@@ -1,7 +1,7 @@
-module rawgo.local/examples/petri-showcase
+module github.com/ericsonweah/rawgo/examples/petri-showcase
 
 go 1.24.0
 
-require rawgo.local/primitives/petri v0.1.0
+require github.com/ericsonweah/rawgo/primitives/petri v0.1.0
 
-replace rawgo.local/primitives/petri => ../../primitives/petri
+replace github.com/ericsonweah/rawgo/primitives/petri => ../../primitives/petri

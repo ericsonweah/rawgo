@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/provenance"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/scheduler"
-	"rawgo.local/primitives/shapley"
-	"rawgo.local/primitives/treewidth"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/provenance"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/shapley"
+	"github.com/ericsonweah/rawgo/primitives/treewidth"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // OrganExchangeAuditReport captures the national kidney paired donation (KPD) and living-donor

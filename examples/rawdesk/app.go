@@ -23,18 +23,18 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/mvc/core"
-	aipack "rawgo.local/mvc/packs/ai"
-	datapack "rawgo.local/mvc/packs/data"
-	protocolpack "rawgo.local/mvc/packs/protocol"
-	rawai "rawgo.local/primitives/ai"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/mcp"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/security"
-	rawsql "rawgo.local/primitives/sql"
-	"rawgo.local/primitives/vector"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
+	datapack "github.com/ericsonweah/rawgo/mvc/packs/data"
+	protocolpack "github.com/ericsonweah/rawgo/mvc/packs/protocol"
+	rawai "github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/vector"
 )
 
 const (
@@ -57,7 +57,7 @@ type DeskOptions struct {
 }
 
 // sqliteBuilderDialect implements rawsql.Dialect for ?-placeholder SQLite statements
-// without importing root rawgo.local/mvc (preserving mvc/core's lean dependency graph).
+// without importing root github.com/ericsonweah/rawgo/mvc (preserving mvc/core's lean dependency graph).
 type sqliteBuilderDialect struct{}
 
 func (sqliteBuilderDialect) Name() string { return "sqlite" }
@@ -1147,7 +1147,7 @@ func (d *DeskApp) registerOperations() {
 func (d *DeskApp) computeStats(ctx context.Context) (*DeskStats, error) {
 	st := &DeskStats{
 		AppName:          d.Core.Config.String("APP_NAME", "RawDesk"),
-		Kernel:           "rawgo.local/mvc/core",
+		Kernel:           "github.com/ericsonweah/rawgo/mvc/core",
 		ActivePrimitives: len(d.Core.ActivePrimitives()),
 		Extensions:       d.Core.ExtensionNames(),
 		SearchDocs:       d.Data.Search.Stats().Documents,

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/ergodic"
+	"github.com/ericsonweah/rawgo/primitives/ergodic"
 )
 
 // ErgodicManager exposes Discrete-Time Markov Chain stationary distribution, Kemeny's constant,

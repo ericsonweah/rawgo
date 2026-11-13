@@ -1,6 +1,6 @@
 package graph
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/yen
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/yen
 // (Jin Y. Yen O(K*V*(E + V log V)) loop-free K-shortest simple paths and Eppstein sidetrack walks).
 
 import (

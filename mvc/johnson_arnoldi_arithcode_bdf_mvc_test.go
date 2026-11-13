@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/arithcode"
-	"rawgo.local/primitives/arnoldi"
-	"rawgo.local/primitives/bdf"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/entropy"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/johnson"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/arithcode"
+	"github.com/ericsonweah/rawgo/primitives/arnoldi"
+	"github.com/ericsonweah/rawgo/primitives/bdf"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/entropy"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/johnson"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/solver"
 )
 
 func TestMVCJohnsonAPSPArnoldiGMRESArithCodeAndGearBDFEndToEnd(t *testing.T) {

@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/hopcroft"
-	"rawgo.local/primitives/kripke"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/hopcroft"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // QuotientAutomatonRow represents a row in the Stratosphere v0.7 LiveDataGrid for Hopcroft DFA, Kripke CTL, and CDCL stages.

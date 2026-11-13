@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rawgo.local/primitives/highlight"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
 )
 
 func ExampleHighlighter_Tokenize() {

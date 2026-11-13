@@ -1,7 +1,7 @@
-module rawgo.local/examples/mincostflow-showcase
+module github.com/ericsonweah/rawgo/examples/mincostflow-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/mincostflow v0.0.0
+require github.com/ericsonweah/rawgo/primitives/mincostflow v0.0.0
 
-replace rawgo.local/primitives/mincostflow => ../../primitives/mincostflow
+replace github.com/ericsonweah/rawgo/primitives/mincostflow => ../../primitives/mincostflow

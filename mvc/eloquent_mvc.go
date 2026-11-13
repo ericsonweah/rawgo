@@ -11,16 +11,16 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/realtime"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
-	"rawgo.local/primitives/vector"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/vector"
 )
 
 // Model starts a new Eloquent v2.0 *store.ModelQuery[T] bound to app.DB through the
-// standalone rawgo.local/primitives/store public API.
+// standalone github.com/ericsonweah/rawgo/primitives/store public API.
 func Model[T any](app *App) *store.ModelQuery[T] {
 	if app == nil || app.DB == nil {
 		return store.Model[T](nil)

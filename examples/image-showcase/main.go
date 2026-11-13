@@ -10,7 +10,7 @@ import (
 	"os"
 	"strconv"
 
-	rawimage "rawgo.local/primitives/image"
+	rawimage "github.com/ericsonweah/rawgo/primitives/image"
 )
 
 func generateHeroSource(w, h int) *image.NRGBA {

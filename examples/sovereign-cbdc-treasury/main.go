@@ -7,14 +7,14 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/bft"
-	"rawgo.local/primitives/ipa"
-	"rawgo.local/primitives/ledger"
-	"rawgo.local/primitives/orderbook"
-	"rawgo.local/primitives/payment"
-	"rawgo.local/primitives/reedsolomon"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bft"
+	"github.com/ericsonweah/rawgo/primitives/ipa"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
+	"github.com/ericsonweah/rawgo/primitives/orderbook"
+	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/reedsolomon"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // CBDCTreasuryReport captures the end-to-end verification of Sovereign Central Bank Digital Currency (CBDC),

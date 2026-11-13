@@ -8,13 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/observe"
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 func newTestOperationsApp(t *testing.T) *App {
@@ -227,11 +226,10 @@ func TestMVCSupervisedSubprocessExecutionAndMidFlightCancellation(t *testing.T) 
 		t.Fatalf("expected CancelAcknowledged=true after supervised subprocess exited")
 	}
 
-	// Verify the subprocess process group was completely terminated (ESRCH)
+	// Verify the subprocess process group was completely terminated (ESRCH on Unix)
 	if spawnedPID > 0 {
-		err := syscall.Kill(-spawnedPID, 0)
-		if !errors.Is(err, syscall.ESRCH) {
-			t.Fatalf("expected process group -%d to be dead (ESRCH), got %v", spawnedPID, err)
+		if err := isSupervisedProcessGroupDead(spawnedPID); err != nil {
+			t.Fatalf("expected process group -%d to be dead, got %v", spawnedPID, err)
 		}
 	}
 }
@@ -449,8 +447,8 @@ func TestMVCSupervisedSubprocessBoundedOutputGrandchildPipeAndSIGKILLEscalation(
 		t.Fatalf("expected step2Res.Terminated=true")
 	}
 	if sigtermIgnoredPID > 0 {
-		if err := syscall.Kill(-sigtermIgnoredPID, 0); !errors.Is(err, syscall.ESRCH) {
-			t.Fatalf("expected SIGTERM-ignoring process group -%d to be dead (ESRCH) after SIGKILL escalation, got %v", sigtermIgnoredPID, err)
+		if err := isSupervisedProcessGroupDead(sigtermIgnoredPID); err != nil {
+			t.Fatalf("expected SIGTERM-ignoring process group -%d to be dead after SIGKILL escalation, got %v", sigtermIgnoredPID, err)
 		}
 	}
 }
@@ -541,7 +539,7 @@ func TestMVCSSEStreamGapDetectionAndTerminalStateFallback(t *testing.T) {
 }
 
 // TestMVCNonForgeDataImportAndReportWorkflow verifies that mvc.App composes
-// rawgo.local/primitives/queue through its public API for an ordinary non-Forge
+// github.com/ericsonweah/rawgo/primitives/queue through its public API for an ordinary non-Forge
 // business workflow (catalog CSV import and summary report generation) with
 // bounded execution, step checkpoints, progress events, cancellation, and cleanup.
 func TestMVCNonForgeDataImportAndReportWorkflow(t *testing.T) {

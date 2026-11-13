@@ -1,6 +1,6 @@
 # `examples/concurrency-showcase` — Standalone `rawgo-concurrency` Consumer
 
-Demonstrates direct standalone consumption of `rawgo.local/primitives/concurrency` without `rawgo.local/mvc`:
+Demonstrates direct standalone consumption of `github.com/ericsonweah/rawgo/primitives/concurrency` without `github.com/ericsonweah/rawgo/mvc`:
 
 1. **Bounded Task Execution (`Executor`)**: Submitting typed tasks (`SubmitValue`) with shared weighted budgets and clean `Shutdown`.
 2. **Bounded Fan-Out & Cancellation (`TaskGroup` & `ResultGroup`)**: Cancelling sibling tasks on failure (`CancelOnError`) and collecting ordered results with bounded retention.

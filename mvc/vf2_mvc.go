@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/vf2"
+	"github.com/ericsonweah/rawgo/primitives/vf2"
 )
 
 // VF2Manager exposes Cordella-Foggia-Sansone-Vento VF2 graph/induced-subgraph isomorphism,
@@ -45,7 +45,7 @@ func (a *App) configureVF2Integration() error {
 		bench, err := vf2.Match(vf2.BuildPetersenIsomorphismBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/vf2",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/vf2",
 			"runs_served":                      m.runs.Load(),
 			"last_automorphism_count":          m.lastAutCnt.Load(),
 			"petersen_aut_120_verified":        err == nil && bench.PatternAutomorphismCount == 120 && bench.AutomorphismGroupVerified,

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/sdp"
+	"github.com/ericsonweah/rawgo/primitives/sdp"
 )
 
 // SDPManager exposes HKM Primal-Dual Semidefinite Programming (SDP), Goemans-Williamson 0.87856
@@ -45,7 +45,7 @@ func (a *App) configureSDPIntegration() error {
 		bench, err := sdp.SolveMaxCutGoemansWilliamson(sdp.BuildPentagonC5MaxCutBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                  "rawgo.local/primitives/sdp",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/sdp",
 			"solves_served":              m.solves.Load(),
 			"last_iterations":            m.lastIters.Load(),
 			"psd_cone_verified":          err == nil && bench.SDPResult.PSDConeVerified,

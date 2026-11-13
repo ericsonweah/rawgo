@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/benders"
+	"github.com/ericsonweah/rawgo/primitives/benders"
 )
 
 // BendersManager exposes Jacques F. Benders Two-Stage Stochastic & Mixed-Integer Decomposition
@@ -45,7 +45,7 @@ func (a *App) configureBendersIntegration() error {
 		bench, err := benders.Solve(benders.BuildStochasticCapacitatedFacilityBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                       "rawgo.local/primitives/benders",
+			"primitive":                       "github.com/ericsonweah/rawgo/primitives/benders",
 			"solves_served":                   m.solves.Load(),
 			"last_iterations":                 m.lastIters.Load(),
 			"monotone_lower_bounds_verified":  err == nil && bench.MonotoneLowerBoundsVerified,

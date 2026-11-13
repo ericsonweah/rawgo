@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/gametheory"
+	"github.com/ericsonweah/rawgo/primitives/gametheory"
 )
 
 func main() {

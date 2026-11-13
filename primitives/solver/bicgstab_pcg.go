@@ -1,6 +1,6 @@
 package solver
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/bicgstab
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/bicgstab
 // (Henk van der Vorst ILU(0)-BiCGSTAB & Hestenes-Stiefel IC(0)-PCG short-recurrence Krylov solvers).
 
 import (

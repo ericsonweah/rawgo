@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/hopcroft"
+	"github.com/ericsonweah/rawgo/primitives/hopcroft"
 )
 
 func runShowcase() (hopcroft.MinimizeResult, error) {

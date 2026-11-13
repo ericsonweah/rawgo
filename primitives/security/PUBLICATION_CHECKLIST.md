@@ -2,10 +2,10 @@
 
 ## 1. Module & Dependency Isolation
 
-- [x] **Module Path**: `rawgo.local/primitives/security` (local pre-publication path; ready for re-homing once a public module owner/repository is designated by the user).
+- [x] **Module Path**: `github.com/ericsonweah/rawgo/primitives/security` (local pre-publication path; ready for re-homing once a public module owner/repository is designated by the user).
 - [x] **Zero Third-Party Dependencies**: `primitives/security/go.mod` contains only `module` and `go 1.27` — zero `require` or `replace` directives, zero `golang.org/x/...` imports, zero CGo, and zero external tools.
 - [x] **Zero Sibling Primitive Coupling**: Verified via `GOWORK=off go list -deps .` and isolated temporary-directory copy build/test outside the repository tree.
-- [x] **Zero Hidden Global State**: Importing `rawgo.local/primitives/security` starts zero background goroutines, opens zero sockets, and mutates zero global state.
+- [x] **Zero Hidden Global State**: Importing `github.com/ericsonweah/rawgo/primitives/security` starts zero background goroutines, opens zero sockets, and mutates zero global state.
 
 ## 2. Verification & Adversarial Evidence
 
@@ -27,4 +27,4 @@
 
 ## 3. Unresolved Public Metadata (Local Handoff Boundary)
 
-- Public remote module path (currently `rawgo.local/primitives/security`) and SPDX license file await explicit user assignment before external module index publication.
+- Public remote module path (currently `github.com/ericsonweah/rawgo/primitives/security`) and SPDX license file await explicit user assignment before external module index publication.

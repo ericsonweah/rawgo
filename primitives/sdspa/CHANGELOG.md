@@ -2,7 +2,7 @@
 
 ## `v0.1.0` (2026-11-02)
 
-Initial production-grade standalone primitive release candidate (`rawgo.local/primitives/sdspa`):
+Initial production-grade standalone primitive release candidate (`github.com/ericsonweah/rawgo/primitives/sdspa`):
 
 - **Standalone Zero-Dependency Engine (`Engine`, `Config`)**:
   - `Engine.Wrap` HTTP middleware providing automatic HTML5 outlet extraction, `Vary` cache-safety headers, `Sec-Fetch-Site` Fetch Metadata defense, safe redirect validation, and session-epoch tracking.

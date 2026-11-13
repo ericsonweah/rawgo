@@ -1,8 +1,8 @@
-# `rawgo.local/primitives/notify` (`rawgo-notification` `v0.2.0`)
+# `github.com/ericsonweah/rawgo/primitives/notify` (`rawgo-notification` `v0.2.0`)
 
 Standalone, 100% zero-third-party-dependency notification decision, preference evaluation, quiet-hour policy, channel orchestration, bounded fan-out, and application-handler dispatch primitive for Go (`go1.27`).
 
-Importing `rawgo.local/primitives/notify` or constructing a `Dispatcher` (`New` / `NewDispatcher`) starts **zero** background goroutines, opens **zero** network sockets, registers **zero** global variables, and sends **zero** notifications.
+Importing `github.com/ericsonweah/rawgo/primitives/notify` or constructing a `Dispatcher` (`New` / `NewDispatcher`) starts **zero** background goroutines, opens **zero** network sockets, registers **zero** global variables, and sends **zero** notifications.
 
 ---
 

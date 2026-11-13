@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/tropical"
+	"github.com/ericsonweah/rawgo/primitives/tropical"
 )
 
 func main() {

@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/colors"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/highlight"
-	rawlogger "rawgo.local/primitives/logger"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/colors"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
+	rawlogger "github.com/ericsonweah/rawgo/primitives/logger"
 )
 
 func TestMVCColorsCompositionWithConsoleLoggerAndHighlighter(t *testing.T) {

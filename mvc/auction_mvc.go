@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/auction"
+	"github.com/ericsonweah/rawgo/primitives/auction"
 )
 
 // AuctionManager exposes Combinatorial VCG Clarke-pivot auction and Myerson reserve endpoints in MVC.

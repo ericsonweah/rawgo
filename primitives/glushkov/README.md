@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/glushkov`
+# `github.com/ericsonweah/rawgo/primitives/glushkov`
 
 Zero-dependency **Victor Glushkov Position Automaton ($O(|r|^2)$ $\varepsilon$-Free NFA Construction from Regular Expressions via `First`, `Last`, `Follow` & `Nullable` Sets) & Subset-Construction Determinization Verifier** primitive for the RawGo ecosystem.
 

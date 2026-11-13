@@ -6,13 +6,13 @@ import (
 	"math"
 	"net/http"
 
-	"rawgo.local/primitives/dkg"
-	"rawgo.local/primitives/lattice"
-	"rawgo.local/primitives/pqc"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/vault"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/zkp"
+	"github.com/ericsonweah/rawgo/primitives/dkg"
+	"github.com/ericsonweah/rawgo/primitives/lattice"
+	"github.com/ericsonweah/rawgo/primitives/pqc"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/zkp"
 )
 
 // PQCCryptanalysisReport summarizes the end-to-end verification of the Sovereign Post-Quantum Cryptanalysis,

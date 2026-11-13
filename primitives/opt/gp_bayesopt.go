@@ -1,5 +1,5 @@
 // Package opt includes self-contained Gaussian Process (Kriging) Expected Improvement Bayesian
-// Optimization incorporated from rawgo.local/primitives/gp per RawGo's zero-dependency policy.
+// Optimization incorporated from github.com/ericsonweah/rawgo/primitives/gp per RawGo's zero-dependency policy.
 package opt
 
 import "math"

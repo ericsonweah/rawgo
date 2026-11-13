@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 func FuzzCookieVerification(f *testing.F) {

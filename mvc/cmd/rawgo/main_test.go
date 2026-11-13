@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/bson"
-	"rawgo.local/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/bson"
+	"github.com/ericsonweah/rawgo/primitives/journal"
 )
 
 func TestRawGoCLIDoctorVerifyDepsAndScaffoldQualification(t *testing.T) {

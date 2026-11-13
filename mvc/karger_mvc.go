@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/karger"
+	"github.com/ericsonweah/rawgo/primitives/karger"
 )
 
 // KargerManager exposes primitives/karger through the MVC application layer.
@@ -41,7 +41,7 @@ func (a *App) configureKargerIntegration() error {
 		a.Router.Get("/_rawgo/karger/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":       "rawgo.local/primitives/karger",
+				"primitive":       "github.com/ericsonweah/rawgo/primitives/karger",
 				"status":          "ready",
 				"cuts":            mgr.cuts.Load(),
 				"last_cut_weight": math.Float64frombits(mgr.lastCutBits.Load()),

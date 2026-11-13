@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/lobpcg"
+	"github.com/ericsonweah/rawgo/primitives/lobpcg"
 )
 
 // LOBPCGManager exposes Andrew V. Knyazev's Locally Optimal Block Preconditioned Conjugate Gradient
@@ -45,7 +45,7 @@ func (a *App) configureLOBPCGIntegration() error {
 		bench, err := lobpcg.Solve(lobpcg.Build1DFEMVibrationGeneralizedEigenBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/lobpcg",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/lobpcg",
 			"solves_served":                    m.solves.Load(),
 			"last_iterations":                  m.lastIters.Load(),
 			"monotone_ritz_trace_verified":     err == nil && bench.MonotoneRitzTraceVerified,

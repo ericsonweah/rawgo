@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 type contextKVTestBackend struct {

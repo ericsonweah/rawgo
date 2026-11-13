@@ -6,11 +6,11 @@
 //
 // # Architectural Independence
 //
-// `rawgo-auth` (`rawgo.local/primitives/auth`) uses exclusively the Go standard
+// `rawgo-auth` (`github.com/ericsonweah/rawgo/primitives/auth`) uses exclusively the Go standard
 // library and self-contained RawGo-owned implementation code. It imports zero
 // third-party packages, zero `golang.org/x` modules, and zero sibling RawGo
 // primitives (`rawgo-session`, `rawgo-jwt`, `rawgo-hash`, `rawgo-security`,
-// `rawgo-store`, `rawgo-cache`, or `rawgo.local/mvc`).
+// `rawgo-store`, `rawgo-cache`, or `github.com/ericsonweah/rawgo/mvc`).
 //
 // # Core Responsibilities
 //

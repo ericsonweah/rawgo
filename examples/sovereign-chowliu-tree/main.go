@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/chowliu"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/nystrom"
-	"rawgo.local/primitives/pgm"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sinkhorn"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/chowliu"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/nystrom"
+	"github.com/ericsonweah/rawgo/primitives/pgm"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sinkhorn"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // ChowLiuStageRow summarizes one stage of the sovereign Chow-Liu Tree, Pearl BP, Sinkhorn OT & Nyström Studio.

@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/fem"
 )
 
 func runSummary() (fem.Solution, error) {

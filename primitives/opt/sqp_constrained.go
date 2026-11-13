@@ -1,6 +1,6 @@
 package opt
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/sqp
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/sqp
 // (Sequential Quadratic Programming SQP with Active-Set Convex QP, Powell Damped-BFGS, and Maratos SOC).
 
 import "math"

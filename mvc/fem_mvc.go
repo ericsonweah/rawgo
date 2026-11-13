@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/fem"
 )
 
 // FEMManager exposes 2D Courant P1 Galerkin Finite Element elliptic PDE solving endpoints in MVC.

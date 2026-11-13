@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/crypto"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/pqc"
+	"github.com/ericsonweah/rawgo/primitives/crypto"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/pqc"
 )
 
 // PQCManager integrates the standalone Post-Quantum Lattice Cryptography Engine

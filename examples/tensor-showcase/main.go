@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
 )
 
 func runDemo() (float64, float64, error) {

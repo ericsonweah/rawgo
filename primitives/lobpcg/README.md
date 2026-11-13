@@ -1,4 +1,4 @@
-# rawgo.local/primitives/lobpcg
+# github.com/ericsonweah/rawgo/primitives/lobpcg
 
 Zero-dependency standalone Go implementation of **Andrew V. Knyazev's Locally Optimal Block Preconditioned Conjugate Gradient (`LOBPCG`)** matrix-free symmetric generalized eigenvalue solver ($A x = \lambda B x$, $A = A^\top$, $B = B^\top \succ 0$):
 

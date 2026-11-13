@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"rawgo.local/primitives/bson"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/primitives/bson"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/rawmongo"
 )
 
 // ErrMongoNotConfigured is returned when a MongoDB operation is invoked on an App

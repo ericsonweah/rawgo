@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/bwt"
+	"github.com/ericsonweah/rawgo/primitives/bwt"
 )
 
 // BWTManager exposes primitives/bwt through the MVC application layer.
@@ -41,7 +41,7 @@ func (a *App) configureBWTIntegration() error {
 		a.Router.Get("/_rawgo/bwt/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":              "rawgo.local/primitives/bwt",
+				"primitive":              "github.com/ericsonweah/rawgo/primitives/bwt",
 				"status":                 "ready",
 				"transforms":             mgr.transforms.Load(),
 				"last_compression_ratio": math.Float64frombits(mgr.lastRatioBits.Load()),

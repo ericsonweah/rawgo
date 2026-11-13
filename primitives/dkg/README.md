@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/dkg`
+# `github.com/ericsonweah/rawgo/primitives/dkg`
 
 Zero-dependency Verifiable Secret Sharing (`Feldman VSS`), Dealerless Joint-Feldman Distributed Key Generation (`DKG`), and $t$-of-$n$ Threshold Schnorr Signing Engine:
 - **Feldman Verifiable Secret Sharing (`DealFeldmanVSS`, `VerifyFeldmanShare`)**: Homomorphic generator commitments $C_k = g^{a_k} \bmod p$ verifying $g^{s_i} \equiv \prod_{k=0}^{t-1} C_k^{i^k} \pmod p$.

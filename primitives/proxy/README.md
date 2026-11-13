@@ -1,8 +1,8 @@
-# rawgo-proxy (`rawgo.local/primitives/proxy`)
+# rawgo-proxy (`github.com/ericsonweah/rawgo/primitives/proxy`)
 
 `rawgo-proxy` is a standalone, zero-third-party-dependency HTTP/1.1, HTTPS, and HTTP/2 reverse-proxy primitive for Go. It extends `net/http`, `net/http/httputil.ReverseProxy`, and `http.Transport` with multi-pool backend selection, deterministic host/path/method/header routing, active and passive health checks, generation-fenced updates, connection draining across streaming bodies and upgraded tunnels, SSRF and DNS-rebinding defenses, opt-in budgeted retries, and structured operational visibility.
 
-- **Module Path**: `rawgo.local/primitives/proxy` (local first-party coordinate prior to public module path assignment)
+- **Module Path**: `github.com/ericsonweah/rawgo/primitives/proxy` (local first-party coordinate prior to public module path assignment)
 - **Version**: `v0.1.0`
 - **Supported Go Versions**: Go `1.27+` (verified on `go1.27.3`; compatible with standard-library `net/http` `1.22+` APIs)
 - **Dependencies**: 100% Go standard library (`0` third-party packages, `0` `golang.org/x/...` modules, `0` sibling RawGo primitive imports)
@@ -11,7 +11,7 @@
 
 ## 1. Installation & Standalone Guarantee
 
-`rawgo-proxy` is an independent Go module. Importing `rawgo.local/primitives/proxy` never starts background workers, opens sockets, registers global HTTP handlers, or mutates `http.DefaultTransport`.
+`rawgo-proxy` is an independent Go module. Importing `github.com/ericsonweah/rawgo/primitives/proxy` never starts background workers, opens sockets, registers global HTTP handlers, or mutates `http.DefaultTransport`.
 
 ```bash
 cd primitives/proxy
@@ -21,8 +21,8 @@ GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0 go test -v ./
 In a consuming application before external module publication, add a module dependency and local `replace` directive:
 
 ```go
-require rawgo.local/primitives/proxy v0.1.0
-replace rawgo.local/primitives/proxy => ../../primitives/proxy
+require github.com/ericsonweah/rawgo/primitives/proxy v0.1.0
+replace github.com/ericsonweah/rawgo/primitives/proxy => ../../primitives/proxy
 ```
 
 ---
@@ -38,7 +38,7 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/proxy"
+	"github.com/ericsonweah/rawgo/primitives/proxy"
 )
 
 func main() {

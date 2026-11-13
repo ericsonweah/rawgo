@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 var benchmarkJSONPayload = []byte(`{

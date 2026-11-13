@@ -6,7 +6,7 @@ import (
 	"html/template"
 	"strings"
 
-	"rawgo.local/primitives/html"
+	"github.com/ericsonweah/rawgo/primitives/html"
 )
 
 func ExampleDocument() {

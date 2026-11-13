@@ -6,11 +6,11 @@ import (
 	"errors"
 	"net/http"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/storage"
-	rawunified "rawgo.local/primitives/unified"
-	"rawgo.local/primitives/vcs"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/storage"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/vcs"
 )
 
 // VCSManager integrates primitives/vcs (Git-style content-addressable blob/tree/commit/tag store,

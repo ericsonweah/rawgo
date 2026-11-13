@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/eventsource"
+	"github.com/ericsonweah/rawgo/primitives/eventsource"
 )
 
 func runDemo() (eventsource.TimeTravelInspection, []eventsource.StateDiffEntry, error) {

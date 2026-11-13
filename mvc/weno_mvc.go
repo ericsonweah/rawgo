@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/weno"
+	"github.com/ericsonweah/rawgo/primitives/weno"
 )
 
 // WENOManager exposes Jiang-Shu WENO5-JS / Borges WENO5-Z 5th-order hyperbolic PDE simulation,
@@ -42,7 +42,7 @@ func (a *App) configureWENOIntegration() error {
 	a.Router.Get("/_rawgo/weno/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		bench, err := weno.RunWENO5ConvergenceAndShockBenchmark("weno5_z")
 		status := map[string]any{
-			"primitive":                  "rawgo.local/primitives/weno",
+			"primitive":                  "github.com/ericsonweah/rawgo/primitives/weno",
 			"simulations_served":         m.simulations.Load(),
 			"observed_order_l1":          bench.ObservedOrderL1,
 			"fifth_order_verified":       err == nil && bench.FifthOrderAccuracyVerified,

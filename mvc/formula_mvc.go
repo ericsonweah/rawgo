@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/formula"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/formula"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 // FormulaManager integrates the standalone Reactive Dataflow Spreadsheet & Financial

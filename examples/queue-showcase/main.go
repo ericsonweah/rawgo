@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 // PayoutPayload is a versioned typed job payload for standalone merchant payout settlements.

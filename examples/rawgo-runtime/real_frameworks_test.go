@@ -22,10 +22,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/rawgo-runtime/kernel"
-	"rawgo.local/primitives/bridge"
-	"rawgo.local/primitives/discovery"
-	"rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/examples/rawgo-runtime/kernel"
+	"github.com/ericsonweah/rawgo/primitives/bridge"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
+	"github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func resolveSiblingFrameworkRoot(envKey, relFallback, markerRel string) string {

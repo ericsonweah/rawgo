@@ -1,7 +1,7 @@
-module rawgo.local/examples/fmm-showcase
+module github.com/ericsonweah/rawgo/examples/fmm-showcase
 
 go 1.27
 
-require rawgo.local/primitives/fmm v0.1.0
+require github.com/ericsonweah/rawgo/primitives/fmm v0.1.0
 
-replace rawgo.local/primitives/fmm => ../../primitives/fmm
+replace github.com/ericsonweah/rawgo/primitives/fmm => ../../primitives/fmm

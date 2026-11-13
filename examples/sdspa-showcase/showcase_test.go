@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	showcase "rawgo.local/examples/sdspa-showcase"
-	"rawgo.local/primitives/sdspa"
+	showcase "github.com/ericsonweah/rawgo/examples/sdspa-showcase"
+	"github.com/ericsonweah/rawgo/primitives/sdspa"
 )
 
 func TestOrdinaryGoHTTPBaselineFormsMultipartAndAuthTransitions(t *testing.T) {

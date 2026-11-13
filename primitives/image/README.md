@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/image` (`v0.1.0`)
+# `github.com/ericsonweah/rawgo/primitives/image` (`v0.1.0`)
 
 Pure-Go image processing, decompression-bomb protection, Lanczos-3 resampling, EXIF privacy stripping, LQIP generation, and Core Web Vitals responsive HTML markup generation with zero third-party dependencies.
 

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/event"
 )
 
 func FuzzMatchesTopic(f *testing.F) {

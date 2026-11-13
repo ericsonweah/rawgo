@@ -1,27 +1,27 @@
-module rawgo.local/examples/sovereign-media-cdn
+module github.com/ericsonweah/rawgo/examples/sovereign-media-cdn
 
 go 1.27
 
 require (
-	rawgo.local/primitives/cdc v0.1.0
-	rawgo.local/primitives/entropy v0.1.0
-	rawgo.local/primitives/erasure v0.1.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/sharding v0.1.0
-	rawgo.local/primitives/sketch v0.1.0
-	rawgo.local/primitives/view v0.1.0
-	rawgo.local/primitives/wavelet v0.1.0
-	rawgo.local/primitives/webrtc v0.1.0
+	github.com/ericsonweah/rawgo/primitives/cdc v0.1.0
+	github.com/ericsonweah/rawgo/primitives/entropy v0.1.0
+	github.com/ericsonweah/rawgo/primitives/erasure v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/sharding v0.1.0
+	github.com/ericsonweah/rawgo/primitives/sketch v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/wavelet v0.1.0
+	github.com/ericsonweah/rawgo/primitives/webrtc v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/cdc => ../../primitives/cdc
-	rawgo.local/primitives/entropy => ../../primitives/entropy
-	rawgo.local/primitives/erasure => ../../primitives/erasure
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/sharding => ../../primitives/sharding
-	rawgo.local/primitives/sketch => ../../primitives/sketch
-	rawgo.local/primitives/view => ../../primitives/view
-	rawgo.local/primitives/wavelet => ../../primitives/wavelet
-	rawgo.local/primitives/webrtc => ../../primitives/webrtc
+	github.com/ericsonweah/rawgo/primitives/cdc => ../../primitives/cdc
+	github.com/ericsonweah/rawgo/primitives/entropy => ../../primitives/entropy
+	github.com/ericsonweah/rawgo/primitives/erasure => ../../primitives/erasure
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/sharding => ../../primitives/sharding
+	github.com/ericsonweah/rawgo/primitives/sketch => ../../primitives/sketch
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/wavelet => ../../primitives/wavelet
+	github.com/ericsonweah/rawgo/primitives/webrtc => ../../primitives/webrtc
 )

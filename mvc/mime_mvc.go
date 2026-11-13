@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	rawmime "rawgo.local/primitives/mime"
+	rawmime "github.com/ericsonweah/rawgo/primitives/mime"
 )
 
 func (a *App) configureMIMEIntegration() {

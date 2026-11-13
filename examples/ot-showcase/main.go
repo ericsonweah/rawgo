@@ -5,7 +5,7 @@ import (
 	"math"
 	"os"
 
-	"rawgo.local/primitives/ot"
+	"github.com/ericsonweah/rawgo/primitives/ot"
 )
 
 func main() {

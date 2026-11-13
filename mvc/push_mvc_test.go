@@ -11,23 +11,23 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/notify"
-	"rawgo.local/primitives/push"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/push"
 )
 
 func TestPushMVCIntegrationAndOperations(t *testing.T) {
 	// Verify manifest registration
 	foundInManifest := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "push" && p.ModulePath == "rawgo.local/primitives/push" && p.Version == "v0.1.0" {
+		if p.Name == "push" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/push" && p.Version == "v0.1.0" {
 			foundInManifest = true
 			break
 		}
 	}
 	if !foundInManifest {
-		t.Fatalf("expected rawgo.local/primitives/push v0.1.0 in IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/push v0.1.0 in IntegratedPrimitives()")
 	}
 
 	cfg := config.New()

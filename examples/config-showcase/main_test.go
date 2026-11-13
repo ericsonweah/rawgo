@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 func TestStandaloneConfigShowcaseLifecycleReloadAndRedaction(t *testing.T) {

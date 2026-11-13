@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/cyk"
-	"rawgo.local/primitives/earley"
-	rawhtml "rawgo.local/primitives/html"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/ukkonen"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/cyk"
+	"github.com/ericsonweah/rawgo/primitives/earley"
+	rawhtml "github.com/ericsonweah/rawgo/primitives/html"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/ukkonen"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // ProbabilisticGrammarRow represents a row in the Stratosphere v0.7 LiveDataGrid for PCFG / CFG engines.

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/etdrk4`
+# `github.com/ericsonweah/rawgo/primitives/etdrk4`
 
 Zero-dependency standalone Go primitive implementing the **Cox–Matthews (2002) & Kassam–Trefethen (2005) 4th-Order Exponential Time-Differencing Runge–Kutta (`ETDRK4`)** integrator for stiff semilinear ODEs and Fourier-pseudospectral PDEs:
 

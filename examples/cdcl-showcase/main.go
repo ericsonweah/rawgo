@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
 )
 
 func runShowcase() (cdcl.SATResult, error) {

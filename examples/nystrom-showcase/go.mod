@@ -1,7 +1,7 @@
-module rawgo.local/examples/nystrom-showcase
+module github.com/ericsonweah/rawgo/examples/nystrom-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/nystrom v0.0.0
+require github.com/ericsonweah/rawgo/primitives/nystrom v0.0.0
 
-replace rawgo.local/primitives/nystrom => ../../primitives/nystrom
+replace github.com/ericsonweah/rawgo/primitives/nystrom => ../../primitives/nystrom

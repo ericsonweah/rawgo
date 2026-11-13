@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/actor`
+# `github.com/ericsonweah/rawgo/primitives/actor`
 
 Zero-dependency Erlang/Akka-style actor system, priority/bounded mailboxes, `OneForOne` & `AllForOne` supervision trees, dead-letter office, virtual grain activation, and location-transparent remote messaging for Go.
 

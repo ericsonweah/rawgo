@@ -1,4 +1,4 @@
-# rawgo.local/primitives/knuthbendix
+# github.com/ericsonweah/rawgo/primitives/knuthbendix
 
 Zero-third-party-dependency standalone **Donald Knuth & Peter Bendix (1970) Equational Term-Rewriting Completion**, **Lexicographic Path Ordering (`LPO`)**, **Knuth-Bendix Ordering (`KBO`)**, **Robinson Unification Critical-Pair Deduction**, **Huet Interreduction**, and **Newman's Lemma Confluence & Word-Problem Verifier** primitive.
 

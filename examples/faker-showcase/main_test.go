@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/faker"
+	"github.com/ericsonweah/rawgo/primitives/faker"
 )
 
 func TestStandaloneFakerShowcaseEndpoints(t *testing.T) {

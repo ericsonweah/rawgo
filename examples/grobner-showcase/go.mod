@@ -1,7 +1,7 @@
-module rawgo.local/examples/grobner-showcase
+module github.com/ericsonweah/rawgo/examples/grobner-showcase
 
 go 1.25.0
 
-require rawgo.local/primitives/grobner v0.1.0
+require github.com/ericsonweah/rawgo/primitives/grobner v0.1.0
 
-replace rawgo.local/primitives/grobner => ../../primitives/grobner
+replace github.com/ericsonweah/rawgo/primitives/grobner => ../../primitives/grobner

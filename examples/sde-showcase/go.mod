@@ -1,7 +1,7 @@
-module rawgo.local/examples/sde-showcase
+module github.com/ericsonweah/rawgo/examples/sde-showcase
 
 go 1.25.0
 
-require rawgo.local/primitives/sde v0.1.0
+require github.com/ericsonweah/rawgo/primitives/sde v0.1.0
 
-replace rawgo.local/primitives/sde => ../../primitives/sde
+replace github.com/ericsonweah/rawgo/primitives/sde => ../../primitives/sde

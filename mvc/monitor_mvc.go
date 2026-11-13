@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/notify"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/telemetry"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func (app *App) configureMonitorIntegration() error {

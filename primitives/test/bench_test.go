@@ -57,11 +57,11 @@ func BenchmarkHTTPHandlerClientGet(b *testing.B) {
 
 func BenchmarkParseTestJSONStream(b *testing.B) {
 	stream := strings.Join([]string{
-		`{"Action":"start","Package":"rawgo.local/primitives/test"}`,
-		`{"Action":"run","Package":"rawgo.local/primitives/test","Test":"TestFast"}`,
-		`{"Action":"output","Package":"rawgo.local/primitives/test","Test":"TestFast","Output":"--- PASS: TestFast (0.00s)\n"}`,
-		`{"Action":"pass","Package":"rawgo.local/primitives/test","Test":"TestFast","Elapsed":0.001}`,
-		`{"Action":"pass","Package":"rawgo.local/primitives/test","Elapsed":0.002}`,
+		`{"Action":"start","Package":"github.com/ericsonweah/rawgo/primitives/test"}`,
+		`{"Action":"run","Package":"github.com/ericsonweah/rawgo/primitives/test","Test":"TestFast"}`,
+		`{"Action":"output","Package":"github.com/ericsonweah/rawgo/primitives/test","Test":"TestFast","Output":"--- PASS: TestFast (0.00s)\n"}`,
+		`{"Action":"pass","Package":"github.com/ericsonweah/rawgo/primitives/test","Test":"TestFast","Elapsed":0.001}`,
+		`{"Action":"pass","Package":"github.com/ericsonweah/rawgo/primitives/test","Elapsed":0.002}`,
 	}, "\n")
 
 	b.ReportAllocs()

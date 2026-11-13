@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 // SecurityShowcaseBundle wires the standalone rawgo-security v0.2.0 controls

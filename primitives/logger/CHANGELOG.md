@@ -1,8 +1,8 @@
-# Changelog — `rawgo.local/primitives/logger`
+# Changelog — `github.com/ericsonweah/rawgo/primitives/logger`
 
 ## `v0.1.0` (2026-11-05)
 
-- Initial release of `rawgo.local/primitives/logger` (`rawgo-logger`).
+- Initial release of `github.com/ericsonweah/rawgo/primitives/logger` (`rawgo-logger`).
 - Full `log/slog.Handler` conformance verified by `testing/slogtest.TestHandler` for both `FormatJSON` and `FormatText`.
 - Extended severity levels (`LevelTrace`, `LevelDebug`, `LevelInfo`, `LevelNotice`, `LevelWarn`, `LevelError`, `LevelCritical`) and runtime-mutable `DynamicLevel`.
 - Fail-closed sensitive-data `Redactor` supporting `RedactReplace`, `RedactRemove`, `RedactMaskPartial`, `RedactHash`, and `RedactCustom` across path rules, exact keys, key fragments, `AllowPaths`/`AllowKeys`, `LogValuer` resolution, deep composite values (`map`, `slice`, `struct`), and credential value patterns, plus atomic `UpdatePolicy` re-evaluating prebound child-logger attributes.

@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/spectral"
+	"github.com/ericsonweah/rawgo/primitives/spectral"
 )
 
 func runShowcase() error {

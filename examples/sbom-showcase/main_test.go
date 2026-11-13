@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/sbom"
+	"github.com/ericsonweah/rawgo/primitives/sbom"
 )
 
 func TestSBOMShowcaseSPDXCycloneDXAndSLSAProvenanceAdmission(t *testing.T) {
@@ -40,7 +40,7 @@ func TestSBOMShowcaseSPDXCycloneDXAndSLSAProvenanceAdmission(t *testing.T) {
 	// 3. Sign SLSA v1.0 Provenance in DSSE v1.0 and verify admission
 	dsseEnv, _, err := sbom.BuildAndSignSLSAProvenance(
 		[]sbom.InTotoSubject{
-			{Name: "rawgo.local/primitives/sbom", Digest: map[string]string{"sha256": "1111aaaa"}},
+			{Name: "github.com/ericsonweah/rawgo/primitives/sbom", Digest: map[string]string{"sha256": "1111aaaa"}},
 			{Name: "@rawgo/frontend", Digest: map[string]string{"sha256": "2222bbbb"}},
 		},
 		"https://rawgo.local/cicd/build@v1",
@@ -57,7 +57,7 @@ func TestSBOMShowcaseSPDXCycloneDXAndSLSAProvenanceAdmission(t *testing.T) {
 	admitBody, _ := json.Marshal(map[string]any{
 		"dsse": dsseEnv,
 		"expected_artifacts": map[string]string{
-			"rawgo.local/primitives/sbom": "1111aaaa",
+			"github.com/ericsonweah/rawgo/primitives/sbom": "1111aaaa",
 			"@rawgo/frontend":             "2222bbbb",
 		},
 	})

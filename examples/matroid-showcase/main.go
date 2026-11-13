@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/matroid"
+	"github.com/ericsonweah/rawgo/primitives/matroid"
 )
 
 func runReport() (map[string]any, error) {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"rawgo.local/primitives/workflow"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 func TestStandaloneWorkflowShowcase(t *testing.T) {

@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/reconcile"
-	"rawgo.local/primitives/twopc"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/twopc"
 )
 
 // TwoPCManager integrates the standalone Two-Phase Commit Coordinator & Wait-For Graph

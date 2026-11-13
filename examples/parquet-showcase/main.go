@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/parquet"
+	"github.com/ericsonweah/rawgo/primitives/parquet"
 )
 
 func runDemo() (int, int, error) {

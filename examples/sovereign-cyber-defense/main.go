@@ -9,14 +9,14 @@ import (
 	"os"
 	"sync"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/gossip"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/lsm"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sharding"
-	"rawgo.local/primitives/vault"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/gossip"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/lsm"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sharding"
+	"github.com/ericsonweah/rawgo/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // CyberDefenseReport summarizes a full verification pass across all 8 Cyber-Defense & Storage primitives.

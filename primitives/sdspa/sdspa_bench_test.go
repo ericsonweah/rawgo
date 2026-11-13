@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/sdspa"
+	"github.com/ericsonweah/rawgo/primitives/sdspa"
 )
 
 func buildSmallAndLargePages() (smallFull string, largeFull string, largeMainOutlet string) {

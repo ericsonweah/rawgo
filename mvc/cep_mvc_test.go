@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/analytics"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/realtime"
-	"rawgo.local/primitives/resilience"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func TestMVCCEPWindowedPipelinesWatermarksLateRefinementsTemporalPatternsStreamJoinsAndAnalyticsOutboxWSLiveMaterialization(t *testing.T) {

@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/tucker"
+	"github.com/ericsonweah/rawgo/primitives/tucker"
 )
 
 func TestTuckerShowcaseEndToEnd(t *testing.T) {

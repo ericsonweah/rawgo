@@ -1,6 +1,6 @@
 # `rawgo-bson` — Zero-Dependency BSON 1.1 & Extended JSON v2 Serialization Primitive
 
-`rawgo-bson` (`package bson`, local module `rawgo.local/primitives/bson`) is a comprehensive, standards-compliant, high-performance, 100% zero-third-party-dependency BSON 1.1 and MongoDB Extended JSON v2 serialization engine for Go.
+`rawgo-bson` (`package bson`, local module `github.com/ericsonweah/rawgo/primitives/bson`) is a comprehensive, standards-compliant, high-performance, 100% zero-third-party-dependency BSON 1.1 and MongoDB Extended JSON v2 serialization engine for Go.
 
 Built on the **RawGo ("Go Extended")** philosophy, `rawgo-bson` extends Go's native standard library with complete BSON binary wire serialization, IEEE 754-2008 128-bit Binary Integer Decimal (`Decimal128`), 12-byte MongoDB `ObjectID`, zero-allocation raw document inspection and construction, reflection-cached struct codecs, streaming `io.Reader`/`io.Writer` pipelines, and Canonical/Relaxed Extended JSON v2—all with **zero external runtime, test, or build dependencies**.
 
@@ -21,8 +21,8 @@ Until public module hosting is finalized by the repository owner, consume `rawgo
 
 ```go
 // In a consuming Go application's go.mod (local pre-publication resolution):
-require rawgo.local/primitives/bson v0.1.0
-replace rawgo.local/primitives/bson => ../path/to/RawGo/primitives/bson
+require github.com/ericsonweah/rawgo/primitives/bson v0.1.0
+replace github.com/ericsonweah/rawgo/primitives/bson => ../path/to/RawGo/primitives/bson
 ```
 
 Verify standalone isolation with no workspace, network, or CGo:
@@ -45,7 +45,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/bson"
+	"github.com/ericsonweah/rawgo/primitives/bson"
 )
 
 type Order struct {
@@ -212,7 +212,7 @@ Struct plans are compiled once per `reflect.Type` and cached lock-free in `sync.
 ## MongoDB Go Driver Interoperability & RawGo MVC Integration
 
 - **Binary Wire Interoperability (Guaranteed)**: `rawgo-bson` wire bytes and Extended JSON v2 payloads are byte-for-byte compatible with `go.mongodb.org/mongo-driver/v2/bson` and MongoDB `mongod`. Pass `[]byte` produced by `bson.Marshal` directly to MongoDB driver raw commands/inserts, or pass `mongo.SingleResult.Raw()` bytes directly to `rawgo-bson`'s `bson.Raw` or `bson.Unmarshal`. See [SPEC_COMPLIANCE_AND_INTEROP.md](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/bson/SPEC_COMPLIANCE_AND_INTEROP.md) for optional application-space adapter patterns.
-- **RawGo MVC Integration**: `rawgo.local/mvc` composes `rawgo-bson` via:
+- **RawGo MVC Integration**: `github.com/ericsonweah/rawgo/mvc` composes `rawgo-bson` via:
   - `mvc.BSONCacheCodec` (type-preserving L2 `FileBackend` / L3 `Redis` cache serialization for structs containing `ObjectID`, `Decimal128`, `time.Time`, or scalar envelopes)
   - `mvc.BindBSON`, `mvc.WriteBSON`, `mvc.WriteExtJSON`, and `mvc.NegotiateBSON` (`application/bson` and `application/vnd.mongodb.extjson+json`)
   - `app.ExportTableBSON` and `app.ImportTableBSON` for streaming BSON table backups

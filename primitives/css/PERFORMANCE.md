@@ -2,7 +2,7 @@
 
 ## 1. Stylesheet Payload Sizes (`v0.1.0`)
 
-Measured across built-in profiles in `rawgo.local/primitives/css`:
+Measured across built-in profiles in `github.com/ericsonweah/rawgo/primitives/css`:
 
 | Profile | Uncompressed Bytes | Minified Bytes (`css.Minify`) | Gzip Bytes (`gzip.BestCompression`) |
 | :--- | ---: | ---: | ---: |
@@ -23,7 +23,7 @@ Measured output:
 ```text
 goos: darwin
 goarch: amd64
-pkg: rawgo.local/primitives/css
+pkg: github.com/ericsonweah/rawgo/primitives/css
 cpu: Intel(R) Core(TM) i9-8950HK CPU @ 2.90GHz
 BenchmarkMinifyFullStylesheet-12    	    2736	    434966 ns/op	 103.57 MB/s	   81922 B/op	       2 allocs/op
 BenchmarkBuildThemeCSS-12           	  322119	      4298 ns/op	    2016 B/op	      12 allocs/op

@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/belief"
-	"rawgo.local/primitives/hypergraph"
-	"rawgo.local/primitives/kalmansmooth"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/belief"
+	"github.com/ericsonweah/rawgo/primitives/hypergraph"
+	"github.com/ericsonweah/rawgo/primitives/kalmansmooth"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // HypothesisRow represents a row in the Stratosphere v0.7 LiveDataGrid for Dempster-Shafer epistemic intervals.

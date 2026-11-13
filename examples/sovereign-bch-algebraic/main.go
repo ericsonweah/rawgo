@@ -1,6 +1,6 @@
 // Package main implements the Sovereign BCH(n,k,t) Binary Cyclic Galois, Reed-Solomon
 // Berlekamp-Massey/Forney, Gallager LDPC Belief-Propagation & Arikan Polar CA-SCL Coding
-// Workbench (Flagship #157), uniting rawgo.local/primitives/bch, erasure (EncodeDecodeBCHCyclic),
+// Workbench (Flagship #157), uniting github.com/ericsonweah/rawgo/primitives/bch, erasure (EncodeDecodeBCHCyclic),
 // reedsolomon, ldpc, polar, live (Heliosphere v1.2), router, and view with zero third-party dependencies.
 package main
 
@@ -12,14 +12,14 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/bch"
-	"rawgo.local/primitives/erasure"
-	"rawgo.local/primitives/ldpc"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/polar"
-	"rawgo.local/primitives/reedsolomon"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bch"
+	"github.com/ericsonweah/rawgo/primitives/erasure"
+	"github.com/ericsonweah/rawgo/primitives/ldpc"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/polar"
+	"github.com/ericsonweah/rawgo/primitives/reedsolomon"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // CodingStageRow summarizes one algebraic or modern channel-coding stage in Flagship #157.

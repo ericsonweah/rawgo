@@ -5,7 +5,7 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
 )
 
 func RunShowcase() (string, error) {

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/primitives/sqlite"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
 )
 
 // ShowcaseSummary captures the verified metrics produced by RunShowcase across SQLite v0.1.0–v0.3.0.

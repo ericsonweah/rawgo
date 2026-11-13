@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/stream"
+	"github.com/ericsonweah/rawgo/primitives/stream"
 )
 
 func runStreamShowcase() (int, uint64, error) {

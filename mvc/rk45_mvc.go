@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/rk45"
+	"github.com/ericsonweah/rawgo/primitives/rk45"
 )
 
 // RK45Manager exposes primitives/rk45 through the MVC application layer.
@@ -40,7 +40,7 @@ func (a *App) configureRK45Integration() error {
 		a.Router.Get("/_rawgo/rk45/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":           "rawgo.local/primitives/rk45",
+				"primitive":           "github.com/ericsonweah/rawgo/primitives/rk45",
 				"status":              "ready",
 				"integrations":        mgr.integrations.Load(),
 				"last_accepted_steps": mgr.lastAcceptedSteps.Load(),

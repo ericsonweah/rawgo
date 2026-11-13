@@ -16,7 +16,7 @@ GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0 go test -run=
 
 ## 2. Recorded Comparative Benchmark Results
 
-Comparison between `rawgo.local/primitives/proxy` (including route matching, SSRF-safe dialer, hop-by-hop header sanitization, trusted-proxy `X-Forwarded-*` processing, atomic pool admission, and telemetry accounting) and a bare `net/http/httputil.ReverseProxy`:
+Comparison between `github.com/ericsonweah/rawgo/primitives/proxy` (including route matching, SSRF-safe dialer, hop-by-hop header sanitization, trusted-proxy `X-Forwarded-*` processing, atomic pool admission, and telemetry accounting) and a bare `net/http/httputil.ReverseProxy`:
 
 | Benchmark | Iterations | Latency (`ns/op`) | Throughput (`MB/s`) | Bytes / Op (`B/op`) | Allocs / Op (`allocs/op`) |
 | :--- | ---: | ---: | ---: | ---: | ---: |

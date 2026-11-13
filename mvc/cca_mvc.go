@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/analytics"
-	"rawgo.local/primitives/cca"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
+	"github.com/ericsonweah/rawgo/primitives/cca"
 )
 
 // CCAManager coordinates Hotelling Canonical Correlation Analysis (CCA) and Wilks' Lambda diagnostics in MVC.

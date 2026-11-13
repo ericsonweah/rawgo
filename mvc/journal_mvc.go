@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/journal"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 func (app *App) configureJournalIntegration(customOpts *journal.Options) error {

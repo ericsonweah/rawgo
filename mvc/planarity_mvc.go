@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/planarity"
+	"github.com/ericsonweah/rawgo/primitives/planarity"
 )
 
 // PlanarityManager exposes Fraysseix-Ossona de Mendez / Brandes Left-Right & DMP Planarity Testing,
@@ -46,7 +46,7 @@ func (a *App) configurePlanarityIntegration() error {
 		pet, err2 := planarity.Solve(planarity.BuildPetersenNonPlanarK33Benchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                       "rawgo.local/primitives/planarity",
+			"primitive":                       "github.com/ericsonweah/rawgo/primitives/planarity",
 			"solves_served":                   m.solves.Load(),
 			"last_faces":                      m.lastFaces.Load(),
 			"euler_genus_zero_verified":       err1 == nil && ico.EulerFormulaVerified && ico.GenusZeroVerified,

@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-blossom-matching
+module github.com/ericsonweah/rawgo/examples/sovereign-blossom-matching
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/blossom v0.0.0
-	rawgo.local/primitives/karger v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/matching v0.0.0
-	rawgo.local/primitives/mincostflow v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/blossom v0.0.0
+	github.com/ericsonweah/rawgo/primitives/karger v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/matching v0.0.0
+	github.com/ericsonweah/rawgo/primitives/mincostflow v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/blossom => ../../primitives/blossom
-	rawgo.local/primitives/karger => ../../primitives/karger
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/matching => ../../primitives/matching
-	rawgo.local/primitives/mincostflow => ../../primitives/mincostflow
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/blossom => ../../primitives/blossom
+	github.com/ericsonweah/rawgo/primitives/karger => ../../primitives/karger
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/matching => ../../primitives/matching
+	github.com/ericsonweah/rawgo/primitives/mincostflow => ../../primitives/mincostflow
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

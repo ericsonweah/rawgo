@@ -14,13 +14,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/automata"
-	"rawgo.local/primitives/fst"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sais"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/automata"
+	"github.com/ericsonweah/rawgo/primitives/fst"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sais"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // FSTStageRow summarizes one finite-state transduction or retrieval stage in Flagship #153.

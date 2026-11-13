@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	"rawgo.local/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
 )
 
 func runShowcase() (float64, float64, error) {

@@ -6,15 +6,15 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/lattice"
-	"rawgo.local/primitives/netcalc"
-	"rawgo.local/primitives/provenance"
-	"rawgo.local/primitives/queueing"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/scheduler"
-	"rawgo.local/primitives/servicemesh"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/lattice"
+	"github.com/ericsonweah/rawgo/primitives/netcalc"
+	"github.com/ericsonweah/rawgo/primitives/provenance"
+	"github.com/ericsonweah/rawgo/primitives/queueing"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/servicemesh"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // HyperscalePlannerReport summarizes the multi-domain cloud capacity, network calculus, lattice security, and provenance audit.

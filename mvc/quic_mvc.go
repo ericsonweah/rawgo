@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/quic"
-	rawudp "rawgo.local/primitives/udp"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
 )
 
 // QUICManager integrates the standalone IETF RFC 9000/9001 TLS 1.3 QUIC UDP Transport,

@@ -1,4 +1,4 @@
-// Origin: rawgo.local/primitives/pareto (NSGA-II Non-Dominated Sorting for Multi-Objective Rollout Topologies)
+// Origin: github.com/ericsonweah/rawgo/primitives/pareto (NSGA-II Non-Dominated Sorting for Multi-Objective Rollout Topologies)
 package deploy
 
 import (

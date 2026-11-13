@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/search"
 )
 
 func FuzzParseQueryAndHighlight(f *testing.F) {

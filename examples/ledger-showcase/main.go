@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/ledger"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
 )
 
 func runDemo() (int64, bool, error) {

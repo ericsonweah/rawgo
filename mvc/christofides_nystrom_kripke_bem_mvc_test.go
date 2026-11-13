@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/bem"
-	"rawgo.local/primitives/christofides"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/geo"
-	"rawgo.local/primitives/kripke"
-	"rawgo.local/primitives/nystrom"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/spatial"
-	"rawgo.local/primitives/workflow"
+	"github.com/ericsonweah/rawgo/primitives/bem"
+	"github.com/ericsonweah/rawgo/primitives/christofides"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/geo"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/nystrom"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 func TestMVCChristofidesTSPNystromKernelKripkeCTLMilestone200AndBEMEndToEnd(t *testing.T) {

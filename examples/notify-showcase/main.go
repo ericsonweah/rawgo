@@ -1,4 +1,4 @@
-// Package main demonstrates standalone usage of rawgo.local/primitives/notify
+// Package main demonstrates standalone usage of github.com/ericsonweah/rawgo/primitives/notify
 // (rawgo-notification) without MVC or any sibling RawGo primitive:
 //  1. Minimal single-recipient notification with an application-owned delivery handler.
 //  2. Multi-channel preference precedence, partial results, and explicit fallback
@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/notify"
 )
 
 // ShowcaseSummary captures the verified outcomes of all four standalone scenarios.

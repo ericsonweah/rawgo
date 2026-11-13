@@ -1,6 +1,6 @@
 # `rawgo-config` — Enterprise-Grade Configuration Management for Go
 
-`rawgo-config` (`module rawgo.local/primitives/config`) is a **100% zero-third-party-dependency**, concurrency-safe, hierarchical configuration primitive for Go applications. It extends Go's native `os`, `flag`, `io/fs`, `encoding/json`, and `log/slog` facilities into a unified configuration system with predictable multi-source precedence, typed accessors, struct decoding, pre-activation schema and cross-field validation, taint-propagating variable interpolation, automatic secret redaction, and lock-free atomic hot-reloading.
+`rawgo-config` (`module github.com/ericsonweah/rawgo/primitives/config`) is a **100% zero-third-party-dependency**, concurrency-safe, hierarchical configuration primitive for Go applications. It extends Go's native `os`, `flag`, `io/fs`, `encoding/json`, and `log/slog` facilities into a unified configuration system with predictable multi-source precedence, typed accessors, struct decoding, pre-activation schema and cross-field validation, taint-propagating variable interpolation, automatic secret redaction, and lock-free atomic hot-reloading.
 
 It operates cleanly as a standalone Go library—requiring no RawGo MVC bootstrap, container, or sibling primitive—and composes directly into RawGo MVC through its supported public API.
 
@@ -8,7 +8,7 @@ It operates cleanly as a standalone Go library—requiring no RawGo MVC bootstra
 
 ## Relationship With `rawgo-dotenv`
 
-`rawgo-config` and `rawgo-dotenv` (`rawgo.local/primitives/dotenv`) are **strictly independent standalone primitives**:
+`rawgo-config` and `rawgo-dotenv` (`github.com/ericsonweah/rawgo/primitives/dotenv`) are **strictly independent standalone primitives**:
 
 - **Neither imports or depends on the other.**
 - **`rawgo-dotenv`** specializes in `.env` syntax, multi-file environment profiles (`.env.<env>.local`), `.env.example` schema verification, and reversible `os.Environ()` management.
@@ -21,7 +21,7 @@ It operates cleanly as a standalone Go library—requiring no RawGo MVC bootstra
 
 - **Supported Go Toolchain**: `go 1.27`+ (`CGO_ENABLED=0` compatible; Go standard library only).
 - **Dependencies**: Zero runtime, test, build, generator, or `golang.org/x/*` dependencies.
-- **No Import Side Effects**: Importing `rawgo.local/primitives/config` executes zero `init()` hooks, reads zero files, mutates zero environment variables, and starts zero background goroutines.
+- **No Import Side Effects**: Importing `github.com/ericsonweah/rawgo/primitives/config` executes zero `init()` hooks, reads zero files, mutates zero environment variables, and starts zero background goroutines.
 
 ---
 
@@ -37,7 +37,7 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 type ServerSettings struct {

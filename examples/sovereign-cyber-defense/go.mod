@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-cyber-defense
+module github.com/ericsonweah/rawgo/examples/sovereign-cyber-defense
 
 go 1.27
 
 require (
-	rawgo.local/primitives/automata v0.1.0
-	rawgo.local/primitives/gossip v0.1.0
-	rawgo.local/primitives/graph v0.1.0
-	rawgo.local/primitives/lsm v0.1.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/sharding v0.1.0
-	rawgo.local/primitives/vault v0.1.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/automata v0.1.0
+	github.com/ericsonweah/rawgo/primitives/gossip v0.1.0
+	github.com/ericsonweah/rawgo/primitives/graph v0.1.0
+	github.com/ericsonweah/rawgo/primitives/lsm v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/sharding v0.1.0
+	github.com/ericsonweah/rawgo/primitives/vault v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/automata => ../../primitives/automata
-	rawgo.local/primitives/gossip => ../../primitives/gossip
-	rawgo.local/primitives/graph => ../../primitives/graph
-	rawgo.local/primitives/lsm => ../../primitives/lsm
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/sharding => ../../primitives/sharding
-	rawgo.local/primitives/vault => ../../primitives/vault
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/automata => ../../primitives/automata
+	github.com/ericsonweah/rawgo/primitives/gossip => ../../primitives/gossip
+	github.com/ericsonweah/rawgo/primitives/graph => ../../primitives/graph
+	github.com/ericsonweah/rawgo/primitives/lsm => ../../primitives/lsm
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/sharding => ../../primitives/sharding
+	github.com/ericsonweah/rawgo/primitives/vault => ../../primitives/vault
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

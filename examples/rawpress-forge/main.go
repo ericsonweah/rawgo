@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 // ForgeServer represents a managed server in a tenant organization.

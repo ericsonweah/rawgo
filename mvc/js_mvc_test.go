@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	rawjs "rawgo.local/primitives/js"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	rawjs "github.com/ericsonweah/rawgo/primitives/js"
 )
 
 func TestMVCJSIntegration(t *testing.T) {
@@ -29,13 +29,13 @@ func TestMVCJSIntegration(t *testing.T) {
 	// 1. Verify "js" is registered in IntegratedPrimitives()
 	found := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "js" && p.ModulePath == "rawgo.local/primitives/js" && p.Version == "v1.0.0" {
+		if p.Name == "js" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/js" && p.Version == "v1.0.0" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatal("expected rawgo.local/primitives/js v1.0.0 in IntegratedPrimitives()")
+		t.Fatal("expected github.com/ericsonweah/rawgo/primitives/js v1.0.0 in IntegratedPrimitives()")
 	}
 
 	// 2. Verify /_js/rawgo-js.mjs is served through app.Router with identical SRI ETag

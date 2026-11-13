@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/netcalc"
+	"github.com/ericsonweah/rawgo/primitives/netcalc"
 )
 
 func newNetCalcShowcaseMux() *http.ServeMux {
@@ -14,7 +14,7 @@ func newNetCalcShowcaseMux() *http.ServeMux {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status":    "ok",
-			"primitive": "rawgo.local/primitives/netcalc",
+			"primitive": "github.com/ericsonweah/rawgo/primitives/netcalc",
 		})
 	})
 	mux.HandleFunc("/pboo", func(w http.ResponseWriter, r *http.Request) {

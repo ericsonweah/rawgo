@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/dinic"
+	"github.com/ericsonweah/rawgo/primitives/dinic"
 )
 
 func runShowcase() (dinic.MaxFlowResult, error) {

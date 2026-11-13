@@ -1,7 +1,7 @@
-module rawgo.local/examples/orderbook-showcase
+module github.com/ericsonweah/rawgo/examples/orderbook-showcase
 
 go 1.25.8
 
-require rawgo.local/primitives/orderbook v0.1.0
+require github.com/ericsonweah/rawgo/primitives/orderbook v0.1.0
 
-replace rawgo.local/primitives/orderbook => ../../primitives/orderbook
+replace github.com/ericsonweah/rawgo/primitives/orderbook => ../../primitives/orderbook

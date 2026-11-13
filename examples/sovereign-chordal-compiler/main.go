@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/chordal"
-	"rawgo.local/primitives/pgm"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/solver"
-	"rawgo.local/primitives/treewidth"
-	"rawgo.local/primitives/tropical"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/chordal"
+	"github.com/ericsonweah/rawgo/primitives/pgm"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/treewidth"
+	"github.com/ericsonweah/rawgo/primitives/tropical"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // ChordalCompilerAuditReport captures the SSA register allocator and sparse semidefinite

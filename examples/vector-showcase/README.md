@@ -1,3 +1,3 @@
 # vector-showcase (`examples/vector-showcase`)
 
-Standalone `net/http` reference application demonstrating `rawgo.local/primitives/vector` without `mvc`.
+Standalone `net/http` reference application demonstrating `github.com/ericsonweah/rawgo/primitives/vector` without `mvc`.

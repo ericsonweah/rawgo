@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"rawgo.local/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
 )
 
 func cmdPDFInspect(args []string, stdout, stderr io.Writer) int {
@@ -56,7 +56,7 @@ func cmdPDFInspect(args []string, stdout, stderr io.Writer) int {
 	}
 
 	report := map[string]any{
-		"primitive":   "rawgo.local/primitives/pdf",
+		"primitive":   "github.com/ericsonweah/rawgo/primitives/pdf",
 		"version":     "v0.1.0",
 		"pdf_version": insp.Version,
 		"page_count":  res.PageCount,

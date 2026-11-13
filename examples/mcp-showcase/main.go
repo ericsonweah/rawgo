@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"rawgo.local/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
 )
 
 type OrderLookupInput struct {

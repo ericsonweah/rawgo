@@ -1,6 +1,6 @@
 // Package ops provides an opt-in Infrastructure & Operations domain composition pack
 // (OCI/Release Deployments, OS Process Supervisor, Shamir/Envelope Vault KMS, and RFC 8555 ACME TLS)
-// for RawGo's lean Core MVC Kernel (rawgo.local/mvc/core).
+// for RawGo's lean Core MVC Kernel (github.com/ericsonweah/rawgo/mvc/core).
 package ops
 
 import (
@@ -11,12 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/mvc/core"
-	"rawgo.local/primitives/acme"
-	"rawgo.local/primitives/deploy"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/pm"
-	"rawgo.local/primitives/vault"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	"github.com/ericsonweah/rawgo/primitives/acme"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/vault"
 )
 
 // Options configures the Infrastructure & Operations Extension pack.
@@ -54,10 +54,10 @@ func (p *Pack) Name() string { return "ops" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "deploy", ModulePath: "rawgo.local/primitives/deploy", Version: "v0.2.0"},
-		{Name: "pm", ModulePath: "rawgo.local/primitives/pm", Version: "v0.2.0"},
-		{Name: "vault", ModulePath: "rawgo.local/primitives/vault", Version: "v0.2.0"},
-		{Name: "acme", ModulePath: "rawgo.local/primitives/acme", Version: "v0.1.0"},
+		{Name: "deploy", ModulePath: "github.com/ericsonweah/rawgo/primitives/deploy", Version: "v0.2.0"},
+		{Name: "pm", ModulePath: "github.com/ericsonweah/rawgo/primitives/pm", Version: "v0.2.0"},
+		{Name: "vault", ModulePath: "github.com/ericsonweah/rawgo/primitives/vault", Version: "v0.2.0"},
+		{Name: "acme", ModulePath: "github.com/ericsonweah/rawgo/primitives/acme", Version: "v0.1.0"},
 	}
 }
 

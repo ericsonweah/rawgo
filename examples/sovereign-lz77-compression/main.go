@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/bwt"
-	"rawgo.local/primitives/entropy"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/lz77"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/ukkonen"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bwt"
+	"github.com/ericsonweah/rawgo/primitives/entropy"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/lz77"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/ukkonen"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // LZ77StageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Lossless Compression & Indexing stages.

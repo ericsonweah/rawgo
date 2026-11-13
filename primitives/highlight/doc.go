@@ -31,6 +31,6 @@
 //
 // Zero Side Effects:
 //
-// Importing rawgo.local/primitives/highlight starts no goroutines, opens no files or
+// Importing github.com/ericsonweah/rawgo/primitives/highlight starts no goroutines, opens no files or
 // network sockets, and mutates no global application state.
 package highlight

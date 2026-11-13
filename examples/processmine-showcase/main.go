@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/processmine"
+	"github.com/ericsonweah/rawgo/primitives/processmine"
 )
 
 func main() {

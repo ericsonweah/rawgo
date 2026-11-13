@@ -16,5 +16,5 @@
 - [x] Fuzz targets (`FuzzDecodeEnvelope`, `FuzzFragmentAssembler`, `FuzzRouterMatch`) executed cleanly.
 
 ## 3. Unresolved Public Release Metadata
-- Local module path: `rawgo.local/primitives/udp` (`v0.1.0` candidate).
+- Local module path: `github.com/ericsonweah/rawgo/primitives/udp` (`v0.1.0` candidate).
 - Before tagging a public module path, confirm final public module host and SPDX license file header.

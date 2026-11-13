@@ -1,7 +1,7 @@
-module rawgo.local/examples/disruptor-showcase
+module github.com/ericsonweah/rawgo/examples/disruptor-showcase
 
 go 1.27
 
-require rawgo.local/primitives/disruptor v0.1.0
+require github.com/ericsonweah/rawgo/primitives/disruptor v0.1.0
 
-replace rawgo.local/primitives/disruptor => ../../primitives/disruptor
+replace github.com/ericsonweah/rawgo/primitives/disruptor => ../../primitives/disruptor

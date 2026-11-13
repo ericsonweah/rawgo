@@ -11,13 +11,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/chebyshev"
-	"rawgo.local/primitives/fvm"
-	"rawgo.local/primitives/lbm"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/weno"
+	"github.com/ericsonweah/rawgo/primitives/chebyshev"
+	"github.com/ericsonweah/rawgo/primitives/fvm"
+	"github.com/ericsonweah/rawgo/primitives/lbm"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/weno"
 )
 
 // HyperbolicStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for WENO5 & Conservation stages.

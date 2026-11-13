@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-pdr-ic3
+module github.com/ericsonweah/rawgo/examples/sovereign-pdr-ic3
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/bdd v0.1.0
-	rawgo.local/primitives/buchi v0.1.0
-	rawgo.local/primitives/cdcl v0.1.0
-	rawgo.local/primitives/live v0.10.0
-	rawgo.local/primitives/pdr v0.1.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/bdd v0.1.0
+	github.com/ericsonweah/rawgo/primitives/buchi v0.1.0
+	github.com/ericsonweah/rawgo/primitives/cdcl v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.10.0
+	github.com/ericsonweah/rawgo/primitives/pdr v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/bdd => ../../primitives/bdd
-	rawgo.local/primitives/buchi => ../../primitives/buchi
-	rawgo.local/primitives/cdcl => ../../primitives/cdcl
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/pdr => ../../primitives/pdr
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/bdd => ../../primitives/bdd
+	github.com/ericsonweah/rawgo/primitives/buchi => ../../primitives/buchi
+	github.com/ericsonweah/rawgo/primitives/cdcl => ../../primitives/cdcl
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/pdr => ../../primitives/pdr
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-bitap-myers
+module github.com/ericsonweah/rawgo/examples/sovereign-bitap-myers
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/automata v0.1.0
-	rawgo.local/primitives/bitap v0.1.0
-	rawgo.local/primitives/live v0.11.0
-	rawgo.local/primitives/ntt v0.1.0
-	rawgo.local/primitives/polar v0.1.0
-	rawgo.local/primitives/router v0.1.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/automata v0.1.0
+	github.com/ericsonweah/rawgo/primitives/bitap v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.11.0
+	github.com/ericsonweah/rawgo/primitives/ntt v0.1.0
+	github.com/ericsonweah/rawgo/primitives/polar v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/automata => ../../primitives/automata
-	rawgo.local/primitives/bitap => ../../primitives/bitap
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/ntt => ../../primitives/ntt
-	rawgo.local/primitives/polar => ../../primitives/polar
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/automata => ../../primitives/automata
+	github.com/ericsonweah/rawgo/primitives/bitap => ../../primitives/bitap
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/ntt => ../../primitives/ntt
+	github.com/ericsonweah/rawgo/primitives/polar => ../../primitives/polar
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

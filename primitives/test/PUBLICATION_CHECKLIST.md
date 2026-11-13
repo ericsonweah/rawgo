@@ -20,7 +20,7 @@
 
 ## 2. Pre-Publication Metadata Blockers (Per `AGENTS.md`)
 
-- **Provisional Module Path**: `rawgo.local/primitives/test` is used for local offline development. Replace with the final owned public domain before external tagging/publishing.
+- **Provisional Module Path**: `github.com/ericsonweah/rawgo/primitives/test` is used for local offline development. Replace with the final owned public domain before external tagging/publishing.
 - **License Grant**: Confirm the repository-wide SPDX license identifier with the project owner before external publication.
 - **Platform Verification Matrix**:
   - `darwin/amd64` (`go1.27.3`, both `CGO_ENABLED=0` and `-race` with CGo): **Verified**.

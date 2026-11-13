@@ -1,4 +1,4 @@
-# Changelog — `rawgo-payment` (`rawgo.local/primitives/payment`)
+# Changelog — `rawgo-payment` (`github.com/ericsonweah/rawgo/primitives/payment`)
 
 ## `v0.1.0` (2026-11-04)
 

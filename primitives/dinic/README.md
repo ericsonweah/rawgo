@@ -1,4 +1,4 @@
-# rawgo.local/primitives/dinic
+# github.com/ericsonweah/rawgo/primitives/dinic
 
 Zero-dependency standalone Go primitive implementing **Yefim Dinitz's Blocking-Flow Level-Graph Maximum Flow (`Dinic` + Capacity Scaling) & König Bipartite Minimum Vertex Cover**:
 

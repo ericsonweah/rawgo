@@ -1,4 +1,4 @@
-// Package main demonstrates rawgo-http (rawgo.local/primitives/http) used directly
+// Package main demonstrates rawgo-http (github.com/ericsonweah/rawgo/primitives/http) used directly
 // in an ordinary Go application without RawGo MVC.
 package main
 
@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/http"
 )
 
 type CreateArticleInput struct {

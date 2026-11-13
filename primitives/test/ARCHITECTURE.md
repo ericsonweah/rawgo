@@ -2,11 +2,11 @@
 
 ## 1. Module Independence & Composition Model
 
-- **Standalone Module**: `rawgo.local/primitives/test` (`primitives/test`) is an independent Go module (`go 1.27`) with zero `require` and zero `replace` directives.
+- **Standalone Module**: `github.com/ericsonweah/rawgo/primitives/test` (`primitives/test`) is an independent Go module (`go 1.27`) with zero `require` and zero `replace` directives.
 - **No Inter-Primitive Dependencies**: `rawgo-test` does not import any sibling RawGo primitive, and no sibling RawGo primitive imports `rawgo-test`.
 - **Consumer & MVC Composition**:
-  - Standalone applications (such as [examples/test-showcase](../../examples/test-showcase/showcase_test.go)) import `rawgo.local/primitives/test` directly in `*_test.go` files.
-  - The MVC framework (`rawgo.local/mvc`) composes `rawgo.local/primitives/test` in [mvc/test_mvc.go](../../mvc/test_mvc.go) (`NewTestHarness`, `App.NewTestHTTPClient`, `App.NewTestLoopbackClient`, `test.parse_json_report`) and delegates [mvc/testkit/testkit.go](../../mvc/testkit/testkit.go) directly to `*test.HTTPClient` while preserving 100% backward compatibility.
+  - Standalone applications (such as [examples/test-showcase](../../examples/test-showcase/showcase_test.go)) import `github.com/ericsonweah/rawgo/primitives/test` directly in `*_test.go` files.
+  - The MVC framework (`github.com/ericsonweah/rawgo/mvc`) composes `github.com/ericsonweah/rawgo/primitives/test` in [mvc/test_mvc.go](../../mvc/test_mvc.go) (`NewTestHarness`, `App.NewTestHTTPClient`, `App.NewTestLoopbackClient`, `test.parse_json_report`) and delegates [mvc/testkit/testkit.go](../../mvc/testkit/testkit.go) directly to `*test.HTTPClient` while preserving 100% backward compatibility.
 
 ---
 

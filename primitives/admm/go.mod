@@ -1,3 +1,3 @@
-module rawgo.local/primitives/admm
+module github.com/ericsonweah/rawgo/primitives/admm
 
 go 1.26.1

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 func TestQueueRetriesDeadLetterCapacityDedupAndRestartRecovery(t *testing.T) {

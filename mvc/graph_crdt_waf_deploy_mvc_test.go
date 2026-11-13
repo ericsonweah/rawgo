@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/crdt"
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/waf"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/crdt"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/waf"
 )
 
 type mvcGraphDeveloper struct {

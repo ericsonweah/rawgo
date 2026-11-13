@@ -1,4 +1,4 @@
-# rawgo.local/primitives/bch
+# github.com/ericsonweah/rawgo/primitives/bch
 
 Zero-dependency standalone Go implementation of **Bose-Chaudhuri-Hocquenghem `BCH(n, k, t)`** narrow-sense primitive binary cyclic error-correcting codes over $\mathrm{GF}(2^m)$ ($m \in \{3, 4, 5, 6, 7, 8\}$):
 

@@ -1,5 +1,5 @@
 // Command colors-showcase is a standalone ordinary Go application that imports
-// only rawgo.local/primitives/colors and the Go standard library.
+// only github.com/ericsonweah/rawgo/primitives/colors and the Go standard library.
 //
 // It demonstrates:
 //  1. Standard, bright, 256-color, and 24-bit RGB styles and attributes.
@@ -19,7 +19,7 @@ import (
 	"io"
 	"os"
 
-	"rawgo.local/primitives/colors"
+	"github.com/ericsonweah/rawgo/primitives/colors"
 )
 
 // ShowcaseReport is the machine-readable JSON payload written to stdout.

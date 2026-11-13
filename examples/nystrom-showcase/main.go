@@ -6,7 +6,7 @@ import (
 	"math"
 	"os"
 
-	"rawgo.local/primitives/nystrom"
+	"github.com/ericsonweah/rawgo/primitives/nystrom"
 )
 
 func runDemo() (nystrom.KernelResult, error) {

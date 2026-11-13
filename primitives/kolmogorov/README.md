@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/kolmogorov`
+# `github.com/ericsonweah/rawgo/primitives/kolmogorov`
 
 Zero-dependency Algorithmic Information Theory, Lempel-Ziv (`LZ76` / `LZ78`) Phrase Complexity & Normalized Complexity Rate, Cilibrasi-Vitányi Normalized Compression Distance (`NCD`), and Rissanen Minimum Description Length (`MDL`) Two-Part Code Model Selection Engine.
 

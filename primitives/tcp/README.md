@@ -1,4 +1,4 @@
-# `rawgo-tcp` (`rawgo.local/primitives/tcp`)
+# `rawgo-tcp` (`github.com/ericsonweah/rawgo/primitives/tcp`)
 
 `rawgo-tcp` (`package rawtcp`, `v0.3.0`) is a production-grade, 100% zero-third-party-dependency TCP server and client system for Go applications and the RawGo ecosystem.
 
@@ -8,7 +8,7 @@ It supports both **native raw byte-stream protocols** (`ServerConfig.RawHandler`
 
 ## 1. Architectural Identity & Zero-Dependency Guarantee
 
-- **Module Path:** `rawgo.local/primitives/tcp` (local candidate; public module path pending repository owner's domain/namespace decision).
+- **Module Path:** `github.com/ericsonweah/rawgo/primitives/tcp` (local candidate; public module path pending repository owner's domain/namespace decision).
 - **Package Name:** `rawtcp`
 - **Dependencies:** 100% Go standard library (`net`, `crypto/tls`, `crypto/x509`, `bufio`, `bytes`, `compress/gzip`, `encoding/binary`, `encoding/json`, `sync`, `sync/atomic`, `time`, `context`). Zero third-party, `golang.org/x`, or sibling RawGo primitive dependencies.
 - **Lineage & Origin Tracking:** Server-side delimiter/length framing and tokenized pattern matching concepts were informed by [`primitives/router/tcp.go`](../router/tcp.go) and independently evolved in `rawtcp` to add full-duplex client connection pooling, multiplexed request-response correlation (`Envelope` v1), partial-write tainting, unterminated-EOF truncation detection, slowloris whole-frame completion deadlines, route conflict detection, graceful in-flight draining, and explicit separation of transport reconnection from application operation replay.
@@ -92,7 +92,7 @@ import (
 	"fmt"
 	"net"
 
-	rawtcp "rawgo.local/primitives/tcp"
+	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
 )
 
 func main() {

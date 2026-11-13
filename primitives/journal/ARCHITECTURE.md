@@ -2,7 +2,7 @@
 
 ## 1. Codebase Persistence Audit & Extraction Rationale
 
-Before creating `rawgo.local/primitives/journal`, all existing persistence and replay mechanisms across RawGo were audited:
+Before creating `github.com/ericsonweah/rawgo/primitives/journal`, all existing persistence and replay mechanisms across RawGo were audited:
 
 1. **[`primitives/queue/queue.go`](../queue/queue.go)** (`walRecord` NDJSON log):
    - **What works**: Advisory file locking (`syscall.Flock`), append-only NDJSON mutation log (`upsert`, `purge`, `snapshot`), atomic snapshot compaction via `.tmp` rename, and startup replay.

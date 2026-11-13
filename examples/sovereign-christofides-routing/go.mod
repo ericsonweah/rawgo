@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-christofides-routing
+module github.com/ericsonweah/rawgo/examples/sovereign-christofides-routing
 
 go 1.27
 
 require (
-	rawgo.local/primitives/christofides v0.0.0
-	rawgo.local/primitives/delaunay v0.0.0
-	rawgo.local/primitives/geo v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/mincostflow v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/christofides v0.0.0
+	github.com/ericsonweah/rawgo/primitives/delaunay v0.0.0
+	github.com/ericsonweah/rawgo/primitives/geo v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/mincostflow v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/christofides => ../../primitives/christofides
-	rawgo.local/primitives/delaunay => ../../primitives/delaunay
-	rawgo.local/primitives/geo => ../../primitives/geo
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/mincostflow => ../../primitives/mincostflow
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/christofides => ../../primitives/christofides
+	github.com/ericsonweah/rawgo/primitives/delaunay => ../../primitives/delaunay
+	github.com/ericsonweah/rawgo/primitives/geo => ../../primitives/geo
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/mincostflow => ../../primitives/mincostflow
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

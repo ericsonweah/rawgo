@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
 )
 
 // MinimalReport summarizes the minimal standalone convergence + drift recovery demonstration.

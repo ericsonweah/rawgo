@@ -1,4 +1,4 @@
-# `rawgo-hash` (`rawgo.local/primitives/hash`)
+# `rawgo-hash` (`github.com/ericsonweah/rawgo/primitives/hash`)
 
 **`rawgo-hash`** is RawGo's zero-dependency, standalone hashing, password-protection, MAC, key-derivation, and filesystem integrity primitive.
 
@@ -8,7 +8,7 @@ It extends Go's standard library cryptographic and non-cryptographic foundations
 
 - **100% Zero Third-Party Dependencies**: Uses only the Go standard library and RawGo-owned implementation code. No `golang.org/x/crypto` or external packages.
 - **Complete Standalone Independence**: `primitives/hash/go.mod` contains zero `require` and zero `replace` directives. It builds and tests in complete isolation (`GOWORK=off GOPROXY=off`).
-- **Dual Integration**: Works directly in any Go application (see `examples/hash-showcase`) and integrates into `rawgo.local/mvc` via its public API (`App.Passwords`, `App.KeyHierarchy`, `App.WebhookSigner`, `App.GenerateManifest`).
+- **Dual Integration**: Works directly in any Go application (see `examples/hash-showcase`) and integrates into `github.com/ericsonweah/rawgo/mvc` via its public API (`App.Passwords`, `App.KeyHierarchy`, `App.WebhookSigner`, `App.GenerateManifest`).
 
 ## Capability Matrix
 
@@ -33,7 +33,7 @@ package main
 
 import (
 	"fmt"
-	"rawgo.local/primitives/hash"
+	"github.com/ericsonweah/rawgo/primitives/hash"
 )
 
 func main() {

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/bicgstab`
+# `github.com/ericsonweah/rawgo/primitives/bicgstab`
 
 Zero-dependency standalone Go primitive implementing **Henk van der Vorst's Bi-Conjugate Gradient Stabilized (`BiCGSTAB`)** for general non-symmetric linear systems and **Hestenes-Stiefel Preconditioned Conjugate Gradient (`PCG`)** for symmetric positive-definite (`SPD`) systems, with zero-fill **Incomplete LU (`ILU(0)`)**, **Incomplete Cholesky (`IC(0)`)**, **Symmetric Gauss-Seidel (`SSOR`)**, and **Jacobi** preconditioning.
 

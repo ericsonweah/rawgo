@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
 )
 
 func TestSovereignDevSecOpsFormalVerificationAndWASISandboxEndToEnd(t *testing.T) {

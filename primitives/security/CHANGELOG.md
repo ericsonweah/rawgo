@@ -1,4 +1,4 @@
-# Changelog — `rawgo.local/primitives/security`
+# Changelog — `github.com/ericsonweah/rawgo/primitives/security`
 
 ## `v0.2.0` (2026-11-04)
 

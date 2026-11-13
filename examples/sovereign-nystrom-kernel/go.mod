@@ -1,21 +1,21 @@
-module rawgo.local/examples/sovereign-nystrom-kernel
+module github.com/ericsonweah/rawgo/examples/sovereign-nystrom-kernel
 
 go 1.27
 
 require (
-	rawgo.local/primitives/gp v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/nystrom v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/search v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/gp v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/nystrom v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/search v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/gp => ../../primitives/gp
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/nystrom => ../../primitives/nystrom
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/search => ../../primitives/search
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/gp => ../../primitives/gp
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/nystrom => ../../primitives/nystrom
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/search => ../../primitives/search
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

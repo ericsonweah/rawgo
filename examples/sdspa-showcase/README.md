@@ -1,6 +1,6 @@
 # `sdspa-showcase` — Ordinary Go `net/http` Application with `rawgo-sdspa`
 
-`examples/sdspa-showcase` demonstrates `rawgo-sdspa` (`rawgo.local/primitives/sdspa`) integrated directly into a standard-library Go `net/http` + `html/template` application—**without RawGo MVC, `primitives/view`, or any third-party packages**.
+`examples/sdspa-showcase` demonstrates `rawgo-sdspa` (`github.com/ericsonweah/rawgo/primitives/sdspa`) integrated directly into a standard-library Go `net/http` + `html/template` application—**without RawGo MVC, `primitives/view`, or any third-party packages**.
 
 ## Capabilities Demonstrated
 

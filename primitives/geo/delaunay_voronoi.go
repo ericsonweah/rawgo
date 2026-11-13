@@ -1,5 +1,5 @@
 // Package geo includes self-contained 2D Bowyer-Watson Delaunay triangulation and Voronoi territorial
-// mesh analysis incorporated from rawgo.local/primitives/delaunay per RawGo's zero-dependency policy.
+// mesh analysis incorporated from github.com/ericsonweah/rawgo/primitives/delaunay per RawGo's zero-dependency policy.
 package geo
 
 import "math"

@@ -1,0 +1,69 @@
+name: Multi-OS Kernel & Runtime Qualification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-kernel-qualification:
+    name: Linux (cgroupv2, seccomp-BPF, runc OCI 1.1.0, systemd, KVM/Firecracker)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install runc and enable /dev/kvm permissions if available
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y runc uidmap curl
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+          fi
+      - name: Verify Standalone Isolation & Zero-Dependency Policy
+        run: |
+          sh scripts/verify_isolation.sh sqlite acme auth ai deploy pm unified
+          cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off go run ./cmd/rawgo audit --root ..
+      - name: Execute Live Linux Kernel, OCI runc & systemd Qualification
+        env:
+          RAWGO_QUAL_INPLACE: "1"
+        run: bash scripts/qualify_linux_host.sh
+
+  windows-runtime-qualification:
+    name: Windows Server (Native CGO_ENABLED=0 Runtime & Process Lifecycle)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Execute Native Windows Qualification
+        shell: pwsh
+        run: ./scripts/qualify_windows.ps1
+
+  macos-isolation-and-release-rehearsal:
+    name: macOS (Standalone Isolation & Two-Phase Release Rehearsal)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run Isolation Proof & Two-Phase Release Rehearsal
+        run: |
+          sh scripts/verify_isolation.sh
+          cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off go run ./cmd/rawgo release-prepare --self-test --root ..

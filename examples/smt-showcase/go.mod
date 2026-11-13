@@ -1,7 +1,7 @@
-module rawgo.local/examples/smt-showcase
+module github.com/ericsonweah/rawgo/examples/smt-showcase
 
 go 1.26
 
-require rawgo.local/primitives/smt v0.0.0
+require github.com/ericsonweah/rawgo/primitives/smt v0.0.0
 
-replace rawgo.local/primitives/smt => ../../primitives/smt
+replace github.com/ericsonweah/rawgo/primitives/smt => ../../primitives/smt

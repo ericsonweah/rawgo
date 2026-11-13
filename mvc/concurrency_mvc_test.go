@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/concurrency"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/concurrency"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/event"
 )
 
 func TestMVCConcurrencyIntegrationLifecycleOperationsAndHTTP(t *testing.T) {
@@ -32,16 +32,16 @@ func TestMVCConcurrencyIntegrationLifecycleOperationsAndHTTP(t *testing.T) {
 	}
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
-	// 1. Verify IntegratedPrimitives includes rawgo.local/primitives/concurrency
+	// 1. Verify IntegratedPrimitives includes github.com/ericsonweah/rawgo/primitives/concurrency
 	found := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "concurrency" && p.ModulePath == "rawgo.local/primitives/concurrency" {
+		if p.Name == "concurrency" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/concurrency" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected rawgo.local/primitives/concurrency in IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/concurrency in IntegratedPrimitives()")
 	}
 
 	// 2. Verify lazy construction: zero workers spawned before submission

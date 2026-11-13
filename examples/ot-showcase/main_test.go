@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"rawgo.local/primitives/ot"
+	"github.com/ericsonweah/rawgo/primitives/ot"
 )
 
 func TestOTShowcase(t *testing.T) {

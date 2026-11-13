@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/tarjan"
+	"github.com/ericsonweah/rawgo/primitives/tarjan"
 )
 
 func runShowcase() (tarjan.AnalyzeResult, error) {

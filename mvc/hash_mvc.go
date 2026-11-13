@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/hash"
-	"rawgo.local/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/hash"
+	"github.com/ericsonweah/rawgo/primitives/router"
 )
 
 // DefaultWebhookHeader is the default HTTP header name inspected for webhook signatures.

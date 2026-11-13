@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/cyk"
+	"github.com/ericsonweah/rawgo/primitives/cyk"
 )
 
 func runShowcase() (cyk.ParseResult, error) {

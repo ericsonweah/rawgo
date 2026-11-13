@@ -1,5 +1,5 @@
 // Package ops implements a standalone, non-web RawGo infrastructure operations engine
-// composing public RawGo primitive APIs directly (without importing rawgo.local/mvc).
+// composing public RawGo primitive APIs directly (without importing github.com/ericsonweah/rawgo/mvc).
 package ops
 
 import (
@@ -18,14 +18,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/concurrency"
-	"rawgo.local/primitives/journal"
-	"rawgo.local/primitives/observe"
-	"rawgo.local/primitives/pm"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/concurrency"
+	"github.com/ericsonweah/rawgo/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/vault"
 )
 
 const (

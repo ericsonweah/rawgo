@@ -1,3 +1,3 @@
-module rawgo.local/primitives/gaussquad
+module github.com/ericsonweah/rawgo/primitives/gaussquad
 
 go 1.27

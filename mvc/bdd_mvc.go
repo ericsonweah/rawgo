@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/bdd"
-	"rawgo.local/primitives/solver"
+	"github.com/ericsonweah/rawgo/primitives/bdd"
+	"github.com/ericsonweah/rawgo/primitives/solver"
 )
 
 // BDDManager integrates primitives/bdd and primitives/solver ROBDD equivalence checking into MVC.

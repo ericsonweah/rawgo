@@ -18,12 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/lsp"
-	"rawgo.local/primitives/mcp"
-	"rawgo.local/primitives/payment"
-	"rawgo.local/primitives/pdf"
-	"rawgo.local/primitives/sqlite"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/lsp"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
 )
 
 var (

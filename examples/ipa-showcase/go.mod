@@ -1,7 +1,7 @@
-module rawgo.local/examples/ipa-showcase
+module github.com/ericsonweah/rawgo/examples/ipa-showcase
 
 go 1.25.8
 
-require rawgo.local/primitives/ipa v0.1.0
+require github.com/ericsonweah/rawgo/primitives/ipa v0.1.0
 
-replace rawgo.local/primitives/ipa => ../../primitives/ipa
+replace github.com/ericsonweah/rawgo/primitives/ipa => ../../primitives/ipa

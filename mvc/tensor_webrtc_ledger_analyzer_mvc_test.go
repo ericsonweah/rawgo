@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/ledger"
-	"rawgo.local/primitives/webrtc"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
+	"github.com/ericsonweah/rawgo/primitives/webrtc"
 )
 
 func TestMVCTensorAutogradWebRTCSignalingMerkleLedgerAndASTTaintAnalyzerEndToEnd(t *testing.T) {

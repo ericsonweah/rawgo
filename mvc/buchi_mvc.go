@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/buchi"
+	"github.com/ericsonweah/rawgo/primitives/buchi"
 )
 
 // BuchiManager exposes Gerth-Peled-Vardi-Wolper LTL-to-Buchi compilation and Courcoubetis-Vardi-
@@ -43,7 +43,7 @@ func (a *App) configureBuchiIntegration() error {
 		bench, err := buchi.Check(buchi.BuildPetersonMutualExclusionBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                      "rawgo.local/primitives/buchi",
+			"primitive":                      "github.com/ericsonweah/rawgo/primitives/buchi",
 			"runs_served":                    m.runs.Load(),
 			"peterson_specs_hold":            err == nil && bench.AllSpecsHold,
 			"counterexamples_lasso_verified": err == nil && bench.AllCounterexamplesLassoChecked,

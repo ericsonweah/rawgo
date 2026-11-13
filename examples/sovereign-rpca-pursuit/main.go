@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/admm"
-	"rawgo.local/primitives/dmd"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/rpca"
-	"rawgo.local/primitives/tensor"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/admm"
+	"github.com/ericsonweah/rawgo/primitives/dmd"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/rpca"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // RPCAStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for RPCA Principal Component Pursuit stages.

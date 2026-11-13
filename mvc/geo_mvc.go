@@ -9,12 +9,12 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/geo"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/telemetry"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/geo"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // GeoModelMapping configures how an Eloquent model table maps to the MVC GeoEngine.

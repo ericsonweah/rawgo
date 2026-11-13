@@ -8,11 +8,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/gp"
-	"rawgo.local/primitives/matroid"
-	"rawgo.local/primitives/shapley"
-	"rawgo.local/primitives/ukkonen"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/gp"
+	"github.com/ericsonweah/rawgo/primitives/matroid"
+	"github.com/ericsonweah/rawgo/primitives/shapley"
+	"github.com/ericsonweah/rawgo/primitives/ukkonen"
 )
 
 func TestMVCGPKrigingMatroidIntersectionUkkonenSuffixTreeAndShapleyCoreEndToEnd(t *testing.T) {

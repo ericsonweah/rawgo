@@ -9,11 +9,11 @@ import (
 	"sort"
 	"strings"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/lsp"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/lsp"
 )
 
-// LSPManager integrates rawgo.local/primitives/lsp into mvc.App, synchronizing live
+// LSPManager integrates github.com/ericsonweah/rawgo/primitives/lsp into mvc.App, synchronizing live
 // MVC routes, operations, and DefaultSchema() environment keys into the LSP WorkspaceIndex.
 type LSPManager struct {
 	app    *App

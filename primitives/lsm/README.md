@@ -1,4 +1,4 @@
-# rawgo.local/primitives/lsm
+# github.com/ericsonweah/rawgo/primitives/lsm
 
 Zero-dependency Log-Structured Merge-Tree (LSM-Tree) and SSTable storage engine with:
 

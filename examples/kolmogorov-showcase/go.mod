@@ -1,7 +1,7 @@
-module rawgo.local/examples/kolmogorov-showcase
+module github.com/ericsonweah/rawgo/examples/kolmogorov-showcase
 
 go 1.27
 
-require rawgo.local/primitives/kolmogorov v0.1.0
+require github.com/ericsonweah/rawgo/primitives/kolmogorov v0.1.0
 
-replace rawgo.local/primitives/kolmogorov => ../../primitives/kolmogorov
+replace github.com/ericsonweah/rawgo/primitives/kolmogorov => ../../primitives/kolmogorov

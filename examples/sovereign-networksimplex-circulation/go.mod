@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-networksimplex-circulation
+module github.com/ericsonweah/rawgo/examples/sovereign-networksimplex-circulation
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/dinic v0.1.0
-	rawgo.local/primitives/live v0.10.0
-	rawgo.local/primitives/mincostflow v0.1.0
-	rawgo.local/primitives/networksimplex v0.1.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/view v0.1.0
-	rawgo.local/primitives/yen v0.1.0
+	github.com/ericsonweah/rawgo/primitives/dinic v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.10.0
+	github.com/ericsonweah/rawgo/primitives/mincostflow v0.1.0
+	github.com/ericsonweah/rawgo/primitives/networksimplex v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/yen v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/dinic => ../../primitives/dinic
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/mincostflow => ../../primitives/mincostflow
-	rawgo.local/primitives/networksimplex => ../../primitives/networksimplex
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
-	rawgo.local/primitives/yen => ../../primitives/yen
+	github.com/ericsonweah/rawgo/primitives/dinic => ../../primitives/dinic
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/mincostflow => ../../primitives/mincostflow
+	github.com/ericsonweah/rawgo/primitives/networksimplex => ../../primitives/networksimplex
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/yen => ../../primitives/yen
 )

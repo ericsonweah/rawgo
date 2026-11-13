@@ -1,5 +1,5 @@
 // Package monitor includes self-contained Peaks-Over-Threshold Generalized Pareto Distribution (GPD)
-// tail latency SLO auditing incorporated from rawgo.local/primitives/evt per RawGo's zero-dependency policy.
+// tail latency SLO auditing incorporated from github.com/ericsonweah/rawgo/primitives/evt per RawGo's zero-dependency policy.
 package monitor
 
 import (

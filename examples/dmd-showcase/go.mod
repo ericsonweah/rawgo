@@ -1,7 +1,7 @@
-module rawgo.local/examples/dmd-showcase
+module github.com/ericsonweah/rawgo/examples/dmd-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/dmd v0.1.0
+require github.com/ericsonweah/rawgo/primitives/dmd v0.1.0
 
-replace rawgo.local/primitives/dmd => ../../primitives/dmd
+replace github.com/ericsonweah/rawgo/primitives/dmd => ../../primitives/dmd

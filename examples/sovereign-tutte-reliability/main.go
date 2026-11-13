@@ -18,13 +18,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/matroid"
-	"rawgo.local/primitives/mesh"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tutte"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/matroid"
+	"github.com/ericsonweah/rawgo/primitives/mesh"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tutte"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // TutteBackboneReport summarizes the bivariate Tutte polynomial invariants and matroid-intersected backbone.

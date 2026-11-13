@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/sph"
+	"github.com/ericsonweah/rawgo/primitives/sph"
 )
 
 func runShowcase() (sph.SimulationResult, error) {

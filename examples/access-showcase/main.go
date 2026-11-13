@@ -1,5 +1,5 @@
 // Package main demonstrates standalone usage of rawgo-access in a standard net/http,
-// CLI, and background-worker Go application without importing rawgo.local/mvc or any sibling primitive.
+// CLI, and background-worker Go application without importing github.com/ericsonweah/rawgo/mvc or any sibling primitive.
 package main
 
 import (
@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/access"
 )
 
 // Document represents a tenant-scoped document inside a folder hierarchy.

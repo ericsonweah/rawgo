@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-organ-exchange
+module github.com/ericsonweah/rawgo/examples/sovereign-organ-exchange
 
 go 1.27
 
 require (
-	rawgo.local/primitives/matching v0.0.0
-	rawgo.local/primitives/provenance v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/scheduler v0.0.0
-	rawgo.local/primitives/shapley v0.0.0
-	rawgo.local/primitives/treewidth v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/matching v0.0.0
+	github.com/ericsonweah/rawgo/primitives/provenance v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/scheduler v0.0.0
+	github.com/ericsonweah/rawgo/primitives/shapley v0.0.0
+	github.com/ericsonweah/rawgo/primitives/treewidth v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/matching => ../../primitives/matching
-	rawgo.local/primitives/provenance => ../../primitives/provenance
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/scheduler => ../../primitives/scheduler
-	rawgo.local/primitives/shapley => ../../primitives/shapley
-	rawgo.local/primitives/treewidth => ../../primitives/treewidth
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/matching => ../../primitives/matching
+	github.com/ericsonweah/rawgo/primitives/provenance => ../../primitives/provenance
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/scheduler => ../../primitives/scheduler
+	github.com/ericsonweah/rawgo/primitives/shapley => ../../primitives/shapley
+	github.com/ericsonweah/rawgo/primitives/treewidth => ../../primitives/treewidth
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

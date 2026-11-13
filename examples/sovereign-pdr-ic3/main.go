@@ -7,13 +7,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/bdd"
-	"rawgo.local/primitives/buchi"
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/pdr"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bdd"
+	"github.com/ericsonweah/rawgo/primitives/buchi"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/pdr"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // PDRStageRow summarizes one stage of the Sovereign IC3 / Property-Directed Reachability Hardware Verification Studio.

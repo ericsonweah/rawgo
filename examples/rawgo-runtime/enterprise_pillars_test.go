@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/rawgo-runtime/kernel"
-	"rawgo.local/primitives/acme"
-	"rawgo.local/primitives/bridge"
-	"rawgo.local/primitives/quic"
-	"rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/examples/rawgo-runtime/kernel"
+	"github.com/ericsonweah/rawgo/primitives/acme"
+	"github.com/ericsonweah/rawgo/primitives/bridge"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func resolveRuntimeBin(candidates ...string) string {

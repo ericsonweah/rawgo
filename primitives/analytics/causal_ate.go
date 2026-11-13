@@ -1,4 +1,4 @@
-// Origin: rawgo.local/primitives/causal (Stratified Backdoor Causal ATE & Simpson's Paradox Detector)
+// Origin: github.com/ericsonweah/rawgo/primitives/causal (Stratified Backdoor Causal ATE & Simpson's Paradox Detector)
 package analytics
 
 import "errors"

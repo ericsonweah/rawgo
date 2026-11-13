@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/mesh"
+	"github.com/ericsonweah/rawgo/primitives/mesh"
 )
 
 // RunMeshShowcase demonstrates standalone WireGuard-style Noise mutual handshake,

@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/fmindex"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/fmindex"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/search"
 )
 
 // FMIndexManager integrates the standalone Burrows-Wheeler Transform (BWT),

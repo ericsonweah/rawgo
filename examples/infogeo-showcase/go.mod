@@ -1,7 +1,7 @@
-module rawgo.local/examples/infogeo-showcase
+module github.com/ericsonweah/rawgo/examples/infogeo-showcase
 
 go 1.25.8
 
-require rawgo.local/primitives/infogeo v0.1.0
+require github.com/ericsonweah/rawgo/primitives/infogeo v0.1.0
 
-replace rawgo.local/primitives/infogeo => ../../primitives/infogeo
+replace github.com/ericsonweah/rawgo/primitives/infogeo => ../../primitives/infogeo

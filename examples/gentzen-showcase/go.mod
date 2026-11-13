@@ -1,7 +1,7 @@
-module rawgo.local/examples/gentzen-showcase
+module github.com/ericsonweah/rawgo/examples/gentzen-showcase
 
 go 1.27
 
-require rawgo.local/primitives/gentzen v0.0.0
+require github.com/ericsonweah/rawgo/primitives/gentzen v0.0.0
 
-replace rawgo.local/primitives/gentzen => ../../primitives/gentzen
+replace github.com/ericsonweah/rawgo/primitives/gentzen => ../../primitives/gentzen

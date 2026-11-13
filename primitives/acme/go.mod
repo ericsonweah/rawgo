@@ -1,3 +1,3 @@
-module rawgo.local/primitives/acme
+module github.com/ericsonweah/rawgo/primitives/acme
 
 go 1.27

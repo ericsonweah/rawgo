@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/nmf"
-	"rawgo.local/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/nmf"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
 )
 
 // NMFManager coordinates Lee-Seung Non-Negative Matrix Factorization (NMF) in MVC applications.

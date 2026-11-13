@@ -12,11 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/observe"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/telemetry"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 var defaultMVCTracer atomic.Pointer[telemetry.Tracer]

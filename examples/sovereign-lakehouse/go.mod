@@ -1,27 +1,27 @@
-module rawgo.local/examples/sovereign-lakehouse
+module github.com/ericsonweah/rawgo/examples/sovereign-lakehouse
 
 go 1.27
 
 require (
-	rawgo.local/primitives/anomaly v0.1.0
-	rawgo.local/primitives/datalog v0.1.0
-	rawgo.local/primitives/erasure v0.1.0
-	rawgo.local/primitives/nexosjs v0.2.0
-	rawgo.local/primitives/olap v0.1.0
-	rawgo.local/primitives/parquet v0.1.0
-	rawgo.local/primitives/sim v0.1.0
-	rawgo.local/primitives/tsdb v0.1.0
-	rawgo.local/primitives/twopc v0.1.0
+	github.com/ericsonweah/rawgo/primitives/anomaly v0.1.0
+	github.com/ericsonweah/rawgo/primitives/datalog v0.1.0
+	github.com/ericsonweah/rawgo/primitives/erasure v0.1.0
+	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
+	github.com/ericsonweah/rawgo/primitives/olap v0.1.0
+	github.com/ericsonweah/rawgo/primitives/parquet v0.1.0
+	github.com/ericsonweah/rawgo/primitives/sim v0.1.0
+	github.com/ericsonweah/rawgo/primitives/tsdb v0.1.0
+	github.com/ericsonweah/rawgo/primitives/twopc v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/anomaly => ../../primitives/anomaly
-	rawgo.local/primitives/datalog => ../../primitives/datalog
-	rawgo.local/primitives/erasure => ../../primitives/erasure
-	rawgo.local/primitives/nexosjs => ../../primitives/nexosjs
-	rawgo.local/primitives/olap => ../../primitives/olap
-	rawgo.local/primitives/parquet => ../../primitives/parquet
-	rawgo.local/primitives/sim => ../../primitives/sim
-	rawgo.local/primitives/tsdb => ../../primitives/tsdb
-	rawgo.local/primitives/twopc => ../../primitives/twopc
+	github.com/ericsonweah/rawgo/primitives/anomaly => ../../primitives/anomaly
+	github.com/ericsonweah/rawgo/primitives/datalog => ../../primitives/datalog
+	github.com/ericsonweah/rawgo/primitives/erasure => ../../primitives/erasure
+	github.com/ericsonweah/rawgo/primitives/nexosjs => ../../primitives/nexosjs
+	github.com/ericsonweah/rawgo/primitives/olap => ../../primitives/olap
+	github.com/ericsonweah/rawgo/primitives/parquet => ../../primitives/parquet
+	github.com/ericsonweah/rawgo/primitives/sim => ../../primitives/sim
+	github.com/ericsonweah/rawgo/primitives/tsdb => ../../primitives/tsdb
+	github.com/ericsonweah/rawgo/primitives/twopc => ../../primitives/twopc
 )

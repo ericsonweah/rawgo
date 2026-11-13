@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/spectral"
+	"github.com/ericsonweah/rawgo/primitives/spectral"
 )
 
 // SpectralManager exposes Spectral Graph Theory (Fiedler Vector, Algebraic Connectivity, and Cheeger Conductance) in MVC.

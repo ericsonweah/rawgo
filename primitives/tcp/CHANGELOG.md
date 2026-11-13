@@ -1,4 +1,4 @@
-# Changelog — `rawgo-tcp` (`rawgo.local/primitives/tcp`)
+# Changelog — `rawgo-tcp` (`github.com/ericsonweah/rawgo/primitives/tcp`)
 
 ## `v0.3.0` (2026-11-04)
 
@@ -13,7 +13,7 @@
 ## `v0.2.0` (2026-11-04)
 
 ### Added
-- Created standalone zero-dependency module `rawgo.local/primitives/tcp` (`package rawtcp`).
+- Created standalone zero-dependency module `github.com/ericsonweah/rawgo/primitives/tcp` (`package rawtcp`).
 - Implemented the 28-byte binary `Envelope` v1 wire protocol (`EnvelopeFramer`, `EncodeEnvelope`, `DecodeEnvelope`) with pre-allocation frame size enforcement, gzip compression + zip-bomb protection, correlation IDs, stream IDs, route/metadata encoding, and strict version/flag validation.
 - Implemented hardened `LengthPrefixedFramer` (2/4-byte big-endian) and `LineFramer` (with embedded-delimiter injection rejection and unterminated-EOF `ErrTruncatedFrame` detection), plus `WriteStreamChunks` / `Client.SendStream` for bounded large-payload streaming.
 - Implemented deterministic application-level `Router` with `O(1)` static lookup, specificity-sorted tokenized patterns (`:param`, `{param}`, `:ns/:key`, `*rest`), route conflict detection (`ErrRouteConflict`), route groups, metadata, connection/message middlewares, and `Freeze()` safety.

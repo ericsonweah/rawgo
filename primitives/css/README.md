@@ -1,4 +1,4 @@
-# `rawgo-css` (`rawgo.local/primitives/css`)
+# `rawgo-css` (`github.com/ericsonweah/rawgo/primitives/css`)
 
 `rawgo-css` (`v0.1.0`) is RawGo's standalone, 100% zero-third-party-dependency native CSS design system, cascade-layered stylesheet distribution, safe runtime theme generator, deterministic CSS tokenizer/minifier, and HTTP asset handler.
 
@@ -58,7 +58,7 @@ import (
 	"log"
 	"net/http"
 
-	"rawgo.local/primitives/css"
+	"github.com/ericsonweah/rawgo/primitives/css"
 )
 
 func main() {

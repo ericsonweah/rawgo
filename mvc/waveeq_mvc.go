@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/dsp"
-	"rawgo.local/primitives/waveeq"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/waveeq"
 )
 
 // WaveEqManager exposes 1D/2D hyperbolic wave equation FDTD simulations in MVC.

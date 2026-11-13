@@ -1,3 +1,3 @@
-module rawgo.local/primitives/gentzen
+module github.com/ericsonweah/rawgo/primitives/gentzen
 
 go 1.27

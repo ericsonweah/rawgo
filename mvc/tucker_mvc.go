@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/tucker"
+	"github.com/ericsonweah/rawgo/primitives/tucker"
 )
 
 // TuckerManager exposes Higher-Order SVD (HOSVD), CANDECOMP/PARAFAC (CP-ALS), and Soft-Impute

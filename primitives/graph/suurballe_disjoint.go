@@ -1,6 +1,6 @@
 package graph
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/suurballe
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/suurballe
 // (J. W. Suurballe & R. E. Tarjan O(E + V log V) reduced-cost uncrossing disjoint shortest path pairs).
 
 import (

@@ -1,4 +1,4 @@
-// Package js (module rawgo.local/primitives/js) provides RawGo's standalone,
+// Package js (module github.com/ericsonweah/rawgo/primitives/js) provides RawGo's standalone,
 // zero-dependency browser JavaScript foundation for enhancing server-rendered HTML
 // through vanilla JavaScript and native browser APIs.
 //

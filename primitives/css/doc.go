@@ -27,7 +27,7 @@
 //
 // # Security & Explicit Resource Ownership
 //
-// Importing rawgo.local/primitives/css performs zero I/O, starts zero
+// Importing github.com/ericsonweah/rawgo/primitives/css performs zero I/O, starts zero
 // goroutines, and mutates zero global HTTP handlers. Dynamic theme generation
 // via BuildThemeCSS strictly validates custom property names and values against
 // a lexical allowlist, rejecting CSS injection vectors (semicolons, braces,

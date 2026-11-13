@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/glushkov"
+	"github.com/ericsonweah/rawgo/primitives/glushkov"
 )
 
 func runShowcase() (glushkov.CompileResult, error) {

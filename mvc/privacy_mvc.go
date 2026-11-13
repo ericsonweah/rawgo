@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/faker"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/privacy"
+	"github.com/ericsonweah/rawgo/primitives/faker"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/privacy"
 )
 
 // PrivacyManager integrates the standalone Differential Privacy, k-Anonymity, and

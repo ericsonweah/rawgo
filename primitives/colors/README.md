@@ -1,4 +1,4 @@
-# `rawgo-colors` (`rawgo.local/primitives/colors`)
+# `rawgo-colors` (`github.com/ericsonweah/rawgo/primitives/colors`)
 
 `rawgo-colors` is RawGo's zero-dependency, standalone terminal color, text-styling, output-policy, and terminal-control sanitization primitive for Go 1.27+.
 
@@ -37,7 +37,7 @@ It is designed for CLI output, operator diagnostics, developer tools, and human-
 
 ## Installation & Standalone Usage
 
-> **Note on Module Path**: Until the repository owner assigns a public domain/hosting path, this module uses the provisional path `rawgo.local/primitives/colors`.
+> **Note on Module Path**: Until the repository owner assigns a public domain/hosting path, this module uses the provisional path `github.com/ericsonweah/rawgo/primitives/colors`.
 
 ```go
 package main
@@ -45,7 +45,7 @@ package main
 import (
 	"os"
 
-	"rawgo.local/primitives/colors"
+	"github.com/ericsonweah/rawgo/primitives/colors"
 )
 
 func main() {

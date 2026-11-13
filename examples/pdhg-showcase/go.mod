@@ -1,7 +1,7 @@
-module rawgo.local/examples/pdhg-showcase
+module github.com/ericsonweah/rawgo/examples/pdhg-showcase
 
 go 1.27
 
-require rawgo.local/primitives/pdhg v0.1.0
+require github.com/ericsonweah/rawgo/primitives/pdhg v0.1.0
 
-replace rawgo.local/primitives/pdhg => ../../primitives/pdhg
+replace github.com/ericsonweah/rawgo/primitives/pdhg => ../../primitives/pdhg

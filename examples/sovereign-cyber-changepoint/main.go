@@ -10,14 +10,14 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/aho"
-	"rawgo.local/primitives/changepoint"
-	"rawgo.local/primitives/hypergraph"
-	"rawgo.local/primitives/kolmogorov"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/aho"
+	"github.com/ericsonweah/rawgo/primitives/changepoint"
+	"github.com/ericsonweah/rawgo/primitives/hypergraph"
+	"github.com/ericsonweah/rawgo/primitives/kolmogorov"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // ThreatAlertRow represents a row in the Stratosphere v0.7 LiveDataGrid for SOC alerts.

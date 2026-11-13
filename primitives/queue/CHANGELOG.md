@@ -1,6 +1,6 @@
-# Changelog (`rawgo.local/primitives/queue`)
+# Changelog (`github.com/ericsonweah/rawgo/primitives/queue`)
 
-All notable changes to `rawgo.local/primitives/queue` are documented in this file.
+All notable changes to `github.com/ericsonweah/rawgo/primitives/queue` are documented in this file.
 
 ## [v0.3.0] — 2026-11-06
 

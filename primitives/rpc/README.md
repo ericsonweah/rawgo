@@ -1,4 +1,4 @@
-# `rawgo-rpc` (`rawgo.local/primitives/rpc`)
+# `rawgo-rpc` (`github.com/ericsonweah/rawgo/primitives/rpc`)
 
 `rawgo-rpc` (`package rpc`, `v0.1.0`) is RawGo's standalone, 100% zero-third-party-dependency Remote Procedure Call (RPC) primitive for Go applications and the RawGo ecosystem.
 
@@ -8,11 +8,11 @@ It provides ergonomic, context-aware service/method registration, versioned cont
 
 ## 1. Architectural Identity & Zero-Dependency Guarantee
 
-- **Module Path**: `rawgo.local/primitives/rpc` (local pre-publication candidate; public module path pending repository owner namespace assignment).
+- **Module Path**: `github.com/ericsonweah/rawgo/primitives/rpc` (local pre-publication candidate; public module path pending repository owner namespace assignment).
 - **Package Name**: `rpc`
 - **Dependencies**: 100% Go standard library (`bufio`, `bytes`, `compress/gzip`, `context`, `crypto/ed25519`, `crypto/hmac`, `crypto/rand`, `crypto/sha256`, `crypto/subtle`, `crypto/tls`, `crypto/x509`, `encoding`, `encoding/binary`, `encoding/hex`, `encoding/json`, `encoding/pem`, `errors`, `fmt`, `hash/crc32`, `io`, `math`, `math/big`, `net`, `net/http`, `reflect`, `sort`, `strconv`, `strings`, `sync`, `sync/atomic`, `time`, `unicode/utf8`).
 - **Strict Isolation**: Zero third-party packages, zero `golang.org/x/...` packages, zero CGo libraries, and zero sibling RawGo primitive imports.
-- **No Side Effects on Import**: Importing `rawgo.local/primitives/rpc` starts zero goroutines, opens zero sockets, and registers zero global services.
+- **No Side Effects on Import**: Importing `github.com/ericsonweah/rawgo/primitives/rpc` starts zero goroutines, opens zero sockets, and registers zero global services.
 
 ---
 
@@ -37,7 +37,7 @@ import (
 	"net"
 	"time"
 
-	"rawgo.local/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
 )
 
 type CreateOrderReq struct {

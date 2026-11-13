@@ -1,3 +1,3 @@
-module rawgo.local/primitives/discovery
+module github.com/ericsonweah/rawgo/primitives/discovery
 
 go 1.27

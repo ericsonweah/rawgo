@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/dominator"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tarjan"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/dominator"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tarjan"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // TarjanStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Tarjan Linear-Time Graph stages.

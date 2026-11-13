@@ -1,4 +1,4 @@
-# rawgo.local/primitives/chebyshev
+# github.com/ericsonweah/rawgo/primitives/chebyshev
 
 Zero-dependency standalone Go primitive implementing **Lloyd N. Trefethen's Chebyshev Pseudospectral Collocation, Clenshaw-Curtis Quadrature, Barycentric Interpolation & Spectral PDE Solvers**:
 

@@ -1,6 +1,6 @@
 # `examples/push-showcase` — Standalone Web Push Browser & Server Reference
 
-An ordinary Go `net/http` application consuming **only** [`rawgo.local/primitives/push`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/push) (zero MVC, zero sibling primitives, zero third-party packages) to demonstrate end-to-end standards-based Web Push (`RFC 8030`, `RFC 8188`, `RFC 8291`, `RFC 8292`, and W3C Push API).
+An ordinary Go `net/http` application consuming **only** [`github.com/ericsonweah/rawgo/primitives/push`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/push) (zero MVC, zero sibling primitives, zero third-party packages) to demonstrate end-to-end standards-based Web Push (`RFC 8030`, `RFC 8188`, `RFC 8291`, `RFC 8292`, and W3C Push API).
 
 ## Demonstrated Capabilities
 

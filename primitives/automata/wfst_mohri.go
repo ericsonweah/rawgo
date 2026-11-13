@@ -1,6 +1,6 @@
 // Package automata includes self-contained Daciuk-Mihov Minimal Acyclic Subsequential FST
 // and Mehryar Mohri 3-state epsilon-filtered Weighted Finite-State Transducer (WFST)
-// composition incorporated from rawgo.local/primitives/fst per RawGo's zero-dependency policy.
+// composition incorporated from github.com/ericsonweah/rawgo/primitives/fst per RawGo's zero-dependency policy.
 package automata
 
 import (

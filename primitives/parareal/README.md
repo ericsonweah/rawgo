@@ -1,4 +1,4 @@
-# rawgo.local/primitives/parareal
+# github.com/ericsonweah/rawgo/primitives/parareal
 
 **RawGo Standalone Primitive #300 — Tercentennial Milestone**: Zero-third-party-dependency Go implementation of **Jacques-Louis Lions, Yvon Maday & Gabriel Turbinici's (2001) Parallel-in-Time `Parareal` Multigrid-in-Time Predictor-Corrector**:
 

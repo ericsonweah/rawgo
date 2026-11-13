@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/view`
+# `github.com/ericsonweah/rawgo/primitives/view`
 
 Standalone, zero-dependency server-rendered `html/template` view engine, form helper suite, content-hashed static asset server, and vanilla CSS/JS progressive enhancement runtime for Go.
 

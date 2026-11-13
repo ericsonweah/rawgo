@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
 )
 
 func (app *App) configureRPCIntegration() error {

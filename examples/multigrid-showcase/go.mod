@@ -1,7 +1,7 @@
-module rawgo.local/examples/multigrid-showcase
+module github.com/ericsonweah/rawgo/examples/multigrid-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/multigrid v0.0.0
+require github.com/ericsonweah/rawgo/primitives/multigrid v0.0.0
 
-replace rawgo.local/primitives/multigrid => ../../primitives/multigrid
+replace github.com/ericsonweah/rawgo/primitives/multigrid => ../../primitives/multigrid

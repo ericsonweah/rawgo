@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/copula"
-	"rawgo.local/primitives/evt"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/pgm"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/treewidth"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/evt"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/pgm"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/treewidth"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SystemicContagionReport captures the macroprudential clearinghouse audit uniting

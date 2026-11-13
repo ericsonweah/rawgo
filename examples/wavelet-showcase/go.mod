@@ -1,7 +1,7 @@
-module rawgo.local/examples/wavelet-showcase
+module github.com/ericsonweah/rawgo/examples/wavelet-showcase
 
 go 1.27
 
-require rawgo.local/primitives/wavelet v0.1.0
+require github.com/ericsonweah/rawgo/primitives/wavelet v0.1.0
 
-replace rawgo.local/primitives/wavelet => ../../primitives/wavelet
+replace github.com/ericsonweah/rawgo/primitives/wavelet => ../../primitives/wavelet

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/egraph`
+# `github.com/ericsonweah/rawgo/primitives/egraph`
 
 Zero-dependency Term-Rewriting System (`TRS`), E-Graph Congruence Closure (`Equality Saturation`), and Cost-Optimal AST Extractor:
 - **Tarjan Union-Find & Upward-Merging Congruence Closure**: Hashcons canonicalization and deferred `Rebuild()` worklist preserving congruence invariants across equivalence classes.

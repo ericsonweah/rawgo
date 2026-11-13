@@ -12,13 +12,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/planarity"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tutte"
-	"rawgo.local/primitives/vf2"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/planarity"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tutte"
+	"github.com/ericsonweah/rawgo/primitives/vf2"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // PlanarityStageRow summarizes a topological verification stage in Flagship #151.

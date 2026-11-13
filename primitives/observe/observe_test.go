@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/observe"
 )
 
 func TestLoggerRedactsSensitiveAttrsAndMaintainsRingBuffer(t *testing.T) {

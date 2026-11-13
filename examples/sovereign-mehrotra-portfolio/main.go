@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/arnoldi"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mehrotra"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/riccati"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/arnoldi"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mehrotra"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/riccati"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // TreasuryStageRow represents a row in the LiveDataGrid for Mehrotra IPM & Riccati LQR stages.

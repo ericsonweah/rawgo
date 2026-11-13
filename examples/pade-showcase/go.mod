@@ -1,7 +1,7 @@
-module rawgo.local/examples/pade-showcase
+module github.com/ericsonweah/rawgo/examples/pade-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/pade v0.0.0
+require github.com/ericsonweah/rawgo/primitives/pade v0.0.0
 
-replace rawgo.local/primitives/pade => ../../primitives/pade
+replace github.com/ericsonweah/rawgo/primitives/pade => ../../primitives/pade

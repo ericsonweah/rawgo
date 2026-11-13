@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/repair"
+	"github.com/ericsonweah/rawgo/primitives/repair"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/repair",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/repair",
 		"fibonacci_thue_morse": map[string]any{
 			"original_rune_length":              fib.OriginalRuneLength,
 			"num_rules":                         fib.NumRules,

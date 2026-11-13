@@ -23,7 +23,7 @@
 
 ## 2. Unresolved External Metadata Required Before Public Release
 
-1. **Canonical Public Go Module Path**: Replace placeholder `module rawgo.local/primitives/redis` in [`go.mod`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/redis/go.mod) once the owner selects the public module domain (e.g., `github.com/<org>/rawgo-redis` or custom vanity domain).
+1. **Canonical Public Go Module Path**: Replace placeholder `module github.com/ericsonweah/rawgo/primitives/redis` in [`go.mod`](file:///Users/ericsonweah/Sites/projects/GoLang/RawGo/primitives/redis/go.mod) once the owner selects the public module domain (e.g., `github.com/<org>/rawgo-redis` or custom vanity domain).
 2. **SPDX License File**: Add the owner-authorized `LICENSE` file at the module root.
 3. **Signed VCS Tag**: Create annotated tag `v0.1.0` (or `primitives/redis/v0.1.0` if published from a monorepo) only when authorized to publish.
 

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/gaussquad"
+	"github.com/ericsonweah/rawgo/primitives/gaussquad"
 )
 
 func runSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive": "rawgo.local/primitives/gaussquad",
+		"primitive": "github.com/ericsonweah/rawgo/primitives/gaussquad",
 		"golub_welsch_families": map[string]any{
 			"num_families":                              len(families.Rules),
 			"legendre_exp_abs_error":                    families.LegendreExpIntegralAbsError,

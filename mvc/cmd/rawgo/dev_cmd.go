@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -212,7 +213,11 @@ func allocateFreeLoopbackAddr() (string, error) {
 
 func (d *DevRunner) buildAndSwapChild(ctx context.Context) error {
 	d.binSeq++
-	binPath := filepath.Join(d.workTmp, fmt.Sprintf("app-%d", d.binSeq))
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	binPath := filepath.Join(d.workTmp, fmt.Sprintf("app-%d%s", d.binSeq, ext))
 	buildCmd := exec.CommandContext(ctx, "go", "build", "-o", binPath, d.EntryPkg)
 	buildCmd.Dir = d.Dir
 	out, err := buildCmd.CombinedOutput()

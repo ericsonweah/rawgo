@@ -1,4 +1,4 @@
-# RawGo Cache (`rawgo.local/primitives/cache`)
+# RawGo Cache (`github.com/ericsonweah/rawgo/primitives/cache`)
 
 **100% Zero-Third-Party-Dependency, 64-Shard Multi-Tier L1/L2 Caching Engine for Go.**
 
@@ -36,7 +36,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/cache"
+	"github.com/ericsonweah/rawgo/primitives/cache"
 )
 
 type UserProfile struct {

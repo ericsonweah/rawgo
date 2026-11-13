@@ -3,7 +3,7 @@
 ## v0.1.0 (2026-11-06)
 
 ### Added
-- **Standalone Zero-Dependency Module (`rawgo.local/primitives/assets`)**:
+- **Standalone Zero-Dependency Module (`github.com/ericsonweah/rawgo/primitives/assets`)**:
   - Built exclusively on the Go standard library (`go 1.27`) with zero third-party or sibling RawGo primitive dependencies and zero import-time side effects.
 - **Safe Sources and Streaming HTTP Server (`Source`, `Server`)**:
   - `NewDirSource` with canonical root resolution (`filepath.EvalSymlinks`), default segment-by-segment `os.Lstat` symlink rejection, open-file `os.SameFile` TOCTOU verification, and regular-file enforcement (`ErrSymlinkDenied`, `ErrNotRegularFile`).

@@ -19,14 +19,14 @@
 //     (primitives/view), HTTP routing (primitives/router), request decoding and business
 //     validation rules (primitives/validation), CSRF token generation (primitives/security),
 //     client-side DOM diffing/live transport (primitives/live, primitives/sdspa), and MVC
-//     controller orchestration (rawgo.local/mvc).
+//     controller orchestration (github.com/ericsonweah/rawgo/mvc).
 //   - Unsupported operations: Full WHATWG quirks-mode error-recovery tree construction
 //     (e.g., foster parenting of malformed tables), arbitrary CSS/JavaScript minification,
 //     and headless browser DOM/JavaScript execution.
 //
 // # Lifecycle and Concurrency Guarantees
 //
-// Importing rawgo.local/primitives/html starts no background goroutines, opens no network
+// Importing github.com/ericsonweah/rawgo/primitives/html starts no background goroutines, opens no network
 // connections, and creates no global mutable application state. Constructed Node trees that
 // are not mutated after creation are safe for concurrent rendering across goroutines.
 package html

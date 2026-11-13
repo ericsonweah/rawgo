@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/policy"
+	"github.com/ericsonweah/rawgo/primitives/policy"
 )
 
 func runPolicyShowcase() (policy.DecisionResult, error) {

@@ -1,6 +1,6 @@
 # RawGo Redis Standalone Showcase (`examples/redis-showcase`)
 
-An ordinary Go `net/http` flash-sale inventory, atomic checkout, and fulfillment application built **exclusively** on Go's standard library and `rawgo.local/primitives/redis` — with **zero** RawGo MVC or sibling primitive dependencies.
+An ordinary Go `net/http` flash-sale inventory, atomic checkout, and fulfillment application built **exclusively** on Go's standard library and `github.com/ericsonweah/rawgo/primitives/redis` — with **zero** RawGo MVC or sibling primitive dependencies.
 
 ## Capabilities Demonstrated
 

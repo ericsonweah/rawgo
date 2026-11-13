@@ -1,7 +1,7 @@
-module rawgo.local/examples/chordal-showcase
+module github.com/ericsonweah/rawgo/examples/chordal-showcase
 
 go 1.27
 
-require rawgo.local/primitives/chordal v0.1.0
+require github.com/ericsonweah/rawgo/primitives/chordal v0.1.0
 
-replace rawgo.local/primitives/chordal => ../../primitives/chordal
+replace github.com/ericsonweah/rawgo/primitives/chordal => ../../primitives/chordal

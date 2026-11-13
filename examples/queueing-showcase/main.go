@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/queueing"
+	"github.com/ericsonweah/rawgo/primitives/queueing"
 )
 
 func runReport() (map[string]any, error) {

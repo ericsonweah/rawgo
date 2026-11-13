@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/iam"
+	"github.com/ericsonweah/rawgo/primitives/iam"
 )
 
 func buildIAMShowcaseMux() (http.Handler, *iam.SCIMDirectory, *iam.SAMLServiceProvider, ed25519.PrivateKey) {

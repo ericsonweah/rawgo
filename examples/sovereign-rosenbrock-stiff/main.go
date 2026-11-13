@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/pade"
-	"rawgo.local/primitives/radau"
-	"rawgo.local/primitives/rosenbrock"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/pade"
+	"github.com/ericsonweah/rawgo/primitives/radau"
+	"github.com/ericsonweah/rawgo/primitives/rosenbrock"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // RosenbrockStageRow summarizes one stage of the Sovereign Linearly-Implicit Rosenbrock RODAS4 DAE Studio.

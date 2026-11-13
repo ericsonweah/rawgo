@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/polar"
+	"github.com/ericsonweah/rawgo/primitives/polar"
 )
 
 func BuildSummary() (polar.DecodeResult, error) {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/oram-showcase
+module github.com/ericsonweah/rawgo/examples/oram-showcase
 
 go 1.27
 
-require rawgo.local/primitives/oram v0.1.0
+require github.com/ericsonweah/rawgo/primitives/oram v0.1.0
 
-replace rawgo.local/primitives/oram => ../../primitives/oram
+replace github.com/ericsonweah/rawgo/primitives/oram => ../../primitives/oram

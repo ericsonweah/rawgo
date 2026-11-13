@@ -17,11 +17,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/bridge"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/reconcile"
-	"rawgo.local/primitives/telemetry"
+	"github.com/ericsonweah/rawgo/primitives/bridge"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
 )
 
 // =============================================================================

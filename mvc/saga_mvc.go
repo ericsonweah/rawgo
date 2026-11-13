@@ -8,11 +8,11 @@ import (
 	"strconv"
 	"strings"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/reconcile"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/telemetry"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // StoreSagaStore implements reconcile.SagaStore backed by durable tables in primitives/store.DB

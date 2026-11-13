@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/vault"
 )
 
 func TestDurableEncryptedVaultTenantIsolationAndScopedTokenRotation(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/mcts"
+	"github.com/ericsonweah/rawgo/primitives/mcts"
 )
 
 // MCTSManager exposes Kocsis-Szepesvari UCT, AlphaZero PUCT, and Gelly-Silver MC-RAVE (AMAF)
@@ -46,7 +46,7 @@ func (a *App) configureMCTSIntegration() error {
 		bench, err := mcts.Search(mcts.BuildTacticalForkMCTSBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                     "rawgo.local/primitives/mcts",
+			"primitive":                     "github.com/ericsonweah/rawgo/primitives/mcts",
 			"runs_served":                   m.runs.Load(),
 			"last_root_mean_value_plus_one": math.Float64frombits(m.lastValBits.Load()),
 			"visit_conservation_verified":   err == nil && bench.VisitConservationVerified,

@@ -1,7 +1,7 @@
-module rawgo.local/examples/frankwolfe-showcase
+module github.com/ericsonweah/rawgo/examples/frankwolfe-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/frankwolfe v0.1.0
+require github.com/ericsonweah/rawgo/primitives/frankwolfe v0.1.0
 
-replace rawgo.local/primitives/frankwolfe => ../../primitives/frankwolfe
+replace github.com/ericsonweah/rawgo/primitives/frankwolfe => ../../primitives/frankwolfe

@@ -1,4 +1,4 @@
-// Package main demonstrates standalone consumption of rawgo.local/primitives/proxy
+// Package main demonstrates standalone consumption of github.com/ericsonweah/rawgo/primitives/proxy
 // inside an ordinary Go application without RawGo MVC or any sibling primitives.
 package main
 
@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/proxy"
+	"github.com/ericsonweah/rawgo/primitives/proxy"
 )
 
 // ShowcaseReport summarizes the verified standalone proxy showcase run.

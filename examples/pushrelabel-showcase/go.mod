@@ -1,7 +1,7 @@
-module rawgo.local/examples/pushrelabel-showcase
+module github.com/ericsonweah/rawgo/examples/pushrelabel-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/pushrelabel v0.0.0
+require github.com/ericsonweah/rawgo/primitives/pushrelabel v0.0.0
 
-replace rawgo.local/primitives/pushrelabel => ../../primitives/pushrelabel
+replace github.com/ericsonweah/rawgo/primitives/pushrelabel => ../../primitives/pushrelabel

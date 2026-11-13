@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/smt"
+	"github.com/ericsonweah/rawgo/primitives/smt"
 )
 
 type ShowcaseSummary struct {

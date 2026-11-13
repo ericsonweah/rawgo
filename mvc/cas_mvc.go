@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/cas"
-	"rawgo.local/primitives/formula"
+	"github.com/ericsonweah/rawgo/primitives/cas"
+	"github.com/ericsonweah/rawgo/primitives/formula"
 )
 
 // CASManager integrates primitives/cas (Symbolic Differentiation, Taylor Series & Buchberger Reduced Groebner Basis) and primitives/formula into MVC.

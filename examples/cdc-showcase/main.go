@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/cdc"
+	"github.com/ericsonweah/rawgo/primitives/cdc"
 )
 
 func runDemo() (map[string]any, error) {

@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/csa"
+	"github.com/ericsonweah/rawgo/primitives/csa"
 )
 
 func main() {

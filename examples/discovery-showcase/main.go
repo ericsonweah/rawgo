@@ -12,7 +12,7 @@ import (
 	"os/exec"
 	"time"
 
-	"rawgo.local/primitives/discovery"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
 )
 
 // ShowcaseReport summarizes the verified outcomes of all four standalone discovery scenarios.

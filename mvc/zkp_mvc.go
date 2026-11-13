@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/vault"
-	"rawgo.local/primitives/zkp"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/zkp"
 )
 
 // ZKPManager integrates the standalone Zero-Knowledge Succinct Arithmetic Circuit

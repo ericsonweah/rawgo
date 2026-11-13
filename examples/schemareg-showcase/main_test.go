@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/schemareg"
+	"github.com/ericsonweah/rawgo/primitives/schemareg"
 )
 
 func TestSchemaRegShowcaseEndToEnd(t *testing.T) {

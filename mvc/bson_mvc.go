@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"strings"
 
-	"rawgo.local/primitives/bson"
-	"rawgo.local/primitives/cache"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/bson"
+	"github.com/ericsonweah/rawgo/primitives/cache"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 // Standard BSON & Extended JSON HTTP media types.

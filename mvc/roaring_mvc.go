@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/roaring"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/roaring"
 )
 
 // RoaringManager integrates the standalone Roaring Bitmap & Multi-Attribute Facet Index

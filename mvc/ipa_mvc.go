@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/ipa"
+	"github.com/ericsonweah/rawgo/primitives/ipa"
 )
 
 // IPAManager exposes homomorphic Pedersen vector commitments, Bulletproofs-style recursive IPA, and bit-decomposition range proofs in MVC.

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"rawgo.local/primitives/hash"
+	"github.com/ericsonweah/rawgo/primitives/hash"
 )
 
 // ShowcaseReport summarizes the execution of all rawgo-hash standalone capabilities.

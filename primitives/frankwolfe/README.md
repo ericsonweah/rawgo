@@ -1,4 +1,4 @@
-# rawgo.local/primitives/frankwolfe
+# github.com/ericsonweah/rawgo/primitives/frankwolfe
 
 Zero-dependency standalone Go primitive implementing Marguerite Frank & Philip Wolfe's **Conditional Gradient (`Frank-Wolfe`)** and **Away-Step Frank-Wolfe (`AFW`)** projection-free convex optimizers with Martin Jaggi's duality-gap optimality certificates.
 

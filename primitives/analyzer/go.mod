@@ -1,3 +1,3 @@
-module rawgo.local/primitives/analyzer
+module github.com/ericsonweah/rawgo/primitives/analyzer
 
 go 1.26.1

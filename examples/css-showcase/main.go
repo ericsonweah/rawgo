@@ -1,4 +1,4 @@
-// Command css-showcase demonstrates standalone usage of rawgo.local/primitives/css
+// Command css-showcase demonstrates standalone usage of github.com/ericsonweah/rawgo/primitives/css
 // in an ordinary Go net/http application without importing RawGo MVC or any other primitive.
 package main
 
@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/css"
+	"github.com/ericsonweah/rawgo/primitives/css"
 )
 
 func buildMux() (http.Handler, error) {

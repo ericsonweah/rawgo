@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/karger"
+	"github.com/ericsonweah/rawgo/primitives/karger"
 )
 
 func runShowcase() (karger.MinCutResult, error) {

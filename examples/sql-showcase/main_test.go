@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	rawsql "rawgo.local/primitives/sql"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
 )
 
 func TestSQLShowcaseOfflineContracts(t *testing.T) {

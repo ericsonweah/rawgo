@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/trustregion"
+	"github.com/ericsonweah/rawgo/primitives/trustregion"
 )
 
 type ShowcaseOutput struct {

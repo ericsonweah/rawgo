@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/lr1"
+	"github.com/ericsonweah/rawgo/primitives/lr1"
 )
 
 func runShowcase() (lr1.ParseResult, error) {

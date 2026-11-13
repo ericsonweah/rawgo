@@ -1,3 +1,3 @@
-module rawgo.local/primitives/sylvester
+module github.com/ericsonweah/rawgo/primitives/sylvester
 
 go 1.27

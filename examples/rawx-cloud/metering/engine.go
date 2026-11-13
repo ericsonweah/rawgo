@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/journal"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 const (

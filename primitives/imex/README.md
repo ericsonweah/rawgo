@@ -1,4 +1,4 @@
-# rawgo.local/primitives/imex
+# github.com/ericsonweah/rawgo/primitives/imex
 
 Zero-dependency Implicit-Explicit Additive Runge-Kutta (`IMEX-ARK`) adaptive time integrators (`ARS(4,4,3)` Order 3(2) & `ARS(2,3,2)` Order 2(1), Ascher, Ruuth & Spiteri 1997) for stiff partitioned ODEs and semi-discrete advection-diffusion-reaction PDEs $y'(t) = f_{\text{exp}}(t, y) + g_{\text{imp}}(t, y)$.
 

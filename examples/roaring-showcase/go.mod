@@ -1,7 +1,7 @@
-module rawgo.local/examples/roaring-showcase
+module github.com/ericsonweah/rawgo/examples/roaring-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/roaring v0.0.0
+require github.com/ericsonweah/rawgo/primitives/roaring v0.0.0
 
-replace rawgo.local/primitives/roaring => ../../primitives/roaring
+replace github.com/ericsonweah/rawgo/primitives/roaring => ../../primitives/roaring

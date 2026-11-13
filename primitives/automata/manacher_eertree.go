@@ -1,6 +1,6 @@
 package automata
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/manacher
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/manacher
 // (Glenn K. Manacher O(N) center radii, Rubinchik-Shur Eertree palindromic automaton, and O(N log N) series-link partition).
 
 // AutomataEertreeReport summarizes Manacher O(N) radii and Rubinchik-Shur Eertree construction in primitives/automata.

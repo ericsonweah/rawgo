@@ -8,15 +8,15 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/anomaly"
-	"rawgo.local/primitives/datalog"
-	"rawgo.local/primitives/erasure"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/olap"
-	"rawgo.local/primitives/parquet"
-	"rawgo.local/primitives/sim"
-	"rawgo.local/primitives/tsdb"
-	"rawgo.local/primitives/twopc"
+	"github.com/ericsonweah/rawgo/primitives/anomaly"
+	"github.com/ericsonweah/rawgo/primitives/datalog"
+	"github.com/ericsonweah/rawgo/primitives/erasure"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/olap"
+	"github.com/ericsonweah/rawgo/primitives/parquet"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/tsdb"
+	"github.com/ericsonweah/rawgo/primitives/twopc"
 )
 
 // SovereignLakehousePlatform is a flagship Global Industrial Digital Twin, Columnar OLAP Lakehouse & Supply-Chain Engine built on RawGo:

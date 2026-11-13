@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/provenance"
+	"github.com/ericsonweah/rawgo/primitives/provenance"
 )
 
 func TestProvenanceShowcaseEndToEnd(t *testing.T) {

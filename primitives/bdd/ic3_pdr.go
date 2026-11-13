@@ -1,6 +1,6 @@
 package bdd
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/pdr
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/pdr
 // (Aaron R. Bradley IC3 / Property-Directed Reachability symbolic transition-system safety prover,
 // implemented natively over ROBDD symbolic image/preimage & MIC clause frames in package bdd).
 

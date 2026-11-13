@@ -1,4 +1,4 @@
-# rawgo-reconcile (`rawgo.local/primitives/reconcile`)
+# rawgo-reconcile (`github.com/ericsonweah/rawgo/primitives/reconcile`)
 
 `rawgo-reconcile` is RawGo's standalone, 100% zero-third-party-dependency state-convergence control loop primitive. It drives observed state toward desired state through repeatable, level-triggered operations with per-key single-flight serialization, trigger coalescing, incarnation fencing, bounded exponential backoff, retry budgets, external side-effect uncertainty barriers, prerequisite dependency tracking, periodic drift resynchronization, and crash recovery.
 
@@ -18,9 +18,9 @@ Reconciliation is distinct from background job execution, cron scheduling, event
 
 ## Non-Negotiable Dependency & Isolation Contract
 
-- **Module Path**: `rawgo.local/primitives/reconcile` (local pre-publication module path; see [PUBLICATION_CHECKLIST.md](./PUBLICATION_CHECKLIST.md)).
+- **Module Path**: `github.com/ericsonweah/rawgo/primitives/reconcile` (local pre-publication module path; see [PUBLICATION_CHECKLIST.md](./PUBLICATION_CHECKLIST.md)).
 - **Standard Library Only**: Zero third-party, `golang.org/x/...`, sibling RawGo primitive, or MVC dependencies (`go.mod` contains zero `require` and zero `replace` directives).
-- **Zero Side Effects on Import**: Importing `rawgo.local/primitives/reconcile` or calling `NewEngine` starts **no** goroutines, timers, file descriptors, or global state. Resources are started exclusively when `Engine.Start(ctx)` is called and cleaned up on `Engine.Shutdown(ctx)`.
+- **Zero Side Effects on Import**: Importing `github.com/ericsonweah/rawgo/primitives/reconcile` or calling `NewEngine` starts **no** goroutines, timers, file descriptors, or global state. Resources are started exclusively when `Engine.Start(ctx)` is called and cleaned up on `Engine.Shutdown(ctx)`.
 
 ---
 
@@ -34,7 +34,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
 )
 
 func main() {

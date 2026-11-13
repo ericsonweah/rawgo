@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-defense-c4isr
+module github.com/ericsonweah/rawgo/examples/sovereign-defense-c4isr
 
 go 1.27
 
 require (
-	rawgo.local/primitives/control v0.1.0
-	rawgo.local/primitives/dkg v0.1.0
-	rawgo.local/primitives/fountain v0.1.0
-	rawgo.local/primitives/gametheory v0.1.0
-	rawgo.local/primitives/mtl v0.1.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/sessiontype v0.1.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/control v0.1.0
+	github.com/ericsonweah/rawgo/primitives/dkg v0.1.0
+	github.com/ericsonweah/rawgo/primitives/fountain v0.1.0
+	github.com/ericsonweah/rawgo/primitives/gametheory v0.1.0
+	github.com/ericsonweah/rawgo/primitives/mtl v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/sessiontype v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/control => ../../primitives/control
-	rawgo.local/primitives/dkg => ../../primitives/dkg
-	rawgo.local/primitives/fountain => ../../primitives/fountain
-	rawgo.local/primitives/gametheory => ../../primitives/gametheory
-	rawgo.local/primitives/mtl => ../../primitives/mtl
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/sessiontype => ../../primitives/sessiontype
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/control => ../../primitives/control
+	github.com/ericsonweah/rawgo/primitives/dkg => ../../primitives/dkg
+	github.com/ericsonweah/rawgo/primitives/fountain => ../../primitives/fountain
+	github.com/ericsonweah/rawgo/primitives/gametheory => ../../primitives/gametheory
+	github.com/ericsonweah/rawgo/primitives/mtl => ../../primitives/mtl
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/sessiontype => ../../primitives/sessiontype
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

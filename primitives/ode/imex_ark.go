@@ -1,6 +1,6 @@
 package ode
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/imex
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/imex
 // (Ascher-Ruuth-Spiteri ARS(4,4,3) Order-3(2) L-stable IMEX Additive Runge-Kutta integrator).
 
 import (

@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/treewidth"
+	"github.com/ericsonweah/rawgo/primitives/treewidth"
 )
 
 func TestTreewidthShowcase(t *testing.T) {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/lattice-showcase
+module github.com/ericsonweah/rawgo/examples/lattice-showcase
 
 go 1.25.8
 
-require rawgo.local/primitives/lattice v0.0.0
+require github.com/ericsonweah/rawgo/primitives/lattice v0.0.0
 
-replace rawgo.local/primitives/lattice => ../../primitives/lattice
+replace github.com/ericsonweah/rawgo/primitives/lattice => ../../primitives/lattice

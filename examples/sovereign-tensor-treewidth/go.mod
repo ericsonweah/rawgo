@@ -1,25 +1,25 @@
-module rawgo.local/examples/sovereign-tensor-treewidth
+module github.com/ericsonweah/rawgo/examples/sovereign-tensor-treewidth
 
 go 1.27
 
 require (
-	rawgo.local/primitives/copula v0.0.0
-	rawgo.local/primitives/matching v0.0.0
-	rawgo.local/primitives/pgm v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/treewidth v0.0.0
-	rawgo.local/primitives/tropical v0.0.0
-	rawgo.local/primitives/tucker v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/copula v0.0.0
+	github.com/ericsonweah/rawgo/primitives/matching v0.0.0
+	github.com/ericsonweah/rawgo/primitives/pgm v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/treewidth v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tropical v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tucker v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/copula => ../../primitives/copula
-	rawgo.local/primitives/matching => ../../primitives/matching
-	rawgo.local/primitives/pgm => ../../primitives/pgm
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/treewidth => ../../primitives/treewidth
-	rawgo.local/primitives/tropical => ../../primitives/tropical
-	rawgo.local/primitives/tucker => ../../primitives/tucker
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/copula => ../../primitives/copula
+	github.com/ericsonweah/rawgo/primitives/matching => ../../primitives/matching
+	github.com/ericsonweah/rawgo/primitives/pgm => ../../primitives/pgm
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/treewidth => ../../primitives/treewidth
+	github.com/ericsonweah/rawgo/primitives/tropical => ../../primitives/tropical
+	github.com/ericsonweah/rawgo/primitives/tucker => ../../primitives/tucker
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

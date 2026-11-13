@@ -2,14 +2,14 @@
 
 ## 1. Ownership & Dependency Boundary
 
-- **Module**: `rawgo.local/primitives/journal` (`primitives/journal`)
+- **Module**: `github.com/ericsonweah/rawgo/primitives/journal` (`primitives/journal`)
 - **Third-Party Dependencies**: `0` (Go 1.27 standard library only).
 - **RawGo Sibling Imports**: `0` (no imports of `primitives/queue`, `primitives/store`, `mvc`, or any other RawGo module).
 
 ## 2. Provenance & Relationship to `primitives/queue`
 
 Per `AGENTS.md` and the `rawgo-journal` engineering assignment:
-- **`primitives/queue` (`rawgo.local/primitives/queue`) does NOT depend on `rawgo.local/primitives/journal`**.
+- **`primitives/queue` (`github.com/ericsonweah/rawgo/primitives/queue`) does NOT depend on `github.com/ericsonweah/rawgo/primitives/journal`**.
 - `primitives/queue` maintains its own self-contained NDJSON job-state WAL (`walRecord` in [`primitives/queue/queue.go`](../queue/queue.go)) and advisory file locking (`primitives/queue/flock_unix.go` / `flock_other.go`).
 - `primitives/journal` implements its own independent binary segmented framing (`format_and_types.go`), write/group-commit pipeline (`journal.go`), recovery/repair engine (`recovery_and_repair.go`), reader/retention subsystem (`reader_and_retention.go`), and advisory file locking (`flock_unix.go` / `flock_other.go`).
 

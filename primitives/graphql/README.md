@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/graphql` (`v0.1.0`)
+# `github.com/ericsonweah/rawgo/primitives/graphql` (`v0.1.0`)
 
 Standalone, zero-dependency GraphQL lexer, recursive-descent AST parser, schema builder, N+1 batching `DataLoader[K, V]`, execution engine (`Query`, `Mutation`, `Subscription`), introspection (`__schema`, `__type`, `__typename`), and standard `http.Handler` for Go.
 

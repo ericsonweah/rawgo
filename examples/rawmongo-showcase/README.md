@@ -1,6 +1,6 @@
 # RawMongo Standalone Showcase (`examples/rawmongo-showcase`)
 
-This example demonstrates consuming `rawgo.local/primitives/rawmongo` directly in a standard Go `net/http` application **without** importing `rawgo.local/mvc` or any sibling RawGo primitive.
+This example demonstrates consuming `github.com/ericsonweah/rawgo/primitives/rawmongo` directly in a standard Go `net/http` application **without** importing `github.com/ericsonweah/rawgo/mvc` or any sibling RawGo primitive.
 
 ## Capabilities Demonstrated
 

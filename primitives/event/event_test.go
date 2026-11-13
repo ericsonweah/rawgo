@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/event"
 )
 
 func TestPriorityOrderingWildcardsUnsubscribeAndErrorPropagation(t *testing.T) {

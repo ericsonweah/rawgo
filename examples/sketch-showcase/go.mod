@@ -1,7 +1,7 @@
-module rawgo.local/examples/sketch-showcase
+module github.com/ericsonweah/rawgo/examples/sketch-showcase
 
 go 1.24.0
 
-require rawgo.local/primitives/sketch v0.0.0
+require github.com/ericsonweah/rawgo/primitives/sketch v0.0.0
 
-replace rawgo.local/primitives/sketch => ../../primitives/sketch
+replace github.com/ericsonweah/rawgo/primitives/sketch => ../../primitives/sketch

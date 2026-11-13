@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
 )
 
 func runDemo() (int, int, error) {

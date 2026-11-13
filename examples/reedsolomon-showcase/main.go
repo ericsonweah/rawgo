@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"fmt"
 
-	"rawgo.local/primitives/reedsolomon"
+	"github.com/ericsonweah/rawgo/primitives/reedsolomon"
 )
 
 func runShowcase() error {

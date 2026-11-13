@@ -1,4 +1,4 @@
-// Origin: Native RawGo companion implementation aligned with rawgo.local/primitives/parareal
+// Origin: Native RawGo companion implementation aligned with github.com/ericsonweah/rawgo/primitives/parareal
 // (Lions-Maday-Turbinici 2001 Parallel-in-Time Parareal Predictor-Corrector).
 // Maintained independently inside primitives/ode with zero sibling-module imports per AGENTS.md.
 package ode

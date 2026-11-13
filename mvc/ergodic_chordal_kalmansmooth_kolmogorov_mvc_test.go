@@ -8,11 +8,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/chordal"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/ergodic"
-	"rawgo.local/primitives/kalmansmooth"
-	"rawgo.local/primitives/kolmogorov"
+	"github.com/ericsonweah/rawgo/primitives/chordal"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/ergodic"
+	"github.com/ericsonweah/rawgo/primitives/kalmansmooth"
+	"github.com/ericsonweah/rawgo/primitives/kolmogorov"
 )
 
 func TestMVCErgodicKemenyChordalLexBFSKalmanSmoothRTSAndKolmogorovNCDEndToEnd(t *testing.T) {

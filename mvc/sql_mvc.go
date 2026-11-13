@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/event"
-	rawsql "rawgo.local/primitives/sql"
-	_ "rawgo.local/primitives/sql/mysql"
-	_ "rawgo.local/primitives/sql/postgres"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	_ "github.com/ericsonweah/rawgo/primitives/sql/mysql"
+	_ "github.com/ericsonweah/rawgo/primitives/sql/postgres"
 )
 
 // ErrSQLNotConfigured is returned when a rawgo-sql helper is invoked on an MVC App
@@ -21,7 +21,7 @@ import (
 var ErrSQLNotConfigured = errors.New("mvc: rawgo-sql is not configured on this App instance")
 
 // MVC integration-specific defaults for rawgo-sql (recorded explicitly per architecture policy;
-// standalone consumers of rawgo.local/primitives/sql control their own Config directly).
+// standalone consumers of github.com/ericsonweah/rawgo/primitives/sql control their own Config directly).
 const (
 	DefaultMVCSQLMaxOpenConns           = 25
 	DefaultMVCSQLMaxIdleConns           = 5

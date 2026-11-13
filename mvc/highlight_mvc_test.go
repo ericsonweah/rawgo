@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/highlight"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
 )
 
 func TestMVCHighlightIntegration(t *testing.T) {
@@ -36,13 +36,13 @@ func TestMVCHighlightIntegration(t *testing.T) {
 	// 1. Verify IntegratedPrimitives includes "highlight"
 	found := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "highlight" && p.ModulePath == "rawgo.local/primitives/highlight" {
+		if p.Name == "highlight" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/highlight" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Errorf("expected mvc.IntegratedPrimitives() to include rawgo.local/primitives/highlight")
+		t.Errorf("expected mvc.IntegratedPrimitives() to include github.com/ericsonweah/rawgo/primitives/highlight")
 	}
 
 	// 2. Verify reusable operations ("highlight.code", "highlight.tokenize", "highlight.languages")

@@ -8,12 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	rawlogger "rawgo.local/primitives/logger"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/observe"
+	rawlogger "github.com/ericsonweah/rawgo/primitives/logger"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/observe"
 )
 
-// configureLoggerIntegration wires rawgo.local/primitives/logger into the MVC App
+// configureLoggerIntegration wires github.com/ericsonweah/rawgo/primitives/logger into the MVC App
 // using its public API, connecting MVC configuration, secret provenance, metrics,
 // health checks, and reusable operations (HTTP/CLI/background jobs).
 //

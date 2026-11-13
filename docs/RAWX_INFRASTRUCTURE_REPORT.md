@@ -5,7 +5,7 @@
 This report documents the baseline audit, primitive hardening across **9 standalone RawGo primitives**, MVC composition verification, and end-to-end delivery of three runnable infrastructure workflows proving RawGo as a zero-third-party-dependency Go foundation for control planes, remote host agents, background workers, CLIs, and multi-tenant managed hosting:
 
 1. **Gate 1 — Standalone Infrastructure Tooling Outside MVC (`examples/rawx-ops` + `mvc/rawx_ops_composition_test.go`)**:
-   - Runnable non-web CLI and durable worker (`cmd/rawx-ops`) consuming standalone RawGo primitives directly with **zero `rawgo.local/mvc` dependency**, paired with MVC composition verification proving `mvc.App` wires the exact same public primitive implementations.
+   - Runnable non-web CLI and durable worker (`cmd/rawx-ops`) consuming standalone RawGo primitives directly with **zero `github.com/ericsonweah/rawgo/mvc` dependency**, paired with MVC composition verification proving `mvc.App` wires the exact same public primitive implementations.
 2. **Gate 2 — Customer-Controlled Host Provisioning, Deployment & Recovery (`examples/rawx-forge`)**:
    - TLS-authenticated `HostAgent` (`rawx.agent/v1`) and MVC management control plane deploying a real multi-protocol Go service (`HTTP` + `HTTPS/TLS` + `WebSocket` + `TCP` + `UDP` + `store.DB` migrations) under versioned deployment profile `rawgo-service/v1` (`rawx.profile/v1`), proving 100% cutover/outage availability, automatic health-gate rejection, `339.4 ms` atomic symlink rollback, schema-rollback safety (`ErrSchemaRollbackIncompatible`), online backup/restore, idempotent replay, crash-window `StatusUncertain` reconciliation, and stale-worker fencing (`ErrLeaseLost` + `ErrStaleEpoch`).
 3. **Gate 3 — Multi-Tenant Managed Cloud Hosting (`examples/rawx-cloud`, Independent of `RawXForge`)**:
@@ -51,8 +51,8 @@ Both `RawXForge` and `RawXCloud` standardize on the versioned deployment profile
   - HTTP/1.1 (`/healthz`, `/version`, `/state`, `/kv`) via `proxy.Proxy`
   - HTTPS / TLS 1.3 with SNI certificate serving (`app.acme.forge.local`)
   - RFC 6455 WebSocket upgrade & bidirectional RPC (`/ws` `ping` -> `pong`) through `proxy.Proxy`
-  - Framed TCP Envelope v1 (`rawgo.local/primitives/tcp`, route `"status"`) through live L4 TCP forwarder
-  - Stateless-cookie-verified UDP Envelope v1 (`rawgo.local/primitives/udp`, route `"ping"` with `CookieChallengeMiddleware` solving DTLS-style return-path challenges) through live L4 UDP forwarder
+  - Framed TCP Envelope v1 (`github.com/ericsonweah/rawgo/primitives/tcp`, route `"status"`) through live L4 TCP forwarder
+  - Stateless-cookie-verified UDP Envelope v1 (`github.com/ericsonweah/rawgo/primitives/udp`, route `"ping"` with `CookieChallengeMiddleware` solving DTLS-style return-path challenges) through live L4 UDP forwarder
 
 ### Defined Budgets vs. Measured Results (`go test -race` on `darwin/amd64`)
 
@@ -73,7 +73,7 @@ Both `RawXForge` and `RawXCloud` standardize on the versioned deployment profile
 ### Gate 1 — RawGo Outside MVC & MVC Composition Parity
 
 - **Standalone Non-Web CLI & Worker**: [`examples/rawx-ops`](../examples/rawx-ops/ops/runtime.go) (`cmd/rawx-ops` + `ops_test.go`)
-  - Imports **zero** `rawgo.local/mvc` packages; directly composes `console`, `config`, `queue`, `pm`, `store`, `journal`, `vault`, `access`, and `deploy`.
+  - Imports **zero** `github.com/ericsonweah/rawgo/mvc` packages; directly composes `console`, `config`, `queue`, `pm`, `store`, `journal`, `vault`, `access`, and `deploy`.
   - Proves cooperative cancellation (`AbortExternalEffect` -> `StatusCancelled`), worker crash recovery (`StatusUncertain` -> `ReconcileUncertain` adopting surviving PID via `pm.RecoverAndReconcile` without re-execution), bounded concurrency (`MaxConcurrentPerTenant=2` verified via atomic high-water mark), secret scrubbing in logs/errors, verified `store.Backup`/`Restore`, and clean shutdown.
 - **MVC Composition Parity**: [`mvc/rawx_ops_composition_test.go`](../mvc/rawx_ops_composition_test.go)
   - Proves `mvc.App` composes those exact same public primitive types and semantics (`access.FileStore`, `vault.Open`, `deploy.LayerStore`, `queue.Queue`, `pm.Supervisor`, `store.DB.Backup`).
@@ -151,7 +151,7 @@ Measured via [`examples/rawx-cloud/benchmark_saturation_test.go`](../examples/ra
   cd mvc && GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root ..
   cd mvc && GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --self-test --root ..
   ```
-  Verified **287 standalone primitives** (`0` sibling/external dependencies), `mvc`, **445 example modules** (`0` third-party dependencies), **6 unmodified handoff files**, and `release-prepare --self-test: PASS`.
+  Verified **300 standalone primitives** (`0` sibling/external dependencies), `mvc`, **467 example modules** (`0` third-party dependencies, **768** Go modules total under `github.com/ericsonweah/rawgo/...` with `MIT` SPDX `LICENSE`), **6 unmodified handoff files**, and `release-prepare --self-test: PASS`.
 
 ---
 
@@ -165,14 +165,14 @@ Measured via [`examples/rawx-cloud/benchmark_saturation_test.go`](../examples/ra
    - **`primitives/pm`**: Build-tagged `ProcessSpec.LinuxIsolation` (`//go:build linux` applying `CLONE_NEWUSER`/`CLONE_NEWNS`/`CLONE_NEWPID`/`CLONE_NEWUTS`/`CLONE_NEWIPC`/`CLONE_NEWNET`, `UidMappings`/`GidMappings`, and `cgroupv2` slice attachment; fails closed with `ErrLinuxIsolationUnsupported` on `!linux`).
    - **Live Cross-Platform Untrusted Tenant Builds & Execution (`wasi-worker/v1`)**: `RawXCloud.BuildAndProvisionUntrustedWASI` compiles/verifies untrusted WebAssembly modules via `primitives/wasm` + `primitives/wasi` with strict import allowlisting (`wasi_snapshot_preview1` only; rogue host imports rejected at admission), per-invocation instruction fuel caps (`loop { br 0 }` fuel bombs trapped with `508 Loop Detected` in `<5 ms` while sibling tenants serve `200 OK`), linear memory page caps, and capability-scoped VFS preopens (`../../etc/passwd` rejected with WASI `errno=76` `ENOTCAPABLE` / `403`). Untrusted native/OCI profiles continue to fail closed on `darwin/amd64` (`ErrUntrustedWorkloadBlocked`) while materializing verified OCI `1.1.0` + Firecracker bundles when Linux OCI/KVM substrates are present.
 3. **Live Interactive RawX Operator Console (`examples/rawx-console`)**:
-   - Zero-dependency, server-rendered + SSE (`/api/events`) operator workbench built on `rawgo.local/mvc` and `rawgo.local/primitives/live` (`RenderSankeySVG`, `AuditComponentHTML` `100/100` WCAG 2.2 AA), uniting live `RawXForge` release promotion/rollback, `RawXCloud` untrusted WASI invocation/escape/fuel-bomb testing, host substrate inspection (`<dialog popover>`), declarative Invoker Commands (`commandfor`/`command`), native modal confirmations (`<dialog closedby="any">` + pure-CSS `overscroll-behavior: contain` backdrop lock), `focusgroup="tablist nomemory"` + `hidden="until-found"` workbench tabs, `@container` responsive tables, `<meta name="color-scheme">` tri-state dark-mode switcher, and BREACH-masked CSRF protection.
+   - Zero-dependency, server-rendered + SSE (`/api/events`) operator workbench built on `github.com/ericsonweah/rawgo/mvc` and `github.com/ericsonweah/rawgo/primitives/live` (`RenderSankeySVG`, `AuditComponentHTML` `100/100` WCAG 2.2 AA), uniting live `RawXForge` release promotion/rollback, `RawXCloud` untrusted WASI invocation/escape/fuel-bomb testing, host substrate inspection (`<dialog popover>`), declarative Invoker Commands (`commandfor`/`command`), native modal confirmations (`<dialog closedby="any">` + pure-CSS `overscroll-behavior: contain` backdrop lock), `focusgroup="tablist nomemory"` + `hidden="until-found"` workbench tabs, `@container` responsive tables, `<meta name="color-scheme">` tri-state dark-mode switcher, and BREACH-masked CSRF protection.
    - Commands:
      ```sh
      cd examples/rawx-console && GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race -v -count=1 ./...
      cd examples/rawx-console && GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawx-console --self-test --json
      cd examples/rawx-console && GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawx-console --addr 127.0.0.1:8095
      ```
-- **Remaining External Staging Scope**:
-  1. **Live Bare-Metal Linux KVM / `runc` Execution**: OCI `1.1.0`, `cgroupv2`, `seccomp-BPF`, Firecracker `vm_config.json`/`jailer.json`, and `GOOS=linux` `pm.LinuxIsolationSpec` build tags are implemented and unit-tested; executing `runc`/`firecracker` against `/dev/kvm` requires a physical or nested-virtualization Linux host.
-  2. **ACME Let's Encrypt Live DNS/HTTP-01 Automation**: `RawXForge` provisions and serves dynamic SNI X.509/TLS 1.3 certificates from a local CA; wiring public ACME issuance belongs to external network staging.
-  3. **External Billing Provider Integration**: Usage metering and reconciliation are verified end-to-end in `RawXCloud`; live Stripe/invoicing settlement remains intentionally decoupled at the commercial application boundary.
+- **External Staging, Linux Kernel & Multi-OS Qualification Status**:
+  1. **Live VM Linux Kernel, `runc` OCI `1.1.0` & `systemd` Execution ([`scripts/qualify_linux_host.sh`](../scripts/qualify_linux_host.sh), [`scripts/qualify_windows.ps1`](../scripts/qualify_windows.ps1), [`.github/workflows/qualification.yml`](../.github/workflows/qualification.yml))**: Verified live on Linux `7.0.0-38-generic x86_64` (`go1.27.4 linux/amd64`, `cgroupv2` active with `cpuset cpu io memory hugetlb pids rdma misc dmem`, `unshare` `uts+ipc+pid+mount`, `runc` executing `deploy.BuildLinuxOCIRuntimeSpec` OCI `1.1.0` bundle with `seccomp-BPF` & read-only rootfs -> `OCI_OK goos=linux goarch=amd64`, and `systemd 259` `rawgo-cloud-qual.service` `SIGKILL` crash auto-recovery + graceful restart with SQLite `v0.3.0` WAL durability), alongside `GOOS=windows GOARCH=amd64` compilation across 16 OS-sensitive primitives, `mvc`, and flagships. Live `/dev/kvm` Firecracker microVM execution and physical hardware power-cycle reboot remain hardware-gated on macOS `vz` hosts (`kvm_device: absent`) and are wired into `scripts/qualify_linux_host.sh` and `.github/workflows/qualification.yml` (`ubuntu-24.04` `/dev/kvm`).
+  2. **ACME Let's Encrypt v2 Staging & OIDC/JWKS Staging ([`primitives/acme`](../primitives/acme), [`mvc/staging_external.go`](../mvc/staging_external.go), `rawgo staging-check`)**: Verified live against `https://acme-staging-v02.api.letsencrypt.org/directory` (ES256 account registration, `dns-01`/`http-01`/`tls-alpn-01`/`dns-persist-01` order creation, and clean ephemeral account deactivation) plus live Google (`accounts.google.com`) and GitHub (`token.actions.githubusercontent.com`) OIDC discovery & `RemoteJWKSSource` verification. Public DNS/port-80 domain challenge fulfillment belongs to operator-owned DNS zones.
+  3. **Credentialed Cloud LLM, SMTP & Billing Sandboxes**: Usage metering/reconciliation (`RawXCloud` & `RawCommerce`) and deterministic rehearsal (`rawgo staging-check --self-test`) are verified offline; live cloud LLM (`GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`), ESMTP (`RAWGO_STAGE_SMTP_ADDR`), and Stripe/PayPal (`STRIPE_TEST_SECRET_KEY` / `PAYPAL_SANDBOX_CLIENT_ID`) probes are wired and env-gated in `rawgo staging-check --live`.

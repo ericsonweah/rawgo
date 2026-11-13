@@ -1,7 +1,7 @@
-module rawgo.local/examples/waveeq-showcase
+module github.com/ericsonweah/rawgo/examples/waveeq-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/waveeq v0.0.0
+require github.com/ericsonweah/rawgo/primitives/waveeq v0.0.0
 
-replace rawgo.local/primitives/waveeq => ../../primitives/waveeq
+replace github.com/ericsonweah/rawgo/primitives/waveeq => ../../primitives/waveeq

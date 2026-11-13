@@ -1,6 +1,6 @@
 # `examples/highlight-showcase`
 
-Standalone Go documentation application demonstrating `rawgo.local/primitives/highlight` (`rawgo-code-highlighter`) without MVC or any third-party dependency.
+Standalone Go documentation application demonstrating `github.com/ericsonweah/rawgo/primitives/highlight` (`rawgo-code-highlighter`) without MVC or any third-party dependency.
 
 ## Demonstrated Capabilities
 

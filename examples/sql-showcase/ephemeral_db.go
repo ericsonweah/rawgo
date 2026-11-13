@@ -20,9 +20,9 @@ import (
 	"syscall"
 	"time"
 
-	rawsql "rawgo.local/primitives/sql"
-	_ "rawgo.local/primitives/sql/mysql"
-	_ "rawgo.local/primitives/sql/postgres"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	_ "github.com/ericsonweah/rawgo/primitives/sql/mysql"
+	_ "github.com/ericsonweah/rawgo/primitives/sql/postgres"
 )
 
 const (

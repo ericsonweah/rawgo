@@ -1,8 +1,8 @@
-# Performance Evidence & Benchmarks — `rawgo.local/primitives/logger`
+# Performance Evidence & Benchmarks — `github.com/ericsonweah/rawgo/primitives/logger`
 
 ## 1. Environment & Methodology
 
-- **Source State**: `rawgo.local/primitives/logger` (`v0.1.0` candidate)
+- **Source State**: `github.com/ericsonweah/rawgo/primitives/logger` (`v0.1.0` candidate)
 - **Go Toolchain**: `go1.27.3 darwin/amd64`
 - **Host OS & Kernel**: `Darwin 24.6.0 x86_64` (macOS, local APFS)
 - **CPU**: `Intel(R) Core(TM) i9-8950HK CPU @ 2.90GHz` (12 logical cores)

@@ -1,7 +1,7 @@
-module rawgo.local/examples/kalmansmooth-showcase
+module github.com/ericsonweah/rawgo/examples/kalmansmooth-showcase
 
 go 1.27
 
-require rawgo.local/primitives/kalmansmooth v0.1.0
+require github.com/ericsonweah/rawgo/primitives/kalmansmooth v0.1.0
 
-replace rawgo.local/primitives/kalmansmooth => ../../primitives/kalmansmooth
+replace github.com/ericsonweah/rawgo/primitives/kalmansmooth => ../../primitives/kalmansmooth

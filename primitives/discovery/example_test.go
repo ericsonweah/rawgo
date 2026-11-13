@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"rawgo.local/primitives/discovery"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
 )
 
 // Example_localRegistry demonstrates an ordinary Go application using the

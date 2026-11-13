@@ -44,7 +44,7 @@ totalVal, _ := view.Lookup("total")
 ```
 
 ### B. Consuming-Application Type Adapters (When Mixing Driver Go Types)
-Because Go treats `rawgo.local/primitives/bson.ObjectID` and `go.mongodb.org/mongo-driver/v2/bson.ObjectID` as distinct named types (even though both have underlying type `[12]byte`), direct Go struct assignment between the two packages lives in the **consuming application**:
+Because Go treats `github.com/ericsonweah/rawgo/primitives/bson.ObjectID` and `go.mongodb.org/mongo-driver/v2/bson.ObjectID` as distinct named types (even though both have underlying type `[12]byte`), direct Go struct assignment between the two packages lives in the **consuming application**:
 
 ```go
 // In your application package (outside RawGo's dependency graph):

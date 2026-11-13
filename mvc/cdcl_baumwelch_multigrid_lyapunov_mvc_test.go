@@ -8,15 +8,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/baumwelch"
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/control"
-	"rawgo.local/primitives/lyapunov"
-	"rawgo.local/primitives/multigrid"
-	"rawgo.local/primitives/policy"
-	"rawgo.local/primitives/telemetry"
-	"rawgo.local/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/baumwelch"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/lyapunov"
+	"github.com/ericsonweah/rawgo/primitives/multigrid"
+	"github.com/ericsonweah/rawgo/primitives/policy"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
 )
 
 func TestMVCCDCLSATBaumWelchHMMMultigridVCycleAndLyapunovH2EndToEnd(t *testing.T) {

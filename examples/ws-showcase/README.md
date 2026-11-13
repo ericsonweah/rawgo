@@ -1,6 +1,6 @@
 # RawGo WebSocket Standalone Showcase (`examples/ws-showcase`)
 
-Demonstrates direct standalone consumption of `rawgo.local/primitives/ws` (`package rawws`) in an ordinary Go application without MVC.
+Demonstrates direct standalone consumption of `github.com/ericsonweah/rawgo/primitives/ws` (`package rawws`) in an ordinary Go application without MVC.
 
 ## Capabilities Demonstrated
 

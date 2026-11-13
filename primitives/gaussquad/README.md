@@ -1,4 +1,4 @@
-# rawgo.local/primitives/gaussquad
+# github.com/ericsonweah/rawgo/primitives/gaussquad
 
 Zero-third-party-dependency standalone Go implementation of **Gene H. Golub & John H. Welsch's (1969) Symmetric Tridiagonal Jacobi-Matrix Orthogonal Polynomial Quadrature** and **Piessens / Laurie Embedded Gauss-Kronrod `G7-K15` Priority-Queue Adaptive Quadrature**:
 

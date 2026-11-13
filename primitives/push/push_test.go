@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/push"
+	"github.com/ericsonweah/rawgo/primitives/push"
 )
 
 func newTestBrowserSubscription(t *testing.T, endpointURL, vapidKeyID string) (push.Subscription, []byte, []byte) {

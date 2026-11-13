@@ -1,4 +1,4 @@
-# rawgo.local/primitives/bitap
+# github.com/ericsonweah/rawgo/primitives/bitap
 
 Zero-dependency Baeza-Yates & Gonnet / Wu-Manber (`agrep`) $O(k \lceil m/64 \rceil N)$ Bit-Parallel Approximate $k$-Edit & $k$-Mismatch Automaton and Gene Myers (1999) $O(\lceil m/64 \rceil N)$ Multi-Word Bit-Vector Levenshtein Distance & Semi-Global Search Engine.
 

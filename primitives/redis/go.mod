@@ -1,3 +1,3 @@
-module rawgo.local/primitives/redis
+module github.com/ericsonweah/rawgo/primitives/redis
 
 go 1.27

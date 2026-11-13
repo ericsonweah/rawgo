@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/hopcroftkarp"
+	"github.com/ericsonweah/rawgo/primitives/hopcroftkarp"
 )
 
 func main() {

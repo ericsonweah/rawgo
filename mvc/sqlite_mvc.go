@@ -12,9 +12,9 @@ import (
 	"strings"
 	"sync"
 
-	rawhttp "rawgo.local/primitives/http"
-	rawsql "rawgo.local/primitives/sql"
-	"rawgo.local/primitives/sqlite"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
 )
 
 // sqliteMVCDialect adapts pure-Go rawgo-sqlite to rawgo-sql's Dialect contract
@@ -67,7 +67,7 @@ func (sqliteMVCDialect) SupportsIsolation(level sql.IsolationLevel, _ bool) erro
 	}
 }
 
-// SQLiteManager composes rawgo.local/primitives/sqlite into mvc.App with explicit handle lifecycle.
+// SQLiteManager composes github.com/ericsonweah/rawgo/primitives/sqlite into mvc.App with explicit handle lifecycle.
 type SQLiteManager struct {
 	app *App
 

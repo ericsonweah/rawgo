@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/mcp"
-	"rawgo.local/primitives/quic"
-	rawsql "rawgo.local/primitives/sql"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
 )
 
 type testSQLiteOrderRow struct {

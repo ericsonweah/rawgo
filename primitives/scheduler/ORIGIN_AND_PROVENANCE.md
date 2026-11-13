@@ -2,15 +2,15 @@
 
 ## 1. Ownership & Dependency Boundary
 
-- **Module**: `rawgo.local/primitives/scheduler` (`primitives/scheduler`)
+- **Module**: `github.com/ericsonweah/rawgo/primitives/scheduler` (`primitives/scheduler`)
 - **Third-Party Dependencies**: `0` (Go 1.27 standard library only).
 - **RawGo Sibling Imports**: `0` (does not import `primitives/queue`, `primitives/journal`, `primitives/store`, `primitives/helpers`, `primitives/support`, or `mvc`).
 
 ## 2. Consolidation & Provenance
 
 - Previously, a basic ~380-line periodic and 5-field UTC cron helper (`queue.Scheduler`, `queue.CronSchedule`, `queue.ParseCron`) lived inside [`primitives/queue/queue.go`](../queue/queue.go).
-- `primitives/scheduler` (`rawgo.local/primitives/scheduler`) consolidates and expands scheduling into a dedicated, standalone first-party primitive supporting one-time (`At`, `After`), `FixedRate`, `FixedDelay`, and 5/6-field `Cron` scheduling, IANA time zones and DST policies, misfire recovery policies, cooperative `OverlapReplace`/`OverlapDefer`/`OverlapCoalesce`, and crash-safe durable WAL/snapshot persistence.
-- Backward-compatible `queue.Scheduler` and `queue.ParseCron` remain in `primitives/queue` (with zero-time and DOM/DOW fixes applied) so existing `primitives/queue` consumers do not break, while `mvc.App.Scheduler` and `examples/opsboard` now compose `rawgo.local/primitives/scheduler` directly.
+- `primitives/scheduler` (`github.com/ericsonweah/rawgo/primitives/scheduler`) consolidates and expands scheduling into a dedicated, standalone first-party primitive supporting one-time (`At`, `After`), `FixedRate`, `FixedDelay`, and 5/6-field `Cron` scheduling, IANA time zones and DST policies, misfire recovery policies, cooperative `OverlapReplace`/`OverlapDefer`/`OverlapCoalesce`, and crash-safe durable WAL/snapshot persistence.
+- Backward-compatible `queue.Scheduler` and `queue.ParseCron` remain in `primitives/queue` (with zero-time and DOM/DOW fixes applied) so existing `primitives/queue` consumers do not break, while `mvc.App.Scheduler` and `examples/opsboard` now compose `github.com/ericsonweah/rawgo/primitives/scheduler` directly.
 
 ## 3. Cross-Primitive Review Table
 

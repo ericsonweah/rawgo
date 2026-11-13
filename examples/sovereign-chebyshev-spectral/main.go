@@ -12,13 +12,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/chebyshev"
-	"rawgo.local/primitives/eikonal"
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/rk45"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/chebyshev"
+	"github.com/ericsonweah/rawgo/primitives/eikonal"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/rk45"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // ChebyshevStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Spectral PDE & Wavefront stages.

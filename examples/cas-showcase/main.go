@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/cas"
+	"github.com/ericsonweah/rawgo/primitives/cas"
 )
 
 type groebnerRequest struct {

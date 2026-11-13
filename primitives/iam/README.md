@@ -1,6 +1,6 @@
-# `rawgo.local/primitives/iam` — Enterprise IAM, SCIM 2.0 Provisioning & SAML 2.0 Federation Engine
+# `github.com/ericsonweah/rawgo/primitives/iam` — Enterprise IAM, SCIM 2.0 Provisioning & SAML 2.0 Federation Engine
 
-`rawgo.local/primitives/iam` is a 100% zero-third-party-dependency standalone Go primitive providing enterprise directory provisioning, federation, and Just-In-Time (JIT) role mapping:
+`github.com/ericsonweah/rawgo/primitives/iam` is a 100% zero-third-party-dependency standalone Go primitive providing enterprise directory provisioning, federation, and Just-In-Time (JIT) role mapping:
 
 - **RFC 7643 / RFC 7644 SCIM 2.0 Provisioning Protocol**:
   - Core `User` (`urn:ietf:params:scim:schemas:core:2.0:User`) and `Group` (`urn:ietf:params:scim:schemas:core:2.0:Group`) schemas with ETag optimistic concurrency (`W/"v1"`, `If-Match`, `412 Precondition Failed`).

@@ -10,13 +10,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/actor"
-	"rawgo.local/primitives/eventsource"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/servicemesh"
-	"rawgo.local/primitives/sketch"
-	"rawgo.local/primitives/stm"
-	"rawgo.local/primitives/wire"
+	"github.com/ericsonweah/rawgo/primitives/actor"
+	"github.com/ericsonweah/rawgo/primitives/eventsource"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/servicemesh"
+	"github.com/ericsonweah/rawgo/primitives/sketch"
+	"github.com/ericsonweah/rawgo/primitives/stm"
+	"github.com/ericsonweah/rawgo/primitives/wire"
 )
 
 // EnergyGridReport summarizes a full verification cycle across all 7 Smart-Grid primitives.

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	"rawgo.local/primitives/particlefilter"
+	"github.com/ericsonweah/rawgo/primitives/particlefilter"
 )
 
 func runSummary() (particlefilter.Summary, error) {

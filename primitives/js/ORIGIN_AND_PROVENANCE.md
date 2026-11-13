@@ -1,8 +1,8 @@
-# Origin & Provenance Record (`rawgo.local/primitives/js`)
+# Origin & Provenance Record (`github.com/ericsonweah/rawgo/primitives/js`)
 
 ## Ownership & Provenance
 
-All Go and JavaScript source code in `primitives/js` (`rawgo.local/primitives/js`) is original, first-party RawGo implementation written from first principles against standard Web specifications and Go's standard library.
+All Go and JavaScript source code in `primitives/js` (`github.com/ericsonweah/rawgo/primitives/js`) is original, first-party RawGo implementation written from first principles against standard Web specifications and Go's standard library.
 
 - **Zero Third-Party Code**: No npm packages, external JavaScript frameworks, polyfills, DOM sanitizers, or third-party Go modules were copied, vendored, bundled, or relabeled.
 - **Relationship to Other RawGo Primitives**:

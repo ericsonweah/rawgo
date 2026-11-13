@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"time"
 
-	"rawgo.local/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/auth"
 )
 
 // ShowcaseServer bundles rawgo-auth components into a standalone standard-library net/http application.

@@ -1,7 +1,7 @@
-module rawgo.local/examples/cyk-showcase
+module github.com/ericsonweah/rawgo/examples/cyk-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/cyk v0.0.0
+require github.com/ericsonweah/rawgo/primitives/cyk v0.0.0
 
-replace rawgo.local/primitives/cyk => ../../primitives/cyk
+replace github.com/ericsonweah/rawgo/primitives/cyk => ../../primitives/cyk

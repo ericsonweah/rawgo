@@ -1,5 +1,5 @@
 // Package testshowcase demonstrates an ordinary Go application (Order & Inventory Service)
-// verified directly using rawgo.local/primitives/test (rawgo-test) with native go test
+// verified directly using github.com/ericsonweah/rawgo/primitives/test (rawgo-test) with native go test
 // and zero dependency on MVC or sibling RawGo primitives.
 package testshowcase
 

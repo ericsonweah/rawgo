@@ -1,6 +1,6 @@
 # `examples/events-showcase` — Standalone `rawgo-events` Application Showcase
 
-This example demonstrates consuming `rawgo.local/primitives/event` (`rawgo-events`) directly in an ordinary Go application with zero MVC or sibling primitive dependencies.
+This example demonstrates consuming `github.com/ericsonweah/rawgo/primitives/event` (`rawgo-events`) directly in an ordinary Go application with zero MVC or sibling primitive dependencies.
 
 ## Scenarios Demonstrated
 

@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/christofides"
-	"rawgo.local/primitives/geo"
+	"github.com/ericsonweah/rawgo/primitives/christofides"
+	"github.com/ericsonweah/rawgo/primitives/geo"
 )
 
 // ChristofidesManager coordinates Nicos Christofides 3/2-approximation Metric TSP solving and Held-Karp lower bounds in MVC.

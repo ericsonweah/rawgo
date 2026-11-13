@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/cicd"
+	"github.com/ericsonweah/rawgo/primitives/cicd"
 )
 
 func TestDAGPlannerMatrixExpansionAndCycleDetection(t *testing.T) {

@@ -1,4 +1,4 @@
-# rawgo.local/primitives/bwt
+# github.com/ericsonweah/rawgo/primitives/bwt
 
 Zero-dependency standalone Go primitive implementing the **Burrows-Wheeler Transform (`BWT`)** via Nong-Zhang-Chan **$O(N)$ Induced Suffix Sorting (`SA-IS`)**, Kasai **$O(N)$ Longest Common Prefix (`LCP`)**, **Move-To-Front (`MTF`)** + **Zero-Run-Length Encoding (`RLE0`)**, and **$O(N)$ Last-to-First (`LF`) Exact Lossless Inversion**.
 

@@ -1,3 +1,3 @@
-module rawgo.local/primitives/baumwelch
+module github.com/ericsonweah/rawgo/primitives/baumwelch
 
 go 1.26.1

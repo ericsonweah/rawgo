@@ -1,7 +1,7 @@
-module rawgo.local/examples/queue-showcase
+module github.com/ericsonweah/rawgo/examples/queue-showcase
 
 go 1.27
 
-require rawgo.local/primitives/queue v0.3.0
+require github.com/ericsonweah/rawgo/primitives/queue v0.3.0
 
-replace rawgo.local/primitives/queue => ../../primitives/queue
+replace github.com/ericsonweah/rawgo/primitives/queue => ../../primitives/queue

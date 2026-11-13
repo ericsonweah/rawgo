@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/infogeo"
+	"github.com/ericsonweah/rawgo/primitives/infogeo"
 )
 
 func runShowcase() error {

@@ -1,6 +1,6 @@
 # `examples/css-showcase`
 
-Standalone `net/http` showcase for `rawgo.local/primitives/css` (`v0.1.0`).
+Standalone `net/http` showcase for `github.com/ericsonweah/rawgo/primitives/css` (`v0.1.0`).
 
 Demonstrates:
 1. Direct stylesheet serving (`css.NewHandler`) with SHA-256 ETag, immutable fingerprinted URLs, and gzip negotiation.

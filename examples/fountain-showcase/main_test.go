@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"rawgo.local/primitives/fountain"
+	"github.com/ericsonweah/rawgo/primitives/fountain"
 )
 
 func TestFountainShowcase(t *testing.T) {

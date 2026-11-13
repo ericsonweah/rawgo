@@ -1,7 +1,7 @@
-module rawgo.local/examples/glushkov-showcase
+module github.com/ericsonweah/rawgo/examples/glushkov-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/glushkov v0.1.0
+require github.com/ericsonweah/rawgo/primitives/glushkov v0.1.0
 
-replace rawgo.local/primitives/glushkov => ../../primitives/glushkov
+replace github.com/ericsonweah/rawgo/primitives/glushkov => ../../primitives/glushkov

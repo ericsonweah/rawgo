@@ -1,7 +1,7 @@
-module rawgo.local/examples/egraph-showcase
+module github.com/ericsonweah/rawgo/examples/egraph-showcase
 
 go 1.25.0
 
-require rawgo.local/primitives/egraph v0.1.0
+require github.com/ericsonweah/rawgo/primitives/egraph v0.1.0
 
-replace rawgo.local/primitives/egraph => ../../primitives/egraph
+replace github.com/ericsonweah/rawgo/primitives/egraph => ../../primitives/egraph

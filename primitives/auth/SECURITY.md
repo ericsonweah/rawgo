@@ -2,7 +2,7 @@
 
 ## 1. Threat Model & Security Guarantees
 
-`rawgo.local/primitives/auth` is engineered to defend against real-world credential, session, token, and multi-tenant attack vectors:
+`github.com/ericsonweah/rawgo/primitives/auth` is engineered to defend against real-world credential, session, token, and multi-tenant attack vectors:
 
 | Threat / Attack Vector | Mitigation in `rawgo-auth` | Verification Test |
 | :--- | :--- | :--- |

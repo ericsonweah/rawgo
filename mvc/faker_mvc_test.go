@@ -8,10 +8,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/faker"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/faker"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 type seededCustomerModel struct {

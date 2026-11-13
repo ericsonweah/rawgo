@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
 )
 
 func TestAutonomousSmartGridActorMeshSTMAndEventSourcing(t *testing.T) {

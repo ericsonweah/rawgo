@@ -1,7 +1,7 @@
-module rawgo.local/examples/opt-showcase
+module github.com/ericsonweah/rawgo/examples/opt-showcase
 
 go 1.27
 
-require rawgo.local/primitives/opt v0.1.0
+require github.com/ericsonweah/rawgo/primitives/opt v0.1.0
 
-replace rawgo.local/primitives/opt => ../../primitives/opt
+replace github.com/ericsonweah/rawgo/primitives/opt => ../../primitives/opt

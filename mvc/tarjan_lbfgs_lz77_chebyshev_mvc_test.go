@@ -9,15 +9,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/chebyshev"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/entropy"
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/lbfgs"
-	"rawgo.local/primitives/lz77"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/tarjan"
+	"github.com/ericsonweah/rawgo/primitives/chebyshev"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/entropy"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/lbfgs"
+	"github.com/ericsonweah/rawgo/primitives/lz77"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/tarjan"
 )
 
 func TestMVCTarjanSCCLBFGSWolfeLZ77OptimalAndChebyshevSpectralEndToEnd(t *testing.T) {

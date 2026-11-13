@@ -1,7 +1,7 @@
-module rawgo.local/examples/workflow-showcase
+module github.com/ericsonweah/rawgo/examples/workflow-showcase
 
 go 1.27
 
-require rawgo.local/primitives/workflow v0.1.0
+require github.com/ericsonweah/rawgo/primitives/workflow v0.1.0
 
-replace rawgo.local/primitives/workflow => ../../primitives/workflow
+replace github.com/ericsonweah/rawgo/primitives/workflow => ../../primitives/workflow

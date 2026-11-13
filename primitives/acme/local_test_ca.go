@@ -36,6 +36,7 @@ type caAccount struct {
 	id       string
 	pub      *ecdsa.PublicKey
 	contacts []string
+	status   string
 }
 
 type caChallenge struct {
@@ -174,6 +175,7 @@ func StartLocalTestCA(cfg LocalTestCAConfig) (*LocalTestCA, error) {
 	mux.HandleFunc("/acme/directory", ca.handleDirectory)
 	mux.HandleFunc("/acme/new-nonce", ca.handleNewNonce)
 	mux.HandleFunc("/acme/new-acct", ca.handleNewAccount)
+	mux.HandleFunc("/acme/acct/", ca.handleAccount)
 	mux.HandleFunc("/acme/new-order", ca.handleNewOrder)
 	mux.HandleFunc("/acme/authz/", ca.handleAuthz)
 	mux.HandleFunc("/acme/chal/", ca.handleChallenge)
@@ -417,10 +419,14 @@ func (ca *LocalTestCA) handleNewAccount(w http.ResponseWriter, r *http.Request) 
 	ca.mu.Lock()
 	existing := ca.accounts[kid]
 	status := http.StatusCreated
+	acctStatus := "valid"
 	if existing != nil {
 		status = http.StatusOK
+		if existing.status != "" {
+			acctStatus = existing.status
+		}
 	} else {
-		ca.accounts[kid] = &caAccount{id: kid, pub: pub, contacts: req.Contact}
+		ca.accounts[kid] = &caAccount{id: kid, pub: pub, contacts: req.Contact, status: "valid"}
 	}
 	ca.mu.Unlock()
 
@@ -429,8 +435,40 @@ func (ca *LocalTestCA) handleNewAccount(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":  "valid",
+		"status":  acctStatus,
 		"contact": req.Contact,
+	})
+}
+
+func (ca *LocalTestCA) handleAccount(w http.ResponseWriter, r *http.Request) {
+	acct, _, payload, ok := ca.verifyJWSRequest(w, r, false)
+	if !ok {
+		return
+	}
+	if len(payload) > 0 {
+		var upd struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(payload, &upd); err == nil && upd.Status == "deactivated" {
+			ca.mu.Lock()
+			acct.status = "deactivated"
+			ca.mu.Unlock()
+		}
+	}
+	ca.mu.Lock()
+	st := acct.status
+	if st == "" {
+		st = "valid"
+	}
+	contacts := append([]string(nil), acct.contacts...)
+	ca.mu.Unlock()
+
+	ca.writeNonceHeader(w)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status":  st,
+		"contact": contacts,
 	})
 }
 

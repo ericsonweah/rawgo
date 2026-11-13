@@ -12,10 +12,10 @@ import (
 	"testing/fstest"
 	"time"
 
-	"rawgo.local/primitives/assets"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/assets"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 func (app *App) newCompositeAssetsHandler(legacy *view.AssetManager) http.Handler {
@@ -48,7 +48,7 @@ func (app *App) newCompositeAssetsHandler(legacy *view.AssetManager) http.Handle
 	})
 }
 
-// configureAssetsIntegration wires rawgo-assets (rawgo.local/primitives/assets) into mvc.App
+// configureAssetsIntegration wires rawgo-assets (github.com/ericsonweah/rawgo/primitives/assets) into mvc.App
 // through its public API while preserving backward compatibility with app.Assets (*view.AssetManager).
 func (app *App) configureAssetsIntegration() error {
 	if app == nil {

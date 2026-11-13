@@ -1,7 +1,7 @@
-module rawgo.local/examples/sharding-showcase
+module github.com/ericsonweah/rawgo/examples/sharding-showcase
 
 go 1.24.0
 
-require rawgo.local/primitives/sharding v0.0.0
+require github.com/ericsonweah/rawgo/primitives/sharding v0.0.0
 
-replace rawgo.local/primitives/sharding => ../../primitives/sharding
+replace github.com/ericsonweah/rawgo/primitives/sharding => ../../primitives/sharding

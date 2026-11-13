@@ -1,7 +1,7 @@
-module rawgo.local/examples/concurrency-showcase
+module github.com/ericsonweah/rawgo/examples/concurrency-showcase
 
 go 1.27
 
-require rawgo.local/primitives/concurrency v0.1.0
+require github.com/ericsonweah/rawgo/primitives/concurrency v0.1.0
 
-replace rawgo.local/primitives/concurrency => ../../primitives/concurrency
+replace github.com/ericsonweah/rawgo/primitives/concurrency => ../../primitives/concurrency

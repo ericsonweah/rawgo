@@ -1,6 +1,6 @@
 # `rawgo-mime` — RawGo Standalone MIME, Media-Type, Content Identification, HTTP Negotiation & Multipart Primitive
 
-`rawgo-mime` (`rawgo.local/primitives/mime` `v0.1.0`) is RawGo's **100% zero-third-party-dependency**, standalone Go primitive for RFC 6838/9110 media-type metadata, deterministic extension/alias registries, bounded content identification, contextual `Content-Disposition` and internationalized header handling, HTTP `Accept` negotiation, bounded multipart streaming, and nested MIME message composition/reading.
+`rawgo-mime` (`github.com/ericsonweah/rawgo/primitives/mime` `v0.1.0`) is RawGo's **100% zero-third-party-dependency**, standalone Go primitive for RFC 6838/9110 media-type metadata, deterministic extension/alias registries, bounded content identification, contextual `Content-Disposition` and internationalized header handling, HTTP `Accept` negotiation, bounded multipart streaming, and nested MIME message composition/reading.
 
 ---
 
@@ -8,7 +8,7 @@
 
 Go's standard library provides useful foundational packages (`mime`, `mime/multipart`, `mime/quotedprintable`, `encoding/base64`, `net/mail`, and `net/http`), which `rawgo-mime` reuses where suitable. However, standard-library facilities leave critical production and security gaps that `rawgo-mime` fills natively:
 
-| Capability Area | Go Standard Library (`mime`, `mime/multipart`, `net/http`) | `rawgo-mime` (`rawgo.local/primitives/mime`) |
+| Capability Area | Go Standard Library (`mime`, `mime/multipart`, `net/http`) | `rawgo-mime` (`github.com/ericsonweah/rawgo/primitives/mime`) |
 | :--- | :--- | :--- |
 | **Media-Type Parsing & Suffixes** | `mime.ParseMediaType` parses `type/subtype` and parameters, but does not decompose RFC 6838 facets (`vnd.`, `prs.`, `x.`) or structured syntax suffixes (`+json`, `+xml`, `+zip`, `+cbor`), and lowercases parameter values. | [`ParseMediaType`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/media_type_and_registry.go) decomposes `Facet`, `BaseSubtype`, and `Suffix`, preserves parameter value case (while normalizing `Charset()`), and rejects CR/LF/NUL injection. |
 | **Extension & Alias Registry** | `mime.TypeByExtension` mutates a process-wide global map initialized from host OS files (`/etc/mime.types`, Windows Registry), producing non-deterministic results across environments and failing on compound extensions (`.tar.gz`, `.d.ts`). | [`Registry`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/mime/media_type_and_registry.go) is instance-scoped, concurrency-safe, backed by a deterministic built-in IANA snapshot (`iana-2026-01-rawgo-v1`, 73+ canonical types), supports longest-first compound extensions (`.tar.gz`, `.d.ts`, `.min.js`), and keeps OS fallback disabled by default (`FallbackToOS: false`). |
@@ -46,7 +46,7 @@ import (
 	"fmt"
 	"io"
 
-	"rawgo.local/primitives/mime"
+	"github.com/ericsonweah/rawgo/primitives/mime"
 )
 
 func main() {

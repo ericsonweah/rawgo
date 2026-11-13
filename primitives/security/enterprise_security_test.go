@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func TestBrowserAndHTTPSecurityHardening(t *testing.T) {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/sqlite-showcase
+module github.com/ericsonweah/rawgo/examples/sqlite-showcase
 
 go 1.27
 
-require rawgo.local/primitives/sqlite v0.3.0
+require github.com/ericsonweah/rawgo/primitives/sqlite v0.3.0
 
-replace rawgo.local/primitives/sqlite => ../../primitives/sqlite
+replace github.com/ericsonweah/rawgo/primitives/sqlite => ../../primitives/sqlite

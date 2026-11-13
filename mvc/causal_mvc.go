@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/analytics"
-	"rawgo.local/primitives/causal"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
+	"github.com/ericsonweah/rawgo/primitives/causal"
 )
 
 // CausalManager integrates primitives/causal (Structural Causal Models, Pearl's Backdoor/Frontdoor & Propensity ATE) and primitives/analytics into MVC.

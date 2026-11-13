@@ -6,14 +6,14 @@ import (
 	"math"
 	"net/http"
 
-	"rawgo.local/primitives/control"
-	"rawgo.local/primitives/dsp"
-	"rawgo.local/primitives/mtl"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/tda"
-	"rawgo.local/primitives/vass"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/mtl"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/tda"
+	"github.com/ericsonweah/rawgo/primitives/vass"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // FusionReactorReport summarizes the end-to-end verification of the Sovereign Nuclear Fusion Tokamak,

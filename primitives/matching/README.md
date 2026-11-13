@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/matching`
+# `github.com/ericsonweah/rawgo/primitives/matching`
 
 Zero-dependency general-graph maximum-cardinality matching (`Edmonds' Blossom` odd-cycle shrinking algorithm), Hopcroft-Karp $O(E\sqrt{V})$ bipartite matching, Kőnig's Theorem minimum vertex cover, and Tutte-Berge / Gallai-Edmonds exposed-vertex analysis.
 

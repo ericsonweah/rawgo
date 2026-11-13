@@ -1,6 +1,6 @@
 # `rawgo-rpc` Origin & Provenance Record
 
-In accordance with RawGo's standing engineering policy (`AGENTS.md`), this file records the origin and lineage of all implementation in `rawgo.local/primitives/rpc`.
+In accordance with RawGo's standing engineering policy (`AGENTS.md`), this file records the origin and lineage of all implementation in `github.com/ericsonweah/rawgo/primitives/rpc`.
 
 1. **100% Native RawGo Ownership**:
    - Every file in `primitives/rpc` is written natively against Go's standard library (`go 1.27`). Zero third-party code is copied, vendored, or adapted.

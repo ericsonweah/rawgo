@@ -7,13 +7,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/gametheory"
-	"rawgo.local/primitives/kripke"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mcts"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/gametheory"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mcts"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // MCTSStageRow summarizes one stage of the sovereign MCTS UCT / PUCT / MC-RAVE & Game-Theoretic Studio.

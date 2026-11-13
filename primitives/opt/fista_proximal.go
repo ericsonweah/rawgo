@@ -1,6 +1,6 @@
 package opt
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/fista
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/fista
 // (Beck & Teboulle FISTA O(1/k^2) Nesterov proximal gradient with O'Donoghue-Candes restart).
 
 import "math"

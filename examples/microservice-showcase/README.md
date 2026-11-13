@@ -1,6 +1,6 @@
 # `examples/microservice-showcase` — Standalone `rawgo-microservice` Application
 
-Demonstrates consuming `rawgo.local/primitives/microservice` (`v0.2.0`) directly in an ordinary Go application without RawGo MVC or any sibling primitives:
+Demonstrates consuming `github.com/ericsonweah/rawgo/primitives/microservice` (`v0.2.0`) directly in an ordinary Go application without RawGo MVC or any sibling primitives:
 
 1. Dynamic service registration & discovery (`InMemoryRegistry`).
 2. Mutual TLS (`mTLS`) + `HMAC-SHA256` request signing (`ServiceAuthenticator`) with replay protection.

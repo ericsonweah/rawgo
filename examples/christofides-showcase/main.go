@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/christofides"
+	"github.com/ericsonweah/rawgo/primitives/christofides"
 )
 
 func runDemo() (christofides.TSPResult, error) {

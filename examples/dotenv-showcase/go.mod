@@ -1,7 +1,7 @@
-module rawgo.local/examples/dotenv-showcase
+module github.com/ericsonweah/rawgo/examples/dotenv-showcase
 
 go 1.27
 
-require rawgo.local/primitives/dotenv v0.1.0
+require github.com/ericsonweah/rawgo/primitives/dotenv v0.1.0
 
-replace rawgo.local/primitives/dotenv => ../../primitives/dotenv
+replace github.com/ericsonweah/rawgo/primitives/dotenv => ../../primitives/dotenv

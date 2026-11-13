@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/concurrency"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/stm"
+	"github.com/ericsonweah/rawgo/primitives/concurrency"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/stm"
 )
 
 // STMManager integrates the standalone Software Transactional Memory (STM) & MVCC

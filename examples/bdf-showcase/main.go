@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/bdf"
+	"github.com/ericsonweah/rawgo/primitives/bdf"
 )
 
 func runSummary() (bdf.IntegrateResult, error) {

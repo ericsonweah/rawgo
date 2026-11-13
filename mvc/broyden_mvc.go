@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/broyden"
+	"github.com/ericsonweah/rawgo/primitives/broyden"
 )
 
 // BroydenManager exposes Broyden Rank-1 Quasi-Newton ("good" Sherman-Morrison & "bad")
@@ -79,7 +79,7 @@ func (a *App) configureBroydenIntegration() error {
 		aaRes, aErr := broyden.SolveAndersonFixedPoint(broyden.BuildChandrasekharRadiativeHFunctionAndersonBenchmark(12, 0.9))
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                    "rawgo.local/primitives/broyden",
+			"primitive":                    "github.com/ericsonweah/rawgo/primitives/broyden",
 			"runs_served":                  m.runs.Load(),
 			"last_iterations":              m.lastIters.Load(),
 			"sherman_morrison_secant_ok":   sErr == nil && sysRes.InverseSecantVerified && sysRes.CertificateVerified,

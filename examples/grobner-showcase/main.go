@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/grobner"
+	"github.com/ericsonweah/rawgo/primitives/grobner"
 )
 
 func runSummary() (grobner.Analysis, error) {

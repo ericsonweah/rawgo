@@ -1,4 +1,4 @@
-# `rawgo-ws` (`rawgo.local/primitives/ws` — `package rawws`)
+# `rawgo-ws` (`github.com/ericsonweah/rawgo/primitives/ws` — `package rawws`)
 
 **Version**: `v0.2.0`  
 **Dependencies**: `0` third-party packages (100% Go standard library)
@@ -32,7 +32,7 @@ package main
 import (
 	"context"
 	"net/http"
-	rawws "rawgo.local/primitives/ws"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 func main() {

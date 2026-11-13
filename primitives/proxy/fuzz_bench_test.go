@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/proxy"
+	"github.com/ericsonweah/rawgo/primitives/proxy"
 )
 
 // ============================================================================

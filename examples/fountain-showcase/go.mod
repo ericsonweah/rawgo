@@ -1,7 +1,7 @@
-module rawgo.local/examples/fountain-showcase
+module github.com/ericsonweah/rawgo/examples/fountain-showcase
 
 go 1.25.0
 
-require rawgo.local/primitives/fountain v0.1.0
+require github.com/ericsonweah/rawgo/primitives/fountain v0.1.0
 
-replace rawgo.local/primitives/fountain => ../../primitives/fountain
+replace github.com/ericsonweah/rawgo/primitives/fountain => ../../primitives/fountain

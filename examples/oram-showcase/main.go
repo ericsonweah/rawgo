@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/oram"
+	"github.com/ericsonweah/rawgo/primitives/oram"
 )
 
 func runShowcase() (string, string, int, error) {

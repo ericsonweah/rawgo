@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/delaunay"
-	"rawgo.local/primitives/fountain"
-	"rawgo.local/primitives/geo"
-	"rawgo.local/primitives/provenance"
-	"rawgo.local/primitives/queueing"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/fountain"
+	"github.com/ericsonweah/rawgo/primitives/geo"
+	"github.com/ericsonweah/rawgo/primitives/provenance"
+	"github.com/ericsonweah/rawgo/primitives/queueing"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // DisasterResponseReport summarizes the multi-domain disaster response verification pipeline.

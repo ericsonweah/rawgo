@@ -8,15 +8,15 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/control"
-	"rawgo.local/primitives/csa"
-	"rawgo.local/primitives/ipa"
-	"rawgo.local/primitives/mtl"
-	"rawgo.local/primitives/processmine"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/spectral"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/wavelet"
+	"github.com/ericsonweah/rawgo/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/csa"
+	"github.com/ericsonweah/rawgo/primitives/ipa"
+	"github.com/ericsonweah/rawgo/primitives/mtl"
+	"github.com/ericsonweah/rawgo/primitives/processmine"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/spectral"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/wavelet"
 )
 
 // RoboticsControlReport summarizes a full verification pass across all 9 Robotics & Control primitives.

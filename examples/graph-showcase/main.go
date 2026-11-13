@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"rawgo.local/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/graph"
 )
 
 func RunShowcase() (string, error) {

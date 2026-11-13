@@ -10,12 +10,12 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mincostflow"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sharding"
-	"rawgo.local/primitives/tutte"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mincostflow"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sharding"
+	"github.com/ericsonweah/rawgo/primitives/tutte"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // MigrationCard represents a card in the Stratosphere v0.7 SortableBoard Kanban workflow.

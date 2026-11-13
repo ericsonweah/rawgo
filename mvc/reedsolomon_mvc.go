@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/reedsolomon"
+	"github.com/ericsonweah/rawgo/primitives/reedsolomon"
 )
 
 // ReedSolomonManager exposes GF(2^8) Reed-Solomon Berlekamp-Massey syndrome decoding, Chien Search, and Forney error correction in MVC.

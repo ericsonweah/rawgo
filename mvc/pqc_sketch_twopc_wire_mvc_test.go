@@ -9,10 +9,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/rpc"
-	"rawgo.local/primitives/twopc"
-	"rawgo.local/primitives/wire"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/twopc"
+	"github.com/ericsonweah/rawgo/primitives/wire"
 )
 
 func TestMVCPostQuantumLatticeCryptoProbabilisticSketchesTwoPhaseCommitAndZeroCopyWireEndToEnd(t *testing.T) {

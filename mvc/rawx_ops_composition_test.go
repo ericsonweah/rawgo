@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/pm"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/vault"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/pm"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/vault"
 )
 
 // TestGate1_RawXMVCComposesSameStandaloneInfrastructurePrimitives proves that mvc.App

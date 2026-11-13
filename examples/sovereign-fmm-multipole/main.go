@@ -1,6 +1,6 @@
 // Package main implements the Sovereign Greengard-Rokhlin 2D Adaptive Quadtree Fast Multipole,
 // Boundary Element Laplace, Lloyd Centroidal Voronoi & Biot-Savart Point-Vortex Potential
-// Workbench (Flagship #158), uniting rawgo.local/primitives/fmm, spatial (Evaluate2DFastMultipole),
+// Workbench (Flagship #158), uniting github.com/ericsonweah/rawgo/primitives/fmm, spatial (Evaluate2DFastMultipole),
 // bem, voronoi, vortex, live (Heliosphere v1.2), router, and view with zero third-party dependencies.
 package main
 
@@ -12,14 +12,14 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/bem"
-	"rawgo.local/primitives/fmm"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/spatial"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/voronoi"
-	"rawgo.local/primitives/vortex"
+	"github.com/ericsonweah/rawgo/primitives/bem"
+	"github.com/ericsonweah/rawgo/primitives/fmm"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/voronoi"
+	"github.com/ericsonweah/rawgo/primitives/vortex"
 )
 
 // MultipoleStageRow summarizes one potential-theory / geometric field stage in Flagship #158.

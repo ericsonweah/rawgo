@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/frankwolfe"
+	"github.com/ericsonweah/rawgo/primitives/frankwolfe"
 )
 
 func runShowcase() (frankwolfe.OptimizeResult, error) {

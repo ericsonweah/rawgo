@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/event"
 )
 
 // OrderPlaced is a strongly typed domain event payload.

@@ -1,7 +1,7 @@
-module rawgo.local/examples/webrtc-showcase
+module github.com/ericsonweah/rawgo/examples/webrtc-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/webrtc v0.0.0
+require github.com/ericsonweah/rawgo/primitives/webrtc v0.0.0
 
-replace rawgo.local/primitives/webrtc => ../../primitives/webrtc
+replace github.com/ericsonweah/rawgo/primitives/webrtc => ../../primitives/webrtc

@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/ot"
+	"github.com/ericsonweah/rawgo/primitives/ot"
 )
 
-// OTManager integrates the standalone rawgo.local/primitives/ot optimal transport &
+// OTManager integrates the standalone github.com/ericsonweah/rawgo/primitives/ot optimal transport &
 // information geometry subsystem into the RawGo MVC application container.
 type OTManager struct {
 	app            *App
@@ -51,7 +51,7 @@ func (m *OTManager) registerRoutes() {
 		fr, _ := ot.FisherRaoGeodesicDistance([]float64{1, 0}, []float64{0, 1})
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":         "rawgo.local/primitives/ot",
+			"primitive":         "github.com/ericsonweah/rawgo/primitives/ot",
 			"status":            "ready",
 			"sinkhorn_solves":   m.sinkhornSolves.Load(),
 			"sample_w1_cost":    res.TransportCost,

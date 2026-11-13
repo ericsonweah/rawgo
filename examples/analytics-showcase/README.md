@@ -1,6 +1,6 @@
 # RawGo Standalone Analytics Showcase (`examples/analytics-showcase`)
 
-Demonstrates consuming `rawgo.local/primitives/analytics` directly with the Go standard library `net/http` — with zero MVC bootstrap or third-party dependencies.
+Demonstrates consuming `github.com/ericsonweah/rawgo/primitives/analytics` directly with the Go standard library `net/http` — with zero MVC bootstrap or third-party dependencies.
 
 ## Endpoints
 

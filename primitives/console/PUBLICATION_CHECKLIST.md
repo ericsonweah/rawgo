@@ -1,7 +1,7 @@
 # `rawgo-console` Publication & Release Readiness Checklist (`v0.1.0`)
 
 ## 1. Architectural & Dependency Compliance
-- [x] **Zero Third-Party Dependencies**: `primitives/console/go.mod` contains zero `require` and zero `replace` directives (`go list -deps ./...` resolves solely to the Go standard library and `rawgo.local/primitives/console`).
+- [x] **Zero Third-Party Dependencies**: `primitives/console/go.mod` contains zero `require` and zero `replace` directives (`go list -deps ./...` resolves solely to the Go standard library and `github.com/ericsonweah/rawgo/primitives/console`).
 - [x] **Complete Standalone Isolation**: Builds, vets, tests (`-race`), fuzzes, and benchmarks in isolation with `GOWORK=off GOPROXY=off CGO_ENABLED=0` and an empty `GOMODCACHE`.
 - [x] **Zero Side Effects on Import**: Package initialization performs zero I/O, does not inspect `os.Args` or `os.Environ`, does not register signal handlers, and starts zero goroutines.
 - [x] **Cross-Platform Compilation**: Verified clean compilation across `GOOS=darwin GOARCH=amd64`, `GOOS=linux GOARCH=amd64`, and `GOOS=windows GOARCH=amd64`.
@@ -18,4 +18,4 @@
 - [x] **Broken Pipe & Output Error Detection**: Stream write failures (`syscall.EPIPE`, etc.) return `ExitOutputError (4)` rather than exiting `0`.
 
 ## 3. Unresolved Public Release Metadata
-- Local module path `rawgo.local/primitives/console` (`v0.1.0`) is ready for tag/publication once public module namespace and license metadata are supplied by the repository owner.
+- Local module path `github.com/ericsonweah/rawgo/primitives/console` (`v0.1.0`) is ready for tag/publication once public module namespace and license metadata are supplied by the repository owner.

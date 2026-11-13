@@ -2,7 +2,7 @@
 
 ## 1. Implementation Provenance
 
-All code in `primitives/colors` (`rawgo.local/primitives/colors`) is 100% original RawGo-owned implementation written natively against the Go 1.27 standard library and primary public specifications:
+All code in `primitives/colors` (`github.com/ericsonweah/rawgo/primitives/colors`) is 100% original RawGo-owned implementation written natively against the Go 1.27 standard library and primary public specifications:
 - [`NO_COLOR` convention](https://no-color.org/)
 - [ECMA-48 Control Functions for Coded Character Sets (5th Edition)](https://ecma-international.org/publications-and-standards/standards/ecma-48/)
 - [Microsoft Windows Console Virtual Terminal Sequences](https://learn.microsoft.com/en-us/windows/console/console-virtual-terminal-sequences)

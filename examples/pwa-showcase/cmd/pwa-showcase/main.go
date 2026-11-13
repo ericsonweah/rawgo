@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	pwashowcase "rawgo.local/examples/pwa-showcase"
-	"rawgo.local/primitives/pwa"
+	pwashowcase "github.com/ericsonweah/rawgo/examples/pwa-showcase"
+	"github.com/ericsonweah/rawgo/primitives/pwa"
 )
 
 func main() {

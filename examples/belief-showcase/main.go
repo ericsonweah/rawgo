@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/belief"
+	"github.com/ericsonweah/rawgo/primitives/belief"
 )
 
 func runShowcase() (belief.FusionResult, error) {

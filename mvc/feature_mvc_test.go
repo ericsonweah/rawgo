@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/feature"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/feature"
 )
 
 func TestMVCFeatureIntegration_DurableRestart_Operations_AndRouteGuard(t *testing.T) {

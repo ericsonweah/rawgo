@@ -35,8 +35,8 @@ import (
 	"testing"
 	"time"
 
-	rawsql "rawgo.local/primitives/sql"
-	"rawgo.local/primitives/sql/postgres"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/sql/postgres"
 )
 
 // ============================================================================

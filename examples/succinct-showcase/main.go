@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/succinct"
+	"github.com/ericsonweah/rawgo/primitives/succinct"
 )
 
 func newSuccinctShowcaseMux() *http.ServeMux {
@@ -14,7 +14,7 @@ func newSuccinctShowcaseMux() *http.ServeMux {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status":    "ok",
-			"primitive": "rawgo.local/primitives/succinct",
+			"primitive": "github.com/ericsonweah/rawgo/primitives/succinct",
 		})
 	})
 	mux.HandleFunc("/summary", func(w http.ResponseWriter, r *http.Request) {

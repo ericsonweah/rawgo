@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/suurballe"
+	"github.com/ericsonweah/rawgo/primitives/suurballe"
 )
 
 func runSummary() (suurballe.DisjointPairResult, error) {

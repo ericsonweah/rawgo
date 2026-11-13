@@ -1,7 +1,7 @@
-module rawgo.local/examples/security-showcase
+module github.com/ericsonweah/rawgo/examples/security-showcase
 
 go 1.27
 
-require rawgo.local/primitives/security v0.2.0
+require github.com/ericsonweah/rawgo/primitives/security v0.2.0
 
-replace rawgo.local/primitives/security => ../../primitives/security
+replace github.com/ericsonweah/rawgo/primitives/security => ../../primitives/security

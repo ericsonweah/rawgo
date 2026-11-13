@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/chowliu"
+	"github.com/ericsonweah/rawgo/primitives/chowliu"
 )
 
 // ChowLiuManager exposes Chow-Liu Maximum-Weight Mutual-Information Tree structure learning,
@@ -47,7 +47,7 @@ func (a *App) configureChowLiuIntegration() error {
 		bench, err := chowliu.Learn(chowliu.BuildClinicalDiagnosticTreeBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/chowliu",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/chowliu",
 			"runs_served":                      m.runs.Load(),
 			"last_direct_kl_divergence_nats":   math.Float64frombits(m.lastKLBits.Load()),
 			"global_min_kl_cayley_verified":    err == nil && bench.GlobalMinKLCayleyTreeVerified,

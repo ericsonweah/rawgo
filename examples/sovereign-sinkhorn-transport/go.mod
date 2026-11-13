@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-sinkhorn-transport
+module github.com/ericsonweah/rawgo/examples/sovereign-sinkhorn-transport
 
 go 1.27
 
 require (
-	rawgo.local/primitives/copula v0.0.0
-	rawgo.local/primitives/infogeo v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/mincostflow v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/sinkhorn v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/copula v0.0.0
+	github.com/ericsonweah/rawgo/primitives/infogeo v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/mincostflow v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/sinkhorn v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/copula => ../../primitives/copula
-	rawgo.local/primitives/infogeo => ../../primitives/infogeo
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/mincostflow => ../../primitives/mincostflow
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/sinkhorn => ../../primitives/sinkhorn
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/copula => ../../primitives/copula
+	github.com/ericsonweah/rawgo/primitives/infogeo => ../../primitives/infogeo
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/mincostflow => ../../primitives/mincostflow
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/sinkhorn => ../../primitives/sinkhorn
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

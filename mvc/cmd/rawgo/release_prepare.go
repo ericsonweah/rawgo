@@ -16,7 +16,7 @@ import (
 	"slices"
 	"strings"
 
-	"rawgo.local/mvc"
+	"github.com/ericsonweah/rawgo/mvc"
 )
 
 // ReleaseModuleRecord describes a staged distributable Go module, starter template, or frontend package in RELEASE_MANIFEST.json.
@@ -68,6 +68,8 @@ type ReleaseTagPlan struct {
 type ReleaseManifest struct {
 	SchemaVersion            string                `json:"schema_version"`
 	TargetNamespace          string                `json:"target_namespace"`
+	SPDXLicense              string                `json:"spdx_license"`
+	CopyrightHolder          string                `json:"copyright_holder"`
 	PrimitiveCount           int                   `json:"primitive_count"`
 	MVCIncluded              bool                  `json:"mvc_included"`
 	MVCVersion               string                `json:"mvc_version"`
@@ -78,6 +80,7 @@ type ReleaseManifest struct {
 	VerifiedPostTagProxy     bool                  `json:"verified_post_tag_proxy"`
 	TagPlan                  *ReleaseTagPlan       `json:"tag_plan,omitempty"`
 	Modules                  []ReleaseModuleRecord `json:"modules"`
+	ResolvedPublicMetadata   map[string]string     `json:"resolved_public_metadata,omitempty"`
 	UnresolvedPublicMetadata map[string]string     `json:"unresolved_public_metadata"`
 }
 
@@ -94,7 +97,7 @@ func cmdReleasePrepare(args []string, stdout, stderr io.Writer) int {
 	fsFlags.SetOutput(stderr)
 	rootFlag := fsFlags.String("root", ".", "Path to RawGo repository root")
 	outFlag := fsFlags.String("out", "", "Output staging directory (never mutates --root)")
-	targetNS := fsFlags.String("target-namespace", "rawgo.local", "Target Go module prefix for rehearsal (e.g. github.com/acme/rawgo)")
+	targetNS := fsFlags.String("target-namespace", defaultModulePrefix, "Target Go module prefix (default: github.com/ericsonweah/rawgo)")
 	mvcVersion := fsFlags.String("mvc-version", "v0.1.0", "Target semantic version tag for the mvc module (e.g. v0.1.0)")
 	stripReplaces := fsFlags.Bool("strip-local-replaces", false, "Strip local replace directives in staged mvc/go.mod and starter templates (Phase 2 post-tag mode)")
 	verify := fsFlags.Bool("verify", false, "Run offline isolated go vet/build, post-tag proxy checks, and Node ESM export checks on staged outputs")
@@ -223,6 +226,8 @@ func runReleasePrepareSelfTest(rootDir string, stdout, stderr io.Writer) int {
 		"frontend_packages":        manifest.FrontendPackages,
 		"verified_isolated_builds": manifest.VerifiedIsolatedBuilds,
 		"verified_post_tag_proxy":  manifest.VerifiedPostTagProxy,
+		"spdx_license":             manifest.SPDXLicense,
+		"resolved_public_fields":   len(manifest.ResolvedPublicMetadata),
 		"unresolved_public_fields": len(manifest.UnresolvedPublicMetadata),
 	})
 	return 0
@@ -405,6 +410,7 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return nil, err
 	}
+	srcNS := detectRepoModulePrefix(rootDir)
 	targetNS := opts.TargetNamespace
 	mvcVer := opts.MVCVersion
 	if mvcVer == "" {
@@ -434,9 +440,12 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 	for idx, name := range primNames {
 		src := filepath.Join(rootDir, "primitives", name)
 		dst := filepath.Join(outDir, "primitives", name)
-		files, digest, err := copyCleanTreeWithNamespaceRewrite(src, dst, targetNS, true)
+		files, digest, err := copyCleanTreeWithNamespaceRewrite(src, dst, srcNS, targetNS, true)
 		if err != nil {
 			return nil, fmt.Errorf("staging primitive %s: %w", name, err)
+		}
+		if _, licErr := os.Stat(filepath.Join(dst, "LICENSE")); licErr != nil {
+			return nil, fmt.Errorf("standalone primitive %s missing required SPDX LICENSE file: %w", name, licErr)
 		}
 		// Verify staged primitive go.mod has zero require or replace directives
 		modBytes, err := os.ReadFile(filepath.Join(dst, "go.mod"))
@@ -477,7 +486,7 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 
 	// 2. Stage mvc (Phase 2 composite module)
 	mvcDst := filepath.Join(outDir, "mvc")
-	mvcFiles, mvcDigest, err := copyCleanTreeWithNamespaceRewrite(filepath.Join(rootDir, "mvc"), mvcDst, targetNS, true)
+	mvcFiles, mvcDigest, err := copyCleanTreeWithNamespaceRewrite(filepath.Join(rootDir, "mvc"), mvcDst, srcNS, targetNS, true)
 	if err != nil {
 		return nil, fmt.Errorf("staging mvc: %w", err)
 	}
@@ -560,7 +569,7 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 
 	// 4. Stage @rawgo/frontend (including @rawgo/reactive) without Go namespace rewriting
 	feDst := filepath.Join(outDir, "frontend")
-	feFiles, feDigest, err := copyCleanTreeWithNamespaceRewrite(filepath.Join(rootDir, "frontend"), feDst, targetNS, false)
+	feFiles, feDigest, err := copyCleanTreeWithNamespaceRewrite(filepath.Join(rootDir, "frontend"), feDst, srcNS, targetNS, false)
 	if err != nil {
 		return nil, fmt.Errorf("staging frontend: %w", err)
 	}
@@ -635,7 +644,7 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 				continue
 			}
 			soloDir := filepath.Join(tmpIsoBase, "solo-"+pName)
-			if _, _, err := copyCleanTreeWithNamespaceRewrite(srcPrim, soloDir, targetNS, false); err != nil {
+			if _, _, err := copyCleanTreeWithNamespaceRewrite(srcPrim, soloDir, srcNS, targetNS, false); err != nil {
 				return nil, err
 			}
 			if err := runOfflineGoCheck(soloDir, freshModCache, "vet", "./..."); err != nil {
@@ -738,8 +747,10 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 	}
 
 	manifest := &ReleaseManifest{
-		SchemaVersion:          "1.1",
+		SchemaVersion:          "1.2",
 		TargetNamespace:        targetNS,
+		SPDXLicense:            "MIT",
+		CopyrightHolder:        "Copyright (c) 2026 Ericson Weah",
 		PrimitiveCount:         len(primNames),
 		MVCIncluded:            true,
 		MVCVersion:             mvcVer,
@@ -750,11 +761,16 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 		VerifiedPostTagProxy:   verifiedPostTagProxy,
 		TagPlan:                tagPlan,
 		Modules:                records,
+		ResolvedPublicMetadata: map[string]string{
+			"public_module_prefix": defaultModulePrefix,
+			"spdx_license":         "MIT",
+			"copyright_holder":     "Copyright (c) 2026 Ericson Weah",
+			"git_tag_convention":   "Two-phase multi-module tags: primitives/<name>/vX.Y.Z (Phase 1) -> mvc/" + mvcVer + " (Phase 2)",
+			"frontend_npm_scope":   "@rawgo/frontend@1.2.0 and @rawgo/reactive@2.1.0 staged locally under MIT license",
+		},
 		UnresolvedPublicMetadata: map[string]string{
-			"public_module_prefix":          "UNRESOLVED: supply owned public Go module prefix via --target-namespace before publishing",
-			"spdx_license_copyright_holder": "UNRESOLVED: confirm final copyright holder entity in LICENSE files before publishing",
-			"remote_git_push_authority":     "UNRESOLVED: local TAG_PLAN.json rehearsed offline; supply remote repository and push authority before pushing tags",
-			"npm_scope_owner":               "UNRESOLVED: confirm npm organization scope ownership (@rawgo/*) if publishing frontend ESM packages",
+			"remote_git_push":      "DEFERRED BY USER POLICY: local two-phase Git tags and staged artifacts only; do not git push to origin without explicit push command",
+			"npm_registry_publish": "DEFERRED BY USER POLICY: @rawgo/* ESM packages staged locally; do not publish to npm registry",
 		},
 	}
 
@@ -926,7 +942,18 @@ func shouldExcludeReleaseArtifact(relPath string, d fs.DirEntry) bool {
 	return false
 }
 
-func copyCleanTreeWithNamespaceRewrite(srcRoot, dstRoot, targetNS string, rewriteGoNamespace bool) (int, string, error) {
+func rewriteGoModulePrefix(text, srcNS, targetNS string) string {
+	if srcNS == "" || targetNS == "" || srcNS == targetNS {
+		return text
+	}
+	for _, sub := range []string{"/primitives/", "/examples/", "/generated/"} {
+		text = strings.ReplaceAll(text, srcNS+sub, targetNS+sub)
+	}
+	text = strings.ReplaceAll(text, srcNS+"/mvc", targetNS+"/mvc")
+	return text
+}
+
+func copyCleanTreeWithNamespaceRewrite(srcRoot, dstRoot, srcNS, targetNS string, rewriteGoNamespace bool) (int, string, error) {
 	var relFiles []string
 	err := filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -968,10 +995,10 @@ func copyCleanTreeWithNamespaceRewrite(srcRoot, dstRoot, targetNS string, rewrit
 		if err != nil {
 			return 0, "", err
 		}
-		if rewriteGoNamespace && targetNS != "rawgo.local" {
+		if rewriteGoNamespace && srcNS != "" && targetNS != srcNS {
 			base := filepath.Base(slashRel)
 			if base == "go.mod" || strings.HasSuffix(base, ".go") || strings.HasSuffix(base, ".md") {
-				data = []byte(strings.ReplaceAll(string(data), "rawgo.local/", targetNS+"/"))
+				data = []byte(rewriteGoModulePrefix(string(data), srcNS, targetNS))
 			}
 		}
 

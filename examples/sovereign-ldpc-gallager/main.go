@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/arithcode"
-	"rawgo.local/primitives/fountain"
-	"rawgo.local/primitives/ldpc"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/lz77"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/arithcode"
+	"github.com/ericsonweah/rawgo/primitives/fountain"
+	"github.com/ericsonweah/rawgo/primitives/ldpc"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/lz77"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // LDPCStageRow summarizes one stage of the sovereign Shannon Source-Channel Coding & Gallager LDPC Studio.

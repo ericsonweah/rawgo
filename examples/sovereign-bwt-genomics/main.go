@@ -10,13 +10,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/bwt"
-	"rawgo.local/primitives/fmindex"
-	"rawgo.local/primitives/glushkov"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/ukkonen"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/bwt"
+	"github.com/ericsonweah/rawgo/primitives/fmindex"
+	"github.com/ericsonweah/rawgo/primitives/glushkov"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/ukkonen"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // BWTStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for SA-IS BWT & Genomic Indexing stages.

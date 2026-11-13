@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/payment"
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 // DefaultPaymentMerchantID is the default sandbox merchant account registered on App.Payment.

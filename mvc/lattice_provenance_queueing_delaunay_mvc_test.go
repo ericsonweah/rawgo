@@ -9,11 +9,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/delaunay"
-	"rawgo.local/primitives/lattice"
-	"rawgo.local/primitives/provenance"
-	"rawgo.local/primitives/queueing"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/lattice"
+	"github.com/ericsonweah/rawgo/primitives/provenance"
+	"github.com/ericsonweah/rawgo/primitives/queueing"
 )
 
 func TestMVCLatticeLLLProvenanceSemiringQueueingMVAAndDelaunayVoronoiEndToEnd(t *testing.T) {

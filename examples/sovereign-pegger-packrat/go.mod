@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-pegger-packrat
+module github.com/ericsonweah/rawgo/examples/sovereign-pegger-packrat
 
 go 1.27
 
 require (
-	rawgo.local/primitives/analyzer v0.0.0
-	rawgo.local/primitives/earley v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/pegger v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/ukkonen v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/analyzer v0.0.0
+	github.com/ericsonweah/rawgo/primitives/earley v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/pegger v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/ukkonen v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/analyzer => ../../primitives/analyzer
-	rawgo.local/primitives/earley => ../../primitives/earley
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/pegger => ../../primitives/pegger
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/ukkonen => ../../primitives/ukkonen
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/analyzer => ../../primitives/analyzer
+	github.com/ericsonweah/rawgo/primitives/earley => ../../primitives/earley
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/pegger => ../../primitives/pegger
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/ukkonen => ../../primitives/ukkonen
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

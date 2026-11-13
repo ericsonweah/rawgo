@@ -1,7 +1,7 @@
-module rawgo.local/examples/support-showcase
+module github.com/ericsonweah/rawgo/examples/support-showcase
 
 go 1.27
 
-require rawgo.local/primitives/support v0.2.0
+require github.com/ericsonweah/rawgo/primitives/support v0.2.0
 
-replace rawgo.local/primitives/support => ../../primitives/support
+replace github.com/ericsonweah/rawgo/primitives/support => ../../primitives/support

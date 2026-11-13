@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/helpers"
+	"github.com/ericsonweah/rawgo/primitives/helpers"
 )
 
 func TestStringAndTextHelpers(t *testing.T) {

@@ -1,5 +1,5 @@
-// Command search-showcase demonstrates standalone consumption of rawgo.local/primitives/search
-// directly on Go's standard net/http without importing rawgo.local/mvc.
+// Command search-showcase demonstrates standalone consumption of github.com/ericsonweah/rawgo/primitives/search
+// directly on Go's standard net/http without importing github.com/ericsonweah/rawgo/mvc.
 package main
 
 import (
@@ -12,10 +12,10 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/search"
 )
 
-// NewShowcaseHandler builds a standalone net/http application backed by rawgo.local/primitives/search.
+// NewShowcaseHandler builds a standalone net/http application backed by github.com/ericsonweah/rawgo/primitives/search.
 func NewShowcaseHandler(dir string) (http.Handler, *search.Engine, error) {
 	opts := search.Options{
 		DefaultHighlightFields: []string{"title", "body"},
@@ -106,7 +106,7 @@ func NewShowcaseHandler(dir string) (http.Handler, *search.Engine, error) {
 <head><meta charset="utf-8"><title>RawGo Standalone Search Showcase</title></head>
 <body>
   <main>
-    <h1>RawGo Standalone Search Showcase (<code>rawgo.local/primitives/search</code>)</h1>
+    <h1>RawGo Standalone Search Showcase (<code>github.com/ericsonweah/rawgo/primitives/search</code>)</h1>
     <form method="get" action="/">
       <label for="q">Query</label>
       <input id="q" name="q" type="search" value=%q placeholder="+passkey &quot;exact phrase&quot; prefix* fuzzy~1">

@@ -1,7 +1,7 @@
-module rawgo.local/examples/dominator-showcase
+module github.com/ericsonweah/rawgo/examples/dominator-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/dominator v0.1.0
+require github.com/ericsonweah/rawgo/primitives/dominator v0.1.0
 
-replace rawgo.local/primitives/dominator => ../../primitives/dominator
+replace github.com/ericsonweah/rawgo/primitives/dominator => ../../primitives/dominator

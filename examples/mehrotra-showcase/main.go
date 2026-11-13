@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/mehrotra"
+	"github.com/ericsonweah/rawgo/primitives/mehrotra"
 )
 
 func buildSummary() (map[string]any, error) {
@@ -18,7 +18,7 @@ func buildSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive":                "rawgo.local/primitives/mehrotra",
+		"primitive":                "github.com/ericsonweah/rawgo/primitives/mehrotra",
 		"lp_iterations":            lp.Iterations,
 		"lp_primal_objective":      lp.PrimalObjective,
 		"lp_duality_gap_abs":       lp.DualityGapAbs,

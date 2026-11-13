@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/graph"
-	"rawgo.local/primitives/pushrelabel"
+	"github.com/ericsonweah/rawgo/primitives/graph"
+	"github.com/ericsonweah/rawgo/primitives/pushrelabel"
 )
 
 // PushRelabelManager exposes Goldberg-Tarjan Push-Relabel max-flow/min-cut in MVC.

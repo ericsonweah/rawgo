@@ -1,4 +1,4 @@
-# Changelog — `rawgo-ws` (`rawgo.local/primitives/ws`)
+# Changelog — `rawgo-ws` (`github.com/ericsonweah/rawgo/primitives/ws`)
 
 ## `v0.2.0` (2026-11-04)
 

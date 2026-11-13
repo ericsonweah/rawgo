@@ -1,6 +1,6 @@
 # RawGo Standalone JWT Showcase (`examples/jwt-showcase`)
 
-Demonstrates consuming `rawgo.local/primitives/jwt` directly in a standard Go application without RawGo MVC:
+Demonstrates consuming `github.com/ericsonweah/rawgo/primitives/jwt` directly in a standard Go application without RawGo MVC:
 
 1. **Ed25519 Key Generation & RFC 7638 Thumbprint**: Generates `Ed25519` keys and computes JWK SHA-256 thumbprints.
 2. **Zero-Downtime Key Rotation**: Rotates the primary signing key in `jwt.KeyRing` while preserving previous verification keys.

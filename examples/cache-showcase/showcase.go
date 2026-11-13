@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/cache"
+	"github.com/ericsonweah/rawgo/primitives/cache"
 )
 
 // Product is a domain model cached via compile-time Go generics (TypedCache[Product]).

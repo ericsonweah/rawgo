@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/chordal"
+	"github.com/ericsonweah/rawgo/primitives/chordal"
 )
 
 func main() {

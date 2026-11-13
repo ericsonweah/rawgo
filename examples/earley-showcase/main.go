@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/earley"
+	"github.com/ericsonweah/rawgo/primitives/earley"
 )
 
 func runDemo() (earley.ParseResult, error) {

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/rawmongo"
 )
 
 func findChromeBinary() string {

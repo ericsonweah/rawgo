@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/bitap"
+	"github.com/ericsonweah/rawgo/primitives/bitap"
 )
 
 // BitapManager exposes Wu-Manber Shift-And k-Edit and Gene Myers Bit-Vector Levenshtein
@@ -45,7 +45,7 @@ func (a *App) configureBitapIntegration() error {
 		bench, err := bitap.Search(bitap.BuildCRISPROffTargetGuideBitapBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                    "rawgo.local/primitives/bitap",
+			"primitive":                    "github.com/ericsonweah/rawgo/primitives/bitap",
 			"searches_served":              m.searches.Load(),
 			"last_hits_found":              m.lastHits.Load(),
 			"bitap_matches_myers_verified": err == nil && bench.BitapMatchesMyersVerified,

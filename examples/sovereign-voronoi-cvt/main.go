@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/delaunay"
-	"rawgo.local/primitives/eikonal"
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/voronoi"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/eikonal"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/voronoi"
 )
 
 // VoronoiStageRow summarizes one stage of the sovereign Voronoi / Lloyd CVT / Sibson C^1 & PDE studio.

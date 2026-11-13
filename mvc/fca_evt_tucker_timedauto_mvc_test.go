@@ -9,11 +9,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/evt"
-	"rawgo.local/primitives/fca"
-	"rawgo.local/primitives/timedauto"
-	"rawgo.local/primitives/tucker"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/evt"
+	"github.com/ericsonweah/rawgo/primitives/fca"
+	"github.com/ericsonweah/rawgo/primitives/timedauto"
+	"github.com/ericsonweah/rawgo/primitives/tucker"
 )
 
 func TestMVCFCALatticeEVTPeaksOverThresholdTuckerHOSVDAndTimedAutoDBMEndToEnd(t *testing.T) {

@@ -27,34 +27,34 @@ import (
 	"time"
 	"unicode"
 
-	"rawgo.local/mvc/core"
-	aipack "rawgo.local/mvc/packs/ai"
-	commercepack "rawgo.local/mvc/packs/commerce"
-	datapack "rawgo.local/mvc/packs/data"
-	obspack "rawgo.local/mvc/packs/observability"
-	opspack "rawgo.local/mvc/packs/ops"
-	protocolpack "rawgo.local/mvc/packs/protocol"
-	"rawgo.local/primitives/acme"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/feature"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/i18n"
-	"rawgo.local/primitives/mcp"
-	"rawgo.local/primitives/payment"
-	"rawgo.local/primitives/pdf"
-	"rawgo.local/primitives/rpc"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/security"
-	rawsql "rawgo.local/primitives/sql"
-	"rawgo.local/primitives/vault"
-	"rawgo.local/primitives/vector"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
+	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
+	datapack "github.com/ericsonweah/rawgo/mvc/packs/data"
+	obspack "github.com/ericsonweah/rawgo/mvc/packs/observability"
+	opspack "github.com/ericsonweah/rawgo/mvc/packs/ops"
+	protocolpack "github.com/ericsonweah/rawgo/mvc/packs/protocol"
+	"github.com/ericsonweah/rawgo/primitives/acme"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/feature"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/i18n"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/vector"
 )
 
 const cloudEmbeddingDim = 16
 
 // CloudOptions configures a self-contained RawCloud Sovereign Control Plane instance
-// composing rawgo.local/mvc/core + all 6 opt-in domain packs (41 active primitives).
+// composing github.com/ericsonweah/rawgo/mvc/core + all 6 opt-in domain packs (41 active primitives).
 type CloudOptions struct {
 	Config            *config.Config
 	DotEnvDir         string
@@ -69,7 +69,7 @@ type CloudOptions struct {
 }
 
 // cloudSQLiteDialect implements rawsql.Dialect for ?-placeholder SQLite statements
-// without importing root rawgo.local/mvc (preserving mvc/core + 6-pack modularity).
+// without importing root github.com/ericsonweah/rawgo/mvc (preserving mvc/core + 6-pack modularity).
 type cloudSQLiteDialect struct{}
 
 func (cloudSQLiteDialect) Name() string { return "sqlite" }
@@ -164,7 +164,7 @@ func (h *liveCloudHub) publish(ev LiveCloudEvent) {
 	}
 }
 
-// CloudApp composes rawgo.local/mvc/core with all 6 domain packs:
+// CloudApp composes github.com/ericsonweah/rawgo/mvc/core with all 6 domain packs:
 // data, ai, protocol, ops, observability, and commerce (41 active primitives).
 type CloudApp struct {
 	Core          *core.App
@@ -1838,7 +1838,7 @@ func (c *CloudApp) computeStats(ctx context.Context) (*CloudStats, error) {
 
 	st := &CloudStats{
 		AppName:            c.Core.Config.String("APP_NAME", "RawCloud"),
-		Kernel:             "rawgo.local/mvc/core",
+		Kernel:             "github.com/ericsonweah/rawgo/mvc/core",
 		ActivePrimitives:   len(c.Core.ActivePrimitives()),
 		Extensions:         exts,
 		ExtensionCSV:       strings.Join(exts, ","),

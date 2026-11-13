@@ -1,5 +1,5 @@
 // Package access includes self-contained Why/How-provenance semiring explanation for RBAC/ABAC grants
-// incorporated from rawgo.local/primitives/provenance per RawGo's zero-dependency policy.
+// incorporated from github.com/ericsonweah/rawgo/primitives/provenance per RawGo's zero-dependency policy.
 package access
 
 import (

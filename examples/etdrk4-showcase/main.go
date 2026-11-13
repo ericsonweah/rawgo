@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/etdrk4"
+	"github.com/ericsonweah/rawgo/primitives/etdrk4"
 )
 
 func main() {
@@ -20,7 +20,7 @@ func main() {
 		os.Exit(1)
 	}
 	summary := map[string]any{
-		"primitive":                           "rawgo.local/primitives/etdrk4",
+		"primitive":                           "github.com/ericsonweah/rawgo/primitives/etdrk4",
 		"contour_max_abs_error":               biharmonic.ContourReport.MaxAbsCoefficientError,
 		"naive_cancellation_error_at_1e_8":    biharmonic.ContourReport.NaiveDirectErrorAt1eMinus8,
 		"biharmonic_l_inf_error":              biharmonic.ExactOrFineReferenceErrorLInf,

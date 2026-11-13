@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/compliance"
-	rawhttp "rawgo.local/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/compliance"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 )
 
-// ComplianceManager integrates `rawgo.local/primitives/compliance` (PII/PHI/PCI Classification,
+// ComplianceManager integrates `github.com/ericsonweah/rawgo/primitives/compliance` (PII/PHI/PCI Classification,
 // Field-Level Data Lineage DAG, GDPR Art. 17 Crypto-Shredding & Signed Evidence Bundles) with `App.DB`.
 type ComplianceManager struct {
 	app    *App

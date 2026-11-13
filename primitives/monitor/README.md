@@ -1,8 +1,8 @@
-# `rawgo-monitor` (`rawgo.local/primitives/monitor` `v0.2.0`)
+# `rawgo-monitor` (`github.com/ericsonweah/rawgo/primitives/monitor` `v0.2.0`)
 
 **Production-Grade Monitoring, Diagnostics & Operational Intelligence for Go**
 
-`rawgo-monitor` (`rawgo.local/primitives/monitor` `v0.2.0`) is RawGo's standalone, zero-third-party-dependency monitoring, application performance monitoring (APM), distributed tracing, runtime diagnostics, multi-tier health checking, SLO/error-budget tracking, alerting, and operational dashboard primitive.
+`rawgo-monitor` (`github.com/ericsonweah/rawgo/primitives/monitor` `v0.2.0`) is RawGo's standalone, zero-third-party-dependency monitoring, application performance monitoring (APM), distributed tracing, runtime diagnostics, multi-tier health checking, SLO/error-budget tracking, alerting, and operational dashboard primitive.
 
 Built strictly with the Go standard library (`net/http`, `runtime`, `runtime/metrics`, `runtime/pprof`, `runtime/trace`, `log/slog`, `sync/atomic`, `crypto/hmac`, `crypto/sha256`, `encoding/json`) and RawGo-owned code, `rawgo-monitor` works directly in any ordinary Go application and integrates into RawGo MVC through its public API.
 
@@ -42,7 +42,7 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
 )
 
 func main() {
@@ -90,7 +90,7 @@ func main() {
 
 ## RawGo MVC Integration
 
-When using `rawgo.local/mvc`, `app.Monitor` (`*monitor.Monitor`) and `app.MonitorExporter` (`*monitor.MemoryExporter`) are pre-configured automatically:
+When using `github.com/ericsonweah/rawgo/mvc`, `app.Monitor` (`*monitor.Monitor`) and `app.MonitorExporter` (`*monitor.MemoryExporter`) are pre-configured automatically:
 - **HTTP Middleware**: Mounted on `app.Router` with `SLOName: "http_availability"` and route normalization.
 - **Health Endpoints**: `/livez` (liveness) and `/readyz` (readiness backed by `app.DB`, `app.Cache`, and `app.Redis`).
 - **Authenticated Dashboard**: `/_monitor` protected by `security.RequireAuthMiddleware("/login")`.

@@ -1,4 +1,4 @@
-# rawgo.local/primitives/bronkerbosch
+# github.com/ericsonweah/rawgo/primitives/bronkerbosch
 
 Zero-dependency standalone Go implementation of **Coen Bron & Joep Kerbosch (1973)**, **Etsuji Tomita, Akira Tanaka & Haruhisa Takahashi (2006)**, and **Eppstein-Löffler-Strash (2010)** Degeneracy-Ordered Pivoted Maximal Clique Enumeration paired with **Östergård / DSATUR Weighted-Coloring Branch-and-Bound** Maximum Cardinality & Maximum-Weight Clique Optimization:
 

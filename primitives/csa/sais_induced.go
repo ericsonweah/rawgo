@@ -1,6 +1,6 @@
 package csa
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/sais
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/sais
 // (Nong, Zhang & Chan O(N) Suffix Array by Induced Sorting SA-IS & Kasai LCP).
 
 import "bytes"

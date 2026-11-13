@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/gentzen"
+	"github.com/ericsonweah/rawgo/primitives/gentzen"
 )
 
 // GentzenManager exposes Gerhard Gentzen Classical (LK) & Intuitionistic (LJ) Sequent Calculus,
@@ -65,7 +65,7 @@ func (a *App) configureGentzenIntegration() error {
 		interp, errI := gentzen.BuildMaeharaCraigInterpolationBenchmark()
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                             "rawgo.local/primitives/gentzen",
+			"primitive":                             "github.com/ericsonweah/rawgo/primitives/gentzen",
 			"proofs_served":                         m.proofsServed.Load(),
 			"last_cut_free_nodes":                   m.lastCutFreeNode.Load(),
 			"cut_free_hauptsatz_verified":           errH == nil && haupt.CutFreeHauptsatzVerified,

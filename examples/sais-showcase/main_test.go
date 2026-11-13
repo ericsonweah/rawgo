@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/sais"
+	"github.com/ericsonweah/rawgo/primitives/sais"
 )
 
 func TestSAISShowcase(t *testing.T) {

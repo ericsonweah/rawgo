@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"rawgo.local/primitives/acme"
-	rawbridge "rawgo.local/primitives/bridge"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/acme"
+	rawbridge "github.com/ericsonweah/rawgo/primitives/bridge"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // MountBridgeFastCGIRoute mounts a validated bridge.FastCGIRelay (supporting pooled FCGI_KEEP_CONN

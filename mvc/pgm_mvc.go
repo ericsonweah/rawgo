@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/pgm"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/pgm"
 )
 
 // PGMManager integrates primitives/pgm (Bayesian Network Variable Elimination & HMM Viterbi/Forward-Backward) and primitives/ai into MVC.

@@ -1,4 +1,4 @@
-# Security Policy & Controls — `rawgo.local/primitives/search`
+# Security Policy & Controls — `github.com/ericsonweah/rawgo/primitives/search`
 
 ## XSS-Safe Snippet Highlighting
 

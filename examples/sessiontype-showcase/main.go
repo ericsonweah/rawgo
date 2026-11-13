@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/sessiontype"
+	"github.com/ericsonweah/rawgo/primitives/sessiontype"
 )
 
 type verifyRequest struct {

@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"rawgo.local/primitives/router"
-	rawtcp "rawgo.local/primitives/tcp"
-	rawudp "rawgo.local/primitives/udp"
-	rawws "rawgo.local/primitives/ws"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
+	rawudp "github.com/ericsonweah/rawgo/primitives/udp"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 func (app *App) configureRoutesIntegration() {

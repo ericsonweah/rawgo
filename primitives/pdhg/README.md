@@ -1,4 +1,4 @@
-# rawgo.local/primitives/pdhg
+# github.com/ericsonweah/rawgo/primitives/pdhg
 
 Zero-dependency standalone Go implementation of **Antonin Chambolle & Thomas Pock (2011)** Primal-Dual Hybrid Gradient (`PDHG`) and **Yura Malitsky & Thomas Pock (2018)** Linesearch / Adaptive Saddle-Point Optimization for composite non-smooth convex-concave problems $\min_x \max_y \langle K x, y \rangle + G(x) - F^*(y)$:
 

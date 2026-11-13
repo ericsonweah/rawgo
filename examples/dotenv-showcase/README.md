@@ -1,6 +1,6 @@
-# `dotenv-showcase` (`rawgo.local/examples/dotenv-showcase`)
+# `dotenv-showcase` (`github.com/ericsonweah/rawgo/examples/dotenv-showcase`)
 
-Standalone reference service demonstrating `rawgo-dotenv` (`rawgo.local/primitives/dotenv`) inside an ordinary Go `net/http` + `log/slog` application **without** RawGo MVC, `rawgo-config`, or any sibling RawGo primitive.
+Standalone reference service demonstrating `rawgo-dotenv` (`github.com/ericsonweah/rawgo/primitives/dotenv`) inside an ordinary Go `net/http` + `log/slog` application **without** RawGo MVC, `rawgo-config`, or any sibling RawGo primitive.
 
 ## Demonstrated Workflows
 

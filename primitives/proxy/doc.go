@@ -1,5 +1,5 @@
 // Package proxy provides RawGo's standalone, zero-dependency HTTP/1.1, HTTPS,
-// and HTTP/2 reverse-proxy primitive (rawgo.local/primitives/proxy).
+// and HTTP/2 reverse-proxy primitive (github.com/ericsonweah/rawgo/primitives/proxy).
 //
 // # Capability Overview
 //
@@ -40,14 +40,14 @@
 //   - The reserved IP prefix table and DNS-rebinding-safe dialer pattern in security.go
 //     are adapted from RawGo-owned implementation patterns in primitives/security
 //     (outbound_and_upload.go) and primitives/discovery (security.go), maintained
-//     independently within rawgo.local/primitives/proxy with proxy-specific pool/backend
+//     independently within github.com/ericsonweah/rawgo/primitives/proxy with proxy-specific pool/backend
 //     target pinning and port policy checks. Security fixes to CIDR/IP unmapping or dial-time
 //     rebinding checks should be evaluated across primitives/security, primitives/discovery,
 //     and primitives/proxy.
 //
 // # Explicit Resource Ownership
 //
-// Importing rawgo.local/primitives/proxy or constructing a *Proxy with New() starts
+// Importing github.com/ericsonweah/rawgo/primitives/proxy or constructing a *Proxy with New() starts
 // zero background goroutines, opens zero sockets, and never mutates http.DefaultTransport
 // or global state. Background active health-check workers start only when Proxy.Start(ctx)
 // is called, and stop cleanly when Proxy.Shutdown(ctx) or Proxy.Close() is called.
@@ -66,5 +66,5 @@
 //     TLS passthrough without termination, or open forward-proxy CONNECT tunneling.
 package proxy
 
-// Version is the semantic version of the rawgo.local/primitives/proxy module.
+// Version is the semantic version of the github.com/ericsonweah/rawgo/primitives/proxy module.
 const Version = "v0.1.0"

@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/baumwelch"
-	"rawgo.local/primitives/belief"
-	"rawgo.local/primitives/changepoint"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/telemetry"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/baumwelch"
+	"github.com/ericsonweah/rawgo/primitives/belief"
+	"github.com/ericsonweah/rawgo/primitives/changepoint"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // RegimeModelRow represents a row in the Stratosphere v0.7 LiveDataGrid for HMM and changepoint regime models.

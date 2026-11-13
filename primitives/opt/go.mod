@@ -1,3 +1,3 @@
-module rawgo.local/primitives/opt
+module github.com/ericsonweah/rawgo/primitives/opt
 
 go 1.27

@@ -1,7 +1,7 @@
-module rawgo.local/examples/test-showcase
+module github.com/ericsonweah/rawgo/examples/test-showcase
 
 go 1.27
 
-require rawgo.local/primitives/test v0.1.0
+require github.com/ericsonweah/rawgo/primitives/test v0.1.0
 
-replace rawgo.local/primitives/test => ../../primitives/test
+replace github.com/ericsonweah/rawgo/primitives/test => ../../primitives/test

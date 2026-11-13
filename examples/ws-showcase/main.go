@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	rawws "rawgo.local/primitives/ws"
+	rawws "github.com/ericsonweah/rawgo/primitives/ws"
 )
 
 func buildShowcaseServer() *rawws.Server {

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/security` (`rawgo-security` `v0.2.0`)
+# `github.com/ericsonweah/rawgo/primitives/security` (`rawgo-security` `v0.2.0`)
 
 `rawgo-security` is RawGo's **100% zero-third-party-dependency, standalone application security primitive**. It provides defense-in-depth browser & HTTP protections, sharded abuse & resource controls, cryptographic operations (AES-256-GCM keyrings, PBKDF2-HMAC-SHA256, HKDF-SHA256, RFC 6238 TOTP MFA, OAuth2 PKCE, JWT/JWS/JWKS, replay-protected webhooks, and canonical service-to-service request signing), socket-level outbound SSRF defense, upload magic-byte verification, policy enforcement, and redacted security telemetry.
 
@@ -37,7 +37,7 @@ import (
 	"net/http"
 	"time"
 
-	"rawgo.local/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func main() {

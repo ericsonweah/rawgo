@@ -1,3 +1,3 @@
-module rawgo.local/primitives/arithcode
+module github.com/ericsonweah/rawgo/primitives/arithcode
 
 go 1.26.1

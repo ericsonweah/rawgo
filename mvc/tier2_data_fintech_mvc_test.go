@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/disruptor"
-	"rawgo.local/primitives/geodb"
-	"rawgo.local/primitives/ledger"
-	"rawgo.local/primitives/schemareg"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/disruptor"
+	"github.com/ericsonweah/rawgo/primitives/geodb"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
+	"github.com/ericsonweah/rawgo/primitives/schemareg"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 func TestMVCTier2DisruptorOrderBookLedgerSettlementSchemaRegCDCStreamAndGeoDBSovereignRouterEndToEnd(t *testing.T) {

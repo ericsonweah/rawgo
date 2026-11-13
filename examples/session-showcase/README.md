@@ -1,6 +1,6 @@
 # `examples/session-showcase` — Standalone `rawgo-session` Demonstration
 
-This example application consumes [`rawgo.local/primitives/session`](../../primitives/session) directly in a standard library `net/http` server without importing `rawgo.local/mvc` or any sibling RawGo primitive.
+This example application consumes [`github.com/ericsonweah/rawgo/primitives/session`](../../primitives/session) directly in a standard library `net/http` server without importing `github.com/ericsonweah/rawgo/mvc` or any sibling RawGo primitive.
 
 ## Capabilities Demonstrated
 

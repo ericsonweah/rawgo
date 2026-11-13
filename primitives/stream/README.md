@@ -1,4 +1,4 @@
-# rawgo.local/primitives/stream
+# github.com/ericsonweah/rawgo/primitives/stream
 
 Zero-dependency distributed Pub/Sub commit-log broker, consumer group coordinator, and exactly-once offset engine:
 

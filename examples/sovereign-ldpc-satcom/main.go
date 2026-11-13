@@ -10,14 +10,14 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/arithcode"
-	"rawgo.local/primitives/bdf"
-	"rawgo.local/primitives/fountain"
-	"rawgo.local/primitives/ldpc"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/voronoi"
+	"github.com/ericsonweah/rawgo/primitives/arithcode"
+	"github.com/ericsonweah/rawgo/primitives/bdf"
+	"github.com/ericsonweah/rawgo/primitives/fountain"
+	"github.com/ericsonweah/rawgo/primitives/ldpc"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/voronoi"
 )
 
 // SatcomStageRow represents a row in the LiveDataGrid for deep-space source/channel/geometry/thermal stages.

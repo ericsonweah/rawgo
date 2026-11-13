@@ -1,5 +1,5 @@
 // Package pqc includes self-contained LLL lattice basis reduction & orthogonality defect auditing
-// incorporated from rawgo.local/primitives/lattice per RawGo's zero-dependency policy.
+// incorporated from github.com/ericsonweah/rawgo/primitives/lattice per RawGo's zero-dependency policy.
 package pqc
 
 import "math"

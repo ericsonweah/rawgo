@@ -1,7 +1,7 @@
-module rawgo.local/examples/dkg-showcase
+module github.com/ericsonweah/rawgo/examples/dkg-showcase
 
 go 1.25.0
 
-require rawgo.local/primitives/dkg v0.1.0
+require github.com/ericsonweah/rawgo/primitives/dkg v0.1.0
 
-replace rawgo.local/primitives/dkg => ../../primitives/dkg
+replace github.com/ericsonweah/rawgo/primitives/dkg => ../../primitives/dkg

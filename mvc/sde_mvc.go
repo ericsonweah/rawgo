@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/sde"
+	"github.com/ericsonweah/rawgo/primitives/sde"
 )
 
-// SDEManager integrates the standalone rawgo.local/primitives/sde Itô Stochastic Differential
+// SDEManager integrates the standalone github.com/ericsonweah/rawgo/primitives/sde Itô Stochastic Differential
 // Equation (Euler-Maruyama & Milstein), Ornstein-Uhlenbeck, and Black-Scholes Greeks engine into MVC.
 type SDEManager struct {
 	app         *App
@@ -49,7 +49,7 @@ func (m *SDEManager) registerRoutes() {
 		bs, mc, _ := m.PriceOption(100, 100, 0.05, 0.20, 1.0, 2000)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":    "rawgo.local/primitives/sde",
+			"primitive":    "github.com/ericsonweah/rawgo/primitives/sde",
 			"status":       "ready",
 			"pricings_run": m.pricingsRun.Load(),
 			"bs_call":      bs.CallPrice,

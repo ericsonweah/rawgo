@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/chebyshev"
+	"github.com/ericsonweah/rawgo/primitives/chebyshev"
 )
 
 func runShowcase() (chebyshev.SolveResult, error) {

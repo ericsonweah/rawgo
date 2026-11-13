@@ -1,8 +1,8 @@
-# `rawgo-pwa` (`rawgo.local/primitives/pwa`)
+# `rawgo-pwa` (`github.com/ericsonweah/rawgo/primitives/pwa`)
 
 `rawgo-pwa` is RawGo's zero-dependency Progressive Web Application (PWA) primitive. It provides validated W3C Web App Manifests, deterministic self-contained icon generation, safe Service Worker registration and update lifecycles, bounded offline caching with representation separation, an opt-in browser offline outbox with server-side idempotency and uncertain-outcome reconciliation, and standards-based RFC 8030 / RFC 8188 / RFC 8291 / RFC 8292 Web Push notifications.
 
-- **Module Path**: `rawgo.local/primitives/pwa`
+- **Module Path**: `github.com/ericsonweah/rawgo/primitives/pwa`
 - **Version**: `v0.1.0`
 - **Dependencies**: 100% Go standard library (`net/http`, `io/fs`, `crypto/ecdh`, `crypto/ecdsa`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`, `image/png`) + vanilla ES2022 JavaScript, CSS, and HTML. Zero third-party Go packages, zero `golang.org/x/...` imports, zero sibling RawGo primitive imports, and zero npm/bundler requirements.
 
@@ -41,7 +41,7 @@ import (
 	"log"
 	"net/http"
 
-	"rawgo.local/primitives/pwa"
+	"github.com/ericsonweah/rawgo/primitives/pwa"
 )
 
 func main() {

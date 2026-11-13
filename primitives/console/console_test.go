@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/console"
 )
 
 func buildSampleApp(cfg ...console.AppConfig) (*console.App, *[]string) {

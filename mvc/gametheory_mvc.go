@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/gametheory"
+	"github.com/ericsonweah/rawgo/primitives/gametheory"
 )
 
-// GameTheoryManager integrates the standalone rawgo.local/primitives/gametheory Regret Matching,
+// GameTheoryManager integrates the standalone github.com/ericsonweah/rawgo/primitives/gametheory Regret Matching,
 // Support-Enumeration Bimatrix Nash Equilibrium, and Replicator Dynamics engine into RawGo MVC.
 type GameTheoryManager struct {
 	app       *App
@@ -44,7 +44,7 @@ func (m *GameTheoryManager) registerRoutes() {
 		eq, _ := m.SolveZeroSum([][]float64{{0, -1, 1}, {1, 0, -1}, {-1, 1, 0}}, 3000)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":      "rawgo.local/primitives/gametheory",
+			"primitive":      "github.com/ericsonweah/rawgo/primitives/gametheory",
 			"status":         "ready",
 			"games_run":      m.gamesRun.Load(),
 			"exploitability": eq.Exploitability,

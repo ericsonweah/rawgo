@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/egraph"
+	"github.com/ericsonweah/rawgo/primitives/egraph"
 )
 
-// EGraphManager integrates the standalone rawgo.local/primitives/egraph congruence-closure
+// EGraphManager integrates the standalone github.com/ericsonweah/rawgo/primitives/egraph congruence-closure
 // equality saturation and cost-optimal AST extraction engine into the RawGo MVC container.
 type EGraphManager struct {
 	app            *App
@@ -50,7 +50,7 @@ func (m *EGraphManager) registerRoutes() {
 		opt, cost, rep, _ := m.OptimizeSExpr("(/ (* a 2) 2)")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":       "rawgo.local/primitives/egraph",
+			"primitive":       "github.com/ericsonweah/rawgo/primitives/egraph",
 			"status":          "ready",
 			"saturation_runs": m.saturationRuns.Load(),
 			"sample_input":    "(/ (* a 2) 2)",

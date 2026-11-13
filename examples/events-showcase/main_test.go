@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/event"
 )
 
 func TestEventsShowcaseEndToEnd(t *testing.T) {

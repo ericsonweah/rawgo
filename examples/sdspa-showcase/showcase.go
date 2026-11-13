@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/sdspa"
+	"github.com/ericsonweah/rawgo/primitives/sdspa"
 )
 
 // ServiceItem represents a catalog entry in the showcase application.

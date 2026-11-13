@@ -1,5 +1,5 @@
 // Package opt includes self-contained Sanjay Mehrotra Predictor-Corrector Primal-Dual
-// Path-Following Interior-Point LP solving incorporated from rawgo.local/primitives/mehrotra
+// Path-Following Interior-Point LP solving incorporated from github.com/ericsonweah/rawgo/primitives/mehrotra
 // per RawGo's zero-dependency policy.
 package opt
 

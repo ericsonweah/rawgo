@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/sais"
+	"github.com/ericsonweah/rawgo/primitives/sais"
 )
 
 func main() {

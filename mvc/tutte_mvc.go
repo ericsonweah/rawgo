@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/tutte"
+	"github.com/ericsonweah/rawgo/primitives/tutte"
 )
 
 // TutteManager exposes bivariate Tutte polynomial deletion-contraction and network reliability endpoints in MVC.

@@ -1,7 +1,7 @@
 # Security & Supply-Chain Policy — `rawgo-cicd` (`v0.2.0`)
 
 ## 1. Zero Supply-Chain Surface
-`rawgo.local/primitives/cicd` uses exclusively the Go standard library (`CGO_ENABLED=0`, zero `require`/`replace` directives).
+`github.com/ericsonweah/rawgo/primitives/cicd` uses exclusively the Go standard library (`CGO_ENABLED=0`, zero `require`/`replace` directives).
 
 ## 2. Execution Trust Boundaries & Command Injection Defense
 - **Explicit Argv Execution**: The built-in `"exec"` action passes `TaskSpec.Command[0]` and `TaskSpec.Command[1:]` directly to `os/exec.CommandContext` without invoking a shell (`sh -c`), preventing shell metacharacter injection.

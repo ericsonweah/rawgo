@@ -1,6 +1,6 @@
 # `resilience-showcase` — Standalone `rawgo-resilience` Consumer
 
-Demonstrates using `rawgo.local/primitives/resilience` directly in an ordinary Go application without RawGo MVC:
+Demonstrates using `github.com/ericsonweah/rawgo/primitives/resilience` directly in an ordinary Go application without RawGo MVC:
 
 1. **Uncertain Outcome Protection**: A payment capture that loses its response (`io.ErrUnexpectedEOF`) after dispatch refuses automatic replay (`UncertainPaymentAttempts == 1`) and returns `*resilience.OutcomeError` with `ErrUncertainOutcome` and a reconciliation hint.
 2. **Verified External Deduplication Replay**: Authorizes replay with `DeduplicationContract{VerifiedServerContract: true}` and converges across transient transport failures.

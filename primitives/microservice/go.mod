@@ -1,3 +1,3 @@
-module rawgo.local/primitives/microservice
+module github.com/ericsonweah/rawgo/primitives/microservice
 
 go 1.27

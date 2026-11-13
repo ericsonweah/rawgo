@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/fca"
+	"github.com/ericsonweah/rawgo/primitives/fca"
 )
 
 func runReport() (map[string]any, error) {

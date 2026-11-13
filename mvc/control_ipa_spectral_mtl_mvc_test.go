@@ -9,8 +9,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/control"
 )
 
 func TestMVCControlKalmanLQRIPABulletproofsSpectralFiedlerAndMTLRobustnessEndToEnd(t *testing.T) {

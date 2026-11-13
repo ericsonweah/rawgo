@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/html"
+	"github.com/ericsonweah/rawgo/primitives/html"
 )
 
 func TestDocumentAndElementCategories(t *testing.T) {

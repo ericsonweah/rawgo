@@ -18,13 +18,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/delaunay"
-	"rawgo.local/primitives/fem"
-	"rawgo.local/primitives/lbm"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/spatial"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/delaunay"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/lbm"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/spatial"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // FEMProbeRow represents a thermal-structural probe row in the Stratosphere v0.7 LiveDataGrid.

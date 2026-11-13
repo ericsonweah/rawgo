@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/bft"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/raft"
+	"github.com/ericsonweah/rawgo/primitives/bft"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/raft"
 )
 
 // BFTManager integrates the standalone 3f+1 Byzantine Fault Tolerant Consensus &

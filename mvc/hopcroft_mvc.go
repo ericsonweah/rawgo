@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/hopcroft"
+	"github.com/ericsonweah/rawgo/primitives/hopcroft"
 )
 
 // HopcroftManager exposes primitives/hopcroft through the MVC application layer.
@@ -40,7 +40,7 @@ func (a *App) configureHopcroftIntegration() error {
 		a.Router.Get("/_rawgo/hopcroft/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":       "rawgo.local/primitives/hopcroft",
+				"primitive":       "github.com/ericsonweah/rawgo/primitives/hopcroft",
 				"status":          "ready",
 				"minimizations":   mgr.minimizations.Load(),
 				"last_reduced_to": mgr.lastReducedTo.Load(),

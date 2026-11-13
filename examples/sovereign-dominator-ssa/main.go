@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/dominator"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/lr1"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/dominator"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/lr1"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SSACompilerPassRow represents a row in the Stratosphere v0.7 LiveDataGrid for Lengauer-Tarjan, SSA, LR(1), and CDCL passes.

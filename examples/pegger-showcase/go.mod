@@ -1,7 +1,7 @@
-module rawgo.local/examples/pegger-showcase
+module github.com/ericsonweah/rawgo/examples/pegger-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/pegger v0.1.0
+require github.com/ericsonweah/rawgo/primitives/pegger v0.1.0
 
-replace rawgo.local/primitives/pegger => ../../primitives/pegger
+replace github.com/ericsonweah/rawgo/primitives/pegger => ../../primitives/pegger

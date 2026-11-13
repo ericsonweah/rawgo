@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/ergodic"
-	"rawgo.local/primitives/gossip"
-	"rawgo.local/primitives/kolmogorov"
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/waf"
+	"github.com/ericsonweah/rawgo/primitives/ergodic"
+	"github.com/ericsonweah/rawgo/primitives/gossip"
+	"github.com/ericsonweah/rawgo/primitives/kolmogorov"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/waf"
 )
 
 // PlanetaryGossipAuditReport captures the global inter-datacenter P2P gossip control plane

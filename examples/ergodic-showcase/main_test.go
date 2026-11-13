@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"rawgo.local/primitives/ergodic"
+	"github.com/ericsonweah/rawgo/primitives/ergodic"
 )
 
 func TestErgodicShowcase(t *testing.T) {

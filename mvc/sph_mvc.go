@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/sim"
-	"rawgo.local/primitives/sph"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/sph"
 )
 
 // SPHManager coordinates 2D Lagrangian Smoothed Particle Hydrodynamics (SPH) simulations in MVC applications.

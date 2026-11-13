@@ -1,4 +1,4 @@
-// Package showcase demonstrates rawgo-routes (rawgo.local/primitives/router v0.2.0)
+// Package showcase demonstrates rawgo-routes (github.com/ericsonweah/rawgo/primitives/router v0.2.0)
 // standalone using only the Go standard library + rawgo-routes:
 //   - Native Go net/http + http.ServeMux composition (MountStrip & RegisterOnMux)
 //   - Expressive HTTP groups, middleware aliases, error adapters, constraints, APIResource, & named URLs
@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/router"
 )
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"

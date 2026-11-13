@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/trustregion"
+	"github.com/ericsonweah/rawgo/primitives/trustregion"
 )
 
 // TrustRegionManager exposes Trond Steihaug & Philippe Toint's Krylov Conjugate-Gradient
@@ -46,7 +46,7 @@ func (a *App) configureTrustRegionIntegration() error {
 		bench, err := trustregion.Minimize(trustregion.BuildSaddleRiddenQuarticBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                       "rawgo.local/primitives/trustregion",
+			"primitive":                       "github.com/ericsonweah/rawgo/primitives/trustregion",
 			"solves_served":                   m.solves.Load(),
 			"last_final_objective":            math.Float64frombits(m.lastObjBits.Load()),
 			"first_order_stationary_verified": err == nil && bench.FirstOrderStationaryVerified,

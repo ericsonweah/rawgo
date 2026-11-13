@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/control"
+	"github.com/ericsonweah/rawgo/primitives/control"
 )
 
 func TestControlShowcase(t *testing.T) {

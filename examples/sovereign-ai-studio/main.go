@@ -8,13 +8,13 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/crdt"
-	"rawgo.local/primitives/formula"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/pdf"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/vector"
-	"rawgo.local/primitives/webrtc"
+	"github.com/ericsonweah/rawgo/primitives/crdt"
+	"github.com/ericsonweah/rawgo/primitives/formula"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/vector"
+	"github.com/ericsonweah/rawgo/primitives/webrtc"
 )
 
 // SovereignAIStudio is a flagship Collaborative AI, CRDT, Reactive Spreadsheet & WebRTC Studio built on RawGo:
@@ -448,9 +448,9 @@ func (st *SovereignAIStudio) EvaluateHybridRAGAndPDFExport(ctx context.Context) 
 	doc.AddTable(
 		[]string{"Subsystem", "Primitive", "Status"},
 		[][]string{
-			{"CRDT Engine", "rawgo.local/primitives/crdt", "CONVERGED"},
-			{"Formula DAG", "rawgo.local/primitives/formula", "VERIFIED"},
-			{"WebRTC STUN/SDP", "rawgo.local/primitives/webrtc", "ACTIVE"},
+			{"CRDT Engine", "github.com/ericsonweah/rawgo/primitives/crdt", "CONVERGED"},
+			{"Formula DAG", "github.com/ericsonweah/rawgo/primitives/formula", "VERIFIED"},
+			{"WebRTC STUN/SDP", "github.com/ericsonweah/rawgo/primitives/webrtc", "ACTIVE"},
 		},
 	)
 	rendered, err := doc.Render()

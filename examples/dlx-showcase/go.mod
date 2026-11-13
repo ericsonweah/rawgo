@@ -1,7 +1,7 @@
-module rawgo.local/examples/dlx-showcase
+module github.com/ericsonweah/rawgo/examples/dlx-showcase
 
 go 1.26
 
-require rawgo.local/primitives/dlx v0.0.0
+require github.com/ericsonweah/rawgo/primitives/dlx v0.0.0
 
-replace rawgo.local/primitives/dlx => ../../primitives/dlx
+replace github.com/ericsonweah/rawgo/primitives/dlx => ../../primitives/dlx

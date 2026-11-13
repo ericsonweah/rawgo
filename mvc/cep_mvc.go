@@ -12,12 +12,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/analytics"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/graphql"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/graphql"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // CEPRoutingOptions configures how a CEP window pipeline, temporal sequence pattern, or stateful stream join

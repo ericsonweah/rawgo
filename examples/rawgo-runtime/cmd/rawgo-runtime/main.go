@@ -17,12 +17,12 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/examples/rawgo-runtime/kernel"
-	"rawgo.local/primitives/acme"
-	"rawgo.local/primitives/bridge"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/reconcile"
-	"rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/examples/rawgo-runtime/kernel"
+	"github.com/ericsonweah/rawgo/primitives/acme"
+	"github.com/ericsonweah/rawgo/primitives/bridge"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func main() {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/chebyshev-showcase
+module github.com/ericsonweah/rawgo/examples/chebyshev-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/chebyshev v0.1.0
+require github.com/ericsonweah/rawgo/primitives/chebyshev v0.1.0
 
-replace rawgo.local/primitives/chebyshev => ../../primitives/chebyshev
+replace github.com/ericsonweah/rawgo/primitives/chebyshev => ../../primitives/chebyshev

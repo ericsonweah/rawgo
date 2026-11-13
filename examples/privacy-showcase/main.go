@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"rawgo.local/primitives/privacy"
+	"github.com/ericsonweah/rawgo/primitives/privacy"
 )
 
 func runDemo() (int, int, float64, error) {

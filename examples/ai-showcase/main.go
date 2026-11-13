@@ -1,5 +1,5 @@
-// Command ai-showcase demonstrates standalone consumption of rawgo.local/primitives/ai
-// directly on Go's standard net/http without importing rawgo.local/mvc.
+// Command ai-showcase demonstrates standalone consumption of github.com/ericsonweah/rawgo/primitives/ai
+// directly on Go's standard net/http without importing github.com/ericsonweah/rawgo/mvc.
 package main
 
 import (
@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/ai"
 )
 
 // TriageDecision demonstrates reflection-derived JSON Schema structured output (`ai.GenerateStructured`).
@@ -182,7 +182,7 @@ func NewShowcaseHandler(customProviders ...ai.Provider) (http.Handler, *ai.Clien
 <head><meta charset="utf-8"><title>RawGo Standalone AI Showcase</title></head>
 <body>
   <main>
-    <h1>RawGo Standalone AI Showcase (<code>rawgo.local/primitives/ai</code>)</h1>
+    <h1>RawGo Standalone AI Showcase (<code>github.com/ericsonweah/rawgo/primitives/ai</code>)</h1>
     <p>Active Providers: <strong>%s</strong> | Default Gemini Model: <code>%s</code></p>
     <form id="ai-form" method="post" action="/api/ai/generate">
       <label for="prompt">Prompt</label>

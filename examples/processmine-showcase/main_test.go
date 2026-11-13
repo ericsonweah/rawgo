@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/processmine"
+	"github.com/ericsonweah/rawgo/primitives/processmine"
 )
 
 func TestProcessMineShowcase(t *testing.T) {

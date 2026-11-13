@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/matching"
 )
 
 func TestMatchingShowcase(t *testing.T) {

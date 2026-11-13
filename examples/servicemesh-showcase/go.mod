@@ -1,7 +1,7 @@
-module rawgo.local/examples/servicemesh-showcase
+module github.com/ericsonweah/rawgo/examples/servicemesh-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/servicemesh v0.0.0
+require github.com/ericsonweah/rawgo/primitives/servicemesh v0.0.0
 
-replace rawgo.local/primitives/servicemesh => ../../primitives/servicemesh
+replace github.com/ericsonweah/rawgo/primitives/servicemesh => ../../primitives/servicemesh

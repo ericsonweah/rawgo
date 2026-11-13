@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"rawgo.local/primitives/assets"
+	"github.com/ericsonweah/rawgo/primitives/assets"
 )
 
 // ShowcaseReport summarizes the verified workflow outcomes of the standalone assets showcase.

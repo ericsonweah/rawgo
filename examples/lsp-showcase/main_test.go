@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/lsp"
+	"github.com/ericsonweah/rawgo/primitives/lsp"
 )
 
 func TestLSPShowcaseEndToEnd(t *testing.T) {

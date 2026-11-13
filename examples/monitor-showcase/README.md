@@ -1,6 +1,6 @@
 # `examples/monitor-showcase` — Standalone `rawgo-monitor` Consumer Proof
 
-This standalone Go module demonstrates using `rawgo.local/primitives/monitor` (`rawgo-monitor` `v0.2.0`) directly in an ordinary Go `net/http` application **without** RawGo MVC or any sibling primitive.
+This standalone Go module demonstrates using `github.com/ericsonweah/rawgo/primitives/monitor` (`rawgo-monitor` `v0.2.0`) directly in an ordinary Go `net/http` application **without** RawGo MVC or any sibling primitive.
 
 ## What It Demonstrates
 

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/session"
+	"github.com/ericsonweah/rawgo/primitives/session"
 )
 
 // Session retrieves the active *session.Session from r.Context().

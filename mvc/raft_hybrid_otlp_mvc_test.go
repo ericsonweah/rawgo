@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/observe"
-	"rawgo.local/primitives/raft"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/telemetry"
-	"rawgo.local/primitives/workflow"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/raft"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 type mvcHybridKnowledgeDoc struct {

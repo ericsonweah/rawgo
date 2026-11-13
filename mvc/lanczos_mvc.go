@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/lanczos"
+	"github.com/ericsonweah/rawgo/primitives/lanczos"
 )
 
 // LanczosManager exposes primitives/lanczos through the MVC application layer.
@@ -41,7 +41,7 @@ func (a *App) configureLanczosIntegration() error {
 		a.Router.Get("/_rawgo/lanczos/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":                  "rawgo.local/primitives/lanczos",
+				"primitive":                  "github.com/ericsonweah/rawgo/primitives/lanczos",
 				"status":                     "ready",
 				"solves":                     mgr.solves.Load(),
 				"last_orthonormality_defect": math.Float64frombits(mgr.lastDefectBit.Load()),

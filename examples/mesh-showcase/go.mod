@@ -1,7 +1,7 @@
-module rawgo.local/examples/mesh-showcase
+module github.com/ericsonweah/rawgo/examples/mesh-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/mesh v0.0.0
+require github.com/ericsonweah/rawgo/primitives/mesh v0.0.0
 
-replace rawgo.local/primitives/mesh => ../../primitives/mesh
+replace github.com/ericsonweah/rawgo/primitives/mesh => ../../primitives/mesh

@@ -7,14 +7,14 @@ import (
 	"os"
 	"sync"
 
-	"rawgo.local/primitives/cas"
-	"rawgo.local/primitives/fmindex"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/ot"
-	"rawgo.local/primitives/privacy"
-	"rawgo.local/primitives/roaring"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/cas"
+	"github.com/ericsonweah/rawgo/primitives/fmindex"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/ot"
+	"github.com/ericsonweah/rawgo/primitives/privacy"
+	"github.com/ericsonweah/rawgo/primitives/roaring"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // BioPharmaAuditReport summarizes the multi-primitive verification of the Sovereign Computational Drug Discovery Platform.

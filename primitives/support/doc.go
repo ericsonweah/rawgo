@@ -2,7 +2,7 @@
 // foundational support toolkit for Go applications.
 //
 // Architectural Boundaries:
-//   - rawgo-support is an independently distributable RawGo primitive (`rawgo.local/primitives/support`).
+//   - rawgo-support is an independently distributable RawGo primitive (`github.com/ericsonweah/rawgo/primitives/support`).
 //   - It has zero external or sibling dependencies, starts no background goroutines on import,
 //     and maintains no global mutable state.
 //   - Other RawGo primitives do not depend on rawgo-support; consuming applications and RawGo MVC

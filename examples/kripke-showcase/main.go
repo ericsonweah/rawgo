@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
 )
 
 func runDemo() (kripke.ModelCheckResult, error) {

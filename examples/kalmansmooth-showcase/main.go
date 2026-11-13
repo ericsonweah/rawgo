@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/kalmansmooth"
+	"github.com/ericsonweah/rawgo/primitives/kalmansmooth"
 )
 
 func main() {

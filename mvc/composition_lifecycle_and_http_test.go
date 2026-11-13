@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/observe"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/validation"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/observe"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/validation"
 )
 
 func TestContainerLifetimesValidationAndCycleDiagnostics(t *testing.T) {

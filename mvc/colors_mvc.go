@@ -4,13 +4,13 @@ import (
 	"context"
 	"strings"
 
-	"rawgo.local/primitives/colors"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/highlight"
-	rawlogger "rawgo.local/primitives/logger"
+	"github.com/ericsonweah/rawgo/primitives/colors"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
+	rawlogger "github.com/ericsonweah/rawgo/primitives/logger"
 )
 
-// configureColorsIntegration initializes app.Colors using rawgo.local/primitives/colors
+// configureColorsIntegration initializes app.Colors using github.com/ericsonweah/rawgo/primitives/colors
 // and registers MVC operations that compose rawgo-colors with rawgo-console,
 // rawgo-logger, and rawgo-code-highlighter without introducing sibling imports
 // inside any primitive.

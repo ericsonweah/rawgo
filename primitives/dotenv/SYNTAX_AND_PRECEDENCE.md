@@ -1,6 +1,6 @@
 # `rawgo-dotenv` Syntax, Interpolation & Precedence Specification
 
-This document defines the exact, deterministic grammar and resolution semantics implemented by `rawgo.local/primitives/dotenv`.
+This document defines the exact, deterministic grammar and resolution semantics implemented by `github.com/ericsonweah/rawgo/primitives/dotenv`.
 
 ---
 

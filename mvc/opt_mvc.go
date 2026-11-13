@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
 )
 
 // OptManager integrates primitives/opt (Hungarian O(N^3) Assignment, Simplex/Box QP, Log-Barrier Interior-Point) and primitives/scheduler into MVC.

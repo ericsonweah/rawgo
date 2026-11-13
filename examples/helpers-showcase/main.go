@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/helpers"
+	"github.com/ericsonweah/rawgo/primitives/helpers"
 )
 
 // InvoiceSummaryRequest represents input to the standalone helpers showcase.

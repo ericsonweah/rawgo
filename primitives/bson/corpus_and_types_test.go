@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/bson"
+	"github.com/ericsonweah/rawgo/primitives/bson"
 )
 
 func mustHex(t *testing.T, s string) []byte {

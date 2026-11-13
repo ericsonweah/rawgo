@@ -1,4 +1,4 @@
-# rawgo.local/primitives/dsp
+# github.com/ericsonweah/rawgo/primitives/dsp
 
 Zero-dependency digital signal processing, Cooley-Tukey Radix-2 Fast Fourier Transform (`FFT`/`IFFT`), windowed spectral periodogram, biquad IIR filtering, and linear Kalman state estimation.
 

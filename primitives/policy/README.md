@@ -1,4 +1,4 @@
-# rawgo.local/primitives/policy
+# github.com/ericsonweah/rawgo/primitives/policy
 
 Zero-dependency Policy-as-Code Rule Engine and Datalog/Rego-style declarative evaluator:
 

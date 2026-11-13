@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/pareto"
+	"github.com/ericsonweah/rawgo/primitives/pareto"
 )
 
 type sortRequest struct {

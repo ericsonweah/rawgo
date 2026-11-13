@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/chordal"
+	"github.com/ericsonweah/rawgo/primitives/chordal"
 )
 
 // ChordalManager exposes Rose-Tarjan-Lueker LexBFS Perfect Elimination Ordering, chordal graph

@@ -1,4 +1,4 @@
-// Origin: Native RawGo companion implementation aligned with rawgo.local/primitives/sylvester
+// Origin: Native RawGo companion implementation aligned with github.com/ericsonweah/rawgo/primitives/sylvester
 // (Bartels-Stewart 1972 Real-Schur Continuous AX + XB = C & Discrete Stein-Sylvester AXB + X = C).
 // Maintained independently inside primitives/control with zero sibling-module imports per AGENTS.md.
 package control

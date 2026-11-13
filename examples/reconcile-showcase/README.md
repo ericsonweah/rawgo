@@ -1,6 +1,6 @@
 # Standalone `rawgo-reconcile` Showcase (`examples/reconcile-showcase`)
 
-This standalone Go application consumes `rawgo.local/primitives/reconcile` directly without RawGo MVC or any other RawGo primitive.
+This standalone Go application consumes `github.com/ericsonweah/rawgo/primitives/reconcile` directly without RawGo MVC or any other RawGo primitive.
 
 ## What It Demonstrates
 

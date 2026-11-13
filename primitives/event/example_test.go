@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/event"
 )
 
 func ExampleBus_Publish() {

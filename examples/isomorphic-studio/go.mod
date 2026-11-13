@@ -1,627 +1,627 @@
-module rawgo.local/examples/isomorphic-studio
+module github.com/ericsonweah/rawgo/examples/isomorphic-studio
 
 go 1.27
 
 require (
-	rawgo.local/mvc v0.1.0
-	rawgo.local/primitives/config v0.1.0
-	rawgo.local/primitives/event v0.1.0
-	rawgo.local/primitives/live v0.1.0
-	rawgo.local/primitives/rawmongo v0.1.0
-	rawgo.local/primitives/security v0.2.0
-	rawgo.local/primitives/validation v0.2.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/mvc v0.1.0
+	github.com/ericsonweah/rawgo/primitives/config v0.1.0
+	github.com/ericsonweah/rawgo/primitives/event v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.1.0
+	github.com/ericsonweah/rawgo/primitives/rawmongo v0.1.0
+	github.com/ericsonweah/rawgo/primitives/security v0.2.0
+	github.com/ericsonweah/rawgo/primitives/validation v0.2.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 require (
-	rawgo.local/primitives/absinterp v0.1.0 // indirect
-	rawgo.local/primitives/access v0.2.0 // indirect
-	rawgo.local/primitives/acme v0.1.0 // indirect
-	rawgo.local/primitives/actor v0.1.0 // indirect
-	rawgo.local/primitives/admm v0.1.0 // indirect
-	rawgo.local/primitives/aho v0.1.0 // indirect
-	rawgo.local/primitives/ai v0.1.0 // indirect
-	rawgo.local/primitives/analytics v0.1.0 // indirect
-	rawgo.local/primitives/analyzer v0.1.0 // indirect
-	rawgo.local/primitives/angluin v0.1.0 // indirect
-	rawgo.local/primitives/anomaly v0.1.0 // indirect
-	rawgo.local/primitives/arithcode v0.1.0 // indirect
-	rawgo.local/primitives/arnoldi v0.1.0 // indirect
-	rawgo.local/primitives/assets v0.1.0 // indirect
-	rawgo.local/primitives/auction v0.1.0 // indirect
-	rawgo.local/primitives/auth v0.3.0 // indirect
-	rawgo.local/primitives/automata v0.1.0 // indirect
-	rawgo.local/primitives/baumwelch v0.1.0 // indirect
-	rawgo.local/primitives/bch v0.1.0 // indirect
-	rawgo.local/primitives/bdd v0.1.0 // indirect
-	rawgo.local/primitives/bdf v0.1.0 // indirect
-	rawgo.local/primitives/belief v0.1.0 // indirect
-	rawgo.local/primitives/bem v0.1.0 // indirect
-	rawgo.local/primitives/benders v0.1.0 // indirect
-	rawgo.local/primitives/bft v0.1.0 // indirect
-	rawgo.local/primitives/bicgstab v0.1.0 // indirect
-	rawgo.local/primitives/bitap v0.1.0 // indirect
-	rawgo.local/primitives/blossom v0.1.0 // indirect
-	rawgo.local/primitives/bridge v0.2.0 // indirect
-	rawgo.local/primitives/bronkerbosch v0.1.0 // indirect
-	rawgo.local/primitives/broyden v0.1.0 // indirect
-	rawgo.local/primitives/bson v0.1.0 // indirect
-	rawgo.local/primitives/buchi v0.1.0 // indirect
-	rawgo.local/primitives/bwt v0.1.0 // indirect
-	rawgo.local/primitives/cache v0.1.0 // indirect
-	rawgo.local/primitives/cas v0.1.0 // indirect
-	rawgo.local/primitives/causal v0.1.0 // indirect
-	rawgo.local/primitives/cca v0.1.0 // indirect
-	rawgo.local/primitives/cdc v0.1.0 // indirect
-	rawgo.local/primitives/cdcl v0.1.0 // indirect
-	rawgo.local/primitives/changepoint v0.1.0 // indirect
-	rawgo.local/primitives/chebyshev v0.1.0 // indirect
-	rawgo.local/primitives/chordal v0.1.0 // indirect
-	rawgo.local/primitives/chowliu v0.1.0 // indirect
-	rawgo.local/primitives/christofides v0.1.0 // indirect
-	rawgo.local/primitives/chuliu v0.1.0 // indirect
-	rawgo.local/primitives/cicd v0.2.0 // indirect
-	rawgo.local/primitives/cmaes v0.1.0 // indirect
-	rawgo.local/primitives/colors v0.1.0 // indirect
-	rawgo.local/primitives/compliance v0.1.0 // indirect
-	rawgo.local/primitives/concurrency v0.1.0 // indirect
-	rawgo.local/primitives/console v0.1.0 // indirect
-	rawgo.local/primitives/control v0.1.0 // indirect
-	rawgo.local/primitives/copula v0.1.0 // indirect
-	rawgo.local/primitives/crdt v0.1.0 // indirect
-	rawgo.local/primitives/crypto v0.1.0 // indirect
-	rawgo.local/primitives/csa v0.1.0 // indirect
-	rawgo.local/primitives/css v0.1.0 // indirect
-	rawgo.local/primitives/cyk v0.1.0 // indirect
-	rawgo.local/primitives/datalog v0.1.0 // indirect
-	rawgo.local/primitives/delaunay v0.1.0 // indirect
-	rawgo.local/primitives/deploy v0.2.0 // indirect
-	rawgo.local/primitives/dg v0.1.0 // indirect
-	rawgo.local/primitives/dinic v0.1.0 // indirect
-	rawgo.local/primitives/dirk v0.1.0 // indirect
-	rawgo.local/primitives/discovery v0.1.0 // indirect
-	rawgo.local/primitives/disruptor v0.1.0 // indirect
-	rawgo.local/primitives/dkg v0.1.0 // indirect
-	rawgo.local/primitives/dlx v0.1.0 // indirect
-	rawgo.local/primitives/dmd v0.1.0 // indirect
-	rawgo.local/primitives/dominator v0.1.0 // indirect
-	rawgo.local/primitives/dotenv v0.1.0 // indirect
-	rawgo.local/primitives/dsp v0.1.0 // indirect
-	rawgo.local/primitives/earley v0.1.0 // indirect
-	rawgo.local/primitives/editor v0.1.0 // indirect
-	rawgo.local/primitives/egraph v0.1.0 // indirect
-	rawgo.local/primitives/eikonal v0.1.0 // indirect
-	rawgo.local/primitives/entropy v0.1.0 // indirect
-	rawgo.local/primitives/erasure v0.1.0 // indirect
-	rawgo.local/primitives/ergodic v0.1.0 // indirect
-	rawgo.local/primitives/etdrk4 v0.1.0 // indirect
-	rawgo.local/primitives/eventsource v0.1.0 // indirect
-	rawgo.local/primitives/evt v0.1.0 // indirect
-	rawgo.local/primitives/faker v0.2.0 // indirect
-	rawgo.local/primitives/fca v0.1.0 // indirect
-	rawgo.local/primitives/feature v0.1.0 // indirect
-	rawgo.local/primitives/fem v0.1.0 // indirect
-	rawgo.local/primitives/fhe v0.1.0 // indirect
-	rawgo.local/primitives/fista v0.1.0 // indirect
-	rawgo.local/primitives/fmindex v0.1.0 // indirect
-	rawgo.local/primitives/fmm v0.1.0 // indirect
-	rawgo.local/primitives/formula v0.1.0 // indirect
-	rawgo.local/primitives/fountain v0.1.0 // indirect
-	rawgo.local/primitives/frankwolfe v0.1.0 // indirect
-	rawgo.local/primitives/fst v0.1.0 // indirect
-	rawgo.local/primitives/fvm v0.1.0 // indirect
-	rawgo.local/primitives/gametheory v0.1.0 // indirect
-	rawgo.local/primitives/gaussquad v0.1.0 // indirect
-	rawgo.local/primitives/gentzen v0.1.0 // indirect
-	rawgo.local/primitives/geo v0.1.0 // indirect
-	rawgo.local/primitives/geodb v0.1.0 // indirect
-	rawgo.local/primitives/glushkov v0.1.0 // indirect
-	rawgo.local/primitives/gomory v0.1.0 // indirect
-	rawgo.local/primitives/gomoryhu v0.1.0 // indirect
-	rawgo.local/primitives/gossip v0.1.0 // indirect
-	rawgo.local/primitives/gp v0.1.0 // indirect
-	rawgo.local/primitives/graph v0.1.0 // indirect
-	rawgo.local/primitives/graphql v0.1.0 // indirect
-	rawgo.local/primitives/grobner v0.1.0 // indirect
-	rawgo.local/primitives/hash v0.1.0 // indirect
-	rawgo.local/primitives/helpers v0.2.0 // indirect
-	rawgo.local/primitives/highlight v0.1.0 // indirect
-	rawgo.local/primitives/hopcroft v0.1.0 // indirect
-	rawgo.local/primitives/hopcroftkarp v0.1.0 // indirect
-	rawgo.local/primitives/html v0.1.0 // indirect
-	rawgo.local/primitives/http v0.2.0 // indirect
-	rawgo.local/primitives/hypergraph v0.1.0 // indirect
-	rawgo.local/primitives/i18n v0.1.0 // indirect
-	rawgo.local/primitives/iam v0.1.0 // indirect
-	rawgo.local/primitives/ica v0.1.0 // indirect
-	rawgo.local/primitives/image v0.1.0 // indirect
-	rawgo.local/primitives/imex v0.1.0 // indirect
-	rawgo.local/primitives/infogeo v0.1.0 // indirect
-	rawgo.local/primitives/ipa v0.1.0 // indirect
-	rawgo.local/primitives/johnson v0.1.0 // indirect
-	rawgo.local/primitives/journal v0.1.0 // indirect
-	rawgo.local/primitives/js v1.0.0 // indirect
-	rawgo.local/primitives/jwt v0.1.0 // indirect
-	rawgo.local/primitives/kalmansmooth v0.1.0 // indirect
-	rawgo.local/primitives/karger v0.1.0 // indirect
-	rawgo.local/primitives/knuthbendix v0.1.0 // indirect
-	rawgo.local/primitives/kolmogorov v0.1.0 // indirect
-	rawgo.local/primitives/kripke v0.1.0 // indirect
-	rawgo.local/primitives/lanczos v0.1.0 // indirect
-	rawgo.local/primitives/lattice v0.1.0 // indirect
-	rawgo.local/primitives/lbfgs v0.1.0 // indirect
-	rawgo.local/primitives/lbm v0.1.0 // indirect
-	rawgo.local/primitives/ldpc v0.1.0 // indirect
-	rawgo.local/primitives/ledger v0.1.0 // indirect
-	rawgo.local/primitives/lobpcg v0.1.0 // indirect
-	rawgo.local/primitives/logger v0.1.0 // indirect
-	rawgo.local/primitives/lr1 v0.1.0 // indirect
-	rawgo.local/primitives/lsm v0.1.0 // indirect
-	rawgo.local/primitives/lsp v0.1.0 // indirect
-	rawgo.local/primitives/lyapunov v0.1.0 // indirect
-	rawgo.local/primitives/lyndon v0.1.0 // indirect
-	rawgo.local/primitives/lz77 v0.1.0 // indirect
-	rawgo.local/primitives/mail v0.2.0 // indirect
-	rawgo.local/primitives/manacher v0.1.0 // indirect
-	rawgo.local/primitives/matching v0.1.0 // indirect
-	rawgo.local/primitives/matroid v0.1.0 // indirect
-	rawgo.local/primitives/mcp v0.1.0 // indirect
-	rawgo.local/primitives/mcts v0.1.0 // indirect
-	rawgo.local/primitives/mechanism v0.1.0 // indirect
-	rawgo.local/primitives/mehrotra v0.1.0 // indirect
-	rawgo.local/primitives/mesh v0.1.0 // indirect
-	rawgo.local/primitives/microservice v0.2.0 // indirect
-	rawgo.local/primitives/mime v0.1.0 // indirect
-	rawgo.local/primitives/mincostflow v0.1.0 // indirect
-	rawgo.local/primitives/monitor v0.2.0 // indirect
-	rawgo.local/primitives/mpc v0.1.0 // indirect
-	rawgo.local/primitives/mtl v0.1.0 // indirect
-	rawgo.local/primitives/multigrid v0.1.0 // indirect
-	rawgo.local/primitives/myersdiff v0.1.0 // indirect
-	rawgo.local/primitives/netcalc v0.1.0 // indirect
-	rawgo.local/primitives/networksimplex v0.1.0 // indirect
-	rawgo.local/primitives/nexosjs v0.1.0 // indirect
-	rawgo.local/primitives/nmf v0.1.0 // indirect
-	rawgo.local/primitives/notify v0.1.0 // indirect
-	rawgo.local/primitives/ntt v0.1.0 // indirect
-	rawgo.local/primitives/nystrom v0.1.0 // indirect
-	rawgo.local/primitives/observe v0.1.0 // indirect
-	rawgo.local/primitives/ode v0.1.0 // indirect
-	rawgo.local/primitives/olap v0.1.0 // indirect
-	rawgo.local/primitives/opt v0.1.0 // indirect
-	rawgo.local/primitives/oram v0.1.0 // indirect
-	rawgo.local/primitives/orderbook v0.1.0 // indirect
-	rawgo.local/primitives/ot v0.1.0 // indirect
-	rawgo.local/primitives/pade v0.1.0 // indirect
-	rawgo.local/primitives/parareal v0.1.0 // indirect
-	rawgo.local/primitives/pareto v0.1.0 // indirect
-	rawgo.local/primitives/parquet v0.1.0 // indirect
-	rawgo.local/primitives/particlefilter v0.1.0 // indirect
-	rawgo.local/primitives/payment v0.1.0 // indirect
-	rawgo.local/primitives/pdf v0.1.0 // indirect
-	rawgo.local/primitives/pdhg v0.1.0 // indirect
-	rawgo.local/primitives/pdr v0.1.0 // indirect
-	rawgo.local/primitives/pegger v0.1.0 // indirect
-	rawgo.local/primitives/petri v0.1.0 // indirect
-	rawgo.local/primitives/pgm v0.1.0 // indirect
-	rawgo.local/primitives/phone v0.2.0 // indirect
-	rawgo.local/primitives/planarity v0.1.0 // indirect
-	rawgo.local/primitives/pm v0.1.0 // indirect
-	rawgo.local/primitives/polar v0.1.0 // indirect
-	rawgo.local/primitives/policy v0.1.0 // indirect
-	rawgo.local/primitives/pqc v0.1.0 // indirect
-	rawgo.local/primitives/privacy v0.1.0 // indirect
-	rawgo.local/primitives/processmine v0.1.0 // indirect
-	rawgo.local/primitives/provenance v0.1.0 // indirect
-	rawgo.local/primitives/proxy v0.1.0 // indirect
-	rawgo.local/primitives/push v0.1.0 // indirect
-	rawgo.local/primitives/pushrelabel v0.1.0 // indirect
-	rawgo.local/primitives/pwa v0.1.0 // indirect
-	rawgo.local/primitives/quantum v0.1.0 // indirect
-	rawgo.local/primitives/queue v0.2.0 // indirect
-	rawgo.local/primitives/queueing v0.1.0 // indirect
-	rawgo.local/primitives/quic v0.2.0 // indirect
-	rawgo.local/primitives/radau v0.1.0 // indirect
-	rawgo.local/primitives/raft v0.1.0 // indirect
-	rawgo.local/primitives/realtime v0.1.0 // indirect
-	rawgo.local/primitives/reconcile v0.1.0 // indirect
-	rawgo.local/primitives/redis v0.1.0 // indirect
-	rawgo.local/primitives/reedsolomon v0.1.0 // indirect
-	rawgo.local/primitives/repair v0.1.0 // indirect
-	rawgo.local/primitives/resilience v0.1.0 // indirect
-	rawgo.local/primitives/riccati v0.1.0 // indirect
-	rawgo.local/primitives/rk45 v0.1.0 // indirect
-	rawgo.local/primitives/rkc v0.1.0 // indirect
-	rawgo.local/primitives/roaring v0.1.0 // indirect
-	rawgo.local/primitives/rosenbrock v0.1.0 // indirect
-	rawgo.local/primitives/router v0.2.0 // indirect
-	rawgo.local/primitives/rpc v0.1.0 // indirect
-	rawgo.local/primitives/rpca v0.1.0 // indirect
-	rawgo.local/primitives/sais v0.1.0 // indirect
-	rawgo.local/primitives/sbom v0.1.0 // indirect
-	rawgo.local/primitives/scheduler v0.1.0 // indirect
-	rawgo.local/primitives/schemareg v0.1.0 // indirect
-	rawgo.local/primitives/sde v0.1.0 // indirect
-	rawgo.local/primitives/sdp v0.1.0 // indirect
-	rawgo.local/primitives/sdspa v0.1.0 // indirect
-	rawgo.local/primitives/search v0.1.0 // indirect
-	rawgo.local/primitives/servicemesh v0.1.0 // indirect
-	rawgo.local/primitives/session v0.1.0 // indirect
-	rawgo.local/primitives/sessiontype v0.1.0 // indirect
-	rawgo.local/primitives/shapley v0.1.0 // indirect
-	rawgo.local/primitives/sharding v0.1.0 // indirect
-	rawgo.local/primitives/sim v0.1.0 // indirect
-	rawgo.local/primitives/sinkhorn v0.1.0 // indirect
-	rawgo.local/primitives/sketch v0.1.0 // indirect
-	rawgo.local/primitives/smt v0.1.0 // indirect
-	rawgo.local/primitives/solver v0.1.0 // indirect
-	rawgo.local/primitives/spatial v0.1.0 // indirect
-	rawgo.local/primitives/spectral v0.1.0 // indirect
-	rawgo.local/primitives/sph v0.1.0 // indirect
-	rawgo.local/primitives/sql v0.2.0 // indirect
-	rawgo.local/primitives/sqlite v0.3.0 // indirect
-	rawgo.local/primitives/sqp v0.1.0 // indirect
-	rawgo.local/primitives/stm v0.1.0 // indirect
-	rawgo.local/primitives/stoerwagner v0.1.0 // indirect
-	rawgo.local/primitives/storage v0.3.0 // indirect
-	rawgo.local/primitives/store v0.1.0 // indirect
-	rawgo.local/primitives/stream v0.1.0 // indirect
-	rawgo.local/primitives/succinct v0.1.0 // indirect
-	rawgo.local/primitives/support v0.2.0 // indirect
-	rawgo.local/primitives/suurballe v0.1.0 // indirect
-	rawgo.local/primitives/sylvester v0.1.0 // indirect
-	rawgo.local/primitives/symplectic v0.1.0 // indirect
-	rawgo.local/primitives/tarjan v0.1.0 // indirect
-	rawgo.local/primitives/tcp v0.3.0 // indirect
-	rawgo.local/primitives/tda v0.1.0 // indirect
-	rawgo.local/primitives/telemetry v0.1.0 // indirect
-	rawgo.local/primitives/tensor v0.1.0 // indirect
-	rawgo.local/primitives/test v0.1.0 // indirect
-	rawgo.local/primitives/timedauto v0.1.0 // indirect
-	rawgo.local/primitives/treewidth v0.1.0 // indirect
-	rawgo.local/primitives/tropical v0.1.0 // indirect
-	rawgo.local/primitives/trustregion v0.1.0 // indirect
-	rawgo.local/primitives/tsdb v0.1.0 // indirect
-	rawgo.local/primitives/tucker v0.1.0 // indirect
-	rawgo.local/primitives/tutte v0.1.0 // indirect
-	rawgo.local/primitives/twopc v0.1.0 // indirect
-	rawgo.local/primitives/udp v0.1.0 // indirect
-	rawgo.local/primitives/ukkonen v0.1.0 // indirect
-	rawgo.local/primitives/unified v0.3.0 // indirect
-	rawgo.local/primitives/vass v0.1.0 // indirect
-	rawgo.local/primitives/vault v0.1.0 // indirect
-	rawgo.local/primitives/vcs v0.1.0 // indirect
-	rawgo.local/primitives/vector v0.1.0 // indirect
-	rawgo.local/primitives/vf2 v0.1.0 // indirect
-	rawgo.local/primitives/voronoi v0.1.0 // indirect
-	rawgo.local/primitives/vortex v0.1.0 // indirect
-	rawgo.local/primitives/waf v0.1.0 // indirect
-	rawgo.local/primitives/wasi v0.1.0 // indirect
-	rawgo.local/primitives/wasm v0.1.0 // indirect
-	rawgo.local/primitives/waveeq v0.1.0 // indirect
-	rawgo.local/primitives/wavelet v0.1.0 // indirect
-	rawgo.local/primitives/webrtc v0.1.0 // indirect
-	rawgo.local/primitives/weno v0.1.0 // indirect
-	rawgo.local/primitives/wire v0.1.0 // indirect
-	rawgo.local/primitives/workflow v0.1.0 // indirect
-	rawgo.local/primitives/ws v0.2.0 // indirect
-	rawgo.local/primitives/yen v0.1.0 // indirect
-	rawgo.local/primitives/zkp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/absinterp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/access v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/acme v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/actor v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/admm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/aho v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ai v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/analytics v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/analyzer v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/angluin v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/anomaly v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/arithcode v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/arnoldi v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/assets v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auction v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auth v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/automata v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/baumwelch v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bch v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bdd v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bdf v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/belief v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bem v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/benders v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bft v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bicgstab v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bitap v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/blossom v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bridge v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bronkerbosch v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/broyden v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bson v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/buchi v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bwt v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/cache v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/cas v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/causal v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/cca v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/cdc v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/cdcl v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/changepoint v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/chebyshev v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/chordal v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/chowliu v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/christofides v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/chuliu v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/cicd v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/cmaes v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/colors v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/compliance v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/concurrency v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/console v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/control v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/copula v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/crdt v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/crypto v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/csa v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/css v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/cyk v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/datalog v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/delaunay v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/deploy v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/dg v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/dinic v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/dirk v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/discovery v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/disruptor v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/dkg v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/dlx v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/dmd v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/dominator v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/dotenv v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/dsp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/earley v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/editor v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/egraph v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/eikonal v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/entropy v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/erasure v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ergodic v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/etdrk4 v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/eventsource v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/evt v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/faker v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/fca v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/feature v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/fem v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/fhe v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/fista v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/fmindex v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/fmm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/formula v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/fountain v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/frankwolfe v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/fst v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/fvm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gametheory v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gaussquad v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/geo v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/geodb v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/glushkov v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gomory v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gomoryhu v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gossip v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/graph v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/graphql v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/grobner v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/hash v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/helpers v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/highlight v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/hopcroft v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/hopcroftkarp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/html v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/http v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/hypergraph v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/i18n v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/iam v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ica v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/image v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/imex v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/infogeo v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ipa v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/johnson v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/journal v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/js v1.0.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/jwt v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/kalmansmooth v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/karger v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/knuthbendix v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/kolmogorov v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/kripke v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lanczos v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lattice v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lbfgs v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lbm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ldpc v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ledger v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lobpcg v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/logger v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lr1 v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lsm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lsp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lyapunov v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lyndon v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lz77 v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/mail v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/manacher v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/matching v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/matroid v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/mcp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/mcts v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/mechanism v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/mehrotra v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/mesh v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/microservice v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/mime v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/mincostflow v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/monitor v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/mpc v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/mtl v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/multigrid v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/myersdiff v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/netcalc v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/networksimplex v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/nexosjs v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/nmf v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/notify v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ntt v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/nystrom v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/observe v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ode v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/olap v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/opt v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/oram v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/orderbook v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ot v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pade v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/parareal v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pareto v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/parquet v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/particlefilter v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/payment v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pdf v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pdhg v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pdr v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pegger v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/petri v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pgm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/phone v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/planarity v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/polar v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/policy v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pqc v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/privacy v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/processmine v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/provenance v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/proxy v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/push v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pushrelabel v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pwa v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/quantum v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/queue v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/queueing v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/quic v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/radau v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/raft v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/realtime v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/reconcile v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/redis v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/reedsolomon v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/repair v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/resilience v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/riccati v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/rk45 v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/rkc v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/roaring v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/rosenbrock v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/rpc v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/rpca v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sais v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sbom v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/schemareg v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sde v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sdp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sdspa v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/search v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/servicemesh v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/session v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sessiontype v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/shapley v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sharding v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sim v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sinkhorn v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sketch v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/smt v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/solver v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/spatial v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/spectral v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sph v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sql v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sqp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/stm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/stoerwagner v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/storage v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/store v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/stream v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/succinct v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/support v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/suurballe v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sylvester v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/symplectic v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/tarjan v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/tcp v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/tda v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/telemetry v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/tensor v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/test v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/timedauto v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/treewidth v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/tropical v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/trustregion v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/tsdb v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/tucker v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/tutte v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/twopc v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/udp v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ukkonen v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/unified v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/vass v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/vault v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/vcs v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/vector v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/vf2 v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/voronoi v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/vortex v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/waf v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/wasi v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/wasm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/waveeq v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/wavelet v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/webrtc v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/weno v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/wire v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/workflow v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ws v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/yen v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/zkp v0.1.0 // indirect
 )
 
 replace (
-	rawgo.local/mvc => ../../mvc
-	rawgo.local/primitives/absinterp => ../../primitives/absinterp
-	rawgo.local/primitives/access => ../../primitives/access
-	rawgo.local/primitives/actor => ../../primitives/actor
-	rawgo.local/primitives/admm => ../../primitives/admm
-	rawgo.local/primitives/aho => ../../primitives/aho
-	rawgo.local/primitives/ai => ../../primitives/ai
-	rawgo.local/primitives/analytics => ../../primitives/analytics
-	rawgo.local/primitives/analyzer => ../../primitives/analyzer
-	rawgo.local/primitives/angluin => ../../primitives/angluin
-	rawgo.local/primitives/anomaly => ../../primitives/anomaly
-	rawgo.local/primitives/arithcode => ../../primitives/arithcode
-	rawgo.local/primitives/arnoldi => ../../primitives/arnoldi
-	rawgo.local/primitives/assets => ../../primitives/assets
-	rawgo.local/primitives/auction => ../../primitives/auction
-	rawgo.local/primitives/auth => ../../primitives/auth
-	rawgo.local/primitives/automata => ../../primitives/automata
-	rawgo.local/primitives/baumwelch => ../../primitives/baumwelch
-	rawgo.local/primitives/bdd => ../../primitives/bdd
-	rawgo.local/primitives/bdf => ../../primitives/bdf
-	rawgo.local/primitives/belief => ../../primitives/belief
-	rawgo.local/primitives/bem => ../../primitives/bem
-	rawgo.local/primitives/benders => ../../primitives/benders
-	rawgo.local/primitives/bft => ../../primitives/bft
-	rawgo.local/primitives/bicgstab => ../../primitives/bicgstab
-	rawgo.local/primitives/bitap => ../../primitives/bitap
-	rawgo.local/primitives/blossom => ../../primitives/blossom
-	rawgo.local/primitives/broyden => ../../primitives/broyden
-	rawgo.local/primitives/bson => ../../primitives/bson
-	rawgo.local/primitives/buchi => ../../primitives/buchi
-	rawgo.local/primitives/bwt => ../../primitives/bwt
-	rawgo.local/primitives/cache => ../../primitives/cache
-	rawgo.local/primitives/cas => ../../primitives/cas
-	rawgo.local/primitives/causal => ../../primitives/causal
-	rawgo.local/primitives/cca => ../../primitives/cca
-	rawgo.local/primitives/cdc => ../../primitives/cdc
-	rawgo.local/primitives/cdcl => ../../primitives/cdcl
-	rawgo.local/primitives/changepoint => ../../primitives/changepoint
-	rawgo.local/primitives/chebyshev => ../../primitives/chebyshev
-	rawgo.local/primitives/chordal => ../../primitives/chordal
-	rawgo.local/primitives/chowliu => ../../primitives/chowliu
-	rawgo.local/primitives/christofides => ../../primitives/christofides
-	rawgo.local/primitives/chuliu => ../../primitives/chuliu
-	rawgo.local/primitives/cicd => ../../primitives/cicd
-	rawgo.local/primitives/cmaes => ../../primitives/cmaes
-	rawgo.local/primitives/colors => ../../primitives/colors
-	rawgo.local/primitives/compliance => ../../primitives/compliance
-	rawgo.local/primitives/concurrency => ../../primitives/concurrency
-	rawgo.local/primitives/config => ../../primitives/config
-	rawgo.local/primitives/console => ../../primitives/console
-	rawgo.local/primitives/control => ../../primitives/control
-	rawgo.local/primitives/copula => ../../primitives/copula
-	rawgo.local/primitives/crdt => ../../primitives/crdt
-	rawgo.local/primitives/crypto => ../../primitives/crypto
-	rawgo.local/primitives/csa => ../../primitives/csa
-	rawgo.local/primitives/css => ../../primitives/css
-	rawgo.local/primitives/cyk => ../../primitives/cyk
-	rawgo.local/primitives/datalog => ../../primitives/datalog
-	rawgo.local/primitives/delaunay => ../../primitives/delaunay
-	rawgo.local/primitives/deploy => ../../primitives/deploy
-	rawgo.local/primitives/dg => ../../primitives/dg
-	rawgo.local/primitives/dinic => ../../primitives/dinic
-	rawgo.local/primitives/dirk => ../../primitives/dirk
-	rawgo.local/primitives/discovery => ../../primitives/discovery
-	rawgo.local/primitives/disruptor => ../../primitives/disruptor
-	rawgo.local/primitives/dkg => ../../primitives/dkg
-	rawgo.local/primitives/dlx => ../../primitives/dlx
-	rawgo.local/primitives/dmd => ../../primitives/dmd
-	rawgo.local/primitives/dominator => ../../primitives/dominator
-	rawgo.local/primitives/dotenv => ../../primitives/dotenv
-	rawgo.local/primitives/dsp => ../../primitives/dsp
-	rawgo.local/primitives/earley => ../../primitives/earley
-	rawgo.local/primitives/editor => ../../primitives/editor
-	rawgo.local/primitives/egraph => ../../primitives/egraph
-	rawgo.local/primitives/eikonal => ../../primitives/eikonal
-	rawgo.local/primitives/entropy => ../../primitives/entropy
-	rawgo.local/primitives/erasure => ../../primitives/erasure
-	rawgo.local/primitives/ergodic => ../../primitives/ergodic
-	rawgo.local/primitives/etdrk4 => ../../primitives/etdrk4
-	rawgo.local/primitives/event => ../../primitives/event
-	rawgo.local/primitives/eventsource => ../../primitives/eventsource
-	rawgo.local/primitives/evt => ../../primitives/evt
-	rawgo.local/primitives/faker => ../../primitives/faker
-	rawgo.local/primitives/fca => ../../primitives/fca
-	rawgo.local/primitives/feature => ../../primitives/feature
-	rawgo.local/primitives/fem => ../../primitives/fem
-	rawgo.local/primitives/fhe => ../../primitives/fhe
-	rawgo.local/primitives/fista => ../../primitives/fista
-	rawgo.local/primitives/fmindex => ../../primitives/fmindex
-	rawgo.local/primitives/formula => ../../primitives/formula
-	rawgo.local/primitives/fountain => ../../primitives/fountain
-	rawgo.local/primitives/frankwolfe => ../../primitives/frankwolfe
-	rawgo.local/primitives/fst => ../../primitives/fst
-	rawgo.local/primitives/fvm => ../../primitives/fvm
-	rawgo.local/primitives/gametheory => ../../primitives/gametheory
-	rawgo.local/primitives/geo => ../../primitives/geo
-	rawgo.local/primitives/geodb => ../../primitives/geodb
-	rawgo.local/primitives/glushkov => ../../primitives/glushkov
-	rawgo.local/primitives/gomory => ../../primitives/gomory
-	rawgo.local/primitives/gomoryhu => ../../primitives/gomoryhu
-	rawgo.local/primitives/gossip => ../../primitives/gossip
-	rawgo.local/primitives/gp => ../../primitives/gp
-	rawgo.local/primitives/graph => ../../primitives/graph
-	rawgo.local/primitives/graphql => ../../primitives/graphql
-	rawgo.local/primitives/grobner => ../../primitives/grobner
-	rawgo.local/primitives/hash => ../../primitives/hash
-	rawgo.local/primitives/helpers => ../../primitives/helpers
-	rawgo.local/primitives/highlight => ../../primitives/highlight
-	rawgo.local/primitives/hopcroft => ../../primitives/hopcroft
-	rawgo.local/primitives/hopcroftkarp => ../../primitives/hopcroftkarp
-	rawgo.local/primitives/html => ../../primitives/html
-	rawgo.local/primitives/http => ../../primitives/http
-	rawgo.local/primitives/hypergraph => ../../primitives/hypergraph
-	rawgo.local/primitives/i18n => ../../primitives/i18n
-	rawgo.local/primitives/iam => ../../primitives/iam
-	rawgo.local/primitives/ica => ../../primitives/ica
-	rawgo.local/primitives/image => ../../primitives/image
-	rawgo.local/primitives/imex => ../../primitives/imex
-	rawgo.local/primitives/infogeo => ../../primitives/infogeo
-	rawgo.local/primitives/ipa => ../../primitives/ipa
-	rawgo.local/primitives/johnson => ../../primitives/johnson
-	rawgo.local/primitives/journal => ../../primitives/journal
-	rawgo.local/primitives/js => ../../primitives/js
-	rawgo.local/primitives/jwt => ../../primitives/jwt
-	rawgo.local/primitives/kalmansmooth => ../../primitives/kalmansmooth
-	rawgo.local/primitives/karger => ../../primitives/karger
-	rawgo.local/primitives/knuthbendix => ../../primitives/knuthbendix
-	rawgo.local/primitives/kolmogorov => ../../primitives/kolmogorov
-	rawgo.local/primitives/kripke => ../../primitives/kripke
-	rawgo.local/primitives/lanczos => ../../primitives/lanczos
-	rawgo.local/primitives/lattice => ../../primitives/lattice
-	rawgo.local/primitives/lbfgs => ../../primitives/lbfgs
-	rawgo.local/primitives/lbm => ../../primitives/lbm
-	rawgo.local/primitives/ldpc => ../../primitives/ldpc
-	rawgo.local/primitives/ledger => ../../primitives/ledger
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/lobpcg => ../../primitives/lobpcg
-	rawgo.local/primitives/logger => ../../primitives/logger
-	rawgo.local/primitives/lr1 => ../../primitives/lr1
-	rawgo.local/primitives/lsm => ../../primitives/lsm
-	rawgo.local/primitives/lyapunov => ../../primitives/lyapunov
-	rawgo.local/primitives/lyndon => ../../primitives/lyndon
-	rawgo.local/primitives/lz77 => ../../primitives/lz77
-	rawgo.local/primitives/mail => ../../primitives/mail
-	rawgo.local/primitives/manacher => ../../primitives/manacher
-	rawgo.local/primitives/matching => ../../primitives/matching
-	rawgo.local/primitives/matroid => ../../primitives/matroid
-	rawgo.local/primitives/mcts => ../../primitives/mcts
-	rawgo.local/primitives/mechanism => ../../primitives/mechanism
-	rawgo.local/primitives/mehrotra => ../../primitives/mehrotra
-	rawgo.local/primitives/mesh => ../../primitives/mesh
-	rawgo.local/primitives/microservice => ../../primitives/microservice
-	rawgo.local/primitives/mime => ../../primitives/mime
-	rawgo.local/primitives/mincostflow => ../../primitives/mincostflow
-	rawgo.local/primitives/monitor => ../../primitives/monitor
-	rawgo.local/primitives/mpc => ../../primitives/mpc
-	rawgo.local/primitives/mtl => ../../primitives/mtl
-	rawgo.local/primitives/multigrid => ../../primitives/multigrid
-	rawgo.local/primitives/myersdiff => ../../primitives/myersdiff
-	rawgo.local/primitives/netcalc => ../../primitives/netcalc
-	rawgo.local/primitives/networksimplex => ../../primitives/networksimplex
-	rawgo.local/primitives/nexosjs => ../../primitives/nexosjs
-	rawgo.local/primitives/nmf => ../../primitives/nmf
-	rawgo.local/primitives/notify => ../../primitives/notify
-	rawgo.local/primitives/ntt => ../../primitives/ntt
-	rawgo.local/primitives/nystrom => ../../primitives/nystrom
-	rawgo.local/primitives/observe => ../../primitives/observe
-	rawgo.local/primitives/ode => ../../primitives/ode
-	rawgo.local/primitives/olap => ../../primitives/olap
-	rawgo.local/primitives/opt => ../../primitives/opt
-	rawgo.local/primitives/oram => ../../primitives/oram
-	rawgo.local/primitives/orderbook => ../../primitives/orderbook
-	rawgo.local/primitives/ot => ../../primitives/ot
-	rawgo.local/primitives/pade => ../../primitives/pade
-	rawgo.local/primitives/pareto => ../../primitives/pareto
-	rawgo.local/primitives/parquet => ../../primitives/parquet
-	rawgo.local/primitives/particlefilter => ../../primitives/particlefilter
-	rawgo.local/primitives/payment => ../../primitives/payment
-	rawgo.local/primitives/pdf => ../../primitives/pdf
-	rawgo.local/primitives/pdr => ../../primitives/pdr
-	rawgo.local/primitives/pegger => ../../primitives/pegger
-	rawgo.local/primitives/petri => ../../primitives/petri
-	rawgo.local/primitives/pgm => ../../primitives/pgm
-	rawgo.local/primitives/phone => ../../primitives/phone
-	rawgo.local/primitives/planarity => ../../primitives/planarity
-	rawgo.local/primitives/pm => ../../primitives/pm
-	rawgo.local/primitives/polar => ../../primitives/polar
-	rawgo.local/primitives/policy => ../../primitives/policy
-	rawgo.local/primitives/pqc => ../../primitives/pqc
-	rawgo.local/primitives/privacy => ../../primitives/privacy
-	rawgo.local/primitives/processmine => ../../primitives/processmine
-	rawgo.local/primitives/provenance => ../../primitives/provenance
-	rawgo.local/primitives/proxy => ../../primitives/proxy
-	rawgo.local/primitives/push => ../../primitives/push
-	rawgo.local/primitives/pushrelabel => ../../primitives/pushrelabel
-	rawgo.local/primitives/pwa => ../../primitives/pwa
-	rawgo.local/primitives/quantum => ../../primitives/quantum
-	rawgo.local/primitives/queue => ../../primitives/queue
-	rawgo.local/primitives/queueing => ../../primitives/queueing
-	rawgo.local/primitives/quic => ../../primitives/quic
-	rawgo.local/primitives/radau => ../../primitives/radau
-	rawgo.local/primitives/raft => ../../primitives/raft
-	rawgo.local/primitives/rawmongo => ../../primitives/rawmongo
-	rawgo.local/primitives/realtime => ../../primitives/realtime
-	rawgo.local/primitives/reconcile => ../../primitives/reconcile
-	rawgo.local/primitives/redis => ../../primitives/redis
-	rawgo.local/primitives/reedsolomon => ../../primitives/reedsolomon
-	rawgo.local/primitives/repair => ../../primitives/repair
-	rawgo.local/primitives/resilience => ../../primitives/resilience
-	rawgo.local/primitives/riccati => ../../primitives/riccati
-	rawgo.local/primitives/rk45 => ../../primitives/rk45
-	rawgo.local/primitives/rkc => ../../primitives/rkc
-	rawgo.local/primitives/roaring => ../../primitives/roaring
-	rawgo.local/primitives/rosenbrock => ../../primitives/rosenbrock
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/rpc => ../../primitives/rpc
-	rawgo.local/primitives/rpca => ../../primitives/rpca
-	rawgo.local/primitives/sais => ../../primitives/sais
-	rawgo.local/primitives/sbom => ../../primitives/sbom
-	rawgo.local/primitives/scheduler => ../../primitives/scheduler
-	rawgo.local/primitives/schemareg => ../../primitives/schemareg
-	rawgo.local/primitives/sde => ../../primitives/sde
-	rawgo.local/primitives/sdp => ../../primitives/sdp
-	rawgo.local/primitives/sdspa => ../../primitives/sdspa
-	rawgo.local/primitives/search => ../../primitives/search
-	rawgo.local/primitives/security => ../../primitives/security
-	rawgo.local/primitives/servicemesh => ../../primitives/servicemesh
-	rawgo.local/primitives/session => ../../primitives/session
-	rawgo.local/primitives/sessiontype => ../../primitives/sessiontype
-	rawgo.local/primitives/shapley => ../../primitives/shapley
-	rawgo.local/primitives/sharding => ../../primitives/sharding
-	rawgo.local/primitives/sim => ../../primitives/sim
-	rawgo.local/primitives/sinkhorn => ../../primitives/sinkhorn
-	rawgo.local/primitives/sketch => ../../primitives/sketch
-	rawgo.local/primitives/smt => ../../primitives/smt
-	rawgo.local/primitives/solver => ../../primitives/solver
-	rawgo.local/primitives/spatial => ../../primitives/spatial
-	rawgo.local/primitives/spectral => ../../primitives/spectral
-	rawgo.local/primitives/sph => ../../primitives/sph
-	rawgo.local/primitives/sql => ../../primitives/sql
-	rawgo.local/primitives/sqp => ../../primitives/sqp
-	rawgo.local/primitives/stm => ../../primitives/stm
-	rawgo.local/primitives/stoerwagner => ../../primitives/stoerwagner
-	rawgo.local/primitives/storage => ../../primitives/storage
-	rawgo.local/primitives/store => ../../primitives/store
-	rawgo.local/primitives/stream => ../../primitives/stream
-	rawgo.local/primitives/succinct => ../../primitives/succinct
-	rawgo.local/primitives/support => ../../primitives/support
-	rawgo.local/primitives/suurballe => ../../primitives/suurballe
-	rawgo.local/primitives/symplectic => ../../primitives/symplectic
-	rawgo.local/primitives/tarjan => ../../primitives/tarjan
-	rawgo.local/primitives/tcp => ../../primitives/tcp
-	rawgo.local/primitives/tda => ../../primitives/tda
-	rawgo.local/primitives/telemetry => ../../primitives/telemetry
-	rawgo.local/primitives/tensor => ../../primitives/tensor
-	rawgo.local/primitives/test => ../../primitives/test
-	rawgo.local/primitives/timedauto => ../../primitives/timedauto
-	rawgo.local/primitives/treewidth => ../../primitives/treewidth
-	rawgo.local/primitives/tropical => ../../primitives/tropical
-	rawgo.local/primitives/trustregion => ../../primitives/trustregion
-	rawgo.local/primitives/tsdb => ../../primitives/tsdb
-	rawgo.local/primitives/tucker => ../../primitives/tucker
-	rawgo.local/primitives/tutte => ../../primitives/tutte
-	rawgo.local/primitives/twopc => ../../primitives/twopc
-	rawgo.local/primitives/udp => ../../primitives/udp
-	rawgo.local/primitives/ukkonen => ../../primitives/ukkonen
-	rawgo.local/primitives/unified => ../../primitives/unified
-	rawgo.local/primitives/validation => ../../primitives/validation
-	rawgo.local/primitives/vass => ../../primitives/vass
-	rawgo.local/primitives/vault => ../../primitives/vault
-	rawgo.local/primitives/vcs => ../../primitives/vcs
-	rawgo.local/primitives/vector => ../../primitives/vector
-	rawgo.local/primitives/vf2 => ../../primitives/vf2
-	rawgo.local/primitives/view => ../../primitives/view
-	rawgo.local/primitives/voronoi => ../../primitives/voronoi
-	rawgo.local/primitives/vortex => ../../primitives/vortex
-	rawgo.local/primitives/waf => ../../primitives/waf
-	rawgo.local/primitives/wasi => ../../primitives/wasi
-	rawgo.local/primitives/wasm => ../../primitives/wasm
-	rawgo.local/primitives/waveeq => ../../primitives/waveeq
-	rawgo.local/primitives/wavelet => ../../primitives/wavelet
-	rawgo.local/primitives/webrtc => ../../primitives/webrtc
-	rawgo.local/primitives/weno => ../../primitives/weno
-	rawgo.local/primitives/wire => ../../primitives/wire
-	rawgo.local/primitives/workflow => ../../primitives/workflow
-	rawgo.local/primitives/ws => ../../primitives/ws
-	rawgo.local/primitives/yen => ../../primitives/yen
-	rawgo.local/primitives/zkp => ../../primitives/zkp
+	github.com/ericsonweah/rawgo/mvc => ../../mvc
+	github.com/ericsonweah/rawgo/primitives/absinterp => ../../primitives/absinterp
+	github.com/ericsonweah/rawgo/primitives/access => ../../primitives/access
+	github.com/ericsonweah/rawgo/primitives/actor => ../../primitives/actor
+	github.com/ericsonweah/rawgo/primitives/admm => ../../primitives/admm
+	github.com/ericsonweah/rawgo/primitives/aho => ../../primitives/aho
+	github.com/ericsonweah/rawgo/primitives/ai => ../../primitives/ai
+	github.com/ericsonweah/rawgo/primitives/analytics => ../../primitives/analytics
+	github.com/ericsonweah/rawgo/primitives/analyzer => ../../primitives/analyzer
+	github.com/ericsonweah/rawgo/primitives/angluin => ../../primitives/angluin
+	github.com/ericsonweah/rawgo/primitives/anomaly => ../../primitives/anomaly
+	github.com/ericsonweah/rawgo/primitives/arithcode => ../../primitives/arithcode
+	github.com/ericsonweah/rawgo/primitives/arnoldi => ../../primitives/arnoldi
+	github.com/ericsonweah/rawgo/primitives/assets => ../../primitives/assets
+	github.com/ericsonweah/rawgo/primitives/auction => ../../primitives/auction
+	github.com/ericsonweah/rawgo/primitives/auth => ../../primitives/auth
+	github.com/ericsonweah/rawgo/primitives/automata => ../../primitives/automata
+	github.com/ericsonweah/rawgo/primitives/baumwelch => ../../primitives/baumwelch
+	github.com/ericsonweah/rawgo/primitives/bdd => ../../primitives/bdd
+	github.com/ericsonweah/rawgo/primitives/bdf => ../../primitives/bdf
+	github.com/ericsonweah/rawgo/primitives/belief => ../../primitives/belief
+	github.com/ericsonweah/rawgo/primitives/bem => ../../primitives/bem
+	github.com/ericsonweah/rawgo/primitives/benders => ../../primitives/benders
+	github.com/ericsonweah/rawgo/primitives/bft => ../../primitives/bft
+	github.com/ericsonweah/rawgo/primitives/bicgstab => ../../primitives/bicgstab
+	github.com/ericsonweah/rawgo/primitives/bitap => ../../primitives/bitap
+	github.com/ericsonweah/rawgo/primitives/blossom => ../../primitives/blossom
+	github.com/ericsonweah/rawgo/primitives/broyden => ../../primitives/broyden
+	github.com/ericsonweah/rawgo/primitives/bson => ../../primitives/bson
+	github.com/ericsonweah/rawgo/primitives/buchi => ../../primitives/buchi
+	github.com/ericsonweah/rawgo/primitives/bwt => ../../primitives/bwt
+	github.com/ericsonweah/rawgo/primitives/cache => ../../primitives/cache
+	github.com/ericsonweah/rawgo/primitives/cas => ../../primitives/cas
+	github.com/ericsonweah/rawgo/primitives/causal => ../../primitives/causal
+	github.com/ericsonweah/rawgo/primitives/cca => ../../primitives/cca
+	github.com/ericsonweah/rawgo/primitives/cdc => ../../primitives/cdc
+	github.com/ericsonweah/rawgo/primitives/cdcl => ../../primitives/cdcl
+	github.com/ericsonweah/rawgo/primitives/changepoint => ../../primitives/changepoint
+	github.com/ericsonweah/rawgo/primitives/chebyshev => ../../primitives/chebyshev
+	github.com/ericsonweah/rawgo/primitives/chordal => ../../primitives/chordal
+	github.com/ericsonweah/rawgo/primitives/chowliu => ../../primitives/chowliu
+	github.com/ericsonweah/rawgo/primitives/christofides => ../../primitives/christofides
+	github.com/ericsonweah/rawgo/primitives/chuliu => ../../primitives/chuliu
+	github.com/ericsonweah/rawgo/primitives/cicd => ../../primitives/cicd
+	github.com/ericsonweah/rawgo/primitives/cmaes => ../../primitives/cmaes
+	github.com/ericsonweah/rawgo/primitives/colors => ../../primitives/colors
+	github.com/ericsonweah/rawgo/primitives/compliance => ../../primitives/compliance
+	github.com/ericsonweah/rawgo/primitives/concurrency => ../../primitives/concurrency
+	github.com/ericsonweah/rawgo/primitives/config => ../../primitives/config
+	github.com/ericsonweah/rawgo/primitives/console => ../../primitives/console
+	github.com/ericsonweah/rawgo/primitives/control => ../../primitives/control
+	github.com/ericsonweah/rawgo/primitives/copula => ../../primitives/copula
+	github.com/ericsonweah/rawgo/primitives/crdt => ../../primitives/crdt
+	github.com/ericsonweah/rawgo/primitives/crypto => ../../primitives/crypto
+	github.com/ericsonweah/rawgo/primitives/csa => ../../primitives/csa
+	github.com/ericsonweah/rawgo/primitives/css => ../../primitives/css
+	github.com/ericsonweah/rawgo/primitives/cyk => ../../primitives/cyk
+	github.com/ericsonweah/rawgo/primitives/datalog => ../../primitives/datalog
+	github.com/ericsonweah/rawgo/primitives/delaunay => ../../primitives/delaunay
+	github.com/ericsonweah/rawgo/primitives/deploy => ../../primitives/deploy
+	github.com/ericsonweah/rawgo/primitives/dg => ../../primitives/dg
+	github.com/ericsonweah/rawgo/primitives/dinic => ../../primitives/dinic
+	github.com/ericsonweah/rawgo/primitives/dirk => ../../primitives/dirk
+	github.com/ericsonweah/rawgo/primitives/discovery => ../../primitives/discovery
+	github.com/ericsonweah/rawgo/primitives/disruptor => ../../primitives/disruptor
+	github.com/ericsonweah/rawgo/primitives/dkg => ../../primitives/dkg
+	github.com/ericsonweah/rawgo/primitives/dlx => ../../primitives/dlx
+	github.com/ericsonweah/rawgo/primitives/dmd => ../../primitives/dmd
+	github.com/ericsonweah/rawgo/primitives/dominator => ../../primitives/dominator
+	github.com/ericsonweah/rawgo/primitives/dotenv => ../../primitives/dotenv
+	github.com/ericsonweah/rawgo/primitives/dsp => ../../primitives/dsp
+	github.com/ericsonweah/rawgo/primitives/earley => ../../primitives/earley
+	github.com/ericsonweah/rawgo/primitives/editor => ../../primitives/editor
+	github.com/ericsonweah/rawgo/primitives/egraph => ../../primitives/egraph
+	github.com/ericsonweah/rawgo/primitives/eikonal => ../../primitives/eikonal
+	github.com/ericsonweah/rawgo/primitives/entropy => ../../primitives/entropy
+	github.com/ericsonweah/rawgo/primitives/erasure => ../../primitives/erasure
+	github.com/ericsonweah/rawgo/primitives/ergodic => ../../primitives/ergodic
+	github.com/ericsonweah/rawgo/primitives/etdrk4 => ../../primitives/etdrk4
+	github.com/ericsonweah/rawgo/primitives/event => ../../primitives/event
+	github.com/ericsonweah/rawgo/primitives/eventsource => ../../primitives/eventsource
+	github.com/ericsonweah/rawgo/primitives/evt => ../../primitives/evt
+	github.com/ericsonweah/rawgo/primitives/faker => ../../primitives/faker
+	github.com/ericsonweah/rawgo/primitives/fca => ../../primitives/fca
+	github.com/ericsonweah/rawgo/primitives/feature => ../../primitives/feature
+	github.com/ericsonweah/rawgo/primitives/fem => ../../primitives/fem
+	github.com/ericsonweah/rawgo/primitives/fhe => ../../primitives/fhe
+	github.com/ericsonweah/rawgo/primitives/fista => ../../primitives/fista
+	github.com/ericsonweah/rawgo/primitives/fmindex => ../../primitives/fmindex
+	github.com/ericsonweah/rawgo/primitives/formula => ../../primitives/formula
+	github.com/ericsonweah/rawgo/primitives/fountain => ../../primitives/fountain
+	github.com/ericsonweah/rawgo/primitives/frankwolfe => ../../primitives/frankwolfe
+	github.com/ericsonweah/rawgo/primitives/fst => ../../primitives/fst
+	github.com/ericsonweah/rawgo/primitives/fvm => ../../primitives/fvm
+	github.com/ericsonweah/rawgo/primitives/gametheory => ../../primitives/gametheory
+	github.com/ericsonweah/rawgo/primitives/geo => ../../primitives/geo
+	github.com/ericsonweah/rawgo/primitives/geodb => ../../primitives/geodb
+	github.com/ericsonweah/rawgo/primitives/glushkov => ../../primitives/glushkov
+	github.com/ericsonweah/rawgo/primitives/gomory => ../../primitives/gomory
+	github.com/ericsonweah/rawgo/primitives/gomoryhu => ../../primitives/gomoryhu
+	github.com/ericsonweah/rawgo/primitives/gossip => ../../primitives/gossip
+	github.com/ericsonweah/rawgo/primitives/gp => ../../primitives/gp
+	github.com/ericsonweah/rawgo/primitives/graph => ../../primitives/graph
+	github.com/ericsonweah/rawgo/primitives/graphql => ../../primitives/graphql
+	github.com/ericsonweah/rawgo/primitives/grobner => ../../primitives/grobner
+	github.com/ericsonweah/rawgo/primitives/hash => ../../primitives/hash
+	github.com/ericsonweah/rawgo/primitives/helpers => ../../primitives/helpers
+	github.com/ericsonweah/rawgo/primitives/highlight => ../../primitives/highlight
+	github.com/ericsonweah/rawgo/primitives/hopcroft => ../../primitives/hopcroft
+	github.com/ericsonweah/rawgo/primitives/hopcroftkarp => ../../primitives/hopcroftkarp
+	github.com/ericsonweah/rawgo/primitives/html => ../../primitives/html
+	github.com/ericsonweah/rawgo/primitives/http => ../../primitives/http
+	github.com/ericsonweah/rawgo/primitives/hypergraph => ../../primitives/hypergraph
+	github.com/ericsonweah/rawgo/primitives/i18n => ../../primitives/i18n
+	github.com/ericsonweah/rawgo/primitives/iam => ../../primitives/iam
+	github.com/ericsonweah/rawgo/primitives/ica => ../../primitives/ica
+	github.com/ericsonweah/rawgo/primitives/image => ../../primitives/image
+	github.com/ericsonweah/rawgo/primitives/imex => ../../primitives/imex
+	github.com/ericsonweah/rawgo/primitives/infogeo => ../../primitives/infogeo
+	github.com/ericsonweah/rawgo/primitives/ipa => ../../primitives/ipa
+	github.com/ericsonweah/rawgo/primitives/johnson => ../../primitives/johnson
+	github.com/ericsonweah/rawgo/primitives/journal => ../../primitives/journal
+	github.com/ericsonweah/rawgo/primitives/js => ../../primitives/js
+	github.com/ericsonweah/rawgo/primitives/jwt => ../../primitives/jwt
+	github.com/ericsonweah/rawgo/primitives/kalmansmooth => ../../primitives/kalmansmooth
+	github.com/ericsonweah/rawgo/primitives/karger => ../../primitives/karger
+	github.com/ericsonweah/rawgo/primitives/knuthbendix => ../../primitives/knuthbendix
+	github.com/ericsonweah/rawgo/primitives/kolmogorov => ../../primitives/kolmogorov
+	github.com/ericsonweah/rawgo/primitives/kripke => ../../primitives/kripke
+	github.com/ericsonweah/rawgo/primitives/lanczos => ../../primitives/lanczos
+	github.com/ericsonweah/rawgo/primitives/lattice => ../../primitives/lattice
+	github.com/ericsonweah/rawgo/primitives/lbfgs => ../../primitives/lbfgs
+	github.com/ericsonweah/rawgo/primitives/lbm => ../../primitives/lbm
+	github.com/ericsonweah/rawgo/primitives/ldpc => ../../primitives/ldpc
+	github.com/ericsonweah/rawgo/primitives/ledger => ../../primitives/ledger
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/lobpcg => ../../primitives/lobpcg
+	github.com/ericsonweah/rawgo/primitives/logger => ../../primitives/logger
+	github.com/ericsonweah/rawgo/primitives/lr1 => ../../primitives/lr1
+	github.com/ericsonweah/rawgo/primitives/lsm => ../../primitives/lsm
+	github.com/ericsonweah/rawgo/primitives/lyapunov => ../../primitives/lyapunov
+	github.com/ericsonweah/rawgo/primitives/lyndon => ../../primitives/lyndon
+	github.com/ericsonweah/rawgo/primitives/lz77 => ../../primitives/lz77
+	github.com/ericsonweah/rawgo/primitives/mail => ../../primitives/mail
+	github.com/ericsonweah/rawgo/primitives/manacher => ../../primitives/manacher
+	github.com/ericsonweah/rawgo/primitives/matching => ../../primitives/matching
+	github.com/ericsonweah/rawgo/primitives/matroid => ../../primitives/matroid
+	github.com/ericsonweah/rawgo/primitives/mcts => ../../primitives/mcts
+	github.com/ericsonweah/rawgo/primitives/mechanism => ../../primitives/mechanism
+	github.com/ericsonweah/rawgo/primitives/mehrotra => ../../primitives/mehrotra
+	github.com/ericsonweah/rawgo/primitives/mesh => ../../primitives/mesh
+	github.com/ericsonweah/rawgo/primitives/microservice => ../../primitives/microservice
+	github.com/ericsonweah/rawgo/primitives/mime => ../../primitives/mime
+	github.com/ericsonweah/rawgo/primitives/mincostflow => ../../primitives/mincostflow
+	github.com/ericsonweah/rawgo/primitives/monitor => ../../primitives/monitor
+	github.com/ericsonweah/rawgo/primitives/mpc => ../../primitives/mpc
+	github.com/ericsonweah/rawgo/primitives/mtl => ../../primitives/mtl
+	github.com/ericsonweah/rawgo/primitives/multigrid => ../../primitives/multigrid
+	github.com/ericsonweah/rawgo/primitives/myersdiff => ../../primitives/myersdiff
+	github.com/ericsonweah/rawgo/primitives/netcalc => ../../primitives/netcalc
+	github.com/ericsonweah/rawgo/primitives/networksimplex => ../../primitives/networksimplex
+	github.com/ericsonweah/rawgo/primitives/nexosjs => ../../primitives/nexosjs
+	github.com/ericsonweah/rawgo/primitives/nmf => ../../primitives/nmf
+	github.com/ericsonweah/rawgo/primitives/notify => ../../primitives/notify
+	github.com/ericsonweah/rawgo/primitives/ntt => ../../primitives/ntt
+	github.com/ericsonweah/rawgo/primitives/nystrom => ../../primitives/nystrom
+	github.com/ericsonweah/rawgo/primitives/observe => ../../primitives/observe
+	github.com/ericsonweah/rawgo/primitives/ode => ../../primitives/ode
+	github.com/ericsonweah/rawgo/primitives/olap => ../../primitives/olap
+	github.com/ericsonweah/rawgo/primitives/opt => ../../primitives/opt
+	github.com/ericsonweah/rawgo/primitives/oram => ../../primitives/oram
+	github.com/ericsonweah/rawgo/primitives/orderbook => ../../primitives/orderbook
+	github.com/ericsonweah/rawgo/primitives/ot => ../../primitives/ot
+	github.com/ericsonweah/rawgo/primitives/pade => ../../primitives/pade
+	github.com/ericsonweah/rawgo/primitives/pareto => ../../primitives/pareto
+	github.com/ericsonweah/rawgo/primitives/parquet => ../../primitives/parquet
+	github.com/ericsonweah/rawgo/primitives/particlefilter => ../../primitives/particlefilter
+	github.com/ericsonweah/rawgo/primitives/payment => ../../primitives/payment
+	github.com/ericsonweah/rawgo/primitives/pdf => ../../primitives/pdf
+	github.com/ericsonweah/rawgo/primitives/pdr => ../../primitives/pdr
+	github.com/ericsonweah/rawgo/primitives/pegger => ../../primitives/pegger
+	github.com/ericsonweah/rawgo/primitives/petri => ../../primitives/petri
+	github.com/ericsonweah/rawgo/primitives/pgm => ../../primitives/pgm
+	github.com/ericsonweah/rawgo/primitives/phone => ../../primitives/phone
+	github.com/ericsonweah/rawgo/primitives/planarity => ../../primitives/planarity
+	github.com/ericsonweah/rawgo/primitives/pm => ../../primitives/pm
+	github.com/ericsonweah/rawgo/primitives/polar => ../../primitives/polar
+	github.com/ericsonweah/rawgo/primitives/policy => ../../primitives/policy
+	github.com/ericsonweah/rawgo/primitives/pqc => ../../primitives/pqc
+	github.com/ericsonweah/rawgo/primitives/privacy => ../../primitives/privacy
+	github.com/ericsonweah/rawgo/primitives/processmine => ../../primitives/processmine
+	github.com/ericsonweah/rawgo/primitives/provenance => ../../primitives/provenance
+	github.com/ericsonweah/rawgo/primitives/proxy => ../../primitives/proxy
+	github.com/ericsonweah/rawgo/primitives/push => ../../primitives/push
+	github.com/ericsonweah/rawgo/primitives/pushrelabel => ../../primitives/pushrelabel
+	github.com/ericsonweah/rawgo/primitives/pwa => ../../primitives/pwa
+	github.com/ericsonweah/rawgo/primitives/quantum => ../../primitives/quantum
+	github.com/ericsonweah/rawgo/primitives/queue => ../../primitives/queue
+	github.com/ericsonweah/rawgo/primitives/queueing => ../../primitives/queueing
+	github.com/ericsonweah/rawgo/primitives/quic => ../../primitives/quic
+	github.com/ericsonweah/rawgo/primitives/radau => ../../primitives/radau
+	github.com/ericsonweah/rawgo/primitives/raft => ../../primitives/raft
+	github.com/ericsonweah/rawgo/primitives/rawmongo => ../../primitives/rawmongo
+	github.com/ericsonweah/rawgo/primitives/realtime => ../../primitives/realtime
+	github.com/ericsonweah/rawgo/primitives/reconcile => ../../primitives/reconcile
+	github.com/ericsonweah/rawgo/primitives/redis => ../../primitives/redis
+	github.com/ericsonweah/rawgo/primitives/reedsolomon => ../../primitives/reedsolomon
+	github.com/ericsonweah/rawgo/primitives/repair => ../../primitives/repair
+	github.com/ericsonweah/rawgo/primitives/resilience => ../../primitives/resilience
+	github.com/ericsonweah/rawgo/primitives/riccati => ../../primitives/riccati
+	github.com/ericsonweah/rawgo/primitives/rk45 => ../../primitives/rk45
+	github.com/ericsonweah/rawgo/primitives/rkc => ../../primitives/rkc
+	github.com/ericsonweah/rawgo/primitives/roaring => ../../primitives/roaring
+	github.com/ericsonweah/rawgo/primitives/rosenbrock => ../../primitives/rosenbrock
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/rpc => ../../primitives/rpc
+	github.com/ericsonweah/rawgo/primitives/rpca => ../../primitives/rpca
+	github.com/ericsonweah/rawgo/primitives/sais => ../../primitives/sais
+	github.com/ericsonweah/rawgo/primitives/sbom => ../../primitives/sbom
+	github.com/ericsonweah/rawgo/primitives/scheduler => ../../primitives/scheduler
+	github.com/ericsonweah/rawgo/primitives/schemareg => ../../primitives/schemareg
+	github.com/ericsonweah/rawgo/primitives/sde => ../../primitives/sde
+	github.com/ericsonweah/rawgo/primitives/sdp => ../../primitives/sdp
+	github.com/ericsonweah/rawgo/primitives/sdspa => ../../primitives/sdspa
+	github.com/ericsonweah/rawgo/primitives/search => ../../primitives/search
+	github.com/ericsonweah/rawgo/primitives/security => ../../primitives/security
+	github.com/ericsonweah/rawgo/primitives/servicemesh => ../../primitives/servicemesh
+	github.com/ericsonweah/rawgo/primitives/session => ../../primitives/session
+	github.com/ericsonweah/rawgo/primitives/sessiontype => ../../primitives/sessiontype
+	github.com/ericsonweah/rawgo/primitives/shapley => ../../primitives/shapley
+	github.com/ericsonweah/rawgo/primitives/sharding => ../../primitives/sharding
+	github.com/ericsonweah/rawgo/primitives/sim => ../../primitives/sim
+	github.com/ericsonweah/rawgo/primitives/sinkhorn => ../../primitives/sinkhorn
+	github.com/ericsonweah/rawgo/primitives/sketch => ../../primitives/sketch
+	github.com/ericsonweah/rawgo/primitives/smt => ../../primitives/smt
+	github.com/ericsonweah/rawgo/primitives/solver => ../../primitives/solver
+	github.com/ericsonweah/rawgo/primitives/spatial => ../../primitives/spatial
+	github.com/ericsonweah/rawgo/primitives/spectral => ../../primitives/spectral
+	github.com/ericsonweah/rawgo/primitives/sph => ../../primitives/sph
+	github.com/ericsonweah/rawgo/primitives/sql => ../../primitives/sql
+	github.com/ericsonweah/rawgo/primitives/sqp => ../../primitives/sqp
+	github.com/ericsonweah/rawgo/primitives/stm => ../../primitives/stm
+	github.com/ericsonweah/rawgo/primitives/stoerwagner => ../../primitives/stoerwagner
+	github.com/ericsonweah/rawgo/primitives/storage => ../../primitives/storage
+	github.com/ericsonweah/rawgo/primitives/store => ../../primitives/store
+	github.com/ericsonweah/rawgo/primitives/stream => ../../primitives/stream
+	github.com/ericsonweah/rawgo/primitives/succinct => ../../primitives/succinct
+	github.com/ericsonweah/rawgo/primitives/support => ../../primitives/support
+	github.com/ericsonweah/rawgo/primitives/suurballe => ../../primitives/suurballe
+	github.com/ericsonweah/rawgo/primitives/symplectic => ../../primitives/symplectic
+	github.com/ericsonweah/rawgo/primitives/tarjan => ../../primitives/tarjan
+	github.com/ericsonweah/rawgo/primitives/tcp => ../../primitives/tcp
+	github.com/ericsonweah/rawgo/primitives/tda => ../../primitives/tda
+	github.com/ericsonweah/rawgo/primitives/telemetry => ../../primitives/telemetry
+	github.com/ericsonweah/rawgo/primitives/tensor => ../../primitives/tensor
+	github.com/ericsonweah/rawgo/primitives/test => ../../primitives/test
+	github.com/ericsonweah/rawgo/primitives/timedauto => ../../primitives/timedauto
+	github.com/ericsonweah/rawgo/primitives/treewidth => ../../primitives/treewidth
+	github.com/ericsonweah/rawgo/primitives/tropical => ../../primitives/tropical
+	github.com/ericsonweah/rawgo/primitives/trustregion => ../../primitives/trustregion
+	github.com/ericsonweah/rawgo/primitives/tsdb => ../../primitives/tsdb
+	github.com/ericsonweah/rawgo/primitives/tucker => ../../primitives/tucker
+	github.com/ericsonweah/rawgo/primitives/tutte => ../../primitives/tutte
+	github.com/ericsonweah/rawgo/primitives/twopc => ../../primitives/twopc
+	github.com/ericsonweah/rawgo/primitives/udp => ../../primitives/udp
+	github.com/ericsonweah/rawgo/primitives/ukkonen => ../../primitives/ukkonen
+	github.com/ericsonweah/rawgo/primitives/unified => ../../primitives/unified
+	github.com/ericsonweah/rawgo/primitives/validation => ../../primitives/validation
+	github.com/ericsonweah/rawgo/primitives/vass => ../../primitives/vass
+	github.com/ericsonweah/rawgo/primitives/vault => ../../primitives/vault
+	github.com/ericsonweah/rawgo/primitives/vcs => ../../primitives/vcs
+	github.com/ericsonweah/rawgo/primitives/vector => ../../primitives/vector
+	github.com/ericsonweah/rawgo/primitives/vf2 => ../../primitives/vf2
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/voronoi => ../../primitives/voronoi
+	github.com/ericsonweah/rawgo/primitives/vortex => ../../primitives/vortex
+	github.com/ericsonweah/rawgo/primitives/waf => ../../primitives/waf
+	github.com/ericsonweah/rawgo/primitives/wasi => ../../primitives/wasi
+	github.com/ericsonweah/rawgo/primitives/wasm => ../../primitives/wasm
+	github.com/ericsonweah/rawgo/primitives/waveeq => ../../primitives/waveeq
+	github.com/ericsonweah/rawgo/primitives/wavelet => ../../primitives/wavelet
+	github.com/ericsonweah/rawgo/primitives/webrtc => ../../primitives/webrtc
+	github.com/ericsonweah/rawgo/primitives/weno => ../../primitives/weno
+	github.com/ericsonweah/rawgo/primitives/wire => ../../primitives/wire
+	github.com/ericsonweah/rawgo/primitives/workflow => ../../primitives/workflow
+	github.com/ericsonweah/rawgo/primitives/ws => ../../primitives/ws
+	github.com/ericsonweah/rawgo/primitives/yen => ../../primitives/yen
+	github.com/ericsonweah/rawgo/primitives/zkp => ../../primitives/zkp
 )
 
-replace rawgo.local/primitives/bridge => ../../primitives/bridge
+replace github.com/ericsonweah/rawgo/primitives/bridge => ../../primitives/bridge
 
-replace rawgo.local/primitives/acme => ../../primitives/acme
+replace github.com/ericsonweah/rawgo/primitives/acme => ../../primitives/acme
 
-replace rawgo.local/primitives/lsp => ../../primitives/lsp
+replace github.com/ericsonweah/rawgo/primitives/lsp => ../../primitives/lsp
 
-replace rawgo.local/primitives/mcp => ../../primitives/mcp
+replace github.com/ericsonweah/rawgo/primitives/mcp => ../../primitives/mcp
 
-replace rawgo.local/primitives/sqlite => ../../primitives/sqlite
+replace github.com/ericsonweah/rawgo/primitives/sqlite => ../../primitives/sqlite
 
-replace rawgo.local/primitives/bronkerbosch => ../../primitives/bronkerbosch
+replace github.com/ericsonweah/rawgo/primitives/bronkerbosch => ../../primitives/bronkerbosch
 
-replace rawgo.local/primitives/pdhg => ../../primitives/pdhg
+replace github.com/ericsonweah/rawgo/primitives/pdhg => ../../primitives/pdhg
 
-replace rawgo.local/primitives/bch => ../../primitives/bch
+replace github.com/ericsonweah/rawgo/primitives/bch => ../../primitives/bch
 
-replace rawgo.local/primitives/fmm => ../../primitives/fmm
+replace github.com/ericsonweah/rawgo/primitives/fmm => ../../primitives/fmm
 
-replace rawgo.local/primitives/sylvester => ../../primitives/sylvester
+replace github.com/ericsonweah/rawgo/primitives/sylvester => ../../primitives/sylvester
 
-replace rawgo.local/primitives/gentzen => ../../primitives/gentzen
+replace github.com/ericsonweah/rawgo/primitives/gentzen => ../../primitives/gentzen
 
-replace rawgo.local/primitives/gaussquad => ../../primitives/gaussquad
+replace github.com/ericsonweah/rawgo/primitives/gaussquad => ../../primitives/gaussquad
 
-replace rawgo.local/primitives/parareal => ../../primitives/parareal
+replace github.com/ericsonweah/rawgo/primitives/parareal => ../../primitives/parareal

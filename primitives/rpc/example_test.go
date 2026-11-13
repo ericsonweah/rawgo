@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"rawgo.local/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
 )
 
 type QuoteRequest struct {

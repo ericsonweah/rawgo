@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/absinterp"
-	"rawgo.local/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/absinterp"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
 )
 
-// AbsInterpManager integrates `rawgo.local/primitives/absinterp` and `analyzer.VerifyLoopSliceBoundsSafety` into MVC.
+// AbsInterpManager integrates `github.com/ericsonweah/rawgo/primitives/absinterp` and `analyzer.VerifyLoopSliceBoundsSafety` into MVC.
 type AbsInterpManager struct {
 	app *App
 }
@@ -37,7 +37,7 @@ func (m *AbsInterpManager) registerRoutes() {
 	m.app.Router.Get("/_rawgo/absinterp/status", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive": "rawgo.local/primitives/absinterp",
+			"primitive": "github.com/ericsonweah/rawgo/primitives/absinterp",
 			"status":    "ready",
 		})
 	}))

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"rawgo.local/primitives/pade"
+	"github.com/ericsonweah/rawgo/primitives/pade"
 )
 
 func BuildSummary() (pade.ComputeResult, error) {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/wasm-showcase
+module github.com/ericsonweah/rawgo/examples/wasm-showcase
 
 go 1.27
 
-require rawgo.local/primitives/wasm v0.0.0
+require github.com/ericsonweah/rawgo/primitives/wasm v0.0.0
 
-replace rawgo.local/primitives/wasm => ../../primitives/wasm
+replace github.com/ericsonweah/rawgo/primitives/wasm => ../../primitives/wasm

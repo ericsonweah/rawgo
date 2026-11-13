@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-bwt-genomics
+module github.com/ericsonweah/rawgo/examples/sovereign-bwt-genomics
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/bwt v0.0.0
-	rawgo.local/primitives/fmindex v0.0.0
-	rawgo.local/primitives/glushkov v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/ukkonen v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/bwt v0.0.0
+	github.com/ericsonweah/rawgo/primitives/fmindex v0.0.0
+	github.com/ericsonweah/rawgo/primitives/glushkov v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/ukkonen v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/bwt => ../../primitives/bwt
-	rawgo.local/primitives/fmindex => ../../primitives/fmindex
-	rawgo.local/primitives/glushkov => ../../primitives/glushkov
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/ukkonen => ../../primitives/ukkonen
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/bwt => ../../primitives/bwt
+	github.com/ericsonweah/rawgo/primitives/fmindex => ../../primitives/fmindex
+	github.com/ericsonweah/rawgo/primitives/glushkov => ../../primitives/glushkov
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/ukkonen => ../../primitives/ukkonen
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

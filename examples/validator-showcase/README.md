@@ -1,6 +1,6 @@
 # `rawgo-validator` Standalone Showcase (`examples/validator-showcase`)
 
-Demonstrates direct usage of `rawgo.local/primitives/validation` (`v0.2.0`) in an ordinary Go `net/http` application with zero RawGo MVC or third-party dependencies:
+Demonstrates direct usage of `github.com/ericsonweah/rawgo/primitives/validation` (`v0.2.0`) in an ordinary Go `net/http` application with zero RawGo MVC or third-party dependencies:
 
 1. **User Registration (`POST /api/register`)**:
    - Cross-field password confirmation (`eqfield=Password`) with automatic sensitive value redaction.

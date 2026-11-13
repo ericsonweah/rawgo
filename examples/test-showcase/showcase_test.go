@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/test"
+	"github.com/ericsonweah/rawgo/primitives/test"
 )
 
 func TestInventoryServiceWithRawGoTest(t *testing.T) {
@@ -152,10 +152,10 @@ func TestInventoryServiceWithRawGoTest(t *testing.T) {
 
 	// 6. Report stream parsing
 	stream := strings.Join([]string{
-		`{"Action":"start","Package":"rawgo.local/examples/test-showcase"}`,
-		`{"Action":"run","Package":"rawgo.local/examples/test-showcase","Test":"TestInventory"}`,
-		`{"Action":"pass","Package":"rawgo.local/examples/test-showcase","Test":"TestInventory","Elapsed":0.004}`,
-		`{"Action":"pass","Package":"rawgo.local/examples/test-showcase","Elapsed":0.005}`,
+		`{"Action":"start","Package":"github.com/ericsonweah/rawgo/examples/test-showcase"}`,
+		`{"Action":"run","Package":"github.com/ericsonweah/rawgo/examples/test-showcase","Test":"TestInventory"}`,
+		`{"Action":"pass","Package":"github.com/ericsonweah/rawgo/examples/test-showcase","Test":"TestInventory","Elapsed":0.004}`,
+		`{"Action":"pass","Package":"github.com/ericsonweah/rawgo/examples/test-showcase","Elapsed":0.005}`,
 	}, "\n")
 	rep, err := test.ParseTestJSONStream(strings.NewReader(stream), test.ReportParseOptions{ProcessExitCode: 0})
 	test.RequireNoError(t, err)

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/validation"
 )
 
 func FuzzFormatValidators(f *testing.F) {

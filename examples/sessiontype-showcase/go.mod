@@ -1,7 +1,7 @@
-module rawgo.local/examples/sessiontype-showcase
+module github.com/ericsonweah/rawgo/examples/sessiontype-showcase
 
 go 1.27
 
-require rawgo.local/primitives/sessiontype v0.1.0
+require github.com/ericsonweah/rawgo/primitives/sessiontype v0.1.0
 
-replace rawgo.local/primitives/sessiontype => ../../primitives/sessiontype
+replace github.com/ericsonweah/rawgo/primitives/sessiontype => ../../primitives/sessiontype

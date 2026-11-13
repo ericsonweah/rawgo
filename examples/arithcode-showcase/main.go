@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/arithcode"
+	"github.com/ericsonweah/rawgo/primitives/arithcode"
 )
 
 func runSummary() (map[string]any, error) {
@@ -14,7 +14,7 @@ func runSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive":                         "rawgo.local/primitives/arithcode",
+		"primitive":                         "github.com/ericsonweah/rawgo/primitives/arithcode",
 		"input_bytes":                       res.InputBytes,
 		"shannon_entropy_bits_per_byte":     res.ShannonEntropyBitsPerByte,
 		"static_payload_bits_per_byte":      res.StaticPayloadBitsPerByte,

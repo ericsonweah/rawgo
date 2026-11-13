@@ -1,4 +1,4 @@
-# Changelog — `rawgo-html` (`rawgo.local/primitives/html`)
+# Changelog — `rawgo-html` (`github.com/ericsonweah/rawgo/primitives/html`)
 
 All notable changes to `rawgo-html` are documented in this file. This module adheres to Semantic Versioning (`v0.1.0` initial feature release).
 

@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/csa"
+	"github.com/ericsonweah/rawgo/primitives/csa"
 )
 
-// CSAManager integrates the standalone rawgo.local/primitives/csa Compressed Suffix Array,
+// CSAManager integrates the standalone github.com/ericsonweah/rawgo/primitives/csa Compressed Suffix Array,
 // Grossi-Vitter Psi function, Kasai O(N) LCP, and Maximal Exact Match (MEM) Aligner into RawGo MVC.
 type CSAManager struct {
 	app          *App
@@ -45,7 +45,7 @@ func (m *CSAManager) registerRoutes() {
 		_, lrs, lrsLen, mems := m.AlignAndQuery("banana_bandana_bananas", "bandana", 4)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":     "rawgo.local/primitives/csa",
+			"primitive":     "github.com/ericsonweah/rawgo/primitives/csa",
 			"status":        "ready",
 			"queries_count": m.queriesCount.Load(),
 			"sample_lrs":    lrs,

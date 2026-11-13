@@ -1,7 +1,7 @@
-module rawgo.local/examples/logger-showcase
+module github.com/ericsonweah/rawgo/examples/logger-showcase
 
 go 1.27
 
-require rawgo.local/primitives/logger v0.1.0
+require github.com/ericsonweah/rawgo/primitives/logger v0.1.0
 
-replace rawgo.local/primitives/logger => ../../primitives/logger
+replace github.com/ericsonweah/rawgo/primitives/logger => ../../primitives/logger

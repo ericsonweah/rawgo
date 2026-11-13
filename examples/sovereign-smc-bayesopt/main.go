@@ -20,13 +20,13 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/anomaly"
-	"rawgo.local/primitives/gp"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/particlefilter"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/anomaly"
+	"github.com/ericsonweah/rawgo/primitives/gp"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/particlefilter"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // SMCBayesOptReport summarizes the Sequential Monte Carlo particle filter and GP Bayesian Optimization workflow.

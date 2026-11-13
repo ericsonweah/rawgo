@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/provenance"
+	"github.com/ericsonweah/rawgo/primitives/provenance"
 )
 
 // ProvenanceManager exposes Datalog stratified negation, How/Why-provenance semiring evaluation,

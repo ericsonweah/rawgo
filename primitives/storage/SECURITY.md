@@ -1,4 +1,4 @@
-# `rawgo-fs` (`rawgo.local/primitives/storage`) — Security Model & Guarantees
+# `rawgo-fs` (`github.com/ericsonweah/rawgo/primitives/storage`) — Security Model & Guarantees
 
 ## 1. Lexical & Physical Path Containment (`ErrPathTraversal`)
 

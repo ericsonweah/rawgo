@@ -1,10 +1,10 @@
-# `rawgo.local/primitives/event` (`rawgo-events` `v0.2.0`)
+# `github.com/ericsonweah/rawgo/primitives/event` (`rawgo-events` `v0.2.0`)
 
 Standalone, 100% zero-dependency local in-process event dispatch and subscription primitive for Go (`go1.27`).
 
 `rawgo-events` provides deterministic priority-ordered synchronous dispatch, explicitly started bounded asynchronous dispatch, hierarchical wildcard and compile-time generic typed subscriptions, atomic one-shot claims, per-subscriber serialization and pending quotas, overload admission policies, cooperative cancellation, and diagnostic shutdown reporting.
 
-Importing `rawgo.local/primitives/event` or constructing a `Bus` (`NewBus` / `NewDispatcher`) starts **zero** background goroutines, opens **zero** sockets, and creates **zero** global application state.
+Importing `github.com/ericsonweah/rawgo/primitives/event` or constructing a `Bus` (`NewBus` / `NewDispatcher`) starts **zero** background goroutines, opens **zero** sockets, and creates **zero** global application state.
 
 ---
 

@@ -1,4 +1,4 @@
-# Changelog — `rawgo.local/primitives/pdf`
+# Changelog — `github.com/ericsonweah/rawgo/primitives/pdf`
 
 ## `v0.1.0`
 

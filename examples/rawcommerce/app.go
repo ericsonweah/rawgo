@@ -17,20 +17,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/mvc/core"
-	aipack "rawgo.local/mvc/packs/ai"
-	commercepack "rawgo.local/mvc/packs/commerce"
-	datapack "rawgo.local/mvc/packs/data"
-	obspack "rawgo.local/mvc/packs/observability"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/feature"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/i18n"
-	"rawgo.local/primitives/mcp"
-	"rawgo.local/primitives/payment"
-	"rawgo.local/primitives/security"
-	rawsql "rawgo.local/primitives/sql"
-	"rawgo.local/primitives/waf"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
+	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
+	datapack "github.com/ericsonweah/rawgo/mvc/packs/data"
+	obspack "github.com/ericsonweah/rawgo/mvc/packs/observability"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/feature"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/i18n"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
+	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/waf"
 )
 
 // CommerceOptions configures a self-contained RawCommerce application instance on mvc/core.
@@ -42,7 +42,7 @@ type CommerceOptions struct {
 }
 
 // sqliteBuilderDialect implements rawsql.Dialect for ?-placeholder SQLite statements
-// without importing root rawgo.local/mvc (preserving mvc/core's lean dependency graph).
+// without importing root github.com/ericsonweah/rawgo/mvc (preserving mvc/core's lean dependency graph).
 type sqliteBuilderDialect struct{}
 
 func (sqliteBuilderDialect) Name() string { return "sqlite" }
@@ -1274,7 +1274,7 @@ func (c *CommerceApp) computeStats(ctx context.Context) (CommerceStats, error) {
 	tStats := c.Observability.Tracer.Stats()
 	st := CommerceStats{
 		AppName:          c.Core.Config.String("APP_NAME", "RawCommerce"),
-		Kernel:           "rawgo.local/mvc/core",
+		Kernel:           "github.com/ericsonweah/rawgo/mvc/core",
 		ActivePrimitives: len(c.Core.ActivePrimitives()),
 		Extensions:       c.Core.ExtensionNames(),
 		VIPRebateEnabled: c.isVIPRebateEnabled(DemoBuyerEmail),

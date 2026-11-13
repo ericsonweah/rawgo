@@ -1,4 +1,4 @@
-# `rawgo-phone` (`rawgo.local/primitives/phone` `v0.2.0`)
+# `rawgo-phone` (`github.com/ericsonweah/rawgo/primitives/phone` `v0.2.0`)
 
 **Enterprise-Grade International Phone Number Intelligence, Multi-Tier Validation, Formatting, and Telephony Verification Primitive for Go.**
 
@@ -54,7 +54,7 @@ package main
 
 import (
 	"fmt"
-	"rawgo.local/primitives/phone"
+	"github.com/ericsonweah/rawgo/primitives/phone"
 )
 
 func main() {

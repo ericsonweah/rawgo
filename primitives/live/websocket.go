@@ -2,7 +2,7 @@ package live
 
 // Origin Note (per AGENTS.md):
 // Native RFC 6455 WebSocket framing, upgrade handshake, and client dialer
-// incorporated and extended from rawgo.local/primitives/realtime/websocket.go
+// incorporated and extended from github.com/ericsonweah/rawgo/primitives/realtime/websocket.go
 // as independently owned first-party code with read/write deadlines and
 // zero sibling module dependencies.
 

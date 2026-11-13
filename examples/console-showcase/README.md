@@ -1,6 +1,6 @@
 # `console-showcase` — Standalone `rawgo-console` Reference Application
 
-`examples/console-showcase` demonstrates an ordinary Go application importing **only** `rawgo.local/primitives/console` and the Go standard library (`0` MVC or sibling primitive dependencies).
+`examples/console-showcase` demonstrates an ordinary Go application importing **only** `github.com/ericsonweah/rawgo/primitives/console` and the Go standard library (`0` MVC or sibling primitive dependencies).
 
 ## Demonstrated Capabilities
 

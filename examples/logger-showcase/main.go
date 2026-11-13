@@ -1,5 +1,5 @@
-// Package main demonstrates standalone consumption of rawgo.local/primitives/logger
-// in an ordinary Go application without importing rawgo.local/mvc.
+// Package main demonstrates standalone consumption of github.com/ericsonweah/rawgo/primitives/logger
+// in an ordinary Go application without importing github.com/ericsonweah/rawgo/mvc.
 package main
 
 import (
@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"rawgo.local/primitives/logger"
+	"github.com/ericsonweah/rawgo/primitives/logger"
 )
 
 // ShowcaseReport summarizes the outcome of running the standalone logger workflow.

@@ -1,4 +1,4 @@
-// Origin: rawgo.local/primitives/tda (Topological Data Analysis Takens Phase-Space Loop Detector)
+// Origin: github.com/ericsonweah/rawgo/primitives/tda (Topological Data Analysis Takens Phase-Space Loop Detector)
 package anomaly
 
 import (

@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
 )
 
 func TestRunShowcase(t *testing.T) {

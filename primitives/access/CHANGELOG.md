@@ -1,9 +1,9 @@
-# Changelog — `rawgo-access` (`rawgo.local/primitives/access`)
+# Changelog — `rawgo-access` (`github.com/ericsonweah/rawgo/primitives/access`)
 
 ## `v0.2.0` — 2026-11-03
 
 ### Added
-- **Standalone Zero-Dependency Authorization Primitive (`rawgo.local/primitives/access`)**:
+- **Standalone Zero-Dependency Authorization Primitive (`github.com/ericsonweah/rawgo/primitives/access`)**:
   - Core authorization domain model (`Subject`, `Resource`, `Request`, `Effect`, `ReasonCode`, `Decision`, `SafeExplanation`, `MatchPermission`, `MatchScope`).
   - Deterministic 11-stage evaluation precedence in `Engine` with strict default-deny, explicit deny-overrides, tenant boundary isolation, and token/session scope ceiling enforcement (`ConstrainByScopes`).
   - Scoped RBAC with bounded DAG inheritance (`MaxHierarchyDepth = 16`), cycle detection at definition and evaluation time, and role-level `DenyPermissions`.

@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-radau-dae
+module github.com/ericsonweah/rawgo/examples/sovereign-radau-dae
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/bdf v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/ode v0.0.0
-	rawgo.local/primitives/radau v0.0.0
-	rawgo.local/primitives/rk45 v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/bdf v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/ode v0.0.0
+	github.com/ericsonweah/rawgo/primitives/radau v0.0.0
+	github.com/ericsonweah/rawgo/primitives/rk45 v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/bdf => ../../primitives/bdf
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/ode => ../../primitives/ode
-	rawgo.local/primitives/radau => ../../primitives/radau
-	rawgo.local/primitives/rk45 => ../../primitives/rk45
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/bdf => ../../primitives/bdf
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/ode => ../../primitives/ode
+	github.com/ericsonweah/rawgo/primitives/radau => ../../primitives/radau
+	github.com/ericsonweah/rawgo/primitives/rk45 => ../../primitives/rk45
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

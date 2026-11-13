@@ -11,11 +11,11 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/graphql"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/graphql"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // ReBACEngine coordinates Zanzibar-style Relationship-Based Access Control (ReBAC) tuple graphs,

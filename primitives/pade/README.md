@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/pade`
+# `github.com/ericsonweah/rawgo/primitives/pade`
 
 Zero-dependency **Henri Padé `[L/M]` Rational Function Approximation**, **Peter Wynn's $\varepsilon$-Algorithm**, and **Nicholas Higham's `[13/13]` Scaling-and-Squaring Matrix Exponential $\exp(A)$ & Sidje $\varphi_1(A)v$ Exponential-Integrator Operator**.
 

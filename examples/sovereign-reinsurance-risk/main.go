@@ -6,14 +6,14 @@ import (
 	"math"
 	"net/http"
 
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/analytics"
-	"rawgo.local/primitives/evt"
-	"rawgo.local/primitives/fca"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/shapley"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/analytics"
+	"github.com/ericsonweah/rawgo/primitives/evt"
+	"github.com/ericsonweah/rawgo/primitives/fca"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/shapley"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // ReinsuranceRiskReport summarizes the end-to-end actuarial EVT, Shapley syndicate attribution, and Ganter FCA underwriting audit.

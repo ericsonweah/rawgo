@@ -1,6 +1,6 @@
 # `examples/js-showcase` — Standalone `rawgo-js` Reference Application
 
-Demonstrates `rawgo.local/primitives/js` in two modes without `rawgo.local/mvc`:
+Demonstrates `github.com/ericsonweah/rawgo/primitives/js` in two modes without `github.com/ericsonweah/rawgo/mvc`:
 
 1. **Plain Static HTML (Zero Go Server Required)**:
    Open [`static/index.html`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/examples/js-showcase/static/index.html) directly in a browser to exercise `rawgo-js.iife.js` (`data-rg-state`, `data-rg-text`, `data-rg-show`, `data-rg-model`, `data-rg-on:click`, `data-rg-bind:disabled`).

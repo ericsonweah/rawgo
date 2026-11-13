@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"rawgo.local/primitives/bson"
+	"github.com/ericsonweah/rawgo/primitives/bson"
 )
 
 func TestExtendedJSONCanonicalAndRelaxedFullFidelity(t *testing.T) {

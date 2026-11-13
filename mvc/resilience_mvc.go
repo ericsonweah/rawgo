@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
 )
 
 // ResilienceIntegrationConfig allows customizing MVC's composed rawgo-resilience policies.

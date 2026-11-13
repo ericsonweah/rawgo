@@ -5,7 +5,7 @@ import (
 	"math"
 	"os"
 
-	"rawgo.local/primitives/dmd"
+	"github.com/ericsonweah/rawgo/primitives/dmd"
 )
 
 func runShowcase() (dmd.DMDResult, error) {

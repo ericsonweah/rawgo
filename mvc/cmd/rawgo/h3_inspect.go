@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/quic"
 )
 
 func cmdH3Inspect(args []string, stdout, stderr io.Writer) int {

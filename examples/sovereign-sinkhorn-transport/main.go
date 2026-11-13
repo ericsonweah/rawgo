@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/copula"
-	"rawgo.local/primitives/infogeo"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/mincostflow"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sinkhorn"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/infogeo"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mincostflow"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sinkhorn"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // TransportStageRow represents a row in the Stratosphere v0.7 LiveDataGrid for Sinkhorn OT, Min-Cost Flow, and Copula stages.

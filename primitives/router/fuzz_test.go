@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/router"
 )
 
 func FuzzHTTPPatternParse(f *testing.F) {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/automata-showcase
+module github.com/ericsonweah/rawgo/examples/automata-showcase
 
 go 1.27
 
-require rawgo.local/primitives/automata v0.1.0
+require github.com/ericsonweah/rawgo/primitives/automata v0.1.0
 
-replace rawgo.local/primitives/automata => ../../primitives/automata
+replace github.com/ericsonweah/rawgo/primitives/automata => ../../primitives/automata

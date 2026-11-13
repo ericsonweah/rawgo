@@ -259,7 +259,7 @@ func MarshalOTLPTracesProtobuf(spans []SpanData) ([]byte, error) {
 
 		// ScopeSpans (field 2 of ResourceSpans): scope (field 1), spans (field 2)
 		var scopeBuf []byte
-		scopeBuf = appendProtoStringField(scopeBuf, 1, "rawgo.local/primitives/telemetry")
+		scopeBuf = appendProtoStringField(scopeBuf, 1, "github.com/ericsonweah/rawgo/primitives/telemetry")
 		scopeBuf = appendProtoStringField(scopeBuf, 2, "v0.1.0")
 
 		var scopeSpansBuf []byte

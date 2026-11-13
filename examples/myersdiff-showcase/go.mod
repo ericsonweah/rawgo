@@ -1,7 +1,7 @@
-module rawgo.local/examples/myersdiff-showcase
+module github.com/ericsonweah/rawgo/examples/myersdiff-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/myersdiff v0.1.0
+require github.com/ericsonweah/rawgo/primitives/myersdiff v0.1.0
 
-replace rawgo.local/primitives/myersdiff => ../../primitives/myersdiff
+replace github.com/ericsonweah/rawgo/primitives/myersdiff => ../../primitives/myersdiff

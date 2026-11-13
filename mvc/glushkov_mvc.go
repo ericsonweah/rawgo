@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/glushkov"
+	"github.com/ericsonweah/rawgo/primitives/glushkov"
 )
 
 // GlushkovManager exposes primitives/glushkov through the MVC application layer.
@@ -40,7 +40,7 @@ func (a *App) configureGlushkovIntegration() error {
 		a.Router.Get("/_rawgo/glushkov/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"primitive":       "rawgo.local/primitives/glushkov",
+				"primitive":       "github.com/ericsonweah/rawgo/primitives/glushkov",
 				"status":          "ready",
 				"compilations":    mgr.compilations.Load(),
 				"last_nfa_states": mgr.lastNFAStates.Load(),

@@ -3,7 +3,7 @@ package mvc
 import (
 	"html/template"
 
-	rawimage "rawgo.local/primitives/image"
+	rawimage "github.com/ericsonweah/rawgo/primitives/image"
 )
 
 func registerImageTemplateFuncs(funcs template.FuncMap) {

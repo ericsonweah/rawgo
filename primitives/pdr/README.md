@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/pdr`
+# `github.com/ericsonweah/rawgo/primitives/pdr`
 
 Zero-dependency **Aaron R. Bradley `IC3` / Een-Mishchenko-Brayton Property-Directed Reachability (`PDR`)** SAT-Based Symbolic Transition-System Safety Model Checker.
 

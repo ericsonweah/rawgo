@@ -1,39 +1,39 @@
-module rawgo.local/examples/rawgo-runtime
+module github.com/ericsonweah/rawgo/examples/rawgo-runtime
 
 go 1.27
 
 require (
-	rawgo.local/primitives/access v0.2.0
-	rawgo.local/primitives/acme v0.1.0
-	rawgo.local/primitives/bridge v0.3.0
-	rawgo.local/primitives/discovery v0.1.0
-	rawgo.local/primitives/event v0.1.0
-	rawgo.local/primitives/pm v0.1.0
-	rawgo.local/primitives/queue v0.1.0
-	rawgo.local/primitives/quic v0.1.0
-	rawgo.local/primitives/reconcile v0.1.0
-	rawgo.local/primitives/resilience v0.1.0
-	rawgo.local/primitives/store v0.1.0
-	rawgo.local/primitives/telemetry v0.1.0
-	rawgo.local/primitives/unified v0.3.0
-	rawgo.local/primitives/vault v0.1.0
-	rawgo.local/primitives/waf v0.1.0
+	github.com/ericsonweah/rawgo/primitives/access v0.2.0
+	github.com/ericsonweah/rawgo/primitives/acme v0.1.0
+	github.com/ericsonweah/rawgo/primitives/bridge v0.3.0
+	github.com/ericsonweah/rawgo/primitives/discovery v0.1.0
+	github.com/ericsonweah/rawgo/primitives/event v0.1.0
+	github.com/ericsonweah/rawgo/primitives/pm v0.1.0
+	github.com/ericsonweah/rawgo/primitives/queue v0.1.0
+	github.com/ericsonweah/rawgo/primitives/quic v0.1.0
+	github.com/ericsonweah/rawgo/primitives/reconcile v0.1.0
+	github.com/ericsonweah/rawgo/primitives/resilience v0.1.0
+	github.com/ericsonweah/rawgo/primitives/store v0.1.0
+	github.com/ericsonweah/rawgo/primitives/telemetry v0.1.0
+	github.com/ericsonweah/rawgo/primitives/unified v0.3.0
+	github.com/ericsonweah/rawgo/primitives/vault v0.1.0
+	github.com/ericsonweah/rawgo/primitives/waf v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/access => ../../primitives/access
-	rawgo.local/primitives/acme => ../../primitives/acme
-	rawgo.local/primitives/bridge => ../../primitives/bridge
-	rawgo.local/primitives/discovery => ../../primitives/discovery
-	rawgo.local/primitives/event => ../../primitives/event
-	rawgo.local/primitives/pm => ../../primitives/pm
-	rawgo.local/primitives/queue => ../../primitives/queue
-	rawgo.local/primitives/quic => ../../primitives/quic
-	rawgo.local/primitives/reconcile => ../../primitives/reconcile
-	rawgo.local/primitives/resilience => ../../primitives/resilience
-	rawgo.local/primitives/store => ../../primitives/store
-	rawgo.local/primitives/telemetry => ../../primitives/telemetry
-	rawgo.local/primitives/unified => ../../primitives/unified
-	rawgo.local/primitives/vault => ../../primitives/vault
-	rawgo.local/primitives/waf => ../../primitives/waf
+	github.com/ericsonweah/rawgo/primitives/access => ../../primitives/access
+	github.com/ericsonweah/rawgo/primitives/acme => ../../primitives/acme
+	github.com/ericsonweah/rawgo/primitives/bridge => ../../primitives/bridge
+	github.com/ericsonweah/rawgo/primitives/discovery => ../../primitives/discovery
+	github.com/ericsonweah/rawgo/primitives/event => ../../primitives/event
+	github.com/ericsonweah/rawgo/primitives/pm => ../../primitives/pm
+	github.com/ericsonweah/rawgo/primitives/queue => ../../primitives/queue
+	github.com/ericsonweah/rawgo/primitives/quic => ../../primitives/quic
+	github.com/ericsonweah/rawgo/primitives/reconcile => ../../primitives/reconcile
+	github.com/ericsonweah/rawgo/primitives/resilience => ../../primitives/resilience
+	github.com/ericsonweah/rawgo/primitives/store => ../../primitives/store
+	github.com/ericsonweah/rawgo/primitives/telemetry => ../../primitives/telemetry
+	github.com/ericsonweah/rawgo/primitives/unified => ../../primitives/unified
+	github.com/ericsonweah/rawgo/primitives/vault => ../../primitives/vault
+	github.com/ericsonweah/rawgo/primitives/waf => ../../primitives/waf
 )

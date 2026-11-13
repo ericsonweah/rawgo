@@ -22,17 +22,17 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/examples/rawx-forge/contracts"
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/access"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/journal"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/rpc"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/vault"
+	"github.com/ericsonweah/rawgo/examples/rawx-forge/contracts"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/rpc"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/vault"
 )
 
 const (

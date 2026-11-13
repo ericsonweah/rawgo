@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/networksimplex"
+	"github.com/ericsonweah/rawgo/primitives/networksimplex"
 )
 
 // NetworkSimplexManager exposes Cunningham's Strongly-Feasible Spanning-Tree Network Simplex
@@ -45,7 +45,7 @@ func (a *App) configureNetworkSimplexIntegration() error {
 		bench, err := networksimplex.Solve(networksimplex.BuildGlobalSupplyChainCirculationBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/networksimplex",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/networksimplex",
 			"solves_served":                    m.solves.Load(),
 			"last_primal_min_cost":             m.lastMinCost.Load(),
 			"spanning_tree_basis_verified":     err == nil && bench.SpanningTreeBasisVerified,

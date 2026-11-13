@@ -1,12 +1,6 @@
-MIT License (Local Candidate — Pending Explicit Maintainer Publication Grant)
+MIT License
 
-Copyright (c) 2026 RawGo Contributors
-
-Note on Publication Status:
-This LICENSE file is prepared as a local release candidate for standalone
-module packaging (`rawgo-bson`). Per RawGo project governance, final public
-module path, copyright holder attribution, and license grant require explicit
-confirmation by the repository owner prior to external publication.
+Copyright (c) 2026 Ericson Weah
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

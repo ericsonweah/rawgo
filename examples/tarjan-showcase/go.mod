@@ -1,7 +1,7 @@
-module rawgo.local/examples/tarjan-showcase
+module github.com/ericsonweah/rawgo/examples/tarjan-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/tarjan v0.1.0
+require github.com/ericsonweah/rawgo/primitives/tarjan v0.1.0
 
-replace rawgo.local/primitives/tarjan => ../../primitives/tarjan
+replace github.com/ericsonweah/rawgo/primitives/tarjan => ../../primitives/tarjan

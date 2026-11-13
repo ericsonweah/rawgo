@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/storage"
+	"github.com/ericsonweah/rawgo/primitives/storage"
 )
 
 type interruptedReader struct {

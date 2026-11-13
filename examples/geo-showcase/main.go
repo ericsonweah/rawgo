@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/geo"
+	"github.com/ericsonweah/rawgo/primitives/geo"
 )
 
 type GeoShowcaseReport struct {

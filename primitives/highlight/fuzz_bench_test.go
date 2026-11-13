@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/highlight"
+	"github.com/ericsonweah/rawgo/primitives/highlight"
 )
 
 func FuzzTokenizeAllLanguages(f *testing.F) {

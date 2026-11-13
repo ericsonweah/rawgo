@@ -1,4 +1,4 @@
-# Performance Report — `rawgo.local/primitives/notify` (`v0.2.0`)
+# Performance Report — `github.com/ericsonweah/rawgo/primitives/notify` (`v0.2.0`)
 
 ## Environment
 

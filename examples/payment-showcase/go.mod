@@ -1,7 +1,7 @@
-module rawgo.local/examples/payment-showcase
+module github.com/ericsonweah/rawgo/examples/payment-showcase
 
 go 1.27
 
-require rawgo.local/primitives/payment v0.1.0
+require github.com/ericsonweah/rawgo/primitives/payment v0.1.0
 
-replace rawgo.local/primitives/payment => ../../primitives/payment
+replace github.com/ericsonweah/rawgo/primitives/payment => ../../primitives/payment

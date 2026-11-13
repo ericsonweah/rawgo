@@ -1,3 +1,3 @@
-module rawgo.local/primitives/sinkhorn
+module github.com/ericsonweah/rawgo/primitives/sinkhorn
 
 go 1.26.1

@@ -1,4 +1,4 @@
-# rawgo.local/primitives/benders
+# github.com/ericsonweah/rawgo/primitives/benders
 
 Zero-dependency standalone Go implementation of **Jacques F. Benders Decomposition** (1962) with **Magnanti-Wong (1981) Core-Point Pareto-Optimal Cut Tightening** for Two-Stage Stochastic and Mixed-Integer Linear Programs:
 

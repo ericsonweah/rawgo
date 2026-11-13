@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/dsp"
-	"rawgo.local/primitives/ica"
+	"github.com/ericsonweah/rawgo/primitives/dsp"
+	"github.com/ericsonweah/rawgo/primitives/ica"
 )
 
 // ICAManager exposes FastICA blind source separation in MVC.

@@ -1,9 +1,9 @@
-# Changelog — `rawgo-editor` (`rawgo.local/primitives/editor`)
+# Changelog — `rawgo-editor` (`github.com/ericsonweah/rawgo/primitives/editor`)
 
 ## `v0.1.0` (2026-11-06)
 
 ### Added
-- **Standalone Go Module (`rawgo.local/primitives/editor`)**:
+- **Standalone Go Module (`github.com/ericsonweah/rawgo/primitives/editor`)**:
   - `TextBuffer` (`document.go`) with UTF-8 validation, CRLF/CR->LF normalization, Byte/Rune/UTF-16/Line/Column coordinate translation, `Selection`, `MoveCaret`, `ApplyTransaction`, reentrancy protection, bounded `Undo`/`Redo` with transaction grouping, `FindLiteral`, `ReplaceLiteral`, and `IndentSelection`.
   - `HighlightCode`, `TokenizeCode`, `LexicalCompletions`, `AnalyzeDiagnostics`, and `ExtensionRegistry` (`highlight.go`) supporting `go`, `javascript`/`typescript`, `html`, `css`, `json`, `markdown`, `sql`, and `shell`.
   - CommonMark-aligned + GFM Markdown parser and safe HTML preview renderer (`markdown.go`) with `SanitizeURL` and `AllowSafeInlineHTML`.

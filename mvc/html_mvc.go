@@ -5,8 +5,8 @@ import (
 	"html/template"
 	"net/http"
 
-	rawhtml "rawgo.local/primitives/html"
-	"rawgo.local/primitives/security"
+	rawhtml "github.com/ericsonweah/rawgo/primitives/html"
+	"github.com/ericsonweah/rawgo/primitives/security"
 )
 
 func registerHTMLTemplateFuncs(funcs template.FuncMap) {

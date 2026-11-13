@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"rawgo.local/primitives/dotenv"
+	"github.com/ericsonweah/rawgo/primitives/dotenv"
 )
 
 // FuzzParseAndResolverSafety feeds arbitrary byte sequences into both strict

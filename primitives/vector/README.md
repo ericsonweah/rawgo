@@ -1,6 +1,6 @@
 # rawgo-vector (`primitives/vector`)
 
-`rawgo.local/primitives/vector` is a 100% zero-third-party-dependency vector embeddings store, multi-layer HNSW approximate nearest-neighbor graph index, `SQ8` scalar quantization engine, and crash-safe CRC32 WAL persistence store for Go applications and RawGo MVC.
+`github.com/ericsonweah/rawgo/primitives/vector` is a 100% zero-third-party-dependency vector embeddings store, multi-layer HNSW approximate nearest-neighbor graph index, `SQ8` scalar quantization engine, and crash-safe CRC32 WAL persistence store for Go applications and RawGo MVC.
 
 ## Capabilities
 

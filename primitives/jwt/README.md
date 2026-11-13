@@ -1,4 +1,4 @@
-# `rawgo-jwt` (`rawgo.local/primitives/jwt`)
+# `rawgo-jwt` (`github.com/ericsonweah/rawgo/primitives/jwt`)
 
 **Production-Grade, 100% Zero-Third-Party-Dependency JWT, JWS, and JWK/JWKS Primitive for Go**
 
@@ -41,7 +41,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/jwt"
+	"github.com/ericsonweah/rawgo/primitives/jwt"
 )
 
 func main() {

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	rawtcp "rawgo.local/primitives/tcp"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
 )
 
 func TestMVCTCPIntegration(t *testing.T) {

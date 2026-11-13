@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/chuliu"
+	"github.com/ericsonweah/rawgo/primitives/chuliu"
 )
 
 func buildSummary() (map[string]any, error) {
@@ -14,7 +14,7 @@ func buildSummary() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"primitive":                 "rawgo.local/primitives/chuliu",
+		"primitive":                 "github.com/ericsonweah/rawgo/primitives/chuliu",
 		"total_weight":              res.TotalWeight,
 		"fulkerson_dual_objective":  res.FulkersonDualObjective,
 		"contraction_levels":        res.ContractionLevels,

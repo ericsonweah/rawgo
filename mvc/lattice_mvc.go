@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/lattice"
+	"github.com/ericsonweah/rawgo/primitives/lattice"
 )
 
 // LatticeManager exposes LLL basis reduction, Babai Nearest-Plane CVP, and SIS collision endpoints in MVC.

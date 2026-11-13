@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/mehrotra"
+	"github.com/ericsonweah/rawgo/primitives/mehrotra"
 )
 
 // MehrotraManager exposes Sanjay Mehrotra's Predictor-Corrector Primal-Dual Path-Following
@@ -46,7 +46,7 @@ func (a *App) configureMehrotraIntegration() error {
 		bench, err := mehrotra.Solve(mehrotra.BuildKleeMintyAndResourceAllocationBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/mehrotra",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/mehrotra",
 			"runs_served":                      m.runs.Load(),
 			"last_primal_objective":            math.Float64frombits(m.lastObjBits.Load()),
 			"complementary_slackness_verified": err == nil && bench.ComplementarySlacknessVerified,

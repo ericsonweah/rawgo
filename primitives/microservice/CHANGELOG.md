@@ -1,4 +1,4 @@
-# Changelog — `rawgo-microservice` (`rawgo.local/primitives/microservice`)
+# Changelog — `rawgo-microservice` (`github.com/ericsonweah/rawgo/primitives/microservice`)
 
 ## `v0.2.0` (2026-11-03)
 

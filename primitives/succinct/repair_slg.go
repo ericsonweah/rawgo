@@ -1,6 +1,6 @@
 package succinct
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/repair
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/repair
 // (Larsson-Moffat Re-Pair Straight-Line Grammar SLG Compressor & Grammar-Space Query Engine).
 
 import (

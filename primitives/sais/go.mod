@@ -1,3 +1,3 @@
-module rawgo.local/primitives/sais
+module github.com/ericsonweah/rawgo/primitives/sais
 
 go 1.26.1

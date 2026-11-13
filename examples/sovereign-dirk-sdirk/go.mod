@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-dirk-sdirk
+module github.com/ericsonweah/rawgo/examples/sovereign-dirk-sdirk
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/dirk v0.1.0
-	rawgo.local/primitives/live v0.10.0
-	rawgo.local/primitives/ode v0.1.0
-	rawgo.local/primitives/radau v0.1.0
-	rawgo.local/primitives/rosenbrock v0.1.0
-	rawgo.local/primitives/router v0.2.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/dirk v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.10.0
+	github.com/ericsonweah/rawgo/primitives/ode v0.1.0
+	github.com/ericsonweah/rawgo/primitives/radau v0.1.0
+	github.com/ericsonweah/rawgo/primitives/rosenbrock v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/dirk => ../../primitives/dirk
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/ode => ../../primitives/ode
-	rawgo.local/primitives/radau => ../../primitives/radau
-	rawgo.local/primitives/rosenbrock => ../../primitives/rosenbrock
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/dirk => ../../primitives/dirk
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/ode => ../../primitives/ode
+	github.com/ericsonweah/rawgo/primitives/radau => ../../primitives/radau
+	github.com/ericsonweah/rawgo/primitives/rosenbrock => ../../primitives/rosenbrock
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

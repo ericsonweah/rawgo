@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/etdrk4"
+	"github.com/ericsonweah/rawgo/primitives/etdrk4"
 )
 
 // ETDRK4Manager exposes Cox-Matthews & Kassam-Trefethen 4th-Order Exponential Time-Differencing
@@ -45,7 +45,7 @@ func (a *App) configureETDRK4Integration() error {
 		bench, err := etdrk4.Integrate(etdrk4.BuildManufacturedFourthOrderBiharmonicBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                           "rawgo.local/primitives/etdrk4",
+			"primitive":                           "github.com/ericsonweah/rawgo/primitives/etdrk4",
 			"integrations_served":                 m.integrations.Load(),
 			"last_grid_modes":                     m.lastGridModes.Load(),
 			"cancellation_free_contour_verified":  err == nil && bench.CancellationFreeContourOK,

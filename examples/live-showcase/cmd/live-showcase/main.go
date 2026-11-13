@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	showcase "rawgo.local/examples/live-showcase"
-	"rawgo.local/primitives/live"
+	showcase "github.com/ericsonweah/rawgo/examples/live-showcase"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 func main() {

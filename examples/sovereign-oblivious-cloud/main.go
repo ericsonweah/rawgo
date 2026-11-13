@@ -9,15 +9,15 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/absinterp"
-	"rawgo.local/primitives/dkg"
-	"rawgo.local/primitives/entropy"
-	"rawgo.local/primitives/fountain"
-	"rawgo.local/primitives/netcalc"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/oram"
-	"rawgo.local/primitives/sessiontype"
-	"rawgo.local/primitives/succinct"
+	"github.com/ericsonweah/rawgo/primitives/absinterp"
+	"github.com/ericsonweah/rawgo/primitives/dkg"
+	"github.com/ericsonweah/rawgo/primitives/entropy"
+	"github.com/ericsonweah/rawgo/primitives/fountain"
+	"github.com/ericsonweah/rawgo/primitives/netcalc"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/oram"
+	"github.com/ericsonweah/rawgo/primitives/sessiontype"
+	"github.com/ericsonweah/rawgo/primitives/succinct"
 )
 
 // ObliviousCloudReport summarizes a full verification cycle across all 9 Oblivious Cloud & Formal primitives.

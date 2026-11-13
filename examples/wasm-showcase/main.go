@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"rawgo.local/primitives/wasm"
+	"github.com/ericsonweah/rawgo/primitives/wasm"
 )
 
 func runWasmShowcase() (uint64, int, error) {

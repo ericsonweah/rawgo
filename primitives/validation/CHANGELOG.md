@@ -1,4 +1,4 @@
-# Changelog — `rawgo-validator` (`rawgo.local/primitives/validation`)
+# Changelog — `rawgo-validator` (`github.com/ericsonweah/rawgo/primitives/validation`)
 
 ## `v0.2.0` (2026-11-04)
 

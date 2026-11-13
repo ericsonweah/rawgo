@@ -17,7 +17,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 func TestSourcesPrecedenceAndFlagSetIntegration(t *testing.T) {

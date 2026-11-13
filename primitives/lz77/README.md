@@ -1,4 +1,4 @@
-# rawgo.local/primitives/lz77
+# github.com/ericsonweah/rawgo/primitives/lz77
 
 Zero-dependency standalone Go primitive implementing **Abraham Lempel, Jacob Ziv & Terry Welch Dictionary Compression & Complexity Analysis (`LZ77` / `LZSS`, `LZW`, `LZ78`)**:
 

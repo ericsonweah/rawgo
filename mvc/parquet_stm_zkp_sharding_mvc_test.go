@@ -9,8 +9,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/parquet"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/parquet"
 )
 
 func TestMVCParquetColumnarArchiveSTMConcurrencyZKPCircuitAndShardingRouterEndToEnd(t *testing.T) {

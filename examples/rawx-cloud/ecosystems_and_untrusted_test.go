@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/rawx-cloud/platform"
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/wasm"
+	"github.com/ericsonweah/rawgo/examples/rawx-cloud/platform"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/wasm"
 )
 
 func TestMultiEcosystemAndUntrustedIsolation(t *testing.T) {

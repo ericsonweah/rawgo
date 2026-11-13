@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/pdhg"
+	"github.com/ericsonweah/rawgo/primitives/pdhg"
 )
 
 // PDHGManager exposes Chambolle-Pock Primal-Dual Hybrid Gradient (PDHG) & Malitsky-Pock Adaptive
@@ -45,7 +45,7 @@ func (a *App) configurePDHGIntegration() error {
 		bench, err := pdhg.Solve(pdhg.Build2DRudinOsherFatemiTVBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                           "rawgo.local/primitives/pdhg",
+			"primitive":                           "github.com/ericsonweah/rawgo/primitives/pdhg",
 			"solves_served":                       m.solves.Load(),
 			"last_iterations":                     m.lastIters.Load(),
 			"step_size_stability_verified":        err == nil && bench.StepSizeStabilityVerified,

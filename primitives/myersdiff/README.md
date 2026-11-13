@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/myersdiff`
+# `github.com/ericsonweah/rawgo/primitives/myersdiff`
 
 Zero-dependency standalone Go primitive implementing **Eugene W. Myers' (1986) $O(N D)$ Greedy & Linear-Space Middle-Snake Divide-and-Conquer Shortest Edit Script (`SES`) / Longest Common Subsequence (`LCS`)**, **Bram Cohen Patience Structural Anchor Diff**, and **Unified Patch (`@@ -a,b +c,d @@`) Lossless Bidirectional Apply/Reverse Verification**.
 

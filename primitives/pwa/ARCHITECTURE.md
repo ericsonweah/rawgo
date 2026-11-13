@@ -4,7 +4,7 @@
 
 `rawgo-pwa` enforces a strict architectural separation between server-side Go coordination and browser-side execution:
 - **Installing a PWA does not execute Go server logic offline.** The Go package validates configuration, generates deterministic browser assets (`manifest.webmanifest`, `sw.js`, `recovery-sw.js`, `client.js`, `client.css`, `offline.html`, `icons/*`), enforces server-side outbox idempotency/reconciliation, and encrypts/delivers outbound RFC 8291 Web Push messages.
-- **No hidden startup side effects**: Importing `rawgo.local/primitives/pwa` or calling `NewEngine` starts zero background goroutines and opens zero network sockets.
+- **No hidden startup side effects**: Importing `github.com/ericsonweah/rawgo/primitives/pwa` or calling `NewEngine` starts zero background goroutines and opens zero network sockets.
 
 ```mermaid
 flowchart LR

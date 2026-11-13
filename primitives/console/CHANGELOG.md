@@ -1,4 +1,4 @@
-# Changelog — `rawgo-console` (`rawgo.local/primitives/console`)
+# Changelog — `rawgo-console` (`github.com/ericsonweah/rawgo/primitives/console`)
 
 ## `v0.1.0` — 2026-11-05
 

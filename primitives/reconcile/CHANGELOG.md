@@ -1,6 +1,6 @@
 # Changelog — `rawgo-reconcile`
 
-All notable changes to `rawgo-reconcile` (`rawgo.local/primitives/reconcile`) are documented in this file.
+All notable changes to `rawgo-reconcile` (`github.com/ericsonweah/rawgo/primitives/reconcile`) are documented in this file.
 
 ## [v0.1.0] — 2026-11-06
 

@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/event"
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/mesh"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/mesh"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // MeshManager integrates primitives/mesh (WireGuard-style Noise protocol handshake,

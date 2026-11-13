@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/nystrom"
-	"rawgo.local/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/nystrom"
+	"github.com/ericsonweah/rawgo/primitives/search"
 )
 
 // NystromManager coordinates Nyström Low-Rank Kernel Spectral Approximation, KRR, and LOOCV verification in MVC.

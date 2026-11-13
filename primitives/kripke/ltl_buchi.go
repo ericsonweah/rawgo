@@ -1,6 +1,6 @@
 // Package kripke includes self-contained LTL-to-Buchi (Gerth-Peled-Vardi-Wolper tableau +
 // degeneralization) and Nested-DFS omega-lasso model checking incorporated from
-// rawgo.local/primitives/buchi per RawGo's zero-dependency policy.
+// github.com/ericsonweah/rawgo/primitives/buchi per RawGo's zero-dependency policy.
 package kripke
 
 import (

@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
 )
 
 func ExampleScheduler_recurrenceAndTimeZones() {

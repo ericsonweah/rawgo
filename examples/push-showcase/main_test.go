@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/push"
+	"github.com/ericsonweah/rawgo/primitives/push"
 )
 
 func TestPushShowcaseEndToEndWorkflowAndSecurityControls(t *testing.T) {

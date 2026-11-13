@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	rawlogger "rawgo.local/primitives/logger"
-	"rawgo.local/primitives/observe"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	rawlogger "github.com/ericsonweah/rawgo/primitives/logger"
+	"github.com/ericsonweah/rawgo/primitives/observe"
 )
 
 func newTestConfig() *config.Config {

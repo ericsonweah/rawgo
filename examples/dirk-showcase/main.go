@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/dirk"
+	"github.com/ericsonweah/rawgo/primitives/dirk"
 )
 
 type ShowcaseOutput struct {

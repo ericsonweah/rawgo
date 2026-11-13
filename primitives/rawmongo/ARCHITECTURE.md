@@ -2,7 +2,7 @@
 
 ## 1. Design Principles
 
-1. **Zero Third-Party & Zero Sibling Dependencies**: `rawgo.local/primitives/rawmongo` is a self-contained Go module using only the Go standard library. It has zero `require` and zero `replace` directives in `go.mod`.
+1. **Zero Third-Party & Zero Sibling Dependencies**: `github.com/ericsonweah/rawgo/primitives/rawmongo` is a self-contained Go module using only the Go standard library. It has zero `require` and zero `replace` directives in `go.mod`.
 2. **Explicit Resource Lifecycle**: Neither importing `rawmongo` nor calling `NewClient` opens TCP sockets or starts background goroutines. Network dialing happens only when `Connect(ctx)` or a database command is executed, and `Close(ctx)` deterministically drains logical sessions (`endSessions`) and closes all pooled connections.
 3. **Full Native Escape Hatch**: Every high-level ORM abstraction (`Model[T]`, `Repository[T]`, `ModelQuery[T]`, `PipelineBuilder`) exposes the underlying `*Database`, `*Collection`, `*Cursor`, and raw BSON `D`/`Raw` wire representations so developers never lose access to native MongoDB capabilities.
 

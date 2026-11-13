@@ -9,13 +9,13 @@ import (
 	"os"
 	"strings"
 
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/cdcl"
-	"rawgo.local/primitives/earley"
-	"rawgo.local/primitives/live"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/ukkonen"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/cdcl"
+	"github.com/ericsonweah/rawgo/primitives/earley"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/ukkonen"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // GrammarAuditRow represents a row in the Stratosphere v0.7 LiveDataGrid for CFG protocol verification runs.

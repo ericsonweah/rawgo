@@ -1,6 +1,6 @@
 # RawGo
 
-**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack application ecosystem for Go. It provides self-contained standalone primitives and an opinionated MVC framework (`rawgo.local/mvc`) composed directly from those same primitives through their public APIs.
+**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack application ecosystem for Go. It provides self-contained standalone primitives and an opinionated MVC framework (`github.com/ericsonweah/rawgo/mvc`) composed directly from those same primitives through their public APIs.
 
 ---
 
@@ -23,7 +23,7 @@
 1. **Zero Third-Party Dependencies**: All RawGo source, runtime, tests, generators, examples, and frontend assets use only the Go standard library/toolchain (`go1.27.3`) and native vanilla HTML, CSS, and JavaScript. No `golang.org/x/...` packages, npm packages, bundlers, or vendored third-party code are used.
 2. **Independent, Self-Contained Primitives**: Every standalone primitive under `primitives/<name>` is an independent Go module with zero `require` directives. No primitive imports or depends on another RawGo primitive, a shared RawGo runtime, or MVC infrastructure.
 3. **Native Go Interoperability**: Integration boundaries use standard Go contracts (`http.Handler`, `context.Context`, `io.Reader`, `io.Writer`, `log/slog`, `io/fs`) and focused consumer-defined interfaces.
-4. **MVC Through Composition**: The `mvc` module (`rawgo.local/mvc`) composes the standalone primitives through their public APIs without forking primitive implementations.
+4. **MVC Through Composition**: The `mvc` module (`github.com/ericsonweah/rawgo/mvc`) composes the standalone primitives through their public APIs without forking primitive implementations.
 5. **Explicit Resource Lifecycle**: Importing any primitive never starts background goroutines, opens network sockets, or mutates global application state. Resources start and stop explicitly with `context.Context` propagation.
 
 ---
@@ -225,41 +225,41 @@ RawGo/
     ├── pdf-showcase/         # Standalone rawgo-pdf ISO 32000-1 PDF 1.7 invoice/report generation, FlateDecode & stream inspection showcase
     ├── image-showcase/       # Standalone rawgo-image Lanczos-3 resize, LQIP data URI & Core Web Vitals priority <img>/<picture> markup showcase
     ├── test-showcase/        # Standalone rawgo-test assertions, Spy, FakeClock, dual-mode HTTP, golden snapshots, synctest & property shrinking showcase
-    ├── nexos-showcase/       # Standalone rawgo.local/primitives/nexosjs R1.49 full-stack meta-framework, epoch recovery, action engine & browser runtime showcase
-    ├── iam-showcase/         # Standalone rawgo.local/primitives/iam SCIM 2.0 provisioning, SAML 2.0 XSW-hardened assertion validation & directory reconciliation showcase
-    ├── compliance-showcase/  # Standalone rawgo.local/primitives/compliance PII/PHI/PCI classifier, lineage DAG, GDPR Art. 17 crypto-shredding & Ed25519 evidence bundle showcase
-    ├── sbom-showcase/        # Standalone rawgo.local/primitives/sbom SPDX 2.3, CycloneDX 1.5, DSSE v1.0 / SLSA v1.0 provenance & release admission showcase
-    ├── disruptor-showcase/   # Standalone rawgo.local/primitives/disruptor lock-free RingBuffer & price-time priority Limit-Order Book (LOB) matching showcase
-    ├── schemareg-showcase/   # Standalone rawgo.local/primitives/schemareg FULL_TRANSITIVE schema registry, upcaster/downcaster & CDC log miner showcase
-    ├── geodb-showcase/       # Standalone rawgo.local/primitives/geodb EU-ONLY/US-ONLY sovereignty compiler, latency split & causal Read-Your-Own-Writes showcase
-    ├── voronoi-showcase/     # Standalone rawgo.local/primitives/voronoi Bounded Voronoi Polygon Clipping, Stuart Lloyd CVT Gersho Energy Descent & Robin Sibson C^1 Natural-Neighbor showcase
-    ├── riccati-showcase/     # Standalone rawgo.local/primitives/riccati Continuous-Time CARE (Roberts Sign + Kleinman) & Discrete-Time DARE (Symplectic Doubling + Hewer) LQR Bellman showcase
-    ├── chowliu-showcase/     # Standalone rawgo.local/primitives/chowliu Maximum-Weight Mutual-Information Tree, Cayley Spanning-Tree Global Min-KL Proof & Judea Pearl Tree BP showcase
-    ├── mcts-showcase/        # Standalone rawgo.local/primitives/mcts Kocsis-Szepesvári UCT, AlphaZero PUCT & Gelly-Silver MC-RAVE (AMAF) + Alpha-Beta Minimax & Nim Sprague-Grundy showcase
-    ├── chuliu-showcase/      # Standalone rawgo.local/primitives/chuliu Chu-Liu / Edmonds Minimum Rooted Directed Arborescence & Fulkerson Dual Cut-Packing Strong Duality showcase
-    ├── mehrotra-showcase/    # Standalone rawgo.local/primitives/mehrotra Sanjay Mehrotra Predictor-Corrector Primal-Dual Interior-Point LP & Markowitz Simplex QP showcase
-    ├── buchi-showcase/       # Standalone rawgo.local/primitives/buchi LTL-to-Büchi Tableau Compilation & Nested-DFS Peterson Mutual-Exclusion / Starvation-Freedom Model Checker showcase
-    ├── ldpc-showcase/        # Standalone rawgo.local/primitives/ldpc Gallager Girth-6 LDPC Systematic GF(2) Generator, LLR Sum-Product / Min-Sum BP & ML Coset Verifier showcase
-    ├── vf2-showcase/         # Standalone rawgo.local/primitives/vf2 Petersen |Aut|=120 Isomorphism & 1-WL Regular-Graph Separation showcase
-    ├── pade-showcase/        # Standalone rawgo.local/primitives/pade Higham [13/13] Matrix Exponential, Sidje phi_1(tA)b & [4/4] Analytic Continuation showcase
-    ├── pdr-showcase/         # Standalone rawgo.local/primitives/pdr IC3 / Property-Directed Reachability Non-1-Inductive Invariant & Hazard Counterexample showcase
-    ├── polar-showcase/       # Standalone rawgo.local/primitives/polar Arıkan Channel Polarization & Tal-Vardy CRC-8 CA-SCL (L=8) vs SC showcase
-    ├── dlx-showcase/         # Standalone rawgo.local/primitives/dlx Knuth 6x7 Exact Cover, 4x4 Shidoku Uniqueness & 92 8-Queens Algorithm C showcase
-    ├── broyden-showcase/     # Standalone rawgo.local/primitives/broyden Good/Bad Rank-1 Broyden Sherman-Morrison & Anderson AA(m) Chandrasekhar H-Equation showcase
-    ├── smt-showcase/         # Standalone rawgo.local/primitives/smt Lazy DPLL(T) Nelson-Oppen f^3(a)=a & f^5(a)=a QF_EUF UNSAT + Job-Shop QF_IDL showcase
-    ├── ntt-showcase/         # Standalone rawgo.local/primitives/ntt 2-Prime Garner CRT Convolution, FIPS 204 ML-DSA/Dilithium psi-Twisted NTT & Kyber Ring showcase
-    ├── planarity-showcase/   # Standalone rawgo.local/primitives/planarity Icosahedron Genus-0 Rotation Embedding & Petersen K3,3 / Subdivided K5 Kuratowski Witness showcase
-    ├── sdp-showcase/         # Standalone rawgo.local/primitives/sdp HKM Primal-Dual PSD Cone, Goemans-Williamson C5/Petersen MAX-CUT & Lovász theta(C5)=sqrt(5) showcase
-    ├── fst-showcase/         # Standalone rawgo.local/primitives/fst Daciuk-Mihov Minimal Subsequential FST & Mohri Tropical/Log Semiring 3-State Epsilon-Filter WFST showcase
-    ├── dg-showcase/          # Standalone rawgo.local/primitives/dg Degree-3 4th-Order LGL Nodal Discontinuous Galerkin & Burgers Cockburn-Shu TVB Shock showcase
-    ├── bronkerbosch-showcase/# Standalone rawgo.local/primitives/bronkerbosch Moon-Moser K_{3,3,3} 27 Maximal Cliques, Degeneracy Bound & Östergård Weighted Clique showcase
-    ├── pdhg-showcase/        # Standalone rawgo.local/primitives/pdhg Chambolle-Pock 2D ROF-TV, Outlier-Robust L1-TV & Basis Pursuit Saddle-Point showcase
-    ├── bch-showcase/         # Standalone rawgo.local/primitives/bch BCH(15,7,2) & BCH(63,45,3) GF(2^m) Cyclic Encoding, Berlekamp-Massey & Chien Search showcase
-    ├── fmm-showcase/         # Standalone rawgo.local/primitives/fmm Greengard-Rokhlin 2D Adaptive Quadtree Fast Multipole & Spectral Order-p Convergence showcase
-    ├── sylvester-showcase/   # Standalone rawgo.local/primitives/sylvester Bartels-Stewart Real-Schur Continuous AX+XB=C & Discrete AXB+X=C Observer showcase
-    ├── gentzen-showcase/     # Standalone rawgo.local/primitives/gentzen Gentzen LK/LJ Sequent Calculus, Hauptsatz Cut-Elimination, Peirce Kripke Countermodel & Craig Interpolation showcase
-    ├── gaussquad-showcase/   # Standalone rawgo.local/primitives/gaussquad Golub-Welsch 5-Family Orthogonal Quadrature & Embedded Adaptive Gauss-Kronrod G7-K15 showcase
-    ├── parareal-showcase/    # Standalone rawgo.local/primitives/parareal Lions-Maday-Turinici Parallel-in-Time Coarse-Fine Predictor-Corrector (#300 Tercentennial) showcase
+    ├── nexos-showcase/       # Standalone github.com/ericsonweah/rawgo/primitives/nexosjs R1.49 full-stack meta-framework, epoch recovery, action engine & browser runtime showcase
+    ├── iam-showcase/         # Standalone github.com/ericsonweah/rawgo/primitives/iam SCIM 2.0 provisioning, SAML 2.0 XSW-hardened assertion validation & directory reconciliation showcase
+    ├── compliance-showcase/  # Standalone github.com/ericsonweah/rawgo/primitives/compliance PII/PHI/PCI classifier, lineage DAG, GDPR Art. 17 crypto-shredding & Ed25519 evidence bundle showcase
+    ├── sbom-showcase/        # Standalone github.com/ericsonweah/rawgo/primitives/sbom SPDX 2.3, CycloneDX 1.5, DSSE v1.0 / SLSA v1.0 provenance & release admission showcase
+    ├── disruptor-showcase/   # Standalone github.com/ericsonweah/rawgo/primitives/disruptor lock-free RingBuffer & price-time priority Limit-Order Book (LOB) matching showcase
+    ├── schemareg-showcase/   # Standalone github.com/ericsonweah/rawgo/primitives/schemareg FULL_TRANSITIVE schema registry, upcaster/downcaster & CDC log miner showcase
+    ├── geodb-showcase/       # Standalone github.com/ericsonweah/rawgo/primitives/geodb EU-ONLY/US-ONLY sovereignty compiler, latency split & causal Read-Your-Own-Writes showcase
+    ├── voronoi-showcase/     # Standalone github.com/ericsonweah/rawgo/primitives/voronoi Bounded Voronoi Polygon Clipping, Stuart Lloyd CVT Gersho Energy Descent & Robin Sibson C^1 Natural-Neighbor showcase
+    ├── riccati-showcase/     # Standalone github.com/ericsonweah/rawgo/primitives/riccati Continuous-Time CARE (Roberts Sign + Kleinman) & Discrete-Time DARE (Symplectic Doubling + Hewer) LQR Bellman showcase
+    ├── chowliu-showcase/     # Standalone github.com/ericsonweah/rawgo/primitives/chowliu Maximum-Weight Mutual-Information Tree, Cayley Spanning-Tree Global Min-KL Proof & Judea Pearl Tree BP showcase
+    ├── mcts-showcase/        # Standalone github.com/ericsonweah/rawgo/primitives/mcts Kocsis-Szepesvári UCT, AlphaZero PUCT & Gelly-Silver MC-RAVE (AMAF) + Alpha-Beta Minimax & Nim Sprague-Grundy showcase
+    ├── chuliu-showcase/      # Standalone github.com/ericsonweah/rawgo/primitives/chuliu Chu-Liu / Edmonds Minimum Rooted Directed Arborescence & Fulkerson Dual Cut-Packing Strong Duality showcase
+    ├── mehrotra-showcase/    # Standalone github.com/ericsonweah/rawgo/primitives/mehrotra Sanjay Mehrotra Predictor-Corrector Primal-Dual Interior-Point LP & Markowitz Simplex QP showcase
+    ├── buchi-showcase/       # Standalone github.com/ericsonweah/rawgo/primitives/buchi LTL-to-Büchi Tableau Compilation & Nested-DFS Peterson Mutual-Exclusion / Starvation-Freedom Model Checker showcase
+    ├── ldpc-showcase/        # Standalone github.com/ericsonweah/rawgo/primitives/ldpc Gallager Girth-6 LDPC Systematic GF(2) Generator, LLR Sum-Product / Min-Sum BP & ML Coset Verifier showcase
+    ├── vf2-showcase/         # Standalone github.com/ericsonweah/rawgo/primitives/vf2 Petersen |Aut|=120 Isomorphism & 1-WL Regular-Graph Separation showcase
+    ├── pade-showcase/        # Standalone github.com/ericsonweah/rawgo/primitives/pade Higham [13/13] Matrix Exponential, Sidje phi_1(tA)b & [4/4] Analytic Continuation showcase
+    ├── pdr-showcase/         # Standalone github.com/ericsonweah/rawgo/primitives/pdr IC3 / Property-Directed Reachability Non-1-Inductive Invariant & Hazard Counterexample showcase
+    ├── polar-showcase/       # Standalone github.com/ericsonweah/rawgo/primitives/polar Arıkan Channel Polarization & Tal-Vardy CRC-8 CA-SCL (L=8) vs SC showcase
+    ├── dlx-showcase/         # Standalone github.com/ericsonweah/rawgo/primitives/dlx Knuth 6x7 Exact Cover, 4x4 Shidoku Uniqueness & 92 8-Queens Algorithm C showcase
+    ├── broyden-showcase/     # Standalone github.com/ericsonweah/rawgo/primitives/broyden Good/Bad Rank-1 Broyden Sherman-Morrison & Anderson AA(m) Chandrasekhar H-Equation showcase
+    ├── smt-showcase/         # Standalone github.com/ericsonweah/rawgo/primitives/smt Lazy DPLL(T) Nelson-Oppen f^3(a)=a & f^5(a)=a QF_EUF UNSAT + Job-Shop QF_IDL showcase
+    ├── ntt-showcase/         # Standalone github.com/ericsonweah/rawgo/primitives/ntt 2-Prime Garner CRT Convolution, FIPS 204 ML-DSA/Dilithium psi-Twisted NTT & Kyber Ring showcase
+    ├── planarity-showcase/   # Standalone github.com/ericsonweah/rawgo/primitives/planarity Icosahedron Genus-0 Rotation Embedding & Petersen K3,3 / Subdivided K5 Kuratowski Witness showcase
+    ├── sdp-showcase/         # Standalone github.com/ericsonweah/rawgo/primitives/sdp HKM Primal-Dual PSD Cone, Goemans-Williamson C5/Petersen MAX-CUT & Lovász theta(C5)=sqrt(5) showcase
+    ├── fst-showcase/         # Standalone github.com/ericsonweah/rawgo/primitives/fst Daciuk-Mihov Minimal Subsequential FST & Mohri Tropical/Log Semiring 3-State Epsilon-Filter WFST showcase
+    ├── dg-showcase/          # Standalone github.com/ericsonweah/rawgo/primitives/dg Degree-3 4th-Order LGL Nodal Discontinuous Galerkin & Burgers Cockburn-Shu TVB Shock showcase
+    ├── bronkerbosch-showcase/# Standalone github.com/ericsonweah/rawgo/primitives/bronkerbosch Moon-Moser K_{3,3,3} 27 Maximal Cliques, Degeneracy Bound & Östergård Weighted Clique showcase
+    ├── pdhg-showcase/        # Standalone github.com/ericsonweah/rawgo/primitives/pdhg Chambolle-Pock 2D ROF-TV, Outlier-Robust L1-TV & Basis Pursuit Saddle-Point showcase
+    ├── bch-showcase/         # Standalone github.com/ericsonweah/rawgo/primitives/bch BCH(15,7,2) & BCH(63,45,3) GF(2^m) Cyclic Encoding, Berlekamp-Massey & Chien Search showcase
+    ├── fmm-showcase/         # Standalone github.com/ericsonweah/rawgo/primitives/fmm Greengard-Rokhlin 2D Adaptive Quadtree Fast Multipole & Spectral Order-p Convergence showcase
+    ├── sylvester-showcase/   # Standalone github.com/ericsonweah/rawgo/primitives/sylvester Bartels-Stewart Real-Schur Continuous AX+XB=C & Discrete AXB+X=C Observer showcase
+    ├── gentzen-showcase/     # Standalone github.com/ericsonweah/rawgo/primitives/gentzen Gentzen LK/LJ Sequent Calculus, Hauptsatz Cut-Elimination, Peirce Kripke Countermodel & Craig Interpolation showcase
+    ├── gaussquad-showcase/   # Standalone github.com/ericsonweah/rawgo/primitives/gaussquad Golub-Welsch 5-Family Orthogonal Quadrature & Embedded Adaptive Gauss-Kronrod G7-K15 showcase
+    ├── parareal-showcase/    # Standalone github.com/ericsonweah/rawgo/primitives/parareal Lions-Maday-Turinici Parallel-in-Time Coarse-Fine Predictor-Corrector (#300 Tercentennial) showcase
     ├── enterprise-cloud/     # Flagship Multi-Tenant Enterprise Control Plane uniting NexosJS v0.2.0 (RSC Flight, Nested Layouts, Out-of-Order Suspense), IAM SCIM/SAML, Compliance Crypto-Shredding, SBOM/SLSA, Disruptor LOB + Ledger, GeoDB EU-ONLY, Hybrid RAG, PBFT + Raft, WAF + Chaos & Live Flamegraphs
     ├── sovereign-exchange/   # Flagship Sovereign FinTech Exchange, Clearinghouse & Treasury Platform uniting Multi-Symbol LMAX Disruptor LOB (BTC-USD, ETH-USD), Double-Entry Clearinghouse + Merkle StateRoot, Beaver-Triple MPC Dark-Pool, R1CS/QAP ZKP Proof-of-Solvency, MiCA/CFTC GeoDB Sovereignty, SchemaReg v1->v2 CDC, IAM/Compliance Crypto-Shredding, PBFT 3f+1 Finality & NexosJS v0.2.0 Live Trading Terminal
     ├── sovereign-healthcare/ # Flagship Sovereign Healthcare, Genomics & Federated Clinical AI Platform uniting DP Federated Learning + k-Anonymity, Reverse-Mode Tensor Autograd + INT8 Quantization, Paillier FHE Encrypted Biomarker Tally, BWT/FM-Index + Myers Bit-Parallel Genomic Search, Roaring Cohort Bitmaps, EHDS/HIPAA GeoDB Residency, HIPAA PHI Crypto-Shredding & NexosJS v0.2.0 Clinical Portal
@@ -489,4 +489,11 @@ cd mvc && GOWORK=off go run ./cmd/rawgo pdf-inspect --self-test
 cd mvc && GOWORK=off go run ./cmd/rawgo image-inspect --self-test
 cd mvc && GOWORK=off go run ./cmd/rawgo nexos-inspect -area overview
 cd mvc && GOWORK=off go run ./cmd/rawgo release-prepare --self-test
+
+# 9. External Network Staging, Multi-OS Qualification & v0.x Release Cut (github.com/ericsonweah/rawgo, MIT License)
+cd mvc && GOWORK=off go run ./cmd/rawgo staging-check --self-test
+cd mvc && GOWORK=off go run ./cmd/rawgo staging-check --live
+cd mvc && GOWORK=off go run ./cmd/rawgo release-prepare --root .. --out ../dist/release --target-namespace github.com/ericsonweah/rawgo --mvc-version v0.1.0 --strip-local-replaces --verify
+bash scripts/qualify_linux_host.sh
+pwsh -File scripts/qualify_windows.ps1
 ```

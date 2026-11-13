@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/suurballe`
+# `github.com/ericsonweah/rawgo/primitives/suurballe`
 
 Zero-dependency standalone Go primitive implementing **J. W. Suurballe (1974) & Suurballe-Tarjan (1984) Minimum-Total-Cost Disjoint Shortest Path Pairs** ($O(E + V \log V)$ reduced-cost residual reweighting and interlacing path uncrossing for 1+1 diverse network protection routing) with Menger cut-separation and exhaustive/LP optimality cross-verification.
 

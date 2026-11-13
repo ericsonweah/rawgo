@@ -1,3 +1,3 @@
-module rawgo.local/primitives/helpers
+module github.com/ericsonweah/rawgo/primitives/helpers
 
 go 1.27

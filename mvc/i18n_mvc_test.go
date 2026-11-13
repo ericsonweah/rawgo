@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/i18n"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/i18n"
 )
 
 func TestMVCI18nIntegration_Negotiation_Operations_AndBrowserBundle(t *testing.T) {

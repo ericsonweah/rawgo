@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/jwt"
+	"github.com/ericsonweah/rawgo/primitives/jwt"
 )
 
 // ShowcaseReport summarizes the standalone jwt-showcase execution.

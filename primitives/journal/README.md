@@ -1,7 +1,7 @@
-# `rawgo-journal` (`rawgo.local/primitives/journal`)
+# `rawgo-journal` (`github.com/ericsonweah/rawgo/primitives/journal`)
 
 **Version**: `v0.1.0`  
-**Module Path**: `rawgo.local/primitives/journal`  
+**Module Path**: `github.com/ericsonweah/rawgo/primitives/journal`  
 **Dependencies**: Zero third-party packages; zero RawGo sibling imports (`go 1.27` standard library only).
 
 `rawgo-journal` is RawGo's standalone, segmented, binary append-and-replay durable record log. It provides ordered sequence assignment, explicit durability policies, atomic multi-record batches, derived sparse/dense offset indexing, concurrent point/range/replay/streaming reads, live tail following, durable consumer checkpoints, crash-safe segment retention, and deterministic recovery and repair tooling.
@@ -70,7 +70,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/journal"
 )
 
 func main() {

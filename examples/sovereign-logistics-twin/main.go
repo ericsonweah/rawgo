@@ -7,14 +7,14 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/causal"
-	"rawgo.local/primitives/mechanism"
-	"rawgo.local/primitives/opt"
-	"rawgo.local/primitives/pareto"
-	"rawgo.local/primitives/pgm"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sim"
-	"rawgo.local/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/causal"
+	"github.com/ericsonweah/rawgo/primitives/mechanism"
+	"github.com/ericsonweah/rawgo/primitives/opt"
+	"github.com/ericsonweah/rawgo/primitives/pareto"
+	"github.com/ericsonweah/rawgo/primitives/pgm"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/view"
 )
 
 // LogisticsTwinAuditReport summarizes the end-to-end verification of the Global Supply-Chain Digital Twin,

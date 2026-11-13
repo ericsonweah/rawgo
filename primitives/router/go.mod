@@ -1,3 +1,3 @@
-module rawgo.local/primitives/router
+module github.com/ericsonweah/rawgo/primitives/router
 
 go 1.27

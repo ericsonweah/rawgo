@@ -1,3 +1,3 @@
-module rawgo.local/primitives/support
+module github.com/ericsonweah/rawgo/primitives/support
 
 go 1.27

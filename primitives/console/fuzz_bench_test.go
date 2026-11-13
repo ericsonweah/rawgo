@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/console"
 )
 
 func FuzzParseAndExecute(f *testing.F) {

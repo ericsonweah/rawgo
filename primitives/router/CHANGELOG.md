@@ -1,6 +1,6 @@
 # Changelog — `rawgo-routes` (`primitives/router`)
 
-All notable changes to `rawgo.local/primitives/router` are documented in this file.
+All notable changes to `github.com/ericsonweah/rawgo/primitives/router` are documented in this file.
 
 ## [v0.2.0] — 2026-11-06
 

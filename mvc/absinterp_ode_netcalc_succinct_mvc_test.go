@@ -8,12 +8,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/absinterp"
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/netcalc"
-	"rawgo.local/primitives/quic"
-	"rawgo.local/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/absinterp"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/netcalc"
+	"github.com/ericsonweah/rawgo/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/sim"
 )
 
 func TestMVCAbsInterpDBMFixpointODESymplecticNetCalcPBOOAndSuccinctWaveletEndToEnd(t *testing.T) {

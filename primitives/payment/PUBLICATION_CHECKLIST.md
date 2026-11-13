@@ -8,4 +8,4 @@
 | Fuzzing & benchmark evidence | Verified | [`PERFORMANCE.md`](PERFORMANCE.md) & [`fuzz_bench_test.go`](fuzz_bench_test.go) |
 | Standalone consumer demonstration | Verified | [`examples/payment-showcase`](../../examples/payment-showcase) |
 | MVC composition via public API | Verified | [`mvc/payment_mvc.go`](../../mvc/payment_mvc.go) & [`mvc/payment_mvc_test.go`](../../mvc/payment_mvc_test.go) |
-| Unresolved public release metadata | Disclosed | Module path uses local candidate `rawgo.local/primitives/payment` pending user-supplied public domain/repository owner and license |
+| Unresolved public release metadata | Disclosed | Module path uses local candidate `github.com/ericsonweah/rawgo/primitives/payment` pending user-supplied public domain/repository owner and license |

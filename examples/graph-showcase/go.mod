@@ -1,7 +1,7 @@
-module rawgo.local/examples/graph-showcase
+module github.com/ericsonweah/rawgo/examples/graph-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/graph v0.0.0
+require github.com/ericsonweah/rawgo/primitives/graph v0.0.0
 
-replace rawgo.local/primitives/graph => ../../primitives/graph
+replace github.com/ericsonweah/rawgo/primitives/graph => ../../primitives/graph

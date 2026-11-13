@@ -1,11 +1,11 @@
-# `rawgo-js` (`rawgo.local/primitives/js`)
+# `rawgo-js` (`github.com/ericsonweah/rawgo/primitives/js`)
 
 `rawgo-js` is RawGo's standalone, zero-dependency browser JavaScript foundation for progressively enhancing server-rendered HTML through vanilla JavaScript and native browser APIs.
 
 It works in three equally supported modes:
 1. **Plain HTML / Static Files (No Go Required)**: Load `rawgo-js.mjs` (or focused submodules `reactivity.mjs`, `dom.mjs`, `http.mjs`, `enhance.mjs`, `diagnostics.mjs`) via ES modules, or load `rawgo-js.iife.js` via a classic `<script>` tag (`window.RawGoJS`).
 2. **Standalone Go `net/http` Applications**: Mount `js.NewAssetHandler("/_js")`, emit `<script type="importmap">` and SRI-verified `<script type="module">` tags via `js.ImportMapHTML` and `js.ScriptTagHTML`, and serialize state or `422` validation responses via `js.StateScriptHTML` and `js.WriteValidationErrors`.
-3. **RawGo MVC (`rawgo.local/mvc`)**: Automatically served under `/_js/` with view helpers `rawgoJSImportMap`, `rawgoJSScriptTag`, and `rawgoJSState`.
+3. **RawGo MVC (`github.com/ericsonweah/rawgo/mvc`)**: Automatically served under `/_js/` with view helpers `rawgoJSImportMap`, `rawgoJSScriptTag`, and `rawgoJSState`.
 
 ---
 
@@ -59,7 +59,7 @@ import (
 	"html/template"
 	"net/http"
 
-	"rawgo.local/primitives/js"
+	"github.com/ericsonweah/rawgo/primitives/js"
 )
 
 func main() {

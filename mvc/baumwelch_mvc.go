@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/baumwelch"
-	"rawgo.local/primitives/telemetry"
+	"github.com/ericsonweah/rawgo/primitives/baumwelch"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
 )
 
 // BaumWelchManager exposes Baum-Welch Forward-Backward EM HMM training and Viterbi decoding in MVC.

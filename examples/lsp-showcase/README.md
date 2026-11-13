@@ -1,6 +1,6 @@
-# `rawgo.local/examples/lsp-showcase`
+# `github.com/ericsonweah/rawgo/examples/lsp-showcase`
 
-Ordinary-Go standalone showcase for `rawgo.local/primitives/lsp` (zero `mvc` imports).
+Ordinary-Go standalone showcase for `github.com/ericsonweah/rawgo/primitives/lsp` (zero `mvc` imports).
 
 Demonstrates:
 1. Indexing a mini full-stack workspace containing Go HTTP routes, a Go Live component (`OrderCounter`), Blade HTML templates with UTF-16 emoji surrogate pairs, i18n JSON locale catalogs (`en`, `fr`), `.env`, and `.env.example`.

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"rawgo.local/primitives/colors"
+	"github.com/ericsonweah/rawgo/primitives/colors"
 )
 
 func FuzzSanitize(f *testing.F) {

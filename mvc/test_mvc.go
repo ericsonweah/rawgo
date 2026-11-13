@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	rawtest "rawgo.local/primitives/test"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	rawtest "github.com/ericsonweah/rawgo/primitives/test"
 )
 
-// TestHarness bundles an isolated MVC *App with rawgo.local/primitives/test HTTP clients
+// TestHarness bundles an isolated MVC *App with github.com/ericsonweah/rawgo/primitives/test HTTP clients
 // and resource cleanup for full-stack integration tests.
 type TestHarness struct {
 	TB             testing.TB
@@ -21,7 +21,7 @@ type TestHarness struct {
 }
 
 // NewTestHarness creates an isolated MVC App backed by a temporary directory and returns
-// a TestHarness wired with rawgo.local/primitives/test in-process and optional loopback clients.
+// a TestHarness wired with github.com/ericsonweah/rawgo/primitives/test in-process and optional loopback clients.
 // All resources (including App.Shutdown) are registered with tb.Cleanup.
 func NewTestHarness(tb testing.TB, opts Options, enableLoopback bool) *TestHarness {
 	tb.Helper()

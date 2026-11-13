@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/feature"
+	"github.com/ericsonweah/rawgo/primitives/feature"
 )
 
 func NewShowcaseHandler() http.Handler {

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 func TestTransactionsDurabilityWALRecoveryAndRollback(t *testing.T) {

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/telemetry`
+# `github.com/ericsonweah/rawgo/primitives/telemetry`
 
 Zero-dependency, OpenTelemetry-compatible distributed tracing, W3C Trace Context (`traceparent` / `tracestate`) & Envelope v1 propagation, OTLP/JSON export, multi-node trace waterfalls, and cluster flamegraphs for Go applications.
 

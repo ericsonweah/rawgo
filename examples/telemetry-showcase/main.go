@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"rawgo.local/primitives/telemetry"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
 )
 
 func runDemo() (*telemetry.TraceWaterfall, *telemetry.FlamegraphReport, []byte, error) {

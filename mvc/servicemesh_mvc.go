@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/proxy"
-	"rawgo.local/primitives/servicemesh"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/proxy"
+	"github.com/ericsonweah/rawgo/primitives/servicemesh"
 )
 
 // ServiceMeshManager integrates the standalone xDS-Style Control Plane and P2C/Peak-EWMA

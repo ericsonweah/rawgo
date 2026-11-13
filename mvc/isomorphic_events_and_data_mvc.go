@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/rawmongo"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 // IsomorphicQuerySpec defines a backend-agnostic query contract executable across

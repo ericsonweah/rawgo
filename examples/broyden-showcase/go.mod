@@ -1,7 +1,7 @@
-module rawgo.local/examples/broyden-showcase
+module github.com/ericsonweah/rawgo/examples/broyden-showcase
 
 go 1.26
 
-require rawgo.local/primitives/broyden v0.0.0
+require github.com/ericsonweah/rawgo/primitives/broyden v0.0.0
 
-replace rawgo.local/primitives/broyden => ../../primitives/broyden
+replace github.com/ericsonweah/rawgo/primitives/broyden => ../../primitives/broyden

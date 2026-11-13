@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"rawgo.local/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/notify"
 )
 
 func TestNotifyShowcaseScenarios(t *testing.T) {

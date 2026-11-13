@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/sais`
+# `github.com/ericsonweah/rawgo/primitives/sais`
 
 Zero-third-party-dependency **Ge Nong, Sen Zhang & Wai Hong Chan (2009/2011)** $O(N)$ linear-time **Suffix Array by Induced Sorting (`SA-IS`)**, **Kasai et al. (2001)** $O(N)$ Longest Common Prefix (`LCP`) array, $O(1)$ Sparse-Table `RMQ` Longest-Common-Extension (`LCE`) queries, Burrows-Wheeler Transform (`BWT`), distinct-substring counting, and $O(|P| \log N)$ binary-search pattern matching.
 

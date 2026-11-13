@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/entropy"
+	"github.com/ericsonweah/rawgo/primitives/entropy"
 )
 
 type compressRequest struct {

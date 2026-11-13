@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/fountain"
+	"github.com/ericsonweah/rawgo/primitives/fountain"
 )
 
 func main() {

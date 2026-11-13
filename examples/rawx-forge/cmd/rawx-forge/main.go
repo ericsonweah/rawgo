@@ -11,11 +11,11 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/examples/rawx-forge/agent"
-	"rawgo.local/examples/rawx-forge/contracts"
-	"rawgo.local/examples/rawx-forge/control"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/queue"
+	"github.com/ericsonweah/rawgo/examples/rawx-forge/agent"
+	"github.com/ericsonweah/rawgo/examples/rawx-forge/contracts"
+	"github.com/ericsonweah/rawgo/examples/rawx-forge/control"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 )
 
 func main() {

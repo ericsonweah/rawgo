@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/ldpc"
+	"github.com/ericsonweah/rawgo/primitives/ldpc"
 )
 
 // LDPCManager exposes Robert Gallager Low-Density Parity-Check (LDPC) GF(2) systematic generator
@@ -45,7 +45,7 @@ func (a *App) configureLDPCIntegration() error {
 		bench, err := ldpc.Decode(ldpc.BuildGirth6GallagerLDPCBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                        "rawgo.local/primitives/ldpc",
+			"primitive":                        "github.com/ericsonweah/rawgo/primitives/ldpc",
 			"runs_served":                      m.runs.Load(),
 			"last_iterations_executed":         m.lastIters.Load(),
 			"generator_orthogonality_verified": err == nil && bench.GeneratorOrthogonalityVerified,

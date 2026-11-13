@@ -1,4 +1,4 @@
-# Security & Operational Boundaries (`rawgo.local/primitives/queue`)
+# Security & Operational Boundaries (`github.com/ericsonweah/rawgo/primitives/queue`)
 
 ## 1. Threat Model & Resource Exhaustion Controls
 

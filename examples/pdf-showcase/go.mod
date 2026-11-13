@@ -1,7 +1,7 @@
-module rawgo.local/examples/pdf-showcase
+module github.com/ericsonweah/rawgo/examples/pdf-showcase
 
 go 1.27
 
-require rawgo.local/primitives/pdf v0.1.0
+require github.com/ericsonweah/rawgo/primitives/pdf v0.1.0
 
-replace rawgo.local/primitives/pdf => ../../primitives/pdf
+replace github.com/ericsonweah/rawgo/primitives/pdf => ../../primitives/pdf

@@ -11,13 +11,13 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/bdd"
-	"rawgo.local/primitives/cdc"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/sbom"
-	"rawgo.local/primitives/vcs"
-	"rawgo.local/primitives/wasi"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/bdd"
+	"github.com/ericsonweah/rawgo/primitives/cdc"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/sbom"
+	"github.com/ericsonweah/rawgo/primitives/vcs"
+	"github.com/ericsonweah/rawgo/primitives/wasi"
 )
 
 // SovereignDevSecOpsForge is a flagship Zero-Trust DevSecOps, Formal Verification & WASI Sandbox Forge built on RawGo:
@@ -459,7 +459,7 @@ func (df *SovereignDevSecOpsForge) EvaluateFastCDCAndWASISandbox() (map[string]a
 	_ = sb.FDSeek(fd, 0)
 	readback, _ := sb.FDRead(fd, 64)
 
-	comp, _ := sbom.ParseGoModComponent([]byte("module rawgo.local/primitives/nexosjs\n\ngo 1.25.0\n"), "v0.2.0", "Apache-2.0", "abcd1234", "rawgo.local/")
+	comp, _ := sbom.ParseGoModComponent([]byte("module github.com/ericsonweah/rawgo/primitives/nexosjs\n\ngo 1.25.0\n"), "v0.2.0", "Apache-2.0", "abcd1234", "rawgo.local/")
 	inv := sbom.Inventory{
 		DocumentName: "RawGo-DevSecOps-Release",
 		Components:   []sbom.Component{comp},

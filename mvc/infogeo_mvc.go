@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/infogeo"
+	"github.com/ericsonweah/rawgo/primitives/infogeo"
 )
 
 // InfoGeoManager exposes Information Geometry (Fisher-Rao geodesics, Amari alpha-divergences, and Natural Gradient) in MVC.

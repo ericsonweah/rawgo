@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/pareto"
+	"github.com/ericsonweah/rawgo/primitives/pareto"
 )
 
 func TestParetoShowcaseHTTP(t *testing.T) {

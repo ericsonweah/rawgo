@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/waf`
+# `github.com/ericsonweah/rawgo/primitives/waf`
 
 Zero-dependency eBPF/BPF-style bytecode packet/request filter VM, OWASP CRS-style L7 Web Application Firewall (WAF) lexical taint analyzer, JA3/TLS & HTTP/2 client fingerprint scorer, and token-bucket behavioural tarpit shield for Go.
 

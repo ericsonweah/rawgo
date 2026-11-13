@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"rawgo.local/primitives/disruptor"
+	"github.com/ericsonweah/rawgo/primitives/disruptor"
 )
 
 func buildDisruptorShowcaseHandler() (http.Handler, *disruptor.DisruptorMatchingEngine, error) {

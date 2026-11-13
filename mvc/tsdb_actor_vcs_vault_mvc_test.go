@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/actor"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/monitor"
-	"rawgo.local/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/actor"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/monitor"
+	"github.com/ericsonweah/rawgo/primitives/vault"
 )
 
 func TestMVCTSDBGorillaPromQLActorSupervisionMeshGitVCSAndShamirKMSVaultEndToEnd(t *testing.T) {

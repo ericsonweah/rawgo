@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/bronkerbosch"
+	"github.com/ericsonweah/rawgo/primitives/bronkerbosch"
 )
 
 // BronKerboschManager exposes Bron-Kerbosch / Tomita Pivoted & Eppstein-Löffler-Strash Degeneracy-Ordered
@@ -46,7 +46,7 @@ func (a *App) configureBronKerboschIntegration() error {
 		wt, errWt := bronkerbosch.Solve(bronkerbosch.BuildWeightedComplementIndependentSetBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                          "rawgo.local/primitives/bronkerbosch",
+			"primitive":                          "github.com/ericsonweah/rawgo/primitives/bronkerbosch",
 			"solves_served":                      m.solves.Load(),
 			"last_maximal_clique_count":          m.lastMaxCnt.Load(),
 			"moon_moser_k333_clique_count":       mm.MaximalCliqueCount,

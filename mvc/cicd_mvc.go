@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"rawgo.local/primitives/cicd"
-	"rawgo.local/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/cicd"
+	"github.com/ericsonweah/rawgo/primitives/event"
 )
 
 func (app *App) configureCICDIntegration() error {

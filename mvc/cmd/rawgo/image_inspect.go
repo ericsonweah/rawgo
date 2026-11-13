@@ -8,7 +8,7 @@ import (
 	"image/color"
 	"io"
 
-	rawimage "rawgo.local/primitives/image"
+	rawimage "github.com/ericsonweah/rawgo/primitives/image"
 )
 
 func cmdImageInspect(args []string, stdout, stderr io.Writer) int {
@@ -66,7 +66,7 @@ func cmdImageInspect(args []string, stdout, stderr io.Writer) int {
 	}
 
 	report := map[string]any{
-		"primitive":       "rawgo.local/primitives/image",
+		"primitive":       "github.com/ericsonweah/rawgo/primitives/image",
 		"version":         "v0.1.0",
 		"max_dimension":   proc.Options().MaxDimension,
 		"max_pixels":      proc.Options().MaxPixels,

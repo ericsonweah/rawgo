@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/chuliu"
+	"github.com/ericsonweah/rawgo/primitives/chuliu"
 )
 
 // ChuLiuManager exposes Yoeng-Jin Chu & Tseng-Hong Liu (1965) / Jack Edmonds (1967)
@@ -47,7 +47,7 @@ func (a *App) configureChuLiuIntegration() error {
 		bench, err := chuliu.Solve(chuliu.BuildNestedCycleArborescenceBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                       "rawgo.local/primitives/chuliu",
+			"primitive":                       "github.com/ericsonweah/rawgo/primitives/chuliu",
 			"runs_served":                     m.runs.Load(),
 			"last_arborescence_weight":        math.Float64frombits(m.lastWeightBits.Load()),
 			"spanning_arborescence_verified":  err == nil && bench.SpanningArborescenceVerified,

@@ -8,7 +8,7 @@
 // # Architecture and Independence
 //
 // Package access uses only the Go standard library. It has zero external dependencies
-// and never imports rawgo-auth, rawgo-session, rawgo-jwt, rawgo-security, or rawgo.local/mvc.
+// and never imports rawgo-auth, rawgo-session, rawgo-jwt, rawgo-security, or github.com/ericsonweah/rawgo/mvc.
 // Importing this package never starts background goroutines, opens network connections,
 // or mutates global state.
 //

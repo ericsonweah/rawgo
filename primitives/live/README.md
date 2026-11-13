@@ -1,8 +1,8 @@
-# `rawgo-live` (`rawgo.local/primitives/live`)
+# `rawgo-live` (`github.com/ericsonweah/rawgo/primitives/live`)
 
 **Production-grade, zero-third-party-dependency, server-driven interactive Live Components and real-time UI engine for Go.**
 
-`rawgo-live` extends Go's native `net/http`, `html/template`, `context`, and `crypto/*` packages into a complete server-driven reactive UI primitive. It ships its own embedded vanilla JavaScript and CSS morphing runtime (`/_live/client.js`, `/_live/client.css`) and runs standalone in any ordinary Go `net/http` application—with **zero** third-party dependencies, **zero** sibling RawGo module imports, and **zero** npm/bundler tooling—while composing seamlessly into `rawgo.local/mvc` via its public API.
+`rawgo-live` extends Go's native `net/http`, `html/template`, `context`, and `crypto/*` packages into a complete server-driven reactive UI primitive. It ships its own embedded vanilla JavaScript and CSS morphing runtime (`/_live/client.js`, `/_live/client.css`) and runs standalone in any ordinary Go `net/http` application—with **zero** third-party dependencies, **zero** sibling RawGo module imports, and **zero** npm/bundler tooling—while composing seamlessly into `github.com/ericsonweah/rawgo/mvc` via its public API.
 
 ---
 
@@ -31,7 +31,7 @@ import (
 	"context"
 	"net/http"
 
-	"rawgo.local/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 type Counter struct {
@@ -116,7 +116,7 @@ eng, _ := live.NewEngine(live.Config{
 eng.Register("workspace-editor", live.NewWorkspaceEditorFactory(store, eng))
 ```
 
-### MVC Usage (`rawgo.local/mvc`)
+### MVC Usage (`github.com/ericsonweah/rawgo/mvc`)
 In `mvc.App`, `app.LiveStore` (`*mvc.MVCLiveStore`) composes `app.DB` (`store.DB` ACID transactions), `app.Cache` (`cache.Cache` read-through with scoped invalidation), `app.Events` (`event.Bus` post-commit `"live.document.committed"` events), `app.Views` (`view.Engine` Blade `@live('workspace-editor', ...)` directive), `app.Sessions` (immediate socket termination on `RevokeSession` / `RevokeUser`), and `app.UnifiedServer` (serving HTTP + WebSocket on the same host and numeric TCP port):
 ```go
 app.MountLiveWorkspaceRoutes("/workspace")

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/smt"
+	"github.com/ericsonweah/rawgo/primitives/smt"
 )
 
 // SMTManager exposes DPLL(T) Satisfiability Modulo Theories (QF_EUF + QF_IDL) through RawGo MVC.
@@ -52,7 +52,7 @@ func (a *App) configureSMTIntegration() error {
 		idlRes, iErr := smt.Solve(smt.BuildJobShopDisjunctiveIDLSatBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                   "rawgo.local/primitives/smt",
+			"primitive":                   "github.com/ericsonweah/rawgo/primitives/smt",
 			"runs_served":                 m.runs.Load(),
 			"last_theory_lemmas":          m.lastLemmas.Load(),
 			"nelson_oppen_euf_unsat_ok":   eErr == nil && !eufRes.Satisfiable && eufRes.CertificateVerified,

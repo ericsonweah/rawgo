@@ -7,7 +7,7 @@
 //  1. Zero Third-Party Dependencies: Uses exclusively the Go standard library.
 //     No CGo, no golang.org/x packages, no vendored drivers, no external code
 //     generators, and no shelling out to database CLI clients.
-//  2. Zero Import Side Effects: Importing rawgo.local/primitives/sql opens no
+//  2. Zero Import Side Effects: Importing github.com/ericsonweah/rawgo/primitives/sql opens no
 //     network sockets, starts no background goroutines, runs no migrations, and
 //     mutates zero global state.
 //  3. Native Go Interoperability: Reuses standard *sql.DB connection pooling,

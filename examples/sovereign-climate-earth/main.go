@@ -8,14 +8,14 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/geo"
-	"rawgo.local/primitives/ode"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/sde"
-	"rawgo.local/primitives/tda"
-	"rawgo.local/primitives/tsdb"
-	"rawgo.local/primitives/view"
-	"rawgo.local/primitives/wavelet"
+	"github.com/ericsonweah/rawgo/primitives/geo"
+	"github.com/ericsonweah/rawgo/primitives/ode"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/sde"
+	"github.com/ericsonweah/rawgo/primitives/tda"
+	"github.com/ericsonweah/rawgo/primitives/tsdb"
+	"github.com/ericsonweah/rawgo/primitives/view"
+	"github.com/ericsonweah/rawgo/primitives/wavelet"
 )
 
 // ClimateEarthAuditReport summarizes the end-to-end verification of the Planetary Climate,

@@ -1,6 +1,6 @@
 # Publication & Release Readiness Checklist (`rawgo-code-highlighter` `v0.1.0`)
 
-- [x] **Independent Go Module**: `primitives/highlight/go.mod` (`module rawgo.local/primitives/highlight`, `go 1.27`) with zero `require` or `replace` directives.
+- [x] **Independent Go Module**: `primitives/highlight/go.mod` (`module github.com/ericsonweah/rawgo/primitives/highlight`, `go 1.27`) with zero `require` or `replace` directives.
 - [x] **Zero Third-Party & Zero Sibling Dependencies**: Verified via `GOWORK=off go list -m all` and isolated `/tmp` copy build/test.
 - [x] **Zero Import Side Effects**: Package initialization starts no goroutines, opens no sockets/files, and mutates no global state.
 - [x] **Language Matrix Verified**: Go, HTML (+ embedded JS/JSON/CSS + Blade), CSS, JavaScript, JSON/JSONC, Shell, SQL, and Plain Text verified for contiguous spans and exact source reconstruction.

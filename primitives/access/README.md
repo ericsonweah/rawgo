@@ -1,4 +1,4 @@
-# `rawgo-access` (`rawgo.local/primitives/access`)
+# `rawgo-access` (`github.com/ericsonweah/rawgo/primitives/access`)
 
 **Production-Grade, Zero-Dependency Authorization and Access Control Primitive for Go (`v0.2.0`)**
 
@@ -8,10 +8,10 @@
 
 ## 1. Architectural Independence & Zero Dependencies
 
-- **Module Path**: `rawgo.local/primitives/access` (candidate for public path confirmation)
+- **Module Path**: `github.com/ericsonweah/rawgo/primitives/access` (candidate for public path confirmation)
 - **Go Toolchain**: `go 1.27`
 - **Dependencies**: **0** third-party modules, **0** `golang.org/x/...` packages, **0** CGo dependencies, and **0** sibling RawGo primitive imports (`go.mod` contains zero `require` and zero `replace` directives).
-- **Standalone & MVC Ready**: Works directly in any standard `net/http`, CLI, gRPC, or worker Go application (see [`examples/access-showcase`](../../examples/access-showcase)), and composes into [`rawgo.local/mvc`](../../mvc) via [`mvc/access_mvc.go`](../../mvc/access_mvc.go).
+- **Standalone & MVC Ready**: Works directly in any standard `net/http`, CLI, gRPC, or worker Go application (see [`examples/access-showcase`](../../examples/access-showcase)), and composes into [`github.com/ericsonweah/rawgo/mvc`](../../mvc) via [`mvc/access_mvc.go`](../../mvc/access_mvc.go).
 
 ---
 
@@ -41,7 +41,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"rawgo.local/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/access"
 )
 
 func main() {

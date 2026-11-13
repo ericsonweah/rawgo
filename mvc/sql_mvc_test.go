@@ -19,12 +19,12 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/queue"
-	rawsql "rawgo.local/primitives/sql"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
 )
 
 func newMVCSQLTestConfig(t *testing.T) (*config.Config, string) {
@@ -46,13 +46,13 @@ func newMVCSQLTestConfig(t *testing.T) (*config.Config, string) {
 func TestSQLMVCIntegratedManifestAndUnconfiguredSafety(t *testing.T) {
 	found := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "sql" && p.ModulePath == "rawgo.local/primitives/sql" && p.Version == "v0.2.0" {
+		if p.Name == "sql" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/sql" && p.Version == "v0.2.0" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected rawgo.local/primitives/sql v0.2.0 in mvc.IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/sql v0.2.0 in mvc.IntegratedPrimitives()")
 	}
 
 	cfg, dataDir := newMVCSQLTestConfig(t)

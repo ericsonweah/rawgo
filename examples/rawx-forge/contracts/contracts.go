@@ -5,7 +5,7 @@ package contracts
 import (
 	"time"
 
-	"rawgo.local/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
 )
 
 const (

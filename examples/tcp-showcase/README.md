@@ -1,6 +1,6 @@
 # RawGo TCP Showcase (`examples/tcp-showcase`)
 
-Demonstrates `rawgo.local/primitives/tcp` (`package rawtcp`) as a standalone TCP server and client primitive without importing `mvc` or any sibling RawGo primitive:
+Demonstrates `github.com/ericsonweah/rawgo/primitives/tcp` (`package rawtcp`) as a standalone TCP server and client primitive without importing `mvc` or any sibling RawGo primitive:
 
 1. **Raw-Stream Mode**: `ServerConfig.RawHandler` and `Client.AcquireExclusive` for custom line/byte stream protocols.
 2. **Framed & Routed Service**: Multiplexed `EnvelopeFramer` v1 RPCs, tokenized route matching (`KV SET :ns/:key`), server-initiated push (`SendPush`), and structured `TCPError` responses.

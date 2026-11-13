@@ -12,9 +12,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"rawgo.local/primitives/graphql"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/graphql"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 // GraphQLOptions configures the MVC GraphQL Engine integration.

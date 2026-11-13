@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/primitives/discovery"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/microservice"
+	"github.com/ericsonweah/rawgo/primitives/discovery"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/microservice"
 )
 
 func (app *App) configureDiscoveryIntegration() error {

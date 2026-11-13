@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/treewidth"
+	"github.com/ericsonweah/rawgo/primitives/treewidth"
 )
 
 func main() {

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/planarity"
+	"github.com/ericsonweah/rawgo/primitives/planarity"
 )
 
 func NewHandler() http.Handler {

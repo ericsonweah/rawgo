@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sync"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/wire"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/wire"
 )
 
 // WireManager integrates the standalone Zero-Copy Binary Wire Codec & Schema Evolution

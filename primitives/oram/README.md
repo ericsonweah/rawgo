@@ -1,4 +1,4 @@
-# rawgo.local/primitives/oram
+# github.com/ericsonweah/rawgo/primitives/oram
 
 Zero-dependency Stefanov Path ORAM (`PathORAM`), Information-Theoretic Two-Server XOR Private Information Retrieval (`GenerateTwoServerPIRQueries`, `AnswerPIRQuery`, `ReconstructPIRBlock`), and Curtmola Searchable Symmetric Encryption (`SSEIndex`).
 

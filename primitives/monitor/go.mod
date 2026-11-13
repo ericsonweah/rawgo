@@ -1,3 +1,3 @@
-module rawgo.local/primitives/monitor
+module github.com/ericsonweah/rawgo/primitives/monitor
 
 go 1.27

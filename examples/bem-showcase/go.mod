@@ -1,7 +1,7 @@
-module rawgo.local/examples/bem-showcase
+module github.com/ericsonweah/rawgo/examples/bem-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/bem v0.0.0
+require github.com/ericsonweah/rawgo/primitives/bem v0.0.0
 
-replace rawgo.local/primitives/bem => ../../primitives/bem
+replace github.com/ericsonweah/rawgo/primitives/bem => ../../primitives/bem

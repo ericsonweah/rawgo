@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"rawgo.local/primitives/graphql"
+	"github.com/ericsonweah/rawgo/primitives/graphql"
 )
 
 type showcaseService struct {

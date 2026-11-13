@@ -1,4 +1,4 @@
-# Changelog — `rawgo-udp` (`rawgo.local/primitives/udp`)
+# Changelog — `rawgo-udp` (`github.com/ericsonweah/rawgo/primitives/udp`)
 
 ## `v0.1.0` (2026-11-04)
 

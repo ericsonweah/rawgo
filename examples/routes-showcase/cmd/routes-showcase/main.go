@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	showcase "rawgo.local/examples/routes-showcase"
+	showcase "github.com/ericsonweah/rawgo/examples/routes-showcase"
 )
 
 func main() {

@@ -2,7 +2,7 @@
 
 ## 1. Module Independence and Boundaries
 
-`rawgo.local/primitives/colors` is a 100% standalone Go module using only the Go 1.27 standard library:
+`github.com/ericsonweah/rawgo/primitives/colors` is a 100% standalone Go module using only the Go 1.27 standard library:
 - **Zero third-party or sibling dependencies**: Does not import `golang.org/x/term`, `golang.org/x/sys`, CGo, or any other RawGo primitive (`console`, `logger`, `highlight`).
 - **Reverse independence**: `primitives/console`, `primitives/logger`, and `primitives/highlight` do not import `primitives/colors`. Cross-primitive composition lives in `mvc/colors_mvc.go` and consuming applications.
 - **Zero import side effects**: Package initialization runs no `init()` functions, spawns no goroutines, performs no `os.Getenv` calls, and neither inspects nor mutates terminal state.

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/ergodic`
+# `github.com/ericsonweah/rawgo/primitives/ergodic`
 
 Zero-dependency Ergodic Theory, Discrete-Time Markov Chain (`DTMC`) Stationary Distribution ($\pi P = \pi$), Kemeny & Snell Fundamental Matrix $Z = (I - P + \mathbf{1}\pi^\top)^{-1}$, Kemeny's Constant $K = \operatorname{Tr}(Z) - 1$, Mean First-Passage Time (`MFPT`) Matrix $M_{ij}$, Spectral Mixing Time $\tau_{\text{mix}}(\varepsilon)$, Shannon-McMillan-Breiman Entropy Rate $H(\mathcal{X})$, and Propp-Wilson Coupling-from-the-Past (`CFTP`) exact perfect sampling engine.
 

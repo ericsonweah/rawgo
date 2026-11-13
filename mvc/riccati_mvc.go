@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/riccati"
+	"github.com/ericsonweah/rawgo/primitives/riccati"
 )
 
 // RiccatiManager exposes Continuous-Time CARE (Roberts Hamiltonian Matrix Sign-Function + Kleinman
@@ -47,7 +47,7 @@ func (a *App) configureRiccatiIntegration() error {
 		bench, err := riccati.Solve(riccati.BuildInvertedPendulumCAREBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                      "rawgo.local/primitives/riccati",
+			"primitive":                      "github.com/ericsonweah/rawgo/primitives/riccati",
 			"runs_served":                    m.runs.Load(),
 			"last_riccati_residual":          math.Float64frombits(m.lastResidualBits.Load()),
 			"riccati_residual_verified":      err == nil && bench.RiccatiResidualVerified,

@@ -1,3 +1,3 @@
-module rawgo.local/primitives/tensor
+module github.com/ericsonweah/rawgo/primitives/tensor
 
 go 1.26.1

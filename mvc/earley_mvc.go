@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/analyzer"
-	"rawgo.local/primitives/earley"
+	"github.com/ericsonweah/rawgo/primitives/analyzer"
+	"github.com/ericsonweah/rawgo/primitives/earley"
 )
 
 // EarleyManager coordinates Jay Earley O(N^3) Context-Free Grammar chart parsing and ambiguity diagnostics in MVC.

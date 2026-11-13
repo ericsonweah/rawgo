@@ -1,3 +1,3 @@
-module rawgo.local/primitives/bch
+module github.com/ericsonweah/rawgo/primitives/bch
 
 go 1.27

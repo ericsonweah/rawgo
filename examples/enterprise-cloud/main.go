@@ -13,24 +13,24 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/auth"
-	"rawgo.local/primitives/bft"
-	"rawgo.local/primitives/cicd"
-	"rawgo.local/primitives/compliance"
-	"rawgo.local/primitives/disruptor"
-	"rawgo.local/primitives/geodb"
-	"rawgo.local/primitives/iam"
-	"rawgo.local/primitives/ledger"
-	"rawgo.local/primitives/nexosjs"
-	"rawgo.local/primitives/raft"
-	"rawgo.local/primitives/resilience"
-	"rawgo.local/primitives/sbom"
-	"rawgo.local/primitives/schemareg"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/telemetry"
-	rawtest "rawgo.local/primitives/test"
-	"rawgo.local/primitives/vector"
-	"rawgo.local/primitives/waf"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/bft"
+	"github.com/ericsonweah/rawgo/primitives/cicd"
+	"github.com/ericsonweah/rawgo/primitives/compliance"
+	"github.com/ericsonweah/rawgo/primitives/disruptor"
+	"github.com/ericsonweah/rawgo/primitives/geodb"
+	"github.com/ericsonweah/rawgo/primitives/iam"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/raft"
+	"github.com/ericsonweah/rawgo/primitives/resilience"
+	"github.com/ericsonweah/rawgo/primitives/sbom"
+	"github.com/ericsonweah/rawgo/primitives/schemareg"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/telemetry"
+	rawtest "github.com/ericsonweah/rawgo/primitives/test"
+	"github.com/ericsonweah/rawgo/primitives/vector"
+	"github.com/ericsonweah/rawgo/primitives/waf"
 )
 
 // EnterpriseControlPlane is the flagship multi-tenant reference application combining:
@@ -154,7 +154,7 @@ func NewEnterpriseControlPlane() (*EnterpriseControlPlane, error) {
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256([]byte("rawgo.local/primitives/nexosjs@v0.2.0"))
+	sum := sha256.Sum256([]byte("github.com/ericsonweah/rawgo/primitives/nexosjs@v0.2.0"))
 	inv := sbom.Inventory{
 		DocumentName: "RawGo-Enterprise-Cloud",
 		Namespace:    "https://rawgo.local/spdxdocs/enterprise-cloud",
@@ -163,10 +163,10 @@ func NewEnterpriseControlPlane() (*EnterpriseControlPlane, error) {
 		Components: []sbom.Component{
 			{
 				ID:                 "SPDXRef-Go-nexosjs",
-				Name:               "rawgo.local/primitives/nexosjs",
+				Name:               "github.com/ericsonweah/rawgo/primitives/nexosjs",
 				Version:            "v0.2.0",
 				Kind:               sbom.KindGoModule,
-				PURL:               "pkg:golang/rawgo.local/primitives/nexosjs@v0.2.0",
+				PURL:               "pkg:golang/github.com/ericsonweah/rawgo/primitives/nexosjs@v0.2.0",
 				License:            "Apache-2.0",
 				Supplier:           "Organization: RawGo First-Party",
 				SHA256:             hex.EncodeToString(sum[:]),

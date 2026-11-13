@@ -1,14 +1,14 @@
 # RawCommerce — Sovereign Multi-Currency Commerce, Ledger & Fulfillment Platform
 
-**RawCommerce** is a 100% zero-third-party-dependency full-stack commerce, double-audit ledger, and multi-currency fulfillment application built on RawGo's lean Core MVC Kernel (`rawgo.local/mvc/core`) + **4 opt-in domain packs** (`data`, `commerce`, `observability`, `ai` = **33 active primitives**).
+**RawCommerce** is a 100% zero-third-party-dependency full-stack commerce, double-audit ledger, and multi-currency fulfillment application built on RawGo's lean Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) + **4 opt-in domain packs** (`data`, `commerce`, `observability`, `ai` = **33 active primitives**).
 
 ## Active Architecture (33 Primitives)
 
-- **`rawgo.local/mvc/core` (20 primitives)**: Router, HTTP/1.1+2 server, Sessions, CSRF, CSP Security Headers, Argon2id/PBKDF2 Passwords, RBAC `Gate`, Struct `Validator`, Template `Views`, `Queue`, `Scheduler`, `Events`, `Cache`, `Store`, `Config`, `DotEnv`, `JWT`, `Access`, `Observe`, `Console`.
-- **`rawgo.local/mvc/packs/data` (3 primitives)**: Pure-Go `sqlite` (`v0.3.0` WAL, `FTS5` Porter stemmer + `bm25` + `snippet`, `CREATE TRIGGER` zero-oversell & ledger audit guards, `ATTACH DATABASE` cross-DB settlement archiving), `sql` query builder, `search`.
-- **`rawgo.local/mvc/packs/commerce` (4 primitives)**: `payment` (idempotent card capture, refunds, constant-time HMAC-SHA256 webhooks), `pdf` (ISO 32000-1 `%PDF-1.7` localized invoices), `i18n` (`en-US`, `fr-FR`, `es-ES` CLDR currency formatting & bundles), `feature` (`vip-instant-rebate` progressive rollout).
-- **`rawgo.local/mvc/packs/observability` (3 primitives)**: `waf` (BPF + OWASP CRS anomaly scoring blocking `/.env` and SQLi/XSS), `telemetry` (W3C `traceparent` propagation + OTLP JSON export), `monitor` (dimensional time-series + `http_availability` SLOs).
-- **`rawgo.local/mvc/packs/ai` (3 primitives)**: `mcp` (Streamable HTTP + SSE server at `/_mcp` exposing `commerce.search_catalog`, `commerce.checkout`, `commerce.archive_settled`, `commerce.stats`, and `rawcommerce://orders/{code}`), `ai`, `vector`.
+- **`github.com/ericsonweah/rawgo/mvc/core` (20 primitives)**: Router, HTTP/1.1+2 server, Sessions, CSRF, CSP Security Headers, Argon2id/PBKDF2 Passwords, RBAC `Gate`, Struct `Validator`, Template `Views`, `Queue`, `Scheduler`, `Events`, `Cache`, `Store`, `Config`, `DotEnv`, `JWT`, `Access`, `Observe`, `Console`.
+- **`github.com/ericsonweah/rawgo/mvc/packs/data` (3 primitives)**: Pure-Go `sqlite` (`v0.3.0` WAL, `FTS5` Porter stemmer + `bm25` + `snippet`, `CREATE TRIGGER` zero-oversell & ledger audit guards, `ATTACH DATABASE` cross-DB settlement archiving), `sql` query builder, `search`.
+- **`github.com/ericsonweah/rawgo/mvc/packs/commerce` (4 primitives)**: `payment` (idempotent card capture, refunds, constant-time HMAC-SHA256 webhooks), `pdf` (ISO 32000-1 `%PDF-1.7` localized invoices), `i18n` (`en-US`, `fr-FR`, `es-ES` CLDR currency formatting & bundles), `feature` (`vip-instant-rebate` progressive rollout).
+- **`github.com/ericsonweah/rawgo/mvc/packs/observability` (3 primitives)**: `waf` (BPF + OWASP CRS anomaly scoring blocking `/.env` and SQLi/XSS), `telemetry` (W3C `traceparent` propagation + OTLP JSON export), `monitor` (dimensional time-series + `http_availability` SLOs).
+- **`github.com/ericsonweah/rawgo/mvc/packs/ai` (3 primitives)**: `mcp` (Streamable HTTP + SSE server at `/_mcp` exposing `commerce.search_catalog`, `commerce.checkout`, `commerce.archive_settled`, `commerce.stats`, and `rawcommerce://orders/{code}`), `ai`, `vector`.
 
 ## Seeded Local Accounts
 

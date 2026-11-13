@@ -10,11 +10,11 @@ import (
 
 func TestSPDX23CycloneDX15DSSESLSAProvenanceAndAdmissionGate(t *testing.T) {
 	// 1. Parse Go module and Frontend package.json into SBOM Components
-	primComp, err := ParseGoModComponent([]byte("module rawgo.local/primitives/nexosjs\n\ngo 1.27\n"), "v0.1.0", "Apache-2.0", "aaaa1111", "rawgo.local/")
+	primComp, err := ParseGoModComponent([]byte("module github.com/ericsonweah/rawgo/primitives/nexosjs\n\ngo 1.27\n"), "v0.1.0", "Apache-2.0", "aaaa1111", "rawgo.local/")
 	if err != nil || !primComp.ZeroThirdPartyDeps {
 		t.Fatalf("ParseGoModComponent(nexosjs): err=%v comp=%+v", err, primComp)
 	}
-	mvcComp, err := ParseGoModComponent([]byte("module rawgo.local/mvc\n\ngo 1.27\n\nrequire (\n\trawgo.local/primitives/nexosjs v0.1.0\n)\n"), "v0.1.0", "Apache-2.0", "bbbb2222", "rawgo.local/")
+	mvcComp, err := ParseGoModComponent([]byte("module github.com/ericsonweah/rawgo/mvc\n\ngo 1.27\n\nrequire (\n\tgithub.com/ericsonweah/rawgo/primitives/nexosjs v0.1.0\n)\n"), "v0.1.0", "Apache-2.0", "bbbb2222", "rawgo.local/")
 	if err != nil || !mvcComp.ZeroThirdPartyDeps {
 		t.Fatalf("ParseGoModComponent(mvc): err=%v comp=%+v", err, mvcComp)
 	}
@@ -46,8 +46,8 @@ func TestSPDX23CycloneDX15DSSESLSAProvenanceAndAdmissionGate(t *testing.T) {
 		t.Fatalf("ed25519 keygen: %v", err)
 	}
 	subjects := []InTotoSubject{
-		{Name: "rawgo.local/primitives/nexosjs", Digest: map[string]string{"sha256": "aaaa1111"}},
-		{Name: "rawgo.local/mvc", Digest: map[string]string{"sha256": "bbbb2222"}},
+		{Name: "github.com/ericsonweah/rawgo/primitives/nexosjs", Digest: map[string]string{"sha256": "aaaa1111"}},
+		{Name: "github.com/ericsonweah/rawgo/mvc", Digest: map[string]string{"sha256": "bbbb2222"}},
 		{Name: "@rawgo/frontend", Digest: map[string]string{"sha256": "cccc3333"}},
 	}
 	dsseEnv, _, err := BuildAndSignSLSAProvenance(
@@ -70,8 +70,8 @@ func TestSPDX23CycloneDX15DSSESLSAProvenanceAndAdmissionGate(t *testing.T) {
 		RequireZeroThirdPartyDeps: true,
 	}
 	verdict, err := VerifyReleaseAdmission(policy, dsseEnv, inv, map[string]string{
-		"rawgo.local/primitives/nexosjs": "aaaa1111",
-		"rawgo.local/mvc":                "bbbb2222",
+		"github.com/ericsonweah/rawgo/primitives/nexosjs": "aaaa1111",
+		"github.com/ericsonweah/rawgo/mvc":                "bbbb2222",
 		"@rawgo/frontend":                "cccc3333",
 	})
 	if err != nil || !verdict.Admitted || !verdict.ZeroThirdPartyOK {
@@ -80,7 +80,7 @@ func TestSPDX23CycloneDX15DSSESLSAProvenanceAndAdmissionGate(t *testing.T) {
 
 	// 5. Reject tampered artifact SHA-256 digest
 	if _, err := VerifyReleaseAdmission(policy, dsseEnv, inv, map[string]string{
-		"rawgo.local/mvc": "tampered9999",
+		"github.com/ericsonweah/rawgo/mvc": "tampered9999",
 	}); !errors.Is(err, ErrArtifactDigestMismatch) {
 		t.Fatalf("expected ErrArtifactDigestMismatch on tampered digest, got %v", err)
 	}

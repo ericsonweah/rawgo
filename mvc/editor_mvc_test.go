@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/editor"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/editor"
 )
 
 func TestMVCEditorIntegration(t *testing.T) {
@@ -40,13 +40,13 @@ func TestMVCEditorIntegration(t *testing.T) {
 	// Verify "editor" is listed in IntegratedPrimitives()
 	found := false
 	for _, p := range IntegratedPrimitives() {
-		if p.Name == "editor" && p.ModulePath == "rawgo.local/primitives/editor" && p.Version == "v0.1.0" {
+		if p.Name == "editor" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/editor" && p.Version == "v0.1.0" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected rawgo.local/primitives/editor v0.1.0 in IntegratedPrimitives()")
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/editor v0.1.0 in IntegratedPrimitives()")
 	}
 
 	// 1. Test reusable MVC operation editor.document.save & editor.document.load

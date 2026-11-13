@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"rawgo.local/primitives/console"
-	"rawgo.local/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/console"
+	"github.com/ericsonweah/rawgo/primitives/event"
 )
 
 // RegisteredOperations returns a sorted list of all reusable business operation names registered on app.

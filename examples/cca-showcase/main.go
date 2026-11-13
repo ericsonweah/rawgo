@@ -6,7 +6,7 @@ import (
 	"math"
 	"os"
 
-	"rawgo.local/primitives/cca"
+	"github.com/ericsonweah/rawgo/primitives/cca"
 )
 
 func runDemo() (cca.CCAResult, error) {

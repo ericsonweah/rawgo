@@ -1,3 +1,3 @@
-module rawgo.local/primitives/sdspa
+module github.com/ericsonweah/rawgo/primitives/sdspa
 
 go 1.27

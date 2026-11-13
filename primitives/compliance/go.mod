@@ -1,3 +1,3 @@
-module rawgo.local/primitives/compliance
+module github.com/ericsonweah/rawgo/primitives/compliance
 
 go 1.27

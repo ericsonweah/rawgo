@@ -1,29 +1,29 @@
-module rawgo.local/examples/sovereign-healthcare
+module github.com/ericsonweah/rawgo/examples/sovereign-healthcare
 
 go 1.27
 
 require (
-	rawgo.local/primitives/auth v0.1.0
-	rawgo.local/primitives/compliance v0.1.0
-	rawgo.local/primitives/fhe v0.1.0
-	rawgo.local/primitives/fmindex v0.1.0
-	rawgo.local/primitives/geodb v0.1.0
-	rawgo.local/primitives/iam v0.1.0
-	rawgo.local/primitives/nexosjs v0.2.0
-	rawgo.local/primitives/privacy v0.1.0
-	rawgo.local/primitives/roaring v0.1.0
-	rawgo.local/primitives/tensor v0.1.0
+	github.com/ericsonweah/rawgo/primitives/auth v0.1.0
+	github.com/ericsonweah/rawgo/primitives/compliance v0.1.0
+	github.com/ericsonweah/rawgo/primitives/fhe v0.1.0
+	github.com/ericsonweah/rawgo/primitives/fmindex v0.1.0
+	github.com/ericsonweah/rawgo/primitives/geodb v0.1.0
+	github.com/ericsonweah/rawgo/primitives/iam v0.1.0
+	github.com/ericsonweah/rawgo/primitives/nexosjs v0.2.0
+	github.com/ericsonweah/rawgo/primitives/privacy v0.1.0
+	github.com/ericsonweah/rawgo/primitives/roaring v0.1.0
+	github.com/ericsonweah/rawgo/primitives/tensor v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/auth => ../../primitives/auth
-	rawgo.local/primitives/compliance => ../../primitives/compliance
-	rawgo.local/primitives/fhe => ../../primitives/fhe
-	rawgo.local/primitives/fmindex => ../../primitives/fmindex
-	rawgo.local/primitives/geodb => ../../primitives/geodb
-	rawgo.local/primitives/iam => ../../primitives/iam
-	rawgo.local/primitives/nexosjs => ../../primitives/nexosjs
-	rawgo.local/primitives/privacy => ../../primitives/privacy
-	rawgo.local/primitives/roaring => ../../primitives/roaring
-	rawgo.local/primitives/tensor => ../../primitives/tensor
+	github.com/ericsonweah/rawgo/primitives/auth => ../../primitives/auth
+	github.com/ericsonweah/rawgo/primitives/compliance => ../../primitives/compliance
+	github.com/ericsonweah/rawgo/primitives/fhe => ../../primitives/fhe
+	github.com/ericsonweah/rawgo/primitives/fmindex => ../../primitives/fmindex
+	github.com/ericsonweah/rawgo/primitives/geodb => ../../primitives/geodb
+	github.com/ericsonweah/rawgo/primitives/iam => ../../primitives/iam
+	github.com/ericsonweah/rawgo/primitives/nexosjs => ../../primitives/nexosjs
+	github.com/ericsonweah/rawgo/primitives/privacy => ../../primitives/privacy
+	github.com/ericsonweah/rawgo/primitives/roaring => ../../primitives/roaring
+	github.com/ericsonweah/rawgo/primitives/tensor => ../../primitives/tensor
 )

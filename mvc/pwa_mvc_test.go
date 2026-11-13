@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/notify"
-	"rawgo.local/primitives/pwa"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/pwa"
 )
 
 func TestMVCPWAIntegrationEndToEnd(t *testing.T) {

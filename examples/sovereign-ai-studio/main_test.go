@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
 )
 
 func TestSovereignAIStudioCRDTFormulaAndWebRTCEndToEnd(t *testing.T) {

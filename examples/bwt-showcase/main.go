@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/bwt"
+	"github.com/ericsonweah/rawgo/primitives/bwt"
 )
 
 func runShowcase() (bwt.TransformResult, error) {

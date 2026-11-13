@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/netcalc"
+	"github.com/ericsonweah/rawgo/primitives/netcalc"
 )
 
 func TestNetCalcShowcaseEndpoints(t *testing.T) {

@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
 )
 
 // ReconcileRouter multiplexes reconciliation attempts by resource Kind (or "namespace/kind")

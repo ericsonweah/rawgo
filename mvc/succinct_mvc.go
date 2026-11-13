@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"rawgo.local/primitives/roaring"
-	"rawgo.local/primitives/succinct"
+	"github.com/ericsonweah/rawgo/primitives/roaring"
+	"github.com/ericsonweah/rawgo/primitives/succinct"
 )
 
-// SuccinctManager integrates `rawgo.local/primitives/succinct` and `roaring.CompactToEliasFano` into MVC.
+// SuccinctManager integrates `github.com/ericsonweah/rawgo/primitives/succinct` and `roaring.CompactToEliasFano` into MVC.
 type SuccinctManager struct {
 	app *App
 }
@@ -43,7 +43,7 @@ func (m *SuccinctManager) registerRoutes() {
 	m.app.Router.Get("/_rawgo/succinct/status", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive": "rawgo.local/primitives/succinct",
+			"primitive": "github.com/ericsonweah/rawgo/primitives/succinct",
 			"status":    "ready",
 		})
 	}))

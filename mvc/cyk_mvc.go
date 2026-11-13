@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/cyk"
-	rawhtml "rawgo.local/primitives/html"
+	"github.com/ericsonweah/rawgo/primitives/cyk"
+	rawhtml "github.com/ericsonweah/rawgo/primitives/html"
 )
 
 // CYKManager coordinates Chomsky Normal Form (CNF) Cocke-Younger-Kasami (CYK) PCFG parsing in MVC applications.

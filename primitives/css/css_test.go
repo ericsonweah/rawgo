@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/css"
+	"github.com/ericsonweah/rawgo/primitives/css"
 )
 
 func TestEmbeddedStylesheetsMatchModularConcatenation(t *testing.T) {

@@ -17,14 +17,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"rawgo.local/primitives/ai"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/realtime"
-	"rawgo.local/primitives/scheduler"
-	"rawgo.local/primitives/search"
-	"rawgo.local/primitives/store"
-	rawunified "rawgo.local/primitives/unified"
-	"rawgo.local/primitives/vector"
+	"github.com/ericsonweah/rawgo/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/scheduler"
+	"github.com/ericsonweah/rawgo/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/vector"
 )
 
 // ClusterConfig configures a node's participation in the RawGo Multi-Node Cluster Mesh.

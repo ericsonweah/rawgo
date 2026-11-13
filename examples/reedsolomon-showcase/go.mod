@@ -1,7 +1,7 @@
-module rawgo.local/examples/reedsolomon-showcase
+module github.com/ericsonweah/rawgo/examples/reedsolomon-showcase
 
 go 1.25.8
 
-require rawgo.local/primitives/reedsolomon v0.1.0
+require github.com/ericsonweah/rawgo/primitives/reedsolomon v0.1.0
 
-replace rawgo.local/primitives/reedsolomon => ../../primitives/reedsolomon
+replace github.com/ericsonweah/rawgo/primitives/reedsolomon => ../../primitives/reedsolomon

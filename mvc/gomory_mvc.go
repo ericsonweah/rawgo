@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/gomory"
+	"github.com/ericsonweah/rawgo/primitives/gomory"
 )
 
 // GomoryManager exposes Ralph E. Gomory Fractional & Mixed-Integer (GMI) Cutting-Plane
@@ -45,7 +45,7 @@ func (a *App) configureGomoryIntegration() error {
 		bench, err := gomory.Solve(gomory.BuildChvatalGomoryPolytopeBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                           "rawgo.local/primitives/gomory",
+			"primitive":                           "github.com/ericsonweah/rawgo/primitives/gomory",
 			"solves_served":                       m.solves.Load(),
 			"last_cuts_generated":                 m.lastCuts.Load(),
 			"solved_purely_by_root_cuts_verified": err == nil && bench.SolvedPurelyByRootCuts,

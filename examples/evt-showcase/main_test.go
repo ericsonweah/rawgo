@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"rawgo.local/primitives/evt"
+	"github.com/ericsonweah/rawgo/primitives/evt"
 )
 
 func TestEVTShowcaseEndToEnd(t *testing.T) {

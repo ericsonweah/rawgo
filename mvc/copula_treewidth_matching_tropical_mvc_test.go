@@ -8,11 +8,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/copula"
-	"rawgo.local/primitives/matching"
-	"rawgo.local/primitives/treewidth"
-	"rawgo.local/primitives/tropical"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/treewidth"
+	"github.com/ericsonweah/rawgo/primitives/tropical"
 )
 
 func TestMVCCopulaTailDependenceTreewidthMWISEdmondsBlossomAndTropicalKarpEndToEnd(t *testing.T) {

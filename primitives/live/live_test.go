@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/live"
 )
 
 var testSecret = []byte("rawgo-live-test-secret-key-32-bytes!!")

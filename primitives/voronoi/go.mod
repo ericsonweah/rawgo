@@ -1,3 +1,3 @@
-module rawgo.local/primitives/voronoi
+module github.com/ericsonweah/rawgo/primitives/voronoi
 
 go 1.27

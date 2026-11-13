@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"rawgo.local/examples/rawx-cloud/metering"
-	"rawgo.local/primitives/deploy"
-	"rawgo.local/primitives/wasi"
-	"rawgo.local/primitives/wasm"
+	"github.com/ericsonweah/rawgo/examples/rawx-cloud/metering"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/wasi"
+	"github.com/ericsonweah/rawgo/primitives/wasm"
 )
 
 // TenantRuntimeSummary describes a tenant's active deployment profile, isolation boundary, and authoritative usage.

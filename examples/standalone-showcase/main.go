@@ -10,12 +10,12 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/primitives/cache"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/router"
-	"rawgo.local/primitives/security"
-	"rawgo.local/primitives/store"
-	"rawgo.local/primitives/validation"
+	"github.com/ericsonweah/rawgo/primitives/cache"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/security"
+	"github.com/ericsonweah/rawgo/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/validation"
 )
 
 // NewStandaloneApp wires an ordinary Go HTTP service using standalone primitives directly.

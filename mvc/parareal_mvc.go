@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"rawgo.local/primitives/parareal"
+	"github.com/ericsonweah/rawgo/primitives/parareal"
 )
 
 // PararealManager exposes Lions-Maday-Turinici Parallel-in-Time (PinT) Coarse-Fine Predictor-Corrector
@@ -52,7 +52,7 @@ func (a *App) configurePararealIntegration() error {
 		bench, err := parareal.Solve(parareal.BuildViscousHeatPararealBenchmark())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"primitive":                                   "rawgo.local/primitives/parareal",
+			"primitive":                                   "github.com/ericsonweah/rawgo/primitives/parareal",
 			"tercentennial_primitive_number":              300,
 			"solves_served":                               m.solves.Load(),
 			"last_num_slices":                             m.lastSlices.Load(),

@@ -1,6 +1,6 @@
 package ode
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/pade
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/pade
 // (Nicholas Higham [13/13] scaling-and-squaring matrix exponential exp(tA) + Sidje phi_1(tA)b exact linear ODE propagator).
 
 import (

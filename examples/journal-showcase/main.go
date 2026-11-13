@@ -9,7 +9,7 @@ import (
 	"os"
 	"sort"
 
-	"rawgo.local/primitives/journal"
+	"github.com/ericsonweah/rawgo/primitives/journal"
 )
 
 // LedgerEventPayload represents a domain event in an event-sourced financial ledger.

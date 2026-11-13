@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/bft"
+	"github.com/ericsonweah/rawgo/primitives/bft"
 )
 
 func runDemo() (map[string]any, error) {

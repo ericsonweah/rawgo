@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/ukkonen"
+	"github.com/ericsonweah/rawgo/primitives/ukkonen"
 )
 
 // UkkonenManager exposes Ukkonen O(N) online Suffix Tree queries, Generalized Suffix Tree

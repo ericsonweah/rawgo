@@ -1,7 +1,7 @@
-module rawgo.local/examples/auth-showcase
+module github.com/ericsonweah/rawgo/examples/auth-showcase
 
 go 1.27
 
-require rawgo.local/primitives/auth v0.3.0
+require github.com/ericsonweah/rawgo/primitives/auth v0.3.0
 
-replace rawgo.local/primitives/auth => ../../primitives/auth
+replace github.com/ericsonweah/rawgo/primitives/auth => ../../primitives/auth

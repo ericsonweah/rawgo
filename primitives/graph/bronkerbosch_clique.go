@@ -1,6 +1,6 @@
 package graph
 
-// Origin: Native RawGo companion incorporation aligned with rawgo.local/primitives/bronkerbosch
+// Origin: Native RawGo companion incorporation aligned with github.com/ericsonweah/rawgo/primitives/bronkerbosch
 // (Matula-Beck k-core degeneracy + Tomita pivoted Bron-Kerbosch maximal clique enumeration & weighted-coloring BnB).
 
 import (

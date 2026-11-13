@@ -1,7 +1,7 @@
-module rawgo.local/examples/voronoi-showcase
+module github.com/ericsonweah/rawgo/examples/voronoi-showcase
 
 go 1.27
 
-require rawgo.local/primitives/voronoi v0.0.0
+require github.com/ericsonweah/rawgo/primitives/voronoi v0.0.0
 
-replace rawgo.local/primitives/voronoi => ../../primitives/voronoi
+replace github.com/ericsonweah/rawgo/primitives/voronoi => ../../primitives/voronoi

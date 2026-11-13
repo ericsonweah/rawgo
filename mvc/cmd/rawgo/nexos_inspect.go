@@ -8,8 +8,8 @@ import (
 	"io"
 	"os"
 
-	"rawgo.local/mvc"
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 func cmdNexosInspect(args []string, stdout, stderr io.Writer) int {

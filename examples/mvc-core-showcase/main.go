@@ -9,16 +9,16 @@ import (
 	"os"
 	"time"
 
-	"rawgo.local/mvc/core"
-	aipack "rawgo.local/mvc/packs/ai"
-	commercepack "rawgo.local/mvc/packs/commerce"
-	datapack "rawgo.local/mvc/packs/data"
-	obspack "rawgo.local/mvc/packs/observability"
-	opspack "rawgo.local/mvc/packs/ops"
-	protocolpack "rawgo.local/mvc/packs/protocol"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/feature"
-	"rawgo.local/primitives/mcp"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
+	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
+	datapack "github.com/ericsonweah/rawgo/mvc/packs/data"
+	obspack "github.com/ericsonweah/rawgo/mvc/packs/observability"
+	opspack "github.com/ericsonweah/rawgo/mvc/packs/ops"
+	protocolpack "github.com/ericsonweah/rawgo/mvc/packs/protocol"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/feature"
+	"github.com/ericsonweah/rawgo/primitives/mcp"
 )
 
 func runDemo() (int, string, error) {

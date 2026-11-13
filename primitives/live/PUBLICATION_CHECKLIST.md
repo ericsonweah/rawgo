@@ -1,9 +1,9 @@
 # `rawgo-live` Publication Readiness Checklist
 
-- [x] **Zero Third-Party Dependencies**: `primitives/live/go.mod` contains only `module rawgo.local/primitives/live` and `go 1.27`—zero `require` or `replace` directives, zero `golang.org/x/...`, zero CGo (`CGO_ENABLED=0` verified).
+- [x] **Zero Third-Party Dependencies**: `primitives/live/go.mod` contains only `module github.com/ericsonweah/rawgo/primitives/live` and `go 1.27`—zero `require` or `replace` directives, zero `golang.org/x/...`, zero CGo (`CGO_ENABLED=0` verified).
 - [x] **Zero Sibling RawGo Dependencies**: Verified via `scripts/verify_isolation.sh` (clean temp-dir copy with empty `GOMODCACHE`, `GOWORK=off`, `GOPROXY=off`) and `rawgo audit`.
 - [x] **Zero Implicit Global State or Goroutines**: Package import starts zero goroutines and opens zero sockets; all resources belong to explicit `Engine` instances and release cleanly on `Shutdown(ctx)`.
-- [x] **Standalone `net/http` Usability**: Verified in `examples/live-showcase` importing solely `rawgo.local/primitives/live` + Go stdlib.
+- [x] **Standalone `net/http` Usability**: Verified in `examples/live-showcase` importing solely `github.com/ericsonweah/rawgo/primitives/live` + Go stdlib.
 - [x] **MVC Public-API Integration**: Verified in `mvc/mvc_test.go` (`TestMVCLiveEngineIntegration`) using the exact same `live.Engine` implementation through its public API.
 - [x] **Security Boundaries Enforced & Tested**:
   - [x] Cross-session / cross-user / cross-tenant snapshot replay rejected (`ErrSnapshotMismatch`).
@@ -20,5 +20,5 @@
   - [x] Real headless Google Chrome 156 DOM hydration & ARIA verification passing.
 - [x] **Reproducible Performance Evidence**: Microbenchmarks (`-benchmem`) and `p50`/`p95`/`p99` latency + memory measurements recorded in [PERFORMANCE.md](PERFORMANCE.md).
 - [x] **Pre-Publication External Metadata (User Decision Required Before External Push/Tag)**:
-  - Final public Go module path (currently local `rawgo.local/primitives/live` per `AGENTS.md`).
+  - Final public Go module path (currently local `github.com/ericsonweah/rawgo/primitives/live` per `AGENTS.md`).
   - Open-source or commercial `LICENSE` file grant from repository owner.

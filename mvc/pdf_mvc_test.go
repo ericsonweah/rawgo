@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/pdf"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/pdf"
 )
 
 func TestMVCPDFIntegration(t *testing.T) {

@@ -1,4 +1,4 @@
-# rawgo-discovery (`rawgo.local/primitives/discovery`)
+# rawgo-discovery (`github.com/ericsonweah/rawgo/primitives/discovery`)
 
 **`rawgo-discovery`** is RawGo's zero-dependency service registration, endpoint discovery, lease management, change observation, and endpoint lifecycle primitive (`go 1.27`, 100% Go standard library).
 

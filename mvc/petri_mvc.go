@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	rawhttp "rawgo.local/primitives/http"
-	"rawgo.local/primitives/petri"
-	"rawgo.local/primitives/workflow"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/petri"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 // PetriManager integrates the standalone Place/Transition Petri-Net Formal Verification &

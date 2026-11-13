@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"rawgo.local/primitives/search"
+	"github.com/ericsonweah/rawgo/primitives/search"
 )
 
 func TestBM25FRanking_PhrasePrefixFuzzy_Facets_AndXSSHighlighting(t *testing.T) {

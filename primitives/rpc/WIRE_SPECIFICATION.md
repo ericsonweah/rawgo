@@ -12,7 +12,7 @@ RawGo-RPC strictly separates three independent version axes:
 
 | Version Axis | Format | Example | Compatibility & Rejection Rules |
 | :--- | :--- | :--- | :--- |
-| **1. Go Module / API Version** | Semantic Versioning (`vMajor.Minor.Patch`) | `v0.1.0` | Governs the Go package API (`rawgo.local/primitives/rpc`). |
+| **1. Go Module / API Version** | Semantic Versioning (`vMajor.Minor.Patch`) | `v0.1.0` | Governs the Go package API (`github.com/ericsonweah/rawgo/primitives/rpc`). |
 | **2. Wire Protocol Version** | `uint8` (`1..255`) in binary header offset `2` or `X-Rawgo-Rpc-Wire-Version` HTTP header | `1` (`0x01`) | Governs binary framing and HTTP header mapping. Any unknown wire version (`!= 1`) is rejected **before body allocation** with `CodeUnsupportedVersion` (`3`). |
 | **3. Service Contract Version** | `v<major>[.<minor>[.<patch>]][-<tag>]` (`[A-Za-z0-9._-]+`, `2..64` ASCII bytes) | `"v1"`, `"v1.2"`, `"v2"` | Governs the schema and semantics of `<Service>/<Method>`. Unknown `<Service>/<Method>` returns `CodeUnknownMethod` (`2`); known `<Service>/<Method>` with an unsupported version returns `CodeUnsupportedVersion` (`3`) with `supported_versions` listed in the error envelope. |
 

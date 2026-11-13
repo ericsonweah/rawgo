@@ -1,4 +1,4 @@
-# rawgo.local/primitives/tarjan
+# github.com/ericsonweah/rawgo/primitives/tarjan
 
 Zero-dependency standalone Go primitive implementing **Robert Tarjan's Linear-Time $O(V + E)$ Graph Connectivity & Decomposition Suite**:
 

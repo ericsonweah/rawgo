@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-tutte-reliability
+module github.com/ericsonweah/rawgo/examples/sovereign-tutte-reliability
 
 go 1.27
 
 require (
-	rawgo.local/primitives/graph v0.0.0
-	rawgo.local/primitives/live v0.0.0
-	rawgo.local/primitives/matroid v0.0.0
-	rawgo.local/primitives/mesh v0.0.0
-	rawgo.local/primitives/router v0.0.0
-	rawgo.local/primitives/tutte v0.0.0
-	rawgo.local/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/graph v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/matroid v0.0.0
+	github.com/ericsonweah/rawgo/primitives/mesh v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/tutte v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.0.0
 )
 
 replace (
-	rawgo.local/primitives/graph => ../../primitives/graph
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/matroid => ../../primitives/matroid
-	rawgo.local/primitives/mesh => ../../primitives/mesh
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/tutte => ../../primitives/tutte
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/graph => ../../primitives/graph
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/matroid => ../../primitives/matroid
+	github.com/ericsonweah/rawgo/primitives/mesh => ../../primitives/mesh
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/tutte => ../../primitives/tutte
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )

@@ -1,4 +1,4 @@
-# `rawgo.local/primitives/analytics` (`v0.1.0`)
+# `github.com/ericsonweah/rawgo/primitives/analytics` (`v0.1.0`)
 
 Standalone, 100% zero-dependency vectorized columnar analytics and OLAP rollup engine for Go.
 

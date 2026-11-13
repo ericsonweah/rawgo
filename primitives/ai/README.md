@@ -1,11 +1,11 @@
-# `rawgo.local/primitives/ai` (`v0.1.0`)
+# `github.com/ericsonweah/rawgo/primitives/ai` (`v0.1.0`)
 
 Zero-dependency multi-provider AI interactions, SSE streaming, reflection-driven structured JSON outputs, multi-turn tool execution loops, vector embeddings, and atomic token/request budget governance for Go 1.27+.
 
 ## Architectural Guarantees
 
-- **100% Zero Third-Party Dependencies**: Built exclusively on the Go 1.27 standard library (`net/http`, `encoding/json`, `reflect`, `bufio`, `crypto/sha256`, `sync/atomic`). Zero sibling `rawgo.local/primitives/*` imports and zero `golang.org/x/*` dependencies.
-- **Inert Package Import & Construction**: Importing `rawgo.local/primitives/ai` or calling `ai.NewClient(...)` starts zero background goroutines and opens zero network sockets. Outbound HTTP calls occur only when `Generate`, `Stream`, or `Embed` is invoked with a `context.Context`.
+- **100% Zero Third-Party Dependencies**: Built exclusively on the Go 1.27 standard library (`net/http`, `encoding/json`, `reflect`, `bufio`, `crypto/sha256`, `sync/atomic`). Zero sibling `github.com/ericsonweah/rawgo/primitives/*` imports and zero `golang.org/x/*` dependencies.
+- **Inert Package Import & Construction**: Importing `github.com/ericsonweah/rawgo/primitives/ai` or calling `ai.NewClient(...)` starts zero background goroutines and opens zero network sockets. Outbound HTTP calls occur only when `Generate`, `Stream`, or `Embed` is invoked with a `context.Context`.
 - **Modern Google Gemini Interactions API (`v1beta/interactions`)**:
   - Defaults to `gemini-3.8-flash` (`DefaultGeminiModel`), with constants for `gemini-4-argon` (`GeminiProModel`), `gemini-3.5-flash-lite` (`GeminiFlashLiteModel`), and `gemini-embedding-2` (`DefaultGeminiEmbeddingModel`).
   - Rejects retired legacy models (`gemini-2.5-*`, `gemini-2.0-*`, `gemini-1.5-*`) via `ValidateGeminiModel` (`ErrDeprecatedModel`).
@@ -28,7 +28,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/ai"
+	"github.com/ericsonweah/rawgo/primitives/ai"
 )
 
 type ReleaseSummary struct {

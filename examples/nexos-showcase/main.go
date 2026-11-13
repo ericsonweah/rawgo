@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"sync/atomic"
 
-	"rawgo.local/primitives/nexosjs"
+	"github.com/ericsonweah/rawgo/primitives/nexosjs"
 )
 
-// ShowcaseApp encapsulates a standalone Go application powered directly by rawgo.local/primitives/nexosjs without MVC.
+// ShowcaseApp encapsulates a standalone Go application powered directly by github.com/ericsonweah/rawgo/primitives/nexosjs without MVC.
 type ShowcaseApp struct {
 	Server *nexosjs.Server
 	Count  atomic.Int64

@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/rawgo-runtime/kernel"
-	"rawgo.local/primitives/bridge"
-	"rawgo.local/primitives/unified"
+	"github.com/ericsonweah/rawgo/examples/rawgo-runtime/kernel"
+	"github.com/ericsonweah/rawgo/primitives/bridge"
+	"github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func percentileDuration(sorted []time.Duration, p float64) time.Duration {

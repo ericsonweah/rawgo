@@ -1,6 +1,6 @@
 // Command rawgo-sql provides standalone database connectivity diagnostics and
 // safe schema evolution tooling (status, up, down, baseline, resolve-dirty,
-// repair-checksum) using rawgo.local/primitives/sql's public API directly,
+// repair-checksum) using github.com/ericsonweah/rawgo/primitives/sql's public API directly,
 // with zero dependency on rawgo-console or MVC.
 package main
 
@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	rawsql "rawgo.local/primitives/sql"
-	_ "rawgo.local/primitives/sql/mysql"
-	_ "rawgo.local/primitives/sql/postgres"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	_ "github.com/ericsonweah/rawgo/primitives/sql/mysql"
+	_ "github.com/ericsonweah/rawgo/primitives/sql/postgres"
 )
 
 func main() {

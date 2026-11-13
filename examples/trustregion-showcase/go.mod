@@ -1,7 +1,7 @@
-module rawgo.local/examples/trustregion-showcase
+module github.com/ericsonweah/rawgo/examples/trustregion-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/trustregion v0.0.0
+require github.com/ericsonweah/rawgo/primitives/trustregion v0.0.0
 
-replace rawgo.local/primitives/trustregion => ../../primitives/trustregion
+replace github.com/ericsonweah/rawgo/primitives/trustregion => ../../primitives/trustregion

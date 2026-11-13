@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	"rawgo.local/examples/opsboard"
-	"rawgo.local/primitives/config"
+	"github.com/ericsonweah/rawgo/examples/opsboard"
+	"github.com/ericsonweah/rawgo/primitives/config"
 )
 
 func main() {

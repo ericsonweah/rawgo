@@ -1,3 +1,3 @@
-module rawgo.local/primitives/pareto
+module github.com/ericsonweah/rawgo/primitives/pareto
 
 go 1.27

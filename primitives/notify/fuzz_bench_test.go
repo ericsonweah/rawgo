@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/notify"
 )
 
 func FuzzVerifyWebhookSignature(f *testing.F) {

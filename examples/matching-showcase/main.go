@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"rawgo.local/primitives/matching"
+	"github.com/ericsonweah/rawgo/primitives/matching"
 )
 
 func main() {

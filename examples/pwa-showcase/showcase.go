@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"rawgo.local/primitives/pwa"
+	"github.com/ericsonweah/rawgo/primitives/pwa"
 )
 
 // InspectionRecord represents a field equipment inspection item that supports
@@ -27,7 +27,7 @@ type InspectionRecord struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// App is a standalone ordinary-Go (`net/http`) application consuming `rawgo.local/primitives/pwa`
+// App is a standalone ordinary-Go (`net/http`) application consuming `github.com/ericsonweah/rawgo/primitives/pwa`
 // directly without the RawGo MVC framework.
 type App struct {
 	PWA     *pwa.Engine

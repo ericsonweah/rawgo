@@ -1,4 +1,4 @@
-# rawgo.local/primitives/rkc
+# github.com/ericsonweah/rawgo/primitives/rkc
 
 Zero-dependency Sommeijer, Shampine & Verwer (1998) `RKC2` Damped Chebyshev Explicit Stabilized Runge-Kutta Integrator for high-dimensional mildly-to-moderately stiff parabolic reaction-diffusion PDEs $y'(t) = f(t, y)$.
 

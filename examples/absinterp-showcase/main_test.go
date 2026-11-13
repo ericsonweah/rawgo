@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"rawgo.local/primitives/absinterp"
+	"github.com/ericsonweah/rawgo/primitives/absinterp"
 )
 
 func TestAbsInterpShowcaseEndpoints(t *testing.T) {

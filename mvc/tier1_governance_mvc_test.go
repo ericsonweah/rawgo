@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/auth"
-	"rawgo.local/primitives/compliance"
-	"rawgo.local/primitives/config"
-	"rawgo.local/primitives/iam"
-	"rawgo.local/primitives/sbom"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/compliance"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/iam"
+	"github.com/ericsonweah/rawgo/primitives/sbom"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(t *testing.T) {
@@ -209,7 +209,7 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 	// Sign SLSA v1.0 Provenance via POST /api/sbom/provenance and verify admission via POST /api/sbom/admit
 	provBody, _ := json.Marshal(map[string]any{
 		"subjects": []sbom.InTotoSubject{
-			{Name: "rawgo.local/mvc", Digest: map[string]string{"sha256": "deadbeef1234"}},
+			{Name: "github.com/ericsonweah/rawgo/mvc", Digest: map[string]string{"sha256": "deadbeef1234"}},
 		},
 		"builder_id":    "https://rawgo.local/builders/sovereign-01",
 		"invocation_id": "inv-mvc-01",
@@ -232,7 +232,7 @@ func TestMVCTier1EnterpriseIAMSAML2SCIMComplianceCryptoShredAndSBOMSLSAEndToEnd(
 		"release_id":    "v0.1.0-r1.49",
 		"dsse":          provOut.DSSE,
 		"expected_artifacts": map[string]string{
-			"rawgo.local/mvc": "deadbeef1234",
+			"github.com/ericsonweah/rawgo/mvc": "deadbeef1234",
 		},
 	})
 	admitReq := httptest.NewRequest(http.MethodPost, "/api/sbom/admit", bytes.NewReader(admitBody))

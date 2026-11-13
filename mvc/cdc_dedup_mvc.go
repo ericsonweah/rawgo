@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	rawassets "rawgo.local/primitives/assets"
-	"rawgo.local/primitives/cdc"
-	rawhttp "rawgo.local/primitives/http"
+	rawassets "github.com/ericsonweah/rawgo/primitives/assets"
+	"github.com/ericsonweah/rawgo/primitives/cdc"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 )
 
 // CDCDedupManager integrates the standalone FastCDC Gear Rolling-Hash Content-Defined

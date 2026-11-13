@@ -1,7 +1,7 @@
-module rawgo.local/examples/helpers-showcase
+module github.com/ericsonweah/rawgo/examples/helpers-showcase
 
 go 1.27
 
-require rawgo.local/primitives/helpers v0.2.0
+require github.com/ericsonweah/rawgo/primitives/helpers v0.2.0
 
-replace rawgo.local/primitives/helpers => ../../primitives/helpers
+replace github.com/ericsonweah/rawgo/primitives/helpers => ../../primitives/helpers

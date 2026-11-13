@@ -1,7 +1,7 @@
-module rawgo.local/examples/mehrotra-showcase
+module github.com/ericsonweah/rawgo/examples/mehrotra-showcase
 
 go 1.27
 
-require rawgo.local/primitives/mehrotra v0.1.0
+require github.com/ericsonweah/rawgo/primitives/mehrotra v0.1.0
 
-replace rawgo.local/primitives/mehrotra => ../../primitives/mehrotra
+replace github.com/ericsonweah/rawgo/primitives/mehrotra => ../../primitives/mehrotra

@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/faker"
-	"rawgo.local/primitives/store"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/faker"
+	"github.com/ericsonweah/rawgo/primitives/store"
 )
 
 // ErrProductionSeedingBlocked is returned when synthetic database seeding or fixture endpoints

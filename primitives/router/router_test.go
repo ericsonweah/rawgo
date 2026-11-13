@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/primitives/router"
+	"github.com/ericsonweah/rawgo/primitives/router"
 )
 
 func TestZeroSideEffectsOnConstruct(t *testing.T) {

@@ -1,7 +1,7 @@
-module rawgo.local/examples/repair-showcase
+module github.com/ericsonweah/rawgo/examples/repair-showcase
 
 go 1.26.1
 
-require rawgo.local/primitives/repair v0.1.0
+require github.com/ericsonweah/rawgo/primitives/repair v0.1.0
 
-replace rawgo.local/primitives/repair => ../../primitives/repair
+replace github.com/ericsonweah/rawgo/primitives/repair => ../../primitives/repair

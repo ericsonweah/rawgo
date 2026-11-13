@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"rawgo.local/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
 )
 
 func ExampleEngine_basicConvergenceAndDriftRecovery() {

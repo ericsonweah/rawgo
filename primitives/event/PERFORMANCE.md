@@ -1,4 +1,4 @@
-# Performance Report — `rawgo.local/primitives/event` (`v0.2.0`)
+# Performance Report — `github.com/ericsonweah/rawgo/primitives/event` (`v0.2.0`)
 
 ## Environment
 

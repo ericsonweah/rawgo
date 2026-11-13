@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Version is the semantic version of rawgo.local/primitives/bridge.
+// Version is the semantic version of github.com/ericsonweah/rawgo/primitives/bridge.
 const Version = "0.2.0"
 
 // ErrorCategory attributes bridge failures cleanly across selection, policy, transport,

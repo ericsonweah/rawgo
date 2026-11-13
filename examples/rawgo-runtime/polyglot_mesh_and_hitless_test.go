@@ -20,11 +20,11 @@ import (
 	"testing"
 	"time"
 
-	"rawgo.local/examples/rawgo-runtime/kernel"
-	"rawgo.local/primitives/bridge"
-	"rawgo.local/primitives/event"
-	"rawgo.local/primitives/queue"
-	"rawgo.local/primitives/reconcile"
+	"github.com/ericsonweah/rawgo/examples/rawgo-runtime/kernel"
+	"github.com/ericsonweah/rawgo/primitives/bridge"
+	"github.com/ericsonweah/rawgo/primitives/event"
+	"github.com/ericsonweah/rawgo/primitives/queue"
+	"github.com/ericsonweah/rawgo/primitives/reconcile"
 )
 
 func waitForCondition(t *testing.T, timeout time.Duration, desc string, fn func() bool) {

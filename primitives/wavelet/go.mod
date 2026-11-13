@@ -1,3 +1,3 @@
-module rawgo.local/primitives/wavelet
+module github.com/ericsonweah/rawgo/primitives/wavelet
 
 go 1.27

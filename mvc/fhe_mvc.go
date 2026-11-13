@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"sync"
 
-	"rawgo.local/primitives/crypto"
-	"rawgo.local/primitives/fhe"
-	rawhttp "rawgo.local/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/crypto"
+	"github.com/ericsonweah/rawgo/primitives/fhe"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 )
 
 // FHEManager integrates the standalone Paillier Additive & Linear Homomorphic

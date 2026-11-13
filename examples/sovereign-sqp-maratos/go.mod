@@ -1,23 +1,23 @@
-module rawgo.local/examples/sovereign-sqp-maratos
+module github.com/ericsonweah/rawgo/examples/sovereign-sqp-maratos
 
 go 1.27.3
 
 require (
-	rawgo.local/primitives/broyden v0.1.0
-	rawgo.local/primitives/live v0.11.0
-	rawgo.local/primitives/opt v0.1.0
-	rawgo.local/primitives/pade v0.1.0
-	rawgo.local/primitives/router v0.1.0
-	rawgo.local/primitives/sqp v0.1.0
-	rawgo.local/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/broyden v0.1.0
+	github.com/ericsonweah/rawgo/primitives/live v0.11.0
+	github.com/ericsonweah/rawgo/primitives/opt v0.1.0
+	github.com/ericsonweah/rawgo/primitives/pade v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.1.0
+	github.com/ericsonweah/rawgo/primitives/sqp v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )
 
 replace (
-	rawgo.local/primitives/broyden => ../../primitives/broyden
-	rawgo.local/primitives/live => ../../primitives/live
-	rawgo.local/primitives/opt => ../../primitives/opt
-	rawgo.local/primitives/pade => ../../primitives/pade
-	rawgo.local/primitives/router => ../../primitives/router
-	rawgo.local/primitives/sqp => ../../primitives/sqp
-	rawgo.local/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/broyden => ../../primitives/broyden
+	github.com/ericsonweah/rawgo/primitives/live => ../../primitives/live
+	github.com/ericsonweah/rawgo/primitives/opt => ../../primitives/opt
+	github.com/ericsonweah/rawgo/primitives/pade => ../../primitives/pade
+	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
+	github.com/ericsonweah/rawgo/primitives/sqp => ../../primitives/sqp
+	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
 )
