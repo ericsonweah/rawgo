@@ -6,7 +6,7 @@
 
 ## Durable Engineering Records, Handoff Guides & Documentation
 
-- **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory (**769 Go modules** + **2 ESM packages**), Go-strengths `v0.2.0` upgrades (`observe`, `raft`, `stream`), BEFORE vs. AFTER & durable WAL benchmarks, verification evidence, limitations, and continuation state.
+- **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory (**769 Go modules** + **2 ESM packages**), Go-strengths `v0.2.0` upgrades (`observe`, `raft`, `stream`, `gossip`, `actor`, `tsdb`), BEFORE vs. AFTER & durable WAL / network transport benchmarks, verification evidence, limitations, and continuation state.
 - **[Go-Strengths Engineering Handoff Guide (Archived Nov 5 Cover Sheet)](docs/GO_STRENGTHS_HANDOFF_GUIDE.md)** — Verbatim archived `README.md` cover sheet from the 5 November 2026 Go-Strengths handoff (`SHA256SUMS.txt` SHA-256 `6b8bdd3b7029dcc780e3c326d94ae40072ddab73a8982f40c551ad2ab4b7ab58`).
 - **[Architecture & Module Boundaries](docs/ARCHITECTURE.md)** — Specification of standalone primitive independence, native Go contracts, distributed/durability & liveness/readiness semantics, `mvc`/`mvc/core` composition, and cross-tag AST boundary enforcement.
 - **[Verification & Qualification Guide](docs/VERIFICATION.md)** — Reproducible commands separating **canonical pure-Go (`CGO_ENABLED=0`) verification** from **supplemental (`-race` CGo, `node` ESM runtime, Linux kernel)** checks.
@@ -23,7 +23,7 @@
 2. **Independent, Self-Contained Primitives**: Every standalone primitive under `primitives/<name>` is an independent Go module with zero `require` and zero `replace` directives. No primitive imports or depends on another RawGo primitive, a shared RawGo runtime, or MVC infrastructure across any source, test, example, or `//go:build` tag.
 3. **Native Go Interoperability**: Integration boundaries use standard Go contracts (`http.Handler`, `context.Context`, `io.Reader`, `io.Writer`, `log/slog`, `io/fs.FS`, `net.Listener`, `net.Conn`, `database/sql/driver`) and focused consumer-defined interfaces.
 4. **MVC Through Composition**: `mvc` (`github.com/ericsonweah/rawgo/mvc`) and `mvc/core` compose standalone primitives through their public APIs without forking primitive implementations.
-5. **Explicit Resource Lifecycle & Honest Distributed Semantics**: Importing any primitive never starts background goroutines, opens network sockets, or mutates global state. Durable vs. volatile storage, quorum replication, deduplication bounds, overload admission (`429`/`413`), and uncertain outcomes (`504` / `*raft.UncertainProposalError`) are explicit.
+5. **Explicit Resource Lifecycle & Honest Distributed Semantics**: Importing any primitive never starts background goroutines, opens network sockets, or mutates global state. Durable vs. volatile storage, linearizable quorum replication (`raft`) vs. LWW eventual epidemic convergence (`gossip`), deduplication bounds, overload admission (`429`/`413`), and uncertain outcomes (`504` / `*raft.UncertainProposalError` / `*actor.UncertainDeliveryError`) are explicit.
 
 ---
 
@@ -34,7 +34,10 @@ RawGo/
 ├── primitives/           # 300 independent zero-dependency Go modules (zero require/replace)
 │   ├── observe/          # v0.2.0: O(1) circular log ring, MaxRecordBytes, bounded MaxSeries metrics, rolling P50/P95/P99 Histogram, concurrent panic-safe HealthChecker (/livez, /readyz & SetDraining)
 │   ├── raft/             # v0.2.0: Pre-Vote Raft consensus, "RWFTWAL1" CRC32C WAL + atomic snapshots + single-writer LOCK, "RFT1" TCP & HTTP HMAC-SHA256 transports, concurrent majority quorum fan-out, MaxInFlightProposals, UncertainProposalError & session dedup
-│   ├── stream/           # v0.2.0: Partitioned commit-log broker, "RWSMWAL1" CRC32C WAL + crash-aborted in-flight txns, O(1)/O(log N) sparse offset index, MaxPartitionBytes/Records, circular producer sequence window, channel-woken PollContext & standalone HTTPHandler
+│   ├── stream/           # v0.2.0: Partitioned commit-log broker, "RWSMWAL1" CRC32C WAL + crash-aborted txns, O(1)/O(log N) sparse offset index, MaxPartitionBytes/Records, circular producer sequence window, channel-woken PollContext & standalone HTTPHandler
+│   ├── gossip/           # v0.2.0: SWIM + Hayashibara Phi-accrual detector, "RGS1" UDP transport (indirect PING-REQ(k) rescue, MTU piggyback trimming, HMAC-SHA256), incremental dirty-bucket SHA-256 Merkle anti-entropy, LWW tombstones & "RGST1" TCP sync
+│   ├── actor/            # v0.2.0: GC-safe ring mailboxes, pooled epoch-guarded Ask, DirectiveEscalate + recursive child stop, deterministic Shutdown, idle grain passivation, bounded dead-letter ring & "RACT1" TCP remoting (UncertainDeliveryError)
+│   ├── tsdb/             # v0.2.0: 64-bit word Gorilla codec, "RWTSWAL1" CRC32C WAL + atomic "RWTSSNP1" checkpoints + LOCK fencing, smallest-first postings intersection, O(1) Prometheus exposition, quantile/stddev_over_time, MaxSeries/MaxSamplesPerQuery & HTTPHandler
 │   ├── sqlite/           # v0.3.0: 100% pure-Go (zero-CGo) SQLite 3 B-Tree + WAL engine, CTEs/window functions, ALTER TABLE, FKs, triggers/views, FTS5 & ATTACH DATABASE
 │   ├── sql/              # v0.2.0: Pure-Go MySQL 8.4/MariaDB 12.3 & PostgreSQL v3 wire drivers (SCRAM-SHA-256-PLUS, binary protocol, LISTEN/NOTIFY, COPY), ORM & Migrator
 │   ├── unified/          # v0.3.0: Single-port HTTP/WS/TCP/UDP + QUIC demux, hitless FD/SCM_RIGHTS handoff & PROXY v1/v2
@@ -61,6 +64,9 @@ RawGo/
     ├── observe-showcase/ # Standalone observe v0.2.0 HTTP service (/livez, /readyz, SetDraining, bounded metrics, P50/P95/P99 & redacting ring)
     ├── raft-showcase/    # Standalone 3-node durable Raft cluster over real "RFT1" TCP sockets with HMAC-SHA256, WAL crash recovery & fencing locks
     ├── stream-showcase/  # Standalone durable commit-log broker ("RWSMWAL1" WAL, crash-aborted txns, compaction, PollContext & HTTP handler)
+    ├── gossip-showcase/  # Standalone 3-node "RGS1" UDP SWIM + indirect PING-REQ rescue + "RGST1" TCP Merkle anti-entropy cluster
+    ├── actor-showcase/   # Standalone 2-node "RACT1" TCP actor cluster (supervision escalation, grain passivation, pooled Ask & backpressure)
+    ├── tsdb-showcase/    # Standalone durable "RWTSWAL1" Gorilla TSDB, crash/checkpoint recovery, quantile/stddev PromQL & HTTP service
     ├── mvc-core-showcase/# Lean 20-primitive mvc/core + 6 opt-in domain packs showcase
     ├── rawx-ops/         # Non-web standalone infrastructure CLI & durable worker (0 MVC imports)
     ├── rawx-forge/       # Multi-ecosystem deployment, TLS RawGo-RPC v1 host agent, zero-downtime cutover & rollback
@@ -88,18 +94,24 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root ..
 
 # Isolated zero-sibling primitive build & test proof (no Node.js or CGo required)
-RAWGO_SKIP_NODE=1 sh scripts/verify_isolation.sh observe raft stream
+RAWGO_SKIP_NODE=1 sh scripts/verify_isolation.sh observe raft stream gossip actor tsdb
 
 # Standalone ordinary-Go showcases & MVC / Core / CLI suites
 cd examples/observe-showcase && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
 cd examples/raft-showcase    && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
 cd examples/stream-showcase  && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+cd examples/gossip-showcase  && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+cd examples/actor-showcase   && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+cd examples/tsdb-showcase    && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test ./...
 
-# Operational WAL, cluster, broker & observability CLI inspectors
+# Operational WAL, cluster, broker, actor, gossip, TSDB & observability CLI inspectors
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo raft-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo stream-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo observe-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo gossip-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo actor-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo tsdb-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --self-test
 ```
 
@@ -110,6 +122,9 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd primitives/observe && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 cd primitives/raft    && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 cd primitives/stream  && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+cd primitives/gossip  && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+cd primitives/actor   && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+cd primitives/tsdb    && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 cd mvc && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./core/... ./cmd/rawgo/...
 
 # Zero-dependency ESM runtime verification (@rawgo/reactive v2.1.0 & @rawgo/frontend v1.2.0)

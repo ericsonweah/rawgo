@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/ericsonweah/rawgo/primitives/automata v0.1.0
-	github.com/ericsonweah/rawgo/primitives/gossip v0.1.0
+	github.com/ericsonweah/rawgo/primitives/gossip v0.2.0
 	github.com/ericsonweah/rawgo/primitives/graph v0.1.0
 	github.com/ericsonweah/rawgo/primitives/lsm v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.2.0

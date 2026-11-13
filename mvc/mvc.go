@@ -108,7 +108,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "faker" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "router" || n == "pm" || n == "raft" || n == "stream" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "sql" {
+		if n == "faker" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "router" || n == "pm" || n == "raft" || n == "stream" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "sql" || n == "actor" || n == "gossip" || n == "tsdb" {
 			ver = "v0.2.0"
 		} else if n == "tcp" || n == "auth" || n == "access" || n == "queue" || n == "unified" || n == "sqlite" {
 			ver = "v0.3.0"
@@ -185,6 +185,7 @@ type Options struct {
 	EnablePersistentAnalytics bool
 	EnablePersistentRaft      bool
 	EnablePersistentStreams   bool
+	EnablePersistentTSDB      bool
 	DisableAutoVaultUnseal    bool
 }
 
@@ -1998,7 +1999,7 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := app.configureTSDBIntegration(); err != nil {
+	if err := app.configureTSDBIntegration(opts); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -3683,6 +3684,21 @@ func (app *App) shutdownLocked(ctx context.Context) error {
 	}
 	if app.LSM != nil && app.LSM.Engine != nil {
 		if err := app.LSM.Engine.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Actors != nil {
+		if err := app.Actors.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Gossip != nil {
+		if err := app.Gossip.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.TSDB != nil {
+		if err := app.TSDB.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

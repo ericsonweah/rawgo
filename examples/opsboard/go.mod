@@ -27,7 +27,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/absinterp v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/access v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/acme v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/actor v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/actor v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/admm v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/aho v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ai v0.1.0 // indirect
@@ -127,7 +127,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/glushkov v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/gomory v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/gomoryhu v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/gossip v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gossip v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/gp v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/graph v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/graphql v0.1.0 // indirect
@@ -281,7 +281,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/treewidth v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/tropical v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/trustregion v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/tsdb v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/tsdb v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/tucker v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/tutte v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/twopc v0.1.0 // indirect

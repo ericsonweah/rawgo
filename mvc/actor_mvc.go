@@ -14,14 +14,14 @@ import (
 	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
-// ActorManager integrates primitives/actor (Erlang/Akka-style PIDs, bounded/priority mailboxes,
-// OneForOne/AllForOne supervision trees, dead-letter office, and virtual grains) with app.Mesh
-// for location-transparent ChaCha20-Poly1305 encrypted remote actor messaging.
+// ActorManager integrates primitives/actor v0.2.0 (GC-safe ring mailboxes, hierarchical escalation,
+// pooled Ask, idle grain passivation, bounded dead-letter ring, and RACT1 TCP / Noise Mesh remoting) into MVC.
 type ActorManager struct {
-	app         *App
-	System      *actor.System
-	mu          sync.RWMutex
-	sentPackets []mesh.Packet
+	app          *App
+	System       *actor.System
+	TCPTransport *actor.TCPTransport
+	mu           sync.RWMutex
+	sentPackets  []mesh.Packet
 }
 
 func (app *App) configureActorIntegration() error {
@@ -29,13 +29,21 @@ func (app *App) configureActorIntegration() error {
 	if app.Mesh != nil && app.Mesh.LocalNode != nil && strings.TrimSpace(app.Mesh.LocalNode.Identity().NodeID) != "" {
 		nodeName = app.Mesh.LocalNode.Identity().NodeID
 	}
-	sys := actor.NewSystem(nodeName)
+	if app.Config != nil {
+		if explicit := strings.TrimSpace(app.Config.String("ACTOR_NODE_NAME", "")); explicit != "" {
+			nodeName = explicit
+		}
+	}
+	// Explicit MVC default: 1,024-entry circular dead-letter ring
+	sys := actor.NewSystemWithOptions(nodeName, actor.SystemOptions{
+		MaxDeadLetters: 1024,
+	})
 	am := &ActorManager{
 		app:    app,
 		System: sys,
 	}
 
-	// Register location-transparent remote transport over app.Mesh
+	// Register location-transparent remote transport over app.Mesh by default
 	sys.SetRemoteTransport(func(env actor.RemoteEnvelope) error {
 		if app.Mesh == nil || app.Mesh.LocalNode == nil {
 			return actor.ErrNoRemoteTransport
@@ -61,6 +69,27 @@ func (app *App) configureActorIntegration() error {
 	app.Actors = am
 	app.registerActorRoutes()
 	return nil
+}
+
+// StartTCPTransport starts and attaches a real "RACT1" framed TCP remote actor transport managed by app.Shutdown.
+func (am *ActorManager) StartTCPTransport(ctx context.Context, cfg actor.TCPTransportConfig) (*actor.TCPTransport, error) {
+	tr := actor.NewTCPTransport(cfg)
+	if err := tr.Start(ctx); err != nil {
+		return nil, err
+	}
+	am.System.AttachTCPTransport(tr)
+	am.mu.Lock()
+	am.TCPTransport = tr
+	am.mu.Unlock()
+	return tr, nil
+}
+
+// Close gracefully drains all actor loops and any attached TCPTransport.
+func (am *ActorManager) Close(ctx context.Context) error {
+	if am == nil || am.System == nil {
+		return nil
+	}
+	return am.System.Shutdown(ctx)
 }
 
 // ReceiveMeshActorPacket decrypts an incoming ChaCha20-Poly1305 mesh packet (`protocol = "actor"`)
@@ -133,12 +162,21 @@ func (app *App) registerActorRoutes() {
 			"ok":           true,
 			"dead_letters": dls,
 			"count":        len(dls),
+			"stats":        app.Actors.System.Stats(),
+		})
+	}
+
+	statsHandler := func(w http.ResponseWriter, _ *http.Request) {
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"stats": app.Actors.System.Stats(),
 		})
 	}
 
 	for _, prefix := range []string{"/_rawgo/actor", "/api/actor"} {
 		app.Router.Post(prefix+"/send", sendHandler)
 		app.Router.Get(prefix+"/deadletters", deadLettersHandler)
+		app.Router.Get(prefix+"/stats", statsHandler)
 	}
 
 	if app.UnifiedServer != nil {

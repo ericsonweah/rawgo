@@ -375,7 +375,7 @@ func TestRawGoCLINextLevelThreeTracks(t *testing.T) {
 func TestRawGoCLIGoStrengthsInspectAndBoundaryAudits(t *testing.T) {
 	var out, errBuf bytes.Buffer
 
-	for _, sub := range []string{"raft-inspect", "stream-inspect", "observe-inspect"} {
+	for _, sub := range []string{"raft-inspect", "stream-inspect", "observe-inspect", "gossip-inspect", "actor-inspect", "tsdb-inspect"} {
 		out.Reset()
 		errBuf.Reset()
 		if code := Run([]string{sub, "--self-test", "--json"}, &out, &errBuf); code != 0 {

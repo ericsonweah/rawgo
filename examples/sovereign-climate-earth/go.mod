@@ -8,7 +8,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/router v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sde v0.1.0
 	github.com/ericsonweah/rawgo/primitives/tda v0.1.0
-	github.com/ericsonweah/rawgo/primitives/tsdb v0.1.0
+	github.com/ericsonweah/rawgo/primitives/tsdb v0.2.0
 	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 	github.com/ericsonweah/rawgo/primitives/wavelet v0.1.0
 )

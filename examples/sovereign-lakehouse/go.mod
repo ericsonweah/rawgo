@@ -10,7 +10,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/olap v0.1.0
 	github.com/ericsonweah/rawgo/primitives/parquet v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sim v0.1.0
-	github.com/ericsonweah/rawgo/primitives/tsdb v0.1.0
+	github.com/ericsonweah/rawgo/primitives/tsdb v0.2.0
 	github.com/ericsonweah/rawgo/primitives/twopc v0.1.0
 )
 

@@ -123,6 +123,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdStreamInspect(args[1:], stdout, stderr)
 	case "observe-inspect":
 		return cmdObserveInspect(args[1:], stdout, stderr)
+	case "gossip-inspect":
+		return cmdGossipInspect(args[1:], stdout, stderr)
+	case "actor-inspect":
+		return cmdActorInspect(args[1:], stdout, stderr)
+	case "tsdb-inspect":
+		return cmdTSDBInspect(args[1:], stdout, stderr)
 	case "lsp":
 		return cmdLSP(args[1:], stdout, stderr)
 	case "typegen":
@@ -193,6 +199,9 @@ Commands:
   raft-inspect    Inspect a durable primitives/raft WAL directory or run TCP+HMAC cluster self-test (--dir <path> | --self-test)
   stream-inspect  Inspect a durable primitives/stream directory or run WAL/compaction self-test (--dir <path> | --self-test)
   observe-inspect Run O(1) log ring, bounded cardinality metrics, P50/P95/P99 & drain probe self-test (--self-test)
+  gossip-inspect  Run 3-node RGS1 UDP SWIM PING-REQ rescue, HMAC auth & RGST1 TCP Merkle sync self-test (--self-test)
+  actor-inspect   Run RACT1 TCP Ask, DirectiveEscalate, grain passivation & UncertainDeliveryError self-test (--self-test)
+  tsdb-inspect    Inspect a durable primitives/tsdb WAL directory or run checkpoint/postings self-test (--dir <path> | --self-test)
   lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
   typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
   dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)
@@ -245,6 +254,9 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"raft-inspect", "Inspect a durable primitives/raft WAL directory or run TCP+HMAC cluster self-test"},
 		{"stream-inspect", "Inspect a durable primitives/stream directory or run WAL/compaction self-test"},
 		{"observe-inspect", "Run O(1) log ring, bounded cardinality metrics, P50/P95/P99 & drain probe self-test"},
+		{"gossip-inspect", "Run 3-node RGS1 UDP SWIM PING-REQ rescue, HMAC auth & RGST1 TCP Merkle sync self-test"},
+		{"actor-inspect", "Run RACT1 TCP Ask, DirectiveEscalate, grain passivation & UncertainDeliveryError self-test"},
+		{"tsdb-inspect", "Inspect a durable primitives/tsdb WAL directory or run checkpoint/postings self-test"},
 		{"lsp", "Start LSP 3.17 language server over stdio or run workspace template/.env diagnostics"},
 		{"typegen", "Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts"},
 		{"dev", "Run native OS watcher, incremental builder, and SSE/CSS live reload server"},

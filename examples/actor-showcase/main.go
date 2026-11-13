@@ -9,28 +9,55 @@ import (
 )
 
 func RunShowcase() (string, error) {
-	sys := actor.NewSystem("showcase-node")
-	sys.RegisterGrainKind("counter", actor.FromProducer(func() actor.Actor {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	secret := []byte("actor-showcase-ract1-secret")
+	sysA := actor.NewSystem("showcase-node-a")
+	defer sysA.Shutdown(context.Background())
+	sysB := actor.NewSystem("showcase-node-b")
+	defer sysB.Shutdown(context.Background())
+
+	trA := actor.NewTCPTransport(actor.TCPTransportConfig{BindAddr: "127.0.0.1:0", ClusterSecret: secret})
+	trB := actor.NewTCPTransport(actor.TCPTransportConfig{BindAddr: "127.0.0.1:0", ClusterSecret: secret})
+	if err := trA.Start(ctx); err != nil {
+		return "", err
+	}
+	if err := trB.Start(ctx); err != nil {
+		return "", err
+	}
+	sysA.AttachTCPTransport(trA)
+	sysB.AttachTCPTransport(trB)
+	trA.RegisterPeer("showcase-node-b", trB.Addr())
+	trB.RegisterPeer("showcase-node-a", trA.Addr())
+
+	sysB.RegisterGrainKindWithOptions("counter", actor.FromProducer(func() actor.Actor {
 		total := 0
-		return actor.ActorFunc(func(ctx *actor.Context) {
-			switch m := ctx.Message().(type) {
+		return actor.ActorFunc(func(c *actor.Context) {
+			switch m := c.Message().(type) {
+			case float64:
+				if m < 0 {
+					panic("negative value triggers supervisor restart")
+				}
+				total += int(m)
+				c.Respond(total)
 			case int:
 				if m < 0 {
 					panic("negative value triggers supervisor restart")
 				}
 				total += m
-				ctx.Respond(total)
+				c.Respond(total)
 			}
 		})
-	}))
+	}), actor.GrainOptions{IdleTimeout: 30 * time.Millisecond})
 
-	grainPID := sys.GrainPID("counter", "orders")
-	v1, err := sys.Ask(context.Background(), grainPID, 10, time.Second)
+	remoteGrain := actor.PID{Node: "showcase-node-b", ID: "grain:counter/orders"}
+	v1, err := sysA.Ask(ctx, remoteGrain, 10, time.Second)
 	if err != nil {
 		return "", err
 	}
-	_ = sys.Send(grainPID, -1) // panic & automatic OneForOne restart
-	v2, err := sys.Ask(context.Background(), grainPID, 5, time.Second)
+	_ = sysA.Send(remoteGrain, -1) // remote panic & automatic OneForOne restart
+	v2, err := sysA.Ask(ctx, remoteGrain, 5, time.Second)
 	if err != nil {
 		return "", err
 	}
