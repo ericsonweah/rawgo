@@ -38,7 +38,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/session v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sql v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.4.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/store v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/telemetry v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/unified v0.3.0 // indirect

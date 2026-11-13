@@ -628,7 +628,13 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 	if opts.RunVerify {
 		isoSamples := primNames
 		if opts.FastVerify {
-			isoSamples = []string{"auth", "ai", "search", "i18n", "feature", "vector", "pdf", "image", "graphql", "queue", "pm", "deploy", "vault", "rpc", "store", "access", "storage", "sqlite", "mcp", "lsp", "quic"}
+			isoSamples = []string{
+				"auth", "ai", "search", "i18n", "feature", "vector", "pdf", "image", "graphql",
+				"queue", "pm", "deploy", "vault", "rpc", "store", "access", "storage", "sqlite",
+				"mcp", "lsp", "quic",
+				"observe", "raft", "stream", "gossip", "actor", "tsdb",
+				"lsm", "discovery", "servicemesh", "crdt",
+			}
 		}
 		tmpIsoBase, err := os.MkdirTemp("", "rawgo-stage-iso-*")
 		if err != nil {

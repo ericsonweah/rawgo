@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -88,16 +89,17 @@ type snapshotDiskEnvelope struct {
 }
 
 // FileStore implements crash-safe single-authority persistence using a CRC-32 framed
-// write-ahead log (wal.log) and atomic snapshot compaction (snapshot.json).
+// write-ahead log (wal.log), atomic snapshot compaction (snapshot.json), and single-writer LOCK fencing.
 type FileStore struct {
 	mu      sync.Mutex
 	cfg     PersistenceConfig
+	lock    *dirLock
 	walFile *os.File
 	walOps  int
 	closed  bool
 }
 
-// NewFileStore opens or creates a FileStore in cfg.Dir.
+// NewFileStore opens or creates a FileStore in cfg.Dir and acquires an exclusive single-writer LOCK.
 func NewFileStore(cfg PersistenceConfig) (*FileStore, error) {
 	if cfg.Dir == "" {
 		return nil, newError(CodeInvalidInput, "persistence directory is required", ErrInvalidInput)
@@ -108,13 +110,19 @@ func NewFileStore(cfg PersistenceConfig) (*FileStore, error) {
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return nil, newError(CodePersistenceFailure, fmt.Sprintf("mkdir %s: %v", cfg.Dir, err), ErrPersistenceFailure)
 	}
+	lock, err := acquireDirLock(cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
 	walPath := filepath.Join(cfg.Dir, "wal.log")
 	f, err := os.OpenFile(walPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
+		_ = lock.release()
 		return nil, newError(CodePersistenceFailure, fmt.Sprintf("open wal %s: %v", walPath, err), ErrPersistenceFailure)
 	}
 	return &FileStore{
 		cfg:     cfg,
+		lock:    lock,
 		walFile: f,
 	}, nil
 }
@@ -431,7 +439,7 @@ func (fs *FileStore) Recover(now time.Time) ([]Instance, RecoveryReport, error) 
 	return restored, report, nil
 }
 
-// Close flushes and closes the underlying WAL file.
+// Close flushes and closes the underlying WAL file and releases the exclusive writer LOCK.
 func (fs *FileStore) Close() error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -439,13 +447,127 @@ func (fs *FileStore) Close() error {
 		return nil
 	}
 	fs.closed = true
+	var walErr error
 	if fs.walFile != nil {
 		if fs.cfg.SyncOnWrite {
 			_ = fs.walFile.Sync()
 		}
-		err := fs.walFile.Close()
+		walErr = fs.walFile.Close()
 		fs.walFile = nil
-		return err
 	}
-	return nil
+	lockErr := fs.lock.release()
+	fs.lock = nil
+	if walErr != nil {
+		return walErr
+	}
+	return lockErr
+}
+
+// PersistenceInspection summarizes the offline or read-only diagnostic state of a persistence directory.
+type PersistenceInspection struct {
+	Dir                string    `json:"dir"`
+	SnapshotExists     bool      `json:"snapshot_exists"`
+	SnapshotRegistryID string    `json:"snapshot_registry_id,omitempty"`
+	SnapshotEpoch      uint64    `json:"snapshot_epoch"`
+	SnapshotRevision   uint64    `json:"snapshot_revision"`
+	SnapshotSavedAt    time.Time `json:"snapshot_saved_at,omitempty"`
+	SnapshotInstances  int       `json:"snapshot_instances"`
+	SnapshotCRCValid   bool      `json:"snapshot_crc_valid"`
+	WALExists          bool      `json:"wal_exists"`
+	WALBytes           int64     `json:"wal_bytes"`
+	WALValidRecords    int       `json:"wal_valid_records"`
+	WALTornTailBytes   int64     `json:"wal_torn_tail_bytes"`
+}
+
+// InspectPersistenceDir inspects snapshot.json and wal.log in dir without acquiring LOCK or mutating files.
+func InspectPersistenceDir(dir string) (PersistenceInspection, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return PersistenceInspection{}, newError(CodeInvalidInput, "persistence directory is required", ErrInvalidInput)
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		return PersistenceInspection{}, newError(CodePersistenceFailure, fmt.Sprintf("stat persistence dir %s: %v", dir, err), ErrPersistenceFailure)
+	}
+	if !st.IsDir() {
+		return PersistenceInspection{}, newError(CodeInvalidInput, fmt.Sprintf("persistence path %s is not a directory", dir), ErrInvalidInput)
+	}
+
+	out := PersistenceInspection{
+		Dir: dir,
+	}
+
+	snapPath := filepath.Join(dir, "snapshot.json")
+	snapBytes, err := os.ReadFile(snapPath)
+	if err == nil {
+		out.SnapshotExists = true
+		if len(snapBytes) > 0 {
+			var env snapshotDiskEnvelope
+			if uerr := json.Unmarshal(snapBytes, &env); uerr == nil {
+				savedCRC := env.CRC32
+				env.CRC32 = 0
+				checkBytes, merr := json.Marshal(env)
+				if merr == nil && crc32.ChecksumIEEE(checkBytes) == savedCRC {
+					out.SnapshotCRCValid = true
+				}
+				out.SnapshotRegistryID = env.RegistryID
+				out.SnapshotEpoch = env.Epoch
+				out.SnapshotRevision = env.Revision
+				out.SnapshotSavedAt = env.SavedAt
+				out.SnapshotInstances = len(env.Instances)
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return PersistenceInspection{}, newError(CodePersistenceFailure, fmt.Sprintf("read snapshot %s: %v", snapPath, err), ErrPersistenceFailure)
+	}
+
+	walPath := filepath.Join(dir, "wal.log")
+	wf, err := os.Open(walPath)
+	if err == nil {
+		defer wf.Close()
+		out.WALExists = true
+		wst, serr := wf.Stat()
+		if serr != nil {
+			return PersistenceInspection{}, newError(CodePersistenceFailure, fmt.Sprintf("stat wal %s: %v", walPath, serr), ErrPersistenceFailure)
+		}
+		fileSize := wst.Size()
+		out.WALBytes = fileSize
+
+		var validOffset int64
+		header := make([]byte, 8)
+		for validOffset < fileSize {
+			n, rerr := io.ReadFull(wf, header)
+			if rerr != nil || n < 8 {
+				out.WALTornTailBytes = fileSize - validOffset
+				break
+			}
+			frameLen := binary.BigEndian.Uint32(header[0:4])
+			expectedCRC := binary.BigEndian.Uint32(header[4:8])
+			if frameLen == 0 || frameLen > 4<<20 {
+				out.WALTornTailBytes = fileSize - validOffset
+				break
+			}
+			payload := make([]byte, frameLen)
+			pn, perr := io.ReadFull(wf, payload)
+			if perr != nil || uint32(pn) < frameLen {
+				out.WALTornTailBytes = fileSize - validOffset
+				break
+			}
+			if crc32.ChecksumIEEE(payload) != expectedCRC {
+				out.WALTornTailBytes = fileSize - validOffset
+				break
+			}
+			var rec walRecord
+			if uerr := json.Unmarshal(payload, &rec); uerr != nil {
+				out.WALTornTailBytes = fileSize - validOffset
+				break
+			}
+			validOffset += int64(8 + frameLen)
+			out.WALValidRecords++
+		}
+	} else if !os.IsNotExist(err) {
+		return PersistenceInspection{}, newError(CodePersistenceFailure, fmt.Sprintf("open wal %s: %v", walPath, err), ErrPersistenceFailure)
+	}
+
+	return out, nil
 }

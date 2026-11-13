@@ -786,10 +786,25 @@ func TestEloquentReactiveBladeComponentsOverLiveWSAndMultiprotocolUnifiedPort(t 
 	}); err != nil {
 		t.Fatalf("liveWS WriteJSON recovery_sync: %v", err)
 	}
-	var syncAck realtime.LiveEnvelope
-	if err := liveWS.ReadJSON(&syncAck); err != nil || syncAck.Type != "ack" {
-		t.Fatalf("liveWS expected recovery_sync ack, got %+v (err=%v)", syncAck, err)
+	readLiveWS := func(wantType string) realtime.LiveEnvelope {
+		t.Helper()
+		for attempt := 0; attempt < 2048; attempt++ {
+			var env realtime.LiveEnvelope
+			if err := liveWS.ReadJSON(&env); err != nil {
+				t.Fatalf("liveWS ReadJSON waiting for %q: %v", wantType, err)
+			}
+			if env.Type == wantType {
+				return env
+			}
+			if env.Type == "event" {
+				continue
+			}
+			t.Fatalf("liveWS expected %q envelope, got %+v", wantType, env)
+		}
+		t.Fatalf("liveWS exceeded max event skips waiting for %q", wantType)
+		return realtime.LiveEnvelope{}
 	}
+	_ = readLiveWS("ack")
 
 	// 3. Also subscribe to Reactive Blade Components over Unified WebSocket (/ws), TCP, and UDP on the exact same port!
 	bladeSubReq := mvc.BladeComponentSubscribeRequest{
@@ -894,13 +909,7 @@ func TestEloquentReactiveBladeComponentsOverLiveWSAndMultiprotocolUnifiedPort(t 
 
 	gotLiveWSPatches := make(map[string]realtime.LiveEnvelope)
 	for i := 0; i < 2; i++ {
-		var env realtime.LiveEnvelope
-		if err := liveWS.ReadJSON(&env); err != nil {
-			t.Fatalf("liveWS ReadJSON patch #%d: %v", i+1, err)
-		}
-		if env.Type != "patch" {
-			t.Fatalf("expected patch envelope from /ws/live, got %+v", env)
-		}
+		env := readLiveWS("patch")
 		gotLiveWSPatches[env.ComponentID] = env
 	}
 
@@ -961,10 +970,7 @@ func TestEloquentReactiveBladeComponentsOverLiveWSAndMultiprotocolUnifiedPort(t 
 	}
 
 	for i := 0; i < 2; i++ {
-		var env realtime.LiveEnvelope
-		if err := liveWS.ReadJSON(&env); err != nil {
-			t.Fatalf("liveWS ReadJSON ticket patch #%d: %v", i+1, err)
-		}
+		env := readLiveWS("patch")
 		gotLiveWSPatches[env.ComponentID] = env
 	}
 	boardPatchPayload, _ = gotLiveWSPatches["board-1"].Payload.(map[string]any)
@@ -1007,14 +1013,8 @@ func TestEloquentReactiveBladeComponentsOverLiveWSAndMultiprotocolUnifiedPort(t 
 	}); err != nil {
 		t.Fatalf("liveWS WriteJSON ToggleActive: %v", err)
 	}
-	var toggleAck realtime.LiveEnvelope
-	if err := liveWS.ReadJSON(&toggleAck); err != nil || toggleAck.Type != "ack" {
-		t.Fatalf("expected ToggleActive ack, got %+v (err=%v)", toggleAck, err)
-	}
-	var togglePatch realtime.LiveEnvelope
-	if err := liveWS.ReadJSON(&togglePatch); err != nil || togglePatch.Type != "patch" {
-		t.Fatalf("expected ToggleActive patch, got %+v (err=%v)", togglePatch, err)
-	}
+	_ = readLiveWS("ack")
+	togglePatch := readLiveWS("patch")
 	togglePayload, _ := togglePatch.Payload.(map[string]any)
 	toggleHTML, _ := togglePayload["html"].(string)
 	if !strings.Contains(toggleHTML, "Dormant Archive") || strings.Contains(toggleHTML, "Alpha Core") {

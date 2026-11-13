@@ -286,11 +286,16 @@ const (
 
 // Value represents a dynamically typed SQLite storage value.
 type Value struct {
-	kind ValueKind
-	i64  int64
-	f64  float64
-	str  string
-	blob []byte
+	kind   ValueKind
+	i64    int64
+	f64    float64
+	str    string
+	blob   []byte
+	isJSON bool
+}
+
+func jsonTextValue(s string) Value {
+	return Value{kind: KindText, str: s, isJSON: true}
 }
 
 func NullValue() Value          { return Value{kind: KindNull} }

@@ -334,11 +334,21 @@ func (p *parser) parseCreateTable(startPos int, temp bool) (*CreateTableStmt, er
 		return nil, err
 	}
 	endPos := rp.end
-	if p.isKeyword("WITHOUT") {
-		return nil, fmt.Errorf("%w: WITHOUT ROWID tables are not supported", ErrSyntax)
-	}
-	if p.matchKeyword("STRICT") {
-		endPos = p.prev().end
+	for {
+		if p.matchKeyword("WITHOUT") {
+			if err := p.expectKeyword("ROWID"); err != nil {
+				return nil, err
+			}
+			stmt.WithoutRowID = true
+			endPos = p.prev().end
+		} else if p.matchKeyword("STRICT") {
+			endPos = p.prev().end
+		} else {
+			break
+		}
+		if !p.matchKind(tokComma) {
+			break
+		}
 	}
 
 	if temp || stmt.Schema != "" {
@@ -685,7 +695,7 @@ func (p *parser) parseCreateVirtualTable() (*CreateVirtualTableStmt, error) {
 		return nil, fmt.Errorf("%w: virtual table %s requires at least one column", ErrSyntax, stmt.Name)
 	}
 
-	// Build /usr/bin/sqlite3-compatible schema SQL using rawgo_fts(...)
+	// Build /usr/bin/sqlite3-compatible schema SQL using rawgo_fts(...) or rawgo_rtree(...)
 	var args []string
 	for _, c := range stmt.Columns {
 		entry := formatSQLIdent(c.Name)
@@ -694,10 +704,14 @@ func (p *parser) parseCreateVirtualTable() (*CreateVirtualTableStmt, error) {
 		}
 		args = append(args, entry)
 	}
-	if stmt.Tokenizer != "" && stmt.Tokenizer != "unicode61" {
-		args = append(args, fmt.Sprintf("tokenize = '%s'", stmt.Tokenizer))
+	if isSupportedRTreeModule(stmt.Module) {
+		stmt.RawSQL = fmt.Sprintf("CREATE VIRTUAL TABLE %s USING rawgo_rtree(%s)", formatSQLIdent(stmt.Name), strings.Join(args, ", "))
+	} else {
+		if stmt.Tokenizer != "" && stmt.Tokenizer != "unicode61" {
+			args = append(args, fmt.Sprintf("tokenize = '%s'", stmt.Tokenizer))
+		}
+		stmt.RawSQL = fmt.Sprintf("CREATE VIRTUAL TABLE %s USING rawgo_fts(%s)", formatSQLIdent(stmt.Name), strings.Join(args, ", "))
 	}
-	stmt.RawSQL = fmt.Sprintf("CREATE VIRTUAL TABLE %s USING rawgo_fts(%s)", formatSQLIdent(stmt.Name), strings.Join(args, ", "))
 	return stmt, nil
 }
 
@@ -1813,6 +1827,32 @@ func (p *parser) parseTableRef() (TableRef, error) {
 	if err != nil {
 		return TableRef{}, err
 	}
+	if p.matchKind(tokLParen) {
+		var args []Expr
+		if p.peek().kind != tokRParen {
+			for {
+				arg, err := p.parseExpr()
+				if err != nil {
+					return TableRef{}, err
+				}
+				args = append(args, arg)
+				if !p.matchKind(tokComma) {
+					break
+				}
+			}
+		}
+		if _, err := p.expectKind(tokRParen, ")"); err != nil {
+			return TableRef{}, err
+		}
+		alias := p.parseOptionalAlias()
+		return TableRef{
+			Schema:        schema,
+			Name:          name,
+			Alias:         alias,
+			IsTableFunc:   true,
+			TableFuncArgs: args,
+		}, nil
+	}
 	alias := p.parseOptionalAlias()
 	return TableRef{Schema: schema, Name: name, Alias: alias}, nil
 }
@@ -2283,29 +2323,53 @@ func (p *parser) parseAdditive() (Expr, error) {
 }
 
 func (p *parser) parseMultiplicative() (Expr, error) {
-	left, err := p.parseUnary()
+	left, err := p.parseJSONArrow()
 	if err != nil {
 		return nil, err
 	}
 	for {
 		if p.matchKind(tokStar) {
-			right, err := p.parseUnary()
+			right, err := p.parseJSONArrow()
 			if err != nil {
 				return nil, err
 			}
 			left = &BinaryExpr{Op: OpMul, Left: left, Right: right}
 		} else if p.matchKind(tokSlash) {
-			right, err := p.parseUnary()
+			right, err := p.parseJSONArrow()
 			if err != nil {
 				return nil, err
 			}
 			left = &BinaryExpr{Op: OpDiv, Left: left, Right: right}
 		} else if p.matchKind(tokPercent) {
-			right, err := p.parseUnary()
+			right, err := p.parseJSONArrow()
 			if err != nil {
 				return nil, err
 			}
 			left = &BinaryExpr{Op: OpMod, Left: left, Right: right}
+		} else {
+			return left, nil
+		}
+	}
+}
+
+func (p *parser) parseJSONArrow() (Expr, error) {
+	left, err := p.parseUnary()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if p.matchKind(tokArrow) {
+			right, err := p.parseUnary()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpJSONExtractJson, Left: left, Right: right}
+		} else if p.matchKind(tokArrowText) {
+			right, err := p.parseUnary()
+			if err != nil {
+				return nil, err
+			}
+			left = &BinaryExpr{Op: OpJSONExtractSql, Left: left, Right: right}
 		} else {
 			return left, nil
 		}

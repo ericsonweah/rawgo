@@ -44,7 +44,7 @@ func TestSQLiteV020MVCIntegration_WALCTEsAlterAndForeignKeys(t *testing.T) {
 	}
 	defer func() { _ = app.Shutdown(context.Background()) }()
 
-	// 1. Verify /_rawgo/sqlite/status reports v0.3.0 and all graduated SQLite capabilities.
+	// 1. Verify /_rawgo/sqlite/status reports v0.4.0 and all graduated SQLite capabilities.
 	statusReq := httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil)
 	statusRec := httptest.NewRecorder()
 	app.Router.ServeHTTP(statusRec, statusReq)
@@ -55,7 +55,7 @@ func TestSQLiteV020MVCIntegration_WALCTEsAlterAndForeignKeys(t *testing.T) {
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusPayload); err != nil {
 		t.Fatalf("unmarshal sqlite status: %v", err)
 	}
-	if statusPayload["primitive_version"] != "v0.3.0" ||
+	if statusPayload["primitive_version"] != "v0.4.0" ||
 		statusPayload["wal_supported"] != true ||
 		statusPayload["cte_window_supported"] != true ||
 		statusPayload["alter_table_supported"] != true ||
@@ -63,7 +63,10 @@ func TestSQLiteV020MVCIntegration_WALCTEsAlterAndForeignKeys(t *testing.T) {
 		statusPayload["triggers_supported"] != true ||
 		statusPayload["views_supported"] != true ||
 		statusPayload["fts5_supported"] != true ||
-		statusPayload["attach_database_supported"] != true {
+		statusPayload["attach_database_supported"] != true ||
+		statusPayload["without_rowid_supported"] != true ||
+		statusPayload["json_tvf_supported"] != true ||
+		statusPayload["rtree_supported"] != true {
 		t.Fatalf("unexpected /_rawgo/sqlite/status payload: %#v", statusPayload)
 	}
 

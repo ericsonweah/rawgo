@@ -17,8 +17,8 @@ func TestRunShowcaseEndToEnd(t *testing.T) {
 		t.Fatalf("RunShowcase failed: %v", err)
 	}
 
-	if summary.EngineVersion != "v0.3.0" {
-		t.Fatalf("EngineVersion = %q, want %q", summary.EngineVersion, "v0.3.0")
+	if summary.EngineVersion != "v0.4.0" {
+		t.Fatalf("EngineVersion = %q, want %q", summary.EngineVersion, "v0.4.0")
 	}
 	if summary.JournalMode != "wal" {
 		t.Fatalf("JournalMode = %q, want %q", summary.JournalMode, "wal")
@@ -53,15 +53,22 @@ func TestRunShowcaseEndToEnd(t *testing.T) {
 			summary.IndexInteriorPages, summary.IndexLeafPages)
 	}
 
-	// Verify v0.3.0 triggers, views, FTS5 search, and ATTACH DATABASE archival metrics.
+	// Verify v0.3.0–v0.4.0 triggers, views, FTS5 + R-Tree virtual tables, WITHOUT ROWID, JSON TVFs, and ATTACH archival metrics.
 	if summary.TriggerCount != 4 {
 		t.Fatalf("TriggerCount = %d, want 4", summary.TriggerCount)
 	}
 	if summary.ViewCount != 1 {
 		t.Fatalf("ViewCount = %d, want 1", summary.ViewCount)
 	}
-	if summary.VirtualTableCount != 1 {
-		t.Fatalf("VirtualTableCount = %d, want 1", summary.VirtualTableCount)
+	if summary.VirtualTableCount != 2 {
+		t.Fatalf("VirtualTableCount = %d, want 2 (catalog_fts + warehouse_bounds)", summary.VirtualTableCount)
+	}
+	if summary.WithoutRowIDTableCount != 1 {
+		t.Fatalf("WithoutRowIDTableCount = %d, want 1", summary.WithoutRowIDTableCount)
+	}
+	if summary.SpatialMatchedHub != "SFO" || summary.PolicyTier != "flagship-24x7" || summary.PolicyScopeTags != `["autonomous","cold-chain","rtree"]` || summary.PolicyJSONTreeNodes < 7 {
+		t.Fatalf("unexpected v0.4.0 spatial+WITHOUT ROWID+JSON result: hub=%q tier=%q scopes=%s treeNodes=%d",
+			summary.SpatialMatchedHub, summary.PolicyTier, summary.PolicyScopeTags, summary.PolicyJSONTreeNodes)
 	}
 	// 2 BOS inserts + 1 RAWGO-MOD-01 insert + 2 RAWGO-MOD-01 upsert updates = 5 trigger audit events!
 	if summary.AuditEventCount != 5 {

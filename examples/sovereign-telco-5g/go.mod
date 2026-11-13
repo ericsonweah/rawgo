@@ -8,7 +8,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/phone v0.1.0
 	github.com/ericsonweah/rawgo/primitives/quic v0.1.0
 	github.com/ericsonweah/rawgo/primitives/router v0.2.0
-	github.com/ericsonweah/rawgo/primitives/servicemesh v0.1.0
+	github.com/ericsonweah/rawgo/primitives/servicemesh v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sharding v0.1.0
 	github.com/ericsonweah/rawgo/primitives/view v0.1.0
 )

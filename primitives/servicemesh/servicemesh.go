@@ -1,11 +1,14 @@
 package servicemesh
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +19,11 @@ var (
 	ErrInvalidSnapshot    = errors.New("servicemesh: invalid xDS resource snapshot")
 	ErrNoMatchingRoute    = errors.New("servicemesh: no matching L7 route")
 	ErrNoHealthyEndpoints = errors.New("servicemesh: no healthy endpoints available in cluster")
+	ErrClusterOverloaded  = errors.New("servicemesh: upstream cluster max in-flight exceeded")
 )
+
+// DefaultMaxMirrorHistory is the default circular ring buffer capacity for recorded ShadowMirrorEvents.
+const DefaultMaxMirrorHistory = 256
 
 // ============================================================================
 // 1. xDS-Style Resource Snapshot, Control Plane & ACK/NACK Validation
@@ -38,11 +45,12 @@ type OutlierPolicy struct {
 	MaxEjectionTime  time.Duration `json:"max_ejection_time"`
 }
 
-// ClusterSpec defines a logical upstream service cluster and its outlier detection policy.
+// ClusterSpec defines a logical upstream service cluster, its outlier policy, and optional bulkhead limit.
 type ClusterSpec struct {
 	Name          string         `json:"name"`
 	Endpoints     []EndpointSpec `json:"endpoints"`
 	OutlierPolicy OutlierPolicy  `json:"outlier_policy"`
+	MaxInFlight   int            `json:"max_in_flight,omitempty"`
 }
 
 // WeightedClusterTarget assigns a traffic split weight to an upstream cluster.
@@ -53,13 +61,13 @@ type WeightedClusterTarget struct {
 
 // RouteSpec defines an L7 HTTP/RPC routing rule with weighted destinations, retries, and shadow mirroring.
 type RouteSpec struct {
-	Name            string                  `json:"name"`
-	PathPrefix      string                  `json:"path_prefix"`
-	Headers         map[string]string       `json:"headers,omitempty"`
-	Targets         []WeightedClusterTarget `json:"targets"`
-	MirrorCluster   string                  `json:"mirror_cluster,omitempty"`
-	MaxRetries      int                     `json:"max_retries,omitempty"`
-	Timeout         time.Duration           `json:"timeout,omitempty"`
+	Name          string                  `json:"name"`
+	PathPrefix    string                  `json:"path_prefix"`
+	Headers       map[string]string       `json:"headers,omitempty"`
+	Targets       []WeightedClusterTarget `json:"targets"`
+	MirrorCluster string                  `json:"mirror_cluster,omitempty"`
+	MaxRetries    int                     `json:"max_retries,omitempty"`
+	Timeout       time.Duration           `json:"timeout,omitempty"`
 }
 
 // ResourceSnapshot is a versioned xDS configuration bundle of Routes and Clusters.
@@ -80,6 +88,16 @@ type DiscoveryResponse struct {
 	Timestamp     time.Time `json:"timestamp"`
 }
 
+// ControlPlaneStats summarizes ControlPlane snapshot and ACK/NACK telemetry.
+type ControlPlaneStats struct {
+	LatestVersion      string `json:"latest_version"`
+	SnapshotCount      int    `json:"snapshot_count"`
+	RegisteredSidecars int    `json:"registered_sidecars"`
+	TotalResponses     int    `json:"total_responses"`
+	ACKCount           int    `json:"ack_count"`
+	NACKCount          int    `json:"nack_count"`
+}
+
 // ValidateSnapshot verifies referential integrity between routes, weighted targets, mirror clusters, and endpoints.
 func ValidateSnapshot(snap ResourceSnapshot) error {
 	if strings.TrimSpace(snap.Version) == "" {
@@ -90,6 +108,9 @@ func ValidateSnapshot(snap ResourceSnapshot) error {
 		name := strings.TrimSpace(c.Name)
 		if name == "" || len(c.Endpoints) == 0 {
 			return fmt.Errorf("%w: cluster %q must have at least one endpoint", ErrInvalidSnapshot, name)
+		}
+		if c.MaxInFlight < 0 {
+			return fmt.Errorf("%w: cluster %q has negative max_in_flight", ErrInvalidSnapshot, name)
 		}
 		clusters[name] = c
 	}
@@ -126,6 +147,7 @@ type ControlPlane struct {
 	latestVer string
 	sidecars  map[string]*SidecarProxy
 	history   []DiscoveryResponse
+	notifyCh  chan struct{}
 }
 
 // NewControlPlane creates a new xDS-style ControlPlane.
@@ -133,6 +155,7 @@ func NewControlPlane() *ControlPlane {
 	return &ControlPlane{
 		snapshots: make(map[string]ResourceSnapshot),
 		sidecars:  make(map[string]*SidecarProxy),
+		notifyCh:  make(chan struct{}),
 	}
 }
 
@@ -179,8 +202,33 @@ func (cp *ControlPlane) PublishSnapshot(snap ResourceSnapshot) []DiscoveryRespon
 		cp.latestVer = snap.Version
 	}
 	cp.history = append(cp.history, responses...)
+	if cp.notifyCh != nil {
+		close(cp.notifyCh)
+	}
+	cp.notifyCh = make(chan struct{})
 	cp.mu.Unlock()
 	return responses
+}
+
+// RecordDiscoveryResponse records a remote sidecar's ACK/NACK DiscoveryResponse in the ControlPlane history.
+func (cp *ControlPlane) RecordDiscoveryResponse(resp DiscoveryResponse) {
+	if resp.Timestamp.IsZero() {
+		resp.Timestamp = time.Now().UTC()
+	}
+	cp.mu.Lock()
+	cp.history = append(cp.history, resp)
+	cp.mu.Unlock()
+}
+
+// LatestSnapshot returns the latest active ResourceSnapshot on the ControlPlane, if any.
+func (cp *ControlPlane) LatestSnapshot() (ResourceSnapshot, bool) {
+	cp.mu.RLock()
+	defer cp.mu.RUnlock()
+	if cp.latestVer == "" {
+		return ResourceSnapshot{}, false
+	}
+	snap, ok := cp.snapshots[cp.latestVer]
+	return snap, ok
 }
 
 // DiscoveryHistory returns a copy of all sidecar ACK/NACK responses recorded by the ControlPlane.
@@ -192,39 +240,93 @@ func (cp *ControlPlane) DiscoveryHistory() []DiscoveryResponse {
 	return out
 }
 
+// Stats returns point-in-time snapshot and ACK/NACK counters for the ControlPlane.
+func (cp *ControlPlane) Stats() ControlPlaneStats {
+	cp.mu.RLock()
+	defer cp.mu.RUnlock()
+	ackCount := 0
+	nackCount := 0
+	for i := range cp.history {
+		if cp.history[i].ACK {
+			ackCount++
+		} else {
+			nackCount++
+		}
+	}
+	return ControlPlaneStats{
+		LatestVersion:      cp.latestVer,
+		SnapshotCount:      len(cp.snapshots),
+		RegisteredSidecars: len(cp.sidecars),
+		TotalResponses:     len(cp.history),
+		ACKCount:           ackCount,
+		NACKCount:          nackCount,
+	}
+}
+
 // ============================================================================
-// 2. Sidecar Proxy: Peak-EWMA + P2C Load Balancer, Outlier Ejection & Shadowing
+// 2. Sidecar Proxy: Lock-Free Peak-EWMA + P2C, Outlier Ejection & Ring Buffer
 // ============================================================================
 
 type endpointRuntime struct {
-	spec           EndpointSpec
-	mu             sync.Mutex
-	ewmaLatencyMs  float64
-	inFlight       int64
-	consecutive5xx int
-	ejectionCount  int
-	ejectedUntil   time.Time
+	specPtr          atomic.Pointer[EndpointSpec]
+	ewmaLatencyBits  atomic.Uint64
+	inFlight         atomic.Int64
+	ejectedUntilNano atomic.Int64
+	consecutive5xx   atomic.Int64
+	ejectionCount    atomic.Int64
 }
 
-func (ep *endpointRuntime) isHealthy(now time.Time) bool {
-	ep.mu.Lock()
-	defer ep.mu.Unlock()
-	return now.After(ep.ejectedUntil) || now.Equal(ep.ejectedUntil)
+func newEndpointRuntime(spec EndpointSpec) *endpointRuntime {
+	ep := &endpointRuntime{}
+	specCopy := spec
+	ep.specPtr.Store(&specCopy)
+	ep.ewmaLatencyBits.Store(math.Float64bits(5.0))
+	return ep
+}
+
+func (ep *endpointRuntime) isHealthyNano(nowNano int64) bool {
+	until := ep.ejectedUntilNano.Load()
+	return until == 0 || nowNano >= until
 }
 
 func (ep *endpointRuntime) p2cScore() float64 {
-	ep.mu.Lock()
-	lat := ep.ewmaLatencyMs
-	ep.mu.Unlock()
+	lat := math.Float64frombits(ep.ewmaLatencyBits.Load())
 	if lat <= 0 {
 		lat = 1.0
 	}
-	active := float64(atomic.LoadInt64(&ep.inFlight) + 1)
-	w := float64(ep.spec.Weight)
+	active := float64(ep.inFlight.Load() + 1)
+	spec := ep.specPtr.Load()
+	w := float64(spec.Weight)
 	if w <= 0 {
 		w = 1.0
 	}
 	return (lat * active) / w
+}
+
+type clusterRuntime struct {
+	name          string
+	endpoints     []*endpointRuntime
+	outlierPolicy OutlierPolicy
+	maxInFlight   int
+	inFlight      *atomic.Int64
+}
+
+type headerMatcher struct {
+	canonicalKey string
+	value        string
+}
+
+type compiledRoute struct {
+	spec        RouteSpec
+	declIndex   int
+	headers     []headerMatcher
+	totalWeight int
+}
+
+type compiledMeshState struct {
+	snap     ResourceSnapshot
+	clusters map[string]*clusterRuntime
+	routes   []compiledRoute
 }
 
 // ShadowMirrorEvent records an asynchronously mirrored shadow request.
@@ -236,16 +338,53 @@ type ShadowMirrorEvent struct {
 	Timestamp      time.Time `json:"timestamp"`
 }
 
-// SidecarProxy is an L7 data-plane proxy executing xDS routes, P2C + Peak-EWMA load balancing,
-// outlier ejection, and shadow traffic mirroring.
+// SidecarStats reports point-in-time data-plane counters and active configuration version.
+type SidecarStats struct {
+	RequestsTotal         uint64 `json:"requests_total"`
+	UpstreamErrorsTotal   uint64 `json:"upstream_errors_total"`
+	RetriesTotal          uint64 `json:"retries_total"`
+	OutlierEjectionsTotal uint64 `json:"outlier_ejections_total"`
+	OverloadRejectsTotal  uint64 `json:"overload_rejects_total"`
+	ShadowDispatchedTotal uint64 `json:"shadow_dispatched_total"`
+	ShadowDroppedTotal    uint64 `json:"shadow_dropped_total"`
+	ActiveVersion         string `json:"active_version"`
+}
+
+// SidecarProxy is an L7 data-plane proxy executing xDS routes, lock-free P2C + Peak-EWMA load balancing,
+// outlier ejection, bulkhead enforcement, active health probing, and bounded shadow traffic mirroring.
 type SidecarProxy struct {
-	mu             sync.RWMutex
-	nodeID         string
-	activeSnap     ResourceSnapshot
-	endpoints      map[string][]*endpointRuntime // clusterName -> runtime endpoints
-	outlierConfigs map[string]OutlierPolicy
-	rrCounter      uint64
-	mirroredEvents []ShadowMirrorEvent
+	mu       sync.Mutex
+	nodeID   string
+	state    atomic.Pointer[compiledMeshState]
+	rrCounter atomic.Uint64
+
+	// Bounded circular ring buffer for mirrored events
+	mirrorMu         sync.RWMutex
+	maxMirrorHistory int
+	mirrorRing       []ShadowMirrorEvent
+	mirrorWriteIdx   int
+	mirrorCount      int
+
+	// Data-plane telemetry counters
+	requestsTotal         atomic.Uint64
+	upstreamErrorsTotal   atomic.Uint64
+	retriesTotal          atomic.Uint64
+	outlierEjectionsTotal atomic.Uint64
+	overloadRejectsTotal  atomic.Uint64
+	shadowDispatchedTotal atomic.Uint64
+	shadowDroppedTotal    atomic.Uint64
+
+	// Default pooled HTTP transport & background task coordination
+	defaultTransportOnce sync.Once
+	defaultTransport     *http.Transport
+	defaultHandlerOnce   sync.Once
+	defaultHandler       http.Handler
+	defaultShadowSem     chan struct{}
+
+	closeMu      sync.RWMutex
+	closed       bool
+	proberCancel context.CancelFunc
+	bgWg         sync.WaitGroup
 }
 
 // NewSidecarProxy creates a new SidecarProxy for nodeID.
@@ -253,18 +392,47 @@ func NewSidecarProxy(nodeID string) *SidecarProxy {
 	if strings.TrimSpace(nodeID) == "" {
 		nodeID = "sidecar-default"
 	}
-	return &SidecarProxy{
-		nodeID:         strings.TrimSpace(nodeID),
-		endpoints:      make(map[string][]*endpointRuntime),
-		outlierConfigs: make(map[string]OutlierPolicy),
+	sp := &SidecarProxy{
+		nodeID:           strings.TrimSpace(nodeID),
+		maxMirrorHistory: DefaultMaxMirrorHistory,
+		defaultShadowSem: make(chan struct{}, DefaultMaxShadowConcurrency),
 	}
+	sp.state.Store(&compiledMeshState{
+		clusters: make(map[string]*clusterRuntime),
+	})
+	return sp
 }
 
-// ApplySnapshot validates snap; if valid, activates it and returns an ACK DiscoveryResponse.
+// SetMaxMirrorHistory configures the bounded circular ring buffer capacity for ShadowMirrorEvents.
+func (sp *SidecarProxy) SetMaxMirrorHistory(maxEvents int) {
+	if maxEvents <= 0 {
+		maxEvents = DefaultMaxMirrorHistory
+	}
+	sp.mirrorMu.Lock()
+	existing := sp.mirroredEventsLocked()
+	newRing := make([]ShadowMirrorEvent, maxEvents)
+	if len(existing) > maxEvents {
+		existing = existing[len(existing)-maxEvents:]
+	}
+	copy(newRing, existing)
+	sp.mirrorRing = newRing
+	sp.mirrorCount = len(existing)
+	sp.mirrorWriteIdx = len(existing) % maxEvents
+	sp.maxMirrorHistory = maxEvents
+	sp.mirrorMu.Unlock()
+}
+
+// ApplySnapshot validates snap; if valid, compiles and activates it atomically and returns an ACK DiscoveryResponse.
 // If invalid, retains the previous last-known-good snapshot and returns a NACK DiscoveryResponse.
 func (sp *SidecarProxy) ApplySnapshot(snap ResourceSnapshot) DiscoveryResponse {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+
+	prevState := sp.state.Load()
+	prevVersion := ""
+	if prevState != nil {
+		prevVersion = prevState.snap.Version
+	}
 
 	if err := ValidateSnapshot(snap); err != nil {
 		return DiscoveryResponse{
@@ -272,14 +440,14 @@ func (sp *SidecarProxy) ApplySnapshot(snap ResourceSnapshot) DiscoveryResponse {
 			Version:       snap.Version,
 			ACK:           false,
 			ErrorDetail:   err.Error(),
-			ActiveVersion: sp.activeSnap.Version,
+			ActiveVersion: prevVersion,
 			Timestamp:     time.Now().UTC(),
 		}
 	}
 
-	newEndpoints := make(map[string][]*endpointRuntime, len(snap.Clusters))
-	newOutliers := make(map[string]OutlierPolicy, len(snap.Clusters))
+	newClusters := make(map[string]*clusterRuntime, len(snap.Clusters))
 	for _, cl := range snap.Clusters {
+		clName := strings.TrimSpace(cl.Name)
 		policy := cl.OutlierPolicy
 		if policy.Consecutive5xx <= 0 {
 			policy.Consecutive5xx = 3
@@ -290,34 +458,93 @@ func (sp *SidecarProxy) ApplySnapshot(snap ResourceSnapshot) DiscoveryResponse {
 		if policy.MaxEjectionTime <= 0 {
 			policy.MaxEjectionTime = 5 * time.Minute
 		}
-		newOutliers[cl.Name] = policy
 
-		// Preserve existing EWMA/ejection state for unchanged endpoint IDs
+		var prevCluster *clusterRuntime
+		if prevState != nil {
+			prevCluster = prevState.clusters[clName]
+		}
+
 		prevByID := make(map[string]*endpointRuntime)
-		for _, prev := range sp.endpoints[cl.Name] {
-			prevByID[prev.spec.ID] = prev
+		var clInFlight *atomic.Int64
+		if prevCluster != nil {
+			clInFlight = prevCluster.inFlight
+			for _, prevEP := range prevCluster.endpoints {
+				prevByID[prevEP.specPtr.Load().ID] = prevEP
+			}
+		}
+		if clInFlight == nil {
+			clInFlight = &atomic.Int64{}
 		}
 
 		eps := make([]*endpointRuntime, 0, len(cl.Endpoints))
 		for _, epSpec := range cl.Endpoints {
 			if existing, ok := prevByID[epSpec.ID]; ok {
-				existing.mu.Lock()
-				existing.spec = epSpec
-				existing.mu.Unlock()
+				specCopy := epSpec
+				existing.specPtr.Store(&specCopy)
 				eps = append(eps, existing)
 			} else {
-				eps = append(eps, &endpointRuntime{
-					spec:          epSpec,
-					ewmaLatencyMs: 5.0,
-				})
+				eps = append(eps, newEndpointRuntime(epSpec))
 			}
 		}
-		newEndpoints[cl.Name] = eps
+
+		newClusters[clName] = &clusterRuntime{
+			name:          clName,
+			endpoints:     eps,
+			outlierPolicy: policy,
+			maxInFlight:   cl.MaxInFlight,
+			inFlight:      clInFlight,
+		}
 	}
 
-	sp.activeSnap = snap
-	sp.endpoints = newEndpoints
-	sp.outlierConfigs = newOutliers
+	compiledRoutes := make([]compiledRoute, len(snap.Routes))
+	for idx, rt := range snap.Routes {
+		var hdrs []headerMatcher
+		if len(rt.Headers) > 0 {
+			hdrs = make([]headerMatcher, 0, len(rt.Headers))
+			for k, v := range rt.Headers {
+				hdrs = append(hdrs, headerMatcher{
+					canonicalKey: http.CanonicalHeaderKey(k),
+					value:        v,
+				})
+			}
+			slices.SortFunc(hdrs, func(a, b headerMatcher) int {
+				return cmp.Compare(a.canonicalKey, b.canonicalKey)
+			})
+		}
+		totalWeight := 0
+		for _, t := range rt.Targets {
+			totalWeight += t.Weight
+		}
+		compiledRoutes[idx] = compiledRoute{
+			spec:        rt,
+			declIndex:   idx,
+			headers:     hdrs,
+			totalWeight: totalWeight,
+		}
+	}
+
+	// Sort compiled routes: longest PathPrefix first, then more header matchers, then declaration order.
+	slices.SortFunc(compiledRoutes, func(a, b compiledRoute) int {
+		if len(a.spec.PathPrefix) != len(b.spec.PathPrefix) {
+			if len(a.spec.PathPrefix) > len(b.spec.PathPrefix) {
+				return -1
+			}
+			return 1
+		}
+		if len(a.headers) != len(b.headers) {
+			if len(a.headers) > len(b.headers) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.declIndex, b.declIndex)
+	})
+
+	sp.state.Store(&compiledMeshState{
+		snap:     snap,
+		clusters: newClusters,
+		routes:   compiledRoutes,
+	})
 
 	return DiscoveryResponse{
 		NodeID:        sp.nodeID,
@@ -330,63 +557,134 @@ func (sp *SidecarProxy) ApplySnapshot(snap ResourceSnapshot) DiscoveryResponse {
 
 // ActiveVersion returns the currently active xDS snapshot version on the sidecar.
 func (sp *SidecarProxy) ActiveVersion() string {
-	sp.mu.RLock()
-	defer sp.mu.RUnlock()
-	return sp.activeSnap.Version
+	st := sp.state.Load()
+	if st == nil {
+		return ""
+	}
+	return st.snap.Version
 }
 
-// SelectEndpoint uses Power-of-Two-Choices (P2C) weighted by Peak-EWMA latency & active load
-// to pick a non-ejected endpoint from clusterName at timestamp now.
+// Stats returns a snapshot of the sidecar's atomic data-plane counters and active version.
+func (sp *SidecarProxy) Stats() SidecarStats {
+	return SidecarStats{
+		RequestsTotal:         sp.requestsTotal.Load(),
+		UpstreamErrorsTotal:   sp.upstreamErrorsTotal.Load(),
+		RetriesTotal:          sp.retriesTotal.Load(),
+		OutlierEjectionsTotal: sp.outlierEjectionsTotal.Load(),
+		OverloadRejectsTotal:  sp.overloadRejectsTotal.Load(),
+		ShadowDispatchedTotal: sp.shadowDispatchedTotal.Load(),
+		ShadowDroppedTotal:    sp.shadowDroppedTotal.Load(),
+		ActiveVersion:         sp.ActiveVersion(),
+	}
+}
+
+func lookupCluster(st *compiledMeshState, clusterName string) *clusterRuntime {
+	if st == nil {
+		return nil
+	}
+	if cl, ok := st.clusters[clusterName]; ok {
+		return cl
+	}
+	trimmed := strings.TrimSpace(clusterName)
+	if trimmed != clusterName {
+		return st.clusters[trimmed]
+	}
+	return nil
+}
+
+func selectEndpointFromCluster(cl *clusterRuntime, clusterName string, nowNano int64) (*endpointRuntime, EndpointSpec, error) {
+	if cl == nil || len(cl.endpoints) == 0 {
+		return nil, EndpointSpec{}, fmt.Errorf("%w: %s", ErrNoHealthyEndpoints, clusterName)
+	}
+	eps := cl.endpoints
+	n := len(eps)
+
+	if n == 1 {
+		if eps[0].isHealthyNano(nowNano) {
+			return eps[0], *eps[0].specPtr.Load(), nil
+		}
+		return nil, EndpointSpec{}, fmt.Errorf("%w: %s", ErrNoHealthyEndpoints, clusterName)
+	}
+
+	if n == 2 {
+		h0 := eps[0].isHealthyNano(nowNano)
+		h1 := eps[1].isHealthyNano(nowNano)
+		if h0 && h1 {
+			if eps[0].p2cScore() <= eps[1].p2cScore() {
+				return eps[0], *eps[0].specPtr.Load(), nil
+			}
+			return eps[1], *eps[1].specPtr.Load(), nil
+		}
+		if h0 {
+			return eps[0], *eps[0].specPtr.Load(), nil
+		}
+		if h1 {
+			return eps[1], *eps[1].specPtr.Load(), nil
+		}
+		return nil, EndpointSpec{}, fmt.Errorf("%w: %s", ErrNoHealthyEndpoints, clusterName)
+	}
+
+	// Index-based P2C fast path (0 heap allocations)
+	i := rand.IntN(n)
+	j := (i + 1 + rand.IntN(n-1)) % n
+	hi := eps[i].isHealthyNano(nowNano)
+	hj := eps[j].isHealthyNano(nowNano)
+	if hi && hj {
+		if eps[i].p2cScore() <= eps[j].p2cScore() {
+			return eps[i], *eps[i].specPtr.Load(), nil
+		}
+		return eps[j], *eps[j].specPtr.Load(), nil
+	}
+
+	// Fallback linear scan starting at random index i if one or both sampled endpoints are ejected
+	var first, second *endpointRuntime
+	for k := 0; k < n; k++ {
+		cand := eps[(i+k)%n]
+		if cand.isHealthyNano(nowNano) {
+			if first == nil {
+				first = cand
+			} else {
+				second = cand
+				break
+			}
+		}
+	}
+	if first == nil {
+		return nil, EndpointSpec{}, fmt.Errorf("%w: %s", ErrNoHealthyEndpoints, clusterName)
+	}
+	if second == nil || first.p2cScore() <= second.p2cScore() {
+		return first, *first.specPtr.Load(), nil
+	}
+	return second, *second.specPtr.Load(), nil
+}
+
+// SelectEndpoint uses lock-free Power-of-Two-Choices (P2C) weighted by Peak-EWMA latency & active load
+// to pick a non-ejected endpoint from clusterName at timestamp now in 0 heap allocations.
 func (sp *SidecarProxy) SelectEndpoint(clusterName string, now time.Time) (EndpointSpec, error) {
 	if now.IsZero() {
-		now = time.Now().UTC()
+		now = time.Now()
 	}
-	sp.mu.RLock()
-	eps := sp.endpoints[strings.TrimSpace(clusterName)]
-	sp.mu.RUnlock()
-
-	var healthy []*endpointRuntime
-	for _, ep := range eps {
-		if ep.isHealthy(now) {
-			healthy = append(healthy, ep)
-		}
-	}
-	if len(healthy) == 0 {
-		return EndpointSpec{}, fmt.Errorf("%w: %s", ErrNoHealthyEndpoints, clusterName)
-	}
-	if len(healthy) == 1 {
-		return healthy[0].spec, nil
-	}
-	if len(healthy) == 2 {
-		if healthy[0].p2cScore() <= healthy[1].p2cScore() {
-			return healthy[0].spec, nil
-		}
-		return healthy[1].spec, nil
-	}
-
-	// Pick two distinct candidates
-	i := rand.IntN(len(healthy))
-	j := (i + 1 + rand.IntN(len(healthy)-1)) % len(healthy)
-	if healthy[i].p2cScore() <= healthy[j].p2cScore() {
-		return healthy[i].spec, nil
-	}
-	return healthy[j].spec, nil
+	st := sp.state.Load()
+	cl := lookupCluster(st, clusterName)
+	_, spec, err := selectEndpointFromCluster(cl, clusterName, now.UnixNano())
+	return spec, err
 }
 
-// RecordOutcome updates Peak-EWMA latency and evaluates consecutive-5xx outlier detection for endpointID.
+// RecordOutcome updates Peak-EWMA latency atomically and evaluates consecutive-5xx outlier detection for endpointID.
 // Returns true if the endpoint was ejected by outlier detection.
 func (sp *SidecarProxy) RecordOutcome(clusterName, endpointID string, statusCode int, latency time.Duration, now time.Time) bool {
 	if now.IsZero() {
-		now = time.Now().UTC()
+		now = time.Now()
 	}
-	sp.mu.RLock()
-	eps := sp.endpoints[strings.TrimSpace(clusterName)]
-	policy := sp.outlierConfigs[strings.TrimSpace(clusterName)]
-	sp.mu.RUnlock()
+	st := sp.state.Load()
+	cl := lookupCluster(st, clusterName)
+	if cl == nil {
+		return false
+	}
 
 	var target *endpointRuntime
-	for _, ep := range eps {
-		if ep.spec.ID == endpointID {
+	for _, ep := range cl.endpoints {
+		if ep.specPtr.Load().ID == endpointID {
 			target = ep
 			break
 		}
@@ -395,32 +693,44 @@ func (sp *SidecarProxy) RecordOutcome(clusterName, endpointID string, statusCode
 		return false
 	}
 
-	target.mu.Lock()
-	defer target.mu.Unlock()
-
 	latMs := float64(latency.Microseconds()) / 1000.0
 	if latMs <= 0 {
 		latMs = 0.5
 	}
-	// Peak-EWMA update (alpha = 0.3 for fast reaction to latency spikes)
 	const alpha = 0.3
-	target.ewmaLatencyMs = alpha*latMs + (1.0-alpha)*target.ewmaLatencyMs
+	for {
+		oldBits := target.ewmaLatencyBits.Load()
+		oldLat := math.Float64frombits(oldBits)
+		newLat := alpha*latMs + (1.0-alpha)*oldLat
+		if target.ewmaLatencyBits.CompareAndSwap(oldBits, math.Float64bits(newLat)) {
+			break
+		}
+	}
 
-	if statusCode >= 500 {
-		target.consecutive5xx++
-		if policy.Consecutive5xx > 0 && target.consecutive5xx >= policy.Consecutive5xx {
-			target.ejectionCount++
-			target.consecutive5xx = 0
-			mult := time.Duration(math.Pow(2, float64(target.ejectionCount-1)))
-			ejectDur := policy.BaseEjectionTime * mult
-			if ejectDur > policy.MaxEjectionTime {
-				ejectDur = policy.MaxEjectionTime
+	policy := cl.outlierPolicy
+	if statusCode >= 500 || statusCode < 100 {
+		sp.upstreamErrorsTotal.Add(1)
+		c5xx := target.consecutive5xx.Add(1)
+		if policy.Consecutive5xx > 0 && int(c5xx) >= policy.Consecutive5xx {
+			if target.consecutive5xx.CompareAndSwap(c5xx, 0) {
+				ejCount := target.ejectionCount.Add(1)
+				shift := ejCount - 1
+				if shift < 0 {
+					shift = 0
+				} else if shift > 30 {
+					shift = 30
+				}
+				ejectDur := policy.BaseEjectionTime * time.Duration(1<<uint(shift))
+				if ejectDur <= 0 || ejectDur > policy.MaxEjectionTime {
+					ejectDur = policy.MaxEjectionTime
+				}
+				target.ejectedUntilNano.Store(now.Add(ejectDur).UnixNano())
+				sp.outlierEjectionsTotal.Add(1)
+				return true
 			}
-			target.ejectedUntil = now.Add(ejectDur)
-			return true
 		}
 	} else {
-		target.consecutive5xx = 0
+		target.consecutive5xx.Store(0)
 	}
 	return false
 }
@@ -434,26 +744,29 @@ type RouteDecision struct {
 	MirrorEndpoint string       `json:"mirror_endpoint,omitempty"`
 }
 
-// RouteRequest matches an HTTP request against the active xDS routes, selects a target cluster
-// using deterministic weighted splitting, chooses the optimal healthy endpoint via P2C + Peak-EWMA,
-// and triggers shadow traffic mirroring if configured on the route.
-func (sp *SidecarProxy) RouteRequest(r *http.Request, now time.Time) (RouteDecision, error) {
-	if now.IsZero() {
-		now = time.Now().UTC()
+func (sp *SidecarProxy) matchRouteAndCluster(st *compiledMeshState, r *http.Request) (*compiledRoute, string, error) {
+	if st == nil || len(st.routes) == 0 {
+		return nil, "", ErrNoMatchingRoute
 	}
-	sp.mu.RLock()
-	routes := sp.activeSnap.Routes
-	sp.mu.RUnlock()
+	reqPath := ""
+	if r.URL != nil {
+		reqPath = r.URL.Path
+	}
 
-	var matched *RouteSpec
-	for i := range routes {
-		rt := &routes[i]
-		if !strings.HasPrefix(r.URL.Path, rt.PathPrefix) {
+	var matched *compiledRoute
+	for i := range st.routes {
+		rt := &st.routes[i]
+		if !strings.HasPrefix(reqPath, rt.spec.PathPrefix) {
 			continue
 		}
 		headersMatch := true
-		for hk, hv := range rt.Headers {
-			if r.Header.Get(hk) != hv {
+		for j := range rt.headers {
+			hm := &rt.headers[j]
+			var got string
+			if vals := r.Header[hm.canonicalKey]; len(vals) > 0 {
+				got = vals[0]
+			}
+			if got != hm.value {
 				headersMatch = false
 				break
 			}
@@ -464,60 +777,134 @@ func (sp *SidecarProxy) RouteRequest(r *http.Request, now time.Time) (RouteDecis
 		}
 	}
 	if matched == nil {
-		return RouteDecision{}, ErrNoMatchingRoute
+		return nil, "", ErrNoMatchingRoute
 	}
 
-	// Deterministic weighted cluster selection
-	totalWeight := 0
-	for _, t := range matched.Targets {
-		totalWeight += t.Weight
-	}
-	seq := atomic.AddUint64(&sp.rrCounter, 1)
-	bucket := int((seq - 1) % uint64(totalWeight))
-	chosenCluster := matched.Targets[0].Cluster
+	seq := sp.rrCounter.Add(1)
+	bucket := int((seq - 1) % uint64(matched.totalWeight))
+	chosenCluster := matched.spec.Targets[0].Cluster
 	acc := 0
-	for _, t := range matched.Targets {
+	for i := range matched.spec.Targets {
+		t := &matched.spec.Targets[i]
 		acc += t.Weight
 		if bucket < acc {
 			chosenCluster = t.Cluster
 			break
 		}
 	}
+	return matched, chosenCluster, nil
+}
 
-	ep, err := sp.SelectEndpoint(chosenCluster, now)
+func (sp *SidecarProxy) recordMirrorEvent(ev ShadowMirrorEvent) {
+	sp.mirrorMu.Lock()
+	capN := sp.maxMirrorHistory
+	if capN <= 0 {
+		capN = DefaultMaxMirrorHistory
+	}
+	if len(sp.mirrorRing) != capN {
+		sp.mirrorRing = make([]ShadowMirrorEvent, capN)
+		sp.mirrorWriteIdx = 0
+		sp.mirrorCount = 0
+	}
+	sp.mirrorRing[sp.mirrorWriteIdx] = ev
+	sp.mirrorWriteIdx = (sp.mirrorWriteIdx + 1) % capN
+	if sp.mirrorCount < capN {
+		sp.mirrorCount++
+	}
+	sp.mirrorMu.Unlock()
+}
+
+// RouteRequest matches an HTTP request against compiled xDS routes (longest prefix first),
+// selects a target cluster using deterministic weighted splitting, chooses the optimal healthy
+// endpoint via lock-free P2C + Peak-EWMA, and records shadow traffic mirroring if configured.
+func (sp *SidecarProxy) RouteRequest(r *http.Request, now time.Time) (RouteDecision, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowNano := now.UnixNano()
+	st := sp.state.Load()
+
+	matched, chosenCluster, err := sp.matchRouteAndCluster(st, r)
+	if err != nil {
+		return RouteDecision{}, err
+	}
+
+	cl := lookupCluster(st, chosenCluster)
+	_, epSpec, err := selectEndpointFromCluster(cl, chosenCluster, nowNano)
 	if err != nil {
 		return RouteDecision{}, err
 	}
 
 	decision := RouteDecision{
-		RouteName:   matched.Name,
+		RouteName:   matched.spec.Name,
 		ClusterName: chosenCluster,
-		Endpoint:    ep,
+		Endpoint:    epSpec,
 	}
 
-	if matched.MirrorCluster != "" {
-		if mirrorEP, mErr := sp.SelectEndpoint(matched.MirrorCluster, now); mErr == nil {
+	if matched.spec.MirrorCluster != "" {
+		mirrorCl := lookupCluster(st, matched.spec.MirrorCluster)
+		if _, mirrorEP, mErr := selectEndpointFromCluster(mirrorCl, matched.spec.MirrorCluster, nowNano); mErr == nil {
 			decision.Mirrored = true
 			decision.MirrorEndpoint = mirrorEP.Address
-			sp.mu.Lock()
-			sp.mirroredEvents = append(sp.mirroredEvents, ShadowMirrorEvent{
-				RouteName:      matched.Name,
-				MirrorCluster:  matched.MirrorCluster,
+			reqPath := ""
+			if r.URL != nil {
+				reqPath = r.URL.Path
+			}
+			sp.recordMirrorEvent(ShadowMirrorEvent{
+				RouteName:      matched.spec.Name,
+				MirrorCluster:  matched.spec.MirrorCluster,
 				MirrorEndpoint: mirrorEP.Address,
-				Path:           r.URL.Path,
+				Path:           reqPath,
 				Timestamp:      now,
 			})
-			sp.mu.Unlock()
 		}
 	}
 	return decision, nil
 }
 
-// MirroredEvents returns a copy of all shadow traffic mirror events emitted by the sidecar.
-func (sp *SidecarProxy) MirroredEvents() []ShadowMirrorEvent {
-	sp.mu.RLock()
-	defer sp.mu.RUnlock()
-	out := make([]ShadowMirrorEvent, len(sp.mirroredEvents))
-	copy(out, sp.mirroredEvents)
+func (sp *SidecarProxy) mirroredEventsLocked() []ShadowMirrorEvent {
+	if sp.mirrorCount == 0 || len(sp.mirrorRing) == 0 {
+		return nil
+	}
+	out := make([]ShadowMirrorEvent, sp.mirrorCount)
+	capN := len(sp.mirrorRing)
+	if sp.mirrorCount < capN {
+		copy(out, sp.mirrorRing[:sp.mirrorCount])
+		return out
+	}
+	tailLen := capN - sp.mirrorWriteIdx
+	copy(out, sp.mirrorRing[sp.mirrorWriteIdx:])
+	copy(out[tailLen:], sp.mirrorRing[:sp.mirrorWriteIdx])
 	return out
+}
+
+// MirroredEvents returns a chronological copy of recorded shadow mirror events (bounded by MaxMirrorHistory).
+func (sp *SidecarProxy) MirroredEvents() []ShadowMirrorEvent {
+	sp.mirrorMu.RLock()
+	defer sp.mirrorMu.RUnlock()
+	return sp.mirroredEventsLocked()
+}
+
+// Close stops active health probers, drains in-flight bounded shadow mirror requests,
+// and closes idle pooled upstream connections.
+func (sp *SidecarProxy) Close() error {
+	sp.closeMu.Lock()
+	if sp.closed {
+		sp.closeMu.Unlock()
+		return nil
+	}
+	sp.closed = true
+	cancel := sp.proberCancel
+	sp.proberCancel = nil
+	sp.closeMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	sp.bgWg.Wait()
+
+	if sp.defaultTransport != nil {
+		sp.defaultTransport.CloseIdleConnections()
+	}
+	return nil
 }

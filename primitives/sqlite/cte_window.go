@@ -75,6 +75,14 @@ func tableRefReferences(ref *TableRef, targetName string) bool {
 	if ref.Subquery != nil {
 		return selectReferencesTable(ref.Subquery, targetName)
 	}
+	if ref.IsTableFunc {
+		for _, a := range ref.TableFuncArgs {
+			if exprReferencesTable(a, targetName) {
+				return true
+			}
+		}
+		return false
+	}
 	return strings.EqualFold(ref.Name, targetName)
 }
 
@@ -872,7 +880,8 @@ func (e *Engine) evaluateWindowFunctions(
 				}
 
 			case "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE",
-				"SUM", "TOTAL", "COUNT", "AVG", "MIN", "MAX", "GROUP_CONCAT":
+				"SUM", "TOTAL", "COUNT", "AVG", "MIN", "MAX", "GROUP_CONCAT",
+				"JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT":
 				// Default SQLite window frame:
 				// - RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW when ORDER BY is present
 				// - RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING when ORDER BY is omitted

@@ -34,6 +34,8 @@ const (
 	tokGt
 	tokGte
 	tokConcat
+	tokArrow
+	tokArrowText
 )
 
 type token struct {
@@ -271,8 +273,16 @@ func tokenizeSQL(input string) ([]token, error) {
 			i++
 			tokens = append(tokens, token{kind: tokPlus, text: "+", pos: start, end: i})
 		case '-':
-			i++
-			tokens = append(tokens, token{kind: tokMinus, text: "-", pos: start, end: i})
+			if i+2 < n && input[i+1] == '>' && input[i+2] == '>' {
+				i += 3
+				tokens = append(tokens, token{kind: tokArrowText, text: "->>", pos: start, end: i})
+			} else if i+1 < n && input[i+1] == '>' {
+				i += 2
+				tokens = append(tokens, token{kind: tokArrow, text: "->", pos: start, end: i})
+			} else {
+				i++
+				tokens = append(tokens, token{kind: tokMinus, text: "-", pos: start, end: i})
+			}
 		case '/':
 			i++
 			tokens = append(tokens, token{kind: tokSlash, text: "/", pos: start, end: i})

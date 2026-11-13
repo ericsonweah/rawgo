@@ -3,6 +3,7 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,12 +18,15 @@ import (
 	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
-// LSMManager integrates primitives/lsm (WAL, MemTable, block-indexed SSTables with prefix key compression,
-// 64-bit Kirsch-Mitzenmacher Bloom filters, leveled compaction, and range iterators) with store.DB and app.Cache.
+// LSMManager integrates primitives/lsm v0.2.0 (RGLSMWL2 Castagnoli CRC32C WAL, single-writer LOCK fencing,
+// crash-safe MANIFEST, block-indexed v2 SSTables with sharded LRU decoded-block cache, 64-bit Kirsch-Mitzenmacher
+// Bloom filters, streaming k-way merge iterators, and MVCC point-in-time Snapshots) with store.DB and app.Cache.
 type LSMManager struct {
-	mu     sync.RWMutex
-	app    *App
-	Engine *lsm.Engine
+	mu      sync.RWMutex
+	app     *App
+	Engine  *lsm.Engine
+	Dir     string
+	tempDir string
 }
 
 func (app *App) configureLSMIntegration() error {
@@ -31,6 +35,7 @@ func (app *App) configureLSMIntegration() error {
 		_ = app.DB.EnsureLSMTables(ctx)
 	}
 	dir := ""
+	tempDir := ""
 	if strings.TrimSpace(app.DataDir) != "" {
 		dir = filepath.Join(app.DataDir, "lsm")
 	} else {
@@ -39,6 +44,7 @@ func (app *App) configureLSMIntegration() error {
 			return err
 		}
 		dir = tmp
+		tempDir = tmp
 	}
 	eng, err := lsm.Open(lsm.Options{
 		Dir:                    dir,
@@ -50,15 +56,55 @@ func (app *App) configureLSMIntegration() error {
 		BloomBitsPerKey:        10,
 	})
 	if err != nil {
+		if tempDir != "" {
+			_ = os.RemoveAll(tempDir)
+		}
 		return err
 	}
 	mgr := &LSMManager{
-		app:    app,
-		Engine: eng,
+		app:     app,
+		Engine:  eng,
+		Dir:     dir,
+		tempDir: tempDir,
 	}
 	app.LSM = mgr
 	app.registerLSMRoutes()
 	return nil
+}
+
+// Close flushes and closes the underlying LSM Engine (releasing the directory LOCK)
+// and removes any ephemeral temporary directory created when app.DataDir was empty.
+func (m *LSMManager) Close() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var firstErr error
+	if m.Engine != nil {
+		firstErr = m.Engine.Close()
+	}
+	if m.tempDir != "" {
+		_ = os.RemoveAll(m.tempDir)
+		m.tempDir = ""
+	}
+	return firstErr
+}
+
+// NewSnapshot captures a consistent point-in-time MVCC read snapshot of the LSM Engine.
+func (m *LSMManager) NewSnapshot() *lsm.Snapshot {
+	if m == nil || m.Engine == nil {
+		return nil
+	}
+	return m.Engine.NewSnapshot()
+}
+
+// Inspect performs a non-mutating diagnostic verification of MANIFEST, SSTable CRCs, and WAL state.
+func (m *LSMManager) Inspect() (lsm.DirInspection, error) {
+	if m == nil || strings.TrimSpace(m.Dir) == "" {
+		return lsm.DirInspection{}, errors.New("lsm: manager directory is not configured")
+	}
+	return lsm.InspectDir(m.Dir)
 }
 
 // Put writes a key-value pair into the LSM-Tree, mirrors the key into store.DB's _rawgo_lsm_kv table,
@@ -164,7 +210,7 @@ func (m *LSMManager) ScanPrefix(prefix string, limit int) ([]lsm.Entry, error) {
 	return m.Engine.ScanPrefix([]byte(prefix), limit)
 }
 
-// Stats returns live LSM-Tree engine telemetry including Bloom filter hits/misses and compactions.
+// Stats returns live LSM-Tree engine telemetry including Bloom filter, block cache, and compaction counters.
 func (m *LSMManager) Stats() lsm.Stats {
 	return m.Engine.Stats()
 }
@@ -204,6 +250,17 @@ func (m *LSMManager) broadcastLive(eventName string, payload any) {
 	m.app.PublishLiveEnvelope(ctx, "lsm", eventName, "lsm", payload)
 }
 
+func mapLSMErrStatus(err error, fallback int) int {
+	switch {
+	case errors.Is(err, lsm.ErrPayloadTooLarge):
+		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, lsm.ErrEngineClosed):
+		return http.StatusServiceUnavailable
+	default:
+		return fallback
+	}
+}
+
 func (app *App) registerLSMRoutes() {
 	if app == nil || app.Router == nil || app.LSM == nil {
 		return
@@ -212,6 +269,17 @@ func (app *App) registerLSMRoutes() {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"ok":    true,
 			"stats": app.LSM.Stats(),
+		})
+	}
+	inspectHandler := func(w http.ResponseWriter, r *http.Request) {
+		insp, err := app.LSM.Inspect()
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"inspection": insp,
 		})
 	}
 	putHandler := func(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +299,7 @@ func (app *App) registerLSMRoutes() {
 			err = app.LSM.Put(r.Context(), req.Key, []byte(req.Value))
 		}
 		if err != nil {
-			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			_ = rawhttp.JSON(w, mapLSMErrStatus(err, http.StatusBadRequest), map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "key": req.Key, "stats": app.LSM.Stats()})
@@ -240,7 +308,7 @@ func (app *App) registerLSMRoutes() {
 		key := strings.TrimSpace(r.URL.Query().Get("key"))
 		val, found, err := app.LSM.Get(r.Context(), key)
 		if err != nil {
-			_ = rawhttp.JSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			_ = rawhttp.JSON(w, mapLSMErrStatus(err, http.StatusInternalServerError), map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
@@ -260,21 +328,21 @@ func (app *App) registerLSMRoutes() {
 			return
 		}
 		if err := app.LSM.Delete(r.Context(), req.Key); err != nil {
-			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			_ = rawhttp.JSON(w, mapLSMErrStatus(err, http.StatusBadRequest), map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": req.Key})
 	}
 	flushHandler := func(w http.ResponseWriter, r *http.Request) {
 		if err := app.LSM.Flush(r.Context()); err != nil {
-			_ = rawhttp.JSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			_ = rawhttp.JSON(w, mapLSMErrStatus(err, http.StatusInternalServerError), map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "stats": app.LSM.Stats()})
 	}
 	compactHandler := func(w http.ResponseWriter, r *http.Request) {
 		if err := app.LSM.CompactAll(r.Context()); err != nil {
-			_ = rawhttp.JSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			_ = rawhttp.JSON(w, mapLSMErrStatus(err, http.StatusInternalServerError), map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "stats": app.LSM.Stats()})
@@ -291,7 +359,7 @@ func (app *App) registerLSMRoutes() {
 			items, err = app.LSM.Scan(startKey, endKey, 100)
 		}
 		if err != nil {
-			_ = rawhttp.JSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			_ = rawhttp.JSON(w, mapLSMErrStatus(err, http.StatusInternalServerError), map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		out := make([]map[string]string, len(items))
@@ -307,6 +375,7 @@ func (app *App) registerLSMRoutes() {
 
 	for _, prefix := range []string{"/_rawgo/lsm", "/api/lsm"} {
 		app.Router.Get(prefix+"/status", statusHandler)
+		app.Router.Get(prefix+"/inspect", inspectHandler)
 		app.Router.Post(prefix+"/put", putHandler)
 		app.Router.Get(prefix+"/get", getHandler)
 		app.Router.Post(prefix+"/delete", deleteHandler)

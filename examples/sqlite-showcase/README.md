@@ -1,6 +1,6 @@
-# `github.com/ericsonweah/rawgo/examples/sqlite-showcase` (`v0.3.0`)
+# `github.com/ericsonweah/rawgo/examples/sqlite-showcase` (`v0.4.0`)
 
-Standalone Go application demonstrating direct consumption of `github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.3.0`) via standard `database/sql` (`"rawgo-sqlite"`) and `sqlite.InspectFile` with zero third-party dependencies (`CGO_ENABLED=0`).
+Standalone Go application demonstrating direct consumption of `github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.4.0`) via standard `database/sql` (`"rawgo-sqlite"`) and `sqlite.InspectFile` with zero third-party dependencies (`CGO_ENABLED=0`).
 
 ## Capabilities Demonstrated
 
@@ -14,6 +14,8 @@ Standalone Go application demonstrating direct consumption of `github.com/ericso
    - Automatically indexes `catalog_docs` into `CREATE VIRTUAL TABLE catalog_fts USING fts5(..., tokenize = 'porter')` via an `AFTER INSERT` trigger (`NEW.id`), then executes Porter-stemmed boolean `MATCH` queries ranked by `bm25(...)` with `highlight(...)` and `snippet(...)`.
 5. **`ATTACH DATABASE` Cross-Database Archival (`v0.3.0`)**:
    - Attaches a second on-disk SQLite3 file (`ATTACH DATABASE ? AS archive`), copies high-value orders (`amount_cents >= 21000`) inside a coordinated multi-database transaction (`INSERT INTO archive.high_value_orders SELECT ... FROM main.orders JOIN main.v_flagship_warehouses`), executes a cross-database `JOIN`, detaches cleanly, and verifies both `.sqlite` files pass `sqlite.InspectFile` and `/usr/bin/sqlite3 <db> "PRAGMA integrity_check;"` (`ok`).
+6. **`WITHOUT ROWID` Clustered B-Trees, JSON Table-Valued Functions & 2D `R-Tree` Spatial Indexes (`v0.4.0`)**:
+   - Stores composite-keyed `warehouse_policies (PRIMARY KEY (warehouse_code, policy_rev DESC)) WITHOUT ROWID` in an on-disk SQLite 3 Index B-Tree (`0x0a`/`0x02`), indexes fulfillment bounds in `CREATE VIRTUAL TABLE warehouse_bounds USING rtree(id, min_lat, max_lat, min_lon, max_lon)`, and runs a spatial bounding-box + `WITHOUT ROWID` + `->>` + correlated `json_each` / `json_tree` query verified by `/usr/bin/sqlite3 PRAGMA integrity_check == "ok"`.
 
 ## Run & Verify
 

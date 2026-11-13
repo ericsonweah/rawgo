@@ -3,7 +3,7 @@ module github.com/ericsonweah/rawgo/examples/sovereign-aviation-rail
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/crdt v0.0.0
+	github.com/ericsonweah/rawgo/primitives/crdt v0.2.0
 	github.com/ericsonweah/rawgo/primitives/eventsource v0.0.0
 	github.com/ericsonweah/rawgo/primitives/live v0.0.0
 	github.com/ericsonweah/rawgo/primitives/opt v0.0.0

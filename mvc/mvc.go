@@ -108,11 +108,11 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "faker" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "router" || n == "pm" || n == "raft" || n == "stream" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "sql" || n == "actor" || n == "gossip" || n == "tsdb" {
+		if n == "faker" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "router" || n == "pm" || n == "raft" || n == "stream" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "sql" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "crdt" {
 			ver = "v0.2.0"
-		} else if n == "tcp" || n == "auth" || n == "access" || n == "queue" || n == "unified" || n == "sqlite" {
+		} else if n == "tcp" || n == "auth" || n == "access" || n == "queue" || n == "unified" {
 			ver = "v0.3.0"
-		} else if n == "storage" {
+		} else if n == "storage" || n == "sqlite" {
 			ver = "v0.4.0"
 		} else if n == "js" {
 			ver = "v1.0.0"
@@ -186,6 +186,7 @@ type Options struct {
 	EnablePersistentRaft      bool
 	EnablePersistentStreams   bool
 	EnablePersistentTSDB      bool
+	EnablePersistentCRDT      bool
 	DisableAutoVaultUnseal    bool
 }
 
@@ -1987,7 +1988,7 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := app.configureCRDTIntegration(); err != nil {
+	if err := app.configureCRDTIntegration(opts); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -3682,8 +3683,18 @@ func (app *App) shutdownLocked(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	if app.LSM != nil && app.LSM.Engine != nil {
-		if err := app.LSM.Engine.Close(); err != nil {
+	if app.LSM != nil {
+		if err := app.LSM.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.ServiceMesh != nil {
+		if err := app.ServiceMesh.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.CRDT != nil {
+		if err := app.CRDT.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

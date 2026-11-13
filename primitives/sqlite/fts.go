@@ -86,21 +86,13 @@ func normalizeFTSTokenizer(spec string) (string, error) {
 }
 
 func isFTSShadowTable(cat *catalog, tblName string) bool {
-	if cat == nil || len(cat.vtabs) == 0 {
-		return false
-	}
-	low := strings.ToLower(tblName)
-	for _, vt := range cat.vtabs {
-		base := strings.ToLower(vt.Name)
-		switch low {
-		case base + "_content", base + "_doclen", base + "_postings", base + "_meta":
-			return true
-		}
-	}
-	return false
+	return isVirtualShadowTable(cat, tblName)
 }
 
 func buildVTabSchemaFromAST(schemaRowID int64, rawSQL string, stmt *CreateVirtualTableStmt) (*vtabSchema, error) {
+	if isSupportedRTreeModule(stmt.Module) {
+		return buildRTreeVTabSchemaFromAST(schemaRowID, rawSQL, stmt)
+	}
 	if !isSupportedFTSModule(stmt.Module) {
 		return nil, fmt.Errorf("%w: no such module: %s", ErrSyntax, stmt.Module)
 	}
@@ -598,6 +590,10 @@ func (e *Engine) execCreateVirtualTable(stmt *CreateVirtualTableStmt) error {
 		return fmt.Errorf("sqlite: table %s already exists", stmt.Name)
 	}
 
+	if isSupportedRTreeModule(stmt.Module) {
+		return e.execCreateRTreeVirtualTable(stmt)
+	}
+
 	vt, err := buildVTabSchemaFromAST(0, stmt.RawSQL, stmt)
 	if err != nil {
 		return err
@@ -714,6 +710,9 @@ func (e *Engine) execInternalShadowDDL(sqlText string) error {
 }
 
 func (e *Engine) execDropVirtualTable(vt *vtabSchema) error {
+	if isRTreeVTab(vt) {
+		return e.execDropRTreeVirtualTable(vt)
+	}
 	shadows := []string{
 		ftsPostingsTableName(vt.Name),
 		ftsDoclenTableName(vt.Name),

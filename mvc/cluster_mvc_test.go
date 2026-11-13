@@ -200,18 +200,25 @@ func TestMultiNodeClusterMeshUDPGossipHeartbeatAndTCPWALModelEventReplication(t 
 		t.Fatalf("Create acc1 on NodeA failed: %v", err)
 	}
 
-	// Wait for NodeC's WebSocket client to receive the replicated ModelEvent and LiveQueryDelta!
-	select {
-	case ev := <-nodeCEventCh:
-		if ev.ModelID != "ten-1" || ev.Stage != "created" || !ev.Replicated || ev.OriginNodeID != "node-a" {
-			t.Fatalf("unexpected replicated ModelEvent on NodeC: %+v", ev)
+	// Wait for NodeC's WebSocket client to receive the replicated ModelEvent ("created") and LiveQueryDelta!
+	deadlineEv := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-nodeCEventCh:
+			if ev.ModelID != "ten-1" || !ev.Replicated || ev.OriginNodeID != "node-a" || (ev.Stage != "created" && ev.Stage != "saved") {
+				t.Fatalf("unexpected replicated ModelEvent on NodeC: %+v", ev)
+			}
+			if _, leaked := ev.Model["secret_key"]; leaked {
+				t.Fatalf("SECURITY VIOLATION: secret_key leaked in replicated ModelEvent on NodeC: %+v", ev.Model)
+			}
+			if ev.Stage == "created" {
+				goto gotCreatedEvent
+			}
+		case <-deadlineEv:
+			t.Fatalf("timed out waiting for replicated created ModelEvent on NodeC")
 		}
-		if _, leaked := ev.Model["secret_key"]; leaked {
-			t.Fatalf("SECURITY VIOLATION: secret_key leaked in replicated ModelEvent on NodeC: %+v", ev.Model)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for replicated ModelEvent on NodeC")
 	}
+gotCreatedEvent:
 
 	select {
 	case delta := <-nodeCLiveDeltaCh:

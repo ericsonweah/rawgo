@@ -57,18 +57,23 @@ type foreignKeySchema struct {
 }
 
 type tableSchema struct {
-	SchemaRowID   int64
-	Name          string
-	RootPage      uint32
-	SQL           string
-	Columns       []columnSchema
-	ColIndex      map[string]int // lowercase column name -> index
-	RowIDColIdx   int            // -1 if no INTEGER PRIMARY KEY alias
-	AutoIncrement bool
-	PKColIndices  []int
-	Indexes       []*indexSchema
-	ForeignKeys   []foreignKeySchema
-	Checks        []Expr
+	SchemaRowID        int64
+	Name               string
+	RootPage           uint32
+	SQL                string
+	WithoutRowID       bool
+	Columns            []columnSchema
+	ColIndex           map[string]int // lowercase column name -> index
+	RowIDColIdx        int            // -1 if no INTEGER PRIMARY KEY alias
+	AutoIncrement      bool
+	PKColIndices       []int
+	PKDesc             []bool
+	NonPKColIndices    []int
+	ClusteredToLogical []int
+	LogicalToClustered []int
+	Indexes            []*indexSchema
+	ForeignKeys        []foreignKeySchema
+	Checks             []Expr
 }
 
 type catalog struct {
@@ -121,21 +126,25 @@ func sqliteSchemaVirtualTable() *tableSchema {
 }
 
 type autoIndexSpec struct {
-	cols []IndexedColumn
+	seq           int
+	isClusteredPK bool
+	cols          []IndexedColumn
 }
 
 func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, stmt *CreateTableStmt) (*tableSchema, []autoIndexSpec, error) {
 	ts := &tableSchema{
-		SchemaRowID: schemaRowID,
-		Name:        stmt.Name,
-		RootPage:    rootPage,
-		SQL:         rawSQL,
-		Columns:     make([]columnSchema, len(stmt.Columns)),
-		ColIndex:    make(map[string]int, len(stmt.Columns)),
-		RowIDColIdx: -1,
+		SchemaRowID:  schemaRowID,
+		Name:         stmt.Name,
+		RootPage:     rootPage,
+		SQL:          rawSQL,
+		WithoutRowID: stmt.WithoutRowID,
+		Columns:      make([]columnSchema, len(stmt.Columns)),
+		ColIndex:     make(map[string]int, len(stmt.Columns)),
+		RowIDColIdx:  -1,
 	}
 
 	var autoSpecs []autoIndexSpec
+	autoIdxSeq := 0
 	inlinePKIdx := -1
 
 	for i, cd := range stmt.Columns {
@@ -144,6 +153,9 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 			return nil, nil, fmt.Errorf("%w: duplicate column name %q", ErrSyntax, cd.Name)
 		}
 		ts.ColIndex[low] = i
+		if stmt.WithoutRowID && cd.AutoIncrement {
+			return nil, nil, fmt.Errorf("%w: AUTOINCREMENT not allowed on WITHOUT ROWID tables", ErrSyntax)
+		}
 		cs := columnSchema{
 			Name:          cd.Name,
 			TypeName:      cd.TypeName,
@@ -166,7 +178,16 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 			inlinePKIdx = i
 			cs.PrimaryKeyOrd = 1
 			ts.PKColIndices = []int{i}
-			if strings.EqualFold(strings.TrimSpace(cd.TypeName), "INTEGER") && !cd.PKDesc {
+			ts.PKDesc = []bool{cd.PKDesc}
+			if stmt.WithoutRowID {
+				cs.NotNull = true
+				autoIdxSeq++
+				autoSpecs = append(autoSpecs, autoIndexSpec{
+					seq:           autoIdxSeq,
+					isClusteredPK: true,
+					cols:          []IndexedColumn{{Name: cd.Name, Desc: cd.PKDesc}},
+				})
+			} else if strings.EqualFold(strings.TrimSpace(cd.TypeName), "INTEGER") && !cd.PKDesc {
 				cs.IsRowIDAlias = true
 				ts.RowIDColIdx = i
 				if cd.AutoIncrement {
@@ -176,13 +197,19 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 				if cd.AutoIncrement {
 					return nil, nil, fmt.Errorf("%w: AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY", ErrSyntax)
 				}
+				autoIdxSeq++
 				autoSpecs = append(autoSpecs, autoIndexSpec{
+					seq:  autoIdxSeq,
 					cols: []IndexedColumn{{Name: cd.Name, Desc: cd.PKDesc}},
 				})
 			}
+		} else if cd.AutoIncrement {
+			return nil, nil, fmt.Errorf("%w: AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY", ErrSyntax)
 		}
 		if cd.Unique && !cd.PrimaryKey {
+			autoIdxSeq++
 			autoSpecs = append(autoSpecs, autoIndexSpec{
+				seq:  autoIdxSeq,
 				cols: []IndexedColumn{{Name: cd.Name, Desc: false}},
 			})
 		}
@@ -204,19 +231,39 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 	for _, tc := range stmt.Constraints {
 		switch tc.Kind {
 		case ConstraintPrimaryKey:
-			if inlinePKIdx >= 0 {
+			if inlinePKIdx >= 0 || len(ts.PKColIndices) > 0 {
 				return nil, nil, fmt.Errorf("%w: table %q has more than one primary key", ErrSyntax, stmt.Name)
 			}
 			var pkIndices []int
+			var pkDesc []bool
+			seenPK := make(map[int]bool, len(tc.Columns))
 			for ord, ic := range tc.Columns {
 				ci, ok := ts.ColIndex[strings.ToLower(ic.Name)]
 				if !ok {
 					return nil, nil, fmt.Errorf("%w: %s", ErrNoSuchColumn, ic.Name)
 				}
+				if seenPK[ci] {
+					return nil, nil, fmt.Errorf("%w: column %q appears more than once in PRIMARY KEY", ErrSyntax, ic.Name)
+				}
+				seenPK[ci] = true
 				ts.Columns[ci].PrimaryKeyOrd = ord + 1
+				if stmt.WithoutRowID {
+					ts.Columns[ci].NotNull = true
+				}
 				pkIndices = append(pkIndices, ci)
+				pkDesc = append(pkDesc, ic.Desc)
 			}
 			ts.PKColIndices = pkIndices
+			ts.PKDesc = pkDesc
+			if stmt.WithoutRowID {
+				autoIdxSeq++
+				autoSpecs = append(autoSpecs, autoIndexSpec{
+					seq:           autoIdxSeq,
+					isClusteredPK: true,
+					cols:          tc.Columns,
+				})
+				continue
+			}
 			if len(tc.Columns) == 1 && !tc.Columns[0].Desc {
 				ci := pkIndices[0]
 				if strings.EqualFold(strings.TrimSpace(ts.Columns[ci].TypeName), "INTEGER") {
@@ -225,7 +272,8 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 					continue
 				}
 			}
-			autoSpecs = append(autoSpecs, autoIndexSpec{cols: tc.Columns})
+			autoIdxSeq++
+			autoSpecs = append(autoSpecs, autoIndexSpec{seq: autoIdxSeq, cols: tc.Columns})
 
 		case ConstraintUnique:
 			for _, ic := range tc.Columns {
@@ -233,7 +281,8 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 					return nil, nil, fmt.Errorf("%w: %s", ErrNoSuchColumn, ic.Name)
 				}
 			}
-			autoSpecs = append(autoSpecs, autoIndexSpec{cols: tc.Columns})
+			autoIdxSeq++
+			autoSpecs = append(autoSpecs, autoIndexSpec{seq: autoIdxSeq, cols: tc.Columns})
 
 		case ConstraintForeignKey:
 			var localIdx []int
@@ -258,6 +307,28 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 			if tc.CheckExpr != nil {
 				ts.Checks = append(ts.Checks, tc.CheckExpr)
 			}
+		}
+	}
+
+	if stmt.WithoutRowID {
+		if len(ts.PKColIndices) == 0 {
+			return nil, nil, fmt.Errorf("%w: PRIMARY KEY missing on table %s", ErrSyntax, stmt.Name)
+		}
+		inPK := make([]bool, len(ts.Columns))
+		for _, ci := range ts.PKColIndices {
+			inPK[ci] = true
+		}
+		ts.ClusteredToLogical = make([]int, 0, len(ts.Columns))
+		ts.ClusteredToLogical = append(ts.ClusteredToLogical, ts.PKColIndices...)
+		for ci := range ts.Columns {
+			if !inPK[ci] {
+				ts.NonPKColIndices = append(ts.NonPKColIndices, ci)
+				ts.ClusteredToLogical = append(ts.ClusteredToLogical, ci)
+			}
+		}
+		ts.LogicalToClustered = make([]int, len(ts.Columns))
+		for cSlot, lIdx := range ts.ClusteredToLogical {
+			ts.LogicalToClustered[lIdx] = cSlot
 		}
 	}
 
@@ -309,8 +380,14 @@ func (p *pager) loadCatalog() (*catalog, error) {
 				return nil, err
 			}
 			low := strings.ToLower(ts.Name)
+			var secondarySpecs []autoIndexSpec
+			for _, s := range specs {
+				if !s.isClusteredPK {
+					secondarySpecs = append(secondarySpecs, s)
+				}
+			}
 			cat.tables[low] = ts
-			autoSpecsByTable[low] = specs
+			autoSpecsByTable[low] = secondarySpecs
 		case *CreateVirtualTableStmt:
 			vt, err := buildVTabSchemaFromAST(obj.RowID, obj.SQL, st)
 			if err != nil {
@@ -705,6 +782,9 @@ func formatCreateTableSQL(ct *CreateTableStmt) string {
 		b.WriteString(formatTableConstraintSQL(tc))
 	}
 	b.WriteByte(')')
+	if ct.WithoutRowID {
+		b.WriteString(" WITHOUT ROWID")
+	}
 	return b.String()
 }
 
@@ -806,6 +886,10 @@ func formatExprSQL(e Expr) string {
 			opStr = "IS"
 		case OpIsNot:
 			opStr = "IS NOT"
+		case OpJSONExtractJson:
+			opStr = "->"
+		case OpJSONExtractSql:
+			opStr = "->>"
 		}
 		return "(" + formatExprSQL(n.Left) + " " + opStr + " " + formatExprSQL(n.Right) + ")"
 	case *IsNullExpr:
@@ -1178,6 +1262,10 @@ func (p *pager) runIntegrityCheck() ([]string, error) {
 	// 3. Verify every user/system table and its indexes
 	for _, tKey := range tblNames {
 		ts := cat.tables[tKey]
+		if ts.WithoutRowID {
+			p.checkWithoutRowIDTableAndIndexes(ts, markPage, markOverflow, addIssue)
+			continue
+		}
 		tableRows := checkTableTree(ts.RootPage, ts.Name, false)
 
 		// Verify NOT NULL constraints on decoded rows

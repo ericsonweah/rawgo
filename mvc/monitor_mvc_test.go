@@ -240,15 +240,18 @@ func TestMVCGorillaTimeSeriesAnomalyDetectionDeclarativeSLOBurnRateAlertsAndAuto
 			var env struct {
 				Type    string `json:"type"`
 				Payload struct {
-					Event   string             `json:"event"`
-					Payload monitor.AlertEvent `json:"payload"`
+					Event   string          `json:"event"`
+					Payload json.RawMessage `json:"payload"`
 				} `json:"payload"`
 			}
 			if rerr := liveWS.ReadJSON(&env); rerr != nil {
 				return
 			}
 			if env.Type == "event" && strings.HasPrefix(env.Payload.Event, "monitor.alert.") {
-				liveAlertsCh <- env.Payload.Payload
+				var alert monitor.AlertEvent
+				if uerr := json.Unmarshal(env.Payload.Payload, &alert); uerr == nil {
+					liveAlertsCh <- alert
+				}
 			}
 		}
 	}()

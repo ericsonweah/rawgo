@@ -55,13 +55,14 @@ type TableConstraint struct {
 }
 
 type CreateTableStmt struct {
-	Temp        bool
-	IfNotExists bool
-	Schema      string
-	Name        string
-	Columns     []ColumnDef
-	Constraints []TableConstraint
-	RawSQL      string
+	Temp         bool
+	IfNotExists  bool
+	WithoutRowID bool
+	Schema       string
+	Name         string
+	Columns      []ColumnDef
+	Constraints  []TableConstraint
+	RawSQL       string
 }
 
 func (*CreateTableStmt) stmtNode() {}
@@ -230,10 +231,12 @@ type SelectItem struct {
 }
 
 type TableRef struct {
-	Schema   string
-	Name     string
-	Alias    string
-	Subquery *SelectStmt
+	Schema        string
+	Name          string
+	Alias         string
+	Subquery      *SelectStmt
+	IsTableFunc   bool
+	TableFuncArgs []Expr
 }
 
 type JoinType uint8
@@ -450,6 +453,8 @@ const (
 	OpConcat
 	OpIs
 	OpIsNot
+	OpJSONExtractJson
+	OpJSONExtractSql
 )
 
 type BinaryExpr struct {

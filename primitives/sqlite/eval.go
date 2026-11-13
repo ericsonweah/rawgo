@@ -20,13 +20,14 @@ type NamedParam struct {
 }
 
 type tableBinding struct {
-	schema     *tableSchema // nil for subquery, view, or FTS derived tables
+	schema     *tableSchema // nil for subquery, view, or virtual/table-valued functions
 	schemaName string
 	tableName  string
 	alias      string
 	colNames   []string
 	colIndex   map[string]int
 	isFTS      bool
+	isRTree    bool
 }
 
 type rowSlice struct {
@@ -63,7 +64,8 @@ type evalContext struct {
 
 func isAggregateFuncName(up string) bool {
 	switch up {
-	case "COUNT", "SUM", "TOTAL", "AVG", "MIN", "MAX", "GROUP_CONCAT":
+	case "COUNT", "SUM", "TOTAL", "AVG", "MIN", "MAX", "GROUP_CONCAT",
+		"JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT":
 		return true
 	default:
 		return false
@@ -238,7 +240,7 @@ func (ec *evalContext) resolveIdent(id *IdentExpr) (Value, ColumnAffinity, bool,
 				if v, ok := sc.newCols[colLow]; ok {
 					return v, AffinityBlob, true, nil
 				}
-				if isRowIDPseudoCol(colLow) {
+				if isRowIDPseudoCol(colLow) && !sc.withoutRowID {
 					if sc.hasNewRowID {
 						return IntValue(sc.newRowID), AffinityInteger, true, nil
 					}
@@ -250,7 +252,7 @@ func (ec *evalContext) resolveIdent(id *IdentExpr) (Value, ColumnAffinity, bool,
 				if v, ok := sc.oldCols[colLow]; ok {
 					return v, AffinityBlob, true, nil
 				}
-				if isRowIDPseudoCol(colLow) {
+				if isRowIDPseudoCol(colLow) && !sc.withoutRowID {
 					if sc.hasOldRowID {
 						return IntValue(sc.oldRowID), AffinityInteger, true, nil
 					}
@@ -284,7 +286,7 @@ func (ec *evalContext) resolveIdent(id *IdentExpr) (Value, ColumnAffinity, bool,
 				}
 				return row.slices[bi].values[ci], b.colAffinity(ci), true, nil
 			}
-			if isRowIDPseudoCol(colLow) && (b.schema != nil || b.isFTS) {
+			if isRowIDPseudoCol(colLow) && ((b.schema != nil && !b.schema.WithoutRowID) || b.isFTS || b.isRTree) {
 				if row == nil || bi >= len(row.slices) || row.slices[bi].isNullRow || !row.slices[bi].hasRowID {
 					return NullValue(), AffinityInteger, true, nil
 				}
@@ -332,8 +334,8 @@ func (ec *evalContext) resolveIdent(id *IdentExpr) (Value, ColumnAffinity, bool,
 		}
 	}
 
-	// 5. Unqualified rowid / _rowid_ / oid on single table or FTS virtual table
-	if isRowIDPseudoCol(colLow) && len(ec.bindings) == 1 && (ec.bindings[0].schema != nil || ec.bindings[0].isFTS) {
+	// 5. Unqualified rowid / _rowid_ / oid on single rowid table or virtual table
+	if isRowIDPseudoCol(colLow) && len(ec.bindings) == 1 && ((ec.bindings[0].schema != nil && !ec.bindings[0].schema.WithoutRowID) || ec.bindings[0].isFTS || ec.bindings[0].isRTree) {
 		if row == nil || len(row.slices) == 0 || row.slices[0].isNullRow || !row.slices[0].hasRowID {
 			return NullValue(), AffinityInteger, true, nil
 		}
@@ -758,6 +760,12 @@ func evalBinaryExpr(ec *evalContext, n *BinaryExpr) (Value, error) {
 	case OpEq, OpNeq, OpLt, OpLte, OpGt, OpGte:
 		return evalComparison(n.Op, lv, rv), nil
 
+	case OpJSONExtractJson:
+		return evalJSONArrow(lv, rv, false)
+
+	case OpJSONExtractSql:
+		return evalJSONArrow(lv, rv, true)
+
 	case OpConcat:
 		if lv.IsNull() || rv.IsNull() {
 			return NullValue(), nil
@@ -1004,6 +1012,14 @@ func foldASCII(r rune) rune {
 
 func evalScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 	switch fc.Name {
+	case "JSON", "JSON_VALID", "JSON_TYPE", "JSON_EXTRACT",
+		"JSON_ARRAY", "JSON_OBJECT", "JSON_ARRAY_LENGTH", "JSON_QUOTE",
+		"JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_REMOVE":
+		return evalJSONScalarFunc(ec, fc)
+
+	case "RTREE_AREA", "RTREE_INTERSECTS":
+		return evalRTreeScalarFunc(ec, fc)
+
 	case "COALESCE", "IFNULL":
 		for _, a := range fc.Args {
 			v, err := evalExpr(ec, a)
@@ -1313,6 +1329,12 @@ func evalAggregateFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 
 	if fc.Name == "COUNT" && fc.Star {
 		return IntValue(int64(len(rows))), nil
+	}
+	if fc.Name == "JSON_GROUP_ARRAY" {
+		return evalJSONGroupArray(&subEC, fc, rows)
+	}
+	if fc.Name == "JSON_GROUP_OBJECT" {
+		return evalJSONGroupObject(&subEC, fc, rows)
 	}
 	if len(fc.Args) < 1 {
 		return Value{}, fmt.Errorf("%w: aggregate %s requires an argument", ErrSyntax, fc.Name)

@@ -27,6 +27,12 @@
   - Optional, explicitly started HTTP/TCP prober with bounded concurrency, per-probe timeouts, anti-flapping thresholds (`FailureThreshold`, `SuccessThreshold`), and `DestinationPolicy` protecting against SSRF (`169.254.169.254`, link-local, multicast, unspecified), dangerous infrastructure ports, HTTP redirects, and DNS rebinding.
 - **Authenticated & Authorized Network Control Plane (`Server` & `Client`)**:
   - HTTP/1.1 & HTTP/2 JSON control endpoints and streaming NDJSON/SSE `Watch` endpoint protected by `TokenAuthenticator`, `HMACAuthenticator` (with replay nonce cache), `MTLSAuthenticator`, and `ScopedAuthorizer` (`RoleAdmin`, `RoleRegistrar`, `RoleReader`, `RoleDiagnostics`).
+- **Locality-Aware & Allocation-Optimized Rendezvous Sharding (`v0.2.0`, `sharding_router.go`)**:
+  - `SelectRendezvousInstances` streams `(shardKey, '|', id)` directly into FNV-1a 64-bit + SplitMix64 with zero heap string concatenation, using an $O(N)$ single-allocation fast path for `topK == 1` and `slices.SortFunc` for `topK > 1`.
+  - `SelectZoneAwareRendezvous` and `SelectZoneAwareInstances` perform logarithmic Weighted HRW selection within `localZone` when at least `minLocalHealthyRatio` of local candidates are eligible, gracefully spilling over across all eligible zones during a zone brownout.
+- **Single-Writer Persistence Fencing & Offline Diagnostics (`v0.2.0`, `persistence.go`, `flock_unix.go`, `flock_other.go`)**:
+  - `NewFileStore` acquires an exclusive non-blocking `LOCK` (`syscall.Flock(LOCK_EX|LOCK_NB)` on Unix plus in-process canonical directory fencing), rejecting concurrent writers with `ErrStoreLocked` (`CodePersistenceFailure`) and releasing cleanly on `Close()`.
+  - `InspectPersistenceDir` inspects `snapshot.json` CRC32 integrity, epoch/revision metadata, valid WAL frames, and torn crash tail bytes without acquiring `LOCK` or mutating files.
 
 ### Consumer Responsibilities (Explicit Non-Goals)
 Request routing, load-balancing selection algorithms, connection pooling, circuit breaking, request retries, process supervision, and multi-node distributed consensus (Raft/Paxos/gossip/DNS server) remain consumer responsibilities.

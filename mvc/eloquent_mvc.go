@@ -609,6 +609,14 @@ func (h *MultiprotocolModelEventHub) SubscribeLiveQueryWS(ctx context.Context, s
 	if h == nil || h.app == nil || h.app.DB == nil {
 		return store.LiveQueryDelta{}, errors.New("mvc: ModelEventHub is not initialized")
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return store.LiveQueryDelta{}, err
+		}
+		ctx = context.WithoutCancel(ctx)
+	} else {
+		ctx = context.Background()
+	}
 	peerID := ""
 	if session != nil {
 		peerID = session.ID()
@@ -650,6 +658,14 @@ func (h *MultiprotocolModelEventHub) SubscribeLiveQueryTCP(ctx context.Context, 
 	if h == nil || h.app == nil || h.app.DB == nil || conn == nil {
 		return store.LiveQueryDelta{}, errors.New("mvc: TCP LiveQuery requires active connection and DB")
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return store.LiveQueryDelta{}, err
+		}
+		ctx = context.WithoutCancel(ctx)
+	} else {
+		ctx = context.Background()
+	}
 	keyPrefix := fmt.Sprintf("tcp:%d", conn.ID())
 
 	snap, unsub, err := h.app.DB.LiveQueries().Subscribe(ctx, spec, func(_ context.Context, delta store.LiveQueryDelta) {
@@ -680,6 +696,14 @@ func (h *MultiprotocolModelEventHub) SubscribeLiveQueryTCP(ctx context.Context, 
 func (h *MultiprotocolModelEventHub) SubscribeLiveQueryUDP(ctx context.Context, pc net.PacketConn, remoteAddr net.Addr, spec store.LiveQuerySpec) (store.LiveQueryDelta, error) {
 	if h == nil || h.app == nil || h.app.DB == nil || pc == nil || remoteAddr == nil {
 		return store.LiveQueryDelta{}, errors.New("mvc: UDP LiveQuery requires PacketConn, remoteAddr, and DB")
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return store.LiveQueryDelta{}, err
+		}
+		ctx = context.WithoutCancel(ctx)
+	} else {
+		ctx = context.Background()
 	}
 	keyPrefix := "udp:" + remoteAddr.String()
 
@@ -888,6 +912,14 @@ func (h *MultiprotocolModelEventHub) SubscribeBladeComponentWS(ctx context.Conte
 	if h == nil || h.app == nil || h.app.Live == nil {
 		return realtime.LivePatchPacket{}, errors.New("mvc: LiveHub is not initialized")
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return realtime.LivePatchPacket{}, err
+		}
+		ctx = context.WithoutCancel(ctx)
+	} else {
+		ctx = context.Background()
+	}
 	peerID := ""
 	if session != nil {
 		peerID = session.ID()
@@ -931,6 +963,14 @@ func (h *MultiprotocolModelEventHub) SubscribeBladeComponentTCP(ctx context.Cont
 	}
 	if conn == nil {
 		return realtime.LivePatchPacket{}, errors.New("mvc: TCP connection is required")
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return realtime.LivePatchPacket{}, err
+		}
+		ctx = context.WithoutCancel(ctx)
+	} else {
+		ctx = context.Background()
 	}
 	keyPrefix := fmt.Sprintf("tcp:%d", conn.ID())
 	name, props := resolveBladeSubscribeTarget(req)
@@ -983,6 +1023,14 @@ func (h *MultiprotocolModelEventHub) SubscribeBladeComponentUDP(ctx context.Cont
 	}
 	if pc == nil || remoteAddr == nil {
 		return realtime.LivePatchPacket{}, errors.New("mvc: UDP packetConn and remoteAddr are required")
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return realtime.LivePatchPacket{}, err
+		}
+		ctx = context.WithoutCancel(ctx)
+	} else {
+		ctx = context.Background()
 	}
 	keyPrefix := "udp:" + remoteAddr.String()
 	name, props := resolveBladeSubscribeTarget(req)

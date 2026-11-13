@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -90,6 +91,9 @@ func (e *Engine) execAlterAddColumn(ctx context.Context, ts *tableSchema, newCol
 	ct, err := parseTableAST(ts)
 	if err != nil {
 		return err
+	}
+	if ts.WithoutRowID {
+		return e.execAlterAddColumnWithoutRowID(ctx, ts, ct, newCol, defaultVal, params)
 	}
 
 	// Materialize existing rows prior to updating table schema & rewriting records.
@@ -469,6 +473,9 @@ func (e *Engine) execAlterDropColumn(ts *tableSchema, colName string) error {
 			return fmt.Errorf("%w: cannot drop column %q: referenced in CHECK constraint", ErrConstraint, colName)
 		}
 	}
+	if ts.WithoutRowID {
+		return e.execAlterDropColumnWithoutRowID(ts, ct, dropIdx)
+	}
 
 	// Materialize all existing rows before schema update.
 	type existingRow struct {
@@ -545,6 +552,9 @@ func (e *Engine) parentKeyExists(parent *tableSchema, refColIndices []int, rawCh
 	coerced := make([]Value, len(refColIndices))
 	for i, rci := range refColIndices {
 		coerced[i] = ApplyAffinity(rawChildVals[i], parent.Columns[rci].Affinity)
+	}
+	if parent.WithoutRowID {
+		return e.parentKeyExistsWithoutRowID(parent, refColIndices, coerced)
 	}
 
 	// Fast path 1: single-column INTEGER PRIMARY KEY (rowid alias) -> O(log N) B-Tree point get.
@@ -642,7 +652,14 @@ func sortedCatalogTables(cat *catalog) []*tableSchema {
 	return out
 }
 
-func (e *Engine) findReferencingChildRowIDs(child *tableSchema, fk foreignKeySchema, parent *tableSchema, refColIndices []int, parentKeyVals []Value) ([]int64, error) {
+type fkChildRef struct {
+	hasRowID bool
+	rowid    int64
+	pkVals   []Value
+	key      string
+}
+
+func (e *Engine) findReferencingChildRefs(child *tableSchema, fk foreignKeySchema, parent *tableSchema, refColIndices []int, parentKeyVals []Value) ([]fkChildRef, error) {
 	// If any referenced column in the parent row was NULL, no child row can match it via SQL equality.
 	targetKeys := make([]Value, len(refColIndices))
 	for i, rci := range refColIndices {
@@ -652,24 +669,63 @@ func (e *Engine) findReferencingChildRowIDs(child *tableSchema, fk foreignKeySch
 		targetKeys[i] = parentKeyVals[rci]
 	}
 
-	var depRowIDs []int64
+	matchesChildVals := func(cvals []Value) bool {
+		for i, lci := range fk.LocalCols {
+			if cvals[lci].IsNull() {
+				return false
+			}
+			if CompareValues(ApplyAffinity(cvals[lci], parent.Columns[refColIndices[i]].Affinity), targetKeys[i]) != 0 {
+				return false
+			}
+		}
+		return true
+	}
+
+	var depRefs []fkChildRef
+	if child.WithoutRowID {
+		err := e.pager.clusteredScan(child.RootPage, child, func(pk []Value, cvals []Value) (bool, error) {
+			if matchesChildVals(cvals) {
+				depRefs = append(depRefs, fkChildRef{
+					hasRowID: false,
+					pkVals:   pk,
+					key:      canonicalRowKey(pk),
+				})
+			}
+			return true, nil
+		})
+		return depRefs, err
+	}
+
 	err := e.pager.tableScan(child.RootPage, func(crid int64, payload []byte) (bool, error) {
 		cvals, err := decodeTableRow(child, crid, payload)
 		if err != nil {
 			return false, err
 		}
-		for i, lci := range fk.LocalCols {
-			if cvals[lci].IsNull() {
-				return true, nil
-			}
-			if CompareValues(ApplyAffinity(cvals[lci], parent.Columns[refColIndices[i]].Affinity), targetKeys[i]) != 0 {
-				return true, nil
-			}
+		if matchesChildVals(cvals) {
+			depRefs = append(depRefs, fkChildRef{
+				hasRowID: true,
+				rowid:    crid,
+				key:      strconv.FormatInt(crid, 10),
+			})
 		}
-		depRowIDs = append(depRowIDs, crid)
 		return true, nil
 	})
-	return depRowIDs, err
+	return depRefs, err
+}
+
+func (e *Engine) getChildRowByRef(child *tableSchema, ref fkChildRef) ([]Value, bool, error) {
+	if !ref.hasRowID {
+		return e.pager.clusteredGet(child.RootPage, child, ref.pkVals)
+	}
+	raw, ok, err := e.pager.tableGet(child.RootPage, ref.rowid)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	cvals, err := decodeTableRow(child, ref.rowid, raw)
+	if err != nil {
+		return nil, false, err
+	}
+	return cvals, true, nil
 }
 
 func (e *Engine) evalChildColumnDefault(ctx context.Context, col columnSchema, params []NamedParam) (Value, error) {
@@ -691,7 +747,7 @@ func (e *Engine) evalChildColumnDefault(ctx context.Context, col columnSchema, p
 }
 
 type pendingChildRowUpdate struct {
-	oldRowID int64
+	ref      fkChildRef
 	oldVals  []Value
 	newRowID int64
 	newVals  []Value
@@ -713,33 +769,29 @@ func (e *Engine) handleForeignKeysAfterParentDelete(
 	}
 
 	for _, child := range sortedCatalogTables(e.catalog) {
-		var deleteOrder []int64
-		deleteSeen := make(map[int64]bool)
-		var updateOrder []int64
-		pendingUpdates := make(map[int64]*pendingChildRowUpdate)
+		var deleteOrder []fkChildRef
+		deleteSeen := make(map[string]bool)
+		var updateOrder []string
+		pendingUpdates := make(map[string]*pendingChildRowUpdate)
 
-		getPending := func(crid int64) (*pendingChildRowUpdate, bool, error) {
-			if p, exists := pendingUpdates[crid]; exists {
+		getPending := func(ref fkChildRef) (*pendingChildRowUpdate, bool, error) {
+			if p, exists := pendingUpdates[ref.key]; exists {
 				return p, true, nil
 			}
-			raw, ok, err := e.pager.tableGet(child.RootPage, crid)
+			cvals, ok, err := e.getChildRowByRef(child, ref)
 			if err != nil || !ok {
 				return nil, ok, err
-			}
-			cvals, err := decodeTableRow(child, crid, raw)
-			if err != nil {
-				return nil, false, err
 			}
 			nv := make([]Value, len(cvals))
 			copy(nv, cvals)
 			p := &pendingChildRowUpdate{
-				oldRowID: crid,
+				ref:      ref,
 				oldVals:  cvals,
-				newRowID: crid,
+				newRowID: ref.rowid,
 				newVals:  nv,
 			}
-			pendingUpdates[crid] = p
-			updateOrder = append(updateOrder, crid)
+			pendingUpdates[ref.key] = p
+			updateOrder = append(updateOrder, ref.key)
 			return p, true, nil
 		}
 
@@ -751,30 +803,30 @@ func (e *Engine) handleForeignKeysAfterParentDelete(
 			if err != nil {
 				return err
 			}
-			depRowIDs, err := e.findReferencingChildRowIDs(child, fk, parent, refColIndices, deletedParentVals)
+			depRefs, err := e.findReferencingChildRefs(child, fk, parent, refColIndices, deletedParentVals)
 			if err != nil {
 				return err
 			}
-			if len(depRowIDs) == 0 {
+			if len(depRefs) == 0 {
 				continue
 			}
 
 			action := strings.ToUpper(strings.TrimSpace(fk.OnDelete))
 			switch action {
 			case "CASCADE":
-				for _, crid := range depRowIDs {
-					if !deleteSeen[crid] {
-						deleteSeen[crid] = true
-						deleteOrder = append(deleteOrder, crid)
+				for _, cref := range depRefs {
+					if !deleteSeen[cref.key] {
+						deleteSeen[cref.key] = true
+						deleteOrder = append(deleteOrder, cref)
 					}
 				}
 
 			case "SET NULL":
-				for _, crid := range depRowIDs {
-					if deleteSeen[crid] {
+				for _, cref := range depRefs {
+					if deleteSeen[cref.key] {
 						continue
 					}
-					pu, ok, err := getPending(crid)
+					pu, ok, err := getPending(cref)
 					if err != nil {
 						return err
 					}
@@ -782,7 +834,7 @@ func (e *Engine) handleForeignKeysAfterParentDelete(
 						continue
 					}
 					for _, lci := range fk.LocalCols {
-						if lci == child.RowIDColIdx {
+						if lci == child.RowIDColIdx || (child.WithoutRowID && child.Columns[lci].PrimaryKeyOrd > 0) {
 							return fmt.Errorf("%w: NOT NULL constraint failed: %s.%s", ErrConstraint, child.Name, child.Columns[lci].Name)
 						}
 						pu.newVals[lci] = NullValue()
@@ -790,11 +842,11 @@ func (e *Engine) handleForeignKeysAfterParentDelete(
 				}
 
 			case "SET DEFAULT":
-				for _, crid := range depRowIDs {
-					if deleteSeen[crid] {
+				for _, cref := range depRefs {
+					if deleteSeen[cref.key] {
 						continue
 					}
-					pu, ok, err := getPending(crid)
+					pu, ok, err := getPending(cref)
 					if err != nil {
 						return err
 					}
@@ -824,30 +876,38 @@ func (e *Engine) handleForeignKeysAfterParentDelete(
 			}
 		}
 
-		for _, crid := range deleteOrder {
-			raw, ok, err := e.pager.tableGet(child.RootPage, crid)
+		for _, cref := range deleteOrder {
+			cvals, ok, err := e.getChildRowByRef(child, cref)
 			if err != nil {
 				return err
 			}
 			if !ok {
 				continue
 			}
-			cvals, err := decodeTableRow(child, crid, raw)
-			if err != nil {
-				return err
-			}
-			if err := e.deleteSingleRowWithDepth(ctx, child, crid, cvals, params, depth+1); err != nil {
-				return err
+			if child.WithoutRowID {
+				if err := e.deleteWithoutRowIDSingleRowWithDepth(ctx, child, cref.pkVals, cvals, params, depth+1); err != nil {
+					return err
+				}
+			} else {
+				if err := e.deleteSingleRowWithDepth(ctx, child, cref.rowid, cvals, params, depth+1); err != nil {
+					return err
+				}
 			}
 		}
 
-		for _, crid := range updateOrder {
-			if deleteSeen[crid] {
+		for _, k := range updateOrder {
+			if deleteSeen[k] {
 				continue
 			}
-			pu := pendingUpdates[crid]
-			if err := e.updateSingleRowWithDepth(ctx, child, pu.oldRowID, pu.oldVals, pu.newRowID, pu.newVals, params, depth+1); err != nil {
-				return err
+			pu := pendingUpdates[k]
+			if child.WithoutRowID {
+				if err := e.updateWithoutRowIDSingleRowWithDepth(ctx, child, pu.ref.pkVals, pu.oldVals, pu.newVals, params, depth+1); err != nil {
+					return err
+				}
+			} else {
+				if err := e.updateSingleRowWithDepth(ctx, child, pu.ref.rowid, pu.oldVals, pu.newRowID, pu.newVals, params, depth+1); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -871,31 +931,27 @@ func (e *Engine) handleForeignKeysAfterParentUpdate(
 	}
 
 	for _, child := range sortedCatalogTables(e.catalog) {
-		var updateOrder []int64
-		pendingUpdates := make(map[int64]*pendingChildRowUpdate)
+		var updateOrder []string
+		pendingUpdates := make(map[string]*pendingChildRowUpdate)
 
-		getPending := func(crid int64) (*pendingChildRowUpdate, bool, error) {
-			if p, exists := pendingUpdates[crid]; exists {
+		getPending := func(ref fkChildRef) (*pendingChildRowUpdate, bool, error) {
+			if p, exists := pendingUpdates[ref.key]; exists {
 				return p, true, nil
 			}
-			raw, ok, err := e.pager.tableGet(child.RootPage, crid)
+			cvals, ok, err := e.getChildRowByRef(child, ref)
 			if err != nil || !ok {
 				return nil, ok, err
-			}
-			cvals, err := decodeTableRow(child, crid, raw)
-			if err != nil {
-				return nil, false, err
 			}
 			nv := make([]Value, len(cvals))
 			copy(nv, cvals)
 			p := &pendingChildRowUpdate{
-				oldRowID: crid,
+				ref:      ref,
 				oldVals:  cvals,
-				newRowID: crid,
+				newRowID: ref.rowid,
 				newVals:  nv,
 			}
-			pendingUpdates[crid] = p
-			updateOrder = append(updateOrder, crid)
+			pendingUpdates[ref.key] = p
+			updateOrder = append(updateOrder, ref.key)
 			return p, true, nil
 		}
 
@@ -921,19 +977,19 @@ func (e *Engine) handleForeignKeysAfterParentUpdate(
 				continue
 			}
 
-			depRowIDs, err := e.findReferencingChildRowIDs(child, fk, parent, refColIndices, oldParentVals)
+			depRefs, err := e.findReferencingChildRefs(child, fk, parent, refColIndices, oldParentVals)
 			if err != nil {
 				return err
 			}
-			if len(depRowIDs) == 0 {
+			if len(depRefs) == 0 {
 				continue
 			}
 
 			action := strings.ToUpper(strings.TrimSpace(fk.OnUpdate))
 			switch action {
 			case "CASCADE":
-				for _, crid := range depRowIDs {
-					pu, ok, err := getPending(crid)
+				for _, cref := range depRefs {
+					pu, ok, err := getPending(cref)
 					if err != nil {
 						return err
 					}
@@ -956,8 +1012,8 @@ func (e *Engine) handleForeignKeysAfterParentUpdate(
 				}
 
 			case "SET NULL":
-				for _, crid := range depRowIDs {
-					pu, ok, err := getPending(crid)
+				for _, cref := range depRefs {
+					pu, ok, err := getPending(cref)
 					if err != nil {
 						return err
 					}
@@ -965,7 +1021,7 @@ func (e *Engine) handleForeignKeysAfterParentUpdate(
 						continue
 					}
 					for _, lci := range fk.LocalCols {
-						if lci == child.RowIDColIdx {
+						if lci == child.RowIDColIdx || (child.WithoutRowID && child.Columns[lci].PrimaryKeyOrd > 0) {
 							return fmt.Errorf("%w: NOT NULL constraint failed: %s.%s", ErrConstraint, child.Name, child.Columns[lci].Name)
 						}
 						pu.newVals[lci] = NullValue()
@@ -973,8 +1029,8 @@ func (e *Engine) handleForeignKeysAfterParentUpdate(
 				}
 
 			case "SET DEFAULT":
-				for _, crid := range depRowIDs {
-					pu, ok, err := getPending(crid)
+				for _, cref := range depRefs {
+					pu, ok, err := getPending(cref)
 					if err != nil {
 						return err
 					}
@@ -1004,10 +1060,16 @@ func (e *Engine) handleForeignKeysAfterParentUpdate(
 			}
 		}
 
-		for _, crid := range updateOrder {
-			pu := pendingUpdates[crid]
-			if err := e.updateSingleRowWithDepth(ctx, child, pu.oldRowID, pu.oldVals, pu.newRowID, pu.newVals, params, depth+1); err != nil {
-				return err
+		for _, k := range updateOrder {
+			pu := pendingUpdates[k]
+			if child.WithoutRowID {
+				if err := e.updateWithoutRowIDSingleRowWithDepth(ctx, child, pu.ref.pkVals, pu.oldVals, pu.newVals, params, depth+1); err != nil {
+					return err
+				}
+			} else {
+				if err := e.updateSingleRowWithDepth(ctx, child, pu.ref.rowid, pu.oldVals, pu.newRowID, pu.newVals, params, depth+1); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -1034,14 +1096,7 @@ func (e *Engine) execForeignKeyCheck(ctx context.Context, targetTable string) (*
 		if len(child.ForeignKeys) == 0 {
 			continue
 		}
-		err := e.pager.tableScan(child.RootPage, func(rowid int64, payload []byte) (bool, error) {
-			if err := ctx.Err(); err != nil {
-				return false, err
-			}
-			cvals, err := decodeTableRow(child, rowid, payload)
-			if err != nil {
-				return false, err
-			}
+		checkChildVals := func(rowidVal Value, cvals []Value) error {
 			for fkID, fk := range child.ForeignKeys {
 				allNonNull := true
 				fkVals := make([]Value, len(fk.LocalCols))
@@ -1060,7 +1115,7 @@ func (e *Engine) execForeignKeyCheck(ctx context.Context, targetTable string) (*
 				if rerr != nil {
 					rows = append(rows, []Value{
 						TextValue(child.Name),
-						IntValue(rowid),
+						rowidVal,
 						TextValue(fk.RefTable),
 						IntValue(int64(fkID)),
 					})
@@ -1068,19 +1123,46 @@ func (e *Engine) execForeignKeyCheck(ctx context.Context, targetTable string) (*
 				}
 				exists, perr := e.parentKeyExists(parent, refColIndices, fkVals)
 				if perr != nil {
-					return false, perr
+					return perr
 				}
 				if !exists {
 					rows = append(rows, []Value{
 						TextValue(child.Name),
-						IntValue(rowid),
+						rowidVal,
 						TextValue(fk.RefTable),
 						IntValue(int64(fkID)),
 					})
 				}
 			}
-			return true, nil
-		})
+			return nil
+		}
+
+		var err error
+		if child.WithoutRowID {
+			err = e.pager.clusteredScan(child.RootPage, child, func(_ []Value, cvals []Value) (bool, error) {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				if cerr := checkChildVals(NullValue(), cvals); cerr != nil {
+					return false, cerr
+				}
+				return true, nil
+			})
+		} else {
+			err = e.pager.tableScan(child.RootPage, func(rowid int64, payload []byte) (bool, error) {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				cvals, derr := decodeTableRow(child, rowid, payload)
+				if derr != nil {
+					return false, derr
+				}
+				if cerr := checkChildVals(IntValue(rowid), cvals); cerr != nil {
+					return false, cerr
+				}
+				return true, nil
+			})
+		}
 		if err != nil {
 			return nil, err
 		}

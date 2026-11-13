@@ -70,7 +70,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/console v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/control v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/copula v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/crdt v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/crdt v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/crypto v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/csa v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/css v0.1.0 // indirect
@@ -80,7 +80,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/dg v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/dinic v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/dirk v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/discovery v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/discovery v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/disruptor v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/dkg v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/dlx v0.1.0 // indirect
@@ -157,7 +157,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/lobpcg v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/logger v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lr1 v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/lsm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lsm v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lsp v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lyapunov v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lyndon v0.1.0 // indirect
@@ -247,7 +247,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/sdspa v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/search v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/servicemesh v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/servicemesh v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/session v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sessiontype v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/shapley v0.1.0 // indirect
@@ -261,7 +261,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/spectral v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sph v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sql v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.4.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sqp v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/stm v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/stoerwagner v0.1.0 // indirect

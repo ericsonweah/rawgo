@@ -234,6 +234,47 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 	}
 	_ = conn.Close()
 
+	// Verify v0.4.0 WITHOUT ROWID clustered Index B-Tree, JSON TVFs (json_each/json_tree/->>), and 2D R-Tree spatial index
+	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE TABLE tenant_policies (
+			tenant_slug TEXT,
+			policy_ver INTEGER,
+			doc_json TEXT NOT NULL,
+			PRIMARY KEY (tenant_slug, policy_ver DESC)
+		) WITHOUT ROWID;
+		CREATE VIRTUAL TABLE depot_bounds USING rtree(id, min_lat, max_lat, min_lon, max_lon);
+		INSERT INTO tenant_policies (tenant_slug, policy_ver, doc_json) VALUES
+			('acme', 2, '{"tier":"enterprise","scopes":["audit","rtree"]}'),
+			('acme', 1, '{"tier":"starter","scopes":["audit"]}');
+		INSERT INTO depot_bounds (id, min_lat, max_lat, min_lon, max_lon) VALUES
+			(1, 37.70, 37.82, -122.52, -122.38),
+			(2, 40.70, 40.82, -74.05, -73.92);
+	`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.4.0 DDL/seed FAILED: %v\n", err)
+		return 1
+	}
+	var acmeTier, acmeScopes string
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT p.doc_json ->> '$.tier', json_group_array(j.value)
+		FROM tenant_policies AS p, json_each(p.doc_json, '$.scopes') AS j
+		WHERE p.tenant_slug = 'acme' AND p.policy_ver = 2
+		GROUP BY p.doc_json
+	`).Scan(&acmeTier, &acmeScopes); err != nil || acmeTier != "enterprise" || acmeScopes != `["audit","rtree"]` {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test WITHOUT ROWID + json_each FAILED: tier=%q scopes=%s err=%v\n", acmeTier, acmeScopes, err)
+		return 1
+	}
+	var sfoHits int
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM depot_bounds
+		WHERE max_lat >= 37.75 AND min_lat <= 37.79 AND max_lon >= -122.45 AND min_lon <= -122.40
+	`).Scan(&sfoHits); err != nil || sfoHits != 1 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test R-Tree spatial query FAILED: hits=%d err=%v\n", sfoHits, err)
+		return 1
+	}
+
 	// Checkpoint WAL before closing so /usr/bin/sqlite3 can inspect cleanly without residual -wal if desired
 	if _, err := sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		_ = sqlDB.Close()

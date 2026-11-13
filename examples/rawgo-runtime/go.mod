@@ -6,7 +6,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/access v0.2.0
 	github.com/ericsonweah/rawgo/primitives/acme v0.1.0
 	github.com/ericsonweah/rawgo/primitives/bridge v0.3.0
-	github.com/ericsonweah/rawgo/primitives/discovery v0.1.0
+	github.com/ericsonweah/rawgo/primitives/discovery v0.2.0
 	github.com/ericsonweah/rawgo/primitives/event v0.1.0
 	github.com/ericsonweah/rawgo/primitives/pm v0.1.0
 	github.com/ericsonweah/rawgo/primitives/queue v0.1.0

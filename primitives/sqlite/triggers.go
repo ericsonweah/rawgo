@@ -54,10 +54,11 @@ type triggerSchema struct {
 }
 
 type triggerRowScope struct {
-	hasOld      bool
-	oldRowID    int64
-	hasOldRowID bool
-	oldCols     map[string]Value
+	withoutRowID bool
+	hasOld       bool
+	oldRowID     int64
+	hasOldRowID  bool
+	oldCols      map[string]Value
 
 	hasNew      bool
 	newRowID    int64

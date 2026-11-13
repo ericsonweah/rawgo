@@ -202,6 +202,9 @@ func (m *SQLiteManager) registerRoutes() {
 			"views_supported":           true,
 			"fts5_supported":            true,
 			"attach_database_supported": true,
+			"without_rowid_supported":   true,
+			"json_tvf_supported":        true,
+			"rtree_supported":           true,
 		})
 	})
 

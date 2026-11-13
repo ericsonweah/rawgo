@@ -8,7 +8,7 @@ import (
 )
 
 // Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.3.0"
+const Version = "v0.4.0"
 
 // ColumnReport summarizes a table column discovered when inspecting a SQLite3 database file.
 type ColumnReport struct {
@@ -21,11 +21,12 @@ type ColumnReport struct {
 
 // TableReport summarizes a user or system table discovered in sqlite_schema.
 type TableReport struct {
-	Name     string
-	RootPage uint32
-	RowCount int64
-	SQL      string
-	Columns  []ColumnReport
+	Name         string
+	RootPage     uint32
+	WithoutRowID bool
+	RowCount     int64
+	SQL          string
+	Columns      []ColumnReport
 }
 
 // IndexReport summarizes an explicit or automatic B-Tree index in sqlite_schema.
@@ -51,7 +52,7 @@ type ViewReport struct {
 	SQL  string
 }
 
-// VirtualTableReport summarizes an FTS virtual table persisted in sqlite_schema.
+// VirtualTableReport summarizes an FTS or R-Tree virtual table persisted in sqlite_schema.
 type VirtualTableReport struct {
 	Name     string
 	Module   string
@@ -192,14 +193,18 @@ func InspectFile(path string) (*FileReport, error) {
 	for _, k := range tblKeys {
 		ts := cat.tables[k]
 		countTreePages(p, ts.RootPage, &breakdown)
-		isShadow := isFTSShadowTable(cat, ts.Name)
+		isShadow := isVirtualShadowTable(cat, ts.Name)
 
 		if !isShadow {
 			var rowCount int64
-			_ = p.tableScan(ts.RootPage, func(_ int64, _ []byte) (bool, error) {
-				rowCount++
-				return true, nil
-			})
+			if ts.WithoutRowID {
+				rowCount, _ = p.clusteredCount(ts.RootPage)
+			} else {
+				_ = p.tableScan(ts.RootPage, func(_ int64, _ []byte) (bool, error) {
+					rowCount++
+					return true, nil
+				})
+			}
 
 			cols := make([]ColumnReport, len(ts.Columns))
 			for i, c := range ts.Columns {
@@ -212,11 +217,12 @@ func InspectFile(path string) (*FileReport, error) {
 				}
 			}
 			tables = append(tables, TableReport{
-				Name:     ts.Name,
-				RootPage: ts.RootPage,
-				RowCount: rowCount,
-				SQL:      ts.SQL,
-				Columns:  cols,
+				Name:         ts.Name,
+				RootPage:     ts.RootPage,
+				WithoutRowID: ts.WithoutRowID,
+				RowCount:     rowCount,
+				SQL:          ts.SQL,
+				Columns:      cols,
 			})
 		}
 
@@ -266,7 +272,7 @@ func InspectFile(path string) (*FileReport, error) {
 	var vtabs []VirtualTableReport
 	for _, k := range vtabKeys {
 		vt := cat.vtabs[k]
-		rc, _ := countFTSRows(p, cat, vt)
+		rc, _ := countVTabRows(p, cat, vt)
 		colsCopy := make([]string, len(vt.ColNames))
 		copy(colsCopy, vt.ColNames)
 		mod := vt.OriginalModule

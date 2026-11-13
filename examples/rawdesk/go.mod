@@ -15,7 +15,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0
 	github.com/ericsonweah/rawgo/primitives/session v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sql v0.2.0
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.3.0
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.4.0
 	github.com/ericsonweah/rawgo/primitives/vector v0.1.0
 )
 

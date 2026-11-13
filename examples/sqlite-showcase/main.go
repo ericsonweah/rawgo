@@ -11,7 +11,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/sqlite"
 )
 
-// ShowcaseSummary captures the verified metrics produced by RunShowcase across SQLite v0.1.0–v0.3.0.
+// ShowcaseSummary captures the verified metrics produced by RunShowcase across SQLite v0.1.0–v0.4.0.
 type ShowcaseSummary struct {
 	EngineVersion           string
 	JournalMode             string
@@ -31,6 +31,11 @@ type ShowcaseSummary struct {
 	TriggerCount            int
 	ViewCount               int
 	VirtualTableCount       int
+	WithoutRowIDTableCount  int
+	SpatialMatchedHub       string
+	PolicyTier              string
+	PolicyScopeTags         string
+	PolicyJSONTreeNodes     int
 	AuditEventCount         int
 	TriggerRejectedNegative bool
 	FTSTopSKU               string
@@ -129,6 +134,19 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 			tokenize = 'porter'
 		);
 
+		CREATE TABLE warehouse_policies (
+			warehouse_code TEXT,
+			policy_rev INTEGER,
+			policy_json TEXT NOT NULL,
+			PRIMARY KEY (warehouse_code, policy_rev DESC)
+		) WITHOUT ROWID;
+
+		CREATE VIRTUAL TABLE warehouse_bounds USING rtree(
+			id,
+			min_lat, max_lat,
+			min_lon, max_lon
+		);
+
 		CREATE TRIGGER trg_inventory_guard
 		BEFORE INSERT ON inventory
 		WHEN NEW.stock < 0
@@ -195,6 +213,17 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 		INSERT INTO inventory (warehouse_id, sku, stock) VALUES
 			(4, 'BOS-TEMP-SKU-1', 15),
 			(4, 'BOS-TEMP-SKU-2', 40);
+
+		INSERT INTO warehouse_policies (warehouse_code, policy_rev, policy_json) VALUES
+			('SFO', 2, '{"sla":"flagship-24x7","scopes":["autonomous","cold-chain","rtree"],"bay_doors":24}'),
+			('SFO', 1, '{"sla":"legacy-12x5","scopes":["manual"],"bay_doors":8}'),
+			('NYC', 1, '{"sla":"flagship-24x7","scopes":["autonomous","parcel"],"bay_doors":18}'),
+			('DEN', 1, '{"sla":"regional-8x5","scopes":["cold-chain"],"bay_doors":10}');
+
+		INSERT INTO warehouse_bounds (id, min_lat, max_lat, min_lon, max_lon) VALUES
+			(1, 37.60, 37.85, -122.55, -122.35),
+			(2, 40.65, 40.85, -74.10, -73.90),
+			(3, 39.65, 39.85, -105.10, -104.85);
 	`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("seed regions & warehouses: %w", err)
@@ -480,7 +509,34 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 		return nil, err
 	}
 
-	// 6. Inspect binary file format v3 header, WAL status, triggers, views, FTS virtual tables, and B-Tree integrity.
+	// 5b. Query v0.4.0 2D R-Tree spatial index + WITHOUT ROWID composite PK + ->> operator + correlated json_each & json_tree!
+	var spatialHub, policyTier, policyScopes string
+	if err := dbRead.QueryRowContext(ctx, `
+		SELECT
+			w.code,
+			p.policy_json ->> '$.sla',
+			json_group_array(j.value)
+		FROM warehouse_bounds AS b
+		JOIN warehouses AS w ON w.id = b.id
+		JOIN warehouse_policies AS p ON p.warehouse_code = w.code AND p.policy_rev = 2,
+		json_each(p.policy_json, '$.scopes') AS j
+		WHERE b.max_lat >= 37.72 AND b.min_lat <= 37.79
+		  AND b.max_lon >= -122.45 AND b.min_lon <= -122.40
+		GROUP BY w.code, p.policy_json
+	`).Scan(&spatialHub, &policyTier, &policyScopes); err != nil {
+		return nil, fmt.Errorf("spatial R-Tree + WITHOUT ROWID + json_each query: %w", err)
+	}
+
+	var jsonTreeNodes int
+	if err := dbRead.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM warehouse_policies AS p, json_tree(p.policy_json) AS jt
+		WHERE p.warehouse_code = 'SFO' AND p.policy_rev = 2
+	`).Scan(&jsonTreeNodes); err != nil {
+		return nil, fmt.Errorf("json_tree query: %w", err)
+	}
+
+	// 6. Inspect binary file format v3 header, WAL status, triggers, views, FTS/R-Tree virtual tables, and B-Tree integrity.
 	report, err := sqlite.InspectFile(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("inspect file: %w", err)
@@ -488,6 +544,12 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 	archReport, err := sqlite.InspectFile(archivePath)
 	if err != nil {
 		return nil, fmt.Errorf("inspect archive file: %w", err)
+	}
+	withoutRowIDCount := 0
+	for _, tbl := range report.Tables {
+		if tbl.WithoutRowID {
+			withoutRowIDCount++
+		}
 	}
 
 	return &ShowcaseSummary{
@@ -509,6 +571,11 @@ func RunShowcase(ctx context.Context, dbPath string) (*ShowcaseSummary, error) {
 		TriggerCount:            len(report.Triggers),
 		ViewCount:               len(report.Views),
 		VirtualTableCount:       len(report.VirtualTables),
+		WithoutRowIDTableCount:  withoutRowIDCount,
+		SpatialMatchedHub:       spatialHub,
+		PolicyTier:              policyTier,
+		PolicyScopeTags:         policyScopes,
+		PolicyJSONTreeNodes:     jsonTreeNodes,
 		AuditEventCount:         auditEvents,
 		TriggerRejectedNegative: triggerRejectedNegative,
 		FTSTopSKU:               ftsTopSKU,
@@ -547,8 +614,10 @@ func main() {
 		summary.IndexLeafPages,
 		summary.IntegrityOK,
 	)
-	fmt.Printf("  Catalog Objects: Triggers=%d Views=%d VirtualTables=%d | Trigger Audit Events=%d (Negative Stock Guard=%v)\n",
-		summary.TriggerCount, summary.ViewCount, summary.VirtualTableCount, summary.AuditEventCount, summary.TriggerRejectedNegative)
+	fmt.Printf("  Catalog Objects: Triggers=%d Views=%d VirtualTables=%d WithoutRowIDTables=%d | Trigger Audit Events=%d (Negative Stock Guard=%v)\n",
+		summary.TriggerCount, summary.ViewCount, summary.VirtualTableCount, summary.WithoutRowIDTableCount, summary.AuditEventCount, summary.TriggerRejectedNegative)
+	fmt.Printf("  v0.4.0 Spatial R-Tree + WITHOUT ROWID + JSON TVFs: Hub=%s SLA=%s Scopes=%s JSONTreeNodes=%d\n",
+		summary.SpatialMatchedHub, summary.PolicyTier, summary.PolicyScopeTags, summary.PolicyJSONTreeNodes)
 	fmt.Printf("  FTS5 Top Match: SKU=%s Title=%q Snippet=%q\n",
 		summary.FTSTopSKU, summary.FTSHighlightedTitle, summary.FTSSnippet)
 	fmt.Printf("  ATTACH Archive: HighValueOrders=%d ArchiveIntegrityOK=%v\n",

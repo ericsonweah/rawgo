@@ -52,6 +52,7 @@ var (
 	ErrProbeBlocked         = errors.New("discovery: probe destination blocked by security policy")
 	ErrClosed               = errors.New("discovery: component is closed")
 	ErrPersistenceFailure   = errors.New("discovery: persistence operation failed")
+	ErrStoreLocked          = errors.New("discovery: persistence directory is locked")
 )
 
 // Error is a structured discovery error carrying a machine-readable ErrorCode,
