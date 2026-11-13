@@ -29,7 +29,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/event v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/jwt v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/observe v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/observe v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/router v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/rpc v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0 // indirect

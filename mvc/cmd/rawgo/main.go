@@ -6,8 +6,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -119,6 +117,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdMCPInspect(args[1:], stdout, stderr)
 	case "h3-inspect":
 		return cmdH3Inspect(args[1:], stdout, stderr)
+	case "raft-inspect":
+		return cmdRaftInspect(args[1:], stdout, stderr)
+	case "stream-inspect":
+		return cmdStreamInspect(args[1:], stdout, stderr)
+	case "observe-inspect":
+		return cmdObserveInspect(args[1:], stdout, stderr)
 	case "lsp":
 		return cmdLSP(args[1:], stdout, stderr)
 	case "typegen":
@@ -186,6 +190,9 @@ Commands:
   sqlite-inspect  Inspect a pure-Go SQLite3 file, run SQL, or execute B-Tree/sqlite3 interop self-test (--file <path> | --self-test)
   mcp-inspect     Run Model Context Protocol (2025-03-26) Streamable HTTP+SSE & typed tool self-test (--self-test)
   h3-inspect      Run RFC 9001 TLS 1.3 QUIC + RFC 9114 HTTP/3 + RFC 9297 WebTransport UDP self-test (--self-test)
+  raft-inspect    Inspect a durable primitives/raft WAL directory or run TCP+HMAC cluster self-test (--dir <path> | --self-test)
+  stream-inspect  Inspect a durable primitives/stream directory or run WAL/compaction self-test (--dir <path> | --self-test)
+  observe-inspect Run O(1) log ring, bounded cardinality metrics, P50/P95/P99 & drain probe self-test (--self-test)
   lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
   typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
   dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)
@@ -235,6 +242,9 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"sqlite-inspect", "Inspect a pure-Go SQLite3 file or run B-Tree/sqlite3 interop self-test"},
 		{"mcp-inspect", "Run Model Context Protocol (2025-03-26) Streamable HTTP+SSE & typed tool self-test"},
 		{"h3-inspect", "Run RFC 9001 TLS 1.3 QUIC + RFC 9114 HTTP/3 + RFC 9297 WebTransport self-test"},
+		{"raft-inspect", "Inspect a durable primitives/raft WAL directory or run TCP+HMAC cluster self-test"},
+		{"stream-inspect", "Inspect a durable primitives/stream directory or run WAL/compaction self-test"},
+		{"observe-inspect", "Run O(1) log ring, bounded cardinality metrics, P50/P95/P99 & drain probe self-test"},
 		{"lsp", "Start LSP 3.17 language server over stdio or run workspace template/.env diagnostics"},
 		{"typegen", "Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts"},
 		{"dev", "Run native OS watcher, incremental builder, and SSE/CSS live reload server"},
@@ -403,6 +413,9 @@ func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("verify-deps", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	rootDir := fs.String("root", ".", "Path to RawGo repository root")
+	workers := fs.Int("workers", 0, "Bounded parallel workers for module graph + AST audits (0 = min(NumCPU, 16))")
+	checkFrontend := fs.Bool("check-frontend", true, "Audit frontend/examples package.json and JS/MJS specifiers for zero third-party deps")
+	asJSON := fs.Bool("json", false, "Emit structured JSON report")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -412,64 +425,19 @@ func cmdVerifyDeps(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	primDir := filepath.Join(absRoot, "primitives")
-	entries, err := os.ReadDir(primDir)
+	summary, err := runVerifyDepsAudit(absRoot, *workers, *checkFrontend)
 	if err != nil {
-		fmt.Fprintf(stderr, "verify-deps: cannot read primitives directory %q: %v\n", primDir, err)
+		fmt.Fprintf(stderr, "verify-deps FAILED %v\n", err)
 		return 1
 	}
-
-	primCount := 0
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		modPath := filepath.Join(primDir, entry.Name())
-		goModFile := filepath.Join(modPath, "go.mod")
-		raw, err := os.ReadFile(goModFile)
-		if err != nil {
-			fmt.Fprintf(stderr, "verify-deps FAILED: missing go.mod in %s\n", modPath)
-			return 1
-		}
-		content := string(raw)
-		if strings.Contains(content, "require") || strings.Contains(content, "replace") {
-			fmt.Fprintf(stderr, "verify-deps FAILED: primitive %s go.mod contains require/replace directives\n", entry.Name())
-			return 1
-		}
-		if err := auditModuleDeps(modPath, false); err != nil {
-			fmt.Fprintf(stderr, "verify-deps FAILED in primitive %s: %v\n", entry.Name(), err)
-			return 1
-		}
-		primCount++
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(summary)
+		return 0
 	}
-
-	// Audit mvc and all examples/* modules (allowing rawgo.local/* first-party modules only)
-	mvcPath := filepath.Join(absRoot, "mvc")
-	if _, err := os.Stat(filepath.Join(mvcPath, "go.mod")); err == nil {
-		if err := auditModuleDeps(mvcPath, true); err != nil {
-			fmt.Fprintf(stderr, "verify-deps FAILED in mvc: %v\n", err)
-			return 1
-		}
-	}
-	examplesCount := 0
-	examplesDir := filepath.Join(absRoot, "examples")
-	if exEntries, err := os.ReadDir(examplesDir); err == nil {
-		for _, ex := range exEntries {
-			if !ex.IsDir() {
-				continue
-			}
-			exPath := filepath.Join(examplesDir, ex.Name())
-			if _, err := os.Stat(filepath.Join(exPath, "go.mod")); err == nil {
-				if err := auditModuleDeps(exPath, true); err != nil {
-					fmt.Fprintf(stderr, "verify-deps FAILED in examples/%s: %v\n", ex.Name(), err)
-					return 1
-				}
-				examplesCount++
-			}
-		}
-	}
-
-	fmt.Fprintf(stdout, "verify-deps PASSED: %d standalone primitives verified with 0 external/sibling dependencies; MVC and %d example modules verified with 0 third-party dependencies.\n", primCount, examplesCount)
+	fmt.Fprintf(stdout, "verify-deps PASSED (%dms, workers=%d): %d standalone primitives verified with 0 external/sibling dependencies; MVC and %d example modules verified with 0 third-party dependencies (%d .go files AST-audited across all build tags, %d .js/.mjs files audited).\n",
+		summary.DurationMS, summary.Workers, summary.PrimitivesVerified, summary.ExamplesVerified, summary.GoFilesASTScanned, summary.JSFilesScanned)
 	return 0
 }
 
@@ -535,7 +503,7 @@ func auditModuleDeps(modDir string, allowFirstPartyPrimitives bool) error {
 
 	cmd := exec.Command("go", "list", "-deps", "-test", "-json", "./...")
 	cmd.Dir = modDir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("go list failed: %v (%s)", err, strings.TrimSpace(string(out)))
@@ -1022,13 +990,18 @@ func cmdAudit(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	rootDir := fs.String("root", ".", "Path to RawGo repository root")
+	workers := fs.Int("workers", 0, "Bounded parallel workers for module graph + AST audits")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 
-	// 1. Dependency and standalone primitive isolation audit
+	// 1. Dependency, cross-tag AST, and frontend zero-third-party isolation audit
 	var depBuf bytes.Buffer
-	if code := cmdVerifyDeps([]string{"--root", *rootDir}, &depBuf, stderr); code != 0 {
+	verifyArgs := []string{"--root", *rootDir}
+	if *workers > 0 {
+		verifyArgs = append(verifyArgs, "--workers", fmt.Sprintf("%d", *workers))
+	}
+	if code := cmdVerifyDeps(verifyArgs, &depBuf, stderr); code != 0 {
 		return code
 	}
 
@@ -1059,62 +1032,19 @@ func cmdAudit(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// 4. Handoff manifest file checksum audit (if HANDOFF_MANIFEST.json exists in root)
+	// 4. Handoff manifest & SHA256SUMS.txt checksum audit
 	absRoot, _ := filepath.Abs(*rootDir)
-	manifestPath := filepath.Join(absRoot, "HANDOFF_MANIFEST.json")
-	handoffChecked := 0
-	if raw, err := os.ReadFile(manifestPath); err == nil {
-		var mf struct {
-			Files []struct {
-				Path   string `json:"path"`
-				SHA256 string `json:"sha256"`
-			} `json:"files"`
-		}
-		if err := json.Unmarshal(raw, &mf); err != nil {
-			fmt.Fprintf(stderr, "audit FAILED: invalid HANDOFF_MANIFEST.json: %v\n", err)
-			return 1
-		}
-		for _, f := range mf.Files {
-			fBytes, err := os.ReadFile(filepath.Join(absRoot, f.Path))
-			if err != nil {
-				fmt.Fprintf(stderr, "audit FAILED: missing handoff file %s: %v\n", f.Path, err)
-				return 1
-			}
-			sum := sha256.Sum256(fBytes)
-			if hex.EncodeToString(sum[:]) != f.SHA256 {
-				fmt.Fprintf(stderr, "audit FAILED: checksum mismatch on handoff file %s\n", f.Path)
-				return 1
-			}
-			handoffChecked++
-		}
+	handoffChecked, err := verifyAllHandoffChecksums(absRoot)
+	if err != nil {
+		fmt.Fprintf(stderr, "audit FAILED: %v\n", err)
+		return 1
 	}
 
-	// 5. Frontend @rawgo/frontend & @rawgo/reactive zero-dependency audit
-	var frontendChecked []string
-	for _, relPkg := range []string{
-		filepath.Join("frontend", "package.json"),
-		filepath.Join("frontend", "reactive", "package.json"),
-	} {
-		pkgPath := filepath.Join(absRoot, relPkg)
-		if rawPkg, err := os.ReadFile(pkgPath); err == nil {
-			var pkg struct {
-				Name                 string            `json:"name"`
-				Version              string            `json:"version"`
-				Dependencies         map[string]string `json:"dependencies"`
-				DevDependencies      map[string]string `json:"devDependencies"`
-				PeerDependencies     map[string]string `json:"peerDependencies"`
-				OptionalDependencies map[string]string `json:"optionalDependencies"`
-			}
-			if err := json.Unmarshal(rawPkg, &pkg); err != nil {
-				fmt.Fprintf(stderr, "audit FAILED: invalid %s: %v\n", relPkg, err)
-				return 1
-			}
-			if len(pkg.Dependencies)+len(pkg.DevDependencies)+len(pkg.PeerDependencies)+len(pkg.OptionalDependencies) > 0 {
-				fmt.Fprintf(stderr, "audit FAILED: %s has non-zero npm dependencies\n", relPkg)
-				return 1
-			}
-			frontendChecked = append(frontendChecked, fmt.Sprintf("%s@%s (0 npm deps)", pkg.Name, pkg.Version))
-		}
+	// 5. Frontend @rawgo/frontend & @rawgo/reactive zero-dependency summary
+	frontendChecked, _, feErr := auditFrontendZeroThirdParty(absRoot)
+	if feErr != nil {
+		fmt.Fprintf(stderr, "audit FAILED: %v\n", feErr)
+		return 1
 	}
 	reactiveStatus := "not present"
 	if len(frontendChecked) > 0 {

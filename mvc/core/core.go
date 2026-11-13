@@ -61,7 +61,7 @@ func CorePrimitives() []PrimitiveRef {
 	}{
 		{"dotenv", "v0.1.0"},
 		{"config", "v0.1.0"},
-		{"observe", "v0.1.0"},
+		{"observe", "v0.2.0"},
 		{"hash", "v0.1.0"},
 		{"jwt", "v0.1.0"},
 		{"security", "v0.2.0"},
@@ -245,8 +245,9 @@ func New(opts Options) (*App, error) {
 		JSONFormat:   true,
 		RingCapacity: 256,
 	})
-	metrics := observe.NewMetricsRegistry()
+	metrics := observe.NewBoundedMetricsRegistry(observe.MetricsOptions{MaxSeries: 4096})
 	health := observe.NewHealthChecker(2 * time.Second)
+	health.RegisterLiveness("core.runtime", func(_ context.Context) error { return nil })
 
 	isProd := strings.EqualFold(cfg.String("APP_ENV", ""), "production")
 	iters := 15000
@@ -592,7 +593,15 @@ func New(opts Options) (*App, error) {
 	if feDir := resolveFrontendDir(opts.FrontendDir); feDir != "" {
 		rt.Mount("/_frontend", view.NewModuleDirHandler(feDir, "/_frontend"))
 	}
+	health.RegisterReadiness("core.db", func(ctx context.Context) error {
+		if db == nil {
+			return errors.New("core: store.DB unavailable")
+		}
+		return db.Ping(ctx)
+	})
 	rt.Handle(http.MethodGet, "/healthz", health.Handler()).Name("system.health")
+	rt.Handle(http.MethodGet, "/livez", health.LivenessHandler()).Name("system.livez")
+	rt.Handle(http.MethodGet, "/readyz", health.ReadinessHandler()).Name("system.readyz")
 	rt.Handle(http.MethodGet, "/.well-known/jwks.json", jwtMgr.JWKSHandler()).Name("system.jwks")
 	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
 	rt.Handle(http.MethodGet, "/_core/manifest", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -885,6 +894,9 @@ func (app *App) Shutdown(ctx context.Context) error {
 	cancel := app.bgCancel
 	app.lifecycleMu.Unlock()
 
+	if app.Health != nil {
+		app.Health.SetDraining(true)
+	}
 	if cancel != nil {
 		cancel()
 	}

@@ -1,16 +1,23 @@
-# `github.com/ericsonweah/rawgo/primitives/observe`
+# `github.com/ericsonweah/rawgo/primitives/observe` (`v0.2.0`)
 
-Standalone, zero-dependency observability primitive for Go providing secret-redacting structured logging (`log/slog`), request correlation IDs, in-process metrics (`Counter`, `Gauge`, `Histogram`), and health probes.
+Standalone, zero-dependency observability primitive for Go providing secret-redacting structured logging (`log/slog`), W3C `traceparent` correlation, cardinality-bounded in-process metrics (`Counter`, `Gauge`, `Histogram` with `P50`/`P95`/`P99` quantiles), concurrent liveness/readiness probes with zero-downtime cloud drain, and an in-process developer inspector console.
 
-## Capabilities
+## Capabilities & Operational Guarantees
 
-- **Automatic Secret Redaction**: Redacts sensitive attribute keys (`password`, `secret`, `token`, `authorization`, `cookie`, `api_key`, `dsn`, `csrf`, etc.) across flat and nested `slog.Group` attributes.
-- **Bounded Diagnostic Ring Buffer**: Retains recent redacted log entries in-memory (`RecentEntries`) for operator diagnostics without exposing credentials.
-- **Correlation IDs & HTTP Telemetry**: Generates/propagates `X-Request-ID`, tracks in-flight requests, status counters, and latency histograms.
-- **Health Checks**: Executes component checks with per-probe context timeouts and serves `/healthz` without leaking internal connection errors.
+- **Automatic Secret Redaction & $O(1)$ Circular Ring Buffer**:
+  - Redacts sensitive attribute keys (`password`, `secret`, `token`, `authorization`, `cookie`, `api_key`, `dsn`, `csrf`, `signing_key`, plus custom `ExtraRedactKeys`) across flat and nested `slog.Group` attributes.
+  - Pre-allocated circular diagnostic ring buffer (`RecentEntries(limit)`) evicts oldest entries in $O(1)$ without slice shifting.
+  - Optional `LoggerOptions.MaxRecordBytes` bounds individual serialized log lines, and `Logger.Stats()` accounts for `EmittedTotal`, `WriteErrorsTotal`, `TruncatedRecordsTotal`, and `RingEvictedTotal` without panicking on sink I/O errors.
+- **Cardinality-Bounded Metrics & Tail Percentiles**:
+  - `NewBoundedMetricsRegistry(MetricsOptions{MaxSeries: N})` caps distinct metric series against untrusted key explosions, routing excess unseen series to non-nil overflow sinks and reporting `OverflowSeriesTotal()`.
+  - `Histogram` maintains zero-allocation fixed buckets plus a 1,024-sample rolling circular window for `P50`, `P95`, and `P99` quantiles in JSON snapshots and Prometheus/OpenMetrics text exposition (`Handler()`).
+- **Concurrent Health, Liveness, Readiness & Graceful Drain**:
+  - `HealthChecker` executes probes concurrently under per-probe `context.WithTimeout` with panic recovery and error-string redaction (`"unhealthy"`).
+  - Separates `RegisterLiveness` (`/livez` via `LivenessHandler()`) from `RegisterReadiness` (`/readyz` via `ReadinessHandler()`).
+  - `SetDraining(true)` marks `/readyz` `503 Service Unavailable` (`status: "draining"`) immediately during shutdown so load balancers stop routing new requests while `/livez` stays `200 OK`.
 
-## Isolated Verification
+## Canonical Isolated Verification
 
 ```sh
-GOWORK=off GOPROXY=off go test -race -v ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
 ```

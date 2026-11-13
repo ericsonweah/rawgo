@@ -111,8 +111,25 @@ func TestCoreKernelLifecycleExtensionsAndReducedDependencyClosure(t *testing.T) 
 		t.Fatal("expected duplicate extension registration to fail")
 	}
 
+	// Verify /livez and /readyz return 200 OK while active, then /readyz transitions to 503 during drain/Shutdown while /livez remains 200 OK.
+	liveRec1 := httptest.NewRecorder()
+	app.Handler().ServeHTTP(liveRec1, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	readyRec1 := httptest.NewRecorder()
+	app.Handler().ServeHTTP(readyRec1, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if liveRec1.Code != http.StatusOK || readyRec1.Code != http.StatusOK {
+		t.Fatalf("expected /livez=200 and /readyz=200 before shutdown, got live=%d ready=%d", liveRec1.Code, readyRec1.Code)
+	}
+
 	if err := app.Shutdown(ctx); err != nil {
 		t.Fatalf("app.Shutdown: %v", err)
+	}
+
+	liveRec2 := httptest.NewRecorder()
+	app.Handler().ServeHTTP(liveRec2, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	readyRec2 := httptest.NewRecorder()
+	app.Handler().ServeHTTP(readyRec2, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if liveRec2.Code != http.StatusOK || readyRec2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected /livez=200 and /readyz=503 after shutdown drain, got live=%d ready=%d", liveRec2.Code, readyRec2.Code)
 	}
 
 	wantOrder := "attach:pack-a,attach:pack-b,start:pack-a,start:pack-b,stop:pack-b,stop:pack-a"
@@ -121,7 +138,7 @@ func TestCoreKernelLifecycleExtensionsAndReducedDependencyClosure(t *testing.T) 
 	}
 
 	// Verify authentic Go package dependency closure reduction:
-	// github.com/ericsonweah/rawgo/mvc/core must depend on <= 30 rawgo.local/* packages (vs 290+ for github.com/ericsonweah/rawgo/mvc).
+	// github.com/ericsonweah/rawgo/mvc/core must depend on <= 35 github.com/ericsonweah/rawgo/primitives/* packages (vs 300+ for github.com/ericsonweah/rawgo/mvc).
 	cmd := exec.Command("go", "list", "-deps", "github.com/ericsonweah/rawgo/mvc/core")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -129,11 +146,11 @@ func TestCoreKernelLifecycleExtensionsAndReducedDependencyClosure(t *testing.T) 
 	}
 	rawgoDeps := 0
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if strings.HasPrefix(line, "rawgo.local/") {
+		if strings.HasPrefix(line, "github.com/ericsonweah/rawgo/primitives/") {
 			rawgoDeps++
 		}
 	}
-	if rawgoDeps > 30 {
-		t.Fatalf("expected github.com/ericsonweah/rawgo/mvc/core to depend on <= 30 rawgo.local packages, got %d", rawgoDeps)
+	if rawgoDeps == 0 || rawgoDeps > 35 {
+		t.Fatalf("expected github.com/ericsonweah/rawgo/mvc/core to depend on 1..35 primitives packages, got %d", rawgoDeps)
 	}
 }

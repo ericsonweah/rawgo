@@ -25,7 +25,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/i18n v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/jwt v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/monitor v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/observe v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/observe v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/payment v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pdf v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pm v0.1.0 // indirect

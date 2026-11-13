@@ -40,6 +40,17 @@ func (app *App) configureMonitorIntegration() error {
 	})
 
 	// Register readiness probes backed by the MVC application's stateful subsystems
+	mon.Health.RegisterProbe(monitor.ProbeConfig{
+		Name:        "drain_gate",
+		Kind:        monitor.ProbeKindReadiness,
+		Criticality: monitor.CriticalityRequired,
+		Check: func(_ context.Context) error {
+			if app.Health != nil && app.Health.IsDraining() {
+				return errors.New("application is draining for shutdown")
+			}
+			return nil
+		},
+	})
 	if app.DB != nil {
 		mon.Health.RegisterProbe(monitor.ProbeConfig{
 			Name:        "store",

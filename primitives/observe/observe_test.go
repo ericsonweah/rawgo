@@ -457,4 +457,212 @@ func TestInspectorHubLiveQueriesTimeTravelOutboxAgentsFlamegraphAndConsole(t *te
 	}
 }
 
+type failingAfterNWriter struct {
+	limit int
+	calls int
+	buf   bytes.Buffer
+}
+
+func (w *failingAfterNWriter) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls > w.limit {
+		return 0, errors.New("simulated ENOSPC sink error")
+	}
+	return w.buf.Write(p)
+}
+
+func TestCircularLogRingWraparoundTruncationAndSinkFailureAccounting(t *testing.T) {
+	fw := &failingAfterNWriter{limit: 4}
+	logger := observe.NewLogger(observe.LoggerOptions{
+		Writer:         fw,
+		JSONFormat:     true,
+		RingCapacity:   4,
+		MaxRecordBytes: 120,
+	})
+	ctx := observe.WithCorrelationID(context.Background(), "corr-ring-test")
+	bigPayload := strings.Repeat("A", 512)
+	for i := 0; i < 10; i++ {
+		logger.InfoContext(ctx, "msg-"+string(rune('0'+i)), slog.String("payload", bigPayload))
+	}
+
+	// Verify chronological wraparound order of last 4 entries (msg-6, msg-7, msg-8, msg-9)
+	recent := logger.RecentEntries(4)
+	if len(recent) != 4 {
+		t.Fatalf("len(recent) = %d, want 4", len(recent))
+	}
+	wantMsgs := []string{"msg-6", "msg-7", "msg-8", "msg-9"}
+	for i, want := range wantMsgs {
+		if recent[i].Message != want {
+			t.Fatalf("recent[%d].Message = %q, want %q", i, recent[i].Message, want)
+		}
+	}
+	lastTwo := logger.RecentEntries(2)
+	if len(lastTwo) != 2 || lastTwo[0].Message != "msg-8" || lastTwo[1].Message != "msg-9" {
+		t.Fatalf("unexpected RecentEntries(2): %+v", lastTwo)
+	}
+
+	stats := logger.Stats()
+	if stats.EmittedTotal != 10 {
+		t.Errorf("EmittedTotal = %d, want 10", stats.EmittedTotal)
+	}
+	if stats.RingEvictedTotal != 6 {
+		t.Errorf("RingEvictedTotal = %d, want 6", stats.RingEvictedTotal)
+	}
+	if stats.TruncatedRecordsTotal != 10 {
+		t.Errorf("TruncatedRecordsTotal = %d, want 10", stats.TruncatedRecordsTotal)
+	}
+	if stats.WriteErrorsTotal != 6 {
+		t.Errorf("WriteErrorsTotal = %d, want 6", stats.WriteErrorsTotal)
+	}
+	if !strings.Contains(fw.buf.String(), "...[truncated]") {
+		t.Errorf("expected truncated marker in output: %s", fw.buf.String())
+	}
+}
+
+func TestBoundedMetricsCardinalityAndHistogramPercentiles(t *testing.T) {
+	reg := observe.NewBoundedMetricsRegistry(observe.MetricsOptions{MaxSeries: 5})
+	reg.Counter("requests_a").Inc()
+	reg.Counter("requests_b").Add(3)
+	reg.Gauge("inflight").Set(7)
+	h := reg.Histogram("latency_ms", 1, 5, 10, 50, 100)
+	reg.Counter("requests_c").Inc()
+
+	if reg.SeriesCount() != 5 {
+		t.Fatalf("SeriesCount() = %d, want 5", reg.SeriesCount())
+	}
+
+	// Exceed MaxSeries with untrusted dynamic keys: must not panic and must cap SeriesCount at 5.
+	for i := 0; i < 200; i++ {
+		reg.Counter("untrusted_series_" + string(rune(i))).Inc()
+		reg.Gauge("untrusted_gauge_" + string(rune(i))).Set(1)
+		reg.Histogram("untrusted_hist_" + string(rune(i))).Observe(12.3)
+	}
+	if reg.SeriesCount() != 5 {
+		t.Fatalf("SeriesCount() grew past MaxSeries=5: got %d", reg.SeriesCount())
+	}
+	if reg.OverflowSeriesTotal() != 600 {
+		t.Fatalf("OverflowSeriesTotal() = %d, want 600", reg.OverflowSeriesTotal())
+	}
+
+	// Populate 1..100 into latency_ms and verify P50, P95, P99
+	for v := 1; v <= 100; v++ {
+		h.Observe(float64(v))
+	}
+	snap := reg.Snapshot()
+	hs := snap.Histograms["latency_ms"]
+	if hs.Count != 100 || hs.Min != 1 || hs.Max != 100 {
+		t.Fatalf("unexpected histogram snapshot: %+v", hs)
+	}
+	if hs.P50 < 49.5 || hs.P50 > 51.5 {
+		t.Errorf("P50 = %v, want ~50.5", hs.P50)
+	}
+	if hs.P95 < 94.0 || hs.P95 > 96.5 {
+		t.Errorf("P95 = %v, want ~95.05", hs.P95)
+	}
+	if hs.P99 < 98.5 || hs.P99 > 100.0 {
+		t.Errorf("P99 = %v, want ~99.01", hs.P99)
+	}
+	if snap.OverflowSeriesTotal != 600 {
+		t.Errorf("Snapshot OverflowSeriesTotal = %d, want 600", snap.OverflowSeriesTotal)
+	}
+
+	prom := reg.PrometheusText()
+	for _, want := range []string{
+		"observe_metrics_overflow_series_total 600",
+		`latency_ms_quantile{quantile="0.95"}`,
+		`latency_ms_quantile{quantile="0.99"}`,
+	} {
+		if !strings.Contains(prom, want) {
+			t.Errorf("PrometheusText missing %q:\n%s", want, prom)
+		}
+	}
+}
+
+func TestConcurrentHealthProbesLivenessReadinessAndGracefulDrain(t *testing.T) {
+	hc := observe.NewHealthChecker(250 * time.Millisecond)
+	hc.RegisterLiveness("watchdog", func(ctx context.Context) error {
+		return nil
+	})
+	for i := 0; i < 6; i++ {
+		name := "dep-" + string(rune('a'+i))
+		hc.RegisterReadiness(name, func(ctx context.Context) error {
+			time.Sleep(25 * time.Millisecond)
+			return nil
+		})
+	}
+
+	t0 := time.Now()
+	rep, ok := hc.RunReadiness(context.Background())
+	elapsed := time.Since(t0)
+	if !ok || rep.Status != "ok" {
+		t.Fatalf("expected healthy readiness, got ok=%v rep=%+v", ok, rep)
+	}
+	// Serial execution of 6 x 25ms would take >= 150ms; concurrent fan-out completes well under 120ms.
+	if elapsed >= 125*time.Millisecond {
+		t.Errorf("expected concurrent health execution < 125ms, took %v", elapsed)
+	}
+
+	// Activate draining: /readyz must return 503 "draining" while /livez stays 200 "ok".
+	hc.SetDraining(true)
+	if !hc.IsDraining() {
+		t.Fatal("expected IsDraining() == true")
+	}
+
+	liveRec := httptest.NewRecorder()
+	hc.LivenessHandler().ServeHTTP(liveRec, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	if liveRec.Code != http.StatusOK {
+		t.Fatalf("livez during drain returned %d, want 200: %s", liveRec.Code, liveRec.Body.String())
+	}
+
+	readyRec := httptest.NewRecorder()
+	hc.ReadinessHandler().ServeHTTP(readyRec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if readyRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz during drain returned %d, want 503: %s", readyRec.Code, readyRec.Body.String())
+	}
+	var drainReport observe.HealthReport
+	if err := json.Unmarshal(readyRec.Body.Bytes(), &drainReport); err != nil {
+		t.Fatalf("decode drain report: %v", err)
+	}
+	if drainReport.Status != "draining" || !drainReport.Draining || drainReport.Components["lifecycle"] != "draining" {
+		t.Fatalf("unexpected drain report: %+v", drainReport)
+	}
+
+	// Panicking probe must be isolated cleanly as "unhealthy" without crashing caller.
+	hc.SetDraining(false)
+	hc.RegisterReadiness("buggy-probe", func(ctx context.Context) error {
+		panic("boom with secret://pass")
+	})
+	panicRec := httptest.NewRecorder()
+	hc.ReadinessHandler().ServeHTTP(panicRec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if panicRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("panicking probe status = %d, want 503", panicRec.Code)
+	}
+	if strings.Contains(panicRec.Body.String(), "secret://pass") {
+		t.Fatalf("panicking probe leaked secret in body: %s", panicRec.Body.String())
+	}
+}
+
+func BenchmarkObserveLoggerFullRing4096(b *testing.B) {
+	logger := observe.NewLogger(observe.LoggerOptions{
+		Writer:       bytes.NewBuffer(nil),
+		JSONFormat:   true,
+		RingCapacity: 4096,
+	})
+	// Discard sink for pure ring + redaction cost
+	logger = observe.NewLogger(observe.LoggerOptions{
+		JSONFormat:   true,
+		RingCapacity: 4096,
+	})
+	ctx := observe.WithCorrelationID(context.Background(), "4bf92f3577b34da6a3ce929d0e0e4736")
+	for i := 0; i < 4096; i++ {
+		logger.InfoContext(ctx, "warmup", slog.String("user", "alice"), slog.String("api_token", "secret-123"))
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		logger.InfoContext(ctx, "request handled", slog.String("user", "alice"), slog.String("api_token", "secret-123"))
+	}
+}
+
+
 

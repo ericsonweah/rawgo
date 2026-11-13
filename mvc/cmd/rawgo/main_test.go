@@ -372,3 +372,53 @@ func TestRawGoCLINextLevelThreeTracks(t *testing.T) {
 	}
 }
 
+func TestRawGoCLIGoStrengthsInspectAndBoundaryAudits(t *testing.T) {
+	var out, errBuf bytes.Buffer
+
+	for _, sub := range []string{"raft-inspect", "stream-inspect", "observe-inspect"} {
+		out.Reset()
+		errBuf.Reset()
+		if code := Run([]string{sub, "--self-test", "--json"}, &out, &errBuf); code != 0 {
+			t.Fatalf("%s --self-test --json exited %d: %s", sub, code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), `"self_test": "PASS"`) {
+			t.Fatalf("expected self_test PASS for %s, got: %s", sub, out.String())
+		}
+	}
+
+	// Verify cross-tag AST audit rejects CGo import "C" even under a foreign OS build tag!
+	fakePrim := t.TempDir()
+	_ = os.WriteFile(filepath.Join(fakePrim, "go.mod"), []byte("module github.com/ericsonweah/rawgo/primitives/fake\n\ngo 1.27\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(fakePrim, "cgo_windows.go"), []byte("//go:build windows\n\npackage fake\n\nimport \"C\"\n"), 0o600)
+	if _, err := auditModuleASTAllBuildTags(fakePrim, false); err == nil {
+		t.Fatal("expected auditModuleASTAllBuildTags to reject CGo import \"C\" under //go:build windows")
+	}
+
+	// Verify cross-tag AST audit rejects inter-primitive import inside primitives/*
+	_ = os.Remove(filepath.Join(fakePrim, "cgo_windows.go"))
+	_ = os.WriteFile(filepath.Join(fakePrim, "sibling_linux.go"), []byte("//go:build linux\n\npackage fake\n\nimport _ \"github.com/ericsonweah/rawgo/primitives/store\"\n"), 0o600)
+	if _, err := auditModuleASTAllBuildTags(fakePrim, false); err == nil {
+		t.Fatal("expected auditModuleASTAllBuildTags to reject sibling primitive import")
+	}
+
+	// Verify pure-Go frontend audit rejects external CDN ESM specifiers and unprefixed Node built-ins in browser paths,
+	// while permitting unprefixed Node built-ins inside non-browser /ssr/ modules.
+	fakeRoot := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(fakeRoot, "frontend"), 0o750)
+	_ = os.WriteFile(filepath.Join(fakeRoot, "frontend", "bad.js"), []byte("import React from 'https://esm.sh/react';\n"), 0o600)
+	if _, _, err := auditFrontendZeroThirdParty(fakeRoot); err == nil {
+		t.Fatal("expected auditFrontendZeroThirdParty to reject CDN ESM import")
+	}
+	_ = os.WriteFile(filepath.Join(fakeRoot, "frontend", "bad.js"), []byte("import http from 'http';\n"), 0o600)
+	if _, _, err := auditFrontendZeroThirdParty(fakeRoot); err == nil {
+		t.Fatal("expected auditFrontendZeroThirdParty to reject unprefixed Node built-in in browser root")
+	}
+	_ = os.Remove(filepath.Join(fakeRoot, "frontend", "bad.js"))
+	_ = os.MkdirAll(filepath.Join(fakeRoot, "frontend", "ssr"), 0o750)
+	_ = os.WriteFile(filepath.Join(fakeRoot, "frontend", "ssr", "App.js"), []byte("/**\n * @example\n * import x from 'foo-pkg';\n */\nimport http from 'http';\n"), 0o600)
+	if _, jsCount, err := auditFrontendZeroThirdParty(fakeRoot); err != nil || jsCount != 1 {
+		t.Fatalf("expected SSR built-in + JSDoc comment to pass pure-Go frontend audit (count=%d): %v", jsCount, err)
+	}
+}
+
+

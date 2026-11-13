@@ -1,96 +1,95 @@
 # RawGo — Verification & Qualification Guide
 
-## 1. Standalone Primitive & Frontend Suite Isolation Proof (`68 Primitives + Frontend Suite`)
+RawGo strictly separates **canonical pure-Go verification** (which requires only the Go 1.27 standard toolchain with `CGO_ENABLED=0` and zero external binaries, C compilers, or network access) from **supplemental verification** (which exercises Go's `-race` detector via host CGo, Node.js ESM runtime tests, or Linux kernel `cgroupv2`/`runc`/`systemd` integration).
 
-To verify that every standalone primitive compiles, vets, and passes all tests from an isolated source copy outside the repository workspace with a fresh empty module cache and downloads disabled — and that `@rawgo/frontend` (`v1.2.0`) and `@rawgo/reactive` (`v2.1.0`) satisfy their zero-dependency, export, Passkey, AI stream, i18n, and feature contracts in isolation:
+---
+
+## 1. Canonical Pure-Go Boundary, AST & Handoff Verification (`CGO_ENABLED=0`, Zero External Binaries)
 
 ```sh
+# 1. Parallel dependency graph, cross-tag Go AST import/generate & pure-Go frontend zero-deps audit (769 Go modules + 2 ESM packages)
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root ..
+
+# 2. Enterprise security headers, secret redaction, pure-Go frontend manifest & SHA-256 handoff integrity audit
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root ..
+
+# 3. Offline two-phase topological release rehearsal (GOPROXY=file://)
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --self-test
+```
+
+What `verify-deps` and `audit` prove without Node.js or CGo:
+- Every one of the **300 standalone primitives** (`primitives/<name>`) has zero `require`/`replace` directives and zero non-stdlib dependencies in `go list -deps -test`.
+- Every `.go` file across all **769 Go modules** (parsed directly via `go/parser` regardless of `//go:build` OS/arch tags) contains zero `import "C"`, zero `golang.org/x/...` imports, zero third-party domain imports, zero sibling primitive imports inside `primitives/*`, and zero external `//go:generate` tool invocations.
+- `frontend/package.json`, `frontend/reactive/package.json`, and all `.js`/`.mjs` sources contain zero npm `dependencies`/`devDependencies`/`peerDependencies`/`optionalDependencies`, zero `node_modules`, and zero third-party/CDN ES module specifiers.
+- All preserved handoff files in `HANDOFF_MANIFEST.json` and `SHA256SUMS.txt` (including `docs/GO_STRENGTHS_HANDOFF_GUIDE.md`) match their recorded SHA-256 digests.
+
+---
+
+## 2. Standalone Primitive Isolation Proof (`scripts/verify_isolation.sh`)
+
+To verify that standalone primitives compile, vet, and pass all tests when copied individually outside the repository tree into `mktemp -d` with no sibling directories, an empty `GOMODCACHE`, `GOWORK=off`, `GOPROXY=off`, `GOSUMDB=off`, and `CGO_ENABLED=0`:
+
+```sh
+# Pure-Go canonical isolation for targeted primitives (zero Node.js or CGo required)
+RAWGO_SKIP_NODE=1 sh scripts/verify_isolation.sh observe raft stream
+
+# Full 300-primitive isolation proof (+ supplemental Node.js ESM checks if `node` is installed)
 sh scripts/verify_isolation.sh
 ```
 
-What this script enforces:
-- Copies each of the **68 standalone Go primitives** (`primitives/<name>`, including `primitives/auth`, `primitives/ai`, `primitives/search`, `primitives/i18n`, `primitives/feature`, `primitives/vector`, `primitives/pdf`, `primitives/image`, `primitives/unified`, `primitives/editor`, and `primitives/resilience`) into an isolated temporary directory (`mktemp -d`) with no sibling modules.
-- Sets `GOMODCACHE` to a fresh empty directory and sets `GOWORK=off`, `GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local`, and `CGO_ENABLED=0`.
-- Verifies each primitive `go.mod` contains zero `require` or `replace` directives and its `go list -deps -test -json ./...` graph contains zero `golang.org/x/...` packages.
-- Runs `go vet ./...`, `go build ./...`, and `go test ./...` in isolation for all 68 primitives.
-- Copies `frontend/` to an isolated temporary directory with zero `node_modules` and executes `node tools/check-zero-deps.js` and `node tools/check-exports.js` for `@rawgo/reactive` (`v2.1.0`) plus `check-zero-deps.js`, `check-exports.js`, `test-auth-passkeys.mjs`, `test-ai-stream.mjs`, `test-i18n.mjs`, and `test-feature.mjs` for `@rawgo/frontend` (`v1.2.0`).
-
 ---
 
-## 2. Full Ecosystem Race, Frontend Export, Dependency Audit & Release Rehearsal Suite (`137 Go Modules + Frontend Suite`)
-
-To run `go vet ./...` and `go test -race ./...` across all **68 standalone primitives**, **`mvc`** (including `mvc/cmd/rawgo`), and all **68 reference applications** (`examples/*`, including `examples/auth-showcase`, `examples/ai-showcase`, `examples/search-showcase`, `examples/i18n-showcase`, `examples/feature-showcase`, `examples/vector-showcase`, `examples/pdf-showcase`, `examples/image-showcase`, `examples/unified-showcase`, `examples/editor-showcase`, `examples/resilience-showcase`, `examples/isomorphic-studio`, `examples/rawpress-forge`, and `examples/opsboard` — **137 Go modules** total), followed by the `@rawgo/frontend` + `@rawgo/reactive` checks and `rawgo verify-deps` + `rawgo audit` + `rawgo release-prepare --self-test`:
+## 3. Canonical Module, CLI Diagnostic & Showcase Verification (`CGO_ENABLED=0`)
 
 ```sh
-sh scripts/verify_all.sh
+# Standalone primitives (v0.2.0 Go-Strengths upgrades)
+cd primitives/observe && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+cd primitives/raft    && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+cd primitives/stream  && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+
+# Ordinary Go applications consuming standalone primitives directly (zero MVC imports)
+cd examples/observe-showcase && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+cd examples/raft-showcase    && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+cd examples/stream-showcase  && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+
+# Lean 20-primitive Core MVC Kernel, 6 Domain Packs, full 300-primitive MVC & CLI
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test ./...
+
+# Operational WAL/cluster/broker/observability CLI inspectors
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo raft-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo stream-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo observe-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo sqlite-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo mcp-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo h3-inspect --self-test
+
+# Full canonical pure-Go repository verification across all 769 Go modules
+RAWGO_RACE=0 RAWGO_SKIP_NODE=1 sh scripts/verify_all.sh
 ```
 
 ---
 
-## 3. Standalone Frontend, CLI Audit & Release Rehearsal Commands
+## 4. Supplemental Verification (`-race` CGo, Node.js ESM Runtime & Bounded Fuzzing)
+
+> **Prerequisite Disclosure**: Go's `-race` detector requires `CGO_ENABLED=1` and a host C toolchain; frontend JS execution tests use `node` (`v24+` / `v26+`) as an external test runner without `npm` or `node_modules`. Neither is a build or runtime dependency of RawGo.
 
 ```sh
-# Verify @rawgo/reactive v2.1.0 zero-dependency & 37 package export entrypoints
+# Supplemental Go race-detector verification on concurrent primitives, showcases & MVC
+cd primitives/observe && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+cd primitives/raft    && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+cd primitives/stream  && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+cd examples/observe-showcase && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+cd examples/raft-showcase    && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+cd examples/stream-showcase  && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+cd mvc && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./core/... ./cmd/rawgo/...
+
+# Supplemental Node.js ESM runtime checks (@rawgo/reactive v2.1.0 & @rawgo/frontend v1.2.0)
 cd frontend/reactive && node tools/check-zero-deps.js && node tools/check-exports.js
+cd frontend && node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-auth-passkeys.mjs && node tools/test-ai-stream.mjs && node tools/test-i18n.mjs && node tools/test-feature.mjs && node tools/test-nexos.mjs
 
-# Verify @rawgo/frontend v1.2.0 zero-dependency, 24 package entrypoints, 29 #imports, PasskeyClient, AIStreamClient, I18nClient & FeatureClient
-cd frontend && node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-auth-passkeys.mjs && node tools/test-ai-stream.mjs && node tools/test-i18n.mjs && node tools/test-feature.mjs
-
-# Run the RawGo CLI dependency graph, enterprise security/handoff auditor, primitive self-tests & release rehearsal
-cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root ..
-cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root ..
-cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo ai-inspect --self-test
-cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo search-inspect --self-test
-cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo i18n-inspect --self-test
-cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo feature-inspect --self-test
-cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo vector-inspect --self-test
-cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo pdf-inspect --self-test
-cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo image-inspect --self-test
-cd mvc && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --self-test
-```
-
----
-
-## 4. Bounded Fuzzing Verification
-
-To run bounded fuzzing on individual standalone primitives (examples):
-
-```sh
-cd primitives/auth && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzWebAuthnCBORAndAuthData -fuzztime=3s .
-cd primitives/ai && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzSSEDecoder -fuzztime=3s .
-cd primitives/search && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzParseQueryAndHighlight -fuzztime=3s .
-cd primitives/i18n && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzAcceptLanguageAndICUFormat -fuzztime=3s .
-cd primitives/feature && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzEvaluateAndBucketing -fuzztime=3s .
-cd primitives/vector && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzQuantizeAndSimilarity -fuzztime=3s .
-cd primitives/pdf && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzPDFTextEscapingAndInspect -fuzztime=3s .
-cd primitives/image && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzStripJPEGMetadataAndImageTag -fuzztime=3s .
-cd primitives/config && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzParseDotEnv -fuzztime=3s ./...
-cd primitives/unified && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzClassifyPreface -fuzztime=3s ./...
-cd primitives/editor && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzMarkdownAndSanitizer -fuzztime=3s ./...
-```
-
----
-
-## 5. Running & Inspecting Flagship & New Reference Applications
-
-### OpsBoard (`examples/opsboard` — Password, TOTP MFA, WebAuthn Passkeys & OAuth2 SSO)
-```sh
-cd examples/opsboard
-GOWORK=off go run ./cmd/opsboard
-```
-Open `http://127.0.0.1:8080/login` in a browser (with JavaScript enabled or disabled) and sign in with:
-- Email: `alice@ops.rawgo.local`
-- Password: `AlicePassword!123` (or register/authenticate with a FIDO2 Passkey or OAuth2 PKCE SSO)
-
-### Isomorphic Studio & Next-Frontier Showcases
-```sh
-cd examples/isomorphic-studio && GOWORK=off go run .
-cd examples/auth-showcase && GOWORK=off go run .
-cd examples/ai-showcase && GOWORK=off go run .
-cd examples/search-showcase && GOWORK=off go run .
-cd examples/i18n-showcase && GOWORK=off go run .
-cd examples/feature-showcase && GOWORK=off go run .
-cd examples/vector-showcase && GOWORK=off go run .
-cd examples/pdf-showcase && GOWORK=off go run .
-cd examples/image-showcase && GOWORK=off go run .
+# Bounded fuzzing examples (CGO_ENABLED=0)
+cd primitives/sqlite  && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzWALFrameDecoder -fuzztime=3s .
+cd primitives/auth    && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzWebAuthnCBORAndAuthData -fuzztime=3s .
+cd primitives/unified && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzClassifyPreface -fuzztime=3s .
+cd primitives/bridge  && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -fuzz=FuzzDecodeBridgeV1Frame -fuzztime=3s .
 ```

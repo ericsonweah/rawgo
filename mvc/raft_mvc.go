@@ -3,7 +3,10 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -16,15 +19,16 @@ import (
 )
 
 // RaftCoordinator integrates primitives/raft (leader election, log replication, compacted snapshots,
-// linearizable ReadIndex/lease reads, and fenced distributed locks) with store.DB, app.Cluster, and app.Workflows.
+// linearizable ReadIndex/lease reads, durable CRC32C WAL, and fenced distributed locks) with store.DB, app.Cluster, and app.Workflows.
 type RaftCoordinator struct {
 	mu      sync.RWMutex
 	app     *App
 	Node    *raft.Node
 	Cluster *raft.Cluster
+	DataDir string
 }
 
-func (app *App) configureRaftIntegration() error {
+func (app *App) configureRaftIntegration(opts Options) error {
 	ctx := context.Background()
 	if app.DB != nil {
 		_ = app.DB.EnsureRaftTables(ctx)
@@ -32,10 +36,11 @@ func (app *App) configureRaftIntegration() error {
 	nodeID := "raft-node-1"
 
 	rc := &RaftCoordinator{app: app}
-	cluster := raft.NewCluster([]string{nodeID, "raft-peer-2", "raft-peer-3"}, raft.Config{
+	baseCfg := raft.Config{
 		PreVote:          true,
 		LeaseReadEnabled: true,
 		LeaseDuration:    3 * time.Second,
+		WALOptions:       raft.WALOptions{SyncPolicy: raft.SyncAlways},
 		OnStateChange: func(nID string, role raft.Role, term uint64, leaderID string) {
 			if nID == nodeID {
 				rc.broadcastLive("raft.state", map[string]any{
@@ -58,12 +63,26 @@ func (app *App) configureRaftIntegration() error {
 				})
 			}
 		},
-	})
+	}
+
+	persistentWAL := opts.EnablePersistentRaft || strings.EqualFold(app.Config.String("RAFT_PERSISTENT", ""), "true")
+	var cluster *raft.Cluster
+	if persistentWAL && strings.TrimSpace(app.DataDir) != "" {
+		raftRoot := filepath.Join(app.DataDir, "raft")
+		opened, err := raft.OpenDurableCluster(raftRoot, []string{nodeID, "raft-peer-2", "raft-peer-3"}, baseCfg)
+		if err != nil {
+			return err
+		}
+		cluster = opened
+		rc.DataDir = raftRoot
+	} else {
+		cluster = raft.NewCluster([]string{nodeID, "raft-peer-2", "raft-peer-3"}, baseCfg)
+	}
 	rc.Cluster = cluster
 	rc.Node = cluster.Nodes[nodeID]
 
-	// Hydrate any prior durable state from store.DB before initial leader election
-	if app.DB != nil {
+	// Hydrate any prior durable state from store.DB when running without dedicated file WAL
+	if !persistentWAL && app.DB != nil {
 		hsRec, hasHS, _ := app.DB.LoadRaftHardState(ctx, nodeID)
 		snapRec, hasSnap, _ := app.DB.LoadRaftSnapshot(ctx, nodeID)
 		logRecs, _ := app.DB.ListRaftLogEntries(ctx, nodeID, 1)
@@ -152,6 +171,14 @@ func (rc *RaftCoordinator) broadcastLive(eventName string, payload map[string]an
 	}
 }
 
+// Close cleanly shuts down all Raft nodes and releases durable WAL locks.
+func (rc *RaftCoordinator) Close() error {
+	if rc == nil || rc.Cluster == nil {
+		return nil
+	}
+	return rc.Cluster.Close()
+}
+
 // ActiveLeader returns the current active leader Node in the Raft cluster.
 func (rc *RaftCoordinator) ActiveLeader() *raft.Node {
 	if rc.Cluster != nil {
@@ -169,8 +196,27 @@ func (rc *RaftCoordinator) Status() raft.NodeStatus {
 
 // ProposeKV replicates a key-value write through Raft quorum consensus and caches it in app.Cache.
 func (rc *RaftCoordinator) ProposeKV(ctx context.Context, key string, value []byte) (raft.ApplyResult, error) {
+	return rc.ProposeKVWithSession(ctx, key, value, "", 0)
+}
+
+// ProposeKVWithSession replicates an idempotent key-value write using optional (clientID, sequenceNum) deduplication.
+func (rc *RaftCoordinator) ProposeKVWithSession(ctx context.Context, key string, value []byte, clientID string, sequenceNum uint64) (raft.ApplyResult, error) {
 	leader := rc.ActiveLeader()
-	res, err := leader.ProposeKV(ctx, key, value)
+	var (
+		res raft.ApplyResult
+		err error
+	)
+	if clientID != "" && sequenceNum > 0 {
+		res, err = leader.Propose(ctx, raft.CommandOp{
+			Op:          "kv_put",
+			Key:         key,
+			Value:       value,
+			ClientID:    clientID,
+			SequenceNum: sequenceNum,
+		})
+	} else {
+		res, err = leader.ProposeKV(ctx, key, value)
+	}
 	if err != nil {
 		return res, err
 	}
@@ -274,25 +320,66 @@ func (app *App) registerRaftRoutes() {
 	if app == nil || app.Router == nil || app.Raft == nil {
 		return
 	}
+	decodeRaftJSON := func(w http.ResponseWriter, r *http.Request, dst any) bool {
+		reader := http.MaxBytesReader(w, r.Body, 1<<20)
+		defer func() { _ = reader.Close() }()
+		raw, err := io.ReadAll(reader)
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				_ = rawhttp.JSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body exceeds 1 MiB limit"})
+				return false
+			}
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return false
+		}
+		if err := json.Unmarshal(raw, dst); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return false
+		}
+		return true
+	}
+	writeRaftErr := func(w http.ResponseWriter, err error, extra map[string]any) {
+		body := map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+		}
+		for k, v := range extra {
+			body[k] = v
+		}
+		status := http.StatusConflict
+		if ue, ok := raft.IsUncertainProposal(err); ok {
+			status = http.StatusGatewayTimeout
+			body["outcome_unknown"] = true
+			body["log_index"] = ue.Index
+			body["log_term"] = ue.Term
+		} else if errors.Is(err, raft.ErrOverloaded) {
+			status = http.StatusTooManyRequests
+		}
+		_ = rawhttp.JSON(w, status, body)
+	}
 	statusHandler := func(w http.ResponseWriter, r *http.Request) {
 		st := app.Raft.Status()
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"ok":     true,
-			"status": st,
+			"ok":       true,
+			"status":   st,
+			"durable":  app.Raft.DataDir != "",
+			"data_dir": app.Raft.DataDir,
 		})
 	}
 	proposeHandler := func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Key   string `json:"key"`
-			Value string `json:"value"`
+			Key         string `json:"key"`
+			Value       string `json:"value"`
+			ClientID    string `json:"client_id,omitempty"`
+			SequenceNum uint64 `json:"sequence_num,omitempty"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		if !decodeRaftJSON(w, r, &req) {
 			return
 		}
-		res, err := app.Raft.ProposeKV(r.Context(), req.Key, []byte(req.Value))
+		res, err := app.Raft.ProposeKVWithSession(r.Context(), req.Key, []byte(req.Value), req.ClientID, req.SequenceNum)
 		if err != nil {
-			_ = rawhttp.JSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+			writeRaftErr(w, err, nil)
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
@@ -304,7 +391,7 @@ func (app *App) registerRaftRoutes() {
 		key := strings.TrimSpace(r.URL.Query().Get("key"))
 		val, readIdx, found, err := app.Raft.LinearizableGet(r.Context(), key)
 		if err != nil {
-			_ = rawhttp.JSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+			writeRaftErr(w, err, nil)
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
@@ -324,8 +411,7 @@ func (app *App) registerRaftRoutes() {
 			TTLMs        int64             `json:"ttl_ms"`
 			Metadata     map[string]string `json:"metadata"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		if !decodeRaftJSON(w, r, &req) {
 			return
 		}
 		ttl := 30 * time.Second
@@ -335,21 +421,21 @@ func (app *App) registerRaftRoutes() {
 		switch strings.ToLower(strings.TrimSpace(req.Action)) {
 		case "release":
 			if err := app.Raft.ReleaseDistributedLock(r.Context(), req.Resource, req.Owner, req.FencingToken); err != nil {
-				_ = rawhttp.JSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+				writeRaftErr(w, err, nil)
 				return
 			}
 			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "released": true})
 		case "renew":
 			lk, err := app.Raft.RenewDistributedLock(r.Context(), req.Resource, req.Owner, req.FencingToken, ttl)
 			if err != nil {
-				_ = rawhttp.JSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+				writeRaftErr(w, err, nil)
 				return
 			}
 			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "lock": lk, "lease": lk})
 		default:
 			lk, err := app.Raft.AcquireDistributedLock(r.Context(), req.Resource, req.Owner, ttl, req.Metadata)
 			if err != nil {
-				_ = rawhttp.JSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error(), "lock": lk, "lease": lk})
+				writeRaftErr(w, err, map[string]any{"lock": lk, "lease": lk})
 				return
 			}
 			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "lock": lk, "lease": lk})

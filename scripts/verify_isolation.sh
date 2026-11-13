@@ -1,10 +1,12 @@
 #!/bin/sh
-# verify_isolation.sh — Proves every RawGo standalone primitive (all 300 Go
-# modules) builds, vets, and passes tests from an isolated temporary directory
-# copy with NO sibling modules, NO workspace (GOWORK=off), NO proxy/network
-# downloads (GOPROXY=off), a brand-new empty GOMODCACHE, and CGO_ENABLED=0, and
-# verifies @rawgo/frontend + @rawgo/reactive zero-dependency and export
-# contracts in an isolated temporary directory copy.
+# verify_isolation.sh — Canonical standalone isolation proof for RawGo primitives.
+# Copies each primitive into an isolated temporary directory with NO sibling
+# modules, NO workspace (GOWORK=off), NO proxy/network downloads (GOPROXY=off),
+# a brand-new empty GOMODCACHE, and CGO_ENABLED=0.
+#
+# Canonical checks require ONLY the Go toolchain and standard library.
+# When `node` is installed and RAWGO_SKIP_NODE!=1, supplemental JavaScript ESM
+# runtime contract checks are also executed and explicitly disclosed as supplemental.
 
 set -eu
 
@@ -19,12 +21,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+NODE_STATUS="not installed (canonical pure-Go verification only)"
+if [ "${RAWGO_SKIP_NODE:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
+  NODE_STATUS="$(node --version) (supplemental JS runtime execution enabled)"
+fi
+
 echo "=== RawGo Standalone Primitive & Frontend Suite Isolation Proof ==="
-echo "Host: $(uname -srm)"
-echo "Go Toolchain: $(go version)"
-echo "Node Runtime: $(node --version)"
-echo "Isolated Temp Root: $WORK_BASE"
-echo "Fresh GOMODCACHE:   $FRESH_MODCACHE"
+echo "Host:                $(uname -srm)"
+echo "Go Toolchain:        $(go version)"
+echo "Supplemental Node:   $NODE_STATUS"
+echo "Isolated Temp Root:  $WORK_BASE"
+echo "Fresh GOMODCACHE:    $FRESH_MODCACHE"
 echo ""
 
 if [ "$#" -gt 0 ]; then
@@ -44,7 +51,7 @@ for prim in $PRIMITIVES; do
   mkdir -p "$ISO_DIR"
   cp -R "$SRC_DIR/." "$ISO_DIR/"
 
-  echo "--> [Isolation Proof] github.com/ericsonweah/rawgo/primitives/$prim"
+  echo "--> [Canonical Isolation Proof] github.com/ericsonweah/rawgo/primitives/$prim"
   (
     cd "$ISO_DIR"
     export GOWORK=off
@@ -54,17 +61,31 @@ for prim in $PRIMITIVES; do
     export GOMODCACHE="$FRESH_MODCACHE"
     export CGO_ENABLED=0
 
-    # Ensure go.mod has zero require or replace lines
-    if grep -Eq '^(require|replace)\b' go.mod; then
+    # 1. Manifest must have zero require or replace directives
+    if grep -Eq '^[[:space:]]*(require|replace)\b' go.mod; then
       echo "FAIL: $prim/go.mod contains require or replace directives" >&2
       exit 1
     fi
 
-    go list -deps -test -json ./... > "$WORK_BASE/$prim-deps.json"
-    if grep -Eq '"ImportPath": *"golang\.org/x/' "$WORK_BASE/$prim-deps.json"; then
-      echo "FAIL: $prim dependency graph contains forbidden golang.org/x package" >&2
-      exit 1
-    fi
+    # 2. Every non-self package in go list -deps -test must be Go stdlib ("Standard": true)
+    DECL_MOD="$(awk '/^module / {print $2; exit}' go.mod)"
+    go list -deps -test -f '{{.ImportPath}} {{.Standard}}' ./... | while read -r imp is_std; do
+      [ -z "$imp" ] && continue
+      base_imp="${imp%% *}"
+      base_imp="${base_imp%.test}"
+      base_imp="${base_imp%_test}"
+      case "$base_imp" in
+        "$DECL_MOD"|"$DECL_MOD"/*)
+          ;;
+        *)
+          if [ "$is_std" != "true" ]; then
+            echo "FAIL: $prim depends on non-stdlib package $imp (Standard=$is_std)" >&2
+            exit 1
+          fi
+          ;;
+      esac
+    done
+
     go vet ./...
     go build ./...
     go test ./...
@@ -73,28 +94,36 @@ for prim in $PRIMITIVES; do
 done
 
 ISO_FRONTEND="$WORK_BASE/isolated-frontend"
-mkdir -p "$ISO_FRONTEND"
-cp -R "$ROOT_DIR/frontend/." "$ISO_FRONTEND/"
-rm -rf "$ISO_FRONTEND/node_modules" "$ISO_FRONTEND/reactive/node_modules"
+mkdir -p "$ISO_FRONTEND/frontend"
+cp -R "$ROOT_DIR/frontend/." "$ISO_FRONTEND/frontend/"
+rm -rf "$ISO_FRONTEND/frontend/node_modules" "$ISO_FRONTEND/frontend/reactive/node_modules"
 
-echo "--> [Isolation Proof] @rawgo/reactive zero-dependency and export contracts"
-(
-  cd "$ISO_FRONTEND/reactive"
-  node tools/check-zero-deps.js
-  node tools/check-exports.js
-)
+echo "--> [Canonical Pure-Go Frontend Audit] package.json zero-npm-deps & ESM specifier check"
+if grep -rn '"dependencies"[[:space:]]*:[[:space:]]*{[^}]*"' "$ISO_FRONTEND/frontend" >/dev/null 2>&1; then
+  echo "FAIL: non-empty dependencies in frontend package.json" >&2
+  exit 1
+fi
 
-echo "--> [Isolation Proof] @rawgo/frontend zero-dependency, export, Passkey, AI stream, i18n, and feature contracts"
-(
-  cd "$ISO_FRONTEND"
-  node tools/check-zero-deps.js
-  node tools/check-exports.js
-  node tools/test-auth-passkeys.mjs
-  node tools/test-ai-stream.mjs
-  node tools/test-i18n.mjs
-  node tools/test-feature.mjs
-  node tools/test-nexos.mjs
-)
+if [ "${RAWGO_SKIP_NODE:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
+  echo "--> [Supplemental Node Runtime Check] @rawgo/reactive export contracts"
+  (
+    cd "$ISO_FRONTEND/frontend/reactive"
+    node tools/check-zero-deps.js
+    node tools/check-exports.js
+  )
+
+  echo "--> [Supplemental Node Runtime Check] @rawgo/frontend export, Passkey, AI stream, i18n, feature, and Nexos contracts"
+  (
+    cd "$ISO_FRONTEND/frontend"
+    node tools/check-zero-deps.js
+    node tools/check-exports.js
+    node tools/test-auth-passkeys.mjs
+    node tools/test-ai-stream.mjs
+    node tools/test-i18n.mjs
+    node tools/test-feature.mjs
+    node tools/test-nexos.mjs
+  )
+fi
 
 echo ""
-echo "SUCCESS: All $COUNT standalone Go primitives and @rawgo/frontend + @rawgo/reactive passed isolated verification (GOWORK=off GOPROXY=off CGO_ENABLED=0, fresh GOMODCACHE, zero node_modules, no sibling modules)."
+echo "SUCCESS: $COUNT standalone Go primitive(s) passed canonical isolated verification (CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local, fresh GOMODCACHE, no sibling modules)."

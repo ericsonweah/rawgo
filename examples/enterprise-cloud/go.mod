@@ -12,7 +12,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/iam v0.1.0
 	github.com/ericsonweah/rawgo/primitives/ledger v0.1.0
 	github.com/ericsonweah/rawgo/primitives/nexosjs v0.1.0
-	github.com/ericsonweah/rawgo/primitives/raft v0.1.0
+	github.com/ericsonweah/rawgo/primitives/raft v0.2.0
 	github.com/ericsonweah/rawgo/primitives/resilience v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sbom v0.1.0
 	github.com/ericsonweah/rawgo/primitives/schemareg v0.1.0

@@ -3,7 +3,12 @@ package mvc
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,28 +20,41 @@ import (
 )
 
 // StreamManager integrates primitives/stream (Kafka/JetStream-style partitioned append-only commit log,
-// consumer group cooperative sticky rebalancing, transactional idempotent producers, and DLQ routing)
+// consumer group cooperative sticky rebalancing, transactional idempotent producers, durable CRC32C WAL, and DLQ routing)
 // with store.DB and multiprotocol HTTP/WS/TCP/UDP streaming.
 type StreamManager struct {
-	mu     sync.RWMutex
-	app    *App
-	Broker *stream.Broker
+	mu      sync.RWMutex
+	app     *App
+	Broker  *stream.Broker
+	DataDir string
 }
 
-func (app *App) configureStreamIntegration() error {
+func (app *App) configureStreamIntegration(opts Options) error {
 	ctx := context.Background()
 	if app.DB != nil {
 		_ = app.DB.EnsureStreamTables(ctx)
 	}
-	broker := stream.NewBroker(stream.BrokerOptions{
+	brokerOpts := stream.BrokerOptions{
 		DefaultPartitions:   4,
 		MaxDeliveryAttempts: 3,
-	})
+		SyncPolicy:          stream.SyncAlways,
+	}
+	persistentWAL := opts.EnablePersistentStreams || strings.EqualFold(app.Config.String("STREAM_PERSISTENT", ""), "true")
+	var streamDir string
+	if persistentWAL && strings.TrimSpace(app.DataDir) != "" {
+		streamDir = filepath.Join(app.DataDir, "streams")
+		brokerOpts.DataDir = streamDir
+	}
+	broker, err := stream.OpenBroker(brokerOpts)
+	if err != nil {
+		return err
+	}
 	_, _ = broker.CreateTopic("events", 4)
 
 	mgr := &StreamManager{
-		app:    app,
-		Broker: broker,
+		app:     app,
+		Broker:  broker,
+		DataDir: streamDir,
 	}
 	broker.OnAppend(func(rec stream.Record) {
 		mgr.persistRecord(context.Background(), rec)
@@ -51,6 +69,14 @@ func (app *App) configureStreamIntegration() error {
 	app.Streams = mgr
 	app.registerStreamRoutes()
 	return nil
+}
+
+// Close flushes durable stream WAL state and releases single-writer directory locks.
+func (m *StreamManager) Close() error {
+	if m == nil || m.Broker == nil {
+		return nil
+	}
+	return m.Broker.Close()
 }
 
 // CreateTopic creates a partitioned commit-log topic.
@@ -71,7 +97,7 @@ func (m *StreamManager) BeginTransaction(txID, producerID string, epoch uint64) 
 // Publish appends a record to a partitioned topic, persists to store.DB (when non-transactional via OnAppend),
 // and broadcasts live stream events over /ws/live.
 func (m *StreamManager) Publish(ctx context.Context, req stream.PublishRequest) (stream.PublishAck, error) {
-	return m.Broker.Publish(req)
+	return m.Broker.PublishContext(ctx, req)
 }
 
 // CommitTransaction atomically commits all staged records in txID, persists them to store.DB,
@@ -215,9 +241,45 @@ func (app *App) registerStreamRoutes() {
 	if app == nil || app.Router == nil || app.Streams == nil {
 		return
 	}
+	decodeStreamJSON := func(w http.ResponseWriter, r *http.Request, dst any) bool {
+		reader := http.MaxBytesReader(w, r.Body, 1<<20)
+		defer func() { _ = reader.Close() }()
+		raw, err := io.ReadAll(reader)
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				_ = rawhttp.JSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body exceeds 1 MiB limit"})
+				return false
+			}
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return false
+		}
+		if err := json.Unmarshal(raw, dst); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return false
+		}
+		return true
+	}
+	mapStreamHTTPStatus := func(err error) int {
+		switch {
+		case errors.Is(err, stream.ErrRecordTooLarge):
+			return http.StatusRequestEntityTooLarge
+		case errors.Is(err, stream.ErrPartitionFull), errors.Is(err, stream.ErrTooManyTransactions):
+			return http.StatusTooManyRequests
+		case errors.Is(err, stream.ErrFencedProducerEpoch), errors.Is(err, stream.ErrIllegalGeneration), errors.Is(err, stream.ErrNotPartitionOwner):
+			return http.StatusConflict
+		case errors.Is(err, stream.ErrBrokerClosed), errors.Is(err, stream.ErrStorageSync):
+			return http.StatusServiceUnavailable
+		default:
+			return http.StatusConflict
+		}
+	}
 	statusHandler := func(w http.ResponseWriter, r *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"ok": true,
+			"ok":       true,
+			"stats":    app.Streams.Broker.Stats(),
+			"topics":   app.Streams.Broker.Topics(),
+			"data_dir": app.Streams.DataDir,
 		})
 	}
 	topicHandler := func(w http.ResponseWriter, r *http.Request) {
@@ -225,8 +287,7 @@ func (app *App) registerStreamRoutes() {
 			Name          string `json:"name"`
 			NumPartitions int    `json:"num_partitions"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		if !decodeStreamJSON(w, r, &req) {
 			return
 		}
 		if _, err := app.Streams.CreateTopic(req.Name, req.NumPartitions); err != nil {
@@ -247,8 +308,7 @@ func (app *App) registerStreamRoutes() {
 			SequenceNumber uint64            `json:"sequence_number,omitempty"`
 			TransactionID  string            `json:"transaction_id,omitempty"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		if !decodeStreamJSON(w, r, &req) {
 			return
 		}
 		ack, err := app.Streams.Publish(r.Context(), stream.PublishRequest{
@@ -263,7 +323,7 @@ func (app *App) registerStreamRoutes() {
 			TransactionID:  req.TransactionID,
 		})
 		if err != nil {
-			_ = rawhttp.JSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+			_ = rawhttp.JSON(w, mapStreamHTTPStatus(err), map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "ack": ack})
@@ -274,8 +334,7 @@ func (app *App) registerStreamRoutes() {
 			Topic    string `json:"topic"`
 			MemberID string `json:"member_id"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		if !decodeStreamJSON(w, r, &req) {
 			return
 		}
 		snap, err := app.Streams.JoinGroup(req.GroupID, req.Topic, req.MemberID)
@@ -288,7 +347,14 @@ func (app *App) registerStreamRoutes() {
 	pollHandler := func(w http.ResponseWriter, r *http.Request) {
 		groupID := r.URL.Query().Get("group_id")
 		memberID := r.URL.Query().Get("member_id")
-		recs, err := app.Streams.Poll(groupID, memberID, 50)
+		var waitDur time.Duration
+		if ms, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("max_wait_ms")), 10, 64); err == nil && ms > 0 {
+			if ms > 15000 {
+				ms = 15000
+			}
+			waitDur = time.Duration(ms) * time.Millisecond
+		}
+		recs, err := app.Streams.Broker.PollContext(r.Context(), groupID, memberID, 50, waitDur, stream.IsolationReadCommitted)
 		if err != nil {
 			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -303,12 +369,11 @@ func (app *App) registerStreamRoutes() {
 			Partition    int    `json:"partition"`
 			NextOffset   int64  `json:"next_offset"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		if !decodeStreamJSON(w, r, &req) {
 			return
 		}
 		if err := app.Streams.CommitOffset(r.Context(), req.GroupID, req.MemberID, req.GenerationID, req.Partition, req.NextOffset); err != nil {
-			_ = rawhttp.JSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+			_ = rawhttp.JSON(w, mapStreamHTTPStatus(err), map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true})

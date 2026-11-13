@@ -1,6 +1,8 @@
 package stream
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -24,6 +26,14 @@ var (
 	ErrIllegalGeneration = errors.New("stream: illegal consumer group generation")
 	// ErrNotPartitionOwner indicates a consumer member attempted to poll/commit a partition not assigned to it.
 	ErrNotPartitionOwner = errors.New("stream: member is not assigned to partition")
+	// ErrBrokerClosed indicates an operation was attempted after Broker.Close.
+	ErrBrokerClosed = errors.New("stream: broker is closed")
+	// ErrRecordTooLarge indicates a publish request exceeded BrokerOptions.MaxRecordBytes.
+	ErrRecordTooLarge = errors.New("stream: record exceeds max_record_bytes")
+	// ErrPartitionFull indicates a partition reached MaxPartitionRecords or MaxPartitionBytes under OverflowReject.
+	ErrPartitionFull = errors.New("stream: partition capacity exceeded")
+	// ErrTooManyTransactions indicates active in-flight transactions reached BrokerOptions.MaxActiveTransactions.
+	ErrTooManyTransactions = errors.New("stream: max active transactions exceeded")
 )
 
 // IsolationLevel controls whether consumers observe uncommitted/aborted transactional records.
@@ -42,6 +52,16 @@ const (
 	TxStatusInFlight  TxStatus = "in_flight"
 	TxStatusCommitted TxStatus = "committed"
 	TxStatusAborted   TxStatus = "aborted"
+)
+
+// OverflowPolicy governs partition admission when MaxPartitionRecords or MaxPartitionBytes is reached.
+type OverflowPolicy string
+
+const (
+	// OverflowReject rejects writes with ErrPartitionFull, applying explicit backpressure to producers.
+	OverflowReject OverflowPolicy = "reject"
+	// OverflowDropOldest evicts the oldest retained records from the partition head and advances BaseOffset.
+	OverflowDropOldest OverflowPolicy = "drop_oldest"
 )
 
 // Record represents an immutable message appended to a topic partition log.
@@ -83,8 +103,71 @@ type PublishAck struct {
 }
 
 type producerState struct {
-	epoch   uint64
-	seenSeq map[uint64]PublishAck
+	epoch     uint64
+	seenSeq   map[uint64]PublishAck
+	seqRing   []uint64
+	ringHead  int
+	ringCount int
+}
+
+func (ps *producerState) resetEpoch(epoch uint64) {
+	ps.epoch = epoch
+	ps.seenSeq = nil
+	ps.seqRing = nil
+	ps.ringHead = 0
+	ps.ringCount = 0
+}
+
+func (ps *producerState) recordSeq(seq uint64, ack PublishAck, maxWindow int) bool {
+	if seq == 0 {
+		return false
+	}
+	if maxWindow <= 0 {
+		maxWindow = 1024
+	}
+	if ps.seenSeq == nil {
+		ps.seenSeq = make(map[uint64]PublishAck)
+	}
+	if _, exists := ps.seenSeq[seq]; exists {
+		ps.seenSeq[seq] = ack
+		return false
+	}
+	evicted := false
+	if ps.ringCount >= maxWindow {
+		if len(ps.seqRing) == maxWindow {
+			oldSeq := ps.seqRing[ps.ringHead]
+			delete(ps.seenSeq, oldSeq)
+			ps.seqRing[ps.ringHead] = seq
+			ps.ringHead = (ps.ringHead + 1) % maxWindow
+			ps.seenSeq[seq] = ack
+			return true
+		}
+	}
+	if len(ps.seqRing) < maxWindow {
+		ps.seqRing = append(ps.seqRing, seq)
+		ps.ringCount++
+	} else {
+		idx := (ps.ringHead + ps.ringCount) % maxWindow
+		ps.seqRing[idx] = seq
+		ps.ringCount++
+	}
+	ps.seenSeq[seq] = ack
+	return evicted
+}
+
+func (ps *producerState) orderedSeqs() []snapshotSeqAck {
+	if ps.ringCount == 0 || len(ps.seqRing) == 0 {
+		return nil
+	}
+	out := make([]snapshotSeqAck, 0, ps.ringCount)
+	capLen := len(ps.seqRing)
+	for i := 0; i < ps.ringCount; i++ {
+		seq := ps.seqRing[(ps.ringHead+i)%capLen]
+		if ack, ok := ps.seenSeq[seq]; ok {
+			out = append(out, snapshotSeqAck{Seq: seq, Ack: ack})
+		}
+	}
+	return out
 }
 
 type txPendingRef struct {
@@ -104,8 +187,108 @@ type activeTransaction struct {
 
 // Partition is an append-only ordered log within a Topic.
 type Partition struct {
-	ID      int
-	records []Record
+	ID         int
+	BaseOffset int64
+	NextOffset int64
+	Bytes      int64
+	sparse     bool
+	records    []Record
+}
+
+func recordPayloadBytes(key string, value []byte, headers map[string]string) int {
+	n := len(key) + len(value)
+	for k, v := range headers {
+		n += len(k) + len(v)
+	}
+	return n
+}
+
+func (p *Partition) refreshBounds() {
+	if len(p.records) == 0 {
+		p.BaseOffset = p.NextOffset
+		p.Bytes = 0
+		p.sparse = false
+		return
+	}
+	p.BaseOffset = p.records[0].Offset
+	lastOff := p.records[len(p.records)-1].Offset
+	if lastOff+1 > p.NextOffset {
+		p.NextOffset = lastOff + 1
+	}
+	p.sparse = (lastOff - p.BaseOffset) != int64(len(p.records)-1)
+	var b int64
+	for i := range p.records {
+		b += int64(recordPayloadBytes(p.records[i].Key, p.records[i].Value, p.records[i].Headers))
+	}
+	p.Bytes = b
+}
+
+func (p *Partition) indexOfOffset(offset int64) (int, bool) {
+	if len(p.records) == 0 || offset < p.BaseOffset || offset >= p.NextOffset {
+		return -1, false
+	}
+	if !p.sparse {
+		idx := int(offset - p.BaseOffset)
+		if idx >= 0 && idx < len(p.records) && p.records[idx].Offset == offset {
+			return idx, true
+		}
+	}
+	idx := sort.Search(len(p.records), func(i int) bool {
+		return p.records[i].Offset >= offset
+	})
+	if idx < len(p.records) && p.records[idx].Offset == offset {
+		return idx, true
+	}
+	return -1, false
+}
+
+func (p *Partition) firstIndexAtOrAfter(startOffset int64) int {
+	if len(p.records) == 0 || startOffset <= p.BaseOffset {
+		return 0
+	}
+	if startOffset >= p.NextOffset {
+		return len(p.records)
+	}
+	if !p.sparse {
+		idx := int(startOffset - p.BaseOffset)
+		if idx < 0 {
+			return 0
+		}
+		if idx > len(p.records) {
+			return len(p.records)
+		}
+		return idx
+	}
+	return sort.Search(len(p.records), func(i int) bool {
+		return p.records[i].Offset >= startOffset
+	})
+}
+
+func (p *Partition) dropHeadRecords(count int) {
+	if count <= 0 || len(p.records) == 0 {
+		return
+	}
+	if count >= len(p.records) {
+		clear(p.records)
+		p.records = p.records[:0]
+		p.BaseOffset = p.NextOffset
+		p.Bytes = 0
+		p.sparse = false
+		return
+	}
+	var removedBytes int64
+	for i := 0; i < count; i++ {
+		removedBytes += int64(recordPayloadBytes(p.records[i].Key, p.records[i].Value, p.records[i].Headers))
+		p.records[i] = Record{}
+	}
+	p.records = p.records[count:]
+	p.Bytes -= removedBytes
+	if p.Bytes < 0 {
+		p.Bytes = 0
+	}
+	p.BaseOffset = p.records[0].Offset
+	lastOff := p.records[len(p.records)-1].Offset
+	p.sparse = (lastOff - p.BaseOffset) != int64(len(p.records)-1)
 }
 
 // Topic is a named stream divided into N ordered Partitions.
@@ -117,14 +300,14 @@ type Topic struct {
 
 // ConsumerGroupState describes the current generation, members, Assignments, and committed offsets of a ConsumerGroup.
 type ConsumerGroupState struct {
-	GroupID          string                   `json:"group_id"`
-	Topic            string                   `json:"topic"`
-	GenerationID     uint64                   `json:"generation_id"`
-	Members          []string                 `json:"members"`
-	Assignments      map[string][]int         `json:"assignments"`
-	PartitionOwners  map[int]string           `json:"partition_owners"`
-	CommittedOffsets map[int]int64            `json:"committed_offsets"`
-	UpdatedAt        time.Time                `json:"updated_at"`
+	GroupID          string           `json:"group_id"`
+	Topic            string           `json:"topic"`
+	GenerationID     uint64           `json:"generation_id"`
+	Members          []string         `json:"members"`
+	Assignments      map[string][]int `json:"assignments"`
+	PartitionOwners  map[int]string   `json:"partition_owners"`
+	CommittedOffsets map[int]int64    `json:"committed_offsets"`
+	UpdatedAt        time.Time        `json:"updated_at"`
 }
 
 type consumerGroup struct {
@@ -141,8 +324,17 @@ type consumerGroup struct {
 
 // BrokerOptions configures the distributed Pub/Sub commit-log broker.
 type BrokerOptions struct {
-	DefaultPartitions   int `json:"default_partitions"`
-	MaxDeliveryAttempts int `json:"max_delivery_attempts"`
+	DefaultPartitions         int            `json:"default_partitions"`
+	MaxDeliveryAttempts       int            `json:"max_delivery_attempts"`
+	DataDir                   string         `json:"data_dir,omitempty"`
+	SyncPolicy                SyncPolicy     `json:"sync_policy,omitempty"`
+	MaxRecordBytes            int            `json:"max_record_bytes,omitempty"`
+	MaxPartitionRecords       int            `json:"max_partition_records,omitempty"`
+	MaxPartitionBytes         int64          `json:"max_partition_bytes,omitempty"`
+	OverflowPolicy            OverflowPolicy `json:"overflow_policy,omitempty"`
+	MaxProducerSequenceWindow int            `json:"max_producer_sequence_window,omitempty"`
+	MaxActiveTransactions     int            `json:"max_active_transactions,omitempty"`
+	TransactionTimeout        time.Duration  `json:"transaction_timeout,omitempty"`
 }
 
 func (o BrokerOptions) withDefaults() BrokerOptions {
@@ -152,38 +344,221 @@ func (o BrokerOptions) withDefaults() BrokerOptions {
 	if o.MaxDeliveryAttempts <= 0 {
 		o.MaxDeliveryAttempts = 3
 	}
+	if o.SyncPolicy == "" {
+		o.SyncPolicy = SyncAlways
+	}
+	if o.MaxRecordBytes <= 0 {
+		o.MaxRecordBytes = 4 << 20
+	}
+	if o.OverflowPolicy == "" {
+		o.OverflowPolicy = OverflowReject
+	}
+	if o.MaxProducerSequenceWindow <= 0 {
+		o.MaxProducerSequenceWindow = 1024
+	}
+	if o.MaxActiveTransactions <= 0 {
+		o.MaxActiveTransactions = 4096
+	}
+	if o.TransactionTimeout <= 0 {
+		o.TransactionTimeout = 5 * time.Minute
+	}
 	return o
 }
 
-// Broker coordinates partitioned commit logs, idempotent/transactional producers,
-// cooperative sticky consumer groups, and dead-letter routing.
-type Broker struct {
-	mu           sync.RWMutex
-	opts         BrokerOptions
-	topics       map[string]*Topic
-	producers    map[string]*producerState
-	transactions map[string]*activeTransaction
-	groups       map[string]*consumerGroup
-	onAppend     func(Record)
+// BrokerStats reports operational telemetry, backpressure counters, and durable WAL status.
+type BrokerStats struct {
+	Topics                   int            `json:"topics"`
+	ConsumerGroups           int            `json:"consumer_groups"`
+	Producers                int            `json:"producers"`
+	ActiveTransactions       int            `json:"active_transactions"`
+	PublishedTotal           int64          `json:"published_total"`
+	DeduplicatedTotal        int64          `json:"deduplicated_total"`
+	RejectedRecordsTotal     int64          `json:"rejected_records_total"`
+	DroppedOldestTotal       int64          `json:"dropped_oldest_total"`
+	EvictedProducerSeqsTotal int64          `json:"evicted_producer_seqs_total"`
+	ExpiredTransactionsTotal int64          `json:"expired_transactions_total"`
+	DLQRoutedTotal           int64          `json:"dlq_routed_total"`
+	Durable                  bool           `json:"durable"`
+	WAL                      StreamWALStats `json:"wal"`
 }
 
-// NewBroker creates a new stream Broker.
-func NewBroker(opts ...BrokerOptions) *Broker {
-	var cfg BrokerOptions
-	if len(opts) > 0 {
-		cfg = opts[0]
-	}
-	cfg = cfg.withDefaults()
+// Broker coordinates partitioned commit logs, idempotent/transactional producers,
+// cooperative sticky consumer groups, retention/compaction, and dead-letter routing.
+type Broker struct {
+	mu                        sync.RWMutex
+	opts                      BrokerOptions
+	closed                    bool
+	wal                       *streamWAL
+	topics                    map[string]*Topic
+	producers                 map[string]*producerState
+	transactions              map[string]*activeTransaction
+	groups                    map[string]*consumerGroup
+	notifyCh                  chan struct{}
+	onAppend                  func(Record)
+	lastRecoveredAbortedTxIDs []string
+
+	publishedTotal           atomic.Int64
+	deduplicatedTotal        atomic.Int64
+	rejectedRecordsTotal     atomic.Int64
+	droppedOldestTotal       atomic.Int64
+	evictedProducerSeqsTotal atomic.Int64
+	expiredTransactionsTotal atomic.Int64
+	dlqRoutedTotal           atomic.Int64
+}
+
+func newInMemoryBroker(cfg BrokerOptions) *Broker {
 	return &Broker{
 		opts:         cfg,
 		topics:       make(map[string]*Topic),
 		producers:    make(map[string]*producerState),
 		transactions: make(map[string]*activeTransaction),
 		groups:       make(map[string]*consumerGroup),
+		notifyCh:     make(chan struct{}),
 	}
 }
 
-// OnAppend registers a callback invoked whenever a record is appended.
+// OpenBroker opens or creates a stream Broker, replaying durable WAL/snapshot state when opts.DataDir is non-empty.
+func OpenBroker(opts ...BrokerOptions) (*Broker, error) {
+	var cfg BrokerOptions
+	if len(opts) > 0 {
+		cfg = opts[0]
+	}
+	cfg = cfg.withDefaults()
+	b := newInMemoryBroker(cfg)
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		return b, nil
+	}
+
+	wal, err := openStreamWAL(cfg.DataDir, cfg.SyncPolicy, false)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := wal.loadIntoBroker(b); err != nil {
+		_ = wal.close()
+		return nil, err
+	}
+	b.wal = wal
+	return b, nil
+}
+
+// NewBroker creates a new stream Broker. For file-backed DataDir error handling, prefer OpenBroker.
+func NewBroker(opts ...BrokerOptions) *Broker {
+	var cfg BrokerOptions
+	if len(opts) > 0 {
+		cfg = opts[0]
+	}
+	cfg = cfg.withDefaults()
+	if strings.TrimSpace(cfg.DataDir) != "" {
+		if b, err := OpenBroker(cfg); err == nil {
+			return b
+		}
+	}
+	return newInMemoryBroker(cfg)
+}
+
+func (b *Broker) signalWaitersLocked() {
+	close(b.notifyCh)
+	b.notifyCh = make(chan struct{})
+}
+
+// Close flushes durable WAL state, wakes any blocked PollContext callers, and releases single-writer directory locks.
+func (b *Broker) Close() error {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil
+	}
+	b.closed = true
+	b.signalWaitersLocked()
+	wal := b.wal
+	b.mu.Unlock()
+
+	if wal != nil {
+		return wal.close()
+	}
+	return nil
+}
+
+// Sync flushes any buffered WAL frames to stable storage when SyncBatch is used.
+func (b *Broker) Sync() error {
+	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
+		return ErrBrokerClosed
+	}
+	wal := b.wal
+	b.mu.RUnlock()
+	if wal == nil {
+		return nil
+	}
+	return wal.sync()
+}
+
+// CompactWAL writes an atomic CRC32C-verified snapshot.json of current broker state and truncates stream.wal.
+func (b *Broker) CompactWAL() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return ErrBrokerClosed
+	}
+	if b.wal == nil {
+		return nil
+	}
+	snap := b.captureSnapshotLocked()
+	return b.wal.saveSnapshotAndCompact(snap)
+}
+
+// Stats returns a point-in-time snapshot of broker metrics, capacity counters, and WAL health.
+func (b *Broker) Stats() BrokerStats {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	activeTx := 0
+	for _, tx := range b.transactions {
+		if tx.status == TxStatusInFlight {
+			activeTx++
+		}
+	}
+	var walStats StreamWALStats
+	durable := false
+	if b.wal != nil {
+		durable = true
+		walStats = b.wal.stats()
+	}
+	return BrokerStats{
+		Topics:                   len(b.topics),
+		ConsumerGroups:           len(b.groups),
+		Producers:                len(b.producers),
+		ActiveTransactions:       activeTx,
+		PublishedTotal:           b.publishedTotal.Load(),
+		DeduplicatedTotal:        b.deduplicatedTotal.Load(),
+		RejectedRecordsTotal:     b.rejectedRecordsTotal.Load(),
+		DroppedOldestTotal:       b.droppedOldestTotal.Load(),
+		EvictedProducerSeqsTotal: b.evictedProducerSeqsTotal.Load(),
+		ExpiredTransactionsTotal: b.expiredTransactionsTotal.Load(),
+		DLQRoutedTotal:           b.dlqRoutedTotal.Load(),
+		Durable:                  durable,
+		WAL:                      walStats,
+	}
+}
+
+// Topics returns summaries of all existing topics and partition offset bounds.
+func (b *Broker) Topics() []TopicSummary {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	names := make([]string, 0, len(b.topics))
+	for name := range b.topics {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]TopicSummary, 0, len(names))
+	for _, name := range names {
+		out = append(out, summarizeTopicLocked(b.topics[name]))
+	}
+	return out
+}
+
+// OnAppend registers a callback invoked whenever a record is appended (or committed for transactional records).
 func (b *Broker) OnAppend(fn func(Record)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -201,6 +576,20 @@ func (b *Broker) CreateTopic(name string, numPartitions int) (*Topic, error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return nil, ErrBrokerClosed
+	}
+	if existing, ok := b.topics[name]; ok {
+		return existing, nil
+	}
+	if b.wal != nil {
+		if err := b.wal.appendEvent(walKindCreateTopic, walCreateTopicPayload{
+			Name:          name,
+			NumPartitions: numPartitions,
+		}); err != nil {
+			return nil, err
+		}
+	}
 	return b.ensureTopicLocked(name, numPartitions), nil
 }
 
@@ -232,23 +621,71 @@ func (b *Broker) RegisterProducerEpoch(producerID string, epoch uint64) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return ErrBrokerClosed
+	}
 
 	ps, ok := b.producers[producerID]
-	if !ok {
-		b.producers[producerID] = &producerState{
-			epoch:   epoch,
-			seenSeq: make(map[uint64]PublishAck),
-		}
-		return nil
-	}
-	if epoch < ps.epoch {
+	if ok && epoch < ps.epoch {
 		return ErrFencedProducerEpoch
 	}
+	if b.wal != nil && (!ok || epoch > ps.epoch) {
+		if err := b.wal.appendEvent(walKindRegisterProducer, walRegisterProducerPayload{
+			ProducerID: producerID,
+			Epoch:      epoch,
+		}); err != nil {
+			return err
+		}
+	}
+	if !ok {
+		b.producers[producerID] = &producerState{epoch: epoch}
+		return nil
+	}
 	if epoch > ps.epoch {
-		ps.epoch = epoch
-		ps.seenSeq = make(map[uint64]PublishAck)
+		ps.resetEpoch(epoch)
 	}
 	return nil
+}
+
+// ExpireStaleTransactions aborts active transactions whose age exceeds BrokerOptions.TransactionTimeout.
+func (b *Broker) ExpireStaleTransactions(now time.Time) int {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return 0
+	}
+	return b.expireStaleTransactionsLocked(now)
+}
+
+func (b *Broker) expireStaleTransactionsLocked(now time.Time) int {
+	if b.opts.TransactionTimeout <= 0 || len(b.transactions) == 0 {
+		return 0
+	}
+	var staleIDs []string
+	for txID, tx := range b.transactions {
+		if tx.status == TxStatusInFlight && now.Sub(tx.startedAt) > b.opts.TransactionTimeout {
+			staleIDs = append(staleIDs, txID)
+		}
+	}
+	sort.Strings(staleIDs)
+	expired := 0
+	for _, txID := range staleIDs {
+		if b.wal != nil {
+			if err := b.wal.appendEvent(walKindAbortTx, walAbortTxPayload{TxID: txID}); err != nil {
+				continue
+			}
+		}
+		b.abortTransactionInMemLocked(txID)
+		b.expiredTransactionsTotal.Add(1)
+		expired++
+	}
+	if expired > 0 {
+		b.signalWaitersLocked()
+	}
+	return expired
 }
 
 // BeginTransaction starts an atomic multi-partition transaction.
@@ -260,20 +697,44 @@ func (b *Broker) BeginTransaction(txID, producerID string, epoch uint64) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return ErrBrokerClosed
+	}
+
+	now := time.Now().UTC()
+	b.expireStaleTransactionsLocked(now)
+
+	if ps, ok := b.producers[producerID]; ok && epoch < ps.epoch {
+		return ErrFencedProducerEpoch
+	}
+
+	activeCount := 0
+	for id, tx := range b.transactions {
+		if id != txID && tx.status == TxStatusInFlight {
+			activeCount++
+		}
+	}
+	if b.opts.MaxActiveTransactions > 0 && activeCount >= b.opts.MaxActiveTransactions {
+		return ErrTooManyTransactions
+	}
+
+	if b.wal != nil {
+		if err := b.wal.appendEvent(walKindBeginTx, walBeginTxPayload{
+			TxID:       txID,
+			ProducerID: producerID,
+			Epoch:      epoch,
+			StartedAt:  now,
+		}); err != nil {
+			return err
+		}
+	}
 
 	if ps, ok := b.producers[producerID]; ok {
-		if epoch < ps.epoch {
-			return ErrFencedProducerEpoch
-		}
 		if epoch > ps.epoch {
-			ps.epoch = epoch
-			ps.seenSeq = make(map[uint64]PublishAck)
+			ps.resetEpoch(epoch)
 		}
 	} else {
-		b.producers[producerID] = &producerState{
-			epoch:   epoch,
-			seenSeq: make(map[uint64]PublishAck),
-		}
+		b.producers[producerID] = &producerState{epoch: epoch}
 	}
 
 	b.transactions[txID] = &activeTransaction{
@@ -281,46 +742,60 @@ func (b *Broker) BeginTransaction(txID, producerID string, epoch uint64) error {
 		producerID: producerID,
 		epoch:      epoch,
 		status:     TxStatusInFlight,
-		startedAt:  time.Now().UTC(),
+		startedAt:  now,
 	}
 	return nil
 }
 
-// Publish appends a record to a topic partition with idempotent deduplication and optional transaction staging.
+// PublishContext appends a record while honoring context cancellation before committing the write.
+func (b *Broker) PublishContext(ctx context.Context, req PublishRequest) (PublishAck, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return PublishAck{}, err
+		}
+	}
+	return b.Publish(req)
+}
+
+// Publish appends a record to a topic partition with idempotent deduplication, admission limits, and optional transaction staging.
 func (b *Broker) Publish(req PublishRequest) (PublishAck, error) {
 	topicName := strings.TrimSpace(req.Topic)
 	if topicName == "" {
 		return PublishAck{}, errors.New("stream: topic is required")
 	}
 
+	recBytes := recordPayloadBytes(req.Key, req.Value, req.Headers)
+	if b.opts.MaxRecordBytes > 0 && recBytes > b.opts.MaxRecordBytes {
+		b.rejectedRecordsTotal.Add(1)
+		return PublishAck{}, ErrRecordTooLarge
+	}
+
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return PublishAck{}, ErrBrokerClosed
+	}
+
+	_, topicExisted := b.topics[topicName]
 	t := b.ensureTopicLocked(topicName, b.opts.DefaultPartitions)
 
-	// 1. Verify producer epoch & idempotent sequence deduplication
+	// 1. Verify producer epoch & idempotent sequence deduplication before mutating state
+	var existingPS *producerState
 	if req.ProducerID != "" {
-		ps, ok := b.producers[req.ProducerID]
-		if !ok {
-			ps = &producerState{
-				epoch:   req.ProducerEpoch,
-				seenSeq: make(map[uint64]PublishAck),
-			}
-			b.producers[req.ProducerID] = ps
-		} else {
+		if ps, ok := b.producers[req.ProducerID]; ok {
 			if req.ProducerEpoch < ps.epoch {
 				b.mu.Unlock()
 				return PublishAck{}, ErrFencedProducerEpoch
 			}
-			if req.ProducerEpoch > ps.epoch {
-				ps.epoch = req.ProducerEpoch
-				ps.seenSeq = make(map[uint64]PublishAck)
-			}
-			if req.SequenceNumber > 0 {
+			if req.ProducerEpoch == ps.epoch && req.SequenceNumber > 0 && ps.seenSeq != nil {
 				if prevAck, dup := ps.seenSeq[req.SequenceNumber]; dup {
 					b.mu.Unlock()
+					b.deduplicatedTotal.Add(1)
 					prevAck.Deduplicated = true
 					return prevAck, nil
 				}
 			}
+			existingPS = ps
 		}
 	}
 
@@ -358,17 +833,56 @@ func (b *Broker) Publish(req PublishRequest) (PublishAck, error) {
 	}
 
 	part := t.Partitions[partIdx]
-	offset := int64(len(part.records))
-	hdrs := make(map[string]string, len(req.Headers))
-	for k, v := range req.Headers {
-		hdrs[k] = v
+
+	// 4. Enforce partition capacity & overflow policy
+	dropCount := 0
+	if b.opts.MaxPartitionRecords > 0 && len(part.records) >= b.opts.MaxPartitionRecords {
+		needed := len(part.records) - b.opts.MaxPartitionRecords + 1
+		if needed > dropCount {
+			dropCount = needed
+		}
+	}
+	if b.opts.MaxPartitionBytes > 0 && part.Bytes+int64(recBytes) > b.opts.MaxPartitionBytes && len(part.records) > 0 {
+		var freed int64
+		idx := 0
+		for idx < len(part.records) && (part.Bytes-freed+int64(recBytes)) > b.opts.MaxPartitionBytes {
+			freed += int64(recordPayloadBytes(part.records[idx].Key, part.records[idx].Value, part.records[idx].Headers))
+			idx++
+		}
+		if idx > dropCount {
+			dropCount = idx
+		}
+	}
+	if b.opts.MaxPartitionBytes > 0 && int64(recBytes) > b.opts.MaxPartitionBytes {
+		b.mu.Unlock()
+		b.rejectedRecordsTotal.Add(1)
+		return PublishAck{}, ErrPartitionFull
+	}
+	if dropCount > 0 && b.opts.OverflowPolicy != OverflowDropOldest {
+		b.mu.Unlock()
+		b.rejectedRecordsTotal.Add(1)
+		return PublishAck{}, ErrPartitionFull
+	}
+
+	offset := part.NextOffset
+	var hdrs map[string]string
+	if len(req.Headers) > 0 {
+		hdrs = make(map[string]string, len(req.Headers))
+		for k, v := range req.Headers {
+			hdrs[k] = v
+		}
+	}
+	var valCopy []byte
+	if len(req.Value) > 0 {
+		valCopy = make([]byte, len(req.Value))
+		copy(valCopy, req.Value)
 	}
 	rec := Record{
 		Topic:          topicName,
 		Partition:      partIdx,
 		Offset:         offset,
 		Key:            req.Key,
-		Value:          append([]byte(nil), req.Value...),
+		Value:          valCopy,
 		Headers:        hdrs,
 		Timestamp:      time.Now().UTC(),
 		ProducerID:     req.ProducerID,
@@ -377,7 +891,40 @@ func (b *Broker) Publish(req PublishRequest) (PublishAck, error) {
 		TransactionID:  req.TransactionID,
 		TxStatus:       txStatus,
 	}
+
+	// 5. Persist to WAL before acknowledging
+	if b.wal != nil {
+		if !topicExisted {
+			if err := b.wal.appendEvent(walKindCreateTopic, walCreateTopicPayload{
+				Name:          topicName,
+				NumPartitions: len(t.Partitions),
+			}); err != nil {
+				delete(b.topics, topicName)
+				b.mu.Unlock()
+				return PublishAck{}, err
+			}
+		}
+		if err := b.wal.appendEvent(walKindPublish, walPublishPayload{
+			Record:     rec,
+			DroppedOld: dropCount,
+		}); err != nil {
+			b.mu.Unlock()
+			return PublishAck{}, err
+		}
+	}
+
+	// 6. Commit in-memory state
+	if dropCount > 0 {
+		part.dropHeadRecords(dropCount)
+		b.droppedOldestTotal.Add(int64(dropCount))
+	}
+	if len(part.records) == 0 {
+		part.BaseOffset = offset
+		part.sparse = false
+	}
 	part.records = append(part.records, rec)
+	part.NextOffset = offset + 1
+	part.Bytes += int64(recBytes)
 
 	ack := PublishAck{
 		Topic:         topicName,
@@ -385,8 +932,18 @@ func (b *Broker) Publish(req PublishRequest) (PublishAck, error) {
 		Offset:        offset,
 		TransactionID: req.TransactionID,
 	}
-	if req.ProducerID != "" && req.SequenceNumber > 0 {
-		b.producers[req.ProducerID].seenSeq[req.SequenceNumber] = ack
+	if req.ProducerID != "" {
+		if existingPS == nil {
+			existingPS = &producerState{epoch: req.ProducerEpoch}
+			b.producers[req.ProducerID] = existingPS
+		} else if req.ProducerEpoch > existingPS.epoch {
+			existingPS.resetEpoch(req.ProducerEpoch)
+		}
+		if req.SequenceNumber > 0 {
+			if existingPS.recordSeq(req.SequenceNumber, ack, b.opts.MaxProducerSequenceWindow) {
+				b.evictedProducerSeqsTotal.Add(1)
+			}
+		}
 	}
 	if activeTx != nil {
 		activeTx.records = append(activeTx.records, txPendingRef{
@@ -395,6 +952,9 @@ func (b *Broker) Publish(req PublishRequest) (PublishAck, error) {
 			offset:    offset,
 		})
 	}
+
+	b.publishedTotal.Add(1)
+	b.signalWaitersLocked()
 	hook := b.onAppend
 	b.mu.Unlock()
 
@@ -410,37 +970,62 @@ func (b *Broker) CommitTransaction(txID string) error {
 }
 
 // CommitTransactionWithOffsets atomically commits all produced records in txID and advances consumer group offsets
-// in a single exactly-once coordinator transition.
+// in a single coordinator transition.
 func (b *Broker) CommitTransactionWithOffsets(txID, groupID string, generationID uint64, offsets map[int]int64) error {
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return ErrBrokerClosed
+	}
 	tx, ok := b.transactions[txID]
 	if !ok || tx.status != TxStatusInFlight {
 		b.mu.Unlock()
 		return ErrTransactionNotFound
 	}
+	var cg *consumerGroup
 	if groupID != "" && len(offsets) > 0 {
-		cg, ok := b.groups[groupID]
-		if !ok || (generationID > 0 && cg.generationID != generationID) {
+		found, exists := b.groups[groupID]
+		if !exists || (generationID > 0 && found.generationID != generationID) {
 			b.mu.Unlock()
 			return ErrIllegalGeneration
 		}
+		cg = found
+	}
+
+	now := time.Now().UTC()
+	if b.wal != nil {
+		if err := b.wal.appendEvent(walKindCommitTx, walCommitTxPayload{
+			TxID:         txID,
+			GroupID:      groupID,
+			GenerationID: generationID,
+			Offsets:      offsets,
+			UpdatedAt:    now,
+		}); err != nil {
+			b.mu.Unlock()
+			return err
+		}
+	}
+
+	if cg != nil {
 		for part, off := range offsets {
 			cg.committedOffsets[part] = off
 		}
-		cg.updatedAt = time.Now().UTC()
+		cg.updatedAt = now
 	}
 
 	var committedRecords []Record
 	for _, ref := range tx.records {
-		if t, ok := b.topics[ref.topic]; ok && ref.partition < len(t.Partitions) {
+		if t, ok := b.topics[ref.topic]; ok && ref.partition >= 0 && ref.partition < len(t.Partitions) {
 			p := t.Partitions[ref.partition]
-			if ref.offset >= 0 && int(ref.offset) < len(p.records) {
-				p.records[ref.offset].TxStatus = TxStatusCommitted
-				committedRecords = append(committedRecords, p.records[ref.offset])
+			if idx, ok := p.indexOfOffset(ref.offset); ok {
+				p.records[idx].TxStatus = TxStatusCommitted
+				committedRecords = append(committedRecords, p.records[idx])
 			}
 		}
 	}
 	tx.status = TxStatusCommitted
+	delete(b.transactions, txID)
+	b.signalWaitersLocked()
 	hook := b.onAppend
 	b.mu.Unlock()
 
@@ -456,21 +1041,167 @@ func (b *Broker) CommitTransactionWithOffsets(txID, groupID string, generationID
 func (b *Broker) AbortTransaction(txID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return ErrBrokerClosed
+	}
 
 	tx, ok := b.transactions[txID]
 	if !ok || tx.status != TxStatusInFlight {
 		return ErrTransactionNotFound
 	}
+	if b.wal != nil {
+		if err := b.wal.appendEvent(walKindAbortTx, walAbortTxPayload{TxID: txID}); err != nil {
+			return err
+		}
+	}
+	b.abortTransactionInMemLocked(txID)
+	b.signalWaitersLocked()
+	return nil
+}
+
+func (b *Broker) abortTransactionInMemLocked(txID string) {
+	tx, ok := b.transactions[txID]
+	if !ok {
+		return
+	}
 	for _, ref := range tx.records {
-		if t, ok := b.topics[ref.topic]; ok && ref.partition < len(t.Partitions) {
+		if t, ok := b.topics[ref.topic]; ok && ref.partition >= 0 && ref.partition < len(t.Partitions) {
 			p := t.Partitions[ref.partition]
-			if ref.offset >= 0 && int(ref.offset) < len(p.records) {
-				p.records[ref.offset].TxStatus = TxStatusAborted
+			if idx, ok := p.indexOfOffset(ref.offset); ok {
+				p.records[idx].TxStatus = TxStatusAborted
 			}
 		}
 	}
 	tx.status = TxStatusAborted
-	return nil
+	delete(b.transactions, txID)
+}
+
+func (b *Broker) abortAllInFlightTransactionsLocked() int {
+	var ids []string
+	for txID, tx := range b.transactions {
+		if tx.status == TxStatusInFlight {
+			ids = append(ids, txID)
+		}
+	}
+	sort.Strings(ids)
+	for _, txID := range ids {
+		b.abortTransactionInMemLocked(txID)
+	}
+	b.lastRecoveredAbortedTxIDs = ids
+	return len(ids)
+}
+
+// TruncateBefore removes retained records strictly before minOffset in (topic, partition) and advances BaseOffset.
+func (b *Broker) TruncateBefore(topic string, partition int, minOffset int64) (int, error) {
+	topic = strings.TrimSpace(topic)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return 0, ErrBrokerClosed
+	}
+
+	t, ok := b.topics[topic]
+	if !ok {
+		return 0, ErrTopicNotFound
+	}
+	if partition < 0 || partition >= len(t.Partitions) {
+		return 0, ErrPartitionOutOfRange
+	}
+	p := t.Partitions[partition]
+	if minOffset <= p.BaseOffset {
+		return 0, nil
+	}
+	if b.wal != nil {
+		if err := b.wal.appendEvent(walKindTruncateBefore, walTruncatePayload{
+			Topic:     topic,
+			Partition: partition,
+			MinOffset: minOffset,
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return b.truncateBeforeInMemLocked(p, minOffset), nil
+}
+
+func (b *Broker) truncateBeforeInMemLocked(p *Partition, minOffset int64) int {
+	cut := p.firstIndexAtOrAfter(minOffset)
+	removed := cut
+	if cut > 0 {
+		p.dropHeadRecords(cut)
+	}
+	if len(p.records) == 0 && minOffset > p.BaseOffset {
+		if minOffset > p.NextOffset {
+			p.BaseOffset = p.NextOffset
+		} else {
+			p.BaseOffset = minOffset
+		}
+	}
+	return removed
+}
+
+// CompactPartition performs key-based log compaction on (topic, partition):
+// aborted records and older committed records sharing a non-empty Key are removed,
+// while each surviving record preserves its original monotonic Offset and NextOffset never regresses.
+func (b *Broker) CompactPartition(topic string, partition int) (int, error) {
+	topic = strings.TrimSpace(topic)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return 0, ErrBrokerClosed
+	}
+
+	t, ok := b.topics[topic]
+	if !ok {
+		return 0, ErrTopicNotFound
+	}
+	if partition < 0 || partition >= len(t.Partitions) {
+		return 0, ErrPartitionOutOfRange
+	}
+	if b.wal != nil {
+		if err := b.wal.appendEvent(walKindCompactPartition, walCompactPayload{
+			Topic:     topic,
+			Partition: partition,
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return b.compactPartitionInMemLocked(t.Partitions[partition]), nil
+}
+
+func (b *Broker) compactPartitionInMemLocked(p *Partition) int {
+	if len(p.records) == 0 {
+		return 0
+	}
+	latestOffsetByKey := make(map[string]int64)
+	for i := range p.records {
+		rec := &p.records[i]
+		if rec.TxStatus == TxStatusAborted || rec.TxStatus == TxStatusInFlight {
+			continue
+		}
+		if rec.Key != "" {
+			latestOffsetByKey[rec.Key] = rec.Offset
+		}
+	}
+
+	compacted := make([]Record, 0, len(p.records))
+	for i := range p.records {
+		rec := p.records[i]
+		if rec.TxStatus == TxStatusAborted {
+			continue
+		}
+		if rec.TxStatus == TxStatusInFlight {
+			compacted = append(compacted, rec)
+			continue
+		}
+		if rec.Key != "" && latestOffsetByKey[rec.Key] != rec.Offset {
+			continue
+		}
+		compacted = append(compacted, rec)
+	}
+	removed := len(p.records) - len(compacted)
+	p.records = compacted
+	p.refreshBounds()
+	return removed
 }
 
 // JoinGroup registers memberID in groupID for topic and triggers a Cooperative Sticky partition rebalance.
@@ -484,7 +1215,39 @@ func (b *Broker) JoinGroup(groupID, topic, memberID string) (ConsumerGroupState,
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return ConsumerGroupState{}, ErrBrokerClosed
+	}
 
+	now := time.Now().UTC()
+	_, topicExisted := b.topics[topic]
+	t := b.ensureTopicLocked(topic, b.opts.DefaultPartitions)
+	if b.wal != nil {
+		if !topicExisted {
+			if err := b.wal.appendEvent(walKindCreateTopic, walCreateTopicPayload{
+				Name:          topic,
+				NumPartitions: len(t.Partitions),
+			}); err != nil {
+				delete(b.topics, topic)
+				return ConsumerGroupState{}, err
+			}
+		}
+		if err := b.wal.appendEvent(walKindJoinGroup, walJoinGroupPayload{
+			GroupID:  groupID,
+			Topic:    topic,
+			MemberID: memberID,
+			JoinedAt: now,
+		}); err != nil {
+			return ConsumerGroupState{}, err
+		}
+	}
+
+	cg := b.joinGroupInMemLocked(groupID, topic, memberID, now)
+	b.signalWaitersLocked()
+	return b.snapshotGroupLocked(cg), nil
+}
+
+func (b *Broker) joinGroupInMemLocked(groupID, topic, memberID string, now time.Time) *consumerGroup {
 	t := b.ensureTopicLocked(topic, b.opts.DefaultPartitions)
 	cg, ok := b.groups[groupID]
 	if !ok {
@@ -499,31 +1262,45 @@ func (b *Broker) JoinGroup(groupID, topic, memberID string) (ConsumerGroupState,
 		}
 		b.groups[groupID] = cg
 	}
-	cg.members[memberID] = time.Now().UTC()
-	b.rebalanceCooperativeStickyLocked(cg, len(t.Partitions))
-	return b.snapshotGroupLocked(cg), nil
+	cg.members[memberID] = now
+	b.rebalanceCooperativeStickyLocked(cg, len(t.Partitions), now)
+	return cg
 }
 
 // LeaveGroup removes memberID from groupID and rebalances remaining members using Cooperative Sticky assignment.
 func (b *Broker) LeaveGroup(groupID, memberID string) (ConsumerGroupState, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return ConsumerGroupState{}, ErrBrokerClosed
+	}
 
 	cg, ok := b.groups[groupID]
 	if !ok {
 		return ConsumerGroupState{}, errors.New("stream: consumer group not found")
 	}
+	now := time.Now().UTC()
+	if b.wal != nil {
+		if err := b.wal.appendEvent(walKindLeaveGroup, walLeaveGroupPayload{
+			GroupID:  groupID,
+			MemberID: memberID,
+			LeftAt:   now,
+		}); err != nil {
+			return ConsumerGroupState{}, err
+		}
+	}
 	delete(cg.members, memberID)
 	delete(cg.assignments, memberID)
 	t := b.ensureTopicLocked(cg.topic, b.opts.DefaultPartitions)
-	b.rebalanceCooperativeStickyLocked(cg, len(t.Partitions))
+	b.rebalanceCooperativeStickyLocked(cg, len(t.Partitions), now)
+	b.signalWaitersLocked()
 	return b.snapshotGroupLocked(cg), nil
 }
 
 // rebalanceCooperativeStickyLocked preserves existing partition ownership wherever possible while balancing load.
-func (b *Broker) rebalanceCooperativeStickyLocked(cg *consumerGroup, numPartitions int) {
+func (b *Broker) rebalanceCooperativeStickyLocked(cg *consumerGroup, numPartitions int, now time.Time) {
 	cg.generationID++
-	cg.updatedAt = time.Now().UTC()
+	cg.updatedAt = now
 
 	members := make([]string, 0, len(cg.members))
 	for m := range cg.members {
@@ -553,7 +1330,6 @@ func (b *Broker) rebalanceCooperativeStickyLocked(cg *consumerGroup, numPartitio
 	}
 
 	unassigned := make([]int, 0, numPartitions)
-	// Step 1: Sticky retention of prior owned partitions up to each member's target quota
 	for p := 0; p < numPartitions; p++ {
 		prevOwner := cg.partitionOwners[p]
 		if idx, active := memberIndex[prevOwner]; active && len(newAssign[prevOwner]) < maxQuotaForMember(idx) {
@@ -564,7 +1340,6 @@ func (b *Broker) rebalanceCooperativeStickyLocked(cg *consumerGroup, numPartitio
 		}
 	}
 
-	// Step 2: Assign remaining partitions to under-quota members
 	uIdx := 0
 	for i, m := range members {
 		quota := maxQuotaForMember(i)
@@ -624,6 +1399,64 @@ func (b *Broker) GroupState(groupID string) (ConsumerGroupState, bool) {
 
 // Poll fetches up to maxRecords unread records across all partitions assigned to memberID in groupID.
 func (b *Broker) Poll(groupID, memberID string, maxRecords int, isolation IsolationLevel) ([]Record, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.closed {
+		return nil, ErrBrokerClosed
+	}
+	recs, _, err := b.pollLocked(groupID, memberID, maxRecords, isolation)
+	return recs, err
+}
+
+// PollContext waits up to maxWait (without busy-polling) until at least one visible record is available
+// for memberID in groupID, or until ctx is cancelled / maxWait elapses.
+func (b *Broker) PollContext(ctx context.Context, groupID, memberID string, maxRecords int, maxWait time.Duration, isolation IsolationLevel) ([]Record, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
+		return nil, ErrBrokerClosed
+	}
+	recs, waitCh, err := b.pollLocked(groupID, memberID, maxRecords, isolation)
+	b.mu.RUnlock()
+	if err != nil || len(recs) > 0 || maxWait <= 0 {
+		return recs, err
+	}
+
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+
+	for {
+		var ctxDone <-chan struct{}
+		if ctx != nil {
+			ctxDone = ctx.Done()
+		}
+		select {
+		case <-ctxDone:
+			return nil, ctx.Err()
+		case <-timer.C:
+			return nil, nil
+		case <-waitCh:
+			b.mu.RLock()
+			if b.closed {
+				b.mu.RUnlock()
+				return nil, ErrBrokerClosed
+			}
+			recs, waitCh, err = b.pollLocked(groupID, memberID, maxRecords, isolation)
+			b.mu.RUnlock()
+			if err != nil || len(recs) > 0 {
+				return recs, err
+			}
+		}
+	}
+}
+
+func (b *Broker) pollLocked(groupID, memberID string, maxRecords int, isolation IsolationLevel) ([]Record, chan struct{}, error) {
 	if maxRecords <= 0 {
 		maxRecords = 32
 	}
@@ -631,20 +1464,17 @@ func (b *Broker) Poll(groupID, memberID string, maxRecords int, isolation Isolat
 		isolation = IsolationReadCommitted
 	}
 
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-
 	cg, ok := b.groups[groupID]
 	if !ok {
-		return nil, errors.New("stream: consumer group not found")
+		return nil, nil, errors.New("stream: consumer group not found")
 	}
 	t, ok := b.topics[cg.topic]
 	if !ok {
-		return nil, ErrTopicNotFound
+		return nil, nil, ErrTopicNotFound
 	}
 	assignedParts := cg.assignments[memberID]
 	if len(assignedParts) == 0 {
-		return nil, nil
+		return nil, b.notifyCh, nil
 	}
 
 	var out []Record
@@ -654,26 +1484,38 @@ func (b *Broker) Poll(groupID, memberID string, maxRecords int, isolation Isolat
 		}
 		p := t.Partitions[partID]
 		startOffset := cg.committedOffsets[partID]
-		for off := startOffset; off < int64(len(p.records)); off++ {
-			rec := p.records[off]
-			if isolation == IsolationReadCommitted {
-				if rec.TxStatus == TxStatusInFlight || rec.TxStatus == TxStatusAborted {
-					continue
-				}
+		startIdx := p.firstIndexAtOrAfter(startOffset)
+		if startIdx >= len(p.records) {
+			continue
+		}
+		if out == nil {
+			capHint := len(p.records) - startIdx
+			if capHint > maxRecords {
+				capHint = maxRecords
+			}
+			out = make([]Record, 0, capHint)
+		}
+		for i := startIdx; i < len(p.records); i++ {
+			rec := p.records[i]
+			if isolation == IsolationReadCommitted && (rec.TxStatus == TxStatusInFlight || rec.TxStatus == TxStatusAborted) {
+				continue
 			}
 			out = append(out, rec)
 			if len(out) >= maxRecords {
-				return out, nil
+				return out, b.notifyCh, nil
 			}
 		}
 	}
-	return out, nil
+	return out, b.notifyCh, nil
 }
 
 // CommitOffset commits nextOffset (typically lastProcessedOffset + 1) for a partition owned by memberID.
 func (b *Broker) CommitOffset(groupID, memberID string, generationID uint64, partition int, nextOffset int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return ErrBrokerClosed
+	}
 
 	cg, ok := b.groups[groupID]
 	if !ok {
@@ -685,10 +1527,21 @@ func (b *Broker) CommitOffset(groupID, memberID string, generationID uint64, par
 	if owner := cg.partitionOwners[partition]; owner != memberID {
 		return ErrNotPartitionOwner
 	}
+	now := time.Now().UTC()
+	if b.wal != nil && nextOffset > cg.committedOffsets[partition] {
+		if err := b.wal.appendEvent(walKindCommitOffset, walCommitOffsetPayload{
+			GroupID:    groupID,
+			Partition:  partition,
+			NextOffset: nextOffset,
+			UpdatedAt:  now,
+		}); err != nil {
+			return err
+		}
+	}
 	if nextOffset > cg.committedOffsets[partition] {
 		cg.committedOffsets[partition] = nextOffset
 	}
-	cg.updatedAt = time.Now().UTC()
+	cg.updatedAt = now
 	return nil
 }
 
@@ -696,35 +1549,46 @@ func (b *Broker) CommitOffset(groupID, memberID string, generationID uint64, par
 // When attempts reach MaxDeliveryAttempts, the record is automatically routed to `<topic>.dlq` and the offset advances.
 func (b *Broker) NackRecord(groupID, memberID string, partition int, offset int64, reason string) (bool, *Record, error) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return false, nil, ErrBrokerClosed
+	}
+
 	cg, ok := b.groups[groupID]
 	if !ok {
-		b.mu.Unlock()
 		return false, nil, errors.New("stream: consumer group not found")
 	}
 	if owner := cg.partitionOwners[partition]; owner != memberID {
-		b.mu.Unlock()
 		return false, nil, ErrNotPartitionOwner
 	}
 	t, ok := b.topics[cg.topic]
 	if !ok || partition < 0 || partition >= len(t.Partitions) {
-		b.mu.Unlock()
 		return false, nil, ErrPartitionOutOfRange
 	}
 	p := t.Partitions[partition]
-	if offset < 0 || int(offset) >= len(p.records) {
-		b.mu.Unlock()
+	idx, ok := p.indexOfOffset(offset)
+	if !ok {
 		return false, nil, errors.New("stream: offset out of range")
 	}
 
 	key := fmt.Sprintf("%d:%d", partition, offset)
-	cg.deliveryAttempts[key]++
-	attempts := cg.deliveryAttempts[key]
-	if attempts < b.opts.MaxDeliveryAttempts {
-		b.mu.Unlock()
+	nextAttempts := cg.deliveryAttempts[key] + 1
+	if nextAttempts < b.opts.MaxDeliveryAttempts {
+		if b.wal != nil {
+			if err := b.wal.appendEvent(walKindNackRecord, walNackPayload{
+				GroupID:   groupID,
+				Partition: partition,
+				Offset:    offset,
+				RoutedDLQ: false,
+			}); err != nil {
+				return false, nil, err
+			}
+		}
+		cg.deliveryAttempts[key] = nextAttempts
 		return false, nil, nil
 	}
 
-	orig := p.records[offset]
+	orig := p.records[idx]
 	dlqTopicName := cg.topic + ".dlq"
 	dlqTopic := b.ensureTopicLocked(dlqTopicName, 1)
 	dlqPart := dlqTopic.Partitions[0]
@@ -741,17 +1605,38 @@ func (b *Broker) NackRecord(groupID, memberID string, partition int, offset int6
 	dlqRec := Record{
 		Topic:     dlqTopicName,
 		Partition: 0,
-		Offset:    int64(len(dlqPart.records)),
+		Offset:    dlqPart.NextOffset,
 		Key:       orig.Key,
 		Value:     append([]byte(nil), orig.Value...),
 		Headers:   dlqHeaders,
 		Timestamp: time.Now().UTC(),
 	}
+
+	if b.wal != nil {
+		if err := b.wal.appendEvent(walKindNackRecord, walNackPayload{
+			GroupID:   groupID,
+			Partition: partition,
+			Offset:    offset,
+			RoutedDLQ: true,
+			DLQRecord: &dlqRec,
+		}); err != nil {
+			return false, nil, err
+		}
+	}
+
+	cg.deliveryAttempts[key] = nextAttempts
+	if len(dlqPart.records) == 0 {
+		dlqPart.BaseOffset = dlqRec.Offset
+	}
 	dlqPart.records = append(dlqPart.records, dlqRec)
+	dlqPart.NextOffset = dlqRec.Offset + 1
+	dlqPart.Bytes += int64(recordPayloadBytes(dlqRec.Key, dlqRec.Value, dlqRec.Headers))
+
 	if offset+1 > cg.committedOffsets[partition] {
 		cg.committedOffsets[partition] = offset + 1
 	}
-	b.mu.Unlock()
+	b.dlqRoutedTotal.Add(1)
+	b.signalWaitersLocked()
 	return true, &dlqRec, nil
 }
 
@@ -762,12 +1647,21 @@ func (b *Broker) ReplayDeadLetter(topic string, dlqOffset int64) (PublishAck, er
 		dlqTopicName += ".dlq"
 	}
 	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
+		return PublishAck{}, ErrBrokerClosed
+	}
 	dlqTopic, ok := b.topics[dlqTopicName]
-	if !ok || len(dlqTopic.Partitions) == 0 || dlqOffset < 0 || int(dlqOffset) >= len(dlqTopic.Partitions[0].records) {
+	if !ok || len(dlqTopic.Partitions) == 0 {
 		b.mu.RUnlock()
 		return PublishAck{}, errors.New("stream: dead-letter record not found")
 	}
-	dlqRec := dlqTopic.Partitions[0].records[dlqOffset]
+	idx, ok := dlqTopic.Partitions[0].indexOfOffset(dlqOffset)
+	if !ok {
+		b.mu.RUnlock()
+		return PublishAck{}, errors.New("stream: dead-letter record not found")
+	}
+	dlqRec := dlqTopic.Partitions[0].records[idx]
 	origTopic := dlqRec.Headers["dlq.original_topic"]
 	if origTopic == "" {
 		origTopic = strings.TrimSuffix(dlqTopicName, ".dlq")
@@ -792,6 +1686,9 @@ func (b *Broker) ReadPartition(topic string, partition int, startOffset int64, l
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	if b.closed {
+		return nil, ErrBrokerClosed
+	}
 
 	t, ok := b.topics[strings.TrimSpace(topic)]
 	if !ok {
@@ -801,12 +1698,13 @@ func (b *Broker) ReadPartition(topic string, partition int, startOffset int64, l
 		return nil, ErrPartitionOutOfRange
 	}
 	p := t.Partitions[partition]
-	if startOffset < 0 {
-		startOffset = 0
+	if startOffset < p.BaseOffset {
+		startOffset = p.BaseOffset
 	}
+	startIdx := p.firstIndexAtOrAfter(startOffset)
 	var out []Record
-	for off := startOffset; off < int64(len(p.records)); off++ {
-		rec := p.records[off]
+	for i := startIdx; i < len(p.records); i++ {
+		rec := p.records[i]
 		if isolation == IsolationReadCommitted && (rec.TxStatus == TxStatusInFlight || rec.TxStatus == TxStatusAborted) {
 			continue
 		}
@@ -816,4 +1714,403 @@ func (b *Broker) ReadPartition(topic string, partition int, startOffset int64, l
 		}
 	}
 	return out, nil
+}
+
+// --- Snapshot & WAL Replay Helpers ---
+
+func (b *Broker) captureSnapshotLocked() brokerSnapshot {
+	topicNames := make([]string, 0, len(b.topics))
+	for name := range b.topics {
+		topicNames = append(topicNames, name)
+	}
+	sort.Strings(topicNames)
+
+	topics := make([]snapshotTopic, 0, len(topicNames))
+	for _, name := range topicNames {
+		t := b.topics[name]
+		sp := make([]snapshotPartition, len(t.Partitions))
+		for i, p := range t.Partitions {
+			recs := make([]Record, len(p.records))
+			copy(recs, p.records)
+			sp[i] = snapshotPartition{
+				ID:         p.ID,
+				BaseOffset: p.BaseOffset,
+				NextOffset: p.NextOffset,
+				Sparse:     p.sparse,
+				Records:    recs,
+			}
+		}
+		topics = append(topics, snapshotTopic{
+			Name:       t.Name,
+			Partitions: sp,
+		})
+	}
+
+	prodIDs := make([]string, 0, len(b.producers))
+	for id := range b.producers {
+		prodIDs = append(prodIDs, id)
+	}
+	sort.Strings(prodIDs)
+	prods := make([]snapshotProducer, 0, len(prodIDs))
+	for _, id := range prodIDs {
+		ps := b.producers[id]
+		prods = append(prods, snapshotProducer{
+			ProducerID: id,
+			Epoch:      ps.epoch,
+			Sequences:  ps.orderedSeqs(),
+		})
+	}
+
+	txIDs := make([]string, 0, len(b.transactions))
+	for id := range b.transactions {
+		txIDs = append(txIDs, id)
+	}
+	sort.Strings(txIDs)
+	txs := make([]snapshotTransaction, 0, len(txIDs))
+	for _, id := range txIDs {
+		tx := b.transactions[id]
+		refs := make([]snapshotTxRef, len(tx.records))
+		for i, r := range tx.records {
+			refs[i] = snapshotTxRef{Topic: r.topic, Partition: r.partition, Offset: r.offset}
+		}
+		txs = append(txs, snapshotTransaction{
+			TxID:       tx.txID,
+			ProducerID: tx.producerID,
+			Epoch:      tx.epoch,
+			Status:     tx.status,
+			Records:    refs,
+			StartedAt:  tx.startedAt,
+		})
+	}
+
+	gIDs := make([]string, 0, len(b.groups))
+	for id := range b.groups {
+		gIDs = append(gIDs, id)
+	}
+	sort.Strings(gIDs)
+	groups := make([]snapshotGroup, 0, len(gIDs))
+	for _, id := range gIDs {
+		cg := b.groups[id]
+		st := b.snapshotGroupLocked(cg)
+		members := make(map[string]time.Time, len(cg.members))
+		for m, ts := range cg.members {
+			members[m] = ts
+		}
+		attempts := make(map[string]int, len(cg.deliveryAttempts))
+		for k, v := range cg.deliveryAttempts {
+			attempts[k] = v
+		}
+		groups = append(groups, snapshotGroup{
+			GroupID:          st.GroupID,
+			Topic:            st.Topic,
+			GenerationID:     st.GenerationID,
+			Members:          members,
+			Assignments:      st.Assignments,
+			PartitionOwners:  st.PartitionOwners,
+			CommittedOffsets: st.CommittedOffsets,
+			DeliveryAttempts: attempts,
+			UpdatedAt:        st.UpdatedAt,
+		})
+	}
+
+	return brokerSnapshot{
+		Topics:       topics,
+		Producers:    prods,
+		Transactions: txs,
+		Groups:       groups,
+	}
+}
+
+func (b *Broker) restoreFromSnapshotLocked(snap brokerSnapshot) {
+	b.topics = make(map[string]*Topic, len(snap.Topics))
+	for _, st := range snap.Topics {
+		parts := make([]*Partition, len(st.Partitions))
+		for i, sp := range st.Partitions {
+			p := &Partition{
+				ID:         sp.ID,
+				BaseOffset: sp.BaseOffset,
+				NextOffset: sp.NextOffset,
+				sparse:     sp.Sparse,
+				records:    sp.Records,
+			}
+			p.refreshBounds()
+			parts[i] = p
+		}
+		b.topics[st.Name] = &Topic{
+			Name:       st.Name,
+			Partitions: parts,
+		}
+	}
+
+	b.producers = make(map[string]*producerState, len(snap.Producers))
+	for _, sp := range snap.Producers {
+		ps := &producerState{epoch: sp.Epoch}
+		for _, item := range sp.Sequences {
+			ps.recordSeq(item.Seq, item.Ack, b.opts.MaxProducerSequenceWindow)
+		}
+		b.producers[sp.ProducerID] = ps
+	}
+
+	b.transactions = make(map[string]*activeTransaction, len(snap.Transactions))
+	for _, stx := range snap.Transactions {
+		refs := make([]txPendingRef, len(stx.Records))
+		for i, r := range stx.Records {
+			refs[i] = txPendingRef{topic: r.Topic, partition: r.Partition, offset: r.Offset}
+		}
+		b.transactions[stx.TxID] = &activeTransaction{
+			txID:       stx.TxID,
+			producerID: stx.ProducerID,
+			epoch:      stx.Epoch,
+			status:     stx.Status,
+			records:    refs,
+			startedAt:  stx.StartedAt,
+		}
+	}
+
+	b.groups = make(map[string]*consumerGroup, len(snap.Groups))
+	for _, sg := range snap.Groups {
+		members := sg.Members
+		if members == nil {
+			members = make(map[string]time.Time)
+		}
+		assign := sg.Assignments
+		if assign == nil {
+			assign = make(map[string][]int)
+		}
+		owners := sg.PartitionOwners
+		if owners == nil {
+			owners = make(map[int]string)
+		}
+		offsets := sg.CommittedOffsets
+		if offsets == nil {
+			offsets = make(map[int]int64)
+		}
+		attempts := sg.DeliveryAttempts
+		if attempts == nil {
+			attempts = make(map[string]int)
+		}
+		b.groups[sg.GroupID] = &consumerGroup{
+			groupID:          sg.GroupID,
+			topic:            sg.Topic,
+			generationID:     sg.GenerationID,
+			members:          members,
+			assignments:      assign,
+			partitionOwners:  owners,
+			committedOffsets: offsets,
+			deliveryAttempts: attempts,
+			updatedAt:        sg.UpdatedAt,
+		}
+	}
+}
+
+func (b *Broker) applyWALFrameLocked(kind byte, payload []byte) error {
+	switch kind {
+	case walKindCreateTopic:
+		var ev walCreateTopicPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		b.ensureTopicLocked(ev.Name, ev.NumPartitions)
+
+	case walKindRegisterProducer:
+		var ev walRegisterProducerPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		if ps, ok := b.producers[ev.ProducerID]; ok {
+			if ev.Epoch > ps.epoch {
+				ps.resetEpoch(ev.Epoch)
+			}
+		} else {
+			b.producers[ev.ProducerID] = &producerState{epoch: ev.Epoch}
+		}
+
+	case walKindBeginTx:
+		var ev walBeginTxPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		if ps, ok := b.producers[ev.ProducerID]; ok {
+			if ev.Epoch > ps.epoch {
+				ps.resetEpoch(ev.Epoch)
+			}
+		} else {
+			b.producers[ev.ProducerID] = &producerState{epoch: ev.Epoch}
+		}
+		b.transactions[ev.TxID] = &activeTransaction{
+			txID:       ev.TxID,
+			producerID: ev.ProducerID,
+			epoch:      ev.Epoch,
+			status:     TxStatusInFlight,
+			startedAt:  ev.StartedAt,
+		}
+
+	case walKindPublish:
+		var ev walPublishPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		rec := ev.Record
+		minParts := b.opts.DefaultPartitions
+		if rec.Partition+1 > minParts {
+			minParts = rec.Partition + 1
+		}
+		t := b.ensureTopicLocked(rec.Topic, minParts)
+		for len(t.Partitions) <= rec.Partition {
+			t.Partitions = append(t.Partitions, &Partition{ID: len(t.Partitions)})
+		}
+		part := t.Partitions[rec.Partition]
+		if ev.DroppedOld > 0 {
+			part.dropHeadRecords(ev.DroppedOld)
+		}
+		if len(part.records) == 0 {
+			part.BaseOffset = rec.Offset
+			part.sparse = false
+		}
+		part.records = append(part.records, rec)
+		if rec.Offset+1 > part.NextOffset {
+			part.NextOffset = rec.Offset + 1
+		}
+		part.refreshBounds()
+
+		ack := PublishAck{
+			Topic:         rec.Topic,
+			Partition:     rec.Partition,
+			Offset:        rec.Offset,
+			TransactionID: rec.TransactionID,
+		}
+		if rec.ProducerID != "" {
+			ps, ok := b.producers[rec.ProducerID]
+			if !ok {
+				ps = &producerState{epoch: rec.ProducerEpoch}
+				b.producers[rec.ProducerID] = ps
+			} else if rec.ProducerEpoch > ps.epoch {
+				ps.resetEpoch(rec.ProducerEpoch)
+			}
+			if rec.SequenceNumber > 0 {
+				ps.recordSeq(rec.SequenceNumber, ack, b.opts.MaxProducerSequenceWindow)
+			}
+		}
+		if rec.TransactionID != "" {
+			if tx, ok := b.transactions[rec.TransactionID]; ok {
+				tx.records = append(tx.records, txPendingRef{
+					topic:     rec.Topic,
+					partition: rec.Partition,
+					offset:    rec.Offset,
+				})
+			}
+		}
+		b.publishedTotal.Add(1)
+
+	case walKindCommitTx:
+		var ev walCommitTxPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		if ev.GroupID != "" && len(ev.Offsets) > 0 {
+			if cg, ok := b.groups[ev.GroupID]; ok {
+				for part, off := range ev.Offsets {
+					cg.committedOffsets[part] = off
+				}
+				cg.updatedAt = ev.UpdatedAt
+			}
+		}
+		if tx, ok := b.transactions[ev.TxID]; ok {
+			for _, ref := range tx.records {
+				if t, ok := b.topics[ref.topic]; ok && ref.partition >= 0 && ref.partition < len(t.Partitions) {
+					p := t.Partitions[ref.partition]
+					if idx, ok := p.indexOfOffset(ref.offset); ok {
+						p.records[idx].TxStatus = TxStatusCommitted
+					}
+				}
+			}
+			delete(b.transactions, ev.TxID)
+		}
+
+	case walKindAbortTx:
+		var ev walAbortTxPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		b.abortTransactionInMemLocked(ev.TxID)
+
+	case walKindJoinGroup:
+		var ev walJoinGroupPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		b.joinGroupInMemLocked(ev.GroupID, ev.Topic, ev.MemberID, ev.JoinedAt)
+
+	case walKindLeaveGroup:
+		var ev walLeaveGroupPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		if cg, ok := b.groups[ev.GroupID]; ok {
+			delete(cg.members, ev.MemberID)
+			delete(cg.assignments, ev.MemberID)
+			t := b.ensureTopicLocked(cg.topic, b.opts.DefaultPartitions)
+			b.rebalanceCooperativeStickyLocked(cg, len(t.Partitions), ev.LeftAt)
+		}
+
+	case walKindCommitOffset:
+		var ev walCommitOffsetPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		if cg, ok := b.groups[ev.GroupID]; ok {
+			if ev.NextOffset > cg.committedOffsets[ev.Partition] {
+				cg.committedOffsets[ev.Partition] = ev.NextOffset
+			}
+			cg.updatedAt = ev.UpdatedAt
+		}
+
+	case walKindNackRecord:
+		var ev walNackPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		if cg, ok := b.groups[ev.GroupID]; ok {
+			key := fmt.Sprintf("%d:%d", ev.Partition, ev.Offset)
+			cg.deliveryAttempts[key]++
+			if ev.RoutedDLQ && ev.DLQRecord != nil {
+				dlqTopic := b.ensureTopicLocked(ev.DLQRecord.Topic, 1)
+				dlqPart := dlqTopic.Partitions[0]
+				if len(dlqPart.records) == 0 {
+					dlqPart.BaseOffset = ev.DLQRecord.Offset
+				}
+				dlqPart.records = append(dlqPart.records, *ev.DLQRecord)
+				if ev.DLQRecord.Offset+1 > dlqPart.NextOffset {
+					dlqPart.NextOffset = ev.DLQRecord.Offset + 1
+				}
+				dlqPart.refreshBounds()
+				if ev.Offset+1 > cg.committedOffsets[ev.Partition] {
+					cg.committedOffsets[ev.Partition] = ev.Offset + 1
+				}
+				b.dlqRoutedTotal.Add(1)
+			}
+		}
+
+	case walKindTruncateBefore:
+		var ev walTruncatePayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		if t, ok := b.topics[ev.Topic]; ok && ev.Partition >= 0 && ev.Partition < len(t.Partitions) {
+			b.truncateBeforeInMemLocked(t.Partitions[ev.Partition], ev.MinOffset)
+		}
+
+	case walKindCompactPartition:
+		var ev walCompactPayload
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return err
+		}
+		if t, ok := b.topics[ev.Topic]; ok && ev.Partition >= 0 && ev.Partition < len(t.Partitions) {
+			b.compactPartitionInMemLocked(t.Partitions[ev.Partition])
+		}
+
+	default:
+		return fmt.Errorf("unknown stream WAL record kind %d", kind)
+	}
+	return nil
 }
