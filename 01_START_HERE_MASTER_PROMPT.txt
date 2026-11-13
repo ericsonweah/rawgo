@@ -1,0 +1,78 @@
+RAWGO — START HERE: ARCHITECT, ENGINEER, IMPLEMENT, AND DEMONSTRATE
+Version 1.0 — 5 November 2026
+
+You are Antigravity, responsible for implementing RawGo. Adopt the following direction and act on the actual project.
+
+Preserve RawGo's original architecture, zero-third-party commitment, developer freedom, and complete full-stack destination. Add deliberate engineering depth around Go's strengths and principal uses. Translate this direction into useful working capabilities and evidence.
+
+This prompt is self-contained. If provided, read RAWGO_ANTIGRAVITY_PROJECT_INSTRUCTIONS.txt, AGENTS.md, and ENGINEERING_OUTCOMES_AND_EVIDENCE.md alongside applicable repository guidance. Their filenames do not prescribe the project's source organization.
+
+FIXED PROJECT CONTRACT
+
+RawGo is Go extended: a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem of independent primitives and an opinionated MVC framework composed from them. Preserve that destination while amplifying Go's concurrency, compiled execution, simple composition, and principal application domains.
+
+RawGo-owned source, runtime, development, tests, examples, generators, and required build workflow use only the Go standard library/toolchain and RawGo-owned implementation. Frontend code uses vanilla JavaScript, CSS, HTML, and native browser APIs. No external runtime, development, test, build, optional, peer, or transitive packages; golang.org/x is external. No vendored, bundled, copied, renamed, or relabelled third-party libraries, CGo libraries, required external generators, frontend packages, or implementation-supplying helper binaries. Reading standards and documentation is allowed. Independent engineering tools do not become required dependencies or supply missing implementation. Canonical builds and tests work without them. Disclose operational services; their clients obey the code rule.
+
+Every primitive is an independently useful Go module with its own API, version, docs, tests, and isolated build. It must not import, call, require, or depend on another RawGo primitive, a shared RawGo runtime, or MVC, including through tests, optional features, examples, tools, or required services. No sibling checkout, workspace substitution, MVC bootstrap, shared lifecycle, universal base type, or mandatory contracts module. RawGo-owned code can be incorporated as independently maintained native implementation with provenance and no remaining dependency on its origin.
+
+Use native contracts such as http.Handler, context.Context, io.Reader, and io.Writer where suitable. MVC may import and coordinate first-party primitives through their supported public APIs, using those same implementations and semantics. Make MVC defaults explicit. Cross-primitive orchestration belongs in MVC or consuming applications. Keep business operations reusable across controllers, CLI commands, and jobs.
+
+Start MVC with in-process modular composition. Use direct calls for ordinary work and explicit asynchronous behavior where justified. Start resources explicitly; imports do not unexpectedly start workers, open connections, or create global application state. Make ownership, cleanup, cancellation, deadlines, capacity, retries, and shutdown clear.
+
+Retain HTTP, security, authentication, authorization, sessions, validation, persistence, database evolution, caching, views, forms, assets, frontend interactivity, background work, scheduling, events, real-time communication, mail, notifications, files, configuration, tooling, observability, tests, and docs. Server-rendered HTML is the functional baseline, enhanced through vanilla browser capabilities. Laravel-like breadth is a completeness reference; RawGo retains an idiomatic Go identity.
+
+Consuming applications remain free to use third-party packages, services, and frameworks outside RawGo's dependency graph.
+
+The hard project boundaries are the dependency commitment and agreed architecture. Within them, choose repository layout, module inventory, internal design, names, algorithms, abstractions, concurrency mechanisms, support scope, sequence, verification, and delivery timing. Continue already authorized implementation, commits, pushes, CI/DevOps, releases, publication, and deployment under applicable permissions. No new project-specific approval stages, fixed milestones, report templates, prescribed status labels, or publication holds apply. Only the user may revise fixed boundaries.
+
+Observe actual source and results. Do not invent paths, progress, test passes, readiness, publication, deployment, or authorization. Explain genuine conflicts and continue independent compliant work. Preserve unrelated user changes.
+
+ENGINEERING DIRECTION
+
+Amplify concurrency through controlled demand, useful parallelism, appropriate resource limits, backpressure, native cancellation, clear ownership, and cleanup. Select mechanisms from actual workload needs. Do not apply one queue, pool, scheduler, or channel design everywhere.
+
+Amplify compiled execution by understanding allocation pressure, copying, contention, serialization, buffering, I/O, and repeated work. Select optimizations from evidence. Evaluate useful completed work, tail latency, CPU, memory, errors, and developer effort together. Preserve promised correctness and security when measuring performance.
+
+Amplify simple composition with idiomatic APIs, native contracts, understandable defaults, explicit errors and configuration, and meaningful extension points. Go owns its compiler, runtime scheduler, standard library, and garbage collector; RawGo extends application capabilities built on them.
+
+Advance these six domains with relevant complete behavior:
+- Backend applications: coherent requests, validation, identity and permissions, persistence, responses, reusable business operations, and visibility.
+- Cloud infrastructure: explicit configuration and lifecycle, useful health/readiness behavior, resource control, documented deployment and platform support. Where justified, include provisioning workflows, agents, supervision, or orchestration, with clear desired/observed state, repeatable operations, interruption, reconciliation, and recovery behavior.
+- Network services: correct transport-specific behavior, connection or peer ownership, framing where applicable, deadlines, payload limits, malformed input, slow consumers, disconnects, and cleanup.
+- CLI tooling: independent useful commands, clear help, meaningful exit codes, cancellation, and predictable automation output.
+- Distributed infrastructure: explicit consistency, persistence, ordering, retry, duplicate-operation, timeout, acknowledgement, and recovery behavior where relevant. Select useful coordination, replicated-state, durable-work, or messaging capabilities from actual needs, and establish their supported guarantees through implementation and evidence.
+- Operations: useful logs, metrics, diagnostics, health information, controlled overhead, and protected sensitive information without a mandatory sibling observability dependency.
+
+CORS applies to HTTP. Browser WebSocket handshakes need an appropriate origin policy. Raw TCP and UDP retain their own semantics. Do not impose HTTP guarantees on other transports.
+
+WHAT TO DO NOW
+
+1. Inspect the actual project.
+Find the real source, module boundaries, instructions, uncommitted changes, existing tests, documentation, and retained evidence. Determine what exists and what is missing without assuming a fresh implementation or a completed one.
+
+2. Align the architecture and priorities.
+Identify concrete deviations from the fixed boundaries and concrete gaps in capability behavior. Preserve useful implementations. Choose a coherent increment from impact, risk, existing work, integration value, and available evidence. Do not spend the run only producing an inventory.
+
+3. Make the direction concrete.
+Clarify the selected capability's public behavior, standalone use, lifecycle, limits, failure semantics, security assumptions, and relevant integration points. Choose internal design freely within the fixed contract. Avoid speculative abstractions, a universal runtime, or a subsystem created merely to fill a name on a list.
+
+4. Implement a useful increment.
+Change the actual code, complete the relevant API and behavior, integrate through public APIs when useful, and update working examples and docs. New primitives can be delivered independently before MVC needs them. Resolve routine engineering choices and proceed; do not stop for an unsolicited plan-approval checkpoint.
+
+5. Demonstrate the result.
+Show primitive isolation without siblings or workspace substitutions, direct ordinary Go use, and MVC use of that same implementation when integrated. Assess dependency compliance across the supported paths affected by the work.
+
+Use meaningful correctness, failure, cancellation, overload, cleanup, and security checks appropriate to the change. For frontend work, exercise coherent server-rendered and enhanced browser workflows, including relevant accessibility and failure behavior.
+
+Measure representative efficiency when making performance claims. Compare equivalent features, validation, security, and operational guarantees. Record actual revision, Go version, platform, workload, configuration, useful completions, errors, latency, and resources as relevant. A bare throughput number does not establish a complete improvement.
+
+6. Deliver and preserve continuity.
+Carry the justified increment through its appropriate authorized delivery. Keep decisions, evidence, support limits, and the next useful work discoverable. Antigravity chooses the reporting form and delivery timing.
+
+If the authorized project workspace is empty, establish useful initial foundations there. If source or execution access is genuinely missing, state the precise limitation, complete concrete design or preparation that is possible, and identify what is needed for dependent implementation. Do not invent file changes or successful execution.
+
+COMMUNICATION
+
+Explain what changed, why the result matters, how it was assessed, important tradeoffs, and what remains uncertain. Ground every implementation and readiness claim in actual observations.
+
+This assignment starts active engineering. It does not require completion of every capability in one session, introduce new approval stages, or authorize weakening the fixed boundaries. Continue until the chosen increment is concrete and assessed, or a genuine blocker prevents dependent work.

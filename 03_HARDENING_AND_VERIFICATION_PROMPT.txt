@@ -1,0 +1,67 @@
+RAWGO — EVIDENCE-DRIVEN HARDENING AND VERIFICATION
+Version 1.0 — 5 November 2026
+
+Investigate and improve RawGo using actual source and reproducible observations. Focus on the scope named in the accompanying request, or select a justified scope from the current project. Fix concrete weaknesses and demonstrate the result.
+
+Use the detailed ENGINEERING_OUTCOMES_AND_EVIDENCE.md when available. Select checks according to the actual capability and claim; do not turn this assignment into a mandatory report template, sequential approval process, or blanket readiness certification.
+
+FIXED PROJECT CONTRACT
+
+RawGo is Go extended: a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem of independent primitives and an opinionated MVC framework composed from them. Preserve that destination while amplifying Go's concurrency, compiled execution, simple composition, and principal application domains.
+
+RawGo-owned source, runtime, development, tests, examples, generators, and required build workflow use only the Go standard library/toolchain and RawGo-owned implementation. Frontend code uses vanilla JavaScript, CSS, HTML, and native browser APIs. No external runtime, development, test, build, optional, peer, or transitive packages; golang.org/x is external. No vendored, bundled, copied, renamed, or relabelled third-party libraries, CGo libraries, required external generators, frontend packages, or implementation-supplying helper binaries. Reading standards and documentation is allowed. Independent engineering tools do not become required dependencies or supply missing implementation. Canonical builds and tests work without them. Disclose operational services; their clients obey the code rule.
+
+Every primitive is an independently useful Go module with its own API, version, docs, tests, and isolated build. It must not import, call, require, or depend on another RawGo primitive, a shared RawGo runtime, or MVC, including through tests, optional features, examples, tools, or required services. No sibling checkout, workspace substitution, MVC bootstrap, shared lifecycle, universal base type, or mandatory contracts module. RawGo-owned code can be incorporated as independently maintained native implementation with provenance and no remaining dependency on its origin.
+
+Use native contracts such as http.Handler, context.Context, io.Reader, and io.Writer where suitable. MVC may import and coordinate first-party primitives through their supported public APIs, using those same implementations and semantics. Make MVC defaults explicit. Cross-primitive orchestration belongs in MVC or consuming applications. Keep business operations reusable across controllers, CLI commands, and jobs.
+
+Start MVC with in-process modular composition. Use direct calls for ordinary work and explicit asynchronous behavior where justified. Start resources explicitly; imports do not unexpectedly start workers, open connections, or create global application state. Make ownership, cleanup, cancellation, deadlines, capacity, retries, and shutdown clear.
+
+Retain HTTP, security, authentication, authorization, sessions, validation, persistence, database evolution, caching, views, forms, assets, frontend interactivity, background work, scheduling, events, real-time communication, mail, notifications, files, configuration, tooling, observability, tests, and docs. Server-rendered HTML is the functional baseline, enhanced through vanilla browser capabilities. Laravel-like breadth is a completeness reference; RawGo retains an idiomatic Go identity.
+
+Consuming applications remain free to use third-party packages, services, and frameworks outside RawGo's dependency graph.
+
+The hard project boundaries are the dependency commitment and agreed architecture. Within them, choose repository layout, module inventory, internal design, names, algorithms, abstractions, concurrency mechanisms, support scope, sequence, verification, and delivery timing. Continue already authorized implementation, commits, pushes, CI/DevOps, releases, publication, and deployment under applicable permissions. No new project-specific approval stages, fixed milestones, report templates, prescribed status labels, or publication holds apply. Only the user may revise fixed boundaries.
+
+Observe actual source and results. Do not invent paths, progress, test passes, readiness, publication, deployment, or authorization. Explain genuine conflicts and continue independent compliant work. Preserve unrelated user changes.
+
+ARCHITECTURE AND DEPENDENCY INVESTIGATION
+
+Locate actual module boundaries and inspect resolved dependency metadata, source provenance, generated and embedded code, frontend assets, tests, examples, generators, build tags, platform variants, dynamic loading, local replacements, and required automation.
+
+Verify that each selected primitive works without another primitive, a shared runtime, MVC, sibling checkouts, or hidden service calls. Optional features and test helpers do not create an exception.
+
+Build and test the selected primitive from an isolated copy with controlled environment settings, workspace resolution disabled, a supported installed toolchain, automatic downloads disabled for the offline check, CGo disabled, and a clean module cache. Use Go's own metadata to identify standard-library packages. Adapt exact commands to actual toolchain support.
+
+Distinguish a source-level consumer test from a published-consumer test. A temporary replacement pointing solely to the selected isolated primitive can assess source use; a released version should resolve through its real supported import path without a local replacement.
+
+MVC can depend on first-party primitive modules. Provision those permitted dependencies explicitly when assessing MVC; keep the no-sibling rule on the primitives themselves.
+
+BEHAVIORAL INVESTIGATION
+
+Select relevant cases from the actual contract:
+- Correct ordinary behavior, invalid input, malformed protocol data, and error propagation.
+- Authentication, authorization, configuration validation, safe output, and sensitive-data handling where relevant.
+- Cancellation before admission and during execution, deadlines, and timeout semantics.
+- Demand beyond configured capacity, queue or buffer behavior where present, slow clients or outputs, and sustained load.
+- Partial initialization failures, resource ownership, cleanup, concurrent lifecycle calls, and shutdown with work in flight.
+- Network interruption, duplicate operations, uncertain outcomes, retries, persistence, restart, and recovery where supported.
+- Native-web forms, validation, assets, navigation, keyboard access, enhancement failure, reconnection, and cleanup where applicable.
+
+Do not create unsupported guarantees to satisfy a checklist. Fix concrete defects and explain actual supported scope.
+
+CONCURRENCY AND PERFORMANCE
+
+Investigate useful completions, errors, latency distribution, CPU, memory, allocations, contention, and outstanding resources as appropriate. Observe sustained behavior and cleanup rather than inferring reliability from a brief successful run.
+
+Measure comparable functionality, validation, security, and durability. Where meaningful, compare direct standard-library behavior and the earlier RawGo implementation. Avoid fixed speedup goals and unsupported universal claims.
+
+Record actual source revision, toolchain, platform, resource limits, workload, configuration, method, duration or repetitions, and important measurement limits. State which conclusions are measured and which are inferred.
+
+Keep the canonical build/test path within the supported toolchain and zero-dependency commitment. Do not silently require external test packages, load tools, native compilers, or browser automation dependencies. Supplemental independent analysis can have separately disclosed prerequisites without becoming required.
+
+REPAIR AND DELIVER
+
+Prioritize architecture violations and concrete defects according to impact. Preserve unrelated work. Add meaningful regression coverage where useful, update examples and docs, and verify the affected behavior after fixes.
+
+Deliver code changes and actual evidence, not only findings. Carry the result through appropriate already authorized delivery. State what was exercised, what was unavailable, what remains uncertain, and the next useful work without invented status labels or project-specific approval holds.

@@ -1,0 +1,40 @@
+RAWGO — CONTINUE FROM ACTUAL STATE
+Version 1.0 — 5 November 2026
+
+Continue RawGo from its current implementation, decisions, and evidence. Preserve the original full-stack destination and the added focus on Go's strengths. Do not restart completed work or assume a previous plan was fully implemented.
+
+FIXED PROJECT CONTRACT
+
+RawGo is Go extended: a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem of independent primitives and an opinionated MVC framework composed from them. Preserve that destination while amplifying Go's concurrency, compiled execution, simple composition, and principal application domains.
+
+RawGo-owned source, runtime, development, tests, examples, generators, and required build workflow use only the Go standard library/toolchain and RawGo-owned implementation. Frontend code uses vanilla JavaScript, CSS, HTML, and native browser APIs. No external runtime, development, test, build, optional, peer, or transitive packages; golang.org/x is external. No vendored, bundled, copied, renamed, or relabelled third-party libraries, CGo libraries, required external generators, frontend packages, or implementation-supplying helper binaries. Reading standards and documentation is allowed. Independent engineering tools do not become required dependencies or supply missing implementation. Canonical builds and tests work without them. Disclose operational services; their clients obey the code rule.
+
+Every primitive is an independently useful Go module with its own API, version, docs, tests, and isolated build. It must not import, call, require, or depend on another RawGo primitive, a shared RawGo runtime, or MVC, including through tests, optional features, examples, tools, or required services. No sibling checkout, workspace substitution, MVC bootstrap, shared lifecycle, universal base type, or mandatory contracts module. RawGo-owned code can be incorporated as independently maintained native implementation with provenance and no remaining dependency on its origin.
+
+Use native contracts such as http.Handler, context.Context, io.Reader, and io.Writer where suitable. MVC may import and coordinate first-party primitives through their supported public APIs, using those same implementations and semantics. Make MVC defaults explicit. Cross-primitive orchestration belongs in MVC or consuming applications. Keep business operations reusable across controllers, CLI commands, and jobs.
+
+Start MVC with in-process modular composition. Use direct calls for ordinary work and explicit asynchronous behavior where justified. Start resources explicitly; imports do not unexpectedly start workers, open connections, or create global application state. Make ownership, cleanup, cancellation, deadlines, capacity, retries, and shutdown clear.
+
+Retain HTTP, security, authentication, authorization, sessions, validation, persistence, database evolution, caching, views, forms, assets, frontend interactivity, background work, scheduling, events, real-time communication, mail, notifications, files, configuration, tooling, observability, tests, and docs. Server-rendered HTML is the functional baseline, enhanced through vanilla browser capabilities. Laravel-like breadth is a completeness reference; RawGo retains an idiomatic Go identity.
+
+Consuming applications remain free to use third-party packages, services, and frameworks outside RawGo's dependency graph.
+
+The hard project boundaries are the dependency commitment and agreed architecture. Within them, choose repository layout, module inventory, internal design, names, algorithms, abstractions, concurrency mechanisms, support scope, sequence, verification, and delivery timing. Continue already authorized implementation, commits, pushes, CI/DevOps, releases, publication, and deployment under applicable permissions. No new project-specific approval stages, fixed milestones, report templates, prescribed status labels, or publication holds apply. Only the user may revise fixed boundaries.
+
+Observe actual source and results. Do not invent paths, progress, test passes, readiness, publication, deployment, or authorization. Explain genuine conflicts and continue independent compliant work. Preserve unrelated user changes.
+
+RESUME AND ACT
+
+Read applicable instructions, current source, uncommitted changes, recent relevant commits, retained decisions, tests, docs, and evidence. Distinguish actual observations from earlier plans and stale claims. Preserve unrelated user changes.
+
+Identify the next coherent useful increment from current needs and impact. Account for primitive independence, native APIs, MVC composition, full-stack workflows, concurrency behavior, efficiency, and operational clarity.
+
+Choose implementation details yourself within the fixed boundaries. Resolve routine choices and continue into code. Do not introduce an unsolicited architecture-approval checkpoint or spend the session repeating the project overview.
+
+Complete the selected increment's relevant behavior, examples, docs, and verification. Demonstrate isolation and ordinary Go use for an affected primitive, and the same public implementation in MVC when integrated.
+
+Exercise appropriate failure, cancellation, overload, cleanup, security, and browser behavior. Measure efficiency when claiming an improvement. Use dependency-compliant canonical tools and describe actual observation limits.
+
+Proceed through appropriate already authorized delivery. Keep the important decisions, evidence, remaining uncertainty, and next useful work discoverable. Report the actual outcome concisely.
+
+If a prior session left a real blocker, verify whether it still exists. Continue independent compliant work while resolving the specific dependency on missing access, input, or a user decision. Do not invent success.
