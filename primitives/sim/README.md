@@ -30,6 +30,10 @@
 - **Queueing & Capacity (`sim.go`)**: Analytical Erlang-C $M/M/c$ (`SolveMMc`), Gunther's Universal Scalability Law (`EvaluateUSL`), and priority-heap discrete-event simulator (`SimulateMMcQueue`).
 - **ODE & Continuum Fluid/Conservation Solvers**: Classical RK4 / Dormand-Prince ODE integration (`ode_dynamics.go`), 1D Finite-Volume conservation laws (`fvm_conservation.go`), D2Q9 Lattice Boltzmann flow (`lbm_flow.go`), Smoothed Particle Hydrodynamics (`sph_fluid.go`), and Biot-Savart vortex dynamics (`vortex_biotsavart.go`).
 
+### 6. Checkpointed Pontryagin Adjoint ODE Sensitivity & Pure-Go NUTS/HMC (`adjoint_and_nuts.go`)
+- **Checkpointed Pontryagin Adjoint (`SolveODEAdjointSensitivity`)**: Integrates $\dot{x} = f(t, x, \theta)$ storing only $O(\sqrt{N})$ coarse forward state checkpoints (`CheckpointsStored`, `MaxSegmentBuffer`), reconstructs local $\le \lceil\sqrt{N}\rceil$-step segments during the backward Hager–Pontryagin costate sweep $\dot{\lambda} = -(\partial_x f)^\top \lambda$ with discrete observation jumps, and returns exact parameter sensitivities $d\mathcal{L}/d\theta$ and initial-state costate $\lambda(t_0) = d\mathcal{L}/dx(t_0)$.
+- **Hoffman–Gelman (2014) No-U-Turn Sampler (`SampleNUTS`) & Hamiltonian Monte Carlo (`SampleHMC`)**: Symplectic leapfrog trajectories, Algorithm 4 initial $\epsilon$ heuristic, Nesterov dual-averaging warmup adaptation, Welford windowed diagonal metric $M^{-1}$ adaptation, balanced binary trajectory doubling with metric-aware generalized U-turn criterion, deterministic `SplitMix64` multi-chain execution, **Vehtari–Gelman Split-$\hat{R}$**, **Geyer Initial Positive Sequence `ESS`**, and Hamiltonian divergence tracking.
+
 ---
 
 ## Isolated Verification

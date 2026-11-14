@@ -14,13 +14,14 @@ var (
 )
 
 // SolveRequest configures Sanjay Mehrotra's (1992) Predictor-Corrector Primal-Dual Path-Following
-// Interior-Point solver for Linear and Separable Convex Quadratic Programs:
+// Interior-Point solver for Linear, Separable Quadratic, and General Dense Convex Quadratic Programs:
 //
-//	minimize    c^T x + 0.5 * x^T diag(q) x
+//	minimize    c^T x + 0.5 * x^T Q x
 //	subject to  A_eq x = b_eq,  A_ineq x <= b_ineq,  x >= 0.
 type SolveRequest struct {
 	C             []float64   `json:"c"`                        // n-vector linear objective coefficients
 	QDiag         []float64   `json:"q_diag,omitempty"`         // optional n-vector >= 0 diagonal quadratic weights
+	QDense        [][]float64 `json:"q_dense,omitempty"`        // optional n x n symmetric PSD Hessian matrix
 	AEq           [][]float64 `json:"a_eq,omitempty"`           // m_eq x n equality constraint matrix
 	BEq           []float64   `json:"b_eq,omitempty"`           // m_eq equality RHS
 	AIneq         [][]float64 `json:"a_ineq,omitempty"`         // m_ineq x n <= inequality constraint matrix
@@ -243,6 +244,7 @@ func Solve(req SolveRequest) (SolveResult, error) {
 		}
 	}
 	hasQP := false
+	hasDenseQP := false
 	qOrig := make([]float64, nOrig)
 	if len(req.QDiag) > 0 {
 		if len(req.QDiag) != nOrig {
@@ -256,6 +258,40 @@ func Solve(req SolveRequest) (SolveResult, error) {
 			if v > 0 {
 				hasQP = true
 			}
+		}
+	}
+	if len(req.QDense) > 0 {
+		if len(req.QDense) != nOrig {
+			return SolveResult{}, ErrInvalidProgram
+		}
+		for i := 0; i < nOrig; i++ {
+			if len(req.QDense[i]) != nOrig {
+				return SolveResult{}, ErrInvalidProgram
+			}
+			for j := 0; j < nOrig; j++ {
+				v := req.QDense[i][j]
+				if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v-req.QDense[j][i]) > 1e-10 {
+					return SolveResult{}, ErrInvalidProgram
+				}
+				if i == j && v < -1e-14 {
+					return SolveResult{}, ErrInvalidProgram
+				}
+				if math.Abs(v) > 0 {
+					hasQP = true
+					if i != j {
+						hasDenseQP = true
+					}
+				}
+			}
+		}
+		qCheck := make([][]float64, nOrig)
+		for i := 0; i < nOrig; i++ {
+			qCheck[i] = make([]float64, nOrig)
+			copy(qCheck[i], req.QDense[i])
+			qCheck[i][i] += qOrig[i]
+		}
+		if _, psd := choleskyFactor(qCheck, 1e-10); !psd {
+			return SolveResult{}, fmt.Errorf("%w: QDense must be symmetric positive semidefinite", ErrInvalidProgram)
 		}
 	}
 
@@ -288,6 +324,38 @@ func Solve(req SolveRequest) (SolveResult, error) {
 	copy(c, req.C)
 	q := make([]float64, n)
 	copy(q, qOrig)
+	var qFull [][]float64
+	if hasDenseQP || len(req.QDense) > 0 {
+		qFull = make([][]float64, n)
+		for i := 0; i < n; i++ {
+			qFull[i] = make([]float64, n)
+		}
+		for i := 0; i < nOrig; i++ {
+			for j := 0; j < nOrig; j++ {
+				qFull[i][j] = req.QDense[i][j]
+			}
+			qFull[i][i] += qOrig[i]
+			q[i] = qFull[i][i]
+		}
+	}
+
+	evalQx := func(vec []float64) []float64 {
+		out := make([]float64, n)
+		if qFull != nil {
+			for i := 0; i < nOrig; i++ {
+				var acc float64
+				for j := 0; j < nOrig; j++ {
+					acc += qFull[i][j] * vec[j]
+				}
+				out[i] = acc
+			}
+			return out
+		}
+		for j := 0; j < n; j++ {
+			out[j] = q[j] * vec[j]
+		}
+		return out
+	}
 
 	a := make([][]float64, m)
 	b := make([]float64, m)
@@ -333,13 +401,14 @@ func Solve(req SolveRequest) (SolveResult, error) {
 			rb[i] = b[i] - ax
 		}
 		// Dual residual rc = c + Q x - A^T y - s
+		qx := evalQx(x)
 		rc := make([]float64, n)
 		for j := 0; j < n; j++ {
 			var aty float64
 			for i := 0; i < m; i++ {
 				aty += a[i][j] * y[i]
 			}
-			rc[j] = c[j] + q[j]*x[j] - aty - s[j]
+			rc[j] = c[j] + qx[j] - aty - s[j]
 		}
 		var xsDot float64
 		for j := 0; j < n; j++ {
@@ -353,67 +422,144 @@ func Solve(req SolveRequest) (SolveResult, error) {
 			break
 		}
 
-		// Scaling theta_j = 1 / (s_j / x_j + q_j) = x_j / (s_j + q_j * x_j)
-		theta := make([]float64, n)
-		for j := 0; j < n; j++ {
-			denom := s[j] + q[j]*x[j]
-			if denom < 1e-30 {
-				denom = 1e-30
+		var solveKKT func(rxs []float64) ([]float64, []float64, []float64)
+		if qFull != nil {
+			// Dense PSD Hessian H = Q + X^{-1} S > 0
+			hMat := make([][]float64, n)
+			for i := 0; i < n; i++ {
+				hMat[i] = make([]float64, n)
+				copy(hMat[i], qFull[i])
+				hMat[i][i] += s[i] / math.Max(x[i], 1e-30)
 			}
-			theta[j] = x[j] / denom
-		}
-
-		// Normal matrix M = A Theta A^T
-		mMat := make([][]float64, m)
-		for i := 0; i < m; i++ {
-			mMat[i] = make([]float64, m)
-			for k := 0; k <= i; k++ {
-				var acc float64
-				for j := 0; j < n; j++ {
-					acc += a[i][j] * theta[j] * a[k][j]
+			var cholH [][]float64
+			var okH bool
+			for _, reg := range []float64{1e-13, 1e-11, 1e-9, 1e-7} {
+				if cholH, okH = choleskyFactor(hMat, reg); okH {
+					break
 				}
-				mMat[i][k] = acc
-				mMat[k][i] = acc
 			}
-		}
-
-		var chol [][]float64
-		var ok bool
-		for _, reg := range []float64{1e-13, 1e-11, 1e-9, 1e-7} {
-			if chol, ok = choleskyFactor(mMat, reg); ok {
-				break
+			if !okH {
+				return SolveResult{}, ErrNonConvergent
 			}
-		}
-		if !ok {
-			return SolveResult{}, ErrNonConvergent
-		}
-
-		solveKKT := func(rxs []float64) ([]float64, []float64, []float64) {
-			// rhs_y = rb + A Theta (rc - X^-1 rxs)
-			rhsY := make([]float64, m)
-			tmp := make([]float64, n)
-			for j := 0; j < n; j++ {
-				tmp[j] = rc[j] - rxs[j]/x[j]
-			}
+			// Compute H^{-1} A^T columns (m vectors of length n) and M = A H^{-1} A^T
+			hInvAT := make([][]float64, m)
 			for i := 0; i < m; i++ {
-				acc := rb[i]
+				hInvAT[i] = choleskySolve(cholH, a[i])
+			}
+			mMat := make([][]float64, m)
+			for i := 0; i < m; i++ {
+				mMat[i] = make([]float64, m)
+				for k := 0; k <= i; k++ {
+					var acc float64
+					for j := 0; j < n; j++ {
+						acc += a[i][j] * hInvAT[k][j]
+					}
+					mMat[i][k] = acc
+					mMat[k][i] = acc
+				}
+			}
+			var cholM [][]float64
+			var okM bool
+			for _, reg := range []float64{1e-13, 1e-11, 1e-9, 1e-7} {
+				if cholM, okM = choleskyFactor(mMat, reg); okM {
+					break
+				}
+			}
+			if !okM {
+				return SolveResult{}, ErrNonConvergent
+			}
+			solveKKT = func(rxs []float64) ([]float64, []float64, []float64) {
+				tmp := make([]float64, n)
 				for j := 0; j < n; j++ {
-					acc += a[i][j] * theta[j] * tmp[j]
+					tmp[j] = rc[j] - rxs[j]/x[j]
 				}
-				rhsY[i] = acc
-			}
-			dy := choleskySolve(chol, rhsY)
-			dx := make([]float64, n)
-			ds := make([]float64, n)
-			for j := 0; j < n; j++ {
-				var atdy float64
+				hInvTmp := choleskySolve(cholH, tmp)
+				rhsY := make([]float64, m)
 				for i := 0; i < m; i++ {
-					atdy += a[i][j] * dy[i]
+					acc := rb[i]
+					for j := 0; j < n; j++ {
+						acc += a[i][j] * hInvTmp[j]
+					}
+					rhsY[i] = acc
 				}
-				dx[j] = theta[j] * (atdy - tmp[j])
-				ds[j] = (rxs[j] - s[j]*dx[j]) / x[j]
+				dy := choleskySolve(cholM, rhsY)
+				atdyMinusTmp := make([]float64, n)
+				for j := 0; j < n; j++ {
+					var atdy float64
+					for i := 0; i < m; i++ {
+						atdy += a[i][j] * dy[i]
+					}
+					atdyMinusTmp[j] = atdy - tmp[j]
+				}
+				dx := choleskySolve(cholH, atdyMinusTmp)
+				ds := make([]float64, n)
+				for j := 0; j < n; j++ {
+					ds[j] = (rxs[j] - s[j]*dx[j]) / x[j]
+				}
+				return dx, dy, ds
 			}
-			return dx, dy, ds
+		} else {
+			// Scaling theta_j = 1 / (s_j / x_j + q_j) = x_j / (s_j + q_j * x_j)
+			theta := make([]float64, n)
+			for j := 0; j < n; j++ {
+				denom := s[j] + q[j]*x[j]
+				if denom < 1e-30 {
+					denom = 1e-30
+				}
+				theta[j] = x[j] / denom
+			}
+
+			// Normal matrix M = A Theta A^T
+			mMat := make([][]float64, m)
+			for i := 0; i < m; i++ {
+				mMat[i] = make([]float64, m)
+				for k := 0; k <= i; k++ {
+					var acc float64
+					for j := 0; j < n; j++ {
+						acc += a[i][j] * theta[j] * a[k][j]
+					}
+					mMat[i][k] = acc
+					mMat[k][i] = acc
+				}
+			}
+
+			var chol [][]float64
+			var ok bool
+			for _, reg := range []float64{1e-13, 1e-11, 1e-9, 1e-7} {
+				if chol, ok = choleskyFactor(mMat, reg); ok {
+					break
+				}
+			}
+			if !ok {
+				return SolveResult{}, ErrNonConvergent
+			}
+
+			solveKKT = func(rxs []float64) ([]float64, []float64, []float64) {
+				rhsY := make([]float64, m)
+				tmp := make([]float64, n)
+				for j := 0; j < n; j++ {
+					tmp[j] = rc[j] - rxs[j]/x[j]
+				}
+				for i := 0; i < m; i++ {
+					acc := rb[i]
+					for j := 0; j < n; j++ {
+						acc += a[i][j] * theta[j] * tmp[j]
+					}
+					rhsY[i] = acc
+				}
+				dy := choleskySolve(chol, rhsY)
+				dx := make([]float64, n)
+				ds := make([]float64, n)
+				for j := 0; j < n; j++ {
+					var atdy float64
+					for i := 0; i < m; i++ {
+						atdy += a[i][j] * dy[i]
+					}
+					dx[j] = theta[j] * (atdy - tmp[j])
+					ds[j] = (rxs[j] - s[j]*dx[j]) / x[j]
+				}
+				return dx, dy, ds
+			}
 		}
 
 		// 1. Predictor (affine-scaling) step: rxs_aff = -X s
@@ -480,20 +626,21 @@ func Solve(req SolveRequest) (SolveResult, error) {
 		}
 		rb[i] = b[i] - ax
 	}
+	qxFinal := evalQx(x)
 	rc := make([]float64, n)
 	for j := 0; j < n; j++ {
 		var aty float64
 		for i := 0; i < m; i++ {
 			aty += a[i][j] * y[i]
 		}
-		rc[j] = c[j] + q[j]*x[j] - aty - s[j]
+		rc[j] = c[j] + qxFinal[j] - aty - s[j]
 	}
 
 	var primalObj, quadTerm, xsDot, maxPairXS float64
 	minX, minS := math.Inf(1), math.Inf(1)
 	for j := 0; j < n; j++ {
 		primalObj += c[j] * x[j]
-		quadTerm += 0.5 * q[j] * x[j] * x[j]
+		quadTerm += 0.5 * x[j] * qxFinal[j]
 		xs := math.Abs(x[j] * s[j])
 		xsDot += xs
 		if xs > maxPairXS {

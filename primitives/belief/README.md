@@ -1,3 +1,5 @@
-# `github.com/ericsonweah/rawgo/primitives/belief`
+# `primitives/belief` (`v0.2.0`) — Dempster–Shafer Evidence Fusion & Alchourrón–Gärdenfors–Makinson (`AGM`) Belief Revision
 
-Zero-dependency Dempster-Shafer Theory of Evidence (`BPA` Mass Functions $m: 2^\Omega \to [0,1]$), Belief/Plausibility Intervals $[\operatorname{Bel}(A), \operatorname{Pl}(A)]$, Dempster's Rule of Combination ($m_1 \oplus m_2$ with conflict $K$), Yager's Modified Rule, and Smets Pignistic Probability Transform ($\operatorname{BetP}$).
+Zero-dependency standalone Go formal epistemology primitive providing:
+- **Dempster–Shafer Theory of Evidence (`FuseEvidence`)**: Basic Probability Assignments ($m: 2^\Omega \to [0,1]$), Belief/Plausibility intervals $[\operatorname{Bel}(A), \operatorname{Pl}(A)]$, Dempster's Rule of Combination ($m_1 \oplus m_2$), Yager's Modified Rule, and Smets Pignistic Probability Transform ($\operatorname{BetP}$).
+- **Alchourrón–Gärdenfors–Makinson (`AGM`) Belief Contraction & Revision (`ReviseAGM`)**: Grove's (1988) System-of-Spheres total preorder induced by stratified leximin epistemic entrenchment ($e_i \in [0,1]$), belief contraction ($K \div \varphi$), belief revision ($K * \varphi$), conflicting RAG chunk consolidation, provenance-preserving retraction reports (`RetractedBelief`), and machine verification of all **8 AGM Revision Postulates (`K*1`–`K*8`)** plus the **Levi** and **Harper** identities.

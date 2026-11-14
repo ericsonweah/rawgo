@@ -55,28 +55,34 @@ type IDLAtom struct {
 	Bound int64  `json:"bound"`
 }
 
-// FormulaRequest specifies a hybrid Boolean + QF_EUF + QF_IDL SMT formula.
+// FormulaRequest specifies a hybrid Boolean + QF_EUF + QF_IDL + QF_LRA + QF_LIA SMT formula.
 type FormulaRequest struct {
 	Name       string    `json:"name,omitempty"`
 	NumVars    int       `json:"num_vars"`
 	Clauses    [][]int   `json:"clauses"`
 	EUFAtoms   []EUFAtom `json:"euf_atoms,omitempty"`
 	IDLAtoms   []IDLAtom `json:"idl_atoms,omitempty"`
+	LRAAtoms   []LRAAtom `json:"lra_atoms,omitempty"`
+	IntVars    []string  `json:"int_vars,omitempty"`
 	MaxTLemmas int       `json:"max_t_lemmas,omitempty"`
 }
 
-// Result reports satisfiability, Boolean/integer/congruence models, learned T-lemmas,
-// and independent certificate verification (model check on SAT; T-lemma validity check on UNSAT).
+// Result reports satisfiability, Boolean/integer/rational/congruence models, learned T-lemmas,
+// Farkas dual certificates (when UNSAT under LRA), and independent certificate verification.
 type Result struct {
-	Name                string           `json:"name,omitempty"`
-	Satisfiable         bool             `json:"satisfiable"`
-	BoolModel           map[int]bool     `json:"bool_model,omitempty"`
-	IntModel            map[string]int64 `json:"int_model,omitempty"`
-	EUFClasses          map[string]int   `json:"euf_classes,omitempty"`
-	TheoryLemmasLearned int              `json:"theory_lemmas_learned"`
-	TheoryLemmas        [][]int          `json:"theory_lemmas,omitempty"`
-	DPLLCalls           int              `json:"dpll_calls"`
-	CertificateVerified bool             `json:"certificate_verified"`
+	Name                string             `json:"name,omitempty"`
+	Satisfiable         bool               `json:"satisfiable"`
+	BoolModel           map[int]bool       `json:"bool_model,omitempty"`
+	IntModel            map[string]int64   `json:"int_model,omitempty"`
+	RatModel            map[string]string  `json:"rat_model,omitempty"`
+	EUFClasses          map[string]int     `json:"euf_classes,omitempty"`
+	TheoryLemmasLearned int                `json:"theory_lemmas_learned"`
+	TheoryLemmas        [][]int            `json:"theory_lemmas,omitempty"`
+	Farkas              *FarkasCertificate `json:"farkas,omitempty"`
+	LIACutsGenerated    int                `json:"lia_cuts_generated,omitempty"`
+	LIABranchesExplored int                `json:"lia_branches_explored,omitempty"`
+	DPLLCalls           int                `json:"dpll_calls"`
+	CertificateVerified bool               `json:"certificate_verified"`
 }
 
 func absLit(x int) int {
@@ -529,6 +535,37 @@ func Solve(req FormulaRequest) (Result, error) {
 			return Result{}, fmt.Errorf("smt: IDL atom var %d out of range", a.Var)
 		}
 	}
+	for _, a := range req.LRAAtoms {
+		if a.Var <= 0 || a.Var > req.NumVars {
+			return Result{}, fmt.Errorf("smt: LRA atom var %d out of range", a.Var)
+		}
+	}
+
+	effectiveLRAAtoms := req.LRAAtoms
+	effectiveIntVars := append([]string(nil), req.IntVars...)
+	if len(req.LRAAtoms) > 0 && len(req.IDLAtoms) > 0 {
+		effectiveLRAAtoms = append([]LRAAtom(nil), req.LRAAtoms...)
+		seenInt := make(map[string]bool, len(effectiveIntVars))
+		for _, iv := range effectiveIntVars {
+			seenInt[strings.TrimSpace(iv)] = true
+		}
+		for _, idl := range req.IDLAtoms {
+			effectiveLRAAtoms = append(effectiveLRAAtoms, LRAAtom{
+				Var: idl.Var,
+				Terms: []LinearTerm{
+					{Var: idl.X, Coeff: "1"},
+					{Var: idl.Y, Coeff: "-1"},
+				},
+				RHS: fmt.Sprintf("%d", idl.Bound),
+			})
+			for _, vn := range []string{idl.X, idl.Y} {
+				if !seenInt[vn] {
+					seenInt[vn] = true
+					effectiveIntVars = append(effectiveIntVars, vn)
+				}
+			}
+		}
+	}
 
 	maxLemmas := req.MaxTLemmas
 	if maxLemmas <= 0 {
@@ -547,6 +584,9 @@ func Solve(req FormulaRequest) (Result, error) {
 	}
 
 	var learned [][]int
+	var lastFarkas *FarkasCertificate
+	totalCuts := 0
+	totalBranches := 0
 	dpllCalls := 0
 
 	for step := 0; step <= maxLemmas; step++ {
@@ -554,12 +594,15 @@ func Solve(req FormulaRequest) (Result, error) {
 		sat, bModel := solveBooleanCNF(req.NumVars, workClauses)
 		if !sat {
 			// Verify every learned T-lemma is genuinely T-unsatisfiable when negated!
-			certOK := verifyLearnedLemmas(req, dag, learned)
+			certOK := verifyLearnedLemmas(req, effectiveLRAAtoms, effectiveIntVars, dag, learned)
 			return Result{
 				Name:                req.Name,
 				Satisfiable:         false,
 				TheoryLemmasLearned: len(learned),
 				TheoryLemmas:        learned,
+				Farkas:              lastFarkas,
+				LIACutsGenerated:    totalCuts,
+				LIABranchesExplored: totalBranches,
 				DPLLCalls:           dpllCalls,
 				CertificateVerified: certOK,
 			}, nil
@@ -582,23 +625,48 @@ func Solve(req FormulaRequest) (Result, error) {
 			continue
 		}
 
-		idlOK, idlLemma, intModel := checkIDL(req.IDLAtoms, posLits, negLits)
-		if !idlOK {
-			learned = append(learned, idlLemma)
-			workClauses = append(workClauses, idlLemma)
-			continue
+		var intModel map[string]int64
+		var ratModel map[string]string
+		if len(effectiveLRAAtoms) > 0 {
+			lraOK, lraLemma, rMod, iMod, fk, cuts, branches, err := checkLRAOrLIA(effectiveLRAAtoms, effectiveIntVars, posLits, negLits)
+			if err != nil {
+				return Result{}, err
+			}
+			totalCuts += cuts
+			totalBranches += branches
+			if fk != nil {
+				lastFarkas = fk
+			}
+			if !lraOK {
+				learned = append(learned, lraLemma)
+				workClauses = append(workClauses, lraLemma)
+				continue
+			}
+			ratModel = rMod
+			intModel = iMod
+		} else {
+			idlOK, idlLemma, iMod := checkIDL(req.IDLAtoms, posLits, negLits)
+			if !idlOK {
+				learned = append(learned, idlLemma)
+				workClauses = append(workClauses, idlLemma)
+				continue
+			}
+			intModel = iMod
 		}
 
-		// Both theories satisfied! Independently verify full model against original formula.
-		certOK := verifySatModel(req, bModel, intModel, dag)
+		// All active theories satisfied! Independently verify full model against original formula.
+		certOK := verifySatModel(req, bModel, intModel, ratModel, dag)
 		return Result{
 			Name:                req.Name,
 			Satisfiable:         true,
 			BoolModel:           bModel,
 			IntModel:            intModel,
+			RatModel:            ratModel,
 			EUFClasses:          eufClasses,
 			TheoryLemmasLearned: len(learned),
 			TheoryLemmas:        learned,
+			LIACutsGenerated:    totalCuts,
+			LIABranchesExplored: totalBranches,
 			DPLLCalls:           dpllCalls,
 			CertificateVerified: certOK,
 		}, nil
@@ -607,7 +675,7 @@ func Solve(req FormulaRequest) (Result, error) {
 	return Result{}, errors.New("smt: exceeded max_t_lemmas limit")
 }
 
-func verifySatModel(req FormulaRequest, bModel map[int]bool, intModel map[string]int64, dag *termDAG) bool {
+func verifySatModel(req FormulaRequest, bModel map[int]bool, intModel map[string]int64, ratModel map[string]string, dag *termDAG) bool {
 	for _, cl := range req.Clauses {
 		sat := false
 		for _, lit := range cl {
@@ -649,10 +717,39 @@ func verifySatModel(req FormulaRequest, bModel map[int]bool, intModel map[string
 			}
 		}
 	}
+	if len(req.LRAAtoms) > 0 {
+		parsedModel := make(map[string]string, len(ratModel))
+		for k, v := range ratModel {
+			parsedModel[k] = v
+		}
+		var activeConstraints []LinearConstraint
+		for _, a := range req.LRAAtoms {
+			op := "<="
+			if bModel[a.Var] {
+				if a.Strict {
+					op = "<"
+				}
+			} else {
+				op = ">"
+				if a.Strict {
+					op = ">="
+				}
+			}
+			activeConstraints = append(activeConstraints, LinearConstraint{
+				ID:    a.ID,
+				Terms: a.Terms,
+				Op:    op,
+				RHS:   a.RHS,
+			})
+		}
+		if !verifyLRAModelStrings(activeConstraints, parsedModel, req.IntVars) {
+			return false
+		}
+	}
 	return true
 }
 
-func verifyLearnedLemmas(req FormulaRequest, dag *termDAG, lemmas [][]int) bool {
+func verifyLearnedLemmas(req FormulaRequest, effectiveLRAAtoms []LRAAtom, effectiveIntVars []string, dag *termDAG, lemmas [][]int) bool {
 	for _, lem := range lemmas {
 		if len(lem) == 0 {
 			return false
@@ -669,8 +766,15 @@ func verifyLearnedLemmas(req FormulaRequest, dag *termDAG, lemmas [][]int) bool 
 			}
 		}
 		eufOK, _, _ := checkEUF(dag, req.EUFAtoms, pos, neg)
-		idlOK, _, _ := checkIDL(req.IDLAtoms, pos, neg)
-		if eufOK && idlOK {
+		var arithOK bool
+		if len(effectiveLRAAtoms) > 0 {
+			ok, _, _, _, _, _, _, err := checkLRAOrLIA(effectiveLRAAtoms, effectiveIntVars, pos, neg)
+			arithOK = err == nil && ok
+		} else {
+			idlOK, _, _ := checkIDL(req.IDLAtoms, pos, neg)
+			arithOK = idlOK
+		}
+		if eufOK && arithOK {
 			return false
 		}
 	}

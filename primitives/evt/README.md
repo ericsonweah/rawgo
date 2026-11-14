@@ -1,10 +1,12 @@
-# `primitives/evt` — Zero-Dependency Extreme Value Theory (`EVT`), Peaks-Over-Threshold (`GPD`), Block-Maxima (`GEV`), Hill Tail-Index & Expected Shortfall (`CVaR`) Engine
+# `primitives/evt` — Zero-Dependency Extreme Value Theory (`EVT`), Mean-Excess Threshold Diagnostics & Regulatory VaR Backtesting (`v0.2.0`)
 
-`primitives/evt` provides a 100% zero-dependency Extreme Value Theory and extreme tail-risk estimation engine for RawGo:
+`primitives/evt` provides a 100% zero-dependency Extreme Value Theory, automated threshold selection, and Basel/regulatory VaR backtesting engine for RawGo:
 
 1. **Peaks-Over-Threshold (`POT`) & Generalized Pareto Distribution (`FitPeaksOverThresholdGPD`)**:
-   - Implements the Pickands-Balkema-de Haan theorem by fitting the Generalized Pareto Distribution $G_{\xi,\sigma}(y)$ to threshold exceedances $Y = X - u > 0$ via Hosking-Wallis Probability-Weighted Moments (`PWM`), computing extreme quantile Value-at-Risk ($\mathrm{VaR}_p$) and Expected Shortfall ($\mathrm{ES}_p / \mathrm{CVaR}_p$).
-2. **Hill Heavy-Tail Index Estimator (`EstimateHillTailIndex`)**:
-   - Computes the Hill estimator $\hat{\xi}_{\text{Hill}} = \frac{1}{k} \sum_{i=1}^k \ln(X_{(n-i+1)} / X_{(n-k)})$ and Pareto tail exponent $\hat{\alpha} = 1/\hat{\xi}_{\text{Hill}}$.
-3. **Fisher-Tippett-Gnedenko Block-Maxima Generalized Extreme Value (`FitGEVBlockMaxima`)**:
-   - Fits GEV location $\mu$, scale $\sigma$, and shape $\xi$ via L-moments and evaluates $T$-period return levels $z_T$.
+   - Implements the Pickands–Balkema–de Haan theorem by fitting the Generalized Pareto Distribution $G_{\xi,\sigma}(y)$ to threshold exceedances $Y = X - u > 0$ via Hosking–Wallis Probability-Weighted Moments (`PWM`), computing extreme quantile Value-at-Risk ($\mathrm{VaR}_p$) and Expected Shortfall ($\mathrm{ES}_p / \mathrm{CVaR}_p$).
+2. **Davison–Smith Mean Excess Diagnostic & Threshold Selection (`ComputeMeanExcessDiagnostic`)**:
+   - Evaluates empirical Mean Excess $\hat{e}(u) = \mathbb{E}[X - u \mid X > u]$, weighted forward affine-linearity $R^2$, implied GPD shape $\hat{\xi} = \frac{\beta}{1+\beta}$, and selects an optimal Pickands–Balkema–de Haan threshold $u^*$.
+3. **Regulatory VaR Backtesting (`BacktestVaRExceedances`)**:
+   - Implements **Kupiec (1995)** Proportion-of-Failures ($\mathrm{LR}_{\mathrm{uc}} \sim \chi^2_1$), **Christoffersen (1998)** first-order Markov volatility-clustering independence ($\mathrm{LR}_{\mathrm{ind}} \sim \chi^2_1$) and conditional coverage ($\mathrm{LR}_{\mathrm{cc}} \sim \chi^2_2$), and exact **Basel II/III** cumulative binomial traffic-light zones (`green`, `yellow`, `red`).
+4. **Hill Tail-Index & Fisher–Tippett–Gnedenko Block-Maxima (`EstimateHillTailIndex`, `FitGEVBlockMaxima`)**:
+   - Computes Hill Pareto tail indices and L-moment GEV return levels.

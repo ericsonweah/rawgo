@@ -39,6 +39,7 @@ const (
 	StatusWaitingSignal WorkflowStatus = "waiting_signal"
 	StatusWaitingTimer  WorkflowStatus = "waiting_timer"
 	StatusCompleted     WorkflowStatus = "completed"
+	StatusQuarantined   WorkflowStatus = "quarantined"
 	StatusFailed        WorkflowStatus = "failed"
 	StatusCanceled      WorkflowStatus = "canceled"
 )
@@ -63,6 +64,11 @@ const (
 	EventChildWorkflowCompleted     HistoryEventType = "ChildWorkflowCompleted"
 	EventChildWorkflowFailed        HistoryEventType = "ChildWorkflowFailed"
 	EventSideEffectRecorded         HistoryEventType = "SideEffectRecorded"
+	EventLinearTokenMinted          HistoryEventType = "LinearTokenMinted"
+	EventLinearTokenConsumed        HistoryEventType = "LinearTokenConsumed"
+	EventLinearTokenCompensated     HistoryEventType = "LinearTokenCompensated"
+	EventLinearTokenQuarantined     HistoryEventType = "LinearTokenQuarantined"
+	EventLinearTokenReconciled      HistoryEventType = "LinearTokenReconciled"
 )
 
 // HistoryEvent records a single immutable step in a workflow's event-sourced execution history.
@@ -1184,6 +1190,23 @@ func (e *Engine) executeRun(ctx context.Context, run WorkflowRun, suspendTimers 
 		_ = e.store.SaveRun(ctx, run)
 		e.notifyRunHooks(ctx, run)
 		return run, ErrWorkflowSuspended
+	}
+
+	if errors.Is(wfErr, ErrWorkflowQuarantined) {
+		run.Status = StatusQuarantined
+		run.Error = wfErr.Error()
+		evs, _ := e.store.ListHistoryEvents(ctx, run.RunID)
+		run.HistoryLength = len(evs)
+		_ = e.store.SaveRun(ctx, run)
+		e.notifyRunHooks(ctx, run)
+		return run, ErrWorkflowQuarantined
+	}
+
+	if wfErr == nil {
+		curEvs, _ := e.store.ListHistoryEvents(ctx, run.RunID)
+		if leakErr := verifyAllLinearTokensDischarged(curEvs); leakErr != nil {
+			wfErr = leakErr
+		}
 	}
 
 	if wfErr != nil {

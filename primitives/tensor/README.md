@@ -35,8 +35,14 @@
   - SVD-backed `FitOLS` and Ridge $L_2$ `FitRidge` reporting coefficients, standard errors, $t$-stats, two-sided $p$-values, $R^2$, adjusted $R^2$, and `ConditionNumber`.
   - Two-sample tests: `WelchTTest` (Welch-Satterthwaite df, 95% CI, two-sided $p$-value) and exact/asymptotic `KolmogorovSmirnov2Sample`.
 
-### 3. Tensor Autograd, Quantized Inference & Multi-Way Decompositions
-- Reverse-mode automatic differentiation (`Tensor`, `Backward`), `LinearLayer`, `MultiHeadSelfAttention`, `SGD`/`AdamW` optimizers, symmetric `QuantizeInt8` / `QuantizedMatMul`, and portable computation graph serialization (`tensor.go`).
+### 3. Tensor Autograd, Forward HyperDual & Implicit-Adjoint Linear Algebra
+- Reverse-mode automatic differentiation (`Tensor`, `Backward`), `LinearLayer`, `ScaledDotProductAttention`, `AdamW` optimizer, symmetric `QuantizeInt8` / `QuantizedMatMul`, and portable computation graph serialization (`tensor.go`).
+- **Forward-Mode `Dual` & Second-Order `HyperDual` (`autodiff_dual_and_linalg.go`)**:
+  - `Dual` ($a + b\varepsilon$): `ForwardGrad` and `ForwardJacobian` across elementary functions (`Sin`, `Cos`, `Exp`, `Log`, `Sqrt`, `Tanh`, `Pow`, `Softplus`, `Sigmoid`).
+  - `HyperDual` ($f_0 + f_1\varepsilon_1 + f_2\varepsilon_2 + f_{12}\varepsilon_1\varepsilon_2$, Fike & Alonso 2011): `HyperDualHessian` computes exact machine-precision symmetric Hessians in $\binom{n+1}{2}$ evaluations with zero step-size truncation and zero subtractive cancellation.
+- **Differentiable Linear Algebra & Extended Wengert Tape (`autodiff_dual_and_linalg.go`)**:
+  - Extended reverse-mode ops: `Sub`, `Neg`, `Scale`, `Div`, `Sum`, `TensorMean` / `(*Tensor).Mean`, `Transpose`, `Exp`, `Log`, `Tanh`, `Softplus`, numerically stable `LogSumExp`, and `QuadraticForm`.
+  - Implicit-function adjoint linear algebra: `LinearSolve(A, b)` (supporting 1D `[N]` and 2D `[N, K]` RHS via `DecomposeLU` with $\bar{b} = A^{-\top}\bar{x},\; \bar{A} = -\bar{b}x^\top$ without unrolling pivot loops) and `CholeskyLogDet(S)` ($\nabla_S \ln\det S = S^{-1}$ for SPD matrices).
 - Geometric Multigrid 2D/3D Poisson solver (`multigrid_poisson.go`), Non-Negative Matrix Factorization (`nmf_factorization.go`), Robust PCA via Principal Component Pursuit (`rpca_pcp.go`), and Tucker HOSVD multi-way tensor decomposition (`tucker_hosvd.go`).
 
 ---

@@ -1,3 +1,6 @@
-# `github.com/ericsonweah/rawgo/primitives/kripke`
+# `primitives/kripke` (`v0.2.0`) — Temporal (`CTL`/`LTL`), Standard Deontic (`KD`/Hansson CTD) & Multi-Agent Epistemic (`S5` + `PAL`) Model Checker
 
-Zero-dependency Explicit-State Kripke Structure Computation Tree Logic (`CTL`) Model Checker (`EX`, `AX`, `EF`, `AF`, `EG`, `AG`, `EU`, `AU` Knaster-Tarski least/greatest fixed-point labeling, Emerson-Lei fairness `GF` constraints, De Morgan temporal duality verification, and witness/counterexample trace extraction).
+Zero-dependency standalone Go Kripke model checker providing:
+- **Computation Tree Logic (`CTL`) & Büchi `LTL`**: `EX`, `AX`, `EF`, `AF`, `EG`, `AG`, `EU`, `AU` Knaster-Tarski fixed-point labeling, Emerson-Lei fairness `GF` constraints, Büchi emptiness, De Morgan temporal duality verification, and counterexample trace extraction.
+- **Standard Deontic Logic (`KD`) & Hansson Dyadic Ranked Semantics (`CheckDeonticKD`, `CheckDeonticActionGuard`)**: Obligations ($\mathcal{O}$), Permissions ($\mathcal{P}$), Prohibitions ($\mathcal{F}$), Sahlqvist seriality (`Axiom D: O p -> P p`), Contrary-to-Duty conditional obligations $\mathcal{O}(\psi \mid \varphi)$ (resolving Chisholm's Paradox without explosion), and machine-verifiable `DeonticConflictCertificate` countermodels.
+- **Multi-Agent Epistemic Logic (`S5_n`) & Plaza Public Announcement Logic (`CheckEpistemicS5`)**: Individual knowledge ($K_a$), epistemic possibility ($\hat{K}_a$), mutual knowledge ($E_G$), distributed knowledge ($D_G$), greatest-fixed-point common knowledge ($C_G$), and dynamic public announcements ($[\psi!]\varphi$, including the $n$-agent Muddy Children theorem).
