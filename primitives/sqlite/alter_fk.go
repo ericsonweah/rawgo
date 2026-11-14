@@ -186,6 +186,14 @@ func (e *Engine) execAlterRenameTable(ts *tableSchema, newName string) error {
 			return fmt.Errorf("sqlite: unexpected AST for index %s", idx.Name)
 		}
 		ci.Table = newName
+		for j := range ci.Columns {
+			if ci.Columns[j].Expr != nil && renameTableQualifierInExpr(ci.Columns[j].Expr, oldName, newName) {
+				ci.Columns[j].RawExpr = ""
+			}
+		}
+		if ci.Where != nil {
+			renameTableQualifierInExpr(ci.Where, oldName, newName)
+		}
 		newIdxSQL := formatCreateIndexSQL(ci)
 		if err := e.pager.updateSchemaEntry(idx.SchemaRowID, "index", ci.Name, newName, idx.RootPage, TextValue(newIdxSQL)); err != nil {
 			return err
@@ -350,10 +358,20 @@ func (e *Engine) execAlterRenameColumn(ts *tableSchema, oldCol, newCol string) e
 		}
 		changed := false
 		for j := range ci.Columns {
-			if strings.EqualFold(ci.Columns[j].Name, oldCol) {
+			if ci.Columns[j].Expr != nil {
+				if exprReferencesColumnName(ci.Columns[j].Expr, oldCol) {
+					renameColumnInExpr(ci.Columns[j].Expr, oldCol, newCol)
+					ci.Columns[j].RawExpr = ""
+					changed = true
+				}
+			} else if strings.EqualFold(ci.Columns[j].Name, oldCol) {
 				ci.Columns[j].Name = newCol
 				changed = true
 			}
+		}
+		if ci.Where != nil && exprReferencesColumnName(ci.Where, oldCol) {
+			renameColumnInExpr(ci.Where, oldCol, newCol)
+			changed = true
 		}
 		if changed {
 			newIdxSQL := formatCreateIndexSQL(ci)
@@ -418,12 +436,20 @@ func (e *Engine) execAlterDropColumn(ts *tableSchema, colName string) error {
 		return fmt.Errorf("%w: cannot drop PRIMARY KEY column: %q", ErrConstraint, colName)
 	}
 
-	// Reject if column is referenced by any index (UNIQUE autoindex or explicit CREATE INDEX).
+	// Reject if column is referenced by any index (UNIQUE autoindex, expression index, or partial CREATE INDEX).
 	for _, idx := range ts.Indexes {
 		for _, ci := range idx.ColIndices {
 			if ci == dropIdx {
 				return fmt.Errorf("%w: cannot drop column %q: column is indexed by %s", ErrConstraint, colName, idx.Name)
 			}
+		}
+		for _, ex := range idx.ColExprs {
+			if exprReferencesColumnName(ex, colName) {
+				return fmt.Errorf("%w: cannot drop column %q: column is referenced in index %s expression", ErrConstraint, colName, idx.Name)
+			}
+		}
+		if exprReferencesColumnName(idx.Where, colName) {
+			return fmt.Errorf("%w: cannot drop column %q: column is referenced in partial index %s WHERE clause", ErrConstraint, colName, idx.Name)
 		}
 	}
 
@@ -578,12 +604,12 @@ func (e *Engine) parentKeyExists(parent *tableSchema, refColIndices []int, rawCh
 
 	// Fast path 2: matching B-Tree index prefix on parent -> O(log N) index lookup.
 	for _, idx := range parent.Indexes {
-		if len(idx.ColIndices) < len(refColIndices) {
+		if idx.IsPartial || len(idx.ColIndices) < len(refColIndices) {
 			continue
 		}
 		prefixMatch := true
 		for i, rci := range refColIndices {
-			if idx.ColIndices[i] != rci {
+			if idx.ColIndices[i] != rci || !isBinaryCollation(idx.Columns[i].Collation) {
 				prefixMatch = false
 				break
 			}

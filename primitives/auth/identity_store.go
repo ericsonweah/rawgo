@@ -61,6 +61,7 @@ const (
 	MethodOAuth2     AuthMethod = "oauth2"
 	MethodBearer     AuthMethod = "bearer"
 	MethodDPoP       AuthMethod = "dpop"
+	MethodMTLS       AuthMethod = "mtls"
 )
 
 // DefaultTenantID is used when an operation does not specify an explicit TenantID.
@@ -224,7 +225,7 @@ func (p *Principal) HasScope(scope string) bool {
 	if p == nil || scope == "" {
 		return false
 	}
-	if p.Method == MethodBearer || p.Method == MethodDPoP {
+	if p.Method == MethodBearer || p.Method == MethodDPoP || p.Method == MethodMTLS {
 		if len(p.Scopes) == 0 {
 			return false
 		}

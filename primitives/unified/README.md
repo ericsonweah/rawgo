@@ -2,7 +2,7 @@
 
 **Complete, Independent, Zero-Dependency Multiprotocol Server & Client System for Go**
 
-`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.2.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
+`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.5.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
 
 - **100% Zero Third-Party or Sibling Dependencies**: `go.mod` contains zero `require` or `replace` directives. Built exclusively on Go's standard library (`net`, `net/http`, `crypto/tls`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`, `compress/flate`) and RawGo-owned code.
 - **Coordinated Single-Address Architecture**: Binds one TCP listener (`net.Listener`) and one UDP packet endpoint (`net.PacketConn`) to the identical local IP and port (including coordinated `:0` ephemeral port discovery and atomic rollback).Accepted TCP connections create per-connection OS sockets as normal.
@@ -173,11 +173,29 @@ srv, err := unified.NewServer(cfg)
   - **Heap-Drift Recycling & Secret Isolation**: `MaxTasksPerWorker` cleanly closes worker `stdin`, reaps the child, increments `RecycledWorkers`, and rotates in a fresh process; `MinimalEnv: true` (default in `DefaultSubprocessPoolConfig`) strips inherited host credentials unless allowlisted.
   - **HTTP Ergonomics (`NewSubprocessHandler`, `pool.HTTPMiddleware()`)**: Automatically maps `ErrSubprocessOverloaded` -> `429 Too Many Requests` (`Retry-After: 1`), `ErrSubprocessPayloadTooLarge` -> `413 Request Entity Too Large`, and `ErrSubprocessTaskTimedOut` -> `504 Gateway Timeout`.
 
+- **OS Resource-Limit, Process-Group & Ephemeral Scratch Isolation (`v0.5.0` `SubprocessResourceProfile`)**:
+  - **Process-Group Preemption (`IsolateProcessGroup: true`)**: Places each spawned worker in its own Unix process group (`Setpgid: true`) and signals `-pgid` (`SIGINT` -> `GracePeriod` -> `SIGKILL`) on timeout, cancellation, crash/recycle cleanup, or shutdown so grandchild processes cannot survive as orphans (`ProcessGroupKillsTotal`). Non-Unix platforms fall back gracefully to direct process signaling and report `ProcessGroupSupported: false` in `Snapshot().ResourceTelemetry`.
+  - **Confined `0700` Scratch Directory (`IsolateTempDir: true`)**: Provisions a dedicated `0700` temporary directory per worker (under `TempBaseDir` or `os.TempDir()`), overrides `TMPDIR`/`TMP`/`TEMP` in the child environment, and deletes it idempotently on worker recycle, timeout kill, crash, startup failure, or pool `Shutdown` (`CleanedTempDirsTotal`).
+  - **Strict Allowlisted Environment (`CleanEnv: true`)**: Starts from an empty environment and copies only keys listed in `AllowedEnvKeys` (case-sensitive on Unix, case-insensitive on Windows), plus explicit `cfg.Env`, internal `RAWGO_RWKP_RLIMITS`, and isolated `TMPDIR`. When `CleanEnv` is `false`, existing `MinimalEnv` / `os.Environ() + cfg.Env` behavior is preserved.
+  - **Child OS `RLimit` Ceilings (`ApplySubprocessResourceLimits`)**: Automatically transmits `MaxCPUTimeSeconds` (`RLIMIT_CPU`), `MaxFileSizeBytes` (`RLIMIT_FSIZE`), `MaxOpenFiles` (`RLIMIT_NOFILE`, validated `>= 16`), and `MaxDataSegBytes` (`RLIMIT_DATA`) to `RunSubprocessWorkerLoop` / `RunSubprocessWorkerMain` (and exports `ApplySubprocessResourceLimits(profile)` for standalone callers). Requested values are clamped to unprivileged hard limits (`Getrlimit`) so non-root hosts never fail with `EPERM`.
+  - **OS Capability & `rusage` Telemetry Disclosures**:
+    - **Darwin vs. Linux `RLimit` semantics**: `RLIMIT_CPU`, `RLIMIT_FSIZE`, and `RLIMIT_NOFILE` enforce cleanly on both Linux and macOS (`darwin`). Modern XNU/macOS kernels reject `RLIMIT_DATA` with `EINVAL`; `ApplySubprocessResourceLimits` handles `EINVAL`/`ENOTSUP` on `RLIMIT_DATA` by recording `"RLIMIT_DATA"` in `SubprocessRLimitReport.SkippedRLimits` rather than failing worker startup. Non-Unix platforms report `RLimitSupported: false` and record requested RLimits in `SkippedRLimits`.
+    - **Normalized OS `rusage` Telemetry (`SubprocessResourceTelemetry`)**: Accumulates reaped worker `TotalUserCPUMicros` (`ProcessState.UserTime()`), `TotalSystemCPUMicros` (`ProcessState.SystemTime()`), and `PeakWorkerMaxRSSBytes` from Unix `syscall.Rusage.Maxrss` — normalizing XNU/Darwin `Maxrss` (already in **bytes**) vs. Linux/`*BSD` `Maxrss` (in **KiB**, multiplied by `1024`) into canonical bytes.
+
 ```go
 poolCfg := unified.DefaultSubprocessPoolConfig(os.Args[0], "--worker")
 poolCfg.MaxWorkers = 2
 poolCfg.TaskTimeout = 2 * time.Second
 poolCfg.MaxTasksPerWorker = 1000
+poolCfg.ResourceProfile = unified.SubprocessResourceProfile{
+	IsolateProcessGroup: true,
+	IsolateTempDir:      true,
+	CleanEnv:            true,
+	AllowedEnvKeys:      []string{"PATH"},
+	MaxCPUTimeSeconds:   10,
+	MaxFileSizeBytes:    16 << 20, // 16 MiB
+	MaxOpenFiles:        128,
+}
 
 pool, err := unified.NewSubprocessExecutionPool(poolCfg) // 0 processes spawned here
 if err != nil {

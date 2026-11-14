@@ -11,6 +11,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -769,6 +770,30 @@ func (s *OAuth2Server) DPoPResourceMiddleware(opts DPoPResourceOptions) func(htt
 					})
 					return
 				}
+				var isMTLSPoP bool
+				if claims.Confirmation != nil && claims.Confirmation.X5TS256 != "" {
+					cert, certErr := ExtractClientCertificate(r, s.cfg.MTLSExtractOptions)
+					if certErr != nil || cert == nil {
+						w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="client certificate required for certificate-bound token"`)
+						writeOAuthJSON(w, http.StatusUnauthorized, map[string]string{
+							"error":             "invalid_token",
+							"error_description": ErrMTLSRequired.Error(),
+						})
+						return
+					}
+					thumb, thumbErr := ComputeCertThumbprintSHA256(cert)
+					if thumbErr != nil || len(thumb) != len(claims.Confirmation.X5TS256) ||
+						subtle.ConstantTimeCompare([]byte(thumb), []byte(claims.Confirmation.X5TS256)) != 1 {
+						w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="client certificate thumbprint mismatch"`)
+						writeOAuthJSON(w, http.StatusUnauthorized, map[string]string{
+							"error":             "invalid_token",
+							"error_description": ErrCertificateThumbprintMismatch.Error(),
+						})
+						return
+					}
+					isMTLSPoP = true
+					ctx = WithClientCertificate(ctx, cert)
+				}
 				confined, scErr := enforceStrictBearerConfinement(p, opts.RequiredScopes)
 				if scErr != nil {
 					w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
@@ -777,6 +802,9 @@ func (s *OAuth2Server) DPoPResourceMiddleware(opts DPoPResourceOptions) func(htt
 						"error_description": scErr.Error(),
 					})
 					return
+				}
+				if isMTLSPoP {
+					confined.Method = MethodMTLS
 				}
 				ctx = WithPrincipal(ctx, confined)
 				ctx = WithAccessTokenClaims(ctx, claims)
@@ -866,6 +894,29 @@ func (s *OAuth2Server) DPoPResourceMiddleware(opts DPoPResourceOptions) func(htt
 				return
 			}
 
+			if claims.Confirmation.X5TS256 != "" {
+				cert, certErr := ExtractClientCertificate(r, s.cfg.MTLSExtractOptions)
+				if certErr != nil || cert == nil {
+					w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="client certificate required for certificate-bound token"`)
+					writeOAuthJSON(w, http.StatusUnauthorized, map[string]string{
+						"error":             "invalid_token",
+						"error_description": ErrMTLSRequired.Error(),
+					})
+					return
+				}
+				thumb, thumbErr := ComputeCertThumbprintSHA256(cert)
+				if thumbErr != nil || len(thumb) != len(claims.Confirmation.X5TS256) ||
+					subtle.ConstantTimeCompare([]byte(thumb), []byte(claims.Confirmation.X5TS256)) != 1 {
+					w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="client certificate thumbprint mismatch"`)
+					writeOAuthJSON(w, http.StatusUnauthorized, map[string]string{
+						"error":             "invalid_token",
+						"error_description": ErrCertificateThumbprintMismatch.Error(),
+					})
+					return
+				}
+				ctx = WithClientCertificate(ctx, cert)
+			}
+
 			confined, scErr := enforceStrictBearerConfinement(p, opts.RequiredScopes)
 			if scErr != nil {
 				w.Header().Set("WWW-Authenticate", `DPoP error="insufficient_scope", algs="ES256 RS256"`)
@@ -913,6 +964,7 @@ type parTicketRecord struct {
 type PushedAuthorizationRequest struct {
 	ClientID            string
 	ClientSecret        string
+	ClientCertificate   *x509.Certificate
 	RedirectURI         string
 	ResponseType        string
 	Scopes              []string
@@ -941,7 +993,7 @@ func (s *OAuth2Server) PushAuthorizationRequest(ctx context.Context, req PushedA
 		return nil, ErrInvalidRequestURI
 	}
 
-	cl, err := s.authenticateClientForGrant(ctx, req.ClientID, req.ClientSecret, GrantTypeAuthorizationCode)
+	cl, err := s.authenticateClient(ctx, req.ClientID, req.ClientSecret, req.ClientCertificate, GrantTypeAuthorizationCode, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1084,7 +1136,7 @@ func (s *OAuth2Server) PARHandler() http.Handler {
 			writeOAuthTokenError(w, ErrInvalidGrant)
 			return
 		}
-		clientID, clientSecret, err := extractOAuthClientCredentials(r)
+		ctx, clientID, clientSecret, clientCert, _, err := s.prepareHTTPClientAuth(r)
 		if err != nil {
 			writeOAuthTokenError(w, err)
 			return
@@ -1117,9 +1169,10 @@ func (s *OAuth2Server) PARHandler() http.Handler {
 			scopes = strings.Fields(rawScope)
 		}
 
-		res, err := s.PushAuthorizationRequest(r.Context(), PushedAuthorizationRequest{
+		res, err := s.PushAuthorizationRequest(ctx, PushedAuthorizationRequest{
 			ClientID:            clientID,
 			ClientSecret:        clientSecret,
+			ClientCertificate:   clientCert,
 			RedirectURI:         r.PostForm.Get("redirect_uri"),
 			ResponseType:        r.PostForm.Get("response_type"),
 			Scopes:              scopes,
@@ -1176,10 +1229,11 @@ type deviceCodeRecord struct {
 
 // DeviceAuthorizationRequest holds parameters for RFC 8628 POST /oauth/device_authorization.
 type DeviceAuthorizationRequest struct {
-	ClientID     string
-	ClientSecret string
-	Scopes       []string
-	Audience     string
+	ClientID          string
+	ClientSecret      string
+	ClientCertificate *x509.Certificate
+	Scopes            []string
+	Audience          string
 }
 
 // DeviceAuthorizationResponse represents an RFC 8628 §3.2 Device Authorization Response.
@@ -1257,7 +1311,7 @@ func (s *OAuth2Server) StartDeviceAuthorization(ctx context.Context, req DeviceA
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cl, err := s.authenticateClientForGrant(ctx, req.ClientID, req.ClientSecret, GrantTypeDeviceCode)
+	cl, err := s.authenticateClient(ctx, req.ClientID, req.ClientSecret, req.ClientCertificate, GrantTypeDeviceCode, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1501,7 +1555,11 @@ func (s *OAuth2Server) DenyDeviceAuthorization(ctx context.Context, userCode str
 
 func (s *OAuth2Server) exchangeDeviceCode(ctx context.Context, req TokenExchangeRequest) (*TokenResponse, error) {
 	now := s.now()
-	cl, err := s.authenticateClientForGrant(ctx, req.ClientID, req.ClientSecret, GrantTypeDeviceCode)
+	cl, err := s.authenticateClient(ctx, req.ClientID, req.ClientSecret, req.ClientCertificate, GrantTypeDeviceCode, false)
+	if err != nil {
+		return nil, err
+	}
+	effectiveCertThumb, err := s.resolveTokenCertThumbprint(ctx, cl, req.ClientCertificate, req.CertThumbprint)
 	if err != nil {
 		return nil, err
 	}
@@ -1598,7 +1656,7 @@ func (s *OAuth2Server) exchangeDeviceCode(ctx context.Context, req TokenExchange
 		epoch = liveEpoch
 	}
 
-	rawAccess, err := s.mintAccessTokenWithDPoPLocked(
+	rawAccess, err := s.mintAccessTokenWithConfirmationsLocked(
 		GrantTypeDeviceCode,
 		rec.FamilyID,
 		cl.ClientID,
@@ -1609,6 +1667,7 @@ func (s *OAuth2Server) exchangeDeviceCode(ctx context.Context, req TokenExchange
 		scopes,
 		epoch,
 		reqJKT,
+		effectiveCertThumb,
 		now,
 	)
 	if err != nil {
@@ -1617,7 +1676,7 @@ func (s *OAuth2Server) exchangeDeviceCode(ctx context.Context, req TokenExchange
 
 	var rawRefresh string
 	if slices.Contains(scopes, "offline_access") {
-		rawRefresh, err = s.mintRefreshTokenWithDPoPLocked(
+		rawRefresh, err = s.mintRefreshTokenWithConfirmationsLocked(
 			rec.FamilyID,
 			cl.ClientID,
 			rec.AccountID,
@@ -1626,6 +1685,7 @@ func (s *OAuth2Server) exchangeDeviceCode(ctx context.Context, req TokenExchange
 			scopes,
 			epoch,
 			reqJKT,
+			effectiveCertThumb,
 			now,
 		)
 		if err != nil {
@@ -1635,7 +1695,20 @@ func (s *OAuth2Server) exchangeDeviceCode(ctx context.Context, req TokenExchange
 
 	var rawIDToken string
 	if slices.Contains(scopes, "openid") && rec.AccountID != "" {
-		rawIDToken, err = s.signOIDCIDToken(cl.ClientID, rec.AccountID, rec.TenantID, "", scopes, rawAccess, liveAcct, now)
+		rawIDToken, err = s.signOIDCIDTokenExt(
+			cl.ClientID,
+			rec.AccountID,
+			rec.TenantID,
+			"",
+			scopes,
+			rawAccess,
+			liveAcct,
+			now,
+			oidcIDTokenOptions{
+				CertThumbprint: effectiveCertThumb,
+				DPoPJKT:        reqJKT,
+			},
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -1668,7 +1741,7 @@ func (s *OAuth2Server) DeviceAuthorizationHandler() http.Handler {
 			writeOAuthTokenError(w, ErrInvalidGrant)
 			return
 		}
-		clientID, clientSecret, err := extractOAuthClientCredentials(r)
+		ctx, clientID, clientSecret, clientCert, _, err := s.prepareHTTPClientAuth(r)
 		if err != nil {
 			writeOAuthTokenError(w, err)
 			return
@@ -1677,11 +1750,12 @@ func (s *OAuth2Server) DeviceAuthorizationHandler() http.Handler {
 		if rawScope := strings.TrimSpace(r.PostForm.Get("scope")); rawScope != "" {
 			scopes = strings.Fields(rawScope)
 		}
-		res, err := s.StartDeviceAuthorization(r.Context(), DeviceAuthorizationRequest{
-			ClientID:     clientID,
-			ClientSecret: clientSecret,
-			Scopes:       scopes,
-			Audience:     r.PostForm.Get("audience"),
+		res, err := s.StartDeviceAuthorization(ctx, DeviceAuthorizationRequest{
+			ClientID:          clientID,
+			ClientSecret:      clientSecret,
+			ClientCertificate: clientCert,
+			Scopes:            scopes,
+			Audience:          r.PostForm.Get("audience"),
 		})
 		if err != nil {
 			writeOAuthTokenError(w, err)
@@ -1757,34 +1831,60 @@ func (s *OAuth2Server) DeviceVerificationHandler() http.Handler {
 // RFC 7591: OAuth 2.0 Dynamic Client Registration Protocol
 // ============================================================================
 
-// DynamicClientRegistrationRequest represents an RFC 7591 §2 Client Metadata registration payload.
+// JWKSet represents an RFC 7517 JSON Web Key Set (`{"keys":[...]}`) for client metadata registration.
+type JWKSet struct {
+	Keys []map[string]any `json:"keys,omitempty"`
+}
+
+// DynamicClientRegistrationRequest represents an RFC 7591 §2 / RFC 8705 / OpenID CIBA Client Metadata registration payload.
 type DynamicClientRegistrationRequest struct {
-	ClientName              string   `json:"client_name,omitempty"`
-	RedirectURIs            []string `json:"redirect_uris,omitempty"`
-	GrantTypes              []string `json:"grant_types,omitempty"`
-	ResponseTypes           []string `json:"response_types,omitempty"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
-	Scope                   string   `json:"scope,omitempty"`
-	Audiences               []string `json:"audiences,omitempty"`
-	TenantID                string   `json:"tenant_id,omitempty"`
-	DPoPBoundAccessTokens   bool     `json:"dpop_bound_access_tokens,omitempty"`
-	RequirePushedAuthReq    bool     `json:"require_pushed_authorization_requests,omitempty"`
+	ClientName                            string   `json:"client_name,omitempty"`
+	RedirectURIs                          []string `json:"redirect_uris,omitempty"`
+	GrantTypes                            []string `json:"grant_types,omitempty"`
+	ResponseTypes                         []string `json:"response_types,omitempty"`
+	TokenEndpointAuthMethod               string   `json:"token_endpoint_auth_method,omitempty"`
+	Scope                                 string   `json:"scope,omitempty"`
+	Audiences                             []string `json:"audiences,omitempty"`
+	TenantID                              string   `json:"tenant_id,omitempty"`
+	DPoPBoundAccessTokens                 bool     `json:"dpop_bound_access_tokens,omitempty"`
+	RequirePushedAuthReq                  bool     `json:"require_pushed_authorization_requests,omitempty"`
+	TLSClientAuthSubjectDN                string   `json:"tls_client_auth_subject_dn,omitempty"`
+	TLSClientAuthSANDNS                   string   `json:"tls_client_auth_san_dns,omitempty"`
+	TLSClientAuthSANURI                   string   `json:"tls_client_auth_san_uri,omitempty"`
+	TLSClientAuthSANIP                    string   `json:"tls_client_auth_san_ip,omitempty"`
+	TLSClientAuthSANEmail                 string   `json:"tls_client_auth_san_email,omitempty"`
+	TLSClientCertificateBoundAccessTokens bool     `json:"tls_client_certificate_bound_access_tokens,omitempty"`
+	ClientCertThumbprintSHA256            string   `json:"client_cert_thumbprint_sha256,omitempty"`
+	ClientCertPEM                         string   `json:"client_cert_pem,omitempty"`
+	JWKS                                  *JWKSet  `json:"jwks,omitempty"`
+	BackchannelTokenDeliveryMode          string   `json:"backchannel_token_delivery_mode,omitempty"`
+	BackchannelClientNotificationEndpoint string   `json:"backchannel_client_notification_endpoint,omitempty"`
+	BackchannelUserCodeParameter          bool     `json:"backchannel_user_code_parameter,omitempty"`
 }
 
 // DynamicClientRegistrationResponse represents an RFC 7591 §3.2.1 201 Created client information response.
 type DynamicClientRegistrationResponse struct {
-	ClientID                string   `json:"client_id"`
-	ClientSecret            string   `json:"client_secret,omitempty"`
-	ClientIDIssuedAt        int64    `json:"client_id_issued_at"`
-	ClientSecretExpiresAt   int64    `json:"client_secret_expires_at,omitempty"`
-	ClientName              string   `json:"client_name,omitempty"`
-	RedirectURIs            []string `json:"redirect_uris,omitempty"`
-	GrantTypes              []string `json:"grant_types"`
-	ResponseTypes           []string `json:"response_types,omitempty"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
-	Scope                   string   `json:"scope,omitempty"`
-	DPoPBoundAccessTokens   bool     `json:"dpop_bound_access_tokens,omitempty"`
-	RequirePushedAuthReq    bool     `json:"require_pushed_authorization_requests,omitempty"`
+	ClientID                              string   `json:"client_id"`
+	ClientSecret                          string   `json:"client_secret,omitempty"`
+	ClientIDIssuedAt                      int64    `json:"client_id_issued_at"`
+	ClientSecretExpiresAt                 int64    `json:"client_secret_expires_at,omitempty"`
+	ClientName                            string   `json:"client_name,omitempty"`
+	RedirectURIs                          []string `json:"redirect_uris,omitempty"`
+	GrantTypes                            []string `json:"grant_types"`
+	ResponseTypes                         []string `json:"response_types,omitempty"`
+	TokenEndpointAuthMethod               string   `json:"token_endpoint_auth_method"`
+	Scope                                 string   `json:"scope,omitempty"`
+	DPoPBoundAccessTokens                 bool     `json:"dpop_bound_access_tokens,omitempty"`
+	RequirePushedAuthReq                  bool     `json:"require_pushed_authorization_requests,omitempty"`
+	TLSClientAuthSubjectDN                string   `json:"tls_client_auth_subject_dn,omitempty"`
+	TLSClientAuthSANDNS                   string   `json:"tls_client_auth_san_dns,omitempty"`
+	TLSClientAuthSANURI                   string   `json:"tls_client_auth_san_uri,omitempty"`
+	TLSClientAuthSANIP                    string   `json:"tls_client_auth_san_ip,omitempty"`
+	TLSClientAuthSANEmail                 string   `json:"tls_client_auth_san_email,omitempty"`
+	TLSClientCertificateBoundAccessTokens bool     `json:"tls_client_certificate_bound_access_tokens,omitempty"`
+	BackchannelTokenDeliveryMode          string   `json:"backchannel_token_delivery_mode,omitempty"`
+	BackchannelClientNotificationEndpoint string   `json:"backchannel_client_notification_endpoint,omitempty"`
+	BackchannelUserCodeParameter          bool     `json:"backchannel_user_code_parameter,omitempty"`
 }
 
 // String redacts ClientSecret when logging DynamicClientRegistrationResponse.
@@ -1797,8 +1897,8 @@ func (r DynamicClientRegistrationResponse) GoString() string {
 	return r.String()
 }
 
-// RegisterDynamicClient validates and registers a new OAuth 2.0 client per RFC 7591.
-// Confidential clients receive a one-time high-entropy client_secret while OAuth2Server stores only HashClientSecretSHA256.
+// RegisterDynamicClient validates and registers a new OAuth 2.0 client per RFC 7591, RFC 8705, and OpenID CIBA Core 1.0.
+// Secret-based confidential clients receive a one-time high-entropy client_secret while OAuth2Server stores only HashClientSecretSHA256.
 func (s *OAuth2Server) RegisterDynamicClient(ctx context.Context, req DynamicClientRegistrationRequest) (*DynamicClientRegistrationResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1812,10 +1912,13 @@ func (s *OAuth2Server) RegisterDynamicClient(ctx context.Context, req DynamicCli
 		authMethod = "client_secret_basic"
 	}
 	var isPublic bool
+	var issueSecret bool
 	switch authMethod {
 	case "none":
 		isPublic = true
 	case "client_secret_basic", "client_secret_post":
+		issueSecret = true
+	case ClientAuthTLSClientAuth, ClientAuthSelfSignedTLS, ClientAuthPrivateKeyJWT:
 		isPublic = false
 	default:
 		return nil, ErrInvalidClientMetadata
@@ -1830,7 +1933,7 @@ func (s *OAuth2Server) RegisterDynamicClient(ctx context.Context, req DynamicCli
 		trimmed := strings.TrimSpace(gt)
 		switch trimmed {
 		case GrantTypeAuthorizationCode, GrantTypeRefreshToken, GrantTypeDeviceCode:
-		case GrantTypeClientCredentials:
+		case GrantTypeClientCredentials, GrantTypeCIBA:
 			if isPublic {
 				return nil, ErrInvalidClientMetadata
 			}
@@ -1886,7 +1989,7 @@ func (s *OAuth2Server) RegisterDynamicClient(ctx context.Context, req DynamicCli
 	clientID := "rgo_cl_" + idHex
 
 	var rawSecret, secretHash string
-	if !isPublic {
+	if issueSecret {
 		secRand, err := randomBase64URL(32)
 		if err != nil {
 			return nil, err
@@ -1895,20 +1998,40 @@ func (s *OAuth2Server) RegisterDynamicClient(ctx context.Context, req DynamicCli
 		secretHash = HashClientSecretSHA256(rawSecret)
 	}
 
+	var jwksKeys []map[string]any
+	if req.JWKS != nil && len(req.JWKS.Keys) > 0 {
+		jwksKeys = req.JWKS.Keys
+	}
+
 	now := s.now()
 	clCfg := OAuthClientConfig{
-		ClientID:                clientID,
-		ClientName:              strings.TrimSpace(req.ClientName),
-		TenantID:                NormalizeTenant(req.TenantID),
-		Public:                  isPublic,
-		ClientSecretHash:        secretHash,
-		TokenEndpointAuthMethod: authMethod,
-		RedirectURIs:            redirectURIs,
-		AllowedGrantTypes:       dedupGrants,
-		AllowedScopes:           allowedScopes,
-		Audiences:               slices.Clone(req.Audiences),
-		RequireDPoP:             req.DPoPBoundAccessTokens,
-		RequirePAR:              req.RequirePushedAuthReq,
+		ClientID:                              clientID,
+		ClientName:                            strings.TrimSpace(req.ClientName),
+		TenantID:                              NormalizeTenant(req.TenantID),
+		Public:                                isPublic,
+		ClientSecretHash:                      secretHash,
+		TokenEndpointAuthMethod:               authMethod,
+		RedirectURIs:                          redirectURIs,
+		AllowedGrantTypes:                     dedupGrants,
+		AllowedScopes:                         allowedScopes,
+		Audiences:                             slices.Clone(req.Audiences),
+		RequireDPoP:                           req.DPoPBoundAccessTokens,
+		RequirePAR:                            req.RequirePushedAuthReq,
+		TLSClientAuthSubjectDN:                req.TLSClientAuthSubjectDN,
+		TLSClientAuthSANDNS:                   req.TLSClientAuthSANDNS,
+		TLSClientAuthSANURI:                   req.TLSClientAuthSANURI,
+		TLSClientAuthSANIP:                    req.TLSClientAuthSANIP,
+		TLSClientAuthSANEmail:                 req.TLSClientAuthSANEmail,
+		ClientCertThumbprintSHA256:            req.ClientCertThumbprintSHA256,
+		ClientCertPEM:                         req.ClientCertPEM,
+		JWKS:                                  jwksKeys,
+		TLSClientCertificateBoundAccessTokens: req.TLSClientCertificateBoundAccessTokens,
+		BackchannelTokenDeliveryMode:          req.BackchannelTokenDeliveryMode,
+		BackchannelClientNotificationEndpoint: req.BackchannelClientNotificationEndpoint,
+		BackchannelUserCodeParameter:          req.BackchannelUserCodeParameter,
+	}
+	if err := s.validateAndNormalizeClientConfig(&clCfg); err != nil {
+		return nil, err
 	}
 
 	s.mu.Lock()
@@ -1921,18 +2044,27 @@ func (s *OAuth2Server) RegisterDynamicClient(ctx context.Context, req DynamicCli
 	s.mu.Unlock()
 
 	return &DynamicClientRegistrationResponse{
-		ClientID:                clientID,
-		ClientSecret:            rawSecret,
-		ClientIDIssuedAt:        now.Unix(),
-		ClientSecretExpiresAt:   0,
-		ClientName:              clCfg.ClientName,
-		RedirectURIs:            slices.Clone(redirectURIs),
-		GrantTypes:              slices.Clone(dedupGrants),
-		ResponseTypes:           responseTypes,
-		TokenEndpointAuthMethod: authMethod,
-		Scope:                   strings.Join(allowedScopes, " "),
-		DPoPBoundAccessTokens:   req.DPoPBoundAccessTokens,
-		RequirePushedAuthReq:    req.RequirePushedAuthReq,
+		ClientID:                              clientID,
+		ClientSecret:                          rawSecret,
+		ClientIDIssuedAt:                      now.Unix(),
+		ClientSecretExpiresAt:                 0,
+		ClientName:                            clCfg.ClientName,
+		RedirectURIs:                          slices.Clone(clCfg.RedirectURIs),
+		GrantTypes:                            slices.Clone(clCfg.AllowedGrantTypes),
+		ResponseTypes:                         responseTypes,
+		TokenEndpointAuthMethod:               clCfg.TokenEndpointAuthMethod,
+		Scope:                                 strings.Join(clCfg.AllowedScopes, " "),
+		DPoPBoundAccessTokens:                 clCfg.RequireDPoP,
+		RequirePushedAuthReq:                  clCfg.RequirePAR,
+		TLSClientAuthSubjectDN:                clCfg.TLSClientAuthSubjectDN,
+		TLSClientAuthSANDNS:                   clCfg.TLSClientAuthSANDNS,
+		TLSClientAuthSANURI:                   clCfg.TLSClientAuthSANURI,
+		TLSClientAuthSANIP:                    clCfg.TLSClientAuthSANIP,
+		TLSClientAuthSANEmail:                 clCfg.TLSClientAuthSANEmail,
+		TLSClientCertificateBoundAccessTokens: clCfg.TLSClientCertificateBoundAccessTokens,
+		BackchannelTokenDeliveryMode:          clCfg.BackchannelTokenDeliveryMode,
+		BackchannelClientNotificationEndpoint: clCfg.BackchannelClientNotificationEndpoint,
+		BackchannelUserCodeParameter:          clCfg.BackchannelUserCodeParameter,
 	}, nil
 }
 
@@ -1999,24 +2131,28 @@ func (s *OAuth2Server) DynamicClientRegistrationHandler() http.Handler {
 // RFC 8414 / OpenID Connect Discovery 1.0 & UserInfo
 // ============================================================================
 
-// OIDCDiscoveryDocument represents the OpenID Connect Discovery 1.0 / RFC 8414 metadata document.
+// OIDCDiscoveryDocument represents the OpenID Connect Discovery 1.0 / RFC 8414 / RFC 8705 / OpenID CIBA metadata document.
 type OIDCDiscoveryDocument struct {
-	Issuer                             string   `json:"issuer"`
-	AuthorizationEndpoint              string   `json:"authorization_endpoint"`
-	TokenEndpoint                      string   `json:"token_endpoint"`
-	UserInfoEndpoint                   string   `json:"userinfo_endpoint"`
-	RevocationEndpoint                 string   `json:"revocation_endpoint"`
-	IntrospectionEndpoint              string   `json:"introspection_endpoint"`
-	PushedAuthorizationRequestEndpoint string   `json:"pushed_authorization_request_endpoint"`
-	DeviceAuthorizationEndpoint        string   `json:"device_authorization_endpoint"`
-	RegistrationEndpoint               string   `json:"registration_endpoint,omitempty"`
-	ResponseTypesSupported             []string `json:"response_types_supported"`
-	GrantTypesSupported                []string `json:"grant_types_supported"`
-	CodeChallengeMethodsSupported      []string `json:"code_challenge_methods_supported"`
-	TokenEndpointAuthMethodsSupported  []string `json:"token_endpoint_auth_methods_supported"`
-	DPoPSigningAlgValuesSupported      []string `json:"dpop_signing_alg_values_supported"`
-	IDTokenSigningAlgValuesSupported   []string `json:"id_token_signing_alg_values_supported"`
-	ScopesSupported                    []string `json:"scopes_supported"`
+	Issuer                                string   `json:"issuer"`
+	AuthorizationEndpoint                 string   `json:"authorization_endpoint"`
+	TokenEndpoint                         string   `json:"token_endpoint"`
+	UserInfoEndpoint                      string   `json:"userinfo_endpoint"`
+	RevocationEndpoint                    string   `json:"revocation_endpoint"`
+	IntrospectionEndpoint                 string   `json:"introspection_endpoint"`
+	PushedAuthorizationRequestEndpoint    string   `json:"pushed_authorization_request_endpoint"`
+	DeviceAuthorizationEndpoint           string   `json:"device_authorization_endpoint"`
+	BackchannelAuthenticationEndpoint     string   `json:"backchannel_authentication_endpoint"`
+	RegistrationEndpoint                  string   `json:"registration_endpoint,omitempty"`
+	ResponseTypesSupported                []string `json:"response_types_supported"`
+	GrantTypesSupported                   []string `json:"grant_types_supported"`
+	CodeChallengeMethodsSupported         []string `json:"code_challenge_methods_supported"`
+	TokenEndpointAuthMethodsSupported     []string `json:"token_endpoint_auth_methods_supported"`
+	DPoPSigningAlgValuesSupported         []string `json:"dpop_signing_alg_values_supported"`
+	IDTokenSigningAlgValuesSupported      []string `json:"id_token_signing_alg_values_supported"`
+	TLSClientCertificateBoundAccessTokens bool     `json:"tls_client_certificate_bound_access_tokens"`
+	BackchannelTokenDeliveryModesSupported []string `json:"backchannel_token_delivery_modes_supported"`
+	BackchannelUserCodeParameterSupported bool     `json:"backchannel_user_code_parameter_supported"`
+	ScopesSupported                       []string `json:"scopes_supported"`
 }
 
 // DiscoveryMetadata builds the server's current OIDCDiscoveryDocument.
@@ -2031,18 +2167,30 @@ func (s *OAuth2Server) DiscoveryMetadata() OIDCDiscoveryDocument {
 		IntrospectionEndpoint:              base + "/oauth/introspect",
 		PushedAuthorizationRequestEndpoint: base + "/oauth/par",
 		DeviceAuthorizationEndpoint:        base + "/oauth/device_authorization",
+		BackchannelAuthenticationEndpoint:  base + "/oauth/bc-authorize",
 		ResponseTypesSupported:             []string{"code"},
 		GrantTypesSupported: []string{
 			GrantTypeAuthorizationCode,
 			GrantTypeRefreshToken,
 			GrantTypeClientCredentials,
 			GrantTypeDeviceCode,
+			GrantTypeCIBA,
 		},
-		CodeChallengeMethodsSupported:     []string{"S256"},
-		TokenEndpointAuthMethodsSupported: []string{"client_secret_basic", "client_secret_post", "none"},
-		DPoPSigningAlgValuesSupported:     []string{"ES256", "RS256"},
-		IDTokenSigningAlgValuesSupported:  []string{"HS256"},
-		ScopesSupported:                   []string{"openid", "profile", "email", "offline_access"},
+		CodeChallengeMethodsSupported: []string{"S256"},
+		TokenEndpointAuthMethodsSupported: []string{
+			"client_secret_basic",
+			"client_secret_post",
+			ClientAuthPrivateKeyJWT,
+			ClientAuthTLSClientAuth,
+			ClientAuthSelfSignedTLS,
+			"none",
+		},
+		DPoPSigningAlgValuesSupported:          []string{"ES256", "RS256"},
+		IDTokenSigningAlgValuesSupported:       []string{"HS256"},
+		TLSClientCertificateBoundAccessTokens:  true,
+		BackchannelTokenDeliveryModesSupported: []string{CIBADeliveryPoll, CIBADeliveryPing, CIBADeliveryPush},
+		BackchannelUserCodeParameterSupported:  true,
+		ScopesSupported:                        []string{"openid", "profile", "email", "offline_access"},
 	}
 	if s.cfg.EnableDynamicClientRegistration {
 		doc.RegistrationEndpoint = base + "/oauth/register"

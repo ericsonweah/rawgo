@@ -305,10 +305,8 @@ func (e *Engine) execCreateIndex(stmt *CreateIndexStmt) error {
 	if ts == nil {
 		return fmt.Errorf("%w: %s", ErrNoSuchTable, stmt.Table)
 	}
-	for _, ic := range stmt.Columns {
-		if _, ok := ts.ColIndex[strings.ToLower(ic.Name)]; !ok {
-			return fmt.Errorf("%w: %s", ErrNoSuchColumn, ic.Name)
-		}
+	if err := validateCreateIndexStmt(ts, stmt); err != nil {
+		return err
 	}
 
 	idxRoot, err := e.pager.allocPage()
@@ -319,7 +317,7 @@ func (e *Engine) execCreateIndex(stmt *CreateIndexStmt) error {
 		return err
 	}
 
-	idxSchema := buildIndexSchema(0, stmt.Name, ts, idxRoot, stmt.Unique, false, stmt.Columns, stmt.RawSQL)
+	idxSchema := buildIndexSchema(0, stmt.Name, ts, idxRoot, stmt.Unique, false, stmt.Columns, stmt.Where, stmt.RawSQL)
 
 	// Backfill existing rows from ts into the new index B-Tree.
 	if ts.WithoutRowID {
@@ -335,7 +333,17 @@ func (e *Engine) execCreateIndex(stmt *CreateIndexStmt) error {
 			if err != nil {
 				return false, err
 			}
-			keys := extractIndexKeyCols(idxSchema, vals)
+			matched, err := indexRowMatchesWhere(ts, idxSchema, rowid, true, vals)
+			if err != nil {
+				return false, err
+			}
+			if !matched {
+				return true, nil
+			}
+			keys, err := evalIndexKeyCols(ts, idxSchema, rowid, true, vals)
+			if err != nil {
+				return false, err
+			}
 			if err := e.pager.indexInsert(idxRoot, keys, rowid, stmt.Unique, idxSchema.Desc, stmt.Name); err != nil {
 				return false, err
 			}
@@ -428,6 +436,7 @@ func (e *Engine) validateRowConstraints(ctx context.Context, ts *tableSchema, ro
 
 type uniquenessConflict struct {
 	rowid   int64
+	idx     *indexSchema
 	colSet  map[string]bool
 	summary string
 }
@@ -454,7 +463,17 @@ func (e *Engine) findUniquenessConflict(ts *tableSchema, rowid int64, explicitRo
 		if !idx.Unique || len(idx.ColIndices) == 0 {
 			continue
 		}
-		keys := extractIndexKeyCols(idx, logicalVals)
+		matched, err := indexRowMatchesWhere(ts, idx, rowid, true, logicalVals)
+		if err != nil {
+			return nil, err
+		}
+		if !matched {
+			continue
+		}
+		keys, err := evalIndexKeyCols(ts, idx, rowid, true, logicalVals)
+		if err != nil {
+			return nil, err
+		}
 		allNonNull := true
 		for _, kv := range keys {
 			if kv.IsNull() {
@@ -467,7 +486,7 @@ func (e *Engine) findUniquenessConflict(ts *tableSchema, rowid int64, explicitRo
 		}
 		var foundID int64
 		var conflict bool
-		err := e.pager.indexLookupEqual(idx.RootPage, keys, idx.Desc, func(_ []Value, existingID int64) (bool, error) {
+		err = e.pager.indexLookupEqual(idx.RootPage, keys, idx.Desc, func(_ []Value, existingID int64) (bool, error) {
 			if existingID != ignoreRowID {
 				foundID = existingID
 				conflict = true
@@ -479,16 +498,12 @@ func (e *Engine) findUniquenessConflict(ts *tableSchema, rowid int64, explicitRo
 			return nil, err
 		}
 		if conflict {
-			cols := make(map[string]bool, len(idx.Columns))
-			var names []string
-			for _, ic := range idx.Columns {
-				cols[strings.ToLower(ic.Name)] = true
-				names = append(names, ts.Name+"."+ic.Name)
-			}
+			cols, summary := formatConflictSummaryForIndex(ts, idx)
 			return &uniquenessConflict{
 				rowid:   foundID,
+				idx:     idx,
 				colSet:  cols,
-				summary: strings.Join(names, ", "),
+				summary: summary,
 			}, nil
 		}
 	}
@@ -562,10 +577,15 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 			targetColIdx[i] = ci
 		}
 	}
-	if stmt.Upsert != nil && !stmt.Upsert.DoNothing {
-		for _, a := range stmt.Upsert.Assignments {
-			if ci, ok := ts.ColIndex[strings.ToLower(a.Column)]; ok && ts.Columns[ci].IsGenerated {
-				return nil, fmt.Errorf("%w: cannot UPDATE generated column %q", ErrConstraint, ts.Columns[ci].Name)
+	if stmt.Upsert != nil {
+		if err := validateUpsertTarget(ts, stmt.Alias, stmt.Upsert); err != nil {
+			return nil, err
+		}
+		if !stmt.Upsert.DoNothing {
+			for _, a := range stmt.Upsert.Assignments {
+				if ci, ok := ts.ColIndex[strings.ToLower(a.Column)]; ok && ts.Columns[ci].IsGenerated {
+					return nil, fmt.Errorf("%w: cannot UPDATE generated column %q", ErrConstraint, ts.Columns[ci].Name)
+				}
 			}
 		}
 	}
@@ -732,7 +752,9 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 
 		if conflict != nil {
 			if stmt.Upsert != nil {
-				if !upsertTargetMatches(stmt.Upsert.TargetCols, conflict.colSet) {
+				matchedUpsert := (conflict.idx == nil && upsertMatchesPK(ts, stmt.Alias, stmt.Upsert)) ||
+					(conflict.idx != nil && upsertMatchesUniqueIndex(ts, stmt.Alias, stmt.Upsert, conflict.idx))
+				if !matchedUpsert {
 					return nil, fmt.Errorf("%w: UNIQUE constraint failed: %s", ErrConstraint, conflict.summary)
 				}
 				if stmt.Upsert.DoNothing {
@@ -856,7 +878,17 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 			return nil, err
 		}
 		for _, idx := range ts.Indexes {
-			keys := extractIndexKeyCols(idx, logicalVals)
+			matched, err := indexRowMatchesWhere(ts, idx, rowid, true, logicalVals)
+			if err != nil {
+				return nil, err
+			}
+			if !matched {
+				continue
+			}
+			keys, err := evalIndexKeyCols(ts, idx, rowid, true, logicalVals)
+			if err != nil {
+				return nil, err
+			}
 			if err := e.pager.indexInsert(idx.RootPage, keys, rowid, idx.Unique, idx.Desc, idx.Name); err != nil {
 				return nil, err
 			}
@@ -978,7 +1010,17 @@ func (e *Engine) updateSingleRowWithDepth(
 
 	// Remove old index entries
 	for _, idx := range ts.Indexes {
-		oldKeys := extractIndexKeyCols(idx, oldVals)
+		oldMatched, err := indexRowMatchesWhere(ts, idx, oldRowID, true, oldVals)
+		if err != nil {
+			return err
+		}
+		if !oldMatched {
+			continue
+		}
+		oldKeys, err := evalIndexKeyCols(ts, idx, oldRowID, true, oldVals)
+		if err != nil {
+			return err
+		}
 		if _, err := e.pager.indexDelete(idx.RootPage, oldKeys, oldRowID, idx.Desc); err != nil {
 			return err
 		}
@@ -999,7 +1041,17 @@ func (e *Engine) updateSingleRowWithDepth(
 
 	// Insert updated index entries
 	for _, idx := range ts.Indexes {
-		newKeys := extractIndexKeyCols(idx, newVals)
+		newMatched, err := indexRowMatchesWhere(ts, idx, newRowID, true, newVals)
+		if err != nil {
+			return err
+		}
+		if !newMatched {
+			continue
+		}
+		newKeys, err := evalIndexKeyCols(ts, idx, newRowID, true, newVals)
+		if err != nil {
+			return err
+		}
 		if err := e.pager.indexInsert(idx.RootPage, newKeys, newRowID, idx.Unique, idx.Desc, idx.Name); err != nil {
 			return err
 		}
@@ -1030,7 +1082,17 @@ func (e *Engine) deleteSingleRowWithDepth(
 	depth int,
 ) error {
 	for _, idx := range ts.Indexes {
-		oldKeys := extractIndexKeyCols(idx, oldVals)
+		oldMatched, err := indexRowMatchesWhere(ts, idx, rowid, true, oldVals)
+		if err != nil {
+			return err
+		}
+		if !oldMatched {
+			continue
+		}
+		oldKeys, err := evalIndexKeyCols(ts, idx, rowid, true, oldVals)
+		if err != nil {
+			return err
+		}
 		if _, err := e.pager.indexDelete(idx.RootPage, oldKeys, rowid, idx.Desc); err != nil {
 			return err
 		}
@@ -1378,7 +1440,7 @@ func exprReferencesIdentCtx(ctx context.Context, e Expr) bool {
 }
 
 func (e *Engine) scanSingleTableWithFilter(ctx context.Context, ts *tableSchema, alias string, where Expr, params []NamedParam) ([]rowSlice, error) {
-	return e.scanSingleTableWithFilterCTE(ctx, ts, alias, where, params, nil)
+	return e.scanSingleTableWithFilterCovering(ctx, ts, alias, where, params, nil, nil)
 }
 
 func (e *Engine) scanSingleTableWithFilterCTE(
@@ -1388,6 +1450,18 @@ func (e *Engine) scanSingleTableWithFilterCTE(
 	where Expr,
 	params []NamedParam,
 	cteScope map[string]*materializedCTE,
+) ([]rowSlice, error) {
+	return e.scanSingleTableWithFilterCovering(ctx, ts, alias, where, params, cteScope, nil)
+}
+
+func (e *Engine) scanSingleTableWithFilterCovering(
+	ctx context.Context,
+	ts *tableSchema,
+	alias string,
+	where Expr,
+	params []NamedParam,
+	cteScope map[string]*materializedCTE,
+	covSpec *coveringScanSpec,
 ) ([]rowSlice, error) {
 	if ts.WithoutRowID {
 		return e.scanWithoutRowIDTableWithFilterCTE(ctx, ts, alias, where, params, cteScope)
@@ -1413,57 +1487,57 @@ func (e *Engine) scanSingleTableWithFilterCTE(
 		return isTruthyWhere(v), nil
 	}
 
-	// Attempt O(log N) rowid or B-Tree index seek using equality conjuncts.
+	// Attempt O(log N) rowid or B-Tree index seek using equality & range predicates.
 	if where != nil {
-		conjuncts := splitConjuncts(where)
-		eqByCol := make(map[int]Value)
-		for _, c := range conjuncts {
-			ci, isRID, val, ok := e.tryExtractColumnEqConst(ctx, ts, alias, c, params)
-			if !ok {
-				continue
-			}
-			if isRID {
-				targetID := val.Int64()
-				payload, exists, err := e.pager.tableGet(ts.RootPage, targetID)
-				if err != nil || !exists {
-					return nil, err
-				}
-				vals, err := decodeTableRow(ts, targetID, payload)
-				if err != nil {
-					return nil, err
-				}
-				rs := rowSlice{rowid: targetID, hasRowID: true, values: vals}
-				ok, err := matchesFilter(rs)
-				if err != nil || !ok {
-					return nil, err
-				}
-				return []rowSlice{rs}, nil
-			}
-			eqByCol[ci] = val
-		}
-
-		// Check if any B-Tree index has a matching leading column prefix + optional range bound.
-		_, rangeByCol, impossible := e.extractWithoutRowIDPredicates(ctx, ts, alias, where, params)
-		if impossible {
+		preds := e.extractTableIndexPredicates(ctx, ts, alias, where, params)
+		if preds.impossible {
 			return nil, nil
 		}
 
-		bestIdx, bestPrefix, bestRange := chooseBestRowIDIndex(ts, eqByCol, rangeByCol, alias, where)
+		if preds.hasRowIDEq {
+			targetID := preds.rowIDVal
+			payload, exists, err := e.pager.tableGet(ts.RootPage, targetID)
+			if err != nil || !exists {
+				return nil, err
+			}
+			vals, err := decodeTableRow(ts, targetID, payload)
+			if err != nil {
+				return nil, err
+			}
+			rs := rowSlice{rowid: targetID, hasRowID: true, values: vals}
+			ok, err := matchesFilter(rs)
+			if err != nil || !ok {
+				return nil, err
+			}
+			return []rowSlice{rs}, nil
+		}
+
+		bestIdx, bestPrefix, bestRange := chooseBestRowIDIndex(ts, preds, alias, where, covSpec)
 
 		if bestIdx != nil {
+			useCovering := isCoveringRowIDIndex(ts, bestIdx, covSpec)
 			if bestRange == nil && len(bestPrefix) > 0 {
 				var out []rowSlice
-				err := e.pager.indexLookupEqual(bestIdx.RootPage, bestPrefix, bestIdx.Desc, func(_ []Value, rowid int64) (bool, error) {
+				err := e.pager.indexLookupEqual(bestIdx.RootPage, bestPrefix, bestIdx.Desc, func(entryKeys []Value, rowid int64) (bool, error) {
 					if err := ctx.Err(); err != nil {
 						return false, err
 					}
-					payload, exists, err := e.pager.tableGet(ts.RootPage, rowid)
-					if err != nil || !exists {
-						return true, err
-					}
-					vals, err := decodeTableRow(ts, rowid, payload)
-					if err != nil {
-						return false, err
+					var vals []Value
+					var err error
+					if useCovering {
+						vals, err = reconstructRowFromCoveringIndex(ts, bestIdx, entryKeys, rowid)
+						if err != nil {
+							return false, err
+						}
+					} else {
+						payload, exists, err := e.pager.tableGet(ts.RootPage, rowid)
+						if err != nil || !exists {
+							return true, err
+						}
+						vals, err = decodeTableRow(ts, rowid, payload)
+						if err != nil {
+							return false, err
+						}
 					}
 					rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 					ok, err := matchesFilter(rs)
@@ -1495,13 +1569,22 @@ func (e *Engine) scanSingleTableWithFilterCTE(
 						return true, nil
 					}
 					rowid := entryKeys[len(entryKeys)-1].Int64()
-					payload, exists, err := e.pager.tableGet(ts.RootPage, rowid)
-					if err != nil || !exists {
-						return true, err
-					}
-					vals, err := decodeTableRow(ts, rowid, payload)
-					if err != nil {
-						return false, err
+					var vals []Value
+					var err error
+					if useCovering {
+						vals, err = reconstructRowFromCoveringIndex(ts, bestIdx, entryKeys, rowid)
+						if err != nil {
+							return false, err
+						}
+					} else {
+						payload, exists, err := e.pager.tableGet(ts.RootPage, rowid)
+						if err != nil || !exists {
+							return true, err
+						}
+						vals, err = decodeTableRow(ts, rowid, payload)
+						if err != nil {
+							return false, err
+						}
 					}
 					rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 					ok, err := matchesFilter(rs)
@@ -1516,6 +1599,35 @@ func (e *Engine) scanSingleTableWithFilterCTE(
 			)
 			return out, err
 		}
+	}
+
+	// Full covering index-only scan (`SCAN <table> USING COVERING INDEX <idx>`) when no SEARCH seek applies
+	// and a secondary index covers every column of ts referenced by the SELECT statement.
+	if scanIdx := chooseBestCoveringScanIndex(ts, alias, where, covSpec); scanIdx != nil {
+		var out []rowSlice
+		err := e.pager.indexBTreeScan(scanIdx.RootPage, func(entryKeys []Value) (bool, error) {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			if len(entryKeys) == 0 {
+				return true, nil
+			}
+			rowid := entryKeys[len(entryKeys)-1].Int64()
+			vals, err := reconstructRowFromCoveringIndex(ts, scanIdx, entryKeys, rowid)
+			if err != nil {
+				return false, err
+			}
+			rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
+			ok, err := matchesFilter(rs)
+			if err != nil {
+				return false, err
+			}
+			if ok {
+				out = append(out, rs)
+			}
+			return true, nil
+		})
+		return out, err
 	}
 
 	// Full B-Tree table scan
@@ -1631,6 +1743,7 @@ func validateSelectExprIdents(ec *evalContext, e Expr) error {
 
 func (e *Engine) loadTableRef(
 	ctx context.Context,
+	parentSelect *SelectStmt,
 	ref TableRef,
 	singleWhere Expr,
 	ftsPushdownWhere Expr,
@@ -1802,7 +1915,8 @@ func (e *Engine) loadTableRef(
 		colNames:   colNames,
 		colIndex:   ts.ColIndex,
 	}
-	slices, err := relEng.scanSingleTableWithFilterCTE(ctx, ts, ref.Alias, singleWhere, params, cteScope)
+	covSpec := buildSelectTableCoveringSpec(parentSelect, schName, ts, ref.Alias)
+	slices, err := relEng.scanSingleTableWithFilterCovering(ctx, ts, ref.Alias, singleWhere, params, cteScope, covSpec)
 	if err != nil {
 		return tableBinding{}, nil, err
 	}
@@ -1902,7 +2016,7 @@ func (e *Engine) execSingleSelectQuery(
 		if len(stmt.Joins) == 0 {
 			pushdownWhere = stmt.Where
 		}
-		firstBind, firstSlices, err := e.loadTableRef(ctx, *stmt.From, pushdownWhere, stmt.Where, params, cteScope)
+		firstBind, firstSlices, err := e.loadTableRef(ctx, stmt, *stmt.From, pushdownWhere, stmt.Where, params, cteScope)
 		if err != nil {
 			return nil, err
 		}
@@ -1987,7 +2101,7 @@ func (e *Engine) execSingleSelectQuery(
 			} else {
 				joinFTSPred = combineAndExpr(jc.On, stmt.Where)
 			}
-			rBind, rSlices, err := e.loadTableRef(ctx, jc.Right, nil, joinFTSPred, params, cteScope)
+			rBind, rSlices, err := e.loadTableRef(ctx, stmt, jc.Right, nil, joinFTSPred, params, cteScope)
 			if err != nil {
 				return nil, err
 			}
@@ -2329,7 +2443,12 @@ func (e *Engine) execSingleSelectQuery(
 		}
 	}
 
-	// Evaluate Window Functions across surviving rows/groups.
+	// Validate named WINDOW definitions and window chaining rules, then evaluate Window Functions.
+	if len(stmt.NamedWindows) > 0 || len(allWindowExprs) > 0 {
+		if err := validateWindowSpecs(stmt.NamedWindows, allWindowExprs); err != nil {
+			return nil, err
+		}
+	}
 	var winValsPerRow []map[*WindowExpr]Value
 	if len(allWindowExprs) > 0 && len(preWindowRows) > 0 {
 		var err error

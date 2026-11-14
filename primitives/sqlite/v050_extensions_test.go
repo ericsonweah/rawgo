@@ -43,8 +43,8 @@ func TestV050AnalyzeCostBasedIndexSelectionAndPersistence(t *testing.T) {
 	}
 	defer eng.Close()
 
-	if Version != "v0.5.0" {
-		t.Fatalf("Version = %q, want v0.5.0", Version)
+	if Version != "v0.6.0" {
+		t.Fatalf("Version = %q, want v0.6.0", Version)
 	}
 
 	// Empty schema ANALYZE should succeed without creating sqlite_stat1 prematurely.

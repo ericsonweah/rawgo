@@ -5,10 +5,13 @@ type Statement interface {
 	stmtNode()
 }
 
-// IndexedColumn describes an indexed or key column and its sort direction.
+// IndexedColumn describes an indexed column or expression and its sort direction.
 type IndexedColumn struct {
-	Name string
-	Desc bool
+	Name      string
+	Expr      Expr
+	RawExpr   string
+	Collation string
+	Desc      bool
 }
 
 // ForeignKeyRef describes a REFERENCES target.
@@ -23,6 +26,7 @@ type ForeignKeyRef struct {
 type ColumnDef struct {
 	Name            string
 	TypeName        string
+	Collation       string
 	PrimaryKey      bool
 	PKDesc          bool
 	AutoIncrement   bool
@@ -86,6 +90,7 @@ type CreateIndexStmt struct {
 	Name        string
 	Table       string
 	Columns     []IndexedColumn
+	Where       Expr
 	RawSQL      string
 }
 
@@ -205,6 +210,8 @@ type Assignment struct {
 
 type UpsertClause struct {
 	TargetCols  []string
+	TargetExprs []IndexedColumn
+	TargetWhere Expr
 	DoNothing   bool
 	Assignments []Assignment
 	Where       Expr
@@ -576,19 +583,30 @@ const (
 	BoundUnboundedFollowing
 )
 
+type FrameExclude uint8
+
+const (
+	ExcludeNoOthers FrameExclude = iota
+	ExcludeCurrentRow
+	ExcludeGroup
+	ExcludeTies
+)
+
 type FrameBound struct {
 	Kind   FrameBoundKind
 	Offset Expr
 }
 
 type FrameSpec struct {
-	Mode  FrameMode
-	Start FrameBound
-	End   FrameBound
+	Mode    FrameMode
+	Start   FrameBound
+	End     FrameBound
+	Exclude FrameExclude
 }
 
 type WindowSpec struct {
 	BaseName    string
+	HasParens   bool
 	PartitionBy []Expr
 	OrderBy     []OrderByItem
 	Frame       *FrameSpec

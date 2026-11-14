@@ -9,7 +9,7 @@ import (
 )
 
 // Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.5.0"
+const Version = "v0.6.0"
 
 // GeneratedColumnReport summarizes a GENERATED ALWAYS AS (<expr>) [VIRTUAL | STORED] column.
 type GeneratedColumnReport struct {
@@ -57,6 +57,8 @@ type IndexReport struct {
 	RootPage  uint32
 	Unique    bool
 	AutoIndex bool
+	Partial   bool
+	WhereSQL  string
 	SQL       string
 }
 
@@ -283,6 +285,8 @@ func InspectFile(path string) (*FileReport, error) {
 					RootPage:  idx.RootPage,
 					Unique:    idx.Unique,
 					AutoIndex: idx.AutoIndex,
+					Partial:   idx.IsPartial,
+					WhereSQL:  extractIndexWhereSQL(idx),
 					SQL:       idx.SQL,
 				})
 			}

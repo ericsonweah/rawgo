@@ -2,6 +2,7 @@ package mvc
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -184,7 +186,7 @@ func (app *App) TokenCan(requiredScopes ...string) router.Middleware {
 				return
 			}
 			if ap, ok := auth.PrincipalFromContext(r.Context()); ok && ap != nil {
-				if ap.Method == auth.MethodAPIKey || ap.Method == auth.MethodBearer || ap.Method == auth.MethodDPoP {
+				if ap.Method == auth.MethodAPIKey || ap.Method == auth.MethodBearer || ap.Method == auth.MethodDPoP || ap.Method == auth.MethodMTLS {
 					for _, reqScope := range requiredScopes {
 						s := strings.TrimSpace(reqScope)
 						if s == "" {
@@ -279,26 +281,60 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 	}
 
 	var (
-		requireDPoPNonce    bool
-		enableDynamicReg    bool
-		initialRegToken     string
+		requireDPoPNonce      bool
+		enableDynamicReg      bool
+		initialRegToken       string
+		tlsBoundTokens        bool
+		trustCertHeader       bool
+		clientCertHeader      string
+		allowLoopbackRedirect bool
+		cibaPollInterval      time.Duration
+		trustedClientCAs      *x509.CertPool
 	)
 	if app.Config != nil {
 		requireDPoPNonce = app.configBool("OAUTH_REQUIRE_DPOP_NONCE", false)
 		enableDynamicReg = app.configBool("OAUTH_ENABLE_DYNAMIC_REGISTRATION", false)
 		initialRegToken = strings.TrimSpace(app.Config.String("OAUTH_INITIAL_REGISTRATION_TOKEN", ""))
+		tlsBoundTokens = app.configBool("OAUTH_TLS_BOUND_ACCESS_TOKENS", false)
+		trustCertHeader = app.configBool("OAUTH_TRUST_CLIENT_CERT_HEADER", false)
+		clientCertHeader = strings.TrimSpace(app.Config.String("OAUTH_CLIENT_CERT_HEADER", ""))
+		allowLoopbackRedirect = app.configBool("OAUTH_ALLOW_LOOPBACK_REDIRECT", false)
+		if rawInterval := strings.TrimSpace(app.Config.String("OAUTH_CIBA_POLL_INTERVAL", "")); rawInterval != "" {
+			if dur, dErr := time.ParseDuration(rawInterval); dErr == nil && dur > 0 {
+				cibaPollInterval = dur
+			}
+		}
+		if caPath := strings.TrimSpace(app.Config.String("OAUTH_TRUSTED_CLIENT_CA_FILE", "")); caPath != "" {
+			pemBytes, readErr := os.ReadFile(caPath)
+			if readErr != nil {
+				return fmt.Errorf("mvc/auth: read OAUTH_TRUSTED_CLIENT_CA_FILE: %w", readErr)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pemBytes) {
+				return errors.New("mvc/auth: OAUTH_TRUSTED_CLIENT_CA_FILE contains no valid PEM certificates")
+			}
+			trustedClientCAs = pool
+		}
 	}
 
 	oauthSrv, err := auth.NewOAuth2Server(auth.OAuth2ServerConfig{
-		Issuer:                          issuer,
-		DefaultAudience:                 issuer,
-		SigningKey:                      oauthKey,
-		Store:                           app.Auth.Store(),
-		Hasher:                          app.Auth.Hasher(),
-		AuthCodeTTL:                     90 * time.Second,
-		AccessTokenTTL:                  15 * time.Minute,
-		RefreshTokenTTL:                 14 * 24 * time.Hour,
-		RequireDPoPNonce:                requireDPoPNonce,
+		Issuer:                                issuer,
+		DefaultAudience:                       issuer,
+		SigningKey:                            oauthKey,
+		Store:                                 app.Auth.Store(),
+		Hasher:                                app.Auth.Hasher(),
+		AuthCodeTTL:                           90 * time.Second,
+		AccessTokenTTL:                        15 * time.Minute,
+		RefreshTokenTTL:                       14 * 24 * time.Hour,
+		RequireDPoPNonce:                      requireDPoPNonce,
+		TrustedClientCAs:                      trustedClientCAs,
+		TLSClientCertificateBoundAccessTokens: tlsBoundTokens,
+		MTLSExtractOptions: auth.MTLSExtractOptions{
+			TrustClientCertHeader: trustCertHeader,
+			ClientCertHeader:      clientCertHeader,
+		},
+		AllowLoopbackRedirect:           allowLoopbackRedirect,
+		CIBAPollInterval:                cibaPollInterval,
 		EnableDynamicClientRegistration: enableDynamicReg,
 		InitialRegistrationToken:        initialRegToken,
 	})
@@ -395,6 +431,21 @@ func (app *App) RequireDPoP(opts auth.DPoPResourceOptions) router.Middleware {
 	}
 }
 
+// RequireMTLS returns an RFC 8705 Mutual-TLS certificate-bound resource middleware backed by app.OAuth2Server,
+// enforcing X.509 leaf certificate SHA-256 thumbprint (`cnf["x5t#S256"]`) proof-of-possession and rejecting
+// unbound Bearer token downgrades or mismatched certificates.
+func (app *App) RequireMTLS(opts auth.MTLSResourceOptions) router.Middleware {
+	return func(next http.Handler) http.Handler {
+		if app == nil || app.OAuth2Server == nil {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = rawhttp.JSON(w, http.StatusServiceUnavailable, map[string]any{"error": "oauth2_unavailable"})
+			})
+		}
+		opts.OAuth2Server = app.OAuth2Server
+		return app.OAuth2Server.MTLSResourceMiddleware(opts)(next)
+	}
+}
+
 func (app *App) mountOAuth2Routes(_ string) {
 	if app.Router == nil || app.OAuth2Server == nil {
 		return
@@ -410,6 +461,9 @@ func (app *App) mountOAuth2Routes(_ string) {
 	app.Router.Post("/oauth/device_authorization", app.OAuth2Server.DeviceAuthorizationHandler().ServeHTTP).Name("oauth.device_authorization")
 	deviceVerifyHandler := app.wrapWithAuthPrincipalFromRequest(app.OAuth2Server.DeviceVerificationHandler())
 	app.Router.Post("/oauth/device/verify", deviceVerifyHandler.ServeHTTP).Name("oauth.device.verify")
+	app.Router.Post("/oauth/bc-authorize", app.OAuth2Server.BackchannelAuthorizeHandler().ServeHTTP).Name("oauth.bc_authorize")
+	cibaVerifyHandler := app.wrapWithAuthPrincipalFromRequest(app.OAuth2Server.BackchannelVerificationHandler())
+	app.Router.Post("/oauth/ciba/verify", cibaVerifyHandler.ServeHTTP).Name("oauth.ciba.verify")
 	app.Router.Post("/oauth/register", app.OAuth2Server.DynamicClientRegistrationHandler().ServeHTTP).Name("oauth.register")
 	app.Router.Post("/oauth/token", app.OAuth2Server.TokenHandler().ServeHTTP).Name("oauth.token")
 	app.Router.Post("/oauth/revoke", app.OAuth2Server.RevokeHandler().ServeHTTP).Name("oauth.revoke")

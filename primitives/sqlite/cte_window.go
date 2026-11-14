@@ -601,38 +601,113 @@ type windowInputRow struct {
 	groupRows []*evalRow
 }
 
+func validateWindowSpecs(named []NamedWindowDef, winExprs []*WindowExpr) error {
+	seen := make(map[string]bool, len(named))
+	for _, nw := range named {
+		low := strings.ToLower(nw.Name)
+		if seen[low] {
+			return fmt.Errorf("%w: duplicate WINDOW name: %s", ErrSyntax, nw.Name)
+		}
+		seen[low] = true
+	}
+	for _, nw := range named {
+		if _, err := resolveWindowSpecWithVisited(nw.Spec, named, map[string]bool{strings.ToLower(nw.Name): true}); err != nil {
+			return err
+		}
+	}
+	for _, we := range winExprs {
+		if _, err := resolveWindowSpec(we.Spec, named); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func resolveWindowSpec(spec WindowSpec, named []NamedWindowDef) (WindowSpec, error) {
-	out := spec
-	visited := make(map[string]bool)
-	for out.BaseName != "" {
-		low := strings.ToLower(out.BaseName)
-		if visited[low] {
-			return WindowSpec{}, fmt.Errorf("%w: circular window definition: %s", ErrSyntax, out.BaseName)
+	return resolveWindowSpecWithVisited(spec, named, make(map[string]bool))
+}
+
+func resolveWindowSpecWithVisited(spec WindowSpec, named []NamedWindowDef, visited map[string]bool) (WindowSpec, error) {
+	if spec.BaseName == "" {
+		return spec, nil
+	}
+	low := strings.ToLower(spec.BaseName)
+	if visited[low] {
+		return WindowSpec{}, fmt.Errorf("%w: circular window definition: %s", ErrSyntax, spec.BaseName)
+	}
+	var found *NamedWindowDef
+	for i := range named {
+		if strings.EqualFold(named[i].Name, spec.BaseName) {
+			found = &named[i]
+			break
 		}
-		visited[low] = true
-		var found *NamedWindowDef
-		for i := range named {
-			if strings.EqualFold(named[i].Name, out.BaseName) {
-				found = &named[i]
-				break
-			}
-		}
-		if found == nil {
-			return WindowSpec{}, fmt.Errorf("%w: no such window: %s", ErrSyntax, out.BaseName)
-		}
-		base := found.Spec
-		if len(out.PartitionBy) == 0 {
-			out.PartitionBy = base.PartitionBy
-		}
-		if len(out.OrderBy) == 0 {
-			out.OrderBy = base.OrderBy
-		}
-		if out.Frame == nil {
-			out.Frame = base.Frame
-		}
-		out.BaseName = base.BaseName
+	}
+	if found == nil {
+		return WindowSpec{}, fmt.Errorf("%w: no such window: %s", ErrSyntax, spec.BaseName)
+	}
+	visited[low] = true
+	baseResolved, err := resolveWindowSpecWithVisited(found.Spec, named, visited)
+	delete(visited, low)
+	if err != nil {
+		return WindowSpec{}, err
+	}
+
+	// Bare reference `OVER w` (without parentheses) inherits the named window verbatim.
+	if !spec.HasParens {
+		return baseResolved, nil
+	}
+
+	// Chained window `OVER (w ...)` or `WINDOW w2 AS (w ...)`: enforce SQLite / SQL:2003 chaining rules.
+	if len(spec.PartitionBy) > 0 {
+		return WindowSpec{}, fmt.Errorf("%w: cannot override PARTITION clause of window: %s", ErrSyntax, spec.BaseName)
+	}
+	if len(spec.OrderBy) > 0 && len(baseResolved.OrderBy) > 0 {
+		return WindowSpec{}, fmt.Errorf("%w: cannot override ORDER BY clause of window: %s", ErrSyntax, spec.BaseName)
+	}
+	if baseResolved.Frame != nil {
+		return WindowSpec{}, fmt.Errorf("%w: cannot override frame specification of window: %s", ErrSyntax, spec.BaseName)
+	}
+
+	out := WindowSpec{
+		HasParens:   true,
+		PartitionBy: baseResolved.PartitionBy,
+		OrderBy:     baseResolved.OrderBy,
+		Frame:       spec.Frame,
+	}
+	if len(spec.OrderBy) > 0 {
+		out.OrderBy = spec.OrderBy
 	}
 	return out, nil
+}
+
+func buildExcludedFramePositions(
+	startPos, endPos, pos int,
+	peerStart, peerEnd []int,
+	exclude FrameExclude,
+) []int {
+	if startPos > endPos {
+		return nil
+	}
+	out := make([]int, 0, endPos-startPos+1)
+	pStart, pEnd := peerStart[pos], peerEnd[pos]
+	for q := startPos; q <= endPos; q++ {
+		switch exclude {
+		case ExcludeCurrentRow:
+			if q == pos {
+				continue
+			}
+		case ExcludeGroup:
+			if q >= pStart && q <= pEnd {
+				continue
+			}
+		case ExcludeTies:
+			if q >= pStart && q <= pEnd && q != pos {
+				continue
+			}
+		}
+		out = append(out, q)
+	}
+	return out
 }
 
 func (e *Engine) evaluateWindowFunctions(
@@ -803,6 +878,26 @@ func (e *Engine) evaluateWindowFunctions(
 					res[rIdx][we] = IntValue(int64(peerGroupIdx[pos] + 1))
 				}
 
+			case "PERCENT_RANK":
+				if len(we.Func.Args) != 0 {
+					return nil, fmt.Errorf("%w: PERCENT_RANK() takes no arguments", ErrSyntax)
+				}
+				for pos, rIdx := range part {
+					if n <= 1 {
+						res[rIdx][we] = RealValue(0.0)
+					} else {
+						res[rIdx][we] = RealValue(float64(peerStart[pos]) / float64(n-1))
+					}
+				}
+
+			case "CUME_DIST":
+				if len(we.Func.Args) != 0 {
+					return nil, fmt.Errorf("%w: CUME_DIST() takes no arguments", ErrSyntax)
+				}
+				for pos, rIdx := range part {
+					res[rIdx][we] = RealValue(float64(peerEnd[pos]+1) / float64(n))
+				}
+
 			case "NTILE":
 				if len(we.Func.Args) != 1 {
 					return nil, fmt.Errorf("%w: NTILE() requires 1 argument", ErrSyntax)
@@ -908,15 +1003,19 @@ func (e *Engine) evaluateWindowFunctions(
 						return nil, err
 					}
 
+					framePositions := buildExcludedFramePositions(
+						startPos, endPos, pos, peerStart, peerEnd, effFrame.Exclude,
+					)
+
 					switch fnName {
 					case "FIRST_VALUE":
 						if len(we.Func.Args) != 1 {
 							return nil, fmt.Errorf("%w: FIRST_VALUE() expects 1 argument", ErrSyntax)
 						}
-						if startPos > endPos {
+						if len(framePositions) == 0 {
 							res[rIdx][we] = NullValue()
 						} else {
-							fEC := makeRowEC(part[startPos])
+							fEC := makeRowEC(part[framePositions[0]])
 							v, err := evalExpr(fEC, we.Func.Args[0])
 							if err != nil {
 								return nil, err
@@ -928,10 +1027,10 @@ func (e *Engine) evaluateWindowFunctions(
 						if len(we.Func.Args) != 1 {
 							return nil, fmt.Errorf("%w: LAST_VALUE() expects 1 argument", ErrSyntax)
 						}
-						if startPos > endPos {
+						if len(framePositions) == 0 {
 							res[rIdx][we] = NullValue()
 						} else {
-							lEC := makeRowEC(part[endPos])
+							lEC := makeRowEC(part[framePositions[len(framePositions)-1]])
 							v, err := evalExpr(lEC, we.Func.Args[0])
 							if err != nil {
 								return nil, err
@@ -947,14 +1046,17 @@ func (e *Engine) evaluateWindowFunctions(
 						if err != nil {
 							return nil, err
 						}
+						if nv.IsNull() {
+							return nil, fmt.Errorf("%w: second argument to nth_value must be a positive integer", ErrSyntax)
+						}
 						nth := int(toNumericValue(nv).Int64())
 						if nth <= 0 {
 							return nil, fmt.Errorf("%w: second argument to nth_value must be a positive integer", ErrSyntax)
 						}
-						if startPos > endPos || startPos+nth-1 > endPos {
+						if nth > len(framePositions) {
 							res[rIdx][we] = NullValue()
 						} else {
-							nEC := makeRowEC(part[startPos+nth-1])
+							nEC := makeRowEC(part[framePositions[nth-1]])
 							v, err := evalExpr(nEC, we.Func.Args[0])
 							if err != nil {
 								return nil, err
@@ -963,9 +1065,9 @@ func (e *Engine) evaluateWindowFunctions(
 						}
 
 					default:
-						// Windowed aggregate (SUM, TOTAL, COUNT, AVG, MIN, MAX, GROUP_CONCAT)
-						frameRows := make([]*evalRow, 0, max(0, endPos-startPos+1))
-						for q := startPos; q <= endPos; q++ {
+						// Windowed aggregate (SUM, TOTAL, COUNT, AVG, MIN, MAX, GROUP_CONCAT, JSON_GROUP_ARRAY, JSON_GROUP_OBJECT)
+						frameRows := make([]*evalRow, 0, len(framePositions))
+						for _, q := range framePositions {
 							wr := inputRows[part[q]]
 							if wr.repRow != nil {
 								frameRows = append(frameRows, wr.repRow)

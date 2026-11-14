@@ -306,6 +306,61 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
+	// Verify v0.6.0 Partial Indexes (WHERE ...), Expression Indexes, Covering Index-Only Scans, and Window EXCLUDE / CUME_DIST
+	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE TABLE settlement_orders (
+			id INTEGER PRIMARY KEY,
+			tenant_slug TEXT NOT NULL,
+			status TEXT NOT NULL,
+			amount_cents INTEGER NOT NULL
+		);
+		CREATE UNIQUE INDEX idx_settlement_pending_tenant ON settlement_orders(tenant_slug) WHERE status = 'pending';
+		CREATE INDEX idx_settlement_lower_tenant ON settlement_orders(LOWER(tenant_slug));
+		CREATE INDEX idx_settlement_covering ON settlement_orders(tenant_slug, amount_cents);
+		INSERT INTO settlement_orders (id, tenant_slug, status, amount_cents) VALUES
+			(1, 'Acme', 'pending', 1000),
+			(2, 'Acme', 'settled', 2500),
+			(3, 'Acme', 'settled', 4000),
+			(4, 'Globex', 'pending', 3000);
+	`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.6.0 DDL/seed FAILED: %v\n", err)
+		return 1
+	}
+	var eqpId, eqpParent, eqpNotUsed int
+	var eqpDetail string
+	if err := sqlDB.QueryRowContext(ctx, `EXPLAIN QUERY PLAN SELECT amount_cents FROM settlement_orders WHERE tenant_slug = 'Acme'`).Scan(&eqpId, &eqpParent, &eqpNotUsed, &eqpDetail); err != nil || !strings.Contains(eqpDetail, "COVERING INDEX") {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.6.0 COVERING INDEX plan FAILED: detail=%q err=%v\n", eqpDetail, err)
+		return 1
+	}
+	var exprMatches int
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM settlement_orders WHERE LOWER(tenant_slug) = 'acme'`).Scan(&exprMatches); err != nil || exprMatches != 3 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.6.0 expression index query FAILED: count=%d err=%v\n", exprMatches, err)
+		return 1
+	}
+	var cumeDist float64
+	var neighborSum int64
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT CUME_DIST() OVER (ORDER BY amount_cents),
+		       SUM(amount_cents) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW)
+		FROM settlement_orders
+		ORDER BY id
+		LIMIT 1 OFFSET 1
+	`).Scan(&cumeDist, &neighborSum); err != nil || neighborSum != 5000 || cumeDist <= 0 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.6.0 CUME_DIST/EXCLUDE FAILED: cume=%v sum=%d err=%v\n", cumeDist, neighborSum, err)
+		return 1
+	}
+	// Re-snapshot after v0.6.0 schema & data so snapshotPath includes partial/expression/covering indexes too!
+	_ = os.Remove(snapshotPath)
+	if _, err := sqlDB.ExecContext(ctx, `VACUUM INTO ?`, snapshotPath); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.6.0 VACUUM INTO FAILED: %v\n", err)
+		return 1
+	}
+
 	// Checkpoint WAL before closing so /usr/bin/sqlite3 can inspect cleanly without residual -wal if desired
 	if _, err := sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		_ = sqlDB.Close()

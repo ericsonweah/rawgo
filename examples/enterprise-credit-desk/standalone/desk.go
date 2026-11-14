@@ -948,6 +948,7 @@ type Desk struct {
 	Book         *CreditDeskBook
 	BaselineRisk *CreditRiskReport
 	Settlement   *SettlementAndSCRASummary
+	InstantRails *InstantClearingShowcaseSummary
 	Views        *view.Engine
 	Router       *router.Router
 	Server       *unified.Server
@@ -971,6 +972,10 @@ func NewDesk(addr string, viewsDir string, cpuCfg unified.CPUExecutionConfig) (*
 		return nil, err
 	}
 	settlement, err := RunSettlementAndSCRASuite()
+	if err != nil {
+		return nil, err
+	}
+	instantRails, err := RunInstantClearingSuite()
 	if err != nil {
 		return nil, err
 	}
@@ -1001,6 +1006,7 @@ func NewDesk(addr string, viewsDir string, cpuCfg unified.CPUExecutionConfig) (*
 		Book:         book,
 		BaselineRisk: risk,
 		Settlement:   settlement,
+		InstantRails: instantRails,
 		Views:        viewEng,
 		Router:       rt,
 		Server:       srv,
@@ -1035,6 +1041,11 @@ func NewDesk(addr string, viewsDir string, cpuCfg unified.CPUExecutionConfig) (*
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(settlement)
 	}).Name("desk.settlement")
+
+	deskGroup.Get("/instant-rails", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(instantRails)
+	}).Name("desk.instant_rails")
 
 	deskGroup.Get("/memo", func(w http.ResponseWriter, r *http.Request) {
 		holderName := "Meridian Sovereign Holdings LLC"
@@ -1073,8 +1084,11 @@ func NewDesk(addr string, viewsDir string, cpuCfg unified.CPUExecutionConfig) (*
 	srv.WS().On("desk.statements", func(c *unified.WSContext) error {
 		return c.Reply(200, StatementsPayload(book, risk))
 	})
+	srv.WS().On("desk.instant_rails", func(c *unified.WSContext) error {
+		return c.Reply(200, instantRails)
+	})
 
-	// Register custom line-oriented TCP wire service ("DESK HEALTH\n", "DESK STATEMENTS\n") on the same port.
+	// Register custom line-oriented TCP wire service ("DESK HEALTH\n", "DESK STATEMENTS\n", "DESK INSTANT\n") on the same port.
 	if err := srv.RegisterTCPService(unified.TCPService{
 		Name:        "credit-wire",
 		Prefix:      []byte("DESK "),
@@ -1099,6 +1113,17 @@ func NewDesk(addr string, viewsDir string, cpuCfg unified.CPUExecutionConfig) (*
 						"net_income_minor":   book.IncomeStatement.NetIncomeMinor,
 						"mortgage_apr":       book.FixedAPR.ExactAPRDecimal,
 						"implied_spread_bps": risk.ImpliedZSpreadBps,
+					}
+				case "DESK INSTANT":
+					resp = map[string]any{
+						"network":                  instantRails.RailSnapshot.Network,
+						"prefunded_reserve_minor":  instantRails.RailSnapshot.PrefundedReserveMinor,
+						"in_flight_minor":          instantRails.RailSnapshot.InFlightHoldMinor,
+						"settled_count":            instantRails.RailSnapshot.SettledCount,
+						"partially_returned_count": instantRails.RailSnapshot.PartiallyReturnedCount,
+						"rejected_count":           instantRails.RailSnapshot.RejectedCount,
+						"returned_volume_minor":    instantRails.RailSnapshot.ReturnedVolumeMinor,
+						"balanced":                 instantRails.TrialBalance.Balanced,
 					}
 				default:
 					resp = map[string]any{"error": "unknown_command", "line": line}

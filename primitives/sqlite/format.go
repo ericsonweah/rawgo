@@ -306,6 +306,7 @@ func FloatValue(v float64) Value {
 	}
 	return Value{kind: KindFloat64, f64: v}
 }
+func RealValue(v float64) Value { return FloatValue(v) }
 func TextValue(s string) Value { return Value{kind: KindText, str: s} }
 func BlobValue(b []byte) Value {
 	cp := make([]byte, len(b))

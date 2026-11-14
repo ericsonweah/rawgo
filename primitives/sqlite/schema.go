@@ -21,6 +21,7 @@ type SchemaObject struct {
 type columnSchema struct {
 	Name              string
 	TypeName          string
+	Collation         string
 	Affinity          ColumnAffinity
 	PrimaryKeyOrd     int // 0 = not PK, 1..N = 1-based position in PK
 	IsRowIDAlias      bool
@@ -46,8 +47,12 @@ type indexSchema struct {
 	RootPage    uint32
 	Unique      bool
 	AutoIndex   bool
+	IsPartial   bool
+	Where       Expr
+	HasExprs    bool
 	Columns     []IndexedColumn
 	ColIndices  []int
+	ColExprs    []Expr
 	Desc        []bool
 	SQL         string
 	Stat1       *stat1Stats
@@ -173,6 +178,7 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 		cs := columnSchema{
 			Name:            cd.Name,
 			TypeName:        cd.TypeName,
+			Collation:       cd.Collation,
 			Affinity:        DetermineAffinity(cd.TypeName),
 			AutoIncrement:   cd.AutoIncrement,
 			NotNull:         cd.NotNull,
@@ -450,7 +456,7 @@ func (p *pager) loadCatalog() (*catalog, error) {
 				continue
 			}
 			spec := specs[ord]
-			idx := buildIndexSchema(obj.RowID, obj.Name, ts, obj.RootPage, true, true, spec.cols, "")
+			idx := buildIndexSchema(obj.RowID, obj.Name, ts, obj.RootPage, true, true, spec.cols, nil, "")
 			ts.Indexes = append(ts.Indexes, idx)
 			cat.indexes[strings.ToLower(idx.Name)] = idx
 			continue
@@ -464,7 +470,7 @@ func (p *pager) loadCatalog() (*catalog, error) {
 		if !ok {
 			return nil, fmt.Errorf("sqlite: unexpected AST for index %q", obj.Name)
 		}
-		idx := buildIndexSchema(obj.RowID, ci.Name, ts, obj.RootPage, ci.Unique, false, ci.Columns, obj.SQL)
+		idx := buildIndexSchema(obj.RowID, ci.Name, ts, obj.RootPage, ci.Unique, false, ci.Columns, ci.Where, obj.SQL)
 		ts.Indexes = append(ts.Indexes, idx)
 		cat.indexes[strings.ToLower(idx.Name)] = idx
 	}
@@ -535,15 +541,23 @@ func (p *pager) loadCatalog() (*catalog, error) {
 	return cat, nil
 }
 
-func buildIndexSchema(schemaRowID int64, name string, ts *tableSchema, rootPg uint32, unique bool, autoIdx bool, cols []IndexedColumn, rawSQL string) *indexSchema {
+func buildIndexSchema(schemaRowID int64, name string, ts *tableSchema, rootPg uint32, unique bool, autoIdx bool, cols []IndexedColumn, whereExpr Expr, rawSQL string) *indexSchema {
 	colIndices := make([]int, len(cols))
+	colExprs := make([]Expr, len(cols))
 	desc := make([]bool, len(cols))
+	hasExprs := false
 	for i, c := range cols {
-		ci, ok := ts.ColIndex[strings.ToLower(c.Name)]
-		if !ok {
-			ci = -1
+		if c.Expr != nil {
+			colIndices[i] = -1
+			colExprs[i] = c.Expr
+			hasExprs = true
+		} else {
+			ci, ok := ts.ColIndex[strings.ToLower(c.Name)]
+			if !ok {
+				ci = -1
+			}
+			colIndices[i] = ci
 		}
-		colIndices[i] = ci
 		desc[i] = c.Desc
 	}
 	return &indexSchema{
@@ -553,8 +567,12 @@ func buildIndexSchema(schemaRowID int64, name string, ts *tableSchema, rootPg ui
 		RootPage:    rootPg,
 		Unique:      unique,
 		AutoIndex:   autoIdx,
+		IsPartial:   whereExpr != nil,
+		Where:       whereExpr,
+		HasExprs:    hasExprs,
 		Columns:     cols,
 		ColIndices:  colIndices,
+		ColExprs:    colExprs,
 		Desc:        desc,
 		SQL:         rawSQL,
 	}
@@ -721,6 +739,10 @@ func formatColumnDefSQL(cd ColumnDef) string {
 	if cd.Unique && !cd.PrimaryKey {
 		b.WriteString(" UNIQUE")
 	}
+	if cd.Collation != "" {
+		b.WriteString(" COLLATE ")
+		b.WriteString(cd.Collation)
+	}
 	if cd.HasDefault {
 		b.WriteString(" DEFAULT ")
 		if cd.DefaultRaw != "" {
@@ -845,12 +867,28 @@ func formatCreateIndexSQL(ci *CreateIndexStmt) string {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		b.WriteString(formatSQLIdent(col.Name))
+		if col.Expr != nil {
+			if col.RawExpr != "" {
+				b.WriteString(col.RawExpr)
+			} else {
+				b.WriteString(formatExprSQL(col.Expr))
+			}
+		} else {
+			b.WriteString(formatSQLIdent(col.Name))
+		}
+		if col.Collation != "" {
+			b.WriteString(" COLLATE ")
+			b.WriteString(col.Collation)
+		}
 		if col.Desc {
 			b.WriteString(" DESC")
 		}
 	}
 	b.WriteByte(')')
+	if ci.Where != nil {
+		b.WriteString(" WHERE ")
+		b.WriteString(formatExprSQL(ci.Where))
+	}
 	return b.String()
 }
 
@@ -1331,6 +1369,18 @@ func (p *pager) runIntegrityCheck() ([]string, error) {
 
 		// Verify all indexes on ts
 		for _, idx := range ts.Indexes {
+			expectedIndexRows := 0
+			for rid, vals := range tableRows {
+				matched, merr := indexRowMatchesWhere(ts, idx, rid, true, vals)
+				if merr != nil {
+					addIssue("index %s WHERE eval failed on row %d: %v", idx.Name, rid, merr)
+					continue
+				}
+				if matched {
+					expectedIndexRows++
+				}
+			}
+
 			indexCount := 0
 			var prevKeys []Value
 			var walkIdx func(pgno uint32, isRoot bool)
@@ -1385,18 +1435,20 @@ func (p *pager) runIntegrityCheck() ([]string, error) {
 						addIssue("row %d missing from table %s but present in index %s", rid, ts.Name, idx.Name)
 						return
 					}
-					for j, colIdx := range idx.ColIndices {
-						var want Value
-						if colIdx >= 0 && colIdx < len(ts.Columns) && ts.Columns[colIdx].IsRowIDAlias {
-							want = IntValue(rid)
-						} else if colIdx >= 0 && colIdx < len(tVals) {
-							want = tVals[colIdx]
-						} else if colIdx >= 0 && colIdx < len(ts.Columns) && ts.Columns[colIdx].HasLiteralDefault {
-							want = ts.Columns[colIdx].DefaultVal
-						} else {
-							want = NullValue()
+					if idx.IsPartial {
+						matched, merr := indexRowMatchesWhere(ts, idx, rid, true, tVals)
+						if merr != nil || !matched {
+							addIssue("row %d in partial index %s does not satisfy WHERE predicate", rid, idx.Name)
+							return
 						}
-						if CompareValues(ic.keys[j], want) != 0 {
+					}
+					wantKeys, kerr := evalIndexKeyCols(ts, idx, rid, true, tVals)
+					if kerr != nil {
+						addIssue("index %s row %d key eval failed: %v", idx.Name, rid, kerr)
+						return
+					}
+					for j := range idx.ColIndices {
+						if CompareValues(ic.keys[j], wantKeys[j]) != 0 {
 							addIssue("index %s row %d column %d value mismatch against table %s", idx.Name, rid, j, ts.Name)
 						}
 					}
@@ -1418,9 +1470,9 @@ func (p *pager) runIntegrityCheck() ([]string, error) {
 				}
 			}
 			walkIdx(idx.RootPage, true)
-			if indexCount != len(tableRows) {
-				addIssue("row count mismatch between table %s (%d) and index %s (%d)",
-					ts.Name, len(tableRows), idx.Name, indexCount)
+			if indexCount != expectedIndexRows {
+				addIssue("row count mismatch between table %s (%d matching) and index %s (%d)",
+					ts.Name, expectedIndexRows, idx.Name, indexCount)
 			}
 		}
 	}

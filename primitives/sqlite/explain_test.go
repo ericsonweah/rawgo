@@ -137,8 +137,8 @@ func TestExplainAndExplainQueryPlan_RowID_WithoutRowID_FTS5_RTree(t *testing.T) 
 
 	// Bound parameter (`EXPLAIN SELECT ...` — mirrors primitives/sql ModelQuery.Explain(ctx))
 	idxBoundPlan := readDBExplain(`EXPLAIN SELECT id, email FROM users WHERE email = ?`, "alice@example.com")
-	if len(idxBoundPlan) != 1 || idxBoundPlan[0].Detail != "SEARCH users USING INDEX idx_users_email (email=?)" {
-		t.Fatalf("expected idx_users_email search with bound arg, got %+v", idxBoundPlan)
+	if len(idxBoundPlan) != 1 || idxBoundPlan[0].Detail != "SEARCH users USING COVERING INDEX idx_users_email (email=?)" {
+		t.Fatalf("expected idx_users_email covering search with bound arg, got %+v", idxBoundPlan)
 	}
 
 	// Unbound parameter (`EXPLAIN QUERY PLAN SELECT ... WHERE email = ?` with 0 args via Prepare + Query)
@@ -160,8 +160,8 @@ func TestExplainAndExplainQueryPlan_RowID_WithoutRowID_FTS5_RTree(t *testing.T) 
 		unboundDetails = append(unboundDetails, r.Detail)
 	}
 	pRows.Close()
-	if len(unboundDetails) != 1 || unboundDetails[0] != "SEARCH users USING INDEX idx_users_email (email=?)" {
-		t.Fatalf("expected idx_users_email search on unbound placeholder, got %v", unboundDetails)
+	if len(unboundDetails) != 1 || unboundDetails[0] != "SEARCH users USING COVERING INDEX idx_users_email (email=?)" {
+		t.Fatalf("expected idx_users_email covering search on unbound placeholder, got %v", unboundDetails)
 	}
 
 	// Composite secondary index prefix + range on rowid table (plan + execution verification!)
@@ -269,8 +269,8 @@ func TestExplain_ComplexPlans_ReadOnlySafety_And_Errors(t *testing.T) {
 	if cteUnion[0].Parent != 0 || cteUnion[0].Detail != "MATERIALIZE active_ids" {
 		t.Fatalf("unexpected first node: %+v", cteUnion[0])
 	}
-	if cteUnion[1].Parent != cteUnion[0].ID || !strings.Contains(cteUnion[1].Detail, "SEARCH accounts USING INDEX") {
-		t.Fatalf("expected CTE child node parent=%d using unique autoindex, got %+v", cteUnion[0].ID, cteUnion[1])
+	if cteUnion[1].Parent != cteUnion[0].ID || !strings.Contains(cteUnion[1].Detail, "SEARCH accounts USING COVERING INDEX") {
+		t.Fatalf("expected CTE child node parent=%d using unique covering autoindex, got %+v", cteUnion[0].ID, cteUnion[1])
 	}
 
 	// EXPLAIN DELETE / EXPLAIN UPDATE must NOT mutate rows!

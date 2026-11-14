@@ -114,17 +114,15 @@ func withoutRowIDSecondaryLayout(ts *tableSchema, idx *indexSchema) (extraPKCols
 	return extraPKCols, fullDesc, pkSlotInRec
 }
 
-func buildWithoutRowIDSecondaryRecord(ts *tableSchema, idx *indexSchema, logicalVals []Value) ([]Value, []bool) {
+func buildWithoutRowIDSecondaryRecord(ts *tableSchema, idx *indexSchema, logicalVals []Value) ([]Value, []bool, error) {
 	extraPKCols, fullDesc, _ := withoutRowIDSecondaryLayout(ts, idx)
-	m := len(idx.ColIndices)
-	rec := make([]Value, m+len(extraPKCols))
-	for i, ci := range idx.ColIndices {
-		if ci >= 0 && ci < len(logicalVals) {
-			rec[i] = logicalVals[ci]
-		} else {
-			rec[i] = NullValue()
-		}
+	keyCols, err := evalIndexKeyCols(ts, idx, 0, false, logicalVals)
+	if err != nil {
+		return nil, nil, err
 	}
+	m := len(keyCols)
+	rec := make([]Value, m+len(extraPKCols))
+	copy(rec, keyCols)
 	for i, pkCol := range extraPKCols {
 		if pkCol >= 0 && pkCol < len(logicalVals) {
 			rec[m+i] = logicalVals[pkCol]
@@ -132,7 +130,7 @@ func buildWithoutRowIDSecondaryRecord(ts *tableSchema, idx *indexSchema, logical
 			rec[m+i] = NullValue()
 		}
 	}
-	return rec, fullDesc
+	return rec, fullDesc, nil
 }
 
 func extractPKFromWithoutRowIDSecondaryRecord(ts *tableSchema, idx *indexSchema, rec []Value) []Value {
@@ -149,7 +147,17 @@ func extractPKFromWithoutRowIDSecondaryRecord(ts *tableSchema, idx *indexSchema,
 }
 
 func withoutRowIDSecondaryInsert(p *pager, ts *tableSchema, idx *indexSchema, logicalVals []Value) error {
-	keyCols := extractIndexKeyCols(idx, logicalVals)
+	matched, err := indexRowMatchesWhere(ts, idx, 0, false, logicalVals)
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return nil
+	}
+	keyCols, err := evalIndexKeyCols(ts, idx, 0, false, logicalVals)
+	if err != nil {
+		return err
+	}
 	curPK := extractPKValues(ts, logicalVals)
 	if idx.Unique && len(keyCols) > 0 {
 		allNonNull := true
@@ -178,13 +186,26 @@ func withoutRowIDSecondaryInsert(p *pager, ts *tableSchema, idx *indexSchema, lo
 		}
 	}
 
-	fullRec, fullDesc := buildWithoutRowIDSecondaryRecord(ts, idx, logicalVals)
+	fullRec, fullDesc, err := buildWithoutRowIDSecondaryRecord(ts, idx, logicalVals)
+	if err != nil {
+		return err
+	}
 	return p.insertIndexKeyCount(idx.RootPage, fullRec, len(fullRec), fullDesc)
 }
 
 func withoutRowIDSecondaryDelete(p *pager, ts *tableSchema, idx *indexSchema, logicalVals []Value) error {
-	fullRec, fullDesc := buildWithoutRowIDSecondaryRecord(ts, idx, logicalVals)
-	_, err := p.deleteIndexKeyCount(idx.RootPage, fullRec, len(fullRec), fullDesc)
+	matched, err := indexRowMatchesWhere(ts, idx, 0, false, logicalVals)
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return nil
+	}
+	fullRec, fullDesc, err := buildWithoutRowIDSecondaryRecord(ts, idx, logicalVals)
+	if err != nil {
+		return err
+	}
+	_, err = p.deleteIndexKeyCount(idx.RootPage, fullRec, len(fullRec), fullDesc)
 	return err
 }
 
@@ -996,15 +1017,15 @@ func (e *Engine) scanWithoutRowIDTableWithFilterCTE(
 	}
 
 	if where != nil {
-		eqByCol, rangeByCol, impossible := e.extractWithoutRowIDPredicates(ctx, ts, alias, where, params)
-		if impossible {
+		preds := e.extractTableIndexPredicates(ctx, ts, alias, where, params)
+		if preds.impossible {
 			return nil, nil
 		}
 
 		// 1. Check clustered PRIMARY KEY prefix & range usability.
 		var pkPrefix []Value
 		for _, pkCol := range ts.PKColIndices {
-			if v, ok := eqByCol[pkCol]; ok {
+			if v, ok := preds.eqByCol[pkCol]; ok {
 				pkPrefix = append(pkPrefix, v)
 			} else {
 				break
@@ -1027,10 +1048,10 @@ func (e *Engine) scanWithoutRowIDTableWithFilterCTE(
 
 		var pkRange *sqlColRangeBound
 		if len(pkPrefix) < len(ts.PKColIndices) {
-			pkRange = rangeByCol[ts.PKColIndices[len(pkPrefix)]]
+			pkRange = preds.rangeByCol[ts.PKColIndices[len(pkPrefix)]]
 		}
 
-		usePK, bestIdx, bestIdxPrefix, bestIdxRange := chooseBestWithoutRowIDPlan(ts, pkPrefix, pkRange, eqByCol, rangeByCol, alias, where)
+		usePK, bestIdx, bestIdxPrefix, bestIdxRange := chooseBestWithoutRowIDPlan(ts, pkPrefix, pkRange, preds, alias, where)
 
 		if usePK {
 			isDescNext := len(pkPrefix) < len(ts.PKDesc) && ts.PKDesc[len(pkPrefix)]
@@ -1123,6 +1144,7 @@ func (e *Engine) scanWithoutRowIDTableWithFilterCTE(
 
 type withoutRowIDConflict struct {
 	pkVals  []Value
+	idx     *indexSchema
 	colSet  map[string]bool
 	summary string
 }
@@ -1163,7 +1185,17 @@ func (e *Engine) findWithoutRowIDUniquenessConflict(ts *tableSchema, logicalVals
 		if !idx.Unique || len(idx.ColIndices) == 0 {
 			continue
 		}
-		keys := extractIndexKeyCols(idx, logicalVals)
+		matched, err := indexRowMatchesWhere(ts, idx, 0, false, logicalVals)
+		if err != nil {
+			return nil, err
+		}
+		if !matched {
+			continue
+		}
+		keys, err := evalIndexKeyCols(ts, idx, 0, false, logicalVals)
+		if err != nil {
+			return nil, err
+		}
 		allNonNull := true
 		for _, kv := range keys {
 			if kv.IsNull() {
@@ -1176,7 +1208,7 @@ func (e *Engine) findWithoutRowIDUniquenessConflict(ts *tableSchema, logicalVals
 		}
 		var foundPK []Value
 		var conflict bool
-		err := e.pager.indexLookupEqual(idx.RootPage, keys, idx.Desc, func(entryKeys []Value, _ int64) (bool, error) {
+		err = e.pager.indexLookupEqual(idx.RootPage, keys, idx.Desc, func(entryKeys []Value, _ int64) (bool, error) {
 			existingPK := extractPKFromWithoutRowIDSecondaryRecord(ts, idx, entryKeys)
 			if ignorePK == nil || !equalPKTuples(existingPK, ignorePK) {
 				foundPK = existingPK
@@ -1189,16 +1221,12 @@ func (e *Engine) findWithoutRowIDUniquenessConflict(ts *tableSchema, logicalVals
 			return nil, err
 		}
 		if conflict {
-			cols := make(map[string]bool, len(idx.Columns))
-			names := make([]string, len(idx.Columns))
-			for i, ic := range idx.Columns {
-				cols[strings.ToLower(ic.Name)] = true
-				names[i] = ts.Name + "." + ic.Name
-			}
+			cols, summary := formatConflictSummaryForIndex(ts, idx)
 			return &withoutRowIDConflict{
 				pkVals:  foundPK,
+				idx:     idx,
 				colSet:  cols,
-				summary: strings.Join(names, ", "),
+				summary: summary,
 			}, nil
 		}
 	}
@@ -1256,10 +1284,15 @@ func (e *Engine) execInsertWithoutRowID(ctx context.Context, ts *tableSchema, st
 			targetColIdx[i] = ci
 		}
 	}
-	if stmt.Upsert != nil && !stmt.Upsert.DoNothing {
-		for _, a := range stmt.Upsert.Assignments {
-			if ci, ok := ts.ColIndex[strings.ToLower(a.Column)]; ok && ts.Columns[ci].IsGenerated {
-				return nil, fmt.Errorf("%w: cannot UPDATE generated column %q", ErrConstraint, ts.Columns[ci].Name)
+	if stmt.Upsert != nil {
+		if err := validateUpsertTarget(ts, stmt.Alias, stmt.Upsert); err != nil {
+			return nil, err
+		}
+		if !stmt.Upsert.DoNothing {
+			for _, a := range stmt.Upsert.Assignments {
+				if ci, ok := ts.ColIndex[strings.ToLower(a.Column)]; ok && ts.Columns[ci].IsGenerated {
+					return nil, fmt.Errorf("%w: cannot UPDATE generated column %q", ErrConstraint, ts.Columns[ci].Name)
+				}
 			}
 		}
 	}
@@ -1369,7 +1402,9 @@ func (e *Engine) execInsertWithoutRowID(ctx context.Context, ts *tableSchema, st
 
 		if conflict != nil {
 			if stmt.Upsert != nil {
-				if !upsertTargetMatches(stmt.Upsert.TargetCols, conflict.colSet) {
+				matchedUpsert := (conflict.idx == nil && upsertMatchesPK(ts, stmt.Alias, stmt.Upsert)) ||
+					(conflict.idx != nil && upsertMatchesUniqueIndex(ts, stmt.Alias, stmt.Upsert, conflict.idx))
+				if !matchedUpsert {
 					return nil, fmt.Errorf("%w: UNIQUE constraint failed: %s", ErrConstraint, conflict.summary)
 				}
 				if stmt.Upsert.DoNothing {
@@ -1849,14 +1884,14 @@ func (e *Engine) parentKeyExistsWithoutRowID(parent *tableSchema, refColIndices 
 		}
 	}
 
-	// Fast path 2: matching secondary index prefix on parent.
+	// Fast path 2: matching non-partial secondary index prefix on parent.
 	for _, idx := range parent.Indexes {
-		if len(idx.ColIndices) < len(refColIndices) {
+		if idx.IsPartial || len(idx.ColIndices) < len(refColIndices) {
 			continue
 		}
 		prefixMatch := true
 		for i, rci := range refColIndices {
-			if idx.ColIndices[i] != rci {
+			if idx.ColIndices[i] != rci || (i < len(idx.Columns) && !isBinaryCollation(idx.Columns[i].Collation)) {
 				prefixMatch = false
 				break
 			}
@@ -1960,6 +1995,18 @@ func (p *pager) checkWithoutRowIDTableAndIndexes(
 	for _, idx := range ts.Indexes {
 		extraPKCols, fullDesc, _ := withoutRowIDSecondaryLayout(ts, idx)
 		wantArity := len(idx.ColIndices) + len(extraPKCols)
+		expectedCount := len(clusteredRows)
+		if idx.IsPartial {
+			expectedCount = 0
+			for _, tVals := range clusteredRows {
+				matched, merr := indexRowMatchesWhere(ts, idx, 0, false, tVals)
+				if merr != nil {
+					addIssue("partial index %s WHERE evaluation failed: %v", idx.Name, merr)
+				} else if matched {
+					expectedCount++
+				}
+			}
+		}
 		indexCount := 0
 		var prevKeys []Value
 
@@ -2015,13 +2062,19 @@ func (p *pager) checkWithoutRowIDTableAndIndexes(
 					addIssue("PK row missing from WITHOUT ROWID table %s but present in index %s", ts.Name, idx.Name)
 					return
 				}
-				for j, colIdx := range idx.ColIndices {
-					var want Value
-					if colIdx >= 0 && colIdx < len(tVals) {
-						want = tVals[colIdx]
-					} else {
-						want = NullValue()
+				if idx.IsPartial {
+					matched, merr := indexRowMatchesWhere(ts, idx, 0, false, tVals)
+					if merr != nil || !matched {
+						addIssue("PK row in partial index %s does not satisfy index WHERE predicate", idx.Name)
+						return
 					}
+				}
+				wantKeys, kerr := evalIndexKeyCols(ts, idx, 0, false, tVals)
+				if kerr != nil {
+					addIssue("index %s expression evaluation failed: %v", idx.Name, kerr)
+					return
+				}
+				for j, want := range wantKeys {
 					if CompareValues(ic.keys[j], want) != 0 {
 						addIssue("index %s column %d value mismatch against WITHOUT ROWID table %s", idx.Name, j, ts.Name)
 					}
@@ -2045,9 +2098,9 @@ func (p *pager) checkWithoutRowIDTableAndIndexes(
 		}
 
 		walkIdx(idx.RootPage, true)
-		if indexCount != len(clusteredRows) {
-			addIssue("row count mismatch between WITHOUT ROWID table %s (%d) and index %s (%d)",
-				ts.Name, len(clusteredRows), idx.Name, indexCount)
+		if indexCount != expectedCount {
+			addIssue("row count mismatch between WITHOUT ROWID table %s (%d expected) and index %s (%d)",
+				ts.Name, expectedCount, idx.Name, indexCount)
 		}
 	}
 }

@@ -145,19 +145,32 @@ func TestStandaloneZeroMVCImportAndSinglePortFairness(t *testing.T) {
 		t.Fatalf("unexpected WS desk.statements reply: status=%d payload=%s", wsReply.Status, string(wsReply.Payload))
 	}
 
+	wsInstReply, err := wsCli.Call(ctx, "desk.instant_rails", map[string]any{})
+	if err != nil {
+		t.Fatalf("WS desk.instant_rails failed: %v", err)
+	}
+	if wsInstReply.Status != 200 || !strings.Contains(string(wsInstReply.Payload), `"FDW"`) {
+		t.Fatalf("unexpected WS desk.instant_rails reply: status=%d payload=%s", wsInstReply.Status, string(wsInstReply.Payload))
+	}
+
 	tcpConn, err := net.DialTimeout("tcp", addr, 2*time.Second)
 	if err != nil {
 		t.Fatalf("TCP dial %s: %v", addr, err)
 	}
 	_ = tcpConn.SetDeadline(time.Now().Add(2 * time.Second))
-	if _, err := tcpConn.Write([]byte("DESK STATEMENTS\n")); err != nil {
+	if _, err := tcpConn.Write([]byte("DESK STATEMENTS\nDESK INSTANT\n")); err != nil {
 		_ = tcpConn.Close()
 		t.Fatalf("TCP write: %v", err)
 	}
-	tcpLine, err := bufio.NewReader(tcpConn).ReadString('\n')
+	tcpReader := bufio.NewReader(tcpConn)
+	tcpLine, err := tcpReader.ReadString('\n')
+	tcpInstLine, err2 := tcpReader.ReadString('\n')
 	_ = tcpConn.Close()
 	if err != nil || !strings.Contains(tcpLine, `"balanced":true`) {
 		t.Fatalf("unexpected custom TCP response: line=%q err=%v", tcpLine, err)
+	}
+	if err2 != nil || !strings.Contains(tcpInstLine, `"FDW"`) || !strings.Contains(tcpInstLine, `"in_flight_minor":0`) {
+		t.Fatalf("unexpected custom TCP DESK INSTANT response: line=%q err=%v", tcpInstLine, err2)
 	}
 
 	udpConn, err := net.DialTimeout("udp", addr, 2*time.Second)
@@ -343,7 +356,7 @@ func TestStandaloneVsMVCBitExactFinancialAndBladeParity(t *testing.T) {
 	}
 
 	// 2. Verify BIT-EXACT parity between standalone HTTP responses and MVC HTTP responses!
-	for _, path := range []string{"/desk/statements", "/desk/loans", "/desk/settlement", "/desk/memo", "/desk/memo?anonymous=1"} {
+	for _, path := range []string{"/desk/statements", "/desk/loans", "/desk/settlement", "/desk/instant-rails", "/desk/memo", "/desk/memo?anonymous=1"} {
 		recStand := httptest.NewRecorder()
 		standDesk.Router.ServeHTTP(recStand, httptest.NewRequest(http.MethodGet, path, nil))
 
@@ -357,6 +370,15 @@ func TestStandaloneVsMVCBitExactFinancialAndBladeParity(t *testing.T) {
 			t.Fatalf("GET %s bit-exact parity mismatch!\nstandalone (%dB):\n%s\nmvc (%dB):\n%s",
 				path, recStand.Body.Len(), recStand.Body.String(), recMVC.Body.Len(), recMVC.Body.String())
 		}
+	}
+
+	// Verify ISO 20022 FedNow real-time clearing invariants (pacs.008 -> pacs.002 ACSC + RJCT zero-leak + pacs.004 return).
+	inst := standDesk.InstantRails
+	if inst == nil || inst.RailSnapshot.Network != ledger.ClearingFedNow ||
+		(inst.RailSnapshot.SettledCount+inst.RailSnapshot.PartiallyReturnedCount) != 2 ||
+		inst.RailSnapshot.RejectedCount != 1 || inst.RailSnapshot.ReturnedVolumeMinor != 2_500_000 ||
+		inst.RailSnapshot.InFlightHoldMinor != 0 || !inst.TrialBalance.Balanced || !inst.RailSnapshot.TrialBalanceOK {
+		t.Fatalf("unexpected ISO 20022 FedNow instant clearing summary: %+v", inst)
 	}
 
 	// Verify NACHA ACH, ISO 20022 pain.001 / camt.053 3-way reconciliation, SCRA 50 U.S.C. § 3937 6.00% recast, and usury caps.

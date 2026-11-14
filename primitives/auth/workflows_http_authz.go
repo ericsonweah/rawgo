@@ -2056,10 +2056,10 @@ func (g *Gate) Authorize(ctx context.Context, p *Principal, permission string, t
 	if targetTenantID != "" && NormalizeTenant(p.TenantID) != NormalizeTenant(targetTenantID) {
 		return ErrTenantMismatch
 	}
-	if (p.Method == MethodAPIKey || p.Method == MethodBearer || p.Method == MethodDPoP) && permission != "" && !p.HasScope(permission) {
+	if (p.Method == MethodAPIKey || p.Method == MethodBearer || p.Method == MethodDPoP || p.Method == MethodMTLS) && permission != "" && !p.HasScope(permission) {
 		return ErrInsufficientScope
 	}
-	if (p.Method == MethodBearer || p.Method == MethodDPoP) && len(p.Scopes) == 0 {
+	if (p.Method == MethodBearer || p.Method == MethodDPoP || p.Method == MethodMTLS) && len(p.Scopes) == 0 {
 		return ErrInsufficientScope
 	}
 	if permission != "" && !g.HasPermission(p, permission) {
@@ -2076,10 +2076,10 @@ func (g *Gate) AuthorizeResource(ctx context.Context, p *Principal, resourceType
 	if targetTenantID != "" && NormalizeTenant(p.TenantID) != NormalizeTenant(targetTenantID) {
 		return ErrTenantMismatch
 	}
-	if (p.Method == MethodBearer || p.Method == MethodDPoP) && len(p.Scopes) == 0 {
+	if (p.Method == MethodBearer || p.Method == MethodDPoP || p.Method == MethodMTLS) && len(p.Scopes) == 0 {
 		return ErrInsufficientScope
 	}
-	if (p.Method == MethodAPIKey || p.Method == MethodBearer || p.Method == MethodDPoP) && action != "" && !p.HasScope(resourceType+":"+action) && !p.HasScope(action) {
+	if (p.Method == MethodAPIKey || p.Method == MethodBearer || p.Method == MethodDPoP || p.Method == MethodMTLS) && action != "" && !p.HasScope(resourceType+":"+action) && !p.HasScope(action) {
 		return ErrInsufficientScope
 	}
 	g.mu.RLock()

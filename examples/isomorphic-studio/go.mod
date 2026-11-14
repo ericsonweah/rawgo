@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/ericsonweah/rawgo/mvc v0.1.0
 	github.com/ericsonweah/rawgo/primitives/access v0.2.0
-	github.com/ericsonweah/rawgo/primitives/auth v0.4.0
+	github.com/ericsonweah/rawgo/primitives/auth v0.5.0
 	github.com/ericsonweah/rawgo/primitives/config v0.1.0
 	github.com/ericsonweah/rawgo/primitives/event v0.2.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
@@ -17,7 +17,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/sdspa v0.2.0
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sql v0.3.0
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.5.0
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.6.0
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
@@ -160,7 +160,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/lbfgs v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lbm v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ldpc v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/ledger v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ledger v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lobpcg v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/logger v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lr1 v0.1.0 // indirect
@@ -287,7 +287,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/twopc v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/udp v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ukkonen v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/unified v0.4.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/unified v0.5.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/vass v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/vault v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/vcs v0.1.0 // indirect

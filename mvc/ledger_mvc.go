@@ -2,11 +2,13 @@ package mvc
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
@@ -16,7 +18,8 @@ import (
 
 // LedgerManager integrates the standalone Double-Entry Immutable Financial Ledger,
 // Chart-of-Accounts, Financial Statements, External Statement Reconciliation,
-// NACHA ACH & ISO 20022 (pain.001 / camt.053) Settlement Rails, SCRA 50 U.S.C. § 3937
+// NACHA ACH & ISO 20022 (pain.001 / camt.053 / pacs.008 / pacs.002 / pacs.004) Settlement Rails,
+// FedNow/RTP Instant Liquidity Prefunding & Finality (`InstantPaymentRail`), SCRA 50 U.S.C. § 3937
 // & Usury Regulatory Guardrails, Multi-Product Loan Servicing, Merkle-Patricia State Trie,
 // and Smart-Contract VM (`primitives/ledger`) with `app.Journal` (`primitives/journal`) and `app.Raft`.
 type LedgerManager struct {
@@ -25,6 +28,9 @@ type LedgerManager struct {
 	Servicer    *ledger.LoanServicer
 	Anchors     *journal.LedgerAnchorRegistry
 	FileJournal *ledger.FileJournal
+
+	railsMu      sync.RWMutex
+	instantRails map[string]*ledger.InstantPaymentRail
 }
 
 func (a *App) configureLedgerIntegration() error {
@@ -52,15 +58,60 @@ func (a *App) configureLedgerIntegration() error {
 		fj = opened
 	}
 	mgr := &LedgerManager{
-		app:         a,
-		Engine:      eng,
-		Servicer:    ledger.NewLoanServicer(),
-		Anchors:     journal.NewLedgerAnchorRegistry(),
-		FileJournal: fj,
+		app:          a,
+		Engine:       eng,
+		Servicer:     ledger.NewLoanServicer(),
+		Anchors:      journal.NewLedgerAnchorRegistry(),
+		FileJournal:  fj,
+		instantRails: make(map[string]*ledger.InstantPaymentRail),
 	}
 	a.Ledger = mgr
 	mgr.registerRoutes()
 	return nil
+}
+
+// RegisterInstantRail constructs and registers a named *ledger.InstantPaymentRail (e.g. "fednow" or "rtp")
+// backed by m.Engine and m.Servicer using the exact public primitives/ledger implementation.
+func (m *LedgerManager) RegisterInstantRail(name string, cfg ledger.InstantRailConfig) (*ledger.InstantPaymentRail, error) {
+	if m == nil || m.Engine == nil {
+		return nil, errors.New("mvc/ledger: manager is not initialized")
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		key = strings.ToLower(strings.TrimSpace(string(cfg.Network)))
+	}
+	if key == "" {
+		key = "default"
+	}
+	if cfg.Servicer == nil {
+		cfg.Servicer = m.Servicer
+	}
+	rail, err := ledger.NewInstantPaymentRail(m.Engine, cfg)
+	if err != nil {
+		return nil, err
+	}
+	m.railsMu.Lock()
+	if m.instantRails == nil {
+		m.instantRails = make(map[string]*ledger.InstantPaymentRail)
+	}
+	m.instantRails[key] = rail
+	m.railsMu.Unlock()
+	return rail, nil
+}
+
+// InstantRail looks up a registered *ledger.InstantPaymentRail by name (defaulting to "default" when empty).
+func (m *LedgerManager) InstantRail(name string) (*ledger.InstantPaymentRail, bool) {
+	if m == nil {
+		return nil, false
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		key = "default"
+	}
+	m.railsMu.RLock()
+	rail, ok := m.instantRails[key]
+	m.railsMu.RUnlock()
+	return rail, ok
 }
 
 // Close closes any attached durable ledger FileJournal.
@@ -529,6 +580,319 @@ func (m *LedgerManager) registerRoutes() {
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, rep)
 	}).Name("ledger.settlement.reconcile_run")
+
+	// ISO 20022 Instant Clearing XML Codecs (pacs.008.001.08, pacs.002.001.10, pacs.004.001.09)
+	m.app.Router.Post("/api/ledger/settlement/iso20022/pacs008", func(w http.ResponseWriter, r *http.Request) {
+		mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if mode == "parse" || strings.Contains(ct, "xml") {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			parsed, err := ledger.ParseISO20022Pacs008(raw)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, parsed)
+			return
+		}
+		var msg ledger.Pacs008CreditTransfer
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		xmlOut, err := ledger.EncodeISO20022Pacs008(msg)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(xmlOut)
+	}).Name("ledger.settlement.pacs008")
+
+	m.app.Router.Post("/api/ledger/settlement/iso20022/pacs002", func(w http.ResponseWriter, r *http.Request) {
+		mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if mode == "parse" || strings.Contains(ct, "xml") {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			parsed, err := ledger.ParseISO20022Pacs002(raw)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, parsed)
+			return
+		}
+		var rep ledger.Pacs002StatusReport
+		if err := json.NewDecoder(r.Body).Decode(&rep); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		xmlOut, err := ledger.EncodeISO20022Pacs002(rep)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(xmlOut)
+	}).Name("ledger.settlement.pacs002")
+
+	m.app.Router.Post("/api/ledger/settlement/iso20022/pacs004", func(w http.ResponseWriter, r *http.Request) {
+		mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if mode == "parse" || strings.Contains(ct, "xml") {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			parsed, err := ledger.ParseISO20022Pacs004(raw)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, parsed)
+			return
+		}
+		var ret ledger.Pacs004PaymentReturn
+		if err := json.NewDecoder(r.Body).Decode(&ret); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		xmlOut, err := ledger.EncodeISO20022Pacs004(ret)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(xmlOut)
+	}).Name("ledger.settlement.pacs004")
+
+	// FedNow / RTP Instant Payment Clearing & Liquidity Finality Routes
+	m.app.Router.Post("/api/ledger/instant-rails", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name   string                   `json:"name"`
+			Config ledger.InstantRailConfig `json:"config"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rail, err := m.RegisterInstantRail(req.Name, req.Config)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusCreated, map[string]any{
+			"ok":       true,
+			"snapshot": rail.Snapshot(),
+		})
+	}).Name("ledger.instant_rails.register")
+
+	m.app.Router.Post("/api/ledger/instant-rails/prefund", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Rail                 string `json:"rail"`
+			TxID                 string `json:"tx_id"`
+			OperatingCashAccount string `json:"operating_cash_account"`
+			AmountMinor          int64  `json:"amount_minor"`
+			Timestamp            int64  `json:"timestamp,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rail, ok := m.InstantRail(req.Rail)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "instant rail not registered"})
+			return
+		}
+		if err := rail.FundReserve(req.TxID, req.OperatingCashAccount, req.AmountMinor, req.Timestamp); err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"snapshot": rail.Snapshot(),
+		})
+	}).Name("ledger.instant_rails.prefund")
+
+	m.app.Router.Post("/api/ledger/instant-rails/outbound", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Rail            string               `json:"rail"`
+			CustomerAccount string               `json:"customer_account"`
+			MessageID       string               `json:"message_id"`
+			SubmittedAt     time.Time            `json:"submitted_at,omitempty"`
+			Transaction     ledger.Pacs008TxInfo `json:"transaction"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rail, ok := m.InstantRail(req.Rail)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "instant rail not registered"})
+			return
+		}
+		rec, xmlBytes, err := rail.SubmitOutboundPacs008(req.CustomerAccount, req.Transaction, req.MessageID, req.SubmittedAt)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrInstantConflict) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"record":      rec,
+			"pacs008_xml": string(xmlBytes),
+			"snapshot":    rail.Snapshot(),
+		})
+	}).Name("ledger.instant_rails.outbound")
+
+	m.app.Router.Post("/api/ledger/instant-rails/status", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Rail       string                     `json:"rail"`
+			Pacs002XML string                     `json:"pacs002_xml,omitempty"`
+			Report     *ledger.Pacs002StatusReport `json:"report,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rail, ok := m.InstantRail(req.Rail)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "instant rail not registered"})
+			return
+		}
+		var (
+			sum *ledger.InstantTransferSummary
+			err error
+		)
+		if strings.TrimSpace(req.Pacs002XML) != "" {
+			sum, err = rail.SettlePacs002XML([]byte(req.Pacs002XML))
+		} else {
+			sum, err = rail.SettlePacs002Status(req.Report)
+		}
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"summary":  sum,
+			"snapshot": rail.Snapshot(),
+		})
+	}).Name("ledger.instant_rails.status")
+
+	m.app.Router.Post("/api/ledger/instant-rails/inbound", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Rail                  string                       `json:"rail"`
+			Pacs008XML            string                       `json:"pacs008_xml,omitempty"`
+			Transfer              *ledger.Pacs008CreditTransfer `json:"transfer,omitempty"`
+			BeneficiaryAccountMap map[string]string            `json:"beneficiary_account_map"`
+			ClosedAccounts        map[string]bool              `json:"closed_accounts,omitempty"`
+			ReceivedAt            time.Time                    `json:"received_at,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rail, ok := m.InstantRail(req.Rail)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "instant rail not registered"})
+			return
+		}
+		msg := req.Transfer
+		if msg == nil && strings.TrimSpace(req.Pacs008XML) != "" {
+			parsed, err := ledger.ParseISO20022Pacs008WithLimit([]byte(req.Pacs008XML), rail.EffectiveMaxTxAmountMinor())
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			msg = parsed
+		}
+		rep, xmlBytes, err := rail.ReceiveInboundPacs008(msg, req.BeneficiaryAccountMap, req.ClosedAccounts, req.ReceivedAt)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"status_report": rep,
+			"pacs002_xml":   string(xmlBytes),
+			"snapshot":      rail.Snapshot(),
+		})
+	}).Name("ledger.instant_rails.inbound")
+
+	m.app.Router.Post("/api/ledger/instant-rails/return", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Rail       string                      `json:"rail"`
+			Pacs004XML string                      `json:"pacs004_xml,omitempty"`
+			Return     *ledger.Pacs004PaymentReturn `json:"return,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rail, ok := m.InstantRail(req.Rail)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "instant rail not registered"})
+			return
+		}
+		retMsg := req.Return
+		if retMsg == nil && strings.TrimSpace(req.Pacs004XML) != "" {
+			parsed, err := ledger.ParseISO20022Pacs004([]byte(req.Pacs004XML))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			retMsg = parsed
+		}
+		sum, err := rail.ProcessPacs004Return(retMsg)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"summary":  sum,
+			"snapshot": rail.Snapshot(),
+		})
+	}).Name("ledger.instant_rails.return")
+
+	m.app.Router.Get("/api/ledger/instant-rails/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimSpace(r.URL.Query().Get("rail"))
+		if name != "" {
+			rail, ok := m.InstantRail(name)
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "instant rail not registered"})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, rail.Snapshot())
+			return
+		}
+		m.railsMu.RLock()
+		snaps := make(map[string]ledger.InstantRailSnapshot, len(m.instantRails))
+		for k, rail := range m.instantRails {
+			snaps[k] = rail.Snapshot()
+		}
+		m.railsMu.RUnlock()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"rails": snaps,
+		})
+	}).Name("ledger.instant_rails.snapshot")
 
 	m.app.Router.Post("/api/ledger/seal", func(w http.ResponseWriter, r *http.Request) {
 		blk, anc := m.SealAndAnchorBlock()

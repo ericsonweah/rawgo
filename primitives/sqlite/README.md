@@ -1,8 +1,8 @@
-# `github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.5.0`)
+# `github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.6.0`)
 
-Pure-Go, zero-third-party-dependency SQLite3 storage engine, SQL processor, `ANALYZE` (`sqlite_stat1`) cost-based index planner, `GENERATED ALWAYS AS (...) [VIRTUAL | STORED]` computed column runtime, online consistent hot snapshot engine (`BackupTo` / `VACUUM INTO`), `WITHOUT ROWID` clustered Index B-Tree engine, SQLite JSON & `json_each`/`json_tree` runtime, Multi-D `R-Tree` spatial virtual table engine, Full-Text Search (`FTS5`) virtual table engine, Write-Ahead Log (`WAL`) engine, Triggers & Views runtime, multi-database `ATTACH` coordinator, binary file inspector, and `database/sql` driver (`"rawgo-sqlite"`) implementing the **SQLite3 Binary File Format v3** (`4096`-byte pages, `CGO_ENABLED=0`).
+Pure-Go, zero-third-party-dependency SQLite3 storage engine, SQL processor, Partial & Expression Index engine (`CREATE [UNIQUE] INDEX ... ON tbl(<expr>, ...) WHERE <expr>`), Covering Index-Only Scan planner (`USING COVERING INDEX`), SQL:2003 Window Analytic & `EXCLUDE` frame runtime (`PERCENT_RANK`, `CUME_DIST`, `EXCLUDE CURRENT ROW | GROUP | TIES | NO OTHERS`, named `WINDOW` chaining), `ANALYZE` (`sqlite_stat1`) cost-based index planner, `GENERATED ALWAYS AS (...) [VIRTUAL | STORED]` computed column runtime, online consistent hot snapshot engine (`BackupTo` / `VACUUM INTO`), `WITHOUT ROWID` clustered Index B-Tree engine, SQLite JSON & `json_each`/`json_tree` runtime, Multi-D `R-Tree` spatial virtual table engine, Full-Text Search (`FTS5`) virtual table engine, Write-Ahead Log (`WAL`) engine, Triggers & Views runtime, multi-database `ATTACH` coordinator, binary file inspector, and `database/sql` driver (`"rawgo-sqlite"`) implementing the **SQLite3 Binary File Format v3** (`4096`-byte pages, `CGO_ENABLED=0`).
 
-Database and `<db>-wal` files created by `primitives/sqlite` — including databases containing `sqlite_stat1` statistics, `STORED` and `VIRTUAL` generated columns with secondary indexes, compacted `BackupTo` / `VACUUM INTO` snapshots, `WITHOUT ROWID` clustered tables, triggers, views, `FTS5` virtual tables, and `R-Tree` spatial virtual tables — pass `/usr/bin/sqlite3 <file> "PRAGMA integrity_check;"` (`ok`) and interoperate bidirectionally with standard SQLite3 tools without shelling out to any external binary or C library.
+Database and `<db>-wal` files created by `primitives/sqlite` — including databases containing partial and expression indexes, `sqlite_stat1` statistics, `STORED` and `VIRTUAL` generated columns with secondary indexes, compacted `BackupTo` / `VACUUM INTO` snapshots, `WITHOUT ROWID` clustered tables, triggers, views, `FTS5` virtual tables, and `R-Tree` spatial virtual tables — pass `/usr/bin/sqlite3 <file> "PRAGMA integrity_check;"` (`ok`) and interoperate bidirectionally with standard SQLite3 tools without shelling out to any external binary or C library.
 
 ---
 
@@ -18,9 +18,10 @@ Database and `<db>-wal` files created by `primitives/sqlite` — including datab
 | Multi-D `R-Tree` Spatial Virtual Tables | `rtree.go` | `CREATE VIRTUAL TABLE ... USING rtree(id, min0, max0, ...)` (`1 <= D <= 5` dimensions), Guttman (1984) Quadratic-Split hierarchical bounding-box directory & `CondenseTree` underflow reinsertion persisted in real B-Tree shadow tables (`_rowid`, `_nodes`, `_meta`), $O(\log_M N + K)$ overlap & containment subtree pruning, and `rtree_area()` / `rtree_intersects()` |
 | Full-Text Search (`FTS5`) Virtual Tables | `fts.go` | `CREATE VIRTUAL TABLE ... USING fts5(...)` (`fts` / `rawgo_fts`), pure-Go `unicode61`, `ascii`, and `porter` English stemmer tokenizers, durable B-Tree shadow storage (`_content`, `_doclen`, `_postings`, `_meta`), `MATCH` boolean/phrase/prefix/column queries, Okapi `bm25()`, `highlight()`, and `snippet()` |
 | Catalog, `ALTER TABLE`, Triggers, Views & `ATTACH` | `schema.go`, `alter_fk.go`, `triggers.go`, `attach.go` | Page 1 `sqlite_schema`, `ALTER TABLE`, enforced Foreign Keys (`RESTRICT`, `NO ACTION`, `CASCADE`, `SET NULL`, `SET DEFAULT`), `BEFORE`/`AFTER`/`INSTEAD OF` triggers with `RAISE(...)`, `CREATE/DROP VIEW`, multi-database `ATTACH`/`DETACH`, and `IntegrityCheck()` |
+| Partial & Expression Indexes & Covering Scans | `v060_partial_covering.go` | `CREATE [UNIQUE] INDEX ... ON tbl(<expr>, ...) WHERE <expr>` validation & selective B-Tree maintenance, partial predicate implication prover (`IS NOT NULL` & numeric inequality subsumption), expression index matching, covering index-only row reconstruction (`TableLookupsLastQuery() == 0`), and `SEARCH/SCAN ... USING COVERING INDEX` |
 | `ANALYZE` (`sqlite_stat1`), Generated Columns & Hot Backup | `v050_analyze_gen_backup.go` | `ANALYZE [target]` B-Tree distinct-prefix (`N avgEq1 ... avgEqK`) collector, automatic `sqlite_stat1` catalog loader & cost-based index candidate selector, topological `GENERATED ALWAYS AS (<expr>) [VIRTUAL \| STORED]` evaluator (omitting `VIRTUAL` slots on disk per SQLite3 v3 format), and atomic compacted `Engine.BackupTo(ctx, dst)` / `VACUUM INTO` hot snapshot materializer |
-| SQL Lexer, AST, Parser, Planner, `EXPLAIN` & Evaluator | `lexer.go`, `ast.go`, `parser.go`, `planner.go`, `explain.go`, `cte_window.go`, `eval.go` | Recursive-descent SQL parser, `sqlite_stat1` cost-based & heuristic index planner, `EXPLAIN` / `EXPLAIN QUERY PLAN` tree inspector (`id`, `parent`, `notused`, `detail`), CTEs (`WITH` / `WITH RECURSIVE`), compound queries (`UNION [ALL]` / `INTERSECT` / `EXCEPT`), Window Functions (`OVER (...)`), lateral table-valued joins, upserts, `RETURNING`, and `?`/`?N`/`$1..$N`/`:name`/`@name` parameter binding |
-| Public Engine, Inspector & `database/sql` Driver | `engine.go`, `inspect.go`, `driver.go` | `*Engine` (`Version = "v0.5.0"`, `BackupTo`), `OpenEngine`, `InspectFile` (`FileReport` with `TableReport.WithoutRowID`, `TableReport.GeneratedColumns`, `TableReport.Stat1Entries`, `Stat1Entries`, `Indexes`, `Triggers`, `Views`, `VirtualTables`, `WALSummary`), `Open`, `NewConnector`, and `"rawgo-sqlite"` `database/sql/driver` |
+| SQL Lexer, AST, Parser, Planner, `EXPLAIN` & Evaluator | `lexer.go`, `ast.go`, `parser.go`, `planner.go`, `explain.go`, `cte_window.go`, `eval.go` | Recursive-descent SQL parser, `sqlite_stat1` cost-based & covering index planner, `EXPLAIN` / `EXPLAIN QUERY PLAN` tree inspector (`id`, `parent`, `notused`, `detail`), CTEs (`WITH` / `WITH RECURSIVE`), compound queries (`UNION [ALL]` / `INTERSECT` / `EXCEPT`), SQL:2003 Window Functions (`OVER (...)`, `PERCENT_RANK`, `CUME_DIST`, `EXCLUDE` frames, named `WINDOW` chaining), lateral table-valued joins, upserts, `RETURNING`, and `?`/`?N`/`$1..$N`/`:name`/`@name` parameter binding |
+| Public Engine, Inspector & `database/sql` Driver | `engine.go`, `inspect.go`, `driver.go` | `*Engine` (`Version = "v0.6.0"`, `BackupTo`, `TableLookupsLastQuery`), `OpenEngine`, `InspectFile` (`FileReport` with `TableReport.WithoutRowID`, `TableReport.GeneratedColumns`, `TableReport.Stat1Entries`, `Stat1Entries`, `Indexes` (`Partial`, `WhereSQL`), `Triggers`, `Views`, `VirtualTables`, `WALSummary`), `Open`, `NewConnector`, and `"rawgo-sqlite"` `database/sql/driver` |
 
 ---
 
@@ -55,7 +56,7 @@ rows, err := db.QueryContext(ctx, `
 `, 37.70, 37.82, -122.52, -122.36)
 ```
 
-### 2. Direct Engine, Online Hot Snapshot & Binary File Inspector (`v0.5.0`)
+### 2. Direct Engine, Online Hot Snapshot & Binary File Inspector (`v0.6.0`)
 
 ```go
 eng, err := sqlite.OpenEngine("/path/to/app.sqlite")
@@ -72,12 +73,25 @@ if err := eng.BackupTo(ctx, "/path/to/app-snapshot.sqlite"); err != nil {
 msgs, err := eng.IntegrityCheck() // []string{"ok"}
 
 report, err := sqlite.InspectFile("/path/to/app-snapshot.sqlite")
-// report.Tables[i].GeneratedColumns, report.Tables[i].Stat1Entries, report.Stat1Entries, report.IntegrityOK
+// report.Indexes[i].Partial, report.Indexes[i].WhereSQL, report.Stat1Entries, report.IntegrityOK
 ```
 
 ---
 
-## SQL Support Matrix (`v0.5.0`)
+## SQL Support Matrix (`v0.6.0`)
+
+- **Partial Indexes & Expression Index Columns (`v0.6.0`)**:
+  - `CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON tbl(<col_or_expr>, ...) [WHERE <expr>]` on both rowid and `WITHOUT ROWID` tables, persisted verbatim in `sqlite_schema` for 100% `/usr/bin/sqlite3` `PRAGMA integrity_check == "ok"` compatibility
+  - Deterministic index expression & partial `WHERE` validation (rejecting subqueries, aggregate/window functions, bound parameters, non-deterministic functions, and cross-table references)
+  - Selective backfill & DML maintenance across `INSERT`, `UPSERT` (`ON CONFLICT (...) [WHERE <expr>]`), `OR REPLACE` / `OR IGNORE`, `UPDATE` transitions into and out of `idx.Where`, `DELETE`, `ANALYZE`, `VACUUM INTO` / `BackupTo`, `ALTER TABLE`, `IntegrityCheck`, and `InspectFile` (`IndexReport.Partial`, `IndexReport.WhereSQL`)
+  - Sound partial-index implication prover (`queryImpliesPartialPredicate`): uses a partial index only when query `WHERE` provably implies `idx.Where` via normalized AST match, conjunction inclusion, `IS NOT NULL` subsumption (`=`, `!=`, `<`, `<=`, `>`, `>=`, `BETWEEN`, non-null `IN (...)`), or numeric inequality subsumption (`amount > 2000` implies `amount > 1000`); matches expression index columns (`LOWER(email) = ?`, `price * qty >= ?`) with `<expr>` EQP formatting
+- **Covering Index-Only Scans (`USING COVERING INDEX`, `v0.6.0`)**:
+  - Automatically detects when a secondary Index B-Tree on a rowid table covers every column needed across `SELECT`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `JOIN ON`, window clauses, and `VIRTUAL` generated column dependencies (using binary-collated index slots + the trailing `rowid` slot, including 0-column queries like `SELECT COUNT(*)`)
+  - Reconstructs logical rows directly from Index B-Tree records with **zero** Table B-Tree page lookups (`Engine.TableLookupsLastQuery() == 0`), supporting both `SEARCH <table> USING COVERING INDEX <idx> (<terms>)` and full `SCAN <table> USING COVERING INDEX <idx>`
+- **Complete SQL:2003 Window Analytic Functions, `EXCLUDE` Frames & Chaining (`v0.6.0`)**:
+  - Analytic ranking functions `PERCENT_RANK()` and `CUME_DIST()` alongside `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, and `NTH_VALUE`
+  - Window frame `EXCLUDE NO OTHERS`, `EXCLUDE CURRENT ROW`, `EXCLUDE GROUP`, and `EXCLUDE TIES` enforced across navigation functions (`FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`) and all windowed aggregates (`SUM`, `TOTAL`, `COUNT`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT`, `JSON_GROUP_ARRAY`, `JSON_GROUP_OBJECT`)
+  - Named `WINDOW w AS (...)` definitions and multi-hop window chaining (`OVER (w ORDER BY ...)` / `OVER (w ROWS BETWEEN ... EXCLUDE ...)`) with SQLite chaining validation
 
 - **`ANALYZE` & `sqlite_stat1` Cost-Based Index Selection (`v0.5.0`)**:
   - `ANALYZE`, `ANALYZE <schema>`, `ANALYZE <table>`, and `ANALYZE <index>` scan rowid and `WITHOUT ROWID` B-Trees in sorted key order to persist SQLite's canonical `CREATE TABLE sqlite_stat1(tbl,idx,stat)` cardinality strings (`"N avgEq1 avgEq1_2 ... avgEq1_k"`, ceiling integer averages)
@@ -127,13 +141,13 @@ report, err := sqlite.InspectFile("/path/to/app-snapshot.sqlite")
 | **`<db>-wal` & `<db>-journal` Files** | **Binary Format Compatible** | SQLite WAL v3007000 (`0x377f0682` LE / `0x377f0683` BE rolling checksums, 24-byte frame headers) and hot rollback journal frames are readable and checkpointable by both `primitives/sqlite` and `/usr/bin/sqlite3` |
 | **Virtual Table Shadow Persistence** | **B-Tree Validated (`rawgo_fts` / `rawgo_rtree`)** | `FTS5` and `R-Tree` persist in genuine SQLite B-Tree shadow tables (`_content`, `_postings`, `_nodes`, `_rowid`, `_meta`) so `PRAGMA integrity_check` succeeds cleanly; C SQLite's native C `fts5`/`rtree` extension modules use their own opaque blob encodings |
 
-### (b) Supported SQL Dialect (`v0.5.0+`)
+### (b) Supported SQL Dialect (`v0.6.0+`)
 
 | Category | Supported Constructs |
 |---|---|
-| **Tables, Constraints & DDL** | Rowid tables, `INTEGER PRIMARY KEY [AUTOINCREMENT]`, `WITHOUT ROWID` clustered composite PKs (`ASC`/`DESC`), `[GENERATED ALWAYS] AS (<expr>) [VIRTUAL \| STORED]` computed columns, `UNIQUE`/`CHECK`/`DEFAULT`, enforced Foreign Keys (`RESTRICT`, `NO ACTION`, `CASCADE`, `SET NULL`, `SET DEFAULT`), `CREATE [UNIQUE] INDEX`, `ALTER TABLE` (`RENAME`, `ADD COLUMN`, `DROP COLUMN`), `CREATE/DROP VIEW`, `CREATE/DROP TRIGGER` (`BEFORE`/`AFTER`/`INSTEAD OF`, `RAISE(...)`), `ANALYZE [target]`, `VACUUM [schema] INTO <expr>` |
-| **Queries, Joins & Analytics** | `SELECT [DISTINCT]`, `INNER`/`LEFT`/`CROSS` joins, lateral correlated TVF joins, `WHERE`/`GROUP BY`/`HAVING`/`ORDER BY`/`LIMIT`/`OFFSET`, `WITH` & `WITH RECURSIVE` CTEs, `UNION [ALL]`/`INTERSECT`/`EXCEPT`, Window Functions (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`, `SUM`/`AVG`/`COUNT`/`MIN`/`MAX` `OVER (...)`), `EXPLAIN` & `EXPLAIN QUERY PLAN` |
-| **Mutations & Transactions** | Multi-row `INSERT`, `INSERT OR IGNORE` / `INSERT OR REPLACE`, `ON CONFLICT (cols) DO NOTHING / DO UPDATE SET ... = excluded....`, `UPDATE`, `DELETE`, `INSERT`/`UPDATE`/`DELETE ... RETURNING`, `BEGIN [DEFERRED\|IMMEDIATE\|EXCLUSIVE]`, `COMMIT`, `ROLLBACK`, nested `SAVEPOINT` / `ROLLBACK TO` / `RELEASE`, multi-database `ATTACH` / `DETACH` |
+| **Tables, Constraints & DDL** | Rowid tables, `INTEGER PRIMARY KEY [AUTOINCREMENT]`, `WITHOUT ROWID` clustered composite PKs (`ASC`/`DESC`), `[GENERATED ALWAYS] AS (<expr>) [VIRTUAL \| STORED]` computed columns, `UNIQUE`/`CHECK`/`DEFAULT`, enforced Foreign Keys (`RESTRICT`, `NO ACTION`, `CASCADE`, `SET NULL`, `SET DEFAULT`), `CREATE [UNIQUE] INDEX ... ON tbl(<col_or_expr>, ...) [WHERE <expr>]`, `ALTER TABLE` (`RENAME`, `ADD COLUMN`, `DROP COLUMN`), `CREATE/DROP VIEW`, `CREATE/DROP TRIGGER` (`BEFORE`/`AFTER`/`INSTEAD OF`, `RAISE(...)`), `ANALYZE [target]`, `VACUUM [schema] INTO <expr>` |
+| **Queries, Joins & Analytics** | `SELECT [DISTINCT]`, covering index-only scans (`USING COVERING INDEX`), `INNER`/`LEFT`/`CROSS` joins, lateral correlated TVF joins, `WHERE`/`GROUP BY`/`HAVING`/`ORDER BY`/`LIMIT`/`OFFSET`, `WITH` & `WITH RECURSIVE` CTEs, `UNION [ALL]`/`INTERSECT`/`EXCEPT`, Window Functions (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`, `PERCENT_RANK`, `CUME_DIST`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`, `SUM`/`TOTAL`/`AVG`/`COUNT`/`MIN`/`MAX`/`GROUP_CONCAT`/`JSON_GROUP_ARRAY`/`JSON_GROUP_OBJECT` `OVER (...)` with `ROWS`/`RANGE`/`GROUPS`, `EXCLUDE CURRENT ROW \| GROUP \| TIES \| NO OTHERS`, and named `WINDOW` chaining), `EXPLAIN` & `EXPLAIN QUERY PLAN` |
+| **Mutations & Transactions** | Multi-row `INSERT`, `INSERT OR IGNORE` / `INSERT OR REPLACE`, `ON CONFLICT (...) [WHERE <expr>] DO NOTHING / DO UPDATE SET ... = excluded....`, `UPDATE`, `DELETE`, `INSERT`/`UPDATE`/`DELETE ... RETURNING`, `BEGIN [DEFERRED\|IMMEDIATE\|EXCLUSIVE]`, `COMMIT`, `ROLLBACK`, nested `SAVEPOINT` / `ROLLBACK TO` / `RELEASE`, multi-database `ATTACH` / `DETACH` |
 | **JSON, Full-Text & Spatial** | JSON scalar & mutator functions (`json`, `json_valid`, `json_type`, `json_extract`, `json_set`, `json_insert`, `json_replace`, `json_remove`, `json_array`, `json_object`, `json_group_array`, `json_group_object`), `->` / `->>` operators, `json_each` & `json_tree` TVFs, `FTS5` (`unicode61`/`ascii`/`porter`, `MATCH`, `bm25()`, `highlight()`, `snippet()`), Multi-D `R-Tree` (`1..5D`, `rtree_area()`, `rtree_intersects()`) |
 
 ### (c) Known Boundaries vs. C SQLite (`libsqlite3`)

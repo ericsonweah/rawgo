@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -96,6 +97,10 @@ const (
 	SubprocessMsgPong      byte = 0x05
 	SubprocessMsgShutdown  byte = 0x06
 	SubprocessMsgOversized byte = 0x07
+
+	// SubprocessRLimitsEnvVar is the internal environment variable used by SubprocessExecutionPool
+	// to transmit configured SubprocessResourceProfile OS RLimits to warm child workers.
+	SubprocessRLimitsEnvVar = "RAWGO_RWKP_RLIMITS"
 )
 
 var subprocessMagicBytes = [4]byte{'R', 'W', 'K', 'P'}
@@ -219,6 +224,31 @@ func WriteSubprocessFrame(w io.Writer, msgType byte, payload []byte) error {
 	return nil
 }
 
+var lastAppliedWorkerRLimitReport atomic.Pointer[SubprocessRLimitReport]
+
+// LastAppliedWorkerRLimitReport returns the most recent SubprocessRLimitReport automatically
+// applied at worker startup by RunSubprocessWorkerLoop / RunSubprocessWorkerMain.
+func LastAppliedWorkerRLimitReport() (SubprocessRLimitReport, bool) {
+	if rep := lastAppliedWorkerRLimitReport.Load(); rep != nil {
+		out := *rep
+		out.AppliedRLimits = append([]string(nil), rep.AppliedRLimits...)
+		out.ClampedRLimits = append([]string(nil), rep.ClampedRLimits...)
+		out.SkippedRLimits = append([]string(nil), rep.SkippedRLimits...)
+		out.Entries = append([]SubprocessRLimitEntry(nil), rep.Entries...)
+		return out, true
+	}
+	return SubprocessRLimitReport{}, false
+}
+
+// RunSubprocessWorkerMain executes RunSubprocessWorkerLoop over os.Stdin and os.Stdout after
+// automatically applying any OS resource limits passed by a supervising SubprocessExecutionPool.
+func RunSubprocessWorkerMain(
+	maxPayload int,
+	handler func(ctx context.Context, op string, payload []byte) ([]byte, error),
+) error {
+	return RunSubprocessWorkerLoop(os.Stdin, os.Stdout, maxPayload, handler)
+}
+
 // RunSubprocessWorkerLoop serves warm binary length-prefixed RWKP requests over r (stdin)
 // and writes framed responses over w (stdout), enforcing maxPayload BEFORE allocating buffers.
 //
@@ -240,6 +270,18 @@ func RunSubprocessWorkerLoop(
 	}
 	if maxPayload <= 0 {
 		maxPayload = DefaultMaxSubprocessPayloadBytes
+	}
+	if rawLimits := strings.TrimSpace(os.Getenv(SubprocessRLimitsEnvVar)); rawLimits != "" {
+		_ = os.Unsetenv(SubprocessRLimitsEnvVar)
+		prof, err := parseSubprocessRLimitsEnv(rawLimits)
+		if err != nil {
+			return err
+		}
+		rep, err := ApplySubprocessResourceLimits(prof)
+		if err != nil {
+			return err
+		}
+		lastAppliedWorkerRLimitReport.Store(&rep)
 	}
 
 	br := bufio.NewReaderSize(r, 4096)
@@ -414,6 +456,197 @@ func RunSubprocessWorkerLoop(
 	}
 }
 
+// SubprocessResourceProfile configures OS process-group isolation, confined per-worker
+// 0700 scratch directories, strict allowlisted environment sanitization, and child OS
+// RLimits enforced inside warm worker processes.
+type SubprocessResourceProfile struct {
+	// IsolateProcessGroup places each spawned worker in its own OS process group
+	// (Setpgid: true on Unix) and signals -pgid on timeout/shutdown so spawned
+	// grandchild processes cannot escape preemption or leak as orphans.
+	IsolateProcessGroup bool `json:"isolate_process_group"`
+
+	// IsolateTempDir provisions a dedicated 0700 ephemeral directory per worker
+	// (under TempBaseDir or os.TempDir()), injects TMPDIR/TMP/TEMP into the child,
+	// and recursively deletes it whenever the worker exits, recycles, or crashes.
+	IsolateTempDir bool   `json:"isolate_temp_dir"`
+	TempBaseDir    string `json:"temp_base_dir,omitempty"`
+
+	// CleanEnv strips inherited parent environment variables from child workers
+	// except keys listed in AllowedEnvKeys (plus PATH/HOME if included and internal RWKP vars),
+	// preventing accidental leakage of host credentials (APP_KEY, AWS_*, DATABASE_URL) to workers.
+	CleanEnv       bool     `json:"clean_env"`
+	AllowedEnvKeys []string `json:"allowed_env_keys,omitempty"`
+
+	// Child OS RLimits applied inside RunSubprocessWorkerLoop / ApplySubprocessResourceLimits on Unix:
+	MaxCPUTimeSeconds uint64 `json:"max_cpu_time_seconds,omitempty"` // RLIMIT_CPU
+	MaxFileSizeBytes  uint64 `json:"max_file_size_bytes,omitempty"`  // RLIMIT_FSIZE
+	MaxOpenFiles      uint64 `json:"max_open_files,omitempty"`       // RLIMIT_NOFILE
+	MaxDataSegBytes   uint64 `json:"max_data_seg_bytes,omitempty"`   // RLIMIT_DATA (where kernel-supported)
+}
+
+// HasRLimits reports whether any OS resource limit ceiling is configured on rp.
+func (rp SubprocessResourceProfile) HasRLimits() bool {
+	return rp.MaxCPUTimeSeconds > 0 ||
+		rp.MaxFileSizeBytes > 0 ||
+		rp.MaxOpenFiles > 0 ||
+		rp.MaxDataSegBytes > 0
+}
+
+// Validate checks SubprocessResourceProfile bounds prior to pool construction or RLimit application.
+func (rp SubprocessResourceProfile) Validate() error {
+	if rp.MaxOpenFiles > 0 && rp.MaxOpenFiles < 16 {
+		return &UnifiedError{
+			Code:      ErrCodeInvalidConfig,
+			Transport: "subprocess",
+			Message:   fmt.Sprintf("SubprocessResourceProfile.MaxOpenFiles (%d) must be >= 16 when set (Go child runtime requires stdio and netpoll descriptors)", rp.MaxOpenFiles),
+		}
+	}
+	if base := strings.TrimSpace(rp.TempBaseDir); base != "" {
+		if strings.IndexByte(base, 0) >= 0 {
+			return &UnifiedError{
+				Code:      ErrCodeInvalidConfig,
+				Transport: "subprocess",
+				Message:   "SubprocessResourceProfile.TempBaseDir contains NUL byte",
+			}
+		}
+		if info, err := os.Stat(base); err == nil && !info.IsDir() {
+			return &UnifiedError{
+				Code:      ErrCodeInvalidConfig,
+				Transport: "subprocess",
+				Message:   fmt.Sprintf("SubprocessResourceProfile.TempBaseDir %q is not a directory", base),
+			}
+		}
+	}
+	for _, k := range rp.AllowedEnvKeys {
+		if strings.IndexByte(k, 0) >= 0 || strings.IndexByte(k, '=') >= 0 {
+			return &UnifiedError{
+				Code:      ErrCodeInvalidConfig,
+				Transport: "subprocess",
+				Message:   fmt.Sprintf("SubprocessResourceProfile.AllowedEnvKeys contains invalid key %q", k),
+			}
+		}
+	}
+	return nil
+}
+
+// SubprocessRLimitEntry describes the requested, clamped, and kernel-applied state of a single
+// OS resource ceiling inside a worker process.
+type SubprocessRLimitEntry struct {
+	Resource  string `json:"resource"`
+	Requested uint64 `json:"requested"`
+	Effective uint64 `json:"effective"`
+	HardMax   uint64 `json:"hard_max"`
+	Applied   bool   `json:"applied"`
+	Clamped   bool   `json:"clamped"`
+	Skipped   bool   `json:"skipped"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// SubprocessRLimitReport reports which OS resource ceilings were enforced, clamped to the
+// current unprivileged hard limit, or gracefully skipped (e.g. RLIMIT_DATA on XNU/Darwin or
+// non-Unix targets).
+type SubprocessRLimitReport struct {
+	Supported      bool                    `json:"supported"`
+	AppliedRLimits []string                `json:"applied_rlimits,omitempty"`
+	ClampedRLimits []string                `json:"clamped_rlimits,omitempty"`
+	SkippedRLimits []string                `json:"skipped_rlimits,omitempty"`
+	Entries        []SubprocessRLimitEntry `json:"entries,omitempty"`
+}
+
+// ApplySubprocessResourceLimits validates profile and enforces configured child OS resource
+// ceilings (RLIMIT_CPU, RLIMIT_FSIZE, RLIMIT_NOFILE, RLIMIT_DATA) inside the calling worker
+// process on Unix platforms without raising hard limits above unprivileged kernel bounds.
+//
+// RunSubprocessWorkerLoop and RunSubprocessWorkerMain automatically invoke
+// ApplySubprocessResourceLimits when spawned by a SubprocessExecutionPool with RLimits configured.
+func ApplySubprocessResourceLimits(profile SubprocessResourceProfile) (SubprocessRLimitReport, error) {
+	if err := profile.Validate(); err != nil {
+		return SubprocessRLimitReport{Supported: subprocessRLimitSupported()}, err
+	}
+	return applySubprocessResourceLimitsPlatform(profile)
+}
+
+func formatSubprocessRLimitsEnv(rp SubprocessResourceProfile) string {
+	if !rp.HasRLimits() {
+		return ""
+	}
+	parts := make([]string, 0, 4)
+	if rp.MaxCPUTimeSeconds > 0 {
+		parts = append(parts, "cpu="+strconv.FormatUint(rp.MaxCPUTimeSeconds, 10))
+	}
+	if rp.MaxFileSizeBytes > 0 {
+		parts = append(parts, "fsize="+strconv.FormatUint(rp.MaxFileSizeBytes, 10))
+	}
+	if rp.MaxOpenFiles > 0 {
+		parts = append(parts, "nofile="+strconv.FormatUint(rp.MaxOpenFiles, 10))
+	}
+	if rp.MaxDataSegBytes > 0 {
+		parts = append(parts, "data="+strconv.FormatUint(rp.MaxDataSegBytes, 10))
+	}
+	return strings.Join(parts, ",")
+}
+
+func parseSubprocessRLimitsEnv(raw string) (SubprocessResourceProfile, error) {
+	var rp SubprocessResourceProfile
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		eq := strings.IndexByte(item, '=')
+		if eq <= 0 || eq == len(item)-1 {
+			return rp, &UnifiedError{
+				Code:      ErrCodeInvalidConfig,
+				Transport: "subprocess",
+				Message:   fmt.Sprintf("malformed %s token %q", SubprocessRLimitsEnvVar, item),
+			}
+		}
+		key := strings.TrimSpace(item[:eq])
+		valStr := strings.TrimSpace(item[eq+1:])
+		val, err := strconv.ParseUint(valStr, 10, 64)
+		if err != nil {
+			return rp, &UnifiedError{
+				Code:      ErrCodeInvalidConfig,
+				Transport: "subprocess",
+				Message:   fmt.Sprintf("invalid %s integer value in %q", SubprocessRLimitsEnvVar, item),
+				Cause:     err,
+			}
+		}
+		switch key {
+		case "cpu":
+			rp.MaxCPUTimeSeconds = val
+		case "fsize":
+			rp.MaxFileSizeBytes = val
+		case "nofile":
+			rp.MaxOpenFiles = val
+		case "data":
+			rp.MaxDataSegBytes = val
+		default:
+			return rp, &UnifiedError{
+				Code:      ErrCodeInvalidConfig,
+				Transport: "subprocess",
+				Message:   fmt.Sprintf("unknown %s key %q", SubprocessRLimitsEnvVar, key),
+			}
+		}
+	}
+	if err := rp.Validate(); err != nil {
+		return rp, err
+	}
+	return rp, nil
+}
+
+// SubprocessResourceTelemetry exposes OS capability disclosures and cumulative reaped-worker
+// rusage and isolation telemetry for a SubprocessExecutionPool.
+type SubprocessResourceTelemetry struct {
+	ProcessGroupSupported  bool   `json:"process_group_supported"`
+	RLimitSupported        bool   `json:"rlimit_supported"`
+	TotalUserCPUMicros     uint64 `json:"total_user_cpu_micros"`
+	TotalSystemCPUMicros   uint64 `json:"total_system_cpu_micros"`
+	PeakWorkerMaxRSSBytes  uint64 `json:"peak_worker_max_rss_bytes"`
+	ProcessGroupKillsTotal uint64 `json:"process_group_kills_total"`
+	CleanedTempDirsTotal   uint64 `json:"cleaned_temp_dirs_total"`
+}
+
 // SubprocessPoolConfig configures bounded out-of-process worker supervision, environment
 // isolation, admission backpressure, preemptive OS wall-clock termination, and worker recycling.
 type SubprocessPoolConfig struct {
@@ -438,6 +671,11 @@ type SubprocessPoolConfig struct {
 	// EnvAllowlist lists optional additional environment variable names to copy from the
 	// parent process environment when MinimalEnv is true.
 	EnvAllowlist []string
+
+	// ResourceProfile configures OS process-group isolation (-pgid signaling), confined
+	// per-worker 0700 temporary scratch directories, strict CleanEnv allowlisting, and
+	// child OS RLimits (CPU seconds, file size, open FDs, data segment).
+	ResourceProfile SubprocessResourceProfile
 
 	// MaxWorkers caps simultaneous warm/active child OS processes.
 	// When <= 0, defaults to max(runtime.GOMAXPROCS(0)/2, 1).
@@ -524,6 +762,10 @@ func normalizeSubprocessPoolConfig(cfg SubprocessPoolConfig) (SubprocessPoolConf
 			Message:   "SubprocessPoolConfig.TaskTimeout cannot be negative",
 		}
 	}
+	cfg.ResourceProfile.TempBaseDir = strings.TrimSpace(cfg.ResourceProfile.TempBaseDir)
+	if err := cfg.ResourceProfile.Validate(); err != nil {
+		return cfg, err
+	}
 	if cfg.MaxWorkers <= 0 {
 		procs := runtime.GOMAXPROCS(0)
 		if procs/2 >= 1 {
@@ -559,6 +801,7 @@ func normalizeSubprocessPoolConfig(cfg SubprocessPoolConfig) (SubprocessPoolConf
 	cfg.Args = append([]string(nil), cfg.Args...)
 	cfg.Env = append([]string(nil), cfg.Env...)
 	cfg.EnvAllowlist = append([]string(nil), cfg.EnvAllowlist...)
+	cfg.ResourceProfile.AllowedEnvKeys = append([]string(nil), cfg.ResourceProfile.AllowedEnvKeys...)
 	return cfg, nil
 }
 
@@ -575,72 +818,136 @@ var defaultMinimalEnvKeys = []string{
 	"WINDIR",
 }
 
-func buildWorkerEnv(cfg SubprocessPoolConfig) []string {
-	if !cfg.MinimalEnv {
-		if len(cfg.Env) == 0 {
-			return nil // nil tells os/exec to inherit parent environment
-		}
-		env := os.Environ()
-		out := make([]string, 0, len(env)+len(cfg.Env))
-		out = append(out, env...)
-		out = append(out, cfg.Env...)
-		return out
+func normalizeEnvLookupKey(k string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(k)
+	}
+	return k
+}
+
+func buildWorkerEnv(cfg SubprocessPoolConfig, isolatedTempDir string) []string {
+	hasRLimits := cfg.ResourceProfile.HasRLimits()
+	if !cfg.ResourceProfile.CleanEnv && !cfg.MinimalEnv && len(cfg.Env) == 0 && !hasRLimits && isolatedTempDir == "" {
+		return nil // nil tells os/exec to inherit parent environment directly
 	}
 
-	// MinimalEnv == true: construct an explicit non-nil slice so os/exec NEVER inherits os.Environ().
-	seen := make(map[string]int, len(defaultMinimalEnvKeys)+len(cfg.EnvAllowlist)+len(cfg.Env))
-	out := make([]string, 0, len(defaultMinimalEnvKeys)+len(cfg.EnvAllowlist)+len(cfg.Env))
+	parentEnv := os.Environ()
+	seen := make(map[string]int, len(parentEnv)+len(cfg.Env)+4)
+	out := make([]string, 0, len(defaultMinimalEnvKeys)+len(cfg.Env)+4)
 
 	putKV := func(entry string) {
 		eq := strings.IndexByte(entry, '=')
 		if eq <= 0 {
 			return
 		}
-		key := entry[:eq]
-		if idx, exists := seen[key]; exists {
+		normKey := normalizeEnvLookupKey(entry[:eq])
+		if idx, exists := seen[normKey]; exists {
 			out[idx] = entry
 			return
 		}
-		seen[key] = len(out)
+		seen[normKey] = len(out)
 		out = append(out, entry)
 	}
 
-	for _, key := range defaultMinimalEnvKeys {
-		if val, ok := os.LookupEnv(key); ok {
-			putKV(key + "=" + val)
+	switch {
+	case cfg.ResourceProfile.CleanEnv:
+		// Strict CleanEnv mode: start from an empty env slice and copy ONLY keys from
+		// os.Environ() explicitly listed in ResourceProfile.AllowedEnvKeys.
+		allowSet := make(map[string]struct{}, len(cfg.ResourceProfile.AllowedEnvKeys))
+		for _, rawKey := range cfg.ResourceProfile.AllowedEnvKeys {
+			key := strings.TrimSpace(rawKey)
+			if key == "" {
+				continue
+			}
+			allowSet[normalizeEnvLookupKey(key)] = struct{}{}
+		}
+		if len(allowSet) > 0 {
+			for _, entry := range parentEnv {
+				eq := strings.IndexByte(entry, '=')
+				if eq <= 0 {
+					continue
+				}
+				k := entry[:eq]
+				if normalizeEnvLookupKey(k) == normalizeEnvLookupKey(SubprocessRLimitsEnvVar) {
+					continue
+				}
+				if _, ok := allowSet[normalizeEnvLookupKey(k)]; ok {
+					putKV(entry)
+				}
+			}
+		}
+
+	case cfg.MinimalEnv:
+		// MinimalEnv == true: construct an explicit non-nil slice so os/exec NEVER inherits os.Environ().
+		for _, key := range defaultMinimalEnvKeys {
+			if val, ok := os.LookupEnv(key); ok {
+				putKV(key + "=" + val)
+			}
+		}
+		for _, rawKey := range cfg.EnvAllowlist {
+			key := strings.TrimSpace(rawKey)
+			if key == "" {
+				continue
+			}
+			if val, ok := os.LookupEnv(key); ok {
+				putKV(key + "=" + val)
+			}
+		}
+
+	default:
+		// CleanEnv == false && MinimalEnv == false: preserve parent os.Environ() + explicit overrides.
+		for _, entry := range parentEnv {
+			eq := strings.IndexByte(entry, '=')
+			if eq <= 0 {
+				continue
+			}
+			if normalizeEnvLookupKey(entry[:eq]) == normalizeEnvLookupKey(SubprocessRLimitsEnvVar) {
+				continue
+			}
+			putKV(entry)
 		}
 	}
-	for _, rawKey := range cfg.EnvAllowlist {
-		key := strings.TrimSpace(rawKey)
-		if key == "" {
-			continue
-		}
-		if val, ok := os.LookupEnv(key); ok {
-			putKV(key + "=" + val)
-		}
-	}
+
 	for _, entry := range cfg.Env {
 		putKV(entry)
+	}
+
+	if hasRLimits {
+		if encoded := formatSubprocessRLimitsEnv(cfg.ResourceProfile); encoded != "" {
+			putKV(SubprocessRLimitsEnvVar + "=" + encoded)
+		}
+	}
+
+	if isolatedTempDir != "" {
+		putKV("TMPDIR=" + isolatedTempDir)
+		putKV("TMP=" + isolatedTempDir)
+		putKV("TEMP=" + isolatedTempDir)
+	}
+
+	if out == nil {
+		out = []string{}
 	}
 	return out
 }
 
 // SubprocessPoolSnapshot reports point-in-time counters for a SubprocessExecutionPool.
 type SubprocessPoolSnapshot struct {
-	Started         bool   `json:"started"`
-	Closed          bool   `json:"closed"`
-	MaxWorkers      int    `json:"max_workers"`
-	MaxQueued       int    `json:"max_queued"`
-	ActiveWorkers   int64  `json:"active_workers"`
-	IdleWorkers     int64  `json:"idle_workers"`
-	QueuedTasks     int64  `json:"queued_tasks"`
-	CompletedTasks  uint64 `json:"completed_tasks"`
-	RejectedTasks   uint64 `json:"rejected_tasks"`
-	TimedOutTasks   uint64 `json:"timed_out_tasks"`
-	KilledWorkers   uint64 `json:"killed_workers"`
-	CrashedWorkers  uint64 `json:"crashed_workers"`
-	RecycledWorkers uint64 `json:"recycled_workers"`
-	SpawnedWorkers  uint64 `json:"spawned_workers"`
+	Started           bool                        `json:"started"`
+	Closed            bool                        `json:"closed"`
+	MaxWorkers        int                         `json:"max_workers"`
+	MaxQueued         int                         `json:"max_queued"`
+	ActiveWorkers     int64                       `json:"active_workers"`
+	IdleWorkers       int64                       `json:"idle_workers"`
+	QueuedTasks       int64                       `json:"queued_tasks"`
+	CompletedTasks    uint64                      `json:"completed_tasks"`
+	RejectedTasks     uint64                      `json:"rejected_tasks"`
+	TimedOutTasks     uint64                      `json:"timed_out_tasks"`
+	KilledWorkers     uint64                      `json:"killed_workers"`
+	CrashedWorkers    uint64                      `json:"crashed_workers"`
+	RecycledWorkers   uint64                      `json:"recycled_workers"`
+	SpawnedWorkers    uint64                      `json:"spawned_workers"`
+	ResourceProfile   SubprocessResourceProfile   `json:"resource_profile"`
+	ResourceTelemetry SubprocessResourceTelemetry `json:"resource_telemetry"`
 }
 
 type subprocessTaskReq struct {
@@ -660,6 +967,8 @@ type exitErrBox struct {
 
 type subprocessWorker struct {
 	id             uint64
+	pgid           int
+	tempDir        string
 	cmd            *exec.Cmd
 	stdinW         *os.File
 	stdoutR        *os.File
@@ -669,11 +978,14 @@ type subprocessWorker struct {
 	stopCh         chan struct{}
 	waitDone       chan struct{}
 	exited         atomic.Bool
+	killingGroup   atomic.Bool
 	exitErr        atomic.Pointer[exitErrBox]
 	tasksCompleted uint64
 
 	stopOnce       sync.Once
 	closeStdinOnce sync.Once
+	pgKillOnce     sync.Once
+	cleanTempOnce  sync.Once
 }
 
 func (w *subprocessWorker) isHealthy() bool {
@@ -709,6 +1021,29 @@ func (w *subprocessWorker) closeReqAndStdin() {
 	w.closeStdin()
 }
 
+func (w *subprocessWorker) recordPGKill(p *SubprocessExecutionPool) {
+	if w == nil || p == nil {
+		return
+	}
+	w.pgKillOnce.Do(func() {
+		p.processGroupKillsTotal.Add(1)
+	})
+}
+
+func (w *subprocessWorker) cleanupTempDir(p *SubprocessExecutionPool) {
+	if w == nil || w.tempDir == "" {
+		return
+	}
+	_ = os.RemoveAll(w.tempDir)
+	if _, statErr := os.Stat(w.tempDir); errors.Is(statErr, os.ErrNotExist) {
+		w.cleanTempOnce.Do(func() {
+			if p != nil {
+				p.cleanedTempDirsTotal.Add(1)
+			}
+		})
+	}
+}
+
 // SubprocessExecutionPool supervises a bounded pool of warm child OS processes speaking the
 // length-prefixed RWKP binary protocol over stdin/stdout, providing preemptive OS-level
 // termination (Interrupt -> GracePeriod -> Process.Kill + Wait reaping) for non-cooperative
@@ -721,8 +1056,7 @@ func (w *subprocessWorker) closeReqAndStdin() {
 //   - Shutdown(ctx) / Close() drains or preempts active tasks and reaps every child OS process
 //     and helper goroutine before returning.
 type SubprocessExecutionPool struct {
-	cfg       SubprocessPoolConfig
-	workerEnv []string
+	cfg SubprocessPoolConfig
 
 	execSem  chan struct{}
 	queueSem chan struct{}
@@ -755,6 +1089,12 @@ type SubprocessExecutionPool struct {
 	recycledWorkers atomic.Uint64
 	spawnedWorkers  atomic.Uint64
 
+	totalUserCPUMicros     atomic.Uint64
+	totalSystemCPUMicros   atomic.Uint64
+	peakWorkerMaxRSSBytes  atomic.Uint64
+	processGroupKillsTotal atomic.Uint64
+	cleanedTempDirsTotal   atomic.Uint64
+
 	lastStderr atomic.Pointer[string]
 }
 
@@ -771,7 +1111,6 @@ func NewSubprocessExecutionPool(cfg SubprocessPoolConfig) (*SubprocessExecutionP
 	}
 	return &SubprocessExecutionPool{
 		cfg:         norm,
-		workerEnv:   buildWorkerEnv(norm),
 		execSem:     make(chan struct{}, norm.MaxWorkers),
 		queueSem:    qSem,
 		procSem:     make(chan struct{}, norm.MaxWorkers),
@@ -791,18 +1130,26 @@ func (p *SubprocessExecutionPool) Config() SubprocessPoolConfig {
 	out.Args = append([]string(nil), p.cfg.Args...)
 	out.Env = append([]string(nil), p.cfg.Env...)
 	out.EnvAllowlist = append([]string(nil), p.cfg.EnvAllowlist...)
+	out.ResourceProfile.AllowedEnvKeys = append([]string(nil), p.cfg.ResourceProfile.AllowedEnvKeys...)
 	return out
 }
 
 // Snapshot returns a lock-free point-in-time snapshot of worker supervision counters.
 func (p *SubprocessExecutionPool) Snapshot() SubprocessPoolSnapshot {
 	if p == nil {
-		return SubprocessPoolSnapshot{}
+		return SubprocessPoolSnapshot{
+			ResourceTelemetry: SubprocessResourceTelemetry{
+				ProcessGroupSupported: subprocessProcessGroupSupported(),
+				RLimitSupported:       subprocessRLimitSupported(),
+			},
+		}
 	}
 	maxQ := p.cfg.MaxQueued
 	if maxQ < 0 {
 		maxQ = 0
 	}
+	rp := p.cfg.ResourceProfile
+	rp.AllowedEnvKeys = append([]string(nil), p.cfg.ResourceProfile.AllowedEnvKeys...)
 	return SubprocessPoolSnapshot{
 		Started:         p.started.Load(),
 		Closed:          p.closing.Load(),
@@ -818,6 +1165,16 @@ func (p *SubprocessExecutionPool) Snapshot() SubprocessPoolSnapshot {
 		CrashedWorkers:  p.crashedWorkers.Load(),
 		RecycledWorkers: p.recycledWorkers.Load(),
 		SpawnedWorkers:  p.spawnedWorkers.Load(),
+		ResourceProfile: rp,
+		ResourceTelemetry: SubprocessResourceTelemetry{
+			ProcessGroupSupported:  subprocessProcessGroupSupported(),
+			RLimitSupported:        subprocessRLimitSupported(),
+			TotalUserCPUMicros:     p.totalUserCPUMicros.Load(),
+			TotalSystemCPUMicros:   p.totalSystemCPUMicros.Load(),
+			PeakWorkerMaxRSSBytes:  p.peakWorkerMaxRSSBytes.Load(),
+			ProcessGroupKillsTotal: p.processGroupKillsTotal.Load(),
+			CleanedTempDirsTotal:   p.cleanedTempDirsTotal.Load(),
+		},
 	}
 }
 
@@ -1253,6 +1610,76 @@ func (p *SubprocessExecutionPool) scheduleReplacement() {
 	}()
 }
 
+func durationToMicrosCeilSubMicro(d time.Duration) uint64 {
+	if d <= 0 {
+		return 0
+	}
+	us := uint64(d / time.Microsecond)
+	if us == 0 {
+		return 1
+	}
+	return us
+}
+
+func (p *SubprocessExecutionPool) recordProcessStateUsage(ps *os.ProcessState) {
+	if p == nil || ps == nil {
+		return
+	}
+	if u := durationToMicrosCeilSubMicro(ps.UserTime()); u > 0 {
+		p.totalUserCPUMicros.Add(u)
+	}
+	if s := durationToMicrosCeilSubMicro(ps.SystemTime()); s > 0 {
+		p.totalSystemCPUMicros.Add(s)
+	}
+	if rss := extractProcessMaxRSSBytes(ps); rss > 0 {
+		for {
+			cur := p.peakWorkerMaxRSSBytes.Load()
+			if rss <= cur {
+				break
+			}
+			if p.peakWorkerMaxRSSBytes.CompareAndSwap(cur, rss) {
+				break
+			}
+		}
+	}
+}
+
+func provisionWorkerTempDir(rp SubprocessResourceProfile) (string, error) {
+	if !rp.IsolateTempDir {
+		return "", nil
+	}
+	baseDir := rp.TempBaseDir
+	if baseDir != "" {
+		if err := os.MkdirAll(baseDir, 0o700); err != nil {
+			return "", &UnifiedError{
+				Code:      ErrCodeSubprocessWorkerCrashed,
+				Transport: "subprocess",
+				Message:   fmt.Sprintf("failed preparing subprocess TempBaseDir %q", baseDir),
+				Cause:     err,
+			}
+		}
+	}
+	dir, err := os.MkdirTemp(baseDir, "rawgo-subproc-*")
+	if err != nil {
+		return "", &UnifiedError{
+			Code:      ErrCodeSubprocessWorkerCrashed,
+			Transport: "subprocess",
+			Message:   "failed creating isolated worker temporary directory",
+			Cause:     err,
+		}
+	}
+	if chmodErr := os.Chmod(dir, 0o700); chmodErr != nil {
+		_ = os.RemoveAll(dir)
+		return "", &UnifiedError{
+			Code:      ErrCodeSubprocessWorkerCrashed,
+			Transport: "subprocess",
+			Message:   "failed setting 0700 permissions on isolated worker temporary directory",
+			Cause:     chmodErr,
+		}
+	}
+	return dir, nil
+}
+
 // spawnWorkerHoldingProcSem starts one child OS process and its dedicated reaper and I/O
 // framing goroutines. Caller MUST hold one token in p.procSem; on error this function
 // releases <-p.procSem before returning, while on success the reaper releases <-p.procSem
@@ -1280,12 +1707,25 @@ func (p *SubprocessExecutionPool) spawnWorkerHoldingProcSem() (*subprocessWorker
 		return nil, &UnifiedError{Code: ErrCodeSubprocessWorkerCrashed, Transport: "subprocess", Message: "failed creating worker stderr pipe", Cause: err}
 	}
 
+	workerTempDir, tempErr := provisionWorkerTempDir(p.cfg.ResourceProfile)
+	if tempErr != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
+		<-p.procSem
+		return nil, tempErr
+	}
+
 	cmd := exec.Command(p.cfg.Command, p.cfg.Args...)
 	cmd.Dir = p.cfg.Dir
-	cmd.Env = p.workerEnv
+	cmd.Env = buildWorkerEnv(p.cfg, workerTempDir)
 	cmd.Stdin = stdinR
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
+	configureWorkerCmdProcessGroup(cmd, p.cfg.ResourceProfile.IsolateProcessGroup)
 
 	stderrRing := newBoundedStderrBuffer(p.cfg.StderrCaptureBytes)
 
@@ -1296,6 +1736,10 @@ func (p *SubprocessExecutionPool) spawnWorkerHoldingProcSem() (*subprocessWorker
 		_ = stdoutW.Close()
 		_ = stderrR.Close()
 		_ = stderrW.Close()
+		if workerTempDir != "" {
+			_ = os.RemoveAll(workerTempDir)
+			p.cleanedTempDirsTotal.Add(1)
+		}
 		<-p.procSem
 		return nil, &UnifiedError{
 			Code:      ErrCodeSubprocessWorkerCrashed,
@@ -1310,8 +1754,15 @@ func (p *SubprocessExecutionPool) spawnWorkerHoldingProcSem() (*subprocessWorker
 	_ = stdoutW.Close()
 	_ = stderrW.Close()
 
+	pgid := 0
+	if p.cfg.ResourceProfile.IsolateProcessGroup && subprocessProcessGroupSupported() && cmd.Process != nil && cmd.Process.Pid > 1 {
+		pgid = cmd.Process.Pid
+	}
+
 	w := &subprocessWorker{
 		id:       p.workerSeq.Add(1),
+		pgid:     pgid,
+		tempDir:  workerTempDir,
 		cmd:      cmd,
 		stdinW:   stdinW,
 		stdoutR:  stdoutR,
@@ -1339,6 +1790,15 @@ func (p *SubprocessExecutionPool) spawnWorkerHoldingProcSem() (*subprocessWorker
 	go func() {
 		defer p.reaperWG.Done()
 		waitErr := cmd.Wait()
+		p.recordProcessStateUsage(cmd.ProcessState)
+
+		// If process-group isolation is active and the worker exited on its own (crash/recycle)
+		// while leaving behind background grandchild processes in its pgid, sweep them before
+		// draining stderr or removing the confined temp directory.
+		if w.pgid > 1 && !w.killingGroup.Load() {
+			p.sweepRemainingProcessGroup(w)
+		}
+
 		// Wait briefly for stderr pipe drain (already at EOF for direct child processes).
 		select {
 		case <-stderrDone:
@@ -1346,6 +1806,7 @@ func (p *SubprocessExecutionPool) spawnWorkerHoldingProcSem() (*subprocessWorker
 			_ = stderrR.Close()
 			<-stderrDone
 		}
+		w.cleanupTempDir(p)
 		w.exitErr.Store(&exitErrBox{err: waitErr})
 		w.exited.Store(true)
 
@@ -1505,18 +1966,84 @@ func (p *SubprocessExecutionPool) retireAndReapWorker(w *subprocessWorker, grace
 	p.killAndReapWorker(w, gracePeriod/2)
 }
 
+func (p *SubprocessExecutionPool) sweepRemainingProcessGroup(w *subprocessWorker) {
+	if w == nil || w.pgid <= 1 {
+		return
+	}
+	if !isProcessGroupAlive(w.pgid) {
+		return
+	}
+	_ = signalProcessGroupKill(w.pgid)
+	w.recordPGKill(p)
+	deadline := time.Now().Add(50 * time.Millisecond)
+	for isProcessGroupAlive(w.pgid) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (p *SubprocessExecutionPool) killAndReapProcessGroupWorker(w *subprocessWorker, gracePeriod time.Duration) {
+	w.killingGroup.Store(true)
+
+	// Send graceful SIGINT to the entire worker process group (-pgid).
+	_ = signalProcessGroupInterrupt(w.pgid)
+	if w.cmd != nil && w.cmd.Process != nil {
+		_ = w.cmd.Process.Signal(os.Interrupt)
+	}
+
+	if gracePeriod > 0 && isProcessGroupAlive(w.pgid) {
+		timer := acquireSubprocessTimer(gracePeriod)
+		select {
+		case <-w.waitDone:
+			// Even if the direct worker process exited on SIGINT, give any remaining
+			// grandchild in -pgid up to the remaining gracePeriod before SIGKILL.
+			expired := false
+			for isProcessGroupAlive(w.pgid) && !expired {
+				select {
+				case <-timer.C:
+					expired = true
+				default:
+					time.Sleep(2 * time.Millisecond)
+				}
+			}
+			releaseSubprocessTimer(timer)
+		case <-timer.C:
+			releaseSubprocessTimer(timer)
+		}
+	}
+
+	// Always sweep -pgid with SIGKILL (even if the direct worker already exited) so
+	// detached grandchild processes still holding pgid cannot survive as orphans.
+	_ = signalProcessGroupKill(w.pgid)
+	if w.cmd != nil && w.cmd.Process != nil {
+		_ = w.cmd.Process.Kill()
+	}
+	w.recordPGKill(p)
+	<-w.waitDone
+
+	deadline := time.Now().Add(50 * time.Millisecond)
+	for isProcessGroupAlive(w.pgid) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	w.cleanupTempDir(p)
+}
+
 // killAndReapWorker enforces preemptive OS termination:
-//  1. Closes stdin and sends os.Interrupt.
+//  1. Closes stdin and sends os.Interrupt (or -pgid SIGINT when IsolateProcessGroup is true).
 //  2. Waits up to gracePeriod for clean exit.
-//  3. Issues uncatchable cmd.Process.Kill() (SIGKILL) and waits for cmd.Wait() reaping
-//     so zero zombie processes ever accumulate.
+//  3. Issues uncatchable SIGKILL (including -pgid SIGKILL on Unix when IsolateProcessGroup is true)
+//     and waits for cmd.Wait() reaping + isolated temp directory deletion.
 func (p *SubprocessExecutionPool) killAndReapWorker(w *subprocessWorker, gracePeriod time.Duration) {
 	if w == nil {
 		return
 	}
 	w.closeReqAndStdin()
+	if w.pgid > 1 {
+		p.killAndReapProcessGroupWorker(w, gracePeriod)
+		return
+	}
 	select {
 	case <-w.waitDone:
+		w.cleanupTempDir(p)
 		return
 	default:
 	}
@@ -1530,6 +2057,7 @@ func (p *SubprocessExecutionPool) killAndReapWorker(w *subprocessWorker, gracePe
 		select {
 		case <-w.waitDone:
 			releaseSubprocessTimer(timer)
+			w.cleanupTempDir(p)
 			return
 		case <-timer.C:
 			releaseSubprocessTimer(timer)
@@ -1540,6 +2068,7 @@ func (p *SubprocessExecutionPool) killAndReapWorker(w *subprocessWorker, gracePe
 		_ = w.cmd.Process.Kill()
 	}
 	<-w.waitDone
+	w.cleanupTempDir(p)
 }
 
 func (p *SubprocessExecutionPool) triggerKillCh() {
@@ -1558,6 +2087,11 @@ func (p *SubprocessExecutionPool) forceKillAllLiveWorkers() {
 
 	for _, w := range workers {
 		w.closeReqAndStdin()
+		if w.pgid > 1 {
+			w.killingGroup.Store(true)
+			_ = signalProcessGroupKill(w.pgid)
+			w.recordPGKill(p)
+		}
 		if w.cmd != nil && w.cmd.Process != nil {
 			_ = w.cmd.Process.Kill()
 		}

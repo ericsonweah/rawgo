@@ -257,9 +257,13 @@ func (m *SQLiteManager) registerRoutes() {
 			"without_rowid_supported":     true,
 			"json_tvf_supported":          true,
 			"rtree_supported":             true,
-			"analyze_stat1_supported":     true,
-			"generated_columns_supported": true,
-			"online_backup_supported":     true,
+			"analyze_stat1_supported":            true,
+			"generated_columns_supported":        true,
+			"online_backup_supported":            true,
+			"partial_indexes_supported":          true,
+			"expression_indexes_supported":       true,
+			"covering_index_scans_supported":     true,
+			"window_exclude_cume_dist_supported": true,
 		})
 	})
 

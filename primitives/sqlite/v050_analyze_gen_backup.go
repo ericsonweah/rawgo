@@ -636,9 +636,11 @@ func (e *Engine) analyzeSingleIndex(ctx context.Context, idx *indexSchema) error
 	if err := e.deleteStat1ForIndex(tblName, idxName); err != nil {
 		return err
 	}
-	// Also clear any unindexed-table placeholder row (tbl, NULL, N) now that an index stat exists.
-	if err := e.deleteStat1NullIndexRow(tblName); err != nil {
-		return err
+	// Clear any unindexed-table placeholder row (tbl, NULL, N) only when analyzing a full (non-partial) index.
+	if !idx.IsPartial {
+		if err := e.deleteStat1NullIndexRow(tblName); err != nil {
+			return err
+		}
 	}
 	statStr, n, err := computeIndexBTreeStat1(ctx, e.pager, idx.RootPage, len(idx.ColIndices))
 	if err != nil {
@@ -688,7 +690,14 @@ func (e *Engine) collectAndWriteTableStat1(ctx context.Context, statTbl *tableSc
 		return nil
 	}
 
-	if len(ts.Indexes) == 0 {
+	hasFullIndex := false
+	for _, idx := range ts.Indexes {
+		if !idx.IsPartial {
+			hasFullIndex = true
+			break
+		}
+	}
+	if !hasFullIndex {
 		var rowCount int64
 		err := e.pager.tableScan(ts.RootPage, func(_ int64, _ []byte) (bool, error) {
 			if cerr := ctx.Err(); cerr != nil {
@@ -705,7 +714,9 @@ func (e *Engine) collectAndWriteTableStat1(ctx context.Context, statTbl *tableSc
 				return err
 			}
 		}
-		return nil
+		if len(ts.Indexes) == 0 {
+			return nil
+		}
 	}
 
 	for _, idx := range ts.Indexes {
@@ -998,14 +1009,15 @@ func indexCoversColumns(ts *tableSchema, idx *indexSchema, neededCols map[int]bo
 	return true
 }
 
-// estimateStat1IndexCost computes a deterministic integer cost (lower is better) for an index
+// estimateStat1CandidateCost computes a deterministic integer cost (lower is better) for an index
 // or WITHOUT ROWID clustered PK candidate when sqlite_stat1 statistics exist for ts.
 func estimateStat1CandidateCost(
 	tableRows int64,
 	stat *stat1Stats,
 	totalKeyCols int,
 	isUnique bool,
-	isClusteredPK bool,
+	isPartial bool,
+	noTableLookup bool,
 	coversWhere bool,
 	eqCount int,
 	hasRange bool,
@@ -1048,16 +1060,20 @@ func estimateStat1CandidateCost(
 		}
 	} else {
 		// Range-only scan on leading index column (eqCount == 0 && hasRange).
-		estRows = (tableRows + 3) / 4
+		baseRows := tableRows
+		if stat != nil && stat.RowCount > 0 {
+			baseRows = stat.RowCount
+		}
+		estRows = (baseRows + 3) / 4
 		if estRows < 1 {
 			estRows = 1
 		}
 	}
 
-	// Clustered PK scan reads leaf rows directly (100 units/row); secondary index scan reads
-	// index entry + performs primary table/PK lookup (200 units/row).
+	// Clustered PK or covering secondary index scan reads only 1 B-Tree (100 units/row);
+	// non-covering secondary index scan reads index entry + performs primary table/PK lookup (200 units/row).
 	unitCost := int64(200)
-	if isClusteredPK {
+	if noTableLookup {
 		unitCost = 100
 	}
 	cost := estRows * unitCost
@@ -1072,6 +1088,9 @@ func estimateStat1CandidateCost(
 	if coversWhere {
 		cost -= 10
 	}
+	if isPartial {
+		cost -= 4
+	}
 	eqBonus := int64(eqCount)
 	if eqBonus > 8 {
 		eqBonus = 8
@@ -1083,12 +1102,67 @@ func estimateStat1CandidateCost(
 	return cost
 }
 
+func indexSlotMatchesEq(
+	ts *tableSchema,
+	idx *indexSchema,
+	slot int,
+	hasColEq func(colIdx int) bool,
+	hasExprEq func(sig string) bool,
+) bool {
+	if slot < 0 || slot >= len(idx.ColIndices) {
+		return false
+	}
+	if slot < len(idx.Columns) && !isBinaryCollation(idx.Columns[slot].Collation) {
+		return false
+	}
+	ci := idx.ColIndices[slot]
+	if ci >= 0 {
+		if ci < len(ts.Columns) && !isBinaryCollation(ts.Columns[ci].Collation) {
+			return false
+		}
+		return hasColEq(ci)
+	}
+	if slot < len(idx.ColExprs) && idx.ColExprs[slot] != nil && hasExprEq != nil {
+		return hasExprEq(normalizeIndexExpr(ts, "", idx.ColExprs[slot]))
+	}
+	return false
+}
+
+func indexSlotMatchesRange(
+	ts *tableSchema,
+	idx *indexSchema,
+	slot int,
+	hasColRange func(colIdx int) bool,
+	hasExprRange func(sig string) bool,
+) bool {
+	if slot < 0 || slot >= len(idx.ColIndices) {
+		return false
+	}
+	if slot < len(idx.Columns) && !isBinaryCollation(idx.Columns[slot].Collation) {
+		return false
+	}
+	ci := idx.ColIndices[slot]
+	if ci >= 0 {
+		if ci < len(ts.Columns) && !isBinaryCollation(ts.Columns[ci].Collation) {
+			return false
+		}
+		return hasColRange(ci)
+	}
+	if slot < len(idx.ColExprs) && idx.ColExprs[slot] != nil && hasExprRange != nil {
+		return hasExprRange(normalizeIndexExpr(ts, "", idx.ColExprs[slot]))
+	}
+	return false
+}
+
 func selectBestRowIDIndexCore(
 	ts *tableSchema,
-	hasEq func(colIdx int) bool,
-	hasRange func(colIdx int) bool,
+	hasColEq func(colIdx int) bool,
+	hasColRange func(colIdx int) bool,
+	hasExprEq func(sig string) bool,
+	hasExprRange func(sig string) bool,
 	alias string,
 	where Expr,
+	covSpec *coveringScanSpec,
 ) (bestOrd int, bestEqCount int, bestUseRange bool) {
 	bestOrd = -1
 	if len(ts.Indexes) == 0 {
@@ -1098,17 +1172,29 @@ func selectBestRowIDIndexCore(
 	if !ts.HasStat1 {
 		bestScore := 0
 		for i, idx := range ts.Indexes {
+			if idx.IsPartial && !queryImpliesPartialPredicate(ts, alias, where, idx.Where) {
+				continue
+			}
 			eqCount := 0
-			for _, ci := range idx.ColIndices {
-				if hasEq(ci) {
+			for slot := range idx.ColIndices {
+				if indexSlotMatchesEq(ts, idx, slot, hasColEq, hasExprEq) {
 					eqCount++
 				} else {
 					break
 				}
 			}
-			useRange := eqCount < len(idx.ColIndices) && hasRange(idx.ColIndices[eqCount])
-			score := eqCount * 2
+			useRange := eqCount < len(idx.ColIndices) && indexSlotMatchesRange(ts, idx, eqCount, hasColRange, hasExprRange)
+			if eqCount == 0 && !useRange {
+				continue
+			}
+			score := eqCount * 8
 			if useRange {
+				score += 4
+			}
+			if isCoveringRowIDIndex(ts, idx, covSpec) {
+				score += 2
+			}
+			if idx.IsPartial {
 				score++
 			}
 			if score > bestScore {
@@ -1124,26 +1210,31 @@ func selectBestRowIDIndexCore(
 	whereCols := collectWhereReferencedCols(ts, alias, where)
 	var bestCost int64
 	for i, idx := range ts.Indexes {
+		if idx.IsPartial && !queryImpliesPartialPredicate(ts, alias, where, idx.Where) {
+			continue
+		}
 		eqCount := 0
-		for _, ci := range idx.ColIndices {
-			if hasEq(ci) {
+		for slot := range idx.ColIndices {
+			if indexSlotMatchesEq(ts, idx, slot, hasColEq, hasExprEq) {
 				eqCount++
 			} else {
 				break
 			}
 		}
-		useRange := eqCount < len(idx.ColIndices) && hasRange(idx.ColIndices[eqCount])
+		useRange := eqCount < len(idx.ColIndices) && indexSlotMatchesRange(ts, idx, eqCount, hasColRange, hasExprRange)
 		if eqCount == 0 && !useRange {
 			continue
 		}
-		covers := indexCoversColumns(ts, idx, whereCols)
+		isCov := isCoveringRowIDIndex(ts, idx, covSpec)
+		coversWhere := isCov || indexCoversColumns(ts, idx, whereCols)
 		cost := estimateStat1CandidateCost(
 			ts.Stat1RowCount,
 			idx.Stat1,
 			len(idx.ColIndices),
 			idx.Unique,
-			false,
-			covers,
+			idx.IsPartial,
+			isCov,
+			coversWhere,
 			eqCount,
 			useRange,
 		)
@@ -1157,35 +1248,59 @@ func selectBestRowIDIndexCore(
 	return bestOrd, bestEqCount, bestUseRange
 }
 
+func extractIndexPrefixAndRange(
+	ts *tableSchema,
+	idx *indexSchema,
+	eqCount int,
+	useRange bool,
+	preds tableIndexPredicates,
+) ([]Value, *sqlColRangeBound) {
+	var prefix []Value
+	if eqCount > 0 {
+		prefix = make([]Value, eqCount)
+		for slot := 0; slot < eqCount; slot++ {
+			ci := idx.ColIndices[slot]
+			if ci >= 0 {
+				prefix[slot] = preds.eqByCol[ci]
+			} else if slot < len(idx.ColExprs) && idx.ColExprs[slot] != nil {
+				prefix[slot] = preds.eqByExpr[normalizeIndexExpr(ts, "", idx.ColExprs[slot])]
+			}
+		}
+	}
+	var ir *sqlColRangeBound
+	if useRange && eqCount < len(idx.ColIndices) {
+		ci := idx.ColIndices[eqCount]
+		if ci >= 0 {
+			ir = preds.rangeByCol[ci]
+		} else if eqCount < len(idx.ColExprs) && idx.ColExprs[eqCount] != nil {
+			ir = preds.rangeByExpr[normalizeIndexExpr(ts, "", idx.ColExprs[eqCount])]
+		}
+	}
+	return prefix, ir
+}
+
 func chooseBestRowIDIndex(
 	ts *tableSchema,
-	eqByCol map[int]Value,
-	rangeByCol map[int]*sqlColRangeBound,
+	preds tableIndexPredicates,
 	alias string,
 	where Expr,
+	covSpec *coveringScanSpec,
 ) (*indexSchema, []Value, *sqlColRangeBound) {
 	ord, eqCount, useRange := selectBestRowIDIndexCore(
 		ts,
-		func(ci int) bool { _, ok := eqByCol[ci]; return ok },
-		func(ci int) bool { return rangeByCol[ci] != nil },
+		func(ci int) bool { _, ok := preds.eqByCol[ci]; return ok },
+		func(ci int) bool { return preds.rangeByCol[ci] != nil },
+		func(sig string) bool { _, ok := preds.eqByExpr[sig]; return ok },
+		func(sig string) bool { return preds.rangeByExpr[sig] != nil },
 		alias,
 		where,
+		covSpec,
 	)
 	if ord < 0 {
 		return nil, nil, nil
 	}
 	idx := ts.Indexes[ord]
-	var prefix []Value
-	if eqCount > 0 {
-		prefix = make([]Value, eqCount)
-		for i := 0; i < eqCount; i++ {
-			prefix[i] = eqByCol[idx.ColIndices[i]]
-		}
-	}
-	var ir *sqlColRangeBound
-	if useRange && eqCount < len(idx.ColIndices) {
-		ir = rangeByCol[idx.ColIndices[eqCount]]
-	}
+	prefix, ir := extractIndexPrefixAndRange(ts, idx, eqCount, useRange, preds)
 	return idx, prefix, ir
 }
 
@@ -1193,15 +1308,21 @@ func chooseBestExplainRowIDIndex(
 	ts *tableSchema,
 	eqCols map[int]bool,
 	rangeCols map[int]*explainRangeFlags,
+	eqExprs map[string]bool,
+	rangeExprs map[string]*explainRangeFlags,
 	alias string,
 	where Expr,
+	covSpec *coveringScanSpec,
 ) (*indexSchema, int, *explainRangeFlags) {
 	ord, eqCount, useRange := selectBestRowIDIndexCore(
 		ts,
 		func(ci int) bool { return eqCols[ci] },
 		func(ci int) bool { return rangeCols[ci] != nil },
+		func(sig string) bool { return eqExprs[sig] },
+		func(sig string) bool { return rangeExprs[sig] != nil },
 		alias,
 		where,
+		covSpec,
 	)
 	if ord < 0 {
 		return nil, 0, nil
@@ -1209,7 +1330,12 @@ func chooseBestExplainRowIDIndex(
 	idx := ts.Indexes[ord]
 	var rf *explainRangeFlags
 	if useRange && eqCount < len(idx.ColIndices) {
-		rf = rangeCols[idx.ColIndices[eqCount]]
+		ci := idx.ColIndices[eqCount]
+		if ci >= 0 {
+			rf = rangeCols[ci]
+		} else if eqCount < len(idx.ColExprs) && idx.ColExprs[eqCount] != nil {
+			rf = rangeExprs[normalizeIndexExpr(ts, "", idx.ColExprs[eqCount])]
+		}
 	}
 	return idx, eqCount, rf
 }
@@ -1218,8 +1344,10 @@ func selectBestWithoutRowIDCore(
 	ts *tableSchema,
 	pkEqCount int,
 	pkHasRange bool,
-	hasEq func(colIdx int) bool,
-	hasRange func(colIdx int) bool,
+	hasColEq func(colIdx int) bool,
+	hasColRange func(colIdx int) bool,
+	hasExprEq func(sig string) bool,
+	hasExprRange func(sig string) bool,
 	alias string,
 	where Expr,
 ) (usePK bool, bestOrd int, bestEqCount int, bestUseRange bool) {
@@ -1230,23 +1358,32 @@ func selectBestWithoutRowIDCore(
 	}
 
 	if !ts.HasStat1 {
-		pkScore := pkEqCount * 2
+		pkScore := pkEqCount * 8
 		if pkHasRange {
-			pkScore++
+			pkScore += 4
 		}
 		bestIdxScore := 0
 		for i, idx := range ts.Indexes {
+			if idx.IsPartial && !queryImpliesPartialPredicate(ts, alias, where, idx.Where) {
+				continue
+			}
 			eqCount := 0
-			for _, ci := range idx.ColIndices {
-				if hasEq(ci) {
+			for slot := range idx.ColIndices {
+				if indexSlotMatchesEq(ts, idx, slot, hasColEq, hasExprEq) {
 					eqCount++
 				} else {
 					break
 				}
 			}
-			useRange := eqCount < len(idx.ColIndices) && hasRange(idx.ColIndices[eqCount])
-			score := eqCount * 2
+			useRange := eqCount < len(idx.ColIndices) && indexSlotMatchesRange(ts, idx, eqCount, hasColRange, hasExprRange)
+			if eqCount == 0 && !useRange {
+				continue
+			}
+			score := eqCount * 8
 			if useRange {
+				score += 4
+			}
+			if idx.IsPartial {
 				score++
 			}
 			if score > bestIdxScore {
@@ -1274,6 +1411,7 @@ func selectBestWithoutRowIDCore(
 			ts.PKStat1,
 			len(ts.PKColIndices),
 			true,
+			false,
 			true,
 			len(whereCols) > 0,
 			pkEqCount,
@@ -1283,15 +1421,18 @@ func selectBestWithoutRowIDCore(
 
 	var bestIdxCost int64
 	for i, idx := range ts.Indexes {
+		if idx.IsPartial && !queryImpliesPartialPredicate(ts, alias, where, idx.Where) {
+			continue
+		}
 		eqCount := 0
-		for _, ci := range idx.ColIndices {
-			if hasEq(ci) {
+		for slot := range idx.ColIndices {
+			if indexSlotMatchesEq(ts, idx, slot, hasColEq, hasExprEq) {
 				eqCount++
 			} else {
 				break
 			}
 		}
-		useRange := eqCount < len(idx.ColIndices) && hasRange(idx.ColIndices[eqCount])
+		useRange := eqCount < len(idx.ColIndices) && indexSlotMatchesRange(ts, idx, eqCount, hasColRange, hasExprRange)
 		if eqCount == 0 && !useRange {
 			continue
 		}
@@ -1301,6 +1442,7 @@ func selectBestWithoutRowIDCore(
 			idx.Stat1,
 			len(idx.ColIndices),
 			idx.Unique,
+			idx.IsPartial,
 			false,
 			covers,
 			eqCount,
@@ -1327,8 +1469,7 @@ func chooseBestWithoutRowIDPlan(
 	ts *tableSchema,
 	pkPrefix []Value,
 	pkRange *sqlColRangeBound,
-	eqByCol map[int]Value,
-	rangeByCol map[int]*sqlColRangeBound,
+	preds tableIndexPredicates,
 	alias string,
 	where Expr,
 ) (usePK bool, bestIdx *indexSchema, bestPrefix []Value, bestRange *sqlColRangeBound) {
@@ -1336,8 +1477,10 @@ func chooseBestWithoutRowIDPlan(
 		ts,
 		len(pkPrefix),
 		pkRange != nil,
-		func(ci int) bool { _, ok := eqByCol[ci]; return ok },
-		func(ci int) bool { return rangeByCol[ci] != nil },
+		func(ci int) bool { _, ok := preds.eqByCol[ci]; return ok },
+		func(ci int) bool { return preds.rangeByCol[ci] != nil },
+		func(sig string) bool { _, ok := preds.eqByExpr[sig]; return ok },
+		func(sig string) bool { return preds.rangeByExpr[sig] != nil },
 		alias,
 		where,
 	)
@@ -1345,15 +1488,7 @@ func chooseBestWithoutRowIDPlan(
 		return usePK, nil, nil, nil
 	}
 	idx := ts.Indexes[ord]
-	if eqCount > 0 {
-		bestPrefix = make([]Value, eqCount)
-		for i := 0; i < eqCount; i++ {
-			bestPrefix[i] = eqByCol[idx.ColIndices[i]]
-		}
-	}
-	if useRange && eqCount < len(idx.ColIndices) {
-		bestRange = rangeByCol[idx.ColIndices[eqCount]]
-	}
+	bestPrefix, bestRange = extractIndexPrefixAndRange(ts, idx, eqCount, useRange, preds)
 	return false, idx, bestPrefix, bestRange
 }
 
@@ -1363,6 +1498,8 @@ func chooseBestExplainWithoutRowIDPlan(
 	pkRange *explainRangeFlags,
 	eqCols map[int]bool,
 	rangeCols map[int]*explainRangeFlags,
+	eqExprs map[string]bool,
+	rangeExprs map[string]*explainRangeFlags,
 	alias string,
 	where Expr,
 ) (usePK bool, bestIdx *indexSchema, bestEqCount int, bestRange *explainRangeFlags) {
@@ -1372,6 +1509,8 @@ func chooseBestExplainWithoutRowIDPlan(
 		pkRange != nil,
 		func(ci int) bool { return eqCols[ci] },
 		func(ci int) bool { return rangeCols[ci] != nil },
+		func(sig string) bool { return eqExprs[sig] },
+		func(sig string) bool { return rangeExprs[sig] != nil },
 		alias,
 		where,
 	)
@@ -1380,7 +1519,12 @@ func chooseBestExplainWithoutRowIDPlan(
 	}
 	idx := ts.Indexes[ord]
 	if useRange && eqCount < len(idx.ColIndices) {
-		bestRange = rangeCols[idx.ColIndices[eqCount]]
+		ci := idx.ColIndices[eqCount]
+		if ci >= 0 {
+			bestRange = rangeCols[ci]
+		} else if eqCount < len(idx.ColExprs) && idx.ColExprs[eqCount] != nil {
+			bestRange = rangeExprs[normalizeIndexExpr(ts, "", idx.ColExprs[eqCount])]
+		}
 	}
 	return false, idx, eqCount, bestRange
 }

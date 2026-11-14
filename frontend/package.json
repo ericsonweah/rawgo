@@ -1,6 +1,6 @@
 {
   "name": "@rawgo/frontend",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "RawGo Unified Zero-Dependency Isomorphic Frontend Suite (Reactive, Universal View, Live Control Plane, Event Fabric, Editor Studio, Highlighter, WebSocket MVC, PWA, Push, Helpers, Auth, AI, I18n, Feature, NexosJS)",
   "type": "module",
   "main": "./index.js",

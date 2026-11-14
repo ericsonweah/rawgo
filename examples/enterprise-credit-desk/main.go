@@ -41,6 +41,7 @@ type CreditDeskMVCApp struct {
 	Book         *standalone.CreditDeskBook
 	BaselineRisk *standalone.CreditRiskReport
 	Settlement   *standalone.SettlementAndSCRASummary
+	InstantRails *standalone.InstantClearingShowcaseSummary
 	ViewsDir     string
 }
 
@@ -148,12 +149,18 @@ func NewCreditDeskMVCApp(ctx context.Context, dataDir string, cpuCfg unified.CPU
 		_ = app.Shutdown(ctx)
 		return nil, fmt.Errorf("RunSettlementAndSCRASuite: %w", err)
 	}
+	instantRails, err := standalone.RunInstantClearingSuite()
+	if err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("RunInstantClearingSuite: %w", err)
+	}
 
 	deskApp := &CreditDeskMVCApp{
 		App:          app,
 		Book:         book,
 		BaselineRisk: risk,
 		Settlement:   settlement,
+		InstantRails: instantRails,
 		ViewsDir:     viewsDir,
 	}
 
@@ -328,6 +335,11 @@ func (c *CreditDeskMVCApp) registerRoutes() {
 		_ = json.NewEncoder(w).Encode(c.Settlement)
 	}).Name("desk.settlement")
 
+	desk.Get("/instant-rails", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(c.InstantRails)
+	}).Name("desk.instant_rails")
+
 	desk.Get("/memo", func(w http.ResponseWriter, r *http.Request) {
 		holderName := "Meridian Sovereign Holdings LLC"
 		if r.URL.Query().Get("anonymous") == "1" {
@@ -479,7 +491,15 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		standDesk.Settlement.Reconciliation.ClosingCashMatchesStatement,
 		float64(standDesk.Settlement.SCRAResult.TotalForgivenMinor)/100.0,
 	)
-	fmt.Fprintf(out, "Standalone <-> MVC Parity    : BIT-EXACT VERIFIED (Schedule, APR, CARD Act, NACHA/ISO20022, SCRA, Statements, Blade HTML)\n")
+	fmt.Fprintf(out, "ISO 20022 Instant Clearing   : FedNow (%s) | Settled=%d | PartialRet=%d | Rejected=%d (in-flight=%d) | Reserve=USD %.2f\n",
+		standDesk.InstantRails.RailSnapshot.Network,
+		standDesk.InstantRails.RailSnapshot.SettledCount,
+		standDesk.InstantRails.RailSnapshot.PartiallyReturnedCount,
+		standDesk.InstantRails.RailSnapshot.RejectedCount,
+		standDesk.InstantRails.RailSnapshot.InFlightHoldMinor,
+		float64(standDesk.InstantRails.RailSnapshot.PrefundedReserveMinor)/100.0,
+	)
+	fmt.Fprintf(out, "Standalone <-> MVC Parity    : BIT-EXACT VERIFIED (Schedule, APR, CARD Act, NACHA/ISO20022/FedNow, SCRA, Statements, Blade HTML)\n")
 	return nil
 }
 

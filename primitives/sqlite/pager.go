@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 )
 
 var journalMagic = [8]byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7}
@@ -52,6 +53,9 @@ type pager struct {
 	// Test hook invoked after intermediate uncommitted WAL frames (DBSizeAfterCommit=0)
 	// are written to <db>-wal before the commit frame is written.
 	crashAfterWALUncommittedWrite func(walFile *os.File) error
+
+	// Diagnostic counter of user-table B-Tree lookups/page scans (rootPg > 1).
+	tableLookups atomic.Int64
 }
 
 func openPager(path string, readOnly bool) (*pager, error) {

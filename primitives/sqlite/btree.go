@@ -436,6 +436,9 @@ func buildIndexInteriorCell(leftChild uint32, entry indexCell) indexInteriorCell
 // ============================================================================
 
 func (p *pager) tableGet(rootPg uint32, rowid int64) ([]byte, bool, error) {
+	if rootPg > 1 {
+		p.tableLookups.Add(1)
+	}
 	cur := rootPg
 	for steps := uint32(0); steps <= p.currentPageCount(); steps++ {
 		pg, err := p.parseBTreePage(cur, false)
@@ -504,6 +507,9 @@ func (p *pager) tableScan(rootPg uint32, fn func(rowid int64, payload []byte) (b
 			return false, fmt.Errorf("%w: cycle at page %d", ErrCorruptPage, pgno)
 		}
 		visited[pgno] = true
+		if rootPg > 1 {
+			p.tableLookups.Add(1)
+		}
 		pg, err := p.parseBTreePage(pgno, false)
 		if err != nil {
 			return false, err

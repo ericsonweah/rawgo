@@ -55,7 +55,7 @@ func TestSQLiteV020MVCIntegration_WALCTEsAlterAndForeignKeys(t *testing.T) {
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusPayload); err != nil {
 		t.Fatalf("unmarshal sqlite status: %v", err)
 	}
-	if statusPayload["primitive_version"] != "v0.4.0" ||
+	if statusPayload["primitive_version"] != sqlite.Version ||
 		statusPayload["wal_supported"] != true ||
 		statusPayload["cte_window_supported"] != true ||
 		statusPayload["alter_table_supported"] != true ||

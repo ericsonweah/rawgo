@@ -953,9 +953,11 @@ func (p *parser) parseColumnDef() (ColumnDef, error) {
 			continue
 		}
 		if p.matchKeyword("COLLATE") {
-			if _, err := p.expectIdent(); err != nil {
+			coll, err := p.expectIdent()
+			if err != nil {
 				return ColumnDef{}, err
 			}
+			col.Collation = strings.ToUpper(coll)
 			continue
 		}
 		if p.matchKeyword("GENERATED") {
@@ -1248,8 +1250,13 @@ func (p *parser) parseIndexedColumnList() ([]IndexedColumn, error) {
 		if err != nil {
 			return nil, err
 		}
+		var coll string
 		if p.matchKeyword("COLLATE") {
-			_, _ = p.expectIdent()
+			c, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			coll = strings.ToUpper(c)
 		}
 		desc := false
 		if p.matchKeyword("ASC") {
@@ -1257,13 +1264,112 @@ func (p *parser) parseIndexedColumnList() ([]IndexedColumn, error) {
 		} else if p.matchKeyword("DESC") {
 			desc = true
 		}
-		cols = append(cols, IndexedColumn{Name: name, Desc: desc})
+		cols = append(cols, IndexedColumn{Name: name, Collation: coll, Desc: desc})
 		if !p.matchKind(tokComma) {
 			break
 		}
 	}
 	if _, err := p.expectKind(tokRParen, ")"); err != nil {
 		return nil, err
+	}
+	return cols, nil
+}
+
+func isSimpleIndexPlainColumnStart(t token) bool {
+	if t.kind == tokQuotedIdent {
+		return true
+	}
+	if t.kind != tokIdent {
+		return false
+	}
+	switch t.upper {
+	case "NULL", "TRUE", "FALSE", "CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME":
+		return false
+	default:
+		return true
+	}
+}
+
+func isIndexTermFollower(t token) bool {
+	if t.kind == tokComma || t.kind == tokRParen {
+		return true
+	}
+	if t.kind == tokIdent {
+		switch t.upper {
+		case "COLLATE", "ASC", "DESC":
+			return true
+		}
+	}
+	return false
+}
+
+func (p *parser) parseCreateIndexColumnList() ([]IndexedColumn, error) {
+	if _, err := p.expectKind(tokLParen, "("); err != nil {
+		return nil, err
+	}
+	var cols []IndexedColumn
+	for !p.atEOF() && p.peek().kind != tokRParen {
+		savedPos := p.pos
+		t := p.peek()
+		if isSimpleIndexPlainColumnStart(t) && p.pos+1 < len(p.tokens) && isIndexTermFollower(p.tokens[p.pos+1]) {
+			p.next()
+			var coll string
+			if p.matchKeyword("COLLATE") {
+				c, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				coll = strings.ToUpper(c)
+			}
+			desc := false
+			if p.matchKeyword("ASC") {
+				desc = false
+			} else if p.matchKeyword("DESC") {
+				desc = true
+			}
+			cols = append(cols, IndexedColumn{Name: t.text, Collation: coll, Desc: desc})
+		} else {
+			p.pos = savedPos
+			termStart := p.peek().pos
+			ex, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			exprEnd := p.prev().end
+			rawExpr := ""
+			if termStart >= 0 && exprEnd >= termStart && exprEnd <= len(p.input) {
+				rawExpr = strings.TrimSpace(p.input[termStart:exprEnd])
+			}
+			var coll string
+			if p.matchKeyword("COLLATE") {
+				c, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				coll = strings.ToUpper(c)
+			}
+			desc := false
+			if p.matchKeyword("ASC") {
+				desc = false
+			} else if p.matchKeyword("DESC") {
+				desc = true
+			}
+			cols = append(cols, IndexedColumn{
+				Expr:      ex,
+				RawExpr:   rawExpr,
+				Collation: coll,
+				Desc:      desc,
+			})
+		}
+		if !p.matchKind(tokComma) {
+			break
+		}
+	}
+	if _, err := p.expectKind(tokRParen, ")"); err != nil {
+		return nil, err
+	}
+	if len(cols) == 0 {
+		return nil, fmt.Errorf("%w: index must specify at least one column or expression", ErrSyntax)
 	}
 	return cols, nil
 }
@@ -1300,11 +1406,18 @@ func (p *parser) parseCreateIndex(startPos int, unique bool) (*CreateIndexStmt, 
 		}
 	}
 	stmt.Table = tbl
-	cols, err := p.parseIndexedColumnList()
+	cols, err := p.parseCreateIndexColumnList()
 	if err != nil {
 		return nil, err
 	}
 	stmt.Columns = cols
+	if p.matchKeyword("WHERE") {
+		w, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Where = w
+	}
 	endPos := p.prev().end
 	if stmt.Schema != "" {
 		stmt.RawSQL = formatCreateIndexSQL(stmt)
@@ -1510,28 +1623,25 @@ func (p *parser) parseInsert() (*InsertStmt, error) {
 			return nil, err
 		}
 		up := &UpsertClause{}
-		if p.matchKind(tokLParen) {
-			for !p.atEOF() && p.peek().kind != tokRParen {
-				c, err := p.expectIdent()
-				if err != nil {
-					return nil, err
-				}
-				p.matchKeyword("ASC")
-				p.matchKeyword("DESC")
-				up.TargetCols = append(up.TargetCols, c)
-				if !p.matchKind(tokComma) {
-					break
-				}
-			}
-			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+		if p.peek().kind == tokLParen {
+			tCols, err := p.parseCreateIndexColumnList()
+			if err != nil {
 				return nil, err
+			}
+			up.TargetExprs = tCols
+			for _, tc := range tCols {
+				if tc.Name != "" {
+					up.TargetCols = append(up.TargetCols, tc.Name)
+				}
 			}
 		}
-		// Optional conflict target WHERE (ignored or matched)
+		// Optional conflict target WHERE (e.g. matching partial UNIQUE index predicate)
 		if p.matchKeyword("WHERE") {
-			if _, err := p.parseExpr(); err != nil {
+			tw, err := p.parseExpr()
+			if err != nil {
 				return nil, err
 			}
+			up.TargetWhere = tw
 		}
 		if err := p.expectKeyword("DO"); err != nil {
 			return nil, err
@@ -2848,7 +2958,7 @@ func (p *parser) parseWindowSpecParens() (WindowSpec, error) {
 	if _, err := p.expectKind(tokLParen, "("); err != nil {
 		return WindowSpec{}, err
 	}
-	var spec WindowSpec
+	spec := WindowSpec{HasParens: true}
 
 	// Optional base window name if next token is an identifier that does not start a window clause.
 	t := p.peek()
@@ -2896,69 +3006,84 @@ func (p *parser) parseWindowSpecParens() (WindowSpec, error) {
 	}
 
 	if mode != 0 {
-		var startB, endB FrameBound
-		if p.matchKeyword("BETWEEN") {
-			var err error
-			startB, err = p.parseFrameBound()
-			if err != nil {
-				return WindowSpec{}, err
-			}
-			if startB.Kind == BoundUnboundedFollowing {
-				return WindowSpec{}, fmt.Errorf("%w: frame start cannot be UNBOUNDED FOLLOWING", ErrSyntax)
-			}
-			if err := p.expectKeyword("AND"); err != nil {
-				return WindowSpec{}, err
-			}
-			endB, err = p.parseFrameBound()
-			if err != nil {
-				return WindowSpec{}, err
-			}
-			if endB.Kind == BoundUnboundedPreceding {
-				return WindowSpec{}, fmt.Errorf("%w: frame end cannot be UNBOUNDED PRECEDING", ErrSyntax)
-			}
-			if (startB.Kind == BoundCurrentRow && endB.Kind == BoundPreceding) ||
-				(startB.Kind == BoundFollowing && (endB.Kind == BoundPreceding || endB.Kind == BoundCurrentRow)) {
-				return WindowSpec{}, fmt.Errorf("%w: invalid window frame bounds", ErrSyntax)
-			}
-		} else {
-			var err error
-			startB, err = p.parseFrameBound()
-			if err != nil {
-				return WindowSpec{}, err
-			}
-			if startB.Kind == BoundFollowing || startB.Kind == BoundUnboundedFollowing {
-				return WindowSpec{}, fmt.Errorf("%w: FOLLOWING frame bound requires BETWEEN", ErrSyntax)
-			}
-			endB = FrameBound{Kind: BoundCurrentRow}
+		fs, err := p.parseFrameSpec(mode)
+		if err != nil {
+			return WindowSpec{}, err
 		}
-
-		if p.matchKeyword("EXCLUDE") {
-			switch {
-			case p.matchKeyword("NO"):
-				if err := p.expectKeyword("OTHERS"); err != nil {
-					return WindowSpec{}, err
-				}
-			case p.matchKeyword("CURRENT"):
-				if err := p.expectKeyword("ROW"); err != nil {
-					return WindowSpec{}, err
-				}
-			case p.matchKeyword("GROUP"), p.matchKeyword("TIES"):
-			default:
-				return WindowSpec{}, fmt.Errorf("%w: invalid EXCLUDE clause", ErrSyntax)
-			}
-		}
-
-		spec.Frame = &FrameSpec{
-			Mode:  mode,
-			Start: startB,
-			End:   endB,
-		}
+		spec.Frame = fs
 	}
 
 	if _, err := p.expectKind(tokRParen, ")"); err != nil {
 		return WindowSpec{}, err
 	}
 	return spec, nil
+}
+
+func (p *parser) parseFrameSpec(mode FrameMode) (*FrameSpec, error) {
+	var startB, endB FrameBound
+	if p.matchKeyword("BETWEEN") {
+		var err error
+		startB, err = p.parseFrameBound()
+		if err != nil {
+			return nil, err
+		}
+		if startB.Kind == BoundUnboundedFollowing {
+			return nil, fmt.Errorf("%w: frame start cannot be UNBOUNDED FOLLOWING", ErrSyntax)
+		}
+		if err := p.expectKeyword("AND"); err != nil {
+			return nil, err
+		}
+		endB, err = p.parseFrameBound()
+		if err != nil {
+			return nil, err
+		}
+		if endB.Kind == BoundUnboundedPreceding {
+			return nil, fmt.Errorf("%w: frame end cannot be UNBOUNDED PRECEDING", ErrSyntax)
+		}
+		if (startB.Kind == BoundCurrentRow && endB.Kind == BoundPreceding) ||
+			(startB.Kind == BoundFollowing && (endB.Kind == BoundPreceding || endB.Kind == BoundCurrentRow)) {
+			return nil, fmt.Errorf("%w: invalid window frame bounds", ErrSyntax)
+		}
+	} else {
+		var err error
+		startB, err = p.parseFrameBound()
+		if err != nil {
+			return nil, err
+		}
+		if startB.Kind == BoundFollowing || startB.Kind == BoundUnboundedFollowing {
+			return nil, fmt.Errorf("%w: FOLLOWING frame bound requires BETWEEN", ErrSyntax)
+		}
+		endB = FrameBound{Kind: BoundCurrentRow}
+	}
+
+	excl := ExcludeNoOthers
+	if p.matchKeyword("EXCLUDE") {
+		switch {
+		case p.matchKeyword("NO"):
+			if err := p.expectKeyword("OTHERS"); err != nil {
+				return nil, err
+			}
+			excl = ExcludeNoOthers
+		case p.matchKeyword("CURRENT"):
+			if err := p.expectKeyword("ROW"); err != nil {
+				return nil, err
+			}
+			excl = ExcludeCurrentRow
+		case p.matchKeyword("GROUP"):
+			excl = ExcludeGroup
+		case p.matchKeyword("TIES"):
+			excl = ExcludeTies
+		default:
+			return nil, fmt.Errorf("%w: invalid EXCLUDE clause", ErrSyntax)
+		}
+	}
+
+	return &FrameSpec{
+		Mode:    mode,
+		Start:   startB,
+		End:     endB,
+		Exclude: excl,
+	}, nil
 }
 
 func (p *parser) parseFrameBound() (FrameBound, error) {

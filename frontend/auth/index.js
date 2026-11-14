@@ -20,3 +20,11 @@ export {
   generateDPoPKeyPair,
   DPoPClient,
 } from './dpop.js';
+
+export {
+  CIBA_GRANT_TYPE,
+  CIBADeliveryMode,
+  CIBAError,
+  generateCIBANotificationToken,
+  CIBAClient,
+} from './ciba.js';

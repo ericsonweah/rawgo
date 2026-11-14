@@ -15,7 +15,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/resilience v0.1.0
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0
 	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.0
-	github.com/ericsonweah/rawgo/primitives/unified v0.4.0
+	github.com/ericsonweah/rawgo/primitives/unified v0.5.0
 	github.com/ericsonweah/rawgo/primitives/vault v0.1.0
 	github.com/ericsonweah/rawgo/primitives/waf v0.1.0
 )

@@ -232,6 +232,40 @@ var (
 
 	// ErrDynamicRegistrationDisabled indicates RFC 7591 Dynamic Client Registration is not enabled on OAuth2Server.
 	ErrDynamicRegistrationDisabled = errors.New("auth: OAuth2 dynamic client registration is disabled")
+
+	// ErrMTLSRequired indicates a mutual-TLS client certificate is required but was not presented.
+	ErrMTLSRequired = errors.New("auth: mutual-TLS client certificate is required")
+
+	// ErrInvalidClientCertificate indicates a client X.509 certificate is malformed, expired, untrusted, or mismatched.
+	ErrInvalidClientCertificate = errors.New("auth: invalid, untrusted, or mismatched client certificate")
+
+	// ErrCertificateThumbprintMismatch indicates the caller's TLS client certificate thumbprint did not match cnf["x5t#S256"].
+	// Unwraps to ErrInvalidToken.
+	ErrCertificateThumbprintMismatch error = &wrappedSentinelError{
+		msg:   "auth: client certificate thumbprint does not match token cnf.x5t#S256",
+		cause: ErrInvalidToken,
+	}
+
+	// ErrUnknownUserID indicates an OpenID CIBA user hint could not resolve an eligible active Account ("unknown_user_id").
+	ErrUnknownUserID = errors.New("auth: CIBA user hint did not resolve an active account")
+
+	// ErrExpiredLoginHintToken indicates an OpenID CIBA login_hint_token has expired ("expired_login_hint_token").
+	ErrExpiredLoginHintToken = errors.New("auth: CIBA login_hint_token has expired")
+
+	// ErrMissingUserCode indicates a CIBA request omitted user_code when required by client policy ("missing_user_code").
+	ErrMissingUserCode = errors.New("auth: CIBA user_code is required for this client")
+
+	// ErrInvalidUserCode indicates a CIBA request supplied an invalid or mismatched user_code ("invalid_user_code").
+	ErrInvalidUserCode = errors.New("auth: invalid CIBA user_code")
+
+	// ErrInvalidBindingMessage indicates a CIBA binding_message exceeded bounds or contained control characters ("invalid_binding_message").
+	ErrInvalidBindingMessage = errors.New("auth: invalid CIBA binding_message")
+
+	// ErrBackchannelAuthExpired indicates an OpenID CIBA auth_req_id has passed its expiration time ("expired_token").
+	ErrBackchannelAuthExpired = errors.New("auth: CIBA auth_req_id has expired")
+
+	// ErrInvalidBackchannelRequest indicates an OpenID CIBA request had missing, conflicting, or malformed parameters ("invalid_request").
+	ErrInvalidBackchannelRequest = errors.New("auth: invalid CIBA backchannel authentication request")
 )
 
 type wrappedSentinelError struct {

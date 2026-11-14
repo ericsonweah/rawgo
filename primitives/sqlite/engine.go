@@ -99,10 +99,11 @@ type engineShared struct {
 	writeOwner uint64                    // callerID owning active write tx (0 when none)
 	readTxs    map[uint64]*readTxSession // callerID -> active concurrent WAL read-only tx
 
-	foreignKeys       atomic.Bool
-	recursiveTriggers atomic.Bool
-	lastInsertID      atomic.Int64
-	lastChanges       atomic.Int64
+	foreignKeys           atomic.Bool
+	recursiveTriggers     atomic.Bool
+	lastInsertID          atomic.Int64
+	lastChanges           atomic.Int64
+	lastQueryTableLookups atomic.Int64
 
 	attachMu   sync.RWMutex
 	tempEngine *Engine
@@ -855,7 +856,17 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		return e.execVacuumStmt(ctx, s, params)
 
 	case *SelectStmt:
-		return e.execSelectInternal(ctx, s, params)
+		beforeLookups := e.sumManagedTableLookups()
+		res, err := e.execSelectInternal(ctx, s, params)
+		delta := e.sumManagedTableLookups() - beforeLookups
+		if delta < 0 {
+			delta = 0
+		}
+		e.rootCoordinator().shared.lastQueryTableLookups.Store(delta)
+		if e.shared != nil {
+			e.shared.lastQueryTableLookups.Store(delta)
+		}
+		return res, err
 
 	case *ExplainStmt:
 		return e.execExplain(ctx, s, params)

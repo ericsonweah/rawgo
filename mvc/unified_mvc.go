@@ -2306,9 +2306,10 @@ func (app *App) configureUnifiedIntegration() error {
 	app.Router.Get("/_rawgo/unified/subprocess-pools", func(w http.ResponseWriter, _ *http.Request) {
 		snaps := app.SubprocessPoolsSnapshot()
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"ok":    true,
-			"count": len(snaps),
-			"pools": snaps,
+			"ok":      true,
+			"version": rawunified.Version,
+			"count":   len(snaps),
+			"pools":   snaps,
 		})
 	}).Name("unified.subprocess_pools.status")
 

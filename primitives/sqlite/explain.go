@@ -260,7 +260,7 @@ func (e *Engine) explainSelectInto(
 		if len(stmt.Joins) == 0 {
 			pushdownWhere = stmt.Where
 		}
-		covered, err := e.explainTableRefInto(ctx, b, parentID, *stmt.From, pushdownWhere, stmt.Where, stmt.OrderBy, len(stmt.Joins) == 0 && len(stmt.GroupBy) == 0, params, cteScope)
+		covered, err := e.explainTableRefInto(ctx, b, parentID, stmt, *stmt.From, pushdownWhere, stmt.Where, stmt.OrderBy, len(stmt.Joins) == 0 && len(stmt.GroupBy) == 0, params, cteScope)
 		if err != nil {
 			return err
 		}
@@ -273,7 +273,7 @@ func (e *Engine) explainSelectInto(
 			} else {
 				joinPushdown = combineAndExpr(jc.On, stmt.Where)
 			}
-			if _, err := e.explainTableRefInto(ctx, b, parentID, jc.Right, nil, joinPushdown, nil, false, params, cteScope); err != nil {
+			if _, err := e.explainTableRefInto(ctx, b, parentID, stmt, jc.Right, nil, joinPushdown, nil, false, params, cteScope); err != nil {
 				return err
 			}
 			if err := e.explainExprSubqueries(ctx, b, parentID, jc.On, params, cteScope); err != nil {
@@ -315,6 +315,7 @@ func (e *Engine) explainTableRefInto(
 	ctx context.Context,
 	b *explainPlanBuilder,
 	parentID int64,
+	parentSelect *SelectStmt,
 	ref TableRef,
 	singleWhere Expr,
 	vtabPushdown Expr,
@@ -349,7 +350,7 @@ func (e *Engine) explainTableRefInto(
 		return false, nil
 	}
 
-	relEng, _, err := e.resolveRelationEngine(ref.Schema, ref.Name)
+	relEng, schName, err := e.resolveRelationEngine(ref.Schema, ref.Name)
 	if err != nil {
 		return false, err
 	}
@@ -396,7 +397,8 @@ func (e *Engine) explainTableRefInto(
 		covered := relEng.explainWithoutRowIDTableWithOrder(ctx, b, parentID, ts, ref.Alias, singleWhere, orderBy, canCoverOrder, params)
 		return covered, nil
 	}
-	covered := relEng.explainRowIDTableWithOrder(ctx, b, parentID, ts, ref.Alias, singleWhere, orderBy, canCoverOrder, params)
+	covSpec := buildSelectTableCoveringSpec(parentSelect, schName, ts, ref.Alias)
+	covered := relEng.explainRowIDTableWithOrder(ctx, b, parentID, ts, ref.Alias, singleWhere, orderBy, canCoverOrder, params, covSpec)
 	return covered, nil
 }
 
@@ -481,11 +483,13 @@ func (e *Engine) extractExplainTablePredicates(
 	alias string,
 	where Expr,
 	params []NamedParam,
-) (hasRowIDEq bool, eqCols map[int]bool, rangeCols map[int]*explainRangeFlags) {
+) (hasRowIDEq bool, eqCols map[int]bool, rangeCols map[int]*explainRangeFlags, eqExprs map[string]bool, rangeExprs map[string]*explainRangeFlags) {
 	eqCols = make(map[int]bool)
 	rangeCols = make(map[int]*explainRangeFlags)
+	eqExprs = make(map[string]bool)
+	rangeExprs = make(map[string]*explainRangeFlags)
 	if where == nil {
-		return false, eqCols, rangeCols
+		return false, eqCols, rangeCols, eqExprs, rangeExprs
 	}
 
 	resolveTargetCol := func(ex Expr) (ci int, isRowID bool, ok bool) {
@@ -521,6 +525,34 @@ func (e *Engine) extractExplainTablePredicates(
 		return rf
 	}
 
+	getExprRange := func(sig string) *explainRangeFlags {
+		rf := rangeExprs[sig]
+		if rf == nil {
+			rf = &explainRangeFlags{}
+			rangeExprs[sig] = rf
+		}
+		return rf
+	}
+
+	recordOpFlags := func(r *explainRangeFlags, op BinaryOp) {
+		switch op {
+		case OpGt:
+			r.hasLow = true
+		case OpGte:
+			if !r.hasLow {
+				r.lowInc = true
+			}
+			r.hasLow = true
+		case OpLt:
+			r.hasHigh = true
+		case OpLte:
+			if !r.hasHigh {
+				r.highInc = true
+			}
+			r.hasHigh = true
+		}
+	}
+
 	for _, conj := range splitConjuncts(where) {
 		switch n := conj.(type) {
 		case *BinaryExpr:
@@ -534,46 +566,53 @@ func (e *Engine) extractExplainTablePredicates(
 					rhs = n.Left
 					op = flipComparisonOp(op)
 				}
-				if !okCol {
-					continue
-				}
-				val, hasVal, sarg := e.isSargableExplainValue(ctx, rhs, params)
-				if !sarg {
-					continue
-				}
-				if isRID {
-					if op == OpEq {
-						if hasVal {
-							co := ApplyAffinity(val, AffinityInteger)
-							if co.Kind() != KindInt64 {
-								continue
+				if okCol {
+					val, hasVal, sarg := e.isSargableExplainValue(ctx, rhs, params)
+					if !sarg {
+						continue
+					}
+					if isRID {
+						if op == OpEq {
+							if hasVal {
+								co := ApplyAffinity(val, AffinityInteger)
+								if co.Kind() != KindInt64 {
+									continue
+								}
 							}
+							hasRowIDEq = true
 						}
-						hasRowIDEq = true
+						continue
+					}
+					if op == OpEq {
+						eqCols[ci] = true
+					} else {
+						recordOpFlags(getRange(ci), op)
 					}
 					continue
 				}
-				switch op {
-				case OpEq:
-					eqCols[ci] = true
-				case OpGt:
-					r := getRange(ci)
-					r.hasLow = true
-				case OpGte:
-					r := getRange(ci)
-					if !r.hasLow {
-						r.lowInc = true
+
+				if exprReferencesOnlyTable(ts, alias, n.Left) {
+					if _, _, sarg := e.isSargableExplainValue(ctx, n.Right, params); sarg {
+						sig := normalizeIndexExpr(ts, alias, n.Left)
+						if n.Op == OpEq {
+							eqExprs[sig] = true
+						} else {
+							recordOpFlags(getExprRange(sig), n.Op)
+						}
+						continue
 					}
-					r.hasLow = true
-				case OpLt:
-					r := getRange(ci)
-					r.hasHigh = true
-				case OpLte:
-					r := getRange(ci)
-					if !r.hasHigh {
-						r.highInc = true
+				}
+				if exprReferencesOnlyTable(ts, alias, n.Right) {
+					if _, _, sarg := e.isSargableExplainValue(ctx, n.Left, params); sarg {
+						sig := normalizeIndexExpr(ts, alias, n.Right)
+						fop := flipComparisonOp(n.Op)
+						if fop == OpEq {
+							eqExprs[sig] = true
+						} else {
+							recordOpFlags(getExprRange(sig), fop)
+						}
+						continue
 					}
-					r.hasHigh = true
 				}
 			}
 
@@ -581,14 +620,26 @@ func (e *Engine) extractExplainTablePredicates(
 			if n.Not {
 				continue
 			}
-			ci, isRID, okCol := resolveTargetCol(n.Expr)
-			if !okCol || isRID {
-				continue
-			}
 			_, _, sargL := e.isSargableExplainValue(ctx, n.Low, params)
 			_, _, sargH := e.isSargableExplainValue(ctx, n.High, params)
-			if sargL && sargH {
+			if !sargL || !sargH {
+				continue
+			}
+			if ci, isRID, okCol := resolveTargetCol(n.Expr); okCol {
+				if isRID {
+					continue
+				}
 				r := getRange(ci)
+				if !r.hasLow {
+					r.lowInc = true
+				}
+				r.hasLow = true
+				if !r.hasHigh {
+					r.highInc = true
+				}
+				r.hasHigh = true
+			} else if exprReferencesOnlyTable(ts, alias, n.Expr) {
+				r := getExprRange(normalizeIndexExpr(ts, alias, n.Expr))
 				if !r.hasLow {
 					r.lowInc = true
 				}
@@ -600,7 +651,17 @@ func (e *Engine) extractExplainTablePredicates(
 			}
 		}
 	}
-	return hasRowIDEq, eqCols, rangeCols
+	return hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs
+}
+
+func formatExplainIndexSlotName(ts *tableSchema, idx *indexSchema, slot int) string {
+	if slot >= 0 && slot < len(idx.ColIndices) {
+		ci := idx.ColIndices[slot]
+		if ci >= 0 && ci < len(ts.Columns) {
+			return ts.Columns[ci].Name
+		}
+	}
+	return "<expr>"
 }
 
 func (e *Engine) explainRowIDTable(
@@ -612,7 +673,7 @@ func (e *Engine) explainRowIDTable(
 	where Expr,
 	params []NamedParam,
 ) {
-	_ = e.explainRowIDTableWithOrder(ctx, b, parentID, ts, alias, where, nil, false, params)
+	_ = e.explainRowIDTableWithOrder(ctx, b, parentID, ts, alias, where, nil, false, params, nil)
 }
 
 func (e *Engine) explainRowIDTableWithOrder(
@@ -625,30 +686,40 @@ func (e *Engine) explainRowIDTableWithOrder(
 	orderBy []OrderByItem,
 	canCoverOrder bool,
 	params []NamedParam,
+	covSpec *coveringScanSpec,
 ) bool {
 	tblLabel := formatExplainTableLabel(ts.Name, alias)
-	hasRowIDEq, eqCols, rangeCols := e.extractExplainTablePredicates(ctx, ts, alias, where, params)
+	hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs := e.extractExplainTablePredicates(ctx, ts, alias, where, params)
 
 	if hasRowIDEq {
 		b.add(parentID, fmt.Sprintf("SEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", tblLabel))
 		return canCoverOrder // at most 1 row returned
 	}
 
-	bestIdx, bestEqCount, bestRange := chooseBestExplainRowIDIndex(ts, eqCols, rangeCols, alias, where)
+	bestIdx, bestEqCount, bestRange := chooseBestExplainRowIDIndex(ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, covSpec)
 
 	if bestIdx != nil {
 		var conds []string
 		for i := 0; i < bestEqCount; i++ {
-			colName := ts.Columns[bestIdx.ColIndices[i]].Name
+			colName := formatExplainIndexSlotName(ts, bestIdx, i)
 			conds = append(conds, colName+"=?")
 		}
 		if bestRange != nil && bestEqCount < len(bestIdx.ColIndices) {
-			rColName := ts.Columns[bestIdx.ColIndices[bestEqCount]].Name
+			rColName := formatExplainIndexSlotName(ts, bestIdx, bestEqCount)
 			conds = append(conds, bestRange.formatConds(rColName)...)
 		}
-		b.add(parentID, fmt.Sprintf("SEARCH %s USING INDEX %s (%s)", tblLabel, bestIdx.Name, strings.Join(conds, " AND ")))
-		covered := canCoverOrder && isOrderByCoveredByIndex(ts, alias, orderBy, bestIdx.ColIndices, bestIdx.Desc, bestEqCount)
+		if isCoveringRowIDIndex(ts, bestIdx, covSpec) {
+			b.add(parentID, fmt.Sprintf("SEARCH %s USING COVERING INDEX %s (%s)", tblLabel, bestIdx.Name, strings.Join(conds, " AND ")))
+		} else {
+			b.add(parentID, fmt.Sprintf("SEARCH %s USING INDEX %s (%s)", tblLabel, bestIdx.Name, strings.Join(conds, " AND ")))
+		}
+		covered := canCoverOrder && isOrderByCoveredByIndexSchema(ts, alias, orderBy, bestIdx, bestEqCount)
 		return covered
+	}
+
+	if scanIdx := chooseBestCoveringScanIndex(ts, alias, where, covSpec); scanIdx != nil {
+		b.add(parentID, fmt.Sprintf("SCAN %s USING COVERING INDEX %s", tblLabel, scanIdx.Name))
+		return canCoverOrder && isOrderByCoveredByIndexSchema(ts, alias, orderBy, scanIdx, 0)
 	}
 
 	b.add(parentID, fmt.Sprintf("SCAN %s", tblLabel))
@@ -687,7 +758,7 @@ func (e *Engine) explainWithoutRowIDTableWithOrder(
 	params []NamedParam,
 ) bool {
 	tblLabel := formatExplainTableLabel(ts.Name, alias)
-	_, eqCols, rangeCols := e.extractExplainTablePredicates(ctx, ts, alias, where, params)
+	_, eqCols, rangeCols, eqExprs, rangeExprs := e.extractExplainTablePredicates(ctx, ts, alias, where, params)
 
 	pkEqCount := 0
 	for _, pkCol := range ts.PKColIndices {
@@ -702,7 +773,7 @@ func (e *Engine) explainWithoutRowIDTableWithOrder(
 		pkRange = rangeCols[ts.PKColIndices[pkEqCount]]
 	}
 
-	usePK, bestIdx, bestIdxEqCount, bestIdxRange := chooseBestExplainWithoutRowIDPlan(ts, pkEqCount, pkRange, eqCols, rangeCols, alias, where)
+	usePK, bestIdx, bestIdxEqCount, bestIdxRange := chooseBestExplainWithoutRowIDPlan(ts, pkEqCount, pkRange, eqCols, rangeCols, eqExprs, rangeExprs, alias, where)
 
 	if usePK {
 		var conds []string
@@ -724,19 +795,82 @@ func (e *Engine) explainWithoutRowIDTableWithOrder(
 	if bestIdx != nil {
 		var conds []string
 		for i := 0; i < bestIdxEqCount; i++ {
-			colName := ts.Columns[bestIdx.ColIndices[i]].Name
+			colName := formatExplainIndexSlotName(ts, bestIdx, i)
 			conds = append(conds, colName+"=?")
 		}
 		if bestIdxRange != nil && bestIdxEqCount < len(bestIdx.ColIndices) {
-			rColName := ts.Columns[bestIdx.ColIndices[bestIdxEqCount]].Name
+			rColName := formatExplainIndexSlotName(ts, bestIdx, bestIdxEqCount)
 			conds = append(conds, bestIdxRange.formatConds(rColName)...)
 		}
 		b.add(parentID, fmt.Sprintf("SEARCH %s USING INDEX %s (%s)", tblLabel, bestIdx.Name, strings.Join(conds, " AND ")))
-		return canCoverOrder && isOrderByCoveredByIndex(ts, alias, orderBy, bestIdx.ColIndices, bestIdx.Desc, bestIdxEqCount)
+		return canCoverOrder && isOrderByCoveredByIndexSchema(ts, alias, orderBy, bestIdx, bestIdxEqCount)
 	}
 
 	b.add(parentID, fmt.Sprintf("SCAN %s", tblLabel))
 	return canCoverOrder && isOrderByCoveredByIndex(ts, alias, orderBy, ts.PKColIndices, ts.PKDesc, 0)
+}
+
+func isOrderByCoveredByIndexSchema(
+	ts *tableSchema,
+	alias string,
+	orderBy []OrderByItem,
+	idx *indexSchema,
+	eqPrefixLen int,
+) bool {
+	if len(orderBy) == 0 {
+		return true
+	}
+	if idx == nil {
+		return false
+	}
+	slotMatchesOrderExpr := func(slot int, ex Expr) bool {
+		if slot < 0 || slot >= len(idx.ColIndices) {
+			return false
+		}
+		ci := idx.ColIndices[slot]
+		if ci >= 0 {
+			id, ok := ex.(*IdentExpr)
+			if !ok {
+				return false
+			}
+			if id.Table != "" && !strings.EqualFold(id.Table, ts.Name) && (alias == "" || !strings.EqualFold(id.Table, alias)) {
+				return false
+			}
+			 resolvedCI, exists := ts.ColIndex[strings.ToLower(id.Name)]
+			return exists && resolvedCI == ci
+		}
+		if slot < len(idx.ColExprs) && idx.ColExprs[slot] != nil {
+			return exprReferencesOnlyTable(ts, alias, ex) &&
+				normalizeIndexExpr(ts, alias, ex) == normalizeIndexExpr(ts, "", idx.ColExprs[slot])
+		}
+		return false
+	}
+
+	pos := eqPrefixLen
+	for _, ob := range orderBy {
+		if ob.NullsFirst != nil {
+			return false
+		}
+		alreadyPinned := false
+		for p := 0; p < eqPrefixLen && p < len(idx.ColIndices); p++ {
+			if slotMatchesOrderExpr(p, ob.Expr) {
+				alreadyPinned = true
+				break
+			}
+		}
+		if alreadyPinned {
+			continue
+		}
+		if pos >= len(idx.ColIndices) || !slotMatchesOrderExpr(pos, ob.Expr) {
+			return false
+		}
+		descAtPos := pos < len(idx.Desc) && idx.Desc[pos]
+		if ob.Desc != descAtPos {
+			return false
+		}
+		pos++
+	}
+	return true
 }
 
 func isOrderByCoveredByIndex(

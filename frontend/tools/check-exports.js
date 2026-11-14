@@ -84,6 +84,8 @@ for (const authSymbol of [
   'DPoPClient',
   'generateDPoPKeyPair',
   'computeJWKThumbprintSHA256',
+  'CIBAClient',
+  'generateCIBANotificationToken',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);

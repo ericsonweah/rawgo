@@ -108,14 +108,16 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "raft" || n == "stream" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "crdt" || n == "event" || n == "formula" || n == "gaussquad" || n == "ledger" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "sim" || n == "telemetry" || n == "tensor" || n == "view" {
+		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "raft" || n == "stream" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "crdt" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "sim" || n == "telemetry" || n == "tensor" || n == "view" {
 			ver = "v0.2.0"
-		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" {
+		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" || n == "ledger" {
 			ver = "v0.3.0"
-		} else if n == "storage" || n == "auth" || n == "unified" {
+		} else if n == "storage" {
 			ver = "v0.4.0"
-		} else if n == "sqlite" {
+		} else if n == "auth" || n == "unified" {
 			ver = "v0.5.0"
+		} else if n == "sqlite" {
+			ver = "v0.6.0"
 		} else if n == "js" {
 			ver = "v1.0.0"
 		}
@@ -2944,12 +2946,12 @@ func New(opts Options) (*App, error) {
 	rt.Use(func(next http.Handler) http.Handler {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/introspect" || r.URL.Path == "/oauth/par" || r.URL.Path == "/oauth/device_authorization" || r.URL.Path == "/oauth/register" || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
+			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/introspect" || r.URL.Path == "/oauth/par" || r.URL.Path == "/oauth/device_authorization" || r.URL.Path == "/oauth/bc-authorize" || r.URL.Path == "/oauth/register" || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
 				next.ServeHTTP(w, r)
 				return
 			}
 			authHdrLower := strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization")))
-			if (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_rawgo/") || strings.HasPrefix(r.URL.Path, "/admin/api/") || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == "/oauth/authorize" || r.URL.Path == "/oauth/device/verify") && (strings.HasPrefix(authHdrLower, "bearer ") || strings.HasPrefix(authHdrLower, "dpop ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
+			if (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_rawgo/") || strings.HasPrefix(r.URL.Path, "/admin/api/") || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == "/oauth/authorize" || r.URL.Path == "/oauth/device/verify" || r.URL.Path == "/oauth/ciba/verify") && (strings.HasPrefix(authHdrLower, "bearer ") || strings.HasPrefix(authHdrLower, "dpop ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
 				next.ServeHTTP(w, r)
 				return
 			}

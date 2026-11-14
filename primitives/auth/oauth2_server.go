@@ -6,12 +6,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,30 +23,58 @@ import (
 	"time"
 )
 
-// Standard OAuth 2.0 grant type identifiers supported by OAuth2Server.
+// Standard OAuth 2.0 / OpenID Connect grant type identifiers supported by OAuth2Server.
 const (
 	GrantTypeAuthorizationCode = "authorization_code"
 	GrantTypeRefreshToken      = "refresh_token"
 	GrantTypeClientCredentials = "client_credentials"
 	GrantTypeDeviceCode        = "urn:ietf:params:oauth:grant-type:device_code"
+	GrantTypeCIBA              = "urn:openid:params:oauth:grant-type:ciba"
+)
+
+// Standard OAuth 2.0 client authentication method identifiers (RFC 6749, RFC 7523, RFC 8705).
+const (
+	ClientAuthTLSClientAuth = "tls_client_auth"
+	ClientAuthSelfSignedTLS = "self_signed_tls_client_auth"
+	ClientAuthPrivateKeyJWT = "private_key_jwt"
+)
+
+// OpenID Connect CIBA Core 1.0 backchannel token delivery modes.
+const (
+	CIBADeliveryPoll = "poll"
+	CIBADeliveryPing = "ping"
+	CIBADeliveryPush = "push"
 )
 
 // OAuthClientConfig defines a registered OAuth 2.0 client in OAuth2Server.
-// Confidential clients authenticate using a hashed secret (SHA-256 or Argon2id);
+// Confidential clients authenticate using a hashed secret (SHA-256 or Argon2id),
+// RFC 8705 mTLS (tls_client_auth / self_signed_tls_client_auth), or RFC 7523 private_key_jwt;
 // public clients set Public: true and rely on mandatory S256 PKCE + exact redirect_uri matching.
 type OAuthClientConfig struct {
-	ClientID                string
-	ClientName              string
-	TenantID                string
-	Public                  bool
-	ClientSecretHash        string
-	TokenEndpointAuthMethod string
-	RedirectURIs            []string
-	AllowedGrantTypes       []string
-	AllowedScopes           []string
-	Audiences               []string
-	RequireDPoP             bool
-	RequirePAR              bool
+	ClientID                              string
+	ClientName                            string
+	TenantID                              string
+	Public                                bool
+	ClientSecretHash                      string
+	TokenEndpointAuthMethod               string
+	RedirectURIs                          []string
+	AllowedGrantTypes                     []string
+	AllowedScopes                         []string
+	Audiences                             []string
+	RequireDPoP                           bool
+	RequirePAR                            bool
+	TLSClientAuthSubjectDN                string
+	TLSClientAuthSANDNS                   string
+	TLSClientAuthSANURI                   string
+	TLSClientAuthSANIP                    string
+	TLSClientAuthSANEmail                 string
+	ClientCertThumbprintSHA256            string
+	ClientCertPEM                         string
+	JWKS                                  []map[string]any
+	TLSClientCertificateBoundAccessTokens bool
+	BackchannelTokenDeliveryMode          string
+	BackchannelClientNotificationEndpoint string
+	BackchannelUserCodeParameter          bool
 }
 
 // String redacts ClientSecretHash when formatting OAuthClientConfig.
@@ -64,6 +94,14 @@ func (c OAuthClientConfig) Clone() OAuthClientConfig {
 	cp.AllowedGrantTypes = slices.Clone(c.AllowedGrantTypes)
 	cp.AllowedScopes = slices.Clone(c.AllowedScopes)
 	cp.Audiences = slices.Clone(c.Audiences)
+	if len(c.JWKS) > 0 {
+		cp.JWKS = make([]map[string]any, len(c.JWKS))
+		for i, k := range c.JWKS {
+			if k != nil {
+				cp.JWKS[i] = maps.Clone(k)
+			}
+		}
+	}
 	return cp
 }
 
@@ -202,32 +240,42 @@ func isValidPKCES256Challenge(ch string) bool {
 	return true
 }
 
-// OAuth2ServerConfig configures an RFC 9700 / FAPI 2.0-capable OAuth 2.0 Authorization Server.
+// OAuth2ServerConfig configures an RFC 9700 / FAPI 2.0-capable OAuth 2.0 & OpenID Connect Authorization Server.
 type OAuth2ServerConfig struct {
-	Issuer                          string
-	DefaultAudience                 string
-	SigningKey                      []byte
-	Store                           Store
-	Hasher                          *PasswordHasher
-	RequireEmailVerified            bool
-	AuthCodeTTL                     time.Duration
-	AccessTokenTTL                  time.Duration
-	RefreshTokenTTL                 time.Duration
-	PARTicketTTL                    time.Duration
-	PARMaxTickets                   int
-	DeviceCodeTTL                   time.Duration
-	DevicePollInterval              time.Duration
-	DeviceVerificationURI           string
-	DeviceMaxPending                int
-	RequireDPoPNonce                bool
-	DPoPNonceTTL                    time.Duration
-	DPoPMaxClockSkew                time.Duration
-	DPoPReplayCacheSize             int
-	EnableDynamicClientRegistration bool
-	InitialRegistrationToken        string
-	DynamicClientMaxCount           int
-	Clients                         []OAuthClientConfig
-	Clock                           func() time.Time
+	Issuer                                string
+	DefaultAudience                       string
+	SigningKey                            []byte
+	Store                                 Store
+	Hasher                                *PasswordHasher
+	RequireEmailVerified                  bool
+	AuthCodeTTL                           time.Duration
+	AccessTokenTTL                        time.Duration
+	RefreshTokenTTL                       time.Duration
+	PARTicketTTL                          time.Duration
+	PARMaxTickets                         int
+	DeviceCodeTTL                         time.Duration
+	DevicePollInterval                    time.Duration
+	DeviceVerificationURI                 string
+	DeviceMaxPending                      int
+	RequireDPoPNonce                      bool
+	DPoPNonceTTL                          time.Duration
+	DPoPMaxClockSkew                      time.Duration
+	DPoPReplayCacheSize                   int
+	TrustedClientCAs                      *x509.CertPool
+	TLSClientCertificateBoundAccessTokens bool
+	MTLSExtractOptions                    MTLSExtractOptions
+	AllowLoopbackRedirect                 bool
+	HTTPClient                            *http.Client
+	CIBAAuthReqTTL                        time.Duration
+	CIBAMaxExpiry                         time.Duration
+	CIBAPollInterval                      time.Duration
+	CIBAMaxPending                        int
+	CIBACallbackTimeout                   time.Duration
+	EnableDynamicClientRegistration       bool
+	InitialRegistrationToken              string
+	DynamicClientMaxCount                 int
+	Clients                               []OAuthClientConfig
+	Clock                                 func() time.Time
 }
 
 type authCodeRecord struct {
@@ -251,42 +299,44 @@ type authCodeRecord struct {
 }
 
 type accessTokenRecord struct {
-	JTI           string
-	TokenHash     string
-	FamilyID      string
-	GrantType     string
-	ClientID      string
-	AccountID     string
-	Username      string
-	TenantID      string
-	Issuer        string
-	Audience      []string
-	Scopes        []string
-	DPoPJKT       string
-	SecurityEpoch int64
-	IssuedAt      time.Time
-	ExpiresAt     time.Time
-	Revoked       bool
-	RevokedAt     time.Time
+	JTI            string
+	TokenHash      string
+	FamilyID       string
+	GrantType      string
+	ClientID       string
+	AccountID      string
+	Username       string
+	TenantID       string
+	Issuer         string
+	Audience       []string
+	Scopes         []string
+	DPoPJKT        string
+	CertThumbprint string
+	SecurityEpoch  int64
+	IssuedAt       time.Time
+	ExpiresAt      time.Time
+	Revoked        bool
+	RevokedAt      time.Time
 }
 
 type refreshTokenRecord struct {
-	ID            string
-	TokenHash     string
-	FamilyID      string
-	ClientID      string
-	AccountID     string
-	TenantID      string
-	Scopes        []string
-	Audience      []string
-	DPoPJKT       string
-	SecurityEpoch int64
-	IssuedAt      time.Time
-	ExpiresAt     time.Time
-	Rotated       bool
-	RotatedAt     time.Time
-	Revoked       bool
-	RevokedAt     time.Time
+	ID             string
+	TokenHash      string
+	FamilyID       string
+	ClientID       string
+	AccountID      string
+	TenantID       string
+	Scopes         []string
+	Audience       []string
+	DPoPJKT        string
+	CertThumbprint string
+	SecurityEpoch  int64
+	IssuedAt       time.Time
+	ExpiresAt      time.Time
+	Rotated        bool
+	RotatedAt      time.Time
+	Revoked        bool
+	RevokedAt      time.Time
 }
 
 // AuthorizeCodeRequest contains the parameters for issuing a single-use OAuth 2.0 authorization code.
@@ -326,17 +376,20 @@ func (r AuthorizeCodeResponse) GoString() string {
 
 // TokenExchangeRequest holds parameters for POST /oauth/token or programmatic ExchangeToken calls.
 type TokenExchangeRequest struct {
-	GrantType    string
-	ClientID     string
-	ClientSecret string
-	Code         string
-	RedirectURI  string
-	CodeVerifier string
-	RefreshToken string
-	DeviceCode   string
-	DPoPJKT      string
-	Scopes       []string
-	Audience     string
+	GrantType         string
+	ClientID          string
+	ClientSecret      string
+	ClientCertificate *x509.Certificate
+	Code              string
+	RedirectURI       string
+	CodeVerifier      string
+	RefreshToken      string
+	DeviceCode        string
+	AuthReqID         string
+	DPoPJKT           string
+	CertThumbprint    string
+	Scopes            []string
+	Audience          string
 }
 
 // TokenResponse represents an RFC 6749 §5.1 / OpenID Connect Core §3.1.3.3 token response.
@@ -359,10 +412,14 @@ func (r TokenResponse) GoString() string {
 	return r.String()
 }
 
-// AccessTokenConfirmation represents the RFC 7800 / RFC 9449 §6.1 cnf (confirmation) claim.
+// AccessTokenConfirmation represents the RFC 7800 / RFC 8705 §3.1 / RFC 9449 §6.1 cnf (confirmation) claim.
 type AccessTokenConfirmation struct {
-	JKT string `json:"jkt,omitempty"`
+	JKT     string `json:"jkt,omitempty"`
+	X5TS256 string `json:"x5t#S256,omitempty"`
 }
+
+// TokenConfirmation aliases AccessTokenConfirmation for JWT and Token Introspection cnf claims.
+type TokenConfirmation = AccessTokenConfirmation
 
 // AccessTokenClaims represents the verified claims of an OAuth 2.0 access token (RFC 9068 / RFC 9449 profile).
 type AccessTokenClaims struct {
@@ -409,10 +466,11 @@ type IntrospectionResponse struct {
 // refresh_token (rotation + reuse family revocation), client_credentials, RFC 7009 revocation,
 // RFC 7662 introspection, and strict issuer/audience/scope/epoch access token verification.
 type OAuth2Server struct {
-	cfg             OAuth2ServerConfig
-	signingKey      []byte
-	hasher          *PasswordHasher
-	dpopReplayCache *DPoPReplayCache
+	cfg                   OAuth2ServerConfig
+	signingKey            []byte
+	hasher                *PasswordHasher
+	dpopReplayCache       *DPoPReplayCache
+	clientAssertionReplay *DPoPReplayCache
 
 	mu                   sync.RWMutex
 	clients              map[string]OAuthClientConfig
@@ -423,6 +481,8 @@ type OAuth2Server struct {
 	deviceByHash         map[string]*deviceCodeRecord
 	deviceHashByUserCode map[string]string
 	deviceOrder          []string
+	cibaByHash           map[string]*cibaAuthRecord
+	cibaOrder            []string
 	accessByJTI          map[string]*accessTokenRecord
 	accessByHash         map[string]string // sha256(rawToken) -> JTI
 	refreshByHash        map[string]*refreshTokenRecord
@@ -478,6 +538,21 @@ func NewOAuth2Server(cfg OAuth2ServerConfig) (*OAuth2Server, error) {
 	if cfg.DPoPReplayCacheSize <= 0 {
 		cfg.DPoPReplayCacheSize = 16384
 	}
+	if cfg.CIBAAuthReqTTL <= 0 {
+		cfg.CIBAAuthReqTTL = 300 * time.Second
+	}
+	if cfg.CIBAMaxExpiry <= 0 {
+		cfg.CIBAMaxExpiry = cfg.CIBAAuthReqTTL
+	}
+	if cfg.CIBAPollInterval <= 0 {
+		cfg.CIBAPollInterval = 5 * time.Second
+	}
+	if cfg.CIBAMaxPending <= 0 {
+		cfg.CIBAMaxPending = 4096
+	}
+	if cfg.CIBACallbackTimeout <= 0 {
+		cfg.CIBACallbackTimeout = 5 * time.Second
+	}
 	if cfg.DynamicClientMaxCount <= 0 {
 		cfg.DynamicClientMaxCount = 4096
 	}
@@ -503,21 +578,23 @@ func NewOAuth2Server(cfg OAuth2ServerConfig) (*OAuth2Server, error) {
 	}
 
 	srv := &OAuth2Server{
-		cfg:                  cfg,
-		signingKey:           key,
-		hasher:               hasher,
-		dpopReplayCache:      NewDPoPReplayCache(cfg.DPoPReplayCacheSize),
-		clients:              make(map[string]OAuthClientConfig, len(cfg.Clients)),
-		authCodes:            make(map[string]*authCodeRecord),
-		parTickets:           make(map[string]*parTicketRecord),
-		deviceByHash:         make(map[string]*deviceCodeRecord),
-		deviceHashByUserCode: make(map[string]string),
-		accessByJTI:          make(map[string]*accessTokenRecord),
-		accessByHash:         make(map[string]string),
-		refreshByHash:        make(map[string]*refreshTokenRecord),
-		familyAccess:         make(map[string][]string),
-		familyRefresh:        make(map[string][]string),
-		revokedFamilies:      make(map[string]time.Time),
+		cfg:                   cfg,
+		signingKey:            key,
+		hasher:                hasher,
+		dpopReplayCache:       NewDPoPReplayCache(cfg.DPoPReplayCacheSize),
+		clientAssertionReplay: NewDPoPReplayCache(cfg.DPoPReplayCacheSize),
+		clients:               make(map[string]OAuthClientConfig, len(cfg.Clients)),
+		authCodes:             make(map[string]*authCodeRecord),
+		parTickets:            make(map[string]*parTicketRecord),
+		deviceByHash:          make(map[string]*deviceCodeRecord),
+		deviceHashByUserCode:  make(map[string]string),
+		cibaByHash:            make(map[string]*cibaAuthRecord),
+		accessByJTI:           make(map[string]*accessTokenRecord),
+		accessByHash:          make(map[string]string),
+		refreshByHash:         make(map[string]*refreshTokenRecord),
+		familyAccess:          make(map[string][]string),
+		familyRefresh:         make(map[string][]string),
+		revokedFamilies:       make(map[string]time.Time),
 	}
 
 	for _, cl := range cfg.Clients {
@@ -539,51 +616,11 @@ func (s *OAuth2Server) Issuer() string {
 
 // RegisterClient validates and registers (or updates) an OAuthClientConfig in the server registry.
 func (s *OAuth2Server) RegisterClient(cl OAuthClientConfig) error {
-	id := strings.TrimSpace(cl.ClientID)
-	if id == "" || strings.ContainsAny(id, " \t\r\n:") {
-		return ErrInvalidClient
-	}
-	cl.ClientID = id
-	cl.TenantID = NormalizeTenant(cl.TenantID)
-
-	if len(cl.AllowedGrantTypes) == 0 {
-		return ErrUnauthorizedClient
-	}
-	for _, gt := range cl.AllowedGrantTypes {
-		switch gt {
-		case GrantTypeAuthorizationCode, GrantTypeRefreshToken, GrantTypeDeviceCode:
-		case GrantTypeClientCredentials:
-			if cl.Public {
-				return ErrUnauthorizedClient
-			}
-		default:
-			return ErrUnsupportedGrantType
-		}
-	}
-
-	if !cl.Public {
-		if strings.TrimSpace(cl.ClientSecretHash) == "" {
-			return ErrInvalidClient
-		}
-	}
-
-	if slices.Contains(cl.AllowedGrantTypes, GrantTypeAuthorizationCode) && len(cl.RedirectURIs) == 0 {
-		return ErrInvalidRedirectURI
-	}
-	for _, uri := range cl.RedirectURIs {
-		if err := ValidateOAuthRedirectURI(uri); err != nil {
-			return err
-		}
-	}
-
-	normScopes, err := normalizeScopeList(cl.AllowedScopes)
-	if err != nil {
+	if err := s.validateAndNormalizeClientConfig(&cl); err != nil {
 		return err
 	}
-	cl.AllowedScopes = normScopes
-
 	s.mu.Lock()
-	s.clients[id] = cl.Clone()
+	s.clients[cl.ClientID] = cl.Clone()
 	s.mu.Unlock()
 	return nil
 }
@@ -875,8 +912,8 @@ func (s *OAuth2Server) AuthorizeCode(ctx context.Context, req AuthorizeCodeReque
 	return s.Authorize(ctx, req)
 }
 
-// ExchangeToken executes an RFC 9700 / RFC 8628 OAuth 2.0 token grant
-// (authorization_code, refresh_token, client_credentials, or device_code).
+// ExchangeToken executes an RFC 9700 / RFC 8628 / RFC 8705 / OpenID CIBA OAuth 2.0 token grant
+// (authorization_code, refresh_token, client_credentials, device_code, or ciba).
 func (s *OAuth2Server) ExchangeToken(ctx context.Context, req TokenExchangeRequest) (*TokenResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -890,28 +927,15 @@ func (s *OAuth2Server) ExchangeToken(ctx context.Context, req TokenExchangeReque
 		return s.exchangeClientCredentials(ctx, req)
 	case GrantTypeDeviceCode:
 		return s.exchangeDeviceCode(ctx, req)
+	case GrantTypeCIBA:
+		return s.exchangeCIBA(ctx, req)
 	default:
 		return nil, ErrUnsupportedGrantType
 	}
 }
 
 func (s *OAuth2Server) authenticateClientForGrant(ctx context.Context, clientID, clientSecret, requiredGrant string) (OAuthClientConfig, error) {
-	cl, ok := s.GetClient(clientID)
-	if !ok {
-		return OAuthClientConfig{}, ErrInvalidClient
-	}
-	if !cl.Public {
-		if !s.verifyClientSecret(ctx, cl, clientSecret) {
-			return OAuthClientConfig{}, ErrInvalidClient
-		}
-	} else if clientSecret != "" {
-		// Public client presented an unexpected secret.
-		return OAuthClientConfig{}, ErrInvalidClient
-	}
-	if !slices.Contains(cl.AllowedGrantTypes, requiredGrant) {
-		return OAuthClientConfig{}, ErrUnauthorizedClient
-	}
-	return cl, nil
+	return s.authenticateClient(ctx, clientID, clientSecret, nil, requiredGrant, false)
 }
 
 func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenExchangeRequest) (*TokenResponse, error) {
@@ -933,7 +957,11 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 	}
 	s.mu.Unlock()
 
-	cl, err := s.authenticateClientForGrant(ctx, req.ClientID, req.ClientSecret, GrantTypeAuthorizationCode)
+	cl, err := s.authenticateClient(ctx, req.ClientID, req.ClientSecret, req.ClientCertificate, GrantTypeAuthorizationCode, false)
+	if err != nil {
+		return nil, err
+	}
+	effectiveCertThumb, err := s.resolveTokenCertThumbprint(ctx, cl, req.ClientCertificate, req.CertThumbprint)
 	if err != nil {
 		return nil, err
 	}
@@ -1033,7 +1061,7 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 		epoch = liveEpoch
 	}
 
-	rawAccess, err := s.mintAccessTokenWithDPoPLocked(
+	rawAccess, err := s.mintAccessTokenWithConfirmationsLocked(
 		GrantTypeAuthorizationCode,
 		rec.FamilyID,
 		cl.ClientID,
@@ -1044,6 +1072,7 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 		scopes,
 		epoch,
 		effectiveJKT,
+		effectiveCertThumb,
 		now,
 	)
 	if err != nil {
@@ -1052,7 +1081,7 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 
 	var rawRefresh string
 	if slices.Contains(cl.AllowedGrantTypes, GrantTypeRefreshToken) {
-		rawRefresh, err = s.mintRefreshTokenWithDPoPLocked(
+		rawRefresh, err = s.mintRefreshTokenWithConfirmationsLocked(
 			rec.FamilyID,
 			cl.ClientID,
 			rec.AccountID,
@@ -1061,6 +1090,7 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 			scopes,
 			epoch,
 			effectiveJKT,
+			effectiveCertThumb,
 			now,
 		)
 		if err != nil {
@@ -1070,7 +1100,20 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 
 	var rawIDToken string
 	if slices.Contains(scopes, "openid") && rec.AccountID != "" {
-		rawIDToken, err = s.signOIDCIDToken(cl.ClientID, rec.AccountID, rec.TenantID, rec.Nonce, scopes, rawAccess, liveAcct, now)
+		rawIDToken, err = s.signOIDCIDTokenExt(
+			cl.ClientID,
+			rec.AccountID,
+			rec.TenantID,
+			rec.Nonce,
+			scopes,
+			rawAccess,
+			liveAcct,
+			now,
+			oidcIDTokenOptions{
+				CertThumbprint: effectiveCertThumb,
+				DPoPJKT:        effectiveJKT,
+			},
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -1098,7 +1141,15 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 	}
 	rtHash := sha256Hex("oauth2-rt:" + rawRT)
 
-	cl, err := s.authenticateClientForGrant(ctx, req.ClientID, req.ClientSecret, GrantTypeRefreshToken)
+	cl, err := s.authenticateClient(ctx, req.ClientID, req.ClientSecret, req.ClientCertificate, GrantTypeRefreshToken, false)
+	if err != nil {
+		return nil, err
+	}
+	presentedCertThumb, err := s.extractPresentedCertThumbprint(ctx, req.ClientCertificate, req.CertThumbprint)
+	if err != nil {
+		return nil, err
+	}
+	requiredCertThumb, err := s.resolveTokenCertThumbprint(ctx, cl, req.ClientCertificate, req.CertThumbprint)
 	if err != nil {
 		return nil, err
 	}
@@ -1167,6 +1218,19 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 		return nil, ErrInvalidGrant
 	}
 
+	// RFC 8705 §4: If the refresh token is bound to a client certificate thumbprint,
+	// require the exact same leaf certificate thumbprint on refresh!
+	if rtRec.CertThumbprint != "" {
+		if len(presentedCertThumb) != len(rtRec.CertThumbprint) ||
+			subtle.ConstantTimeCompare([]byte(presentedCertThumb), []byte(rtRec.CertThumbprint)) != 1 {
+			return nil, ErrInvalidGrant
+		}
+	}
+	effectiveCertThumb := rtRec.CertThumbprint
+	if effectiveCertThumb == "" {
+		effectiveCertThumb = requiredCertThumb
+	}
+
 	reqJKT := strings.TrimSpace(req.DPoPJKT)
 	if reqJKT != "" && !isValidJWKThumbprint(reqJKT) {
 		return nil, ErrInvalidDPoPProof
@@ -1201,11 +1265,11 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 		audiences = []string{strings.TrimSpace(req.Audience)}
 	}
 
-	// Rotate refresh token: mark previous refresh token as rotated AND supersede prior access tokens if desired.
+	// Rotate refresh token: mark previous refresh token as rotated.
 	rtRec.Rotated = true
 	rtRec.RotatedAt = now
 
-	rawAccess, err := s.mintAccessTokenWithDPoPLocked(
+	rawAccess, err := s.mintAccessTokenWithConfirmationsLocked(
 		GrantTypeRefreshToken,
 		rtRec.FamilyID,
 		cl.ClientID,
@@ -1216,13 +1280,14 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 		scopes,
 		rtRec.SecurityEpoch,
 		effectiveJKT,
+		effectiveCertThumb,
 		now,
 	)
 	if err != nil {
 		return nil, err
 	}
 
-	newRefresh, err := s.mintRefreshTokenWithDPoPLocked(
+	newRefresh, err := s.mintRefreshTokenWithConfirmationsLocked(
 		rtRec.FamilyID,
 		cl.ClientID,
 		rtRec.AccountID,
@@ -1231,6 +1296,7 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 		scopes,
 		rtRec.SecurityEpoch,
 		effectiveJKT,
+		effectiveCertThumb,
 		now,
 	)
 	if err != nil {
@@ -1252,18 +1318,13 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 
 func (s *OAuth2Server) exchangeClientCredentials(ctx context.Context, req TokenExchangeRequest) (*TokenResponse, error) {
 	now := s.now()
-	cl, ok := s.GetClient(req.ClientID)
-	if !ok {
-		return nil, ErrInvalidClient
+	cl, err := s.authenticateClient(ctx, req.ClientID, req.ClientSecret, req.ClientCertificate, GrantTypeClientCredentials, true)
+	if err != nil {
+		return nil, err
 	}
-	if cl.Public {
-		return nil, ErrUnauthorizedClient
-	}
-	if !s.verifyClientSecret(ctx, cl, req.ClientSecret) {
-		return nil, ErrInvalidClient
-	}
-	if !slices.Contains(cl.AllowedGrantTypes, GrantTypeClientCredentials) {
-		return nil, ErrUnauthorizedClient
+	effectiveCertThumb, err := s.resolveTokenCertThumbprint(ctx, cl, req.ClientCertificate, req.CertThumbprint)
+	if err != nil {
+		return nil, err
 	}
 	reqJKT := strings.TrimSpace(req.DPoPJKT)
 	if reqJKT != "" && !isValidJWKThumbprint(reqJKT) {
@@ -1288,7 +1349,7 @@ func (s *OAuth2Server) exchangeClientCredentials(ctx context.Context, req TokenE
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rawAccess, err := s.mintAccessTokenWithDPoPLocked(
+	rawAccess, err := s.mintAccessTokenWithConfirmationsLocked(
 		GrantTypeClientCredentials,
 		"",
 		cl.ClientID,
@@ -1299,6 +1360,7 @@ func (s *OAuth2Server) exchangeClientCredentials(ctx context.Context, req TokenE
 		scopes,
 		0,
 		reqJKT,
+		effectiveCertThumb,
 		now,
 	)
 	if err != nil {
@@ -1342,7 +1404,7 @@ func (s *OAuth2Server) mintAccessTokenLocked(
 	epoch int64,
 	now time.Time,
 ) (string, error) {
-	return s.mintAccessTokenWithDPoPLocked(grantType, familyID, clientID, accountID, username, tenantID, audiences, scopes, epoch, "", now)
+	return s.mintAccessTokenWithConfirmationsLocked(grantType, familyID, clientID, accountID, username, tenantID, audiences, scopes, epoch, "", "", now)
 }
 
 func (s *OAuth2Server) mintAccessTokenWithDPoPLocked(
@@ -1350,6 +1412,17 @@ func (s *OAuth2Server) mintAccessTokenWithDPoPLocked(
 	audiences, scopes []string,
 	epoch int64,
 	dpopJKT string,
+	now time.Time,
+) (string, error) {
+	return s.mintAccessTokenWithConfirmationsLocked(grantType, familyID, clientID, accountID, username, tenantID, audiences, scopes, epoch, dpopJKT, "", now)
+}
+
+func (s *OAuth2Server) mintAccessTokenWithConfirmationsLocked(
+	grantType, familyID, clientID, accountID, username, tenantID string,
+	audiences, scopes []string,
+	epoch int64,
+	dpopJKT string,
+	certThumbprint string,
 	now time.Time,
 ) (string, error) {
 	jtiHex, err := randomHexID(16)
@@ -1364,8 +1437,11 @@ func (s *OAuth2Server) mintAccessTokenWithDPoPLocked(
 	exp := now.Add(s.cfg.AccessTokenTTL)
 
 	var cnf *AccessTokenConfirmation
-	if dpopJKT != "" {
-		cnf = &AccessTokenConfirmation{JKT: dpopJKT}
+	if dpopJKT != "" || certThumbprint != "" {
+		cnf = &AccessTokenConfirmation{
+			JKT:     dpopJKT,
+			X5TS256: certThumbprint,
+		}
 	}
 
 	claims := AccessTokenClaims{
@@ -1394,21 +1470,22 @@ func (s *OAuth2Server) mintAccessTokenWithDPoPLocked(
 	tokHash := sha256Hex("oauth2-at:" + rawJWT)
 
 	rec := &accessTokenRecord{
-		JTI:           jti,
-		TokenHash:     tokHash,
-		FamilyID:      familyID,
-		GrantType:     grantType,
-		ClientID:      clientID,
-		AccountID:     accountID,
-		Username:      username,
-		TenantID:      tenantID,
-		Issuer:        s.cfg.Issuer,
-		Audience:      slices.Clone(audiences),
-		Scopes:        slices.Clone(scopes),
-		DPoPJKT:       dpopJKT,
-		SecurityEpoch: epoch,
-		IssuedAt:      now,
-		ExpiresAt:     exp,
+		JTI:            jti,
+		TokenHash:      tokHash,
+		FamilyID:       familyID,
+		GrantType:      grantType,
+		ClientID:       clientID,
+		AccountID:      accountID,
+		Username:       username,
+		TenantID:       tenantID,
+		Issuer:         s.cfg.Issuer,
+		Audience:       slices.Clone(audiences),
+		Scopes:         slices.Clone(scopes),
+		DPoPJKT:        dpopJKT,
+		CertThumbprint: certThumbprint,
+		SecurityEpoch:  epoch,
+		IssuedAt:       now,
+		ExpiresAt:      exp,
 	}
 	s.accessByJTI[jti] = rec
 	s.accessByHash[tokHash] = jti
@@ -1424,7 +1501,7 @@ func (s *OAuth2Server) mintRefreshTokenLocked(
 	epoch int64,
 	now time.Time,
 ) (string, error) {
-	return s.mintRefreshTokenWithDPoPLocked(familyID, clientID, accountID, tenantID, audiences, scopes, epoch, "", now)
+	return s.mintRefreshTokenWithConfirmationsLocked(familyID, clientID, accountID, tenantID, audiences, scopes, epoch, "", "", now)
 }
 
 func (s *OAuth2Server) mintRefreshTokenWithDPoPLocked(
@@ -1432,6 +1509,17 @@ func (s *OAuth2Server) mintRefreshTokenWithDPoPLocked(
 	audiences, scopes []string,
 	epoch int64,
 	dpopJKT string,
+	now time.Time,
+) (string, error) {
+	return s.mintRefreshTokenWithConfirmationsLocked(familyID, clientID, accountID, tenantID, audiences, scopes, epoch, dpopJKT, "", now)
+}
+
+func (s *OAuth2Server) mintRefreshTokenWithConfirmationsLocked(
+	familyID, clientID, accountID, tenantID string,
+	audiences, scopes []string,
+	epoch int64,
+	dpopJKT string,
+	certThumbprint string,
 	now time.Time,
 ) (string, error) {
 	rawRand, err := randomBase64URL(32)
@@ -1446,18 +1534,19 @@ func (s *OAuth2Server) mintRefreshTokenWithDPoPLocked(
 	}
 
 	rec := &refreshTokenRecord{
-		ID:            "rt_" + idHex,
-		TokenHash:     rtHash,
-		FamilyID:      familyID,
-		ClientID:      clientID,
-		AccountID:     accountID,
-		TenantID:      tenantID,
-		Scopes:        slices.Clone(scopes),
-		Audience:      slices.Clone(audiences),
-		DPoPJKT:       dpopJKT,
-		SecurityEpoch: epoch,
-		IssuedAt:      now,
-		ExpiresAt:     now.Add(s.cfg.RefreshTokenTTL),
+		ID:             "rt_" + idHex,
+		TokenHash:      rtHash,
+		FamilyID:       familyID,
+		ClientID:       clientID,
+		AccountID:      accountID,
+		TenantID:       tenantID,
+		Scopes:         slices.Clone(scopes),
+		Audience:       slices.Clone(audiences),
+		DPoPJKT:        dpopJKT,
+		CertThumbprint: certThumbprint,
+		SecurityEpoch:  epoch,
+		IssuedAt:       now,
+		ExpiresAt:      now.Add(s.cfg.RefreshTokenTTL),
 	}
 	s.refreshByHash[rtHash] = rec
 	if familyID != "" {
@@ -1481,12 +1570,30 @@ func (s *OAuth2Server) signAccessTokenJWT(claims AccessTokenClaims) (string, err
 	return signingInput + "." + sigEnc, nil
 }
 
+type oidcIDTokenOptions struct {
+	CertThumbprint  string
+	DPoPJKT         string
+	AuthReqID       string
+	RawRefreshToken string
+}
+
 func (s *OAuth2Server) signOIDCIDToken(
 	clientID, accountID, tenantID, nonce string,
 	scopes []string,
 	rawAccessToken string,
 	acct *Account,
 	now time.Time,
+) (string, error) {
+	return s.signOIDCIDTokenExt(clientID, accountID, tenantID, nonce, scopes, rawAccessToken, acct, now, oidcIDTokenOptions{})
+}
+
+func (s *OAuth2Server) signOIDCIDTokenExt(
+	clientID, accountID, tenantID, nonce string,
+	scopes []string,
+	rawAccessToken string,
+	acct *Account,
+	now time.Time,
+	opts oidcIDTokenOptions,
 ) (string, error) {
 	// OpenID Connect Core 1.0 §3.1.3.6: at_hash = base64url(left-half of SHA-256(access_token)).
 	// Header typ is explicitly "JWT" (distinct from RFC 9068 "at+jwt") so an id_token can never be replayed as an access_token.
@@ -1501,6 +1608,21 @@ func (s *OAuth2Server) signOIDCIDToken(
 		"iat":     now.Unix(),
 		"exp":     now.Add(s.cfg.AccessTokenTTL).Unix(),
 		"at_hash": atHash,
+	}
+	if opts.RawRefreshToken != "" {
+		rtSum := sha256.Sum256([]byte(opts.RawRefreshToken))
+		claims["rt_hash"] = base64.RawURLEncoding.EncodeToString(rtSum[:16])
+	}
+	if opts.AuthReqID != "" {
+		claims["auth_req_id"] = opts.AuthReqID
+		claims["urn:openid:params:jwt:claim:auth_req_id"] = opts.AuthReqID
+	}
+	if opts.CertThumbprint != "" {
+		cnf := &AccessTokenConfirmation{X5TS256: opts.CertThumbprint}
+		if opts.DPoPJKT != "" {
+			cnf.JKT = opts.DPoPJKT
+		}
+		claims["cnf"] = cnf
 	}
 	if tenantID != "" {
 		claims["tenant_id"] = tenantID
@@ -1720,16 +1842,9 @@ func (s *OAuth2Server) RevokeToken(ctx context.Context, clientID, clientSecret, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cl, ok := s.GetClient(clientID)
-	if !ok {
-		return ErrInvalidClient
-	}
-	if !cl.Public {
-		if !s.verifyClientSecret(ctx, cl, clientSecret) {
-			return ErrInvalidClient
-		}
-	} else if clientSecret != "" {
-		return ErrInvalidClient
+	cl, err := s.authenticateClient(ctx, clientID, clientSecret, nil, "", false)
+	if err != nil {
+		return err
 	}
 
 	trimmed := strings.TrimSpace(rawToken)
@@ -1830,9 +1945,14 @@ func (s *OAuth2Server) IntrospectToken(ctx context.Context, rawToken string) (*I
 
 		tokType := "Bearer"
 		var cnf *AccessTokenConfirmation
-		if claims.Confirmation != nil && claims.Confirmation.JKT != "" {
-			tokType = "DPoP"
-			cnf = &AccessTokenConfirmation{JKT: claims.Confirmation.JKT}
+		if claims.Confirmation != nil && (claims.Confirmation.JKT != "" || claims.Confirmation.X5TS256 != "") {
+			if claims.Confirmation.JKT != "" {
+				tokType = "DPoP"
+			}
+			cnf = &AccessTokenConfirmation{
+				JKT:     claims.Confirmation.JKT,
+				X5TS256: claims.Confirmation.X5TS256,
+			}
 		}
 
 		return &IntrospectionResponse{
@@ -1893,6 +2013,13 @@ func (s *OAuth2Server) IntrospectToken(ctx context.Context, rawToken string) (*I
 	if sub == "" {
 		sub = rtCopy.ClientID
 	}
+	var rtCnf *AccessTokenConfirmation
+	if rtCopy.DPoPJKT != "" || rtCopy.CertThumbprint != "" {
+		rtCnf = &AccessTokenConfirmation{
+			JKT:     rtCopy.DPoPJKT,
+			X5TS256: rtCopy.CertThumbprint,
+		}
+	}
 	return &IntrospectionResponse{
 		Active:        true,
 		Scope:         strings.Join(rtCopy.Scopes, " "),
@@ -1908,6 +2035,7 @@ func (s *OAuth2Server) IntrospectToken(ctx context.Context, rawToken string) (*I
 		Jti:           rtCopy.ID,
 		TenantID:      rtCopy.TenantID,
 		SecurityEpoch: rtCopy.SecurityEpoch,
+		Confirmation:  rtCnf,
 	}, nil
 }
 
@@ -1980,8 +2108,20 @@ func writeOAuthTokenError(w http.ResponseWriter, err error) {
 		code = "slow_down"
 	case errors.Is(err, ErrAccessDenied):
 		code = "access_denied"
-	case errors.Is(err, ErrDeviceCodeExpired):
+	case errors.Is(err, ErrDeviceCodeExpired), errors.Is(err, ErrBackchannelAuthExpired):
 		code = "expired_token"
+	case errors.Is(err, ErrUnknownUserID):
+		code = "unknown_user_id"
+	case errors.Is(err, ErrExpiredLoginHintToken):
+		code = "expired_login_hint_token"
+	case errors.Is(err, ErrMissingUserCode):
+		code = "missing_user_code"
+	case errors.Is(err, ErrInvalidUserCode):
+		code = "invalid_user_code"
+	case errors.Is(err, ErrInvalidBindingMessage):
+		code = "invalid_binding_message"
+	case errors.Is(err, ErrInvalidBackchannelRequest):
+		code = "invalid_request"
 	case errors.Is(err, ErrInvalidClientMetadata):
 		code = "invalid_client_metadata"
 	case errors.Is(err, ErrInvalidGrant):
@@ -2047,7 +2187,7 @@ func (s *OAuth2Server) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	s.AuthorizeHandler().ServeHTTP(w, r)
 }
 
-// TokenHandler returns an http.Handler for POST /oauth/token implementing RFC 6749, RFC 9700, RFC 9449 DPoP, and RFC 8628 Device Flow.
+// TokenHandler returns an http.Handler for POST /oauth/token implementing RFC 6749, RFC 9700, RFC 9449 DPoP, RFC 8705 mTLS, RFC 8628 Device Flow, and OpenID CIBA.
 func (s *OAuth2Server) TokenHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -2060,7 +2200,7 @@ func (s *OAuth2Server) TokenHandler() http.Handler {
 			writeOAuthTokenError(w, ErrInvalidGrant)
 			return
 		}
-		clientID, clientSecret, err := extractOAuthClientCredentials(r)
+		ctx, clientID, clientSecret, clientCert, certThumbprint, err := s.prepareHTTPClientAuth(r)
 		if err != nil {
 			writeOAuthTokenError(w, err)
 			return
@@ -2089,18 +2229,21 @@ func (s *OAuth2Server) TokenHandler() http.Handler {
 			scopes = strings.Fields(rawScope)
 		}
 
-		tokResp, err := s.ExchangeToken(r.Context(), TokenExchangeRequest{
-			GrantType:    r.PostForm.Get("grant_type"),
-			ClientID:     clientID,
-			ClientSecret: clientSecret,
-			Code:         r.PostForm.Get("code"),
-			RedirectURI:  r.PostForm.Get("redirect_uri"),
-			CodeVerifier: r.PostForm.Get("code_verifier"),
-			RefreshToken: r.PostForm.Get("refresh_token"),
-			DeviceCode:   r.PostForm.Get("device_code"),
-			DPoPJKT:      dpopJKT,
-			Scopes:       scopes,
-			Audience:     r.PostForm.Get("audience"),
+		tokResp, err := s.ExchangeToken(ctx, TokenExchangeRequest{
+			GrantType:         r.PostForm.Get("grant_type"),
+			ClientID:          clientID,
+			ClientSecret:      clientSecret,
+			ClientCertificate: clientCert,
+			Code:              r.PostForm.Get("code"),
+			RedirectURI:       r.PostForm.Get("redirect_uri"),
+			CodeVerifier:      r.PostForm.Get("code_verifier"),
+			RefreshToken:      r.PostForm.Get("refresh_token"),
+			DeviceCode:        r.PostForm.Get("device_code"),
+			AuthReqID:         r.PostForm.Get("auth_req_id"),
+			DPoPJKT:           dpopJKT,
+			CertThumbprint:    certThumbprint,
+			Scopes:            scopes,
+			Audience:          r.PostForm.Get("audience"),
 		})
 		if err != nil {
 			writeOAuthTokenError(w, err)
@@ -2123,13 +2266,13 @@ func (s *OAuth2Server) RevokeHandler() http.Handler {
 			writeOAuthTokenError(w, ErrInvalidGrant)
 			return
 		}
-		clientID, clientSecret, err := extractOAuthClientCredentials(r)
+		ctx, clientID, clientSecret, _, _, err := s.prepareHTTPClientAuth(r)
 		if err != nil {
 			writeOAuthTokenError(w, err)
 			return
 		}
 		if err := s.RevokeToken(
-			r.Context(),
+			ctx,
 			clientID,
 			clientSecret,
 			r.PostForm.Get("token"),
@@ -2158,18 +2301,17 @@ func (s *OAuth2Server) IntrospectHandler() http.Handler {
 			writeOAuthTokenError(w, ErrInvalidClient)
 			return
 		}
-		clientID, clientSecret, err := extractOAuthClientCredentials(r)
+		ctx, clientID, clientSecret, clientCert, _, err := s.prepareHTTPClientAuth(r)
 		if err != nil {
 			writeOAuthTokenError(w, err)
 			return
 		}
-		cl, ok := s.GetClient(clientID)
-		if !ok || cl.Public || !s.verifyClientSecret(r.Context(), cl, clientSecret) {
-			writeOAuthTokenError(w, ErrInvalidClient)
+		if _, err := s.authenticateClient(ctx, clientID, clientSecret, clientCert, "", true); err != nil {
+			writeOAuthTokenError(w, err)
 			return
 		}
 
-		res, err := s.IntrospectToken(r.Context(), r.PostForm.Get("token"))
+		res, err := s.IntrospectToken(ctx, r.PostForm.Get("token"))
 		if err != nil {
 			writeOAuthTokenError(w, err)
 			return
@@ -2180,7 +2322,7 @@ func (s *OAuth2Server) IntrospectHandler() http.Handler {
 
 // Handler returns a composite http.Handler routing OIDC/RFC 8414 discovery, /oauth/authorize, /oauth/token,
 // /oauth/revoke, /oauth/introspect, /oauth/par, /oauth/device_authorization, /oauth/device/verify,
-// /oauth/register, and /oauth/userinfo.
+// /oauth/bc-authorize, /oauth/ciba/verify, /oauth/register, and /oauth/userinfo.
 func (s *OAuth2Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/.well-known/openid-configuration", s.DiscoveryHandler())
@@ -2192,6 +2334,8 @@ func (s *OAuth2Server) Handler() http.Handler {
 	mux.Handle("/oauth/par", s.PARHandler())
 	mux.Handle("/oauth/device_authorization", s.DeviceAuthorizationHandler())
 	mux.Handle("/oauth/device/verify", s.DeviceVerificationHandler())
+	mux.Handle("/oauth/bc-authorize", s.BackchannelAuthorizeHandler())
+	mux.Handle("/oauth/ciba/verify", s.BackchannelVerificationHandler())
 	mux.Handle("/oauth/register", s.DynamicClientRegistrationHandler())
 	mux.Handle("/oauth/userinfo", s.UserInfoHandler())
 	return mux
@@ -2369,6 +2513,7 @@ func SanctumGuardMiddleware(opts SanctumGuardOptions) func(http.Handler) http.Ha
 				var p *Principal
 				var tokenClaims *AccessTokenClaims
 				var verifyErr error
+				var isMTLSPoP bool
 				switch {
 				case strings.HasPrefix(rawToken, "rgo_live_") && opts.Authenticator != nil:
 					p, _, verifyErr = opts.Authenticator.VerifyAPIKey(ctx, rawToken)
@@ -2383,6 +2528,21 @@ func SanctumGuardMiddleware(opts SanctumGuardOptions) func(http.Handler) http.Ha
 					// RFC 9449 §7.1: A DPoP-bound token (cnf.jkt) MUST NEVER be accepted via Authorization: Bearer!
 					if verifyErr == nil && tokenClaims != nil && tokenClaims.Confirmation != nil && tokenClaims.Confirmation.JKT != "" {
 						verifyErr = ErrInvalidToken
+					}
+					// RFC 8705 §3: Enforce client certificate thumbprint proof-of-possession whenever cnf["x5t#S256"] is present!
+					if verifyErr == nil && tokenClaims != nil && tokenClaims.Confirmation != nil && tokenClaims.Confirmation.X5TS256 != "" {
+						cert, certErr := ExtractClientCertificate(r, opts.OAuth2Server.cfg.MTLSExtractOptions)
+						if certErr != nil || cert == nil {
+							verifyErr = ErrCertificateThumbprintMismatch
+						} else {
+							thumb, thumbErr := ComputeCertThumbprintSHA256(cert)
+							if thumbErr != nil || len(thumb) != len(tokenClaims.Confirmation.X5TS256) ||
+								subtle.ConstantTimeCompare([]byte(thumb), []byte(tokenClaims.Confirmation.X5TS256)) != 1 {
+								verifyErr = ErrCertificateThumbprintMismatch
+							} else {
+								isMTLSPoP = true
+							}
+						}
 					}
 				case opts.BearerVerifier != nil:
 					p, verifyErr = opts.BearerVerifier(ctx, rawToken)
@@ -2407,6 +2567,9 @@ func SanctumGuardMiddleware(opts SanctumGuardOptions) func(http.Handler) http.Ha
 				if scErr != nil {
 					writeAuthError(w, r, http.StatusForbidden, scErr)
 					return
+				}
+				if isMTLSPoP {
+					confined.Method = MethodMTLS
 				}
 				next.ServeHTTP(w, r.WithContext(WithPrincipal(ctx, confined)))
 				return
@@ -2523,7 +2686,7 @@ func RequireScopesMiddleware(scopes ...string) func(http.Handler) http.Handler {
 				writeAuthError(w, r, http.StatusUnauthorized, ErrUnauthenticated)
 				return
 			}
-			if (p.Method == MethodBearer || p.Method == MethodDPoP) && len(p.Scopes) == 0 {
+			if (p.Method == MethodBearer || p.Method == MethodDPoP || p.Method == MethodMTLS) && len(p.Scopes) == 0 {
 				writeAuthError(w, r, http.StatusForbidden, ErrInsufficientScope)
 				return
 			}
