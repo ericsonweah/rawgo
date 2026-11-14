@@ -11,6 +11,7 @@ import (
 	"github.com/ericsonweah/rawgo/mvc"
 	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
 	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
+	opspack "github.com/ericsonweah/rawgo/mvc/packs/ops"
 	scicomppack "github.com/ericsonweah/rawgo/mvc/packs/scicomp"
 	"github.com/ericsonweah/rawgo/primitives/config"
 	"github.com/ericsonweah/rawgo/primitives/kripke"
@@ -149,5 +150,94 @@ func TestPart6FrontierMVCEndToEnd(t *testing.T) {
 	})
 	if err != nil || adj.CheckpointsStored != 8 {
 		t.Fatalf("RunLotkaVolterraAdjoint failed: err=%v adj=%+v", err, adj)
+	}
+}
+
+func TestPart6FrontierV100MVCEndToEnd(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "RawGoV100FrontierMVCTest")
+	cfg.Set("APP_SECRET", "rawgo-v100-frontier-mvc-secret32!")
+
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	// 1. Verify v1.0.0 self-test diagnostics across all 3 MVC frontier status routes
+	for _, tc := range []struct {
+		path string
+		keys []string
+	}{
+		{"/_rawgo/epistemic-ai/status", []string{"mltt_heyting_self_test_ok"}},
+		{"/_rawgo/quant-risk/status", []string{"wasserstein_barycenter_self_test_ok"}},
+		{"/_rawgo/scicomp/status", []string{"infogeo_pythagorean_self_ok"}},
+	} {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d (%s)", tc.path, rec.Code, rec.Body.String())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.path, err)
+		}
+		for _, k := range tc.keys {
+			if m[k] != true {
+				t.Fatalf("%s expected %s=true, got %+v", tc.path, k, m)
+			}
+		}
+	}
+
+	// 2. Track A: Constructive MLTT + Heyting/Galois policy witness via EpistemicAIManager
+	okWitness, err := app.EpistemicAI.VerifyConstructivePolicyWitness(20, 14)
+	if err != nil || !okWitness.Allowed || okWitness.ConstructiveSlackWitness != 6 || !okWitness.HeytingIntuitionisticNonLEM || !okWitness.GaloisAbstractInterpSound {
+		t.Fatalf("expected valid MLTT witness slack=6, got %+v (err=%v)", okWitness, err)
+	}
+	badWitness, err := app.EpistemicAI.VerifyConstructivePolicyWitness(10, 15)
+	if err != nil || badWitness.Allowed || badWitness.RejectionReason == "" {
+		t.Fatalf("expected rejected out-of-budget MLTT witness, got %+v (err=%v)", badWitness, err)
+	}
+
+	// 3. Track B (OT + Sinkhorn): Multi-desk Wasserstein Regime Barycenter reserve hold on Ledger
+	if _, err := app.Ledger.Engine.Mint("mint-v100-cash", "acct_v100_cash", 6_000_000); err != nil {
+		t.Fatalf("Mint cash: %v", err)
+	}
+	baryHold, err := app.QuantRisk.EvaluateRegimeBarycenterHold(commercepack.RegimeBarycenterMarginRequest{
+		TxID:                   "v100-bary-hold-1",
+		IdempotencyKey:         "v100-bary-hold-1",
+		Currency:               "USD",
+		SourceAccountID:        "acct_v100_cash",
+		PortfolioNotionalMinor: 2_500_000,
+		LossGridFractions:      []float64{0.01, 0.05, 0.09, 0.13, 0.17},
+		DeskRegimeHistograms: [][]float64{
+			{0.72, 0.18, 0.05, 0.03, 0.02},
+			{0.02, 0.03, 0.05, 0.18, 0.72},
+		},
+		RegimeWeights:   []float64{0.5, 0.5},
+		ConfidenceAlpha: 0.90,
+		SinkhornEpsilon: 0.002,
+	})
+	if err != nil || !baryHold.ExactSimplexZeroDualityGapOK || !baryHold.DebiasedSelfDivergenceZeroOK || baryHold.PostHoldSourceBalance+baryHold.PostHoldMarginBalance != 6_000_000 {
+		t.Fatalf("EvaluateRegimeBarycenterHold failed: err=%v hold=%+v", err, baryHold)
+	}
+
+	// 4. Track B (InfoGeo): Riemannian SPD geodesic midpoint + Amari Generalized Pythagorean + Natural Gradient
+	igRes, err := app.SciComp.RunInformationGeometryDiagnostics(ctx, scicomppack.InfoGeoDiagnosticsRequest{NaturalFitSteps: 30})
+	if err != nil || !igRes.SPDMidpointVerified || !igRes.AmariPythagorean.PythagoreanTheoremHolds || !igRes.NaturalVsEuclideanGaussian.CoordinateInvarianceVerified {
+		t.Fatalf("RunInformationGeometryDiagnostics failed: err=%v res=%+v", err, igRes)
+	}
+
+	// 5. Track C (PDR + BFT): Distributed consensus invariants & HotStuff state-space model checking
+	consRep, err := opspack.VerifyDistributedConsensusInvariants(opspack.ConsensusSafetyRequest{})
+	if err != nil || !consRep.AllInvariantsCertified {
+		t.Fatalf("VerifyDistributedConsensusInvariants failed: err=%v rep=%+v", err, consRep)
 	}
 }

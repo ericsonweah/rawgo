@@ -154,6 +154,23 @@ func TestSciCompPackNUTSAdjointLyapunovGPAndCPUBudget(t *testing.T) {
 		t.Fatalf("unexpected GP grad response: status=%d out=%+v", gpResp.StatusCode, gpOut)
 	}
 
+	// 4b. Information Geometry SPD Riemannian Geodesic + Amari Generalized Pythagorean + Natural Gradient
+	igBody, _ := json.Marshal(scicomp.InfoGeoDiagnosticsRequest{NaturalFitSteps: 30})
+	igResp, err := postJSON("/api/scicomp/infogeo", igBody)
+	if err != nil {
+		t.Fatalf("POST /api/scicomp/infogeo: %v", err)
+	}
+	var igOut scicomp.InfoGeoDiagnosticsResult
+	_ = json.NewDecoder(igResp.Body).Decode(&igOut)
+	igResp.Body.Close()
+	if igResp.StatusCode != http.StatusOK ||
+		!igOut.SPDMidpointVerified ||
+		!igOut.AmariPythagorean.PythagoreanTheoremHolds ||
+		!igOut.NaturalVsEuclideanGaussian.CoordinateInvarianceVerified ||
+		!igOut.NaturalVsEuclideanGaussian.NaturalStrictlyFasterVerified {
+		t.Fatalf("unexpected InfoGeo response: status=%d out=%+v", igResp.StatusCode, igOut)
+	}
+
 	// 5. Verify CPUExecutionBudget fail-fast admission shedding (MaxConcurrent=1, MaxQueued=-1)
 	tightPack := scicomp.New(scicomp.Options{
 		CPUConfig: &unified.CPUExecutionConfig{

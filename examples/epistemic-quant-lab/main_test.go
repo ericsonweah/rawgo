@@ -262,6 +262,43 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 		sRep.MTLMinRobustness != mRep.MTLMinRobustness {
 		t.Fatalf("standalone <-> MVC parity mismatch:\nstandalone=%+v\nmvc=%+v", sRep, mRep)
 	}
+
+	// 3. Execute v1.0.0 Frontier Suite (MLTT/Heyting/Galois + Wasserstein Barycenter/InfoGeo + BFT/PDR)
+	//    on BOTH standalone and MVC and assert bit-exact parity!
+	v100Payload := standalone.FrontierV100Request{
+		RunID:                  "v100-parity-999",
+		Currency:               "USD",
+		BudgetCapUnits:         24,
+		ProposedSpendUnits:     17,
+		PortfolioNotionalMinor: 4_000_000,
+	}
+	svResp, svBody := postJSON(t, standURL, "/api/lab/frontier-v100", v100Payload)
+	mvResp, mvBody := postJSON(t, mvcURL, "/api/lab/frontier-v100", v100Payload)
+	if svResp.StatusCode != http.StatusOK || mvResp.StatusCode != http.StatusOK {
+		t.Fatalf("frontier-v100 HTTP failed: standalone=%d (%s) mvc=%d (%s)",
+			svResp.StatusCode, string(svBody), mvResp.StatusCode, string(mvBody))
+	}
+	var svRep, mvRep standalone.FrontierV100Report
+	if err := json.Unmarshal(svBody, &svRep); err != nil {
+		t.Fatalf("unmarshal standalone v100: %v", err)
+	}
+	if err := json.Unmarshal(mvBody, &mvRep); err != nil {
+		t.Fatalf("unmarshal mvc v100: %v", err)
+	}
+	if !svRep.MLTTGirardParadoxBlocked || !svRep.MLTTConstructiveChoiceVerified || svRep.MLTTSigmaSlackWitness != 7 ||
+		!svRep.HeytingIntuitionisticNonLEM || !svRep.HeytingGlivenkoVerified || !svRep.GaloisFixedPointSoundVerified ||
+		!svRep.KantorovichSimplexZeroGapOK || !svRep.UnbalancedSinkhornZeroGapOK || !svRep.DebiasedSinkhornSelfZeroOK ||
+		!svRep.LogBarycenterUnderflowFreeOK || !svRep.BarycenterLedgerConservedOK ||
+		!svRep.SPDMidpointGeodesicVerified || !svRep.AmariPythagoreanVerified || !svRep.NaturalGradientInvarianceOK ||
+		!svRep.QuorumHonestOverlapGuaranteed || !svRep.HotStuffCrossViewAgreementOK || !svRep.PDRMinimalCoreIrreducibleOK ||
+		!svRep.KInductionQuorumSafeOK || len(svRep.AccountableForkCulprits) != 2 {
+		t.Fatalf("v1.0.0 frontier check failed: %+v", svRep)
+	}
+	svRep.Mode = ""
+	mvRep.Mode = ""
+	if !reflect.DeepEqual(svRep, mvRep) {
+		t.Fatalf("standalone <-> MVC v1.0.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", svRep, mvRep)
+	}
 }
 
 func TestModularCorePlusPartVIPacksComposition(t *testing.T) {

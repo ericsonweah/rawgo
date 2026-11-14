@@ -14,6 +14,7 @@ import (
 
 	"github.com/ericsonweah/rawgo/mvc/core"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/infogeo"
 	"github.com/ericsonweah/rawgo/primitives/ode"
 	"github.com/ericsonweah/rawgo/primitives/sde"
 	"github.com/ericsonweah/rawgo/primitives/sim"
@@ -65,6 +66,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "symplectic", ModulePath: "github.com/ericsonweah/rawgo/primitives/symplectic", Version: "v0.2.0"},
 		{Name: "ode", ModulePath: "github.com/ericsonweah/rawgo/primitives/ode", Version: "v0.1.0"},
 		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.2.0"},
+		{Name: "infogeo", ModulePath: "github.com/ericsonweah/rawgo/primitives/infogeo", Version: "v0.2.0"},
 		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.8.0"},
 	}
 }
@@ -352,6 +354,110 @@ func (p *Pack) RunGPMarginalGrad(ctx context.Context, req GPMarginalGradRequest)
 	return out, err
 }
 
+// InfoGeoDiagnosticsRequest configures Riemannian SPD covariance manifold, Amari dually flat
+// Legendre Generalized Pythagorean projection, and coordinate-invariant Natural Gradient diagnostics.
+type InfoGeoDiagnosticsRequest struct {
+	GaussianP       *infogeo.MultivariateGaussianPoint `json:"gaussian_p,omitempty"`
+	GaussianQ       *infogeo.MultivariateGaussianPoint `json:"gaussian_q,omitempty"`
+	SimplexP        []float64                          `json:"simplex_p,omitempty"`
+	SimplexR        []float64                          `json:"simplex_r,omitempty"`
+	FeatureMoment   []float64                          `json:"feature_moment,omitempty"`
+	NaturalFitSteps int                                `json:"natural_fit_steps,omitempty"`
+}
+
+// InfoGeoDiagnosticsResult bundles SPD Riemannian geodesic midpoint verification, multivariate
+// divergences, Amari's Pythagorean theorem certificate, and Natural vs Euclidean GD comparison.
+type InfoGeoDiagnosticsResult struct {
+	MultivariateDivergences    infogeo.MultivariateDivergenceReport     `json:"multivariate_divergences"`
+	SPDMidpointCovariance      [][]float64                              `json:"spd_midpoint_covariance"`
+	SPDMidpointBisectionError  float64                                  `json:"spd_midpoint_bisection_error"`
+	SPDMidpointVerified        bool                                     `json:"spd_midpoint_verified"`
+	AmariPythagorean           infogeo.AmariPythagoreanReport           `json:"amari_pythagorean"`
+	NaturalVsEuclideanGaussian infogeo.NaturalVsEuclideanGaussianReport `json:"natural_vs_euclidean_gaussian"`
+}
+
+// RunInformationGeometryDiagnostics executes bounded-CPU Riemannian SPD covariance + Amari dually
+// flat Pythagorean + Natural Gradient diagnostics.
+func (p *Pack) RunInformationGeometryDiagnostics(ctx context.Context, req InfoGeoDiagnosticsRequest) (*InfoGeoDiagnosticsResult, error) {
+	gp := infogeo.MultivariateGaussianPoint{
+		Mean: []float64{0.0, 0.0},
+		Cov:  [][]float64{{2.0, 0.6}, {0.6, 1.2}},
+	}
+	if req.GaussianP != nil {
+		gp = *req.GaussianP
+	}
+	gq := infogeo.MultivariateGaussianPoint{
+		Mean: []float64{1.2, -0.8},
+		Cov:  [][]float64{{0.9, -0.3}, {-0.3, 2.8}},
+	}
+	if req.GaussianQ != nil {
+		gq = *req.GaussianQ
+	}
+	spP := req.SimplexP
+	if len(spP) == 0 {
+		spP = []float64{0.55, 0.30, 0.15}
+	}
+	spR := req.SimplexR
+	if len(spR) == 0 {
+		spR = []float64{0.20, 0.35, 0.45}
+	}
+	feat := req.FeatureMoment
+	if len(feat) == 0 {
+		feat = []float64{1.0, 2.0, 4.0}
+	}
+	steps := req.NaturalFitSteps
+	if steps <= 0 {
+		steps = 35
+	}
+
+	var out *InfoGeoDiagnosticsResult
+	err := p.CPUBudget.Execute(ctx, func(runCtx context.Context) error {
+		if err := runCtx.Err(); err != nil {
+			return err
+		}
+		divs, err := infogeo.DivergencesMultivariateGaussian(gp, gq)
+		if err != nil {
+			return err
+		}
+		midCov, err := infogeo.GeodesicInterpolateSPD(gp.Cov, gq.Cov, 0.5)
+		if err != nil {
+			return err
+		}
+		d1, err := infogeo.FisherRaoDistanceSPD(gp.Cov, midCov)
+		if err != nil {
+			return err
+		}
+		d2, err := infogeo.FisherRaoDistanceSPD(midCov, gq.Cov)
+		if err != nil {
+			return err
+		}
+		bisectErr := math.Abs(d1-0.5*divs.FisherRaoSPDCovDistance) + math.Abs(d2-0.5*divs.FisherRaoSPDCovDistance)
+
+		pyth, err := infogeo.VerifyAmariLegendrePythagoreanSimplex(spP, spR, feat)
+		if err != nil {
+			return err
+		}
+		natRep, err := infogeo.CompareNaturalVsEuclideanGaussianFit(
+			infogeo.GaussianManifoldPoint{Mu: 2.5, Sigma: 0.25},
+			infogeo.GaussianManifoldPoint{Mu: 0.0, Sigma: 1.8},
+			steps,
+		)
+		if err != nil {
+			return err
+		}
+		out = &InfoGeoDiagnosticsResult{
+			MultivariateDivergences:    divs,
+			SPDMidpointCovariance:      midCov,
+			SPDMidpointBisectionError:  bisectErr,
+			SPDMidpointVerified:        bisectErr <= 1e-9,
+			AmariPythagorean:           pyth,
+			NaturalVsEuclideanGaussian: natRep,
+		}
+		return nil
+	})
+	return out, err
+}
+
 func writePackCPUError(w http.ResponseWriter, err error) {
 	if errors.Is(err, unified.ErrCPUExecutionOverloaded) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -481,6 +587,36 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Post("/_packs/scicomp/gp-grad", gpHandler)
 	app.Router.Post("/api/scicomp/gp-grad", gpHandler)
+
+	app.RegisterOperation("scicomp.infogeo.diagnostics", func(ctx context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req InfoGeoDiagnosticsRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		return p.RunInformationGeometryDiagnostics(ctx, req)
+	})
+
+	infoGeoHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req InfoGeoDiagnosticsRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		res, err := p.RunInformationGeometryDiagnostics(r.Context(), req)
+		if err != nil {
+			writePackCPUError(w, err)
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Post("/_packs/scicomp/infogeo", infoGeoHandler)
+	app.Router.Post("/api/scicomp/infogeo", infoGeoHandler)
 
 	return nil
 }

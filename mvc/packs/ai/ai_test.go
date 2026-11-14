@@ -208,8 +208,34 @@ func TestProofGuardedMCPAndCEGARToolRepairLoop(t *testing.T) {
 	if err := pk.Attach(cApp); err != nil {
 		t.Fatalf("pk.Attach(cApp): %v", err)
 	}
-	if len(pk.Primitives()) != 7 {
-		t.Fatalf("expected 7 primitives in ai pack, got %d", len(pk.Primitives()))
+	if len(pk.Primitives()) != 9 {
+		t.Fatalf("expected 9 primitives in ai pack, got %d", len(pk.Primitives()))
+	}
+}
+
+func TestVerifyConstructivePolicyWitnessMLTTAndHeytingGalois(t *testing.T) {
+	okRep, err := VerifyConstructivePolicyWitness(18, 13)
+	if err != nil {
+		t.Fatalf("VerifyConstructivePolicyWitness(18, 13): %v", err)
+	}
+	if !okRep.Allowed || okRep.ConstructiveSlackWitness != 5 || okRep.MLTTJudgment == nil || !okRep.MLTTJudgment.Valid {
+		t.Fatalf("expected constructive MLTT Sigma witness slack=5, got %+v", okRep)
+	}
+	if !okRep.MLTTBenchmark.GirardUniverseSelfTypeBlocked ||
+		!okRep.MLTTBenchmark.NPlusZeroInductiveProofVerified ||
+		!okRep.MLTTBenchmark.ConstructiveAxiomOfChoiceVerified {
+		t.Fatalf("expected full MLTT benchmark verification, got %+v", okRep.MLTTBenchmark)
+	}
+	if !okRep.HeytingIntuitionisticNonLEM || !okRep.HeytingGlivenkoVerified || !okRep.HeytingBrouwerTripleNegOK || !okRep.GaloisAbstractInterpSound {
+		t.Fatalf("expected Heyting + Galois soundness flags true, got %+v", okRep)
+	}
+
+	rejectRep, err := VerifyConstructivePolicyWitness(12, 19)
+	if err != nil {
+		t.Fatalf("VerifyConstructivePolicyWitness(12, 19): %v", err)
+	}
+	if rejectRep.Allowed || rejectRep.RejectionReason == "" {
+		t.Fatalf("expected out-of-budget spend 19 > 12 to fail MLTT kernel conversion check, got %+v", rejectRep)
 	}
 }
 

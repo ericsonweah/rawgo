@@ -118,6 +118,8 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 
 	srvCfg := unified.DefaultServerConfig()
 	srvCfg.Addr = listenAddr
+	srvCfg.HTTPConfig.ReadTimeout = 2 * time.Minute
+	srvCfg.HTTPConfig.WriteTimeout = 2 * time.Minute
 	srvCfg.ShutdownTimeout = 5 * time.Second
 	srv, err := unified.NewServer(srvCfg)
 	if err != nil {
@@ -218,6 +220,29 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 		_ = json.NewEncoder(w).Encode(res)
 	}))
 
+	app.Router.Post("/api/lab/frontier-v100", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req standalone.FrontierV100Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ms.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ms.seq++
+			req.RunID = fmt.Sprintf("mvc-v100-%d", ms.seq)
+		}
+		ms.mu.Unlock()
+		rep, err := standalone.ExecuteFrontierV100Suite("mvc", app.Ledger.Engine, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}))
+
 	if err := srv.SetHTTPHandler(app); err != nil {
 		return nil, err
 	}
@@ -310,6 +335,18 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("standalone <-> mvc exact int64 ledger parity diverged")
 	}
 
+	v100Stand, err := standalone.ExecuteFrontierV100Suite("standalone", standSrv.Ledger, standalone.FrontierV100Request{RunID: "demo-v100"})
+	if err != nil {
+		return err
+	}
+	v100MVC, err := standalone.ExecuteFrontierV100Suite("mvc", mvcSrv.App.Ledger.Engine, standalone.FrontierV100Request{RunID: "demo-v100"})
+	if err != nil {
+		return err
+	}
+	if v100Stand.BarycenterMarginHoldMinor != v100MVC.BarycenterMarginHoldMinor || v100Stand.MLTTSigmaProofNormalized != v100MVC.MLTTSigmaProofNormalized {
+		return errors.New("standalone <-> mvc v1.0.0 frontier parity diverged")
+	}
+
 	fmt.Fprintf(out, "Epistemic & Regulated Quantitative Lab Demo: PASS\n")
 	fmt.Fprintf(out, "  Pillar 1 (AGM-8 / Rung-3 / CEGAR) : AGM=%t | Rung3=%.0f bps | CEGARBlock=%t\n",
 		standRep.AGM8PostulatesVerified, standRep.Rung3CounterfactualLossBps, standRep.CEGARViolatingBlocked)
@@ -319,6 +356,8 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		standRep.GirardILLProvable, standRep.MultipartyReachableStates, standRep.QuarantineTestedAndResolved, standRep.MTLMinRobustness)
 	fmt.Fprintf(out, "  Pillar 4 (SciComp / NUTS / Chaos) : Checkpoints=%d | NUTS Rhat=%.3f | Lyapunov=%.4f\n",
 		standRep.PontryaginCheckpoints, standRep.NUTSSplitRHatMax, standRep.HenonHeilesMaxLyapunov)
+	fmt.Fprintf(out, "  Frontier v1.0.0 (MLTT/OT/BFT/PDR) : MLTT=%s | BaryHold=%d minor | HotStuff=%d states | Culprits=%v\n",
+		v100Stand.MLTTSigmaProofNormalized, v100Stand.BarycenterMarginHoldMinor, v100Stand.HotStuffReachableStates, v100Stand.AccountableForkCulprits)
 	fmt.Fprintf(out, "  Standalone <-> MVC Exact Parity   : BIT-EXACT VERIFIED\n")
 	return nil
 }

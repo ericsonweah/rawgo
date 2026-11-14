@@ -207,3 +207,50 @@ func TestQuantRiskExactRationalCeilingMarginAndAlmgrenChrissConservation(t *test
 			pack.Ledger.Balance("acct_exec_inventory"), pack.Ledger.Balance("acct_clearing_escrow"))
 	}
 }
+
+func TestRegimeWassersteinBarycenterMarginHoldAndDebiasedDivergence(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "BarycenterCommerceTest")
+	cfg.Set("APP_SECRET", "barycenter-commerce-secret-2026-test")
+	cfg.Set("DATA_DIR", t.TempDir())
+	pack := commercepack.New()
+	if _, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}}); err != nil {
+		t.Fatalf("core.New: %v", err)
+	}
+	if len(pack.Primitives()) != 11 {
+		t.Fatalf("expected 11 primitives in commerce pack, got %d", len(pack.Primitives()))
+	}
+	if _, err := pack.Ledger.Mint("mint-bary-cash", "acct_bary_cash", 8_000_000); err != nil {
+		t.Fatalf("Mint cash: %v", err)
+	}
+
+	// Desk 0 peaks at calm 1% loss; Desk 1 peaks at severe 17% liquidity-stress loss -> Wasserstein
+	// displacement barycenter peaks cleanly around intermediate 9% regime loss (NOT bimodal Euclidean mixture!).
+	res, err := commercepack.EvaluateRegimeWassersteinBarycenterMarginHold(pack.Ledger, commercepack.RegimeBarycenterMarginRequest{
+		TxID:                   "tx-regime-bary-001",
+		IdempotencyKey:         "idem-regime-bary-001",
+		Currency:               "USD",
+		SourceAccountID:        "acct_bary_cash",
+		PortfolioNotionalMinor: 3_000_000, // $30,000.00
+		LossGridFractions:      []float64{0.01, 0.05, 0.09, 0.13, 0.17},
+		DeskRegimeHistograms: [][]float64{
+			{0.70, 0.20, 0.05, 0.03, 0.02},
+			{0.02, 0.03, 0.05, 0.20, 0.70},
+		},
+		RegimeWeights:   []float64{0.5, 0.5},
+		ConfidenceAlpha: 0.90,
+		SinkhornEpsilon: 0.0015,
+	})
+	if err != nil {
+		t.Fatalf("EvaluateRegimeWassersteinBarycenterMarginHold failed: %v", err)
+	}
+	if !res.LogStabilizedBarycenter.UnderflowFreeVerified ||
+		!res.DebiasedSelfDivergenceZeroOK ||
+		!res.ExactSimplexZeroDualityGapOK ||
+		res.DebiasedRegimeDivergenceDesk0 <= 0 {
+		t.Fatalf("unexpected OT/Sinkhorn barycenter certificates: %+v", res)
+	}
+	if res.RequiredMarginMinor <= 0 || res.PostHoldSourceBalance+res.PostHoldMarginBalance != 8_000_000 {
+		t.Fatalf("conservation or margin hold failure: %+v", res)
+	}
+}

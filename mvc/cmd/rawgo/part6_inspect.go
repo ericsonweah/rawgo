@@ -13,15 +13,21 @@ import (
 	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
 	opspack "github.com/ericsonweah/rawgo/mvc/packs/ops"
 	"github.com/ericsonweah/rawgo/primitives/belief"
+	"github.com/ericsonweah/rawgo/primitives/bft"
 	"github.com/ericsonweah/rawgo/primitives/causal"
 	"github.com/ericsonweah/rawgo/primitives/copula"
 	"github.com/ericsonweah/rawgo/primitives/evt"
+	"github.com/ericsonweah/rawgo/primitives/gentzen"
+	"github.com/ericsonweah/rawgo/primitives/infogeo"
 	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/lattice"
 	"github.com/ericsonweah/rawgo/primitives/mehrotra"
 	"github.com/ericsonweah/rawgo/primitives/mtl"
+	"github.com/ericsonweah/rawgo/primitives/ot"
 	"github.com/ericsonweah/rawgo/primitives/sde"
 	"github.com/ericsonweah/rawgo/primitives/sessiontype"
 	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/sinkhorn"
 	"github.com/ericsonweah/rawgo/primitives/smt"
 	"github.com/ericsonweah/rawgo/primitives/symplectic"
 	"github.com/ericsonweah/rawgo/primitives/tensor"
@@ -486,6 +492,150 @@ func cmdSagaInspect(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(stdout, "saga-inspect self-test: PASS (ILL=strict, MPST=%d states deadlock-free, Quarantine->%s, MTL rho=%.2f)\n",
 			mpRep.ReachableStates, run2.Status, slaBatch.MinRobustness)
+	}
+	return 0
+}
+
+func cmdProofInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("proof-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run v1.0.0 MLTT + Heyting/Galois + Exact/Unbalanced OT + InfoGeo + BFT/PDR self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "proof-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	// Track A: Constructive MLTT Dependent Type Theory + Intuitionistic Heyting Algebras + Galois Abstract Interpretation
+	mlttRep, err := gentzen.VerifyMLTTConstructiveBenchmark()
+	if err != nil || !mlttRep.GirardUniverseSelfTypeBlocked || !mlttRep.NPlusZeroInductiveProofVerified || !mlttRep.ConstructiveAxiomOfChoiceVerified {
+		fmt.Fprintf(stderr, "proof-inspect failed MLTT constructive benchmark: err=%v rep=%+v\n", err, mlttRep)
+		return 1
+	}
+	cha, err := lattice.NewKripkeOpenSetHeytingAlgebra(2, [][2]int{{0, 1}})
+	if err != nil || !cha.AdjunctionVerified || cha.ExcludedMiddleHoldsEverywhere || !cha.GlivenkoDoubleNegLEMVerified || !cha.BrouwerTripleNegationVerified {
+		fmt.Fprintf(stderr, "proof-inspect failed Kripke Complete Heyting Algebra check: err=%v cha=%+v\n", err, cha)
+		return 1
+	}
+	galois, err := lattice.BuildSignGaloisAbstractInterpretationBenchmark()
+	if err != nil || !galois.AdjunctionEquivalenceVerified || !galois.TransferSoundnessVerified || !galois.FixedPointOverApproxVerified {
+		fmt.Fprintf(stderr, "proof-inspect failed Cousot-Cousot Galois verification: err=%v rep=%+v\n", err, galois)
+		return 1
+	}
+
+	// Track B: Exact Kantorovich Network Simplex OT + Unbalanced/Debiased/Log-Domain Sinkhorn + Riemannian InfoGeo
+	cost3 := [][]float64{{0, 1, 4}, {1, 0, 1}, {4, 1, 0}}
+	kant, err := ot.SolveExactKantorovichOT([]float64{0.6, 0.3, 0.1}, []float64{0.1, 0.3, 0.6}, cost3)
+	if err != nil || !kant.ZeroDualityGapVerified || !kant.DualFeasibleVerified {
+		fmt.Fprintf(stderr, "proof-inspect failed Exact Kantorovich Network Simplex: err=%v res=%+v\n", err, kant)
+		return 1
+	}
+	swd, err := ot.SlicedWassersteinDistance(
+		[][]float64{{0, 0}, {1, 0}, {0, 1}},
+		[][]float64{{2, 2}, {3, 2}, {2, 3}},
+		nil, nil, 2.0, 32,
+	)
+	if err != nil || swd <= 0 {
+		fmt.Fprintf(stderr, "proof-inspect failed SlicedWassersteinDistance: err=%v swd=%g\n", err, swd)
+		return 1
+	}
+	unbal, err := sinkhorn.ComputeUnbalancedSinkhornOT(sinkhorn.UnbalancedTransportRequest{
+		SourceMeasure: []float64{1.2, 0.4, 0.2},
+		TargetMeasure: []float64{0.2, 0.3, 0.8},
+		CostMatrix:    cost3,
+		Epsilon:       0.05,
+		TauSource:     1.0,
+		TauTarget:     1.0,
+	})
+	if err != nil || !unbal.FenchelDualityGapVerified {
+		fmt.Fprintf(stderr, "proof-inspect failed Unbalanced Sinkhorn OT: err=%v res=%+v\n", err, unbal)
+		return 1
+	}
+	selfDiv, err := sinkhorn.ComputeSinkhornDivergence([]float64{0.5, 0.3, 0.2}, []float64{0.5, 0.3, 0.2}, cost3, 0.05, 500, 1e-11)
+	if err != nil || math.Abs(selfDiv.SinkhornDivergence) > 1e-9 {
+		fmt.Fprintf(stderr, "proof-inspect failed Debiased Sinkhorn zero self-bias: err=%v div=%g\n", err, selfDiv.SinkhornDivergence)
+		return 1
+	}
+	logBary, err := sinkhorn.ComputeLogStabilizedBarycenter(
+		[][]float64{{0.8, 0.15, 0.05}, {0.05, 0.15, 0.8}},
+		[]float64{0.5, 0.5},
+		cost3, 0.001, 400, 1e-9,
+	)
+	if err != nil || !logBary.UnderflowFreeVerified {
+		fmt.Fprintf(stderr, "proof-inspect failed LogStabilizedBarycenter: err=%v res=%+v\n", err, logBary)
+		return 1
+	}
+	pyth, err := infogeo.VerifyAmariLegendrePythagoreanSimplex([]float64{0.55, 0.30, 0.15}, []float64{0.20, 0.35, 0.45}, []float64{1, 2, 4})
+	if err != nil || !pyth.PythagoreanTheoremHolds {
+		fmt.Fprintf(stderr, "proof-inspect failed Amari Pythagorean check: err=%v rep=%+v\n", err, pyth)
+		return 1
+	}
+	natFit, err := infogeo.CompareNaturalVsEuclideanGaussianFit(
+		infogeo.GaussianManifoldPoint{Mu: 2.5, Sigma: 0.25},
+		infogeo.GaussianManifoldPoint{Mu: 0.0, Sigma: 1.8},
+		35,
+	)
+	if err != nil || !natFit.CoordinateInvarianceVerified || !natFit.NaturalStrictlyFasterVerified {
+		fmt.Fprintf(stderr, "proof-inspect failed InfoGeo Natural Gradient check: err=%v rep=%+v\n", err, natFit)
+		return 1
+	}
+
+	// Track C: Distributed Consensus Invariants (PDR + k-Induction + HotStuff Model Check + Accountable Fork Forensics)
+	consRep, err := opspack.VerifyDistributedConsensusInvariants(opspack.ConsensusSafetyRequest{
+		NumValidators:   4,
+		ActualFaults:    1,
+		MaxViews:        3,
+		KInductionDepth: 8,
+	})
+	if err != nil || !consRep.AllInvariantsCertified {
+		fmt.Fprintf(stderr, "proof-inspect failed distributed consensus invariants: err=%v rep=%+v\n", err, consRep)
+		return 1
+	}
+	vals := []string{"val-0", "val-1", "val-2", "val-3"}
+	engA, _ := bft.NewEngine(vals, "proof-inspect-bft-secret")
+	engB, _ := bft.NewEngine(vals, "proof-inspect-bft-secret")
+	var qcA, qcB *bft.QuorumCertificate
+	for _, vID := range []string{"val-0", "val-2", "val-3"} {
+		if qc, _, _ := engA.CastVote(vID, bft.PhasePrepare, 0, 1, "blk-alpha"); qc != nil {
+			qcA = qc
+		}
+	}
+	for _, vID := range []string{"val-1", "val-2", "val-3"} {
+		if qc, _, _ := engB.CastVote(vID, bft.PhasePrepare, 0, 1, "blk-beta"); qc != nil {
+			qcB = qc
+		}
+	}
+	forkEv, err := engA.ExtractAccountableForkEvidence(qcA, qcB)
+	if err != nil || !forkEv.CryptographicallyValid || !forkEv.ExceedsByzantineBudgetF || len(forkEv.CulpritValidators) != 2 {
+		fmt.Fprintf(stderr, "proof-inspect failed Accountable BFT fork forensics: err=%v ev=%+v\n", err, forkEv)
+		return 1
+	}
+
+	report := map[string]any{
+		"status":                             "ok",
+		"mltt_girard_paradox_blocked":        mlttRep.GirardUniverseSelfTypeBlocked,
+		"mltt_constructive_ac_verified":      mlttRep.ConstructiveAxiomOfChoiceVerified,
+		"heyting_non_lem_glivenko_verified":  !cha.ExcludedMiddleHoldsEverywhere && cha.GlivenkoDoubleNegLEMVerified,
+		"galois_abstract_interp_verified":    galois.FixedPointOverApproxVerified,
+		"kantorovich_simplex_zero_gap":       kant.ZeroDualityGapVerified,
+		"sliced_wasserstein_distance":        swd,
+		"unbalanced_sinkhorn_fenchel_ok":     unbal.FenchelDualityGapVerified,
+		"log_barycenter_underflow_free":      logBary.UnderflowFreeVerified,
+		"amari_pythagorean_residual":         pyth.PythagoreanResidual,
+		"natural_gradient_invariance_ok":     natFit.CoordinateInvarianceVerified,
+		"hotstuff_pdr_kinduction_certified":  consRep.AllInvariantsCertified,
+		"accountable_bft_culprits_extracted": forkEv.CulpritValidators,
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "proof-inspect self-test: PASS (MLTT/Heyting/Galois=verified, ExactOT/UnbalancedSinkhorn=zero-gap, AmariPythagorean=%.2e, HotStuff+PDR=%d states, AccountableCulprits=%v)\n",
+			pyth.PythagoreanResidual, consRep.HotStuffModelCheck.ReachableStatesExplored, forkEv.CulpritValidators)
 	}
 	return 0
 }

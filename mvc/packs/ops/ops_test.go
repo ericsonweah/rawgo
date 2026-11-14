@@ -101,3 +101,37 @@ func TestOpsPackGirardLinearSagaQuarantineAndMTLSLA(t *testing.T) {
 		t.Fatalf("expected positive MTL SLA robustness, got %+v", sla)
 	}
 }
+
+func TestVerifyDistributedConsensusInvariantsPDRAndHotStuffBFT(t *testing.T) {
+	safeRep, err := opspack.VerifyDistributedConsensusInvariants(opspack.ConsensusSafetyRequest{
+		NumValidators:   4,
+		ActualFaults:    1,
+		MaxViews:        3,
+		KInductionDepth: 8,
+	})
+	if err != nil {
+		t.Fatalf("VerifyDistributedConsensusInvariants(4,1,3): %v", err)
+	}
+	if !safeRep.AllInvariantsCertified ||
+		safeRep.QuorumTheorem.MinHonestOverlap != 1 ||
+		safeRep.HotStuffModelCheck.ReachableStatesExplored < 20 {
+		t.Fatalf("expected certified HotStuff + PDR + k-induction safety, got %+v", safeRep)
+	}
+
+	// Exceeding Byzantine budget f_actual=2 > f=1 must falsify both Quorum Intersection and HotStuff agreement!
+	splitRep, err := opspack.VerifyDistributedConsensusInvariants(opspack.ConsensusSafetyRequest{
+		NumValidators:   4,
+		ActualFaults:    2,
+		MaxViews:        2,
+		KInductionDepth: 8,
+	})
+	if err != nil {
+		t.Fatalf("VerifyDistributedConsensusInvariants(4,2,2): %v", err)
+	}
+	if splitRep.AllInvariantsCertified ||
+		splitRep.QuorumTheorem.HonestIntersectionGuaranteed ||
+		splitRep.HotStuffModelCheck.CrossViewAgreementVerified ||
+		len(splitRep.HotStuffModelCheck.SplitBrainTrace) == 0 {
+		t.Fatalf("expected split-brain falsification when actualFaults=2 > f=1, got %+v", splitRep)
+	}
+}

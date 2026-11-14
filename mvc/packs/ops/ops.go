@@ -67,6 +67,8 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "sessiontype", ModulePath: "github.com/ericsonweah/rawgo/primitives/sessiontype", Version: "v0.2.0"},
 		{Name: "workflow", ModulePath: "github.com/ericsonweah/rawgo/primitives/workflow", Version: "v0.2.0"},
 		{Name: "mtl", ModulePath: "github.com/ericsonweah/rawgo/primitives/mtl", Version: "v0.2.0"},
+		{Name: "pdr", ModulePath: "github.com/ericsonweah/rawgo/primitives/pdr", Version: "v0.2.0"},
+		{Name: "bft", ModulePath: "github.com/ericsonweah/rawgo/primitives/bft", Version: "v0.2.0"},
 	}
 }
 
@@ -223,6 +225,22 @@ func (p *Pack) Attach(app *core.App) error {
 			return
 		}
 		rep := EvaluateSagaFleetSLA(req.Traces, req.Horizon, req.MaxLatencyMs, req.SettleDeadline)
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	}))
+
+	app.Router.Handle(http.MethodPost, "/_packs/ops/consensus/verify", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req ConsensusSafetyRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		rep, cErr := VerifyDistributedConsensusInvariants(req)
+		if cErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": cErr.Error()})
+			return
+		}
 		_ = rawhttp.JSON(w, http.StatusOK, rep)
 	}))
 	return nil

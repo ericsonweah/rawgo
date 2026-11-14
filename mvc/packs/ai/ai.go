@@ -50,6 +50,8 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "kripke", ModulePath: "github.com/ericsonweah/rawgo/primitives/kripke", Version: "v0.2.0"},
 		{Name: "belief", ModulePath: "github.com/ericsonweah/rawgo/primitives/belief", Version: "v0.2.0"},
 		{Name: "causal", ModulePath: "github.com/ericsonweah/rawgo/primitives/causal", Version: "v0.2.0"},
+		{Name: "gentzen", ModulePath: "github.com/ericsonweah/rawgo/primitives/gentzen", Version: "v0.2.0"},
+		{Name: "lattice", ModulePath: "github.com/ericsonweah/rawgo/primitives/lattice", Version: "v0.2.0"},
 	}
 }
 
@@ -116,6 +118,19 @@ func (p *Pack) Attach(app *core.App) error {
 	p.MCPHandler = mcp.NewHTTPHandler(mcpSrv, p.opts.MCPHTTPConfig)
 
 	app.Router.Mount("/_mcp", p.MCPHandler)
+	app.Router.Handle(http.MethodPost, "/_packs/ai/constructive-witness", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req ConstructivePolicyWitnessRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rep, wErr := VerifyConstructivePolicyWitness(req.BudgetCap, req.ProposedSpend)
+		if wErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": wErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	}))
 	app.Router.Handle(http.MethodGet, "/_packs/ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"pack":         "ai",

@@ -39,7 +39,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/belief v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/bem v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/benders v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/bft v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/bft v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/bicgstab v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/bitap v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/blossom v0.1.0 // indirect
@@ -113,7 +113,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/fvm v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/gametheory v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/gaussquad v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/gentzen v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/geo v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/geodb v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/glushkov v0.1.0 // indirect
@@ -137,7 +137,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/ica v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/image v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/imex v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/infogeo v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/infogeo v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ipa v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/johnson v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/journal v0.1.0 // indirect
@@ -149,7 +149,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/kolmogorov v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/kripke v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lanczos v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/lattice v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/lattice v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lbfgs v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lbm v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ldpc v0.1.0 // indirect
@@ -191,7 +191,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/opt v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/oram v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/orderbook v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/ot v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ot v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pade v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/parareal v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pareto v0.1.0 // indirect
@@ -200,7 +200,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/payment v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pdf v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pdhg v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/pdr v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pdr v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pegger v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/petri v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pgm v0.1.0 // indirect
@@ -252,7 +252,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/shapley v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sharding v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sim v0.3.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/sinkhorn v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sinkhorn v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sketch v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/smt v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/solver v0.1.0 // indirect

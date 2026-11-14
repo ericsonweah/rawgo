@@ -145,6 +145,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdSciCompInspect(args[1:], stdout, stderr)
 	case "saga-inspect":
 		return cmdSagaInspect(args[1:], stdout, stderr)
+	case "proof-inspect":
+		return cmdProofInspect(args[1:], stdout, stderr)
 	case "lsp":
 		return cmdLSP(args[1:], stdout, stderr)
 	case "typegen":
@@ -228,6 +230,7 @@ Commands:
   quant-inspect   Run Heston COS + LSM + Wasserstein DRO CVaR + EVT/Basel + Copula + Exact int64 Ledger self-test (--self-test | --json)
   scicomp-inspect Run HyperDual Hessian + Implicit LinearSolve/CholeskyLogDet + Pontryagin Adjoint + NUTS + Lyapunov self-test (--self-test | --json)
   saga-inspect    Run Girard ILL Sequent + Multiparty Session Projection + Quarantine Saga + MTL SLA self-test (--self-test | --json)
+  proof-inspect   Run v1.0.0 MLTT Dependent Types + Heyting/Galois + Exact/Unbalanced OT + InfoGeo + BFT/PDR self-test (--self-test | --json)
   lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
   typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
   dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)
@@ -292,6 +295,7 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"quant-inspect", "Run Heston COS + LSM + Wasserstein DRO CVaR + EVT/Basel + Copula + Exact int64 Ledger self-test"},
 		{"scicomp-inspect", "Run HyperDual Hessian + Implicit LinearSolve/CholeskyLogDet + Pontryagin Adjoint + NUTS + Lyapunov self-test"},
 		{"saga-inspect", "Run Girard ILL Sequent + Multiparty Session Projection + Quarantine Saga + MTL SLA self-test"},
+		{"proof-inspect", "Run v1.0.0 MLTT Dependent Types + Heyting/Galois + Exact/Unbalanced OT + InfoGeo + BFT/PDR self-test"},
 		{"lsp", "Start LSP 3.17 language server over stdio or run workspace template/.env diagnostics"},
 		{"typegen", "Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts"},
 		{"dev", "Run native OS watcher, incremental builder, and SSE/CSS live reload server"},

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	scicomppack "github.com/ericsonweah/rawgo/mvc/packs/scicomp"
+	"github.com/ericsonweah/rawgo/primitives/infogeo"
 	"github.com/ericsonweah/rawgo/primitives/sim"
 	"github.com/ericsonweah/rawgo/primitives/symplectic"
 	"github.com/ericsonweah/rawgo/primitives/tensor"
@@ -16,14 +17,15 @@ import (
 
 // SciCompManager coordinates Differentiable Scientific Computing (Forward Dual/HyperDual,
 // Implicit-Adjoint LinearSolve & CholeskyLogDet), Checkpointed Pontryagin ODE Adjoints,
-// Pure-Go Hoffman-Gelman NUTS/HMC Bayesian Calibration, and Benettin QR Symplectic Lyapunov
-// Chaos Diagnostics under App.CPUBudget admission control in RawGo MVC.
+// Pure-Go Hoffman-Gelman NUTS/HMC Bayesian Calibration, Benettin QR Symplectic Lyapunov Chaos
+// Diagnostics, and Riemannian Information Geometry under App.CPUBudget admission control in RawGo MVC.
 type SciCompManager struct {
-	app        *App
-	pack       *scicomppack.Pack
-	nutsRuns   atomic.Uint64
-	adjointRun atomic.Uint64
-	lyapRuns   atomic.Uint64
+	app         *App
+	pack        *scicomppack.Pack
+	nutsRuns    atomic.Uint64
+	adjointRun  atomic.Uint64
+	lyapRuns    atomic.Uint64
+	infoGeoRuns atomic.Uint64
 }
 
 func (m *SciCompManager) RunBayesianLinearNUTS(ctx context.Context, req scicomppack.BayesianLinearNUTSRequest) (*sim.MCMCResult, error) {
@@ -52,6 +54,14 @@ func (m *SciCompManager) RunSymplecticLyapunov(ctx context.Context, req symplect
 
 func (m *SciCompManager) RunGPMarginalGrad(ctx context.Context, req scicomppack.GPMarginalGradRequest) (*scicomppack.GPMarginalGradResult, error) {
 	return m.pack.RunGPMarginalGrad(ctx, req)
+}
+
+func (m *SciCompManager) RunInformationGeometryDiagnostics(ctx context.Context, req scicomppack.InfoGeoDiagnosticsRequest) (*scicomppack.InfoGeoDiagnosticsResult, error) {
+	res, err := m.pack.RunInformationGeometryDiagnostics(ctx, req)
+	if err == nil {
+		m.infoGeoRuns.Add(1)
+	}
+	return res, err
 }
 
 func writeMVCSciCompErr(w http.ResponseWriter, err error) {
@@ -130,6 +140,23 @@ func (a *App) configureSciCompIntegration() error {
 		_ = json.NewEncoder(w).Encode(res)
 	}))
 
+	a.Router.Post("/api/scicomp/infogeo", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req scicomppack.InfoGeoDiagnosticsRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		res, err := mgr.RunInformationGeometryDiagnostics(r.Context(), req)
+		if err != nil {
+			writeMVCSciCompErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
 	a.Router.Get("/_rawgo/scicomp/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _, hess, hdErr := tensor.HyperDualHessian(func(v []tensor.HyperDual) tensor.HyperDual {
 			return v[0].Exp().Mul(v[1].Cos())
@@ -138,14 +165,21 @@ func (a *App) configureSciCompIntegration() error {
 		vRes, vErr := symplectic.PropagateVariationalTangentMap(symplectic.VariationalRequest{
 			System: "kepler", Method: "yoshida4", Q0: kq0, P0: kp0, StepSize: 0.01, Steps: 50,
 		})
+		pyth, pErr := infogeo.VerifyAmariLegendrePythagoreanSimplex(
+			[]float64{0.50, 0.30, 0.20},
+			[]float64{0.20, 0.35, 0.45},
+			[]float64{1.0, 2.0, 4.0},
+		)
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"subsystem":                  "differentiable_scicomp_pontryagin_nuts_symplectic",
+			"subsystem":                  "differentiable_scicomp_pontryagin_nuts_symplectic_infogeo",
 			"nuts_runs":                  mgr.nutsRuns.Load(),
 			"adjoint_runs":               mgr.adjointRun.Load(),
 			"lyapunov_runs":              mgr.lyapRuns.Load(),
+			"infogeo_runs":               mgr.infoGeoRuns.Load(),
 			"hyperdual_hessian_self_ok":  hdErr == nil && len(hess) == 2,
 			"variational_symplectic_ok":  vErr == nil && vRes.SymplecticityVerified && vRes.LiouvilleVerified,
+			"infogeo_pythagorean_self_ok": pErr == nil && pyth.PythagoreanTheoremHolds,
 		})
 	}))
 	return nil

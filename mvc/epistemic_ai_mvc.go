@@ -12,18 +12,20 @@ import (
 )
 
 // EpistemicAIManager coordinates CEGAR Proof-Guarded MCP/AI tool verification (SMT QF_LRA/QF_LIA
-// Farkas certificates + Kripke KD deontic norms) and AGM conflict-aware RAG synthesis in RawGo MVC.
+// Farkas certificates + Kripke KD deontic norms), intuitionistic Martin-Lof Dependent Type Theory
+// (MLTT) + Heyting/Galois constructive policy witnesses, and AGM conflict-aware RAG synthesis in RawGo MVC.
 type EpistemicAIManager struct {
-	guardEvaluations atomic.Uint64
-	guardBlocks      atomic.Uint64
-	agmSyntheses     atomic.Uint64
+	guardEvaluations   atomic.Uint64
+	guardBlocks        atomic.Uint64
+	agmSyntheses       atomic.Uint64
+	constructiveChecks atomic.Uint64
 }
 
 // ProofGuardEvaluateRequest wraps a tool name, formal policy, and proposed argument map.
 type ProofGuardEvaluateRequest struct {
-	ToolName string                   `json:"tool_name"`
-	Policy   aipack.ProofGuardPolicy  `json:"policy"`
-	Args     map[string]any           `json:"args"`
+	ToolName string                  `json:"tool_name"`
+	Policy   aipack.ProofGuardPolicy `json:"policy"`
+	Args     map[string]any          `json:"args"`
 }
 
 func (m *EpistemicAIManager) EvaluateProofGuard(toolName string, policy aipack.ProofGuardPolicy, args map[string]any) (aipack.ProofGuardVerdict, error) {
@@ -43,6 +45,14 @@ func (m *EpistemicAIManager) SynthesizeAGMRAG(docs []aipack.EpistemicRAGDocument
 		m.agmSyntheses.Add(1)
 	}
 	return res, err
+}
+
+func (m *EpistemicAIManager) VerifyConstructivePolicyWitness(budgetCap, proposedSpend int) (aipack.ConstructivePolicyWitnessReport, error) {
+	rep, err := aipack.VerifyConstructivePolicyWitness(budgetCap, proposedSpend)
+	if err == nil {
+		m.constructiveChecks.Add(1)
+	}
+	return rep, err
 }
 
 func (a *App) configureEpistemicAIIntegration() error {
@@ -66,19 +76,37 @@ func (a *App) configureEpistemicAIIntegration() error {
 		_ = json.NewEncoder(w).Encode(res)
 	}))
 
+	a.Router.Post("/api/epistemic-ai/constructive-witness", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req aipack.ConstructivePolicyWitnessRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		res, err := mgr.VerifyConstructivePolicyWitness(req.BudgetCap, req.ProposedSpend)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
 	a.Router.Get("/_rawgo/epistemic-ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		farkasCheck, fErr := smt.SolveLRA(smt.BuildFarkasPortfolioGuardUnsatBenchmark())
 		ctdCheck, cErr := kripke.CheckDeonticKD(kripke.BuildChisholmCTDBenchmark())
 		palCheck, pErr := kripke.CheckEpistemicS5(kripke.BuildMuddyChildrenPALBenchmark(3, 2))
+		mlttCheck, mErr := aipack.VerifyConstructivePolicyWitness(10, 6)
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"subsystem":                 "epistemic_ai_cegar_and_agm_rag",
-			"guard_evaluations":         mgr.guardEvaluations.Load(),
-			"guard_blocks":              mgr.guardBlocks.Load(),
-			"agm_syntheses":             mgr.agmSyntheses.Load(),
-			"farkas_lra_self_test_ok":   fErr == nil && !farkasCheck.Satisfiable && farkasCheck.CertificateVerified,
-			"chisholm_ctd_self_test_ok": cErr == nil && ctdCheck.AllPropertiesHold && ctdCheck.AxiomDSerialVerified,
-			"muddy_s5_pal_self_test_ok": pErr == nil && palCheck.AllPropertiesHold && palCheck.S5EquivalenceVerified,
+			"subsystem":                   "epistemic_ai_cegar_mltt_heyting_and_agm_rag",
+			"guard_evaluations":           mgr.guardEvaluations.Load(),
+			"guard_blocks":                mgr.guardBlocks.Load(),
+			"agm_syntheses":               mgr.agmSyntheses.Load(),
+			"constructive_witness_checks": mgr.constructiveChecks.Load(),
+			"farkas_lra_self_test_ok":     fErr == nil && !farkasCheck.Satisfiable && farkasCheck.CertificateVerified,
+			"chisholm_ctd_self_test_ok":   cErr == nil && ctdCheck.AllPropertiesHold && ctdCheck.AxiomDSerialVerified,
+			"muddy_s5_pal_self_test_ok":   pErr == nil && palCheck.AllPropertiesHold && palCheck.S5EquivalenceVerified,
+			"mltt_heyting_self_test_ok":   mErr == nil && mlttCheck.Allowed && mlttCheck.HeytingIntuitionisticNonLEM && mlttCheck.HeytingGlivenkoVerified && mlttCheck.GaloisAbstractInterpSound,
 		})
 	}))
 	return nil

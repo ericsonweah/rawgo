@@ -957,6 +957,8 @@ func NewLabServer(listenAddr string) (*LabServer, error) {
 
 	srvCfg := unified.DefaultServerConfig()
 	srvCfg.Addr = listenAddr
+	srvCfg.HTTPConfig.ReadTimeout = 2 * time.Minute
+	srvCfg.HTTPConfig.WriteTimeout = 2 * time.Minute
 	srvCfg.ShutdownTimeout = 5 * time.Second
 	srv, err := unified.NewServer(srvCfg)
 	if err != nil {
@@ -1054,6 +1056,29 @@ func NewLabServer(listenAddr string) (*LabServer, error) {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(res)
+	})
+
+	rt.Post("/api/lab/frontier-v100", func(w http.ResponseWriter, r *http.Request) {
+		var req FrontierV100Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ls.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ls.seq++
+			req.RunID = fmt.Sprintf("v100-api-%d", ls.seq)
+		}
+		ls.mu.Unlock()
+		rep, err := ExecuteFrontierV100Suite("standalone", ls.Ledger, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
 	})
 
 	if err := srv.SetHTTPHandler(rt); err != nil {
