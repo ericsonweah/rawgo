@@ -1,11 +1,10 @@
-# `primitives/infogeo` — Zero-Dependency Information Geometry, Fisher Information Matrix, Natural Gradient Descent (`Amari`), & $f$-Divergence / $\alpha$-Geodesic Statistical Manifold Engine
+# `primitives/infogeo` — Zero-Dependency Information Geometry, SPD Riemannian Manifolds, Amari Legendre Duality & Natural Gradient Engine (`v0.2.0`)
 
-`primitives/infogeo` provides a self-contained, zero-dependency implementation of:
+`primitives/infogeo` provides a self-contained, zero-dependency statistical manifold & information geometry library:
 
-1. **Univariate & Multivariate Gaussian Statistical Manifold ($\mathcal{N}(\mu, \sigma^2)$)**:
-   - Exact Fisher Information Matrix $F(\mu, \sigma) = \text{diag}(1/\sigma^2, 2/\sigma^2)$ and closed-form Poincaré upper-half-plane Fisher-Rao geodesic distance:
-     $$d_{\text{FR}}\big((\mu_1, \sigma_1), (\mu_2, \sigma_2)\big) = \sqrt{2}\,\text{arccosh}\!\left(1 + \frac{(\mu_1 - \mu_2)^2 + 2(\sigma_1 - \sigma_2)^2}{4\sigma_1\sigma_2}\right)$$
-2. **Categorical Probability Simplex Manifold ($\Delta^{K-1}$)**:
-   - Bhattacharyya / Fisher-Rao geodesic distance $d_{\text{FR}}(p, q) = 2\arccos\!\left(\sum_i \sqrt{p_i q_i}\right)$, spherical Hellinger geodesic interpolation ($\alpha = 0$ Riemannian geodesic), and Amari $\alpha$-divergences $D^{(\alpha)}(p \parallel q)$.
-3. **Amari Natural Gradient Descent (`NaturalGradientStepGaussian`, `NaturalGradientStepSimplex`)**:
-   - Preconditions Euclidean parameter gradients by the inverse Fisher Information Metric $\tilde{\nabla} L(\theta) = F(\theta)^{-1} \nabla L(\theta)$ for parameterization-invariant optimization on statistical manifolds.
+1. **Univariate & Multivariate Gaussian Statistical Manifolds ($\mathcal{N}(\mu, \sigma^2)$ & $\mathcal{N}(\mu, \Sigma)$ — `v0.2.0`)**:
+   - Exact univariate Poincaré upper-half-plane Fisher-Rao geodesic distance and multivariate affine-invariant SPD Riemannian geodesic distance $d_{\mathrm{FR}}(\Sigma_1, \Sigma_2) = \sqrt{\frac{1}{2}\sum_i (\ln \lambda_i(\Sigma_1^{-1/2}\Sigma_2\Sigma_1^{-1/2}))^2}$, Riemannian matrix geometric mean / geodesic $\Sigma_1 \#_t \Sigma_2$, exact KL, symmetrized Jeffreys divergence, and Bhattacharyya distance.
+2. **Categorical Probability Simplex ($\Delta^{K-1}$) & Amari Dually Flat Legendre Geometry (`VerifyAmariLegendrePythagoreanSimplex` — `v0.2.0`)**:
+   - Spherical Fisher-Rao geodesic distance and interpolation, Amari $\alpha$-divergences $D^{(\alpha)}(p \parallel q)$, and exact Newton-Raphson exponential $I$-projection certifying **Amari's Generalized Pythagorean Theorem** $\mathrm{KL}(p \parallel r) = \mathrm{KL}(p \parallel q^*) + \mathrm{KL}(q^* \parallel r)$.
+3. **Coordinate-Invariant Amari Natural Gradient (`NaturalGradientStepGaussian`, `NaturalGradientStepSimplex`, `CompareNaturalVsEuclideanGaussianFit` — `v0.2.0`)**:
+   - Preconditions Euclidean parameter gradients by $F(\theta)^{-1} \nabla L(\theta)$ with certified Jacobian pushforward reparametrization invariance across $(\mu, \sigma)$ and $(\mu, \sigma^2)$.

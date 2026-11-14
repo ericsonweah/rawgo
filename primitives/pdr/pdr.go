@@ -294,14 +294,38 @@ func evalBoolExpr(e *boolExpr, env map[string]bool) (bool, error) {
 }
 
 type tseitinBuilder struct {
-	nextVar int
-	clauses [][]int
+	nextVar  int
+	clauses  [][]int
+	memo     map[[3]int]int
+	trueVar  int
+	falseVar int
+}
+
+func (tb *tseitinBuilder) resetMemo() {
+	tb.memo = nil
+	tb.trueVar = 0
+	tb.falseVar = 0
 }
 
 func (tb *tseitinBuilder) allocVar() int {
 	v := tb.nextVar
 	tb.nextVar++
 	return v
+}
+
+func (tb *tseitinBuilder) constLit(val bool) int {
+	if val {
+		if tb.trueVar == 0 {
+			tb.trueVar = tb.allocVar()
+			tb.addClause(tb.trueVar)
+		}
+		return tb.trueVar
+	}
+	if tb.falseVar == 0 {
+		tb.falseVar = tb.allocVar()
+		tb.addClause(-tb.falseVar)
+	}
+	return tb.falseVar
 }
 
 func (tb *tseitinBuilder) addClause(lits ...int) {
@@ -311,15 +335,12 @@ func (tb *tseitinBuilder) addClause(lits ...int) {
 }
 
 func (tb *tseitinBuilder) encode(e *boolExpr, varMap map[string]int) (int, error) {
+	if tb.memo == nil {
+		tb.memo = make(map[[3]int]int, 64)
+	}
 	switch e.kind {
 	case ekConst:
-		z := tb.allocVar()
-		if e.val {
-			tb.addClause(z)
-		} else {
-			tb.addClause(-z)
-		}
-		return z, nil
+		return tb.constLit(e.val), nil
 	case ekVar:
 		id, ok := varMap[e.name]
 		if !ok {
@@ -331,6 +352,12 @@ func (tb *tseitinBuilder) encode(e *boolExpr, varMap map[string]int) (int, error
 		if err != nil {
 			return 0, err
 		}
+		if tb.trueVar != 0 && sub == tb.trueVar {
+			return tb.constLit(false), nil
+		}
+		if tb.falseVar != 0 && sub == tb.falseVar {
+			return tb.constLit(true), nil
+		}
 		return -sub, nil
 	case ekAnd:
 		a, err := tb.encode(e.l, varMap)
@@ -341,11 +368,31 @@ func (tb *tseitinBuilder) encode(e *boolExpr, varMap map[string]int) (int, error
 		if err != nil {
 			return 0, err
 		}
+		if (tb.falseVar != 0 && (a == tb.falseVar || b == tb.falseVar)) || a == -b {
+			return tb.constLit(false), nil
+		}
+		if tb.trueVar != 0 && a == tb.trueVar {
+			return b, nil
+		}
+		if tb.trueVar != 0 && b == tb.trueVar {
+			return a, nil
+		}
+		if a == b {
+			return a, nil
+		}
+		if a > b {
+			a, b = b, a
+		}
+		key := [3]int{int(ekAnd), a, b}
+		if z, ok := tb.memo[key]; ok {
+			return z, nil
+		}
 		z := tb.allocVar()
 		// z <-> (a & b)
 		tb.addClause(-z, a)
 		tb.addClause(-z, b)
 		tb.addClause(z, -a, -b)
+		tb.memo[key] = z
 		return z, nil
 	case ekOr:
 		a, err := tb.encode(e.l, varMap)
@@ -356,11 +403,31 @@ func (tb *tseitinBuilder) encode(e *boolExpr, varMap map[string]int) (int, error
 		if err != nil {
 			return 0, err
 		}
+		if (tb.trueVar != 0 && (a == tb.trueVar || b == tb.trueVar)) || a == -b {
+			return tb.constLit(true), nil
+		}
+		if tb.falseVar != 0 && a == tb.falseVar {
+			return b, nil
+		}
+		if tb.falseVar != 0 && b == tb.falseVar {
+			return a, nil
+		}
+		if a == b {
+			return a, nil
+		}
+		if a > b {
+			a, b = b, a
+		}
+		key := [3]int{int(ekOr), a, b}
+		if z, ok := tb.memo[key]; ok {
+			return z, nil
+		}
 		z := tb.allocVar()
 		// z <-> (a | b)
 		tb.addClause(z, -a)
 		tb.addClause(z, -b)
 		tb.addClause(-z, a, b)
+		tb.memo[key] = z
 		return z, nil
 	case ekXor:
 		a, err := tb.encode(e.l, varMap)
@@ -371,11 +438,25 @@ func (tb *tseitinBuilder) encode(e *boolExpr, varMap map[string]int) (int, error
 		if err != nil {
 			return 0, err
 		}
+		if a == b {
+			return tb.constLit(false), nil
+		}
+		if a == -b {
+			return tb.constLit(true), nil
+		}
+		if a > b {
+			a, b = b, a
+		}
+		key := [3]int{int(ekXor), a, b}
+		if z, ok := tb.memo[key]; ok {
+			return z, nil
+		}
 		z := tb.allocVar()
 		tb.addClause(-z, -a, -b)
 		tb.addClause(-z, a, b)
 		tb.addClause(z, -a, b)
 		tb.addClause(z, a, -b)
+		tb.memo[key] = z
 		return z, nil
 	case ekImp:
 		a, err := tb.encode(e.l, varMap)
@@ -386,11 +467,16 @@ func (tb *tseitinBuilder) encode(e *boolExpr, varMap map[string]int) (int, error
 		if err != nil {
 			return 0, err
 		}
+		key := [3]int{int(ekImp), a, b}
+		if z, ok := tb.memo[key]; ok {
+			return z, nil
+		}
 		z := tb.allocVar()
 		// z <-> (!a | b)
 		tb.addClause(z, a)
 		tb.addClause(z, -b)
 		tb.addClause(-z, -a, b)
+		tb.memo[key] = z
 		return z, nil
 	case ekIff:
 		a, err := tb.encode(e.l, varMap)
@@ -401,11 +487,25 @@ func (tb *tseitinBuilder) encode(e *boolExpr, varMap map[string]int) (int, error
 		if err != nil {
 			return 0, err
 		}
+		if a == b {
+			return tb.constLit(true), nil
+		}
+		if a == -b {
+			return tb.constLit(false), nil
+		}
+		if a > b {
+			a, b = b, a
+		}
+		key := [3]int{int(ekIff), a, b}
+		if z, ok := tb.memo[key]; ok {
+			return z, nil
+		}
 		z := tb.allocVar()
 		tb.addClause(-z, -a, b)
 		tb.addClause(-z, a, -b)
 		tb.addClause(z, a, b)
 		tb.addClause(z, -a, -b)
+		tb.memo[key] = z
 		return z, nil
 	default:
 		return 0, ErrInvalidSystem
@@ -731,6 +831,7 @@ func Prove(spec SystemSpec) (ProveResult, error) {
 	// Build Tseitin CNFs over disjoint auxiliary variable ranges above 2n + m.
 	tb := &tseitinBuilder{nextVar: 2*n + m + 1}
 
+	tb.resetMemo()
 	startIdx := len(tb.clauses)
 	initRoot, err := tb.encode(initAST, stateVarMap)
 	if err != nil {
@@ -739,6 +840,7 @@ func Prove(spec SystemSpec) (ProveResult, error) {
 	initClauses := append([][]int(nil), tb.clauses[startIdx:]...)
 	initClauses = append(initClauses, []int{initRoot})
 
+	tb.resetMemo()
 	startIdx = len(tb.clauses)
 	propRoot, err := tb.encode(propAST, stateVarMap)
 	if err != nil {
@@ -753,6 +855,7 @@ func Prove(spec SystemSpec) (ProveResult, error) {
 	for i, sv := range spec.StateVars {
 		primedStateMap[sv] = primeShift + i + 1
 	}
+	tb.resetMemo()
 	startIdx = len(tb.clauses)
 	propPrimeRoot, err := tb.encode(propAST, primedStateMap)
 	if err != nil {
@@ -760,6 +863,7 @@ func Prove(spec SystemSpec) (ProveResult, error) {
 	}
 	badPrimeClauses := append(append([][]int(nil), tb.clauses[startIdx:]...), []int{-propPrimeRoot})
 
+	tb.resetMemo()
 	startIdx = len(tb.clauses)
 	for i := 0; i < n; i++ {
 		rhsLit, err := tb.encode(nextASTs[i], stateInputMap)

@@ -1,12 +1,14 @@
-# `primitives/lattice` — Zero-Dependency Algebraic Number Theory, Lenstra-Lenstra-Lovász (`LLL`) Basis Reduction, Babai Nearest-Plane CVP & Short Integer Solution (`SIS`) Collision Engine
+# `primitives/lattice` — Zero-Dependency Euclidean/Cryptographic Integer Lattices (`LLL`, `CVP`, `SIS`) & Order-Theoretic Complete Heyting Algebras, Knaster–Tarski Fixed Points & Galois Connections (`v0.2.0`)
 
-`primitives/lattice` provides a 100% zero-dependency Euclidean lattice geometry and cryptographic basis reduction subsystem for RawGo:
+`primitives/lattice` unifies both geometric/cryptographic integer lattice reduction and algebraic/order-theoretic complete lattice & Heyting semantics in 100% pure Go:
 
 1. **Gram-Schmidt Orthogonalization (`GramSchmidt`)**:
-   - Computes orthogonal vectors $\mathbf{b}^*_i = \mathbf{b}_i - \sum_{j < i} \mu_{i,j} \mathbf{b}^*_j$, squared norms $B_i = \|\mathbf{b}^*_i\|^2$, Gram-Schmidt coefficients $\mu_{i,j} = \frac{\langle \mathbf{b}_i, \mathbf{b}^*_j \rangle}{\langle \mathbf{b}^*_j, \mathbf{b}^*_j \rangle}$, lattice determinant $\det(\Lambda) = \prod_i \|\mathbf{b}^*_i\|$, and Hadamard orthogonality defect $\frac{\prod_i \|\mathbf{b}_i\|}{\det(\Lambda)}$.
+   - Computes orthogonal vectors $\mathbf{b}^*_i$, Gram-Schmidt coefficients $\mu_{i,j}$, lattice determinant $\det(\Lambda)$, and Hadamard orthogonality defect.
 2. **Lenstra-Lenstra-Lovász (`LLL`) Lattice Basis Reduction (`LLLReduce`)**:
-   - Performs polynomial-time lattice basis reduction with parameter $\delta \in (1/4, 1)$ (default $\delta = 0.75$), enforcing both the size-reduction condition $|\mu_{i,j}| \le \frac{1}{2}$ for $j < i$ and the Lovász condition $\|\mathbf{b}^*_k\|^2 \ge (\delta - \mu_{k,k-1}^2)\|\mathbf{b}^*_{k-1}\|^2$, while tracking the unimodular transformation matrix $\mathbf{U} \in \mathrm{GL}_n(\mathbb{Z})$ ($\det(\mathbf{U}) = \pm 1$) such that $\mathbf{B}_{\text{reduced}} = \mathbf{U}\mathbf{B}_{\text{initial}}$.
-3. **Babai Nearest-Plane Closest Vector Problem Solver (`BabaiNearestPlane`)**:
-   - Approximates the Closest Vector Problem (`CVP`) for any target vector $\mathbf{t} \in \mathbb{R}^d$ within exponential factor $2^{n/2}$ by iteratively projecting onto hyperplanes spanned by the LLL-reduced Gram-Schmidt basis.
-4. **Short Integer Solution (`SIS`) Modular Lattice Collision Finder (`FindSISShortVector`)**:
-   - Constructs the dual $q$-ary kernel lattice $\Lambda_q^\perp(\mathbf{A}) = \{ \mathbf{z} \in \mathbb{Z}^m : \mathbf{A}\mathbf{z} \equiv \mathbf{0} \pmod q \}$ via Hermite/modular kernel embedding and reduces it with `LLLReduce` to find short non-zero integer collision vectors $\mathbf{z} \neq \mathbf{0}$.
+   - Polynomial-time basis reduction enforcing size-reduction $|\mu_{i,j}| \le \frac{1}{2}$ and the Lovász condition $\|\mathbf{b}^*_k\|^2 \ge (\delta - \mu_{k,k-1}^2)\|\mathbf{b}^*_{k-1}\|^2$ while tracking unimodular $\mathbf{U} \in \mathrm{GL}_n(\mathbb{Z})$.
+3. **Babai Nearest-Plane CVP (`BabaiNearestPlane`) & Modular `SIS` Kernel Collisions (`FindSISShortVector`)**:
+   - Solves approximate `CVP` and finds short non-zero vectors $\mathbf{z} \in \Lambda_q^\perp(\mathbf{A})$ satisfying $\mathbf{A}\mathbf{z} \equiv \mathbf{0} \pmod q$.
+4. **Complete Lattices & Complete Heyting Algebras (`NewFiniteLattice`, `NewCompleteHeytingAlgebra`, `NewKripkeOpenSetHeytingAlgebra` — `v0.2.0`)**:
+   - Verifies poset & complete-lattice axioms, constructs exact Heyting residuation $(a \Rightarrow b) = \bigvee \{ c \mid c \wedge a \le b \}$ and intuitionistic pseudo-complements $\neg a = (a \Rightarrow \bot)$, separates intuitionistic logic from classical Boolean algebras via Kripke upward-closed topological opens ($U \vee \neg U \neq \top$ and $\neg\neg U \neq U$), and certifies Glivenko's Theorem ($\neg\neg(a \vee \neg a) = \top$) and Brouwer's Law ($\neg\neg\neg a = \neg a$).
+5. **Knaster–Tarski Fixed-Point Solver & Cousot–Cousot Galois Connections (`SolveKnasterTarskiFixedPoints`, `VerifyGaloisConnection` — `v0.2.0`)**:
+   - Computes least ($\mu F$) and greatest ($\nu F$) fixed points of monotone operators with exact Tarski pre/post-fixed-point duality checks, and certifies abstract-interpretation Galois connections $\alpha(c) \le_A a \iff c \le_C \gamma(a)$ with global fixed-point soundness $\alpha(\mu F_C) \le_A \mu F_A$.
