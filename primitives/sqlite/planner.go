@@ -1104,14 +1104,21 @@ func (e *Engine) deleteSingleRowWithDepth(
 }
 
 func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []NamedParam) (*QueryResult, error) {
+	hint := indexHintSpec{indexedBy: stmt.IndexedBy, notIndexed: stmt.NotIndexed}
 	tblLow := strings.ToLower(stmt.Table)
 	if vt := e.catalog.vtabs[tblLow]; vt != nil {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return nil, err
+		}
 		if isRTreeVTab(vt) {
 			return e.execUpdateRTree(ctx, vt, stmt, params)
 		}
 		return e.execUpdateFTS(ctx, vt, stmt, params)
 	}
 	if vs := e.catalog.views[tblLow]; vs != nil {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return nil, err
+		}
 		return e.execUpdateView(ctx, vs, stmt, params)
 	}
 	ts := e.catalog.tables[tblLow]
@@ -1141,7 +1148,7 @@ func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Name
 	}
 	var targets []matchedRow
 
-	rows, err := e.scanSingleTableWithFilter(ctx, ts, stmt.Alias, stmt.Where, params)
+	rows, err := e.scanSingleTableWithFilterHinted(ctx, ts, stmt.Alias, stmt.Where, params, nil, nil, hint)
 	if err != nil {
 		return nil, err
 	}
@@ -1221,14 +1228,21 @@ func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Name
 }
 
 func (e *Engine) execDelete(ctx context.Context, stmt *DeleteStmt, params []NamedParam) (*QueryResult, error) {
+	hint := indexHintSpec{indexedBy: stmt.IndexedBy, notIndexed: stmt.NotIndexed}
 	tblLow := strings.ToLower(stmt.Table)
 	if vt := e.catalog.vtabs[tblLow]; vt != nil {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return nil, err
+		}
 		if isRTreeVTab(vt) {
 			return e.execDeleteRTree(ctx, vt, stmt, params)
 		}
 		return e.execDeleteFTS(ctx, vt, stmt, params)
 	}
 	if vs := e.catalog.views[tblLow]; vs != nil {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return nil, err
+		}
 		return e.execDeleteView(ctx, vs, stmt, params)
 	}
 	ts := e.catalog.tables[tblLow]
@@ -1239,7 +1253,7 @@ func (e *Engine) execDelete(ctx context.Context, stmt *DeleteStmt, params []Name
 		return e.execDeleteWithoutRowID(ctx, ts, stmt, params)
 	}
 
-	rows, err := e.scanSingleTableWithFilter(ctx, ts, stmt.Alias, stmt.Where, params)
+	rows, err := e.scanSingleTableWithFilterHinted(ctx, ts, stmt.Alias, stmt.Where, params, nil, nil, hint)
 	if err != nil {
 		return nil, err
 	}
@@ -1719,7 +1733,28 @@ func validateSelectExprIdents(ec *evalContext, e Expr) error {
 				return err
 			}
 		}
-		return validateSelectExprIdents(ec, n.Filter)
+		if err := validateSelectExprIdents(ec, n.Filter); err != nil {
+			return err
+		}
+		for _, pe := range n.Spec.PartitionBy {
+			if err := validateSelectExprIdents(ec, pe); err != nil {
+				return err
+			}
+		}
+		for _, ob := range n.Spec.OrderBy {
+			if err := validateSelectExprIdents(ec, ob.Expr); err != nil {
+				return err
+			}
+		}
+		if n.Spec.Frame != nil {
+			if err := validateSelectExprIdents(ec, n.Spec.Frame.Start.Offset); err != nil {
+				return err
+			}
+			if err := validateSelectExprIdents(ec, n.Spec.Frame.End.Offset); err != nil {
+				return err
+			}
+		}
+		return nil
 	case *CaseExpr:
 		if err := validateSelectExprIdents(ec, n.Operand); err != nil {
 			return err
@@ -1814,9 +1849,14 @@ func (e *Engine) loadTableRef(
 		return b, filtered, nil
 	}
 
+	hint := indexHintSpec{indexedBy: ref.IndexedBy, notIndexed: ref.NotIndexed}
+
 	// Check active CTE scope first when unqualified (CTEs shadow catalog tables of the same name per SQLite rules).
 	if ref.Schema == "" && cteScope != nil {
 		if cte, ok := cteScope[strings.ToLower(ref.Name)]; ok {
+			if err := validateNonTableIndexHint(hint); err != nil {
+				return tableBinding{}, nil, err
+			}
 			b := tableBinding{
 				tableName: cte.name,
 				alias:     ref.Alias,
@@ -1861,6 +1901,9 @@ func (e *Engine) loadTableRef(
 	// Special handling for SELECT ... FROM [schema.]sqlite_schema / sqlite_master / sqlite_temp_schema.
 	lowRef := strings.ToLower(ref.Name)
 	if lowRef == "sqlite_schema" || lowRef == "sqlite_master" || lowRef == "sqlite_temp_schema" || lowRef == "sqlite_temp_master" {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return tableBinding{}, nil, err
+		}
 		ts := sqliteSchemaVirtualTable()
 		colNames := make([]string, len(ts.Columns))
 		for i, c := range ts.Columns {
@@ -1882,9 +1925,15 @@ func (e *Engine) loadTableRef(
 	}
 
 	if vt := relEng.catalog.vtabs[lowRef]; vt != nil {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return tableBinding{}, nil, err
+		}
 		ftsPred := singleWhere
 		if ftsPushdownWhere != nil {
 			ftsPred = ftsPushdownWhere
+		}
+		if hint.notIndexed {
+			ftsPred = nil
 		}
 		if isRTreeVTab(vt) {
 			return relEng.loadRTreeTableRef(ctx, vt, schName, ref.Alias, singleWhere, ftsPred, params, cteScope)
@@ -1893,6 +1942,9 @@ func (e *Engine) loadTableRef(
 	}
 
 	if vs := relEng.catalog.views[lowRef]; vs != nil {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return tableBinding{}, nil, err
+		}
 		return relEng.loadViewTableRef(ctx, vs, schName, ref.Alias, singleWhere, params, cteScope)
 	}
 
@@ -1916,7 +1968,7 @@ func (e *Engine) loadTableRef(
 		colIndex:   ts.ColIndex,
 	}
 	covSpec := buildSelectTableCoveringSpec(parentSelect, schName, ts, ref.Alias)
-	slices, err := relEng.scanSingleTableWithFilterCovering(ctx, ts, ref.Alias, singleWhere, params, cteScope, covSpec)
+	slices, err := relEng.scanSingleTableWithFilterHinted(ctx, ts, ref.Alias, singleWhere, params, cteScope, covSpec, hint)
 	if err != nil {
 		return tableBinding{}, nil, err
 	}
@@ -2011,12 +2063,8 @@ func (e *Engine) execSingleSelectQuery(
 
 	if stmt.From == nil {
 		workingRows = []*evalRow{{}}
-	} else {
-		var pushdownWhere Expr
-		if len(stmt.Joins) == 0 {
-			pushdownWhere = stmt.Where
-		}
-		firstBind, firstSlices, err := e.loadTableRef(ctx, stmt, *stmt.From, pushdownWhere, stmt.Where, params, cteScope)
+	} else if len(stmt.Joins) == 0 {
+		firstBind, firstSlices, err := e.loadTableRef(ctx, stmt, *stmt.From, stmt.Where, stmt.Where, params, cteScope)
 		if err != nil {
 			return nil, err
 		}
@@ -2025,153 +2073,11 @@ func (e *Engine) execSingleSelectQuery(
 		for i, s := range firstSlices {
 			workingRows[i] = &evalRow{slices: []rowSlice{s}}
 		}
-
-		// Execute JOINs sequentially (INNER, LEFT, CROSS)
-		for _, jc := range stmt.Joins {
-			if ctx != nil {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-			}
-			if jc.Right.IsTableFunc {
-				if !isJSONTableFuncName(jc.Right.Name) {
-					return nil, fmt.Errorf("%w: %s", ErrNoSuchTable, jc.Right.Name)
-				}
-				rBind := jsonTableFuncBinding(jc.Right)
-				outerBindings := bindings
-				bindings = append(bindings, rBind)
-				outerEC := &evalContext{
-					ctx:      ctx,
-					engine:   e,
-					params:   params,
-					bindings: outerBindings,
-					cteScope: cteScope,
-				}
-				joinEC := &evalContext{
-					ctx:      ctx,
-					engine:   e,
-					params:   params,
-					bindings: bindings,
-					cteScope: cteScope,
-				}
-				nullRight := rowSlice{
-					isNullRow: true,
-					values:    make([]Value, len(rBind.colNames)),
-				}
-				var joined []*evalRow
-				for _, lRow := range workingRows {
-					outerEC.row = lRow
-					rSlices, err := evalJSONTableFuncRows(outerEC, jc.Right)
-					if err != nil {
-						return nil, err
-					}
-					matchedAny := false
-					for _, rSlice := range rSlices {
-						candSlices := make([]rowSlice, len(lRow.slices)+1)
-						copy(candSlices, lRow.slices)
-						candSlices[len(lRow.slices)] = rSlice
-						cand := &evalRow{slices: candSlices}
-						if jc.On != nil {
-							joinEC.row = cand
-							onVal, err := evalExpr(joinEC, jc.On)
-							if err != nil {
-								return nil, err
-							}
-							if !isTruthyWhere(onVal) {
-								continue
-							}
-						}
-						matchedAny = true
-						joined = append(joined, cand)
-					}
-					if !matchedAny && jc.Type == JoinLeft {
-						candSlices := make([]rowSlice, len(lRow.slices)+1)
-						copy(candSlices, lRow.slices)
-						candSlices[len(lRow.slices)] = nullRight
-						joined = append(joined, &evalRow{slices: candSlices})
-					}
-				}
-				workingRows = joined
-				continue
-			}
-
-			var joinFTSPred Expr
-			if jc.Type == JoinLeft {
-				joinFTSPred = jc.On
-			} else {
-				joinFTSPred = combineAndExpr(jc.On, stmt.Where)
-			}
-			rBind, rSlices, err := e.loadTableRef(ctx, stmt, jc.Right, nil, joinFTSPred, params, cteScope)
-			if err != nil {
-				return nil, err
-			}
-			bindings = append(bindings, rBind)
-			var joined []*evalRow
-			joinEC := &evalContext{
-				ctx:      ctx,
-				engine:   e,
-				params:   params,
-				bindings: bindings,
-				cteScope: cteScope,
-			}
-
-			nullRight := rowSlice{
-				isNullRow: true,
-				values:    make([]Value, len(rBind.colNames)),
-			}
-
-			for _, lRow := range workingRows {
-				matchedAny := false
-				for _, rSlice := range rSlices {
-					candSlices := make([]rowSlice, len(lRow.slices)+1)
-					copy(candSlices, lRow.slices)
-					candSlices[len(lRow.slices)] = rSlice
-					cand := &evalRow{slices: candSlices}
-
-					if jc.On != nil {
-						joinEC.row = cand
-						onVal, err := evalExpr(joinEC, jc.On)
-						if err != nil {
-							return nil, err
-						}
-						if !isTruthyWhere(onVal) {
-							continue
-						}
-					}
-					matchedAny = true
-					joined = append(joined, cand)
-				}
-				if !matchedAny && jc.Type == JoinLeft {
-					candSlices := make([]rowSlice, len(lRow.slices)+1)
-					copy(candSlices, lRow.slices)
-					candSlices[len(lRow.slices)] = nullRight
-					joined = append(joined, &evalRow{slices: candSlices})
-				}
-			}
-			workingRows = joined
-		}
-
-		// Apply post-JOIN WHERE filter (if not already pushed down on single table)
-		if stmt.Where != nil && len(stmt.Joins) > 0 {
-			whereEC := &evalContext{
-				ctx:      ctx,
-				engine:   e,
-				params:   params,
-				bindings: bindings,
-				cteScope: cteScope,
-			}
-			filtered := make([]*evalRow, 0, len(workingRows))
-			for _, r := range workingRows {
-				whereEC.row = r
-				v, err := evalExpr(whereEC, stmt.Where)
-				if err != nil {
-					return nil, err
-				}
-				if isTruthyWhere(v) {
-					filtered = append(filtered, r)
-				}
-			}
-			workingRows = filtered
+	} else {
+		var err error
+		bindings, workingRows, err = e.execSelectFromAndJoins(ctx, stmt, params, cteScope)
+		if err != nil {
+			return nil, err
 		}
 	}
 

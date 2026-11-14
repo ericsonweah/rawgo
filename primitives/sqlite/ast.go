@@ -245,6 +245,8 @@ type TableRef struct {
 	Schema        string
 	Name          string
 	Alias         string
+	IndexedBy     string
+	NotIndexed    bool
 	Subquery      *SelectStmt
 	IsTableFunc   bool
 	TableFuncArgs []Expr
@@ -259,9 +261,10 @@ const (
 )
 
 type JoinClause struct {
-	Type  JoinType
-	Right TableRef
-	On    Expr
+	Type        JoinType
+	PinnedOrder bool
+	Right       TableRef
+	On          Expr
 }
 
 type OrderByItem struct {
@@ -345,6 +348,8 @@ type UpdateStmt struct {
 	Schema      string
 	Table       string
 	Alias       string
+	IndexedBy   string
+	NotIndexed  bool
 	Assignments []Assignment
 	Where       Expr
 	Returning   []SelectItem
@@ -353,11 +358,13 @@ type UpdateStmt struct {
 func (*UpdateStmt) stmtNode() {}
 
 type DeleteStmt struct {
-	Schema    string
-	Table     string
-	Alias     string
-	Where     Expr
-	Returning []SelectItem
+	Schema     string
+	Table      string
+	Alias      string
+	IndexedBy  string
+	NotIndexed bool
+	Where      Expr
+	Returning  []SelectItem
 }
 
 func (*DeleteStmt) stmtNode() {}

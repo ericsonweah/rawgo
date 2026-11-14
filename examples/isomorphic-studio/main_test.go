@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
 	"github.com/ericsonweah/rawgo/primitives/live"
 	"github.com/ericsonweah/rawgo/primitives/mail"
 	"github.com/ericsonweah/rawgo/primitives/queue"
@@ -998,5 +999,43 @@ func TestIsomorphicStudioUpgradeWorkflow2_HybridSQLiteRawMongoChangesetPlanRecon
 		t.Fatalf("timed out waiting for reopened queue WAL to execute persisted job %s", persistedJob.ID)
 	}
 }
+
+func TestIsomorphicStudioExportOpsBundleAndHotBackupPrune(t *testing.T) {
+	ctx := context.Background()
+	bundleDir := filepath.Join(t.TempDir(), "studio-ops-bundle")
+	res, pub, err := ExportOpsBundle(bundleDir)
+	if err != nil {
+		t.Fatalf("ExportOpsBundle: %v", err)
+	}
+	if err := deploy.VerifyProductionBundle(res.OutputDir, pub); err != nil {
+		t.Fatalf("VerifyProductionBundle: %v", err)
+	}
+	unitBytes, err := os.ReadFile(res.SystemdUnitPath)
+	if err != nil {
+		t.Fatalf("read systemd unit: %v", err)
+	}
+	if !strings.Contains(string(unitBytes), "NoNewPrivileges=yes") || !strings.Contains(string(unitBytes), "ProtectSystem=strict") {
+		t.Fatalf("expected hardened systemd unit directives, got:\n%s", string(unitBytes))
+	}
+
+	// Verify scheduled SQLite online hot backup + retention pruning on StudioApp.
+	studio, err := NewStudioApp(ctx, t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("NewStudioApp: %v", err)
+	}
+	defer func() { _ = studio.App.Shutdown(ctx) }()
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	for i := 0; i < 4; i++ {
+		_, pruneRes, bErr := studio.App.SQLite.BackupAndPrune(ctx, filepath.Join(studio.App.DataDir, "studio_hybrid.sqlite"), backupDir, 2)
+		if bErr != nil {
+			t.Fatalf("BackupAndPrune(%d): %v", i, bErr)
+		}
+		if i >= 2 && len(pruneRes.Retained) != 2 {
+			t.Fatalf("expected BackupAndPrune keepLast=2 to retain 2 snapshots, got %+v", pruneRes)
+		}
+	}
+}
+
 
 

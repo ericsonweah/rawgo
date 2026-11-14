@@ -16,6 +16,7 @@ import (
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 	"github.com/ericsonweah/rawgo/primitives/queue"
 	"github.com/ericsonweah/rawgo/primitives/realtime"
+	"github.com/ericsonweah/rawgo/primitives/router"
 	"github.com/ericsonweah/rawgo/primitives/search"
 	"github.com/ericsonweah/rawgo/primitives/store"
 	rawtcp "github.com/ericsonweah/rawgo/primitives/tcp"
@@ -2305,15 +2306,86 @@ func (app *App) configureUnifiedIntegration() error {
 
 	app.Router.Get("/_rawgo/unified/subprocess-pools", func(w http.ResponseWriter, _ *http.Request) {
 		snaps := app.SubprocessPoolsSnapshot()
+		workerStats, lastReaped := app.SubprocessPoolsResourceDetails()
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"version": rawunified.Version,
-			"count":   len(snaps),
-			"pools":   snaps,
+			"ok":               true,
+			"version":          rawunified.Version,
+			"count":            len(snaps),
+			"pools":            snaps,
+			"worker_resources": workerStats,
+			"last_reaped":      lastReaped,
 		})
 	}).Name("unified.subprocess_pools.status")
 
+	app.Router.Get("/_rawgo/unified/adaptive-limiters", func(w http.ResponseWriter, _ *http.Request) {
+		snaps := app.AdaptiveLimitersSnapshot()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"version":  rawunified.Version,
+			"count":    len(snaps),
+			"limiters": snaps,
+		})
+	}).Name("unified.adaptive_limiters.status")
+
 	return nil
+}
+
+// NewAdaptiveConcurrencyLimiter constructs a zero-goroutine RTT-driven
+// *rawunified.AdaptiveConcurrencyLimiter (AlgorithmVegas or AlgorithmGradient2) and
+// registers it under name for /_rawgo/unified/adaptive-limiters observability.
+func (app *App) NewAdaptiveConcurrencyLimiter(name string, cfg rawunified.AdaptiveConcurrencyConfig) *rawunified.AdaptiveConcurrencyLimiter {
+	lim := rawunified.NewAdaptiveConcurrencyLimiter(cfg)
+	app.RegisterAdaptiveConcurrencyLimiter(name, lim)
+	return lim
+}
+
+// RegisterAdaptiveConcurrencyLimiter registers an existing *rawunified.AdaptiveConcurrencyLimiter
+// under name for diagnostic inspection on /_rawgo/unified/adaptive-limiters.
+func (app *App) RegisterAdaptiveConcurrencyLimiter(name string, limiter *rawunified.AdaptiveConcurrencyLimiter) {
+	if app == nil || limiter == nil {
+		return
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "default"
+	}
+	app.adaptiveLimitersMu.Lock()
+	if app.adaptiveLimiters == nil {
+		app.adaptiveLimiters = make(map[string]*rawunified.AdaptiveConcurrencyLimiter)
+	}
+	app.adaptiveLimiters[clean] = limiter
+	app.adaptiveLimitersMu.Unlock()
+}
+
+// AdaptiveConcurrencyMiddleware wraps a router route or group with limiter.WrapHTTP,
+// registering limiter under name when non-empty.
+func (app *App) AdaptiveConcurrencyMiddleware(name string, limiter *rawunified.AdaptiveConcurrencyLimiter) router.Middleware {
+	if limiter == nil {
+		limiter = rawunified.NewAdaptiveConcurrencyLimiter(rawunified.DefaultAdaptiveConcurrencyConfig())
+	}
+	if app != nil && strings.TrimSpace(name) != "" {
+		app.RegisterAdaptiveConcurrencyLimiter(name, limiter)
+	}
+	return func(next http.Handler) http.Handler {
+		return limiter.WrapHTTP(next)
+	}
+}
+
+// AdaptiveLimitersSnapshot returns lock-free point-in-time snapshots of all registered
+// AdaptiveConcurrencyLimiter instances keyed by name.
+func (app *App) AdaptiveLimitersSnapshot() map[string]rawunified.AdaptiveConcurrencySnapshot {
+	out := make(map[string]rawunified.AdaptiveConcurrencySnapshot)
+	if app == nil {
+		return out
+	}
+	app.adaptiveLimitersMu.RLock()
+	defer app.adaptiveLimitersMu.RUnlock()
+	for name, lim := range app.adaptiveLimiters {
+		if lim != nil {
+			out[name] = lim.Snapshot()
+		}
+	}
+	return out
 }
 
 // NewSubprocessPool constructs a validated *rawunified.SubprocessExecutionPool using the
@@ -2362,6 +2434,31 @@ func (app *App) SubprocessPoolsSnapshot() []rawunified.SubprocessPoolSnapshot {
 		out[i] = p.Snapshot()
 	}
 	return out
+}
+
+// SubprocessPoolsResourceDetails returns per-worker OS/cgroup v2 resource statistics and
+// the most recently reaped worker telemetry for each registered SubprocessExecutionPool.
+func (app *App) SubprocessPoolsResourceDetails() (map[string][]rawunified.SubprocessWorkerResourceStats, map[string]rawunified.SubprocessWorkerResourceStats) {
+	workers := make(map[string][]rawunified.SubprocessWorkerResourceStats)
+	reaped := make(map[string]rawunified.SubprocessWorkerResourceStats)
+	if app == nil {
+		return workers, reaped
+	}
+	app.subprocessPoolsMu.Lock()
+	pools := append([]*rawunified.SubprocessExecutionPool(nil), app.subprocessPools...)
+	app.subprocessPoolsMu.Unlock()
+
+	for i, p := range pools {
+		if p == nil {
+			continue
+		}
+		key := fmt.Sprintf("pool_%d", i)
+		workers[key] = p.WorkerResourceStats()
+		if last, ok := p.LastReapedWorkerStats(); ok {
+			reaped[key] = last
+		}
+	}
+	return workers, reaped
 }
 
 func (app *App) shutdownSubprocessPools(ctx context.Context) error {

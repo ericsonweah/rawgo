@@ -6,7 +6,10 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -25,6 +28,7 @@ import (
 	"github.com/ericsonweah/rawgo/mvc"
 	"github.com/ericsonweah/rawgo/primitives/access"
 	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
 	"github.com/ericsonweah/rawgo/primitives/router"
 	"github.com/ericsonweah/rawgo/primitives/security"
 	"github.com/ericsonweah/rawgo/primitives/store"
@@ -503,14 +507,64 @@ func runDemo(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
+// ExportOpsBundle synthesizes and Ed25519-signs a hardened containerless systemd, backup timer,
+// macOS launchd, and 0600 .env.example production operations bundle for RawGo Enterprise Credit Desk.
+func ExportOpsBundle(outDir string) (*deploy.ProductionBundleResult, ed25519.PublicKey, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := deploy.SynthesizeProductionBundle(outDir, deploy.ProductionBundleSpec{
+		ServiceName:        "rawgo-credit-desk",
+		Description:        "RawGo Enterprise Credit Desk — Basel Risk, Double-Entry Ledger & Multiprotocol Server",
+		BinaryPath:         "/opt/rawgo/rawgo-credit-desk/bin/enterprise-credit-desk",
+		WorkingDir:         "/opt/rawgo/rawgo-credit-desk",
+		DataDir:            "/var/lib/rawgo-credit-desk",
+		BackupDir:          "/var/backups/rawgo-credit-desk",
+		ListenAddr:         "127.0.0.1:8096",
+		ServiceUser:        "rawgo",
+		ServiceGroup:       "rawgo",
+		MemoryMaxMB:        1024,
+		CPUQuotaPercent:    400,
+		MaxOpenFiles:       65536,
+		EnableMTLS:         true,
+		BackupCronSchedule: "*-*-* *:00/15:00",
+		BackupKeepLast:     24,
+		EnvDefaults: map[string]string{
+			"APP_ENV":    "production",
+			"APP_SECRET": "REPLACE_WITH_64_HEX_CREDIT_DESK_SECRET",
+		},
+		SigningPrivateKey: priv,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := deploy.VerifyProductionBundle(res.OutputDir, pub); err != nil {
+		return nil, nil, err
+	}
+	return res, pub, nil
+}
+
 func main() {
 	var (
-		demoMode = flag.Bool("demo", false, "Run self-contained standalone + MVC parity demonstration and exit 0")
-		addr     = flag.String("addr", "127.0.0.1:8096", "Bind host:port for server mode")
-		dataDir  = flag.String("data-dir", "", "Optional persistent data directory for MVC mode")
-		mode     = flag.String("mode", "mvc", "Server composition mode: 'mvc' or 'standalone'")
+		demoMode           = flag.Bool("demo", false, "Run self-contained standalone + MVC parity demonstration and exit 0")
+		exportOpsBundleDir = flag.String("export-ops-bundle", "", "Synthesize & Ed25519-verify a containerless production ops bundle into <dir> and exit 0")
+		addr               = flag.String("addr", "127.0.0.1:8096", "Bind host:port for server mode")
+		dataDir            = flag.String("data-dir", "", "Optional persistent data directory for MVC mode")
+		mode               = flag.String("mode", "mvc", "Server composition mode: 'mvc' or 'standalone'")
 	)
 	flag.Parse()
+
+	if strings.TrimSpace(*exportOpsBundleDir) != "" {
+		res, pub, err := ExportOpsBundle(*exportOpsBundleDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "enterprise-credit-desk --export-ops-bundle failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Exported & verified Enterprise Credit Desk ops bundle in %s (pubkey=%s, files=%d)\n",
+			res.OutputDir, hex.EncodeToString(pub), len(res.FileDigests))
+		return
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

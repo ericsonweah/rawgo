@@ -15,10 +15,13 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"html"
 	"html/template"
@@ -36,6 +39,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/access"
 	"github.com/ericsonweah/rawgo/primitives/auth"
 	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
 	"github.com/ericsonweah/rawgo/primitives/event"
 	"github.com/ericsonweah/rawgo/primitives/live"
 	"github.com/ericsonweah/rawgo/primitives/mail"
@@ -1574,7 +1578,58 @@ const studioClientJS = `
 })();
 `
 
+// ExportOpsBundle synthesizes and Ed25519-signs a hardened containerless systemd, SQLite backup timer,
+// macOS launchd, and 0600 .env.example production operations bundle for RawGo Isomorphic Studio.
+func ExportOpsBundle(outDir string) (*deploy.ProductionBundleResult, ed25519.PublicKey, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := deploy.SynthesizeProductionBundle(outDir, deploy.ProductionBundleSpec{
+		ServiceName:        "rawgo-isomorphic-studio",
+		Description:        "RawGo Isomorphic Studio — Shared Blade SSR/Hydration, Live & SDSPA Production Service",
+		BinaryPath:         "/opt/rawgo/rawgo-isomorphic-studio/bin/isomorphic-studio",
+		WorkingDir:         "/opt/rawgo/rawgo-isomorphic-studio",
+		DataDir:            "/var/lib/rawgo-isomorphic-studio",
+		BackupDir:          "/var/backups/rawgo-isomorphic-studio",
+		ListenAddr:         "127.0.0.1:8095",
+		ServiceUser:        "rawgo",
+		ServiceGroup:       "rawgo",
+		MemoryMaxMB:        512,
+		CPUQuotaPercent:    200,
+		MaxOpenFiles:       65536,
+		EnableMTLS:         false,
+		BackupCronSchedule: "*-*-* *:00/30:00",
+		BackupKeepLast:     12,
+		EnvDefaults: map[string]string{
+			"APP_ENV":    "production",
+			"APP_SECRET": "REPLACE_WITH_64_HEX_STUDIO_SECRET",
+		},
+		SigningPrivateKey: priv,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := deploy.VerifyProductionBundle(res.OutputDir, pub); err != nil {
+		return nil, nil, err
+	}
+	return res, pub, nil
+}
+
 func main() {
+	exportOpsBundleDir := flag.String("export-ops-bundle", "", "Synthesize & Ed25519-verify a containerless production ops bundle into <dir> and exit 0")
+	flag.Parse()
+
+	if strings.TrimSpace(*exportOpsBundleDir) != "" {
+		res, pub, err := ExportOpsBundle(*exportOpsBundleDir)
+		if err != nil {
+			log.Fatalf("export-ops-bundle failed: %v", err)
+		}
+		fmt.Printf("Exported & verified Isomorphic Studio ops bundle in %s (pubkey=%s, files=%d)\n",
+			res.OutputDir, hex.EncodeToString(pub), len(res.FileDigests))
+		return
+	}
+
 	ctx := context.Background()
 	miniMongo, err := rawmongo.StartMiniMongo()
 	if err != nil {

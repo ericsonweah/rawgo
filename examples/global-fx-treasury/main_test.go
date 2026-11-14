@@ -1,0 +1,421 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
+)
+
+func signES256CompactJWS(t testing.TB, priv *ecdsa.PrivateKey, header, payload map[string]any) string {
+	t.Helper()
+	hdrJSON, _ := json.Marshal(header)
+	payJSON, _ := json.Marshal(payload)
+	signingInput := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(payJSON)
+	digest := sha256.Sum256([]byte(signingInput))
+	rInt, sInt, err := ecdsa.Sign(rand.Reader, priv, digest[:])
+	if err != nil {
+		t.Fatalf("ecdsa.Sign: %v", err)
+	}
+	sig := make([]byte, 64)
+	rb := rInt.Bytes()
+	sb := sInt.Bytes()
+	copy(sig[32-len(rb):32], rb)
+	copy(sig[64-len(sb):64], sb)
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func ecJWK(pub *ecdsa.PublicKey, kid string) map[string]any {
+	xb := make([]byte, 32)
+	yb := make([]byte, 32)
+	rx := pub.X.Bytes()
+	ry := pub.Y.Bytes()
+	copy(xb[32-len(rx):], rx)
+	copy(yb[32-len(ry):], ry)
+	out := map[string]any{
+		"kty": "EC",
+		"crv": "P-256",
+		"x":   base64.RawURLEncoding.EncodeToString(xb),
+		"y":   base64.RawURLEncoding.EncodeToString(yb),
+		"use": "sig",
+		"alg": "ES256",
+	}
+	if kid != "" {
+		out["kid"] = kid
+	}
+	return out
+}
+
+func makeDPoPProof(t testing.TB, priv *ecdsa.PrivateKey, htm, htu, accessToken string) string {
+	t.Helper()
+	var jtiBuf [16]byte
+	_, _ = rand.Read(jtiBuf[:])
+	claims := map[string]any{
+		"htm": htm,
+		"htu": htu,
+		"iat": time.Now().UTC().Unix(),
+		"jti": base64.RawURLEncoding.EncodeToString(jtiBuf[:]),
+	}
+	if accessToken != "" {
+		sum := sha256.Sum256([]byte(accessToken))
+		claims["ath"] = base64.RawURLEncoding.EncodeToString(sum[:])
+	}
+	jwk := ecJWK(&priv.PublicKey, "")
+	delete(jwk, "use")
+	delete(jwk, "alg")
+	return signES256CompactJWS(t, priv, map[string]any{
+		"typ": "dpop+jwt",
+		"alg": "ES256",
+		"jwk": jwk,
+	}, claims)
+}
+
+func TestGlobalFXTreasuryDemoStandaloneMVCParityAndMultiprotocol(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var buf bytes.Buffer
+	if err := runDemo(ctx, &buf); err != nil {
+		t.Fatalf("runDemo failed: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"=== RawGo Global FX Treasury & CLS Atomic PvP Showcase ===",
+		"HTTP + WS + FXTK TCP + FXUDP",
+		"CLS Atomic PvP Clearing      : Settled=3 | Guardrailed Abort=1 | Herstatt Exposure=0 | TrialBalances=true",
+		"Standalone <-> MVC Parity    : BIT-EXACT VERIFIED",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in runDemo output, got:\n%s", want, out)
+		}
+	}
+}
+
+func TestGlobalFXTreasuryFAPI2JARPARRARDPoPTradeExecutionAndIsomorphicBlade(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+
+	var mvcTreasury *FXTreasuryMVCApp
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mvcTreasury.App.Router.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	var err error
+	mvcTreasury, err = NewFXTreasuryMVCApp(ctx, filepath.Join(tmpDir, "data"), srv.URL)
+	if err != nil {
+		t.Fatalf("NewFXTreasuryMVCApp: %v", err)
+	}
+	defer func() { _ = mvcTreasury.App.Shutdown(ctx) }()
+
+	// 1. Verify Blade SSR blotter renders <x-fx-ticket>, null-safe fallback, @markdown sanitization, and lossless JPY/USD PortableMoney.
+	resp, err := http.Get(srv.URL + "/treasury/blotter")
+	if err != nil {
+		t.Fatalf("GET /treasury/blotter: %v", err)
+	}
+	blotterHTMLBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	blotterHTML := string(blotterHTMLBytes)
+	if resp.StatusCode != http.StatusOK ||
+		!strings.Contains(blotterHTML, "Chief Dealer: Elena Vance") ||
+		!strings.Contains(blotterHTML, `data-fx-pair="USD/JPY"`) ||
+		!strings.Contains(blotterHTML, "Zero Herstatt Settlement Risk Verified") ||
+		strings.Contains(blotterHTML, "javascript:alert(1)") {
+		t.Fatalf("unexpected /treasury/blotter HTML:\n%s", blotterHTML)
+	}
+
+	anonResp, err := http.Get(srv.URL + "/treasury/blotter?anonymous=1")
+	if err != nil {
+		t.Fatalf("GET /treasury/blotter?anonymous=1: %v", err)
+	}
+	anonBytes, _ := io.ReadAll(anonResp.Body)
+	_ = anonResp.Body.Close()
+	if !strings.Contains(string(anonBytes), "Chief Dealer: Unassigned FX Dealer") {
+		t.Fatalf("expected null-safe fallback on anonymous blotter, got:\n%s", string(anonBytes))
+	}
+
+	// 2. Verify SQLite v0.7.0 database integrity & cost-based join reordering + GROUPS window analytics.
+	rep, err := sqlite.InspectFile(mvcTreasury.SQLitePath)
+	if err != nil || !rep.IntegrityOK || len(rep.Stat1Entries) == 0 {
+		t.Fatalf("SQLite InspectFile failed: rep=%+v err=%v", rep, err)
+	}
+	if !strings.Contains(mvcTreasury.Book.JoinExplainFirstStep, "fx_deals") {
+		t.Fatalf("expected SQLite v0.7.0 cost-based join optimizer to pick selective fx_deals first, got %q", mvcTreasury.Book.JoinExplainFirstStep)
+	}
+	if len(mvcTreasury.Book.AnalyticsRows) != 3 {
+		t.Fatalf("expected 3 settled deals in SQLite GROUPS analytics, got %+v", mvcTreasury.Book.AnalyticsRows)
+	}
+
+	// 3. Execute full FAPI 2.0 RFC 9101 JAR + RFC 9126 PAR + RFC 9396 RAR + RFC 9449 DPoP institutional FX PvP trade!
+	hash, _ := mvcTreasury.App.Auth.Hasher().HashContext(ctx, "TreasuryPassphrase!2026")
+	_ = mvcTreasury.App.Auth.Store().CreateAccount(ctx, &auth.Account{
+		ID:            "fx-dealer-77",
+		Email:         "elena.vance@treasury.rawgo.local",
+		EmailVerified: true,
+		DisplayName:   "Elena Vance",
+		PasswordHash:  hash,
+		Status:        auth.StatusActive,
+		Roles:         []string{"fx_chief_dealer"},
+		CreatedAt:     time.Now().UTC(),
+		UpdatedAt:     time.Now().UTC(),
+	})
+
+	jarKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	dpopKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	redirectURI := "http://127.0.0.1:18999/cb"
+
+	if err := mvcTreasury.App.OAuth2Server.RegisterClient(auth.OAuthClientConfig{
+		ClientID:                  "cls-fx-workstation",
+		Public:                    true,
+		RedirectURIs:              []string{redirectURI},
+		AllowedGrantTypes:         []string{auth.GrantTypeAuthorizationCode},
+		AllowedScopes:             []string{"openid", "fx:settle"},
+		JWKS:                      []map[string]any{ecJWK(&jarKey.PublicKey, "cls-jar-1")},
+		RequireSignedRequestObject: true,
+		AuthorizationDetailsTypes: []string{"fx_pvp_settlement"},
+	}); err != nil {
+		t.Fatalf("RegisterClient: %v", err)
+	}
+
+	verifier := "cls-fx-workstation-pkce-verifier-0123456789abcdef012345"
+	challenge := auth.ComputePKCES256Challenge(verifier)
+	now := time.Now().UTC()
+	rarGrant := []map[string]any{
+		{
+			"type":               "fx_pvp_settlement",
+			"actions":            []string{"quote", "settle"},
+			"locations":          []string{srv.URL + "/api/treasury/pvp/execute"},
+			"sellCurrency":       "EUR",
+			"buyCurrency":        "USD",
+			"maxSellAmountMinor": 500_000_00, // 500,000.00 EUR cap
+			"counterpartyBIC":    "DEUTDEFFXXX",
+		},
+	}
+
+	jarToken := signES256CompactJWS(t, jarKey, map[string]any{
+		"typ": "oauth-authz-req+jwt",
+		"alg": "ES256",
+		"kid": "cls-jar-1",
+	}, map[string]any{
+		"iss":                   "cls-fx-workstation",
+		"aud":                   srv.URL,
+		"client_id":             "cls-fx-workstation",
+		"response_type":         "code",
+		"redirect_uri":          redirectURI,
+		"scope":                 "openid fx:settle",
+		"code_challenge":        challenge,
+		"code_challenge_method": "S256",
+		"authorization_details": rarGrant,
+		"iat":                   now.Unix(),
+		"nbf":                   now.Unix(),
+		"exp":                   now.Add(5 * time.Minute).Unix(),
+		"jti":                   "jar-cls-trade-001",
+	})
+
+	parReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/oauth/par", strings.NewReader(url.Values{
+		"client_id": {"cls-fx-workstation"},
+		"request":   {jarToken},
+	}.Encode()))
+	parReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	parReq.Header.Set("DPoP", makeDPoPProof(t, dpopKey, "POST", srv.URL+"/oauth/par", ""))
+	parResp, err := http.DefaultClient.Do(parReq)
+	if err != nil {
+		t.Fatalf("POST /oauth/par: %v", err)
+	}
+	parRaw, _ := io.ReadAll(parResp.Body)
+	_ = parResp.Body.Close()
+	if parResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 from /oauth/par, got %d (%s)", parResp.StatusCode, string(parRaw))
+	}
+	var parData struct {
+		RequestURI string `json:"request_uri"`
+	}
+	_ = json.Unmarshal(parRaw, &parData)
+
+	authzRec := httptest.NewRecorder()
+	authzReq := httptest.NewRequest(http.MethodGet, srv.URL+"/oauth/authorize?client_id=cls-fx-workstation&request_uri="+url.QueryEscape(parData.RequestURI), nil)
+	authzReq = authzReq.WithContext(auth.WithPrincipal(authzReq.Context(), &auth.Principal{
+		AccountID:       "fx-dealer-77",
+		Email:           "elena.vance@treasury.rawgo.local",
+		Method:          auth.MethodPasskey,
+		Assurance:       auth.AssuranceAAL2,
+		AuthenticatedAt: now,
+	}))
+	mvcTreasury.App.OAuth2Server.AuthorizeHandler().ServeHTTP(authzRec, authzReq)
+	if authzRec.Code != http.StatusFound {
+		t.Fatalf("AuthorizeHandler status=%d body=%s", authzRec.Code, authzRec.Body.String())
+	}
+	loc, _ := url.Parse(authzRec.Header().Get("Location"))
+	code := loc.Query().Get("code")
+
+	tokReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/oauth/token", strings.NewReader(url.Values{
+		"grant_type":    {auth.GrantTypeAuthorizationCode},
+		"client_id":     {"cls-fx-workstation"},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokReq.Header.Set("DPoP", makeDPoPProof(t, dpopKey, "POST", srv.URL+"/oauth/token", ""))
+	tokResp, err := http.DefaultClient.Do(tokReq)
+	if err != nil {
+		t.Fatalf("POST /oauth/token: %v", err)
+	}
+	tokRaw, _ := io.ReadAll(tokResp.Body)
+	_ = tokResp.Body.Close()
+	if tokResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from /oauth/token, got %d (%s)", tokResp.StatusCode, string(tokRaw))
+	}
+	var tok struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(tokRaw, &tok)
+
+	// Authorized EUR/USD PvP trade within 500,000.00 EUR RAR cap -> 200 OK + pacs.009 XML!
+	execURL := srv.URL + "/api/treasury/pvp/execute"
+	validTrade, _ := json.Marshal(pvpTradeExecutePayload{
+		SettlementID:        "LIVE-PVP-001",
+		UETR:                "e52b8f06-7b53-4a8e-9d55-1546ac5e8005",
+		SellCurrency:        "EUR",
+		SellAmountMinor:     400_000_00,
+		BuyCurrency:         "USD",
+		ExpectedBuyMinMinor: 430_000_00,
+		CounterpartyBIC:     "DEUTDEFFXXX",
+		CounterpartyName:    "Deutsche Bank AG Frankfurt",
+		BidScaled:           108_600_000,
+		AskScaled:           108_640_000,
+	})
+	tradeReq, _ := http.NewRequest(http.MethodPost, execURL, bytes.NewReader(validTrade))
+	tradeReq.Header.Set("Content-Type", "application/json")
+	tradeReq.Header.Set("Authorization", "DPoP "+tok.AccessToken)
+	tradeReq.Header.Set("DPoP", makeDPoPProof(t, dpopKey, "POST", execURL, tok.AccessToken))
+	tradeResp, err := http.DefaultClient.Do(tradeReq)
+	if err != nil {
+		t.Fatalf("POST /api/treasury/pvp/execute: %v", err)
+	}
+	tradeBody, _ := io.ReadAll(tradeResp.Body)
+	_ = tradeResp.Body.Close()
+	if tradeResp.StatusCode != http.StatusOK || !strings.Contains(string(tradeBody), "pacs.009.001.08") {
+		t.Fatalf("expected 200 OK with pacs.009 XML, got %d (%s)", tradeResp.StatusCode, string(tradeBody))
+	}
+
+	// Over-cap EUR/USD trade (900,000.00 EUR > 500,000.00 EUR RAR cap) -> 403 insufficient_scope!
+	overCapTrade, _ := json.Marshal(pvpTradeExecutePayload{
+		SettlementID:        "LIVE-PVP-OVERCAP",
+		UETR:                "f63c9a17-8c64-4b9f-ae66-2657bd6f9006",
+		SellCurrency:        "EUR",
+		SellAmountMinor:     900_000_00,
+		BuyCurrency:         "USD",
+		ExpectedBuyMinMinor: 970_000_00,
+		CounterpartyBIC:     "DEUTDEFFXXX",
+		CounterpartyName:    "Deutsche Bank AG Frankfurt",
+		BidScaled:           108_600_000,
+		AskScaled:           108_640_000,
+	})
+	overReq, _ := http.NewRequest(http.MethodPost, execURL, bytes.NewReader(overCapTrade))
+	overReq.Header.Set("Content-Type", "application/json")
+	overReq.Header.Set("Authorization", "DPoP "+tok.AccessToken)
+	overReq.Header.Set("DPoP", makeDPoPProof(t, dpopKey, "POST", execURL, tok.AccessToken))
+	overResp, err := http.DefaultClient.Do(overReq)
+	if err != nil {
+		t.Fatalf("POST over-cap PvP: %v", err)
+	}
+	_ = overResp.Body.Close()
+	if overResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden on over-cap RAR trade, got %d", overResp.StatusCode)
+	}
+
+	// 4. Supplemental Isomorphic Go <-> JS Blade rendering conformance when node is available.
+	if os.Getenv("RAWGO_SKIP_NODE") != "1" {
+		if nodeBin, lookErr := exec.LookPath("node"); lookErr == nil {
+			bladeMod, _ := filepath.Abs(filepath.Join("..", "..", "frontend", "reactive", "isomorphic", "IsomorphicBladeEngine.js"))
+			blotterTplRaw, _ := os.ReadFile(filepath.Join(mvcTreasury.ViewsDir, "treasury", "blotter.blade.html"))
+			ticketTplRaw, _ := os.ReadFile(filepath.Join(mvcTreasury.ViewsDir, "components", "fx-ticket.blade.html"))
+			tplData, _, _ := standalone.BuildBlotterTemplateData(mvcTreasury.Book, "Elena Vance")
+			dataJSON, _ := json.Marshal(tplData)
+
+			jsPath := filepath.Join(tmpDir, "iso_blotter_check.mjs")
+			jsSrc := fmt.Sprintf(`
+import { IsomorphicBladeEngine, revivePortableState } from %q;
+const eng = new IsomorphicBladeEngine();
+eng.registerComponent('fx-ticket', %q);
+eng.registerPage('treasury.blotter', %q);
+const html = eng.render('treasury.blotter', revivePortableState(%s));
+if (!html.includes('Chief Dealer: Elena Vance') || !html.includes('data-fx-pair="USD/JPY"') || html.includes('javascript:alert(1)')) {
+  throw new Error('IsomorphicBladeEngine output mismatch:\n' + html);
+}
+console.log('ISOMORPHIC_BLOTTER_OK');
+`, bladeMod, string(ticketTplRaw), string(blotterTplRaw), string(dataJSON))
+			_ = os.WriteFile(jsPath, []byte(jsSrc), 0o600)
+			out, runErr := exec.CommandContext(ctx, nodeBin, jsPath).CombinedOutput()
+			if runErr != nil || !strings.Contains(string(out), "ISOMORPHIC_BLOTTER_OK") {
+				t.Fatalf("IsomorphicBladeEngine conformance failed: err=%v out=%s", runErr, string(out))
+			}
+		}
+	}
+}
+
+func TestGlobalFXTreasuryExportOpsBundleAndVerify(t *testing.T) {
+	bundleDir := filepath.Join(t.TempDir(), "fx-treasury-ops-bundle")
+	res, pub, err := ExportOpsBundle(bundleDir)
+	if err != nil {
+		t.Fatalf("ExportOpsBundle: %v", err)
+	}
+	if err := deploy.VerifyProductionBundle(res.OutputDir, pub); err != nil {
+		t.Fatalf("VerifyProductionBundle: %v", err)
+	}
+	envRaw, err := os.ReadFile(res.EnvTemplatePath)
+	if err != nil {
+		t.Fatalf("read .env.example: %v", err)
+	}
+	for _, want := range []string{
+		"OAUTH_REQUIRE_SIGNED_REQUEST_OBJECT=true",
+		"OAUTH_ALLOWED_RAR_TYPES=fx_pvp_settlement",
+		"OTLP_ENDPOINT=https://127.0.0.1:4318",
+		"OAUTH_TLS_BOUND_ACCESS_TOKENS=true",
+	} {
+		if !strings.Contains(string(envRaw), want) {
+			t.Fatalf("expected %q in .env.example, got:\n%s", want, string(envRaw))
+		}
+	}
+}
+
+func BenchmarkGlobalFXTreasuryPvPAndBlotterRender(b *testing.B) {
+	ctx := context.Background()
+	tmpDir := b.TempDir()
+	mvcTreasury, err := NewFXTreasuryMVCApp(ctx, tmpDir, "https://treasury.rawgo.local")
+	if err != nil {
+		b.Fatalf("NewFXTreasuryMVCApp: %v", err)
+	}
+	defer func() { _ = mvcTreasury.App.Shutdown(ctx) }()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		htmlOut, _, err := standalone.RenderBlotter(mvcTreasury.App.Views, "treasury.blotter", mvcTreasury.Book, "Elena Vance")
+		if err != nil || len(htmlOut) == 0 {
+			b.Fatalf("RenderBlotter: %v", err)
+		}
+	}
+	b.StopTimer()
+}

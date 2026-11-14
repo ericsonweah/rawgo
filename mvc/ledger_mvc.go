@@ -31,6 +31,9 @@ type LedgerManager struct {
 
 	railsMu      sync.RWMutex
 	instantRails map[string]*ledger.InstantPaymentRail
+
+	fxDesksMu sync.RWMutex
+	fxDesks   map[string]*ledger.FXTreasuryDesk
 }
 
 func (a *App) configureLedgerIntegration() error {
@@ -64,6 +67,7 @@ func (a *App) configureLedgerIntegration() error {
 		Anchors:      journal.NewLedgerAnchorRegistry(),
 		FileJournal:  fj,
 		instantRails: make(map[string]*ledger.InstantPaymentRail),
+		fxDesks:      make(map[string]*ledger.FXTreasuryDesk),
 	}
 	a.Ledger = mgr
 	mgr.registerRoutes()
@@ -112,6 +116,47 @@ func (m *LedgerManager) InstantRail(name string) (*ledger.InstantPaymentRail, bo
 	rail, ok := m.instantRails[key]
 	m.railsMu.RUnlock()
 	return rail, ok
+}
+
+// RegisterFXTreasuryDesk constructs and registers a multi-currency Nostro/Vostro & Herstatt-safe
+// Payment-versus-Payment (PvP) *ledger.FXTreasuryDesk using the exact public primitives/ledger API.
+func (m *LedgerManager) RegisterFXTreasuryDesk(name string, cfg ledger.FXTreasuryConfig) (*ledger.FXTreasuryDesk, error) {
+	if m == nil {
+		return nil, errors.New("mvc/ledger: manager is not initialized")
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		key = strings.ToLower(strings.TrimSpace(cfg.DeskID))
+	}
+	if key == "" {
+		key = "default"
+	}
+	desk, err := ledger.NewFXTreasuryDesk(cfg)
+	if err != nil {
+		return nil, err
+	}
+	m.fxDesksMu.Lock()
+	if m.fxDesks == nil {
+		m.fxDesks = make(map[string]*ledger.FXTreasuryDesk)
+	}
+	m.fxDesks[key] = desk
+	m.fxDesksMu.Unlock()
+	return desk, nil
+}
+
+// FXTreasuryDesk looks up a registered *ledger.FXTreasuryDesk by name (defaulting to "default" when empty).
+func (m *LedgerManager) FXTreasuryDesk(name string) (*ledger.FXTreasuryDesk, bool) {
+	if m == nil {
+		return nil, false
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		key = "default"
+	}
+	m.fxDesksMu.RLock()
+	desk, ok := m.fxDesks[key]
+	m.fxDesksMu.RUnlock()
+	return desk, ok
 }
 
 // Close closes any attached durable ledger FileJournal.
@@ -920,11 +965,207 @@ func (m *LedgerManager) registerRoutes() {
 		if m.FileJournal != nil {
 			frames = m.FileJournal.FrameCount()
 		}
+		m.fxDesksMu.RLock()
+		fxCount := len(m.fxDesks)
+		m.fxDesksMu.RUnlock()
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
 			"engine":         "rawgo-double-entry-merkle-patricia-ledger",
 			"anchors":        m.Anchors.Anchors(),
 			"journal_frames": frames,
+			"fx_desks":       fxCount,
 		})
 	})
+
+	// ISO 20022 pacs.009.001.08 FinancialInstitutionCreditTransferV08 XML Codec
+	m.app.Router.Post("/api/ledger/settlement/iso20022/pacs009", func(w http.ResponseWriter, r *http.Request) {
+		mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if mode == "parse" || strings.Contains(ct, "xml") {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			xmlBytes := raw
+			if strings.Contains(ct, "json") {
+				var wrap struct {
+					XML string `json:"xml"`
+				}
+				if jErr := json.Unmarshal(raw, &wrap); jErr == nil && strings.TrimSpace(wrap.XML) != "" {
+					xmlBytes = []byte(wrap.XML)
+				}
+			}
+			parsed, err := ledger.ParseISO20022Pacs009(xmlBytes)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, parsed)
+			return
+		}
+		var msg ledger.ISO20022Pacs009Message
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		xmlOut, err := ledger.EncodeISO20022Pacs009(msg)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(xmlOut)
+	}).Name("ledger.settlement.pacs009")
+
+	// Multi-Currency FX Treasury & Atomic Payment-versus-Payment (PvP) Endpoints
+	m.app.Router.Post("/api/ledger/fx-treasury", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name   string                  `json:"name"`
+			Config ledger.FXTreasuryConfig `json:"config"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, err := m.RegisterFXTreasuryDesk(req.Name, req.Config)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusCreated, map[string]any{
+			"ok":       true,
+			"snapshot": desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.register")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/nostro/fund", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk        string    `json:"desk"`
+			Currency    string    `json:"currency"`
+			AmountMinor int64     `json:"amount_minor"`
+			Ref         string    `json:"ref"`
+			At          time.Time `json:"at,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		if err := desk.FundNostro(req.Currency, req.AmountMinor, req.Ref, req.At); err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"snapshot": desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.fund_nostro")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/quotes", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk  string         `json:"desk"`
+			Quote ledger.FXQuote `json:"quote"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		q, err := desk.CreateQuote(req.Quote)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusCreated, map[string]any{
+			"ok":    true,
+			"quote": q,
+		})
+	}).Name("ledger.fx_treasury.quotes.create")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/pvp/settle", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk       string                       `json:"desk"`
+			Settlement ledger.PvPSettlementRequest  `json:"settlement"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		res, err := desk.ExecutePvPSettlement(req.Settlement)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":                      true,
+			"result":                  res,
+			"outbound_pacs009_xml":    string(res.OutboundPacs009XML),
+			"inbound_pacs009_xml":     string(res.InboundPacs009XML),
+			"snapshot":                desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.pvp.settle")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/revalue", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk             string           `json:"desk"`
+			RatesToReporting map[string]int64 `json:"rates_to_reporting"`
+			At               time.Time        `json:"at,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		rep, err := desk.RevaluePositions(req.RatesToReporting, req.At)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"report": rep,
+		})
+	}).Name("ledger.fx_treasury.revalue")
+
+	m.app.Router.Get("/api/ledger/fx-treasury/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimSpace(r.URL.Query().Get("desk"))
+		if name != "" {
+			desk, ok := m.FXTreasuryDesk(name)
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, desk.Snapshot())
+			return
+		}
+		m.fxDesksMu.RLock()
+		snaps := make(map[string]ledger.FXTreasurySnapshot, len(m.fxDesks))
+		for k, d := range m.fxDesks {
+			snaps[k] = d.Snapshot()
+		}
+		m.fxDesksMu.RUnlock()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"desks": snaps,
+		})
+	}).Name("ledger.fx_treasury.snapshot")
 }

@@ -1632,7 +1632,8 @@ func (e *Engine) execUpdateWithoutRowID(ctx context.Context, ts *tableSchema, st
 		modCols[cLow] = true
 	}
 
-	rows, err := e.scanWithoutRowIDTableWithFilterCTE(ctx, ts, stmt.Alias, stmt.Where, params, nil)
+	hint := indexHintSpec{indexedBy: stmt.IndexedBy, notIndexed: stmt.NotIndexed}
+	rows, err := e.scanWithoutRowIDTableWithFilterHinted(ctx, ts, stmt.Alias, stmt.Where, params, nil, hint)
 	if err != nil {
 		return nil, err
 	}
@@ -1709,7 +1710,8 @@ func (e *Engine) execUpdateWithoutRowID(ctx context.Context, ts *tableSchema, st
 }
 
 func (e *Engine) execDeleteWithoutRowID(ctx context.Context, ts *tableSchema, stmt *DeleteStmt, params []NamedParam) (*QueryResult, error) {
-	rows, err := e.scanWithoutRowIDTableWithFilterCTE(ctx, ts, stmt.Alias, stmt.Where, params, nil)
+	hint := indexHintSpec{indexedBy: stmt.IndexedBy, notIndexed: stmt.NotIndexed}
+	rows, err := e.scanWithoutRowIDTableWithFilterHinted(ctx, ts, stmt.Alias, stmt.Where, params, nil, hint)
 	if err != nil {
 		return nil, err
 	}

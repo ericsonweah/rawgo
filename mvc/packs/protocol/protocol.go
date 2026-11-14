@@ -53,7 +53,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "quic", ModulePath: "github.com/ericsonweah/rawgo/primitives/quic", Version: "v0.2.0"},
 		{Name: "ws", ModulePath: "github.com/ericsonweah/rawgo/primitives/ws", Version: "v0.2.0"},
 		{Name: "rpc", ModulePath: "github.com/ericsonweah/rawgo/primitives/rpc", Version: "v0.2.0"},
-		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.3.0"},
+		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.6.0"},
 	}
 }
 

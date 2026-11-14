@@ -22,6 +22,7 @@ import (
 
 	"github.com/ericsonweah/rawgo/examples/enterprise-credit-desk/standalone"
 	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
 	"github.com/ericsonweah/rawgo/primitives/ledger"
 	"github.com/ericsonweah/rawgo/primitives/unified"
 	"github.com/ericsonweah/rawgo/primitives/view"
@@ -515,3 +516,26 @@ func TestCreditDeskCLIDemoMode(t *testing.T) {
 		}
 	}
 }
+
+func TestCreditDeskExportOpsBundleAndVerify(t *testing.T) {
+	bundleDir := filepath.Join(t.TempDir(), "credit-desk-ops-bundle")
+	res, pub, err := ExportOpsBundle(bundleDir)
+	if err != nil {
+		t.Fatalf("ExportOpsBundle: %v", err)
+	}
+	if err := deploy.VerifyProductionBundle(res.OutputDir, pub); err != nil {
+		t.Fatalf("VerifyProductionBundle: %v", err)
+	}
+	envInfo, err := os.Stat(res.EnvTemplatePath)
+	if err != nil || envInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on .env.example, got info=%v err=%v", envInfo, err)
+	}
+	envRaw, err := os.ReadFile(res.EnvTemplatePath)
+	if err != nil {
+		t.Fatalf("read .env.example: %v", err)
+	}
+	if !strings.Contains(string(envRaw), "OAUTH_TRUSTED_CLIENT_CA_FILE=") || !strings.Contains(string(envRaw), "OAUTH_TLS_BOUND_ACCESS_TOKENS=true") {
+		t.Fatalf("expected mTLS OAUTH_TRUSTED_CLIENT_CA_FILE in credit desk .env.example, got:\n%s", string(envRaw))
+	}
+}
+

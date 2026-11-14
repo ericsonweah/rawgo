@@ -2,7 +2,7 @@
 
 **Complete, Independent, Zero-Dependency Multiprotocol Server & Client System for Go**
 
-`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.5.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
+`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.6.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
 
 - **100% Zero Third-Party or Sibling Dependencies**: `go.mod` contains zero `require` or `replace` directives. Built exclusively on Go's standard library (`net`, `net/http`, `crypto/tls`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`, `compress/flate`) and RawGo-owned code.
 - **Coordinated Single-Address Architecture**: Binds one TCP listener (`net.Listener`) and one UDP packet endpoint (`net.PacketConn`) to the identical local IP and port (including coordinated `:0` ephemeral port discovery and atomic rollback).Accepted TCP connections create per-connection OS sockets as normal.
@@ -181,6 +181,9 @@ srv, err := unified.NewServer(cfg)
   - **OS Capability & `rusage` Telemetry Disclosures**:
     - **Darwin vs. Linux `RLimit` semantics**: `RLIMIT_CPU`, `RLIMIT_FSIZE`, and `RLIMIT_NOFILE` enforce cleanly on both Linux and macOS (`darwin`). Modern XNU/macOS kernels reject `RLIMIT_DATA` with `EINVAL`; `ApplySubprocessResourceLimits` handles `EINVAL`/`ENOTSUP` on `RLIMIT_DATA` by recording `"RLIMIT_DATA"` in `SubprocessRLimitReport.SkippedRLimits` rather than failing worker startup. Non-Unix platforms report `RLimitSupported: false` and record requested RLimits in `SkippedRLimits`.
     - **Normalized OS `rusage` Telemetry (`SubprocessResourceTelemetry`)**: Accumulates reaped worker `TotalUserCPUMicros` (`ProcessState.UserTime()`), `TotalSystemCPUMicros` (`ProcessState.SystemTime()`), and `PeakWorkerMaxRSSBytes` from Unix `syscall.Rusage.Maxrss` — normalizing XNU/Darwin `Maxrss` (already in **bytes**) vs. Linux/`*BSD` `Maxrss` (in **KiB**, multiplied by `1024`) into canonical bytes.
+  - **Opt-In Linux `cgroup v2` Subprocess Resource Controller (`v0.6.0` `SubprocessCgroupV2Config`)**:
+    - When `ResourceProfile.CgroupV2 != nil` and `<MountRoot>/cgroup.controllers` exists (default `MountRoot: "/sys/fs/cgroup"`), `SubprocessExecutionPool` creates a dedicated per-worker leaf cgroup `<MountRoot>/<SlicePath>/worker-<seq>-<pid>`, writes `memory.max` (`MemoryMaxBytes`), `memory.swap.max` (`"0"` when `MemorySwapMaxZero: true`), `cpu.max` (`"<quota> <period>"`, default period `100000`), and `pids.max` (`PidsMax`), enrolls the child PID into `cgroup.procs`, captures `memory.peak`/`memory.current` into `CgroupMemoryPeakBytes` (`SubprocessResourceTelemetry` & `SubprocessWorkerResourceStats`), and removes the leaf directory on worker exit, recycle, or `Close()`.
+    - **`StrictEnforce` Policy**: Setting `StrictEnforce: true` fails closed with `ErrCgroupV2Unavailable` when `<MountRoot>/cgroup.controllers` is absent or unwritable; `StrictEnforce: false` degrades cleanly (`CgroupApplied: false`) while preserving portable `RLimit`, `-pgid`, and `0700` `TMPDIR` isolation.
 
 ```go
 poolCfg := unified.DefaultSubprocessPoolConfig(os.Args[0], "--worker")
@@ -195,6 +198,14 @@ poolCfg.ResourceProfile = unified.SubprocessResourceProfile{
 	MaxCPUTimeSeconds:   10,
 	MaxFileSizeBytes:    16 << 20, // 16 MiB
 	MaxOpenFiles:        128,
+	CgroupV2: &unified.SubprocessCgroupV2Config{
+		SlicePath:         "rawgo.slice/workers",
+		MemoryMaxBytes:    128 << 20, // 128 MiB
+		MemorySwapMaxZero: true,
+		CPUQuotaMicros:    50000,     // 50% of 1 core (100ms period)
+		PidsMax:           64,
+		StrictEnforce:     false,     // degrades gracefully on non-Linux hosts
+	},
 }
 
 pool, err := unified.NewSubprocessExecutionPool(poolCfg) // 0 processes spawned here
@@ -209,7 +220,27 @@ defer pool.Shutdown(ctx)
 srv.HTTP().Post("/compute/transform", unified.NewSubprocessHandler(pool, "transform"))
 ```
 
-### 3. Streaming Body & Frame Bounds
+### 3. RTT-Driven Adaptive Concurrency Control (`v0.6.0` `AdaptiveConcurrencyLimiter`)
+- **`NewAdaptiveConcurrencyLimiter(AdaptiveConcurrencyConfig)`**: Adjusts `CurrentLimit` within `[MinLimit, MaxLimit]` dynamically from observed request RTTs and downstream overload events while spawning **zero background goroutines**.
+- **Selectable Control Laws (`AdaptiveAlgorithm`)**:
+  - **`AlgorithmVegas` (`"vegas"`, default)**: Tracks calibrated no-load `minRTT` (with slow low-concurrency upward decay and periodic `RTTResetSamples` recalibration), estimates `queueSize = limit * (1 - minRTT/sampleRTT)`, increments `CurrentLimit` when `queueSize < VegasAlpha` and utilization `>= 50%`, and decrements `CurrentLimit` when `queueSize > VegasBeta`.
+  - **`AlgorithmGradient2` (`"gradient2"`)**: Maintains fast `shortRTT` and slow `longRTT` EWMAs (`gradient = clamp(longRTT/shortRTT, 0.5, 1.0)`), adapting smoothly to steady baseline latency shifts without collapsing to `MinLimit` while shedding rapidly on sudden congestion spikes.
+  - **Multiplicative Overload Backoff**: Downstream `5xx`/`429`/timeout signals (`overloadedOrErr == true`) apply immediate `0.85x` backoff (`DroppedOverloadEvents`).
+- **Admission & `WrapHTTP` Middleware**:
+  - `Acquire(ctx)` enforces lock-free atomic admission (`MaxWaitQueue == 0` immediate shedding or bounded FIFO wait queue up to `QueueTimeout`), returning `ErrAdaptiveConcurrencyOverloaded` when saturated and an idempotent `release(rtt, overloadedOrErr)` callback.
+  - `limiter.WrapHTTP(next)` sheds excess load with `429 Too Many Requests` (`Retry-After: 1`), ignores fast client `4xx` (`400..499` except `429`) from skewing `minRTT` while still releasing slots, and treats `5xx`/`429` as `overloadedOrErr = true`.
+
+```go
+limiter := unified.NewAdaptiveConcurrencyLimiter(unified.AdaptiveConcurrencyConfig{
+	Algorithm:    unified.AlgorithmGradient2,
+	InitialLimit: 32,
+	MinLimit:     4,
+	MaxLimit:     512,
+})
+srv.HandleHTTP("/api/orders", limiter.WrapHTTP(ordersHandler))
+```
+
+### 4. Streaming Body & Frame Bounds
 - HTTP uploads (`uhttp`), WebSocket messages (`uws`), framed TCP streams (`utcp`), and reassembled UDP datagrams (`uudp`) enforce strict byte and buffer ceilings without buffering multi-megabyte streams unboundedly in RAM. Shared `host:port` operation binds one `net.Listener` (TCP) and one `net.PacketConn` (UDP) on the same numeric port—never a single physical OS socket.
 
 ---

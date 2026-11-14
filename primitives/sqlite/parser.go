@@ -126,7 +126,7 @@ var reservedClauseKeywords = map[string]bool{
 	"INTERSECT": true, "SET": true, "VALUES": true, "INTO": true, "RETURNING": true,
 	"CONFLICT": true, "DO": true, "NOTHING": true, "UPDATE": true, "DELETE": true,
 	"INSERT": true, "CREATE": true, "DROP": true, "ALTER": true, "WITH": true,
-	"WINDOW": true, "AS": true, "AND": true,
+	"WINDOW": true, "AS": true, "AND": true, "INDEXED": true,
 	"OR": true, "NOT": true, "NULL": true, "IS": true, "IN": true, "BETWEEN": true,
 	"LIKE": true, "MATCH": true, "CASE": true, "WHEN": true, "THEN": true,
 	"ELSE": true, "END": true, "BEGIN": true,
@@ -1911,7 +1911,7 @@ func (p *parser) parseSelectCore() (*SelectStmt, error) {
 				if err != nil {
 					return nil, err
 				}
-				stmt.Joins = append(stmt.Joins, JoinClause{Type: JoinCross, Right: right})
+				stmt.Joins = append(stmt.Joins, JoinClause{Type: JoinInner, Right: right})
 				continue
 			}
 			jt, ok, err := p.matchJoinType()
@@ -1932,7 +1932,12 @@ func (p *parser) parseSelectCore() (*SelectStmt, error) {
 					return nil, err
 				}
 			}
-			stmt.Joins = append(stmt.Joins, JoinClause{Type: jt, Right: right, On: onExpr})
+			stmt.Joins = append(stmt.Joins, JoinClause{
+				Type:        jt,
+				PinnedOrder: jt == JoinCross,
+				Right:       right,
+				On:          onExpr,
+			})
 		}
 	}
 
@@ -2050,6 +2055,26 @@ func (p *parser) matchJoinType() (JoinType, bool, error) {
 	return 0, false, nil
 }
 
+func (p *parser) parseOptionalIndexHint() (string, bool, error) {
+	if p.matchKeyword("INDEXED") {
+		if err := p.expectKeyword("BY"); err != nil {
+			return "", false, err
+		}
+		idxName, err := p.expectIdent()
+		if err != nil {
+			return "", false, err
+		}
+		return idxName, false, nil
+	}
+	if p.matchKeyword("NOT") {
+		if err := p.expectKeyword("INDEXED"); err != nil {
+			return "", false, err
+		}
+		return "", true, nil
+	}
+	return "", false, nil
+}
+
 func (p *parser) parseTableRef() (TableRef, error) {
 	if p.matchKind(tokLParen) {
 		sub, err := p.parseSelect()
@@ -2060,6 +2085,11 @@ func (p *parser) parseTableRef() (TableRef, error) {
 			return TableRef{}, err
 		}
 		alias := p.parseOptionalAlias()
+		if idxBy, notIdx, err := p.parseOptionalIndexHint(); err != nil {
+			return TableRef{}, err
+		} else if idxBy != "" || notIdx {
+			return TableRef{}, fmt.Errorf("%w: INDEXED BY or NOT INDEXED cannot be used on a subquery", ErrSyntax)
+		}
 		return TableRef{Subquery: sub, Alias: alias}, nil
 	}
 	schema, name, err := p.parseQualifiedName()
@@ -2084,6 +2114,11 @@ func (p *parser) parseTableRef() (TableRef, error) {
 			return TableRef{}, err
 		}
 		alias := p.parseOptionalAlias()
+		if idxBy, notIdx, err := p.parseOptionalIndexHint(); err != nil {
+			return TableRef{}, err
+		} else if idxBy != "" || notIdx {
+			return TableRef{}, fmt.Errorf("%w: INDEXED BY or NOT INDEXED cannot be used on table-valued function %s", ErrSyntax, name)
+		}
 		return TableRef{
 			Schema:        schema,
 			Name:          name,
@@ -2093,7 +2128,17 @@ func (p *parser) parseTableRef() (TableRef, error) {
 		}, nil
 	}
 	alias := p.parseOptionalAlias()
-	return TableRef{Schema: schema, Name: name, Alias: alias}, nil
+	indexedBy, notIndexed, err := p.parseOptionalIndexHint()
+	if err != nil {
+		return TableRef{}, err
+	}
+	return TableRef{
+		Schema:     schema,
+		Name:       name,
+		Alias:      alias,
+		IndexedBy:  indexedBy,
+		NotIndexed: notIndexed,
+	}, nil
 }
 
 func (p *parser) parseSelectItems() ([]SelectItem, error) {
@@ -2147,6 +2192,10 @@ func (p *parser) parseUpdate() (*UpdateStmt, error) {
 		return nil, err
 	}
 	alias := p.parseOptionalAlias()
+	indexedBy, notIndexed, err := p.parseOptionalIndexHint()
+	if err != nil {
+		return nil, err
+	}
 	if err := p.expectKeyword("SET"); err != nil {
 		return nil, err
 	}
@@ -2158,6 +2207,8 @@ func (p *parser) parseUpdate() (*UpdateStmt, error) {
 		Schema:      schema,
 		Table:       tbl,
 		Alias:       alias,
+		IndexedBy:   indexedBy,
+		NotIndexed:  notIndexed,
 		Assignments: assigns,
 	}
 	if p.matchKeyword("WHERE") {
@@ -2187,7 +2238,17 @@ func (p *parser) parseDelete() (*DeleteStmt, error) {
 		return nil, err
 	}
 	alias := p.parseOptionalAlias()
-	stmt := &DeleteStmt{Schema: schema, Table: tbl, Alias: alias}
+	indexedBy, notIndexed, err := p.parseOptionalIndexHint()
+	if err != nil {
+		return nil, err
+	}
+	stmt := &DeleteStmt{
+		Schema:     schema,
+		Table:      tbl,
+		Alias:      alias,
+		IndexedBy:  indexedBy,
+		NotIndexed: notIndexed,
+	}
 	if p.matchKeyword("WHERE") {
 		w, err := p.parseExpr()
 		if err != nil {

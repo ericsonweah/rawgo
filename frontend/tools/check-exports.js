@@ -86,6 +86,12 @@ for (const authSymbol of [
   'computeJWKThumbprintSHA256',
   'CIBAClient',
   'generateCIBANotificationToken',
+  'JARClient',
+  'RARBuilder',
+  'generateJARKeyPair',
+  'validateAuthorizationDetails',
+  'serializeAuthorizationDetails',
+  'isAuthorizationDetailsSubset',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);

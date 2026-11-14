@@ -490,6 +490,41 @@ func (s *OAuth2Server) validateAndNormalizeClientConfig(cl *OAuthClientConfig) e
 			return fmt.Errorf("%w: unsupported backchannel_token_delivery_mode %q", ErrInvalidClientMetadata, cl.BackchannelTokenDeliveryMode)
 		}
 	}
+
+	cl.RequestObjectSigningAlg = strings.TrimSpace(cl.RequestObjectSigningAlg)
+	switch cl.RequestObjectSigningAlg {
+	case "", "ES256", "RS256", "EdDSA":
+	default:
+		return fmt.Errorf("%w: unsupported request_object_signing_alg %q", ErrInvalidClientMetadata, cl.RequestObjectSigningAlg)
+	}
+
+	for _, jwk := range cl.JWKS {
+		for _, priv := range forbiddenJWKPrivateMembers {
+			if _, exists := jwk[priv]; exists {
+				return fmt.Errorf("%w: client JWKS must not contain private key member %q", ErrInvalidClientMetadata, priv)
+			}
+		}
+	}
+
+	if len(cl.AuthorizationDetailsTypes) > 0 {
+		dedupTypes := make([]string, 0, len(cl.AuthorizationDetailsTypes))
+		for _, rawType := range cl.AuthorizationDetailsTypes {
+			trimmed := strings.TrimSpace(rawType)
+			if trimmed == "" || !utf8.ValidString(trimmed) {
+				return fmt.Errorf("%w: invalid authorization_details_types entry", ErrInvalidClientMetadata)
+			}
+			for _, r := range trimmed {
+				if unicode.IsControl(r) {
+					return fmt.Errorf("%w: control character in authorization_details_types", ErrInvalidClientMetadata)
+				}
+			}
+			if !slices.Contains(dedupTypes, trimmed) {
+				dedupTypes = append(dedupTypes, trimmed)
+			}
+		}
+		cl.AuthorizationDetailsTypes = dedupTypes
+	}
+
 	return nil
 }
 
@@ -992,7 +1027,7 @@ func (s *OAuth2Server) verifyPrivateKeyJWTClientAuth(cl OAuthClientConfig, rawAs
 	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
 		return ErrInvalidClient
 	}
-	if hdr.Alg != "ES256" && hdr.Alg != "RS256" {
+	if hdr.Alg != "ES256" && hdr.Alg != "RS256" && hdr.Alg != "EdDSA" {
 		return ErrInvalidClient
 	}
 
@@ -1163,6 +1198,8 @@ type cibaAuthRecord struct {
 	ClientNotificationToken string
 	RequestedScopes         []string
 	ApprovedScopes          []string
+	RequestedAuthDetails    []AuthorizationDetail
+	ApprovedAuthDetails     []AuthorizationDetail
 	Audience                []string
 	BindingMessage          string
 	UserCode                string
@@ -1180,7 +1217,7 @@ type cibaAuthRecord struct {
 	ConsumedAt              time.Time
 }
 
-// BackchannelAuthRequest holds parameters for OpenID CIBA POST /oauth/bc-authorize.
+// BackchannelAuthRequest holds parameters for OpenID CIBA POST /oauth/bc-authorize (including Signed CIBA JAR & RFC 9396 RAR).
 type BackchannelAuthRequest struct {
 	ClientID                string
 	ClientSecret            string
@@ -1197,6 +1234,8 @@ type BackchannelAuthRequest struct {
 	ACRValues               string
 	DPoPJKT                 string
 	CertThumbprint          string
+	RequestObject           string
+	AuthorizationDetails    []AuthorizationDetail
 }
 
 // String redacts secrets, hints, user codes, and notification tokens when formatting BackchannelAuthRequest.
@@ -1226,15 +1265,16 @@ func (r BackchannelAuthResponse) GoString() string {
 	return r.String()
 }
 
-// CIBAPushTokenDelivery represents an OpenID CIBA Core 1.0 §10.3.1 successful push-mode callback payload.
+// CIBAPushTokenDelivery represents an OpenID CIBA Core 1.0 §10.3.1 / RFC 9396 §7 successful push-mode callback payload.
 type CIBAPushTokenDelivery struct {
-	AuthReqID    string `json:"auth_req_id"`
-	AccessToken  string `json:"access_token"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int64  `json:"expires_in"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-	IDToken      string `json:"id_token,omitempty"`
-	Scope        string `json:"scope,omitempty"`
+	AuthReqID            string                `json:"auth_req_id"`
+	AccessToken          string                `json:"access_token"`
+	TokenType            string                `json:"token_type"`
+	ExpiresIn            int64                 `json:"expires_in"`
+	RefreshToken         string                `json:"refresh_token,omitempty"`
+	IDToken              string                `json:"id_token,omitempty"`
+	Scope                string                `json:"scope,omitempty"`
+	AuthorizationDetails []AuthorizationDetail `json:"authorization_details,omitempty"`
 }
 
 // String redacts tokens when logging CIBAPushTokenDelivery.
@@ -1349,14 +1389,106 @@ func (s *OAuth2Server) verifySignedServerJWT(rawJWT string, expectedTyp string) 
 	return claims, nil
 }
 
-// StartBackchannelAuth initiates an OpenID Connect CIBA Core 1.0 authentication request (`POST /oauth/bc-authorize`).
+// StartBackchannelAuth initiates an OpenID Connect CIBA Core 1.0 authentication request (`POST /oauth/bc-authorize`),
+// supporting Signed CIBA Authentication Requests (RFC 9101 JAR `request` JWT) and RFC 9396 Rich Authorization Requests (`authorization_details`).
 func (s *OAuth2Server) StartBackchannelAuth(ctx context.Context, req BackchannelAuthRequest) (*BackchannelAuthResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+
+	rawRequestObj := strings.TrimSpace(req.RequestObject)
+	if rawRequestObj != "" {
+		if s.cfg.DisableRequestObject {
+			return nil, ErrRequestNotSupported
+		}
+		if cid := strings.TrimSpace(req.ClientID); cid != "" {
+			if iss := peekJWTIssuer(rawRequestObj); iss != "" && subtle.ConstantTimeCompare([]byte(iss), []byte(cid)) != 1 {
+				return nil, ErrInvalidRequestObject
+			}
+		} else if req.ClientCertificate != nil {
+			req.ClientID = peekJWTIssuer(rawRequestObj)
+		} else {
+			return nil, ErrInvalidRequestObject
+		}
+	}
+
 	cl, err := s.authenticateClient(ctx, req.ClientID, req.ClientSecret, req.ClientCertificate, GrantTypeCIBA, true)
 	if err != nil {
 		return nil, err
+	}
+
+	requireSigned := s.cfg.RequireSignedRequestObject || cl.RequireSignedRequestObject
+	if rawRequestObj != "" {
+		jarClaims, err := s.VerifyAuthorizationRequestObject(rawRequestObj, cl.ClientID)
+		if err != nil {
+			return nil, err
+		}
+		if jarClaims.DPoPJKT != "" && strings.TrimSpace(req.DPoPJKT) != "" &&
+			subtle.ConstantTimeCompare([]byte(jarClaims.DPoPJKT), []byte(strings.TrimSpace(req.DPoPJKT))) != 1 {
+			return nil, ErrInvalidDPoPProof
+		}
+
+		if requireSigned {
+			req.Scopes = nil
+			if strings.TrimSpace(jarClaims.Scope) != "" {
+				req.Scopes = strings.Fields(jarClaims.Scope)
+			}
+			req.Audience = jarClaims.resourceAudience
+			req.LoginHint = jarClaims.LoginHint
+			req.IDTokenHint = jarClaims.IDTokenHint
+			req.LoginHintToken = jarClaims.LoginHintToken
+			req.BindingMessage = jarClaims.BindingMessage
+			req.UserCode = jarClaims.UserCode
+			req.ClientNotificationToken = jarClaims.ClientNotificationToken
+			req.RequestedExpiry = 0
+			if jarClaims.hasRequestedExpiry {
+				req.RequestedExpiry = jarClaims.RequestedExpiry
+			}
+			req.ACRValues = jarClaims.ACRValues
+			if jarClaims.DPoPJKT != "" {
+				req.DPoPJKT = jarClaims.DPoPJKT
+			}
+			req.AuthorizationDetails = jarClaims.AuthorizationDetails
+		} else {
+			if strings.TrimSpace(jarClaims.Scope) != "" {
+				req.Scopes = strings.Fields(jarClaims.Scope)
+			}
+			if jarClaims.resourceAudience != "" {
+				req.Audience = jarClaims.resourceAudience
+			}
+			if jarClaims.LoginHint != "" {
+				req.LoginHint = jarClaims.LoginHint
+			}
+			if jarClaims.IDTokenHint != "" {
+				req.IDTokenHint = jarClaims.IDTokenHint
+			}
+			if jarClaims.LoginHintToken != "" {
+				req.LoginHintToken = jarClaims.LoginHintToken
+			}
+			if jarClaims.BindingMessage != "" {
+				req.BindingMessage = jarClaims.BindingMessage
+			}
+			if jarClaims.UserCode != "" {
+				req.UserCode = jarClaims.UserCode
+			}
+			if jarClaims.ClientNotificationToken != "" {
+				req.ClientNotificationToken = jarClaims.ClientNotificationToken
+			}
+			if jarClaims.hasRequestedExpiry {
+				req.RequestedExpiry = jarClaims.RequestedExpiry
+			}
+			if jarClaims.ACRValues != "" {
+				req.ACRValues = jarClaims.ACRValues
+			}
+			if jarClaims.DPoPJKT != "" {
+				req.DPoPJKT = jarClaims.DPoPJKT
+			}
+			if len(jarClaims.AuthorizationDetails) > 0 {
+				req.AuthorizationDetails = jarClaims.AuthorizationDetails
+			}
+		}
+	} else if requireSigned {
+		return nil, ErrInvalidRequestObject
 	}
 
 	effectiveCertThumb, err := s.resolveTokenCertThumbprint(ctx, cl, req.ClientCertificate, req.CertThumbprint)
@@ -1380,6 +1512,10 @@ func (s *OAuth2Server) StartBackchannelAuth(ctx context.Context, req Backchannel
 		return nil, ErrInvalidScope
 	}
 	audiences, err := s.resolveAudiences(req.Audience, cl)
+	if err != nil {
+		return nil, err
+	}
+	authDetails, err := s.validateAuthorizationDetailsForClient(req.AuthorizationDetails, cl)
 	if err != nil {
 		return nil, err
 	}
@@ -1508,6 +1644,7 @@ func (s *OAuth2Server) StartBackchannelAuth(ctx context.Context, req Backchannel
 		NotificationEndpoint:    cl.BackchannelClientNotificationEndpoint,
 		ClientNotificationToken: notifTok,
 		RequestedScopes:         scopes,
+		RequestedAuthDetails:    authDetails,
 		Audience:                audiences,
 		BindingMessage:          bindingMsg,
 		UserCode:                userCode,
@@ -1686,7 +1823,15 @@ func (s *OAuth2Server) BackchannelAuthorizeHandler() http.Handler {
 			return
 		}
 
-		// Reject duplicate hint parameters in HTTP form per CIBA Core §7.1.
+		// Reject duplicate parameters in HTTP form per CIBA Core §7.1 / RFC 9101 / RFC 9396.
+		if len(r.PostForm["request"]) > 1 {
+			writeOAuthTokenError(w, ErrInvalidRequestObject)
+			return
+		}
+		if len(r.PostForm["authorization_details"]) > 1 {
+			writeOAuthTokenError(w, ErrInvalidAuthorizationDetails)
+			return
+		}
 		for _, param := range []string{"scope", "login_hint", "id_token_hint", "login_hint_token", "binding_message", "user_code", "client_notification_token", "requested_expiry"} {
 			if vals := r.PostForm[param]; len(vals) > 1 {
 				writeOAuthTokenError(w, ErrInvalidBackchannelRequest)
@@ -1722,6 +1867,16 @@ func (s *OAuth2Server) BackchannelAuthorizeHandler() http.Handler {
 			}
 		}
 
+		var authDetails []AuthorizationDetail
+		if rawAD, hasAD := r.PostForm["authorization_details"]; hasAD {
+			parsedAD, adErr := ParseAuthorizationDetailsJSON(rawAD[0])
+			if adErr != nil {
+				writeOAuthTokenError(w, adErr)
+				return
+			}
+			authDetails = parsedAD
+		}
+
 		var scopes []string
 		if rawScope := strings.TrimSpace(r.PostForm.Get("scope")); rawScope != "" {
 			scopes = strings.Fields(rawScope)
@@ -1743,6 +1898,8 @@ func (s *OAuth2Server) BackchannelAuthorizeHandler() http.Handler {
 			ACRValues:               r.PostForm.Get("acr_values"),
 			DPoPJKT:                 dpopJKT,
 			CertThumbprint:          certThumbprint,
+			RequestObject:           r.PostForm.Get("request"),
+			AuthorizationDetails:    authDetails,
 		})
 		if err != nil {
 			writeOAuthTokenError(w, err)
@@ -1847,6 +2004,7 @@ func (s *OAuth2Server) ApproveBackchannelAuth(ctx context.Context, authReqID str
 	}
 	rec.SecurityEpoch = epoch
 	rec.ApprovedScopes = finalScopes
+	rec.ApprovedAuthDetails = cloneAuthorizationDetails(rec.RequestedAuthDetails)
 	rec.Status = cibaStatusApproved
 	rec.ApprovedAt = now
 
@@ -1862,19 +2020,20 @@ func (s *OAuth2Server) ApproveBackchannelAuth(ctx context.Context, authReqID str
 		rec.Consumed = true
 		rec.ConsumedAt = now
 
-		tokResp, err := s.mintCIBATokensLocked(cl, rec, finalScopes, liveAcct, liveUsername, epoch, rec.DPoPJKT, rec.CertThumbprint, now)
+		tokResp, err := s.mintCIBATokensLocked(cl, rec, finalScopes, rec.ApprovedAuthDetails, liveAcct, liveUsername, epoch, rec.DPoPJKT, rec.CertThumbprint, now)
 		if err != nil {
 			s.mu.Unlock()
 			return err
 		}
 		pushPayload = &CIBAPushTokenDelivery{
-			AuthReqID:    rec.AuthReqID,
-			AccessToken:  tokResp.AccessToken,
-			TokenType:    tokResp.TokenType,
-			ExpiresIn:    tokResp.ExpiresIn,
-			RefreshToken: tokResp.RefreshToken,
-			IDToken:      tokResp.IDToken,
-			Scope:        tokResp.Scope,
+			AuthReqID:            rec.AuthReqID,
+			AccessToken:          tokResp.AccessToken,
+			TokenType:            tokResp.TokenType,
+			ExpiresIn:            tokResp.ExpiresIn,
+			RefreshToken:         tokResp.RefreshToken,
+			IDToken:              tokResp.IDToken,
+			Scope:                tokResp.Scope,
+			AuthorizationDetails: cloneAuthorizationDetails(tokResp.AuthorizationDetails),
 		}
 	}
 	s.mu.Unlock()
@@ -2162,6 +2321,15 @@ func (s *OAuth2Server) exchangeCIBA(ctx context.Context, req TokenExchangeReques
 		return nil, ErrAuthorizationPending
 	}
 
+	consentedDetails := rec.ApprovedAuthDetails
+	if len(consentedDetails) == 0 && len(rec.RequestedAuthDetails) > 0 {
+		consentedDetails = rec.RequestedAuthDetails
+	}
+	authDetails, err := s.ValidateAndNarrowAuthorizationDetails(req.AuthorizationDetails, consentedDetails, cl)
+	if err != nil {
+		return nil, err
+	}
+
 	// Single-use burn of auth_req_id so any replay fails with invalid_grant!
 	rec.Consumed = true
 	rec.ConsumedAt = now
@@ -2194,13 +2362,14 @@ func (s *OAuth2Server) exchangeCIBA(ctx context.Context, req TokenExchangeReques
 		epoch = liveEpoch
 	}
 
-	return s.mintCIBATokensLocked(cl, rec, scopes, liveAcct, liveUsername, epoch, reqJKT, effectiveCertThumb, now)
+	return s.mintCIBATokensLocked(cl, rec, scopes, authDetails, liveAcct, liveUsername, epoch, reqJKT, effectiveCertThumb, now)
 }
 
 func (s *OAuth2Server) mintCIBATokensLocked(
 	cl OAuthClientConfig,
 	rec *cibaAuthRecord,
 	scopes []string,
+	authDetails []AuthorizationDetail,
 	liveAcct *Account,
 	liveUsername string,
 	epoch int64,
@@ -2209,7 +2378,7 @@ func (s *OAuth2Server) mintCIBATokensLocked(
 	now time.Time,
 ) (*TokenResponse, error) {
 	audiences := slices.Clone(rec.Audience)
-	rawAccess, err := s.mintAccessTokenWithConfirmationsLocked(
+	rawAccess, err := s.mintAccessTokenWithConfirmationsAndRARLocked(
 		GrantTypeCIBA,
 		rec.FamilyID,
 		cl.ClientID,
@@ -2218,6 +2387,7 @@ func (s *OAuth2Server) mintCIBATokensLocked(
 		rec.TenantID,
 		audiences,
 		scopes,
+		authDetails,
 		epoch,
 		dpopJKT,
 		certThumbprint,
@@ -2229,13 +2399,14 @@ func (s *OAuth2Server) mintCIBATokensLocked(
 
 	var rawRefresh string
 	if slices.Contains(scopes, "offline_access") || slices.Contains(cl.AllowedGrantTypes, GrantTypeRefreshToken) {
-		rawRefresh, err = s.mintRefreshTokenWithConfirmationsLocked(
+		rawRefresh, err = s.mintRefreshTokenWithConfirmationsAndRARLocked(
 			rec.FamilyID,
 			cl.ClientID,
 			rec.AccountID,
 			rec.TenantID,
 			audiences,
 			scopes,
+			authDetails,
 			epoch,
 			dpopJKT,
 			certThumbprint,
@@ -2274,11 +2445,12 @@ func (s *OAuth2Server) mintCIBATokensLocked(
 		tokType = "DPoP"
 	}
 	return &TokenResponse{
-		AccessToken:  rawAccess,
-		TokenType:    tokType,
-		ExpiresIn:    int64(s.cfg.AccessTokenTTL.Seconds()),
-		RefreshToken: rawRefresh,
-		IDToken:      rawIDToken,
-		Scope:        strings.Join(scopes, " "),
+		AccessToken:          rawAccess,
+		TokenType:            tokType,
+		ExpiresIn:            int64(s.cfg.AccessTokenTTL.Seconds()),
+		RefreshToken:         rawRefresh,
+		IDToken:              rawIDToken,
+		Scope:                strings.Join(scopes, " "),
+		AuthorizationDetails: cloneAuthorizationDetails(authDetails),
 	}, nil
 }

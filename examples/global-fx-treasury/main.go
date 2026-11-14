@@ -1,0 +1,610 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"html"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/auth"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/unified"
+)
+
+//go:embed resources/views
+var embeddedTreasuryViews embed.FS
+
+// FXBlotterLiveComponent is a server-authoritative rawgo-live component displaying live
+// G10 PvP blotter confirmations and dealer watch acknowledgements.
+type FXBlotterLiveComponent struct {
+	DeskCode        string `json:"desk_code"`
+	ConfirmedQuotes int    `json:"confirmed_quotes"`
+	LastDealer      string `json:"last_dealer"`
+}
+
+func (c *FXBlotterLiveComponent) Name() string { return "fx-blotter-watch" }
+
+func (c *FXBlotterLiveComponent) Mount(_ context.Context, params live.Params) error {
+	if dc, ok := params["desk"].(string); ok && strings.TrimSpace(dc) != "" {
+		c.DeskCode = strings.TrimSpace(dc)
+	} else if c.DeskCode == "" {
+		c.DeskCode = standalone.DeskID
+	}
+	if c.ConfirmedQuotes == 0 {
+		c.ConfirmedQuotes = 3
+	}
+	if c.LastDealer == "" {
+		c.LastDealer = "elena.vance"
+	}
+	return nil
+}
+
+func (c *FXBlotterLiveComponent) AcknowledgeQuote(ctx context.Context) error {
+	c.ConfirmedQuotes++
+	if p, ok := live.PrincipalFromContext(ctx); ok && p.UserID != "" {
+		c.LastDealer = p.UserID
+	}
+	return nil
+}
+
+func (c *FXBlotterLiveComponent) Render(_ context.Context) (live.HTML, error) {
+	markup := fmt.Sprintf(
+		`<div class="fx-live-watch" data-desk=%q data-confirmed="%d"><span data-testid="live-confirmed-quotes">CLS Confirmed PvP Deals: %d</span> <small data-testid="live-dealer">Dealer: %s</small> <button type="button" live:click="AcknowledgeQuote">Acknowledge CLS Window</button></div>`,
+		html.EscapeString(c.DeskCode),
+		c.ConfirmedQuotes,
+		c.ConfirmedQuotes,
+		html.EscapeString(c.LastDealer),
+	)
+	return live.HTML(markup), nil
+}
+
+func materializeTreasuryViewsDir(baseDir string) (string, error) {
+	localViews := filepath.Join("resources", "views")
+	if st, err := os.Stat(localViews); err == nil && st.IsDir() {
+		return filepath.Abs(localViews)
+	}
+	targetDir := filepath.Join(baseDir, "views")
+	err := fs.WalkDir(embeddedTreasuryViews, "resources/views", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, rErr := filepath.Rel("resources/views", p)
+		if rErr != nil {
+			return rErr
+		}
+		outPath := filepath.Join(targetDir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(outPath, 0o755)
+		}
+		raw, readErr := embeddedTreasuryViews.ReadFile(p)
+		if readErr != nil {
+			return readErr
+		}
+		if mkErr := os.MkdirAll(filepath.Dir(outPath), 0o755); mkErr != nil {
+			return mkErr
+		}
+		return os.WriteFile(outPath, raw, 0o600)
+	})
+	if err != nil {
+		return "", err
+	}
+	return targetDir, nil
+}
+
+// FXTreasuryMVCApp composes mvc.App (v0.7.0) over auth v0.6.0 (JAR + RAR + DPoP),
+// ledger v0.4.0 (4-currency Nostro + atomic CLS PvP + pacs.009), sqlite v0.7.0,
+// unified v0.6.0 (Vegas AdaptiveConcurrencyLimiter), and deploy v0.3.0.
+type FXTreasuryMVCApp struct {
+	App        *mvc.App
+	Book       *standalone.TreasuryBook
+	ViewsDir   string
+	SQLitePath string
+}
+
+// NewFXTreasuryMVCApp constructs a ready-to-serve FXTreasuryMVCApp.
+func NewFXTreasuryMVCApp(ctx context.Context, dataDir string, issuerURL string) (*FXTreasuryMVCApp, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		tmp, err := os.MkdirTemp("", "rawgo-fx-treasury-mvc-*")
+		if err != nil {
+			return nil, err
+		}
+		dataDir = tmp
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	viewsDir, err := materializeTreasuryViewsDir(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("materializeTreasuryViewsDir: %w", err)
+	}
+
+	cfg := config.New()
+	cfg.Set("APP_NAME", "rawgo-global-fx-treasury")
+	cfg.Set("APP_ENV", "development")
+	cfg.Set("APP_SECRET", "rawgo-global-fx-treasury-mvc-secret-32b!")
+	if strings.TrimSpace(issuerURL) != "" {
+		cfg.Set("OAUTH_ISSUER", strings.TrimSpace(issuerURL))
+	}
+	cfg.Set("OAUTH_ALLOW_LOOPBACK_REDIRECT", "true")
+	cfg.Set("OAUTH_REQUIRE_SIGNED_REQUEST_OBJECT", "true")
+	cfg.Set("OAUTH_ALLOWED_RAR_TYPES", "fx_pvp_settlement")
+
+	app, err := mvc.New(mvc.Options{
+		Config:   cfg,
+		DataDir:  filepath.Join(dataDir, "mvc"),
+		ViewsDir: viewsDir,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("mvc.New: %w", err)
+	}
+
+	app.RegisterLiveComponentRoute(
+		"/treasury/live-watch",
+		"treasury.live.watch",
+		"fx-blotter-watch",
+		func() live.Component { return &FXBlotterLiveComponent{} },
+	)
+
+	sqlitePath := filepath.Join(dataDir, "mvc_fx_blotter.sqlite")
+	book, err := standalone.BuildDeterministicTreasuryBook(ctx, sqlitePath)
+	if err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, err
+	}
+
+	// Also register the live FXTreasuryDesk onto app.Ledger so MVC's /api/ledger/fx-treasury/* routes work seamlessly.
+	mvcDesk, err := app.Ledger.RegisterFXTreasuryDesk("g10", ledger.FXTreasuryConfig{
+		DeskID:              standalone.DeskID,
+		ReportingCurrency:   "USD",
+		SupportedCurrencies: []string{"USD", "EUR", "GBP", "JPY"},
+		InstitutionBIC:      standalone.InstitutionBIC,
+		InstitutionName:     standalone.InstitutionName,
+	})
+	if err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, err
+	}
+	t0 := time.Date(2026, 11, 14, 14, 0, 0, 0, time.UTC)
+	_ = mvcDesk.FundNostro("EUR", 10_000_000_00, "MVC-DESK-SEED-EUR", t0)
+	_ = mvcDesk.FundNostro("USD", 12_000_000_00, "MVC-DESK-SEED-USD", t0)
+	_ = mvcDesk.FundNostro("GBP", 8_000_000_00, "MVC-DESK-SEED-GBP", t0)
+	_ = mvcDesk.FundNostro("JPY", 1_500_000_000, "MVC-DESK-SEED-JPY", t0)
+
+	tApp := &FXTreasuryMVCApp{
+		App:        app,
+		Book:       book,
+		ViewsDir:   viewsDir,
+		SQLitePath: sqlitePath,
+	}
+	tApp.registerRoutes()
+	return tApp, nil
+}
+
+type pvpTradeExecutePayload struct {
+	SettlementID        string `json:"settlement_id"`
+	UETR                string `json:"uetr"`
+	SellCurrency        string `json:"sell_currency"`
+	SellAmountMinor     int64  `json:"sell_amount_minor"`
+	BuyCurrency         string `json:"buy_currency"`
+	ExpectedBuyMinMinor int64  `json:"expected_buy_min_minor"`
+	CounterpartyBIC     string `json:"counterparty_bic"`
+	CounterpartyName    string `json:"counterparty_name"`
+	BidScaled           int64  `json:"bid_scaled"`
+	AskScaled           int64  `json:"ask_scaled"`
+}
+
+func (t *FXTreasuryMVCApp) registerRoutes() {
+	vegas := unified.NewAdaptiveConcurrencyLimiter(unified.AdaptiveConcurrencyConfig{
+		Algorithm:    unified.AlgorithmVegas,
+		InitialLimit: 24,
+		MinLimit:     4,
+		MaxLimit:     128,
+		Smoothing:    0.25,
+	})
+
+	t.App.Router.Get("/treasury/summary", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(standalone.SummaryPayload(t.Book))
+	}, t.App.AdaptiveConcurrencyMiddleware("fx_treasury_summary", vegas)).Name("treasury.summary")
+
+	t.App.Router.Get("/treasury/blotter", func(w http.ResponseWriter, r *http.Request) {
+		dealer := "Elena Vance"
+		if r.URL.Query().Get("anonymous") == "1" {
+			dealer = ""
+		} else if custom := strings.TrimSpace(r.URL.Query().Get("dealer")); custom != "" {
+			dealer = custom
+		}
+		htmlOut, _, err := standalone.RenderBlotter(t.App.Views, "treasury.blotter", t.Book, dealer)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, htmlOut)
+	}).Name("treasury.blotter")
+
+	// High-assurance FAPI 2.0 + RFC 9449 DPoP + RFC 9396 RAR trade execution endpoint.
+	t.App.Router.Post("/api/treasury/pvp/execute", func(w http.ResponseWriter, r *http.Request) {
+		var req pvpTradeExecutePayload
+		if rawBody, ok := r.Context().Value(parsedPvPBodyKey{}).([]byte); ok && len(rawBody) > 0 {
+			_ = json.Unmarshal(rawBody, &req)
+		} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+
+		desk, _ := t.App.Ledger.FXTreasuryDesk("g10")
+		now := time.Now().UTC()
+		qid := "QT-LIVE-" + req.SettlementID
+		mid := (req.BidScaled + req.AskScaled) / 2
+		if _, err := desk.CreateQuote(ledger.FXQuote{
+			QuoteID:       qid,
+			BaseCurrency:  req.SellCurrency,
+			QuoteCurrency: req.BuyCurrency,
+			BidScaled:     req.BidScaled,
+			MidScaled:     mid,
+			AskScaled:     req.AskScaled,
+			SpreadBps:     3,
+			IssuedAt:      now,
+			ExpiresAt:     now.Add(5 * time.Minute),
+		}); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+
+		res, err := desk.ExecutePvPSettlement(ledger.PvPSettlementRequest{
+			SettlementID:        req.SettlementID,
+			UETR:                req.UETR,
+			QuoteID:             qid,
+			SellCurrency:        req.SellCurrency,
+			SellAmountMinor:     req.SellAmountMinor,
+			BuyCurrency:         req.BuyCurrency,
+			ExpectedBuyMinMinor: req.ExpectedBuyMinMinor,
+			CounterpartyBIC:     req.CounterpartyBIC,
+			CounterpartyName:    req.CounterpartyName,
+			SettledAt:           now,
+		})
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+
+		detail, _ := auth.AuthorizationDetailFromContext(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":                  true,
+			"result":              res,
+			"outbound_pacs009":    string(res.OutboundPacs009XML),
+			"matched_rar_detail":  detail,
+			"all_trial_balances":  desk.Snapshot().AllTrialBalancesOK,
+		})
+	}, t.App.RequireDPoP(auth.DPoPResourceOptions{}), t.App.RequireRARMatch(
+		"fx_pvp_settlement",
+		"settle",
+		func(r *http.Request, detail auth.AuthorizationDetail) error {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			if err != nil {
+				return err
+			}
+			r.Body = io.NopCloser(strings.NewReader(string(raw)))
+			*r = *r.WithContext(context.WithValue(r.Context(), parsedPvPBodyKey{}, raw))
+
+			var req pvpTradeExecutePayload
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return errors.New("invalid JSON trade payload")
+			}
+			sellCCY, _ := detail.Fields["sellCurrency"].(string)
+			buyCCY, _ := detail.Fields["buyCurrency"].(string)
+			cpBIC, _ := detail.Fields["counterpartyBIC"].(string)
+			var maxSell int64
+			var hasMax bool
+			switch v := detail.Fields["maxSellAmountMinor"].(type) {
+			case int64:
+				maxSell, hasMax = v, true
+			case float64:
+				maxSell, hasMax = int64(v), true
+			case json.Number:
+				if parsed, nErr := v.Int64(); nErr == nil {
+					maxSell, hasMax = parsed, true
+				}
+			}
+			if !hasMax {
+				return errors.New("RAR detail missing maxSellAmountMinor")
+			}
+			if !strings.EqualFold(sellCCY, req.SellCurrency) || !strings.EqualFold(buyCCY, req.BuyCurrency) {
+				return fmt.Errorf("RAR currency pair %s/%s does not authorize %s/%s", sellCCY, buyCCY, req.SellCurrency, req.BuyCurrency)
+			}
+			if cpBIC != "" && !strings.EqualFold(cpBIC, req.CounterpartyBIC) {
+				return fmt.Errorf("RAR counterpartyBIC %s does not authorize %s", cpBIC, req.CounterpartyBIC)
+			}
+			if req.SellAmountMinor <= 0 || req.SellAmountMinor > maxSell {
+				return fmt.Errorf("sell_amount_minor %d exceeds RAR maxSellAmountMinor %d", req.SellAmountMinor, maxSell)
+			}
+			return nil
+		},
+	)).Name("api.treasury.pvp.execute")
+}
+
+type parsedPvPBodyKey struct{}
+
+// ExportOpsBundle synthesizes and Ed25519-verifies a zero-dependency production deployment bundle
+// (systemd + launchd + online SQLite hot-backup timer + mTLS + OTLP) for Global FX Treasury.
+func ExportOpsBundle(outDir string) (deploy.ProductionBundleResult, ed25519.PublicKey, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return deploy.ProductionBundleResult{}, nil, err
+	}
+	spec := deploy.ProductionBundleSpec{
+		ServiceName:        "rawgo-fx-treasury",
+		Description:        "RawGo Global FX Treasury — FAPI 2.0 JAR/RAR/DPoP, CLS Atomic PvP & SQLite v0.7.0",
+		BinaryPath:         "/opt/rawgo/rawgo-fx-treasury/bin/global-fx-treasury",
+		WorkingDir:         "/opt/rawgo/rawgo-fx-treasury",
+		DataDir:            "/var/lib/rawgo-fx-treasury",
+		BackupDir:          "/var/backups/rawgo-fx-treasury",
+		ListenAddr:         "127.0.0.1:8097",
+		ServiceUser:        "rawgo",
+		ServiceGroup:       "rawgo",
+		MemoryMaxMB:        2048,
+		CPUQuotaPercent:    400,
+		MaxOpenFiles:       131072,
+		EnableMTLS:         true,
+		OTLPEndpoint:       "https://127.0.0.1:4318",
+		BackupCronSchedule: "*-*-* *:00/10:00",
+		BackupKeepLast:     48,
+		SigningPrivateKey:  priv,
+		EnvDefaults: map[string]string{
+			"APP_ENV":                             "production",
+			"APP_SECRET":                          "REPLACE_WITH_64_HEX_FX_TREASURY_SECRET",
+			"OAUTH_REQUIRE_SIGNED_REQUEST_OBJECT": "true",
+			"OAUTH_ALLOWED_RAR_TYPES":             "fx_pvp_settlement",
+		},
+	}
+	res, err := deploy.SynthesizeProductionBundle(outDir, spec)
+	if err != nil {
+		return deploy.ProductionBundleResult{}, nil, err
+	}
+	if err := deploy.VerifyProductionBundle(res.OutputDir, pub); err != nil {
+		return deploy.ProductionBundleResult{}, nil, err
+	}
+	return *res, pub, nil
+}
+
+func runDemo(ctx context.Context, out io.Writer) error {
+	tmpDir, err := os.MkdirTemp("", "rawgo-fx-treasury-demo-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	viewsDir, err := materializeTreasuryViewsDir(filepath.Join(tmpDir, "standalone-views"))
+	if err != nil {
+		return err
+	}
+
+	standSrv, err := standalone.NewTreasuryServer(ctx, "127.0.0.1:0", filepath.Join(tmpDir, "standalone-data"), viewsDir)
+	if err != nil {
+		return fmt.Errorf("standalone.NewTreasuryServer: %w", err)
+	}
+	if err := standSrv.Start(ctx); err != nil {
+		return fmt.Errorf("standSrv.Start: %w", err)
+	}
+	defer func() { _ = standSrv.Shutdown(context.Background()) }()
+
+	mvcTreasury, err := NewFXTreasuryMVCApp(ctx, filepath.Join(tmpDir, "mvc-data"), "https://treasury.rawgo.local")
+	if err != nil {
+		return fmt.Errorf("NewFXTreasuryMVCApp: %w", err)
+	}
+	defer func() { _ = mvcTreasury.App.Shutdown(context.Background()) }()
+
+	// 1. Verify bit-exact standalone <-> MVC parity across Nostro balances, PvP settlements, revaluation, SQLite v0.7.0 analytics, and Blade SSR!
+	standHTML, _, err := standalone.RenderBlotter(standSrv.Views, "treasury.blotter", standSrv.Book, "Elena Vance")
+	if err != nil {
+		return fmt.Errorf("standalone RenderBlotter: %w", err)
+	}
+	mvcHTML, _, err := standalone.RenderBlotter(mvcTreasury.App.Views, "treasury.blotter", mvcTreasury.Book, "Elena Vance")
+	if err != nil {
+		return fmt.Errorf("mvc RenderBlotter: %w", err)
+	}
+	if standHTML != mvcHTML {
+		return errors.New("parity failure: standalone and MVC Blade blotter HTML diverged")
+	}
+	for _, ccy := range []string{"USD", "EUR", "GBP", "JPY"} {
+		if standSrv.Book.Snapshot.Balances[ccy] != mvcTreasury.Book.Snapshot.Balances[ccy] {
+			return fmt.Errorf("parity failure: %s Nostro balance diverged", ccy)
+		}
+	}
+	if standSrv.Book.Revaluation.TotalUnrealizedPnLReportingMinor != mvcTreasury.Book.Revaluation.TotalUnrealizedPnLReportingMinor {
+		return errors.New("parity failure: mark-to-market revaluation diverged")
+	}
+
+	// 2. Probe single-port HTTP, WebSocket, "FXTK " TCP, and "FXUDP:" UDP on standSrv.Addr().
+	resp, err := http.Get("http://" + standSrv.Addr() + "/healthz")
+	if err != nil {
+		return fmt.Errorf("GET /healthz: %w", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+
+	wsCli, err := unified.DialWS(ctx, "ws://"+standSrv.Addr()+"/ws", unified.DefaultWSClientConfig())
+	if err != nil {
+		return fmt.Errorf("DialWS: %w", err)
+	}
+	_, err = wsCli.Call(ctx, "treasury.summary", map[string]any{"probe": "demo"})
+	_ = wsCli.Close(unified.CloseNormalClosure, "demo-ok")
+	if err != nil {
+		return fmt.Errorf("WS treasury.summary: %w", err)
+	}
+
+	tcpConn, err := net.DialTimeout("tcp", standSrv.Addr(), 3*time.Second)
+	if err != nil {
+		return fmt.Errorf("Dial TCP: %w", err)
+	}
+	_, _ = tcpConn.Write([]byte("FXTK QUOTES\n"))
+	line, err := bufio.NewReader(tcpConn).ReadString('\n')
+	_ = tcpConn.Close()
+	if err != nil || !strings.Contains(line, `"wire_magic":"FXTK"`) {
+		return fmt.Errorf("FXTK TCP probe failed: err=%v line=%q", err, line)
+	}
+
+	udpConn, err := net.DialTimeout("udp", standSrv.Addr(), 3*time.Second)
+	if err != nil {
+		return fmt.Errorf("Dial UDP: %w", err)
+	}
+	_ = udpConn.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = udpConn.Write([]byte("FXUDP:HEARTBEAT"))
+	udpBuf := make([]byte, 256)
+	n, err := udpConn.Read(udpBuf)
+	_ = udpConn.Close()
+	if err != nil || !strings.HasPrefix(string(udpBuf[:n]), "FXUDP:OK") {
+		return fmt.Errorf("FXUDP probe failed: err=%v reply=%q", err, string(udpBuf[:n]))
+	}
+
+	fmt.Fprintf(out, "=== RawGo Global FX Treasury & CLS Atomic PvP Showcase ===\n")
+	fmt.Fprintf(out, "Single-Port Unified Endpoint : %s (HTTP + WS + FXTK TCP + FXUDP)\n", standSrv.Addr())
+	fmt.Fprintf(out, "G10 Nostro Closing Reserves  : USD %.2f | EUR %.2f | GBP %.2f | JPY %d\n",
+		float64(standSrv.Book.Snapshot.Balances["USD"].NostroReserveMinor)/100.0,
+		float64(standSrv.Book.Snapshot.Balances["EUR"].NostroReserveMinor)/100.0,
+		float64(standSrv.Book.Snapshot.Balances["GBP"].NostroReserveMinor)/100.0,
+		standSrv.Book.Snapshot.Balances["JPY"].NostroReserveMinor,
+	)
+	fmt.Fprintf(out, "CLS Atomic PvP Clearing      : Settled=%d | Guardrailed Abort=%d | Herstatt Exposure=%d | TrialBalances=%t\n",
+		standSrv.Book.Snapshot.SettledPvPCount,
+		standSrv.Book.Snapshot.AbortedPvPCount,
+		standSrv.Book.AbortedHerstattCheck.HerstattExposureMinor,
+		standSrv.Book.Snapshot.AllTrialBalancesOK,
+	)
+	fmt.Fprintf(out, "USD MTM Revaluation          : Total Nostro Eqv=USD %.2f | Unrealized PnL=USD %.2f\n",
+		float64(standSrv.Book.Revaluation.TotalNostroReportingMinor)/100.0,
+		float64(standSrv.Book.Revaluation.TotalUnrealizedPnLReportingMinor)/100.0,
+	)
+	fmt.Fprintf(out, "SQLite v0.7.0 Blotter Engine : First Join Step=%q | GROUPS Window Rows=%d\n",
+		standSrv.Book.JoinExplainFirstStep,
+		len(standSrv.Book.AnalyticsRows),
+	)
+	fmt.Fprintf(out, "Standalone <-> MVC Parity    : BIT-EXACT VERIFIED\n")
+	return nil
+}
+
+func main() {
+	var (
+		demoMode           = flag.Bool("demo", false, "Run self-contained standalone + MVC FX Treasury parity demonstration and exit 0")
+		exportOpsBundleDir = flag.String("export-ops-bundle", "", "Synthesize & Ed25519-verify a production ops bundle into <dir> and exit 0")
+		addr               = flag.String("addr", "127.0.0.1:8097", "Bind host:port for server mode")
+		dataDir            = flag.String("data-dir", "", "Optional persistent data directory")
+		mode               = flag.String("mode", "mvc", "Server composition mode: 'mvc' or 'standalone'")
+	)
+	flag.Parse()
+
+	if strings.TrimSpace(*exportOpsBundleDir) != "" {
+		res, pub, err := ExportOpsBundle(*exportOpsBundleDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "global-fx-treasury --export-ops-bundle failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Exported & verified Global FX Treasury ops bundle in %s (pubkey=%s, files=%d)\n",
+			res.OutputDir, hex.EncodeToString(pub), len(res.FileDigests))
+		return
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if *demoMode {
+		if err := runDemo(ctx, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "global-fx-treasury --demo failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if strings.EqualFold(strings.TrimSpace(*mode), "standalone") {
+		base := *dataDir
+		if strings.TrimSpace(base) == "" {
+			tmp, err := os.MkdirTemp("", "rawgo-fx-standalone-*")
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "mktemp: %v\n", err)
+				os.Exit(1)
+			}
+			base = tmp
+		}
+		viewsDir, err := materializeTreasuryViewsDir(base)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "views: %v\n", err)
+			os.Exit(1)
+		}
+		srv, err := standalone.NewTreasuryServer(ctx, *addr, base, viewsDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "NewTreasuryServer: %v\n", err)
+			os.Exit(1)
+		}
+		if err := srv.Start(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "srv.Start: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("RawGo Global FX Treasury (standalone unified server) listening on %s\n", srv.Addr())
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		return
+	}
+
+	mvcApp, err := NewFXTreasuryMVCApp(ctx, *dataDir, "http://"+*addr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "NewFXTreasuryMVCApp: %v\n", err)
+		os.Exit(1)
+	}
+	if err := mvcApp.App.Start(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "App.Start: %v\n", err)
+		os.Exit(1)
+	}
+	httpSrv := &http.Server{
+		Addr:              *addr,
+		Handler:           mvcApp.App.Router,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+		_ = mvcApp.App.Shutdown(shutCtx)
+	}()
+	fmt.Printf("RawGo Global FX Treasury (mvc.App) listening on http://%s\n", *addr)
+	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(os.Stderr, "ListenAndServe: %v\n", err)
+		os.Exit(1)
+	}
+}

@@ -482,6 +482,11 @@ type SubprocessResourceProfile struct {
 	MaxFileSizeBytes  uint64 `json:"max_file_size_bytes,omitempty"`  // RLIMIT_FSIZE
 	MaxOpenFiles      uint64 `json:"max_open_files,omitempty"`       // RLIMIT_NOFILE
 	MaxDataSegBytes   uint64 `json:"max_data_seg_bytes,omitempty"`   // RLIMIT_DATA (where kernel-supported)
+
+	// CgroupV2 optionally enrolls each spawned worker into a dedicated Linux cgroup v2 leaf
+	// directory (<MountRoot>/<SlicePath>/worker-<seq>-<pid>) enforcing memory.max, memory.swap.max,
+	// cpu.max, and pids.max, and removes the leaf directory when the worker exits or recycles.
+	CgroupV2 *SubprocessCgroupV2Config `json:"cgroup_v2,omitempty"`
 }
 
 // HasRLimits reports whether any OS resource limit ceiling is configured on rp.
@@ -525,6 +530,9 @@ func (rp SubprocessResourceProfile) Validate() error {
 				Message:   fmt.Sprintf("SubprocessResourceProfile.AllowedEnvKeys contains invalid key %q", k),
 			}
 		}
+	}
+	if err := rp.CgroupV2.Validate(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -636,7 +644,7 @@ func parseSubprocessRLimitsEnv(raw string) (SubprocessResourceProfile, error) {
 }
 
 // SubprocessResourceTelemetry exposes OS capability disclosures and cumulative reaped-worker
-// rusage and isolation telemetry for a SubprocessExecutionPool.
+// rusage, isolation, and Linux cgroup v2 telemetry for a SubprocessExecutionPool.
 type SubprocessResourceTelemetry struct {
 	ProcessGroupSupported  bool   `json:"process_group_supported"`
 	RLimitSupported        bool   `json:"rlimit_supported"`
@@ -645,6 +653,9 @@ type SubprocessResourceTelemetry struct {
 	PeakWorkerMaxRSSBytes  uint64 `json:"peak_worker_max_rss_bytes"`
 	ProcessGroupKillsTotal uint64 `json:"process_group_kills_total"`
 	CleanedTempDirsTotal   uint64 `json:"cleaned_temp_dirs_total"`
+	CgroupApplied          bool   `json:"cgroup_applied"`
+	CgroupLeafDir          string `json:"cgroup_leaf_dir,omitempty"`
+	CgroupMemoryPeakBytes  int64  `json:"cgroup_memory_peak_bytes,omitempty"`
 }
 
 // SubprocessPoolConfig configures bounded out-of-process worker supervision, environment
@@ -802,6 +813,7 @@ func normalizeSubprocessPoolConfig(cfg SubprocessPoolConfig) (SubprocessPoolConf
 	cfg.Env = append([]string(nil), cfg.Env...)
 	cfg.EnvAllowlist = append([]string(nil), cfg.EnvAllowlist...)
 	cfg.ResourceProfile.AllowedEnvKeys = append([]string(nil), cfg.ResourceProfile.AllowedEnvKeys...)
+	cfg.ResourceProfile.CgroupV2 = cloneSubprocessCgroupV2Config(cfg.ResourceProfile.CgroupV2, true)
 	return cfg, nil
 }
 
@@ -966,26 +978,31 @@ type exitErrBox struct {
 }
 
 type subprocessWorker struct {
-	id             uint64
-	pgid           int
-	tempDir        string
-	cmd            *exec.Cmd
-	stdinW         *os.File
-	stdoutR        *os.File
-	stderr         *boundedStderrBuffer
-	reqCh          chan subprocessTaskReq
-	resCh          chan subprocessTaskRes
-	stopCh         chan struct{}
-	waitDone       chan struct{}
-	exited         atomic.Bool
-	killingGroup   atomic.Bool
-	exitErr        atomic.Pointer[exitErrBox]
-	tasksCompleted uint64
+	id               uint64
+	pid              int
+	pgid             int
+	tempDir          string
+	cgroupApplied    bool
+	cgroupLeafDir    string
+	cgroupMemoryPeak atomic.Int64
+	cmd              *exec.Cmd
+	stdinW           *os.File
+	stdoutR          *os.File
+	stderr           *boundedStderrBuffer
+	reqCh            chan subprocessTaskReq
+	resCh            chan subprocessTaskRes
+	stopCh           chan struct{}
+	waitDone         chan struct{}
+	exited           atomic.Bool
+	killingGroup     atomic.Bool
+	exitErr          atomic.Pointer[exitErrBox]
+	tasksCompleted   uint64
 
-	stopOnce       sync.Once
-	closeStdinOnce sync.Once
-	pgKillOnce     sync.Once
-	cleanTempOnce  sync.Once
+	stopOnce        sync.Once
+	closeStdinOnce  sync.Once
+	pgKillOnce      sync.Once
+	cleanTempOnce   sync.Once
+	cleanCgroupOnce sync.Once
 }
 
 func (w *subprocessWorker) isHealthy() bool {
@@ -1044,6 +1061,21 @@ func (w *subprocessWorker) cleanupTempDir(p *SubprocessExecutionPool) {
 	}
 }
 
+func (w *subprocessWorker) cleanupCgroup(p *SubprocessExecutionPool) {
+	if w == nil || !w.cgroupApplied || w.cgroupLeafDir == "" {
+		return
+	}
+	w.cleanCgroupOnce.Do(func() {
+		peak := teardownSubprocessWorkerCgroupV2(w.cgroupLeafDir)
+		if peak > 0 {
+			w.cgroupMemoryPeak.Store(peak)
+			if p != nil {
+				p.updateCgroupMemoryPeak(peak)
+			}
+		}
+	})
+}
+
 // SubprocessExecutionPool supervises a bounded pool of warm child OS processes speaking the
 // length-prefixed RWKP binary protocol over stdin/stdout, providing preemptive OS-level
 // termination (Interrupt -> GracePeriod -> Process.Kill + Wait reaping) for non-cooperative
@@ -1094,6 +1126,10 @@ type SubprocessExecutionPool struct {
 	peakWorkerMaxRSSBytes  atomic.Uint64
 	processGroupKillsTotal atomic.Uint64
 	cleanedTempDirsTotal   atomic.Uint64
+	cgroupApplied          atomic.Bool
+	cgroupMemoryPeakBytes  atomic.Int64
+	lastCgroupLeafDir      atomic.Pointer[string]
+	lastReapedWorkerStats  atomic.Pointer[SubprocessWorkerResourceStats]
 
 	lastStderr atomic.Pointer[string]
 }
@@ -1131,6 +1167,7 @@ func (p *SubprocessExecutionPool) Config() SubprocessPoolConfig {
 	out.Env = append([]string(nil), p.cfg.Env...)
 	out.EnvAllowlist = append([]string(nil), p.cfg.EnvAllowlist...)
 	out.ResourceProfile.AllowedEnvKeys = append([]string(nil), p.cfg.ResourceProfile.AllowedEnvKeys...)
+	out.ResourceProfile.CgroupV2 = cloneSubprocessCgroupV2Config(p.cfg.ResourceProfile.CgroupV2, false)
 	return out
 }
 
@@ -1150,6 +1187,19 @@ func (p *SubprocessExecutionPool) Snapshot() SubprocessPoolSnapshot {
 	}
 	rp := p.cfg.ResourceProfile
 	rp.AllowedEnvKeys = append([]string(nil), p.cfg.ResourceProfile.AllowedEnvKeys...)
+	rp.CgroupV2 = cloneSubprocessCgroupV2Config(p.cfg.ResourceProfile.CgroupV2, false)
+
+	cgroupLeaf := ""
+	if s := p.lastCgroupLeafDir.Load(); s != nil {
+		cgroupLeaf = *s
+	}
+	cgroupPeak := p.cgroupMemoryPeakBytes.Load()
+	if cgroupPeak == 0 && cgroupLeaf != "" {
+		if livePeak := readCgroupMemoryPeakBytes(cgroupLeaf); livePeak > 0 {
+			cgroupPeak = livePeak
+		}
+	}
+
 	return SubprocessPoolSnapshot{
 		Started:         p.started.Load(),
 		Closed:          p.closing.Load(),
@@ -1174,7 +1224,67 @@ func (p *SubprocessExecutionPool) Snapshot() SubprocessPoolSnapshot {
 			PeakWorkerMaxRSSBytes:  p.peakWorkerMaxRSSBytes.Load(),
 			ProcessGroupKillsTotal: p.processGroupKillsTotal.Load(),
 			CleanedTempDirsTotal:   p.cleanedTempDirsTotal.Load(),
+			CgroupApplied:          p.cgroupApplied.Load(),
+			CgroupLeafDir:          cgroupLeaf,
+			CgroupMemoryPeakBytes:  cgroupPeak,
 		},
+	}
+}
+
+// WorkerResourceStats returns point-in-time resource isolation and cgroup v2 stats for each live worker.
+func (p *SubprocessExecutionPool) WorkerResourceStats() []SubprocessWorkerResourceStats {
+	if p == nil {
+		return nil
+	}
+	p.liveMu.Lock()
+	workers := make([]*subprocessWorker, 0, len(p.liveWorkers))
+	for _, w := range p.liveWorkers {
+		workers = append(workers, w)
+	}
+	p.liveMu.Unlock()
+
+	out := make([]SubprocessWorkerResourceStats, 0, len(workers))
+	for _, w := range workers {
+		peak := w.cgroupMemoryPeak.Load()
+		if peak == 0 && w.cgroupApplied && w.cgroupLeafDir != "" {
+			peak = readCgroupMemoryPeakBytes(w.cgroupLeafDir)
+		}
+		out = append(out, SubprocessWorkerResourceStats{
+			WorkerID:              w.id,
+			PID:                   w.pid,
+			PGID:                  w.pgid,
+			TempDir:               w.tempDir,
+			CgroupApplied:         w.cgroupApplied,
+			CgroupLeafDir:         w.cgroupLeafDir,
+			CgroupMemoryPeakBytes: peak,
+		})
+	}
+	return out
+}
+
+// LastReapedWorkerStats returns the SubprocessWorkerResourceStats recorded for the most recently reaped worker.
+func (p *SubprocessExecutionPool) LastReapedWorkerStats() (SubprocessWorkerResourceStats, bool) {
+	if p == nil {
+		return SubprocessWorkerResourceStats{}, false
+	}
+	if st := p.lastReapedWorkerStats.Load(); st != nil {
+		return *st, true
+	}
+	return SubprocessWorkerResourceStats{}, false
+}
+
+func (p *SubprocessExecutionPool) updateCgroupMemoryPeak(peak int64) {
+	if p == nil || peak <= 0 {
+		return
+	}
+	for {
+		cur := p.cgroupMemoryPeakBytes.Load()
+		if peak <= cur {
+			return
+		}
+		if p.cgroupMemoryPeakBytes.CompareAndSwap(cur, peak) {
+			return
+		}
 	}
 }
 
@@ -1229,6 +1339,10 @@ func (p *SubprocessExecutionPool) Start(ctx context.Context) error {
 	if p.started.Load() {
 		p.lifecycleMu.Unlock()
 		return nil
+	}
+	if err := validateCgroupV2AvailabilityOnStart(p.cfg.ResourceProfile.CgroupV2); err != nil {
+		p.lifecycleMu.Unlock()
+		return err
 	}
 
 	prewarmCount := p.cfg.PrewarmWorkers
@@ -1621,17 +1735,20 @@ func durationToMicrosCeilSubMicro(d time.Duration) uint64 {
 	return us
 }
 
-func (p *SubprocessExecutionPool) recordProcessStateUsage(ps *os.ProcessState) {
+func (p *SubprocessExecutionPool) recordProcessStateUsage(ps *os.ProcessState) (userMicros, sysMicros, rssBytes uint64) {
 	if p == nil || ps == nil {
-		return
+		return 0, 0, 0
 	}
 	if u := durationToMicrosCeilSubMicro(ps.UserTime()); u > 0 {
+		userMicros = u
 		p.totalUserCPUMicros.Add(u)
 	}
 	if s := durationToMicrosCeilSubMicro(ps.SystemTime()); s > 0 {
+		sysMicros = s
 		p.totalSystemCPUMicros.Add(s)
 	}
 	if rss := extractProcessMaxRSSBytes(ps); rss > 0 {
+		rssBytes = rss
 		for {
 			cur := p.peakWorkerMaxRSSBytes.Load()
 			if rss <= cur {
@@ -1642,6 +1759,7 @@ func (p *SubprocessExecutionPool) recordProcessStateUsage(ps *os.ProcessState) {
 			}
 		}
 	}
+	return userMicros, sysMicros, rssBytes
 }
 
 func provisionWorkerTempDir(rp SubprocessResourceProfile) (string, error) {
@@ -1685,6 +1803,10 @@ func provisionWorkerTempDir(rp SubprocessResourceProfile) (string, error) {
 // releases <-p.procSem before returning, while on success the reaper releases <-p.procSem
 // strictly after cmd.Wait() finishes reaping the child process.
 func (p *SubprocessExecutionPool) spawnWorkerHoldingProcSem() (*subprocessWorker, error) {
+	if err := validateCgroupV2AvailabilityOnStart(p.cfg.ResourceProfile.CgroupV2); err != nil {
+		<-p.procSem
+		return nil, err
+	}
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
 		<-p.procSem
@@ -1754,23 +1876,63 @@ func (p *SubprocessExecutionPool) spawnWorkerHoldingProcSem() (*subprocessWorker
 	_ = stdoutW.Close()
 	_ = stderrW.Close()
 
+	pid := 0
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
 	pgid := 0
-	if p.cfg.ResourceProfile.IsolateProcessGroup && subprocessProcessGroupSupported() && cmd.Process != nil && cmd.Process.Pid > 1 {
-		pgid = cmd.Process.Pid
+	if p.cfg.ResourceProfile.IsolateProcessGroup && subprocessProcessGroupSupported() && pid > 1 {
+		pgid = pid
+	}
+
+	seq := p.workerSeq.Add(1)
+	var (
+		cgroupLeafDir string
+		cgroupApplied bool
+	)
+	if p.cfg.ResourceProfile.CgroupV2 != nil {
+		var cgErr error
+		cgroupLeafDir, cgroupApplied, cgErr = enrollSubprocessWorkerCgroupV2(p.cfg.ResourceProfile.CgroupV2, seq, pid)
+		if cgErr != nil {
+			_ = stdinW.Close()
+			_ = stdoutR.Close()
+			_ = stderrR.Close()
+			if pgid > 1 {
+				_ = signalProcessGroupKill(pgid)
+			}
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = cmd.Wait()
+			if workerTempDir != "" {
+				_ = os.RemoveAll(workerTempDir)
+				p.cleanedTempDirsTotal.Add(1)
+			}
+			<-p.procSem
+			return nil, cgErr
+		}
+		p.cgroupApplied.Store(cgroupApplied)
+		if cgroupApplied && cgroupLeafDir != "" {
+			cpLeaf := cgroupLeafDir
+			p.lastCgroupLeafDir.Store(&cpLeaf)
+		}
 	}
 
 	w := &subprocessWorker{
-		id:       p.workerSeq.Add(1),
-		pgid:     pgid,
-		tempDir:  workerTempDir,
-		cmd:      cmd,
-		stdinW:   stdinW,
-		stdoutR:  stdoutR,
-		stderr:   stderrRing,
-		reqCh:    make(chan subprocessTaskReq, 1),
-		resCh:    make(chan subprocessTaskRes, 1),
-		stopCh:   make(chan struct{}),
-		waitDone: make(chan struct{}),
+		id:            seq,
+		pid:           pid,
+		pgid:          pgid,
+		tempDir:       workerTempDir,
+		cgroupApplied: cgroupApplied,
+		cgroupLeafDir: cgroupLeafDir,
+		cmd:           cmd,
+		stdinW:        stdinW,
+		stdoutR:       stdoutR,
+		stderr:        stderrRing,
+		reqCh:         make(chan subprocessTaskReq, 1),
+		resCh:         make(chan subprocessTaskRes, 1),
+		stopCh:        make(chan struct{}),
+		waitDone:      make(chan struct{}),
 	}
 
 	p.liveMu.Lock()
@@ -1790,11 +1952,11 @@ func (p *SubprocessExecutionPool) spawnWorkerHoldingProcSem() (*subprocessWorker
 	go func() {
 		defer p.reaperWG.Done()
 		waitErr := cmd.Wait()
-		p.recordProcessStateUsage(cmd.ProcessState)
+		uMicros, sMicros, rssBytes := p.recordProcessStateUsage(cmd.ProcessState)
 
 		// If process-group isolation is active and the worker exited on its own (crash/recycle)
 		// while leaving behind background grandchild processes in its pgid, sweep them before
-		// draining stderr or removing the confined temp directory.
+		// draining stderr or removing the confined temp/cgroup directories.
 		if w.pgid > 1 && !w.killingGroup.Load() {
 			p.sweepRemainingProcessGroup(w)
 		}
@@ -1806,7 +1968,21 @@ func (p *SubprocessExecutionPool) spawnWorkerHoldingProcSem() (*subprocessWorker
 			_ = stderrR.Close()
 			<-stderrDone
 		}
+		w.cleanupCgroup(p)
 		w.cleanupTempDir(p)
+		reapedStats := SubprocessWorkerResourceStats{
+			WorkerID:              w.id,
+			PID:                   w.pid,
+			PGID:                  w.pgid,
+			TempDir:               w.tempDir,
+			UserCPUMicros:         uMicros,
+			SystemCPUMicros:       sMicros,
+			MaxRSSBytes:           rssBytes,
+			CgroupApplied:         w.cgroupApplied,
+			CgroupLeafDir:         w.cgroupLeafDir,
+			CgroupMemoryPeakBytes: w.cgroupMemoryPeak.Load(),
+		}
+		p.lastReapedWorkerStats.Store(&reapedStats)
 		w.exitErr.Store(&exitErrBox{err: waitErr})
 		w.exited.Store(true)
 
@@ -2024,6 +2200,7 @@ func (p *SubprocessExecutionPool) killAndReapProcessGroupWorker(w *subprocessWor
 	for isProcessGroupAlive(w.pgid) && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
+	w.cleanupCgroup(p)
 	w.cleanupTempDir(p)
 }
 
@@ -2043,6 +2220,7 @@ func (p *SubprocessExecutionPool) killAndReapWorker(w *subprocessWorker, gracePe
 	}
 	select {
 	case <-w.waitDone:
+		w.cleanupCgroup(p)
 		w.cleanupTempDir(p)
 		return
 	default:
@@ -2057,6 +2235,7 @@ func (p *SubprocessExecutionPool) killAndReapWorker(w *subprocessWorker, gracePe
 		select {
 		case <-w.waitDone:
 			releaseSubprocessTimer(timer)
+			w.cleanupCgroup(p)
 			w.cleanupTempDir(p)
 			return
 		case <-timer.C:
@@ -2068,6 +2247,7 @@ func (p *SubprocessExecutionPool) killAndReapWorker(w *subprocessWorker, gracePe
 		_ = w.cmd.Process.Kill()
 	}
 	<-w.waitDone
+	w.cleanupCgroup(p)
 	w.cleanupTempDir(p)
 }
 

@@ -1,0 +1,54 @@
+<section class="fx-treasury-blotter" data-fx-blotter="1">
+  <header class="fx-blotter-header">
+    <p class="eyebrow">Global Multi-Currency FX Treasury &amp; CLS PvP Clearing Desk</p>
+    <h1>Chief Dealer: {{ $desk->chiefDealer?->name ?? 'Unassigned FX Dealer' }}</h1>
+    <p class="desk-meta">Desk Code: <code>{{ $desk->chiefDealer?->deskCode ?? 'FX-G10' }}</code> · BIC: <code>{{ $institutionBIC }}</code> · Ledger Seq: <span data-testid="fx-ledger-seq">{{ $ledgerSequence }}</span></p>
+  </header>
+
+  <div class="nostro-grid" data-testid="nostro-grid">
+    <div class="nostro-card">
+      <span class="ccy">USD Nostro (FedNow / CLS)</span>
+      <strong data-testid="nostro-usd">{{ $usdNostro }}</strong>
+    </div>
+    <div class="nostro-card">
+      <span class="ccy">EUR Nostro (TARGET2 / CLS)</span>
+      <strong data-testid="nostro-eur">{{ $eurNostro }}</strong>
+    </div>
+    <div class="nostro-card">
+      <span class="ccy">GBP Nostro (CHAPS / CLS)</span>
+      <strong data-testid="nostro-gbp">{{ $gbpNostro }}</strong>
+    </div>
+    <div class="nostro-card">
+      <span class="ccy">JPY Nostro (BOJ-NET / CLS)</span>
+      <strong data-testid="nostro-jpy">{{ $jpyNostro }}</strong>
+    </div>
+    <div class="nostro-card">
+      <span class="ccy">Unrealized MTM PnL</span>
+      <strong data-testid="mtm-pnl-usd">{{ $unrealizedPnLUSD }}</strong>
+    </div>
+  </div>
+
+  @if($zeroHerstattVerified)
+  <p class="herstatt-banner verified" data-testid="herstatt-banner">Zero Herstatt Settlement Risk Verified: Atomic Dual-Leg PvP Finality Active (Exposure == 0).</p>
+  @else
+  <p class="herstatt-banner warning" data-testid="herstatt-banner">Unilateral FX Settlement Warning.</p>
+  @endif
+
+  <section class="fx-charter">
+@markdown
+## CLS-Style Payment-versus-Payment (PvP) Mandate
+
+Every institutional FX deal requires an **RFC 9101 JAR** signed request carrying **RFC 9396 RAR** `fx_pvp_settlement` authorization details and an **RFC 9449 DPoP** sender-constrained token before atomic dual-leg `pacs.009.001.08` clearing.
+@endmarkdown
+    <div class="dealer-commentary" data-testid="dealer-commentary">@markdown($dealerCommentary)</div>
+  </section>
+
+  <h2>Executed &amp; Guardrailed FX PvP Tickets</h2>
+  <div class="fx-ticket-list" data-testid="fx-ticket-list">
+    @foreach($tickets as $t)
+    <x-fx-ticket :pair="$t->pair" :rail="$t->rail" :status="$t->status">{{ $t->id }} — Sold {{ $t->soldLabel }} / Bought {{ $t->boughtLabel }} @ {{ $t->rateLabel }} (CP: {{ $t->counterpartyBIC }})</x-fx-ticket>
+    @endforeach
+  </div>
+
+  <script id="treasury-portable-state" type="application/json">{!! $portableStateJSON !!}</script>
+</section>

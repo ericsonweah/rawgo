@@ -78,7 +78,7 @@ func TestNextLevelThreeTracksEndToEndMVCIntegration(t *testing.T) {
 		byName[p.Name] = p.Version
 	}
 	for wantName, wantVer := range map[string]string{
-		"sqlite": "v0.6.0",
+		"sqlite": "v0.7.0",
 		"mcp":    "v0.1.0",
 		"lsp":    "v0.1.0",
 		"quic":   "v0.2.0",

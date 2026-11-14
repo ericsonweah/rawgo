@@ -108,6 +108,11 @@ func exprContainsAggregate(e Expr) bool {
 				return true
 			}
 		}
+		if n.Spec.Frame != nil {
+			if exprContainsAggregate(n.Spec.Frame.Start.Offset) || exprContainsAggregate(n.Spec.Frame.End.Offset) {
+				return true
+			}
+		}
 		return false
 	case *UnaryExpr:
 		return exprContainsAggregate(n.Expr)

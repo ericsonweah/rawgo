@@ -108,16 +108,16 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "raft" || n == "stream" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "crdt" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "sim" || n == "telemetry" || n == "tensor" || n == "view" {
+		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "raft" || n == "stream" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "crdt" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "sim" || n == "telemetry" || n == "tensor" || n == "view" {
 			ver = "v0.2.0"
-		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" || n == "ledger" {
+		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" || n == "deploy" {
 			ver = "v0.3.0"
-		} else if n == "storage" {
+		} else if n == "storage" || n == "ledger" {
 			ver = "v0.4.0"
 		} else if n == "auth" || n == "unified" {
-			ver = "v0.5.0"
-		} else if n == "sqlite" {
 			ver = "v0.6.0"
+		} else if n == "sqlite" {
+			ver = "v0.7.0"
 		} else if n == "js" {
 			ver = "v1.0.0"
 		}
@@ -608,6 +608,8 @@ type App struct {
 	CPUBudget               *rawunified.CPUExecutionBudget
 	subprocessPoolsMu       sync.Mutex
 	subprocessPools         []*rawunified.SubprocessExecutionPool
+	adaptiveLimitersMu      sync.RWMutex
+	adaptiveLimiters        map[string]*rawunified.AdaptiveConcurrencyLimiter
 	eventMetricLimiter      *event.TopicMetricsLimiter
 	logWriter               io.Writer
 

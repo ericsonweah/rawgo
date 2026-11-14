@@ -75,6 +75,9 @@ type OAuthClientConfig struct {
 	BackchannelTokenDeliveryMode          string
 	BackchannelClientNotificationEndpoint string
 	BackchannelUserCodeParameter          bool
+	RequireSignedRequestObject            bool
+	RequestObjectSigningAlg               string
+	AuthorizationDetailsTypes             []string
 }
 
 // String redacts ClientSecretHash when formatting OAuthClientConfig.
@@ -94,6 +97,7 @@ func (c OAuthClientConfig) Clone() OAuthClientConfig {
 	cp.AllowedGrantTypes = slices.Clone(c.AllowedGrantTypes)
 	cp.AllowedScopes = slices.Clone(c.AllowedScopes)
 	cp.Audiences = slices.Clone(c.Audiences)
+	cp.AuthorizationDetailsTypes = slices.Clone(c.AuthorizationDetailsTypes)
 	if len(c.JWKS) > 0 {
 		cp.JWKS = make([]map[string]any, len(c.JWKS))
 		for i, k := range c.JWKS {
@@ -274,86 +278,95 @@ type OAuth2ServerConfig struct {
 	EnableDynamicClientRegistration       bool
 	InitialRegistrationToken              string
 	DynamicClientMaxCount                 int
+	RequireSignedRequestObject            bool
+	DisableRequestObject                  bool
+	AuthorizationDetailsTypesSupported    []string
+	AuthorizationDetailValidator          func(AuthorizationDetail) error
 	Clients                               []OAuthClientConfig
 	Clock                                 func() time.Time
 }
 
 type authCodeRecord struct {
-	CodeHash            string
-	FamilyID            string
-	ClientID            string
-	AccountID           string
-	TenantID            string
-	RedirectURI         string
-	Scopes              []string
-	Audience            []string
-	CodeChallenge       string
-	CodeChallengeMethod string
-	Nonce               string
-	DPoPJKT             string
-	SecurityEpoch       int64
-	IssuedAt            time.Time
-	ExpiresAt           time.Time
-	Consumed            bool
-	ConsumedAt          time.Time
+	CodeHash             string
+	FamilyID             string
+	ClientID             string
+	AccountID            string
+	TenantID             string
+	RedirectURI          string
+	Scopes               []string
+	Audience             []string
+	AuthorizationDetails []AuthorizationDetail
+	CodeChallenge        string
+	CodeChallengeMethod  string
+	Nonce                string
+	DPoPJKT              string
+	SecurityEpoch        int64
+	IssuedAt             time.Time
+	ExpiresAt            time.Time
+	Consumed             bool
+	ConsumedAt           time.Time
 }
 
 type accessTokenRecord struct {
-	JTI            string
-	TokenHash      string
-	FamilyID       string
-	GrantType      string
-	ClientID       string
-	AccountID      string
-	Username       string
-	TenantID       string
-	Issuer         string
-	Audience       []string
-	Scopes         []string
-	DPoPJKT        string
-	CertThumbprint string
-	SecurityEpoch  int64
-	IssuedAt       time.Time
-	ExpiresAt      time.Time
-	Revoked        bool
-	RevokedAt      time.Time
+	JTI                  string
+	TokenHash            string
+	FamilyID             string
+	GrantType            string
+	ClientID             string
+	AccountID            string
+	Username             string
+	TenantID             string
+	Issuer               string
+	Audience             []string
+	Scopes               []string
+	AuthorizationDetails []AuthorizationDetail
+	DPoPJKT              string
+	CertThumbprint       string
+	SecurityEpoch        int64
+	IssuedAt             time.Time
+	ExpiresAt            time.Time
+	Revoked              bool
+	RevokedAt            time.Time
 }
 
 type refreshTokenRecord struct {
-	ID             string
-	TokenHash      string
-	FamilyID       string
-	ClientID       string
-	AccountID      string
-	TenantID       string
-	Scopes         []string
-	Audience       []string
-	DPoPJKT        string
-	CertThumbprint string
-	SecurityEpoch  int64
-	IssuedAt       time.Time
-	ExpiresAt      time.Time
-	Rotated        bool
-	RotatedAt      time.Time
-	Revoked        bool
-	RevokedAt      time.Time
+	ID                   string
+	TokenHash            string
+	FamilyID             string
+	ClientID             string
+	AccountID            string
+	TenantID             string
+	Scopes               []string
+	Audience             []string
+	AuthorizationDetails []AuthorizationDetail
+	DPoPJKT              string
+	CertThumbprint       string
+	SecurityEpoch        int64
+	IssuedAt             time.Time
+	ExpiresAt            time.Time
+	Rotated              bool
+	RotatedAt            time.Time
+	Revoked              bool
+	RevokedAt            time.Time
 }
 
 // AuthorizeCodeRequest contains the parameters for issuing a single-use OAuth 2.0 authorization code.
 type AuthorizeCodeRequest struct {
-	ClientID            string
-	AccountID           string
-	TenantID            string
-	RedirectURI         string
-	ResponseType        string
-	Scopes              []string
-	Audience            string
-	State               string
-	Nonce               string
-	CodeChallenge       string
-	CodeChallengeMethod string
-	RequestURI          string
-	DPoPJKT             string
+	ClientID             string
+	AccountID            string
+	TenantID             string
+	RedirectURI          string
+	ResponseType         string
+	Scopes               []string
+	Audience             string
+	State                string
+	Nonce                string
+	CodeChallenge        string
+	CodeChallengeMethod  string
+	RequestURI           string
+	RequestObject        string
+	AuthorizationDetails []AuthorizationDetail
+	DPoPJKT              string
 }
 
 // AuthorizeCodeResponse holds the issued single-use authorization code and safe redirect target.
@@ -376,30 +389,32 @@ func (r AuthorizeCodeResponse) GoString() string {
 
 // TokenExchangeRequest holds parameters for POST /oauth/token or programmatic ExchangeToken calls.
 type TokenExchangeRequest struct {
-	GrantType         string
-	ClientID          string
-	ClientSecret      string
-	ClientCertificate *x509.Certificate
-	Code              string
-	RedirectURI       string
-	CodeVerifier      string
-	RefreshToken      string
-	DeviceCode        string
-	AuthReqID         string
-	DPoPJKT           string
-	CertThumbprint    string
-	Scopes            []string
-	Audience          string
+	GrantType            string
+	ClientID             string
+	ClientSecret         string
+	ClientCertificate    *x509.Certificate
+	Code                 string
+	RedirectURI          string
+	CodeVerifier         string
+	RefreshToken         string
+	DeviceCode           string
+	AuthReqID            string
+	DPoPJKT              string
+	CertThumbprint       string
+	Scopes               []string
+	Audience             string
+	AuthorizationDetails []AuthorizationDetail
 }
 
-// TokenResponse represents an RFC 6749 §5.1 / OpenID Connect Core §3.1.3.3 token response.
+// TokenResponse represents an RFC 6749 §5.1 / OpenID Connect Core §3.1.3.3 / RFC 9396 §7 token response.
 type TokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int64  `json:"expires_in"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-	IDToken      string `json:"id_token,omitempty"`
-	Scope        string `json:"scope,omitempty"`
+	AccessToken          string                `json:"access_token"`
+	TokenType            string                `json:"token_type"`
+	ExpiresIn            int64                 `json:"expires_in"`
+	RefreshToken         string                `json:"refresh_token,omitempty"`
+	IDToken              string                `json:"id_token,omitempty"`
+	Scope                string                `json:"scope,omitempty"`
+	AuthorizationDetails []AuthorizationDetail `json:"authorization_details,omitempty"`
 }
 
 // String redacts AccessToken and RefreshToken when logging TokenResponse.
@@ -421,48 +436,53 @@ type AccessTokenConfirmation struct {
 // TokenConfirmation aliases AccessTokenConfirmation for JWT and Token Introspection cnf claims.
 type TokenConfirmation = AccessTokenConfirmation
 
-// AccessTokenClaims represents the verified claims of an OAuth 2.0 access token (RFC 9068 / RFC 9449 profile).
+// AccessTokenClaims represents the verified claims of an OAuth 2.0 access token (RFC 9068 / RFC 9449 / RFC 9396 profile).
 type AccessTokenClaims struct {
-	Issuer        string                   `json:"iss"`
-	Subject       string                   `json:"sub"`
-	Audience      []string                 `json:"aud"`
-	ClientID      string                   `json:"client_id"`
-	AccountID     string                   `json:"account_id,omitempty"`
-	TenantID      string                   `json:"tenant_id,omitempty"`
-	GrantType     string                   `json:"gty,omitempty"`
-	Scope         string                   `json:"scope,omitempty"`
-	Scopes        []string                 `json:"-"`
-	JWTID         string                   `json:"jti"`
-	FamilyID      string                   `json:"fid,omitempty"`
-	SecurityEpoch int64                    `json:"epoch,omitempty"`
-	Confirmation  *AccessTokenConfirmation `json:"cnf,omitempty"`
-	IssuedAt      int64                    `json:"iat"`
-	NotBefore     int64                    `json:"nbf"`
-	ExpiresAt     int64                    `json:"exp"`
+	Issuer               string                   `json:"iss"`
+	Subject              string                   `json:"sub"`
+	Audience             []string                 `json:"aud"`
+	ClientID             string                   `json:"client_id"`
+	AccountID            string                   `json:"account_id,omitempty"`
+	TenantID             string                   `json:"tenant_id,omitempty"`
+	GrantType            string                   `json:"gty,omitempty"`
+	Scope                string                   `json:"scope,omitempty"`
+	Scopes               []string                 `json:"-"`
+	AuthorizationDetails []AuthorizationDetail    `json:"authorization_details,omitempty"`
+	JWTID                string                   `json:"jti"`
+	FamilyID             string                   `json:"fid,omitempty"`
+	SecurityEpoch        int64                    `json:"epoch,omitempty"`
+	Confirmation         *AccessTokenConfirmation `json:"cnf,omitempty"`
+	IssuedAt             int64                    `json:"iat"`
+	NotBefore            int64                    `json:"nbf"`
+	ExpiresAt            int64                    `json:"exp"`
 }
 
-// IntrospectionResponse represents an RFC 7662 §2.2 / RFC 9449 §6.2 OAuth 2.0 Token Introspection response.
+// IntrospectionResponse represents an RFC 7662 §2.2 / RFC 9449 §6.2 / RFC 9396 §9.2 OAuth 2.0 Token Introspection response.
 type IntrospectionResponse struct {
-	Active        bool                     `json:"active"`
-	Scope         string                   `json:"scope,omitempty"`
-	ClientID      string                   `json:"client_id,omitempty"`
-	Username      string                   `json:"username,omitempty"`
-	TokenType     string                   `json:"token_type,omitempty"`
-	Exp           int64                    `json:"exp,omitempty"`
-	Iat           int64                    `json:"iat,omitempty"`
-	Nbf           int64                    `json:"nbf,omitempty"`
-	Sub           string                   `json:"sub,omitempty"`
-	Aud           []string                 `json:"aud,omitempty"`
-	Iss           string                   `json:"iss,omitempty"`
-	Jti           string                   `json:"jti,omitempty"`
-	TenantID      string                   `json:"tenant_id,omitempty"`
-	SecurityEpoch int64                    `json:"security_epoch,omitempty"`
-	Confirmation  *AccessTokenConfirmation `json:"cnf,omitempty"`
+	Active               bool                     `json:"active"`
+	Scope                string                   `json:"scope,omitempty"`
+	ClientID             string                   `json:"client_id,omitempty"`
+	Username             string                   `json:"username,omitempty"`
+	TokenType            string                   `json:"token_type,omitempty"`
+	Exp                  int64                    `json:"exp,omitempty"`
+	Iat                  int64                    `json:"iat,omitempty"`
+	Nbf                  int64                    `json:"nbf,omitempty"`
+	Sub                  string                   `json:"sub,omitempty"`
+	Aud                  []string                 `json:"aud,omitempty"`
+	Iss                  string                   `json:"iss,omitempty"`
+	Jti                  string                   `json:"jti,omitempty"`
+	TenantID             string                   `json:"tenant_id,omitempty"`
+	SecurityEpoch        int64                    `json:"security_epoch,omitempty"`
+	Confirmation         *AccessTokenConfirmation `json:"cnf,omitempty"`
+	AuthorizationDetails []AuthorizationDetail    `json:"authorization_details,omitempty"`
 }
+
+// TokenIntrospectionResponse aliases IntrospectionResponse for RFC 7662 / RFC 9396 callers.
+type TokenIntrospectionResponse = IntrospectionResponse
 
 // OAuth2Server is a standalone RFC 9700 / FAPI 2.0-capable OAuth 2.0 Authorization Server supporting
 // authorization_code (mandatory S256 PKCE + consumed-code replay family revocation), RFC 9449 DPoP,
-// RFC 9126 PAR, RFC 8628 Device Authorization Grant, RFC 7591 Dynamic Client Registration,
+// RFC 9126 PAR, RFC 9101 JAR, RFC 9396 RAR, RFC 8628 Device Authorization Grant, RFC 7591 Dynamic Client Registration,
 // refresh_token (rotation + reuse family revocation), client_credentials, RFC 7009 revocation,
 // RFC 7662 introspection, and strict issuer/audience/scope/epoch access token verification.
 type OAuth2Server struct {
@@ -471,6 +491,7 @@ type OAuth2Server struct {
 	hasher                *PasswordHasher
 	dpopReplayCache       *DPoPReplayCache
 	clientAssertionReplay *DPoPReplayCache
+	jarReplayCache        *DPoPReplayCache
 
 	mu                   sync.RWMutex
 	clients              map[string]OAuthClientConfig
@@ -577,12 +598,27 @@ func NewOAuth2Server(cfg OAuth2ServerConfig) (*OAuth2Server, error) {
 		key = slices.Clone(cfg.SigningKey)
 	}
 
+	if len(cfg.AuthorizationDetailsTypesSupported) > 0 {
+		dedup := make([]string, 0, len(cfg.AuthorizationDetailsTypesSupported))
+		for _, t := range cfg.AuthorizationDetailsTypesSupported {
+			trimmed := strings.TrimSpace(t)
+			if trimmed == "" {
+				return nil, ErrInvalidAuthorizationDetails
+			}
+			if !slices.Contains(dedup, trimmed) {
+				dedup = append(dedup, trimmed)
+			}
+		}
+		cfg.AuthorizationDetailsTypesSupported = dedup
+	}
+
 	srv := &OAuth2Server{
 		cfg:                   cfg,
 		signingKey:            key,
 		hasher:                hasher,
 		dpopReplayCache:       NewDPoPReplayCache(cfg.DPoPReplayCacheSize),
 		clientAssertionReplay: NewDPoPReplayCache(cfg.DPoPReplayCacheSize),
+		jarReplayCache:        NewDPoPReplayCache(cfg.DPoPReplayCacheSize),
 		clients:               make(map[string]OAuthClientConfig, len(cfg.Clients)),
 		authCodes:             make(map[string]*authCodeRecord),
 		parTickets:            make(map[string]*parTicketRecord),
@@ -719,8 +755,9 @@ func (s *OAuth2Server) resolveAudiences(requested string, cl OAuthClientConfig) 
 }
 
 // Authorize validates an OAuth 2.0 Authorization Code request with mandatory S256 PKCE (RFC 9700 §2.1.1),
-// optional RFC 9126 PAR request_uri consumption, optional RFC 9449 dpop_jkt binding, and exact byte-for-byte
-// redirect_uri matching, returning a short-lived single-use authorization code.
+// optional RFC 9101 JAR signed `request` object verification, optional RFC 9126 PAR request_uri consumption,
+// optional RFC 9396 Rich Authorization Requests (`authorization_details`), optional RFC 9449 dpop_jkt binding,
+// and exact byte-for-byte redirect_uri matching, returning a short-lived single-use authorization code.
 func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) (*AuthorizeCodeResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -728,6 +765,24 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 	accountID := strings.TrimSpace(req.AccountID)
 	if accountID == "" {
 		return nil, ErrUnauthenticated
+	}
+
+	rawRequestObj := strings.TrimSpace(req.RequestObject)
+	rawRequestURI := strings.TrimSpace(req.RequestURI)
+	if rawRequestObj != "" && rawRequestURI != "" {
+		return nil, ErrInvalidRequestObject
+	}
+
+	var jarClaims *AuthorizationRequestClaims
+	if rawRequestObj != "" {
+		var err error
+		jarClaims, err = s.VerifyAuthorizationRequestObject(rawRequestObj, req.ClientID)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(req.ClientID) == "" {
+			req.ClientID = jarClaims.ClientID
+		}
 	}
 
 	cl, ok := s.GetClient(req.ClientID)
@@ -738,21 +793,27 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 		return nil, ErrUnauthorizedClient
 	}
 
+	requireSigned := s.cfg.RequireSignedRequestObject || cl.RequireSignedRequestObject
+
 	now := s.now()
 	var (
 		redirectURI string
 		scopes      []string
 		audiences   []string
+		authDetails []AuthorizationDetail
 		challenge   string
 		state       string
 		nonce       string
 		dpopJKT     string
 	)
 
-	if strings.TrimSpace(req.RequestURI) != "" {
-		parTicket, err := s.consumePARTicket(strings.TrimSpace(req.RequestURI), cl.ClientID, now)
+	if rawRequestURI != "" {
+		parTicket, err := s.consumePARTicket(rawRequestURI, cl.ClientID, now)
 		if err != nil {
 			return nil, err
+		}
+		if requireSigned && !parTicket.FromSignedRequest {
+			return nil, ErrInvalidRequestObject
 		}
 		if req.RedirectURI != "" && req.RedirectURI != parTicket.RedirectURI {
 			return nil, ErrInvalidRedirectURI
@@ -763,20 +824,25 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 		if req.CodeChallenge != "" && req.CodeChallenge != parTicket.CodeChallenge {
 			return nil, ErrInvalidRequestURI
 		}
+		narrowedConsent, err := s.ValidateAndNarrowAuthorizationDetails(req.AuthorizationDetails, parTicket.AuthorizationDetails, cl)
+		if err != nil {
+			return nil, err
+		}
 		redirectURI = parTicket.RedirectURI
 		scopes = slices.Clone(parTicket.Scopes)
 		audiences = slices.Clone(parTicket.Audience)
+		authDetails = narrowedConsent
 		challenge = parTicket.CodeChallenge
 		state = parTicket.State
-		if state == "" {
+		if state == "" && !requireSigned {
 			state = req.State
 		}
 		nonce = parTicket.Nonce
-		if nonce == "" {
+		if nonce == "" && !requireSigned {
 			nonce = req.Nonce
 		}
 		dpopJKT = parTicket.DPoPJKT
-		if dpopJKT == "" && strings.TrimSpace(req.DPoPJKT) != "" {
+		if dpopJKT == "" && !requireSigned && strings.TrimSpace(req.DPoPJKT) != "" {
 			if !isValidJWKThumbprint(strings.TrimSpace(req.DPoPJKT)) {
 				return nil, ErrInvalidDPoPProof
 			}
@@ -786,24 +852,88 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 		if cl.RequirePAR {
 			return nil, ErrPARRequired
 		}
-		if req.ResponseType != "" && req.ResponseType != "code" {
+		if jarClaims == nil && requireSigned {
+			return nil, ErrInvalidRequestObject
+		}
+
+		effRedirectURI := req.RedirectURI
+		effResponseType := req.ResponseType
+		effScopes := req.Scopes
+		effAudience := req.Audience
+		effState := req.State
+		effNonce := req.Nonce
+		effChallenge := req.CodeChallenge
+		effChallengeMethod := req.CodeChallengeMethod
+		effDPoPJKT := req.DPoPJKT
+		effAuthDetails := req.AuthorizationDetails
+
+		if jarClaims != nil {
+			if requireSigned {
+				effRedirectURI = jarClaims.RedirectURI
+				effResponseType = jarClaims.ResponseType
+				effScopes = nil
+				if strings.TrimSpace(jarClaims.Scope) != "" {
+					effScopes = strings.Fields(jarClaims.Scope)
+				}
+				effAudience = jarClaims.resourceAudience
+				effState = jarClaims.State
+				effNonce = jarClaims.Nonce
+				effChallenge = jarClaims.CodeChallenge
+				effChallengeMethod = jarClaims.CodeChallengeMethod
+				effDPoPJKT = jarClaims.DPoPJKT
+				effAuthDetails = jarClaims.AuthorizationDetails
+			} else {
+				if jarClaims.RedirectURI != "" {
+					effRedirectURI = jarClaims.RedirectURI
+				}
+				if jarClaims.ResponseType != "" {
+					effResponseType = jarClaims.ResponseType
+				}
+				if strings.TrimSpace(jarClaims.Scope) != "" {
+					effScopes = strings.Fields(jarClaims.Scope)
+				}
+				if jarClaims.resourceAudience != "" {
+					effAudience = jarClaims.resourceAudience
+				}
+				if jarClaims.State != "" {
+					effState = jarClaims.State
+				}
+				if jarClaims.Nonce != "" {
+					effNonce = jarClaims.Nonce
+				}
+				if jarClaims.CodeChallenge != "" {
+					effChallenge = jarClaims.CodeChallenge
+				}
+				if jarClaims.CodeChallengeMethod != "" {
+					effChallengeMethod = jarClaims.CodeChallengeMethod
+				}
+				if jarClaims.DPoPJKT != "" {
+					effDPoPJKT = jarClaims.DPoPJKT
+				}
+				if len(jarClaims.AuthorizationDetails) > 0 {
+					effAuthDetails = jarClaims.AuthorizationDetails
+				}
+			}
+		}
+
+		if effResponseType != "" && effResponseType != "code" {
 			return nil, ErrUnsupportedGrantType
 		}
 
 		// Exact byte-for-byte RedirectURI validation against client allowlist.
-		if err := ValidateOAuthRedirectURI(req.RedirectURI); err != nil {
+		if err := ValidateOAuthRedirectURI(effRedirectURI); err != nil {
 			return nil, err
 		}
-		if !matchesExactRedirectURI(req.RedirectURI, cl.RedirectURIs) {
+		if !matchesExactRedirectURI(effRedirectURI, cl.RedirectURIs) {
 			return nil, ErrInvalidRedirectURI
 		}
 
 		// RFC 9700 §2.1.1: PKCE with S256 is MANDATORY for all authorization code requests!
-		challenge = strings.TrimSpace(req.CodeChallenge)
+		challenge = strings.TrimSpace(effChallenge)
 		if challenge == "" {
 			return nil, ErrPKCERequired
 		}
-		if req.CodeChallengeMethod != "S256" {
+		if effChallengeMethod != "S256" {
 			return nil, ErrPKCEPlainForbidden
 		}
 		if !isValidPKCES256Challenge(challenge) {
@@ -811,23 +941,27 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 		}
 
 		var err error
-		scopes, err = validateRequestedScopes(req.Scopes, cl.AllowedScopes)
+		scopes, err = validateRequestedScopes(effScopes, cl.AllowedScopes)
 		if err != nil {
 			return nil, err
 		}
-		audiences, err = s.resolveAudiences(req.Audience, cl)
+		audiences, err = s.resolveAudiences(effAudience, cl)
 		if err != nil {
 			return nil, err
 		}
-		if trimmedJKT := strings.TrimSpace(req.DPoPJKT); trimmedJKT != "" {
+		authDetails, err = s.validateAuthorizationDetailsForClient(effAuthDetails, cl)
+		if err != nil {
+			return nil, err
+		}
+		if trimmedJKT := strings.TrimSpace(effDPoPJKT); trimmedJKT != "" {
 			if !isValidJWKThumbprint(trimmedJKT) {
 				return nil, ErrInvalidDPoPProof
 			}
 			dpopJKT = trimmedJKT
 		}
-		redirectURI = req.RedirectURI
-		state = req.State
-		nonce = req.Nonce
+		redirectURI = effRedirectURI
+		state = effState
+		nonce = effNonce
 	}
 
 	tenantID := NormalizeTenant(req.TenantID)
@@ -862,21 +996,22 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 
 	exp := now.Add(s.cfg.AuthCodeTTL)
 	rec := &authCodeRecord{
-		CodeHash:            codeHash,
-		FamilyID:            "fam_" + familyID,
-		ClientID:            cl.ClientID,
-		AccountID:           accountID,
-		TenantID:            tenantID,
-		RedirectURI:         redirectURI,
-		Scopes:              scopes,
-		Audience:            audiences,
-		CodeChallenge:       challenge,
-		CodeChallengeMethod: "S256",
-		Nonce:               nonce,
-		DPoPJKT:             dpopJKT,
-		SecurityEpoch:       epoch,
-		IssuedAt:            now,
-		ExpiresAt:           exp,
+		CodeHash:             codeHash,
+		FamilyID:             "fam_" + familyID,
+		ClientID:             cl.ClientID,
+		AccountID:            accountID,
+		TenantID:             tenantID,
+		RedirectURI:          redirectURI,
+		Scopes:               scopes,
+		Audience:             audiences,
+		AuthorizationDetails: authDetails,
+		CodeChallenge:        challenge,
+		CodeChallengeMethod:  "S256",
+		Nonce:                nonce,
+		DPoPJKT:              dpopJKT,
+		SecurityEpoch:        epoch,
+		IssuedAt:             now,
+		ExpiresAt:            exp,
 	}
 
 	s.mu.Lock()
@@ -1056,12 +1191,17 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 		audiences = []string{strings.TrimSpace(req.Audience)}
 	}
 
+	authDetails, err := s.ValidateAndNarrowAuthorizationDetails(req.AuthorizationDetails, rec.AuthorizationDetails, cl)
+	if err != nil {
+		return nil, err
+	}
+
 	epoch := rec.SecurityEpoch
 	if liveEpoch > 0 {
 		epoch = liveEpoch
 	}
 
-	rawAccess, err := s.mintAccessTokenWithConfirmationsLocked(
+	rawAccess, err := s.mintAccessTokenWithConfirmationsAndRARLocked(
 		GrantTypeAuthorizationCode,
 		rec.FamilyID,
 		cl.ClientID,
@@ -1070,6 +1210,7 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 		rec.TenantID,
 		audiences,
 		scopes,
+		authDetails,
 		epoch,
 		effectiveJKT,
 		effectiveCertThumb,
@@ -1081,13 +1222,14 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 
 	var rawRefresh string
 	if slices.Contains(cl.AllowedGrantTypes, GrantTypeRefreshToken) {
-		rawRefresh, err = s.mintRefreshTokenWithConfirmationsLocked(
+		rawRefresh, err = s.mintRefreshTokenWithConfirmationsAndRARLocked(
 			rec.FamilyID,
 			cl.ClientID,
 			rec.AccountID,
 			rec.TenantID,
 			audiences,
 			scopes,
+			authDetails,
 			epoch,
 			effectiveJKT,
 			effectiveCertThumb,
@@ -1124,12 +1266,13 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 		tokType = "DPoP"
 	}
 	return &TokenResponse{
-		AccessToken:  rawAccess,
-		TokenType:    tokType,
-		ExpiresIn:    int64(s.cfg.AccessTokenTTL.Seconds()),
-		RefreshToken: rawRefresh,
-		IDToken:      rawIDToken,
-		Scope:        strings.Join(scopes, " "),
+		AccessToken:          rawAccess,
+		TokenType:            tokType,
+		ExpiresIn:            int64(s.cfg.AccessTokenTTL.Seconds()),
+		RefreshToken:         rawRefresh,
+		IDToken:              rawIDToken,
+		Scope:                strings.Join(scopes, " "),
+		AuthorizationDetails: cloneAuthorizationDetails(authDetails),
 	}, nil
 }
 
@@ -1265,11 +1408,16 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 		audiences = []string{strings.TrimSpace(req.Audience)}
 	}
 
+	authDetails, err := s.ValidateAndNarrowAuthorizationDetails(req.AuthorizationDetails, rtRec.AuthorizationDetails, cl)
+	if err != nil {
+		return nil, err
+	}
+
 	// Rotate refresh token: mark previous refresh token as rotated.
 	rtRec.Rotated = true
 	rtRec.RotatedAt = now
 
-	rawAccess, err := s.mintAccessTokenWithConfirmationsLocked(
+	rawAccess, err := s.mintAccessTokenWithConfirmationsAndRARLocked(
 		GrantTypeRefreshToken,
 		rtRec.FamilyID,
 		cl.ClientID,
@@ -1278,6 +1426,7 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 		rtRec.TenantID,
 		audiences,
 		scopes,
+		authDetails,
 		rtRec.SecurityEpoch,
 		effectiveJKT,
 		effectiveCertThumb,
@@ -1287,13 +1436,14 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 		return nil, err
 	}
 
-	newRefresh, err := s.mintRefreshTokenWithConfirmationsLocked(
+	newRefresh, err := s.mintRefreshTokenWithConfirmationsAndRARLocked(
 		rtRec.FamilyID,
 		cl.ClientID,
 		rtRec.AccountID,
 		rtRec.TenantID,
 		audiences,
 		scopes,
+		authDetails,
 		rtRec.SecurityEpoch,
 		effectiveJKT,
 		effectiveCertThumb,
@@ -1308,11 +1458,12 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 		tokType = "DPoP"
 	}
 	return &TokenResponse{
-		AccessToken:  rawAccess,
-		TokenType:    tokType,
-		ExpiresIn:    int64(s.cfg.AccessTokenTTL.Seconds()),
-		RefreshToken: newRefresh,
-		Scope:        strings.Join(scopes, " "),
+		AccessToken:          rawAccess,
+		TokenType:            tokType,
+		ExpiresIn:            int64(s.cfg.AccessTokenTTL.Seconds()),
+		RefreshToken:         newRefresh,
+		Scope:                strings.Join(scopes, " "),
+		AuthorizationDetails: cloneAuthorizationDetails(authDetails),
 	}, nil
 }
 
@@ -1345,11 +1496,15 @@ func (s *OAuth2Server) exchangeClientCredentials(ctx context.Context, req TokenE
 	if err != nil {
 		return nil, err
 	}
+	authDetails, err := s.validateAuthorizationDetailsForClient(req.AuthorizationDetails, cl)
+	if err != nil {
+		return nil, err
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rawAccess, err := s.mintAccessTokenWithConfirmationsLocked(
+	rawAccess, err := s.mintAccessTokenWithConfirmationsAndRARLocked(
 		GrantTypeClientCredentials,
 		"",
 		cl.ClientID,
@@ -1358,6 +1513,7 @@ func (s *OAuth2Server) exchangeClientCredentials(ctx context.Context, req TokenE
 		cl.TenantID,
 		audiences,
 		scopes,
+		authDetails,
 		0,
 		reqJKT,
 		effectiveCertThumb,
@@ -1372,10 +1528,11 @@ func (s *OAuth2Server) exchangeClientCredentials(ctx context.Context, req TokenE
 		tokType = "DPoP"
 	}
 	return &TokenResponse{
-		AccessToken: rawAccess,
-		TokenType:   tokType,
-		ExpiresIn:   int64(s.cfg.AccessTokenTTL.Seconds()),
-		Scope:       strings.Join(scopes, " "),
+		AccessToken:          rawAccess,
+		TokenType:            tokType,
+		ExpiresIn:            int64(s.cfg.AccessTokenTTL.Seconds()),
+		Scope:                strings.Join(scopes, " "),
+		AuthorizationDetails: cloneAuthorizationDetails(authDetails),
 	}, nil
 }
 
@@ -1425,6 +1582,21 @@ func (s *OAuth2Server) mintAccessTokenWithConfirmationsLocked(
 	certThumbprint string,
 	now time.Time,
 ) (string, error) {
+	return s.mintAccessTokenWithConfirmationsAndRARLocked(
+		grantType, familyID, clientID, accountID, username, tenantID,
+		audiences, scopes, nil, epoch, dpopJKT, certThumbprint, now,
+	)
+}
+
+func (s *OAuth2Server) mintAccessTokenWithConfirmationsAndRARLocked(
+	grantType, familyID, clientID, accountID, username, tenantID string,
+	audiences, scopes []string,
+	authDetails []AuthorizationDetail,
+	epoch int64,
+	dpopJKT string,
+	certThumbprint string,
+	now time.Time,
+) (string, error) {
 	jtiHex, err := randomHexID(16)
 	if err != nil {
 		return "", err
@@ -1444,23 +1616,25 @@ func (s *OAuth2Server) mintAccessTokenWithConfirmationsLocked(
 		}
 	}
 
+	clonedAD := cloneAuthorizationDetails(authDetails)
 	claims := AccessTokenClaims{
-		Issuer:        s.cfg.Issuer,
-		Subject:       sub,
-		Audience:      slices.Clone(audiences),
-		ClientID:      clientID,
-		AccountID:     accountID,
-		TenantID:      tenantID,
-		GrantType:     grantType,
-		Scope:         strings.Join(scopes, " "),
-		Scopes:        slices.Clone(scopes),
-		JWTID:         jti,
-		FamilyID:      familyID,
-		SecurityEpoch: epoch,
-		Confirmation:  cnf,
-		IssuedAt:      now.Unix(),
-		NotBefore:     now.Unix(),
-		ExpiresAt:     exp.Unix(),
+		Issuer:               s.cfg.Issuer,
+		Subject:              sub,
+		Audience:             slices.Clone(audiences),
+		ClientID:             clientID,
+		AccountID:            accountID,
+		TenantID:             tenantID,
+		GrantType:            grantType,
+		Scope:                strings.Join(scopes, " "),
+		Scopes:               slices.Clone(scopes),
+		AuthorizationDetails: clonedAD,
+		JWTID:                jti,
+		FamilyID:             familyID,
+		SecurityEpoch:        epoch,
+		Confirmation:         cnf,
+		IssuedAt:             now.Unix(),
+		NotBefore:            now.Unix(),
+		ExpiresAt:            exp.Unix(),
 	}
 
 	rawJWT, err := s.signAccessTokenJWT(claims)
@@ -1470,22 +1644,23 @@ func (s *OAuth2Server) mintAccessTokenWithConfirmationsLocked(
 	tokHash := sha256Hex("oauth2-at:" + rawJWT)
 
 	rec := &accessTokenRecord{
-		JTI:            jti,
-		TokenHash:      tokHash,
-		FamilyID:       familyID,
-		GrantType:      grantType,
-		ClientID:       clientID,
-		AccountID:      accountID,
-		Username:       username,
-		TenantID:       tenantID,
-		Issuer:         s.cfg.Issuer,
-		Audience:       slices.Clone(audiences),
-		Scopes:         slices.Clone(scopes),
-		DPoPJKT:        dpopJKT,
-		CertThumbprint: certThumbprint,
-		SecurityEpoch:  epoch,
-		IssuedAt:       now,
-		ExpiresAt:      exp,
+		JTI:                  jti,
+		TokenHash:            tokHash,
+		FamilyID:             familyID,
+		GrantType:            grantType,
+		ClientID:             clientID,
+		AccountID:            accountID,
+		Username:             username,
+		TenantID:             tenantID,
+		Issuer:               s.cfg.Issuer,
+		Audience:             slices.Clone(audiences),
+		Scopes:               slices.Clone(scopes),
+		AuthorizationDetails: cloneAuthorizationDetails(clonedAD),
+		DPoPJKT:              dpopJKT,
+		CertThumbprint:       certThumbprint,
+		SecurityEpoch:        epoch,
+		IssuedAt:             now,
+		ExpiresAt:            exp,
 	}
 	s.accessByJTI[jti] = rec
 	s.accessByHash[tokHash] = jti
@@ -1522,6 +1697,21 @@ func (s *OAuth2Server) mintRefreshTokenWithConfirmationsLocked(
 	certThumbprint string,
 	now time.Time,
 ) (string, error) {
+	return s.mintRefreshTokenWithConfirmationsAndRARLocked(
+		familyID, clientID, accountID, tenantID,
+		audiences, scopes, nil, epoch, dpopJKT, certThumbprint, now,
+	)
+}
+
+func (s *OAuth2Server) mintRefreshTokenWithConfirmationsAndRARLocked(
+	familyID, clientID, accountID, tenantID string,
+	audiences, scopes []string,
+	authDetails []AuthorizationDetail,
+	epoch int64,
+	dpopJKT string,
+	certThumbprint string,
+	now time.Time,
+) (string, error) {
 	rawRand, err := randomBase64URL(32)
 	if err != nil {
 		return "", err
@@ -1534,19 +1724,20 @@ func (s *OAuth2Server) mintRefreshTokenWithConfirmationsLocked(
 	}
 
 	rec := &refreshTokenRecord{
-		ID:             "rt_" + idHex,
-		TokenHash:      rtHash,
-		FamilyID:       familyID,
-		ClientID:       clientID,
-		AccountID:      accountID,
-		TenantID:       tenantID,
-		Scopes:         slices.Clone(scopes),
-		Audience:       slices.Clone(audiences),
-		DPoPJKT:        dpopJKT,
-		CertThumbprint: certThumbprint,
-		SecurityEpoch:  epoch,
-		IssuedAt:       now,
-		ExpiresAt:      now.Add(s.cfg.RefreshTokenTTL),
+		ID:                   "rt_" + idHex,
+		TokenHash:            rtHash,
+		FamilyID:             familyID,
+		ClientID:             clientID,
+		AccountID:            accountID,
+		TenantID:             tenantID,
+		Scopes:               slices.Clone(scopes),
+		Audience:             slices.Clone(audiences),
+		AuthorizationDetails: cloneAuthorizationDetails(authDetails),
+		DPoPJKT:              dpopJKT,
+		CertThumbprint:       certThumbprint,
+		SecurityEpoch:        epoch,
+		IssuedAt:             now,
+		ExpiresAt:            now.Add(s.cfg.RefreshTokenTTL),
 	}
 	s.refreshByHash[rtHash] = rec
 	if familyID != "" {
@@ -1956,21 +2147,22 @@ func (s *OAuth2Server) IntrospectToken(ctx context.Context, rawToken string) (*I
 		}
 
 		return &IntrospectionResponse{
-			Active:        true,
-			Scope:         claims.Scope,
-			ClientID:      claims.ClientID,
-			Username:      username,
-			TokenType:     tokType,
-			Exp:           claims.ExpiresAt,
-			Iat:           claims.IssuedAt,
-			Nbf:           claims.NotBefore,
-			Sub:           claims.Subject,
-			Aud:           slices.Clone(claims.Audience),
-			Iss:           claims.Issuer,
-			Jti:           claims.JWTID,
-			TenantID:      claims.TenantID,
-			SecurityEpoch: claims.SecurityEpoch,
-			Confirmation:  cnf,
+			Active:               true,
+			Scope:                claims.Scope,
+			ClientID:             claims.ClientID,
+			Username:             username,
+			TokenType:            tokType,
+			Exp:                  claims.ExpiresAt,
+			Iat:                  claims.IssuedAt,
+			Nbf:                  claims.NotBefore,
+			Sub:                  claims.Subject,
+			Aud:                  slices.Clone(claims.Audience),
+			Iss:                  claims.Issuer,
+			Jti:                  claims.JWTID,
+			TenantID:             claims.TenantID,
+			SecurityEpoch:        claims.SecurityEpoch,
+			Confirmation:         cnf,
+			AuthorizationDetails: cloneAuthorizationDetails(claims.AuthorizationDetails),
 		}, nil
 	}
 
@@ -1984,6 +2176,7 @@ func (s *OAuth2Server) IntrospectToken(ctx context.Context, rawToken string) (*I
 		rtCopy = *rt
 		rtCopy.Scopes = slices.Clone(rt.Scopes)
 		rtCopy.Audience = slices.Clone(rt.Audience)
+		rtCopy.AuthorizationDetails = cloneAuthorizationDetails(rt.AuthorizationDetails)
 		familyRevoked = rt.FamilyID != "" && !s.revokedFamilies[rt.FamilyID].IsZero()
 	}
 	s.mu.RUnlock()
@@ -2021,21 +2214,22 @@ func (s *OAuth2Server) IntrospectToken(ctx context.Context, rawToken string) (*I
 		}
 	}
 	return &IntrospectionResponse{
-		Active:        true,
-		Scope:         strings.Join(rtCopy.Scopes, " "),
-		ClientID:      rtCopy.ClientID,
-		Username:      username,
-		TokenType:     "refresh_token",
-		Exp:           rtCopy.ExpiresAt.Unix(),
-		Iat:           rtCopy.IssuedAt.Unix(),
-		Nbf:           rtCopy.IssuedAt.Unix(),
-		Sub:           sub,
-		Aud:           rtCopy.Audience,
-		Iss:           s.cfg.Issuer,
-		Jti:           rtCopy.ID,
-		TenantID:      rtCopy.TenantID,
-		SecurityEpoch: rtCopy.SecurityEpoch,
-		Confirmation:  rtCnf,
+		Active:               true,
+		Scope:                strings.Join(rtCopy.Scopes, " "),
+		ClientID:             rtCopy.ClientID,
+		Username:             username,
+		TokenType:            "refresh_token",
+		Exp:                  rtCopy.ExpiresAt.Unix(),
+		Iat:                  rtCopy.IssuedAt.Unix(),
+		Nbf:                  rtCopy.IssuedAt.Unix(),
+		Sub:                  sub,
+		Aud:                  rtCopy.Audience,
+		Iss:                  s.cfg.Issuer,
+		Jti:                  rtCopy.ID,
+		TenantID:             rtCopy.TenantID,
+		SecurityEpoch:        rtCopy.SecurityEpoch,
+		Confirmation:         rtCnf,
+		AuthorizationDetails: rtCopy.AuthorizationDetails,
 	}, nil
 }
 
@@ -2102,6 +2296,12 @@ func writeOAuthTokenError(w http.ResponseWriter, err error) {
 		code = "invalid_dpop_proof"
 	case errors.Is(err, ErrInvalidRequestURI):
 		code = "invalid_request_uri"
+	case errors.Is(err, ErrInvalidRequestObject):
+		code = "invalid_request_object"
+	case errors.Is(err, ErrRequestNotSupported):
+		code = "request_not_supported"
+	case errors.Is(err, ErrInvalidAuthorizationDetails):
+		code = "invalid_authorization_details"
 	case errors.Is(err, ErrAuthorizationPending):
 		code = "authorization_pending"
 	case errors.Is(err, ErrSlowDown):
@@ -2153,24 +2353,52 @@ func (s *OAuth2Server) AuthorizeHandler() http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		_ = r.ParseForm()
 
+		if len(r.Form["request"]) > 1 {
+			writeOAuthTokenError(w, ErrInvalidRequestObject)
+			return
+		}
+		if len(r.Form["authorization_details"]) > 1 {
+			writeOAuthTokenError(w, ErrInvalidAuthorizationDetails)
+			return
+		}
+		rawClientID := r.Form.Get("client_id")
+		rawRequest := r.Form.Get("request")
+		if strings.TrimSpace(rawRequest) != "" && strings.TrimSpace(rawClientID) == "" {
+			// RFC 9101 §5: top-level client_id query/form parameter is REQUIRED alongside request.
+			writeOAuthTokenError(w, ErrInvalidRequestObject)
+			return
+		}
+
+		var authDetails []AuthorizationDetail
+		if rawAD, hasAD := r.Form["authorization_details"]; hasAD {
+			parsedAD, adErr := ParseAuthorizationDetailsJSON(rawAD[0])
+			if adErr != nil {
+				writeOAuthTokenError(w, adErr)
+				return
+			}
+			authDetails = parsedAD
+		}
+
 		var scopes []string
 		if rawScope := strings.TrimSpace(r.Form.Get("scope")); rawScope != "" {
 			scopes = strings.Fields(rawScope)
 		}
 		resp, err := s.Authorize(r.Context(), AuthorizeCodeRequest{
-			ClientID:            r.Form.Get("client_id"),
-			AccountID:           p.AccountID,
-			TenantID:            p.TenantID,
-			RedirectURI:         r.Form.Get("redirect_uri"),
-			ResponseType:        r.Form.Get("response_type"),
-			Scopes:              scopes,
-			Audience:            r.Form.Get("audience"),
-			State:               r.Form.Get("state"),
-			Nonce:               r.Form.Get("nonce"),
-			CodeChallenge:       r.Form.Get("code_challenge"),
-			CodeChallengeMethod: r.Form.Get("code_challenge_method"),
-			RequestURI:          r.Form.Get("request_uri"),
-			DPoPJKT:             r.Form.Get("dpop_jkt"),
+			ClientID:             rawClientID,
+			AccountID:            p.AccountID,
+			TenantID:             p.TenantID,
+			RedirectURI:          r.Form.Get("redirect_uri"),
+			ResponseType:         r.Form.Get("response_type"),
+			Scopes:               scopes,
+			Audience:             r.Form.Get("audience"),
+			State:                r.Form.Get("state"),
+			Nonce:                r.Form.Get("nonce"),
+			CodeChallenge:        r.Form.Get("code_challenge"),
+			CodeChallengeMethod:  r.Form.Get("code_challenge_method"),
+			RequestURI:           r.Form.Get("request_uri"),
+			RequestObject:        rawRequest,
+			AuthorizationDetails: authDetails,
+			DPoPJKT:              r.Form.Get("dpop_jkt"),
 		})
 		if err != nil {
 			// RFC 9700 §4.1.2: NEVER redirect to an unvalidated or unregistered redirect_uri!
@@ -2224,26 +2452,41 @@ func (s *OAuth2Server) TokenHandler() http.Handler {
 			}
 		}
 
+		if len(r.PostForm["authorization_details"]) > 1 {
+			writeOAuthTokenError(w, ErrInvalidAuthorizationDetails)
+			return
+		}
+		var authDetails []AuthorizationDetail
+		if rawAD, hasAD := r.PostForm["authorization_details"]; hasAD {
+			parsedAD, adErr := ParseAuthorizationDetailsJSON(rawAD[0])
+			if adErr != nil {
+				writeOAuthTokenError(w, adErr)
+				return
+			}
+			authDetails = parsedAD
+		}
+
 		var scopes []string
 		if rawScope := strings.TrimSpace(r.PostForm.Get("scope")); rawScope != "" {
 			scopes = strings.Fields(rawScope)
 		}
 
 		tokResp, err := s.ExchangeToken(ctx, TokenExchangeRequest{
-			GrantType:         r.PostForm.Get("grant_type"),
-			ClientID:          clientID,
-			ClientSecret:      clientSecret,
-			ClientCertificate: clientCert,
-			Code:              r.PostForm.Get("code"),
-			RedirectURI:       r.PostForm.Get("redirect_uri"),
-			CodeVerifier:      r.PostForm.Get("code_verifier"),
-			RefreshToken:      r.PostForm.Get("refresh_token"),
-			DeviceCode:        r.PostForm.Get("device_code"),
-			AuthReqID:         r.PostForm.Get("auth_req_id"),
-			DPoPJKT:           dpopJKT,
-			CertThumbprint:    certThumbprint,
-			Scopes:            scopes,
-			Audience:          r.PostForm.Get("audience"),
+			GrantType:            r.PostForm.Get("grant_type"),
+			ClientID:             clientID,
+			ClientSecret:         clientSecret,
+			ClientCertificate:    clientCert,
+			Code:                 r.PostForm.Get("code"),
+			RedirectURI:          r.PostForm.Get("redirect_uri"),
+			CodeVerifier:         r.PostForm.Get("code_verifier"),
+			RefreshToken:         r.PostForm.Get("refresh_token"),
+			DeviceCode:           r.PostForm.Get("device_code"),
+			AuthReqID:            r.PostForm.Get("auth_req_id"),
+			DPoPJKT:              dpopJKT,
+			CertThumbprint:       certThumbprint,
+			Scopes:               scopes,
+			Audience:             r.PostForm.Get("audience"),
+			AuthorizationDetails: authDetails,
 		})
 		if err != nil {
 			writeOAuthTokenError(w, err)
@@ -2571,7 +2814,11 @@ func SanctumGuardMiddleware(opts SanctumGuardOptions) func(http.Handler) http.Ha
 				if isMTLSPoP {
 					confined.Method = MethodMTLS
 				}
-				next.ServeHTTP(w, r.WithContext(WithPrincipal(ctx, confined)))
+				ctx = WithPrincipal(ctx, confined)
+				if tokenClaims != nil {
+					ctx = WithAccessTokenClaims(ctx, tokenClaims)
+				}
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 

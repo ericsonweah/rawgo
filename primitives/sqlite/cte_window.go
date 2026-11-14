@@ -141,6 +141,11 @@ func exprReferencesTable(e Expr, targetName string) bool {
 				return true
 			}
 		}
+		if n.Spec.Frame != nil {
+			if exprReferencesTable(n.Spec.Frame.Start.Offset, targetName) || exprReferencesTable(n.Spec.Frame.End.Offset, targetName) {
+				return true
+			}
+		}
 		return false
 	case *CaseExpr:
 		if exprReferencesTable(n.Operand, targetName) || exprReferencesTable(n.Else, targetName) {
@@ -1046,13 +1051,10 @@ func (e *Engine) evaluateWindowFunctions(
 						if err != nil {
 							return nil, err
 						}
-						if nv.IsNull() {
+						if nv.IsNull() || nv.Kind() != KindInt64 || nv.Int64() <= 0 {
 							return nil, fmt.Errorf("%w: second argument to nth_value must be a positive integer", ErrSyntax)
 						}
-						nth := int(toNumericValue(nv).Int64())
-						if nth <= 0 {
-							return nil, fmt.Errorf("%w: second argument to nth_value must be a positive integer", ErrSyntax)
-						}
+						nth := int(nv.Int64())
 						if nth > len(framePositions) {
 							res[rIdx][we] = NullValue()
 						} else {
@@ -1122,14 +1124,10 @@ func computeWindowFrameBounds(
 		if err != nil {
 			return 0, err
 		}
-		if v.IsNull() {
-			return 0, fmt.Errorf("%w: frame offset must not be NULL", ErrSyntax)
+		if v.IsNull() || v.Kind() != KindInt64 || v.Int64() < 0 {
+			return 0, fmt.Errorf("%w: frame offset must be a non-negative integer", ErrSyntax)
 		}
-		off := int(toNumericValue(v).Int64())
-		if off < 0 {
-			return 0, fmt.Errorf("%w: frame offset must be non-negative", ErrSyntax)
-		}
-		return off, nil
+		return int(v.Int64()), nil
 	}
 
 	evalNonNegFloatOffset := func(e Expr) (float64, error) {

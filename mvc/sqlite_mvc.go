@@ -5,12 +5,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
+	"github.com/ericsonweah/rawgo/primitives/deploy"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
 	"github.com/ericsonweah/rawgo/primitives/sqlite"
@@ -24,11 +28,13 @@ var SQLiteDialect rawsql.Dialect = rawsql.SQLite
 type SQLiteManager struct {
 	app *App
 
-	mu      sync.Mutex
-	dbs     map[string]*sql.DB
-	paths   map[string]string
-	engines map[string]*sqlite.Engine
-	closed  bool
+	mu            sync.Mutex
+	dbs           map[string]*sql.DB
+	paths         map[string]string
+	engines       map[string]*sqlite.Engine
+	backupCancels []context.CancelFunc
+	backupSeq     atomic.Uint64
+	closed        bool
 }
 
 func (app *App) configureSQLiteIntegration() error {
@@ -207,27 +213,129 @@ func (m *SQLiteManager) Backup(ctx context.Context, nameOrDSN, dstPath string) (
 	return resolvedDst, nil
 }
 
+// BackupAndPrune performs an online consistent SQLite3 hot snapshot into backupDir and deterministically
+// prunes older *.sqlite snapshots retaining the newest keepLast files.
+func (m *SQLiteManager) BackupAndPrune(ctx context.Context, nameOrDSN, backupDir string, keepLast int) (string, deploy.SnapshotPruneResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if keepLast < 1 {
+		keepLast = 7
+	}
+	cleanDir := strings.TrimSpace(backupDir)
+	if cleanDir == "" {
+		if strings.TrimSpace(m.app.DataDir) != "" {
+			cleanDir = filepath.Join(m.app.DataDir, "sqlite-backups")
+		} else {
+			return "", deploy.SnapshotPruneResult{}, errors.New("mvc/sqlite: backupDir is required")
+		}
+	}
+	if err := os.MkdirAll(cleanDir, 0o755); err != nil {
+		return "", deploy.SnapshotPruneResult{}, err
+	}
+	base := filepath.Base(m.resolvePath(nameOrDSN))
+	base = strings.TrimSuffix(base, ".sqlite")
+	if base == "" || base == ":memory:" {
+		base = "memory"
+	}
+	seq := m.backupSeq.Add(1)
+	fileName := fmt.Sprintf("%s-%s-%06d.sqlite", base, time.Now().UTC().Format("20060102T150405.000000000Z"), seq)
+	dst := filepath.Join(cleanDir, fileName)
+	snapPath, err := m.Backup(ctx, nameOrDSN, dst)
+	if err != nil {
+		return "", deploy.SnapshotPruneResult{}, err
+	}
+	pruneRes, err := deploy.PruneSnapshotFiles(cleanDir, ".sqlite", keepLast)
+	if err != nil {
+		return snapPath, deploy.SnapshotPruneResult{}, err
+	}
+	return snapPath, pruneRes, nil
+}
+
+// StartScheduledHotBackup starts an explicit periodic online SQLite3 hot-backup and retention-pruning loop
+// bounded by ctx and automatically stopped when m.Close() (or the returned stop func) is called.
+func (m *SQLiteManager) StartScheduledHotBackup(ctx context.Context, nameOrDSN, backupDir string, interval time.Duration, keepLast int) (func(), error) {
+	if interval <= 0 {
+		return nil, errors.New("mvc/sqlite: backup interval must be > 0")
+	}
+	if keepLast < 1 {
+		return nil, errors.New("mvc/sqlite: keepLast must be >= 1")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Perform an immediate initial backup + prune check so configuration errors fail synchronously.
+	if _, _, err := m.BackupAndPrune(ctx, nameOrDSN, backupDir, keepLast); err != nil {
+		return nil, err
+	}
+
+	loopCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		cancel()
+		return nil, errors.New("mvc/sqlite: manager is closed")
+	}
+	m.backupCancels = append(m.backupCancels, cancel)
+	m.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				_, _, _ = m.BackupAndPrune(loopCtx, nameOrDSN, backupDir, keepLast)
+			}
+		}
+	}()
+
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+	return stop, nil
+}
+
 // Close closes all managed SQLite database handles and engines.
 func (m *SQLiteManager) Close() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.closed {
+		m.mu.Unlock()
 		return nil
 	}
 	m.closed = true
+	cancels := append([]context.CancelFunc(nil), m.backupCancels...)
+	m.backupCancels = nil
+	engines := m.engines
+	dbs := m.dbs
+	m.engines = nil
+	m.dbs = nil
+	m.mu.Unlock()
+
+	for _, c := range cancels {
+		if c != nil {
+			c()
+		}
+	}
 	var errs []error
-	for _, eng := range m.engines {
+	for _, eng := range engines {
 		if err := eng.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	for _, db := range m.dbs {
+	for _, db := range dbs {
 		if err := db.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	m.engines = nil
-	m.dbs = nil
 	return errors.Join(errs...)
 }
 
@@ -264,6 +372,9 @@ func (m *SQLiteManager) registerRoutes() {
 			"expression_indexes_supported":       true,
 			"covering_index_scans_supported":     true,
 			"window_exclude_cume_dist_supported": true,
+			"cost_based_join_reordering_supported": true,
+			"index_hints_supported":                true,
+			"window_groups_supported":              true,
 		})
 	})
 

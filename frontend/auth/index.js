@@ -28,3 +28,18 @@ export {
   generateCIBANotificationToken,
   CIBAClient,
 } from './ciba.js';
+
+export {
+  JAR_JWT_TYP,
+  JARError,
+  RARError,
+  validateAuthorizationDetail,
+  validateAuthorizationDetails,
+  parseAuthorizationDetails,
+  serializeAuthorizationDetails,
+  isAuthorizationDetailSubset,
+  isAuthorizationDetailsSubset,
+  RARBuilder,
+  generateJARKeyPair,
+  JARClient,
+} from './rar_jar.js';

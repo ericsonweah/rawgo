@@ -275,8 +275,8 @@ func TestV040WithoutRowIDClusteredTablesAndSQLite3Interop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectFile: %v", err)
 	}
-	if Version != "v0.6.0" {
-		t.Fatalf("Version = %q, want v0.6.0", Version)
+	if Version != "v0.7.0" {
+		t.Fatalf("Version = %q, want v0.7.0", Version)
 	}
 	if !rep.IntegrityOK {
 		t.Fatalf("InspectFile IntegrityOK = false: %v", rep.IntegrityMessages)

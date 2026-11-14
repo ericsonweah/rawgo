@@ -281,15 +281,18 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 	}
 
 	var (
-		requireDPoPNonce      bool
-		enableDynamicReg      bool
-		initialRegToken       string
-		tlsBoundTokens        bool
-		trustCertHeader       bool
-		clientCertHeader      string
-		allowLoopbackRedirect bool
-		cibaPollInterval      time.Duration
-		trustedClientCAs      *x509.CertPool
+		requireDPoPNonce           bool
+		enableDynamicReg           bool
+		initialRegToken            string
+		tlsBoundTokens             bool
+		trustCertHeader            bool
+		clientCertHeader           string
+		allowLoopbackRedirect      bool
+		requireSignedRequestObject bool
+		disableRequestObject       bool
+		allowedRARTypes            []string
+		cibaPollInterval           time.Duration
+		trustedClientCAs           *x509.CertPool
 	)
 	if app.Config != nil {
 		requireDPoPNonce = app.configBool("OAUTH_REQUIRE_DPOP_NONCE", false)
@@ -299,6 +302,19 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 		trustCertHeader = app.configBool("OAUTH_TRUST_CLIENT_CERT_HEADER", false)
 		clientCertHeader = strings.TrimSpace(app.Config.String("OAUTH_CLIENT_CERT_HEADER", ""))
 		allowLoopbackRedirect = app.configBool("OAUTH_ALLOW_LOOPBACK_REDIRECT", false)
+		requireSignedRequestObject = app.configBool("OAUTH_REQUIRE_SIGNED_REQUEST_OBJECT", false)
+		disableRequestObject = app.configBool("OAUTH_DISABLE_REQUEST_OBJECT", false)
+		rawRARTypes := strings.TrimSpace(app.Config.String("OAUTH_ALLOWED_RAR_TYPES", ""))
+		if rawRARTypes == "" {
+			rawRARTypes = strings.TrimSpace(app.Config.String("OAUTH_AUTHORIZATION_DETAILS_TYPES", ""))
+		}
+		if rawRARTypes != "" {
+			for _, part := range strings.Split(rawRARTypes, ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" && !slices.Contains(allowedRARTypes, trimmed) {
+					allowedRARTypes = append(allowedRARTypes, trimmed)
+				}
+			}
+		}
 		if rawInterval := strings.TrimSpace(app.Config.String("OAUTH_CIBA_POLL_INTERVAL", "")); rawInterval != "" {
 			if dur, dErr := time.ParseDuration(rawInterval); dErr == nil && dur > 0 {
 				cibaPollInterval = dur
@@ -333,10 +349,13 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 			TrustClientCertHeader: trustCertHeader,
 			ClientCertHeader:      clientCertHeader,
 		},
-		AllowLoopbackRedirect:           allowLoopbackRedirect,
-		CIBAPollInterval:                cibaPollInterval,
-		EnableDynamicClientRegistration: enableDynamicReg,
-		InitialRegistrationToken:        initialRegToken,
+		AllowLoopbackRedirect:              allowLoopbackRedirect,
+		CIBAPollInterval:                   cibaPollInterval,
+		EnableDynamicClientRegistration:    enableDynamicReg,
+		InitialRegistrationToken:           initialRegToken,
+		RequireSignedRequestObject:         requireSignedRequestObject,
+		DisableRequestObject:               disableRequestObject,
+		AuthorizationDetailsTypesSupported: allowedRARTypes,
 	})
 	if err != nil {
 		return err
@@ -443,6 +462,80 @@ func (app *App) RequireMTLS(opts auth.MTLSResourceOptions) router.Middleware {
 		}
 		opts.OAuth2Server = app.OAuth2Server
 		return app.OAuth2Server.MTLSResourceMiddleware(opts)(next)
+	}
+}
+
+// RequireRAR returns an RFC 9396 Rich Authorization Requests resource middleware backed by app.OAuth2Server,
+// enforcing that the caller's verified OAuth 2.0 access token holds an AuthorizationDetail matching detailType
+// and requiredAction (returning HTTP 403 insufficient_scope when missing).
+func (app *App) RequireRAR(detailType string, requiredAction string) router.Middleware {
+	return func(next http.Handler) http.Handler {
+		if app == nil || app.OAuth2Server == nil {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = rawhttp.JSON(w, http.StatusServiceUnavailable, map[string]any{"error": "oauth2_unavailable"})
+			})
+		}
+		return app.OAuth2Server.RequireAuthorizationDetailMiddleware(detailType, requiredAction)(next)
+	}
+}
+
+// RequireRARMatch extends RequireRAR with a custom domain predicate over every AuthorizationDetail on the
+// verified AccessTokenClaims matching detailType and requiredAction (e.g., enforcing maxSellAmountMinor,
+// currencyPair, or counterpartyBIC caps before executing a protected operation).
+func (app *App) RequireRARMatch(
+	detailType string,
+	requiredAction string,
+	predicate func(r *http.Request, detail auth.AuthorizationDetail) error,
+) router.Middleware {
+	return func(next http.Handler) http.Handler {
+		base := app.RequireRAR(detailType, requiredAction)
+		return base(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if predicate == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			claims, hasClaims := auth.AccessTokenClaimsFromContext(r.Context())
+			var candidates []auth.AuthorizationDetail
+			if hasClaims && claims != nil {
+				wantType := strings.TrimSpace(detailType)
+				wantAction := strings.TrimSpace(requiredAction)
+				for _, d := range claims.AuthorizationDetails {
+					if d.Type != wantType {
+						continue
+					}
+					if wantAction != "" && !slices.Contains(d.Actions, wantAction) {
+						continue
+					}
+					candidates = append(candidates, d.Clone())
+				}
+			} else if d, ok := auth.AuthorizationDetailFromContext(r.Context()); ok {
+				candidates = append(candidates, d)
+			}
+
+			var lastErr error
+			for _, cand := range candidates {
+				if err := predicate(r, cand); err == nil {
+					ctx := auth.WithAuthorizationDetail(r.Context(), cand)
+					next.ServeHTTP(w, r.WithContext(ctx))
+					return
+				} else {
+					lastErr = err
+				}
+			}
+			desc := "auth: authorization_details domain constraint rejected request"
+			if lastErr != nil {
+				desc = lastErr.Error()
+			}
+			scheme := "Bearer"
+			if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) >= 5 && strings.EqualFold(authz[:5], "DPoP ") {
+				scheme = "DPoP"
+			}
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`%s error="insufficient_scope"`, scheme))
+			_ = rawhttp.JSON(w, http.StatusForbidden, map[string]any{
+				"error":             "insufficient_scope",
+				"error_description": desc,
+			})
+		}))
 	}
 }
 

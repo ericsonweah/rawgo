@@ -353,7 +353,60 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.6.0 CUME_DIST/EXCLUDE FAILED: cume=%v sum=%d err=%v\n", cumeDist, neighborSum, err)
 		return 1
 	}
-	// Re-snapshot after v0.6.0 schema & data so snapshotPath includes partial/expression/covering indexes too!
+	// Verify v0.7.0 Cost-Based Multi-Table Join Reordering (ANALYZE sqlite_stat1), CROSS JOIN Pinning,
+	// INDEXED BY / NOT INDEXED Hints, and GROUPS Window Frames (GROUPS BETWEEN ... EXCLUDE TIES)
+	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE TABLE fx_corridors (
+			corridor_code TEXT PRIMARY KEY,
+			settlement_rail TEXT NOT NULL
+		);
+		INSERT INTO fx_corridors (corridor_code, settlement_rail) VALUES
+			('EURUSD', 'CLS_PVP'), ('GBPUSD', 'CLS_PVP'), ('USDJPY', 'CLS_PVP');
+		CREATE TABLE fx_blotter (
+			id INTEGER PRIMARY KEY,
+			corridor_code TEXT NOT NULL,
+			tier_rank INTEGER NOT NULL,
+			pnl_bps INTEGER NOT NULL
+		);
+		CREATE INDEX idx_fx_blotter_corridor ON fx_blotter(corridor_code);
+		INSERT INTO fx_blotter (id, corridor_code, tier_rank, pnl_bps) VALUES
+			(1, 'EURUSD', 10, 12),
+			(2, 'EURUSD', 10, 18),
+			(3, 'GBPUSD', 20, 25),
+			(4, 'USDJPY', 30, 9);
+		ANALYZE;
+	`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.7.0 DDL/ANALYZE FAILED: %v\n", err)
+		return 1
+	}
+	var hintedPnL, groupsBandSum int64
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(b.pnl_bps), 0)
+		FROM fx_blotter b INDEXED BY idx_fx_blotter_corridor
+		INNER JOIN fx_corridors c ON c.corridor_code = b.corridor_code
+		WHERE b.corridor_code = 'EURUSD' AND c.settlement_rail = 'CLS_PVP'
+	`).Scan(&hintedPnL); err != nil || hintedPnL != 30 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.7.0 INDEXED BY + JOIN FAILED: sum=%d err=%v\n", hintedPnL, err)
+		return 1
+	}
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT SUM(pnl_bps) OVER (
+			ORDER BY tier_rank
+			GROUPS BETWEEN 0 PRECEDING AND 1 FOLLOWING
+			EXCLUDE TIES
+		)
+		FROM fx_blotter
+		ORDER BY id
+		LIMIT 1
+	`).Scan(&groupsBandSum); err != nil || groupsBandSum != 37 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.7.0 GROUPS window EXCLUDE TIES FAILED: sum=%d err=%v\n", groupsBandSum, err)
+		return 1
+	}
+
+	// Re-snapshot after v0.6.0 + v0.7.0 schema & data so snapshotPath includes all indexes & stat1 rows!
 	_ = os.Remove(snapshotPath)
 	if _, err := sqlDB.ExecContext(ctx, `VACUUM INTO ?`, snapshotPath); err != nil {
 		_ = sqlDB.Close()

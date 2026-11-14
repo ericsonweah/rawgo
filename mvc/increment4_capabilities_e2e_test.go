@@ -903,12 +903,12 @@ func TestIncrement4WorkflowC_SQLiteV060PartialCoveringAndWindowing(t *testing.T)
 	}
 	defer func() { _ = app.Shutdown(ctx) }()
 
-	// 1. Check /_rawgo/sqlite/status advertises v0.6.0 capabilities!
+	// 1. Check /_rawgo/sqlite/status advertises v0.6.0+ capabilities!
 	stReq := httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil)
 	stRec := httptest.NewRecorder()
 	app.Router.ServeHTTP(stRec, stReq)
 	if stRec.Code != http.StatusOK ||
-		!strings.Contains(stRec.Body.String(), `"primitive_version":"v0.6.0"`) ||
+		!strings.Contains(stRec.Body.String(), `"primitive_version":"`+sqlite.Version+`"`) ||
 		!strings.Contains(stRec.Body.String(), `"covering_index_scans_supported":true`) {
 		t.Fatalf("unexpected /_rawgo/sqlite/status: %d %s", stRec.Code, stRec.Body.String())
 	}
@@ -1151,7 +1151,7 @@ func TestIncrement4WorkflowD_UnifiedSubprocessResourceIsolation(t *testing.T) {
 		t.Fatalf("expected IsolateProcessGroup (-pgid) kill to terminate grandchild PID %d", gcPID)
 	}
 
-	// 4. Verify /_rawgo/unified/subprocess-pools exposes version "0.5.0", resource_profile, and rusage/cleanup telemetry!
+	// 4. Verify /_rawgo/unified/subprocess-pools exposes rawunified.Version, resource_profile, and rusage/cleanup telemetry!
 	stReq := httptest.NewRequest(http.MethodGet, "/_rawgo/unified/subprocess-pools", nil)
 	stRec := httptest.NewRecorder()
 	app.Router.ServeHTTP(stRec, stReq)
@@ -1163,7 +1163,7 @@ func TestIncrement4WorkflowD_UnifiedSubprocessResourceIsolation(t *testing.T) {
 		Pools   []rawunified.SubprocessPoolSnapshot `json:"pools"`
 	}
 	_ = json.Unmarshal(stRec.Body.Bytes(), &poolStatus)
-	if poolStatus.Version != "0.5.0" || len(poolStatus.Pools) != 1 {
+	if poolStatus.Version != rawunified.Version || len(poolStatus.Pools) != 1 {
 		t.Fatalf("unexpected /_rawgo/unified/subprocess-pools payload: %s", stRec.Body.String())
 	}
 	tele := poolStatus.Pools[0].ResourceTelemetry

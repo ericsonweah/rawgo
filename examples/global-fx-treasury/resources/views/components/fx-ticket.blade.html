@@ -1,0 +1,2 @@
+@props(['pair' => 'EUR/USD', 'rail' => 'PVP_CLS', 'status' => 'SETTLED'])
+<article {{ $attributes->Merge(['class' => 'fx-ticket fx-ticket--' + $status, 'data-fx-pair' => $pair, 'data-fx-rail' => $rail, 'data-fx-status' => $status]) }}><header class="fx-ticket-head"><strong>{{ $pair }}</strong> <span class="fx-rail">{{ $rail }}</span> <em class="fx-status">{{ $status }}</em></header><div class="fx-ticket-body">{{ $slot }}</div></article>

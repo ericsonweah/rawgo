@@ -3,6 +3,7 @@ package unified
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -19,7 +20,7 @@ import (
 )
 
 // Version is the semantic version of the standalone rawgo-unified primitive.
-const Version = "0.5.0"
+const Version = "0.6.0"
 
 // ErrorCode classifies unified server startup, binding, classification, security, and lifecycle errors.
 type ErrorCode string
@@ -53,8 +54,10 @@ const (
 	ErrCodeDiagnosticsUnauthorized      ErrorCode = "DIAGNOSTICS_UNAUTHORIZED"
 	ErrCodeTruncatedDatagram            ErrorCode = "TRUNCATED_DATAGRAM"
 	ErrCodeAmplificationExceeded        ErrorCode = "AMPLIFICATION_EXCEEDED"
-	ErrCodeUntrustedProxyProtocol       ErrorCode = "UNTRUSTED_PROXY_PROTOCOL"
-	ErrCodeMalformedProxyProtocol       ErrorCode = "MALFORMED_PROXY_PROTOCOL"
+	ErrCodeUntrustedProxyProtocol        ErrorCode = "UNTRUSTED_PROXY_PROTOCOL"
+	ErrCodeMalformedProxyProtocol        ErrorCode = "MALFORMED_PROXY_PROTOCOL"
+	ErrCodeAdaptiveConcurrencyOverloaded ErrorCode = "ADAPTIVE_CONCURRENCY_OVERLOADED"
+	ErrCodeCgroupV2Unavailable           ErrorCode = "CGROUP_V2_UNAVAILABLE"
 )
 
 // UnifiedError is an inspectable, structured error returned by rawgo-unified.
@@ -112,7 +115,7 @@ func (e *UnifiedError) Is(target error) bool {
 		if t.Code != "" && e.Code == t.Code {
 			return true
 		}
-		if t.Code == ErrCodeOverloaded && (e.Code == ErrCodeCPUExecutionOverloaded || e.Code == ErrCodeSubprocessOverloaded) {
+		if t.Code == ErrCodeOverloaded && (e.Code == ErrCodeCPUExecutionOverloaded || e.Code == ErrCodeSubprocessOverloaded || e.Code == ErrCodeAdaptiveConcurrencyOverloaded) {
 			return true
 		}
 	}
@@ -148,8 +151,10 @@ var (
 	ErrDiagnosticsUnauthorized      = &UnifiedError{Code: ErrCodeDiagnosticsUnauthorized, Transport: "http", Message: "diagnostic request lacks valid authorization"}
 	ErrTruncatedDatagram            = &UnifiedError{Code: ErrCodeTruncatedDatagram, Transport: "udp", Message: "UDP datagram exceeded buffer/limit and was truncated"}
 	ErrAmplificationExceeded        = &UnifiedError{Code: ErrCodeAmplificationExceeded, Transport: "udp", Message: "UDP response exceeds configured anti-amplification budget"}
-	ErrUntrustedProxyProtocol       = &UnifiedError{Code: ErrCodeUntrustedProxyProtocol, Transport: "tcp", Message: "PROXY protocol header rejected from untrusted peer address"}
-	ErrMalformedProxyProtocol       = &UnifiedError{Code: ErrCodeMalformedProxyProtocol, Transport: "tcp", Message: "malformed or truncated PROXY protocol header"}
+	ErrUntrustedProxyProtocol        = &UnifiedError{Code: ErrCodeUntrustedProxyProtocol, Transport: "tcp", Message: "PROXY protocol header rejected from untrusted peer address"}
+	ErrMalformedProxyProtocol        = &UnifiedError{Code: ErrCodeMalformedProxyProtocol, Transport: "tcp", Message: "malformed or truncated PROXY protocol header"}
+	ErrAdaptiveConcurrencyOverloaded = errors.New("unified: adaptive concurrency limit exceeded")
+	ErrCgroupV2Unavailable           = errors.New("unified: linux cgroup v2 hierarchy unavailable")
 )
 
 // TLSMode defines the plaintext vs TLS security policy for the TCP listener.

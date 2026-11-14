@@ -88,7 +88,8 @@ func (e *Engine) explainStatementInto(
 		if err != nil {
 			return err
 		}
-		if err := relEng.explainTargetRelationScan(ctx, b, parentID, s.Table, s.Alias, s.Where, params, cteNames); err != nil {
+		hint := indexHintSpec{indexedBy: s.IndexedBy, notIndexed: s.NotIndexed}
+		if err := relEng.explainTargetRelationScanWithHint(ctx, b, parentID, s.Table, s.Alias, s.Where, params, cteNames, hint); err != nil {
 			return err
 		}
 		for _, a := range s.Assignments {
@@ -103,7 +104,8 @@ func (e *Engine) explainStatementInto(
 		if err != nil {
 			return err
 		}
-		if err := relEng.explainTargetRelationScan(ctx, b, parentID, s.Table, s.Alias, s.Where, params, cteNames); err != nil {
+		hint := indexHintSpec{indexedBy: s.IndexedBy, notIndexed: s.NotIndexed}
+		if err := relEng.explainTargetRelationScanWithHint(ctx, b, parentID, s.Table, s.Alias, s.Where, params, cteNames, hint); err != nil {
 			return err
 		}
 		return e.explainExprSubqueries(ctx, b, parentID, s.Where, params, cteNames)
@@ -149,16 +151,40 @@ func (e *Engine) explainTargetRelationScan(
 	params []NamedParam,
 	cteNames map[string]bool,
 ) error {
+	return e.explainTargetRelationScanWithHint(ctx, b, parentID, tableName, alias, where, params, cteNames, indexHintSpec{})
+}
+
+func (e *Engine) explainTargetRelationScanWithHint(
+	ctx context.Context,
+	b *explainPlanBuilder,
+	parentID int64,
+	tableName string,
+	alias string,
+	where Expr,
+	params []NamedParam,
+	cteNames map[string]bool,
+	hint indexHintSpec,
+) error {
 	low := strings.ToLower(tableName)
 	if vt := e.catalog.vtabs[low]; vt != nil {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return err
+		}
+		pred := where
+		if hint.notIndexed {
+			pred = nil
+		}
 		if isRTreeVTab(vt) {
-			e.explainRTreeTable(ctx, b, parentID, vt, alias, where, params)
+			e.explainRTreeTable(ctx, b, parentID, vt, alias, pred, params)
 			return nil
 		}
-		e.explainFTSTable(ctx, b, parentID, vt, alias, where, params)
+		e.explainFTSTable(ctx, b, parentID, vt, alias, pred, params)
 		return nil
 	}
 	if vs := e.catalog.views[low]; vs != nil {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return err
+		}
 		matID := b.add(parentID, fmt.Sprintf("MATERIALIZE %s", vs.Name))
 		if err := e.explainSelectInto(ctx, b, matID, vs.Select, params, cteNames); err != nil {
 			return err
@@ -170,12 +196,13 @@ func (e *Engine) explainTargetRelationScan(
 	if ts == nil {
 		return fmt.Errorf("%w: %s", ErrNoSuchTable, tableName)
 	}
+	hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs := e.extractExplainTablePredicates(ctx, ts, alias, where, params)
 	if ts.WithoutRowID {
-		e.explainWithoutRowIDTable(ctx, b, parentID, ts, alias, where, params)
-		return nil
+		_, err := e.explainWithoutRowIDTableWithHint(ctx, b, parentID, ts, alias, where, eqCols, rangeCols, eqExprs, rangeExprs, nil, false, hint)
+		return err
 	}
-	e.explainRowIDTable(ctx, b, parentID, ts, alias, where, params)
-	return nil
+	_, err := e.explainRowIDTableWithHint(ctx, b, parentID, ts, alias, where, hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, nil, false, nil, hint)
+	return err
 }
 
 func cloneCTENameSet(in map[string]bool) map[string]bool {
@@ -194,18 +221,42 @@ func (e *Engine) explainSelectInto(
 	params []NamedParam,
 	outerCTEs map[string]bool,
 ) error {
+	return e.explainSelectIntoWithCols(ctx, b, parentID, stmt, params, outerCTEs, nil)
+}
+
+func (e *Engine) explainSelectIntoWithCols(
+	ctx context.Context,
+	b *explainPlanBuilder,
+	parentID int64,
+	stmt *SelectStmt,
+	params []NamedParam,
+	outerCTEs map[string]bool,
+	outerCTECols map[string][]string,
+) error {
 	cteScope := cloneCTENameSet(outerCTEs)
+	cteCols := make(map[string][]string, len(outerCTECols))
+	for k, v := range outerCTECols {
+		cteCols[k] = v
+	}
 	if stmt.With != nil {
 		for _, cte := range stmt.With.CTEs {
 			lowName := strings.ToLower(cte.Name)
 			if stmt.With.Recursive {
 				cteScope[lowName] = true
+				if len(cte.Columns) > 0 {
+					cteCols[lowName] = cte.Columns
+				}
 			}
 			cteID := b.add(parentID, fmt.Sprintf("MATERIALIZE %s", cte.Name))
-			if err := e.explainSelectInto(ctx, b, cteID, cte.Select, params, cteScope); err != nil {
+			if err := e.explainSelectIntoWithCols(ctx, b, cteID, cte.Select, params, cteScope, cteCols); err != nil {
 				return err
 			}
 			cteScope[lowName] = true
+			if len(cte.Columns) > 0 {
+				cteCols[lowName] = cte.Columns
+			} else {
+				cteCols[lowName] = e.inferSelectColumnsReadOnly(cte.Select, cteCols, 0)
+			}
 		}
 	}
 
@@ -218,7 +269,7 @@ func (e *Engine) explainSelectInto(
 		firstCore.OrderBy = nil
 		firstCore.Limit = nil
 		firstCore.Offset = nil
-		if err := e.explainSelectInto(ctx, b, leftID, &firstCore, params, cteScope); err != nil {
+		if err := e.explainSelectIntoWithCols(ctx, b, leftID, &firstCore, params, cteScope, cteCols); err != nil {
 			return err
 		}
 		for _, cb := range stmt.Compounds {
@@ -236,7 +287,7 @@ func (e *Engine) explainSelectInto(
 				opLabel = "COMPOUND SUBQUERY"
 			}
 			brID := b.add(compID, opLabel)
-			if err := e.explainSelectInto(ctx, b, brID, cb.Core, params, cteScope); err != nil {
+			if err := e.explainSelectIntoWithCols(ctx, b, brID, cb.Core, params, cteScope, cteCols); err != nil {
 				return err
 			}
 		}
@@ -255,30 +306,15 @@ func (e *Engine) explainSelectInto(
 	if stmt.From == nil {
 		b.add(parentID, "SCAN CONSTANT ROW")
 		orderCovered = true
-	} else {
-		var pushdownWhere Expr
-		if len(stmt.Joins) == 0 {
-			pushdownWhere = stmt.Where
-		}
-		covered, err := e.explainTableRefInto(ctx, b, parentID, stmt, *stmt.From, pushdownWhere, stmt.Where, stmt.OrderBy, len(stmt.Joins) == 0 && len(stmt.GroupBy) == 0, params, cteScope)
+	} else if len(stmt.Joins) == 0 {
+		covered, err := e.explainTableRefInto(ctx, b, parentID, stmt, *stmt.From, stmt.Where, stmt.Where, stmt.OrderBy, len(stmt.GroupBy) == 0, params, cteScope)
 		if err != nil {
 			return err
 		}
 		orderCovered = covered
-
-		for _, jc := range stmt.Joins {
-			var joinPushdown Expr
-			if jc.Type == JoinLeft {
-				joinPushdown = jc.On
-			} else {
-				joinPushdown = combineAndExpr(jc.On, stmt.Where)
-			}
-			if _, err := e.explainTableRefInto(ctx, b, parentID, stmt, jc.Right, nil, joinPushdown, nil, false, params, cteScope); err != nil {
-				return err
-			}
-			if err := e.explainExprSubqueries(ctx, b, parentID, jc.On, params, cteScope); err != nil {
-				return err
-			}
+	} else {
+		if err := e.explainSelectFromAndJoins(ctx, b, parentID, stmt, params, cteScope, cteCols); err != nil {
+			return err
 		}
 	}
 
@@ -345,7 +381,12 @@ func (e *Engine) explainTableRefInto(
 		return false, nil
 	}
 
+	hint := indexHintSpec{indexedBy: ref.IndexedBy, notIndexed: ref.NotIndexed}
+
 	if ref.Schema == "" && cteScope[strings.ToLower(ref.Name)] {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return false, err
+		}
 		b.add(parentID, fmt.Sprintf("SCAN %s", formatExplainTableLabel(ref.Name, ref.Alias)))
 		return false, nil
 	}
@@ -357,6 +398,9 @@ func (e *Engine) explainTableRefInto(
 
 	lowRef := strings.ToLower(ref.Name)
 	if lowRef == "sqlite_schema" || lowRef == "sqlite_master" || lowRef == "sqlite_temp_schema" || lowRef == "sqlite_temp_master" {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return false, err
+		}
 		ts := sqliteSchemaVirtualTable()
 		ts.Name = ref.Name
 		relEng.explainRowIDTable(ctx, b, parentID, ts, ref.Alias, singleWhere, params)
@@ -364,9 +408,15 @@ func (e *Engine) explainTableRefInto(
 	}
 
 	if vt := relEng.catalog.vtabs[lowRef]; vt != nil {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return false, err
+		}
 		pred := singleWhere
 		if vtabPushdown != nil {
 			pred = vtabPushdown
+		}
+		if hint.notIndexed {
+			pred = nil
 		}
 		if isRTreeVTab(vt) {
 			relEng.explainRTreeTable(ctx, b, parentID, vt, ref.Alias, pred, params)
@@ -377,6 +427,9 @@ func (e *Engine) explainTableRefInto(
 	}
 
 	if vs := relEng.catalog.views[lowRef]; vs != nil {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return false, err
+		}
 		matID := b.add(parentID, fmt.Sprintf("MATERIALIZE %s", vs.Name))
 		if err := relEng.explainSelectInto(ctx, b, matID, vs.Select, params, cteScope); err != nil {
 			return false, err
@@ -393,13 +446,12 @@ func (e *Engine) explainTableRefInto(
 		return false, fmt.Errorf("%w: %s", ErrNoSuchTable, ref.Name)
 	}
 
+	hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs := relEng.extractExplainTablePredicates(ctx, ts, ref.Alias, singleWhere, params)
 	if ts.WithoutRowID {
-		covered := relEng.explainWithoutRowIDTableWithOrder(ctx, b, parentID, ts, ref.Alias, singleWhere, orderBy, canCoverOrder, params)
-		return covered, nil
+		return relEng.explainWithoutRowIDTableWithHint(ctx, b, parentID, ts, ref.Alias, singleWhere, eqCols, rangeCols, eqExprs, rangeExprs, orderBy, canCoverOrder, hint)
 	}
 	covSpec := buildSelectTableCoveringSpec(parentSelect, schName, ts, ref.Alias)
-	covered := relEng.explainRowIDTableWithOrder(ctx, b, parentID, ts, ref.Alias, singleWhere, orderBy, canCoverOrder, params, covSpec)
-	return covered, nil
+	return relEng.explainRowIDTableWithHint(ctx, b, parentID, ts, ref.Alias, singleWhere, hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, orderBy, canCoverOrder, covSpec, hint)
 }
 
 func exprContainsPlaceholder(ex Expr) bool {
@@ -1170,7 +1222,28 @@ func (e *Engine) explainExprSubqueries(
 				return err
 			}
 		}
-		return e.explainExprSubqueries(ctx, b, parentID, n.Filter, params, cteScope)
+		if err := e.explainExprSubqueries(ctx, b, parentID, n.Filter, params, cteScope); err != nil {
+			return err
+		}
+		for _, pe := range n.Spec.PartitionBy {
+			if err := e.explainExprSubqueries(ctx, b, parentID, pe, params, cteScope); err != nil {
+				return err
+			}
+		}
+		for _, ob := range n.Spec.OrderBy {
+			if err := e.explainExprSubqueries(ctx, b, parentID, ob.Expr, params, cteScope); err != nil {
+				return err
+			}
+		}
+		if n.Spec.Frame != nil {
+			if err := e.explainExprSubqueries(ctx, b, parentID, n.Spec.Frame.Start.Offset, params, cteScope); err != nil {
+				return err
+			}
+			if err := e.explainExprSubqueries(ctx, b, parentID, n.Spec.Frame.End.Offset, params, cteScope); err != nil {
+				return err
+			}
+		}
+		return nil
 	case *CaseExpr:
 		if err := e.explainExprSubqueries(ctx, b, parentID, n.Operand, params, cteScope); err != nil {
 			return err

@@ -266,6 +266,15 @@ var (
 
 	// ErrInvalidBackchannelRequest indicates an OpenID CIBA request had missing, conflicting, or malformed parameters ("invalid_request").
 	ErrInvalidBackchannelRequest = errors.New("auth: invalid CIBA backchannel authentication request")
+
+	// ErrInvalidRequestObject indicates an RFC 9101 JAR request JWT is malformed, unsigned, expired, replayed, or failed verification ("invalid_request_object").
+	ErrInvalidRequestObject = errors.New("auth: invalid, expired, or untrusted OAuth2 request object")
+
+	// ErrRequestNotSupported indicates the OAuth 2.0 server does not support the RFC 9101 request parameter ("request_not_supported").
+	ErrRequestNotSupported = errors.New("auth: OAuth2 request parameter is not supported")
+
+	// ErrInvalidAuthorizationDetails indicates an RFC 9396 authorization_details parameter is malformed, disallowed, or exceeds the consented grant ("invalid_authorization_details").
+	ErrInvalidAuthorizationDetails = errors.New("auth: invalid, unknown, or escalated OAuth2 authorization_details")
 )
 
 type wrappedSentinelError struct {

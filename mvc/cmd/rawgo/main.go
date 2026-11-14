@@ -159,6 +159,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdStudio(args[1:], stdout, stderr)
 	case "release-prepare":
 		return cmdReleasePrepare(args[1:], stdout, stderr)
+	case "deploy-bundle":
+		return cmdDeployBundle(args[1:], stdout, stderr)
 	case "staging-check":
 		return cmdStagingCheck(args[1:], stdout, stderr)
 	case "completion", "__complete":
@@ -225,6 +227,7 @@ Commands:
   export:schemas Export portable validation schemas for SchemaValidator.js & LiveFormController.js (--rules <spec> | --preset <name>)
   studio         Run or verify the RawGo Isomorphic Studio inspector (--self-test | --addr <host:port>)
   release-prepare Stage clean distributables, rehearse namespace rewrites & emit RELEASE_MANIFEST.json (--out <dir> | --self-test)
+  deploy-bundle   Synthesize & Ed25519-verify containerless systemd/launchd/.env production ops bundles (--preset <name> --out <dir> | --self-test)
   staging-check   Qualify external staging endpoints: Let's Encrypt v2, OIDC/JWKS, AI, ESMTP & billing (--live | --self-test)
   completion     Generate shell completion script (bash, zsh, fish) via rawgo-console`)
 }
@@ -284,6 +287,7 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"export:schemas", "Export portable validation schemas for SchemaValidator.js & LiveFormController.js"},
 		{"studio", "Run or verify the RawGo Isomorphic Studio inspector"},
 		{"release-prepare", "Stage clean distributables, rehearse namespace rewrites & emit RELEASE_MANIFEST.json"},
+		{"deploy-bundle", "Synthesize & Ed25519-verify containerless systemd/launchd/.env production ops bundles"},
 		{"staging-check", "Qualify external staging endpoints (Let's Encrypt v2, OIDC/JWKS, AI, ESMTP, billing)"},
 	} {
 		cmd := console.NewCommand(spec.name, spec.desc)

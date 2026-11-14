@@ -5,6 +5,7 @@ package ops
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"net/http"
 	"os"
@@ -35,6 +36,7 @@ type Pack struct {
 	Layers          *deploy.LayerStore
 	Rollouts        *deploy.RolloutController
 	SlotTracker     *pm.RolloutSlotTracker
+	CertRotator     *deploy.DynamicCertRotator
 	Supervisor      *pm.Supervisor
 	Vault           *vault.Vault
 	BootstrapShares []vault.Share
@@ -54,7 +56,7 @@ func (p *Pack) Name() string { return "ops" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "deploy", ModulePath: "github.com/ericsonweah/rawgo/primitives/deploy", Version: "v0.2.0"},
+		{Name: "deploy", ModulePath: "github.com/ericsonweah/rawgo/primitives/deploy", Version: "v0.3.0"},
 		{Name: "pm", ModulePath: "github.com/ericsonweah/rawgo/primitives/pm", Version: "v0.2.0"},
 		{Name: "vault", ModulePath: "github.com/ericsonweah/rawgo/primitives/vault", Version: "v0.2.0"},
 		{Name: "acme", ModulePath: "github.com/ericsonweah/rawgo/primitives/acme", Version: "v0.1.0"},
@@ -77,6 +79,7 @@ func (p *Pack) Attach(app *core.App) error {
 	}
 	p.Layers = layers
 	p.SlotTracker = pm.NewRolloutSlotTracker()
+	p.CertRotator = deploy.NewDynamicCertRotator()
 
 	rc, err := deploy.NewDurableRolloutController(
 		filepath.Join(deployBase, "rollouts.json"),
@@ -162,17 +165,22 @@ func (p *Pack) Attach(app *core.App) error {
 	app.RegisterOperation("ops.deploy.profiles", func(_ context.Context, _ *core.App, _ map[string]any) (any, error) {
 		return deploy.BuiltinProfileCatalog(), nil
 	})
+	app.RegisterOperation("ops.deploy.cert_rotator", func(_ context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return p.CertRotator.Snapshot(), nil
+	})
 
 	app.Router.Handle(http.MethodGet, "/_packs/ops/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		vStatus := p.Vault.Status()
 		profiles := deploy.BuiltinProfileCatalog()
+		certSnap := p.CertRotator.Snapshot()
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"pack":            "ops",
-			"vault_initialized": vStatus.Initialized,
-			"vault_sealed":    vStatus.Sealed,
-			"pm_processes":    len(p.Supervisor.List()),
-			"deploy_profiles": len(profiles),
-			"acme_configured": p.ACME != nil,
+			"pack":                "ops",
+			"vault_initialized":   vStatus.Initialized,
+			"vault_sealed":        vStatus.Sealed,
+			"pm_processes":        len(p.Supervisor.List()),
+			"deploy_profiles":     len(profiles),
+			"acme_configured":     p.ACME != nil,
+			"cert_rotator_loaded": certSnap.Loaded,
 		})
 	}))
 	return nil
@@ -181,6 +189,26 @@ func (p *Pack) Attach(app *core.App) error {
 // OpenReleaseLayout opens a crash-safe immutable release directory layout (releases/, current, shared/) under rootDir.
 func (p *Pack) OpenReleaseLayout(rootDir string) (*deploy.ReleaseLayout, error) {
 	return deploy.OpenReleaseLayout(rootDir)
+}
+
+// NewCertRotator constructs a standalone lock-free DynamicCertRotator.
+func (p *Pack) NewCertRotator() *deploy.DynamicCertRotator {
+	return deploy.NewDynamicCertRotator()
+}
+
+// PruneBackups retains the newest keepLast snapshot files matching suffix in backupDir.
+func (p *Pack) PruneBackups(backupDir, suffix string, keepLast int) (deploy.SnapshotPruneResult, error) {
+	return deploy.PruneSnapshotFiles(backupDir, suffix, keepLast)
+}
+
+// SynthesizeOpsBundle generates hardened containerless systemd, backup timer, launchd, .env.example, and BUNDLE_MANIFEST.json files.
+func (p *Pack) SynthesizeOpsBundle(outDir string, spec deploy.ProductionBundleSpec) (*deploy.ProductionBundleResult, error) {
+	return deploy.SynthesizeProductionBundle(outDir, spec)
+}
+
+// VerifyOpsBundle verifies SHA-256 digests and optional Ed25519 manifest signature on bundleDir.
+func (p *Pack) VerifyOpsBundle(bundleDir string, pubKey ed25519.PublicKey) error {
+	return deploy.VerifyProductionBundle(bundleDir, pubKey)
 }
 
 func (p *Pack) Start(ctx context.Context) error {
