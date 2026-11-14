@@ -740,6 +740,7 @@ func (e *Engine) explainRowIDTableWithHint(
 	rangeCols map[int]*explainRangeFlags,
 	eqExprs map[string]bool,
 	rangeExprs map[string]*explainRangeFlags,
+	concretePreds *tableIndexPredicates,
 	orderBy []OrderByItem,
 	canCoverOrder bool,
 	covSpec *coveringScanSpec,
@@ -795,7 +796,7 @@ func (e *Engine) explainRowIDTableWithHint(
 		return canCoverOrder, nil
 	}
 
-	bestIdx, bestEqCount, bestRange := chooseBestExplainRowIDIndex(ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, covSpec)
+	bestIdx, bestEqCount, bestRange := chooseBestExplainRowIDIndexWithStat4(ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, covSpec, concretePreds)
 	if bestIdx != nil {
 		var conds []string
 		for i := 0; i < bestEqCount; i++ {
@@ -840,6 +841,7 @@ func (e *Engine) explainWithoutRowIDTableWithHint(
 	rangeCols map[int]*explainRangeFlags,
 	eqExprs map[string]bool,
 	rangeExprs map[string]*explainRangeFlags,
+	concretePreds *tableIndexPredicates,
 	orderBy []OrderByItem,
 	canCoverOrder bool,
 	hint indexHintSpec,
@@ -885,7 +887,7 @@ func (e *Engine) explainWithoutRowIDTableWithHint(
 		pkRange = rangeCols[ts.PKColIndices[pkEqCount]]
 	}
 
-	usePK, bestIdx, bestIdxEqCount, bestIdxRange := chooseBestExplainWithoutRowIDPlan(ts, pkEqCount, pkRange, eqCols, rangeCols, eqExprs, rangeExprs, alias, where)
+	usePK, bestIdx, bestIdxEqCount, bestIdxRange := chooseBestExplainWithoutRowIDPlanWithStat4(ts, pkEqCount, pkRange, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, concretePreds)
 	if usePK {
 		var conds []string
 		for i := 0; i < pkEqCount; i++ {
@@ -2190,7 +2192,7 @@ func estimateTableJoinStepCost(
 	boundMask []bool,
 	pool []taggedConjunct,
 	params []NamedParam,
-) (perProbeCost float64, estOutRows float64, feasible bool) {
+) (buildCost float64, perProbeCost float64, estOutRows float64, feasible bool) {
 	m := metas[targetSlot]
 	nextMask := make([]bool, len(boundMask))
 	copy(nextMask, boundMask)
@@ -2221,11 +2223,11 @@ func estimateTableJoinStepCost(
 
 	if m.kind != jtRegularTable {
 		if m.kind == jtVTab && !m.hint.notIndexed && sargWhere != nil {
-			return 6.0, math.Max(1.0, baseN*0.1*residualFactor(1)), true
+			return 0.0, 6.0, math.Max(1.0, baseN*0.1*residualFactor(1)), true
 		}
 		cost := 5.0 + baseN*3.0
 		rows := math.Max(0.2, baseN*residualFactor(0))
-		return cost, rows, true
+		return 0.0, cost, rows, true
 	}
 
 	ts := m.ts
@@ -2234,18 +2236,19 @@ func estimateTableJoinStepCost(
 	forcedIdx, err := resolveExplicitIndexHint(ts, alias, sargWhere, m.hint)
 	if err != nil {
 		// Forced partial index is not implied under current boundMask.
-		return math.Inf(1), math.Inf(1), false
+		return math.Inf(1), math.Inf(1), math.Inf(1), false
 	}
 
 	if m.hint.notIndexed {
 		cost := 8.0 + baseN*4.0
 		rows := math.Max(0.2, baseN*residualFactor(0))
-		return cost, rows, true
+		return 0.0, cost, rows, true
 	}
 
 	hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, _ := rewriteTargetExprWithBoundSargability(
 		ctx, e, bindings, targetSlot, ts, alias, boundMask, sargWhere, params,
 	)
+	concretePreds := m.relEng.extractConcreteConstantPredicates(ctx, ts, alias, sargWhere, params)
 
 	estimateIdxRows := func(idx *indexSchema, eqCount int, hasRange bool, isClusteredPK bool) float64 {
 		var st *stat1Stats
@@ -2262,6 +2265,25 @@ func estimateTableJoinStepCost(
 		}
 		if isUnique && totalCols > 0 && eqCount >= totalCols {
 			return 1.0
+		}
+		if concretePreds != nil {
+			if isClusteredPK {
+				cPref, cRb, hasConc := tryExtractConcretePKStat4Bounds(ts, eqCount, hasRange, concretePreds)
+				if est, ok := estimateCandidateRowsWithStat4(
+					ts.PKStat4, ts.PKDesc, int64(baseN), ts.PKStat1, totalCols, true,
+					eqCount, hasRange, hasConc, cPref, cRb,
+				); ok {
+					return math.Max(1.0, float64(est))
+				}
+			} else if idx != nil {
+				cPref, cRb, hasConc := tryExtractConcreteIndexStat4Bounds(ts, idx, eqCount, hasRange, concretePreds)
+				if est, ok := estimateCandidateRowsWithStat4(
+					idx.Stat4, stat4IndexSortDesc(ts, idx), int64(baseN), idx.Stat1, totalCols, idx.Unique,
+					eqCount, hasRange, hasConc, cPref, cRb,
+				); ok {
+					return math.Max(1.0, float64(est))
+				}
+			}
 		}
 		if st != nil {
 			var r float64
@@ -2306,7 +2328,7 @@ func estimateTableJoinStepCost(
 			if !ts.WithoutRowID && isCoveringRowIDIndex(ts, forcedIdx, m.covSpec) {
 				unit = 1.2
 			}
-			return 2.5 + idxRows*unit, math.Max(0.2, idxRows*residualFactor(used)), true
+			return 0.0, 2.5 + idxRows*unit, math.Max(0.2, idxRows*residualFactor(used)), true
 		}
 		scanN := baseN
 		if forcedIdx.Stat1 != nil && forcedIdx.Stat1.RowCount > 0 {
@@ -2316,7 +2338,16 @@ func estimateTableJoinStepCost(
 		if !ts.WithoutRowID && isCoveringRowIDIndex(ts, forcedIdx, m.covSpec) {
 			unit = 2.2
 		}
-		return 4.0 + scanN*unit, math.Max(0.2, scanN*residualFactor(0)), true
+		return 0.0, 4.0 + scanN*unit, math.Max(0.2, scanN*residualFactor(0)), true
+	}
+
+	autoIndexCost := func(autoPlan *autoJoinIndexPlan) (float64, float64, float64, bool) {
+		used := len(autoPlan.cols)
+		estAutoRows := math.Min(10.0, math.Max(1.0, baseN/10.0))
+		for k := 1; k < used; k++ {
+			estAutoRows = math.Max(1.0, estAutoRows/2.0)
+		}
+		return 12.0 + baseN*4.5, 2.0 + estAutoRows*1.0, math.Max(0.2, estAutoRows*residualFactor(used)), true
 	}
 
 	if ts.WithoutRowID {
@@ -2332,8 +2363,8 @@ func estimateTableJoinStepCost(
 		if pkEqCount < len(ts.PKColIndices) {
 			pkRange = rangeCols[ts.PKColIndices[pkEqCount]]
 		}
-		usePK, bestIdx, bestEqCount, bestRange := chooseBestExplainWithoutRowIDPlan(
-			ts, pkEqCount, pkRange, eqCols, rangeCols, eqExprs, rangeExprs, alias, sargWhere,
+		usePK, bestIdx, bestEqCount, bestRange := chooseBestExplainWithoutRowIDPlanWithStat4(
+			ts, pkEqCount, pkRange, eqCols, rangeCols, eqExprs, rangeExprs, alias, sargWhere, concretePreds,
 		)
 		if usePK {
 			used := pkEqCount
@@ -2341,10 +2372,10 @@ func estimateTableJoinStepCost(
 				used++
 			}
 			if pkEqCount == len(ts.PKColIndices) && len(ts.PKColIndices) > 0 {
-				return 2.0, math.Max(0.1, 1.0*residualFactor(used)), true
+				return 0.0, 2.0, math.Max(0.1, 1.0*residualFactor(used)), true
 			}
 			idxRows := estimateIdxRows(nil, pkEqCount, pkRange != nil, true)
-			return 2.5 + idxRows*1.5, math.Max(0.2, idxRows*residualFactor(used)), true
+			return 0.0, 2.5 + idxRows*1.5, math.Max(0.2, idxRows*residualFactor(used)), true
 		}
 		if bestIdx != nil {
 			used := bestEqCount
@@ -2352,17 +2383,20 @@ func estimateTableJoinStepCost(
 				used++
 			}
 			idxRows := estimateIdxRows(bestIdx, bestEqCount, bestRange != nil, false)
-			return 2.5 + idxRows*2.4, math.Max(0.2, idxRows*residualFactor(used)), true
+			return 0.0, 2.5 + idxRows*2.4, math.Max(0.2, idxRows*residualFactor(used)), true
 		}
-		return 5.0 + baseN*4.0, math.Max(0.2, baseN*residualFactor(0)), true
+		if autoPlan := e.planAutoJoinIndex(ctx, m, bindings, boundMask, sargWhere, params); autoPlan != nil {
+			return autoIndexCost(autoPlan)
+		}
+		return 0.0, 5.0 + baseN*4.0, math.Max(0.2, baseN*residualFactor(0)), true
 	}
 
 	// Rowid table
 	if hasRowIDEq {
-		return 2.0, math.Max(0.1, 1.0*residualFactor(1)), true
+		return 0.0, 2.0, math.Max(0.1, 1.0*residualFactor(1)), true
 	}
-	bestIdx, bestEqCount, bestRange := chooseBestExplainRowIDIndex(
-		ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, sargWhere, m.covSpec,
+	bestIdx, bestEqCount, bestRange := chooseBestExplainRowIDIndexWithStat4(
+		ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, sargWhere, m.covSpec, concretePreds,
 	)
 	if bestIdx != nil {
 		used := bestEqCount
@@ -2374,16 +2408,19 @@ func estimateTableJoinStepCost(
 		if isCoveringRowIDIndex(ts, bestIdx, m.covSpec) {
 			unit = 1.2
 		}
-		return 2.5 + idxRows*unit, math.Max(0.2, idxRows*residualFactor(used)), true
+		return 0.0, 2.5 + idxRows*unit, math.Max(0.2, idxRows*residualFactor(used)), true
+	}
+	if autoPlan := e.planAutoJoinIndex(ctx, m, bindings, boundMask, sargWhere, params); autoPlan != nil {
+		return autoIndexCost(autoPlan)
 	}
 	if scanIdx := chooseBestCoveringScanIndex(ts, alias, sargWhere, m.covSpec); scanIdx != nil {
 		scanN := baseN
 		if scanIdx.Stat1 != nil && scanIdx.Stat1.RowCount > 0 {
 			scanN = float64(scanIdx.Stat1.RowCount)
 		}
-		return 4.0 + scanN*2.5, math.Max(0.2, scanN*residualFactor(0)), true
+		return 0.0, 4.0 + scanN*2.5, math.Max(0.2, scanN*residualFactor(0)), true
 	}
-	return 5.0 + baseN*4.0, math.Max(0.2, baseN*residualFactor(0)), true
+	return 0.0, 5.0 + baseN*4.0, math.Max(0.2, baseN*residualFactor(0)), true
 }
 
 func lexicalOrderBetter(a, b []int) bool {
@@ -2474,14 +2511,14 @@ func (e *Engine) optimizeInnerJoinGroup(
 		}
 
 		for i := 0; i < k; i++ {
-			stepCost, stepRows, ok := estimateTableJoinStepCost(
+			buildCost, stepCost, stepRows, ok := estimateTableJoinStepCost(
 				ctx, e, metas, bindings, groupSlots[i], preBoundMask, pool, params,
 			)
 			if !ok {
 				continue
 			}
 			st := 1 << i
-			dpCost[st] = stepCost
+			dpCost[st] = buildCost + stepCost
 			dpRows[st] = math.Max(0.2, stepRows)
 			dpOrder[st] = []int{groupSlots[i]}
 		}
@@ -2497,13 +2534,13 @@ func (e *Engine) optimizeInnerJoinGroup(
 					continue
 				}
 				slot := groupSlots[next]
-				probeCost, probeMatches, ok := estimateTableJoinStepCost(
+				buildCost, probeCost, probeMatches, ok := estimateTableJoinStepCost(
 					ctx, e, metas, bindings, slot, curBound, pool, params,
 				)
 				if !ok {
 					continue
 				}
-				candCost := dpCost[mask] + inRows*probeCost
+				candCost := dpCost[mask] + buildCost + inRows*probeCost
 				candRows := math.Max(0.2, dpRows[mask]*probeMatches)
 				candOrder := make([]int, len(dpOrder[mask])+1)
 				copy(candOrder, dpOrder[mask])
@@ -2544,7 +2581,7 @@ func (e *Engine) optimizeInnerJoinGroup(
 				continue
 			}
 			slot := groupSlots[i]
-			probeCost, probeMatches, ok := estimateTableJoinStepCost(
+			buildCost, probeCost, probeMatches, ok := estimateTableJoinStepCost(
 				ctx, e, metas, bindings, slot, curBound, pool, params,
 			)
 			if !ok {
@@ -2552,10 +2589,10 @@ func (e *Engine) optimizeInnerJoinGroup(
 			}
 			var candCost, candRows float64
 			if step == 0 {
-				candCost = probeCost
+				candCost = buildCost + probeCost
 				candRows = math.Max(0.2, probeMatches)
 			} else {
-				candCost = curCost + math.Max(1.0, curRows)*probeCost
+				candCost = curCost + buildCost + math.Max(1.0, curRows)*probeCost
 				candRows = math.Max(0.2, curRows*probeMatches)
 			}
 			if candCost+costTieEps < bestStepTotalCost ||
@@ -2844,6 +2881,7 @@ func (e *Engine) stepAccessDependsOnBound(
 		}
 		return false
 	}
+	concretePreds := m.relEng.extractConcreteConstantPredicates(ctx, ts, alias, sargWhere, params)
 	if ts.WithoutRowID {
 		pkEqCount := 0
 		for _, pkCol := range ts.PKColIndices {
@@ -2857,16 +2895,16 @@ func (e *Engine) stepAccessDependsOnBound(
 		if pkEqCount < len(ts.PKColIndices) {
 			pkRange = rangeCols[ts.PKColIndices[pkEqCount]]
 		}
-		usePK, bestIdx, _, _ := chooseBestExplainWithoutRowIDPlan(
-			ts, pkEqCount, pkRange, eqCols, rangeCols, eqExprs, rangeExprs, alias, sargWhere,
+		usePK, bestIdx, _, _ := chooseBestExplainWithoutRowIDPlanWithStat4(
+			ts, pkEqCount, pkRange, eqCols, rangeCols, eqExprs, rangeExprs, alias, sargWhere, concretePreds,
 		)
 		return usePK || bestIdx != nil
 	}
 	if hasRowIDEq {
 		return true
 	}
-	bestIdx, _, _ := chooseBestExplainRowIDIndex(
-		ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, sargWhere, m.covSpec,
+	bestIdx, _, _ := chooseBestExplainRowIDIndexWithStat4(
+		ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, sargWhere, m.covSpec, concretePreds,
 	)
 	return bestIdx != nil
 }
@@ -2973,13 +3011,22 @@ func (e *Engine) execSelectFromAndJoins(
 				}
 			}
 			sargWhere := combineConjunctSlice(sargConjs)
-			depBound := e.stepAccessDependsOnBound(ctx, m, bindings, boundMask, sargWhere, params)
-
+			autoPlan := e.planAutoJoinIndex(ctx, m, bindings, boundMask, sargWhere, params)
+			var autoIdx *transientAutoJoinIndex
+			var depBound bool
 			var preloaded []rowSlice
-			if !depBound && len(workingRows) > 0 {
-				preloaded, err = e.scanJoinMetaStep(ctx, m, bindings, boundMask, workingRows[0], sargWhere, params, cteScope)
+			if autoPlan != nil && len(workingRows) > 0 {
+				autoIdx, err = e.buildTransientAutoJoinIndex(ctx, m, autoPlan, bindings, sargWhere, params, cteScope)
 				if err != nil {
 					return nil, nil, err
+				}
+			} else {
+				depBound = e.stepAccessDependsOnBound(ctx, m, bindings, boundMask, sargWhere, params)
+				if !depBound && len(workingRows) > 0 {
+					preloaded, err = e.scanJoinMetaStep(ctx, m, bindings, boundMask, workingRows[0], sargWhere, params, cteScope)
+					if err != nil {
+						return nil, nil, err
+					}
 				}
 			}
 
@@ -2989,12 +3036,19 @@ func (e *Engine) execSelectFromAndJoins(
 			}
 			var joined []*evalRow
 			for _, lRow := range workingRows {
-				rSlices := preloaded
-				if depBound {
+				var rSlices []rowSlice
+				if autoIdx != nil {
+					rSlices, err = autoIdx.probe(evalRowEC, lRow)
+					if err != nil {
+						return nil, nil, err
+					}
+				} else if depBound {
 					rSlices, err = e.scanJoinMetaStep(ctx, m, bindings, boundMask, lRow, sargWhere, params, cteScope)
 					if err != nil {
 						return nil, nil, err
 					}
+				} else {
+					rSlices = preloaded
 				}
 				matchedAny := false
 				for _, rSlice := range rSlices {
@@ -3098,23 +3152,40 @@ func (e *Engine) execSelectFromAndJoins(
 				continue
 			}
 
-			depBound := e.stepAccessDependsOnBound(ctx, m, bindings, boundMask, sargWhere, params)
+			autoPlan := e.planAutoJoinIndex(ctx, m, bindings, boundMask, sargWhere, params)
+			var autoIdx *transientAutoJoinIndex
+			var depBound bool
 			var preloaded []rowSlice
-			if !depBound {
-				preloaded, err = e.scanJoinMetaStep(ctx, m, bindings, boundMask, workingRows[0], sargWhere, params, cteScope)
+			if autoPlan != nil {
+				autoIdx, err = e.buildTransientAutoJoinIndex(ctx, m, autoPlan, bindings, sargWhere, params, cteScope)
 				if err != nil {
 					return nil, nil, err
+				}
+			} else {
+				depBound = e.stepAccessDependsOnBound(ctx, m, bindings, boundMask, sargWhere, params)
+				if !depBound {
+					preloaded, err = e.scanJoinMetaStep(ctx, m, bindings, boundMask, workingRows[0], sargWhere, params, cteScope)
+					if err != nil {
+						return nil, nil, err
+					}
 				}
 			}
 
 			var joined []*evalRow
 			for _, lRow := range workingRows {
-				rSlices := preloaded
-				if depBound {
+				var rSlices []rowSlice
+				if autoIdx != nil {
+					rSlices, err = autoIdx.probe(evalRowEC, lRow)
+					if err != nil {
+						return nil, nil, err
+					}
+				} else if depBound {
 					rSlices, err = e.scanJoinMetaStep(ctx, m, bindings, boundMask, lRow, sargWhere, params, cteScope)
 					if err != nil {
 						return nil, nil, err
 					}
+				} else {
+					rSlices = preloaded
 				}
 				for _, rSlice := range rSlices {
 					candSlices := make([]rowSlice, total)
@@ -3254,19 +3325,24 @@ func (e *Engine) explainSelectFromAndJoins(
 			return nil
 
 		case jtRegularTable:
+			if autoPlan := e.planAutoJoinIndex(ctx, m, bindings, boundMask, sargWhere, params); autoPlan != nil {
+				b.add(parentID, formatAutoJoinIndexExplain(m, autoPlan))
+				return nil
+			}
 			hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, _ := rewriteTargetExprWithBoundSargability(
 				ctx, e, bindings, m.origIdx, m.ts, m.ref.Alias, boundMask, sargWhere, params,
 			)
+			concretePreds := m.relEng.extractConcreteConstantPredicates(ctx, m.ts, m.ref.Alias, sargWhere, params)
 			if m.ts.WithoutRowID {
 				_, err := m.relEng.explainWithoutRowIDTableWithHint(
 					ctx, b, parentID, m.ts, m.ref.Alias, sargWhere,
-					eqCols, rangeCols, eqExprs, rangeExprs, nil, false, m.hint,
+					eqCols, rangeCols, eqExprs, rangeExprs, concretePreds, nil, false, m.hint,
 				)
 				return err
 			}
 			_, err := m.relEng.explainRowIDTableWithHint(
 				ctx, b, parentID, m.ts, m.ref.Alias, sargWhere,
-				hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, nil, false, m.covSpec, m.hint,
+				hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, concretePreds, nil, false, m.covSpec, m.hint,
 			)
 			return err
 		}

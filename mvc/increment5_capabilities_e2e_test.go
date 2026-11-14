@@ -686,7 +686,7 @@ func TestIncrement5WorkflowC_SQLiteV070JoinPlannerHintsGroupsAndScheduledHotBack
 	}
 	var st map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &st)
-	if st["primitive_version"] != "v0.7.0" || st["cost_based_join_reordering_supported"] != true || st["index_hints_supported"] != true || st["window_groups_supported"] != true {
+	if st["primitive_version"] != sqlite.Version || st["cost_based_join_reordering_supported"] != true || st["index_hints_supported"] != true || st["window_groups_supported"] != true {
 		t.Fatalf("unexpected sqlite status payload: %+v", st)
 	}
 

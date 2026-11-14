@@ -290,6 +290,11 @@ func (e *Engine) execDropTable(stmt *DropTableStmt) error {
 			return err
 		}
 	}
+	if !strings.EqualFold(ts.Name, "sqlite_stat4") {
+		if err := e.deleteStat4ForTable(ts.Name); err != nil {
+			return err
+		}
+	}
 	return e.reloadCatalog()
 }
 
@@ -378,6 +383,9 @@ func (e *Engine) execDropIndex(stmt *DropIndexStmt) error {
 		return err
 	}
 	if err := e.deleteStat1ForIndex(idx.Table, idx.Name); err != nil {
+		return err
+	}
+	if err := e.deleteStat4ForIndex(idx.Table, idx.Name); err != nil {
 		return err
 	}
 	return e.reloadCatalog()
@@ -929,6 +937,9 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 		}
 	}
 
+	if rowsAffected > 0 && (strings.EqualFold(ts.Name, "sqlite_stat1") || strings.EqualFold(ts.Name, "sqlite_stat4")) {
+		_ = e.bumpCookieAndReloadCatalog()
+	}
 	e.setLastChanges(rowsAffected)
 	root.setLastChanges(rowsAffected)
 	return &QueryResult{
@@ -1216,6 +1227,9 @@ func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Name
 		}
 	}
 
+	if affected > 0 && (strings.EqualFold(ts.Name, "sqlite_stat1") || strings.EqualFold(ts.Name, "sqlite_stat4")) {
+		_ = e.bumpCookieAndReloadCatalog()
+	}
 	root := e.rootCoordinator()
 	e.setLastChanges(affected)
 	root.setLastChanges(affected)
@@ -1301,6 +1315,9 @@ func (e *Engine) execDelete(ctx context.Context, stmt *DeleteStmt, params []Name
 		}
 	}
 
+	if affected > 0 && (strings.EqualFold(ts.Name, "sqlite_stat1") || strings.EqualFold(ts.Name, "sqlite_stat4")) {
+		_ = e.bumpCookieAndReloadCatalog()
+	}
 	root := e.rootCoordinator()
 	e.setLastChanges(affected)
 	root.setLastChanges(affected)
@@ -1938,7 +1955,7 @@ func (e *Engine) loadTableRef(
 		if isRTreeVTab(vt) {
 			return relEng.loadRTreeTableRef(ctx, vt, schName, ref.Alias, singleWhere, ftsPred, params, cteScope)
 		}
-		return relEng.loadFTSTableRef(ctx, vt, schName, ref.Alias, ftsPred, params)
+		return relEng.loadFTSTableRefForSelect(ctx, vt, schName, ref.Alias, singleWhere, ftsPred, params, cteScope)
 	}
 
 	if vs := relEng.catalog.views[lowRef]; vs != nil {

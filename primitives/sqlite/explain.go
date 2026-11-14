@@ -197,11 +197,12 @@ func (e *Engine) explainTargetRelationScanWithHint(
 		return fmt.Errorf("%w: %s", ErrNoSuchTable, tableName)
 	}
 	hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs := e.extractExplainTablePredicates(ctx, ts, alias, where, params)
+	concretePreds := e.extractConcreteConstantPredicates(ctx, ts, alias, where, params)
 	if ts.WithoutRowID {
-		_, err := e.explainWithoutRowIDTableWithHint(ctx, b, parentID, ts, alias, where, eqCols, rangeCols, eqExprs, rangeExprs, nil, false, hint)
+		_, err := e.explainWithoutRowIDTableWithHint(ctx, b, parentID, ts, alias, where, eqCols, rangeCols, eqExprs, rangeExprs, concretePreds, nil, false, hint)
 		return err
 	}
-	_, err := e.explainRowIDTableWithHint(ctx, b, parentID, ts, alias, where, hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, nil, false, nil, hint)
+	_, err := e.explainRowIDTableWithHint(ctx, b, parentID, ts, alias, where, hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, concretePreds, nil, false, nil, hint)
 	return err
 }
 
@@ -447,11 +448,12 @@ func (e *Engine) explainTableRefInto(
 	}
 
 	hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs := relEng.extractExplainTablePredicates(ctx, ts, ref.Alias, singleWhere, params)
+	concretePreds := relEng.extractConcreteConstantPredicates(ctx, ts, ref.Alias, singleWhere, params)
 	if ts.WithoutRowID {
-		return relEng.explainWithoutRowIDTableWithHint(ctx, b, parentID, ts, ref.Alias, singleWhere, eqCols, rangeCols, eqExprs, rangeExprs, orderBy, canCoverOrder, hint)
+		return relEng.explainWithoutRowIDTableWithHint(ctx, b, parentID, ts, ref.Alias, singleWhere, eqCols, rangeCols, eqExprs, rangeExprs, concretePreds, orderBy, canCoverOrder, hint)
 	}
 	covSpec := buildSelectTableCoveringSpec(parentSelect, schName, ts, ref.Alias)
-	return relEng.explainRowIDTableWithHint(ctx, b, parentID, ts, ref.Alias, singleWhere, hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, orderBy, canCoverOrder, covSpec, hint)
+	return relEng.explainRowIDTableWithHint(ctx, b, parentID, ts, ref.Alias, singleWhere, hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, concretePreds, orderBy, canCoverOrder, covSpec, hint)
 }
 
 func exprContainsPlaceholder(ex Expr) bool {
@@ -742,13 +744,14 @@ func (e *Engine) explainRowIDTableWithOrder(
 ) bool {
 	tblLabel := formatExplainTableLabel(ts.Name, alias)
 	hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs := e.extractExplainTablePredicates(ctx, ts, alias, where, params)
+	concretePreds := e.extractConcreteConstantPredicates(ctx, ts, alias, where, params)
 
 	if hasRowIDEq {
 		b.add(parentID, fmt.Sprintf("SEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", tblLabel))
 		return canCoverOrder // at most 1 row returned
 	}
 
-	bestIdx, bestEqCount, bestRange := chooseBestExplainRowIDIndex(ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, covSpec)
+	bestIdx, bestEqCount, bestRange := chooseBestExplainRowIDIndexWithStat4(ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, covSpec, concretePreds)
 
 	if bestIdx != nil {
 		var conds []string
@@ -811,6 +814,7 @@ func (e *Engine) explainWithoutRowIDTableWithOrder(
 ) bool {
 	tblLabel := formatExplainTableLabel(ts.Name, alias)
 	_, eqCols, rangeCols, eqExprs, rangeExprs := e.extractExplainTablePredicates(ctx, ts, alias, where, params)
+	concretePreds := e.extractConcreteConstantPredicates(ctx, ts, alias, where, params)
 
 	pkEqCount := 0
 	for _, pkCol := range ts.PKColIndices {
@@ -825,7 +829,7 @@ func (e *Engine) explainWithoutRowIDTableWithOrder(
 		pkRange = rangeCols[ts.PKColIndices[pkEqCount]]
 	}
 
-	usePK, bestIdx, bestIdxEqCount, bestIdxRange := chooseBestExplainWithoutRowIDPlan(ts, pkEqCount, pkRange, eqCols, rangeCols, eqExprs, rangeExprs, alias, where)
+	usePK, bestIdx, bestIdxEqCount, bestIdxRange := chooseBestExplainWithoutRowIDPlanWithStat4(ts, pkEqCount, pkRange, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, concretePreds)
 
 	if usePK {
 		var conds []string

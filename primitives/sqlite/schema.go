@@ -56,6 +56,7 @@ type indexSchema struct {
 	Desc        []bool
 	SQL         string
 	Stat1       *stat1Stats
+	Stat4       []*stat4Sample
 }
 
 type foreignKeySchema struct {
@@ -89,6 +90,8 @@ type tableSchema struct {
 	HasStat1            bool
 	Stat1RowCount       int64
 	PKStat1             *stat1Stats
+	HasStat4            bool
+	PKStat4             []*stat4Sample
 	Indexes             []*indexSchema
 	ForeignKeys         []foreignKeySchema
 	Checks              []Expr
@@ -103,6 +106,7 @@ type catalog struct {
 	triggerOrder []*triggerSchema          // triggers in sqlite_schema creation order
 	vtabs        map[string]*vtabSchema    // lowercase virtual table name -> *vtabSchema
 	stat1Entries []Stat1Entry
+	stat4Entries []Stat4Entry
 }
 
 func newEmptyCatalog() *catalog {
@@ -537,6 +541,7 @@ func (p *pager) loadCatalog() (*catalog, error) {
 	}
 
 	p.loadStat1IntoCatalog(cat)
+	p.loadStat4IntoCatalog(cat)
 
 	return cat, nil
 }

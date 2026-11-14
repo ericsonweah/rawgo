@@ -113,9 +113,10 @@ func materializeTreasuryViewsDir(baseDir string) (string, error) {
 	return targetDir, nil
 }
 
-// FXTreasuryMVCApp composes mvc.App (v0.7.0) over auth v0.6.0 (JAR + RAR + DPoP),
-// ledger v0.4.0 (4-currency Nostro + atomic CLS PvP + pacs.009), sqlite v0.7.0,
-// unified v0.6.0 (Vegas AdaptiveConcurrencyLimiter), and deploy v0.3.0.
+// FXTreasuryMVCApp composes mvc.App (v0.8.0) over auth v0.7.0 (JWS-in-JWE JAR + RAR + DPoP + SD-JWT/OpenID4VCI + Passkey PRF),
+// ledger v0.5.0 (4-currency Nostro + atomic CLS PvP + pacs.009 + camt.053/054 reconciliation + BCBS 248 stress),
+// sqlite v0.8.0 (sqlite_stat4 + AUTOMATIC COVERING INDEX + FTS5 NEAR/UNINDEXED),
+// unified v0.7.0 (Vegas AdaptiveConcurrencyLimiter + Linux cgroup v2 hierarchy probe), and deploy v0.3.0.
 type FXTreasuryMVCApp struct {
 	App        *mvc.App
 	Book       *standalone.TreasuryBook
@@ -153,7 +154,7 @@ func NewFXTreasuryMVCApp(ctx context.Context, dataDir string, issuerURL string) 
 	}
 	cfg.Set("OAUTH_ALLOW_LOOPBACK_REDIRECT", "true")
 	cfg.Set("OAUTH_REQUIRE_SIGNED_REQUEST_OBJECT", "true")
-	cfg.Set("OAUTH_ALLOWED_RAR_TYPES", "fx_pvp_settlement")
+	cfg.Set("OAUTH_ALLOWED_RAR_TYPES", "fx_pvp_settlement,verifiable_credential")
 
 	app, err := mvc.New(mvc.Options{
 		Config:   cfg,
@@ -232,6 +233,46 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(standalone.SummaryPayload(t.Book))
 	}, t.App.AdaptiveConcurrencyMiddleware("fx_treasury_summary", vegas)).Name("treasury.summary")
+
+	t.App.Router.Get("/treasury/reconcile", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(standalone.ReconcilePayload(t.Book))
+	}).Name("treasury.reconcile")
+
+	t.App.Router.Get("/treasury/liquidity-stress", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(standalone.LiquidityStressPayload(t.Book))
+	}).Name("treasury.liquidity_stress")
+
+	t.App.Router.Get("/treasury/search", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		hits, autoPlan, sErr := standalone.SearchDealCommentary(r.Context(), t.SQLitePath, q)
+		if sErr != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": sErr.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"query":                   q,
+			"hits":                    hits,
+			"auto_index_explain_step": autoPlan,
+		})
+	}).Name("treasury.search")
+
+	t.App.Router.Get("/api/treasury/dealer-standing", func(w http.ResponseWriter, r *http.Request) {
+		verified, _ := mvc.SDJWTResultFromContext(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":               true,
+			"desk_id":          standalone.DeskID,
+			"disclosed_claims": verified.Claims,
+			"disclosed_names":  verified.DisclosedClaimNames,
+		})
+	}, t.App.RequireSDJWTClaims("", auth.SDJWTVerifyOptions{
+		RequireKeyBinding: true,
+	}, "email", "roles")).Name("api.treasury.dealer_standing")
 
 	t.App.Router.Get("/treasury/blotter", func(w http.ResponseWriter, r *http.Request) {
 		dealer := "Elena Vance"
@@ -448,6 +489,19 @@ func runDemo(ctx context.Context, out io.Writer) error {
 	if standSrv.Book.Revaluation.TotalUnrealizedPnLReportingMinor != mvcTreasury.Book.Revaluation.TotalUnrealizedPnLReportingMinor {
 		return errors.New("parity failure: mark-to-market revaluation diverged")
 	}
+	if !standSrv.Book.EURNostroReconcile.ClosingReconciled ||
+		standSrv.Book.EURNostroReconcile.ReconciledBookBalanceMinor != mvcTreasury.Book.EURNostroReconcile.ReconciledBookBalanceMinor {
+		return errors.New("parity failure: camt.053 EUR Nostro reconciliation diverged")
+	}
+	if standSrv.Book.EURIntradayStress.PvPProtectedOutflowsSavedMinor != mvcTreasury.Book.EURIntradayStress.PvPProtectedOutflowsSavedMinor ||
+		standSrv.Book.EURIntradayStress.MinLiquidityBufferMinor != mvcTreasury.Book.EURIntradayStress.MinLiquidityBufferMinor {
+		return errors.New("parity failure: BCBS 248 intraday liquidity stress report diverged")
+	}
+	if standSrv.Book.Stat4SampleCount == 0 || standSrv.Book.Stat4SampleCount != mvcTreasury.Book.Stat4SampleCount ||
+		!strings.Contains(standSrv.Book.AutoIndexExplainStep, "AUTOMATIC COVERING INDEX") ||
+		standSrv.Book.AutoIndexExplainStep != mvcTreasury.Book.AutoIndexExplainStep {
+		return errors.New("parity failure: SQLite v0.8.0 stat4 / AUTOMATIC COVERING INDEX diverged")
+	}
 
 	// 2. Probe single-port HTTP, WebSocket, "FXTK " TCP, and "FXUDP:" UDP on standSrv.Addr().
 	resp, err := http.Get("http://" + standSrv.Addr() + "/healthz")
@@ -509,8 +563,15 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		float64(standSrv.Book.Revaluation.TotalNostroReportingMinor)/100.0,
 		float64(standSrv.Book.Revaluation.TotalUnrealizedPnLReportingMinor)/100.0,
 	)
-	fmt.Fprintf(out, "SQLite v0.7.0 Blotter Engine : First Join Step=%q | GROUPS Window Rows=%d\n",
+	fmt.Fprintf(out, "Nostro camt.053 & BCBS 248   : EUR Reconciled=%t | PvP Saved=EUR %.2f | Min Buffer=EUR %.2f\n",
+		standSrv.Book.EURNostroReconcile.ClosingReconciled,
+		float64(standSrv.Book.EURIntradayStress.PvPProtectedOutflowsSavedMinor)/100.0,
+		float64(standSrv.Book.EURIntradayStress.MinLiquidityBufferMinor)/100.0,
+	)
+	fmt.Fprintf(out, "SQLite v0.8.0 Blotter Engine : First Join Step=%q | Stat4=%d | AutoIdx=%t | GROUPS=%d\n",
 		standSrv.Book.JoinExplainFirstStep,
+		standSrv.Book.Stat4SampleCount,
+		strings.Contains(standSrv.Book.AutoIndexExplainStep, "AUTOMATIC COVERING INDEX"),
 		len(standSrv.Book.AnalyticsRows),
 	)
 	fmt.Fprintf(out, "Standalone <-> MVC Parity    : BIT-EXACT VERIFIED\n")

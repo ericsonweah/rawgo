@@ -92,6 +92,18 @@ for (const authSymbol of [
   'validateAuthorizationDetails',
   'serializeAuthorizationDetails',
   'isAuthorizationDetailsSubset',
+  'encryptJARRequestObject',
+  'decryptJARRequestObject',
+  'parseSDJWT',
+  'selectSDJWTDisclosures',
+  'createSDJWTPresentation',
+  'buildOpenID4VCIProofJWT',
+  'computeWebAuthnPRFSalt',
+  'deriveWebAuthnPRFKey',
+  'buildPRFExtensionInputs',
+  'extractPRFExtensionResults',
+  'isPasskeyConditionalUIAvailable',
+  'prepareConditionalPasskeyRequestOptions',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);

@@ -209,6 +209,9 @@ func (e *Engine) execAlterRenameTable(ts *tableSchema, newName string) error {
 	if err := e.renameStat1Table(oldName, newName); err != nil {
 		return err
 	}
+	if err := e.renameStat4Table(oldName, newName); err != nil {
+		return err
+	}
 
 	// Update child foreign-key REFERENCES in other tables (matching SQLite 3.25+ behavior).
 	for otherLow, otherTS := range e.catalog.tables {

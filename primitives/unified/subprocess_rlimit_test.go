@@ -192,8 +192,8 @@ func newIsolatedSubprocessTestConfig(rp SubprocessResourceProfile, extraEnv ...s
 }
 
 func TestSubprocessResourceProfileValidationAndVersion(t *testing.T) {
-	if Version != "0.6.0" {
-		t.Fatalf("expected Version 0.6.0, got %q", Version)
+	if Version != "0.7.0" {
+		t.Fatalf("expected Version 0.7.0, got %q", Version)
 	}
 
 	// MaxOpenFiles > 0 && < 16 must fail with ErrCodeInvalidConfig.

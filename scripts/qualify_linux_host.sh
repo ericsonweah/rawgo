@@ -88,13 +88,13 @@ export GOSUMDB=off
 export GOTOOLCHAIN=local
 
 echo ""
-echo "--> [1/4] Running Linux CGO_ENABLED=0 go test across kernel-sensitive standalone primitives"
+echo "--> [1/5] Running Linux CGO_ENABLED=0 go test across kernel-sensitive standalone primitives"
 RACE_FLAG=""
 if command -v gcc >/dev/null 2>&1; then
   RACE_FLAG="-race"
   echo "    (gcc detected: also enabling Go thread-sanitizer -race)"
 fi
-for prim in pm deploy unified sqlite acme auth; do
+for prim in pm deploy unified sqlite ledger acme auth; do
   echo "    [go test] primitives/$prim"
   (cd "$WORK_ROOT/primitives/$prim" && CGO_ENABLED=0 go test -count=1 ./...)
   if [ -n "$RACE_FLAG" ]; then
@@ -103,8 +103,8 @@ for prim in pm deploy unified sqlite acme auth; do
 done
 
 echo ""
-echo "--> [2/4] Running Linux CGO_ENABLED=0 go test across flagship applications (rawx-ops, rawcommerce, rawcloud)"
-for app in examples/rawx-ops examples/rawcommerce examples/rawcloud; do
+echo "--> [2/5] Running Linux CGO_ENABLED=0 go test across flagship applications (rawx-ops, rawcommerce, rawcloud, global-fx-treasury)"
+for app in examples/rawx-ops examples/rawcommerce examples/rawcloud examples/global-fx-treasury; do
   echo "    [go test] $app"
   (cd "$WORK_ROOT/$app" && CGO_ENABLED=0 go test -count=1 ./...)
 done
@@ -139,7 +139,7 @@ module example.local/ocigen
 
 go 1.27
 
-require github.com/ericsonweah/rawgo/primitives/deploy v0.2.0
+require github.com/ericsonweah/rawgo/primitives/deploy v0.3.0
 replace github.com/ericsonweah/rawgo/primitives/deploy => $WORK_ROOT/primitives/deploy
 EOF
   cat > "$BUNDLE_DIR/gen/main.go" << 'EOF'
@@ -289,6 +289,21 @@ EOF
   SYSTEMD_LIVE_STATUS="passed"
 fi
 
+CGROUPV2_LIVE_STATUS="skipped_unprivileged"
+if [ "$CGROUP_V2" = "true" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+  echo ""
+  echo "--> [5/5] Qualifying live Linux cgroup v2 StrictEnforce SubprocessPool delegation"
+  CG_SLICE="/sys/fs/cgroup/rawgo-qual-$$.slice"
+  sudo mkdir -p "$CG_SLICE"
+  sudo chown -R "$(id -u):$(id -g)" "$CG_SLICE"
+  echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null || true
+  echo "+memory +cpu +pids" | sudo tee "$CG_SLICE/cgroup.subtree_control" >/dev/null || true
+  (cd "$WORK_ROOT/primitives/unified" && RAWGO_CGROUPV2_LIVE_ROOT="$CG_SLICE" CGO_ENABLED=0 go test -v -count=1 -run TestLinuxLiveKernelCgroupV2StrictEnforceLifecycle .)
+  sudo rmdir "$CG_SLICE/rawgo-live-qual" 2>/dev/null || true
+  sudo rmdir "$CG_SLICE" 2>/dev/null || true
+  CGROUPV2_LIVE_STATUS="passed"
+fi
+
 KVM_LIVE_STATUS="skipped_no_kvm_device"
 if [ "$KVM_OK" = "true" ] && command -v firecracker >/dev/null 2>&1; then
   FC_SOCK="/tmp/rawgo-fc-$$.sock"
@@ -304,6 +319,7 @@ if [ -n "$REPORT_JSON" ]; then
   "kernel": "$(uname -srmo)",
   "go_version": "$(go version)",
   "cgroup_v2": $CGROUP_V2,
+  "cgroup_v2_live_status": "$CGROUPV2_LIVE_STATUS",
   "seccomp_mode": "$SECCOMP_STATUS",
   "namespaces_unshare": $UNSHARE_OK,
   "oci_runtime": "${OCI_RUNTIME:-none}",
@@ -316,4 +332,4 @@ EOF
 fi
 
 echo ""
-echo "SUCCESS: Linux kernel qualification completed (cgroupv2=$CGROUP_V2, namespaces=$UNSHARE_OK, oci=$OCI_LIVE_STATUS, systemd=$SYSTEMD_LIVE_STATUS, kvm=$KVM_LIVE_STATUS)."
+echo "SUCCESS: Linux kernel qualification completed (cgroupv2=$CGROUP_V2/$CGROUPV2_LIVE_STATUS, namespaces=$UNSHARE_OK, oci=$OCI_LIVE_STATUS, systemd=$SYSTEMD_LIVE_STATUS, kvm=$KVM_LIVE_STATUS)."

@@ -20,7 +20,7 @@ import (
 )
 
 // Version is the semantic version of the standalone rawgo-unified primitive.
-const Version = "0.6.0"
+const Version = "0.7.0"
 
 // ErrorCode classifies unified server startup, binding, classification, security, and lifecycle errors.
 type ErrorCode string

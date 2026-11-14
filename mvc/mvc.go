@@ -112,12 +112,14 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 			ver = "v0.2.0"
 		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" || n == "deploy" {
 			ver = "v0.3.0"
-		} else if n == "storage" || n == "ledger" {
+		} else if n == "storage" {
 			ver = "v0.4.0"
+		} else if n == "ledger" {
+			ver = "v0.5.0"
 		} else if n == "auth" || n == "unified" {
-			ver = "v0.6.0"
-		} else if n == "sqlite" {
 			ver = "v0.7.0"
+		} else if n == "sqlite" {
+			ver = "v0.8.0"
 		} else if n == "js" {
 			ver = "v1.0.0"
 		}
@@ -2948,12 +2950,12 @@ func New(opts Options) (*App, error) {
 	rt.Use(func(next http.Handler) http.Handler {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/introspect" || r.URL.Path == "/oauth/par" || r.URL.Path == "/oauth/device_authorization" || r.URL.Path == "/oauth/bc-authorize" || r.URL.Path == "/oauth/register" || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
+			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/introspect" || r.URL.Path == "/oauth/par" || r.URL.Path == "/oauth/device_authorization" || r.URL.Path == "/oauth/bc-authorize" || r.URL.Path == "/oauth/register" || r.URL.Path == "/oauth/nonce" || r.URL.Path == "/oauth/credential" || r.URL.Path == "/oauth/userinfo" || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
 				next.ServeHTTP(w, r)
 				return
 			}
 			authHdrLower := strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization")))
-			if (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_rawgo/") || strings.HasPrefix(r.URL.Path, "/admin/api/") || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == "/oauth/authorize" || r.URL.Path == "/oauth/device/verify" || r.URL.Path == "/oauth/ciba/verify") && (strings.HasPrefix(authHdrLower, "bearer ") || strings.HasPrefix(authHdrLower, "dpop ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
+			if (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_rawgo/") || strings.HasPrefix(r.URL.Path, "/admin/api/") || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == "/oauth/authorize" || r.URL.Path == "/oauth/device/verify" || r.URL.Path == "/oauth/ciba/verify") && (strings.HasPrefix(authHdrLower, "bearer ") || strings.HasPrefix(authHdrLower, "dpop ") || strings.HasPrefix(authHdrLower, "sd-jwt ") || strings.TrimSpace(r.Header.Get("X-SD-JWT-Presentation")) != "" || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -3023,7 +3025,7 @@ func New(opts Options) (*App, error) {
 	if app.CICD != nil {
 		rt.Handle(http.MethodGet, "/_cicd", app.CICD.DashboardHandler(), security.RequireAuthMiddleware("/login")).Name("system.cicd")
 	}
-	rt.Handle(http.MethodGet, "/.well-known/jwks.json", jwtMgr.JWKSHandler()).Name("system.jwks")
+	rt.Handle(http.MethodGet, "/.well-known/jwks.json", app.combinedJWKSHandler(jwtMgr.JWKSHandler())).Name("system.jwks")
 	rt.Handle(http.MethodGet, "/metrics", metrics.Handler(), security.RequireAuthMiddleware("/login")).Name("system.metrics")
 	rt.Handle(http.MethodGet, "/events/stream", rtBroker).Name("realtime.stream")
 	rt.Handle(http.MethodGet, "/ws/live", liveHub).Name("realtime.live")

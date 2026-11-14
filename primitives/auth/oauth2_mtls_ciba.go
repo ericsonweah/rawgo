@@ -1402,11 +1402,11 @@ func (s *OAuth2Server) StartBackchannelAuth(ctx context.Context, req Backchannel
 			return nil, ErrRequestNotSupported
 		}
 		if cid := strings.TrimSpace(req.ClientID); cid != "" {
-			if iss := peekJWTIssuer(rawRequestObj); iss != "" && subtle.ConstantTimeCompare([]byte(iss), []byte(cid)) != 1 {
+			if iss := s.peekRequestObjectIssuer(rawRequestObj); iss != "" && subtle.ConstantTimeCompare([]byte(iss), []byte(cid)) != 1 {
 				return nil, ErrInvalidRequestObject
 			}
 		} else if req.ClientCertificate != nil {
-			req.ClientID = peekJWTIssuer(rawRequestObj)
+			req.ClientID = s.peekRequestObjectIssuer(rawRequestObj)
 		} else {
 			return nil, ErrInvalidRequestObject
 		}
@@ -1417,7 +1417,7 @@ func (s *OAuth2Server) StartBackchannelAuth(ctx context.Context, req Backchannel
 		return nil, err
 	}
 
-	requireSigned := s.cfg.RequireSignedRequestObject || cl.RequireSignedRequestObject
+	requireSigned := s.cfg.RequireSignedRequestObject || s.cfg.RequireEncryptedRequestObject || cl.RequireSignedRequestObject
 	if rawRequestObj != "" {
 		jarClaims, err := s.VerifyAuthorizationRequestObject(rawRequestObj, cl.ClientID)
 		if err != nil {
@@ -1812,7 +1812,7 @@ func (s *OAuth2Server) BackchannelAuthorizeHandler() http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 		if err := r.ParseForm(); err != nil {
 			writeOAuthTokenError(w, ErrInvalidBackchannelRequest)
 			return

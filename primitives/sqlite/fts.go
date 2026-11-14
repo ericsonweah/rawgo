@@ -150,6 +150,8 @@ func readVTabMetaInto(p *pager, cat *catalog, vt *vtabSchema) {
 			if norm, err := normalizeFTSTokenizer(v); err == nil {
 				vt.Tokenizer = norm
 			}
+		case "unindexed":
+			applyFTSUnindexedMeta(vt, v)
 		}
 		return true, nil
 	})
@@ -671,6 +673,7 @@ func (e *Engine) execCreateVirtualTable(stmt *CreateVirtualTableStmt) error {
 			{"module", vt.OriginalModule},
 			{"tokenizer", vt.Tokenizer},
 			{"columns", strings.Join(vt.ColNames, ",")},
+			{"unindexed", formatFTSUnindexedMeta(vt.Columns)},
 		}
 		for i, kv := range metaPairs {
 			rec := encodeTableRow(metaTS, []Value{TextValue(kv[0]), TextValue(kv[1])})
@@ -783,7 +786,7 @@ func (e *Engine) insertFTSDocument(vt *vtabSchema, sh *ftsShadowHandles, docid i
 	totalTokens := 0
 	colLens := make([]string, len(vt.Columns))
 	for colIdx, colDef := range vt.Columns {
-		if colIdx >= len(colVals) || colVals[colIdx].IsNull() {
+		if colDef.Unindexed || colIdx >= len(colVals) || colVals[colIdx].IsNull() {
 			colLens[colIdx] = "0"
 			continue
 		}
@@ -791,9 +794,6 @@ func (e *Engine) insertFTSDocument(vt *vtabSchema, sh *ftsShadowHandles, docid i
 		toks := tokenizeFTS(txt, vt.Tokenizer)
 		colLens[colIdx] = strconv.Itoa(len(toks))
 		totalTokens += len(toks)
-		if colDef.Unindexed {
-			continue
-		}
 		for _, tk := range toks {
 			pid := *nextPostID
 			*nextPostID++
@@ -885,6 +885,56 @@ func (e *Engine) execInsertFTS(ctx context.Context, vt *vtabSchema, stmt *Insert
 	sh, err := e.getFTSShadowHandles(vt)
 	if err != nil {
 		return nil, err
+	}
+
+	// Special FTS5 maintenance commands: INSERT INTO <vtab>(<vtab>) VALUES ('rebuild' | 'integrity-check' | 'optimize')
+	if len(stmt.Columns) == 1 && strings.EqualFold(stmt.Columns[0], vt.Name) {
+		if _, isUserCol := vt.ColIndex[strings.ToLower(vt.Name)]; !isUserCol {
+			if stmt.DefaultValues {
+				return nil, fmt.Errorf("%w: DEFAULT VALUES cannot invoke fts5 control command on %s", ErrSyntax, vt.Name)
+			}
+			var cmdVals []Value
+			if stmt.Select != nil {
+				selEng := e.rootCoordinator()
+				if e.coord != nil {
+					selEng = e
+				}
+				qr, err := selEng.execSelectInternal(ctx, stmt.Select, params)
+				if err != nil {
+					return nil, err
+				}
+				for _, r := range qr.Rows {
+					if len(r) != 1 {
+						return nil, fmt.Errorf("%w: INSERT SELECT provides %d values for 1 column", ErrSyntax, len(r))
+					}
+					cmdVals = append(cmdVals, r[0])
+				}
+			} else {
+				ec := &evalContext{ctx: ctx, engine: e, params: params}
+				for _, rowExprs := range stmt.Values {
+					if len(rowExprs) != 1 {
+						return nil, fmt.Errorf("%w: %d values for 1 column", ErrSyntax, len(rowExprs))
+					}
+					v, err := evalExpr(ec, rowExprs[0])
+					if err != nil {
+						return nil, err
+					}
+					cmdVals = append(cmdVals, v)
+				}
+			}
+			for _, cv := range cmdVals {
+				if err := e.execFTSControlCommand(ctx, vt, sh, cv); err != nil {
+					return nil, err
+				}
+			}
+			root := e.rootCoordinator()
+			e.setLastChanges(0)
+			root.setLastChanges(0)
+			return &QueryResult{
+				LastID:   root.getLastInsertID(),
+				Affected: 0,
+			}, nil
+		}
 	}
 
 	rowidSlot := -1 // index in stmt.Columns if explicit rowid specified
@@ -1281,6 +1331,7 @@ const (
 	ftsNodeTerm ftsQueryKind = iota
 	ftsNodePrefix
 	ftsNodePhrase
+	ftsNodeNear
 	ftsNodeAnd
 	ftsNodeOr
 	ftsNodeAndNot
@@ -1290,15 +1341,18 @@ const (
 type ftsQueryNode struct {
 	kind      ftsQueryKind
 	leafID    int
-	colFilter int      // -1 for all indexed columns, >= 0 for specific column
-	term      string   // ftsNodeTerm or ftsNodePrefix
-	phrase    []string // ftsNodePhrase
+	colFilter int             // -1 for all indexed columns, >= 0 for specific column
+	anchored  bool            // '^' initial-token anchor (pos == 0)
+	term      string          // ftsNodeTerm or ftsNodePrefix
+	phrase    []string        // ftsNodePhrase
+	nearDist  int             // ftsNodeNear maximum intervening tokens (default 10)
+	nearTerms []*ftsQueryNode // ftsNodeNear child term/prefix/phrase nodes
 	left      *ftsQueryNode
 	right     *ftsQueryNode
 }
 
 type ftsQueryLexItem struct {
-	kind   string // "WORD", "QUOTE", "LP", "RP", "COLON"
+	kind   string // "WORD", "QUOTE", "LP", "RP", "COLON", "COMMA", "CARET"
 	val    string
 	prefix bool
 }
@@ -1324,6 +1378,12 @@ func lexFTSQuery(q string) ([]ftsQueryLexItem, error) {
 			i++
 		case ':':
 			items = append(items, ftsQueryLexItem{kind: "COLON", val: ":"})
+			i++
+		case ',':
+			items = append(items, ftsQueryLexItem{kind: "COMMA", val: ","})
+			i++
+		case '^':
+			items = append(items, ftsQueryLexItem{kind: "CARET", val: "^"})
 			i++
 		case '"':
 			i++ // skip opening '"'
@@ -1354,7 +1414,7 @@ func lexFTSQuery(q string) ([]ftsQueryLexItem, error) {
 			items = append(items, ftsQueryLexItem{kind: "QUOTE", val: sb.String(), prefix: isPref})
 		default:
 			start := i
-			for i < n && !unicode.IsSpace(rune(q[i])) && q[i] != '(' && q[i] != ')' && q[i] != ':' && q[i] != '"' {
+			for i < n && !unicode.IsSpace(rune(q[i])) && q[i] != '(' && q[i] != ')' && q[i] != ':' && q[i] != '"' && q[i] != ',' && q[i] != '^' {
 				i++
 			}
 			raw := q[start:i]
@@ -1446,7 +1506,7 @@ func (qp *ftsQueryParser) parseAnd(colScope int) (*ftsQueryNode, error) {
 	}
 	for {
 		it, ok := qp.peek()
-		if !ok || it.kind == "RP" || qp.isKeywordFold("OR") {
+		if !ok || it.kind == "RP" || it.kind == "COMMA" || qp.isKeywordFold("OR") {
 			break
 		}
 		if qp.isKeywordFold("AND") {
@@ -1498,10 +1558,185 @@ func (qp *ftsQueryParser) parseUnary(colScope int) (*ftsQueryNode, error) {
 	return qp.parsePrimary(colScope)
 }
 
+func (qp *ftsQueryParser) parseTermOrPhraseLeaf(colScope int, anchored bool, allocateLeafID bool) (*ftsQueryNode, error) {
+	it, ok := qp.peek()
+	if !ok {
+		return nil, fmt.Errorf("%w: unexpected end of FTS5 query", ErrSyntax)
+	}
+	alloc := func() int {
+		if allocateLeafID {
+			return qp.allocLeafID()
+		}
+		return -1
+	}
+
+	if it.kind == "QUOTE" {
+		if anchored && qp.pos+1 < len(qp.items) && qp.items[qp.pos+1].kind == "COLON" {
+			return nil, fmt.Errorf("%w: fts5: syntax error near \":\"", ErrSyntax)
+		}
+		qp.pos++
+		if it.prefix {
+			pref := foldQueryPrefix(it.val, qp.vt.Tokenizer)
+			return &ftsQueryNode{
+				kind:      ftsNodePrefix,
+				leafID:    alloc(),
+				colFilter: colScope,
+				anchored:  anchored,
+				term:      pref,
+			}, nil
+		}
+		toks := tokenizeFTS(it.val, qp.vt.Tokenizer)
+		if len(toks) == 0 {
+			return &ftsQueryNode{
+				kind:      ftsNodeTerm,
+				leafID:    alloc(),
+				colFilter: colScope,
+				anchored:  anchored,
+				term:      "",
+			}, nil
+		}
+		if len(toks) == 1 {
+			return &ftsQueryNode{
+				kind:      ftsNodeTerm,
+				leafID:    alloc(),
+				colFilter: colScope,
+				anchored:  anchored,
+				term:      toks[0].term,
+			}, nil
+		}
+		phraseTerms := make([]string, len(toks))
+		for i, t := range toks {
+			phraseTerms[i] = t.term
+		}
+		return &ftsQueryNode{
+			kind:      ftsNodePhrase,
+			leafID:    alloc(),
+			colFilter: colScope,
+			anchored:  anchored,
+			phrase:    phraseTerms,
+		}, nil
+	}
+
+	if it.kind == "WORD" {
+		if anchored && qp.pos+1 < len(qp.items) && qp.items[qp.pos+1].kind == "COLON" {
+			return nil, fmt.Errorf("%w: fts5: syntax error near \":\"", ErrSyntax)
+		}
+		if strings.EqualFold(it.val, "AND") || strings.EqualFold(it.val, "OR") || strings.EqualFold(it.val, "NOT") {
+			return nil, fmt.Errorf("%w: unexpected operator %s in FTS5 query", ErrSyntax, it.val)
+		}
+		qp.pos++
+		if it.prefix {
+			pref := foldQueryPrefix(it.val, qp.vt.Tokenizer)
+			return &ftsQueryNode{
+				kind:      ftsNodePrefix,
+				leafID:    alloc(),
+				colFilter: colScope,
+				anchored:  anchored,
+				term:      pref,
+			}, nil
+		}
+		toks := tokenizeFTS(it.val, qp.vt.Tokenizer)
+		if len(toks) == 0 {
+			return &ftsQueryNode{
+				kind:      ftsNodeTerm,
+				leafID:    alloc(),
+				colFilter: colScope,
+				anchored:  anchored,
+				term:      "",
+			}, nil
+		}
+		if len(toks) == 1 {
+			return &ftsQueryNode{
+				kind:      ftsNodeTerm,
+				leafID:    alloc(),
+				colFilter: colScope,
+				anchored:  anchored,
+				term:      toks[0].term,
+			}, nil
+		}
+		phraseTerms := make([]string, len(toks))
+		for i, t := range toks {
+			phraseTerms[i] = t.term
+		}
+		return &ftsQueryNode{
+			kind:      ftsNodePhrase,
+			leafID:    alloc(),
+			colFilter: colScope,
+			anchored:  anchored,
+			phrase:    phraseTerms,
+		}, nil
+	}
+
+	return nil, fmt.Errorf("%w: unexpected FTS5 token %q", ErrSyntax, it.val)
+}
+
+func (qp *ftsQueryParser) parseNear(colScope int) (*ftsQueryNode, error) {
+	qp.pos += 2 // consume "NEAR" and "("
+	nearDist := 10
+	var children []*ftsQueryNode
+
+	for {
+		it, ok := qp.peek()
+		if !ok {
+			return nil, fmt.Errorf("%w: unterminated NEAR(...) in FTS5 query", ErrSyntax)
+		}
+		if it.kind == "COMMA" || it.kind == "RP" {
+			break
+		}
+		anchored := false
+		if it.kind == "CARET" {
+			qp.pos++
+			anchored = true
+		}
+		child, err := qp.parseTermOrPhraseLeaf(colScope, anchored, false)
+		if err != nil {
+			return nil, err
+		}
+		children = append(children, child)
+	}
+
+	if len(children) < 2 {
+		return nil, fmt.Errorf("%w: FTS5 NEAR(...) requires at least 2 phrases", ErrSyntax)
+	}
+
+	if it, ok := qp.peek(); ok && it.kind == "COMMA" {
+		qp.pos++ // consume ","
+		distTok, ok := qp.peek()
+		if !ok || distTok.kind != "WORD" || distTok.prefix {
+			return nil, fmt.Errorf("%w: expected integer distance after ',' in FTS5 NEAR(...)", ErrSyntax)
+		}
+		d, err := strconv.Atoi(distTok.val)
+		if err != nil || d < 0 {
+			return nil, fmt.Errorf("%w: invalid NEAR distance %q in FTS5 query", ErrSyntax, distTok.val)
+		}
+		nearDist = d
+		qp.pos++
+	}
+
+	rp, ok := qp.peek()
+	if !ok || rp.kind != "RP" {
+		return nil, fmt.Errorf("%w: missing ')' after FTS5 NEAR(...)", ErrSyntax)
+	}
+	qp.pos++
+
+	return &ftsQueryNode{
+		kind:      ftsNodeNear,
+		leafID:    qp.allocLeafID(),
+		colFilter: colScope,
+		nearDist:  nearDist,
+		nearTerms: children,
+	}, nil
+}
+
 func (qp *ftsQueryParser) parsePrimary(colScope int) (*ftsQueryNode, error) {
 	it, ok := qp.peek()
 	if !ok {
 		return nil, fmt.Errorf("%w: unexpected end of FTS5 query", ErrSyntax)
+	}
+
+	// Proximity operator: NEAR(q1 q2 ... [, N])
+	if it.kind == "WORD" && !it.prefix && it.val == "NEAR" && qp.pos+1 < len(qp.items) && qp.items[qp.pos+1].kind == "LP" {
+		return qp.parseNear(colScope)
 	}
 
 	// Column-scoped filter: colName:<primary>
@@ -1529,90 +1764,12 @@ func (qp *ftsQueryParser) parsePrimary(colScope int) (*ftsQueryNode, error) {
 		return inner, nil
 	}
 
-	if it.kind == "QUOTE" {
+	if it.kind == "CARET" {
 		qp.pos++
-		if it.prefix {
-			pref := foldQueryPrefix(it.val, qp.vt.Tokenizer)
-			return &ftsQueryNode{
-				kind:      ftsNodePrefix,
-				leafID:    qp.allocLeafID(),
-				colFilter: colScope,
-				term:      pref,
-			}, nil
-		}
-		toks := tokenizeFTS(it.val, qp.vt.Tokenizer)
-		if len(toks) == 0 {
-			return &ftsQueryNode{
-				kind:      ftsNodeTerm,
-				leafID:    qp.allocLeafID(),
-				colFilter: colScope,
-				term:      "",
-			}, nil
-		}
-		if len(toks) == 1 {
-			return &ftsQueryNode{
-				kind:      ftsNodeTerm,
-				leafID:    qp.allocLeafID(),
-				colFilter: colScope,
-				term:      toks[0].term,
-			}, nil
-		}
-		phraseTerms := make([]string, len(toks))
-		for i, t := range toks {
-			phraseTerms[i] = t.term
-		}
-		return &ftsQueryNode{
-			kind:      ftsNodePhrase,
-			leafID:    qp.allocLeafID(),
-			colFilter: colScope,
-			phrase:    phraseTerms,
-		}, nil
+		return qp.parseTermOrPhraseLeaf(colScope, true, true)
 	}
 
-	if it.kind == "WORD" {
-		if strings.EqualFold(it.val, "AND") || strings.EqualFold(it.val, "OR") || strings.EqualFold(it.val, "NOT") {
-			return nil, fmt.Errorf("%w: unexpected operator %s in FTS5 query", ErrSyntax, it.val)
-		}
-		qp.pos++
-		if it.prefix {
-			pref := foldQueryPrefix(it.val, qp.vt.Tokenizer)
-			return &ftsQueryNode{
-				kind:      ftsNodePrefix,
-				leafID:    qp.allocLeafID(),
-				colFilter: colScope,
-				term:      pref,
-			}, nil
-		}
-		toks := tokenizeFTS(it.val, qp.vt.Tokenizer)
-		if len(toks) == 0 {
-			return &ftsQueryNode{
-				kind:      ftsNodeTerm,
-				leafID:    qp.allocLeafID(),
-				colFilter: colScope,
-				term:      "",
-			}, nil
-		}
-		if len(toks) == 1 {
-			return &ftsQueryNode{
-				kind:      ftsNodeTerm,
-				leafID:    qp.allocLeafID(),
-				colFilter: colScope,
-				term:      toks[0].term,
-			}, nil
-		}
-		phraseTerms := make([]string, len(toks))
-		for i, t := range toks {
-			phraseTerms[i] = t.term
-		}
-		return &ftsQueryNode{
-			kind:      ftsNodePhrase,
-			leafID:    qp.allocLeafID(),
-			colFilter: colScope,
-			phrase:    phraseTerms,
-		}, nil
-	}
-
-	return nil, fmt.Errorf("%w: unexpected FTS5 token %q", ErrSyntax, it.val)
+	return qp.parseTermOrPhraseLeaf(colScope, false, true)
 }
 
 // ============================================================================
@@ -1760,6 +1917,11 @@ func (e *Engine) evalFTSNodeDocs(
 
 	switch node.kind {
 	case ftsNodeTerm:
+		if node.colFilter >= 0 && node.colFilter < numCols && vt.Columns[node.colFilter].Unindexed {
+			stats.leafDocFreq[node.leafID] = 0
+			stats.leafTF[node.leafID] = map[int64][]int{}
+			return map[int64]bool{}, nil
+		}
 		hits, err := e.lookupExactTermPostings(sh, node.term, node.colFilter)
 		if err != nil {
 			return nil, err
@@ -1767,6 +1929,12 @@ func (e *Engine) evalFTSNodeDocs(
 		docs := make(map[int64]bool)
 		tfMap := make(map[int64][]int)
 		for _, h := range hits {
+			if h.col >= 0 && h.col < numCols && vt.Columns[h.col].Unindexed {
+				continue
+			}
+			if node.anchored && h.pos != 0 {
+				continue
+			}
 			docs[h.docid] = true
 			if tfMap[h.docid] == nil {
 				tfMap[h.docid] = make([]int, numCols)
@@ -1780,6 +1948,11 @@ func (e *Engine) evalFTSNodeDocs(
 		return docs, nil
 
 	case ftsNodePrefix:
+		if node.colFilter >= 0 && node.colFilter < numCols && vt.Columns[node.colFilter].Unindexed {
+			stats.leafDocFreq[node.leafID] = 0
+			stats.leafTF[node.leafID] = map[int64][]int{}
+			return map[int64]bool{}, nil
+		}
 		hits, err := e.lookupPrefixPostings(sh, node.term, node.colFilter)
 		if err != nil {
 			return nil, err
@@ -1787,6 +1960,12 @@ func (e *Engine) evalFTSNodeDocs(
 		docs := make(map[int64]bool)
 		tfMap := make(map[int64][]int)
 		for _, h := range hits {
+			if h.col >= 0 && h.col < numCols && vt.Columns[h.col].Unindexed {
+				continue
+			}
+			if node.anchored && h.pos != 0 {
+				continue
+			}
 			docs[h.docid] = true
 			if tfMap[h.docid] == nil {
 				tfMap[h.docid] = make([]int, numCols)
@@ -1800,7 +1979,9 @@ func (e *Engine) evalFTSNodeDocs(
 		return docs, nil
 
 	case ftsNodePhrase:
-		if len(node.phrase) == 0 {
+		if len(node.phrase) == 0 || (node.colFilter >= 0 && node.colFilter < numCols && vt.Columns[node.colFilter].Unindexed) {
+			stats.leafDocFreq[node.leafID] = 0
+			stats.leafTF[node.leafID] = map[int64][]int{}
 			return map[int64]bool{}, nil
 		}
 		// Fetch postings for each phrase token and intersect candidate docids first.
@@ -1824,6 +2005,12 @@ func (e *Engine) evalFTSNodeDocs(
 			perTerm[ti] = hits
 			termDocs := make(map[int64]bool)
 			for _, h := range hits {
+				if h.col >= 0 && h.col < numCols && vt.Columns[h.col].Unindexed {
+					continue
+				}
+				if ti == 0 && node.anchored && h.pos != 0 {
+					continue
+				}
 				if ti == 0 || candDocs[h.docid] {
 					termDocs[h.docid] = true
 				}
@@ -1854,6 +2041,12 @@ func (e *Engine) evalFTSNodeDocs(
 			if !candDocs[h0.docid] {
 				continue
 			}
+			if h0.col >= 0 && h0.col < numCols && vt.Columns[h0.col].Unindexed {
+				continue
+			}
+			if node.anchored && h0.pos != 0 {
+				continue
+			}
 			fullMatch := true
 			for ti := 1; ti < len(node.phrase); ti++ {
 				if !posSets[ti][docColPos{docid: h0.docid, col: h0.col, pos: h0.pos + ti}] {
@@ -1868,6 +2061,64 @@ func (e *Engine) evalFTSNodeDocs(
 				}
 				if h0.col >= 0 && h0.col < numCols {
 					tfMap[h0.docid][h0.col]++
+				}
+			}
+		}
+		stats.leafDocFreq[node.leafID] = int64(len(docs))
+		stats.leafTF[node.leafID] = tfMap
+		return docs, nil
+
+	case ftsNodeNear:
+		if len(node.nearTerms) == 0 || (node.colFilter >= 0 && node.colFilter < numCols && vt.Columns[node.colFilter].Unindexed) {
+			stats.leafDocFreq[node.leafID] = 0
+			stats.leafTF[node.leafID] = map[int64][]int{}
+			return map[int64]bool{}, nil
+		}
+		perChild := make([]map[ftsDocColKey][]ftsTokenSpan, len(node.nearTerms))
+		var candKeys map[ftsDocColKey]bool
+		for ci, child := range node.nearTerms {
+			effCol := node.colFilter
+			if child.colFilter >= 0 {
+				effCol = child.colFilter
+			}
+			m, err := e.collectFTSSpansByDocCol(vt, sh, child, effCol)
+			if err != nil {
+				return nil, err
+			}
+			if len(m) == 0 {
+				stats.leafDocFreq[node.leafID] = 0
+				stats.leafTF[node.leafID] = map[int64][]int{}
+				return map[int64]bool{}, nil
+			}
+			perChild[ci] = m
+			nextCand := make(map[ftsDocColKey]bool, len(m))
+			for k := range m {
+				if ci == 0 || candKeys[k] {
+					nextCand[k] = true
+				}
+			}
+			candKeys = nextCand
+			if len(candKeys) == 0 {
+				stats.leafDocFreq[node.leafID] = 0
+				stats.leafTF[node.leafID] = map[int64][]int{}
+				return map[int64]bool{}, nil
+			}
+		}
+		docs := make(map[int64]bool)
+		tfMap := make(map[int64][]int)
+		spansSlice := make([][]ftsTokenSpan, len(node.nearTerms))
+		for k := range candKeys {
+			for ci := range node.nearTerms {
+				spansSlice[ci] = perChild[ci][k]
+			}
+			cnt := countNearClumpMatches(spansSlice, node.nearDist)
+			if cnt > 0 {
+				docs[k.docid] = true
+				if tfMap[k.docid] == nil {
+					tfMap[k.docid] = make([]int, numCols)
+				}
+				if k.col >= 0 && k.col < numCols {
+					tfMap[k.docid][k.col] += cnt
 				}
 			}
 		}
@@ -2029,7 +2280,7 @@ func computeFTSBM25(meta *ftsRowMeta, weights []float64) float64 {
 			return
 		}
 		switch n.kind {
-		case ftsNodeTerm, ftsNodePrefix, ftsNodePhrase:
+		case ftsNodeTerm, ftsNodePrefix, ftsNodePhrase, ftsNodeNear:
 			positiveLeaves = append(positiveLeaves, n)
 		case ftsNodeAnd, ftsNodeOr:
 			collectPos(n.left)
@@ -2097,8 +2348,19 @@ func (e *Engine) extractFTSMatchForRef(
 	where Expr,
 	params []NamedParam,
 ) (queryStr string, colScope int, found bool, err error) {
+	qStr, scope, _, ok, err := e.extractFTSMatchForRefWithConj(ctx, vt, alias, where, params)
+	return qStr, scope, ok, err
+}
+
+func (e *Engine) extractFTSMatchForRefWithConj(
+	ctx context.Context,
+	vt *vtabSchema,
+	alias string,
+	where Expr,
+	params []NamedParam,
+) (queryStr string, colScope int, pushedConj Expr, found bool, err error) {
 	if where == nil {
-		return "", -1, false, nil
+		return "", -1, nil, false, nil
 	}
 
 	effName := vt.Name
@@ -2144,12 +2406,12 @@ func (e *Engine) extractFTSMatchForRef(
 			ec := &evalContext{ctx: ctx, engine: e, params: params}
 			qv, qerr := evalExpr(ec, ex.Pattern)
 			if qerr != nil {
-				return "", -1, false, qerr
+				return "", -1, nil, false, qerr
 			}
 			if qv.IsNull() {
-				return "", targetCol, true, nil
+				return "", targetCol, conj, true, nil
 			}
-			return qv.AsString(), targetCol, true, nil
+			return qv.AsString(), targetCol, conj, true, nil
 
 		case *BinaryExpr:
 			if ex.Op != OpEq {
@@ -2161,13 +2423,106 @@ func (e *Engine) extractFTSMatchForRef(
 					ec := &evalContext{ctx: ctx, engine: e, params: params}
 					qv, qerr := evalExpr(ec, ex.Right)
 					if qerr == nil && !qv.IsNull() {
-						return qv.AsString(), -1, true, nil
+						return qv.AsString(), -1, conj, true, nil
 					}
 				}
 			}
 		}
 	}
-	return "", -1, false, nil
+	return "", -1, nil, false, nil
+}
+
+func (e *Engine) tryExtractFTSRowIDEqConj(
+	ctx context.Context,
+	vt *vtabSchema,
+	alias string,
+	where Expr,
+	params []NamedParam,
+) (exactID int64, impossible bool, hasExact bool, err error) {
+	if where == nil {
+		return 0, false, false, nil
+	}
+	effName := vt.Name
+	if alias != "" {
+		effName = alias
+	}
+	matchesRef := func(tbl string) bool {
+		return strings.EqualFold(tbl, effName) || (alias == "" && strings.EqualFold(tbl, vt.Name))
+	}
+
+	checkSide := func(colSide, valSide Expr) (int64, bool, bool, bool, error) {
+		id, ok := colSide.(*IdentExpr)
+		if !ok || !isRowIDPseudoCol(strings.ToLower(id.Name)) {
+			return 0, false, false, false, nil
+		}
+		if _, shadowed := vt.ColIndex[strings.ToLower(id.Name)]; shadowed {
+			return 0, false, false, false, nil
+		}
+		if id.Table != "" && !matchesRef(id.Table) {
+			return 0, false, false, false, nil
+		}
+		if exprReferencesIdentCtx(ctx, valSide) {
+			return 0, false, false, false, nil
+		}
+		ec := &evalContext{ctx: ctx, engine: e, params: params}
+		v, evErr := evalExpr(ec, valSide)
+		if evErr != nil {
+			return 0, false, false, false, evErr
+		}
+		if v.IsNull() {
+			return 0, true, false, true, nil
+		}
+		switch v.Kind() {
+		case KindInt64:
+			return v.Int64(), false, true, true, nil
+		case KindFloat64:
+			f := v.Float64()
+			iv := int64(f)
+			if float64(iv) == f {
+				return iv, false, true, true, nil
+			}
+			return 0, true, false, true, nil
+		default:
+			return 0, false, false, false, nil
+		}
+	}
+
+	for _, conj := range splitConjunctsFTS(where) {
+		bin, ok := conj.(*BinaryExpr)
+		if !ok || bin.Op != OpEq {
+			continue
+		}
+		if idVal, imp, okID, matched, cErr := checkSide(bin.Left, bin.Right); cErr != nil {
+			return 0, false, false, cErr
+		} else if matched {
+			if imp {
+				return 0, true, false, nil
+			}
+			if okID {
+				if hasExact && exactID != idVal {
+					return 0, true, false, nil
+				}
+				exactID = idVal
+				hasExact = true
+			}
+			continue
+		}
+		if idVal, imp, okID, matched, cErr := checkSide(bin.Right, bin.Left); cErr != nil {
+			return 0, false, false, cErr
+		} else if matched {
+			if imp {
+				return 0, true, false, nil
+			}
+			if okID {
+				if hasExact && exactID != idVal {
+					return 0, true, false, nil
+				}
+				exactID = idVal
+				hasExact = true
+			}
+		}
+	}
+	return exactID, false, hasExact, nil
 }
 
 func splitConjunctsFTS(ex Expr) []Expr {
@@ -2187,9 +2542,69 @@ func (e *Engine) loadFTSTableRef(
 	where Expr,
 	params []NamedParam,
 ) (tableBinding, []rowSlice, error) {
+	b, slices, _, err := e.loadFTSTableRefWithConj(ctx, vt, schemaName, alias, where, params)
+	return b, slices, err
+}
+
+func (e *Engine) loadFTSTableRefForSelect(
+	ctx context.Context,
+	vt *vtabSchema,
+	schemaName string,
+	alias string,
+	singleWhere Expr,
+	ftsPred Expr,
+	params []NamedParam,
+	cteScope map[string]*materializedCTE,
+) (tableBinding, []rowSlice, error) {
+	b, rawSlices, pushedMatchConj, err := e.loadFTSTableRefWithConj(ctx, vt, schemaName, alias, ftsPred, params)
+	if err != nil || singleWhere == nil || len(rawSlices) == 0 {
+		return b, rawSlices, err
+	}
+
+	var residualConjs []Expr
+	for _, c := range splitConjunctsFTS(singleWhere) {
+		if pushedMatchConj != nil && c == pushedMatchConj {
+			continue
+		}
+		residualConjs = append(residualConjs, c)
+	}
+	residualWhere := combineConjunctSlice(residualConjs)
+	if residualWhere == nil {
+		return b, rawSlices, nil
+	}
+
+	filterEC := &evalContext{
+		ctx:      ctx,
+		engine:   e,
+		params:   params,
+		bindings: []tableBinding{b},
+		cteScope: cteScope,
+	}
+	filtered := make([]rowSlice, 0, len(rawSlices))
+	for _, rs := range rawSlices {
+		filterEC.row = &evalRow{slices: []rowSlice{rs}}
+		v, err := evalExpr(filterEC, residualWhere)
+		if err != nil {
+			return tableBinding{}, nil, err
+		}
+		if isTruthyWhere(v) {
+			filtered = append(filtered, rs)
+		}
+	}
+	return b, filtered, nil
+}
+
+func (e *Engine) loadFTSTableRefWithConj(
+	ctx context.Context,
+	vt *vtabSchema,
+	schemaName string,
+	alias string,
+	where Expr,
+	params []NamedParam,
+) (tableBinding, []rowSlice, Expr, error) {
 	sh, err := e.getFTSShadowHandles(vt)
 	if err != nil {
-		return tableBinding{}, nil, err
+		return tableBinding{}, nil, nil, err
 	}
 
 	b := tableBinding{
@@ -2201,30 +2616,30 @@ func (e *Engine) loadFTSTableRef(
 		isFTS:      true,
 	}
 
-	qStr, colScope, hasMatch, err := e.extractFTSMatchForRef(ctx, vt, alias, where, params)
+	qStr, colScope, pushedConj, hasMatch, err := e.extractFTSMatchForRefWithConj(ctx, vt, alias, where, params)
 	if err != nil {
-		return tableBinding{}, nil, err
+		return tableBinding{}, nil, nil, err
 	}
 
 	if hasMatch {
 		if strings.TrimSpace(qStr) == "" {
-			return b, nil, nil
+			return b, nil, pushedConj, nil
 		}
 		qNode, err := parseFTSMatchQuery(vt, qStr, colScope)
 		if err != nil {
-			return tableBinding{}, nil, err
+			return tableBinding{}, nil, nil, err
 		}
 		stats, err := e.loadFTSCorpusStats(vt, sh)
 		if err != nil {
-			return tableBinding{}, nil, err
+			return tableBinding{}, nil, nil, err
 		}
 		var allDocs map[int64]bool
 		docSet, err := e.evalFTSNodeDocs(vt, sh, qNode, stats, &allDocs)
 		if err != nil {
-			return tableBinding{}, nil, err
+			return tableBinding{}, nil, nil, err
 		}
 		if len(docSet) == 0 {
-			return b, nil, nil
+			return b, nil, pushedConj, nil
 		}
 
 		docIDs := make([]int64, 0, len(docSet))
@@ -2237,14 +2652,14 @@ func (e *Engine) loadFTSTableRef(
 		for _, docid := range docIDs {
 			payload, ok, err := e.pager.tableGet(sh.contentTS.RootPage, docid)
 			if err != nil {
-				return tableBinding{}, nil, err
+				return tableBinding{}, nil, nil, err
 			}
 			if !ok {
 				continue
 			}
 			decoded, err := decodeTableRow(sh.contentTS, docid, payload)
 			if err != nil {
-				return tableBinding{}, nil, err
+				return tableBinding{}, nil, nil, err
 			}
 			vals := make([]Value, len(vt.Columns))
 			colStrs := make([]string, len(vt.Columns))
@@ -2273,10 +2688,49 @@ func (e *Engine) loadFTSTableRef(
 				fts:      meta,
 			})
 		}
-		return b, slices, nil
+		return b, slices, pushedConj, nil
 	}
 
-	// Full virtual table scan when no top-level MATCH pushdown applies.
+	// Fast O(log N) point lookup on <vtab>_content when rowid = <const> is present.
+	if exactID, impossible, hasExact, rErr := e.tryExtractFTSRowIDEqConj(ctx, vt, alias, where, params); rErr != nil {
+		return tableBinding{}, nil, nil, rErr
+	} else if impossible {
+		return b, nil, nil, nil
+	} else if hasExact {
+		payload, ok, err := e.pager.tableGet(sh.contentTS.RootPage, exactID)
+		if err != nil || !ok {
+			return b, nil, nil, err
+		}
+		decoded, err := decodeTableRow(sh.contentTS, exactID, payload)
+		if err != nil {
+			return tableBinding{}, nil, nil, err
+		}
+		vals := make([]Value, len(vt.Columns))
+		colStrs := make([]string, len(vt.Columns))
+		for i := range vt.Columns {
+			if 1+i < len(decoded) {
+				vals[i] = decoded[1+i]
+				if !vals[i].IsNull() {
+					colStrs[i] = vals[i].AsString()
+				}
+			} else {
+				vals[i] = NullValue()
+			}
+		}
+		meta := &ftsRowMeta{
+			vtab:    vt,
+			docid:   exactID,
+			colVals: colStrs,
+		}
+		return b, []rowSlice{{
+			rowid:    exactID,
+			hasRowID: true,
+			values:   vals,
+			fts:      meta,
+		}}, nil, nil
+	}
+
+	// Full virtual table scan when no top-level MATCH or rowid=? pushdown applies.
 	var slices []rowSlice
 	err = e.pager.tableScan(sh.contentTS.RootPage, func(docid int64, payload []byte) (bool, error) {
 		decoded, err := decodeTableRow(sh.contentTS, docid, payload)
@@ -2309,9 +2763,9 @@ func (e *Engine) loadFTSTableRef(
 		return true, nil
 	})
 	if err != nil {
-		return tableBinding{}, nil, err
+		return tableBinding{}, nil, nil, err
 	}
-	return b, slices, nil
+	return b, slices, nil, nil
 }
 
 // ============================================================================
@@ -2341,6 +2795,8 @@ func evalMatchExpr(ec *evalContext, m *MatchExpr) (Value, error) {
 			matched := evalFTSNodeInMemory(rs.fts.vtab, rs.fts.colVals, qNode)
 			if m.Not {
 				matched = !matched
+			} else if matched && rs.fts.query == nil {
+				rs.fts.query = qNode
 			}
 			if matched {
 				return IntValue(1), nil
@@ -2430,6 +2886,9 @@ func evalFTSNodeInMemory(vt *vtabSchema, colVals []string, node *ftsQueryNode) b
 					continue
 				}
 				for _, tk := range toks {
+					if n.anchored && tk.pos != 0 {
+						continue
+					}
 					if tk.term == n.term {
 						return true
 					}
@@ -2443,6 +2902,9 @@ func evalFTSNodeInMemory(vt *vtabSchema, colVals []string, node *ftsQueryNode) b
 					continue
 				}
 				for _, tk := range toks {
+					if n.anchored && tk.pos != 0 {
+						continue
+					}
 					if strings.HasPrefix(tk.term, n.term) {
 						return true
 					}
@@ -2459,6 +2921,9 @@ func evalFTSNodeInMemory(vt *vtabSchema, colVals []string, node *ftsQueryNode) b
 					continue
 				}
 				for i := 0; i+len(n.phrase) <= len(toks); i++ {
+					if n.anchored && toks[i].pos != 0 {
+						break
+					}
 					ok := true
 					for j, pt := range n.phrase {
 						if toks[i+j].term != pt {
@@ -2469,6 +2934,37 @@ func evalFTSNodeInMemory(vt *vtabSchema, colVals []string, node *ftsQueryNode) b
 					if ok {
 						return true
 					}
+				}
+			}
+			return false
+
+		case ftsNodeNear:
+			if len(n.nearTerms) == 0 {
+				return false
+			}
+			spansSlice := make([][]ftsTokenSpan, len(n.nearTerms))
+			for c, toks := range tokCols {
+				if n.colFilter >= 0 && c != n.colFilter {
+					continue
+				}
+				if len(toks) == 0 {
+					continue
+				}
+				possible := true
+				for ci, child := range n.nearTerms {
+					if child.colFilter >= 0 && child.colFilter != c {
+						possible = false
+						break
+					}
+					sp := collectInMemoryChildSpans(toks, child)
+					if len(sp) == 0 {
+						possible = false
+						break
+					}
+					spansSlice[ci] = sp
+				}
+				if possible && countNearClumpMatches(spansSlice, n.nearDist) > 0 {
+					return true
 				}
 			}
 			return false
@@ -2548,6 +3044,9 @@ func markMatchedTokenSpans(vt *vtabSchema, colIdx int, toks []ftsToken, query *f
 	if query == nil || len(toks) == 0 {
 		return matched
 	}
+	if colIdx >= 0 && colIdx < len(vt.Columns) && vt.Columns[colIdx].Unindexed {
+		return matched
+	}
 
 	var visit func(n *ftsQueryNode)
 	visit = func(n *ftsQueryNode) {
@@ -2560,6 +3059,9 @@ func markMatchedTokenSpans(vt *vtabSchema, colIdx int, toks []ftsToken, query *f
 				return
 			}
 			for i, tk := range toks {
+				if n.anchored && tk.pos != 0 {
+					continue
+				}
 				if tk.term == n.term {
 					matched[i] = true
 				}
@@ -2569,6 +3071,9 @@ func markMatchedTokenSpans(vt *vtabSchema, colIdx int, toks []ftsToken, query *f
 				return
 			}
 			for i, tk := range toks {
+				if n.anchored && tk.pos != 0 {
+					continue
+				}
 				if strings.HasPrefix(tk.term, n.term) {
 					matched[i] = true
 				}
@@ -2581,6 +3086,9 @@ func markMatchedTokenSpans(vt *vtabSchema, colIdx int, toks []ftsToken, query *f
 				return
 			}
 			for i := 0; i+len(n.phrase) <= len(toks); i++ {
+				if n.anchored && toks[i].pos != 0 {
+					break
+				}
 				ok := true
 				for j, pt := range n.phrase {
 					if toks[i+j].term != pt {
@@ -2594,6 +3102,25 @@ func markMatchedTokenSpans(vt *vtabSchema, colIdx int, toks []ftsToken, query *f
 					}
 				}
 			}
+		case ftsNodeNear:
+			if n.colFilter >= 0 && n.colFilter != colIdx {
+				return
+			}
+			if len(n.nearTerms) == 0 {
+				return
+			}
+			spansSlice := make([][]ftsTokenSpan, len(n.nearTerms))
+			for ci, child := range n.nearTerms {
+				if child.colFilter >= 0 && child.colFilter != colIdx {
+					return
+				}
+				sp := collectInMemoryChildSpans(toks, child)
+				if len(sp) == 0 {
+					return
+				}
+				spansSlice[ci] = sp
+			}
+			markNearClumpSpans(spansSlice, n.nearDist, matched)
 		case ftsNodeAnd, ftsNodeOr:
 			visit(n.left)
 			visit(n.right)

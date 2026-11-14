@@ -941,18 +941,24 @@ type FXTreasurySnapshot struct {
 // atomic CLS-style Payment-versus-Payment (PvP) settlements with ISO 20022 pacs.009.001.08 messaging,
 // and exact integer mark-to-market position revaluation.
 type FXTreasuryDesk struct {
-	mu                  sync.RWMutex
-	cfg                 FXTreasuryConfig
-	currencies          []string
-	subLedgers          map[string]*Ledger
-	quotes              map[string]*FXQuote
-	byUETR              map[string]*pvpIdempotencyEntry
-	bySettlementID      map[string]*pvpIdempotencyEntry
-	costBasisReporting  map[string]int64
-	realizedPnLReport   map[string]int64
-	fundSeq             uint64
-	settledPvPCount     int
-	abortedPvPCount     int
+	mu                       sync.RWMutex
+	cfg                      FXTreasuryConfig
+	currencies               []string
+	subLedgers               map[string]*Ledger
+	quotes                   map[string]*FXQuote
+	byUETR                   map[string]*pvpIdempotencyEntry
+	bySettlementID           map[string]*pvpIdempotencyEntry
+	costBasisReporting       map[string]int64
+	realizedPnLReport        map[string]int64
+	reconciledStmts          map[string]*nostroReconcileIdemEntry
+	reconciledNostroPostings map[string]map[string]string
+	reconciledNostroClosing  map[string]int64
+	hasReconciledNostro      map[string]bool
+	camt054ByNotif           map[string]*camt054NotifIdemEntry
+	camt054Entries           map[string]*camt054StoredEntry
+	fundSeq                  uint64
+	settledPvPCount          int
+	abortedPvPCount          int
 }
 
 // NewFXTreasuryDesk constructs an isolated per-currency double-entry FXTreasuryDesk and registers
@@ -1041,6 +1047,27 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 				Currency:           ccy,
 				EnforceNonNegative: false,
 			},
+			{
+				ID:                 FXNostroSuspenseAccountID(ccy),
+				Name:               ccy + " Nostro Reconciliation Suspense",
+				Type:               AccountLiability,
+				Currency:           ccy,
+				EnforceNonNegative: false,
+			},
+			{
+				ID:                 FXCorrespondentFeeAccountID(ccy),
+				Name:               ccy + " Correspondent Bank Wire & Settlement Fees",
+				Type:               AccountExpense,
+				Currency:           ccy,
+				EnforceNonNegative: false,
+			},
+			{
+				ID:                 FXCorrespondentInterestAccountID(ccy),
+				Name:               ccy + " Correspondent Nostro Interest Income",
+				Type:               AccountRevenue,
+				Currency:           ccy,
+				EnforceNonNegative: false,
+			},
 		}
 		for _, sp := range specs {
 			if err := sub.RegisterAccount(sp); err != nil {
@@ -1049,6 +1076,9 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 		}
 		sub.SetAllowOverdraft(FXCounterpartyClearingAccountID(ccy), true)
 		sub.SetAllowOverdraft(FXPositionAccountID(ccy), true)
+		sub.SetAllowOverdraft(FXNostroSuspenseAccountID(ccy), true)
+		sub.SetAllowOverdraft(FXCorrespondentFeeAccountID(ccy), true)
+		sub.SetAllowOverdraft(FXCorrespondentInterestAccountID(ccy), true)
 		subLedgers[ccy] = sub
 	}
 
@@ -1061,14 +1091,20 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 	}
 
 	return &FXTreasuryDesk{
-		cfg:                normCfg,
-		currencies:         currencies,
-		subLedgers:         subLedgers,
-		quotes:             make(map[string]*FXQuote),
-		byUETR:             make(map[string]*pvpIdempotencyEntry),
-		bySettlementID:     make(map[string]*pvpIdempotencyEntry),
-		costBasisReporting: make(map[string]int64, len(currencies)),
-		realizedPnLReport:  make(map[string]int64, len(currencies)),
+		cfg:                      normCfg,
+		currencies:               currencies,
+		subLedgers:               subLedgers,
+		quotes:                   make(map[string]*FXQuote),
+		byUETR:                   make(map[string]*pvpIdempotencyEntry),
+		bySettlementID:           make(map[string]*pvpIdempotencyEntry),
+		costBasisReporting:       make(map[string]int64, len(currencies)),
+		realizedPnLReport:        make(map[string]int64, len(currencies)),
+		reconciledStmts:          make(map[string]*nostroReconcileIdemEntry),
+		reconciledNostroPostings: make(map[string]map[string]string, len(currencies)),
+		reconciledNostroClosing:  make(map[string]int64, len(currencies)),
+		hasReconciledNostro:      make(map[string]bool, len(currencies)),
+		camt054ByNotif:           make(map[string]*camt054NotifIdemEntry),
+		camt054Entries:           make(map[string]*camt054StoredEntry),
 	}, nil
 }
 

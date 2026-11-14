@@ -48,6 +48,7 @@ type PasskeyRecord struct {
 	BackupEligible          bool      `json:"backup_eligible"`
 	BackupState             bool      `json:"backup_state"`
 	UserVerifiedOnCreate    bool      `json:"user_verified_on_create"`
+	PRFEnabled              bool      `json:"prf_enabled,omitempty"`
 	CreatedAt               time.Time `json:"created_at"`
 	LastUsedAt              time.Time `json:"last_used_at,omitempty"`
 }
@@ -231,23 +232,26 @@ type AuthenticatorSelectionJSON struct {
 
 // PublicKeyCredentialCreationOptionsJSON matches W3C WebAuthn L3 PublicKeyCredential.parseCreationOptionsFromJSON().
 type PublicKeyCredentialCreationOptionsJSON struct {
-	RP                     RelyingPartyEntityJSON              `json:"rp"`
-	User                   PublicKeyCredentialUserEntityJSON   `json:"user"`
-	Challenge              string                              `json:"challenge"`
-	PubKeyCredParams       []PubKeyCredParamJSON               `json:"pubKeyCredParams"`
-	Timeout                int                                 `json:"timeout"`
-	ExcludeCredentials     []PublicKeyCredentialDescriptorJSON `json:"excludeCredentials,omitempty"`
-	AuthenticatorSelection AuthenticatorSelectionJSON          `json:"authenticatorSelection"`
-	Attestation            string                              `json:"attestation"`
+	RP                     RelyingPartyEntityJSON                    `json:"rp"`
+	User                   PublicKeyCredentialUserEntityJSON         `json:"user"`
+	Challenge              string                                    `json:"challenge"`
+	PubKeyCredParams       []PubKeyCredParamJSON                     `json:"pubKeyCredParams"`
+	Timeout                int                                       `json:"timeout"`
+	ExcludeCredentials     []PublicKeyCredentialDescriptorJSON       `json:"excludeCredentials,omitempty"`
+	AuthenticatorSelection AuthenticatorSelectionJSON                `json:"authenticatorSelection"`
+	Attestation            string                                    `json:"attestation"`
+	Extensions             *AuthenticationExtensionsClientInputsJSON `json:"extensions,omitempty"`
 }
 
 // PublicKeyCredentialRequestOptionsJSON matches W3C WebAuthn L3 PublicKeyCredential.parseRequestOptionsFromJSON().
 type PublicKeyCredentialRequestOptionsJSON struct {
-	Challenge        string                              `json:"challenge"`
-	Timeout          int                                 `json:"timeout"`
-	RPID             string                              `json:"rpId"`
-	AllowCredentials []PublicKeyCredentialDescriptorJSON `json:"allowCredentials,omitempty"`
-	UserVerification string                              `json:"userVerification"`
+	Challenge        string                                    `json:"challenge"`
+	Timeout          int                                       `json:"timeout"`
+	RPID             string                                    `json:"rpId"`
+	AllowCredentials []PublicKeyCredentialDescriptorJSON       `json:"allowCredentials,omitempty"`
+	UserVerification string                                    `json:"userVerification"`
+	Mediation        string                                    `json:"mediation,omitempty"`
+	Extensions       *AuthenticationExtensionsClientInputsJSON `json:"extensions,omitempty"`
 }
 
 // PasskeyRegistrationOptions customizes a BeginPasskeyRegistration ceremony.
@@ -258,14 +262,22 @@ type PasskeyRegistrationOptions struct {
 	UserVerification string
 	RPID             string
 	Label            string
+	EnablePRF        bool
+	PRFEvalFirst     []byte
+	PRFEvalSecond    []byte
 }
 
 // PasskeyLoginOptions customizes a BeginPasskeyLogin ceremony.
 type PasskeyLoginOptions struct {
-	TenantID         string
-	AccountID        string // Optional: if set (e.g. step-up), populates allowCredentials for that account.
-	UserVerification string
-	RPID             string
+	TenantID             string
+	AccountID            string // Optional: if set (e.g. step-up) and ConditionalMediation is false, populates allowCredentials for that account.
+	UserVerification     string
+	RPID                 string
+	ConditionalMediation bool
+	EnablePRF            bool
+	PRFEvalFirst         []byte
+	PRFEvalSecond        []byte
+	PRFEvalByCredential  map[string]WebAuthnPRFValues
 }
 
 func (a *Authenticator) passkeyStore() (PasskeyStore, error) {
@@ -380,6 +392,10 @@ func (a *Authenticator) BeginPasskeyRegistration(ctx context.Context, accountID 
 		return nil, err
 	}
 	uv := a.effectiveUV(opts.UserVerification)
+	extensions, err := buildRegistrationExtensionsJSON(opts)
+	if err != nil {
+		return nil, err
+	}
 
 	existing, err := ps.ListAccountPasskeys(ctx, acct.ID)
 	if err != nil {
@@ -450,6 +466,7 @@ func (a *Authenticator) BeginPasskeyRegistration(ctx context.Context, accountID 
 		ExcludeCredentials:     exclude,
 		AuthenticatorSelection: selection,
 		Attestation:            "none",
+		Extensions:             extensions,
 	}, nil
 }
 
@@ -476,32 +493,41 @@ type webAuthnRegistrationCredentialJSON struct {
 // FinishPasskeyRegistration verifies a WebAuthn registration response (credential.toJSON()) against
 // the server-persisted challenge, origin, RP ID hash, and COSE public key, then stores the PasskeyRecord.
 func (a *Authenticator) FinishPasskeyRegistration(ctx context.Context, accountID string, credentialJSON []byte, optionalLabel string) (*PasskeyRecord, error) {
+	rec, _, err := a.finishPasskeyRegistrationCore(ctx, accountID, credentialJSON, optionalLabel)
+	return rec, err
+}
+
+func (a *Authenticator) finishPasskeyRegistrationCore(ctx context.Context, accountID string, credentialJSON []byte, optionalLabel string) (*PasskeyRecord, *WebAuthnPRFResult, error) {
 	ps, err := a.passkeyStore()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(credentialJSON) == 0 || len(credentialJSON) > MaxCBORBytes*2 {
-		return nil, ErrPasskeyInvalidAttestation
+		return nil, nil, ErrPasskeyInvalidAttestation
 	}
 
 	var cred webAuthnRegistrationCredentialJSON
 	if err := json.Unmarshal(credentialJSON, &cred); err != nil {
-		return nil, ErrPasskeyInvalidAttestation
+		return nil, nil, ErrPasskeyInvalidAttestation
 	}
 	if cred.Type != "public-key" {
-		return nil, ErrPasskeyInvalidAttestation
+		return nil, nil, ErrPasskeyInvalidAttestation
+	}
+	prfOut, err := parseWebAuthnClientPRFOutput(credentialJSON)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	clientDataRaw, err := decodeBase64URLBytes(cred.Response.ClientDataJSON)
 	if err != nil {
-		return nil, ErrPasskeyInvalidAttestation
+		return nil, nil, ErrPasskeyInvalidAttestation
 	}
 	var clientData webAuthnClientDataJSON
 	if err := json.Unmarshal(clientDataRaw, &clientData); err != nil {
-		return nil, ErrPasskeyInvalidAttestation
+		return nil, nil, ErrPasskeyInvalidAttestation
 	}
 	if clientData.Type != "webauthn.create" || clientData.CrossOrigin {
-		return nil, ErrPasskeyOriginMismatch
+		return nil, nil, ErrPasskeyOriginMismatch
 	}
 
 	now := a.now()
@@ -509,10 +535,10 @@ func (a *Authenticator) FinishPasskeyRegistration(ctx context.Context, accountID
 	challengeHash := sha256Hex("challenge:" + challengeToken)
 	rec, err := a.cfg.Store.ConsumeChallenge(ctx, PurposeWebAuthnRegister, challengeHash, now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if rec.AccountID != strings.TrimSpace(accountID) {
-		return nil, ErrChallengeInvalid
+		return nil, nil, ErrChallengeInvalid
 	}
 
 	expectedRPID := rec.Metadata["rp_id"]
@@ -520,45 +546,45 @@ func (a *Authenticator) FinishPasskeyRegistration(ctx context.Context, accountID
 		expectedRPID, _ = a.effectiveRPID("")
 	}
 	if err := a.verifyWebAuthnOrigin(clientData.Origin, expectedRPID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	acct, err := a.cfg.Store.GetAccountByID(ctx, rec.AccountID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := checkAccountEligibility(acct, now, a.cfg.RequireEmailVerification); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	attObjRaw, err := decodeBase64URLBytes(cred.Response.AttestationObject)
 	if err != nil {
-		return nil, ErrPasskeyInvalidAttestation
+		return nil, nil, ErrPasskeyInvalidAttestation
 	}
 	clientDataHash := sha256.Sum256(clientDataRaw)
 	att, err := ParseAndVerifyAttestationObject(attObjRaw, clientDataHash)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	expectedRPHash := sha256.Sum256([]byte(expectedRPID))
 	if subtle.ConstantTimeCompare(att.AuthData.RPIDHash[:], expectedRPHash[:]) != 1 {
-		return nil, ErrPasskeyOriginMismatch
+		return nil, nil, ErrPasskeyOriginMismatch
 	}
 	if !att.AuthData.UserPresent {
-		return nil, ErrPasskeyInvalidAttestation
+		return nil, nil, ErrPasskeyInvalidAttestation
 	}
 	// Enforce UV strictly according to the server-persisted challenge policy, never client input.
 	if rec.Metadata["uv"] == "required" && !att.AuthData.UserVerified {
-		return nil, ErrPasskeyUserVerificationRequired
+		return nil, nil, ErrPasskeyUserVerificationRequired
 	}
 
 	canonicalCredID := base64.RawURLEncoding.EncodeToString(att.AuthData.CredentialID)
 	if cred.ID != "" && normalizeBase64URLID(cred.ID) != canonicalCredID {
-		return nil, ErrPasskeyInvalidAttestation
+		return nil, nil, ErrPasskeyInvalidAttestation
 	}
 	if cred.RawID != "" && normalizeBase64URLID(cred.RawID) != canonicalCredID {
-		return nil, ErrPasskeyInvalidAttestation
+		return nil, nil, ErrPasskeyInvalidAttestation
 	}
 
 	providerName := KnownAuthenticatorName(att.AuthData.AAGUID)
@@ -591,12 +617,13 @@ func (a *Authenticator) FinishPasskeyRegistration(ctx context.Context, accountID
 		BackupEligible:          att.AuthData.BackupEligible,
 		BackupState:             att.AuthData.BackupState,
 		UserVerifiedOnCreate:    att.AuthData.UserVerified,
+		PRFEnabled:              prfOut != nil && prfOut.Enabled,
 		CreatedAt:               now,
 	}
 	if err := ps.SavePasskey(ctx, passkey); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return passkey.Clone(), nil
+	return passkey.Clone(), prfOut, nil
 }
 
 // BeginPasskeyLogin generates discoverable-credential WebAuthn request options and stores a
@@ -613,8 +640,12 @@ func (a *Authenticator) BeginPasskeyLogin(ctx context.Context, opts PasskeyLogin
 	uv := a.effectiveUV(opts.UserVerification)
 
 	var allow []PublicKeyCredentialDescriptorJSON
-	if strings.TrimSpace(opts.AccountID) != "" {
-		pks, err := ps.ListAccountPasskeys(ctx, strings.TrimSpace(opts.AccountID))
+	challengeAccountID := strings.TrimSpace(opts.AccountID)
+	if opts.ConditionalMediation {
+		// Conditional UI requires discoverable resident passkeys with allowCredentials omitted.
+		challengeAccountID = ""
+	} else if challengeAccountID != "" {
+		pks, err := ps.ListAccountPasskeys(ctx, challengeAccountID)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrStoreUnavailable, err)
 		}
@@ -627,11 +658,19 @@ func (a *Authenticator) BeginPasskeyLogin(ctx context.Context, opts PasskeyLogin
 		}
 	}
 
+	extensions, err := buildLoginExtensionsJSON(opts, len(allow) > 0)
+	if err != nil {
+		return nil, err
+	}
+
 	meta := map[string]string{
 		"rp_id": rpID,
 		"uv":    uv,
 	}
-	challenge, err := a.issueChallenge(ctx, PurposeWebAuthnLogin, strings.TrimSpace(opts.AccountID), NormalizeTenant(opts.TenantID), rpID, a.cfg.WebAuthn.ChallengeTTL, meta)
+	if opts.ConditionalMediation {
+		meta["mediation"] = "conditional"
+	}
+	challenge, err := a.issueChallenge(ctx, PurposeWebAuthnLogin, challengeAccountID, NormalizeTenant(opts.TenantID), rpID, a.cfg.WebAuthn.ChallengeTTL, meta)
 	if err != nil {
 		return nil, err
 	}
@@ -641,12 +680,19 @@ func (a *Authenticator) BeginPasskeyLogin(ctx context.Context, opts PasskeyLogin
 		timeoutMS = 60000
 	}
 
+	mediation := ""
+	if opts.ConditionalMediation {
+		mediation = "conditional"
+	}
+
 	return &PublicKeyCredentialRequestOptionsJSON{
 		Challenge:        challenge,
 		Timeout:          timeoutMS,
 		RPID:             rpID,
 		AllowCredentials: allow,
 		UserVerification: uv,
+		Mediation:        mediation,
+		Extensions:       extensions,
 	}, nil
 }
 
@@ -680,6 +726,10 @@ func (a *Authenticator) FinishPasskeyLogin(ctx context.Context, credentialJSON [
 	}
 	if cred.Type != "public-key" {
 		return nil, ErrPasskeyInvalidAttestation
+	}
+	prfOut, err := parseWebAuthnClientPRFOutput(credentialJSON)
+	if err != nil {
+		return nil, err
 	}
 	credID := normalizeBase64URLID(cred.ID)
 	if credID == "" {
@@ -796,9 +846,10 @@ func (a *Authenticator) FinishPasskeyLogin(ctx context.Context, credentialJSON [
 	}
 	p := PrincipalFromAccount(acct, MethodPasskey, assurance, now)
 	res := &LoginResult{
-		Stage:     StageAuthenticated,
-		Principal: p,
-		Account:   acct.Clone(),
+		Stage:      StageAuthenticated,
+		Principal:  p,
+		Account:    acct.Clone(),
+		PasskeyPRF: prfOut,
 	}
 	if rememberMe {
 		rm, err := a.IssueRememberToken(ctx, acct, userAgent)
@@ -957,6 +1008,9 @@ func (a *Authenticator) MountPasskeyAndOAuthRoutes(mux *http.ServeMux, prefix st
 			Promotion        bool   `json:"promotion"`
 			UserVerification string `json:"user_verification"`
 			Label            string `json:"label"`
+			EnablePRF        bool   `json:"enable_prf"`
+			PRFEvalFirst     string `json:"prf_eval_first"`
+			PRFEvalSecond    string `json:"prf_eval_second"`
 		}
 		if r.ContentLength > 0 {
 			_ = json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req)
@@ -964,10 +1018,33 @@ func (a *Authenticator) MountPasskeyAndOAuthRoutes(mux *http.ServeMux, prefix st
 		if r.URL.Query().Get("promotion") == "true" {
 			req.Promotion = true
 		}
+		if r.URL.Query().Get("enable_prf") == "true" {
+			req.EnablePRF = true
+		}
+		var prfFirst, prfSecond []byte
+		if strings.TrimSpace(req.PRFEvalFirst) != "" {
+			var decErr error
+			prfFirst, decErr = decodeBase64URLBytes(req.PRFEvalFirst)
+			if decErr != nil {
+				writePasskeyJSON(w, http.StatusBadRequest, map[string]any{"error": ErrWebAuthnPRFInvalid.Error()})
+				return
+			}
+		}
+		if strings.TrimSpace(req.PRFEvalSecond) != "" {
+			var decErr error
+			prfSecond, decErr = decodeBase64URLBytes(req.PRFEvalSecond)
+			if decErr != nil {
+				writePasskeyJSON(w, http.StatusBadRequest, map[string]any{"error": ErrWebAuthnPRFInvalid.Error()})
+				return
+			}
+		}
 		options, err := a.BeginPasskeyRegistration(r.Context(), p.AccountID, PasskeyRegistrationOptions{
 			Promotion:        req.Promotion,
 			UserVerification: req.UserVerification,
 			Label:            req.Label,
+			EnablePRF:        req.EnablePRF,
+			PRFEvalFirst:     prfFirst,
+			PRFEvalSecond:    prfSecond,
 		})
 		if err != nil {
 			writePasskeyJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1008,15 +1085,46 @@ func (a *Authenticator) MountPasskeyAndOAuthRoutes(mux *http.ServeMux, prefix st
 
 	mux.HandleFunc("POST "+base+"/passkeys/login/options", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			TenantID         string `json:"tenant_id"`
-			UserVerification string `json:"user_verification"`
+			TenantID             string `json:"tenant_id"`
+			UserVerification     string `json:"user_verification"`
+			ConditionalMediation bool   `json:"conditional_mediation"`
+			EnablePRF            bool   `json:"enable_prf"`
+			PRFEvalFirst         string `json:"prf_eval_first"`
+			PRFEvalSecond        string `json:"prf_eval_second"`
 		}
 		if r.ContentLength > 0 {
 			_ = json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req)
 		}
+		if r.URL.Query().Get("conditional") == "true" || r.URL.Query().Get("conditional_mediation") == "true" {
+			req.ConditionalMediation = true
+		}
+		if r.URL.Query().Get("enable_prf") == "true" {
+			req.EnablePRF = true
+		}
+		var prfFirst, prfSecond []byte
+		if strings.TrimSpace(req.PRFEvalFirst) != "" {
+			var decErr error
+			prfFirst, decErr = decodeBase64URLBytes(req.PRFEvalFirst)
+			if decErr != nil {
+				writePasskeyJSON(w, http.StatusBadRequest, map[string]any{"error": ErrWebAuthnPRFInvalid.Error()})
+				return
+			}
+		}
+		if strings.TrimSpace(req.PRFEvalSecond) != "" {
+			var decErr error
+			prfSecond, decErr = decodeBase64URLBytes(req.PRFEvalSecond)
+			if decErr != nil {
+				writePasskeyJSON(w, http.StatusBadRequest, map[string]any{"error": ErrWebAuthnPRFInvalid.Error()})
+				return
+			}
+		}
 		options, err := a.BeginPasskeyLogin(r.Context(), PasskeyLoginOptions{
-			TenantID:         req.TenantID,
-			UserVerification: req.UserVerification,
+			TenantID:             req.TenantID,
+			UserVerification:     req.UserVerification,
+			ConditionalMediation: req.ConditionalMediation,
+			EnablePRF:            req.EnablePRF,
+			PRFEvalFirst:         prfFirst,
+			PRFEvalSecond:        prfSecond,
 		})
 		if err != nil {
 			writePasskeyJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})

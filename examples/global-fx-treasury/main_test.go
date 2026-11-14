@@ -154,16 +154,61 @@ func TestGlobalFXTreasuryFAPI2JARPARRARDPoPTradeExecutionAndIsomorphicBlade(t *t
 		t.Fatalf("expected null-safe fallback on anonymous blotter, got:\n%s", string(anonBytes))
 	}
 
-	// 2. Verify SQLite v0.7.0 database integrity & cost-based join reordering + GROUPS window analytics.
+	// 2. Verify SQLite v0.8.0 database integrity, sqlite_stat4, AUTOMATIC COVERING INDEX, cost-based join reordering & GROUPS window analytics.
 	rep, err := sqlite.InspectFile(mvcTreasury.SQLitePath)
-	if err != nil || !rep.IntegrityOK || len(rep.Stat1Entries) == 0 {
+	if err != nil || !rep.IntegrityOK || len(rep.Stat1Entries) == 0 || len(rep.Stat4Entries) == 0 {
 		t.Fatalf("SQLite InspectFile failed: rep=%+v err=%v", rep, err)
 	}
 	if !strings.Contains(mvcTreasury.Book.JoinExplainFirstStep, "fx_deals") {
-		t.Fatalf("expected SQLite v0.7.0 cost-based join optimizer to pick selective fx_deals first, got %q", mvcTreasury.Book.JoinExplainFirstStep)
+		t.Fatalf("expected SQLite v0.8.0 cost-based join optimizer to pick selective fx_deals first, got %q", mvcTreasury.Book.JoinExplainFirstStep)
+	}
+	if !strings.Contains(mvcTreasury.Book.AutoIndexExplainStep, "AUTOMATIC COVERING INDEX") {
+		t.Fatalf("expected SQLite v0.8.0 AUTOMATIC COVERING INDEX on unindexed correspondent_directory, got %q", mvcTreasury.Book.AutoIndexExplainStep)
 	}
 	if len(mvcTreasury.Book.AnalyticsRows) != 3 {
 		t.Fatalf("expected 3 settled deals in SQLite GROUPS analytics, got %+v", mvcTreasury.Book.AnalyticsRows)
+	}
+
+	// Verify /treasury/reconcile, /treasury/liquidity-stress, and /treasury/search (FTS5 NEAR + UNINDEXED + AUTOMATIC COVERING INDEX).
+	reconResp, err := http.Get(srv.URL + "/treasury/reconcile")
+	if err != nil {
+		t.Fatalf("GET /treasury/reconcile: %v", err)
+	}
+	reconBytes, _ := io.ReadAll(reconResp.Body)
+	_ = reconResp.Body.Close()
+	if reconResp.StatusCode != http.StatusOK || !strings.Contains(string(reconBytes), "camt.053.001.08") || !strings.Contains(string(reconBytes), "camt.054.001.08") {
+		t.Fatalf("unexpected /treasury/reconcile response: %d %s", reconResp.StatusCode, string(reconBytes))
+	}
+
+	stressResp, err := http.Get(srv.URL + "/treasury/liquidity-stress")
+	if err != nil {
+		t.Fatalf("GET /treasury/liquidity-stress: %v", err)
+	}
+	stressBytes, _ := io.ReadAll(stressResp.Body)
+	_ = stressResp.Body.Close()
+	if stressResp.StatusCode != http.StatusOK || !strings.Contains(string(stressBytes), `"zero_herstatt":true`) {
+		t.Fatalf("unexpected /treasury/liquidity-stress response: %d %s", stressResp.StatusCode, string(stressBytes))
+	}
+
+	searchResp, err := http.Get(srv.URL + "/treasury/search?q=" + url.QueryEscape("NEAR(atomic settlement, 3)"))
+	if err != nil {
+		t.Fatalf("GET /treasury/search: %v", err)
+	}
+	searchBytes, _ := io.ReadAll(searchResp.Body)
+	_ = searchResp.Body.Close()
+	if searchResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(searchBytes), "DEUTDEFFXXX") ||
+		!strings.Contains(string(searchBytes), "AUTOMATIC COVERING INDEX") {
+		t.Fatalf("unexpected /treasury/search response: %d %s", searchResp.StatusCode, string(searchBytes))
+	}
+	unindexedResp, err := http.Get(srv.URL + "/treasury/search?q=" + url.QueryEscape("INTERNAL_AUDIT_ONLY_DEUT_01"))
+	if err != nil {
+		t.Fatalf("GET /treasury/search unindexed: %v", err)
+	}
+	unindexedBytes, _ := io.ReadAll(unindexedResp.Body)
+	_ = unindexedResp.Body.Close()
+	if strings.Contains(string(unindexedBytes), "DEUTDEFFXXX") {
+		t.Fatalf("UNINDEXED audit tag must not be matched by FTS5, got: %s", string(unindexedBytes))
 	}
 
 	// 3. Execute full FAPI 2.0 RFC 9101 JAR + RFC 9126 PAR + RFC 9396 RAR + RFC 9449 DPoP institutional FX PvP trade!
@@ -372,6 +417,253 @@ console.log('ISOMORPHIC_BLOTTER_OK');
 				t.Fatalf("IsomorphicBladeEngine conformance failed: err=%v out=%s", runErr, string(out))
 			}
 		}
+	}
+}
+
+func TestGlobalFXTreasuryEncryptedJARAndOpenID4VCISDJWTStanding(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+
+	var mvcTreasury *FXTreasuryMVCApp
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mvcTreasury.App.Router.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	var err error
+	mvcTreasury, err = NewFXTreasuryMVCApp(ctx, filepath.Join(tmpDir, "data"), srv.URL)
+	if err != nil {
+		t.Fatalf("NewFXTreasuryMVCApp: %v", err)
+	}
+	defer func() { _ = mvcTreasury.App.Shutdown(ctx) }()
+
+	hash, _ := mvcTreasury.App.Auth.Hasher().HashContext(ctx, "TreasuryPassphrase!2026")
+	_ = mvcTreasury.App.Auth.Store().CreateAccount(ctx, &auth.Account{
+		ID:            "fx-dealer-88",
+		Email:         "marcus.chen@treasury.rawgo.local",
+		EmailVerified: true,
+		DisplayName:   "Marcus Chen (Hidden PII)",
+		PasswordHash:  hash,
+		Status:        auth.StatusActive,
+		Roles:         []string{"fx_senior_dealer"},
+		CreatedAt:     time.Now().UTC(),
+		UpdatedAt:     time.Now().UTC(),
+	})
+
+	// 1. Discover AS encryption JWK (`use: "enc"`, `kid: "mvc-jar-enc-p256"`) from /.well-known/jwks.json.
+	jwksResp, err := http.Get(srv.URL + "/.well-known/jwks.json")
+	if err != nil {
+		t.Fatalf("GET /.well-known/jwks.json: %v", err)
+	}
+	jwksRaw, _ := io.ReadAll(jwksResp.Body)
+	_ = jwksResp.Body.Close()
+	var jwks auth.JWKSet
+	if err := json.Unmarshal(jwksRaw, &jwks); err != nil {
+		t.Fatalf("unmarshal JWKS: %v", err)
+	}
+	var encPub auth.JWEKeyMaterial
+	foundEnc := false
+	for _, k := range jwks.Keys {
+		if k["kid"] == "mvc-jar-enc-p256" {
+			encPub, err = auth.ParseJWEPublicKeyFromJWK(k)
+			if err != nil {
+				t.Fatalf("ParseJWEPublicKeyFromJWK: %v", err)
+			}
+			foundEnc = true
+			break
+		}
+	}
+	if !foundEnc {
+		t.Fatalf("expected mvc-jar-enc-p256 in /.well-known/jwks.json, got %s", string(jwksRaw))
+	}
+
+	jarKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	dpopKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	holderKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	redirectURI := "http://127.0.0.1:18998/cb"
+
+	if err := mvcTreasury.App.OAuth2Server.RegisterClient(auth.OAuthClientConfig{
+		ClientID:                     "cls-fx-encrypted-wallet",
+		Public:                       true,
+		RedirectURIs:                 []string{redirectURI},
+		AllowedGrantTypes:            []string{auth.GrantTypeAuthorizationCode},
+		AllowedScopes:                []string{"openid", "credential"},
+		JWKS:                       []map[string]any{ecJWK(&jarKey.PublicKey, "wallet-jar-1")},
+		RequireSignedRequestObject: true,
+	}); err != nil {
+		t.Fatalf("RegisterClient: %v", err)
+	}
+
+	verifier := "cls-fx-encrypted-wallet-pkce-verifier-0123456789abcdef"
+	challenge := auth.ComputePKCES256Challenge(verifier)
+	now := time.Now().UTC()
+
+	innerJAR := signES256CompactJWS(t, jarKey, map[string]any{
+		"typ": "oauth-authz-req+jwt",
+		"alg": "ES256",
+		"kid": "wallet-jar-1",
+	}, map[string]any{
+		"iss":                   "cls-fx-encrypted-wallet",
+		"aud":                   srv.URL,
+		"client_id":             "cls-fx-encrypted-wallet",
+		"response_type":         "code",
+		"redirect_uri":          redirectURI,
+		"scope":                 "openid credential",
+		"code_challenge":        challenge,
+		"code_challenge_method": "S256",
+		"iat":                   now.Unix(),
+		"nbf":                   now.Unix(),
+		"exp":                   now.Add(5 * time.Minute).Unix(),
+		"jti":                   "jar-enc-vci-001",
+	})
+
+	encryptedJAR, err := auth.EncryptJARRequestObject(innerJAR, encPub, auth.JWEAlgECDHESA256KW, auth.JWEEncA256GCM)
+	if err != nil {
+		t.Fatalf("EncryptJARRequestObject: %v", err)
+	}
+
+	parReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/oauth/par", strings.NewReader(url.Values{
+		"client_id": {"cls-fx-encrypted-wallet"},
+		"request":   {encryptedJAR},
+	}.Encode()))
+	parReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	parReq.Header.Set("DPoP", makeDPoPProof(t, dpopKey, "POST", srv.URL+"/oauth/par", ""))
+	parResp, err := http.DefaultClient.Do(parReq)
+	if err != nil {
+		t.Fatalf("POST /oauth/par (JWS-in-JWE): %v", err)
+	}
+	parRaw, _ := io.ReadAll(parResp.Body)
+	_ = parResp.Body.Close()
+	if parResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 Created for JWS-in-JWE /oauth/par, got %d (%s)", parResp.StatusCode, string(parRaw))
+	}
+	var parOut struct {
+		RequestURI string `json:"request_uri"`
+	}
+	_ = json.Unmarshal(parRaw, &parOut)
+
+	authzRec := httptest.NewRecorder()
+	authzReq := httptest.NewRequest(http.MethodGet, srv.URL+"/oauth/authorize?client_id=cls-fx-encrypted-wallet&request_uri="+url.QueryEscape(parOut.RequestURI), nil)
+	authzReq = authzReq.WithContext(auth.WithPrincipal(authzReq.Context(), &auth.Principal{
+		AccountID:       "fx-dealer-88",
+		Email:           "marcus.chen@treasury.rawgo.local",
+		Roles:           []string{"fx_senior_dealer"},
+		Method:          auth.MethodPasskey,
+		Assurance:       auth.AssuranceAAL2,
+		AuthenticatedAt: now,
+	}))
+	mvcTreasury.App.OAuth2Server.AuthorizeHandler().ServeHTTP(authzRec, authzReq)
+	if authzRec.Code != http.StatusFound {
+		t.Fatalf("AuthorizeHandler status=%d body=%s", authzRec.Code, authzRec.Body.String())
+	}
+	loc, _ := url.Parse(authzRec.Header().Get("Location"))
+	code := loc.Query().Get("code")
+
+	tokReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/oauth/token", strings.NewReader(url.Values{
+		"grant_type":    {auth.GrantTypeAuthorizationCode},
+		"client_id":     {"cls-fx-encrypted-wallet"},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokReq.Header.Set("DPoP", makeDPoPProof(t, dpopKey, "POST", srv.URL+"/oauth/token", ""))
+	tokResp, err := http.DefaultClient.Do(tokReq)
+	if err != nil {
+		t.Fatalf("POST /oauth/token: %v", err)
+	}
+	tokRaw, _ := io.ReadAll(tokResp.Body)
+	_ = tokResp.Body.Close()
+	var tok struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(tokRaw, &tok)
+
+	// 2. Obtain OpenID4VCI c_nonce -> issue dc+sd-jwt credential bound to holderKey.
+	nonceResp, err := http.Post(srv.URL+"/oauth/nonce", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /oauth/nonce: %v", err)
+	}
+	nonceRaw, _ := io.ReadAll(nonceResp.Body)
+	_ = nonceResp.Body.Close()
+	var nonceData struct {
+		CNonce string `json:"c_nonce"`
+	}
+	_ = json.Unmarshal(nonceRaw, &nonceData)
+
+	holderJWK := ecJWK(&holderKey.PublicKey, "")
+	delete(holderJWK, "use")
+	delete(holderJWK, "alg")
+	vciProof := signES256CompactJWS(t, holderKey, map[string]any{
+		"typ": auth.OpenID4VCIProofTyp,
+		"alg": "ES256",
+		"jwk": holderJWK,
+	}, map[string]any{
+		"iss":   "cls-fx-encrypted-wallet",
+		"aud":   srv.URL,
+		"iat":   now.Unix(),
+		"nonce": nonceData.CNonce,
+	})
+
+	credBody, _ := json.Marshal(auth.CredentialRequest{
+		Format: auth.SDJWTTypDC,
+		Proof: &auth.CredentialProof{
+			ProofType: "jwt",
+			JWT:       vciProof,
+		},
+	})
+	credURL := srv.URL + "/oauth/credential"
+	credReq, _ := http.NewRequest(http.MethodPost, credURL, bytes.NewReader(credBody))
+	credReq.Header.Set("Content-Type", "application/json")
+	credReq.Header.Set("Authorization", "DPoP "+tok.AccessToken)
+	credReq.Header.Set("DPoP", makeDPoPProof(t, dpopKey, "POST", credURL, tok.AccessToken))
+	credResp, err := http.DefaultClient.Do(credReq)
+	if err != nil {
+		t.Fatalf("POST /oauth/credential: %v", err)
+	}
+	credRaw, _ := io.ReadAll(credResp.Body)
+	_ = credResp.Body.Close()
+	if credResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from /oauth/credential, got %d (%s)", credResp.StatusCode, string(credRaw))
+	}
+	var issued auth.CredentialResponse
+	_ = json.Unmarshal(credRaw, &issued)
+
+	// 3. Present selective disclosure of ["email", "roles"] (withholding "display_name") -> 200 OK;
+	//    presenting only ["email"] (omitting required "roles") -> 403 Forbidden!
+	filteredOK, err := auth.SelectSDJWTDisclosures(issued.Credential, []string{"email", "roles"})
+	if err != nil {
+		t.Fatalf("SelectSDJWTDisclosures(email, roles): %v", err)
+	}
+	presOK, err := auth.CreateSDJWTPresentation(filteredOK, holderKey, "ES256", srv.URL, "standing-nonce-1", now)
+	if err != nil {
+		t.Fatalf("CreateSDJWTPresentation: %v", err)
+	}
+	standReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/treasury/dealer-standing", nil)
+	standReq.Header.Set("Authorization", "SD-JWT "+presOK)
+	standResp, err := http.DefaultClient.Do(standReq)
+	if err != nil {
+		t.Fatalf("GET /api/treasury/dealer-standing: %v", err)
+	}
+	standRaw, _ := io.ReadAll(standResp.Body)
+	_ = standResp.Body.Close()
+	if standResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(standRaw), "marcus.chen@treasury.rawgo.local") ||
+		strings.Contains(string(standRaw), "Hidden PII") {
+		t.Fatalf("expected 200 OK with selective disclosure hiding display_name, got %d (%s)", standResp.StatusCode, string(standRaw))
+	}
+
+	filteredMissingRole, _ := auth.SelectSDJWTDisclosures(issued.Credential, []string{"email"})
+	presMissingRole, _ := auth.CreateSDJWTPresentation(filteredMissingRole, holderKey, "ES256", srv.URL, "standing-nonce-2", now)
+	denyReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/treasury/dealer-standing", nil)
+	denyReq.Header.Set("Authorization", "SD-JWT "+presMissingRole)
+	denyResp, err := http.DefaultClient.Do(denyReq)
+	if err != nil {
+		t.Fatalf("GET /api/treasury/dealer-standing (missing roles): %v", err)
+	}
+	_ = denyResp.Body.Close()
+	if denyResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden when required SD-JWT claim 'roles' is withheld, got %d", denyResp.StatusCode)
 	}
 }
 

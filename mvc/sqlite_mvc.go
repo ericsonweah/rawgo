@@ -187,6 +187,24 @@ func (m *SQLiteManager) Analyze(ctx context.Context, nameOrDSN, target string) (
 	return out, rows.Err()
 }
 
+// Stat4Count returns the number of multi-column histogram sample rows stored in sqlite_stat4
+// on nameOrDSN (0 when ANALYZE has not yet populated sqlite_stat4).
+func (m *SQLiteManager) Stat4Count(ctx context.Context, nameOrDSN string) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	db, err := m.Open(nameOrDSN)
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat4`).Scan(&count); err != nil {
+		// sqlite_stat4 does not exist on databases without analyzed indexes.
+		return 0, nil
+	}
+	return count, nil
+}
+
 // Backup performs an online consistent zero-freelist SQLite3 hot snapshot of nameOrDSN into dstPath
 // via Engine.BackupTo (creating parent directories when needed).
 func (m *SQLiteManager) Backup(ctx context.Context, nameOrDSN, dstPath string) (string, error) {
@@ -375,6 +393,9 @@ func (m *SQLiteManager) registerRoutes() {
 			"cost_based_join_reordering_supported": true,
 			"index_hints_supported":                true,
 			"window_groups_supported":              true,
+			"analyze_stat4_supported":              true,
+			"automatic_covering_index_supported":   true,
+			"fts5_near_unindexed_supported":        true,
 		})
 	})
 
@@ -414,9 +435,11 @@ func (m *SQLiteManager) registerRoutes() {
 			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
 			return
 		}
+		stat4Count, _ := m.Stat4Count(r.Context(), req.Database)
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
 			"stat1_count":  len(stats),
+			"stat4_count":  stat4Count,
 			"sqlite_stat1": stats,
 		})
 	}).Name("sqlite.analyze")

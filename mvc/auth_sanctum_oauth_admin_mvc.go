@@ -1,7 +1,12 @@
 package mvc
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -281,18 +286,21 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 	}
 
 	var (
-		requireDPoPNonce           bool
-		enableDynamicReg           bool
-		initialRegToken            string
-		tlsBoundTokens             bool
-		trustCertHeader            bool
-		clientCertHeader           string
-		allowLoopbackRedirect      bool
-		requireSignedRequestObject bool
-		disableRequestObject       bool
-		allowedRARTypes            []string
-		cibaPollInterval           time.Duration
-		trustedClientCAs           *x509.CertPool
+		requireDPoPNonce              bool
+		enableDynamicReg              bool
+		initialRegToken               string
+		tlsBoundTokens                bool
+		trustCertHeader               bool
+		clientCertHeader              string
+		allowLoopbackRedirect         bool
+		requireSignedRequestObject    bool
+		requireEncryptedRequestObject bool
+		disableRequestObject          bool
+		requireCredentialRAR          bool
+		credentialSigningKID          string
+		allowedRARTypes               []string
+		cibaPollInterval              time.Duration
+		trustedClientCAs              *x509.CertPool
 	)
 	if app.Config != nil {
 		requireDPoPNonce = app.configBool("OAUTH_REQUIRE_DPOP_NONCE", false)
@@ -303,7 +311,11 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 		clientCertHeader = strings.TrimSpace(app.Config.String("OAUTH_CLIENT_CERT_HEADER", ""))
 		allowLoopbackRedirect = app.configBool("OAUTH_ALLOW_LOOPBACK_REDIRECT", false)
 		requireSignedRequestObject = app.configBool("OAUTH_REQUIRE_SIGNED_REQUEST_OBJECT", false)
+		requireEncryptedRequestObject = app.configBool("OAUTH_REQUIRE_ENCRYPTED_REQUEST_OBJECT", false) ||
+			app.configBool("OAUTH_REQUIRE_ENCRYPTED_JAR", false)
 		disableRequestObject = app.configBool("OAUTH_DISABLE_REQUEST_OBJECT", false)
+		requireCredentialRAR = app.configBool("OAUTH_REQUIRE_CREDENTIAL_RAR", false)
+		credentialSigningKID = strings.TrimSpace(app.Config.String("OAUTH_CREDENTIAL_SIGNING_KID", "mvc-vci-sig-es256"))
 		rawRARTypes := strings.TrimSpace(app.Config.String("OAUTH_ALLOWED_RAR_TYPES", ""))
 		if rawRARTypes == "" {
 			rawRARTypes = strings.TrimSpace(app.Config.String("OAUTH_AUTHORIZATION_DETAILS_TYPES", ""))
@@ -332,6 +344,14 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 			trustedClientCAs = pool
 		}
 	}
+	if credentialSigningKID == "" {
+		credentialSigningKID = "mvc-vci-sig-es256"
+	}
+
+	jarEncKeys, credSigKey, err := deriveDefaultOAuthJWEAndCredentialKeys(secretBytes)
+	if err != nil {
+		return err
+	}
 
 	oauthSrv, err := auth.NewOAuth2Server(auth.OAuth2ServerConfig{
 		Issuer:                                issuer,
@@ -354,8 +374,14 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 		EnableDynamicClientRegistration:    enableDynamicReg,
 		InitialRegistrationToken:           initialRegToken,
 		RequireSignedRequestObject:         requireSignedRequestObject,
+		RequireEncryptedRequestObject:      requireEncryptedRequestObject,
+		RequestObjectEncryptionKeys:        jarEncKeys,
 		DisableRequestObject:               disableRequestObject,
 		AuthorizationDetailsTypesSupported: allowedRARTypes,
+		CredentialSigningKey:               credSigKey,
+		CredentialSigningKID:               credentialSigningKID,
+		CredentialSigningAlg:               "ES256",
+		RequireCredentialRAR:               requireCredentialRAR,
 	})
 	if err != nil {
 		return err
@@ -539,6 +565,264 @@ func (app *App) RequireRARMatch(
 	}
 }
 
+type mvcSDJWTContextKey struct{}
+
+// WithSDJWTResult attaches a verified RFC 9901 SD-JWT presentation result to ctx.
+func WithSDJWTResult(ctx context.Context, res *auth.VerifiedSDJWTResult) context.Context {
+	if ctx == nil || res == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, mvcSDJWTContextKey{}, res)
+}
+
+// SDJWTResultFromContext retrieves the verified RFC 9901 SD-JWT presentation result attached by RequireSDJWTClaims.
+func SDJWTResultFromContext(ctx context.Context) (*auth.VerifiedSDJWTResult, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	res, ok := ctx.Value(mvcSDJWTContextKey{}).(*auth.VerifiedSDJWTResult)
+	return res, ok && res != nil
+}
+
+func deriveDefaultOAuthJWEAndCredentialKeys(secretBytes []byte) ([]auth.JWEKeyMaterial, *ecdsa.PrivateKey, error) {
+	var p256ECDH *ecdh.PrivateKey
+	for attempt := 0; attempt < 8; attempt++ {
+		seed, err := security.DeriveKey(secretBytes, fmt.Sprintf("rawgo-mvc-oauth2-jar-jwe-p256:%d", attempt), 32)
+		if err != nil {
+			return nil, nil, err
+		}
+		if k, kErr := ecdh.P256().NewPrivateKey(seed); kErr == nil {
+			p256ECDH = k
+			break
+		}
+	}
+	if p256ECDH == nil {
+		var err error
+		p256ECDH, err = ecdh.P256().GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	xSeed, err := security.DeriveKey(secretBytes, "rawgo-mvc-oauth2-jar-jwe-x25519", 32)
+	if err != nil {
+		return nil, nil, err
+	}
+	x25519ECDH, err := ecdh.X25519().NewPrivateKey(xSeed)
+	if err != nil {
+		x25519ECDH, err = ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	var credSigKey *ecdsa.PrivateKey
+	for attempt := 0; attempt < 8; attempt++ {
+		seed, sErr := security.DeriveKey(secretBytes, fmt.Sprintf("rawgo-mvc-openid4vci-sdjwt-es256:%d", attempt), 32)
+		if sErr != nil {
+			return nil, nil, sErr
+		}
+		if k, kErr := ecdsa.ParseRawPrivateKey(elliptic.P256(), seed); kErr == nil {
+			credSigKey = k
+			break
+		}
+	}
+	if credSigKey == nil {
+		credSigKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	encKeys := []auth.JWEKeyMaterial{
+		{
+			KID:            "mvc-jar-enc-p256",
+			Use:            "enc",
+			ECDHPrivateKey: p256ECDH,
+		},
+		{
+			KID:            "mvc-jar-enc-x25519",
+			Use:            "enc",
+			ECDHPrivateKey: x25519ECDH,
+		},
+	}
+	return encKeys, credSigKey, nil
+}
+
+// VerifySDJWTPresentation validates an RFC 9901 SD-JWT + Key-Binding (`kb+jwt`) presentation against
+// app.OAuth2Server's published JWKS (and expected issuer when opts.ExpectedIssuer is empty).
+func (app *App) VerifySDJWTPresentation(presentation string, opts auth.SDJWTVerifyOptions) (*auth.VerifiedSDJWTResult, error) {
+	if app == nil || app.OAuth2Server == nil {
+		return nil, errors.New("mvc/auth: OAuth2Server unavailable")
+	}
+	if strings.TrimSpace(opts.ExpectedIssuer) == "" {
+		opts.ExpectedIssuer = app.OAuth2Server.CredentialIssuerMetadata().CredentialIssuer
+	}
+	return auth.VerifySDJWTPresentation(presentation, app.OAuth2Server.JWKS(), opts)
+}
+
+// RequireSDJWTClaims returns router middleware verifying an RFC 9901 Selective-Disclosure JWT presentation
+// carried in headerName (default "X-SD-JWT-Presentation", also accepting "Authorization: SD-JWT <presentation>"
+// when headerName is empty), enforcing that every claim in requiredClaims was selectively disclosed, and
+// attaching *auth.VerifiedSDJWTResult to r.Context() (retrievable via SDJWTResultFromContext).
+func (app *App) RequireSDJWTClaims(headerName string, opts auth.SDJWTVerifyOptions, requiredClaims ...string) router.Middleware {
+	hdr := strings.TrimSpace(headerName)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if app == nil || app.OAuth2Server == nil {
+				_ = rawhttp.JSON(w, http.StatusServiceUnavailable, map[string]any{"error": "oauth2_unavailable"})
+				return
+			}
+			var rawPresentation string
+			if hdr != "" {
+				rawPresentation = strings.TrimSpace(r.Header.Get(hdr))
+			} else {
+				rawPresentation = strings.TrimSpace(r.Header.Get("X-SD-JWT-Presentation"))
+				if rawPresentation == "" {
+					authz := strings.TrimSpace(r.Header.Get("Authorization"))
+					if len(authz) > 7 && strings.EqualFold(authz[:7], "SD-JWT ") {
+						rawPresentation = strings.TrimSpace(authz[7:])
+					}
+				}
+			}
+			if rawPresentation == "" {
+				_ = rawhttp.JSON(w, http.StatusUnauthorized, map[string]any{
+					"error":             "invalid_token",
+					"error_description": "missing SD-JWT verifiable credential presentation",
+				})
+				return
+			}
+
+			verified, err := app.VerifySDJWTPresentation(rawPresentation, opts)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnauthorized, map[string]any{
+					"error":             "invalid_token",
+					"error_description": err.Error(),
+				})
+				return
+			}
+			for _, reqClaim := range requiredClaims {
+				c := strings.TrimSpace(reqClaim)
+				if c == "" {
+					continue
+				}
+				if _, ok := verified.Claims[c]; !ok {
+					_ = rawhttp.JSON(w, http.StatusForbidden, map[string]any{
+						"error":             "insufficient_scope",
+						"error_description": fmt.Sprintf("SD-JWT presentation missing required disclosed claim %q", c),
+					})
+					return
+				}
+			}
+			next.ServeHTTP(w, r.WithContext(WithSDJWTResult(r.Context(), verified)))
+		})
+	}
+}
+
+type jwksCaptureWriter struct {
+	header http.Header
+	body   bytes.Buffer
+	status int
+}
+
+func (cw *jwksCaptureWriter) Header() http.Header {
+	if cw.header == nil {
+		cw.header = make(http.Header)
+	}
+	return cw.header
+}
+
+func (cw *jwksCaptureWriter) WriteHeader(code int) {
+	if cw.status == 0 {
+		cw.status = code
+	}
+}
+
+func (cw *jwksCaptureWriter) Write(p []byte) (int, error) {
+	if cw.status == 0 {
+		cw.status = http.StatusOK
+	}
+	return cw.body.Write(p)
+}
+
+func (app *App) combinedJWKSHandler(base http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if base != nil {
+				base.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if app == nil || app.OAuth2Server == nil {
+			if base != nil {
+				base.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(`{"keys":[]}`))
+			}
+			return
+		}
+
+		merged := make([]map[string]any, 0, 4)
+		seenKID := make(map[string]struct{}, 4)
+
+		if base != nil {
+			cw := &jwksCaptureWriter{}
+			getReq := r.Clone(r.Context())
+			getReq.Method = http.MethodGet
+			base.ServeHTTP(cw, getReq)
+			if cw.body.Len() > 0 {
+				var baseDoc struct {
+					Keys []map[string]any `json:"keys"`
+				}
+				if json.Unmarshal(cw.body.Bytes(), &baseDoc) == nil {
+					for _, k := range baseDoc.Keys {
+						if k == nil {
+							continue
+						}
+						if kid, _ := k["kid"].(string); kid != "" {
+							seenKID[kid] = struct{}{}
+						}
+						merged = append(merged, k)
+					}
+				}
+			}
+		}
+
+		for _, k := range app.OAuth2Server.JWKS().Keys {
+			if k == nil {
+				continue
+			}
+			if kid, _ := k["kid"].(string); kid != "" {
+				if _, dup := seenKID[kid]; dup {
+					continue
+				}
+				seenKID[kid] = struct{}{}
+			}
+			merged = append(merged, k)
+		}
+
+		payload, err := json.Marshal(auth.JWKSet{Keys: merged})
+		if err != nil {
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(payload)
+		}
+	})
+}
+
 func (app *App) mountOAuth2Routes(_ string) {
 	if app.Router == nil || app.OAuth2Server == nil {
 		return
@@ -546,6 +830,7 @@ func (app *App) mountOAuth2Routes(_ string) {
 	discovery := app.OAuth2Server.DiscoveryHandler()
 	app.Router.Get("/.well-known/openid-configuration", discovery.ServeHTTP).Name("oauth.discovery")
 	app.Router.Get("/.well-known/oauth-authorization-server", discovery.ServeHTTP).Name("oauth.as_metadata")
+	app.Router.Get("/.well-known/openid-credential-issuer", app.OAuth2Server.CredentialIssuerMetadataHandler().ServeHTTP).Name("oauth.openid4vci.metadata")
 
 	authzHandler := app.wrapWithAuthPrincipalFromRequest(app.OAuth2Server.AuthorizeHandler())
 	app.Router.Get("/oauth/authorize", authzHandler.ServeHTTP).Name("oauth.authorize.get")
@@ -561,6 +846,8 @@ func (app *App) mountOAuth2Routes(_ string) {
 	app.Router.Post("/oauth/token", app.OAuth2Server.TokenHandler().ServeHTTP).Name("oauth.token")
 	app.Router.Post("/oauth/revoke", app.OAuth2Server.RevokeHandler().ServeHTTP).Name("oauth.revoke")
 	app.Router.Post("/oauth/introspect", app.OAuth2Server.IntrospectHandler().ServeHTTP).Name("oauth.introspect")
+	app.Router.Post("/oauth/nonce", app.OAuth2Server.CredentialNonceHandler().ServeHTTP).Name("oauth.openid4vci.nonce")
+	app.Router.Post("/oauth/credential", app.OAuth2Server.CredentialHandler().ServeHTTP).Name("oauth.openid4vci.credential")
 
 	userInfoHandler := app.OAuth2Server.UserInfoHandler()
 	app.Router.Get("/oauth/userinfo", userInfoHandler.ServeHTTP).Name("oauth.userinfo")

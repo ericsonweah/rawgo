@@ -9,7 +9,7 @@ import (
 )
 
 // Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.7.0"
+const Version = "v0.8.0"
 
 // GeneratedColumnReport summarizes a GENERATED ALWAYS AS (<expr>) [VIRTUAL | STORED] column.
 type GeneratedColumnReport struct {
@@ -24,6 +24,17 @@ type Stat1Entry struct {
 	Table string
 	Index string
 	Stat  string
+}
+
+// Stat4Entry represents a multi-column histogram/sample row persisted by ANALYZE
+// in sqlite_stat4(tbl, idx, neq, nlt, ndlt, sample).
+type Stat4Entry struct {
+	Table        string
+	Index        string
+	NEq          []int64
+	NLt          []int64
+	NDLt         []int64
+	SampleValues []Value
 }
 
 // ColumnReport summarizes a table column discovered when inspecting a SQLite3 database file.
@@ -48,6 +59,7 @@ type TableReport struct {
 	Columns          []ColumnReport
 	GeneratedColumns []GeneratedColumnReport
 	Stat1Entries     []Stat1Entry
+	Stat4Entries     []Stat4Entry
 }
 
 // IndexReport summarizes an explicit or automatic B-Tree index in sqlite_schema.
@@ -77,11 +89,12 @@ type ViewReport struct {
 
 // VirtualTableReport summarizes an FTS or R-Tree virtual table persisted in sqlite_schema.
 type VirtualTableReport struct {
-	Name     string
-	Module   string
-	Columns  []string
-	RowCount int64
-	SQL      string
+	Name             string
+	Module           string
+	Columns          []string
+	UnindexedColumns []string
+	RowCount         int64
+	SQL              string
 }
 
 // PageBreakdown counts each physical page role in the database file.
@@ -127,6 +140,7 @@ type FileReport struct {
 	Views             []ViewReport
 	VirtualTables     []VirtualTableReport
 	Stat1Entries      []Stat1Entry
+	Stat4Entries      []Stat4Entry
 	Pages             PageBreakdown
 	IntegrityOK       bool
 	IntegrityMessages []string
@@ -264,6 +278,12 @@ func InspectFile(path string) (*FileReport, error) {
 					tblStats = append(tblStats, se)
 				}
 			}
+			var tblStat4 []Stat4Entry
+			for _, s4 := range cat.stat4Entries {
+				if strings.EqualFold(s4.Table, ts.Name) {
+					tblStat4 = append(tblStat4, cloneStat4Entry(s4))
+				}
+			}
 			tables = append(tables, TableReport{
 				Name:             ts.Name,
 				RootPage:         ts.RootPage,
@@ -273,6 +293,7 @@ func InspectFile(path string) (*FileReport, error) {
 				Columns:          cols,
 				GeneratedColumns: genCols,
 				Stat1Entries:     tblStats,
+				Stat4Entries:     tblStat4,
 			})
 		}
 
@@ -327,16 +348,23 @@ func InspectFile(path string) (*FileReport, error) {
 		rc, _ := countVTabRows(p, cat, vt)
 		colsCopy := make([]string, len(vt.ColNames))
 		copy(colsCopy, vt.ColNames)
+		var unindexedCols []string
+		for _, c := range vt.Columns {
+			if c.Unindexed {
+				unindexedCols = append(unindexedCols, c.Name)
+			}
+		}
 		mod := vt.OriginalModule
 		if mod == "" {
 			mod = vt.Module
 		}
 		vtabs = append(vtabs, VirtualTableReport{
-			Name:     vt.Name,
-			Module:   mod,
-			Columns:  colsCopy,
-			RowCount: rc,
-			SQL:      vt.SQL,
+			Name:             vt.Name,
+			Module:           mod,
+			Columns:          colsCopy,
+			UnindexedColumns: unindexedCols,
+			RowCount:         rc,
+			SQL:              vt.SQL,
 		})
 	}
 
@@ -347,6 +375,7 @@ func InspectFile(path string) (*FileReport, error) {
 
 	stat1Copy := make([]Stat1Entry, len(cat.stat1Entries))
 	copy(stat1Copy, cat.stat1Entries)
+	stat4Copy := cloneStat4Entries(cat.stat4Entries)
 
 	return &FileReport{
 		Path:              path,
@@ -364,6 +393,7 @@ func InspectFile(path string) (*FileReport, error) {
 		Views:             views,
 		VirtualTables:     vtabs,
 		Stat1Entries:      stat1Copy,
+		Stat4Entries:      stat4Copy,
 		Pages:             breakdown,
 		IntegrityOK:       ok,
 		IntegrityMessages: msgs,

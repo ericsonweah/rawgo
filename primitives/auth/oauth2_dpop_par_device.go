@@ -1044,11 +1044,11 @@ func (s *OAuth2Server) PushAuthorizationRequest(ctx context.Context, req PushedA
 			return nil, ErrRequestNotSupported
 		}
 		if cid := strings.TrimSpace(req.ClientID); cid != "" {
-			if iss := peekJWTIssuer(rawRequestObj); iss != "" && subtle.ConstantTimeCompare([]byte(iss), []byte(cid)) != 1 {
+			if iss := s.peekRequestObjectIssuer(rawRequestObj); iss != "" && subtle.ConstantTimeCompare([]byte(iss), []byte(cid)) != 1 {
 				return nil, ErrInvalidRequestObject
 			}
 		} else if req.ClientCertificate != nil {
-			req.ClientID = peekJWTIssuer(rawRequestObj)
+			req.ClientID = s.peekRequestObjectIssuer(rawRequestObj)
 		} else {
 			return nil, ErrInvalidRequestObject
 		}
@@ -1059,7 +1059,7 @@ func (s *OAuth2Server) PushAuthorizationRequest(ctx context.Context, req PushedA
 		return nil, err
 	}
 
-	requireSigned := s.cfg.RequireSignedRequestObject || cl.RequireSignedRequestObject
+	requireSigned := s.cfg.RequireSignedRequestObject || s.cfg.RequireEncryptedRequestObject || cl.RequireSignedRequestObject
 	_, fromHTTP := ctx.Value(httpClientAuthMetaKey{}).(httpClientAuthMeta)
 
 	effRedirectURI := req.RedirectURI
@@ -1285,7 +1285,7 @@ func (s *OAuth2Server) PARHandler() http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 		if err := r.ParseForm(); err != nil {
 			writeOAuthTokenError(w, ErrInvalidGrant)
 			return
@@ -1930,7 +1930,7 @@ func (s *OAuth2Server) DeviceAuthorizationHandler() http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 		if err := r.ParseForm(); err != nil {
 			writeOAuthTokenError(w, ErrInvalidGrant)
 			return
@@ -2353,31 +2353,35 @@ func (s *OAuth2Server) DynamicClientRegistrationHandler() http.Handler {
 
 // OIDCDiscoveryDocument represents the OpenID Connect Discovery 1.0 / RFC 8414 / RFC 8705 / RFC 9101 / RFC 9396 / OpenID CIBA metadata document.
 type OIDCDiscoveryDocument struct {
-	Issuer                                 string   `json:"issuer"`
-	AuthorizationEndpoint                  string   `json:"authorization_endpoint"`
-	TokenEndpoint                          string   `json:"token_endpoint"`
-	UserInfoEndpoint                       string   `json:"userinfo_endpoint"`
-	RevocationEndpoint                     string   `json:"revocation_endpoint"`
-	IntrospectionEndpoint                  string   `json:"introspection_endpoint"`
-	PushedAuthorizationRequestEndpoint     string   `json:"pushed_authorization_request_endpoint"`
-	DeviceAuthorizationEndpoint            string   `json:"device_authorization_endpoint"`
-	BackchannelAuthenticationEndpoint      string   `json:"backchannel_authentication_endpoint"`
-	RegistrationEndpoint                   string   `json:"registration_endpoint,omitempty"`
-	ResponseTypesSupported                 []string `json:"response_types_supported"`
-	GrantTypesSupported                    []string `json:"grant_types_supported"`
-	CodeChallengeMethodsSupported          []string `json:"code_challenge_methods_supported"`
-	TokenEndpointAuthMethodsSupported      []string `json:"token_endpoint_auth_methods_supported"`
-	DPoPSigningAlgValuesSupported          []string `json:"dpop_signing_alg_values_supported"`
-	IDTokenSigningAlgValuesSupported       []string `json:"id_token_signing_alg_values_supported"`
-	TLSClientCertificateBoundAccessTokens  bool     `json:"tls_client_certificate_bound_access_tokens"`
-	BackchannelTokenDeliveryModesSupported []string `json:"backchannel_token_delivery_modes_supported"`
-	BackchannelUserCodeParameterSupported  bool     `json:"backchannel_user_code_parameter_supported"`
-	RequestParameterSupported              bool     `json:"request_parameter_supported"`
-	RequestURIParameterSupported           bool     `json:"request_uri_parameter_supported"`
-	RequireSignedRequestObject             bool     `json:"require_signed_request_object,omitempty"`
-	RequestObjectSigningAlgValuesSupported []string `json:"request_object_signing_alg_values_supported,omitempty"`
-	AuthorizationDetailsTypesSupported     []string `json:"authorization_details_types_supported,omitempty"`
-	ScopesSupported                        []string `json:"scopes_supported"`
+	Issuer                                    string   `json:"issuer"`
+	JWKSURI                                   string   `json:"jwks_uri,omitempty"`
+	AuthorizationEndpoint                     string   `json:"authorization_endpoint"`
+	TokenEndpoint                             string   `json:"token_endpoint"`
+	UserInfoEndpoint                          string   `json:"userinfo_endpoint"`
+	RevocationEndpoint                        string   `json:"revocation_endpoint"`
+	IntrospectionEndpoint                     string   `json:"introspection_endpoint"`
+	PushedAuthorizationRequestEndpoint        string   `json:"pushed_authorization_request_endpoint"`
+	DeviceAuthorizationEndpoint               string   `json:"device_authorization_endpoint"`
+	BackchannelAuthenticationEndpoint         string   `json:"backchannel_authentication_endpoint"`
+	RegistrationEndpoint                      string   `json:"registration_endpoint,omitempty"`
+	ResponseTypesSupported                    []string `json:"response_types_supported"`
+	GrantTypesSupported                       []string `json:"grant_types_supported"`
+	CodeChallengeMethodsSupported             []string `json:"code_challenge_methods_supported"`
+	TokenEndpointAuthMethodsSupported         []string `json:"token_endpoint_auth_methods_supported"`
+	DPoPSigningAlgValuesSupported             []string `json:"dpop_signing_alg_values_supported"`
+	IDTokenSigningAlgValuesSupported          []string `json:"id_token_signing_alg_values_supported"`
+	TLSClientCertificateBoundAccessTokens     bool     `json:"tls_client_certificate_bound_access_tokens"`
+	BackchannelTokenDeliveryModesSupported    []string `json:"backchannel_token_delivery_modes_supported"`
+	BackchannelUserCodeParameterSupported     bool     `json:"backchannel_user_code_parameter_supported"`
+	RequestParameterSupported                 bool     `json:"request_parameter_supported"`
+	RequestURIParameterSupported              bool     `json:"request_uri_parameter_supported"`
+	RequireSignedRequestObject                bool     `json:"require_signed_request_object,omitempty"`
+	RequireEncryptedRequestObject             bool     `json:"require_encrypted_request_object,omitempty"`
+	RequestObjectSigningAlgValuesSupported    []string `json:"request_object_signing_alg_values_supported,omitempty"`
+	RequestObjectEncryptionAlgValuesSupported []string `json:"request_object_encryption_alg_values_supported,omitempty"`
+	RequestObjectEncryptionEncValuesSupported []string `json:"request_object_encryption_enc_values_supported,omitempty"`
+	AuthorizationDetailsTypesSupported        []string `json:"authorization_details_types_supported,omitempty"`
+	ScopesSupported                           []string `json:"scopes_supported"`
 }
 
 // DiscoveryMetadata builds the server's current OIDCDiscoveryDocument.
@@ -2385,6 +2389,7 @@ func (s *OAuth2Server) DiscoveryMetadata() OIDCDiscoveryDocument {
 	base := strings.TrimRight(s.cfg.Issuer, "/")
 	doc := OIDCDiscoveryDocument{
 		Issuer:                             s.cfg.Issuer,
+		JWKSURI:                            base + "/.well-known/jwks.json",
 		AuthorizationEndpoint:              base + "/oauth/authorize",
 		TokenEndpoint:                      base + "/oauth/token",
 		UserInfoEndpoint:                   base + "/oauth/userinfo",
@@ -2417,12 +2422,17 @@ func (s *OAuth2Server) DiscoveryMetadata() OIDCDiscoveryDocument {
 		BackchannelUserCodeParameterSupported:  true,
 		RequestParameterSupported:              !s.cfg.DisableRequestObject,
 		RequestURIParameterSupported:           true,
-		RequireSignedRequestObject:             s.cfg.RequireSignedRequestObject,
+		RequireSignedRequestObject:             s.cfg.RequireSignedRequestObject || s.cfg.RequireEncryptedRequestObject,
 		AuthorizationDetailsTypesSupported:     slices.Clone(s.cfg.AuthorizationDetailsTypesSupported),
 		ScopesSupported:                        []string{"openid", "profile", "email", "offline_access"},
 	}
 	if !s.cfg.DisableRequestObject {
 		doc.RequestObjectSigningAlgValuesSupported = []string{"ES256", "RS256", "EdDSA"}
+		if len(s.cfg.RequestObjectEncryptionKeys) > 0 {
+			doc.RequireEncryptedRequestObject = s.cfg.RequireEncryptedRequestObject
+			doc.RequestObjectEncryptionAlgValuesSupported = []string{JWEAlgRSAOAEP256, JWEAlgECDHES, JWEAlgECDHESA256KW}
+			doc.RequestObjectEncryptionEncValuesSupported = []string{JWEEncA256GCM}
+		}
 	}
 	if s.cfg.EnableDynamicClientRegistration {
 		doc.RegistrationEndpoint = base + "/oauth/register"

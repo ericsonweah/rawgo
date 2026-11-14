@@ -2,6 +2,16 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/auth` are documented in this file.
 
+## `v0.7.0` — JWE-Encrypted JAR (`JWS-in-JWE`), RFC 9901 SD-JWT & OpenID4VCI, and WebAuthn Level 3 `prf` + Conditional UI
+
+### Added
+- **RFC 9101 JWE-Encrypted Request Objects (`oauth2_jwe_sdjwt.go`)**:
+  - Compact JWE (`RSA-OAEP-256`, `ECDH-ES`, and `ECDH-ES+A256KW` over `P-256` & `X25519` with NIST SP 800-56A Concat KDF, RFC 3394 AES-256 Key Wrap, and `A256GCM`), `JWEKeyMaterial`, `EncryptJARRequestObject`, `DecryptJARRequestObject`, `GET /.well-known/jwks.json`, OIDC encryption discovery metadata, and `RequireEncryptedRequestObject` enforcement across `/oauth/authorize`, `/oauth/par`, and `/oauth/bc-authorize`.
+- **RFC 9901 Selective-Disclosure JWT (`SD-JWT`, `dc+sd-jwt`) & OpenID4VCI Credential Issuance (`oauth2_jwe_sdjwt.go`)**:
+  - `IssueSDJWT`, `SelectSDJWTDisclosures`, `CreateSDJWTPresentation` (`kb+jwt` with `sd_hash`), `VerifySDJWTPresentation`, plus OpenID4VCI endpoints (`GET /.well-known/openid-credential-issuer`, `POST /oauth/nonce`, `POST /oauth/credential`) supporting `Bearer`/`DPoP` tokens, `openid_credential` RAR constraints, `openid4vci-proof+jwt` key proofs, and `CredentialClaimsResolver`.
+- **WebAuthn Level 3 `prf` Extension & Passkey Conditional UI (`passkeys_prf_conditional.go`, `passkeys.go`)**:
+  - `AuthenticationExtensionsClientInputsJSON`, `WebAuthnPRFInputsJSON`, `WebAuthnPRFResult`, `BeginConditionalPasskeyLogin`, `FinishPasskeyRegistrationWithExtensions`, `FinishPasskeyLoginWithExtensions`, `ComputeWebAuthnPRFSalt`, and `DeriveWebAuthnPRFKey` (`crypto/hkdf`).
+
 ## `v0.3.0` — FIDO2 / WebAuthn Passkeys & Multi-Provider OAuth 2.0 + PKCE SSO
 
 ### Added

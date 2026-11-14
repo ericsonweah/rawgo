@@ -981,6 +981,7 @@ func (c AuthorizationRequestClaims) GoString() string {
 }
 
 // VerifyAuthorizationRequestObject verifies an RFC 9101 / FAPI 2.0 / OpenID CIBA signed `request` JWT
+// (or 5-part JWE-encrypted `JWS-in-JWE` request object decrypted via `RequestObjectEncryptionKeys`)
 // against the client's registered asymmetric JWKS (`ES256`, `RS256`, or `EdDSA`), enforcing `iss == client_id`,
 // `aud` containing the server's `Issuer`, `exp`/`nbf`/`iat` freshness, bounded `jti` single-use replay
 // protection, nested `request`/`request_uri` prohibition, and RFC 9396 `authorization_details` validation.
@@ -989,7 +990,19 @@ func (s *OAuth2Server) VerifyAuthorizationRequestObject(rawJWT string, expectedC
 		return nil, ErrRequestNotSupported
 	}
 	trimmed := strings.TrimSpace(rawJWT)
-	if trimmed == "" || len(trimmed) > maxJARBytes || strings.ContainsAny(trimmed, " \t\r\n") {
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return nil, ErrInvalidRequestObject
+	}
+	if strings.Count(trimmed, ".") == 4 {
+		innerJWS, _, err := DecryptJARRequestObject(trimmed, s.cfg.RequestObjectEncryptionKeys)
+		if err != nil {
+			return nil, err
+		}
+		trimmed = innerJWS
+	} else if s.cfg.RequireEncryptedRequestObject {
+		return nil, ErrInvalidRequestObject
+	}
+	if len(trimmed) > maxJARBytes {
 		return nil, ErrInvalidRequestObject
 	}
 

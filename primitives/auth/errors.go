@@ -275,6 +275,35 @@ var (
 
 	// ErrInvalidAuthorizationDetails indicates an RFC 9396 authorization_details parameter is malformed, disallowed, or exceeds the consented grant ("invalid_authorization_details").
 	ErrInvalidAuthorizationDetails = errors.New("auth: invalid, unknown, or escalated OAuth2 authorization_details")
+
+	// ErrInvalidJWE indicates an RFC 9101 / RFC 7516 JWE encrypted request object is malformed, untrusted, or failed authenticated decryption.
+	// Unwraps to ErrInvalidRequestObject.
+	ErrInvalidJWE error = &wrappedSentinelError{
+		msg:   "auth: invalid, unsupported, or tampered JWE encrypted request object",
+		cause: ErrInvalidRequestObject,
+	}
+
+	// ErrInvalidSDJWT indicates an RFC 9901 Selective-Disclosure JWT or disclosure is malformed, expired, duplicated, unreferenced, or failed signature verification.
+	ErrInvalidSDJWT = errors.New("auth: invalid, expired, or tampered SD-JWT")
+
+	// ErrInvalidKeyBinding indicates an RFC 9901 Key-Binding JWT (kb+jwt) is missing, expired, mismatched, or failed holder proof verification.
+	// Unwraps to ErrInvalidSDJWT.
+	ErrInvalidKeyBinding error = &wrappedSentinelError{
+		msg:   "auth: missing, expired, or invalid SD-JWT key-binding proof (kb+jwt)",
+		cause: ErrInvalidSDJWT,
+	}
+
+	// ErrInvalidCredentialRequest indicates an OpenID4VCI credential issuance request is malformed or unsupported ("invalid_credential_request").
+	ErrInvalidCredentialRequest = errors.New("auth: invalid OpenID4VCI credential request")
+
+	// ErrInvalidCredentialProof indicates an OpenID4VCI proof JWT failed signature, typ, aud, or JWK verification ("invalid_proof").
+	ErrInvalidCredentialProof = errors.New("auth: invalid OpenID4VCI key proof")
+
+	// ErrInvalidCredentialNonce indicates an OpenID4VCI c_nonce is missing, expired, or replayed ("invalid_nonce").
+	ErrInvalidCredentialNonce = errors.New("auth: invalid, expired, or replayed OpenID4VCI c_nonce")
+
+	// ErrWebAuthnPRFInvalid indicates WebAuthn Level 3 PRF extension inputs or outputs are malformed or out of bounds.
+	ErrWebAuthnPRFInvalid = errors.New("auth: invalid WebAuthn PRF extension input or output")
 )
 
 type wrappedSentinelError struct {

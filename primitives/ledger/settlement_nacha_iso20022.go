@@ -1716,8 +1716,13 @@ type Camt053Entry struct {
 	Status            string    `json:"status"`           // "BOOK", "PDNG", etc.
 	BookingDate       time.Time `json:"booking_date,omitempty"`
 	ValueDate         time.Time `json:"value_date,omitempty"`
+	InstructionID     string    `json:"instruction_id,omitempty"`
 	EndToEndID        string    `json:"end_to_end_id,omitempty"`
+	TxID              string    `json:"tx_id,omitempty"`
+	UETR              string    `json:"uetr,omitempty"`
 	AcctSvcrRef       string    `json:"acct_svcr_ref,omitempty"`
+	DebtorAgentBIC    string    `json:"debtor_agent_bic,omitempty"`
+	CreditorAgentBIC  string    `json:"creditor_agent_bic,omitempty"`
 	ReturnReasonCode  string    `json:"return_reason_code,omitempty"`
 	UnstructuredInfo  string    `json:"unstructured_info,omitempty"`
 }
@@ -1726,22 +1731,27 @@ type Camt053Entry struct {
 type Camt053Statement struct {
 	StatementID         string         `json:"statement_id"`
 	CreationDateTime    time.Time      `json:"creation_date_time,omitempty"`
-	AccountIBAN         string         `json:"account_iban"`
+	AccountIBAN         string         `json:"account_iban,omitempty"`
+	AccountOtherID      string         `json:"account_other_id,omitempty"`
+	ServicerBIC         string         `json:"servicer_bic,omitempty"`
 	Currency            string         `json:"currency"`
 	OpeningBalanceMinor int64          `json:"opening_balance_minor"`
+	OpeningBalanceDate  time.Time      `json:"opening_balance_date,omitempty"`
 	ClosingBalanceMinor int64          `json:"closing_balance_minor"`
+	ClosingBalanceDate  time.Time      `json:"closing_balance_date,omitempty"`
 	NetEntriesMinor     int64          `json:"net_entries_minor"`
 	Entries             []Camt053Entry `json:"entries"`
 }
 
 type xmlCamt053Document struct {
 	XMLName       xml.Name       `xml:"Document"`
+	Xmlns         string         `xml:"xmlns,attr,omitempty"`
 	BkToCstmrStmt xmlCamt053Root `xml:"BkToCstmrStmt"`
 }
 
 type xmlCamt053Root struct {
-	GrpHdr xmlCamt053GrpHdr `xml:"GrpHdr"`
-	Stmt   []xmlCamt053Stmt `xml:"Stmt"`
+	GrpHdr *xmlCamt053GrpHdr `xml:"GrpHdr,omitempty"`
+	Stmt   []xmlCamt053Stmt  `xml:"Stmt"`
 }
 
 type xmlCamt053GrpHdr struct {
@@ -1751,19 +1761,21 @@ type xmlCamt053GrpHdr struct {
 
 type xmlCamt053Stmt struct {
 	Id      string           `xml:"Id"`
-	CreDtTm string           `xml:"CreDtTm"`
+	CreDtTm string           `xml:"CreDtTm,omitempty"`
 	Acct    xmlCamt053Acct   `xml:"Acct"`
 	Bal     []xmlCamt053Bal  `xml:"Bal"`
-	Ntry    []xmlCamt053Ntry `xml:"Ntry"`
+	Ntry    []xmlCamt053Ntry `xml:"Ntry,omitempty"`
 }
 
 type xmlCamt053Acct struct {
-	Id  xmlCamt053AcctID `xml:"Id"`
-	Ccy string           `xml:"Ccy"`
+	Id   xmlCamt053AcctID `xml:"Id"`
+	Ccy  string           `xml:"Ccy,omitempty"`
+	Svcr *xmlPain001Agent `xml:"Svcr,omitempty"`
 }
 
 type xmlCamt053AcctID struct {
-	IBAN string `xml:"IBAN"`
+	IBAN string           `xml:"IBAN,omitempty"`
+	Othr *xmlPacsAcctOthr `xml:"Othr,omitempty"`
 }
 
 type xmlCamt053Bal struct {
@@ -1778,20 +1790,20 @@ type xmlCamt053BalTp struct {
 }
 
 type xmlCamt053CdOrPrtry struct {
-	Cd    string `xml:"Cd"`
-	Prtry string `xml:"Prtry"`
+	Cd    string `xml:"Cd,omitempty"`
+	Prtry string `xml:"Prtry,omitempty"`
 }
 
 type xmlCamt053DateChoice struct {
-	Dt   string `xml:"Dt"`
-	DtTm string `xml:"DtTm"`
+	Dt   string `xml:"Dt,omitempty"`
+	DtTm string `xml:"DtTm,omitempty"`
 }
 
 // xmlCamt053Status handles both <Sts><Cd>BOOK</Cd></Sts> (camt.053.001.08 EntryStatus1Choice)
 // and <Sts>BOOK</Sts> compact representations cleanly.
 type xmlCamt053Status struct {
-	Cd    string `xml:"Cd"`
-	Prtry string `xml:"Prtry"`
+	Cd    string `xml:"Cd,omitempty"`
+	Prtry string `xml:"Prtry,omitempty"`
 	Text  string `xml:",chardata"`
 }
 
@@ -1806,34 +1818,41 @@ func (s xmlCamt053Status) code() string {
 }
 
 type xmlCamt053Ntry struct {
-	NtryRef     string               `xml:"NtryRef"`
-	Amt         xmlPain001InstdAmt   `xml:"Amt"`
-	CdtDbtInd   string               `xml:"CdtDbtInd"`
-	Sts         xmlCamt053Status     `xml:"Sts"`
-	BookgDt     xmlCamt053DateChoice `xml:"BookgDt"`
-	ValDt       xmlCamt053DateChoice `xml:"ValDt"`
-	AcctSvcrRef string               `xml:"AcctSvcrRef"`
-	AddtlNtryInf string              `xml:"AddtlNtryInf"`
-	NtryDtls    []xmlCamt053NtryDtls `xml:"NtryDtls"`
+	NtryRef      string               `xml:"NtryRef,omitempty"`
+	Amt          xmlPain001InstdAmt   `xml:"Amt"`
+	CdtDbtInd    string               `xml:"CdtDbtInd"`
+	Sts          xmlCamt053Status     `xml:"Sts"`
+	BookgDt      xmlCamt053DateChoice `xml:"BookgDt"`
+	ValDt        xmlCamt053DateChoice `xml:"ValDt"`
+	AcctSvcrRef  string               `xml:"AcctSvcrRef,omitempty"`
+	AddtlNtryInf string               `xml:"AddtlNtryInf,omitempty"`
+	NtryDtls     []xmlCamt053NtryDtls `xml:"NtryDtls,omitempty"`
 }
 
 type xmlCamt053NtryDtls struct {
-	TxDtls []xmlCamt053TxDtls `xml:"TxDtls"`
+	TxDtls []xmlCamt053TxDtls `xml:"TxDtls,omitempty"`
+}
+
+type xmlCamt053RltdAgts struct {
+	DbtrAgt *xmlPain001Agent `xml:"DbtrAgt,omitempty"`
+	CdtrAgt *xmlPain001Agent `xml:"CdtrAgt,omitempty"`
 }
 
 type xmlCamt053TxDtls struct {
-	Refs   xmlCamt053Refs   `xml:"Refs"`
-	RtrInf xmlCamt053RtrInf `xml:"RtrInf"`
-	RmtInf xmlPain001RmtInf `xml:"RmtInf"`
+	Refs     xmlCamt053Refs      `xml:"Refs"`
+	RltdAgts *xmlCamt053RltdAgts `xml:"RltdAgts,omitempty"`
+	RtrInf   *xmlCamt053RtrInf   `xml:"RtrInf,omitempty"`
+	RmtInf   *xmlPain001RmtInf   `xml:"RmtInf,omitempty"`
 }
 
 type xmlCamt053Refs struct {
-	MsgId       string `xml:"MsgId"`
-	AcctSvcrRef string `xml:"AcctSvcrRef"`
-	PmtInfId    string `xml:"PmtInfId"`
-	InstrId     string `xml:"InstrId"`
-	EndToEndId  string `xml:"EndToEndId"`
-	TxId        string `xml:"TxId"`
+	MsgId       string `xml:"MsgId,omitempty"`
+	AcctSvcrRef string `xml:"AcctSvcrRef,omitempty"`
+	PmtInfId    string `xml:"PmtInfId,omitempty"`
+	InstrId     string `xml:"InstrId,omitempty"`
+	EndToEndId  string `xml:"EndToEndId,omitempty"`
+	TxId        string `xml:"TxId,omitempty"`
+	UETR        string `xml:"UETR,omitempty"`
 }
 
 type xmlCamt053RtrInf struct {
@@ -1845,6 +1864,9 @@ func parseISO20022DateOrTime(dc xmlCamt053DateChoice) (time.Time, error) {
 		return time.Parse("2006-01-02", s)
 	}
 	if s := strings.TrimSpace(dc.DtTm); s != "" {
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return t, nil
+		}
 		if t, err := time.Parse(time.RFC3339, s); err == nil {
 			return t, nil
 		}
@@ -1865,8 +1887,9 @@ func applySignedInd(amtMinor int64, cdtDbtInd string) (int64, error) {
 }
 
 // ParseISO20022Camt053 parses an ISO 20022 camt.053.001.08 BankToCustomerStatement XML document,
-// validates the namespace, IBAN, currency, OPBD/CLBD signed minor-unit balances, and Ntry details,
-// and strictly enforces OpeningBalanceMinor + NetEntriesMinor == ClosingBalanceMinor.
+// validates the namespace, IBAN or Nostro Othr/Id account, optional Svcr BICFI, currency,
+// OPBD/CLBD signed minor-unit balances, optional UETRs, and Ntry details, and strictly enforces
+// OpeningBalanceMinor + NetEntriesMinor == ClosingBalanceMinor.
 func ParseISO20022Camt053(xmlBytes []byte) (*Camt053Statement, error) {
 	var doc xmlCamt053Document
 	if err := xml.Unmarshal(xmlBytes, &doc); err != nil {
@@ -1878,52 +1901,94 @@ func ParseISO20022Camt053(xmlBytes []byte) (*Camt053Statement, error) {
 	if len(doc.BkToCstmrStmt.Stmt) == 0 {
 		return nil, fmt.Errorf("%w: missing Stmt element", ErrInvalidISO20022)
 	}
-	rawStmt := doc.BkToCstmrStmt.Stmt[0]
+	return parseXMLCamt053Stmt(doc.BkToCstmrStmt.Stmt[0], false)
+}
+
+func parseXMLCamt053Stmt(rawStmt xmlCamt053Stmt, strictScale bool) (*Camt053Statement, error) {
 	stmtID := strings.TrimSpace(rawStmt.Id)
 	if stmtID == "" {
 		return nil, fmt.Errorf("%w: missing Stmt.Id", ErrInvalidISO20022)
 	}
-	iban, err := normalizeIBANElectronic(rawStmt.Acct.Id.IBAN)
+	var rawOther string
+	if rawStmt.Acct.Id.Othr != nil {
+		rawOther = rawStmt.Acct.Id.Othr.Id
+	}
+	iban, otherID, err := validateAccountChoice(rawStmt.Acct.Id.IBAN, rawOther, "Stmt.Acct")
 	if err != nil {
-		return nil, fmt.Errorf("%w: Stmt.Acct.Id.IBAN: %v", ErrInvalidISO20022, err)
+		return nil, err
+	}
+
+	var svcrBIC string
+	if rawStmt.Acct.Svcr != nil {
+		svcrBIC = strings.TrimSpace(rawStmt.Acct.Svcr.FinInstnId.BICFI)
+		if svcrBIC != "" {
+			if err := ValidateBICFI(svcrBIC); err != nil {
+				return nil, fmt.Errorf("%w: Stmt.Acct.Svcr.BICFI: %w", ErrInvalidISO20022, err)
+			}
+		}
 	}
 
 	var creDt time.Time
 	if s := strings.TrimSpace(rawStmt.CreDtTm); s != "" {
-		if t, err := time.Parse(time.RFC3339, s); err == nil {
+		if t, err := parseRFC3339Strict(s, "Stmt.CreDtTm"); err == nil {
 			creDt = t
+		} else if strictScale {
+			return nil, err
 		}
 	}
 
 	stmtCur := strings.ToUpper(strings.TrimSpace(rawStmt.Acct.Ccy))
+	if stmtCur != "" {
+		if _, err := CurrencyMinorDigits(stmtCur); err != nil {
+			return nil, fmt.Errorf("%w: Stmt.Acct.Ccy: %w", ErrInvalidISO20022, err)
+		}
+	}
 	var hasOPBD, hasCLBD bool
 	var openingMinor, closingMinor int64
+	var openingDt, closingDt time.Time
 
-	for _, b := range rawStmt.Bal {
+	for bIdx, b := range rawStmt.Bal {
 		code := strings.TrimSpace(b.Tp.CdOrPrtry.Cd)
 		ccy := strings.ToUpper(strings.TrimSpace(b.Amt.Ccy))
 		if stmtCur == "" {
 			stmtCur = ccy
+			if _, err := CurrencyMinorDigits(stmtCur); err != nil {
+				return nil, fmt.Errorf("%w: Bal[%d].Amt.Ccy: %w", ErrInvalidISO20022, bIdx, err)
+			}
 		} else if ccy != "" && ccy != stmtCur {
 			return nil, fmt.Errorf("%w: balance currency %s != statement currency %s", ErrInvalidISO20022, ccy, stmtCur)
 		}
-		amtMinor, err := ParseMinorAmount(b.Amt.Value, stmtCur)
-		if err != nil {
-			return nil, err
-		}
-		if amtMinor < 0 {
-			return nil, fmt.Errorf("%w: negative raw Bal.Amt %d", ErrInvalidISO20022, amtMinor)
+		var amtMinor int64
+		if strictScale {
+			amtMinor, err = parseNonNegativeMinorAmountExactScale(b.Amt.Value, stmtCur, fmt.Sprintf("Bal[%d].Amt", bIdx))
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			amtMinor, err = ParseMinorAmount(b.Amt.Value, stmtCur)
+			if err != nil {
+				return nil, err
+			}
+			if amtMinor < 0 {
+				return nil, fmt.Errorf("%w: negative raw Bal.Amt %d", ErrInvalidISO20022, amtMinor)
+			}
 		}
 		signed, err := applySignedInd(amtMinor, b.CdtDbtInd)
 		if err != nil {
 			return nil, err
 		}
+		balDt, err := parseISO20022DateOrTime(b.Dt)
+		if err != nil {
+			return nil, fmt.Errorf("%w: Bal[%d] invalid Dt: %v", ErrInvalidISO20022, bIdx, err)
+		}
 		switch code {
 		case "OPBD":
 			openingMinor = signed
+			openingDt = balDt
 			hasOPBD = true
 		case "CLBD":
 			closingMinor = signed
+			closingDt = balDt
 			hasCLBD = true
 		}
 	}
@@ -1942,20 +2007,31 @@ func ParseISO20022Camt053(xmlBytes []byte) (*Camt053Statement, error) {
 		if ccy != stmtCur {
 			return nil, fmt.Errorf("%w: entry %d currency %s != statement currency %s", ErrInvalidISO20022, nIdx, ccy, stmtCur)
 		}
-		amtMinor, err := ParseMinorAmount(n.Amt.Value, ccy)
-		if err != nil {
-			return nil, err
-		}
-		if amtMinor < 0 {
-			return nil, fmt.Errorf("%w: entry %d has negative Amt %d", ErrInvalidISO20022, nIdx, amtMinor)
+		var amtMinor int64
+		if strictScale {
+			amtMinor, err = parseStrictMinorAmountExactScale(n.Amt.Value, ccy, fmt.Sprintf("Ntry[%d].Amt", nIdx))
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			amtMinor, err = ParseMinorAmount(n.Amt.Value, ccy)
+			if err != nil {
+				return nil, err
+			}
+			if amtMinor < 0 {
+				return nil, fmt.Errorf("%w: entry %d has negative Amt %d", ErrInvalidISO20022, nIdx, amtMinor)
+			}
 		}
 		signed, err := applySignedInd(amtMinor, n.CdtDbtInd)
 		if err != nil {
 			return nil, err
 		}
-		sts := n.Sts.code()
+		sts := strings.ToUpper(n.Sts.code())
 		if sts == "" {
 			sts = "BOOK"
+		}
+		if sts != "BOOK" && sts != "PDNG" && sts != "INFO" {
+			return nil, fmt.Errorf("%w: entry %d invalid status %q", ErrInvalidISO20022, nIdx, sts)
 		}
 		bookDt, err := parseISO20022DateOrTime(n.BookgDt)
 		if err != nil {
@@ -1966,25 +2042,55 @@ func ParseISO20022Camt053(xmlBytes []byte) (*Camt053Statement, error) {
 			return nil, fmt.Errorf("%w: entry %d invalid ValDt: %v", ErrInvalidISO20022, nIdx, err)
 		}
 
-		var e2e, svcrRef, rtrCode, ustrd string
+		var instrID, e2e, txID, uetr, svcrRef, dbtrBIC, cdtrBIC, rtrCode, ustrd string
 		svcrRef = strings.TrimSpace(n.AcctSvcrRef)
 		ustrd = strings.TrimSpace(n.AddtlNtryInf)
 		for _, nd := range n.NtryDtls {
 			for _, td := range nd.TxDtls {
+				if instrID == "" && strings.TrimSpace(td.Refs.InstrId) != "" {
+					instrID = strings.TrimSpace(td.Refs.InstrId)
+				}
 				if e2e == "" && strings.TrimSpace(td.Refs.EndToEndId) != "" {
 					e2e = strings.TrimSpace(td.Refs.EndToEndId)
+				}
+				if txID == "" && strings.TrimSpace(td.Refs.TxId) != "" {
+					txID = strings.TrimSpace(td.Refs.TxId)
+				}
+				if rawUETR := strings.TrimSpace(td.Refs.UETR); rawUETR != "" && uetr == "" {
+					if err := ValidateUETR(rawUETR); err != nil {
+						return nil, fmt.Errorf("%w: entry %d UETR: %w", ErrInvalidISO20022, nIdx, err)
+					}
+					uetr = rawUETR
 				}
 				if svcrRef == "" && strings.TrimSpace(td.Refs.AcctSvcrRef) != "" {
 					svcrRef = strings.TrimSpace(td.Refs.AcctSvcrRef)
 				}
-				if rtrCode == "" {
+				if td.RltdAgts != nil {
+					if td.RltdAgts.DbtrAgt != nil {
+						if b := strings.TrimSpace(td.RltdAgts.DbtrAgt.FinInstnId.BICFI); b != "" && dbtrBIC == "" {
+							if err := ValidateBICFI(b); err != nil {
+								return nil, fmt.Errorf("%w: entry %d DbtrAgt.BICFI: %w", ErrInvalidISO20022, nIdx, err)
+							}
+							dbtrBIC = b
+						}
+					}
+					if td.RltdAgts.CdtrAgt != nil {
+						if b := strings.TrimSpace(td.RltdAgts.CdtrAgt.FinInstnId.BICFI); b != "" && cdtrBIC == "" {
+							if err := ValidateBICFI(b); err != nil {
+								return nil, fmt.Errorf("%w: entry %d CdtrAgt.BICFI: %w", ErrInvalidISO20022, nIdx, err)
+							}
+							cdtrBIC = b
+						}
+					}
+				}
+				if rtrCode == "" && td.RtrInf != nil {
 					if c := strings.TrimSpace(td.RtrInf.Rsn.Cd); c != "" {
 						rtrCode = c
 					} else if p := strings.TrimSpace(td.RtrInf.Rsn.Prtry); p != "" {
 						rtrCode = p
 					}
 				}
-				if ustrd == "" && strings.TrimSpace(td.RmtInf.Ustrd) != "" {
+				if ustrd == "" && td.RmtInf != nil && strings.TrimSpace(td.RmtInf.Ustrd) != "" {
 					ustrd = strings.TrimSpace(td.RmtInf.Ustrd)
 				}
 			}
@@ -2007,8 +2113,13 @@ func ParseISO20022Camt053(xmlBytes []byte) (*Camt053Statement, error) {
 			Status:            sts,
 			BookingDate:       bookDt,
 			ValueDate:         valDt,
+			InstructionID:     instrID,
 			EndToEndID:        e2e,
+			TxID:              txID,
+			UETR:              uetr,
 			AcctSvcrRef:       svcrRef,
+			DebtorAgentBIC:    dbtrBIC,
+			CreditorAgentBIC:  cdtrBIC,
 			ReturnReasonCode:  rtrCode,
 			UnstructuredInfo:  ustrd,
 		})
@@ -2027,9 +2138,13 @@ func ParseISO20022Camt053(xmlBytes []byte) (*Camt053Statement, error) {
 		StatementID:         stmtID,
 		CreationDateTime:    creDt,
 		AccountIBAN:         iban,
+		AccountOtherID:      otherID,
+		ServicerBIC:         svcrBIC,
 		Currency:            stmtCur,
 		OpeningBalanceMinor: openingMinor,
+		OpeningBalanceDate:  openingDt,
 		ClosingBalanceMinor: closingMinor,
+		ClosingBalanceDate:  closingDt,
 		NetEntriesMinor:     netEntriesMinor,
 		Entries:             entries,
 	}, nil

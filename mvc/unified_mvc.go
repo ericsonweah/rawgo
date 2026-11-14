@@ -2304,9 +2304,10 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	}).Name("eloquent.pitr.recover")
 
-	app.Router.Get("/_rawgo/unified/subprocess-pools", func(w http.ResponseWriter, _ *http.Request) {
+	app.Router.Get("/_rawgo/unified/subprocess-pools", func(w http.ResponseWriter, r *http.Request) {
 		snaps := app.SubprocessPoolsSnapshot()
 		workerStats, lastReaped := app.SubprocessPoolsResourceDetails()
+		cgProbe := rawunified.ProbeLinuxCgroupV2Hierarchy(r.URL.Query().Get("mount_root"))
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"ok":               true,
 			"version":          rawunified.Version,
@@ -2314,6 +2315,7 @@ func (app *App) configureUnifiedIntegration() error {
 			"pools":            snaps,
 			"worker_resources": workerStats,
 			"last_reaped":      lastReaped,
+			"cgroup_v2_probe":  cgProbe,
 		})
 	}).Name("unified.subprocess_pools.status")
 
@@ -2386,6 +2388,12 @@ func (app *App) AdaptiveLimitersSnapshot() map[string]rawunified.AdaptiveConcurr
 		}
 	}
 	return out
+}
+
+// ProbeCgroupV2Hierarchy inspects Linux cgroup v2 controller availability, active subtree_control,
+// delegation write permissions, and Linux 5.14+ cgroup.kill support using rawgo-unified.
+func (app *App) ProbeCgroupV2Hierarchy(mountRoot string) rawunified.CgroupV2ProbeReport {
+	return rawunified.ProbeLinuxCgroupV2Hierarchy(mountRoot)
 }
 
 // NewSubprocessPool constructs a validated *rawunified.SubprocessExecutionPool using the

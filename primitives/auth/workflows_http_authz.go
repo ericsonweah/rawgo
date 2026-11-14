@@ -277,6 +277,7 @@ type LoginResult struct {
 	MFAPendingTicket string
 	RememberToken    *IssuedRememberToken
 	PasswordUpgraded bool
+	PasskeyPRF       *WebAuthnPRFResult
 }
 
 // String redacts MFAPendingTicket and RememberToken.

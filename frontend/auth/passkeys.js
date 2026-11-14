@@ -33,6 +33,28 @@ export function base64URLToBytes(str) {
   return new Uint8Array(Buffer.from(padded, 'base64'));
 }
 
+function decodePRFExtensionInputs(extensions) {
+  if (!extensions || typeof extensions !== 'object' || !extensions.prf) {
+    return;
+  }
+  const prf = extensions.prf;
+  const toBytes = (v) => (typeof v === 'string' ? base64URLToBytes(v) : v);
+  if (prf.eval && typeof prf.eval === 'object') {
+    if (prf.eval.first !== undefined) prf.eval.first = toBytes(prf.eval.first);
+    if (prf.eval.second !== undefined) prf.eval.second = toBytes(prf.eval.second);
+  }
+  if (prf.evalByCredential && typeof prf.evalByCredential === 'object') {
+    for (const [credId, vals] of Object.entries(prf.evalByCredential)) {
+      if (vals && typeof vals === 'object') {
+        const entry = { ...vals };
+        if (entry.first !== undefined) entry.first = toBytes(entry.first);
+        if (entry.second !== undefined) entry.second = toBytes(entry.second);
+        prf.evalByCredential[credId] = entry;
+      }
+    }
+  }
+}
+
 export function parseCreationOptions(optionsJSON) {
   if (
     typeof globalThis.PublicKeyCredential !== 'undefined' &&
@@ -51,6 +73,7 @@ export function parseCreationOptions(optionsJSON) {
       id: base64URLToBytes(desc.id),
     }));
   }
+  decodePRFExtensionInputs(opts.extensions);
   return opts;
 }
 
@@ -69,6 +92,7 @@ export function parseRequestOptions(optionsJSON) {
       id: base64URLToBytes(desc.id),
     }));
   }
+  decodePRFExtensionInputs(opts.extensions);
   return opts;
 }
 
@@ -98,6 +122,35 @@ export function serializePublicKeyCredential(credential) {
     if (resp.userHandle && resp.userHandle.byteLength > 0) {
       payload.response.userHandle = bytesToBase64URL(resp.userHandle);
     }
+  }
+  const extRaw = typeof credential.getClientExtensionResults === 'function'
+    ? credential.getClientExtensionResults()
+    : credential.clientExtensionResults;
+  if (extRaw && typeof extRaw === 'object' && Object.keys(extRaw).length > 0) {
+    const extJSON = {};
+    for (const [k, v] of Object.entries(extRaw)) {
+      if (k === 'prf' && v && typeof v === 'object') {
+        const prfOut = {};
+        if (typeof v.enabled === 'boolean') prfOut.enabled = v.enabled;
+        if (v.results && typeof v.results === 'object') {
+          prfOut.results = {};
+          if (v.results.first !== undefined) {
+            prfOut.results.first = typeof v.results.first === 'string'
+              ? v.results.first
+              : bytesToBase64URL(v.results.first);
+          }
+          if (v.results.second !== undefined) {
+            prfOut.results.second = typeof v.results.second === 'string'
+              ? v.results.second
+              : bytesToBase64URL(v.results.second);
+          }
+        }
+        extJSON.prf = prfOut;
+      } else {
+        extJSON[k] = v;
+      }
+    }
+    payload.clientExtensionResults = extJSON;
   }
   return payload;
 }

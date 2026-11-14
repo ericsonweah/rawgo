@@ -406,7 +406,100 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
-	// Re-snapshot after v0.6.0 + v0.7.0 schema & data so snapshotPath includes all indexes & stat1 rows!
+	// Verify v0.8.0 sqlite_stat4 multi-column sample histograms, AUTOMATIC COVERING INDEX transient join lookup,
+	// and FTS5 UNINDEXED columns + NEAR(...) proximity + '^' anchor + integrity-check/optimize commands.
+	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE TABLE treasury_desk_tags (
+			tag_code TEXT NOT NULL,
+			desk_label TEXT NOT NULL
+		);
+		CREATE VIRTUAL TABLE deal_commentary_fts USING fts5(
+			corridor,
+			commentary,
+			internal_audit_tag UNINDEXED
+		);
+	`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.8.0 DDL FAILED: %v\n", err)
+		return 1
+	}
+	for i := 1; i <= 80; i++ {
+		code := fmt.Sprintf("TAG_%03d", i)
+		if i == 1 {
+			code = "EURUSD"
+		} else if i == 2 {
+			code = "GBPUSD"
+		} else if i == 3 {
+			code = "USDJPY"
+		}
+		if _, err := sqlDB.ExecContext(ctx, `INSERT INTO treasury_desk_tags (tag_code, desk_label) VALUES (?, ?)`,
+			code, fmt.Sprintf("G10-DESK-%02d", i)); err != nil {
+			_ = sqlDB.Close()
+			fmt.Fprintf(stderr, "sqlite-inspect self-test v0.8.0 seed treasury_desk_tags FAILED: %v\n", err)
+			return 1
+		}
+	}
+	if _, err := sqlDB.ExecContext(ctx, `
+		INSERT INTO deal_commentary_fts (rowid, corridor, commentary, internal_audit_tag) VALUES
+			(1, 'CLS EURUSD', 'CLS atomic settlement clearing window confirmed', 'SECRET_AUDIT_ONLY_991'),
+			(2, 'CLS GBPUSD', 'London bilateral liquidity sweep completed', 'SECRET_AUDIT_ONLY_992');
+		INSERT INTO deal_commentary_fts(deal_commentary_fts) VALUES ('integrity-check');
+		INSERT INTO deal_commentary_fts(deal_commentary_fts) VALUES ('optimize');
+		ANALYZE;
+	`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.8.0 FTS5/ANALYZE FAILED: %v\n", err)
+		return 1
+	}
+	var stat4Count, ftsNearHits, ftsAnchorHits, ftsUnindexedHits int
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat4`).Scan(&stat4Count); err != nil || stat4Count == 0 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.8.0 sqlite_stat4 FAILED: count=%d err=%v\n", stat4Count, err)
+		return 1
+	}
+	autoRows, err := sqlDB.QueryContext(ctx, `
+		EXPLAIN QUERY PLAN
+		SELECT b.id, t.desk_label
+		FROM fx_blotter b
+		CROSS JOIN treasury_desk_tags t
+		WHERE t.tag_code = b.corridor_code
+	`)
+	if err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.8.0 EXPLAIN AUTOMATIC COVERING INDEX FAILED: %v\n", err)
+		return 1
+	}
+	sawAutoIdx := false
+	for autoRows.Next() {
+		var sID, sParent, sUnused int
+		var sDetail string
+		if scanErr := autoRows.Scan(&sID, &sParent, &sUnused, &sDetail); scanErr == nil && strings.Contains(sDetail, "AUTOMATIC COVERING INDEX") {
+			sawAutoIdx = true
+		}
+	}
+	_ = autoRows.Close()
+	if !sawAutoIdx {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.8.0 expected AUTOMATIC COVERING INDEX in EXPLAIN QUERY PLAN\n")
+		return 1
+	}
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM deal_commentary_fts WHERE deal_commentary_fts MATCH 'NEAR(atomic window, 3)'`).Scan(&ftsNearHits); err != nil || ftsNearHits != 1 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.8.0 FTS5 NEAR FAILED: hits=%d err=%v\n", ftsNearHits, err)
+		return 1
+	}
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM deal_commentary_fts WHERE deal_commentary_fts MATCH '^CLS'`).Scan(&ftsAnchorHits); err != nil || ftsAnchorHits != 2 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.8.0 FTS5 ^ anchor FAILED: hits=%d err=%v\n", ftsAnchorHits, err)
+		return 1
+	}
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM deal_commentary_fts WHERE deal_commentary_fts MATCH 'SECRET_AUDIT_ONLY_991'`).Scan(&ftsUnindexedHits); err != nil || ftsUnindexedHits != 0 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.8.0 FTS5 UNINDEXED leak FAILED: hits=%d err=%v\n", ftsUnindexedHits, err)
+		return 1
+	}
+
+	// Re-snapshot after v0.6.0..v0.8.0 schema & data so snapshotPath includes all indexes, stat1 & stat4 rows!
 	_ = os.Remove(snapshotPath)
 	if _, err := sqlDB.ExecContext(ctx, `VACUUM INTO ?`, snapshotPath); err != nil {
 		_ = sqlDB.Close()
@@ -423,12 +516,12 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 	_ = sqlDB.Close()
 
 	rep, err := sqlite.InspectFile(dbPath)
-	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 || len(rep.Stat1Entries) == 0 {
+	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 || len(rep.Stat1Entries) == 0 || len(rep.Stat4Entries) == 0 {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test InspectFile FAILED: %+v err=%v\n", rep, err)
 		return 1
 	}
 	snapRep, err := sqlite.InspectFile(snapshotPath)
-	if err != nil || !snapRep.IntegrityOK || snapRep.Pages.FreelistPages != 0 {
+	if err != nil || !snapRep.IntegrityOK || snapRep.Pages.FreelistPages != 0 || len(snapRep.Stat4Entries) == 0 {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test snapshot InspectFile FAILED: %+v err=%v\n", snapRep, err)
 		return 1
 	}
@@ -460,6 +553,7 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 			"triggers":          len(rep.Triggers),
 			"views":             len(rep.Views),
 			"virtual_tables":    len(rep.VirtualTables),
+			"stat4_samples":     len(rep.Stat4Entries),
 			"integrity_ok":      rep.IntegrityOK,
 			"system_sqlite3":    cliIntegrity,
 		})

@@ -21,7 +21,7 @@ jobs:
           cache: false
       - name: Canonical Pure-Go Isolation & Zero-Dependency Audit (CGO_ENABLED=0, No External Runtimes)
         run: |
-          sh scripts/verify_isolation.sh observe raft stream sqlite acme auth ai deploy pm unified
+          sh scripts/verify_isolation.sh observe raft stream sqlite ledger acme auth ai deploy pm unified
           cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root ..
       - name: Supplemental Node.js Runtime & Linux Kernel Qualification
         uses: actions/setup-node@v4
@@ -33,6 +33,17 @@ jobs:
           sudo apt-get install -y runc uidmap curl
           if [ -e /dev/kvm ]; then
             sudo chmod 666 /dev/kvm
+          fi
+      - name: Live Linux cgroup v2 StrictEnforce SubprocessPool Qualification (Delegated Slice)
+        run: |
+          if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+            sudo mkdir -p /sys/fs/cgroup/rawgo-ci-delegated.slice
+            sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/rawgo-ci-delegated.slice
+            echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null || true
+            echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/rawgo-ci-delegated.slice/cgroup.subtree_control >/dev/null || true
+            (cd primitives/unified && RAWGO_CGROUPV2_LIVE_ROOT=/sys/fs/cgroup/rawgo-ci-delegated.slice CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v -count=1 -run TestLinuxLiveKernelCgroupV2StrictEnforceLifecycle .)
+            sudo rmdir /sys/fs/cgroup/rawgo-ci-delegated.slice/rawgo-live-qual 2>/dev/null || true
+            sudo rmdir /sys/fs/cgroup/rawgo-ci-delegated.slice 2>/dev/null || true
           fi
       - name: Execute Live Linux Kernel, OCI runc & systemd Qualification
         env:

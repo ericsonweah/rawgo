@@ -46,7 +46,7 @@ func TestMVCGoStrengthsWave3AndSQLiteV040EndToEnd(t *testing.T) {
 		"discovery":   "v0.2.0",
 		"servicemesh": "v0.2.0",
 		"crdt":        "v0.2.0",
-		"sqlite":      "v0.7.0",
+		"sqlite":      "v0.8.0",
 	} {
 		if got := versions[wantName]; got != wantVer {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", wantName, got, wantVer)

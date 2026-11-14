@@ -572,14 +572,18 @@ func (e *Engine) analyzeAllTablesInEngine(ctx context.Context) error {
 			userTables = append(userTables, ts)
 		}
 	}
-	if len(userTables) == 0 && e.catalog.tables["sqlite_stat1"] == nil {
+	if len(userTables) == 0 && e.catalog.tables["sqlite_stat1"] == nil && e.catalog.tables["sqlite_stat4"] == nil {
 		return nil
 	}
-	statTbl, err := e.ensureStat1Table()
-	if err != nil {
+	if _, err := e.ensureStat1Table(); err != nil {
 		return err
 	}
-	// Re-resolve userTables after potential catalog reload in ensureStat1Table.
+	if _, err := e.ensureStat4Table(); err != nil {
+		return err
+	}
+	statTbl := e.catalog.tables["sqlite_stat1"]
+	stat4Tbl := e.catalog.tables["sqlite_stat4"]
+	// Re-resolve userTables after potential catalog reload in ensureStat1Table / ensureStat4Table.
 	userTables = userTables[:0]
 	for _, ts := range sortedCatalogTables(e.catalog) {
 		if isAnalyzableUserTable(e.catalog, ts) {
@@ -589,11 +593,17 @@ func (e *Engine) analyzeAllTablesInEngine(ctx context.Context) error {
 	if err := e.pager.resetBTreeKeepRoot(statTbl.RootPage, PageTypeLeafTable); err != nil {
 		return err
 	}
+	if err := e.pager.resetBTreeKeepRoot(stat4Tbl.RootPage, PageTypeLeafTable); err != nil {
+		return err
+	}
 	for _, ts := range userTables {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err := e.collectAndWriteTableStat1(ctx, statTbl, ts); err != nil {
+			return err
+		}
+		if err := e.collectAndWriteTableStat4(ctx, stat4Tbl, ts); err != nil {
 			return err
 		}
 	}
@@ -605,10 +615,14 @@ func (e *Engine) analyzeSingleTable(ctx context.Context, ts *tableSchema) error 
 		return nil
 	}
 	tblName := ts.Name
-	statTbl, err := e.ensureStat1Table()
-	if err != nil {
+	if _, err := e.ensureStat1Table(); err != nil {
 		return err
 	}
+	if _, err := e.ensureStat4Table(); err != nil {
+		return err
+	}
+	statTbl := e.catalog.tables["sqlite_stat1"]
+	stat4Tbl := e.catalog.tables["sqlite_stat4"]
 	ts = e.catalog.tables[strings.ToLower(tblName)]
 	if ts == nil {
 		return nil
@@ -616,7 +630,13 @@ func (e *Engine) analyzeSingleTable(ctx context.Context, ts *tableSchema) error 
 	if err := e.deleteStat1ForTable(ts.Name); err != nil {
 		return err
 	}
+	if err := e.deleteStat4ForTable(ts.Name); err != nil {
+		return err
+	}
 	if err := e.collectAndWriteTableStat1(ctx, statTbl, ts); err != nil {
+		return err
+	}
+	if err := e.collectAndWriteTableStat4(ctx, stat4Tbl, ts); err != nil {
 		return err
 	}
 	return e.bumpCookieAndReloadCatalog()
@@ -625,15 +645,22 @@ func (e *Engine) analyzeSingleTable(ctx context.Context, ts *tableSchema) error 
 func (e *Engine) analyzeSingleIndex(ctx context.Context, idx *indexSchema) error {
 	idxName := idx.Name
 	tblName := idx.Table
-	statTbl, err := e.ensureStat1Table()
-	if err != nil {
+	if _, err := e.ensureStat1Table(); err != nil {
 		return err
 	}
+	if _, err := e.ensureStat4Table(); err != nil {
+		return err
+	}
+	statTbl := e.catalog.tables["sqlite_stat1"]
+	stat4Tbl := e.catalog.tables["sqlite_stat4"]
 	idx = e.catalog.indexes[strings.ToLower(idxName)]
 	if idx == nil {
 		return nil
 	}
 	if err := e.deleteStat1ForIndex(tblName, idxName); err != nil {
+		return err
+	}
+	if err := e.deleteStat4ForIndex(tblName, idxName); err != nil {
 		return err
 	}
 	// Clear any unindexed-table placeholder row (tbl, NULL, N) only when analyzing a full (non-partial) index.
@@ -648,6 +675,9 @@ func (e *Engine) analyzeSingleIndex(ctx context.Context, idx *indexSchema) error
 	}
 	if n > 0 {
 		if err := e.insertStat1Row(statTbl, idx.Table, TextValue(idx.Name), statStr); err != nil {
+			return err
+		}
+		if err := e.collectAndWriteIndexStat4(ctx, stat4Tbl, idx); err != nil {
 			return err
 		}
 	}
@@ -1163,13 +1193,14 @@ func selectBestRowIDIndexCore(
 	alias string,
 	where Expr,
 	covSpec *coveringScanSpec,
+	concretePreds *tableIndexPredicates,
 ) (bestOrd int, bestEqCount int, bestUseRange bool) {
 	bestOrd = -1
 	if len(ts.Indexes) == 0 {
 		return -1, 0, false
 	}
 
-	if !ts.HasStat1 {
+	if !ts.HasStat1 && !ts.HasStat4 {
 		bestScore := 0
 		for i, idx := range ts.Indexes {
 			if idx.IsPartial && !queryImpliesPartialPredicate(ts, alias, where, idx.Where) {
@@ -1227,9 +1258,12 @@ func selectBestRowIDIndexCore(
 		}
 		isCov := isCoveringRowIDIndex(ts, idx, covSpec)
 		coversWhere := isCov || indexCoversColumns(ts, idx, whereCols)
-		cost := estimateStat1CandidateCost(
+		cPref, cRange, hasConc := tryExtractConcreteIndexStat4Bounds(ts, idx, eqCount, useRange, concretePreds)
+		cost := estimateCandidateCostWithStat4(
 			ts.Stat1RowCount,
 			idx.Stat1,
+			idx.Stat4,
+			stat4IndexSortDesc(ts, idx),
 			len(idx.ColIndices),
 			idx.Unique,
 			idx.IsPartial,
@@ -1237,6 +1271,9 @@ func selectBestRowIDIndexCore(
 			coversWhere,
 			eqCount,
 			useRange,
+			hasConc,
+			cPref,
+			cRange,
 		)
 		if bestOrd < 0 || cost < bestCost {
 			bestOrd = i
@@ -1295,6 +1332,7 @@ func chooseBestRowIDIndex(
 		alias,
 		where,
 		covSpec,
+		&preds,
 	)
 	if ord < 0 {
 		return nil, nil, nil
@@ -1314,6 +1352,20 @@ func chooseBestExplainRowIDIndex(
 	where Expr,
 	covSpec *coveringScanSpec,
 ) (*indexSchema, int, *explainRangeFlags) {
+	return chooseBestExplainRowIDIndexWithStat4(ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, covSpec, nil)
+}
+
+func chooseBestExplainRowIDIndexWithStat4(
+	ts *tableSchema,
+	eqCols map[int]bool,
+	rangeCols map[int]*explainRangeFlags,
+	eqExprs map[string]bool,
+	rangeExprs map[string]*explainRangeFlags,
+	alias string,
+	where Expr,
+	covSpec *coveringScanSpec,
+	concretePreds *tableIndexPredicates,
+) (*indexSchema, int, *explainRangeFlags) {
 	ord, eqCount, useRange := selectBestRowIDIndexCore(
 		ts,
 		func(ci int) bool { return eqCols[ci] },
@@ -1323,6 +1375,7 @@ func chooseBestExplainRowIDIndex(
 		alias,
 		where,
 		covSpec,
+		concretePreds,
 	)
 	if ord < 0 {
 		return nil, 0, nil
@@ -1350,6 +1403,7 @@ func selectBestWithoutRowIDCore(
 	hasExprRange func(sig string) bool,
 	alias string,
 	where Expr,
+	concretePreds *tableIndexPredicates,
 ) (usePK bool, bestOrd int, bestEqCount int, bestUseRange bool) {
 	bestOrd = -1
 	// Full clustered PRIMARY KEY point lookup is always O(log N) direct lookup with zero secondary hop.
@@ -1357,7 +1411,7 @@ func selectBestWithoutRowIDCore(
 		return true, -1, 0, false
 	}
 
-	if !ts.HasStat1 {
+	if !ts.HasStat1 && !ts.HasStat4 {
 		pkScore := pkEqCount * 8
 		if pkHasRange {
 			pkScore += 4
@@ -1406,9 +1460,12 @@ func selectBestWithoutRowIDCore(
 	hasPKCand := pkEqCount > 0 || pkHasRange
 	var pkCost int64
 	if hasPKCand {
-		pkCost = estimateStat1CandidateCost(
+		pkPref, pkRng, hasPKConc := tryExtractConcretePKStat4Bounds(ts, pkEqCount, pkHasRange, concretePreds)
+		pkCost = estimateCandidateCostWithStat4(
 			ts.Stat1RowCount,
 			ts.PKStat1,
+			ts.PKStat4,
+			ts.PKDesc,
 			len(ts.PKColIndices),
 			true,
 			false,
@@ -1416,6 +1473,9 @@ func selectBestWithoutRowIDCore(
 			len(whereCols) > 0,
 			pkEqCount,
 			pkHasRange,
+			hasPKConc,
+			pkPref,
+			pkRng,
 		)
 	}
 
@@ -1437,9 +1497,12 @@ func selectBestWithoutRowIDCore(
 			continue
 		}
 		covers := indexCoversColumns(ts, idx, whereCols)
-		cost := estimateStat1CandidateCost(
+		cPref, cRng, hasConc := tryExtractConcreteIndexStat4Bounds(ts, idx, eqCount, useRange, concretePreds)
+		cost := estimateCandidateCostWithStat4(
 			ts.Stat1RowCount,
 			idx.Stat1,
+			idx.Stat4,
+			stat4IndexSortDesc(ts, idx),
 			len(idx.ColIndices),
 			idx.Unique,
 			idx.IsPartial,
@@ -1447,6 +1510,9 @@ func selectBestWithoutRowIDCore(
 			covers,
 			eqCount,
 			useRange,
+			hasConc,
+			cPref,
+			cRng,
 		)
 		if bestOrd < 0 || cost < bestIdxCost {
 			bestOrd = i
@@ -1483,6 +1549,7 @@ func chooseBestWithoutRowIDPlan(
 		func(sig string) bool { return preds.rangeByExpr[sig] != nil },
 		alias,
 		where,
+		&preds,
 	)
 	if usePK || ord < 0 {
 		return usePK, nil, nil, nil
@@ -1503,6 +1570,21 @@ func chooseBestExplainWithoutRowIDPlan(
 	alias string,
 	where Expr,
 ) (usePK bool, bestIdx *indexSchema, bestEqCount int, bestRange *explainRangeFlags) {
+	return chooseBestExplainWithoutRowIDPlanWithStat4(ts, pkEqCount, pkRange, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, nil)
+}
+
+func chooseBestExplainWithoutRowIDPlanWithStat4(
+	ts *tableSchema,
+	pkEqCount int,
+	pkRange *explainRangeFlags,
+	eqCols map[int]bool,
+	rangeCols map[int]*explainRangeFlags,
+	eqExprs map[string]bool,
+	rangeExprs map[string]*explainRangeFlags,
+	alias string,
+	where Expr,
+	concretePreds *tableIndexPredicates,
+) (usePK bool, bestIdx *indexSchema, bestEqCount int, bestRange *explainRangeFlags) {
 	usePK, ord, eqCount, useRange := selectBestWithoutRowIDCore(
 		ts,
 		pkEqCount,
@@ -1513,6 +1595,7 @@ func chooseBestExplainWithoutRowIDPlan(
 		func(sig string) bool { return rangeExprs[sig] != nil },
 		alias,
 		where,
+		concretePreds,
 	)
 	if usePK || ord < 0 {
 		return usePK, nil, 0, nil

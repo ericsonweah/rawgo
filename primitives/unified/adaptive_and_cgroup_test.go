@@ -646,6 +646,128 @@ func TestSubprocessCgroupV2GracefulDegradationWithPortableIsolation(t *testing.T
 	}
 }
 
+func TestSubprocessCgroupV2EventsThrottleProbeAndCgroupKill(t *testing.T) {
+	mountRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(mountRoot, "cgroup.controllers"), []byte("cpu memory pids\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(cgroup.controllers): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(mountRoot, "cgroup.subtree_control"), []byte(""), 0o644); err != nil {
+		t.Fatalf("WriteFile(cgroup.subtree_control): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(mountRoot, "cgroup.kill"), []byte("0"), 0o644); err != nil {
+		t.Fatalf("WriteFile(cgroup.kill): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(mountRoot, "cgroup.procs"), []byte(""), 0o644); err != nil {
+		t.Fatalf("WriteFile(cgroup.procs): %v", err)
+	}
+
+	probe := ProbeLinuxCgroupV2Hierarchy(mountRoot)
+	if !probe.Available || !probe.DelegatedWritable || !probe.CgroupKillSupported || len(probe.Controllers) != 3 {
+		t.Fatalf("unexpected ProbeLinuxCgroupV2Hierarchy result: %+v", probe)
+	}
+
+	// Pre-create slice subtree_control so top-down delegation writes +memory +cpu +pids before leaf creation.
+	sliceDir := filepath.Join(mountRoot, "rawgo.slice")
+	if err := os.MkdirAll(sliceDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(sliceDir): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sliceDir, "cgroup.subtree_control"), []byte(""), 0o644); err != nil {
+		t.Fatalf("WriteFile(slice subtree_control): %v", err)
+	}
+
+	cfg := newIsolatedSubprocessTestConfig(SubprocessResourceProfile{
+		IsolateProcessGroup: true,
+		IsolateTempDir:      true,
+		CgroupV2: &SubprocessCgroupV2Config{
+			MountRoot:         mountRoot,
+			SlicePath:         "rawgo.slice/workers",
+			MemoryHighBytes:   48 << 20,
+			MemoryMaxBytes:    64 << 20,
+			MemorySwapMaxZero: true,
+			CPUQuotaMicros:    40000,
+			CPUPeriodMicros:   100000,
+			PidsMax:           24,
+			StrictEnforce:     true,
+		},
+	})
+	cfg.MaxWorkers = 1
+	cfg.PrewarmWorkers = 1
+	cfg.TaskTimeout = 80 * time.Millisecond
+	cfg.GracePeriod = 20 * time.Millisecond
+
+	pool, err := NewSubprocessExecutionPool(cfg)
+	if err != nil {
+		t.Fatalf("NewSubprocessExecutionPool: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := pool.Start(ctx); err != nil {
+		t.Fatalf("pool.Start: %v", err)
+	}
+	defer pool.Close()
+
+	// Verify parent slice received "+memory +cpu +pids" delegation.
+	gotSubtree, err := os.ReadFile(filepath.Join(sliceDir, "cgroup.subtree_control"))
+	if err != nil || string(gotSubtree) != "+memory +cpu +pids" {
+		t.Fatalf("expected parent slice cgroup.subtree_control='+memory +cpu +pids', got %q (err=%v)", string(gotSubtree), err)
+	}
+
+	leafDir := pool.Snapshot().ResourceTelemetry.CgroupLeafDir
+	gotMemHigh, err := os.ReadFile(filepath.Join(leafDir, "memory.high"))
+	if err != nil || strings.TrimSpace(string(gotMemHigh)) != strconv.FormatInt(48<<20, 10) {
+		t.Fatalf("expected memory.high=%d, got %q (err=%v)", 48<<20, string(gotMemHigh), err)
+	}
+
+	// Seed synthetic kernel pressure/OOM/CPU throttle files and cgroup.kill in the live worker leaf.
+	_ = os.WriteFile(filepath.Join(leafDir, "memory.peak"), []byte("50331648\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(leafDir, "memory.events"), []byte("low 0\nhigh 5\nmax 2\noom 1\noom_kill 1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(leafDir, "cpu.stat"), []byte("usage_usec 184200\nuser_usec 120000\nsystem_usec 64200\nnr_periods 40\nnr_throttled 7\nthrottled_usec 95000\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(leafDir, "pids.events"), []byte("max 3\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(leafDir, "cgroup.kill"), []byte("0"), 0o644)
+
+	liveStats := pool.WorkerResourceStats()
+	if len(liveStats) != 1 || liveStats[0].CgroupOOMKillEvents != 1 || liveStats[0].CgroupCPUThrottledPeriods != 7 || liveStats[0].CgroupPidsMaxEvents != 3 {
+		t.Fatalf("unexpected live WorkerResourceStats: %+v", liveStats)
+	}
+
+	// Trigger a non-cooperative worker spin timeout so killAndReapProcessGroupWorker invokes cgroup.kill + SIGKILL.
+	tCtx, tCancel := context.WithTimeout(ctx, 60*time.Millisecond)
+	_, execErr := pool.Execute(tCtx, "tempdir_and_spin", nil)
+	tCancel()
+	if execErr == nil {
+		t.Fatalf("expected timeout error from tempdir_and_spin")
+	}
+
+	postSnap := pool.Snapshot()
+	rt := postSnap.ResourceTelemetry
+	if rt.CgroupOOMKillsTotal != 1 || rt.CgroupMemoryHighEventsTotal != 5 || rt.CgroupMemoryMaxEventsTotal != 2 ||
+		rt.CgroupCPUUsageMicrosTotal != 184200 || rt.CgroupCPUThrottledPeriodsTotal != 7 ||
+		rt.CgroupCPUThrottledMicrosTotal != 95000 || rt.CgroupPidsMaxEventsTotal != 3 || rt.CgroupKillsTotal != 1 {
+		t.Fatalf("unexpected cumulative cgroup v2 ResourceTelemetry: %+v", rt)
+	}
+	reaped, ok := pool.LastReapedWorkerStats()
+	if !ok || !reaped.CgroupKillUsed || reaped.CgroupOOMKillEvents != 1 || reaped.CgroupCPUThrottledMicros != 95000 {
+		t.Fatalf("unexpected LastReapedWorkerStats: ok=%v stats=%+v", ok, reaped)
+	}
+}
+
+func BenchmarkProbeAndParseCgroupV2Telemetry(b *testing.B) {
+	leafDir := b.TempDir()
+	_ = os.WriteFile(filepath.Join(leafDir, "memory.peak"), []byte("33554432\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(leafDir, "memory.events"), []byte("low 0\nhigh 4\nmax 1\noom 0\noom_kill 0\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(leafDir, "cpu.stat"), []byte("usage_usec 94000\nnr_throttled 2\nthrottled_usec 12000\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(leafDir, "pids.events"), []byte("max 0\n"), 0o644)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		m := readCgroupLeafMetrics(leafDir)
+		if m.MemoryPeakBytes != 33554432 || m.CPUThrottledPeriods != 2 {
+			b.Fatalf("unexpected metrics: %+v", m)
+		}
+	}
+}
+
 func BenchmarkAdaptiveConcurrencyVegasAcquireRelease(b *testing.B) {
 	lim := NewAdaptiveConcurrencyLimiter(AdaptiveConcurrencyConfig{
 		Algorithm:    AlgorithmVegas,

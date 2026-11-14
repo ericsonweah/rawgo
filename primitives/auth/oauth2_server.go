@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -279,9 +281,19 @@ type OAuth2ServerConfig struct {
 	InitialRegistrationToken              string
 	DynamicClientMaxCount                 int
 	RequireSignedRequestObject            bool
+	RequireEncryptedRequestObject         bool
+	RequestObjectEncryptionKeys           []JWEKeyMaterial
 	DisableRequestObject                  bool
 	AuthorizationDetailsTypesSupported    []string
 	AuthorizationDetailValidator          func(AuthorizationDetail) error
+	CredentialSigningKey                  any
+	CredentialSigningKID                  string
+	CredentialSigningAlg                  string
+	CredentialNonceTTL                    time.Duration
+	CredentialTTL                         time.Duration
+	CredentialConfigurations              map[string]OpenID4VCICredentialConfiguration
+	CredentialClaimsResolver              CredentialClaimsResolver
+	RequireCredentialRAR                  bool
 	Clients                               []OAuthClientConfig
 	Clock                                 func() time.Time
 }
@@ -492,6 +504,9 @@ type OAuth2Server struct {
 	dpopReplayCache       *DPoPReplayCache
 	clientAssertionReplay *DPoPReplayCache
 	jarReplayCache        *DPoPReplayCache
+	credentialSigner      any
+	credentialAlg         string
+	credentialPubJWK      map[string]any
 
 	mu                   sync.RWMutex
 	clients              map[string]OAuthClientConfig
@@ -504,6 +519,8 @@ type OAuth2Server struct {
 	deviceOrder          []string
 	cibaByHash           map[string]*cibaAuthRecord
 	cibaOrder            []string
+	cNonces              map[string]time.Time
+	cNonceOrder          []string
 	accessByJTI          map[string]*accessTokenRecord
 	accessByHash         map[string]string // sha256(rawToken) -> JTI
 	refreshByHash        map[string]*refreshTokenRecord
@@ -577,12 +594,71 @@ func NewOAuth2Server(cfg OAuth2ServerConfig) (*OAuth2Server, error) {
 	if cfg.DynamicClientMaxCount <= 0 {
 		cfg.DynamicClientMaxCount = 4096
 	}
+	if cfg.CredentialNonceTTL <= 0 {
+		cfg.CredentialNonceTTL = 5 * time.Minute
+	}
+	if cfg.CredentialTTL <= 0 {
+		cfg.CredentialTTL = 24 * time.Hour
+	}
 	if cfg.Clock == nil {
 		cfg.Clock = func() time.Time { return time.Now().UTC() }
 	}
 	hasher := cfg.Hasher
 	if hasher == nil {
 		hasher = DefaultPasswordHasher()
+	}
+
+	if cfg.RequireEncryptedRequestObject && len(cfg.RequestObjectEncryptionKeys) == 0 {
+		return nil, errors.New("auth: OAuth2Server RequireEncryptedRequestObject requires at least one RequestObjectEncryptionKey")
+	}
+	if len(cfg.RequestObjectEncryptionKeys) > 0 {
+		clonedEncKeys := make([]JWEKeyMaterial, len(cfg.RequestObjectEncryptionKeys))
+		for i, k := range cfg.RequestObjectEncryptionKeys {
+			cp := k.Clone()
+			if strings.TrimSpace(cp.Alg) == "dir" {
+				if len(cp.AllowDirectCEK) != 32 {
+					return nil, ErrInvalidJWE
+				}
+			} else {
+				if cp.RSAPrivateKey == nil && cp.ECDHPrivateKey == nil {
+					return nil, ErrInvalidJWE
+				}
+				if _, err := cp.PublicJWK(); err != nil {
+					return nil, err
+				}
+			}
+			clonedEncKeys[i] = cp
+		}
+		cfg.RequestObjectEncryptionKeys = clonedEncKeys
+	}
+
+	var credSigner any
+	var credAlg string
+	var credPubJWK map[string]any
+	if cfg.CredentialSigningKey != nil {
+		resolvedAlg, err := resolveAsymmetricSigningAlg(cfg.CredentialSigningKey, cfg.CredentialSigningAlg)
+		if err != nil {
+			return nil, err
+		}
+		pubJWK, _, err := publicJWKFromSignerOrVerifier(cfg.CredentialSigningKey, cfg.CredentialSigningKID)
+		if err != nil {
+			return nil, err
+		}
+		credSigner = cfg.CredentialSigningKey
+		credAlg = resolvedAlg
+		credPubJWK = pubJWK
+	} else {
+		genKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		pubJWK, resolvedAlg, err := publicJWKFromSignerOrVerifier(genKey, cfg.CredentialSigningKID)
+		if err != nil {
+			return nil, err
+		}
+		credSigner = genKey
+		credAlg = resolvedAlg
+		credPubJWK = pubJWK
 	}
 
 	var key []byte
@@ -619,12 +695,16 @@ func NewOAuth2Server(cfg OAuth2ServerConfig) (*OAuth2Server, error) {
 		dpopReplayCache:       NewDPoPReplayCache(cfg.DPoPReplayCacheSize),
 		clientAssertionReplay: NewDPoPReplayCache(cfg.DPoPReplayCacheSize),
 		jarReplayCache:        NewDPoPReplayCache(cfg.DPoPReplayCacheSize),
+		credentialSigner:      credSigner,
+		credentialAlg:         credAlg,
+		credentialPubJWK:      credPubJWK,
 		clients:               make(map[string]OAuthClientConfig, len(cfg.Clients)),
 		authCodes:             make(map[string]*authCodeRecord),
 		parTickets:            make(map[string]*parTicketRecord),
 		deviceByHash:          make(map[string]*deviceCodeRecord),
 		deviceHashByUserCode:  make(map[string]string),
 		cibaByHash:            make(map[string]*cibaAuthRecord),
+		cNonces:               make(map[string]time.Time),
 		accessByJTI:           make(map[string]*accessTokenRecord),
 		accessByHash:          make(map[string]string),
 		refreshByHash:         make(map[string]*refreshTokenRecord),
@@ -793,7 +873,7 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 		return nil, ErrUnauthorizedClient
 	}
 
-	requireSigned := s.cfg.RequireSignedRequestObject || cl.RequireSignedRequestObject
+	requireSigned := s.cfg.RequireSignedRequestObject || s.cfg.RequireEncryptedRequestObject || cl.RequireSignedRequestObject
 
 	now := s.now()
 	var (
@@ -2350,7 +2430,7 @@ func (s *OAuth2Server) AuthorizeHandler() http.Handler {
 			writeAuthError(w, r, http.StatusUnauthorized, ErrUnauthenticated)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 		_ = r.ParseForm()
 
 		if len(r.Form["request"]) > 1 {
@@ -2563,13 +2643,15 @@ func (s *OAuth2Server) IntrospectHandler() http.Handler {
 	})
 }
 
-// Handler returns a composite http.Handler routing OIDC/RFC 8414 discovery, /oauth/authorize, /oauth/token,
-// /oauth/revoke, /oauth/introspect, /oauth/par, /oauth/device_authorization, /oauth/device/verify,
-// /oauth/bc-authorize, /oauth/ciba/verify, /oauth/register, and /oauth/userinfo.
+// Handler returns a composite http.Handler routing OIDC/RFC 8414 discovery, JWKS, OpenID4VCI metadata/nonce/credential,
+// /oauth/authorize, /oauth/token, /oauth/revoke, /oauth/introspect, /oauth/par, /oauth/device_authorization,
+// /oauth/device/verify, /oauth/bc-authorize, /oauth/ciba/verify, /oauth/register, and /oauth/userinfo.
 func (s *OAuth2Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/.well-known/openid-configuration", s.DiscoveryHandler())
 	mux.Handle("/.well-known/oauth-authorization-server", s.DiscoveryHandler())
+	mux.Handle("/.well-known/jwks.json", s.JWKSHandler())
+	mux.Handle("/.well-known/openid-credential-issuer", s.CredentialIssuerMetadataHandler())
 	mux.Handle("/oauth/authorize", s.AuthorizeHandler())
 	mux.Handle("/oauth/token", s.TokenHandler())
 	mux.Handle("/oauth/revoke", s.RevokeHandler())
@@ -2581,6 +2663,8 @@ func (s *OAuth2Server) Handler() http.Handler {
 	mux.Handle("/oauth/ciba/verify", s.BackchannelVerificationHandler())
 	mux.Handle("/oauth/register", s.DynamicClientRegistrationHandler())
 	mux.Handle("/oauth/userinfo", s.UserInfoHandler())
+	mux.Handle("/oauth/nonce", s.CredentialNonceHandler())
+	mux.Handle("/oauth/credential", s.CredentialHandler())
 	return mux
 }
 

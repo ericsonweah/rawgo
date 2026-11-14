@@ -577,7 +577,7 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 		Name:       "@rawgo/frontend",
 		Kind:       "frontend",
 		ModulePath: "@rawgo/frontend",
-		Version:    "v1.5.0",
+		Version:    "v1.6.0",
 		FileCount:  feFiles,
 		TreeSHA256: feDigest,
 	})
@@ -762,7 +762,7 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 		MVCVersion:             mvcVer,
 		LocalReplacesStripped:  opts.StripLocalReplaces,
 		StarterTemplates:       starterTemplates,
-		FrontendPackages:       []string{"@rawgo/frontend@1.5.0", "@rawgo/reactive@2.2.0"},
+		FrontendPackages:       []string{"@rawgo/frontend@1.6.0", "@rawgo/reactive@2.2.0"},
 		VerifiedIsolatedBuilds: opts.RunVerify,
 		VerifiedPostTagProxy:   verifiedPostTagProxy,
 		TagPlan:                tagPlan,
@@ -772,7 +772,7 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 			"spdx_license":         "MIT",
 			"copyright_holder":     "Copyright (c) 2026 Ericson Weah",
 			"git_tag_convention":   "Two-phase multi-module tags: primitives/<name>/vX.Y.Z (Phase 1) -> mvc/" + mvcVer + " (Phase 2)",
-			"frontend_npm_scope":   "@rawgo/frontend@1.5.0 and @rawgo/reactive@2.2.0 staged locally under MIT license",
+			"frontend_npm_scope":   "@rawgo/frontend@1.6.0 and @rawgo/reactive@2.2.0 staged locally under MIT license",
 		},
 		UnresolvedPublicMetadata: map[string]string{
 			"remote_git_push":      "DEFERRED BY USER POLICY: local two-phase Git tags and staged artifacts only; do not git push to origin without explicit push command",

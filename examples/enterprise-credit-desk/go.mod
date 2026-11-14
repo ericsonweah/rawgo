@@ -7,13 +7,13 @@ require (
 	github.com/ericsonweah/rawgo/primitives/access v0.2.0
 	github.com/ericsonweah/rawgo/primitives/config v0.1.0
 	github.com/ericsonweah/rawgo/primitives/gaussquad v0.2.0
-	github.com/ericsonweah/rawgo/primitives/ledger v0.4.0
+	github.com/ericsonweah/rawgo/primitives/ledger v0.5.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sim v0.2.0
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0
 	github.com/ericsonweah/rawgo/primitives/tensor v0.2.0
-	github.com/ericsonweah/rawgo/primitives/unified v0.6.0
+	github.com/ericsonweah/rawgo/primitives/unified v0.7.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
@@ -32,7 +32,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/arnoldi v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/assets v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/auction v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/auth v0.6.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auth v0.7.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/automata v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/baumwelch v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/bch v0.1.0 // indirect
@@ -261,7 +261,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/spectral v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sph v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sql v0.3.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.7.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.8.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sqp v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/stm v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/stoerwagner v0.1.0 // indirect

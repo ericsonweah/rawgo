@@ -646,16 +646,25 @@ func parseSubprocessRLimitsEnv(raw string) (SubprocessResourceProfile, error) {
 // SubprocessResourceTelemetry exposes OS capability disclosures and cumulative reaped-worker
 // rusage, isolation, and Linux cgroup v2 telemetry for a SubprocessExecutionPool.
 type SubprocessResourceTelemetry struct {
-	ProcessGroupSupported  bool   `json:"process_group_supported"`
-	RLimitSupported        bool   `json:"rlimit_supported"`
-	TotalUserCPUMicros     uint64 `json:"total_user_cpu_micros"`
-	TotalSystemCPUMicros   uint64 `json:"total_system_cpu_micros"`
-	PeakWorkerMaxRSSBytes  uint64 `json:"peak_worker_max_rss_bytes"`
-	ProcessGroupKillsTotal uint64 `json:"process_group_kills_total"`
-	CleanedTempDirsTotal   uint64 `json:"cleaned_temp_dirs_total"`
-	CgroupApplied          bool   `json:"cgroup_applied"`
-	CgroupLeafDir          string `json:"cgroup_leaf_dir,omitempty"`
-	CgroupMemoryPeakBytes  int64  `json:"cgroup_memory_peak_bytes,omitempty"`
+	ProcessGroupSupported         bool   `json:"process_group_supported"`
+	RLimitSupported               bool   `json:"rlimit_supported"`
+	TotalUserCPUMicros            uint64 `json:"total_user_cpu_micros"`
+	TotalSystemCPUMicros          uint64 `json:"total_system_cpu_micros"`
+	PeakWorkerMaxRSSBytes         uint64 `json:"peak_worker_max_rss_bytes"`
+	ProcessGroupKillsTotal        uint64 `json:"process_group_kills_total"`
+	CleanedTempDirsTotal          uint64 `json:"cleaned_temp_dirs_total"`
+	CgroupApplied                 bool   `json:"cgroup_applied"`
+	CgroupLeafDir                 string `json:"cgroup_leaf_dir,omitempty"`
+	CgroupMemoryPeakBytes         int64  `json:"cgroup_memory_peak_bytes,omitempty"`
+	CgroupMemoryHighEventsTotal   uint64 `json:"cgroup_memory_high_events_total,omitempty"`
+	CgroupMemoryMaxEventsTotal    uint64 `json:"cgroup_memory_max_events_total,omitempty"`
+	CgroupOOMEventsTotal          uint64 `json:"cgroup_oom_events_total,omitempty"`
+	CgroupOOMKillsTotal           uint64 `json:"cgroup_oom_kills_total,omitempty"`
+	CgroupCPUUsageMicrosTotal     uint64 `json:"cgroup_cpu_usage_micros_total,omitempty"`
+	CgroupCPUThrottledPeriodsTotal uint64 `json:"cgroup_cpu_throttled_periods_total,omitempty"`
+	CgroupCPUThrottledMicrosTotal uint64 `json:"cgroup_cpu_throttled_micros_total,omitempty"`
+	CgroupPidsMaxEventsTotal      uint64 `json:"cgroup_pids_max_events_total,omitempty"`
+	CgroupKillsTotal              uint64 `json:"cgroup_kills_total,omitempty"`
 }
 
 // SubprocessPoolConfig configures bounded out-of-process worker supervision, environment
@@ -978,29 +987,32 @@ type exitErrBox struct {
 }
 
 type subprocessWorker struct {
-	id               uint64
-	pid              int
-	pgid             int
-	tempDir          string
-	cgroupApplied    bool
-	cgroupLeafDir    string
-	cgroupMemoryPeak atomic.Int64
-	cmd              *exec.Cmd
-	stdinW           *os.File
-	stdoutR          *os.File
-	stderr           *boundedStderrBuffer
-	reqCh            chan subprocessTaskReq
-	resCh            chan subprocessTaskRes
-	stopCh           chan struct{}
-	waitDone         chan struct{}
-	exited           atomic.Bool
-	killingGroup     atomic.Bool
-	exitErr          atomic.Pointer[exitErrBox]
-	tasksCompleted   uint64
+	id                uint64
+	pid               int
+	pgid              int
+	tempDir           string
+	cgroupApplied     bool
+	cgroupLeafDir     string
+	cgroupMemoryPeak  atomic.Int64
+	cgroupLeafMetrics atomic.Pointer[CgroupV2LeafMetrics]
+	cgroupKillUsed    atomic.Bool
+	cmd               *exec.Cmd
+	stdinW            *os.File
+	stdoutR           *os.File
+	stderr            *boundedStderrBuffer
+	reqCh             chan subprocessTaskReq
+	resCh             chan subprocessTaskRes
+	stopCh            chan struct{}
+	waitDone          chan struct{}
+	exited            atomic.Bool
+	killingGroup      atomic.Bool
+	exitErr           atomic.Pointer[exitErrBox]
+	tasksCompleted    uint64
 
 	stopOnce        sync.Once
 	closeStdinOnce  sync.Once
 	pgKillOnce      sync.Once
+	cgroupKillOnce  sync.Once
 	cleanTempOnce   sync.Once
 	cleanCgroupOnce sync.Once
 }
@@ -1061,16 +1073,58 @@ func (w *subprocessWorker) cleanupTempDir(p *SubprocessExecutionPool) {
 	}
 }
 
+func (w *subprocessWorker) tryCgroupKill(p *SubprocessExecutionPool) {
+	if w == nil || !w.cgroupApplied || w.cgroupLeafDir == "" {
+		return
+	}
+	w.cgroupKillOnce.Do(func() {
+		if killSubprocessWorkerCgroupV2(w.cgroupLeafDir) {
+			w.cgroupKillUsed.Store(true)
+			if p != nil {
+				p.cgroupKillsTotal.Add(1)
+			}
+		}
+	})
+}
+
 func (w *subprocessWorker) cleanupCgroup(p *SubprocessExecutionPool) {
 	if w == nil || !w.cgroupApplied || w.cgroupLeafDir == "" {
 		return
 	}
 	w.cleanCgroupOnce.Do(func() {
-		peak := teardownSubprocessWorkerCgroupV2(w.cgroupLeafDir)
-		if peak > 0 {
-			w.cgroupMemoryPeak.Store(peak)
+		metrics := teardownSubprocessWorkerCgroupV2(w.cgroupLeafDir)
+		cpMetrics := metrics
+		w.cgroupLeafMetrics.Store(&cpMetrics)
+		if metrics.MemoryPeakBytes > 0 {
+			w.cgroupMemoryPeak.Store(metrics.MemoryPeakBytes)
 			if p != nil {
-				p.updateCgroupMemoryPeak(peak)
+				p.updateCgroupMemoryPeak(metrics.MemoryPeakBytes)
+			}
+		}
+		if p != nil {
+			if metrics.MemoryHighEvents > 0 {
+				p.cgroupMemoryHighEventsTotal.Add(metrics.MemoryHighEvents)
+			}
+			if metrics.MemoryMaxEvents > 0 {
+				p.cgroupMemoryMaxEventsTotal.Add(metrics.MemoryMaxEvents)
+			}
+			if metrics.OOMEvents > 0 {
+				p.cgroupOOMEventsTotal.Add(metrics.OOMEvents)
+			}
+			if metrics.OOMKillEvents > 0 {
+				p.cgroupOOMKillsTotal.Add(metrics.OOMKillEvents)
+			}
+			if metrics.CPUUsageMicros > 0 {
+				p.cgroupCPUUsageMicrosTotal.Add(metrics.CPUUsageMicros)
+			}
+			if metrics.CPUThrottledPeriods > 0 {
+				p.cgroupCPUThrottledPeriodsTotal.Add(metrics.CPUThrottledPeriods)
+			}
+			if metrics.CPUThrottledMicros > 0 {
+				p.cgroupCPUThrottledMicrosTotal.Add(metrics.CPUThrottledMicros)
+			}
+			if metrics.PidsMaxEvents > 0 {
+				p.cgroupPidsMaxEventsTotal.Add(metrics.PidsMaxEvents)
 			}
 		}
 	})
@@ -1121,15 +1175,24 @@ type SubprocessExecutionPool struct {
 	recycledWorkers atomic.Uint64
 	spawnedWorkers  atomic.Uint64
 
-	totalUserCPUMicros     atomic.Uint64
-	totalSystemCPUMicros   atomic.Uint64
-	peakWorkerMaxRSSBytes  atomic.Uint64
-	processGroupKillsTotal atomic.Uint64
-	cleanedTempDirsTotal   atomic.Uint64
-	cgroupApplied          atomic.Bool
-	cgroupMemoryPeakBytes  atomic.Int64
-	lastCgroupLeafDir      atomic.Pointer[string]
-	lastReapedWorkerStats  atomic.Pointer[SubprocessWorkerResourceStats]
+	totalUserCPUMicros             atomic.Uint64
+	totalSystemCPUMicros           atomic.Uint64
+	peakWorkerMaxRSSBytes          atomic.Uint64
+	processGroupKillsTotal         atomic.Uint64
+	cleanedTempDirsTotal           atomic.Uint64
+	cgroupApplied                  atomic.Bool
+	cgroupMemoryPeakBytes          atomic.Int64
+	cgroupMemoryHighEventsTotal    atomic.Uint64
+	cgroupMemoryMaxEventsTotal     atomic.Uint64
+	cgroupOOMEventsTotal           atomic.Uint64
+	cgroupOOMKillsTotal            atomic.Uint64
+	cgroupCPUUsageMicrosTotal      atomic.Uint64
+	cgroupCPUThrottledPeriodsTotal atomic.Uint64
+	cgroupCPUThrottledMicrosTotal  atomic.Uint64
+	cgroupPidsMaxEventsTotal       atomic.Uint64
+	cgroupKillsTotal               atomic.Uint64
+	lastCgroupLeafDir              atomic.Pointer[string]
+	lastReapedWorkerStats          atomic.Pointer[SubprocessWorkerResourceStats]
 
 	lastStderr atomic.Pointer[string]
 }
@@ -1217,16 +1280,25 @@ func (p *SubprocessExecutionPool) Snapshot() SubprocessPoolSnapshot {
 		SpawnedWorkers:  p.spawnedWorkers.Load(),
 		ResourceProfile: rp,
 		ResourceTelemetry: SubprocessResourceTelemetry{
-			ProcessGroupSupported:  subprocessProcessGroupSupported(),
-			RLimitSupported:        subprocessRLimitSupported(),
-			TotalUserCPUMicros:     p.totalUserCPUMicros.Load(),
-			TotalSystemCPUMicros:   p.totalSystemCPUMicros.Load(),
-			PeakWorkerMaxRSSBytes:  p.peakWorkerMaxRSSBytes.Load(),
-			ProcessGroupKillsTotal: p.processGroupKillsTotal.Load(),
-			CleanedTempDirsTotal:   p.cleanedTempDirsTotal.Load(),
-			CgroupApplied:          p.cgroupApplied.Load(),
-			CgroupLeafDir:          cgroupLeaf,
-			CgroupMemoryPeakBytes:  cgroupPeak,
+			ProcessGroupSupported:          subprocessProcessGroupSupported(),
+			RLimitSupported:                subprocessRLimitSupported(),
+			TotalUserCPUMicros:             p.totalUserCPUMicros.Load(),
+			TotalSystemCPUMicros:           p.totalSystemCPUMicros.Load(),
+			PeakWorkerMaxRSSBytes:          p.peakWorkerMaxRSSBytes.Load(),
+			ProcessGroupKillsTotal:         p.processGroupKillsTotal.Load(),
+			CleanedTempDirsTotal:           p.cleanedTempDirsTotal.Load(),
+			CgroupApplied:                  p.cgroupApplied.Load(),
+			CgroupLeafDir:                  cgroupLeaf,
+			CgroupMemoryPeakBytes:          cgroupPeak,
+			CgroupMemoryHighEventsTotal:    p.cgroupMemoryHighEventsTotal.Load(),
+			CgroupMemoryMaxEventsTotal:     p.cgroupMemoryMaxEventsTotal.Load(),
+			CgroupOOMEventsTotal:           p.cgroupOOMEventsTotal.Load(),
+			CgroupOOMKillsTotal:            p.cgroupOOMKillsTotal.Load(),
+			CgroupCPUUsageMicrosTotal:      p.cgroupCPUUsageMicrosTotal.Load(),
+			CgroupCPUThrottledPeriodsTotal: p.cgroupCPUThrottledPeriodsTotal.Load(),
+			CgroupCPUThrottledMicrosTotal:  p.cgroupCPUThrottledMicrosTotal.Load(),
+			CgroupPidsMaxEventsTotal:       p.cgroupPidsMaxEventsTotal.Load(),
+			CgroupKillsTotal:               p.cgroupKillsTotal.Load(),
 		},
 	}
 }
@@ -1245,18 +1317,31 @@ func (p *SubprocessExecutionPool) WorkerResourceStats() []SubprocessWorkerResour
 
 	out := make([]SubprocessWorkerResourceStats, 0, len(workers))
 	for _, w := range workers {
+		var liveMetrics CgroupV2LeafMetrics
+		if w.cgroupApplied && w.cgroupLeafDir != "" {
+			liveMetrics = readCgroupLeafMetrics(w.cgroupLeafDir)
+		}
 		peak := w.cgroupMemoryPeak.Load()
-		if peak == 0 && w.cgroupApplied && w.cgroupLeafDir != "" {
-			peak = readCgroupMemoryPeakBytes(w.cgroupLeafDir)
+		if liveMetrics.MemoryPeakBytes > peak {
+			peak = liveMetrics.MemoryPeakBytes
 		}
 		out = append(out, SubprocessWorkerResourceStats{
-			WorkerID:              w.id,
-			PID:                   w.pid,
-			PGID:                  w.pgid,
-			TempDir:               w.tempDir,
-			CgroupApplied:         w.cgroupApplied,
-			CgroupLeafDir:         w.cgroupLeafDir,
-			CgroupMemoryPeakBytes: peak,
+			WorkerID:                  w.id,
+			PID:                       w.pid,
+			PGID:                      w.pgid,
+			TempDir:                   w.tempDir,
+			CgroupApplied:             w.cgroupApplied,
+			CgroupLeafDir:             w.cgroupLeafDir,
+			CgroupMemoryPeakBytes:     peak,
+			CgroupMemoryHighEvents:    liveMetrics.MemoryHighEvents,
+			CgroupMemoryMaxEvents:     liveMetrics.MemoryMaxEvents,
+			CgroupOOMEvents:           liveMetrics.OOMEvents,
+			CgroupOOMKillEvents:       liveMetrics.OOMKillEvents,
+			CgroupCPUUsageMicros:      liveMetrics.CPUUsageMicros,
+			CgroupCPUThrottledPeriods: liveMetrics.CPUThrottledPeriods,
+			CgroupCPUThrottledMicros:  liveMetrics.CPUThrottledMicros,
+			CgroupPidsMaxEvents:       liveMetrics.PidsMaxEvents,
+			CgroupKillUsed:            w.cgroupKillUsed.Load(),
 		})
 	}
 	return out
@@ -1970,17 +2055,30 @@ func (p *SubprocessExecutionPool) spawnWorkerHoldingProcSem() (*subprocessWorker
 		}
 		w.cleanupCgroup(p)
 		w.cleanupTempDir(p)
+		var leafMetrics CgroupV2LeafMetrics
+		if mp := w.cgroupLeafMetrics.Load(); mp != nil {
+			leafMetrics = *mp
+		}
 		reapedStats := SubprocessWorkerResourceStats{
-			WorkerID:              w.id,
-			PID:                   w.pid,
-			PGID:                  w.pgid,
-			TempDir:               w.tempDir,
-			UserCPUMicros:         uMicros,
-			SystemCPUMicros:       sMicros,
-			MaxRSSBytes:           rssBytes,
-			CgroupApplied:         w.cgroupApplied,
-			CgroupLeafDir:         w.cgroupLeafDir,
-			CgroupMemoryPeakBytes: w.cgroupMemoryPeak.Load(),
+			WorkerID:                  w.id,
+			PID:                       w.pid,
+			PGID:                      w.pgid,
+			TempDir:                   w.tempDir,
+			UserCPUMicros:             uMicros,
+			SystemCPUMicros:           sMicros,
+			MaxRSSBytes:               rssBytes,
+			CgroupApplied:             w.cgroupApplied,
+			CgroupLeafDir:             w.cgroupLeafDir,
+			CgroupMemoryPeakBytes:     w.cgroupMemoryPeak.Load(),
+			CgroupMemoryHighEvents:    leafMetrics.MemoryHighEvents,
+			CgroupMemoryMaxEvents:     leafMetrics.MemoryMaxEvents,
+			CgroupOOMEvents:           leafMetrics.OOMEvents,
+			CgroupOOMKillEvents:       leafMetrics.OOMKillEvents,
+			CgroupCPUUsageMicros:      leafMetrics.CPUUsageMicros,
+			CgroupCPUThrottledPeriods: leafMetrics.CPUThrottledPeriods,
+			CgroupCPUThrottledMicros:  leafMetrics.CPUThrottledMicros,
+			CgroupPidsMaxEvents:       leafMetrics.PidsMaxEvents,
+			CgroupKillUsed:            w.cgroupKillUsed.Load(),
 		}
 		p.lastReapedWorkerStats.Store(&reapedStats)
 		w.exitErr.Store(&exitErrBox{err: waitErr})
@@ -2187,8 +2285,9 @@ func (p *SubprocessExecutionPool) killAndReapProcessGroupWorker(w *subprocessWor
 		}
 	}
 
-	// Always sweep -pgid with SIGKILL (even if the direct worker already exited) so
-	// detached grandchild processes still holding pgid cannot survive as orphans.
+	// Trigger Linux 5.14+ atomic cgroup.kill (when present) and always sweep -pgid with SIGKILL
+	// so detached grandchild processes cannot survive as orphans.
+	w.tryCgroupKill(p)
 	_ = signalProcessGroupKill(w.pgid)
 	if w.cmd != nil && w.cmd.Process != nil {
 		_ = w.cmd.Process.Kill()
@@ -2243,6 +2342,7 @@ func (p *SubprocessExecutionPool) killAndReapWorker(w *subprocessWorker, gracePe
 		}
 	}
 
+	w.tryCgroupKill(p)
 	if w.cmd != nil && w.cmd.Process != nil {
 		_ = w.cmd.Process.Kill()
 	}

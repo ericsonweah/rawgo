@@ -2,13 +2,16 @@ package mvc
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/ericsonweah/rawgo/primitives/auth"
+	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 	"github.com/ericsonweah/rawgo/primitives/security"
 	"github.com/ericsonweah/rawgo/primitives/session"
 )
@@ -208,6 +211,15 @@ func (app *App) RequireStepUp(maxAge time.Duration) func(http.Handler) http.Hand
 	return auth.RequireStepUpMiddleware(maxAge, nil)
 }
 
+// BeginConditionalPasskeyLogin generates discoverable-credential WebAuthn request options wrapped with
+// `mediation: "conditional"` for autofill-assisted Passkey Conditional UI (`<input autocomplete="username webauthn">`).
+func (app *App) BeginConditionalPasskeyLogin(ctx context.Context, opts auth.PasskeyLoginOptions) (*auth.ConditionalPasskeyLoginOptionsJSON, error) {
+	if app == nil || app.Auth == nil {
+		return nil, auth.ErrStoreUnavailable
+	}
+	return app.Auth.BeginConditionalPasskeyLogin(ctx, opts)
+}
+
 // LoginWithPasskey verifies a WebAuthn assertion via app.Auth and establishes an authenticated
 // rawgo-session (rotating the session ID to prevent fixation).
 func (app *App) LoginWithPasskey(w http.ResponseWriter, r *http.Request, credentialJSON []byte, rememberMe bool) (*auth.LoginResult, error) {
@@ -227,6 +239,19 @@ func (app *App) LoginWithPasskey(w http.ResponseWriter, r *http.Request, credent
 		}
 	}
 	return res, nil
+}
+
+// LoginWithPasskeyWithExtensions verifies a WebAuthn assertion via app.Auth, establishes an authenticated
+// rawgo-session, and returns both the LoginResult and any validated WebAuthn Level 3 `prf` extension output.
+func (app *App) LoginWithPasskeyWithExtensions(w http.ResponseWriter, r *http.Request, credentialJSON []byte, rememberMe bool) (*auth.PasskeyLoginResult, error) {
+	res, err := app.LoginWithPasskey(w, r, credentialJSON, rememberMe)
+	if err != nil {
+		return nil, err
+	}
+	return &auth.PasskeyLoginResult{
+		Login: res,
+		PRF:   res.PasskeyPRF.Clone(),
+	}, nil
 }
 
 // CompleteOAuth2Callback completes a multi-provider OAuth 2.0 + PKCE SSO or account-linking callback
@@ -264,6 +289,51 @@ func (app *App) MountPasskeyAndOAuthRoutes(prefix string) {
 	app.Router.Post(base+"/passkeys/register/options", delegate).Name("auth.passkeys.register.options")
 	app.Router.Post(base+"/passkeys/register/verify", delegate).Name("auth.passkeys.register.verify")
 	app.Router.Post(base+"/passkeys/login/options", delegate).Name("auth.passkeys.login.options")
+	app.Router.Post(base+"/passkeys/login/conditional", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			TenantID         string `json:"tenant_id"`
+			UserVerification string `json:"user_verification"`
+			EnablePRF        bool   `json:"enable_prf"`
+			PRFEvalFirst     string `json:"prf_eval_first"`
+			PRFEvalSecond    string `json:"prf_eval_second"`
+		}
+		if r.ContentLength > 0 {
+			_ = json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req)
+		}
+		if r.URL.Query().Get("enable_prf") == "true" {
+			req.EnablePRF = true
+		}
+		var prfFirst, prfSecond []byte
+		if s := strings.TrimSpace(req.PRFEvalFirst); s != "" {
+			var decErr error
+			prfFirst, decErr = base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+			if decErr != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": auth.ErrWebAuthnPRFInvalid.Error()})
+				return
+			}
+		}
+		if s := strings.TrimSpace(req.PRFEvalSecond); s != "" {
+			var decErr error
+			prfSecond, decErr = base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+			if decErr != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": auth.ErrWebAuthnPRFInvalid.Error()})
+				return
+			}
+		}
+		condOpts, err := app.BeginConditionalPasskeyLogin(r.Context(), auth.PasskeyLoginOptions{
+			TenantID:         req.TenantID,
+			UserVerification: req.UserVerification,
+			EnablePRF:        req.EnablePRF,
+			PRFEvalFirst:     prfFirst,
+			PRFEvalSecond:    prfSecond,
+		})
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		_ = rawhttp.JSON(w, http.StatusOK, condOpts)
+	}).Name("auth.passkeys.login.conditional")
 	app.Router.Post(base+"/passkeys/login/verify", delegate).Name("auth.passkeys.login.verify")
 	app.Router.Get(base+"/passkeys", delegate).Name("auth.passkeys.list")
 	app.Router.Patch(base+"/passkeys/:credentialID", delegate).Name("auth.passkeys.rename")

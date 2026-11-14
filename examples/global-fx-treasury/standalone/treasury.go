@@ -4,10 +4,10 @@
 //
 // Both standalone.TreasuryServer and the mvc.App showcase in examples/global-fx-treasury/main.go
 // execute the exact same deterministic Nostro funding, multi-currency FX quotes, CLS-style atomic
-// Payment-versus-Payment (PvP) settlements, ISO 20022 pacs.009.001.08 XML generation, Herstatt
-// failure guardrails, mark-to-market revaluation, pure-Go SQLite v0.7.0 ANALYZE cost-based join
-// reordering + GROUPS window analytics, and Blade SSR/hydration templates so standalone↔MVC parity
-// is verified bit-for-bit.
+// Payment-versus-Payment (PvP) settlements, ISO 20022 pacs.009.001.08 / camt.053.001.08 / camt.054.001.08
+// flows, Nostro statement reconciliation, Basel III BCBS 248 intraday liquidity stress simulation,
+// pure-Go SQLite v0.8.0 sqlite_stat4 + AUTOMATIC COVERING INDEX + FTS5 NEAR/UNINDEXED analytics,
+// and Blade SSR/hydration templates so standalone↔MVC parity is verified bit-for-bit.
 package standalone
 
 import (
@@ -55,7 +55,7 @@ type TicketView struct {
 	CounterpartyBIC string `json:"counterpartyBIC"`
 }
 
-// CorridorAnalyticsRow captures a SQLite v0.7.0 multi-table join + GROUPS window analytics row.
+// CorridorAnalyticsRow captures a SQLite v0.8.0 multi-table join + GROUPS window analytics row.
 type CorridorAnalyticsRow struct {
 	DealID            int64  `json:"deal_id"`
 	Corridor          string `json:"corridor"`
@@ -64,24 +64,45 @@ type CorridorAnalyticsRow struct {
 	TierBand          int64  `json:"tier_band"`
 	SpreadPnLBps      int64  `json:"spread_pnl_bps"`
 	PeerBandPnLBpsSum int64  `json:"peer_band_pnl_bps_sum"`
+	SettlementCutoff  string `json:"settlement_cutoff,omitempty"`
 }
 
-// TreasuryBook holds the deterministic multi-currency FX Treasury state, ISO 20022 pacs.009 payloads,
-// zero-Herstatt-risk proof, revaluation report, and SQLite v0.7.0 analytics snapshot.
+// CommentarySearchHit represents a SQLite v0.8.0 FTS5 NEAR/^ + AUTOMATIC COVERING INDEX search result.
+type CommentarySearchHit struct {
+	RowID            int64   `json:"rowid"`
+	Corridor         string  `json:"corridor"`
+	CounterpartyBIC  string  `json:"counterparty_bic"`
+	Commentary       string  `json:"commentary"`
+	NostroAgent      string  `json:"nostro_agent"`
+	SettlementCutoff string  `json:"settlement_cutoff"`
+	BM25Score        float64 `json:"bm25_score"`
+}
+
+// TreasuryBook holds the deterministic multi-currency FX Treasury state, ISO 20022 pacs.009 / camt.053 / camt.054 payloads,
+// Nostro reconciliation report, BCBS 248 intraday liquidity stress report, zero-Herstatt-risk proof, revaluation report,
+// and SQLite v0.8.0 analytics snapshot.
 type TreasuryBook struct {
-	Desk                  *ledger.FXTreasuryDesk       `json:"-"`
-	Snapshot              ledger.FXTreasurySnapshot    `json:"snapshot"`
-	Revaluation           *ledger.FXRevaluationReport  `json:"revaluation"`
-	EURUSDPvP             *ledger.PvPSettlementResult  `json:"eurusd_pvp"`
-	GBPUSDPvP             *ledger.PvPSettlementResult  `json:"gbpusd_pvp"`
-	USDJPYPvP             *ledger.PvPSettlementResult  `json:"usdjpy_pvp"`
-	AbortedHerstattCheck  *ledger.PvPSettlementResult  `json:"aborted_herstatt_check"`
-	SampleOutboundPacs009 string                       `json:"sample_outbound_pacs009"`
-	ZeroHerstattVerified  bool                         `json:"zero_herstatt_verified"`
-	LedgerSequence        int64                        `json:"ledger_sequence"`
-	Tickets               []TicketView                 `json:"tickets"`
-	AnalyticsRows         []CorridorAnalyticsRow       `json:"analytics_rows"`
-	JoinExplainFirstStep  string                       `json:"join_explain_first_step"`
+	Desk                  *ledger.FXTreasuryDesk          `json:"-"`
+	SQLitePath            string                          `json:"-"`
+	Snapshot              ledger.FXTreasurySnapshot       `json:"snapshot"`
+	Revaluation           *ledger.FXRevaluationReport     `json:"revaluation"`
+	EURUSDPvP             *ledger.PvPSettlementResult     `json:"eurusd_pvp"`
+	GBPUSDPvP             *ledger.PvPSettlementResult     `json:"gbpusd_pvp"`
+	USDJPYPvP             *ledger.PvPSettlementResult     `json:"usdjpy_pvp"`
+	AbortedHerstattCheck  *ledger.PvPSettlementResult     `json:"aborted_herstatt_check"`
+	SampleOutboundPacs009 string                          `json:"sample_outbound_pacs009"`
+	EURCamt053XML         string                          `json:"eur_camt053_xml"`
+	EURNostroReconcile    *ledger.NostroReconcileReport   `json:"eur_nostro_reconcile"`
+	USDCamt054XML         string                          `json:"usd_camt054_xml"`
+	USDCamt054Ingest      *ledger.Camt054IngestResult     `json:"usd_camt054_ingest"`
+	EURIntradayStress     *ledger.IntradayLiquidityReport `json:"eur_intraday_stress"`
+	ZeroHerstattVerified  bool                            `json:"zero_herstatt_verified"`
+	LedgerSequence        int64                           `json:"ledger_sequence"`
+	Tickets               []TicketView                    `json:"tickets"`
+	AnalyticsRows         []CorridorAnalyticsRow          `json:"analytics_rows"`
+	JoinExplainFirstStep  string                          `json:"join_explain_first_step"`
+	AutoIndexExplainStep  string                          `json:"auto_index_explain_step"`
+	Stat4SampleCount      int                             `json:"stat4_sample_count"`
 }
 
 // BuildDeterministicTreasuryBook constructs the canonical 4-currency (USD, EUR, GBP, JPY) Nostro book,
@@ -247,7 +268,169 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		return nil, fmt.Errorf("ParseISO20022Pacs009 verification: %w", err)
 	}
 
-	// 4. Mark-to-market revaluation in USD reporting currency.
+	// 4. Reconcile EUR TARGET2 Nostro statement via ISO 20022 camt.053.001.08 (matching the settled
+	//    2,500,000.00 EUR PvP pay-in + booking a 25.00 EUR correspondent clearing fee), and ingest
+	//    a real-time USD FedNow camt.054.001.08 pending intraday credit notification.
+	eurCamt053Msg := &ledger.Camt053Message{
+		MessageID:        "MSG-CAMT053-TARGET2-20261114",
+		CreationDateTime: t0.Add(4*time.Minute + 30*time.Second),
+		Statements: []ledger.Camt053Statement{
+			{
+				StatementID:         "STMT-EUR-TARGET2-20261114-01",
+				CreationDateTime:    t0.Add(4*time.Minute + 30*time.Second),
+				AccountOtherID:      "TARGET2-NOSTRO-RAWGUS33-EUR",
+				ServicerBIC:         "MARKDEFFXXX",
+				Currency:            "EUR",
+				OpeningBalanceMinor: 18_000_000_00,
+				OpeningBalanceDate:  t0,
+				ClosingBalanceMinor: 15_499_975_00, // 18,000,000.00 - 2,500,000.00 - 25.00
+				ClosingBalanceDate:  t0.Add(4*time.Minute + 30*time.Second),
+				Entries: []ledger.Camt053Entry{
+					{
+						EntryRef:         "T2-NTRY-0001",
+						Currency:         "EUR",
+						AmountMinor:      2_500_000_00,
+						CreditDebitInd:   "DBIT",
+						Status:           "BOOK",
+						BookingDate:      t0.Add(1 * time.Minute),
+						ValueDate:        t0.Add(1 * time.Minute),
+						EndToEndID:       "E2E-SELL-FX-PVP-2026-0001",
+						UETR:             eurusdRes.UETR,
+						DebtorAgentBIC:   InstitutionBIC,
+						CreditorAgentBIC: "DEUTDEFFXXX",
+						UnstructuredInfo: "CLS EUR/USD PvP Pay-In FX-PVP-2026-0001",
+					},
+					{
+						EntryRef:         "T2-NTRY-0002-FEE",
+						Currency:         "EUR",
+						AmountMinor:      2_500, // 25.00 EUR correspondent fee
+						CreditDebitInd:   "DBIT",
+						Status:           "BOOK",
+						BookingDate:      t0.Add(4 * time.Minute),
+						ValueDate:        t0.Add(4 * time.Minute),
+						AcctSvcrRef:      "TARGET2-FEE-20261114-01",
+						UnstructuredInfo: "TARGET2 CORRESPONDENT CLEARING FEE",
+					},
+				},
+			},
+		},
+	}
+	eurCamt053Bytes, err := ledger.EncodeISO20022Camt053(eurCamt053Msg)
+	if err != nil {
+		return nil, fmt.Errorf("EncodeISO20022Camt053: %w", err)
+	}
+	parsedCamt053, err := ledger.ParseISO20022Camt053Message(eurCamt053Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("ParseISO20022Camt053Message: %w", err)
+	}
+	eurRecon, err := desk.ReconcileNostroStatement(&parsedCamt053.Statements[0], ledger.NostroReconcileOptions{
+		PostSuspenseAdjustments: true,
+		ReconciledAt:            t0.Add(4*time.Minute + 30*time.Second),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ReconcileNostroStatement(EUR): %w", err)
+	}
+
+	usdCamt054Ntf := &ledger.Camt054Notification{
+		MessageID:        "MSG-CAMT054-FED-20261114-01",
+		NotificationID:   "NTF-USD-FED-20261114-01",
+		CreationDateTime: t0.Add(4*time.Minute + 45*time.Second),
+		AccountOtherID:   "FEDNOW-NOSTRO-RAWGUS33-USD",
+		ServicerBIC:      "FRNYUS33XXX",
+		Currency:         "USD",
+		Entries: []ledger.Camt054Entry{
+			{
+				EntryRef:         "FED-INTRADAY-PDNG-01",
+				Currency:         "USD",
+				AmountMinor:      1_250_000_00,
+				CreditDebitInd:   "CRDT",
+				Status:           "PDNG",
+				BookingDate:      t0.Add(4*time.Minute + 45*time.Second),
+				ValueDate:        t0.Add(45 * time.Minute),
+				UETR:             "91a2b3c4-5d6e-4f7a-8b9c-0d1e2f3a4b5c",
+				DebtorAgentBIC:   "CITIUS33XXX",
+				CreditorAgentBIC: InstitutionBIC,
+				RemittanceUstrd:  "Scheduled CLS USD Pay-Out Sweep Advice",
+			},
+		},
+	}
+	usdCamt054Bytes, err := ledger.EncodeISO20022Camt054(usdCamt054Ntf)
+	if err != nil {
+		return nil, fmt.Errorf("EncodeISO20022Camt054: %w", err)
+	}
+	parsedCamt054, err := ledger.ParseISO20022Camt054(usdCamt054Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("ParseISO20022Camt054: %w", err)
+	}
+	usdCamt054Res, err := desk.IngestIntradayCamt054(parsedCamt054)
+	if err != nil {
+		return nil, fmt.Errorf("IngestIntradayCamt054(USD): %w", err)
+	}
+
+	// 5. Execute Basel III BCBS 248 Intraday Liquidity Stress Simulation on EUR Nostro.
+	eurStress, err := desk.SimulateNostroIntradayStress(ledger.IntradayLiquidityRequest{
+		Currency:                 "EUR",
+		WindowStart:              t0,
+		WindowEnd:                t0.Add(6 * time.Hour),
+		BucketMinutes:            15,
+		CommittedCreditLineMinor: 5_000_000_00,
+		ReserveFloorMinor:        10_000_000_00,
+		Scenario: ledger.IntradayStressScenario{
+			ScenarioID:             "BCBS248-EUR-COMBINED-STRESS",
+			CreditLineHaircutBps:   1500, // 15% committed line haircut
+			InboundDelayMinutes:    30,   // +30m non-central-bank inflow delay
+			CounterpartyDefaultIDs: []string{"BNPAFRPPXXX"},
+			OutflowStressBps:       500, // +5% discretionary outflow stress
+		},
+		Events: []ledger.IntradayCashflowEvent{
+			{
+				EventID:                    "CLS-EUR-PAYIN-WINDOW-1",
+				Timestamp:                  t0.Add(30 * time.Minute),
+				Currency:                   "EUR",
+				AmountMinor:                3_000_000_00,
+				Direction:                  "DBIT",
+				CounterpartyID:             "DEUTDEFFXXX",
+				TimeSpecificObligationFlag: true,
+				ExemptFromOutflowStress:    true,
+				Description:                "CLS CET 14:00 Time-Specific EUR Pay-In Obligation",
+			},
+			{
+				EventID:         "BNP-DEFAULTED-PVP-OUT",
+				Timestamp:       t0.Add(45 * time.Minute),
+				Currency:        "EUR",
+				AmountMinor:     4_000_000_00,
+				Direction:       "DBIT",
+				CounterpartyID:  "BNPAFRPPXXX",
+				PvPProtected:    true,
+				ExemptFromOutflowStress: true,
+				UETR:            abortRes.UETR,
+				Description:     "CLS PvP-Protected Outbound Leg (Withheld on Counterparty Default)",
+			},
+			{
+				EventID:        "BNP-DEFAULTED-CORR-IN",
+				Timestamp:      t0.Add(45 * time.Minute),
+				Currency:       "EUR",
+				AmountMinor:    3_600_000_00,
+				Direction:      "CRDT",
+				CounterpartyID: "BNPAFRPPXXX",
+				Description:    "Defaulted Counterparty Inbound Sweep",
+			},
+			{
+				EventID:        "BARC-CORR-EUR-INFLOW",
+				Timestamp:      t0.Add(60 * time.Minute),
+				Currency:       "EUR",
+				AmountMinor:    2_200_000_00,
+				Direction:      "CRDT",
+				CounterpartyID: "BARCGB22XXX",
+				Description:    "Barclays Frankfurt Correspondent EUR Funding",
+			},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("SimulateNostroIntradayStress(EUR): %w", err)
+	}
+
+	// 6. Mark-to-market revaluation in USD reporting currency.
 	reval, err := desk.RevaluePositions(map[string]int64{
 		"USD": ledger.FXRateScale,
 		"EUR": 109_150_000, // 1.09150000 USD per EUR
@@ -260,6 +443,10 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 
 	snap := desk.Snapshot()
 	zeroHerstatt := snap.AllTrialBalancesOK &&
+		eurRecon.ClosingReconciled &&
+		eurRecon.TrialBalanceOK &&
+		eurStress.HerstattExposureMinor == 0 &&
+		eurStress.PvPProtectedOutflowsSavedMinor == 4_000_000_00 &&
 		abortRes.Status == ledger.PvPStatusAborted &&
 		abortRes.HerstattExposureMinor == 0 &&
 		snap.Balances["EUR"].NostroPvPHoldMinor == 0
@@ -311,14 +498,15 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		},
 	}
 
-	// 5. Persist & analyze FX blotter in pure-Go SQLite v0.7.0 (WAL + ANALYZE join reordering + GROUPS window).
-	analyticsRows, firstEQP, err := populateAndQuerySQLiteAnalytics(ctx, sqlitePath)
+	// 7. Persist & analyze FX blotter in pure-Go SQLite v0.8.0 (WAL + sqlite_stat4 + AUTOMATIC COVERING INDEX + GROUPS window + FTS5 NEAR/UNINDEXED).
+	analyticsRows, firstEQP, autoEQP, stat4Count, err := populateAndQuerySQLiteAnalytics(ctx, sqlitePath)
 	if err != nil {
 		return nil, err
 	}
 
 	return &TreasuryBook{
 		Desk:                  desk,
+		SQLitePath:            sqlitePath,
 		Snapshot:              snap,
 		Revaluation:           reval,
 		EURUSDPvP:             eurusdRes,
@@ -326,28 +514,37 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		USDJPYPvP:             usdjpyRes,
 		AbortedHerstattCheck:  abortRes,
 		SampleOutboundPacs009: string(eurusdRes.OutboundPacs009XML),
+		EURCamt053XML:         string(eurCamt053Bytes),
+		EURNostroReconcile:    eurRecon,
+		USDCamt054XML:         string(usdCamt054Bytes),
+		USDCamt054Ingest:      usdCamt054Res,
+		EURIntradayStress:     eurStress,
 		ZeroHerstattVerified:  zeroHerstatt,
-		LedgerSequence:        int64(snap.SettledPvPCount + snap.AbortedPvPCount + 4),
+		LedgerSequence:        int64(snap.SettledPvPCount + snap.AbortedPvPCount + 5),
 		Tickets:               tickets,
 		AnalyticsRows:         analyticsRows,
 		JoinExplainFirstStep:  firstEQP,
+		AutoIndexExplainStep:  autoEQP,
+		Stat4SampleCount:      stat4Count,
 	}, nil
 }
 
-func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]CorridorAnalyticsRow, string, error) {
+func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]CorridorAnalyticsRow, string, string, int, error) {
 	if sqlitePath != "" && sqlitePath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(sqlitePath), 0o755); err != nil {
-			return nil, "", fmt.Errorf("mkdir sqlite dir: %w", err)
+			return nil, "", "", 0, fmt.Errorf("mkdir sqlite dir: %w", err)
 		}
 	}
 	eng, err := sqlite.OpenEngine(sqlitePath)
 	if err != nil {
-		return nil, "", fmt.Errorf("sqlite.OpenEngine: %w", err)
+		return nil, "", "", 0, fmt.Errorf("sqlite.OpenEngine: %w", err)
 	}
 	defer func() { _ = eng.Close() }()
 
 	if _, err := eng.Exec(ctx, `
 		PRAGMA journal_mode = WAL;
+		DROP TABLE IF EXISTS deal_commentary_fts;
+		DROP TABLE IF EXISTS correspondent_directory;
 		DROP TABLE IF EXISTS deal_audit_log;
 		DROP TABLE IF EXISTS fx_deals;
 		DROP TABLE IF EXISTS nostro_corridors;
@@ -373,6 +570,7 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 		);
 		CREATE INDEX idx_fx_deals_status ON fx_deals(status);
 		CREATE INDEX idx_fx_deals_corridor ON fx_deals(corridor);
+		CREATE INDEX idx_fx_deals_status_corridor ON fx_deals(status, corridor);
 
 		CREATE TABLE deal_audit_log (
 			id INTEGER PRIMARY KEY,
@@ -380,8 +578,23 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 			uetr TEXT NOT NULL
 		);
 		CREATE INDEX idx_deal_audit_deal_id ON deal_audit_log(deal_id);
+
+		-- Unindexed >= 64-row reference table exercised by SQLite v0.8.0 AUTOMATIC COVERING INDEX joins.
+		CREATE TABLE correspondent_directory (
+			bic TEXT NOT NULL,
+			nostro_agent TEXT NOT NULL,
+			settlement_cutoff_utc TEXT NOT NULL
+		);
+
+		-- FTS5 virtual table with UNINDEXED internal_audit_tag for NEAR(...) and ^ initial-token queries.
+		CREATE VIRTUAL TABLE deal_commentary_fts USING fts5(
+			corridor,
+			bic,
+			commentary,
+			internal_audit_tag UNINDEXED
+		);
 	`); err != nil {
-		return nil, "", fmt.Errorf("sqlite schema setup: %w", err)
+		return nil, "", "", 0, fmt.Errorf("sqlite schema setup: %w", err)
 	}
 
 	if _, err := eng.Exec(ctx, `
@@ -395,22 +608,36 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 			('EUR/USD', 'CLS_PVP_PACS009'),
 			('GBP/USD', 'CLS_PVP_PACS009'),
 			('USD/JPY', 'CLS_PVP_PACS009');
+
+		INSERT INTO correspondent_directory (bic, nostro_agent, settlement_cutoff_utc) VALUES
+			('DEUTDEFFXXX', 'TARGET2-FRANKFURT-CLM', '16:00Z'),
+			('BARCGB22XXX', 'BOE-CHAPS-LONDON-RTGS', '15:30Z'),
+			('BOTKJPJTXXX', 'BOJ-NET-TOKYO-PVP', '06:00Z'),
+			('BNPAFRPPXXX', 'TARGET2-PARIS-CLM', '16:00Z');
 	`); err != nil {
-		return nil, "", fmt.Errorf("seed counterparties/corridors: %w", err)
+		return nil, "", "", 0, fmt.Errorf("seed counterparties/corridors: %w", err)
 	}
 
-	for i := 1; i <= 20; i++ {
-		if _, err := eng.Exec(ctx,
-			`INSERT INTO counterparties (bic, legal_name, tier_band) VALUES (?, ?, 40)`,
-			fmt.Sprintf("REGIONAL%02dXX", i), fmt.Sprintf("Regional Correspondent Bank %02d", i),
-		); err != nil {
-			return nil, "", err
+	for i := 1; i <= 68; i++ {
+		if i <= 20 {
+			if _, err := eng.Exec(ctx,
+				`INSERT INTO counterparties (bic, legal_name, tier_band) VALUES (?, ?, 40)`,
+				fmt.Sprintf("REGIONAL%02dXX", i), fmt.Sprintf("Regional Correspondent Bank %02d", i),
+			); err != nil {
+				return nil, "", "", 0, err
+			}
+			if _, err := eng.Exec(ctx,
+				`INSERT INTO nostro_corridors (corridor, clearing_rail) VALUES (?, 'SWIFT_PACS009')`,
+				fmt.Sprintf("CCY%02d/USD", i),
+			); err != nil {
+				return nil, "", "", 0, err
+			}
 		}
 		if _, err := eng.Exec(ctx,
-			`INSERT INTO nostro_corridors (corridor, clearing_rail) VALUES (?, 'SWIFT_PACS009')`,
-			fmt.Sprintf("CCY%02d/USD", i),
+			`INSERT INTO correspondent_directory (bic, nostro_agent, settlement_cutoff_utc) VALUES (?, ?, '17:00Z')`,
+			fmt.Sprintf("REGIONAL%02dXX", i), fmt.Sprintf("REGIONAL-RTGS-%02d", i),
 		); err != nil {
-			return nil, "", err
+			return nil, "", "", 0, err
 		}
 	}
 
@@ -421,63 +648,90 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 			`INSERT INTO fx_deals (id, corridor, counterparty_bic, status, spread_pnl_bps) VALUES (?, 'EUR/USD', 'DEUTDEFFXXX', ?, 4)`,
 			i, fmt.Sprintf("ARCHIVED_BATCH_%03d", i),
 		); err != nil {
-			return nil, "", err
+			return nil, "", "", 0, err
 		}
 		if _, err := eng.Exec(ctx,
 			`INSERT INTO deal_audit_log (id, deal_id, uetr) VALUES (?, ?, ?)`,
 			i, i, fmt.Sprintf("00000000-0000-4000-8000-%012d", i),
 		); err != nil {
-			return nil, "", err
+			return nil, "", "", 0, err
 		}
 	}
 
 	settledDeals := []struct {
-		id   int64
-		corr string
-		bic  string
-		bps  int64
-		uetr string
+		id      int64
+		corr    string
+		bic     string
+		bps     int64
+		uetr    string
+		comment string
+		audit   string
 	}{
-		{1, "EUR/USD", "DEUTDEFFXXX", 14, "a18f4b62-3d19-4c9a-9f11-7102c81a4001"},
-		{2, "GBP/USD", "BARCGB22XXX", 18, "b29e5c73-4e20-4d8b-8a22-8213d92b5002"},
-		{3, "USD/JPY", "BOTKJPJTXXX", 11, "c30f6d84-5f31-4e7c-9b33-9324ea3c6003"},
+		{1, "EUR/USD", "DEUTDEFFXXX", 14, "a18f4b62-3d19-4c9a-9f11-7102c81a4001", "CLS atomic PvP settlement confirmed against TARGET2 Frankfurt Nostro", "INTERNAL_AUDIT_ONLY_DEUT_01"},
+		{2, "GBP/USD", "BARCGB22XXX", 18, "b29e5c73-4e20-4d8b-8a22-8213d92b5002", "CLS atomic PvP liquidity window cleared via CHAPS London", "INTERNAL_AUDIT_ONLY_BARC_02"},
+		{3, "USD/JPY", "BOTKJPJTXXX", 11, "c30f6d84-5f31-4e7c-9b33-9324ea3c6003", "CLS atomic PvP BOJ-NET Tokyo zero-decimal JPY finality verified", "INTERNAL_AUDIT_ONLY_BOTK_03"},
 	}
 	for _, d := range settledDeals {
 		if _, err := eng.Exec(ctx,
 			`INSERT INTO fx_deals (id, corridor, counterparty_bic, status, spread_pnl_bps) VALUES (?, ?, ?, 'SETTLED', ?)`,
 			d.id, d.corr, d.bic, d.bps,
 		); err != nil {
-			return nil, "", err
+			return nil, "", "", 0, err
 		}
 		if _, err := eng.Exec(ctx,
 			`INSERT INTO deal_audit_log (id, deal_id, uetr) VALUES (?, ?, ?)`,
 			d.id, d.id, d.uetr,
 		); err != nil {
-			return nil, "", err
+			return nil, "", "", 0, err
+		}
+		if _, err := eng.Exec(ctx,
+			`INSERT INTO deal_commentary_fts (rowid, corridor, bic, commentary, internal_audit_tag) VALUES (?, ?, ?, ?, ?)`,
+			d.id, d.corr, d.bic, d.comment, d.audit,
+		); err != nil {
+			return nil, "", "", 0, err
 		}
 	}
-
-	if _, err := eng.Exec(ctx, `ANALYZE`); err != nil {
-		return nil, "", fmt.Errorf("ANALYZE: %w", err)
+	if _, err := eng.Exec(ctx, `
+		INSERT INTO deal_commentary_fts (rowid, corridor, bic, commentary, internal_audit_tag) VALUES
+			(4, 'EUR/USD', 'BNPAFRPPXXX', 'Guardrailed Herstatt pay-in timeout aborted with zero principal exposure', 'INTERNAL_AUDIT_ONLY_BNPA_04');
+		INSERT INTO deal_commentary_fts(deal_commentary_fts) VALUES ('integrity-check');
+		INSERT INTO deal_commentary_fts(deal_commentary_fts) VALUES ('optimize');
+		ANALYZE;
+	`); err != nil {
+		return nil, "", "", 0, fmt.Errorf("FTS5 control + ANALYZE: %w", err)
 	}
 
-	// Verify cost-based join reordering: even though unselective deal_audit_log is listed FIRST in FROM,
-	// sqlite_stat1 drives from selective fx_deals (status = 'SETTLED') first!
+	stat4QR, err := eng.Query(ctx, `SELECT COUNT(*) FROM sqlite_stat4`)
+	if err != nil || len(stat4QR.Rows) == 0 {
+		return nil, "", "", 0, fmt.Errorf("query sqlite_stat4 count: %w", err)
+	}
+	stat4Count := int(stat4QR.Rows[0][0].Int64())
+
+	// Verify cost-based join reordering + AUTOMATIC COVERING INDEX on unindexed correspondent_directory!
 	eqp, err := eng.Query(ctx, `
 		EXPLAIN QUERY PLAN
-		SELECT d.id, d.corridor, d.counterparty_bic, c.clearing_rail, cp.tier_band, d.spread_pnl_bps
+		SELECT d.id, d.corridor, d.counterparty_bic, c.clearing_rail, cp.tier_band, d.spread_pnl_bps, cd.settlement_cutoff_utc
 		FROM deal_audit_log a
 		INNER JOIN fx_deals d ON d.id = a.deal_id
 		INNER JOIN nostro_corridors c ON c.corridor = d.corridor
 		INNER JOIN counterparties cp ON cp.bic = d.counterparty_bic
+		INNER JOIN correspondent_directory cd ON cd.bic = d.counterparty_bic
 		WHERE d.status = 'SETTLED'
 	`)
 	if err != nil || len(eqp.Rows) == 0 {
-		return nil, "", fmt.Errorf("EXPLAIN QUERY PLAN join failed: %w", err)
+		return nil, "", "", 0, fmt.Errorf("EXPLAIN QUERY PLAN join failed: %w", err)
 	}
 	firstStep := eqp.Rows[0][3].AsString()
+	var autoStep string
+	for _, r := range eqp.Rows {
+		stepText := r[3].AsString()
+		if strings.Contains(stepText, "AUTOMATIC COVERING INDEX") {
+			autoStep = stepText
+			break
+		}
+	}
 
-	// Execute multi-table join + explicit INDEXED BY + SQL:2011 GROUPS window peer-band analytics.
+	// Execute multi-table join + explicit INDEXED BY + AUTOMATIC COVERING INDEX + SQL:2011 GROUPS window peer-band analytics.
 	qr, err := eng.Query(ctx, `
 		WITH joined AS (
 			SELECT
@@ -486,11 +740,13 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 				d.counterparty_bic AS counterparty_bic,
 				c.clearing_rail AS rail,
 				cp.tier_band AS tier_band,
-				d.spread_pnl_bps AS spread_pnl_bps
+				d.spread_pnl_bps AS spread_pnl_bps,
+				cd.settlement_cutoff_utc AS settlement_cutoff
 			FROM deal_audit_log a
 			INNER JOIN fx_deals d INDEXED BY idx_fx_deals_status ON d.id = a.deal_id
 			INNER JOIN nostro_corridors c ON c.corridor = d.corridor
 			INNER JOIN counterparties cp ON cp.bic = d.counterparty_bic
+			INNER JOIN correspondent_directory cd ON cd.bic = d.counterparty_bic
 			WHERE d.status = 'SETTLED'
 		)
 		SELECT
@@ -504,12 +760,13 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 				ORDER BY tier_band
 				GROUPS BETWEEN 0 PRECEDING AND 1 FOLLOWING
 				EXCLUDE TIES
-			) AS peer_band_pnl_sum
+			) AS peer_band_pnl_sum,
+			settlement_cutoff
 		FROM joined
 		ORDER BY deal_id
 	`)
 	if err != nil {
-		return nil, "", fmt.Errorf("SQLite v0.7.0 join + GROUPS window query: %w", err)
+		return nil, "", "", 0, fmt.Errorf("SQLite v0.8.0 join + GROUPS window query: %w", err)
 	}
 
 	rows := make([]CorridorAnalyticsRow, 0, len(qr.Rows))
@@ -522,13 +779,76 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 			TierBand:          r[4].Int64(),
 			SpreadPnLBps:      r[5].Int64(),
 			PeerBandPnLBpsSum: r[6].Int64(),
+			SettlementCutoff:  r[7].AsString(),
 		})
 	}
 
 	if _, err := eng.Exec(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		return nil, "", fmt.Errorf("wal_checkpoint: %w", err)
+		return nil, "", "", 0, fmt.Errorf("wal_checkpoint: %w", err)
 	}
-	return rows, firstStep, nil
+	return rows, firstStep, autoStep, stat4Count, nil
+}
+
+// SearchDealCommentary executes a SQLite v0.8.0 FTS5 MATCH query (supporting NEAR(...) proximity
+// and '^' initial-token anchors while keeping UNINDEXED audit tags non-searchable) joined against
+// correspondent_directory via an AUTOMATIC COVERING INDEX.
+func SearchDealCommentary(ctx context.Context, sqlitePath, rawQuery string) ([]CommentarySearchHit, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	q := strings.TrimSpace(rawQuery)
+	if q == "" {
+		q = "NEAR(atomic settlement, 3)"
+	}
+	eng, err := sqlite.OpenEngine(sqlitePath)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = eng.Close() }()
+
+	sqlText := `
+		SELECT
+			deal_commentary_fts.rowid,
+			deal_commentary_fts.corridor,
+			deal_commentary_fts.bic,
+			deal_commentary_fts.commentary,
+			cd.nostro_agent,
+			cd.settlement_cutoff_utc,
+			bm25(deal_commentary_fts) AS score
+		FROM deal_commentary_fts
+		CROSS JOIN correspondent_directory cd
+		WHERE deal_commentary_fts MATCH ? AND cd.bic = deal_commentary_fts.bic
+		ORDER BY deal_commentary_fts.rowid
+	`
+	eqp, err := eng.Query(ctx, "EXPLAIN QUERY PLAN "+sqlText, q)
+	if err != nil {
+		return nil, "", err
+	}
+	var autoPlan string
+	for _, r := range eqp.Rows {
+		if strings.Contains(r[3].AsString(), "AUTOMATIC COVERING INDEX") {
+			autoPlan = r[3].AsString()
+			break
+		}
+	}
+
+	qr, err := eng.Query(ctx, sqlText, q)
+	if err != nil {
+		return nil, "", err
+	}
+	hits := make([]CommentarySearchHit, 0, len(qr.Rows))
+	for _, r := range qr.Rows {
+		hits = append(hits, CommentarySearchHit{
+			RowID:            r[0].Int64(),
+			Corridor:         r[1].AsString(),
+			CounterpartyBIC:  r[2].AsString(),
+			Commentary:       r[3].AsString(),
+			NostroAgent:      r[4].AsString(),
+			SettlementCutoff: r[5].AsString(),
+			BM25Score:        r[6].Float64(),
+		})
+	}
+	return hits, autoPlan, nil
 }
 
 // BuildBlotterTemplateData constructs the deterministic Blade template context and lossless
@@ -625,8 +945,34 @@ func SummaryPayload(book *TreasuryBook) map[string]any {
 		"aborted_pvp_count":        book.Snapshot.AbortedPvPCount,
 		"balances":                 book.Snapshot.Balances,
 		"revaluation":              book.Revaluation,
+		"eur_nostro_reconciled":    book.EURNostroReconcile.ClosingReconciled,
+		"usd_intraday_pending":     book.USDCamt054Ingest.IntradayPendingNetMinor,
+		"bcbs248_pvp_saved_minor":  book.EURIntradayStress.PvPProtectedOutflowsSavedMinor,
 		"analytics_rows":           book.AnalyticsRows,
 		"join_explain_first_step":  book.JoinExplainFirstStep,
+		"auto_index_explain_step":  book.AutoIndexExplainStep,
+		"stat4_sample_count":       book.Stat4SampleCount,
+	}
+}
+
+// ReconcilePayload returns the canonical ISO 20022 camt.053 Nostro reconciliation + camt.054 intraday advice payload.
+func ReconcilePayload(book *TreasuryBook) map[string]any {
+	return map[string]any{
+		"desk_id":             DeskID,
+		"eur_nostro_reconcile": book.EURNostroReconcile,
+		"eur_camt053_xml":     book.EURCamt053XML,
+		"usd_camt054_ingest":  book.USDCamt054Ingest,
+		"usd_camt054_xml":     book.USDCamt054XML,
+	}
+}
+
+// LiquidityStressPayload returns the canonical Basel III BCBS 248 intraday liquidity stress report.
+func LiquidityStressPayload(book *TreasuryBook) map[string]any {
+	return map[string]any{
+		"desk_id":        DeskID,
+		"eur_stress":     book.EURIntradayStress,
+		"zero_herstatt":  book.EURIntradayStress.HerstattExposureMinor == 0,
+		"pvp_saved_eur":  book.EURIntradayStress.PvPProtectedOutflowsSavedMinor,
 	}
 }
 
@@ -689,6 +1035,30 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(SummaryPayload(book))
 		})).ServeHTTP(w, r)
+	})
+	rt.Get("/treasury/reconcile", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ReconcilePayload(book))
+	})
+	rt.Get("/treasury/liquidity-stress", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(LiquidityStressPayload(book))
+	})
+	rt.Get("/treasury/search", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		hits, autoPlan, sErr := SearchDealCommentary(r.Context(), book.SQLitePath, q)
+		if sErr != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": sErr.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"query":                   q,
+			"hits":                    hits,
+			"auto_index_explain_step": autoPlan,
+		})
 	})
 	rt.Get("/treasury/blotter", func(w http.ResponseWriter, r *http.Request) {
 		dealer := "Elena Vance"
