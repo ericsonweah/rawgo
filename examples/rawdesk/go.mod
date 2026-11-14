@@ -15,26 +15,30 @@ require (
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0
 	github.com/ericsonweah/rawgo/primitives/session v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sql v0.3.0
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.8.0
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.9.0
 	github.com/ericsonweah/rawgo/primitives/vector v0.1.0
 )
 
 require (
 	github.com/ericsonweah/rawgo/primitives/access v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/assets v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/auth v0.7.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auth v0.8.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/belief v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/cache v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/causal v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/console v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/dotenv v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/event v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/jwt v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/kripke v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/observe v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/rpc v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/smt v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/unified v0.7.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/unified v0.8.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ws v0.2.0 // indirect
@@ -46,31 +50,47 @@ replace (
 	github.com/ericsonweah/rawgo/primitives/ai => ../../primitives/ai
 	github.com/ericsonweah/rawgo/primitives/assets => ../../primitives/assets
 	github.com/ericsonweah/rawgo/primitives/auth => ../../primitives/auth
+	github.com/ericsonweah/rawgo/primitives/belief => ../../primitives/belief
 	github.com/ericsonweah/rawgo/primitives/cache => ../../primitives/cache
+	github.com/ericsonweah/rawgo/primitives/causal => ../../primitives/causal
 	github.com/ericsonweah/rawgo/primitives/config => ../../primitives/config
 	github.com/ericsonweah/rawgo/primitives/console => ../../primitives/console
+	github.com/ericsonweah/rawgo/primitives/copula => ../../primitives/copula
 	github.com/ericsonweah/rawgo/primitives/dotenv => ../../primitives/dotenv
 	github.com/ericsonweah/rawgo/primitives/event => ../../primitives/event
+	github.com/ericsonweah/rawgo/primitives/evt => ../../primitives/evt
 	github.com/ericsonweah/rawgo/primitives/hash => ../../primitives/hash
 	github.com/ericsonweah/rawgo/primitives/http => ../../primitives/http
 	github.com/ericsonweah/rawgo/primitives/jwt => ../../primitives/jwt
+	github.com/ericsonweah/rawgo/primitives/kripke => ../../primitives/kripke
+	github.com/ericsonweah/rawgo/primitives/ledger => ../../primitives/ledger
 	github.com/ericsonweah/rawgo/primitives/lsp => ../../primitives/lsp
 	github.com/ericsonweah/rawgo/primitives/mcp => ../../primitives/mcp
+	github.com/ericsonweah/rawgo/primitives/mehrotra => ../../primitives/mehrotra
+	github.com/ericsonweah/rawgo/primitives/mtl => ../../primitives/mtl
 	github.com/ericsonweah/rawgo/primitives/observe => ../../primitives/observe
+	github.com/ericsonweah/rawgo/primitives/ode => ../../primitives/ode
 	github.com/ericsonweah/rawgo/primitives/queue => ../../primitives/queue
 	github.com/ericsonweah/rawgo/primitives/quic => ../../primitives/quic
 	github.com/ericsonweah/rawgo/primitives/router => ../../primitives/router
 	github.com/ericsonweah/rawgo/primitives/rpc => ../../primitives/rpc
 	github.com/ericsonweah/rawgo/primitives/scheduler => ../../primitives/scheduler
+	github.com/ericsonweah/rawgo/primitives/sde => ../../primitives/sde
 	github.com/ericsonweah/rawgo/primitives/search => ../../primitives/search
 	github.com/ericsonweah/rawgo/primitives/security => ../../primitives/security
 	github.com/ericsonweah/rawgo/primitives/session => ../../primitives/session
+	github.com/ericsonweah/rawgo/primitives/sessiontype => ../../primitives/sessiontype
+	github.com/ericsonweah/rawgo/primitives/sim => ../../primitives/sim
+	github.com/ericsonweah/rawgo/primitives/smt => ../../primitives/smt
 	github.com/ericsonweah/rawgo/primitives/sql => ../../primitives/sql
 	github.com/ericsonweah/rawgo/primitives/sqlite => ../../primitives/sqlite
 	github.com/ericsonweah/rawgo/primitives/store => ../../primitives/store
+	github.com/ericsonweah/rawgo/primitives/symplectic => ../../primitives/symplectic
+	github.com/ericsonweah/rawgo/primitives/tensor => ../../primitives/tensor
 	github.com/ericsonweah/rawgo/primitives/unified => ../../primitives/unified
 	github.com/ericsonweah/rawgo/primitives/validation => ../../primitives/validation
 	github.com/ericsonweah/rawgo/primitives/vector => ../../primitives/vector
 	github.com/ericsonweah/rawgo/primitives/view => ../../primitives/view
+	github.com/ericsonweah/rawgo/primitives/workflow => ../../primitives/workflow
 	github.com/ericsonweah/rawgo/primitives/ws => ../../primitives/ws
 )

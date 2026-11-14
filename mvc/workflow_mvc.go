@@ -274,6 +274,8 @@ func (app *App) configureWorkflowIntegration() error {
 		app.Router.Post(prefix+"/replay", app.handleWorkflowReplayHTTP).Name(prefix + ".replay")
 		app.Router.Post(prefix+"/timers/advance", app.handleWorkflowAdvanceTimersHTTP).Name(prefix + ".timers.advance")
 		app.Router.Post(prefix+"/query", app.handleWorkflowQueryHTTP).Name(prefix + ".query")
+		app.Router.Get(prefix+"/linear-tokens", app.handleWorkflowLinearTokensHTTP).Name(prefix + ".linear_tokens")
+		app.Router.Post(prefix+"/quarantine/resolve", app.handleWorkflowResolveQuarantineHTTP).Name(prefix + ".quarantine.resolve")
 	}
 	registerHTTP("/api/workflows")
 	registerHTTP("/_rawgo/workflows")
@@ -345,6 +347,16 @@ func (we *WorkflowEngine) Query(ctx context.Context, runID, queryType string, ar
 // GetTimeline returns the event-sourced execution history for runID.
 func (we *WorkflowEngine) GetTimeline(ctx context.Context, runID string) ([]workflow.HistoryEvent, error) {
 	return we.Engine.GetTimeline(ctx, runID)
+}
+
+// InspectLinearTokens returns the Girard linear capability token ledger reconstructed from runID's event log.
+func (we *WorkflowEngine) InspectLinearTokens(ctx context.Context, runID string) ([]workflow.LinearToken, error) {
+	return we.Engine.InspectLinearTokens(ctx, runID)
+}
+
+// ResolveQuarantinedToken records an authoritative out-of-band reconciliation verdict for a quarantined token and replays runID.
+func (we *WorkflowEngine) ResolveQuarantinedToken(ctx context.Context, runID, tokenID string, resolution workflow.QuarantineResolution, details map[string]any) (workflow.WorkflowRun, error) {
+	return we.Engine.ResolveQuarantinedToken(ctx, runID, tokenID, resolution, details)
 }
 
 func (app *App) resolveWorkflowRequestContext(r *http.Request, explicitTenant string) context.Context {
@@ -510,6 +522,38 @@ func (app *App) handleWorkflowQueryHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+}
+
+func (app *App) handleWorkflowLinearTokensHTTP(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	ctx := app.resolveWorkflowRequestContext(r, q.Get("tenant_id"))
+	tokens, err := app.Workflows.InspectLinearTokens(ctx, q.Get("run_id"))
+	if err != nil {
+		_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "count": len(tokens), "tokens": tokens})
+}
+
+func (app *App) handleWorkflowResolveQuarantineHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RunID      string                        `json:"run_id"`
+		TenantID   string                        `json:"tenant_id,omitempty"`
+		TokenID    string                        `json:"token_id"`
+		Resolution workflow.QuarantineResolution `json:"resolution"`
+		Details    map[string]any                `json:"details,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	ctx := app.resolveWorkflowRequestContext(r, req.TenantID)
+	run, err := app.Workflows.ResolveQuarantinedToken(ctx, req.RunID, req.TokenID, req.Resolution, req.Details)
+	if err != nil {
+		_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error(), "run": run})
+		return
+	}
+	_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "run": run})
 }
 
 func (app *App) registerUnifiedWorkflowRoutes(srv *rawunified.Server) {

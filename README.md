@@ -1,6 +1,6 @@
 # RawGo
 
-**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **300 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.2.0` + `@rawgo/reactive` `v2.1.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 6 opt-in domain packs, and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc`) composed directly from those same primitives through their public APIs.
+**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **300 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.7.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 7 opt-in domain packs (`ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc`) composed directly from those same primitives through their public APIs.
 
 ---
 
@@ -62,9 +62,11 @@ RawGo/
 │   ├── vault/            # v0.2.0: Durable AES-256-GCM / HKDF-SHA256 KMS, Shamir quorum, scoped tokens & RAM zeroization
 │   ├── live/             # Heliosphere v1.2 server-driven Live Components, Sankey/Contour/Sparkline SVG & WCAG 2.2 AA UI
 │   └── ...               # All 300 standalone full-stack, systems, networking, security, data & scientific primitives
-├── frontend/             # @rawgo/frontend v1.2.0 (17 zero-dependency ESM subsystems) & @rawgo/reactive v2.1.0 (0 npm deps)
-├── mvc/                  # Integrated 300-primitive MVC, lean 20-primitive mvc/core, 6 mvc/packs/* & CLI (mvc/cmd/rawgo)
-└── examples/             # 468 standalone showcases & full-stack reference applications
+├── frontend/             # @rawgo/frontend v1.7.0 (zero-dependency ESM subsystems) & @rawgo/reactive v2.2.0 (0 npm deps)
+├── mvc/                  # Integrated 300-primitive MVC, lean 20-primitive mvc/core, 7 mvc/packs/* & CLI (mvc/cmd/rawgo)
+└── examples/             # 471 standalone showcases & full-stack reference applications
+    ├── epistemic-quant-lab/ # Dual-mode Part VI flagship (standalone 0-MVC + MVC over unified TCP/UDP/HTTP: AGM-8, Rung-3 SCM, CEGAR Farkas/KD, Heston COS, Wasserstein DRO -> int64 ledger, Girard ILL MPST quarantine sagas, Pontryagin adjoints, NUTS & Lyapunov)
+    ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury (FAPI 2.0 JAR/RAR/DPoP/SD-JWT, camt.053/054, colr.003/004, BCBS 248 & SQLite v0.9.0)
     ├── observe-showcase/ # Standalone observe v0.2.0 HTTP service (/livez, /readyz, SetDraining, bounded metrics, P50/P95/P99 & redacting ring)
     ├── raft-showcase/    # Standalone 3-node durable Raft cluster over real "RFT1" TCP sockets with HMAC-SHA256, WAL crash recovery & fencing locks
     ├── stream-showcase/  # Standalone durable commit-log broker ("RWSMWAL1" WAL, crash-aborted txns, compaction, PollContext & HTTP handler)
@@ -129,7 +131,11 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo crdt-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo discovery-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo sqlite-inspect --self-test
-cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v0.4.0 --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo logic-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo quant-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo scicomp-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo saga-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v0.9.0 --self-test
 ```
 
 ### 2. Supplemental Verification (`-race` Requires Host CGo; Frontend JS Runtime Tests Use `node`)

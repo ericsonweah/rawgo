@@ -12,7 +12,9 @@ import (
 	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
 	"github.com/ericsonweah/rawgo/primitives/config"
 	"github.com/ericsonweah/rawgo/primitives/feature"
+	"github.com/ericsonweah/rawgo/primitives/mehrotra"
 	"github.com/ericsonweah/rawgo/primitives/payment"
+	"github.com/ericsonweah/rawgo/primitives/sde"
 )
 
 func TestCommercePackStandaloneWithCore(t *testing.T) {
@@ -102,5 +104,106 @@ func TestCommercePackStandaloneWithCore(t *testing.T) {
 	app.ServeHTTP(bRec, httptest.NewRequest(http.MethodGet, "/_packs/commerce/i18n/bundle?locale=en-US", nil))
 	if bRec.Code != http.StatusOK || !strings.Contains(bRec.Body.String(), "checkout.ready") {
 		t.Fatalf("unexpected i18n bundle response: code=%d body=%s", bRec.Code, bRec.Body.String())
+	}
+}
+
+func TestQuantRiskExactRationalCeilingMarginAndAlmgrenChrissConservation(t *testing.T) {
+	// 1. Directional ceiling across USD (2 dec), KWD (3 dec), JPY (0 dec)
+	usdMinor, _, err := commercepack.ComputeConservativeMarginHoldMinor(1234.5600001, "USD")
+	if err != nil || usdMinor != 123457 {
+		t.Fatalf("expected directional ceiling 123457 USD cents, got %d (err=%v)", usdMinor, err)
+	}
+	kwdMinor, _, err := commercepack.ComputeConservativeMarginHoldMinor(12.3450001, "KWD")
+	if err != nil || kwdMinor != 12346 {
+		t.Fatalf("expected directional ceiling 12346 KWD fils, got %d (err=%v)", kwdMinor, err)
+	}
+	jpyMinor, _, err := commercepack.ComputeConservativeMarginHoldMinor(100.0001, "JPY")
+	if err != nil || jpyMinor != 101 {
+		t.Fatalf("expected directional ceiling 101 JPY, got %d (err=%v)", jpyMinor, err)
+	}
+
+	// 2. End-to-end DRO-CVaR + EVT + Student-t Copula + Heston COS margin hold on ledger.Engine
+	cfg := config.New()
+	cfg.Set("APP_NAME", "QuantCommerceTest")
+	cfg.Set("APP_SECRET", "quant-commerce-secret-key-2026-test")
+	cfg.Set("DATA_DIR", t.TempDir())
+	pack := commercepack.New()
+	app, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}})
+	if err != nil {
+		t.Fatalf("core.New: %v", err)
+	}
+	_ = app
+
+	// Seed prime-brokerage cash & inventory accounts
+	if _, err := pack.Ledger.Mint("mint-pb-cash", "acct_prime_cash", 10_000_000); err != nil {
+		t.Fatalf("Mint cash: %v", err)
+	}
+	if _, err := pack.Ledger.Mint("mint-pb-inv", "acct_exec_inventory", 1_000_003); err != nil {
+		t.Fatalf("Mint inventory: %v", err)
+	}
+
+	scenarios := make([][]float64, 24)
+	for s := 0; s < 24; s++ {
+		if s < 3 {
+			scenarios[s] = []float64{-0.18 - 0.03*float64(s), -0.14 - 0.02*float64(s), 0.01}
+		} else {
+			scenarios[s] = []float64{0.02 + 0.003*float64(s%5), 0.015 + 0.002*float64(s%4), 0.008}
+		}
+	}
+
+	holdRes, err := commercepack.EvaluateQuantPortfolioMarginAndPostHold(pack.Ledger, commercepack.QuantMarginHoldRequest{
+		TxID:                   "tx-margin-hold-001",
+		IdempotencyKey:         "idem-margin-hold-001",
+		Currency:               "USD",
+		SourceAccountID:        "acct_prime_cash",
+		PortfolioNotionalMinor: 5_000_000, // $50,000.00
+		ScenarioReturns:        scenarios,
+		ConfidenceAlpha:        0.90,
+		WassersteinEps:         0.01,
+		ReturnTradeoff:         0.05,
+		HestonOptionHedge: &sde.HestonParams{
+			Spot: 100, Strike: 100, Rate: 0.03, Maturity: 0.5,
+			V0: 0.04, Kappa: 2.0, Theta: 0.04, Xi: 0.30, Rho: -0.7,
+		},
+	})
+	if err != nil {
+		t.Fatalf("EvaluateQuantPortfolioMarginAndPostHold failed: %v", err)
+	}
+	if holdRes.RequiredMarginMinor <= 0 || holdRes.StateRoot == "" {
+		t.Fatalf("invalid hold result: %+v", holdRes)
+	}
+	if holdRes.PostHoldSourceBalance+holdRes.PostHoldMarginBalance != 10_000_000 {
+		t.Fatalf("double-entry conservation violated: %d + %d != 10_000_000",
+			holdRes.PostHoldSourceBalance, holdRes.PostHoldMarginBalance)
+	}
+
+	// 3. Almgren-Chriss odd prime-number parent order (1_000_003 minor units across 7 slices):
+	// sum_k MinorSlices[k] MUST equal 1_000_003 with 0 ulp drift!
+	acRes, err := commercepack.ExecuteAlmgrenChrissLedgerSchedule(pack.Ledger, commercepack.AlmgrenChrissLedgerScheduleRequest{
+		ExecutionIDPrefix:   "ac-order-77",
+		Currency:            "USD",
+		SourceInventoryAcct: "acct_exec_inventory",
+		ClearingEscrowAcct:  "acct_clearing_escrow",
+		ParentNotionalMinor: 1_000_003,
+		AlmgrenParams: mehrotra.AlmgrenChrissRequest{
+			ParentShares:    1_000_003,
+			Horizon:         1.0,
+			NumIntervals:    7,
+			Volatility:      0.25,
+			TemporaryImpact: 2.0e-6,
+			PermanentImpact: 4.0e-7,
+			RiskAversion:    1.0e-5,
+		},
+		CommitLegsToLedger: true,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteAlmgrenChrissLedgerSchedule failed: %v", err)
+	}
+	if !acRes.ExactConservationOK || acRes.SumMinorSlices != 1_000_003 {
+		t.Fatalf("Almgren-Chriss minor slice conservation failed: sum=%d want 1000003", acRes.SumMinorSlices)
+	}
+	if pack.Ledger.Balance("acct_exec_inventory") != 0 || pack.Ledger.Balance("acct_clearing_escrow") != 1_000_003 {
+		t.Fatalf("unexpected post-execution balances: inv=%d escrow=%d",
+			pack.Ledger.Balance("acct_exec_inventory"), pack.Ledger.Balance("acct_clearing_escrow"))
 	}
 }

@@ -2,6 +2,20 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/auth` are documented in this file.
 
+## `v0.8.0` — OpenID4VP 1.0 & DCQL, RFC 9421 HTTP Message Signatures + RFC 9530 `Content-Digest`, and FIDO2 Hardware Attestation
+
+### Added
+- **OpenID4VP 1.0 Verifier Ceremony & Digital Credentials Query Language (`oauth2_openid4vp.go`, `oauth2_server.go`)**:
+  - `DCQLQuery`, `DCQLCredentialQuery`, `DCQLCredentialMeta`, `DCQLClaimQuery`, `DCQLCredentialSet` (defaulting omitted JSON `required` to `true`), `DCQLCredential`, `DCQLEvaluationResult`, `ValidateDCQLQuery`, `EvaluateDCQLQuery`, and `MatchDCQLCredentials` supporting `"dc+sd-jwt"` / `"vc+sd-jwt"`, `meta.vct_values`, nested object/index/wildcard `claims` paths + `values` filters, `claim_sets`, and combinational `credential_sets`.
+  - `VPAuthorizationRequest`, `CreateVPAuthorizationRequest`, `EncryptVPAuthorizationResponseJWE`, `DecryptVPAuthorizationResponseJWE`, and stateful bounded-TTL `OAuth2Server` verifier ceremony (`CreateVPSession`, `GetVPRequestObject`, `SubmitVPResponse`, `GetVPResult`, `VPRequestCreateHandler`, `VPRequestObjectHandler`, `VPResponseHandler`, `VPResultHandler`, `POST|GET /oauth/vp/request`, `POST /oauth/vp/response`, `GET /oauth/vp/result`) supporting `direct_post`, `direct_post.jwt` Compact JWE (`client_metadata.jwks`), signed `oauth-authz-req+jwt` / `vp-authz-req+jwt` Request Objects, atomic single-use session consumption, and mandatory `kb+jwt` `aud == client_id` & `nonce == request.nonce` holder binding.
+- **RFC 9421 HTTP Message Signatures & RFC 9530 `Content-Digest` (`http_signatures_rfc9421.go`)**:
+  - `ComputeContentDigestSHA256` (`"sha-256=:<base64>:"`) and `VerifyContentDigestSHA256` (restoring `r.Body` for downstream handlers).
+  - `RFC9421SignatureParams`, `BuildRFC9421SignatureBase` (`@method`, `@target-uri`, `@authority`, `@scheme`, `@request-target`, `@path`, `@query`, `@status`, and lowercased multi-value HTTP headers with CRLF/NUL injection rejection), `SignRFC9421SignatureBase`, `VerifyRFC9421SignatureBase`, `SignHTTPRequest`, `VerifyHTTPRequestSignature`, `HTTPSignatureNonceCache`, `HTTPSignatureMiddleware`, `WithHTTPSignature`, and `HTTPSignatureFromContext` across `"ed25519"`, `"ecdsa-p256-sha256"` (RFC 9421 §3.3.3 64-byte raw `r || s`), `"rsa-pss-sha512"` (salt length 64), `"rsa-v1_5-sha256"`, and `"hmac-sha256"`.
+- **FIDO2 / WebAuthn Hardware Attestation Verification (`passkeys_attestation.go`, `passkeys.go`)**:
+  - Backward-compatible `WebAuthnConfig` opt-in policy (`AttestationConveyance`, `RequireAttestation`, `AllowedAttestationFormats`, `TrustedAttestationRoots`, `AllowedAAGUIDs`), `WebAuthnAttestationPolicy`, `VerifiedAttestationResult`, `NormalizeAAGUID`, and `VerifyWebAuthnAttestationObject` supporting `"none"`, `"packed"` (full/AttCA `x5c` X.509v3 non-CA + OID `1.3.6.1.4.1.45724.1.1.4` `id-fido-gen-ce-aaguid` OCTET STRING match + `TrustedAttestationRoots` chain verification, and COSE self-attestation), and `"fido-u2f"`, populating `PasskeyCredential.AAGUID`, `AttestationFormat`, and `AttestationType` on registration.
+- **Companion Browser/Node Vanilla ESM (`@rawgo/frontend@1.7.0`, `frontend/auth/openid4vp_httpsig_attestation.js`)**:
+  - Zero-dependency WebCrypto `evaluateDCQLQuery`, `buildVPAuthorizationResponse`, `encryptVPResponseJWE`, `decryptVPResponseJWE`, `computeContentDigestSHA256`, `buildRFC9421SignatureBase`, `signHTTPMessageRFC9421`, `verifyHTTPMessageRFC9421`, and `inspectWebAuthnAttestation`.
+
 ## `v0.7.0` — JWE-Encrypted JAR (`JWS-in-JWE`), RFC 9901 SD-JWT & OpenID4VCI, and WebAuthn Level 3 `prf` + Conditional UI
 
 ### Added

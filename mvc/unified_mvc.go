@@ -2329,7 +2329,95 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	}).Name("unified.adaptive_limiters.status")
 
+	app.Router.Get("/_rawgo/unified/hitless-handoff", func(w http.ResponseWriter, _ *http.Request) {
+		snaps := app.HitlessHandoffSnapshot()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"version":      rawunified.Version,
+			"count":        len(snaps),
+			"coordinators": snaps,
+		})
+	}).Name("unified.hitless_handoff.status")
+
 	return nil
+}
+
+// StartHitlessHandoffCoordinator starts an authenticated 0600 Unix-domain SCM_RIGHTS
+// socket handoff coordinator on srv (defaulting to app.UnifiedServer when srv is nil)
+// and registers it under name for automatic teardown on app.Shutdown(ctx) and live
+// observability on /_rawgo/unified/hitless-handoff.
+func (app *App) StartHitlessHandoffCoordinator(ctx context.Context, name string, srv *rawunified.Server, cfg rawunified.HitlessHandoffConfig) (*rawunified.HitlessHandoffCoordinator, error) {
+	if app == nil {
+		return nil, errors.New("mvc/unified: nil App")
+	}
+	target := srv
+	if target == nil {
+		target = app.UnifiedServer
+	}
+	if target == nil {
+		return nil, errors.New("mvc/unified: nil unified.Server")
+	}
+	coord, err := target.StartHitlessHandoffCoordinator(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "default"
+	}
+	app.hitlessCoordsMu.Lock()
+	if app.hitlessCoords == nil {
+		app.hitlessCoords = make(map[string]*rawunified.HitlessHandoffCoordinator)
+	}
+	if prev := app.hitlessCoords[clean]; prev != nil && prev != coord {
+		_ = prev.Close()
+	}
+	app.hitlessCoords[clean] = coord
+	app.hitlessCoordsMu.Unlock()
+	return coord, nil
+}
+
+// InheritHitlessListeners performs the authenticated HMAC-SHA-256 challenge-response handshake
+// over socketPath and inherits the predecessor's live TCP + UDP listener file descriptors via SCM_RIGHTS
+// using the exact public rawgo-unified implementation.
+func (app *App) InheritHitlessListeners(ctx context.Context, socketPath string, authSecret []byte, successorGen uint64, timeout time.Duration) (*rawunified.HitlessInheritedSession, error) {
+	return rawunified.InheritHitlessListeners(ctx, socketPath, authSecret, successorGen, timeout)
+}
+
+// HitlessHandoffSnapshot returns point-in-time snapshots of all registered HitlessHandoffCoordinator instances.
+func (app *App) HitlessHandoffSnapshot() map[string]rawunified.HitlessHandoffSnapshot {
+	out := make(map[string]rawunified.HitlessHandoffSnapshot)
+	if app == nil {
+		return out
+	}
+	app.hitlessCoordsMu.RLock()
+	defer app.hitlessCoordsMu.RUnlock()
+	for name, c := range app.hitlessCoords {
+		if c != nil {
+			out[name] = c.Snapshot()
+		}
+	}
+	return out
+}
+
+func (app *App) shutdownHitlessHandoffCoordinators() error {
+	if app == nil {
+		return nil
+	}
+	app.hitlessCoordsMu.Lock()
+	coords := app.hitlessCoords
+	app.hitlessCoords = nil
+	app.hitlessCoordsMu.Unlock()
+
+	var errs []error
+	for _, c := range coords {
+		if c != nil {
+			if err := c.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // NewAdaptiveConcurrencyLimiter constructs a zero-goroutine RTT-driven

@@ -101,6 +101,8 @@ type engineShared struct {
 
 	foreignKeys           atomic.Bool
 	recursiveTriggers     atomic.Bool
+	preferMergeJoin       atomic.Bool
+	disableBloomJoin      atomic.Bool
 	lastInsertID          atomic.Int64
 	lastChanges           atomic.Int64
 	lastQueryTableLookups atomic.Int64
@@ -200,6 +202,46 @@ func (e *Engine) setRecursiveTriggersEnabled(v bool) {
 	}
 	for _, att := range root.shared.attached {
 		att.engine.shared.recursiveTriggers.Store(v)
+	}
+	root.shared.attachMu.RUnlock()
+}
+
+func (e *Engine) preferMergeJoinEnabled() bool {
+	if e == nil || e.shared == nil {
+		return false
+	}
+	return e.rootCoordinator().shared.preferMergeJoin.Load()
+}
+
+func (e *Engine) setPreferMergeJoinEnabled(v bool) {
+	root := e.rootCoordinator()
+	root.shared.preferMergeJoin.Store(v)
+	root.shared.attachMu.RLock()
+	if root.shared.tempEngine != nil {
+		root.shared.tempEngine.shared.preferMergeJoin.Store(v)
+	}
+	for _, att := range root.shared.attached {
+		att.engine.shared.preferMergeJoin.Store(v)
+	}
+	root.shared.attachMu.RUnlock()
+}
+
+func (e *Engine) bloomJoinEnabled() bool {
+	if e == nil || e.shared == nil {
+		return true
+	}
+	return !e.rootCoordinator().shared.disableBloomJoin.Load()
+}
+
+func (e *Engine) setBloomJoinEnabled(v bool) {
+	root := e.rootCoordinator()
+	root.shared.disableBloomJoin.Store(!v)
+	root.shared.attachMu.RLock()
+	if root.shared.tempEngine != nil {
+		root.shared.tempEngine.shared.disableBloomJoin.Store(!v)
+	}
+	for _, att := range root.shared.attached {
+		att.engine.shared.disableBloomJoin.Store(!v)
 	}
 	root.shared.attachMu.RUnlock()
 }
@@ -396,7 +438,7 @@ func isReadOnlyStatement(stmt Statement) bool {
 				return false
 			}
 		}
-		if up == "WAL_CHECKPOINT" {
+		if up == "WAL_CHECKPOINT" || up == "INCREMENTAL_VACUUM" {
 			return false
 		}
 		return true
@@ -891,6 +933,31 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 				}
 				return &QueryResult{LastID: e.getLastInsertID()}, nil
 			})
+		}
+		if strings.EqualFold(s.Name, "auto_vacuum") && (s.HasValue || s.Arg != "") {
+			return e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+				_, _, err := target.execPragma(ctx, s, params)
+				if err != nil {
+					return nil, err
+				}
+				return &QueryResult{LastID: e.getLastInsertID()}, nil
+			})
+		}
+		if strings.EqualFold(s.Name, "incremental_vacuum") {
+			qr, err := e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+				_, _, perr := target.execPragma(ctx, s, params)
+				if perr != nil {
+					return nil, perr
+				}
+				return &QueryResult{LastID: e.getLastInsertID()}, nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			if !e.rootCoordinator().explicitTx && len(e.rootCoordinator().savepoints) == 0 && target.pager.wal != nil {
+				_, _, _, _ = target.pager.walCheckpoint("TRUNCATE")
+			}
+			return qr, nil
 		}
 		res, _, err := target.execPragma(ctx, s, params)
 		return res, err

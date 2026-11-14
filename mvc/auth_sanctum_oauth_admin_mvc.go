@@ -300,6 +300,7 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 		credentialSigningKID          string
 		allowedRARTypes               []string
 		cibaPollInterval              time.Duration
+		vpSessionTTL                  time.Duration
 		trustedClientCAs              *x509.CertPool
 	)
 	if app.Config != nil {
@@ -330,6 +331,11 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 		if rawInterval := strings.TrimSpace(app.Config.String("OAUTH_CIBA_POLL_INTERVAL", "")); rawInterval != "" {
 			if dur, dErr := time.ParseDuration(rawInterval); dErr == nil && dur > 0 {
 				cibaPollInterval = dur
+			}
+		}
+		if rawVPTTL := strings.TrimSpace(app.Config.String("OAUTH_VP_SESSION_TTL", "")); rawVPTTL != "" {
+			if dur, dErr := time.ParseDuration(rawVPTTL); dErr == nil && dur > 0 {
+				vpSessionTTL = dur
 			}
 		}
 		if caPath := strings.TrimSpace(app.Config.String("OAUTH_TRUSTED_CLIENT_CA_FILE", "")); caPath != "" {
@@ -382,11 +388,14 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 		CredentialSigningKID:               credentialSigningKID,
 		CredentialSigningAlg:               "ES256",
 		RequireCredentialRAR:               requireCredentialRAR,
+		VPSessionTTL:                       vpSessionTTL,
+		VPResponseEncryptionKeys:           jarEncKeys,
 	})
 	if err != nil {
 		return err
 	}
 	app.OAuth2Server = oauthSrv
+	app.httpSigNonceCache = auth.NewHTTPSignatureNonceCache(8192, 10*time.Minute)
 
 	app.AdminResources = NewAdminResourceRegistry(app)
 	// Register a default permission-scoped "users" admin resource backed by app.DB "users" collection.
@@ -582,6 +591,24 @@ func SDJWTResultFromContext(ctx context.Context) (*auth.VerifiedSDJWTResult, boo
 	}
 	res, ok := ctx.Value(mvcSDJWTContextKey{}).(*auth.VerifiedSDJWTResult)
 	return res, ok && res != nil
+}
+
+// RequireHTTPSignature returns router middleware enforcing RFC 9421 HTTP Message Signatures and
+// RFC 9530 Content-Digest integrity. When opts.NonceCache is nil, app.httpSigNonceCache is wired automatically
+// to reject replayed signature nonces across institutional B2B and webhook calls.
+func (app *App) RequireHTTPSignature(opts auth.HTTPSignatureVerifyOptions) router.Middleware {
+	return func(next http.Handler) http.Handler {
+		cfg := opts
+		if cfg.NonceCache == nil && app != nil && app.httpSigNonceCache != nil {
+			cfg.NonceCache = app.httpSigNonceCache
+		}
+		return auth.HTTPSignatureMiddleware(cfg)(next)
+	}
+}
+
+// HTTPSignatureFromContext retrieves the verified RFC 9421 HTTP Message Signature attached by RequireHTTPSignature.
+func HTTPSignatureFromContext(ctx context.Context) (*auth.VerifiedHTTPSignature, bool) {
+	return auth.HTTPSignatureFromContext(ctx)
 }
 
 func deriveDefaultOAuthJWEAndCredentialKeys(secretBytes []byte) ([]auth.JWEKeyMaterial, *ecdsa.PrivateKey, error) {
@@ -848,6 +875,10 @@ func (app *App) mountOAuth2Routes(_ string) {
 	app.Router.Post("/oauth/introspect", app.OAuth2Server.IntrospectHandler().ServeHTTP).Name("oauth.introspect")
 	app.Router.Post("/oauth/nonce", app.OAuth2Server.CredentialNonceHandler().ServeHTTP).Name("oauth.openid4vci.nonce")
 	app.Router.Post("/oauth/credential", app.OAuth2Server.CredentialHandler().ServeHTTP).Name("oauth.openid4vci.credential")
+	app.Router.Post("/oauth/vp/request", app.OAuth2Server.VPRequestCreateHandler().ServeHTTP).Name("oauth.openid4vp.request.create")
+	app.Router.Get("/oauth/vp/request", app.OAuth2Server.VPRequestObjectHandler().ServeHTTP).Name("oauth.openid4vp.request.object")
+	app.Router.Post("/oauth/vp/response", app.OAuth2Server.VPResponseHandler().ServeHTTP).Name("oauth.openid4vp.response")
+	app.Router.Get("/oauth/vp/result", app.OAuth2Server.VPResultHandler().ServeHTTP).Name("oauth.openid4vp.result")
 
 	userInfoHandler := app.OAuth2Server.UserInfoHandler()
 	app.Router.Get("/oauth/userinfo", userInfoHandler.ServeHTTP).Name("oauth.userinfo")

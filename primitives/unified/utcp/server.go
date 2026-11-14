@@ -33,6 +33,7 @@ type Conn struct {
 	tainted          atomic.Bool
 	closed           atomic.Bool
 	draining         atomic.Bool
+	readingFrame     atomic.Bool
 	inFlight         atomic.Int64
 
 	inFlightMu      sync.Mutex
@@ -708,9 +709,40 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
+func hasPrebufferedBytes(conn net.Conn) bool {
+	for conn != nil {
+		if pb, ok := conn.(interface{ PrebufferedBytesRemaining() int }); ok {
+			if pb.PrebufferedBytesRemaining() > 0 {
+				return true
+			}
+		}
+		if uw, ok := conn.(interface{ Unwrap() net.Conn }); ok {
+			conn = uw.Unwrap()
+			continue
+		}
+		break
+	}
+	return false
+}
+
 // HandleConn runs admission control, optional TLS handshake, lifecycle hooks, and message
 // dispatch on a caller-supplied net.Conn.
 func (s *Server) HandleConn(ctx context.Context, rawConn net.Conn) error {
+	return s.HandleConnWithAdmit(ctx, rawConn, nil)
+}
+
+// HandleConnWithAdmit runs HandleConn and invokes onAdmitted as soon as rawConn is registered
+// in activeConns (or rejected during admission), allowing hitless listener drainers to synchronize
+// handoff without racing Shutdown.
+func (s *Server) HandleConnWithAdmit(ctx context.Context, rawConn net.Conn, onAdmitted func()) error {
+	var once sync.Once
+	notify := func() {
+		if onAdmitted != nil {
+			once.Do(onAdmitted)
+		}
+	}
+	defer notify()
+
 	s.mu.Lock()
 	if s.shuttingDown.Load() || s.closed.Load() {
 		s.mu.Unlock()
@@ -722,7 +754,7 @@ func (s *Server) HandleConn(ctx context.Context, rawConn net.Conn) error {
 	s.wg.Add(1)
 	s.mu.Unlock()
 	defer s.wg.Done()
-	return s.handleAcceptedConn(ctx, rawConn)
+	return s.handleAcceptedConnWithAdmit(ctx, rawConn, notify)
 }
 
 func (s *Server) configureTCPSocket(c net.Conn) {
@@ -755,6 +787,10 @@ func extractRemoteIP(addr net.Addr) string {
 }
 
 func (s *Server) handleAcceptedConn(ctx context.Context, rawConn net.Conn) error {
+	return s.handleAcceptedConnWithAdmit(ctx, rawConn, nil)
+}
+
+func (s *Server) handleAcceptedConnWithAdmit(ctx context.Context, rawConn net.Conn, onAdmitted func()) error {
 	if rawConn == nil {
 		return nil
 	}
@@ -802,8 +838,14 @@ func (s *Server) handleAcceptedConn(ctx context.Context, rawConn net.Conn) error
 		maxQueuedWriteBytes: s.cfg.MaxQueuedWriteBytes,
 		metrics:             s.metrics,
 	}
+	if hasPrebufferedBytes(rawConn) {
+		conn.readingFrame.Store(true)
+	}
 	s.activeConns[id] = conn
 	s.mu.Unlock()
+	if onAdmitted != nil {
+		onAdmitted()
+	}
 
 	s.metrics.ActiveConns.Add(1)
 	s.metrics.TotalConns.Add(1)
@@ -912,24 +954,38 @@ func (s *Server) serveFramedConn(ctx context.Context, conn *Conn) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if s.shuttingDown.Load() || conn.draining.Load() || conn.closed.Load() {
+		if conn.closed.Load() {
+			return nil
+		}
+		hasBuffered := conn.br.Buffered() > 0 || hasPrebufferedBytes(conn.raw)
+		if (s.shuttingDown.Load() || conn.draining.Load()) && !hasBuffered {
 			return nil
 		}
 
 		// Step 1: Wait for the first byte of the next frame under IdleTimeout.
-		if s.cfg.IdleTimeout > 0 {
-			_ = conn.raw.SetReadDeadline(time.Now().Add(s.cfg.IdleTimeout))
+		if !hasBuffered {
+			conn.readingFrame.Store(false)
+			if s.shuttingDown.Load() || conn.draining.Load() {
+				return nil
+			}
+			if s.cfg.IdleTimeout > 0 {
+				_ = conn.raw.SetReadDeadline(time.Now().Add(s.cfg.IdleTimeout))
+			} else {
+				_ = conn.raw.SetReadDeadline(time.Time{})
+			}
 		} else {
-			_ = conn.raw.SetReadDeadline(time.Time{})
+			conn.readingFrame.Store(true)
 		}
 
 		_, err := conn.br.Peek(1)
 		if err != nil {
+			conn.readingFrame.Store(false)
 			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || s.shuttingDown.Load() || conn.draining.Load() {
 				return nil
 			}
 			return err
 		}
+		conn.readingFrame.Store(true)
 
 		// Step 2: Once the first byte arrives, enforce a strict, non-resetting FrameReadTimeout
 		// across the entire frame read so a slowloris peer dribbling 1 byte at a time cannot
@@ -944,6 +1000,7 @@ func (s *Server) serveFramedConn(ctx context.Context, conn *Conn) error {
 		}
 
 		frame, err := conn.framer.ReadFrame(conn.br, effectiveMaxFrame)
+		conn.readingFrame.Store(false)
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 				return nil
@@ -1182,8 +1239,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 				Payload: []byte("server shutting down"),
 			})
 		}
-		// Unblock any idle read waiting in Peek(1) without aborting in-flight handlers' writes.
-		_ = c.raw.SetReadDeadline(time.Now())
+		// Unblock any idle read waiting in Peek(1) without aborting in-flight frame reads or writes.
+		if !c.readingFrame.Load() && !hasPrebufferedBytes(c.raw) {
+			_ = c.raw.SetReadDeadline(time.Now())
+		}
 		if c.inFlight.Load() == 0 && s.cfg.RawHandler != nil {
 			_ = c.Close()
 		}

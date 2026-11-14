@@ -918,6 +918,9 @@ type FXCurrencyBalance struct {
 	NostroPvPHoldMinor        int64  `json:"nostro_pvp_hold_minor"`
 	CounterpartyClearingMinor int64  `json:"counterparty_clearing_minor"`
 	FXPositionMinor           int64  `json:"fx_position_minor"`
+	CSAMarginPostedMinor      int64  `json:"csa_margin_posted_minor"`
+	CSAMarginHeldMinor        int64  `json:"csa_margin_held_minor"`
+	CSACustodyMinor           int64  `json:"csa_custody_minor"`
 	TotalDebitsMinor          int64  `json:"total_debits_minor"`
 	TotalCreditsMinor         int64  `json:"total_credits_minor"`
 	TrialBalanceOK            bool   `json:"trial_balance_ok"`
@@ -939,7 +942,7 @@ type FXTreasurySnapshot struct {
 
 // FXTreasuryDesk coordinates isolated per-currency double-entry Ledgers, single-use FX quotes,
 // atomic CLS-style Payment-versus-Payment (PvP) settlements with ISO 20022 pacs.009.001.08 messaging,
-// and exact integer mark-to-market position revaluation.
+// multilateral FX netting compression, segregated ISDA/CSA collateral accounting, and mark-to-market revaluation.
 type FXTreasuryDesk struct {
 	mu                       sync.RWMutex
 	cfg                      FXTreasuryConfig
@@ -956,7 +959,13 @@ type FXTreasuryDesk struct {
 	hasReconciledNostro      map[string]bool
 	camt054ByNotif           map[string]*camt054NotifIdemEntry
 	camt054Entries           map[string]*camt054StoredEntry
+	nettingRuns              map[string]*nettingSettlementIdemEntry
+	csaAgreements            map[string]*CSAAgreement
+	csaTransfers             map[string]*csaTransferIdemEntry
+	csaBalances              map[string]int64
+	csaAccountBuckets        map[string]map[string]int64
 	fundSeq                  uint64
+	custodyFundSeq           uint64
 	settledPvPCount          int
 	abortedPvPCount          int
 }
@@ -1068,6 +1077,27 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 				Currency:           ccy,
 				EnforceNonNegative: false,
 			},
+			{
+				ID:                 FXCSAMarginPostedAccountID(ccy),
+				Name:               ccy + " Segregated CSA Variation Margin Posted",
+				Type:               AccountAsset,
+				Currency:           ccy,
+				EnforceNonNegative: true,
+			},
+			{
+				ID:                 FXCSAMarginHeldAccountID(ccy),
+				Name:               ccy + " Segregated CSA Variation Margin Held",
+				Type:               AccountLiability,
+				Currency:           ccy,
+				EnforceNonNegative: true,
+			},
+			{
+				ID:                 FXCSACustodyAccountID(ccy),
+				Name:               ccy + " Segregated CSA Securities Custody",
+				Type:               AccountAsset,
+				Currency:           ccy,
+				EnforceNonNegative: true,
+			},
 		}
 		for _, sp := range specs {
 			if err := sub.RegisterAccount(sp); err != nil {
@@ -1105,6 +1135,11 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 		hasReconciledNostro:      make(map[string]bool, len(currencies)),
 		camt054ByNotif:           make(map[string]*camt054NotifIdemEntry),
 		camt054Entries:           make(map[string]*camt054StoredEntry),
+		nettingRuns:              make(map[string]*nettingSettlementIdemEntry),
+		csaAgreements:            make(map[string]*CSAAgreement),
+		csaTransfers:             make(map[string]*csaTransferIdemEntry),
+		csaBalances:              make(map[string]int64),
+		csaAccountBuckets:        make(map[string]map[string]int64),
 	}, nil
 }
 
@@ -2029,6 +2064,9 @@ func (d *FXTreasuryDesk) Snapshot() FXTreasurySnapshot {
 			NostroPvPHoldMinor:        holdBal,
 			CounterpartyClearingMinor: sub.Balance(FXCounterpartyClearingAccountID(ccy)),
 			FXPositionMinor:           sub.Balance(FXPositionAccountID(ccy)),
+			CSAMarginPostedMinor:      sub.Balance(FXCSAMarginPostedAccountID(ccy)),
+			CSAMarginHeldMinor:        sub.Balance(FXCSAMarginHeldAccountID(ccy)),
+			CSACustodyMinor:           sub.Balance(FXCSACustodyAccountID(ccy)),
 			TotalDebitsMinor:          totDeb,
 			TotalCreditsMinor:         totCred,
 			TrialBalanceOK:            tbOK,

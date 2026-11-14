@@ -1,0 +1,152 @@
+package mvc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync/atomic"
+
+	scicomppack "github.com/ericsonweah/rawgo/mvc/packs/scicomp"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/symplectic"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
+	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
+)
+
+// SciCompManager coordinates Differentiable Scientific Computing (Forward Dual/HyperDual,
+// Implicit-Adjoint LinearSolve & CholeskyLogDet), Checkpointed Pontryagin ODE Adjoints,
+// Pure-Go Hoffman-Gelman NUTS/HMC Bayesian Calibration, and Benettin QR Symplectic Lyapunov
+// Chaos Diagnostics under App.CPUBudget admission control in RawGo MVC.
+type SciCompManager struct {
+	app        *App
+	pack       *scicomppack.Pack
+	nutsRuns   atomic.Uint64
+	adjointRun atomic.Uint64
+	lyapRuns   atomic.Uint64
+}
+
+func (m *SciCompManager) RunBayesianLinearNUTS(ctx context.Context, req scicomppack.BayesianLinearNUTSRequest) (*sim.MCMCResult, error) {
+	res, err := m.pack.RunBayesianLinearNUTS(ctx, req)
+	if err == nil {
+		m.nutsRuns.Add(1)
+	}
+	return res, err
+}
+
+func (m *SciCompManager) RunLotkaVolterraAdjoint(ctx context.Context, req scicomppack.LotkaVolterraAdjointRequest) (*sim.ODEAdjointResult, error) {
+	res, err := m.pack.RunLotkaVolterraAdjoint(ctx, req)
+	if err == nil {
+		m.adjointRun.Add(1)
+	}
+	return res, err
+}
+
+func (m *SciCompManager) RunSymplecticLyapunov(ctx context.Context, req symplectic.LyapunovRequest) (*symplectic.LyapunovSpectrumResult, error) {
+	res, err := m.pack.RunSymplecticLyapunov(ctx, req)
+	if err == nil {
+		m.lyapRuns.Add(1)
+	}
+	return res, err
+}
+
+func (m *SciCompManager) RunGPMarginalGrad(ctx context.Context, req scicomppack.GPMarginalGradRequest) (*scicomppack.GPMarginalGradResult, error) {
+	return m.pack.RunGPMarginalGrad(ctx, req)
+}
+
+func writeMVCSciCompErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, rawunified.ErrCPUExecutionOverloaded) {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+}
+
+func (a *App) configureSciCompIntegration() error {
+	p := scicomppack.New()
+	if a.CPUBudget != nil {
+		p.CPUBudget = a.CPUBudget
+	}
+	mgr := &SciCompManager{app: a, pack: p}
+	a.SciComp = mgr
+
+	a.Router.Post("/api/scicomp/nuts", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req scicomppack.BayesianLinearNUTSRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		res, err := mgr.RunBayesianLinearNUTS(r.Context(), req)
+		if err != nil {
+			writeMVCSciCompErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
+	a.Router.Post("/api/scicomp/adjoint", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req scicomppack.LotkaVolterraAdjointRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		res, err := mgr.RunLotkaVolterraAdjoint(r.Context(), req)
+		if err != nil {
+			writeMVCSciCompErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
+	a.Router.Post("/api/scicomp/lyapunov", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req symplectic.LyapunovRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		res, err := mgr.RunSymplecticLyapunov(r.Context(), req)
+		if err != nil {
+			writeMVCSciCompErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
+	a.Router.Post("/api/scicomp/gp-grad", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req scicomppack.GPMarginalGradRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		res, err := mgr.RunGPMarginalGrad(r.Context(), req)
+		if err != nil {
+			writeMVCSciCompErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
+	a.Router.Get("/_rawgo/scicomp/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _, hess, hdErr := tensor.HyperDualHessian(func(v []tensor.HyperDual) tensor.HyperDual {
+			return v[0].Exp().Mul(v[1].Cos())
+		}, []float64{0.5, 0.3})
+		kq0, kp0 := symplectic.BuildEccentricKeplerBenchmark()
+		vRes, vErr := symplectic.PropagateVariationalTangentMap(symplectic.VariationalRequest{
+			System: "kepler", Method: "yoshida4", Q0: kq0, P0: kp0, StepSize: 0.01, Steps: 50,
+		})
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"subsystem":                  "differentiable_scicomp_pontryagin_nuts_symplectic",
+			"nuts_runs":                  mgr.nutsRuns.Load(),
+			"adjoint_runs":               mgr.adjointRun.Load(),
+			"lyapunov_runs":              mgr.lyapRuns.Load(),
+			"hyperdual_hessian_self_ok":  hdErr == nil && len(hess) == 2,
+			"variational_symplectic_ok":  vErr == nil && vRes.SymplecticityVerified && vRes.LiouvilleVerified,
+		})
+	}))
+	return nil
+}

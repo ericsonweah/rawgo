@@ -1,0 +1,378 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone"
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
+	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
+	opspack "github.com/ericsonweah/rawgo/mvc/packs/ops"
+	scicomppack "github.com/ericsonweah/rawgo/mvc/packs/scicomp"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/unified"
+)
+
+// EpistemicQuantLiveComponent is a server-authoritative rawgo-live component displaying
+// real-time CEGAR proof clearances and quarantined linear saga reconciliations.
+type EpistemicQuantLiveComponent struct {
+	DeskCode        string `json:"desk_code"`
+	VerifiedCycles  int    `json:"verified_cycles"`
+	LastReviewer    string `json:"last_reviewer"`
+}
+
+func (c *EpistemicQuantLiveComponent) Name() string { return "epistemic-quant-watch" }
+
+func (c *EpistemicQuantLiveComponent) Mount(_ context.Context, params live.Params) error {
+	if dc, ok := params["desk"].(string); ok && strings.TrimSpace(dc) != "" {
+		c.DeskCode = strings.TrimSpace(dc)
+	} else if c.DeskCode == "" {
+		c.DeskCode = standalone.LabDeskCode
+	}
+	if c.VerifiedCycles == 0 {
+		c.VerifiedCycles = 1
+	}
+	if c.LastReviewer == "" {
+		c.LastReviewer = "dual_officer_guard"
+	}
+	return nil
+}
+
+func (c *EpistemicQuantLiveComponent) VerifyNextCycle(_ context.Context) error {
+	c.VerifiedCycles++
+	return nil
+}
+
+func (c *EpistemicQuantLiveComponent) Render(_ context.Context) (live.HTML, error) {
+	markup := fmt.Sprintf(
+		`<div class="eq-live-watch" data-desk=%q data-cycles="%d"><span>Verified Desk Cycles: %d</span> <small>Guard: %s</small> <button type="button" live:click="VerifyNextCycle">Run Formal Verification</button></div>`,
+		html.EscapeString(c.DeskCode),
+		c.VerifiedCycles,
+		c.VerifiedCycles,
+		html.EscapeString(c.LastReviewer),
+	)
+	return live.HTML(markup), nil
+}
+
+// MVCLabServer hosts the composed mvc.App showcase over a single rawgo-unified TCP/UDP/HTTP/WS port.
+type MVCLabServer struct {
+	App    *mvc.App
+	Server *unified.Server
+	mu     sync.Mutex
+	seq    int
+}
+
+// NewMVCLabServer constructs an mvc.App instance wired to EpistemicAI, QuantRisk, SciComp, Workflows, Ledger, and Live
+// over a single rawgo-unified listener.
+func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
+	if strings.TrimSpace(listenAddr) == "" {
+		listenAddr = "127.0.0.1:0"
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		tmp, err := os.MkdirTemp("", "rawgo-epistemic-quant-mvc-*")
+		if err != nil {
+			return nil, err
+		}
+		dataDir = tmp
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	cfg := config.New()
+	cfg.Set("APP_NAME", "rawgo-epistemic-quant-lab")
+	cfg.Set("APP_ENV", "development")
+	cfg.Set("APP_SECRET", "rawgo-epistemic-quant-lab-mvc-secret-32b!")
+
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: filepath.Join(dataDir, "mvc"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("mvc.New: %w", err)
+	}
+
+	standalone.RegisterLinearLabWorkflows(app.Workflows.Engine)
+	app.RegisterLiveComponentRoute(
+		"/lab/live-watch",
+		"lab.live.watch",
+		"epistemic-quant-watch",
+		func() live.Component { return &EpistemicQuantLiveComponent{} },
+	)
+
+	srvCfg := unified.DefaultServerConfig()
+	srvCfg.Addr = listenAddr
+	srvCfg.ShutdownTimeout = 5 * time.Second
+	srv, err := unified.NewServer(srvCfg)
+	if err != nil {
+		return nil, err
+	}
+
+	ms := &MVCLabServer{
+		App:    app,
+		Server: srv,
+	}
+
+	app.Router.Get("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ms.mu.Lock()
+		ms.seq++
+		cid := fmt.Sprintf("mvc-ssr-%d", ms.seq)
+		ms.mu.Unlock()
+		rep, err := standalone.ExecuteFourPillarDeskCycle(r.Context(), "mvc", app.Ledger.Engine, app.Workflows.Engine, standalone.DeskCycleRequest{
+			CycleID:            cid,
+			SimulateQuarantine: true,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, standalone.RenderLabDashboardHTML("mvc", rep))
+	}))
+
+	app.Router.Get("/api/lab/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":                   true,
+			"mode":                 "mvc",
+			"desk_code":            standalone.LabDeskCode,
+			"port":                 srv.Port(),
+			"epistemic_ai_mounted": app.EpistemicAI != nil,
+			"quant_risk_mounted":   app.QuantRisk != nil,
+			"scicomp_mounted":      app.SciComp != nil,
+			"pillars":              []string{"epistemic_logic_cegar", "quant_dro_exact_ledger", "girard_linear_mpst_saga", "differentiable_scicomp_nuts"},
+		})
+	}))
+
+	app.Router.Post("/api/lab/cegar-check", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req standalone.CEGARCheckRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		res, err := standalone.EvaluateStandaloneCEGAR(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if !res.Allowed {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		}
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
+	app.Router.Post("/api/lab/execute-cycle", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req standalone.DeskCycleRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ms.mu.Lock()
+		if strings.TrimSpace(req.CycleID) == "" {
+			ms.seq++
+			req.CycleID = fmt.Sprintf("mvc-api-%d", ms.seq)
+		}
+		ms.mu.Unlock()
+		rep, err := standalone.ExecuteFourPillarDeskCycle(r.Context(), "mvc", app.Ledger.Engine, app.Workflows.Engine, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}))
+
+	app.Router.Post("/api/lab/reconcile-quarantine", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req standalone.ReconcileQuarantineRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		res, err := standalone.RunStandaloneQuarantineReconciliation(r.Context(), app.Workflows.Engine, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
+	if err := srv.SetHTTPHandler(app); err != nil {
+		return nil, err
+	}
+	srv.WS().On("lab.ping", func(c *unified.WSContext) error {
+		return c.Reply(200, map[string]any{"ok": true, "mode": "mvc", "desk_code": standalone.LabDeskCode})
+	})
+	if err := standalone.AttachUnifiedWireProtocols(srv, "mvc"); err != nil {
+		return nil, err
+	}
+	return ms, nil
+}
+
+func (s *MVCLabServer) Start(ctx context.Context) error {
+	if err := s.App.Start(ctx); err != nil {
+		return err
+	}
+	return s.Server.Start(ctx)
+}
+
+func (s *MVCLabServer) Shutdown(ctx context.Context) error {
+	err1 := s.Server.Shutdown(ctx)
+	err2 := s.App.Shutdown(ctx)
+	if err1 != nil {
+		return err1
+	}
+	return err2
+}
+
+func (s *MVCLabServer) Addr() string { return s.Server.Addr() }
+func (s *MVCLabServer) Port() int    { return s.Server.Port() }
+
+// NewModularCorePacksLab constructs a lean mvc/core.App attaching ONLY the 4 Part VI domain packs
+// (ai, commerce, ops, scicomp) to demonstrate opt-in domain-pack composition alongside full mvc.App.
+func NewModularCorePacksLab(dataDir string) (*core.App, error) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "EpistemicQuantCorePacks")
+	cfg.Set("APP_SECRET", "epistemic-quant-core-packs-secret-2026")
+	cfg.Set("DATA_DIR", dataDir)
+	return core.New(core.Options{
+		Config: cfg,
+		Extensions: []core.Extension{
+			aipack.New(),
+			commercepack.New(),
+			opspack.New(),
+			scicomppack.New(),
+		},
+	})
+}
+
+func runDemo(ctx context.Context, out io.Writer) error {
+	tmpDir, err := os.MkdirTemp("", "rawgo-eq-lab-demo-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	standSrv, err := standalone.NewLabServer("127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	if err := standSrv.Start(ctx); err != nil {
+		return err
+	}
+	defer func() { _ = standSrv.Shutdown(context.Background()) }()
+
+	mvcSrv, err := NewMVCLabServer("127.0.0.1:0", filepath.Join(tmpDir, "mvc"))
+	if err != nil {
+		return err
+	}
+	if err := mvcSrv.Start(ctx); err != nil {
+		return err
+	}
+	defer func() { _ = mvcSrv.Shutdown(context.Background()) }()
+
+	standRep, err := standalone.ExecuteFourPillarDeskCycle(ctx, "standalone", standSrv.Ledger, standSrv.Workflows, standalone.DeskCycleRequest{
+		CycleID:            "demo-parity",
+		SimulateQuarantine: true,
+	})
+	if err != nil {
+		return err
+	}
+	mvcRep, err := standalone.ExecuteFourPillarDeskCycle(ctx, "mvc", mvcSrv.App.Ledger.Engine, mvcSrv.App.Workflows.Engine, standalone.DeskCycleRequest{
+		CycleID:            "demo-parity",
+		SimulateQuarantine: true,
+	})
+	if err != nil {
+		return err
+	}
+	if standRep.RequiredMarginMinor != mvcRep.RequiredMarginMinor || standRep.AlmgrenChrissSliceSumMinor != mvcRep.AlmgrenChrissSliceSumMinor {
+		return errors.New("standalone <-> mvc exact int64 ledger parity diverged")
+	}
+
+	fmt.Fprintf(out, "Epistemic & Regulated Quantitative Lab Demo: PASS\n")
+	fmt.Fprintf(out, "  Pillar 1 (AGM-8 / Rung-3 / CEGAR) : AGM=%t | Rung3=%.0f bps | CEGARBlock=%t\n",
+		standRep.AGM8PostulatesVerified, standRep.Rung3CounterfactualLossBps, standRep.CEGARViolatingBlocked)
+	fmt.Fprintf(out, "  Pillar 2 (Quant DRO -> int64)     : Hold=%d minor (%s) | AlmgrenSlices=%d/%d conserved=%t\n",
+		standRep.RequiredMarginMinor, standRep.ExactMarginRational, standRep.AlmgrenChrissSliceSumMinor, standRep.ParentOrderMinor, standRep.AlmgrenChrissConservationOK)
+	fmt.Fprintf(out, "  Pillar 3 (Girard MPST & MTL)      : ILL=%t | MPST=%d states | QuarantineResolved=%t | MTL rho=%.2f\n",
+		standRep.GirardILLProvable, standRep.MultipartyReachableStates, standRep.QuarantineTestedAndResolved, standRep.MTLMinRobustness)
+	fmt.Fprintf(out, "  Pillar 4 (SciComp / NUTS / Chaos) : Checkpoints=%d | NUTS Rhat=%.3f | Lyapunov=%.4f\n",
+		standRep.PontryaginCheckpoints, standRep.NUTSSplitRHatMax, standRep.HenonHeilesMaxLyapunov)
+	fmt.Fprintf(out, "  Standalone <-> MVC Exact Parity   : BIT-EXACT VERIFIED\n")
+	return nil
+}
+
+func main() {
+	var (
+		demo    = flag.Bool("demo", false, "Run self-contained standalone + MVC 4-pillar parity demo and exit 0")
+		addr    = flag.String("addr", "127.0.0.1:8098", "Bind host:port for rawgo-unified server")
+		mode    = flag.String("mode", "mvc", "Composition mode: 'mvc' or 'standalone'")
+		dataDir = flag.String("data-dir", "", "Optional persistent data directory for MVC mode")
+	)
+	flag.Parse()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if *demo {
+		if err := runDemo(ctx, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "epistemic-quant-lab --demo failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if strings.EqualFold(strings.TrimSpace(*mode), "standalone") {
+		srv, err := standalone.NewLabServer(*addr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "NewLabServer: %v\n", err)
+			os.Exit(1)
+		}
+		if err := srv.Start(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "srv.Start: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("RawGo Epistemic-Quant Lab (standalone unified) listening on %s\n", srv.Addr())
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		return
+	}
+
+	mvcSrv, err := NewMVCLabServer(*addr, *dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "NewMVCLabServer: %v\n", err)
+		os.Exit(1)
+	}
+	if err := mvcSrv.Start(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "mvcSrv.Start: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("RawGo Epistemic-Quant Lab (mvc.App unified) listening on %s\n", mvcSrv.Addr())
+	<-ctx.Done()
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = mvcSrv.Shutdown(shutCtx)
+}

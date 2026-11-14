@@ -7,8 +7,81 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"syscall"
 )
+
+func dupSocketFileNonblockPlatform(sock any, name string) (*os.File, bool, error) {
+	sc, ok := sock.(syscall.Conn)
+	if !ok {
+		return nil, false, nil
+	}
+	rc, err := sc.SyscallConn()
+	if err != nil {
+		return nil, false, nil
+	}
+	dupFD := -1
+	var dupErr error
+	ctrlErr := rc.Control(func(fd uintptr) {
+		syscall.ForkLock.RLock()
+		dupFD, dupErr = syscall.Dup(int(fd))
+		if dupErr == nil {
+			syscall.CloseOnExec(dupFD)
+		}
+		syscall.ForkLock.RUnlock()
+		if dupErr == nil {
+			_ = syscall.SetNonblock(dupFD, true)
+		}
+	})
+	if ctrlErr != nil {
+		return nil, true, ctrlErr
+	}
+	if dupErr != nil {
+		return nil, true, dupErr
+	}
+	f := os.NewFile(uintptr(dupFD), name)
+	if f == nil {
+		_ = syscall.Close(dupFD)
+		return nil, true, errors.New("unified: os.NewFile returned nil for duplicated socket FD")
+	}
+	return f, true, nil
+}
+
+func ensureNonblockFilePlatform(f *os.File) {
+	if f == nil {
+		return
+	}
+	if rc, err := f.SyscallConn(); err == nil && rc != nil {
+		_ = rc.Control(func(fd uintptr) {
+			_ = syscall.SetNonblock(int(fd), true)
+		})
+		return
+	}
+	if fd := int(f.Fd()); fd >= 0 {
+		_ = syscall.SetNonblock(fd, true)
+	}
+}
+
+func extractFileFDNonblock(f *os.File) (int, error) {
+	if f == nil {
+		return -1, errors.New("unified: nil *os.File")
+	}
+	if rc, err := f.SyscallConn(); err == nil && rc != nil {
+		rawFD := -1
+		if cErr := rc.Control(func(fd uintptr) {
+			rawFD = int(fd)
+			_ = syscall.SetNonblock(rawFD, true)
+		}); cErr == nil && rawFD >= 0 {
+			return rawFD, nil
+		}
+	}
+	rawFD := int(f.Fd())
+	if rawFD < 0 {
+		return -1, errors.New("unified: closed or invalid *os.File descriptor")
+	}
+	_ = syscall.SetNonblock(rawFD, true)
+	return rawFD, nil
+}
 
 // SendListenersUnix transmits duplicated TCP and/or UDP listener file descriptors over a
 // connected Unix domain socket using kernel SCM_RIGHTS ancillary control messages.
@@ -22,15 +95,25 @@ func SendListenersUnix(unixConn *net.UnixConn, tcpFile, udpFile *os.File) error 
 	var fds []int
 	tag := byte(0)
 	if tcpFile != nil {
-		fds = append(fds, int(tcpFile.Fd()))
+		fd, err := extractFileFDNonblock(tcpFile)
+		if err != nil {
+			return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "unix", Message: "invalid tcpFile in SendListenersUnix", Cause: err}
+		}
+		fds = append(fds, fd)
 		tag |= 0x01
 	}
 	if udpFile != nil {
-		fds = append(fds, int(udpFile.Fd()))
+		fd, err := extractFileFDNonblock(udpFile)
+		if err != nil {
+			return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "unix", Message: "invalid udpFile in SendListenersUnix", Cause: err}
+		}
+		fds = append(fds, fd)
 		tag |= 0x02
 	}
 	rights := syscall.UnixRights(fds...)
 	n, oobn, err := unixConn.WriteMsgUnix([]byte{tag}, rights, nil)
+	runtime.KeepAlive(tcpFile)
+	runtime.KeepAlive(udpFile)
 	if err != nil {
 		return &UnifiedError{Code: ErrCodeBindFailed, Transport: "unix", Message: "SCM_RIGHTS WriteMsgUnix failed", Cause: err}
 	}
@@ -87,4 +170,20 @@ func RecvListenersUnix(unixConn *net.UnixConn) (tcpFile *os.File, udpFile *os.Fi
 		idx++
 	}
 	return tcpFile, udpFile, nil
+}
+
+func isOwnedDirectoryPlatform(dir string) bool {
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	if st.Mode().Perm()&0o002 != 0 {
+		// World-writable shared directory (such as /tmp without owned subdir) is not exclusively owned.
+		return false
+	}
+	raw, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || raw == nil {
+		return false
+	}
+	return int(raw.Uid) == os.Geteuid()
 }

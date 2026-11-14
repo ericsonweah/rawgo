@@ -1,6 +1,6 @@
-# `github.com/ericsonweah/rawgo/primitives/deploy` (`v0.3.0`)
+# `github.com/ericsonweah/rawgo/primitives/deploy` (`v0.4.0`)
 
-Zero-dependency content-addressable OCI layer store, sandbox rootfs assembler, Blue-Green / Canary rollout controller with automatic SLO rollback, zero-downtime TLS/mTLS certificate rotator, online snapshot retention pruner, and containerless production ops bundle synthesizer for Go.
+Zero-dependency content-addressable OCI layer store, sandbox rootfs assembler, Blue-Green / Canary rollout controller with automatic SLO rollback, health-gated rolling canary generation supervisor (`RollingCanarySupervisor`), zero-downtime TLS/mTLS certificate rotator, online snapshot retention pruner, and containerless production ops bundle synthesizer for Go.
 
 ## Capabilities
 
@@ -23,3 +23,6 @@ Zero-dependency content-addressable OCI layer store, sandbox rootfs assembler, B
   - Deterministically orders database snapshots by modification time (tie-broken lexicographically by filename), ignores symlinks and `.tmp`/hidden staging files, retains the newest `keepLast` backups, and reports reclaimed bytes.
 - **Turnkey Containerless Production Ops Bundle Synthesizer (`SynthesizeProductionBundle`, `VerifyProductionBundle`)** (`v0.3.0`):
   - Synthesizes injection-safe, hardened Linux `systemd` service + online SQLite backup `.service`/`.timer` units, valid macOS `launchd` `.plist` supervision manifests, `0600` sorted `.env.example` templates with zero hardcoded secrets, and deterministic `rawgo.ops.bundle/v1` `BUNDLE_MANIFEST.json` signed and verified with Ed25519 (`SignArtifactEd25519` / `VerifyArtifactEd25519`).
+- **Health-Gated Rolling Canary Supervisor (`RollingCanarySupervisor`, `CanaryDriver`, `EvaluateCanaryWindow`)** (`v0.4.0`):
+  - Drives in-process or out-of-process `SCM_RIGHTS` generation rollouts (`ExecuteRollout`) across explicit auditable states (`IDLE`, `VERIFYING_BUNDLE`, `STARTING_CANDIDATE`, `PROBING_READINESS`, `OBSERVING_SLO`, `CUTTING_OVER`, `DRAINING_PREVIOUS`, `PROMOTED`, `ROLLED_BACK`) using pure stdlib functional hooks (`CanaryDriver`) and built-in HTTP/TCP readiness probes (`NewHTTPReadinessProbe`, `NewTCPReadinessProbe`).
+  - Performs optional pre-flight Ed25519 bundle verification (`VerifyProductionBundle`) before candidate startup, enforces statistical basis-point error rate and nearest-rank `P50`/`P95`/`P99` latency SLO bounds (`CanarySLOPolicy`, `EvaluateCanaryWindow`), automatically invokes `AbortCandidate` into `ROLLED_BACK` with active generation unchanged on any breach, and exposes lock-safe transition audit snapshots (`Snapshot`).

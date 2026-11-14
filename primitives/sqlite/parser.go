@@ -2304,10 +2304,17 @@ func (p *parser) parsePragma() (*PragmaStmt, error) {
 	}
 	stmt := &PragmaStmt{Schema: schema, Name: name}
 	if p.matchKind(tokLParen) {
+		sign := ""
+		if p.peek().kind == tokMinus {
+			p.next()
+			sign = "-"
+		} else if p.peek().kind == tokPlus {
+			p.next()
+		}
 		t := p.peek()
 		if t.kind == tokString || t.kind == tokIdent || t.kind == tokQuotedIdent || t.kind == tokNumber {
 			p.next()
-			stmt.Arg = t.text
+			stmt.Arg = sign + t.text
 		}
 		if _, err := p.expectKind(tokRParen, ")"); err != nil {
 			return nil, err

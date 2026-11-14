@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,16 @@ type WebAuthnConfig struct {
 	ChallengeTTL time.Duration
 	// DefaultUserVerification sets the default UV policy ("preferred" or "required", default "preferred").
 	DefaultUserVerification string
+	// AttestationConveyance sets W3C WebAuthn attestation conveyance preference ("none", "indirect", "direct", "enterprise"; default "none").
+	AttestationConveyance string
+	// RequireAttestation rejects fmt="none" when true.
+	RequireAttestation bool
+	// AllowedAttestationFormats optionally restricts accepted attestation formats (e.g. "none", "packed", "fido-u2f").
+	AllowedAttestationFormats []string
+	// TrustedAttestationRoots optionally verifies attestation X.509 certificate chains up to enterprise/FIDO roots.
+	TrustedAttestationRoots *x509.CertPool
+	// AllowedAAGUIDs optionally restricts registration to specific authenticator AAGUIDs (canonical UUID or 32-hex).
+	AllowedAAGUIDs []string
 }
 
 // PasskeyRecord represents a registered FIDO2 / WebAuthn passkey bound to an Account.
@@ -41,6 +52,8 @@ type PasskeyRecord struct {
 	COSEAlg                 int64     `json:"cose_alg"`
 	SignCount               uint32    `json:"sign_count"`
 	AAGUID                  string    `json:"aaguid"`
+	AttestationFormat       string    `json:"attestation_format,omitempty"`
+	AttestationType         string    `json:"attestation_type,omitempty"`
 	ProviderDisplayName     string    `json:"provider_display_name"`
 	Label                   string    `json:"label"`
 	Transports              []string  `json:"transports,omitempty"`
@@ -52,6 +65,9 @@ type PasskeyRecord struct {
 	CreatedAt               time.Time `json:"created_at"`
 	LastUsedAt              time.Time `json:"last_used_at,omitempty"`
 }
+
+// PasskeyCredential aliases PasskeyRecord for FIDO2 / WebAuthn credential callers.
+type PasskeyCredential = PasskeyRecord
 
 // Clone returns a deep copy of PasskeyRecord.
 func (p *PasskeyRecord) Clone() *PasskeyRecord {
@@ -312,6 +328,26 @@ func (a *Authenticator) effectiveUV(override string) string {
 	}
 }
 
+func (a *Authenticator) effectiveAttestationConveyance() string {
+	conv := strings.ToLower(strings.TrimSpace(a.cfg.WebAuthn.AttestationConveyance))
+	switch conv {
+	case AttestationConveyanceNone, AttestationConveyanceIndirect, AttestationConveyanceDirect, AttestationConveyanceEnterprise:
+		return conv
+	default:
+		return AttestationConveyanceNone
+	}
+}
+
+func (a *Authenticator) webAuthnAttestationPolicy(now time.Time) WebAuthnAttestationPolicy {
+	return WebAuthnAttestationPolicy{
+		RequireAttestation:        a.cfg.WebAuthn.RequireAttestation,
+		AllowedAttestationFormats: slices.Clone(a.cfg.WebAuthn.AllowedAttestationFormats),
+		TrustedAttestationRoots:   a.cfg.WebAuthn.TrustedAttestationRoots,
+		AllowedAAGUIDs:            slices.Clone(a.cfg.WebAuthn.AllowedAAGUIDs),
+		Now:                       now,
+	}
+}
+
 func normalizeBase64URLID(raw string) string {
 	return strings.TrimRight(strings.TrimSpace(raw), "=")
 }
@@ -465,7 +501,7 @@ func (a *Authenticator) BeginPasskeyRegistration(ctx context.Context, accountID 
 		Timeout:                timeoutMS,
 		ExcludeCredentials:     exclude,
 		AuthenticatorSelection: selection,
-		Attestation:            "none",
+		Attestation:            a.effectiveAttestationConveyance(),
 		Extensions:             extensions,
 	}, nil
 }
@@ -561,25 +597,25 @@ func (a *Authenticator) finishPasskeyRegistrationCore(ctx context.Context, accou
 	if err != nil {
 		return nil, nil, ErrPasskeyInvalidAttestation
 	}
-	clientDataHash := sha256.Sum256(clientDataRaw)
-	att, err := ParseAndVerifyAttestationObject(attObjRaw, clientDataHash)
+	verifiedAtt, err := VerifyWebAuthnAttestationObject(attObjRaw, clientDataRaw, a.webAuthnAttestationPolicy(now))
 	if err != nil {
 		return nil, nil, err
 	}
+	authData := verifiedAtt.AuthData
 
 	expectedRPHash := sha256.Sum256([]byte(expectedRPID))
-	if subtle.ConstantTimeCompare(att.AuthData.RPIDHash[:], expectedRPHash[:]) != 1 {
+	if subtle.ConstantTimeCompare(authData.RPIDHash[:], expectedRPHash[:]) != 1 {
 		return nil, nil, ErrPasskeyOriginMismatch
 	}
-	if !att.AuthData.UserPresent {
+	if !authData.UserPresent {
 		return nil, nil, ErrPasskeyInvalidAttestation
 	}
 	// Enforce UV strictly according to the server-persisted challenge policy, never client input.
-	if rec.Metadata["uv"] == "required" && !att.AuthData.UserVerified {
+	if rec.Metadata["uv"] == "required" && !authData.UserVerified {
 		return nil, nil, ErrPasskeyUserVerificationRequired
 	}
 
-	canonicalCredID := base64.RawURLEncoding.EncodeToString(att.AuthData.CredentialID)
+	canonicalCredID := base64.RawURLEncoding.EncodeToString(authData.CredentialID)
 	if cred.ID != "" && normalizeBase64URLID(cred.ID) != canonicalCredID {
 		return nil, nil, ErrPasskeyInvalidAttestation
 	}
@@ -587,7 +623,7 @@ func (a *Authenticator) finishPasskeyRegistrationCore(ctx context.Context, accou
 		return nil, nil, ErrPasskeyInvalidAttestation
 	}
 
-	providerName := KnownAuthenticatorName(att.AuthData.AAGUID)
+	providerName := KnownAuthenticatorName(verifiedAtt.AAGUID)
 	label := strings.TrimSpace(optionalLabel)
 	if label == "" {
 		label = strings.TrimSpace(cred.Label)
@@ -606,17 +642,19 @@ func (a *Authenticator) finishPasskeyRegistrationCore(ctx context.Context, accou
 		CredentialID:            canonicalCredID,
 		AccountID:               acct.ID,
 		TenantID:                acct.TenantID,
-		PublicKeyCOSE:           att.AuthData.CredentialPublicKey,
-		COSEAlg:                 att.AuthData.ParsedCOSEPublicKey.Alg,
-		SignCount:               att.AuthData.SignCount,
-		AAGUID:                  att.AuthData.AAGUID,
+		PublicKeyCOSE:           authData.CredentialPublicKey,
+		COSEAlg:                 authData.ParsedCOSEPublicKey.Alg,
+		SignCount:               authData.SignCount,
+		AAGUID:                  verifiedAtt.AAGUID,
+		AttestationFormat:       verifiedAtt.Format,
+		AttestationType:         verifiedAtt.AttestationType,
 		ProviderDisplayName:     providerName,
 		Label:                   label,
 		Transports:              sanitizeTransports(cred.Response.Transports),
 		AuthenticatorAttachment: sanitizeAttachment(cred.AuthenticatorAttachment),
-		BackupEligible:          att.AuthData.BackupEligible,
-		BackupState:             att.AuthData.BackupState,
-		UserVerifiedOnCreate:    att.AuthData.UserVerified,
+		BackupEligible:          authData.BackupEligible,
+		BackupState:             authData.BackupState,
+		UserVerifiedOnCreate:    authData.UserVerified,
 		PRFEnabled:              prfOut != nil && prfOut.Enabled,
 		CreatedAt:               now,
 	}

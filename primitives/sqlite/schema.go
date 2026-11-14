@@ -1482,7 +1482,8 @@ func (p *pager) runIntegrityCheck() ([]string, error) {
 		}
 	}
 
-	// 4. Verify zero leaked / unreferenced pages
+	// 4. Verify pointer-map pages if auto_vacuum != 0, and verify zero leaked / unreferenced pages
+	p.validatePtrmapIntegrity(visited, addIssue)
 	for pgno := uint32(1); pgno <= totalPages; pgno++ {
 		if visited[pgno] == "" {
 			addIssue("Page %d is never used", pgno)

@@ -2,7 +2,7 @@
 
 **Complete, Independent, Zero-Dependency Multiprotocol Server & Client System for Go**
 
-`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.7.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
+`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.8.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
 
 - **100% Zero Third-Party or Sibling Dependencies**: `go.mod` contains zero `require` or `replace` directives. Built exclusively on Go's standard library (`net`, `net/http`, `crypto/tls`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`, `compress/flate`) and RawGo-owned code.
 - **Coordinated Single-Address Architecture**: Binds one TCP listener (`net.Listener`) and one UDP packet endpoint (`net.PacketConn`) to the identical local IP and port (including coordinated `:0` ephemeral port discovery and atomic rollback).Accepted TCP connections create per-connection OS sockets as normal.
@@ -243,6 +243,14 @@ srv.HandleHTTP("/api/orders", limiter.WrapHTTP(ordersHandler))
 
 ### 4. Streaming Body & Frame Bounds
 - HTTP uploads (`uhttp`), WebSocket messages (`uws`), framed TCP streams (`utcp`), and reassembled UDP datagrams (`uudp`) enforce strict byte and buffer ceilings without buffering multi-megabyte streams unboundedly in RAM. Shared `host:port` operation binds one `net.Listener` (TCP) and one `net.PacketConn` (UDP) on the same numeric port—never a single physical OS socket.
+
+### 5. Authenticated Hitless Unix-Domain `SCM_RIGHTS` Handoff Coordinator (`v0.8.0`)
+- **`srv.StartHitlessHandoffCoordinator(ctx, HitlessHandoffConfig)` & `InheritHitlessListeners(...)`**: Coordinates zero-downtime generation-to-generation binary upgrades over a `0600` Unix-domain socket using kernel `SCM_RIGHTS` file-descriptor passing.
+- **Mutual-Nonce HMAC-SHA-256 Challenge-Response**: Requires `AuthSecret` (`>= 16` bytes) and verifies `HMAC-SHA256(AuthSecret, "rawgo-hitless-v1" || serverNonce || clientNonce || SuccessorGeneration)` in constant time (`hmac.Equal`) *before* any TCP or UDP listener FD is duplicated or exported (`RejectedAuthAttempts`).
+- **Explicit Two-Phase Cutover & Safe Canary Rollback**:
+  - `sess.StartServer(ctx, srv2)` reconstructs the inherited TCP `net.Listener` and UDP `net.PacketConn` on the exact same `host:port` and releases intermediate `*os.File` handles so zero FDs leak.
+  - `sess.SignalReady()` sends `"READY\n"`, receives `"DRAINING\n"`, increments `CompletedHandoffs`, and (when `AutoDrainOnReadyAck: true`) triggers graceful `srv1.Drain(drainCtx)` so in-flight HTTP, WebSocket, and framed TCP requests complete with zero dropped connections.
+  - `sess.Abort(reason)` (or successor crash/timeout before `"READY\n"`) closes inherited FDs, increments `AbortedHandoffs`, and leaves the predecessor generation running undisturbed.
 
 ---
 

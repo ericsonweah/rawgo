@@ -530,7 +530,7 @@ func (e *Engine) ensureStat1Table() (*tableSchema, error) {
 	if st := e.catalog.tables["sqlite_stat1"]; st != nil {
 		return st, nil
 	}
-	statRoot, err := e.pager.allocPage()
+	statRoot, err := e.pager.allocBTreeRootPage(e.catalog)
 	if err != nil {
 		return nil, err
 	}
@@ -1638,15 +1638,24 @@ func (e *Engine) execVacuumStmt(ctx context.Context, stmt *VacuumStmt, params []
 	}
 
 	if stmt.IntoExpr == nil {
-		if target.pager.inMemory {
-			return &QueryResult{LastID: e.getLastInsertID()}, nil
-		}
 		if target.pager.wal != nil {
 			if _, _, _, err := target.pager.walCheckpoint("TRUNCATE"); err != nil {
 				return nil, err
 			}
 		}
-		return &QueryResult{LastID: e.getLastInsertID()}, nil
+		qr, err := e.runTargetMutatingOp(target, func() (*QueryResult, error) {
+			if err := target.rebuildDatabaseWithAutoVacuumInTx(ctx, target.currentAutoVacuumModeInt()); err != nil {
+				return nil, err
+			}
+			return &QueryResult{LastID: e.getLastInsertID()}, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if target.pager.wal != nil {
+			_, _, _, _ = target.pager.walCheckpoint("TRUNCATE")
+		}
+		return qr, nil
 	}
 
 	ec := &evalContext{ctx: ctx, engine: e, params: params}

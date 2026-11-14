@@ -3,7 +3,7 @@ module github.com/ericsonweah/rawgo/examples/sovereign-autonomous-cloud
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/deploy v0.1.0
+	github.com/ericsonweah/rawgo/primitives/deploy v0.4.0
 	github.com/ericsonweah/rawgo/primitives/discovery v0.2.0
 	github.com/ericsonweah/rawgo/primitives/raft v0.2.0
 	github.com/ericsonweah/rawgo/primitives/reconcile v0.1.0

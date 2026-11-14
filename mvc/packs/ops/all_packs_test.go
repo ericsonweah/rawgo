@@ -17,6 +17,7 @@ import (
 	obspack "github.com/ericsonweah/rawgo/mvc/packs/observability"
 	opspack "github.com/ericsonweah/rawgo/mvc/packs/ops"
 	protocolpack "github.com/ericsonweah/rawgo/mvc/packs/protocol"
+	scicomppack "github.com/ericsonweah/rawgo/mvc/packs/scicomp"
 	"github.com/ericsonweah/rawgo/primitives/acme"
 	"github.com/ericsonweah/rawgo/primitives/config"
 	"github.com/ericsonweah/rawgo/primitives/feature"
@@ -62,9 +63,17 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 		t.Fatalf("core.New with 6 packs: %v", err)
 	}
 
-	// 20 core + 3 data + 3 ai + 4 protocol + 4 ops + 3 observability + 4 commerce = 41 active primitives
-	if got := len(app.ActivePrimitives()); got != 41 {
-		t.Fatalf("expected 41 active primitives across core + 6 domain packs, got %d", got)
+	// 20 core + 3 data + 7 ai + 4 protocol + 7 ops + 3 observability + 9 commerce = 53 active primitives
+	if got := len(app.ActivePrimitives()); got != 53 {
+		t.Fatalf("expected 53 active primitives across core + 6 domain packs, got %d", got)
+	}
+	// Attach 7th domain pack (scicomp): +4 unique primitives (tensor, sim, symplectic, ode; sde & unified shared) = 57
+	sp := scicomppack.New()
+	if err := app.Use(sp); err != nil {
+		t.Fatalf("app.Use(scicomp): %v", err)
+	}
+	if got := len(app.ActivePrimitives()); got != 57 {
+		t.Fatalf("expected 57 active primitives across core + all 7 domain packs, got %d", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

@@ -781,8 +781,8 @@ func TestLiveSystemSQLite3BidirectionalInterop(t *testing.T) {
 }
 
 func TestWALBinaryFormatChecksumsAndJournalModeTransitions(t *testing.T) {
-	if Version != "v0.8.0" {
-		t.Fatalf("Version = %q, want %q", Version, "v0.8.0")
+	if Version != "v0.9.0" {
+		t.Fatalf("Version = %q, want %q", Version, "v0.9.0")
 	}
 
 	// 1. Test both little-endian (0x377f0682) and big-endian (0x377f0683) WAL header & chained frame checksums.

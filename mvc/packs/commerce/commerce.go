@@ -5,6 +5,7 @@ package commerce
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/feature"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 	"github.com/ericsonweah/rawgo/primitives/i18n"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
 	"github.com/ericsonweah/rawgo/primitives/payment"
 	"github.com/ericsonweah/rawgo/primitives/pdf"
 	"github.com/ericsonweah/rawgo/primitives/security"
@@ -40,11 +42,13 @@ type InvoiceLine struct {
 	UnitMinor   int64
 }
 
-// Pack attaches rawgo-payment, rawgo-pdf, rawgo-i18n, and rawgo-feature onto a core.App instance.
+// Pack attaches rawgo-payment, rawgo-ledger, rawgo-sde/mehrotra/evt/copula quant bridges,
+// rawgo-pdf, rawgo-i18n, and rawgo-feature onto a core.App instance.
 type Pack struct {
 	opts       Options
 	app        *core.App
 	Payments   *payment.Engine
+	Ledger     *ledger.Engine
 	PDFOptions pdf.Options
 	I18n       *i18n.Catalog
 	Features   *feature.Engine
@@ -64,6 +68,11 @@ func (p *Pack) Name() string { return "commerce" }
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
 		{Name: "payment", ModulePath: "github.com/ericsonweah/rawgo/primitives/payment", Version: "v0.1.0"},
+		{Name: "ledger", ModulePath: "github.com/ericsonweah/rawgo/primitives/ledger", Version: "v0.6.0"},
+		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.2.0"},
+		{Name: "mehrotra", ModulePath: "github.com/ericsonweah/rawgo/primitives/mehrotra", Version: "v0.2.0"},
+		{Name: "evt", ModulePath: "github.com/ericsonweah/rawgo/primitives/evt", Version: "v0.2.0"},
+		{Name: "copula", ModulePath: "github.com/ericsonweah/rawgo/primitives/copula", Version: "v0.2.0"},
 		{Name: "pdf", ModulePath: "github.com/ericsonweah/rawgo/primitives/pdf", Version: "v0.1.0"},
 		{Name: "i18n", ModulePath: "github.com/ericsonweah/rawgo/primitives/i18n", Version: "v0.1.0"},
 		{Name: "feature", ModulePath: "github.com/ericsonweah/rawgo/primitives/feature", Version: "v0.1.0"},
@@ -122,6 +131,7 @@ func (p *Pack) Attach(app *core.App) error {
 		return err
 	}
 	p.Payments = payEng
+	p.Ledger = ledger.NewEngine()
 
 	appName := app.Config.String("APP_NAME", "RawGo Core")
 	if p.opts.PDFOptions != nil {
@@ -256,6 +266,34 @@ func (p *Pack) Attach(app *core.App) error {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(raw)
+	}))
+
+	app.Router.Handle(http.MethodPost, "/_packs/commerce/quant/margin-hold", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req QuantMarginHoldRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		res, qErr := EvaluateQuantPortfolioMarginAndPostHold(p.Ledger, req)
+		if qErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": qErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	}))
+
+	app.Router.Handle(http.MethodPost, "/_packs/commerce/quant/almgren-chriss", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req AlmgrenChrissLedgerScheduleRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		res, qErr := ExecuteAlmgrenChrissLedgerSchedule(p.Ledger, req)
+		if qErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": qErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
 	}))
 
 	return nil

@@ -20,7 +20,7 @@ import (
 )
 
 // Version is the semantic version of the standalone rawgo-unified primitive.
-const Version = "0.7.0"
+const Version = "0.8.0"
 
 // ErrorCode classifies unified server startup, binding, classification, security, and lifecycle errors.
 type ErrorCode string
@@ -58,6 +58,7 @@ const (
 	ErrCodeMalformedProxyProtocol        ErrorCode = "MALFORMED_PROXY_PROTOCOL"
 	ErrCodeAdaptiveConcurrencyOverloaded ErrorCode = "ADAPTIVE_CONCURRENCY_OVERLOADED"
 	ErrCodeCgroupV2Unavailable           ErrorCode = "CGROUP_V2_UNAVAILABLE"
+	ErrCodeHandoffAuthFailed             ErrorCode = "HANDOFF_AUTH_FAILED"
 )
 
 // UnifiedError is an inspectable, structured error returned by rawgo-unified.
@@ -155,6 +156,7 @@ var (
 	ErrMalformedProxyProtocol        = &UnifiedError{Code: ErrCodeMalformedProxyProtocol, Transport: "tcp", Message: "malformed or truncated PROXY protocol header"}
 	ErrAdaptiveConcurrencyOverloaded = errors.New("unified: adaptive concurrency limit exceeded")
 	ErrCgroupV2Unavailable           = errors.New("unified: linux cgroup v2 hierarchy unavailable")
+	ErrHandoffAuthFailed             = &UnifiedError{Code: ErrCodeHandoffAuthFailed, Transport: "unix", Message: "hitless handoff HMAC-SHA256 authentication failed"}
 )
 
 // TLSMode defines the plaintext vs TLS security policy for the TCP listener.

@@ -6,6 +6,7 @@ package ops
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,8 +17,10 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/acme"
 	"github.com/ericsonweah/rawgo/primitives/deploy"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
+	"github.com/ericsonweah/rawgo/primitives/mtl"
 	"github.com/ericsonweah/rawgo/primitives/pm"
 	"github.com/ericsonweah/rawgo/primitives/vault"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
 // Options configures the Infrastructure & Operations Extension pack.
@@ -41,6 +44,7 @@ type Pack struct {
 	Vault           *vault.Vault
 	BootstrapShares []vault.Share
 	ACME            *acme.Manager
+	Workflows       *workflow.Engine
 }
 
 // New creates an opt-in Operations Extension pack for core.App.
@@ -56,10 +60,13 @@ func (p *Pack) Name() string { return "ops" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "deploy", ModulePath: "github.com/ericsonweah/rawgo/primitives/deploy", Version: "v0.3.0"},
+		{Name: "deploy", ModulePath: "github.com/ericsonweah/rawgo/primitives/deploy", Version: "v0.4.0"},
 		{Name: "pm", ModulePath: "github.com/ericsonweah/rawgo/primitives/pm", Version: "v0.2.0"},
 		{Name: "vault", ModulePath: "github.com/ericsonweah/rawgo/primitives/vault", Version: "v0.2.0"},
 		{Name: "acme", ModulePath: "github.com/ericsonweah/rawgo/primitives/acme", Version: "v0.1.0"},
+		{Name: "sessiontype", ModulePath: "github.com/ericsonweah/rawgo/primitives/sessiontype", Version: "v0.2.0"},
+		{Name: "workflow", ModulePath: "github.com/ericsonweah/rawgo/primitives/workflow", Version: "v0.2.0"},
+		{Name: "mtl", ModulePath: "github.com/ericsonweah/rawgo/primitives/mtl", Version: "v0.2.0"},
 	}
 }
 
@@ -149,6 +156,7 @@ func (p *Pack) Attach(app *core.App) error {
 		}
 	}
 	p.Vault = v
+	p.Workflows = workflow.NewEngine(nil)
 
 	if p.opts.ACMEConfig != nil {
 		mgr, aErr := acme.NewManager(*p.opts.ACMEConfig)
@@ -182,6 +190,40 @@ func (p *Pack) Attach(app *core.App) error {
 			"acme_configured":     p.ACME != nil,
 			"cert_rotator_loaded": certSnap.Loaded,
 		})
+	}))
+
+	app.Router.Handle(http.MethodPost, "/_packs/ops/saga/reconcile", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			RunID      string                        `json:"run_id"`
+			TokenID    string                        `json:"token_id"`
+			Resolution workflow.QuarantineResolution `json:"resolution"`
+			Details    map[string]any                `json:"details,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		run, qErr := p.ReconcileQuarantinedSaga(r.Context(), req.RunID, req.TokenID, req.Resolution, req.Details)
+		if qErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": qErr.Error(), "run": run})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, run)
+	}))
+
+	app.Router.Handle(http.MethodPost, "/_packs/ops/saga/sla", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Traces         []mtl.NamedSignalTrace `json:"traces"`
+			Horizon        float64                `json:"horizon"`
+			MaxLatencyMs   float64                `json:"max_latency_ms"`
+			SettleDeadline float64                `json:"settle_deadline"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rep := EvaluateSagaFleetSLA(req.Traces, req.Horizon, req.MaxLatencyMs, req.SettleDeadline)
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
 	}))
 	return nil
 }

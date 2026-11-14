@@ -246,7 +246,7 @@ func (e *Engine) ensureStat4Table() (*tableSchema, error) {
 	if st := e.catalog.tables["sqlite_stat4"]; st != nil {
 		return st, nil
 	}
-	statRoot, err := e.pager.allocPage()
+	statRoot, err := e.pager.allocBTreeRootPage(e.catalog)
 	if err != nil {
 		return nil, err
 	}

@@ -205,6 +205,43 @@ func (m *SQLiteManager) Stat4Count(ctx context.Context, nameOrDSN string) (int, 
 	return count, nil
 }
 
+// VerifyPageChecksums computes Castagnoli CRC32C digests and a domain-separated SHA-256 Merkle root
+// across all pages of nameOrDSN while verifying B-Tree, freelist, and pointer-map invariants.
+func (m *SQLiteManager) VerifyPageChecksums(ctx context.Context, nameOrDSN string) (*sqlite.PageChecksumReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return nil, err
+	}
+	return eng.VerifyPageChecksums(ctx)
+}
+
+// IncrementalVacuum runs PRAGMA incremental_vacuum[(maxPages)] on nameOrDSN (checkpointing WAL when active)
+// to relocate tail pages and reclaim freelist space back to the operating system, returning the updated FileReport.
+func (m *SQLiteManager) IncrementalVacuum(ctx context.Context, nameOrDSN string, maxPages int) (*sqlite.FileReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return nil, err
+	}
+	stmt := "PRAGMA incremental_vacuum"
+	if maxPages > 0 {
+		stmt = fmt.Sprintf("PRAGMA incremental_vacuum(%d)", maxPages)
+	}
+	if _, err := eng.Exec(ctx, stmt); err != nil {
+		return nil, err
+	}
+	dsn := m.resolvePath(nameOrDSN)
+	if dsn == ":memory:" || strings.HasPrefix(dsn, "file::memory:") {
+		return &sqlite.FileReport{Path: dsn, IntegrityOK: true}, nil
+	}
+	return sqlite.InspectFile(dsn)
+}
+
 // Backup performs an online consistent zero-freelist SQLite3 hot snapshot of nameOrDSN into dstPath
 // via Engine.BackupTo (creating parent directories when needed).
 func (m *SQLiteManager) Backup(ctx context.Context, nameOrDSN, dstPath string) (string, error) {
@@ -396,6 +433,11 @@ func (m *SQLiteManager) registerRoutes() {
 			"analyze_stat4_supported":              true,
 			"automatic_covering_index_supported":   true,
 			"fts5_near_unindexed_supported":        true,
+			"merge_join_supported":                 true,
+			"bloom_semi_anti_join_supported":       true,
+			"incremental_vacuum_supported":         true,
+			"page_checksums_supported":             true,
+			"jsonb_supported":                      true,
 		})
 	})
 
@@ -472,4 +514,49 @@ func (m *SQLiteManager) registerRoutes() {
 			"report":      rep,
 		})
 	}).Name("sqlite.backup")
+
+	m.app.Router.Post("/api/sqlite/verify-checksums", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database string `json:"database"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rep, err := m.VerifyPageChecksums(r.Context(), req.Database)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":     rep.IntegrityOK,
+			"report": rep,
+		})
+	}).Name("sqlite.verify_checksums")
+
+	m.app.Router.Post("/api/sqlite/incremental-vacuum", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database string `json:"database"`
+			MaxPages int    `json:"max_pages,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rep, err := m.IncrementalVacuum(r.Context(), req.Database, req.MaxPages)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":     rep.IntegrityOK,
+			"report": rep,
+		})
+	}).Name("sqlite.incremental_vacuum")
 }

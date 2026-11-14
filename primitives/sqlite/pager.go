@@ -657,6 +657,17 @@ func (p *pager) commitTx() error {
 		return nil
 	}
 
+	if p.txHeader.LargestRootPage > 0 {
+		if p.txHeader.IncrementalVacuum == 0 && p.txHeader.TotalFreelistPages > 0 {
+			if _, err := p.incrementalVacuumPages(0, nil); err != nil {
+				return err
+			}
+		}
+		if err := p.syncAutoVacuumPtrmap(); err != nil {
+			return err
+		}
+	}
+
 	p.txHeader.FileChangeCounter++
 	p.txHeader.DatabaseSizePages = p.txPageCount
 	p.txHeader.VersionValidFor = p.txHeader.FileChangeCounter
@@ -1008,6 +1019,14 @@ func (p *pager) allocPage() (uint32, error) {
 	}
 
 	p.txPageCount++
+	if p.txHeader.LargestRootPage > 0 {
+		for p.txPageCount <= p.txHeader.LargestRootPage || p.isPtrmapPageWithMode(p.txPageCount, true) {
+			if err := p.writePage(p.txPageCount, make([]byte, p.pageSize())); err != nil {
+				return 0, err
+			}
+			p.txPageCount++
+		}
+	}
 	pgno := p.txPageCount
 	p.txHeader.DatabaseSizePages = p.txPageCount
 	zero := make([]byte, p.pageSize())

@@ -103,6 +103,8 @@ func TestGlobalFXTreasuryDemoStandaloneMVCParityAndMultiprotocol(t *testing.T) {
 		"=== RawGo Global FX Treasury & CLS Atomic PvP Showcase ===",
 		"HTTP + WS + FXTK TCP + FXUDP",
 		"CLS Atomic PvP Clearing      : Settled=3 | Guardrailed Abort=1 | Herstatt Exposure=0 | TrialBalances=true",
+		"Multilateral Netting & CSA   :",
+		"SQLite v0.9.0 Blotter Engine :",
 		"Standalone <-> MVC Parity    : BIT-EXACT VERIFIED",
 	} {
 		if !strings.Contains(out, want) {
@@ -710,4 +712,125 @@ func BenchmarkGlobalFXTreasuryPvPAndBlotterRender(b *testing.B) {
 		}
 	}
 	b.StopTimer()
+}
+
+func TestGlobalFXTreasuryV090NettingCSAMarginOpenID4VPAndRFC9421(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+
+	var mvcTreasury *FXTreasuryMVCApp
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mvcTreasury.App.Router.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	var err error
+	mvcTreasury, err = NewFXTreasuryMVCApp(ctx, filepath.Join(tmpDir, "data"), srv.URL)
+	if err != nil {
+		t.Fatalf("NewFXTreasuryMVCApp: %v", err)
+	}
+	defer func() { _ = mvcTreasury.App.Shutdown(ctx) }()
+
+	// 1. Verify /treasury/netting and /treasury/csa-margin endpoints + SQLite v0.9.0 MERGE JOIN / Bloom / JSONB / checksums.
+	netResp, err := http.Get(srv.URL + "/treasury/netting")
+	if err != nil {
+		t.Fatalf("GET /treasury/netting: %v", err)
+	}
+	netRaw, _ := io.ReadAll(netResp.Body)
+	_ = netResp.Body.Close()
+	if netResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(netRaw), `"zero_sum_ok":true`) ||
+		!strings.Contains(string(netRaw), `"CLS-MNET-20261114-CYCLE1"`) {
+		t.Fatalf("unexpected /treasury/netting response: %d %s", netResp.StatusCode, string(netRaw))
+	}
+
+	csaResp, err := http.Get(srv.URL + "/treasury/csa-margin")
+	if err != nil {
+		t.Fatalf("GET /treasury/csa-margin: %v", err)
+	}
+	csaRaw, _ := io.ReadAll(csaResp.Body)
+	_ = csaResp.Body.Close()
+	if csaResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(csaRaw), "colr.003.001.04") ||
+		!strings.Contains(string(csaRaw), "colr.004.001.04") ||
+		!strings.Contains(string(csaRaw), `"CALL_DELIVERY"`) {
+		t.Fatalf("unexpected /treasury/csa-margin response: %d %s", csaResp.StatusCode, string(csaRaw))
+	}
+
+	if !strings.Contains(mvcTreasury.Book.MergeJoinExplainStep, "MERGE JOIN") ||
+		!strings.Contains(mvcTreasury.Book.BloomJoinExplainStep, "BLOOM") ||
+		mvcTreasury.Book.JSONBAuditCount != 3 ||
+		mvcTreasury.Book.PageChecksumRoot == "" {
+		t.Fatalf("unexpected SQLite v0.9.0 blotter telemetry: merge=%q bloom=%q jsonb=%d root=%q",
+			mvcTreasury.Book.MergeJoinExplainStep, mvcTreasury.Book.BloomJoinExplainStep,
+			mvcTreasury.Book.JSONBAuditCount, mvcTreasury.Book.PageChecksumRoot)
+	}
+
+	// 2. Verify RFC 9421 HTTP Message Signatures + RFC 9530 Content-Digest institutional dealer order + replay/tamper rejection!
+	dealerSigKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	mvcTreasury.RegisterDealerHTTPSignatureKey("deut-fx-desk-p256", &dealerSigKey.PublicKey)
+
+	orderBody := []byte(`{"order_id":"ORD-RFC9421-01","pair":"EUR/USD","notional_minor":75000000}`)
+	signedReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/treasury/signed-order", bytes.NewReader(orderBody))
+	signedReq.Header.Set("Content-Type", "application/json")
+	if err := auth.SignHTTPRequest(signedReq, auth.HTTPSignatureSignOptions{
+		Label:                "sig1",
+		KeyID:                "deut-fx-desk-p256",
+		Alg:                  auth.HTTPSigAlgECDSAP256SHA256,
+		PrivateKey:           dealerSigKey,
+		Components:           []string{"@method", "@target-uri", "content-digest"},
+		IncludeContentDigest: true,
+		Nonce:                "deut-order-nonce-001",
+		TTL:                  2 * time.Minute,
+	}); err != nil {
+		t.Fatalf("SignHTTPRequest: %v", err)
+	}
+	sigResp, err := http.DefaultClient.Do(signedReq)
+	if err != nil {
+		t.Fatalf("POST /api/treasury/signed-order: %v", err)
+	}
+	sigRaw, _ := io.ReadAll(sigResp.Body)
+	_ = sigResp.Body.Close()
+	if sigResp.StatusCode != http.StatusOK || !strings.Contains(string(sigRaw), `"content_digest_verified":true`) {
+		t.Fatalf("expected 200 OK on RFC 9421 signed order, got %d (%s)", sigResp.StatusCode, string(sigRaw))
+	}
+
+	// Replay of identical RFC 9421 signature nonce MUST be rejected with 401!
+	replayReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/treasury/signed-order", bytes.NewReader(orderBody))
+	replayReq.Header = signedReq.Header.Clone()
+	replayResp, err := http.DefaultClient.Do(replayReq)
+	if err != nil {
+		t.Fatalf("POST replayed signed-order: %v", err)
+	}
+	_ = replayResp.Body.Close()
+	if replayResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized on replayed RFC 9421 nonce, got %d", replayResp.StatusCode)
+	}
+
+	// Tampered body with valid Signature header MUST be rejected by RFC 9530 Content-Digest!
+	legitReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/treasury/signed-order", bytes.NewReader([]byte(`{"order_id":"ORD-RFC9421-02","pair":"EUR/USD","notional_minor":1000000}`)))
+	legitReq.Header.Set("Content-Type", "application/json")
+	if err := auth.SignHTTPRequest(legitReq, auth.HTTPSignatureSignOptions{
+		Label:                "sig1",
+		KeyID:                "deut-fx-desk-p256",
+		Alg:                  auth.HTTPSigAlgECDSAP256SHA256,
+		PrivateKey:           dealerSigKey,
+		Components:           []string{"@method", "@target-uri", "content-digest"},
+		IncludeContentDigest: true,
+		Nonce:                "deut-order-nonce-002",
+		TTL:                  2 * time.Minute,
+	}); err != nil {
+		t.Fatalf("SignHTTPRequest(legitReq): %v", err)
+	}
+	tamperedBody := []byte(`{"order_id":"ORD-RFC9421-02","pair":"EUR/USD","notional_minor":9999999}`)
+	tamperedReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/treasury/signed-order", bytes.NewReader(tamperedBody))
+	tamperedReq.Header = legitReq.Header.Clone()
+	tamperedResp, err := http.DefaultClient.Do(tamperedReq)
+	if err != nil {
+		t.Fatalf("POST tampered signed-order: %v", err)
+	}
+	_ = tamperedResp.Body.Close()
+	if tamperedResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized on tampered Content-Digest body, got %d", tamperedResp.StatusCode)
+	}
 }

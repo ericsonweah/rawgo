@@ -987,6 +987,7 @@ type joinRelationKind uint8
 const (
 	jtRegularTable joinRelationKind = iota + 1
 	jtSchemaTable
+	jtDbPageTable
 	jtSubquery
 	jtView
 	jtCTE
@@ -1082,6 +1083,9 @@ func (e *Engine) inferSelectColumnsReadOnly(sel *SelectStmt, cteCols map[string]
 				out[i] = c.Name
 			}
 			return sName, ref.Name, alias, out
+		}
+		if isSQLiteDbPageTable(low) {
+			return sName, ref.Name, alias, []string{"pgno", "data"}
 		}
 		if vt := relEng.catalog.vtabs[low]; vt != nil {
 			return sName, vt.Name, alias, vt.ColNames
@@ -1291,6 +1295,25 @@ func (e *Engine) buildJoinTableMetas(
 				tableName:  ref.Name,
 				alias:      ref.Alias,
 				colNames:   colNames,
+				colIndex:   ts.ColIndex,
+			}
+			return m, nil
+		}
+
+		if isSQLiteDbPageTable(lowRef) {
+			if err := validateNonTableIndexHint(hint); err != nil {
+				return nil, err
+			}
+			ts := sqliteDbPageVirtualTable()
+			ts.Name = ref.Name
+			m.kind = jtDbPageTable
+			m.ts = ts
+			m.binding = tableBinding{
+				schema:     ts,
+				schemaName: schName,
+				tableName:  ref.Name,
+				alias:      ref.Alias,
+				colNames:   []string{"pgno", "data"},
 				colIndex:   ts.ColIndex,
 			}
 			return m, nil
@@ -2757,6 +2780,43 @@ func (e *Engine) scanJoinMetaStep(
 	case jtSchemaTable:
 		return m.relEng.scanSingleTableWithFilterCTE(ctx, m.ts, m.ref.Alias, nil, params, cteScope)
 
+	case jtDbPageTable:
+		preds := e.extractRuntimeJoinTablePredicates(
+			ctx, bindings, m.origIdx, m.ts, m.ref.Alias, boundMask, lRow, sargWhere, params, cteScope,
+		)
+		if preds.impossible {
+			return nil, nil
+		}
+		totalPages := m.relEng.pager.currentPageCount()
+		var seekPgno int64
+		hasSeek := false
+		if preds.hasRowIDEq {
+			seekPgno = preds.rowIDVal
+			hasSeek = true
+		} else if eqVal, ok := preds.eqByCol[0]; ok && !eqVal.IsNull() {
+			co := ApplyAffinity(eqVal, AffinityInteger)
+			if co.Kind() == KindInt64 {
+				seekPgno = co.Int64()
+				hasSeek = true
+			}
+		}
+		if hasSeek {
+			if seekPgno < 1 || uint64(seekPgno) > uint64(totalPages) {
+				return nil, nil
+			}
+			raw, err := m.relEng.pager.readRawDbPage(uint32(seekPgno))
+			if err != nil || raw == nil {
+				return nil, err
+			}
+			return []rowSlice{{
+				rowid:    seekPgno,
+				hasRowID: true,
+				values:   []Value{IntValue(seekPgno), {kind: KindBlob, blob: raw}},
+			}}, nil
+		}
+		_, slices, err := m.relEng.loadDbPageTableRows(ctx, m.schName, m.ref, nil, nil, params, cteScope)
+		return slices, err
+
 	case jtVTab:
 		vtabPred := sargWhere
 		if m.hint.notIndexed {
@@ -2861,6 +2921,15 @@ func (e *Engine) stepAccessDependsOnBound(
 	sargWhere Expr,
 	params []NamedParam,
 ) bool {
+	if m.kind == jtDbPageTable {
+		if m.hint.notIndexed || sargWhere == nil {
+			return false
+		}
+		hasRowIDEq, eqCols, _, _, _, dep := rewriteTargetExprWithBoundSargability(
+			ctx, e, bindings, m.origIdx, m.ts, m.ref.Alias, boundMask, sargWhere, params,
+		)
+		return dep && (hasRowIDEq || eqCols[0])
+	}
 	if m.kind != jtRegularTable || m.hint.notIndexed || sargWhere == nil {
 		return false
 	}
@@ -2919,7 +2988,23 @@ func (e *Engine) execSelectFromAndJoins(
 	if err != nil {
 		return nil, nil, err
 	}
-	segments, whereTagged, err := e.planSelectJoinSegments(ctx, stmt, metas, bindings, params)
+
+	effectiveWhere := stmt.Where
+	var semiPlans []*bloomSemiAntiPlan
+	if stmt.Where != nil && e.bloomJoinEnabled() {
+		var cteCols map[string][]string
+		if len(cteScope) > 0 {
+			cteCols = make(map[string][]string, len(cteScope))
+			for k, v := range cteScope {
+				cteCols[k] = v.columns
+			}
+		}
+		effectiveWhere, semiPlans = e.extractBloomSemiAntiPlans(ctx, bindings, stmt.Where, cteCols)
+	}
+
+	planStmt := *stmt
+	planStmt.Where = effectiveWhere
+	segments, whereTagged, err := e.planSelectJoinSegments(ctx, &planStmt, metas, bindings, params)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3113,7 +3198,70 @@ func (e *Engine) execSelectFromAndJoins(
 			}
 		}
 
-		for _, slot := range seg.physOrder {
+		remainingOrder := seg.physOrder
+		hasAnyBound := false
+		for _, b := range boundMask {
+			if b {
+				hasAnyBound = true
+				break
+			}
+		}
+		if !hasAnyBound && len(seg.physOrder) >= 2 {
+			tryPair := func(sL, sR int) *sortMergeJoinPlan {
+				pm := make([]bool, total)
+				pm[sL] = true
+				pm[sR] = true
+				var pExprs []Expr
+				for i := range segConjs {
+					if !segConjs[i].info.volatile && refsSubsetOf(segConjs[i].info.tables, pm) {
+						pExprs = append(pExprs, segConjs[i].expr)
+					}
+				}
+				return e.planSortMergeJoinPair(ctx, metas, bindings, sL, sR, pExprs, params)
+			}
+			slotL, slotR := seg.physOrder[0], seg.physOrder[1]
+			mergePlan := tryPair(slotL, slotR)
+			if mergePlan == nil && e.preferMergeJoinEnabled() && len(seg.physOrder) > 2 {
+				for ii := 0; ii < len(seg.physOrder) && mergePlan == nil; ii++ {
+					for jj := ii + 1; jj < len(seg.physOrder); jj++ {
+						if mp := tryPair(seg.physOrder[ii], seg.physOrder[jj]); mp != nil {
+							slotL, slotR = seg.physOrder[ii], seg.physOrder[jj]
+							mergePlan = mp
+							break
+						}
+					}
+				}
+			}
+			if mergePlan != nil {
+				pairMask := make([]bool, total)
+				pairMask[slotL] = true
+				pairMask[slotR] = true
+				var mergeStepFilters []Expr
+				for i := range segConjs {
+					if !segConjs[i].done && !segConjs[i].info.volatile && refsSubsetOf(segConjs[i].info.tables, pairMask) {
+						if len(segConjs[i].info.tables) != 1 {
+							mergeStepFilters = append(mergeStepFilters, segConjs[i].expr)
+						}
+						segConjs[i].done = true
+					}
+				}
+				workingRows, err = e.execSortMergeJoinPair(ctx, mergePlan, bindings, total, mergeStepFilters, params, cteScope)
+				if err != nil {
+					return nil, nil, err
+				}
+				boundMask[slotL] = true
+				boundMask[slotR] = true
+				rem := make([]int, 0, len(seg.physOrder)-2)
+				for _, s := range seg.physOrder {
+					if s != slotL && s != slotR {
+						rem = append(rem, s)
+					}
+				}
+				remainingOrder = rem
+			}
+		}
+
+		for _, slot := range remainingOrder {
 			if ctx != nil {
 				if err := ctx.Err(); err != nil {
 					return nil, nil, err
@@ -3235,11 +3383,11 @@ func (e *Engine) execSelectFromAndJoins(
 	}
 
 	// Final top-level WHERE check guarantees exact semantics for ORs, subqueries, and post-LEFT-JOIN predicates.
-	if stmt.Where != nil && len(workingRows) > 0 {
+	if effectiveWhere != nil && len(workingRows) > 0 {
 		filtered := make([]*evalRow, 0, len(workingRows))
 		for _, r := range workingRows {
 			evalRowEC.row = r
-			v, err := evalExpr(evalRowEC, stmt.Where)
+			v, err := evalExpr(evalRowEC, effectiveWhere)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -3248,6 +3396,13 @@ func (e *Engine) execSelectFromAndJoins(
 			}
 		}
 		workingRows = filtered
+	}
+
+	if len(semiPlans) > 0 && len(workingRows) > 0 {
+		workingRows, err = e.applyBloomSemiAntiPlans(ctx, bindings, workingRows, semiPlans, params, cteScope)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	return bindings, workingRows, nil
@@ -3262,6 +3417,7 @@ func (e *Engine) explainSelectFromAndJoins(
 	b *explainPlanBuilder,
 	parentID int64,
 	stmt *SelectStmt,
+	effectiveWhere Expr,
 	params []NamedParam,
 	cteScope map[string]bool,
 	cteCols map[string][]string,
@@ -3270,7 +3426,9 @@ func (e *Engine) explainSelectFromAndJoins(
 	if err != nil {
 		return err
 	}
-	segments, whereTagged, err := e.planSelectJoinSegments(ctx, stmt, metas, bindings, params)
+	planStmt := *stmt
+	planStmt.Where = effectiveWhere
+	segments, whereTagged, err := e.planSelectJoinSegments(ctx, &planStmt, metas, bindings, params)
 	if err != nil {
 		return err
 	}
@@ -3302,6 +3460,10 @@ func (e *Engine) explainSelectFromAndJoins(
 
 		case jtSchemaTable:
 			m.relEng.explainRowIDTable(ctx, b, parentID, m.ts, m.ref.Alias, nil, params)
+			return nil
+
+		case jtDbPageTable:
+			m.relEng.explainDbPageTable(ctx, b, parentID, m.ref.Alias, sargWhere, params)
 			return nil
 
 		case jtVTab:
@@ -3406,7 +3568,55 @@ func (e *Engine) explainSelectFromAndJoins(
 			}
 		}
 
-		for _, slot := range seg.physOrder {
+		remainingOrder := seg.physOrder
+		hasAnyBound := false
+		for _, bm := range boundMask {
+			if bm {
+				hasAnyBound = true
+				break
+			}
+		}
+		if !hasAnyBound && len(seg.physOrder) >= 2 {
+			tryPair := func(sL, sR int) *sortMergeJoinPlan {
+				pm := make([]bool, total)
+				pm[sL] = true
+				pm[sR] = true
+				var pExprs []Expr
+				for _, tc := range pool {
+					if !tc.info.volatile && refsSubsetOf(tc.info.tables, pm) {
+						pExprs = append(pExprs, tc.expr)
+					}
+				}
+				return e.planSortMergeJoinPair(ctx, metas, bindings, sL, sR, pExprs, params)
+			}
+			slotL, slotR := seg.physOrder[0], seg.physOrder[1]
+			mergePlan := tryPair(slotL, slotR)
+			if mergePlan == nil && e.preferMergeJoinEnabled() && len(seg.physOrder) > 2 {
+				for ii := 0; ii < len(seg.physOrder) && mergePlan == nil; ii++ {
+					for jj := ii + 1; jj < len(seg.physOrder); jj++ {
+						if mp := tryPair(seg.physOrder[ii], seg.physOrder[jj]); mp != nil {
+							slotL, slotR = seg.physOrder[ii], seg.physOrder[jj]
+							mergePlan = mp
+							break
+						}
+					}
+				}
+			}
+			if mergePlan != nil {
+				emitSortMergeJoinExplain(b, parentID, mergePlan)
+				boundMask[slotL] = true
+				boundMask[slotR] = true
+				rem := make([]int, 0, len(seg.physOrder)-2)
+				for _, s := range seg.physOrder {
+					if s != slotL && s != slotR {
+						rem = append(rem, s)
+					}
+				}
+				remainingOrder = rem
+			}
+		}
+
+		for _, slot := range remainingOrder {
 			m := metas[slot]
 			nextMask := make([]bool, total)
 			copy(nextMask, boundMask)

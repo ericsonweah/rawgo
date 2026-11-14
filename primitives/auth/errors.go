@@ -304,6 +304,71 @@ var (
 
 	// ErrWebAuthnPRFInvalid indicates WebAuthn Level 3 PRF extension inputs or outputs are malformed or out of bounds.
 	ErrWebAuthnPRFInvalid = errors.New("auth: invalid WebAuthn PRF extension input or output")
+
+	// ErrWebAuthnAttestationInvalid indicates a WebAuthn attestation statement, X.509 chain, leaf constraints,
+	// OID 1.3.6.1.4.1.45724.1.1.4 AAGUID extension, format policy, or AAGUID allowlist check failed.
+	// Unwraps to ErrPasskeyInvalidAttestation.
+	ErrWebAuthnAttestationInvalid error = &wrappedSentinelError{
+		msg:   "auth: WebAuthn attestation verification failed",
+		cause: ErrPasskeyInvalidAttestation,
+	}
+
+	// ErrInvalidDCQLQuery indicates an OpenID4VP DCQL query structure is empty, malformed, or contains invalid paths/sets.
+	ErrInvalidDCQLQuery = errors.New("auth: invalid OpenID4VP DCQL query")
+
+	// ErrDCQLNotSatisfied indicates presented credentials failed to satisfy required DCQL credential/claim constraints.
+	ErrDCQLNotSatisfied = errors.New("auth: OpenID4VP DCQL query requirements not satisfied")
+
+	// ErrInvalidVPRequest indicates an OpenID4VP authorization request or response ceremony parameter is malformed or mismatched.
+	ErrInvalidVPRequest = errors.New("auth: invalid OpenID4VP verification request or response")
+
+	// ErrInvalidVPToken indicates an OpenID4VP vp_token payload is missing, malformed, or failed credential verification.
+	// Unwraps to ErrInvalidVPRequest.
+	ErrInvalidVPToken error = &wrappedSentinelError{
+		msg:   "auth: invalid or unverifiable OpenID4VP vp_token",
+		cause: ErrInvalidVPRequest,
+	}
+
+	// ErrVPSessionExpired indicates a stateful OpenID4VP verification session has expired.
+	// Unwraps to ErrInvalidVPRequest.
+	ErrVPSessionExpired error = &wrappedSentinelError{
+		msg:   "auth: OpenID4VP verification session has expired",
+		cause: ErrInvalidVPRequest,
+	}
+
+	// ErrVPSessionReplayed indicates a single-use OpenID4VP verification session has already been consumed.
+	// Unwraps to ErrInvalidVPRequest.
+	ErrVPSessionReplayed error = &wrappedSentinelError{
+		msg:   "auth: OpenID4VP verification session has already been consumed",
+		cause: ErrInvalidVPRequest,
+	}
+
+	// ErrInvalidContentDigest indicates an RFC 9530 Content-Digest header is missing, malformed, or mismatched against the HTTP body.
+	ErrInvalidContentDigest = errors.New("auth: missing, malformed, or mismatched RFC 9530 Content-Digest")
+
+	// ErrInvalidHTTPSignature indicates an RFC 9421 HTTP Message Signature or Signature-Input header failed parsing or cryptographic verification.
+	ErrInvalidHTTPSignature = errors.New("auth: invalid RFC 9421 HTTP message signature")
+
+	// ErrHTTPSignatureExpired indicates an RFC 9421 HTTP Message Signature is outside the allowed created/expires window.
+	// Unwraps to ErrInvalidHTTPSignature.
+	ErrHTTPSignatureExpired error = &wrappedSentinelError{
+		msg:   "auth: RFC 9421 HTTP message signature expired or outside allowed clock skew",
+		cause: ErrInvalidHTTPSignature,
+	}
+
+	// ErrHTTPSignatureReplayed indicates an RFC 9421 HTTP Message Signature nonce was replayed.
+	// Unwraps to ErrInvalidHTTPSignature.
+	ErrHTTPSignatureReplayed error = &wrappedSentinelError{
+		msg:   "auth: replayed RFC 9421 HTTP message signature nonce",
+		cause: ErrInvalidHTTPSignature,
+	}
+
+	// ErrHTTPSignatureMissingComponent indicates a required RFC 9421 covered component was omitted or missing from the HTTP message.
+	// Unwraps to ErrInvalidHTTPSignature.
+	ErrHTTPSignatureMissingComponent error = &wrappedSentinelError{
+		msg:   "auth: RFC 9421 signature omitted or failed to resolve a required component",
+		cause: ErrInvalidHTTPSignature,
+	}
 )
 
 type wrappedSentinelError struct {

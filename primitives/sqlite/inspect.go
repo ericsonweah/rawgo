@@ -9,7 +9,7 @@ import (
 )
 
 // Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.8.0"
+const Version = "v0.9.0"
 
 // GeneratedColumnReport summarizes a GENERATED ALWAYS AS (<expr>) [VIRTUAL | STORED] column.
 type GeneratedColumnReport struct {
@@ -105,6 +105,7 @@ type PageBreakdown struct {
 	IndexInteriorPages uint32
 	OverflowPages      uint32
 	FreelistPages      uint32
+	PointerMapPages    uint32
 }
 
 // WALSummary reports the on-disk Write-Ahead Log (<path>-wal) state when inspecting a database file.
@@ -129,6 +130,8 @@ type FileReport struct {
 	FileSizeBytes     int64
 	Header            Header
 	PageCount         uint32
+	AutoVacuumMode    string
+	FreelistCount     uint32
 	JournalMode       string
 	WALEnabled        bool
 	WALFrameCount     uint32
@@ -368,7 +371,24 @@ func InspectFile(path string) (*FileReport, error) {
 		})
 	}
 
-	breakdown.FreelistPages = p.header.TotalFreelistPages
+	curHdr := p.currentHeader()
+	curPages := p.currentPageCount()
+	breakdown.FreelistPages = curHdr.TotalFreelistPages
+	if curHdr.LargestRootPage > 0 {
+		for pgno := uint32(2); pgno <= curPages; pgno++ {
+			if p.isPtrmapPage(pgno) {
+				breakdown.PointerMapPages++
+			}
+		}
+	}
+	autoVacMode := "none"
+	if curHdr.LargestRootPage > 0 {
+		if curHdr.IncrementalVacuum != 0 {
+			autoVacMode = "incremental"
+		} else {
+			autoVacMode = "full"
+		}
+	}
 
 	schemaCopy := make([]SchemaObject, len(cat.objects))
 	copy(schemaCopy, cat.objects)
@@ -380,8 +400,10 @@ func InspectFile(path string) (*FileReport, error) {
 	return &FileReport{
 		Path:              path,
 		FileSizeBytes:     st.Size(),
-		Header:            p.header,
-		PageCount:         p.pageCount,
+		Header:            curHdr,
+		PageCount:         curPages,
+		AutoVacuumMode:    autoVacMode,
+		FreelistCount:     curHdr.TotalFreelistPages,
 		JournalMode:       p.journalMode,
 		WALEnabled:        walSummary.Enabled,
 		WALFrameCount:     walSummary.CommittedFrames,

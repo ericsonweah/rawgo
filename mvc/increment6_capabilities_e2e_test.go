@@ -25,6 +25,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/config"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
 	"github.com/ericsonweah/rawgo/primitives/ledger"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
 	rawunified "github.com/ericsonweah/rawgo/primitives/unified"
 )
 
@@ -56,7 +57,7 @@ func TestIncrement6WorkflowA_SQLiteV080Stat4AutoIndexAndFTS5(t *testing.T) {
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusBody); err != nil {
 		t.Fatalf("unmarshal /_rawgo/sqlite/status: %v", err)
 	}
-	if statusBody["primitive_version"] != "v0.8.0" ||
+	if statusBody["primitive_version"] != sqlite.Version ||
 		statusBody["analyze_stat4_supported"] != true ||
 		statusBody["automatic_covering_index_supported"] != true ||
 		statusBody["fts5_near_unindexed_supported"] != true {
@@ -1210,8 +1211,8 @@ func TestIncrement6WorkflowD_UnifiedV070CgroupV2HierarchyProbeAndTelemetry(t *te
 	if err := json.Unmarshal(diagRec.Body.Bytes(), &diagBody); err != nil {
 		t.Fatalf("unmarshal subprocess-pools diagnostics: %v", err)
 	}
-	if diagBody["version"] != "0.7.0" || diagBody["cgroup_v2_probe"] == nil {
-		t.Fatalf("expected unified version 0.7.0 and cgroup_v2_probe, got %+v", diagBody)
+	if diagBody["version"] != rawunified.Version || diagBody["cgroup_v2_probe"] == nil {
+		t.Fatalf("expected unified version %s and cgroup_v2_probe, got %+v", rawunified.Version, diagBody)
 	}
 
 	if err := pool.Shutdown(ctx); err != nil {

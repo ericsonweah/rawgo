@@ -304,6 +304,9 @@ func (ec *evalContext) resolveIdent(id *IdentExpr) (Value, ColumnAffinity, bool,
 				return FloatValue(row.slices[bi].fts.bm25), AffinityReal, true, nil
 			}
 		}
+		if ov, oaff, okOuter, oerr := resolveIdentFromOuterScope(ec.ctx, id); oerr != nil || okOuter {
+			return ov, oaff, okOuter, oerr
+		}
 		if id.Schema != "" {
 			return Value{}, AffinityBlob, false, fmt.Errorf("%w: %s.%s.%s", ErrNoSuchColumn, id.Schema, id.Table, id.Name)
 		}
@@ -362,6 +365,10 @@ func (ec *evalContext) resolveIdent(id *IdentExpr) (Value, ColumnAffinity, bool,
 		if ftsHits == 1 {
 			return FloatValue(ftsScore), AffinityReal, true, nil
 		}
+	}
+
+	if ov, oaff, okOuter, oerr := resolveIdentFromOuterScope(ec.ctx, id); oerr != nil || okOuter {
+		return ov, oaff, okOuter, oerr
 	}
 
 	return Value{}, AffinityBlob, false, fmt.Errorf("%w: %s", ErrNoSuchColumn, id.Name)
@@ -481,7 +488,8 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 			if ec.engine == nil {
 				return Value{}, fmt.Errorf("sqlite: subquery requires active engine")
 			}
-			qr, err := ec.engine.execSelectWithCTEs(ec.ctx, n.Subquery, ec.params, ec.cteScope)
+			subCtx := withOuterQueryScope(ec.ctx, ec)
+			qr, err := ec.engine.execSelectWithCTEs(subCtx, n.Subquery, ec.params, ec.cteScope)
 			if err != nil {
 				return Value{}, err
 			}
@@ -640,7 +648,8 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 		if ec.engine == nil {
 			return Value{}, fmt.Errorf("sqlite: subquery requires active engine")
 		}
-		qr, err := ec.engine.execSelectWithCTEs(ec.ctx, n.Select, ec.params, ec.cteScope)
+		subCtx := withOuterQueryScope(ec.ctx, ec)
+		qr, err := ec.engine.execSelectWithCTEs(subCtx, n.Select, ec.params, ec.cteScope)
 		if err != nil {
 			return Value{}, err
 		}
@@ -1022,6 +1031,10 @@ func evalScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		"JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_REMOVE":
 		return evalJSONScalarFunc(ec, fc)
 
+	case "JSON_PATCH", "JSONB", "JSONB_ARRAY", "JSONB_OBJECT", "JSONB_EXTRACT",
+		"JSONB_SET", "JSONB_INSERT", "JSONB_REPLACE", "JSONB_REMOVE", "JSONB_PATCH":
+		return evalJSONBScalarFunc(ec, fc)
+
 	case "RTREE_AREA", "RTREE_INTERSECTS":
 		return evalRTreeScalarFunc(ec, fc)
 
@@ -1259,6 +1272,42 @@ func evalScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 			return TextValue("blob"), nil
 		}
 		return TextValue("null"), nil
+
+	case "CHAR":
+		var sb strings.Builder
+		for _, a := range fc.Args {
+			v, err := evalExpr(ec, a)
+			if err != nil {
+				return Value{}, err
+			}
+			var cp int64
+			if !v.IsNull() {
+				cp = toNumericValue(v).Int64()
+			}
+			r := rune(cp)
+			if cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+				r = '\uFFFD'
+			}
+			sb.WriteRune(r)
+		}
+		return TextValue(sb.String()), nil
+
+	case "UNICODE":
+		if len(fc.Args) != 1 {
+			return Value{}, fmt.Errorf("%w: UNICODE expects 1 argument", ErrSyntax)
+		}
+		v, err := evalExpr(ec, fc.Args[0])
+		if err != nil || v.IsNull() {
+			return v, err
+		}
+		s := v.AsString()
+		if len(s) == 0 {
+			return NullValue(), nil
+		}
+		for _, r := range s {
+			return IntValue(int64(r)), nil
+		}
+		return NullValue(), nil
 
 	case "HEX":
 		if len(fc.Args) != 1 {

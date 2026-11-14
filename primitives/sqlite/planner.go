@@ -180,7 +180,7 @@ func (e *Engine) deleteSqliteSequence(tblName string) error {
 
 func (e *Engine) execCreateTable(stmt *CreateTableStmt) error {
 	low := strings.ToLower(stmt.Name)
-	if low == "sqlite_schema" || low == "sqlite_master" {
+	if low == "sqlite_schema" || low == "sqlite_master" || isSQLiteDbPageTable(low) {
 		return fmt.Errorf("%w: table %s may not be created", ErrSyntax, stmt.Name)
 	}
 	if e.catalog.tables[low] != nil || e.catalog.views[low] != nil || e.catalog.vtabs[low] != nil {
@@ -190,7 +190,7 @@ func (e *Engine) execCreateTable(stmt *CreateTableStmt) error {
 		return fmt.Errorf("sqlite: table %s already exists", stmt.Name)
 	}
 
-	rootPg, err := e.pager.allocPage()
+	rootPg, err := e.pager.allocBTreeRootPage(e.catalog)
 	if err != nil {
 		return err
 	}
@@ -215,7 +215,7 @@ func (e *Engine) execCreateTable(stmt *CreateTableStmt) error {
 		if spec.isClusteredPK {
 			continue
 		}
-		idxRoot, err := e.pager.allocPage()
+		idxRoot, err := e.pager.allocBTreeRootPage(e.catalog)
 		if err != nil {
 			return err
 		}
@@ -229,7 +229,7 @@ func (e *Engine) execCreateTable(stmt *CreateTableStmt) error {
 	}
 
 	if ts.AutoIncrement && e.catalog.tables["sqlite_sequence"] == nil {
-		seqRoot, err := e.pager.allocPage()
+		seqRoot, err := e.pager.allocBTreeRootPage(e.catalog)
 		if err != nil {
 			return err
 		}
@@ -247,7 +247,7 @@ func (e *Engine) execCreateTable(stmt *CreateTableStmt) error {
 
 func (e *Engine) execDropTable(stmt *DropTableStmt) error {
 	low := strings.ToLower(stmt.Name)
-	if low == "sqlite_schema" || low == "sqlite_master" {
+	if low == "sqlite_schema" || low == "sqlite_master" || isSQLiteDbPageTable(low) {
 		return fmt.Errorf("sqlite: table %s may not be dropped", stmt.Name)
 	}
 	if vt := e.catalog.vtabs[low]; vt != nil {
@@ -269,17 +269,17 @@ func (e *Engine) execDropTable(stmt *DropTableStmt) error {
 	}
 
 	for _, idx := range ts.Indexes {
-		if err := e.pager.freeBTree(idx.RootPage); err != nil {
-			return err
-		}
 		if err := e.pager.deleteSchemaEntry(idx.SchemaRowID); err != nil {
 			return err
 		}
-	}
-	if err := e.pager.freeBTree(ts.RootPage); err != nil {
-		return err
+		if err := e.pager.freeBTreeWithRoot(idx.RootPage, e.catalog); err != nil {
+			return err
+		}
 	}
 	if err := e.pager.deleteSchemaEntry(ts.SchemaRowID); err != nil {
+		return err
+	}
+	if err := e.pager.freeBTreeWithRoot(ts.RootPage, e.catalog); err != nil {
 		return err
 	}
 	if err := e.deleteSqliteSequence(ts.Name); err != nil {
@@ -314,11 +314,14 @@ func (e *Engine) execCreateIndex(stmt *CreateIndexStmt) error {
 		return err
 	}
 
-	idxRoot, err := e.pager.allocPage()
+	idxRoot, err := e.pager.allocBTreeRootPage(e.catalog)
 	if err != nil {
 		return err
 	}
 	if err := e.pager.initBTreeRootPage(idxRoot, PageTypeLeafIndex); err != nil {
+		return err
+	}
+	if _, err := e.pager.insertSchemaEntry("index", stmt.Name, ts.Name, idxRoot, TextValue(stmt.RawSQL)); err != nil {
 		return err
 	}
 
@@ -359,9 +362,6 @@ func (e *Engine) execCreateIndex(stmt *CreateIndexStmt) error {
 		return err
 	}
 
-	if _, err := e.pager.insertSchemaEntry("index", stmt.Name, ts.Name, idxRoot, TextValue(stmt.RawSQL)); err != nil {
-		return err
-	}
 	return e.reloadCatalog()
 }
 
@@ -376,10 +376,10 @@ func (e *Engine) execDropIndex(stmt *DropIndexStmt) error {
 	if idx.AutoIndex {
 		return fmt.Errorf("sqlite: index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped")
 	}
-	if err := e.pager.freeBTree(idx.RootPage); err != nil {
+	if err := e.pager.deleteSchemaEntry(idx.SchemaRowID); err != nil {
 		return err
 	}
-	if err := e.pager.deleteSchemaEntry(idx.SchemaRowID); err != nil {
+	if err := e.pager.freeBTreeWithRoot(idx.RootPage, e.catalog); err != nil {
 		return err
 	}
 	if err := e.deleteStat1ForIndex(idx.Table, idx.Name); err != nil {
@@ -1941,6 +1941,13 @@ func (e *Engine) loadTableRef(
 		return b, slices, nil
 	}
 
+	if isSQLiteDbPageTable(lowRef) {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return tableBinding{}, nil, err
+		}
+		return relEng.loadDbPageTableRows(ctx, schName, ref, ftsPushdownWhere, singleWhere, params, cteScope)
+	}
+
 	if vt := relEng.catalog.vtabs[lowRef]; vt != nil {
 		if err := validateNonTableIndexHint(hint); err != nil {
 			return tableBinding{}, nil, err
@@ -2081,7 +2088,21 @@ func (e *Engine) execSingleSelectQuery(
 	if stmt.From == nil {
 		workingRows = []*evalRow{{}}
 	} else if len(stmt.Joins) == 0 {
-		firstBind, firstSlices, err := e.loadTableRef(ctx, stmt, *stmt.From, stmt.Where, stmt.Where, params, cteScope)
+		effectiveWhere := stmt.Where
+		var semiPlans []*bloomSemiAntiPlan
+		if stmt.Where != nil && e.bloomJoinEnabled() {
+			var cteCols map[string][]string
+			if len(cteScope) > 0 {
+				cteCols = make(map[string][]string, len(cteScope))
+				for k, v := range cteScope {
+					cteCols[k] = v.columns
+				}
+			}
+			if _, preBindings, berr := e.buildJoinTableMetas(ctx, stmt, params, cteScope, cteCols, true); berr == nil {
+				effectiveWhere, semiPlans = e.extractBloomSemiAntiPlans(ctx, preBindings, stmt.Where, cteCols)
+			}
+		}
+		firstBind, firstSlices, err := e.loadTableRef(ctx, stmt, *stmt.From, effectiveWhere, effectiveWhere, params, cteScope)
 		if err != nil {
 			return nil, err
 		}
@@ -2089,6 +2110,12 @@ func (e *Engine) execSingleSelectQuery(
 		workingRows = make([]*evalRow, len(firstSlices))
 		for i, s := range firstSlices {
 			workingRows[i] = &evalRow{slices: []rowSlice{s}}
+		}
+		if len(semiPlans) > 0 && len(workingRows) > 0 {
+			workingRows, err = e.applyBloomSemiAntiPlans(ctx, bindings, workingRows, semiPlans, params, cteScope)
+			if err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		var err error
@@ -2593,6 +2620,9 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 			cols = append(cols, "hidden")
 		}
 		ts := e.catalog.getTable(tblName)
+		if ts == nil && isSQLiteDbPageTable(tblName) {
+			ts = sqliteDbPageVirtualTable()
+		}
 		if ts == nil {
 			low := strings.ToLower(tblName)
 			if vt := e.catalog.vtabs[low]; vt != nil {
@@ -2851,6 +2881,128 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 				IntValue(int64(logFrames)),
 				IntValue(int64(ckptFrames)),
 			}},
+		}, false, nil
+
+	case "AUTO_VACUUM":
+		if stmt.HasValue || stmt.Arg != "" {
+			var reqMode int
+			if stmt.HasValue {
+				v, err := evalExpr(ec, stmt.Value)
+				if err != nil {
+					return nil, false, err
+				}
+				if v.Kind() == KindInt64 || v.Kind() == KindFloat64 {
+					reqMode, err = parseAutoVacuumModeValue("", true, toNumericValue(v).Int64())
+				} else {
+					reqMode, err = parseAutoVacuumModeValue(v.AsString(), false, 0)
+				}
+				if err != nil {
+					return nil, false, err
+				}
+			} else {
+				var err error
+				if n, nerr := strconv.ParseInt(strings.TrimSpace(stmt.Arg), 10, 64); nerr == nil {
+					reqMode, err = parseAutoVacuumModeValue("", true, n)
+				} else {
+					reqMode, err = parseAutoVacuumModeValue(stmt.Arg, false, 0)
+				}
+				if err != nil {
+					return nil, false, err
+				}
+			}
+			if err := e.setAutoVacuumMode(ctx, reqMode); err != nil {
+				return nil, true, err
+			}
+			return &QueryResult{}, true, nil
+		}
+		return &QueryResult{
+			Columns: []string{"auto_vacuum"},
+			Rows:    [][]Value{{IntValue(int64(e.currentAutoVacuumModeInt()))}},
+		}, false, nil
+
+	case "INCREMENTAL_VACUUM":
+		maxPages := 0
+		if stmt.HasValue && stmt.Value != nil {
+			v, err := evalExpr(ec, stmt.Value)
+			if err != nil {
+				return nil, false, err
+			}
+			maxPages = int(toNumericValue(v).Int64())
+		} else if strings.TrimSpace(stmt.Arg) != "" {
+			n, err := strconv.ParseInt(strings.TrimSpace(stmt.Arg), 10, 64)
+			if err != nil {
+				return nil, false, fmt.Errorf("%w: invalid incremental_vacuum page count %q", ErrSyntax, stmt.Arg)
+			}
+			maxPages = int(n)
+		}
+		if _, err := e.pager.incrementalVacuumPages(maxPages, e.catalog); err != nil {
+			return nil, true, err
+		}
+		cat, err := e.pager.loadCatalog()
+		if err != nil {
+			return nil, true, err
+		}
+		e.catalog = cat
+		return &QueryResult{}, true, nil
+
+	case "PREFER_MERGE_JOIN":
+		if stmt.HasValue || stmt.Arg != "" {
+			var enabled bool
+			if stmt.HasValue {
+				v, err := evalExpr(ec, stmt.Value)
+				if err != nil {
+					return nil, false, err
+				}
+				if v.Kind() == KindText {
+					s := strings.ToUpper(strings.TrimSpace(v.Text()))
+					enabled = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+				} else {
+					enabled = toNumericValue(v).Int64() != 0
+				}
+			} else {
+				s := strings.ToUpper(strings.TrimSpace(stmt.Arg))
+				enabled = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+			}
+			e.setPreferMergeJoinEnabled(enabled)
+			return &QueryResult{}, false, nil
+		}
+		flag := int64(0)
+		if e.preferMergeJoinEnabled() {
+			flag = 1
+		}
+		return &QueryResult{
+			Columns: []string{"prefer_merge_join"},
+			Rows:    [][]Value{{IntValue(flag)}},
+		}, false, nil
+
+	case "BLOOM_JOIN", "BLOOM_SEMI_JOIN":
+		if stmt.HasValue || stmt.Arg != "" {
+			var enabled bool
+			if stmt.HasValue {
+				v, err := evalExpr(ec, stmt.Value)
+				if err != nil {
+					return nil, false, err
+				}
+				if v.Kind() == KindText {
+					s := strings.ToUpper(strings.TrimSpace(v.Text()))
+					enabled = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+				} else {
+					enabled = toNumericValue(v).Int64() != 0
+				}
+			} else {
+				s := strings.ToUpper(strings.TrimSpace(stmt.Arg))
+				enabled = (s == "1" || s == "ON" || s == "TRUE" || s == "YES")
+			}
+			e.setBloomJoinEnabled(enabled)
+			return &QueryResult{}, false, nil
+		}
+		flag := int64(0)
+		if e.bloomJoinEnabled() {
+			flag = 1
+		}
+		return &QueryResult{
+			Columns: []string{strings.ToLower(stmt.Name)},
+			Rows:    [][]Value{{IntValue(flag)}},
 		}, false, nil
 
 	default:

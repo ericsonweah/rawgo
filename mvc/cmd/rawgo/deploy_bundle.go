@@ -342,21 +342,37 @@ func runDeployBundleSelfTest(asJSON bool, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	canaryVerdict := deploy.EvaluateCanaryWindow([]deploy.CanaryRequestSample{
+		{StatusCode: 200, Latency: 1200 * time.Microsecond},
+		{StatusCode: 200, Latency: 1800 * time.Microsecond},
+		{StatusCode: 200, Latency: 2400 * time.Microsecond},
+	}, deploy.CanarySLOPolicy{
+		MinObservationSamples: 3,
+		MaxErrorRateBps:       100,
+		MaxP95Latency:         10 * time.Millisecond,
+		MaxP99Latency:         20 * time.Millisecond,
+	})
+	if !canaryVerdict.Passed {
+		fmt.Fprintf(stderr, "deploy-bundle self-test canary SLO evaluation failed: %+v\n", canaryVerdict)
+		return 1
+	}
+
 	if asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(map[string]any{
 			"status":               "ok",
-			"primitive_version":    "v0.3.0",
+			"primitive_version":    "v" + deploy.Version,
 			"verified_bundles":     verifiedBundles,
 			"pruned_retained":      pruneRes.Retained,
 			"pruned_removed":       pruneRes.Removed,
 			"cert_rotation_count":  snap2.RotationCount,
 			"cert_leaf_thumbprint": snap2.LeafThumbprintSHA256,
+			"canary_slo_passed":    canaryVerdict.Passed,
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "deploy-bundle self-test PASSED: %d signed bundles verified (%s), snapshot prune kept=%d removed=%d, DynamicCertRotator rotations=%d thumbprint=%s\n",
-		len(verifiedBundles), strings.Join(verifiedBundles, ", "), len(pruneRes.Retained), len(pruneRes.Removed), snap2.RotationCount, snap2.LeafThumbprintSHA256)
+	fmt.Fprintf(stdout, "deploy-bundle self-test PASSED (v%s): %d signed bundles verified (%s), snapshot prune kept=%d removed=%d, DynamicCertRotator rotations=%d thumbprint=%s, canarySLOPassed=%v\n",
+		deploy.Version, len(verifiedBundles), strings.Join(verifiedBundles, ", "), len(pruneRes.Retained), len(pruneRes.Removed), snap2.RotationCount, snap2.LeafThumbprintSHA256, canaryVerdict.Passed)
 	return 0
 }

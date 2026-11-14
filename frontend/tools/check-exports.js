@@ -104,6 +104,15 @@ for (const authSymbol of [
   'extractPRFExtensionResults',
   'isPasskeyConditionalUIAvailable',
   'prepareConditionalPasskeyRequestOptions',
+  'evaluateDCQLQuery',
+  'encryptVPResponseJWE',
+  'decryptVPResponseJWE',
+  'buildVPAuthorizationResponse',
+  'computeContentDigestSHA256',
+  'buildRFC9421SignatureBase',
+  'signHTTPMessageRFC9421',
+  'verifyHTTPMessageRFC9421',
+  'inspectWebAuthnAttestation',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);

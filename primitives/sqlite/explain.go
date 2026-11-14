@@ -303,18 +303,32 @@ func (e *Engine) explainSelectIntoWithCols(
 		return nil
 	}
 
+	effectiveWhere := stmt.Where
+	var semiPlans []*bloomSemiAntiPlan
+	if stmt.From != nil && stmt.Where != nil && e.bloomJoinEnabled() {
+		if _, preBindings, berr := e.buildJoinTableMetas(ctx, stmt, params, nil, cteCols, true); berr == nil {
+			effectiveWhere, semiPlans = e.extractBloomSemiAntiPlans(ctx, preBindings, stmt.Where, cteCols)
+		}
+	}
+
 	orderCovered := false
 	if stmt.From == nil {
 		b.add(parentID, "SCAN CONSTANT ROW")
 		orderCovered = true
 	} else if len(stmt.Joins) == 0 {
-		covered, err := e.explainTableRefInto(ctx, b, parentID, stmt, *stmt.From, stmt.Where, stmt.Where, stmt.OrderBy, len(stmt.GroupBy) == 0, params, cteScope)
+		covered, err := e.explainTableRefInto(ctx, b, parentID, stmt, *stmt.From, effectiveWhere, effectiveWhere, stmt.OrderBy, len(stmt.GroupBy) == 0, params, cteScope)
 		if err != nil {
 			return err
 		}
 		orderCovered = covered
 	} else {
-		if err := e.explainSelectFromAndJoins(ctx, b, parentID, stmt, params, cteScope, cteCols); err != nil {
+		if err := e.explainSelectFromAndJoins(ctx, b, parentID, stmt, effectiveWhere, params, cteScope, cteCols); err != nil {
+			return err
+		}
+	}
+
+	if len(semiPlans) > 0 {
+		if err := e.emitBloomSemiAntiExplain(ctx, b, parentID, semiPlans, params, cteScope, cteCols); err != nil {
 			return err
 		}
 	}
@@ -324,7 +338,7 @@ func (e *Engine) explainSelectIntoWithCols(
 			return err
 		}
 	}
-	if err := e.explainExprSubqueries(ctx, b, parentID, stmt.Where, params, cteScope); err != nil {
+	if err := e.explainExprSubqueries(ctx, b, parentID, effectiveWhere, params, cteScope); err != nil {
 		return err
 	}
 	for _, gb := range stmt.GroupBy {
@@ -405,6 +419,14 @@ func (e *Engine) explainTableRefInto(
 		ts := sqliteSchemaVirtualTable()
 		ts.Name = ref.Name
 		relEng.explainRowIDTable(ctx, b, parentID, ts, ref.Alias, singleWhere, params)
+		return false, nil
+	}
+
+	if isSQLiteDbPageTable(lowRef) {
+		if err := validateNonTableIndexHint(hint); err != nil {
+			return false, err
+		}
+		relEng.explainDbPageTable(ctx, b, parentID, ref.Alias, singleWhere, params)
 		return false, nil
 	}
 

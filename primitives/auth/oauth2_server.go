@@ -294,6 +294,14 @@ type OAuth2ServerConfig struct {
 	CredentialConfigurations              map[string]OpenID4VCICredentialConfiguration
 	CredentialClaimsResolver              CredentialClaimsResolver
 	RequireCredentialRAR                  bool
+	VPSessionTTL                          time.Duration
+	VPMaxSessions                         int
+	VPTrustedIssuerKeys                   any
+	VPTrustedIssuers                      map[string]any
+	VPResponseEncryptionKeys              []JWEKeyMaterial
+	VPSigningKey                          any
+	VPSigningKID                          string
+	VPSigningAlg                          string
 	Clients                               []OAuthClientConfig
 	Clock                                 func() time.Time
 }
@@ -507,6 +515,10 @@ type OAuth2Server struct {
 	credentialSigner      any
 	credentialAlg         string
 	credentialPubJWK      map[string]any
+	vpEncryptionKeys      []JWEKeyMaterial
+	vpSigner              any
+	vpSigningAlg          string
+	vpSigningKID          string
 
 	mu                   sync.RWMutex
 	clients              map[string]OAuthClientConfig
@@ -521,6 +533,9 @@ type OAuth2Server struct {
 	cibaOrder            []string
 	cNonces              map[string]time.Time
 	cNonceOrder          []string
+	vpByID               map[string]*vpSessionRecord
+	vpIDByStateHash      map[string]string
+	vpOrder              []string
 	accessByJTI          map[string]*accessTokenRecord
 	accessByHash         map[string]string // sha256(rawToken) -> JTI
 	refreshByHash        map[string]*refreshTokenRecord
@@ -705,12 +720,17 @@ func NewOAuth2Server(cfg OAuth2ServerConfig) (*OAuth2Server, error) {
 		deviceHashByUserCode:  make(map[string]string),
 		cibaByHash:            make(map[string]*cibaAuthRecord),
 		cNonces:               make(map[string]time.Time),
+		vpByID:                make(map[string]*vpSessionRecord),
+		vpIDByStateHash:       make(map[string]string),
 		accessByJTI:           make(map[string]*accessTokenRecord),
 		accessByHash:          make(map[string]string),
 		refreshByHash:         make(map[string]*refreshTokenRecord),
 		familyAccess:          make(map[string][]string),
 		familyRefresh:         make(map[string][]string),
 		revokedFamilies:       make(map[string]time.Time),
+	}
+	if err := srv.initOpenID4VP(); err != nil {
+		return nil, err
 	}
 
 	for _, cl := range cfg.Clients {
@@ -2644,6 +2664,7 @@ func (s *OAuth2Server) IntrospectHandler() http.Handler {
 }
 
 // Handler returns a composite http.Handler routing OIDC/RFC 8414 discovery, JWKS, OpenID4VCI metadata/nonce/credential,
+// OpenID4VP verifier endpoints (/oauth/vp/request, /oauth/vp/response, /oauth/vp/result),
 // /oauth/authorize, /oauth/token, /oauth/revoke, /oauth/introspect, /oauth/par, /oauth/device_authorization,
 // /oauth/device/verify, /oauth/bc-authorize, /oauth/ciba/verify, /oauth/register, and /oauth/userinfo.
 func (s *OAuth2Server) Handler() http.Handler {
@@ -2665,6 +2686,9 @@ func (s *OAuth2Server) Handler() http.Handler {
 	mux.Handle("/oauth/userinfo", s.UserInfoHandler())
 	mux.Handle("/oauth/nonce", s.CredentialNonceHandler())
 	mux.Handle("/oauth/credential", s.CredentialHandler())
+	mux.Handle("/oauth/vp/request", s.vpRequestDispatchHandler())
+	mux.Handle("/oauth/vp/response", s.VPResponseHandler())
+	mux.Handle("/oauth/vp/result", s.VPResultHandler())
 	return mux
 }
 

@@ -622,11 +622,14 @@ func (s *Server) ShutdownChan() <-chan struct{} {
 // ServeHTTP implements http.Handler, making Server directly usable as a handler component
 // inside existing Go applications or test harnesses as well as a standalone network server.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.draining.Load() {
+	if s.closed.Load() {
 		w.Header().Set("Connection", "close")
 		w.Header().Set("Retry-After", "5")
 		s.writeError(w, r, http.StatusServiceUnavailable, "Server is shutting down")
 		return
+	}
+	if s.draining.Load() {
+		w.Header().Set("Connection", "close")
 	}
 
 	s.inFlightWG.Add(1)
@@ -850,16 +853,23 @@ func (s *Server) ListenAndServeTLS(ctx context.Context, certFile, keyFile string
 	return s.ServeTLS(ctx, ln, certFile, keyFile)
 }
 
+// BeginDrain marks the Server as draining and disables HTTP keep-alives immediately so
+// subsequent responses carry "Connection: close" prior to closing idle sockets in Shutdown.
+func (s *Server) BeginDrain() {
+	s.draining.Store(true)
+	s.httpServer.SetKeepAlivesEnabled(false)
+	s.shutdownOnce.Do(func() {
+		close(s.shutdownCh)
+	})
+}
+
 // Shutdown initiates cooperative graceful shutdown, notifying streaming handlers via ShutdownChan(),
 // stopping new listener accepts, and waiting up to ctx's deadline for in-flight requests to drain.
 // If the deadline expires before active requests complete, Shutdown forcefully closes remaining
 // connections and returns ErrShutdownTimeout.
 func (s *Server) Shutdown(ctx context.Context) error {
-	s.draining.Store(true)
-	s.shutdownOnce.Do(func() {
-		close(s.shutdownCh)
-	})
-	s.closed.Store(true)
+	s.BeginDrain()
+	defer s.closed.Store(true)
 
 	if ctx == nil {
 		var cancel context.CancelFunc
@@ -869,6 +879,23 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 		ctx, cancel = context.WithTimeout(context.Background(), timeout)
 		defer cancel()
+	}
+
+	if s.metrics.activeConns.Load() > 0 {
+		grace := 15 * time.Millisecond
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl) / 4; rem < grace {
+				grace = rem
+			}
+		}
+		if grace > 0 {
+			timer := time.NewTimer(grace)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+			}
+		}
 	}
 
 	srvErr := s.httpServer.Shutdown(ctx)

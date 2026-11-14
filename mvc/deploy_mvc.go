@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/ericsonweah/rawgo/primitives/deploy"
 	"github.com/ericsonweah/rawgo/primitives/event"
@@ -21,15 +22,18 @@ import (
 )
 
 // DeployManager integrates primitives/deploy (content-addressable OCI tar+gzip layer & manifest builder,
-// sandbox rootfs assembler, Blue-Green / progressive Canary rollout controller, zero-downtime DynamicCertRotator,
-// online database snapshot retention pruner, and containerless production ops bundle synthesizer) with
-// primitives/pm, app.Proxy (canary traffic weight shifting), and app.Monitor (automatic SLO rollback).
+// sandbox rootfs assembler, Blue-Green / progressive Canary rollout controller, health-gated RollingCanarySupervisor,
+// zero-downtime DynamicCertRotator, online database snapshot retention pruner, and containerless production ops
+// bundle synthesizer) with primitives/pm, app.Proxy (canary traffic weight shifting), and app.Monitor (automatic SLO rollback).
 type DeployManager struct {
 	app         *App
 	Layers      *deploy.LayerStore
 	Rollouts    *deploy.RolloutController
 	SlotTracker *pm.RolloutSlotTracker
 	CertRotator *deploy.DynamicCertRotator
+
+	canaryMu          sync.RWMutex
+	canarySupervisors map[string]*deploy.RollingCanarySupervisor
 }
 
 func (app *App) configureDeployIntegration() error {
@@ -228,6 +232,62 @@ func (dm *DeployManager) EvaluateCanaryFromMonitor(serviceName string) (deploy.R
 	return dm.Rollouts.EvaluateSLO(serviceName, snap)
 }
 
+// NewRollingCanarySupervisor constructs and registers a health-gated *deploy.RollingCanarySupervisor
+// for serviceName using the exact public rawgo-deploy implementation.
+func (dm *DeployManager) NewRollingCanarySupervisor(serviceName string, initialGeneration uint64, driver deploy.CanaryDriver) *deploy.RollingCanarySupervisor {
+	sup := deploy.NewRollingCanarySupervisor(initialGeneration, driver)
+	if dm == nil {
+		return sup
+	}
+	clean := strings.TrimSpace(serviceName)
+	if clean == "" {
+		clean = "default"
+	}
+	dm.canaryMu.Lock()
+	if dm.canarySupervisors == nil {
+		dm.canarySupervisors = make(map[string]*deploy.RollingCanarySupervisor)
+	}
+	dm.canarySupervisors[clean] = sup
+	dm.canaryMu.Unlock()
+	return sup
+}
+
+// RollingCanarySupervisor looks up a registered *deploy.RollingCanarySupervisor by serviceName.
+func (dm *DeployManager) RollingCanarySupervisor(serviceName string) (*deploy.RollingCanarySupervisor, bool) {
+	if dm == nil {
+		return nil, false
+	}
+	clean := strings.TrimSpace(serviceName)
+	if clean == "" {
+		clean = "default"
+	}
+	dm.canaryMu.RLock()
+	sup, ok := dm.canarySupervisors[clean]
+	dm.canaryMu.RUnlock()
+	return sup, ok && sup != nil
+}
+
+// RollingCanarySnapshots returns point-in-time snapshots of all registered RollingCanarySupervisor instances.
+func (dm *DeployManager) RollingCanarySnapshots() map[string]deploy.CanarySupervisorSnapshot {
+	out := make(map[string]deploy.CanarySupervisorSnapshot)
+	if dm == nil {
+		return out
+	}
+	dm.canaryMu.RLock()
+	defer dm.canaryMu.RUnlock()
+	for name, sup := range dm.canarySupervisors {
+		if sup != nil {
+			out[name] = sup.Snapshot()
+		}
+	}
+	return out
+}
+
+// EvaluateCanaryWindow evaluates request telemetry samples against a CanarySLOPolicy (error-rate bps + p95/p99 latency).
+func (dm *DeployManager) EvaluateCanaryWindow(samples []deploy.CanaryRequestSample, policy deploy.CanarySLOPolicy) deploy.CanarySLOVerdict {
+	return deploy.EvaluateCanaryWindow(samples, policy)
+}
+
 func (app *App) registerDeployRoutes() {
 	if app == nil || app.Router == nil || app.Deploy == nil {
 		return
@@ -276,8 +336,51 @@ func (app *App) registerDeployRoutes() {
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"ok":       true,
-			"version":  "v0.3.0",
+			"version":  "v" + deploy.Version,
 			"snapshot": snap,
+		})
+	}
+	canaryEvaluateHandler := func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Policy  *deploy.CanarySLOPolicy      `json:"policy,omitempty"`
+			Samples []deploy.CanaryRequestSample `json:"samples"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		policy := deploy.DefaultCanarySLOPolicy()
+		if req.Policy != nil {
+			policy = *req.Policy
+		}
+		verdict := app.Deploy.EvaluateCanaryWindow(req.Samples, policy)
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"version": "v" + deploy.Version,
+			"verdict": verdict,
+		})
+	}
+	canarySupervisorHandler := func(w http.ResponseWriter, r *http.Request) {
+		svc := strings.TrimSpace(r.URL.Query().Get("service_name"))
+		if svc != "" {
+			sup, ok := app.Deploy.RollingCanarySupervisor(svc)
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "rolling canary supervisor not registered"})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+				"ok":       true,
+				"version":  "v" + deploy.Version,
+				"snapshot": sup.Snapshot(),
+			})
+			return
+		}
+		snaps := app.Deploy.RollingCanarySnapshots()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"version":     "v" + deploy.Version,
+			"count":       len(snaps),
+			"supervisors": snaps,
 		})
 	}
 	opsBundleHandler := func(w http.ResponseWriter, r *http.Request) {
@@ -329,6 +432,8 @@ func (app *App) registerDeployRoutes() {
 		app.Router.Post(prefix+"/advance", advanceHandler)
 		app.Router.Get(prefix+"/status", statusHandler)
 		app.Router.Get(prefix+"/cert-rotator", certRotatorHandler)
+		app.Router.Post(prefix+"/canary/evaluate", canaryEvaluateHandler)
+		app.Router.Get(prefix+"/canary/supervisor", canarySupervisorHandler)
 		app.Router.Post(prefix+"/ops-bundle", opsBundleHandler)
 	}
 

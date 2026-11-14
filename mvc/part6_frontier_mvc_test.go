@@ -1,0 +1,153 @@
+package mvc_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/ericsonweah/rawgo/mvc"
+	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
+	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
+	scicomppack "github.com/ericsonweah/rawgo/mvc/packs/scicomp"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/mehrotra"
+	"github.com/ericsonweah/rawgo/primitives/smt"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
+)
+
+func TestPart6FrontierMVCEndToEnd(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "RawGoPart6MVCTest")
+	cfg.Set("APP_SECRET", "rawgo-part6-frontier-mvc-secret-32b!")
+
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	// 1. Verify all 3 new Part VI status self-test routes on mvc.App
+	for _, tc := range []struct {
+		path string
+		keys []string
+	}{
+		{"/_rawgo/epistemic-ai/status", []string{"farkas_lra_self_test_ok", "chisholm_ctd_self_test_ok", "muddy_s5_pal_self_test_ok"}},
+		{"/_rawgo/quant-risk/status", []string{"heston_cos_self_test_ok", "markowitz_qp_self_test_ok", "student_t_tail_self_test_ok"}},
+		{"/_rawgo/scicomp/status", []string{"hyperdual_hessian_self_ok", "variational_symplectic_ok"}},
+	} {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d (%s)", tc.path, rec.Code, rec.Body.String())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.path, err)
+		}
+		for _, k := range tc.keys {
+			if m[k] != true {
+				t.Fatalf("%s expected %s=true, got %+v", tc.path, k, m)
+			}
+		}
+	}
+
+	// 2. Pillar 1: CEGAR ProofGuard via app.EpistemicAI
+	policy := aipack.ProofGuardPolicy{
+		Name:           "mvc_cap_guard",
+		StaticNumerics: map[string]string{"existing": "40000"},
+		SMTConstraints: []smt.LinearConstraint{
+			{ID: "cap", Terms: []smt.LinearTerm{{Var: "amount", Coeff: "1"}, {Var: "existing", Coeff: "1"}}, Op: "<=", RHS: "100000"},
+		},
+		IntegerVars: []string{"amount", "existing"},
+		DeonticRules: []kripke.DeonticNormRule{
+			{ID: "dual", Kind: "oblige_prereq", ConditionAtoms: []string{"action:desk.exec"}, TargetAtom: "role:dual_officer"},
+		},
+	}
+	vBad, err := app.EpistemicAI.EvaluateProofGuard("desk.exec", policy, map[string]any{"amount": 75000, "role": "trader"})
+	if err != nil || vBad.Allowed || vBad.FarkasCertificate == nil || vBad.DeonticConflict == nil {
+		t.Fatalf("expected CEGAR rejection, got %+v (err=%v)", vBad, err)
+	}
+	vGood, err := app.EpistemicAI.EvaluateProofGuard("desk.exec", policy, map[string]any{"amount": 55000, "role": "dual_officer"})
+	if err != nil || !vGood.Allowed {
+		t.Fatalf("expected CEGAR acceptance, got %+v (err=%v)", vGood, err)
+	}
+
+	// 3. Pillar 2: QuantRisk exact ceiling hold + 0-ulp Almgren-Chriss minor-unit slices
+	if _, err := app.Ledger.Engine.Mint("mint-p6-cash", "acct_p6_cash", 5_000_000); err != nil {
+		t.Fatalf("Mint cash: %v", err)
+	}
+	if _, err := app.Ledger.Engine.Mint("mint-p6-inv", "acct_p6_inv", 1_000_003); err != nil {
+		t.Fatalf("Mint inv: %v", err)
+	}
+	holdRes, err := app.QuantRisk.EvaluateMarginAndPostHold(commercepack.QuantMarginHoldRequest{
+		TxID:                   "p6-hold-tx-1",
+		IdempotencyKey:         "p6-hold-tx-1",
+		Currency:               "USD",
+		SourceAccountID:        "acct_p6_cash",
+		PortfolioNotionalMinor: 2_000_000,
+		ScenarioReturns: [][]float64{
+			{-0.08, -0.04, 0.010}, {-0.05, -0.09, 0.018}, {-0.02, 0.01, 0.011}, {0.03, 0.04, 0.009},
+			{0.04, 0.02, 0.014}, {0.05, 0.06, 0.006}, {-0.11, -0.07, 0.016}, {0.02, 0.03, 0.008},
+		},
+		ConfidenceAlpha: 0.90,
+		WassersteinEps:  0.01,
+		ReturnTradeoff:  0.03,
+	})
+	if err != nil || holdRes.RequiredMarginMinor <= 0 {
+		t.Fatalf("EvaluateMarginAndPostHold failed: err=%v res=%+v", err, holdRes)
+	}
+	acRes, err := app.QuantRisk.ExecuteAlmgrenChrissSchedule(commercepack.AlmgrenChrissLedgerScheduleRequest{
+		ExecutionIDPrefix:   "p6-ac",
+		Currency:            "USD",
+		SourceInventoryAcct: "acct_p6_inv",
+		ClearingEscrowAcct:  "acct_p6_escrow",
+		ParentNotionalMinor: 1_000_003,
+		AlmgrenParams: mehrotra.AlmgrenChrissRequest{
+			ParentShares: 1_000_003, Horizon: 1.0, NumIntervals: 5,
+			Volatility: 0.20, TemporaryImpact: 2e-6, PermanentImpact: 4e-7, RiskAversion: 1e-5,
+		},
+		CommitLegsToLedger: true,
+	})
+	if err != nil || !acRes.ExactConservationOK || acRes.SumMinorSlices != 1_000_003 {
+		t.Fatalf("ExecuteAlmgrenChrissSchedule conservation failed: err=%v res=%+v", err, acRes)
+	}
+
+	// 4. Pillar 3: Durable StoreWorkflowStore Girard Linear Token StatusQuarantined reconciliation
+	app.Workflows.Engine.RegisterWorkflow("mvc_girard_quarantine", func(wc *workflow.WorkflowContext, _ map[string]any) (map[string]any, error) {
+		if _, mErr := wc.MintLinearToken("mvc_tok_1", "EscrowHold", nil); mErr != nil {
+			return nil, mErr
+		}
+		dec, qErr := wc.AwaitQuarantineResolution("mvc_tok_1", "wire_send", "socket reset after write")
+		if qErr != nil {
+			return nil, qErr
+		}
+		return map[string]any{"res": string(dec.Resolution)}, nil
+	})
+	qRun, qErr := app.Workflows.Start(ctx, workflow.StartOptions{RunID: "mvc_qrun_1", WorkflowName: "mvc_girard_quarantine"})
+	if !errors.Is(qErr, workflow.ErrWorkflowQuarantined) || qRun.Status != workflow.StatusQuarantined {
+		t.Fatalf("expected StatusQuarantined, got status=%s err=%v", qRun.Status, qErr)
+	}
+	cRun, cErr := app.Workflows.Engine.ResolveQuarantinedToken(ctx, "mvc_qrun_1", "mvc_tok_1", workflow.ResolutionConfirmedExecuted, nil)
+	if cErr != nil || cRun.Status != workflow.StatusCompleted {
+		t.Fatalf("expected StatusCompleted after reconciliation, got status=%s err=%v", cRun.Status, cErr)
+	}
+
+	// 5. Pillar 4: SciCompManager Pontryagin ODE Adjoint under App.CPUBudget
+	adj, err := app.SciComp.RunLotkaVolterraAdjoint(ctx, scicomppack.LotkaVolterraAdjointRequest{
+		Horizon: 1.5, Steps: 64, InitialState: []float64{1.4, 0.9}, Theta: []float64{1.1, 0.4, 0.3, 0.8}, TargetFinal: []float64{1.0, 1.0},
+	})
+	if err != nil || adj.CheckpointsStored != 8 {
+		t.Fatalf("RunLotkaVolterraAdjoint failed: err=%v adj=%+v", err, adj)
+	}
+}

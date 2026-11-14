@@ -1,0 +1,491 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+
+	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
+	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
+	opspack "github.com/ericsonweah/rawgo/mvc/packs/ops"
+	"github.com/ericsonweah/rawgo/primitives/belief"
+	"github.com/ericsonweah/rawgo/primitives/causal"
+	"github.com/ericsonweah/rawgo/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/evt"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/mehrotra"
+	"github.com/ericsonweah/rawgo/primitives/mtl"
+	"github.com/ericsonweah/rawgo/primitives/sde"
+	"github.com/ericsonweah/rawgo/primitives/sessiontype"
+	"github.com/ericsonweah/rawgo/primitives/sim"
+	"github.com/ericsonweah/rawgo/primitives/smt"
+	"github.com/ericsonweah/rawgo/primitives/symplectic"
+	"github.com/ericsonweah/rawgo/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
+)
+
+func cmdLogicInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("logic-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run SMT Farkas + Deontic/Epistemic Kripke + AGM Belief + Rung-3 Causal + CEGAR self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "logic-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	// 1. Exact big.Rat QF_LRA Farkas dual infeasibility certificate + QF_LIA Diophantine/Gomory solve
+	unsatLRA := smt.BuildFarkasPortfolioGuardUnsatBenchmark()
+	lraRes, err := smt.SolveLRA(unsatLRA)
+	if err != nil || lraRes.Satisfiable || lraRes.Farkas == nil || !lraRes.Farkas.Verified || !smt.VerifyFarkasCertificate(unsatLRA, *lraRes.Farkas) {
+		fmt.Fprintf(stderr, "logic-inspect failed LRA Farkas check: err=%v res=%+v\n", err, lraRes)
+		return 1
+	}
+
+	liaRes, err := smt.SolveLIA([]smt.LinearConstraint{
+		{ID: "cap", Terms: []smt.LinearTerm{{Var: "x", Coeff: "2"}, {Var: "y", Coeff: "2"}}, Op: "<=", RHS: "9"},
+		{ID: "x_lb", Terms: []smt.LinearTerm{{Var: "x", Coeff: "1"}}, Op: ">=", RHS: "2"},
+		{ID: "y_lb", Terms: []smt.LinearTerm{{Var: "y", Coeff: "1"}}, Op: ">=", RHS: "2"},
+	}, []string{"x", "y"})
+	if err != nil || !liaRes.Satisfiable || !liaRes.CertificateVerified {
+		fmt.Fprintf(stderr, "logic-inspect failed LIA check: err=%v res=%+v\n", err, liaRes)
+		return 1
+	}
+
+	// 2. Standard Deontic Logic (KD) Chisholm CTD check + S5 Muddy Children PAL
+	deonticRep, err := kripke.CheckDeonticKD(kripke.BuildChisholmCTDBenchmark())
+	if err != nil || !deonticRep.AxiomDSerialVerified || !deonticRep.AllPropertiesHold {
+		fmt.Fprintf(stderr, "logic-inspect failed KD deontic check: err=%v rep=%+v\n", err, deonticRep)
+		return 1
+	}
+	s5Rep, err := kripke.CheckEpistemicS5(kripke.BuildMuddyChildrenPALBenchmark(4, 3))
+	if err != nil || !s5Rep.S5EquivalenceVerified || !s5Rep.AllPropertiesHold {
+		fmt.Fprintf(stderr, "logic-inspect failed S5 Muddy Children PAL: err=%v rep=%+v\n", err, s5Rep)
+		return 1
+	}
+
+	// 3. AGM 8-postulate RAG synthesis + Pearl Rung-3 Twin-Network Counterfactual
+	scm, err := causal.NewStructuralCausalModel(
+		[]causal.StructuralEquation{
+			{Variable: "haircut_bps", Func: func(_, u map[string]float64) float64 { return u["u_regime"] }},
+			{Variable: "liquidation_loss", Parents: []string{"haircut_bps"}, Func: func(pa, u map[string]float64) float64 {
+				d := u["u_shock"] - pa["haircut_bps"]
+				if d < 0 {
+					return 0
+				}
+				return d
+			}},
+		},
+		[]causal.ExogenousWorld{
+			{ID: "mild", Prob: 0.7, U: map[string]float64{"u_regime": 500, "u_shock": 800}},
+			{ID: "severe", Prob: 0.3, U: map[string]float64{"u_regime": 500, "u_shock": 1800}},
+		},
+	)
+	if err != nil {
+		fmt.Fprintf(stderr, "logic-inspect failed SCM construction: %v\n", err)
+		return 1
+	}
+	liveObs := belief.PAtom("stress_regime")
+	agmSyn, err := aipack.SynthesizeConflictAwareAGMRAG(
+		[]aipack.EpistemicRAGDocument{
+			{
+				ID: "policy_2026", Source: "policy/2026.md", Entrenchment: 0.95,
+				Assertion: belief.PAnd(belief.PAtom("haircut_15"), belief.PNot(belief.PAtom("haircut_5"))),
+			},
+			{
+				ID: "legacy_2021", Source: "archive/2021.md", Entrenchment: 0.30,
+				Assertion: belief.PAnd(belief.PAtom("haircut_5"), belief.PNot(belief.PAtom("haircut_15"))),
+			},
+		},
+		&liveObs,
+		map[string]belief.PropFormula{"enforce_15": belief.PAtom("haircut_15")},
+		scm,
+		&causal.CounterfactualRequest{
+			Evidence:     map[string]float64{"haircut_bps": 500, "liquidation_loss": 1300},
+			Intervention: map[string]float64{"haircut_bps": 1500},
+			Target:       "liquidation_loss",
+		},
+	)
+	if err != nil || !agmSyn.AGMReport.Postulates.AllVerified || agmSyn.Counterfactual == nil || agmSyn.Counterfactual.ExpectedCounterfactual != 300 {
+		fmt.Fprintf(stderr, "logic-inspect failed AGM+Rung3 synthesis: err=%v syn=%+v\n", err, agmSyn)
+		return 1
+	}
+
+	// 4. CEGAR ProofGuard policy evaluation (reject violating -> accept repaired)
+	policy := aipack.ProofGuardPolicy{
+		Name:           "treasury_cap_guard",
+		StaticNumerics: map[string]string{"exposure_minor": "30000"},
+		SMTConstraints: []smt.LinearConstraint{
+			{
+				ID:    "exposure_cap",
+				Terms: []smt.LinearTerm{{Var: "amount_minor", Coeff: "1"}, {Var: "exposure_minor", Coeff: "1"}},
+				Op:    "<=",
+				RHS:   "100000",
+			},
+		},
+		IntegerVars: []string{"amount_minor", "exposure_minor"},
+		DeonticRules: []kripke.DeonticNormRule{
+			{ID: "dual_signoff", Kind: "oblige_prereq", ConditionAtoms: []string{"action:treasury.allocate"}, TargetAtom: "approval:dual_officer"},
+		},
+	}
+	badVerdict, err := aipack.EvaluateProofGuard("treasury.allocate", policy, map[string]any{"amount_minor": 85000, "approval": "none"})
+	if err != nil || badVerdict.Allowed || badVerdict.FarkasCertificate == nil || badVerdict.DeonticConflict == nil {
+		fmt.Fprintf(stderr, "logic-inspect expected CEGAR rejection on violating args\n")
+		return 1
+	}
+	goodVerdict, err := aipack.EvaluateProofGuard("treasury.allocate", policy, map[string]any{"amount_minor": 65000, "approval": "dual_officer"})
+	if err != nil || !goodVerdict.Allowed {
+		fmt.Fprintf(stderr, "logic-inspect expected CEGAR acceptance on repaired args: err=%v verdict=%+v\n", err, goodVerdict)
+		return 1
+	}
+
+	report := map[string]any{
+		"status":                      "ok",
+		"farkas_certificate_verified": lraRes.Farkas.Verified,
+		"lia_gomory_satisfiable":      liaRes.Satisfiable,
+		"deontic_chisholm_verified":   deonticRep.AllPropertiesHold,
+		"s5_muddy_children_verified":  s5Rep.AllPropertiesHold,
+		"agm_8_postulates_verified":   agmSyn.AGMReport.Postulates.AllVerified,
+		"rung3_counterfactual_loss":   agmSyn.Counterfactual.ExpectedCounterfactual,
+		"cegar_guard_verified":        !badVerdict.Allowed && goodVerdict.Allowed,
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "logic-inspect self-test: PASS (Farkas=verified, KD/S5=verified, AGM-8=verified, Rung-3=%.0f, CEGAR=verified)\n",
+			agmSyn.Counterfactual.ExpectedCounterfactual)
+	}
+	return 0
+}
+
+func cmdQuantInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("quant-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run Heston COS + LSM + Wasserstein DRO CVaR + EVT/Basel + Copula + Exact int64 Ledger Bridge self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "quant-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	hRes, err := sde.PriceHestonCOS(sde.HestonParams{
+		Spot: 100, Strike: 100, Rate: 0.03, Maturity: 1.0,
+		V0: 0.04, Kappa: 2.0, Theta: 0.04, Xi: 0.30, Rho: -0.70,
+	}, 256)
+	if err != nil || hRes.PutCallParityError > 1e-10 {
+		fmt.Fprintf(stderr, "quant-inspect failed Heston COS: err=%v parity=%g\n", err, hRes.PutCallParityError)
+		return 1
+	}
+
+	amRes, err := sde.PriceAmericanOptionLSM(100, 105, 0.05, 0.25, 1.0, true, 40, 2500, 42)
+	if err != nil || amRes.EarlyExercisePremium <= 0 {
+		fmt.Fprintf(stderr, "quant-inspect failed American LSM: err=%v prem=%g\n", err, amRes.EarlyExercisePremium)
+		return 1
+	}
+
+	scenarios := [][]float64{
+		{-0.04, -0.02}, {-0.03, -0.05}, {-0.01, 0.01}, {0.02, 0.03},
+		{0.03, 0.02}, {0.04, 0.05}, {-0.06, -0.04}, {0.01, 0.02},
+	}
+	droRes, err := mehrotra.OptimizeWassersteinDROCVaR(mehrotra.WassersteinDROCVaRRequest{
+		ScenarioReturns: scenarios,
+		Alpha:           0.90,
+		WassersteinEps:  0.005,
+		ReturnTradeoff:  0.02,
+		GroundNorm:      "l1",
+	})
+	if err != nil || droRes.WorstCaseDROCVaR <= 0 {
+		fmt.Fprintf(stderr, "quant-inspect failed Wasserstein DRO CVaR: err=%v\n", err)
+		return 1
+	}
+
+	acRes, err := mehrotra.SolveAlmgrenChrissExecution(mehrotra.AlmgrenChrissRequest{
+		ParentShares:    100000,
+		Horizon:         1.0,
+		NumIntervals:    5,
+		Volatility:      0.02,
+		TemporaryImpact: 2.5e-6,
+		PermanentImpact: 4.0e-7,
+		RiskAversion:    1e-5,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "quant-inspect failed Almgren-Chriss: %v\n", err)
+		return 1
+	}
+
+	holdMinor, _, err := commercepack.ComputeConservativeMarginHoldMinor(1234.56001, "USD")
+	if err != nil || holdMinor != 123457 {
+		fmt.Fprintf(stderr, "quant-inspect failed conservative ceiling hold: got=%d err=%v\n", holdMinor, err)
+		return 1
+	}
+
+	slices, err := commercepack.AllocateAlmgrenChrissMinorSlices(1000003, acRes.TradeSchedule)
+	if err != nil {
+		fmt.Fprintf(stderr, "quant-inspect failed slice allocation: %v\n", err)
+		return 1
+	}
+	var sumSlices int64
+	for _, s := range slices {
+		sumSlices += s
+	}
+	if sumSlices != 1000003 {
+		fmt.Fprintf(stderr, "quant-inspect slice conservation violated: sum=%d\n", sumSlices)
+		return 1
+	}
+
+	losses := make([]float64, 250)
+	varBench := make([]float64, 250)
+	for i := 0; i < 250; i++ {
+		varBench[i] = 0.02
+		if i == 40 || i == 190 {
+			losses[i] = 0.03 // 2 non-clustered exceedances out of 250 at 99% VaR -> Basel green!
+		} else {
+			losses[i] = -0.004
+		}
+	}
+	btRes, err := evt.BacktestVaRExceedances(losses, varBench, 0.99, 0.05)
+	if err != nil || btRes.BaselTrafficLightZone != "green" {
+		zone := ""
+		if btRes != nil {
+			zone = btRes.BaselTrafficLightZone
+		}
+		fmt.Fprintf(stderr, "quant-inspect failed EVT/Basel backtest: err=%v zone=%s\n", err, zone)
+		return 1
+	}
+
+	tailDep, err := copula.EvalStudentTTailDependence(0.65, 4.0)
+	if err != nil || tailDep <= 0.30 {
+		fmt.Fprintf(stderr, "quant-inspect failed Student-t tail dependence: err=%v lam=%g\n", err, tailDep)
+		return 1
+	}
+
+	report := map[string]any{
+		"status":                      "ok",
+		"heston_cos_call_price":       hRes.CallPrice,
+		"heston_put_call_parity_err":  hRes.PutCallParityError,
+		"american_lsm_early_premium":  amRes.EarlyExercisePremium,
+		"wasserstein_dro_cvar":        droRes.WorstCaseDROCVaR,
+		"conservative_hold_usd_minor": holdMinor,
+		"almgren_chriss_slice_sum":    sumSlices,
+		"basel_traffic_light_zone":    btRes.BaselTrafficLightZone,
+		"student_t_tail_dependence":   tailDep,
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "quant-inspect self-test: PASS (HestonCall=%.4f, DRO-CVaR=%.4f, HoldMinor=%d, SliceSum=%d, Basel=%s)\n",
+			hRes.CallPrice, droRes.WorstCaseDROCVaR, holdMinor, sumSlices, btRes.BaselTrafficLightZone)
+	}
+	return 0
+}
+
+func cmdSciCompInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("scicomp-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run HyperDual Hessian + Implicit LinearSolve/CholeskyLogDet + Pontryagin Adjoint + NUTS + Lyapunov self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "scicomp-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	_, _, hess, err := tensor.HyperDualHessian(func(v []tensor.HyperDual) tensor.HyperDual {
+		return v[0].Mul(v[1].Sin()).Exp().Add(v[0].Softplus().Pow(2.0))
+	}, []float64{0.5, 0.8})
+	if err != nil || math.Abs(hess[0][1]-hess[1][0]) > 1e-15 {
+		fmt.Fprintf(stderr, "scicomp-inspect failed HyperDualHessian: %v\n", err)
+		return 1
+	}
+
+	S, _ := tensor.New([]int{2, 2}, []float64{2.5, 0.6, 0.6, 1.8}, true)
+	y, _ := tensor.New([]int{2}, []float64{0.9, -0.4}, true)
+	sol, err := tensor.LinearSolve(S, y)
+	if err != nil {
+		fmt.Fprintf(stderr, "scicomp-inspect failed LinearSolve: %v\n", err)
+		return 1
+	}
+	ld, err := tensor.CholeskyLogDet(S)
+	if err != nil {
+		fmt.Fprintf(stderr, "scicomp-inspect failed CholeskyLogDet: %v\n", err)
+		return 1
+	}
+	prod, _ := tensor.Mul(y, sol)
+	loss, _ := tensor.Add(ld, tensor.Sum(prod))
+	loss.Backward()
+
+	adjRes, err := sim.SolveODEAdjointSensitivity(context.Background(), sim.ODEAdjointConfig{
+		T0: 0, T1: 2.0, Steps: 100,
+		InitialState: []float64{1.6, 1.0},
+		Theta:        []float64{1.1, 0.4, 0.3, 0.8},
+		RHS: func(_ float64, x, th []float64) ([]float64, error) {
+			return []float64{th[0]*x[0] - th[1]*x[0]*x[1], th[2]*x[0]*x[1] - th[3]*x[1]}, nil
+		},
+		TerminalLoss: func(xf []float64) (float64, []float64, error) {
+			return 0.5 * (xf[0]*xf[0] + xf[1]*xf[1]), []float64{xf[0], xf[1]}, nil
+		},
+	})
+	if err != nil || adjRes.CheckpointsStored != 10 {
+		fmt.Fprintf(stderr, "scicomp-inspect failed Pontryagin adjoint: err=%v cp=%d\n", err, adjRes.CheckpointsStored)
+		return 1
+	}
+
+	nutsRes, err := sim.SampleNUTS(context.Background(), sim.NUTSConfig{
+		InitialTheta:    []float64{0.0, 0.0},
+		NumWarmup:       150,
+		NumSamples:      200,
+		NumChains:       3,
+		AdaptMassMatrix: true,
+		Seed:            99,
+		LogProbGrad: func(th []float64) (float64, []float64, error) {
+			d0 := th[0] - 1.5
+			d1 := th[1] + 0.8
+			return -0.5 * (4.0*d0*d0 + 0.5*d1*d1), []float64{-4.0 * d0, -0.5 * d1}, nil
+		},
+	})
+	if err != nil || !nutsRes.ConvergedSplitRHat {
+		fmt.Fprintf(stderr, "scicomp-inspect failed SampleNUTS: err=%v rhat=%v\n", err, nutsRes.SplitRHat)
+		return 1
+	}
+
+	hq0, hp0 := symplectic.BuildChaoticHenonHeilesBenchmark()
+	lyapRes, err := symplectic.ComputeLyapunovSpectrum(symplectic.LyapunovRequest{
+		System: "henon_heiles", Method: "yoshida4", Q0: hq0, P0: hp0,
+		StepSize: 0.025, Steps: 16000, WarmupSteps: 1500, ReorthEvery: 10,
+	})
+	if err != nil || !lyapRes.IsChaotic || !lyapRes.LiouvilleZeroSumVerified {
+		fmt.Fprintf(stderr, "scicomp-inspect failed Lyapunov spectrum: err=%v out=%+v\n", err, lyapRes)
+		return 1
+	}
+
+	report := map[string]any{
+		"status":                      "ok",
+		"hyperdual_hessian_01":        hess[0][1],
+		"implicit_logdet_grad_norm":   math.Hypot(S.Grad[0], S.Grad[3]),
+		"pontryagin_checkpoints":      adjRes.CheckpointsStored,
+		"nuts_split_rhat":             nutsRes.SplitRHat,
+		"nuts_posterior_mean":         nutsRes.PosteriorMean,
+		"henon_heiles_max_lyapunov":   lyapRes.MaxLyapunov,
+		"liouville_zero_sum_verified": lyapRes.LiouvilleZeroSumVerified,
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "scicomp-inspect self-test: PASS (Checkpoints=%d, NUTS Split-Rhat=%.3f, MaxLyapunov=%.4f)\n",
+			adjRes.CheckpointsStored, nutsRes.SplitRHat[0], lyapRes.MaxLyapunov)
+	}
+	return 0
+}
+
+func cmdSagaInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("saga-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run Girard ILL Sequent + Multiparty Session Projection + Quarantine Saga + MTL SLA self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "saga-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	tok := sessiontype.LinearAtom("EscrowHold")
+	settled := sessiontype.LinearAtom("Settled")
+	validProof := sessiontype.ProveLinearSequent(sessiontype.LinearSequentRequest{
+		Linear: []sessiontype.LinearProp{tok, sessiontype.LinearLolli(tok, settled)},
+		Goal:   settled,
+	})
+	leakProof := sessiontype.ProveLinearSequent(sessiontype.LinearSequentRequest{
+		Linear: []sessiontype.LinearProp{tok, sessiontype.LinearAtom("UnusedHold"), sessiontype.LinearLolli(tok, settled)},
+		Goal:   settled,
+	})
+	doubleSpend := sessiontype.ProveLinearSequent(sessiontype.LinearSequentRequest{
+		Linear: []sessiontype.LinearProp{tok, sessiontype.LinearLolli(tok, settled)},
+		Goal:   sessiontype.LinearTensor(settled, settled),
+	})
+	if !validProof.Provable || leakProof.Provable || leakProof.ViolationKind != "weakening_resource_leak" || doubleSpend.Provable {
+		fmt.Fprintf(stderr, "saga-inspect failed Girard ILL sequent checks: valid=%+v leak=%+v double=%+v\n", validProof, leakProof, doubleSpend)
+		return 1
+	}
+
+	mpRep, err := sessiontype.VerifyMultipartyChoreography(sessiontype.BuildThreePartyEscrowSagaChoreography())
+	if err != nil || !mpRep.DeadlockFree {
+		fmt.Fprintf(stderr, "saga-inspect failed multiparty choreography: err=%v rep=%+v\n", err, mpRep)
+		return 1
+	}
+
+	eng := workflow.NewEngine(nil)
+	eng.RegisterWorkflow("linear_escrow", func(wc *workflow.WorkflowContext, _ map[string]any) (map[string]any, error) {
+		if _, mErr := wc.MintLinearToken("hold_1", "EscrowHold", nil); mErr != nil {
+			return nil, mErr
+		}
+		dec, qErr := wc.AwaitQuarantineResolution("hold_1", "swift_pacs008", "socket EOF after write")
+		if qErr != nil {
+			return nil, qErr
+		}
+		return map[string]any{"resolution": string(dec.Resolution)}, nil
+	})
+	ctx := context.Background()
+	run1, qErr := eng.Start(ctx, workflow.StartOptions{RunID: "saga_self_1", WorkflowName: "linear_escrow"})
+	if !errors.Is(qErr, workflow.ErrWorkflowQuarantined) || run1.Status != workflow.StatusQuarantined {
+		fmt.Fprintf(stderr, "saga-inspect expected StatusQuarantined, got status=%s err=%v\n", run1.Status, qErr)
+		return 1
+	}
+	run2, cErr := eng.ResolveQuarantinedToken(ctx, "saga_self_1", "hold_1", workflow.ResolutionConfirmedExecuted, nil)
+	if cErr != nil || run2.Status != workflow.StatusCompleted {
+		fmt.Fprintf(stderr, "saga-inspect failed ResolveQuarantinedToken: status=%s err=%v\n", run2.Status, cErr)
+		return 1
+	}
+
+	slaBatch := opspack.EvaluateSagaFleetSLA([]mtl.NamedSignalTrace{
+		{
+			TraceID: "trace-healthy",
+			Samples: []mtl.SignalSample{
+				{Time: 0.0, Values: map[string]float64{"latency_ms": 35.0, "unconsumed_tokens": 1.0}},
+				{Time: 4.0, Values: map[string]float64{"latency_ms": 110.0, "unconsumed_tokens": 0.0}},
+			},
+		},
+	}, 10.0, 200.0, 8.0)
+	if slaBatch.BreachCount != 0 || slaBatch.MinRobustness < 0 {
+		fmt.Fprintf(stderr, "saga-inspect failed MTL SLA check: batch=%+v\n", slaBatch)
+		return 1
+	}
+
+	report := map[string]any{
+		"status":                    "ok",
+		"girard_ill_provable":       validProof.Provable,
+		"weakening_rejected_as":     leakProof.ViolationKind,
+		"multiparty_deadlock_free":  mpRep.DeadlockFree,
+		"multiparty_states_checked": mpRep.ReachableStates,
+		"quarantine_reconciled":     run2.Status,
+		"mtl_min_robustness":        slaBatch.MinRobustness,
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "saga-inspect self-test: PASS (ILL=strict, MPST=%d states deadlock-free, Quarantine->%s, MTL rho=%.2f)\n",
+			mpRep.ReachableStates, run2.Status, slaBatch.MinRobustness)
+	}
+	return 0
+}

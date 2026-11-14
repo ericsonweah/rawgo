@@ -1,0 +1,85 @@
+package mvc
+
+import (
+	"encoding/json"
+	"net/http"
+	"sync/atomic"
+
+	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
+	"github.com/ericsonweah/rawgo/primitives/belief"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/smt"
+)
+
+// EpistemicAIManager coordinates CEGAR Proof-Guarded MCP/AI tool verification (SMT QF_LRA/QF_LIA
+// Farkas certificates + Kripke KD deontic norms) and AGM conflict-aware RAG synthesis in RawGo MVC.
+type EpistemicAIManager struct {
+	guardEvaluations atomic.Uint64
+	guardBlocks      atomic.Uint64
+	agmSyntheses     atomic.Uint64
+}
+
+// ProofGuardEvaluateRequest wraps a tool name, formal policy, and proposed argument map.
+type ProofGuardEvaluateRequest struct {
+	ToolName string                   `json:"tool_name"`
+	Policy   aipack.ProofGuardPolicy  `json:"policy"`
+	Args     map[string]any           `json:"args"`
+}
+
+func (m *EpistemicAIManager) EvaluateProofGuard(toolName string, policy aipack.ProofGuardPolicy, args map[string]any) (aipack.ProofGuardVerdict, error) {
+	v, err := aipack.EvaluateProofGuard(toolName, policy, args)
+	if err == nil {
+		m.guardEvaluations.Add(1)
+		if !v.Allowed {
+			m.guardBlocks.Add(1)
+		}
+	}
+	return v, err
+}
+
+func (m *EpistemicAIManager) SynthesizeAGMRAG(docs []aipack.EpistemicRAGDocument, liveObs *belief.PropFormula, queries map[string]belief.PropFormula) (aipack.AGMRAGSynthesisResult, error) {
+	res, err := aipack.SynthesizeConflictAwareAGMRAG(docs, liveObs, queries, nil, nil)
+	if err == nil {
+		m.agmSyntheses.Add(1)
+	}
+	return res, err
+}
+
+func (a *App) configureEpistemicAIIntegration() error {
+	mgr := &EpistemicAIManager{}
+	a.EpistemicAI = mgr
+
+	a.Router.Post("/api/epistemic-ai/proof-guard", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dec := json.NewDecoder(r.Body)
+		dec.UseNumber()
+		var req ProofGuardEvaluateRequest
+		if err := dec.Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		res, err := mgr.EvaluateProofGuard(req.ToolName, req.Policy, req.Args)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
+	a.Router.Get("/_rawgo/epistemic-ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		farkasCheck, fErr := smt.SolveLRA(smt.BuildFarkasPortfolioGuardUnsatBenchmark())
+		ctdCheck, cErr := kripke.CheckDeonticKD(kripke.BuildChisholmCTDBenchmark())
+		palCheck, pErr := kripke.CheckEpistemicS5(kripke.BuildMuddyChildrenPALBenchmark(3, 2))
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"subsystem":                 "epistemic_ai_cegar_and_agm_rag",
+			"guard_evaluations":         mgr.guardEvaluations.Load(),
+			"guard_blocks":              mgr.guardBlocks.Load(),
+			"agm_syntheses":             mgr.agmSyntheses.Load(),
+			"farkas_lra_self_test_ok":   fErr == nil && !farkasCheck.Satisfiable && farkasCheck.CertificateVerified,
+			"chisholm_ctd_self_test_ok": cErr == nil && ctdCheck.AllPropertiesHold && ctdCheck.AxiomDSerialVerified,
+			"muddy_s5_pal_self_test_ok": pErr == nil && palCheck.AllPropertiesHold && palCheck.S5EquivalenceVerified,
+		})
+	}))
+	return nil
+}

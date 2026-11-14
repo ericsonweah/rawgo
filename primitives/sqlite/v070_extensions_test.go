@@ -16,8 +16,8 @@ import (
 // ============================================================================
 
 func TestV070CostBasedJoinReordering_DPGreedyCrossLeftAndHeuristics(t *testing.T) {
-	if Version != "v0.8.0" {
-		t.Fatalf("Version = %q, want v0.8.0", Version)
+	if Version != "v0.9.0" {
+		t.Fatalf("Version = %q, want v0.9.0", Version)
 	}
 
 	ctx := context.Background()

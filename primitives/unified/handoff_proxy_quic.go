@@ -42,48 +42,77 @@ func (s *Server) ExportListenerFiles() (tcpFile *os.File, udpFile *os.File, err 
 	}
 
 	if tcpLn != nil {
-		filer, ok := tcpLn.(interface{ File() (*os.File, error) })
-		if !ok {
-			return nil, nil, &UnifiedError{
-				Code:      ErrCodeInvalidConfig,
-				Transport: "tcp",
-				Message:   fmt.Sprintf("TCP listener %T does not support File() export", tcpLn),
+		if dupFile, handled, dupErr := dupSocketFileNonblockPlatform(tcpLn, "unified-exported-tcp"); handled {
+			if dupErr != nil {
+				return nil, nil, &UnifiedError{
+					Code:      ErrCodeBindFailed,
+					Transport: "tcp",
+					Message:   "failed duplicating TCP listener file descriptor",
+					Cause:     dupErr,
+				}
 			}
-		}
-		tcpFile, err = filer.File()
-		if err != nil {
-			return nil, nil, &UnifiedError{
-				Code:      ErrCodeBindFailed,
-				Transport: "tcp",
-				Message:   "failed duplicating TCP listener file descriptor",
-				Cause:     err,
+			tcpFile = dupFile
+		} else {
+			filer, ok := tcpLn.(interface{ File() (*os.File, error) })
+			if !ok {
+				return nil, nil, &UnifiedError{
+					Code:      ErrCodeInvalidConfig,
+					Transport: "tcp",
+					Message:   fmt.Sprintf("TCP listener %T does not support File() export", tcpLn),
+				}
 			}
+			tcpFile, err = filer.File()
+			if err != nil {
+				return nil, nil, &UnifiedError{
+					Code:      ErrCodeBindFailed,
+					Transport: "tcp",
+					Message:   "failed duplicating TCP listener file descriptor",
+					Cause:     err,
+				}
+			}
+			ensureNonblockFilePlatform(tcpFile)
 		}
 	}
 
 	if udpPC != nil {
-		filer, ok := udpPC.(interface{ File() (*os.File, error) })
-		if !ok {
-			if tcpFile != nil {
-				_ = tcpFile.Close()
+		if dupFile, handled, dupErr := dupSocketFileNonblockPlatform(udpPC, "unified-exported-udp"); handled {
+			if dupErr != nil {
+				if tcpFile != nil {
+					_ = tcpFile.Close()
+				}
+				return nil, nil, &UnifiedError{
+					Code:      ErrCodeBindFailed,
+					Transport: "udp",
+					Message:   "failed duplicating UDP socket file descriptor",
+					Cause:     dupErr,
+				}
 			}
-			return nil, nil, &UnifiedError{
-				Code:      ErrCodeInvalidConfig,
-				Transport: "udp",
-				Message:   fmt.Sprintf("UDP PacketConn %T does not support File() export", udpPC),
+			udpFile = dupFile
+		} else {
+			filer, ok := udpPC.(interface{ File() (*os.File, error) })
+			if !ok {
+				if tcpFile != nil {
+					_ = tcpFile.Close()
+				}
+				return nil, nil, &UnifiedError{
+					Code:      ErrCodeInvalidConfig,
+					Transport: "udp",
+					Message:   fmt.Sprintf("UDP PacketConn %T does not support File() export", udpPC),
+				}
 			}
-		}
-		udpFile, err = filer.File()
-		if err != nil {
-			if tcpFile != nil {
-				_ = tcpFile.Close()
+			udpFile, err = filer.File()
+			if err != nil {
+				if tcpFile != nil {
+					_ = tcpFile.Close()
+				}
+				return nil, nil, &UnifiedError{
+					Code:      ErrCodeBindFailed,
+					Transport: "udp",
+					Message:   "failed duplicating UDP socket file descriptor",
+					Cause:     err,
+				}
 			}
-			return nil, nil, &UnifiedError{
-				Code:      ErrCodeBindFailed,
-				Transport: "udp",
-				Message:   "failed duplicating UDP socket file descriptor",
-				Cause:     err,
-			}
+			ensureNonblockFilePlatform(udpFile)
 		}
 	}
 

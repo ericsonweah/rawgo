@@ -19,6 +19,9 @@ import (
 )
 
 const (
+	// Version is the semantic version of the standalone rawgo-deploy primitive.
+	Version = "0.4.0"
+
 	MediaTypeOCILayerTarGzip = "application/vnd.oci.image.layer.v1.tar+gzip"
 	MediaTypeOCIConfigJSON   = "application/vnd.oci.image.config.v1+json"
 	MediaTypeOCIManifestJSON = "application/vnd.oci.image.manifest.v1+json"

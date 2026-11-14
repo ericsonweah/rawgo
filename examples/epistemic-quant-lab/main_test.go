@@ -1,0 +1,285 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"go/parser"
+	"go/token"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone"
+	"github.com/ericsonweah/rawgo/primitives/workflow"
+)
+
+func TestStandaloneZeroMVCImportsAST(t *testing.T) {
+	entries, err := os.ReadDir("standalone")
+	if err != nil {
+		t.Fatalf("ReadDir standalone: %v", err)
+	}
+	fset := token.NewFileSet()
+	parsedFiles := 0
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") {
+			continue
+		}
+		parsedFiles++
+		f, err := parser.ParseFile(fset, filepath.Join("standalone", ent.Name()), nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("ParseFile %s: %v", ent.Name(), err)
+		}
+		for _, imp := range f.Imports {
+			p := strings.Trim(imp.Path.Value, `"`)
+			if strings.HasPrefix(p, "github.com/ericsonweah/rawgo/mvc") {
+				t.Fatalf("standalone/%s must not import mvc package %q", ent.Name(), p)
+			}
+			if strings.Contains(p, ".") && !strings.HasPrefix(p, "github.com/ericsonweah/rawgo/primitives/") {
+				t.Fatalf("standalone/%s imported external third-party package %q", ent.Name(), p)
+			}
+		}
+	}
+	if parsedFiles == 0 {
+		t.Fatal("expected at least one .go file in standalone/")
+	}
+}
+
+func postJSON(t *testing.T, baseURL, path string, payload any) (*http.Response, []byte) {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Requested-With", "RawGo-Epistemic-Quant-Lab")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	return resp, body
+}
+
+func assertUnifiedTCPAndUDP(t *testing.T, addr, expectedMode string) {
+	t.Helper()
+	// 1. Raw TCP ("EQLB PING\n") on the exact same unified port as HTTP
+	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("TCP dial %s: %v", addr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.WriteString(conn, "EQLB PING\n"); err != nil {
+		t.Fatalf("TCP write: %v", err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("TCP read: %v", err)
+	}
+	var tcpResp map[string]any
+	if err := json.Unmarshal([]byte(line), &tcpResp); err != nil {
+		t.Fatalf("TCP JSON unmarshal (%q): %v", line, err)
+	}
+	if tcpResp["ok"] != true || tcpResp["mode"] != expectedMode {
+		t.Fatalf("unexpected TCP response for %s: %+v", expectedMode, tcpResp)
+	}
+
+	// 2. Raw UDP ("EQUDP:PING") on the exact same unified port as HTTP & TCP
+	uConn, err := net.DialTimeout("udp", addr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("UDP dial %s: %v", addr, err)
+	}
+	defer uConn.Close()
+	_ = uConn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := uConn.Write([]byte("EQUDP:PING")); err != nil {
+		t.Fatalf("UDP write: %v", err)
+	}
+	buf := make([]byte, 512)
+	n, err := uConn.Read(buf)
+	if err != nil {
+		t.Fatalf("UDP read: %v", err)
+	}
+	reply := string(buf[:n])
+	wantSub := fmt.Sprintf("EQUDP:OK mode=%s desk=%s cmd=PING", expectedMode, standalone.LabDeskCode)
+	if !strings.Contains(reply, wantSub) {
+		t.Fatalf("unexpected UDP reply %q, want substring %q", reply, wantSub)
+	}
+}
+
+func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
+	ctx := context.Background()
+
+	standSrv, err := standalone.NewLabServer("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("NewLabServer: %v", err)
+	}
+	if err := standSrv.Start(ctx); err != nil {
+		t.Fatalf("standSrv.Start: %v", err)
+	}
+	defer func() { _ = standSrv.Shutdown(ctx) }()
+
+	mvcSrv, err := NewMVCLabServer("127.0.0.1:0", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMVCLabServer: %v", err)
+	}
+	if err := mvcSrv.Start(ctx); err != nil {
+		t.Fatalf("mvcSrv.Start: %v", err)
+	}
+	defer func() { _ = mvcSrv.Shutdown(ctx) }()
+
+	standURL := "http://" + standSrv.Addr()
+	mvcURL := "http://" + mvcSrv.Addr()
+
+	// 1. Verify raw TCP + UDP + SSR HTML BigInt dashboard on the single unified port for BOTH modes
+	assertUnifiedTCPAndUDP(t, standSrv.Addr(), "standalone")
+	assertUnifiedTCPAndUDP(t, mvcSrv.Addr(), "mvc")
+
+	for _, tc := range []struct {
+		mode string
+		url  string
+	}{
+		{"standalone", standURL},
+		{"mvc", mvcURL},
+	} {
+		resp, err := http.Get(tc.url + "/")
+		if err != nil {
+			t.Fatalf("%s GET /: %v", tc.mode, err)
+		}
+		htmlBytes, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		htmlStr := string(htmlBytes)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(htmlStr, "BigInt(") || !strings.Contains(htmlStr, "1000003") {
+			t.Fatalf("%s SSR HTML missing BigInt conservation check: status=%d", tc.mode, resp.StatusCode)
+		}
+
+		// CEGAR Proof-Gate fail-closed on violating allocation + missing dual_officer approval
+		badResp, badBody := postJSON(t, tc.url, "/api/lab/cegar-check", standalone.CEGARCheckRequest{
+			AllocationMinor: 850_000,
+			ApprovalRole:    "none",
+		})
+		if badResp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("%s expected 422 on violating CEGAR proposal, got %d (%s)", tc.mode, badResp.StatusCode, string(badBody))
+		}
+		var badCEGAR standalone.CEGARCheckResponse
+		if err := json.Unmarshal(badBody, &badCEGAR); err != nil {
+			t.Fatalf("unmarshal badCEGAR: %v", err)
+		}
+		if badCEGAR.Allowed || badCEGAR.FarkasCertificate == nil || !badCEGAR.FarkasCertificate.Verified || badCEGAR.DeonticConflict == nil {
+			t.Fatalf("%s expected verified Farkas + Deontic conflict certificates, got %+v", tc.mode, badCEGAR)
+		}
+
+		// CEGAR Proof-Gate clearance on formally repaired allocation + dual_officer approval
+		goodResp, goodBody := postJSON(t, tc.url, "/api/lab/cegar-check", standalone.CEGARCheckRequest{
+			AllocationMinor: 600_000,
+			ApprovalRole:    "dual_officer",
+		})
+		if goodResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s expected 200 on repaired CEGAR proposal, got %d (%s)", tc.mode, goodResp.StatusCode, string(goodBody))
+		}
+
+		// Uncertain network fault -> StatusQuarantined -> camt.053 reconciliation -> StatusCompleted
+		qResp, qBody := postJSON(t, tc.url, "/api/lab/reconcile-quarantine", standalone.ReconcileQuarantineRequest{
+			RunID:      "q-http-" + tc.mode,
+			Resolution: workflow.ResolutionConfirmedNotExecuted,
+		})
+		if qResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s reconcile-quarantine failed: %d (%s)", tc.mode, qResp.StatusCode, string(qBody))
+		}
+		var qParsed standalone.ReconcileQuarantineResponse
+		if err := json.Unmarshal(qBody, &qParsed); err != nil {
+			t.Fatalf("unmarshal quarantine: %v", err)
+		}
+		if qParsed.InitialStatus != workflow.StatusQuarantined || qParsed.ReconciledStatus != workflow.StatusCompleted {
+			t.Fatalf("%s unexpected quarantine lifecycle: %+v", tc.mode, qParsed)
+		}
+	}
+
+	// 2. Execute full 4-pillar cycle on BOTH standalone and MVC and assert bit-exact mathematical & int64 ledger parity!
+	cyclePayload := standalone.DeskCycleRequest{
+		CycleID:            "parity-cycle-777",
+		Currency:           "USD",
+		PortfolioMinor:     5_000_000,
+		ParentOrderMinor:   1_000_003,
+		WassersteinEps:     0.01,
+		ConfidenceAlpha:    0.90,
+		SimulateQuarantine: true,
+	}
+	sResp, sBody := postJSON(t, standURL, "/api/lab/execute-cycle", cyclePayload)
+	mResp, mBody := postJSON(t, mvcURL, "/api/lab/execute-cycle", cyclePayload)
+	if sResp.StatusCode != http.StatusOK || mResp.StatusCode != http.StatusOK {
+		t.Fatalf("execute-cycle HTTP failed: standalone=%d (%s) mvc=%d (%s)",
+			sResp.StatusCode, string(sBody), mResp.StatusCode, string(mBody))
+	}
+
+	var sRep, mRep standalone.DeskCycleReport
+	if err := json.Unmarshal(sBody, &sRep); err != nil {
+		t.Fatalf("unmarshal standalone cycle: %v", err)
+	}
+	if err := json.Unmarshal(mBody, &mRep); err != nil {
+		t.Fatalf("unmarshal mvc cycle: %v", err)
+	}
+
+	if !sRep.AGM8PostulatesVerified || sRep.Rung3CounterfactualLossBps != 300 || !sRep.ChisholmCTDSerialVerified {
+		t.Fatalf("Pillar 1 formal checks failed: %+v", sRep)
+	}
+	if !sRep.HyperDualHessianSymmetric || sRep.PontryaginCheckpoints != 8 || sRep.NUTSSplitRHatMax > 1.10 || !sRep.LiouvilleZeroSumVerified {
+		t.Fatalf("Pillar 4 SciComp checks failed: %+v", sRep)
+	}
+	if !sRep.AlmgrenChrissConservationOK || sRep.AlmgrenChrissSliceSumMinor != 1_000_003 || !sRep.LedgerTrialBalanceConserved {
+		t.Fatalf("Pillar 2 exact int64 ledger conservation failed: %+v", sRep)
+	}
+	if !sRep.GirardILLProvable || !sRep.WeakeningLeakRejected || !sRep.ContractionDoubleSpendReject || !sRep.MultipartyDeadlockFree || !sRep.QuarantineTestedAndResolved || sRep.MTLMinRobustness < 0 {
+		t.Fatalf("Pillar 3 Girard linear MPST saga / MTL failed: %+v", sRep)
+	}
+
+	// Assert bit-exact standalone <-> MVC parity across deterministic mathematical & ledger outputs!
+	if sRep.RequiredMarginMinor != mRep.RequiredMarginMinor ||
+		sRep.ExactMarginRational != mRep.ExactMarginRational ||
+		!reflect.DeepEqual(sRep.AlmgrenChrissSlicesMinor, mRep.AlmgrenChrissSlicesMinor) ||
+		sRep.CashAccountBalanceMinor != mRep.CashAccountBalanceMinor ||
+		sRep.MarginHoldBalanceMinor != mRep.MarginHoldBalanceMinor ||
+		sRep.Rung3CounterfactualLossBps != mRep.Rung3CounterfactualLossBps ||
+		sRep.PontryaginAdjointGrad0 != mRep.PontryaginAdjointGrad0 ||
+		sRep.HenonHeilesMaxLyapunov != mRep.HenonHeilesMaxLyapunov ||
+		sRep.MTLMinRobustness != mRep.MTLMinRobustness {
+		t.Fatalf("standalone <-> MVC parity mismatch:\nstandalone=%+v\nmvc=%+v", sRep, mRep)
+	}
+}
+
+func TestModularCorePlusPartVIPacksComposition(t *testing.T) {
+	app, err := NewModularCorePacksLab(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewModularCorePacksLab: %v", err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	for _, path := range []string{"/_packs/scicomp/status", "/_packs/ops/status"} {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}

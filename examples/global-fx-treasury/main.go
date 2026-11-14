@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -113,15 +114,17 @@ func materializeTreasuryViewsDir(baseDir string) (string, error) {
 	return targetDir, nil
 }
 
-// FXTreasuryMVCApp composes mvc.App (v0.8.0) over auth v0.7.0 (JWS-in-JWE JAR + RAR + DPoP + SD-JWT/OpenID4VCI + Passkey PRF),
-// ledger v0.5.0 (4-currency Nostro + atomic CLS PvP + pacs.009 + camt.053/054 reconciliation + BCBS 248 stress),
-// sqlite v0.8.0 (sqlite_stat4 + AUTOMATIC COVERING INDEX + FTS5 NEAR/UNINDEXED),
-// unified v0.7.0 (Vegas AdaptiveConcurrencyLimiter + Linux cgroup v2 hierarchy probe), and deploy v0.3.0.
+// FXTreasuryMVCApp composes mvc.App (v0.9.0) over auth v0.8.0 (OpenID4VP DCQL + RFC 9421 HTTP Message Signatures + WebAuthn Attestation + JWS-in-JWE JAR/RAR/DPoP/SD-JWT),
+// ledger v0.6.0 (Multilateral Netting + ISDA/CSA Variation Margin & colr.003/colr.004 + atomic CLS PvP + camt.053/054 + BCBS 248 stress),
+// sqlite v0.9.0 (MERGE JOIN + Bloom semi/anti-joins + binary JSONB + incremental auto-vacuum + page checksums),
+// unified v0.8.0 (authenticated SCM_RIGHTS hitless socket handoff + Vegas AdaptiveConcurrencyLimiter), and deploy v0.4.0 (RollingCanarySupervisor).
 type FXTreasuryMVCApp struct {
-	App        *mvc.App
-	Book       *standalone.TreasuryBook
-	ViewsDir   string
-	SQLitePath string
+	App            *mvc.App
+	Book           *standalone.TreasuryBook
+	ViewsDir       string
+	SQLitePath     string
+	dealerKeysMu   sync.RWMutex
+	dealerSignKeys map[string]any
 }
 
 // NewFXTreasuryMVCApp constructs a ready-to-serve FXTreasuryMVCApp.
@@ -198,13 +201,21 @@ func NewFXTreasuryMVCApp(ctx context.Context, dataDir string, issuerURL string) 
 	_ = mvcDesk.FundNostro("JPY", 1_500_000_000, "MVC-DESK-SEED-JPY", t0)
 
 	tApp := &FXTreasuryMVCApp{
-		App:        app,
-		Book:       book,
-		ViewsDir:   viewsDir,
-		SQLitePath: sqlitePath,
+		App:            app,
+		Book:           book,
+		ViewsDir:       viewsDir,
+		SQLitePath:     sqlitePath,
+		dealerSignKeys: make(map[string]any),
 	}
 	tApp.registerRoutes()
 	return tApp, nil
+}
+
+// RegisterDealerHTTPSignatureKey registers an institutional counterparty public/shared key for RFC 9421 signed orders.
+func (t *FXTreasuryMVCApp) RegisterDealerHTTPSignatureKey(keyID string, verifyKey any) {
+	t.dealerKeysMu.Lock()
+	t.dealerSignKeys[strings.TrimSpace(keyID)] = verifyKey
+	t.dealerKeysMu.Unlock()
 }
 
 type pvpTradeExecutePayload struct {
@@ -243,6 +254,51 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(standalone.LiquidityStressPayload(t.Book))
 	}).Name("treasury.liquidity_stress")
+
+	t.App.Router.Get("/treasury/netting", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(standalone.NettingPayload(t.Book))
+	}).Name("treasury.netting")
+
+	t.App.Router.Get("/treasury/csa-margin", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(standalone.CSAMarginPayload(t.Book))
+	}).Name("treasury.csa_margin")
+
+	t.App.Router.Post("/api/treasury/signed-order", func(w http.ResponseWriter, r *http.Request) {
+		verifiedSig, _ := mvc.HTTPSignatureFromContext(r.Context())
+		var order map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&order); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":                      true,
+			"desk_id":                 standalone.DeskID,
+			"key_id":                  verifiedSig.KeyID,
+			"alg":                     verifiedSig.Alg,
+			"content_digest_verified": verifiedSig.ContentDigestVerified,
+			"order":                   order,
+		})
+	}, t.App.RequireHTTPSignature(auth.HTTPSignatureVerifyOptions{
+		KeyResolver: func(_ context.Context, keyID, _ string) (any, error) {
+			t.dealerKeysMu.RLock()
+			k, ok := t.dealerSignKeys[strings.TrimSpace(keyID)]
+			t.dealerKeysMu.RUnlock()
+			if !ok {
+				return nil, auth.ErrInvalidHTTPSignature
+			}
+			return k, nil
+		},
+		RequiredComponents:   []string{"@method", "@target-uri", "content-digest"},
+		RequireContentDigest: true,
+		RequireNonce:         true,
+		MaxAge:               5 * time.Minute,
+		ClockSkew:            30 * time.Second,
+	})).Name("api.treasury.signed_order")
 
 	t.App.Router.Get("/treasury/search", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
@@ -499,8 +555,19 @@ func runDemo(ctx context.Context, out io.Writer) error {
 	}
 	if standSrv.Book.Stat4SampleCount == 0 || standSrv.Book.Stat4SampleCount != mvcTreasury.Book.Stat4SampleCount ||
 		!strings.Contains(standSrv.Book.AutoIndexExplainStep, "AUTOMATIC COVERING INDEX") ||
-		standSrv.Book.AutoIndexExplainStep != mvcTreasury.Book.AutoIndexExplainStep {
-		return errors.New("parity failure: SQLite v0.8.0 stat4 / AUTOMATIC COVERING INDEX diverged")
+		standSrv.Book.AutoIndexExplainStep != mvcTreasury.Book.AutoIndexExplainStep ||
+		!strings.Contains(standSrv.Book.MergeJoinExplainStep, "MERGE JOIN") ||
+		standSrv.Book.MergeJoinExplainStep != mvcTreasury.Book.MergeJoinExplainStep ||
+		!strings.Contains(standSrv.Book.BloomJoinExplainStep, "BLOOM") ||
+		standSrv.Book.JSONBAuditCount != 3 ||
+		standSrv.Book.PageChecksumRoot == "" {
+		return errors.New("parity failure: SQLite v0.9.0 stat4 / AUTOMATIC COVERING INDEX / MERGE JOIN / BLOOM / JSONB / checksums diverged")
+	}
+	if !standSrv.Book.MultilateralNetting.ZeroSumConserved ||
+		standSrv.Book.MultilateralNetting.CompressionEfficiencyBps != mvcTreasury.Book.MultilateralNetting.CompressionEfficiencyBps ||
+		standSrv.Book.CSAVariationMargin.RequiredTransferMinor != mvcTreasury.Book.CSAVariationMargin.RequiredTransferMinor ||
+		standSrv.Book.Colr003XML != mvcTreasury.Book.Colr003XML {
+		return errors.New("parity failure: Ledger v0.6.0 Multilateral Netting / ISDA CSA Variation Margin / colr.003 diverged")
 	}
 
 	// 2. Probe single-port HTTP, WebSocket, "FXTK " TCP, and "FXUDP:" UDP on standSrv.Addr().
@@ -516,20 +583,25 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("DialWS: %w", err)
 	}
 	_, err = wsCli.Call(ctx, "treasury.summary", map[string]any{"probe": "demo"})
+	if err == nil {
+		_, err = wsCli.Call(ctx, "treasury.netting", map[string]any{"probe": "demo"})
+	}
 	_ = wsCli.Close(unified.CloseNormalClosure, "demo-ok")
 	if err != nil {
-		return fmt.Errorf("WS treasury.summary: %w", err)
+		return fmt.Errorf("WS treasury.summary/netting: %w", err)
 	}
 
 	tcpConn, err := net.DialTimeout("tcp", standSrv.Addr(), 3*time.Second)
 	if err != nil {
 		return fmt.Errorf("Dial TCP: %w", err)
 	}
-	_, _ = tcpConn.Write([]byte("FXTK QUOTES\n"))
-	line, err := bufio.NewReader(tcpConn).ReadString('\n')
+	tcpReader := bufio.NewReader(tcpConn)
+	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\n"))
+	line, err := tcpReader.ReadString('\n')
+	nettingLine, err2 := tcpReader.ReadString('\n')
 	_ = tcpConn.Close()
-	if err != nil || !strings.Contains(line, `"wire_magic":"FXTK"`) {
-		return fmt.Errorf("FXTK TCP probe failed: err=%v line=%q", err, line)
+	if err != nil || err2 != nil || !strings.Contains(line, `"wire_magic":"FXTK"`) || !strings.Contains(nettingLine, `"zero_sum_conserved":true`) {
+		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v line=%q netting=%q", err, err2, line, nettingLine)
 	}
 
 	udpConn, err := net.DialTimeout("udp", standSrv.Addr(), 3*time.Second)
@@ -568,11 +640,18 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		float64(standSrv.Book.EURIntradayStress.PvPProtectedOutflowsSavedMinor)/100.0,
 		float64(standSrv.Book.EURIntradayStress.MinLiquidityBufferMinor)/100.0,
 	)
-	fmt.Fprintf(out, "SQLite v0.8.0 Blotter Engine : First Join Step=%q | Stat4=%d | AutoIdx=%t | GROUPS=%d\n",
+	fmt.Fprintf(out, "Multilateral Netting & CSA   : Gross=%d->Net=%d (%d bps) | CSA Call=USD %.2f (colr.003/004 ACPT)\n",
+		standSrv.Book.MultilateralNetting.GrossInstructionCount,
+		standSrv.Book.MultilateralNetting.NetInstructionCount,
+		standSrv.Book.MultilateralNetting.CompressionEfficiencyBps,
+		float64(standSrv.Book.CSAVariationMargin.RequiredTransferMinor)/100.0,
+	)
+	fmt.Fprintf(out, "SQLite v0.9.0 Blotter Engine : First Join Step=%q | Stat4=%d | MergeJoin=%t | Bloom=%t | JSONB=%d\n",
 		standSrv.Book.JoinExplainFirstStep,
 		standSrv.Book.Stat4SampleCount,
-		strings.Contains(standSrv.Book.AutoIndexExplainStep, "AUTOMATIC COVERING INDEX"),
-		len(standSrv.Book.AnalyticsRows),
+		strings.Contains(standSrv.Book.MergeJoinExplainStep, "MERGE JOIN"),
+		strings.Contains(standSrv.Book.BloomJoinExplainStep, "BLOOM"),
+		standSrv.Book.JSONBAuditCount,
 	)
 	fmt.Fprintf(out, "Standalone <-> MVC Parity    : BIT-EXACT VERIFIED\n")
 	return nil

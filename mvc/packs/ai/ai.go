@@ -46,6 +46,10 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "ai", ModulePath: "github.com/ericsonweah/rawgo/primitives/ai", Version: "v0.1.0"},
 		{Name: "mcp", ModulePath: "github.com/ericsonweah/rawgo/primitives/mcp", Version: "v0.1.0"},
 		{Name: "vector", ModulePath: "github.com/ericsonweah/rawgo/primitives/vector", Version: "v0.1.0"},
+		{Name: "smt", ModulePath: "github.com/ericsonweah/rawgo/primitives/smt", Version: "v0.2.0"},
+		{Name: "kripke", ModulePath: "github.com/ericsonweah/rawgo/primitives/kripke", Version: "v0.2.0"},
+		{Name: "belief", ModulePath: "github.com/ericsonweah/rawgo/primitives/belief", Version: "v0.2.0"},
+		{Name: "causal", ModulePath: "github.com/ericsonweah/rawgo/primitives/causal", Version: "v0.2.0"},
 	}
 }
 

@@ -22,10 +22,14 @@ import (
 )
 
 type chanListener struct {
-	addr      net.Addr
-	ch        chan net.Conn
-	done      chan struct{}
-	closeOnce sync.Once
+	addr        net.Addr
+	mu          sync.Mutex
+	closed      bool
+	ch          chan net.Conn
+	done        chan struct{}
+	drainedCh   chan struct{}
+	closeOnce   sync.Once
+	drainedOnce sync.Once
 }
 
 func newChanListener(addr net.Addr, capacity int) *chanListener {
@@ -33,20 +37,37 @@ func newChanListener(addr net.Addr, capacity int) *chanListener {
 		capacity = 512
 	}
 	return &chanListener{
-		addr: addr,
-		ch:   make(chan net.Conn, capacity),
-		done: make(chan struct{}),
+		addr:      addr,
+		ch:        make(chan net.Conn, capacity+64),
+		done:      make(chan struct{}),
+		drainedCh: make(chan struct{}),
+	}
+}
+
+func (l *chanListener) markDrained() {
+	if l != nil {
+		l.drainedOnce.Do(func() {
+			close(l.drainedCh)
+		})
 	}
 }
 
 func (l *chanListener) Accept() (net.Conn, error) {
 	select {
+	case <-l.done:
+		l.markDrained()
+		return nil, net.ErrClosed
+	default:
+	}
+	select {
 	case c, ok := <-l.ch:
 		if !ok || c == nil {
+			l.markDrained()
 			return nil, net.ErrClosed
 		}
 		return c, nil
 	case <-l.done:
+		l.markDrained()
 		return nil, net.ErrClosed
 	}
 }
@@ -58,38 +79,53 @@ func (l *chanListener) Enqueue(c net.Conn) bool {
 		}
 		return false
 	}
-	select {
-	case <-l.done:
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
 		_ = c.Close()
 		return false
-	default:
 	}
 	select {
 	case l.ch <- c:
+		l.mu.Unlock()
 		return true
 	case <-l.done:
+		l.mu.Unlock()
 		_ = c.Close()
 		return false
 	}
 }
 
-func (l *chanListener) Close() error {
+func (l *chanListener) DrainClose() {
 	if l == nil {
-		return nil
+		return
 	}
+	l.mu.Lock()
+	if !l.closed {
+		l.closed = true
+		close(l.ch)
+	}
+	l.mu.Unlock()
+}
+
+func (l *chanListener) ForceClose() {
+	if l == nil {
+		return
+	}
+	l.DrainClose()
 	l.closeOnce.Do(func() {
 		close(l.done)
-		for {
-			select {
-			case c := <-l.ch:
-				if c != nil {
-					_ = c.Close()
-				}
-			default:
-				return
+		for c := range l.ch {
+			if c != nil {
+				_ = c.Close()
 			}
 		}
+		l.markDrained()
 	})
+}
+
+func (l *chanListener) Close() error {
+	l.DrainClose()
 	return nil
 }
 
@@ -260,6 +296,9 @@ type Server struct {
 	readyOnce      sync.Once
 	drainCh        chan struct{}
 	drainOnce      sync.Once
+	acceptDoneCh   chan struct{}
+	acceptDoneOnce sync.Once
+	admitWG        sync.WaitGroup
 	serveDoneCh    chan struct{}
 	serveDoneOnce  sync.Once
 	serveCtxCancel context.CancelFunc
@@ -337,6 +376,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		classifySem:   make(chan struct{}, cfg.MaxPendingClassifications),
 		readyCh:       make(chan struct{}),
 		drainCh:       make(chan struct{}),
+		acceptDoneCh:  make(chan struct{}),
 		serveDoneCh:   make(chan struct{}),
 	}
 	s.compileTrustedProxyCIDRs()
@@ -1403,6 +1443,7 @@ func (s *Server) startWithEndpoints(
 		s.wg.Add(1)
 		go func(cl *chanListener) {
 			defer s.wg.Done()
+			defer cl.markDrained()
 			close(httpReady)
 			_ = s.httpServer.Serve(serveCtx, cl)
 		}(s.httpChanLn)
@@ -1429,6 +1470,9 @@ func (s *Server) startWithEndpoints(
 		s.wg.Add(1)
 		go func(ln net.Listener, own bool) {
 			defer s.wg.Done()
+			defer s.acceptDoneOnce.Do(func() {
+				close(s.acceptDoneCh)
+			})
 			defer func() {
 				if !own {
 					if dl, ok := ln.(interface{ SetDeadline(time.Time) error }); ok {
@@ -1440,6 +1484,9 @@ func (s *Server) startWithEndpoints(
 			s.acceptTCPLoop(serveCtx, ln)
 		}(tcpLn, ownSockets)
 	} else {
+		s.acceptDoneOnce.Do(func() {
+			close(s.acceptDoneCh)
+		})
 		close(tcpReady)
 	}
 
@@ -1614,9 +1661,9 @@ func (s *Server) acceptTCPLoop(ctx context.Context, ln net.Listener) {
 		}
 		tempDelay = 0
 
-		if s.draining.Load() || s.closed.Load() {
+		if s.closed.Load() {
 			_ = rawConn.Close()
-			continue
+			return
 		}
 
 		remoteAddrStr := ""
@@ -1674,9 +1721,15 @@ func (s *Server) acceptTCPLoop(ctx context.Context, ln net.Listener) {
 		s.tuneTCPSocket(rawConn)
 
 		s.wg.Add(1)
+		s.admitWG.Add(1)
 		go func(id uint64, initialIP string, deferPerIP bool, rAddr string, c *trackedHTTPConn) {
 			ip := initialIP
+			var admitOnce sync.Once
+			admitDone := func() {
+				admitOnce.Do(s.admitWG.Done)
+			}
 			defer func() {
+				admitDone()
 				s.connMu.Lock()
 				delete(s.activeConns, id)
 				delete(s.pendingConns, id)
@@ -1690,8 +1743,12 @@ func (s *Server) acceptTCPLoop(ctx context.Context, ln net.Listener) {
 				s.metrics.ActiveTCPConns.Add(-1)
 				s.wg.Done()
 			}()
-			s.classifyAndDispatchTCP(ctx, id, &ip, deferPerIP, rAddr, c, c.closeCh)
+			s.classifyAndDispatchTCP(ctx, id, &ip, deferPerIP, rAddr, c, c.closeCh, admitDone)
 		}(connID, trackedIP, deferPerIPLimit, remoteAddrStr, tracked)
+
+		if s.draining.Load() {
+			return
+		}
 	}
 }
 
@@ -1725,6 +1782,7 @@ func (s *Server) classifyAndDispatchTCP(
 	remoteAddr string,
 	rawConn net.Conn,
 	rawCloseCh <-chan struct{},
+	admitDone func(),
 ) {
 	markClassified := func() {
 		s.connMu.Lock()
@@ -1873,7 +1931,7 @@ func (s *Server) classifyAndDispatchTCP(
 			})
 			releaseSem()
 			// Hand the unwrapped *tls.Conn directly to net/http.Server so TLSNextProto["h2"] executes natively.
-			s.handoffToHTTP(workConn, rawCloseCh)
+			s.handoffToHTTP(workConn, rawCloseCh, admitDone)
 			return
 
 		case alpn == "rawgo-tcp-v1" && s.cfg.EnableTCP:
@@ -1889,7 +1947,7 @@ func (s *Server) classifyAndDispatchTCP(
 				Duration:   dur,
 			})
 			releaseSem()
-			_ = s.tcpServer.HandleConn(withServerDrainChan(ctx, s.drainCh), NewPrebufferedConn(workConn, nil, tlsState, "rawgo-tcp-v1"))
+			_ = s.tcpServer.HandleConnWithAdmit(withServerDrainChan(ctx, s.drainCh), NewPrebufferedConn(workConn, nil, tlsState, "rawgo-tcp-v1"), admitDone)
 			return
 
 		default:
@@ -1910,7 +1968,7 @@ func (s *Server) classifyAndDispatchTCP(
 					Duration:   dur,
 				})
 				releaseSem()
-				s.dispatchCustomTCPService(ctx, connID, remoteAddr, reg, NewPrebufferedConn(workConn, nil, tlsState, reg.def.Name))
+				s.dispatchCustomTCPService(ctx, connID, remoteAddr, reg, NewPrebufferedConn(workConn, nil, tlsState, reg.def.Name), admitDone)
 				return
 			}
 		}
@@ -1970,13 +2028,13 @@ func (s *Server) classifyAndDispatchTCP(
 	switch selectedProto {
 	case "http/1.1":
 		s.metrics.ClassifiedHTTP1Conns.Add(1)
-		s.handoffToHTTP(preConn, rawCloseCh)
+		s.handoffToHTTP(preConn, rawCloseCh, admitDone)
 	case "h2c":
 		s.metrics.ClassifiedH2CConns.Add(1)
-		s.handoffToHTTP(preConn, rawCloseCh)
+		s.handoffToHTTP(preConn, rawCloseCh, admitDone)
 	case "rawgo-tcp-v1":
 		s.metrics.ClassifiedTCPEnvelopeConns.Add(1)
-		_ = s.tcpServer.HandleConn(withServerDrainChan(ctx, s.drainCh), preConn)
+		_ = s.tcpServer.HandleConnWithAdmit(withServerDrainChan(ctx, s.drainCh), preConn, admitDone)
 	default:
 		var reg *registeredTCPService
 		if snap != nil {
@@ -2006,7 +2064,7 @@ func (s *Server) classifyAndDispatchTCP(
 			return
 		}
 		s.metrics.ClassifiedCustomTCPConns.Add(1)
-		s.dispatchCustomTCPService(ctx, connID, remoteAddr, reg, preConn)
+		s.dispatchCustomTCPService(ctx, connID, remoteAddr, reg, preConn, admitDone)
 	}
 }
 
@@ -2179,8 +2237,11 @@ func (c *trackedHTTPConn) TLSConnectionState() (tls.ConnectionState, bool) {
 	return tls.ConnectionState{}, false
 }
 
-func (s *Server) handoffToHTTP(conn net.Conn, rawCloseCh <-chan struct{}) {
+func (s *Server) handoffToHTTP(conn net.Conn, rawCloseCh <-chan struct{}, admitDone func()) {
 	if s.httpChanLn == nil {
+		if admitDone != nil {
+			admitDone()
+		}
 		_ = conn.Close()
 		return
 	}
@@ -2189,7 +2250,11 @@ func (s *Server) handoffToHTTP(conn net.Conn, rawCloseCh <-chan struct{}) {
 	// on rawCloseCh so ActiveTCPConns, MaxTCPConnections, and per-IP connection counters remain
 	// accurate for the entire HTTP/2 connection lifetime.
 	if _, isDirectTLS := conn.(*tls.Conn); isDirectTLS {
-		if !s.httpChanLn.Enqueue(conn) {
+		ok := s.httpChanLn.Enqueue(conn)
+		if admitDone != nil {
+			admitDone()
+		}
+		if !ok {
 			return
 		}
 		if rawCloseCh != nil {
@@ -2202,7 +2267,11 @@ func (s *Server) handoffToHTTP(conn net.Conn, rawCloseCh <-chan struct{}) {
 		Conn:    conn,
 		closeCh: make(chan struct{}),
 	}
-	if !s.httpChanLn.Enqueue(tc) {
+	ok := s.httpChanLn.Enqueue(tc)
+	if admitDone != nil {
+		admitDone()
+	}
+	if !ok {
 		return
 	}
 	// Wait until net/http or the hijacked WebSocket session closes the connection so
@@ -2210,11 +2279,14 @@ func (s *Server) handoffToHTTP(conn net.Conn, rawCloseCh <-chan struct{}) {
 	<-tc.closeCh
 }
 
-func (s *Server) dispatchCustomTCPService(ctx context.Context, connID uint64, remoteAddr string, reg *registeredTCPService, conn *PrebufferedConn) {
+func (s *Server) dispatchCustomTCPService(ctx context.Context, connID uint64, remoteAddr string, reg *registeredTCPService, conn *PrebufferedConn, admitDone func()) {
 	defer func() {
+		if admitDone != nil {
+			admitDone()
+		}
 		_ = conn.Close()
 	}()
-	if s.draining.Load() {
+	if s.closed.Load() {
 		return
 	}
 	if reg.sem != nil {
@@ -2259,6 +2331,9 @@ func (s *Server) dispatchCustomTCPService(ctx context.Context, connID uint64, re
 		reg.activeConns[connID] = handlerConn
 		reg.connWG.Add(1)
 		reg.mu.Unlock()
+		if admitDone != nil {
+			admitDone()
+		}
 
 		defer func() {
 			reg.mu.Lock()
@@ -2289,7 +2364,7 @@ func (s *Server) dispatchCustomTCPService(ctx context.Context, connID uint64, re
 		return
 	}
 	if reg.server != nil {
-		_ = reg.server.HandleConn(withServerDrainChan(ctx, s.drainCh), conn)
+		_ = reg.server.HandleConnWithAdmit(withServerDrainChan(ctx, s.drainCh), conn, admitDone)
 	}
 }
 
@@ -2325,6 +2400,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.drainOnce.Do(func() {
 		close(s.drainCh)
 	})
+	if s.cfg.EnableHTTP && s.httpServer != nil {
+		s.httpServer.BeginDrain()
+	}
 
 	if ctx == nil {
 		var cancel context.CancelFunc
@@ -2341,7 +2419,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		LocalAddr: s.Addr(),
 	})
 
-	// 1. Stop accepting new TCP connections and close the internal HTTP channel listener.
+	// 1. Stop accepting new TCP connections from the kernel first.
 	s.mu.RLock()
 	tcpLn := s.tcpLn
 	udpPC := s.udpPC
@@ -2354,10 +2432,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	s.mu.RUnlock()
 
-	for _, reg := range customServices {
-		reg.signalDrain()
-	}
-
 	if tcpLn != nil {
 		if ownSockets {
 			_ = tcpLn.Close()
@@ -2366,16 +2440,50 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			_ = dl.SetDeadline(time.Now())
 		}
 	}
-	if httpChanLn != nil {
-		_ = httpChanLn.Close()
+
+	// Wait for acceptTCPLoop to exit so zero new TCP sockets enter classification.
+	select {
+	case <-s.acceptDoneCh:
+	case <-ctx.Done():
 	}
 
-	// 2. Abort only unclassified pending handshakes immediately so classified streams drain gracefully.
+	// 2. Give already-accepted pending connections a brief window to finish byte classification
+	// (while cutting off silent unclassified sockets) before draining protocol engines.
+	pendingGrace := 75 * time.Millisecond
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem < pendingGrace {
+			pendingGrace = rem
+		}
+	}
 	s.connMu.Lock()
 	for _, c := range s.pendingConns {
-		_ = c.SetDeadline(time.Now().Add(50 * time.Millisecond))
+		_ = c.SetDeadline(time.Now().Add(pendingGrace))
 	}
 	s.connMu.Unlock()
+
+	admittedDone := make(chan struct{})
+	go func() {
+		s.admitWG.Wait()
+		close(admittedDone)
+	}()
+	select {
+	case <-admittedDone:
+	case <-ctx.Done():
+	}
+
+	// Drain any HTTP connections already queued in httpChanLn into net/http before closing sub-servers.
+	if httpChanLn != nil {
+		httpChanLn.DrainClose()
+		select {
+		case <-httpChanLn.drainedCh:
+		case <-ctx.Done():
+			httpChanLn.ForceClose()
+		}
+	}
+
+	for _, reg := range customServices {
+		reg.signalDrain()
+	}
 
 	// 3. Concurrently drain all four protocol engines (HTTP, hijacked WS, TCP + custom TCP, and UDP).
 	var drainWG sync.WaitGroup

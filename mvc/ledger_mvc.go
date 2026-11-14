@@ -1309,4 +1309,327 @@ func (m *LedgerManager) registerRoutes() {
 			"report": rep,
 		})
 	}).Name("ledger.fx_treasury.liquidity.simulate")
+
+	// ISO 20022 colr.003.001.04 MarginCallRequestV04 & colr.004.001.04 MarginCallResponseV04 XML Codecs
+	m.app.Router.Post("/api/ledger/settlement/iso20022/colr003", func(w http.ResponseWriter, r *http.Request) {
+		mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if mode == "parse" || strings.Contains(ct, "xml") {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			xmlBytes := raw
+			if strings.Contains(ct, "json") {
+				var wrap struct {
+					XML string `json:"xml"`
+				}
+				if jErr := json.Unmarshal(raw, &wrap); jErr == nil && strings.TrimSpace(wrap.XML) != "" {
+					xmlBytes = []byte(wrap.XML)
+				}
+			}
+			parsed, err := ledger.ParseISO20022Colr003(xmlBytes)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, parsed)
+			return
+		}
+		var msg ledger.Colr003MarginCallRequest
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		xmlOut, err := ledger.EncodeISO20022Colr003(&msg)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.EqualFold(r.URL.Query().Get("format"), "json") {
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "colr003_xml": string(xmlOut)})
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(xmlOut)
+	}).Name("ledger.settlement.colr003")
+
+	m.app.Router.Post("/api/ledger/settlement/iso20022/colr004", func(w http.ResponseWriter, r *http.Request) {
+		mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if mode == "parse" || strings.Contains(ct, "xml") {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			xmlBytes := raw
+			if strings.Contains(ct, "json") {
+				var wrap struct {
+					XML string `json:"xml"`
+				}
+				if jErr := json.Unmarshal(raw, &wrap); jErr == nil && strings.TrimSpace(wrap.XML) != "" {
+					xmlBytes = []byte(wrap.XML)
+				}
+			}
+			parsed, err := ledger.ParseISO20022Colr004(xmlBytes)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, parsed)
+			return
+		}
+		var rsp ledger.Colr004MarginCallResponse
+		if err := json.NewDecoder(r.Body).Decode(&rsp); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		xmlOut, err := ledger.EncodeISO20022Colr004(&rsp)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.EqualFold(r.URL.Query().Get("format"), "json") {
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "colr004_xml": string(xmlOut)})
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(xmlOut)
+	}).Name("ledger.settlement.colr004")
+
+	// Multilateral FX Obligation Netting & Atomic Nostro Batch Settlement
+	m.app.Router.Post("/api/ledger/fx-treasury/netting", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk            string                             `json:"desk,omitempty"`
+			Settle          bool                               `json:"settle,omitempty"`
+			DeskParticipant string                             `json:"desk_participant,omitempty"`
+			SettledAt       time.Time                          `json:"settled_at,omitempty"`
+			Request         *ledger.MultilateralNettingRequest `json:"request,omitempty"`
+			NettingRunID    string                             `json:"netting_run_id,omitempty"`
+			ValueDate       string                             `json:"value_date,omitempty"`
+			Obligations     []ledger.NettingObligation         `json:"obligations,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		netReq := ledger.MultilateralNettingRequest{
+			NettingRunID: req.NettingRunID,
+			ValueDate:    req.ValueDate,
+			Obligations:  req.Obligations,
+		}
+		if req.Request != nil {
+			netReq = *req.Request
+		}
+		rep, err := ledger.ComputeMultilateralNetting(netReq)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		if !req.Settle {
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+				"ok":     true,
+				"report": rep,
+			})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		settleRes, err := desk.SettleMultilateralNettingBatch(ledger.MultilateralNettingSettlementRequest{
+			NettingRunID:    rep.NettingRunID,
+			DeskParticipant: req.DeskParticipant,
+			Report:          rep,
+			SettledAt:       req.SettledAt,
+		})
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrNettingIdempotencyConflict) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"report":     rep,
+			"settlement": settleRes,
+			"snapshot":   desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.netting")
+
+	// ISDA/CSA Variation Margin, Haircut Valuation & Segregated Collateral Endpoints
+	m.app.Router.Post("/api/ledger/fx-treasury/csa/agreements", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk      string              `json:"desk"`
+			Agreement ledger.CSAAgreement `json:"agreement"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		if err := desk.RegisterCSAAgreement(req.Agreement); err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrDuplicateCSAAgreement) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		saved, _ := desk.GetCSAAgreement(req.Agreement.AgreementID)
+		_ = rawhttp.JSON(w, http.StatusCreated, map[string]any{
+			"ok":        true,
+			"agreement": saved,
+		})
+	}).Name("ledger.fx_treasury.csa.register")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/csa/evaluate", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk                string                           `json:"desk,omitempty"`
+			AgreementID         string                           `json:"agreement_id,omitempty"`
+			MarginCallRequestID string                           `json:"margin_call_request_id,omitempty"`
+			PartyABIC           string                           `json:"party_a_bic,omitempty"`
+			Valuation           ledger.CSAVariationMarginRequest `json:"valuation"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		vmReq := req.Valuation
+		var desk *ledger.FXTreasuryDesk
+		if strings.TrimSpace(req.Desk) != "" {
+			var ok bool
+			desk, ok = m.FXTreasuryDesk(req.Desk)
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+				return
+			}
+		}
+		if strings.TrimSpace(vmReq.Agreement.AgreementID) == "" && desk != nil && strings.TrimSpace(req.AgreementID) != "" {
+			ag, ok := desk.GetCSAAgreement(req.AgreementID)
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "CSA agreement not registered on desk"})
+				return
+			}
+			vmReq.Agreement = ag
+		}
+		vmRes, err := ledger.EvaluateCSAVariationMargin(vmReq)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		var colrXML string
+		var colrMsg *ledger.Colr003MarginCallRequest
+		if strings.TrimSpace(req.MarginCallRequestID) != "" {
+			partyA := strings.TrimSpace(req.PartyABIC)
+			if partyA == "" && desk != nil {
+				partyA = desk.Snapshot().InstitutionBIC
+			}
+			if partyA == "" {
+				partyA = "RAWGUS33XXX"
+			}
+			built, bErr := ledger.BuildColr003FromVariationMargin(req.MarginCallRequestID, vmReq.Agreement, partyA, vmRes, vmReq.ValuationTime)
+			if bErr == nil {
+				colrMsg = built
+				if enc, eErr := ledger.EncodeISO20022Colr003(built); eErr == nil {
+					colrXML = string(enc)
+				}
+			}
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"result":      vmRes,
+			"colr003":     colrMsg,
+			"colr003_xml": colrXML,
+		})
+	}).Name("ledger.fx_treasury.csa.evaluate")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/csa/post", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk             string                               `json:"desk"`
+			FundCustodyMinor int64                                `json:"fund_custody_minor,omitempty"`
+			FundCustodyRef   string                               `json:"fund_custody_ref,omitempty"`
+			Transfer         ledger.CSACollateralTransferRequest  `json:"transfer"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		if req.FundCustodyMinor > 0 {
+			ccy := strings.TrimSpace(req.Transfer.Currency)
+			if ccy == "" {
+				if ag, hasAg := desk.GetCSAAgreement(req.Transfer.AgreementID); hasAg {
+					ccy = ag.BaseCurrency
+				}
+			}
+			ref := strings.TrimSpace(req.FundCustodyRef)
+			if ref == "" {
+				ref = "CSA-CUSTODY-FUND-" + req.Transfer.TransferID
+			}
+			if fErr := desk.FundCustody(ccy, req.FundCustodyMinor, ref, req.Transfer.TransferredAt); fErr != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": fErr.Error()})
+				return
+			}
+		}
+		res, err := desk.PostCSACollateral(req.Transfer)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrCSACollateralConflict) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"result":   res,
+			"snapshot": desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.csa.post")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/csa/release", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk     string                              `json:"desk"`
+			Transfer ledger.CSACollateralTransferRequest `json:"transfer"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		res, err := desk.ReleaseCSACollateral(req.Transfer)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrCSACollateralConflict) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"result":   res,
+			"snapshot": desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.csa.release")
 }

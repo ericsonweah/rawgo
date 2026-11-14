@@ -499,11 +499,91 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
-	// Re-snapshot after v0.6.0..v0.8.0 schema & data so snapshotPath includes all indexes, stat1 & stat4 rows!
+	// Verify v0.9.0 Binary JSONB wire format & functions, Streaming Sort-Merge Equi-Join (MERGE JOIN),
+	// Bloom-Filter Hash Semi/Anti-Joins (including 3-valued NULL NOT IN), sqlite_dbpage, VerifyPageChecksums,
+	// and PRAGMA auto_vacuum = INCREMENTAL + PRAGMA incremental_vacuum.
+	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE TABLE treasury_jsonb_docs (
+			id INTEGER PRIMARY KEY,
+			doc_bin BLOB NOT NULL
+		);
+		INSERT INTO treasury_jsonb_docs (id, doc_bin) VALUES
+			(1, jsonb_set(jsonb('{"desk":"FX-G10","limits":{"eur":2500000},"active":true}'), '$.limits.usd', 5000000));
+		CREATE TABLE sanctioned_bics (bic TEXT);
+		INSERT INTO sanctioned_bics (bic) VALUES ('SANCTIONED01'), (NULL);
+	`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.9.0 JSONB/anti-join DDL FAILED: %v\n", err)
+		return 1
+	}
+	var jsonbDesk string
+	var jsonbUSDLmt, jsonbValidStrict int64
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT doc_bin ->> '$.desk', jsonb_extract(doc_bin, '$.limits.usd'), json_valid(doc_bin, 8)
+		FROM treasury_jsonb_docs WHERE id = 1
+	`).Scan(&jsonbDesk, &jsonbUSDLmt, &jsonbValidStrict); err != nil || jsonbDesk != "FX-G10" || jsonbUSDLmt != 5000000 || jsonbValidStrict != 1 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.9.0 JSONB query FAILED: desk=%q usd=%d valid=%d err=%v\n", jsonbDesk, jsonbUSDLmt, jsonbValidStrict, err)
+		return 1
+	}
+	var nullNotInCount, notExistsCount int
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM fx_corridors WHERE corridor_code NOT IN (SELECT bic FROM sanctioned_bics)`).Scan(&nullNotInCount); err != nil || nullNotInCount != 0 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.9.0 NULL-aware NOT IN anti-join FAILED: count=%d err=%v\n", nullNotInCount, err)
+		return 1
+	}
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM fx_corridors c WHERE NOT EXISTS (SELECT 1 FROM sanctioned_bics s WHERE s.bic = c.corridor_code)`).Scan(&notExistsCount); err != nil || notExistsCount != 3 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.9.0 NOT EXISTS anti-join FAILED: count=%d err=%v\n", notExistsCount, err)
+		return 1
+	}
+	mergeConn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.9.0 mergeConn FAILED: %v\n", err)
+		return 1
+	}
+	_, _ = mergeConn.ExecContext(ctx, `PRAGMA prefer_merge_join = ON`)
+	mergePlanRows, err := mergeConn.QueryContext(ctx, `
+		EXPLAIN QUERY PLAN
+		SELECT b.id, c.settlement_rail
+		FROM fx_blotter b
+		INNER JOIN fx_corridors c ON c.corridor_code = b.corridor_code
+	`)
+	if err != nil {
+		_ = mergeConn.Close()
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.9.0 EXPLAIN MERGE JOIN FAILED: %v\n", err)
+		return 1
+	}
+	sawMergeJoin := false
+	for mergePlanRows.Next() {
+		var mID, mParent, mUnused int
+		var mDetail string
+		if mergePlanRows.Scan(&mID, &mParent, &mUnused, &mDetail) == nil && strings.Contains(mDetail, "MERGE JOIN") {
+			sawMergeJoin = true
+		}
+	}
+	_ = mergePlanRows.Close()
+	_, _ = mergeConn.ExecContext(ctx, `PRAGMA prefer_merge_join = OFF`)
+	_ = mergeConn.Close()
+	if !sawMergeJoin {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.9.0 expected MERGE JOIN in EXPLAIN QUERY PLAN\n")
+		return 1
+	}
+	var pageOneHeader []byte
+	if err := sqlDB.QueryRowContext(ctx, `SELECT substr(data, 1, 15) FROM sqlite_dbpage WHERE pgno = 1`).Scan(&pageOneHeader); err != nil || string(pageOneHeader) != "SQLite format 3" {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.9.0 sqlite_dbpage FAILED: hdr=%q err=%v\n", string(pageOneHeader), err)
+		return 1
+	}
+
+	// Re-snapshot after v0.6.0..v0.9.0 schema & data so snapshotPath includes all indexes, JSONB, stat1 & stat4 rows!
 	_ = os.Remove(snapshotPath)
 	if _, err := sqlDB.ExecContext(ctx, `VACUUM INTO ?`, snapshotPath); err != nil {
 		_ = sqlDB.Close()
-		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.6.0 VACUUM INTO FAILED: %v\n", err)
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.9.0 VACUUM INTO FAILED: %v\n", err)
 		return 1
 	}
 
@@ -514,6 +594,47 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 	_ = sqlDB.Close()
+
+	// Verify incremental auto-vacuum & VerifyPageChecksums on an on-disk database
+	incPath := filepath.Join(tmpDir, "incremental_vacuum_check.sqlite")
+	incEng, err := sqlite.OpenEngine(incPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test OpenEngine(incPath) FAILED: %v\n", err)
+		return 1
+	}
+	if _, err := incEng.Exec(ctx, `
+		PRAGMA auto_vacuum = INCREMENTAL;
+		CREATE TABLE transient_blobs (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+	`); err != nil {
+		_ = incEng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test auto_vacuum=INCREMENTAL DDL FAILED: %v\n", err)
+		return 1
+	}
+	bigText := strings.Repeat("RAWGO-V090-PTRMAP-", 140)
+	for i := 1; i <= 80; i++ {
+		if _, err := incEng.Exec(ctx, `INSERT INTO transient_blobs (id, payload) VALUES (?, ?)`, i, bigText); err != nil {
+			_ = incEng.Close()
+			fmt.Fprintf(stderr, "sqlite-inspect self-test seed transient_blobs FAILED: %v\n", err)
+			return 1
+		}
+	}
+	stBefore, _ := os.Stat(incPath)
+	if _, err := incEng.Exec(ctx, `DELETE FROM transient_blobs WHERE id > 5; PRAGMA incremental_vacuum;`); err != nil {
+		_ = incEng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test PRAGMA incremental_vacuum FAILED: %v\n", err)
+		return 1
+	}
+	csumRep, err := incEng.VerifyPageChecksums(ctx)
+	_ = incEng.Close()
+	if err != nil || !csumRep.IntegrityOK || csumRep.MerkleRootSHA256 == "" || csumRep.AutoVacuumMode != "incremental" {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test VerifyPageChecksums FAILED: rep=%+v err=%v\n", csumRep, err)
+		return 1
+	}
+	stAfter, _ := os.Stat(incPath)
+	if stBefore == nil || stAfter == nil || stAfter.Size() >= stBefore.Size() {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test expected incremental_vacuum to shrink file (%v -> %v)\n", stBefore, stAfter)
+		return 1
+	}
 
 	rep, err := sqlite.InspectFile(dbPath)
 	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 || len(rep.Stat1Entries) == 0 || len(rep.Stat4Entries) == 0 {
@@ -528,12 +649,17 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 
 	cliIntegrity := "skipped"
 	if bin, berr := exec.LookPath("sqlite3"); berr == nil {
-		for _, p := range []string{dbPath, archivePath, snapshotPath} {
+		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath} {
 			out, cerr := exec.Command(bin, p, "PRAGMA integrity_check;").CombinedOutput()
 			if cerr != nil || strings.TrimSpace(string(out)) != "ok" {
 				fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 integrity_check (%s) FAILED: %v (%s)\n", p, cerr, string(out))
 				return 1
 			}
+		}
+		jbOut, jbErr := exec.Command(bin, dbPath, "SELECT json_valid(doc_bin, 4), json_extract(doc_bin, '$.desk') FROM treasury_jsonb_docs WHERE id = 1;").CombinedOutput()
+		if jbErr != nil || strings.TrimSpace(string(jbOut)) != "1|FX-G10" {
+			fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 JSONB interop FAILED: %v (%s)\n", jbErr, string(jbOut))
+			return 1
 		}
 		cliIntegrity = "ok"
 	}

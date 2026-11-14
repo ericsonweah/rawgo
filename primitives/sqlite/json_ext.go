@@ -286,6 +286,9 @@ func valueToJSONNode(v Value) (*jsonNode, error) {
 		}
 		return &jsonNode{kind: jnString, sval: v.Text()}, nil
 	case KindBlob:
+		if n, err := decodeJSONBNode(v.blob); err == nil {
+			return n, nil
+		}
 		return nil, fmt.Errorf("%w: JSON cannot hold BLOB values", ErrTypeMismatch)
 	default:
 		return &jsonNode{kind: jnNull}, nil
@@ -756,6 +759,9 @@ func evalJSONArrow(lv, rv Value, asSQL bool) (Value, error) {
 	if lv.IsNull() || rv.IsNull() {
 		return NullValue(), nil
 	}
+	if lv.Kind() == KindBlob {
+		return evalJSONArrowBlob(lv.blob, rv, asSQL)
+	}
 	if lv.Kind() != KindText {
 		return NullValue(), nil
 	}
@@ -808,6 +814,13 @@ func evalJSONScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		if v.IsNull() {
 			return NullValue(), nil
 		}
+		if v.Kind() == KindBlob {
+			txt, err := DecodeJSONB(v.blob)
+			if err != nil {
+				return Value{}, err
+			}
+			return jsonTextValue(txt), nil
+		}
 		if v.Kind() != KindText {
 			return Value{}, fmt.Errorf("%w: json() argument must be JSON text", ErrTypeMismatch)
 		}
@@ -818,24 +831,7 @@ func evalJSONScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		return jsonTextValue(marshalJSONNode(node)), nil
 
 	case "JSON_VALID":
-		if len(fc.Args) < 1 || len(fc.Args) > 2 {
-			return Value{}, fmt.Errorf("%w: json_valid() expects 1 or 2 arguments", ErrSyntax)
-		}
-		v, err := evalExpr(ec, fc.Args[0])
-		if err != nil {
-			return Value{}, err
-		}
-		if v.IsNull() {
-			return NullValue(), nil
-		}
-		if v.Kind() != KindText {
-			return IntValue(0), nil
-		}
-		trimmed := strings.TrimSpace(v.Text())
-		if trimmed != "" && json.Valid([]byte(trimmed)) {
-			return IntValue(1), nil
-		}
-		return IntValue(0), nil
+		return evalJSONValidWithFlags(ec, fc)
 
 	case "JSON_TYPE":
 		if len(fc.Args) < 1 || len(fc.Args) > 2 {
@@ -847,6 +843,38 @@ func evalJSONScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		}
 		if v.IsNull() {
 			return NullValue(), nil
+		}
+		if v.Kind() == KindBlob {
+			if len(fc.Args) == 1 {
+				hdrLen, elemType, payloadLen, ok := readJSONBHeader(v.blob)
+				if !ok || hdrLen+payloadLen != len(v.blob) {
+					return Value{}, fmt.Errorf("%w: malformed JSONB", ErrTypeMismatch)
+				}
+				return TextValue(jsonbTypeString(elemType)), nil
+			}
+			pv, err := evalExpr(ec, fc.Args[1])
+			if err != nil {
+				return Value{}, err
+			}
+			if pv.IsNull() {
+				return NullValue(), nil
+			}
+			steps, err := parseJSONPath(pv.AsString())
+			if err != nil {
+				return Value{}, err
+			}
+			elem, found, err := lookupJSONBPath(v.blob, steps)
+			if err != nil {
+				return Value{}, err
+			}
+			if !found {
+				return NullValue(), nil
+			}
+			_, elemType, _, ok := readJSONBHeader(elem)
+			if !ok {
+				return Value{}, fmt.Errorf("%w: malformed JSONB", ErrTypeMismatch)
+			}
+			return TextValue(jsonbTypeString(elemType)), nil
 		}
 		if v.Kind() != KindText {
 			return Value{}, fmt.Errorf("%w: malformed JSON", ErrTypeMismatch)
@@ -885,6 +913,59 @@ func evalJSONScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		}
 		if v.IsNull() {
 			return NullValue(), nil
+		}
+		if v.Kind() == KindBlob {
+			if len(fc.Args) == 2 {
+				pv, err := evalExpr(ec, fc.Args[1])
+				if err != nil {
+					return Value{}, err
+				}
+				if pv.IsNull() {
+					return NullValue(), nil
+				}
+				steps, err := parseJSONPath(pv.AsString())
+				if err != nil {
+					return Value{}, err
+				}
+				elem, found, err := lookupJSONBPath(v.blob, steps)
+				if err != nil {
+					return Value{}, err
+				}
+				if !found {
+					return NullValue(), nil
+				}
+				return jsonbElemToSQLValue(elem, false)
+			}
+			var arrPayload []byte
+			for _, pa := range fc.Args[1:] {
+				pv, err := evalExpr(ec, pa)
+				if err != nil {
+					return Value{}, err
+				}
+				if pv.IsNull() {
+					return NullValue(), nil
+				}
+				steps, err := parseJSONPath(pv.AsString())
+				if err != nil {
+					return Value{}, err
+				}
+				elem, found, err := lookupJSONBPath(v.blob, steps)
+				if err != nil {
+					return Value{}, err
+				}
+				if !found {
+					arrPayload = appendJSONBHeader(arrPayload, jsonbNull, 0)
+				} else {
+					arrPayload = append(arrPayload, elem...)
+				}
+			}
+			arrBlob := appendJSONBHeader(make([]byte, 0, 9+len(arrPayload)), jsonbArray, len(arrPayload))
+			arrBlob = append(arrBlob, arrPayload...)
+			txt, err := DecodeJSONB(arrBlob)
+			if err != nil {
+				return Value{}, err
+			}
+			return jsonTextValue(txt), nil
 		}
 		if v.Kind() != KindText {
 			return Value{}, fmt.Errorf("%w: malformed JSON", ErrTypeMismatch)
@@ -984,6 +1065,49 @@ func evalJSONScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		if v.IsNull() {
 			return NullValue(), nil
 		}
+		if v.Kind() == KindBlob {
+			elem := v.blob
+			if len(fc.Args) == 2 {
+				pv, err := evalExpr(ec, fc.Args[1])
+				if err != nil {
+					return Value{}, err
+				}
+				if pv.IsNull() {
+					return NullValue(), nil
+				}
+				steps, err := parseJSONPath(pv.AsString())
+				if err != nil {
+					return Value{}, err
+				}
+				var found bool
+				elem, found, err = lookupJSONBPath(v.blob, steps)
+				if err != nil {
+					return Value{}, err
+				}
+				if !found {
+					return IntValue(0), nil
+				}
+			}
+			hdrLen, elemType, payloadLen, ok := readJSONBHeader(elem)
+			if !ok || hdrLen+payloadLen != len(elem) {
+				return Value{}, fmt.Errorf("%w: malformed JSONB", ErrTypeMismatch)
+			}
+			if elemType != jsonbArray {
+				return IntValue(0), nil
+			}
+			payload := elem[hdrLen : hdrLen+payloadLen]
+			pos := 0
+			count := int64(0)
+			for pos < len(payload) {
+				cHdr, _, cLen, ok := readJSONBHeader(payload[pos:])
+				if !ok {
+					return Value{}, fmt.Errorf("%w: malformed JSONB array", ErrTypeMismatch)
+				}
+				count++
+				pos += cHdr + cLen
+			}
+			return IntValue(count), nil
+		}
 		if v.Kind() != KindText {
 			return Value{}, fmt.Errorf("%w: malformed JSON", ErrTypeMismatch)
 		}
@@ -1040,10 +1164,7 @@ func evalJSONScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		if v.IsNull() {
 			return NullValue(), nil
 		}
-		if v.Kind() != KindText {
-			return Value{}, fmt.Errorf("%w: malformed JSON", ErrTypeMismatch)
-		}
-		root, err := parseJSONNode(v.Text())
+		root, err := parseAnyJSONInputToNode(v)
 		if err != nil {
 			return Value{}, err
 		}
@@ -1088,10 +1209,7 @@ func evalJSONScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		if v.IsNull() {
 			return NullValue(), nil
 		}
-		if v.Kind() != KindText {
-			return Value{}, fmt.Errorf("%w: malformed JSON", ErrTypeMismatch)
-		}
-		root, err := parseJSONNode(v.Text())
+		root, err := parseAnyJSONInputToNode(v)
 		if err != nil {
 			return Value{}, err
 		}
@@ -1236,10 +1354,7 @@ func evalJSONTableFuncRows(outerEC *evalContext, ref TableRef) ([]rowSlice, erro
 	if docVal.IsNull() {
 		return nil, nil
 	}
-	if docVal.Kind() != KindText {
-		return nil, fmt.Errorf("%w: malformed JSON", ErrTypeMismatch)
-	}
-	rootNode, err := parseJSONNode(docVal.Text())
+	rootNode, err := parseAnyJSONInputToNode(docVal)
 	if err != nil {
 		return nil, err
 	}
