@@ -67,8 +67,12 @@ type HybridScoreBreakdown struct {
 
 // LastHybridScores returns the per-record HybridScoreBreakdown map from the most recent SearchHybrid execution.
 func (mq *ModelQuery[T]) LastHybridScores() map[string]HybridScoreBreakdown {
-	out := make(map[string]HybridScoreBreakdown, len(mq.lastHybridScores))
-	for k, v := range mq.lastHybridScores {
+	src := mq.lastHybridScores
+	if mq.hybridScoresPtr != nil && len(*mq.hybridScoresPtr) > 0 {
+		src = *mq.hybridScoresPtr
+	}
+	out := make(map[string]HybridScoreBreakdown, len(src))
+	for k, v := range src {
 		out[k] = v
 	}
 	return out
@@ -103,6 +107,9 @@ func (mq *ModelQuery[T]) SearchVector(embedding []float32, vectorColumn string, 
 // SearchHybrid executes a declarative hybrid search combining Okapi BM25F + positional phrase matching
 // and vector similarity via Reciprocal Rank Fusion (RRF), while preserving Multi-Tenant RLS and Eloquent predicates.
 func (mq *ModelQuery[T]) SearchHybrid(ctx context.Context, query string, embedding []float32, opts ...HybridSearchScopeOptions) *ModelQuery[T] {
+	mq = mq.cow()
+	var holder map[string]HybridScoreBreakdown
+	mq.hybridScoresPtr = &holder
 	if ctx != nil {
 		if activeTenant := CurrentTenantID(ctx); activeTenant != "" && mq.tenantID == "" && !IsRLSBypassed(ctx) {
 			mq.tenantID = activeTenant
@@ -341,6 +348,9 @@ func (mq *ModelQuery[T]) SearchHybrid(ctx context.Context, query string, embeddi
 		}
 
 		mq.lastHybridScores = scoresByID
+		if mq.hybridScoresPtr != nil {
+			*mq.hybridScoresPtr = scoresByID
+		}
 		out := make([]Record, len(matched))
 		for i, m := range matched {
 			out[i] = all[m.idx]

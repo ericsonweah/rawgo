@@ -383,7 +383,7 @@ func (e *Engine) beginReadOnlyTx(ctx context.Context, callerID uint64) error {
 
 func isReadOnlyStatement(stmt Statement) bool {
 	switch s := stmt.(type) {
-	case *SelectStmt:
+	case *SelectStmt, *ExplainStmt:
 		return true
 	case *PragmaStmt:
 		up := strings.ToUpper(s.Name)
@@ -848,8 +848,17 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 	case *DetachStmt:
 		return e.execDetach(s)
 
+	case *AnalyzeStmt:
+		return e.execAnalyzeStmt(ctx, s)
+
+	case *VacuumStmt:
+		return e.execVacuumStmt(ctx, s, params)
+
 	case *SelectStmt:
 		return e.execSelectInternal(ctx, s, params)
+
+	case *ExplainStmt:
+		return e.execExplain(ctx, s, params)
 
 	case *PragmaStmt:
 		if strings.EqualFold(s.Name, "database_list") {

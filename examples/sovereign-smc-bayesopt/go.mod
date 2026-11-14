@@ -5,11 +5,11 @@ go 1.27
 require (
 	github.com/ericsonweah/rawgo/primitives/anomaly v0.0.0
 	github.com/ericsonweah/rawgo/primitives/gp v0.0.0
-	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/opt v0.0.0
 	github.com/ericsonweah/rawgo/primitives/particlefilter v0.0.0
-	github.com/ericsonweah/rawgo/primitives/router v0.0.0
-	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
 replace (

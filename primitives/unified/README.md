@@ -156,6 +156,46 @@ srv, err := unified.NewServer(cfg)
 
 ---
 
+## Compute Isolation, Preemptive Worker Supervision & Control-Plane Fairness
+
+`primitives/unified` provides two complementary, zero-dependency execution isolation layers so interactive HTTP, WebSocket, TCP, and UDP traffic stays low-latency under heavy compute or untrusted workloads:
+
+### 1. In-Process Cooperative CPU Budget (`CPUExecutionBudget`)
+- **`NewCPUExecutionBudget(CPUExecutionConfig)` / `srv.ExecuteCPU(ctx, fn)`**: Enforces bounded concurrency (`MaxConcurrent`, defaulting to `max(GOMAXPROCS-1, 1)`), bounded admission queues (`MaxQueued`), and `QueueTimeout` (`ErrCPUExecutionOverloaded`) without spawning idle goroutines on construction.
+- **Scope boundary**: Because the Go runtime does not forcibly terminate arbitrary in-process goroutines mid-instruction, functions inside `CPUExecutionBudget` must check `ctx.Err()` cooperatively at periodic checkpoints.
+
+### 2. Out-of-Process Preemptive Supervision (`SubprocessExecutionPool`)
+- **`NewSubprocessExecutionPool(SubprocessPoolConfig)`**: Isolates non-cooperative loops (`for {}`), untrusted inputs, or memory-heavy jobs inside a bounded pool of warm child OS processes (`os/exec.Cmd` with `CGO_ENABLED=0` Go stdlib only). Zero processes or goroutines are spawned on import or construction; workers spawn only after explicit `Start(ctx)` and are deterministically terminated and reaped on `Shutdown(ctx)` / `Close()`.
+- **Binary Wire Protocol & Self-Exec Worker Helper (`RunSubprocessWorkerLoop`)**: Communicates over child `stdin`/`stdout` using length-prefixed `RWKP` frames (`[4B "RWKP"][1B msgType][4B big-endian payloadLen][payload]`), enforcing `MaxPayloadBytes` (default `8 MiB`) *before* buffer allocation (`ErrSubprocessPayloadTooLarge`). Any Go binary can act as a warm worker via `RunSubprocessWorkerLoop(os.Stdin, os.Stdout, maxPayload, handler)`.
+- **Preemptive OS Kill, Crash Recovery & Deterministic Recycling**:
+  - **Preemptive Wall-Clock Kill**: If `TaskTimeout` (default `5s`) or `ctx.Done()` fires while a child is wedged in a 100% non-cooperative loop, `Execute` sends `os.Interrupt` -> waits `GracePeriod` (default `100ms`) -> issues uncatchable `Process.Kill()` (`SIGKILL`), reaps `cmd.Wait()` with zero zombie processes, increments `TimedOutTasks` & `KilledWorkers`, warms a clean replacement worker, and returns `ErrSubprocessTaskTimedOut` (or `ctx.Err()`).
+  - **Crash Recovery & Bounded Diagnostics**: Captures up to `4 KiB` of trailing worker `stderr` in a fixed ring buffer (`LastWorkerStderr()`), increments `CrashedWorkers` on unexpected exit, and automatically replaces broken workers.
+  - **Heap-Drift Recycling & Secret Isolation**: `MaxTasksPerWorker` cleanly closes worker `stdin`, reaps the child, increments `RecycledWorkers`, and rotates in a fresh process; `MinimalEnv: true` (default in `DefaultSubprocessPoolConfig`) strips inherited host credentials unless allowlisted.
+  - **HTTP Ergonomics (`NewSubprocessHandler`, `pool.HTTPMiddleware()`)**: Automatically maps `ErrSubprocessOverloaded` -> `429 Too Many Requests` (`Retry-After: 1`), `ErrSubprocessPayloadTooLarge` -> `413 Request Entity Too Large`, and `ErrSubprocessTaskTimedOut` -> `504 Gateway Timeout`.
+
+```go
+poolCfg := unified.DefaultSubprocessPoolConfig(os.Args[0], "--worker")
+poolCfg.MaxWorkers = 2
+poolCfg.TaskTimeout = 2 * time.Second
+poolCfg.MaxTasksPerWorker = 1000
+
+pool, err := unified.NewSubprocessExecutionPool(poolCfg) // 0 processes spawned here
+if err != nil {
+	panic(err)
+}
+if err := pool.Start(ctx); err != nil { // spawns warm worker(s) explicitly
+	panic(err)
+}
+defer pool.Shutdown(ctx)
+
+srv.HTTP().Post("/compute/transform", unified.NewSubprocessHandler(pool, "transform"))
+```
+
+### 3. Streaming Body & Frame Bounds
+- HTTP uploads (`uhttp`), WebSocket messages (`uws`), framed TCP streams (`utcp`), and reassembled UDP datagrams (`uudp`) enforce strict byte and buffer ceilings without buffering multi-megabyte streams unboundedly in RAM. Shared `host:port` operation binds one `net.Listener` (TCP) and one `net.PacketConn` (UDP) on the same numeric port—never a single physical OS socket.
+
+---
+
 ## Native Go Interoperability & Extension Points
 
 - **Mount any `http.Handler`**:

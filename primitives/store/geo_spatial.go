@@ -504,6 +504,7 @@ func (mq *ModelQuery[T]) extractRecordGeoPoint(r Record, column string) (GeoPoin
 // WhereWithinRadius filters records whose `db:"geo"` column lies within radiusMeters (Haversine great-circle distance)
 // of (lat, lon), applying a fast bounding-box pre-filter before exact geodesic evaluation.
 func (mq *ModelQuery[T]) WhereWithinRadius(column string, lat, lon, radiusMeters float64) *ModelQuery[T] {
+	mq = mq.cow()
 	minLat, minLon, maxLat, maxLon := StoreBoundingBoxForRadius(lat, lon, radiusMeters)
 	mq.predicates = append(mq.predicates, func(r Record) bool {
 		if radiusMeters < 0 {
@@ -521,9 +522,10 @@ func (mq *ModelQuery[T]) WhereWithinRadius(column string, lat, lon, radiusMeters
 	return mq
 }
 
-// WhereWithinVincentyRadius filters records whose `db:"geo"` column lies within radiusMeters (WGS-84 Vincenty ellipsoidal distance)
+// WhereWithinVincentyRadius filters records whose db:"geo" column lies within radiusMeters (WGS-84 Vincenty ellipsoidal distance)
 // of (lat, lon), applying a bounding-box pre-filter before exact ellipsoidal evaluation.
 func (mq *ModelQuery[T]) WhereWithinVincentyRadius(column string, lat, lon, radiusMeters float64) *ModelQuery[T] {
+	mq = mq.cow()
 	// Pad bounding box by 0.5% to account for ellipsoidal oblateness vs mean spherical radius.
 	minLat, minLon, maxLat, maxLon := StoreBoundingBoxForRadius(lat, lon, radiusMeters*1.005)
 	mq.predicates = append(mq.predicates, func(r Record) bool {
@@ -542,8 +544,9 @@ func (mq *ModelQuery[T]) WhereWithinVincentyRadius(column string, lat, lon, radi
 	return mq
 }
 
-// WhereWithinBBox filters records whose `db:"geo"` column lies within the bounding box [minLat, maxLat] x [minLon, maxLon].
+// WhereWithinBBox filters records whose db:"geo" column lies within the bounding box [minLat, maxLat] x [minLon, maxLon].
 func (mq *ModelQuery[T]) WhereWithinBBox(column string, minLat, minLon, maxLat, maxLon float64) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.predicates = append(mq.predicates, func(r Record) bool {
 		pt, ok := mq.extractRecordGeoPoint(r, column)
 		if !ok {
@@ -554,9 +557,10 @@ func (mq *ModelQuery[T]) WhereWithinBBox(column string, minLat, minLon, maxLat, 
 	return mq
 }
 
-// WhereInPolygon filters records whose `db:"geo"` column lies inside or on the boundary of polygon
+// WhereInPolygon filters records whose db:"geo" column lies inside or on the boundary of polygon
 // (where each vertex is [2]float64{lat, lon}), using a bounding-box pre-filter and ray-casting containment.
 func (mq *ModelQuery[T]) WhereInPolygon(column string, polygon [][2]float64) *ModelQuery[T] {
+	mq = mq.cow()
 	ring := make([][2]float64, len(polygon))
 	copy(ring, polygon)
 	minLat, minLon := 90.0, 180.0
@@ -593,6 +597,7 @@ func (mq *ModelQuery[T]) WhereInPolygon(column string, polygon [][2]float64) *Mo
 
 // WhereGeohashPrefix filters records whose geohash (stored or computed from column) starts with prefix.
 func (mq *ModelQuery[T]) WhereGeohashPrefix(column, prefix string) *ModelQuery[T] {
+	mq = mq.cow()
 	cleanPrefix := strings.ToLower(strings.TrimSpace(prefix))
 	mq.predicates = append(mq.predicates, func(r Record) bool {
 		if cleanPrefix == "" {
@@ -617,6 +622,7 @@ func (mq *ModelQuery[T]) WhereGeohashPrefix(column, prefix string) *ModelQuery[T
 
 // OrderByDistance sorts matching models by geodesic distance from (lat, lon) ascending (or descending if desc[0] == true).
 func (mq *ModelQuery[T]) OrderByDistance(column string, lat, lon float64, desc ...bool) *ModelQuery[T] {
+	mq = mq.cow()
 	isDesc := len(desc) > 0 && desc[0]
 	mq.customRecordSorter = func(a, b Record) bool {
 		ptA, okA := mq.extractRecordGeoPoint(a, column)

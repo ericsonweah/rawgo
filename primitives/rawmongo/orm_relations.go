@@ -7,9 +7,59 @@ import (
 	"strings"
 )
 
+// DefaultRelationBatchSize is the default maximum number of keys included in a single `$in`
+// relationship preload query before chunking into additional batches.
+const DefaultRelationBatchSize = 500
+
+type relationLoadOptions struct {
+	withTrashed bool
+	batchSize   int
+}
+
+func (o relationLoadOptions) effectiveBatchSize() int {
+	if o.batchSize <= 0 {
+		return DefaultRelationBatchSize
+	}
+	return o.batchSize
+}
+
+func chunkAnySlice(items []any, chunkSize int) [][]any {
+	if len(items) == 0 {
+		return nil
+	}
+	if chunkSize <= 0 || len(items) <= chunkSize {
+		return [][]any{items}
+	}
+	numChunks := (len(items) + chunkSize - 1) / chunkSize
+	out := make([][]any, 0, numChunks)
+	for start := 0; start < len(items); start += chunkSize {
+		end := start + chunkSize
+		if end > len(items) {
+			end = len(items)
+		}
+		out = append(out, items[start:end])
+	}
+	return out
+}
+
 // LoadRelations lazily/on-demand resolves one or more relationships on a model pointer (*T),
 // slice of models ([]T), or slice of model pointers ([]*T) using batched N+1-free queries.
 func LoadRelations[T any](ctx context.Context, db *Database, target any, relations ...string) error {
+	return loadRelationsTarget[T](ctx, db, target, relationLoadOptions{
+		withTrashed: false,
+		batchSize:   DefaultRelationBatchSize,
+	}, relations...)
+}
+
+// LoadRelationsWithTrashed resolves one or more relationships including soft-deleted target models.
+func LoadRelationsWithTrashed[T any](ctx context.Context, db *Database, target any, relations ...string) error {
+	return loadRelationsTarget[T](ctx, db, target, relationLoadOptions{
+		withTrashed: true,
+		batchSize:   DefaultRelationBatchSize,
+	}, relations...)
+}
+
+func loadRelationsTarget[T any](ctx context.Context, db *Database, target any, opts relationLoadOptions, relations ...string) error {
 	if db == nil || target == nil || len(relations) == 0 {
 		return nil
 	}
@@ -30,6 +80,8 @@ func LoadRelations[T any](ctx context.Context, db *Database, target any, relatio
 		return ErrNilDecodeTarget
 	}
 
+	preloadCtx := withPreloadContext(ctx)
+
 	// Case 1: *T (single model pointer)
 	if rv.Kind() == reflect.Pointer && rv.Elem().Kind() == reflect.Struct {
 		elem := rv.Elem()
@@ -37,7 +89,7 @@ func LoadRelations[T any](ctx context.Context, db *Database, target any, relatio
 		if err != nil {
 			return err
 		}
-		return loadRelationsReflect(ctx, db, meta, []reflect.Value{elem}, relList)
+		return loadRelationsReflect(preloadCtx, db, meta, []reflect.Value{elem}, relList, opts)
 	}
 
 	// Case 2: *[]T or *[]*T
@@ -68,10 +120,17 @@ func LoadRelations[T any](ctx context.Context, db *Database, target any, relatio
 				vals = append(vals, el)
 			}
 		}
-		return loadRelationsReflect(ctx, db, meta, vals, relList)
+		return loadRelationsReflect(preloadCtx, db, meta, vals, relList, opts)
 	}
 
 	return fmt.Errorf("%w: unsupported target %T for LoadRelations", ErrInvalidRelationship, target)
+}
+
+func (mq *ModelQuery[T]) effectivePreloadBatchSize() int {
+	if mq == nil || mq.preloadBatchSize <= 0 {
+		return DefaultRelationBatchSize
+	}
+	return mq.preloadBatchSize
 }
 
 func (mq *ModelQuery[T]) eagerLoadRelations(ctx context.Context, items []T) error {
@@ -82,10 +141,21 @@ func (mq *ModelQuery[T]) eagerLoadRelations(ctx context.Context, items []T) erro
 	for i := range items {
 		vals[i] = reflect.ValueOf(&items[i]).Elem()
 	}
-	return loadRelationsReflect(ctx, mq.db, mq.meta, vals, mq.preloads)
+	preloadCtx := withPreloadContext(mq.effectiveContext(ctx))
+	return loadRelationsReflect(preloadCtx, mq.db, mq.meta, vals, mq.preloads, relationLoadOptions{
+		withTrashed: mq.withTrashed,
+		batchSize:   mq.effectivePreloadBatchSize(),
+	})
 }
 
-func loadRelationsReflect(ctx context.Context, db *Database, parentMeta *modelMeta, parents []reflect.Value, relations []string) error {
+func loadRelationsReflect(
+	ctx context.Context,
+	db *Database,
+	parentMeta *modelMeta,
+	parents []reflect.Value,
+	relations []string,
+	opts relationLoadOptions,
+) error {
 	if len(parents) == 0 || len(relations) == 0 || parentMeta == nil {
 		return nil
 	}
@@ -139,15 +209,15 @@ func loadRelationsReflect(ctx context.Context, db *Database, parentMeta *modelMe
 
 		switch relField.RelKind {
 		case relHasOne, relHasMany:
-			if err := loadHasOneOrMany(ctx, db, parentMeta, parents, relField, targetMeta, targetColl, isSlice, elemIsPtr); err != nil {
+			if err := loadHasOneOrMany(ctx, db, parentMeta, parents, relName, relField, targetMeta, targetColl, isSlice, elemIsPtr, opts); err != nil {
 				return err
 			}
 		case relBelongsTo:
-			if err := loadBelongsTo(ctx, db, parentMeta, parents, relField, targetMeta, targetColl, elemIsPtr); err != nil {
+			if err := loadBelongsTo(ctx, db, parentMeta, parents, relName, relField, targetMeta, targetColl, elemIsPtr, opts); err != nil {
 				return err
 			}
 		case relManyToMany:
-			if err := loadManyToMany(ctx, db, parentMeta, parents, relField, targetMeta, targetColl, elemIsPtr); err != nil {
+			if err := loadManyToMany(ctx, db, parentMeta, parents, relName, relField, targetMeta, targetColl, elemIsPtr, opts); err != nil {
 				return err
 			}
 		}
@@ -187,7 +257,7 @@ func loadRelationsReflect(ctx context.Context, db *Database, parentMeta *modelMe
 				}
 			}
 			if len(childVals) > 0 {
-				if err := loadRelationsReflect(ctx, db, targetMeta, childVals, subs); err != nil {
+				if err := loadRelationsReflect(ctx, db, targetMeta, childVals, subs, opts); err != nil {
 					return err
 				}
 			}
@@ -250,11 +320,13 @@ func loadHasOneOrMany(
 	db *Database,
 	parentMeta *modelMeta,
 	parents []reflect.Value,
+	relName string,
 	relField *modelFieldMeta,
 	targetMeta *modelMeta,
 	targetColl string,
 	isSlice bool,
 	elemIsPtr bool,
+	opts relationLoadOptions,
 ) error {
 	localKey := relField.LocalKey
 	if localKey == "" {
@@ -292,37 +364,63 @@ func loadHasOneOrMany(
 		}
 	}
 	if len(keys) == 0 {
+		recordRelationSummary(ctx, RelationLoadSummary{
+			Relation:         relName,
+			Kind:             string(relField.RelKind),
+			TargetCollection: targetColl,
+			KeyCount:         0,
+			BatchCount:       0,
+			LoadedCount:      0,
+			WithTrashed:      opts.withTrashed,
+		})
 		return nil
 	}
 
-	filter := D{{Key: targetFKField.BSONName, Value: D{{Key: "$in", Value: keys}}}}
-	if targetMeta.SoftDeleteField != nil {
-		filter = append(filter, E{Key: targetMeta.SoftDeleteField.BSONName, Value: Null{}})
-	}
-
-	cur, err := db.Collection(targetColl).Find(ctx, filter)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = cur.Close(ctx) }()
-
 	grouped := make(map[string][]reflect.Value)
-	for cur.Next(ctx) {
-		childPtr := reflect.New(targetMeta.StructType)
-		if err := cur.Decode(childPtr.Interface()); err != nil {
+	chunks := chunkAnySlice(keys, opts.effectiveBatchSize())
+	loadedCount := 0
+
+	for _, chunk := range chunks {
+		filter := D{{Key: targetFKField.BSONName, Value: D{{Key: "$in", Value: chunk}}}}
+		if targetMeta.SoftDeleteField != nil && !opts.withTrashed {
+			filter = append(filter, E{Key: targetMeta.SoftDeleteField.BSONName, Value: Null{}})
+		}
+
+		cur, err := db.Collection(targetColl).Find(ctx, filter)
+		if err != nil {
 			return err
 		}
-		childElem := childPtr.Elem()
-		fkv, ok := fieldByIndexRead(childElem, targetFKField.Index)
-		if !ok || fkv.IsZero() {
-			continue
+		for cur.Next(ctx) {
+			childPtr := reflect.New(targetMeta.StructType)
+			if err := cur.Decode(childPtr.Interface()); err != nil {
+				_ = cur.Close(ctx)
+				return err
+			}
+			loadedCount++
+			childElem := childPtr.Elem()
+			fkv, ok := fieldByIndexRead(childElem, targetFKField.Index)
+			if !ok || fkv.IsZero() {
+				continue
+			}
+			kStr := relationKeyString(fkv)
+			grouped[kStr] = append(grouped[kStr], childElem)
 		}
-		kStr := relationKeyString(fkv)
-		grouped[kStr] = append(grouped[kStr], childElem)
+		if err := cur.Err(); err != nil {
+			_ = cur.Close(ctx)
+			return err
+		}
+		_ = cur.Close(ctx)
 	}
-	if err := cur.Err(); err != nil {
-		return err
-	}
+
+	recordRelationSummary(ctx, RelationLoadSummary{
+		Relation:         relName,
+		Kind:             string(relField.RelKind),
+		TargetCollection: targetColl,
+		KeyCount:         len(keys),
+		BatchCount:       len(chunks),
+		LoadedCount:      loadedCount,
+		WithTrashed:      opts.withTrashed,
+	})
 
 	for _, pv := range parents {
 		kv, ok := fieldByIndexRead(pv, parentKeyField.Index)
@@ -366,10 +464,12 @@ func loadBelongsTo(
 	db *Database,
 	parentMeta *modelMeta,
 	parents []reflect.Value,
+	relName string,
 	relField *modelFieldMeta,
 	targetMeta *modelMeta,
 	targetColl string,
 	elemIsPtr bool,
+	opts relationLoadOptions,
 ) error {
 	foreignKey := relField.ForeignKey
 	if foreignKey == "" {
@@ -412,36 +512,62 @@ func loadBelongsTo(
 		}
 	}
 	if len(keys) == 0 {
+		recordRelationSummary(ctx, RelationLoadSummary{
+			Relation:         relName,
+			Kind:             string(relField.RelKind),
+			TargetCollection: targetColl,
+			KeyCount:         0,
+			BatchCount:       0,
+			LoadedCount:      0,
+			WithTrashed:      opts.withTrashed,
+		})
 		return nil
 	}
 
-	filter := D{{Key: targetOwnerField.BSONName, Value: D{{Key: "$in", Value: keys}}}}
-	if targetMeta.SoftDeleteField != nil {
-		filter = append(filter, E{Key: targetMeta.SoftDeleteField.BSONName, Value: Null{}})
-	}
+	byKey := make(map[string]reflect.Value, len(keys))
+	chunks := chunkAnySlice(keys, opts.effectiveBatchSize())
+	loadedCount := 0
 
-	cur, err := db.Collection(targetColl).Find(ctx, filter)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = cur.Close(ctx) }()
+	for _, chunk := range chunks {
+		filter := D{{Key: targetOwnerField.BSONName, Value: D{{Key: "$in", Value: chunk}}}}
+		if targetMeta.SoftDeleteField != nil && !opts.withTrashed {
+			filter = append(filter, E{Key: targetMeta.SoftDeleteField.BSONName, Value: Null{}})
+		}
 
-	byKey := make(map[string]reflect.Value)
-	for cur.Next(ctx) {
-		targetPtr := reflect.New(targetMeta.StructType)
-		if err := cur.Decode(targetPtr.Interface()); err != nil {
+		cur, err := db.Collection(targetColl).Find(ctx, filter)
+		if err != nil {
 			return err
 		}
-		targetElem := targetPtr.Elem()
-		okv, ok := fieldByIndexRead(targetElem, targetOwnerField.Index)
-		if !ok || okv.IsZero() {
-			continue
+		for cur.Next(ctx) {
+			targetPtr := reflect.New(targetMeta.StructType)
+			if err := cur.Decode(targetPtr.Interface()); err != nil {
+				_ = cur.Close(ctx)
+				return err
+			}
+			loadedCount++
+			targetElem := targetPtr.Elem()
+			okv, ok := fieldByIndexRead(targetElem, targetOwnerField.Index)
+			if !ok || okv.IsZero() {
+				continue
+			}
+			byKey[relationKeyString(okv)] = targetElem
 		}
-		byKey[relationKeyString(okv)] = targetElem
+		if err := cur.Err(); err != nil {
+			_ = cur.Close(ctx)
+			return err
+		}
+		_ = cur.Close(ctx)
 	}
-	if err := cur.Err(); err != nil {
-		return err
-	}
+
+	recordRelationSummary(ctx, RelationLoadSummary{
+		Relation:         relName,
+		Kind:             string(relField.RelKind),
+		TargetCollection: targetColl,
+		KeyCount:         len(keys),
+		BatchCount:       len(chunks),
+		LoadedCount:      loadedCount,
+		WithTrashed:      opts.withTrashed,
+	})
 
 	for _, pv := range parents {
 		dest := fieldByIndexAlloc(pv, relField.Index)
@@ -475,10 +601,12 @@ func loadManyToMany(
 	db *Database,
 	parentMeta *modelMeta,
 	parents []reflect.Value,
+	relName string,
 	relField *modelFieldMeta,
 	targetMeta *modelMeta,
 	targetColl string,
 	elemIsPtr bool,
+	opts relationLoadOptions,
 ) error {
 	// Determine if parent holds an array of reference IDs (Pattern A, idiomatic MongoDB)
 	// or if target documents hold an array of parent IDs (Pattern B).
@@ -535,22 +663,25 @@ func loadManyToMany(
 		}
 
 		byKey := make(map[string]reflect.Value, len(allKeys))
-		if len(allKeys) > 0 {
-			filter := D{{Key: targetKeyField.BSONName, Value: D{{Key: "$in", Value: allKeys}}}}
-			if targetMeta.SoftDeleteField != nil {
+		chunks := chunkAnySlice(allKeys, opts.effectiveBatchSize())
+		loadedCount := 0
+
+		for _, chunk := range chunks {
+			filter := D{{Key: targetKeyField.BSONName, Value: D{{Key: "$in", Value: chunk}}}}
+			if targetMeta.SoftDeleteField != nil && !opts.withTrashed {
 				filter = append(filter, E{Key: targetMeta.SoftDeleteField.BSONName, Value: Null{}})
 			}
 			cur, err := db.Collection(targetColl).Find(ctx, filter)
 			if err != nil {
 				return err
 			}
-			defer func() { _ = cur.Close(ctx) }()
-
 			for cur.Next(ctx) {
 				targetPtr := reflect.New(targetMeta.StructType)
 				if err := cur.Decode(targetPtr.Interface()); err != nil {
+					_ = cur.Close(ctx)
 					return err
 				}
+				loadedCount++
 				targetElem := targetPtr.Elem()
 				tkv, ok := fieldByIndexRead(targetElem, targetKeyField.Index)
 				if !ok || tkv.IsZero() {
@@ -559,9 +690,21 @@ func loadManyToMany(
 				byKey[relationKeyString(tkv)] = targetElem
 			}
 			if err := cur.Err(); err != nil {
+				_ = cur.Close(ctx)
 				return err
 			}
+			_ = cur.Close(ctx)
 		}
+
+		recordRelationSummary(ctx, RelationLoadSummary{
+			Relation:         relName,
+			Kind:             string(relField.RelKind),
+			TargetCollection: targetColl,
+			KeyCount:         len(allKeys),
+			BatchCount:       len(chunks),
+			LoadedCount:      loadedCount,
+			WithTrashed:      opts.withTrashed,
+		})
 
 		for _, pv := range parents {
 			dest := fieldByIndexAlloc(pv, relField.Index)
@@ -622,38 +765,64 @@ func loadManyToMany(
 		}
 	}
 	if len(pKeys) == 0 {
+		recordRelationSummary(ctx, RelationLoadSummary{
+			Relation:         relName,
+			Kind:             string(relField.RelKind),
+			TargetCollection: targetColl,
+			KeyCount:         0,
+			BatchCount:       0,
+			LoadedCount:      0,
+			WithTrashed:      opts.withTrashed,
+		})
 		return nil
 	}
 
-	filter := D{{Key: targetFKSliceField.BSONName, Value: D{{Key: "$in", Value: pKeys}}}}
-	if targetMeta.SoftDeleteField != nil {
-		filter = append(filter, E{Key: targetMeta.SoftDeleteField.BSONName, Value: Null{}})
-	}
-	cur, err := db.Collection(targetColl).Find(ctx, filter)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = cur.Close(ctx) }()
-
 	grouped := make(map[string][]reflect.Value)
-	for cur.Next(ctx) {
-		targetPtr := reflect.New(targetMeta.StructType)
-		if err := cur.Decode(targetPtr.Interface()); err != nil {
+	chunks := chunkAnySlice(pKeys, opts.effectiveBatchSize())
+	loadedCount := 0
+
+	for _, chunk := range chunks {
+		filter := D{{Key: targetFKSliceField.BSONName, Value: D{{Key: "$in", Value: chunk}}}}
+		if targetMeta.SoftDeleteField != nil && !opts.withTrashed {
+			filter = append(filter, E{Key: targetMeta.SoftDeleteField.BSONName, Value: Null{}})
+		}
+		cur, err := db.Collection(targetColl).Find(ctx, filter)
+		if err != nil {
 			return err
 		}
-		targetElem := targetPtr.Elem()
-		fkv, ok := fieldByIndexRead(targetElem, targetFKSliceField.Index)
-		if !ok || fkv.Kind() != reflect.Slice {
-			continue
+		for cur.Next(ctx) {
+			targetPtr := reflect.New(targetMeta.StructType)
+			if err := cur.Decode(targetPtr.Interface()); err != nil {
+				_ = cur.Close(ctx)
+				return err
+			}
+			loadedCount++
+			targetElem := targetPtr.Elem()
+			fkv, ok := fieldByIndexRead(targetElem, targetFKSliceField.Index)
+			if !ok || fkv.Kind() != reflect.Slice {
+				continue
+			}
+			for i := 0; i < fkv.Len(); i++ {
+				kStr := relationKeyString(fkv.Index(i))
+				grouped[kStr] = append(grouped[kStr], targetElem)
+			}
 		}
-		for i := 0; i < fkv.Len(); i++ {
-			kStr := relationKeyString(fkv.Index(i))
-			grouped[kStr] = append(grouped[kStr], targetElem)
+		if err := cur.Err(); err != nil {
+			_ = cur.Close(ctx)
+			return err
 		}
+		_ = cur.Close(ctx)
 	}
-	if err := cur.Err(); err != nil {
-		return err
-	}
+
+	recordRelationSummary(ctx, RelationLoadSummary{
+		Relation:         relName,
+		Kind:             string(relField.RelKind),
+		TargetCollection: targetColl,
+		KeyCount:         len(pKeys),
+		BatchCount:       len(chunks),
+		LoadedCount:      loadedCount,
+		WithTrashed:      opts.withTrashed,
+	})
 
 	for _, pv := range parents {
 		dest := fieldByIndexAlloc(pv, relField.Index)
@@ -681,6 +850,80 @@ func loadManyToMany(
 	return nil
 }
 
+func resolveLookupRelationFields(parentMeta *modelMeta, relField *modelFieldMeta, targetMeta *modelMeta, fromColl string) (localField, foreignField string) {
+	switch relField.RelKind {
+	case relHasOne, relHasMany:
+		localField = relField.LocalKey
+		if localField == "" {
+			if parentMeta.PrimaryField != nil {
+				localField = parentMeta.PrimaryField.BSONName
+			} else {
+				localField = "_id"
+			}
+		} else if fm := resolveParentFieldMeta(parentMeta, localField); fm != nil {
+			localField = fm.BSONName
+		}
+		foreignField = relField.ForeignKey
+		if foreignField == "" {
+			foreignField = singularSnake(parentMeta.CollectionName) + "_id"
+		} else if fm := resolveParentFieldMeta(targetMeta, foreignField); fm != nil {
+			foreignField = fm.BSONName
+		}
+	case relBelongsTo:
+		localField = relField.ForeignKey
+		if localField == "" {
+			c := toSnakeCaseName(relField.StructFieldName) + "_id"
+			if fm := resolveParentFieldMeta(parentMeta, c); fm != nil {
+				localField = fm.BSONName
+			} else {
+				localField = singularSnake(fromColl) + "_id"
+			}
+		} else if fm := resolveParentFieldMeta(parentMeta, localField); fm != nil {
+			localField = fm.BSONName
+		}
+		foreignField = relField.LocalKey
+		if foreignField == "" {
+			if targetMeta.PrimaryField != nil {
+				foreignField = targetMeta.PrimaryField.BSONName
+			} else {
+				foreignField = "_id"
+			}
+		} else if fm := resolveParentFieldMeta(targetMeta, foreignField); fm != nil {
+			foreignField = fm.BSONName
+		}
+	case relManyToMany:
+		refName := relField.ReferencesField
+		if refName == "" {
+			refName = relField.ForeignKey
+		}
+		if refName != "" {
+			if fm := resolveParentFieldMeta(parentMeta, refName); fm != nil {
+				localField = fm.BSONName
+			}
+		}
+		if localField == "" {
+			c1 := singularSnake(toSnakeCaseName(relField.StructFieldName)) + "_ids"
+			if fm := resolveParentFieldMeta(parentMeta, c1); fm != nil {
+				localField = fm.BSONName
+			} else {
+				c2 := singularSnake(fromColl) + "_ids"
+				if fm := resolveParentFieldMeta(parentMeta, c2); fm != nil {
+					localField = fm.BSONName
+				}
+			}
+		}
+		foreignField = relField.LocalKey
+		if foreignField == "" {
+			if targetMeta.PrimaryField != nil {
+				foreignField = targetMeta.PrimaryField.BSONName
+			} else {
+				foreignField = "_id"
+			}
+		}
+	}
+	return localField, foreignField
+}
+
 func (mq *ModelQuery[T]) buildLookupStages() ([]D, error) {
 	if mq.meta == nil || len(mq.lookups) == 0 {
 		return nil, nil
@@ -701,77 +944,8 @@ func (mq *ModelQuery[T]) buildLookupStages() ([]D, error) {
 		}
 		asField := relField.BSONName
 
-		var localField, foreignField string
-		switch relField.RelKind {
-		case relHasOne, relHasMany:
-			localField = relField.LocalKey
-			if localField == "" {
-				if mq.meta.PrimaryField != nil {
-					localField = mq.meta.PrimaryField.BSONName
-				} else {
-					localField = "_id"
-				}
-			} else if fm := resolveParentFieldMeta(mq.meta, localField); fm != nil {
-				localField = fm.BSONName
-			}
-			foreignField = relField.ForeignKey
-			if foreignField == "" {
-				foreignField = singularSnake(mq.meta.CollectionName) + "_id"
-			} else if fm := resolveParentFieldMeta(targetMeta, foreignField); fm != nil {
-				foreignField = fm.BSONName
-			}
-		case relBelongsTo:
-			localField = relField.ForeignKey
-			if localField == "" {
-				c := toSnakeCaseName(relField.StructFieldName) + "_id"
-				if fm := resolveParentFieldMeta(mq.meta, c); fm != nil {
-					localField = fm.BSONName
-				} else {
-					localField = singularSnake(fromColl) + "_id"
-				}
-			} else if fm := resolveParentFieldMeta(mq.meta, localField); fm != nil {
-				localField = fm.BSONName
-			}
-			foreignField = relField.LocalKey
-			if foreignField == "" {
-				if targetMeta.PrimaryField != nil {
-					foreignField = targetMeta.PrimaryField.BSONName
-				} else {
-					foreignField = "_id"
-				}
-			} else if fm := resolveParentFieldMeta(targetMeta, foreignField); fm != nil {
-				foreignField = fm.BSONName
-			}
-		case relManyToMany:
-			refName := relField.ReferencesField
-			if refName == "" {
-				refName = relField.ForeignKey
-			}
-			if refName != "" {
-				if fm := resolveParentFieldMeta(mq.meta, refName); fm != nil {
-					localField = fm.BSONName
-				}
-			}
-			if localField == "" {
-				c1 := singularSnake(toSnakeCaseName(relField.StructFieldName)) + "_ids"
-				if fm := resolveParentFieldMeta(mq.meta, c1); fm != nil {
-					localField = fm.BSONName
-				} else {
-					c2 := singularSnake(fromColl) + "_ids"
-					if fm := resolveParentFieldMeta(mq.meta, c2); fm != nil {
-						localField = fm.BSONName
-					}
-				}
-			}
-			foreignField = relField.LocalKey
-			if foreignField == "" {
-				if targetMeta.PrimaryField != nil {
-					foreignField = targetMeta.PrimaryField.BSONName
-				} else {
-					foreignField = "_id"
-				}
-			}
-		default:
+		localField, foreignField := resolveLookupRelationFields(mq.meta, relField, targetMeta, fromColl)
+		if localField == "" || foreignField == "" {
 			continue
 		}
 

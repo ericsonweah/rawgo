@@ -7,8 +7,8 @@ require (
 	github.com/ericsonweah/rawgo/primitives/gossip v0.2.0
 	github.com/ericsonweah/rawgo/primitives/kolmogorov v0.0.0
 	github.com/ericsonweah/rawgo/primitives/matching v0.0.0
-	github.com/ericsonweah/rawgo/primitives/router v0.0.0
-	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 	github.com/ericsonweah/rawgo/primitives/waf v0.0.0
 )
 

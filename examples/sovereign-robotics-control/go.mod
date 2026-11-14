@@ -8,9 +8,9 @@ require (
 	github.com/ericsonweah/rawgo/primitives/ipa v0.1.0
 	github.com/ericsonweah/rawgo/primitives/mtl v0.1.0
 	github.com/ericsonweah/rawgo/primitives/processmine v0.1.0
-	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/spectral v0.1.0
-	github.com/ericsonweah/rawgo/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 	github.com/ericsonweah/rawgo/primitives/wavelet v0.1.0
 )
 

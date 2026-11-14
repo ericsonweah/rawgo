@@ -12,3 +12,11 @@ export {
   signalUserDetailsUpdated,
   PasskeyClient,
 } from './passkeys.js';
+
+export {
+  computeJWKThumbprintSHA256,
+  computeDPoPATH,
+  normalizeDPoPHTU,
+  generateDPoPKeyPair,
+  DPoPClient,
+} from './dpop.js';

@@ -596,6 +596,8 @@ func (c *rawgoSQLConn) queryInternal(ctx context.Context, query string, args []a
 	first := strings.ToUpper(p.peek().val)
 
 	switch first {
+	case "EXPLAIN":
+		return c.execExplain(ctx, p)
 	case "SELECT":
 		return c.execSelect(ctx, p)
 	case "INSERT":

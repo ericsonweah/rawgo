@@ -21,18 +21,22 @@ type ForeignKeyRef struct {
 
 // ColumnDef describes a column definition inside CREATE TABLE.
 type ColumnDef struct {
-	Name          string
-	TypeName      string
-	PrimaryKey    bool
-	PKDesc        bool
-	AutoIncrement bool
-	NotNull       bool
-	Unique        bool
-	HasDefault    bool
-	DefaultExpr   Expr
-	DefaultRaw    string
-	References    *ForeignKeyRef
-	CheckExpr     Expr
+	Name            string
+	TypeName        string
+	PrimaryKey      bool
+	PKDesc          bool
+	AutoIncrement   bool
+	NotNull         bool
+	Unique          bool
+	HasDefault      bool
+	DefaultExpr     Expr
+	DefaultRaw      string
+	References      *ForeignKeyRef
+	CheckExpr       Expr
+	IsGenerated     bool
+	GeneratedStored bool
+	GeneratedExpr   Expr
+	GeneratedRaw    string
 }
 
 type ConstraintKind uint8
@@ -388,6 +392,27 @@ type PragmaStmt struct {
 }
 
 func (*PragmaStmt) stmtNode() {}
+
+type ExplainStmt struct {
+	QueryPlan bool
+	Stmt      Statement
+}
+
+func (*ExplainStmt) stmtNode() {}
+
+type AnalyzeStmt struct {
+	Schema string
+	Target string
+}
+
+func (*AnalyzeStmt) stmtNode() {}
+
+type VacuumStmt struct {
+	Schema   string
+	IntoExpr Expr
+}
+
+func (*VacuumStmt) stmtNode() {}
 
 // ============================================================================
 // Expressions

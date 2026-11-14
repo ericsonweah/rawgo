@@ -8,10 +8,10 @@ require (
 	github.com/ericsonweah/rawgo/primitives/egraph v0.1.0
 	github.com/ericsonweah/rawgo/primitives/opt v0.1.0
 	github.com/ericsonweah/rawgo/primitives/petri v0.1.0
-	github.com/ericsonweah/rawgo/primitives/router v0.2.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/spatial v0.1.0
 	github.com/ericsonweah/rawgo/primitives/spectral v0.1.0
-	github.com/ericsonweah/rawgo/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
 replace (

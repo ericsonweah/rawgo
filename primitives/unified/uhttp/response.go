@@ -21,10 +21,29 @@ import (
 	"time"
 )
 
+// MaxPooledResponseBufferCap is the maximum capacity (256 KiB) of a *bytes.Buffer
+// retained in responseBufferPool. Larger buffers are discarded after use so transient
+// multi-megabyte responses do not pin heap memory across GC cycles.
+const MaxPooledResponseBufferCap = 256 * 1024
+
 var responseBufferPool = sync.Pool{
 	New: func() any {
 		return bytes.NewBuffer(make([]byte, 0, 1024))
 	},
+}
+
+func getResponseBuffer() *bytes.Buffer {
+	buf := responseBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putResponseBuffer(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > MaxPooledResponseBufferCap {
+		return
+	}
+	buf.Reset()
+	responseBufferPool.Put(buf)
 }
 
 // ViewRenderer is a focused interface for integrating template engines (such as rawgo-view
@@ -35,12 +54,13 @@ type ViewRenderer interface {
 
 // ResponseRecorder wraps an http.ResponseWriter to track response commitment,
 // status code, and bytes written while preserving native ResponseController,
-// Flusher, Hijacker, ReaderFrom, and trailer capabilities.
+// Flusher, Hijacker, Pusher, ReaderFrom, and trailer capabilities.
 type ResponseRecorder struct {
-	w         http.ResponseWriter
-	status    int
-	committed bool
-	written   int64
+	w             http.ResponseWriter
+	status        int
+	committed     bool
+	written       int64
+	onSlotRelease func() bool
 }
 
 // WrapResponseWriter wraps w in a *ResponseRecorder if it is not already one.
@@ -52,6 +72,36 @@ func WrapResponseWriter(w http.ResponseWriter) *ResponseRecorder {
 		w:      w,
 		status: http.StatusOK,
 	}
+}
+
+func (r *ResponseRecorder) setSlotReleaser(fn func() bool) {
+	if r != nil && r.onSlotRelease == nil {
+		r.onSlotRelease = fn
+	}
+}
+
+func (r *ResponseRecorder) releaseSlot() bool {
+	if r != nil && r.onSlotRelease != nil {
+		return r.onSlotRelease()
+	}
+	return false
+}
+
+// ReleaseUnarySlot releases the Server's unary request concurrency slot (if still held)
+// for a hijacked or explicitly opted-out long-lived streaming response. It is safe and
+// idempotent to call multiple times.
+func ReleaseUnarySlot(w http.ResponseWriter) bool {
+	for w != nil {
+		if rec, ok := w.(*ResponseRecorder); ok {
+			return rec.releaseSlot()
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		w = u.Unwrap()
+	}
+	return false
 }
 
 // IsCommitted reports whether w (if wrapped by ResponseRecorder) has already sent
@@ -135,13 +185,24 @@ func (r *ResponseRecorder) FlushError() error {
 	return http.NewResponseController(r.w).Flush()
 }
 
-// Hijack takes over the underlying network connection for HTTP/1.1 protocol upgrades.
+// Hijack takes over the underlying network connection for HTTP/1.1 protocol upgrades,
+// immediately releasing the Server's unary HTTP admission slot so upgraded protocols
+// (such as WebSockets) account against their own connection budgets without starving HTTP.
 func (r *ResponseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := http.NewResponseController(r.w).Hijack()
 	if err == nil {
 		r.committed = true
+		r.releaseSlot()
 	}
 	return conn, rw, err
+}
+
+// Push initiates an HTTP/2 server push if supported by the underlying ResponseWriter.
+func (r *ResponseRecorder) Push(target string, opts *http.PushOptions) error {
+	if p, ok := r.w.(http.Pusher); ok {
+		return p.Push(target, opts)
+	}
+	return http.ErrNotSupported
 }
 
 // SetWriteDeadline sets the deadline for writing the response on the underlying connection.
@@ -247,9 +308,8 @@ func JSON(w http.ResponseWriter, status int, v any) error {
 	if IsCommitted(w) {
 		return ErrResponseCommitted
 	}
-	buf := responseBufferPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer responseBufferPool.Put(buf)
+	buf := getResponseBuffer()
+	defer putResponseBuffer(buf)
 
 	enc := json.NewEncoder(buf)
 	enc.SetEscapeHTML(true)
@@ -313,9 +373,8 @@ func RenderTemplate(w http.ResponseWriter, status int, tmpl *template.Template, 
 	if tmpl == nil {
 		return errors.New("rawhttp: template cannot be nil")
 	}
-	buf := responseBufferPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer responseBufferPool.Put(buf)
+	buf := getResponseBuffer()
+	defer putResponseBuffer(buf)
 
 	if err := tmpl.Execute(buf, data); err != nil {
 		return err
@@ -335,9 +394,8 @@ func RenderView(w http.ResponseWriter, status int, renderer ViewRenderer, name s
 	if renderer == nil {
 		return errors.New("rawhttp: ViewRenderer cannot be nil")
 	}
-	buf := responseBufferPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer responseBufferPool.Put(buf)
+	buf := getResponseBuffer()
+	defer putResponseBuffer(buf)
 
 	if err := renderer.Render(buf, name, data); err != nil {
 		return err
@@ -371,8 +429,10 @@ func NoContent(w http.ResponseWriter) error {
 	return nil
 }
 
-// Stream copies data from src to w in bounded chunks, flushing after each chunk and checking
-// r.Context() for cooperative cancellation.
+// Stream copies data from src to w in bounded chunks, flushing after each chunk, extending
+// per-chunk write deadlines via http.ResponseController (so large downloads do not hit fixed
+// whole-request write timeouts while stalled readers still time out), and checking r.Context()
+// for cooperative cancellation.
 func Stream(w http.ResponseWriter, r *http.Request, status int, contentType string, src io.Reader) (int64, error) {
 	if IsCommitted(w) {
 		return 0, ErrResponseCommitted
@@ -383,6 +443,19 @@ func Stream(w http.ResponseWriter, r *http.Request, status int, contentType stri
 	w.Header().Set("Content-Type", SanitizeHeaderValue(contentType))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
+
+	var chunkWriteTimeout time.Duration
+	if r != nil {
+		if srv, ok := ServerFromContext(r.Context()); ok {
+			if srv.cfg.ReleaseSlotOnStream {
+				ReleaseUnarySlot(w)
+			}
+			chunkWriteTimeout = srv.cfg.StreamChunkWriteTimeout
+			if chunkWriteTimeout <= 0 {
+				chunkWriteTimeout = srv.cfg.WriteTimeout
+			}
+		}
+	}
 
 	rc := http.NewResponseController(w)
 	buf := make([]byte, 32*1024)
@@ -395,6 +468,9 @@ func Stream(w http.ResponseWriter, r *http.Request, status int, contentType stri
 		}
 		n, rErr := src.Read(buf)
 		if n > 0 {
+			if chunkWriteTimeout > 0 {
+				_ = rc.SetWriteDeadline(time.Now().Add(chunkWriteTimeout))
+			}
 			wn, wErr := w.Write(buf[:n])
 			total += int64(wn)
 			if wErr != nil {
@@ -837,9 +913,8 @@ func WriteProblem(w http.ResponseWriter, r *http.Request, p ProblemDetails) erro
 		}
 	}
 
-	buf := responseBufferPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer responseBufferPool.Put(buf)
+	buf := getResponseBuffer()
+	defer putResponseBuffer(buf)
 
 	enc := json.NewEncoder(buf)
 	enc.SetEscapeHTML(true)

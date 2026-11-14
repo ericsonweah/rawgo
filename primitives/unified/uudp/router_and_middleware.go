@@ -273,8 +273,8 @@ func (c *Context) writeRawResponse(data []byte, bypassAmplification bool) error 
 			}
 		}
 		if c.Server.pacer != nil {
-			if d := c.Server.pacer.WaitDuration(); d > 0 {
-				time.Sleep(d)
+			if err := c.Server.pacer.Wait(c.Context()); err != nil {
+				return err
 			}
 		}
 		if c.Server.cfg.WriteTimeout > 0 {

@@ -59,6 +59,7 @@ const (
 	EventRoomJoined      EventType = "ws.room.joined"
 	EventRoomLeft        EventType = "ws.room.left"
 	EventRPCTimeout      EventType = "ws.rpc.timeout"
+	EventOverload        EventType = "ws.overload.dropped"
 	EventHandlerPanic    EventType = "ws.handler.panic"
 )
 
@@ -83,6 +84,7 @@ type EventHook func(ev DiagnosticEvent)
 // MetricsSnapshot provides a point-in-time view of WebSocket server operational counters.
 type MetricsSnapshot struct {
 	ActiveConnections       int64
+	ActiveInFlight          int64
 	TotalUpgrades           uint64
 	RejectedUpgrades        uint64
 	TotalMessagesIn         uint64
@@ -95,6 +97,7 @@ type MetricsSnapshot struct {
 	SlowConsumerDrops       uint64
 	SlowConsumerDisconnects uint64
 	RateLimitDrops          uint64
+	InFlightOverloadDrops   uint64
 	AuthFailures            uint64
 	ActiveRooms             int64
 	ActiveSubscriptions     int64
@@ -104,6 +107,7 @@ type MetricsSnapshot struct {
 
 type serverMetrics struct {
 	activeConnections       atomic.Int64
+	activeInFlight          atomic.Int64
 	totalUpgrades           atomic.Uint64
 	rejectedUpgrades        atomic.Uint64
 	totalMessagesIn         atomic.Uint64
@@ -116,6 +120,7 @@ type serverMetrics struct {
 	slowConsumerDrops       atomic.Uint64
 	slowConsumerDisconnects atomic.Uint64
 	rateLimitDrops          atomic.Uint64
+	inFlightOverloadDrops   atomic.Uint64
 	authFailures            atomic.Uint64
 	activeRooms             atomic.Int64
 	activeSubscriptions     atomic.Int64
@@ -124,8 +129,25 @@ type serverMetrics struct {
 }
 
 type outboundItem struct {
-	op   Opcode
-	data []byte
+	op                   Opcode
+	data                 []byte
+	preCompressed        []byte
+	compressionAttempted bool
+	preValidatedUTF8     bool
+}
+
+func isJSONCodec(c Codec) bool {
+	_, ok := c.(*JSONCodec)
+	return ok
+}
+
+func isBinaryOpcodeCodec(c Codec) bool {
+	switch c.(type) {
+	case *BinaryOpcodeCodec, BinaryOpcodeCodec:
+		return true
+	default:
+		return false
+	}
 }
 
 // TokenBucketLimiter implements a concurrency-safe token bucket rate limiter.
@@ -205,6 +227,7 @@ type Session struct {
 	closeOnce   sync.Once
 	writerDone  chan struct{}
 	inFlightWG  sync.WaitGroup
+	inFlightSem chan struct{}
 }
 
 func newSession(
@@ -228,25 +251,30 @@ func newSession(
 	if codec == nil {
 		codec = DefaultJSONCodec()
 	}
+	var inFlightSem chan struct{}
+	if server != nil && server.cfg.MaxInFlightPerSession > 0 {
+		inFlightSem = make(chan struct{}, server.cfg.MaxInFlightPerSession)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
-		id:         id,
-		conn:       conn,
-		server:     server,
-		hub:        hub,
-		codec:      codec,
-		rpc:        newRPCTracker(maxPendingRPC),
-		limiter:    limiter,
-		ctx:        ctx,
-		cancel:     cancel,
-		namespace:  "default",
-		meta:       make(map[string]string),
-		rooms:      make(map[string]struct{}),
-		queue:      make([]outboundItem, 0, 16),
-		maxMsgs:    maxMsgs,
-		maxBytes:   maxBytes,
-		policy:     policy,
-		writerDone: make(chan struct{}),
+		id:          id,
+		conn:        conn,
+		server:      server,
+		hub:         hub,
+		codec:       codec,
+		rpc:         newRPCTracker(maxPendingRPC),
+		limiter:     limiter,
+		ctx:         ctx,
+		cancel:      cancel,
+		namespace:   "default",
+		meta:        make(map[string]string),
+		rooms:       make(map[string]struct{}),
+		queue:       make([]outboundItem, 0, 16),
+		maxMsgs:     maxMsgs,
+		maxBytes:    maxBytes,
+		policy:      policy,
+		writerDone:  make(chan struct{}),
+		inFlightSem: inFlightSem,
 	}
 	s.queueCond = sync.NewCond(&s.queueMu)
 	return s
@@ -386,7 +414,11 @@ func (s *Session) SendEnvelope(env Envelope) error {
 	if err != nil {
 		return err
 	}
-	return s. enqueueRaw(op, data)
+	return s.enqueuePrepared(outboundItem{
+		op:               op,
+		data:             data,
+		preValidatedUTF8: op == OpcodeText && isJSONCodec(s.codec),
+	})
 }
 
 // SendEvent constructs an event Envelope and enqueues it for delivery.
@@ -400,10 +432,15 @@ func (s *Session) SendEvent(route string, payload any) error {
 
 // SendText enqueues a raw UTF-8 text message.
 func (s *Session) SendText(text string) error {
-	if !isValidUTF8([]byte(text)) {
+	b := []byte(text)
+	if !isValidUTF8(b) {
 		return ErrInvalidUTF8
 	}
-	return s.enqueueRaw(OpcodeText, []byte(text))
+	return s.enqueuePrepared(outboundItem{
+		op:               OpcodeText,
+		data:             b,
+		preValidatedUTF8: true,
+	})
 }
 
 // SendBinary enqueues a raw binary message.
@@ -414,7 +451,11 @@ func (s *Session) SendBinary(data []byte) error {
 }
 
 func (s *Session) enqueueRaw(op Opcode, data []byte) error {
-	itemBytes := int64(len(data))
+	return s.enqueuePrepared(outboundItem{op: op, data: data})
+}
+
+func (s *Session) enqueuePrepared(item outboundItem) error {
+	itemBytes := int64(len(item.data))
 	if itemBytes > s.maxBytes {
 		return &WSError{
 			Code:    CodeMessageTooLarge,
@@ -497,7 +538,7 @@ func (s *Session) enqueueRaw(op Opcode, data []byte) error {
 		}
 	}
 
-	s.queue = append(s.queue, outboundItem{op: op, data: data})
+	s.queue = append(s.queue, item)
 	s.queuedBytes += itemBytes
 	s.queueCond.Signal()
 	s.queueMu.Unlock()
@@ -522,12 +563,18 @@ func (s *Session) startWriter() {
 			s.queuedBytes -= int64(len(item.data))
 			s.queueMu.Unlock()
 
-			var err error
+			msgType := MessageBinary
 			if item.op == OpcodeText {
-				err = s.conn.WriteText(s.ctx, string(item.data))
-			} else {
-				err = s.conn.WriteBinary(s.ctx, item.data)
+				msgType = MessageText
 			}
+			err := s.conn.writePreparedMessage(
+				s.ctx,
+				msgType,
+				item.data,
+				item.preCompressed,
+				item.compressionAttempted,
+				item.preValidatedUTF8,
+			)
 			if err != nil {
 				_ = s.Close(CloseGoingAway, "write error")
 				return
@@ -939,13 +986,7 @@ func (h *Hub) PublishToRoom(ctx context.Context, sender *Session, namespace, roo
 	}
 	h.mu.RUnlock()
 
-	for _, sub := range targets {
-		if sendErr := sub.SendEnvelope(env); sendErr != nil {
-			dropped++
-		} else {
-			delivered++
-		}
-	}
+	delivered, dropped = h.fanOutEnvelope(targets, env)
 	return delivered, dropped, nil
 }
 
@@ -960,8 +1001,79 @@ func (h *Hub) Broadcast(namespace string, env Envelope) (delivered int, dropped 
 	}
 	h.mu.RUnlock()
 
-	for _, s := range targets {
-		if err := s.SendEnvelope(env); err != nil {
+	return h.fanOutEnvelope(targets, env)
+}
+
+func (h *Hub) fanOutEnvelope(targets []*Session, env Envelope) (delivered int, dropped int) {
+	if len(targets) == 0 {
+		return 0, 0
+	}
+
+	var baseCodec Codec
+	if h.server != nil && h.server.cfg.Codec != nil {
+		baseCodec = h.server.cfg.Codec
+	} else if targets[0].codec != nil {
+		baseCodec = targets[0].codec
+	} else {
+		baseCodec = DefaultJSONCodec()
+	}
+
+	baseIsJSON := isJSONCodec(baseCodec)
+	baseIsBinOp := isBinaryOpcodeCodec(baseCodec)
+	if !baseIsJSON && !baseIsBinOp {
+		for _, sub := range targets {
+			if err := sub.SendEnvelope(env); err != nil {
+				dropped++
+			} else {
+				delivered++
+			}
+		}
+		return delivered, dropped
+	}
+
+	op, rawData, encErr := baseCodec.Encode(env)
+	if encErr != nil {
+		for _, sub := range targets {
+			if err := sub.SendEnvelope(env); err != nil {
+				dropped++
+			} else {
+				delivered++
+			}
+		}
+		return delivered, dropped
+	}
+
+	var (
+		preCompressed        []byte
+		compressionAttempted bool
+	)
+	for _, sub := range targets {
+		if sub.conn != nil && sub.conn.CompressionEnabled() && len(rawData) >= sub.conn.compressionMinBytes {
+			if comp, cErr := compressDeflate(rawData, 0); cErr == nil {
+				preCompressed = comp
+				compressionAttempted = true
+			}
+			break
+		}
+	}
+
+	prepared := outboundItem{
+		op:                   op,
+		data:                 rawData,
+		preCompressed:        preCompressed,
+		compressionAttempted: compressionAttempted,
+		preValidatedUTF8:     op == OpcodeText && baseIsJSON,
+	}
+
+	for _, sub := range targets {
+		compat := (baseIsJSON && isJSONCodec(sub.codec)) || (baseIsBinOp && isBinaryOpcodeCodec(sub.codec))
+		var sendErr error
+		if compat {
+			sendErr = sub.enqueuePrepared(prepared)
+		} else {
+			sendErr = sub.SendEnvelope(env)
+		}
+		if sendErr != nil {
 			dropped++
 		} else {
 			delivered++
@@ -1022,6 +1134,9 @@ type ServerConfig struct {
 	Codec                   Codec
 	MaxConnections          int
 	MaxConnectionsPerIP     int
+	MaxGlobalInFlight       int
+	MaxInFlightPerSession   int
+	InFlightAcquireTimeout  time.Duration
 	MaxOutboundMessages     int
 	MaxOutboundBytes        int64
 	SlowConsumerPolicy      SlowConsumerPolicy
@@ -1049,6 +1164,9 @@ func DefaultServerConfig() ServerConfig {
 		Codec:                   DefaultJSONCodec(),
 		MaxConnections:          10000,
 		MaxConnectionsPerIP:     256,
+		MaxGlobalInFlight:       2048,
+		MaxInFlightPerSession:   32,
+		InFlightAcquireTimeout:  250 * time.Millisecond,
 		MaxOutboundMessages:     256,
 		MaxOutboundBytes:        4 * 1024 * 1024, // 4 MiB
 		SlowConsumerPolicy:      SlowConsumerDisconnect,
@@ -1067,20 +1185,21 @@ func DefaultServerConfig() ServerConfig {
 // Server is a full-featured WebSocket application server supporting standalone
 // listener operation as well as mounting onto any standard http.Handler router.
 type Server struct {
-	cfg           ServerConfig
-	upgrader      Upgrader
-	router        *Router
-	hub           *Hub
-	metrics       serverMetrics
-	sessionSeq    atomic.Uint64
-	shuttingDown  atomic.Bool
+	cfg               ServerConfig
+	upgrader          Upgrader
+	router            *Router
+	hub               *Hub
+	metrics           serverMetrics
+	sessionSeq        atomic.Uint64
+	shuttingDown      atomic.Bool
+	globalInFlightSem chan struct{}
 
-	ipMu          sync.Mutex
-	connsPerIP    map[string]int
+	ipMu       sync.Mutex
+	connsPerIP map[string]int
 
-	httpMu        sync.Mutex
-	httpServer    *http.Server
-	boundAddr     string
+	httpMu     sync.Mutex
+	httpServer *http.Server
+	boundAddr  string
 }
 
 // NewServer creates a new WebSocket Server with cfg and router.
@@ -1090,6 +1209,15 @@ func NewServer(cfg ServerConfig, router *Router) *Server {
 	}
 	if cfg.Codec == nil {
 		cfg.Codec = DefaultJSONCodec()
+	}
+	if cfg.MaxGlobalInFlight == 0 {
+		cfg.MaxGlobalInFlight = 2048
+	}
+	if cfg.MaxInFlightPerSession == 0 {
+		cfg.MaxInFlightPerSession = 32
+	}
+	if cfg.InFlightAcquireTimeout == 0 {
+		cfg.InFlightAcquireTimeout = 250 * time.Millisecond
 	}
 	if cfg.MaxOutboundMessages <= 0 {
 		cfg.MaxOutboundMessages = 256
@@ -1103,13 +1231,18 @@ func NewServer(cfg ServerConfig, router *Router) *Server {
 	if cfg.ShutdownDrainTimeout <= 0 {
 		cfg.ShutdownDrainTimeout = 10 * time.Second
 	}
+	var globalSem chan struct{}
+	if cfg.MaxGlobalInFlight > 0 {
+		globalSem = make(chan struct{}, cfg.MaxGlobalInFlight)
+	}
 	hub := NewHub(cfg.MaxSubscriptionsPerConn, cfg.MaxSubscribersPerRoom, cfg.RoomAuthorizer)
 	srv := &Server{
-		cfg:        cfg,
-		upgrader:   cfg.Upgrader,
-		router:     router,
-		hub:        hub,
-		connsPerIP: make(map[string]int),
+		cfg:               cfg,
+		upgrader:          cfg.Upgrader,
+		router:            router,
+		hub:               hub,
+		globalInFlightSem: globalSem,
+		connsPerIP:        make(map[string]int),
 	}
 	hub.server = srv
 	return srv
@@ -1140,6 +1273,7 @@ func (s *Server) BoundAddr() string {
 func (s *Server) Metrics() MetricsSnapshot {
 	return MetricsSnapshot{
 		ActiveConnections:       s.metrics.activeConnections.Load(),
+		ActiveInFlight:          s.metrics.activeInFlight.Load(),
 		TotalUpgrades:           s.metrics.totalUpgrades.Load(),
 		RejectedUpgrades:        s.metrics.rejectedUpgrades.Load(),
 		TotalMessagesIn:         s.metrics.totalMessagesIn.Load(),
@@ -1152,6 +1286,7 @@ func (s *Server) Metrics() MetricsSnapshot {
 		SlowConsumerDrops:       s.metrics.slowConsumerDrops.Load(),
 		SlowConsumerDisconnects: s.metrics.slowConsumerDisconnects.Load(),
 		RateLimitDrops:          s.metrics.rateLimitDrops.Load(),
+		InFlightOverloadDrops:   s.metrics.inFlightOverloadDrops.Load(),
 		AuthFailures:            s.metrics.authFailures.Load(),
 		ActiveRooms:             s.metrics.activeRooms.Load(),
 		ActiveSubscriptions:     s.metrics.activeSubscriptions.Load(),
@@ -1623,10 +1758,77 @@ func (s *Server) handleTextFrame(sess *Session, data []byte) {
 	}
 }
 
+func (s *Server) acquireSem(ctx context.Context, sem chan struct{}) bool {
+	if sem == nil {
+		return true
+	}
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+	}
+	if s.cfg.InFlightAcquireTimeout < 0 {
+		return false
+	}
+	timer := time.NewTimer(s.cfg.InFlightAcquireTimeout)
+	defer timer.Stop()
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return false
+	}
+}
+
+func (s *Server) acquireInFlightSlots(sess *Session) (func(), bool) {
+	if !s.acquireSem(sess.ctx, sess.inFlightSem) {
+		return nil, false
+	}
+	if !s.acquireSem(sess.ctx, s.globalInFlightSem) {
+		if sess.inFlightSem != nil {
+			<-sess.inFlightSem
+		}
+		return nil, false
+	}
+	s.metrics.activeInFlight.Add(1)
+	return func() {
+		s.metrics.activeInFlight.Add(-1)
+		if s.globalInFlightSem != nil {
+			<-s.globalInFlightSem
+		}
+		if sess.inFlightSem != nil {
+			<-sess.inFlightSem
+		}
+	}, true
+}
+
 func (s *Server) execAsync(sess *Session, reqID string, fn func(ctx context.Context)) {
+	releaseSlots, ok := s.acquireInFlightSlots(sess)
+	if !ok {
+		if sess.ctx.Err() != nil {
+			return
+		}
+		s.metrics.inFlightOverloadDrops.Add(1)
+		s.emitEvent(DiagnosticEvent{
+			Type:      EventOverload,
+			SessionID: sess.id,
+			Principal: sess.Principal(),
+			Namespace: sess.Namespace(),
+			Code:      CodeOverloaded,
+			Message:   "in-flight message concurrency limit exceeded",
+		})
+		if reqID != "" {
+			_ = sess.SendEnvelope(NewErrorEnvelope(reqID, "", 503, CodeOverloaded, "in-flight message concurrency limit exceeded"))
+		}
+		return
+	}
+
 	sess.inFlightWG.Add(1)
 	go func() {
 		defer sess.inFlightWG.Done()
+		defer releaseSlots()
 		baseCtx := sess.ctx
 		var cancel context.CancelFunc
 		if s.cfg.MessageHandlerTimeout > 0 {

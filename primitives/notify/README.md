@@ -76,10 +76,30 @@ Candidate channels and consent are evaluated in strict order:
 
 ---
 
+## Channel-Aware Safe Markdown, Recipient-Isolated Inbox & Outbound Rate Limiting
+
+- **Channel-Aware Safe Markdown Rendering (`FormatMarkdownForChannel`, `TemplateRenderer`)**:
+  - Renders a single Markdown notification source appropriately per target channel:
+    - `mail`: Escaped HTML + plain-text `multipart/alternative` (`HTMLBody` + `Body`).
+    - `in_app`: Sanitized HTML (`HTMLBody`), sanitized Markdown (`MarkdownBody`), plain summary (`Body`), and validated `ActionURL`.
+    - `webhook` / `chat`: Sanitized Markdown preserving emphasis, inline code, lists, and safe links while escaping raw HTML tags.
+    - `sms` / `push`: Compact plain text stripped of Markdown formatting and unsafe link schemes.
+  - `SanitizeNotificationURL` enforces an explicit `http://`, `https://`, `mailto:`, or safe relative-path (`/path`) allowlist, rejecting `javascript:`, `data:`, and `vbscript:` URIs across both inline links and `ActionURL`.
+  - `TemplateRenderer` supports locale fallback (`Register`, `DefaultLocale`) and placeholder interpolation before per-channel formatting.
+- **Pluggable Tenant- & Recipient-Isolated In-App Inbox (`InboxStore`)**:
+  - Built-in `MemoryInboxStore` (process-local FIFO) and `FileInboxStore` (atomic temp-file + rename JSON snapshot persistence), or custom database adapters implementing `InboxStore`.
+  - Enforces strict `(TenantID, RecipientID)` isolation on `ListInboxPage` (cursor & offset pagination, `UnreadOnly`, automatic expiry filtering), `UnreadCount`, `MarkRead`, `MarkUnread`, `MarkAllRead`, `Dismiss`, and `PruneExpiredInbox`.
+  - In-app inbox persistence occurs **only** after recipient consent, opt-out, quiet-hour, and rate-limit checks pass for the `in_app` channel (never bypassing user opt-outs).
+- **Per-Channel Token-Bucket Rate Limiting (`ChannelRateLimiter`)**:
+  - Configurable via `Config.ChannelRateLimits` or hot-swapped safely at runtime via `Dispatcher.SetChannelRateLimiter` / `Dispatcher.ChannelRateLimiter` (synchronized under `cfgMu` RWMutex).
+  - Supports non-blocking `Allow`, delay-computing `Reserve`, and context-aware `Wait(ctx, channel)`. When one channel's bucket is exhausted during `Send`, only that channel transitions to `OutcomeDeferred` (`ReasonChannelRateLimited`, reporting `NextEligibleAt`) while sibling channels (e.g., `in_app`) proceed independently.
+- **Limitations**: `MemoryIdempotencyStore`, `ChannelRateLimiter`, and `MemoryInboxStore` are single-process state stores; multi-instance deployments should inject shared `IdempotencyStore`, `OutboxStore`, and `InboxStore` implementations.
+
+---
+
 ## Isolated Verification
 
 ```sh
-GOWORK=off GOPROXY=off go vet ./...
-GOWORK=off GOPROXY=off go test -race -v ./...
-GOWORK=off GOPROXY=off go test -bench=. -benchmem -run='^$' ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test ./...
+CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 ```

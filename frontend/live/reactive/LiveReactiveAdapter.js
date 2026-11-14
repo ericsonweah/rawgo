@@ -1,6 +1,6 @@
 'use strict';
 
-import { cloneBounded, getPath, setPath } from '../shared/safe.js';
+import { cloneBounded, getPath, normalizePath, setPath } from '../shared/safe.js';
 
 const DIRECTIVE_PROBE_SELECTOR = '[r-text], [r-show], [r-if], [r-model], [r-for], [r-html], [r-class], [data-rn-reactive]';
 
@@ -111,11 +111,55 @@ export class LiveReactiveAdapter {
     const fxScope = typeof reactive.effectScope === 'function' ? reactive.effectScope(true) : null;
     const runInScope = (fn) => (fxScope ? fxScope.run(fn) : fn());
 
-    const localSeed = options.local ?? readLocalSeed(domRoot) ?? Object.create(null);
+    const rawLocalSeed = options.local ?? readLocalSeed(domRoot) ?? Object.create(null);
     const serverSeed = options.server ?? readServerSeed(domRoot) ?? Object.create(null);
     const propsSeed = options.props ?? readPropsSeed(domRoot) ?? Object.create(null);
 
-    const localSignal = runInScope(() => reactive.signal(cloneBounded(localSeed, { maxBytes }), { global: false }));
+    // Partition Tier B local presentation keys from authoritative Tier A server keys
+    const localKeys = new Set();
+    const draftOverlayKeys = new Set();
+    if (options.localKeys && typeof options.localKeys[Symbol.iterator] === 'function') {
+      for (const rawKey of options.localKeys) {
+        const parts = normalizePath(rawKey);
+        if (parts.length > 0) localKeys.add(parts.join('.'));
+      }
+    }
+    const localSeed = cloneBounded(rawLocalSeed, { maxBytes }) || Object.create(null);
+    if (localSeed && typeof localSeed === 'object') {
+      for (const k of Object.keys(localSeed)) {
+        const isUiNamespace = k === 'ui' || k === '$ui' || k.startsWith('ui.');
+        const inServerSeed = serverSeed && typeof serverSeed === 'object' && Object.prototype.hasOwnProperty.call(serverSeed, k);
+        if (isUiNamespace || localKeys.has(k) || !inServerSeed) {
+          localKeys.add(k);
+        } else {
+          delete localSeed[k];
+        }
+      }
+    }
+
+    const isLocalKey = (path) => {
+      const parts = normalizePath(path);
+      if (parts.length === 0) return false;
+      const root = parts[0];
+      const full = parts.join('.');
+      return root === 'ui' || root === '$ui' || full.startsWith('ui.') || localKeys.has(full) || localKeys.has(root);
+    };
+
+    const deletePath = (target, path) => {
+      if (!target || typeof target !== 'object') return;
+      const parts = normalizePath(path);
+      if (parts.length === 0) return;
+      let cursor = target;
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (!cursor || typeof cursor !== 'object') return;
+        cursor = cursor[parts[i]];
+      }
+      if (cursor && typeof cursor === 'object') {
+        delete cursor[parts[parts.length - 1]];
+      }
+    };
+
+    const localSignal = runInScope(() => reactive.signal(localSeed, { global: false }));
     const serverSignal = runInScope(() => reactive.signal(cloneBounded(serverSeed, { maxBytes }), { global: false }));
     const propsSignal = runInScope(() => reactive.signal(cloneBounded(propsSeed, { maxBytes }), { maxBytes, global: false }));
     const optimisticSignal = runInScope(() => reactive.signal(Object.create(null), { global: false }));
@@ -123,6 +167,21 @@ export class LiveReactiveAdapter {
     const pendingSignal = runInScope(() => reactive.signal(false, { global: false }));
     const errorSignal = runInScope(() => reactive.signal(null, { global: false }));
     const connectedSignal = runInScope(() => reactive.signal(Boolean(this.engine?.isConnected?.()), { global: false }));
+
+    const resolveTieredValue = (path, fallback) => {
+      // Tier C: Active optimistic overlay takes precedence while active
+      const optVal = getPath(optimisticSignal(), path, undefined);
+      if (optVal !== undefined) return optVal;
+      // Tier B: Declared local presentation state (localKeys / ui.* / setLocal) or non-server client key
+      const localVal = getPath(localSignal(), path, undefined);
+      if (localVal !== undefined && (isLocalKey(path) || getPath(serverSignal(), path, undefined) === undefined)) {
+        return localVal;
+      }
+      // Tier A: Authoritative server state, falling back to props
+      const srvVal = getPath(serverSignal(), path, undefined);
+      if (srvVal !== undefined) return srvVal;
+      return getPath(propsSignal(), path, fallback);
+    };
 
     const disposers = new Set();
     const stores = new Set();
@@ -139,27 +198,17 @@ export class LiveReactiveAdapter {
       const k = String(key);
       if (fieldSignals.has(k)) return fieldSignals.get(k);
       const base = runInScope(() => reactive.signal(
-        getPath(localSignal(), k, getPath(serverSignal(), k, getPath(propsSignal(), k, ''))),
+        resolveTieredValue(k, ''),
         { global: false },
       ));
-      const stopLocal = runInScope(() => reactive.watch(
-        () => getPath(localSignal(), k, undefined),
+      const stopSync = runInScope(() => reactive.watch(
+        () => resolveTieredValue(k, undefined),
         (val) => {
           if (val !== undefined && base() !== val) base.set(val);
         },
         { flush: 'sync', global: false },
       ));
-      const stopServer = runInScope(() => reactive.watch(
-        () => getPath(serverSignal(), k, undefined),
-        (val) => {
-          if (getPath(localSignal(), k, undefined) === undefined && val !== undefined && base() !== val) {
-            base.set(val);
-          }
-        },
-        { flush: 'sync', global: false },
-      ));
-      disposers.add(stopLocal);
-      disposers.add(stopServer);
+      disposers.add(stopSync);
 
       const bridged = function fieldAccessor() {
         return base();
@@ -216,29 +265,97 @@ export class LiveReactiveAdapter {
       pending: pendingSignal,
       error: errorSignal,
       connected: connectedSignal,
+      isLocalKey,
+      localKeys: () => Array.from(localKeys),
       get(path, fallback) {
-        const localVal = getPath(localSignal(), path, undefined);
-        if (localVal !== undefined) return localVal;
-        const optVal = getPath(optimisticSignal(), path, undefined);
-        if (optVal !== undefined) return optVal;
-        const srvVal = getPath(serverSignal(), path, undefined);
-        if (srvVal !== undefined) return srvVal;
-        return getPath(propsSignal(), path, fallback);
+        return resolveTieredValue(path, fallback);
       },
-      set(path, value) {
+      setLocal(path, value) {
+        const parts = normalizePath(path);
+        if (parts.length > 0) {
+          localKeys.add(parts.join('.'));
+          if (parts.length === 1) localKeys.add(parts[0]);
+        }
         const next = cloneBounded(localSignal() || Object.create(null), { maxBytes });
         const safeVal = cloneBounded(value, { maxBytes });
         setPath(next, path, safeVal);
         writeSignal(localSignal, next);
         return safeVal;
       },
+      set(path, value) {
+        const safeVal = cloneBounded(value, { maxBytes });
+        if (isLocalKey(path)) {
+          const next = cloneBounded(localSignal() || Object.create(null), { maxBytes });
+          setPath(next, path, safeVal);
+          writeSignal(localSignal, next);
+          return safeVal;
+        }
+        const inServerOrProps =
+          getPath(serverSignal(), path, undefined) !== undefined
+          || getPath(propsSignal(), path, undefined) !== undefined;
+        if (inServerOrProps) {
+          // Transient client draft on an authoritative key; reconciled automatically on next projectServer
+          const parts = normalizePath(path);
+          if (parts.length > 0) draftOverlayKeys.add(parts.join('.'));
+          const nextOpt = cloneBounded(optimisticSignal() || Object.create(null), { maxBytes });
+          setPath(nextOpt, path, safeVal);
+          writeSignal(optimisticSignal, nextOpt);
+          return safeVal;
+        }
+        const next = cloneBounded(localSignal() || Object.create(null), { maxBytes });
+        setPath(next, path, safeVal);
+        writeSignal(localSignal, next);
+        return safeVal;
+      },
       replace(value) {
         const next = cloneBounded(value || Object.create(null), { maxBytes });
+        const srv = serverSignal() || Object.create(null);
+        for (const k of Object.keys(next)) {
+          if (!isLocalKey(k) && !Object.prototype.hasOwnProperty.call(srv, k)) {
+            localKeys.add(k);
+          } else if (!isLocalKey(k) && Object.prototype.hasOwnProperty.call(srv, k)) {
+            delete next[k];
+          }
+        }
         writeSignal(localSignal, next);
         return next;
       },
       projectServer(value) {
         const next = cloneBounded(value || Object.create(null), { maxBytes });
+        // Purge any undeclared local entries that collide with authoritative Tier A server keys
+        const curLocal = localSignal();
+        if (curLocal && typeof curLocal === 'object' && next && typeof next === 'object') {
+          let mutatedLocal = false;
+          const cleanedLocal = cloneBounded(curLocal, { maxBytes });
+          for (const k of Object.keys(next)) {
+            if (!isLocalKey(k) && Object.prototype.hasOwnProperty.call(cleanedLocal, k)) {
+              delete cleanedLocal[k];
+              mutatedLocal = true;
+            }
+          }
+          if (mutatedLocal) {
+            writeSignal(localSignal, cleanedLocal);
+          }
+        }
+        // Clear transient implicit draft mutations that the server has now authoritatively projected
+        if (draftOverlayKeys.size > 0) {
+          const curOpt = optimisticSignal();
+          if (curOpt && typeof curOpt === 'object') {
+            const cleanedOpt = cloneBounded(curOpt, { maxBytes });
+            let mutatedOpt = false;
+            for (const draftKey of Array.from(draftOverlayKeys)) {
+              const root = normalizePath(draftKey)[0];
+              if (next && typeof next === 'object' && root && Object.prototype.hasOwnProperty.call(next, root)) {
+                deletePath(cleanedOpt, draftKey);
+                draftOverlayKeys.delete(draftKey);
+                mutatedOpt = true;
+              }
+            }
+            if (mutatedOpt) {
+              writeSignal(optimisticSignal, cleanedOpt);
+            }
+          }
+        }
         writeSignal(serverSignal, next);
         return next;
       },
@@ -253,9 +370,16 @@ export class LiveReactiveAdapter {
         return next;
       },
       setOptimistic(value) {
+        draftOverlayKeys.clear();
         const next = cloneBounded(value || Object.create(null), { maxBytes });
         writeSignal(optimisticSignal, next);
         return next;
+      },
+      clearOptimistic() {
+        draftOverlayKeys.clear();
+        const empty = Object.create(null);
+        writeSignal(optimisticSignal, empty);
+        return empty;
       },
       computed(fn) {
         return runInScope(() => reactive.computed(() => fn(state), null, { global: false }));
@@ -386,6 +510,7 @@ export class LiveReactiveAdapter {
           $error: () => errorSignal(),
           $connected: () => connectedSignal(),
           $set: (path, val) => state.set(path, val),
+          $setLocal: (path, val) => state.setLocal(path, val),
           $call: (action, ...params) => {
             const targetRoot = adapter.graph?.get?.(componentId)?.root || componentId;
             return adapter.engine?.call?.(targetRoot, action, params);
@@ -515,7 +640,7 @@ export class LiveReactiveAdapter {
 
   async setLocalState(componentOrId, path, value) {
     const state = this.get(componentOrId) || await this.attach(componentOrId);
-    const out = state.set(path, value);
+    const out = state.setLocal(path, value);
     this.module?.flushSync?.();
     await Promise.resolve();
     return out;

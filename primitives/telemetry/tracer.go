@@ -268,6 +268,18 @@ func (s *Span) SetName(name string) {
 	s.mu.Unlock()
 }
 
+// SetOperation updates the Span's normalized low-cardinality operation key (e.g., "GET /users/:id").
+func (s *Span) SetOperation(operation string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if !s.ended && strings.TrimSpace(operation) != "" {
+		s.data.Operation = strings.TrimSpace(operation)
+	}
+	s.mu.Unlock()
+}
+
 // SetTransport sets the transport protocol ("http", "ws", "tcp", "udp", "db", "queue", "cluster").
 func (s *Span) SetTransport(transport string) {
 	if s == nil {

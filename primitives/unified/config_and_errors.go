@@ -19,7 +19,7 @@ import (
 )
 
 // Version is the semantic version of the standalone rawgo-unified primitive.
-const Version = "0.3.0"
+const Version = "0.4.0"
 
 // ErrorCode classifies unified server startup, binding, classification, security, and lifecycle errors.
 type ErrorCode string
@@ -46,6 +46,7 @@ const (
 	ErrCodeTLSHandshakeFailed           ErrorCode = "TLS_HANDSHAKE_FAILED"
 	ErrCodeClientIdentityRejected       ErrorCode = "CLIENT_IDENTITY_REJECTED"
 	ErrCodeOverloaded                   ErrorCode = "OVERLOADED"
+	ErrCodeCPUExecutionOverloaded       ErrorCode = "CPU_EXECUTION_OVERLOADED"
 	ErrCodeRateLimited                  ErrorCode = "RATE_LIMITED"
 	ErrCodeServiceNotFound              ErrorCode = "SERVICE_NOT_FOUND"
 	ErrCodeDiagnosticsDisabled          ErrorCode = "DIAGNOSTICS_DISABLED"
@@ -111,6 +112,9 @@ func (e *UnifiedError) Is(target error) bool {
 		if t.Code != "" && e.Code == t.Code {
 			return true
 		}
+		if t.Code == ErrCodeOverloaded && (e.Code == ErrCodeCPUExecutionOverloaded || e.Code == ErrCodeSubprocessOverloaded) {
+			return true
+		}
 	}
 	return false
 }
@@ -137,6 +141,7 @@ var (
 	ErrTLSHandshakeFailed           = &UnifiedError{Code: ErrCodeTLSHandshakeFailed, Transport: "tls", Message: "TLS handshake failed"}
 	ErrClientIdentityRejected       = &UnifiedError{Code: ErrCodeClientIdentityRejected, Transport: "tls", Message: "TLS client certificate identity rejected"}
 	ErrOverloaded                   = &UnifiedError{Code: ErrCodeOverloaded, Message: "server concurrency or connection capacity exceeded", Temporary: true}
+	ErrCPUExecutionOverloaded       = &UnifiedError{Code: ErrCodeCPUExecutionOverloaded, Message: "CPU execution budget concurrency or queue limit exceeded", Temporary: true}
 	ErrRateLimited                  = &UnifiedError{Code: ErrCodeRateLimited, Message: "client rate or per-IP connection limit exceeded", Temporary: true}
 	ErrServiceNotFound              = &UnifiedError{Code: ErrCodeServiceNotFound, Message: "registered protocol service not found"}
 	ErrDiagnosticsDisabled          = &UnifiedError{Code: ErrCodeDiagnosticsDisabled, Transport: "http", Message: "administrative diagnostics are opt-in and currently disabled"}
@@ -713,6 +718,10 @@ type ServerConfig struct {
 	TCPConfig  utcp.ServerConfig
 	UDPConfig  uudp.ServerConfig
 
+	// Bounded CPU Execution Budget (separates compute-heavy work from interactive I/O loops)
+	CPUBudget       *CPUExecutionBudget
+	CPUBudgetConfig CPUExecutionConfig
+
 	// Graceful Shutdown Deadline
 	ShutdownTimeout time.Duration
 
@@ -769,6 +778,7 @@ func DefaultServerConfig() ServerConfig {
 		WSConfig:                  wsCfg,
 		TCPConfig:                 tcpCfg,
 		UDPConfig:                 udpCfg,
+		CPUBudgetConfig:           DefaultCPUExecutionConfig(),
 		ShutdownTimeout:           10 * time.Second,
 	}
 }
@@ -899,6 +909,9 @@ func (cfg *ServerConfig) Validate() error {
 	}
 	if cfg.UDPConfig.MaxPacketBytes > uudp.MaxUDPPayloadSize {
 		return &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "udp", Message: "UDPConfig.MaxPacketBytes exceeds 65507"}
+	}
+	if cfg.CPUBudgetConfig.TaskTimeout < 0 {
+		return &UnifiedError{Code: ErrCodeInvalidConfig, Message: "CPUBudgetConfig.TaskTimeout cannot be negative"}
 	}
 
 	if err := cfg.Diagnostics.Validate(); err != nil {
@@ -1102,4 +1115,51 @@ func WithEventHook(fn func(DiagnosticEvent)) ServerOption {
 // WithDiagnostics configures opt-in, separately authorized administrative/diagnostic endpoints.
 func WithDiagnostics(diag DiagnosticsConfig) ServerOption {
 	return func(c *ServerConfig) { c.Diagnostics = diag }
+}
+
+// WithCPUBudget attaches an explicit, reusable *CPUExecutionBudget to the Server.
+func WithCPUBudget(budget *CPUExecutionBudget) ServerOption {
+	return func(c *ServerConfig) { c.CPUBudget = budget }
+}
+
+// WithCPUExecutionConfig configures the Server's built-in CPUExecutionBudget limits.
+func WithCPUExecutionConfig(cpuCfg CPUExecutionConfig) ServerOption {
+	return func(c *ServerConfig) { c.CPUBudgetConfig = cpuCfg }
+}
+
+// WithUDPSocketBuffers sets the kernel SO_RCVBUF and SO_SNDBUF sizes for the UDP endpoint when > 0.
+func WithUDPSocketBuffers(readBytes, writeBytes int) ServerOption {
+	return func(c *ServerConfig) {
+		if readBytes > 0 {
+			c.UDPConfig.ReadBufferBytes = readBytes
+		}
+		if writeBytes > 0 {
+			c.UDPConfig.WriteBufferBytes = writeBytes
+		}
+	}
+}
+
+// WithUDPPreSlotProtection configures early socket-reader per-IP rate limiting and stateless
+// source-address cookie verification BEFORE worker slot acquisition, goroutine spawning, or decompression.
+func WithUDPPreSlotProtection(limiter *uudp.PerIPRateLimiter, cookieProtector *uudp.CookieProtector) ServerOption {
+	return func(c *ServerConfig) {
+		c.UDPConfig.PreSlotRateLimiter = limiter
+		c.UDPConfig.PreSlotCookieProtector = cookieProtector
+	}
+}
+
+// WithWSInFlightLimits bounds global and per-session concurrent WebSocket message handlers.
+func WithWSInFlightLimits(maxGlobal, maxPerSession int) ServerOption {
+	return func(c *ServerConfig) {
+		c.WSConfig.MaxGlobalInFlight = maxGlobal
+		c.WSConfig.MaxInFlightPerSession = maxPerSession
+	}
+}
+
+// WithTCPInFlightLimits bounds global and per-connection concurrent TCP frame handlers.
+func WithTCPInFlightLimits(maxGlobal, maxPerConn int) ServerOption {
+	return func(c *ServerConfig) {
+		c.TCPConfig.MaxGlobalInFlight = maxGlobal
+		c.TCPConfig.MaxInFlightPerConn = maxPerConn
+	}
 }

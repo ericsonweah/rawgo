@@ -2,6 +2,7 @@ package uudp
 
 import (
 	"container/list"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -253,6 +254,55 @@ func (op *OutboundPacer) WaitDuration() time.Duration {
 	return time.Duration(waitSec * float64(time.Second))
 }
 
+// Wait blocks until an outbound pacing token is available or ctx is cancelled.
+func (op *OutboundPacer) Wait(ctx context.Context) error {
+	if op == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	d := op.WaitDuration()
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// TryAllow consumes one outbound pacing token without blocking, returning false if rate-limited.
+func (op *OutboundPacer) TryAllow() bool {
+	if op == nil {
+		return true
+	}
+	now := time.Now()
+	op.mu.Lock()
+	defer op.mu.Unlock()
+
+	elapsed := now.Sub(op.lastRefill).Seconds()
+	if elapsed > 0 {
+		op.tokens += elapsed * op.rate
+		if op.tokens > op.burst {
+			op.tokens = op.burst
+		}
+		op.lastRefill = now
+	}
+	if op.tokens < 1.0 {
+		return false
+	}
+	op.tokens -= 1.0
+	return true
+}
+
 type peerStateEntry struct {
 	peer      string
 	values    map[string]any
@@ -406,6 +456,7 @@ type MetricsSnapshot struct {
 	MalformedDropped         uint64        `json:"malformed_dropped"`
 	SourceFiltered           uint64        `json:"source_filtered"`
 	RateLimitedDropped       uint64        `json:"rate_limited_dropped"`
+	PreSlotDropped           uint64        `json:"pre_slot_dropped"`
 	OverloadDropped          uint64        `json:"overload_dropped"`
 	CookieChallengesIssued   uint64        `json:"cookie_challenges_issued"`
 	CookieChallengesVerified uint64        `json:"cookie_challenges_verified"`
@@ -447,6 +498,7 @@ type MetricsCollector struct {
 	MalformedDropped         atomic.Uint64
 	SourceFiltered           atomic.Uint64
 	RateLimitedDropped       atomic.Uint64
+	PreSlotDropped           atomic.Uint64
 	OverloadDropped          atomic.Uint64
 	CookieChallengesIssued   atomic.Uint64
 	CookieChallengesVerified atomic.Uint64
@@ -531,6 +583,7 @@ func (mc *MetricsCollector) Snapshot() MetricsSnapshot {
 		MalformedDropped:         mc.MalformedDropped.Load(),
 		SourceFiltered:           mc.SourceFiltered.Load(),
 		RateLimitedDropped:       mc.RateLimitedDropped.Load(),
+		PreSlotDropped:           mc.PreSlotDropped.Load(),
 		OverloadDropped:          mc.OverloadDropped.Load(),
 		CookieChallengesIssued:   mc.CookieChallengesIssued.Load(),
 		CookieChallengesVerified: mc.CookieChallengesVerified.Load(),

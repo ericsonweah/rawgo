@@ -33,6 +33,10 @@ type columnSchema struct {
 	DefaultVal        Value
 	References        *ForeignKeyRef
 	CheckExpr         Expr
+	IsGenerated       bool
+	GeneratedStored   bool
+	GeneratedExpr     Expr
+	GeneratedRaw      string
 }
 
 type indexSchema struct {
@@ -46,6 +50,7 @@ type indexSchema struct {
 	ColIndices  []int
 	Desc        []bool
 	SQL         string
+	Stat1       *stat1Stats
 }
 
 type foreignKeySchema struct {
@@ -57,23 +62,31 @@ type foreignKeySchema struct {
 }
 
 type tableSchema struct {
-	SchemaRowID        int64
-	Name               string
-	RootPage           uint32
-	SQL                string
-	WithoutRowID       bool
-	Columns            []columnSchema
-	ColIndex           map[string]int // lowercase column name -> index
-	RowIDColIdx        int            // -1 if no INTEGER PRIMARY KEY alias
-	AutoIncrement      bool
-	PKColIndices       []int
-	PKDesc             []bool
-	NonPKColIndices    []int
-	ClusteredToLogical []int
-	LogicalToClustered []int
-	Indexes            []*indexSchema
-	ForeignKeys        []foreignKeySchema
-	Checks             []Expr
+	SchemaRowID         int64
+	Name                string
+	RootPage            uint32
+	SQL                 string
+	WithoutRowID        bool
+	Columns             []columnSchema
+	ColIndex            map[string]int // lowercase column name -> index
+	RowIDColIdx         int            // -1 if no INTEGER PRIMARY KEY alias
+	AutoIncrement       bool
+	PKColIndices        []int
+	PKDesc              []bool
+	NonPKColIndices     []int
+	ClusteredToLogical  []int
+	LogicalToClustered  []int
+	PhysicalColIndices  []int
+	WritableColIndices  []int
+	GeneratedOrder      []int
+	HasGenerated        bool
+	HasVirtualGenerated bool
+	HasStat1            bool
+	Stat1RowCount       int64
+	PKStat1             *stat1Stats
+	Indexes             []*indexSchema
+	ForeignKeys         []foreignKeySchema
+	Checks              []Expr
 }
 
 type catalog struct {
@@ -84,6 +97,7 @@ type catalog struct {
 	triggers     map[string]*triggerSchema // lowercase trigger name -> *triggerSchema
 	triggerOrder []*triggerSchema          // triggers in sqlite_schema creation order
 	vtabs        map[string]*vtabSchema    // lowercase virtual table name -> *vtabSchema
+	stat1Entries []Stat1Entry
 }
 
 func newEmptyCatalog() *catalog {
@@ -157,16 +171,20 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 			return nil, nil, fmt.Errorf("%w: AUTOINCREMENT not allowed on WITHOUT ROWID tables", ErrSyntax)
 		}
 		cs := columnSchema{
-			Name:          cd.Name,
-			TypeName:      cd.TypeName,
-			Affinity:      DetermineAffinity(cd.TypeName),
-			AutoIncrement: cd.AutoIncrement,
-			NotNull:       cd.NotNull,
-			HasDefault:    cd.HasDefault,
-			DefaultExpr:   cd.DefaultExpr,
-			DefaultRaw:    cd.DefaultRaw,
-			References:    cd.References,
-			CheckExpr:     cd.CheckExpr,
+			Name:            cd.Name,
+			TypeName:        cd.TypeName,
+			Affinity:        DetermineAffinity(cd.TypeName),
+			AutoIncrement:   cd.AutoIncrement,
+			NotNull:         cd.NotNull,
+			HasDefault:      cd.HasDefault,
+			DefaultExpr:     cd.DefaultExpr,
+			DefaultRaw:      cd.DefaultRaw,
+			References:      cd.References,
+			CheckExpr:       cd.CheckExpr,
+			IsGenerated:     cd.IsGenerated,
+			GeneratedStored: cd.GeneratedStored,
+			GeneratedExpr:   cd.GeneratedExpr,
+			GeneratedRaw:    cd.GeneratedRaw,
 		}
 		if cd.HasDefault && cd.DefaultExpr != nil {
 			if dv, ok := evalStaticLiteralDefault(cd.DefaultExpr, cs.Affinity); ok {
@@ -245,6 +263,9 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 				if seenPK[ci] {
 					return nil, nil, fmt.Errorf("%w: column %q appears more than once in PRIMARY KEY", ErrSyntax, ic.Name)
 				}
+				if ts.Columns[ci].IsGenerated {
+					return nil, nil, fmt.Errorf("%w: generated columns cannot be part of the PRIMARY KEY", ErrSyntax)
+				}
 				seenPK[ci] = true
 				ts.Columns[ci].PrimaryKeyOrd = ord + 1
 				if stmt.WithoutRowID {
@@ -310,6 +331,10 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 		}
 	}
 
+	if err := finalizeTableGeneratedColumns(ts); err != nil {
+		return nil, nil, err
+	}
+
 	if stmt.WithoutRowID {
 		if len(ts.PKColIndices) == 0 {
 			return nil, nil, fmt.Errorf("%w: PRIMARY KEY missing on table %s", ErrSyntax, stmt.Name)
@@ -322,11 +347,17 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 		ts.ClusteredToLogical = append(ts.ClusteredToLogical, ts.PKColIndices...)
 		for ci := range ts.Columns {
 			if !inPK[ci] {
+				if ts.Columns[ci].IsGenerated && !ts.Columns[ci].GeneratedStored {
+					continue
+				}
 				ts.NonPKColIndices = append(ts.NonPKColIndices, ci)
 				ts.ClusteredToLogical = append(ts.ClusteredToLogical, ci)
 			}
 		}
 		ts.LogicalToClustered = make([]int, len(ts.Columns))
+		for i := range ts.LogicalToClustered {
+			ts.LogicalToClustered[i] = -1
+		}
 		for cSlot, lIdx := range ts.ClusteredToLogical {
 			ts.LogicalToClustered[lIdx] = cSlot
 		}
@@ -498,6 +529,8 @@ func (p *pager) loadCatalog() (*catalog, error) {
 		cat.triggers[strings.ToLower(trg.Name)] = trg
 		cat.triggerOrder = append(cat.triggerOrder, trg)
 	}
+
+	p.loadStat1IntoCatalog(cat)
 
 	return cat, nil
 }
@@ -708,6 +741,15 @@ func formatColumnDefSQL(cd ColumnDef) string {
 		b.WriteString(" CHECK (")
 		b.WriteString(formatExprSQL(cd.CheckExpr))
 		b.WriteByte(')')
+	}
+	if cd.IsGenerated && cd.GeneratedExpr != nil {
+		b.WriteString(" GENERATED ALWAYS AS (")
+		b.WriteString(formatExprSQL(cd.GeneratedExpr))
+		if cd.GeneratedStored {
+			b.WriteString(") STORED")
+		} else {
+			b.WriteString(") VIRTUAL")
+		}
 	}
 	return b.String()
 }
@@ -1266,21 +1308,21 @@ func (p *pager) runIntegrityCheck() ([]string, error) {
 			p.checkWithoutRowIDTableAndIndexes(ts, markPage, markOverflow, addIssue)
 			continue
 		}
-		tableRows := checkTableTree(ts.RootPage, ts.Name, false)
+		rawTableRows := checkTableTree(ts.RootPage, ts.Name, false)
+		tableRows := make(map[int64][]Value, len(rawTableRows))
+		for rowid, rawVals := range rawTableRows {
+			logicalVals, derr := decodeTableLogicalValues(ts, rowid, rawVals)
+			if derr != nil {
+				addIssue("table %s row %d generated column decode failed: %v", ts.Name, rowid, derr)
+				continue
+			}
+			tableRows[rowid] = logicalVals
+		}
 
 		// Verify NOT NULL constraints on decoded rows
 		for rowid, vals := range tableRows {
 			for ci, col := range ts.Columns {
-				var v Value
-				if col.IsRowIDAlias {
-					v = IntValue(rowid)
-				} else if ci < len(vals) {
-					v = vals[ci]
-				} else if col.HasLiteralDefault {
-					v = col.DefaultVal
-				} else {
-					v = NullValue()
-				}
+				v := vals[ci]
 				if col.NotNull && v.IsNull() {
 					addIssue("table %s row %d violates NOT NULL on column %s", ts.Name, rowid, col.Name)
 				}

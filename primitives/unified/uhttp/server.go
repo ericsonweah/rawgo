@@ -261,22 +261,24 @@ func (tc TLSConfig) BuildTLSConfig() (*tls.Config, error) {
 
 // ServerConfig defines timeouts, limits, protocols, and lifecycle settings for a Server.
 type ServerConfig struct {
-	Addr                  string
-	ReadHeaderTimeout     time.Duration
-	ReadTimeout           time.Duration
-	WriteTimeout          time.Duration
-	IdleTimeout           time.Duration
-	ShutdownTimeout       time.Duration
-	MaxHeaderBytes        int
-	MaxBodyBytes          int64
-	MaxConnections        int
-	MaxConcurrentRequests int
-	MaxQueuedRequests     int
-	QueueTimeout          time.Duration
-	Protocols             ProtocolConfig
-	TLS                   *TLSConfig
-	TrustedProxies        TrustedProxyConfig
-	ErrorHandler          func(w http.ResponseWriter, r *http.Request, err error)
+	Addr                    string
+	ReadHeaderTimeout       time.Duration
+	ReadTimeout             time.Duration
+	WriteTimeout            time.Duration
+	StreamChunkWriteTimeout time.Duration
+	IdleTimeout             time.Duration
+	ShutdownTimeout         time.Duration
+	MaxHeaderBytes          int
+	MaxBodyBytes            int64
+	MaxConnections          int
+	MaxConcurrentRequests   int
+	MaxQueuedRequests       int
+	QueueTimeout            time.Duration
+	ReleaseSlotOnStream     bool
+	Protocols               ProtocolConfig
+	TLS                     *TLSConfig
+	TrustedProxies          TrustedProxyConfig
+	ErrorHandler            func(w http.ResponseWriter, r *http.Request, err error)
 }
 
 // DefaultServerConfig returns production-hardened default settings for a Server.
@@ -308,6 +310,9 @@ func (c *ServerConfig) Validate() error {
 	}
 	if c.WriteTimeout < 0 {
 		return fmt.Errorf("%w: WriteTimeout (%v) cannot be negative", ErrInvalidConfig, c.WriteTimeout)
+	}
+	if c.StreamChunkWriteTimeout < 0 {
+		return fmt.Errorf("%w: StreamChunkWriteTimeout (%v) cannot be negative", ErrInvalidConfig, c.StreamChunkWriteTimeout)
 	}
 	if c.IdleTimeout < 0 {
 		return fmt.Errorf("%w: IdleTimeout (%v) cannot be negative", ErrInvalidConfig, c.IdleTimeout)
@@ -398,6 +403,15 @@ func WithProtocols(p ProtocolConfig) ServerOption {
 // WithTrustedProxies configures trusted proxy CIDRs and forwarded header policies.
 func WithTrustedProxies(tp TrustedProxyConfig) ServerOption {
 	return func(c *ServerConfig) { c.TrustedProxies = tp }
+}
+
+// WithStreamOptions configures per-chunk write deadlines and optional unary admission slot
+// release for long-lived HTTP streaming responses and SSE streams.
+func WithStreamOptions(chunkWriteTimeout time.Duration, releaseSlotOnStream bool) ServerOption {
+	return func(c *ServerConfig) {
+		c.StreamChunkWriteTimeout = chunkWriteTimeout
+		c.ReleaseSlotOnStream = releaseSlotOnStream
+	}
 }
 
 type cleanupCtxKey struct{}
@@ -624,12 +638,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, http.StatusServiceUnavailable, "Server overloaded: concurrency limit exceeded")
 		return
 	}
-	defer s.releaseSlot()
 
 	start := time.Now()
 	s.metrics.activeRequests.Add(1)
 	s.metrics.totalRequests.Add(1)
-	defer s.metrics.activeRequests.Add(-1)
+
+	var unaryReleased atomic.Bool
+	releaseUnary := func() bool {
+		if unaryReleased.CompareAndSwap(false, true) {
+			s.releaseSlot()
+			s.metrics.activeRequests.Add(-1)
+			return true
+		}
+		return false
+	}
+	defer releaseUnary()
 
 	cleanupReg := &requestCleanupRegistry{}
 	defer cleanupReg.runAll()
@@ -648,6 +671,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 
 	rec := WrapResponseWriter(w)
+	rec.setSlotReleaser(releaseUnary)
 	if s.cfg.MaxBodyBytes > 0 && r.Body != nil && r.Body != http.NoBody {
 		r.Body = http.MaxBytesReader(rec, r.Body, s.cfg.MaxBodyBytes)
 	}

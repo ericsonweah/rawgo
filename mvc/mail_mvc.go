@@ -47,6 +47,7 @@ func (a *App) configureMailIntegration() error {
 	}
 	a.MailTemplates = mail.NewTemplateRegistry()
 	a.MailCapture = mail.NewMemoryTransport()
+	a.MailSuppressions = mail.NewSuppressionList()
 
 	observer := func(ev mail.MailEvent) {
 		if a.Metrics != nil {
@@ -72,12 +73,13 @@ func (a *App) configureMailIntegration() error {
 			if ev.Error != "" {
 				meta["error"] = ev.Error
 			}
-			_ = a.Events.Publish(context.Background(), event.Event{
+			outEv := a.EnrichEventEnvelopeFromContext(context.Background(), event.Event{
 				Name:     string(ev.Kind),
 				Source:   "mail",
 				Payload:  ev,
 				Metadata: meta,
-			})
+			}, event.KindOperational, event.GuaranteeBestEffort)
+			_ = a.Events.Publish(context.Background(), outEv)
 		}
 	}
 
@@ -95,14 +97,15 @@ func (a *App) configureMailIntegration() error {
 		spoolDir = filepath.Join(a.DataDir, "mail", "spool")
 	}
 	mq, err := mail.NewMailQueue(mail.QueueConfig{
-		Transport:      &mvcMailTransport{app: a},
-		SpoolDir:       spoolDir,
-		Concurrency:    2,
-		MaxPending:     500,
-		MaxAttempts:    3,
-		BaseRetryDelay: 20 * time.Millisecond,
-		PollInterval:   15 * time.Millisecond,
-		Observer:       observer,
+		Transport:       &mvcMailTransport{app: a},
+		SpoolDir:        spoolDir,
+		Concurrency:     2,
+		MaxPending:      500,
+		MaxAttempts:     3,
+		BaseRetryDelay:  20 * time.Millisecond,
+		PollInterval:    15 * time.Millisecond,
+		SuppressionList: a.MailSuppressions,
+		Observer:        observer,
 	})
 	if err != nil {
 		return err
@@ -191,8 +194,33 @@ func (a *App) SendTransactionalReceipt(ctx context.Context, params mail.Transact
 	return a.EnqueueMail(ctx, msg)
 }
 
+// EnqueueMarkdownMail renders safe CommonMark + email components into paired HTML + plain-text
+// multipart/alternative bodies via mail.ComposeMarkdownMessage and enqueues the message onto MailQueue.
+func (a *App) EnqueueMarkdownMail(ctx context.Context, markdown string, layout *mail.MailLayout, base mail.Message) (string, error) {
+	if a == nil || a.MailQueue == nil {
+		return "", errors.New("mvc: mail queue is not initialized")
+	}
+	if strings.TrimSpace(base.From) == "" && a.Config != nil {
+		base.From = a.Config.String("SMTP_FROM", "noreply@rawgo.local")
+	}
+	if layout == nil {
+		appName := "RawGo Application"
+		if a.Config != nil {
+			appName = a.Config.String("APP_NAME", appName)
+		}
+		def := mail.DefaultMailLayout(appName)
+		layout = &def
+	}
+	msg, err := mail.ComposeMarkdownMessage(base, markdown, layout)
+	if err != nil {
+		return "", err
+	}
+	return a.EnqueueMail(ctx, msg)
+}
+
 // ProcessInboundMail parses an inbound RFC 5322/MIME stream, optionally verifies its DKIM signature,
-// inspects it for RFC 3464 DSN or ARF complaint reports, and emits MVC metrics and events.
+// inspects it for RFC 3464 DSN or ARF complaint reports, reconciles bounces against MailQueue /
+// MailSuppressions, and emits MVC metrics and events.
 func (a *App) ProcessInboundMail(ctx context.Context, r io.Reader, dkimLookup mail.DKIMKeyLookupFunc) (*mail.ParsedMessage, *mail.BounceReport, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -214,14 +242,21 @@ func (a *App) ProcessInboundMail(ctx context.Context, r io.Reader, dkimLookup ma
 	}
 	bounce, _ := mail.ParseBounce(parsed)
 	if a != nil {
+		var reconciled bool
+		if bounce != nil && a.MailQueue != nil {
+			reconciled, _ = a.MailQueue.ReconcileBounce(*bounce)
+		}
 		if a.Metrics != nil {
 			a.Metrics.Counter("rawgo_mail_inbound_total").Inc()
 			if bounce != nil {
 				a.Metrics.Counter("rawgo_mail_bounces_total").Inc()
+				if reconciled {
+					a.Metrics.Counter("rawgo_mail_bounces_reconciled_total").Inc()
+				}
 			}
 		}
 		if a.Events != nil {
-			_ = a.Events.Publish(ctx, event.Event{
+			_ = a.Events.Publish(ctx, a.EnrichEventEnvelopeFromContext(ctx, event.Event{
 				Name:    "mail.inbound.received",
 				Source:  "mail",
 				Payload: parsed,
@@ -229,9 +264,9 @@ func (a *App) ProcessInboundMail(ctx context.Context, r io.Reader, dkimLookup ma
 					"message_id": parsed.MessageID,
 					"subject":    parsed.Subject,
 				},
-			})
+			}, event.KindDomain, event.GuaranteeBestEffort))
 			if bounce != nil {
-				_ = a.Events.Publish(ctx, event.Event{
+				_ = a.Events.Publish(ctx, a.EnrichEventEnvelopeFromContext(ctx, event.Event{
 					Name:    "mail.bounce.detected",
 					Source:  "mail",
 					Payload: bounce,
@@ -239,8 +274,9 @@ func (a *App) ProcessInboundMail(ctx context.Context, r io.Reader, dkimLookup ma
 						"bounce_kind":         string(bounce.Kind),
 						"final_recipient":     bounce.FinalRecipient,
 						"original_message_id": bounce.OriginalMessageID,
+						"reconciled":          reconciled,
 					},
-				})
+				}, event.KindDomain, event.GuaranteeBestEffort))
 			}
 		}
 	}

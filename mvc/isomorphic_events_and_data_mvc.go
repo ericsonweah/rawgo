@@ -214,7 +214,8 @@ func (app *App) broadcastUniversalEventEnvelope(ctx context.Context, topic strin
 	if app == nil {
 		return
 	}
-	env, err := app.ExportUniversalEventEnvelope(ev)
+	redactedEv := event.RedactEvent(ev)
+	env, err := app.ExportUniversalEventEnvelope(redactedEv)
 	if err != nil {
 		return
 	}
@@ -226,7 +227,7 @@ func (app *App) broadcastUniversalEventEnvelope(ctx context.Context, topic strin
 		_, _ = app.Realtime.Publish(topic, "rawgo:event", env)
 	}
 	if app.LiveEngine != nil {
-		app.LiveEngine.BroadcastRoom(ctx, "public:"+topic, "rawnode:event", env)
+		app.LiveEngine.BroadcastRoom(ctx, NormalizeRealtimeRoomTopic(topic), "rawnode:event", env)
 	}
 }
 
@@ -332,40 +333,44 @@ func (app *App) ExecuteIsomorphicQuery(ctx context.Context, spec IsomorphicQuery
 			whereParts = append(whereParts, fmt.Sprintf("%s = ?", k))
 			args = append(args, spec.Filters[k])
 		}
-		query := "SELECT * FROM " + coll
+		whereSQL := ""
 		if len(whereParts) > 0 {
-			query += " WHERE " + strings.Join(whereParts, " AND ")
+			whereSQL = " WHERE " + strings.Join(whereParts, " AND ")
 		}
-		if strings.TrimSpace(spec.SortField) != "" {
-			sf, err := validateCollectionIdentifier(spec.SortField)
+		countQuery := "SELECT COUNT(*) FROM " + coll + whereSQL
+		if err := sqlDB.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+			return nil, err
+		}
+		if total == 0 || (page-1)*perPage >= total {
+			items = []map[string]any{}
+		} else {
+			query := "SELECT * FROM " + coll + whereSQL
+			if strings.TrimSpace(spec.SortField) != "" {
+				sf, err := validateCollectionIdentifier(spec.SortField)
+				if err != nil {
+					return nil, err
+				}
+				dir := "ASC"
+				if spec.SortDesc {
+					dir = "DESC"
+				}
+				query += " ORDER BY " + sf + " " + dir
+			}
+			offset := (page - 1) * perPage
+			pageArgs := make([]any, 0, len(args)+2)
+			pageArgs = append(pageArgs, args...)
+			pageArgs = append(pageArgs, perPage, offset)
+			query += " LIMIT ? OFFSET ?"
+
+			rows, err := sqlDB.QueryContext(ctx, query, pageArgs...)
 			if err != nil {
 				return nil, err
 			}
-			dir := "ASC"
-			if spec.SortDesc {
-				dir = "DESC"
+			defer func() { _ = rows.Close() }()
+			items, err = scanSQLRowsToMaps(rows)
+			if err != nil {
+				return nil, err
 			}
-			query += " ORDER BY " + sf + " " + dir
-		}
-		rows, err := sqlDB.QueryContext(ctx, query, args...)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rows.Close() }()
-		allRows, err := scanSQLRowsToMaps(rows)
-		if err != nil {
-			return nil, err
-		}
-		total = len(allRows)
-		start := (page - 1) * perPage
-		if start < total {
-			end := start + perPage
-			if end > total {
-				end = total
-			}
-			items = allRows[start:end]
-		} else {
-			items = []map[string]any{}
 		}
 
 	case "mongo":

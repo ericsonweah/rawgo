@@ -309,7 +309,45 @@ func ServeDownload(w http.ResponseWriter, r *http.Request, filename, contentType
 	if contentType != "" {
 		w.Header().Set("Content-Type", SanitizeHeaderValue(contentType))
 	}
+	var chunkTimeout time.Duration
+	if r != nil {
+		if srv, ok := ServerFromContext(r.Context()); ok {
+			if srv.cfg.ReleaseSlotOnStream {
+				ReleaseUnarySlot(w)
+			}
+			chunkTimeout = srv.cfg.StreamChunkWriteTimeout
+			if chunkTimeout <= 0 {
+				chunkTimeout = srv.cfg.WriteTimeout
+			}
+		}
+	}
+	if chunkTimeout > 0 {
+		dw := &deadlineExtendingResponseWriter{
+			ResponseWriter: w,
+			rc:             http.NewResponseController(w),
+			chunkTimeout:   chunkTimeout,
+		}
+		http.ServeContent(dw, r, safeName, modTime, content)
+		return
+	}
 	http.ServeContent(w, r, safeName, modTime, content)
+}
+
+type deadlineExtendingResponseWriter struct {
+	http.ResponseWriter
+	rc           *http.ResponseController
+	chunkTimeout time.Duration
+}
+
+func (d *deadlineExtendingResponseWriter) Unwrap() http.ResponseWriter {
+	return d.ResponseWriter
+}
+
+func (d *deadlineExtendingResponseWriter) Write(p []byte) (int, error) {
+	if d.chunkTimeout > 0 {
+		_ = d.rc.SetWriteDeadline(time.Now().Add(d.chunkTimeout))
+	}
+	return d.ResponseWriter.Write(p)
 }
 
 // UploadConfig defines security and resource limits for multipart file uploads.
@@ -543,6 +581,9 @@ type SSEEvent struct {
 type SSEConfig struct {
 	WriteTimeout      time.Duration
 	HeartbeatInterval time.Duration
+	// ReleaseUnarySlot releases the Server's unary HTTP admission slot once SSE headers
+	// are flushed so long-lived event streams do not starve ordinary HTTP requests.
+	ReleaseUnarySlot bool
 }
 
 // SSEStream manages an active Server-Sent Events response stream with per-write deadlines
@@ -571,6 +612,9 @@ func ServeSSE(w http.ResponseWriter, r *http.Request, fn func(stream *SSEStream)
 		c.WriteTimeout = 5 * time.Second
 	}
 
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(c.WriteTimeout))
+
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream; charset=utf-8")
 	h.Set("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -579,13 +623,16 @@ func ServeSSE(w http.ResponseWriter, r *http.Request, fn func(stream *SSEStream)
 	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 
-	rc := http.NewResponseController(w)
 	_ = rc.Flush()
+	_ = rc.SetWriteDeadline(time.Time{})
 
 	streamCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
 	if srv, ok := ServerFromContext(r.Context()); ok {
+		if c.ReleaseUnarySlot || srv.cfg.ReleaseSlotOnStream {
+			ReleaseUnarySlot(w)
+		}
 		go func() {
 			select {
 			case <-srv.ShutdownChan():
@@ -593,6 +640,8 @@ func ServeSSE(w http.ResponseWriter, r *http.Request, fn func(stream *SSEStream)
 			case <-streamCtx.Done():
 			}
 		}()
+	} else if c.ReleaseUnarySlot {
+		ReleaseUnarySlot(w)
 	}
 
 	stream := &SSEStream{
@@ -697,6 +746,9 @@ func (s *SSEStream) writeRaw(frame string) error {
 	if err := s.rc.Flush(); err != nil {
 		s.cancel()
 		return err
+	}
+	if s.writeTimeout > 0 {
+		_ = s.rc.SetWriteDeadline(time.Time{})
 	}
 	return nil
 }

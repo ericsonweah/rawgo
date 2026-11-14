@@ -505,6 +505,50 @@ func (a *Authenticator) ConfirmMFAEnrollment(ctx context.Context, accountID, cod
 	return plainCodes, nil
 }
 
+// RegenerateRecoveryCodes atomically replaces all single-use MFA recovery codes on accountID,
+// immediately invalidating any previously issued recovery codes and returning the new plaintext codes once.
+func (a *Authenticator) RegenerateRecoveryCodes(ctx context.Context, accountID string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	acct, err := a.cfg.Store.GetAccountByID(ctx, strings.TrimSpace(accountID))
+	if err != nil {
+		if errors.Is(err, ErrAccountNotFound) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %v", ErrStoreUnavailable, err)
+	}
+	now := a.now()
+	if err := checkAccountEligibility(acct, now, a.cfg.RequireEmailVerification); err != nil {
+		return nil, err
+	}
+	if !acct.MFAEnabled || acct.MFASecretCiphertext == "" {
+		return nil, ErrMFANotEnabled
+	}
+
+	plainCodes, hashes, err := GenerateRecoveryCodes(a.cfg.TOTP.RecoveryCodeCount)
+	if err != nil {
+		return nil, err
+	}
+
+	if rcs, ok := a.cfg.Store.(RecoveryCodeStore); ok {
+		if err := rcs.ReplaceRecoveryCodes(ctx, acct.ID, hashes, now); err != nil {
+			if errors.Is(err, ErrAccountNotFound) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %v", ErrStoreUnavailable, err)
+		}
+		return plainCodes, nil
+	}
+
+	acct.MFARecoveryHashes = hashes
+	acct.UpdatedAt = now
+	if err := a.cfg.Store.UpdateAccount(ctx, acct); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrStoreUnavailable, err)
+	}
+	return plainCodes, nil
+}
+
 // VerifyMFALogin completes a two-step login using the MFAPendingTicket and either a valid
 // TOTP code or an unused recovery code, returning an AAL2 Principal.
 func (a *Authenticator) VerifyMFALogin(ctx context.Context, mfaPendingTicket, code, clientIP, userAgent string, rememberMe bool) (*LoginResult, error) {
@@ -2004,7 +2048,7 @@ func (g *Gate) HasPermission(p *Principal, permission string) bool {
 }
 
 // Authorize verifies that p is authenticated, belongs to targetTenantID (if non-empty),
-// possesses the required token scope (when authenticated via API key), and holds permission.
+// possesses the required token scope (when authenticated via API key or stateless Bearer token), and holds permission.
 func (g *Gate) Authorize(ctx context.Context, p *Principal, permission string, targetTenantID string) error {
 	if p == nil || p.AccountID == "" {
 		return ErrUnauthenticated
@@ -2012,7 +2056,10 @@ func (g *Gate) Authorize(ctx context.Context, p *Principal, permission string, t
 	if targetTenantID != "" && NormalizeTenant(p.TenantID) != NormalizeTenant(targetTenantID) {
 		return ErrTenantMismatch
 	}
-	if p.Method == MethodAPIKey && permission != "" && !p.HasScope(permission) {
+	if (p.Method == MethodAPIKey || p.Method == MethodBearer || p.Method == MethodDPoP) && permission != "" && !p.HasScope(permission) {
+		return ErrInsufficientScope
+	}
+	if (p.Method == MethodBearer || p.Method == MethodDPoP) && len(p.Scopes) == 0 {
 		return ErrInsufficientScope
 	}
 	if permission != "" && !g.HasPermission(p, permission) {
@@ -2029,7 +2076,10 @@ func (g *Gate) AuthorizeResource(ctx context.Context, p *Principal, resourceType
 	if targetTenantID != "" && NormalizeTenant(p.TenantID) != NormalizeTenant(targetTenantID) {
 		return ErrTenantMismatch
 	}
-	if p.Method == MethodAPIKey && action != "" && !p.HasScope(resourceType+":"+action) && !p.HasScope(action) {
+	if (p.Method == MethodBearer || p.Method == MethodDPoP) && len(p.Scopes) == 0 {
+		return ErrInsufficientScope
+	}
+	if (p.Method == MethodAPIKey || p.Method == MethodBearer || p.Method == MethodDPoP) && action != "" && !p.HasScope(resourceType+":"+action) && !p.HasScope(action) {
 		return ErrInsufficientScope
 	}
 	g.mu.RLock()

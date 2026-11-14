@@ -287,6 +287,8 @@ func (r *AsyncReceipt) recordSubscriberOutcome(res SubscriberResult) {
 		r.report.DroppedDeliveries++
 	case StatusSkippedUnsubscribed:
 		r.report.SkippedUnsubscribed++
+	case StatusUnauthorized:
+		r.report.RejectedDeliveries++
 	}
 	r.mu.Unlock()
 
@@ -838,6 +840,55 @@ func (b *Bus) publishAsyncInternal(
 	now := time.Now()
 	hasHooks := b.hasHook.Load()
 
+	// Pre-clone payloads, redact sensitive fields, and evaluate per-subscriber authorizers
+	// OUTSIDE q.mu.Lock() so user PayloadCloner or SubscriptionAuthorizer callbacks that
+	// re-entrantly invoke bus.Stats() or bus.PublishAsync(...) can never self-deadlock.
+	isolate := b.cfg.IsolateSubscriberPayloads || opt.IsolateSubscriberPayloads
+	receiptEv := ev
+	if withReceipt && isolate {
+		receiptEv = CloneEventSafe(ev)
+	}
+
+	type preparedAsyncSub struct {
+		sub        *listener
+		taskEv     Event
+		hasAuth    bool
+		authorized bool
+	}
+	var prepStack [16]preparedAsyncSub
+	var prepared []preparedAsyncSub
+	if len(eligible) <= len(prepStack) {
+		prepared = prepStack[:len(eligible)]
+	} else {
+		prepared = make([]preparedAsyncSub, len(eligible))
+	}
+	var admStack [16]*listener
+	admissible := admStack[:0]
+	if len(eligible) > len(admStack) {
+		admissible = make([]*listener, 0, len(eligible))
+	}
+
+	for i, l := range eligible {
+		p := preparedAsyncSub{
+			sub:        l,
+			taskEv:     ev,
+			authorized: true,
+		}
+		if !l.removed.Load() {
+			if l.authorizer != nil {
+				p.hasAuth = true
+				p.taskEv = RedactEvent(CloneEventSafe(ev))
+				p.authorized = evalAuthorizers(taskCtx, l.id, p.taskEv, l.authorizer, nil)
+			} else if isolate {
+				p.taskEv = CloneEventSafe(ev)
+			}
+			if p.authorized {
+				admissible = append(admissible, l)
+			}
+		}
+		prepared[i] = p
+	}
+
 	q.mu.Lock()
 	if q.closing || !b.asyncRunning.Load() {
 		q.mu.Unlock()
@@ -849,8 +900,8 @@ func (b *Bus) publishAsyncInternal(
 	}
 
 	// If AdmissionWait is selected, wait for capacity (unless called reentrantly from a worker when saturated)
-	if policy == AdmissionWait {
-		if isAsyncWorkerContext(ctx) && !q.canAdmitAnyLocked(eligible, itemBytes, atomicMulti) {
+	if policy == AdmissionWait && len(admissible) > 0 {
+		if isAsyncWorkerContext(ctx) && !q.canAdmitAnyLocked(admissible, itemBytes, atomicMulti) {
 			q.mu.Unlock()
 			b.asyncDroppedTotal.Add(1)
 			b.deliveriesRejected.Add(uint64(len(eligible)))
@@ -859,7 +910,7 @@ func (b *Bus) publishAsyncInternal(
 			report.Err = ErrReentrantLifecycle
 			return nil, report, fmt.Errorf("%w: %w", ErrAsyncQueueFull, ErrReentrantLifecycle)
 		}
-		for !q.closing && !q.canAdmitAnyLocked(eligible, itemBytes, atomicMulti) {
+		for !q.closing && !q.canAdmitAnyLocked(admissible, itemBytes, atomicMulti) {
 			waitCh := q.stateChanged
 			q.mu.Unlock()
 			select {
@@ -884,14 +935,14 @@ func (b *Bus) publishAsyncInternal(
 		}
 	}
 
-	// If AtomicMultiSubscriberAdmission is enabled (and policy is Reject or Wait), verify all eligible subscribers can fit
-	if atomicMulti && (policy == AdmissionReject || policy == AdmissionWait) {
-		neededSlots := len(eligible)
+	// If AtomicMultiSubscriberAdmission is enabled (and policy is Reject or Wait), verify all admissible subscribers can fit
+	if atomicMulti && (policy == AdmissionReject || policy == AdmissionWait) && len(admissible) > 0 {
+		neededSlots := len(admissible)
 		neededBytes := int64(neededSlots) * itemBytes
 		byteBlocked := q.bytes+neededBytes > q.maxBytes
 		slotBlocked := q.count+neededSlots > q.capacity
 		subBlocked := false
-		for _, l := range eligible {
+		for _, l := range admissible {
 			if l.removed.Load() {
 				continue
 			}
@@ -912,7 +963,20 @@ func (b *Bus) publishAsyncInternal(
 			report.RejectedDeliveries = len(eligible)
 			report.Err = retErr
 			report.SubscriberResults = make([]SubscriberResult, len(eligible))
-			for i, l := range eligible {
+			for i, p := range prepared {
+				l := p.sub
+				if p.hasAuth && !p.authorized {
+					b.realtimeDeniedTotal.Add(1)
+					report.SubscriberResults[i] = SubscriberResult{
+						SubscriptionID: l.id,
+						SubscriberName: l.name,
+						Pattern:        l.pattern,
+						Status:         StatusUnauthorized,
+						Err:            ErrSubscriptionUnauthorized,
+						Error:          ErrSubscriptionUnauthorized.Error(),
+					}
+					continue
+				}
 				report.SubscriberResults[i] = SubscriberResult{
 					SubscriptionID: l.id,
 					SubscriberName: l.name,
@@ -943,7 +1007,7 @@ func (b *Bus) publishAsyncInternal(
 		receipt = &AsyncReceipt{
 			done:  make(chan struct{}),
 			bus:   b,
-			ev:    ev,
+			ev:    receiptEv,
 			start: now,
 		}
 	}
@@ -952,7 +1016,8 @@ func (b *Bus) publishAsyncInternal(
 	var claimedOnceIDs []uint64
 	var firstRejectErr error
 
-	for _, l := range eligible {
+	for _, p := range prepared {
+		l := p.sub
 		if l.removed.Load() {
 			report.SkippedUnsubscribed++
 			report.SubscriberResults = append(report.SubscriberResults, SubscriberResult{
@@ -964,9 +1029,28 @@ func (b *Bus) publishAsyncInternal(
 			continue
 		}
 
+		taskEv := p.taskEv
+		if p.hasAuth {
+			if !p.authorized {
+				b.realtimeDeniedTotal.Add(1)
+				b.deliveriesRejected.Add(1)
+				report.RejectedDeliveries++
+				report.SubscriberResults = append(report.SubscriberResults, SubscriberResult{
+					SubscriptionID: l.id,
+					SubscriberName: l.name,
+					Pattern:        l.pattern,
+					Status:         StatusUnauthorized,
+					Err:            ErrSubscriptionUnauthorized,
+					Error:          ErrSubscriptionUnauthorized.Error(),
+				})
+				continue
+			}
+			b.realtimeAuthorizedTotal.Add(1)
+		}
+
 		// Try coalescing first when AdmissionCoalesce is selected
 		if policy == AdmissionCoalesce {
-			if q.coalesceInPlaceLocked(l, coalesceKey, taskCtx, ev, itemBytes) {
+			if q.coalesceInPlaceLocked(l, coalesceKey, taskCtx, taskEv, itemBytes) {
 				b.deliveriesCoalesced.Add(1)
 				report.CoalescedDeliveries++
 				report.SubscriberResults = append(report.SubscriberResults, SubscriberResult{
@@ -1066,7 +1150,7 @@ func (b *Bus) publishAsyncInternal(
 		l.pending.Add(1)
 		q.buf[q.tail] = asyncDeliveryTask{
 			ctx:         taskCtx,
-			ev:          ev,
+			ev:          taskEv,
 			sub:         l,
 			coalesceKey: coalesceKey,
 			bytes:       itemBytes,
@@ -1437,7 +1521,7 @@ func sanitizeHistoryEvent(ev Event, maxBytes int) Event {
 }
 
 func (b *Bus) recordFlight(ev Event, dur time.Duration, listenersRun int, err error) {
-	ev = sanitizeHistoryEvent(ev, b.cfg.MaxHistoryPayloadBytes)
+	ev = prepareFlightRecorderEvent(ev, b.cfg.MaxHistoryPayloadBytes, !b.cfg.DisableHistoryRedaction)
 	rec := RecordedEvent{
 		Event:        ev,
 		Duration:     dur,
@@ -1619,9 +1703,15 @@ func (b *Bus) Stats() BusStats {
 		MaxQueuedBytes:           qMaxBytes,
 		HistoryCount:             histCount,
 		DeadLetterCount:          dlCount,
-		TotalDispatchDurationNs:  b.totalDispatchDurationNs.Load(),
-		MaxDispatchDurationNs:    b.maxDispatchDurationNs.Load(),
-		TotalQueueWaitDurationNs: b.totalQueueWaitNs.Load(),
-		MaxQueueWaitDurationNs:   b.maxQueueWaitNs.Load(),
+		TotalDispatchDurationNs:   b.totalDispatchDurationNs.Load(),
+		MaxDispatchDurationNs:     b.maxDispatchDurationNs.Load(),
+		TotalQueueWaitDurationNs:  b.totalQueueWaitNs.Load(),
+		MaxQueueWaitDurationNs:    b.maxQueueWaitNs.Load(),
+		AuditPublishedTotal:       b.auditPublishedTotal.Load(),
+		AuditFailedTotal:          b.auditFailedTotal.Load(),
+		OperationalPublishedTotal: b.operationalPublishedTotal.Load(),
+		OperationalDroppedTotal:   b.operationalDroppedTotal.Load(),
+		RealtimeAuthorizedTotal:   b.realtimeAuthorizedTotal.Load(),
+		RealtimeDeniedTotal:       b.realtimeDeniedTotal.Load(),
 	}
 }

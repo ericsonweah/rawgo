@@ -506,6 +506,13 @@ func (l *BladeLexer) readDirectiveOrText() {
 		l.readRawUntilEndDirective("enddocscode")
 		return
 	}
+	if name == "markdown" {
+		isInline := hasArgs && strings.TrimSpace(args) != "" && !hasMatchingMarkdownEndDirective(l.input, l.cursor)
+		if !isInline {
+			l.readMarkdownUntilEndDirective()
+			return
+		}
+	}
 	if name == "php" && !hasArgs {
 		l.readRawUntilEndDirective("endphp")
 		return
@@ -722,7 +729,8 @@ func isRawLiveBodyComponent(name string) bool {
 	clean := strings.TrimSpace(name)
 	switch clean {
 	case "presence", "live-presence", "live:presence", "live.presence",
-		"crdt", "live-crdt", "live:crdt", "live.crdt":
+		"crdt", "live-crdt", "live:crdt", "live.crdt",
+		"markdown":
 		return true
 	}
 	return false
@@ -780,6 +788,122 @@ func findDirectiveAt(input string, start int, name string) int {
 		pos = abs + 1
 	}
 	return -1
+}
+
+// findMarkdownEndDirective locates the closing @endmarkdown outside fenced code blocks (``` / ~~~) and inline code spans (`...`).
+func findMarkdownEndDirective(input string, start int) int {
+	pos := start
+	var inFence byte
+	fenceLen := 0
+	atLineStart := true
+
+	for pos < len(input) {
+		if atLineStart {
+			lineEnd := strings.IndexByte(input[pos:], '\n')
+			var line string
+			if lineEnd == -1 {
+				line = input[pos:]
+			} else {
+				line = input[pos : pos+lineEnd]
+			}
+			trimmedLine := strings.TrimRight(line, "\r")
+			if inFence != 0 {
+				if matchFenceClose(trimmedLine, inFence, fenceLen) {
+					inFence = 0
+					fenceLen = 0
+				}
+				if lineEnd == -1 {
+					return -1
+				}
+				pos += lineEnd + 1
+				atLineStart = true
+				continue
+			}
+			if fc, fl, _, _, ok := matchFenceOpen(trimmedLine); ok {
+				inFence = fc
+				fenceLen = fl
+				if lineEnd == -1 {
+					return -1
+				}
+				pos += lineEnd + 1
+				atLineStart = true
+				continue
+			}
+		}
+
+		ch := input[pos]
+		if ch == '\n' {
+			atLineStart = true
+			pos++
+			continue
+		}
+		atLineStart = false
+
+		if ch == '`' {
+			lineRemEnd := strings.IndexByte(input[pos:], '\n')
+			var lineRem string
+			if lineRemEnd == -1 {
+				lineRem = input[pos:]
+			} else {
+				lineRem = input[pos : pos+lineRemEnd]
+			}
+			ticks := 0
+			for ticks < len(lineRem) && lineRem[ticks] == '`' {
+				ticks++
+			}
+			if cp := findMatchingBackticks(lineRem, ticks, ticks); cp != -1 {
+				pos += cp + ticks
+				continue
+			}
+			pos += ticks
+			continue
+		}
+
+		if strings.HasPrefix(input[pos:], "@endmarkdown") {
+			after := pos + len("@endmarkdown")
+			if after >= len(input) || !isDirectiveIdentChar(input[after]) {
+				return pos
+			}
+		}
+		pos++
+	}
+	return -1
+}
+
+func hasMatchingMarkdownEndDirective(input string, start int) bool {
+	endIdx := findMarkdownEndDirective(input, start)
+	if endIdx == -1 {
+		return false
+	}
+	nextOpenIdx := findDirectiveAt(input, start, "markdown")
+	if nextOpenIdx != -1 && nextOpenIdx < endIdx {
+		return false
+	}
+	return true
+}
+
+func (l *BladeLexer) readMarkdownUntilEndDirective() {
+	start := l.cursor
+	absIdx := findMarkdownEndDirective(l.input, start)
+	if absIdx == -1 {
+		if start < len(l.input) {
+			l.tokens = append(l.tokens, BladeToken{Type: TokenText, Value: l.input[start:]})
+		}
+		l.cursor = len(l.input)
+		return
+	}
+	if absIdx > start {
+		l.tokens = append(l.tokens, BladeToken{Type: TokenText, Value: l.input[start:absIdx]})
+	}
+	l.cursor = absIdx
+	if name, args, hasArgs, ok := l.readDirective(); ok {
+		l.tokens = append(l.tokens, BladeToken{
+			Type:    TokenDirective,
+			Name:    name,
+			Args:    args,
+			HasArgs: hasArgs,
+		})
+	}
 }
 
 func (l *BladeLexer) readComponentClose() {
@@ -875,6 +999,7 @@ var bladeBlockClosers = map[string][]string{
 	"island":         {"endisland"},
 	"verbatim":       {"endverbatim"},
 	"docscode":       {"enddocscode"},
+	"markdown":       {"endmarkdown"},
 	"php":            {"endphp"},
 	"fragment":       {"endfragment"},
 	"persist":        {"endpersist"},
@@ -976,6 +1101,9 @@ func (p *BladeParser) parseDirective() *BladeNode {
 	}
 	if (name == "presence" || name == "livePresence" || name == "crdt" || name == "liveCrdt") && !p.hasUpcomingCloser(name, closers) {
 		return &BladeNode{Type: NodeDirective, Name: name, Args: args, HasArgs: hasArgs}
+	}
+	if name == "markdown" && hasArgs && strings.TrimSpace(args) != "" && !p.hasUpcomingCloser(name, closers) {
+		return &BladeNode{Type: NodeDirective, Name: name, Args: args, HasArgs: true}
 	}
 
 	switch name {

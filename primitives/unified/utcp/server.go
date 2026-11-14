@@ -432,6 +432,7 @@ type ServerConfig struct {
 	PreAuthMaxFrameBytes int
 	ReadBufferBytes      int
 	MaxInFlightPerConn   int
+	MaxGlobalInFlight    int
 	MaxQueuedWriteBytes  int64
 
 	HandshakeTimeout time.Duration
@@ -468,6 +469,7 @@ func DefaultServerConfig() ServerConfig {
 		PreAuthMaxFrameBytes:   0,       // 0 uses MaxFrameBytes; set >0 to cap pre-auth frame sizes
 		ReadBufferBytes:        8192,
 		MaxInFlightPerConn:     16,
+		MaxGlobalInFlight:      2048,
 		MaxQueuedWriteBytes:    4 << 20, // 4 MiB per connection
 		HandshakeTimeout:       5 * time.Second,
 		IdleTimeout:            60 * time.Second,
@@ -510,6 +512,9 @@ func (cfg *ServerConfig) Validate() error {
 	if cfg.MaxInFlightPerConn <= 0 {
 		cfg.MaxInFlightPerConn = 1
 	}
+	if cfg.MaxGlobalInFlight == 0 {
+		cfg.MaxGlobalInFlight = 2048
+	}
 	if cfg.Framer == nil {
 		cfg.Framer = NewEnvelopeFramer()
 	}
@@ -541,11 +546,12 @@ type Server struct {
 	connsByIP   map[string]int
 	primaryAddr net.Addr
 
-	handshakeSem chan struct{}
-	connSeq      atomic.Uint64
-	shuttingDown atomic.Bool
-	closed       atomic.Bool
-	wg           sync.WaitGroup
+	handshakeSem      chan struct{}
+	globalInFlightSem chan struct{}
+	connSeq           atomic.Uint64
+	shuttingDown      atomic.Bool
+	closed            atomic.Bool
+	wg                sync.WaitGroup
 }
 
 // NewServer validates cfg and constructs a *Server without opening sockets or starting goroutines.
@@ -573,15 +579,20 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.MaxPendingHandshakes > 0 {
 		hsSem = make(chan struct{}, cfg.MaxPendingHandshakes)
 	}
+	var globalSem chan struct{}
+	if cfg.MaxGlobalInFlight > 0 {
+		globalSem = make(chan struct{}, cfg.MaxGlobalInFlight)
+	}
 	return &Server{
-		cfg:          cfg,
-		router:       rt,
-		metrics:      metrics,
-		tlsCfg:       tlsCfg,
-		listeners:    make(map[net.Listener]struct{}),
-		activeConns:  make(map[uint64]*Conn),
-		connsByIP:    make(map[string]int),
-		handshakeSem: hsSem,
+		cfg:               cfg,
+		router:            rt,
+		metrics:           metrics,
+		tlsCfg:            tlsCfg,
+		listeners:         make(map[net.Listener]struct{}),
+		activeConns:       make(map[uint64]*Conn),
+		connsByIP:         make(map[string]int),
+		handshakeSem:      hsSem,
+		globalInFlightSem: globalSem,
 	}, nil
 }
 
@@ -966,14 +977,27 @@ func (s *Server) serveFramedConn(ctx context.Context, conn *Conn) error {
 		s.metrics.FramesRead.Add(1)
 		s.metrics.BytesRead.Add(uint64(len(frame)))
 
-		// Fast-path inline handling for wire-level MsgCancel on Envelope connections so
-		// cancellation signals are processed immediately even if all MaxInFlightPerConn worker slots are full.
-		if conn.IsEnvelopeMode() && len(frame) >= EnvelopeHeaderSize && MsgType(frame[4]) == MsgCancel {
-			corrID := binary.BigEndian.Uint64(frame[8:16])
-			conn.CancelInFlight(corrID)
-			s.metrics.RemoteCancelsReceived.Add(1)
-			s.emitEvent(Event{Type: EventRequestCancelled, ConnID: conn.ID(), RemoteAddr: conn.RemoteAddr().String()})
-			continue
+		// Fast-path inline handling for wire-level MsgCancel and MsgPing on Envelope connections so
+		// cancellation and liveness signals are processed immediately even if worker slots are full.
+		if conn.IsEnvelopeMode() && len(frame) >= EnvelopeHeaderSize {
+			switch MsgType(frame[4]) {
+			case MsgCancel:
+				corrID := binary.BigEndian.Uint64(frame[8:16])
+				conn.CancelInFlight(corrID)
+				s.metrics.RemoteCancelsReceived.Add(1)
+				s.emitEvent(Event{Type: EventRequestCancelled, ConnID: conn.ID(), RemoteAddr: conn.RemoteAddr().String()})
+				continue
+			case MsgPing:
+				if env, decErr := DecodeEnvelope(frame, effectiveMaxFrame); decErr == nil {
+					_ = conn.SendEnvelope(&Envelope{
+						Version:       EnvelopeVersion1,
+						Type:          MsgPong,
+						CorrelationID: env.CorrelationID,
+						Payload:       env.Payload,
+					})
+					continue
+				}
+			}
 		}
 
 		// Preserve strict sequential wire order for multi-chunk stream frames (MsgStreamChunk / MsgStreamEnd).
@@ -981,13 +1005,22 @@ func (s *Server) serveFramedConn(ctx context.Context, conn *Conn) error {
 			(MsgType(frame[4]) == MsgStreamChunk || MsgType(frame[4]) == MsgStreamEnd)
 
 		if inFlightSem == nil || isOrderedStream {
+			if !s.acquireGlobalInFlight(ctx) {
+				return ctx.Err()
+			}
 			s.dispatchSingleFrame(ctx, conn, frame)
+			s.releaseGlobalInFlight()
 		} else {
 			select {
 			case inFlightSem <- struct{}{}:
+				if !s.acquireGlobalInFlight(ctx) {
+					<-inFlightSem
+					return ctx.Err()
+				}
 				connWG.Add(1)
 				go func(f []byte) {
 					defer func() {
+						s.releaseGlobalInFlight()
 						<-inFlightSem
 						connWG.Done()
 					}()
@@ -997,6 +1030,24 @@ func (s *Server) serveFramedConn(ctx context.Context, conn *Conn) error {
 				return ctx.Err()
 			}
 		}
+	}
+}
+
+func (s *Server) acquireGlobalInFlight(ctx context.Context) bool {
+	if s.globalInFlightSem == nil {
+		return true
+	}
+	select {
+	case s.globalInFlightSem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (s *Server) releaseGlobalInFlight() {
+	if s.globalInFlightSem != nil {
+		<-s.globalInFlightSem
 	}
 }
 

@@ -45,6 +45,8 @@ var (
 	ErrMetadataLimitExceeded = errors.New("notify: metadata exceeds configured limits")
 	// ErrNotificationExpired indicates the notification's ExpiresAt timestamp has passed.
 	ErrNotificationExpired = errors.New("notify: notification has expired")
+	// ErrChannelRateLimited indicates a channel's outbound token-bucket rate limit was exceeded.
+	ErrChannelRateLimited = errors.New("notify: channel outbound rate limit exceeded")
 	// ErrPreferenceLookupFailed indicates the PreferenceProvider returned an error.
 	ErrPreferenceLookupFailed = errors.New("notify: preference lookup failed")
 	// ErrDestinationLookupFailed indicates the DestinationResolver returned an error.
@@ -117,6 +119,7 @@ const (
 	ReasonIdempotencyInFlight        DecisionReason = "idempotency_in_flight"
 	ReasonIdempotencyUncertainPrior  DecisionReason = "idempotency_uncertain_prior"
 	ReasonFrequencyCapExceeded       DecisionReason = "frequency_cap_exceeded"
+	ReasonChannelRateLimited         DecisionReason = "channel_rate_limited"
 	ReasonCoalesced                  DecisionReason = "coalesced"
 	ReasonQuietHours                 DecisionReason = "quiet_hours"
 	ReasonMissingTimeZone            DecisionReason = "missing_time_zone"
@@ -360,6 +363,8 @@ type Notification struct {
 	TimeZone         string                     `json:"time_zone,omitempty"`
 	Title            string                     `json:"title"`
 	Body             string                     `json:"body"`
+	HTMLBody         string                     `json:"html_body,omitempty"`
+	MarkdownBody     string                     `json:"markdown_body,omitempty"`
 	Category         string                     `json:"category,omitempty"`
 	Priority         Priority                   `json:"priority,omitempty"`
 	ActionURL        string                     `json:"action_url,omitempty"`
@@ -373,6 +378,8 @@ type Notification struct {
 	Read             bool                       `json:"read"`
 	CreatedAt        time.Time                  `json:"created_at"`
 	ReadAt           *time.Time                 `json:"read_at,omitempty"`
+	Dismissed        bool                       `json:"dismissed,omitempty"`
+	DismissedAt      *time.Time                 `json:"dismissed_at,omitempty"`
 	Deliveries       map[string]DeliveryReceipt `json:"deliveries"`
 }
 
@@ -414,6 +421,10 @@ func (n Notification) Clone() Notification {
 	if n.ReadAt != nil {
 		t := *n.ReadAt
 		cp.ReadAt = &t
+	}
+	if n.DismissedAt != nil {
+		t := *n.DismissedAt
+		cp.DismissedAt = &t
 	}
 	return cp
 }
@@ -460,6 +471,7 @@ type Request struct {
 	FallbackMode        FallbackMode      `json:"fallback_mode,omitempty"`
 	Title               string            `json:"title"`
 	Body                string            `json:"body"`
+	MarkdownBody        string            `json:"markdown_body,omitempty"`
 	ActionURL           string            `json:"action_url,omitempty"`
 	TemplateID          string            `json:"template_id,omitempty"`
 	Payload             any               `json:"payload,omitempty"`
@@ -505,6 +517,9 @@ func (r Request) Clone() Request {
 	return cp
 }
 
+// SendRequest is an alias for Request.
+type SendRequest = Request
+
 // BatchRequest wraps multiple independent notification Requests for bounded batch execution.
 type BatchRequest struct {
 	BatchID        string    `json:"batch_id,omitempty"`
@@ -527,11 +542,15 @@ type DeliveryEnvelope struct {
 	Destination    string            `json:"destination"`
 	Category       string            `json:"category,omitempty"`
 	Priority       Priority          `json:"priority,omitempty"`
-	Locale         string            `json:"locale,omitempty"`
-	Title          string            `json:"title"`
-	Body           string            `json:"body"`
-	ActionURL      string            `json:"action_url,omitempty"`
-	Payload        any               `json:"payload,omitempty"`
+	Locale               string            `json:"locale,omitempty"`
+	Title                string            `json:"title"`
+	Body                 string            `json:"body"`
+	HTMLBody             string            `json:"html_body,omitempty"`
+	MarkdownBody         string            `json:"markdown_body,omitempty"`
+	ActionURL            string            `json:"action_url,omitempty"`
+	ContentType          string            `json:"content_type,omitempty"`
+	MultipartAlternative bool              `json:"multipart_alternative,omitempty"`
+	Payload              any               `json:"payload,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
 	AttemptNumber  int               `json:"attempt_number"`
 	MaxAttempts    int               `json:"max_attempts"`
@@ -651,6 +670,11 @@ type RecipientReport struct {
 	Rejected        bool             `json:"rejected"`
 	Uncertain       bool             `json:"uncertain"`
 	Failed          bool             `json:"failed"`
+
+	preChannelBlocked bool
+	inAppOptedOut     bool
+	isEmergency       bool
+	renderedInApp     *RenderedContent
 }
 
 // DispatchReport summarizes the execution of a Request across all resolved recipients and channels.

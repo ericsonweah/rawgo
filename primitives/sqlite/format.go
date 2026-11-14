@@ -24,15 +24,15 @@ const (
 )
 
 var (
-	ErrInvalidHeader   = errors.New("sqlite: invalid database header")
-	ErrCorruptVarint   = errors.New("sqlite: truncated or corrupt varint")
-	ErrCorruptRecord   = errors.New("sqlite: corrupt serial record")
-	ErrCorruptPage     = errors.New("sqlite: corrupt b-tree page")
-	ErrConstraint      = errors.New("sqlite: constraint failed")
-	ErrTypeMismatch    = errors.New("sqlite: datatype mismatch")
-	ErrSyntax          = errors.New("sqlite: syntax error")
-	ErrNoSuchTable     = errors.New("sqlite: no such table")
-	ErrNoSuchColumn    = errors.New("sqlite: no such column")
+	ErrInvalidHeader    = errors.New("sqlite: invalid database header")
+	ErrCorruptVarint    = errors.New("sqlite: truncated or corrupt varint")
+	ErrCorruptRecord    = errors.New("sqlite: corrupt serial record")
+	ErrCorruptPage      = errors.New("sqlite: corrupt b-tree page")
+	ErrConstraint       = errors.New("sqlite: constraint failed")
+	ErrTypeMismatch     = errors.New("sqlite: datatype mismatch")
+	ErrSyntax           = errors.New("sqlite: syntax error")
+	ErrNoSuchTable      = errors.New("sqlite: no such table")
+	ErrNoSuchColumn     = errors.New("sqlite: no such column")
 	ErrTransactionState = errors.New("sqlite: invalid transaction state")
 )
 
@@ -298,8 +298,8 @@ func jsonTextValue(s string) Value {
 	return Value{kind: KindText, str: s, isJSON: true}
 }
 
-func NullValue() Value          { return Value{kind: KindNull} }
-func IntValue(v int64) Value    { return Value{kind: KindInt64, i64: v} }
+func NullValue() Value       { return Value{kind: KindNull} }
+func IntValue(v int64) Value { return Value{kind: KindInt64, i64: v} }
 func FloatValue(v float64) Value {
 	if math.IsNaN(v) {
 		return NullValue()

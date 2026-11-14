@@ -362,6 +362,7 @@ func GraphTraversalScope[T any](ctx context.Context, startNodeID, edgeType strin
 // WhereGraphConnected filters Eloquent models to those reachable from startNodeID across minHops..maxHops
 // along edgeType in _rawgo_graph_edges while enforcing Multi-Tenant RLS.
 func (mq *ModelQuery[T]) WhereGraphConnected(boundCtx context.Context, startNodeID, edgeType string, minHops, maxHops int) *ModelQuery[T] {
+	mq = mq.cow()
 	if boundCtx != nil {
 		if activeTenant := CurrentTenantID(boundCtx); activeTenant != "" && mq.tenantID == "" && !IsRLSBypassed(boundCtx) {
 			mq.tenantID = activeTenant

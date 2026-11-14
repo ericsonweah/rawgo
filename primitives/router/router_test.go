@@ -1082,3 +1082,35 @@ func TestCooperativeTimeoutAndConcurrentSnapshotSwap(t *testing.T) {
 		t.Fatalf("expected 2000 served requests, got %d", served.Load())
 	}
 }
+
+func TestDefaultStarterRouteOverrideWithoutConflict(t *testing.T) {
+	rt := router.New()
+	rt.Post("/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("starter-default"))
+	}).Name("auth.login").Default()
+
+	// Before override, starter default handles POST /auth/login and resolves URL("auth.login").
+	w0 := httptest.NewRecorder()
+	rt.ServeHTTP(w0, httptest.NewRequest(http.MethodPost, "/auth/login", nil))
+	if w0.Body.String() != "starter-default" {
+		t.Fatalf("expected starter-default before override, got %q", w0.Body.String())
+	}
+
+	// Explicit consumer route overrides Default route cleanly without ErrRouteConflict or ErrDuplicateRouteName.
+	rt.Post("/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("custom-override"))
+	}).Name("auth.login")
+
+	if err := rt.Validate(); err != nil {
+		t.Fatalf("expected Validate() == nil when overriding Default route, got %v", err)
+	}
+	u, err := rt.URL("auth.login")
+	if err != nil || u != "/auth/login" {
+		t.Fatalf("expected URL(auth.login) == /auth/login, got %q (%v)", u, err)
+	}
+	w1 := httptest.NewRecorder()
+	rt.ServeHTTP(w1, httptest.NewRequest(http.MethodPost, "/auth/login", nil))
+	if w1.Body.String() != "custom-override" {
+		t.Fatalf("expected custom-override after override, got %q", w1.Body.String())
+	}
+}

@@ -1,34 +1,57 @@
 // Command isomorphic-studio is RawGo's flagship full-stack isomorphic reference
-// application demonstrating:
-//   - Shared Backend & Frontend Universal Views (UniversalViewDescriptor + UniversalViewRuntime.js with SHA-256 state verification)
-//   - Bundler-free ES Module Import Maps (/reactive/* and /_frontend/*) under strict CSP
-//   - Shared Isomorphic Validation Schemas (primitives/validation <-> SchemaValidator.js & LiveFormController.js)
-//   - Embeddable Browser & Server Editing Studio (primitives/editor <-> RawGoEditor & Studio block operations)
-//   - Universal Event Fabric v3 (primitives/event <-> BrowserEventFabric.js & WebEventCrypto.js HMAC-SHA256)
-//   - Unified SQL + NoSQL Isomorphic Persistence (store ACID WAL + database/sql + rawmongo BSON collections)
+// application demonstrating Coherent Workflows 1 & 2 of the RawGo Upgrade Program:
+//   - Unified Blade Grammar in resources/views/ ({{ $user->name }}, {{ $user?->profile?->bio ?? 'No bio' }},
+//     @if, @foreach, <x-badge>, @markdown ... @endmarkdown) + /_view/manifest + lossless $rawgo_type (int64 & money)
+//   - Expressive fluent routing (/studio/...), named routes (studio.workspace, studio.proposals.store),
+//     model/param constraints, rawgo-sdspa epoch-scoped navigation, and rawgo-live server-authoritative components
+//   - Starter Auth + Sanctum Personal Access Tokens + OAuth2/OIDC Discovery & PKCE + permission-scoped
+//     AdminResourceRegistry (studio_proposals with sensitive field redaction and audited custom approve action)
+//   - Markdown mail notification + durable NotificationInbox + authorized PublishRealtimeUpdate
+//   - Persistent Hybrid SQL + Document workflow: pure-Go SQLite + rawmongo Minimongo, typed store.Changeset +
+//     EXPLAIN QUERY PLAN, transactional HybridOutbox (EnqueueInSQLTx -> RelayPending -> drift -> ReconcileReadModel),
+//     and durable queue job execution + WAL recovery
+//   - Full backward compatibility with Universal Views, SchemaValidator.js, RawGoEditor, NexosJS, and Zenith WCAG 2.2 AA.
 package main
 
 import (
 	"context"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html"
 	"html/template"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	"github.com/ericsonweah/rawgo/primitives/auth"
 	"github.com/ericsonweah/rawgo/primitives/config"
 	"github.com/ericsonweah/rawgo/primitives/event"
 	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mail"
+	"github.com/ericsonweah/rawgo/primitives/notify"
+	"github.com/ericsonweah/rawgo/primitives/queue"
 	"github.com/ericsonweah/rawgo/primitives/rawmongo"
+	"github.com/ericsonweah/rawgo/primitives/router"
 	"github.com/ericsonweah/rawgo/primitives/security"
+	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
+	"github.com/ericsonweah/rawgo/primitives/store"
 	"github.com/ericsonweah/rawgo/primitives/validation"
 	"github.com/ericsonweah/rawgo/primitives/view"
 )
+
+//go:embed resources/views
+var embeddedStudioViews embed.FS
 
 // ArticleProposalInput defines a single authoritative Go validation contract that is
 // compiled once on the server and exported isomorphically to SchemaValidator.js and HTML5 attributes.
@@ -41,13 +64,138 @@ type ArticleProposalInput struct {
 	Backend     string `json:"backend"`
 }
 
+// StudioHybridProposal models an authoritative proposal persisted in pure-Go SQLite and store.DB,
+// validated through typed store.Changeset[StudioHybridProposal], and projected into rawmongo via HybridOutbox.
+type StudioHybridProposal struct {
+	ID             string `json:"id" db:"id,primary" fillable:"false"`
+	TenantID       string `json:"tenant_id" db:"tenant_id,index" fillable:"true"`
+	Title          string `json:"title" db:"title" fillable:"true"`
+	Slug           string `json:"slug" db:"slug,index" fillable:"true"`
+	AuthorEmail    string `json:"author_email" db:"author_email" fillable:"true"`
+	Category       string `json:"category" db:"category" fillable:"true"`
+	Priority       int    `json:"priority" db:"priority" fillable:"true"`
+	BudgetCents    int64  `json:"budget_cents" db:"budget_cents" fillable:"true"`
+	Status         string `json:"status" db:"status,index" fillable:"true"`
+	InternalSecret string `json:"internal_secret,omitempty" db:"internal_secret" guarded:"true"`
+}
+
+func (StudioHybridProposal) TableName() string {
+	return "studio_hybrid_proposals"
+}
+
+// StudioHybridCommitResult reports the outcome of an atomic hybrid SQL + Outbox + Queue + Mail/Notify workflow.
+type StudioHybridCommitResult struct {
+	Proposal        StudioHybridProposal `json:"proposal"`
+	OutboxID        string               `json:"outbox_id"`
+	QueueJobID      string               `json:"queue_job_id"`
+	MailJobID       string               `json:"mail_job_id"`
+	NotificationID  string               `json:"notification_id"`
+	MarkdownPreview string               `json:"markdown_preview"`
+}
+
+// StudioProposalCounterComponent is a server-authoritative rawgo-live component demonstrating
+// deterministic component state evolution and action execution alongside unified Blade views.
+type StudioProposalCounterComponent struct {
+	WorkspaceID string `json:"workspace_id"`
+	Endorsed    int    `json:"endorsed"`
+	LastActor   string `json:"last_actor"`
+}
+
+func (c *StudioProposalCounterComponent) Name() string {
+	return "studio-proposal-counter"
+}
+
+func (c *StudioProposalCounterComponent) Mount(_ context.Context, params live.Params) error {
+	if ws, ok := params["workspace_id"].(string); ok && strings.TrimSpace(ws) != "" {
+		c.WorkspaceID = strings.TrimSpace(ws)
+	} else {
+		c.WorkspaceID = "default-studio"
+	}
+	if c.Endorsed == 0 {
+		c.Endorsed = 1
+	}
+	if c.LastActor == "" {
+		c.LastActor = "architect-studio"
+	}
+	return nil
+}
+
+func (c *StudioProposalCounterComponent) Endorse(ctx context.Context) error {
+	c.Endorsed++
+	if p, ok := live.PrincipalFromContext(ctx); ok && p.UserID != "" {
+		c.LastActor = p.UserID
+	}
+	return nil
+}
+
+func (c *StudioProposalCounterComponent) Render(_ context.Context) (live.HTML, error) {
+	markup := fmt.Sprintf(
+		`<div class="studio-live-endorser" data-workspace=%q data-endorsed-count="%d"><span data-testid="endorsed-count">Endorsements: %d</span> <small data-testid="endorsed-actor">by %s</small> <button type="button" live:click="Endorse">Endorse Workspace</button></div>`,
+		html.EscapeString(c.WorkspaceID),
+		c.Endorsed,
+		c.Endorsed,
+		html.EscapeString(c.LastActor),
+	)
+	return live.HTML(markup), nil
+}
+
 // StudioApp wraps an mvc.App configured for the Isomorphic Studio showcase.
 type StudioApp struct {
 	App            *mvc.App
 	ProposalSchema *validation.IsomorphicSchema
+	ViewsDir       string
+	SQLiteDSN      string
+	SQLDB          *rawsql.DB
+
+	AfterCommitCount atomic.Int64
 
 	mu             sync.RWMutex
 	receivedEvents []event.Event
+	completedJobs  []string
+}
+
+func resolveStudioViewsDir(dataDir string) (string, error) {
+	if envDir := strings.TrimSpace(os.Getenv("STUDIO_VIEWS_DIR")); envDir != "" {
+		return filepath.Abs(envDir)
+	}
+	cand := filepath.Join("resources", "views")
+	if st, err := os.Stat(filepath.Join(cand, "studio", "workspace.blade.html")); err == nil && !st.IsDir() {
+		return filepath.Abs(cand)
+	}
+	targetRoot := dataDir
+	if strings.TrimSpace(targetRoot) == "" {
+		var err error
+		targetRoot, err = os.MkdirTemp("", "rawgo-studio-views-*")
+		if err != nil {
+			return "", err
+		}
+	}
+	destDir := filepath.Join(targetRoot, "resources", "views")
+	err := fs.WalkDir(embeddedStudioViews, "resources/views", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel("resources/views", p)
+		if err != nil {
+			return err
+		}
+		outPath := filepath.Join(destDir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(outPath, 0o755)
+		}
+		raw, err := embeddedStudioViews.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(outPath, raw, 0o644)
+	})
+	if err != nil {
+		return "", err
+	}
+	return destDir, nil
 }
 
 // NewStudioApp constructs and seeds a complete Isomorphic Studio application instance.
@@ -55,9 +203,28 @@ func NewStudioApp(ctx context.Context, dataDir string, mongoURI string) (*Studio
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	viewsDir, err := resolveStudioViewsDir(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve studio views dir: %w", err)
+	}
+
+	sqliteDSN := strings.TrimSpace(os.Getenv("SQL_DSN"))
+	if sqliteDSN == "" {
+		if strings.TrimSpace(dataDir) == "" {
+			sqliteDSN = ":memory:"
+		} else {
+			sqliteDSN = filepath.Join(dataDir, "studio_hybrid.sqlite")
+		}
+	}
+
 	cfg := config.New()
 	cfg.Set("APP_NAME", "rawgo-isomorphic-studio")
+	cfg.Set("APP_ENV", "development")
 	cfg.Set("APP_SECRET", "rawgo-isomorphic-studio-secret-key-32-bytes")
+	cfg.Set("VIEWS_DIR", viewsDir)
+	cfg.Set("SQLITE_FILE", sqliteDSN)
+	cfg.Set("OAUTH_ISSUER", "https://auth.studio.rawgo.local")
+	cfg.Set("AUTH_REQUIRE_EMAIL_VERIFICATION", "true")
 	if strings.TrimSpace(mongoURI) != "" {
 		cfg.Set("MONGO_URI", strings.TrimSpace(mongoURI))
 	}
@@ -65,22 +232,76 @@ func NewStudioApp(ctx context.Context, dataDir string, mongoURI string) (*Studio
 	app, err := mvc.New(mvc.Options{
 		Config:        cfg,
 		DataDir:       dataDir,
+		ViewsDir:      viewsDir,
 		MongoDatabase: "studio_db",
 		PrincipalResolver: func(_ context.Context, userID string) (*security.Principal, error) {
-			if userID == "" {
-				userID = "architect-studio"
+			if userID == "" || userID == "architect-studio" {
+				return &security.Principal{
+					ID:    "architect-studio",
+					Roles: []string{"editor", "admin"},
+					Attributes: map[string]string{
+						"tenant_id":      "default",
+						"email_verified": "true",
+					},
+				}, nil
 			}
-			return &security.Principal{
-				ID:    userID,
-				Roles: []string{"editor", "admin"},
-				Attributes: map[string]string{
-					"tenant_id": "default",
-				},
-			}, nil
+			// Return nil for starter-auth / Sanctum / OAuth2 principals so mvc resolves exact
+			// tenant, scope, email_verified, and SecurityEpoch state from app.Auth.
+			return nil, nil
 		},
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// Open pure-Go SQLite handle managed by app.SQLite (closed automatically on app.Shutdown).
+	sqlStdDB, err := app.SQLite.Open(sqliteDSN)
+	if err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("open studio sqlite (%s): %w", sqliteDSN, err)
+	}
+	sqlStdDB.SetMaxOpenConns(1)
+	sqlDB, err := rawsql.OpenDB(sqlStdDB, rawsql.SQLite)
+	if err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("open rawsql over sqlite: %w", err)
+	}
+	if err := app.HybridOutbox.EnsureOutboxSchema(ctx, sqlDB); err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("ensure hybrid outbox schema: %w", err)
+	}
+	if _, err := sqlDB.Exec(ctx, `CREATE TABLE IF NOT EXISTS studio_hybrid_proposals (
+		id TEXT PRIMARY KEY,
+		tenant_id TEXT NOT NULL,
+		title TEXT NOT NULL,
+		slug TEXT NOT NULL,
+		author_email TEXT NOT NULL,
+		category TEXT NOT NULL,
+		priority INTEGER NOT NULL,
+		budget_cents INTEGER NOT NULL,
+		status TEXT NOT NULL
+	)`); err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("create studio_hybrid_proposals table: %w", err)
+	}
+	if _, err := sqlDB.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_studio_hybrid_tenant_status ON studio_hybrid_proposals (tenant_id, status)`); err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("create idx_studio_hybrid_tenant_status: %w", err)
+	}
+
+	// Ensure corresponding store.DB table + secondary indexes exist for typed store.StoreQueryPlan inspection.
+	if err := app.DB.WithTx(ctx, func(tx *store.Tx) error {
+		return tx.CreateTableIfNotExists(store.TableSchema{
+			Name: "studio_hybrid_proposals",
+			Columns: []store.ColumnDef{
+				{Name: "tenant_id", Index: true},
+				{Name: "status", Index: true},
+				{Name: "slug", Index: true},
+			},
+		})
+	}); err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("create store table studio_hybrid_proposals: %w", err)
 	}
 
 	// Seed initial server-authoritative Live WorkspaceDocument in app.LiveStore
@@ -107,6 +328,91 @@ func NewStudioApp(ctx context.Context, dataDir string, mongoURI string) (*Studio
 	studio := &StudioApp{
 		App:            app,
 		ProposalSchema: isoSchema,
+		ViewsDir:       viewsDir,
+		SQLiteDSN:      sqliteDSN,
+		SQLDB:          sqlDB,
+	}
+
+	// Register durable background queue handler for proposal indexing.
+	app.Queue.Register("studio.proposal.index", func(_ context.Context, job queue.Job) error {
+		slug := strings.TrimSpace(job.Payload["slug"])
+		if slug == "" {
+			slug = job.ID
+		}
+		studio.mu.Lock()
+		studio.completedJobs = append(studio.completedJobs, slug)
+		studio.mu.Unlock()
+		return nil
+	})
+
+	// Register RFC 9700 PKCE OAuth2 / OIDC public SPA client on app.OAuth2Server.
+	if err := app.OAuth2Server.RegisterClient(auth.OAuthClientConfig{
+		ClientID:          "studio-spa-client",
+		ClientName:        "RawGo Isomorphic Studio SPA",
+		Public:            true,
+		RedirectURIs:      []string{"http://127.0.0.1:8095/studio/oauth/callback"},
+		AllowedGrantTypes: []string{auth.GrantTypeAuthorizationCode, auth.GrantTypeRefreshToken},
+		AllowedScopes:     []string{"openid", "profile", "email", "studio:read", "studio:write"},
+	}); err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("register oauth2 client: %w", err)
+	}
+
+	// Register permission-scoped Nova-like Admin Resource "studio_proposals" with sensitive field
+	// redaction, tenant isolation, destructive delete confirmation, and audited custom "approve" action.
+	if err := app.AdminResources.Register(mvc.AdminResourceSpec{
+		Slug:               "studio_proposals",
+		Title:              "Studio Proposals",
+		Collection:         "studio_proposals",
+		AllowedFields:      []string{"title", "slug", "author_email", "category", "priority", "status", "budget_cents"},
+		ReadOnlyFields:     []string{"approved_by", "approved_at"},
+		SearchableFields:   []string{"title", "slug", "category"},
+		SortableFields:     []string{"priority", "title"},
+		RequiredPermission: "admin.studio_proposals",
+		TenantScoped:       true,
+		ConfirmDelete:      true,
+		Actions: map[string]mvc.AdminResourceAction{
+			"approve": {
+				Name:               "approve",
+				RequiredPermission: "admin.studio_proposals.approve",
+				Handler: func(actCtx context.Context, mvcApp *mvc.App, record store.Record, params map[string]any) (any, error) {
+					id, _ := record["id"].(string)
+					reviewer := "system"
+					if sp, ok := security.PrincipalFromContext(actCtx); ok && sp != nil && sp.ID != "" {
+						reviewer = sp.ID
+					}
+					note, _ := params["note"].(string)
+					var updated store.Record
+					if uErr := mvcApp.DB.WithTx(actCtx, func(tx *store.Tx) error {
+						var err error
+						updated, err = tx.Update("studio_proposals", id, map[string]any{
+							"status":      "approved",
+							"approved_by": reviewer,
+							"approved_at": time.Now().UTC().Format(time.RFC3339),
+						})
+						return err
+					}); uErr != nil {
+						return nil, uErr
+					}
+					if aErr := mvcApp.PublishMandatoryAudit(actCtx, "studio.proposal.approved", map[string]any{
+						"proposal_id": id,
+						"approved_by": reviewer,
+						"note":        note,
+						"api_secret":  "must-be-redacted",
+					}, map[string]any{"resource": "studio_proposals"}); aErr != nil {
+						return nil, aErr
+					}
+					return map[string]any{
+						"proposal_id": id,
+						"status":      updated["status"],
+						"approved_by": reviewer,
+					}, nil
+				},
+			},
+		},
+	}); err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("register studio_proposals admin resource: %w", err)
 	}
 
 	// Subscribe to browser-originated UniversalEventEnvelope v3 events and Live commits on Go app.Events
@@ -150,11 +456,79 @@ func NewStudioApp(ctx context.Context, dataDir string, mongoURI string) (*Studio
 		}
 	}
 
+	// Seed one initial hybrid SQLite + Outbox proposal (and relay to rawmongo if connected)
+	if err := studio.seedInitialHybridProposal(ctx); err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("seed hybrid proposal: %w", err)
+	}
+
 	// Register the zero-eval, CSP-compliant browser studio client script under /assets/studio-client.js
 	app.Assets.Register("studio-client.js", "application/javascript; charset=utf-8", []byte(studioClientJS))
 
 	studio.registerRoutes()
+	studio.registerUpgradeWorkflowRoutes()
 	return studio, nil
+}
+
+func (s *StudioApp) seedInitialHybridProposal(ctx context.Context) error {
+	err := rawsql.WithTx(ctx, s.SQLDB, rawsql.TxOptions{}, func(tx *rawsql.Tx) error {
+		if _, e := tx.Exec(ctx, `INSERT OR IGNORE INTO studio_hybrid_proposals (id, tenant_id, title, slug, author_email, category, priority, budget_cents, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			"prop_seed_1", "default", "Unified Blade & SDSPA Blueprint", "unified-blade-sdspa", "architect@rawgo.dev", "architecture", 1, int64(245000), "published"); e != nil {
+			return e
+		}
+		if s.App.MongoDB != nil {
+			_, e := s.App.HybridOutbox.EnqueueInSQLTx(ctx, tx, mvc.HybridOutboxEntry{
+				IdempotencyKey:   "idem_prop_seed_1",
+				TenantID:         "default",
+				AggregateType:    "studio_proposal",
+				AggregateID:      "prop_seed_1",
+				EventName:        "studio.hybrid.seeded",
+				TargetCollection: "studio_hybrid_projections",
+				Operation:        "upsert",
+				Payload: map[string]any{
+					"id":           "prop_seed_1",
+					"tenant_id":    "default",
+					"title":        "Unified Blade & SDSPA Blueprint",
+					"slug":         "unified-blade-sdspa",
+					"author_email": "architect@rawgo.dev",
+					"category":     "architecture",
+					"priority":     int64(1),
+					"budget_cents": int64(245000),
+					"status":       "published",
+				},
+			}, nil)
+			if e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	_ = s.App.DB.WithTx(ctx, func(tx *store.Tx) error {
+		_, e := tx.Upsert("studio_hybrid_proposals", store.Record{
+			"id":           "prop_seed_1",
+			"tenant_id":    "default",
+			"title":        "Unified Blade & SDSPA Blueprint",
+			"slug":         "unified-blade-sdspa",
+			"author_email": "architect@rawgo.dev",
+			"category":     "architecture",
+			"priority":     1,
+			"budget_cents": int64(245000),
+			"status":       "published",
+		})
+		return e
+	})
+	if s.App.MongoDB != nil {
+		_, _ = s.App.HybridOutbox.RelayPending(ctx, s.SQLDB, s.App.MongoDB, 25)
+	}
+	return nil
+}
+
+// Routes returns the compiled route catalog on StudioApp's router.
+func (s *StudioApp) Routes() []router.RouteInfo {
+	return s.App.Router.Routes()
 }
 
 // ReceivedStudioEvents returns a snapshot of browser/studio events ingested into app.Events.
@@ -164,6 +538,541 @@ func (s *StudioApp) ReceivedStudioEvents() []event.Event {
 	out := make([]event.Event, len(s.receivedEvents))
 	copy(out, s.receivedEvents)
 	return out
+}
+
+// CompletedQueueJobs returns a snapshot of slugs processed by the durable "studio.proposal.index" queue worker.
+func (s *StudioApp) CompletedQueueJobs() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, len(s.completedJobs))
+	copy(out, s.completedJobs)
+	return out
+}
+
+// RecordAudit emits a mandatory durable audit event with recursive secret redaction into app.Journal.
+func (s *StudioApp) RecordAudit(ctx context.Context, name string, payload any, metadata map[string]any) error {
+	return s.App.PublishMandatoryAudit(ctx, name, payload, metadata)
+}
+
+// GrantStudioAdminRole grants the permission-scoped studio_proposals admin & custom-approve role to subjectID in tenantID.
+func (s *StudioApp) GrantStudioAdminRole(ctx context.Context, subjectID, tenantID string) error {
+	if strings.TrimSpace(tenantID) == "" {
+		tenantID = "default"
+	}
+	if err := s.App.Access.DefineRole(ctx, access.RoleDefinition{
+		Name:        "studio_proposal_reviewer",
+		TenantID:    tenantID,
+		Permissions: []string{"admin.studio_proposals", "admin.studio_proposals.*", "admin.studio_proposals.approve"},
+	}); err != nil {
+		return err
+	}
+	return s.App.Access.AssignRole(ctx, access.RoleAssignment{
+		ID:        "ra_studio_reviewer_" + subjectID,
+		TenantID:  tenantID,
+		SubjectID: subjectID,
+		Role:      "studio_proposal_reviewer",
+	})
+}
+
+// PublishRealtimeUpdate enforces AuthorizeRealtimeTopic before publishing to app.Realtime and app.Events.
+func (s *StudioApp) PublishRealtimeUpdate(ctx context.Context, topic, eventName string, payload map[string]any) error {
+	if err := s.App.AuthorizeRealtimeTopic(ctx, topic, false); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]any{
+		"topic":   topic,
+		"event":   eventName,
+		"payload": payload,
+	})
+	if err != nil {
+		return err
+	}
+	if s.App.Realtime != nil {
+		s.App.Realtime.Publish(topic, eventName, string(raw))
+	}
+	return s.App.Events.Publish(ctx, event.Event{
+		Name:           eventName,
+		Source:         "studio.realtime",
+		Broadcast:      true,
+		BroadcastTopic: topic,
+		Payload:        payload,
+	})
+}
+
+// ExplainHybridProposalPlan inspects both SQLite's EXPLAIN QUERY PLAN and store.ModelQuery.InspectPlan.
+func (s *StudioApp) ExplainHybridProposalPlan(ctx context.Context, tenantID, status string) ([]string, store.StoreQueryPlan, error) {
+	rows, err := s.SQLDB.Query(ctx,
+		`EXPLAIN QUERY PLAN SELECT id, tenant_id, title, slug, status, budget_cents FROM studio_hybrid_proposals WHERE tenant_id = ? AND status = ?`,
+		tenantID, status,
+	)
+	if err != nil {
+		return nil, store.StoreQueryPlan{}, err
+	}
+	defer rows.Close()
+	var sqliteSteps []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if sErr := rows.Scan(&id, &parent, &notused, &detail); sErr != nil {
+			return nil, store.StoreQueryPlan{}, sErr
+		}
+		sqliteSteps = append(sqliteSteps, detail)
+	}
+	storePlan := store.Model[StudioHybridProposal](s.App.DB).
+		Where("tenant_id", "=", tenantID).
+		Where("status", "=", status).
+		InspectPlan(ctx)
+	return sqliteSteps, storePlan, nil
+}
+
+// CommitHybridProposal validates untrusted input through store.Changeset[StudioHybridProposal],
+// executes an atomic SQLite + HybridOutbox transaction (supporting rollback verification when simulateAbort is true),
+// dispatches a durable background Queue job, and delivers Markdown mail + in-app NotificationInbox alerts.
+func (s *StudioApp) CommitHybridProposal(
+	ctx context.Context,
+	tenantID string,
+	recipientID string,
+	rawInput map[string]any,
+	simulateAbort bool,
+) (*StudioHybridCommitResult, error) {
+	if strings.TrimSpace(tenantID) == "" {
+		tenantID = "default"
+	}
+	cs := store.NewChangeset[StudioHybridProposal]().
+		Fillable("title", "slug", "author_email", "category", "priority", "budget_cents", "status").
+		Guarded("internal_secret").
+		FromMap(rawInput)
+	patch, err := cs.ToMap()
+	if err != nil {
+		return nil, err
+	}
+
+	slug := strings.TrimSpace(fmt.Sprint(patch["slug"]))
+	title := strings.TrimSpace(fmt.Sprint(patch["title"]))
+	authorEmail := strings.TrimSpace(fmt.Sprint(patch["author_email"]))
+	category := strings.TrimSpace(fmt.Sprint(patch["category"]))
+	status := strings.TrimSpace(fmt.Sprint(patch["status"]))
+	if status == "" || status == "<nil>" {
+		status = "proposed"
+	}
+	if slug == "" || slug == "<nil>" || title == "" || title == "<nil>" || authorEmail == "" || authorEmail == "<nil>" {
+		return nil, errors.New("title, slug, and author_email are required")
+	}
+	if category == "" || category == "<nil>" {
+		category = "architecture"
+	}
+	priority := 3
+	if pRaw, ok := patch["priority"]; ok {
+		switch v := pRaw.(type) {
+		case int:
+			priority = v
+		case int64:
+			priority = int(v)
+		case float64:
+			priority = int(v)
+		}
+	}
+	var budgetCents int64 = 150000
+	if bRaw, ok := patch["budget_cents"]; ok {
+		switch v := bRaw.(type) {
+		case int:
+			budgetCents = int64(v)
+		case int64:
+			budgetCents = v
+		case float64:
+			budgetCents = int64(v)
+		}
+	}
+
+	prop := StudioHybridProposal{
+		ID:          "prop_" + slug,
+		TenantID:    tenantID,
+		Title:       title,
+		Slug:        slug,
+		AuthorEmail: authorEmail,
+		Category:    category,
+		Priority:    priority,
+		BudgetCents: budgetCents,
+		Status:      status,
+	}
+
+	var outboxID string
+	txErr := rawsql.WithTx(ctx, s.SQLDB, rawsql.TxOptions{}, func(tx *rawsql.Tx) error {
+		if _, e := tx.Exec(ctx,
+			`INSERT INTO studio_hybrid_proposals (id, tenant_id, title, slug, author_email, category, priority, budget_cents, status)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET title = excluded.title, status = excluded.status, budget_cents = excluded.budget_cents`,
+			prop.ID, prop.TenantID, prop.Title, prop.Slug, prop.AuthorEmail, prop.Category, prop.Priority, prop.BudgetCents, prop.Status,
+		); e != nil {
+			return e
+		}
+		queued, e := s.App.HybridOutbox.EnqueueInSQLTx(ctx, tx, mvc.HybridOutboxEntry{
+			IdempotencyKey:   "idem_" + prop.ID + "_" + prop.Status,
+			TenantID:         prop.TenantID,
+			AggregateType:    "studio_proposal",
+			AggregateID:      prop.ID,
+			EventName:        "studio.hybrid.committed",
+			TargetCollection: "studio_hybrid_projections",
+			Operation:        "upsert",
+			Payload: map[string]any{
+				"id":           prop.ID,
+				"tenant_id":    prop.TenantID,
+				"title":        prop.Title,
+				"slug":         prop.Slug,
+				"author_email": prop.AuthorEmail,
+				"category":     prop.Category,
+				"priority":     int64(prop.Priority),
+				"budget_cents": prop.BudgetCents,
+				"status":       prop.Status,
+			},
+		}, func(_ context.Context, _ mvc.HybridOutboxEntry) error {
+			s.AfterCommitCount.Add(1)
+			return nil
+		})
+		if e != nil {
+			return e
+		}
+		outboxID = queued.ID
+		if simulateAbort {
+			return errors.New("simulated downstream policy abort")
+		}
+		return nil
+	})
+	if txErr != nil {
+		return nil, txErr
+	}
+
+	// Mirror into store.DB so typed store.StoreQueryPlan & model helpers stay synchronized.
+	_ = s.App.DB.WithTx(ctx, func(tx *store.Tx) error {
+		_, e := tx.Upsert("studio_hybrid_proposals", store.Record{
+			"id":           prop.ID,
+			"tenant_id":    prop.TenantID,
+			"title":        prop.Title,
+			"slug":         prop.Slug,
+			"author_email": prop.AuthorEmail,
+			"category":     prop.Category,
+			"priority":     prop.Priority,
+			"budget_cents": prop.BudgetCents,
+			"status":       prop.Status,
+		})
+		return e
+	})
+
+	// Enqueue durable background indexing job.
+	enqJob, err := s.App.Queue.Enqueue(ctx, queue.Job{
+		Type:           "studio.proposal.index",
+		IdempotencyKey: "q_idem_" + prop.ID,
+		TenantID:       prop.TenantID,
+		Payload: map[string]string{
+			"proposal_id": prop.ID,
+			"slug":        prop.Slug,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("enqueue studio.proposal.index job: %w", err)
+	}
+
+	// Render Markdown mail template and enqueue via app.EnqueueMarkdownMail.
+	mdBody := fmt.Sprintf("# Proposal Committed: %s\n\nSlug `%s` (%s) has been staged with budget **$%.2f**.",
+		prop.Title, prop.Slug, prop.Category, float64(prop.BudgetCents)/100.0)
+	lay := mail.DefaultMailLayout()
+	lay.AppName = "RawGo Isomorphic Studio"
+	renderedMD := mail.RenderMarkdownLayout(mdBody, lay)
+	mailJobID, err := s.App.EnqueueMarkdownMail(ctx, mdBody, &lay, mail.Message{
+		To:      []string{prop.AuthorEmail},
+		Subject: "Studio Proposal Staged: " + prop.Title,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("enqueue markdown mail: %w", err)
+	}
+
+	// Persist durable in-app + mail notification in app.NotificationInbox.
+	if strings.TrimSpace(recipientID) == "" {
+		recipientID = "architect-studio"
+	}
+	notifID := "notif_" + prop.ID
+	_, err = s.App.Notifications.Send(ctx, notify.Request{
+		ID:               notifID,
+		TenantID:         prop.TenantID,
+		RecipientID:      recipientID,
+		RecipientAddress: prop.AuthorEmail,
+		Title:            "Proposal Staged: " + prop.Title,
+		Body:             "Proposal " + prop.Slug + " committed to authoritative SQLite.",
+		MarkdownBody:     mdBody,
+		ActionURL:        "https://studio.rawgo.local/studio/proposals/" + prop.ID,
+		Channels:         []string{"in_app", "mail"},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("send notification: %w", err)
+	}
+
+	return &StudioHybridCommitResult{
+		Proposal:        prop,
+		OutboxID:        outboxID,
+		QueueJobID:      enqJob.ID,
+		MailJobID:       mailJobID,
+		NotificationID:  notifID,
+		MarkdownPreview: renderedMD.HTMLBody,
+	}, nil
+}
+
+// FlushHybridOutboxOnce relays pending SQLite outbox rows into rawmongo idempotently.
+func (s *StudioApp) FlushHybridOutboxOnce(ctx context.Context) (mvc.HybridRelayReport, error) {
+	if s.App.MongoDB == nil {
+		return mvc.HybridRelayReport{}, errors.New("rawmongo database not configured")
+	}
+	return s.App.HybridOutbox.RelayPending(ctx, s.SQLDB, s.App.MongoDB, 50)
+}
+
+// AuthoritativeHybridRows reads all authoritative rows from SQLite studio_hybrid_proposals.
+func (s *StudioApp) AuthoritativeHybridRows(ctx context.Context) ([]map[string]any, error) {
+	rows, err := s.SQLDB.Query(ctx, `SELECT id, tenant_id, title, slug, author_email, category, priority, budget_cents, status FROM studio_hybrid_proposals ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var id, tid, title, slug, email, cat, st string
+		var prio, cents int64
+		if err := rows.Scan(&id, &tid, &title, &slug, &email, &cat, &prio, &cents, &st); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{
+			"id":           id,
+			"tenant_id":    tid,
+			"title":        title,
+			"slug":         slug,
+			"author_email": email,
+			"category":     cat,
+			"priority":     prio,
+			"budget_cents": cents,
+			"status":       st,
+		})
+	}
+	return out, nil
+}
+
+// ReconcileHybridProjections compares authoritative SQLite rows against rawmongo studio_hybrid_projections
+// and optionally repairs drifted or orphaned documents.
+func (s *StudioApp) ReconcileHybridProjections(ctx context.Context, repair bool) (mvc.HybridReconcileReport, error) {
+	if s.App.MongoDB == nil {
+		return mvc.HybridReconcileReport{}, errors.New("rawmongo database not configured")
+	}
+	srcRows, err := s.AuthoritativeHybridRows(ctx)
+	if err != nil {
+		return mvc.HybridReconcileReport{}, err
+	}
+	compareFields := []string{"tenant_id", "title", "slug", "author_email", "category", "priority", "budget_cents", "status"}
+	return s.App.HybridOutbox.ReconcileReadModel(
+		ctx,
+		srcRows,
+		"id",
+		s.App.MongoDB.Collection("studio_hybrid_projections"),
+		compareFields,
+		repair,
+	)
+}
+
+func (s *StudioApp) loadHybridProposalByID(ctx context.Context, tenantID, rawID string) (*StudioHybridProposal, error) {
+	rows, err := s.SQLDB.Query(ctx,
+		`SELECT id, tenant_id, title, slug, author_email, category, priority, budget_cents, status FROM studio_hybrid_proposals WHERE id = ?`,
+		rawID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, nil
+	}
+	var p StudioHybridProposal
+	if err := rows.Scan(&p.ID, &p.TenantID, &p.Title, &p.Slug, &p.AuthorEmail, &p.Category, &p.Priority, &p.BudgetCents, &p.Status); err != nil {
+		return nil, err
+	}
+	if tenantID != "" && tenantID != "default" && p.TenantID != tenantID {
+		return nil, nil
+	}
+	return &p, nil
+}
+
+func (s *StudioApp) registerUpgradeWorkflowRoutes() {
+	app := s.App
+
+	// 1. Unified Blade + SDSPA epoch-scoped workspace route (studio.workspace) with lossless $rawgo_type state
+	app.RegisterSDSPAPageRoute("/studio/workspace", "studio.workspace", "studio-shell", "main", func(r *http.Request) (string, string, error) {
+		var profile any = map[string]any{"bio": "Principal Systems Architect — Zero-Dependency Full-Stack"}
+		if r.URL.Query().Get("nobio") == "1" {
+			profile = nil
+		}
+		rows, err := s.AuthoritativeHybridRows(r.Context())
+		if err != nil {
+			return "", "", err
+		}
+		budgetMoney := view.NewPortableMoney(245000, "USD", 2)
+		const unsafeJSSequence int64 = 9007199254740999 // > Number.MAX_SAFE_INTEGER -> encoded as {"$rawgo_type":"int64","value":"9007199254740999"}
+
+		portableRaw, err := view.EncodePortableState(map[string]any{
+			"workspace":      "studio-main",
+			"budget":         budgetMoney,
+			"ledgerSequence": unsafeJSSequence,
+			"proposalCount":  len(rows),
+		})
+		if err != nil {
+			return "", "", err
+		}
+		safePortableJSON := strings.ReplaceAll(string(portableRaw), "</", `<\/`)
+
+		rendered, err := app.Views.RenderBladeFragment("studio.workspace", map[string]any{
+			"user": map[string]any{
+				"name":    "Ada Lovelace",
+				"profile": profile,
+			},
+			"workspaceTier":     "Sovereign Enterprise",
+			"budget":            budgetMoney,
+			"ledgerSequence":    unsafeJSSequence,
+			"operatorNotes":     "Verified [Runbook](https://rawgo.dev/runbook) with neutralized [Attack](javascript:alert(1)).",
+			"proposals":         rows,
+			"portableStateJSON": safePortableJSON,
+		})
+		if err != nil {
+			return "", "", err
+		}
+		return "Isomorphic Studio Workspace", rendered, nil
+	})
+
+	// 2. Server-authoritative rawgo-live component route (/studio/live-counter)
+	app.RegisterLiveComponentRoute(
+		"/studio/live-counter",
+		"studio.live.counter",
+		"studio-proposal-counter",
+		func() live.Component { return &StudioProposalCounterComponent{} },
+	)
+
+	// 3. Expressive fluent /studio/... route group with named routes, TokenCan scopes, and model/param constraints
+	studioGroup := app.Router.Group("/studio")
+
+	studioGroup.Post("/proposals", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid JSON body"})
+			return
+		}
+		tenantID := "default"
+		recipientID := "architect-studio"
+		if sp, ok := security.PrincipalFromContext(r.Context()); ok && sp != nil {
+			if sp.ID != "" {
+				recipientID = sp.ID
+			}
+			if sp.Attributes != nil && sp.Attributes["tenant_id"] != "" {
+				tenantID = sp.Attributes["tenant_id"]
+			}
+		}
+		abort, _ := body["simulate_abort"].(bool)
+		delete(body, "simulate_abort")
+
+		res, err := s.CommitHybridProposal(r.Context(), tenantID, recipientID, body, abort)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, store.ErrMassAssignmentBlocked) {
+				status = http.StatusForbidden
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(res)
+	}, app.TokenCan("studio:write")).Name("studio.proposals.store")
+
+	studioGroup.Get("/proposals/:proposalID", func(w http.ResponseWriter, r *http.Request) {
+		bound, ok := mvc.BoundModelFromContext[StudioHybridProposal](r.Context(), "proposalID")
+		if !ok || bound == nil {
+			http.NotFound(w, r)
+			return
+		}
+		var projected map[string]any
+		if app.MongoDB != nil {
+			var doc rawmongo.M
+			if err := app.MongoDB.Collection("studio_hybrid_projections").FindOne(r.Context(), rawmongo.M{"_id": bound.ID}).Decode(&doc); err == nil {
+				projected = doc
+			}
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"proposal":   bound,
+			"projection": projected,
+		})
+	},
+		app.TokenCan("studio:read"),
+		mvc.BindAuthorizedModel[StudioHybridProposal](app, "proposalID", "studio_hybrid_proposals", "", s.loadHybridProposalByID),
+	).Where("proposalID", "^[a-zA-Z0-9_-]+$").Name("studio.proposals.show")
+
+	studioGroup.Post("/outbox/flush", func(w http.ResponseWriter, r *http.Request) {
+		rep, err := s.FlushHybridOutboxOnce(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}).Name("studio.outbox.flush")
+
+	studioGroup.Post("/outbox/reconcile", func(w http.ResponseWriter, r *http.Request) {
+		repair := r.URL.Query().Get("repair") == "true" || r.URL.Query().Get("repair") == "1"
+		rep, err := s.ReconcileHybridProjections(r.Context(), repair)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}).Name("studio.outbox.reconcile")
+
+	studioGroup.Get("/query-plan", func(w http.ResponseWriter, r *http.Request) {
+		tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+		if tenantID == "" {
+			tenantID = "default"
+		}
+		status := strings.TrimSpace(r.URL.Query().Get("status"))
+		if status == "" {
+			status = "published"
+		}
+		sqlitePlan, storePlan, err := s.ExplainHybridProposalPlan(r.Context(), tenantID, status)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sqlite_explain_query_plan": sqlitePlan,
+			"store_query_plan":          storePlan,
+		})
+	}).Name("studio.query.plan")
+
+	studioGroup.Post("/realtime/publish", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Topic   string         `json:"topic"`
+			Event   string         `json:"event"`
+			Payload map[string]any `json:"payload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if err := s.PublishRealtimeUpdate(r.Context(), req.Topic, req.Event, req.Payload); err != nil {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{"published": true, "topic": req.Topic})
+	}).Name("studio.realtime.publish")
 }
 
 func (s *StudioApp) registerRoutes() {

@@ -27,13 +27,13 @@ type jsonObjMember struct {
 }
 
 type jsonNode struct {
-	kind   jsonNodeKind
-	bval   bool
-	i64    int64
-	f64    float64
-	sval   string
-	arr    []*jsonNode
-	obj    []jsonObjMember
+	kind jsonNodeKind
+	bval bool
+	i64  int64
+	f64  float64
+	sval string
+	arr  []*jsonNode
+	obj  []jsonObjMember
 }
 
 func cloneJSONNode(n *jsonNode) *jsonNode {
@@ -1275,14 +1275,14 @@ func evalJSONTableFuncRows(outerEC *evalContext, ref TableRef) ([]rowSlice, erro
 			rowid:    id,
 			hasRowID: true,
 			values: []Value{
-				key,                        // 0: key
-				jsonNodeToSQLValue(node),   // 1: value
+				key,                              // 0: key
+				jsonNodeToSQLValue(node),         // 1: value
 				TextValue(node.sqliteTypeName()), // 2: type
-				jsonNodeAtomValue(node),    // 3: atom
-				IntValue(id),               // 4: id
-				parent,                     // 5: parent
-				TextValue(fullkey),         // 6: fullkey
-				TextValue(path),            // 7: path
+				jsonNodeAtomValue(node),          // 3: atom
+				IntValue(id),                     // 4: id
+				parent,                           // 5: parent
+				TextValue(fullkey),               // 6: fullkey
+				TextValue(path),                  // 7: path
 			},
 		}
 	}

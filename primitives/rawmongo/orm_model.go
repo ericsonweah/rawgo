@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 )
@@ -29,6 +28,16 @@ type ModelIndexer interface {
 // ModelValidator may be implemented by a model struct to run custom validation logic before persistence.
 type ModelValidator interface {
 	ValidateModel(ctx context.Context) error
+}
+
+// FillableModel may be implemented by a model struct to declare explicit mass-assignable field names.
+type FillableModel interface {
+	FillableFields() []string
+}
+
+// GuardedModel may be implemented by a model struct to declare fields blocked from mass assignment.
+type GuardedModel interface {
+	GuardedFields() []string
 }
 
 // Model lifecycle hook interfaces.
@@ -64,6 +73,22 @@ type AfterDeleteHook interface {
 	AfterDelete(ctx context.Context) error
 }
 
+type AfterCommitCreateHook interface {
+	AfterCommitCreate(ctx context.Context) error
+}
+
+type AfterCommitUpdateHook interface {
+	AfterCommitUpdate(ctx context.Context) error
+}
+
+type AfterCommitSaveHook interface {
+	AfterCommitSave(ctx context.Context) error
+}
+
+type AfterCommitDeleteHook interface {
+	AfterCommitDelete(ctx context.Context) error
+}
+
 type AfterFindHook interface {
 	AfterFind(ctx context.Context) error
 }
@@ -71,15 +96,19 @@ type AfterFindHook interface {
 // ModelObserver allows registering external lifecycle observers for model type T on a Client
 // without modifying the model struct itself.
 type ModelObserver[T any] struct {
-	BeforeCreate func(ctx context.Context, model *T) error
-	AfterCreate  func(ctx context.Context, model *T) error
-	BeforeUpdate func(ctx context.Context, model *T) error
-	AfterUpdate  func(ctx context.Context, model *T) error
-	BeforeSave   func(ctx context.Context, model *T) error
-	AfterSave    func(ctx context.Context, model *T) error
-	BeforeDelete func(ctx context.Context, model *T) error
-	AfterDelete  func(ctx context.Context, model *T) error
-	AfterFind    func(ctx context.Context, model *T) error
+	BeforeCreate      func(ctx context.Context, model *T) error
+	AfterCreate       func(ctx context.Context, model *T) error
+	AfterCommitCreate func(ctx context.Context, model *T) error
+	BeforeUpdate      func(ctx context.Context, model *T) error
+	AfterUpdate       func(ctx context.Context, model *T) error
+	AfterCommitUpdate func(ctx context.Context, model *T) error
+	BeforeSave        func(ctx context.Context, model *T) error
+	AfterSave         func(ctx context.Context, model *T) error
+	AfterCommitSave   func(ctx context.Context, model *T) error
+	BeforeDelete      func(ctx context.Context, model *T) error
+	AfterDelete       func(ctx context.Context, model *T) error
+	AfterCommitDelete func(ctx context.Context, model *T) error
+	AfterFind         func(ctx context.Context, model *T) error
 }
 
 // RegisterObserver registers an external ModelObserver[T] on client.
@@ -139,6 +168,8 @@ type modelFieldMeta struct {
 	Unique          bool
 	Indexed         bool
 	Sparse          bool
+	Fillable        bool
+	Guarded         bool
 	TTLDuration     time.Duration
 	IndexType       string // "", "text", "2dsphere", "2d", "hashed"
 	HasDefault      bool
@@ -169,9 +200,14 @@ type modelMeta struct {
 	ByStructName    map[string]*modelFieldMeta
 	Relations       map[string]*modelFieldMeta
 	CustomIndexes   []IndexModel
+	HasFillable     bool
+	FillableSet     map[string]bool
+	GuardedSet      map[string]bool
 }
 
-var modelMetaRegistry sync.Map // map[reflect.Type]*modelMeta
+const maxModelMetaCacheEntries = 512
+
+var modelMetaRegistry = newBoundedTypeCache[*modelMeta](maxModelMetaCacheEntries)
 
 func inspectModelMeta(t reflect.Type) (*modelMeta, error) {
 	if t == nil {
@@ -184,7 +220,7 @@ func inspectModelMeta(t reflect.Type) (*modelMeta, error) {
 		return nil, fmt.Errorf("%w: model type %v must be a struct", ErrModelValidation, t)
 	}
 	if cached, ok := modelMetaRegistry.Load(t); ok {
-		return cached.(*modelMeta), nil
+		return cached, nil
 	}
 
 	collName := pluralizeSnake(t.Name())
@@ -205,6 +241,8 @@ func inspectModelMeta(t reflect.Type) (*modelMeta, error) {
 		ByBSONName:     make(map[string]*modelFieldMeta),
 		ByStructName:   make(map[string]*modelFieldMeta),
 		Relations:      make(map[string]*modelFieldMeta),
+		FillableSet:    make(map[string]bool),
+		GuardedSet:     make(map[string]bool),
 	}
 
 	if indexer, ok := zeroPtr.Interface().(ModelIndexer); ok {
@@ -225,8 +263,75 @@ func inspectModelMeta(t reflect.Type) (*modelMeta, error) {
 		}
 	}
 
+	for _, fm := range meta.Fields {
+		if fm.Fillable {
+			meta.HasFillable = true
+			meta.FillableSet[fm.BSONName] = true
+		}
+		if fm.Guarded {
+			meta.GuardedSet[fm.BSONName] = true
+		}
+	}
+
+	var rawFillable, rawGuarded []string
+	if fModel, ok := zeroPtr.Interface().(FillableModel); ok {
+		rawFillable = fModel.FillableFields()
+	} else if fModel, ok := zeroPtr.Elem().Interface().(FillableModel); ok {
+		rawFillable = fModel.FillableFields()
+	}
+	if len(rawFillable) > 0 {
+		meta.HasFillable = true
+		for _, name := range rawFillable {
+			if fm := meta.lookupField(name); fm != nil {
+				meta.FillableSet[fm.BSONName] = true
+			} else if clean := strings.TrimSpace(name); clean != "" {
+				meta.FillableSet[clean] = true
+			}
+		}
+	}
+
+	if gModel, ok := zeroPtr.Interface().(GuardedModel); ok {
+		rawGuarded = gModel.GuardedFields()
+	} else if gModel, ok := zeroPtr.Elem().Interface().(GuardedModel); ok {
+		rawGuarded = gModel.GuardedFields()
+	}
+	for _, name := range rawGuarded {
+		if fm := meta.lookupField(name); fm != nil {
+			meta.GuardedSet[fm.BSONName] = true
+		} else if clean := strings.TrimSpace(name); clean != "" {
+			meta.GuardedSet[clean] = true
+		}
+	}
+
 	modelMetaRegistry.Store(t, meta)
 	return meta, nil
+}
+
+func (m *modelMeta) lookupField(field string) *modelFieldMeta {
+	if m == nil {
+		return nil
+	}
+	clean := strings.TrimSpace(field)
+	if clean == "" {
+		return nil
+	}
+	if strings.EqualFold(clean, "id") && m.PrimaryField != nil {
+		return m.PrimaryField
+	}
+	if fm, ok := m.ByBSONName[clean]; ok {
+		return fm
+	}
+	if fm, ok := m.ByStructName[clean]; ok {
+		return fm
+	}
+	if fm, ok := m.ByStructName[strings.ToLower(clean)]; ok {
+		return fm
+	}
+	snake := toSnakeCaseName(clean)
+	if fm, ok := m.ByBSONName[snake]; ok {
+		return fm
+	}
+	return nil
 }
 
 func parseModelStructFields(t reflect.Type, prefixIndex []int, meta *modelMeta) {
@@ -349,6 +454,10 @@ func applyMongoFieldOption(fm *modelFieldMeta, opt string) {
 	case lower == "sparse":
 		fm.Sparse = true
 		fm.Indexed = true
+	case lower == "fillable":
+		fm.Fillable = true
+	case lower == "guarded":
+		fm.Guarded = true
 	case strings.HasPrefix(lower, "ttl="):
 		if d, err := time.ParseDuration(strings.TrimSpace(opt[4:])); err == nil && d > 0 {
 			fm.TTLDuration = d

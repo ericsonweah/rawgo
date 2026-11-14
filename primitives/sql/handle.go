@@ -122,6 +122,7 @@ type handleSettings struct {
 	scanOptions    ScanOptions
 	observer       Observer
 	modelObservers *sync.Map
+	sqliteMigSem   chan struct{}
 }
 
 func defaultHandleSettings() handleSettings {
@@ -130,6 +131,7 @@ func defaultHandleSettings() handleSettings {
 		maxBatchRows:   DefaultMaxBatchRows,
 		slowThreshold:  DefaultSlowOperationThreshold,
 		modelObservers: &sync.Map{},
+		sqliteMigSem:   make(chan struct{}, 1),
 	}
 }
 
@@ -313,6 +315,14 @@ func FromSQL(sqlDB *sql.DB, dialect Dialect, opts ...HandleOption) (*DB, error) 
 		db.stmtCache = newBoundedStmtCache(settings.stmtCacheCap)
 	}
 	return db, nil
+}
+
+// OpenDB wraps a caller-owned standard *sql.DB with the specified Dialect (such as
+// rawsql.SQLite, rawsql.Postgres, rawsql.MySQL, or rawsql.MariaDB) as a borrowed *DB handle.
+// It is an ergonomic alias for FromSQL so standalone Go callers can pass any *sql.DB
+// directly to rawsql.OpenDB(db, rawsql.SQLite).
+func OpenDB(sqlDB *sql.DB, dialect Dialect, opts ...HandleOption) (*DB, error) {
+	return FromSQL(sqlDB, dialect, opts...)
 }
 
 // SQLDB returns the underlying standard-library *sql.DB pool for direct interoperability.

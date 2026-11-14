@@ -135,4 +135,109 @@ var (
 
 	// ErrCannotRemoveLastAuthFactor indicates unlinking/deleting a passkey or OAuth link would leave the account with zero login factors.
 	ErrCannotRemoveLastAuthFactor = errors.New("auth: cannot remove the account's sole remaining authentication factor")
+
+	// ErrPKCERequired indicates an OAuth 2.0 authorization request omitted code_challenge (RFC 9700 §2.1.1).
+	ErrPKCERequired = errors.New("auth: OAuth2 PKCE code_challenge is required")
+
+	// ErrPKCEPlainForbidden indicates code_challenge_method was not "S256" (RFC 9700 §2.1.1).
+	ErrPKCEPlainForbidden = errors.New("auth: OAuth2 PKCE code_challenge_method must be S256")
+
+	// ErrPKCEVerificationFailed indicates the token request's code_verifier failed S256 verification.
+	ErrPKCEVerificationFailed = errors.New("auth: OAuth2 PKCE code_verifier verification failed")
+
+	// ErrInvalidRedirectURI indicates an OAuth 2.0 redirect_uri is malformed, insecure, or unregistered.
+	ErrInvalidRedirectURI = errors.New("auth: invalid or unregistered OAuth2 redirect_uri")
+
+	// ErrInvalidClient indicates OAuth 2.0 client identification or secret authentication failed.
+	ErrInvalidClient = errors.New("auth: invalid OAuth2 client credentials")
+
+	// ErrUnauthorizedClient indicates an OAuth 2.0 client is not authorized to use the requested grant or operation.
+	ErrUnauthorizedClient = errors.New("auth: OAuth2 client is not authorized for this operation")
+
+	// ErrInvalidGrant indicates an authorization code or refresh token is invalid, expired, mismatched, or revoked.
+	ErrInvalidGrant = errors.New("auth: invalid, expired, or revoked OAuth2 grant")
+
+	// ErrAuthorizationCodeReplay indicates a single-use authorization code was presented more than once (RFC 9700 §4.1.3).
+	// Unwraps to ErrInvalidGrant.
+	ErrAuthorizationCodeReplay error = &wrappedSentinelError{
+		msg:   "auth: OAuth2 authorization code replay detected; token family revoked",
+		cause: ErrInvalidGrant,
+	}
+
+	// ErrRefreshTokenReplay indicates a rotated refresh token was replayed (RFC 9700 §4.14.2).
+	// Unwraps to ErrInvalidGrant.
+	ErrRefreshTokenReplay error = &wrappedSentinelError{
+		msg:   "auth: OAuth2 refresh token replay detected; token family revoked",
+		cause: ErrInvalidGrant,
+	}
+
+	// ErrInvalidScope indicates one or more requested OAuth 2.0 scopes are unknown, disallowed, or exceed the original grant.
+	ErrInvalidScope = errors.New("auth: invalid or disallowed OAuth2 scope")
+
+	// ErrUnsupportedGrantType indicates the requested OAuth 2.0 grant_type is not supported.
+	ErrUnsupportedGrantType = errors.New("auth: unsupported OAuth2 grant_type")
+
+	// ErrInvalidToken indicates an OAuth 2.0 or bearer access token is malformed, expired, revoked, or failed verification.
+	// Unwraps to ErrTokenInvalid for compatibility across token verifiers.
+	ErrInvalidToken error = &wrappedSentinelError{
+		msg:   "auth: invalid OAuth2 access token",
+		cause: ErrTokenInvalid,
+	}
+
+	// ErrInvalidIssuer indicates an access token's iss claim did not match the required issuer.
+	ErrInvalidIssuer = errors.New("auth: OAuth2 access token issuer mismatch")
+
+	// ErrInvalidAudience indicates an access token's aud claim did not contain the required audience.
+	ErrInvalidAudience = errors.New("auth: OAuth2 access token audience mismatch")
+
+	// ErrCSRFInvalid indicates a stateful cookie-authenticated unsafe request failed CSRF verification.
+	ErrCSRFInvalid = errors.New("auth: missing or invalid CSRF token")
+
+	// ErrCrossOriginStatefulRequest indicates a stateful cookie-authenticated request originated from an untrusted origin.
+	ErrCrossOriginStatefulRequest = errors.New("auth: cross-origin stateful request forbidden")
+
+	// ErrInvalidDPoPProof indicates an RFC 9449 DPoP proof JWT is malformed, untrusted, expired, mismatched, or replayed.
+	ErrInvalidDPoPProof = errors.New("auth: invalid, expired, or replayed DPoP proof")
+
+	// ErrDPoPRequired indicates a DPoP proof or DPoP authorization scheme is required for this client or token.
+	// Unwraps to ErrInvalidDPoPProof.
+	ErrDPoPRequired error = &wrappedSentinelError{
+		msg:   "auth: DPoP proof is required",
+		cause: ErrInvalidDPoPProof,
+	}
+
+	// ErrDPoPNonceRequired indicates the server requires a fresh server-issued DPoP-Nonce in the DPoP proof (RFC 9449 §8/§9).
+	ErrDPoPNonceRequired = errors.New("auth: fresh DPoP-Nonce required")
+
+	// ErrInvalidRequestURI indicates an RFC 9126 PAR request_uri is malformed, unknown, expired, already consumed, or mismatched.
+	ErrInvalidRequestURI = errors.New("auth: invalid, expired, or consumed OAuth2 PAR request_uri")
+
+	// ErrPARRequired indicates the OAuth 2.0 client requires Pushed Authorization Requests (RFC 9126).
+	ErrPARRequired = errors.New("auth: pushed authorization request (PAR) is required for this client")
+
+	// ErrAuthorizationPending indicates an RFC 8628 device authorization request is still awaiting user approval.
+	ErrAuthorizationPending = errors.New("auth: device authorization is pending user action")
+
+	// ErrSlowDown indicates an RFC 8628 device client polled faster than the required interval (interval increased by +5s).
+	ErrSlowDown = errors.New("auth: device polling too frequent; slow down")
+
+	// ErrAccessDenied indicates the resource owner denied the authorization request (RFC 8628 §3.5 / RFC 6749).
+	ErrAccessDenied = errors.New("auth: authorization request was denied by the resource owner")
+
+	// ErrDeviceCodeExpired indicates an RFC 8628 device_code has passed its expiration time ("expired_token").
+	ErrDeviceCodeExpired = errors.New("auth: device_code has expired")
+
+	// ErrInvalidClientMetadata indicates an RFC 7591 Dynamic Client Registration payload contained invalid metadata.
+	ErrInvalidClientMetadata = errors.New("auth: invalid OAuth2 dynamic client registration metadata")
+
+	// ErrDynamicRegistrationDisabled indicates RFC 7591 Dynamic Client Registration is not enabled on OAuth2Server.
+	ErrDynamicRegistrationDisabled = errors.New("auth: OAuth2 dynamic client registration is disabled")
 )
+
+type wrappedSentinelError struct {
+	msg   string
+	cause error
+}
+
+func (e *wrappedSentinelError) Error() string { return e.msg }
+func (e *wrappedSentinelError) Unwrap() error { return e.cause }

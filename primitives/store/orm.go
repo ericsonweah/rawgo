@@ -60,6 +60,16 @@ type AfterDeleteHook interface {
 	AfterDelete(ctx context.Context) error
 }
 
+// FillableProvider may be implemented by a model struct to declare its mass-assignable columns for Changeset.FromMap.
+type FillableProvider interface {
+	Fillable() []string
+}
+
+// GuardedProvider may be implemented by a model struct to declare columns blocked from mass assignment in Changeset.FromMap.
+type GuardedProvider interface {
+	Guarded() []string
+}
+
 type relationKind string
 
 const (
@@ -82,6 +92,7 @@ type fieldMeta struct {
 	Index             []int
 	FieldType         reflect.Type
 	Column            string
+	JSONName          string
 	IsPrimary         bool
 	Required          bool
 	Unique            bool
@@ -114,6 +125,8 @@ type fieldMeta struct {
 	IsGeo             bool
 	GeohashColumn     string
 	IsOwner           bool
+	Fillable          bool
+	Guarded           bool
 }
 
 type modelMeta struct {
@@ -135,6 +148,9 @@ type modelMeta struct {
 	Relations           map[string]*fieldMeta
 	CountFields         map[string]*fieldMeta
 	Touches             []string
+	HasFillable         bool
+	FillableSet         map[string]bool
+	GuardedSet          map[string]bool
 }
 
 var (
@@ -180,6 +196,8 @@ func inspectModelType(t reflect.Type) (*modelMeta, error) {
 		GeohashForColumn:    make(map[string]string),
 		Relations:           make(map[string]*fieldMeta),
 		CountFields:         make(map[string]*fieldMeta),
+		FillableSet:         make(map[string]bool),
+		GuardedSet:          make(map[string]bool),
 	}
 
 	if topicNamer, ok := zeroVal.Interface().(OutboxTopicNamer); ok {
@@ -206,6 +224,44 @@ func inspectModelType(t reflect.Type) (*modelMeta, error) {
 
 	parseStructFields(t, nil, meta)
 
+	if fp, ok := zeroVal.Interface().(FillableProvider); ok {
+		meta.HasFillable = true
+		for _, name := range fp.Fillable() {
+			if col := resolveMetaFieldColumn(meta, name); col != "" {
+				meta.FillableSet[col] = true
+			}
+		}
+	} else if fp, ok := zeroVal.Elem().Interface().(FillableProvider); ok {
+		meta.HasFillable = true
+		for _, name := range fp.Fillable() {
+			if col := resolveMetaFieldColumn(meta, name); col != "" {
+				meta.FillableSet[col] = true
+			}
+		}
+	}
+
+	if gp, ok := zeroVal.Interface().(GuardedProvider); ok {
+		for _, name := range gp.Guarded() {
+			if strings.TrimSpace(name) == "*" {
+				meta.GuardedSet["*"] = true
+				continue
+			}
+			if col := resolveMetaFieldColumn(meta, name); col != "" {
+				meta.GuardedSet[col] = true
+			}
+		}
+	} else if gp, ok := zeroVal.Elem().Interface().(GuardedProvider); ok {
+		for _, name := range gp.Guarded() {
+			if strings.TrimSpace(name) == "*" {
+				meta.GuardedSet["*"] = true
+				continue
+			}
+			if col := resolveMetaFieldColumn(meta, name); col != "" {
+				meta.GuardedSet[col] = true
+			}
+		}
+	}
+
 	if meta.PrimaryField == nil {
 		if idField, ok := meta.ByColumn["id"]; ok {
 			idField.IsPrimary = true
@@ -216,6 +272,24 @@ func inspectModelType(t reflect.Type) (*modelMeta, error) {
 	modelMetaCache.Store(t, meta)
 	tableMetaCache.Store(tableName, meta)
 	return meta, nil
+}
+
+func resolveMetaFieldColumn(meta *modelMeta, raw string) string {
+	clean := strings.TrimSpace(raw)
+	if clean == "" || meta == nil {
+		return ""
+	}
+	if fm, ok := meta.ByColumn[clean]; ok {
+		return fm.Column
+	}
+	for _, fm := range meta.Fields {
+		if strings.EqualFold(fm.Column, clean) ||
+			strings.EqualFold(fm.StructFieldName, clean) ||
+			(fm.JSONName != "" && strings.EqualFold(fm.JSONName, clean)) {
+			return fm.Column
+		}
+	}
+	return toSnakeCase(clean)
 }
 
 func parseStructFields(t reflect.Type, prefixIndex []int, meta *modelMeta) {
@@ -244,8 +318,18 @@ func parseStructFields(t reflect.Type, prefixIndex []int, meta *modelMeta) {
 		if jsonTag := sf.Tag.Get("json"); jsonTag != "" {
 			parts := strings.Split(jsonTag, ",")
 			if parts[0] != "" && parts[0] != "-" {
+				fm.JSONName = parts[0]
 				fm.Column = parts[0]
 			}
+		}
+
+		if fTag := strings.ToLower(strings.TrimSpace(sf.Tag.Get("fillable"))); fTag == "true" || fTag == "1" || fTag == "yes" {
+			fm.Fillable = true
+		} else if fTag == "false" || fTag == "0" || fTag == "no" {
+			fm.Guarded = true
+		}
+		if gTag := strings.ToLower(strings.TrimSpace(sf.Tag.Get("guarded"))); gTag == "true" || gTag == "1" || gTag == "yes" {
+			fm.Guarded = true
 		}
 
 		dbTag := sf.Tag.Get("db")
@@ -302,6 +386,13 @@ func parseStructFields(t reflect.Type, prefixIndex []int, meta *modelMeta) {
 
 		meta.Fields = append(meta.Fields, fm)
 		meta.ByColumn[fm.Column] = fm
+		if fm.Fillable {
+			meta.HasFillable = true
+			meta.FillableSet[fm.Column] = true
+		}
+		if fm.Guarded {
+			meta.GuardedSet[fm.Column] = true
+		}
 		if fm.BlindIndexColumn == "_bidx" {
 			fm.BlindIndexColumn = fm.Column + "_bidx"
 		}
@@ -348,7 +439,7 @@ func isDBFlagKeyword(s string) bool {
 		"has_one", "has_many", "belongs_to", "many_to_many", "belongs_to_many",
 		"morph_one", "morph_many", "morph_to", "morph_to_many", "morphed_by_many", "has_many_through", "has_one_through",
 		"hidden", "version", "encrypted", "blind_index", "bidx", "rls", "tenant", "row_level_security", "outbox", "cdc",
-		"geo", "geospatial", "spatial", "geohash", "owner":
+		"geo", "geospatial", "spatial", "geohash", "owner", "fillable", "guarded":
 		return true
 	default:
 		return false
@@ -363,6 +454,10 @@ func applyDBTagOption(fm *fieldMeta, opt string, meta *modelMeta) {
 	switch {
 	case lower == "primary" || lower == "pk":
 		fm.IsPrimary = true
+	case lower == "fillable":
+		fm.Fillable = true
+	case lower == "guarded":
+		fm.Guarded = true
 	case lower == "required" || lower == "notnull" || lower == "not_null":
 		fm.Required = true
 	case lower == "unique":
@@ -792,35 +887,60 @@ func recordToStructValue(rec Record, meta *modelMeta) reflect.Value {
 	return recordToStructValueWithDB(rec, meta, nil)
 }
 
-func recordToStructValueWithDB(rec Record, meta *modelMeta, db *DB) reflect.Value {
-	ptrVal := reflect.New(meta.StructType)
-	elem := ptrVal.Elem()
+func populateStructFieldsFromRecordWithDB(elem reflect.Value, rec Record, meta *modelMeta, db *DB) {
+	if meta == nil || !elem.IsValid() || elem.Kind() != reflect.Struct {
+		return
+	}
 	rowTenant := ""
-	if meta != nil && meta.RLSField != nil && rec != nil {
+	if meta.RLSField != nil && rec != nil {
 		rowTenant = strings.TrimSpace(rec.String(meta.RLSField.Column))
 	}
 	for _, fm := range meta.Fields {
+		fv := elem.FieldByIndex(fm.Index)
 		raw, ok := rec[fm.Column]
-		if !ok || raw == nil {
+		if !ok {
 			continue
 		}
-		fv := elem.FieldByIndex(fm.Index)
+		if raw == nil {
+			if fv.CanSet() {
+				fv.Set(reflect.Zero(fv.Type()))
+			}
+			continue
+		}
 		if fm.Cast != "" {
 			decodeCastValueWithTenant(fv, raw, fm, meta.TableName, rowTenant, db)
 			continue
 		}
 		assignReflectedValue(fv, raw)
 	}
+}
+
+func recordToStructValueWithDB(rec Record, meta *modelMeta, db *DB) reflect.Value {
+	ptrVal := reflect.New(meta.StructType)
+	elem := ptrVal.Elem()
+	populateStructFieldsFromRecordWithDB(elem, rec, meta, db)
 	return elem
 }
 
+func isExplicitNullValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
+}
+
 func assignReflectedValue(target reflect.Value, raw any) {
-	if !target.CanSet() || raw == nil {
+	if !target.CanSet() || isExplicitNullValue(raw) {
 		return
 	}
 	if target.Kind() == reflect.Pointer {
 		str := strings.TrimSpace(fmt.Sprint(raw))
-		if str == "" || str == "<nil>" {
+		if str == "<nil>" {
+			target.Set(reflect.Zero(target.Type()))
+			return
+		}
+		if str == "" && target.Type().Elem().Kind() != reflect.String {
 			target.Set(reflect.Zero(target.Type()))
 			return
 		}
@@ -1014,36 +1134,39 @@ type ModelScope[T any] func(q *ModelQuery[T]) *ModelQuery[T]
 
 // ModelQuery provides an Eloquent-style generic query builder and repository for model T.
 type ModelQuery[T any] struct {
-	db                  *DB
-	tx                  *Tx
-	meta                *modelMeta
-	table               string
-	eqFilters           []eqFilter
-	predicates          []func(Record) bool
-	orPredicates        []func(Record) bool
-	txPredicates        []func(*Tx, Record) bool
-	orTxPredicates      []func(*Tx, Record) bool
+	db                      *DB
+	tx                      *Tx
+	meta                    *modelMeta
+	table                   string
+	eqFilters               []eqFilter
+	predicates              []func(Record) bool
+	orPredicates            []func(Record) bool
+	txPredicates            []func(*Tx, Record) bool
+	orTxPredicates          []func(*Tx, Record) bool
 	orderCol                string
 	orderDesc               bool
 	customRecordSorter      func(a, b Record) bool
 	customRecordBatchFilter func(all []Record) []Record
 	lastHybridScores        map[string]HybridScoreBreakdown
+	hybridScoresPtr         *map[string]HybridScoreBreakdown
 	limit                   int
-	offset              int
-	withTrashed         bool
-	onlyTrashed         bool
-	preloads            []string
-	preloadConstraints  map[string]func(*QueryBuilder)
-	withCounts          []string
-	withoutEvents       bool
-	withoutGlobalScopes bool
-	excludedScopes      map[string]bool
-	appliedGlobalScopes bool
-	asOfTx              *uint64
-	asOfTime            *time.Time
-	tenantID            string
-	withoutRLS          bool
-	hasAuthFilter       bool
+	offset                  int
+	selectCols              []string
+	withTrashed             bool
+	onlyTrashed             bool
+	preloads                []string
+	preloadConstraints      map[string]func(*QueryBuilder)
+	withCounts              []string
+	withoutEvents           bool
+	withoutGlobalScopes     bool
+	excludedScopes          map[string]bool
+	appliedGlobalScopes     bool
+	asOfTx                  *uint64
+	asOfTime                *time.Time
+	tenantID                string
+	withoutRLS              bool
+	hasAuthFilter           bool
+	mutateInPlace           bool
 }
 
 // Model starts a new Eloquent-style ModelQuery[T] bound to db.
@@ -1092,18 +1215,50 @@ func (mq *ModelQuery[T]) effectiveDB() *DB {
 	return nil
 }
 
+func (mq *ModelQuery[T]) cow() *ModelQuery[T] {
+	if mq == nil || mq.mutateInPlace {
+		return mq
+	}
+	return mq.Clone()
+}
+
 // Table overrides the target table name for the query.
 func (mq *ModelQuery[T]) Table(name string) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.table = strings.TrimSpace(name)
+	return mq
+}
+
+// Select restricts hydrated model fields to the specified columns (always retaining the primary key).
+// Models loaded via a partial Select projection are guarded against full-model Save overwrites (ErrPartialModelWrite);
+// use ApplyPatch or Update for partial updates.
+func (mq *ModelQuery[T]) Select(columns ...string) *ModelQuery[T] {
+	mq = mq.cow()
+	var cleaned []string
+	for _, c := range columns {
+		for _, part := range strings.Split(c, ",") {
+			if col := strings.TrimSpace(part); col != "" {
+				if mq.meta != nil && col != "*" {
+					if resolved := resolveMetaFieldColumn(mq.meta, col); resolved != "" {
+						col = resolved
+					}
+				}
+				cleaned = append(cleaned, col)
+			}
+		}
+	}
+	mq.selectCols = cleaned
 	return mq
 }
 
 // Scopes applies one or more reusable ModelScope[T] functions to the query.
 func (mq *ModelQuery[T]) Scopes(scopes ...ModelScope[T]) *ModelQuery[T] {
-	cur := mq
+	cur := mq.cow()
 	for _, s := range scopes {
 		if s != nil {
-			cur = s(cur)
+			if next := s(cur); next != nil {
+				cur = next
+			}
 		}
 	}
 	return cur
@@ -1111,6 +1266,7 @@ func (mq *ModelQuery[T]) Scopes(scopes ...ModelScope[T]) *ModelQuery[T] {
 
 // With registers relationship names (including nested dot-paths like "Posts.Comments.Author") to eager-load without N+1 queries.
 func (mq *ModelQuery[T]) With(relations ...string) *ModelQuery[T] {
+	mq = mq.cow()
 	for _, r := range relations {
 		for _, part := range strings.Split(r, ",") {
 			if clean := strings.TrimSpace(part); clean != "" {
@@ -1123,6 +1279,7 @@ func (mq *ModelQuery[T]) With(relations ...string) *ModelQuery[T] {
 
 // WithTrashed includes soft-deleted records in query results.
 func (mq *ModelQuery[T]) WithTrashed() *ModelQuery[T] {
+	mq = mq.cow()
 	mq.withTrashed = true
 	mq.onlyTrashed = false
 	return mq
@@ -1130,6 +1287,7 @@ func (mq *ModelQuery[T]) WithTrashed() *ModelQuery[T] {
 
 // OnlyTrashed restricts query results to soft-deleted records only.
 func (mq *ModelQuery[T]) OnlyTrashed() *ModelQuery[T] {
+	mq = mq.cow()
 	mq.onlyTrashed = true
 	mq.withTrashed = true
 	return mq
@@ -1200,6 +1358,7 @@ func (mq *ModelQuery[T]) recordBlindCandidateSet(r Record, blindCol string, valu
 // WhereEq adds an equality filter (utilizing O(1) secondary indexes when available, and automatically
 // routing through HMAC-SHA256 blind indexes when column has a `blind_index` tag).
 func (mq *ModelQuery[T]) WhereEq(column string, value any) *ModelQuery[T] {
+	mq = mq.cow()
 	if blindCol, ok := mq.resolveBlindIndexColumn(column); ok {
 		plainVal := fmt.Sprint(value)
 		if mq.meta != nil && mq.meta.RLSField != nil {
@@ -1231,12 +1390,12 @@ func (mq *ModelQuery[T]) WhereEq(column string, value any) *ModelQuery[T] {
 	return mq
 }
 
-// WhereBlind adds an explicit zero-knowledge HMAC-SHA256 blind-index equality filter on column
-// (resolving column's configured `blind_index=<col>` tag and matching across active and historical KeyRing keys).
+// WhereBlind adds an explicit zero-knowledge HMAC-SHA256 blind-index equality filter on column.
 func (mq *ModelQuery[T]) WhereBlind(column string, value any) *ModelQuery[T] {
 	if _, ok := mq.resolveBlindIndexColumn(column); ok {
 		return mq.WhereEq(column, value)
 	}
+	mq = mq.cow()
 	blindCol := strings.TrimSpace(column)
 	if !strings.HasSuffix(blindCol, "_bidx") {
 		blindCol = blindCol + "_bidx"
@@ -1270,6 +1429,7 @@ func (mq *ModelQuery[T]) WhereBlind(column string, value any) *ModelQuery[T] {
 
 // OrWhereBlind adds a disjunctive (OR) zero-knowledge HMAC-SHA256 blind-index equality filter on column.
 func (mq *ModelQuery[T]) OrWhereBlind(column string, value any) *ModelQuery[T] {
+	mq = mq.cow()
 	blindCol, ok := mq.resolveBlindIndexColumn(column)
 	if !ok {
 		blindCol = strings.TrimSpace(column)
@@ -1298,6 +1458,7 @@ func (mq *ModelQuery[T]) Where(column, operator string, value any) *ModelQuery[T
 	if op == "=" || op == "==" {
 		return mq.WhereEq(column, value)
 	}
+	mq = mq.cow()
 	if blindCol, ok := mq.resolveBlindIndexColumn(column); ok {
 		isRLS := mq.meta != nil && mq.meta.RLSField != nil
 		switch op {
@@ -1350,6 +1511,7 @@ func (mq *ModelQuery[T]) Where(column, operator string, value any) *ModelQuery[T
 
 // WhereIn filters records where column's value is in values.
 func (mq *ModelQuery[T]) WhereIn(column string, values ...any) *ModelQuery[T] {
+	mq = mq.cow()
 	if blindCol, ok := mq.resolveBlindIndexColumn(column); ok {
 		if mq.meta != nil && mq.meta.RLSField != nil {
 			cpVals := append([]any{}, values...)
@@ -1377,19 +1539,27 @@ func (mq *ModelQuery[T]) WhereIn(column string, values ...any) *ModelQuery[T] {
 
 // OrderBy sets the sort column and direction.
 func (mq *ModelQuery[T]) OrderBy(column string, desc bool) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.orderCol = column
 	mq.orderDesc = desc
 	return mq
 }
 
+// OrderByDesc sets descending sort order on column.
+func (mq *ModelQuery[T]) OrderByDesc(column string) *ModelQuery[T] {
+	return mq.OrderBy(column, true)
+}
+
 // Limit caps the maximum number of models returned.
 func (mq *ModelQuery[T]) Limit(n int) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.limit = n
 	return mq
 }
 
 // Offset skips the first n matching models.
 func (mq *ModelQuery[T]) Offset(n int) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.offset = n
 	return mq
 }
@@ -1398,6 +1568,7 @@ func (mq *ModelQuery[T]) Offset(n int) *ModelQuery[T] {
 // All read methods, including deep With(...) eager loads, WithCount(...), and WhereHas(...), evaluate against the historical snapshot.
 // Write operations on a time-travel query return ErrTimeTravelReadOnly.
 func (mq *ModelQuery[T]) AsOfTx(txID uint64) *ModelQuery[T] {
+	mq = mq.cow()
 	cp := txID
 	mq.asOfTx = &cp
 	mq.asOfTime = nil
@@ -1408,6 +1579,7 @@ func (mq *ModelQuery[T]) AsOfTx(txID uint64) *ModelQuery[T] {
 // All read methods, including deep With(...) eager loads, WithCount(...), and WhereHas(...), evaluate against the historical snapshot.
 // Write operations on a time-travel query return ErrTimeTravelReadOnly.
 func (mq *ModelQuery[T]) AsOfTime(ts time.Time) *ModelQuery[T] {
+	mq = mq.cow()
 	cp := ts.UTC()
 	mq.asOfTime = &cp
 	mq.asOfTx = nil
@@ -1424,14 +1596,9 @@ func (mq *ModelQuery[T]) runRead(ctx context.Context, fn func(tx *Tx) error) err
 	if mq.isTimeTravel() {
 		err = mq.effectiveDB().WithHistoricalReadTx(ctx, mq.asOfTx, mq.asOfTime, fn)
 	} else if mq.tx != nil {
-		prevCtx := mq.tx.ctx
-		if ctx != nil && (prevCtx == nil || CurrentTenantID(ctx) != "" || IsRLSBypassed(ctx)) {
-			mq.tx.ctx = ctx
-		}
-		err = fn(mq.tx)
-		mq.tx.ctx = prevCtx
+		err = runWithBoundTxContext(mq.tx, ctx, fn)
 	} else {
-		err = mq.db.WithReadTx(ctx, fn)
+		err = mq.effectiveDB().WithReadTx(ctx, fn)
 	}
 	if db := mq.effectiveDB(); db != nil {
 		end := time.Now().UTC()
@@ -1448,14 +1615,13 @@ func (mq *ModelQuery[T]) runWrite(ctx context.Context, fn func(tx *Tx) error) er
 	start := time.Now().UTC()
 	var err error
 	if mq.tx != nil {
-		prevCtx := mq.tx.ctx
-		if ctx != nil && (prevCtx == nil || CurrentTenantID(ctx) != "" || IsRLSBypassed(ctx)) {
-			mq.tx.ctx = ctx
+		if mq.tx.readOnly {
+			err = ErrReadOnlyTx
+		} else {
+			err = runWithBoundTxContext(mq.tx, ctx, fn)
 		}
-		err = fn(mq.tx)
-		mq.tx.ctx = prevCtx
 	} else {
-		err = mq.db.WithTx(ctx, fn)
+		err = mq.effectiveDB().WithTx(ctx, fn)
 	}
 	if db := mq.effectiveDB(); db != nil {
 		end := time.Now().UTC()
@@ -1570,8 +1736,76 @@ func (mq *ModelQuery[T]) recordMatchesBase(tx *Tx, r Record) bool {
 	return true
 }
 
+func (mq *ModelQuery[T]) isPartialProjection() bool {
+	if mq == nil || len(mq.selectCols) == 0 {
+		return false
+	}
+	selected := make(map[string]bool, len(mq.selectCols)+1)
+	for _, c := range mq.selectCols {
+		if c == "*" {
+			return false
+		}
+		selected[c] = true
+	}
+	if mq.meta == nil {
+		return true
+	}
+	selected[mq.primaryKeyColumn()] = true
+	for _, fm := range mq.meta.Fields {
+		if !selected[fm.Column] {
+			return true
+		}
+	}
+	return false
+}
+
+func (mq *ModelQuery[T]) hydrateSingleRecord(rec Record, db *DB) T {
+	pkCol := mq.primaryKeyColumn()
+	id := strings.TrimSpace(rec.String(pkCol))
+	if !mq.isPartialProjection() {
+		if db != nil && id != "" {
+			db.clearPartialModel(mq.table, id)
+		}
+		return recordToStructValueWithDB(rec, mq.meta, db).Interface().(T)
+	}
+	if db != nil && id != "" {
+		db.markPartialModel(mq.table, id)
+	}
+	selected := make(map[string]bool, len(mq.selectCols)+1)
+	selected[pkCol] = true
+	for _, c := range mq.selectCols {
+		selected[c] = true
+	}
+	if mq.meta == nil {
+		var zero T
+		return zero
+	}
+	ptrVal := reflect.New(mq.meta.StructType)
+	elem := ptrVal.Elem()
+	rowTenant := ""
+	if mq.meta.RLSField != nil && rec != nil {
+		rowTenant = strings.TrimSpace(rec.String(mq.meta.RLSField.Column))
+	}
+	for _, fm := range mq.meta.Fields {
+		if !selected[fm.Column] && !fm.IsPrimary {
+			continue
+		}
+		raw, ok := rec[fm.Column]
+		if !ok || raw == nil {
+			continue
+		}
+		fv := elem.FieldByIndex(fm.Index)
+		if fm.Cast != "" {
+			decodeCastValueWithTenant(fv, raw, fm, mq.meta.TableName, rowTenant, db)
+			continue
+		}
+		assignReflectedValue(fv, raw)
+	}
+	return elem.Interface().(T)
+}
+
 func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
-	mq.applyRegisteredGlobalScopes()
+	mq = mq.withRegisteredGlobalScopes()
 	var txCtx context.Context
 	if tx != nil {
 		txCtx = tx.Context()
@@ -1583,7 +1817,7 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 	db := mq.effectiveDB()
 	qb := tx.Query(mq.table)
 	if rlsCol != "" && (enforced || tenantID != "") {
-		qb.WhereEq(rlsCol, tenantID)
+		qb = qb.WhereEq(rlsCol, tenantID)
 	}
 	if len(mq.orPredicates) == 0 && len(mq.orTxPredicates) == 0 && len(mq.txPredicates) == 0 {
 		for _, eq := range mq.eqFilters {
@@ -1591,7 +1825,7 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 				if tenantID != "" || rlsCol == "" {
 					candidates := db.ComputeBlindIndexCandidatesForTenant(tenantID, mq.table, eq.blindCol, eq.plainVal)
 					if len(candidates) == 1 {
-						qb.WhereEq(eq.blindCol, candidates[0])
+						qb = qb.WhereEq(eq.blindCol, candidates[0])
 						continue
 					}
 					if len(candidates) > 1 {
@@ -1600,7 +1834,7 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 							set[c] = true
 						}
 						bCol := eq.blindCol
-						qb.Where(func(r Record) bool {
+						qb = qb.Where(func(r Record) bool {
 							return set[r.String(bCol)]
 						})
 						continue
@@ -1608,19 +1842,19 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 				}
 				bCol := eq.blindCol
 				pVal := eq.plainVal
-				qb.Where(func(r Record) bool {
+				qb = qb.Where(func(r Record) bool {
 					set := mq.recordBlindCandidateSet(r, bCol, pVal)
 					return set[r.String(bCol)]
 				})
 				continue
 			}
-			qb.WhereEq(eq.column, eq.value)
+			qb = qb.WhereEq(eq.column, eq.value)
 		}
 		for _, pred := range mq.predicates {
-			qb.Where(pred)
+			qb = qb.Where(pred)
 		}
 	} else {
-		qb.Where(func(r Record) bool {
+		qb = qb.Where(func(r Record) bool {
 			if mq.recordMatchesBase(tx, r) {
 				return true
 			}
@@ -1640,17 +1874,17 @@ func (mq *ModelQuery[T]) matchingRecords(tx *Tx) ([]Record, error) {
 	if mq.meta != nil && mq.meta.SoftDeleteField != nil {
 		sdCol := mq.meta.SoftDeleteField.Column
 		if mq.onlyTrashed {
-			qb.Where(func(r Record) bool {
+			qb = qb.Where(func(r Record) bool {
 				return strings.TrimSpace(r.String(sdCol)) != ""
 			})
 		} else if !mq.withTrashed {
-			qb.Where(func(r Record) bool {
+			qb = qb.Where(func(r Record) bool {
 				return strings.TrimSpace(r.String(sdCol)) == ""
 			})
 		}
 	}
 	if mq.orderCol != "" {
-		qb.OrderBy(mq.orderCol, mq.orderDesc)
+		qb = qb.OrderBy(mq.orderCol, mq.orderDesc)
 	}
 	all, err := qb.All()
 	if err != nil {
@@ -1695,95 +1929,99 @@ func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
 	if model == nil || mq.meta == nil {
 		return ErrSchemaViolation
 	}
-	rv := reflect.ValueOf(model).Elem()
-	if _, err := mq.resolveAndBindModelTenant(ctx, rv); err != nil {
-		return err
-	}
-	if !mq.withoutEvents {
-		if h, ok := any(model).(BeforeSaveHook); ok {
-			if err := h.BeforeSave(ctx); err != nil {
-				return err
-			}
-		}
-		if err := mq.fireObserverSaving(ctx, model); err != nil {
-			return err
-		}
-		if h, ok := any(model).(BeforeCreateHook); ok {
-			if err := h.BeforeCreate(ctx); err != nil {
-				return err
-			}
-		}
-		if err := mq.fireObserverCreating(ctx, model); err != nil {
-			return err
-		}
-	}
-
-	now := time.Now().UTC()
-	rv = reflect.ValueOf(model).Elem()
-	if _, err := mq.resolveAndBindModelTenant(ctx, rv); err != nil {
-		return err
-	}
-	for _, fm := range mq.meta.Fields {
-		fv := rv.FieldByIndex(fm.Index)
-		if fm.IsPrimary && strings.TrimSpace(fmt.Sprint(fv.Interface())) == "" {
-			assignReflectedValue(fv, newModelID(singularSnake(mq.table)))
-		}
-		if fm.VersionLock {
-			curVer := int64(0)
-			if fv.CanInt() {
-				curVer = fv.Int()
-			}
-			if curVer <= 0 {
-				assignReflectedValue(fv, 1)
-			}
-		}
-		if fm.AutoNowAdd || fm.AutoNow {
-			if fv.Type() == reflect.TypeOf(time.Time{}) {
-				if fv.Interface().(time.Time).IsZero() || fm.AutoNow {
-					fv.Set(reflect.ValueOf(now))
-				}
-			} else if fv.Kind() == reflect.String {
-				if fv.String() == "" || fm.AutoNow {
-					fv.SetString(now.Format(time.RFC3339Nano))
-				}
-			}
-		}
-	}
-
 	db := mq.effectiveDB()
-	rec := structToRecordWithDB(rv, mq.meta, db)
-	var inserted Record
-	if err := mq.runWrite(ctx, func(tx *Tx) error {
-		var ierr error
-		inserted, ierr = tx.Insert(mq.table, rec)
+	return mq.runWrite(ctx, func(tx *Tx) error {
+		txCtx := tx.Context()
+		rv := reflect.ValueOf(model).Elem()
+		if _, err := mq.resolveAndBindModelTenant(txCtx, rv); err != nil {
+			return err
+		}
+		if !mq.withoutEvents {
+			if h, ok := any(model).(BeforeSaveHook); ok {
+				if err := h.BeforeSave(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverSaving(txCtx, model); err != nil {
+				return err
+			}
+			if h, ok := any(model).(BeforeCreateHook); ok {
+				if err := h.BeforeCreate(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverCreating(txCtx, model); err != nil {
+				return err
+			}
+		}
+
+		now := time.Now().UTC()
+		rv = reflect.ValueOf(model).Elem()
+		if _, err := mq.resolveAndBindModelTenant(txCtx, rv); err != nil {
+			return err
+		}
+		for _, fm := range mq.meta.Fields {
+			fv := rv.FieldByIndex(fm.Index)
+			if fm.IsPrimary && strings.TrimSpace(fmt.Sprint(fv.Interface())) == "" {
+				assignReflectedValue(fv, newModelID(singularSnake(mq.table)))
+			}
+			if fm.VersionLock {
+				curVer := int64(0)
+				if fv.CanInt() {
+					curVer = fv.Int()
+				}
+				if curVer <= 0 {
+					assignReflectedValue(fv, 1)
+				}
+			}
+			if fm.AutoNowAdd || fm.AutoNow {
+				if fv.Type() == reflect.TypeOf(time.Time{}) {
+					if fv.Interface().(time.Time).IsZero() || fm.AutoNow {
+						fv.Set(reflect.ValueOf(now))
+					}
+				} else if fv.Kind() == reflect.String {
+					if fv.String() == "" || fm.AutoNow {
+						fv.SetString(now.Format(time.RFC3339Nano))
+					}
+				}
+			}
+		}
+
+		rec := structToRecordWithDB(rv, mq.meta, db)
+		inserted, ierr := tx.Insert(mq.table, rec)
 		if ierr != nil {
 			return ierr
 		}
-		return mq.touchParentTimestamps(tx, inserted, now)
-	}); err != nil {
-		return err
-	}
-	rv.Set(recordToStructValueWithDB(inserted, mq.meta, db))
+		if err := mq.touchParentTimestamps(tx, inserted, now); err != nil {
+			return err
+		}
+		if db != nil {
+			db.clearPartialModel(mq.table, inserted.String(mq.primaryKeyColumn()))
+		}
+		populateStructFieldsFromRecordWithDB(rv, inserted, mq.meta, db)
 
-	if !mq.withoutEvents {
-		if h, ok := any(model).(AfterCreateHook); ok {
-			if err := h.AfterCreate(ctx); err != nil {
+		if !mq.withoutEvents {
+			if h, ok := any(model).(AfterCreateHook); ok {
+				if err := h.AfterCreate(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverCreated(txCtx, model); err != nil {
 				return err
 			}
-		}
-		if err := mq.fireObserverCreated(ctx, model); err != nil {
-			return err
-		}
-		if h, ok := any(model).(AfterSaveHook); ok {
-			if err := h.AfterSave(ctx); err != nil {
+			if h, ok := any(model).(AfterSaveHook); ok {
+				if err := h.AfterSave(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverSaved(txCtx, model); err != nil {
 				return err
 			}
+			mq.scheduleAfterCommit(tx, "created", model, nil)
+			mq.scheduleAfterCommit(tx, "saved", model, nil)
 		}
-		if err := mq.fireObserverSaved(ctx, model); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // Save inserts or updates model in the database, executing hooks, observers, dirty tracking, and optimistic locking.
@@ -1794,108 +2032,112 @@ func (mq *ModelQuery[T]) Save(ctx context.Context, model *T) error {
 	if model == nil || mq.meta == nil {
 		return ErrSchemaViolation
 	}
+	if mq.isPartialProjection() {
+		return ErrPartialModelWrite
+	}
 	db := mq.effectiveDB()
 	rv := reflect.ValueOf(model).Elem()
 	var id string
 	if mq.meta.PrimaryField != nil {
 		id = strings.TrimSpace(fmt.Sprint(rv.FieldByIndex(mq.meta.PrimaryField.Index).Interface()))
 	}
+	if id != "" && db != nil && db.isPartialModel(mq.table, id) {
+		return ErrPartialModelWrite
+	}
 
-	var existingRec Record
-	isExisting := false
-	if id != "" {
-		_ = mq.runRead(ctx, func(tx *Tx) error {
+	return mq.runWrite(ctx, func(tx *Tx) error {
+		txCtx := tx.Context()
+		var existingRec Record
+		isExisting := false
+		if id != "" {
 			if r, err := tx.Get(mq.table, id); err == nil {
 				existingRec = r
 				isExisting = true
 			}
-			return nil
-		})
-	}
-	if !isExisting {
-		return mq.Create(ctx, model)
-	}
+		}
+		if !isExisting {
+			return mq.Create(txCtx, model)
+		}
 
-	tenantID, rlsCol, enforced, err := mq.resolveRLSTenant(ctx)
-	if err != nil {
-		return err
-	}
-	if rlsCol != "" {
-		existingTenant := strings.TrimSpace(existingRec.String(rlsCol))
-		if (enforced || tenantID != "") && existingTenant != tenantID {
-			return fmt.Errorf("%w: cannot save record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, id, existingTenant, tenantID)
+		tenantID, rlsCol, enforced, err := mq.resolveRLSTenant(txCtx)
+		if err != nil {
+			return err
 		}
-		modelTenant := extractStructRLSTenant(rv, mq.meta)
-		if modelTenant != "" && existingTenant != "" && modelTenant != existingTenant {
-			return fmt.Errorf("%w: cannot reassign record %q from tenant %q to tenant %q", ErrCrossTenantAccess, id, existingTenant, modelTenant)
+		if rlsCol != "" {
+			existingTenant := strings.TrimSpace(existingRec.String(rlsCol))
+			if (enforced || tenantID != "") && existingTenant != tenantID {
+				return fmt.Errorf("%w: cannot save record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, id, existingTenant, tenantID)
+			}
+			modelTenant := extractStructRLSTenant(rv, mq.meta)
+			if modelTenant != "" && existingTenant != "" && modelTenant != existingTenant {
+				return fmt.Errorf("%w: cannot reassign record %q from tenant %q to tenant %q", ErrCrossTenantAccess, id, existingTenant, modelTenant)
+			}
+			if mq.meta.RLSField != nil && modelTenant == "" && existingTenant != "" {
+				assignReflectedValue(rv.FieldByIndex(mq.meta.RLSField.Index), existingTenant)
+			}
+			if verr := verifyRecordTenantCryptography(existingRec, existingTenant, mq.meta, db); verr != nil {
+				return verr
+			}
 		}
-		if mq.meta.RLSField != nil && modelTenant == "" && existingTenant != "" {
-			assignReflectedValue(rv.FieldByIndex(mq.meta.RLSField.Index), existingTenant)
-		}
-		if verr := verifyRecordTenantCryptography(existingRec, existingTenant, mq.meta, db); verr != nil {
-			return verr
-		}
-	}
 
-	oldModel := recordToStructValueWithDB(existingRec, mq.meta, db).Interface().(T)
-	changes := DiffModels(oldModel, *model)
+		oldModel := recordToStructValueWithDB(existingRec, mq.meta, db).Interface().(T)
+		changes := DiffModels(oldModel, *model)
 
-	if !mq.withoutEvents {
-		if h, ok := any(model).(BeforeSaveHook); ok {
-			if err := h.BeforeSave(ctx); err != nil {
+		if !mq.withoutEvents {
+			if h, ok := any(model).(BeforeSaveHook); ok {
+				if err := h.BeforeSave(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverSaving(txCtx, model); err != nil {
+				return err
+			}
+			if h, ok := any(model).(BeforeUpdateHook); ok {
+				if err := h.BeforeUpdate(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverUpdating(txCtx, model, changes); err != nil {
 				return err
 			}
 		}
-		if err := mq.fireObserverSaving(ctx, model); err != nil {
-			return err
-		}
-		if h, ok := any(model).(BeforeUpdateHook); ok {
-			if err := h.BeforeUpdate(ctx); err != nil {
-				return err
+
+		now := time.Now().UTC()
+		rv = reflect.ValueOf(model).Elem()
+		var expectedVersion int64
+		if mq.meta.VersionField != nil {
+			vf := rv.FieldByIndex(mq.meta.VersionField.Index)
+			if vf.CanInt() {
+				expectedVersion = vf.Int()
+			}
+			if expectedVersion <= 0 {
+				expectedVersion = int64(existingRec.Int(mq.meta.VersionField.Column))
 			}
 		}
-		if err := mq.fireObserverUpdating(ctx, model, changes); err != nil {
-			return err
-		}
-	}
 
-	now := time.Now().UTC()
-	var expectedVersion int64
-	if mq.meta.VersionField != nil {
-		vf := rv.FieldByIndex(mq.meta.VersionField.Index)
-		if vf.CanInt() {
-			expectedVersion = vf.Int()
-		}
-		if expectedVersion <= 0 {
-			expectedVersion = int64(existingRec.Int(mq.meta.VersionField.Column))
-		}
-	}
-
-	for _, fm := range mq.meta.Fields {
-		fv := rv.FieldByIndex(fm.Index)
-		if fm.IsPrimary && strings.TrimSpace(fmt.Sprint(fv.Interface())) == "" {
-			assignReflectedValue(fv, newModelID(singularSnake(mq.table)))
-		}
-		if fm.AutoNow {
-			if fv.Type() == reflect.TypeOf(time.Time{}) {
-				fv.Set(reflect.ValueOf(now))
-			} else if fv.Kind() == reflect.String {
-				fv.SetString(now.Format(time.RFC3339Nano))
-			} else {
-				assignReflectedValue(fv, now)
+		for _, fm := range mq.meta.Fields {
+			fv := rv.FieldByIndex(fm.Index)
+			if fm.IsPrimary && strings.TrimSpace(fmt.Sprint(fv.Interface())) == "" {
+				assignReflectedValue(fv, newModelID(singularSnake(mq.table)))
+			}
+			if fm.AutoNow {
+				if fv.Type() == reflect.TypeOf(time.Time{}) {
+					fv.Set(reflect.ValueOf(now))
+				} else if fv.Kind() == reflect.String {
+					fv.SetString(now.Format(time.RFC3339Nano))
+				} else {
+					assignReflectedValue(fv, now)
+				}
+			}
+			if fm.AutoNowAdd {
+				if fv.Type() == reflect.TypeOf(time.Time{}) && fv.Interface().(time.Time).IsZero() {
+					fv.Set(reflect.ValueOf(now))
+				} else if fv.Kind() == reflect.String && fv.String() == "" {
+					fv.SetString(now.Format(time.RFC3339Nano))
+				}
 			}
 		}
-		if fm.AutoNowAdd {
-			if fv.Type() == reflect.TypeOf(time.Time{}) && fv.Interface().(time.Time).IsZero() {
-				fv.Set(reflect.ValueOf(now))
-			} else if fv.Kind() == reflect.String && fv.String() == "" {
-				fv.SetString(now.Format(time.RFC3339Nano))
-			}
-		}
-	}
 
-	var saved Record
-	if err := mq.runWrite(ctx, func(tx *Tx) error {
 		if mq.meta.VersionField != nil {
 			curRec, gerr := tx.Get(mq.table, id)
 			if gerr != nil {
@@ -1908,37 +2150,41 @@ func (mq *ModelQuery[T]) Save(ctx context.Context, model *T) error {
 			assignReflectedValue(rv.FieldByIndex(mq.meta.VersionField.Index), storedVersion+1)
 		}
 		rec := structToRecordWithDB(rv, mq.meta, db)
-		var uerr error
-		saved, uerr = tx.Upsert(mq.table, rec)
+		saved, uerr := tx.Upsert(mq.table, rec)
 		if uerr != nil {
 			return uerr
 		}
-		return mq.touchParentTimestamps(tx, saved, now)
-	}); err != nil {
-		return err
-	}
-	rv.Set(recordToStructValueWithDB(saved, mq.meta, db))
-	finalChanges := DiffModels(oldModel, *model)
+		if err := mq.touchParentTimestamps(tx, saved, now); err != nil {
+			return err
+		}
+		if db != nil {
+			db.clearPartialModel(mq.table, id)
+		}
+		populateStructFieldsFromRecordWithDB(rv, saved, mq.meta, db)
+		finalChanges := DiffModels(oldModel, *model)
 
-	if !mq.withoutEvents {
-		if h, ok := any(model).(AfterUpdateHook); ok {
-			if err := h.AfterUpdate(ctx); err != nil {
+		if !mq.withoutEvents {
+			if h, ok := any(model).(AfterUpdateHook); ok {
+				if err := h.AfterUpdate(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverUpdated(txCtx, model, finalChanges); err != nil {
 				return err
 			}
-		}
-		if err := mq.fireObserverUpdated(ctx, model, finalChanges); err != nil {
-			return err
-		}
-		if h, ok := any(model).(AfterSaveHook); ok {
-			if err := h.AfterSave(ctx); err != nil {
+			if h, ok := any(model).(AfterSaveHook); ok {
+				if err := h.AfterSave(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverSaved(txCtx, model); err != nil {
 				return err
 			}
+			mq.scheduleAfterCommit(tx, "updated", model, finalChanges)
+			mq.scheduleAfterCommit(tx, "saved", model, nil)
 		}
-		if err := mq.fireObserverSaved(ctx, model); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // Update updates a record by id with patch (automatically refreshing updated_at, checking version locks, and firing observers).
@@ -1947,102 +2193,110 @@ func (mq *ModelQuery[T]) Update(ctx context.Context, id string, patch map[string
 	if mq.isTimeTravel() {
 		return zero, ErrTimeTravelReadOnly
 	}
-	tenantID, rlsCol, enforced, err := mq.resolveRLSTenant(ctx)
-	if err != nil {
-		return zero, err
-	}
 	db := mq.effectiveDB()
-	now := time.Now().UTC()
+	var out T
+	err := mq.runWrite(ctx, func(tx *Tx) error {
+		txCtx := tx.Context()
+		tenantID, rlsCol, enforced, err := mq.resolveRLSTenant(txCtx)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
 
-	var existingRec Record
-	if err := mq.runRead(ctx, func(tx *Tx) error {
-		var gerr error
-		existingRec, gerr = tx.Get(mq.table, id)
+		existingRec, gerr := tx.Get(mq.table, id)
 		if gerr != nil {
 			return gerr
 		}
 		if mq.hasAuthFilter && !mq.recordMatchesBase(tx, existingRec) {
 			return ErrUnauthorized
 		}
-		return nil
-	}); err != nil {
-		return zero, err
-	}
 
-	rowTenant := tenantID
-	if rlsCol != "" {
-		existingTenant := strings.TrimSpace(existingRec.String(rlsCol))
-		if (enforced || tenantID != "") && existingTenant != tenantID {
-			return zero, fmt.Errorf("%w: cannot update record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, id, existingTenant, tenantID)
-		}
-		if patchedTenant, hasPatch := patch[rlsCol]; hasPatch {
-			pt := strings.TrimSpace(fmt.Sprint(patchedTenant))
-			if pt != "" && pt != existingTenant {
-				return zero, fmt.Errorf("%w: cannot reassign record %q from tenant %q to tenant %q", ErrCrossTenantAccess, id, existingTenant, pt)
+		rowTenant := tenantID
+		if rlsCol != "" {
+			existingTenant := strings.TrimSpace(existingRec.String(rlsCol))
+			if (enforced || tenantID != "") && existingTenant != tenantID {
+				return fmt.Errorf("%w: cannot update record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, id, existingTenant, tenantID)
+			}
+			if patchedTenant, hasPatch := patch[rlsCol]; hasPatch {
+				pt := strings.TrimSpace(fmt.Sprint(patchedTenant))
+				if pt != "" && pt != existingTenant {
+					return fmt.Errorf("%w: cannot reassign record %q from tenant %q to tenant %q", ErrCrossTenantAccess, id, existingTenant, pt)
+				}
+			}
+			if rowTenant == "" {
+				rowTenant = existingTenant
+			}
+			if verr := verifyRecordTenantCryptography(existingRec, rowTenant, mq.meta, db); verr != nil {
+				return verr
 			}
 		}
-		if rowTenant == "" {
-			rowTenant = existingTenant
-		}
-		if verr := verifyRecordTenantCryptography(existingRec, rowTenant, mq.meta, db); verr != nil {
-			return zero, verr
-		}
-	}
 
-	oldModel := recordToStructValueWithDB(existingRec, mq.meta, db).Interface().(T)
-	previewRec := cloneRecord(existingRec)
-	cp := make(map[string]any, len(patch)+4)
-	for k, v := range patch {
-		plainVal := v
+		oldModel := recordToStructValueWithDB(existingRec, mq.meta, db).Interface().(T)
+		previewRec := cloneRecord(existingRec)
+		cp := make(map[string]any, len(patch)+4)
+		for k, v := range patch {
+			plainVal := v
+			isNull := isExplicitNullValue(plainVal)
+			if isNull {
+				v = nil
+			}
+			if mq.meta != nil {
+				if fm, ok := mq.meta.ByColumn[k]; ok {
+					if !isNull && fm.Cast != "" {
+						v = encodeRawCastValueWithTenant(v, fm, mq.table, rowTenant, db)
+					}
+					if fm.BlindIndexColumn != "" {
+						if isNull {
+							cp[fm.BlindIndexColumn] = ""
+							previewRec[fm.BlindIndexColumn] = ""
+						} else {
+							plainStr := strings.TrimSpace(fmt.Sprint(plainVal))
+							if strings.HasPrefix(plainStr, encryptedValuePrefix) || strings.HasPrefix(plainStr, "enc:v2:") {
+								plainStr = db.decryptFieldValueForTenant(rowTenant, plainStr, mq.table, fm.Column)
+							}
+							bidx := db.ComputeBlindIndexForTenant(rowTenant, mq.table, fm.BlindIndexColumn, plainStr)
+							cp[fm.BlindIndexColumn] = bidx
+							previewRec[fm.BlindIndexColumn] = bidx
+						}
+					}
+					if fm.GeohashColumn != "" {
+						if isNull {
+							cp[fm.GeohashColumn] = ""
+							previewRec[fm.GeohashColumn] = ""
+						} else {
+							if gp, ok := plainVal.(GeoPoint); ok {
+								v = gp.String()
+							}
+							if pt, ok := ParseGeoPoint(plainVal); ok && !pt.IsZero() {
+								gh := EncodeStoreGeohash(pt.Lat, pt.Lon, 9)
+								cp[fm.GeohashColumn] = gh
+								previewRec[fm.GeohashColumn] = gh
+							}
+						}
+					}
+				}
+			}
+			cp[k] = v
+			previewRec[k] = v
+		}
 		if mq.meta != nil {
-			if fm, ok := mq.meta.ByColumn[k]; ok {
-				if fm.Cast != "" {
-					v = encodeRawCastValueWithTenant(v, fm, mq.table, rowTenant, db)
-				}
-				if fm.BlindIndexColumn != "" {
-					plainStr := strings.TrimSpace(fmt.Sprint(plainVal))
-					if strings.HasPrefix(plainStr, encryptedValuePrefix) || strings.HasPrefix(plainStr, "enc:v2:") {
-						plainStr = db.decryptFieldValueForTenant(rowTenant, plainStr, mq.table, fm.Column)
-					}
-					bidx := db.ComputeBlindIndexForTenant(rowTenant, mq.table, fm.BlindIndexColumn, plainStr)
-					cp[fm.BlindIndexColumn] = bidx
-					previewRec[fm.BlindIndexColumn] = bidx
-				}
-				if fm.GeohashColumn != "" {
-					if gp, ok := plainVal.(GeoPoint); ok {
-						v = gp.String()
-					}
-					if pt, ok := ParseGeoPoint(plainVal); ok && !pt.IsZero() {
-						gh := EncodeStoreGeohash(pt.Lat, pt.Lon, 9)
-						cp[fm.GeohashColumn] = gh
-						previewRec[fm.GeohashColumn] = gh
-					}
-				}
+			if _, hasUpdatedAt := mq.meta.ByColumn["updated_at"]; hasUpdatedAt {
+				cp["updated_at"] = now.Format(time.RFC3339Nano)
+				previewRec["updated_at"] = cp["updated_at"]
 			}
 		}
-		cp[k] = v
-		previewRec[k] = v
-	}
-	if mq.meta != nil {
-		if _, hasUpdatedAt := mq.meta.ByColumn["updated_at"]; hasUpdatedAt {
-			cp["updated_at"] = now.Format(time.RFC3339Nano)
-			previewRec["updated_at"] = cp["updated_at"]
-		}
-	}
-	previewModel := recordToStructValueWithDB(previewRec, mq.meta, db).Interface().(T)
-	changes := DiffModels(oldModel, previewModel)
+		previewModel := recordToStructValueWithDB(previewRec, mq.meta, db).Interface().(T)
+		changes := DiffModels(oldModel, previewModel)
 
-	if !mq.withoutEvents {
-		if err := mq.fireObserverSaving(ctx, &previewModel); err != nil {
-			return zero, err
+		if !mq.withoutEvents {
+			if err := mq.fireObserverSaving(txCtx, &previewModel); err != nil {
+				return err
+			}
+			if err := mq.fireObserverUpdating(txCtx, &previewModel, changes); err != nil {
+				return err
+			}
 		}
-		if err := mq.fireObserverUpdating(ctx, &previewModel, changes); err != nil {
-			return zero, err
-		}
-	}
 
-	var updated Record
-	if err := mq.runWrite(ctx, func(tx *Tx) error {
 		if mq.meta != nil && mq.meta.VersionField != nil {
 			vCol := mq.meta.VersionField.Column
 			curRec, gerr := tx.Get(mq.table, id)
@@ -2058,101 +2312,99 @@ func (mq *ModelQuery[T]) Update(ctx context.Context, id string, patch map[string
 			}
 			cp[vCol] = storedVer + 1
 		}
-		var uerr error
-		updated, uerr = tx.Update(mq.table, id, cp)
+		updated, uerr := tx.Update(mq.table, id, cp)
 		if uerr != nil {
 			return uerr
 		}
-		return mq.touchParentTimestamps(tx, updated, now)
-	}); err != nil {
+		if err := mq.touchParentTimestamps(tx, updated, now); err != nil {
+			return err
+		}
+		out = recordToStructValueWithDB(updated, mq.meta, db).Interface().(T)
+		finalChanges := DiffModels(oldModel, out)
+		if !mq.withoutEvents {
+			if err := mq.fireObserverUpdated(txCtx, &out, finalChanges); err != nil {
+				return err
+			}
+			if err := mq.fireObserverSaved(txCtx, &out); err != nil {
+				return err
+			}
+			mq.scheduleAfterCommit(tx, "updated", &out, finalChanges)
+			mq.scheduleAfterCommit(tx, "saved", &out, nil)
+		}
+		return nil
+	})
+	if err != nil {
 		return zero, err
-	}
-	out := recordToStructValueWithDB(updated, mq.meta, db).Interface().(T)
-	finalChanges := DiffModels(oldModel, out)
-	if !mq.withoutEvents {
-		if err := mq.fireObserverUpdated(ctx, &out, finalChanges); err != nil {
-			return zero, err
-		}
-		if err := mq.fireObserverSaved(ctx, &out); err != nil {
-			return zero, err
-		}
 	}
 	return out, nil
 }
 
-// Delete soft-deletes the record by id if T has a soft_delete field (`deleted_at`), or hard-deletes it otherwise.
+// Delete soft-deletes the record by id if T has a soft_delete field (deleted_at), or hard-deletes it otherwise.
 func (mq *ModelQuery[T]) Delete(ctx context.Context, id string) error {
 	if mq.isTimeTravel() {
 		return ErrTimeTravelReadOnly
 	}
-	tenantID, rlsCol, enforced, err := mq.resolveRLSTenant(ctx)
-	if err != nil {
-		return err
-	}
 	db := mq.effectiveDB()
-	var target T
-	if rerr := mq.runRead(ctx, func(tx *Tx) error {
-		r, gerr := tx.Get(mq.table, id)
-		if gerr != nil {
-			return nil
-		}
-		if mq.hasAuthFilter && !mq.recordMatchesBase(tx, r) {
-			return ErrUnauthorized
-		}
-		if rlsCol != "" {
-			existingTenant := strings.TrimSpace(r.String(rlsCol))
-			if (enforced || tenantID != "") && existingTenant != tenantID {
-				return fmt.Errorf("%w: cannot delete record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, id, existingTenant, tenantID)
-			}
-			if verr := verifyRecordTenantCryptography(r, existingTenant, mq.meta, db); verr != nil {
-				return verr
-			}
-		}
-		target = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
-		return nil
-	}); rerr != nil {
-		return rerr
-	}
-
-	if !mq.withoutEvents {
-		if h, ok := any(&target).(BeforeDeleteHook); ok {
-			if err := h.BeforeDelete(ctx); err != nil {
-				return err
-			}
-		}
-		if err := mq.fireObserverDeleting(ctx, &target); err != nil {
-			return err
-		}
-	}
-	if mq.meta != nil && mq.meta.SoftDeleteField != nil {
-		sdCol := mq.meta.SoftDeleteField.Column
-		err := mq.runWrite(ctx, func(tx *Tx) error {
-			_, uerr := tx.Update(mq.table, id, map[string]any{
-				sdCol: time.Now().UTC().Format(time.RFC3339Nano),
-			})
-			return uerr
-		})
+	return mq.runWrite(ctx, func(tx *Tx) error {
+		txCtx := tx.Context()
+		tenantID, rlsCol, enforced, err := mq.resolveRLSTenant(txCtx)
 		if err != nil {
 			return err
 		}
-	} else {
-		if err := mq.runWrite(ctx, func(tx *Tx) error {
-			return tx.Delete(mq.table, id)
-		}); err != nil {
-			return err
+		var target T
+		if r, gerr := tx.Get(mq.table, id); gerr == nil {
+			if mq.hasAuthFilter && !mq.recordMatchesBase(tx, r) {
+				return ErrUnauthorized
+			}
+			if rlsCol != "" {
+				existingTenant := strings.TrimSpace(r.String(rlsCol))
+				if (enforced || tenantID != "") && existingTenant != tenantID {
+					return fmt.Errorf("%w: cannot delete record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, id, existingTenant, tenantID)
+				}
+				if verr := verifyRecordTenantCryptography(r, existingTenant, mq.meta, db); verr != nil {
+					return verr
+				}
+			}
+			target = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
 		}
-	}
-	if !mq.withoutEvents {
-		if h, ok := any(&target).(AfterDeleteHook); ok {
-			if err := h.AfterDelete(ctx); err != nil {
+		if !mq.withoutEvents {
+			if h, ok := any(&target).(BeforeDeleteHook); ok {
+				if err := h.BeforeDelete(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverDeleting(txCtx, &target); err != nil {
 				return err
 			}
 		}
-		if err := mq.fireObserverDeleted(ctx, &target); err != nil {
-			return err
+		if mq.meta != nil && mq.meta.SoftDeleteField != nil {
+			sdCol := mq.meta.SoftDeleteField.Column
+			if _, uerr := tx.Update(mq.table, id, map[string]any{
+				sdCol: time.Now().UTC().Format(time.RFC3339Nano),
+			}); uerr != nil {
+				return uerr
+			}
+		} else {
+			if derr := tx.Delete(mq.table, id); derr != nil {
+				return derr
+			}
 		}
-	}
-	return nil
+		if db != nil {
+			db.clearPartialModel(mq.table, id)
+		}
+		if !mq.withoutEvents {
+			if h, ok := any(&target).(AfterDeleteHook); ok {
+				if err := h.AfterDelete(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverDeleted(txCtx, &target); err != nil {
+				return err
+			}
+			mq.scheduleAfterCommit(tx, "deleted", &target, nil)
+		}
+		return nil
+	})
 }
 
 // ForceDelete permanently removes the record from the database even on soft-deletable models.
@@ -2160,69 +2412,68 @@ func (mq *ModelQuery[T]) ForceDelete(ctx context.Context, id string) error {
 	if mq.isTimeTravel() {
 		return ErrTimeTravelReadOnly
 	}
-	tenantID, rlsCol, enforced, err := mq.resolveRLSTenant(ctx)
-	if err != nil {
-		return err
-	}
 	db := mq.effectiveDB()
-	var target T
-	if rerr := mq.runRead(ctx, func(tx *Tx) error {
-		r, gerr := tx.Get(mq.table, id)
-		if gerr != nil {
-			return nil
+	return mq.runWrite(ctx, func(tx *Tx) error {
+		txCtx := tx.Context()
+		tenantID, rlsCol, enforced, err := mq.resolveRLSTenant(txCtx)
+		if err != nil {
+			return err
 		}
-		if mq.hasAuthFilter && !mq.recordMatchesBase(tx, r) {
-			return ErrUnauthorized
-		}
-		if rlsCol != "" {
-			existingTenant := strings.TrimSpace(r.String(rlsCol))
-			if (enforced || tenantID != "") && existingTenant != tenantID {
-				return fmt.Errorf("%w: cannot force-delete record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, id, existingTenant, tenantID)
+		var target T
+		if r, gerr := tx.Get(mq.table, id); gerr == nil {
+			if mq.hasAuthFilter && !mq.recordMatchesBase(tx, r) {
+				return ErrUnauthorized
 			}
-			if verr := verifyRecordTenantCryptography(r, existingTenant, mq.meta, db); verr != nil {
-				return verr
+			if rlsCol != "" {
+				existingTenant := strings.TrimSpace(r.String(rlsCol))
+				if (enforced || tenantID != "") && existingTenant != tenantID {
+					return fmt.Errorf("%w: cannot force-delete record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, id, existingTenant, tenantID)
+				}
+				if verr := verifyRecordTenantCryptography(r, existingTenant, mq.meta, db); verr != nil {
+					return verr
+				}
+			}
+			target = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
+		}
+		if !mq.withoutEvents {
+			if h, ok := any(&target).(BeforeDeleteHook); ok {
+				if err := h.BeforeDelete(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverDeleting(txCtx, &target); err != nil {
+				return err
+			}
+			if err := mq.fireObserverForceDeleting(txCtx, &target); err != nil {
+				return err
 			}
 		}
-		target = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
+		if derr := tx.Delete(mq.table, id); derr != nil {
+			return derr
+		}
+		if db != nil {
+			db.clearPartialModel(mq.table, id)
+		}
+		if !mq.withoutEvents {
+			if h, ok := any(&target).(AfterDeleteHook); ok {
+				if err := h.AfterDelete(txCtx); err != nil {
+					return err
+				}
+			}
+			if err := mq.fireObserverDeleted(txCtx, &target); err != nil {
+				return err
+			}
+			if err := mq.fireObserverForceDeleted(txCtx, &target); err != nil {
+				return err
+			}
+			mq.scheduleAfterCommit(tx, "deleted", &target, nil)
+			mq.scheduleAfterCommit(tx, "force_deleted", &target, nil)
+		}
 		return nil
-	}); rerr != nil {
-		return rerr
-	}
-	if !mq.withoutEvents {
-		if h, ok := any(&target).(BeforeDeleteHook); ok {
-			if err := h.BeforeDelete(ctx); err != nil {
-				return err
-			}
-		}
-		if err := mq.fireObserverDeleting(ctx, &target); err != nil {
-			return err
-		}
-		if err := mq.fireObserverForceDeleting(ctx, &target); err != nil {
-			return err
-		}
-	}
-	if err := mq.runWrite(ctx, func(tx *Tx) error {
-		return tx.Delete(mq.table, id)
-	}); err != nil {
-		return err
-	}
-	if !mq.withoutEvents {
-		if h, ok := any(&target).(AfterDeleteHook); ok {
-			if err := h.AfterDelete(ctx); err != nil {
-				return err
-			}
-		}
-		if err := mq.fireObserverDeleted(ctx, &target); err != nil {
-			return err
-		}
-		if err := mq.fireObserverForceDeleted(ctx, &target); err != nil {
-			return err
-		}
-	}
-	return nil
+	})
 }
 
-// Restore clears the soft-delete timestamp (`deleted_at`) on a soft-deleted record.
+// Restore clears the soft-delete timestamp (deleted_at) on a soft-deleted record.
 func (mq *ModelQuery[T]) Restore(ctx context.Context, id string) error {
 	if mq.isTimeTravel() {
 		return ErrTimeTravelReadOnly
@@ -2230,61 +2481,58 @@ func (mq *ModelQuery[T]) Restore(ctx context.Context, id string) error {
 	if mq.meta == nil || mq.meta.SoftDeleteField == nil {
 		return nil
 	}
-	tenantID, rlsCol, enforced, err := mq.resolveRLSTenant(ctx)
-	if err != nil {
-		return err
-	}
 	db := mq.effectiveDB()
-	var target T
-	if rerr := mq.runRead(ctx, func(tx *Tx) error {
-		r, gerr := tx.Get(mq.table, id)
-		if gerr != nil {
-			return nil
+	return mq.runWrite(ctx, func(tx *Tx) error {
+		txCtx := tx.Context()
+		tenantID, rlsCol, enforced, err := mq.resolveRLSTenant(txCtx)
+		if err != nil {
+			return err
 		}
-		if mq.hasAuthFilter && !mq.recordMatchesBase(tx, r) {
-			return ErrUnauthorized
-		}
-		if rlsCol != "" {
-			existingTenant := strings.TrimSpace(r.String(rlsCol))
-			if (enforced || tenantID != "") && existingTenant != tenantID {
-				return fmt.Errorf("%w: cannot restore record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, id, existingTenant, tenantID)
+		var target T
+		if r, gerr := tx.Get(mq.table, id); gerr == nil {
+			if mq.hasAuthFilter && !mq.recordMatchesBase(tx, r) {
+				return ErrUnauthorized
 			}
-			if verr := verifyRecordTenantCryptography(r, existingTenant, mq.meta, db); verr != nil {
-				return verr
+			if rlsCol != "" {
+				existingTenant := strings.TrimSpace(r.String(rlsCol))
+				if (enforced || tenantID != "") && existingTenant != tenantID {
+					return fmt.Errorf("%w: cannot restore record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, id, existingTenant, tenantID)
+				}
+				if verr := verifyRecordTenantCryptography(r, existingTenant, mq.meta, db); verr != nil {
+					return verr
+				}
+			}
+			target = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
+		}
+		if !mq.withoutEvents {
+			if err := mq.fireObserverRestoring(txCtx, &target); err != nil {
+				return err
 			}
 		}
-		target = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
+		sdCol := mq.meta.SoftDeleteField.Column
+		var clearVal any = ""
+		if mq.meta.SoftDeleteField.FieldType.Kind() == reflect.Pointer {
+			clearVal = nil
+		}
+		restoredRec, uerr := tx.Update(mq.table, id, map[string]any{sdCol: clearVal})
+		if uerr != nil {
+			return uerr
+		}
+		if !mq.withoutEvents {
+			target = recordToStructValueWithDB(restoredRec, mq.meta, db).Interface().(T)
+			if err := mq.fireObserverRestored(txCtx, &target); err != nil {
+				return err
+			}
+			mq.scheduleAfterCommit(tx, "restored", &target, nil)
+		}
 		return nil
-	}); rerr != nil {
-		return rerr
-	}
-	if !mq.withoutEvents {
-		if err := mq.fireObserverRestoring(ctx, &target); err != nil {
-			return err
-		}
-	}
-	sdCol := mq.meta.SoftDeleteField.Column
-	var restoredRec Record
-	if err := mq.runWrite(ctx, func(tx *Tx) error {
-		var err error
-		restoredRec, err = tx.Update(mq.table, id, map[string]any{sdCol: ""})
-		return err
-	}); err != nil {
-		return err
-	}
-	if !mq.withoutEvents {
-		target = recordToStructValueWithDB(restoredRec, mq.meta, db).Interface().(T)
-		if err := mq.fireObserverRestored(ctx, &target); err != nil {
-			return err
-		}
-	}
-	return nil
+	})
 }
 
 // Find retrieves a single model by primary key id (and eager-loads any configured With relations).
 func (mq *ModelQuery[T]) Find(ctx context.Context, id string) (T, error) {
 	var zero T
-	mq.applyRegisteredGlobalScopes()
+	mq = mq.withRegisteredGlobalScopes()
 	db := mq.effectiveDB()
 	var rec Record
 	err := mq.runRead(ctx, func(tx *Tx) error {
@@ -2319,7 +2567,7 @@ func (mq *ModelQuery[T]) Find(ctx context.Context, id string) (T, error) {
 	if err != nil {
 		return zero, err
 	}
-	items := []T{recordToStructValueWithDB(rec, mq.meta, db).Interface().(T)}
+	items := []T{mq.hydrateSingleRecord(rec, db)}
 	if err := mq.hydrateRelationsCountsAndObservers(ctx, items, []Record{rec}); err != nil {
 		return zero, err
 	}
@@ -2356,7 +2604,7 @@ func (mq *ModelQuery[T]) Get(ctx context.Context) ([]T, error) {
 	db := mq.effectiveDB()
 	items := make([]T, len(recs))
 	for i, r := range recs {
-		items[i] = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
+		items[i] = mq.hydrateSingleRecord(r, db)
 	}
 	if len(items) > 0 {
 		if err := mq.hydrateRelationsCountsAndObservers(ctx, items, recs); err != nil {
@@ -2419,7 +2667,7 @@ func (mq *ModelQuery[T]) Paginate(ctx context.Context, page, perPage int) (Model
 	db := mq.effectiveDB()
 	items := make([]T, len(pageRecs))
 	for i, r := range pageRecs {
-		items[i] = recordToStructValueWithDB(r, mq.meta, db).Interface().(T)
+		items[i] = mq.hydrateSingleRecord(r, db)
 	}
 	if len(items) > 0 {
 		if err := mq.hydrateRelationsCountsAndObservers(ctx, items, pageRecs); err != nil {
@@ -2457,14 +2705,14 @@ func (mq *ModelQuery[T]) eagerLoadAll(ctx context.Context, items []T, parentRecs
 
 func evaluateComparison(rawActual any, op string, rawExpected any) bool {
 	actualStr := ""
-	if rawActual != nil {
+	if !isExplicitNullValue(rawActual) {
 		actualStr = fmt.Sprint(rawActual)
 	}
 	switch op {
 	case "IS NULL":
-		return rawActual == nil || strings.TrimSpace(actualStr) == ""
+		return isExplicitNullValue(rawActual)
 	case "IS NOT NULL":
-		return rawActual != nil && strings.TrimSpace(actualStr) != ""
+		return !isExplicitNullValue(rawActual)
 	case "IN", "NOT IN":
 		matched := false
 		rv := reflect.ValueOf(rawExpected)

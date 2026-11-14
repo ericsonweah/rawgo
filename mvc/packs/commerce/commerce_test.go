@@ -12,6 +12,7 @@ import (
 	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
 	"github.com/ericsonweah/rawgo/primitives/config"
 	"github.com/ericsonweah/rawgo/primitives/feature"
+	"github.com/ericsonweah/rawgo/primitives/payment"
 )
 
 func TestCommercePackStandaloneWithCore(t *testing.T) {
@@ -66,6 +67,35 @@ func TestCommercePackStandaloneWithCore(t *testing.T) {
 	})
 	if err != nil || !bytes.HasPrefix(pdfDoc.Bytes, []byte("%PDF-1.7")) {
 		t.Fatalf("RenderInvoicePDF failed: err=%v", err)
+	}
+
+	// Verify exact integer formatting across 0-decimal JPY, 2-decimal USD, and 3-decimal KWD (zero float64 rounding).
+	if got := commercepack.FormatExactMoney("en-US", payment.Money{Amount: 1500, Currency: payment.JPY}); got != "JPY 1,500" {
+		t.Fatalf("expected JPY 1,500, got %q", got)
+	}
+	if got := commercepack.FormatExactMoney("en-US", payment.Money{Amount: 9800, Currency: payment.USD}); got != "$98.00" {
+		t.Fatalf("expected $98.00, got %q", got)
+	}
+	if got := commercepack.FormatExactMoney("en-US", payment.Money{Amount: 1250, Currency: payment.KWD}); got != "KWD 1.250" {
+		t.Fatalf("expected KWD 1.250, got %q", got)
+	}
+	jpyPDF, err := pack.RenderInvoicePDF("INV-901", "ja-JP", "JPY", []commercepack.InvoiceLine{
+		{Description: "Tokyo Dedicated Node", Quantity: 3, UnitMinor: 1500},
+	})
+	if err != nil || !bytes.HasPrefix(jpyPDF.Bytes, []byte("%PDF-1.7")) {
+		t.Fatalf("RenderInvoicePDF JPY failed: %v", err)
+	}
+	kwdPDF, err := pack.RenderInvoicePDF("INV-902", "en-KW", "KWD", []commercepack.InvoiceLine{
+		{Description: "Kuwait Settlement Fee", Quantity: 2, UnitMinor: 1250},
+	})
+	if err != nil || !bytes.HasPrefix(kwdPDF.Bytes, []byte("%PDF-1.7")) {
+		t.Fatalf("RenderInvoicePDF KWD failed: %v", err)
+	}
+	if _, err := app.ExecuteOperation(ctx, "commerce.payment.create", map[string]any{
+		"amount":   19.99,
+		"currency": "USD",
+	}); err == nil {
+		t.Fatalf("expected fractional float64 amount to be rejected")
 	}
 
 	bRec := httptest.NewRecorder()

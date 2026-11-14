@@ -169,6 +169,7 @@ func ContextIsServerDraining(ctx context.Context) bool {
 // --- HTTP Aliases & Helpers ---
 
 type (
+	Config              = ServerConfig
 	HTTPRouter          = uhttp.Router
 	HTTPRouteGroup      = uhttp.RouteGroup
 	HTTPRoute           = uhttp.Route
@@ -181,6 +182,7 @@ type (
 	TrustedProxyConfig  = uhttp.TrustedProxyConfig
 	ClientIdentity      = uhttp.ClientIdentity
 	ProblemDetails      = uhttp.ProblemDetails
+	SSEConfig           = uhttp.SSEConfig
 	SSEEvent            = uhttp.SSEEvent
 	SSEStream           = uhttp.SSEStream
 	UploadConfig        = uhttp.UploadConfig
@@ -215,6 +217,7 @@ var (
 	NewHTTPRateLimiter        = uhttp.NewRateLimiter
 	NewCSRFProtector          = uhttp.NewCSRFProtector
 	ServeSSE                  = uhttp.ServeSSE
+	ReleaseHTTPUnarySlot      = uhttp.ReleaseUnarySlot
 	NewStaticServer           = uhttp.NewStaticServer
 	NewOSStaticServer         = uhttp.NewOSStaticServer
 	ParseMultipartUpload      = uhttp.ParseMultipartUpload
@@ -413,6 +416,7 @@ var (
 	UDPIdempotencyMiddleware          = uudp.IdempotencyMiddleware
 	EncodeUDPEnvelope                 = uudp.EncodeEnvelope
 	DecodeUDPEnvelope                 = uudp.DecodeEnvelope
+	InspectUDPEnvelopeHeaderAndCookie = uudp.InspectEnvelopeHeaderAndCookie
 )
 
 // ClientTraceHook is an optional hook invoked on outbound Client.Call requests across

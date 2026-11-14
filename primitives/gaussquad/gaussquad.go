@@ -22,6 +22,8 @@ var (
 	ErrInvalidInterval = errors.New("gaussquad: invalid integration interval or nil integrand")
 	// ErrQRNonConvergence indicates symmetric tridiagonal QR exceeded iteration limits.
 	ErrQRNonConvergence = errors.New("gaussquad: Golub-Welsch symmetric tridiagonal QR did not converge")
+	// ErrNonFiniteIntegrand indicates the integrand callback returned NaN or +-Inf at an evaluation point.
+	ErrNonFiniteIntegrand = errors.New("gaussquad: integrand returned non-finite (NaN or Inf) value")
 )
 
 // Family identifies a classical orthogonal polynomial weight family.
@@ -284,7 +286,12 @@ func IntegrateOnInterval(fn func(float64) float64, a, b float64, orderN int) (fl
 	half := 0.5 * (b - a)
 	var sum float64
 	for i, xi := range rule.Nodes {
-		sum += rule.Weights[i] * fn(mid+half*xi)
+		x := mid + half*xi
+		fx := fn(x)
+		if math.IsNaN(fx) || math.IsInf(fx, 0) {
+			return 0, fmt.Errorf("%w at x=%.17g", ErrNonFiniteIntegrand, x)
+		}
+		sum += rule.Weights[i] * fx
 	}
 	return half * sum, nil
 }
@@ -327,7 +334,10 @@ func IntegrateAdaptiveG7K15(fn func(float64) float64, a, b float64, opts Adaptiv
 		maxSubs = 1024
 	}
 
-	i0, e0 := evalPanelG7K15(fn, lo, hi)
+	i0, e0, err := evalPanelG7K15(fn, lo, hi)
+	if err != nil {
+		return AdaptiveResult{}, err
+	}
 	evals := 15
 	pq := &gkHeap{{a: lo, b: hi, val: i0, err: e0}}
 	heap.Init(pq)
@@ -347,8 +357,14 @@ func IntegrateAdaptiveG7K15(fn func(float64) float64, a, b float64, opts Adaptiv
 			heap.Push(pq, worst)
 			break
 		}
-		iL, eL := evalPanelG7K15(fn, worst.a, mid)
-		iR, eR := evalPanelG7K15(fn, mid, worst.b)
+		iL, eL, err := evalPanelG7K15(fn, worst.a, mid)
+		if err != nil {
+			return AdaptiveResult{}, err
+		}
+		iR, eR, err := evalPanelG7K15(fn, mid, worst.b)
+		if err != nil {
+			return AdaptiveResult{}, err
+		}
 		evals += 30
 
 		totalVal = (totalVal - worst.val) + (iL + iR)
@@ -445,13 +461,16 @@ func BuildGolubWelschOrthogonalFamiliesBenchmark() (OrthogonalFamiliesBenchmarkR
 func BuildAdaptiveGaussKronrodOscillatoryCuspsBenchmark() (AdaptiveBenchmarkReport, error) {
 	// Verify single-panel K15 integrates x^22 + 3*x^23 - 0.5*x^14 on [-1, 1] to machine precision:
 	// Exact = 2/23 + 0 - 0.5*(2/15) = 2/23 - 1/15
-	iK15, _ := evalPanelG7K15(func(x float64) float64 {
+	iK15, _, err := evalPanelG7K15(func(x float64) float64 {
 		x2 := x * x
 		x7 := x2 * x2 * x2 * x
 		x14 := x7 * x7
 		x22 := x14 * x7 * x
 		return x22 + 3.0*x22*x - 0.5*x14
 	}, -1.0, 1.0)
+	if err != nil {
+		return AdaptiveBenchmarkReport{}, err
+	}
 	exactPoly23 := 2.0/23.0 - 1.0/15.0
 	deg23Err := math.Abs(iK15 - exactPoly23)
 
@@ -680,17 +699,30 @@ func symmetricTridiagonalGolubWelschQR(dIn, eIn []float64) ([]float64, []float64
 // Embedded G7-K15 Panel Evaluator & Max-Heap Priority Queue
 // ============================================================================
 
-func evalPanelG7K15(fn func(float64) float64, a, b float64) (iK15, errEst float64) {
+func evalPanelG7K15(fn func(float64) float64, a, b float64) (iK15, errEst float64, err error) {
 	center := 0.5 * (a + b)
 	half := 0.5 * (b - a)
 
 	fc := fn(center)
+	if math.IsNaN(fc) || math.IsInf(fc, 0) {
+		return 0, 0, fmt.Errorf("%w at x=%.17g", ErrNonFiniteIntegrand, center)
+	}
 	resK := gk15WK[7] * fc
 	resG := gk15WG[3] * fc
 
 	for j := 0; j < 7; j++ {
 		dx := half * gk15X[j]
-		fSum := fn(center-dx) + fn(center+dx)
+		xL := center - dx
+		fL := fn(xL)
+		if math.IsNaN(fL) || math.IsInf(fL, 0) {
+			return 0, 0, fmt.Errorf("%w at x=%.17g", ErrNonFiniteIntegrand, xL)
+		}
+		xR := center + dx
+		fR := fn(xR)
+		if math.IsNaN(fR) || math.IsInf(fR, 0) {
+			return 0, 0, fmt.Errorf("%w at x=%.17g", ErrNonFiniteIntegrand, xR)
+		}
+		fSum := fL + fR
 		resK += gk15WK[j] * fSum
 		if j%2 == 1 {
 			resG += gk15WG[j/2] * fSum
@@ -698,7 +730,10 @@ func evalPanelG7K15(fn func(float64) float64, a, b float64) (iK15, errEst float6
 	}
 	iK15 = half * resK
 	iG7 := half * resG
-	return iK15, math.Abs(iK15 - iG7)
+	if math.IsNaN(iK15) || math.IsInf(iK15, 0) || math.IsNaN(iG7) || math.IsInf(iG7, 0) {
+		return 0, 0, ErrNonFiniteIntegrand
+	}
+	return iK15, math.Abs(iK15 - iG7), nil
 }
 
 type gkSegment struct {

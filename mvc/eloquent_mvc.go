@@ -1706,7 +1706,7 @@ func ObserveSearchable[T any](app *App, opts ...SearchableOption[T]) func() {
 				mq = mq.WithoutRLS()
 			}
 			if len(cfg.preloads) > 0 {
-				mq.With(cfg.preloads...)
+				mq = mq.With(cfg.preloads...)
 			}
 			item, err := mq.Find(ctx, ev.ModelID)
 			if err != nil {
@@ -1763,7 +1763,7 @@ func ObserveHybridRAG[T any](app *App, opts ...HybridRAGOption[T]) func() {
 				mq = mq.WithoutRLS()
 			}
 			if len(cfg.preloads) > 0 {
-				mq.With(cfg.preloads...)
+				mq = mq.With(cfg.preloads...)
 			}
 			item, err := mq.Find(ctx, ev.ModelID)
 			if err != nil {
@@ -1797,7 +1797,7 @@ func SyncSearchIndex[T any](ctx context.Context, app *App, opts ...SearchableOpt
 		mq = mq.WithoutRLS()
 	}
 	if len(cfg.preloads) > 0 {
-		mq.With(cfg.preloads...)
+		mq = mq.With(cfg.preloads...)
 	}
 	indexed := 0
 	err := mq.ChunkById(ctx, 100, func(batch []T, _ int) error {
@@ -1831,7 +1831,7 @@ func SyncHybridRAGIndex[T any](ctx context.Context, app *App, opts ...HybridRAGO
 		mq = mq.WithoutRLS()
 	}
 	if len(cfg.preloads) > 0 {
-		mq.With(cfg.preloads...)
+		mq = mq.With(cfg.preloads...)
 	}
 	indexed := 0
 	err := mq.ChunkById(ctx, 100, func(batch []T, _ int) error {

@@ -137,13 +137,20 @@ type UniversalEnvelopeOptions struct {
 	Audience       string
 	Transports     []string
 	Classification string
-	KeyID          string
-	Secret         []byte
-	TTL            time.Duration
+	KeyID            string
+	Secret           []byte
+	TTL              time.Duration
+	DisableRedaction bool
 }
 
 // UniversalEnvelopeOption mutates UniversalEnvelopeOptions.
 type UniversalEnvelopeOption func(*UniversalEnvelopeOptions)
+
+// WithoutEnvelopeRedaction disables automatic recursive secret redaction during ToUniversalEnvelope export.
+// By default, sensitive payload and metadata keys are redacted before client export.
+func WithoutEnvelopeRedaction() UniversalEnvelopeOption {
+	return func(o *UniversalEnvelopeOptions) { o.DisableRedaction = true }
+}
 
 // WithEnvelopeApplication sets the source application name on the envelope.
 func WithEnvelopeApplication(app string) UniversalEnvelopeOption {
@@ -222,11 +229,25 @@ func (ev Event) ToUniversalEnvelope(opts ...UniversalEnvelopeOption) (UniversalE
 	if name == "" {
 		return UniversalEventEnvelope{}, ErrInvalidEventName
 	}
-	now := time.Now()
-	if !ev.CreatedAt.IsZero() {
-		now = ev.CreatedAt
+	if !cfg.DisableRedaction {
+		ev = RedactEvent(CloneEventSafe(ev))
+	} else {
+		ev = CloneEventSafe(ev)
 	}
-	nowMs := now.UnixMilli()
+	meta := ExtractEnvelopeMeta(ev)
+	now := time.Now()
+	occurred := now
+	if !meta.OccurredAt.IsZero() {
+		occurred = meta.OccurredAt
+	} else if !ev.CreatedAt.IsZero() {
+		occurred = ev.CreatedAt
+	}
+	emitted := now
+	if !meta.PublishedAt.IsZero() {
+		emitted = meta.PublishedAt
+	}
+	nowMs := occurred.UnixMilli()
+	emittedMs := emitted.UnixMilli()
 	evID := strings.TrimSpace(ev.ID)
 	if evID == "" {
 		evID = randomPrefixedID("evt")
@@ -251,15 +272,35 @@ func (ev Event) ToUniversalEnvelope(opts ...UniversalEnvelopeOption) (UniversalE
 		transports = []string{}
 	}
 	nonce := randomPrefixedID("nonce")
+	version := 1
+	if meta.SchemaVersion > 0 {
+		version = meta.SchemaVersion
+	}
+	corrID := evID
+	if meta.CorrelationID != "" {
+		corrID = meta.CorrelationID
+	}
+	tenantID := cfg.TenantID
+	if tenantID == "" {
+		tenantID = meta.TenantID
+	}
+	actorID := cfg.ActorID
+	if actorID == "" {
+		actorID = meta.ActorID
+	}
+	partKey := ev.CoalesceKey
+	if partKey == "" {
+		partKey = meta.OrderingKey
+	}
 
 	env := UniversalEventEnvelope{
 		Protocol:        UniversalEventProtocol,
 		ProtocolVersion: UniversalEventProtocolVersion,
 		ID:              evID,
 		Name:            name,
-		Version:         1,
+		Version:         version,
 		OccurredAt:      nowMs,
-		EmittedAt:       time.Now().UnixMilli(),
+		EmittedAt:       emittedMs,
 		ExpiresAt:       expiresAt,
 		Source: UniversalEventSource{
 			Application: strPtrOrNil(cfg.Application),
@@ -267,16 +308,17 @@ func (ev Event) ToUniversalEnvelope(opts ...UniversalEnvelopeOption) (UniversalE
 			NodeID:      strPtrOrNil(cfg.NodeID),
 		},
 		Context: UniversalEventContext{
-			CorrelationID: evID,
+			CorrelationID: corrID,
+			CausationID:   strPtrOrNil(meta.CausationID),
 			TraceID:       strPtrOrNil(ev.TraceID),
 			SpanID:        strPtrOrNil(ev.SpanID),
-			TenantID:      strPtrOrNil(cfg.TenantID),
-			ActorID:       strPtrOrNil(cfg.ActorID),
+			TenantID:      strPtrOrNil(tenantID),
+			ActorID:       strPtrOrNil(actorID),
 		},
 		Delivery: UniversalEventDelivery{
 			Mode:         "best-effort",
 			Attempt:      1,
-			PartitionKey: strPtrOrNil(ev.CoalesceKey),
+			PartitionKey: strPtrOrNil(partKey),
 		},
 		Routing: UniversalEventRouting{
 			Channel:    strPtrOrNil(channel),
@@ -288,7 +330,7 @@ func (ev Event) ToUniversalEnvelope(opts ...UniversalEnvelopeOption) (UniversalE
 		Content: UniversalEventContent{
 			Codec:       "json",
 			ContentType: "application/json",
-			Schema:      fmt.Sprintf("%s@1", name),
+			Schema:      fmt.Sprintf("%s@%d", name, version),
 			Payload:     ev.Payload,
 		},
 		Security: UniversalEventSecurity{

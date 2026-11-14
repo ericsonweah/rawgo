@@ -3,6 +3,7 @@
 package rawmongo
 
 import (
+	"container/list"
 	"fmt"
 	"reflect"
 	"strings"
@@ -49,21 +50,103 @@ type Zeroer interface {
 	IsZero() bool
 }
 
+const maxStructPlanCacheEntries = 1024
+
+type boundedTypeCacheEntry[V any] struct {
+	key reflect.Type
+	val V
+}
+
+type boundedTypeCache[V any] struct {
+	mu    sync.Mutex
+	max   int
+	order *list.List
+	items map[reflect.Type]*list.Element
+}
+
+func newBoundedTypeCache[V any](maxEntries int) *boundedTypeCache[V] {
+	if maxEntries <= 0 {
+		maxEntries = 512
+	}
+	return &boundedTypeCache[V]{
+		max:   maxEntries,
+		order: list.New(),
+		items: make(map[reflect.Type]*list.Element, maxEntries),
+	}
+}
+
+func (c *boundedTypeCache[V]) Load(t reflect.Type) (V, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[t]; ok {
+		c.order.MoveToFront(el)
+		return el.Value.(boundedTypeCacheEntry[V]).val, true
+	}
+	var zero V
+	return zero, false
+}
+
+func (c *boundedTypeCache[V]) LoadOrStore(t reflect.Type, val V) (V, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[t]; ok {
+		c.order.MoveToFront(el)
+		return el.Value.(boundedTypeCacheEntry[V]).val, true
+	}
+	for c.order.Len() >= c.max {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		evicted := c.order.Remove(back).(boundedTypeCacheEntry[V])
+		delete(c.items, evicted.key)
+	}
+	el := c.order.PushFront(boundedTypeCacheEntry[V]{key: t, val: val})
+	c.items[t] = el
+	return val, false
+}
+
+func (c *boundedTypeCache[V]) Store(t reflect.Type, val V) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[t]; ok {
+		el.Value = boundedTypeCacheEntry[V]{key: t, val: val}
+		c.order.MoveToFront(el)
+		return
+	}
+	for c.order.Len() >= c.max {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		evicted := c.order.Remove(back).(boundedTypeCacheEntry[V])
+		delete(c.items, evicted.key)
+	}
+	el := c.order.PushFront(boundedTypeCacheEntry[V]{key: t, val: val})
+	c.items[t] = el
+}
+
+func (c *boundedTypeCache[V]) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.order.Len()
+}
+
 var (
-	zeroerType = reflect.TypeFor[Zeroer]()
-	structCache sync.Map // map[reflect.Type]*structPlan
+	zeroerType  = reflect.TypeFor[Zeroer]()
+	structCache = newBoundedTypeCache[*structPlan](maxStructPlanCacheEntries)
 )
 
 func getStructPlan(t reflect.Type) (*structPlan, error) {
 	if cached, ok := structCache.Load(t); ok {
-		return cached.(*structPlan), nil
+		return cached, nil
 	}
 	plan, err := compileStructPlan(t)
 	if err != nil {
 		return nil, err
 	}
 	actual, _ := structCache.LoadOrStore(t, plan)
-	return actual.(*structPlan), nil
+	return actual, nil
 }
 
 func compileStructPlan(t reflect.Type) (*structPlan, error) {
@@ -299,6 +382,7 @@ func applyMongoTagToBSONPlan(fieldName, bsonName string, hasBSONTag bool, flags 
 func isMongoPlanKeyword(lower string) bool {
 	switch lower {
 	case "primary", "pk", "required", "notnull", "not_null", "unique", "index", "sparse",
+		"fillable", "guarded",
 		"auto_now_add", "auto_now", "soft_delete", "trim", "lowercase", "uppercase",
 		"text", "2dsphere", "2d", "hashed", "embedded", "embedded_many",
 		"has_one", "has_many", "belongs_to", "many_to_many", "belongs_to_many", "references_many":

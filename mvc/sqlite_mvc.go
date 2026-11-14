@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,55 +16,9 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/sqlite"
 )
 
-// sqliteMVCDialect adapts pure-Go rawgo-sqlite to rawgo-sql's Dialect contract
-// inside the MVC composition layer so primitives/sql and primitives/sqlite remain 100% independent.
-type sqliteMVCDialect struct{}
-
-// SQLiteDialect implements rawsql.Dialect for RawGo's pure-Go SQLite3 engine ("rawgo-sqlite").
-var SQLiteDialect rawsql.Dialect = sqliteMVCDialect{}
-
-func (sqliteMVCDialect) Name() string { return "sqlite" }
-func (sqliteMVCDialect) PlaceholderStyle() rawsql.PlaceholderStyle {
-	return rawsql.PlaceholderQuestion
-}
-func (sqliteMVCDialect) Placeholder(_ int) string { return "?" }
-func (sqliteMVCDialect) QuoteIdent(ident string) (string, error) {
-	trimmed := strings.TrimSpace(ident)
-	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
-		return "", errors.New("mvc/sqlite: invalid SQL identifier")
-	}
-	parts := strings.Split(trimmed, ".")
-	quoted := make([]string, len(parts))
-	for i, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return "", errors.New("mvc/sqlite: empty identifier segment")
-		}
-		if p == "*" {
-			quoted[i] = "*"
-			continue
-		}
-		quoted[i] = `"` + strings.ReplaceAll(p, `"`, `""`) + `"`
-	}
-	return strings.Join(quoted, "."), nil
-}
-func (sqliteMVCDialect) Capabilities() rawsql.DialectCapabilities {
-	return rawsql.DialectCapabilities{
-		SupportsReturning:        true,
-		SupportsSavepoints:       true,
-		SupportsTransactionalDDL: true,
-		SupportsOnConflictTarget: true,
-		LiveServerVerified:       true,
-	}
-}
-func (sqliteMVCDialect) SupportsIsolation(level sql.IsolationLevel, _ bool) error {
-	switch level {
-	case sql.LevelDefault, sql.LevelSerializable, sql.LevelReadCommitted:
-		return nil
-	default:
-		return fmt.Errorf("mvc/sqlite: unsupported isolation level %v", level)
-	}
-}
+// SQLiteDialect aliases RawGo's canonical pure-Go SQLite dialect from primitives/sql
+// so standalone consumers and MVC share the exact same implementation without forks.
+var SQLiteDialect rawsql.Dialect = rawsql.SQLite
 
 // SQLiteManager composes github.com/ericsonweah/rawgo/primitives/sqlite into mvc.App with explicit handle lifecycle.
 type SQLiteManager struct {
@@ -155,6 +108,105 @@ func (m *SQLiteManager) Inspect(nameOrPath string) (*sqlite.FileReport, error) {
 	return sqlite.InspectFile(dsn)
 }
 
+// OpenEngine opens (or returns a cached) *sqlite.Engine handle managed by m.
+func (m *SQLiteManager) OpenEngine(nameOrDSN string) (*sqlite.Engine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, errors.New("mvc/sqlite: manager is closed")
+	}
+	dsn := m.resolvePath(nameOrDSN)
+	if existing, ok := m.engines[dsn]; ok {
+		return existing, nil
+	}
+	if dsn != ":memory:" && !strings.HasPrefix(dsn, "file::memory:") {
+		if err := os.MkdirAll(filepath.Dir(dsn), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	eng, err := sqlite.OpenEngine(dsn)
+	if err != nil {
+		return nil, err
+	}
+	m.engines[dsn] = eng
+	return eng, nil
+}
+
+func isValidSQLiteAnalyzeTarget(target string) bool {
+	for i := 0; i < len(target); i++ {
+		c := target[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// Analyze runs SQLite v0.5.0 ANALYZE [target] on nameOrDSN to populate/refresh sqlite_stat1
+// cost-based index selection statistics, returning the resulting sqlite_stat1 entries.
+func (m *SQLiteManager) Analyze(ctx context.Context, nameOrDSN, target string) ([]sqlite.Stat1Entry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	db, err := m.Open(nameOrDSN)
+	if err != nil {
+		return nil, err
+	}
+	stmt := "ANALYZE"
+	trimmed := strings.TrimSpace(target)
+	if trimmed != "" {
+		if !isValidSQLiteAnalyzeTarget(trimmed) {
+			return nil, errors.New("mvc/sqlite: invalid ANALYZE target identifier")
+		}
+		stmt = "ANALYZE " + trimmed
+	}
+	if _, err := db.ExecContext(ctx, stmt); err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT tbl, COALESCE(idx, ''), stat FROM sqlite_stat1 ORDER BY tbl, idx`)
+	if err != nil {
+		// Empty schemas legitimately do not create sqlite_stat1.
+		return nil, nil
+	}
+	defer rows.Close()
+	var out []sqlite.Stat1Entry
+	for rows.Next() {
+		var r sqlite.Stat1Entry
+		if err := rows.Scan(&r.Table, &r.Index, &r.Stat); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Backup performs an online consistent zero-freelist SQLite3 hot snapshot of nameOrDSN into dstPath
+// via Engine.BackupTo (creating parent directories when needed).
+func (m *SQLiteManager) Backup(ctx context.Context, nameOrDSN, dstPath string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return "", err
+	}
+	resolvedDst := strings.TrimSpace(dstPath)
+	if resolvedDst == "" {
+		return "", errors.New("mvc/sqlite: backup destination path is required")
+	}
+	if !filepath.IsAbs(resolvedDst) && strings.TrimSpace(m.app.DataDir) != "" {
+		resolvedDst = filepath.Join(m.app.DataDir, "sqlite-backups", resolvedDst)
+	}
+	if err := os.MkdirAll(filepath.Dir(resolvedDst), 0o755); err != nil {
+		return "", err
+	}
+	if err := eng.BackupTo(ctx, resolvedDst); err != nil {
+		return "", err
+	}
+	return resolvedDst, nil
+}
+
 // Close closes all managed SQLite database handles and engines.
 func (m *SQLiteManager) Close() error {
 	m.mu.Lock()
@@ -202,13 +254,19 @@ func (m *SQLiteManager) registerRoutes() {
 			"views_supported":           true,
 			"fts5_supported":            true,
 			"attach_database_supported": true,
-			"without_rowid_supported":   true,
-			"json_tvf_supported":        true,
-			"rtree_supported":           true,
+			"without_rowid_supported":     true,
+			"json_tvf_supported":          true,
+			"rtree_supported":             true,
+			"analyze_stat1_supported":     true,
+			"generated_columns_supported": true,
+			"online_backup_supported":     true,
 		})
 	})
 
 	m.app.Router.Post("/api/sqlite/inspect", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
 		var req struct {
 			Database string `json:"database"`
 		}
@@ -222,5 +280,58 @@ func (m *SQLiteManager) registerRoutes() {
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, rep)
-	})
+	}).Name("sqlite.inspect")
+
+	m.app.Router.Post("/api/sqlite/analyze", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database string `json:"database"`
+			Target   string `json:"target,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		stats, err := m.Analyze(r.Context(), req.Database, req.Target)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"stat1_count":  len(stats),
+			"sqlite_stat1": stats,
+		})
+	}).Name("sqlite.analyze")
+
+	m.app.Router.Post("/api/sqlite/backup", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database    string `json:"database"`
+			Destination string `json:"destination"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		savedPath, err := m.Backup(r.Context(), req.Database, req.Destination)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		rep, err := sqlite.InspectFile(savedPath)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"destination": savedPath,
+			"report":      rep,
+		})
+	}).Name("sqlite.backup")
 }

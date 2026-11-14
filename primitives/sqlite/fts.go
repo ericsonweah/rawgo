@@ -1370,11 +1370,11 @@ func lexFTSQuery(q string) ([]ftsQueryLexItem, error) {
 }
 
 type ftsQueryParser struct {
-	items   []ftsQueryLexItem
-	pos     int
-	vt      *vtabSchema
+	items      []ftsQueryLexItem
+	pos        int
+	vt         *vtabSchema
 	defaultCol int
-	nextID  int
+	nextID     int
 }
 
 func parseFTSMatchQuery(vt *vtabSchema, queryText string, defaultCol int) (*ftsQueryNode, error) {

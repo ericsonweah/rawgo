@@ -16,23 +16,24 @@ type ExecResult struct {
 
 // QueryResult holds column metadata and materialized rows from a SELECT, PRAGMA, or RETURNING statement.
 type QueryResult struct {
-	Columns   []string
-	ColTypes  []string
-	Rows      [][]Value
-	LastID    int64
-	Affected  int64
+	Columns  []string
+	ColTypes []string
+	Rows     [][]Value
+	LastID   int64
+	Affected int64
 }
 
 func encodeTableRow(ts *tableSchema, logicalVals []Value) []byte {
-	stored := make([]Value, len(ts.Columns))
-	for i := range ts.Columns {
-		if i == ts.RowIDColIdx {
+	physCols := ts.physicalCols()
+	stored := make([]Value, len(physCols))
+	for pSlot, lIdx := range physCols {
+		if lIdx == ts.RowIDColIdx {
 			// SQLite stores NULL in the record slot of an INTEGER PRIMARY KEY (rowid alias).
-			stored[i] = NullValue()
-		} else if i < len(logicalVals) {
-			stored[i] = logicalVals[i]
+			stored[pSlot] = NullValue()
+		} else if lIdx < len(logicalVals) {
+			stored[pSlot] = logicalVals[lIdx]
 		} else {
-			stored[i] = NullValue()
+			stored[pSlot] = NullValue()
 		}
 	}
 	return EncodeRecord(stored)
@@ -43,19 +44,7 @@ func decodeTableRow(ts *tableSchema, rowid int64, payload []byte) ([]Value, erro
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Value, len(ts.Columns))
-	for i := range ts.Columns {
-		if i == ts.RowIDColIdx {
-			out[i] = IntValue(rowid)
-		} else if i < len(raw) {
-			out[i] = raw[i]
-		} else if ts.Columns[i].HasLiteralDefault {
-			out[i] = ts.Columns[i].DefaultVal
-		} else {
-			out[i] = NullValue()
-		}
-	}
-	return out, nil
+	return decodeTableLogicalValues(ts, rowid, raw)
 }
 
 func extractIndexKeyCols(idx *indexSchema, logicalVals []Value) []Value {
@@ -296,6 +285,11 @@ func (e *Engine) execDropTable(stmt *DropTableStmt) error {
 	if err := e.deleteSqliteSequence(ts.Name); err != nil {
 		return err
 	}
+	if !strings.EqualFold(ts.Name, "sqlite_stat1") {
+		if err := e.deleteStat1ForTable(ts.Name); err != nil {
+			return err
+		}
+	}
 	return e.reloadCatalog()
 }
 
@@ -373,6 +367,9 @@ func (e *Engine) execDropIndex(stmt *DropIndexStmt) error {
 		return err
 	}
 	if err := e.pager.deleteSchemaEntry(idx.SchemaRowID); err != nil {
+		return err
+	}
+	if err := e.deleteStat1ForIndex(idx.Table, idx.Name); err != nil {
 		return err
 	}
 	return e.reloadCatalog()
@@ -535,10 +532,9 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 	var targetColIdx []int
 	explicitRowIDSlot := -1
 	if len(stmt.Columns) == 0 {
-		targetColIdx = make([]int, len(ts.Columns))
-		for i := range ts.Columns {
-			targetColIdx[i] = i
-		}
+		wCols := ts.writableCols()
+		targetColIdx = make([]int, len(wCols))
+		copy(targetColIdx, wCols)
 	} else {
 		targetColIdx = make([]int, len(stmt.Columns))
 		seen := make(map[int]bool, len(stmt.Columns))
@@ -556,11 +552,21 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 				}
 				return nil, fmt.Errorf("%w: %s", ErrNoSuchColumn, cname)
 			}
+			if ts.Columns[ci].IsGenerated {
+				return nil, fmt.Errorf("%w: cannot INSERT into generated column %q", ErrConstraint, ts.Columns[ci].Name)
+			}
 			if seen[ci] || (ci == ts.RowIDColIdx && explicitRowIDSlot >= 0) {
 				return nil, fmt.Errorf("%w: duplicate column %s in INSERT", ErrSyntax, cname)
 			}
 			seen[ci] = true
 			targetColIdx[i] = ci
+		}
+	}
+	if stmt.Upsert != nil && !stmt.Upsert.DoNothing {
+		for _, a := range stmt.Upsert.Assignments {
+			if ci, ok := ts.ColIndex[strings.ToLower(a.Column)]; ok && ts.Columns[ci].IsGenerated {
+				return nil, fmt.Errorf("%w: cannot UPDATE generated column %q", ErrConstraint, ts.Columns[ci].Name)
+			}
 		}
 	}
 
@@ -678,10 +684,13 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 
 		// Apply column affinities
 		for i, col := range ts.Columns {
-			if i == ts.RowIDColIdx {
+			if i == ts.RowIDColIdx || col.IsGenerated {
 				continue
 			}
 			logicalVals[i] = ApplyAffinity(logicalVals[i], col.Affinity)
+		}
+		if err := e.computeAllGeneratedColumns(ctx, ts, rowid, true, logicalVals); err != nil {
+			return nil, err
 		}
 
 		// Fire BEFORE INSERT triggers (with defaults and column affinities resolved in NEW.*)
@@ -708,6 +717,9 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 				}
 				if ts.RowIDColIdx >= 0 {
 					logicalVals[ts.RowIDColIdx] = IntValue(rowid)
+					if err := e.computeAllGeneratedColumns(ctx, ts, rowid, true, logicalVals); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
@@ -907,6 +919,9 @@ func (e *Engine) evalRowAssignments(ec *evalContext, ts *tableSchema, oldRowID i
 			return 0, nil, err
 		}
 		if ci, ok := ts.ColIndex[colLow]; ok {
+			if ts.Columns[ci].IsGenerated {
+				return 0, nil, fmt.Errorf("%w: cannot UPDATE generated column %q", ErrConstraint, ts.Columns[ci].Name)
+			}
 			if ci == ts.RowIDColIdx {
 				coerced := ApplyAffinity(val, AffinityInteger)
 				if coerced.Kind() != KindInt64 {
@@ -929,6 +944,9 @@ func (e *Engine) evalRowAssignments(ec *evalContext, ts *tableSchema, oldRowID i
 		} else {
 			return 0, nil, fmt.Errorf("%w: %s", ErrNoSuchColumn, a.Column)
 		}
+	}
+	if err := e.computeAllGeneratedColumns(ec.ctx, ts, newRowID, true, newVals); err != nil {
+		return 0, nil, err
 	}
 	return newRowID, newVals, nil
 }
@@ -1045,6 +1063,9 @@ func (e *Engine) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Name
 	modCols := make(map[string]bool, len(stmt.Assignments))
 	for _, a := range stmt.Assignments {
 		cLow := strings.ToLower(a.Column)
+		if ci, ok := ts.ColIndex[cLow]; ok && ts.Columns[ci].IsGenerated {
+			return nil, fmt.Errorf("%w: cannot UPDATE generated column %q", ErrConstraint, ts.Columns[ci].Name)
+		}
 		modCols[cLow] = true
 		if isRowIDPseudoCol(cLow) && ts.RowIDColIdx >= 0 {
 			modCols[strings.ToLower(ts.Columns[ts.RowIDColIdx].Name)] = true
@@ -1421,48 +1442,78 @@ func (e *Engine) scanSingleTableWithFilterCTE(
 			eqByCol[ci] = val
 		}
 
-		// Check if any B-Tree index has a matching leading column prefix in eqByCol.
-		var bestIdx *indexSchema
-		var bestPrefix []Value
-		for _, idx := range ts.Indexes {
-			var prefix []Value
-			for _, ci := range idx.ColIndices {
-				if v, ok := eqByCol[ci]; ok {
-					prefix = append(prefix, v)
-				} else {
-					break
-				}
-			}
-			if len(prefix) > len(bestPrefix) {
-				bestIdx = idx
-				bestPrefix = prefix
-			}
+		// Check if any B-Tree index has a matching leading column prefix + optional range bound.
+		_, rangeByCol, impossible := e.extractWithoutRowIDPredicates(ctx, ts, alias, where, params)
+		if impossible {
+			return nil, nil
 		}
 
-		if bestIdx != nil && len(bestPrefix) > 0 {
+		bestIdx, bestPrefix, bestRange := chooseBestRowIDIndex(ts, eqByCol, rangeByCol, alias, where)
+
+		if bestIdx != nil {
+			if bestRange == nil && len(bestPrefix) > 0 {
+				var out []rowSlice
+				err := e.pager.indexLookupEqual(bestIdx.RootPage, bestPrefix, bestIdx.Desc, func(_ []Value, rowid int64) (bool, error) {
+					if err := ctx.Err(); err != nil {
+						return false, err
+					}
+					payload, exists, err := e.pager.tableGet(ts.RootPage, rowid)
+					if err != nil || !exists {
+						return true, err
+					}
+					vals, err := decodeTableRow(ts, rowid, payload)
+					if err != nil {
+						return false, err
+					}
+					rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
+					ok, err := matchesFilter(rs)
+					if err != nil {
+						return false, err
+					}
+					if ok {
+						out = append(out, rs)
+					}
+					return true, nil
+				})
+				return out, err
+			}
+			isDescNext := len(bestPrefix) < len(bestIdx.Desc) && bestIdx.Desc[len(bestPrefix)]
+			hasStart, startV, startInc, hasEnd, endV, endInc, skipNull := sqlBoundToBTreeBound(bestRange, isDescNext)
 			var out []rowSlice
-			err := e.pager.indexLookupEqual(bestIdx.RootPage, bestPrefix, bestIdx.Desc, func(_ []Value, rowid int64) (bool, error) {
-				if err := ctx.Err(); err != nil {
-					return false, err
-				}
-				payload, exists, err := e.pager.tableGet(ts.RootPage, rowid)
-				if err != nil || !exists {
-					return true, err
-				}
-				vals, err := decodeTableRow(ts, rowid, payload)
-				if err != nil {
-					return false, err
-				}
-				rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
-				ok, err := matchesFilter(rs)
-				if err != nil {
-					return false, err
-				}
-				if ok {
-					out = append(out, rs)
-				}
-				return true, nil
-			})
+			err := e.pager.indexBTreeRangeScan(
+				bestIdx.RootPage,
+				bestPrefix,
+				hasStart, startV, startInc,
+				hasEnd, endV, endInc,
+				skipNull,
+				bestIdx.Desc,
+				func(entryKeys []Value) (bool, error) {
+					if err := ctx.Err(); err != nil {
+						return false, err
+					}
+					if len(entryKeys) == 0 {
+						return true, nil
+					}
+					rowid := entryKeys[len(entryKeys)-1].Int64()
+					payload, exists, err := e.pager.tableGet(ts.RootPage, rowid)
+					if err != nil || !exists {
+						return true, err
+					}
+					vals, err := decodeTableRow(ts, rowid, payload)
+					if err != nil {
+						return false, err
+					}
+					rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
+					ok, err := matchesFilter(rs)
+					if err != nil {
+						return false, err
+					}
+					if ok {
+						out = append(out, rs)
+					}
+					return true, nil
+				},
+			)
 			return out, err
 		}
 	}
@@ -2486,7 +2537,8 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 			Rows:    rows,
 		}, false, nil
 
-	case "TABLE_INFO":
+	case "TABLE_INFO", "TABLE_XINFO":
+		xinfo := up == "TABLE_XINFO"
 		tblName := stmt.Arg
 		if tblName == "" && stmt.HasValue && stmt.Value != nil {
 			v, err := evalExpr(ec, stmt.Value)
@@ -2495,13 +2547,16 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 			}
 		}
 		cols := []string{"cid", "name", "type", "notnull", "dflt_value", "pk"}
+		if xinfo {
+			cols = append(cols, "hidden")
+		}
 		ts := e.catalog.getTable(tblName)
 		if ts == nil {
 			low := strings.ToLower(tblName)
 			if vt := e.catalog.vtabs[low]; vt != nil {
 				rows := make([][]Value, len(vt.ColNames))
 				for i, cname := range vt.ColNames {
-					rows[i] = []Value{
+					row := []Value{
 						IntValue(int64(i)),
 						TextValue(cname),
 						TextValue(""),
@@ -2509,6 +2564,10 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 						NullValue(),
 						IntValue(0),
 					}
+					if xinfo {
+						row = append(row, IntValue(0))
+					}
+					rows[i] = row
 				}
 				return &QueryResult{Columns: cols, Rows: rows}, false, nil
 			}
@@ -2519,7 +2578,7 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 				}
 				rows := make([][]Value, len(vCols))
 				for i, cname := range vCols {
-					rows[i] = []Value{
+					row := []Value{
 						IntValue(int64(i)),
 						TextValue(cname),
 						TextValue(""),
@@ -2527,13 +2586,21 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 						NullValue(),
 						IntValue(0),
 					}
+					if xinfo {
+						row = append(row, IntValue(0))
+					}
+					rows[i] = row
 				}
 				return &QueryResult{Columns: cols, Rows: rows}, false, nil
 			}
 			return &QueryResult{Columns: cols}, false, nil
 		}
-		rows := make([][]Value, len(ts.Columns))
+		var rows [][]Value
+		cid := int64(0)
 		for i, c := range ts.Columns {
+			if !xinfo && c.IsGenerated {
+				continue
+			}
 			nn := int64(0)
 			if c.NotNull {
 				nn = 1
@@ -2542,14 +2609,31 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 			if c.HasDefault {
 				dflt = TextValue(c.DefaultRaw)
 			}
-			rows[i] = []Value{
-				IntValue(int64(i)),
+			outCID := cid
+			if xinfo {
+				outCID = int64(i)
+			}
+			row := []Value{
+				IntValue(outCID),
 				TextValue(c.Name),
 				TextValue(c.TypeName),
 				IntValue(nn),
 				dflt,
 				IntValue(int64(c.PrimaryKeyOrd)),
 			}
+			if xinfo {
+				hidden := int64(0)
+				if c.IsGenerated {
+					if c.GeneratedStored {
+						hidden = 3
+					} else {
+						hidden = 2
+					}
+				}
+				row = append(row, IntValue(hidden))
+			}
+			rows = append(rows, row)
+			cid++
 		}
 		return &QueryResult{Columns: cols, Rows: rows}, false, nil
 

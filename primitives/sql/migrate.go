@@ -615,7 +615,7 @@ func (m *Migrator) ensureHistoryTable(ctx context.Context, conn *Conn) error {
 		return err
 	}
 	var ddl string
-	if conn.Dialect().Name() == "postgres" {
+	if conn.Dialect().Name() == "postgres" || conn.Dialect().Name() == "sqlite" {
 		ddl = fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 			version VARCHAR(64) PRIMARY KEY,
 			name VARCHAR(255) NOT NULL,
@@ -1134,6 +1134,28 @@ func (m *Migrator) acquireAdvisoryLock(lockCtx, callerCtx context.Context, conn 
 			}
 		}
 
+	case "sqlite":
+		if err := callerCtx.Err(); err != nil {
+			return WrapError("migration_lock", conn.Dialect().Name(), m.db.RedactedTarget(), err)
+		}
+		if m.db.settings.sqliteMigSem == nil {
+			return nil
+		}
+		select {
+		case m.db.settings.sqliteMigSem <- struct{}{}:
+			return nil
+		case <-callerCtx.Done():
+			return WrapError("migration_lock", conn.Dialect().Name(), m.db.RedactedTarget(), callerCtx.Err())
+		case <-lockCtx.Done():
+			return &Error{
+				Kind:      KindLockTimeout,
+				Operation: "migration_lock",
+				Dialect:   conn.Dialect().Name(),
+				Message:   fmt.Sprintf("could not acquire sqlite migration lock %q within %s", m.lockName, m.lockWait),
+				Sentinel:  ErrMigrationLockTimeout,
+			}
+		}
+
 	default:
 		return &Error{Kind: KindUnsupported, Dialect: conn.Dialect().Name(), Message: "migration locking not implemented for dialect", Sentinel: ErrUnsupportedFeature}
 	}
@@ -1147,6 +1169,14 @@ func (m *Migrator) releaseAdvisoryLock(ctx context.Context, conn *Conn) error {
 	case "postgres":
 		_, err := SelectScalar[bool](ctx, conn, "SELECT pg_advisory_unlock(?)", pgAdvisoryKey(m.lockName))
 		return err
+	case "sqlite":
+		if m.db.settings.sqliteMigSem != nil {
+			select {
+			case <-m.db.settings.sqliteMigSem:
+			default:
+			}
+		}
+		return nil
 	default:
 		return nil
 	}

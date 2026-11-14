@@ -38,6 +38,9 @@ func decodeClusteredRow(ts *tableSchema, clustered []Value) []Value {
 			out[lIdx] = NullValue()
 		}
 	}
+	if ts.HasVirtualGenerated {
+		_ = evalVirtualGeneratedColumns(ts, 0, false, out)
+	}
 	return out
 }
 
@@ -1026,44 +1029,10 @@ func (e *Engine) scanWithoutRowIDTableWithFilterCTE(
 		if len(pkPrefix) < len(ts.PKColIndices) {
 			pkRange = rangeByCol[ts.PKColIndices[len(pkPrefix)]]
 		}
-		pkScore := len(pkPrefix) * 2
-		if pkRange != nil {
-			pkScore++
-		}
 
-		// 2. Check secondary indexes for a strictly stronger seek plan.
-		var bestIdx *indexSchema
-		var bestIdxPrefix []Value
-		var bestIdxRange *sqlColRangeBound
-		bestIdxScore := 0
+		usePK, bestIdx, bestIdxPrefix, bestIdxRange := chooseBestWithoutRowIDPlan(ts, pkPrefix, pkRange, eqByCol, rangeByCol, alias, where)
 
-		for _, idx := range ts.Indexes {
-			var pref []Value
-			for _, ci := range idx.ColIndices {
-				if v, ok := eqByCol[ci]; ok {
-					pref = append(pref, v)
-				} else {
-					break
-				}
-			}
-			var ir *sqlColRangeBound
-			if len(pref) < len(idx.ColIndices) {
-				ir = rangeByCol[idx.ColIndices[len(pref)]]
-			}
-			score := len(pref) * 2
-			if ir != nil {
-				score++
-			}
-			if score > bestIdxScore {
-				bestIdxScore = score
-				bestIdx = idx
-				bestIdxPrefix = pref
-				bestIdxRange = ir
-			}
-		}
-
-		// Prefer clustered PK seek unless a secondary index has a strictly higher score.
-		if pkScore > 0 && pkScore >= bestIdxScore {
+		if usePK {
 			isDescNext := len(pkPrefix) < len(ts.PKDesc) && ts.PKDesc[len(pkPrefix)]
 			hasStart, startV, startInc, hasEnd, endV, endInc, skipNull := sqlBoundToBTreeBound(pkRange, isDescNext)
 			var out []rowSlice
@@ -1093,7 +1062,7 @@ func (e *Engine) scanWithoutRowIDTableWithFilterCTE(
 			return out, err
 		}
 
-		if bestIdx != nil && bestIdxScore > 0 {
+		if bestIdx != nil {
 			_, fullDesc, _ := withoutRowIDSecondaryLayout(ts, bestIdx)
 			isDescNext := len(bestIdxPrefix) < len(fullDesc) && fullDesc[len(bestIdxPrefix)]
 			hasStart, startV, startInc, hasEnd, endV, endInc, skipNull := sqlBoundToBTreeBound(bestIdxRange, isDescNext)
@@ -1247,11 +1216,17 @@ func (e *Engine) evalWithoutRowIDAssignments(ec *evalContext, ts *tableSchema, o
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrNoSuchColumn, a.Column)
 		}
+		if ts.Columns[ci].IsGenerated {
+			return nil, fmt.Errorf("%w: cannot UPDATE generated column %q", ErrConstraint, ts.Columns[ci].Name)
+		}
 		val, err := evalExpr(ec, a.Expr)
 		if err != nil {
 			return nil, err
 		}
 		newVals[ci] = ApplyAffinity(val, ts.Columns[ci].Affinity)
+	}
+	if err := e.computeAllGeneratedColumns(ec.ctx, ts, 0, false, newVals); err != nil {
+		return nil, err
 	}
 	return newVals, nil
 }
@@ -1259,10 +1234,9 @@ func (e *Engine) evalWithoutRowIDAssignments(ec *evalContext, ts *tableSchema, o
 func (e *Engine) execInsertWithoutRowID(ctx context.Context, ts *tableSchema, stmt *InsertStmt, params []NamedParam) (*QueryResult, error) {
 	var targetColIdx []int
 	if len(stmt.Columns) == 0 {
-		targetColIdx = make([]int, len(ts.Columns))
-		for i := range ts.Columns {
-			targetColIdx[i] = i
-		}
+		wCols := ts.writableCols()
+		targetColIdx = make([]int, len(wCols))
+		copy(targetColIdx, wCols)
 	} else {
 		targetColIdx = make([]int, len(stmt.Columns))
 		seen := make(map[int]bool, len(stmt.Columns))
@@ -1272,11 +1246,21 @@ func (e *Engine) execInsertWithoutRowID(ctx context.Context, ts *tableSchema, st
 			if !ok {
 				return nil, fmt.Errorf("%w: %s", ErrNoSuchColumn, cname)
 			}
+			if ts.Columns[ci].IsGenerated {
+				return nil, fmt.Errorf("%w: cannot INSERT into generated column %q", ErrConstraint, ts.Columns[ci].Name)
+			}
 			if seen[ci] {
 				return nil, fmt.Errorf("%w: duplicate column %s in INSERT", ErrSyntax, cname)
 			}
 			seen[ci] = true
 			targetColIdx[i] = ci
+		}
+	}
+	if stmt.Upsert != nil && !stmt.Upsert.DoNothing {
+		for _, a := range stmt.Upsert.Assignments {
+			if ci, ok := ts.ColIndex[strings.ToLower(a.Column)]; ok && ts.Columns[ci].IsGenerated {
+				return nil, fmt.Errorf("%w: cannot UPDATE generated column %q", ErrConstraint, ts.Columns[ci].Name)
+			}
 		}
 	}
 
@@ -1338,6 +1322,9 @@ func (e *Engine) execInsertWithoutRowID(ctx context.Context, ts *tableSchema, st
 		}
 
 		for i, col := range ts.Columns {
+			if col.IsGenerated {
+				continue
+			}
 			if !supplied[i] {
 				if col.HasDefault && col.DefaultExpr != nil {
 					dv, err := evalExpr(baseEC, col.DefaultExpr)
@@ -1350,6 +1337,9 @@ func (e *Engine) execInsertWithoutRowID(ctx context.Context, ts *tableSchema, st
 				}
 			}
 			logicalVals[i] = ApplyAffinity(logicalVals[i], col.Affinity)
+		}
+		if err := e.computeAllGeneratedColumns(ctx, ts, 0, false, logicalVals); err != nil {
+			return nil, err
 		}
 
 		beforeScope := &triggerRowScope{
@@ -1597,8 +1587,12 @@ func (e *Engine) execUpdateWithoutRowID(ctx context.Context, ts *tableSchema, st
 	modCols := make(map[string]bool, len(stmt.Assignments))
 	for _, a := range stmt.Assignments {
 		cLow := strings.ToLower(a.Column)
-		if _, ok := ts.ColIndex[cLow]; !ok {
+		ci, ok := ts.ColIndex[cLow]
+		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrNoSuchColumn, a.Column)
+		}
+		if ts.Columns[ci].IsGenerated {
+			return nil, fmt.Errorf("%w: cannot UPDATE generated column %q", ErrConstraint, ts.Columns[ci].Name)
 		}
 		modCols[cLow] = true
 	}
@@ -1779,6 +1773,9 @@ func (e *Engine) execAlterAddColumnWithoutRowID(
 		newVals := make([]Value, len(oldVals)+1)
 		copy(newVals, oldVals)
 		newVals[len(oldVals)] = defaultVal
+		if err := e.computeAllGeneratedColumns(ctx, newTS, 0, false, newVals); err != nil {
+			return err
+		}
 		if err := e.validateRowConstraints(ctx, newTS, 0, newVals, params); err != nil {
 			return err
 		}

@@ -28,6 +28,11 @@ var (
 	ErrIndexConflict             = errors.New("rawmongo: existing index conflicts with desired specification")
 	ErrInvalidPipeline           = errors.New("rawmongo: invalid aggregation pipeline")
 	ErrInvalidRelationship       = errors.New("rawmongo: invalid relationship definition")
+	ErrPartialModelWrite         = errors.New("rawmongo: full-document write rejected on partially projected model; use Changeset or UpdateFields")
+	ErrPartialProjectionWrite    = ErrPartialModelWrite
+	ErrMassAssignmentBlocked     = errors.New("rawmongo: mass assignment blocked for non-fillable or guarded field")
+	ErrUnsafeUnrestrictedWrite   = errors.New("rawmongo: unrestricted bulk write or delete requires explicit AllowUnrestricted() or a filter")
+	ErrQueryBudgetExceeded       = errors.New("rawmongo: query budget exceeded")
 )
 
 // ServerError represents a structured command error returned by a MongoDB server.

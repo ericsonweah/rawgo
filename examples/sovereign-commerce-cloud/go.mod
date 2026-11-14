@@ -10,8 +10,8 @@ require (
 	github.com/ericsonweah/rawgo/primitives/payment v0.1.0
 	github.com/ericsonweah/rawgo/primitives/push v0.1.0
 	github.com/ericsonweah/rawgo/primitives/pwa v0.1.0
-	github.com/ericsonweah/rawgo/primitives/router v0.2.0
-	github.com/ericsonweah/rawgo/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
 replace (

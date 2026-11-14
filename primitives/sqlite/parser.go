@@ -201,9 +201,79 @@ func (p *parser) parseStatement() (Statement, error) {
 		return p.parseAttach()
 	case "DETACH":
 		return p.parseDetach()
+	case "ANALYZE":
+		return p.parseAnalyze()
+	case "VACUUM":
+		return p.parseVacuum()
+	case "EXPLAIN":
+		return p.parseExplain()
 	default:
 		return nil, fmt.Errorf("%w: unsupported statement %q at %d", ErrSyntax, t.text, t.pos)
 	}
+}
+
+func (p *parser) parseAnalyze() (*AnalyzeStmt, error) {
+	p.next() // ANALYZE
+	if p.atEOF() || p.peek().kind == tokSemicolon {
+		return &AnalyzeStmt{}, nil
+	}
+	sch, name, err := p.parseQualifiedName()
+	if err != nil {
+		return nil, err
+	}
+	return &AnalyzeStmt{Schema: sch, Target: name}, nil
+}
+
+func (p *parser) parseVacuum() (*VacuumStmt, error) {
+	p.next() // VACUUM
+	st := &VacuumStmt{}
+	if p.atEOF() || p.peek().kind == tokSemicolon {
+		return st, nil
+	}
+	if !p.matchKeyword("INTO") {
+		sch, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		st.Schema = sch
+		if p.atEOF() || p.peek().kind == tokSemicolon {
+			return st, nil
+		}
+		if err := p.expectKeyword("INTO"); err != nil {
+			return nil, err
+		}
+	}
+	expr, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	st.IntoExpr = expr
+	return st, nil
+}
+
+func (p *parser) parseExplain() (*ExplainStmt, error) {
+	p.next() // EXPLAIN
+	queryPlan := false
+	if p.matchKeyword("QUERY") {
+		if err := p.expectKeyword("PLAN"); err != nil {
+			return nil, err
+		}
+		queryPlan = true
+	}
+	if p.atEOF() || p.peek().kind == tokSemicolon {
+		return nil, fmt.Errorf("%w: expected SQL statement after EXPLAIN", ErrSyntax)
+	}
+	inner, err := p.parseStatement()
+	if err != nil {
+		return nil, err
+	}
+	if _, nested := inner.(*ExplainStmt); nested {
+		return nil, fmt.Errorf("%w: nested EXPLAIN is not supported", ErrSyntax)
+	}
+	return &ExplainStmt{
+		QueryPlan: queryPlan,
+		Stmt:      inner,
+	}, nil
 }
 
 func (p *parser) parseQualifiedName() (schema string, name string, err error) {
@@ -888,10 +958,69 @@ func (p *parser) parseColumnDef() (ColumnDef, error) {
 			}
 			continue
 		}
+		if p.matchKeyword("GENERATED") {
+			if err := p.expectKeyword("ALWAYS"); err != nil {
+				return ColumnDef{}, err
+			}
+			if err := p.expectKeyword("AS"); err != nil {
+				return ColumnDef{}, err
+			}
+			if err := p.parseGeneratedColumnBody(&col); err != nil {
+				return ColumnDef{}, err
+			}
+			continue
+		}
+		if p.matchKeyword("AS") {
+			if err := p.parseGeneratedColumnBody(&col); err != nil {
+				return ColumnDef{}, err
+			}
+			continue
+		}
 		return ColumnDef{}, fmt.Errorf("%w: unexpected token %q in column definition", ErrSyntax, t.text)
 	}
 
+	if col.IsGenerated {
+		if col.HasDefault {
+			return ColumnDef{}, fmt.Errorf("%w: cannot use DEFAULT on a generated column", ErrSyntax)
+		}
+		if col.PrimaryKey {
+			return ColumnDef{}, fmt.Errorf("%w: generated columns cannot be part of the PRIMARY KEY", ErrSyntax)
+		}
+		if col.AutoIncrement {
+			return ColumnDef{}, fmt.Errorf("%w: AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY", ErrSyntax)
+		}
+	}
+
 	return col, nil
+}
+
+func (p *parser) parseGeneratedColumnBody(col *ColumnDef) error {
+	if col.IsGenerated {
+		return fmt.Errorf("%w: duplicate GENERATED ALWAYS AS clause on column %q", ErrSyntax, col.Name)
+	}
+	if _, err := p.expectKind(tokLParen, "("); err != nil {
+		return err
+	}
+	exprStart := p.peek().pos
+	ge, err := p.parseExpr()
+	if err != nil {
+		return err
+	}
+	rp, err := p.expectKind(tokRParen, ")")
+	if err != nil {
+		return err
+	}
+	col.IsGenerated = true
+	col.GeneratedExpr = ge
+	if exprStart >= 0 && rp.pos >= exprStart && rp.pos <= len(p.input) {
+		col.GeneratedRaw = strings.TrimSpace(p.input[exprStart:rp.pos])
+	}
+	if p.matchKeyword("STORED") {
+		col.GeneratedStored = true
+	} else if p.matchKeyword("VIRTUAL") {
+		col.GeneratedStored = false
+	}
+	return nil
 }
 
 func isColumnConstraintKeyword(up string) bool {

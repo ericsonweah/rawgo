@@ -84,7 +84,7 @@ func (e *Engine) execAlterAddColumn(ctx context.Context, ts *tableSchema, newCol
 		}
 	}
 
-	if newCol.NotNull && defaultVal.IsNull() {
+	if !newCol.IsGenerated && newCol.NotNull && defaultVal.IsNull() {
 		return fmt.Errorf("%w: Cannot add a NOT NULL column with default value NULL", ErrConstraint)
 	}
 
@@ -128,6 +128,9 @@ func (e *Engine) execAlterAddColumn(ctx context.Context, ts *tableSchema, newCol
 		newVals := make([]Value, len(r.vals)+1)
 		copy(newVals, r.vals)
 		newVals[len(r.vals)] = defaultVal
+		if err := e.computeAllGeneratedColumns(ctx, newTS, r.rowid, true, newVals); err != nil {
+			return err
+		}
 		if err := e.validateRowConstraints(ctx, newTS, r.rowid, newVals, params); err != nil {
 			return err
 		}
@@ -194,6 +197,9 @@ func (e *Engine) execAlterRenameTable(ts *tableSchema, newName string) error {
 		if err := e.renameSqliteSequenceTable(oldName, newName); err != nil {
 			return err
 		}
+	}
+	if err := e.renameStat1Table(oldName, newName); err != nil {
+		return err
 	}
 
 	// Update child foreign-key REFERENCES in other tables (matching SQLite 3.25+ behavior).
@@ -293,6 +299,7 @@ func (e *Engine) execAlterRenameColumn(ts *tableSchema, oldCol, newCol string) e
 	ct.Columns[oldIdx].Name = newCol
 	for i := range ct.Columns {
 		renameColumnInExpr(ct.Columns[i].CheckExpr, oldCol, newCol)
+		renameColumnInExpr(ct.Columns[i].GeneratedExpr, oldCol, newCol)
 		if ct.Columns[i].References != nil && strings.EqualFold(ct.Columns[i].References.Table, ts.Name) {
 			for j, rc := range ct.Columns[i].References.Columns {
 				if strings.EqualFold(rc, oldCol) {
@@ -453,9 +460,12 @@ func (e *Engine) execAlterDropColumn(ts *tableSchema, colName string) error {
 	if ct.Columns[dropIdx].References != nil {
 		return fmt.Errorf("%w: cannot drop column %q: column has foreign key constraint", ErrConstraint, colName)
 	}
-	for _, cd := range ct.Columns {
+	for idxCol, cd := range ct.Columns {
 		if exprReferencesColumnName(cd.CheckExpr, colName) {
 			return fmt.Errorf("%w: cannot drop column %q: referenced in CHECK constraint", ErrConstraint, colName)
+		}
+		if idxCol != dropIdx && exprReferencesColumnName(cd.GeneratedExpr, colName) {
+			return fmt.Errorf("%w: cannot drop column %q: referenced in generated column %q", ErrConstraint, colName, cd.Name)
 		}
 	}
 	for _, tc := range ct.Constraints {
@@ -900,6 +910,11 @@ func (e *Engine) handleForeignKeysAfterParentDelete(
 				continue
 			}
 			pu := pendingUpdates[k]
+			if child.HasGenerated {
+				if err := e.computeAllGeneratedColumns(ctx, child, pu.newRowID, !child.WithoutRowID, pu.newVals); err != nil {
+					return err
+				}
+			}
 			if child.WithoutRowID {
 				if err := e.updateWithoutRowIDSingleRowWithDepth(ctx, child, pu.ref.pkVals, pu.oldVals, pu.newVals, params, depth+1); err != nil {
 					return err
@@ -1062,6 +1077,11 @@ func (e *Engine) handleForeignKeysAfterParentUpdate(
 
 		for _, k := range updateOrder {
 			pu := pendingUpdates[k]
+			if child.HasGenerated {
+				if err := e.computeAllGeneratedColumns(ctx, child, pu.newRowID, !child.WithoutRowID, pu.newVals); err != nil {
+					return err
+				}
+			}
 			if child.WithoutRowID {
 				if err := e.updateWithoutRowIDSingleRowWithDepth(ctx, child, pu.ref.pkVals, pu.oldVals, pu.newVals, params, depth+1); err != nil {
 					return err

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ericsonweah/rawgo/primitives/event"
 	"github.com/ericsonweah/rawgo/primitives/observe"
 	"github.com/ericsonweah/rawgo/primitives/queue"
 	"github.com/ericsonweah/rawgo/primitives/router"
@@ -517,9 +518,28 @@ func (app *App) telemetryHTTPMiddleware(next http.Handler) http.Handler {
 			ParentSpanID: sc.ParentSpanID,
 			Flags:        "01",
 		})
+		ctx, routeHolder := withHTTPRouteTraceHolder(ctx)
 
 		sw := &telemetryStatusWriter{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(sw, r.WithContext(ctx))
+		reqWithCtx := r.WithContext(ctx)
+		next.ServeHTTP(sw, reqWithCtx)
+
+		routePattern := strings.TrimSpace(routeHolder.Pattern)
+		if routePattern == "" {
+			if matched, ok := router.MatchedRouteFromContext(reqWithCtx.Context()); ok && strings.TrimSpace(matched.Pattern) != "" {
+				routePattern = strings.TrimSpace(matched.Pattern)
+			}
+		}
+		if routePattern != "" {
+			span.SetName("HTTP " + r.Method + " " + routePattern)
+			span.SetOperation(r.Method + " " + routePattern)
+			span.SetAttribute("http.route", routePattern)
+			if routeHolder.Name != "" {
+				span.SetAttribute("http.route_name", routeHolder.Name)
+			}
+		} else {
+			span.SetOperation(r.Method + " <unmatched>")
+		}
 
 		span.SetAttribute("http.status_code", sw.status)
 		span.SetAttribute("http.response_bytes", sw.bytes)
@@ -529,6 +549,33 @@ func (app *App) telemetryHTTPMiddleware(next http.Handler) http.Handler {
 			span.SetStatus(telemetry.StatusOK, "")
 		}
 		span.End()
+
+		if app.Events != nil {
+			if sw.status == http.StatusTooManyRequests || sw.status == http.StatusServiceUnavailable {
+				ev := app.EnrichEventEnvelopeFromContext(ctx, event.Event{
+					Name:   "http.overload",
+					Source: "mvc.http",
+					Payload: map[string]any{
+						"method": r.Method,
+						"route":  routePattern,
+						"status": sw.status,
+					},
+				}, event.KindOperational, event.GuaranteeBestEffort)
+				app.Events.PublishOperational(ctx, ev)
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				ev := app.EnrichEventEnvelopeFromContext(ctx, event.Event{
+					Name:   "http.cancelled",
+					Source: "mvc.http",
+					Payload: map[string]any{
+						"method": r.Method,
+						"route":  routePattern,
+						"reason": ctxErr.Error(),
+					},
+				}, event.KindOperational, event.GuaranteeBestEffort)
+				app.Events.PublishOperational(ctx, ev)
+			}
+		}
 	})
 }
 
@@ -945,8 +992,10 @@ func (cm *ClusterMesh) broadcastTelemetrySpanAsync(sp telemetry.SpanData) {
 	if cm == nil {
 		return
 	}
-	peers := cm.Peers()
-	if len(peers) == 0 {
+	cm.mu.RLock()
+	peerCount := len(cm.peers)
+	cm.mu.RUnlock()
+	if peerCount == 0 {
 		return
 	}
 	payload, err := json.Marshal(sp)
@@ -955,6 +1004,7 @@ func (cm *ClusterMesh) broadcastTelemetrySpanAsync(sp telemetry.SpanData) {
 	}
 	localNodeID := cm.NodeID()
 	go func() {
+		peers := cm.Peers()
 		for _, peer := range peers {
 			if peer.NodeID == localNodeID || strings.TrimSpace(peer.Addr) == "" || peer.Status == "dead" || peer.Status == "left" || cm.IsPeerIsolated(peer.NodeID) {
 				continue

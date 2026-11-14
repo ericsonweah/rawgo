@@ -1,8 +1,8 @@
-# `github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.4.0`)
+# `github.com/ericsonweah/rawgo/primitives/sqlite` (`v0.5.0`)
 
-Pure-Go, zero-third-party-dependency SQLite3 storage engine, SQL processor, `WITHOUT ROWID` clustered Index B-Tree engine, SQLite JSON & `json_each`/`json_tree` runtime, Multi-D `R-Tree` spatial virtual table engine, Full-Text Search (`FTS5`) virtual table engine, Write-Ahead Log (`WAL`) engine, Triggers & Views runtime, multi-database `ATTACH` coordinator, binary file inspector, and `database/sql` driver (`"rawgo-sqlite"`) implementing the **SQLite3 Binary File Format v3** (`4096`-byte pages, `CGO_ENABLED=0`).
+Pure-Go, zero-third-party-dependency SQLite3 storage engine, SQL processor, `ANALYZE` (`sqlite_stat1`) cost-based index planner, `GENERATED ALWAYS AS (...) [VIRTUAL | STORED]` computed column runtime, online consistent hot snapshot engine (`BackupTo` / `VACUUM INTO`), `WITHOUT ROWID` clustered Index B-Tree engine, SQLite JSON & `json_each`/`json_tree` runtime, Multi-D `R-Tree` spatial virtual table engine, Full-Text Search (`FTS5`) virtual table engine, Write-Ahead Log (`WAL`) engine, Triggers & Views runtime, multi-database `ATTACH` coordinator, binary file inspector, and `database/sql` driver (`"rawgo-sqlite"`) implementing the **SQLite3 Binary File Format v3** (`4096`-byte pages, `CGO_ENABLED=0`).
 
-Database and `<db>-wal` files created by `primitives/sqlite` — including databases containing `WITHOUT ROWID` clustered tables, secondary indexes, triggers, views, `FTS5` virtual tables, and `R-Tree` spatial virtual tables — pass `/usr/bin/sqlite3 <file> "PRAGMA integrity_check;"` (`ok`) and interoperate bidirectionally with standard SQLite3 tools without shelling out to any external binary or C library.
+Database and `<db>-wal` files created by `primitives/sqlite` — including databases containing `sqlite_stat1` statistics, `STORED` and `VIRTUAL` generated columns with secondary indexes, compacted `BackupTo` / `VACUUM INTO` snapshots, `WITHOUT ROWID` clustered tables, triggers, views, `FTS5` virtual tables, and `R-Tree` spatial virtual tables — pass `/usr/bin/sqlite3 <file> "PRAGMA integrity_check;"` (`ok`) and interoperate bidirectionally with standard SQLite3 tools without shelling out to any external binary or C library.
 
 ---
 
@@ -18,8 +18,9 @@ Database and `<db>-wal` files created by `primitives/sqlite` — including datab
 | Multi-D `R-Tree` Spatial Virtual Tables | `rtree.go` | `CREATE VIRTUAL TABLE ... USING rtree(id, min0, max0, ...)` (`1 <= D <= 5` dimensions), Guttman (1984) Quadratic-Split hierarchical bounding-box directory & `CondenseTree` underflow reinsertion persisted in real B-Tree shadow tables (`_rowid`, `_nodes`, `_meta`), $O(\log_M N + K)$ overlap & containment subtree pruning, and `rtree_area()` / `rtree_intersects()` |
 | Full-Text Search (`FTS5`) Virtual Tables | `fts.go` | `CREATE VIRTUAL TABLE ... USING fts5(...)` (`fts` / `rawgo_fts`), pure-Go `unicode61`, `ascii`, and `porter` English stemmer tokenizers, durable B-Tree shadow storage (`_content`, `_doclen`, `_postings`, `_meta`), `MATCH` boolean/phrase/prefix/column queries, Okapi `bm25()`, `highlight()`, and `snippet()` |
 | Catalog, `ALTER TABLE`, Triggers, Views & `ATTACH` | `schema.go`, `alter_fk.go`, `triggers.go`, `attach.go` | Page 1 `sqlite_schema`, `ALTER TABLE`, enforced Foreign Keys (`RESTRICT`, `NO ACTION`, `CASCADE`, `SET NULL`, `SET DEFAULT`), `BEFORE`/`AFTER`/`INSTEAD OF` triggers with `RAISE(...)`, `CREATE/DROP VIEW`, multi-database `ATTACH`/`DETACH`, and `IntegrityCheck()` |
-| SQL Lexer, AST, Parser, Planner & Evaluator | `lexer.go`, `ast.go`, `parser.go`, `planner.go`, `cte_window.go`, `eval.go` | Recursive-descent SQL parser and planner supporting CTEs (`WITH` / `WITH RECURSIVE`), compound queries (`UNION [ALL]` / `INTERSECT` / `EXCEPT`), Window Functions (`OVER (...)`), lateral table-valued joins, upserts, `RETURNING`, and `?`/`?N`/`$1..$N`/`:name`/`@name` parameter binding |
-| Public Engine, Inspector & `database/sql` Driver | `engine.go`, `inspect.go`, `driver.go` | `*Engine` (`Version = "v0.4.0"`), `OpenEngine`, `InspectFile` (`FileReport` with `TableReport.WithoutRowID`, `Indexes`, `Triggers`, `Views`, `VirtualTables`, `WALSummary`), `Open`, `NewConnector`, and `"rawgo-sqlite"` `database/sql/driver` |
+| `ANALYZE` (`sqlite_stat1`), Generated Columns & Hot Backup | `v050_analyze_gen_backup.go` | `ANALYZE [target]` B-Tree distinct-prefix (`N avgEq1 ... avgEqK`) collector, automatic `sqlite_stat1` catalog loader & cost-based index candidate selector, topological `GENERATED ALWAYS AS (<expr>) [VIRTUAL \| STORED]` evaluator (omitting `VIRTUAL` slots on disk per SQLite3 v3 format), and atomic compacted `Engine.BackupTo(ctx, dst)` / `VACUUM INTO` hot snapshot materializer |
+| SQL Lexer, AST, Parser, Planner, `EXPLAIN` & Evaluator | `lexer.go`, `ast.go`, `parser.go`, `planner.go`, `explain.go`, `cte_window.go`, `eval.go` | Recursive-descent SQL parser, `sqlite_stat1` cost-based & heuristic index planner, `EXPLAIN` / `EXPLAIN QUERY PLAN` tree inspector (`id`, `parent`, `notused`, `detail`), CTEs (`WITH` / `WITH RECURSIVE`), compound queries (`UNION [ALL]` / `INTERSECT` / `EXCEPT`), Window Functions (`OVER (...)`), lateral table-valued joins, upserts, `RETURNING`, and `?`/`?N`/`$1..$N`/`:name`/`@name` parameter binding |
+| Public Engine, Inspector & `database/sql` Driver | `engine.go`, `inspect.go`, `driver.go` | `*Engine` (`Version = "v0.5.0"`, `BackupTo`), `OpenEngine`, `InspectFile` (`FileReport` with `TableReport.WithoutRowID`, `TableReport.GeneratedColumns`, `TableReport.Stat1Entries`, `Stat1Entries`, `Indexes`, `Triggers`, `Views`, `VirtualTables`, `WALSummary`), `Open`, `NewConnector`, and `"rawgo-sqlite"` `database/sql/driver` |
 
 ---
 
@@ -54,7 +55,7 @@ rows, err := db.QueryContext(ctx, `
 `, 37.70, 37.82, -122.52, -122.36)
 ```
 
-### 2. Direct Engine & Binary File Inspector (`v0.4.0`)
+### 2. Direct Engine, Online Hot Snapshot & Binary File Inspector (`v0.5.0`)
 
 ```go
 eng, err := sqlite.OpenEngine("/path/to/app.sqlite")
@@ -63,15 +64,30 @@ if err != nil {
 }
 defer eng.Close()
 
+_, _ = eng.Exec(ctx, `ANALYZE;`)
+if err := eng.BackupTo(ctx, "/path/to/app-snapshot.sqlite"); err != nil {
+    return err
+}
+
 msgs, err := eng.IntegrityCheck() // []string{"ok"}
 
-report, err := sqlite.InspectFile("/path/to/app.sqlite")
-// report.Tables[i].WithoutRowID, report.VirtualTables, report.Triggers, report.Views, report.IntegrityOK
+report, err := sqlite.InspectFile("/path/to/app-snapshot.sqlite")
+// report.Tables[i].GeneratedColumns, report.Tables[i].Stat1Entries, report.Stat1Entries, report.IntegrityOK
 ```
 
 ---
 
-## SQL Support Matrix (`v0.4.0`)
+## SQL Support Matrix (`v0.5.0`)
+
+- **`ANALYZE` & `sqlite_stat1` Cost-Based Index Selection (`v0.5.0`)**:
+  - `ANALYZE`, `ANALYZE <schema>`, `ANALYZE <table>`, and `ANALYZE <index>` scan rowid and `WITHOUT ROWID` B-Trees in sorted key order to persist SQLite's canonical `CREATE TABLE sqlite_stat1(tbl,idx,stat)` cardinality strings (`"N avgEq1 avgEq1_2 ... avgEq1_k"`, ceiling integer averages)
+  - Automatic loading of `sqlite_stat1` on `OpenEngine` / catalog reload and maintenance across `ANALYZE`, `DROP TABLE`, `DROP INDEX`, and `ALTER TABLE RENAME TO`
+  - Unified cost-based index candidate scoring shared across `SELECT`/`UPDATE`/`DELETE` execution and `EXPLAIN QUERY PLAN` (using estimated row cardinality with deterministic tie-breaking for range bounds, unique point lookups, and filter-covering indexes; preserving 100% heuristic compatibility when `sqlite_stat1` is absent)
+- **`GENERATED ALWAYS AS (<expr>) [VIRTUAL | STORED]` Computed Columns (`v0.5.0`)**:
+  - Column constraint `[GENERATED ALWAYS] AS (<expr>) [VIRTUAL | STORED]` (defaulting to `VIRTUAL` when omitted), dependency-ordered acyclic evaluation, column affinity coercion, `PRAGMA table_info` / `PRAGMA table_xinfo` (`hidden = 2` `VIRTUAL`, `hidden = 3` `STORED`), and secondary indexes on both `VIRTUAL` and `STORED` columns
+  - Exact SQLite3 Binary File Format v3 compliance: `STORED` columns occupy physical B-Tree record slots while `VIRTUAL` columns omit physical slots on disk and evaluate dynamically on read and index extraction; implicit `INSERT INTO t VALUES (...)` expects only non-generated columns and direct `INSERT`/`UPDATE` writes to generated columns are rejected
+- **Online Consistent Hot Snapshot (`Engine.BackupTo` & `VACUUM INTO`, `v0.5.0`)**:
+  - `eng.BackupTo(ctx, dstPath)` and `VACUUM [schema] INTO <expr>` (including bound `?` parameters) acquire a consistent snapshot (lock-free concurrent WAL snapshot in WAL mode, honoring `ctx.Done()` and refusing empty or active open database paths) and atomically materialize a compacted, zero-freelist single-file SQLite3 database via `<dstPath>.tmp` + `os.Rename` preserving all tables (rowid & `WITHOUT ROWID`), generated columns, indexes, views, triggers, virtual tables, `sqlite_sequence`, `sqlite_stat1`, and `PRAGMA user_version`
 
 - **`WITHOUT ROWID` Clustered Index B-Tree Tables (`v0.4.0`)**:
   - `CREATE TABLE [IF NOT EXISTS] [schema.]name (...) WITHOUT ROWID` (enforces explicit `PRIMARY KEY`, implicit `NOT NULL` on all PK columns, and rejects `AUTOINCREMENT` and hidden `rowid`/`_rowid_`/`oid` pseudo-columns)
@@ -86,6 +102,8 @@ report, err := sqlite.InspectFile("/path/to/app.sqlite")
   - `CREATE VIRTUAL TABLE [IF NOT EXISTS] [schema.]name USING rtree(id, min0, max0 [, ...])` (also `USING rawgo_rtree(...)` and `USING rtree_i32(...)`, `1 <= D <= 5` dimensions, `min <= max` constraint validation)
   - True hierarchical Guttman Quadratic-Split bounding-box directory & `CondenseTree` underflow reinsertion persisted in real B-Tree shadow tables (`<name>_rowid`, `<name>_nodes`, `<name>_meta`) passing `/usr/bin/sqlite3` `PRAGMA integrity_check` (`ok`)
   - $O(\log_M N + K)$ hierarchical subtree pruning for spatial overlap (`max_d >= qMin AND min_d <= qMax`) and containment (`min_d >= qMin AND max_d <= qMax`) queries, `id = ?` point lookups, `JOIN` pushdown, and `rtree_area(...)` / `rtree_intersects(...)` scalar functions
+- **Query Plan Inspection (`EXPLAIN` & `EXPLAIN QUERY PLAN`, `v0.4.0+`)**:
+  - `EXPLAIN QUERY PLAN <stmt>` and `EXPLAIN <stmt>` emit structured `(id, parent, notused, detail)` plan trees across `SELECT`, `INSERT`, `UPDATE`, `DELETE`, compound `UNION`/`INTERSECT`/`EXCEPT` queries, correlated subqueries, `MATERIALIZE` / `CO-ROUTINE` CTEs and views, `SEARCH ... USING INTEGER PRIMARY KEY` / `USING INDEX` / `USING COVERING INDEX`, `WITHOUT ROWID` clustered primary-key seeks, `SCAN ... VIRTUAL TABLE INDEX` (`FTS5` & `R-Tree`), and `USE TEMP B-TREE FOR ORDER BY / GROUP BY / DISTINCT`.
 - **Triggers, Views, `FTS5` & Multi-Database `ATTACH` (`v0.3.0`)**:
   - `BEFORE` / `AFTER` / `INSTEAD OF` triggers with `OLD.*`/`NEW.*`, `RAISE(IGNORE|ABORT|FAIL|ROLLBACK)`, `PRAGMA recursive_triggers`, and `CREATE/DROP VIEW`
   - `USING fts5(...)` (`unicode61`, `ascii`, `porter` stemmer, `MATCH` boolean/phrase/prefix/column queries, `bm25()`, `highlight()`, `snippet()`)
@@ -96,8 +114,31 @@ report, err := sqlite.InspectFile("/path/to/app.sqlite")
 
 ---
 
-## Known Limitations
+## Compatibility Matrix & Honest Boundaries vs. C SQLite
 
-- Concurrent WAL snapshot coordination is shared in-process across `*sql.DB` / `*Engine` handles (`<db>-wal` binary format is 100% compatible with `/usr/bin/sqlite3`, while cross-process shared-memory `-shm` lock tables are not created).
-- Database text encoding is UTF-8 (`1`); UTF-16LE/BE databases are not supported.
-- Single active writer per database (`R-Tree` and `FTS5` virtual tables persist via RawGo B-Tree shadow tables `USING rawgo_rtree` / `USING rawgo_fts` so `/usr/bin/sqlite3` validates all B-Trees cleanly via `PRAGMA integrity_check`).
+`primitives/sqlite` separates **on-disk binary format interoperability**, **supported SQL dialect**, and **engine architecture boundaries** explicitly so standalone and MVC consumers know exact guarantees:
+
+### (a) SQLite 3 Binary File Format & `<db>-wal` Interoperability
+
+| Surface | Compatibility Guarantee | Details & Caveats |
+|---|---|---|
+| **Page 1 Header & `sqlite_schema`** | **100% Bidirectional with SQLite 3** | Exact 100-byte SQLite 3 header (`"SQLite format 3\x00"`, `4096`-byte pages, big-endian varints, serial type records `0..9`, `>=12` BLOB, `>=13` UTF-8 TEXT) passing `/usr/bin/sqlite3 <db> "PRAGMA integrity_check;"` (`ok`) |
+| **Table, Index & `WITHOUT ROWID` B-Trees** | **100% Bidirectional with SQLite 3** | Exact leaf/interior table (`0x0d`/`0x05`), secondary index (`0x0a`/`0x02`), clustered `WITHOUT ROWID` (`[pk_cols..., non_pk_cols...]`), freelist trunk/leaf, and overflow page chains |
+| **`<db>-wal` & `<db>-journal` Files** | **Binary Format Compatible** | SQLite WAL v3007000 (`0x377f0682` LE / `0x377f0683` BE rolling checksums, 24-byte frame headers) and hot rollback journal frames are readable and checkpointable by both `primitives/sqlite` and `/usr/bin/sqlite3` |
+| **Virtual Table Shadow Persistence** | **B-Tree Validated (`rawgo_fts` / `rawgo_rtree`)** | `FTS5` and `R-Tree` persist in genuine SQLite B-Tree shadow tables (`_content`, `_postings`, `_nodes`, `_rowid`, `_meta`) so `PRAGMA integrity_check` succeeds cleanly; C SQLite's native C `fts5`/`rtree` extension modules use their own opaque blob encodings |
+
+### (b) Supported SQL Dialect (`v0.5.0+`)
+
+| Category | Supported Constructs |
+|---|---|
+| **Tables, Constraints & DDL** | Rowid tables, `INTEGER PRIMARY KEY [AUTOINCREMENT]`, `WITHOUT ROWID` clustered composite PKs (`ASC`/`DESC`), `[GENERATED ALWAYS] AS (<expr>) [VIRTUAL \| STORED]` computed columns, `UNIQUE`/`CHECK`/`DEFAULT`, enforced Foreign Keys (`RESTRICT`, `NO ACTION`, `CASCADE`, `SET NULL`, `SET DEFAULT`), `CREATE [UNIQUE] INDEX`, `ALTER TABLE` (`RENAME`, `ADD COLUMN`, `DROP COLUMN`), `CREATE/DROP VIEW`, `CREATE/DROP TRIGGER` (`BEFORE`/`AFTER`/`INSTEAD OF`, `RAISE(...)`), `ANALYZE [target]`, `VACUUM [schema] INTO <expr>` |
+| **Queries, Joins & Analytics** | `SELECT [DISTINCT]`, `INNER`/`LEFT`/`CROSS` joins, lateral correlated TVF joins, `WHERE`/`GROUP BY`/`HAVING`/`ORDER BY`/`LIMIT`/`OFFSET`, `WITH` & `WITH RECURSIVE` CTEs, `UNION [ALL]`/`INTERSECT`/`EXCEPT`, Window Functions (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`, `SUM`/`AVG`/`COUNT`/`MIN`/`MAX` `OVER (...)`), `EXPLAIN` & `EXPLAIN QUERY PLAN` |
+| **Mutations & Transactions** | Multi-row `INSERT`, `INSERT OR IGNORE` / `INSERT OR REPLACE`, `ON CONFLICT (cols) DO NOTHING / DO UPDATE SET ... = excluded....`, `UPDATE`, `DELETE`, `INSERT`/`UPDATE`/`DELETE ... RETURNING`, `BEGIN [DEFERRED\|IMMEDIATE\|EXCLUSIVE]`, `COMMIT`, `ROLLBACK`, nested `SAVEPOINT` / `ROLLBACK TO` / `RELEASE`, multi-database `ATTACH` / `DETACH` |
+| **JSON, Full-Text & Spatial** | JSON scalar & mutator functions (`json`, `json_valid`, `json_type`, `json_extract`, `json_set`, `json_insert`, `json_replace`, `json_remove`, `json_array`, `json_object`, `json_group_array`, `json_group_object`), `->` / `->>` operators, `json_each` & `json_tree` TVFs, `FTS5` (`unicode61`/`ascii`/`porter`, `MATCH`, `bm25()`, `highlight()`, `snippet()`), Multi-D `R-Tree` (`1..5D`, `rtree_area()`, `rtree_intersects()`) |
+
+### (c) Known Boundaries vs. C SQLite (`libsqlite3`)
+
+- **Pure-Go AST / Tree-Walking Engine (No VDBE Bytecode VM)**: `primitives/sqlite` parses SQL into typed Go AST nodes and executes plans directly over B-Tree cursors without compiling to C SQLite's VDBE register bytecode. Consequently, both `EXPLAIN <stmt>` and `EXPLAIN QUERY PLAN <stmt>` return structured `(id, parent, notused, detail)` plan trees rather than low-level VDBE opcodes (`addr, opcode, p1, p2, p3, p4, p5`).
+- **`sqlite_stat1` Average-Cardinality Cost Planner (No `sqlite_stat4` Sample Histograms)**: When `ANALYZE` has populated `sqlite_stat1`, index selection uses `sqlite_stat1` prefix row-cardinality estimates (`N avgEq1 ... avgEqK`, with deterministic bonuses for range predicates, unique lookups, and filter-covering indexes; falling back to rule-based prefix scoring when `sqlite_stat1` is absent). Skewed value-distribution sample histograms (`SQLITE_ENABLE_STAT4` / `sqlite_stat4`) and cost-based multi-table join-order enumeration are not implemented.
+- **Single-Writer Lock Discipline & In-Process WAL Coordination**: Concurrent non-blocking WAL snapshot readers + a single active writer are coordinated in-process across `*sql.DB` and `*Engine` handles. Cross-process shared-memory `<db>-shm` mmap lock tables and POSIX multi-process WAL reader locks are not created; do not write concurrently to the same database file from multiple OS processes simultaneously.
+- **UTF-8 Text Encoding & Zero C Extensions**: Database text encoding is strictly UTF-8 (`1`); UTF-16LE/BE databases and dynamically loaded C shared-library extensions (`sqlite3_load_extension`) are outside scope by design (`CGO_ENABLED=0`).

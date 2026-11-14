@@ -35,16 +35,16 @@ func TestMVCRoutesV2CrossTransportComposition(t *testing.T) {
 	defer cancel()
 	defer func() { _ = app.Shutdown(ctx) }()
 
-	// Verify IntegratedPrimitives reports github.com/ericsonweah/rawgo/primitives/router v0.2.0.
-	foundV2 := false
+	// Verify IntegratedPrimitives reports github.com/ericsonweah/rawgo/primitives/router v0.3.0.
+	foundV3 := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "router" && p.Version == "v0.2.0" {
-			foundV2 = true
+		if p.Name == "router" && p.Version == "v0.3.0" {
+			foundV3 = true
 			break
 		}
 	}
-	if !foundV2 {
-		t.Fatal("expected IntegratedPrimitives to report router v0.2.0")
+	if !foundV3 {
+		t.Fatal("expected IntegratedPrimitives to report router v0.3.0")
 	}
 
 	// Register one reusable business operation and expose it across HTTP + WS + TCP + UDP via rawgo-routes!

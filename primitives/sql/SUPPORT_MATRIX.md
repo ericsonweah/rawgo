@@ -9,7 +9,7 @@
 | **Oracle MySQL 8.4 LTS** (`8.4.13`) | `github.com/ericsonweah/rawgo/primitives/sql/mysql` (`"rawgo-mysql"`) | `rawsql.MySQL` | **SUPPORTED — Live-Server Verified** | `TestRealMySQL84EndToEnd` & `BenchmarkMySQL84Layers` against disposable `mysqld 8.4.13` |
 | **MariaDB 12.3** (`12.3.3-MariaDB`) | `github.com/ericsonweah/rawgo/primitives/sql/mysql` (`"rawgo-mysql"`) | `rawsql.MariaDB` | **SUPPORTED — Live-Server Verified** | `TestRealMariaDB12EndToEnd` & `BenchmarkMariaDB12Layers` against disposable `mariadbd 12.3.3` |
 | **PostgreSQL 14–18** (`18.6`, Protocol v3.0) | `github.com/ericsonweah/rawgo/primitives/sql/postgres` (`"rawgo-pg"`) | `rawsql.Postgres` | **SUPPORTED — Live-Server Verified** | `TestLivePostgres18EndToEndGraduationSuite`, `TestLivePostgresIntegration`, deterministic wire fixture suite (`wire_server_test.go`), and fuzz targets (`fuzz_test.go`) verified live against disposable `PostgreSQL 18.6` |
-| **SQLite** | *(none built-in)* | *(custom `Dialect`)* | **UNSUPPORTED Built-In Driver** | No CGo or external CLI allowed; external consumer-supplied `database/sql` drivers can wrap `*sql.DB` via `rawsql.FromSQL` |
+| **SQLite 3.35+** (including `rawgo-sqlite`) | Caller-supplied `*sql.DB` via `rawsql.OpenDB(db, rawsql.SQLite)` / `rawsql.FromSQL` | `rawsql.SQLite` | **SUPPORTED Native Dialect (`database/sql` Interop)** | `TestUpgrade6_SQLiteDialectCompilationORMChangesetAndPreload` (`?` placeholders, `"ident"` quoting, `AUTOINCREMENT`, `RETURNING`, `ON CONFLICT`, `SAVEPOINT`, `LIMIT ? OFFSET ?`); `primitives/sql` stays independent and does not import `primitives/sqlite` |
 | **SQL Server / Oracle / CockroachDB / TiDB / Aurora / Vitess** | *(none built-in)* | *(unverified)* | **UNSUPPORTED / UNVERIFIED** | Treated as distinct products; not claimed without dedicated live-server verification |
 
 ## 2. Runtime & Platform Matrix
@@ -69,24 +69,25 @@
 
 ## 5. Dialect Capabilities & Known Limitations
 
-| Feature | Oracle MySQL 8.4 (`rawsql.MySQL`) | MariaDB 12.3 (`rawsql.MariaDB`) | PostgreSQL 14–18 (`rawsql.Postgres`) |
-| :--- | :--- | :--- | :--- |
-| **Identifier Quoting** | `` `ident` `` | `` `ident` `` | `"ident"` |
-| **Wire Placeholders** | `?` (`COM_STMT_PREPARE`) | `?` (`COM_STMT_PREPARE`) | `$1, $2, ...` (`Rebind` lexical scanner) |
-| **Upsert (`InsertQuery.OnConflict`)** | `AS _rawgo_new ON DUPLICATE KEY UPDATE col = _rawgo_new.col` | `ON DUPLICATE KEY UPDATE col = VALUES(col)` | **Supported & Verified Live** (`ON CONFLICT (cols) DO UPDATE SET col = EXCLUDED.col`) |
-| **`INSERT/DELETE ... RETURNING`** | **Unsupported** (fails fast with `ErrUnsupportedFeature`; use `LastInsertId()` or follow-up `SELECT`) | **Supported & Verified Live** | **Supported & Verified Live** |
-| **Transactional DDL in Migrations** | **No** (server implicitly commits DDL; `Migrator` uses pre-intent `applying` / `failed_uncertain` dirty tracking) | **No** (implicit DDL commit; pre-intent dirty tracking) | **Yes** (except `CONCURRENTLY` / `DisableTransaction: true`) |
-| **Migration Concurrency Lock** | Session-pinned `GET_LOCK(name, timeout)` | Session-pinned `GET_LOCK(name, timeout)` | Session-pinned `pg_try_advisory_lock(key)` |
-| **Savepoints (`WithSavepoint`)** | Supported (`SAVEPOINT` / `ROLLBACK TO` / `RELEASE`) | Supported | **Supported & Verified Live** (recovers `'E'`/`25P02` aborted transaction block via Simple Query `ROLLBACK TO SAVEPOINT`) |
-| **Query Cancellation** | Out-of-band TCP/Unix `KILL QUERY <conn_id>` | Out-of-band TCP/Unix `KILL QUERY <conn_id>` | **Verified Live**: Out-of-band TLS/TCP `CancelRequest` (`80877102`) + graceful `ReadyForQuery` drain |
-| **Pub/Sub & Bulk Streaming** | N/A | N/A | **Verified Live**: `LISTEN` / `NOTIFY` (`*postgres.Listener`) & `COPY IN` / `COPY OUT` (`PGCOPY` binary + CSV/text) |
-| **ORM Batch Preloading (`With` / `WithConstrained`)** | Verified Live (`WHERE fk IN (...)` chunked by `MaxBatchKeys`) | Verified Live (`WHERE fk IN (...)` chunked by `MaxBatchKeys`) | Verified (`$1, $2, ...`) |
-| **ORM `PerParentLimit(k)` Window Preloading** | Verified Live (`ROW_NUMBER() OVER (PARTITION BY fk ORDER BY ...)`) | Verified Live (`ROW_NUMBER() OVER (PARTITION BY fk ORDER BY ...)`) | Verified |
-| **ORM `WhereHas` / `WhereDoesntHave` / `WithCount`** | Verified Live (`EXISTS` / `NOT EXISTS` / scalar `SELECT COUNT(*)`) | Verified Live | Verified |
-| **ORM Composite Keyset `CursorPaginate`** | Verified Live (`(col > ? OR (col = ? AND pk > ?))`) | Verified Live | Verified |
-| **ORM `Changeset[T]` (`0`, `false`, `""`, `NULL`, `DEFAULT`)** | Verified Live (`TestLiveMySQL84AndMariaDB12_ORMFullWorkflow`) | Verified Live (`TestLiveMySQL84AndMariaDB12_ORMFullWorkflow`) | Verified |
-| **ORM `OnAfterCommit` Transaction Callbacks** | Verified Live (savepoint-aware; skipped on rollback or `ErrUncertainCommit`) | Verified Live | Verified |
-| **ORM `Explain(ctx)`** | Verified (`EXPLAIN <SELECT>`) | Verified (`EXPLAIN <SELECT>`) | Verified (`EXPLAIN <SELECT>`) |
+| Feature | Oracle MySQL 8.4 (`rawsql.MySQL`) | MariaDB 12.3 (`rawsql.MariaDB`) | PostgreSQL 14–18 (`rawsql.Postgres`) | SQLite 3.35+ (`rawsql.SQLite`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Identifier Quoting** | `` `ident` `` | `` `ident` `` | `"ident"` | `"ident"` |
+| **Wire Placeholders** | `?` (`COM_STMT_PREPARE`) | `?` (`COM_STMT_PREPARE`) | `$1, $2, ...` (`Rebind` lexical scanner) | `?` (ANSI `''` string rules; `Rebind` preserves `??`) |
+| **Auto-Increment PK DDL** | `BIGINT AUTO_INCREMENT PRIMARY KEY` | `BIGINT AUTO_INCREMENT PRIMARY KEY` | `BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY` | `INTEGER PRIMARY KEY AUTOINCREMENT` |
+| **Upsert (`InsertQuery.OnConflict`)** | `AS _rawgo_new ON DUPLICATE KEY UPDATE col = _rawgo_new.col` | `ON DUPLICATE KEY UPDATE col = VALUES(col)` | **Supported & Verified Live** (`ON CONFLICT (cols) DO UPDATE SET col = EXCLUDED.col`) | **Supported** (`ON CONFLICT (cols) DO UPDATE SET col = EXCLUDED.col` / `DO NOTHING`) |
+| **`INSERT/DELETE ... RETURNING`** | **Unsupported** (fails fast with `ErrUnsupportedFeature`; use `LastInsertId()` or follow-up `SELECT`) | **Supported & Verified Live** | **Supported & Verified Live** (plus `UPDATE ... RETURNING`) | **Supported** (`INSERT` / `UPDATE` / `DELETE ... RETURNING`) |
+| **Transactional DDL in Migrations** | **No** (server implicitly commits DDL; `Migrator` uses pre-intent `applying` / `failed_uncertain` dirty tracking) | **No** (implicit DDL commit; pre-intent dirty tracking) | **Yes** (except `CONCURRENTLY` / `DisableTransaction: true`) | **Yes** |
+| **Migration Concurrency Lock** | Session-pinned `GET_LOCK(name, timeout)` | Session-pinned `GET_LOCK(name, timeout)` | Session-pinned `pg_try_advisory_lock(key)` | Handle-scoped serialization semaphore + SQLite single-writer lock |
+| **Savepoints (`WithSavepoint` / `NestedTx`)** | Supported (`SAVEPOINT` / `ROLLBACK TO` / `RELEASE`) | Supported | **Supported & Verified Live** (recovers `'E'`/`25P02` aborted transaction block via Simple Query `ROLLBACK TO SAVEPOINT`) | Supported (`SAVEPOINT` / `ROLLBACK TO SAVEPOINT` / `RELEASE SAVEPOINT`) |
+| **Query Cancellation** | Out-of-band TCP/Unix `KILL QUERY <conn_id>` | Out-of-band TCP/Unix `KILL QUERY <conn_id>` | **Verified Live**: Out-of-band TLS/TCP `CancelRequest` (`80877102`) + graceful `ReadyForQuery` drain | Delegated to caller's `database/sql` driver context handling |
+| **Pub/Sub & Bulk Streaming** | N/A | N/A | **Verified Live**: `LISTEN` / `NOTIFY` (`*postgres.Listener`) & `COPY IN` / `COPY OUT` (`PGCOPY` binary + CSV/text) | N/A |
+| **ORM Batch Preloading (`With` / `WithConstrained`)** | Verified Live (`WHERE fk IN (...)` chunked by `MaxBatchKeys`) | Verified Live (`WHERE fk IN (...)` chunked by `MaxBatchKeys`) | Verified (`$1, $2, ...`) | Verified (`?` placeholders, `"ident"` quoting) |
+| **ORM `PerParentLimit(k)` Window Preloading** | Verified Live (`ROW_NUMBER() OVER (PARTITION BY fk ORDER BY ...)`) | Verified Live (`ROW_NUMBER() OVER (PARTITION BY fk ORDER BY ...)`) | Verified | Verified |
+| **ORM `WhereHas` / `WhereDoesntHave` / `WithCount`** | Verified Live (`EXISTS` / `NOT EXISTS` / scalar `SELECT COUNT(*)`) | Verified Live | Verified | Verified |
+| **ORM Composite Keyset `CursorPaginate`** | Verified Live (`(col > ? OR (col = ? AND pk > ?))`) | Verified Live | Verified | Verified (`LIMIT ? OFFSET ?` & `LIMIT -1 OFFSET ?`) |
+| **ORM `Changeset[T]` (`0`, `false`, `""`, `NULL`, `DEFAULT`)** | Verified Live (`TestLiveMySQL84AndMariaDB12_ORMFullWorkflow`) | Verified Live (`TestLiveMySQL84AndMariaDB12_ORMFullWorkflow`) | Verified | Verified |
+| **ORM `OnAfterCommit` & Model `AfterCommit*` Observers** | Verified Live (savepoint-aware; skipped on rollback or `ErrUncertainCommit`) | Verified Live | Verified | Verified (`AfterCommitCreate`/`Update`/`Delete`/`Save` via `RegisterAfterCommit` across `*Tx` & `*NestedTx`) |
+| **ORM `Explain(ctx)`** | Verified (`EXPLAIN <SELECT>`) | Verified (`EXPLAIN <SELECT>`) | Verified (`EXPLAIN <SELECT>`) | Verified (`EXPLAIN <SELECT>`) |
 
 ### Additional Explicit Limitations
 - **Multi-Resultset Stored Procedures**: Queries returning multiple sequential result sets are not mapped into heterogeneous struct slices; execute single-resultset queries per call.

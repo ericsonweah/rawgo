@@ -4,12 +4,12 @@ go 1.27.3
 
 require (
 	github.com/ericsonweah/rawgo/primitives/arnoldi v0.0.0
-	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/mehrotra v0.0.0
 	github.com/ericsonweah/rawgo/primitives/opt v0.0.0
 	github.com/ericsonweah/rawgo/primitives/riccati v0.0.0
-	github.com/ericsonweah/rawgo/primitives/router v0.0.0
-	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
 replace (

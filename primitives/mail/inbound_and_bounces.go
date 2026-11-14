@@ -184,6 +184,16 @@ func walkMIMEPart(dst *ParsedMessage, ctHdr, cteHdr, cdHdr, cidHdr string, body 
 		dst.FeedbackReports = append(dst.FeedbackReports, string(partBytes))
 		return nil
 	}
+	if mediaType == "message/rfc822" || mediaType == "text/rfc822-headers" {
+		hdrBlock, _ := splitRawHeadersAndBody(partBytes)
+		for _, p := range parseRawHeaderLines(hdrBlock) {
+			if strings.EqualFold(p.name, "Message-ID") && dst.InReplyTo == "" {
+				dst.InReplyTo = p.value
+				break
+			}
+		}
+		return nil
+	}
 
 	dispType := ""
 	var dispParams map[string]string
@@ -452,13 +462,19 @@ func ParseBounce(msg *ParsedMessage) (*BounceReport, bool) {
 		if rcpt == "" && msg.From != nil {
 			rcpt = msg.From.Address
 		}
+		origID := firstNonEmptyString(
+			fields["original-message-id"],
+			fields["original-envelope-id"],
+			msg.InReplyTo,
+			fields["original-mail-from"],
+		)
 		return &BounceReport{
 			Kind:              BounceComplaint,
 			FinalRecipient:    rcpt,
 			Action:            "complaint",
 			Status:            "5.7.1",
 			FeedbackType:      fbType,
-			OriginalMessageID: fields["original-mail-from"],
+			OriginalMessageID: origID,
 		}, true
 	}
 
@@ -475,6 +491,11 @@ func ParseBounce(msg *ParsedMessage) (*BounceReport, bool) {
 		if strings.HasPrefix(status, "5.") || action == "failed" && !strings.HasPrefix(status, "4.") {
 			kind = BounceHard
 		}
+		origID := firstNonEmptyString(
+			fields["original-message-id"],
+			fields["original-envelope-id"],
+			msg.InReplyTo,
+		)
 		return &BounceReport{
 			Kind:              kind,
 			FinalRecipient:    finalRcpt,
@@ -482,7 +503,7 @@ func ParseBounce(msg *ParsedMessage) (*BounceReport, bool) {
 			Status:            status,
 			DiagnosticCode:    fields["diagnostic-code"],
 			ReportingMTA:      fields["reporting-mta"],
-			OriginalMessageID: fields["original-envelope-id"],
+			OriginalMessageID: origID,
 		}, true
 	}
 
@@ -536,4 +557,13 @@ func cleanDSNRecipient(val string) string {
 		val = val[semi+1:]
 	}
 	return extractAngleAddr(val)
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }

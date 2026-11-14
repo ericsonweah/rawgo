@@ -1,6 +1,6 @@
 {
   "name": "@rawgo/reactive",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "RawGo Reactive: zero-dependency JavaScript reactivity, MVC, routing, data, rendering, SSR, hydration and optional Live/Studio capabilities",
   "type": "module",
   "sideEffects": true,

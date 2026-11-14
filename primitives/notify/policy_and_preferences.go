@@ -437,25 +437,30 @@ func (f DestinationResolverFunc) ResolveDestinations(ctx context.Context, tenant
 
 // RenderRequest supplies recipient, locale, channel, template, and payload context to a ContentRenderer.
 type RenderRequest struct {
-	TenantID    string            `json:"tenant_id,omitempty"`
-	RecipientID string            `json:"recipient_id"`
-	Channel     string            `json:"channel"`
-	Category    string            `json:"category,omitempty"`
-	Locale      string            `json:"locale,omitempty"`
-	TemplateID  string            `json:"template_id,omitempty"`
-	Title       string            `json:"title"`
-	Body        string            `json:"body"`
-	ActionURL   string            `json:"action_url,omitempty"`
-	Payload     any               `json:"payload,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	TenantID     string            `json:"tenant_id,omitempty"`
+	RecipientID  string            `json:"recipient_id"`
+	Channel      string            `json:"channel"`
+	Category     string            `json:"category,omitempty"`
+	Locale       string            `json:"locale,omitempty"`
+	TemplateID   string            `json:"template_id,omitempty"`
+	Title        string            `json:"title"`
+	Body         string            `json:"body"`
+	MarkdownBody string            `json:"markdown_body,omitempty"`
+	ActionURL    string            `json:"action_url,omitempty"`
+	Payload      any               `json:"payload,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
 }
 
 // RenderedContent is returned by a ContentRenderer.
 type RenderedContent struct {
-	Title     string            `json:"title"`
-	Body      string            `json:"body"`
-	ActionURL string            `json:"action_url,omitempty"`
-	Metadata  map[string]string `json:"metadata,omitempty"`
+	Title                string            `json:"title"`
+	Body                 string            `json:"body"`
+	HTMLBody             string            `json:"html_body,omitempty"`
+	MarkdownBody         string            `json:"markdown_body,omitempty"`
+	ActionURL            string            `json:"action_url,omitempty"`
+	ContentType          string            `json:"content_type,omitempty"`
+	MultipartAlternative bool              `json:"multipart_alternative,omitempty"`
+	Metadata             map[string]string `json:"metadata,omitempty"`
 }
 
 // ContentRenderer renders or localizes notification content for a specific recipient and channel.

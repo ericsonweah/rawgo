@@ -44,6 +44,12 @@ var (
 	ErrStoreLocked = errors.New("store: database directory is already locked by another active writer")
 	// ErrCorruptBackup indicates a backup bundle failed JSON framing or SHA-256 digest verification.
 	ErrCorruptBackup = errors.New("store: backup archive failed SHA-256 integrity verification")
+	// ErrMassAssignmentBlocked indicates FromMap attempted to assign a guarded, unknown, or non-fillable column.
+	ErrMassAssignmentBlocked = errors.New("store: mass assignment blocked for non-fillable or guarded column")
+	// ErrPartialModelWrite indicates Save was called on a model loaded via a partial Select projection.
+	ErrPartialModelWrite = errors.New("store: cannot Save partially projected model loaded via Select; use ApplyPatch or Update")
+	// ErrPartialProjectionWrite is an alias for ErrPartialModelWrite.
+	ErrPartialProjectionWrite = ErrPartialModelWrite
 )
 
 // Record represents a row/document stored in a table. Every record has a string "id" primary key.
@@ -227,9 +233,11 @@ type DB struct {
 	observer          ObserverFunc
 	extraObservers    map[uint64]ObserverFunc
 	nextObserverID    uint64
-	eloquentMu        sync.RWMutex
-	modelObservers    map[reflect.Type][]any
-	globalScopes       map[reflect.Type]map[string]any
+	eloquentMu           sync.RWMutex
+	modelObservers       map[reflect.Type][]any
+	afterCommitObservers map[reflect.Type][]any
+	partialModelIDs      map[string]bool
+	globalScopes         map[reflect.Type]map[string]any
 	globalScopeOrder   map[reflect.Type][]string
 	encryptionKey      []byte
 	keyRing            *StoreKeyRing
@@ -610,10 +618,66 @@ func (tx *Tx) AfterRollback(fn func(ctx context.Context)) {
 	}
 }
 
+type txContextKey struct{}
+
+// WithTxContext returns a child context carrying active transaction tx so nested
+// Model[T](db), WithTx, and WithReadTx calls reuse tx without deadlocking on db.mu.
+func WithTxContext(ctx context.Context, tx *Tx) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, txContextKey{}, tx)
+}
+
+// TxFromContext extracts the active *Tx bound to ctx by WithTx or WithTxContext, or nil if none is active.
+func TxFromContext(ctx context.Context) *Tx {
+	if ctx == nil {
+		return nil
+	}
+	tx, _ := ctx.Value(txContextKey{}).(*Tx)
+	return tx
+}
+
+func runWithBoundTxContext(tx *Tx, callCtx context.Context, fn func(tx *Tx) error) error {
+	prevCtx := tx.ctx
+	merged := callCtx
+	if merged == nil {
+		merged = prevCtx
+	}
+	if merged == nil {
+		merged = context.Background()
+	}
+	if prevCtx != nil {
+		if CurrentTenantID(merged) == "" && CurrentTenantID(prevCtx) != "" {
+			merged = WithTenant(merged, CurrentTenantID(prevCtx))
+		}
+		if !IsRLSBypassed(merged) && IsRLSBypassed(prevCtx) {
+			merged = WithRLSBypass(merged)
+		}
+		if CurrentSubjectID(merged) == "" && CurrentSubjectID(prevCtx) != "" {
+			merged = WithSubject(merged, CurrentSubjectID(prevCtx))
+		}
+	}
+	tx.ctx = WithTxContext(merged, tx)
+	err := fn(tx)
+	tx.ctx = prevCtx
+	return err
+}
+
 // WithReadTx executes fn within an isolated read-only snapshot transaction.
+// If ctx already carries an active transaction belonging to db, WithReadTx reuses it directly without re-locking db.mu.
 func (db *DB) WithReadTx(ctx context.Context, fn func(tx *Tx) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if activeTx := TxFromContext(ctx); activeTx != nil && activeTx.db == db {
+		return runWithBoundTxContext(activeTx, ctx, fn)
 	}
 	db.mu.RLock()
 	if db.closed {
@@ -621,22 +685,33 @@ func (db *DB) WithReadTx(ctx context.Context, fn func(tx *Tx) error) error {
 		return ErrClosed
 	}
 	tx := &Tx{
-		ctx:      ctx,
 		db:       db,
 		readOnly: true,
 		tables:   db.tables,
 	}
+	tx.ctx = WithTxContext(ctx, tx)
 	err := fn(tx)
 	db.mu.RUnlock()
 	return err
 }
 
 // WithTx executes fn within an atomic read-write ACID transaction.
+// If ctx already carries an active read-write transaction belonging to db, WithTx reuses it directly
+// so nested writes inside hooks and observers participate atomically in the outer transaction without deadlocking.
 // If fn returns an error or ctx is cancelled, all changes are discarded and AfterRollback hooks run.
 // When committed, AfterCommit hooks run after the WAL frame is durably synced and the write lock is released.
 func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if activeTx := TxFromContext(ctx); activeTx != nil && activeTx.db == db {
+		if activeTx.readOnly {
+			return ErrReadOnlyTx
+		}
+		return runWithBoundTxContext(activeTx, ctx, fn)
 	}
 	start := time.Now()
 	var commitHooks []func(context.Context)
@@ -660,12 +735,12 @@ func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 			staged[k] = v.clone()
 		}
 		tx := &Tx{
-			ctx:      ctx,
 			db:       db,
 			readOnly: false,
 			tables:   staged,
 			dirty:    make(map[string]bool),
 		}
+		tx.ctx = WithTxContext(ctx, tx)
 
 		if err := fn(tx); err != nil {
 			rollbackHooks = tx.afterRollback
@@ -1186,15 +1261,18 @@ type eqFilter struct {
 	plainVal string
 }
 
-// QueryBuilder provides a fluent, index-aware query and pagination builder over a table within a Tx.
+// QueryBuilder provides a fluent, copy-on-write, index-aware query and pagination builder over a table within a Tx.
 type QueryBuilder struct {
-	tx        *Tx
-	table     string
-	eqFilters []eqFilter
-	predicates []func(Record) bool
-	orderCol  string
-	orderDesc bool
-	limit     int
+	tx            *Tx
+	table         string
+	eqFilters     []eqFilter
+	predicates    []func(Record) bool
+	orderCol      string
+	orderDesc     bool
+	limit         int
+	offset        int
+	selectCols    []string
+	mutateInPlace bool
 }
 
 // Query starts a fluent QueryBuilder on table within tx.
@@ -1205,32 +1283,117 @@ func (tx *Tx) Query(table string) *QueryBuilder {
 	}
 }
 
+// Clone returns an isolated shallow copy of qb with independent filter and projection slices.
+func (qb *QueryBuilder) Clone() *QueryBuilder {
+	if qb == nil {
+		return nil
+	}
+	cp := *qb
+	cp.mutateInPlace = false
+	if len(qb.eqFilters) > 0 {
+		cp.eqFilters = append([]eqFilter(nil), qb.eqFilters...)
+	} else {
+		cp.eqFilters = nil
+	}
+	if len(qb.predicates) > 0 {
+		cp.predicates = append([]func(Record) bool(nil), qb.predicates...)
+	} else {
+		cp.predicates = nil
+	}
+	if len(qb.selectCols) > 0 {
+		cp.selectCols = append([]string(nil), qb.selectCols...)
+	} else {
+		cp.selectCols = nil
+	}
+	return &cp
+}
+
+func (qb *QueryBuilder) cow() *QueryBuilder {
+	if qb == nil {
+		return nil
+	}
+	if qb.mutateInPlace {
+		return qb
+	}
+	return qb.Clone()
+}
+
 // WhereEq filters records where column equals value. If column is indexed (Index: true or Unique: true),
 // the first indexed WhereEq filter uses the O(1) secondary index automatically.
 func (qb *QueryBuilder) WhereEq(column, value string) *QueryBuilder {
-	qb.eqFilters = append(qb.eqFilters, eqFilter{column: column, value: value})
-	return qb
+	next := qb.cow()
+	next.eqFilters = append(next.eqFilters, eqFilter{column: column, value: value})
+	return next
 }
 
 // Where appends a custom predicate filter.
 func (qb *QueryBuilder) Where(fn func(Record) bool) *QueryBuilder {
+	next := qb.cow()
 	if fn != nil {
-		qb.predicates = append(qb.predicates, fn)
+		next.predicates = append(next.predicates, fn)
 	}
-	return qb
+	return next
 }
 
 // OrderBy specifies the sort column and direction (with deterministic "id" tie-breaking).
 func (qb *QueryBuilder) OrderBy(column string, desc bool) *QueryBuilder {
-	qb.orderCol = column
-	qb.orderDesc = desc
-	return qb
+	next := qb.cow()
+	next.orderCol = column
+	next.orderDesc = desc
+	return next
 }
 
 // Limit caps the maximum number of records returned by All().
 func (qb *QueryBuilder) Limit(n int) *QueryBuilder {
-	qb.limit = n
-	return qb
+	next := qb.cow()
+	next.limit = n
+	return next
+}
+
+// Offset skips the first n matching records returned by All().
+func (qb *QueryBuilder) Offset(n int) *QueryBuilder {
+	next := qb.cow()
+	next.offset = n
+	return next
+}
+
+// Select restricts returned records to the specified columns (always retaining primary key "id").
+func (qb *QueryBuilder) Select(columns ...string) *QueryBuilder {
+	next := qb.cow()
+	var cols []string
+	for _, raw := range columns {
+		for _, part := range strings.Split(raw, ",") {
+			if clean := strings.TrimSpace(part); clean != "" {
+				cols = append(cols, clean)
+			}
+		}
+	}
+	next.selectCols = cols
+	return next
+}
+
+func projectRecordColumns(rec Record, cols []string, pkCol string) Record {
+	if rec == nil || len(cols) == 0 {
+		return rec.Clone()
+	}
+	for _, c := range cols {
+		if c == "*" {
+			return rec.Clone()
+		}
+	}
+	if pkCol == "" {
+		pkCol = "id"
+	}
+	out := make(Record, len(cols)+1)
+	if idVal, ok := rec[pkCol]; ok {
+		out[pkCol] = cloneValue(idVal)
+	}
+	for _, c := range cols {
+		if val, ok := rec[c]; ok {
+			out[c] = cloneValue(val)
+		}
+	}
+	return out
 }
 
 func (qb *QueryBuilder) evaluateAll() ([]Record, error) {
@@ -1248,6 +1411,13 @@ func (qb *QueryBuilder) evaluateAll() ([]Record, error) {
 	var candidates []Record
 	usedIndexIdx := -1
 	for i, eq := range qb.eqFilters {
+		if eq.column == "id" {
+			usedIndexIdx = i
+			if rec, exists := td.Records[eq.value]; exists {
+				candidates = []Record{rec}
+			}
+			break
+		}
 		if colIdx, isIndexed := td.indexes[eq.column]; isIndexed {
 			usedIndexIdx = i
 			idSet := colIdx[eq.value]
@@ -1315,14 +1485,25 @@ func (qb *QueryBuilder) evaluateAll() ([]Record, error) {
 	return out, nil
 }
 
-// All executes the query and returns all matching records (capped at Limit if set).
+// All executes the query and returns all matching records (applying Offset, Limit, and Select if set).
 func (qb *QueryBuilder) All() ([]Record, error) {
 	out, err := qb.evaluateAll()
 	if err != nil {
 		return nil, err
 	}
+	if qb.offset > 0 {
+		if qb.offset >= len(out) {
+			return []Record{}, nil
+		}
+		out = out[qb.offset:]
+	}
 	if qb.limit > 0 && len(out) > qb.limit {
 		out = out[:qb.limit]
+	}
+	if len(qb.selectCols) > 0 {
+		for i := range out {
+			out[i] = projectRecordColumns(out[i], qb.selectCols, "id")
+		}
 	}
 	return out, nil
 }

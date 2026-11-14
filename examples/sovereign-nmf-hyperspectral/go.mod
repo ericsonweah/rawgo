@@ -4,12 +4,12 @@ go 1.27
 
 require (
 	github.com/ericsonweah/rawgo/primitives/gp v0.0.0
-	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/nmf v0.0.0
 	github.com/ericsonweah/rawgo/primitives/nystrom v0.0.0
-	github.com/ericsonweah/rawgo/primitives/router v0.0.0
-	github.com/ericsonweah/rawgo/primitives/tensor v0.0.0
-	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
+	github.com/ericsonweah/rawgo/primitives/tensor v0.2.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
 replace (

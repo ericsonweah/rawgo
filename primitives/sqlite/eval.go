@@ -14,9 +14,9 @@ import (
 
 // NamedParam binds a positional (1-based) and/or named SQL parameter.
 type NamedParam struct {
-	Name  string
+	Name    string
 	Ordinal int
-	Val   Value
+	Val     Value
 }
 
 type tableBinding struct {
@@ -56,10 +56,10 @@ type evalContext struct {
 	bindings   []tableBinding
 	row        *evalRow
 	groupRows  []*evalRow
-	excluded   map[string]Value          // lowercase col -> Value for ON CONFLICT DO UPDATE
-	aliases    map[string]Value          // lowercase SELECT alias -> Value for HAVING / ORDER BY
+	excluded   map[string]Value            // lowercase col -> Value for ON CONFLICT DO UPDATE
+	aliases    map[string]Value            // lowercase SELECT alias -> Value for HAVING / ORDER BY
 	cteScope   map[string]*materializedCTE // lowercase CTE name -> materialized rows
-	windowVals map[*WindowExpr]Value     // precomputed window function values for current row
+	windowVals map[*WindowExpr]Value       // precomputed window function values for current row
 }
 
 func isAggregateFuncName(up string) bool {

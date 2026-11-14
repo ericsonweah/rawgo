@@ -3,17 +3,17 @@ module github.com/ericsonweah/rawgo/examples/sovereign-exchange
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/auth v0.3.0
+	github.com/ericsonweah/rawgo/primitives/auth v0.4.0
 	github.com/ericsonweah/rawgo/primitives/bft v0.1.0
 	github.com/ericsonweah/rawgo/primitives/compliance v0.1.0
 	github.com/ericsonweah/rawgo/primitives/disruptor v0.1.0
 	github.com/ericsonweah/rawgo/primitives/geodb v0.1.0
 	github.com/ericsonweah/rawgo/primitives/iam v0.1.0
-	github.com/ericsonweah/rawgo/primitives/ledger v0.1.0
+	github.com/ericsonweah/rawgo/primitives/ledger v0.2.0
 	github.com/ericsonweah/rawgo/primitives/mpc v0.1.0
 	github.com/ericsonweah/rawgo/primitives/nexosjs v0.1.0
 	github.com/ericsonweah/rawgo/primitives/schemareg v0.1.0
-	github.com/ericsonweah/rawgo/primitives/telemetry v0.1.0
+	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.0
 	github.com/ericsonweah/rawgo/primitives/vault v0.1.0
 	github.com/ericsonweah/rawgo/primitives/waf v0.1.0
 	github.com/ericsonweah/rawgo/primitives/zkp v0.1.0

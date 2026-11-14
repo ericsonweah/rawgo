@@ -22,6 +22,7 @@ type OutboxItem struct {
 	Component    string         `json:"component,omitempty"`
 	Action       string         `json:"action"`
 	BaseRevision uint64         `json:"baseRevision,omitempty"`
+	Snapshot     string         `json:"snapshot,omitempty"`
 	Params       map[string]any `json:"params,omitempty"`
 	QueuedAtMs   int64          `json:"queuedAtMs,omitempty"`
 }
@@ -31,8 +32,10 @@ type OutboxItemResult struct {
 	ActionID  string            `json:"actionId"`
 	ID        string            `json:"id"`
 	Action    string            `json:"action"`
-	Status    string            `json:"status"` // "applied", "duplicate_ignored", "validation_failed", "error"
+	Status    string            `json:"status"` // "ok" / "applied", "duplicate_ignored", "error"
 	Revision  uint64            `json:"revision"`
+	HTML      string            `json:"html,omitempty"`
+	Snapshot  string            `json:"snapshot,omitempty"`
 	Errors    map[string]string `json:"errors,omitempty"`
 	Error     string            `json:"error,omitempty"`
 	ErrorCode string            `json:"errorCode,omitempty"`
@@ -75,8 +78,13 @@ func (e *Engine) executeSessionOutboxSync(sess *clientSession, items []OutboxIte
 			Action:    item.Action,
 			ActionID:  actID,
 			Revision:  item.BaseRevision,
+			Snapshot:  item.Snapshot,
 			Params:    item.Params,
 		})
+		if len(resEnvs) == 0 {
+			// Connection closed by AfterActionCommit post-commit hook before ACK
+			return nil
+		}
 
 		itemRes := OutboxItemResult{
 			ActionID: actID,
@@ -91,9 +99,19 @@ func (e *Engine) executeSessionOutboxSync(sess *clientSession, items []OutboxIte
 				}
 				patchesByComp[compID] = env
 				itemRes.Revision = env.Revision
+				itemRes.HTML = env.HTML
+				itemRes.Snapshot = env.Snapshot
 			}
 			if env.Type == "ack" {
-				itemRes.Revision = env.Revision
+				if env.Revision > 0 {
+					itemRes.Revision = env.Revision
+				}
+				if env.HTML != "" {
+					itemRes.HTML = env.HTML
+				}
+				if env.Snapshot != "" {
+					itemRes.Snapshot = env.Snapshot
+				}
 				switch env.Status {
 				case "ok":
 					itemRes.Status = "applied"
@@ -124,6 +142,34 @@ func (e *Engine) executeSessionOutboxSync(sess *clientSession, items []OutboxIte
 	return out
 }
 
+func (e *Engine) resolveActiveSessionSnapshot(p Principal, compID string) string {
+	if compID == "" || p.SessionID == "" {
+		return ""
+	}
+	e.sessMu.RLock()
+	var candidates []*clientSession
+	for _, s := range e.sessions {
+		if s.principal.SessionID == p.SessionID {
+			candidates = append(candidates, s)
+		}
+	}
+	e.sessMu.RUnlock()
+	for _, s := range candidates {
+		s.mu.RLock()
+		inst := s.components[compID]
+		s.mu.RUnlock()
+		if inst != nil {
+			inst.mu.Lock()
+			snap := inst.lastSnap
+			inst.mu.Unlock()
+			if snap != "" {
+				return snap
+			}
+		}
+	}
+	return ""
+}
+
 func (e *Engine) handleHTTPOutbox(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -136,6 +182,8 @@ func (e *Engine) handleHTTPOutbox(w http.ResponseWriter, r *http.Request) {
 	}
 	p := e.ResolvePrincipal(w, r)
 	if err := e.validatePrincipalSession(r.Context(), p); err != nil {
+		e.sessionExpiredTotal.Add(1)
+		e.recordSecurityReject("http_outbox_session_expired", err, r)
 		code, msg := SanitizeError(ErrSessionExpired)
 		writeJSONEnvelope(w, http.StatusUnauthorized, Envelope{
 			Version:   ProtocolVersion,
@@ -146,9 +194,24 @@ func (e *Engine) handleHTTPOutbox(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	allowed, _ := e.limiter.Allow(p.SessionID, e.now())
+	if !allowed {
+		e.rateLimitedCount.Add(1)
+		code, msg := SanitizeError(ErrRateLimited)
+		writeJSONEnvelope(w, http.StatusTooManyRequests, Envelope{
+			Version:   ProtocolVersion,
+			Type:      "outbox_ack",
+			Status:    "error",
+			ErrorCode: code,
+			Error:     msg,
+		})
+		return
+	}
 	var req struct {
-		CSRF  string       `json:"csrf"`
-		Items []OutboxItem `json:"items"`
+		CSRF      string            `json:"csrf"`
+		Items     []OutboxItem      `json:"items"`
+		Outbox    []OutboxItem      `json:"outbox"`
+		Snapshots map[string]string `json:"snapshots"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, e.cfg.MaxMessageBytes)).Decode(&req); err != nil {
 		http.Error(w, "invalid outbox JSON payload", http.StatusBadRequest)
@@ -163,10 +226,135 @@ func (e *Engine) handleHTTPOutbox(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid csrf token", http.StatusForbidden)
 		return
 	}
+
+	items := req.Items
+	if len(items) == 0 && len(req.Outbox) > 0 {
+		items = req.Outbox
+	}
+
+	results := make([]OutboxItemResult, 0, len(items))
+	latestSnapshots := make(map[string]string, len(req.Snapshots))
+	for k, v := range req.Snapshots {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			latestSnapshots[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+
+	for _, item := range items {
+		compID := strings.TrimSpace(item.ComponentID)
+		actID := strings.TrimSpace(item.ActionID)
+		if compID == "" || strings.TrimSpace(item.Action) == "" {
+			results = append(results, OutboxItemResult{
+				ActionID:  actID,
+				ID:        compID,
+				Action:    item.Action,
+				Status:    "error",
+				ErrorCode: "bad_request",
+				Error:     "Component ID and action name are required.",
+			})
+			continue
+		}
+
+		snap := strings.TrimSpace(item.Snapshot)
+		if latest, ok := latestSnapshots[compID]; ok && latest != "" {
+			snap = latest
+		}
+		if snap == "" {
+			snap = e.resolveActiveSessionSnapshot(p, compID)
+		}
+
+		resEnvs := e.executeStatelessHTTPAction(r.Context(), p, Envelope{
+			Version:   ProtocolVersion,
+			Type:      "action",
+			ID:        compID,
+			Component: strings.TrimSpace(item.Component),
+			Action:    strings.TrimSpace(item.Action),
+			ActionID:  actID,
+			Revision:  item.BaseRevision,
+			Snapshot:  snap,
+			Params:    item.Params,
+		})
+		if len(resEnvs) == 0 {
+			// Post-commit disconnect simulated via AfterActionCommit before client receives ACK.
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, hErr := hj.Hijack(); hErr == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+
+		itemRes := OutboxItemResult{
+			ActionID: actID,
+			ID:       compID,
+			Action:   item.Action,
+			Status:   "ok",
+		}
+		for _, env := range resEnvs {
+			if env.Type == "patch" {
+				itemRes.Revision = env.Revision
+				itemRes.HTML = env.HTML
+				itemRes.Snapshot = env.Snapshot
+			}
+			if env.Type == "ack" {
+				if env.Revision > 0 {
+					itemRes.Revision = env.Revision
+				}
+				if env.HTML != "" {
+					itemRes.HTML = env.HTML
+				}
+				if env.Snapshot != "" {
+					itemRes.Snapshot = env.Snapshot
+				}
+				switch env.Status {
+				case "ok":
+					itemRes.Status = "ok"
+					if itemRes.Snapshot != "" {
+						latestSnapshots[compID] = itemRes.Snapshot
+					}
+				case "duplicate_ignored":
+					itemRes.Status = "duplicate_ignored"
+					if itemRes.Snapshot != "" {
+						latestSnapshots[compID] = itemRes.Snapshot
+					}
+				case "validation_failed":
+					itemRes.Status = "error"
+					itemRes.ErrorCode = env.ErrorCode
+					if itemRes.ErrorCode == "" {
+						itemRes.ErrorCode = "validation_failed"
+					}
+					itemRes.Errors = env.Errors
+					itemRes.Error = env.Error
+					if itemRes.Error == "" {
+						itemRes.Error = "Validation failed."
+					}
+				default:
+					itemRes.Status = "error"
+					itemRes.ErrorCode = env.ErrorCode
+					itemRes.Errors = env.Errors
+					itemRes.Error = env.Error
+					if itemRes.ErrorCode == "revision_conflict" && itemRes.Snapshot != "" {
+						latestSnapshots[compID] = itemRes.Snapshot
+					}
+				}
+			}
+		}
+		results = append(results, itemRes)
+	}
+
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok":       true,
-		"received": len(req.Items),
+		"v":             ProtocolVersion,
+		"type":          "outbox_ack",
+		"ok":            true,
+		"status":        "ok",
+		"received":      len(items),
+		"sequence":      e.seqCounter.Add(1),
+		"results":       results,
+		"outboxResults": results,
 	})
 }
 

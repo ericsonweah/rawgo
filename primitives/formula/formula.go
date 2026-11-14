@@ -14,6 +14,7 @@ import (
 var (
 	ErrCircularReference = errors.New("formula: circular reference detected in dependency DAG")
 	ErrSyntax            = errors.New("formula: invalid expression syntax")
+	ErrDivisionByZero    = errors.New("formula: division by zero")
 )
 
 // CellDelta describes a reactive cell update emitted after incremental topological evaluation.
@@ -95,6 +96,11 @@ func (s *Sheet) SetFormula(cell string, expr string) ([]CellDelta, error) {
 		s.mu.Unlock()
 		return nil, ErrCircularReference
 	}
+	val, err := s.evalExprLocked(clean)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	s.clearDepsLocked(cell)
 	n := s.ensureCellLocked(cell)
 	n.formula = "=" + clean
@@ -104,12 +110,6 @@ func (s *Sheet) SetFormula(cell string, expr string) ([]CellDelta, error) {
 			s.dependents[dep] = make(map[string]struct{})
 		}
 		s.dependents[dep][cell] = struct{}{}
-	}
-
-	val, err := s.evalExprLocked(clean)
-	if err != nil {
-		s.mu.Unlock()
-		return nil, err
 	}
 	n.val = val
 	deltas, err := s.recomputeDownstreamLocked(cell)
@@ -501,10 +501,9 @@ func (p *exprParser) parseMultiplicative() (float64, error) {
 			left *= right
 		} else {
 			if right == 0 {
-				left = 0
-			} else {
-				left /= right
+				return 0, ErrDivisionByZero
 			}
+			left /= right
 		}
 		p.skipSpaces()
 	}
@@ -680,6 +679,9 @@ func (p *exprParser) evalFunction(fn string) (float64, error) {
 			return 0, ErrSyntax
 		}
 		rate, nper, pv := args[0], args[1], args[2]
+		if nper == 0 {
+			return 0, ErrDivisionByZero
+		}
 		if rate == 0 {
 			return -pv / nper, nil
 		}

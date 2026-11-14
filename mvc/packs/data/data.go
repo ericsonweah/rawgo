@@ -27,6 +27,7 @@ type Pack struct {
 	opts       Options
 	SQLitePath string
 	SQLiteDB   *sql.DB
+	RawSQL     *rawsql.DB
 	Search     *search.Engine
 }
 
@@ -63,8 +64,14 @@ func (p *Pack) Attach(app *core.App) error {
 	if err != nil {
 		return err
 	}
+	rawSQLDB, err := rawsql.OpenDB(db, rawsql.SQLite)
+	if err != nil {
+		_ = db.Close()
+		return err
+	}
 	p.SQLitePath = dbFile
 	p.SQLiteDB = db
+	p.RawSQL = rawSQLDB
 
 	var sOpts search.Options
 	if p.opts.SearchOpts != nil {

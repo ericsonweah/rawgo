@@ -1,7 +1,6 @@
 package view
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,13 +23,15 @@ type bladeMacro struct {
 }
 
 type bladeRenderEnv struct {
-	engine      *Engine
-	sections    map[string]string
-	stacks      map[string][]string
-	onceSet     map[string]bool
-	macros      map[string]bladeMacro
-	fragments   map[string]string
-	extendsName string
+	engine         *Engine
+	sections       map[string]string
+	stacks         map[string][]string
+	onceSet        map[string]bool
+	macros         map[string]bladeMacro
+	fragments      map[string]string
+	extendsName    string
+	markdownEscMap map[string]string
+	markdownEscSeq int
 }
 
 type bladeScope struct {
@@ -328,6 +329,27 @@ func (env *bladeRenderEnv) evalNode(node *BladeNode, scope *bladeScope, buf *str
 		if err != nil {
 			return nil
 		}
+		if env.markdownEscMap != nil {
+			escaped := bladeEscapeString(val)
+			if escaped != "" {
+				tok := fmt.Sprintf("%s%d\x00", bladeEscSentinelPrefix, env.markdownEscSeq)
+				env.markdownEscSeq++
+				env.markdownEscMap[tok] = escaped
+				buf.WriteString(tok)
+			}
+			return nil
+		}
+		if isInsideScriptBody(buf.String()) {
+			switch v := val.(type) {
+			case SafeHTML:
+				buf.WriteString(string(v))
+			case template.HTML:
+				buf.WriteString(string(v))
+			default:
+				buf.WriteString(bladeSafeJSON(val))
+			}
+			return nil
+		}
 		buf.WriteString(bladeEscapeString(val))
 		return nil
 
@@ -379,12 +401,87 @@ func (env *bladeRenderEnv) evalComponentNode(node *BladeNode, scope *bladeScope,
 	if err := env.evalNodes(defaultChildren, scope, &defaultBuf); err != nil {
 		return err
 	}
-	rendered, err := env.renderComponent(node.Name, propsMap, slots, strings.TrimSpace(defaultBuf.String()), scope)
+	defaultSlot := strings.TrimSpace(defaultBuf.String())
+	cleanCompName := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(node.Name), "x-"), "x:")
+	if cleanCompName == "markdown" {
+		defaultSlot = defaultBuf.String()
+	}
+	rendered, err := env.renderComponent(node.Name, propsMap, slots, defaultSlot, scope)
 	if err != nil {
 		return err
 	}
 	buf.WriteString(rendered)
 	return nil
+}
+
+// isInsideScriptBody reports whether written HTML ends inside an open <script ...> element body
+// (after the opening <script ...>'s '>' and before its closing '</script>'), excluding <script> attributes.
+func isInsideScriptBody(written string) bool {
+	if len(written) < 8 {
+		return false
+	}
+	lower := strings.ToLower(written)
+	searchPos := len(lower)
+	for searchPos > 0 {
+		idx := strings.LastIndex(lower[:searchPos], "<script")
+		if idx == -1 {
+			return false
+		}
+		afterName := idx + len("<script")
+		if afterName < len(lower) {
+			ch := lower[afterName]
+			if ch != '>' && ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' && ch != '/' {
+				searchPos = idx
+				continue
+			}
+		}
+		// Scan forward from afterName to find closing '>' of <script ...> respecting quotes
+		var quote byte
+		gtIdx := -1
+		for i := afterName; i < len(written); i++ {
+			c := written[i]
+			if quote != 0 {
+				if c == '\\' && i+1 < len(written) {
+					i++
+					continue
+				}
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			if c == '"' || c == '\'' {
+				quote = c
+				continue
+			}
+			if c == '>' {
+				gtIdx = i
+				break
+			}
+		}
+		if gtIdx == -1 {
+			// Still inside <script ...> opening tag attributes
+			return false
+		}
+		// Self-closing <script ... />
+		prev := gtIdx - 1
+		for prev > idx && (written[prev] == ' ' || written[prev] == '\t' || written[prev] == '\n' || written[prev] == '\r') {
+			prev--
+		}
+		if prev >= idx && written[prev] == '/' {
+			return false
+		}
+		// Check if closed by </script after gtIdx
+		closeIdx := strings.Index(lower[gtIdx+1:], "</script")
+		if closeIdx != -1 {
+			afterClose := gtIdx + 1 + closeIdx + len("</script")
+			if afterClose >= len(lower) || lower[afterClose] == '>' || lower[afterClose] == ' ' || lower[afterClose] == '\t' || lower[afterClose] == '\n' || lower[afterClose] == '\r' {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func (env *bladeRenderEnv) parseComponentAttrs(attrs string, scope *bladeScope) map[string]any {
@@ -505,6 +602,28 @@ func (env *bladeRenderEnv) renderComponent(rawName string, props map[string]any,
 			return env.engine.RenderDevToolbar(props), nil
 		}
 		return "", nil
+	}
+	if cleanName == "markdown" {
+		hasCustomMarkdownComp := false
+		if env.engine != nil {
+			if _, ok := env.engine.lookupBladeView("components/markdown"); ok {
+				hasCustomMarkdownComp = true
+			}
+		}
+		if !hasCustomMarkdownComp {
+			trusted := parseMarkdownBoolProp(props["trusted"])
+			plain := parseMarkdownBoolProp(props["plain"])
+			if strings.TrimSpace(defaultSlot) == "" {
+				if contentProp, hasContent := props["content"]; hasContent && contentProp != nil {
+					contentStr := formatPortableString(contentProp)
+					if plain {
+						return bladeEscapeString(RenderMarkdownText(contentStr)), nil
+					}
+					return RenderMarkdownHTML(contentStr, MarkdownOptions{Trusted: trusted})
+				}
+			}
+			return env.renderBladeMarkdownBody(defaultSlot, trusted, plain, parentScope)
+		}
 	}
 	slashName := strings.ReplaceAll(strings.ReplaceAll(cleanName, ".", "/"), ":", "/")
 	bareName := strings.TrimPrefix(slashName, "components/")
@@ -1162,6 +1281,47 @@ func (env *bladeRenderEnv) evalDirectiveNode(node *BladeNode, scope *bladeScope,
 		buf.WriteString("<pre><code>" + bladeEscapeString(raw.String()) + "</code></pre>")
 		return nil
 
+	case "markdown":
+		if node.HasArgs && len(node.Children) == 0 && node.Closer == "" {
+			parts := splitTopLevelCSV(node.Args)
+			if len(parts) == 0 {
+				return nil
+			}
+			val, _ := env.evalExpr(parts[0], scope)
+			trusted := false
+			if len(parts) >= 2 {
+				tv, _ := env.evalExpr(parts[1], scope)
+				trusted = parseMarkdownBoolProp(tv)
+			}
+			rendered, err := RenderMarkdownHTML(formatPortableString(val), MarkdownOptions{Trusted: trusted})
+			if err != nil {
+				return err
+			}
+			buf.WriteString(rendered)
+			return nil
+		}
+		trusted := false
+		plain := false
+		if node.HasArgs && strings.TrimSpace(node.Args) != "" {
+			argVal, _ := env.evalExpr(node.Args, scope)
+			if mp, ok := argVal.(map[string]any); ok {
+				trusted = parseMarkdownBoolProp(mp["trusted"])
+				plain = parseMarkdownBoolProp(mp["plain"])
+			} else {
+				trusted = parseMarkdownBoolProp(argVal)
+			}
+		}
+		var raw strings.Builder
+		for _, child := range node.Children {
+			raw.WriteString(child.Value)
+		}
+		rendered, err := env.renderBladeMarkdownBody(raw.String(), trusted, plain, scope)
+		if err != nil {
+			return err
+		}
+		buf.WriteString(rendered)
+		return nil
+
 	case "php", "do":
 		if node.HasArgs && strings.TrimSpace(node.Args) != "" {
 			_, _ = env.evalStatements(node.Args, scope)
@@ -1639,7 +1799,7 @@ func (env *bladeRenderEnv) evalFor(node *BladeNode, scope *bladeScope, buf *stri
 		return nil
 	}
 	forScope := newBladeScope(scope, nil)
-	_, _ = env.evalExpr(strings.TrimSpace(parts[0]), forScope)
+	_, _ = env.evalStmt(strings.TrimSpace(parts[0]), forScope)
 	maxIter := 10000
 	for i := 0; i < maxIter; i++ {
 		condVal, _ := env.evalExpr(strings.TrimSpace(parts[1]), forScope)
@@ -1653,9 +1813,58 @@ func (env *bladeRenderEnv) evalFor(node *BladeNode, scope *bladeScope, buf *stri
 		if err != nil && !errors.Is(err, errBladeContinue) {
 			return err
 		}
-		_, _ = env.evalExpr(strings.TrimSpace(parts[2]), forScope)
+		_, _ = env.evalStmt(strings.TrimSpace(parts[2]), forScope)
 	}
 	return nil
+}
+
+func parseMarkdownBoolProp(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch b := v.(type) {
+	case bool:
+		return b
+	case string:
+		s := strings.ToLower(strings.TrimSpace(b))
+		if s == "" || s == "false" || s == "0" || s == "no" || s == "off" {
+			return false
+		}
+		return true
+	}
+	return bladeIsTruthy(v)
+}
+
+func (env *bladeRenderEnv) renderBladeMarkdownBody(rawBody string, trusted bool, plain bool, scope *bladeScope) (string, error) {
+	dedented := dedentMarkdownBlock(rawBody)
+	if strings.TrimSpace(dedented) == "" {
+		return "", nil
+	}
+	masked, codeGuards := protectMarkdownCodeForBlade(dedented)
+	tokens := NewBladeLexer(masked).Tokenize()
+	ast := NewBladeParser(tokens).Parse()
+
+	prevEscMap := env.markdownEscMap
+	escMap := make(map[string]string)
+	env.markdownEscMap = escMap
+	var mdBuf strings.Builder
+	evalErr := env.evalNodes(ast.Children, scope, &mdBuf)
+	env.markdownEscMap = prevEscMap
+	if evalErr != nil {
+		return "", evalErr
+	}
+
+	restored := restoreMarkdownCodeGuards(mdBuf.String(), codeGuards)
+	if plain {
+		doc := parseMarkdownWithPlaceholders(restored, escMap)
+		var txtBuf strings.Builder
+		renderBlocksText(&txtBuf, doc.Blocks)
+		return bladeEscapeString(strings.TrimSpace(txtBuf.String())), nil
+	}
+	return RenderMarkdownHTML(restored, MarkdownOptions{
+		Trusted:      trusted,
+		bladeEscaped: escMap,
+	})
 }
 
 func (env *bladeRenderEnv) evalCallDirective(args string, scope *bladeScope) (string, error) {
@@ -1705,7 +1914,7 @@ func (env *bladeRenderEnv) evalStatements(code string, scope *bladeScope) (any, 
 		if s == "" {
 			continue
 		}
-		last, _ = env.evalExpr(s, scope)
+		last, _ = env.evalStmt(s, scope)
 	}
 	return last, nil
 }
@@ -1793,266 +2002,30 @@ func (env *bladeRenderEnv) oldValue(field, fallback string, scope *bladeScope) s
 	return fallback
 }
 
-// evalExpr evaluates a Blade/JS/Go template expression against scope.
+// evalExpr evaluates a portable Blade expression against scope using the recursive-descent AST parser.
 func (env *bladeRenderEnv) evalExpr(raw string, scope *bladeScope) (any, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return nil, nil
 	}
+	node, err := ParseBladeExpression(s)
+	if err != nil {
+		return nil, err
+	}
+	return env.evalASTNode(node, scope)
+}
 
-	// Strip outer balanced parentheses
-	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
-		inner, endPos := readBalancedParens(s, 0)
-		if endPos == len(s) {
-			s = strings.TrimSpace(inner)
-		} else {
-			break
-		}
-	}
-
-	// 1. Increment / Decrement: $i++, i++, ++$i, $i--
-	if strings.HasSuffix(s, "++") || strings.HasSuffix(s, "--") {
-		isInc := strings.HasSuffix(s, "++")
-		varName := strings.TrimSpace(s[:len(s)-2])
-		cur, _ := env.evalExpr(varName, scope)
-		next := bladeToFloat(cur) + 1
-		if !isInc {
-			next = bladeToFloat(cur) - 1
-		}
-		if float64(int64(next)) == next {
-			scope.setLocal(varName, int(next))
-		} else {
-			scope.setLocal(varName, next)
-		}
-		return cur, nil
-	}
-	if strings.HasPrefix(s, "++") || strings.HasPrefix(s, "--") {
-		isInc := strings.HasPrefix(s, "++")
-		varName := strings.TrimSpace(s[2:])
-		cur, _ := env.evalExpr(varName, scope)
-		next := bladeToFloat(cur) + 1
-		if !isInc {
-			next = bladeToFloat(cur) - 1
-		}
-		var res any = next
-		if float64(int64(next)) == next {
-			res = int(next)
-		}
-		scope.setLocal(varName, res)
-		return res, nil
-	}
-
-	// 2. Variable assignment: $x = expr or let x = expr
-	if assignIdx := findTopLevelAssignment(s); assignIdx != -1 {
-		lhs := strings.TrimSpace(s[:assignIdx])
-		for _, kw := range []string{"let ", "const ", "var "} {
-			if strings.HasPrefix(lhs, kw) {
-				lhs = strings.TrimSpace(strings.TrimPrefix(lhs, kw))
-			}
-		}
-		rhs := strings.TrimSpace(s[assignIdx+1:])
-		val, err := env.evalExpr(rhs, scope)
-		if err != nil {
-			return nil, err
-		}
-		scope.setLocal(lhs, val)
-		return val, nil
-	}
-
-	// 3. Ternary & Elvis: cond ? a : b or a ?: b
-	if qIdx := findTopLevelOperator(s, "?"); qIdx != -1 {
-		// Make sure it's not ?? or ?.
-		if (qIdx+1 >= len(s) || (s[qIdx+1] != '?' && s[qIdx+1] != '.')) && (qIdx == 0 || s[qIdx-1] != '?') {
-			condStr := strings.TrimSpace(s[:qIdx])
-			rest := strings.TrimSpace(s[qIdx+1:])
-			if strings.HasPrefix(rest, ":") {
-				// Elvis operator: a ?: b
-				lhsVal, _ := env.evalExpr(condStr, scope)
-				if bladeIsTruthy(lhsVal) {
-					return lhsVal, nil
-				}
-				return env.evalExpr(strings.TrimSpace(rest[1:]), scope)
-			}
-			cIdx := findTopLevelColon(rest)
-			if cIdx != -1 {
-				condVal, _ := env.evalExpr(condStr, scope)
-				if bladeIsTruthy(condVal) {
-					return env.evalExpr(rest[:cIdx], scope)
-				}
-				return env.evalExpr(rest[cIdx+1:], scope)
-			}
-		}
-	}
-
-	// 4. Nullish coalescing: a ?? b
-	if idx := findTopLevelOperator(s, "??"); idx != -1 {
-		lhs, _ := env.evalExpr(s[:idx], scope)
-		if lhs != nil && lhs != "" {
-			return lhs, nil
-		}
-		return env.evalExpr(s[idx+2:], scope)
-	}
-
-	// 5. Logical OR: || or ` or `
-	if idx := findTopLevelOperator(s, "||"); idx != -1 {
-		lhs, _ := env.evalExpr(s[:idx], scope)
-		if bladeIsTruthy(lhs) {
-			return true, nil
-		}
-		rhs, _ := env.evalExpr(s[idx+2:], scope)
-		return bladeIsTruthy(rhs), nil
-	}
-	if idx := findTopLevelWordOperator(s, "or"); idx != -1 {
-		lhs, _ := env.evalExpr(s[:idx], scope)
-		if bladeIsTruthy(lhs) {
-			return true, nil
-		}
-		rhs, _ := env.evalExpr(s[idx+2:], scope)
-		return bladeIsTruthy(rhs), nil
-	}
-
-	// 6. Logical AND: && or ` and `
-	if idx := findTopLevelOperator(s, "&&"); idx != -1 {
-		lhs, _ := env.evalExpr(s[:idx], scope)
-		if !bladeIsTruthy(lhs) {
-			return false, nil
-		}
-		rhs, _ := env.evalExpr(s[idx+2:], scope)
-		return bladeIsTruthy(rhs), nil
-	}
-	if idx := findTopLevelWordOperator(s, "and"); idx != -1 {
-		lhs, _ := env.evalExpr(s[:idx], scope)
-		if !bladeIsTruthy(lhs) {
-			return false, nil
-		}
-		rhs, _ := env.evalExpr(s[idx+3:], scope)
-		return bladeIsTruthy(rhs), nil
-	}
-
-	// 7. Equality & Comparison: ===, !==, ==, !=, <=, >=, <, >
-	for _, op := range []string{"===", "!==", "==", "!=", "<=", ">=", "<", ">"} {
-		if idx := findTopLevelComparison(s, op); idx != -1 {
-			lhs, _ := env.evalExpr(s[:idx], scope)
-			rhs, _ := env.evalExpr(s[idx+len(op):], scope)
-			switch op {
-			case "===", "==":
-				return bladeEqual(lhs, rhs), nil
-			case "!==", "!=":
-				return !bladeEqual(lhs, rhs), nil
-			case "<":
-				return bladeCompare(lhs, rhs) < 0, nil
-			case "<=":
-				return bladeCompare(lhs, rhs) <= 0, nil
-			case ">":
-				return bladeCompare(lhs, rhs) > 0, nil
-			case ">=":
-				return bladeCompare(lhs, rhs) >= 0, nil
-			}
-		}
-	}
-
-	// 8. Additive: +, -
-	if idx := findTopLevelAdditive(s); idx != -1 {
-		op := s[idx]
-		lhs, _ := env.evalExpr(s[:idx], scope)
-		rhs, _ := env.evalExpr(s[idx+1:], scope)
-		if op == '+' {
-			if _, okL := lhs.(string); okL {
-				return fmt.Sprint(lhs) + fmt.Sprint(rhs), nil
-			}
-			if _, okR := rhs.(string); okR {
-				return fmt.Sprint(lhs) + fmt.Sprint(rhs), nil
-			}
-			sum := bladeToFloat(lhs) + bladeToFloat(rhs)
-			if float64(int64(sum)) == sum {
-				return int(sum), nil
-			}
-			return sum, nil
-		}
-		diff := bladeToFloat(lhs) - bladeToFloat(rhs)
-		if float64(int64(diff)) == diff {
-			return int(diff), nil
-		}
-		return diff, nil
-	}
-
-	// 9. Multiplicative: *, /, %
-	if idx := findTopLevelMultiplicative(s); idx != -1 {
-		op := s[idx]
-		lhs, _ := env.evalExpr(s[:idx], scope)
-		rhs, _ := env.evalExpr(s[idx+1:], scope)
-		lf, rf := bladeToFloat(lhs), bladeToFloat(rhs)
-		switch op {
-		case '*':
-			res := lf * rf
-			if float64(int64(res)) == res {
-				return int(res), nil
-			}
-			return res, nil
-		case '/':
-			if rf == 0 {
-				return 0, nil
-			}
-			return lf / rf, nil
-		case '%':
-			if int(rf) == 0 {
-				return 0, nil
-			}
-			return int(lf) % int(rf), nil
-		}
-	}
-
-	// 10. Unary: !, not, -
-	if strings.HasPrefix(s, "!") {
-		v, _ := env.evalExpr(s[1:], scope)
-		return !bladeIsTruthy(v), nil
-	}
-	if strings.HasPrefix(s, "not ") {
-		v, _ := env.evalExpr(s[4:], scope)
-		return !bladeIsTruthy(v), nil
-	}
-	if strings.HasPrefix(s, "-") && len(s) > 1 && (s[1] < '0' || s[1] > '9') {
-		v, _ := env.evalExpr(s[1:], scope)
-		neg := -bladeToFloat(v)
-		if float64(int64(neg)) == neg {
-			return int(neg), nil
-		}
-		return neg, nil
-	}
-
-	// 11. Literals: string, boolean, null, number, array/map, object
-	if isSingleStringLiteral(s) {
-		return unescapeBladeString(s[1 : len(s)-1]), nil
-	}
-	switch s {
-	case "true", "TRUE":
-		return true, nil
-	case "false", "FALSE":
-		return false, nil
-	case "null", "NULL", "nil", "undefined":
+// evalStmt evaluates a Blade statement (allowing assignments and ++/-- updates in @for and @php).
+func (env *bladeRenderEnv) evalStmt(raw string, scope *bladeScope) (any, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
 		return nil, nil
-	case ".", "$":
-		v, _ := scope.get("__root__")
-		return v, nil
 	}
-	if iv, err := strconv.Atoi(s); err == nil {
-		return iv, nil
+	node, err := ParseBladeStatement(s)
+	if err != nil {
+		return nil, err
 	}
-	if fv, err := strconv.ParseFloat(s, 64); err == nil {
-		return fv, nil
-	}
-
-	// Array or PHP associative array literal: [...]
-	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
-		return env.evalArrayOrMapLiteral(s[1:len(s)-1], scope, true)
-	}
-	// Object literal: {...}
-	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
-		return env.evalArrayOrMapLiteral(s[1:len(s)-1], scope, false)
-	}
-
-	// 12. Chained path / function / method / index evaluation
-	return env.evalPathOrCall(s, scope)
+	return env.evalASTNode(node, scope)
 }
 
 func (env *bladeRenderEnv) evalArrayOrMapLiteral(inner string, scope *bladeScope, isBracket bool) (any, error) {
@@ -2197,17 +2170,25 @@ func (env *bladeRenderEnv) applyStep(cur any, st pathStep, scope *bladeScope) an
 
 func (env *bladeRenderEnv) evalBuiltinOrCustomFunc(name string, rawArgs string, scope *bladeScope) (any, error) {
 	argExprs := splitTopLevelCSV(rawArgs)
+	args := make([]any, 0, len(argExprs))
+	for _, ae := range argExprs {
+		v, _ := env.evalExpr(ae, scope)
+		args = append(args, v)
+	}
+	return env.evalBuiltinOrCustomFuncValues(name, args, scope)
+}
+
+func (env *bladeRenderEnv) evalBuiltinOrCustomFuncValues(name string, args []any, scope *bladeScope) (any, error) {
 	evalArg := func(i int) any {
-		if i >= len(argExprs) {
+		if i < 0 || i >= len(args) {
 			return nil
 		}
-		v, _ := env.evalExpr(argExprs[i], scope)
-		return v
+		return args[i]
 	}
 
 	switch name {
 	case "asset":
-		p := fmt.Sprint(evalArg(0))
+		p := formatPortableString(evalArg(0))
 		if env.engine != nil && env.engine.assets != nil {
 			return env.engine.assets.Path(p), nil
 		}
@@ -2217,55 +2198,55 @@ func (env *bladeRenderEnv) evalBuiltinOrCustomFunc(name string, rawArgs string, 
 		return "/assets/" + p, nil
 
 	case "old", "oldValue":
-		if len(argExprs) >= 2 {
+		if len(args) >= 2 {
 			// Support both old('email', 'default') and Go-template style oldValue(Old, 'email', 'default')
-			if len(argExprs) >= 3 {
-				field := fmt.Sprint(evalArg(1))
-				fallback := fmt.Sprint(evalArg(2))
+			if len(args) >= 3 {
+				field := formatPortableString(evalArg(1))
+				fallback := formatPortableString(evalArg(2))
 				return env.oldValue(field, fallback, scope), nil
 			}
-			field := fmt.Sprint(evalArg(0))
-			fallback := fmt.Sprint(evalArg(1))
+			field := formatPortableString(evalArg(0))
+			fallback := formatPortableString(evalArg(1))
 			return env.oldValue(field, fallback, scope), nil
 		}
-		field := fmt.Sprint(evalArg(0))
+		field := formatPortableString(evalArg(0))
 		return env.oldValue(field, "", scope), nil
 
 	case "hasError", "error":
 		fieldIdx := 0
-		if len(argExprs) >= 2 {
+		if len(args) >= 2 {
 			fieldIdx = 1
 		}
-		field := fmt.Sprint(evalArg(fieldIdx))
+		field := formatPortableString(evalArg(fieldIdx))
 		_, ok := env.fieldError(field, scope)
 		return ok, nil
 
 	case "fieldError", "getError":
 		fieldIdx := 0
-		if len(argExprs) >= 2 {
+		if len(args) >= 2 {
 			fieldIdx = 1
 		}
-		field := fmt.Sprint(evalArg(fieldIdx))
+		field := formatPortableString(evalArg(fieldIdx))
 		msg, _ := env.fieldError(field, scope)
 		return msg, nil
 
 	case "ariaInvalid":
 		fieldIdx := 0
-		if len(argExprs) >= 2 {
+		if len(args) >= 2 {
 			fieldIdx = 1
 		}
-		field := fmt.Sprint(evalArg(fieldIdx))
+		field := formatPortableString(evalArg(fieldIdx))
 		if _, ok := env.fieldError(field, scope); ok {
 			return SafeHTML(`aria-invalid="true"`), nil
 		}
 		return SafeHTML(""), nil
 
 	case "entangle":
-		field := strings.TrimSpace(fmt.Sprint(evalArg(0)))
+		field := strings.TrimSpace(formatPortableString(evalArg(0)))
 		if field == "" {
 			return SafeHTML(""), nil
 		}
-		isLive := len(argExprs) >= 2 && bladeIsTruthy(evalArg(1))
+		isLive := len(args) >= 2 && bladeIsTruthy(evalArg(1))
 		esc := template.HTMLEscapeString(field)
 		attrName := "raw:entangle"
 		if isLive {
@@ -2278,8 +2259,8 @@ func (env *bladeRenderEnv) evalBuiltinOrCustomFunc(name string, rawArgs string, 
 
 	case "csrfField", "csrf_field":
 		tok := env.csrfToken(scope)
-		if len(argExprs) >= 1 {
-			if s := fmt.Sprint(evalArg(0)); s != "" {
+		if len(args) >= 1 {
+			if s := formatPortableString(evalArg(0)); s != "" {
 				tok = s
 			}
 		}
@@ -2287,7 +2268,7 @@ func (env *bladeRenderEnv) evalBuiltinOrCustomFunc(name string, rawArgs string, 
 		return SafeHTML(`<input type="hidden" name="_csrf" value="` + escaped + `">`), nil
 
 	case "methodField", "method_field":
-		m := strings.ToUpper(strings.TrimSpace(fmt.Sprint(evalArg(0))))
+		m := strings.ToUpper(strings.TrimSpace(formatPortableString(evalArg(0))))
 		escaped := template.HTMLEscapeString(m)
 		return SafeHTML(`<input type="hidden" name="_method" value="` + escaped + `">`), nil
 
@@ -2300,27 +2281,36 @@ func (env *bladeRenderEnv) evalBuiltinOrCustomFunc(name string, rawArgs string, 
 	case "isset":
 		return evalArg(0) != nil, nil
 
+	case "String", "string":
+		return formatPortableString(evalArg(0)), nil
+
 	case "upper", "strtoupper":
-		return strings.ToUpper(fmt.Sprint(evalArg(0))), nil
+		return strings.ToUpper(formatPortableString(evalArg(0))), nil
 
 	case "lower", "strtolower":
-		return strings.ToLower(fmt.Sprint(evalArg(0))), nil
+		return strings.ToLower(formatPortableString(evalArg(0))), nil
 
 	case "ucfirst", "capitalize":
-		return bladeCapitalize(fmt.Sprint(evalArg(0))), nil
+		return bladeCapitalize(formatPortableString(evalArg(0))), nil
 
 	case "trim":
-		return strings.TrimSpace(fmt.Sprint(evalArg(0))), nil
+		return strings.TrimSpace(formatPortableString(evalArg(0))), nil
+
+	case "default":
+		if v := evalArg(0); v != nil && v != "" {
+			return v, nil
+		}
+		return evalArg(1), nil
 
 	case "join", "implode":
 		entries := bladeToEntries(evalArg(0))
 		sep := ""
-		if len(argExprs) >= 2 {
-			sep = fmt.Sprint(evalArg(1))
+		if len(args) >= 2 {
+			sep = formatPortableString(evalArg(1))
 		}
 		strs := make([]string, 0, len(entries))
 		for _, e := range entries {
-			strs = append(strs, fmt.Sprint(e.Val))
+			strs = append(strs, formatPortableString(e.Val))
 		}
 		return strings.Join(strs, sep), nil
 
@@ -2328,12 +2318,34 @@ func (env *bladeRenderEnv) evalBuiltinOrCustomFunc(name string, rawArgs string, 
 		return SafeHTML(bladeSafeJSON(evalArg(0))), nil
 
 	case "safeHtml", "raw":
-		return SafeHTML(fmt.Sprint(evalArg(0))), nil
+		return SafeHTML(formatPortableString(evalArg(0))), nil
+
+	case "markdown":
+		trusted := len(args) >= 2 && parseMarkdownBoolProp(evalArg(1))
+		rendered, err := RenderMarkdownHTML(formatPortableString(evalArg(0)), MarkdownOptions{Trusted: trusted})
+		if err != nil {
+			return SafeHTML(""), err
+		}
+		return SafeHTML(rendered), nil
+
+	case "markdownInline":
+		trusted := len(args) >= 2 && parseMarkdownBoolProp(evalArg(1))
+		rendered, err := RenderMarkdownInline(formatPortableString(evalArg(0)), MarkdownOptions{Trusted: trusted})
+		if err != nil {
+			return SafeHTML(""), err
+		}
+		return SafeHTML(rendered), nil
+
+	case "markdownText":
+		return RenderMarkdownText(formatPortableString(evalArg(0))), nil
+
+	case "formatMoney":
+		return formatPortableMoneyBuiltin(args), nil
 
 	case "reactiveImportMap":
 		prefix := "/reactive"
-		if len(argExprs) >= 1 {
-			if s := strings.TrimSpace(fmt.Sprint(evalArg(0))); s != "" {
+		if len(args) >= 1 {
+			if s := strings.TrimSpace(formatPortableString(evalArg(0))); s != "" {
 				prefix = s
 			}
 		}
@@ -2341,10 +2353,10 @@ func (env *bladeRenderEnv) evalBuiltinOrCustomFunc(name string, rawArgs string, 
 
 	case "reactiveState":
 		var stateMap, sigMap map[string]any
-		if len(argExprs) >= 1 {
+		if len(args) >= 1 {
 			stateMap = toStringAnyMap(evalArg(0))
 		}
-		if len(argExprs) >= 2 {
+		if len(args) >= 2 {
 			sigMap = toStringAnyMap(evalArg(1))
 		}
 		script, _ := ReactiveStateScript(stateMap, sigMap, nil, "rawgo-v1")
@@ -2353,7 +2365,7 @@ func (env *bladeRenderEnv) evalBuiltinOrCustomFunc(name string, rawArgs string, 
 
 	// Check macros
 	if macro, ok := env.macros[strings.TrimPrefix(name, "$")]; ok {
-		out, err := env.invokeMacro(macro, argExprs, scope)
+		out, err := env.invokeMacroValues(macro, args, scope)
 		return SafeHTML(out), err
 	}
 
@@ -2363,11 +2375,69 @@ func (env *bladeRenderEnv) evalBuiltinOrCustomFunc(name string, rawArgs string, 
 		fn, ok := env.engine.funcs[name]
 		env.engine.mu.RUnlock()
 		if ok && fn != nil {
-			return env.invokeCallable(fn, rawArgs, scope), nil
+			return callReflectValue(fn, args), nil
 		}
 	}
 
+	// Also allow calling a function stored in scope under name
+	if fnVal, ok := scope.get(name); ok && fnVal != nil {
+		return callReflectValue(fnVal, args), nil
+	}
+
 	return nil, nil
+}
+
+func formatPortableMoneyBuiltin(args []any) string {
+	if len(args) == 0 || args[0] == nil {
+		return ""
+	}
+	switch v := args[0].(type) {
+	case PortableMoney:
+		return v.Format()
+	case *PortableMoney:
+		if v == nil {
+			return ""
+		}
+		return v.Format()
+	case map[string]any:
+		if pm, isPM, err := decodePortableMoneyMap(v); err == nil && isPM {
+			return pm.Format()
+		}
+	}
+	currency := ""
+	if len(args) >= 2 && args[1] != nil {
+		currency = formatPortableString(args[1])
+	}
+	scale := 2
+	if len(args) >= 3 && args[2] != nil {
+		if iv, ok := bladeTryExactInt64(args[2]); ok {
+			scale = int(iv)
+		}
+	}
+	if minor, ok := bladeTryExactInt64(args[0]); ok {
+		return NewPortableMoney(minor, currency, scale).Format()
+	}
+	s := strings.TrimSpace(formatPortableString(args[0]))
+	if pm, err := ParsePortableMoney(s, currency, scale); err == nil {
+		return pm.Format()
+	}
+	return s
+}
+
+func (env *bladeRenderEnv) invokeMacroValues(macro bladeMacro, args []any, scope *bladeScope) (string, error) {
+	macroScope := newBladeScope(scope, nil)
+	for i, param := range macro.Params {
+		var val any
+		if i < len(args) {
+			val = args[i]
+		}
+		macroScope.setLocal(param, val)
+	}
+	var buf strings.Builder
+	if err := env.evalNodes(macro.Children, macroScope, &buf); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
 }
 
 func (env *bladeRenderEnv) invokeMethod(target any, methodName string, rawArgs string, scope *bladeScope) any {
@@ -2376,6 +2446,13 @@ func (env *bladeRenderEnv) invokeMethod(target any, methodName string, rawArgs s
 	for _, ae := range argExprs {
 		v, _ := env.evalExpr(ae, scope)
 		args = append(args, v)
+	}
+	return env.invokeMethodValues(target, methodName, args)
+}
+
+func (env *bladeRenderEnv) invokeMethodValues(target any, methodName string, args []any) any {
+	if target == nil {
+		return nil
 	}
 
 	// Special handling for *AttributesBag and *SlotsBag (supports camelCase & PascalCase)
@@ -2406,14 +2483,14 @@ func (env *bladeRenderEnv) invokeMethod(target any, methodName string, rawArgs s
 			return bag.Forget(toStringSlice(args)...)
 		case "has":
 			if len(args) > 0 {
-				return bag.Has(fmt.Sprint(args[0]))
+				return bag.Has(formatPortableString(args[0]))
 			}
 			return false
 		case "get":
 			if len(args) == 1 {
-				return bag.Get(fmt.Sprint(args[0]))
+				return bag.Get(formatPortableString(args[0]))
 			} else if len(args) >= 2 {
-				return bag.Get(fmt.Sprint(args[0]), args[1])
+				return bag.Get(formatPortableString(args[0]), args[1])
 			}
 			return nil
 		}
@@ -2423,26 +2500,87 @@ func (env *bladeRenderEnv) invokeMethod(target any, methodName string, rawArgs s
 		switch strings.ToLower(methodName) {
 		case "has":
 			if len(args) > 0 {
-				return sb.Has(fmt.Sprint(args[0]))
+				return sb.Has(formatPortableString(args[0]))
 			}
 			return false
 		case "any":
 			return sb.Any()
 		case "render":
 			if len(args) == 1 {
-				return sb.Render(fmt.Sprint(args[0]))
+				return sb.Render(formatPortableString(args[0]))
 			} else if len(args) >= 2 {
-				return sb.Render(fmt.Sprint(args[0]), fmt.Sprint(args[1]))
+				return sb.Render(formatPortableString(args[0]), formatPortableString(args[1]))
 			}
 			return SafeHTML("")
 		}
 	}
 
-	// Reflection method call on struct/pointer
+	if pm, ok := target.(PortableMoney); ok {
+		switch strings.ToLower(methodName) {
+		case "format", "string", "tostring":
+			return pm.Format()
+		case "normalizeddecimal":
+			return pm.NormalizedDecimal()
+		}
+	}
+	if mp, ok := target.(map[string]any); ok {
+		if pm, isPM, err := decodePortableMoneyMap(mp); err == nil && isPM {
+			switch strings.ToLower(methodName) {
+			case "format", "string", "tostring":
+				return pm.Format()
+			case "normalizeddecimal":
+				return pm.NormalizedDecimal()
+			}
+		}
+	}
+
+	// Portable string methods
+	if str, isStr := target.(string); isStr {
+		switch methodName {
+		case "toUpperCase", "upper":
+			return strings.ToUpper(str)
+		case "toLowerCase", "lower":
+			return strings.ToLower(str)
+		case "trim":
+			return strings.TrimSpace(str)
+		case "includes", "contains":
+			if len(args) > 0 {
+				return strings.Contains(str, formatPortableString(args[0]))
+			}
+			return false
+		case "startsWith":
+			if len(args) > 0 {
+				return strings.HasPrefix(str, formatPortableString(args[0]))
+			}
+			return false
+		case "endsWith":
+			if len(args) > 0 {
+				return strings.HasSuffix(str, formatPortableString(args[0]))
+			}
+			return false
+		}
+	}
+
+	// Portable slice/array methods (e.g. join)
 	rv := reflect.ValueOf(target)
 	if !rv.IsValid() {
 		return nil
 	}
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		if methodName == "join" {
+			sep := ","
+			if len(args) > 0 {
+				sep = formatPortableString(args[0])
+			}
+			parts := make([]string, 0, rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				parts = append(parts, formatPortableString(rv.Index(i).Interface()))
+			}
+			return strings.Join(parts, sep)
+		}
+	}
+
+	// Reflection method call on struct/pointer
 	m := rv.MethodByName(methodName)
 	if !m.IsValid() {
 		m = rv.MethodByName(bladeCapitalize(methodName))
@@ -2453,18 +2591,22 @@ func (env *bladeRenderEnv) invokeMethod(target any, methodName string, rawArgs s
 	return nil
 }
 
-func (env *bladeRenderEnv) invokeCallable(fn any, rawArgs string, scope *bladeScope) any {
+func callReflectValue(fn any, args []any) any {
 	rv := reflect.ValueOf(fn)
 	if !rv.IsValid() || rv.Kind() != reflect.Func {
 		return fn
 	}
+	return callReflectFunc(rv, args)
+}
+
+func (env *bladeRenderEnv) invokeCallable(fn any, rawArgs string, scope *bladeScope) any {
 	argExprs := splitTopLevelCSV(rawArgs)
 	args := make([]any, 0, len(argExprs))
 	for _, ae := range argExprs {
 		v, _ := env.evalExpr(ae, scope)
 		args = append(args, v)
 	}
-	return callReflectFunc(rv, args)
+	return callReflectValue(fn, args)
 }
 
 func callReflectFunc(fn reflect.Value, args []any) any {
@@ -2514,10 +2656,26 @@ func callReflectFunc(fn reflect.Value, args []any) any {
 }
 
 func bladeLookupProp(target any, prop string) any {
-	if target == nil {
+	if target == nil || prop == "__proto__" || prop == "constructor" || prop == "prototype" {
 		return nil
 	}
 	switch v := target.(type) {
+	case PortableMoney:
+		switch prop {
+		case "currency", "Currency":
+			return v.Currency
+		case "decimal", "Decimal":
+			return v.NormalizedDecimal()
+		case "scale", "Scale":
+			return v.Scale
+		case "amount_minor", "amountMinor", "AmountMinor":
+			return v.NormalizedAmountMinor()
+		}
+	case *PortableMoney:
+		if v == nil {
+			return nil
+		}
+		return bladeLookupProp(*v, prop)
 	case map[string]any:
 		if val, ok := v[prop]; ok {
 			return val
@@ -2598,13 +2756,18 @@ func bladeLookupIndex(target any, idx any) any {
 	}
 	switch rv.Kind() {
 	case reflect.Slice, reflect.Array:
-		i := int(bladeToFloat(idx))
+		var i int
+		if iv, ok := bladeTryExactInt64(idx); ok {
+			i = int(iv)
+		} else {
+			i = int(bladeToFloat(idx))
+		}
 		if i >= 0 && i < rv.Len() {
 			return rv.Index(i).Interface()
 		}
 		return nil
 	default:
-		return bladeLookupProp(target, fmt.Sprint(idx))
+		return bladeLookupProp(target, formatPortableString(idx))
 	}
 }
 
@@ -2622,7 +2785,7 @@ func bladeEscapeString(val any) string {
 	case *AttributesBag:
 		return v.String()
 	}
-	return template.HTMLEscapeString(fmt.Sprint(val))
+	return template.HTMLEscapeString(formatPortableString(val))
 }
 
 func bladeRawString(val any) string {
@@ -2637,20 +2800,20 @@ func bladeRawString(val any) string {
 	case *AttributesBag:
 		return v.String()
 	}
-	return fmt.Sprint(val)
+	return formatPortableString(val)
 }
 
 func bladeSafeJSON(val any) string {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(val); err != nil {
+	rawBytes, err := EncodePortableState(val)
+	if err != nil {
 		return "null"
 	}
-	raw := strings.TrimSuffix(buf.String(), "\n")
+	raw := string(rawBytes)
 	raw = strings.ReplaceAll(raw, "<", `\u003c`)
 	raw = strings.ReplaceAll(raw, ">", `\u003e`)
 	raw = strings.ReplaceAll(raw, "&", `\u0026`)
+	raw = strings.ReplaceAll(raw, "\u2028", `\u2028`)
+	raw = strings.ReplaceAll(raw, "\u2029", `\u2029`)
 	return raw
 }
 
@@ -2908,10 +3071,55 @@ func bladeIsEmpty(val any) bool {
 		return string(v) == ""
 	case int:
 		return v == 0
+	case int8:
+		return v == 0
+	case int16:
+		return v == 0
+	case int32:
+		return v == 0
 	case int64:
+		return v == 0
+	case uint:
+		return v == 0
+	case uint8:
+		return v == 0
+	case uint16:
+		return v == 0
+	case uint32:
+		return v == 0
+	case uint64:
+		return v == 0
+	case float32:
 		return v == 0
 	case float64:
 		return v == 0
+	case json.Number:
+		if iv, ok := bladeTryExactInt64(v); ok {
+			return iv == 0
+		}
+		if uv, ok := bladeTryExactUint64(v); ok {
+			return uv == 0
+		}
+		f, err := v.Float64()
+		return err == nil && f == 0
+	case PortableMoney:
+		return v.NormalizedAmountMinor() == 0
+	case map[string]any:
+		if rawType, ok := v[rawgoTypeKey].(string); ok {
+			switch rawType {
+			case rawgoTypeInt64:
+				iv, okI := bladeTryExactInt64(v)
+				return okI && iv == 0
+			case rawgoTypeUint64:
+				uv, okU := bladeTryExactUint64(v)
+				return okU && uv == 0
+			case rawgoTypeMoney:
+				if pm, isPM, err := decodePortableMoneyMap(v); err == nil && isPM {
+					return pm.NormalizedAmountMinor() == 0
+				}
+			}
+		}
+		return len(v) == 0
 	}
 	rv := reflect.ValueOf(val)
 	for rv.Kind() == reflect.Pointer {
@@ -2931,6 +3139,45 @@ func bladeIsTruthy(val any) bool {
 	return !bladeIsEmpty(val)
 }
 
+func bladeTryExactIntString(v any) (int64, uint64, bool, bool) {
+	if iv, ok := bladeTryExactInt64(v); ok {
+		return iv, 0, true, false
+	}
+	if uv, ok := bladeTryExactUint64(v); ok {
+		return 0, uv, false, true
+	}
+	if s, ok := v.(string); ok {
+		trimmed := strings.TrimSpace(s)
+		if trimmed != "" && !strings.ContainsAny(trimmed, ".eE") {
+			if iv, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+				return iv, 0, true, false
+			}
+			if !strings.HasPrefix(trimmed, "-") {
+				if uv, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
+					return 0, uv, false, true
+				}
+			}
+		}
+	}
+	return 0, 0, false, false
+}
+
+func bladeTryPortableMoney(v any) (PortableMoney, bool) {
+	switch m := v.(type) {
+	case PortableMoney:
+		return m, true
+	case *PortableMoney:
+		if m != nil {
+			return *m, true
+		}
+	case map[string]any:
+		if pm, isPM, err := decodePortableMoneyMap(m); err == nil && isPM {
+			return pm, true
+		}
+	}
+	return PortableMoney{}, false
+}
+
 func bladeEqual(a, b any) bool {
 	if a == nil && b == nil {
 		return true
@@ -2938,15 +3185,88 @@ func bladeEqual(a, b any) bool {
 	if a == nil || b == nil {
 		return false
 	}
+	if pmA, okA := bladeTryPortableMoney(a); okA {
+		if pmB, okB := bladeTryPortableMoney(b); okB {
+			return strings.EqualFold(strings.TrimSpace(pmA.Currency), strings.TrimSpace(pmB.Currency)) &&
+				pmA.Scale == pmB.Scale &&
+				pmA.NormalizedAmountMinor() == pmB.NormalizedAmountMinor()
+		}
+	}
+	ai, au, aSigned, aUnsigned := bladeTryExactIntString(a)
+	bi, bu, bSigned, bUnsigned := bladeTryExactIntString(b)
+	if (aSigned || aUnsigned) && (bSigned || bUnsigned) {
+		if aSigned && bSigned {
+			return ai == bi
+		}
+		if aUnsigned && bUnsigned {
+			return au == bu
+		}
+		if aSigned && bUnsigned {
+			return ai >= 0 && uint64(ai) == bu
+		}
+		return bi >= 0 && au == uint64(bi)
+	}
 	if af, okA := bladeTryFloat(a); okA {
 		if bf, okB := bladeTryFloat(b); okB {
 			return af == bf
 		}
 	}
-	return fmt.Sprint(a) == fmt.Sprint(b)
+	return formatPortableString(a) == formatPortableString(b)
 }
 
 func bladeCompare(a, b any) int {
+	if pmA, okA := bladeTryPortableMoney(a); okA {
+		if pmB, okB := bladeTryPortableMoney(b); okB &&
+			strings.EqualFold(strings.TrimSpace(pmA.Currency), strings.TrimSpace(pmB.Currency)) &&
+			pmA.Scale == pmB.Scale {
+			ma, mb := pmA.NormalizedAmountMinor(), pmB.NormalizedAmountMinor()
+			if ma < mb {
+				return -1
+			}
+			if ma > mb {
+				return 1
+			}
+			return 0
+		}
+	}
+	ai, au, aSigned, aUnsigned := bladeTryExactIntString(a)
+	bi, bu, bSigned, bUnsigned := bladeTryExactIntString(b)
+	if (aSigned || aUnsigned) && (bSigned || bUnsigned) {
+		if aSigned && bSigned {
+			if ai < bi {
+				return -1
+			}
+			if ai > bi {
+				return 1
+			}
+			return 0
+		}
+		if aUnsigned && bUnsigned {
+			if au < bu {
+				return -1
+			}
+			if au > bu {
+				return 1
+			}
+			return 0
+		}
+		if aSigned && bUnsigned {
+			if ai < 0 || uint64(ai) < bu {
+				return -1
+			}
+			if uint64(ai) > bu {
+				return 1
+			}
+			return 0
+		}
+		if bi < 0 || au > uint64(bi) {
+			return 1
+		}
+		if au < uint64(bi) {
+			return -1
+		}
+		return 0
+	}
 	if af, okA := bladeTryFloat(a); okA {
 		if bf, okB := bladeTryFloat(b); okB {
 			if af < bf {
@@ -2958,7 +3278,7 @@ func bladeCompare(a, b any) int {
 			return 0
 		}
 	}
-	as, bs := fmt.Sprint(a), fmt.Sprint(b)
+	as, bs := formatPortableString(a), formatPortableString(b)
 	return strings.Compare(as, bs)
 }
 
@@ -2976,12 +3296,26 @@ func bladeTryFloat(v any) (float64, bool) {
 		return float64(n), true
 	case uint:
 		return float64(n), true
+	case uint8:
+		return float64(n), true
+	case uint16:
+		return float64(n), true
+	case uint32:
+		return float64(n), true
 	case uint64:
 		return float64(n), true
 	case float32:
 		return float64(n), true
 	case float64:
 		return n, true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	case map[string]any:
+		if rawType, ok := n[rawgoTypeKey].(string); ok && (rawType == rawgoTypeInt64 || rawType == rawgoTypeUint64) {
+			f, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(n["value"])), 64)
+			return f, err == nil
+		}
 	case string:
 		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
 		return f, err == nil
@@ -3648,7 +3982,7 @@ func isBladeTemplate(src string) bool {
 		"@method", "@error", "@class", "@style", "@props", "@component",
 		"@slot", "@push", "@prepend", "@stack", "@once", "@verbatim",
 		"@island", "@json", "@php", "@auth", "@guest", "@isset", "@empty",
-		"@reactiveImportMap", "@reactiveState", "@fragment",
+		"@markdown", "@reactiveImportMap", "@reactiveState", "@fragment",
 		"@devtoolbar", "@devToolbar", "@rawgoDevToolbar", "@inspectorToolbar",
 	} {
 		if strings.Contains(src, marker) {

@@ -4,12 +4,12 @@ go 1.27.3
 
 require (
 	github.com/ericsonweah/rawgo/primitives/bdf v0.0.0
-	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ode v0.0.0
 	github.com/ericsonweah/rawgo/primitives/rk45 v0.0.0
-	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/symplectic v0.0.0
-	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
 replace (

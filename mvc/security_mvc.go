@@ -135,6 +135,9 @@ func initSecuritySubsystem(app *App, secretBytes []byte, prevSecretBytes [][]byt
 
 	if app.Router != nil {
 		app.Router.Get("/api/security/audit", func(w http.ResponseWriter, r *http.Request) {
+			if !app.requireSystemAdminIfConfigured(w, r, "security.audit.read") {
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"metrics":       auditor.Snapshot(),

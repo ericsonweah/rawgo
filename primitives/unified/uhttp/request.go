@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // DefaultMaxJSONBytes is the default maximum size for a JSON request body (1 MiB).
@@ -667,6 +668,27 @@ func StreamBody(w http.ResponseWriter, r *http.Request, maxBytes int64) io.ReadC
 	return r.Body
 }
 
+var requestGzipReaderPool sync.Pool
+
+func acquireGzipReader(r io.Reader) (*gzip.Reader, error) {
+	if pooled := requestGzipReaderPool.Get(); pooled != nil {
+		gz := pooled.(*gzip.Reader)
+		if err := gz.Reset(r); err != nil {
+			requestGzipReaderPool.Put(gz)
+			return nil, err
+		}
+		return gz, nil
+	}
+	return gzip.NewReader(r)
+}
+
+func releaseGzipReader(gz *gzip.Reader) {
+	if gz == nil {
+		return
+	}
+	requestGzipReaderPool.Put(gz)
+}
+
 // DecompressRequestMiddleware transparently decompresses Content-Encoding: gzip request bodies
 // while strictly bounding both the compressed wire size (maxCompressedBytes) and the
 // decompressed stream size (maxDecompressedBytes) to defend against zip-bomb attacks.
@@ -694,8 +716,9 @@ func DecompressRequestMiddleware(maxCompressedBytes, maxDecompressedBytes int64)
 			}
 
 			boundedWire := http.MaxBytesReader(w, r.Body, maxCompressedBytes)
-			gz, err := gzip.NewReader(boundedWire)
+			gz, err := acquireGzipReader(boundedWire)
 			if err != nil {
+				_ = boundedWire.Close()
 				_ = WriteProblem(w, r, ProblemDetails{
 					Status: http.StatusBadRequest,
 					Title:  "Bad Request",
@@ -704,31 +727,41 @@ func DecompressRequestMiddleware(maxCompressedBytes, maxDecompressedBytes int64)
 				return
 			}
 
+			bdr := &boundedDecompressReader{
+				gz:        gz,
+				wire:      boundedWire,
+				remaining: maxDecompressedBytes,
+				maxLimit:  maxDecompressedBytes,
+			}
+			RegisterRequestCleanup(r, bdr.Close)
+
 			r2 := new(http.Request)
 			*r2 = *r
 			r2.Header = r.Header.Clone()
 			r2.Header.Del("Content-Encoding")
 			r2.Header.Del("Content-Length")
 			r2.ContentLength = -1
-			r2.Body = &boundedDecompressReader{
-				gz:        gz,
-				wire:      boundedWire,
-				remaining: maxDecompressedBytes,
-				maxLimit:  maxDecompressedBytes,
-			}
+			r2.Body = bdr
 			next.ServeHTTP(w, r2)
 		})
 	}
 }
 
 type boundedDecompressReader struct {
+	mu        sync.Mutex
 	gz        *gzip.Reader
 	wire      io.ReadCloser
 	remaining int64
 	maxLimit  int64
+	closed    bool
 }
 
 func (b *boundedDecompressReader) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || b.gz == nil {
+		return 0, io.EOF
+	}
 	if b.remaining <= 0 {
 		// Peek 1 byte to see if the stream is at EOF or exceeds maxDecompressedBytes.
 		var scratch [1]byte
@@ -750,7 +783,22 @@ func (b *boundedDecompressReader) Read(p []byte) (int, error) {
 }
 
 func (b *boundedDecompressReader) Close() error {
-	err1 := b.gz.Close()
-	err2 := b.wire.Close()
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil
+	}
+	b.closed = true
+	gz := b.gz
+	b.gz = nil
+	wire := b.wire
+	b.mu.Unlock()
+
+	var err1 error
+	if gz != nil {
+		err1 = gz.Close()
+		releaseGzipReader(gz)
+	}
+	err2 := wire.Close()
 	return errors.Join(err1, err2)
 }

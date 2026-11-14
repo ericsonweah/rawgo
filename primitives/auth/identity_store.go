@@ -59,6 +59,8 @@ const (
 	MethodOIDC       AuthMethod = "oidc"
 	MethodPasskey    AuthMethod = "passkey"
 	MethodOAuth2     AuthMethod = "oauth2"
+	MethodBearer     AuthMethod = "bearer"
+	MethodDPoP       AuthMethod = "dpop"
 )
 
 // DefaultTenantID is used when an operation does not specify an explicit TenantID.
@@ -216,11 +218,17 @@ func (p *Principal) HasPermission(perm string) bool {
 }
 
 // HasScope reports whether the Principal holds the required token scope.
-// Note: If Scopes is empty and the Principal authenticated via browser session (not API key),
+// Note: If Scopes is empty and the Principal authenticated via browser session (not API key or stateless bearer token),
 // HasScope returns true unless scopes were explicitly constrained.
 func (p *Principal) HasScope(scope string) bool {
 	if p == nil || scope == "" {
 		return false
+	}
+	if p.Method == MethodBearer || p.Method == MethodDPoP {
+		if len(p.Scopes) == 0 {
+			return false
+		}
+		return slices.Contains(p.Scopes, scope)
 	}
 	if len(p.Scopes) == 0 && p.Method != MethodAPIKey {
 		return true
@@ -829,6 +837,29 @@ func (s *MemoryStore) CompareAndSetMFAStep(ctx context.Context, accountID string
 	acct.MFALastUsedStep = step
 	acct.UpdatedAt = time.Now().UTC()
 	return true, nil
+}
+
+// RecoveryCodeStore is an optional capability interface implemented by Store backends (including MemoryStore)
+// for atomic replacement of an Account's single-use recovery code hashes.
+type RecoveryCodeStore interface {
+	ReplaceRecoveryCodes(ctx context.Context, accountID string, newHashes []string, updatedAt time.Time) error
+}
+
+// ReplaceRecoveryCodes atomically replaces all recovery code hashes on accountID under MemoryStore's write lock.
+func (s *MemoryStore) ReplaceRecoveryCodes(ctx context.Context, accountID string, newHashes []string, updatedAt time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	acct, ok := s.accounts[accountID]
+	if !ok {
+		return ErrAccountNotFound
+	}
+	acct.MFARecoveryHashes = slices.Clone(newHashes)
+	acct.UpdatedAt = updatedAt.UTC()
+	return nil
 }
 
 // SaveChallenge stores a challenge record indexed by TokenHash.

@@ -150,6 +150,7 @@ const (
 	CodeTimeout            ErrorCode = ErrCodeTimeout
 	CodeCanceled           ErrorCode = ErrCodeCancelled
 	CodeQueueFull          ErrorCode = ErrCodeQueueFull
+	CodeOverloaded         ErrorCode = ErrCodeOverloaded
 	CodeSlowConsumer       ErrorCode = ErrCodeSlowConsumer
 	CodeRateLimited        ErrorCode = ErrCodeRateLimited
 	CodeUnauthorized       ErrorCode = ErrCodeUnauthorized
@@ -269,7 +270,45 @@ func (e *CloseError) Is(target error) bool {
 // RFC 7692 permessage-deflate Compression (Stateless no_context_takeover)
 // =============================================================================
 
+const maxPooledWSBufferCap = 256 * 1024
+
 var flateTail = []byte{0x00, 0x00, 0xff, 0xff, 0x01, 0x00, 0x00, 0xff, 0xff}
+
+var wsFlateWriterPool = sync.Pool{
+	New: func() any {
+		fw, _ := flate.NewWriter(io.Discard, flate.DefaultCompression)
+		return fw
+	},
+}
+
+var wsFlateReaderPool sync.Pool
+
+var wsFlateBufferPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 2048))
+	},
+}
+
+var wsFrameScratchPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 4096)
+		return &b
+	},
+}
+
+func getWSFlateBuffer() *bytes.Buffer {
+	buf := wsFlateBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putWSFlateBuffer(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > maxPooledWSBufferCap {
+		return
+	}
+	buf.Reset()
+	wsFlateBufferPool.Put(buf)
+}
 
 // compressDeflate compresses payload using RFC 7692 raw DEFLATE (no_context_takeover)
 // and strips the trailing 4-byte 0x00 0x00 0xff 0xff sync flush marker.
@@ -277,11 +316,34 @@ func compressDeflate(payload []byte, level int) ([]byte, error) {
 	if level == 0 {
 		level = flate.DefaultCompression
 	}
-	var buf bytes.Buffer
-	fw, err := flate.NewWriter(&buf, level)
-	if err != nil {
-		return nil, NewWSError(ErrCodeCompressionError, "rawws: flate.NewWriter failed", err)
+	buf := getWSFlateBuffer()
+	defer putWSFlateBuffer(buf)
+
+	var (
+		fw     *flate.Writer
+		err    error
+		pooled bool
+	)
+	if level == flate.DefaultCompression {
+		if v := wsFlateWriterPool.Get(); v != nil {
+			fw = v.(*flate.Writer)
+			fw.Reset(buf)
+			pooled = true
+		}
 	}
+	if fw == nil {
+		fw, err = flate.NewWriter(buf, level)
+		if err != nil {
+			return nil, NewWSError(ErrCodeCompressionError, "rawws: flate.NewWriter failed", err)
+		}
+	}
+	defer func() {
+		if pooled && fw != nil {
+			fw.Reset(io.Discard)
+			wsFlateWriterPool.Put(fw)
+		}
+	}()
+
 	if _, err := fw.Write(payload); err != nil {
 		_ = fw.Close()
 		return nil, NewWSError(ErrCodeCompressionError, "rawws: flate write failed", err)
@@ -309,17 +371,38 @@ func decompressDeflate(compressed []byte, maxDecompressedBytes int64) ([]byte, e
 		maxDecompressedBytes = 1 << 20
 	}
 	r := io.MultiReader(bytes.NewReader(compressed), bytes.NewReader(flateTail))
-	fr := flate.NewReader(r)
-	defer fr.Close()
+
+	var fr io.ReadCloser
+	if v := wsFlateReaderPool.Get(); v != nil {
+		fr = v.(io.ReadCloser)
+		if resetter, ok := fr.(flate.Resetter); ok {
+			if err := resetter.Reset(r, nil); err != nil {
+				fr = flate.NewReader(r)
+			}
+		} else {
+			fr = flate.NewReader(r)
+		}
+	} else {
+		fr = flate.NewReader(r)
+	}
+	defer func() {
+		_ = fr.Close()
+		wsFlateReaderPool.Put(fr)
+	}()
+
+	buf := getWSFlateBuffer()
+	defer putWSFlateBuffer(buf)
 
 	limited := io.LimitReader(fr, maxDecompressedBytes+1)
-	out, err := io.ReadAll(limited)
+	_, err := buf.ReadFrom(limited)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, NewWSError(ErrCodeCompressionError, "rawws: permessage-deflate decompression failed", err)
 	}
-	if int64(len(out)) > maxDecompressedBytes {
+	if int64(buf.Len()) > maxDecompressedBytes {
 		return nil, NewWSError(ErrCodeMessageTooLarge, "rawws: decompressed message exceeds MaxMessageBytes (zip-bomb defense)", ErrMessageTooLarge)
 	}
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
 	return out, nil
 }
 
@@ -1159,6 +1242,10 @@ func unmaskBytes(b []byte, key [4]byte) {
 
 // WriteMessage writes a complete Text or Binary message over the WebSocket connection.
 func (c *Conn) WriteMessage(ctx context.Context, msgType MessageType, payload []byte) error {
+	return c.writePreparedMessage(ctx, msgType, payload, nil, false, false)
+}
+
+func (c *Conn) writePreparedMessage(ctx context.Context, msgType MessageType, payload, preCompressed []byte, compressionAttempted, preValidatedUTF8 bool) error {
 	if c.closed.Load() || c.closeSent.Load() {
 		return ErrClosed
 	}
@@ -1166,14 +1253,19 @@ func (c *Conn) WriteMessage(ctx context.Context, msgType MessageType, payload []
 	if msgType == MessageBinary {
 		opcode = OpBinary
 	}
-	if opcode == OpText && !utf8.Valid(payload) {
+	if opcode == OpText && !preValidatedUTF8 && !utf8.Valid(payload) {
 		return ErrInvalidUTF8
 	}
 
 	var rsv1 bool
 	out := payload
 	if c.compressionEnabled && len(payload) >= c.compressionMinBytes {
-		if comp, err := compressDeflate(payload, flate.DefaultCompression); err == nil && len(comp) < len(payload) {
+		if compressionAttempted {
+			if len(preCompressed) > 0 && len(preCompressed) < len(payload) {
+				out = preCompressed
+				rsv1 = true
+			}
+		} else if comp, err := compressDeflate(payload, flate.DefaultCompression); err == nil && len(comp) < len(payload) {
 			out = comp
 			rsv1 = true
 		}
@@ -1332,7 +1424,25 @@ func (c *Conn) writeRawFrame(ctx context.Context, fin bool, rsv1 bool, opcode by
 	}
 
 	frameTotal := hdrLen + n
-	buf := make([]byte, frameTotal)
+	var (
+		bufPtr *[]byte
+		buf    []byte
+	)
+	if frameTotal <= maxPooledWSBufferCap {
+		bufPtr = wsFrameScratchPool.Get().(*[]byte)
+		if cap(*bufPtr) < frameTotal {
+			nb := make([]byte, frameTotal)
+			bufPtr = &nb
+		}
+		buf = (*bufPtr)[:frameTotal]
+		defer func() {
+			if cap(*bufPtr) <= maxPooledWSBufferCap {
+				wsFrameScratchPool.Put(bufPtr)
+			}
+		}()
+	} else {
+		buf = make([]byte, frameTotal)
+	}
 	copy(buf[:hdrLen], hdr[:hdrLen])
 	if n > 0 {
 		copy(buf[hdrLen:], payload)

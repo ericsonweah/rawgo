@@ -41,7 +41,59 @@ type Client struct {
 	observersMu sync.RWMutex
 	observers   map[string][]any
 
+	partialMu   sync.RWMutex
+	partialKeys map[string]struct{}
+
 	closed atomic.Bool
+}
+
+const maxTrackedPartialProjectionKeys = 16384
+
+func partialProjectionKey(dbName, collName string, pk any) string {
+	return fmt.Sprintf("%s\x00%s\x00%T:%v", dbName, collName, pk, pk)
+}
+
+func (c *Client) markPartialProjected(dbName, collName string, pk any) {
+	if c == nil || pk == nil {
+		return
+	}
+	key := partialProjectionKey(dbName, collName, pk)
+	c.partialMu.Lock()
+	if c.partialKeys == nil {
+		c.partialKeys = make(map[string]struct{})
+	}
+	if len(c.partialKeys) >= maxTrackedPartialProjectionKeys {
+		// Evict one arbitrary key to keep memory bounded without clearing recent entries.
+		for k := range c.partialKeys {
+			delete(c.partialKeys, k)
+			break
+		}
+	}
+	c.partialKeys[key] = struct{}{}
+	c.partialMu.Unlock()
+}
+
+func (c *Client) clearPartialProjected(dbName, collName string, pk any) {
+	if c == nil || pk == nil {
+		return
+	}
+	key := partialProjectionKey(dbName, collName, pk)
+	c.partialMu.Lock()
+	if c.partialKeys != nil {
+		delete(c.partialKeys, key)
+	}
+	c.partialMu.Unlock()
+}
+
+func (c *Client) isPartialProjected(dbName, collName string, pk any) bool {
+	if c == nil || pk == nil {
+		return false
+	}
+	key := partialProjectionKey(dbName, collName, pk)
+	c.partialMu.RLock()
+	_, ok := c.partialKeys[key]
+	c.partialMu.RUnlock()
+	return ok
 }
 
 // NewClient constructs a new Client with the supplied options without opening network sockets.
@@ -403,6 +455,9 @@ func (c *Client) executeCommand(ctx context.Context, spec commandSpec) (Raw, err
 		return nil, ErrWireFrameInvalid
 	}
 	cmdName := spec.cmd[0].Key
+	if err := checkAndRecordQueryTracker(ctx, cmdName, spec.cmd); err != nil {
+		return nil, err
+	}
 
 	sess := SessionFromContext(ctx)
 	var implicitSS *serverSession

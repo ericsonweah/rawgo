@@ -40,6 +40,11 @@ It is completely self-contained (`primitives/auth/go.mod` has **zero `require` a
 9. **FIDO2 / WebAuthn Level 3 Passkeys & Multi-Provider OAuth 2.0 + PKCE SSO (`v0.3.0`)**:
    - Bounded RFC 8949 CBOR & COSE (`ES256`, `EdDSA`, `RS256`) registration/assertion verification (`BeginPasskeyRegistration`, `FinishPasskeyRegistration`, `BeginPasskeyLogin`, `FinishPasskeyLogin`) with monotonic `signCount` clone detection, server-persisted UV policy, Signal API `accepted_credential_ids` / HTTP `404` `unknown_credential_id` responses, and `KnownAuthenticatorName` UX labels.
    - Multi-provider OAuth 2.0 + PKCE `S256` SSO & authenticated account linking (`GitHubOAuth2Preset`, `GoogleOAuth2Preset`, `GitLabOAuth2Preset`, `MicrosoftEntraOAuth2Preset`, `BeginOAuth2Flow`, `CompleteOAuth2Flow`, `UnlinkOAuthIdentity`) with `ErrCannotRemoveLastAuthFactor` lockout protection.
+10. **FAPI 2.0 / Modern OAuth 2.0 Security Extensions (`v0.4.0`)**:
+   - **RFC 9449 DPoP (`Demonstrating Proof-of-Possession`)**: RFC 7638 canonical JWK SHA-256 thumbprints (`ComputeJWKThumbprintSHA256`, rejecting embedded private/symmetric key fields), asymmetric `dpop+jwt` proof verification (`VerifyDPoPProof` over `ES256` P-256 IEEE P1363/ASN.1 and `RS256`), bounded `jti` replay cache, normalized `htu`/`htm`/`ath`/`iat` checks, stateless HMAC `DPoP-Nonce` challenge/rotation (`RequireDPoPNonce`, `NextDPoPNonce`), `cnf.jkt` sender-constrained access & refresh tokens, `DPoPResourceMiddleware` (`Authorization: DPoP <token>` with strict `Bearer` downgrade rejection), and companion zero-dependency browser WebCrypto `DPoPClient` (`@rawgo/frontend/auth`).
+   - **RFC 9126 Pushed Authorization Requests (`PAR`, `POST /oauth/par`)**: Short-lived single-use `urn:ietf:params:oauth:request_uri:<random>` tickets (`PushAuthorizationRequest`, `PARHandler`, `OAuthClientConfig.RequirePAR`) with `client_id`, `S256` PKCE, and `dpop_jkt` binding.
+   - **RFC 8628 Device Authorization Grant (`POST /oauth/device_authorization` + `GrantTypeDeviceCode`)**: Unambiguous consonant `user_code` (`XXXX-XXXX` over `BCDFGHJKLMNPQRSTVWXZ`), `StartDeviceAuthorization`, `ApproveDeviceAuthorization`, `DenyDeviceAuthorization`, and RFC 8628 §3.5 polling state machine (`authorization_pending`, `slow_down` with dynamic `+5s` interval escalation, `access_denied`, `expired_token`).
+   - **RFC 7591 Dynamic Client Registration (`POST /oauth/register`)**: Opt-in `EnableDynamicClientRegistration` with optional constant-time `InitialRegistrationToken` Bearer guard, RFC 9700 redirect URI validation, public (`none` + mandatory S256 PKCE) and confidential (`client_secret_basic` / `client_secret_post` storing only `HashClientSecretSHA256`) registration.
 
 ---
 
@@ -107,9 +112,38 @@ func main() {
 
 ---
 
+## RFC 9700 / FAPI 2.0 OAuth2 & OpenID Connect 1.0 Authorization Server (`OAuth2Server`)
+
+`primitives/auth` includes a standalone, zero-dependency OAuth 2.0 (RFC 6749 + RFC 9700 Security Best Current Practice + FAPI 2.0 extensions) and OpenID Connect 1.0 Authorization Server (`NewOAuth2Server`, `OAuth2ServerConfig`) built exclusively on Go's `crypto/*` standard library (`HS256`, `RS256`, `ES256`):
+
+- **Authorization Code + Mandatory PKCE (`S256`, RFC 7636)**: `plain` and missing code challenges are rejected per RFC 9700; redirect URIs require exact registered matching (no wildcard or prefix matching); `response_type=token` implicit grants are disabled.
+- **RFC 9449 DPoP Sender-Constrained Tokens**:
+  - `ComputeJWKThumbprintSHA256` computes RFC 7638 canonical JSON SHA-256 thumbprints (`EC` and `RSA`) while rejecting any JWK containing private or symmetric members (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`).
+  - `VerifyDPoPProof` validates compact `dpop+jwt` headers/signatures (`ES256` IEEE P1363/ASN.1 & `RS256`), `htm`, normalized query/fragment-stripped `htu`, `iat` skew, bounded `jti` replay cache, `ath` access-token hash, and server-issued HMAC `DPoP-Nonce` (`ErrDPoPNonceRequired`).
+  - Sender-constrained tokens bind `cnf: {"jkt": "<thumbprint>"}` on `access_token` (`token_type: "DPoP"`) and bind `refresh_token` rotation to the same `jkt`. `OAuth2Server.DPoPResourceMiddleware` and `SanctumGuardMiddleware` strictly reject `Authorization: Bearer` downgrade attempts on `cnf.jkt` tokens (`401 invalid_token`).
+- **RFC 9126 Pushed Authorization Requests (`PAR`)**: `POST /oauth/par` (`PushAuthorizationRequest`, `PARHandler`) authenticates clients, validates PKCE `S256`, `redirect_uri`, `response_type=code`, and optional `DPoP` / `dpop_jkt`, and issues short-lived single-use `urn:ietf:params:oauth:request_uri:...` tickets (`201 Created`, default TTL `60s`), with per-client `RequirePAR` enforcement at `/oauth/authorize`.
+- **RFC 8628 Device Authorization Grant**: `POST /oauth/device_authorization` (`StartDeviceAuthorization`) issues high-entropy `device_code` and human-readable `XXXX-XXXX` consonant `user_code` (`BCDFGHJKLMNPQRSTVWXZ`), paired with `ApproveDeviceAuthorization` / `DenyDeviceAuthorization` and `/oauth/token` (`GrantTypeDeviceCode`) enforcing `authorization_pending`, `slow_down` (`+5s` dynamic polling interval increment), `access_denied`, and `expired_token`.
+- **RFC 7591 Dynamic Client Registration (`DCR`)**: Opt-in `POST /oauth/register` (`EnableDynamicClientRegistration`, optional `InitialRegistrationToken` Bearer token) validating `ValidateOAuthRedirectURI`, grant types, and `token_endpoint_auth_method` (`none` or confidential `client_secret_basic` / `client_secret_post` storing only `HashClientSecretSHA256`).
+- **Refresh Token Rotation & Replay Family Revocation**: Every refresh-token redemption rotates the token within a tracked token family; replaying an already-rotated refresh token or consumed authorization code immediately revokes the entire grant family (`ErrRefreshTokenReplay`, `ErrAuthorizationCodeReplay`).
+- **Cryptographically Distinct Token Types**:
+  - **OIDC `id_token`**: `typ: "JWT"`, carrying `iss`, `sub`, `aud` (client ID), `iat`, `exp`, `at_hash`, `nonce`, and profile/email claims when `openid` scope is authorized.
+  - **RFC 9068 `access_token`**: `typ: "at+jwt"`, carrying `iss`, `sub`, `aud` (resource audience), `client_id`, `scope`, `jti`, optional `cnf.jkt`, `iat`, and `exp`—preventing cross-token confusion between identity assertions and resource tokens.
+- **Standard Endpoints (`OAuth2Server.Handler()`)**:
+  - `GET /.well-known/openid-configuration` & `GET /.well-known/oauth-authorization-server` (advertising `dpop_signing_alg_values_supported`, `pushed_authorization_request_endpoint`, `device_authorization_endpoint`, and conditional `registration_endpoint`)
+  - `POST /oauth/par` (RFC 9126 Pushed Authorization Requests)
+  - `GET /oauth/authorize` & `POST /oauth/authorize` (caller-authenticated consent, direct PKCE or single-use PAR `request_uri`)
+  - `POST /oauth/device_authorization` & `POST /oauth/device/verify` (RFC 8628 Device Flow)
+  - `POST /oauth/register` (RFC 7591 Dynamic Client Registration when enabled)
+  - `POST /oauth/token` (`authorization_code`, `refresh_token`, `client_credentials`, `urn:ietf:params:oauth:grant-type:device_code`)
+  - `POST /oauth/revoke` (RFC 7009) & `POST /oauth/introspect` (RFC 7662)
+  - `GET /oauth/userinfo` (OIDC UserInfo supporting both `DPoP` and `Bearer` tokens)
+- **Explicit Supported Profile**: Authorization Code + PKCE `S256`, RFC 9449 DPoP, RFC 9126 PAR, RFC 8628 Device Authorization Grant, RFC 7591 Dynamic Client Registration, Refresh Token Rotation, Client Credentials, Revocation, Introspection, UserInfo, and Discovery. CIBA (Client-Initiated Backchannel Authentication) and mTLS client certificates (RFC 8705) are out of scope for this module version.
+
+---
+
 ## MVC Composition (`github.com/ericsonweah/rawgo/mvc`)
 
-Inside `github.com/ericsonweah/rawgo/mvc`, `app.Auth`, `app.AuthGate`, and `app.AuthBridge` (`MVCSessionBridge` backed by `rawgo-session`) are pre-configured and wired into `app.Events` and `app.Metrics`:
+Inside `github.com/ericsonweah/rawgo/mvc`, `app.Auth`, `app.AuthGate`, `app.AuthBridge` (`MVCSessionBridge` backed by `rawgo-session`), and `app.OAuth2Server` are pre-configured and wired into `app.Events`, `app.Metrics`, starter auth routes (`.Default()` overridable `/auth/*`), Sanctum stateful SPA cookie + CSRF / personal access token authentication, and permission-scoped `app.AdminResources`:
 
 ```go
 app.Router.Use(app.AuthMiddleware(true, "/login"))

@@ -7,12 +7,12 @@ require (
 	github.com/ericsonweah/rawgo/primitives/dg v0.0.0
 	github.com/ericsonweah/rawgo/primitives/etdrk4 v0.0.0
 	github.com/ericsonweah/rawgo/primitives/fem v0.0.0
-	github.com/ericsonweah/rawgo/primitives/gaussquad v0.0.0
-	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/gaussquad v0.2.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ode v0.0.0
 	github.com/ericsonweah/rawgo/primitives/parareal v0.0.0
-	github.com/ericsonweah/rawgo/primitives/router v0.0.0
-	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
 replace (

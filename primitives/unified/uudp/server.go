@@ -73,6 +73,13 @@ type ServerConfig struct {
 	Protector *PacketProtector
 	// CookieProtector optionally provides stateless HMAC-SHA256 source-address verification.
 	CookieProtector *CookieProtector
+	// PreSlotRateLimiter optionally enforces per-IP rate limiting directly in the socket reader
+	// loop BEFORE acquiring a MaxInFlight worker slot, spawning a goroutine, or decompressing payloads.
+	PreSlotRateLimiter *PerIPRateLimiter
+	// PreSlotCookieProtector optionally enforces stateless HMAC-SHA256 source-address cookie verification
+	// directly in the socket reader loop BEFORE acquiring a MaxInFlight worker slot, spawning a goroutine,
+	// or running flate decompression.
+	PreSlotCookieProtector *CookieProtector
 	// PeerTable optionally tracks bounded per-peer verification and state.
 	PeerTable *PeerTable
 	// EventHook receives non-blocking lifecycle and security diagnostic events.
@@ -342,6 +349,14 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 	}
 
 	udpConn, isUDPConn := pc.(*net.UDPConn)
+	if isUDPConn && !ownConn {
+		if s.cfg.ReadBufferBytes > 0 {
+			_ = udpConn.SetReadBuffer(s.cfg.ReadBufferBytes)
+		}
+		if s.cfg.WriteBufferBytes > 0 {
+			_ = udpConn.SetWriteBuffer(s.cfg.WriteBufferBytes)
+		}
+	}
 
 	for {
 		if s.shuttingDown.Load() || ctx.Err() != nil {
@@ -430,24 +445,107 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 			}
 		}
 
-		// Fast-path inline handling for cooperative MsgCancel and MsgPing frames on the read loop
-		// so cancellations and liveness probes work even when all MaxInFlight worker slots are busy!
 		rawSlice := buf[:n]
-		if IsEnvelopePacket(rawSlice) {
-			msgType := MsgType(rawSlice[3])
-			if msgType == MsgCancel {
-				if env, err := DecodeEnvelope(rawSlice, s.cfg.MaxPacketBytes); err == nil {
-					s.cancelInFlightRequest(addr, env.RequestID)
-				}
+
+		// Early pre-slot per-IP rate limiting BEFORE worker slot acquisition, goroutine spawning, or decompression.
+		if s.cfg.PreSlotRateLimiter != nil && !s.cfg.PreSlotRateLimiter.Allow(addr) {
+			s.metrics.RateLimitedDropped.Add(1)
+			s.metrics.PreSlotDropped.Add(1)
+			s.emitEvent(Event{
+				Type:       EventRateLimited,
+				RemoteAddr: addrString(addr),
+				Bytes:      n,
+				Error:      errors.New("pre-slot per-IP rate limit exceeded"),
+			})
+			s.bufPool.Put(bufPtr)
+			continue
+		}
+
+		// Early pre-slot stateless source-address cookie verification BEFORE worker slot acquisition,
+		// goroutine spawning, or flate decompression.
+		preVerified := false
+		if cp := s.cfg.PreSlotCookieProtector; cp != nil {
+			if s.cfg.PeerTable != nil && addr != nil && s.cfg.PeerTable.IsVerified(addr.String()) {
+				preVerified = true
+			} else if !IsEnvelopePacket(rawSlice) {
+				s.metrics.PreSlotDropped.Add(1)
 				s.bufPool.Put(bufPtr)
 				continue
+			} else {
+				msgType, _, reqID, route, cookie, inspErr := InspectEnvelopeHeaderAndCookie(rawSlice, s.cfg.MaxPacketBytes)
+				if inspErr != nil {
+					s.metrics.MalformedDropped.Add(1)
+					s.metrics.PreSlotDropped.Add(1)
+					s.bufPool.Put(bufPtr)
+					continue
+				}
+				if cookie != "" && cp.Verify(addr, cookie) {
+					preVerified = true
+					if s.cfg.PeerTable != nil && addr != nil {
+						s.cfg.PeerTable.MarkVerified(addr.String())
+					}
+					s.metrics.CookieChallengesVerified.Add(1)
+					s.emitEvent(Event{
+						Type:       EventCookieVerified,
+						RemoteAddr: addrString(addr),
+						Route:      route,
+						RequestID:  reqID,
+					})
+				} else {
+					s.metrics.PreSlotDropped.Add(1)
+					s.metrics.CookieChallengesIssued.Add(1)
+					s.emitEvent(Event{
+						Type:       EventCookieChallenged,
+						RemoteAddr: addrString(addr),
+						Route:      route,
+						RequestID:  reqID,
+						Error:      ErrCookieRequired,
+					})
+					if (msgType == MsgRequest || msgType == MsgPing) && (s.pacer == nil || s.pacer.TryAllow()) {
+						chEnv := &Envelope{
+							Version:    EnvelopeVersion1,
+							Type:       MsgError,
+							StatusCode: ErrCodeCookieRequired,
+							RequestID:  reqID,
+							Route:      route,
+							Metadata: map[string]string{
+								"_cookie_challenge": cp.Issue(addr),
+							},
+							Payload: []byte("source address verification cookie required"),
+						}
+						if s.cfg.Protector != nil {
+							_ = s.cfg.Protector.Protect(chEnv)
+						}
+						if chWire, encErr := EncodeEnvelope(chEnv); encErr == nil {
+							if s.cfg.WriteTimeout > 0 {
+								_ = pc.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
+							}
+							if nw, wErr := pc.WriteTo(chWire, addr); wErr == nil {
+								s.metrics.PacketsSent.Add(1)
+								s.metrics.BytesSent.Add(uint64(nw))
+							}
+						}
+					}
+					s.bufPool.Put(bufPtr)
+					continue
+				}
 			}
+		}
+
+		// Fast-path inline handling for cooperative MsgCancel frames on the read loop
+		// without flate decompression so cancellations work even when all MaxInFlight worker slots are busy!
+		if IsEnvelopePacket(rawSlice) && MsgType(rawSlice[3]) == MsgCancel {
+			if _, _, reqID, _, _, err := InspectEnvelopeHeaderAndCookie(rawSlice, s.cfg.MaxPacketBytes); err == nil {
+				s.cancelInFlightRequest(addr, reqID)
+			}
+			s.bufPool.Put(bufPtr)
+			continue
 		}
 
 		if sem == nil {
 			s.wg.Add(1)
 			s.metrics.ActiveInFlight.Add(1)
-			s.dispatchDatagram(ctx, pc, rawSlice, addr, truncated)
+			s.dispatchDatagram(ctx, pc, rawSlice, addr, truncated, preVerified)
 			s.metrics.ActiveInFlight.Add(-1)
 			s.wg.Done()
 			s.bufPool.Put(bufPtr)
@@ -459,7 +557,7 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 		case OverloadBlock:
 			select {
 			case sem <- struct{}{}:
-				s.spawnWorker(ctx, pc, bufPtr, n, addr, truncated, sem)
+				s.spawnWorker(ctx, pc, bufPtr, n, addr, truncated, preVerified, sem)
 			case <-ctx.Done():
 				s.bufPool.Put(bufPtr)
 				return nil
@@ -467,7 +565,7 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 		case OverloadReject:
 			select {
 			case sem <- struct{}{}:
-				s.spawnWorker(ctx, pc, bufPtr, n, addr, truncated, sem)
+				s.spawnWorker(ctx, pc, bufPtr, n, addr, truncated, preVerified, sem)
 			default:
 				s.metrics.OverloadDropped.Add(1)
 				s.emitEvent(Event{
@@ -494,7 +592,7 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 		default: // OverloadDrop
 			select {
 			case sem <- struct{}{}:
-				s.spawnWorker(ctx, pc, bufPtr, n, addr, truncated, sem)
+				s.spawnWorker(ctx, pc, bufPtr, n, addr, truncated, preVerified, sem)
 			default:
 				s.metrics.OverloadDropped.Add(1)
 				s.emitEvent(Event{
@@ -509,18 +607,18 @@ func (s *Server) ServePacketConn(ctx context.Context, pc net.PacketConn, ownConn
 	}
 }
 
-func (s *Server) spawnWorker(ctx context.Context, pc net.PacketConn, bufPtr *[]byte, n int, addr net.Addr, truncated bool, sem chan struct{}) {
+func (s *Server) spawnWorker(ctx context.Context, pc net.PacketConn, bufPtr *[]byte, n int, addr net.Addr, truncated bool, preVerified bool, sem chan struct{}) {
 	s.wg.Add(1)
 	s.metrics.ActiveInFlight.Add(1)
-	go func(bp *[]byte, size int, peer net.Addr, trunc bool) {
+	go func(bp *[]byte, size int, peer net.Addr, trunc bool, verified bool) {
 		defer func() {
 			s.bufPool.Put(bp)
 			<-sem
 			s.metrics.ActiveInFlight.Add(-1)
 			s.wg.Done()
 		}()
-		s.dispatchDatagram(ctx, pc, (*bp)[:size], peer, trunc)
-	}(bufPtr, n, addr, truncated)
+		s.dispatchDatagram(ctx, pc, (*bp)[:size], peer, trunc, verified)
+	}(bufPtr, n, addr, truncated, preVerified)
 }
 
 func (s *Server) registerInFlightCancel(addr net.Addr, reqID uint64, cancel context.CancelFunc) string {
@@ -565,7 +663,7 @@ func (s *Server) cancelInFlightRequest(addr net.Addr, reqID uint64) {
 	}
 }
 
-func (s *Server) dispatchDatagram(parentCtx context.Context, pc net.PacketConn, raw []byte, addr net.Addr, truncated bool) {
+func (s *Server) dispatchDatagram(parentCtx context.Context, pc net.PacketConn, raw []byte, addr net.Addr, truncated bool, preVerified bool) {
 	start := time.Now()
 	defer func() {
 		s.metrics.RecordLatency(time.Since(start))
@@ -582,13 +680,14 @@ func (s *Server) dispatchDatagram(parentCtx context.Context, pc net.PacketConn, 
 	defer cancel()
 
 	c := &Context{
-		ctx:        dCtx,
-		Server:     s,
-		PacketConn: pc,
-		RemoteAddr: addr,
-		RawPacket:  raw,
-		Payload:    raw,
-		Truncated:  truncated,
+		ctx:          dCtx,
+		Server:       s,
+		PacketConn:   pc,
+		RemoteAddr:   addr,
+		RawPacket:    raw,
+		Payload:      raw,
+		Truncated:    truncated,
+		peerVerified: preVerified,
 	}
 
 	defer func() {

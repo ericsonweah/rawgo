@@ -122,9 +122,10 @@ type Session struct {
 	causal          bool
 	operationTime   Timestamp
 	clusterTime     Raw
-	txnState        TransactionState
-	txnOpts         TransactionOptions
+	txnState         TransactionState
+	txnOpts          TransactionOptions
 	pinnedServerAddr string
+	afterCommitHooks []func()
 }
 
 type sessionCtxKey struct{}
@@ -254,6 +255,23 @@ func extractClusterTimestamp(ct Raw) (Timestamp, bool) {
 	return ts, true
 }
 
+// OnAfterCommit registers a callback fn to execute strictly once after the active
+// transaction on s is durably committed. Callbacks are discarded if the transaction
+// is aborted, rolled back, ended without commit, or retried after a transient error.
+func (s *Session) OnAfterCommit(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended {
+		return
+	}
+	if s.txnState == TxnStarting || s.txnState == TxnInProgress {
+		s.afterCommitHooks = append(s.afterCommitHooks, fn)
+	}
+}
+
 // StartTransaction begins a new multi-document transaction on the session.
 func (s *Session) StartTransaction(opts ...TransactionOptions) error {
 	s.mu.Lock()
@@ -305,6 +323,7 @@ func (s *Session) StartTransaction(opts ...TransactionOptions) error {
 	s.txnState = TxnStarting
 	s.txnOpts = resolved
 	s.pinnedServerAddr = ""
+	s.afterCommitHooks = nil
 	if s.client != nil {
 		s.client.metrics.transactionsStarted.Add(1)
 	}
@@ -325,9 +344,14 @@ func (s *Session) CommitTransaction(ctx context.Context) error {
 	case TxnStarting:
 		// Empty transaction with zero operations sent to server transitions directly to committed.
 		s.txnState = TxnCommitted
+		hooks := s.afterCommitHooks
+		s.afterCommitHooks = nil
 		s.mu.Unlock()
 		if s.client != nil {
 			s.client.metrics.transactionsCommitted.Add(1)
+		}
+		for _, fn := range hooks {
+			fn()
 		}
 		return nil
 	case TxnInProgress, TxnCommitted:
@@ -356,11 +380,28 @@ func (s *Session) CommitTransaction(ctx context.Context) error {
 	}
 
 	_, err := s.client.executeRawAdminCommand(ctx, cmd, true)
+	var hooks []func()
 	s.mu.Lock()
-	s.txnState = TxnCommitted
+	if err == nil {
+		s.txnState = TxnCommitted
+		hooks = s.afterCommitHooks
+		s.afterCommitHooks = nil
+	} else if hasUnknownCommitResultLabel(err) {
+		// Allow CommitTransaction retry per MongoDB Transactions specification while keeping hooks pending.
+		s.txnState = TxnCommitted
+	} else {
+		// Non-retryable or transient-abort commit failure: never execute after-commit hooks.
+		s.txnState = TxnAborted
+		s.afterCommitHooks = nil
+	}
 	s.mu.Unlock()
-	if err == nil && s.client != nil {
-		s.client.metrics.transactionsCommitted.Add(1)
+	if err == nil {
+		if s.client != nil {
+			s.client.metrics.transactionsCommitted.Add(1)
+		}
+		for _, fn := range hooks {
+			fn()
+		}
 	}
 	return err
 }
@@ -378,6 +419,7 @@ func (s *Session) AbortTransaction(ctx context.Context) error {
 		return ErrTransactionInvalidState
 	case TxnStarting:
 		s.txnState = TxnAborted
+		s.afterCommitHooks = nil
 		s.mu.Unlock()
 		if s.client != nil {
 			s.client.metrics.transactionsAborted.Add(1)
@@ -390,6 +432,7 @@ func (s *Session) AbortTransaction(ctx context.Context) error {
 	lsid := s.ss.lsid
 	txnOpts := s.txnOpts
 	s.txnState = TxnAborted
+	s.afterCommitHooks = nil
 	s.mu.Unlock()
 
 	cmd := D{
@@ -431,9 +474,15 @@ func (s *Session) WithTransaction(
 		if fnErr != nil {
 			if s.InTransaction() {
 				_ = s.AbortTransaction(ctx)
+			} else {
+				s.mu.Lock()
+				s.afterCommitHooks = nil
+				s.mu.Unlock()
 			}
 			if hasTransientTransactionLabel(fnErr) && time.Since(start) < retryTimeout && ctx.Err() == nil {
-				s.client.metrics.retriesTotal.Add(1)
+				if s.client != nil {
+					s.client.metrics.retriesTotal.Add(1)
+				}
 				continue
 			}
 			return nil, fnErr
@@ -452,13 +501,20 @@ func (s *Session) WithTransaction(
 				return res, nil
 			}
 			if hasUnknownCommitResultLabel(commitErr) && time.Since(start) < retryTimeout && ctx.Err() == nil {
-				s.client.metrics.retriesTotal.Add(1)
+				if s.client != nil {
+					s.client.metrics.retriesTotal.Add(1)
+				}
 				continue commitLoop
 			}
 			if hasTransientTransactionLabel(commitErr) && time.Since(start) < retryTimeout && ctx.Err() == nil {
-				s.client.metrics.retriesTotal.Add(1)
+				if s.client != nil {
+					s.client.metrics.retriesTotal.Add(1)
+				}
 				break commitLoop // retry whole transaction
 			}
+			s.mu.Lock()
+			s.afterCommitHooks = nil
+			s.mu.Unlock()
 			return nil, commitErr
 		}
 	}
@@ -511,6 +567,7 @@ func (s *Session) EndSession(ctx context.Context) {
 
 	s.mu.Lock()
 	s.ended = true
+	s.afterCommitHooks = nil
 	ss := s.ss
 	s.ss = nil
 	s.mu.Unlock()

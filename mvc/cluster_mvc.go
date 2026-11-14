@@ -232,8 +232,9 @@ type ClusterMesh struct {
 	tcpSubMu       sync.RWMutex
 	tcpSubscribers map[uint64]*clusterTCPSubscriber // keyed by TCPConn.ID()
 
-	clientMu   sync.Mutex
-	tcpClients map[string]*rawunified.TCPClient // keyed by peer Addr
+	clientMu       sync.Mutex
+	tcpClients     map[string]*rawunified.TCPClient   // keyed by peer Addr
+	tcpPushCancels map[string]context.CancelFunc      // keyed by peer Addr
 
 	walUnsub    func()
 	eventUnsub  func()
@@ -343,6 +344,7 @@ func NewClusterMesh(app *App, cfg ClusterConfig) *ClusterMesh {
 		peers:              make(map[string]*ClusterPeerInfo),
 		tcpSubscribers:     make(map[uint64]*clusterTCPSubscriber),
 		tcpClients:         make(map[string]*rawunified.TCPClient),
+		tcpPushCancels:     make(map[string]context.CancelFunc),
 		activeLocks:        make(map[string]*ClusterDistributedLock),
 		claimedOccurrences: make(map[string]time.Time),
 		presenceSubs:       make(map[string]func()),
@@ -1559,6 +1561,12 @@ func (cm *ClusterMesh) Leave(ctx context.Context) error {
 	}
 
 	cm.clientMu.Lock()
+	for addr, cancel := range cm.tcpPushCancels {
+		if cancel != nil {
+			cancel()
+		}
+		delete(cm.tcpPushCancels, addr)
+	}
 	for addr, cli := range cm.tcpClients {
 		_ = cli.Close()
 		delete(cm.tcpClients, addr)
@@ -1721,11 +1729,96 @@ func (cm *ClusterMesh) Close() {
 	}
 	cm.presenceSubMu.Unlock()
 	cm.clientMu.Lock()
+	for addr, cancel := range cm.tcpPushCancels {
+		if cancel != nil {
+			cancel()
+		}
+		delete(cm.tcpPushCancels, addr)
+	}
 	for addr, cli := range cm.tcpClients {
 		_ = cli.Close()
 		delete(cm.tcpClients, addr)
 	}
 	cm.clientMu.Unlock()
+}
+
+func (cm *ClusterMesh) handlePeerPushEnvelope(peerAddr string, env *rawunified.TCPEnvelope) {
+	if env == nil || cm.IsPeerIsolated(peerAddr) {
+		return
+	}
+	switch env.Route {
+	case "cluster.wal.frame":
+		var frame store.WALReplicationFrame
+		if err := json.Unmarshal(env.Payload, &frame); err == nil {
+			if cm.IsPeerIsolated(frame.NodeID) {
+				return
+			}
+			if frame.Term > cm.Term() || frame.FencingToken > cm.FencingToken() {
+				cm.StepDown(frame.Term, frame.FencingToken, frame.NodeID, peerAddr)
+			}
+			cm.walFramesReceived.Add(1)
+			if cm.app != nil && cm.app.DB != nil {
+				if applied, err := cm.app.DB.ApplyWALFrame(context.Background(), frame); err == nil && applied {
+					cm.walFramesApplied.Add(1)
+					cm.updatePeerReplicatedTxID(frame.NodeID, frame.TxID)
+				} else if errors.Is(err, store.ErrStaleFencingToken) {
+					cm.fencingRejections.Add(1)
+				}
+			}
+		}
+	case "cluster.event.push":
+		var ev store.ModelEvent
+		if err := json.Unmarshal(env.Payload, &ev); err == nil {
+			if cm.IsPeerIsolated(ev.OriginNodeID) {
+				return
+			}
+			cm.modelEventsReceived.Add(1)
+			if cm.app != nil && cm.app.DB != nil {
+				if cm.app.DB.ApplyReplicatedModelEvent(context.Background(), ev) {
+					cm.modelEventsApplied.Add(1)
+				}
+			}
+		}
+	case "cluster.presence.delta":
+		var delta realtime.PresenceChannelDelta
+		if err := json.Unmarshal(env.Payload, &delta); err == nil {
+			if cm.IsPeerIsolated(delta.OriginNodeID) {
+				return
+			}
+			cm.presenceDeltasReceived.Add(1)
+			if cm.app != nil && cm.app.Presence != nil {
+				if applied, err := cm.app.Presence.ApplyDelta(context.Background(), delta); err == nil && applied {
+					cm.presenceDeltasApplied.Add(1)
+				}
+			}
+		}
+	case "cluster.search.delta":
+		var delta search.SearchReplicationDelta
+		if err := json.Unmarshal(env.Payload, &delta); err == nil {
+			if cm.IsPeerIsolated(delta.OriginNodeID) {
+				return
+			}
+			cm.searchDeltasReceived.Add(1)
+			if cm.app != nil && cm.app.Search != nil {
+				if applied, err := cm.app.Search.ApplyDelta(context.Background(), delta); err == nil && applied {
+					cm.searchDeltasApplied.Add(1)
+				}
+			}
+		}
+	case "cluster.vector.delta":
+		var delta vector.VectorReplicationDelta
+		if err := json.Unmarshal(env.Payload, &delta); err == nil {
+			if cm.IsPeerIsolated(delta.OriginNodeID) {
+				return
+			}
+			cm.vectorDeltasReceived.Add(1)
+			if cm.app != nil && cm.app.Vectors != nil {
+				if applied, err := cm.app.Vectors.ApplyDelta(context.Background(), delta); err == nil && applied {
+					cm.vectorDeltasApplied.Add(1)
+				}
+			}
+		}
+	}
 }
 
 func (cm *ClusterMesh) getOrCreateTCPClient(peerAddr string) (*rawunified.TCPClient, bool, error) {
@@ -1739,91 +1832,41 @@ func (cm *ClusterMesh) getOrCreateTCPClient(peerAddr string) (*rawunified.TCPCli
 		return existing, false, nil
 	}
 
+	pushCtx, pushCancel := context.WithCancel(context.Background())
+	pushQueue := make(chan *rawunified.TCPEnvelope, 256)
+
 	tCfg := rawunified.DefaultTCPClientConfig(peerAddr)
 	tCfg.PushHandler = func(env *rawunified.TCPEnvelope) {
 		if env == nil || cm.IsPeerIsolated(peerAddr) {
 			return
 		}
-		switch env.Route {
-		case "cluster.wal.frame":
-			var frame store.WALReplicationFrame
-			if err := json.Unmarshal(env.Payload, &frame); err == nil {
-				if cm.IsPeerIsolated(frame.NodeID) {
-					return
-				}
-				if frame.Term > cm.Term() || frame.FencingToken > cm.FencingToken() {
-					cm.StepDown(frame.Term, frame.FencingToken, frame.NodeID, peerAddr)
-				}
-				cm.walFramesReceived.Add(1)
-				if cm.app != nil && cm.app.DB != nil {
-					if applied, err := cm.app.DB.ApplyWALFrame(context.Background(), frame); err == nil && applied {
-						cm.walFramesApplied.Add(1)
-						cm.updatePeerReplicatedTxID(frame.NodeID, frame.TxID)
-					} else if errors.Is(err, store.ErrStaleFencingToken) {
-						cm.fencingRejections.Add(1)
-					}
-				}
-			}
-		case "cluster.event.push":
-			var ev store.ModelEvent
-			if err := json.Unmarshal(env.Payload, &ev); err == nil {
-				if cm.IsPeerIsolated(ev.OriginNodeID) {
-					return
-				}
-				cm.modelEventsReceived.Add(1)
-				if cm.app != nil && cm.app.DB != nil {
-					if cm.app.DB.ApplyReplicatedModelEvent(context.Background(), ev) {
-						cm.modelEventsApplied.Add(1)
-					}
-				}
-			}
-		case "cluster.presence.delta":
-			var delta realtime.PresenceChannelDelta
-			if err := json.Unmarshal(env.Payload, &delta); err == nil {
-				if cm.IsPeerIsolated(delta.OriginNodeID) {
-					return
-				}
-				cm.presenceDeltasReceived.Add(1)
-				if cm.app != nil && cm.app.Presence != nil {
-					if applied, err := cm.app.Presence.ApplyDelta(context.Background(), delta); err == nil && applied {
-						cm.presenceDeltasApplied.Add(1)
-					}
-				}
-			}
-		case "cluster.search.delta":
-			var delta search.SearchReplicationDelta
-			if err := json.Unmarshal(env.Payload, &delta); err == nil {
-				if cm.IsPeerIsolated(delta.OriginNodeID) {
-					return
-				}
-				cm.searchDeltasReceived.Add(1)
-				if cm.app != nil && cm.app.Search != nil {
-					if applied, err := cm.app.Search.ApplyDelta(context.Background(), delta); err == nil && applied {
-						cm.searchDeltasApplied.Add(1)
-					}
-				}
-			}
-		case "cluster.vector.delta":
-			var delta vector.VectorReplicationDelta
-			if err := json.Unmarshal(env.Payload, &delta); err == nil {
-				if cm.IsPeerIsolated(delta.OriginNodeID) {
-					return
-				}
-				cm.vectorDeltasReceived.Add(1)
-				if cm.app != nil && cm.app.Vectors != nil {
-					if applied, err := cm.app.Vectors.ApplyDelta(context.Background(), delta); err == nil && applied {
-						cm.vectorDeltasApplied.Add(1)
-					}
-				}
-			}
+		cp := env.Clone()
+		select {
+		case <-pushCtx.Done():
+			return
+		case pushQueue <- cp:
+		default:
+			go cm.handlePeerPushEnvelope(peerAddr, cp)
 		}
 	}
 
 	cli, err := rawunified.NewTCPClient(tCfg)
 	if err != nil {
+		pushCancel()
 		return nil, false, err
 	}
+	go func() {
+		for {
+			select {
+			case <-pushCtx.Done():
+				return
+			case env := <-pushQueue:
+				cm.handlePeerPushEnvelope(peerAddr, env)
+			}
+		}
+	}()
 	cm.tcpClients[peerAddr] = cli
+	cm.tcpPushCancels[peerAddr] = pushCancel
 	return cli, true, nil
 }
 

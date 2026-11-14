@@ -171,17 +171,48 @@ func (tx *Tx) OnAfterCommit(fn func(ctx context.Context) error) {
 	tx.afterCommitMu.Unlock()
 }
 
-// RegisterAfterCommit queues fn on tx.OnAfterCommit when exec is a *Tx, or executes fn
-// immediately when exec is a non-transactional *DB or *Conn.
+// afterCommitRegistrar may be implemented by transactional Executor types (*Tx, *NestedTx,
+// or custom wrappers) that defer callbacks until the outermost transaction commits durably.
+type afterCommitRegistrar interface {
+	OnAfterCommit(fn func(ctx context.Context) error)
+}
+
+// RegisterAfterCommit queues fn on exec.OnAfterCommit when exec is transactional (*Tx / *NestedTx),
+// or executes fn immediately after statement completion when exec is a non-transactional *DB or *Conn.
+// When fn fails in auto-commit mode, RegisterAfterCommit returns an *AfterCommitError (Committed: true)
+// so callers know the database write committed and only the post-commit observer failed.
 func RegisterAfterCommit(ctx context.Context, exec Executor, fn func(ctx context.Context) error) error {
 	if fn == nil {
 		return nil
 	}
-	if tx, ok := exec.(*Tx); ok && tx != nil {
-		tx.OnAfterCommit(fn)
-		return nil
+	switch e := exec.(type) {
+	case *Tx:
+		if e != nil {
+			e.OnAfterCommit(fn)
+			return nil
+		}
+	case *NestedTx:
+		if e != nil {
+			e.OnAfterCommit(fn)
+			return nil
+		}
+	default:
+		if reg, ok := exec.(afterCommitRegistrar); ok && reg != nil {
+			reg.OnAfterCommit(fn)
+			return nil
+		}
 	}
-	return fn(ctx)
+	cbCtx := ctx
+	if cbCtx == nil {
+		cbCtx = context.Background()
+	}
+	if err := fn(cbCtx); err != nil {
+		return &AfterCommitError{
+			Committed: true,
+			Cause:     err,
+		}
+	}
+	return nil
 }
 
 // Exec executes a parameterized statement on the transaction's pinned connection.
@@ -467,6 +498,111 @@ func (tx *Tx) WithSavepoint(ctx context.Context, name string, fn func(tx *Tx) er
 		return fnErr
 	}
 	return tx.ReleaseSavepoint(ctx, name)
+}
+
+// NestedTx represents a savepoint-backed nested unit of work inside an outer *Tx.
+//
+// Any OnAfterCommit or model AfterCommit* callbacks registered while running on a *NestedTx
+// are deferred to the outermost *Tx's durable Commit — they do NOT fire when NestedTx.Commit
+// releases its savepoint, and they are truncated/discarded if NestedTx.Rollback (or an
+// enclosing savepoint RollbackTo) rolls back the savepoint.
+type NestedTx struct {
+	parent *Tx
+	name   string
+	done   atomic.Bool
+}
+
+// BeginNested starts a savepoint-backed *NestedTx within tx.
+func (tx *Tx) BeginNested(ctx context.Context, name string) (*NestedTx, error) {
+	if tx == nil || tx.done.Load() {
+		return nil, ErrClosedHandle
+	}
+	if err := tx.Savepoint(ctx, name); err != nil {
+		return nil, err
+	}
+	return &NestedTx{
+		parent: tx,
+		name:   name,
+	}, nil
+}
+
+// BeginNested starts a deeper savepoint-backed *NestedTx within ntx's outermost *Tx.
+func (ntx *NestedTx) BeginNested(ctx context.Context, name string) (*NestedTx, error) {
+	if ntx == nil || ntx.parent == nil || ntx.done.Load() {
+		return nil, ErrClosedHandle
+	}
+	return ntx.parent.BeginNested(ctx, name)
+}
+
+// Dialect returns the outermost transaction's SQL Dialect.
+func (ntx *NestedTx) Dialect() Dialect {
+	if ntx == nil || ntx.parent == nil {
+		return MySQL
+	}
+	return ntx.parent.Dialect()
+}
+
+// SavepointName returns the SQL savepoint identifier backing ntx.
+func (ntx *NestedTx) SavepointName() string {
+	if ntx == nil {
+		return ""
+	}
+	return ntx.name
+}
+
+// OnAfterCommit registers fn on the outermost *Tx so it runs strictly after the outermost
+// transaction commits durably, and is discarded if ntx (or an enclosing savepoint/tx) rolls back.
+func (ntx *NestedTx) OnAfterCommit(fn func(ctx context.Context) error) {
+	if ntx == nil || ntx.parent == nil || fn == nil || ntx.done.Load() {
+		return
+	}
+	ntx.parent.OnAfterCommit(fn)
+}
+
+// Exec executes a parameterized statement on the outermost transaction's pinned connection.
+func (ntx *NestedTx) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if ntx == nil || ntx.parent == nil || ntx.done.Load() {
+		return nil, ErrClosedHandle
+	}
+	return ntx.parent.Exec(ctx, query, args...)
+}
+
+// Query executes a parameterized query on the outermost transaction's pinned connection.
+func (ntx *NestedTx) Query(ctx context.Context, query string, args ...any) (*Rows, error) {
+	if ntx == nil || ntx.parent == nil || ntx.done.Load() {
+		return nil, ErrClosedHandle
+	}
+	return ntx.parent.Query(ctx, query, args...)
+}
+
+// Commit releases ntx's SQL savepoint without firing after-commit hooks prematurely
+// (they remain queued until the outermost *Tx commits).
+func (ntx *NestedTx) Commit(ctx context.Context) error {
+	if ntx == nil || ntx.parent == nil {
+		return ErrClosedHandle
+	}
+	if !ntx.done.CompareAndSwap(false, true) {
+		return sql.ErrTxDone
+	}
+	return ntx.parent.ReleaseSavepoint(ctx, ntx.name)
+}
+
+// Rollback rolls back work within the outermost *Tx to ntx's savepoint via RollbackTo,
+// truncating any after-commit callbacks registered since ntx began. Calling Rollback after
+// Commit or Rollback is a safe no-op returning nil.
+func (ntx *NestedTx) Rollback(ctx context.Context) error {
+	if ntx == nil || ntx.parent == nil {
+		return nil
+	}
+	if !ntx.done.CompareAndSwap(false, true) {
+		return nil
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+	}
+	return ntx.parent.RollbackTo(ctx, ntx.name)
 }
 
 func (tx *Tx) prepareSavepointIdent(name string) (string, error) {

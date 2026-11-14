@@ -193,6 +193,11 @@ type UnifiedMetricsSnapshot struct {
 	ProxyAcceptedConns               uint64                `json:"proxy_accepted_conns"`
 	ProxyRejectedConns               uint64                `json:"proxy_rejected_conns"`
 	QUICPacketsHandled               uint64                `json:"quic_packets_handled"`
+	ActiveCPU                        int64                 `json:"active_cpu"`
+	QueuedCPU                        int64                 `json:"queued_cpu"`
+	CompletedCPU                     uint64                `json:"completed_cpu"`
+	RejectedCPU                      uint64                `json:"rejected_cpu"`
+	CancelledCPU                     uint64                `json:"cancelled_cpu"`
 	ShutdownCount                    uint64                `json:"shutdown_count"`
 	ShutdownTimeouts                 uint64                `json:"shutdown_timeouts"`
 	HTTP                             uhttp.MetricsSnapshot `json:"http"`

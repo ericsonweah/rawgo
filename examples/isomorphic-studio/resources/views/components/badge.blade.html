@@ -1,0 +1,2 @@
+@props(['tone' => 'info', 'label' => ''])
+<span {{ $attributes->Merge(['class' => 'studio-badge studio-badge--' . $tone, 'data-badge-tone' => $tone]) }}>@if($label !== ''){{ $label }}@else{{ $slot }}@endif</span>

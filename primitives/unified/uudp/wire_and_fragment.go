@@ -214,19 +214,22 @@ func EncodeEnvelope(env *Envelope) ([]byte, error) {
 
 	flags := env.Flags
 	bodyBytes := env.Payload
+	var compBuf *bytes.Buffer
 	if flags&FlagCompressed != 0 && len(bodyBytes) > 0 {
-		var compBuf bytes.Buffer
-		zw, err := flate.NewWriter(&compBuf, flate.DefaultCompression)
-		if err != nil {
-			return nil, err
-		}
+		compBuf = getUDPFlateBuffer()
+		defer putUDPFlateBuffer(compBuf)
+
+		zw := getUDPFlateWriter(compBuf)
 		if _, err := zw.Write(bodyBytes); err != nil {
 			_ = zw.Close()
+			putUDPFlateWriter(zw)
 			return nil, err
 		}
 		if err := zw.Close(); err != nil {
+			putUDPFlateWriter(zw)
 			return nil, err
 		}
+		putUDPFlateWriter(zw)
 		bodyBytes = compBuf.Bytes()
 	}
 
@@ -300,12 +303,7 @@ func DecodeEnvelope(raw []byte, maxPayloadBytes int) (*Envelope, error) {
 	}
 
 	expectedCRC := binary.BigEndian.Uint32(raw[16:20])
-	// Compute CRC32C with checksum field zeroed without mutating caller's slice.
-	h := crc32.New(crc32cTable)
-	_, _ = h.Write(raw[:16])
-	_, _ = h.Write([]byte{0, 0, 0, 0})
-	_, _ = h.Write(raw[20:])
-	if h.Sum32() != expectedCRC {
+	if computeEnvelopeCRC32C(raw) != expectedCRC {
 		return nil, ErrChecksumMismatch
 	}
 
@@ -370,17 +368,21 @@ func DecodeEnvelope(raw []byte, maxPayloadBytes int) (*Envelope, error) {
 	body := raw[offset : offset+bodyLen]
 	var payload []byte
 	if flags&FlagCompressed != 0 && len(body) > 0 {
-		fr := flate.NewReader(bytes.NewReader(body))
+		fr := getUDPFlateReader(body)
+		defer putUDPFlateReader(fr)
+
+		decompBuf := getUDPFlateBuffer()
+		defer putUDPFlateBuffer(decompBuf)
+
 		limited := io.LimitReader(fr, int64(maxPayloadBytes)+1)
-		decomp, err := io.ReadAll(limited)
-		_ = fr.Close()
-		if err != nil {
+		if _, err := decompBuf.ReadFrom(limited); err != nil {
 			return nil, fmt.Errorf("%w: flate decompression failed: %v", ErrInvalidEnvelope, err)
 		}
-		if len(decomp) > maxPayloadBytes {
+		if decompBuf.Len() > maxPayloadBytes {
 			return nil, ErrDecompressionBomb
 		}
-		payload = decomp
+		payload = make([]byte, decompBuf.Len())
+		copy(payload, decompBuf.Bytes())
 	} else if len(body) > 0 {
 		payload = make([]byte, len(body))
 		copy(payload, body)
@@ -396,6 +398,164 @@ func DecodeEnvelope(raw []byte, maxPayloadBytes int) (*Envelope, error) {
 		Metadata:   meta,
 		Payload:    payload,
 	}, nil
+}
+
+const maxPooledUDPBufferCap = 256 * 1024
+
+var udpFlateWriterPool = sync.Pool{
+	New: func() any {
+		zw, _ := flate.NewWriter(io.Discard, flate.DefaultCompression)
+		return zw
+	},
+}
+
+var udpFlateReaderPool sync.Pool
+
+var udpFlateBufferPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 2048))
+	},
+}
+
+func getUDPFlateBuffer() *bytes.Buffer {
+	buf := udpFlateBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putUDPFlateBuffer(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > maxPooledUDPBufferCap {
+		return
+	}
+	buf.Reset()
+	udpFlateBufferPool.Put(buf)
+}
+
+func getUDPFlateWriter(dst io.Writer) *flate.Writer {
+	if v := udpFlateWriterPool.Get(); v != nil {
+		zw := v.(*flate.Writer)
+		zw.Reset(dst)
+		return zw
+	}
+	zw, _ := flate.NewWriter(dst, flate.DefaultCompression)
+	return zw
+}
+
+func putUDPFlateWriter(zw *flate.Writer) {
+	if zw == nil {
+		return
+	}
+	zw.Reset(io.Discard)
+	udpFlateWriterPool.Put(zw)
+}
+
+func getUDPFlateReader(raw []byte) io.ReadCloser {
+	r := bytes.NewReader(raw)
+	if v := udpFlateReaderPool.Get(); v != nil {
+		fr := v.(io.ReadCloser)
+		if resetter, ok := fr.(flate.Resetter); ok {
+			if err := resetter.Reset(r, nil); err == nil {
+				return fr
+			}
+		}
+	}
+	return flate.NewReader(r)
+}
+
+func putUDPFlateReader(fr io.ReadCloser) {
+	if fr == nil {
+		return
+	}
+	_ = fr.Close()
+	udpFlateReaderPool.Put(fr)
+}
+
+func computeEnvelopeCRC32C(raw []byte) uint32 {
+	var zeroCRC [4]byte
+	crc := crc32.Update(0, crc32cTable, raw[:16])
+	crc = crc32.Update(crc, crc32cTable, zeroCRC[:])
+	return crc32.Update(crc, crc32cTable, raw[20:])
+}
+
+// InspectEnvelopeHeaderAndCookie validates an Envelope v1 wire header, CRC32C checksum,
+// route, and metadata layout, extracting "_cookie" (if present) WITHOUT allocating a metadata
+// map or decompressing the body payload. This enables zero-decompression pre-slot flood filtering.
+func InspectEnvelopeHeaderAndCookie(raw []byte, maxPayloadBytes int) (msgType MsgType, flags uint16, reqID uint64, route string, cookie string, err error) {
+	if len(raw) < EnvelopeHeaderBytes {
+		return 0, 0, 0, "", "", fmt.Errorf("%w: packet shorter than %d-byte header", ErrInvalidEnvelope, EnvelopeHeaderBytes)
+	}
+	if raw[0] != EnvelopeMagic0 || raw[1] != EnvelopeMagic1 {
+		return 0, 0, 0, "", "", fmt.Errorf("%w: bad magic bytes", ErrInvalidEnvelope)
+	}
+	if raw[2] != EnvelopeVersion1 {
+		return 0, 0, 0, "", "", fmt.Errorf("%w: unsupported version %d", ErrInvalidEnvelope, raw[2])
+	}
+	if maxPayloadBytes <= 0 {
+		maxPayloadBytes = MaxUDPPayloadSize
+	}
+
+	expectedCRC := binary.BigEndian.Uint32(raw[16:20])
+	if computeEnvelopeCRC32C(raw) != expectedCRC {
+		return 0, 0, 0, "", "", ErrChecksumMismatch
+	}
+
+	msgType = MsgType(raw[3])
+	if msgType < MsgDatagram || msgType > MsgCancel {
+		return 0, 0, 0, "", "", fmt.Errorf("%w: unknown MsgType %d", ErrInvalidEnvelope, raw[3])
+	}
+	flags = binary.BigEndian.Uint16(raw[4:6])
+	reqID = binary.BigEndian.Uint64(raw[8:16])
+	routeLen := int(raw[20])
+	metaCount := int(raw[21])
+	bodyLen := int(binary.BigEndian.Uint32(raw[24:28]))
+	if bodyLen > maxPayloadBytes {
+		return 0, 0, 0, "", "", fmt.Errorf("%w: bodyLen %d exceeds maxPayloadBytes %d", ErrPacketTooLarge, bodyLen, maxPayloadBytes)
+	}
+
+	offset := EnvelopeHeaderBytes
+	if offset+routeLen > len(raw) {
+		return 0, 0, 0, "", "", fmt.Errorf("%w: truncated route field", ErrInvalidEnvelope)
+	}
+	if routeLen > 0 {
+		route = string(raw[offset : offset+routeLen])
+	}
+	offset += routeLen
+
+	if metaCount > 0 {
+		if metaCount > MaxMetadataCount {
+			return 0, 0, 0, "", "", fmt.Errorf("%w: metadata count %d exceeds limit", ErrInvalidEnvelope, metaCount)
+		}
+		for i := 0; i < metaCount; i++ {
+			if offset >= len(raw) {
+				return 0, 0, 0, "", "", fmt.Errorf("%w: truncated metadata key length", ErrInvalidEnvelope)
+			}
+			kLen := int(raw[offset])
+			offset++
+			if kLen == 0 || kLen > MaxMetadataKeyBytes || offset+kLen > len(raw) {
+				return 0, 0, 0, "", "", fmt.Errorf("%w: invalid metadata key length %d", ErrInvalidEnvelope, kLen)
+			}
+			kBytes := raw[offset : offset+kLen]
+			offset += kLen
+
+			if offset+2 > len(raw) {
+				return 0, 0, 0, "", "", fmt.Errorf("%w: truncated metadata value length", ErrInvalidEnvelope)
+			}
+			vLen := int(binary.BigEndian.Uint16(raw[offset : offset+2]))
+			offset += 2
+			if vLen > MaxMetadataValBytes || offset+vLen > len(raw) {
+				return 0, 0, 0, "", "", fmt.Errorf("%w: invalid metadata value length %d", ErrInvalidEnvelope, vLen)
+			}
+			if string(kBytes) == "_cookie" {
+				cookie = string(raw[offset : offset+vLen])
+			}
+			offset += vLen
+		}
+	}
+
+	if offset+bodyLen != len(raw) {
+		return 0, 0, 0, "", "", fmt.Errorf("%w: body length mismatch (header=%d, remaining=%d)", ErrInvalidEnvelope, bodyLen, len(raw)-offset)
+	}
+	return msgType, flags, reqID, route, cookie, nil
 }
 
 // SecurityMode specifies how PacketProtector protects envelope payloads and metadata.

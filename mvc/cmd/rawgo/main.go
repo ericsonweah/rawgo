@@ -66,7 +66,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "primitives":
 		return cmdPrimitives(stdout)
 	case "routes":
-		return cmdRoutes(stdout, stderr)
+		return cmdRoutes(args[1:], stdout, stderr)
 	case "env-check":
 		return cmdEnvCheck(args[1:], stdout, stderr)
 	case "config-check":
@@ -316,7 +316,16 @@ func cmdPrimitives(stdout io.Writer) int {
 	return 0
 }
 
-func cmdRoutes(stdout, stderr io.Writer) int {
+func cmdRoutes(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("routes", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "Emit structured route catalog JSON")
+	validateOnly := fs.Bool("validate", false, "Validate routes across transports and fail on conflicts")
+	allTransports := fs.Bool("all-transports", false, "Include WS, TCP, and UDP transport routes")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
 	tmpDir, err := os.MkdirTemp("", "rawgo-routes-*")
 	if err != nil {
 		fmt.Fprintf(stderr, "routes error: %v\n", err)
@@ -333,6 +342,69 @@ func cmdRoutes(stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer func() { _ = app.Shutdown(context.Background()) }()
+
+	if *jsonOut || *validateOnly || *allTransports {
+		cat := app.InspectAllTransports()
+		if *jsonOut {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(cat)
+			if *validateOnly && !cat.Valid {
+				return 1
+			}
+			return 0
+		}
+		for _, rt := range cat.HTTPRoutes {
+			name := rt.Name
+			if name == "" {
+				name = "-"
+			}
+			scope := ""
+			if rt.Domain != "" {
+				scope += " domain=" + rt.Domain
+			}
+			if rt.Version != "" {
+				scope += " version=" + rt.Version
+			}
+			fmt.Fprintf(stdout, "HTTP     %-8s %-28s %s%s\n", rt.Method, rt.Pattern, name, scope)
+		}
+		if *allTransports {
+			for _, mr := range cat.MessageRoutes {
+				name := mr.Name
+				if name == "" {
+					name = "-"
+				}
+				fmt.Fprintf(stdout, "MSG/WS   %-8s %-28s %s\n", "EVENT", mr.Pattern, name)
+			}
+			for _, cr := range cat.CommandRoutes {
+				name := cr.Name
+				if name == "" {
+					name = "-"
+				}
+				fmt.Fprintf(stdout, "TCP/UDP  %-8s %-28s %s\n", "CMD", cr.Pattern, name)
+			}
+		}
+		if *validateOnly {
+			if !cat.Valid {
+				for _, c := range cat.HTTPConflicts {
+					fmt.Fprintf(stderr, "http route conflict: %s\n", c)
+				}
+				for _, c := range cat.MessageConflicts {
+					fmt.Fprintf(stderr, "message route conflict: %s\n", c)
+				}
+				for _, c := range cat.CommandConflicts {
+					fmt.Fprintf(stderr, "command route conflict: %s\n", c)
+				}
+				for _, ve := range cat.ValidationErrors {
+					fmt.Fprintf(stderr, "route validation error: %s\n", ve)
+				}
+				return 1
+			}
+			fmt.Fprintf(stdout, "Routes valid: %d HTTP, %d MSG/WS, %d TCP/UDP\n",
+				len(cat.HTTPRoutes), len(cat.MessageRoutes), len(cat.CommandRoutes))
+		}
+		return 0
+	}
 
 	for _, rt := range app.Router.Routes() {
 		name := rt.Name
@@ -531,7 +603,7 @@ func auditModuleDeps(modDir string, allowFirstPartyPrimitives bool) error {
 
 	cmd := exec.Command("go", "list", "-deps", "-test", "-json", "./...")
 	cmd.Dir = modDir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOMAXPROCS=2")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("go list failed: %v (%s)", err, strings.TrimSpace(string(out)))

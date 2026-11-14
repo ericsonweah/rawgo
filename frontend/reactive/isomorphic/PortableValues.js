@@ -1,0 +1,212 @@
+'use strict';
+
+export const MAX_SAFE_JS_INT = 9007199254740991n;
+export const MIN_SAFE_JS_INT = -9007199254740991n;
+export const MAX_INT64 = 9223372036854775807n;
+export const MIN_INT64 = -9223372036854775808n;
+export const MAX_UINT64 = 18446744073709551615n;
+
+export const RAWGO_TYPE_KEY = '$rawgo_type';
+export const RAWGO_TYPE_INT64 = 'int64';
+export const RAWGO_TYPE_UINT64 = 'uint64';
+export const RAWGO_TYPE_MONEY = 'money';
+
+export function isSafeJSBigInt(bi) {
+  return typeof bi === 'bigint' && bi >= MIN_SAFE_JS_INT && bi <= MAX_SAFE_JS_INT;
+}
+
+export function formatMinorUnitsDecimal(amountMinorBigInt, scale = 2) {
+  const s = Math.max(0, Number(scale) || 0);
+  const bi = BigInt(amountMinorBigInt);
+  const neg = bi < 0n;
+  const mag = neg ? -bi : bi;
+  let digits = mag.toString(10);
+  if (s === 0) {
+    return neg && mag !== 0n ? '-' + digits : digits;
+  }
+  if (digits.length <= s) {
+    digits = '0'.repeat(s - digits.length + 1) + digits;
+  }
+  const split = digits.length - s;
+  const out = digits.slice(0, split) + '.' + digits.slice(split);
+  return neg && mag !== 0n ? '-' + out : out;
+}
+
+export class PortableMoney {
+  constructor({ amountMinor = 0n, currency = '', scale = 2, decimal = '' } = {}) {
+    this.scale = Math.max(0, Number(scale) || 0);
+    this.currency = String(currency ?? '').trim().toUpperCase();
+    if (amountMinor !== undefined && amountMinor !== null && String(amountMinor).trim() !== '') {
+      this.amountMinor = BigInt(String(amountMinor).trim());
+      this.decimal = formatMinorUnitsDecimal(this.amountMinor, this.scale);
+    } else if (decimal && String(decimal).trim() !== '') {
+      const parsed = PortableMoney.parse(decimal, this.currency, this.scale);
+      this.amountMinor = parsed.amountMinor;
+      this.decimal = parsed.decimal;
+    } else {
+      this.amountMinor = 0n;
+      this.decimal = formatMinorUnitsDecimal(0n, this.scale);
+    }
+  }
+
+  static parse(decimalStr, currency = '', scale = 2) {
+    const sc = Math.max(0, Number(scale) || 0);
+    let s = String(decimalStr ?? '').trim();
+    if (!s) throw new Error('PortableMoney: empty decimal string');
+    let neg = false;
+    if (s.startsWith('-')) {
+      neg = true;
+      s = s.slice(1);
+    } else if (s.startsWith('+')) {
+      s = s.slice(1);
+    }
+    const parts = s.split('.');
+    if (parts.length > 2) throw new Error(`PortableMoney: invalid decimal "${decimalStr}"`);
+    const whole = parts[0] || '0';
+    let frac = parts[1] || '';
+    if (!/^\d+$/.test(whole) || (frac && !/^\d+$/.test(frac))) {
+      throw new Error(`PortableMoney: non-digit in "${decimalStr}"`);
+    }
+    if (frac.length > sc) {
+      const extra = frac.slice(sc);
+      if (!/^0+$/.test(extra)) {
+        throw new Error(`PortableMoney: fractional digits exceed scale ${sc} in "${decimalStr}"`);
+      }
+      frac = frac.slice(0, sc);
+    }
+    while (frac.length < sc) frac += '0';
+    const mag = BigInt(whole + frac);
+    const signed = neg ? -mag : mag;
+    if (signed < MIN_INT64 || signed > MAX_INT64) {
+      throw new Error(`PortableMoney: 64-bit integer overflow in "${decimalStr}"`);
+    }
+    return new PortableMoney({ amountMinor: signed, currency, scale: sc });
+  }
+
+  format() {
+    const dec = formatMinorUnitsDecimal(this.amountMinor, this.scale);
+    return this.currency ? `${this.currency} ${dec}` : dec;
+  }
+
+  toString() {
+    return this.format();
+  }
+
+  toJSON() {
+    return {
+      [RAWGO_TYPE_KEY]: RAWGO_TYPE_MONEY,
+      amount_minor: this.amountMinor.toString(10),
+      currency: this.currency,
+      scale: this.scale,
+      decimal: formatMinorUnitsDecimal(this.amountMinor, this.scale),
+    };
+  }
+}
+
+export function isPortableEnvelope(val) {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      !Array.isArray(val) &&
+      typeof val[RAWGO_TYPE_KEY] === 'string'
+  );
+}
+
+export function formatPortableValue(val) {
+  if (typeof val === 'bigint') {
+    return { formatted: val.toString(10), handled: true };
+  }
+  if (val instanceof PortableMoney) {
+    return { formatted: val.format(), handled: true };
+  }
+  if (isPortableEnvelope(val)) {
+    const kind = val[RAWGO_TYPE_KEY];
+    if (kind === RAWGO_TYPE_INT64 || kind === RAWGO_TYPE_UINT64) {
+      return { formatted: String(val.value ?? '0').trim(), handled: true };
+    }
+    if (kind === RAWGO_TYPE_MONEY) {
+      const pm = new PortableMoney({
+        amountMinor: val.amount_minor,
+        currency: val.currency,
+        scale: val.scale,
+        decimal: val.decimal,
+      });
+      return { formatted: pm.format(), handled: true };
+    }
+  }
+  return { formatted: '', handled: false };
+}
+
+export function tryExtractBigInt(val) {
+  if (typeof val === 'bigint') return val;
+  if (typeof val === 'number' && Number.isSafeInteger(val)) return BigInt(val);
+  if (isPortableEnvelope(val)) {
+    const kind = val[RAWGO_TYPE_KEY];
+    if (kind === RAWGO_TYPE_INT64 || kind === RAWGO_TYPE_UINT64) {
+      try {
+        return BigInt(String(val.value ?? '0').trim());
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+export function revivePortableState(raw) {
+  if (raw === null || raw === undefined) return raw;
+  if (raw instanceof PortableMoney) return raw;
+  if (Array.isArray(raw)) {
+    return raw.map((item) => revivePortableState(item));
+  }
+  if (typeof raw === 'object') {
+    if (isPortableEnvelope(raw)) {
+      const kind = raw[RAWGO_TYPE_KEY];
+      if (kind === RAWGO_TYPE_INT64 || kind === RAWGO_TYPE_UINT64) {
+        return BigInt(String(raw.value ?? '0').trim());
+      }
+      if (kind === RAWGO_TYPE_MONEY) {
+        return new PortableMoney({
+          amountMinor: raw.amount_minor,
+          currency: raw.currency,
+          scale: raw.scale,
+          decimal: raw.decimal,
+        });
+      }
+    }
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      out[k] = revivePortableState(v);
+    }
+    return out;
+  }
+  return raw;
+}
+
+export function encodePortableValue(val) {
+  if (val === null || val === undefined) return val;
+  if (typeof val === 'bigint') {
+    if (isSafeJSBigInt(val)) return Number(val);
+    if (val >= 0n && val > MAX_INT64) {
+      return { [RAWGO_TYPE_KEY]: RAWGO_TYPE_UINT64, value: val.toString(10) };
+    }
+    return { [RAWGO_TYPE_KEY]: RAWGO_TYPE_INT64, value: val.toString(10) };
+  }
+  if (val instanceof PortableMoney) {
+    return val.toJSON();
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => encodePortableValue(item));
+  }
+  if (typeof val === 'object') {
+    if (isPortableEnvelope(val)) return { ...val };
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      out[k] = encodePortableValue(v);
+    }
+    return out;
+  }
+  return val;
+}

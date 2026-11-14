@@ -1,0 +1,47 @@
+<section class="credit-memo-card" data-desk-memo="1">
+  <header class="credit-memo-header">
+    <p class="eyebrow">Institutional Credit &amp; Treasury Desk</p>
+    <h1>Counterparty: {{ $account->holder?->name ?? 'Unassigned Institutional Counterparty' }}</h1>
+    <p class="desk-ref">Account Code: <code>{{ $account->code }}</code> · Jurisdiction: {{ $account->holder?->jurisdiction ?? 'N/A' }}</p>
+  </header>
+
+  <div class="credit-kpis">
+    <div class="kpi">
+      <span class="label">Total Assets</span>
+      <strong class="value">{{ $totalAssets }}</strong>
+    </div>
+    <div class="kpi">
+      <span class="label">Net Income</span>
+      <strong class="value">{{ $netIncome }}</strong>
+    </div>
+    <div class="kpi">
+      <span class="label">Mortgage Actuarial APR</span>
+      <strong class="value">{{ $mortgageAPR }}</strong>
+    </div>
+    <div class="kpi">
+      <span class="label">Implied Z-Spread</span>
+      <strong class="value">{{ $impliedSpreadBps }} bps</strong>
+    </div>
+  </div>
+
+  @if($balanced)
+  <p class="status-banner balanced">Double-Entry Trial Balance &amp; Balance Sheet Verified (Debits == Credits).</p>
+  @else
+  <p class="status-banner unbalanced">Accounting Imbalance Detected.</p>
+  @endif
+
+  <h2>Active Credit Facilities</h2>
+  <ul class="facility-list">
+    @foreach($facilities as $f)
+    <li class="facility-row">
+      <strong>{{ $f->id }}</strong> — {{ $f->product }} ({{ $f->principal }} @ {{ $f->rate_label }})
+    </li>
+    @endforeach
+  </ul>
+
+  <div class="credit-committee-notes">
+    @markdown($committeeNotes)
+  </div>
+
+  <script id="desk-portable-state" type="application/json">{!! $portableStateJSON !!}</script>
+</section>

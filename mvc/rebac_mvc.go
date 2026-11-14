@@ -702,6 +702,9 @@ func (r *ReBACEngine) handleTupleDeleteRequest(ctx context.Context, req ReBACTup
 func (app *App) registerReBACHTTPAndGraphQLRoutes() {
 	if app.Router != nil {
 		handleSetSchema := func(w http.ResponseWriter, r *http.Request) {
+			if !app.requireSystemAdminIfConfigured(w, r, "rebac.schema.write") {
+				return
+			}
 			var req ReBACDSLSchemaRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -722,6 +725,9 @@ func (app *App) registerReBACHTTPAndGraphQLRoutes() {
 		app.Router.Post("/_rawgo/rebac/schemas", handleSetSchema)
 
 		handleListSchemas := func(w http.ResponseWriter, r *http.Request) {
+			if !app.requireSystemAdminIfConfigured(w, r, "rebac.schema.read") {
+				return
+			}
 			tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
 			schemas, err := app.DB.ListReBACSchemas(r.Context(), tenantID)
 			if err != nil {
@@ -738,6 +744,9 @@ func (app *App) registerReBACHTTPAndGraphQLRoutes() {
 		app.Router.Get("/_rawgo/rebac/schemas", handleListSchemas)
 
 		handleWriteTuple := func(w http.ResponseWriter, r *http.Request) {
+			if !app.requireSystemAdminIfConfigured(w, r, "rebac.tuple.write") {
+				return
+			}
 			var req ReBACTupleWriteRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -758,6 +767,9 @@ func (app *App) registerReBACHTTPAndGraphQLRoutes() {
 		app.Router.Post("/_rawgo/rebac/tuples", handleWriteTuple)
 
 		handleDeleteTuple := func(w http.ResponseWriter, r *http.Request) {
+			if !app.requireSystemAdminIfConfigured(w, r, "rebac.tuple.write") {
+				return
+			}
 			var req ReBACTupleWriteRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})

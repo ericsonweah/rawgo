@@ -1,7 +1,6 @@
 package view
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"html/template"
+	"io/fs"
 	"net/http"
 	"os"
 	"path"
@@ -117,15 +117,60 @@ func ValidateLogicalViewName(name string) error {
 	return nil
 }
 
+var canonicalViewExtensions = []string{
+	".blade.html",
+	".blade.tmpl",
+	".blade.md",
+	".blade.markdown",
+	".html",
+	".tmpl",
+	".md",
+	".markdown",
+}
+
 // NormalizeLogicalViewName converts dotted or slashed view names into canonical slash form
-// (e.g., "partials.incident-preview-card" -> "partials/incident-preview-card").
+// (e.g., "partials.incident-preview-card" -> "partials/incident-preview-card"),
+// while preserving explicit ".server" or ".private" boundary suffixes.
 func NormalizeLogicalViewName(name string) string {
 	clean := strings.TrimSpace(name)
-	clean = strings.TrimSuffix(clean, ".blade.html")
-	clean = strings.TrimSuffix(clean, ".blade.tmpl")
-	clean = strings.TrimSuffix(clean, ".html")
-	clean = strings.TrimSuffix(clean, ".tmpl")
-	return strings.ReplaceAll(clean, ".", "/")
+	for _, ext := range canonicalViewExtensions {
+		if len(clean) > len(ext) && strings.EqualFold(clean[len(clean)-len(ext):], ext) {
+			clean = clean[:len(clean)-len(ext)]
+			break
+		}
+	}
+	suffix := ""
+	lower := strings.ToLower(clean)
+	if strings.HasSuffix(lower, ".server") {
+		suffix = ".server"
+		clean = clean[:len(clean)-len(".server")]
+	} else if strings.HasSuffix(lower, ".private") {
+		suffix = ".private"
+		clean = clean[:len(clean)-len(".private")]
+	}
+	return strings.ReplaceAll(clean, ".", "/") + suffix
+}
+
+func isAutomaticServerOnlyViewName(name string) (bool, string) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return false, ""
+	}
+	norm := NormalizeLogicalViewName(trimmed)
+	lowerNorm := strings.ToLower(norm)
+	if strings.HasSuffix(lowerNorm, ".server") {
+		return true, fmt.Sprintf("view %q uses server-only naming suffix (*.server.*)", trimmed)
+	}
+	if strings.HasSuffix(lowerNorm, ".private") {
+		return true, fmt.Sprintf("view %q uses private naming suffix (*.private.*)", trimmed)
+	}
+	for _, seg := range strings.Split(lowerNorm, "/") {
+		switch seg {
+		case "_private", "private", "emails", "mail", "admin":
+			return true, fmt.Sprintf("view %q resides under server-only namespace %q", trimmed, seg+"/")
+		}
+	}
+	return false, ""
 }
 
 // SetRoot configures the canonical filesystem view directory (e.g. "resources/views")
@@ -186,12 +231,27 @@ func (e *Engine) MarkServerOnly(viewName string, serverOnly bool) {
 	}
 }
 
-// IsServerOnly reports whether a logical view is explicitly marked server-only.
+// IsServerOnly reports whether a logical view is marked server-only explicitly or by private/server-only naming convention.
 func (e *Engine) IsServerOnly(viewName string) bool {
+	so, _ := e.serverOnlyReason(viewName)
+	return so
+}
+
+func (e *Engine) serverOnlyReason(viewName string) (bool, string) {
 	norm := NormalizeLogicalViewName(viewName)
 	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.serverOnlyViews[norm] || e.serverOnlyViews[viewName]
+	explicit := e.serverOnlyViews[norm] || e.serverOnlyViews[viewName]
+	e.mu.RUnlock()
+	if explicit {
+		return true, fmt.Sprintf("view %q is explicitly marked server-only", norm)
+	}
+	if autoSO, reason := isAutomaticServerOnlyViewName(viewName); autoSO {
+		return true, reason
+	}
+	if autoSO, reason := isAutomaticServerOnlyViewName(norm); autoSO {
+		return true, reason
+	}
+	return false, ""
 }
 
 // SetAllowedHydrationKeys configures an explicit allowlist of public state keys for a logical view.
@@ -227,8 +287,29 @@ func (e *Engine) resolveCanonicalViewSource(name string) (string, bool, error) {
 	devReload := e.devReload
 	if rootDir != "" && !devReload {
 		norm := NormalizeLogicalViewName(name)
+		compTrim := strings.TrimPrefix(strings.TrimPrefix(norm, "x-"), "components/")
 		if cached, ok := e.cachedFileRevs[norm]; ok && cached != "" {
 			if src, okP := e.bladePages[norm]; okP {
+				e.mu.RUnlock()
+				return src, true, nil
+			}
+			if src, okC := e.components["components/"+compTrim]; okC {
+				e.mu.RUnlock()
+				return src, true, nil
+			}
+			if src, okPt := e.partials[norm]; okPt {
+				e.mu.RUnlock()
+				return src, true, nil
+			}
+			if src, okPt := e.partials["partials/"+norm]; okPt {
+				e.mu.RUnlock()
+				return src, true, nil
+			}
+			if src, okL := e.layouts[norm]; okL {
+				e.mu.RUnlock()
+				return src, true, nil
+			}
+			if src, okL := e.layouts["layouts/"+norm]; okL {
 				e.mu.RUnlock()
 				return src, true, nil
 			}
@@ -252,7 +333,7 @@ func (e *Engine) resolveCanonicalViewSource(name string) (string, bool, error) {
 	if !strings.HasPrefix(norm, "components/") {
 		prefixes = append(prefixes, "components/"+compTrim)
 	}
-	exts := []string{".blade.html", ".blade.tmpl", ".html", ".tmpl"}
+	exts := canonicalViewExtensions
 
 	realRoot, err := filepath.EvalSymlinks(rootDir)
 	if err != nil {
@@ -294,25 +375,23 @@ func (e *Engine) resolveCanonicalViewSource(name string) (string, bool, error) {
 			if readErr != nil {
 				return "", false, readErr
 			}
-			src := string(rawBytes)
+			src := wrapMarkdownViewSource(cleanFull, string(rawBytes))
 			sum := sha256.Sum256(rawBytes)
 			hashHex := hex.EncodeToString(sum[:])
 
 			e.mu.Lock()
 			e.cachedFileRevs[norm] = hashHex
-			e.bladePages[norm] = src
-			e.bladePages[name] = src
-			e.isBladePage[norm] = true
-			e.isBladePage[name] = true
+			e.cachedFileRevs[pref] = hashHex
 			if strings.HasPrefix(pref, "layouts/") {
-				e.layouts[norm] = src
-				e.layouts[name] = src
+				e.layouts[pref] = src
 			} else if strings.HasPrefix(pref, "partials/") {
-				e.partials[norm] = src
-				e.partials[name] = src
+				e.partials[pref] = src
 			} else if strings.HasPrefix(pref, "components/") {
 				e.components[compTrim] = src
-				e.components[norm] = src
+				e.components[pref] = src
+			} else {
+				e.bladePages[pref] = src
+				e.isBladePage[pref] = true
 			}
 			e.mu.Unlock()
 			return src, true, nil
@@ -365,11 +444,16 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 		logicalView = "inline"
 	}
 
-	// 1. Check balanced comments, raw interpolations, and escaped interpolations outside @verbatim/@docscode
+	// Mask fenced/inline Markdown code spans inside @markdown...@endmarkdown and <x-markdown>...</x-markdown>
+	// with same-length space/newline padding so literal {{ ... }} and @directives inside code blocks are ignored
+	// while preserving exact 1-based line and column offsets.
+	masked := maskMarkdownRegionsPreservingLines(src)
+
+	// 1. Check balanced comments, raw interpolations, and escaped interpolations outside @verbatim/@docscode/@php
 	i := 0
-	for i < len(src) {
-		if strings.HasPrefix(src[i:], "@verbatim") {
-			endIdx := strings.Index(src[i+9:], "@endverbatim")
+	for i < len(masked) {
+		if strings.HasPrefix(masked[i:], "@verbatim") {
+			endIdx := strings.Index(masked[i+9:], "@endverbatim")
 			if endIdx == -1 {
 				line, col := computeLineCol(src, i)
 				return &ViewDiagnosticError{
@@ -384,8 +468,8 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 			i += 9 + endIdx + len("@endverbatim")
 			continue
 		}
-		if strings.HasPrefix(src[i:], "@docscode") {
-			endIdx := strings.Index(src[i+9:], "@enddocscode")
+		if strings.HasPrefix(masked[i:], "@docscode") {
+			endIdx := strings.Index(masked[i+9:], "@enddocscode")
 			if endIdx == -1 {
 				line, col := computeLineCol(src, i)
 				return &ViewDiagnosticError{
@@ -400,8 +484,21 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 			i += 9 + endIdx + len("@enddocscode")
 			continue
 		}
-		if strings.HasPrefix(src[i:], "{{--") {
-			endIdx := strings.Index(src[i+4:], "--}}")
+		if strings.HasPrefix(masked[i:], "@php") && (i+4 == len(masked) || !isDirectiveIdentChar(masked[i+4])) {
+			ws := i + 4
+			for ws < len(masked) && (masked[ws] == ' ' || masked[ws] == '\t') {
+				ws++
+			}
+			if ws >= len(masked) || masked[ws] != '(' {
+				endIdx := strings.Index(masked[i+4:], "@endphp")
+				if endIdx != -1 {
+					i += 4 + endIdx + len("@endphp")
+					continue
+				}
+			}
+		}
+		if strings.HasPrefix(masked[i:], "{{--") {
+			endIdx := strings.Index(masked[i+4:], "--}}")
 			if endIdx == -1 {
 				line, col := computeLineCol(src, i)
 				return &ViewDiagnosticError{
@@ -415,12 +512,12 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 			i += 4 + endIdx + 4
 			continue
 		}
-		if strings.HasPrefix(src[i:], "@{{") || strings.HasPrefix(src[i:], "@@") {
+		if strings.HasPrefix(masked[i:], "@{{") || strings.HasPrefix(masked[i:], "@@") {
 			i += 2
 			continue
 		}
-		if strings.HasPrefix(src[i:], "{!!") {
-			endIdx := findClosingDelimiterOutsideQuotes(src, i+3, "!!}")
+		if strings.HasPrefix(masked[i:], "{!!") {
+			endIdx := findClosingDelimiterOutsideQuotes(masked, i+3, "!!}")
 			if endIdx == -1 {
 				line, col := computeLineCol(src, i)
 				return &ViewDiagnosticError{
@@ -431,15 +528,15 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 					Message: "unclosed raw interpolation '{!!' (missing '!!}')",
 				}
 			}
-			expr := strings.TrimSpace(src[i+3 : endIdx])
-			if err := validateBladeExpressionSyntax(logicalView, expr, src, i+3); err != nil {
+			rawExpr := masked[i+3 : endIdx]
+			if err := validateBladeExpressionSyntax(logicalView, "", rawExpr, src, i+3); err != nil {
 				return err
 			}
 			i = endIdx + 3
 			continue
 		}
-		if strings.HasPrefix(src[i:], "{{") {
-			endIdx := findClosingDelimiterOutsideQuotes(src, i+2, "}}")
+		if strings.HasPrefix(masked[i:], "{{") {
+			endIdx := findClosingDelimiterOutsideQuotes(masked, i+2, "}}")
 			if endIdx == -1 {
 				line, col := computeLineCol(src, i)
 				return &ViewDiagnosticError{
@@ -450,8 +547,8 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 					Message: "unclosed interpolation '{{' (missing '}}')",
 				}
 			}
-			expr := strings.TrimSpace(src[i+2 : endIdx])
-			if err := validateBladeExpressionSyntax(logicalView, expr, src, i+2); err != nil {
+			rawExpr := masked[i+2 : endIdx]
+			if err := validateBladeExpressionSyntax(logicalView, "", rawExpr, src, i+2); err != nil {
 				return err
 			}
 			i = endIdx + 2
@@ -501,6 +598,7 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 		"endhasslot":        "hasslot",
 		"endunlessslot":     "unlessslot",
 		"endhasanyslot":     "hasanyslot",
+		"endmarkdown":       "markdown",
 	}
 	openingMatchers := map[string]bool{
 		"if":             true,
@@ -535,49 +633,64 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 
 	// Scan directives with source offsets
 	cursor := 0
-	for cursor < len(src) {
-		if strings.HasPrefix(src[cursor:], "{{--") {
-			end := strings.Index(src[cursor+4:], "--}}")
+	for cursor < len(masked) {
+		if strings.HasPrefix(masked[cursor:], "{{--") {
+			end := strings.Index(masked[cursor+4:], "--}}")
 			if end == -1 {
 				break
 			}
 			cursor += 4 + end + 4
 			continue
 		}
-		if strings.HasPrefix(src[cursor:], "@verbatim") {
-			end := strings.Index(src[cursor+9:], "@endverbatim")
+		if strings.HasPrefix(masked[cursor:], "@verbatim") {
+			end := strings.Index(masked[cursor+9:], "@endverbatim")
 			if end == -1 {
 				break
 			}
 			cursor += 9 + end + len("@endverbatim")
 			continue
 		}
-		if strings.HasPrefix(src[cursor:], "@docscode") {
-			end := strings.Index(src[cursor+9:], "@enddocscode")
+		if strings.HasPrefix(masked[cursor:], "@docscode") {
+			end := strings.Index(masked[cursor+9:], "@enddocscode")
 			if end == -1 {
 				break
 			}
 			cursor += 9 + end + len("@enddocscode")
 			continue
 		}
-		if strings.HasPrefix(src[cursor:], "@@") || strings.HasPrefix(src[cursor:], "@{{") {
+		if strings.EqualFold(target, "browser") && strings.HasPrefix(masked[cursor:], "<x-live") {
+			after := cursor + len("<x-live")
+			if after < len(masked) && (isSpaceByte(masked[after]) || masked[after] == '>' || masked[after] == '/') {
+				line, col := computeLineCol(src, cursor)
+				return &ViewDiagnosticError{
+					Code:      DiagServerOnlyDirective,
+					View:      logicalView,
+					Line:      line,
+					Column:    col,
+					Directive: "live",
+					Message:   "component <x-live> is server-owned and cannot be evaluated in browser target",
+					Cause:     ErrServerOnlyView,
+				}
+			}
+		}
+		if strings.HasPrefix(masked[cursor:], "@@") || strings.HasPrefix(masked[cursor:], "@{{") {
 			cursor += 2
 			continue
 		}
-		if src[cursor] != '@' {
+		if masked[cursor] != '@' {
 			cursor++
 			continue
 		}
 		// Check email/word @ (e.g. alice@ops.rawgo.local)
 		if cursor > 0 {
-			prev := src[cursor-1]
+			prev := masked[cursor-1]
 			isPrevWord := (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' || prev == '.' || prev == '-'
 			if isPrevWord {
 				domIdx := cursor + 1
-				for domIdx < len(src) && isDirectiveIdentChar(src[domIdx]) {
+				for domIdx < len(masked) && isDirectiveIdentChar(masked[domIdx]) {
 					domIdx++
 				}
-				if domIdx > cursor+1 && domIdx+1 < len(src) && src[domIdx] == '.' && isDirectiveIdentChar(src[domIdx+1]) && !strings.HasPrefix(src[domIdx:], ".fallback") {
+				if domIdx > cursor+1 && domIdx+1 < len(masked) && masked[domIdx] == '.' && isDirectiveIdentChar(masked[domIdx+1]) && !strings.HasPrefix(masked[domIdx:], ".fallback") {
 					cursor++
 					continue
 				}
@@ -587,14 +700,14 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 		line, col := computeLineCol(src, dirOffset)
 		cursor++
 		nameStart := cursor
-		for cursor < len(src) && isDirectiveIdentChar(src[cursor]) {
+		for cursor < len(masked) && isDirectiveIdentChar(masked[cursor]) {
 			cursor++
 		}
-		name := src[nameStart:cursor]
+		name := masked[nameStart:cursor]
 		if name == "" {
 			continue
 		}
-		if cursor < len(src) && (src[cursor] == '=' || (src[cursor] == '.' && !strings.HasPrefix(src[cursor:], ".fallback"))) {
+		if cursor < len(masked) && (masked[cursor] == '=' || (masked[cursor] == '.' && !strings.HasPrefix(masked[cursor:], ".fallback"))) {
 			continue
 		}
 		switch strings.ToLower(name) {
@@ -603,14 +716,15 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 		}
 
 		ws := cursor
-		for ws < len(src) && (src[ws] == ' ' || src[ws] == '\t') {
+		for ws < len(masked) && (masked[ws] == ' ' || masked[ws] == '\t') {
 			ws++
 		}
 		hasArgs := false
+		rawInner := ""
 		args := ""
-		if ws < len(src) && src[ws] == '(' {
+		if ws < len(masked) && masked[ws] == '(' {
 			// Verify balanced parens
-			inner, endPos := readBalancedParensChecked(src, ws)
+			inner, endPos := readBalancedParensChecked(masked, ws)
 			if endPos == -1 {
 				return &ViewDiagnosticError{
 					Code:      DiagMalformedExpression,
@@ -621,6 +735,7 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 					Message:   fmt.Sprintf("unclosed '(' in @%s directive arguments", name),
 				}
 			}
+			rawInner = inner
 			args = strings.TrimSpace(inner)
 			hasArgs = true
 			cursor = endPos
@@ -639,14 +754,14 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 			}
 		}
 
-		if hasArgs && args != "" && name != "macro" && name != "foreach" && name != "forelse" && name != "for" {
-			if err := validateBladeExpressionSyntax(logicalView, args, src, ws+1); err != nil {
+		if hasArgs {
+			if err := validateBladeDirectiveArgs(logicalView, name, rawInner, src, ws+1); err != nil {
 				return err
 			}
 		}
 
 		if name == "php" && !hasArgs {
-			end := strings.Index(src[cursor:], "@endphp")
+			end := strings.Index(masked[cursor:], "@endphp")
 			if end == -1 {
 				return &ViewDiagnosticError{
 					Code:      DiagUnclosedDirective,
@@ -661,14 +776,21 @@ func ValidateBladeTemplate(logicalView, src, target string) error {
 			continue
 		}
 
+		if name == "markdown" {
+			if !hasArgs || hasMatchingMarkdownEndDirective(masked, cursor) {
+				stack = append(stack, openBlock{name: "markdown", line: line, column: col})
+			}
+			continue
+		}
+
 		if name == "island" {
-			if strings.HasPrefix(src[cursor:], ".fallback") {
+			if strings.HasPrefix(masked[cursor:], ".fallback") {
 				fbWs := cursor + len(".fallback")
-				for fbWs < len(src) && (src[fbWs] == ' ' || src[fbWs] == '\t') {
+				for fbWs < len(masked) && (masked[fbWs] == ' ' || masked[fbWs] == '\t') {
 					fbWs++
 				}
-				if fbWs < len(src) && src[fbWs] == '(' {
-					_, endPos := readBalancedParens(src, fbWs)
+				if fbWs < len(masked) && masked[fbWs] == '(' {
+					_, endPos := readBalancedParens(masked, fbWs)
 					cursor = endPos
 				}
 				continue
@@ -782,26 +904,19 @@ func readBalancedParensChecked(input string, pos int) (string, int) {
 	return "", -1
 }
 
-var invalidTrailingOpRe = regexp.MustCompile(`([+\-*/%]\s*[*/%]|\*\*|&&\s*$|^\s*&&|\|\|\s*$|^\s*\|\||===\s*$|!==\s*$|==\s*$|!=\s*$|\?\?\s*$|^\s*[*/%]|[*/%]\s*$)`)
+type offsetSlice struct {
+	text   string
+	offset int
+}
 
-func validateBladeExpressionSyntax(logicalView, expr, fullSrc string, exprOffset int) error {
-	trimmed := strings.TrimSpace(expr)
-	if trimmed == "" {
-		line, col := computeLineCol(fullSrc, exprOffset)
-		return &ViewDiagnosticError{
-			Code:    DiagMalformedExpression,
-			View:    logicalView,
-			Line:    line,
-			Column:  col,
-			Message: "empty Blade expression",
-		}
-	}
-	// Check balanced quotes, parentheses, brackets, and braces inside expression
+func splitTopLevelDelimWithOffsets(raw string, delim byte) []offsetSlice {
+	var out []offsetSlice
+	start := 0
+	pDepth, bDepth, cDepth := 0, 0, 0
 	var quote byte
 	esc := false
-	pDepth, bDepth, cDepth := 0, 0, 0
-	for i := 0; i < len(trimmed); i++ {
-		ch := trimmed[i]
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
 		if quote != 0 {
 			if esc {
 				esc = false
@@ -822,45 +937,243 @@ func validateBladeExpressionSyntax(logicalView, expr, fullSrc string, exprOffset
 		case '(':
 			pDepth++
 		case ')':
-			pDepth--
+			if pDepth > 0 {
+				pDepth--
+			}
 		case '[':
 			bDepth++
 		case ']':
-			bDepth--
+			if bDepth > 0 {
+				bDepth--
+			}
 		case '{':
 			cDepth++
 		case '}':
-			cDepth--
-		}
-		if pDepth < 0 || bDepth < 0 || cDepth < 0 {
-			line, col := computeLineCol(fullSrc, exprOffset+i)
-			return &ViewDiagnosticError{
-				Code:    DiagMalformedExpression,
-				View:    logicalView,
-				Line:    line,
-				Column:  col,
-				Message: fmt.Sprintf("unbalanced delimiter in expression %q", trimmed),
+			if cDepth > 0 {
+				cDepth--
+			}
+		default:
+			if ch == delim && pDepth == 0 && bDepth == 0 && cDepth == 0 {
+				out = append(out, offsetSlice{text: raw[start:i], offset: start})
+				start = i + 1
 			}
 		}
 	}
-	if quote != 0 || pDepth != 0 || bDepth != 0 || cDepth != 0 {
-		line, col := computeLineCol(fullSrc, exprOffset)
-		return &ViewDiagnosticError{
-			Code:    DiagMalformedExpression,
-			View:    logicalView,
-			Line:    line,
-			Column:  col,
-			Message: fmt.Sprintf("unclosed quote or bracket in expression %q", trimmed),
+	out = append(out, offsetSlice{text: raw[start:], offset: start})
+	return out
+}
+
+func findTopLevelAsKeyword(raw string) int {
+	pDepth, bDepth, cDepth := 0, 0, 0
+	var quote byte
+	esc := false
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if quote != 0 {
+			if esc {
+				esc = false
+				continue
+			}
+			if ch == '\\' {
+				esc = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'', '`':
+			quote = ch
+		case '(':
+			pDepth++
+		case ')':
+			if pDepth > 0 {
+				pDepth--
+			}
+		case '[':
+			bDepth++
+		case ']':
+			if bDepth > 0 {
+				bDepth--
+			}
+		case '{':
+			cDepth++
+		case '}':
+			if cDepth > 0 {
+				cDepth--
+			}
+		default:
+			if pDepth == 0 && bDepth == 0 && cDepth == 0 && i > 0 && isSpaceByte(raw[i]) && i+4 <= len(raw) {
+				if strings.EqualFold(raw[i+1:i+3], "as") && isSpaceByte(raw[i+3]) {
+					return i
+				}
+			}
 		}
 	}
-	if invalidTrailingOpRe.MatchString(trimmed) {
+	return -1
+}
+
+func validateBladeDirectiveArgs(logicalView, directive, rawInner, fullSrc string, baseOffset int) error {
+	trimmed := strings.TrimSpace(rawInner)
+	switch directive {
+	case "macro":
+		return nil
+	case "php", "do":
+		if trimmed == "" {
+			return nil
+		}
+		for _, stmt := range splitTopLevelDelimWithOffsets(rawInner, ';') {
+			if strings.TrimSpace(stmt.text) == "" {
+				continue
+			}
+			if err := validateBladeStatementSyntax(logicalView, directive, stmt.text, fullSrc, baseOffset+stmt.offset); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "for":
+		clauses := splitTopLevelDelimWithOffsets(rawInner, ';')
+		if len(clauses) != 3 {
+			line, col := computeLineCol(fullSrc, baseOffset)
+			return &ViewDiagnosticError{
+				Code:      DiagMalformedExpression,
+				View:      logicalView,
+				Line:      line,
+				Column:    col,
+				Directive: directive,
+				Message:   "@for requires 3 semicolon-separated clauses: init; condition; step",
+			}
+		}
+		if strings.TrimSpace(clauses[0].text) != "" {
+			if err := validateBladeStatementSyntax(logicalView, directive, clauses[0].text, fullSrc, baseOffset+clauses[0].offset); err != nil {
+				return err
+			}
+		}
+		if strings.TrimSpace(clauses[1].text) != "" {
+			if err := validateBladeExpressionSyntax(logicalView, directive, clauses[1].text, fullSrc, baseOffset+clauses[1].offset); err != nil {
+				return err
+			}
+		}
+		if strings.TrimSpace(clauses[2].text) != "" {
+			if err := validateBladeStatementSyntax(logicalView, directive, clauses[2].text, fullSrc, baseOffset+clauses[2].offset); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "foreach", "forelse":
+		asIdx := findTopLevelAsKeyword(rawInner)
+		if asIdx == -1 {
+			line, col := computeLineCol(fullSrc, baseOffset)
+			return &ViewDiagnosticError{
+				Code:      DiagMalformedExpression,
+				View:      logicalView,
+				Line:      line,
+				Column:    col,
+				Directive: directive,
+				Message:   fmt.Sprintf("@%s requires 'collection as $item' syntax", directive),
+			}
+		}
+		collRaw := rawInner[:asIdx]
+		if err := validateBladeExpressionSyntax(logicalView, directive, collRaw, fullSrc, baseOffset); err != nil {
+			return err
+		}
+		rhs := strings.TrimSpace(rawInner[asIdx+4:])
+		if rhs == "" {
+			line, col := computeLineCol(fullSrc, baseOffset+asIdx+4)
+			return &ViewDiagnosticError{
+				Code:      DiagMalformedExpression,
+				View:      logicalView,
+				Line:      line,
+				Column:    col,
+				Directive: directive,
+				Message:   fmt.Sprintf("@%s missing loop variable after 'as'", directive),
+			}
+		}
+		return nil
+	case "if", "elseif", "unless", "isset", "switch", "case", "while":
+		return validateBladeExpressionSyntax(logicalView, directive, rawInner, fullSrc, baseOffset)
+	}
+
+	if trimmed == "" {
+		return nil
+	}
+	parts := splitTopLevelDelimWithOffsets(rawInner, ',')
+	for _, p := range parts {
+		if strings.TrimSpace(p.text) == "" {
+			continue
+		}
+		if err := validateBladeExpressionSyntax(logicalView, directive, p.text, fullSrc, baseOffset+p.offset); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func leadingWhitespaceLen(s string) int {
+	i := 0
+	for i < len(s) && isSpaceByte(s[i]) {
+		i++
+	}
+	return i
+}
+
+func validateBladeStatementSyntax(logicalView, directive, rawExpr, fullSrc string, exprOffset int) error {
+	lead := leadingWhitespaceLen(rawExpr)
+	trimmed := strings.TrimSpace(rawExpr)
+	if trimmed == "" {
+		return nil
+	}
+	if _, err := ParseBladeStatement(trimmed); err != nil {
+		errOff := exprOffset + lead
+		var synErr *BladeExprSyntaxError
+		if errors.As(err, &synErr) {
+			errOff += synErr.Offset
+		}
+		line, col := computeLineCol(fullSrc, errOff)
+		return &ViewDiagnosticError{
+			Code:      DiagMalformedExpression,
+			View:      logicalView,
+			Line:      line,
+			Column:    col,
+			Directive: directive,
+			Message:   err.Error(),
+			Cause:     err,
+		}
+	}
+	return nil
+}
+
+func validateBladeExpressionSyntax(logicalView, directive, rawExpr, fullSrc string, exprOffset int) error {
+	lead := leadingWhitespaceLen(rawExpr)
+	trimmed := strings.TrimSpace(rawExpr)
+	if trimmed == "" {
 		line, col := computeLineCol(fullSrc, exprOffset)
 		return &ViewDiagnosticError{
-			Code:    DiagMalformedExpression,
-			View:    logicalView,
-			Line:    line,
-			Column:  col,
-			Message: fmt.Sprintf("malformed operator in expression %q", trimmed),
+			Code:      DiagMalformedExpression,
+			View:      logicalView,
+			Line:      line,
+			Column:    col,
+			Directive: directive,
+			Message:   "empty Blade expression",
+		}
+	}
+	if _, err := ParseBladeExpression(trimmed); err != nil {
+		errOff := exprOffset + lead
+		var synErr *BladeExprSyntaxError
+		if errors.As(err, &synErr) {
+			errOff += synErr.Offset
+		}
+		line, col := computeLineCol(fullSrc, errOff)
+		return &ViewDiagnosticError{
+			Code:      DiagMalformedExpression,
+			View:      logicalView,
+			Line:      line,
+			Column:    col,
+			Directive: directive,
+			Message:   err.Error(),
+			Cause:     err,
 		}
 	}
 	return nil
@@ -898,24 +1211,69 @@ var (
 	componentDirRe = regexp.MustCompile(`@component\s*\(\s*['"]([^'"]+)['"]`)
 )
 
+func stripVerbatimAndCommentsForRefScan(src string) string {
+	masked := maskMarkdownRegionsPreservingLines(src)
+	var b strings.Builder
+	b.Grow(len(masked))
+	i := 0
+	for i < len(masked) {
+		if strings.HasPrefix(masked[i:], "{{--") {
+			end := strings.Index(masked[i+4:], "--}}")
+			if end == -1 {
+				break
+			}
+			i += 4 + end + 4
+			continue
+		}
+		if strings.HasPrefix(masked[i:], "@verbatim") {
+			end := strings.Index(masked[i+9:], "@endverbatim")
+			if end == -1 {
+				break
+			}
+			i += 9 + end + len("@endverbatim")
+			continue
+		}
+		if strings.HasPrefix(masked[i:], "@docscode") {
+			end := strings.Index(masked[i+9:], "@enddocscode")
+			if end == -1 {
+				break
+			}
+			i += 9 + end + len("@enddocscode")
+			continue
+		}
+		b.WriteByte(masked[i])
+		i++
+	}
+	return b.String()
+}
+
+func isBuiltinInlineBladeComponent(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "slot", "markdown", "live", "dynamic-component":
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "slot:")
+}
+
 func extractTemplateReferences(src string) (layouts []string, partials []string, components []string) {
-	for _, m := range extendsRefRe.FindAllStringSubmatch(src, -1) {
+	scannable := stripVerbatimAndCommentsForRefScan(src)
+	for _, m := range extendsRefRe.FindAllStringSubmatch(scannable, -1) {
 		if len(m) > 1 && m[1] != "" {
 			layouts = append(layouts, NormalizeLogicalViewName(m[1]))
 		}
 	}
-	for _, m := range includeRefRe.FindAllStringSubmatch(src, -1) {
+	for _, m := range includeRefRe.FindAllStringSubmatch(scannable, -1) {
 		if len(m) > 1 && m[1] != "" {
 			partials = append(partials, NormalizeLogicalViewName(m[1]))
 		}
 	}
-	for _, m := range componentTagRe.FindAllStringSubmatch(src, -1) {
-		if len(m) > 1 && m[1] != "" && m[1] != "slot" && !strings.HasPrefix(m[1], "slot:") {
+	for _, m := range componentTagRe.FindAllStringSubmatch(scannable, -1) {
+		if len(m) > 1 && m[1] != "" && !isBuiltinInlineBladeComponent(m[1]) {
 			components = append(components, NormalizeLogicalViewName(m[1]))
 		}
 	}
-	for _, m := range componentDirRe.FindAllStringSubmatch(src, -1) {
-		if len(m) > 1 && m[1] != "" {
+	for _, m := range componentDirRe.FindAllStringSubmatch(scannable, -1) {
+		if len(m) > 1 && m[1] != "" && !isBuiltinInlineBladeComponent(m[1]) {
 			components = append(components, NormalizeLogicalViewName(m[1]))
 		}
 	}
@@ -995,6 +1353,9 @@ func isSensitiveHydrationKey(key string) bool {
 	if trimmed == "" {
 		return true
 	}
+	if trimmed == "__proto__" || trimmed == "constructor" || trimmed == "prototype" {
+		return true
+	}
 	if strings.HasPrefix(trimmed, "_") || strings.HasPrefix(strings.ToLower(trimmed), "internal_") {
 		return true
 	}
@@ -1008,7 +1369,8 @@ func isSensitiveHydrationKey(key string) bool {
 }
 
 // FilterBrowserHydrationState sanitizes a view state payload for browser delivery,
-// stripping private, unexported, or secret-bearing keys across top-level and nested values
+// stripping private, unexported, or secret-bearing keys across top-level and nested values,
+// encoding unsafe 64-bit integers and PortableMoney values into lossless $rawgo_type envelopes,
 // and enforcing any explicit key allowlist.
 func FilterBrowserHydrationState(state any, allowedKeys []string) (map[string]any, []string) {
 	allowMap := make(map[string]bool, len(allowedKeys))
@@ -1046,8 +1408,10 @@ func sanitizeHydrationValue(val any, pathPrefix string) (any, []string) {
 		return nil, nil
 	}
 	switch v := val.(type) {
-	case string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+	case string, bool, float32, float64, int8, int16, int32, uint8, uint16, uint32:
 		return v, nil
+	case int, int64, uint, uint64, json.Number, PortableMoney, *PortableMoney:
+		return PreparePortableHydrationValue(v), nil
 	}
 	rv := reflect.ValueOf(val)
 	for rv.Kind() == reflect.Pointer {
@@ -1055,6 +1419,9 @@ func sanitizeHydrationValue(val any, pathPrefix string) (any, []string) {
 			return nil, nil
 		}
 		rv = rv.Elem()
+	}
+	if pm, ok := rv.Interface().(PortableMoney); ok {
+		return PreparePortableHydrationValue(pm), nil
 	}
 	switch rv.Kind() {
 	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
@@ -1070,6 +1437,10 @@ func sanitizeHydrationValue(val any, pathPrefix string) (any, []string) {
 		return out, redacted
 	case reflect.Map, reflect.Struct:
 		mp := toExportedMap(rv.Interface())
+		if rawType, ok := mp[rawgoTypeKey].(string); ok &&
+			(rawType == rawgoTypeInt64 || rawType == rawgoTypeUint64 || rawType == rawgoTypeMoney) {
+			return PreparePortableHydrationValue(mp), nil
+		}
 		keys := make([]string, 0, len(mp))
 		for k := range mp {
 			keys = append(keys, k)
@@ -1092,7 +1463,7 @@ func sanitizeHydrationValue(val any, pathPrefix string) (any, []string) {
 		}
 		return out, redacted
 	default:
-		return val, nil
+		return PreparePortableHydrationValue(val), nil
 	}
 }
 
@@ -1143,23 +1514,44 @@ func toExportedMap(v any) map[string]any {
 	return nil
 }
 
-// BuildBrowserViewArtifact constructs a browser-safe view artifact from the canonical view source tree,
-// enforcing browser eligibility across the target view and all transitive layouts, partials, and components,
-// and filtering hydration state to allowed public keys.
-func (e *Engine) BuildBrowserViewArtifact(viewName string, state any, explicitAllowedKeys ...string) (*BrowserViewArtifact, error) {
+// IsomorphicEligibilityReport summarizes whether a canonical view and its transitive dependency graph
+// are eligible for browser compilation/hydration.
+type IsomorphicEligibilityReport struct {
+	View       string               `json:"view"`
+	Eligible   bool                 `json:"eligible"`
+	ServerOnly bool                 `json:"serverOnly"`
+	Reason     string               `json:"reason,omitempty"`
+	Revision   string               `json:"revision,omitempty"`
+	Layout     string               `json:"layout,omitempty"`
+	Partials   []string             `json:"partials,omitempty"`
+	Components []string             `json:"components,omitempty"`
+	Diagnostic *ViewDiagnosticError `json:"diagnostic,omitempty"`
+}
+
+// InspectIsomorphicEligibility inspects a view and all transitive layouts, partials, and components
+// against explicit MarkServerOnly flags, automatic private/server-only naming conventions,
+// and serverOnlyDirectives.
+func (e *Engine) InspectIsomorphicEligibility(viewName string) (*IsomorphicEligibilityReport, error) {
 	if err := ValidateLogicalViewName(viewName); err != nil {
 		return nil, err
 	}
 	normView := NormalizeLogicalViewName(viewName)
-	if e.IsServerOnly(normView) {
-		return nil, &ViewDiagnosticError{
+	if so, reason := e.serverOnlyReason(viewName); so {
+		diag := &ViewDiagnosticError{
 			Code:    DiagServerOnlyDirective,
 			View:    normView,
 			Line:    1,
 			Column:  1,
-			Message: fmt.Sprintf("view %q is marked server-only and cannot be published to the browser", normView),
+			Message: reason,
 			Cause:   ErrServerOnlyView,
 		}
+		return &IsomorphicEligibilityReport{
+			View:       normView,
+			Eligible:   false,
+			ServerOnly: true,
+			Reason:     reason,
+			Diagnostic: diag,
+		}, nil
 	}
 
 	rootSrc, ok := e.lookupBladeView(viewName)
@@ -1173,62 +1565,96 @@ func (e *Engine) BuildBrowserViewArtifact(viewName string, state any, explicitAl
 			Cause:   ErrTemplateNotFound,
 		}
 	}
+
 	if err := ValidateBladeTemplate(normView, rootSrc, "browser"); err != nil {
+		var diag *ViewDiagnosticError
+		if errors.As(err, &diag) && diag.Code == DiagServerOnlyDirective {
+			return &IsomorphicEligibilityReport{
+				View:       normView,
+				Eligible:   false,
+				ServerOnly: true,
+				Reason:     diag.Message,
+				Diagnostic: diag,
+			}, nil
+		}
 		return nil, err
 	}
 
-	partials := make(map[string]string)
-	components := make(map[string]string)
-	var layoutName, layoutSrc string
+	partialSet := make(map[string]bool)
+	compSet := make(map[string]bool)
+	var layoutName string
 	visited := make(map[string]bool)
 
-	var walkDeps func(curView, curSrc string) error
-	walkDeps = func(curView, curSrc string) error {
+	var walkDeps func(curView, curSrc string) (*IsomorphicEligibilityReport, error)
+	walkDeps = func(curView, curSrc string) (*IsomorphicEligibilityReport, error) {
 		normCur := NormalizeLogicalViewName(curView)
 		if visited[normCur] {
-			return nil
+			return nil, nil
 		}
 		visited[normCur] = true
 
 		lRefs, pRefs, cRefs := extractTemplateReferences(curSrc)
 		for _, lRef := range lRefs {
-			if e.IsServerOnly(lRef) {
-				return &ViewDiagnosticError{
+			if so, reason := e.serverOnlyReason(lRef); so {
+				diag := &ViewDiagnosticError{
 					Code:    DiagServerOnlyDirective,
 					View:    lRef,
 					Line:    1,
 					Column:  1,
-					Message: fmt.Sprintf("transitive layout %q referenced by %q is server-only", lRef, normCur),
+					Message: fmt.Sprintf("transitive layout %q referenced by %q is server-only (%s)", lRef, normCur, reason),
 					Cause:   ErrServerOnlyView,
 				}
+				return &IsomorphicEligibilityReport{
+					View:       normView,
+					Eligible:   false,
+					ServerOnly: true,
+					Reason:     diag.Message,
+					Diagnostic: diag,
+				}, nil
 			}
 			if lSrc, lOK := e.lookupBladeView(lRef); lOK {
 				if err := ValidateBladeTemplate(lRef, lSrc, "browser"); err != nil {
-					return err
+					var diag *ViewDiagnosticError
+					if errors.As(err, &diag) && diag.Code == DiagServerOnlyDirective {
+						return &IsomorphicEligibilityReport{
+							View:       normView,
+							Eligible:   false,
+							ServerOnly: true,
+							Reason:     diag.Message,
+							Diagnostic: diag,
+						}, nil
+					}
+					return nil, err
 				}
 				if layoutName == "" {
 					layoutName = lRef
-					layoutSrc = lSrc
 				}
-				if err := walkDeps(lRef, lSrc); err != nil {
-					return err
+				if rep, err := walkDeps(lRef, lSrc); rep != nil || err != nil {
+					return rep, err
 				}
 			}
 		}
 		for _, pRef := range pRefs {
-			if e.IsServerOnly(pRef) {
-				return &ViewDiagnosticError{
+			if so, reason := e.serverOnlyReason(pRef); so {
+				diag := &ViewDiagnosticError{
 					Code:    DiagServerOnlyDirective,
 					View:    pRef,
 					Line:    1,
 					Column:  1,
-					Message: fmt.Sprintf("transitive partial %q referenced by %q is server-only", pRef, normCur),
+					Message: fmt.Sprintf("transitive partial %q referenced by %q is server-only (%s)", pRef, normCur, reason),
 					Cause:   ErrServerOnlyView,
 				}
+				return &IsomorphicEligibilityReport{
+					View:       normView,
+					Eligible:   false,
+					ServerOnly: true,
+					Reason:     diag.Message,
+					Diagnostic: diag,
+				}, nil
 			}
 			pSrc, pOK := e.lookupBladeView(pRef)
 			if !pOK {
-				return &ViewDiagnosticError{
+				return nil, &ViewDiagnosticError{
 					Code:    DiagViewNotFound,
 					View:    pRef,
 					Line:    1,
@@ -1238,27 +1664,44 @@ func (e *Engine) BuildBrowserViewArtifact(viewName string, state any, explicitAl
 				}
 			}
 			if err := ValidateBladeTemplate(pRef, pSrc, "browser"); err != nil {
-				return err
+				var diag *ViewDiagnosticError
+				if errors.As(err, &diag) && diag.Code == DiagServerOnlyDirective {
+					return &IsomorphicEligibilityReport{
+						View:       normView,
+						Eligible:   false,
+						ServerOnly: true,
+						Reason:     diag.Message,
+						Diagnostic: diag,
+					}, nil
+				}
+				return nil, err
 			}
-			partials[pRef] = pSrc
-			if err := walkDeps(pRef, pSrc); err != nil {
-				return err
+			partialSet[pRef] = true
+			if rep, err := walkDeps(pRef, pSrc); rep != nil || err != nil {
+				return rep, err
 			}
 		}
 		for _, cRef := range cRefs {
-			if e.IsServerOnly(cRef) {
-				return &ViewDiagnosticError{
+			if so, reason := e.serverOnlyReason(cRef); so {
+				diag := &ViewDiagnosticError{
 					Code:    DiagServerOnlyDirective,
 					View:    cRef,
 					Line:    1,
 					Column:  1,
-					Message: fmt.Sprintf("transitive component %q referenced by %q is server-only", cRef, normCur),
+					Message: fmt.Sprintf("transitive component %q referenced by %q is server-only (%s)", cRef, normCur, reason),
 					Cause:   ErrServerOnlyView,
 				}
+				return &IsomorphicEligibilityReport{
+					View:       normView,
+					Eligible:   false,
+					ServerOnly: true,
+					Reason:     diag.Message,
+					Diagnostic: diag,
+				}, nil
 			}
 			cSrc, cOK := e.lookupBladeView(cRef)
 			if !cOK {
-				return &ViewDiagnosticError{
+				return nil, &ViewDiagnosticError{
 					Code:    DiagViewNotFound,
 					View:    cRef,
 					Line:    1,
@@ -1268,24 +1711,97 @@ func (e *Engine) BuildBrowserViewArtifact(viewName string, state any, explicitAl
 				}
 			}
 			if err := ValidateBladeTemplate(cRef, cSrc, "browser"); err != nil {
-				return err
+				var diag *ViewDiagnosticError
+				if errors.As(err, &diag) && diag.Code == DiagServerOnlyDirective {
+					return &IsomorphicEligibilityReport{
+						View:       normView,
+						Eligible:   false,
+						ServerOnly: true,
+						Reason:     diag.Message,
+						Diagnostic: diag,
+					}, nil
+				}
+				return nil, err
 			}
-			shortComp := strings.TrimPrefix(cRef, "components/")
-			components[shortComp] = cSrc
-			if err := walkDeps(cRef, cSrc); err != nil {
-				return err
+			compSet[strings.TrimPrefix(cRef, "components/")] = true
+			if rep, err := walkDeps(cRef, cSrc); rep != nil || err != nil {
+				return rep, err
 			}
 		}
-		return nil
+		return nil, nil
 	}
 
-	if err := walkDeps(normView, rootSrc); err != nil {
-		return nil, err
+	if rep, err := walkDeps(normView, rootSrc); rep != nil || err != nil {
+		return rep, err
 	}
 
 	rev, err := e.ViewRevision(viewName)
 	if err != nil {
 		return nil, err
+	}
+
+	partialList := make([]string, 0, len(partialSet))
+	for k := range partialSet {
+		partialList = append(partialList, k)
+	}
+	sort.Strings(partialList)
+
+	compList := make([]string, 0, len(compSet))
+	for k := range compSet {
+		compList = append(compList, k)
+	}
+	sort.Strings(compList)
+
+	return &IsomorphicEligibilityReport{
+		View:       normView,
+		Eligible:   true,
+		ServerOnly: false,
+		Revision:   rev,
+		Layout:     layoutName,
+		Partials:   partialList,
+		Components: compList,
+	}, nil
+}
+
+// BuildBrowserViewArtifact constructs a browser-safe view artifact from the canonical view source tree,
+// enforcing browser eligibility across the target view and all transitive layouts, partials, and components,
+// and filtering hydration state to allowed public keys.
+func (e *Engine) BuildBrowserViewArtifact(viewName string, state any, explicitAllowedKeys ...string) (*BrowserViewArtifact, error) {
+	elig, err := e.InspectIsomorphicEligibility(viewName)
+	if err != nil {
+		return nil, err
+	}
+	if !elig.Eligible {
+		if elig.Diagnostic != nil {
+			return nil, elig.Diagnostic
+		}
+		return nil, &ViewDiagnosticError{
+			Code:    DiagServerOnlyDirective,
+			View:    elig.View,
+			Line:    1,
+			Column:  1,
+			Message: elig.Reason,
+			Cause:   ErrServerOnlyView,
+		}
+	}
+
+	normView := elig.View
+	rootSrc, _ := e.lookupBladeView(viewName)
+	var layoutSrc string
+	if elig.Layout != "" {
+		layoutSrc, _ = e.lookupBladeView(elig.Layout)
+	}
+	partials := make(map[string]string, len(elig.Partials))
+	for _, pRef := range elig.Partials {
+		if pSrc, ok := e.lookupBladeView(pRef); ok {
+			partials[pRef] = pSrc
+		}
+	}
+	components := make(map[string]string, len(elig.Components))
+	for _, shortComp := range elig.Components {
+		if cSrc, ok := e.lookupBladeView(shortComp); ok {
+			components[shortComp] = cSrc
+		}
 	}
 
 	allowed := explicitAllowedKeys
@@ -1295,11 +1811,8 @@ func (e *Engine) BuildBrowserViewArtifact(viewName string, state any, explicitAl
 	filteredState, redacted := FilterBrowserHydrationState(state, allowed)
 	var stateSHA string
 	if filteredState != nil {
-		var sBuf bytes.Buffer
-		enc := json.NewEncoder(&sBuf)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(filteredState); err == nil {
-			sum := sha256.Sum256(bytes.TrimSuffix(sBuf.Bytes(), []byte("\n")))
+		if canonicalBytes, encErr := EncodePortableState(filteredState); encErr == nil {
+			sum := sha256.Sum256(canonicalBytes)
 			stateSHA = hex.EncodeToString(sum[:])
 		}
 	}
@@ -1307,8 +1820,8 @@ func (e *Engine) BuildBrowserViewArtifact(viewName string, state any, explicitAl
 	return &BrowserViewArtifact{
 		ContractVersion: ViewContractVersion,
 		View:            normView,
-		Revision:        rev,
-		Layout:          layoutName,
+		Revision:        elig.Revision,
+		Layout:          elig.Layout,
 		LayoutTemplate:  layoutSrc,
 		Template:        rootSrc,
 		Partials:        partials,
@@ -1337,6 +1850,211 @@ func RenderBrowserViewArtifactScript(id string, artifact *BrowserViewArtifact) (
 		`<script id="%s" type="application/json" data-rawgo-view-artifact="%s" data-rawgo-view-revision="%s">%s</script>`,
 		escapedID, escapedView, escapedRev, payload,
 	)), nil
+}
+
+// RenderIsomorphicBootstrapScript serializes a BrowserViewArtifact (with portable $rawgo_type state envelopes)
+// into a script-safe <script type="application/json"> tag for hydrateIsomorphicView().
+func RenderIsomorphicBootstrapScript(id string, artifact *BrowserViewArtifact) (template.HTML, error) {
+	return RenderBrowserViewArtifactScript(id, artifact)
+}
+
+// ViewManifestEntry describes a single browser-eligible canonical view in a published ViewManifest.
+type ViewManifestEntry struct {
+	View       string   `json:"view"`
+	Revision   string   `json:"revision"`
+	Layout     string   `json:"layout,omitempty"`
+	Partials   []string `json:"partials,omitempty"`
+	Components []string `json:"components,omitempty"`
+}
+
+// ViewManifest publishes the deterministic, version-locked inventory of browser-eligible views
+// and their composite SHA-256 revisions, excluding private and server-only templates.
+type ViewManifest struct {
+	ContractVersion  string                       `json:"contractVersion"`
+	ManifestRevision string                       `json:"manifestRevision"`
+	Views            map[string]ViewManifestEntry `json:"views"`
+}
+
+func hasSupportedViewExtension(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, ext := range canonicalViewExtensions {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// BuildViewManifest scans the canonical view root and registered in-memory views, filters out
+// private/server-only templates and transitive server-only dependencies, and returns a deterministic
+// versioned manifest of browser-eligible views.
+func (e *Engine) BuildViewManifest() (*ViewManifest, error) {
+	candidates := make(map[string]bool)
+
+	rootDir := e.Root()
+	if rootDir != "" {
+		realRoot, err := filepath.EvalSymlinks(rootDir)
+		if err != nil {
+			realRoot = rootDir
+		}
+		_ = filepath.WalkDir(rootDir, func(fullPath string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			name := d.Name()
+			if strings.HasPrefix(name, ".") && fullPath != rootDir {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				return nil
+			}
+			if !hasSupportedViewExtension(name) {
+				return nil
+			}
+			if evalPath, symErr := filepath.EvalSymlinks(fullPath); symErr == nil {
+				if !strings.HasPrefix(filepath.Clean(evalPath), filepath.Clean(realRoot)+string(filepath.Separator)) {
+					return nil
+				}
+			}
+			rel, relErr := filepath.Rel(rootDir, fullPath)
+			if relErr != nil {
+				return nil
+			}
+			logical := NormalizeLogicalViewName(filepath.ToSlash(rel))
+			if ValidateLogicalViewName(logical) == nil {
+				candidates[logical] = true
+			}
+			return nil
+		})
+	}
+
+	e.mu.RLock()
+	for k := range e.bladePages {
+		norm := NormalizeLogicalViewName(k)
+		if ValidateLogicalViewName(norm) == nil {
+			candidates[norm] = true
+		}
+	}
+	for k := range e.partials {
+		norm := NormalizeLogicalViewName(k)
+		if ValidateLogicalViewName(norm) == nil {
+			candidates[norm] = true
+		}
+	}
+	for k := range e.layouts {
+		if k == "layout" {
+			continue
+		}
+		norm := NormalizeLogicalViewName(k)
+		if ValidateLogicalViewName(norm) == nil {
+			candidates[norm] = true
+		}
+	}
+	for k := range e.components {
+		if !strings.HasPrefix(k, "components/") {
+			continue
+		}
+		norm := NormalizeLogicalViewName(k)
+		if ValidateLogicalViewName(norm) == nil {
+			candidates[norm] = true
+		}
+	}
+	e.mu.RUnlock()
+
+	sortedCandidates := make([]string, 0, len(candidates))
+	for c := range candidates {
+		sortedCandidates = append(sortedCandidates, c)
+	}
+	sort.Strings(sortedCandidates)
+
+	views := make(map[string]ViewManifestEntry)
+	for _, cand := range sortedCandidates {
+		if so, _ := e.serverOnlyReason(cand); so {
+			continue
+		}
+		src, ok := e.lookupBladeView(cand)
+		if !ok {
+			continue
+		}
+		// Skip pure Go html/template definitions that are not Blade/Markdown templates
+		if !isBladeTemplate(src) && strings.Contains(src, "{{template ") {
+			continue
+		}
+		elig, err := e.InspectIsomorphicEligibility(cand)
+		if err != nil {
+			return nil, err
+		}
+		if elig == nil || !elig.Eligible {
+			continue
+		}
+		views[elig.View] = ViewManifestEntry{
+			View:       elig.View,
+			Revision:   elig.Revision,
+			Layout:     elig.Layout,
+			Partials:   elig.Partials,
+			Components: elig.Components,
+		}
+	}
+
+	sortedEligible := make([]string, 0, len(views))
+	for k := range views {
+		sortedEligible = append(sortedEligible, k)
+	}
+	sort.Strings(sortedEligible)
+
+	h := sha256.New()
+	_, _ = h.Write([]byte("manifest:" + ViewContractVersion + "\n"))
+	for _, k := range sortedEligible {
+		_, _ = h.Write([]byte(k + ":" + views[k].Revision + "\n"))
+	}
+	manifestRev := hex.EncodeToString(h.Sum(nil))
+
+	return &ViewManifest{
+		ContractVersion:  ViewContractVersion,
+		ManifestRevision: manifestRev,
+		Views:            views,
+	}, nil
+}
+
+// ViewManifestHandler serves the published ViewManifest JSON with ETag caching,
+// 304 Not Modified support, and X-Content-Type-Options: nosniff.
+func (e *Engine) ViewManifestHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+
+		manifest, err := e.BuildViewManifest()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"message": err.Error()},
+			})
+			return
+		}
+
+		etag := fmt.Sprintf(`"%s"`, manifest.ManifestRevision)
+		w.Header().Set("ETag", etag)
+		if e.DevReload() {
+			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=300")
+		}
+		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(manifest)
+		}
+	})
 }
 
 // BrowserArtifactHandler serves browser-eligible view artifacts as JSON with ETag, Cache-Control,

@@ -860,17 +860,27 @@ func EncodeEnvelope(env *Envelope, maxFrameBytes int) ([]byte, error) {
 
 	payload := env.Payload
 	flags := env.Flags
+	var compressedBuf *bytes.Buffer
 	if flags&FlagCompressed != 0 && len(payload) > 0 {
-		var compressed bytes.Buffer
-		gw := gzip.NewWriter(&compressed)
+		compressedBuf = getTCPGzipBuffer()
+		defer putTCPGzipBuffer(compressedBuf)
+
+		gw := tcpGzipWriterPool.Get().(*gzip.Writer)
+		gw.Reset(compressedBuf)
 		if _, err := gw.Write(payload); err != nil {
 			_ = gw.Close()
+			gw.Reset(io.Discard)
+			tcpGzipWriterPool.Put(gw)
 			return nil, NewTCPError(ErrCodeInternal, StageNotSent, "rawtcp: gzip compression failed", err)
 		}
 		if err := gw.Close(); err != nil {
+			gw.Reset(io.Discard)
+			tcpGzipWriterPool.Put(gw)
 			return nil, NewTCPError(ErrCodeInternal, StageNotSent, "rawtcp: gzip close failed", err)
 		}
-		payload = compressed.Bytes()
+		gw.Reset(io.Discard)
+		tcpGzipWriterPool.Put(gw)
+		payload = compressedBuf.Bytes()
 	}
 
 	bodyLen := uint64(len(env.Route)) + metaByteLen + uint64(len(payload))
@@ -1000,20 +1010,24 @@ func DecodeEnvelope(frame []byte, maxDecompressedBytes int) (*Envelope, error) {
 		if maxDecompressedBytes <= 0 {
 			maxDecompressedBytes = 1 << 20
 		}
-		gr, err := gzip.NewReader(bytes.NewReader(rawPayload))
+		gr, err := getTCPGzipReader(rawPayload)
 		if err != nil {
 			return nil, NewTCPError(ErrCodeMalformedFrame, StageNotSent, "rawtcp: invalid gzip payload", err)
 		}
-		defer gr.Close()
+		defer putTCPGzipReader(gr)
+
+		decompBuf := getTCPGzipBuffer()
+		defer putTCPGzipBuffer(decompBuf)
+
 		limited := io.LimitReader(gr, int64(maxDecompressedBytes)+1)
-		decomp, err := io.ReadAll(limited)
-		if err != nil {
+		if _, err := decompBuf.ReadFrom(limited); err != nil {
 			return nil, NewTCPError(ErrCodeMalformedFrame, StageNotSent, "rawtcp: failed decompressing gzip payload", err)
 		}
-		if len(decomp) > maxDecompressedBytes {
+		if decompBuf.Len() > maxDecompressedBytes {
 			return nil, NewTCPError(ErrCodeFrameTooLarge, StageNotSent, "rawtcp: decompressed payload exceeds maxFrameBytes (zip-bomb protection)", ErrFrameTooLarge)
 		}
-		payload = decomp
+		payload = make([]byte, decompBuf.Len())
+		copy(payload, decompBuf.Bytes())
 	} else if len(rawPayload) > 0 {
 		payload = make([]byte, len(rawPayload))
 		copy(payload, rawPayload)
@@ -1030,6 +1044,56 @@ func DecodeEnvelope(frame []byte, maxDecompressedBytes int) (*Envelope, error) {
 		Meta:          meta,
 		Payload:       payload,
 	}, nil
+}
+
+const maxPooledTCPBufferCap = 256 * 1024
+
+var tcpGzipWriterPool = sync.Pool{
+	New: func() any {
+		return gzip.NewWriter(io.Discard)
+	},
+}
+
+var tcpGzipReaderPool sync.Pool
+
+var tcpGzipBufferPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 2048))
+	},
+}
+
+func getTCPGzipBuffer() *bytes.Buffer {
+	buf := tcpGzipBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putTCPGzipBuffer(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > maxPooledTCPBufferCap {
+		return
+	}
+	buf.Reset()
+	tcpGzipBufferPool.Put(buf)
+}
+
+func getTCPGzipReader(raw []byte) (*gzip.Reader, error) {
+	r := bytes.NewReader(raw)
+	if v := tcpGzipReaderPool.Get(); v != nil {
+		gr := v.(*gzip.Reader)
+		if err := gr.Reset(r); err != nil {
+			return nil, err
+		}
+		return gr, nil
+	}
+	return gzip.NewReader(r)
+}
+
+func putTCPGzipReader(gr *gzip.Reader) {
+	if gr == nil {
+		return
+	}
+	_ = gr.Close()
+	tcpGzipReaderPool.Put(gr)
 }
 
 // EnvelopeFramer implements Framer for the 28-byte header RawGo Envelope v1 wire protocol.

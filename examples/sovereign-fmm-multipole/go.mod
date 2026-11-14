@@ -5,10 +5,10 @@ go 1.27
 require (
 	github.com/ericsonweah/rawgo/primitives/bem v0.0.0
 	github.com/ericsonweah/rawgo/primitives/fmm v0.0.0
-	github.com/ericsonweah/rawgo/primitives/live v0.0.0
-	github.com/ericsonweah/rawgo/primitives/router v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/spatial v0.0.0
-	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 	github.com/ericsonweah/rawgo/primitives/voronoi v0.0.0
 	github.com/ericsonweah/rawgo/primitives/vortex v0.0.0
 )

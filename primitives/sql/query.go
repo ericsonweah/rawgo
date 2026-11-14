@@ -1033,6 +1033,8 @@ func (q SelectQuery) Build(d Dialect) (string, []any, error) {
 	if q.limitVal != nil {
 		canonical.WriteString(" LIMIT ?")
 		args = append(args, *q.limitVal)
+	} else if q.offsetVal != nil && d.Name() == "sqlite" {
+		canonical.WriteString(" LIMIT -1")
 	}
 	if q.offsetVal != nil {
 		canonical.WriteString(" OFFSET ?")
@@ -1399,7 +1401,7 @@ func renderUpsertClause(d Dialect, caps DialectCapabilities, quotedInsertCols []
 
 	if caps.SupportsOnConflictTarget {
 		if len(spec.ConflictColumns) == 0 && !spec.DoNothing {
-			return &Error{Kind: KindConfig, Dialect: d.Name(), Message: "Postgres ON CONFLICT DO UPDATE requires ConflictColumns"}
+			return &Error{Kind: KindConfig, Dialect: d.Name(), Message: fmt.Sprintf("%s ON CONFLICT DO UPDATE requires ConflictColumns", d.Name())}
 		}
 		out.WriteString(" ON CONFLICT")
 		if len(spec.ConflictColumns) > 0 {
@@ -1674,8 +1676,8 @@ func (q UpdateQuery) Build(d Dialect) (string, []any, error) {
 			Sentinel:  ErrUnsafeUnrestrictedWrite,
 		}
 	}
-	// Note: MariaDB 12.3 supports INSERT/DELETE/REPLACE ... RETURNING, NOT UPDATE ... RETURNING; only Postgres supports UPDATE ... RETURNING.
-	if len(q.returning) > 0 && d.Name() != "postgres" {
+	// Note: MariaDB 12.3 supports INSERT/DELETE/REPLACE ... RETURNING, NOT UPDATE ... RETURNING; Postgres and SQLite 3.35+ support UPDATE ... RETURNING.
+	if len(q.returning) > 0 && d.Name() != "postgres" && d.Name() != "sqlite" {
 		return "", nil, &Error{
 			Kind:     KindUnsupported,
 			Dialect:  d.Name(),

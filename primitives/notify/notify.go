@@ -12,8 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,10 +25,11 @@ type Options struct {
 	MaxAttempts  int
 	RetryBackoff time.Duration
 	MaxInbox     int
+	InboxStore   InboxStore
 }
 
 // Config configures a notification Dispatcher with full policy, preference, admission,
-// retry, fallback, idempotency, frequency-cap, outbox, and observability controls.
+// retry, fallback, idempotency, frequency-cap, outbox, inbox, rate-limiting, and observability controls.
 type Config struct {
 	StoragePath                 string
 	DefaultChannels             []string
@@ -62,6 +61,9 @@ type Config struct {
 	IdempotencyStore            IdempotencyStore
 	FrequencyCapStore           FrequencyCapStore
 	OutboxStore                 OutboxStore
+	InboxStore                  InboxStore
+	ChannelRateLimiter          *ChannelRateLimiter
+	ChannelRateLimits           map[string]ChannelRateLimit
 	Hooks                       ObservationHooks
 }
 
@@ -183,7 +185,7 @@ var reentrantCtxPool = sync.Pool{
 // in-app notification inbox.
 type Dispatcher struct {
 	cfg      Config
-	cfgMu    sync.Mutex
+	cfgMu    sync.RWMutex
 	snap     atomic.Pointer[registrySnapshot]
 	idPrefix string
 	idSeq    atomic.Uint64
@@ -194,10 +196,9 @@ type Dispatcher struct {
 	// Bounded concurrency semaphore for handler execution
 	sem chan struct{}
 
-	// Bounded recipient-isolated in-app inbox
-	inboxMu sync.RWMutex
-	items   map[string]*Notification
-	order   []string
+	// Pluggable recipient-isolated in-app inbox & per-channel outbound rate limiter
+	inboxStore  InboxStore
+	rateLimiter *ChannelRateLimiter
 
 	// Bounded circular flight-recorder history of channel outcomes
 	histMu   sync.RWMutex
@@ -313,13 +314,32 @@ func New(cfg Config) (*Dispatcher, error) {
 		freq = NewMemoryFrequencyCapStore(10000)
 	}
 
+	inbox := normCfg.InboxStore
+	if inbox == nil {
+		if normCfg.StoragePath != "" {
+			fs, err := NewFileInboxStore(normCfg.StoragePath, normCfg.MaxInboxItems)
+			if err != nil {
+				return nil, err
+			}
+			inbox = fs
+		} else {
+			inbox = NewMemoryInboxStore(normCfg.MaxInboxItems)
+		}
+	}
+
+	limiter := normCfg.ChannelRateLimiter
+	if limiter == nil && len(normCfg.ChannelRateLimits) > 0 {
+		limiter = NewChannelRateLimiter(normCfg.ChannelRateLimits)
+	}
+
 	d := &Dispatcher{
-		cfg:        normCfg,
-		idPrefix:   prefix,
-		idempStore: idemp,
-		freqStore:  freq,
-		sem:        make(chan struct{}, normCfg.MaxConcurrentHandlers),
-		items:      make(map[string]*Notification),
+		cfg:         normCfg,
+		idPrefix:    prefix,
+		idempStore:  idemp,
+		freqStore:   freq,
+		sem:         make(chan struct{}, normCfg.MaxConcurrentHandlers),
+		inboxStore:  inbox,
+		rateLimiter: limiter,
 	}
 	if normCfg.HistoryLimit > 0 {
 		d.history = make([]ChannelOutcome, normCfg.HistoryLimit)
@@ -351,14 +371,6 @@ func New(cfg Config) (*Dispatcher, error) {
 	}
 	d.snap.Store(initialSnap)
 
-	if normCfg.StoragePath != "" {
-		if err := os.MkdirAll(filepath.Dir(normCfg.StoragePath), 0o700); err != nil {
-			return nil, fmt.Errorf("notify: create storage dir: %w", err)
-		}
-		if err := d.loadFromDiskLocked(); err != nil {
-			return nil, err
-		}
-	}
 	return d, nil
 }
 
@@ -386,6 +398,9 @@ func NewDispatcher(opts Options) (*Dispatcher, error) {
 	if opts.MaxInbox > 0 {
 		cfg.MaxInboxItems = opts.MaxInbox
 	}
+	if opts.InboxStore != nil {
+		cfg.InboxStore = opts.InboxStore
+	}
 	return New(cfg)
 }
 
@@ -400,72 +415,10 @@ func (d *Dispatcher) nextID(prefix string) string {
 	return string(b)
 }
 
-func (d *Dispatcher) loadFromDiskLocked() error {
-	raw, err := os.ReadFile(d.cfg.StoragePath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	var list []*Notification
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return err
-	}
-	for _, n := range list {
-		if n == nil || n.ID == "" {
-			continue
-		}
-		d.items[n.ID] = n
-		d.order = append(d.order, n.ID)
-	}
-	d.evictInboxLocked()
-	return nil
-}
-
-func (d *Dispatcher) evictInboxLocked() {
-	maxItems := d.cfg.MaxInboxItems
-	if maxItems <= 0 || len(d.order) <= maxItems {
-		return
-	}
-	excess := len(d.order) - maxItems
-	for i := 0; i < excess; i++ {
-		oldID := d.order[i]
-		delete(d.items, oldID)
-	}
-	d.order = append([]string(nil), d.order[excess:]...)
-}
-
-func (d *Dispatcher) persistLocked() error {
-	if d.cfg.StoragePath == "" {
-		return nil
-	}
-	list := make([]*Notification, 0, len(d.order))
-	for _, id := range d.order {
-		if n, ok := d.items[id]; ok {
-			list = append(list, n)
-		}
-	}
-	encoded, err := json.Marshal(list)
-	if err != nil {
-		return err
-	}
-	tmp := d.cfg.StoragePath + ".tmp"
-	if err := os.WriteFile(tmp, encoded, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, d.cfg.StoragePath)
-}
-
 func (d *Dispatcher) storeInboxNotification(n Notification) {
-	d.inboxMu.Lock()
-	defer d.inboxMu.Unlock()
-	if _, exists := d.items[n.ID]; !exists {
-		d.order = append(d.order, n.ID)
+	if d.inboxStore != nil {
+		_ = d.inboxStore.StoreInbox(n)
 	}
-	d.items[n.ID] = &n
-	d.evictInboxLocked()
-	_ = d.persistLocked()
 }
 
 // RegisterChannel registers or replaces a delivery Channel by name (compatible with v0.1.0).
@@ -736,9 +689,10 @@ func (d *Dispatcher) RecentOutcomes(limit int) []ChannelOutcome {
 // Stats returns a point-in-time snapshot of Dispatcher telemetry counters.
 func (d *Dispatcher) Stats() DispatcherStats {
 	snap := d.snap.Load()
-	d.inboxMu.RLock()
-	inboxLen := len(d.items)
-	d.inboxMu.RUnlock()
+	inboxLen := 0
+	if d.inboxStore != nil {
+		inboxLen = d.inboxStore.Count()
+	}
 
 	d.asyncMu.Lock()
 	workers := d.asyncWorkers
@@ -786,10 +740,10 @@ func (d *Dispatcher) validateRequestEnvelope(req Request) error {
 			return ErrMetadataLimitExceeded
 		}
 	}
-	if estimatePayloadBytes(req.Title, req.Body, req.Payload) > d.cfg.MaxPayloadBytes {
+	if estimatePayloadBytes(req.Title, req.Body+req.MarkdownBody, req.Payload) > d.cfg.MaxPayloadBytes {
 		return ErrPayloadTooLarge
 	}
-	if strings.TrimSpace(req.Title) == "" && strings.TrimSpace(req.TemplateID) == "" {
+	if strings.TrimSpace(req.Title) == "" && strings.TrimSpace(req.TemplateID) == "" && strings.TrimSpace(req.MarkdownBody) == "" {
 		return ErrInvalidNotification
 	}
 	return nil
@@ -1080,6 +1034,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, n Notification) (Notification
 		ExcludedChannels: n.ExcludedChannels,
 		Title:            n.Title,
 		Body:             n.Body,
+		MarkdownBody:     n.MarkdownBody,
 		ActionURL:        n.ActionURL,
 		TemplateID:       n.TemplateID,
 		Payload:          n.Payload,
@@ -1179,11 +1134,15 @@ func (d *Dispatcher) dispatchRequestInternal(ctx context.Context, req Request, p
 		report.Recipients = append(report.Recipients, recRep)
 		allErrors = append(allErrors, recErrs...)
 
-		hasInApp := false
+				hasInApp := false
+		inAppDelivered := false
 		for _, out := range recRep.Outcomes {
 			report.TotalAttempts += out.Attempts
-			if out.Channel == "in_app" {
+			if isInAppChannelName(out.Channel) {
 				hasInApp = true
+				if out.Outcome == OutcomeAccepted || out.Outcome == OutcomeConfirmed {
+					inAppDelivered = true
+				}
 			}
 			switch out.Outcome {
 			case OutcomeAccepted:
@@ -1203,8 +1162,39 @@ func (d *Dispatcher) dispatchRequestInternal(ctx context.Context, req Request, p
 			}
 		}
 
-		if (storeInbox || hasInApp) && strings.TrimSpace(target.RecipientID) != "" {
+		// Do NOT store a notification in the recipient's inbox when GlobalOptOut, CategoryOptOut,
+		// missing explicit consent, request expiration, or in_app channel suppression blocked delivery.
+		shouldStore := false
+		if !recRep.preChannelBlocked && !recRep.inAppOptedOut && strings.TrimSpace(target.RecipientID) != "" {
+			if inAppDelivered {
+				shouldStore = true
+			} else if storeInbox && !hasInApp {
+				shouldStore = true
+			}
+		}
+		if shouldStore {
 			stored := buildNotificationFromOutcomes(req, target, ntfID, now, recRep.Outcomes)
+			if recRep.renderedInApp != nil {
+				if recRep.renderedInApp.Title != "" {
+					stored.Title = recRep.renderedInApp.Title
+				}
+				if recRep.renderedInApp.Body != "" {
+					stored.Body = recRep.renderedInApp.Body
+				}
+				stored.HTMLBody = recRep.renderedInApp.HTMLBody
+				stored.MarkdownBody = recRep.renderedInApp.MarkdownBody
+				if recRep.renderedInApp.ActionURL != "" || req.ActionURL != "" {
+					stored.ActionURL = recRep.renderedInApp.ActionURL
+				}
+			} else if req.MarkdownBody != "" {
+				fmtInApp := FormatMarkdownForChannel(ChannelInApp, stored.Title, req.MarkdownBody, stored.ActionURL)
+				if stored.Body == "" {
+					stored.Body = fmtInApp.TextBody
+				}
+				stored.HTMLBody = fmtInApp.HTMLBody
+				stored.MarkdownBody = fmtInApp.MarkdownBody
+				stored.ActionURL = fmtInApp.ActionURL
+			}
 			d.storeInboxNotification(stored)
 			report.StoredNotifications = append(report.StoredNotifications, stored)
 		}
@@ -1302,10 +1292,11 @@ func (d *Dispatcher) evaluateAndExecuteRecipient(
 	recipientID := strings.TrimSpace(target.RecipientID)
 	tenantID := strings.TrimSpace(req.TenantID)
 	rep := RecipientReport{
-		NotificationID:  ntfID,
-		TenantID:        tenantID,
-		RecipientID:     recipientID,
-		PreferenceState: PreferenceStateAbsent,
+		NotificationID:    ntfID,
+		TenantID:          tenantID,
+		RecipientID:       recipientID,
+		PreferenceState:   PreferenceStateAbsent,
+		preChannelBlocked: true,
 	}
 	var errs []error
 
@@ -1567,6 +1558,11 @@ func (d *Dispatcher) evaluateAndExecuteRecipient(
 	}
 
 	// 8. Candidate Channel Selection Precedence
+	rep.preChannelBlocked = false
+	rep.isEmergency = isEmergency
+	if !isEmergency && prefs != nil && (prefs.ChannelOptOut["in_app"] || prefs.ChannelOptOut["inapp"]) {
+		rep.inAppOptedOut = true
+	}
 	var primaryChannels []string
 	var selSource SelectionSource
 	switch {
@@ -1935,7 +1931,7 @@ func (d *Dispatcher) evaluateAndExecuteRecipient(
 			}
 		}
 
-		// Content Rendering / Localization
+		// Content Rendering / Localization & Per-Channel Safe Markdown Formatting
 		locale := strings.TrimSpace(target.Locale)
 		if locale == "" {
 			locale = strings.TrimSpace(req.Locale)
@@ -1945,6 +1941,11 @@ func (d *Dispatcher) evaluateAndExecuteRecipient(
 		}
 		title := req.Title
 		body := req.Body
+		mdSource := req.MarkdownBody
+		htmlBody := ""
+		markdownBody := ""
+		contentType := ""
+		multipartAlt := false
 		actionURL := req.ActionURL
 		mergedMeta := cloneStringMap(req.Metadata)
 		for k, v := range target.Metadata {
@@ -1964,17 +1965,18 @@ func (d *Dispatcher) evaluateAndExecuteRecipient(
 					}
 				}()
 				rendered, rendErr = snap.renderer.RenderContent(ctx, RenderRequest{
-					TenantID:    tenantID,
-					RecipientID: recipientID,
-					Channel:     chName,
-					Category:    catName,
-					Locale:      locale,
-					TemplateID:  req.TemplateID,
-					Title:       title,
-					Body:        body,
-					ActionURL:   actionURL,
-					Payload:     cloneAnyPayload(req.Payload),
-					Metadata:    cloneStringMap(mergedMeta),
+					TenantID:     tenantID,
+					RecipientID:  recipientID,
+					Channel:      chName,
+					Category:     catName,
+					Locale:       locale,
+					TemplateID:   req.TemplateID,
+					Title:        title,
+					Body:         body,
+					MarkdownBody: mdSource,
+					ActionURL:    actionURL,
+					Payload:      cloneAnyPayload(req.Payload),
+					Metadata:     cloneStringMap(mergedMeta),
 				})
 			}()
 			if rendErr != nil {
@@ -1986,7 +1988,8 @@ func (d *Dispatcher) evaluateAndExecuteRecipient(
 				baseOut.Explanation = "content rendering failed; refusing to send incomplete content"
 				return baseOut, err
 			}
-			if strings.TrimSpace(rendered.Title) == "" && strings.TrimSpace(rendered.Body) == "" {
+			if strings.TrimSpace(rendered.Title) == "" && strings.TrimSpace(rendered.Body) == "" &&
+				strings.TrimSpace(rendered.HTMLBody) == "" && strings.TrimSpace(rendered.MarkdownBody) == "" {
 				err := fmt.Errorf("%w (%s): renderer returned empty title and body", ErrRenderFailed, chName)
 				baseOut.Outcome = OutcomeRejected
 				baseOut.Reason = ReasonRenderFailed
@@ -2001,6 +2004,10 @@ func (d *Dispatcher) evaluateAndExecuteRecipient(
 			if rendered.Body != "" {
 				body = rendered.Body
 			}
+			htmlBody = rendered.HTMLBody
+			markdownBody = rendered.MarkdownBody
+			contentType = rendered.ContentType
+			multipartAlt = rendered.MultipartAlternative
 			if rendered.ActionURL != "" {
 				actionURL = rendered.ActionURL
 			}
@@ -2009,6 +2016,50 @@ func (d *Dispatcher) evaluateAndExecuteRecipient(
 					mergedMeta = make(map[string]string)
 				}
 				mergedMeta[k] = v
+			}
+		} else if strings.TrimSpace(mdSource) != "" {
+			formatted := FormatMarkdownForChannel(chName, title, mdSource, actionURL)
+			title = formatted.Title
+			if body == "" {
+				body = formatted.TextBody
+			}
+			htmlBody = formatted.HTMLBody
+			markdownBody = formatted.MarkdownBody
+			actionURL = formatted.ActionURL
+			contentType = formatted.ContentType
+			multipartAlt = formatted.MultipartAlternative
+		}
+
+		if isInAppChannelName(chName) {
+			rcCopy := RenderedContent{
+				Title:                title,
+				Body:                 body,
+				HTMLBody:             htmlBody,
+				MarkdownBody:         markdownBody,
+				ActionURL:            actionURL,
+				ContentType:          contentType,
+				MultipartAlternative: multipartAlt,
+			}
+			rep.renderedInApp = &rcCopy
+		}
+
+		// Per-channel outbound token-bucket rate limiter (evaluated per channel without blocking sibling channels)
+		d.cfgMu.RLock()
+		rl := d.rateLimiter
+		d.cfgMu.RUnlock()
+		if rl != nil && !dryRun {
+			allowed, retryAfter := rl.Reserve(chName, now)
+			if !allowed {
+				baseOut.Reason = ReasonChannelRateLimited
+				baseOut.Explanation = fmt.Sprintf("outbound rate limit exceeded for channel %q", chName)
+				if retryAfter > 0 {
+					nextAt := now.Add(retryAfter)
+					baseOut.NextEligibleAt = &nextAt
+					baseOut.Outcome = OutcomeDeferred
+				} else {
+					baseOut.Outcome = OutcomeSuppressed
+				}
+				return baseOut, nil
 			}
 		}
 
@@ -2088,7 +2139,19 @@ func (d *Dispatcher) evaluateAndExecuteRecipient(
 		}
 
 		// Execute channel handler with bounded admission and retries
-		out, execErr := d.executeChannelWithRetry(ctx, snap, chCfg, hasCatPolicy, catPolicy, req, recipientID, ntfID, normDest, locale, title, body, actionURL, mergedMeta, baseOut)
+		out, execErr := d.executeChannelWithRetry(
+			ctx, snap, chCfg, hasCatPolicy, catPolicy, req, recipientID, ntfID, normDest, locale,
+			RenderedContent{
+				Title:                title,
+				Body:                 body,
+				HTMLBody:             htmlBody,
+				MarkdownBody:         markdownBody,
+				ActionURL:            actionURL,
+				ContentType:          contentType,
+				MultipartAlternative: multipartAlt,
+			},
+			mergedMeta, baseOut,
+		)
 		if scopedIdempKey != "" {
 			switch out.Outcome {
 			case OutcomeAccepted, OutcomeConfirmed, OutcomeUncertain:
@@ -2218,9 +2281,7 @@ func (d *Dispatcher) executeChannelWithRetry(
 	ntfID string,
 	normDest string,
 	locale string,
-	title string,
-	body string,
-	actionURL string,
+	rendered RenderedContent,
 	metadata map[string]string,
 	baseOut ChannelOutcome,
 ) (ChannelOutcome, error) {
@@ -2315,26 +2376,30 @@ func (d *Dispatcher) executeChannelWithRetry(
 
 		// Construct an isolated DeliveryEnvelope deep copy for this attempt
 		env := DeliveryEnvelope{
-			NotificationID: ntfID,
-			AttemptID:      attemptID,
-			CorrelationID:  req.CorrelationID,
-			IdempotencyKey: req.IdempotencyKey,
-			TenantID:       req.TenantID,
-			RecipientID:    recipientID,
-			Channel:        chCfg.Name,
-			Destination:    normDest,
-			Category:       req.Category,
-			Priority:       req.Priority,
-			Locale:         locale,
-			Title:          title,
-			Body:           body,
-			ActionURL:      actionURL,
-			Payload:        cloneAnyPayload(req.Payload),
-			Metadata:       cloneStringMap(metadata),
-			AttemptNumber:  attempt,
-			MaxAttempts:    maxAttempts,
-			DispatchedAt:   nowAttempt,
-			ExpiresAt:      req.ExpiresAt,
+			NotificationID:       ntfID,
+			AttemptID:            attemptID,
+			CorrelationID:        req.CorrelationID,
+			IdempotencyKey:       req.IdempotencyKey,
+			TenantID:             req.TenantID,
+			RecipientID:          recipientID,
+			Channel:              chCfg.Name,
+			Destination:          normDest,
+			Category:             req.Category,
+			Priority:             req.Priority,
+			Locale:               locale,
+			Title:                rendered.Title,
+			Body:                 rendered.Body,
+			HTMLBody:             rendered.HTMLBody,
+			MarkdownBody:         rendered.MarkdownBody,
+			ActionURL:            rendered.ActionURL,
+			ContentType:          rendered.ContentType,
+			MultipartAlternative: rendered.MultipartAlternative,
+			Payload:              cloneAnyPayload(req.Payload),
+			Metadata:             cloneStringMap(metadata),
+			AttemptNumber:        attempt,
+			MaxAttempts:          maxAttempts,
+			DispatchedAt:         nowAttempt,
+			ExpiresAt:            req.ExpiresAt,
 		}
 
 		d.safeObserve(func() {
@@ -2781,6 +2846,88 @@ func (d *Dispatcher) Close(ctx context.Context) error {
 	return d.Shutdown(ctx)
 }
 
+// InboxStore returns the active InboxStore used by the Dispatcher.
+func (d *Dispatcher) InboxStore() InboxStore {
+	return d.inboxStore
+}
+
+// ChannelRateLimiter returns the per-channel outbound rate limiter, if configured.
+func (d *Dispatcher) ChannelRateLimiter() *ChannelRateLimiter {
+	d.cfgMu.RLock()
+	rl := d.rateLimiter
+	d.cfgMu.RUnlock()
+	return rl
+}
+
+// SetChannelRateLimiter sets or replaces the per-channel outbound token-bucket rate limiter.
+func (d *Dispatcher) SetChannelRateLimiter(rl *ChannelRateLimiter) {
+	d.cfgMu.Lock()
+	d.rateLimiter = rl
+	d.cfgMu.Unlock()
+}
+
+// ListInboxPage returns a paginated, tenant-isolated slice of notifications for (tenantID, recipientID).
+func (d *Dispatcher) ListInboxPage(tenantID, recipientID string, opts InboxPageOptions) (InboxPage, error) {
+	if d.inboxStore == nil {
+		return InboxPage{}, nil
+	}
+	return d.inboxStore.ListInboxPage(tenantID, recipientID, opts)
+}
+
+// UnreadCount returns the active unread notification count for (tenantID, recipientID).
+func (d *Dispatcher) UnreadCount(tenantID, recipientID string) int {
+	if d.inboxStore == nil {
+		return 0
+	}
+	n, err := d.inboxStore.UnreadCount(tenantID, recipientID)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// MarkUnread marks notificationID as unread for (tenantID, recipientID).
+func (d *Dispatcher) MarkUnread(tenantID, recipientID, notificationID string) bool {
+	if d.inboxStore == nil {
+		return false
+	}
+	ok, err := d.inboxStore.MarkUnread(tenantID, recipientID, notificationID)
+	return err == nil && ok
+}
+
+// MarkAllRead marks all active unread notifications for (tenantID, recipientID) as read, returning the updated count.
+func (d *Dispatcher) MarkAllRead(tenantID, recipientID string) int {
+	if d.inboxStore == nil {
+		return 0
+	}
+	n, err := d.inboxStore.MarkAllRead(tenantID, recipientID, time.Now().UTC())
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// Dismiss marks notificationID as dismissed for (tenantID, recipientID).
+func (d *Dispatcher) Dismiss(tenantID, recipientID, notificationID string) bool {
+	if d.inboxStore == nil {
+		return false
+	}
+	ok, err := d.inboxStore.Dismiss(tenantID, recipientID, notificationID)
+	return err == nil && ok
+}
+
+// PruneExpiredInbox removes expired notifications at or before now, returning the pruned count.
+func (d *Dispatcher) PruneExpiredInbox(now time.Time) int {
+	if d.inboxStore == nil {
+		return 0
+	}
+	n, err := d.inboxStore.PruneExpired(now)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 // ListForRecipient returns notifications belonging exclusively to recipientID, newest first.
 func (d *Dispatcher) ListForRecipient(recipientID string, unreadOnly bool) []Notification {
 	return d.ListForTenantRecipient("", recipientID, unreadOnly)
@@ -2788,28 +2935,34 @@ func (d *Dispatcher) ListForRecipient(recipientID string, unreadOnly bool) []Not
 
 // ListForTenantRecipient returns notifications belonging exclusively to (tenantID, recipientID), newest first.
 func (d *Dispatcher) ListForTenantRecipient(tenantID, recipientID string, unreadOnly bool) []Notification {
-	recipientID = strings.TrimSpace(recipientID)
-	tenantID = strings.TrimSpace(tenantID)
-	if recipientID == "" {
+	if d.inboxStore == nil {
 		return nil
 	}
-	d.inboxMu.RLock()
-	defer d.inboxMu.RUnlock()
-	var out []Notification
-	for i := len(d.order) - 1; i >= 0; i-- {
-		n, ok := d.items[d.order[i]]
-		if !ok || n.RecipientID != recipientID {
-			continue
+	if !unreadOnly {
+		items, err := d.inboxStore.ListInbox(tenantID, recipientID)
+		if err != nil {
+			return nil
 		}
-		if tenantID != "" && n.TenantID != tenantID {
-			continue
-		}
-		if unreadOnly && n.Read {
-			continue
-		}
-		out = append(out, n.Clone())
+		return items
 	}
-	return out
+	var all []Notification
+	cursor := ""
+	for {
+		page, err := d.inboxStore.ListInboxPage(tenantID, recipientID, InboxPageOptions{
+			Limit:      500,
+			Cursor:     cursor,
+			UnreadOnly: true,
+		})
+		if err != nil {
+			break
+		}
+		all = append(all, page.Items...)
+		if !page.HasMore || page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	return all
 }
 
 // GetForRecipient retrieves a single notification if and only if it belongs to recipientID.
@@ -2819,21 +2972,22 @@ func (d *Dispatcher) GetForRecipient(recipientID, notificationID string) (Notifi
 
 // GetForTenantRecipient retrieves a single notification enforcing both tenant and recipient isolation.
 func (d *Dispatcher) GetForTenantRecipient(tenantID, recipientID, notificationID string) (Notification, error) {
-	tenantID = strings.TrimSpace(tenantID)
-	recipientID = strings.TrimSpace(recipientID)
-	d.inboxMu.RLock()
-	defer d.inboxMu.RUnlock()
-	n, ok := d.items[notificationID]
-	if !ok {
+	if d.inboxStore == nil {
 		return Notification{}, ErrNotFound
 	}
-	if tenantID != "" && n.TenantID != tenantID {
-		return Notification{}, ErrCrossTenantAccess
+	if det, ok := d.inboxStore.(inboxDetailAccessor); ok {
+		return det.getDetailed(tenantID, recipientID, notificationID)
 	}
-	if n.RecipientID != recipientID || recipientID == "" {
-		return Notification{}, ErrForbiddenRecipient
+	items, err := d.inboxStore.ListInbox(tenantID, recipientID)
+	if err != nil {
+		return Notification{}, err
 	}
-	return n.Clone(), nil
+	for _, it := range items {
+		if it.ID == notificationID {
+			return it, nil
+		}
+	}
+	return Notification{}, ErrNotFound
 }
 
 // MarkReadForRecipient marks notificationID as read if and only if it belongs to recipientID.
@@ -2843,27 +2997,21 @@ func (d *Dispatcher) MarkReadForRecipient(recipientID, notificationID string) (N
 
 // MarkReadForTenantRecipient marks notificationID as read enforcing both tenant and recipient isolation.
 func (d *Dispatcher) MarkReadForTenantRecipient(tenantID, recipientID, notificationID string) (Notification, error) {
-	tenantID = strings.TrimSpace(tenantID)
-	recipientID = strings.TrimSpace(recipientID)
-	d.inboxMu.Lock()
-	defer d.inboxMu.Unlock()
-	n, ok := d.items[notificationID]
+	if d.inboxStore == nil {
+		return Notification{}, ErrNotFound
+	}
+	now := time.Now().UTC()
+	if det, ok := d.inboxStore.(inboxDetailAccessor); ok {
+		return det.markReadDetailed(tenantID, recipientID, notificationID, now)
+	}
+	ok, err := d.inboxStore.MarkRead(tenantID, recipientID, notificationID, now)
+	if err != nil {
+		return Notification{}, err
+	}
 	if !ok {
 		return Notification{}, ErrNotFound
 	}
-	if tenantID != "" && n.TenantID != tenantID {
-		return Notification{}, ErrCrossTenantAccess
-	}
-	if n.RecipientID != recipientID || recipientID == "" {
-		return Notification{}, ErrForbiddenRecipient
-	}
-	if !n.Read {
-		now := time.Now().UTC()
-		n.Read = true
-		n.ReadAt = &now
-		_ = d.persistLocked()
-	}
-	return n.Clone(), nil
+	return d.GetForTenantRecipient(tenantID, recipientID, notificationID)
 }
 
 // WebhookChannel delivers notifications via outgoing HTTP POST JSON requests signed with

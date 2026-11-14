@@ -177,13 +177,30 @@ func (p *Pack) Attach(app *core.App) error {
 			currencyStr = "USD"
 		}
 		var amountMinor int64
-		switch v := input["amount"].(type) {
-		case int64:
-			amountMinor = v
-		case int:
-			amountMinor = int64(v)
-		case float64:
-			amountMinor = int64(v)
+		if decStr, ok := input["amount_decimal"].(string); ok && strings.TrimSpace(decStr) != "" {
+			parsed, pErr := payment.ParseDecimalMoney(decStr, payment.Currency(currencyStr))
+			if pErr != nil {
+				return nil, pErr
+			}
+			amountMinor = parsed.Amount
+		} else {
+			switch v := input["amount"].(type) {
+			case int64:
+				amountMinor = v
+			case int:
+				amountMinor = int64(v)
+			case float64:
+				if v != float64(int64(v)) {
+					return nil, fmt.Errorf("commerce: fractional float64 amount %v rejected; supply integer minor units or amount_decimal", v)
+				}
+				amountMinor = int64(v)
+			case string:
+				parsed, pErr := payment.ParseDecimalMoney(v, payment.Currency(currencyStr))
+				if pErr != nil {
+					return nil, pErr
+				}
+				amountMinor = parsed.Amount
+			}
 		}
 		methodRef, _ := input["payment_method_ref"].(string)
 		if strings.TrimSpace(methodRef) == "" {
@@ -244,13 +261,92 @@ func (p *Pack) Attach(app *core.App) error {
 	return nil
 }
 
-// RenderInvoicePDF generates a localized ISO 32000-1 PDF 1.7 invoice document.
+// FormatExactMoney formats an integer minor-unit payment.Money value for display and WinAnsi PDF
+// invoices without using floating-point arithmetic, respecting ISO 4217 0-, 2-, and 3-decimal currencies.
+func FormatExactMoney(locale string, m payment.Money) string {
+	code := payment.Currency(strings.ToUpper(strings.TrimSpace(string(m.Currency))))
+	if code == "" {
+		code = payment.USD
+	}
+	m.Currency = code
+	dec := m.FormatDecimal()
+	neg := strings.HasPrefix(dec, "-")
+	if neg {
+		dec = dec[1:]
+	}
+
+	whole, frac, hasDot := strings.Cut(dec, ".")
+	groupSep := ","
+	decSep := "."
+	lang := strings.ToLower(strings.TrimSpace(locale))
+	if idx := strings.IndexAny(lang, "-_"); idx > 0 {
+		lang = lang[:idx]
+	}
+	switch lang {
+	case "de", "es", "it", "pt", "nl":
+		groupSep = "."
+		decSep = ","
+	case "fr":
+		groupSep = " "
+		decSep = ","
+	}
+
+	if len(whole) > 3 {
+		var b strings.Builder
+		rem := len(whole) % 3
+		if rem > 0 {
+			b.WriteString(whole[:rem])
+		}
+		for i := rem; i < len(whole); i += 3 {
+			if b.Len() > 0 {
+				b.WriteString(groupSep)
+			}
+			b.WriteString(whole[i : i+3])
+		}
+		whole = b.String()
+	}
+
+	numStr := whole
+	if hasDot {
+		numStr = whole + decSep + frac
+	}
+
+	prefix := string(code) + " "
+	switch code {
+	case payment.USD:
+		prefix = "$"
+	case payment.GBP:
+		prefix = "GBP "
+	case payment.EUR:
+		prefix = "EUR "
+	case payment.JPY:
+		prefix = "JPY "
+	}
+	if lang == "fr" || lang == "de" || lang == "es" {
+		out := numStr + " " + string(code)
+		if neg {
+			return "-" + out
+		}
+		return out
+	}
+	if neg {
+		return "-" + prefix + numStr
+	}
+	return prefix + numStr
+}
+
+// RenderInvoicePDF generates a localized ISO 32000-1 PDF 1.7 invoice document using exact
+// integer minor-unit arithmetic across 0-, 2-, and 3-decimal ISO 4217 currencies.
 func (p *Pack) RenderInvoicePDF(invoiceNumber, locale, currency string, lines []InvoiceLine) (pdf.Result, error) {
 	if locale == "" {
 		locale = p.I18n.DefaultLocale()
 	}
-	if currency == "" {
+	if strings.TrimSpace(currency) == "" {
 		currency = "USD"
+	}
+	cur := payment.Currency(strings.ToUpper(strings.TrimSpace(currency)))
+	if _, ok := payment.LookupCurrency(cur); !ok {
+		return pdf.Result{}, fmt.Errorf("commerce: unsupported ISO 4217 currency %q", currency)
 	}
 	opts := p.PDFOptions
 	opts.Title = "Invoice " + invoiceNumber
@@ -258,20 +354,30 @@ func (p *Pack) RenderInvoicePDF(invoiceNumber, locale, currency string, lines []
 	doc.AddHeading("Invoice "+invoiceNumber, 1)
 
 	rows := make([][]string, 0, len(lines)+1)
-	var totalMinor int64
+	totalMoney, err := payment.ZeroMoney(cur)
+	if err != nil {
+		return pdf.Result{}, err
+	}
 	for _, ln := range lines {
-		lineTotal := int64(ln.Quantity) * ln.UnitMinor
-		totalMinor += lineTotal
+		unitMoney := payment.Money{Amount: ln.UnitMinor, Currency: cur}
+		lineMoney, mErr := unitMoney.MultiplyInt(int64(ln.Quantity))
+		if mErr != nil {
+			return pdf.Result{}, mErr
+		}
+		totalMoney, mErr = totalMoney.Add(lineMoney)
+		if mErr != nil {
+			return pdf.Result{}, mErr
+		}
 		rows = append(rows, []string{
 			ln.Description,
 			fmt.Sprintf("%d", ln.Quantity),
-			i18n.FormatCurrency(locale, float64(lineTotal)/100.0, currency),
+			FormatExactMoney(locale, lineMoney),
 		})
 	}
 	rows = append(rows, []string{
 		"TOTAL",
 		"",
-		i18n.FormatCurrency(locale, float64(totalMinor)/100.0, currency),
+		FormatExactMoney(locale, totalMoney),
 	})
 	doc.AddTable([]string{"Item", "Qty", "Amount"}, rows)
 	return doc.Render()

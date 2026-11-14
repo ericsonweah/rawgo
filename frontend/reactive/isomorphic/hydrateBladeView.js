@@ -24,6 +24,12 @@ import {
   normalizeViewHtml,
   BladeDiagnosticError,
   RAWGO_VIEW_CONTRACT_VERSION,
+  PortableMoney,
+  revivePortableState,
+  encodePortableValue,
+  renderMarkdownHtml,
+  StatePrecedenceCoordinator,
+  STATE_TIERS,
 } from "./IsomorphicBladeEngine.js";
 
 export {
@@ -33,6 +39,12 @@ export {
   normalizeViewHtml,
   BladeDiagnosticError,
   RAWGO_VIEW_CONTRACT_VERSION,
+  PortableMoney,
+  revivePortableState,
+  encodePortableValue,
+  renderMarkdownHtml,
+  StatePrecedenceCoordinator,
+  STATE_TIERS,
 };
 
 const __RN_JS_MODULE_MIME = /^(?:text|application)\/(?:javascript|ecmascript|x-javascript)(?:\s*;|$)/i;

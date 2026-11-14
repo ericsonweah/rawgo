@@ -1,6 +1,7 @@
 package formula
 
 import (
+	"errors"
 	"math"
 	"testing"
 )
@@ -60,5 +61,25 @@ func TestReactiveFormulaDAGCylesAndFinancialFunctions(t *testing.T) {
 	// Verify circular reference detection rejects cycle B1 -> C1 -> B1
 	if _, err := sheet.SetFormula("B1", "=C1 + 10"); err != ErrCircularReference {
 		t.Fatalf("expected ErrCircularReference, got %v", err)
+	}
+
+	// Verify explicit division-by-zero rejection (both direct and reactive upstream zeroing)
+	if _, err := sheet.SetFormula("D1", "=100 / 0"); !errors.Is(err, ErrDivisionByZero) {
+		t.Fatalf("expected ErrDivisionByZero for =100 / 0, got %v", err)
+	}
+	if _, err := sheet.SetFormula("D1", "=100 / (5 - 5)"); !errors.Is(err, ErrDivisionByZero) {
+		t.Fatalf("expected ErrDivisionByZero for =100 / (5 - 5), got %v", err)
+	}
+	if _, err := sheet.SetValue("E1", 4); err != nil {
+		t.Fatalf("SetValue E1 failed: %v", err)
+	}
+	if _, err := sheet.SetFormula("E2", "=100 / E1"); err != nil {
+		t.Fatalf("SetFormula E2 failed: %v", err)
+	}
+	if got := sheet.Get("E2"); got != 25 {
+		t.Fatalf("expected E2=25, got %v", got)
+	}
+	if _, err := sheet.SetValue("E1", 0); !errors.Is(err, ErrDivisionByZero) {
+		t.Fatalf("expected ErrDivisionByZero when upstream E1 becomes 0, got %v", err)
 	}
 }

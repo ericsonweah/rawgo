@@ -10,8 +10,8 @@ require (
 	github.com/ericsonweah/rawgo/primitives/netcalc v0.1.0
 	github.com/ericsonweah/rawgo/primitives/ode v0.1.0
 	github.com/ericsonweah/rawgo/primitives/pqc v0.1.0
-	github.com/ericsonweah/rawgo/primitives/router v0.2.0
-	github.com/ericsonweah/rawgo/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
 replace (

@@ -215,6 +215,7 @@ const (
 	StatusCanceled            DeliveryStatus = "canceled"
 	StatusAbandoned           DeliveryStatus = "abandoned"
 	StatusSkippedUnsubscribed DeliveryStatus = "skipped_unsubscribed"
+	StatusUnauthorized        DeliveryStatus = "unauthorized"
 )
 
 // ByteSizer may be implemented by custom event payloads to report their memory footprint
@@ -349,6 +350,9 @@ type PublishOptions struct {
 	DetachContext bool
 	// HandlerTimeout overrides the per-handler execution timeout for this publication.
 	HandlerTimeout time.Duration
+	// IsolateSubscriberPayloads deep-clones mutable map/slice payloads per subscriber delivery
+	// so one listener mutating a payload cannot corrupt downstream listeners or the flight recorder.
+	IsolateSubscriberPayloads bool
 }
 
 // SubscriberResult reports the delivery outcome for a single matched subscriber.
@@ -532,6 +536,12 @@ type BusStats struct {
 	MaxDispatchDurationNs    uint64 `json:"max_dispatch_duration_ns"`
 	TotalQueueWaitDurationNs uint64 `json:"total_queue_wait_duration_ns"`
 	MaxQueueWaitDurationNs   uint64 `json:"max_queue_wait_duration_ns"`
+	AuditPublishedTotal      uint64 `json:"audit_published_total"`
+	AuditFailedTotal         uint64 `json:"audit_failed_total"`
+	OperationalPublishedTotal uint64 `json:"operational_published_total"`
+	OperationalDroppedTotal  uint64 `json:"operational_dropped_total"`
+	RealtimeAuthorizedTotal  uint64 `json:"realtime_authorized_total"`
+	RealtimeDeniedTotal      uint64 `json:"realtime_denied_total"`
 }
 
 // DispatcherConfig configures a Bus / Dispatcher instance.
@@ -558,6 +568,16 @@ type DispatcherConfig struct {
 	DefaultHandlerTimeout time.Duration
 	// CloneMetadata clones Event.Metadata on publication so handler mutations do not race.
 	CloneMetadata bool
+	// IsolateSubscriberPayloads deep-clones mutable map/slice payloads per subscriber delivery
+	// so one listener mutating a payload cannot corrupt downstream listeners or the flight recorder.
+	IsolateSubscriberPayloads bool
+	// DisableHistoryRedaction disables automatic recursive secret redaction before flight-recorder retention.
+	// By default (false), sensitive keys (password, secret, token, api_key, etc.) are redacted in retained history.
+	DisableHistoryRedaction bool
+	// MaxTrackedTopics bounds distinct topic names tracked by Bus operational topic metrics (default DefaultMaxTrackedTopics).
+	MaxTrackedTopics int
+	// AuditSinks registers mandatory synchronous AuditSink targets on Bus construction.
+	AuditSinks []AuditSink
 	// Hooks registers optional lightweight telemetry callbacks.
 	Hooks ObservationHooks
 }
@@ -779,10 +799,11 @@ type listener struct {
 	inFlight atomic.Int64
 	pending  atomic.Int64
 
-	fnMu     sync.RWMutex
-	fn       HandlerFunc
-	serialMu sync.Mutex
-	concSem  chan struct{}
+	fnMu       sync.RWMutex
+	fn         HandlerFunc
+	authorizer SubscriptionAuthorizer
+	serialMu   sync.Mutex
+	concSem    chan struct{}
 
 	waitMu sync.Mutex
 	waitCh chan struct{}
@@ -840,11 +861,14 @@ type dispatchCtxKey struct{}
 type inHookKey struct{}
 
 type dispatchCtx struct {
-	parent      context.Context
-	depth       int
-	activeSubID uint64
-	isWorker    bool
-	timeout     time.Duration
+	parent          context.Context
+	depth           int
+	activeSubID     uint64
+	isWorker        bool
+	timeout         time.Duration
+	isolatePayloads bool
+	pubAuthorizer   SubscriptionAuthorizer
+	recoverPanics   bool
 }
 
 func (d *dispatchCtx) Deadline() (time.Time, bool) { return d.parent.Deadline() }
@@ -993,29 +1017,40 @@ type Bus struct {
 	deadLetterHead int
 	deadLetterCnt  int
 
+	// Audit sinks and bounded operational topic cardinality limiter
+	auditMu      sync.RWMutex
+	auditSinks   []AuditSink
+	topicLimiter *TopicMetricsLimiter
+
 	// Atomic telemetry counters
-	publishedTotal          atomic.Uint64
-	dispatchedTotal         atomic.Uint64
-	errorsTotal             atomic.Uint64
-	panicsTotal             atomic.Uint64
-	unmatchedTotal          atomic.Uint64
-	asyncQueuedTotal        atomic.Uint64
-	asyncDroppedTotal       atomic.Uint64
-	deliveriesAccepted      atomic.Uint64
-	deliveriesStarted       atomic.Uint64
-	deliveriesCompleted     atomic.Uint64
-	deliveriesFailed        atomic.Uint64
-	deliveriesRejected      atomic.Uint64
-	deliveriesDropped       atomic.Uint64
-	deliveriesEvicted       atomic.Uint64
-	deliveriesCoalesced     atomic.Uint64
-	deliveriesCanceled      atomic.Uint64
-	deliveriesAbandoned     atomic.Uint64
-	activeHandlers          atomic.Int64
-	totalDispatchDurationNs atomic.Uint64
-	maxDispatchDurationNs   atomic.Uint64
-	totalQueueWaitNs        atomic.Uint64
-	maxQueueWaitNs          atomic.Uint64
+	publishedTotal            atomic.Uint64
+	dispatchedTotal           atomic.Uint64
+	errorsTotal               atomic.Uint64
+	panicsTotal               atomic.Uint64
+	unmatchedTotal            atomic.Uint64
+	asyncQueuedTotal          atomic.Uint64
+	asyncDroppedTotal         atomic.Uint64
+	deliveriesAccepted        atomic.Uint64
+	deliveriesStarted         atomic.Uint64
+	deliveriesCompleted       atomic.Uint64
+	deliveriesFailed          atomic.Uint64
+	deliveriesRejected        atomic.Uint64
+	deliveriesDropped         atomic.Uint64
+	deliveriesEvicted         atomic.Uint64
+	deliveriesCoalesced       atomic.Uint64
+	deliveriesCanceled        atomic.Uint64
+	deliveriesAbandoned       atomic.Uint64
+	activeHandlers            atomic.Int64
+	totalDispatchDurationNs   atomic.Uint64
+	maxDispatchDurationNs     atomic.Uint64
+	totalQueueWaitNs          atomic.Uint64
+	maxQueueWaitNs            atomic.Uint64
+	auditPublishedTotal       atomic.Uint64
+	auditFailedTotal          atomic.Uint64
+	operationalPublishedTotal atomic.Uint64
+	operationalDroppedTotal   atomic.Uint64
+	realtimeAuthorizedTotal   atomic.Uint64
+	realtimeDeniedTotal       atomic.Uint64
 }
 
 // NewBus creates a new Event Bus with default resource limits. No background
@@ -1060,6 +1095,12 @@ func NewDispatcher(cfg DispatcherConfig) *Bus {
 		deadLetterLim:    cfg.DeadLetterLimit,
 		asyncDefaultPol:  cfg.DefaultAdmissionPolicy,
 		asyncAtomicMulti: cfg.AtomicMultiSubscriberAdmission,
+		topicLimiter:     NewTopicMetricsLimiter(cfg.MaxTrackedTopics),
+	}
+	for _, s := range cfg.AuditSinks {
+		if s != nil {
+			b.auditSinks = append(b.auditSinks, s)
+		}
 	}
 	b.historyLimit.Store(int32(cfg.HistoryLimit))
 	if cfg.HistoryLimit > 0 {
@@ -1294,6 +1335,7 @@ func (b *Bus) Publish(ctx context.Context, ev Event) error {
 		return ErrMaxPublishDepthExceeded
 	}
 	dctx := acquireDispatchCtx(ctx, depth+1, prevSubID, prevWorker, prevTimeout)
+	dctx.isolatePayloads = b.cfg.IsolateSubscriberPayloads
 	defer releaseDispatchCtx(dctx)
 	ctx = dctx
 
@@ -1311,6 +1353,10 @@ func (b *Bus) Publish(ctx context.Context, ev Event) error {
 	snap := b.snap.Load()
 	hasHistory := b.historyLimit.Load() > 0
 	hasHooks := b.hasHook.Load()
+	flightEv := ev
+	if b.cfg.IsolateSubscriberPayloads {
+		flightEv = CloneEventSafe(ev)
+	}
 
 	// Fast path when no middlewares are registered
 	if len(snap.middlewares) == 0 {
@@ -1331,7 +1377,7 @@ func (b *Bus) Publish(ctx context.Context, ev Event) error {
 			b.errorsTotal.Add(1)
 		}
 		if hasHistory || err != nil {
-			b.recordFlight(ev, dur, listenersRun, err)
+			b.recordFlight(flightEv, dur, listenersRun, err)
 		}
 		if hasHooks {
 			outcome := OutcomeCompleted
@@ -1358,10 +1404,14 @@ func (b *Bus) Publish(ctx context.Context, ev Event) error {
 	start := time.Now()
 	var listenersRun int
 	var matchedCount int
-	finalEv := ev
+	finalEv := flightEv
 
 	coreDispatch := func(dispatchCtx context.Context, dispatchEv Event) error {
-		finalEv = dispatchEv
+		if b.cfg.IsolateSubscriberPayloads {
+			finalEv = CloneEventSafe(dispatchEv)
+		} else {
+			finalEv = dispatchEv
+		}
 		var err error
 		listenersRun, matchedCount, err = b.dispatchSyncCore(dispatchCtx, snap, dispatchEv, nil)
 		return err
@@ -1408,6 +1458,20 @@ func (b *Bus) Publish(ctx context.Context, ev Event) error {
 // PublishWithReport synchronously dispatches ev and returns a detailed PublishReport
 // containing per-subscriber outcomes, timings, and errors.
 func (b *Bus) PublishWithReport(ctx context.Context, ev Event, opts ...PublishOptions) (PublishReport, error) {
+	var pubOpt PublishOptions
+	if len(opts) > 0 {
+		pubOpt = opts[0]
+	}
+	return b.publishWithReportInternal(ctx, ev, pubOpt, nil, false)
+}
+
+func (b *Bus) publishWithReportInternal(
+	ctx context.Context,
+	ev Event,
+	pubOpt PublishOptions,
+	pubAuth SubscriptionAuthorizer,
+	recoverPanics bool,
+) (PublishReport, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1462,14 +1526,13 @@ func (b *Bus) PublishWithReport(ctx context.Context, ev Event, opts ...PublishOp
 	if b.cfg.CloneMetadata && ev.Metadata != nil {
 		ev.Metadata = cloneMetadataMap(ev.Metadata)
 	}
-	var pubOpt PublishOptions
-	if len(opts) > 0 {
-		pubOpt = opts[0]
-	}
 	if pubOpt.HandlerTimeout > 0 {
 		prevTimeout = pubOpt.HandlerTimeout
 	}
 	dctx := acquireDispatchCtx(ctx, depth+1, prevSubID, prevWorker, prevTimeout)
+	dctx.isolatePayloads = b.cfg.IsolateSubscriberPayloads || pubOpt.IsolateSubscriberPayloads
+	dctx.pubAuthorizer = pubAuth
+	dctx.recoverPanics = recoverPanics
 	defer releaseDispatchCtx(dctx)
 	ctx = dctx
 
@@ -1477,9 +1540,16 @@ func (b *Bus) PublishWithReport(ctx context.Context, ev Event, opts ...PublishOp
 	snap := b.snap.Load()
 	start := time.Now()
 	finalEv := ev
+	if dctx.isolatePayloads {
+		finalEv = CloneEventSafe(ev)
+	}
 
 	coreDispatch := func(dispatchCtx context.Context, dispatchEv Event) error {
-		finalEv = dispatchEv
+		if dctx.isolatePayloads {
+			finalEv = CloneEventSafe(dispatchEv)
+		} else {
+			finalEv = dispatchEv
+		}
 		_, _, err := b.dispatchSyncCore(dispatchCtx, snap, dispatchEv, &report)
 		return err
 	}
@@ -1513,6 +1583,12 @@ func (b *Bus) PublishWithReport(ctx context.Context, ev Event, opts ...PublishOp
 			}
 		} else {
 			report.Outcome = OutcomeFailed
+		}
+	} else if report.RejectedDeliveries > 0 {
+		if report.CompletedDeliveries > 0 {
+			report.Outcome = OutcomePartial
+		} else {
+			report.Outcome = OutcomeRejected
 		}
 	} else {
 		report.Outcome = OutcomeCompleted
@@ -1572,6 +1648,15 @@ func (b *Bus) dispatchSyncCore(
 	stopFirst := b.cfg.StopOnFirstError
 	var errs []error
 	hasHooks := b.hasHook.Load()
+	d := getDispatchCtx(dispatchCtx)
+	isolate := b.cfg.IsolateSubscriberPayloads
+	var pubAuth SubscriptionAuthorizer
+	if d != nil {
+		if d.isolatePayloads {
+			isolate = true
+		}
+		pubAuth = d.pubAuthorizer
+	}
 
 	for idx, l := range matched {
 		if err := dispatchCtx.Err(); err != nil {
@@ -1608,6 +1693,30 @@ func (b *Bus) dispatchSyncCore(
 			continue
 		}
 
+		subEv := dispatchEv
+		if l.authorizer != nil || pubAuth != nil {
+			subEv = RedactEvent(CloneEventSafe(dispatchEv))
+			if !evalAuthorizers(dispatchCtx, l.id, subEv, l.authorizer, pubAuth) {
+				b.realtimeDeniedTotal.Add(1)
+				b.deliveriesRejected.Add(1)
+				if report != nil {
+					report.RejectedDeliveries++
+					report.SubscriberResults = append(report.SubscriberResults, SubscriberResult{
+						SubscriptionID: l.id,
+						SubscriberName: l.name,
+						Pattern:        l.pattern,
+						Status:         StatusUnauthorized,
+						Err:            ErrSubscriptionUnauthorized,
+						Error:          ErrSubscriptionUnauthorized.Error(),
+					})
+				}
+				continue
+			}
+			b.realtimeAuthorizedTotal.Add(1)
+		} else if isolate {
+			subEv = CloneEventSafe(dispatchEv)
+		}
+
 		// Atomic one-shot claim
 		if l.once {
 			if !l.claimed.CompareAndSwap(false, true) {
@@ -1638,7 +1747,7 @@ func (b *Bus) dispatchSyncCore(
 			report.StartedDeliveries++
 		}
 
-		hErr, panicked, dur, skipped := b.executeListener(dispatchCtx, l, dispatchEv, 0, hasHooks)
+		hErr, panicked, dur, skipped := b.executeListener(dispatchCtx, l, subEv, 0, hasHooks)
 		if l.once {
 			if l.pending.Add(-1) <= 0 && l.inFlight.Load() <= 0 && l.removed.Load() {
 				l.fnMu.Lock()
@@ -1877,7 +1986,7 @@ func (b *Bus) executeListener(
 		})
 	}
 
-	if panicked && b.cfg.PanicPolicy == PanicPropagate {
+	if panicked && b.cfg.PanicPolicy == PanicPropagate && (dctx == nil || !dctx.recoverPanics) {
 		panic(panicVal)
 	}
 

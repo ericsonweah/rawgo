@@ -38,6 +38,9 @@ Standalone, zero-dependency durable ACID storage engine, full Laravel Eloquent-i
   - Fluent Laravel-style `db.Schema().Create(ctx, "table", func(t *store.Blueprint) { ... })`, `Table`, `DropIfExists`, `HasTable`.
   - Generic `store.NewFactory[T](db, fn).State(...).Count(n).Create(ctx)` and idempotent `store.NewSeederRunner(db).Register(...).Run(ctx)` tracked in `_database_seeders`.
 - **Database Evolution (`Migrator`)**: Ordered forward (`Up`) and reversible (`Down`) migrations running atomically with `_schema_migrations` ledger updates, SHA-256 checksum verification, idempotent repeat runs, and `DB.Compact(ctx)` online WAL checkpointing.
+- **Typed Changesets, Query Plan Inspection & Query-Count Diagnostics (`changeset_explain_aftercommit.go`)**:
+  - Explicit `Changeset[T]` (`Cast`, `ValidateRequired`, `ValidateLength`, `ValidateNumber`, `PatchMap`, `InsertMap`) distinguishing omitted patch fields, explicit zero values, `NULL`, and defaults without mutating shared query branches (`ModelQuery[T]` is Copy-On-Write safe across branches).
+  - Inspectable query execution plans (`ExplainModelQuery`) reporting index lookup vs. full table scan steps, bounded query-count budget guards (`WithQueryBudget` surfacing N+1 regressions deterministically), and post-commit `Tx.AfterCommit` / `Tx.AfterRollback` hooks guaranteeing domain/outbox events fire only after durable transaction commit.
 
 ## Isolated Verification
 

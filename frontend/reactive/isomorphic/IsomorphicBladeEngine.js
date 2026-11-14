@@ -2,6 +2,39 @@
 
 import { signal, effect, batch } from '../libs/reactivity.js';
 import { applyDirectivesTree } from '../directives/directives.js';
+import {
+  PortableMoney,
+  formatPortableValue,
+  tryExtractBigInt,
+  revivePortableState,
+  encodePortableValue,
+} from './PortableValues.js';
+import {
+  sanitizeMarkdownURL,
+  renderMarkdownHtml,
+  renderMarkdownInline,
+  renderMarkdownText,
+  protectMarkdownCodeForBlade,
+  restoreMarkdownCodeGuards,
+  dedentMarkdownBlock,
+  findMarkdownEndDirective,
+  maskMarkdownRegionsPreservingLines,
+} from './MarkdownRenderer.js';
+import { StatePrecedenceCoordinator, STATE_TIERS } from './StatePrecedence.js';
+
+export {
+  PortableMoney,
+  formatPortableValue,
+  tryExtractBigInt,
+  revivePortableState,
+  encodePortableValue,
+  sanitizeMarkdownURL,
+  renderMarkdownHtml,
+  renderMarkdownInline,
+  renderMarkdownText,
+  StatePrecedenceCoordinator,
+  STATE_TIERS,
+};
 
 export const RAWGO_VIEW_CONTRACT_VERSION = '1.0.0';
 
@@ -109,7 +142,9 @@ export function bladeEscapeHtml(val) {
   if (val instanceof AttributesBag) {
     return val.toString();
   }
-  return String(val)
+  const portable = formatPortableValue(val);
+  const str = portable.handled ? portable.formatted : String(val);
+  return str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -125,6 +160,8 @@ export function bladeRawString(val) {
   if (val instanceof AttributesBag) {
     return val.toString();
   }
+  const portable = formatPortableValue(val);
+  if (portable.handled) return portable.formatted;
   return String(val);
 }
 
@@ -157,6 +194,10 @@ export function bladeSafeJson(val) {
 
 export function bladeIsTruthy(val) {
   if (val === null || val === undefined || val === false) return false;
+  if (typeof val === 'bigint') return val !== 0n;
+  if (val instanceof PortableMoney) return val.amountMinor !== 0n;
+  const bi = tryExtractBigInt(val);
+  if (bi !== null && typeof val === 'object') return bi !== 0n;
   if (typeof val === 'number') return val !== 0 && !Number.isNaN(val);
   if (typeof val === 'string') return val !== '';
   if (Array.isArray(val)) return val.length > 0;
@@ -627,7 +668,7 @@ export function splitTopLevelCSV(s) {
 
 export function validateBladeTemplate(logicalView, src, target = 'browser') {
   const viewId = String(logicalView || 'inline').trim() || 'inline';
-  const input = String(src ?? '');
+  const input = maskMarkdownRegionsPreservingLines(String(src ?? ''));
 
   let i = 0;
   while (i < input.length) {
@@ -744,6 +785,7 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
     endverbatim: 'verbatim',
     endphp: 'php',
     enddocscode: 'docscode',
+    endmarkdown: 'markdown',
     endisland: 'island',
     endfragment: 'fragment',
     endpersist: 'persist',
@@ -924,6 +966,15 @@ export function validateBladeTemplate(logicalView, src, target = 'browser') {
       }
       if (hasArgs) {
         stack.push({ name: 'empty', line, column });
+      }
+      continue;
+    }
+
+    if (name === 'markdown') {
+      const endMd = findMarkdownEndDirective(input, cursor);
+      const nextMd = input.indexOf('@markdown', cursor);
+      if (!hasArgs || (endMd !== -1 && (nextMd === -1 || endMd < nextMd))) {
+        stack.push({ name: 'markdown', line, column });
       }
       continue;
     }
@@ -1173,6 +1224,21 @@ export function tokenizeBlade(inputStr, viewName = 'inline') {
         props: parseComponentProps(attrStr),
       });
       cursor = end + 1;
+      if (!selfClose && tagName.replace(/^x[-:]/, '') === 'markdown') {
+        let closeIdx = input.indexOf('</x-markdown>', cursor);
+        let closeLen = '</x-markdown>'.length;
+        if (closeIdx === -1) {
+          closeIdx = input.indexOf('</x:markdown>', cursor);
+          closeLen = '</x:markdown>'.length;
+        }
+        if (closeIdx !== -1) {
+          if (closeIdx > cursor) {
+            tokens.push({ type: 'text', value: input.slice(cursor, closeIdx) });
+          }
+          tokens.push({ type: 'component_close', name: tagName });
+          cursor = closeIdx + closeLen;
+        }
+      }
       continue;
     }
     if (input.startsWith('</x-', cursor) || input.startsWith('</x:', cursor)) {
@@ -1209,6 +1275,24 @@ export function tokenizeBlade(inputStr, viewName = 'inline') {
       if (dir.name === 'docscode') {
         readRawUntilEndDirective('enddocscode');
         continue;
+      }
+      if (dir.name === 'markdown') {
+        const endMd = findMarkdownEndDirective(input, cursor);
+        const nextMd = input.indexOf('@markdown', cursor);
+        if (!dir.hasArgs || (endMd !== -1 && (nextMd === -1 || endMd < nextMd))) {
+          if (endMd === -1) {
+            if (cursor < input.length) tokens.push({ type: 'text', value: input.slice(cursor) });
+            cursor = input.length;
+          } else {
+            if (endMd > cursor) {
+              tokens.push({ type: 'text', value: input.slice(cursor, endMd) });
+            }
+            cursor = endMd;
+            const closeDir = readDirective();
+            if (closeDir) tokens.push({ type: 'directive', ...closeDir });
+          }
+          continue;
+        }
       }
       if (dir.name === 'php' && !dir.hasArgs) {
         readRawUntilEndDirective('endphp');
@@ -1278,6 +1362,7 @@ const BLOCK_CLOSERS = {
   verbatim: ['endverbatim'],
   php: ['endphp'],
   docscode: ['enddocscode'],
+  markdown: ['endmarkdown'],
   island: ['endisland'],
   fragment: ['endfragment'],
   persist: ['endpersist'],
@@ -1308,7 +1393,8 @@ export function parseBladeTokens(tokens) {
     }
   };
 
-  for (const tok of tokens) {
+  for (let tokIdx = 0; tokIdx < tokens.length; tokIdx++) {
+    const tok = tokens[tokIdx];
     if (tok.type === 'text' || tok.type === 'interp' || tok.type === 'raw_interp') {
       appendToCurrent({ type: tok.type, value: tok.value });
       continue;
@@ -1419,6 +1505,23 @@ export function parseBladeTokens(tokens) {
       if (name === 'php' && hasArgs) {
         appendToCurrent({ type: 'directive', name: 'php', args, hasArgs: true });
         continue;
+      }
+
+      if (name === 'markdown' && hasArgs && args.trim() !== '') {
+        let hasUpcomingEnd = false;
+        for (let k = tokIdx + 1; k < tokens.length; k++) {
+          if (tokens[k].type === 'directive') {
+            if (tokens[k].name === 'endmarkdown') {
+              hasUpcomingEnd = true;
+              break;
+            }
+            if (tokens[k].name === 'markdown') break;
+          }
+        }
+        if (!hasUpcomingEnd) {
+          appendToCurrent({ type: 'directive', name: 'markdown_inline', args, hasArgs: true });
+          continue;
+        }
       }
 
       if (Object.prototype.hasOwnProperty.call(BLOCK_CLOSERS, name)) {
@@ -1566,6 +1669,18 @@ function bladeToNumber(val) {
 }
 
 function bladeCompare(a, b) {
+  const biA = tryExtractBigInt(a);
+  const biB = tryExtractBigInt(b);
+  if (biA !== null && biB !== null && (typeof a === 'bigint' || typeof b === 'bigint' || typeof a === 'object' || typeof b === 'object')) {
+    if (biA < biB) return -1;
+    if (biA > biB) return 1;
+    return 0;
+  }
+  if (a instanceof PortableMoney && b instanceof PortableMoney && a.currency === b.currency && a.scale === b.scale) {
+    if (a.amountMinor < b.amountMinor) return -1;
+    if (a.amountMinor > b.amountMinor) return 1;
+    return 0;
+  }
   const numA = Number(a);
   const numB = Number(b);
   if (
@@ -1631,7 +1746,7 @@ function findTopLevelToken(s, token) {
     else if (ch === '{') c++;
     else if (ch === '}') c--;
     else if (p === 0 && b === 0 && c === 0 && s.startsWith(token, i)) {
-      if (token === '?' && (s[i + 1] === '?' || s[i + 1] === '.')) continue;
+      if (token === '?' && (s[i + 1] === '?' || s[i + 1] === '.' || s.startsWith('?->', i))) continue;
       if (token === '|' && (s[i + 1] === '|' || (i > 0 && s[i - 1] === '|'))) continue;
       if (token === ':' && (s[i + 1] === ':' || (i > 0 && s[i - 1] === ':'))) continue;
       return i;
@@ -1673,7 +1788,7 @@ function findTopLevelTernary(s) {
     else if (ch === '{') c++;
     else if (ch === '}') c--;
     else if (p === 0 && b === 0 && c === 0) {
-      if (ch === '?' && s[i + 1] !== '?' && s[i + 1] !== '.') {
+      if (ch === '?' && s[i + 1] !== '?' && s[i + 1] !== '.' && !s.startsWith('?->', i)) {
         if (qIdx === -1) qIdx = i;
         else depth++;
       } else if (ch === ':' && qIdx !== -1) {
@@ -1878,6 +1993,11 @@ function normalizeMemberOperatorsOutsideQuotes(s) {
       out += ch;
       continue;
     }
+    if (s.startsWith('?->', i)) {
+      out += '.';
+      i += 2;
+      continue;
+    }
     if (s.startsWith('->', i) || s.startsWith('?.', i)) {
       out += '.';
       i++;
@@ -2042,6 +2162,32 @@ export class IsomorphicBladeEngine {
     return this;
   }
 
+  async fetchManifest(url = '/_view/manifest', fetchImpl = globalThis.fetch) {
+    if (typeof fetchImpl !== 'function') {
+      throw new Error('IsomorphicBladeEngine.fetchManifest requires a fetch implementation');
+    }
+    const resp = await fetchImpl(url, { headers: { Accept: 'application/json' } });
+    if (!resp.ok) {
+      throw new Error(`IsomorphicBladeEngine.fetchManifest failed with status ${resp.status}`);
+    }
+    const manifest = await resp.json();
+    this.manifest = manifest;
+    return manifest;
+  }
+
+  async fetchArtifact(artifactUrl, fetchImpl = globalThis.fetch) {
+    if (typeof fetchImpl !== 'function') {
+      throw new Error('IsomorphicBladeEngine.fetchArtifact requires a fetch implementation');
+    }
+    const resp = await fetchImpl(artifactUrl, { headers: { Accept: 'application/json' } });
+    if (!resp.ok) {
+      throw new Error(`IsomorphicBladeEngine.fetchArtifact failed with status ${resp.status}`);
+    }
+    const artifact = await resp.json();
+    this.loadArtifact(artifact);
+    return artifact;
+  }
+
   lookupView(name) {
     validateLogicalViewName(name);
     const clean = String(name ?? '').trim();
@@ -2101,7 +2247,9 @@ export class IsomorphicBladeEngine {
       onceSet: new Set(),
       macros: Object.create(null),
       fragments: Object.create(null),
-      rootScope: new BladeScope(null, data),
+      markdownEscMap: null,
+      markdownEscSeq: 0,
+      rootScope: new BladeScope(null, revivePortableState(data)),
 
       renderRoot(src, fragment = '') {
         const tokens = tokenizeBlade(src, options.viewName || 'inline');
@@ -2150,7 +2298,13 @@ export class IsomorphicBladeEngine {
         if (node.type === 'text') return node.value;
         if (node.type === 'interp') {
           const val = this.evalExpr(node.value, scope);
-          return escapeByDefault ? bladeEscapeHtml(val) : bladeRawString(val);
+          const out = escapeByDefault ? bladeEscapeHtml(val) : bladeRawString(val);
+          if (this.markdownEscMap) {
+            const tok = `\u0000BLADE_ESC_${this.markdownEscSeq++}\u0000`;
+            this.markdownEscMap[tok] = out;
+            return tok;
+          }
+          return out;
         }
         if (node.type === 'raw_interp') {
           const val = this.evalExpr(node.value, scope);
@@ -2197,11 +2351,53 @@ export class IsomorphicBladeEngine {
             defaultChildren.push(child);
           }
         }
-        const defOut = this.evalNodes(defaultChildren, scope).trim();
+        const rawDefOut = this.evalNodes(defaultChildren, scope);
+        const cleanComp = String(node.name ?? '').trim().replace(/^x[-:]/, '');
+        const defOut = cleanComp === 'markdown' ? rawDefOut : rawDefOut.trim();
         return this.renderComponent(node.name, props, slots, defOut, scope);
       },
 
+      renderBladeMarkdownBody(rawBody, { trusted = false, plain = false } = {}, scope) {
+        const dedented = dedentMarkdownBlock(rawBody);
+        if (!dedented.trim()) return '';
+        const { masked, guards } = protectMarkdownCodeForBlade(dedented);
+        const tokens = tokenizeBlade(masked, 'markdown');
+        const ast = parseBladeTokens(tokens);
+        const prevMap = this.markdownEscMap;
+        const escMap = Object.create(null);
+        this.markdownEscMap = escMap;
+        let evaluated = '';
+        try {
+          evaluated = this.evalNodes(ast.children, scope);
+        } finally {
+          this.markdownEscMap = prevMap;
+        }
+        const restored = restoreMarkdownCodeGuards(evaluated, guards);
+        if (plain) {
+          return bladeEscapeHtml(renderMarkdownText(restored));
+        }
+        return renderMarkdownHtml(restored, { trusted, preEscaped: escMap });
+      },
+
       renderComponent(compName, props, slots, defaultSlot, parentScope) {
+        const cleanComp = String(compName ?? '').trim().replace(/^x[-:]/, '');
+        if (cleanComp === 'markdown' && !engine.components.has('markdown') && !engine.components.has('components/markdown')) {
+          const parseMdBool = (v) => {
+            if (v === null || v === undefined) return false;
+            if (typeof v === 'boolean') return v;
+            const s = String(v).trim().toLowerCase();
+            if (!s || s === 'false' || s === '0' || s === 'no' || s === 'off') return false;
+            return true;
+          };
+          const trusted = parseMdBool(props.trusted);
+          const plain = parseMdBool(props.plain);
+          if (!String(defaultSlot ?? '').trim() && props.content !== undefined && props.content !== null) {
+            const contentStr = bladeRawString(props.content);
+            if (plain) return bladeEscapeHtml(renderMarkdownText(contentStr));
+            return renderMarkdownHtml(contentStr, { trusted });
+          }
+          return this.renderBladeMarkdownBody(defaultSlot, { trusted, plain }, parentScope);
+        }
         const src = engine.lookupView(compName);
         if (src === null) return defaultSlot;
         const compScope = new BladeScope(parentScope, null);
@@ -2622,6 +2818,28 @@ export class IsomorphicBladeEngine {
             const raw = (node.children || []).map((c) => c.value || '').join('');
             return `<pre><code>${bladeEscapeHtml(raw)}</code></pre>`;
           }
+          case 'markdown_inline': {
+            const parts = splitTopLevelCSV(args);
+            if (parts.length === 0) return '';
+            const val = this.evalExpr(parts[0], scope);
+            const trusted = parts.length >= 2 && bladeIsTruthy(this.evalExpr(parts[1], scope));
+            return renderMarkdownHtml(bladeRawString(val), { trusted });
+          }
+          case 'markdown': {
+            let trusted = false;
+            let plain = false;
+            if (node.hasArgs && args.trim()) {
+              const argVal = this.evalExpr(args, scope);
+              if (argVal && typeof argVal === 'object' && !Array.isArray(argVal)) {
+                trusted = bladeIsTruthy(argVal.trusted);
+                plain = bladeIsTruthy(argVal.plain);
+              } else {
+                trusted = bladeIsTruthy(argVal);
+              }
+            }
+            const raw = (node.children || []).map((c) => c.value || '').join('');
+            return this.renderBladeMarkdownBody(raw, { trusted, plain }, scope);
+          }
           case 'fragment': {
             const parts = splitTopLevelCSV(args);
             const fragName = parts.length > 0 ? String(this.evalExpr(parts[0], scope) ?? '') : '';
@@ -2885,7 +3103,8 @@ export class IsomorphicBladeEngine {
           const seen = new Set();
           const out = [];
           const addTokens = (tokens) => {
-            for (const tok of tokens) {
+            for (let tokIdx = 0; tokIdx < tokens.length; tokIdx++) {
+    const tok = tokens[tokIdx];
               if (!tok || seen.has(tok)) continue;
               seen.add(tok);
               out.push(tok);
@@ -3073,9 +3292,19 @@ export class IsomorphicBladeEngine {
           const rhs = this.evalExpr(s.slice(addIdx + 1), scope);
           if (op === '+') {
             if (typeof lhs === 'string' || typeof rhs === 'string') {
-              return String(lhs ?? '') + String(rhs ?? '');
+              return bladeRawString(lhs) + bladeRawString(rhs);
+            }
+            const biL = tryExtractBigInt(lhs);
+            const biR = tryExtractBigInt(rhs);
+            if (biL !== null && biR !== null && (typeof lhs === 'bigint' || typeof rhs === 'bigint')) {
+              return biL + biR;
             }
             return bladeToNumber(lhs) + bladeToNumber(rhs);
+          }
+          const biL = tryExtractBigInt(lhs);
+          const biR = tryExtractBigInt(rhs);
+          if (biL !== null && biR !== null && (typeof lhs === 'bigint' || typeof rhs === 'bigint')) {
+            return biL - biR;
           }
           return bladeToNumber(lhs) - bladeToNumber(rhs);
         }
@@ -3084,8 +3313,17 @@ export class IsomorphicBladeEngine {
         const mulIdx = findTopLevelMultiplicative(s);
         if (mulIdx !== -1) {
           const op = s[mulIdx];
-          const lf = bladeToNumber(this.evalExpr(s.slice(0, mulIdx), scope));
-          const rf = bladeToNumber(this.evalExpr(s.slice(mulIdx + 1), scope));
+          const lhs = this.evalExpr(s.slice(0, mulIdx), scope);
+          const rhs = this.evalExpr(s.slice(mulIdx + 1), scope);
+          const biL = tryExtractBigInt(lhs);
+          const biR = tryExtractBigInt(rhs);
+          if (biL !== null && biR !== null && (typeof lhs === 'bigint' || typeof rhs === 'bigint')) {
+            if (op === '*') return biL * biR;
+            if (op === '/') return biR === 0n ? 0n : biL / biR;
+            if (op === '%') return biR === 0n ? 0n : biL % biR;
+          }
+          const lf = bladeToNumber(lhs);
+          const rf = bladeToNumber(rhs);
           if (op === '*') return lf * rf;
           if (op === '/') return rf === 0 ? 0 : lf / rf;
           if (op === '%') return Math.trunc(rf) === 0 ? 0 : Math.trunc(lf) % Math.trunc(rf);
@@ -3099,7 +3337,9 @@ export class IsomorphicBladeEngine {
           return !bladeIsTruthy(this.evalExpr(s.slice(4), scope));
         }
         if (s.startsWith('-') && s.length > 1 && !/[0-9]/.test(s[1])) {
-          return -bladeToNumber(this.evalExpr(s.slice(1), scope));
+          const innerVal = this.evalExpr(s.slice(1), scope);
+          if (typeof innerVal === 'bigint') return -innerVal;
+          return -bladeToNumber(innerVal);
         }
 
         // 10. Literals
@@ -3112,7 +3352,14 @@ export class IsomorphicBladeEngine {
         if (s === '.' || s === '$') {
           return scope.get('__root__').value;
         }
-        if (/^-?\d+(\.\d+)?$/.test(s)) {
+        if (/^-?\d+$/.test(s)) {
+          const num = Number(s);
+          if (!Number.isSafeInteger(num)) {
+            return BigInt(s);
+          }
+          return num;
+        }
+        if (/^-?\d+\.\d+$/.test(s)) {
           return Number(s);
         }
         if (s.startsWith('[') && s.endsWith(']')) {
@@ -3340,7 +3587,27 @@ export class IsomorphicBladeEngine {
             return new SafeHTML(bladeSafeJson(evalArg(0)));
           case 'safeHtml':
           case 'raw':
-            return new SafeHTML(String(evalArg(0) ?? ''));
+            return new SafeHTML(bladeRawString(evalArg(0)));
+          case 'markdown': {
+            const trusted = argExprs.length >= 2 && bladeIsTruthy(evalArg(1));
+            return new SafeHTML(renderMarkdownHtml(bladeRawString(evalArg(0)), { trusted }));
+          }
+          case 'markdownInline': {
+            const trusted = argExprs.length >= 2 && bladeIsTruthy(evalArg(1));
+            return new SafeHTML(renderMarkdownInline(bladeRawString(evalArg(0)), { trusted }));
+          }
+          case 'markdownText':
+            return renderMarkdownText(bladeRawString(evalArg(0)));
+          case 'formatMoney': {
+            const v0 = evalArg(0);
+            if (v0 instanceof PortableMoney) return v0.format();
+            const p = formatPortableValue(v0);
+            if (p.handled) return p.formatted;
+            const currency = argExprs.length >= 2 ? String(evalArg(1) ?? '') : '';
+            const scale = argExprs.length >= 3 ? Number(evalArg(2) ?? 2) : 2;
+            const pm = new PortableMoney({ amountMinor: v0 ?? 0, currency, scale });
+            return pm.format();
+          }
         }
 
         const cleanName = name.replace(/^\$/, '');
@@ -3720,8 +3987,8 @@ export function hydrateIsomorphicView(options = {}) {
   const tplSource = artifact?.template ?? inlineTemplate ?? engine.lookupView(viewId) ?? '';
 
   const mergedInitialState = {
-    ...(artifact?.state || {}),
-    ...(initialStateOpt || {}),
+    ...(revivePortableState(artifact?.state) || {}),
+    ...(revivePortableState(initialStateOpt) || {}),
   };
 
   // Reconcile pre-hydration user input from form controls inside root or bound form

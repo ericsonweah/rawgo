@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,17 @@ var (
 	ErrContractRejected    = errors.New("ledger: smart-contract VM rejected transaction")
 	ErrGasExhausted        = errors.New("ledger: smart-contract VM exceeded gas limit")
 	ErrInvalidProof        = errors.New("ledger: invalid Merkle-Patricia state proof")
+	ErrDuplicateTxID       = errors.New("ledger: duplicate transaction ID")
+	ErrInvalidTxID         = errors.New("ledger: transaction ID must not be empty")
+	ErrIdempotencyConflict = errors.New("ledger: idempotency key reused with conflicting transaction payload")
+	ErrUnsupportedCurrency = errors.New("ledger: unsupported or invalid ISO 4217 currency code")
+	ErrCurrencyMismatch    = errors.New("ledger: posting currency does not match registered account currency")
+	ErrDuplicateAccount    = errors.New("ledger: account already registered with conflicting specification")
+	ErrAccountNotFound     = errors.New("ledger: account not found")
+	ErrTxNotFound          = errors.New("ledger: transaction not found")
+	ErrAlreadyReversed     = errors.New("ledger: transaction has already been reversed")
+	ErrJournalCorrupted    = errors.New("ledger: durable journal frame failed CRC32C integrity check or is truncated")
+	ErrArithmeticOverflow  = errors.New("ledger: integer minor-unit arithmetic overflow")
 )
 
 // ============================================================================
@@ -412,24 +424,52 @@ const (
 )
 
 // Posting represents a single leg of a balanced double-entry financial transaction.
-// Convention: Asset/Escrow accounts increase on CREDIT and decrease on DEBIT (or vice versa as long as Sum(DEBIT) == Sum(CREDIT)).
-// In our ledger: CREDIT adds +AmountCents to AccountID, DEBIT subtracts -AmountCents from AccountID.
+// For Chart-of-Accounts registered accounts, normal balance follows GAAP rules
+// (DEBIT increases Asset/Expense/ContraLiability; CREDIT increases Liability/Equity/Revenue/ContraAsset).
+// For unregistered legacy accounts, CREDIT adds +AmountCents and DEBIT subtracts -AmountCents.
 type Posting struct {
 	AccountID   string    `json:"account_id"`
 	Type        EntryType `json:"type"`
 	AmountCents int64     `json:"amount_cents"`
+	AmountMinor int64     `json:"amount_minor,omitempty"`
+	Currency    string    `json:"currency,omitempty"`
+	Memo        string    `json:"memo,omitempty"`
+}
+
+func (p Posting) effectiveMinorAmount() (int64, bool) {
+	if p.AmountCents > 0 && p.AmountMinor > 0 && p.AmountCents != p.AmountMinor {
+		return 0, false
+	}
+	if p.AmountCents > 0 {
+		return p.AmountCents, true
+	}
+	if p.AmountMinor > 0 {
+		return p.AmountMinor, true
+	}
+	return 0, false
 }
 
 // Transaction represents an atomic, balanced double-entry journal transaction.
 type Transaction struct {
-	TxID        string    `json:"tx_id"`
-	Description string    `json:"description"`
-	Postings    []Posting `json:"postings"`
-	Contract    string    `json:"contract,omitempty"`
-	Signatures  []string  `json:"signatures,omitempty"`
-	GasUsed     int       `json:"gas_used"`
-	StateRoot   string    `json:"state_root"`
-	Timestamp   time.Time `json:"timestamp"`
+	TxID           string            `json:"tx_id"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+	ExternalRef    string            `json:"external_ref,omitempty"`
+	Description    string            `json:"description"`
+	Postings       []Posting         `json:"postings"`
+	Contract       string            `json:"contract,omitempty"`
+	Signatures     []string          `json:"signatures,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
+	ReversalOfTxID string            `json:"reversal_of_tx_id,omitempty"`
+	ReversedByTxID string            `json:"reversed_by_tx_id,omitempty"`
+	ReversalReason string            `json:"reversal_reason,omitempty"`
+	GasUsed        int               `json:"gas_used"`
+	StateRoot      string            `json:"state_root"`
+	Timestamp      time.Time         `json:"timestamp"`
+}
+
+type idempotencyRecord struct {
+	txID        string
+	fingerprint string
 }
 
 // Block represents a sealed batch of double-entry transactions committed into the Merkle-Patricia StateTrie.
@@ -443,15 +483,24 @@ type Block struct {
 	Timestamp    time.Time     `json:"timestamp"`
 }
 
-// Engine manages double-entry accounts, smart-contract rules, the Merkle-Patricia StateTrie, and sealed blocks.
+// Engine manages double-entry accounts, Chart-of-Accounts definitions, smart-contract rules,
+// the Merkle-Patricia StateTrie, sealed blocks, and optional CRC32C FileJournal persistence.
 type Engine struct {
-	mu           sync.RWMutex
-	trie         *StateTrie
-	balances     map[string]int64
+	mu             sync.RWMutex
+	trie           *StateTrie
+	balances       map[string]int64
+	debitTotals    map[string]int64
+	creditTotals   map[string]int64
+	accounts       map[string]AccountSpec
 	allowOverdraft map[string]bool
-	contracts    map[string]ContractProgram
-	pendingTxs   []Transaction
-	blocks       []Block
+	contracts      map[string]ContractProgram
+	committedTxs   []Transaction
+	txIndexByID    map[string]int
+	idempotency    map[string]idempotencyRecord
+	reversedBy     map[string]string
+	pendingTxs     []Transaction
+	blocks         []Block
+	journal        *FileJournal
 }
 
 // NewEngine creates a new double-entry Ledger Engine.
@@ -459,8 +508,14 @@ func NewEngine() *Engine {
 	return &Engine{
 		trie:           NewStateTrie(),
 		balances:       make(map[string]int64),
+		debitTotals:    make(map[string]int64),
+		creditTotals:   make(map[string]int64),
+		accounts:       make(map[string]AccountSpec),
 		allowOverdraft: map[string]bool{"treasury_genesis": true},
 		contracts:      make(map[string]ContractProgram),
+		txIndexByID:    make(map[string]int),
+		idempotency:    make(map[string]idempotencyRecord),
+		reversedBy:     make(map[string]string),
 	}
 }
 
@@ -490,33 +545,160 @@ func (e *Engine) Mint(txID, toAccountID string, amountCents int64) (Transaction,
 	})
 }
 
-// CommitTransaction validates double-entry conservation (`Sum(DEBIT) == Sum(CREDIT)`),
-// runs any referenced Smart-Contract VM program, updates account balances and the Merkle-Patricia StateTrie,
-// and appends the transaction to the pending block queue.
+func safeAddInt64(a, b int64) (int64, bool) {
+	if b > 0 && a > math.MaxInt64-b {
+		return 0, false
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
+func computeTxPayloadFingerprint(tx Transaction) string {
+	h := sha256.New()
+	h.Write([]byte(tx.Description))
+	h.Write([]byte{0})
+	h.Write([]byte(tx.ExternalRef))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(tx.Contract)))
+	h.Write([]byte{0})
+	h.Write([]byte(tx.ReversalOfTxID))
+	h.Write([]byte{0})
+	for _, sig := range tx.Signatures {
+		h.Write([]byte(sig))
+		h.Write([]byte{'|'})
+	}
+	h.Write([]byte{0})
+	for _, p := range tx.Postings {
+		h.Write([]byte(p.AccountID))
+		h.Write([]byte{'|'})
+		h.Write([]byte(p.Type))
+		h.Write([]byte{'|'})
+		h.Write([]byte(strconv.FormatInt(p.AmountCents, 10)))
+		h.Write([]byte{'|'})
+		h.Write([]byte(p.Currency))
+		h.Write([]byte{'|'})
+		h.Write([]byte(p.Memo))
+		h.Write([]byte{';'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// CommitTransaction validates per-currency double-entry conservation (`Sum(DEBIT_c) == Sum(CREDIT_c)`),
+// enforces unique TxID and fingerprinted IdempotencyKey semantics, runs any referenced Smart-Contract VM program,
+// updates account balances and the Merkle-Patricia StateTrie, and appends to FileJournal if attached.
 func (e *Engine) CommitTransaction(tx Transaction) (Transaction, error) {
+	return e.commitTransactionInternal(tx, true)
+}
+
+func (e *Engine) commitTransactionInternal(tx Transaction, persistJournal bool) (Transaction, error) {
+	tx.TxID = strings.TrimSpace(tx.TxID)
+	tx.IdempotencyKey = strings.TrimSpace(tx.IdempotencyKey)
+	tx.ExternalRef = strings.TrimSpace(tx.ExternalRef)
+	if tx.TxID == "" {
+		return Transaction{}, ErrInvalidTxID
+	}
 	if len(tx.Postings) < 2 {
 		return Transaction{}, ErrUnbalancedPostings
 	}
-	var sumDebit, sumCredit int64
-	for _, p := range tx.Postings {
-		if p.AmountCents <= 0 {
+
+	normPostings := make([]Posting, len(tx.Postings))
+	for i, p := range tx.Postings {
+		acc := strings.TrimSpace(p.AccountID)
+		if acc == "" {
+			return Transaction{}, ErrAccountNotFound
+		}
+		amt, ok := p.effectiveMinorAmount()
+		if !ok || amt <= 0 {
 			return Transaction{}, ErrUnbalancedPostings
 		}
-		switch p.Type {
-		case EntryDebit:
-			sumDebit += p.AmountCents
-		case EntryCredit:
-			sumCredit += p.AmountCents
-		default:
+		if p.Type != EntryDebit && p.Type != EntryCredit {
 			return Transaction{}, ErrUnbalancedPostings
 		}
+		normPostings[i] = Posting{
+			AccountID:   acc,
+			Type:        p.Type,
+			AmountCents: amt,
+			AmountMinor: amt,
+			Currency:    strings.ToUpper(strings.TrimSpace(p.Currency)),
+			Memo:        p.Memo,
+		}
 	}
-	if sumDebit != sumCredit {
-		return Transaction{}, fmt.Errorf("%w: debits=%d credits=%d", ErrUnbalancedPostings, sumDebit, sumCredit)
-	}
+	tx.Postings = normPostings
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
+	// Resolve currencies against registered Chart-of-Accounts specs and validate ISO 4217 codes
+	debitsByCur := make(map[string]int64)
+	creditsByCur := make(map[string]int64)
+	seenCurrencies := make(map[string]struct{})
+	for i := range tx.Postings {
+		p := &tx.Postings[i]
+		if spec, registered := e.accounts[p.AccountID]; registered {
+			if p.Currency == "" {
+				p.Currency = spec.Currency
+			} else if p.Currency != spec.Currency {
+				return Transaction{}, fmt.Errorf("%w: account %q is %s but posting specified %s",
+					ErrCurrencyMismatch, p.AccountID, spec.Currency, p.Currency)
+			}
+		} else {
+			if p.Currency == "" {
+				p.Currency = "USD"
+			}
+			if _, err := CurrencyScale(p.Currency); err != nil {
+				return Transaction{}, err
+			}
+		}
+		seenCurrencies[p.Currency] = struct{}{}
+		if p.Type == EntryDebit {
+			next, ok := safeAddInt64(debitsByCur[p.Currency], p.AmountCents)
+			if !ok {
+				return Transaction{}, ErrArithmeticOverflow
+			}
+			debitsByCur[p.Currency] = next
+		} else {
+			next, ok := safeAddInt64(creditsByCur[p.Currency], p.AmountCents)
+			if !ok {
+				return Transaction{}, ErrArithmeticOverflow
+			}
+			creditsByCur[p.Currency] = next
+		}
+	}
+
+	fingerprint := computeTxPayloadFingerprint(tx)
+
+	// Fingerprinted IdempotencyKey replay & conflict check
+	if tx.IdempotencyKey != "" {
+		if rec, exists := e.idempotency[tx.IdempotencyKey]; exists {
+			if rec.fingerprint != fingerprint {
+				return Transaction{}, fmt.Errorf("%w: idempotency_key=%q", ErrIdempotencyConflict, tx.IdempotencyKey)
+			}
+			if existingIdx, ok := e.txIndexByID[rec.txID]; ok {
+				if tx.TxID != rec.txID {
+					if _, txIDTaken := e.txIndexByID[tx.TxID]; txIDTaken {
+						return Transaction{}, fmt.Errorf("%w: %q", ErrDuplicateTxID, tx.TxID)
+					}
+				}
+				return cloneTransaction(e.committedTxs[existingIdx]), nil
+			}
+		}
+	}
+
+	// Reject duplicate TxID
+	if _, exists := e.txIndexByID[tx.TxID]; exists {
+		return Transaction{}, fmt.Errorf("%w: %q", ErrDuplicateTxID, tx.TxID)
+	}
+
+	// Enforce per-currency balance conservation: every currency leg must independently balance!
+	for cur := range seenCurrencies {
+		dSum := debitsByCur[cur]
+		cSum := creditsByCur[cur]
+		if dSum <= 0 || cSum <= 0 || dSum != cSum {
+			return Transaction{}, fmt.Errorf("%w: currency %s debits=%d credits=%d", ErrUnbalancedPostings, cur, dSum, cSum)
+		}
+	}
 
 	if tx.Contract != "" {
 		prog, ok := e.contracts[strings.TrimSpace(tx.Contract)]
@@ -530,31 +712,85 @@ func (e *Engine) CommitTransaction(tx Transaction) (Transaction, error) {
 		tx.GasUsed = gas
 	}
 
-	// Stage balance changes and verify non-overdraft accounts remain >= 0
+	// Stage balance changes under CoA normal-balance rules (for registered accounts)
+	// or legacy wallet rules (for unregistered accounts).
 	staged := make(map[string]int64, len(e.balances))
 	for k, v := range e.balances {
 		staged[k] = v
 	}
+	stagedDebits := make(map[string]int64, len(tx.Postings))
+	stagedCredits := make(map[string]int64, len(tx.Postings))
 	touched := make(map[string]bool)
+
 	for _, p := range tx.Postings {
-		acc := strings.TrimSpace(p.AccountID)
+		acc := p.AccountID
 		touched[acc] = true
-		if p.Type == EntryCredit {
-			staged[acc] += p.AmountCents
+		var delta int64
+		if spec, registered := e.accounts[acc]; registered {
+			if spec.Type.IsDebitNormal() {
+				if p.Type == EntryDebit {
+					delta = p.AmountCents
+				} else {
+					delta = -p.AmountCents
+				}
+			} else {
+				if p.Type == EntryCredit {
+					delta = p.AmountCents
+				} else {
+					delta = -p.AmountCents
+				}
+			}
 		} else {
-			staged[acc] -= p.AmountCents
+			if p.Type == EntryCredit {
+				delta = p.AmountCents
+			} else {
+				delta = -p.AmountCents
+			}
 		}
-	}
-	for acc := range touched {
-		if staged[acc] < 0 && !e.allowOverdraft[acc] {
-			return Transaction{}, fmt.Errorf("%w: account %q would drop to %d", ErrInsufficientBalance, acc, staged[acc])
+		nextBal, ok := safeAddInt64(staged[acc], delta)
+		if !ok {
+			return Transaction{}, ErrArithmeticOverflow
+		}
+		staged[acc] = nextBal
+		if p.Type == EntryDebit {
+			dNext, ok := safeAddInt64(stagedDebits[acc], p.AmountCents)
+			if !ok {
+				return Transaction{}, ErrArithmeticOverflow
+			}
+			stagedDebits[acc] = dNext
+		} else {
+			cNext, ok := safeAddInt64(stagedCredits[acc], p.AmountCents)
+			if !ok {
+				return Transaction{}, ErrArithmeticOverflow
+			}
+			stagedCredits[acc] = cNext
 		}
 	}
 
-	// Apply to balances and Merkle-Patricia StateTrie in deterministic account order
+	for acc := range touched {
+		if spec, registered := e.accounts[acc]; registered {
+			if spec.EnforceNonNegative && staged[acc] < 0 && !e.allowOverdraft[acc] {
+				return Transaction{}, fmt.Errorf("%w: account %q would drop to %d", ErrInsufficientBalance, acc, staged[acc])
+			}
+		} else {
+			if staged[acc] < 0 && !e.allowOverdraft[acc] {
+				return Transaction{}, fmt.Errorf("%w: account %q would drop to %d", ErrInsufficientBalance, acc, staged[acc])
+			}
+		}
+	}
+
+	// Save previous trie/balance state for touched accounts in case journal disk write fails
+	type prevAccState struct {
+		bal      int64
+		hadTrie  bool
+		trieVal  []byte
+	}
+	prevStates := make(map[string]prevAccState, len(touched))
 	sortedAccs := make([]string, 0, len(touched))
 	for acc := range touched {
 		sortedAccs = append(sortedAccs, acc)
+		tv, ok := e.trie.Get(acc)
+		prevStates[acc] = prevAccState{bal: e.balances[acc], hadTrie: ok, trieVal: tv}
 	}
 	sort.Strings(sortedAccs)
 	for _, acc := range sortedAccs {
@@ -566,8 +802,57 @@ func (e *Engine) CommitTransaction(tx Transaction) (Transaction, error) {
 		tx.Timestamp = time.Now().UTC()
 	}
 	tx.StateRoot = e.trie.RootHash()
-	e.pendingTxs = append(e.pendingTxs, tx)
-	return tx, nil
+
+	if persistJournal && e.journal != nil {
+		if err := e.journal.appendTransaction(tx); err != nil {
+			// Roll back balances and trie values stored for existing accounts
+			for _, acc := range sortedAccs {
+				ps := prevStates[acc]
+				e.balances[acc] = ps.bal
+				if ps.hadTrie {
+					e.trie.Put(acc, ps.trieVal)
+				}
+			}
+			return Transaction{}, err
+		}
+	}
+
+	for acc, dAmt := range stagedDebits {
+		e.debitTotals[acc] += dAmt
+	}
+	for acc, cAmt := range stagedCredits {
+		e.creditTotals[acc] += cAmt
+	}
+
+	storedTx := cloneTransaction(tx)
+	idx := len(e.committedTxs)
+	e.committedTxs = append(e.committedTxs, storedTx)
+	e.txIndexByID[storedTx.TxID] = idx
+	if storedTx.IdempotencyKey != "" {
+		e.idempotency[storedTx.IdempotencyKey] = idempotencyRecord{
+			txID:        storedTx.TxID,
+			fingerprint: fingerprint,
+		}
+	}
+	e.pendingTxs = append(e.pendingTxs, storedTx)
+	return cloneTransaction(storedTx), nil
+}
+
+func cloneTransaction(tx Transaction) Transaction {
+	cp := tx
+	if len(tx.Postings) > 0 {
+		cp.Postings = append([]Posting(nil), tx.Postings...)
+	}
+	if len(tx.Signatures) > 0 {
+		cp.Signatures = append([]string(nil), tx.Signatures...)
+	}
+	if len(tx.Metadata) > 0 {
+		cp.Metadata = make(map[string]string, len(tx.Metadata))
+		for k, v := range tx.Metadata {
+			cp.Metadata[k] = v
+		}
+	}
+	return cp
 }
 
 // Balance returns the current balance (in cents) of accountID.

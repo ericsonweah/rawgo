@@ -75,6 +75,12 @@ export {
   normalizeViewHtml,
   BladeDiagnosticError,
   RAWGO_VIEW_CONTRACT_VERSION,
+  PortableMoney,
+  revivePortableState,
+  encodePortableValue,
+  renderMarkdownHtml,
+  StatePrecedenceCoordinator,
+  STATE_TIERS,
 } from './isomorphic/hydrateBladeView.js';
 export { SchemaValidator, createSchemaValidator } from './core/SchemaValidator.js';
 export { installLegacyGlobals } from './compat/v1/installLegacyGlobals.js';

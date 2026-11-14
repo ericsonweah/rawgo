@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/ericsonweah/rawgo/primitives/auth"
 	"github.com/ericsonweah/rawgo/primitives/event"
 	"github.com/ericsonweah/rawgo/primitives/live"
 	"github.com/ericsonweah/rawgo/primitives/security"
@@ -639,6 +641,23 @@ func (app *App) ExtractLivePrincipal(r *http.Request) live.Principal {
 		if tid := strings.TrimSpace(sess.Get("tenant_id")); tid != "" {
 			lp.TenantID = tid
 		}
+		if ep := strings.TrimSpace(sess.Get("security_epoch")); ep != "" {
+			lp.Meta["security_epoch"] = ep
+		}
+	}
+	if ap, ok := auth.PrincipalFromContext(r.Context()); ok && ap != nil {
+		if ap.AccountID != "" {
+			lp.UserID = ap.AccountID
+		}
+		if ap.TenantID != "" && lp.TenantID == "" {
+			lp.TenantID = ap.TenantID
+		}
+		if len(ap.Roles) > 0 && len(lp.Roles) == 0 {
+			lp.Roles = append([]string(nil), ap.Roles...)
+		}
+		if ap.SecurityEpoch > 0 {
+			lp.Meta["security_epoch"] = strconv.FormatInt(ap.SecurityEpoch, 10)
+		}
 	}
 	if sp, ok := security.PrincipalFromContext(r.Context()); ok && sp != nil {
 		if sp.ID != "" {
@@ -650,6 +669,9 @@ func (app *App) ExtractLivePrincipal(r *http.Request) live.Principal {
 		if sp.Attributes != nil {
 			if tid := strings.TrimSpace(sp.Attributes["tenant_id"]); tid != "" {
 				lp.TenantID = tid
+			}
+			if ep := strings.TrimSpace(sp.Attributes["security_epoch"]); ep != "" && lp.Meta["security_epoch"] == "" {
+				lp.Meta["security_epoch"] = ep
 			}
 		}
 	}
@@ -665,18 +687,27 @@ func (app *App) ExtractLivePrincipal(r *http.Request) live.Principal {
 			lp.TenantID = tid
 		}
 	}
-	// Fallback to explicit test/API headers when no authenticated session or security principal is bound
-	if lp.SessionID == "" || (lp.UserID == "" && strings.TrimSpace(r.Header.Get("X-Session-ID")) != "") {
-		lp.SessionID = strings.TrimSpace(r.Header.Get("X-Session-ID"))
+	allowTestHeaders := true
+	if app != nil && app.Config != nil {
+		env := strings.ToLower(strings.TrimSpace(app.Config.String("APP_ENV", "development")))
+		if env == "production" || app.configBool("REQUIRE_REALTIME_AUTH", false) {
+			allowTestHeaders = false
+		}
 	}
-	if lp.UserID == "" {
-		lp.UserID = strings.TrimSpace(r.Header.Get("X-User-ID"))
-	}
-	if len(lp.Roles) == 0 {
-		if rawRoles := strings.TrimSpace(r.Header.Get("X-Roles")); rawRoles != "" {
-			for _, role := range strings.Split(rawRoles, ",") {
-				if tr := strings.TrimSpace(role); tr != "" {
-					lp.Roles = append(lp.Roles, tr)
+	// Fallback to explicit test/API headers only in non-production environments when no authenticated principal is bound
+	if allowTestHeaders {
+		if lp.SessionID == "" || (lp.UserID == "" && strings.TrimSpace(r.Header.Get("X-Session-ID")) != "") {
+			lp.SessionID = strings.TrimSpace(r.Header.Get("X-Session-ID"))
+		}
+		if lp.UserID == "" {
+			lp.UserID = strings.TrimSpace(r.Header.Get("X-User-ID"))
+		}
+		if len(lp.Roles) == 0 {
+			if rawRoles := strings.TrimSpace(r.Header.Get("X-Roles")); rawRoles != "" {
+				for _, role := range strings.Split(rawRoles, ",") {
+					if tr := strings.TrimSpace(role); tr != "" {
+						lp.Roles = append(lp.Roles, tr)
+					}
 				}
 			}
 		}
@@ -690,9 +721,24 @@ func (app *App) ExtractLivePrincipal(r *http.Request) live.Principal {
 	return lp
 }
 
-// ValidateLivePrincipal checks whether a Live principal's underlying MVC session is still active.
+// ValidateLivePrincipal checks whether a Live principal's underlying MVC session and account security epoch are still active.
 func (app *App) ValidateLivePrincipal(ctx context.Context, p live.Principal) error {
-	if app == nil || app.Sessions == nil {
+	if app == nil {
+		return nil
+	}
+	if p.UserID != "" && app.Auth != nil && app.Auth.Store() != nil {
+		if acct, err := app.Auth.Store().GetAccountByID(ctx, p.UserID); err == nil && acct != nil {
+			if acct.Status != auth.StatusActive {
+				return live.ErrSessionExpired
+			}
+			if p.Meta != nil && p.Meta["security_epoch"] != "" {
+				if strconv.FormatInt(acct.SecurityEpoch, 10) != p.Meta["security_epoch"] {
+					return live.ErrSessionExpired
+				}
+			}
+		}
+	}
+	if app.Sessions == nil {
 		return nil
 	}
 	if p.Meta != nil && p.Meta["mvc_session"] == "1" && p.UserID != "" && p.SessionID != "" {

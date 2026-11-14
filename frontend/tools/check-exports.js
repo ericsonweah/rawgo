@@ -79,6 +79,17 @@ for (const symbol of [
   }
 }
 
+for (const authSymbol of [
+  'PasskeyClient',
+  'DPoPClient',
+  'generateDPoPKeyPair',
+  'computeJWKThumbprintSHA256',
+]) {
+  if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
+    failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);
+  }
+}
+
 if (failures.length) {
   for (const failure of failures) {
     process.stderr.write(`${failure}\n`);

@@ -1,6 +1,6 @@
 'use strict';
 
-import { bootSdspa } from './sdspa/index.js';
+import { SdspaRuntime, bootSdspa } from './sdspa/index.js';
 
 if (typeof document !== 'undefined' && !globalThis.__RAWNODE_SDSPA_CONFIG__) {
   const node = document.getElementById('__RAWNODE_SDSPA_CONFIG__') || document.getElementById('rn-runtime-config');
@@ -16,5 +16,5 @@ if (typeof document !== 'undefined' && !globalThis.__RAWNODE_SDSPA_CONFIG__) {
 }
 
 const runtime = await bootSdspa();
-export { runtime };
+export { SdspaRuntime, bootSdspa, runtime };
 export default runtime;

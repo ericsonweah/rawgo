@@ -83,6 +83,31 @@ type AfterDeleteHook interface {
 	AfterDelete(ctx context.Context, exec Executor) error
 }
 
+// AfterCommitCreateHook may be implemented by a model to run committed-change side effects
+// strictly AFTER the outermost transaction commits durably (or immediately after confirmed
+// statement completion when running in auto-commit mode on *DB / *Conn).
+type AfterCommitCreateHook interface {
+	AfterCommitCreate(ctx context.Context) error
+}
+
+// AfterCommitUpdateHook may be implemented by a model to run committed-change side effects
+// strictly AFTER an UPDATE commits durably on the outermost transaction.
+type AfterCommitUpdateHook interface {
+	AfterCommitUpdate(ctx context.Context) error
+}
+
+// AfterCommitSaveHook may be implemented by a model to run committed-change side effects
+// strictly AFTER either a Create or Update commits durably on the outermost transaction.
+type AfterCommitSaveHook interface {
+	AfterCommitSave(ctx context.Context) error
+}
+
+// AfterCommitDeleteHook may be implemented by a model to run committed-change side effects
+// strictly AFTER a soft or hard deletion commits durably on the outermost transaction.
+type AfterCommitDeleteHook interface {
+	AfterCommitDelete(ctx context.Context) error
+}
+
 // AfterFindHook may be implemented by a model to run logic after hydration from a SELECT query.
 type AfterFindHook interface {
 	AfterFind(ctx context.Context, exec Executor) error
@@ -92,15 +117,19 @@ type AfterFindHook interface {
 // to a *DB handle (via RegisterModelObserver) or a specific ModelQuery[T] (via WithModelObserver)
 // without global mutable state.
 type ModelObserver[T any] struct {
-	BeforeSave   func(ctx context.Context, exec Executor, model *T) error
-	BeforeCreate func(ctx context.Context, exec Executor, model *T) error
-	AfterCreate  func(ctx context.Context, exec Executor, model *T) error
-	BeforeUpdate func(ctx context.Context, exec Executor, model *T) error
-	AfterUpdate  func(ctx context.Context, exec Executor, model *T) error
-	AfterSave    func(ctx context.Context, exec Executor, model *T) error
-	BeforeDelete func(ctx context.Context, exec Executor, model *T) error
-	AfterDelete  func(ctx context.Context, exec Executor, model *T) error
-	AfterFind    func(ctx context.Context, exec Executor, model *T) error
+	BeforeSave        func(ctx context.Context, exec Executor, model *T) error
+	BeforeCreate      func(ctx context.Context, exec Executor, model *T) error
+	AfterCreate       func(ctx context.Context, exec Executor, model *T) error
+	AfterCommitCreate func(ctx context.Context, model *T) error
+	BeforeUpdate      func(ctx context.Context, exec Executor, model *T) error
+	AfterUpdate       func(ctx context.Context, exec Executor, model *T) error
+	AfterSave         func(ctx context.Context, exec Executor, model *T) error
+	AfterCommitUpdate func(ctx context.Context, model *T) error
+	AfterCommitSave   func(ctx context.Context, model *T) error
+	BeforeDelete      func(ctx context.Context, exec Executor, model *T) error
+	AfterDelete       func(ctx context.Context, exec Executor, model *T) error
+	AfterCommitDelete func(ctx context.Context, model *T) error
+	AfterFind         func(ctx context.Context, exec Executor, model *T) error
 }
 
 // RegisterModelObserver registers a typed ModelObserver[T] on db (automatically inherited
@@ -134,6 +163,10 @@ func lookupHandleModelObserver[T any](exec Executor) (ModelObserver[T], bool) {
 	case *Tx:
 		if e != nil && e.settings.modelObservers != nil {
 			obsMap = e.settings.modelObservers
+		}
+	case *NestedTx:
+		if e != nil && e.parent != nil && e.parent.settings.modelObservers != nil {
+			obsMap = e.parent.settings.modelObservers
 		}
 	}
 	if obsMap == nil {
@@ -230,6 +263,56 @@ func runAfterCreateHooks[T any](ctx context.Context, exec Executor, model *T, qu
 			return err
 		}
 	}
+
+	// 3. AfterCommitCreate + AfterCommitSave (deferred until outermost Commit on *Tx / *NestedTx,
+	// or run immediately after confirmed auto-commit statement completion on *DB / *Conn)
+	acCreateHook, hasACCreate := anyPtr.(AfterCommitCreateHook)
+	acSaveHook, hasACSave := anyPtr.(AfterCommitSaveHook)
+	hasObsACCreate := (hasHandleObs && handleObs.AfterCommitCreate != nil) || (queryObs != nil && queryObs.AfterCommitCreate != nil)
+	hasObsACSave := (hasHandleObs && handleObs.AfterCommitSave != nil) || (queryObs != nil && queryObs.AfterCommitSave != nil)
+	if hasACCreate || hasACSave || hasObsACCreate || hasObsACSave {
+		target := model
+		var qObsCopy *ModelObserver[T]
+		if queryObs != nil {
+			cp := *queryObs
+			qObsCopy = &cp
+		}
+		if err := RegisterAfterCommit(ctx, exec, func(commitCtx context.Context) error {
+			if hasACCreate {
+				if err := acCreateHook.AfterCommitCreate(commitCtx); err != nil {
+					return err
+				}
+			}
+			if hasHandleObs && handleObs.AfterCommitCreate != nil {
+				if err := handleObs.AfterCommitCreate(commitCtx, target); err != nil {
+					return err
+				}
+			}
+			if qObsCopy != nil && qObsCopy.AfterCommitCreate != nil {
+				if err := qObsCopy.AfterCommitCreate(commitCtx, target); err != nil {
+					return err
+				}
+			}
+			if hasACSave {
+				if err := acSaveHook.AfterCommitSave(commitCtx); err != nil {
+					return err
+				}
+			}
+			if hasHandleObs && handleObs.AfterCommitSave != nil {
+				if err := handleObs.AfterCommitSave(commitCtx, target); err != nil {
+					return err
+				}
+			}
+			if qObsCopy != nil && qObsCopy.AfterCommitSave != nil {
+				if err := qObsCopy.AfterCommitSave(commitCtx, target); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -316,6 +399,56 @@ func runAfterUpdateHooks[T any](ctx context.Context, exec Executor, model *T, qu
 			return err
 		}
 	}
+
+	// 3. AfterCommitUpdate + AfterCommitSave (deferred until outermost Commit on *Tx / *NestedTx,
+	// or run immediately after confirmed auto-commit statement completion on *DB / *Conn)
+	acUpdateHook, hasACUpdate := anyPtr.(AfterCommitUpdateHook)
+	acSaveHook, hasACSave := anyPtr.(AfterCommitSaveHook)
+	hasObsACUpdate := (hasHandleObs && handleObs.AfterCommitUpdate != nil) || (queryObs != nil && queryObs.AfterCommitUpdate != nil)
+	hasObsACSave := (hasHandleObs && handleObs.AfterCommitSave != nil) || (queryObs != nil && queryObs.AfterCommitSave != nil)
+	if hasACUpdate || hasACSave || hasObsACUpdate || hasObsACSave {
+		target := model
+		var qObsCopy *ModelObserver[T]
+		if queryObs != nil {
+			cp := *queryObs
+			qObsCopy = &cp
+		}
+		if err := RegisterAfterCommit(ctx, exec, func(commitCtx context.Context) error {
+			if hasACUpdate {
+				if err := acUpdateHook.AfterCommitUpdate(commitCtx); err != nil {
+					return err
+				}
+			}
+			if hasHandleObs && handleObs.AfterCommitUpdate != nil {
+				if err := handleObs.AfterCommitUpdate(commitCtx, target); err != nil {
+					return err
+				}
+			}
+			if qObsCopy != nil && qObsCopy.AfterCommitUpdate != nil {
+				if err := qObsCopy.AfterCommitUpdate(commitCtx, target); err != nil {
+					return err
+				}
+			}
+			if hasACSave {
+				if err := acSaveHook.AfterCommitSave(commitCtx); err != nil {
+					return err
+				}
+			}
+			if hasHandleObs && handleObs.AfterCommitSave != nil {
+				if err := handleObs.AfterCommitSave(commitCtx, target); err != nil {
+					return err
+				}
+			}
+			if qObsCopy != nil && qObsCopy.AfterCommitSave != nil {
+				if err := qObsCopy.AfterCommitSave(commitCtx, target); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -363,6 +496,38 @@ func runAfterDeleteHooks[T any](ctx context.Context, exec Executor, model *T, qu
 	}
 	if queryObs != nil && queryObs.AfterDelete != nil {
 		if err := queryObs.AfterDelete(ctx, exec, model); err != nil {
+			return err
+		}
+	}
+
+	// 2. AfterCommitDelete
+	acDeleteHook, hasACDelete := anyPtr.(AfterCommitDeleteHook)
+	hasObsACDelete := (hasHandleObs && handleObs.AfterCommitDelete != nil) || (queryObs != nil && queryObs.AfterCommitDelete != nil)
+	if hasACDelete || hasObsACDelete {
+		target := model
+		var qObsCopy *ModelObserver[T]
+		if queryObs != nil {
+			cp := *queryObs
+			qObsCopy = &cp
+		}
+		if err := RegisterAfterCommit(ctx, exec, func(commitCtx context.Context) error {
+			if hasACDelete {
+				if err := acDeleteHook.AfterCommitDelete(commitCtx); err != nil {
+					return err
+				}
+			}
+			if hasHandleObs && handleObs.AfterCommitDelete != nil {
+				if err := handleObs.AfterCommitDelete(commitCtx, target); err != nil {
+					return err
+				}
+			}
+			if qObsCopy != nil && qObsCopy.AfterCommitDelete != nil {
+				if err := qObsCopy.AfterCommitDelete(commitCtx, target); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 	}

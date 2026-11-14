@@ -219,8 +219,9 @@ func (b *boundedUDPPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 // Server is RawGo's self-contained multiprotocol server coordinating HTTP, WebSocket,
 // custom TCP services, and UDP on the exact same configured local IP address and numeric port.
 type Server struct {
-	cfg     ServerConfig
-	metrics UnifiedMetrics
+	cfg       ServerConfig
+	metrics   UnifiedMetrics
+	cpuBudget *CPUExecutionBudget
 
 	httpServer *uhttp.Server
 	wsServer   *uws.Server
@@ -316,8 +317,14 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, &UnifiedError{Code: ErrCodeInvalidConfig, Transport: "udp", Message: "failed to construct UDP engine", Cause: err}
 	}
 
+	cpuBudget := cfg.CPUBudget
+	if cpuBudget == nil {
+		cpuBudget = NewCPUExecutionBudget(cfg.CPUBudgetConfig)
+	}
+
 	s := &Server{
 		cfg:           cfg,
+		cpuBudget:     cpuBudget,
 		httpServer:    httpSrv,
 		wsServer:      wsSrv,
 		tcpServer:     tcpSrv,
@@ -459,6 +466,30 @@ func (s *Server) UDP() *uudp.Router {
 // UDPServer returns the underlying *uudp.Server.
 func (s *Server) UDPServer() *uudp.Server {
 	return s.udpServer
+}
+
+// CPUBudget returns the Server's bounded *CPUExecutionBudget.
+func (s *Server) CPUBudget() *CPUExecutionBudget {
+	return s.cpuBudget
+}
+
+// ExecuteCPU executes a CPU-intensive function within the Server's bounded CPUExecutionBudget,
+// enforcing concurrency limits, queue depth, QueueTimeout (ErrCPUExecutionOverloaded), and
+// pre-admission / cooperative context cancellation.
+func (s *Server) ExecuteCPU(ctx context.Context, fn func(context.Context) error) error {
+	if s == nil || s.cpuBudget == nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if fn == nil {
+			return nil
+		}
+		return fn(ctx)
+	}
+	return s.cpuBudget.Execute(ctx, fn)
 }
 
 // RegisterTCPService registers an independently selectable custom TCP service on the shared TCP listener.
@@ -1499,6 +1530,7 @@ func (s *Server) UDPAddr() net.Addr {
 
 // MetricsSnapshot returns an atomic point-in-time snapshot of unified and per-protocol telemetry.
 func (s *Server) MetricsSnapshot() UnifiedMetricsSnapshot {
+	cpuSnap := s.cpuBudget.Snapshot()
 	return UnifiedMetricsSnapshot{
 		BoundAddr:                        s.Addr(),
 		BoundPort:                        s.Port(),
@@ -1516,7 +1548,7 @@ func (s *Server) MetricsSnapshot() UnifiedMetricsSnapshot {
 		UnexpectedTLSRejections:          s.metrics.UnexpectedTLSRejections.Load(),
 		ClassifiedHTTP1Conns:             s.metrics.ClassifiedHTTP1Conns.Load(),
 		ClassifiedH2Conns:                s.metrics.ClassifiedH2Conns.Load(),
-		ClassifiedH2CConns               : s.metrics.ClassifiedH2CConns.Load(),
+		ClassifiedH2CConns:               s.metrics.ClassifiedH2CConns.Load(),
 		ClassifiedTCPEnvelopeConns:       s.metrics.ClassifiedTCPEnvelopeConns.Load(),
 		ClassifiedCustomTCPConns:         s.metrics.ClassifiedCustomTCPConns.Load(),
 		RejectedCustomTCPServiceOverload: s.metrics.RejectedCustomTCPServiceOverload.Load(),
@@ -1539,6 +1571,11 @@ func (s *Server) MetricsSnapshot() UnifiedMetricsSnapshot {
 		ProxyAcceptedConns:               s.metrics.ProxyAcceptedConns.Load(),
 		ProxyRejectedConns:               s.metrics.ProxyRejectedConns.Load(),
 		QUICPacketsHandled:               s.metrics.QUICPacketsHandled.Load(),
+		ActiveCPU:                        cpuSnap.ActiveCPU,
+		QueuedCPU:                        cpuSnap.QueuedCPU,
+		CompletedCPU:                     cpuSnap.CompletedCPU,
+		RejectedCPU:                      cpuSnap.RejectedCPU,
+		CancelledCPU:                     cpuSnap.CancelledCPU,
 		ShutdownCount:                    s.metrics.ShutdownCount.Load(),
 		ShutdownTimeouts:                 s.metrics.ShutdownTimeouts.Load(),
 		HTTP:                             s.httpServer.Metrics().Snapshot(),

@@ -283,16 +283,20 @@ type compiledTemplate struct {
 	html    *htmltemplate.Template
 }
 
-// TemplateRegistry manages pre-compiled, reusable email templates with contextual HTML auto-escaping.
+// TemplateRegistry manages pre-compiled, reusable email templates with contextual HTML auto-escaping
+// as well as localized Markdown templates and translation catalogs.
 type TemplateRegistry struct {
-	mu        sync.RWMutex
-	templates map[string]*compiledTemplate
+	mu                sync.RWMutex
+	templates         map[string]*compiledTemplate
+	markdownTemplates map[string]map[string]*compiledMarkdownTemplate
+	catalog           *MailCatalog
 }
 
 // NewTemplateRegistry creates a thread-safe TemplateRegistry.
 func NewTemplateRegistry() *TemplateRegistry {
 	return &TemplateRegistry{
-		templates: make(map[string]*compiledTemplate),
+		templates:         make(map[string]*compiledTemplate),
+		markdownTemplates: make(map[string]map[string]*compiledMarkdownTemplate),
 	}
 }
 

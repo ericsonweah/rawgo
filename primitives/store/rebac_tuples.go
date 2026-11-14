@@ -423,22 +423,22 @@ func (db *DB) ListReBACTuples(ctx context.Context, filter ReBACTupleFilter) ([]R
 		q = Model[ReBACTupleRecord](db).ForTenant(tenantID)
 	}
 	if rt := strings.TrimSpace(filter.ResourceType); rt != "" {
-		q.WhereEq("resource_type", rt)
+		q = q.WhereEq("resource_type", rt)
 	}
 	if rid := strings.TrimSpace(filter.ResourceID); rid != "" {
-		q.WhereEq("resource_id", rid)
+		q = q.WhereEq("resource_id", rid)
 	}
 	if rel := strings.TrimSpace(filter.Relation); rel != "" {
-		q.WhereEq("relation", rel)
+		q = q.WhereEq("relation", rel)
 	}
 	if st := strings.TrimSpace(filter.SubjectType); st != "" {
-		q.WhereEq("subject_type", st)
+		q = q.WhereEq("subject_type", st)
 	}
 	if sid := strings.TrimSpace(filter.SubjectID); sid != "" {
-		q.WhereEq("subject_id", sid)
+		q = q.WhereEq("subject_id", sid)
 	}
 	if sr := strings.TrimSpace(filter.SubjectRelation); sr != "" {
-		q.WhereEq("subject_relation", sr)
+		q = q.WhereEq("subject_relation", sr)
 	}
 	items, err := q.OrderBy("tuple_string", false).Get(ctx)
 	if err != nil {
@@ -568,6 +568,7 @@ func parseSubjectTypeAndID(raw string) (string, string) {
 }
 
 func (mq *ModelQuery[T]) addAuthorizationPredicate(boundCtx context.Context, explicitSubjectID, action string, allowDynamicCtx bool) *ModelQuery[T] {
+	mq = mq.cow()
 	cleanAction := strings.TrimSpace(action)
 	mq.hasAuthFilter = true
 

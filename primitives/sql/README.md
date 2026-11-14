@@ -45,13 +45,14 @@ func openDB(ctx context.Context, driverName, dsn string, dialect rawsql.Dialect)
 ```
 The caller who creates an owned `*rawsql.DB` owns calling `db.Close()`.
 
-### Borrowed Standard Library Handles (`FromSQL` / `FromConn` / `FromTx`)
-Wrap an existing `*sql.DB` (including external `database/sql` drivers in consuming applications):
+### Borrowed Standard Library Handles (`OpenDB` / `FromSQL` / `FromConn` / `FromTx`)
+Wrap an existing `*sql.DB` (including standalone SQLite `database/sql` pools via `rawsql.SQLite` without needing any MVC dialect wrapper):
 
 ```go
-borrowed, err := rawsql.FromSQL(existingSQLDB, rawsql.MySQL, rawsql.WithStatementCache(64))
-// borrowed.Close() releases rawgo-sql's statement cache ONLY and NEVER closes existingSQLDB.
+sqliteDB, err := rawsql.OpenDB(existingSQLiteStdDB, rawsql.SQLite, rawsql.WithStatementCache(64))
+// sqliteDB.Close() releases rawgo-sql's statement cache ONLY and NEVER closes existingSQLiteStdDB.
 ```
+`rawsql.ParseDialect` natively recognizes `"mysql"`, `"mariadb"`, `"postgres"`/`"postgresql"`, and `"sqlite"`/`"sqlite3"`/`"rawgo-sqlite"`. `rawsql.SQLite` compiles `?` placeholders, `"identifier"` double-quote quoting, `INTEGER PRIMARY KEY AUTOINCREMENT`, `INSERT`/`UPDATE`/`DELETE ... RETURNING`, `ON CONFLICT (...) DO UPDATE`, `SAVEPOINT`, and `LIMIT ? OFFSET ?` (`LIMIT -1 OFFSET ?` when `OFFSET` is used standalone).
 
 ---
 
@@ -182,6 +183,7 @@ err := rawsql.WithTx(ctx, db, rawsql.TxOptions{}, func(tx *rawsql.Tx) error {
 ```
 
 - **Outcome Certainty**: If transport EOF or context cancellation interrupts `COMMIT` after transmission begins, `Commit` returns `ErrUncertainCommit` (`rawsql.IsUncertainOutcome(err) == true`) and **never** mislabels an ambiguous commit as a confirmed rollback.
+- **Model-Level After-Commit Observers (`AfterCommitCreate` / `Update` / `Delete` / `Save`)**: Models implementing `AfterCommitCreateHook`, `AfterCommitUpdateHook`, `AfterCommitDeleteHook`, or `AfterCommitSaveHook` — as well as typed `ModelObserver[T]` callbacks registered via `RegisterModelObserver(db, obs)` — automatically route through `RegisterAfterCommit(ctx, exec, ...)`. Inside `*Tx` or savepoint-backed `*NestedTx` (`tx.BeginNested`), committed-change observers fire **only once** after the outermost transaction confirms `Commit` (skipped on `Rollback`, skipped on `ErrUncertainCommit`, and truncated on savepoint `RollbackTo`), while firing immediately after confirmed statement completion on auto-commit `*DB` / `*Conn` handles.
 - **Opt-In Transient Conflict Retries**: `rawsql.WithRetryTx` requires `RetryPolicy{IdempotentCallbackConfirmed: true, MaxAttempts: 3}` and retries **only** definite `KindDeadlock` / `KindSerialization` aborts — never `ErrUncertainCommit` or constraint errors.
 
 ---

@@ -26,6 +26,7 @@ func FrontendImportMapJSON(basePath string) string {
 		"@rawgo/frontend/":                    base + "/",
 		"@rawgo/reactive":                     base + "/reactive/index.js",
 		"@rawgo/reactive/":                    base + "/reactive/",
+		"@rawgo/reactive/isomorphic":          base + "/reactive/isomorphic/index.js",
 		"@rawgo/reactive/reactivity":          base + "/reactive/libs/reactivity.js",
 		"@rawgo/reactive/runtime":             base + "/reactive/runtime/index.js",
 		"@rawgo/reactive/hydration":           base + "/reactive/hydration/index.js",
@@ -276,12 +277,25 @@ func BuildUniversalViewBundle(desc UniversalViewDescriptor, publicState map[stri
 		desc.Capabilities = []string{"reactivity", "directives"}
 	}
 
-	cleanState := make(map[string]any, len(publicState))
-	for k, v := range publicState {
+	filteredState, _ := FilterBrowserHydrationState(publicState, nil)
+	cleanState := make(map[string]any, len(filteredState))
+	for k, v := range filteredState {
 		if k == "__proto__" || k == "constructor" || k == "prototype" {
 			continue
 		}
-		cleanState[k] = v
+		cleanState[k] = PreparePortableHydrationValue(v)
+	}
+	for i := range desc.Islands {
+		if desc.Islands[i].Props != nil {
+			fp, _ := FilterBrowserHydrationState(desc.Islands[i].Props, nil)
+			desc.Islands[i].Props = fp
+		}
+	}
+	for i := range desc.Companions {
+		if desc.Companions[i].Props != nil {
+			fp, _ := FilterBrowserHydrationState(desc.Companions[i].Props, nil)
+			desc.Companions[i].Props = fp
+		}
 	}
 
 	canonicalState, err := canonicalStableJSON(cleanState)

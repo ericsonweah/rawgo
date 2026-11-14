@@ -241,11 +241,24 @@ See [`examples/routes-showcase`](../../examples/routes-showcase) for complete co
 
 ---
 
-## 11. MVC Composition & Behavioral Defaults
+## 11. Overridable Framework Starter Routes (`.Default()`) & MVC Composition
 
-In `mvc` (`mvc/mvc.go` and `mvc/routes_mvc.go`), `mvc.App` embeds this exact package:
+Framework starter routes (such as default onboarding `/auth/login` or `/auth/register` handlers) can mark registrations with `.Default()`:
 
-- `app.Router` (`*router.Router`) configures `Options.Observer` to feed `rawgo-monitor` counters (`mvc.http.requests` and `mvc.http.route_hits` keyed by low-cardinality route pattern), pre-registers middleware aliases `"auth"`, `"admin"`, `"throttle"` and groups `"web"` and `"api"`, and wires `app.URL` into Blade `{{ route(...) }}` templates.
+```go
+rt.Post("/auth/login", defaultLoginHandler).Name("auth.login").Default()
+
+// Later, an application registers its own route for the same method/pattern or name:
+// cleanly supersedes the .Default() starter route without ErrRouteConflict!
+rt.Post("/auth/login", customAppLoginHandler).Name("auth.login")
+```
+
+Two non-default explicit routes on the same method/domain/pattern still fail fast with `ErrRouteConflict`.
+
+In `mvc` (`mvc/mvc.go`, `mvc/routes_mvc.go`, and `mvc/routing_fluent_mvc.go`), `mvc.App` embeds this exact package:
+
+- `app.Router` (`*router.Router`) configures `Options.Observer` to feed `rawgo-monitor` and `app.Metrics` counters keyed by low-cardinality route pattern, pre-registers middleware aliases `"auth"`, `"admin"`, `"throttle"` and groups `"web"` and `"api"`, and wires `app.URL` into Blade `{{ route(...) }}` templates.
+- `app.Routes()` provides fluent Laravel-inspired MVC routing (`Group`, `Prefix`, `Middleware`, `Can`, `Resource`, `BindModel`, `Live`, `SDSPA`, `URL`, `SignedURL`, `VerifySignedRequest`, `InspectRoutes`) and CLI introspection via `rawgo route:list [--json]`.
 - `app.MessageDispatcher` (`KeyModeHierarchical`) and `app.CommandDispatcher` (`KeyModeCommand`) bridge cleanly to `primitives/ws`, `primitives/tcp`, and `primitives/udp` via `app.MountWSDispatcher`, `app.BindTCPDispatcher`, and `app.BindUDPDispatcher`.
 
 ---

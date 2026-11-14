@@ -310,11 +310,52 @@ func (mq *ModelQuery[T]) Create(ctx context.Context, model *T) error {
 		return err
 	}
 
-	ins := InsertInto(mq.meta.tableName).Columns(cols...).Values(vals...)
 	d := mq.exec.Dialect()
 	caps := d.Capabilities()
 
-	// Use INSERT ... RETURNING on dialects that support RETURNING and do not use MySQL's LastInsertId protocol (e.g. PostgreSQL).
+	if len(cols) == 0 && autoPKCol != nil {
+		qTbl, qErr := d.QuoteIdent(mq.meta.tableName)
+		if qErr != nil {
+			return qErr
+		}
+		if caps.SupportsReturning && !caps.SupportsOnDuplicateKey {
+			qPK, pkErr := d.QuoteIdent(autoPKCol.Name)
+			if pkErr != nil {
+				return pkErr
+			}
+			rows, err := mq.exec.Query(ctx, "INSERT INTO "+qTbl+" DEFAULT VALUES RETURNING "+qPK)
+			if err != nil {
+				return err
+			}
+			if rows.Next() {
+				pkField := fieldByIndexMustAlloc(v, autoPKCol.IndexPath)
+				if scanErr := rows.Scan(pkField.Addr().Interface()); scanErr != nil {
+					_ = rows.Close()
+					return scanErr
+				}
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+		} else {
+			res, err := mq.exec.Exec(ctx, "INSERT INTO "+qTbl+" () VALUES ()")
+			if err != nil {
+				return err
+			}
+			if res != nil {
+				if lastID, idErr := res.LastInsertId(); idErr == nil && lastID > 0 {
+					pkField := fieldByIndexMustAlloc(v, autoPKCol.IndexPath)
+					assignGeneratedIntPK(pkField, lastID)
+				}
+			}
+		}
+		clearStructPartialProjection(v, mq.meta)
+		return runAfterCreateHooks(ctx, mq.exec, model, mq.observer, mq.withoutHooks)
+	}
+
+	ins := InsertInto(mq.meta.tableName).Columns(cols...).Values(vals...)
+
+	// Use INSERT ... RETURNING on dialects that support RETURNING and do not use MySQL's LastInsertId protocol (PostgreSQL, SQLite).
 	if autoPKCol != nil && caps.SupportsReturning && !caps.SupportsOnDuplicateKey {
 		ins = ins.Returning(autoPKCol.Name)
 		sqlStr, args, err := ins.Build(d)

@@ -1221,7 +1221,7 @@ func (db *DB) rotateTableWithMeta(ctx context.Context, tableName string, meta *m
 		}
 		qb := tx.Query(tableName)
 		if targetTenant != "" && meta.RLSField != nil {
-			qb.WhereEq(meta.RLSField.Column, targetTenant)
+			qb = qb.WhereEq(meta.RLSField.Column, targetTenant)
 		}
 		recs, err := qb.All()
 		if err != nil {

@@ -54,8 +54,8 @@ func runVerifyDepsAudit(absRoot string, workers int, checkFrontend bool) (verify
 	start := time.Now()
 	if workers <= 0 {
 		workers = runtime.NumCPU()
-		if workers > 16 {
-			workers = 16
+		if workers > 4 {
+			workers = 4
 		}
 		if workers < 1 {
 			workers = 1

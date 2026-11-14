@@ -82,7 +82,13 @@ func (m *IAMManager) registerRoutesAndOperations() {
 	if m.app == nil || m.app.Router == nil {
 		return
 	}
-	scimHandler := m.Directory.Handler()
+	rawSCIMHandler := m.Directory.Handler()
+	scimHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "iam.scim.manage") {
+			return
+		}
+		rawSCIMHandler.ServeHTTP(w, r)
+	})
 
 	// Mount RFC 7644 SCIM 2.0 endpoints
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete} {
@@ -131,6 +137,9 @@ func (m *IAMManager) registerRoutesAndOperations() {
 
 	// Mount Directory Sync Reconciler endpoint
 	m.app.Router.Post("/api/iam/reconcile", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "iam.scim.manage") {
+			return
+		}
 		var req struct {
 			Snapshot          []iam.ExternalDirectoryUser `json:"snapshot"`
 			DeactivateMissing bool                        `json:"deactivate_missing"`

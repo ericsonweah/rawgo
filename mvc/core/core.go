@@ -416,8 +416,9 @@ func New(opts Options) (*App, error) {
 
 	maxUpload, _ := cfg.Int("MAX_UPLOAD_BYTES", 5<<20)
 	rt := router.New(router.Options{
-		MaxBodyBytes:         int64(maxUpload) + (1 << 20),
-		EnableMethodSpoofing: true,
+		MaxBodyBytes:           int64(maxUpload) + (1 << 20),
+		EnableMethodSpoofing:   true,
+		RecordMatchedRouteInfo: true,
 		Observer: func(ev router.RouteEvent) {
 			metrics.Counter("rawgo_core_requests_total").Inc()
 			if ev.Status >= 500 || ev.Outcome == router.OutcomePanicked {
@@ -588,11 +589,44 @@ func New(opts Options) (*App, error) {
 		},
 	)
 
+	// Wire primitive operational observers onto core.Events via supported public APIs
+	publishCoreTelemetry := func(source, counter string) func(ctx context.Context, name string, meta map[string]any) {
+		return func(ctx context.Context, name string, meta map[string]any) {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			metrics.Counter(counter).Inc()
+			var traceID, spanID string
+			if tc, ok := observe.TraceContextFromContext(ctx); ok {
+				traceID = tc.TraceID
+				spanID = tc.SpanID
+			}
+			ev := event.ApplyEnvelopeMeta(event.Event{
+				Name:     name,
+				Source:   source,
+				TraceID:  traceID,
+				SpanID:   spanID,
+				Payload:  event.RedactPayload(meta),
+				Metadata: meta,
+			}, event.EventEnvelopeMeta{
+				Kind:              event.KindOperational,
+				DeliveryGuarantee: event.GuaranteeBestEffort,
+			})
+			_ = events.Publish(ctx, ev)
+		}
+	}
+	db.SetObserver(publishCoreTelemetry("store", "rawgo_core_store_events_total"))
+	appCache.SetObserver(publishCoreTelemetry("cache", "rawgo_core_cache_events_total"))
+	jobQueue.SetObserver(publishCoreTelemetry("queue", "rawgo_core_queue_events_total"))
+	views.SetObserver(publishCoreTelemetry("view", "rawgo_core_view_renders_total"))
+
 	// Built-in core system routes
 	rt.Mount("/assets", assetSrv)
 	if feDir := resolveFrontendDir(opts.FrontendDir); feDir != "" {
 		rt.Mount("/_frontend", view.NewModuleDirHandler(feDir, "/_frontend"))
 	}
+	rt.Handle(http.MethodGet, "/_view/manifest", views.ViewManifestHandler()).Name("view.manifest")
+	rt.Mount("/_view/artifacts", views.BrowserArtifactHandler("/_view/artifacts"))
 	health.RegisterReadiness("core.db", func(ctx context.Context) error {
 		if db == nil {
 			return errors.New("core: store.DB unavailable")

@@ -444,6 +444,7 @@ const ClientJS = `(function () {
     if (meta && meta.content) return meta.content.replace(/\/+$/, "");
     return "/_live";
   }
+  const getEndpoint = resolveEndpoint;
 
   // Centralized polite & assertive ARIA live regions (kept outside <dialog>/inert containers)
   let politeRegion = null;
@@ -999,6 +1000,7 @@ const ClientJS = `(function () {
 
   // --- Transport, Reactive Local State & Runtime Manager ---
   const components = new Map(); // componentId -> state record
+  const customHooks = new Map(); // hookName -> { mounted?, updated?, destroyed? }
   const inflightActions = new Map(); // actionId -> { msg, rootEl, attempts, maxRetries }
   const debouncers = new Map();
   const throttlers = new Map();
@@ -1153,6 +1155,130 @@ const ClientJS = `(function () {
     syncLocalReactiveDOM(rec);
   }
 
+  function isPermanentElement(el) {
+    if (!el || typeof el.closest !== "function") return false;
+    return Boolean(el.closest("[data-sdspa-permanent], [data-rn-permanent], [raw\\:permanent], [wire\\:permanent]"));
+  }
+
+  function registerHook(name, spec) {
+    if (!name || !spec || typeof spec !== "object") return;
+    customHooks.set(String(name), spec);
+  }
+
+  function onComponentCleanup(idOrEl, fn) {
+    if (typeof fn !== "function") return function () {};
+    let rec = null;
+    if (typeof idOrEl === "string") {
+      rec = components.get(idOrEl) || null;
+    } else if (idOrEl && typeof idOrEl.getAttribute === "function") {
+      const root = findComponentRoot(idOrEl) || idOrEl;
+      const cid = root.getAttribute("data-live-id") || root.getAttribute("raw:id") || root.id;
+      if (cid) rec = components.get(cid) || null;
+    }
+    if (!rec) return function () {};
+    if (!Array.isArray(rec.cleanups)) rec.cleanups = [];
+    rec.cleanups.push(fn);
+    return function () {
+      const idx = rec.cleanups.indexOf(fn);
+      if (idx >= 0) rec.cleanups.splice(idx, 1);
+    };
+  }
+
+  function sendUnmount(id) {
+    if (!id || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      type: "unmount",
+      id: id,
+      csrf: getCSRFToken()
+    }));
+    return true;
+  }
+
+  function unmountComponent(rec, notifyServer) {
+    if (!rec || !rec.id) return false;
+    const existed = components.delete(rec.id);
+    if (!existed && rec.unmounted) return false;
+    rec.unmounted = true;
+
+    if (rec.el && pollTimers.has(rec.el)) {
+      clearInterval(pollTimers.get(rec.el));
+      pollTimers.delete(rec.el);
+    }
+    if (typeof rec.reactiveDispose === "function") {
+      try { rec.reactiveDispose(); } catch (_) {}
+      rec.reactiveDispose = null;
+    }
+    if (Array.isArray(rec.cleanups)) {
+      for (let i = rec.cleanups.length - 1; i >= 0; i--) {
+        try { rec.cleanups[i](rec); } catch (_) {}
+      }
+      rec.cleanups.length = 0;
+    }
+    if (rec.hookInstance && typeof rec.hookInstance.destroyed === "function") {
+      try { rec.hookInstance.destroyed.call(rec.hookInstance, rec.el, rec); } catch (_) {}
+      rec.hookInstance = null;
+    }
+    debouncers.forEach(function (timer, key) {
+      if (String(key).indexOf(rec.id + ":") === 0) {
+        clearTimeout(timer);
+        debouncers.delete(key);
+      }
+    });
+    throttlers.forEach(function (_, key) {
+      if (String(key).indexOf(rec.id + ":") === 0) {
+        throttlers.delete(key);
+      }
+    });
+    inflightActions.forEach(function (entry, actId) {
+      if (entry && (entry.rootEl === rec.el || (entry.msg && entry.msg.id === rec.id))) {
+        inflightActions.delete(actId);
+      }
+    });
+    if (typeof document.querySelectorAll === "function") {
+      const ownerSel = '[data-live-owner="' + (typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(rec.id) : rec.id.replace(/"/g, '\\"')) + '"]';
+      document.querySelectorAll(ownerSel).forEach(function (portalEl) {
+        if (portalEl && portalEl.parentNode) portalEl.parentNode.removeChild(portalEl);
+      });
+    }
+    if (notifyServer !== false && rec.mountedOnSocket) {
+      sendUnmount(rec.id);
+    }
+    rec.mountedOnSocket = false;
+    emitLifecycle(rec.el || document, "live:unmounted", { id: rec.id, component: rec.name, revision: rec.revision });
+    emitLifecycle(rec.el || document, "raw:unmounted", { id: rec.id, component: rec.name, revision: rec.revision });
+    return true;
+  }
+
+  function unmountSubtree(containerEl) {
+    if (!containerEl) return 0;
+    if (isPermanentElement(containerEl)) return 0;
+    const toUnmount = new Set();
+    if (typeof containerEl.matches === "function" && containerEl.matches("[data-live-id], [data-live-component], [raw\\:live]")) {
+      const selfId = containerEl.getAttribute("data-live-id") || containerEl.getAttribute("raw:id") || containerEl.id;
+      if (selfId && components.has(selfId)) toUnmount.add(components.get(selfId));
+    }
+    if (typeof containerEl.querySelectorAll === "function") {
+      containerEl.querySelectorAll("[data-live-id], [data-live-component], [raw\\:live]").forEach(function (el) {
+        if (isPermanentElement(el)) return;
+        const cid = el.getAttribute("data-live-id") || el.getAttribute("raw:id") || el.id;
+        if (cid && components.has(cid)) {
+          toUnmount.add(components.get(cid));
+        }
+      });
+    }
+    components.forEach(function (rec) {
+      if (rec && rec.el && typeof containerEl.contains === "function" && containerEl.contains(rec.el) && !isPermanentElement(rec.el)) {
+        toUnmount.add(rec);
+      }
+    });
+    let count = 0;
+    toUnmount.forEach(function (rec) {
+      if (unmountComponent(rec, true)) count += 1;
+    });
+    return count;
+  }
+
   function getComponentRecord(rootEl) {
     const id = rootEl.getAttribute("data-live-id") || rootEl.getAttribute("raw:id") || rootEl.id;
     const name = rootEl.getAttribute("data-live-component") || rootEl.getAttribute("raw:live");
@@ -1169,16 +1295,30 @@ const ClientJS = `(function () {
         lastRenderId: 0,
         mountedOnSocket: false,
         reactiveInitialized: false,
+        unmounted: false,
+        cleanups: [],
+        hookInstance: null,
         localState: parseLocalStateAttr(rootEl),
       };
       components.set(id, rec);
       initComponentReactiveScope(rec);
+      const hookName = rootEl.getAttribute("data-live-hook") || "";
+      if (hookName && customHooks.has(hookName)) {
+        const spec = customHooks.get(hookName);
+        rec.hookInstance = Object.assign({ el: rootEl, id: id }, spec);
+        if (typeof rec.hookInstance.mounted === "function") {
+          try { rec.hookInstance.mounted.call(rec.hookInstance, rootEl, rec); } catch (_) {}
+        }
+      }
       emitLifecycle(rootEl, "live:mounted", { id: id, component: name, revision: rec.revision });
       emitLifecycle(rootEl, "raw:mounted", { id: id, component: name, revision: rec.revision });
     } else {
       rec.el = rootEl;
       initComponentReactiveScope(rec);
       syncLocalReactiveDOM(rec);
+      if (rec.hookInstance && typeof rec.hookInstance.updated === "function") {
+        try { rec.hookInstance.updated.call(rec.hookInstance, rootEl, rec); } catch (_) {}
+      }
     }
     return rec;
   }
@@ -1208,6 +1348,18 @@ const ClientJS = `(function () {
   }
 
   function scanComponents() {
+    // Auto-clean detached [data-live-id] component records so orphaned nodes never leak timers or server subscriptions
+    const detached = [];
+    components.forEach(function (rec) {
+      const connected = rec && rec.el && (typeof rec.el.isConnected === "boolean" ? rec.el.isConnected : (document.documentElement && document.documentElement.contains(rec.el)));
+      if (!connected) {
+        detached.push(rec);
+      }
+    });
+    detached.forEach(function (rec) {
+      unmountComponent(rec, true);
+    });
+
     document.querySelectorAll("[data-live-component], [raw\\:live]").forEach(function (el) {
       const rec = getComponentRecord(el);
       if (rec && ws && ws.readyState === WebSocket.OPEN && !rec.mountedOnSocket) {
@@ -1620,6 +1772,16 @@ const ClientJS = `(function () {
     sse = new EventSource(endpoint + "/sse?components=" + encodeURIComponent(ids));
     sse.addEventListener("live", function (ev) {
       try { handleServerEnvelope(JSON.parse(ev.data)); } catch (_) {}
+    });
+    sse.addEventListener("session_expired", function (ev) {
+      sessionExpired = true;
+      try { sse.close(); } catch (_) {}
+      sse = null;
+      let detail = { errorCode: "session_expired" };
+      try {
+        if (ev && ev.data) detail = Object.assign(detail, JSON.parse(ev.data));
+      } catch (_) {}
+      emitLifecycle(document, "live:session_expired", detail);
     });
     sse.addEventListener("error", function () {
       // EventSource natively reconnects with Last-Event-ID; HTTP POST handles actions meanwhile
@@ -2546,6 +2708,13 @@ const ClientJS = `(function () {
   window.RawGoLive = {
     version: PROTOCOL_VERSION,
     scan: scanComponents,
+    unmountSubtree: unmountSubtree,
+    unmountComponent: function (id) {
+      const rec = components.get(id);
+      return rec ? unmountComponent(rec, true) : false;
+    },
+    onCleanup: onComponentCleanup,
+    registerHook: registerHook,
     dispatch: dispatchAction,
     announce: announceStatus,
     toast: pushToast,
@@ -2606,20 +2775,69 @@ const ClientJS = `(function () {
     offlineQueue: {
       items: [],
       enqueue: function (item) {
-        this.items.push(Object.assign({ queuedAtMs: Date.now() }, item));
+        const rec = item && item.id ? components.get(item.id) : null;
+        const enriched = Object.assign({
+          queuedAtMs: Date.now(),
+          snapshot: rec ? rec.snapshot : undefined,
+          baseRevision: rec ? rec.revision : undefined
+        }, item);
+        this.items.push(enriched);
         return this.items.length;
       },
       flush: function () {
-        if (!ws || ws.readyState !== WebSocket.OPEN || this.items.length === 0) return false;
+        if (this.items.length === 0) return false;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          const batch = this.items.slice();
+          this.items.length = 0;
+          ws.send(JSON.stringify({
+            v: PROTOCOL_VERSION,
+            type: "sync_outbox",
+            outbox: batch,
+            csrf: getCSRFToken()
+          }));
+          return true;
+        }
+        return false;
+      },
+      flushHTTP: async function () {
+        if (this.items.length === 0) return { ok: true, received: 0, results: [] };
         const batch = this.items.slice();
         this.items.length = 0;
-        ws.send(JSON.stringify({
-          v: PROTOCOL_VERSION,
-          type: "sync_outbox",
-          outbox: batch,
-          csrf: getCSRFToken()
-        }));
-        return true;
+        const res = await fetch(getEndpoint() + "/outbox", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": getCSRFToken()
+          },
+          body: JSON.stringify({
+            csrf: getCSRFToken(),
+            items: batch
+          })
+        });
+        const data = await res.json();
+        if (data && Array.isArray(data.results)) {
+          data.results.forEach(function (r) {
+            const rec = r && r.id ? components.get(r.id) : null;
+            if (rec) {
+              if (r.snapshot) {
+                rec.snapshot = r.snapshot;
+                if (rec.el) rec.el.setAttribute("data-live-snapshot", r.snapshot);
+              }
+              if (typeof r.revision === "number" && r.revision > 0) {
+                rec.revision = r.revision;
+                if (rec.el) rec.el.setAttribute("data-live-rev", String(r.revision));
+              }
+              if (r.html && rec.el) {
+                applyPatchToRoot(rec.el, r.html, null);
+                syncLocalReactiveDOM(rec);
+              }
+            }
+          });
+          scanComponents();
+          emitLifecycle(document, "live:outbox:synced", { results: data.results, sequence: data.sequence || 0 });
+        }
+        return data;
       }
     }
   };

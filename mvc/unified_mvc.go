@@ -207,9 +207,9 @@ func (app *App) configureUnifiedIntegration() error {
 			TenantID string `json:"tenant_id,omitempty"`
 		}
 		_ = c.Bind(&req)
-		tenantID := strings.TrimSpace(req.TenantID)
-		if tenantID == "" {
-			tenantID = store.CurrentTenantID(c.Context())
+		tenantID, err := app.AuthorizeUnifiedWSSubscription(c, req.TenantID)
+		if err != nil {
+			return c.ReplyError(403, "FORBIDDEN", err.Error())
 		}
 		pat := app.ModelEventHub.SubscribeWSWithTenant(c.Session(), c.Conn(), req.Pattern, tenantID)
 		return c.Reply(200, map[string]any{
@@ -2303,7 +2303,84 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	}).Name("eloquent.pitr.recover")
 
+	app.Router.Get("/_rawgo/unified/subprocess-pools", func(w http.ResponseWriter, _ *http.Request) {
+		snaps := app.SubprocessPoolsSnapshot()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"count": len(snaps),
+			"pools": snaps,
+		})
+	}).Name("unified.subprocess_pools.status")
+
 	return nil
+}
+
+// NewSubprocessPool constructs a validated *rawunified.SubprocessExecutionPool using the
+// same public rawgo-unified implementation as standalone applications and registers it
+// with app so app.Shutdown(ctx) deterministically drains/kills and reaps all child worker
+// OS processes. In accordance with RawGo's explicit lifecycle boundary, NewSubprocessPool
+// never spawns OS processes or goroutines until pool.Start(ctx) is called (or lazily on
+// Execute when cfg.AutoStart is true).
+func (app *App) NewSubprocessPool(cfg rawunified.SubprocessPoolConfig) (*rawunified.SubprocessExecutionPool, error) {
+	pool, err := rawunified.NewSubprocessExecutionPool(cfg)
+	if err != nil {
+		return nil, err
+	}
+	app.RegisterSubprocessPool(pool)
+	return pool, nil
+}
+
+// RegisterSubprocessPool registers an existing *rawunified.SubprocessExecutionPool for
+// automatic teardown during app.Shutdown(ctx).
+func (app *App) RegisterSubprocessPool(pool *rawunified.SubprocessExecutionPool) {
+	if app == nil || pool == nil {
+		return
+	}
+	app.subprocessPoolsMu.Lock()
+	defer app.subprocessPoolsMu.Unlock()
+	for _, existing := range app.subprocessPools {
+		if existing == pool {
+			return
+		}
+	}
+	app.subprocessPools = append(app.subprocessPools, pool)
+}
+
+// SubprocessPoolsSnapshot returns point-in-time supervision counters for all registered
+// SubprocessExecutionPool instances on app.
+func (app *App) SubprocessPoolsSnapshot() []rawunified.SubprocessPoolSnapshot {
+	if app == nil {
+		return nil
+	}
+	app.subprocessPoolsMu.Lock()
+	pools := append([]*rawunified.SubprocessExecutionPool(nil), app.subprocessPools...)
+	app.subprocessPoolsMu.Unlock()
+
+	out := make([]rawunified.SubprocessPoolSnapshot, len(pools))
+	for i, p := range pools {
+		out[i] = p.Snapshot()
+	}
+	return out
+}
+
+func (app *App) shutdownSubprocessPools(ctx context.Context) error {
+	if app == nil {
+		return nil
+	}
+	app.subprocessPoolsMu.Lock()
+	pools := append([]*rawunified.SubprocessExecutionPool(nil), app.subprocessPools...)
+	app.subprocessPoolsMu.Unlock()
+
+	var errs []error
+	for _, p := range pools {
+		if p == nil {
+			continue
+		}
+		if err := p.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // NewUnifiedServer constructs a *rawunified.Server with optional functional overrides.

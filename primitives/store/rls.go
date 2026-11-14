@@ -80,12 +80,14 @@ func (tx *Tx) Context() context.Context {
 
 // ForTenant explicitly scopes this ModelQuery[T] to tenantID for Row-Level Security and per-tenant HKDF encryption.
 func (mq *ModelQuery[T]) ForTenant(tenantID string) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.tenantID = strings.TrimSpace(tenantID)
 	return mq
 }
 
 // WithoutRLS explicitly disables Row-Level Security enforcement for this specific ModelQuery[T].
 func (mq *ModelQuery[T]) WithoutRLS() *ModelQuery[T] {
+	mq = mq.cow()
 	mq.withoutRLS = true
 	return mq
 }
@@ -390,6 +392,9 @@ func applyRLSTargetFilter(tx *Tx, qb *QueryBuilder, targetMeta *modelMeta, paren
 	if tx != nil && IsRLSBypassed(tx.ctx) {
 		return
 	}
+	prev := qb.mutateInPlace
+	qb.mutateInPlace = true
+	defer func() { qb.mutateInPlace = prev }()
 	rlsCol := targetMeta.RLSField.Column
 	if tx != nil {
 		if tID, ok := TenantFromContext(tx.ctx); ok && tID != "" {

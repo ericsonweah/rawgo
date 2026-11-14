@@ -5,28 +5,49 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strings"
 )
 
 // Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.4.0"
+const Version = "v0.5.0"
+
+// GeneratedColumnReport summarizes a GENERATED ALWAYS AS (<expr>) [VIRTUAL | STORED] column.
+type GeneratedColumnReport struct {
+	Name   string
+	Type   string
+	Expr   string
+	Stored bool
+}
+
+// Stat1Entry represents a row persisted by ANALYZE in sqlite_stat1(tbl, idx, stat).
+type Stat1Entry struct {
+	Table string
+	Index string
+	Stat  string
+}
 
 // ColumnReport summarizes a table column discovered when inspecting a SQLite3 database file.
 type ColumnReport struct {
-	Name       string
-	Type       string
-	NotNull    bool
-	PrimaryKey bool
-	Default    string
+	Name            string
+	Type            string
+	NotNull         bool
+	PrimaryKey      bool
+	Default         string
+	Generated       bool
+	GeneratedStored bool
+	GeneratedExpr   string
 }
 
 // TableReport summarizes a user or system table discovered in sqlite_schema.
 type TableReport struct {
-	Name         string
-	RootPage     uint32
-	WithoutRowID bool
-	RowCount     int64
-	SQL          string
-	Columns      []ColumnReport
+	Name             string
+	RootPage         uint32
+	WithoutRowID     bool
+	RowCount         int64
+	SQL              string
+	Columns          []ColumnReport
+	GeneratedColumns []GeneratedColumnReport
+	Stat1Entries     []Stat1Entry
 }
 
 // IndexReport summarizes an explicit or automatic B-Tree index in sqlite_schema.
@@ -103,6 +124,7 @@ type FileReport struct {
 	Triggers          []TriggerReport
 	Views             []ViewReport
 	VirtualTables     []VirtualTableReport
+	Stat1Entries      []Stat1Entry
 	Pages             PageBreakdown
 	IntegrityOK       bool
 	IntegrityMessages []string
@@ -207,22 +229,48 @@ func InspectFile(path string) (*FileReport, error) {
 			}
 
 			cols := make([]ColumnReport, len(ts.Columns))
+			var genCols []GeneratedColumnReport
 			for i, c := range ts.Columns {
+				genExpr := ""
+				if c.IsGenerated {
+					if c.GeneratedRaw != "" {
+						genExpr = c.GeneratedRaw
+					} else if c.GeneratedExpr != nil {
+						genExpr = formatExprSQL(c.GeneratedExpr)
+					}
+					genCols = append(genCols, GeneratedColumnReport{
+						Name:   c.Name,
+						Type:   c.TypeName,
+						Expr:   genExpr,
+						Stored: c.GeneratedStored,
+					})
+				}
 				cols[i] = ColumnReport{
-					Name:       c.Name,
-					Type:       c.TypeName,
-					NotNull:    c.NotNull,
-					PrimaryKey: c.PrimaryKeyOrd > 0,
-					Default:    c.DefaultRaw,
+					Name:            c.Name,
+					Type:            c.TypeName,
+					NotNull:         c.NotNull,
+					PrimaryKey:      c.PrimaryKeyOrd > 0,
+					Default:         c.DefaultRaw,
+					Generated:       c.IsGenerated,
+					GeneratedStored: c.GeneratedStored,
+					GeneratedExpr:   genExpr,
+				}
+			}
+			var tblStats []Stat1Entry
+			for _, se := range cat.stat1Entries {
+				if strings.EqualFold(se.Table, ts.Name) {
+					tblStats = append(tblStats, se)
 				}
 			}
 			tables = append(tables, TableReport{
-				Name:         ts.Name,
-				RootPage:     ts.RootPage,
-				WithoutRowID: ts.WithoutRowID,
-				RowCount:     rowCount,
-				SQL:          ts.SQL,
-				Columns:      cols,
+				Name:             ts.Name,
+				RootPage:         ts.RootPage,
+				WithoutRowID:     ts.WithoutRowID,
+				RowCount:         rowCount,
+				SQL:              ts.SQL,
+				Columns:          cols,
+				GeneratedColumns: genCols,
+				Stat1Entries:     tblStats,
 			})
 		}
 
@@ -293,6 +341,9 @@ func InspectFile(path string) (*FileReport, error) {
 	schemaCopy := make([]SchemaObject, len(cat.objects))
 	copy(schemaCopy, cat.objects)
 
+	stat1Copy := make([]Stat1Entry, len(cat.stat1Entries))
+	copy(stat1Copy, cat.stat1Entries)
+
 	return &FileReport{
 		Path:              path,
 		FileSizeBytes:     st.Size(),
@@ -308,6 +359,7 @@ func InspectFile(path string) (*FileReport, error) {
 		Triggers:          triggers,
 		Views:             views,
 		VirtualTables:     vtabs,
+		Stat1Entries:      stat1Copy,
 		Pages:             breakdown,
 		IntegrityOK:       ok,
 		IntegrityMessages: msgs,

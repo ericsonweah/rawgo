@@ -1,6 +1,7 @@
 package mvc
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"sync/atomic"
@@ -33,9 +34,21 @@ func (a *App) configureGaussQuadIntegration() error {
 		if spec.Family == "" {
 			spec.Family = gaussquad.FamilyLegendre
 		}
-		rule, err := gaussquad.BuildGolubWelschRule(spec)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		var rule gaussquad.QuadratureRule
+		var ruleErr error
+		execErr := a.ExecuteCPUBounded(r.Context(), func(ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			rule, ruleErr = gaussquad.BuildGolubWelschRule(spec)
+			return nil
+		})
+		if execErr != nil {
+			writeCPUExecutionError(w, execErr)
+			return
+		}
+		if ruleErr != nil {
+			http.Error(w, ruleErr.Error(), http.StatusUnprocessableEntity)
 			return
 		}
 		m.rulesBuilt.Add(1)

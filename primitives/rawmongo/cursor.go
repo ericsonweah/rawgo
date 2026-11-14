@@ -439,6 +439,7 @@ func (c *Cursor) Close(ctx context.Context) error {
 // TypedCursor wraps *Cursor with compile-time generic decoding for model type T.
 type TypedCursor[T any] struct {
 	cur      *Cursor
+	onDecode func(item *T)
 	postLoad func(ctx context.Context, item *T) error
 }
 
@@ -471,6 +472,9 @@ func (tc *TypedCursor[T]) Decode(ctx ...context.Context) (T, error) {
 	}
 	if err := tc.cur.Decode(&out); err != nil {
 		return out, err
+	}
+	if tc.onDecode != nil {
+		tc.onDecode(&out)
 	}
 	if tc.postLoad != nil {
 		c := context.Background()

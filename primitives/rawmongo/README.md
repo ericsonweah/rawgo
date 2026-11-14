@@ -105,6 +105,10 @@ When `MONGO_URI` or `mvc.Options.MongoOptions` is configured on an `mvc.App`:
 - `app.Start(ctx)` connects the client, runs registered `app.RegisterMongoMigrations(...)`, and registers the `"mongo"` health check on `/healthz`.
 - Command and connection-pool telemetry are automatically bridged into `app.Metrics` (`rawgo_mongo_commands_*`, `rawgo_mongo_pool_events_total`) and `app.Events` (`mongo.command.*`, `mongo.pool.*`), with sensitive commands (`saslStart`, `saslContinue`, `authenticate`, `createUser`) automatically redacted.
 - Use `mvc.MongoModel[T](app)`, `mvc.MongoRepository[T](app)`, `mvc.AutoMigrateMongo[T](ctx, app)`, `mvc.WithMongoTransaction(ctx, app, ...)`, and `mvc.WithMongoTransactionEvents(ctx, app, ...)` across HTTP controllers, CLI commands, and background queue workers.
+- **Typed Changesets, Patch Semantics & Query Diagnostics (`orm_changeset.go`, `orm_diagnostics.go`)**:
+  - `Changeset[T]` distinguishes omitted fields (`$set` patch), explicit `null` / `$unset`, zero values, and full document replacement, while `Query` branching clones filter slices cleanly so sibling branches never leak predicates.
+  - `Explain(ctx)` / query-count budget hooks (`WithQueryBudget`) surface collection scans, index usage, and N+1 relation loads explicitly.
+  - For hybrid SQL + `rawmongo` architectures, `mvc` provides `app.HybridOutbox` (`HybridOutboxManager` in `mvc/hybrid_data_outbox_mvc.go`) keeping SQL authoritative via transactional outbox persistence, idempotent `rawmongo` read-projection updates, and explicit drift `Reconcile`—never claiming unverified cross-engine ACID 2PC across independent SQL and MongoDB servers.
 
 ---
 

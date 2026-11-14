@@ -63,10 +63,28 @@ Out of scope for `rawgo-events`: durable disk persistence, cross-process brokers
 
 ---
 
+## Governance, Audit vs. Operational Channels, Envelope Security & CEP
+
+- **Envelope Metadata & Payload Isolation (`EventEnvelopeMeta`, `PayloadCloner`)**:
+  - `ApplyEnvelopeMeta` / `ExtractEnvelopeMeta` attach optional correlation, causation, tenant, actor, schema-version, `EventKind` (`KindDomain`, `KindOperational`, `KindAudit`), and `DeliveryGuarantee` fields without imposing a mandatory base struct.
+  - Enabling `BusConfig{IsolateSubscriberPayloads: true}` (or `PublishOptions{IsolatePayloads: &trueVal}`) deep-clones mutable map/slice/byte payloads (or invokes `PayloadCloner.ClonePayload()`) per subscriber. In `PublishAsync`, `PayloadCloner` and `SubscriptionAuthorizer` callbacks execute outside internal queue locks so callbacks may safely call `Bus.Stats()` or `Bus.PublishAsync(...)` without self-deadlock.
+- **Secret & PII Redaction (`RedactEvent`, `RedactSensitiveMap`)**:
+  - Token-aware recursive redaction replaces sensitive keys (`password`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `ssn`, etc.) with `"[REDACTED]"` before flight-recorder retention (`RedactHistoryPayloads`, enabled by default) and outbound `ToUniversalEnvelope` serialization.
+- **Mandatory Audit vs. Best-Effort Operational Dispatch**:
+  - `PublishAudit` (`RegisterAuditSink`, `AuditSink`) executes synchronously and **fails closed** (`ErrAuditSinkFailed`): any sink error, panic, context cancellation, or synchronous audit listener failure aborts and returns a non-nil error rather than silently dropping compliance records.
+  - `PublishOperational` is non-blocking and best-effort: listener panics are recovered, async drops/evictions never stall callers, and per-topic counters are bounded by `TopicMetricsLimiter` (`DefaultMaxTrackedTopics = 1024`), routing excess dynamic topics into `OverflowTopicBucket` (`"__overflow__"`).
+- **Access-Controlled Realtime Subscriptions (`SubscribeAuthorized`, `PublishAuthorizedRealtime`)**:
+  - Evaluates subscriber-level and publish-level `SubscriptionAuthorizer` predicates (`StatusUnauthorized` / `ErrSubscriptionUnauthorized` on denial). Publish-level authorization gates and operational panic-recovery flags are scoped strictly to the immediate publish call and **never** leak into re-entrant child `Bus.Publish` / `Bus.PublishWithReport` domain publications invoked inside a listener.
+- **Portable Signed Universal Envelope (`UniversalEventEnvelope`, `IngestUniversalEnvelope`)**:
+  - Canonical JSON v3 wire envelope (`rawnode.events` / `rawgo.events`) with optional `SignHMACSHA256` / `VerifyHMACSHA256`, TTL expiry (`ErrUniversalEnvelopeExpired`), hop-count limits (`ErrUniversalEnvelopeHopLimit`), and bounded replay deduplication (`SeenEventWindow`, `ErrUniversalEnvelopeDuplicate`).
+- **In-Process Complex Event Processing (`CEPEngine`)**:
+  - Event-time `WatermarkPolicy` with bounded out-of-orderness and `LateEventRecord` reporting; tumbling, sliding, and session `WindowSpec` aggregations (`count`, `sum`, `min`, `max`, `avg`, `distinct_count`); sequence/contiguity/negation `PatternBuilder` & `ParsePatternDSL` (`WITHIN` timeouts, `KeyBy` partitioning); and windowed inner/left `StreamJoinSpec` joins. State is in-memory per `CEPEngine` instance (not disk-checkpointed).
+
+---
+
 ## Isolated Verification
 
 ```sh
-GOWORK=off GOPROXY=off go vet ./...
-GOWORK=off GOPROXY=off go test -race -v ./...
-GOWORK=off GOPROXY=off go test -bench=. -benchmem -run='^$' ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test ./...
+CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 ```

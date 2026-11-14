@@ -245,6 +245,9 @@ func (e *Engine) RenderPage(w http.ResponseWriter, r *http.Request, p Page) erro
 	}
 
 	headExtras := renderHeadExtras(p)
+	if ep, ok := e.sessionEpoch(r); ok && !strings.Contains(headExtras, `name="sdspa-epoch"`) {
+		headExtras = `<meta name="sdspa-epoch" content="` + html.EscapeString(ep) + `">` + headExtras
+	}
 	needShell := ShouldRenderShell(r, layout, e.Version())
 
 	// Fast path: same-layout SDSPA navigation -> skip rendering outer layout shell completely!
@@ -313,6 +316,12 @@ func (e *Engine) RenderPage(w http.ResponseWriter, r *http.Request, p Page) erro
 		fullHTML, err := p.ShellFunc(safeMap, template.HTML(extraBuf.String()))
 		if err != nil {
 			return err
+		}
+		if ep, ok := e.sessionEpoch(r); ok && !strings.Contains(fullHTML, `name="sdspa-epoch"`) {
+			metaTag := `<meta name="sdspa-epoch" content="` + html.EscapeString(ep) + `">`
+			if hIdx := strings.Index(strings.ToLower(fullHTML), "</head>"); hIdx >= 0 {
+				fullHTML = fullHTML[:hIdx] + metaTag + fullHTML[hIdx:]
+			}
 		}
 		if len(p.OOB) > 0 {
 			var oobStr strings.Builder

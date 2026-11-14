@@ -6,11 +6,11 @@ require (
 	github.com/ericsonweah/rawgo/primitives/bch v0.0.0
 	github.com/ericsonweah/rawgo/primitives/erasure v0.0.0
 	github.com/ericsonweah/rawgo/primitives/ldpc v0.0.0
-	github.com/ericsonweah/rawgo/primitives/live v0.0.0
+	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/polar v0.0.0
 	github.com/ericsonweah/rawgo/primitives/reedsolomon v0.0.0
-	github.com/ericsonweah/rawgo/primitives/router v0.0.0
-	github.com/ericsonweah/rawgo/primitives/view v0.0.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
 replace (

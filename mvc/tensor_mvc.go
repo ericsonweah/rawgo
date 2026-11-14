@@ -1,6 +1,7 @@
 package mvc
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -35,11 +36,24 @@ func (a *App) configureTensorIntegration() error {
 
 // TrainLinearModel trains a LinearLayer using reverse-mode Autograd and the AdamW optimizer.
 func (m *TensorManager) TrainLinearModel(name string, inFeatures, outFeatures int, xData, yData []float64, epochs int, lr float64) (float64, float64, error) {
+	return m.TrainLinearModelContext(context.Background(), name, inFeatures, outFeatures, xData, yData, epochs, lr)
+}
+
+// TrainLinearModelContext trains a LinearLayer with cooperative per-epoch context cancellation.
+func (m *TensorManager) TrainLinearModelContext(ctx context.Context, name string, inFeatures, outFeatures int, xData, yData []float64, epochs int, lr float64) (float64, float64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if epochs <= 0 {
 		epochs = 50
+	} else if epochs > 5000 {
+		epochs = 5000
 	}
 	if lr <= 0 {
 		lr = 0.05
+	}
+	if inFeatures <= 0 || outFeatures <= 0 || len(xData) < inFeatures {
+		return 0, 0, fmt.Errorf("tensor: invalid feature dimensions (%d -> %d)", inFeatures, outFeatures)
 	}
 	batch := len(xData) / inFeatures
 	x, err := tensor.New([]int{batch, inFeatures}, xData, false)
@@ -58,6 +72,9 @@ func (m *TensorManager) TrainLinearModel(name string, inFeatures, outFeatures in
 
 	var initialLoss, finalLoss float64
 	for i := 0; i < epochs; i++ {
+		if err := ctx.Err(); err != nil {
+			return 0, 0, err
+		}
 		opt.ZeroGrad()
 		pred, err := layer.Forward(x)
 		if err != nil {
@@ -119,9 +136,14 @@ func (m *TensorManager) registerRoutes() {
 			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		initLoss, finalLoss, err := m.TrainLinearModel(req.Name, req.InFeatures, req.OutFeatures, req.XData, req.YData, req.Epochs, req.LR)
+		var initLoss, finalLoss float64
+		err := m.app.ExecuteCPUBounded(r.Context(), func(ctx context.Context) error {
+			var tErr error
+			initLoss, finalLoss, tErr = m.TrainLinearModelContext(ctx, req.Name, req.InFeatures, req.OutFeatures, req.XData, req.YData, req.Epochs, req.LR)
+			return tErr
+		})
 		if err != nil {
-			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeCPUExecutionError(w, err)
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{

@@ -108,12 +108,14 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "faker" || n == "mail" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "router" || n == "pm" || n == "raft" || n == "stream" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "sql" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "crdt" {
+		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "raft" || n == "stream" || n == "deploy" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "crdt" || n == "event" || n == "formula" || n == "gaussquad" || n == "ledger" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "sim" || n == "telemetry" || n == "tensor" || n == "view" {
 			ver = "v0.2.0"
-		} else if n == "tcp" || n == "auth" || n == "access" || n == "queue" || n == "unified" {
+		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" {
 			ver = "v0.3.0"
-		} else if n == "storage" || n == "sqlite" {
+		} else if n == "storage" || n == "auth" || n == "unified" {
 			ver = "v0.4.0"
+		} else if n == "sqlite" {
+			ver = "v0.5.0"
 		} else if n == "js" {
 			ver = "v1.0.0"
 		}
@@ -596,6 +598,15 @@ type App struct {
 	RPCEpochFence           *rpc.FileEpochFenceStore
 	Proxy                   *proxy.Proxy
 	PWA                     *pwa.Engine
+	OAuth2Server            *auth.OAuth2Server
+	AdminResources          *AdminResourceRegistry
+	MailSuppressions        *mail.SuppressionList
+	NotificationInbox       notify.InboxStore
+	HybridOutbox            *HybridOutboxManager
+	CPUBudget               *rawunified.CPUExecutionBudget
+	subprocessPoolsMu       sync.Mutex
+	subprocessPools         []*rawunified.SubprocessExecutionPool
+	eventMetricLimiter      *event.TopicMetricsLimiter
 	logWriter               io.Writer
 
 	localServicesMu   sync.RWMutex
@@ -1218,9 +1229,20 @@ func New(opts Options) (*App, error) {
 		Addr: cfg.String("SMTP_ADDR", "127.0.0.1:2525"),
 	})
 
+	var appRef *App
+
 	// Realtime SSE Broker primitive
 	rtBroker := realtime.NewBroker(realtime.Options{
 		Authorize: func(r *http.Request, topic string) error {
+			if appRef != nil {
+				if err := appRef.AuthorizeRealtimeTopic(r.Context(), topic, false); err != nil {
+					if strings.Contains(err.Error(), "unauthenticated") {
+						return err
+					}
+					return realtime.ErrUnauthorizedTopic
+				}
+				return nil
+			}
 			p, ok := security.PrincipalFromContext(r.Context())
 			if !ok {
 				return errors.New("unauthenticated")
@@ -1283,8 +1305,9 @@ func New(opts Options) (*App, error) {
 
 	// Router & View Engine primitives
 	rt := router.New(router.Options{
-		MaxBodyBytes:         int64(maxUpload) + (1 << 20),
-		EnableMethodSpoofing: true,
+		MaxBodyBytes:           int64(maxUpload) + (1 << 20),
+		EnableMethodSpoofing:   true,
+		RecordMatchedRouteInfo: true,
 		Observer: func(ev router.RouteEvent) {
 			metrics.Counter("rawgo_router_requests_total").Inc()
 			if ev.Status >= 500 || ev.Outcome == router.OutcomePanicked {
@@ -1292,7 +1315,6 @@ func New(opts Options) (*App, error) {
 			}
 		},
 	})
-	var appRef *App
 	assets := view.NewAssetManager("/assets")
 	extraFuncs := make(template.FuncMap)
 	extraFuncs["route"] = func(name string, kv ...string) string {
@@ -1459,7 +1481,10 @@ func New(opts Options) (*App, error) {
 			}
 			return csrf.VerifyTokens(expected, token)
 		},
-		RoomAuthorizer: func(_ context.Context, p live.Principal, room string) error {
+		RoomAuthorizer: func(ctx context.Context, p live.Principal, room string) error {
+			if appRef != nil {
+				return appRef.AuthorizeLiveRoom(ctx, p, room)
+			}
 			if strings.HasPrefix(room, "public:") {
 				return nil
 			}
@@ -1502,6 +1527,9 @@ func New(opts Options) (*App, error) {
 			if sp, ok := security.PrincipalFromContext(r.Context()); ok && sp != nil && sp.ID != "" {
 				return true
 			}
+			if ap, ok := auth.PrincipalFromContext(r.Context()); ok && ap != nil && ap.AccountID != "" {
+				return true
+			}
 			if sess := session.FromContext(r.Context()); sess != nil && sess.UserID() != "" {
 				return true
 			}
@@ -1511,34 +1539,22 @@ func New(opts Options) (*App, error) {
 			if sp, ok := security.PrincipalFromContext(r.Context()); ok && sp != nil && sp.ID != "" {
 				return "user:" + sp.ID
 			}
+			if ap, ok := auth.PrincipalFromContext(r.Context()); ok && ap != nil && ap.AccountID != "" {
+				return "user:" + ap.AccountID
+			}
 			if sess := session.FromContext(r.Context()); sess != nil && sess.UserID() != "" {
 				return "user:" + sess.UserID()
 			}
 			return "guest"
 		},
 		TopicAuthorizer: func(r *http.Request, topic string) error {
+			if appRef != nil {
+				return appRef.AuthorizeRealtimeTopic(r.Context(), topic, true)
+			}
 			if topic == "global" || strings.HasPrefix(topic, "public:") {
 				return nil
 			}
-			sp, ok := security.PrincipalFromContext(r.Context())
-			var userID string
-			var isAdmin bool
-			if ok && sp != nil {
-				userID = sp.ID
-				isAdmin = sp.HasRole("admin")
-			} else if sess := session.FromContext(r.Context()); sess != nil {
-				userID = sess.UserID()
-			}
-			if userID == "" {
-				return errors.New("unauthenticated")
-			}
-			if strings.HasPrefix(topic, "user:") && topic != "user:"+userID && !isAdmin {
-				return errors.New("forbidden user topic")
-			}
-			if topic == "admin" && !isAdmin {
-				return errors.New("admin role required")
-			}
-			return nil
+			return errors.New("unauthenticated")
 		},
 	})
 	if err != nil {
@@ -1583,11 +1599,13 @@ func New(opts Options) (*App, error) {
 			webAuthnOrigins = append(webAuthnOrigins, trimmed)
 		}
 	}
+	requireEmailVerify, _ := cfg.Bool("AUTH_REQUIRE_EMAIL_VERIFICATION", false)
 	authSvc, err := auth.NewAuthenticator(auth.Config{
-		Store:         auth.NewMemoryStore(),
-		Hasher:        authHasher,
-		Deliverer:     authDeliverer,
-		EncryptionKey: authEncKey,
+		Store:                    auth.NewMemoryStore(),
+		Hasher:                   authHasher,
+		Deliverer:                authDeliverer,
+		EncryptionKey:            authEncKey,
+		RequireEmailVerification: requireEmailVerify,
 		TOTP: auth.TOTPConfig{
 			Issuer:            cfg.String("APP_NAME", "RawGo"),
 			Digits:            6,
@@ -1731,8 +1749,11 @@ func New(opts Options) (*App, error) {
 		cacheFileBackend:       cacheFileBackend,
 		mongoActive:            mongoActive,
 		disableAutoVaultUnseal: opts.DisableAutoVaultUnseal,
+		CPUBudget:              rawunified.NewCPUExecutionBudget(rawunified.DefaultCPUExecutionConfig()),
+		eventMetricLimiter:     event.NewTopicMetricsLimiter(512),
 		logWriter:              opts.LogWriter,
 	}
+	appRef = app
 	app.AuthBridge = NewMVCSessionBridge(sessMgr)
 	if initLiveStore, err := NewMVCLiveStore(app); err != nil {
 		_ = db.Close()
@@ -2856,18 +2877,47 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	app.wireMandatoryAuditSink()
+	if err := app.configureHybridOutboxIntegration(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := app.configureAuthOAuthAdminIntegration(secretBytes); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
 			if strings.TrimSpace(n.RecipientAddress) == "" {
 				return errors.New("recipient email address is required for mail channel")
 			}
-			return app.Mailer.Send(ctx, mail.Message{
-				From:     fromAddr,
-				To:       []string{n.RecipientAddress},
-				Subject:  n.Title,
-				TextBody: n.Body,
-			})
+			mdSrc := strings.TrimSpace(n.MarkdownBody)
+			if mdSrc == "" {
+				mdSrc = n.Body
+			}
+			if strings.TrimSpace(n.ActionURL) != "" {
+				mdSrc += "\n\n[Open link](" + strings.TrimSpace(n.ActionURL) + ")"
+			}
+			msg, err := mail.ComposeMarkdownMessage(mail.Message{
+				From:    fromAddr,
+				To:      []string{n.RecipientAddress},
+				Subject: n.Title,
+			}, mdSrc, nil)
+			if err != nil {
+				return err
+			}
+			if app.MailQueue != nil {
+				_, err = app.EnqueueMail(ctx, msg)
+				if err != nil {
+					return err
+				}
+				if !app.IsStarted() {
+					_ = app.MailQueue.ProcessOne(ctx)
+				}
+				return nil
+			}
+			return app.Mailer.Send(ctx, msg)
 		},
 	})
 
@@ -2894,11 +2944,12 @@ func New(opts Options) (*App, error) {
 	rt.Use(func(next http.Handler) http.Handler {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
+			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/introspect" || r.URL.Path == "/oauth/par" || r.URL.Path == "/oauth/device_authorization" || r.URL.Path == "/oauth/register" || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_rawgo/")) && (strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
+			authHdrLower := strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization")))
+			if (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_rawgo/") || strings.HasPrefix(r.URL.Path, "/admin/api/") || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == "/oauth/authorize" || r.URL.Path == "/oauth/device/verify") && (strings.HasPrefix(authHdrLower, "bearer ") || strings.HasPrefix(authHdrLower, "dpop ") || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -2937,23 +2988,18 @@ func New(opts Options) (*App, error) {
 	if app.PWA != nil {
 		rt.Use(app.PWA.Wrap)
 	}
-
-	// Register standard MVC middleware aliases & groups via rawgo-routes public API
-	rt.AliasMiddleware("auth", security.RequireAuthMiddleware("/login"))
-	rt.AliasMiddleware("admin", func(next http.Handler) http.Handler {
+	rt.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p, ok := security.PrincipalFromContext(r.Context())
-			if !ok || p == nil || !p.HasRole("admin") {
-				http.Error(w, "403 forbidden", http.StatusForbidden)
-				return
+			if matched, ok := router.MatchedRouteFromContext(r.Context()); ok {
+				setMatchedHTTPRouteInContext(r.Context(), matched.Pattern, matched.Name)
 			}
 			next.ServeHTTP(w, r)
 		})
 	})
-	rt.AliasMiddleware("throttle", limiter.Middleware)
+
+	// Register standard MVC middleware aliases & groups via rawgo-routes public API
+	app.configureMVCRoutingDefaults()
 	rt.AliasMiddleware("cache", appCache.HTTPMiddleware(cache.HTTPCacheOptions{TTL: time.Minute}))
-	rt.MiddlewareGroup("web")
-	rt.MiddlewareGroup("api", router.TimeoutMiddleware(30*time.Second))
 
 	// Mount built-in static assets (compositing rawgo-assets Server + legacy view.AssetManager), @rawgo/reactive and @rawgo/frontend ESM runtimes, health probe, metrics, SSE stream, rawgo-sdspa, and rawgo-live endpoints
 	rt.Mount("/assets", app.newCompositeAssetsHandler(assets))
@@ -2979,6 +3025,7 @@ func New(opts Options) (*App, error) {
 	rt.Handle(http.MethodGet, "/ws/live", liveHub).Name("realtime.live")
 	rt.Mount("/_sdspa", sdspaEngine)
 	rt.Mount("/_live", liveEngine)
+	rt.Handle(http.MethodGet, "/_view/manifest", views.ViewManifestHandler()).Name("view.manifest")
 	rt.Mount("/_view/artifacts", views.BrowserArtifactHandler("/_view/artifacts"))
 
 	app.registerTestOperations()
@@ -3072,29 +3119,93 @@ func (app *App) IsStopped() bool {
 func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var userID string
+		var authPrincipal *auth.Principal
+		var tokenScopes string
+		var bearerTenant string
+
 		if sess := session.FromContext(r.Context()); sess != nil {
 			userID = sess.UserID()
+		}
+		if userID == "" && app.AuthBridge != nil {
+			if bp, err := app.AuthBridge.LoadPrincipal(r); err == nil && bp != nil {
+				authPrincipal = bp
+				userID = bp.AccountID
+				r = r.WithContext(auth.WithPrincipal(r.Context(), bp))
+			}
 		}
 		if userID == "" {
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			if strings.HasPrefix(authHeader, "Bearer ") {
 				tok := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-				if strings.Count(tok, ".") == 2 {
-					if app.JWTService != nil {
-						if vt, err := app.JWTService.VerifyAccessToken(r.Context(), tok); err == nil {
-							r = r.WithContext(jwt.WithVerifiedClaims(r.Context(), vt))
-							userID = vt.Registered.Subject
-							app.Metrics.Counter("rawgo_jwt_verified_total").Inc()
+				if strings.HasPrefix(tok, "rgo_live_") && app.Auth != nil {
+					if patP, _, err := app.Auth.VerifyAPIKey(r.Context(), tok); err == nil && patP != nil {
+						authPrincipal = patP
+						userID = patP.AccountID
+						tokenScopes = strings.Join(patP.Scopes, " ")
+						bearerTenant = strings.TrimSpace(patP.TenantID)
+						r = r.WithContext(auth.WithPrincipal(r.Context(), patP))
+						app.Metrics.Counter("rawgo_sanctum_pat_verified_total").Inc()
+					}
+				} else if app.OAuth2Server != nil {
+					if oaP, claims, err := app.OAuth2Server.VerifyAccessTokenPrincipal(r.Context(), tok, "", "", nil); err == nil && claims != nil && (claims.Confirmation == nil || claims.Confirmation.JKT == "") {
+						if oaP != nil {
+							authPrincipal = oaP
+							userID = oaP.AccountID
+							r = r.WithContext(auth.WithPrincipal(r.Context(), oaP))
+						} else {
+							userID = claims.Subject
+						}
+						r = r.WithContext(auth.WithAccessTokenClaims(r.Context(), claims))
+						tokenScopes = strings.TrimSpace(claims.Scope)
+						bearerTenant = strings.TrimSpace(claims.TenantID)
+						app.Metrics.Counter("rawgo_oauth2_token_verified_total").Inc()
+					}
+				}
+				if userID == "" {
+					if strings.Count(tok, ".") == 2 {
+						if app.JWTService != nil {
+							if vt, err := app.JWTService.VerifyAccessToken(r.Context(), tok); err == nil {
+								r = r.WithContext(jwt.WithVerifiedClaims(r.Context(), vt))
+								userID = vt.Registered.Subject
+								app.Metrics.Counter("rawgo_jwt_verified_total").Inc()
+							}
+						}
+						if userID == "" && app.JWT != nil {
+							if jwtClaims, _, err := app.JWT.VerifyRegistered(tok); err == nil && jwtClaims.TokenUse != "refresh" {
+								r = r.WithContext(security.WithJWTClaims(r.Context(), jwtClaims))
+								userID = jwtClaims.Subject
+							}
+						}
+					} else if !strings.HasPrefix(tok, "rgo_live_") && app.TokenSigner != nil {
+						if claims, err := app.TokenSigner.Verify(tok); err == nil {
+							userID = claims.Subject
 						}
 					}
-					if userID == "" && app.JWT != nil {
-						if jwtClaims, _, err := app.JWT.VerifyRegistered(tok); err == nil && jwtClaims.TokenUse != "refresh" {
-							r = r.WithContext(security.WithJWTClaims(r.Context(), jwtClaims))
-							userID = jwtClaims.Subject
+				}
+			} else if len(authHeader) >= 5 && strings.EqualFold(authHeader[:5], "DPoP ") &&
+				!strings.HasPrefix(r.URL.Path, "/oauth/") && app.OAuth2Server != nil {
+				tok := strings.TrimSpace(authHeader[5:])
+				if oaP, claims, err := app.OAuth2Server.VerifyAccessTokenPrincipal(r.Context(), tok, "", "", nil); err == nil &&
+					claims != nil && claims.Confirmation != nil && claims.Confirmation.JKT != "" {
+					if proof, pErr := app.OAuth2Server.VerifyRequestDPoP(r, auth.DPoPVerifyOptions{
+						ExpectedAccessToken: tok,
+						ExpectedJKT:         claims.Confirmation.JKT,
+					}); pErr == nil && proof != nil {
+						ctx := auth.WithAccessTokenClaims(r.Context(), claims)
+						ctx = auth.WithDPoPProof(ctx, proof)
+						if oaP != nil {
+							oaP.Method = auth.MethodDPoP
+							authPrincipal = oaP
+							userID = oaP.AccountID
+							ctx = auth.WithPrincipal(ctx, oaP)
+						} else {
+							userID = claims.Subject
 						}
+						r = r.WithContext(ctx)
+						tokenScopes = strings.TrimSpace(claims.Scope)
+						bearerTenant = strings.TrimSpace(claims.TenantID)
+						app.Metrics.Counter("rawgo_oauth2_dpop_verified_total").Inc()
 					}
-				} else if claims, err := app.TokenSigner.Verify(tok); err == nil {
-					userID = claims.Subject
 				}
 			} else if (r.Method == http.MethodGet || r.Method == http.MethodHead) && app.TokenSigner != nil {
 				if qTok := strings.TrimSpace(r.URL.Query().Get("access_token")); qTok != "" {
@@ -3104,19 +3215,105 @@ func (app *App) sessionAndBearerAuthMiddleware(next http.Handler) http.Handler {
 				}
 			}
 		}
+
+		var resolvedSecPrincipal *security.Principal
 		if userID != "" && app.principalResolver != nil {
 			if p, err := app.principalResolver(r.Context(), userID); err == nil && p != nil {
-				r = r.WithContext(security.WithPrincipal(r.Context(), p))
+				resolvedSecPrincipal = p
 			}
 		}
-		tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
-		if tenantID == "" {
-			tenantID = strings.TrimSpace(r.Header.Get("X-RawGo-Tenant"))
-		}
-		if tenantID == "" {
-			if p, ok := security.PrincipalFromContext(r.Context()); ok && p != nil && p.Attributes != nil {
-				tenantID = strings.TrimSpace(p.Attributes["tenant_id"])
+		if resolvedSecPrincipal == nil && authPrincipal != nil {
+			attrs := map[string]string{}
+			if authPrincipal.TenantID != "" {
+				attrs["tenant_id"] = authPrincipal.TenantID
 			}
+			if tokenScopes != "" {
+				attrs["token_scopes"] = tokenScopes
+			}
+			if authPrincipal.Attributes != nil && authPrincipal.Attributes["email_verified"] == "true" {
+				attrs["email_verified"] = "true"
+			}
+			resolvedSecPrincipal = &security.Principal{
+				ID:         authPrincipal.AccountID,
+				Roles:      append([]string(nil), authPrincipal.Roles...),
+				Attributes: attrs,
+			}
+		}
+		if resolvedSecPrincipal == nil && userID != "" && app.Auth != nil {
+			if acct, err := app.Auth.Store().GetAccountByID(r.Context(), userID); err == nil && acct != nil && acct.Status == auth.StatusActive {
+				verified := acct.EmailVerified || !acct.EmailVerifiedAt.IsZero()
+				if authPrincipal == nil {
+					pAttrs := map[string]string{}
+					if verified {
+						pAttrs["email_verified"] = "true"
+					}
+					ap := &auth.Principal{
+						AccountID:       acct.ID,
+						TenantID:        acct.TenantID,
+						Email:           acct.Email,
+						Roles:           append([]string(nil), acct.Roles...),
+						Permissions:     append([]string(nil), acct.Permissions...),
+						SecurityEpoch:   acct.SecurityEpoch,
+						AuthenticatedAt: time.Now().UTC(),
+						Attributes:      pAttrs,
+					}
+					authPrincipal = ap
+					r = r.WithContext(auth.WithPrincipal(r.Context(), ap))
+				}
+				attrs := map[string]string{}
+				if acct.TenantID != "" {
+					attrs["tenant_id"] = acct.TenantID
+				}
+				if tokenScopes != "" {
+					attrs["token_scopes"] = tokenScopes
+				}
+				if verified {
+					attrs["email_verified"] = "true"
+				}
+				resolvedSecPrincipal = &security.Principal{
+					ID:         acct.ID,
+					Roles:      append([]string(nil), acct.Roles...),
+					Attributes: attrs,
+				}
+			}
+		}
+		if resolvedSecPrincipal != nil {
+			if tokenScopes != "" {
+				if resolvedSecPrincipal.Attributes == nil {
+					resolvedSecPrincipal.Attributes = map[string]string{}
+				}
+				resolvedSecPrincipal.Attributes["token_scopes"] = tokenScopes
+			}
+			r = r.WithContext(security.WithPrincipal(r.Context(), resolvedSecPrincipal))
+		}
+
+		headerTenant := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+		if headerTenant == "" {
+			headerTenant = strings.TrimSpace(r.Header.Get("X-RawGo-Tenant"))
+		}
+		var principalTenant string
+		var isAdmin bool
+		if resolvedSecPrincipal != nil {
+			isAdmin = resolvedSecPrincipal.HasRole("admin")
+			if resolvedSecPrincipal.Attributes != nil {
+				principalTenant = strings.TrimSpace(resolvedSecPrincipal.Attributes["tenant_id"])
+			}
+		}
+		if principalTenant == "" && authPrincipal != nil {
+			principalTenant = strings.TrimSpace(authPrincipal.TenantID)
+		}
+		if principalTenant == "" && bearerTenant != "" {
+			principalTenant = bearerTenant
+		}
+		// Prevent cross-tenant header spoofing when an authenticated non-admin principal is bound to a specific tenant.
+		if headerTenant != "" && userID != "" && !isAdmin && principalTenant != "" && principalTenant != "default" && headerTenant != principalTenant {
+			http.Error(w, "403 cross-tenant header spoofing forbidden", http.StatusForbidden)
+			return
+		}
+
+		tenantID := headerTenant
+		if tenantID == "" {
+			tenantID = principalTenant
 		}
 		if tenantID == "" {
 			if sess := session.FromContext(r.Context()); sess != nil {
@@ -3281,24 +3478,29 @@ func (app *App) wireEventDrivenTelemetry() {
 					ev.SpanID = tc.SpanID
 				}
 			}
+			normName := ev.Name
+			if app.eventMetricLimiter != nil {
+				normName, _ = app.eventMetricLimiter.Record(ev.Name)
+			}
 			app.Metrics.Counter("rawgo_events_published_total").Inc()
-			app.Metrics.Counter(fmt.Sprintf("rawgo_events_by_name_total{event=%q}", ev.Name)).Inc()
+			app.Metrics.Counter(fmt.Sprintf("rawgo_events_by_name_total{event=%q}", normName)).Inc()
 
 			err := next(ctx, ev)
 
 			if app.shouldBroadcastEvent(ev) {
-				topic := strings.TrimSpace(ev.BroadcastTopic)
+				redactedEv := event.RedactEvent(ev)
+				topic := strings.TrimSpace(redactedEv.BroadcastTopic)
 				if topic == "" {
 					topic = "events"
 				}
-				_, _ = app.PublishLiveEnvelope(ctx, topic, ev.Name, "", ev.Payload)
+				_, _ = app.PublishLiveEnvelope(ctx, topic, redactedEv.Name, "", redactedEv.Payload)
 				if app.Live != nil {
-					app.Live.BroadcastEvent(ev.Name, ev.Payload)
+					app.Live.BroadcastEvent(redactedEv.Name, redactedEv.Payload)
 				}
 				if app.LiveEngine != nil {
-					app.LiveEngine.BroadcastRoom(ctx, "public:"+topic, ev.Name, ev.Payload)
+					app.LiveEngine.BroadcastRoom(ctx, NormalizeRealtimeRoomTopic(topic), redactedEv.Name, redactedEv.Payload)
 				}
-				app.broadcastUniversalEventEnvelope(ctx, topic, ev)
+				app.broadcastUniversalEventEnvelope(ctx, topic, redactedEv)
 			}
 			return err
 		}
@@ -3313,12 +3515,13 @@ func (app *App) wireEventDrivenTelemetry() {
 				app.recordStoreTelemetrySpan(ctx, eventName, meta)
 			}
 			app.Metrics.Counter(metricCounter).Inc()
-			_ = app.Events.Publish(ctx, event.Event{
+			ev := app.EnrichEventEnvelopeFromContext(ctx, event.Event{
 				Name:     eventName,
 				Source:   source,
-				Payload:  meta,
+				Payload:  event.RedactPayload(meta),
 				Metadata: meta,
-			})
+			}, event.KindOperational, event.GuaranteeBestEffort)
+			_ = app.Events.Publish(ctx, ev)
 		}
 	}
 
@@ -3572,6 +3775,19 @@ func (app *App) shutdownLocked(ctx context.Context) error {
 	}
 	if app.UnifiedServer != nil {
 		if err := app.UnifiedServer.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := app.shutdownSubprocessPools(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if app.HybridOutbox != nil {
+		if err := app.HybridOutbox.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if app.Ledger != nil {
+		if err := app.Ledger.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

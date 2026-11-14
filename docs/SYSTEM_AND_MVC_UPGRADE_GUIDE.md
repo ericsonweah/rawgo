@@ -1,0 +1,374 @@
+# RawGo — System and MVC Upgrade Guide, Supported Contracts & Benchmark Evidence
+
+This guide documents the public APIs, capability ownership, standalone vs. MVC usage patterns, migration guidance, live server↔browser conformance proofs, `-count=3` benchmark medians, and explicit scope boundaries delivered by the **RawGo System and MVC Upgrade Program** (`13–14 November 2026`).
+
+---
+
+## 1. Capability Ownership Matrix (Standalone Primitives vs. Browser ESM vs. MVC)
+
+Every RawGo primitive under `primitives/*` remains an independent, zero-third-party-dependency Go module (`CGO_ENABLED=0`, standard library only, zero sibling imports). `mvc` and consuming applications compose them exclusively through their public contracts.
+
+| Outcome | Standalone Go Primitive Owner(s) | Browser Vanilla ESM Owner(s) | MVC Composition & Pack Owner(s) |
+| :--- | :--- | :--- | :--- |
+| **1. System-Wide Observability, Events & Realtime** | [`primitives/event`](../primitives/event) (`EventKind`, `AuditSink`, `TopicMetricsLimiter`, `SanitizeEnvelopeForRealtime`), [`primitives/telemetry`](../primitives/telemetry) | [`frontend/live`](../frontend/live), [`frontend/sdspa`](../frontend/sdspa) | [`mvc/observability_and_realtime_mvc.go`](../mvc/observability_and_realtime_mvc.go), [`mvc/telemetry_mvc.go`](../mvc/telemetry_mvc.go) |
+| **2. Native Go Routing + Expressive MVC Routing** | [`primitives/router`](../primitives/router) (`.Default()`, `.Name()`, `.Where()`, `.Middleware()`, zero-map-alloc radix match) | — | [`mvc/routing_fluent_mvc.go`](../mvc/routing_fluent_mvc.go) (`app.Routes()`), [`mvc/cmd/rawgo/main.go`](../mvc/cmd/rawgo/main.go) (`rawgo route:list`) |
+| **3. Server-Authoritative `rawgo-live`** | [`primitives/live`](../primitives/live) (versioned ACKs, `ActionLedger`, replay window + snapshot resync, session-epoch revalidation) | [`frontend/live/reactive/LiveReactiveAdapter.js`](../frontend/live/reactive/LiveReactiveAdapter.js), [`frontend/live/tabs/LiveTabCoordinator.js`](../frontend/live/tabs/LiveTabCoordinator.js) | [`mvc/live_mvc.go`](../mvc/live_mvc.go) (`MVCLiveStore`, `AuthorizeLiveRoom`, `ValidateLivePrincipal`) |
+| **4 & 14. Unified Isomorphic Blade, Markdown & 5-Tier State Authority** | [`primitives/view`](../primitives/view) (`Engine`, `BuildViewManifest`, `BrowserArtifactHandler`, `RenderMarkdownHTML`, `EncodePortableState`) | [`frontend/reactive/isomorphic/IsomorphicBladeEngine.js`](../frontend/reactive/isomorphic/IsomorphicBladeEngine.js), [`MarkdownRenderer.js`](../frontend/reactive/isomorphic/MarkdownRenderer.js), [`PortableValues.js`](../frontend/reactive/isomorphic/PortableValues.js), [`StatePrecedence.js`](../frontend/reactive/isomorphic/StatePrecedence.js), [`hydrateBladeView.js`](../frontend/reactive/isomorphic/hydrateBladeView.js) | [`mvc/mvc.go`](../mvc/mvc.go) (`/_view/manifest`, `/_view/artifacts`), [`mvc/isomorphic_events_and_data_mvc.go`](../mvc/isomorphic_events_and_data_mvc.go) |
+| **5. Coherent `rawgo-sdspa` Navigation** | [`primitives/sdspa`](../primitives/sdspa) (`SessionEpochProvider`, `Wrap` stream/tunnel bypass, `NotifyVersion`, outlet responses) | [`frontend/sdspa/index.js`](../frontend/sdspa/index.js) (`SdspaRuntime`, `${epoch}\|${layout}\|${url}` cache, sequence teardown) | [`mvc/mvc.go`](../mvc/mvc.go) (`RegisterSDSPAPageRoute`, `/_sdspa`) |
+| **6. Explicit SQL/NoSQL ORM, Changesets, `sqlite v0.5.0` & Hybrid Outbox** | [`primitives/sql`](../primitives/sql), [`primitives/sqlite`](../primitives/sqlite) (`v0.5.0`: `ANALYZE` / `sqlite_stat1`, `GENERATED ALWAYS AS`, `BackupTo` / `VACUUM INTO`, `EXPLAIN QUERY PLAN`), [`primitives/store`](../primitives/store) (`Changeset[T]`, `Tx.AfterCommit`), [`primitives/rawmongo`](../primitives/rawmongo) (`ModelQuery[T]`, `Changeset[T]`) | — | [`mvc/eloquent_mvc.go`](../mvc/eloquent_mvc.go), [`mvc/sqlite_mvc.go`](../mvc/sqlite_mvc.go), [`mvc/hybrid_data_outbox_mvc.go`](../mvc/hybrid_data_outbox_mvc.go) (`HybridOutboxManager`), [`mvc/packs/data`](../mvc/packs/data) |
+| **7. Starter Auth, Sanctum SPA/PAT, FAPI 2.0 OAuth2/OIDC (`DPoP`/PAR/Device/DCR) & Admin** | [`primitives/auth`](../primitives/auth) (`OAuth2Server` RFC 9700 + PKCE `S256`, RFC 9449 `DPoP` `ES256`/`RS256` + `cnf.jkt` + `DPoP-Nonce`, RFC 9126 PAR, RFC 8628 Device Grant, RFC 7591 DCR) | [`frontend/auth/dpop.js`](../frontend/auth/dpop.js) (`DPoPClient` WebCrypto P-256 + auto `DPoP-Nonce` retry) | [`mvc/auth_sanctum_oauth_admin_mvc.go`](../mvc/auth_sanctum_oauth_admin_mvc.go) (`.Default()` starter auth, Sanctum, `RequireDPoP`, `AdminResourceRegistry`) |
+| **8 & 9. Safe Markdown Mail & Durable Realtime Notifications** | [`primitives/mail`](../primitives/mail) (`MarkdownTemplate`, `SuppressionList`, DSN bounce parser), [`primitives/notify`](../primitives/notify) (`InboxStore`, channel prefs, dedup keys) | — | [`mvc/mail_mvc.go`](../mvc/mail_mvc.go), [`mvc/notify_mvc.go`](../mvc/notify_mvc.go) |
+| **10 & 11. Scientific Computing & Simulation / Calibration** | [`primitives/tensor`](../primitives/tensor) (LU, Cholesky, QR, Jacobi eigen, SVD, special functions), [`primitives/gaussquad`](../primitives/gaussquad) (Brent, adaptive Simpson, cubic spline), [`primitives/sim`](../primitives/sim) (SI units, LHS/Sobol sweeps, Nelder-Mead / Gauss-Newton calibration) | — | [`mvc/scicomp_mvc.go`](../mvc/scicomp_mvc.go), [`mvc/sim_mvc.go`](../mvc/sim_mvc.go) |
+| **12. Double-Entry Accounting, Loan Servicing, NACHA/ISO 20022 Rails & SCRA** | [`primitives/ledger`](../primitives/ledger) (COA, Trial Balance/Balance Sheet/Income Statement, Reg Z APR, CFPB ADB & CARD Act 12 CFR 1026.53, NACHA ACH + ISO 20022 `pain.001`/`camt.053` 3-way reconciliation, SCRA `50 U.S.C. § 3937` 6% cap & usury/anti-pyramiding guardrails) | — | [`mvc/ledger_mvc.go`](../mvc/ledger_mvc.go), [`mvc/packs/commerce/commerce.go`](../mvc/packs/commerce/commerce.go) |
+| **13. `rawgo-unified` Multi-Protocol Server, CPU Fairness & Preemptive Subprocess Pool** | [`primitives/unified`](../primitives/unified) (single-port HTTP/WS/TCP/UDP mux, `CPUExecutionBudget`, `SubprocessExecutionPool` preemptive `os/exec` worker supervision, bounded streaming body readers) | — | [`mvc/unified_mvc.go`](../mvc/unified_mvc.go) (`NewSubprocessPool`, `/_rawgo/unified/subprocess-pools`), [`mvc/cluster_mvc.go`](../mvc/cluster_mvc.go) |
+
+---
+
+## 2. Public Usage Patterns (Standalone Go vs. Composed MVC)
+
+### 2.1 Shared Isomorphic Blade Views, Lossless `int64` / `PortableMoney` & 5-Tier State Authority
+
+Authoritative templates live once under `resources/views/` (e.g., `resources/views/account/overview.blade.html`). Private templates (`*.server.blade.html`, `admin/*`, `emails/*`, `_private/*`, or `views.MarkServerOnly(name, true)`) render on the Go server and are automatically excluded from `/_view/manifest` and rejected with `403 Forbidden` on `/_view/artifacts`.
+
+```go
+// Standalone Go usage (zero mvc import)
+views := view.NewEngine(nil, nil)
+_ = views.SetRoot("resources/views")
+views.SetDevReload(false) // true in development for live SHA-256 revision reload
+
+state := map[string]any{
+    "user":      map[string]any{"name": "Ada", "profile": map[string]any{"bio": "Systems Engineer"}},
+    "ledgerSeq": int64(9007199254740993), // > Number.MAX_SAFE_INTEGER; preserved as BigInt in JS
+    "balance":   view.NewPortableMoney(125099, "USD", 2),
+}
+htmlOut, err := views.RenderBladeFragment("account/overview", state)
+wireJSON, err := view.EncodePortableState(state) // emits {"$rawgo_type":"int64",...} & {"$rawgo_type":"money",...}
+```
+
+```js
+// Vanilla Browser ESM hydration (zero eval / new Function)
+import {
+  hydrateIsomorphicView,
+  revivePortableState,
+  StatePrecedenceCoordinator,
+} from '/reactive/isomorphic/hydrateBladeView.js';
+
+const revived = revivePortableState(rawWireJson); // ledgerSeq -> 9007199254740993n, balance -> PortableMoney
+const handle = hydrateIsomorphicView({
+  root: document.getElementById('account-root'),
+  artifact,
+  initialState: revived,
+  expectedRevision: manifest.views['account/overview'].revision,
+});
+```
+
+**5-Tier State Precedence Contract** ([`StatePrecedence.js`](../frontend/reactive/isomorphic/StatePrecedence.js) & [`LiveReactiveAdapter.js`](../frontend/live/reactive/LiveReactiveAdapter.js)):
+1. **Tier A (Authoritative Server State)**: Monotonic `serverRevision`; stale out-of-order pushes (`rev <= serverRevision`) are rejected without clobbering active drafts.
+2. **Tier B (Ephemeral Browser UI State)**: Local tabs/drawers/focus (`ui.*`) stay isolated on the tab and never shadow Tier A business fields.
+3. **Tier C (Uncommitted User Drafts)**: Active form edits (`draft.*`) survive stale server pushes and `409 VERSION_CONFLICT` responses so users can reconcile without losing keystrokes; `BroadcastChannel` (`CrossTabBus` / `LiveTabCoordinator`) syncs within the same browser profile only.
+4. **Tier D (Persisted Browser Cache / SDSPA NavCache)**: Keyed by `${sessionEpoch}|${layout}|${url}` and `source_revision`; invalidated automatically on template revision drift or logout/revocation.
+5. **Tier E (Derived / Optimistic Overlay)**: Rolled back cleanly on `409 Conflict` or transport rejection while promoting authoritative conflict metadata into Tier A.
+
+### 2.2 Expressive Routing & Overridable Starter Routes
+
+```go
+// Standalone router: register framework/pack defaults with .Default() so consumer routes win cleanly
+rt := router.New(router.Options{})
+rt.Post("/auth/login", defaultLoginHandler).Name("auth.login").Default()
+rt.Post("/auth/login", customAppLoginHandler).Name("auth.login") // replaces default cleanly without conflict
+
+// Composed MVC fluent routing + signed URLs + model binding
+api := app.Routes().Prefix("/api/v1").Middleware("auth")
+api.Get("/loans/:id", showLoanHandler).Where("id", `^[a-zA-Z0-9_-]+$`).Name("loans.show")
+signedURL, _ := app.TemporarySignedRouteURL("loans.show", 15*time.Minute, map[string]string{"id": "ln_1"}, nil)
+```
+
+Inspect all registered routes, names, parameter constraints, middleware chains, and `.Default()` flags via CLI:
+```sh
+cd mvc && go run ./cmd/rawgo route:list --json
+```
+
+### 2.3 Typed Changesets, `AfterCommit`, `EXPLAIN QUERY PLAN` & Hybrid Outbox
+
+```go
+// Typed Changeset validation + transactional AfterCommit hook (never fires on Rollback)
+cs := store.CastChangeset(inputMap, []string{"title", "amount_minor", "status"}).
+    ValidateRequired("title", "status").
+    ValidateNumberMin("amount_minor", 1)
+if !cs.Valid() {
+    return cs.Errors()
+}
+
+err := db.WithTx(ctx, func(tx *store.Tx) error {
+    rec, err := tx.Insert("deals", cs.Changes())
+    if err != nil {
+        return err
+    }
+    tx.AfterCommit(func() {
+        _ = app.PublishCommittedDomainEvent(ctx, "deal.created", rec)
+    })
+    return nil
+})
+
+// Pure-Go SQLite query plan inspection
+planRows, err := sqliteEngine.ExplainQueryPlan("SELECT id, title FROM deals WHERE tenant_id = ? AND status = ?", "t1", "open")
+// -> SEARCH deals USING INDEX idx_deals_tenant_status (tenant_id=? AND status=?)
+```
+
+### 2.4 Single-Port `rawgo-unified` with `CPUExecutionBudget` Fairness
+
+```go
+budget := unified.NewCPUExecutionBudget(unified.CPUBudgetOptions{
+    MaxWorkers:  4,
+    MaxQueue:    16,
+    TaskTimeout: 2 * time.Second,
+})
+defer budget.Close()
+
+// Heavy numerical / Monte-Carlo endpoint sheds overload with 429 Too Many Requests
+// while /healthz, auth, and WebSocket heartbeats remain sub-millisecond on the same port.
+mux.Handle("/api/calibrate", budget.Middleware(http.HandlerFunc(runHeavyCalibration)))
+```
+
+### 2.5 FAPI 2.0 Sender-Constrained `DPoP` (RFC 9449), `PAR` (RFC 9126), Device Flow (RFC 8628) & Vanilla WebCrypto
+
+```go
+// Protect an API route with sender-constrained RFC 9449 DPoP proof + cnf.jkt + DPoP-Nonce enforcement.
+// Tokens with cnf.jkt presented via Authorization: Bearer are rejected with 401 invalid_token.
+app.Router.Get("/api/portfolio", app.RequireDPoP(auth.DPoPResourceOptions{
+    RequiredScopes: []string{"portfolio:read"},
+    RequireNonce:   true,
+})(portfolioHandler))
+```
+
+```js
+// Browser ESM (@rawgo/frontend/auth/dpop): WebCrypto ECDSA P-256 keypair + automatic DPoP-Nonce retry
+import { DPoPClient } from '/_frontend/auth/dpop.js';
+
+const dpop = new DPoPClient({ accessToken });
+const res = await dpop.fetch('/api/portfolio');
+```
+
+### 2.6 Regulated Settlement Rails (`NACHA ACH` + `ISO 20022`) & `SCRA` `6.00%` / Usury Guardrails
+
+```go
+// Encode 94-byte fixed-width NACHA ACH & ISO 20022 pain.001.001.09, then reconcile camt.053.001.08 + R01 returns
+rawACH, err := ledger.EncodeNACHA(achFile)
+painXML, err := ledger.EncodeISO20022Pain001(creditInit)
+stmt, err := ledger.ParseISO20022Camt053(camtXMLBytes)
+reconReport, err := ledger.ReconcileSettlementRun(gl, ledger.SettlementReconciliationRequest{
+    RunID:                "run-2026-11-14",
+    OperatingCashAccount: "asset:operating_cash",
+    CashInTransitAccount: "asset:cash_in_transit",
+    Servicer:             servicer,
+    PendingItems:         pending,
+    Statement:            stmt,
+    ACHReturns:           returns,
+})
+
+// Apply SCRA (50 U.S.C. § 3937) 6.00% active-duty cap with retroactive excess interest forgiveness (never deferred)
+scraRes, err := servicer.ApplySCRAProtection(gl, "LN-1001", ledger.SCRAApplicationRequest{
+    ActiveDutyStartDate: ordersStart,
+    ActiveDutyEndDate:   ordersEnd,
+    OrdersReceivedDate:  noticeDate,
+    IsMortgage:          false,
+})
+```
+
+### 2.7 Pure-Go SQLite `v0.5.0`: `ANALYZE` (`sqlite_stat1`), `GENERATED ALWAYS AS` & Online `BackupTo` / `VACUUM INTO`
+
+```sql
+CREATE TABLE settlements (
+    id INTEGER PRIMARY KEY,
+    status TEXT NOT NULL,
+    customer_code TEXT NOT NULL,
+    gross_cents INTEGER NOT NULL,
+    fee_cents INTEGER GENERATED ALWAYS AS ((gross_cents * 1) / 100) STORED,
+    net_cents INTEGER GENERATED ALWAYS AS (gross_cents - fee_cents) VIRTUAL
+);
+CREATE INDEX idx_status_low ON settlements(status);
+CREATE INDEX idx_customer_high ON settlements(customer_code);
+CREATE INDEX idx_net_virtual ON settlements(net_cents);
+
+ANALYZE; -- populates sqlite_stat1 so planner selects idx_customer_high over idx_status_low
+VACUUM INTO 'backups/settlements_snapshot.sqlite'; -- consistent single-file snapshot with zero freelist pages
+```
+
+### 2.8 Preemptive Out-of-Process Worker Supervision (`SubprocessExecutionPool`)
+
+```go
+// Explicit lifecycle: NewSubprocessExecutionPool spawns 0 OS processes until Start(ctx).
+// Non-cooperative infinite CPU loops are preemptively terminated (SIGINT -> SIGKILL -> 504) and respawned.
+cfg := unified.DefaultSubprocessPoolConfig(workerBin, "--worker")
+cfg.MaxWorkers = 4
+cfg.TaskTimeout = 500 * time.Millisecond
+pool, err := app.NewSubprocessPool(cfg)
+_ = pool.Start(ctx)
+app.Router.Post("/api/sandbox/eval", pool.Handler("eval"))
+```
+
+---
+
+## 3. Migration Guide (Material Contract Updates)
+
+1. **Starter Auth Routes Use `.Default()` Overridable Registration**:
+   - `mvc.New` mounts starter auth endpoints (`/auth/register`, `/auth/login`, `/auth/logout`, `/auth/mfa`, `/auth/email/verify`, `/auth/forgot-password`, `/auth/reset-password`) with `.Default()`. Applications that register their own `app.Router.Post("/auth/login", ...)` replace the starter handler cleanly instead of panicking or requiring opt-out flags.
+2. **Immutable Copy-On-Write `ModelQuery` Chaining (`mvc/eloquent_mvc.go`, `primitives/rawmongo`)**:
+   - Chaining `base := app.Query("orders").Where("tenant_id", "=", tID)` into `open := base.Where("status", "=", "open")` and `closed := base.Where("status", "=", "closed")` now clones filter/sort/preload slices on write so derived queries never mutate shared base builders.
+3. **Lossless Portable Values (`$rawgo_type`) Across Server↔Browser JSON**:
+   - `view.EncodePortableState` encodes `int64`/`uint64` outside `±(2^53 - 1)` as `{"$rawgo_type":"int64","value":"..."}` and `view.PortableMoney` as `{"$rawgo_type":"money","amount_minor":"...","currency":"...","scale":2}`. Browser consumers should pass hydration payloads through `revivePortableState(raw)` (automatic inside `hydrateIsomorphicView`) to receive native `BigInt` and `PortableMoney` instances.
+4. **OAuth2 Authorization Code Requires PKCE `S256` (RFC 9700)**:
+   - `auth.OAuth2Server` rejects `plain` or missing `code_challenge` on Authorization Code requests by default and revokes the entire token family if a rotated refresh token is replayed. Update OAuth2 clients to send `code_challenge_method=S256`.
+5. **Canonical View Namespace Separation in `BuildViewManifest()`**:
+   - File-backed components (`resources/views/components/stat-card.blade.html`), layouts (`layouts/*`), and partials (`partials/*`) are published in `manifest.views` under their canonical prefixed paths (`"components/stat-card"`, `"layouts/app"`), while `ViewManifestEntry.Components` and `BrowserViewArtifact.Components` list short `<x-...>` names (`["stat-card"]`).
+6. **`sdspa.Engine.Wrap` Tunnel & Stream Passthrough**:
+   - `sdspa.Engine.Wrap` automatically bypasses response buffering for `CONNECT` (RFC 9297 WebTransport), `Upgrade` handshakes (WebSocket), `text/event-stream` SSE, and explicit `http.Flusher.Flush()` calls, while injecting `<meta name="sdspa-epoch">` into buffered `text/html` documents.
+
+---
+
+## 4. Runnable Showcase Applications & Live Conformance Suite
+
+### 4.1 `examples/isomorphic-studio` (Workflows 1 & 2 — Full-Stack Authenticated Studio + Hybrid Data Outbox)
+Exercises shared Blade views (`$user->name`, `$user?->profile?->bio`, `@markdown`, `/_view/manifest`), lossless `int64`/`PortableMoney`, `rawgo-live`, `rawgo-sdspa`, starter/Sanctum/PKCE OAuth2/OIDC auth, permission-scoped `AdminResourceRegistry`, Markdown mail + notification inbox, and SQLite→`rawmongo` transactional outbox + drift `Reconcile` + durable queue recovery.
+```sh
+cd examples/isomorphic-studio
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+```
+
+### 4.2 `examples/enterprise-credit-desk` (Workflows 3 & 4 — Standalone Go + Composed MVC Parity)
+Exercises both [`standalone/desk.go`](../examples/enterprise-credit-desk/standalone/desk.go) (zero `mvc` import) and [`main.go`](../examples/enterprise-credit-desk/main.go) (`mvc.App`) over a single `rawgo-unified` port (HTTP + WebSocket + framed TCP + UDP) with Fixed Mortgage + Reg Z APR, CFPB Average Daily Balance & CARD Act 12 CFR 1026.53 revolving credit, ARM + IO + Balloon schedules, NACHA ACH + ISO 20022 `pain.001`/`camt.053` 3-way reconciliation + `R01` NSF reversal (`GET /desk/settlement`), SCRA `50 U.S.C. § 3937` `6.00%` active-duty cap + usury guardrails, GAAP Trial Balance / Balance Sheet / Income Statement, `gaussquad` spline + Brent Z-spread, `tensor` SVD, and `sim` calibration + LHS sweeps under `CPUExecutionBudget`.
+```sh
+cd examples/enterprise-credit-desk
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run . --demo
+```
+
+### 4.3 Live Server↔Browser Conformance & Failure Evidence
+[`mvc/isomorphic_live_conformance_test.go`](../mvc/isomorphic_live_conformance_test.go) + [`frontend/tools/test-live-server-conformance.mjs`](../frontend/tools/test-live-server-conformance.mjs) start a real `mvc.App` HTTP + WebSocket server backed by pure-Go SQLite and `MVCLiveStore` and prove:
+1. Initial SSR ↔ browser `IsomorphicBladeEngine` normalized DOM equivalence + lossless `9007199254740993` (`int64` / `BigInt`) + `PortableMoney` (`USD 1250.99`) + `@markdown` XSS/URL sanitization + `403` exclusion of `*.server.blade.html` and `admin/*`.
+2. Editing `account/overview.blade.html` once on disk advances SHA-256 `source_revision` simultaneously in Go SSR, `/_view/manifest`, and browser `hydrateIsomorphicView` (`409 RAWGO_VIEW_REVISION_MISMATCH` on stale `?rev=`).
+3. Corrupted SSR markup recovery, preserved DOM node identity on keyed morph, preserved `<input>` focus + `selectionStart`/`selectionEnd` cursor + pre-hydration user typing, and one-time listener attachment + unmount cleanup.
+4. Tiers A–E state precedence (`409 VERSION_CONFLICT` preserves Tier C user draft while updating Tier A to rev 2), same-profile cross-tab sync vs. separate browser profile (`Bob` vs. `Ericson`) isolation, `all_devices` logout session-epoch revocation, and **full server shutdown + restart** proving durable SQLite + `MVCLiveStore` pre-ACK disconnect action retry deduplication (`duplicate_ignored`, `replayed: true`, zero double-apply).
+
+```sh
+node frontend/tools/test-live-server-conformance.mjs --selftest
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v -run "^TestIsomorphicLiveServerBrowserConformance$" .
+cd mvc && RAWGO_SKIP_NODE=1 CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v -run "^TestIsomorphicLiveServerBrowserConformance$" .
+```
+
+---
+
+## 5. Quiescent `-count=3` Matched Benchmarks & Accuracy Bounds
+
+**Environment**: `Darwin 25.6.0 x86_64`, `Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz` (8 cores / 16 threads), `go1.27.4 darwin/amd64`, canonical `CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local`, supplemental `node v26.13.0`. All suites executed sequentially one at a time on quiescent hardware (`-benchtime=100ms -count=3`); values below report the **3-run median**.
+
+### 5.1 Frontend Browser ESM Bundle Sizes (`gzipSync` level 9) & JS Runtime Medians ([`bench-isomorphic-hydration.mjs`](../frontend/tools/bench-isomorphic-hydration.mjs))
+
+| Browser ESM Module | Raw Size | Gzipped (`level=9`) |
+| :--- | ---: | ---: |
+| `IsomorphicBladeEngine.js` | `138,586 B` (`135.34 KiB`) | `26,605 B` (`25.98 KiB`) |
+| `frontend/sdspa/index.js` | `56,479 B` (`55.16 KiB`) | `13,044 B` (`12.74 KiB`) |
+| `MarkdownRenderer.js` | `25,131 B` (`24.54 KiB`) | `6,027 B` (`5.89 KiB`) |
+| `hydrateBladeView.js` | `18,358 B` (`17.93 KiB`) | `4,927 B` (`4.81 KiB`) |
+| `StatePrecedence.js` | `5,586 B` (`5.46 KiB`) | `1,978 B` (`1.93 KiB`) |
+| `PortableValues.js` | `6,853 B` (`6.69 KiB`) | `1,877 B` (`1.83 KiB`) |
+| **Total (All 6 Modules)** | **`250,993 B` (`245.11 KiB`)** | **`54,458 B` (`53.18 KiB`)** |
+
+| JS Isomorphic Benchmark (`n=400..2000` / run, 3-run median) | Throughput (`ops/sec`) | `p50` | `p95` | `p99` |
+| :--- | ---: | ---: | ---: | ---: |
+| `cold_blade_compile_and_render` | `3,240 ops/s` | `284.60 µs` | `499.46 µs` | `630.97 µs` |
+| `warm_blade_cached_render` | `5,843 ops/s` | `163.87 µs` | `262.25 µs` | `368.04 µs` |
+| `markdown_commonmark_sanitized_render` | `11,314 ops/s` | `77.95 µs` | `122.34 µs` | `222.61 µs` |
+| `portable_values_and_state_precedence` | `171,881 ops/s` | `4.23 µs` | `7.52 µs` | `23.61 µs` |
+| `isomorphic_dom_hydration` | `2,034 ops/s` | `439.67 µs` | `735.54 µs` | `893.32 µs` |
+| `reactive_signal_morph_rerender` | `3,458 ops/s` | `262.17 µs` | `439.70 µs` | `553.83 µs` |
+
+### 5.2 Go Server View Compilation, Markdown & Cache Footprint ([`primitives/view/upgrade4_bench_test.go`](../primitives/view/upgrade4_bench_test.go))
+
+| Benchmark (`-count=3` median) | Latency (`ns/op`) | Throughput / Custom Metric | Memory (`B/op`) | Allocs (`allocs/op`) |
+| :--- | ---: | ---: | ---: | ---: |
+| `BenchmarkBladeColdCompileAndRender-16` | `99,431 ns/op` | `10.23 MB/s` | `53,990 B/op` | `402` |
+| `BenchmarkBladeWarmCachedRender-16` | `55,738 ns/op` | `18.25 MB/s` | `39,675 B/op` | `259` |
+| `BenchmarkBladeWarmPreparsedASTRender-16` | `43,000 ns/op` | `23.65 MB/s` (**2.31x** vs. cold) | `26,912 B/op` | `218` |
+| `BenchmarkMarkdownRenderSanitizedUntrusted-16` | `23,822 ns/op` | `36.31 MB/s` | `20,148 B/op` | `211` |
+| `BenchmarkMarkdownRenderSanitizedTrusted-16` | `24,409 ns/op` | `35.44 MB/s` | `17,874 B/op` | `211` |
+| `BenchmarkPortableStateEncodeLossless-16` | `34,876 ns/op` | `22.34 MB/s` | `25,898 B/op` | `445` |
+| `BenchmarkPortableStateRoundTripLossless-16` | `22,645 ns/op` | `12.23 MB/s` | `13,470 B/op` | `226` |
+| `BenchmarkTemplateCacheFootprint100-16` | `74,318 ns/op` | **`14,038 B/tpl` (`1,371 KiB` / 100 tpls)** | `44,708 B/op` | `270` |
+
+### 5.3 ORM vs. Lower-Level SQL/Driver Baselines on Matched 500-Row Dataset (`20`-Row Page)
+
+| Suite & Benchmark (`-count=3` median) | Latency (`ns/op`) | Memory (`B/op`) | Allocs (`allocs/op`) | Engineering Comparison |
+| :--- | ---: | ---: | ---: | :--- |
+| `sqlite`: `IndexedSearchPage20` (`database/sql`) | `201,186 ns/op` | `361,192 B/op` | `3,617` | **2.88x faster**, **2.67x less RAM** than unindexed scan |
+| `sqlite`: `PreparedIndexedSearchPage20` | `213,822 ns/op` | `361,232 B/op` | `3,619` | Prepared B-Tree index range search |
+| `sqlite`: `EngineDirectIndexedPage20` | `205,178 ns/op` | `365,424 B/op` | `3,769` | Direct `sqlite.Engine` parity with `database/sql` |
+| `sqlite`: `UnindexedScanPage20` | `578,657 ns/op` | `964,274 B/op` | `7,413` | Full table `SCAN` baseline |
+| `store`: `LowLevelReadTxPage20` | `35,081 ns/op` | `26,272 B/op` | `170` | Raw `WithReadTx` baseline |
+| `store`: `ORMModelQueryPage20` | `115,203 ns/op` | `73,343 B/op` | `747` | Typed `ModelQuery` hydration (`+80.1 µs` vs. raw map scan) |
+| `store`: `ORMModelQueryWithPreloadPage20` | `222,962 ns/op` | `128,521 B/op` | `1,770` | Batch `IN` eager preload (`2` queries total, zero N+1) |
+| `store`: `ChangesetValidationOnly` | `1,069 ns/op` | `760 B/op` | `8` | Sub-2µs typed casting + constraint validation |
+| `store`: `StagedTxLowLevelUpdate` | `3,220 ns/op` | `1,767 B/op` | `20` | In-tx staged update |
+| `store`: `StagedTxORMChangesetPatch` | `41,111 ns/op` | `25,457 B/op` | `322` | Full `Changeset` + lifecycle hooks + staged write |
+| `store`: `DurableCommitWithAfterCommit` | `78,245,176 ns/op` | `4,353,080 B/op` | `78,187` | Dominated by real macOS APFS `F_FULLFSYNC` WAL flush |
+| `rawmongo`: `DriverFindRawBSONPage20` | `183,760 ns/op` | `70,696 B/op` | `1,007` | Loopback wire TCP `OP_MSG` raw `bson.D` baseline |
+| `rawmongo`: `DriverFindStructDecodePage20` | `220,727 ns/op` | `78,931 B/op` | `1,114` | Loopback wire TCP typed struct decode |
+| `rawmongo`: `ORMModelQueryPage20` | `252,468 ns/op` | `91,241 B/op` | `1,255` | Only **`+14.4%`** over raw struct decode |
+| `rawmongo`: `ORMModelQueryWithEagerRelationsPage20` | `2,666,323 ns/op` | `153,543 B/op` | `2,191` | Batch `$in` relation preload over loopback TCP |
+
+### 5.4 Scientific Computing Factorizations, Accuracy (`err_mach_eps`) & Parallel Scaling ([`primitives/tensor/upgrade10_scicomp_bench_test.go`](../primitives/tensor/upgrade10_scicomp_bench_test.go))
+
+| Benchmark (`-count=3` median) | Latency (`ns/op`) | Relative Residual (`err_mach_eps`) | Memory (`B/op`) | Allocs (`allocs/op`) |
+| :--- | ---: | ---: | ---: | ---: |
+| `PivotedLU_64x64` | `151,378 ns/op` | `24.00 ε` (`~5.3e-15`) | `76,912 B/op` | `146` |
+| `PivotedLU_128x128` | `1,072,793 ns/op` | `56.00 ε` (`~1.2e-14`) | `284,016 B/op` | `274` |
+| `Cholesky_64x64` | `127,640 ns/op` | `16.27 ε` (`~3.6e-15`) | `73,296 B/op` | `139` |
+| `Cholesky_128x128` | `683,224 ns/op` | `28.98 ε` (`~6.4e-15`) | `276,817 B/op` | `267` |
+| `HouseholderQR_64x64` | `770,372 ns/op` | `48.55 ε` (`~1.1e-14`) | `123,424 B/op` | `261` |
+| `HouseholderQR_128x128` | `6,120,432 ns/op` | `86.30 ε` (`~1.9e-14`) | `477,344 B/op` | `517` |
+| `GolubKahanSVD_64x64` | `2,228,345 ns/op` | `803.1 ε` (`~1.8e-13`) | `242,112 B/op` | `512` |
+| `GolubKahanSVD_128x128` | `19,954,364 ns/op` | `2,819 ε` (`~6.3e-13`) | `945,344 B/op` | `1,024` |
+| `BatchLinearSolve_64x64_Sequential` | `161,326 ns/op` | `0.0 max_abs_err` (`< 1e-12`) | `77,103 B/op` | `146` |
+| `BatchLinearSolve_64x64_Parallel` | `47,945 ns/op` | **3.36x speedup** | `77,114 B/op` | `146` |
+| `PrefactoredBatchSolve_128x128_Sequential` | `79,939 ns/op` | `0.0 max_abs_err` (`< 1e-12`) | `6,144 B/op` | `6` |
+| `PrefactoredBatchSolve_128x128_Parallel` | `9,008 ns/op` | **8.87x speedup** | `6,144 B/op` | `6` |
+
+### 5.5 `rawgo-unified` Shared-Port Multiplexing & Saturated `CPUExecutionBudget` Fairness ([`primitives/unified/upgrade13_load_bench_test.go`](../primitives/unified/upgrade13_load_bench_test.go))
+
+| Benchmark (`-count=3` median) | Latency (`ns/op`) | Control-Plane / Tail Metrics | Memory (`B/op`) | Allocs (`allocs/op`) |
+| :--- | ---: | ---: | ---: | ---: |
+| `DirectHTTPServer` (`net/http.Server` baseline) | `80,945 ns/op` | `1.57 MB/s` | `6,935 B/op` | `78` |
+| `UnifiedSharedPortHTTP` (sniffed + routed) | `85,948 ns/op` | `+6.2%` (`+5.0 µs`) vs. direct `net/http` | `8,045 B/op` | `88` |
+| `UnifiedSharedPortWebSocket` | `83,173 ns/op` | `3.05 MB/s` | `5,048 B/op` | `47` |
+| `UnifiedSharedPortCustomFramedTCP` | `19,816 ns/op` | `12.92 MB/s` (**zero-alloc hot path**) | **`0 B/op`** | **`0`** |
+| `UnifiedSharedPortUDP` | `616,984 ns/op` | `0.41 MB/s` | `2,610 B/op` | `42` |
+| `UnifiedCPUBudgetFairness` (`/healthz` while CPU pool saturated) | `106,004 ns/op` | **`p50=88.72 µs`, `p95=225.8 µs`, `p99=360.7 µs`**, `2,658` `429` sheds | `25,186 B/op` | `266` |
+
+### 5.6 Increment 3 Capability Benchmarks: FAPI 2.0 `DPoP`, NACHA / ISO 20022 Rails, `sqlite v0.5.0` `ANALYZE` & `SubprocessExecutionPool`
+
+| Suite & Benchmark (`-count=3` median) | Latency (`ns/op`) | Throughput / Engineering Comparison | Memory (`B/op`) | Allocs (`allocs/op`) |
+| :--- | ---: | :--- | ---: | ---: |
+| `auth`: `ComputeJWKThumbprintSHA256-16` | `1,665 ns/op` | RFC 7638 canonical JWK SHA-256 thumbprint (`cnf.jkt`); `frontend/auth/dpop.js`: `12.36 KiB` raw / **`3.70 KiB` gzipped** | `416 B/op` | `7` |
+| `auth`: `VerifyDPoPProofES256-16` | `83,982 ns/op` | Full RFC 9449 P-256 ECDSA + JWK `jkt` + `htm`/`htu`/`iat`/`ath` + HMAC `DPoP-Nonce` | `5,683 B/op` | `81` |
+| `ledger`: `EncodeParseNACHA100Entries-16` | `66,075 ns/op` | 100-entry 94-byte fixed-width NACHA ACH encode + ABA mod-10 + EntryHash parse | `61,469 B/op` | `329` |
+| `ledger`: `ReconcileCamt053Statement100-16` | `7,474,486 ns/op` | 100-entry ledger seed + ISO 20022 `camt.053.001.08` XML parse + 3-way reconciliation | `2,678,374 B/op` | `45,742` |
+| `sqlite v0.5.0`: `V050QueryBeforeAnalyze-16` | `5,192,245 ns/op` | Uninformed planner chooses first low-selectivity `idx_status_low` (`500` rows/val) | `9,430,249 B/op` | `58,383` |
+| `sqlite v0.5.0`: `V050QueryAfterAnalyze-16` | `93,403 ns/op` | `sqlite_stat1` chooses `idx_customer_high`: **`55.59x` faster, `122.0x` less RAM, `57.86x` fewer allocs** | `77,312 B/op` | `1,009` |
+| `unified`: `SubprocessWarmWorkerRoundTrip-16` | `18,284 ns/op` | `14.00 MB/s` warm `"RWKP"` `stdio` OS process round-trip (**`1` alloc = `128 B` response slice**) | `128 B/op` | `1` |
+
+---
+
+## 6. Supported Contracts, Explicit Scope Disclosures & Remaining Boundaries
+
+1. **Pure-Go SQLite (`primitives/sqlite` `v0.5.0`)**:
+   - Implements SQLite file format v3 (`readVersion=1/2, writeVersion=1/2`), B-Tree tables/indexes, `WITHOUT ROWID`, `ANALYZE` (`sqlite_stat1` cost-based index selection), `GENERATED ALWAYS AS (<expr>) [VIRTUAL | STORED]` computed columns (with secondary indexes), online hot snapshots (`Engine.BackupTo` & `VACUUM INTO 'path'`), JSON scalar/aggregate/TVF functions (`json_each`, `json_tree`), `FTS5`, Guttman `R-Tree` shadow tables, `EXPLAIN QUERY PLAN`, rollback journals, and `<db>-wal` Write-Ahead Logging (verified bidirectionally against `/usr/bin/sqlite3` `v3.51.0` `PRAGMA integrity_check == "ok"`). Does not implement C-SQLite cross-process `-shm` `mmap` wal-index shared memory or multi-node distributed consensus over external SQLite files.
+2. **Hybrid SQL + Document Consistency (`mvc/hybrid_data_outbox_mvc.go`)**:
+   - Uses single-primary transactional durability in SQLite (`HybridOutboxManager`) paired with idempotent `rawmongo` projection workers and deterministic drift `Reconcile()`, rather than cross-engine two-phase commit (2PC) across independent SQL and MongoDB servers.
+3. **OAuth2 / OIDC & FAPI 2.0 Security Profile (`primitives/auth`, `frontend/auth/dpop.js`)**:
+   - Implements RFC 6749 / RFC 9700 Authorization Code + mandatory PKCE (`S256`), RFC 9449 `DPoP` sender-constrained tokens (`cnf.jkt` SHA-256 thumbprint, `ES256`/`RS256` `dpop+jwt`, `DPoP-Nonce` challenge/retry, `Bearer` downgrade rejection, and vanilla WebCrypto `DPoPClient`), RFC 9126 Pushed Authorization Requests (`PAR`), RFC 8628 Device Authorization Grant, RFC 7591 Dynamic Client Registration (`DCR`), Refresh Token rotation with replay family revocation, Client Credentials, RFC 7009 Revocation, RFC 7662 Introspection, and OIDC `id_token` / `UserInfo` / Discovery / JWKS. Hardware HSM / PKCS#11 key custody, mutual-TLS (`RFC 8705`) X.509 certificate-bound tokens at external TLS terminators, and OpenID CIBA remain outside in-repo scope.
+4. **Financial Accounting, Settlement Formats & Regulatory Guardrails (`primitives/ledger`)**:
+   - Implements deterministic minor-unit (`int64`) double-entry accounting, GAAP Trial Balance / Balance Sheet / Income Statement, Appendix J Regulation Z actuarial APR solver, CFPB Average Daily Balance & CARD Act `12 CFR § 1026.53` revolving credit, 94-byte NACHA ACH (`PPD`/`CCD`/`WEB` + `R01`..`R29` returns), ISO 20022 `pain.001.001.09` & `camt.053.001.08` 3-way reconciliation (`ReconcileSettlementRun`), SCRA `50 U.S.C. § 3937` `6.00%` active-duty interest/fee cap with retroactive forgiveness, and configurable usury / anti-pyramiding late-fee validation (`ValidateLoanRegulatoryCaps`). Live bank SFTP/FedLine/SWIFT/FedNow network connectivity and jurisdiction-specific legal counsel sign-off remain operational responsibilities of the deploying institution.
+5. **In-Process `CPUExecutionBudget` & Preemptive `SubprocessExecutionPool` (`primitives/unified`)**:
+   - `CPUExecutionBudget` bounds cooperative goroutine pools in-process, while `SubprocessExecutionPool` supervises isolated OS child processes over bounded `"RWKP"` `stdio` frames with secret-stripped environments and preemptive `os.Interrupt` → `SIGKILL` wall-clock termination (`504`) + automatic worker replacement. Kernel-specific container sandboxing (e.g., Linux `cgroup v2` memory/CPU controllers, `seccomp-bpf`, or user/mount namespaces) remains outside portable stdlib `os/exec` supervision.
+6. **Measurement Uncertainty**:
+   - Loopback benchmarks exclude WAN RTT and TLS handshake setup; durable `store` commits reflect macOS APFS `fsync` latency on the host NVMe controller (`~76–81 ms`), which varies across Linux `ext4`/`xfs` and enterprise battery-backed NVMe drives.

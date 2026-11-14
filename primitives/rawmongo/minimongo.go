@@ -551,9 +551,203 @@ func (s *MiniMongoServer) handleCommand(cmd D, authenticated *bool, convs map[in
 	case "aggregate":
 		return s.handleAggregateLocked(dbName, cmd)
 
+	case "explain":
+		return s.handleExplainLocked(dbName, cmd)
+
 	default:
 		return s.okReply(D{})
 	}
+}
+
+func (s *MiniMongoServer) handleExplainLocked(dbName string, cmd D) D {
+	innerD, ok := toD(cmd[0].Value)
+	if !ok || len(innerD) == 0 {
+		return s.errReply(2, "BadValue", "explain requires a command document")
+	}
+	innerCmd := strings.ToLower(innerD[0].Key)
+	collName := fmt.Sprint(innerD[0].Value)
+	mc := s.ensureCollLocked(dbName, collName)
+	ns := dbName + "." + collName
+
+	var filterD D
+	var hintVal any
+	limit := 0
+	skip := 0
+
+	switch innerCmd {
+	case "find":
+		filterD, _ = toD(lookupOrNil(innerD, "filter"))
+		hintVal = lookupOrNil(innerD, "hint")
+		limit = int(toInt64(lookupOrNil(innerD, "limit")))
+		skip = int(toInt64(lookupOrNil(innerD, "skip")))
+	case "count":
+		filterD, _ = toD(lookupOrNil(innerD, "query"))
+		hintVal = lookupOrNil(innerD, "hint")
+	case "distinct":
+		filterD, _ = toD(lookupOrNil(innerD, "query"))
+	case "aggregate":
+		stages := toSliceD(lookupOrNil(innerD, "pipeline"))
+		hintVal = lookupOrNil(innerD, "hint")
+		if len(stages) > 0 && len(stages[0]) > 0 && stages[0][0].Key == "$match" {
+			filterD, _ = toD(stages[0][0].Value)
+		}
+	default:
+		return s.errReply(2, "BadValue", fmt.Sprintf("explain unsupported for command %q", innerCmd))
+	}
+
+	// Select index if hint or filter prefix matches _id or a secondary index on mc.
+	selectedStage := "COLLSCAN"
+	selectedIdxName := ""
+	var selectedKeyPattern D
+
+	filterFields := extractExplainFilterFields(filterD)
+
+	if hintVal != nil {
+		if hStr, isStr := hintVal.(string); isStr && hStr != "" {
+			if hStr == "_id_" {
+				selectedStage = "IXSCAN"
+				selectedIdxName = "_id_"
+				selectedKeyPattern = D{{Key: "_id", Value: int32(1)}}
+			} else {
+				for _, idx := range mc.indexes {
+					if idx.Name == hStr {
+						selectedStage = "IXSCAN"
+						selectedIdxName = idx.Name
+						selectedKeyPattern = cloneDocD(idx.Keys)
+						break
+					}
+				}
+			}
+		} else if hDoc, isDoc := toD(hintVal); isDoc && len(hDoc) > 0 {
+			for _, idx := range mc.indexes {
+				if len(idx.Keys) == len(hDoc) && idx.Keys[0].Key == hDoc[0].Key {
+					selectedStage = "IXSCAN"
+					selectedIdxName = idx.Name
+					selectedKeyPattern = cloneDocD(idx.Keys)
+					break
+				}
+			}
+		}
+	}
+
+	if selectedIdxName == "" && len(filterFields) > 0 {
+		if filterFields["_id"] && len(filterD) == 1 {
+			selectedStage = "IDHACK"
+			selectedIdxName = "_id_"
+			selectedKeyPattern = D{{Key: "_id", Value: int32(1)}}
+		} else if filterFields["_id"] {
+			selectedStage = "IXSCAN"
+			selectedIdxName = "_id_"
+			selectedKeyPattern = D{{Key: "_id", Value: int32(1)}}
+		} else {
+			bestPrefixLen := 0
+			for _, idx := range mc.indexes {
+				if len(idx.Keys) == 0 {
+					continue
+				}
+				prefixLen := 0
+				for _, k := range idx.Keys {
+					if filterFields[k.Key] {
+						prefixLen++
+					} else {
+						break
+					}
+				}
+				if prefixLen > bestPrefixLen {
+					bestPrefixLen = prefixLen
+					selectedStage = "IXSCAN"
+					selectedIdxName = idx.Name
+					selectedKeyPattern = cloneDocD(idx.Keys)
+				}
+			}
+		}
+	}
+
+	var matched int64
+	for _, doc := range mc.docs {
+		if matchFilterDoc(doc, filterD) {
+			matched++
+		}
+	}
+	nReturned := matched
+	if skip > 0 {
+		if int64(skip) >= nReturned {
+			nReturned = 0
+		} else {
+			nReturned -= int64(skip)
+		}
+	}
+	if limit > 0 && int64(limit) < nReturned {
+		nReturned = int64(limit)
+	}
+
+	var totalKeysExamined, totalDocsExamined int64
+	var winningPlan D
+	if selectedStage == "COLLSCAN" {
+		totalKeysExamined = 0
+		totalDocsExamined = int64(len(mc.docs))
+		winningPlan = D{
+			{Key: "stage", Value: "COLLSCAN"},
+			{Key: "filter", Value: filterD},
+			{Key: "direction", Value: "forward"},
+		}
+	} else if selectedStage == "IDHACK" {
+		totalKeysExamined = matched
+		totalDocsExamined = matched
+		winningPlan = D{
+			{Key: "stage", Value: "IDHACK"},
+			{Key: "indexName", Value: "_id_"},
+			{Key: "keyPattern", Value: selectedKeyPattern},
+		}
+	} else {
+		totalKeysExamined = matched
+		totalDocsExamined = matched
+		winningPlan = D{
+			{Key: "stage", Value: "FETCH"},
+			{Key: "inputStage", Value: D{
+				{Key: "stage", Value: "IXSCAN"},
+				{Key: "indexName", Value: selectedIdxName},
+				{Key: "keyPattern", Value: selectedKeyPattern},
+				{Key: "direction", Value: "forward"},
+			}},
+		}
+	}
+
+	return s.okReply(D{
+		{Key: "queryPlanner", Value: D{
+			{Key: "namespace", Value: ns},
+			{Key: "indexFilterSet", Value: false},
+			{Key: "parsedQuery", Value: filterD},
+			{Key: "winningPlan", Value: winningPlan},
+			{Key: "rejectedPlans", Value: A{}},
+		}},
+		{Key: "executionStats", Value: D{
+			{Key: "executionSuccess", Value: true},
+			{Key: "nReturned", Value: nReturned},
+			{Key: "executionTimeMillis", Value: int64(0)},
+			{Key: "totalKeysExamined", Value: totalKeysExamined},
+			{Key: "totalDocsExamined", Value: totalDocsExamined},
+		}},
+	})
+}
+
+func extractExplainFilterFields(filterD D) map[string]bool {
+	out := make(map[string]bool)
+	for _, el := range filterD {
+		if el.Key == "$and" {
+			for _, sub := range toSliceD(el.Value) {
+				for k := range extractExplainFilterFields(sub) {
+					out[k] = true
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(el.Key, "$") {
+			continue
+		}
+		out[el.Key] = true
+	}
+	return out
 }
 
 func (s *MiniMongoServer) handleSASLStartLocked(cmd D, authenticated *bool, convs map[int32]*miniSASLConv, nextConvID *int32) D {

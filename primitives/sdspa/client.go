@@ -182,7 +182,10 @@ const ClientJS = `(() => {
     }, 35);
   };
 
-  // Bounded LRU cache management
+  // Bounded LRU cache management (permission- & layout-scoped)
+  const buildCacheKey = (u) =>
+    (currentSessionEpoch || 'unknown') + '|' + (getActiveLayout() || 'default') + '|' + u.pathname + u.search;
+
   const evictCacheEntry = (key) => {
     const existing = navCache.get(key);
     if (existing) {
@@ -191,9 +194,43 @@ const ClientJS = `(() => {
     }
   };
 
+  // Cross-subsystem teardown hook (Live & UniversalView) skipping permanent subtrees
+  const teardownReplacedSubtree = (rootEl) => {
+    if (!rootEl || isPermanentElement(rootEl)) return;
+    const permPlaceholders = [];
+    if (typeof rootEl.querySelectorAll === 'function') {
+      const perms = Array.from(rootEl.querySelectorAll('[data-sdspa-permanent],[data-rn-permanent],[raw\\:permanent],[wire\\:permanent]'));
+      for (const permEl of perms) {
+        if (permEl.parentNode && !permEl.parentNode.closest?.('[data-sdspa-permanent],[data-rn-permanent],[raw\\:permanent],[wire\\:permanent]')) {
+          const marker = document.createComment('sdspa-perm-guard');
+          permEl.parentNode.replaceChild(marker, permEl);
+          permPlaceholders.push({ marker, permEl });
+        }
+      }
+    }
+    try {
+      window.RawGoLive?.unmountSubtree?.(rootEl);
+    } catch (_) {}
+    try {
+      window.RawGoUniversalView?.disposeSubtree?.(rootEl);
+    } catch (_) {}
+    for (let i = permPlaceholders.length - 1; i >= 0; i--) {
+      const { marker, permEl } = permPlaceholders[i];
+      if (marker.parentNode) {
+        marker.parentNode.replaceChild(permEl, marker);
+      }
+    }
+  };
+
   const clearNavigationCache = () => {
     navCache.clear();
     navCacheBytes = 0;
+    inflightGets.clear();
+    for (const [, viewEl] of keepAliveCache.entries()) {
+      teardownReplacedSubtree(viewEl);
+      try { viewEl?.remove?.(); } catch (_) {}
+    }
+    keepAliveCache.clear();
   };
 
   const storeNavigationCache = (key, entry) => {
@@ -668,12 +705,14 @@ const ClientJS = `(() => {
       viewEl.classList.add('sdspa-keep-alive-inactive');
       viewEl.setAttribute('aria-hidden', 'true');
       viewEl.setAttribute('inert', '');
+      viewEl.remove();
       keepAliveCache.delete(key);
       while (keepAliveCache.size >= MAX_KEEP_ALIVE_VIEWS) {
         const oldestKey = keepAliveCache.keys().next().value;
         if (!oldestKey) break;
         const evicted = keepAliveCache.get(oldestKey);
         keepAliveCache.delete(oldestKey);
+        teardownReplacedSubtree(evicted);
         evicted?.remove?.();
       }
       keepAliveCache.set(key, viewEl);
@@ -784,8 +823,12 @@ const ClientJS = `(() => {
           targetEl = findOutletElement(document, meta.retarget) || document.getElementById(meta.retarget);
         }
         if (targetEl) {
+          const swapMode = meta.reswap || options.swap || 'morph';
+          if (swapMode !== 'append' && swapMode !== 'prepend' && swapMode !== 'none') {
+            teardownReplacedSubtree(targetEl);
+          }
           const incomingTarget = findOutletElement(incomingDoc, meta.retarget) || incomingDoc.body;
-          applyRegionSwap(targetEl, incomingTarget, meta.reswap || options.swap || 'morph', preserveActiveInput);
+          applyRegionSwap(targetEl, incomingTarget, swapMode, preserveActiveInput);
           primaryUpdatedScope = targetEl;
         }
       } else {
@@ -800,9 +843,13 @@ const ClientJS = `(() => {
             const curOutlet = findOutletElement(document, name);
             if (!curOutlet) continue;
             stashKeepAliveViews(curOutlet);
+            const swapMode = meta.reswap || options.swap || 'morph';
+            if (swapMode !== 'append' && swapMode !== 'prepend' && swapMode !== 'none') {
+              teardownReplacedSubtree(curOutlet);
+            }
             // Strip any <script src> inside incoming outlet that executePageScripts manages
             incOutlet.querySelectorAll('script[src]').forEach((s) => s.remove());
-            applyRegionSwap(curOutlet, incOutlet, meta.reswap || options.swap || 'morph', preserveActiveInput);
+            applyRegionSwap(curOutlet, incOutlet, swapMode, preserveActiveInput);
             restoreKeepAliveViews(curOutlet);
             if (!primaryUpdatedScope || name === 'main') primaryUpdatedScope = curOutlet;
             swappedAnyOutlet = true;
@@ -810,8 +857,11 @@ const ClientJS = `(() => {
         }
 
         if (!swappedAnyOutlet && incomingDoc.body && document.body) {
+          stashKeepAliveViews(document.body);
+          teardownReplacedSubtree(document.body);
           incomingDoc.body.querySelectorAll('script[src]').forEach((s) => s.remove());
           morphElement(document.body, incomingDoc.body, preserveActiveInput);
+          restoreKeepAliveViews(document.body);
           primaryUpdatedScope = document.body;
         }
       }
@@ -1003,11 +1053,21 @@ const ClientJS = `(() => {
   };
 
   const inspectSessionEpoch = (resp) => {
-    const epoch = resp?.headers?.get('X-RawGo-SPA-Epoch') || '';
-    if (epoch && currentSessionEpoch && epoch !== currentSessionEpoch) {
+    if (!resp) return;
+    if (resp.status === 401 || resp.status === 403) {
+      if (resp.status === 401 && resp.headers?.get?.('X-RawGo-SPA-Epoch') == null) {
+        currentSessionEpoch = '';
+      }
       clearNavigationCache();
     }
-    if (epoch) currentSessionEpoch = epoch;
+    const rawEpoch = resp.headers?.get?.('X-RawGo-SPA-Epoch');
+    if (rawEpoch !== null && rawEpoch !== undefined) {
+      const epoch = rawEpoch.trim();
+      if (epoch !== currentSessionEpoch) {
+        currentSessionEpoch = epoch;
+        clearNavigationCache();
+      }
+    }
   };
 
   // Intent & viewport prefetching (respects Save-Data, 2g, mutating-route exclusions, and Cache-Control: no-store)
@@ -1034,11 +1094,12 @@ const ClientJS = `(() => {
   const prefetch = async (rawUrl, el = null) => {
     const u = canPrefetch(rawUrl, el);
     if (!u) return null;
-    const key = u.pathname + u.search;
+    const key = buildCacheKey(u);
     const hit = getCachedNavigation(key);
     if (hit) return hit;
     if (inflightGets.has(key)) return inflightGets.get(key);
 
+    const reqEpoch = currentSessionEpoch;
     const p = fetch(u.href, {
       method: 'GET',
       headers: buildRequestHeaders({}, true),
@@ -1068,7 +1129,11 @@ const ClientJS = `(() => {
         bytes: html.length * 2,
         expiresAt: Date.now() + ttl
       };
-      storeNavigationCache(key, entry);
+      if (reqEpoch !== currentSessionEpoch) {
+        storeNavigationCache(buildCacheKey(resolved), entry);
+      } else {
+        storeNavigationCache(key, entry);
+      }
       return entry;
     }).catch(() => {
       inflightGets.delete(key);
@@ -1142,7 +1207,7 @@ const ClientJS = `(() => {
         clearNavigationCache();
       }
 
-      const cacheKey = safeAny.pathname + safeAny.search;
+      const cacheKey = buildCacheKey(safeAny);
       if (method === 'GET' && !options.bypassCache && (!options.outlets || options.outlets.length === 0)) {
         let cached = getCachedNavigation(cacheKey);
         if (!cached && inflightGets.has(cacheKey)) {
@@ -1231,7 +1296,7 @@ const ClientJS = `(() => {
       if (method === 'GET' && isResponseCacheable(resp) && (!options.outlets || options.outlets.length === 0)) {
         const ttl = parseCacheTTL(resp);
         if (ttl > 0) {
-          storeNavigationCache(resolved.pathname + resolved.search, {
+          storeNavigationCache(buildCacheKey(resolved), {
             html,
             finalUrl: resolved.pathname + resolved.search,
             title,
@@ -1659,7 +1724,9 @@ const ClientJS = `(() => {
           clearNavigationCache();
         } else {
           for (const k of Array.from(navCache.keys())) {
-            if (k === prefix || k.startsWith(prefix)) evictCacheEntry(k);
+            const sep = k.lastIndexOf('|');
+            const kPath = sep >= 0 ? k.slice(sep + 1) : k;
+            if (k === prefix || kPath === prefix || kPath.startsWith(prefix)) evictCacheEntry(k);
           }
         }
         if (msg.revalidate && prefix && (window.location.pathname + window.location.search).startsWith(prefix)) {
@@ -1759,8 +1826,10 @@ const ClientJS = `(() => {
       return {
         version: bootVersion,
         versionDrifted,
+        sessionEpoch: currentSessionEpoch,
         navigations: navigationsCount,
         cacheEntries: navCache.size,
+        cacheKeys: Array.from(navCache.keys()),
         cacheBytes: navCacheBytes,
         keepAliveViews: keepAliveCache.size,
         loadedScripts: loadedScripts.size,

@@ -93,6 +93,18 @@ const (
 	StatusAmbiguousPostData DeliveryStatus = "ambiguous_post_data"
 	// StatusCancelled indicates the queued message was explicitly cancelled before transmission.
 	StatusCancelled DeliveryStatus = "cancelled"
+	// StatusBounced indicates an asynchronous RFC 3464 DSN or MTA bounce was reconciled after relay acceptance.
+	StatusBounced DeliveryStatus = "bounced"
+	// StatusComplained indicates an asynchronous ARF feedback-loop or abuse complaint was reconciled after relay acceptance.
+	StatusComplained DeliveryStatus = "complained"
+)
+
+// Direction specifies the text layout direction of an email ("ltr" or "rtl").
+type Direction string
+
+const (
+	DirectionLTR Direction = "ltr"
+	DirectionRTL Direction = "rtl"
 )
 
 // FailureClassification categorizes SMTP and transport errors for retry decisions.
@@ -141,6 +153,8 @@ type Message struct {
 	References          []string
 	Date                time.Time
 	Priority            Priority
+	Locale              string    // Optional BCP 47 locale tag (e.g., "en", "ar"); emitted as Content-Language header
+	Direction           Direction // Optional text direction ("ltr" or "rtl")
 	TextBody            string
 	HTMLBody            string
 	AutoGenerateText    bool // Automatically synthesize TextBody from HTMLBody if TextBody is empty
@@ -251,8 +265,13 @@ func (m *Message) Validate() (string, []string, error) {
 			return "", nil, err
 		}
 	}
-	if err := rejectCRLF(m.Subject, m.ReplyTo, m.MessageID, m.InReplyTo, m.UnsubscribeURL, m.UnsubscribeEmail); err != nil {
+	if err := rejectCRLF(m.Subject, m.ReplyTo, m.MessageID, m.InReplyTo, m.UnsubscribeURL, m.UnsubscribeEmail, m.Locale); err != nil {
 		return "", nil, err
+	}
+	if trimmedLocale := strings.TrimSpace(m.Locale); trimmedLocale != "" {
+		if strings.ContainsAny(trimmedLocale, ":\t") {
+			return "", nil, fmt.Errorf("%w: invalid locale %q", ErrInvalidMessage, m.Locale)
+		}
 	}
 	if m.ReplyTo != "" {
 		if _, err := parseCleanAddr(m.ReplyTo); err != nil {
@@ -620,11 +639,33 @@ func (m *Message) WriteTo(w io.Writer) (int64, error) {
 	}
 	switch m.Priority {
 	case PriorityHigh:
-		_ = writeHeader("X-Priority", "1 (Highest)")
-		_ = writeHeader("Importance", "High")
+		if err := writeHeader("X-Priority", "1 (Highest)"); err != nil {
+			return cw.n, err
+		}
+		if err := writeHeader("Importance", "High"); err != nil {
+			return cw.n, err
+		}
 	case PriorityLow:
-		_ = writeHeader("X-Priority", "5 (Lowest)")
-		_ = writeHeader("Importance", "Low")
+		if err := writeHeader("X-Priority", "5 (Lowest)"); err != nil {
+			return cw.n, err
+		}
+		if err := writeHeader("Importance", "Low"); err != nil {
+			return cw.n, err
+		}
+	}
+	if trimmedLocale := strings.TrimSpace(m.Locale); trimmedLocale != "" {
+		hasContentLang := false
+		for k := range m.Headers {
+			if strings.EqualFold(strings.TrimSpace(k), "Content-Language") {
+				hasContentLang = true
+				break
+			}
+		}
+		if !hasContentLang {
+			if err := writeHeader("Content-Language", trimmedLocale); err != nil {
+				return cw.n, err
+			}
+		}
 	}
 	if m.UnsubscribeURL != "" || m.UnsubscribeEmail != "" {
 		var parts []string
@@ -672,35 +713,41 @@ func (m *Message) WriteTo(w io.Writer) (int64, error) {
 		if err := writeHeader("Content-Type", fmt.Sprintf("multipart/mixed; boundary=%q", mixedBoundary)); err != nil {
 			return cw.n, err
 		}
-		_, _ = io.WriteString(cw, "\r\n")
-		_, _ = fmt.Fprintf(cw, "--%s\r\n", mixedBoundary)
+		if _, err := fmt.Fprintf(cw, "\r\n--%s\r\n", mixedBoundary); err != nil {
+			return cw.n, err
+		}
 	}
 
 	if hasInline {
 		if err := writeHeader("Content-Type", fmt.Sprintf("multipart/related; boundary=%q", relBoundary)); err != nil {
 			return cw.n, err
 		}
-		_, _ = io.WriteString(cw, "\r\n")
-		_, _ = fmt.Fprintf(cw, "--%s\r\n", relBoundary)
+		if _, err := fmt.Fprintf(cw, "\r\n--%s\r\n", relBoundary); err != nil {
+			return cw.n, err
+		}
 	}
 
 	if textBody != "" && m.HTMLBody != "" {
 		if err := writeHeader("Content-Type", fmt.Sprintf("multipart/alternative; boundary=%q", altBoundary)); err != nil {
 			return cw.n, err
 		}
-		_, _ = io.WriteString(cw, "\r\n")
-
-		_, _ = fmt.Fprintf(cw, "--%s\r\n", altBoundary)
+		if _, err := fmt.Fprintf(cw, "\r\n--%s\r\n", altBoundary); err != nil {
+			return cw.n, err
+		}
 		if err := writeTextPart(cw, "text/plain", textBody); err != nil {
 			return cw.n, err
 		}
 
-		_, _ = fmt.Fprintf(cw, "--%s\r\n", altBoundary)
+		if _, err := fmt.Fprintf(cw, "--%s\r\n", altBoundary); err != nil {
+			return cw.n, err
+		}
 		if err := writeTextPart(cw, "text/html", m.HTMLBody); err != nil {
 			return cw.n, err
 		}
 
-		_, _ = fmt.Fprintf(cw, "--%s--\r\n", altBoundary)
+		if _, err := fmt.Fprintf(cw, "--%s--\r\n", altBoundary); err != nil {
+			return cw.n, err
+		}
 	} else if m.HTMLBody != "" {
 		if err := writeTextPart(cw, "text/html", m.HTMLBody); err != nil {
 			return cw.n, err
@@ -725,11 +772,13 @@ func (m *Message) WriteTo(w io.Writer) (int64, error) {
 			if cid == "" {
 				cid = cleanName + "@rawgo.local"
 			}
-			_, _ = fmt.Fprintf(cw, "--%s\r\n", relBoundary)
-			_, _ = fmt.Fprintf(cw, "Content-Type: %s; name=%q\r\n", ct, cleanName)
-			_, _ = fmt.Fprintf(cw, "Content-Disposition: inline; filename=%q\r\n", cleanName)
-			_, _ = fmt.Fprintf(cw, "Content-ID: <%s>\r\n", cid)
-			_, _ = io.WriteString(cw, "Content-Transfer-Encoding: base64\r\n\r\n")
+			if _, err := fmt.Fprintf(
+				cw,
+				"--%s\r\nContent-Type: %s; name=%q\r\nContent-Disposition: inline; filename=%q\r\nContent-ID: <%s>\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+				relBoundary, ct, cleanName, cleanName, cid,
+			); err != nil {
+				return cw.n, err
+			}
 			src := inl.Reader
 			if src == nil {
 				src = bytes.NewReader(inl.Data)
@@ -738,7 +787,9 @@ func (m *Message) WriteTo(w io.Writer) (int64, error) {
 				return cw.n, err
 			}
 		}
-		_, _ = fmt.Fprintf(cw, "--%s--\r\n", relBoundary)
+		if _, err := fmt.Fprintf(cw, "--%s--\r\n", relBoundary); err != nil {
+			return cw.n, err
+		}
 	}
 
 	if hasAttachments {
@@ -751,10 +802,13 @@ func (m *Message) WriteTo(w io.Writer) (int64, error) {
 			if ct == "" {
 				ct = "application/octet-stream"
 			}
-			_, _ = fmt.Fprintf(cw, "--%s\r\n", mixedBoundary)
-			_, _ = fmt.Fprintf(cw, "Content-Type: %s; name=%q\r\n", ct, cleanName)
-			_, _ = fmt.Fprintf(cw, "Content-Disposition: attachment; filename=%q\r\n", cleanName)
-			_, _ = io.WriteString(cw, "Content-Transfer-Encoding: base64\r\n\r\n")
+			if _, err := fmt.Fprintf(
+				cw,
+				"--%s\r\nContent-Type: %s; name=%q\r\nContent-Disposition: attachment; filename=%q\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+				mixedBoundary, ct, cleanName, cleanName,
+			); err != nil {
+				return cw.n, err
+			}
 			src := att.Reader
 			if src == nil {
 				src = bytes.NewReader(att.Data)
@@ -763,7 +817,9 @@ func (m *Message) WriteTo(w io.Writer) (int64, error) {
 				return cw.n, err
 			}
 		}
-		_, _ = fmt.Fprintf(cw, "--%s--\r\n", mixedBoundary)
+		if _, err := fmt.Fprintf(cw, "--%s--\r\n", mixedBoundary); err != nil {
+			return cw.n, err
+		}
 	}
 
 	return cw.n, nil
@@ -778,6 +834,47 @@ func (cw *countingWriter) Write(p []byte) (int, error) {
 	n, err := cw.w.Write(p)
 	cw.n += int64(n)
 	return n, err
+}
+
+type maxBytesWriter struct {
+	w        io.Writer
+	n        int64
+	limit    int64
+	exceeded bool
+}
+
+func (mw *maxBytesWriter) Write(p []byte) (int, error) {
+	if mw.exceeded {
+		return 0, ErrMessageTooLarge
+	}
+	if mw.limit > 0 && mw.n+int64(len(p)) > mw.limit {
+		allowed := mw.limit - mw.n
+		written := 0
+		if allowed > 0 {
+			n, err := mw.w.Write(p[:allowed])
+			mw.n += int64(n)
+			written = n
+			if err != nil {
+				return written, err
+			}
+		}
+		mw.exceeded = true
+		return written, ErrMessageTooLarge
+	}
+	n, err := mw.w.Write(p)
+	mw.n += int64(n)
+	return n, err
+}
+
+// WriteMIMETo streams the RFC 5322 + MIME representation of m to w while strictly enforcing maxBytes
+// (when maxBytes > 0), aborting immediately with ErrMessageTooLarge if exceeded.
+func (m *Message) WriteMIMETo(w io.Writer, maxBytes int64) (int64, error) {
+	if maxBytes <= 0 {
+		return m.WriteTo(w)
+	}
+	mw := &maxBytesWriter{w: w, limit: maxBytes}
+	_, err := m.WriteTo(mw)
+	return mw.n, err
 }
 
 // Bytes renders the Message into an RFC 5322 + MIME compliant byte slice.
@@ -1110,7 +1207,47 @@ func (c *SMTPClient) Send(ctx context.Context, msg Message) error {
 	return err
 }
 
+func messageHasStreamReader(m *Message) bool {
+	for _, att := range m.Attachments {
+		if att.Reader != nil {
+			return true
+		}
+	}
+	for _, inl := range m.InlineResources {
+		if inl.Reader != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func estimateMinMIMESize(m *Message) int64 {
+	total := int64(len(m.TextBody) + len(m.HTMLBody))
+	for _, att := range m.Attachments {
+		total += int64(base64.StdEncoding.EncodedLen(len(att.Data)))
+	}
+	for _, inl := range m.InlineResources {
+		total += int64(base64.StdEncoding.EncodedLen(len(inl.Data)))
+	}
+	return total
+}
+
+func minPositiveInt64(a, b int64) int64 {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 {
+		return a
+	}
+	if a < b {
+		return a
+	}
+	return b
+}
+
 // SendMessage delivers msg and returns a detailed SendReceipt including per-recipient outcomes.
+// When DKIM is not enabled, SendMessage streams MIME generation directly into the ESMTP DATA
+// dot-stuffing writer while enforcing MaxMessageBytes both before and during transmission.
 func (c *SMTPClient) SendMessage(ctx context.Context, msg *Message) (*SendReceipt, error) {
 	started := time.Now()
 	if err := ctx.Err(); err != nil {
@@ -1120,28 +1257,39 @@ func (c *SMTPClient) SendMessage(ctx context.Context, msg *Message) (*SendReceip
 	if err != nil {
 		return nil, err
 	}
-	rawBytes, err := msg.Bytes()
-	if err != nil {
-		return nil, err
+
+	msgToSend := *msg
+	msgID := strings.TrimSpace(msgToSend.MessageID)
+	if msgID == "" {
+		msgID = generateMessageID(fromAddr)
+	} else if !strings.HasPrefix(msgID, "<") {
+		msgID = "<" + msgID + ">"
 	}
+	msgToSend.MessageID = msgID
+
+	clientMax := c.opts.MaxMessageBytes
+	hasStream := messageHasStreamReader(&msgToSend)
+	var prebuiltBytes []byte
+
 	if c.opts.DKIM != nil {
-		rawBytes, err = SignDKIM(rawBytes, *c.opts.DKIM)
+		var rawBuf bytes.Buffer
+		if _, err := msgToSend.WriteMIMETo(&rawBuf, clientMax); err != nil {
+			return nil, err
+		}
+		prebuiltBytes, err = SignDKIM(rawBuf.Bytes(), *c.opts.DKIM)
 		if err != nil {
 			return nil, err
 		}
-	}
-	if c.opts.MaxMessageBytes > 0 && int64(len(rawBytes)) > c.opts.MaxMessageBytes {
-		return nil, ErrMessageTooLarge
-	}
-
-	msgID := msg.MessageID
-	if msgID == "" {
-		// Extract generated Message-ID from rawBytes headers
-		for _, p := range parseRawHeaderLines(rawBytes) {
-			if strings.EqualFold(p.name, "Message-ID") {
-				msgID = p.value
-				break
+		if clientMax > 0 && int64(len(prebuiltBytes)) > clientMax {
+			return nil, ErrMessageTooLarge
+		}
+	} else if clientMax > 0 {
+		if !hasStream {
+			if _, err := msgToSend.WriteMIMETo(io.Discard, clientMax); err != nil {
+				return nil, err
 			}
+		} else if estimateMinMIMESize(&msgToSend) > clientMax {
+			return nil, ErrMessageTooLarge
 		}
 	}
 
@@ -1165,12 +1313,29 @@ func (c *SMTPClient) SendMessage(ctx context.Context, msg *Message) (*SendReceip
 	}
 	_ = pc.conn.SetDeadline(deadline)
 
-	// Enforce ESMTP SIZE capability if advertised by server
+	// Enforce ESMTP SIZE capability if advertised by server, combined with client MaxMessageBytes
+	var maxSrvSize int64
 	if sizeStr, ok := pc.exts["SIZE"]; ok && sizeStr != "" {
-		if maxSrvSize, parseErr := strconv.ParseInt(strings.Fields(sizeStr)[0], 10, 64); parseErr == nil && maxSrvSize > 0 {
-			if int64(len(rawBytes)) > maxSrvSize {
-				return nil, fmt.Errorf("%w: message size %d exceeds server ESMTP SIZE %d", ErrMessageTooLarge, len(rawBytes), maxSrvSize)
+		if parsedSrv, parseErr := strconv.ParseInt(strings.Fields(sizeStr)[0], 10, 64); parseErr == nil && parsedSrv > 0 {
+			maxSrvSize = parsedSrv
+		}
+	}
+	effectiveMax := minPositiveInt64(clientMax, maxSrvSize)
+
+	if prebuiltBytes != nil {
+		if effectiveMax > 0 && int64(len(prebuiltBytes)) > effectiveMax {
+			keepConn = c.opts.MaxIdleConns > 0
+			return nil, fmt.Errorf("%w: message size %d exceeds limit %d", ErrMessageTooLarge, len(prebuiltBytes), effectiveMax)
+		}
+	} else if effectiveMax > 0 && effectiveMax != clientMax {
+		if !hasStream {
+			if _, err := msgToSend.WriteMIMETo(io.Discard, effectiveMax); err != nil {
+				keepConn = c.opts.MaxIdleConns > 0
+				return nil, fmt.Errorf("%w: message exceeds server ESMTP SIZE %d", ErrMessageTooLarge, maxSrvSize)
 			}
+		} else if estimateMinMIMESize(&msgToSend) > effectiveMax {
+			keepConn = c.opts.MaxIdleConns > 0
+			return nil, fmt.Errorf("%w: message exceeds server ESMTP SIZE %d", ErrMessageTooLarge, maxSrvSize)
 		}
 	}
 
@@ -1269,11 +1434,43 @@ func (c *SMTPClient) SendMessage(ctx context.Context, msg *Message) (*SendReceip
 		return receipt, err
 	}
 
-	// Stream DATA payload using buffered dotStuffingWriter (zero line-split allocations)
+	// Stream DATA payload using buffered dotStuffingWriter + maxBytesWriter enforcement
 	bw := bufio.NewWriterSize(pc.conn, 32*1024)
 	dsw := newDotStuffingWriter(bw)
-	if _, err := dsw.Write(rawBytes); err != nil {
-		return nil, fmt.Errorf("%w: write data: %v", ErrSMTPDeliveryFailed, err)
+	var streamErr error
+	if prebuiltBytes != nil {
+		var dst io.Writer = dsw
+		if effectiveMax > 0 {
+			dst = &maxBytesWriter{w: dsw, limit: effectiveMax}
+		}
+		_, streamErr = dst.Write(prebuiltBytes)
+	} else {
+		_, streamErr = msgToSend.WriteMIMETo(dsw, effectiveMax)
+	}
+	if streamErr != nil {
+		// Abort SMTP DATA stream before sending ".\r\n" so the server discards the incomplete transaction
+		keepConn = false
+		_ = pc.conn.Close()
+		receipt := &SendReceipt{
+			MessageID:          msgID,
+			EnvelopeFrom:       fromAddr,
+			AcceptedRecipients: accepted,
+			RejectedRecipients: rejected,
+			RecipientOutcomes:  outcomes,
+			Status:             StatusRejected,
+			Classification:     FailurePermanent5xx,
+			TLSActive:          pc.tlsActive,
+			ReusedConnection:   reused,
+			Duration:           time.Since(started),
+			Timestamp:          started.UTC(),
+		}
+		if errors.Is(streamErr, ErrMessageTooLarge) {
+			c.emitEvent(EventSendFailed, msgID, "", len(rcpts), 0, len(rcpts), receipt.Duration, receipt.Status, streamErr)
+			return receipt, streamErr
+		}
+		wrapped := fmt.Errorf("%w: write data: %v", ErrSMTPDeliveryFailed, streamErr)
+		c.emitEvent(EventSendFailed, msgID, "", len(rcpts), 0, len(rcpts), receipt.Duration, receipt.Status, wrapped)
+		return receipt, wrapped
 	}
 	if err := dsw.Close(); err != nil {
 		return nil, fmt.Errorf("%w: close dot-stuffed data: %v", ErrSMTPDeliveryFailed, err)
@@ -1587,6 +1784,8 @@ func sendEHLO(conn net.Conn, r *bufio.Reader, heloHost string) (map[string]strin
 	return exts, nil
 }
 
+var singleDotByte = [1]byte{'.'}
+
 type dotStuffingWriter struct {
 	w         io.Writer
 	atLineBeg bool
@@ -1594,23 +1793,34 @@ type dotStuffingWriter struct {
 	lastLF    bool
 }
 
+// NewDotStuffingWriter returns an RFC 5321 dot-stuffing io.WriteCloser that escapes leading '.'
+// bytes at the start of any line and writes the terminating ".\r\n" sequence on Close.
+func NewDotStuffingWriter(w io.Writer) io.WriteCloser {
+	return newDotStuffingWriter(w)
+}
+
 func newDotStuffingWriter(w io.Writer) *dotStuffingWriter {
 	return &dotStuffingWriter{w: w, atLineBeg: true, lastLF: true}
 }
 
 func (d *dotStuffingWriter) Write(p []byte) (int, error) {
-	written := 0
+	total := 0
+	start := 0
 	for i := 0; i < len(p); i++ {
 		b := p[i]
 		if d.atLineBeg && b == '.' {
-			if _, err := d.w.Write([]byte{'.'}); err != nil {
-				return written, err
+			if i > start {
+				n, err := d.w.Write(p[start:i])
+				total += n
+				if err != nil {
+					return total, err
+				}
 			}
+			if _, err := d.w.Write(singleDotByte[:]); err != nil {
+				return total, err
+			}
+			start = i
 		}
-		if _, err := d.w.Write([]byte{b}); err != nil {
-			return written, err
-		}
-		written++
 		if b == '\n' {
 			d.atLineBeg = true
 			d.lastLF = true
@@ -1625,7 +1835,14 @@ func (d *dotStuffingWriter) Write(p []byte) (int, error) {
 			d.lastLF = false
 		}
 	}
-	return written, nil
+	if start < len(p) {
+		n, err := d.w.Write(p[start:])
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }
 
 func (d *dotStuffingWriter) Close() error {
@@ -1826,6 +2043,13 @@ func (s *TestSMTPServer) SetDropAfterDataNext(drop bool) {
 	s.dropAfterData = drop
 }
 
+// SetMaxSizeBytes configures the ESMTP SIZE limit advertised and enforced by TestSMTPServer.
+func (s *TestSMTPServer) SetMaxSizeBytes(maxBytes int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxSizeBytes = maxBytes
+}
+
 // SetRecipientStatus configures a custom SMTP status code and message for a specific recipient address on `RCPT TO`.
 func (s *TestSMTPServer) SetRecipientStatus(address string, code int, message string) {
 	s.mu.Lock()
@@ -1956,10 +2180,16 @@ func (s *TestSMTPServer) handleSession(conn net.Conn) {
 		upper := strings.ToUpper(line)
 		switch {
 		case strings.HasPrefix(upper, "EHLO ") || strings.HasPrefix(upper, "HELO "):
+			s.mu.Lock()
+			advSize := s.maxSizeBytes
+			s.mu.Unlock()
+			if advSize <= 0 {
+				advSize = 26214400
+			}
 			if !tlsActive && s.tlsConfig != nil {
-				_, _ = fmt.Fprint(conn, "250-rawgo.local\r\n250-STARTTLS\r\n250-8BITMIME\r\n250-SIZE 26214400\r\n250 AUTH PLAIN LOGIN CRAM-MD5\r\n")
+				_, _ = fmt.Fprintf(conn, "250-rawgo.local\r\n250-STARTTLS\r\n250-8BITMIME\r\n250-SIZE %d\r\n250 AUTH PLAIN LOGIN CRAM-MD5\r\n", advSize)
 			} else {
-				_, _ = fmt.Fprint(conn, "250-rawgo.local\r\n250-8BITMIME\r\n250-SIZE 26214400\r\n250 AUTH PLAIN LOGIN CRAM-MD5\r\n")
+				_, _ = fmt.Fprintf(conn, "250-rawgo.local\r\n250-8BITMIME\r\n250-SIZE %d\r\n250 AUTH PLAIN LOGIN CRAM-MD5\r\n", advSize)
 			}
 		case upper == "STARTTLS":
 			if s.tlsConfig == nil || tlsActive {

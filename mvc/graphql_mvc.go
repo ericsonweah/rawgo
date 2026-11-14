@@ -805,7 +805,7 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 			id := fmt.Sprint(p.Args["id"])
 			mq := Model[T](app)
 			if len(cfg.Preloads) > 0 {
-				mq.With(cfg.Preloads...)
+				mq = mq.With(cfg.Preloads...)
 			}
 			authAction, _ := p.Args["whereAuthorized"].(string)
 			authAction = strings.TrimSpace(authAction)
@@ -813,7 +813,7 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 				authAction = strings.TrimSpace(cfg.ViewPermission)
 			}
 			if authAction != "" {
-				mq.WhereAuthorized(ctx, authAction)
+				mq = mq.WhereAuthorized(ctx, authAction)
 			}
 			item, err := mq.Find(ctx, id)
 			if err != nil {
@@ -842,7 +842,7 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 		Resolve: func(ctx context.Context, p graphql.ResolveParams) (any, error) {
 			mq := Model[T](app)
 			if len(cfg.Preloads) > 0 {
-				mq.With(cfg.Preloads...)
+				mq = mq.With(cfg.Preloads...)
 			}
 			authAction, _ := p.Args["whereAuthorized"].(string)
 			authAction = strings.TrimSpace(authAction)
@@ -850,22 +850,22 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 				authAction = strings.TrimSpace(cfg.ViewPermission)
 			}
 			if authAction != "" {
-				mq.WhereAuthorized(ctx, authAction)
+				mq = mq.WhereAuthorized(ctx, authAction)
 			}
 			if whereMap, ok := p.Args["where"].(map[string]any); ok {
 				for k, v := range whereMap {
-					mq.WhereEq(k, v)
+					mq = mq.WhereEq(k, v)
 				}
 			}
 			if ob, ok := p.Args["orderBy"].(string); ok && strings.TrimSpace(ob) != "" {
 				od, _ := p.Args["orderDesc"].(bool)
-				mq.OrderBy(strings.TrimSpace(ob), od)
+				mq = mq.OrderBy(strings.TrimSpace(ob), od)
 			}
 			if lim, ok := p.Args["limit"].(int); ok && lim > 0 {
-				mq.Limit(lim)
+				mq = mq.Limit(lim)
 			}
 			if off, ok := p.Args["offset"].(int); ok && off > 0 {
-				mq.Offset(off)
+				mq = mq.Offset(off)
 			}
 			return mq.Get(ctx)
 		},
@@ -919,7 +919,7 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 				authAction = strings.TrimSpace(cfg.UpdatePermission)
 			}
 			if authAction != "" {
-				mq.WhereAuthorized(ctx, authAction)
+				mq = mq.WhereAuthorized(ctx, authAction)
 			}
 			return mq.Update(ctx, id, updates)
 		},
@@ -943,7 +943,7 @@ func RegisterGraphQLModel[T any](app *App, cfg GraphQLModelConfig[T]) *graphql.O
 				authAction = strings.TrimSpace(cfg.DeletePermission)
 			}
 			if authAction != "" {
-				mq.WhereAuthorized(ctx, authAction)
+				mq = mq.WhereAuthorized(ctx, authAction)
 			}
 			if err := mq.Delete(ctx, id); err != nil {
 				return false, err

@@ -14,12 +14,12 @@ require (
 	github.com/ericsonweah/rawgo/primitives/acme v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ai v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/assets v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/auth v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auth v0.4.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/cache v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/console v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/deploy v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/dotenv v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/event v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/event v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/http v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/i18n v0.1.0 // indirect
@@ -31,21 +31,21 @@ require (
 	github.com/ericsonweah/rawgo/primitives/pm v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/queue v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/quic v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/router v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/rpc v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/search v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/session v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/sql v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.4.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/store v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/telemetry v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/unified v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sql v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.5.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/store v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/unified v0.4.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/vault v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/vector v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/view v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/waf v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ws v0.2.0 // indirect
 )

@@ -42,16 +42,16 @@ func TestMVCMailTemplatesQueueTransactionalAndInboundBounce(t *testing.T) {
 	}
 	defer app.Shutdown(ctx)
 
-	// Verify IntegratedPrimitives reports mail v0.2.0
-	foundMailV02 := false
+	// Verify IntegratedPrimitives reports mail v0.3.0
+	foundMailV03 := false
 	for _, p := range mvc.IntegratedPrimitives() {
-		if p.Name == "mail" && p.Version == "v0.2.0" {
-			foundMailV02 = true
+		if p.Name == "mail" && p.Version == "v0.3.0" {
+			foundMailV03 = true
 			break
 		}
 	}
-	if !foundMailV02 {
-		t.Fatalf("expected IntegratedPrimitives to report mail v0.2.0")
+	if !foundMailV03 {
+		t.Fatalf("expected IntegratedPrimitives to report mail v0.3.0")
 	}
 
 	// Subscribe to mail events on app.Events

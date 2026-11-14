@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+// ErrSuppressedRecipient indicates all target recipients are on the queue's SuppressionList.
+var ErrSuppressedRecipient = errors.New("mail: recipient address is suppressed")
 
 // EventKind identifies the lifecycle stage of a MailEvent.
 type EventKind string
@@ -29,6 +32,8 @@ const (
 	EventDeadLettered EventKind = "mail.dead_lettered"
 	EventCancelled    EventKind = "mail.cancelled"
 	EventRecovered    EventKind = "mail.recovered"
+	EventBounced      EventKind = "mail.bounced"
+	EventComplained   EventKind = "mail.complained"
 )
 
 // MailEvent carries structured diagnostic and telemetry metadata without exposing
@@ -94,21 +99,123 @@ func MaskEmailAddress(raw string) string {
 // Durable & In-Memory Background Mail Queue (MailQueue)
 // ============================================================================
 
+// SuppressionEntry records why and when an email address was suppressed from future sends.
+type SuppressionEntry struct {
+	Address        string     `json:"address"`
+	Reason         BounceKind `json:"reason"`
+	DiagnosticCode string     `json:"diagnostic_code,omitempty"`
+	MessageID      string     `json:"message_id,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
+// SuppressionList maintains a thread-safe set of suppressed recipient addresses populated by
+// hard bounces, abuse complaints, or explicit operator additions.
+type SuppressionList struct {
+	mu      sync.RWMutex
+	entries map[string]SuppressionEntry
+}
+
+// NewSuppressionList creates an empty thread-safe SuppressionList.
+func NewSuppressionList() *SuppressionList {
+	return &SuppressionList{
+		entries: make(map[string]SuppressionEntry),
+	}
+}
+
+// Add inserts or updates a suppressed recipient address.
+func (sl *SuppressionList) Add(entry SuppressionEntry) {
+	if sl == nil {
+		return
+	}
+	clean, err := parseCleanAddr(entry.Address)
+	if err != nil {
+		clean = strings.TrimSpace(entry.Address)
+	}
+	if clean == "" {
+		return
+	}
+	entry.Address = clean
+	if entry.CreatedAt.IsZero() {
+		entry.CreatedAt = time.Now().UTC()
+	}
+	sl.mu.Lock()
+	if sl.entries == nil {
+		sl.entries = make(map[string]SuppressionEntry)
+	}
+	sl.entries[strings.ToLower(clean)] = entry
+	sl.mu.Unlock()
+}
+
+// Remove deletes address from the SuppressionList.
+func (sl *SuppressionList) Remove(address string) {
+	if sl == nil {
+		return
+	}
+	clean, err := parseCleanAddr(address)
+	if err != nil {
+		clean = strings.TrimSpace(address)
+	}
+	sl.mu.Lock()
+	delete(sl.entries, strings.ToLower(clean))
+	sl.mu.Unlock()
+}
+
+// IsSuppressed reports whether address is currently suppressed.
+func (sl *SuppressionList) IsSuppressed(address string) bool {
+	_, ok := sl.Lookup(address)
+	return ok
+}
+
+// Lookup returns the SuppressionEntry for address if suppressed.
+func (sl *SuppressionList) Lookup(address string) (SuppressionEntry, bool) {
+	if sl == nil {
+		return SuppressionEntry{}, false
+	}
+	clean, err := parseCleanAddr(address)
+	if err != nil {
+		clean = strings.TrimSpace(address)
+	}
+	sl.mu.RLock()
+	entry, ok := sl.entries[strings.ToLower(clean)]
+	sl.mu.RUnlock()
+	return entry, ok
+}
+
+// Entries returns a deterministic snapshot of all suppressed addresses.
+func (sl *SuppressionList) Entries() []SuppressionEntry {
+	if sl == nil {
+		return nil
+	}
+	sl.mu.RLock()
+	out := make([]SuppressionEntry, 0, len(sl.entries))
+	for _, e := range sl.entries {
+		out = append(out, e)
+	}
+	sl.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Address) < strings.ToLower(out[j].Address)
+	})
+	return out
+}
+
 // QueueConfig configures a background MailQueue.
 type QueueConfig struct {
-	Transport      Transport
-	SpoolDir       string // Optional directory for durable crash-recoverable disk persistence
-	Concurrency    int
-	MaxPending     int
-	MaxAttempts    int
-	BaseRetryDelay time.Duration
-	PollInterval   time.Duration
-	Observer       ObserverFunc
+	Transport       Transport
+	SpoolDir        string // Optional directory for durable crash-recoverable disk persistence
+	Concurrency     int
+	MaxPending      int
+	MaxAttempts     int
+	MaxMessageBytes int64 // Maximum rendered MIME message size in bytes (defaults to transport limit or 25 MiB)
+	BaseRetryDelay  time.Duration
+	PollInterval    time.Duration
+	SuppressionList *SuppressionList
+	Observer        ObserverFunc
 }
 
 // QueuedMailJob represents a durable queued email delivery task and its recipient-level state.
 type QueuedMailJob struct {
 	ID                  string         `json:"id"`
+	MessageID           string         `json:"message_id,omitempty"`
 	Message             Message        `json:"message"`
 	Status              DeliveryStatus `json:"status"`
 	Attempts            int            `json:"attempts"`
@@ -120,6 +227,8 @@ type QueuedMailJob struct {
 	RemainingRecipients []string       `json:"remaining_recipients"`
 	LastError           string         `json:"last_error,omitempty"`
 	LastReceipt         *SendReceipt   `json:"last_receipt,omitempty"`
+	Bounce              *BounceReport  `json:"bounce,omitempty"`
+	BouncedAt           *time.Time     `json:"bounced_at,omitempty"`
 }
 
 // QueueStats summarizes current MailQueue depth and cumulative delivery outcomes.
@@ -130,6 +239,8 @@ type QueueStats struct {
 	RelayAcceptedCount uint64 `json:"relay_accepted_count"`
 	DeadLetterCount    int    `json:"dead_letter_count"`
 	AmbiguousCount     int    `json:"ambiguous_count"`
+	BouncedCount       int    `json:"bounced_count"`
+	ComplainedCount    int    `json:"complained_count"`
 	TotalRetries       uint64 `json:"total_retries"`
 }
 
@@ -170,6 +281,13 @@ func NewMailQueue(cfg QueueConfig) (*MailQueue, error) {
 	}
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 20 * time.Millisecond
+	}
+	if cfg.MaxMessageBytes <= 0 {
+		if sc, ok := cfg.Transport.(*SMTPClient); ok && sc.opts.MaxMessageBytes > 0 {
+			cfg.MaxMessageBytes = sc.opts.MaxMessageBytes
+		} else {
+			cfg.MaxMessageBytes = 25 << 20 // 25 MiB sensible default
+		}
 	}
 
 	var absSpool string
@@ -213,9 +331,8 @@ func (mq *MailQueue) Recover() (int, error) {
 		return 0, err
 	}
 	mq.mu.Lock()
-	defer mq.mu.Unlock()
-
 	recovered := 0
+	var recoveredSnaps []QueuedMailJob
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasSuffix(e.Name(), ".tmp") {
 			continue
@@ -228,6 +345,13 @@ func (mq *MailQueue) Recover() (int, error) {
 		var job QueuedMailJob
 		if uerr := json.Unmarshal(raw, &job); uerr != nil || job.ID == "" {
 			continue
+		}
+		if job.MessageID == "" {
+			if job.LastReceipt != nil && strings.TrimSpace(job.LastReceipt.MessageID) != "" {
+				job.MessageID = normalizeMessageID(job.LastReceipt.MessageID)
+			} else if strings.TrimSpace(job.Message.MessageID) != "" {
+				job.MessageID = normalizeMessageID(job.Message.MessageID)
+			}
 		}
 		if job.Status == StatusAttempting {
 			if job.LastReceipt != nil && job.LastReceipt.AmbiguousPostData {
@@ -243,7 +367,14 @@ func (mq *MailQueue) Recover() (int, error) {
 			mq.idempotencyMap[job.Message.IdempotencyKey] = job.ID
 		}
 		recovered++
-		mq.emitEvent(EventRecovered, &job, 0, nil)
+		if mq.cfg.Observer != nil {
+			recoveredSnaps = append(recoveredSnaps, cloneQueuedJob(&job))
+		}
+	}
+	mq.mu.Unlock()
+
+	for i := range recoveredSnaps {
+		mq.emitEvent(EventRecovered, &recoveredSnaps[i], 0, nil)
 	}
 	return recovered, nil
 }
@@ -271,29 +402,156 @@ func (mq *MailQueue) Enqueue(ctx context.Context, msg Message) (string, error) {
 	return mq.EnqueueAt(ctx, msg, time.Now().UTC())
 }
 
-// EnqueueAt validates msg and schedules it for background delivery at sendAt.
+func normalizeMessageID(id string) string {
+	s := strings.TrimSpace(id)
+	s = strings.TrimPrefix(s, "<")
+	s = strings.TrimSuffix(s, ">")
+	return strings.TrimSpace(s)
+}
+
+func readBoundedBytes(r io.Reader, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = 25 << 20
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, ErrMessageTooLarge
+	}
+	return data, nil
+}
+
+// EnqueueAt validates msg, materializes any streaming Attachment or InlineResource Readers
+// within MaxMessageBytes, enforces total MaxMessageBytes, and schedules background delivery at sendAt.
 func (mq *MailQueue) EnqueueAt(ctx context.Context, msg Message, sendAt time.Time) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	_, rcpts, err := msg.Validate()
+	envFrom, rcpts, err := msg.Validate()
 	if err != nil {
 		return "", err
 	}
-	// Materialize any Reader-based attachments into Data so the queued job is self-contained and durable
-	for i := range msg.Attachments {
-		if msg.Attachments[i].Reader != nil && len(msg.Attachments[i].Data) == 0 {
-			var buf bytes.Buffer
-			if err := writeBase64Stream(&buf, msg.Attachments[i].Reader, msg.MaxAttachmentBytes); err != nil {
-				return "", err
+
+	if mq.cfg.SuppressionList != nil {
+		filtered := make([]string, 0, len(rcpts))
+		for _, r := range rcpts {
+			if !mq.cfg.SuppressionList.IsSuppressed(r) {
+				filtered = append(filtered, r)
 			}
-			decoded, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(buf.String(), "\r\n", ""))
-			if err != nil {
-				return "", err
-			}
-			msg.Attachments[i].Data = decoded
-			msg.Attachments[i].Reader = nil
 		}
+		if len(filtered) == 0 {
+			return "", ErrSuppressedRecipient
+		}
+		rcpts = filtered
+	}
+
+	maxBytes := mq.cfg.MaxMessageBytes
+	if maxBytes <= 0 {
+		maxBytes = 25 << 20
+	}
+	rawCumulative := int64(len(msg.TextBody) + len(msg.HTMLBody))
+	if rawCumulative > maxBytes {
+		return "", ErrMessageTooLarge
+	}
+
+	// Ensure deterministic outbound Message-ID before persisting or transmitting
+	msgID := strings.TrimSpace(msg.MessageID)
+	if msgID == "" {
+		msgID = generateMessageID(envFrom)
+	} else if !strings.HasPrefix(msgID, "<") {
+		msgID = "<" + msgID + ">"
+	}
+	msg.MessageID = msgID
+
+	// Materialize Reader-based Attachments into independent byte slices bounded by MaxMessageBytes
+	if len(msg.Attachments) > 0 {
+		atts := make([]Attachment, len(msg.Attachments))
+		copy(atts, msg.Attachments)
+		for i := range atts {
+			partMax := maxBytes - rawCumulative
+			if partMax < 0 {
+				return "", ErrMessageTooLarge
+			}
+			if msg.MaxAttachmentBytes > 0 && msg.MaxAttachmentBytes < partMax {
+				partMax = msg.MaxAttachmentBytes
+			}
+			if atts[i].Reader != nil && len(atts[i].Data) == 0 {
+				data, rerr := readBoundedBytes(atts[i].Reader, partMax)
+				if rerr != nil {
+					return "", rerr
+				}
+				atts[i].Data = data
+				atts[i].Reader = nil
+			} else {
+				if int64(len(atts[i].Data)) > partMax {
+					return "", ErrMessageTooLarge
+				}
+				atts[i].Data = append([]byte(nil), atts[i].Data...)
+				atts[i].Reader = nil
+			}
+			rawCumulative += int64(len(atts[i].Data))
+			if rawCumulative > maxBytes {
+				return "", ErrMessageTooLarge
+			}
+		}
+		msg.Attachments = atts
+	}
+
+	// Materialize Reader-based InlineResources into independent byte slices bounded by MaxMessageBytes
+	if len(msg.InlineResources) > 0 {
+		inlines := make([]InlineResource, len(msg.InlineResources))
+		copy(inlines, msg.InlineResources)
+		for i := range inlines {
+			partMax := maxBytes - rawCumulative
+			if partMax < 0 {
+				return "", ErrMessageTooLarge
+			}
+			if msg.MaxAttachmentBytes > 0 && msg.MaxAttachmentBytes < partMax {
+				partMax = msg.MaxAttachmentBytes
+			}
+			if inlines[i].Reader != nil && len(inlines[i].Data) == 0 {
+				data, rerr := readBoundedBytes(inlines[i].Reader, partMax)
+				if rerr != nil {
+					return "", rerr
+				}
+				inlines[i].Data = data
+				inlines[i].Reader = nil
+			} else {
+				if int64(len(inlines[i].Data)) > partMax {
+					return "", ErrMessageTooLarge
+				}
+				inlines[i].Data = append([]byte(nil), inlines[i].Data...)
+				inlines[i].Reader = nil
+			}
+			rawCumulative += int64(len(inlines[i].Data))
+			if rawCumulative > maxBytes {
+				return "", ErrMessageTooLarge
+			}
+		}
+		msg.InlineResources = inlines
+	}
+
+	// Clone Headers and Metadata maps so caller mutations cannot race with background workers
+	if len(msg.Headers) > 0 {
+		hdrCopy := make(map[string]string, len(msg.Headers))
+		for k, v := range msg.Headers {
+			hdrCopy[k] = v
+		}
+		msg.Headers = hdrCopy
+	}
+	if len(msg.Metadata) > 0 {
+		metaCopy := make(map[string]string, len(msg.Metadata))
+		for k, v := range msg.Metadata {
+			metaCopy[k] = v
+		}
+		msg.Metadata = metaCopy
+	}
+
+	// Enforce exact rendered MIME size limit before queueing (including headers, boundaries, and base64 overhead)
+	if _, err := msg.WriteMIMETo(io.Discard, maxBytes); err != nil {
+		return "", err
 	}
 
 	now := time.Now().UTC()
@@ -332,6 +590,7 @@ func (mq *MailQueue) EnqueueAt(ctx context.Context, msg Message, sendAt time.Tim
 	jobID := newMailJobID()
 	job := &QueuedMailJob{
 		ID:                  jobID,
+		MessageID:           normalizeMessageID(msg.MessageID),
 		Message:             msg,
 		Status:              status,
 		Attempts:            0,
@@ -349,9 +608,10 @@ func (mq *MailQueue) EnqueueAt(ctx context.Context, msg Message, sendAt time.Tim
 	if msg.IdempotencyKey != "" {
 		mq.idempotencyMap[msg.IdempotencyKey] = jobID
 	}
+	jobSnap := cloneQueuedJob(job)
 	mq.mu.Unlock()
 
-	mq.emitEvent(EventQueued, job, 0, nil)
+	mq.emitEvent(EventQueued, &jobSnap, 0, nil)
 	mq.signalWake()
 	return jobID, nil
 }
@@ -421,6 +681,40 @@ func (mq *MailQueue) workerLoop(ctx context.Context) {
 	}
 }
 
+func prepareDeliveryMessageCopy(src *Message, remainingRcpts []string) Message {
+	msgCopy := *src
+	msgCopy.To = append([]string(nil), src.To...)
+	msgCopy.Cc = append([]string(nil), src.Cc...)
+	msgCopy.Bcc = append([]string(nil), src.Bcc...)
+	msgCopy.EnvelopeTo = append([]string(nil), remainingRcpts...)
+	if len(src.Attachments) > 0 {
+		atts := make([]Attachment, len(src.Attachments))
+		for i, a := range src.Attachments {
+			atts[i] = Attachment{
+				Filename:    a.Filename,
+				ContentType: a.ContentType,
+				Data:        a.Data,
+				Reader:      bytes.NewReader(a.Data),
+			}
+		}
+		msgCopy.Attachments = atts
+	}
+	if len(src.InlineResources) > 0 {
+		inls := make([]InlineResource, len(src.InlineResources))
+		for i, inl := range src.InlineResources {
+			inls[i] = InlineResource{
+				ContentID:   inl.ContentID,
+				Filename:    inl.Filename,
+				ContentType: inl.ContentType,
+				Data:        inl.Data,
+				Reader:      bytes.NewReader(inl.Data),
+			}
+		}
+		msgCopy.InlineResources = inls
+	}
+	return msgCopy
+}
+
 // ProcessOne claims and executes the next ready QueuedMailJob synchronously, returning true if a job was processed.
 func (mq *MailQueue) ProcessOne(ctx context.Context) bool {
 	if err := ctx.Err(); err != nil {
@@ -451,16 +745,24 @@ func (mq *MailQueue) ProcessOne(ctx context.Context) bool {
 	candidate.UpdatedAt = now
 	_ = mq.persistJobLocked(candidate)
 
-	// Prepare copy of Message with EnvelopeTo restricted to RemainingRecipients!
-	msgCopy := candidate.Message
-	msgCopy.EnvelopeTo = append([]string(nil), candidate.RemainingRecipients...)
+	// Prepare copy of Message with EnvelopeTo restricted to RemainingRecipients and fresh byte Readers!
+	sizeCheckCopy := prepareDeliveryMessageCopy(&candidate.Message, candidate.RemainingRecipients)
+	msgCopy := prepareDeliveryMessageCopy(&candidate.Message, candidate.RemainingRecipients)
 	jobID := candidate.ID
 	attemptNum := candidate.Attempts
 	maxAttempts := candidate.MaxAttempts
+	maxBytes := mq.cfg.MaxMessageBytes
 	mq.mu.Unlock()
 
 	started := time.Now()
-	receipt, sendErr := mq.cfg.Transport.SendMessage(ctx, &msgCopy)
+	var receipt *SendReceipt
+	var sendErr error
+	if maxBytes > 0 {
+		_, sendErr = sizeCheckCopy.WriteMIMETo(io.Discard, maxBytes)
+	}
+	if sendErr == nil {
+		receipt, sendErr = mq.cfg.Transport.SendMessage(ctx, &msgCopy)
+	}
 	dur := time.Since(started)
 
 	mq.mu.Lock()
@@ -471,9 +773,19 @@ func (mq *MailQueue) ProcessOne(ctx context.Context) bool {
 	}
 	job.UpdatedAt = time.Now().UTC()
 	job.LastReceipt = receipt
+	if receipt != nil && strings.TrimSpace(receipt.MessageID) != "" {
+		job.MessageID = normalizeMessageID(receipt.MessageID)
+		if strings.TrimSpace(job.Message.MessageID) == "" {
+			job.Message.MessageID = receipt.MessageID
+		}
+	} else if job.MessageID == "" && strings.TrimSpace(job.Message.MessageID) != "" {
+		job.MessageID = normalizeMessageID(job.Message.MessageID)
+	}
 
-	// Record any newly accepted recipients so they are never re-sent on future retries!
-	if receipt != nil && len(receipt.AcceptedRecipients) > 0 {
+	// Record newly accepted recipients ONLY when DATA actually succeeded (StatusRelayAccepted or StatusPartiallyAccepted)!
+	// If DATA itself was rejected (StatusRejected), no recipient received the message.
+	dataAccepted := receipt != nil && (receipt.Status == StatusRelayAccepted || receipt.Status == StatusPartiallyAccepted)
+	if dataAccepted && len(receipt.AcceptedRecipients) > 0 {
 		accSet := make(map[string]bool, len(job.AcceptedRecipients)+len(receipt.AcceptedRecipients))
 		for _, a := range job.AcceptedRecipients {
 			accSet[strings.ToLower(a)] = true
@@ -490,7 +802,7 @@ func (mq *MailQueue) ProcessOne(ctx context.Context) bool {
 	// Determine which recipients still need retry (only transient 4xx or network failures, never 5xx!)
 	var stillRemaining []string
 	var hadPermanentRej bool
-	if receipt != nil && len(receipt.RecipientOutcomes) > 0 {
+	if dataAccepted && len(receipt.RecipientOutcomes) > 0 {
 		for _, ro := range receipt.RecipientOutcomes {
 			if ro.Accepted {
 				continue
@@ -500,6 +812,20 @@ func (mq *MailQueue) ProcessOne(ctx context.Context) bool {
 				continue
 			}
 			stillRemaining = append(stillRemaining, ro.Address)
+		}
+	} else if receipt != nil && receipt.Status == StatusRejected {
+		if receipt.Classification == FailurePermanent5xx {
+			hadPermanentRej = true
+		} else if len(receipt.RecipientOutcomes) > 0 {
+			for _, ro := range receipt.RecipientOutcomes {
+				if ro.Classification == FailurePermanent5xx {
+					hadPermanentRej = true
+					continue
+				}
+				stillRemaining = append(stillRemaining, ro.Address)
+			}
+		} else {
+			stillRemaining = job.RemainingRecipients
 		}
 	} else if sendErr != nil {
 		stillRemaining = job.RemainingRecipients
@@ -511,8 +837,9 @@ func (mq *MailQueue) ProcessOne(ctx context.Context) bool {
 		job.LastError = ""
 		_ = mq.persistJobLocked(job)
 		mq.acceptedTotal.Add(1)
+		jobSnap := cloneQueuedJob(job)
 		mq.mu.Unlock()
-		mq.emitEvent(EventSent, job, dur, nil)
+		mq.emitEvent(EventSent, &jobSnap, dur, nil)
 		return true
 	}
 
@@ -521,8 +848,9 @@ func (mq *MailQueue) ProcessOne(ctx context.Context) bool {
 		// Never auto-retry ambiguous post-DATA outcomes to avoid duplicate delivery blasts
 		job.Status = StatusAmbiguousPostData
 		_ = mq.persistJobLocked(job)
+		jobSnap := cloneQueuedJob(job)
 		mq.mu.Unlock()
-		mq.emitEvent(EventDeadLettered, job, dur, sendErr)
+		mq.emitEvent(EventDeadLettered, &jobSnap, dur, sendErr)
 		return true
 	}
 
@@ -540,8 +868,9 @@ func (mq *MailQueue) ProcessOne(ctx context.Context) bool {
 			job.Status = StatusFailedPermanent
 		}
 		_ = mq.persistJobLocked(job)
+		jobSnap := cloneQueuedJob(job)
 		mq.mu.Unlock()
-		mq.emitEvent(EventDeadLettered, job, dur, sendErr)
+		mq.emitEvent(EventDeadLettered, &jobSnap, dur, sendErr)
 		return true
 	}
 
@@ -552,9 +881,10 @@ func (mq *MailQueue) ProcessOne(ctx context.Context) bool {
 	job.Status = StatusDeferredRetry
 	_ = mq.persistJobLocked(job)
 	mq.retriesTotal.Add(1)
+	jobSnap := cloneQueuedJob(job)
 	mq.mu.Unlock()
 
-	mq.emitEvent(EventRetrying, job, dur, sendErr)
+	mq.emitEvent(EventRetrying, &jobSnap, dur, sendErr)
 	return true
 }
 
@@ -611,8 +941,9 @@ func (mq *MailQueue) Cancel(jobID string) error {
 	j.Status = StatusCancelled
 	j.UpdatedAt = time.Now().UTC()
 	_ = mq.persistJobLocked(j)
+	jobSnap := cloneQueuedJob(j)
 	mq.mu.Unlock()
-	mq.emitEvent(EventCancelled, j, 0, nil)
+	mq.emitEvent(EventCancelled, &jobSnap, 0, nil)
 	return nil
 }
 
@@ -642,6 +973,113 @@ func (mq *MailQueue) RetryDeadLetter(jobID string) error {
 	return nil
 }
 
+// SuppressionList returns the SuppressionList configured on this MailQueue (or nil if none).
+func (mq *MailQueue) SuppressionList() *SuppressionList {
+	return mq.cfg.SuppressionList
+}
+
+func jobMatchesMessageID(j *QueuedMailJob, normalizedTarget string) bool {
+	if normalizedTarget == "" || j == nil {
+		return false
+	}
+	if j.MessageID != "" && strings.EqualFold(normalizeMessageID(j.MessageID), normalizedTarget) {
+		return true
+	}
+	if j.Message.MessageID != "" && strings.EqualFold(normalizeMessageID(j.Message.MessageID), normalizedTarget) {
+		return true
+	}
+	if j.LastReceipt != nil && j.LastReceipt.MessageID != "" && strings.EqualFold(normalizeMessageID(j.LastReceipt.MessageID), normalizedTarget) {
+		return true
+	}
+	return false
+}
+
+// ReconcileBounce correlates an inbound BounceReport against previously relay-accepted jobs
+// by OriginalMessageID (normalizing angle brackets `<id>` vs `id`), transitioning the matched
+// job to StatusComplained for ARF/feedback complaints or StatusBounced for hard/soft bounces,
+// recording bounce diagnostics and timestamps, optionally updating SuppressionList, and
+// persisting the updated job state to SpoolDir if durable.
+func (mq *MailQueue) ReconcileBounce(bounce BounceReport) (bool, error) {
+	targetID := normalizeMessageID(bounce.OriginalMessageID)
+	if targetID == "" {
+		return false, fmt.Errorf("%w: bounce report missing OriginalMessageID", ErrInvalidMessage)
+	}
+
+	isComplaint := bounce.Kind == BounceComplaint ||
+		strings.EqualFold(strings.TrimSpace(bounce.Action), "complaint") ||
+		strings.TrimSpace(bounce.FeedbackType) != ""
+	newStatus := StatusBounced
+	evKind := EventBounced
+	if isComplaint {
+		newStatus = StatusComplained
+		evKind = EventComplained
+	}
+
+	now := time.Now().UTC()
+
+	mq.mu.Lock()
+	var matched *QueuedMailJob
+	for _, j := range mq.jobs {
+		if !jobMatchesMessageID(j, targetID) {
+			continue
+		}
+		if j.Status == StatusRelayAccepted || j.Status == StatusPartiallyAccepted || (j.Status == StatusBounced && newStatus == StatusComplained) {
+			matched = j
+			break
+		}
+	}
+	if matched == nil {
+		mq.mu.Unlock()
+		return false, nil
+	}
+
+	bounceCopy := bounce
+	matched.Status = newStatus
+	matched.Bounce = &bounceCopy
+	matched.BouncedAt = &now
+	matched.UpdatedAt = now
+	switch {
+	case strings.TrimSpace(bounce.DiagnosticCode) != "":
+		matched.LastError = strings.TrimSpace(bounce.DiagnosticCode)
+	case strings.TrimSpace(bounce.FeedbackType) != "":
+		matched.LastError = "complaint: " + strings.TrimSpace(bounce.FeedbackType)
+	case strings.TrimSpace(bounce.Status) != "":
+		matched.LastError = "bounce status " + strings.TrimSpace(bounce.Status)
+	default:
+		matched.LastError = string(newStatus)
+	}
+
+	if err := mq.persistJobLocked(matched); err != nil {
+		mq.mu.Unlock()
+		return false, err
+	}
+
+	if mq.cfg.SuppressionList != nil && (bounce.Kind == BounceHard || isComplaint) {
+		suppressedAddr := strings.TrimSpace(bounce.FinalRecipient)
+		if suppressedAddr == "" && len(matched.AcceptedRecipients) == 1 {
+			suppressedAddr = matched.AcceptedRecipients[0]
+		}
+		if suppressedAddr != "" {
+			reason := bounce.Kind
+			if isComplaint {
+				reason = BounceComplaint
+			}
+			mq.cfg.SuppressionList.Add(SuppressionEntry{
+				Address:        suppressedAddr,
+				Reason:         reason,
+				DiagnosticCode: bounce.DiagnosticCode,
+				MessageID:      matched.MessageID,
+				CreatedAt:      now,
+			})
+		}
+	}
+	matchedSnap := cloneQueuedJob(matched)
+	mq.mu.Unlock()
+
+	mq.emitEvent(evKind, &matchedSnap, 0, nil)
+	return true, nil
+}
+
 // Stats returns a point-in-time snapshot of queue metrics.
 func (mq *MailQueue) Stats() QueueStats {
 	mq.mu.Lock()
@@ -661,6 +1099,10 @@ func (mq *MailQueue) Stats() QueueStats {
 			st.DeadLetterCount++
 		case StatusAmbiguousPostData:
 			st.AmbiguousCount++
+		case StatusBounced:
+			st.BouncedCount++
+		case StatusComplained:
+			st.ComplainedCount++
 		}
 	}
 	return st
@@ -668,32 +1110,63 @@ func (mq *MailQueue) Stats() QueueStats {
 
 func cloneQueuedJob(j *QueuedMailJob) QueuedMailJob {
 	cp := *j
+	cp.Message.To = append([]string(nil), j.Message.To...)
+	cp.Message.Cc = append([]string(nil), j.Message.Cc...)
+	cp.Message.Bcc = append([]string(nil), j.Message.Bcc...)
+	cp.Message.EnvelopeTo = append([]string(nil), j.Message.EnvelopeTo...)
+	if len(j.Message.Headers) > 0 {
+		hdrCopy := make(map[string]string, len(j.Message.Headers))
+		for k, v := range j.Message.Headers {
+			hdrCopy[k] = v
+		}
+		cp.Message.Headers = hdrCopy
+	}
+	if len(j.Message.Metadata) > 0 {
+		metaCopy := make(map[string]string, len(j.Message.Metadata))
+		for k, v := range j.Message.Metadata {
+			metaCopy[k] = v
+		}
+		cp.Message.Metadata = metaCopy
+	}
 	cp.AcceptedRecipients = append([]string(nil), j.AcceptedRecipients...)
 	cp.RemainingRecipients = append([]string(nil), j.RemainingRecipients...)
+	if j.Bounce != nil {
+		b := *j.Bounce
+		cp.Bounce = &b
+	}
+	if j.BouncedAt != nil {
+		t := *j.BouncedAt
+		cp.BouncedAt = &t
+	}
+	if j.LastReceipt != nil {
+		r := *j.LastReceipt
+		r.AcceptedRecipients = append([]string(nil), j.LastReceipt.AcceptedRecipients...)
+		r.RejectedRecipients = append([]RecipientOutcome(nil), j.LastReceipt.RejectedRecipients...)
+		r.RecipientOutcomes = append([]RecipientOutcome(nil), j.LastReceipt.RecipientOutcomes...)
+		cp.LastReceipt = &r
+	}
 	return cp
 }
 
-func (mq *MailQueue) emitEvent(kind EventKind, job *QueuedMailJob, dur time.Duration, err error) {
-	if mq.cfg.Observer == nil || job == nil {
+func (mq *MailQueue) emitEvent(kind EventKind, jobSnap *QueuedMailJob, dur time.Duration, err error) {
+	if mq.cfg.Observer == nil || jobSnap == nil {
 		return
 	}
-	mq.mu.Lock()
-	errStr := job.LastError
+	errStr := jobSnap.LastError
 	if err != nil {
 		errStr = err.Error()
 	}
 	ev := MailEvent{
 		Kind:           kind,
-		MessageID:      job.Message.MessageID,
-		JobID:          job.ID,
-		RecipientCount: len(job.AcceptedRecipients) + len(job.RemainingRecipients),
-		AcceptedCount:  len(job.AcceptedRecipients),
-		RejectedCount:  len(job.RemainingRecipients),
+		MessageID:      jobSnap.Message.MessageID,
+		JobID:          jobSnap.ID,
+		RecipientCount: len(jobSnap.AcceptedRecipients) + len(jobSnap.RemainingRecipients),
+		AcceptedCount:  len(jobSnap.AcceptedRecipients),
+		RejectedCount:  len(jobSnap.RemainingRecipients),
 		Duration:       dur,
-		Status:         job.Status,
+		Status:         jobSnap.Status,
 		Error:          errStr,
 		Timestamp:      time.Now().UTC(),
 	}
-	mq.mu.Unlock()
 	mq.cfg.Observer(ev)
 }

@@ -275,6 +275,37 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
+	// Verify v0.5.0 GENERATED ALWAYS AS (...) VIRTUAL & STORED columns + ANALYZE sqlite_stat1 + VACUUM INTO snapshot
+	snapshotPath := filepath.Join(tmpDir, "ledger_hot_snapshot.sqlite")
+	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE TABLE fee_quotes (
+			id INTEGER PRIMARY KEY,
+			principal_cents INTEGER NOT NULL,
+			rate_bps INTEGER NOT NULL,
+			fee_cents INTEGER GENERATED ALWAYS AS ((principal_cents * rate_bps) / 10000) STORED,
+			total_cents INTEGER GENERATED ALWAYS AS (principal_cents + fee_cents) VIRTUAL
+		);
+		CREATE INDEX idx_fee_quotes_total ON fee_quotes(total_cents);
+		INSERT INTO fee_quotes (id, principal_cents, rate_bps) VALUES (1, 100000, 250), (2, 240000, 150);
+		ANALYZE;
+		VACUUM INTO ?;
+	`, snapshotPath); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.5.0 GENERATED/ANALYZE/VACUUM INTO FAILED: %v\n", err)
+		return 1
+	}
+	var quoteID, quoteTotal, statCount int
+	if err := sqlDB.QueryRowContext(ctx, `SELECT id, total_cents FROM fee_quotes WHERE total_cents = 102500`).Scan(&quoteID, &quoteTotal); err != nil || quoteID != 1 || quoteTotal != 102500 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.5.0 generated column query FAILED: id=%d total=%d err=%v\n", quoteID, quoteTotal, err)
+		return 1
+	}
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1`).Scan(&statCount); err != nil || statCount == 0 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.5.0 sqlite_stat1 FAILED: count=%d err=%v\n", statCount, err)
+		return 1
+	}
+
 	// Checkpoint WAL before closing so /usr/bin/sqlite3 can inspect cleanly without residual -wal if desired
 	if _, err := sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		_ = sqlDB.Close()
@@ -284,14 +315,19 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 	_ = sqlDB.Close()
 
 	rep, err := sqlite.InspectFile(dbPath)
-	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 {
+	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 || len(rep.Stat1Entries) == 0 {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test InspectFile FAILED: %+v err=%v\n", rep, err)
+		return 1
+	}
+	snapRep, err := sqlite.InspectFile(snapshotPath)
+	if err != nil || !snapRep.IntegrityOK || snapRep.Pages.FreelistPages != 0 {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test snapshot InspectFile FAILED: %+v err=%v\n", snapRep, err)
 		return 1
 	}
 
 	cliIntegrity := "skipped"
 	if bin, berr := exec.LookPath("sqlite3"); berr == nil {
-		for _, p := range []string{dbPath, archivePath} {
+		for _, p := range []string{dbPath, archivePath, snapshotPath} {
 			out, cerr := exec.Command(bin, p, "PRAGMA integrity_check;").CombinedOutput()
 			if cerr != nil || strings.TrimSpace(string(out)) != "ok" {
 				fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 integrity_check (%s) FAILED: %v (%s)\n", p, cerr, string(out))

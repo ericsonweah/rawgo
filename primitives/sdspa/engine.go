@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"html"
+	"html/template"
 	"net"
 	"net/http"
 	"strings"
@@ -361,6 +363,23 @@ func (e *Engine) serveStaticAsset(w http.ResponseWriter, r *http.Request, conten
 	}
 }
 
+func (e *Engine) sessionEpoch(r *http.Request) (string, bool) {
+	if e == nil || e.cfg.SessionEpochProvider == nil || r == nil {
+		return "", false
+	}
+	return SanitizeHeaderValue(strings.TrimSpace(e.cfg.SessionEpochProvider(r))), true
+}
+
+// HeadHTMLForRequest returns the HTML <head> tags to boot the SDSPA browser runtime,
+// including <meta name="sdspa-epoch" content="..."> when SessionEpochProvider is configured.
+func (e *Engine) HeadHTMLForRequest(r *http.Request, cspNonce string) template.HTML {
+	base := string(e.HeadHTML(cspNonce))
+	if ep, ok := e.sessionEpoch(r); ok {
+		return template.HTML(`<meta name="sdspa-epoch" content="` + html.EscapeString(ep) + `">` + "\n" + base)
+	}
+	return template.HTML(base)
+}
+
 func (e *Engine) applyBaseHeaders(w http.ResponseWriter, r *http.Request, title string, policy CachePolicy) {
 	h := w.Header()
 	AppendVary(h, HeaderSPA, HeaderLegacySPA, HeaderOutlets, HeaderLayout, HeaderFragment, "Sec-Fetch-Site")
@@ -369,10 +388,8 @@ func (e *Engine) applyBaseHeaders(w http.ResponseWriter, r *http.Request, title 
 	if r == nil {
 		return
 	}
-	if e.cfg.SessionEpochProvider != nil {
-		if ep := strings.TrimSpace(e.cfg.SessionEpochProvider(r)); ep != "" {
-			h.Set(HeaderSessionEpoch, SanitizeHeaderValue(ep))
-		}
+	if ep, ok := e.sessionEpoch(r); ok {
+		h.Set(HeaderSessionEpoch, ep)
 	}
 	if !IsSPARequest(r) {
 		return
@@ -454,19 +471,63 @@ func (e *Engine) Wrap(next http.Handler) http.Handler {
 			}
 		}
 
+		// Tunnel, protocol-upgrade, and WebTransport Extended-CONNECT handshakes are never HTML
+		// documents or SDSPA navigations; pass straight through without buffering or document headers.
+		if r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "" {
+			e.stats.fullPageRequests.Add(1)
+			sw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			next.ServeHTTP(sw, r)
+			if hk := e.currentHooks(); hk.OnRequest != nil {
+				hk.OnRequest(NavigationEvent{
+					Method:     r.Method,
+					Path:       r.URL.Path,
+					Status:     sw.status,
+					IsSPA:      false,
+					IsPrefetch: false,
+					FullBytes:  sw.written,
+					WireBytes:  sw.written,
+					Duration:   time.Since(start),
+				})
+			}
+			return
+		}
+
 		if isSPA {
 			e.stats.spaNavigations.Add(1)
 		} else {
 			e.stats.fullPageRequests.Add(1)
 		}
 
-		// Non-SPA requests or streaming endpoints: attach Vary + Version headers without buffering body!
+		// Non-SPA requests or streaming endpoints: attach Vary + Version headers without buffering body
+		// unless SessionEpochProvider is configured on an HTML-eligible GET/POST document request.
 		if !isSPA {
 			AppendVary(w.Header(), HeaderSPA, HeaderLegacySPA, HeaderOutlets, HeaderLayout, HeaderFragment, "Sec-Fetch-Site")
 			w.Header().Set(HeaderVersion, SanitizeHeaderValue(e.version))
-			if e.cfg.SessionEpochProvider != nil {
-				if ep := strings.TrimSpace(e.cfg.SessionEpochProvider(r)); ep != "" {
-					w.Header().Set(HeaderSessionEpoch, SanitizeHeaderValue(ep))
+			if ep, ok := e.sessionEpoch(r); ok {
+				w.Header().Set(HeaderSessionEpoch, ep)
+				isSSE := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
+				if (r.Method == http.MethodGet || r.Method == http.MethodPost) && !isSSE {
+					ew := &epochMetaWriter{
+						ResponseWriter: w,
+						epoch:          ep,
+						maxBytes:       e.cfg.MaxBufferedHTMLBytes,
+						status:         http.StatusOK,
+					}
+					next.ServeHTTP(ew, r)
+					written := ew.finalize()
+					if hk := e.currentHooks(); hk.OnRequest != nil {
+						hk.OnRequest(NavigationEvent{
+							Method:     r.Method,
+							Path:       r.URL.Path,
+							Status:     ew.status,
+							IsSPA:      false,
+							IsPrefetch: isPrefetch,
+							FullBytes:  written,
+							WireBytes:  written,
+							Duration:   time.Since(start),
+						})
+					}
+					return
 				}
 			}
 			sw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -550,6 +611,122 @@ func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter {
 	return s.ResponseWriter
+}
+
+type epochMetaWriter struct {
+	http.ResponseWriter
+	epoch       string
+	maxBytes    int
+	status      int
+	wroteHeader bool
+	passthrough bool
+	buf         bytes.Buffer
+	written     int
+}
+
+func (w *epochMetaWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *epochMetaWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	w.status = code
+	w.wroteHeader = true
+	ct := strings.ToLower(w.Header().Get("Content-Type"))
+	if code < 200 || code == http.StatusNoContent || code == http.StatusNotModified ||
+		(code >= 300 && code <= 399) ||
+		w.Header().Get("Upgrade") != "" ||
+		w.Header().Get("Sec-Webtransport-Http3-Draft") != "" ||
+		strings.Contains(ct, "text/event-stream") ||
+		(ct != "" && !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml+xml")) {
+		w.passthrough = true
+		w.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (w *epochMetaWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		if w.Header().Get("Content-Type") == "" {
+			sniff := p
+			if len(sniff) > 512 {
+				sniff = sniff[:512]
+			}
+			w.Header().Set("Content-Type", http.DetectContentType(sniff))
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.passthrough {
+		n, err := w.ResponseWriter.Write(p)
+		w.written += n
+		return n, err
+	}
+	if w.buf.Len()+len(p) > w.maxBytes {
+		w.passthrough = true
+		w.ResponseWriter.WriteHeader(w.status)
+		if w.buf.Len() > 0 {
+			n0, _ := w.ResponseWriter.Write(w.buf.Bytes())
+			w.written += n0
+			w.buf.Reset()
+		}
+		n, err := w.ResponseWriter.Write(p)
+		w.written += n
+		return n, err
+	}
+	return w.buf.Write(p)
+}
+
+func (w *epochMetaWriter) Flush() {
+	if !w.passthrough && (w.wroteHeader || w.buf.Len() > 0) {
+		w.passthrough = true
+		if !w.wroteHeader {
+			w.status = http.StatusOK
+			w.wroteHeader = true
+		}
+		w.ResponseWriter.WriteHeader(w.status)
+		if w.buf.Len() > 0 {
+			n0, _ := w.ResponseWriter.Write(w.buf.Bytes())
+			w.written += n0
+			w.buf.Reset()
+		}
+	}
+	if err := http.NewResponseController(w.ResponseWriter).Flush(); err != nil {
+		if f, ok := w.ResponseWriter.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+}
+
+func (w *epochMetaWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack(); err == nil {
+		return conn, rw, nil
+	}
+	if hj, ok := w.ResponseWriter.(http.Hijacker); ok {
+		return hj.Hijack()
+	}
+	return nil, nil, errors.New("sdspa: underlying ResponseWriter does not implement http.Hijacker")
+}
+
+func (w *epochMetaWriter) finalize() int {
+	if w.passthrough {
+		return w.written
+	}
+	raw := w.buf.String()
+	if w.epoch != "" && !strings.Contains(raw, `name="sdspa-epoch"`) {
+		if idx := strings.Index(strings.ToLower(raw), "</head>"); idx >= 0 {
+			meta := `<meta name="sdspa-epoch" content="` + html.EscapeString(w.epoch) + `">`
+			raw = raw[:idx] + meta + raw[idx:]
+			w.Header().Del("Content-Length")
+		}
+	}
+	if !w.wroteHeader {
+		w.status = http.StatusOK
+	}
+	w.ResponseWriter.WriteHeader(w.status)
+	n, _ := w.ResponseWriter.Write([]byte(raw))
+	w.written += n
+	return w.written
 }
 
 type spaCaptureWriter struct {

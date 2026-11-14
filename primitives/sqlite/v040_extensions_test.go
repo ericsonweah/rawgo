@@ -275,8 +275,8 @@ func TestV040WithoutRowIDClusteredTablesAndSQLite3Interop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectFile: %v", err)
 	}
-	if Version != "v0.4.0" {
-		t.Fatalf("Version = %q, want v0.4.0", Version)
+	if Version != "v0.5.0" {
+		t.Fatalf("Version = %q, want v0.5.0", Version)
 	}
 	if !rep.IntegrityOK {
 		t.Fatalf("InspectFile IntegrityOK = false: %v", rep.IntegrityMessages)
@@ -553,9 +553,9 @@ func TestV040RTreeSpatialIndexGuttmanSplitsAndPersistence(t *testing.T) {
 	// 2. Insert 1,200 2D spatial bounding boxes across a 40x30 spatial grid (0..400 x 0..300)
 	// and mirror ground truth in Go to verify 100% exact spatial query results + multi-level Guttman splits!
 	type boxGT struct {
-		id                         int64
+		id                             int64
 		minLat, maxLat, minLon, maxLon float64
-		category                   string
+		category                       string
 	}
 	groundTruth := make(map[int64]boxGT, 1200)
 	cats := []string{"park", "station", "hospital", "museum"}

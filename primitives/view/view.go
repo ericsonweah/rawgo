@@ -408,7 +408,39 @@ func (e *Engine) defaultFuncs() template.FuncMap {
 			}
 			return template.HTML(e.RenderDevToolbar(p))
 		},
+		"markdown": func(src any, trusted ...bool) (template.HTML, error) {
+			allowRaw := len(trusted) > 0 && trusted[0]
+			out, err := RenderMarkdownHTML(formatPortableString(src), MarkdownOptions{Trusted: allowRaw})
+			return template.HTML(out), err
+		},
+		"markdownInline": func(src any, trusted ...bool) (template.HTML, error) {
+			allowRaw := len(trusted) > 0 && trusted[0]
+			out, err := RenderMarkdownInline(formatPortableString(src), MarkdownOptions{Trusted: allowRaw})
+			return template.HTML(out), err
+		},
+		"markdownText": func(src any) string {
+			return RenderMarkdownText(formatPortableString(src))
+		},
+		"formatMoney": func(val any, args ...any) string {
+			return formatPortableMoneyBuiltin(append([]any{val}, args...))
+		},
 	}
+}
+
+func isMarkdownViewName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown")
+}
+
+func wrapMarkdownViewSource(name, src string) string {
+	if !isMarkdownViewName(name) {
+		return src
+	}
+	trimmed := strings.TrimSpace(src)
+	if strings.HasPrefix(trimmed, "@markdown") || strings.HasPrefix(trimmed, "@extends") {
+		return src
+	}
+	return "@markdown\n" + src + "\n@endmarkdown"
 }
 
 // SetLayout sets the base layout template source (supports both Blade @yield('content')
@@ -426,32 +458,40 @@ func (e *Engine) SetLayout(layoutSource string) {
 func (e *Engine) RegisterLayout(name, layoutSource string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.layouts[name] = layoutSource
+	wrapped := wrapMarkdownViewSource(name, layoutSource)
+	norm := NormalizeLogicalViewName(name)
+	e.layouts[name] = wrapped
+	e.layouts[norm] = wrapped
 	slash := strings.ReplaceAll(name, ".", "/")
-	e.layouts[slash] = layoutSource
+	e.layouts[slash] = wrapped
 }
 
 // RegisterPartial registers a reusable partial template snippet by name.
 func (e *Engine) RegisterPartial(name, source string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.partials[name] = source
+	wrapped := wrapMarkdownViewSource(name, source)
+	norm := NormalizeLogicalViewName(name)
+	e.partials[name] = wrapped
+	e.partials[norm] = wrapped
 	slash := strings.ReplaceAll(name, ".", "/")
-	e.partials[slash] = source
+	e.partials[slash] = wrapped
 }
 
 // RegisterComponent registers a Blade component template (for <x-name> or @component('name')).
 func (e *Engine) RegisterComponent(name, source string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	wrapped := wrapMarkdownViewSource(name, source)
 	clean := strings.TrimPrefix(strings.TrimSpace(name), "x-")
+	clean = NormalizeLogicalViewName(clean)
 	clean = strings.TrimPrefix(clean, "components.")
 	clean = strings.TrimPrefix(clean, "components/")
 	slash := strings.ReplaceAll(clean, ".", "/")
-	e.components[clean] = source
-	e.components[slash] = source
-	e.components["components/"+slash] = source
-	e.components["components."+strings.ReplaceAll(slash, "/", ".")] = source
+	e.components[clean] = wrapped
+	e.components[slash] = wrapped
+	e.components["components/"+slash] = wrapped
+	e.components["components."+strings.ReplaceAll(slash, "/", ".")] = wrapped
 }
 
 // Directive registers a custom Blade directive (@name(...)) on the Engine
@@ -478,8 +518,9 @@ func (e *Engine) lookupBladeView(name string) (string, bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	clean := strings.TrimSpace(name)
+	norm := NormalizeLogicalViewName(clean)
 	slash := strings.ReplaceAll(clean, ".", "/")
-	for _, cand := range []string{clean, slash} {
+	for _, cand := range []string{clean, norm, slash} {
 		if src, ok := e.components[cand]; ok {
 			return src, true
 		}
@@ -503,9 +544,13 @@ func (e *Engine) RegisterPage(name, pageSource string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	e.bladePages[name] = pageSource
-	if isBladeTemplate(pageSource) || isBladeTemplate(e.layout) {
+	wrapped := wrapMarkdownViewSource(name, pageSource)
+	norm := NormalizeLogicalViewName(name)
+	e.bladePages[name] = wrapped
+	e.bladePages[norm] = wrapped
+	if isMarkdownViewName(name) || isBladeTemplate(wrapped) || isBladeTemplate(e.layout) {
 		e.isBladePage[name] = true
+		e.isBladePage[norm] = true
 		return nil
 	}
 
@@ -593,10 +638,17 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, status int, page
 	if diskErr != nil {
 		return diskErr
 	}
+	normPage := NormalizeLogicalViewName(pageName)
 	e.mu.RLock()
-	useBlade := e.isBladePage[pageName]
+	useBlade := e.isBladePage[pageName] || e.isBladePage[normPage]
 	bladeSrc, hasBlade := e.bladePages[pageName]
+	if !hasBlade {
+		bladeSrc, hasBlade = e.bladePages[normPage]
+	}
 	tmpl, hasGoTmpl := e.pages[pageName]
+	if !hasGoTmpl {
+		tmpl, hasGoTmpl = e.pages[normPage]
+	}
 	e.mu.RUnlock()
 	if hasDisk {
 		bladeSrc = diskSrc
@@ -2841,34 +2893,46 @@ func SerializeReactiveState(state map[string]any, signals map[string]any, bounda
 		if k == "__proto__" || k == "constructor" || k == "prototype" {
 			continue
 		}
-		mergedState[k] = v
+		mergedState[k] = PreparePortableHydrationValue(v)
 	}
 	cleanSignals := make(map[string]any, len(signals))
 	for k, v := range signals {
 		if k == "__proto__" || k == "constructor" || k == "prototype" {
 			continue
 		}
-		cleanSignals[k] = v
+		cleanSignals[k] = PreparePortableHydrationValue(v)
 	}
 	mergedState["signals"] = cleanSignals
-	if boundaries == nil {
-		boundaries = []HydrationBoundary{}
+	var cleanBoundaries []HydrationBoundary
+	if len(boundaries) > 0 {
+		cleanBoundaries = make([]HydrationBoundary, len(boundaries))
+		copy(cleanBoundaries, boundaries)
+	} else {
+		cleanBoundaries = []HydrationBoundary{}
 	}
-	for i := range boundaries {
-		if boundaries[i].Policy == "" {
-			boundaries[i].Policy = "immediate"
+	for i := range cleanBoundaries {
+		if cleanBoundaries[i].Policy == "" {
+			cleanBoundaries[i].Policy = "immediate"
 		}
-		if boundaries[i].Selector == "" && boundaries[i].ID != "" {
-			boundaries[i].Selector = fmt.Sprintf(`[data-rn-hydrate=%q]`, boundaries[i].ID)
+		if cleanBoundaries[i].Selector == "" && cleanBoundaries[i].ID != "" {
+			cleanBoundaries[i].Selector = fmt.Sprintf(`[data-rn-hydrate=%q]`, cleanBoundaries[i].ID)
 		}
-		if boundaries[i].Dependencies == nil {
-			boundaries[i].Dependencies = []string{}
+		if cleanBoundaries[i].Dependencies == nil {
+			cleanBoundaries[i].Dependencies = []string{}
+		}
+		if cleanBoundaries[i].Props != nil {
+			if pm, ok := PreparePortableHydrationValue(cleanBoundaries[i].Props).(map[string]any); ok {
+				cleanBoundaries[i].Props = pm
+			}
+		}
+		if cleanBoundaries[i].State != nil {
+			cleanBoundaries[i].State = PreparePortableHydrationValue(cleanBoundaries[i].State)
 		}
 	}
 	mergedState["hydration"] = HydrationManifestData{
 		Version:    1,
 		BuildID:    buildID,
-		Boundaries: boundaries,
+		Boundaries: cleanBoundaries,
 	}
 
 	env := ReactiveStateEnvelope{

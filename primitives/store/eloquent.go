@@ -647,9 +647,13 @@ func (mq *ModelQuery[T]) emitLifecycleEvent(ctx context.Context, stage string, m
 	// If executing inside an explicit uncommitted transaction, stage any CDC outbox record
 	// inside the transaction and defer post-mutation realtime broadcasts + outbox notifications
 	// until AfterCommit so rolled-back transactions never leak phantom events or outbox rows.
-	if postMutation && mq.tx != nil && !mq.tx.readOnly {
-		stagedOutbox, hasOutbox := db.stageOutboxInTx(mq.tx, mq.meta, ev)
-		mq.tx.AfterCommit(func(commitCtx context.Context) {
+	activeTx := mq.tx
+	if activeTx == nil {
+		activeTx = TxFromContext(ctx)
+	}
+	if postMutation && activeTx != nil && !activeTx.readOnly {
+		stagedOutbox, hasOutbox := db.stageOutboxInTx(activeTx, mq.meta, ev)
+		activeTx.AfterCommit(func(commitCtx context.Context) {
 			ev.Timestamp = time.Now().UTC()
 			publishFn(commitCtx)
 			if hasOutbox {
@@ -804,6 +808,7 @@ func (mq *ModelQuery[T]) fireObserverForceDeleted(ctx context.Context, model *T)
 
 // WithoutEvents disables model hooks and registered observers for all operations on this query.
 func (mq *ModelQuery[T]) WithoutEvents() *ModelQuery[T] {
+	mq = mq.cow()
 	mq.withoutEvents = true
 	return mq
 }
@@ -842,6 +847,7 @@ func (mq *ModelQuery[T]) DeleteQuietly(ctx context.Context, id string) error {
 
 // WithConstrained registers an eager-loaded relationship with a custom query constraint.
 func (mq *ModelQuery[T]) WithConstrained(relation string, constraint func(qb *QueryBuilder)) *ModelQuery[T] {
+	mq = mq.cow()
 	clean := strings.TrimSpace(relation)
 	if clean == "" {
 		return mq
@@ -857,8 +863,9 @@ func (mq *ModelQuery[T]) WithConstrained(relation string, constraint func(qb *Qu
 	return mq
 }
 
-// WithCount populates integer fields tagged with `db:"count_of=<Relation>"` without loading full related slices.
+// WithCount populates integer fields tagged with count_of=<Relation> without loading full related slices.
 func (mq *ModelQuery[T]) WithCount(relations ...string) *ModelQuery[T] {
+	mq = mq.cow()
 	for _, r := range relations {
 		for _, part := range strings.Split(r, ",") {
 			if clean := strings.TrimSpace(part); clean != "" {
@@ -871,6 +878,7 @@ func (mq *ModelQuery[T]) WithCount(relations ...string) *ModelQuery[T] {
 
 // WhereHas filters parent models to those having at least one matching related record on relation.
 func (mq *ModelQuery[T]) WhereHas(relation string, constraint func(qb *QueryBuilder)) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.txPredicates = append(mq.txPredicates, func(tx *Tx, parentRec Record) bool {
 		return mq.evaluateRelationExistence(tx, parentRec, relation, constraint) > 0
 	})
@@ -880,6 +888,7 @@ func (mq *ModelQuery[T]) WhereHas(relation string, constraint func(qb *QueryBuil
 // OrWhereHas adds an OR filter matching parent models that have at least one matching related record,
 // evaluating within the active transaction or snapshot without opening an untracked background transaction.
 func (mq *ModelQuery[T]) OrWhereHas(relation string, constraint func(qb *QueryBuilder)) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.orTxPredicates = append(mq.orTxPredicates, func(tx *Tx, parentRec Record) bool {
 		return mq.evaluateRelationExistence(tx, parentRec, relation, constraint) > 0
 	})
@@ -888,6 +897,7 @@ func (mq *ModelQuery[T]) OrWhereHas(relation string, constraint func(qb *QueryBu
 
 // WhereDoesntHave filters parent models to those having zero matching related records on relation.
 func (mq *ModelQuery[T]) WhereDoesntHave(relation string, constraint func(qb *QueryBuilder)) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.txPredicates = append(mq.txPredicates, func(tx *Tx, parentRec Record) bool {
 		return mq.evaluateRelationExistence(tx, parentRec, relation, constraint) == 0
 	})
@@ -970,9 +980,7 @@ func fetchRelatedRecordsForParent(tx *Tx, parentMeta *modelMeta, parentTable str
 		qb := tx.Query(targetTable).WhereEq(fk, ownerID)
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRec)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		return qb.All()
 
 	case relBelongsTo:
@@ -994,9 +1002,7 @@ func fetchRelatedRecordsForParent(tx *Tx, parentMeta *modelMeta, parentTable str
 		qb := tx.Query(targetTable).WhereEq(ownerKey, fkVal)
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRec)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		return qb.All()
 
 	case relBelongsToMany:
@@ -1023,9 +1029,7 @@ func fetchRelatedRecordsForParent(tx *Tx, parentMeta *modelMeta, parentTable str
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRec)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		return qb.All()
 
 	case relMorphMany, relMorphOne:
@@ -1048,9 +1052,7 @@ func fetchRelatedRecordsForParent(tx *Tx, parentMeta *modelMeta, parentTable str
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRec)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		return qb.All()
 
 	case relMorphToMany, relMorphedByMany:
@@ -1079,9 +1081,7 @@ func fetchRelatedRecordsForParent(tx *Tx, parentMeta *modelMeta, parentTable str
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRec)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		return qb.All()
 
 	case relHasManyThrough, relHasOneThrough:
@@ -1116,20 +1116,34 @@ func fetchRelatedRecordsForParent(tx *Tx, parentMeta *modelMeta, parentTable str
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRec)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		return qb.All()
 	}
 	return nil, nil
 }
 
+func runQueryBuilderConstraint(qb *QueryBuilder, constraint func(*QueryBuilder)) {
+	if qb == nil || constraint == nil {
+		return
+	}
+	prev := qb.mutateInPlace
+	qb.mutateInPlace = true
+	defer func() { qb.mutateInPlace = prev }()
+	constraint(qb)
+}
+
 func applySoftDeleteFilter(qb *QueryBuilder, meta *modelMeta) {
+	if qb == nil {
+		return
+	}
 	if meta != nil && meta.SoftDeleteField != nil {
 		sdCol := meta.SoftDeleteField.Column
+		prev := qb.mutateInPlace
+		qb.mutateInPlace = true
 		qb.Where(func(r Record) bool {
 			return strings.TrimSpace(r.String(sdCol)) == ""
 		})
+		qb.mutateInPlace = prev
 	}
 }
 
@@ -1351,9 +1365,7 @@ func eagerLoadPathReflect(
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRecs...)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		relatedRecs, err := qb.All()
 		if err != nil {
 			return err
@@ -1392,9 +1404,7 @@ func eagerLoadPathReflect(
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRecs...)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		relatedRecs, err := qb.All()
 		if err != nil {
 			return err
@@ -1444,9 +1454,7 @@ func eagerLoadPathReflect(
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRecs...)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		relatedRecs, err := qb.All()
 		if err != nil {
 			return err
@@ -1492,9 +1500,7 @@ func eagerLoadPathReflect(
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRecs...)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		relatedRecs, err := qb.All()
 		if err != nil {
 			return err
@@ -1543,9 +1549,7 @@ func eagerLoadPathReflect(
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRecs...)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		relatedRecs, err := qb.All()
 		if err != nil {
 			return err
@@ -1650,9 +1654,7 @@ func eagerLoadPathReflect(
 		})
 		applySoftDeleteFilter(qb, targetMeta)
 		applyRLSTargetFilter(tx, qb, targetMeta, parentMeta, parentRecs...)
-		if constraint != nil {
-			constraint(qb)
-		}
+		runQueryBuilderConstraint(qb, constraint)
 		farRecs, err := qb.All()
 		if err != nil {
 			return err
@@ -1819,26 +1821,14 @@ func (pq *PivotQuery[T]) WithTx(tx *Tx) *PivotQuery[T] {
 
 func (pq *PivotQuery[T]) runWrite(ctx context.Context, fn func(tx *Tx) error) error {
 	if pq.tx != nil {
-		prevCtx := pq.tx.ctx
-		if ctx != nil && (prevCtx == nil || CurrentTenantID(ctx) != "" || IsRLSBypassed(ctx)) {
-			pq.tx.ctx = ctx
-		}
-		err := fn(pq.tx)
-		pq.tx.ctx = prevCtx
-		return err
+		return runWithBoundTxContext(pq.tx, ctx, fn)
 	}
 	return pq.db.WithTx(ctx, fn)
 }
 
 func (pq *PivotQuery[T]) runRead(ctx context.Context, fn func(tx *Tx) error) error {
 	if pq.tx != nil {
-		prevCtx := pq.tx.ctx
-		if ctx != nil && (prevCtx == nil || CurrentTenantID(ctx) != "" || IsRLSBypassed(ctx)) {
-			pq.tx.ctx = ctx
-		}
-		err := fn(pq.tx)
-		pq.tx.ctx = prevCtx
-		return err
+		return runWithBoundTxContext(pq.tx, ctx, fn)
 	}
 	return pq.db.WithReadTx(ctx, fn)
 }
@@ -1956,7 +1946,7 @@ func (pq *PivotQuery[T]) ensurePivotTable(tx *Tx, extra map[string]any) error {
 func (pq *PivotQuery[T]) matchingPivotRows(tx *Tx) ([]Record, error) {
 	qb := tx.Query(pq.pivotTable).WhereEq(pq.foreignKey, pq.parentID)
 	if pq.morphTypeCol != "" {
-		qb.Where(func(r Record) bool {
+		qb = qb.Where(func(r Record) bool {
 			return matchesMorphType(r.String(pq.morphTypeCol), pq.morphTypeVal, pq.morphAltType)
 		})
 	}
@@ -2318,6 +2308,7 @@ func RegisterGlobalScope[T any](db *DB, name string, scope ModelScope[T]) {
 
 // WithoutGlobalScopes disables all registered global scopes (or the specific named scopes) on this query.
 func (mq *ModelQuery[T]) WithoutGlobalScopes(names ...string) *ModelQuery[T] {
+	mq = mq.cow()
 	if len(names) == 0 {
 		mq.withoutGlobalScopes = true
 		return mq
@@ -2333,14 +2324,13 @@ func (mq *ModelQuery[T]) WithoutGlobalScopes(names ...string) *ModelQuery[T] {
 	return mq
 }
 
-func (mq *ModelQuery[T]) applyRegisteredGlobalScopes() {
-	if mq.appliedGlobalScopes || mq.withoutGlobalScopes || mq.meta == nil {
-		return
+func (mq *ModelQuery[T]) withRegisteredGlobalScopes() *ModelQuery[T] {
+	if mq == nil || mq.appliedGlobalScopes || mq.withoutGlobalScopes || mq.meta == nil {
+		return mq
 	}
-	mq.appliedGlobalScopes = true
 	db := mq.effectiveDB()
 	if db == nil {
-		return
+		return mq
 	}
 	db.eloquentMu.RLock()
 	order := append([]string(nil), db.globalScopeOrder[mq.meta.StructType]...)
@@ -2358,13 +2348,26 @@ func (mq *ModelQuery[T]) applyRegisteredGlobalScopes() {
 	}
 	db.eloquentMu.RUnlock()
 
+	scoped := mq.Clone()
+	scoped.appliedGlobalScopes = true
 	for _, fn := range toApply {
-		fn(mq)
+		if fn != nil {
+			scoped.mutateInPlace = true
+			next := fn(scoped)
+			scoped.mutateInPlace = false
+			if next != nil {
+				scoped = next
+				scoped.appliedGlobalScopes = true
+				scoped.mutateInPlace = false
+			}
+		}
 	}
+	return scoped
 }
 
 // OrWhere adds a disjunctive (OR) comparison filter to the query.
 func (mq *ModelQuery[T]) OrWhere(column, operator string, value any) *ModelQuery[T] {
+	mq = mq.cow()
 	op := strings.ToUpper(strings.TrimSpace(operator))
 	if blindCol, ok := mq.resolveBlindIndexColumn(column); ok {
 		isRLS := mq.meta != nil && mq.meta.RLSField != nil
@@ -2408,15 +2411,18 @@ func (mq *ModelQuery[T]) WhereGroup(fn func(q *ModelQuery[T])) *ModelQuery[T] {
 	if fn == nil {
 		return mq
 	}
+	mq = mq.cow()
 	sub := &ModelQuery[T]{
-		meta:       mq.meta,
-		table:      mq.table,
-		db:         mq.db,
-		tx:         mq.tx,
-		tenantID:   mq.tenantID,
-		withoutRLS: mq.withoutRLS,
+		meta:          mq.meta,
+		table:         mq.table,
+		db:            mq.db,
+		tx:            mq.tx,
+		tenantID:      mq.tenantID,
+		withoutRLS:    mq.withoutRLS,
+		mutateInPlace: true,
 	}
 	fn(sub)
+	sub.mutateInPlace = false
 	mq.txPredicates = append(mq.txPredicates, func(tx *Tx, r Record) bool {
 		if sub.recordMatchesBase(tx, r) {
 			return true
@@ -2436,15 +2442,18 @@ func (mq *ModelQuery[T]) OrWhereGroup(fn func(q *ModelQuery[T])) *ModelQuery[T] 
 	if fn == nil {
 		return mq
 	}
+	mq = mq.cow()
 	sub := &ModelQuery[T]{
-		meta:       mq.meta,
-		table:      mq.table,
-		db:         mq.db,
-		tx:         mq.tx,
-		tenantID:   mq.tenantID,
-		withoutRLS: mq.withoutRLS,
+		meta:          mq.meta,
+		table:         mq.table,
+		db:            mq.db,
+		tx:            mq.tx,
+		tenantID:      mq.tenantID,
+		withoutRLS:    mq.withoutRLS,
+		mutateInPlace: true,
 	}
 	fn(sub)
+	sub.mutateInPlace = false
 	mq.orPredicates = append(mq.orPredicates, func(r Record) bool {
 		for _, eq := range sub.eqFilters {
 			if eq.blindCol != "" {
@@ -2470,6 +2479,7 @@ func (mq *ModelQuery[T]) OrWhereGroup(fn func(q *ModelQuery[T])) *ModelQuery[T] 
 
 // WhereBetween filters records where column is inclusively between minVal and maxVal.
 func (mq *ModelQuery[T]) WhereBetween(column string, minVal, maxVal any) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.predicates = append(mq.predicates, func(r Record) bool {
 		return evaluateComparison(r[column], ">=", minVal) && evaluateComparison(r[column], "<=", maxVal)
 	})
@@ -2478,24 +2488,36 @@ func (mq *ModelQuery[T]) WhereBetween(column string, minVal, maxVal any) *ModelQ
 
 // WhereNotBetween filters records where column is outside [minVal, maxVal].
 func (mq *ModelQuery[T]) WhereNotBetween(column string, minVal, maxVal any) *ModelQuery[T] {
+	mq = mq.cow()
 	mq.predicates = append(mq.predicates, func(r Record) bool {
 		return evaluateComparison(r[column], "<", minVal) || evaluateComparison(r[column], ">", maxVal)
 	})
 	return mq
 }
 
-// WhereNull filters records where column is nil or empty.
+// WhereNull filters records where column is explicit nil (NULL).
 func (mq *ModelQuery[T]) WhereNull(column string) *ModelQuery[T] {
 	return mq.Where(column, "IS NULL", nil)
 }
 
-// WhereNotNull filters records where column is non-nil and non-empty.
+// WhereNotNull filters records where column is non-nil (including empty string "").
 func (mq *ModelQuery[T]) WhereNotNull(column string) *ModelQuery[T] {
 	return mq.Where(column, "IS NOT NULL", nil)
 }
 
+// OrWhereNull adds an OR filter matching records where column is explicit nil (NULL).
+func (mq *ModelQuery[T]) OrWhereNull(column string) *ModelQuery[T] {
+	return mq.OrWhere(column, "IS NULL", nil)
+}
+
+// OrWhereNotNull adds an OR filter matching records where column is non-nil.
+func (mq *ModelQuery[T]) OrWhereNotNull(column string) *ModelQuery[T] {
+	return mq.OrWhere(column, "IS NOT NULL", nil)
+}
+
 // WhereNotIn filters records where column's value is not in values.
 func (mq *ModelQuery[T]) WhereNotIn(column string, values ...any) *ModelQuery[T] {
+	mq = mq.cow()
 	if blindCol, ok := mq.resolveBlindIndexColumn(column); ok {
 		if mq.meta != nil && mq.meta.RLSField != nil {
 			cpVals := append([]any{}, values...)
@@ -2523,6 +2545,7 @@ func (mq *ModelQuery[T]) WhereNotIn(column string, values ...any) *ModelQuery[T]
 
 // WhereDate filters records where the YYYY-MM-DD date prefix of column equals yyyyMMDD.
 func (mq *ModelQuery[T]) WhereDate(column, yyyyMMDD string) *ModelQuery[T] {
+	mq = mq.cow()
 	want := strings.TrimSpace(yyyyMMDD)
 	mq.predicates = append(mq.predicates, func(r Record) bool {
 		val := strings.TrimSpace(r.String(column))
@@ -2549,20 +2572,24 @@ func (mq *ModelQuery[T]) Oldest(column ...string) *ModelQuery[T] {
 	return mq.OrderBy(col, false)
 }
 
-// When conditionally applies fn to the query only when condition is true.
+// When conditionally applies fn to a cloned query only when condition is true.
 func (mq *ModelQuery[T]) When(condition bool, fn func(q *ModelQuery[T]) *ModelQuery[T]) *ModelQuery[T] {
 	if condition && fn != nil {
-		return fn(mq)
+		if next := fn(mq.cow()); next != nil {
+			return next
+		}
 	}
-	return mq
+	return mq.cow()
 }
 
-// Unless conditionally applies fn to the query only when condition is false.
+// Unless conditionally applies fn to a cloned query only when condition is false.
 func (mq *ModelQuery[T]) Unless(condition bool, fn func(q *ModelQuery[T]) *ModelQuery[T]) *ModelQuery[T] {
 	if !condition && fn != nil {
-		return fn(mq)
+		if next := fn(mq.cow()); next != nil {
+			return next
+		}
 	}
-	return mq
+	return mq.cow()
 }
 
 // FindOrFail retrieves a model by primary key id or returns a descriptive ErrNotFound error.
@@ -2592,7 +2619,7 @@ func (mq *ModelQuery[T]) FirstOrNew(ctx context.Context, searchAttrs map[string]
 	q.tenantID = mq.tenantID
 	q.withoutRLS = mq.withoutRLS
 	for k, v := range searchAttrs {
-		q.WhereEq(k, v)
+		q = q.WhereEq(k, v)
 	}
 	existing, err := q.First(ctx)
 	if err == nil {
@@ -2640,7 +2667,7 @@ func (mq *ModelQuery[T]) UpdateOrCreate(ctx context.Context, searchAttrs map[str
 	q.tenantID = mq.tenantID
 	q.withoutRLS = mq.withoutRLS
 	for k, v := range searchAttrs {
-		q.WhereEq(k, v)
+		q = q.WhereEq(k, v)
 	}
 	existing, err := q.First(ctx)
 	if err == nil {
@@ -2823,6 +2850,7 @@ func (mq *ModelQuery[T]) Clone() *ModelQuery[T] {
 		return nil
 	}
 	cp := *mq
+	cp.mutateInPlace = false
 	if len(mq.eqFilters) > 0 {
 		cp.eqFilters = append([]eqFilter(nil), mq.eqFilters...)
 	} else {
@@ -2847,6 +2875,11 @@ func (mq *ModelQuery[T]) Clone() *ModelQuery[T] {
 		cp.orTxPredicates = append([]func(*Tx, Record) bool(nil), mq.orTxPredicates...)
 	} else {
 		cp.orTxPredicates = nil
+	}
+	if len(mq.selectCols) > 0 {
+		cp.selectCols = append([]string(nil), mq.selectCols...)
+	} else {
+		cp.selectCols = nil
 	}
 	if len(mq.preloads) > 0 {
 		cp.preloads = append([]string(nil), mq.preloads...)
@@ -2892,7 +2925,7 @@ func (mq *ModelQuery[T]) hydrateRecords(ctx context.Context, recs []Record) ([]T
 	db := mq.effectiveDB()
 	items := make([]T, 0, len(recs))
 	for _, r := range recs {
-		items = append(items, recordToStructValueWithDB(r, mq.meta, db).Interface().(T))
+		items = append(items, mq.hydrateSingleRecord(r, db))
 	}
 	if err := mq.hydrateRelationsCountsAndObservers(ctx, items, recs); err != nil {
 		return nil, err
@@ -3322,9 +3355,9 @@ func (mq *ModelQuery[T]) chunkByIDInternal(ctx context.Context, size int, desc b
 				op = "<"
 			}
 			bookmark := lastBookmark
-			pageQuery.Where(col, op, bookmark)
+			pageQuery = pageQuery.Where(col, op, bookmark)
 		}
-		pageQuery.OrderBy(col, desc)
+		pageQuery = pageQuery.OrderBy(col, desc)
 		pageQuery.limit = 0 // sort deterministically first, then slice to batchSize
 
 		var recs []Record
@@ -3699,8 +3732,9 @@ func (mq *ModelQuery[T]) cursorPaginateInternal(ctx context.Context, cursor stri
 	}
 	orderDesc := mq.orderDesc
 
-	pageQuery := mq.Clone()
-	pageQuery.OrderBy(orderCol, orderDesc)
+	pageQuery := mq.Clone().OrderBy(orderCol, orderDesc)
+	pageQuery.limit = 0
+	pageQuery.offset = 0
 	var recs []Record
 	if err := pageQuery.runRead(ctx, func(tx *Tx) error {
 		var qerr error
@@ -3873,42 +3907,44 @@ func (mq *ModelQuery[T]) Upsert(ctx context.Context, models []T, uniqueBy []stri
 	}
 
 	db := mq.effectiveDB()
-	out := UpsertResult[T]{
-		Items: make([]T, 0, len(models)),
-	}
+	var out UpsertResult[T]
 
-	for _, incoming := range models {
-		if err := ctx.Err(); err != nil {
-			return out, err
+	err := mq.runWrite(ctx, func(tx *Tx) error {
+		txCtx := tx.Context()
+		txMQ := mq.Clone()
+		txMQ.tx = tx
+		batchOut := UpsertResult[T]{
+			Items: make([]T, 0, len(models)),
 		}
-		candidate := incoming
-		candRV := reflect.ValueOf(&candidate).Elem()
-		rowTenant, terr := mq.resolveAndBindModelTenant(ctx, candRV)
-		if terr != nil {
-			return out, terr
-		}
-		inRV := candRV
-		inRec := structToRecordWithDB(inRV, mq.meta, db)
 
-		canMatch := true
-		for _, uCol := range uniqueCols {
-			if strings.TrimSpace(inRec.String(uCol)) == "" {
-				canMatch = false
-				break
+		for _, incoming := range models {
+			if err := txCtx.Err(); err != nil {
+				return err
 			}
-		}
+			candidate := incoming
+			candRV := reflect.ValueOf(&candidate).Elem()
+			rowTenant, terr := txMQ.resolveAndBindModelTenant(txCtx, candRV)
+			if terr != nil {
+				return terr
+			}
+			inRV := candRV
+			inRec := structToRecordWithDB(inRV, txMQ.meta, db)
 
-		var existingRec Record
-		foundExisting := false
-		if canMatch {
-			if rerr := mq.runRead(ctx, func(tx *Tx) error {
-				if !tx.HasTable(mq.table) {
-					return nil
+			canMatch := true
+			for _, uCol := range uniqueCols {
+				if strings.TrimSpace(inRec.String(uCol)) == "" {
+					canMatch = false
+					break
 				}
+			}
+
+			var existingRec Record
+			foundExisting := false
+			if canMatch && tx.HasTable(txMQ.table) {
 				if len(uniqueCols) == 1 && uniqueCols[0] == pkCol {
-					if r, err := tx.Get(mq.table, inRec.String(pkCol)); err == nil {
-						if mq.meta.RLSField != nil && rowTenant != "" && !mq.withoutRLS && !IsRLSBypassed(ctx) {
-							exTenant := strings.TrimSpace(r.String(mq.meta.RLSField.Column))
+					if r, err := tx.Get(txMQ.table, inRec.String(pkCol)); err == nil {
+						if txMQ.meta.RLSField != nil && rowTenant != "" && !txMQ.withoutRLS && !IsRLSBypassed(txCtx) {
+							exTenant := strings.TrimSpace(r.String(txMQ.meta.RLSField.Column))
 							if exTenant != rowTenant {
 								return fmt.Errorf("%w: cannot upsert record %q belonging to tenant %q from tenant context %q", ErrCrossTenantAccess, inRec.String(pkCol), exTenant, rowTenant)
 							}
@@ -3916,88 +3952,90 @@ func (mq *ModelQuery[T]) Upsert(ctx context.Context, models []T, uniqueBy []stri
 						existingRec = r
 						foundExisting = true
 					}
-					return nil
-				}
-				qb := tx.Query(mq.table)
-				if mq.meta.RLSField != nil && rowTenant != "" {
-					qb.WhereEq(mq.meta.RLSField.Column, rowTenant)
-				}
-				for _, uCol := range uniqueCols {
-					if blindCol, ok := mq.resolveBlindIndexColumn(uCol); ok {
-						plainVal := db.decryptFieldValueForTenant(rowTenant, inRec.String(uCol), mq.table, uCol)
-						cands := db.ComputeBlindIndexCandidatesForTenant(rowTenant, mq.table, blindCol, plainVal)
-						if len(cands) == 1 {
-							qb.WhereEq(blindCol, cands[0])
-						} else if len(cands) > 1 {
-							candSet := make(map[string]bool, len(cands))
-							for _, c := range cands {
-								candSet[c] = true
-							}
-							bCol := blindCol
-							qb.Where(func(r Record) bool {
-								return candSet[r.String(bCol)]
-							})
-						} else {
-							qb.WhereEq(blindCol, inRec.String(blindCol))
-						}
-						continue
+				} else {
+					qb := tx.Query(txMQ.table)
+					if txMQ.meta.RLSField != nil && rowTenant != "" {
+						qb = qb.WhereEq(txMQ.meta.RLSField.Column, rowTenant)
 					}
-					qb.WhereEq(uCol, inRec.String(uCol))
+					for _, uCol := range uniqueCols {
+						if blindCol, ok := txMQ.resolveBlindIndexColumn(uCol); ok {
+							plainVal := db.decryptFieldValueForTenant(rowTenant, inRec.String(uCol), txMQ.table, uCol)
+							cands := db.ComputeBlindIndexCandidatesForTenant(rowTenant, txMQ.table, blindCol, plainVal)
+							if len(cands) == 1 {
+								qb = qb.WhereEq(blindCol, cands[0])
+							} else if len(cands) > 1 {
+								candSet := make(map[string]bool, len(cands))
+								for _, c := range cands {
+									candSet[c] = true
+								}
+								bCol := blindCol
+								qb = qb.Where(func(r Record) bool {
+									return candSet[r.String(bCol)]
+								})
+							} else {
+								qb = qb.WhereEq(blindCol, inRec.String(blindCol))
+							}
+							continue
+						}
+						qb = qb.WhereEq(uCol, inRec.String(uCol))
+					}
+					recs, err := qb.Limit(1).All()
+					if err == nil && len(recs) > 0 {
+						existingRec = recs[0]
+						foundExisting = true
+					}
 				}
-				recs, err := qb.Limit(1).All()
-				if err == nil && len(recs) > 0 {
-					existingRec = recs[0]
-					foundExisting = true
+			}
+
+			if !foundExisting {
+				if err := txMQ.Clone().Create(txCtx, &candidate); err != nil {
+					return err
 				}
-				return nil
-			}); rerr != nil {
-				return out, rerr
-			}
-		}
-
-		if !foundExisting {
-			if err := mq.Clone().Create(ctx, &candidate); err != nil {
-				return out, err
-			}
-			out.Items = append(out.Items, candidate)
-			out.Inserted++
-			continue
-		}
-
-		mergedVal := recordToStructValueWithDB(existingRec, mq.meta, db)
-		for _, fm := range mq.meta.Fields {
-			if fm.IsPrimary || fm.IsRLS || fm.AutoNowAdd || fm.VersionLock || uniqueSet[fm.Column] {
+				batchOut.Items = append(batchOut.Items, candidate)
+				batchOut.Inserted++
 				continue
 			}
-			if len(allowedUpdate) > 0 {
-				if !allowedUpdate[fm.Column] && !allowedUpdate[fm.StructFieldName] {
+
+			mergedVal := recordToStructValueWithDB(existingRec, txMQ.meta, db)
+			for _, fm := range txMQ.meta.Fields {
+				if fm.IsPrimary || fm.IsRLS || fm.AutoNowAdd || fm.VersionLock || uniqueSet[fm.Column] {
 					continue
 				}
-			} else if fm.SoftDelete {
+				if len(allowedUpdate) > 0 {
+					if !allowedUpdate[fm.Column] && !allowedUpdate[fm.StructFieldName] {
+						continue
+					}
+				} else if fm.SoftDelete {
+					continue
+				}
+				mergedVal.FieldByIndex(fm.Index).Set(inRV.FieldByIndex(fm.Index))
+			}
+			mergedModel := mergedVal.Interface().(T)
+			oldModel := recordToStructValueWithDB(existingRec, txMQ.meta, db).Interface().(T)
+			diff := DiffModels(oldModel, mergedModel)
+			if diff == nil || !diff.IsDirty() {
+				batchOut.Items = append(batchOut.Items, oldModel)
+				batchOut.Unchanged++
 				continue
 			}
-			mergedVal.FieldByIndex(fm.Index).Set(inRV.FieldByIndex(fm.Index))
+			if err := txMQ.Clone().Save(txCtx, &mergedModel); err != nil {
+				return err
+			}
+			batchOut.Items = append(batchOut.Items, mergedModel)
+			batchOut.Updated++
 		}
-		mergedModel := mergedVal.Interface().(T)
-		oldModel := recordToStructValueWithDB(existingRec, mq.meta, db).Interface().(T)
-		diff := DiffModels(oldModel, mergedModel)
-		if diff == nil || !diff.IsDirty() {
-			out.Items = append(out.Items, oldModel)
-			out.Unchanged++
-			continue
-		}
-		if err := mq.Clone().Save(ctx, &mergedModel); err != nil {
-			return out, err
-		}
-		out.Items = append(out.Items, mergedModel)
-		out.Updated++
-	}
 
+		out = batchOut
+		return nil
+	})
+	if err != nil {
+		return UpsertResult[T]{}, err
+	}
 	return out, nil
 }
 
-// CreateMany inserts a batch of models in order, executing all model hooks, observers,
-// auto-generated IDs, timestamps, casts, and AfterCommit ModelEvents for each created record.
+// CreateMany atomically inserts a batch of models in order inside a single transaction,
+// executing all model hooks, observers, auto-generated IDs, timestamps, casts, and AfterCommit ModelEvents.
 func (mq *ModelQuery[T]) CreateMany(ctx context.Context, models []T) ([]T, error) {
 	if mq.isTimeTravel() {
 		return nil, ErrTimeTravelReadOnly
@@ -4005,21 +4043,35 @@ func (mq *ModelQuery[T]) CreateMany(ctx context.Context, models []T) ([]T, error
 	if mq == nil || mq.meta == nil {
 		return nil, ErrSchemaViolation
 	}
-	out := make([]T, 0, len(models))
-	for _, m := range models {
-		if err := ctx.Err(); err != nil {
-			return out, err
+	if len(models) == 0 {
+		return []T{}, nil
+	}
+	var out []T
+	err := mq.runWrite(ctx, func(tx *Tx) error {
+		txCtx := tx.Context()
+		txMQ := mq.Clone()
+		txMQ.tx = tx
+		batch := make([]T, 0, len(models))
+		for _, m := range models {
+			if err := txCtx.Err(); err != nil {
+				return err
+			}
+			candidate := m
+			if err := txMQ.Clone().Create(txCtx, &candidate); err != nil {
+				return err
+			}
+			batch = append(batch, candidate)
 		}
-		candidate := m
-		if err := mq.Clone().Create(ctx, &candidate); err != nil {
-			return out, err
-		}
-		out = append(out, candidate)
+		out = batch
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
-// InsertOrIgnore inserts each model in models only if no existing record matches uniqueBy
+// InsertOrIgnore atomically inserts each model in models only if no existing record matches uniqueBy
 // (defaulting to the model's primary key), returning the number of newly inserted records.
 func (mq *ModelQuery[T]) InsertOrIgnore(ctx context.Context, models []T, uniqueBy ...string) (int, error) {
 	if mq.isTimeTravel() {
@@ -4027,6 +4079,9 @@ func (mq *ModelQuery[T]) InsertOrIgnore(ctx context.Context, models []T, uniqueB
 	}
 	if mq == nil || mq.meta == nil {
 		return 0, ErrSchemaViolation
+	}
+	if len(models) == 0 {
+		return 0, nil
 	}
 	pkCol := mq.primaryKeyColumn()
 	var uniqueCols []string
@@ -4041,75 +4096,81 @@ func (mq *ModelQuery[T]) InsertOrIgnore(ctx context.Context, models []T, uniqueB
 	db := mq.effectiveDB()
 	inserted := 0
 
-	for _, incoming := range models {
-		if err := ctx.Err(); err != nil {
-			return inserted, err
-		}
-		candidate := incoming
-		candRV := reflect.ValueOf(&candidate).Elem()
-		rowTenant, terr := mq.resolveAndBindModelTenant(ctx, candRV)
-		if terr != nil {
-			return inserted, terr
-		}
-		inRV := candRV
-		inRec := structToRecordWithDB(inRV, mq.meta, db)
+	err := mq.runWrite(ctx, func(tx *Tx) error {
+		txCtx := tx.Context()
+		txMQ := mq.Clone()
+		txMQ.tx = tx
+		batchInserted := 0
 
-		canCheck := true
-		for _, uCol := range uniqueCols {
-			if strings.TrimSpace(inRec.String(uCol)) == "" {
-				canCheck = false
-				break
+		for _, incoming := range models {
+			if err := txCtx.Err(); err != nil {
+				return err
 			}
-		}
-		exists := false
-		if canCheck {
-			_ = mq.runRead(ctx, func(tx *Tx) error {
-				if !tx.HasTable(mq.table) {
-					return nil
+			candidate := incoming
+			candRV := reflect.ValueOf(&candidate).Elem()
+			rowTenant, terr := txMQ.resolveAndBindModelTenant(txCtx, candRV)
+			if terr != nil {
+				return terr
+			}
+			inRV := candRV
+			inRec := structToRecordWithDB(inRV, txMQ.meta, db)
+
+			canCheck := true
+			for _, uCol := range uniqueCols {
+				if strings.TrimSpace(inRec.String(uCol)) == "" {
+					canCheck = false
+					break
 				}
-				qb := tx.Query(mq.table)
-				if mq.meta.RLSField != nil && rowTenant != "" && !(len(uniqueCols) == 1 && uniqueCols[0] == pkCol) {
-					qb.WhereEq(mq.meta.RLSField.Column, rowTenant)
+			}
+			exists := false
+			if canCheck && tx.HasTable(txMQ.table) {
+				qb := tx.Query(txMQ.table)
+				if txMQ.meta.RLSField != nil && rowTenant != "" && !(len(uniqueCols) == 1 && uniqueCols[0] == pkCol) {
+					qb = qb.WhereEq(txMQ.meta.RLSField.Column, rowTenant)
 				}
 				for _, uCol := range uniqueCols {
-					if blindCol, ok := mq.resolveBlindIndexColumn(uCol); ok {
-						plainVal := db.decryptFieldValueForTenant(rowTenant, inRec.String(uCol), mq.table, uCol)
-						cands := db.ComputeBlindIndexCandidatesForTenant(rowTenant, mq.table, blindCol, plainVal)
+					if blindCol, ok := txMQ.resolveBlindIndexColumn(uCol); ok {
+						plainVal := db.decryptFieldValueForTenant(rowTenant, inRec.String(uCol), txMQ.table, uCol)
+						cands := db.ComputeBlindIndexCandidatesForTenant(rowTenant, txMQ.table, blindCol, plainVal)
 						if len(cands) == 1 {
-							qb.WhereEq(blindCol, cands[0])
+							qb = qb.WhereEq(blindCol, cands[0])
 						} else if len(cands) > 1 {
 							candSet := make(map[string]bool, len(cands))
 							for _, c := range cands {
 								candSet[c] = true
 							}
 							bCol := blindCol
-							qb.Where(func(r Record) bool {
+							qb = qb.Where(func(r Record) bool {
 								return candSet[r.String(bCol)]
 							})
 						} else {
-							qb.WhereEq(blindCol, inRec.String(blindCol))
+							qb = qb.WhereEq(blindCol, inRec.String(blindCol))
 						}
 						continue
 					}
-					qb.WhereEq(uCol, inRec.String(uCol))
+					qb = qb.WhereEq(uCol, inRec.String(uCol))
 				}
-				cnt, err := qb.Count()
-				if err == nil && cnt > 0 {
+				cnt, cerr := qb.Count()
+				if cerr == nil && cnt > 0 {
 					exists = true
 				}
-				return nil
-			})
-		}
-		if exists {
-			continue
-		}
-		if err := mq.Clone().Create(ctx, &candidate); err != nil {
-			if errors.Is(err, ErrUniqueViolation) {
+			}
+			if exists {
 				continue
 			}
-			return inserted, err
+			if err := txMQ.Clone().Create(txCtx, &candidate); err != nil {
+				if errors.Is(err, ErrUniqueViolation) {
+					continue
+				}
+				return err
+			}
+			batchInserted++
 		}
-		inserted++
+		inserted = batchInserted
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return inserted, nil
 }
@@ -4578,13 +4639,13 @@ func registerModelEvaluator[T any](db *DB) {
 			if ctxTenant := CurrentTenantID(ctx); ctxTenant != "" && ctxTenant != specTenant && !IsRLSBypassed(ctx) {
 				return nil, nil, fmt.Errorf("%w: LiveQuerySpec tenant %q conflicts with context tenant %q", ErrCrossTenantAccess, specTenant, ctxTenant)
 			}
-			mq.ForTenant(specTenant)
+			mq = mq.ForTenant(specTenant)
 		}
 		if spec.WithTrashed {
-			mq.WithTrashed()
+			mq = mq.WithTrashed()
 		}
 		if spec.AsOfTx > 0 {
-			mq.AsOfTx(spec.AsOfTx)
+			mq = mq.AsOfTx(spec.AsOfTx)
 		} else if strings.TrimSpace(spec.AsOfTime) != "" {
 			tsStr := strings.TrimSpace(spec.AsOfTime)
 			parsedTS, pErr := time.Parse(time.RFC3339Nano, tsStr)
@@ -4594,7 +4655,7 @@ func registerModelEvaluator[T any](db *DB) {
 			if pErr != nil {
 				return nil, nil, fmt.Errorf("store: invalid as_of_time %q: %w", tsStr, pErr)
 			}
-			mq.AsOfTime(parsedTS)
+			mq = mq.AsOfTime(parsedTS)
 		}
 		if len(spec.Where) > 0 {
 			keys := make([]string, 0, len(spec.Where))
@@ -4603,7 +4664,7 @@ func registerModelEvaluator[T any](db *DB) {
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				mq.WhereEq(k, spec.Where[k])
+				mq = mq.WhereEq(k, spec.Where[k])
 			}
 		}
 		for _, f := range spec.Filters {
@@ -4615,22 +4676,22 @@ func registerModelEvaluator[T any](db *DB) {
 			if op == "" {
 				op = "="
 			}
-			mq.Where(col, op, f.Value)
+			mq = mq.Where(col, op, f.Value)
 		}
 		if len(spec.With) > 0 {
-			mq.With(spec.With...)
+			mq = mq.With(spec.With...)
 		}
 		if len(spec.WithCount) > 0 {
-			mq.WithCount(spec.WithCount...)
+			mq = mq.WithCount(spec.WithCount...)
 		}
 		if strings.TrimSpace(spec.OrderBy) != "" {
-			mq.OrderBy(strings.TrimSpace(spec.OrderBy), spec.OrderDesc)
+			mq = mq.OrderBy(strings.TrimSpace(spec.OrderBy), spec.OrderDesc)
 		}
 		if spec.Limit > 0 {
-			mq.Limit(spec.Limit)
+			mq = mq.Limit(spec.Limit)
 		}
 		if spec.Offset > 0 {
-			mq.Offset(spec.Offset)
+			mq = mq.Offset(spec.Offset)
 		}
 		rows, qErr := mq.WithoutEvents().Get(ctx)
 		if qErr != nil {
@@ -4975,7 +5036,7 @@ func (h *LiveQueryHub) evaluateSpec(ctx context.Context, spec LiveQuerySpec) ([]
 	err := readRunner(ctx, func(tx *Tx) error {
 		qb := tx.Query(table)
 		if specTenant != "" && !IsRLSBypassed(ctx) {
-			qb.Where(func(r Record) bool {
+			qb = qb.Where(func(r Record) bool {
 				if _, hasT := r["tenant_id"]; hasT {
 					return strings.TrimSpace(r.String("tenant_id")) == specTenant
 				}
@@ -4989,7 +5050,7 @@ func (h *LiveQueryHub) evaluateSpec(ctx context.Context, spec LiveQuerySpec) ([]
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				qb.WhereEq(k, fmt.Sprint(spec.Where[k]))
+				qb = qb.WhereEq(k, fmt.Sprint(spec.Where[k]))
 			}
 		}
 		for _, f := range spec.Filters {
@@ -5002,15 +5063,15 @@ func (h *LiveQueryHub) evaluateSpec(ctx context.Context, spec LiveQuerySpec) ([]
 				op = "="
 			}
 			val := f.Value
-			qb.Where(func(r Record) bool {
+			qb = qb.Where(func(r Record) bool {
 				return evaluateComparison(r[col], op, val)
 			})
 		}
 		if strings.TrimSpace(spec.OrderBy) != "" {
-			qb.OrderBy(strings.TrimSpace(spec.OrderBy), spec.OrderDesc)
+			qb = qb.OrderBy(strings.TrimSpace(spec.OrderBy), spec.OrderDesc)
 		}
 		if spec.Limit > 0 {
-			qb.Limit(spec.Limit)
+			qb = qb.Limit(spec.Limit)
 		}
 		var qErr error
 		recs, qErr = qb.All()

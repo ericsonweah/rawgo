@@ -612,3 +612,97 @@ func FuzzValidateSafeNavigationURL(f *testing.F) {
 		}
 	})
 }
+
+type immediateHeaderSpy struct {
+	http.ResponseWriter
+	wroteHeaderCh chan int
+}
+
+func (s *immediateHeaderSpy) WriteHeader(code int) {
+	select {
+	case s.wroteHeaderCh <- code:
+	default:
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func TestWrapSessionEpochNeverBuffersConnectUpgradeOrStreaming(t *testing.T) {
+	eng, err := sdspa.NewEngine(sdspa.Config{
+		Version: "release-42",
+		SessionEpochProvider: func(_ *http.Request) string {
+			return "user:42"
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	// Simulate an RFC 9297 WebTransport Extended-CONNECT handler that calls WriteHeader(200)
+	// with an empty Content-Type and then blocks waiting for bidirectional stream traffic
+	// before returning from ServeHTTP.
+	clientAck := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/wt/echo", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Sec-Webtransport-Http3-Draft", "draft02")
+		w.WriteHeader(http.StatusOK)
+		<-clientAck
+	})
+	mux.HandleFunc("/stream", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-clientAck
+	})
+
+	wrapped := eng.Wrap(mux)
+
+	// 1. CONNECT must deliver WriteHeader(200) synchronously while handler is still active.
+	spy := &immediateHeaderSpy{
+		ResponseWriter: httptest.NewRecorder(),
+		wroteHeaderCh:  make(chan int, 1),
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest(http.MethodConnect, "/wt/echo", nil)
+		wrapped.ServeHTTP(spy, req)
+	}()
+
+	select {
+	case code := <-spy.wroteHeaderCh:
+		if code != http.StatusOK {
+			t.Fatalf("expected immediate 200 on CONNECT, got %d", code)
+		}
+	case <-time.After(time.Second):
+		close(clientAck)
+		t.Fatal("CONNECT WriteHeader(200) was buffered until handler exit")
+	}
+
+	// 2. GET + Flush() must also flush WriteHeader(200) synchronously while handler is active.
+	spyStream := &immediateHeaderSpy{
+		ResponseWriter: httptest.NewRecorder(),
+		wroteHeaderCh:  make(chan int, 1),
+	}
+	doneStream := make(chan struct{})
+	go func() {
+		defer close(doneStream)
+		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
+		wrapped.ServeHTTP(spyStream, req)
+	}()
+
+	select {
+	case code := <-spyStream.wroteHeaderCh:
+		if code != http.StatusOK {
+			close(clientAck)
+			t.Fatalf("expected immediate 200 on Flush(), got %d", code)
+		}
+	case <-time.After(time.Second):
+		close(clientAck)
+		t.Fatal("GET + Flush() WriteHeader(200) was buffered until handler exit")
+	}
+
+	close(clientAck)
+	<-done
+	<-doneStream
+}

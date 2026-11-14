@@ -254,7 +254,7 @@ type Engine struct {
 	sessions map[string]*clientSession // connID -> *clientSession
 
 	dedupMu   sync.Mutex
-	httpDedup map[string]*IdempotencyRing // scopeKey -> ring for replay-safe action deduplication
+	httpDedup map[string]*dedupScopeEntry // scopeKey -> bounded ring entry for replay-safe action deduplication
 
 	pubsubClose          func() error
 	hooksPtr             atomic.Pointer[InstrumentationHooks]
@@ -377,7 +377,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		revocations: newRevocationRegistry(),
 		factories:   make(map[string]Factory),
 		sessions:    make(map[string]*clientSession),
-		httpDedup:   make(map[string]*IdempotencyRing),
+		httpDedup:   make(map[string]*dedupScopeEntry),
 		closeCh:     make(chan struct{}),
 	}
 	initialHooks := cfg.Hooks
@@ -587,6 +587,7 @@ func (e *Engine) Sweep() {
 	if e.actionWindows != nil {
 		e.actionWindows.sweep(now, e.cfg.SessionIdleTTL)
 	}
+	e.sweepHTTPDedup(now)
 }
 
 // ResolvePrincipal resolves the caller's Principal from r, falling back to a signed
@@ -1046,10 +1047,13 @@ func (e *Engine) RevokeSession(sessionID string) int {
 	}
 	for _, s := range targets {
 		e.sessionExpiredTotal.Add(1)
+		s.mu.RLock()
+		revokeFn := s.onRevoke
+		s.mu.RUnlock()
 		if s.ws != nil {
 			_ = s.ws.WriteJSON(expiredEnv)
-		} else if s.onRevoke != nil {
-			s.onRevoke(expiredEnv)
+		} else if revokeFn != nil {
+			revokeFn(expiredEnv)
 		}
 		s.closeSessionWithCode(4401, "session_expired")
 	}
@@ -1084,10 +1088,13 @@ func (e *Engine) RevokeUser(userID string) int {
 	}
 	for _, s := range targets {
 		e.sessionExpiredTotal.Add(1)
+		s.mu.RLock()
+		revokeFn := s.onRevoke
+		s.mu.RUnlock()
 		if s.ws != nil {
 			_ = s.ws.WriteJSON(expiredEnv)
-		} else if s.onRevoke != nil {
-			s.onRevoke(expiredEnv)
+		} else if revokeFn != nil {
+			revokeFn(expiredEnv)
 		}
 		s.closeSessionWithCode(4401, "session_expired")
 	}
@@ -1203,6 +1210,7 @@ type mountedInstance struct {
 	name        string
 	comp        Component
 	props       Params
+	rooms       []string
 	revision    uint64
 	lastSnap    string
 	lastHTML    string
@@ -1622,10 +1630,13 @@ func (e *Engine) dispatchSocketEnvelope(sess *clientSession, r *http.Request, en
 			ErrorCode: code,
 			Error:     msg,
 		}
+		sess.mu.RLock()
+		revokeFn := sess.onRevoke
+		sess.mu.RUnlock()
 		if sess.ws != nil {
 			_ = sess.ws.WriteJSON(expiredEnv)
-		} else if sess.onRevoke != nil {
-			sess.onRevoke(expiredEnv)
+		} else if revokeFn != nil {
+			revokeFn(expiredEnv)
 		}
 		sess.closeSessionWithCode(4401, "session_expired")
 		return
@@ -1667,6 +1678,84 @@ func (e *Engine) dispatchSocketEnvelope(sess *clientSession, r *http.Request, en
 			Revision: rev,
 			Snapshot: snap,
 			Status:   "mounted",
+			Sequence: e.seqCounter.Add(1),
+		})
+
+	case "unmount":
+		compID := strings.TrimSpace(env.ID)
+		if compID == "" {
+			sess.enqueue(Envelope{
+				Type:      "ack",
+				Status:    "error",
+				ErrorCode: "bad_request",
+				Error:     "Component ID is required for unmount.",
+			})
+			return
+		}
+		var inst *mountedInstance
+		var orphanedRooms []string
+		sess.mu.Lock()
+		inst = sess.components[compID]
+		if inst != nil {
+			delete(sess.components, compID)
+			stillUsed := make(map[string]bool)
+			for _, rem := range sess.components {
+				for _, rm := range rem.rooms {
+					stillUsed[rm] = true
+				}
+			}
+			candidates := append([]string{"comp:" + compID}, inst.rooms...)
+			for _, rm := range candidates {
+				if rm != "" && !stillUsed[rm] && sess.rooms[rm] {
+					delete(sess.rooms, rm)
+					orphanedRooms = append(orphanedRooms, rm)
+				}
+			}
+		}
+		sess.mu.Unlock()
+
+		if inst != nil {
+			e.activeComps.Add(-1)
+			for _, rm := range orphanedRooms {
+				if diff, ok := e.presence.Untrack(rm, sess.id); ok {
+					e.broadcastRoomEnvelope(rm, Envelope{
+						Type:     "presence_diff",
+						Room:     rm,
+						Presence: &diff,
+					})
+				}
+				if e.cursors != nil {
+					if cd, ok := e.cursors.Remove(rm, sess.id); ok {
+						e.broadcastRoomEnvelope(rm, Envelope{
+							Type:   "cursor_diff",
+							Room:   rm,
+							Cursor: &cd,
+						})
+					}
+				}
+			}
+			if e.cursors != nil {
+				if cd, ok := e.cursors.Remove("comp:"+compID, sess.id); ok {
+					e.broadcastRoomEnvelope("comp:"+compID, Envelope{
+						Type:   "cursor_diff",
+						Room:   "comp:" + compID,
+						Cursor: &cd,
+					})
+				}
+			}
+			unmountCtx, cancel := context.WithTimeout(ContextWithPrincipal(context.Background(), sess.principal), 2*time.Second)
+			inst.mu.Lock()
+			if u, ok := inst.comp.(Unmounter); ok {
+				u.Unmount(unmountCtx)
+			}
+			inst.mu.Unlock()
+			cancel()
+		}
+		sess.enqueue(Envelope{
+			Type:     "ack",
+			ID:       compID,
+			ActionID: env.ActionID,
+			Status:   "unmounted",
 			Sequence: e.seqCounter.Add(1),
 		})
 
@@ -1880,9 +1969,11 @@ func (e *Engine) mountFreshInSession(sess *clientSession, id, compName string) e
 			return err
 		}
 	}
+	var compRooms []string
 	if rs, ok := comp.(RoomSubscriber); ok {
 		for _, room := range rs.Rooms() {
 			if e.authorizeRoom(sess.ctx, sess.principal, room) == nil {
+				compRooms = append(compRooms, room)
 				sess.mu.Lock()
 				sess.rooms[room] = true
 				sess.mu.Unlock()
@@ -1911,6 +2002,7 @@ func (e *Engine) mountFreshInSession(sess *clientSession, id, compName string) e
 		name:     compName,
 		comp:     comp,
 		props:    props,
+		rooms:    compRooms,
 		revision: rev,
 		lastSnap: snap,
 	}
@@ -1972,9 +2064,11 @@ func (e *Engine) mountInSession(sess *clientSession, id, compName, snapshot stri
 	}
 
 	// Subscribe declared component rooms if authorized
+	var compRooms []string
 	if rs, ok := comp.(RoomSubscriber); ok {
 		for _, room := range rs.Rooms() {
 			if e.authorizeRoom(sess.ctx, sess.principal, room) == nil {
+				compRooms = append(compRooms, room)
 				sess.mu.Lock()
 				sess.rooms[room] = true
 				sess.mu.Unlock()
@@ -1993,6 +2087,7 @@ func (e *Engine) mountInSession(sess *clientSession, id, compName, snapshot stri
 		name:     compName,
 		comp:     comp,
 		props:    restored.Props,
+		rooms:    compRooms,
 		revision: rev,
 		lastSnap: snapshot,
 	}
@@ -2121,11 +2216,13 @@ func (e *Engine) executeSessionAction(sess *clientSession, env Envelope) []Envel
 		defer inst.mu.Unlock()
 
 		// Optimistic concurrency conflict check when client supplies Revision > 0
-		if env.Revision > 0 && env.Revision != inst.revision {
+		if env.Revision > 0 && inst.revision > 0 && env.Revision != inst.revision {
 			if cr, hasResolver := inst.comp.(ConflictResolver); hasResolver {
 				if cErr := cr.ResolveConflict(sess.ctx, env.Revision, inst.revision, env.Action, env.Params); cErr != nil {
 					return nil, cErr
 				}
+			} else {
+				return nil, NewConflictError("", env.Revision, inst.revision)
 			}
 		}
 
@@ -2434,6 +2531,11 @@ func (e *Engine) handleSSE(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !ValidateOrigin(r, e.cfg.AllowedOrigins) {
+		e.recordSecurityReject("sse_origin", ErrOriginRejected, r)
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -2441,12 +2543,50 @@ func (e *Engine) handleSSE(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := e.ResolvePrincipal(w, r)
+	if err := e.validatePrincipalSession(r.Context(), p); err != nil {
+		e.sessionExpiredTotal.Add(1)
+		e.recordSecurityReject("sse_session_expired", err, r)
+		code, msg := SanitizeError(ErrSessionExpired)
+		writeJSONEnvelope(w, http.StatusUnauthorized, Envelope{
+			Version:   ProtocolVersion,
+			Type:      "ack",
+			Status:    "error",
+			ErrorCode: code,
+			Error:     msg,
+		})
+		return
+	}
+
 	sess, err := e.newClientSession("sse", p, nil)
 	if err != nil {
 		http.Error(w, "server busy", http.StatusServiceUnavailable)
 		return
 	}
 	defer sess.closeSession("sse_closed")
+
+	revokeCh := make(chan Envelope, 1)
+	revokeFlushed := make(chan struct{})
+	var revokeFlushOnce sync.Once
+	markRevokeFlushed := func() {
+		revokeFlushOnce.Do(func() {
+			close(revokeFlushed)
+		})
+	}
+	defer markRevokeFlushed()
+
+	sess.mu.Lock()
+	sess.onRevoke = func(expiredEnv Envelope) {
+		select {
+		case revokeCh <- expiredEnv:
+		default:
+		}
+		select {
+		case <-revokeFlushed:
+		case <-r.Context().Done():
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	sess.mu.Unlock()
 
 	// Authorize requested room query subscriptions
 	for _, rm := range strings.Split(r.URL.Query().Get("rooms"), ",") {
@@ -2465,6 +2605,15 @@ func (e *Engine) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprintf(w, ": connected %s\n\n", sess.id)
 	flusher.Flush()
+
+	writeSSESessionExpired := func(expiredEnv Envelope) {
+		b, mErr := json.Marshal(expiredEnv)
+		if mErr == nil {
+			_, _ = fmt.Fprintf(w, "event: session_expired\ndata: %s\n\n", string(b))
+			flusher.Flush()
+		}
+		markRevokeFlushed()
+	}
 
 	// Replay missed events if Last-Event-ID is supplied
 	if lastStr := strings.TrimSpace(r.Header.Get("Last-Event-ID")); lastStr != "" {
@@ -2492,7 +2641,15 @@ func (e *Engine) handleSSE(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case expiredEnv := <-revokeCh:
+			writeSSESessionExpired(expiredEnv)
+			return
 		case <-sess.closedCh:
+			select {
+			case expiredEnv := <-revokeCh:
+				writeSSESessionExpired(expiredEnv)
+			default:
+			}
 			return
 		case env := <-sess.sendCh:
 			b, err := json.Marshal(env)
@@ -2508,6 +2665,21 @@ func (e *Engine) handleSSE(w http.ResponseWriter, r *http.Request) {
 			}
 			flusher.Flush()
 		case <-ticker.C:
+			if err := e.validatePrincipalSession(r.Context(), p); err != nil {
+				e.sessionExpiredTotal.Add(1)
+				e.recordSecurityReject("sse_session_expired", err, r)
+				code, msg := SanitizeError(ErrSessionExpired)
+				writeSSESessionExpired(Envelope{
+					Version:   ProtocolVersion,
+					Type:      "event",
+					Event:     "session_expired",
+					Status:    "error",
+					ErrorCode: code,
+					Error:     msg,
+				})
+				sess.closeSessionWithCode(4401, "session_expired")
+				return
+			}
 			if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {
 				return
 			}
@@ -2564,6 +2736,16 @@ func (e *Engine) handleHTTPAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := e.executeStatelessHTTPAction(r.Context(), p, env)
+		if len(out) == 0 {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, hErr := hj.Hijack(); hErr == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		_ = json.NewEncoder(w).Encode(out)
@@ -2684,12 +2866,31 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 		}
 	}
 
-	snap, err := e.codec.Open(env.Snapshot, p)
-	if err != nil {
-		code, msg := SanitizeError(err)
-		return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: env.ID, ActionID: env.ActionID, Status: "error", ErrorCode: code, Error: msg}}
-	}
-	if (env.ID != "" && snap.ID != env.ID) || (env.Component != "" && snap.Name != env.Component) {
+	var snap SnapshotPayload
+	if strings.TrimSpace(env.Snapshot) != "" {
+		var err error
+		snap, err = e.codec.Open(env.Snapshot, p)
+		if err != nil {
+			code, msg := SanitizeError(err)
+			return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: env.ID, ActionID: env.ActionID, Status: "error", ErrorCode: code, Error: msg}}
+		}
+		if (env.ID != "" && snap.ID != env.ID) || (env.Component != "" && snap.Name != env.Component) {
+			code, msg := SanitizeError(ErrInvalidSnapshot)
+			return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: env.ID, ActionID: env.ActionID, Status: "error", ErrorCode: code, Error: msg}}
+		}
+		if e.cfg.StateStore != nil {
+			if loaded, ok, lErr := e.cfg.StateStore.Load(ctx, snap.ID); lErr == nil && ok && loaded.Name == snap.Name && loaded.Revision > snap.Revision {
+				snap = loaded
+			}
+		}
+	} else if e.cfg.StateStore != nil && strings.TrimSpace(env.ID) != "" {
+		loaded, ok, lErr := e.cfg.StateStore.Load(ctx, strings.TrimSpace(env.ID))
+		if lErr != nil || !ok || (env.Component != "" && loaded.Name != env.Component) {
+			code, msg := SanitizeError(ErrInvalidSnapshot)
+			return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: env.ID, ActionID: env.ActionID, Status: "error", ErrorCode: code, Error: msg}}
+		}
+		snap = loaded
+	} else {
 		code, msg := SanitizeError(ErrInvalidSnapshot)
 		return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: env.ID, ActionID: env.ActionID, Status: "error", ErrorCode: code, Error: msg}}
 	}
@@ -2717,6 +2918,32 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 		}
 	}
 
+	cleanParams, focusInvalid := cleanActionParams(env.Params)
+
+	stateRevision := snap.Revision
+	if base != nil && base.Revision() > stateRevision {
+		stateRevision = base.Revision()
+	}
+	if env.Revision > 0 && stateRevision > 0 && env.Revision != stateRevision {
+		var conflictErr error
+		if cr, hasResolver := comp.(ConflictResolver); hasResolver {
+			conflictErr = cr.ResolveConflict(ctx, env.Revision, stateRevision, env.Action, env.Params)
+		} else {
+			conflictErr = NewConflictError("", env.Revision, stateRevision)
+		}
+		if conflictErr != nil {
+			e.actionErrorsTotal.Add(1)
+			if e.hooks().OnAction != nil {
+				e.hooks().OnAction(snap.Name, snap.ID, env.Action, p, time.Since(start), conflictErr)
+			}
+			if errors.Is(conflictErr, ErrRevisionConflict) {
+				return e.buildStatelessConflictResync(ctx, p, factory, snap, stateRevision, env, conflictErr)
+			}
+			code, msg := SanitizeError(conflictErr)
+			return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: snap.ID, ActionID: env.ActionID, RenderID: env.RenderID, Status: "error", ErrorCode: code, Error: msg}}
+		}
+	}
+
 	if env.ActionID != "" {
 		ctx = ContextWithActionCommitInfo(ctx, ActionCommitInfo{
 			ActionID:    env.ActionID,
@@ -2724,12 +2951,11 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 			ComponentID: snap.ID,
 			Component:   snap.Name,
 			Action:      env.Action,
-			Revision:    snap.Revision + 1,
+			Revision:    stateRevision + 1,
 			Principal:   p,
 		})
 	}
 
-	cleanParams, focusInvalid := cleanActionParams(env.Params)
 	if authz, ok := comp.(ActionAuthorizer); ok {
 		if err := authz.AuthorizeAction(ctx, env.Action, cleanParams); err != nil {
 			authErr := fmt.Errorf("%w: %v", ErrUnauthorizedAction, err)
@@ -2747,11 +2973,11 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 	isValErr := errors.As(callErr, &valErr)
 	if callErr != nil && !isValErr {
 		e.actionErrorsTotal.Add(1)
-		if errors.Is(callErr, ErrRevisionConflict) {
-			e.conflictsTotal.Add(1)
-		}
 		if e.hooks().OnAction != nil {
 			e.hooks().OnAction(snap.Name, snap.ID, env.Action, p, time.Since(start), callErr)
+		}
+		if errors.Is(callErr, ErrRevisionConflict) {
+			return e.buildStatelessConflictResync(ctx, p, factory, snap, stateRevision, env, callErr)
 		}
 		code, msg := SanitizeError(callErr)
 		return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: snap.ID, ActionID: env.ActionID, Status: "error", ErrorCode: code, Error: msg}}
@@ -2767,7 +2993,7 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 		errMap = valErr.Fields
 	}
 
-	nextRev := snap.Revision + 1
+	nextRev := stateRevision + 1
 	if base != nil {
 		base.mu.Lock()
 		base.revision = nextRev
@@ -2787,17 +3013,21 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 	if base != nil {
 		children = base.copyChildren()
 	}
-	nextSnap, err := e.codec.Seal(SnapshotPayload{
+	nextPayload := SnapshotPayload{
 		ID:       snap.ID,
 		Name:     snap.Name,
 		Revision: nextRev,
 		State:    extractStateMap(comp),
 		Props:    snap.Props,
 		Children: children,
-	}, p)
+	}
+	nextSnap, err := e.codec.Seal(nextPayload, p)
 	if err != nil {
 		code, msg := SanitizeError(err)
 		return []Envelope{{Version: ProtocolVersion, Type: "ack", ID: snap.ID, ActionID: env.ActionID, Status: "error", ErrorCode: code, Error: msg}}
+	}
+	if e.cfg.StateStore != nil && len(errMap) == 0 {
+		_ = e.cfg.StateStore.Save(ctx, snap.ID, nextPayload, e.cfg.SessionIdleTTL)
 	}
 
 	seq := e.seqCounter.Add(1)
@@ -2810,8 +3040,9 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 	if e.flightRecorder != nil {
 		e.flightRecorder.RecordAction(snap.ID, snap.Name, env.Action, env.ActionID, p, nextRev, extractStateMap(comp), nextSnap, string(wrapped), dur)
 	}
+	var committedOutcome *ActionOutcome
 	if env.ActionID != "" && len(errMap) == 0 {
-		_ = e.RecordActionOutcome(ctx, scopeKey, ActionOutcome{
+		outcome := ActionOutcome{
 			ActionID:    env.ActionID,
 			ScopeKey:    scopeKey,
 			SessionID:   p.SessionID,
@@ -2825,10 +3056,19 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 			Snapshot:    nextSnap,
 			HTML:        string(wrapped),
 			CreatedAt:   e.now(),
-		})
+		}
+		_ = e.RecordActionOutcome(ctx, scopeKey, outcome)
+		committedOutcome = &outcome
 	}
 	if e.hooks().OnAction != nil {
 		e.hooks().OnAction(snap.Name, snap.ID, env.Action, p, dur, callErr)
+	}
+	if committedOutcome != nil {
+		if afterFn := e.afterActionCommit(); afterFn != nil {
+			if !afterFn(ctx, env, *committedOutcome) {
+				return nil
+			}
+		}
 	}
 	patch := Envelope{
 		Version:      ProtocolVersion,
@@ -2861,10 +3101,112 @@ func (e *Engine) executeStatelessHTTPAction(ctx context.Context, p Principal, en
 		Revision: nextRev,
 		Sequence: seq,
 		Snapshot: nextSnap,
+		HTML:     string(wrapped),
 		Status:   ackStatus,
 		Errors:   errMap,
 	}
 	return []Envelope{patch, ack}
+}
+
+func (e *Engine) buildStatelessConflictResync(ctx context.Context, p Principal, factory Factory, snap SnapshotPayload, authoritativeRev uint64, env Envelope, conflictErr error) []Envelope {
+	e.conflictsTotal.Add(1)
+	e.resyncsTotal.Add(1)
+	code, msg := SanitizeError(conflictErr)
+
+	freshComp := factory()
+	_ = restoreStateMap(freshComp, snap.State)
+	resyncRev := authoritativeRev
+	if resyncRev == 0 {
+		resyncRev = 1
+	}
+	var freshBase *ComponentBase
+	if acc, ok := freshComp.(baseAccessor); ok {
+		freshBase = acc.liveBase()
+		freshBase.bindRuntime(e, nil, freshComp, snap.ID, resyncRev, p, snap.Props, snap.Children)
+	}
+	if h, ok := freshComp.(Hydrater); ok {
+		_ = h.Hydrate(ctx)
+	}
+	if freshBase != nil && freshBase.Revision() > resyncRev {
+		resyncRev = freshBase.Revision()
+	}
+
+	rendered, rErr := freshComp.Render(ctx)
+	if rErr != nil {
+		return []Envelope{{
+			Version:   ProtocolVersion,
+			Type:      "ack",
+			ID:        snap.ID,
+			ActionID:  env.ActionID,
+			RenderID:  env.RenderID,
+			Revision:  resyncRev,
+			Status:    "error",
+			ErrorCode: code,
+			Error:     msg,
+		}}
+	}
+	if d, ok := freshComp.(Dehydrater); ok {
+		_ = d.Dehydrate(ctx)
+	}
+	var children map[string]string
+	if freshBase != nil {
+		children = freshBase.copyChildren()
+	}
+	resyncPayload := SnapshotPayload{
+		ID:       snap.ID,
+		Name:     snap.Name,
+		Revision: resyncRev,
+		State:    extractStateMap(freshComp),
+		Props:    snap.Props,
+		Children: children,
+	}
+	resyncSnap, sErr := e.codec.Seal(resyncPayload, p)
+	if sErr != nil {
+		return []Envelope{{
+			Version:   ProtocolVersion,
+			Type:      "ack",
+			ID:        snap.ID,
+			ActionID:  env.ActionID,
+			RenderID:  env.RenderID,
+			Revision:  resyncRev,
+			Status:    "error",
+			ErrorCode: code,
+			Error:     msg,
+		}}
+	}
+	wrapped := e.wrapComponentContainer(snap.Name, snap.ID, resyncSnap, resyncRev, rendered)
+	seq := e.seqCounter.Add(1)
+	e.patchesSent.Add(1)
+	if e.hooks().OnResync != nil {
+		e.hooks().OnResync(ctx, snap.ID, snap.Name, env.Revision, resyncRev, "revision_conflict")
+	}
+	patchEnv := Envelope{
+		Version:   ProtocolVersion,
+		Type:      "patch",
+		ID:        snap.ID,
+		Component: snap.Name,
+		ActionID:  env.ActionID,
+		RenderID:  env.RenderID,
+		Revision:  resyncRev,
+		Sequence:  seq,
+		Snapshot:  resyncSnap,
+		HTML:      string(wrapped),
+	}
+	ackEnv := Envelope{
+		Version:   ProtocolVersion,
+		Type:      "ack",
+		ID:        snap.ID,
+		ActionID:  env.ActionID,
+		RenderID:  env.RenderID,
+		Revision:  resyncRev,
+		Sequence:  seq,
+		Snapshot:  resyncSnap,
+		HTML:      string(wrapped),
+		Status:    "error",
+		ErrorCode: code,
+		Error:     msg,
+	}
+	return []Envelope{patchEnv, ackEnv}
 }
 
 func (e *Engine) handleHTTPUpload(w http.ResponseWriter, r *http.Request) {
@@ -3248,16 +3590,66 @@ func (e *Engine) authorizeRoom(ctx context.Context, p Principal, room string) er
 	return ErrUnauthorizedRoom
 }
 
-func (e *Engine) sessionDedupRing(scopeKey string) *IdempotencyRing {
+const maxHTTPDedupScopes = 4096
+
+type dedupScopeEntry struct {
+	ring     *IdempotencyRing
+	lastUsed time.Time
+}
+
+func (e *Engine) sweepHTTPDedup(now time.Time) {
+	if e.cfg.IdempotencyWindow <= 0 {
+		return
+	}
 	e.dedupMu.Lock()
 	defer e.dedupMu.Unlock()
-	ring, ok := e.httpDedup[scopeKey]
-	if !ok {
-		if len(e.httpDedup) > 4096 {
-			clear(e.httpDedup)
+	for k, entry := range e.httpDedup {
+		if now.Sub(entry.lastUsed) > e.cfg.IdempotencyWindow {
+			delete(e.httpDedup, k)
 		}
-		ring = NewIdempotencyRing(e.cfg.IdempotencyCapacity)
-		e.httpDedup[scopeKey] = ring
+	}
+}
+
+func (e *Engine) sessionDedupRing(scopeKey string) *IdempotencyRing {
+	now := e.now()
+	e.dedupMu.Lock()
+	defer e.dedupMu.Unlock()
+	if entry, ok := e.httpDedup[scopeKey]; ok {
+		entry.lastUsed = now
+		return entry.ring
+	}
+	if len(e.httpDedup) >= maxHTTPDedupScopes {
+		// 1. Evict scopes older than IdempotencyWindow first so active scopes remain intact.
+		if e.cfg.IdempotencyWindow > 0 {
+			for k, entry := range e.httpDedup {
+				if now.Sub(entry.lastUsed) > e.cfg.IdempotencyWindow {
+					delete(e.httpDedup, k)
+				}
+			}
+		}
+		// 2. If still at capacity, evict only the oldest-touched scope entries (up to 64) rather than wiping the map.
+		targetCap := maxHTTPDedupScopes - 64
+		for len(e.httpDedup) > targetCap {
+			var oldestKey string
+			var oldestTime time.Time
+			first := true
+			for k, entry := range e.httpDedup {
+				if first || entry.lastUsed.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = entry.lastUsed
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(e.httpDedup, oldestKey)
+		}
+	}
+	ring := NewIdempotencyRing(e.cfg.IdempotencyCapacity)
+	e.httpDedup[scopeKey] = &dedupScopeEntry{
+		ring:     ring,
+		lastUsed: now,
 	}
 	return ring
 }

@@ -240,7 +240,9 @@ func (c *driverConn) PrepareContext(ctx context.Context, query string) (driver.S
 	}
 	numInput := -1
 	if len(stmts) == 1 {
-		numInput = countStmtPlaceholders(query)
+		if _, isExplain := stmts[0].(*ExplainStmt); !isExplain {
+			numInput = countStmtPlaceholders(query)
+		}
 	}
 	return &driverStmt{
 		conn:     c,

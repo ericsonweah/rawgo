@@ -8,10 +8,10 @@ require (
 	github.com/ericsonweah/rawgo/primitives/netcalc v0.1.0
 	github.com/ericsonweah/rawgo/primitives/provenance v0.1.0
 	github.com/ericsonweah/rawgo/primitives/queueing v0.1.0
-	github.com/ericsonweah/rawgo/primitives/router v0.1.0
+	github.com/ericsonweah/rawgo/primitives/router v0.3.0
 	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0
 	github.com/ericsonweah/rawgo/primitives/servicemesh v0.2.0
-	github.com/ericsonweah/rawgo/primitives/view v0.1.0
+	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 
 replace (

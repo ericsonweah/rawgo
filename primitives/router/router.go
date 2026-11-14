@@ -297,6 +297,7 @@ type RouteInfo struct {
 	Domain      string            `json:"domain,omitempty"`
 	Version     string            `json:"version,omitempty"`
 	IsMount     bool              `json:"is_mount,omitempty"`
+	IsDefault   bool              `json:"is_default,omitempty"`
 	Constraints map[string]string `json:"constraints,omitempty"`
 	Defaults    map[string]string `json:"defaults,omitempty"`
 	Metadata    map[string]any    `json:"metadata,omitempty"`
@@ -361,6 +362,7 @@ type routeEntry struct {
 	mwAliases     []string
 	isMount       bool
 	isMountHelper bool
+	isDefault     bool
 	invalid       bool
 }
 
@@ -926,14 +928,42 @@ func (rb *RouteBuilder) Name(name string) *RouteBuilder {
 	rb.router.mu.Lock()
 	defer rb.router.mu.Unlock()
 	rb.entry.name = clean
-	if clean != "" {
-		if existing, exists := rb.router.named[clean]; exists && existing != rb.entry {
-			rb.router.duplicateNames = append(rb.router.duplicateNames, clean)
-		}
-		rb.router.named[clean] = rb.entry
-	}
+	rb.router.rebuildNamedLocked()
 	rb.router.invalidateCompiled()
 	return rb
+}
+
+// Default marks this route as an overridable starter/framework default route.
+// Explicit application routes registered for the same signature or route name take
+// precedence over Default routes without triggering ErrRouteConflict or ErrDuplicateRouteName.
+func (rb *RouteBuilder) Default() *RouteBuilder {
+	rb.router.mu.Lock()
+	defer rb.router.mu.Unlock()
+	rb.entry.isDefault = true
+	rb.router.rebuildNamedLocked()
+	rb.router.invalidateCompiled()
+	return rb
+}
+
+func (rt *Router) rebuildNamedLocked() {
+	clear(rt.named)
+	rt.duplicateNames = rt.duplicateNames[:0]
+	for _, e := range rt.routes {
+		if e.invalid || e.isMountHelper || e.name == "" {
+			continue
+		}
+		if existing, exists := rt.named[e.name]; exists && existing != e {
+			if existing.isDefault && !e.isDefault {
+				rt.named[e.name] = e
+				continue
+			}
+			if !existing.isDefault && e.isDefault {
+				continue
+			}
+			rt.duplicateNames = append(rt.duplicateNames, e.name)
+		}
+		rt.named[e.name] = e
+	}
 }
 
 // Middleware attaches additional Middleware functions to this route.
@@ -2017,6 +2047,7 @@ func (e *routeEntry) toRouteInfo() RouteInfo {
 		Domain:      e.domain,
 		Version:     e.version,
 		IsMount:     e.isMount,
+		IsDefault:   e.isDefault,
 		Constraints: cs,
 		Defaults:    defs,
 		Metadata:    meta,
@@ -2040,6 +2071,13 @@ func (rt *Router) conflictsLocked() []string {
 		}
 		sig := e.structuralSignature(strictSlash)
 		if prev, exists := seen[sig]; exists {
+			if prev.isDefault && !e.isDefault {
+				seen[sig] = e
+				continue
+			}
+			if !prev.isDefault && e.isDefault {
+				continue
+			}
 			conflicts = append(conflicts, fmt.Sprintf(
 				"%s %s (domain=%q version=%q) conflicts with earlier route %s",
 				e.method, e.rawPattern, e.domain, e.version, prev.rawPattern,
@@ -2180,12 +2218,17 @@ type compiledRoute struct {
 	defaults      map[string]string
 	wildcardParam string
 	isMount       bool
+	isDefault     bool
 }
 
 func compareCompiledRoutes(a, b *compiledRoute) bool {
 	// 1. Explicit routes beat wildcard-method Mounts at identical specificity.
 	if a.isMount != b.isMount {
 		return !a.isMount
+	}
+	// 1b. Explicit application routes beat Default starter routes at identical specificity.
+	if a.isDefault != b.isDefault {
+		return !a.isDefault
 	}
 	// 2. Host specificity: exact domain > parameterized domain > host-agnostic.
 	domA, domB := 0, 0
@@ -2302,6 +2345,7 @@ func (rt *Router) buildCompiledLocked() *httpCompiled {
 			defaults:      e.defaults,
 			wildcardParam: wildcardName,
 			isMount:       e.isMount,
+			isDefault:     e.isDefault,
 		}
 
 		if e.method == methodMountAny {
