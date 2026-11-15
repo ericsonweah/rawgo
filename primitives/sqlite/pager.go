@@ -57,6 +57,9 @@ type pager struct {
 
 	// Diagnostic counter of user-table B-Tree lookups/page scans (rootPg > 1).
 	tableLookups atomic.Int64
+
+	// Optional hook invoked when a write transaction commits page images.
+	onCommit func(dirty map[uint32][]byte, hdr Header, pageCount uint32)
 }
 
 func openPager(path string, readOnly bool) (*pager, error) {
@@ -724,16 +727,21 @@ func (p *pager) commitTx() error {
 	}
 
 	if p.inMemory {
+		committedDirty := p.txDirty
 		p.baseStore.applyBatch(p.txDirty, p.txPageCount)
 		p.header = p.txHeader
 		p.pageCount = p.txPageCount
 		p.inTx = false
 		p.txDirty = nil
+		if p.onCommit != nil {
+			p.onCommit(committedDirty, p.header, p.pageCount)
+		}
 		return nil
 	}
 
 	// WAL Mode Commit: append frames to <path>-wal, fsync, and publish new committed watermark.
 	if p.wal != nil {
+		committedDirty := p.txDirty
 		err := p.wal.commitTransaction(p.txDirty, p.txHeader, p.txPageCount, p.crashAfterWALUncommittedWrite)
 		if err != nil {
 			return err
@@ -746,6 +754,9 @@ func (p *pager) commitTx() error {
 		if p.holdsWALWriteLock {
 			p.holdsWALWriteLock = false
 			p.wal.writeMu.Unlock()
+		}
+		if p.onCommit != nil {
+			p.onCommit(committedDirty, p.header, p.pageCount)
 		}
 		return nil
 	}
@@ -801,11 +812,15 @@ func (p *pager) commitTx() error {
 		}
 	}
 
+	committedDirty := p.txDirty
 	p.baseStore.applyBatch(p.txDirty, p.txPageCount)
 	p.header = p.txHeader
 	p.pageCount = p.txPageCount
 	p.inTx = false
 	p.txDirty = nil
+	if p.onCommit != nil {
+		p.onCommit(committedDirty, p.header, p.pageCount)
+	}
 	return nil
 }
 

@@ -2349,6 +2349,26 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	}).Name("unified.drain_backpressure.status")
 
+	app.Router.Get("/_rawgo/unified/fair-queue-status", func(w http.ResponseWriter, _ *http.Request) {
+		snaps := app.TenantFairQueueSnapshots()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"version":    rawunified.Version,
+			"count":      len(snaps),
+			"schedulers": snaps,
+		})
+	}).Name("unified.tenant_fair_queue.status")
+
+	app.Router.Get("/_rawgo/unified/deadline-budget-status", func(w http.ResponseWriter, _ *http.Request) {
+		snaps := app.DeadlineBudgetSnapshots()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"version":     rawunified.Version,
+			"count":       len(snaps),
+			"controllers": snaps,
+		})
+	}).Name("unified.deadline_budget.status")
+
 	return nil
 }
 
@@ -2677,6 +2697,147 @@ func (app *App) DrainControllersSnapshot() map[string]rawunified.DrainSnapshot {
 	if app.UnifiedServer != nil && app.UnifiedServer.DrainController() != nil {
 		if _, exists := out["unified_server"]; !exists {
 			out["unified_server"] = app.UnifiedServer.DrainSnapshot()
+		}
+	}
+	return out
+}
+
+// EnableTenantFairQueue enables Virtual-Finish-Time Weighted Fair-Queue admission scheduling on srv
+// (defaulting to app.UnifiedServer when srv is nil) and registers it under name for /_rawgo/unified/fair-queue-status.
+func (app *App) EnableTenantFairQueue(name string, srv *rawunified.Server, cfg rawunified.TenantFairQueueConfig) *rawunified.TenantFairQueueScheduler {
+	target := srv
+	if target == nil && app != nil {
+		target = app.UnifiedServer
+	}
+	var sched *rawunified.TenantFairQueueScheduler
+	if target != nil {
+		sched = target.EnableTenantFairQueue(cfg)
+	} else {
+		sched = rawunified.NewTenantFairQueueScheduler(cfg)
+	}
+	app.RegisterTenantFairQueue(name, sched)
+	return sched
+}
+
+// RegisterTenantFairQueue registers a *rawunified.TenantFairQueueScheduler under name for observability.
+func (app *App) RegisterTenantFairQueue(name string, sched *rawunified.TenantFairQueueScheduler) {
+	if app == nil || sched == nil {
+		return
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "default"
+	}
+	app.fairQueueSchedulersMu.Lock()
+	if app.fairQueueSchedulers == nil {
+		app.fairQueueSchedulers = make(map[string]*rawunified.TenantFairQueueScheduler)
+	}
+	app.fairQueueSchedulers[clean] = sched
+	app.fairQueueSchedulersMu.Unlock()
+}
+
+// TenantFairQueueMiddleware wraps a router route or group with sched.WrapHTTP(extractor).
+func (app *App) TenantFairQueueMiddleware(name string, sched *rawunified.TenantFairQueueScheduler, extractor func(*http.Request) string) router.Middleware {
+	if sched == nil {
+		sched = rawunified.NewTenantFairQueueScheduler(rawunified.DefaultTenantFairQueueConfig())
+	}
+	if app != nil && strings.TrimSpace(name) != "" {
+		app.RegisterTenantFairQueue(name, sched)
+	}
+	mw := sched.WrapHTTP(extractor)
+	return func(next http.Handler) http.Handler {
+		return mw(next)
+	}
+}
+
+// TenantFairQueueSnapshots returns point-in-time snapshots of all registered TenantFairQueueScheduler instances.
+func (app *App) TenantFairQueueSnapshots() map[string]rawunified.TenantFairQueueSnapshot {
+	out := make(map[string]rawunified.TenantFairQueueSnapshot)
+	if app == nil {
+		return out
+	}
+	app.fairQueueSchedulersMu.RLock()
+	for name, sched := range app.fairQueueSchedulers {
+		if sched != nil {
+			out[name] = sched.Snapshot()
+		}
+	}
+	app.fairQueueSchedulersMu.RUnlock()
+	if app.UnifiedServer != nil {
+		if snap, ok := app.UnifiedServer.TenantFairQueueSnapshot(); ok {
+			if _, exists := out["unified_server"]; !exists {
+				out["unified_server"] = snap
+			}
+		}
+	}
+	return out
+}
+
+// EnableDeadlineBudget enables inbound deadline-budget parsing, clamping, and pre-execution insufficient-budget
+// 504 shedding on srv (defaulting to app.UnifiedServer when srv is nil).
+func (app *App) EnableDeadlineBudget(name string, srv *rawunified.Server, policy rawunified.DeadlineBudgetPolicy) *rawunified.DeadlineBudgetController {
+	target := srv
+	if target == nil && app != nil {
+		target = app.UnifiedServer
+	}
+	var ctrl *rawunified.DeadlineBudgetController
+	if target != nil {
+		ctrl = target.EnableDeadlineBudget(policy)
+	} else {
+		ctrl = rawunified.NewDeadlineBudgetController(policy)
+	}
+	app.RegisterDeadlineBudget(name, ctrl)
+	return ctrl
+}
+
+// RegisterDeadlineBudget registers a *rawunified.DeadlineBudgetController under name for observability.
+func (app *App) RegisterDeadlineBudget(name string, ctrl *rawunified.DeadlineBudgetController) {
+	if app == nil || ctrl == nil {
+		return
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "default"
+	}
+	app.deadlineControllersMu.Lock()
+	if app.deadlineControllers == nil {
+		app.deadlineControllers = make(map[string]*rawunified.DeadlineBudgetController)
+	}
+	app.deadlineControllers[clean] = ctrl
+	app.deadlineControllersMu.Unlock()
+}
+
+// DeadlineBudgetMiddleware wraps a router route or group with ctrl.WrapHTTP (or rawunified.DeadlineBudgetMiddleware).
+func (app *App) DeadlineBudgetMiddleware(name string, ctrl *rawunified.DeadlineBudgetController) router.Middleware {
+	if ctrl == nil {
+		ctrl = rawunified.NewDeadlineBudgetController(rawunified.DefaultDeadlineBudgetPolicy())
+	}
+	if app != nil && strings.TrimSpace(name) != "" {
+		app.RegisterDeadlineBudget(name, ctrl)
+	}
+	return func(next http.Handler) http.Handler {
+		return ctrl.WrapHTTP(next)
+	}
+}
+
+// DeadlineBudgetSnapshots returns point-in-time snapshots of all registered DeadlineBudgetController instances.
+func (app *App) DeadlineBudgetSnapshots() map[string]rawunified.DeadlineBudgetSnapshot {
+	out := make(map[string]rawunified.DeadlineBudgetSnapshot)
+	if app == nil {
+		return out
+	}
+	app.deadlineControllersMu.RLock()
+	for name, ctrl := range app.deadlineControllers {
+		if ctrl != nil {
+			out[name] = ctrl.Snapshot()
+		}
+	}
+	app.deadlineControllersMu.RUnlock()
+	if app.UnifiedServer != nil {
+		if snap, ok := app.UnifiedServer.DeadlineBudgetSnapshot(); ok {
+			if _, exists := out["unified_server"]; !exists {
+				out["unified_server"] = snap
+			}
 		}
 	}
 	return out

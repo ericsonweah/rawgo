@@ -55,7 +55,25 @@ func isRTreeVTab(vt *vtabSchema) bool {
 }
 
 func rtreeDimensions(vt *vtabSchema) int {
+	if vt != nil && vt.AuxColStart > 0 {
+		return (vt.AuxColStart - 1) / 2
+	}
 	return (len(vt.Columns) - 1) / 2
+}
+
+func rtreeCoordColLimit(vt *vtabSchema) int {
+	if vt != nil && vt.AuxColStart > 0 && vt.AuxColStart <= len(vt.Columns) {
+		return vt.AuxColStart
+	}
+	return len(vt.Columns)
+}
+
+func rtreeAuxColCount(vt *vtabSchema) int {
+	lim := rtreeCoordColLimit(vt)
+	if lim >= len(vt.Columns) {
+		return 0
+	}
+	return len(vt.Columns) - lim
 }
 
 func rtreeRowIDTableName(vtabName string) string { return vtabName + "_rowid" }
@@ -86,15 +104,30 @@ func isVirtualShadowTable(cat *catalog, tblName string) bool {
 
 func buildRTreeVTabSchemaFromAST(schemaRowID int64, rawSQL string, stmt *CreateVirtualTableStmt) (*vtabSchema, error) {
 	nCols := len(stmt.Columns)
-	if nCols < 3 || nCols > 11 || nCols%2 == 0 {
-		return nil, fmt.Errorf("%w: Wrong number of columns for an rtree table (got %d; expected 1 + 2*D for 1 <= D <= 5)", ErrSyntax, nCols)
+	auxStart := nCols
+	seenAux := false
+	for i, c := range stmt.Columns {
+		if c.IsAux {
+			if i == 0 {
+				return nil, fmt.Errorf("%w: R-Tree integer primary key column %s cannot be auxiliary (+)", ErrSyntax, c.Name)
+			}
+			if !seenAux {
+				auxStart = i
+				seenAux = true
+			}
+		} else if seenAux {
+			return nil, fmt.Errorf("%w: R-Tree coordinate column %s cannot follow +auxiliary columns", ErrSyntax, c.Name)
+		}
+	}
+	if auxStart < 3 || auxStart > 11 || auxStart%2 == 0 {
+		return nil, fmt.Errorf("%w: Wrong number of columns for an rtree table (got %d coordinate columns; expected 1 + 2*D for 1 <= D <= 5)", ErrSyntax, auxStart)
 	}
 	colNames := make([]string, nCols)
 	colIdx := make(map[string]int, nCols)
 	for i, c := range stmt.Columns {
 		low := strings.ToLower(c.Name)
 		if i > 0 && isRowIDPseudoCol(low) {
-			return nil, fmt.Errorf("%w: reserved R-Tree coordinate column name %s", ErrSyntax, c.Name)
+			return nil, fmt.Errorf("%w: reserved R-Tree column name %s", ErrSyntax, c.Name)
 		}
 		if _, exists := colIdx[low]; exists {
 			return nil, fmt.Errorf("%w: duplicate column name %s", ErrSyntax, c.Name)
@@ -114,6 +147,7 @@ func buildRTreeVTabSchemaFromAST(schemaRowID int64, rawSQL string, stmt *CreateV
 		Columns:        stmt.Columns,
 		ColNames:       colNames,
 		ColIndex:       colIdx,
+		AuxColStart:    auxStart,
 		SQL:            rawSQL,
 	}, nil
 }
@@ -318,11 +352,15 @@ func (e *Engine) execCreateRTreeVirtualTable(stmt *CreateVirtualTableStmt) error
 		}
 	}
 
-	// 1. <name>_rowid(id INTEGER PRIMARY KEY, leaf_nodeno INTEGER, c0 REAL, c1 REAL, ...)
+	// 1. <name>_rowid(id INTEGER PRIMARY KEY, leaf_nodeno INTEGER, c0 REAL, c1 REAL, ..., a0, a1, ...)
 	var rowCols strings.Builder
 	rowCols.WriteString("id INTEGER PRIMARY KEY, leaf_nodeno INTEGER")
 	for i := 0; i < 2*dims; i++ {
 		fmt.Fprintf(&rowCols, ", c%d REAL", i)
+	}
+	auxCount := rtreeAuxColCount(vt)
+	for i := 0; i < auxCount; i++ {
+		fmt.Fprintf(&rowCols, ", a%d", i)
 	}
 	rowDDL := fmt.Sprintf("CREATE TABLE %s(%s)", formatSQLIdent(rtreeRowIDTableName(vt.Name)), rowCols.String())
 	if err := e.execInternalShadowDDL(rowDDL); err != nil {
@@ -476,13 +514,26 @@ func (e *Engine) putRTreeNode(nodesTS *tableSchema, dims int, node *rtreeNode) e
 	return err
 }
 
-func (e *Engine) putRTreeRowRecord(sh *rtreeShadowHandles, id int64, leafNodeNo int64, box rtreeBox) error {
-	row := make([]Value, 2+2*sh.dims)
+func (e *Engine) putRTreeRowRecord(sh *rtreeShadowHandles, id int64, leafNodeNo int64, box rtreeBox, auxVals []Value) error {
+	totalCols := len(sh.rowTS.Columns)
+	if totalCols < 2+2*sh.dims {
+		totalCols = 2 + 2*sh.dims
+	}
+	row := make([]Value, totalCols)
 	row[0] = IntValue(id)
 	row[1] = IntValue(leafNodeNo)
 	for d := 0; d < sh.dims; d++ {
 		row[2+2*d] = FloatValue(box.mins[d])
 		row[2+2*d+1] = FloatValue(box.maxs[d])
+	}
+	baseOff := 2 + 2*sh.dims
+	for i := baseOff; i < totalCols; i++ {
+		ai := i - baseOff
+		if ai < len(auxVals) {
+			row[i] = auxVals[ai]
+		} else {
+			row[i] = NullValue()
+		}
 	}
 	_, err := e.pager.tableInsert(sh.rowTS.RootPage, id, encodeTableRow(sh.rowTS, row), true)
 	return err
@@ -624,17 +675,22 @@ func (e *Engine) rtreeChooseSubtreeAtLevel(sh *rtreeShadowHandles, rootNodeNo in
 		if len(cur.entries) == 0 {
 			break
 		}
-		bestIdx := 0
-		bestEnl, bestMarg := rtreeEnlargement(cur.entries[0].box, box)
-		bestVol := rtreeHyperVolume(cur.entries[0].box)
-		for i := 1; i < len(cur.entries); i++ {
-			enl, marg := rtreeEnlargement(cur.entries[i].box, box)
-			vol := rtreeHyperVolume(cur.entries[i].box)
-			if enl < bestEnl || (enl == bestEnl && (vol < bestVol || (vol == bestVol && marg < bestMarg))) {
-				bestIdx = i
-				bestEnl = enl
-				bestMarg = marg
-				bestVol = vol
+		var bestIdx int
+		if cur.level == 1 && targetLevel == 0 {
+			bestIdx = rtreeChooseRStarLeafIdx(cur.entries, box)
+		} else {
+			bestIdx = 0
+			bestEnl, bestMarg := rtreeEnlargement(cur.entries[0].box, box)
+			bestVol := rtreeHyperVolume(cur.entries[0].box)
+			for i := 1; i < len(cur.entries); i++ {
+				enl, marg := rtreeEnlargement(cur.entries[i].box, box)
+				vol := rtreeHyperVolume(cur.entries[i].box)
+				if enl < bestEnl || (enl == bestEnl && (vol < bestVol || (vol == bestVol && marg < bestMarg))) {
+					bestIdx = i
+					bestEnl = enl
+					bestMarg = marg
+					bestVol = vol
+				}
 			}
 		}
 		cur, err = e.getRTreeNode(sh.nodesTS, sh.dims, cur.entries[bestIdx].id)
@@ -677,7 +733,7 @@ func (e *Engine) rtreeInsertAtLevel(
 
 	for {
 		if len(cur.entries) > rtreeMaxEntries {
-			gA, gB := rtreeQuadraticSplit(cur.entries, sh.dims)
+			gA, gB := rtreeRStarSplit(cur.entries, sh.dims)
 			cur.entries = gA
 
 			sibNo := *nextNodeNo
@@ -798,13 +854,14 @@ func (e *Engine) insertRTreeBox(
 	nextNodeNo *int64,
 	id int64,
 	box rtreeBox,
+	auxVals []Value,
 ) (bool, error) {
 	entry := rtreeEntry{id: id, box: cloneRTreeBox(box)}
 	leafNodeNo, metaDirty, err := e.rtreeInsertAtLevel(vt, sh, rootNodeNo, nextNodeNo, entry, 0)
 	if err != nil {
 		return false, err
 	}
-	if err := e.putRTreeRowRecord(sh, id, leafNodeNo, box); err != nil {
+	if err := e.putRTreeRowRecord(sh, id, leafNodeNo, box, auxVals); err != nil {
 		return metaDirty, err
 	}
 	return metaDirty, nil
@@ -1133,12 +1190,17 @@ func (e *Engine) execInsertRTree(ctx context.Context, vt *vtabSchema, stmt *Inse
 			}
 		}
 
-		box, err := parseAndValidateRTreeBox(vt, fullVals[1:])
+		coordLim := rtreeCoordColLimit(vt)
+		box, err := parseAndValidateRTreeBox(vt, fullVals[1:coordLim])
 		if err != nil {
 			if stmt.OrAction == ConflictIgnore {
 				continue
 			}
 			return nil, err
+		}
+		var auxVals []Value
+		if coordLim < len(fullVals) {
+			auxVals = fullVals[coordLim:]
 		}
 
 		_, exists, err := e.pager.tableGet(sh.rowTS.RootPage, id)
@@ -1162,7 +1224,7 @@ func (e *Engine) execInsertRTree(ctx context.Context, vt *vtabSchema, stmt *Inse
 			}
 		}
 
-		md, err := e.insertRTreeBox(vt, sh, &rootNodeNo, &nextNodeNo, id, box)
+		md, err := e.insertRTreeBox(vt, sh, &rootNodeNo, &nextNodeNo, id, box, auxVals)
 		if err != nil {
 			return nil, err
 		}
@@ -1223,11 +1285,14 @@ func (e *Engine) execUpdateRTree(ctx context.Context, vt *vtabSchema, stmt *Upda
 	bindings := []tableBinding{binding}
 
 	type pendingRTreeUpdate struct {
-		oldID  int64
-		newID  int64
-		newBox rtreeBox
+		oldID   int64
+		oldBox  rtreeBox
+		newID   int64
+		newBox  rtreeBox
+		auxVals []Value
 	}
 	var updates []pendingRTreeUpdate
+	coordLim := rtreeCoordColLimit(vt)
 
 	for _, rs := range slices {
 		ec := &evalContext{
@@ -1247,6 +1312,8 @@ func (e *Engine) execUpdateRTree(ctx context.Context, vt *vtabSchema, stmt *Upda
 			}
 		}
 
+		oldBox, _ := parseAndValidateRTreeBox(vt, rs.values[1:coordLim])
+
 		newVals := make([]Value, len(vt.Columns))
 		copy(newVals, rs.values)
 		for _, asg := range assigns {
@@ -1264,11 +1331,21 @@ func (e *Engine) execUpdateRTree(ctx context.Context, vt *vtabSchema, stmt *Upda
 		if !hasID {
 			return nil, fmt.Errorf("%w: R-Tree id may not be NULL", ErrConstraint)
 		}
-		newBox, err := parseAndValidateRTreeBox(vt, newVals[1:])
+		newBox, err := parseAndValidateRTreeBox(vt, newVals[1:coordLim])
 		if err != nil {
 			return nil, err
 		}
-		updates = append(updates, pendingRTreeUpdate{oldID: rs.rowid, newID: newID, newBox: newBox})
+		var auxVals []Value
+		if coordLim < len(newVals) {
+			auxVals = append([]Value(nil), newVals[coordLim:]...)
+		}
+		updates = append(updates, pendingRTreeUpdate{
+			oldID:   rs.rowid,
+			oldBox:  oldBox,
+			newID:   newID,
+			newBox:  newBox,
+			auxVals: auxVals,
+		})
 	}
 
 	rootNodeNo, nextNodeNo, err := e.readRTreeMetaState(sh)
@@ -1278,6 +1355,12 @@ func (e *Engine) execUpdateRTree(ctx context.Context, vt *vtabSchema, stmt *Upda
 	metaDirty := false
 
 	for _, u := range updates {
+		if u.newID == u.oldID && rtreeBoxesIdentical(u.oldBox, u.newBox) {
+			if err := e.updateRTreeRowAuxValues(sh, u.newID, u.auxVals); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if u.newID != u.oldID {
 			_, exists, err := e.pager.tableGet(sh.rowTS.RootPage, u.newID)
 			if err != nil {
@@ -1294,7 +1377,7 @@ func (e *Engine) execUpdateRTree(ctx context.Context, vt *vtabSchema, stmt *Upda
 		if mdDel {
 			metaDirty = true
 		}
-		mdIns, err := e.insertRTreeBox(vt, sh, &rootNodeNo, &nextNodeNo, u.newID, u.newBox)
+		mdIns, err := e.insertRTreeBox(vt, sh, &rootNodeNo, &nextNodeNo, u.newID, u.newBox, u.auxVals)
 		if err != nil {
 			return nil, err
 		}
@@ -1398,6 +1481,8 @@ type rtreeSearchPlan struct {
 	hasSpatial  bool
 	reqMaxAtLst []float64 // subtree MBR must satisfy mbr.maxs[d] >= reqMaxAtLst[d]
 	reqMinAtMst []float64 // subtree MBR must satisfy mbr.mins[d] <= reqMinAtMst[d]
+	geomFilters []rtreeBoundGeometry
+	buildErr    error
 }
 
 func (e *Engine) buildRTreeSearchPlan(
@@ -1471,7 +1556,12 @@ func (e *Engine) buildRTreeSearchPlan(
 		return 0, 0, false, false
 	}
 
+	coordLim := rtreeCoordColLimit(vt)
+
 	applyColOp := func(colIdx int, op BinaryOp, rhs Expr) {
+		if colIdx >= coordLim {
+			return
+		}
 		fVal, iVal, ok, isNull := evalConstFloat(rhs)
 		if isNull {
 			plan.impossible = true
@@ -1540,6 +1630,8 @@ func (e *Engine) buildRTreeSearchPlan(
 					applyColOp(ci, OpLte, n.High)
 				}
 			}
+		case *MatchExpr:
+			e.tryBuildRTreePlanGeomFilter(constEC, vt, alias, n, &plan)
 		}
 	}
 
@@ -1579,8 +1671,13 @@ func rtreeBoxMatchesPlan(b rtreeBox, plan rtreeSearchPlan) bool {
 }
 
 func makeRTreeRowSlice(vt *vtabSchema, id int64, box rtreeBox) rowSlice {
+	return makeRTreeRowSliceWithAux(vt, id, box, nil)
+}
+
+func makeRTreeRowSliceWithAux(vt *vtabSchema, id int64, box rtreeBox, auxVals []Value) rowSlice {
 	isI32 := strings.EqualFold(vt.OriginalModule, "rtree_i32")
-	vals := make([]Value, 1+2*len(box.mins))
+	auxCount := rtreeAuxColCount(vt)
+	vals := make([]Value, 1+2*len(box.mins)+auxCount)
 	vals[0] = IntValue(id)
 	for d := range box.mins {
 		if isI32 {
@@ -1589,6 +1686,14 @@ func makeRTreeRowSlice(vt *vtabSchema, id int64, box rtreeBox) rowSlice {
 		} else {
 			vals[1+2*d] = FloatValue(box.mins[d])
 			vals[2+2*d] = FloatValue(box.maxs[d])
+		}
+	}
+	baseOff := 1 + 2*len(box.mins)
+	for i := 0; i < auxCount; i++ {
+		if i < len(auxVals) {
+			vals[baseOff+i] = auxVals[i]
+		} else {
+			vals[baseOff+i] = NullValue()
 		}
 	}
 	return rowSlice{
@@ -1626,9 +1731,17 @@ func (e *Engine) loadRTreeTableRef(
 		pred = pushdownPred
 	}
 	plan := e.buildRTreeSearchPlan(ctx, vt, sh.dims, alias, pred, params, cteScope)
+	if plan.buildErr != nil {
+		return b, nil, plan.buildErr
+	}
 	if plan.impossible {
 		lastRTreeNodesVisited.Store(0)
 		return b, nil, nil
+	}
+
+	residualWhere := singleWhere
+	if singleWhere != nil && len(plan.geomFilters) > 0 && pred == singleWhere {
+		residualWhere = stripBoundGeomConjuncts(singleWhere, plan.geomFilters)
 	}
 
 	filterEC := &evalContext{
@@ -1638,17 +1751,19 @@ func (e *Engine) loadRTreeTableRef(
 		bindings: []tableBinding{b},
 		cteScope: cteScope,
 	}
-	passesSingleWhere := func(rs rowSlice) (bool, error) {
-		if singleWhere == nil {
+	passesWhere := func(rs rowSlice, w Expr) (bool, error) {
+		if w == nil {
 			return true, nil
 		}
 		filterEC.row = &evalRow{slices: []rowSlice{rs}}
-		v, err := evalExpr(filterEC, singleWhere)
+		v, err := evalExpr(filterEC, w)
 		if err != nil {
 			return false, err
 		}
 		return isTruthyWhere(v), nil
 	}
+
+	auxCount := rtreeAuxColCount(vt)
 
 	// Fast path 1: O(log N) exact id lookup on <name>_rowid B-Tree.
 	if plan.hasExactID {
@@ -1671,8 +1786,18 @@ func (e *Engine) loadRTreeTableRef(
 		if plan.hasSpatial && !rtreeBoxMatchesPlan(box, plan) {
 			return b, nil, nil
 		}
-		rs := makeRTreeRowSlice(vt, plan.exactID, box)
-		ok, err := passesSingleWhere(rs)
+		if len(plan.geomFilters) > 0 {
+			okGeom, _, gErr := evalRTreeGeomFilters(box, plan.geomFilters, 0)
+			if gErr != nil || !okGeom {
+				return b, nil, gErr
+			}
+		}
+		var auxVals []Value
+		if auxCount > 0 && len(vals) > 2+2*sh.dims {
+			auxVals = vals[2+2*sh.dims:]
+		}
+		rs := makeRTreeRowSliceWithAux(vt, plan.exactID, box, auxVals)
+		ok, err := passesWhere(rs, residualWhere)
 		if err != nil || !ok {
 			return b, nil, err
 		}
@@ -1691,8 +1816,8 @@ func (e *Engine) loadRTreeTableRef(
 	})
 	lastRTreeTotalNodes.Store(totalNodes)
 
-	// Fast path 2: Hierarchical R-Tree bounding-box traversal (pruning non-intersecting subtrees!).
-	if plan.hasSpatial {
+	// Fast path 2: Hierarchical R-Tree bounding-box & custom-geometry traversal.
+	if plan.hasSpatial || len(plan.geomFilters) > 0 {
 		var out []rowSlice
 		var visited int64
 
@@ -1702,8 +1827,8 @@ func (e *Engine) loadRTreeTableRef(
 		}
 		lastRTreeMaxLevel.Store(int64(rootNode.level))
 
-		var search func(node *rtreeNode) error
-		search = func(node *rtreeNode) error {
+		var search func(node *rtreeNode, fullyWithinMask uint64) error
+		search = func(node *rtreeNode, fullyWithinMask uint64) error {
 			if ctx != nil {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -1712,11 +1837,28 @@ func (e *Engine) loadRTreeTableRef(
 			visited++
 			if node.level == 0 {
 				for _, ent := range node.entries {
-					if !rtreeBoxMatchesPlan(ent.box, plan) {
+					if plan.hasSpatial && !rtreeBoxMatchesPlan(ent.box, plan) {
 						continue
 					}
-					rs := makeRTreeRowSlice(vt, ent.id, ent.box)
-					ok, err := passesSingleWhere(rs)
+					if len(plan.geomFilters) > 0 {
+						okGeom, _, gErr := evalRTreeGeomFilters(ent.box, plan.geomFilters, fullyWithinMask)
+						if gErr != nil {
+							return gErr
+						}
+						if !okGeom {
+							continue
+						}
+					}
+					var auxVals []Value
+					if auxCount > 0 {
+						var aErr error
+						auxVals, aErr = e.readRTreeAuxValues(sh, ent.id, auxCount)
+						if aErr != nil {
+							return aErr
+						}
+					}
+					rs := makeRTreeRowSliceWithAux(vt, ent.id, ent.box, auxVals)
+					ok, err := passesWhere(rs, residualWhere)
 					if err != nil {
 						return err
 					}
@@ -1727,21 +1869,33 @@ func (e *Engine) loadRTreeTableRef(
 				return nil
 			}
 			for _, child := range node.entries {
-				if !rtreeBoxMatchesPlan(child.box, plan) {
+				if plan.hasSpatial && !rtreeBoxMatchesPlan(child.box, plan) {
 					continue // Prune entire disjoint subtree!
+				}
+				childMask := fullyWithinMask
+				if len(plan.geomFilters) > 0 {
+					var okGeom bool
+					var gErr error
+					okGeom, childMask, gErr = evalRTreeGeomFilters(child.box, plan.geomFilters, fullyWithinMask)
+					if gErr != nil {
+						return gErr
+					}
+					if !okGeom {
+						continue // Prune RTreeDisjoint subtree!
+					}
 				}
 				childNode, cErr := e.getRTreeNode(sh.nodesTS, sh.dims, child.id)
 				if cErr != nil {
 					return cErr
 				}
-				if err := search(childNode); err != nil {
+				if err := search(childNode, childMask); err != nil {
 					return err
 				}
 			}
 			return nil
 		}
 
-		if err := search(rootNode); err != nil {
+		if err := search(rootNode, 0); err != nil {
 			return b, nil, err
 		}
 		lastRTreeNodesVisited.Store(visited)
@@ -1771,8 +1925,12 @@ func (e *Engine) loadRTreeTableRef(
 			mins[d] = vals[2+2*d].Float64()
 			maxs[d] = vals[2+2*d+1].Float64()
 		}
-		rs := makeRTreeRowSlice(vt, rowid, rtreeBox{mins: mins, maxs: maxs})
-		ok, fErr := passesSingleWhere(rs)
+		var auxVals []Value
+		if auxCount > 0 && len(vals) > 2+2*sh.dims {
+			auxVals = vals[2+2*sh.dims:]
+		}
+		rs := makeRTreeRowSliceWithAux(vt, rowid, rtreeBox{mins: mins, maxs: maxs}, auxVals)
+		ok, fErr := passesWhere(rs, singleWhere)
 		if fErr != nil {
 			return false, fErr
 		}
@@ -1842,6 +2000,9 @@ func evalRTreeScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 			}
 		}
 		return IntValue(1), nil
+
+	case "RTREE_DISTANCE":
+		return evalRTreeDistanceScalarFunc(ec, fc)
 	}
 	return Value{}, fmt.Errorf("%w: unknown R-Tree function %s", ErrSyntax, fc.Name)
 }

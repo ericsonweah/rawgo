@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ericsonweah/rawgo/primitives/deploy"
 	"github.com/ericsonweah/rawgo/primitives/event"
@@ -35,6 +37,10 @@ type DeployManager struct {
 	canaryMu          sync.RWMutex
 	canarySupervisors map[string]*deploy.RollingCanarySupervisor
 	quorumReports     map[string]*deploy.QuorumRolloutReport
+
+	fencingMu           sync.RWMutex
+	fencingCoordinators map[string]*deploy.FencingLeaseCoordinator
+	fencingGuards       map[string]*deploy.FencedResourceGuard
 }
 
 func (app *App) configureDeployIntegration() error {
@@ -355,6 +361,85 @@ func (dm *DeployManager) QuorumRolloutReports() map[string]*deploy.QuorumRollout
 	return out
 }
 
+// PlanFailureDomainPlacement computes a deterministic anti-affinity replica placement across Region -> Zone -> Rack -> NodeID.
+func (dm *DeployManager) PlanFailureDomainPlacement(nodes []deploy.FailureDomainNode, policy deploy.PlacementPolicy) (*deploy.PlacementPlan, error) {
+	return deploy.PlanFailureDomainPlacement(nodes, policy)
+}
+
+// RebalanceFailureDomainPlacement repairs anti-affinity or unhealthy/cordoned node assignments while minimizing migrations.
+func (dm *DeployManager) RebalanceFailureDomainPlacement(current []deploy.ReplicaAssignment, nodes []deploy.FailureDomainNode, policy deploy.PlacementPolicy) (*deploy.PlacementRebalancePlan, error) {
+	return deploy.RebalanceFailureDomainPlacement(current, nodes, policy)
+}
+
+// NewFencingLeaseCoordinator creates and registers a monotonic Ed25519 FencingLeaseCoordinator under name.
+func (dm *DeployManager) NewFencingLeaseCoordinator(name string, signingKey ed25519.PrivateKey, defaultTTL time.Duration) (*deploy.FencingLeaseCoordinator, error) {
+	coord, err := deploy.NewFencingLeaseCoordinator(signingKey, defaultTTL)
+	if err != nil {
+		return nil, err
+	}
+	if dm != nil {
+		clean := strings.TrimSpace(name)
+		if clean == "" {
+			clean = "default"
+		}
+		dm.fencingMu.Lock()
+		if dm.fencingCoordinators == nil {
+			dm.fencingCoordinators = make(map[string]*deploy.FencingLeaseCoordinator)
+		}
+		dm.fencingCoordinators[clean] = coord
+		dm.fencingMu.Unlock()
+	}
+	return coord, nil
+}
+
+// FencingLeaseCoordinator retrieves a registered *deploy.FencingLeaseCoordinator by name.
+func (dm *DeployManager) FencingLeaseCoordinator(name string) (*deploy.FencingLeaseCoordinator, bool) {
+	if dm == nil {
+		return nil, false
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "default"
+	}
+	dm.fencingMu.RLock()
+	c, ok := dm.fencingCoordinators[clean]
+	dm.fencingMu.RUnlock()
+	return c, ok && c != nil
+}
+
+// NewFencedResourceGuard creates and registers a monotonic high-water *deploy.FencedResourceGuard under name.
+func (dm *DeployManager) NewFencedResourceGuard(name string, trustedPub ed25519.PublicKey) *deploy.FencedResourceGuard {
+	guard := deploy.NewFencedResourceGuard(trustedPub)
+	if dm != nil {
+		clean := strings.TrimSpace(name)
+		if clean == "" {
+			clean = "default"
+		}
+		dm.fencingMu.Lock()
+		if dm.fencingGuards == nil {
+			dm.fencingGuards = make(map[string]*deploy.FencedResourceGuard)
+		}
+		dm.fencingGuards[clean] = guard
+		dm.fencingMu.Unlock()
+	}
+	return guard
+}
+
+// FencedResourceGuard retrieves a registered *deploy.FencedResourceGuard by name.
+func (dm *DeployManager) FencedResourceGuard(name string) (*deploy.FencedResourceGuard, bool) {
+	if dm == nil {
+		return nil, false
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "default"
+	}
+	dm.fencingMu.RLock()
+	g, ok := dm.fencingGuards[clean]
+	dm.fencingMu.RUnlock()
+	return g, ok && g != nil
+}
+
 func (app *App) registerDeployRoutes() {
 	if app == nil || app.Router == nil || app.Deploy == nil {
 		return
@@ -527,6 +612,97 @@ func (app *App) registerDeployRoutes() {
 		app.Router.Get(prefix+"/canary/supervisor", canarySupervisorHandler)
 		app.Router.Get(prefix+"/quorum/status", quorumStatusHandler)
 		app.Router.Post(prefix+"/ops-bundle", opsBundleHandler)
+		app.Router.Post(prefix+"/placement/plan", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Nodes  []deploy.FailureDomainNode `json:"nodes"`
+				Policy deploy.PlacementPolicy     `json:"policy"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			plan, err := app.Deploy.PlanFailureDomainPlacement(req.Nodes, req.Policy)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "version": "v" + deploy.Version, "plan": plan})
+		})
+		app.Router.Post(prefix+"/placement/rebalance", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Current []deploy.ReplicaAssignment `json:"current"`
+				Nodes   []deploy.FailureDomainNode `json:"nodes"`
+				Policy  deploy.PlacementPolicy     `json:"policy"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			plan, err := app.Deploy.RebalanceFailureDomainPlacement(req.Current, req.Nodes, req.Policy)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "version": "v" + deploy.Version, "rebalance": plan})
+		})
+		app.Router.Post(prefix+"/fencing/acquire", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Coordinator string `json:"coordinator,omitempty"`
+				ResourceID  string `json:"resource_id"`
+				HolderID    string `json:"holder_id"`
+				TTLSeconds  int    `json:"ttl_seconds,omitempty"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			coord, ok := app.Deploy.FencingLeaseCoordinator(req.Coordinator)
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "fencing lease coordinator not registered"})
+				return
+			}
+			var ttl time.Duration
+			if req.TTLSeconds > 0 {
+				ttl = time.Duration(req.TTLSeconds) * time.Second
+			}
+			lease, err := coord.AcquireLease(req.ResourceID, req.HolderID, ttl)
+			if err != nil {
+				status := http.StatusUnprocessableEntity
+				if errors.Is(err, deploy.ErrLeaseHeldByAnother) {
+					status = http.StatusConflict
+				}
+				_ = rawhttp.JSON(w, status, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "lease": lease})
+		})
+		app.Router.Post(prefix+"/fencing/verify", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Guard string                    `json:"guard,omitempty"`
+				Lease deploy.SignedFencingLease `json:"lease"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			guard, ok := app.Deploy.FencedResourceGuard(req.Guard)
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "fenced resource guard not registered"})
+				return
+			}
+			if err := guard.ValidateAndAdvance(req.Lease, time.Now().UTC()); err != nil {
+				status := http.StatusConflict
+				if errors.Is(err, deploy.ErrInvalidFencingSignature) || errors.Is(err, deploy.ErrFencingLeaseExpired) {
+					status = http.StatusUnauthorized
+				}
+				_ = rawhttp.JSON(w, status, map[string]any{"ok": false, "error": err.Error(), "high_water_token": guard.HighWaterToken(req.Lease.ResourceID)})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+				"ok":               true,
+				"high_water_token": guard.HighWaterToken(req.Lease.ResourceID),
+			})
+		})
 	}
 
 	if app.UnifiedServer != nil {

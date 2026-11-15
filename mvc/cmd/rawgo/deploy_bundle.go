@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -413,24 +414,82 @@ func runDeployBundleSelfTest(asJSON bool, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	// Verify v0.6.0 Multi-Region Failure-Domain Anti-Affinity Placement & Monotonic Ed25519 Fencing-Token Leases
+	fdNodes := []deploy.FailureDomainNode{
+		{NodeID: "use1-a-1", Region: "us-east-1", Zone: "use1-az1", Rack: "r1", CapacityCPU: 8, CapacityMemoryMB: 16384, Healthy: true},
+		{NodeID: "use1-b-1", Region: "us-east-1", Zone: "use1-az2", Rack: "r2", CapacityCPU: 8, CapacityMemoryMB: 16384, Healthy: true},
+		{NodeID: "euw1-a-1", Region: "eu-west-1", Zone: "euw1-az1", Rack: "r1", CapacityCPU: 8, CapacityMemoryMB: 16384, Healthy: true},
+		{NodeID: "euw1-b-1", Region: "eu-west-1", Zone: "euw1-az2", Rack: "r2", CapacityCPU: 8, CapacityMemoryMB: 16384, Healthy: true},
+		{NodeID: "apne1-a-1", Region: "ap-northeast-1", Zone: "apne1-az1", Rack: "r1", CapacityCPU: 8, CapacityMemoryMB: 16384, Healthy: true},
+	}
+	fdPlan, err := deploy.PlanFailureDomainPlacement(fdNodes, deploy.PlacementPolicy{
+		ReplicaCount:               5,
+		MinDistinctRegions:         3,
+		MinDistinctZones:           5,
+		MaxReplicasPerZone:         1,
+		RequiredCPUPerReplica:      2,
+		RequiredMemoryMBPerReplica: 2048,
+		SurviveSingleRegionLoss:    true,
+		SurviveSingleZoneLoss:      true,
+	})
+	if err != nil || fdPlan == nil || !fdPlan.QuorumSafeUnderRegionLoss || !fdPlan.QuorumSafeUnderZoneLoss || len(fdPlan.Assignments) != 5 {
+		fmt.Fprintf(stderr, "deploy-bundle self-test PlanFailureDomainPlacement failed: plan=%+v err=%v\n", fdPlan, err)
+		return 1
+	}
+	fPub, fPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		fmt.Fprintf(stderr, "deploy-bundle self-test fencing keygen failed: %v\n", err)
+		return 1
+	}
+	fenceCoord, err := deploy.NewFencingLeaseCoordinator(fPriv, 30*time.Second)
+	if err != nil {
+		fmt.Fprintf(stderr, "deploy-bundle self-test NewFencingLeaseCoordinator failed: %v\n", err)
+		return 1
+	}
+	fenceGuard := deploy.NewFencedResourceGuard(fPub)
+	lease1, err := fenceCoord.AcquireLease("fx-primary-slot", "coord-a", 30*time.Second)
+	if err != nil || lease1.FencingToken != 1 {
+		fmt.Fprintf(stderr, "deploy-bundle self-test AcquireLease(1) failed: lease=%+v err=%v\n", lease1, err)
+		return 1
+	}
+	if _, preemptErr := fenceCoord.ForcePreemptExpiredOrRevoke("fx-primary-slot", true); preemptErr != nil {
+		fmt.Fprintf(stderr, "deploy-bundle self-test ForcePreemptExpiredOrRevoke failed: %v\n", preemptErr)
+		return 1
+	}
+	lease2, err := fenceCoord.AcquireLease("fx-primary-slot", "coord-b", 30*time.Second)
+	if err != nil || lease2.FencingToken != 2 {
+		fmt.Fprintf(stderr, "deploy-bundle self-test AcquireLease(2) failed: lease=%+v err=%v\n", lease2, err)
+		return 1
+	}
+	if err := fenceGuard.ValidateAndAdvance(*lease2, time.Now().UTC()); err != nil {
+		fmt.Fprintf(stderr, "deploy-bundle self-test ValidateAndAdvance(lease2) failed: %v\n", err)
+		return 1
+	}
+	if staleErr := fenceGuard.ValidateAndAdvance(*lease1, time.Now().UTC()); !errors.Is(staleErr, deploy.ErrStaleFencingToken) {
+		fmt.Fprintf(stderr, "deploy-bundle self-test expected ErrStaleFencingToken on zombie lease1, got: %v\n", staleErr)
+		return 1
+	}
+
 	if asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(map[string]any{
-			"status":               "ok",
-			"primitive_version":    "v" + deploy.Version,
-			"verified_bundles":     verifiedBundles,
-			"pruned_retained":      pruneRes.Retained,
-			"pruned_removed":       pruneRes.Removed,
-			"cert_rotation_count":  snap2.RotationCount,
-			"cert_leaf_thumbprint": snap2.LeafThumbprintSHA256,
-			"canary_slo_passed":    canaryVerdict.Passed,
-			"quorum_fleet_state":   qReport.FleetState,
-			"quorum_min_available": qReport.MinObservedAvailableShards,
+			"status":                    "ok",
+			"primitive_version":         "v" + deploy.Version,
+			"verified_bundles":          verifiedBundles,
+			"pruned_retained":           pruneRes.Retained,
+			"pruned_removed":            pruneRes.Removed,
+			"cert_rotation_count":       snap2.RotationCount,
+			"cert_leaf_thumbprint":      snap2.LeafThumbprintSHA256,
+			"canary_slo_passed":         canaryVerdict.Passed,
+			"quorum_fleet_state":        qReport.FleetState,
+			"quorum_min_available":      qReport.MinObservedAvailableShards,
+			"placement_region_quorum":   fdPlan.QuorumSafeUnderRegionLoss,
+			"fencing_high_water_token":  fenceGuard.HighWaterToken("fx-primary-slot"),
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "deploy-bundle self-test PASSED (v%s): %d signed bundles verified (%s), snapshot prune kept=%d removed=%d, DynamicCertRotator rotations=%d thumbprint=%s, canarySLOPassed=%v, quorumState=%s (minAvail=%d/3)\n",
-		deploy.Version, len(verifiedBundles), strings.Join(verifiedBundles, ", "), len(pruneRes.Retained), len(pruneRes.Removed), snap2.RotationCount, snap2.LeafThumbprintSHA256, canaryVerdict.Passed, qReport.FleetState, qReport.MinObservedAvailableShards)
+	fmt.Fprintf(stdout, "deploy-bundle self-test PASSED (v%s): %d signed bundles verified (%s), snapshot prune kept=%d removed=%d, DynamicCertRotator rotations=%d thumbprint=%s, canarySLOPassed=%v, quorumState=%s (minAvail=%d/3), regionQuorumSafe=%v, fencingHighWater=%d\n",
+		deploy.Version, len(verifiedBundles), strings.Join(verifiedBundles, ", "), len(pruneRes.Retained), len(pruneRes.Removed), snap2.RotationCount, snap2.LeafThumbprintSHA256, canaryVerdict.Passed, qReport.FleetState, qReport.MinObservedAvailableShards, fdPlan.QuorumSafeUnderRegionLoss, fenceGuard.HighWaterToken("fx-primary-slot"))
 	return 0
 }

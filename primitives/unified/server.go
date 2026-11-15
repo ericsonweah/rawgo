@@ -288,12 +288,14 @@ type Server struct {
 	connsByIP    map[string]int
 	connSeq      atomic.Uint64
 
-	started        atomic.Bool
-	ready          atomic.Bool
-	draining       atomic.Bool
-	closed         atomic.Bool
-	drainCtrl      atomic.Pointer[DrainController]
-	readyCh        chan struct{}
+	started            atomic.Bool
+	ready              atomic.Bool
+	draining           atomic.Bool
+	closed             atomic.Bool
+	drainCtrl          atomic.Pointer[DrainController]
+	fairQueueSched     atomic.Pointer[TenantFairQueueScheduler]
+	deadlineBudgetCtrl atomic.Pointer[DeadlineBudgetController]
+	readyCh            chan struct{}
 	readyOnce      sync.Once
 	drainCh        chan struct{}
 	drainOnce      sync.Once
@@ -461,10 +463,8 @@ func (s *Server) SetHTTPHandler(handler http.Handler) error {
 	if err != nil {
 		return err
 	}
-	if dc := s.drainCtrl.Load(); dc != nil {
-		newHTTPSrv.SetOuterMiddleware(dc.WrapHTTP)
-	}
 	s.httpServer = newHTTPSrv
+	s.rebuildHTTPOuterMiddlewareLocked()
 	return nil
 }
 

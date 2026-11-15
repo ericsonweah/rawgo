@@ -3,7 +3,7 @@ module github.com/ericsonweah/rawgo/examples/sovereign-healthcare
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/primitives/auth v0.9.0
+	github.com/ericsonweah/rawgo/primitives/auth v0.10.0
 	github.com/ericsonweah/rawgo/primitives/compliance v0.1.0
 	github.com/ericsonweah/rawgo/primitives/fhe v0.1.0
 	github.com/ericsonweah/rawgo/primitives/fmindex v0.1.0

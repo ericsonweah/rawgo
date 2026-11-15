@@ -1832,17 +1832,16 @@ func (e *Engine) loadTableRef(
 	}
 
 	if ref.IsTableFunc {
-		if !isJSONTableFuncName(ref.Name) {
+		if !isSupportedTableFuncName(ref.Name) {
 			return tableBinding{}, nil, fmt.Errorf("%w: %s", ErrNoSuchTable, ref.Name)
 		}
-		b := jsonTableFuncBinding(ref)
 		outerEC := &evalContext{
 			ctx:      ctx,
 			engine:   e,
 			params:   params,
 			cteScope: cteScope,
 		}
-		rawSlices, err := evalJSONTableFuncRows(outerEC, ref)
+		b, rawSlices, err := e.evalSupportedTableFunc(outerEC, ref)
 		if err != nil {
 			return tableBinding{}, nil, err
 		}
@@ -2130,16 +2129,6 @@ func (e *Engine) execSingleSelectQuery(
 	}
 
 	// Expand SELECT * and tbl.* into concrete output columns
-	type expandedItem struct {
-		label     string
-		alias     string
-		colType   string
-		bindIdx   int
-		colIdx    int
-		isDirect  bool
-		hasWindow bool
-		expr      Expr
-	}
 	var expItems []expandedItem
 	var allWindowExprs []*WindowExpr
 
@@ -2242,7 +2231,7 @@ func (e *Engine) execSingleSelectQuery(
 	}
 
 	// Determine whether query uses grouping/aggregation
-	isAggQuery := len(stmt.GroupBy) > 0 || stmt.Having != nil
+	isAggQuery := len(stmt.GroupBy) > 0 || stmt.HasGroupingSets || stmt.Having != nil
 	if !isAggQuery {
 		for _, ei := range expItems {
 			if !ei.isDirect && exprContainsAggregate(ei.expr) {
@@ -2263,7 +2252,14 @@ func (e *Engine) execSingleSelectQuery(
 	// Build pre-window rows (post-GROUP BY and post-HAVING).
 	var preWindowRows []windowInputRow
 
-	if isAggQuery {
+	if isAggQuery && stmt.HasGroupingSets {
+		var err error
+		preWindowRows, err = e.execGroupingSetsAggregation(ctx, stmt, expItems, workingRows, bindings, params, cteScope)
+		if err != nil {
+			return nil, err
+		}
+	} else if isAggQuery {
+		defaultGrpState := buildPlainGroupingEvalState(stmt.GroupBy, expItems, bindings)
 		type groupBucket struct {
 			rows []*evalRow
 		}
@@ -2352,6 +2348,7 @@ func (e *Engine) execSingleSelectQuery(
 					row:       rep,
 					groupRows: g.rows,
 					cteScope:  cteScope,
+					grouping:  defaultGrpState,
 				}
 				// Populate non-window SELECT aliases for HAVING resolution.
 				havingAliases := make(map[string]Value, len(expItems))
@@ -2388,6 +2385,7 @@ func (e *Engine) execSingleSelectQuery(
 			preWindowRows = append(preWindowRows, windowInputRow{
 				repRow:    rep,
 				groupRows: g.rows,
+				grouping:  defaultGrpState,
 			})
 		}
 	} else {
@@ -2418,6 +2416,7 @@ func (e *Engine) execSingleSelectQuery(
 		groupRows  []*evalRow
 		aliases    map[string]Value
 		windowVals map[*WindowExpr]Value
+		grouping   *groupingEvalState
 	}
 	candidates := make([]resultCandidate, 0, len(preWindowRows))
 
@@ -2435,6 +2434,7 @@ func (e *Engine) execSingleSelectQuery(
 			groupRows:  wr.groupRows,
 			cteScope:   cteScope,
 			windowVals: wMap,
+			grouping:   wr.grouping,
 		}
 		proj := make([]Value, len(expItems))
 		aliases := make(map[string]Value, len(expItems))
@@ -2469,6 +2469,7 @@ func (e *Engine) execSingleSelectQuery(
 			groupRows:  wr.groupRows,
 			aliases:    aliases,
 			windowVals: wMap,
+			grouping:   wr.grouping,
 		})
 	}
 
@@ -2486,6 +2487,7 @@ func (e *Engine) execSingleSelectQuery(
 				aliases:    cand.aliases,
 				cteScope:   cteScope,
 				windowVals: cand.windowVals,
+				grouping:   cand.grouping,
 			}
 			keys := make([]Value, len(stmt.OrderBy))
 			for oi, ob := range stmt.OrderBy {

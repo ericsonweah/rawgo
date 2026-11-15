@@ -17,8 +17,8 @@ func TestRunShowcaseEndToEnd(t *testing.T) {
 		t.Fatalf("RunShowcase failed: %v", err)
 	}
 
-	if summary.EngineVersion != "v0.10.0" {
-		t.Fatalf("EngineVersion = %q, want %q", summary.EngineVersion, "v0.10.0")
+	if summary.EngineVersion != "v0.11.0" {
+		t.Fatalf("EngineVersion = %q, want %q", summary.EngineVersion, "v0.11.0")
 	}
 	if summary.JournalMode != "wal" {
 		t.Fatalf("JournalMode = %q, want %q", summary.JournalMode, "wal")

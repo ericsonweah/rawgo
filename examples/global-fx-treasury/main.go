@@ -275,6 +275,11 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 		_ = json.NewEncoder(w).Encode(standalone.RecallsPayload(t.Book))
 	}).Name("treasury.recalls")
 
+	t.App.Router.Get("/treasury/capital-and-sweep", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(standalone.CapitalAndSweepPayload(t.Book))
+	}).Name("treasury.capital_and_sweep")
+
 	// RFC 9470 Step-Up Authentication protected UMR SIMM release authorization route.
 	t.App.Router.Post("/api/treasury/umr/authorize-release", func(w http.ResponseWriter, r *http.Request) {
 		stepUpInfo, _ := mvc.StepUpTokenFromContext(r.Context())
@@ -625,6 +630,16 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		standSrv.Book.ReplicaPatchsetBytes != mvcTreasury.Book.ReplicaPatchsetBytes {
 		return errors.New("parity failure: Increment 8 UMR SIMM / camt.056-camt.029 Recall / SQLite v0.10.0 UPDATE FROM & Patchset diverged")
 	}
+	if standSrv.Book.CapitalEvaluation.TotalCCRandCVACapitalMinor <= 0 ||
+		standSrv.Book.CapitalEvaluation.AuditHashHex != mvcTreasury.Book.CapitalEvaluation.AuditHashHex ||
+		standSrv.Book.LiquiditySweep.SweepAmountMinor <= 0 ||
+		standSrv.Book.LiquiditySweep.SweepAmountMinor != mvcTreasury.Book.LiquiditySweep.SweepAmountMinor ||
+		!standSrv.Book.LiquiditySweep.TrialBalanceOK ||
+		standSrv.Book.RollupGroupingRows < 4 ||
+		standSrv.Book.RTreeKNNNearestHub != "LONDON-CHAPS-CLS" ||
+		standSrv.Book.WALStreamBatchBytes == 0 {
+		return errors.New("parity failure: Increment 9 SA-CCR / BA-CVA / camt.052 Sweep / SQLite v0.11.0 ROLLUP + R*-Tree k-NN + RGW1 WAL Stream diverged")
+	}
 
 	// 2. Probe single-port HTTP, WebSocket, "FXTK " TCP, and "FXUDP:" UDP on standSrv.Addr().
 	resp, err := http.Get("http://" + standSrv.Addr() + "/healthz")
@@ -652,13 +667,14 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("Dial TCP: %w", err)
 	}
 	tcpReader := bufio.NewReader(tcpConn)
-	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\nFXTK UMR\n"))
+	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\nFXTK UMR\nFXTK CAPITAL\n"))
 	line, err := tcpReader.ReadString('\n')
 	nettingLine, err2 := tcpReader.ReadString('\n')
 	umrLine, err3 := tcpReader.ReadString('\n')
+	capLine, err4 := tcpReader.ReadString('\n')
 	_ = tcpConn.Close()
-	if err != nil || err2 != nil || err3 != nil || !strings.Contains(line, `"wire_magic":"FXTK"`) || !strings.Contains(nettingLine, `"zero_sum_conserved":true`) || !strings.Contains(umrLine, `"vm_offset_applied_minor":0`) {
-		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v/%v line=%q netting=%q umr=%q", err, err2, err3, line, nettingLine, umrLine)
+	if err != nil || err2 != nil || err3 != nil || err4 != nil || !strings.Contains(line, `"wire_magic":"FXTK"`) || !strings.Contains(nettingLine, `"zero_sum_conserved":true`) || !strings.Contains(umrLine, `"vm_offset_applied_minor":0`) || !strings.Contains(capLine, `"sweep_trial_balance_ok":true`) {
+		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v/%v/%v line=%q netting=%q umr=%q cap=%q", err, err2, err3, err4, line, nettingLine, umrLine, capLine)
 	}
 
 	udpConn, err := net.DialTimeout("udp", standSrv.Addr(), 3*time.Second)
@@ -707,12 +723,17 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		float64(standSrv.Book.UMRCustodianPosition.PostedIMMinor)/100.0,
 		standSrv.Book.PaymentRecall.Status,
 	)
-	fmt.Fprintf(out, "SQLite v0.10.0 Blotter Engine: First Join Step=%q | Stat4=%d | MergeJoin=%t | UpdateFrom=%d | Patchset=%dB\n",
+	fmt.Fprintf(out, "Basel III SA-CCR/CVA & Sweep : Total CCR+CVA Cap=USD %.2f | USD Sweep=%s (USD %.2f, camt.052.001.08)\n",
+		float64(standSrv.Book.CapitalEvaluation.TotalCCRandCVACapitalMinor)/100.0,
+		standSrv.Book.LiquiditySweep.Action,
+		float64(standSrv.Book.LiquiditySweep.SweepAmountMinor)/100.0,
+	)
+	fmt.Fprintf(out, "SQLite v0.11.0 Blotter Engine: First Join Step=%q | Stat4=%d | Rollup=%d | kNN=%s | WALStream=%dB\n",
 		standSrv.Book.JoinExplainFirstStep,
 		standSrv.Book.Stat4SampleCount,
-		strings.Contains(standSrv.Book.MergeJoinExplainStep, "MERGE JOIN"),
-		standSrv.Book.UpdateFromRows,
-		standSrv.Book.ReplicaPatchsetBytes,
+		standSrv.Book.RollupGroupingRows,
+		standSrv.Book.RTreeKNNNearestHub,
+		standSrv.Book.WALStreamBatchBytes,
 	)
 	fmt.Fprintf(out, "Standalone <-> MVC Parity    : BIT-EXACT VERIFIED\n")
 	return nil

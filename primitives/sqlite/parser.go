@@ -739,6 +739,10 @@ func (p *parser) parseCreateVirtualTable() (*CreateVirtualTableStmt, error) {
 				}
 			}
 		} else {
+			isAux := false
+			if isSupportedRTreeModule(stmt.Module) && p.matchKind(tokPlus) {
+				isAux = true
+			}
 			colName, err := p.expectIdent()
 			if err != nil {
 				return nil, err
@@ -754,6 +758,7 @@ func (p *parser) parseCreateVirtualTable() (*CreateVirtualTableStmt, error) {
 			stmt.Columns = append(stmt.Columns, VirtualColumnDef{
 				Name:      colName,
 				Unindexed: unindexed,
+				IsAux:     isAux,
 			})
 		}
 		if !p.matchKind(tokComma) {
@@ -771,6 +776,9 @@ func (p *parser) parseCreateVirtualTable() (*CreateVirtualTableStmt, error) {
 	var args []string
 	for _, c := range stmt.Columns {
 		entry := formatSQLIdent(c.Name)
+		if c.IsAux {
+			entry = "+" + entry
+		}
 		if c.Unindexed {
 			entry += " UNINDEXED"
 		}
@@ -1940,15 +1948,8 @@ func (p *parser) parseSelectCore() (*SelectStmt, error) {
 		if err := p.expectKeyword("BY"); err != nil {
 			return nil, err
 		}
-		for {
-			ge, err := p.parseExpr()
-			if err != nil {
-				return nil, err
-			}
-			stmt.GroupBy = append(stmt.GroupBy, ge)
-			if !p.matchKind(tokComma) {
-				break
-			}
+		if err := p.parseGroupByClause(stmt); err != nil {
+			return nil, err
 		}
 	}
 

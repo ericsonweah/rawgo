@@ -25,7 +25,8 @@ import * as I18n from './i18n/index.js';
 import * as Feature from './feature/index.js';
 import * as Nexos from './nexos/index.js';
 
-export const RAWGO_FRONTEND_VERSION = '1.8.0';
+export const RAWGO_FRONTEND_VERSION = '1.9.0';
+export const FRONTEND_VERSION = RAWGO_FRONTEND_VERSION;
 
 export {
   Reactive,

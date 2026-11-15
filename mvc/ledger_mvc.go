@@ -1981,4 +1981,158 @@ func (m *LedgerManager) registerRoutes() {
 			"recalls": recalls,
 		})
 	}).Name("ledger.fx_treasury.recalls.list")
+
+	// Basel III CRE52 SA-CCR & MAR50 BA-CVA Counterparty Credit Capital + Intraday Liquidity Sweep & camt.052 Endpoints
+	m.app.Router.Post("/api/ledger/fx-treasury/capital/saccr", func(w http.ResponseWriter, r *http.Request) {
+		var req ledger.SACCRNettingSetRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		res, err := ledger.ComputeSACCRNettingSet(req)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"result": res,
+		})
+	}).Name("ledger.fx_treasury.capital.saccr")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/capital/ba-cva", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk           string                               `json:"desk,omitempty"`
+			DeskEvaluation *ledger.DeskCapitalEvaluationRequest `json:"desk_evaluation,omitempty"`
+			BACVA          *ledger.BACVACapitalRequest          `json:"ba_cva,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.Desk) != "" && req.DeskEvaluation != nil {
+			desk, ok := m.FXTreasuryDesk(req.Desk)
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+				return
+			}
+			rep, err := desk.EvaluateDeskCounterpartyCapital(*req.DeskEvaluation)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+				"ok":     true,
+				"report": rep,
+			})
+			return
+		}
+		if req.BACVA == nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": "either (desk + desk_evaluation) or ba_cva is required"})
+			return
+		}
+		res, err := ledger.ComputeBACVACapital(*req.BACVA)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"result": res,
+		})
+	}).Name("ledger.fx_treasury.capital.ba_cva")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/liquidity-sweep/policy", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk              string                      `json:"desk"`
+			Policy            ledger.LiquiditySweepPolicy `json:"policy"`
+			FundFacilityMinor int64                       `json:"fund_facility_minor,omitempty"`
+			FundFacilityRef   string                      `json:"fund_facility_ref,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		if err := desk.ConfigureLiquiditySweepPolicy(req.Policy); err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		if req.FundFacilityMinor > 0 {
+			ref := strings.TrimSpace(req.FundFacilityRef)
+			if ref == "" {
+				ref = "CB-FACILITY-SEED-" + strings.ToUpper(strings.TrimSpace(req.Policy.Currency))
+			}
+			if err := desk.FundCentralBankFacility(ref, req.Policy.Currency, req.FundFacilityMinor); err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"policy":   req.Policy,
+			"snapshot": desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.liquidity_sweep.policy")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/liquidity-sweep/evaluate", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk     string `json:"desk"`
+			Currency string `json:"currency"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		eval, err := desk.EvaluateIntradayLiquiditySweep(req.Currency)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"evaluation": eval,
+		})
+	}).Name("ledger.fx_treasury.liquidity_sweep.evaluate")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/liquidity-sweep/execute", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk  string                                `json:"desk"`
+			Sweep ledger.LiquiditySweepExecutionRequest `json:"sweep"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		res, err := desk.ExecuteIntradayLiquiditySweep(req.Sweep)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrLiquiditySweepConflict) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"result":      res,
+			"pacs009_xml": string(res.OutboundPacs009XML),
+			"camt052_xml": string(res.IntradayCamt052XML),
+			"snapshot":    desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.liquidity_sweep.execute")
 }

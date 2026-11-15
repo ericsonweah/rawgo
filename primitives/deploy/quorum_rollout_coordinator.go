@@ -323,9 +323,12 @@ type QuorumRolloutReport struct {
 // QuorumRolloutCoordinator orchestrates wave-ordered, quorum-bounded multi-shard canary rollouts
 // with cryptographic pre-flight verification and automatic multi-wave fleet rollback on breach.
 type QuorumRolloutCoordinator struct {
-	execMu sync.Mutex
-	shards []ShardTarget
-	policy QuorumRolloutPolicy
+	execMu       sync.Mutex
+	shards       []ShardTarget
+	policy       QuorumRolloutPolicy
+	fencingGuard *FencedResourceGuard
+	fencingLease SignedFencingLease
+	hasFencing   bool
 }
 
 // NewQuorumRolloutCoordinator validates the N-shard topology and QuorumRolloutPolicy invariants
@@ -411,6 +414,27 @@ func (c *QuorumRolloutCoordinator) ShardCount() int {
 	return len(c.shards)
 }
 
+// WithFencingLease attaches an optional FencedResourceGuard and SignedFencingLease to c so
+// ExecuteRollout / ExecuteQuorumRollout verifies the coordinator's monotonic fencing token
+// pre-flight and prior to every wave, aborting immediately with ErrStaleFencingToken if a
+// newer rollout coordinator epoch has superseded this coordinator.
+func (c *QuorumRolloutCoordinator) WithFencingLease(guard *FencedResourceGuard, lease SignedFencingLease) *QuorumRolloutCoordinator {
+	if c == nil {
+		return nil
+	}
+	c.execMu.Lock()
+	c.fencingGuard = guard
+	c.fencingLease = cloneSignedFencingLease(lease)
+	c.hasFencing = guard != nil
+	c.execMu.Unlock()
+	return c
+}
+
+// ExecuteQuorumRollout is an ergonomic alias for ExecuteRollout.
+func (c *QuorumRolloutCoordinator) ExecuteQuorumRollout(ctx context.Context, bundle SignedReleaseBundle) (*QuorumRolloutReport, error) {
+	return c.ExecuteRollout(ctx, bundle)
+}
+
 type quorumAvailabilityTracker struct {
 	available   atomic.Int64
 	minObserved atomic.Int64
@@ -471,6 +495,29 @@ func (c *QuorumRolloutCoordinator) ExecuteRollout(ctx context.Context, bundle Si
 		}
 	}
 
+	// 0. Optional Monotonic Epoch Fencing-Token Pre-Flight Guard BEFORE touching any shard.
+	if c.hasFencing && c.fencingGuard != nil {
+		if err := c.fencingGuard.ValidateAndAdvance(c.fencingLease, c.fencingGuard.nowUTC()); err != nil {
+			completedAt := time.Now().UTC()
+			report := &QuorumRolloutReport{
+				ReleaseID:                  bundle.ReleaseID,
+				CandidateGeneration:        bundle.CandidateGeneration,
+				FleetState:                 FleetStateRolledBack,
+				TotalShards:                n,
+				MinAvailableQuorum:         c.policy.MinAvailableQuorum,
+				MaxUnavailable:             c.policy.MaxUnavailable,
+				MinObservedAvailableShards: n,
+				SkippedShards:              n,
+				BreachReason:               fmt.Sprintf("pre-flight fencing lease validation failed: %v", err),
+				Outcomes:                   outcomes,
+				StartedAt:                  startedAt,
+				CompletedAt:                completedAt,
+				Duration:                   completedAt.Sub(startedAt),
+			}
+			return report, fmt.Errorf("%w: pre-flight fencing lease validation failed: %w", ErrQuorumRolloutAborted, err)
+		}
+	}
+
 	// 1. Pre-Flight Cryptographic Verification of SignedReleaseBundle BEFORE touching any shard.
 	if err := bundle.Verify(); err != nil {
 		completedAt := time.Now().UTC()
@@ -516,6 +563,7 @@ func (c *QuorumRolloutCoordinator) ExecuteRollout(ctx context.Context, bundle Si
 	var (
 		stateMu         sync.Mutex
 		halted          bool
+		fencedOut       bool
 		breachedShardID string
 		breachReason    string
 		rootCauseErr    error
@@ -545,6 +593,15 @@ func (c *QuorumRolloutCoordinator) ExecuteRollout(ctx context.Context, bundle Si
 		if err := ctx.Err(); err != nil {
 			recordBreach("", err)
 			continue
+		}
+		if c.hasFencing && c.fencingGuard != nil {
+			if err := c.fencingGuard.ValidateAndAdvance(c.fencingLease, c.fencingGuard.nowUTC()); err != nil {
+				stateMu.Lock()
+				fencedOut = true
+				stateMu.Unlock()
+				recordBreach("", err)
+				continue
+			}
 		}
 
 		waveCtx, cancelWave := context.WithCancel(ctx)
@@ -649,10 +706,11 @@ func (c *QuorumRolloutCoordinator) ExecuteRollout(ctx context.Context, bundle Si
 		cancelWave()
 	}
 
-	// 4. If any shard breached and RollbackPromotedWavesOnBreach is enabled, atomically roll back all
+	// 4. If any shard breached (and this coordinator has NOT been fenced out by a newer epoch)
+	// and RollbackPromotedWavesOnBreach is enabled, atomically roll back all
 	// already-promoted shards (earlier waves + any completed current-wave siblings) in reverse order
 	// while still honoring MaxUnavailable quorum bounds.
-	if halted && c.policy.RollbackPromotedWavesOnBreach && len(promotedIndices) > 0 {
+	if halted && !fencedOut && c.policy.RollbackPromotedWavesOnBreach && len(promotedIndices) > 0 {
 		rbCtx, cancelRB := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		var rbErrs []error
 		var rbMu sync.Mutex

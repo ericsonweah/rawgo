@@ -246,6 +246,88 @@ func (m *SQLiteManager) Rekey(ctx context.Context, nameOrDSN string, newHexKey s
 	return err
 }
 
+// ReplicationPosition returns the current physical WAL replication watermark for nameOrDSN.
+func (m *SQLiteManager) ReplicationPosition(nameOrDSN string) (sqlite.WALReplicationPosition, error) {
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return sqlite.WALReplicationPosition{}, err
+	}
+	return eng.ReplicationPosition(), nil
+}
+
+// SnapshotWithPosition creates an online compacted snapshot of nameOrDSN at dstPath and returns
+// the exact WALReplicationPosition from which incremental physical WAL streaming resumes.
+func (m *SQLiteManager) SnapshotWithPosition(ctx context.Context, nameOrDSN, dstPath string) (string, sqlite.WALReplicationPosition, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return "", sqlite.WALReplicationPosition{}, err
+	}
+	resolvedDst := strings.TrimSpace(dstPath)
+	if resolvedDst == "" {
+		return "", sqlite.WALReplicationPosition{}, errors.New("mvc/sqlite: snapshot destination path is required")
+	}
+	if !filepath.IsAbs(resolvedDst) && strings.TrimSpace(m.app.DataDir) != "" {
+		resolvedDst = filepath.Join(m.app.DataDir, "sqlite-backups", resolvedDst)
+	}
+	if err := os.MkdirAll(filepath.Dir(resolvedDst), 0o755); err != nil {
+		return "", sqlite.WALReplicationPosition{}, err
+	}
+	pos, err := eng.SnapshotWithPosition(ctx, resolvedDst)
+	if err != nil {
+		return "", sqlite.WALReplicationPosition{}, err
+	}
+	return resolvedDst, pos, nil
+}
+
+// ExportWALFramesSince exports an RGW1 CRC32C-verified physical WAL frame batch for commits > afterCommitSeq.
+func (m *SQLiteManager) ExportWALFramesSince(nameOrDSN string, afterCommitSeq uint64) ([]byte, sqlite.WALReplicationPosition, error) {
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return nil, sqlite.WALReplicationPosition{}, err
+	}
+	return eng.ExportWALFramesSince(afterCommitSeq)
+}
+
+// ApplyWALStreamBatch applies an RGW1 physical WAL frame batch atomically onto replica nameOrDSN.
+func (m *SQLiteManager) ApplyWALStreamBatch(ctx context.Context, nameOrDSN string, rawBatch []byte) (sqlite.WALReplicationPosition, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return sqlite.WALReplicationPosition{}, err
+	}
+	return eng.ApplyWALStreamBatch(ctx, rawBatch)
+}
+
+// QueryRTreeKNN runs a best-first priority-queue k-nearest-neighbor search on R*-Tree virtual table.
+func (m *SQLiteManager) QueryRTreeKNN(ctx context.Context, nameOrDSN, table string, point []float64, k int) ([]sqlite.RTreeKNNHit, sqlite.RTreeScanStats, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return nil, sqlite.RTreeScanStats{}, err
+	}
+	hits, err := eng.QueryRTreeKNN(ctx, table, point, k)
+	if err != nil {
+		return nil, sqlite.RTreeScanStats{}, err
+	}
+	return hits, eng.LastRTreeScanStats(), nil
+}
+
+// RegisterRTreeGeometry registers a custom spatial geometry callback usable via `MATCH <geomName>(...)`.
+func (m *SQLiteManager) RegisterRTreeGeometry(nameOrDSN, geomName string, cb sqlite.RTreeGeometryCallback) error {
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return err
+	}
+	return eng.RegisterRTreeGeometry(geomName, cb)
+}
+
 func isValidSQLiteAnalyzeTarget(target string) bool {
 	for i := 0; i < len(target); i++ {
 		c := target[i]
@@ -549,6 +631,9 @@ func (m *SQLiteManager) registerRoutes() {
 			"session_changeset_supported":          true,
 			"aes256gcm_page_encryption_supported":  true,
 			"update_from_supported":                true,
+			"wal_stream_replication_supported":     true,
+			"rtree_aux_knn_geometry_supported":     true,
+			"grouping_sets_rollup_cube_supported":  true,
 		})
 	})
 
@@ -784,4 +869,118 @@ func (m *SQLiteManager) registerRoutes() {
 			"status": st,
 		})
 	}).Name("sqlite.cipher.rekey")
+
+	m.app.Router.Post("/api/sqlite/wal-stream/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database    string `json:"database"`
+			Destination string `json:"destination"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		dst, pos, err := m.SnapshotWithPosition(r.Context(), req.Database, req.Destination)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"destination": dst,
+			"position":    pos,
+		})
+	}).Name("sqlite.wal_stream.snapshot")
+
+	m.app.Router.Post("/api/sqlite/wal-stream/export", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database       string `json:"database"`
+			AfterCommitSeq uint64 `json:"after_commit_seq"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rawBatch, pos, err := m.ExportWALFramesSince(req.Database, req.AfterCommitSeq)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, sqlite.ErrWALStreamGap) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"batch_b64":   base64.StdEncoding.EncodeToString(rawBatch),
+			"byte_length": len(rawBatch),
+			"position":    pos,
+		})
+	}).Name("sqlite.wal_stream.export")
+
+	m.app.Router.Post("/api/sqlite/wal-stream/apply", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database string `json:"database"`
+			BatchB64 string `json:"batch_b64"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		rawBatch, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.BatchB64))
+		if err != nil {
+			rawBatch, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(req.BatchB64), "="))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": "invalid base64 batch_b64"})
+				return
+			}
+		}
+		pos, err := m.ApplyWALStreamBatch(r.Context(), req.Database, rawBatch)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, sqlite.ErrWALStreamGap) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"position": pos,
+		})
+	}).Name("sqlite.wal_stream.apply")
+
+	m.app.Router.Post("/api/sqlite/rtree/knn", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database string    `json:"database"`
+			Table    string    `json:"table"`
+			Point    []float64 `json:"point"`
+			K        int       `json:"k"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		hits, scanStats, err := m.QueryRTreeKNN(r.Context(), req.Database, req.Table, req.Point, req.K)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"hits":       hits,
+			"scan_stats": scanStats,
+		})
+	}).Name("sqlite.rtree.knn")
 }

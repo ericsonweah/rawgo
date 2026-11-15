@@ -1,6 +1,6 @@
 # RawGo
 
-**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **300 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.7.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 7 opt-in domain packs (`ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc`) composed directly from those same primitives through their public APIs.
+**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **300 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.9.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 7 opt-in domain packs (`ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc`) composed directly from those same primitives through their public APIs.
 
 ---
 
@@ -73,11 +73,11 @@ RawGo/
 │   ├── pdr/              # v0.2.0: TLA+-style guarded-action IC3/PDR symbolic safety, minimal inductive cores & SAT temporal k-induction
 │   ├── bft/              # v0.2.0: Quorum-Intersection prover, exhaustive HotStuff LockedQC safety model checker & Accountable fork forensics
 │   └── ...               # All 300 standalone full-stack, systems, networking, security, data & scientific primitives
-├── frontend/             # @rawgo/frontend v1.8.0 (zero-dependency ESM subsystems) & @rawgo/reactive v2.2.0 (0 npm deps)
-├── mvc/                  # Integrated 300-primitive MVC (v1.2.0 / v0.10.0), lean 20-primitive mvc/core, 7 mvc/packs/* & CLI (mvc/cmd/rawgo)
+├── frontend/             # @rawgo/frontend v1.9.0 (zero-dependency ESM subsystems) & @rawgo/reactive v2.2.0 (0 npm deps)
+├── mvc/                  # Integrated 300-primitive MVC (v1.3.0 / v0.11.0), lean 20-primitive mvc/core, 7 mvc/packs/* & CLI (mvc/cmd/rawgo)
 └── examples/             # 471 standalone showcases & full-stack reference applications
     ├── epistemic-quant-lab/ # Dual-mode Part VI + v1.0.0 + v1.1.0 flagship (standalone 0-MVC + MVC over unified TCP/UDP/HTTP: CCHM Cubical/MLTT, SMC/Frobenius e-graphs, AGM-8/Rung-3/CEGAR, TDA H_2/Bottleneck & Wasserstein DRO/Barycenters -> int64 ledger, HJB/Isaacs PDEs, H_inf GARE, Girard ILL MPST, HotStuff/PDR & NUTS/Lyapunov)
-    ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury (UMR SIMM custodian IM, camt.056/029 recalls, FAPI 2.0 JAR/RAR/DPoP/SD-JWT/mso_mdoc/Step-Up, camt.053/054, colr.003/004, BCBS 248 & SQLite v0.10.0)
+    ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury (SA-CCR & BA-CVA capital, camt.052 liquidity sweeps, UMR SIMM custodian IM, camt.056/029 recalls, FAPI 2.0 OpenID4VCI/RFC 8693/CAEP/SD-JWT/mso_mdoc/Step-Up, camt.053/054, colr.003/004, BCBS 248 & SQLite v0.11.0)
     ├── observe-showcase/ # Standalone observe v0.2.0 HTTP service (/livez, /readyz, SetDraining, bounded metrics, P50/P95/P99 & redacting ring)
     ├── raft-showcase/    # Standalone 3-node durable Raft cluster over real "RFT1" TCP sockets with HMAC-SHA256, WAL crash recovery & fencing locks
     ├── stream-showcase/  # Standalone durable commit-log broker ("RWSMWAL1" WAL, crash-aborted txns, compaction, PollContext & HTTP handler)

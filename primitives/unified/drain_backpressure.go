@@ -490,9 +490,7 @@ func (s *Server) EnableDrainBackpressure(policy DrainBackpressurePolicy) *DrainC
 
 	s.mu.Lock()
 	s.drainCtrl.Store(dc)
-	if s.httpServer != nil {
-		s.httpServer.SetOuterMiddleware(dc.WrapHTTP)
-	}
+	s.rebuildHTTPOuterMiddlewareLocked()
 	s.mu.Unlock()
 	return dc
 }

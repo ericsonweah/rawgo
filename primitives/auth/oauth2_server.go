@@ -295,6 +295,11 @@ type OAuth2ServerConfig struct {
 	CredentialConfigurations              map[string]OpenID4VCICredentialConfiguration
 	CredentialClaimsResolver              CredentialClaimsResolver
 	RequireCredentialRAR                  bool
+	UseVCISubpathEndpoints                bool
+	DeferredCredentialTTL                 time.Duration
+	TokenExchangePolicy                   *TokenExchangePolicy
+	CAEPStreamHub                         *CAEPStreamHub
+	CAEPStateCache                        *CAEPStateCache
 	VPSessionTTL                          time.Duration
 	VPMaxSessions                         int
 	VPTrustedIssuerKeys                   any
@@ -434,6 +439,14 @@ type TokenExchangeRequest struct {
 	RefreshToken         string
 	DeviceCode           string
 	AuthReqID            string
+	PreAuthorizedCode    string
+	TxCode               string
+	SubjectToken         string
+	SubjectTokenType     string
+	ActorToken           string
+	ActorTokenType       string
+	RequestedTokenType   string
+	Resource             string
 	DPoPJKT              string
 	CertThumbprint       string
 	Scopes               []string
@@ -441,14 +454,17 @@ type TokenExchangeRequest struct {
 	AuthorizationDetails []AuthorizationDetail
 }
 
-// TokenResponse represents an RFC 6749 §5.1 / OpenID Connect Core §3.1.3.3 / RFC 9396 §7 token response.
+// TokenResponse represents an RFC 6749 §5.1 / OpenID Connect Core §3.1.3.3 / RFC 8693 / OpenID4VCI token response.
 type TokenResponse struct {
 	AccessToken          string                `json:"access_token"`
+	IssuedTokenType      string                `json:"issued_token_type,omitempty"`
 	TokenType            string                `json:"token_type"`
 	ExpiresIn            int64                 `json:"expires_in"`
 	RefreshToken         string                `json:"refresh_token,omitempty"`
 	IDToken              string                `json:"id_token,omitempty"`
 	Scope                string                `json:"scope,omitempty"`
+	CNonce               string                `json:"c_nonce,omitempty"`
+	CNonceExpiresIn      int64                 `json:"c_nonce_expires_in,omitempty"`
 	AuthorizationDetails []AuthorizationDetail `json:"authorization_details,omitempty"`
 }
 
@@ -488,6 +504,8 @@ type AccessTokenClaims struct {
 	SecurityEpoch        int64                    `json:"epoch,omitempty"`
 	ACR                  string                   `json:"acr,omitempty"`
 	AuthTime             int64                    `json:"auth_time,omitempty"`
+	Act                  map[string]any           `json:"act,omitempty"`
+	MayAct               map[string]any           `json:"may_act,omitempty"`
 	Confirmation         *AccessTokenConfirmation `json:"cnf,omitempty"`
 	IssuedAt             int64                    `json:"iat"`
 	NotBefore            int64                    `json:"nbf"`
@@ -512,6 +530,8 @@ type IntrospectionResponse struct {
 	SecurityEpoch        int64                    `json:"security_epoch,omitempty"`
 	ACR                  string                   `json:"acr,omitempty"`
 	AuthTime             int64                    `json:"auth_time,omitempty"`
+	Act                  map[string]any           `json:"act,omitempty"`
+	MayAct               map[string]any           `json:"may_act,omitempty"`
 	Confirmation         *AccessTokenConfirmation `json:"cnf,omitempty"`
 	AuthorizationDetails []AuthorizationDetail    `json:"authorization_details,omitempty"`
 }
@@ -538,6 +558,8 @@ type OAuth2Server struct {
 	vpSigner              any
 	vpSigningAlg          string
 	vpSigningKID          string
+	caepHub               *CAEPStreamHub
+	caepCache             *CAEPStateCache
 
 	mu                   sync.RWMutex
 	clients              map[string]OAuthClientConfig
@@ -552,6 +574,11 @@ type OAuth2Server struct {
 	cibaOrder            []string
 	cNonces              map[string]time.Time
 	cNonceOrder          []string
+	preAuthOffers        map[string]*preAuthOfferRecord
+	preAuthOrder         []string
+	vciTokenGrants       map[string]*vciTokenGrantRecord
+	deferredCreds        map[string]*deferredCredentialRecord
+	deferredOrder        []string
 	vpByID               map[string]*vpSessionRecord
 	vpIDByStateHash      map[string]string
 	vpOrder              []string
@@ -740,6 +767,9 @@ func NewOAuth2Server(cfg OAuth2ServerConfig) (*OAuth2Server, error) {
 		deviceHashByUserCode:  make(map[string]string),
 		cibaByHash:            make(map[string]*cibaAuthRecord),
 		cNonces:               make(map[string]time.Time),
+		preAuthOffers:         make(map[string]*preAuthOfferRecord),
+		vciTokenGrants:        make(map[string]*vciTokenGrantRecord),
+		deferredCreds:         make(map[string]*deferredCredentialRecord),
 		vpByID:                make(map[string]*vpSessionRecord),
 		vpIDByStateHash:       make(map[string]string),
 		statusLists:           make(map[string]*registeredStatusList),
@@ -753,6 +783,7 @@ func NewOAuth2Server(cfg OAuth2ServerConfig) (*OAuth2Server, error) {
 	if err := srv.initOpenID4VP(); err != nil {
 		return nil, err
 	}
+	srv.initOpenID4VCIAndCAEP()
 
 	for _, cl := range cfg.Clients {
 		if err := srv.RegisterClient(cl); err != nil {
@@ -1251,6 +1282,10 @@ func (s *OAuth2Server) ExchangeToken(ctx context.Context, req TokenExchangeReque
 		return s.exchangeDeviceCode(ctx, req)
 	case GrantTypeCIBA:
 		return s.exchangeCIBA(ctx, req)
+	case GrantTypePreAuthorizedCode:
+		return s.exchangePreAuthorizedCode(ctx, req)
+	case GrantTypeTokenExchange:
+		return s.exchangeTokenRFC8693(ctx, req)
 	default:
 		return nil, ErrUnsupportedGrantType
 	}
@@ -2180,6 +2215,11 @@ func (s *OAuth2Server) VerifyAccessToken(
 	if revoked {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidToken, ErrTokenRevoked)
 	}
+	if s.caepCache != nil {
+		if err := s.caepCache.CheckAccessTokenClaims(claims); err != nil {
+			return nil, err
+		}
+	}
 
 	if s.cfg.Store != nil && claims.AccountID != "" {
 		acct, err := s.cfg.Store.GetAccountByID(ctx, claims.AccountID)
@@ -2359,6 +2399,11 @@ func (s *OAuth2Server) IntrospectToken(ctx context.Context, rawToken string) (*I
 		if revoked {
 			return &IntrospectionResponse{Active: false}, nil
 		}
+		if s.caepCache != nil {
+			if err := s.caepCache.CheckAccessTokenClaims(claims); err != nil {
+				return &IntrospectionResponse{Active: false}, nil
+			}
+		}
 
 		if s.cfg.Store != nil && claims.AccountID != "" {
 			acct, err := s.cfg.Store.GetAccountByID(ctx, claims.AccountID)
@@ -2408,6 +2453,8 @@ func (s *OAuth2Server) IntrospectToken(ctx context.Context, rawToken string) (*I
 			SecurityEpoch:        claims.SecurityEpoch,
 			ACR:                  claims.ACR,
 			AuthTime:             claims.AuthTime,
+			Act:                  cloneNestedMapAny(claims.Act),
+			MayAct:               cloneNestedMapAny(claims.MayAct),
 			Confirmation:         cnf,
 			AuthorizationDetails: cloneAuthorizationDetails(claims.AuthorizationDetails),
 		}, nil
@@ -2539,6 +2586,8 @@ func writeOAuthTokenError(w http.ResponseWriter, err error) {
 		code = "unsupported_grant_type"
 	case errors.Is(err, ErrInvalidScope):
 		code = "invalid_scope"
+	case errors.Is(err, ErrInvalidTarget):
+		code = "invalid_target"
 	case errors.Is(err, ErrDPoPNonceRequired):
 		code = "use_dpop_nonce"
 	case errors.Is(err, ErrInvalidDPoPProof):
@@ -2754,6 +2803,14 @@ func (s *OAuth2Server) TokenHandler() http.Handler {
 			RefreshToken:         r.PostForm.Get("refresh_token"),
 			DeviceCode:           r.PostForm.Get("device_code"),
 			AuthReqID:            r.PostForm.Get("auth_req_id"),
+			PreAuthorizedCode:    r.PostForm.Get("pre-authorized_code"),
+			TxCode:               r.PostForm.Get("tx_code"),
+			SubjectToken:         r.PostForm.Get("subject_token"),
+			SubjectTokenType:     r.PostForm.Get("subject_token_type"),
+			ActorToken:           r.PostForm.Get("actor_token"),
+			ActorTokenType:       r.PostForm.Get("actor_token_type"),
+			RequestedTokenType:   r.PostForm.Get("requested_token_type"),
+			Resource:             r.PostForm.Get("resource"),
 			DPoPJKT:              dpopJKT,
 			CertThumbprint:       certThumbprint,
 			Scopes:               scopes,
@@ -2857,7 +2914,16 @@ func (s *OAuth2Server) Handler() http.Handler {
 	mux.Handle("/oauth/register", s.DynamicClientRegistrationHandler())
 	mux.Handle("/oauth/userinfo", s.UserInfoHandler())
 	mux.Handle("/oauth/nonce", s.CredentialNonceHandler())
+	mux.Handle("/oauth/vci/nonce", s.CredentialNonceHandler())
 	mux.Handle("/oauth/credential", s.CredentialHandler())
+	mux.Handle("/oauth/vci/credential", s.VCICredentialHandler())
+	mux.Handle("/oauth/vci/batch_credential", s.BatchCredentialHandler())
+	mux.Handle("/oauth/batch_credential", s.BatchCredentialHandler())
+	mux.Handle("/oauth/vci/deferred_credential", s.DeferredCredentialHandler())
+	mux.Handle("/oauth/deferred_credential", s.DeferredCredentialHandler())
+	mux.Handle("/oauth/ssf/streams", s.SSFStreamsHandler())
+	mux.Handle("/oauth/ssf/poll", s.SSFPollHandler())
+	mux.Handle("/oauth/ssf/push", s.SSFPushHandler())
 	mux.Handle("/oauth/vp/request", s.vpRequestDispatchHandler())
 	mux.Handle("/oauth/vp/response", s.VPResponseHandler())
 	mux.Handle("/oauth/vp/result", s.VPResultHandler())

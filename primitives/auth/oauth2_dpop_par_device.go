@@ -2454,6 +2454,8 @@ func (s *OAuth2Server) DiscoveryMetadata() OIDCDiscoveryDocument {
 			GrantTypeClientCredentials,
 			GrantTypeDeviceCode,
 			GrantTypeCIBA,
+			GrantTypePreAuthorizedCode,
+			GrantTypeTokenExchange,
 		},
 		CodeChallengeMethodsSupported: []string{"S256"},
 		TokenEndpointAuthMethodsSupported: []string{

@@ -1063,7 +1063,7 @@ func (e *Engine) inferSelectColumnsReadOnly(sel *SelectStmt, cteCols map[string]
 			return "", alias, alias, e.inferSelectColumnsReadOnly(ref.Subquery, localCTEs, depth+1)
 		}
 		if ref.IsTableFunc {
-			b := jsonTableFuncBinding(ref)
+			b := e.supportedTableFuncBinding(ref, nil)
 			return "", b.tableName, alias, b.colNames
 		}
 		if ref.Schema == "" {
@@ -1218,12 +1218,12 @@ func (e *Engine) buildJoinTableMetas(
 			if err := validateNonTableIndexHint(hint); err != nil {
 				return nil, err
 			}
-			if !isJSONTableFuncName(ref.Name) {
+			if !isSupportedTableFuncName(ref.Name) {
 				return nil, fmt.Errorf("%w: %s", ErrNoSuchTable, ref.Name)
 			}
 			m.kind = jtTableFunc
 			m.relEng = e
-			m.binding = jsonTableFuncBinding(ref)
+			m.binding = e.supportedTableFuncBinding(ref, params)
 			return m, nil
 		}
 
@@ -3045,7 +3045,7 @@ func (e *Engine) execSelectFromAndJoins(
 				var joined []*evalRow
 				for _, lRow := range workingRows {
 					evalRowEC.row = lRow
-					rSlices, err := evalJSONTableFuncRows(evalRowEC, m.ref)
+					_, rSlices, err := e.evalSupportedTableFunc(evalRowEC, m.ref)
 					if err != nil {
 						return nil, nil, err
 					}
@@ -3451,6 +3451,10 @@ func (e *Engine) explainSelectFromAndJoins(
 			return nil
 
 		case jtTableFunc:
+			if isRTreeKNNTableFuncName(m.ref.Name) {
+				b.add(parentID, fmt.Sprintf("SEARCH TABLE FUNCTION %s USING VIRTUAL TABLE INDEX rtree_knn", formatExplainTableLabel(m.ref.Name, m.ref.Alias)))
+				return nil
+			}
 			b.add(parentID, fmt.Sprintf("SCAN TABLE FUNCTION %s", formatExplainTableLabel(m.ref.Name, m.ref.Alias)))
 			return nil
 

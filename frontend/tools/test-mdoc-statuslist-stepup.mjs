@@ -79,7 +79,7 @@ async function signCompactJWS(header, payload, privateKey, alg = 'ES256') {
   return `${input}.${bytesToBase64URL(new Uint8Array(sig))}`;
 }
 
-assert.equal(RAWGO_FRONTEND_VERSION, '1.8.0', '@rawgo/frontend version must be 1.8.0');
+assert.equal(RAWGO_FRONTEND_VERSION, '1.9.0', '@rawgo/frontend version must be 1.9.0');
 
 // ============================================================================
 // 1. RFC 8949 CBOR Tag 24 (`0xd8 0x18`), Tag 0 / 1004 & Deterministic COSE Maps
@@ -502,4 +502,4 @@ assert.equal(RAWGO_FRONTEND_VERSION, '1.8.0', '@rawgo/frontend version must be 1
   assert.equal(loopCalls, 2, 'fetchWithStepUpAuth must retry at most once');
 }
 
-process.stdout.write('@rawgo/frontend v1.8.0 mdoc (ISO 18013-5), statuslist+jwt, and RFC 9470 Step-Up tests: OK\n');
+process.stdout.write('@rawgo/frontend v1.9.0 mdoc (ISO 18013-5), statuslist+jwt, and RFC 9470 Step-Up tests: OK\n');

@@ -742,10 +742,29 @@ func (f StepUpTokenInspectorFunc) InspectStepUpToken(r *http.Request) (*StepUpTo
 // and authentication freshness (`max_age`) requirements for a protected resource.
 type StepUpPolicy struct {
 	RequiredACRValues []string
+	RequiredACRs      []string
 	MaxAge            time.Duration
 	Realm             string
 	Scope             string
 	Now               func() time.Time
+}
+
+func (p StepUpPolicy) effectiveRequiredACRs() []string {
+	if len(p.RequiredACRValues) == 0 && len(p.RequiredACRs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(p.RequiredACRValues)+len(p.RequiredACRs))
+	for _, raw := range p.RequiredACRValues {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" && !slices.Contains(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	for _, raw := range p.RequiredACRs {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" && !slices.Contains(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 // StepUpChallenge represents a parsed RFC 9470 `WWW-Authenticate` `insufficient_user_authentication` challenge.
@@ -891,10 +910,11 @@ func StepUpAuthMiddleware(verifier StepUpTokenInspector, policy StepUpPolicy, ne
 			now = srv.now()
 		}
 
+		requiredACRs := policy.effectiveRequiredACRs()
 		var failureReason string
-		if len(policy.RequiredACRValues) > 0 {
+		if len(requiredACRs) > 0 {
 			matchedACR := false
-			for _, reqACR := range policy.RequiredACRValues {
+			for _, reqACR := range requiredACRs {
 				if trimmed := strings.TrimSpace(reqACR); trimmed != "" && info.ACR == trimmed {
 					matchedACR = true
 					break
@@ -918,8 +938,8 @@ func StepUpAuthMiddleware(verifier StepUpTokenInspector, policy StepUpPolicy, ne
 				"error":             ErrCodeInsufficientUserAuthentication,
 				"error_description": failureReason,
 			}
-			if len(policy.RequiredACRValues) > 0 {
-				body["acr_values"] = strings.Join(policy.RequiredACRValues, " ")
+			if len(requiredACRs) > 0 {
+				body["acr_values"] = strings.Join(requiredACRs, " ")
 			}
 			if policy.MaxAge > 0 {
 				body["max_age"] = int64(policy.MaxAge / time.Second)
@@ -981,7 +1001,7 @@ func FormatWWWAuthenticateStepUp(policy StepUpPolicy, description string) string
 		params = append(params, fmt.Sprintf(`error_description="%s"`, desc))
 	}
 	var acrs []string
-	for _, a := range policy.RequiredACRValues {
+	for _, a := range policy.effectiveRequiredACRs() {
 		if trimmed := sanitizeAuthHeaderParam(a); trimmed != "" {
 			acrs = append(acrs, trimmed)
 		}

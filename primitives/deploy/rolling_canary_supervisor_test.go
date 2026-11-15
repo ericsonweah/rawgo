@@ -34,8 +34,8 @@ func synthesizeSignedTestBundle(t *testing.T, serviceName string) (string, ed255
 }
 
 func TestRollingCanaryHappyPathPromotion(t *testing.T) {
-	if Version != "0.5.0" {
-		t.Fatalf("expected deploy.Version == %q, got %q", "0.5.0", Version)
+	if Version != "0.6.0" {
+		t.Fatalf("expected deploy.Version == %q, got %q", "0.6.0", Version)
 	}
 
 	bundleDir, pubKey, _ := synthesizeSignedTestBundle(t, "rawgo-canary-api")

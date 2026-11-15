@@ -2141,11 +2141,15 @@ type OpenID4VCIProofTypesMetadata struct {
 // OpenID4VCICredentialConfiguration describes a supported Verifiable Credential type in OpenID4VCI metadata.
 type OpenID4VCICredentialConfiguration struct {
 	Format                               string                                  `json:"format"`
-	VCT                                  string                                  `json:"vct"`
+	VCT                                  string                                  `json:"vct,omitempty"`
+	DocType                              string                                  `json:"doctype,omitempty"`
 	Scope                                string                                  `json:"scope,omitempty"`
 	CryptographicBindingMethodsSupported []string                                `json:"cryptographic_binding_methods_supported,omitempty"`
 	CredentialSigningAlgValuesSupported  []string                                `json:"credential_signing_alg_values_supported,omitempty"`
 	ProofTypesSupported                  map[string]OpenID4VCIProofTypesMetadata `json:"proof_types_supported,omitempty"`
+	Deferred                             bool                                    `json:"-"`
+	StatusListID                         string                                  `json:"-"`
+	StatusListIdx                        int                                     `json:"-"`
 }
 
 // OpenID4VCIIssuerMetadata represents the `/.well-known/openid-credential-issuer` metadata document.
@@ -2153,30 +2157,48 @@ type OpenID4VCIIssuerMetadata struct {
 	CredentialIssuer                  string                                       `json:"credential_issuer"`
 	AuthorizationServers              []string                                     `json:"authorization_servers"`
 	CredentialEndpoint                string                                       `json:"credential_endpoint"`
+	BatchCredentialEndpoint           string                                       `json:"batch_credential_endpoint,omitempty"`
+	DeferredCredentialEndpoint        string                                       `json:"deferred_credential_endpoint,omitempty"`
 	NonceEndpoint                     string                                       `json:"nonce_endpoint"`
 	CredentialConfigurationsSupported map[string]OpenID4VCICredentialConfiguration `json:"credential_configurations_supported"`
 }
 
-// CredentialProof represents the `proof` object in an OpenID4VCI `POST /oauth/credential` request.
+// CredentialProof represents the `proof` object in an OpenID4VCI credential request.
 type CredentialProof struct {
 	ProofType string `json:"proof_type"`
 	JWT       string `json:"jwt"`
 }
 
-// CredentialRequest represents an OpenID4VCI `POST /oauth/credential` JSON request body.
-type CredentialRequest struct {
-	Format                    string           `json:"format,omitempty"`
-	VCT                       string           `json:"vct,omitempty"`
-	CredentialConfigurationID string           `json:"credential_configuration_id,omitempty"`
-	Proof                     *CredentialProof `json:"proof,omitempty"`
+// CredentialProofs represents the OpenID4VCI 1.0 `proofs` object for multi-key / batch proof-of-possession.
+type CredentialProofs struct {
+	JWT []string `json:"jwt,omitempty"`
 }
 
-// CredentialResponse represents an OpenID4VCI `POST /oauth/credential` JSON issuance response.
+// IssuedCredentialEntry represents an individual credential item inside an OpenID4VCI 1.0 `credentials` array.
+type IssuedCredentialEntry struct {
+	Credential string `json:"credential"`
+}
+
+// CredentialRequest represents an OpenID4VCI `POST /oauth/credential` or `POST /oauth/vci/credential` JSON request body.
+type CredentialRequest struct {
+	Format                    string            `json:"format,omitempty"`
+	VCT                       string            `json:"vct,omitempty"`
+	DocType                   string            `json:"doctype,omitempty"`
+	CredentialConfigurationID string            `json:"credential_configuration_id,omitempty"`
+	Proof                     *CredentialProof  `json:"proof,omitempty"`
+	Proofs                    *CredentialProofs `json:"proofs,omitempty"`
+	Deferred                  bool              `json:"deferred,omitempty"`
+}
+
+// CredentialResponse represents an OpenID4VCI JSON issuance response (immediate or 202 Accepted deferred).
 type CredentialResponse struct {
-	Format          string `json:"format"`
-	Credential      string `json:"credential"`
-	CNonce          string `json:"c_nonce,omitempty"`
-	CNonceExpiresIn int64  `json:"c_nonce_expires_in,omitempty"`
+	Format          string                  `json:"format,omitempty"`
+	Credential      string                  `json:"credential,omitempty"`
+	Credentials     []IssuedCredentialEntry `json:"credentials,omitempty"`
+	TransactionID   string                  `json:"transaction_id,omitempty"`
+	Interval        int64                   `json:"interval,omitempty"`
+	CNonce          string                  `json:"c_nonce,omitempty"`
+	CNonceExpiresIn int64                   `json:"c_nonce_expires_in,omitempty"`
 }
 
 // String redacts Credential and CNonce when logging CredentialResponse.
@@ -2194,15 +2216,22 @@ type CredentialClaimsContext struct {
 	Principal                 *Principal
 	TokenClaims               *AccessTokenClaims
 	CredentialConfigurationID string
+	Format                    string
 	VCT                       string
+	DocType                   string
 	AuthorizationDetail       *AuthorizationDetail
 }
 
 // ResolvedCredentialClaims holds the claims and issuance parameters returned by CredentialClaimsResolver.
 type ResolvedCredentialClaims struct {
 	VCT                   string
+	DocType               string
 	AlwaysDisclosedClaims map[string]any
 	SelectiveClaims       map[string]any
+	MDOCNameSpaces        map[string]map[string]any
+	Status                *StatusListReference
+	Deferred              bool
+	DeferredReadyAt       time.Time
 	DecoyCount            int
 	TTL                   time.Duration
 }
@@ -2273,21 +2302,42 @@ func (s *OAuth2Server) CredentialIssuerMetadata() OpenID4VCIIssuerMetadata {
 			Format:                               SDJWTTypDC,
 			VCT:                                  defaultCredentialVCT,
 			Scope:                                "openid",
-			CryptographicBindingMethodsSupported: []string{"jwk"},
+			CryptographicBindingMethodsSupported: []string{"jwk", "cose_key"},
 			CredentialSigningAlgValuesSupported:  []string{"ES256", "RS256", "EdDSA"},
 			ProofTypesSupported: map[string]OpenID4VCIProofTypesMetadata{
 				"jwt": {
-					ProofSigningAlgValuesSupported: []string{"ES256", "RS256", "EdDSA"},
+					ProofSigningAlgValuesSupported: []string{"ES256", "EdDSA"},
+				},
+			},
+		}
+		configs["MobileDrivingLicense"] = OpenID4VCICredentialConfiguration{
+			Format:                               CredentialFormatMSOMDoc,
+			DocType:                              MDOCDefaultDocTypeMDL,
+			Scope:                                "openid",
+			CryptographicBindingMethodsSupported: []string{"jwk", "cose_key"},
+			CredentialSigningAlgValuesSupported:  []string{"ES256", "EdDSA"},
+			ProofTypesSupported: map[string]OpenID4VCIProofTypesMetadata{
+				"jwt": {
+					ProofSigningAlgValuesSupported: []string{"ES256", "EdDSA"},
 				},
 			},
 		}
 	}
 
+	credEndpoint := base + "/oauth/credential"
+	nonceEndpoint := base + "/oauth/nonce"
+	if s.cfg.UseVCISubpathEndpoints {
+		credEndpoint = base + "/oauth/vci/credential"
+		nonceEndpoint = base + "/oauth/vci/nonce"
+	}
+
 	return OpenID4VCIIssuerMetadata{
 		CredentialIssuer:                  s.cfg.Issuer,
 		AuthorizationServers:              []string{s.cfg.Issuer},
-		CredentialEndpoint:                base + "/oauth/credential",
-		NonceEndpoint:                     base + "/oauth/nonce",
+		CredentialEndpoint:                credEndpoint,
+		BatchCredentialEndpoint:           base + "/oauth/vci/batch_credential",
+		DeferredCredentialEndpoint:        base + "/oauth/vci/deferred_credential",
+		NonceEndpoint:                     nonceEndpoint,
 		CredentialConfigurationsSupported: configs,
 	}
 }
@@ -2536,154 +2586,24 @@ func (s *OAuth2Server) CredentialHandler() http.Handler {
 			writeOpenID4VCIError(s, w, err)
 			return
 		}
+		if resp.TransactionID != "" && resp.Credential == "" {
+			writeOAuthJSON(w, http.StatusAccepted, resp)
+			return
+		}
 		writeOAuthJSON(w, http.StatusOK, resp)
 	})
 }
 
-// IssueVerifiableCredential validates req against OpenID4VCI metadata, RAR `openid_credential` constraints,
-// and proof-of-possession `c_nonce`, then signs and returns a holder-bound `dc+sd-jwt` credential.
+// IssueVerifiableCredential validates req against OpenID4VCI metadata, pre-authorized configuration grants,
+// RAR `openid_credential` constraints, and proof-of-possession `c_nonce`, then signs and returns a holder-bound
+// `dc+sd-jwt` or `mso_mdoc` credential (or a deferred `transaction_id`).
 func (s *OAuth2Server) IssueVerifiableCredential(
 	ctx context.Context,
 	principal *Principal,
 	tokenClaims *AccessTokenClaims,
 	req CredentialRequest,
 ) (*CredentialResponse, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if tokenClaims == nil {
-		return nil, ErrInvalidToken
-	}
-
-	meta := s.CredentialIssuerMetadata()
-	configID := strings.TrimSpace(req.CredentialConfigurationID)
-	reqFormat := strings.TrimSpace(req.Format)
-	reqVCT := strings.TrimSpace(req.VCT)
-
-	var matchedCfg OpenID4VCICredentialConfiguration
-	var foundCfg bool
-	if configID != "" {
-		cfg, exists := meta.CredentialConfigurationsSupported[configID]
-		if !exists {
-			return nil, ErrInvalidCredentialRequest
-		}
-		matchedCfg = cfg
-		foundCfg = true
-	} else {
-		for id, cfg := range meta.CredentialConfigurationsSupported {
-			if (reqVCT == "" || cfg.VCT == reqVCT) && (reqFormat == "" || cfg.Format == reqFormat) {
-				configID = id
-				matchedCfg = cfg
-				foundCfg = true
-				break
-			}
-		}
-	}
-	if !foundCfg {
-		return nil, ErrInvalidCredentialRequest
-	}
-	if reqFormat != "" && reqFormat != SDJWTTypDC && reqFormat != SDJWTTypVC {
-		return nil, ErrInvalidCredentialRequest
-	}
-	effectiveVCT := reqVCT
-	if effectiveVCT == "" {
-		effectiveVCT = matchedCfg.VCT
-	}
-	if matchedCfg.VCT != "" && effectiveVCT != matchedCfg.VCT {
-		return nil, ErrInvalidCredentialRequest
-	}
-
-	// Enforce optional RFC 9396 `openid_credential` Rich Authorization Request detail if present on token (or required by server).
-	var matchedRAR *AuthorizationDetail
-	for _, d := range tokenClaims.AuthorizationDetails {
-		if d.Type != "openid_credential" {
-			continue
-		}
-		if allowedCfgID, ok := d.Fields["credential_configuration_id"].(string); ok && allowedCfgID != "" && allowedCfgID != configID {
-			continue
-		}
-		if allowedVCT, ok := d.Fields["vct"].(string); ok && allowedVCT != "" && allowedVCT != effectiveVCT {
-			continue
-		}
-		cp := d.Clone()
-		matchedRAR = &cp
-		break
-	}
-	if s.cfg.RequireCredentialRAR && matchedRAR == nil {
-		return nil, ErrInsufficientScope
-	}
-	// If the token carried `openid_credential` RAR details, at least one must match the requested credential!
-	hasAnyCredRAR := false
-	for _, d := range tokenClaims.AuthorizationDetails {
-		if d.Type == "openid_credential" {
-			hasAnyCredRAR = true
-			break
-		}
-	}
-	if hasAnyCredRAR && matchedRAR == nil {
-		return nil, ErrInsufficientScope
-	}
-
-	if req.Proof == nil || strings.ToLower(strings.TrimSpace(req.Proof.ProofType)) != "jwt" || strings.TrimSpace(req.Proof.JWT) == "" {
-		return nil, ErrInvalidCredentialProof
-	}
-
-	holderJWK, err := s.VerifyOpenID4VCIProofJWT(req.Proof.JWT, tokenClaims.ClientID)
-	if err != nil {
-		return nil, err
-	}
-
-	resolved, err := s.resolveCredentialClaims(ctx, CredentialClaimsContext{
-		Principal:                 principal,
-		TokenClaims:               tokenClaims,
-		CredentialConfigurationID: configID,
-		VCT:                       effectiveVCT,
-		AuthorizationDetail:       matchedRAR,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	now := s.now()
-	ttl := resolved.TTL
-	if ttl <= 0 {
-		ttl = s.cfg.CredentialTTL
-	}
-	if ttl <= 0 {
-		ttl = 24 * time.Hour
-	}
-
-	vctOut := strings.TrimSpace(resolved.VCT)
-	if vctOut == "" {
-		vctOut = effectiveVCT
-	}
-	credKID, _ := s.credentialPubJWK["kid"].(string)
-
-	sdjwt, err := IssueSDJWT(s.credentialSigner, SDJWTIssueOptions{
-		Issuer:                   s.cfg.Issuer,
-		Subject:                  tokenClaims.Subject,
-		VerifiableCredentialType: vctOut,
-		IssuedAt:                 now,
-		ExpiresAt:                now.Add(ttl),
-		KID:                      credKID,
-		Typ:                      SDJWTTypDC,
-		Alg:                      s.credentialAlg,
-		AlwaysDisclosedClaims:    resolved.AlwaysDisclosedClaims,
-		SelectiveClaims:          resolved.SelectiveClaims,
-		DecoyCount:               resolved.DecoyCount,
-		HolderPublicJWK:          holderJWK,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	nextNonce, nextExp, _ := s.IssueCredentialNonce()
-	return &CredentialResponse{
-		Format:          SDJWTTypDC,
-		Credential:      sdjwt,
-		CNonce:          nextNonce,
-		CNonceExpiresIn: nextExp,
-	}, nil
+	return s.issueVerifiableCredentialInternal(ctx, principal, tokenClaims, req, false)
 }
 
 func (s *OAuth2Server) resolveCredentialClaims(ctx context.Context, reqCtx CredentialClaimsContext) (*ResolvedCredentialClaims, error) {

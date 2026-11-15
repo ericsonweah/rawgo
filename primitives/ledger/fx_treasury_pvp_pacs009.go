@@ -927,6 +927,8 @@ type FXCurrencyBalance struct {
 	SIMMSegregatedObligationMinor int64  `json:"simm_segregated_obligation_minor"`
 	RecallClaimPendingMinor       int64  `json:"recall_claim_pending_minor"`
 	RecallReturnFeeMinor          int64  `json:"recall_return_fee_minor"`
+	CentralBankFacilityMinor      int64  `json:"central_bank_facility_minor"`
+	IntradayRepoLiabilityMinor    int64  `json:"intraday_repo_liability_minor"`
 	TotalDebitsMinor              int64  `json:"total_debits_minor"`
 	TotalCreditsMinor             int64  `json:"total_credits_minor"`
 	TrialBalanceOK                bool   `json:"trial_balance_ok"`
@@ -981,6 +983,9 @@ type FXTreasuryDesk struct {
 	activeRecallByUETR       map[string]string
 	returnedWireUETRs        map[string]string
 	recallOrder              []string
+	sweepPolicies            map[string]*LiquiditySweepPolicy
+	sweepRuns                map[string]*liquiditySweepIdemEntry
+	camt052Seq               map[string]int64
 	fundSeq                  uint64
 	custodyFundSeq           uint64
 	settledPvPCount          int
@@ -1157,6 +1162,20 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 				Currency:           ccy,
 				EnforceNonNegative: false,
 			},
+			{
+				ID:                 FXCentralBankFacilityAccountID(ccy),
+				Name:               ccy + " Central Bank Reserve Facility",
+				Type:               AccountAsset,
+				Currency:           ccy,
+				EnforceNonNegative: true,
+			},
+			{
+				ID:                 FXIntradayRepoLiabilityAccountID(ccy),
+				Name:               ccy + " Intraday Central Bank Repo Facility Liability",
+				Type:               AccountLiability,
+				Currency:           ccy,
+				EnforceNonNegative: true,
+			},
 		}
 		for _, sp := range specs {
 			if err := sub.RegisterAccount(sp); err != nil {
@@ -1209,6 +1228,9 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 		recallsByID:              make(map[string]*paymentRecallEntry),
 		activeRecallByUETR:       make(map[string]string),
 		returnedWireUETRs:        make(map[string]string),
+		sweepPolicies:            make(map[string]*LiquiditySweepPolicy, len(currencies)),
+		sweepRuns:                make(map[string]*liquiditySweepIdemEntry),
+		camt052Seq:               make(map[string]int64, len(currencies)),
 	}, nil
 }
 
@@ -2142,6 +2164,8 @@ func (d *FXTreasuryDesk) Snapshot() FXTreasurySnapshot {
 			SIMMSegregatedObligationMinor: sub.Balance(FXSIMMSegregatedObligationAccountID(ccy)),
 			RecallClaimPendingMinor:       sub.Balance(FXRecallClaimPendingAccountID(ccy)),
 			RecallReturnFeeMinor:          sub.Balance(FXRecallReturnFeeAccountID(ccy)),
+			CentralBankFacilityMinor:      sub.Balance(FXCentralBankFacilityAccountID(ccy)),
+			IntradayRepoLiabilityMinor:    sub.Balance(FXIntradayRepoLiabilityAccountID(ccy)),
 			TotalDebitsMinor:              totDeb,
 			TotalCreditsMinor:             totCred,
 			TrialBalanceOK:                tbOK,

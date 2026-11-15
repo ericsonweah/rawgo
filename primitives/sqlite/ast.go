@@ -168,6 +168,7 @@ func (*DropTriggerStmt) stmtNode() {}
 type VirtualColumnDef struct {
 	Name      string
 	Unindexed bool
+	IsAux     bool
 }
 
 type CreateVirtualTableStmt struct {
@@ -306,20 +307,22 @@ type NamedWindowDef struct {
 }
 
 type SelectStmt struct {
-	With         *WithClause
-	Distinct     bool
-	Items        []SelectItem
-	ValuesRows   [][]Expr
-	From         *TableRef
-	Joins        []JoinClause
-	Where        Expr
-	GroupBy      []Expr
-	Having       Expr
-	NamedWindows []NamedWindowDef
-	Compounds    []CompoundBranch
-	OrderBy      []OrderByItem
-	Limit        Expr
-	Offset       Expr
+	With            *WithClause
+	Distinct        bool
+	Items           []SelectItem
+	ValuesRows      [][]Expr
+	From            *TableRef
+	Joins           []JoinClause
+	Where           Expr
+	GroupBy         []Expr
+	GroupingSets    [][]Expr
+	HasGroupingSets bool
+	Having          Expr
+	NamedWindows    []NamedWindowDef
+	Compounds       []CompoundBranch
+	OrderBy         []OrderByItem
+	Limit           Expr
+	Offset          Expr
 }
 
 func (*SelectStmt) stmtNode() {}

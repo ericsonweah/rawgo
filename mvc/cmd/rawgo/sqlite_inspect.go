@@ -618,7 +618,44 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
-	// Re-snapshot after v0.6.0..v0.10.0 schema & data so snapshotPath includes all indexes, JSONB, stat1 & stat4 rows!
+	// Verify v0.11.0 R*-Tree +aux payload columns, rtree_knn TVF, rtree_circle geometry, and GROUP BY ROLLUP / GROUPING(...)
+	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE VIRTUAL TABLE hub_spatial USING rtree(id, min_lat, max_lat, min_lon, max_lon, +hub_code, +tier);
+		INSERT INTO hub_spatial (id, min_lat, max_lat, min_lon, max_lon, hub_code, tier) VALUES
+			(10, 51.50, 51.52, -0.10, -0.08, 'LDN-CLS', 'tier-1'),
+			(20, 40.70, 40.72, -74.02, -74.00, 'NYC-FED', 'tier-1'),
+			(30, 35.67, 35.69, 139.75, 139.77, 'TYO-BOJ', 'tier-1');
+	`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 R*-Tree +aux DDL/seed FAILED: %v\n", err)
+		return 1
+	}
+	var nearestID int64
+	var nearestHub string
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT s.id, s.hub_code
+		FROM rtree_knn('hub_spatial', 51.51, -0.09, 2) AS k
+		INNER JOIN hub_spatial AS s ON s.id = k.rowid
+		ORDER BY k.distance ASC LIMIT 1
+	`).Scan(&nearestID, &nearestHub); err != nil || nearestID != 10 || nearestHub != "LDN-CLS" {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 rtree_knn +aux FAILED: id=%d hub=%q err=%v\n", nearestID, nearestHub, err)
+		return 1
+	}
+	var rollupGrandTotal int64
+	var rollupMask int64
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT GROUPING(tenant_slug, status) AS gmask, SUM(amount_cents) AS total_cents
+		FROM settlement_orders
+		GROUP BY ROLLUP(tenant_slug, status)
+		HAVING GROUPING(tenant_slug, status) = 3
+	`).Scan(&rollupMask, &rollupGrandTotal); err != nil || rollupMask != 3 || rollupGrandTotal <= 0 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 GROUP BY ROLLUP FAILED: mask=%d total=%d err=%v\n", rollupMask, rollupGrandTotal, err)
+		return 1
+	}
+
+	// Re-snapshot after v0.6.0..v0.11.0 schema & data so snapshotPath includes all indexes, JSONB, R*-Tree +aux, stat1 & stat4 rows!
 	_ = os.Remove(snapshotPath)
 	if _, err := sqlDB.ExecContext(ctx, `VACUUM INTO ?`, snapshotPath); err != nil {
 		_ = sqlDB.Close()
@@ -762,6 +799,58 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
+	// Verify v0.11.0 Online Physical WAL-Frame Streaming Replication ("RGW1")
+	walPrimPath := filepath.Join(tmpDir, "wal_stream_primary_v0110.sqlite")
+	walRepPath := filepath.Join(tmpDir, "wal_stream_replica_v0110.sqlite")
+	walPrim, err := sqlite.OpenEngine(walPrimPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 walPrim OpenEngine FAILED: %v\n", err)
+		return 1
+	}
+	if _, err := walPrim.Exec(ctx, `
+		PRAGMA journal_mode = WAL;
+		CREATE TABLE fx_nostro (ccy TEXT PRIMARY KEY, balance_minor INTEGER NOT NULL);
+		INSERT INTO fx_nostro VALUES ('USD', 1000000), ('EUR', 800000);
+	`); err != nil {
+		_ = walPrim.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 walPrim seed FAILED: %v\n", err)
+		return 1
+	}
+	basePos, err := walPrim.SnapshotWithPosition(ctx, walRepPath)
+	if err != nil {
+		_ = walPrim.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 SnapshotWithPosition FAILED: %v\n", err)
+		return 1
+	}
+	if _, err := walPrim.Exec(ctx, `UPDATE fx_nostro SET balance_minor = 1250000 WHERE ccy = 'USD'; INSERT INTO fx_nostro VALUES ('JPY', 50000000);`); err != nil {
+		_ = walPrim.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 walPrim delta DML FAILED: %v\n", err)
+		return 1
+	}
+	walBatch, expPos, err := walPrim.ExportWALFramesSince(basePos.CommitSeq)
+	_ = walPrim.Close()
+	if err != nil || len(walBatch) < 4 || string(walBatch[:4]) != "RGW1" || expPos.CommitSeq <= basePos.CommitSeq {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 ExportWALFramesSince FAILED: len=%d err=%v\n", len(walBatch), err)
+		return 1
+	}
+	walRep, err := sqlite.OpenEngine(walRepPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 walRep OpenEngine FAILED: %v\n", err)
+		return 1
+	}
+	appPos, err := walRep.ApplyWALStreamBatch(ctx, walBatch)
+	if err != nil || appPos.CommitSeq != expPos.CommitSeq {
+		_ = walRep.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 ApplyWALStreamBatch FAILED: appPos=%+v expPos=%+v err=%v\n", appPos, expPos, err)
+		return 1
+	}
+	repRes, err := walRep.Query(ctx, `SELECT balance_minor FROM fx_nostro WHERE ccy = 'USD'`)
+	_ = walRep.Close()
+	if err != nil || len(repRes.Rows) != 1 || repRes.Rows[0][0].Int64() != 1250000 {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.11.0 replica query mismatch: res=%+v err=%v\n", repRes, err)
+		return 1
+	}
+
 	rep, err := sqlite.InspectFile(dbPath)
 	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 || len(rep.Stat1Entries) == 0 || len(rep.Stat4Entries) == 0 {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test InspectFile FAILED: %+v err=%v\n", rep, err)
@@ -775,7 +864,7 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 
 	cliIntegrity := "skipped"
 	if bin, berr := exec.LookPath("sqlite3"); berr == nil {
-		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath} {
+		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath} {
 			out, cerr := exec.Command(bin, p, "PRAGMA integrity_check;").CombinedOutput()
 			if cerr != nil || strings.TrimSpace(string(out)) != "ok" {
 				fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 integrity_check (%s) FAILED: %v (%s)\n", p, cerr, string(out))

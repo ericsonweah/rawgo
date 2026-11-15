@@ -697,6 +697,23 @@ func (w *walManager) maybeRestartBeforeWrite() error {
 	return w.resetHeaderLocked(false)
 }
 
+func (w *walManager) syncAfterExternalPageApply(newHdr Header, newPages uint32) error {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.resetHeaderLocked(true); err != nil {
+		return err
+	}
+	w.mainFilePages = newPages
+	w.committedDBPages = newPages
+	w.committedDBHeader = newHdr
+	if w.baseStore != nil {
+		w.baseStore.clear()
+	}
+	return nil
+}
+
 func (w *walManager) resetHeaderLocked(truncateZero bool) error {
 	if truncateZero {
 		if err := w.file.Truncate(0); err != nil {

@@ -48,6 +48,7 @@ for (const [alias, target] of Object.entries(pkg.imports || {})) {
 const rootMod = await import(`${pathToFileURL(path.join(root, 'index.js')).href}?root-surface=${Date.now()}`);
 for (const symbol of [
   'RAWGO_FRONTEND_VERSION',
+  'FRONTEND_VERSION',
   'Reactive',
   'UniversalView',
   'ViewStudio',
@@ -126,6 +127,17 @@ for (const authSymbol of [
   'getStatusAtIndex',
   'parseStepUpWWWAuthenticate',
   'fetchWithStepUpAuth',
+  'parseCredentialOffer',
+  'createOpenID4VCIKeyProof',
+  'exchangePreAuthorizedCode',
+  'requestVerifiableCredential',
+  'requestBatchVerifiableCredentials',
+  'pollDeferredCredential',
+  'exchangeTokenRFC8693',
+  'extractDelegationChain',
+  'verifySecurityEventToken',
+  'pollCAEPStream',
+  'CAEPClientSessionGuard',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);

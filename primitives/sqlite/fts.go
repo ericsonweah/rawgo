@@ -14,11 +14,12 @@ import (
 type vtabSchema struct {
 	SchemaRowID    int64
 	Name           string
-	Module         string // persisted module in sqlite_schema ("rawgo_fts")
-	OriginalModule string // user-specified module ("fts5", "fts", "rawgo_fts")
+	Module         string // persisted module in sqlite_schema ("rawgo_fts" / "rawgo_rtree")
+	OriginalModule string // user-specified module ("fts5", "fts", "rawgo_fts", "rtree", "rtree_i32")
 	Columns        []VirtualColumnDef
 	ColNames       []string
 	ColIndex       map[string]int
+	AuxColStart    int    // index of first +aux column on R-Tree (== len(Columns) when none)
 	Tokenizer      string // "unicode61", "ascii", or "porter"
 	SQL            string
 }
@@ -2773,6 +2774,9 @@ func (e *Engine) loadFTSTableRefWithConj(
 // ============================================================================
 
 func evalMatchExpr(ec *evalContext, m *MatchExpr) (Value, error) {
+	if matched, handled, err := evalRTreeGeometryMatchExpr(ec, m); handled || err != nil {
+		return matched, err
+	}
 	qv, err := evalExpr(ec, m.Pattern)
 	if err != nil {
 		return Value{}, err

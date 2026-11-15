@@ -121,6 +121,12 @@ type TreasuryBook struct {
 	Camt029XML            string                                      `json:"camt029_xml"`
 	UpdateFromRows        int                                         `json:"update_from_rows"`
 	ReplicaPatchsetBytes  int                                         `json:"replica_patchset_bytes"`
+	CapitalEvaluation     *ledger.DeskCapitalEvaluationReport         `json:"capital_evaluation"`
+	LiquiditySweep        *ledger.LiquiditySweepExecutionResult       `json:"liquidity_sweep"`
+	Camt052XML            string                                      `json:"camt052_xml"`
+	RollupGroupingRows    int                                         `json:"rollup_grouping_rows"`
+	RTreeKNNNearestHub    string                                      `json:"rtree_knn_nearest_hub"`
+	WALStreamBatchBytes   int                                         `json:"wal_stream_batch_bytes"`
 }
 
 // BuildDeterministicTreasuryBook constructs the canonical 4-currency (USD, EUR, GBP, JPY) Nostro book,
@@ -658,6 +664,135 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		return nil, fmt.Errorf("ResolvePaymentRecallCamt029: %w", err)
 	}
 
+	// 7d. Evaluate live Basel III CRE52 SA-CCR + MAR50 BA-CVA Counterparty Credit Capital & execute Automated Nostro Target-Band Liquidity Sweep + ISO 20022 camt.052.001.08 (v0.8.0).
+	capitalRep, err := desk.EvaluateDeskCounterpartyCapital(ledger.DeskCapitalEvaluationRequest{
+		EvaluationID: "BASEL3-SACCR-BACVA-20261114-01",
+		BaseCurrency: "USD",
+		FXRatesToBase: map[string]int64{
+			"USD": ledger.FXRateScale,
+			"EUR": 109_150_000,
+			"GBP": 127_400_000,
+			"JPY": 652_000,
+		},
+		Counterparties: []ledger.DeskCounterpartyCapitalInput{
+			{
+				NettingSetID:              "NS-DEUT-ISDA-2026",
+				CounterpartyID:            "DEUTDEFFXXX",
+				AgreementID:               csaAgreement.AgreementID,
+				UMRAgreementID:            umrAgreement.AgreementID,
+				MPORDays:                  10,
+				CounterpartyRiskWeightBps: 5_000, // 50% bank risk weight
+				CVASector:                 "FINANCIAL",
+				CVARating:                 "IG",
+				Trades: []ledger.SACCRTrade{
+					{
+						TradeID:               "FX-FWD-EURUSD-01",
+						AssetClass:            "FX",
+						HedgingSet:            "EURUSD",
+						AdjustedNotionalMinor: 25_000_000_00,
+						MtMMinor:              1_200_000_00,
+						DeltaSignBps:          10_000,
+						EndYearsScaled:        10_000, // 1.0Y
+					},
+					{
+						TradeID:               "IRS-USD-OIS-5Y",
+						AssetClass:            "IR",
+						HedgingSet:            "USD",
+						AdjustedNotionalMinor: 40_000_000_00,
+						MtMMinor:              650_000_00,
+						DeltaSignBps:          10_000,
+						StartYearsScaled:      0,
+						EndYearsScaled:        50_000, // 5.0Y
+					},
+					{
+						TradeID:               "CDS-CDX-IG-5Y",
+						AssetClass:            "CREDIT",
+						HedgingSet:            "CDX_IG",
+						CreditEntity:          "CDX.NA.IG.S45",
+						RatingBucket:          "INDEX_IG",
+						AdjustedNotionalMinor: 15_000_000_00,
+						MtMMinor:              -150_000_00,
+						DeltaSignBps:          -10_000,
+						StartYearsScaled:      0,
+						EndYearsScaled:        50_000,
+					},
+				},
+			},
+			{
+				NettingSetID:              "NS-BARC-UNMARGINED-2026",
+				CounterpartyID:            "BARCGB22XXX",
+				CounterpartyRiskWeightBps: 5_000,
+				CVASector:                 "FINANCIAL",
+				CVARating:                 "IG",
+				Trades: []ledger.SACCRTrade{
+					{
+						TradeID:               "FX-SWAP-GBPUSD-01",
+						AssetClass:            "FX",
+						HedgingSet:            "GBPUSD",
+						AdjustedNotionalMinor: 18_000_000_00,
+						MtMMinor:              320_000_00,
+						DeltaSignBps:          10_000,
+						EndYearsScaled:        5_000, // 0.5Y
+					},
+				},
+			},
+		},
+		Hedges: []ledger.CVAHedge{
+			{
+				HedgeID:                  "CDS-SN-DEUT-3Y",
+				HedgeType:                ledger.CVAHedgeSingleName,
+				CounterpartyID:           "DEUTDEFFXXX",
+				NotionalMinor:            5_000_000_00,
+				MaturityYearsScaled:      30_000,
+				SupervisoryRiskWeightBps: 500,
+				CorrelationBps:           10_000,
+			},
+			{
+				HedgeID:                  "CDS-IDX-ITRAXX-FIN-5Y",
+				HedgeType:                ledger.CVAHedgeIndex,
+				NotionalMinor:            4_000_000_00,
+				MaturityYearsScaled:      50_000,
+				SupervisoryRiskWeightBps: 500,
+			},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("EvaluateDeskCounterpartyCapital: %w", err)
+	}
+
+	if err := desk.ConfigureLiquiditySweepPolicy(ledger.LiquiditySweepPolicy{
+		Currency:               "USD",
+		LowerFloorMinor:        12_000_000_00,
+		TargetBalanceMinor:     15_000_000_00,
+		UpperBandMinor:         17_500_000_00,
+		MinSweepIncrementMinor: 25_000_00,
+		DeskBIC:                InstitutionBIC,
+		CentralBankBIC:         "FRNYUS33XXX",
+		NostroAccountID:        "FEDNOW-NOSTRO-RAWGUS33-USD",
+		FacilityAccountID:      "FEDWIRE-ONRRP-RAWGUS33-USD",
+		AllowIntradayRepoDraw:  true,
+		MaxIntradayRepoMinor:   10_000_000_00,
+		ClearingSystem:         "FDW",
+	}); err != nil {
+		return nil, fmt.Errorf("ConfigureLiquiditySweepPolicy: %w", err)
+	}
+	if err := desk.FundCentralBankFacility("FED-ONRRP-FACILITY-OPEN-USD", "USD", 10_000_000_00); err != nil {
+		return nil, fmt.Errorf("FundCentralBankFacility: %w", err)
+	}
+	sweepRes, err := desk.ExecuteIntradayLiquiditySweep(ledger.LiquiditySweepExecutionRequest{
+		SweepID:    "SWEEP-FED-USD-20261114-01",
+		UETR:       "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70",
+		Currency:   "USD",
+		ExecutedAt: t0.Add(5*time.Minute + 30*time.Second),
+		Reference:  "Automated Intraday Excess USD Nostro Sweep to FRBNY Facility",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ExecuteIntradayLiquiditySweep: %w", err)
+	}
+	if _, err := ledger.ParseISO20022Camt052(sweepRes.IntradayCamt052XML); err != nil {
+		return nil, fmt.Errorf("ParseISO20022Camt052: %w", err)
+	}
+
 	// 8. Mark-to-market revaluation in USD reporting currency.
 	reval, err := desk.RevaluePositions(map[string]int64{
 		"USD": ledger.FXRateScale,
@@ -733,8 +868,12 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		},
 	}
 
-	// 9. Persist & analyze FX blotter in pure-Go SQLite v0.10.0 (WAL + sqlite_stat4 + AUTOMATIC COVERING INDEX + MERGE JOIN + Bloom semi-join + JSONB + UPDATE...FROM...RETURNING + Session Patchset + VerifyPageChecksums).
+	// 9. Persist & analyze FX blotter in pure-Go SQLite v0.11.0 (WAL + RGW1 physical WAL stream + R*-Tree +aux k-NN + GROUP BY ROLLUP + sqlite_stat4 + AUTOMATIC COVERING INDEX + MERGE JOIN + Bloom semi-join + JSONB + UPDATE...FROM...RETURNING + Session Patchset + VerifyPageChecksums).
 	analyticsRows, firstEQP, autoEQP, mergeEQP, bloomEQP, jsonbCount, csumRoot, stat4Count, updFromRows, patchBytesLen, err := populateAndQuerySQLiteAnalytics(ctx, sqlitePath)
+	if err != nil {
+		return nil, err
+	}
+	rollupRows, nearestHub, walStreamBytes, err := verifySQLiteV0110BlotterExtensions(ctx, sqlitePath)
 	if err != nil {
 		return nil, err
 	}
@@ -754,8 +893,8 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		USDCamt054XML:         string(usdCamt054Bytes),
 		USDCamt054Ingest:      usdCamt054Res,
 		EURIntradayStress:     eurStress,
-		ZeroHerstattVerified:  zeroHerstatt,
-		LedgerSequence:        int64(snap.SettledPvPCount + snap.AbortedPvPCount + 12),
+		ZeroHerstattVerified:  zeroHerstatt && sweepRes.TrialBalanceOK && sweepRes.BalanceSheetOK,
+		LedgerSequence:        int64(snap.SettledPvPCount + snap.AbortedPvPCount + 14),
 		Tickets:               tickets,
 		AnalyticsRows:         analyticsRows,
 		JoinExplainFirstStep:  firstEQP,
@@ -779,6 +918,12 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		Camt029XML:            string(camt029Bytes),
 		UpdateFromRows:        updFromRows,
 		ReplicaPatchsetBytes:  patchBytesLen,
+		CapitalEvaluation:     capitalRep,
+		LiquiditySweep:        sweepRes,
+		Camt052XML:            string(sweepRes.IntradayCamt052XML),
+		RollupGroupingRows:    rollupRows,
+		RTreeKNNNearestHub:    nearestHub,
+		WALStreamBatchBytes:   walStreamBytes,
 	}, nil
 }
 
@@ -1138,6 +1283,81 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 	return rows, firstStep, autoStep, mergeStep, bloomStep, jsonbCount, csumRep.MerkleRootSHA256, stat4Count, len(updQR.Rows), len(patchBytes), nil
 }
 
+func verifySQLiteV0110BlotterExtensions(ctx context.Context, sqlitePath string) (int, string, int, error) {
+	eng, err := sqlite.OpenEngine(sqlitePath)
+	if err != nil {
+		return 0, "", 0, fmt.Errorf("verifySQLiteV0110 OpenEngine: %w", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	if _, err := eng.Exec(ctx, `
+		PRAGMA journal_mode = WAL;
+		DROP TABLE IF EXISTS clearing_hubs_rtree;
+		CREATE VIRTUAL TABLE clearing_hubs_rtree USING rtree(id, min_lat, max_lat, min_lon, max_lon, +hub_code, +rail_tier);
+		INSERT INTO clearing_hubs_rtree (id, min_lat, max_lat, min_lon, max_lon, hub_code, rail_tier) VALUES
+			(1, 51.50, 51.52, -0.10, -0.08, 'LONDON-CHAPS-CLS', 'G10-PRIMARY'),
+			(2, 50.10, 50.12, 8.67, 8.69, 'FRANKFURT-TARGET2', 'G10-PRIMARY'),
+			(3, 40.70, 40.72, -74.02, -74.00, 'NEWYORK-FEDWIRE', 'G10-PRIMARY'),
+			(4, 35.67, 35.69, 139.75, 139.77, 'TOKYO-BOJNET', 'G10-PRIMARY');
+	`); err != nil {
+		return 0, "", 0, fmt.Errorf("clearing_hubs_rtree DDL/seed: %w", err)
+	}
+	knnHits, err := eng.QueryRTreeKNN(ctx, "clearing_hubs_rtree", []float64{51.51, -0.09}, 2)
+	if err != nil || len(knnHits) < 1 || len(knnHits[0].AuxValues) < 1 {
+		return 0, "", 0, fmt.Errorf("QueryRTreeKNN failed: hits=%+v err=%v", knnHits, err)
+	}
+	nearestHub := knnHits[0].AuxValues[0].AsString()
+
+	rollupQR, err := eng.Query(ctx, `
+		SELECT corridor, counterparty_bic, GROUPING(corridor, counterparty_bic) AS gmask, SUM(spread_pnl_bps)
+		FROM fx_deals
+		WHERE status = 'SETTLED'
+		GROUP BY ROLLUP(corridor, counterparty_bic)
+	`)
+	if err != nil || len(rollupQR.Rows) < 4 {
+		return 0, "", 0, fmt.Errorf("GROUP BY ROLLUP failed: rows=%d err=%v", len(rollupQR.Rows), err)
+	}
+
+	// Verify RGW1 Online Physical WAL-Frame Streaming Replication on an ephemeral primary/replica pair
+	walDir, err := os.MkdirTemp("", "rawgo-fx-walstream-*")
+	if err != nil {
+		return 0, "", 0, err
+	}
+	defer os.RemoveAll(walDir)
+	primPath := filepath.Join(walDir, "primary.sqlite")
+	repPath := filepath.Join(walDir, "replica.sqlite")
+	primEng, err := sqlite.OpenEngine(primPath)
+	if err != nil {
+		return 0, "", 0, err
+	}
+	_, _ = primEng.Exec(ctx, `PRAGMA journal_mode = WAL; CREATE TABLE sweep_watermarks (ccy TEXT PRIMARY KEY, target_minor INTEGER NOT NULL); INSERT INTO sweep_watermarks VALUES ('USD', 2000000000);`)
+	snapPos, err := primEng.SnapshotWithPosition(ctx, repPath)
+	if err != nil {
+		_ = primEng.Close()
+		return 0, "", 0, err
+	}
+	_, _ = primEng.Exec(ctx, `UPDATE sweep_watermarks SET target_minor = 2050000000 WHERE ccy = 'USD'; INSERT INTO sweep_watermarks VALUES ('EUR', 1500000000);`)
+	walBatch, expPos, err := primEng.ExportWALFramesSince(snapPos.CommitSeq)
+	_ = primEng.Close()
+	if err != nil || len(walBatch) == 0 {
+		return 0, "", 0, fmt.Errorf("ExportWALFramesSince: %w", err)
+	}
+	repEng, err := sqlite.OpenEngine(repPath)
+	if err != nil {
+		return 0, "", 0, err
+	}
+	appPos, err := repEng.ApplyWALStreamBatch(ctx, walBatch)
+	_ = repEng.Close()
+	if err != nil || appPos.CommitSeq != expPos.CommitSeq {
+		return 0, "", 0, fmt.Errorf("ApplyWALStreamBatch: appPos=%+v expPos=%+v err=%v", appPos, expPos, err)
+	}
+
+	if _, err := eng.Exec(ctx, `ANALYZE; PRAGMA wal_checkpoint(TRUNCATE);`); err != nil {
+		return 0, "", 0, fmt.Errorf("final ANALYZE + wal_checkpoint: %w", err)
+	}
+	return len(rollupQR.Rows), nearestHub, len(walBatch), nil
+}
+
 // SearchDealCommentary executes a SQLite v0.8.0 FTS5 MATCH query (supporting NEAR(...) proximity
 // and '^' initial-token anchors while keeping UNINDEXED audit tags non-searchable) joined against
 // correspondent_directory via an AUTOMATIC COVERING INDEX.
@@ -1312,6 +1532,21 @@ func SummaryPayload(book *TreasuryBook) map[string]any {
 		"recall_status":            book.PaymentRecall.Status,
 		"update_from_rows":         book.UpdateFromRows,
 		"replica_patchset_bytes":   book.ReplicaPatchsetBytes,
+		"total_ccr_cva_cap_usd":    book.CapitalEvaluation.TotalCCRandCVACapitalMinor,
+		"usd_sweep_action":         book.LiquiditySweep.Action,
+		"rollup_grouping_rows":     book.RollupGroupingRows,
+		"rtree_knn_nearest_hub":    book.RTreeKNNNearestHub,
+		"wal_stream_batch_bytes":   book.WALStreamBatchBytes,
+	}
+}
+
+// CapitalAndSweepPayload returns the canonical Basel III CRE52 SA-CCR + MAR50 BA-CVA capital report and automated USD Nostro sweep + camt.052 payload.
+func CapitalAndSweepPayload(book *TreasuryBook) map[string]any {
+	return map[string]any{
+		"desk_id":            DeskID,
+		"capital_evaluation": book.CapitalEvaluation,
+		"liquidity_sweep":    book.LiquiditySweep,
+		"camt052_xml":        book.Camt052XML,
 	}
 }
 
@@ -1465,6 +1700,10 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(RecallsPayload(book))
 	})
+	rt.Get("/treasury/capital-and-sweep", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(CapitalAndSweepPayload(book))
+	})
 	rt.Get("/treasury/search", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
 		hits, autoPlan, sErr := SearchDealCommentary(r.Context(), book.SQLitePath, q)
@@ -1511,6 +1750,9 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 	srv.WS().On("treasury.recalls", func(c *unified.WSContext) error {
 		return c.Reply(200, RecallsPayload(book))
 	})
+	srv.WS().On("treasury.capital_sweep", func(c *unified.WSContext) error {
+		return c.Reply(200, CapitalAndSweepPayload(book))
+	})
 
 	if err := srv.RegisterTCPService(unified.TCPService{
 		Name:        "fxtk-wire",
@@ -1554,6 +1796,16 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 						"vm_offset_applied_minor": book.UMRInitialMargin.VMOffsetAppliedMinor,
 						"rehypothecation_allowed": book.UMRInitialMargin.RehypothecationAllowed,
 						"recall_status":           book.PaymentRecall.Status,
+					}
+				case "FXTK CAPITAL":
+					resp = map[string]any{
+						"desk_id":                    DeskID,
+						"wire_magic":                 CustomTCPMagic4,
+						"total_ead_usd":              book.CapitalEvaluation.TotalEADMinor,
+						"total_ccr_and_cva_cap_usd":  book.CapitalEvaluation.TotalCCRandCVACapitalMinor,
+						"sweep_action":               book.LiquiditySweep.Action,
+						"sweep_amount_usd":           book.LiquiditySweep.SweepAmountMinor,
+						"sweep_trial_balance_ok":     book.LiquiditySweep.TrialBalanceOK,
 					}
 				default:
 					resp = map[string]any{"error": "unknown_command", "line": line}

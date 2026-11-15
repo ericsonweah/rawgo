@@ -10,6 +10,9 @@ import (
 	"sync/atomic"
 )
 
+// Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
+const Version = "v0.11.0"
+
 type savepointFrame struct {
 	name     string
 	snap     pagerSnapshot
@@ -124,6 +127,9 @@ type engineShared struct {
 	tempEngine *Engine
 	attached   []*attachedDB
 	nextAttSeq int
+
+	repl         *walReplState
+	rtreeGeomReg *rtreeGeomRegistry
 }
 
 // Engine is RawGo's standalone, pure-Go SQLite3 storage and SQL execution engine.
@@ -176,6 +182,7 @@ func openEngineWithConfig(cfg dsnConfig, rawKey []byte) (*Engine, error) {
 		readTxs:       make(map[uint64]*readTxSession),
 	}
 	sh.foreignKeys.Store(cfg.foreignKeys)
+	initEngineV0110State(sh, p, cat)
 	return &Engine{
 		dsn:     cfg,
 		pager:   p,
@@ -322,6 +329,7 @@ func (e *Engine) Close() error {
 		e.pager.rollbackTx()
 	}
 	e.detachAllSessionsOnClose()
+	shPersistV0110OnClose(e.shared, e.pager)
 	e.explicitTx = false
 	e.savepoints = nil
 	err := e.pager.close()

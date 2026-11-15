@@ -105,7 +105,8 @@ func TestGlobalFXTreasuryDemoStandaloneMVCParityAndMultiprotocol(t *testing.T) {
 		"CLS Atomic PvP Clearing      : Settled=3 | Guardrailed Abort=1 | Herstatt Exposure=0 | TrialBalances=true",
 		"Multilateral Netting & CSA   :",
 		"BCBS-IOSCO UMR & Recalls     :",
-		"SQLite v0.10.0 Blotter Engine:",
+		"Basel III SA-CCR/CVA & Sweep :",
+		"SQLite v0.11.0 Blotter Engine:",
 		"Standalone <-> MVC Parity    : BIT-EXACT VERIFIED",
 	} {
 		if !strings.Contains(out, want) {
@@ -947,5 +948,23 @@ func TestGlobalFXTreasuryV090NettingCSAMarginOpenID4VPAndRFC9421(t *testing.T) {
 		!strings.Contains(string(mdocBody), `"Vance"`) ||
 		strings.Contains(string(mdocBody), "SENSITIVE_PORTRAIT_SHA256") {
 		t.Fatalf("unexpected /api/treasury/dealer-mdoc response: %d %s", mdocResp.StatusCode, string(mdocBody))
+	}
+
+	// 4. Verify Increment 9 (/treasury/capital-and-sweep Basel III SA-CCR + BA-CVA + camt.052.001.08 & SQLite v0.11.0 ROLLUP + R*-Tree k-NN + RGW1 WAL Stream)!
+	capResp, err := http.Get(srv.URL + "/treasury/capital-and-sweep")
+	if err != nil {
+		t.Fatalf("GET /treasury/capital-and-sweep: %v", err)
+	}
+	capRaw, _ := io.ReadAll(capResp.Body)
+	_ = capResp.Body.Close()
+	if capResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(capRaw), `"BASEL3-SACCR-BACVA-20261114-01"`) ||
+		!strings.Contains(string(capRaw), `"SWEEP_EXCESS_TO_FACILITY"`) ||
+		!strings.Contains(string(capRaw), "camt.052.001.08") {
+		t.Fatalf("unexpected /treasury/capital-and-sweep response: %d %s", capResp.StatusCode, string(capRaw))
+	}
+	if mvcTreasury.Book.RollupGroupingRows < 4 || mvcTreasury.Book.RTreeKNNNearestHub != "LONDON-CHAPS-CLS" || mvcTreasury.Book.WALStreamBatchBytes == 0 {
+		t.Fatalf("unexpected SQLite v0.11.0 blotter telemetry: rollup=%d knn=%q walBytes=%d",
+			mvcTreasury.Book.RollupGroupingRows, mvcTreasury.Book.RTreeKNNNearestHub, mvcTreasury.Book.WALStreamBatchBytes)
 	}
 }

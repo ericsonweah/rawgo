@@ -8,9 +8,6 @@ import (
 	"strings"
 )
 
-// Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.10.0"
-
 // GeneratedColumnReport summarizes a GENERATED ALWAYS AS (<expr>) [VIRTUAL | STORED] column.
 type GeneratedColumnReport struct {
 	Name   string

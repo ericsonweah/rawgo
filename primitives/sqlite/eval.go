@@ -60,6 +60,7 @@ type evalContext struct {
 	aliases    map[string]Value            // lowercase SELECT alias -> Value for HAVING / ORDER BY
 	cteScope   map[string]*materializedCTE // lowercase CTE name -> materialized rows
 	windowVals map[*WindowExpr]Value       // precomputed window function values for current row
+	grouping   *groupingEvalState          // active & masked grouping expressions for GROUPING SETS / ROLLUP / CUBE
 }
 
 func isAggregateFuncName(up string) bool {
@@ -78,7 +79,7 @@ func exprContainsAggregate(e Expr) bool {
 	}
 	switch n := e.(type) {
 	case *FuncCallExpr:
-		if isAggregateFuncName(n.Name) {
+		if isAggregateFuncName(n.Name) || n.Name == "GROUPING" {
 			return true
 		}
 		for _, a := range n.Args {
@@ -390,6 +391,9 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 	if e == nil {
 		return NullValue(), nil
 	}
+	if ec.grouping != nil && !ec.grouping.inAggArg && ec.grouping.isMaskedSuperAggregateExpr(e, ec.aliases != nil) {
+		return NullValue(), nil
+	}
 
 	switch n := e.(type) {
 	case *LiteralExpr:
@@ -584,6 +588,9 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 		return IntValue(0), nil
 
 	case *FuncCallExpr:
+		if n.Name == "GROUPING" {
+			return evalGroupingMetaFunc(ec, n)
+		}
 		if isAggregateFuncName(n.Name) {
 			return evalAggregateFunc(ec, n)
 		}
@@ -1035,7 +1042,7 @@ func evalScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		"JSONB_SET", "JSONB_INSERT", "JSONB_REPLACE", "JSONB_REMOVE", "JSONB_PATCH":
 		return evalJSONBScalarFunc(ec, fc)
 
-	case "RTREE_AREA", "RTREE_INTERSECTS":
+	case "RTREE_AREA", "RTREE_INTERSECTS", "RTREE_DISTANCE":
 		return evalRTreeScalarFunc(ec, fc)
 
 	case "COALESCE", "IFNULL":
@@ -1366,6 +1373,11 @@ func evalAggregateFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 
 	subEC := *ec
 	subEC.groupRows = nil
+	if subEC.grouping != nil {
+		gCopy := *subEC.grouping
+		gCopy.inAggArg = true
+		subEC.grouping = &gCopy
+	}
 	if fc.Filter != nil && len(rows) > 0 {
 		filtered := make([]*evalRow, 0, len(rows))
 		for _, r := range rows {

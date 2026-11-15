@@ -117,13 +117,13 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 		} else if n == "storage" {
 			ver = "v0.4.0"
 		} else if n == "deploy" {
-			ver = "v0.5.0"
+			ver = "v0.6.0"
 		} else if n == "ledger" {
-			ver = "v0.7.0"
+			ver = "v0.8.0"
 		} else if n == "auth" || n == "unified" {
-			ver = "v0.9.0"
-		} else if n == "sqlite" {
 			ver = "v0.10.0"
+		} else if n == "sqlite" {
+			ver = "v0.11.0"
 		} else if n == "js" {
 			ver = "v1.0.0"
 		}
@@ -623,6 +623,10 @@ type App struct {
 	hitlessCoords           map[string]*rawunified.HitlessHandoffCoordinator
 	drainControllersMu      sync.RWMutex
 	drainControllers        map[string]*rawunified.DrainController
+	fairQueueSchedulersMu   sync.RWMutex
+	fairQueueSchedulers     map[string]*rawunified.TenantFairQueueScheduler
+	deadlineControllersMu   sync.RWMutex
+	deadlineControllers     map[string]*rawunified.DeadlineBudgetController
 	oauthCredSigKey         *ecdsa.PrivateKey
 	httpSigNonceCache       *auth.HTTPSignatureNonceCache
 	eventMetricLimiter      *event.TopicMetricsLimiter
@@ -3007,7 +3011,7 @@ func New(opts Options) (*App, error) {
 	rt.Use(func(next http.Handler) http.Handler {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/introspect" || r.URL.Path == "/oauth/par" || r.URL.Path == "/oauth/device_authorization" || r.URL.Path == "/oauth/bc-authorize" || r.URL.Path == "/oauth/register" || r.URL.Path == "/oauth/nonce" || r.URL.Path == "/oauth/credential" || r.URL.Path == "/oauth/vp/request" || r.URL.Path == "/oauth/vp/response" || r.URL.Path == "/oauth/vp/result" || r.URL.Path == "/oauth/userinfo" || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
+			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/introspect" || r.URL.Path == "/oauth/par" || r.URL.Path == "/oauth/device_authorization" || r.URL.Path == "/oauth/bc-authorize" || r.URL.Path == "/oauth/register" || r.URL.Path == "/oauth/nonce" || r.URL.Path == "/oauth/credential" || r.URL.Path == "/oauth/batch_credential" || r.URL.Path == "/oauth/deferred_credential" || strings.HasPrefix(r.URL.Path, "/oauth/vci/") || strings.HasPrefix(r.URL.Path, "/oauth/ssf/") || r.URL.Path == "/oauth/vp/request" || r.URL.Path == "/oauth/vp/response" || r.URL.Path == "/oauth/vp/result" || r.URL.Path == "/oauth/userinfo" || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
 				next.ServeHTTP(w, r)
 				return
 			}

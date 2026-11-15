@@ -390,6 +390,28 @@ var (
 	// ErrUnmetAuthenticationRequirements indicates an authorization request's acr_values or max_age requirements
 	// were not satisfied by the authenticated session ("unmet_authentication_requirements", RFC 9470 §5).
 	ErrUnmetAuthenticationRequirements = errors.New("auth: unmet authentication requirements")
+
+	// ErrInvalidCredentialOffer indicates an OpenID4VCI 1.0 credential offer or pre-authorized code configuration is malformed or invalid.
+	ErrInvalidCredentialOffer = errors.New("auth: invalid OpenID4VCI credential offer")
+
+	// ErrIssuancePending indicates an OpenID4VCI 1.0 deferred credential issuance is still pending ("issuance_pending").
+	ErrIssuancePending = errors.New("auth: OpenID4VCI credential issuance is pending")
+
+	// ErrInvalidTransactionID indicates an OpenID4VCI 1.0 deferred credential transaction_id is unknown, expired, or unauthorized ("invalid_transaction_id").
+	ErrInvalidTransactionID = errors.New("auth: invalid or expired OpenID4VCI transaction_id")
+
+	// ErrInvalidTarget indicates an RFC 8693 Token Exchange target audience or resource URI is unknown, disallowed, or mismatched ("invalid_target").
+	ErrInvalidTarget = errors.New("auth: invalid or disallowed OAuth2 target audience or resource")
+
+	// ErrInvalidSecurityEventToken indicates an RFC 8417 Security Event Token (secevent+jwt) is malformed, unsigned, expired, replayed, or failed verification.
+	ErrInvalidSecurityEventToken = errors.New("auth: invalid or unverifiable RFC 8417 security event token")
+
+	// ErrCAEPSessionRevoked indicates Continuous Access Evaluation (OpenID CAEP 1.0) immediately terminated an otherwise unexpired token.
+	// Unwraps to ErrInvalidToken.
+	ErrCAEPSessionRevoked error = &wrappedSentinelError{
+		msg:   "auth: caep_session_revoked: session, credential, or device compliance invalidated by CAEP security event",
+		cause: ErrInvalidToken,
+	}
 )
 
 type wrappedSentinelError struct {

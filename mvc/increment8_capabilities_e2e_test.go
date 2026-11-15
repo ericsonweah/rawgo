@@ -58,11 +58,11 @@ func TestIncrement8WorkflowA_SQLiteChangesetEncryptionAndUpdateFrom(t *testing.T
 	for _, p := range IntegratedPrimitives() {
 		integrated[p.Name] = p.Version
 	}
-	if integrated["sqlite"] != "v0.10.0" ||
-		integrated["auth"] != "v0.9.0" ||
-		integrated["ledger"] != "v0.7.0" ||
-		integrated["unified"] != "v0.9.0" ||
-		integrated["deploy"] != "v0.5.0" {
+	if integrated["sqlite"] != sqlite.Version ||
+		integrated["auth"] != "v0.10.0" ||
+		integrated["ledger"] != "v0.8.0" ||
+		integrated["unified"] != "v"+rawunified.Version ||
+		integrated["deploy"] != "v"+deploy.Version {
 		t.Fatalf("unexpected IntegratedPrimitives versions: %+v", integrated)
 	}
 
@@ -75,7 +75,7 @@ func TestIncrement8WorkflowA_SQLiteChangesetEncryptionAndUpdateFrom(t *testing.T
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusBody); err != nil {
 		t.Fatalf("unmarshal /_rawgo/sqlite/status: %v", err)
 	}
-	if statusBody["primitive_version"] != "v0.10.0" ||
+	if statusBody["primitive_version"] != sqlite.Version ||
 		statusBody["session_changeset_supported"] != true ||
 		statusBody["aes256gcm_page_encryption_supported"] != true ||
 		statusBody["update_from_supported"] != true {

@@ -604,6 +604,7 @@ func orderKeysEqual(ka, kb []Value) bool {
 type windowInputRow struct {
 	repRow    *evalRow
 	groupRows []*evalRow
+	grouping  *groupingEvalState
 }
 
 func validateWindowSpecs(named []NamedWindowDef, winExprs []*WindowExpr) error {
@@ -742,6 +743,7 @@ func (e *Engine) evaluateWindowFunctions(
 			row:       wr.repRow,
 			groupRows: wr.groupRows,
 			cteScope:  cteScope,
+			grouping:  wr.grouping,
 		}
 	}
 

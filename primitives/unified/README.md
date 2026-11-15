@@ -2,7 +2,7 @@
 
 **Complete, Independent, Zero-Dependency Multiprotocol Server & Client System for Go**
 
-`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.9.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
+`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.10.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
 
 - **100% Zero Third-Party or Sibling Dependencies**: `go.mod` contains zero `require` or `replace` directives. Built exclusively on Go's standard library (`net`, `net/http`, `crypto/tls`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`, `compress/flate`) and RawGo-owned code.
 - **Coordinated Single-Address Architecture**: Binds one TCP listener (`net.Listener`) and one UDP packet endpoint (`net.PacketConn`) to the identical local IP and port (including coordinated `:0` ephemeral port discovery and atomic rollback).Accepted TCP connections create per-connection OS sockets as normal.
@@ -269,6 +269,27 @@ dc := srv.EnableDrainBackpressure(unified.DrainBackpressurePolicy{
 	EmitDrainHeaders:       true,
 })
 _ = dc // Snapshot available via srv.DrainSnapshot() or dc.Snapshot()
+```
+
+### 7. Multi-Tenant Weighted Fair-Queue (`WFQ`) Admission & Cross-Transport Deadline-Budget Propagation (`v0.10.0`)
+- **`NewTenantFairQueueScheduler(TenantFairQueueConfig)` & `srv.EnableTenantFairQueue(cfg)`**: Prevents noisy-neighbor starvation across shared bounded concurrency pools (`MaxGlobalInFlight`) while spawning **zero background goroutines**:
+  - **Uncontended Fast Path**: Admits immediately when `globalInFlight < MaxGlobalInFlight`, zero waiters are queued, and `tenantInFlight < MaxInFlightPerTenant`.
+  - **Virtual-Finish-Time WFQ Min-Heap**: Maintains monotonic virtual time $V(t)$ and per-tenant virtual finish tags $F_i = \max(V(t), F_i^{\text{prev}}) + \text{cost} / w_i$, waking the eligible waiter (`inFlight < MaxInFlightPerTenant`) with the smallest $F_i$ on every slot release so flooding tenants absorb their own `MaxQueuedPerTenant` `429 Too Many Requests` (`Retry-After: 1`, `X-RawGo-FairQueue-Rejected: tenant_cap|global_queue_full|queue_timeout`, `ErrTenantFairQueueOverloaded`) while quiet tenants keep tiny wait latencies.
+  - **Bounded Idle Eviction**: Intrusive LRU idle eviction caps tracked per-tenant state at `MaxTrackedTenants` so ephemeral/random tenant headers never leak memory (`srv.TenantFairQueueSnapshot()`).
+- **`DeadlineBudgetPolicy`, `DeadlineBudgetMiddleware` & `srv.EnableDeadlineBudget(policy)`**:
+  - Parses inbound remaining timeout budgets from `X-RawGo-Timeout-Ms`, gRPC-compatible `Grpc-Timeout` (`<N>H|M|S|m|u|n`), and RFC 3339 / Unix-ms `X-Request-Deadline`, applying `DefaultTimeout` when absent and clamping untrusted client requests to `MaxTimeout`.
+  - **Pre-Execution Budget Guard (`MinRemainingBudget`)**: Sheds requests arriving already expired or with remaining budget `< MinRemainingBudget` (after subtracting `NetworkOverheadReserve`) immediately with `504 Gateway Timeout` (`X-RawGo-Deadline-Shed: insufficient_budget`, incrementing `ExpiredOnArrivalTotal`) *before* invoking downstream handlers, SQL queries, or subprocess workers.
+  - **Cross-Transport Propagation**: Attaches `context.WithTimeout(ctx, effectiveBudget)` and provides `InjectOutboundDeadlineHeaders(ctx, h, reserve)`, `PropagateDeadlineHeaders(ctx, h)`, `DeadlineRemainingMillis(ctx)`, and `InjectDeadlineEnvelopeMeta(ctx, meta, reserve)` for HTTP, TCP, WebSocket, and UDP hops.
+
+```go
+srv.EnableTenantFairQueue(unified.TenantFairQueueConfig{
+	MaxGlobalInFlight:    64,
+	MaxTotalQueued:       256,
+	MaxQueuedPerTenant:   16,
+	MaxInFlightPerTenant: 32,
+	TenantWeights:        map[string]int{"enterprise": 4, "standard": 1},
+})
+srv.EnableDeadlineBudget(unified.DefaultDeadlineBudgetPolicy())
 ```
 
 ---

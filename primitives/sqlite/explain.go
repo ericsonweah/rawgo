@@ -319,7 +319,7 @@ func (e *Engine) explainSelectIntoWithCols(
 		b.add(parentID, "SCAN CONSTANT ROW")
 		orderCovered = true
 	} else if len(stmt.Joins) == 0 {
-		covered, err := e.explainTableRefInto(ctx, b, parentID, stmt, *stmt.From, effectiveWhere, effectiveWhere, stmt.OrderBy, len(stmt.GroupBy) == 0, params, cteScope)
+		covered, err := e.explainTableRefInto(ctx, b, parentID, stmt, *stmt.From, effectiveWhere, effectiveWhere, stmt.OrderBy, len(stmt.GroupBy) == 0 && !stmt.HasGroupingSets, params, cteScope)
 		if err != nil {
 			return err
 		}
@@ -353,7 +353,9 @@ func (e *Engine) explainSelectIntoWithCols(
 		return err
 	}
 
-	if len(stmt.GroupBy) > 0 {
+	if stmt.HasGroupingSets {
+		b.add(parentID, fmt.Sprintf("USE TEMP B-TREE FOR GROUPING SETS (%d sets)", len(stmt.GroupingSets)))
+	} else if len(stmt.GroupBy) > 0 {
 		b.add(parentID, "USE TEMP B-TREE FOR GROUP BY")
 	}
 	if stmt.Distinct {
@@ -392,8 +394,12 @@ func (e *Engine) explainTableRefInto(
 	}
 
 	if ref.IsTableFunc {
-		if !isJSONTableFuncName(ref.Name) {
+		if !isSupportedTableFuncName(ref.Name) {
 			return false, fmt.Errorf("%w: %s", ErrNoSuchTable, ref.Name)
+		}
+		if isRTreeKNNTableFuncName(ref.Name) {
+			b.add(parentID, fmt.Sprintf("SEARCH TABLE FUNCTION %s USING VIRTUAL TABLE INDEX rtree_knn", formatExplainTableLabel(ref.Name, ref.Alias)))
+			return false, nil
 		}
 		b.add(parentID, fmt.Sprintf("SCAN TABLE FUNCTION %s", formatExplainTableLabel(ref.Name, ref.Alias)))
 		return false, nil
@@ -1159,6 +1165,10 @@ func (e *Engine) explainRTreeTable(
 						spatialConds = append(spatialConds, colName+">=?", colName+"<=?")
 					}
 				}
+			}
+		case *MatchExpr:
+			if cond, ok := e.explainRTreeGeometryMatchCond(ctx, vt, alias, n, params); ok {
+				spatialConds = append(spatialConds, cond)
 			}
 		}
 	}

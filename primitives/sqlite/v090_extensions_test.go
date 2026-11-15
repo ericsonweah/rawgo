@@ -17,8 +17,8 @@ import (
 // ============================================================================
 
 func TestV090SortMergeJoin_PeerRunsNullKeysCoveringWithoutRowIDAndCostSelection(t *testing.T) {
-	if Version != "v0.10.0" {
-		t.Fatalf("Version = %q, want v0.10.0", Version)
+	if Version != "v0.11.0" {
+		t.Fatalf("Version = %q, want v0.11.0", Version)
 	}
 
 	ctx := context.Background()

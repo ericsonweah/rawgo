@@ -4412,7 +4412,7 @@ func (e *Engine) tryBuildBloomSemiAntiPlan(
 		return nil
 	}
 	sub := sq.Select
-	if len(sub.Compounds) > 0 || len(sub.GroupBy) > 0 || sub.Having != nil || sub.Limit != nil || sub.Offset != nil || sub.From == nil {
+	if len(sub.Compounds) > 0 || len(sub.GroupBy) > 0 || sub.HasGroupingSets || sub.Having != nil || sub.Limit != nil || sub.Offset != nil || sub.From == nil {
 		return nil
 	}
 	if sub.With != nil {
