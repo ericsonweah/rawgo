@@ -50,8 +50,8 @@ func runExternalSQLite3Query(t *testing.T, dbPath string, sqlQuery string) strin
 // ============================================================================
 
 func TestV0120ExpressionIndexes_DMLUniqueOptimizerPushdownCoveringAndSQLite3Interop(t *testing.T) {
-	if Version != "v0.13.0" {
-		t.Fatalf("Version = %q, want %q", Version, "v0.13.0")
+	if Version != "v0.14.0" {
+		t.Fatalf("Version = %q, want %q", Version, "v0.14.0")
 	}
 
 	ctx := context.Background()

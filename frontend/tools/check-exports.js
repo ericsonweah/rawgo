@@ -78,6 +78,10 @@ for (const symbol of [
   'SCIMPatchBuilder',
   'SCIMDirectoryClient',
   'SSFReceiverClient',
+  'CompositePQJWTInspector',
+  'PQDPoPClientHelper',
+  'ResumableIslandController',
+  'ViewTransitionNavigator',
   'PeritextDoc',
   'MoveTree',
   'installRawGoFrontendGlobals',
@@ -87,8 +91,8 @@ for (const symbol of [
   }
 }
 
-if (rootMod.RAWGO_FRONTEND_VERSION !== '1.11.0') {
-  failures.push(`Expected RAWGO_FRONTEND_VERSION === "1.11.0", got "${rootMod.RAWGO_FRONTEND_VERSION}"`);
+if (rootMod.RAWGO_FRONTEND_VERSION !== '1.12.0') {
+  failures.push(`Expected RAWGO_FRONTEND_VERSION === "1.12.0", got "${rootMod.RAWGO_FRONTEND_VERSION}"`);
 }
 
 for (const authSymbol of [
@@ -170,9 +174,35 @@ for (const authSymbol of [
   'SCIMDirectoryClient',
   'signSecurityEventToken',
   'SSFReceiverClient',
+  'inspectMLDSA65PublicKey',
+  'inspectMLDSA65Signature',
+  'verifyMLDSA65',
+  'deriveMLDSA65KeyPair',
+  'signMLDSA65Deterministic',
+  'buildCompositePQSigningInput',
+  'validateCompositePQPublicJWK',
+  'computeCompositePQJWKThumbprint',
+  'normalizePQDPoPHTU',
+  'computePQDPoPATH',
+  'CompositePQJWTInspector',
+  'PQDPoPClientHelper',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);
+  }
+}
+
+for (const nexosSymbol of [
+  'ResumableIslandController',
+  'ViewTransitionNavigator',
+  'verifyResumableSnapshotSeal',
+  'sanitizeViewTransitionName',
+  'validateDOMPatchOp',
+  'normalizeHydrationStrategy',
+  'normalizeCleanPath',
+]) {
+  if (!rootMod.Nexos || typeof rootMod.Nexos[nexosSymbol] !== 'function') {
+    failures.push(`@rawgo/frontend/nexos export missing: ${nexosSymbol}`);
   }
 }
 
@@ -187,8 +217,16 @@ try {
   if (typeof crdtAliasMod.PeritextDoc !== 'function' || typeof crdtAliasMod.MoveTree !== 'function') {
     failures.push('#crdt import alias did not expose PeritextDoc and MoveTree');
   }
+  const pqcAliasMod = await import('#auth/pqc-hybrid');
+  if (typeof pqcAliasMod.CompositePQJWTInspector !== 'function' || typeof pqcAliasMod.PQDPoPClientHelper !== 'function') {
+    failures.push('#auth/pqc-hybrid import alias did not expose CompositePQJWTInspector and PQDPoPClientHelper');
+  }
+  const resumableAliasMod = await import('#nexos/resumable-transitions');
+  if (typeof resumableAliasMod.ResumableIslandController !== 'function' || typeof resumableAliasMod.ViewTransitionNavigator !== 'function') {
+    failures.push('#nexos/resumable-transitions import alias did not expose ResumableIslandController and ViewTransitionNavigator');
+  }
 } catch (error) {
-  failures.push(`#crdt dynamic import failed: ${error?.stack || error}`);
+  failures.push(`#imports dynamic import failed: ${error?.stack || error}`);
 }
 
 if (failures.length) {

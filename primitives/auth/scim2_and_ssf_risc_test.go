@@ -47,8 +47,8 @@ func doSCIMReq(t *testing.T, h http.Handler, method, path string, headers map[st
 }
 
 func TestSCIMServerDiscoveryUsersGroupsETagAndPatch(t *testing.T) {
-	if Version != "v0.12.0" {
-		t.Fatalf("Version = %q, want v0.12.0", Version)
+	if Version != "v0.13.0" {
+		t.Fatalf("Version = %q, want v0.13.0", Version)
 	}
 
 	scimSrv := NewSCIMServer(SCIMServerConfig{

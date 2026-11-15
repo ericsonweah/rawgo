@@ -423,16 +423,17 @@ const (
 
 // CubicalTerm represents an expression in CCHM De Morgan Cubical Type Theory.
 type CubicalTerm struct {
-	Kind     CubicalKind   `json:"kind"`
-	Name     string        `json:"name,omitempty"`
-	Level    int           `json:"level,omitempty"`
-	Interval *IntervalExpr `json:"interval,omitempty"`
-	T1       *CubicalTerm  `json:"t1,omitempty"`
-	T2       *CubicalTerm  `json:"t2,omitempty"`
-	T3       *CubicalTerm  `json:"t3,omitempty"`
-	T4       *CubicalTerm  `json:"t4,omitempty"`
-	T5       *CubicalTerm  `json:"t5,omitempty"`
-	T6       *CubicalTerm  `json:"t6,omitempty"`
+	Kind      CubicalKind   `json:"kind"`
+	Name      string        `json:"name,omitempty"`
+	Level     int           `json:"level,omitempty"`
+	Interval  *IntervalExpr `json:"interval,omitempty"`
+	Interval2 *IntervalExpr `json:"interval2,omitempty"`
+	T1        *CubicalTerm  `json:"t1,omitempty"`
+	T2        *CubicalTerm  `json:"t2,omitempty"`
+	T3        *CubicalTerm  `json:"t3,omitempty"`
+	T4        *CubicalTerm  `json:"t4,omitempty"`
+	T5        *CubicalTerm  `json:"t5,omitempty"`
+	T6        *CubicalTerm  `json:"t6,omitempty"`
 }
 
 func boxCubical(t CubicalTerm) *CubicalTerm {
@@ -623,6 +624,9 @@ func collectFreeIntervalVars(t *CubicalTerm, out map[string]bool) {
 	if t.Interval != nil {
 		freeIntervalVarsInExpr(*t.Interval, out)
 	}
+	if t.Interval2 != nil {
+		freeIntervalVarsInExpr(*t.Interval2, out)
+	}
 	switch t.Kind {
 	case CubicalKindPathP:
 		sub := make(map[string]bool)
@@ -774,6 +778,10 @@ func substIntervalInCubical(t CubicalTerm, ivar string, repl IntervalExpr) Cubic
 	if t.Interval != nil {
 		ni := substIntervalInInterval(*t.Interval, ivar, repl)
 		cp.Interval = boxInterval(ni)
+	}
+	if t.Interval2 != nil {
+		ni2 := substIntervalInInterval(*t.Interval2, ivar, repl)
+		cp.Interval2 = boxInterval(ni2)
 	}
 	switch t.Kind {
 	case CubicalKindPathP, CubicalKindPathLam, CubicalKindTransp:
@@ -1099,11 +1107,12 @@ func CubicalNormalize(ctx CubicalContext, t CubicalTerm) CubicalTerm {
 		c := CubicalNormalize(ctx, *t.T4)
 		p := CubicalNormalize(ctx, *t.T5)
 		q := CubicalNormalize(ctx, *t.T6)
-		// Kan identity reduction on constant right path: if q == <_> b (so b == c) and A is ground/constant,
-		// compPath A a b b p (refl b) reduces to p on closed canonical values, or when both p and q are refl:
-		if CubicalEqual(ctx, a, b) && CubicalEqual(ctx, b, c) &&
-			CubicalEqual(ctx, p, CubicalRefl(a)) && CubicalEqual(ctx, q, CubicalRefl(a)) {
-			return CubicalRefl(a)
+		// Kan identity reductions on degenerate constant path endpoints:
+		if CubicalEqual(ctx, b, c) && CubicalEqual(ctx, q, CubicalRefl(b)) {
+			return p
+		}
+		if CubicalEqual(ctx, a, b) && CubicalEqual(ctx, p, CubicalRefl(a)) {
+			return q
 		}
 		return CubicalCompPath(ty, a, b, c, p, q)
 	default:
@@ -1141,6 +1150,15 @@ func alphaCubicalEquiv(a, b CubicalTerm, termEnv map[string]string, intEnv map[s
 	if a.Interval != nil {
 		ia := mapIntExpr(*a.Interval, intEnv)
 		if !IntervalEqual(ia, *b.Interval) {
+			return false
+		}
+	}
+	if (a.Interval2 == nil) != (b.Interval2 == nil) {
+		return false
+	}
+	if a.Interval2 != nil {
+		ia2 := mapIntExpr(*a.Interval2, intEnv)
+		if !IntervalEqual(ia2, *b.Interval2) {
 			return false
 		}
 	}

@@ -41,6 +41,19 @@ export {
   parseFlightStream,
   useOptimistic,
 } from './OptimisticAndPrefetch.js';
+export {
+  MIME_NEXOS_RESUMABLE_SNAPSHOT,
+  RESUMABLE_COMPACT_PREFIX,
+  RESUMABLE_HMAC_DOMAIN,
+  HYDRATION_STRATEGIES,
+  normalizeCleanPath,
+  normalizeHydrationStrategy,
+  verifyResumableSnapshotSeal,
+  ResumableIslandController,
+  sanitizeViewTransitionName,
+  validateDOMPatchOp,
+  ViewTransitionNavigator,
+} from './resumable_transitions.js';
 
 import { NexosBrowserRuntime } from './BrowserRuntime.js';
 import { ClientRecoveryCoordinator, RECOVERY_HEADERS, normalizeEpoch, normalizeGeneration, normalizeHexId, readGenerationFromDocument } from './ClientRecovery.js';
@@ -54,6 +67,17 @@ import {
   parseFlightStream,
   useOptimistic,
 } from './OptimisticAndPrefetch.js';
+import {
+  MIME_NEXOS_RESUMABLE_SNAPSHOT,
+  HYDRATION_STRATEGIES,
+  normalizeCleanPath,
+  normalizeHydrationStrategy,
+  verifyResumableSnapshotSeal,
+  ResumableIslandController,
+  sanitizeViewTransitionName,
+  validateDOMPatchOp,
+  ViewTransitionNavigator,
+} from './resumable_transitions.js';
 import {
   RENDER_LIMITS,
   escapeAttribute,
@@ -73,6 +97,8 @@ export const Nexos = Object.freeze({
   version: NEXOS_VERSION,
   RENDER_LIMITS,
   RECOVERY_HEADERS,
+  MIME_NEXOS_RESUMABLE_SNAPSHOT,
+  HYDRATION_STRATEGIES,
   NexosBrowserRuntime,
   ClientRecoveryCoordinator,
   createActionClient,
@@ -83,6 +109,13 @@ export const Nexos = Object.freeze({
   applyPartialLayoutDiff,
   applySuspenseTemplateSwap,
   parseFlightStream,
+  ResumableIslandController,
+  ViewTransitionNavigator,
+  verifyResumableSnapshotSeal,
+  sanitizeViewTransitionName,
+  validateDOMPatchOp,
+  normalizeHydrationStrategy,
+  normalizeCleanPath,
   normalizeGeneration,
   normalizeEpoch,
   normalizeHexId,

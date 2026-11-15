@@ -16,7 +16,7 @@ import (
 )
 
 // Version identifies the standalone release version of primitives/ledger.
-const Version = "v0.10.0"
+const Version = "v0.11.0"
 
 // ============================================================================
 // 1. Basel III MAR22 FRTB Default Risk Charge (DRC), MAR23 Residual Risk Add-On

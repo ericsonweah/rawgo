@@ -1,6 +1,6 @@
 {
   "name": "@rawgo/frontend",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "RawGo Unified Zero-Dependency Isomorphic Frontend Suite (Reactive, Universal View, Live Control Plane, Event Fabric, Editor Studio, Highlighter, WebSocket MVC, PWA, Push, Helpers, Auth, CRDT, AI, I18n, Feature, NexosJS)",
   "type": "module",
   "main": "./index.js",
@@ -42,21 +42,27 @@
     "./auth/scim_ssf.js": "./auth/scim_ssf.js",
     "./auth/scim": "./auth/scim_ssf.js",
     "./auth/ssf": "./auth/scim_ssf.js",
+    "./auth/pqc_hybrid.js": "./auth/pqc_hybrid.js",
+    "./auth/pqc-hybrid": "./auth/pqc_hybrid.js",
     "./crdt": "./crdt/index.js",
     "./crdt/peritext_movetree.js": "./crdt/peritext_movetree.js",
     "./ai": "./ai/index.js",
     "./i18n": "./i18n/index.js",
     "./feature": "./feature/index.js",
     "./nexos": "./nexos/index.js",
+    "./nexos/resumable_transitions.js": "./nexos/resumable_transitions.js",
+    "./nexos/resumable-transitions": "./nexos/resumable_transitions.js",
     "./nexos/*": "./nexos/*"
   },
   "imports": {
     "#auth": "./auth/index.js",
+    "#auth/pqc-hybrid": "./auth/pqc_hybrid.js",
     "#crdt": "./crdt/index.js",
     "#ai": "./ai/index.js",
     "#i18n": "./i18n/index.js",
     "#feature": "./feature/index.js",
     "#nexos": "./nexos/index.js",
+    "#nexos/resumable-transitions": "./nexos/resumable_transitions.js",
     "#nexos/*": "./nexos/*",
     "#ws": "./ws-client/index.js",
     "#reactivity": "./reactive/libs/reactivity.js",
@@ -88,7 +94,7 @@
     "#reactive/rendering/*": "./reactive/rendering/*.js"
   },
   "scripts": {
-    "check": "node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-scim-ssf-and-crdt.mjs"
+    "check": "node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-scim-ssf-and-crdt.mjs && node tools/test-pqc-hybrid-and-resumable.mjs"
   },
   "dependencies": {},
   "optionalDependencies": {},

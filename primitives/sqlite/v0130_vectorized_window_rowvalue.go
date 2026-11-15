@@ -3155,7 +3155,7 @@ func (e *Engine) matchVectorizedJoinSQLPlan(
 	}
 
 	buildIsRight := estR <= estL
-	if jc.PinnedOrder {
+	if jc.PinnedOrder || stmt.JoinOrderFixed || e.JoinOrderFixed() {
 		buildIsRight = false
 	}
 
@@ -3414,12 +3414,16 @@ func (e *Engine) tryEmitVectorizedHashJoinExplain(
 	}
 	leftLabel := formatExplainTableLabel(plan.leftTS.Name, plan.leftAlias)
 	rightLabel := formatExplainTableLabel(plan.rightTS.Name, plan.rightAlias)
+	bloomSuffix := ""
+	if e.bloomJoinEnabled() {
+		bloomSuffix = " AND BLOOM FILTER"
+	}
 	if plan.buildIsRight {
 		b.add(parentID, fmt.Sprintf("SCAN %s", rightLabel))
-		b.add(parentID, fmt.Sprintf("SEARCH %s USING VECTORIZED HASH JOIN (%s=?)", leftLabel, plan.leftKeyCol))
+		b.add(parentID, fmt.Sprintf("SEARCH %s USING VECTORIZED HASH JOIN (%s=?%s)", leftLabel, plan.leftKeyCol, bloomSuffix))
 	} else {
 		b.add(parentID, fmt.Sprintf("SCAN %s", leftLabel))
-		b.add(parentID, fmt.Sprintf("SEARCH %s USING VECTORIZED HASH JOIN (%s=?)", rightLabel, plan.rightKeyCol))
+		b.add(parentID, fmt.Sprintf("SEARCH %s USING VECTORIZED HASH JOIN (%s=?%s)", rightLabel, plan.rightKeyCol, bloomSuffix))
 	}
 	return true
 }
@@ -3645,10 +3649,20 @@ func (e *Engine) tryExecVectorizedSelect(
 
 		var joined []*VectorizedBatch
 		var jErr error
-		if plan.buildIsRight {
-			joined, jErr = ExecuteVectorizedHashJoin(rightBatches, 0, leftBatches, 0, projR, projL, DefaultVectorBatchSize)
+		if e.bloomJoinEnabled() {
+			var bStats BloomJoinStats
+			if plan.buildIsRight {
+				joined, bStats, jErr = ExecuteVectorizedBloomHashJoin(rightBatches, 0, leftBatches, 0, projR, projL, DefaultVectorBatchSize)
+			} else {
+				joined, bStats, jErr = ExecuteVectorizedBloomHashJoin(leftBatches, 0, rightBatches, 0, projL, projR, DefaultVectorBatchSize)
+			}
+			e.recordLastBloomJoinStats(bStats)
 		} else {
-			joined, jErr = ExecuteVectorizedHashJoin(leftBatches, 0, rightBatches, 0, projL, projR, DefaultVectorBatchSize)
+			if plan.buildIsRight {
+				joined, jErr = ExecuteVectorizedHashJoin(rightBatches, 0, leftBatches, 0, projR, projL, DefaultVectorBatchSize)
+			} else {
+				joined, jErr = ExecuteVectorizedHashJoin(leftBatches, 0, rightBatches, 0, projL, projR, DefaultVectorBatchSize)
+			}
 		}
 		if jErr != nil {
 			return nil, true, jErr

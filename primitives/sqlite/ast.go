@@ -262,6 +262,8 @@ const (
 	JoinInner JoinType = iota
 	JoinLeft
 	JoinCross
+	JoinAsof
+	JoinLeftAsof
 )
 
 type JoinClause struct {
@@ -310,6 +312,7 @@ type NamedWindowDef struct {
 type SelectStmt struct {
 	With            *WithClause
 	Distinct        bool
+	JoinOrderFixed  bool
 	Items           []SelectItem
 	ValuesRows      [][]Expr
 	From            *TableRef

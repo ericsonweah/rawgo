@@ -2,6 +2,20 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/auth` are documented in this file.
 
+## `v0.13.0` — IETF JOSE Composite Hybrid Post-Quantum Signatures (`MLDSA65-Ed25519`), Post-Quantum RFC 9449 DPoP, & RFC 9180 HPKE Token Envelopes
+
+### Added
+- **IETF JOSE Composite Hybrid Post-Quantum Signatures (`pq_composite_jwt_dpop_hpke.go`, `errors.go`)**:
+  - `Version = "v0.13.0"`, `AlgMLDSA65Ed25519` (`"MLDSA65-Ed25519"`), `CompositePQKeyPair` (`GenerateCompositePQKeyPair`, deterministic `DeriveCompositePQKeyPair(seed64 []byte)` with redacted `String()` / `GoString()` / `MarshalJSON()`), `CompositePQPublicKey`, `ErrInvalidCompositePQKey`, and `ErrInvalidCompositePQSignature`.
+  - `SignCompositePQJWT`, `VerifyCompositePQJWT`, and `BuildCompositePQSigningInput` implementing `draft-ietf-jose-pq-composite-sigs` domain-separated hybrid signing over Go 1.27 stdlib `crypto/mldsa` (`mldsa.MLDSA65()`, FIPS 204 `ML-DSA-65`) + `crypto/ed25519`, strictly rejecting signatures if either the post-quantum lattice half or the classical Ed25519 half is corrupted or stripped.
+  - `ExportCompositePQJWK`, `ParseCompositePQJWK` (`kty: "AKP"`, `x_mldsa65`, `x_ed25519`, rejecting private key members), and RFC 7638 canonical SHA-256 JWK thumbprint computation (`ComputeCompositePQJWKThumbprint`).
+- **Post-Quantum Sender-Constrained RFC 9449 DPoP (`pq_composite_jwt_dpop_hpke.go`)**:
+  - `CreatePQDPoPProof`, `VerifyPQDPoPProof`, `VerifyPQDPoPProofString`, `BindCompositePQConfirmationJKT`, and `VerifyCompositePQTokenConfirmation` issuing and validating `typ: "dpop+jwt"` proofs signed with `MLDSA65-Ed25519` (`htm`, normalized `htu`, `iat` freshness, `DPoPReplayCache` `jti` anti-replay, `ath` SHA-256 access-token hash, `DPoP-Nonce`, and `cnf.jkt` confirmation).
+- **RFC 9180 HPKE Encrypted Token / Assertion Envelopes (`pq_composite_jwt_dpop_hpke.go`, `errors.go`)**:
+  - `GenerateHPKERecipientKeyPair`, `DeriveHPKERecipientKeyPair`, `SealHPKETokenEnvelope`, `OpenHPKETokenEnvelope`, `BuildHPKETokenAAD`, `HPKETokenEnvelope.EncodeCompact`, and `DecodeHPKETokenEnvelopeCompact` over Go 1.27 stdlib `crypto/hpke` (`MLKEM768X25519` X-Wing default, `MLKEM768`, `DHKEM`) with length-framed `issuer|audience|purpose` authenticated `aad` context binding (`ErrInvalidHPKEKey`, `ErrInvalidHPKEEnvelope`).
+- **Companion Browser/Node Vanilla ESM (`@rawgo/frontend@1.12.0`, `frontend/auth/pqc_hybrid.js`)**:
+  - Pure-ESM `CompositePQJWTInspector` & `PQDPoPClientHelper` supporting composite `MLDSA65-Ed25519` JWS parsing/encoding, WebCrypto SHA-256 RFC 7638 composite JWK thumbprints, WebCrypto Ed25519 verification, and FIPS 204 `ML-DSA-65` parameter/size/hint/`||z||_∞` & NTT polynomial commitment verification.
+
 ## `v0.12.0` — RFC 7643 / RFC 7644 `SCIM 2.0` Enterprise Provisioning Server & OpenID `SSF` / `RISC` Transmitter/Receiver
 
 ### Added

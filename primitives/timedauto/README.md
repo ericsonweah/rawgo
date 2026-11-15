@@ -1,8 +1,15 @@
-# `primitives/timedauto` — Zero-Dependency Timed Automata (`Alur-Dill`), Difference-Bound Matrix (`DBM`) Clock-Zone Reachability, $k$-Normalization & Real-Time Protocol Verifier
+# `primitives/timedauto` (`v0.2.0`) — Zero-Dependency Alur–Dill Timed Automata, Difference-Bound Matrix (`DBM`) `ExtraLUPlus` Extrapolation, Concrete Diagnostic Trace Synthesis & Real-Time SLA Verifier
 
-`primitives/timedauto` provides a 100% zero-dependency Alur-Dill Timed Automata symbolic model checker and Difference-Bound Matrix (`DBM`) clock-zone engine for RawGo:
+`primitives/timedauto` (`v0.2.0`) provides a 100% zero-dependency Alur–Dill Timed Automata symbolic model checker, Behrmann–Bouyer–Larsen–Pelánek `LU`-extrapolation engine, parallel network product composer, and concrete real-valued/rational counterexample trace synthesizer for RawGo:
 
 1. **Dill Packed Difference-Bound Matrix (`ClockZoneDBM`)**:
-   - Encodes convex clock zones $x_i - x_j \prec_{ij} c_{ij}$ ($\prec_{ij} \in \{<, \le\}$) using Dill's bit-packed algebra (`2*c` for $< c$, `2*c + 1` for $\le c$), supporting $O(C^3)$ Floyd-Warshall canonical closure, emptiness detection, time-elapse $Z^\uparrow$ (`Future`), guard/invariant intersection (`Constrain`), clock resets (`Reset`), $k$-extrapolation (`NormalizeK`), and $O(C^2)$ zone inclusion subsumption (`Includes`).
-2. **Symbolic Zone-Graph Reachability & Safety Model Checker (`VerifyTimedReachability`)**:
-   - Performs forward symbolic BFS exploration with location invariants, transition guards, clock resets, $k$-normalization, and zone subsumption to decide real-time location reachability and deadline safety.
+   - Encodes convex clock zones $x_i - x_j \prec_{ij} c_{ij}$ ($\prec_{ij} \in \{<, \le\}$) using Dill's bit-packed algebra (`2*c` for $< c$, `2*c + 1` for $\le c$), supporting $O(C^3)$ Floyd–Warshall canonical closure (`Canonicalize`), emptiness detection (`IsEmpty`), time-elapse $Z^\uparrow$ (`Future`), guard/invariant intersection (`ApplyConstraint`), clock resets (`Reset`), isotropic $k$-extrapolation (`NormalizeK`), and $O(C^2)$ zone inclusion subsumption (`Includes`).
+2. **Behrmann–Bouyer–Larsen–Pelánek `LU`-Extrapolation (`ExtraLUPlus`) & Dead-Clock Reduction (`v0.2.0`)**:
+   - Static backward control-flow fixpoint analysis (`ComputeLocationLUBounds`) computes per-location lower (`L(x)`) and upper (`U(x)`) clock-bound maps across invariants, guards, and clock resets (killing reset clocks and identifying inactive/dead clocks $L(x) = -\infty \wedge U(x) = -\infty$).
+   - `(*ClockZoneDBM).NormalizeExtraLUPlus(L, U)` implements `Extra_{LU}^+` widening — strictly coarser (fewer symbolic zones explored and lower memory/allocation overhead) than isotropic ceiling `NormalizeK` while preserving 100% exact reachability soundness and completeness.
+3. **Concrete Timed Counterexample Witness Synthesis & Independent Replay (`v0.2.0`)**:
+   - `VerifyTimedSafetyWithWitness` explores the symbolic zone graph with `Includes` subsumption and urgent-location zero-delay semantics; whenever an unsafe/SLA-breach location + guard is reachable, it backtracks along the symbolic zone parent chain and solves the timestamp difference-constraint system to synthesize an exact dyadic-rational / `float64` execution trace (`[]TimedTraceStep`).
+   - `ReplayConcreteTimedTrace` independently replays concrete delays $\delta_k \ge 0$, zero-delay urgent states, entry/exit location invariants, transition guards, and resets without DBMs, failing closed (`ErrInvalidTrace`) on any tampered or invalid trace.
+4. **Parallel Network Composition & CLS PvP Settlement SLA Suite (`v0.2.0`)**:
+   - `ComposeTimedAutomataProduct` composes multiple timed automata via binary channel handshakes (`chan!` / `chan?` synchronizing into `chan` while blocking unilateral unmatched channel edges), interleaved local transitions, and urgent locations.
+   - `VerifySettlementSLATimedSuite` verifies a 2-automaton CLS Payment-versus-Payment (`PvP`) settlement window + liquidity timeout monitor (`SAFE` within a 300ms SLA vs. an exact concrete timed counterexample witness when Nostro funding lags $> 300\text{ms}$).

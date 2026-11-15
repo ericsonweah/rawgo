@@ -470,6 +470,23 @@ var (
 
 	// ErrSSFDeliveryFailed indicates an OpenID SSF RFC 8935 Push or RFC 8936 Poll delivery failed.
 	ErrSSFDeliveryFailed = errors.New("auth: SSF event delivery failed")
+
+	// ErrInvalidCompositePQKey indicates an MLDSA65-Ed25519 composite post-quantum key or JWK is nil, truncated, or malformed.
+	ErrInvalidCompositePQKey = errors.New("auth: invalid MLDSA65-Ed25519 composite post-quantum key")
+
+	// ErrInvalidCompositePQSignature indicates an MLDSA65-Ed25519 composite JWT/JWS signature failed verification
+	// in either its FIPS 204 ML-DSA-65 post-quantum half or its classical Ed25519 half.
+	// Unwraps to ErrInvalidToken.
+	ErrInvalidCompositePQSignature error = &wrappedSentinelError{
+		msg:   "auth: invalid or incomplete MLDSA65-Ed25519 composite post-quantum signature",
+		cause: ErrInvalidToken,
+	}
+
+	// ErrInvalidHPKEKey indicates an RFC 9180 HPKE public or private key is nil, unsupported, or malformed.
+	ErrInvalidHPKEKey = errors.New("auth: invalid RFC 9180 HPKE key")
+
+	// ErrInvalidHPKEEnvelope indicates an RFC 9180 HPKE token/assertion envelope is malformed, tampered, or failed AAD/AEAD decryption.
+	ErrInvalidHPKEEnvelope = errors.New("auth: invalid, tampered, or undecryptable RFC 9180 HPKE token envelope")
 )
 
 type wrappedSentinelError struct {

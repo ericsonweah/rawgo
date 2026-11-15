@@ -3053,6 +3053,9 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 	case "VECTORIZED_EXECUTION":
 		return e.execPragmaVectorizedExecution(ec, stmt), false, nil
 
+	case "JOIN_ORDER_FIXED":
+		return e.execPragmaJoinOrderFixed(ec, stmt), false, nil
+
 	default:
 		// SQLite ignores unknown PRAGMAs gracefully without error.
 		if stmt.Arg != "" {

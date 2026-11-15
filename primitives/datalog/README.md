@@ -1,9 +1,11 @@
-# `primitives/datalog` — Zero-Dependency Datalog Deductive Database, Semi-Naive Stratified Fixpoint Evaluator & Recursive Rule Engine
+# `primitives/datalog` — Zero-Dependency Datalog Deductive Database, Tarjan-SCC Stratified Semi-Naive Engine, $\mathbb{N}[X]$ Why-Provenance & Magic Sets (`v0.2.0`)
 
-`primitives/datalog` provides a 100% pure-Go, zero-dependency declarative Horn-clause Datalog deductive database featuring an EDB/IDB parser, range-restriction safety validation, predicate dependency stratification for negation-as-failure (`not`), semi-naive $\Delta$-relation bottom-up fixpoint evaluation, and derivation provenance trees.
+`primitives/datalog` (`v0.2.0`) provides a 100% pure-Go, zero-dependency declarative Horn-clause Datalog deductive database featuring an EDB/IDB parser, range-restriction safety validation, Tarjan strongly connected component (`SCC`) stratification, exact differential semi-naive $\Delta R$ fixpoint evaluation, stratified `GROUP BY` aggregations, Green–Karvounarakis–Tannen $\mathbb{N}[X]$ provenance semiring polynomials, Magic Sets sideways information passing (`SIPS`), and Berge hypergraph diagnosis dualization.
 
 ## Highlights
 
-- **Declarative Datalog Syntax (`ParseProgram`)**: Parses ground EDB facts (`edge("a", "b").`), recursive Horn rules (`reach(X, Z) :- edge(X, Y), reach(Y, Z).`), stratified negation (`not blocked(Y)`), and queries (`?- reach("a", Target).`).
-- **Stratified Negation & Safety (`ComputeStrata`)**: Rejects unstratifiable negative cycles (`ErrUnstratifiableNegation`) and unsafe unbound variables (`ErrUnsafeRule`).
-- **Semi-Naive Fixpoint Engine (`Evaluate`, `Query`)**: Evaluates each stratum to fixpoint using $\Delta$-relations from the prior iteration to avoid redundant joins on transitive closures.
+- **Tarjan SCC Stratification & Safety (`StratifiedProgram.ComputeStrata`, `v0.2.0`)**: Decomposes predicate dependency graphs into strongly connected components via Tarjan's $O(|V|+|E|)$ algorithm, returning `ErrUnstratifiableNegationCycle` whenever a negative or non-monotonic aggregate edge participates in an SCC cycle, and Rejects unbound unsafe variables (`ErrUnsafeRule`).
+- **Exact Differential Semi-Naive Evaluation & Aggregations (`EvaluateSemiNaive`, `v0.2.0`)**: Partitions recursive joins into disjoint $R^{\text{cur}}_{<i} \bowtie \Delta R_i \bowtie R^{\text{old}}_{>i}$ slices to eliminate redundant re-derivations of prior-iteration tuples, with stratified `GROUP BY` support for `MIN`, `MAX`, `COUNT`, and `SUM`.
+- **Green–Karvounarakis–Tannen $\mathbb{N}[X]$ Why-Provenance Semiring (`ExplainWhyProvenance`, `ProvenancePolynomial`, `v0.2.0`)**: Tags base EDB facts with provenance variables (`e1`, `e2`, ...) and propagates polynomials in $\mathbb{N}[X]$ (`+` for alternative derivations, `*` for conjunctive joins) to synthesize exact subset-minimal witness derivation sets.
+- **Magic Sets Rewriting (`RewriteMagicSets`, `v0.2.0`)**: Performs bound-aware sideways information passing (`bf`/`fb` adornments + `magic_p` demand rules) to restrict bottom-up fixpoint evaluation to goal-reachable cones while preserving exact query answers.
+- **Hypergraph Conflict Diagnosis (`ComputeMinimalDiagnosisHittingSets`)**: Reiter/Berge minimal hitting-set dualization over derivation conflict cores.

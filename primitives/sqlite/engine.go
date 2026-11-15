@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.13.0"
+const Version = "v0.14.0"
 
 type savepointFrame struct {
 	name     string
@@ -120,11 +120,14 @@ type engineShared struct {
 	preferMergeJoin            atomic.Bool
 	disableBloomJoin           atomic.Bool
 	disableVectorizedExec      atomic.Bool
+	joinOrderFixed             atomic.Bool
 	lastInsertID               atomic.Int64
 	lastChanges                atomic.Int64
 	lastQueryTableLookups      atomic.Int64
 	vectorizedBatchCounter     atomic.Int64
 	lastQueryVectorizedBatches atomic.Int64
+	lastBloomJoinMu            sync.Mutex
+	lastBloomJoinStats         BloomJoinStats
 
 	attachMu   sync.RWMutex
 	tempEngine *Engine

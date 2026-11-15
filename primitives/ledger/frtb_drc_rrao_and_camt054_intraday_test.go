@@ -9,8 +9,8 @@ import (
 )
 
 func TestMAR22DefaultRiskChargeWeightsSeniorityNettingAndBuckets(t *testing.T) {
-	if Version != "v0.10.0" {
-		t.Fatalf("Version = %q, want v0.10.0", Version)
+	if Version != "v0.11.0" {
+		t.Fatalf("Version = %q, want v0.11.0", Version)
 	}
 
 	t.Run("Table2RiskWeightsSeniorityLGDsAndMaturityClamping", func(t *testing.T) {

@@ -20,8 +20,8 @@ import (
 // ============================================================================
 
 func TestV0110WALStreamWireCodec_RoundtripAndTamperDetection(t *testing.T) {
-	if Version != "v0.13.0" {
-		t.Fatalf("Version = %q, want %q", Version, "v0.13.0")
+	if Version != "v0.14.0" {
+		t.Fatalf("Version = %q, want %q", Version, "v0.14.0")
 	}
 
 	page1 := make([]byte, DefaultPageSize)

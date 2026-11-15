@@ -4,6 +4,9 @@ import (
 	"errors"
 )
 
+// Version identifies the release version of the timedauto primitive.
+const Version = "v0.2.0"
+
 var (
 	// ErrInvalidAutomaton indicates an invalid location, clock name, or constraint operator.
 	ErrInvalidAutomaton = errors.New("timedauto: invalid timed automaton specification")
@@ -45,10 +48,11 @@ type ClockConstraint struct {
 	Bound  int    `json:"bound"`
 }
 
-// Location represents a control location with optional clock invariants.
+// Location represents a control location with optional clock invariants and urgency.
 type Location struct {
 	Name       string            `json:"name"`
 	Invariants []ClockConstraint `json:"invariants,omitempty"`
+	Urgent     bool              `json:"urgent,omitempty"`
 }
 
 // Edge represents a timed transition between Source and Target locations.
@@ -300,7 +304,9 @@ func VerifyTimedReachability(ta *TimedAutomaton, targetLocation string) (*Reacha
 	maxK += 2
 
 	initZone := NewZeroZone(len(ta.Clocks))
-	initZone.Future()
+	if !locMap[ta.InitialLocation].Urgent {
+		initZone.Future()
+	}
 	if !applyList(initZone, locMap[ta.InitialLocation].Invariants) {
 		return &ReachabilityResult{
 			TargetLocation:  targetLocation,
@@ -352,9 +358,11 @@ func VerifyTimedReachability(ta *TimedAutomaton, targetLocation string) (*Reacha
 			if !applyList(nextZ, locMap[edge.Target].Invariants) {
 				continue
 			}
-			nextZ.Future()
-			if !applyList(nextZ, locMap[edge.Target].Invariants) {
-				continue
+			if !locMap[edge.Target].Urgent {
+				nextZ.Future()
+				if !applyList(nextZ, locMap[edge.Target].Invariants) {
+					continue
+				}
 			}
 			nextZ.NormalizeK(maxK)
 

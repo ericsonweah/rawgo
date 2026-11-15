@@ -129,7 +129,7 @@ var reservedClauseKeywords = map[string]bool{
 	"WINDOW": true, "AS": true, "AND": true, "INDEXED": true,
 	"OR": true, "NOT": true, "NULL": true, "IS": true, "IN": true, "BETWEEN": true,
 	"LIKE": true, "MATCH": true, "CASE": true, "WHEN": true, "THEN": true,
-	"ELSE": true, "END": true, "BEGIN": true,
+	"ELSE": true, "END": true, "BEGIN": true, "ASOF": true, "OPTION": true,
 }
 
 func (p *parser) parseOptionalAlias() string {
@@ -1874,7 +1874,36 @@ func (p *parser) parseSelectAfterWith(wc *WithClause) (*SelectStmt, error) {
 		}
 	}
 
+	if p.matchKeyword("OPTION") {
+		if _, err := p.expectKind(tokLParen, "("); err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("JOIN"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("ORDER"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("FIXED"); err != nil {
+			return nil, err
+		}
+		if _, err := p.expectKind(tokRParen, ")"); err != nil {
+			return nil, err
+		}
+		stmt.JoinOrderFixed = true
+	}
+
 	return stmt, nil
+}
+
+func (p *parser) matchJoinOrderFixedKeywords() bool {
+	if p.isKeyword("JOIN") && p.pos+2 < len(p.tokens) &&
+		p.tokens[p.pos+1].kind == tokIdent && p.tokens[p.pos+1].upper == "ORDER" &&
+		p.tokens[p.pos+2].kind == tokIdent && p.tokens[p.pos+2].upper == "FIXED" {
+		p.pos += 3
+		return true
+	}
+	return false
 }
 
 func (p *parser) parseSelectCore() (*SelectStmt, error) {
@@ -1912,6 +1941,10 @@ func (p *parser) parseSelectCore() (*SelectStmt, error) {
 		return stmt, nil
 	}
 
+	hintScanStart := 0
+	if p.pos > 0 {
+		hintScanStart = p.prev().end
+	}
 	if err := p.expectKeyword("SELECT"); err != nil {
 		return nil, err
 	}
@@ -1920,6 +1953,9 @@ func (p *parser) parseSelectCore() (*SelectStmt, error) {
 		stmt.Distinct = true
 	} else {
 		p.matchKeyword("ALL")
+	}
+	if p.matchJoinOrderFixedKeywords() {
+		stmt.JoinOrderFixed = true
 	}
 
 	items, err := p.parseSelectItems()
@@ -1982,6 +2018,13 @@ func (p *parser) parseSelectCore() (*SelectStmt, error) {
 		}
 	}
 
+	if p.matchJoinOrderFixedKeywords() {
+		stmt.JoinOrderFixed = true
+	}
+	if !stmt.JoinOrderFixed && sqlRangeHasJoinOrderFixedHint(p.input, hintScanStart, p.prev().end) {
+		stmt.JoinOrderFixed = true
+	}
+
 	return stmt, nil
 }
 
@@ -2028,7 +2071,21 @@ func (p *parser) matchJoinType() (JoinType, bool, error) {
 		}
 		return JoinInner, true, nil
 	}
+	if p.matchKeyword("ASOF") {
+		p.matchKeyword("INNER")
+		if err := p.expectKeyword("JOIN"); err != nil {
+			return 0, false, err
+		}
+		return JoinAsof, true, nil
+	}
 	if p.matchKeyword("LEFT") {
+		if p.matchKeyword("ASOF") {
+			p.matchKeyword("OUTER")
+			if err := p.expectKeyword("JOIN"); err != nil {
+				return 0, false, err
+			}
+			return JoinLeftAsof, true, nil
+		}
 		p.matchKeyword("OUTER")
 		if err := p.expectKeyword("JOIN"); err != nil {
 			return 0, false, err
@@ -2207,9 +2264,12 @@ func (p *parser) parseFromAndJoinClauses() (*TableRef, []JoinClause, error) {
 				return nil, nil, err
 			}
 		}
+		if (jt == JoinAsof || jt == JoinLeftAsof) && onExpr == nil {
+			return nil, nil, fmt.Errorf("%w: ASOF JOIN requires an ON clause with a temporal inequality predicate", ErrSyntax)
+		}
 		joins = append(joins, JoinClause{
 			Type:        jt,
-			PinnedOrder: jt == JoinCross,
+			PinnedOrder: jt == JoinCross || jt == JoinAsof || jt == JoinLeftAsof,
 			Right:       right,
 			On:          onExpr,
 		})

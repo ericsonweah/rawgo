@@ -1,6 +1,6 @@
-# `github.com/ericsonweah/rawgo/primitives/nexosjs` — Native NexosJS Application & Rendering Primitive
+# `github.com/ericsonweah/rawgo/primitives/nexosjs` — Native NexosJS Application & Rendering Primitive (`v0.2.0`)
 
-`github.com/ericsonweah/rawgo/primitives/nexosjs` is the 100% zero-third-party-dependency native Go + Vanilla JS implementation of **NexosJS** (`v0.1.0-r1.49`, *"Reactive by default. Unified by design."*) for the RawGo ecosystem.
+`github.com/ericsonweah/rawgo/primitives/nexosjs` (`v0.2.0`) is the 100% zero-third-party-dependency native Go + Vanilla JS implementation of **NexosJS** (*"Reactive by default. Unified by design."*, R1.49 constitution + v0.2 resumable islands & view transitions) for the RawGo ecosystem.
 
 It operates both as a completely self-contained standalone Go primitive (`GOWORK=off GOPROXY=off CGO_ENABLED=0`) and as an integrated subsystem within [`github.com/ericsonweah/rawgo/mvc`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/mvc/nexos_mvc.go) and [`@rawgo/frontend/nexos`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/frontend/nexos/index.js).
 
@@ -27,6 +27,11 @@ It operates both as a completely self-contained standalone Go primitive (`GOWORK
 
 5. **Operations (`AggregateStudio`, `ManagementPlane`, `BoundedMetricsRegistry`) & Article XXI `ReleaseGate` ([`operations_and_release.go`](file:///Users/ericsonweah/sites/projects/GoLang/RawGo/primitives/nexosjs/operations_and_release.go))**:
    - Exposes 18 read-only Studio inspection areas with secret redaction, Prometheus metrics export, and Article XXI 11-gate release qualification.
+
+6. **Cryptographically Sealed Resumable Closure Snapshots, Selective Hydration Scheduler, & W3C View-Transition Patch Manifests (`v0.2.0`, `resumable_islands_and_transitions.go`)**:
+   - `ResumableSnapshotCodec` (`MarshalResumableSnapshot`, `VerifyAndUnmarshalResumableSnapshot`, `RenderResumableScriptTag`) HMAC-SHA256-seals per-island lexical state (`nxrs1.<kid>.<payload>.<mac>`) with `kid` rotation/revocation, TTL expiration, route-path binding, and recursive sensitive-field redaction so islands resume in $O(1)$ on first delegated browser event without eager hydration.
+   - `PlanSelectiveHydration` (`HydrationStrategy`: `eager`, `visible`, `idle`, `interaction`, `media`) computes deterministic priority-ordered island wake schedules with shared-module byte deduplication, `budgetJSBytes` non-critical demotion, and exact deferred JS byte savings.
+   - `BuildViewTransitionManifest` & `SanitizeViewTransitionName` emit W3C `document.startViewTransition` named-element CSS/JSON descriptors with `<custom-ident>` sanitization, DOM patch validation (blocking `on*` inline handlers & `javascript:` URLs), and `prefers-reduced-motion` accessibility fallback flags—paired with `@rawgo/frontend@1.12.0` (`frontend/nexos/resumable_transitions.js`).
 
 ## Standalone Verification
 

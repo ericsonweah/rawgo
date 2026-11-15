@@ -394,7 +394,7 @@ func normalizeRealCohesiveTransp(ctx CubicalContext, ivar string, line CubicalTe
 		innerTransp := CubicalTransp(ivar, *line.T1, phi, *u0.T1)
 		return CubicalNormalize(ctx, ShapeIntro(innerTransp)), true
 	}
-	return CubicalTerm{}, false
+	return normalizePushoutAndTorusTransp(ctx, ivar, line, phi, u0)
 }
 
 func tryLetBoxComonadicEta(ctx CubicalContext, xName string, boxed, body CubicalTerm) (CubicalTerm, bool) {
@@ -718,7 +718,7 @@ func normalizeRealCohesive(ctx CubicalContext, t CubicalTerm) CubicalTerm {
 		return ShapeElim(motive, shapeVal, t.Name, body)
 
 	default:
-		return t
+		return normalizePushoutAndTorus(ctx, t)
 	}
 }
 
@@ -743,7 +743,7 @@ func checkRealCohesiveIntro(ctx CubicalContext, term, wantNF CubicalTerm) (bool,
 		}
 		return true, CubicalCheck(ctx, *term.T1, *wantNF.T1)
 	}
-	return false, nil
+	return checkPushoutAndTorusIntro(ctx, term, wantNF)
 }
 
 func inferRealCohesive(ctx CubicalContext, term CubicalTerm) (CubicalTerm, error) {
@@ -939,7 +939,7 @@ func inferRealCohesive(ctx CubicalContext, term CubicalTerm) (CubicalTerm, error
 		}
 
 	default:
-		return CubicalTerm{}, ErrCubicalTypeMismatch
+		return inferPushoutAndTorus(ctx, term)
 	}
 }
 

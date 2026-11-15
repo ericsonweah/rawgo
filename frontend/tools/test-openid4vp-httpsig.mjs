@@ -139,7 +139,7 @@ function buildTestAuthData({ rpId = 'example.com', flags = 0x45, signCount = 7, 
   return concatU8(header, aaguid, credLen, credId, dummyCOSEKey);
 }
 
-assert.equal(RAWGO_FRONTEND_VERSION, '1.11.0', '@rawgo/frontend version must be 1.11.0');
+assert.equal(RAWGO_FRONTEND_VERSION, '1.12.0', '@rawgo/frontend version must be 1.12.0');
 
 // ============================================================================
 // 1. DCQL Evaluator (`evaluateDCQLQuery`)

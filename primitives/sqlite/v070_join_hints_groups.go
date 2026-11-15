@@ -1273,13 +1273,14 @@ func (e *Engine) buildJoinTableMetas(
 	metas := make([]*joinTableMeta, total)
 	bindings := make([]tableBinding, total)
 
+	orderFixed := stmt.JoinOrderFixed || e.JoinOrderFixed()
 	resolveOne := func(origIdx int, ref TableRef, jt JoinType, pinned bool, onExpr Expr) (*joinTableMeta, error) {
 		hint := indexHintSpec{indexedBy: ref.IndexedBy, notIndexed: ref.NotIndexed}
 		m := &joinTableMeta{
 			origIdx:     origIdx,
 			ref:         ref,
 			joinType:    jt,
-			pinnedOrder: pinned || jt == JoinCross,
+			pinnedOrder: pinned || jt == JoinCross || jt == JoinAsof || jt == JoinLeftAsof || (origIdx > 0 && orderFixed),
 			onExpr:      onExpr,
 			hint:        hint,
 		}
@@ -2621,8 +2622,8 @@ func (e *Engine) optimizeInnerJoinGroup(
 
 	const costTieEps = 1e-6
 
-	// Exact subset dynamic programming for k <= 8 inner-joined tables.
-	if k <= 8 {
+	// Exact bitmask dynamic programming (Selinger / DPccp) for k <= 10 inner-joined tables.
+	if k <= 10 {
 		numStates := 1 << k
 		dpCost := make([]float64, numStates)
 		dpRows := make([]float64, numStates)
@@ -2794,7 +2795,7 @@ func (e *Engine) planSelectJoinSegments(
 	// predicate referencing a nullable table into an earlier inner/outer probe improperly.
 	nullableSlots := make([]bool, total)
 	for i := 1; i < total; i++ {
-		if metas[i].joinType == JoinLeft {
+		if metas[i].joinType == JoinLeft || metas[i].joinType == JoinLeftAsof {
 			nullableSlots[i] = true
 		}
 	}
@@ -2805,6 +2806,11 @@ func (e *Engine) planSelectJoinSegments(
 		if seg.kind == segPinnedStep {
 			slot := seg.origSlots[0]
 			m := metas[slot]
+			if m.joinType == JoinAsof || m.joinType == JoinLeftAsof {
+				if _, err := e.parseAsofJoinSpec(ctx, m, slot, bindings, preBound); err != nil {
+					return nil, nil, err
+				}
+			}
 			// Validate explicit index hint on pinned step (e.g. LEFT JOIN tbl INDEXED BY idx).
 			if m.kind == jtRegularTable && m.hint.indexedBy != "" {
 				stepMask := make([]bool, total)
@@ -2817,7 +2823,7 @@ func (e *Engine) planSelectJoinSegments(
 						conjs = append(conjs, oc)
 					}
 				}
-				if m.joinType != JoinLeft {
+				if m.joinType != JoinLeft && m.joinType != JoinAsof && m.joinType != JoinLeftAsof {
 					for _, wc := range whereTagged {
 						if wc.info.tables[slot] && refsSubsetOf(wc.info.tables, stepMask) {
 							conjs = append(conjs, wc.expr)
@@ -3185,6 +3191,15 @@ func (e *Engine) execSelectFromAndJoins(
 					}
 				}
 				workingRows = joined
+				boundMask[slot] = true
+				continue
+			}
+
+			if m.joinType == JoinAsof || m.joinType == JoinLeftAsof {
+				workingRows, err = e.execAsofJoinPinnedStep(ctx, m, slot, total, bindings, boundMask, workingRows, params, cteScope)
+				if err != nil {
+					return nil, nil, err
+				}
 				boundMask[slot] = true
 				continue
 			}
@@ -3628,6 +3643,13 @@ func (e *Engine) explainSelectFromAndJoins(
 		if seg.kind == segPinnedStep {
 			slot := seg.origSlots[0]
 			m := metas[slot]
+			if m.joinType == JoinAsof || m.joinType == JoinLeftAsof {
+				if err := e.explainAsofJoinPinnedStep(ctx, b, parentID, m, slot, bindings, boundMask, params, cteScope); err != nil {
+					return err
+				}
+				boundMask[slot] = true
+				continue
+			}
 			nextMask := make([]bool, total)
 			copy(nextMask, boundMask)
 			nextMask[slot] = true

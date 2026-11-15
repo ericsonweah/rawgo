@@ -32,11 +32,19 @@ import {
   SSFReceiverClient,
 } from './auth/scim_ssf.js';
 import {
+  CompositePQJWTInspector,
+  PQDPoPClientHelper,
+} from './auth/pqc_hybrid.js';
+import {
+  ResumableIslandController,
+  ViewTransitionNavigator,
+} from './nexos/resumable_transitions.js';
+import {
   PeritextDoc,
   MoveTree,
 } from './crdt/index.js';
 
-export const RAWGO_FRONTEND_VERSION = '1.11.0';
+export const RAWGO_FRONTEND_VERSION = '1.12.0';
 export const FRONTEND_VERSION = RAWGO_FRONTEND_VERSION;
 
 export {
@@ -69,6 +77,10 @@ export {
   SCIMPatchBuilder,
   SCIMDirectoryClient,
   SSFReceiverClient,
+  CompositePQJWTInspector,
+  PQDPoPClientHelper,
+  ResumableIslandController,
+  ViewTransitionNavigator,
   PeritextDoc,
   MoveTree,
 };

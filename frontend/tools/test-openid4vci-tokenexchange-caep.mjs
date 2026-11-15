@@ -58,8 +58,8 @@ async function signCompactJWS(header, payload, privateKey, alg = 'ES256') {
   return `${input}.${bytesToBase64URL(new Uint8Array(sig))}`;
 }
 
-assert.equal(RAWGO_FRONTEND_VERSION, '1.11.0', '@rawgo/frontend RAWGO_FRONTEND_VERSION must be 1.11.0');
-assert.equal(FRONTEND_VERSION, '1.11.0', '@rawgo/frontend FRONTEND_VERSION must be 1.11.0');
+assert.equal(RAWGO_FRONTEND_VERSION, '1.12.0', '@rawgo/frontend RAWGO_FRONTEND_VERSION must be 1.12.0');
+assert.equal(FRONTEND_VERSION, '1.12.0', '@rawgo/frontend FRONTEND_VERSION must be 1.12.0');
 assert.equal(Auth.parseCredentialOffer, parseCredentialOffer);
 assert.equal(Auth.CAEPClientSessionGuard, CAEPClientSessionGuard);
 assert.equal(CREDENTIAL_FORMAT_SD_JWT_VC, 'dc+sd-jwt');
