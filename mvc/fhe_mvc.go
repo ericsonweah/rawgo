@@ -19,14 +19,39 @@ type FHEManager struct {
 	tallyKey *crypto.PaillierTallyKey
 }
 
+var (
+	cachedDevFHEKeyPair = sync.OnceValues(func() (*fhe.KeyPair, error) {
+		return fhe.GenerateKeyPair(512)
+	})
+	cachedDevPaillierTallyKey = sync.OnceValues(func() (*crypto.PaillierTallyKey, error) {
+		return crypto.GeneratePaillierTallyKey(512)
+	})
+)
+
 func (a *App) configureFHEIntegration() error {
-	kp, err := fhe.GenerateKeyPair(512)
-	if err != nil {
-		return err
-	}
-	tk, err := crypto.GeneratePaillierTallyKey(512)
-	if err != nil {
-		return err
+	var (
+		kp  *fhe.KeyPair
+		tk  *crypto.PaillierTallyKey
+		err error
+	)
+	if a.Config != nil && a.Config.String("APP_ENV", "") == "production" {
+		kp, err = fhe.GenerateKeyPair(512)
+		if err != nil {
+			return err
+		}
+		tk, err = crypto.GeneratePaillierTallyKey(512)
+		if err != nil {
+			return err
+		}
+	} else {
+		kp, err = cachedDevFHEKeyPair()
+		if err != nil {
+			return err
+		}
+		tk, err = cachedDevPaillierTallyKey()
+		if err != nil {
+			return err
+		}
 	}
 	mgr := &FHEManager{
 		app:      a,

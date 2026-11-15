@@ -22,7 +22,7 @@ func TestMVCDurableRaftAndStreamsRestartAndGracefulDrainProbes(t *testing.T) {
 	}
 	wantVers := map[string]string{
 		"observe": "v0.2.0",
-		"raft":    "v0.2.0",
+		"raft":    "v0.3.0",
 		"stream":  "v0.2.0",
 	}
 	for _, p := range prims {

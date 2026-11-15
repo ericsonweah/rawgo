@@ -48,11 +48,15 @@ func (m *SPHManager) Status() map[string]any {
 	}
 }
 
+var cachedInitialSPHDamBreak = sync.OnceValues(func() (sim.SPHDamBreakReport, error) {
+	return sim.SimulateDamBreakSPH2D(4, 4, 0.05, 1.0, 1.0, 0.0005, 25)
+})
+
 func (a *App) configureSPHIntegration() error {
 	if a.SPH == nil {
 		a.SPH = newSPHManager()
 	}
-	if sRep, err := sim.SimulateDamBreakSPH2D(4, 4, 0.05, 1.0, 1.0, 0.0005, 25); err == nil {
+	if sRep, err := cachedInitialSPHDamBreak(); err == nil {
 		a.SPH.lastSim = sRep
 	}
 	a.Router.Post("/api/sph/simulate", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

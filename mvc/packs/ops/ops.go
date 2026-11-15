@@ -71,6 +71,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "bft", ModulePath: "github.com/ericsonweah/rawgo/primitives/bft", Version: "v0.2.0"},
 		{Name: "control", ModulePath: "github.com/ericsonweah/rawgo/primitives/control", Version: "v0.3.0"},
 		{Name: "mehrotra", ModulePath: "github.com/ericsonweah/rawgo/primitives/mehrotra", Version: "v0.4.0"},
+		{Name: "raft", ModulePath: "github.com/ericsonweah/rawgo/primitives/raft", Version: "v0.3.0"},
+		{Name: "wasm", ModulePath: "github.com/ericsonweah/rawgo/primitives/wasm", Version: "v0.2.0"},
+		{Name: "wasi", ModulePath: "github.com/ericsonweah/rawgo/primitives/wasi", Version: "v0.2.0"},
 	}
 }
 
@@ -302,6 +305,37 @@ func (p *Pack) Attach(app *core.App) error {
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, rep)
 	}))
+
+	app.RegisterOperation("ops.runtime.wasm_raft_guard", func(ctx context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req WasmWASIRaftGuardRequest
+		if len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+		}
+		return VerifyDeterministicWasmPluginAndRaftReadIndex(ctx, req)
+	})
+	wasmRaftHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req WasmWASIRaftGuardRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		rep, gErr := VerifyDeterministicWasmPluginAndRaftReadIndex(r.Context(), req)
+		if gErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": gErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ops/wasm-raft-guard", wasmRaftHandler)
+	app.Router.Handle(http.MethodPost, "/api/ops/wasm-raft-guard", wasmRaftHandler)
 	return nil
 }
 

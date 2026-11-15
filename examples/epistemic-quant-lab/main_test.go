@@ -408,6 +408,43 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 		t.Fatalf("standalone <-> MVC v1.4.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s140Rep, m140Rep)
 	}
 
+	// 5c. Execute v1.5.0 Frontier Wave V & Grand Unification Suite (Real-Cohesive HoTT + PDEL + Nelson-Oppen SMT +
+	//     3D Tetrahedral DEC + Log-ODE RDE / Rough Bergomi + Basel III FRTB-SBM + GKR & P-256 Solvency ZKP)
+	//     on BOTH standalone and MVC and assert bit-exact parity!
+	v150Payload := standalone.FrontierV150Request{
+		RunID:                  "v150-parity-777",
+		Currency:               "USD",
+		PortfolioNotionalMinor: 5_000_000,
+		HurstExponent:          0.15,
+	}
+	s150Resp, s150Body := postJSON(t, standURL, "/api/lab/frontier-v150", v150Payload)
+	m150Resp, m150Body := postJSON(t, mvcURL, "/api/lab/frontier-v150", v150Payload)
+	if s150Resp.StatusCode != http.StatusOK || m150Resp.StatusCode != http.StatusOK {
+		t.Fatalf("frontier-v150 HTTP failed: standalone=%d (%s) mvc=%d (%s)",
+			s150Resp.StatusCode, string(s150Body), m150Resp.StatusCode, string(m150Body))
+	}
+	var s150Rep, m150Rep standalone.FrontierV150Report
+	if err := json.Unmarshal(s150Body, &s150Rep); err != nil {
+		t.Fatalf("unmarshal standalone v150: %v", err)
+	}
+	if err := json.Unmarshal(m150Body, &m150Rep); err != nil {
+		t.Fatalf("unmarshal mvc v150: %v", err)
+	}
+	if !s150Rep.AllTracksCertifiedOK ||
+		!s150Rep.RealCohesiveAllChecksPassed || !s150Rep.RealCohesiveNoRetractionSepOK ||
+		!s150Rep.PDELAllChecksPassed || !s150Rep.NelsonOppenUFLRACertifiedOK || !s150Rep.McCarthyArrayUFLRACertifiedOK ||
+		!s150Rep.DEC3DCavityMaxwellCertifiedOK || s150Rep.DEC3DCavityBetti2 != 1 || !s150Rep.DEC3DCubeCertifiedOK ||
+		!s150Rep.RDEPureLevyAreaCertifiedOK || !s150Rep.RoughBergomiDownwardSkewedOK ||
+		s150Rep.FRTBTotalCapitalMinor <= 0 || !s150Rep.GKRCircuitVerifiedOK ||
+		!s150Rep.SolvencyProofVerifiedOK || !s150Rep.SolvencyCustomerInclusionOK || !s150Rep.LedgerConservationVerifiedOK {
+		t.Fatalf("v1.5.0 frontier check failed: %+v", s150Rep)
+	}
+	s150Rep.Mode = ""
+	m150Rep.Mode = ""
+	if !reflect.DeepEqual(s150Rep, m150Rep) {
+		t.Fatalf("standalone <-> MVC v1.5.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s150Rep, m150Rep)
+	}
+
 	// 6. Verify Interactive Visual Observatory (/lab/observatory & /api/lab/observatory-snapshot)
 	//    on BOTH standalone and MVC plus 100/100 WCAG 2.2 AA live.AuditComponentHTML score!
 	for _, tc := range []struct {
@@ -431,8 +468,9 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 			t.Fatalf("%s unmarshal ObservatorySnapshot: %v", tc.mode, err)
 		}
 		if !snap.FrontierV130.AllTracksCertifiedOK || !snap.FrontierV140.AllTracksCertifiedOK ||
+			!snap.FrontierV150.AllTracksCertifiedOK ||
 			len(snap.FXEdges) != 6 || len(snap.IsaacsGrid) == 0 || len(snap.MFGXGrid) == 0 {
-			t.Fatalf("%s incomplete ObservatorySnapshot: v130=%+v v140=%+v", tc.mode, snap.FrontierV130, snap.FrontierV140)
+			t.Fatalf("%s incomplete ObservatorySnapshot: v130=%+v v140=%+v v150=%+v", tc.mode, snap.FrontierV130, snap.FrontierV140, snap.FrontierV150)
 		}
 
 		obsResp, err := http.Get(tc.url + "/lab/observatory")
@@ -455,6 +493,9 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 			"svg-sheaf-del",
 			`id="canvas-jko-koopman-lasserre"`,
 			"obs-v140-bigint-conservation",
+			"svg-pdel-dec3d",
+			`id="canvas-rde-bergomi-frtb"`,
+			"obs-v150-bigint-conservation",
 			"BigInt(consEl.dataset.seed)",
 		} {
 			if !strings.Contains(obsHTML, marker) {

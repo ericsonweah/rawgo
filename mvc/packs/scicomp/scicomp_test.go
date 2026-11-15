@@ -227,4 +227,23 @@ func TestSciCompPackNUTSAdjointLyapunovGPAndCPUBudget(t *testing.T) {
 	if overloadErr == nil {
 		t.Fatal("expected ErrCPUExecutionOverloaded when CPU slot saturated with queuing disabled")
 	}
+
+	// 6. Verify 3D DEC hollow cavity shell (beta_2 == 1) + Lyons RDE pure Levy area + fBM & Rough Bergomi over HTTP
+	dec3DResp, err := postJSON("/api/scicomp/dec3d-rde", []byte(`{"shell_subdivisions":3,"hurst":0.14}`))
+	if err != nil {
+		t.Fatalf("POST /api/scicomp/dec3d-rde: %v", err)
+	}
+	var dec3DRes scicomp.DEC3DRoughSDEResult
+	if err := json.NewDecoder(dec3DResp.Body).Decode(&dec3DRes); err != nil {
+		dec3DResp.Body.Close()
+		t.Fatalf("decode DEC3DRoughSDEResult: %v", err)
+	}
+	dec3DResp.Body.Close()
+	if dec3DResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/scicomp/dec3d-rde status = %d", dec3DResp.StatusCode)
+	}
+	if !dec3DRes.AllCertified || dec3DRes.Betti2 != 1 || !dec3DRes.Hodge2FormCertified ||
+		!dec3DRes.RDEPureLevyArea.Certified || dec3DRes.RoughBergomi.ATMSkew >= 0 {
+		t.Fatalf("unexpected DEC3D + RDE + Rough Bergomi result: %+v", dec3DRes)
+	}
 }

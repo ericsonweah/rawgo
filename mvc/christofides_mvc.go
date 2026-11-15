@@ -17,8 +17,13 @@ type ChristofidesManager struct {
 	lastGeoTour geo.GeoChristofidesTourReport
 }
 
-func (a *App) configureChristofidesIntegration() error {
-	mgr := &ChristofidesManager{}
+type initialChristofidesSeed struct {
+	res    christofides.TSPResult
+	geoRep geo.GeoChristofidesTourReport
+	hasGeo bool
+}
+
+var cachedInitialChristofidesSeed = sync.OnceValues(func() (initialChristofidesSeed, error) {
 	res, err := christofides.SolveMetricTSP(christofides.TSPRequest{
 		Points: []christofides.Point2D{
 			{X: 0, Y: 0},
@@ -33,11 +38,10 @@ func (a *App) configureChristofidesIntegration() error {
 		HeldKarpSteps: 60,
 	})
 	if err != nil {
-		return err
+		return initialChristofidesSeed{}, err
 	}
-	mgr.lastResult = res
-	mgr.solves = 1
-	if gRep, err := geo.OptimizeWaypointTourChristofides([]geo.GeoWaypoint2D{
+	out := initialChristofidesSeed{res: res}
+	if gRep, gErr := geo.OptimizeWaypointTourChristofides([]geo.GeoWaypoint2D{
 		{ID: "wp-0", X: 0, Y: 0},
 		{ID: "wp-1", X: 2, Y: 0},
 		{ID: "wp-2", X: 4, Y: 0},
@@ -46,8 +50,23 @@ func (a *App) configureChristofidesIntegration() error {
 		{ID: "wp-5", X: 2, Y: 4},
 		{ID: "wp-6", X: 0, Y: 4},
 		{ID: "wp-7", X: 0, Y: 2},
-	}); err == nil {
-		mgr.lastGeoTour = gRep
+	}); gErr == nil {
+		out.geoRep = gRep
+		out.hasGeo = true
+	}
+	return out, nil
+})
+
+func (a *App) configureChristofidesIntegration() error {
+	mgr := &ChristofidesManager{}
+	seed, err := cachedInitialChristofidesSeed()
+	if err != nil {
+		return err
+	}
+	mgr.lastResult = seed.res
+	mgr.solves = 1
+	if seed.hasGeo {
+		mgr.lastGeoTour = seed.geoRep
 	}
 	a.Christofides = mgr
 

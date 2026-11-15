@@ -17,20 +17,39 @@ type BEMManager struct {
 	lastSpatial spatial.SpatialBEMLaplaceReport
 }
 
-func (a *App) configureBEMIntegration() error {
-	mgr := &BEMManager{}
+type initialBEMSeed struct {
+	res     bem.BEMResult
+	spatial spatial.SpatialBEMLaplaceReport
+	hasSpat bool
+}
+
+var cachedInitialBEMSeed = sync.OnceValues(func() (initialBEMSeed, error) {
 	res, err := bem.SolveLaplaceBEM2D(bem.BEMRequest{
 		CirclePanels:       36,
 		Radius:             1.0,
 		VerifyManufactured: true,
 	})
 	if err != nil {
+		return initialBEMSeed{}, err
+	}
+	out := initialBEMSeed{res: res}
+	if sRep, sErr := spatial.SolveSpatialLaplaceBEM2D(36, 1.0); sErr == nil {
+		out.spatial = sRep
+		out.hasSpat = true
+	}
+	return out, nil
+})
+
+func (a *App) configureBEMIntegration() error {
+	mgr := &BEMManager{}
+	seed, err := cachedInitialBEMSeed()
+	if err != nil {
 		return err
 	}
-	mgr.lastResult = res
+	mgr.lastResult = seed.res
 	mgr.solves = 1
-	if sRep, err := spatial.SolveSpatialLaplaceBEM2D(36, 1.0); err == nil {
-		mgr.lastSpatial = sRep
+	if seed.hasSpat {
+		mgr.lastSpatial = seed.spatial
 	}
 	a.BEM = mgr
 

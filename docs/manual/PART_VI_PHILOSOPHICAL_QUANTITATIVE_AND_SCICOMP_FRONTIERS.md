@@ -1,28 +1,28 @@
-# Part VI — Formal Philosophy, Epistemic/Univalent AI, Regulated Quant Risk, Linear Sagas & Differentiable SciComp
+# Part VI — Formal Philosophy, Real-Cohesive HoTT, Nelson–Oppen SMT, Rough-Path Quant, 3D DEC & Differentiable SciComp
 
-[← Part V: Zero-Trust Identity, Treasury & RawX Ops](PART_V_ZERO_TRUST_IDENTITY_TREASURY_AND_RAWX_OPS.md) | [Back to Documentation Portal (`INDEX.md`) →](INDEX.md)
+[← Part V: Zero-Trust Identity, ZK Solvency, Treasury & RawX Ops](PART_V_ZERO_TRUST_IDENTITY_TREASURY_AND_RAWX_OPS.md) | [Back to Documentation Portal (`INDEX.md`) →](INDEX.md)
 
-Autonomous AI tool execution, algorithmic quantitative trading, distributed financial clearing, and physical simulation fail catastrophically when built on unverified heuristics or floating-point ledger mutations. Part VI documents RawGo's **Frontier Waves I–IV (`mvc/v1.0.0` → `mvc/v1.4.0`)**: a cohesive suite of pure-Go (`CGO_ENABLED=0`) mathematical, logical, topological, control-theoretic, and differentiable primitives integrated across `mvc/packs/{ai,commerce,ops,scicomp}` and demonstrated end-to-end in [`examples/epistemic-quant-lab`](../../examples/epistemic-quant-lab).
+Autonomous AI tool execution, algorithmic quantitative trading, distributed financial clearing, and physical simulation fail catastrophically when built on unverified heuristics or floating-point ledger mutations. Part VI documents RawGo's **Frontier Waves I–V (`mvc/v1.0.0` → `mvc/v1.5.0`)**: a cohesive suite of pure-Go (`CGO_ENABLED=0`) mathematical, logical, topological, rough-analytic, control-theoretic, and differentiable primitives integrated across `mvc/packs/{ai,commerce,ops,scicomp}` and demonstrated end-to-end in [`examples/epistemic-quant-lab`](../../examples/epistemic-quant-lab).
 
 ```mermaid
 flowchart TD
-    subgraph LogicPillar["1. Constructive, Cohesive Univalent & Dynamic Epistemic AI Guardrails"]
-        Gentzen["gentzen v0.5.0: MLTT + CCHM Cubical + Univalence (Glue/ua/S^1) + Crisp-Cohesive Modal HoTT (Box/Dia)"]
+    subgraph LogicPillar["1. Constructive, Real-Cohesive Univalent & Probabilistic Epistemic AI Guardrails"]
+        Gentzen["gentzen v0.6.0: MLTT + CCHM Cubical + Univalence (Glue/ua/S^1) + Crisp-Cohesive + Real-Cohesive Triple (Shape ⊣ Flat ⊣ Sharp)"]
         EGraph["egraph v0.2.0: SMC, Compact-Closed Zorro & Frobenius String Diagrams"]
-        Epistemic["kripke v0.4.0 (KD, S5, Artemov LP/Gettier + DEL PAL/BMS Product Update/Bisimulation) + belief v0.2.0 + causal v0.2.0"]
-        SMT["smt v0.2.0: Exact big.Rat QF_LRA Farkas & QF_LIA Gomory CEGAR Gate"]
+        Epistemic["kripke v0.5.0 (KD, S5, Artemov LP/Gettier, DEL/BMS + Kooi-van Benthem PDEL) + belief v0.2.0 + causal v0.2.0"]
+        SMT["smt v0.3.0: Exact big.Rat QF_LRA/QF_LIA + Bidirectional Nelson-Oppen QF_UFLRA + McCarthy Arrays QF_AUFLRA"]
     end
 
-    subgraph QuantPillar["2. Continuous-Time, Sheaf-Topological & Moment-SOS Quant Finance"]
-        Stoch["sde v0.3.0: Heston COS, Lasry-Lions Mean-Field Games & Chen Rough-Path Signatures"]
+    subgraph QuantPillar["2. Rough-Volatility, 3D DEC Hodge, Sheaf-Topological & Moment-SOS Quant Finance"]
+        Stoch["sde v0.4.0: Heston COS, Lasry-Lions MFG, Chen Signatures, Lyons-Davie/Log-ODE RDEs & Rough Bergomi"]
         Convex["mehrotra v0.4.0: Wasserstein DRO-CVaR, Primal-Dual SDP/SOS & Lasserre Moment-SOS Global Hierarchies"]
         Transport["ot v0.2.0 + sinkhorn v0.3.0 (Debiased Barycenters & JKO W_2 Flows) + tda v0.3.0 (H_0..H_2 & Cellular Sheaves) + infogeo v0.2.0"]
-        DEC["fem v0.2.0: P1/DG/Spectral + DEC Simplicial Hodge Arbitrage Decomposition"]
+        DEC["fem v0.3.0: P1/DG/Spectral + 2D & 3D Tetrahedral DEC Maxwell Hodge & Cross-Tenor Arbitrage Cube"]
     end
 
-    subgraph Bridge["Exact Monetary & Linear Saga Boundary"]
+    subgraph Bridge["Exact Monetary, ZK Solvency & Linear Saga Boundary"]
         RatBridge["mvc/packs/commerce: Conservative Ceiling big.Rat -> int64 Holds & 0-ULP Execution Slicing"]
-        LinearSaga["sessiontype v0.2.0 (Girard ILL + MPST) + workflow v0.2.0 (StatusQuarantined) + mtl v0.2.0"]
+        LinearSaga["sessiontype v0.2.0 (Girard ILL + MPST) + workflow v0.2.0 (StatusQuarantined) + mtl v0.2.0 + zkp v0.2.0 (GKR/Solvency)"]
         Consensus["pdr v0.2.0 (IC3/PDR + k-Induction) + bft v0.2.0 (HotStuff Safety & Slash Forensics)"]
     end
 
@@ -42,13 +42,13 @@ flowchart TD
 
 ## 6.1 Constructive MLTT, Univalent Cubical HoTT, String-Diagram E-Graphs & Heyting Lattices
 
-### `primitives/gentzen` (`v0.4.0`): MLTT, CCHM Cubical, Voevodsky Univalence (`Glue`/`ua`) & Circle $S^1$
-`primitives/gentzen` provides a small-trusted-core bidirectional kernel (`Infer` / `Check` + Normalization-by-Evaluation `NbE`) spanning three constructive layers:
+### `primitives/gentzen` (`v0.6.0`): MLTT, CCHM Cubical, Univalence (`Glue`/`ua`), Circle $S^1$ & Cohesive Modalities
+`primitives/gentzen` provides a small-trusted-core bidirectional kernel (`Infer` / `Check` + Normalization-by-Evaluation `NbE`) spanning five constructive layers:
 1. **Intensional Martin-Löf Dependent Type Theory (`MLTT`)**: Dependent products $\Pi(x:A).B(x)$, dependent pairs $\Sigma(x:A).B(x)$, intensional identity $\text{Id}_A(x,y)$ (`refl` + Paulin-Mohring `J`), coproducts $A+B$, $\bot/\top/\mathbb{N}$ (`natRec`), and cumulative Russell-paradox-free universes $\mathcal{U}_0 : \mathcal{U}_1 : \mathcal{U}_2$ (`169.8 µs/op`).
-2. **CCHM De Morgan Cubical Type Theory**: Free De Morgan interval algebra $\mathbb{I}$ (`0`, `1`, $1-r$, $r \wedge s$, $r \vee s$) normalized via canonical antichain DNF preserving non-Boolean $i \wedge (1-i) \neq 0$, dependent path types `PathP(i.A, a_0, a_1)`, computational function extensionality (`CubicalFunExt`), strict involutive symmetry $\text{sym}(\text{sym}(p)) \equiv p$, 1-line singleton contractibility $p @ (i \wedge j)$, generalized `Transp`, and Kan open-box composition `CompPath` (`800.4 µs/op`).
+2. **CCHM De Morgan Cubical Type Theory (`v0.3.0`)**: Free De Morgan interval algebra $\mathbb{I}$ (`0`, `1`, $1-r$, $r \wedge s$, $r \vee s$) normalized via canonical antichain DNF preserving non-Boolean $i \wedge (1-i) \neq 0$, dependent path types `PathP(i.A, a_0, a_1)`, computational function extensionality (`CubicalFunExt`), strict involutive symmetry $\text{sym}(\text{sym}(p)) \equiv p$, 1-line singleton contractibility $p @ (i \wedge j)$, generalized `Transp`, and Kan open-box composition `CompPath` (`800.4 µs/op`).
 3. **Computational Univalence (`Glue` / `ua`) & Higher Inductive Circle $S^1$ (`v0.4.0`)**:
-   - Implements Voevodsky's `Glue` types and equivalence-to-path constructor $\text{ua}(e) : \text{Path}_{\mathcal{U}_0}(A, B)$ so transporting along $\text{ua}(e)$ computes directly by applying the underlying equivalence $e.f(a)$ (`transp (i. ua(notEquiv) @ i) 0 true` $\leadsto$ `false` **without stuck axioms**!).
-   - Adds the Higher Inductive Circle $S^1$ (`base : S^1`, 1-dimensional path constructor `loop : Path_{S^1}(base, base)`) and helix family $\text{Helix} : S^1 \to \mathcal{U}_0$ mapping $\text{base} \mapsto \mathbb{Z}$ and $\text{loop} \mapsto \text{ua}(\text{succ}\mathbb{Z})$, computing winding numbers $\pi_1(S^1) \cong \mathbb{Z}$ purely by reduction.
+   - Implements Voevodsky's `Glue` types and equivalence-to-path constructor $\text{ua}(e) : \text{Path}_{\mathcal{U}_0}(A, B)$ so transporting along $\text{ua}(e)$ computes directly by applying $e.f(a)$ (`transp (i. ua(notEquiv) @ i) 0 true` $\leadsto$ `false` **without stuck axioms**!), plus Circle $S^1$ (`base`, `loop`) computing winding numbers $\pi_1(S^1) \cong \mathbb{Z}$ purely by reduction (`33.25 ms/op`).
+4. **Crisp-Cohesive (`v0.5.0`) & Real-Cohesive Adjoint Triple ($\Pi_{\text{shape}} \dashv \flat \dashv \sharp$, `v0.6.0`)**: Detailed in Sections 6.7 and 6.8 below.
 
 ### `primitives/egraph` (`v0.2.0`) & `primitives/lattice` (`v0.2.0`)
 - **Typed Categorical String Diagrams (`egraph` `v0.2.0`)**: Enforces $(\text{Dom} \to \text{Cod})$ boundary-signature preservation across Symmetric Monoidal Categories (`seq`, `tensor`, `braid`), Compact-Closed dual wires (`cup`, `cap` Zorro Yank/Snake wire straightening), and Special Commutative Frobenius Algebras (spider fusion), emitting step-verified `EquationalProofCertificate` chains (`3.02 ms/op`).
@@ -56,104 +56,118 @@ flowchart TD
 
 ---
 
-## 6.2 Formal Epistemology, Artemov `LP` Justification Logic, Gettier Separation & CEGAR AI Gates
+## 6.2 Formal Epistemology, Artemov `LP`, Nelson–Oppen `QF_UFLRA` & McCarthy Array SMT Gates
 
 Autonomous agents wired via `mvc/packs/ai` never execute high-impact tool calls on raw LLM token probabilities alone:
 
-1. **Modal Deontic `KD`, Epistemic `S5`, Artemov `LP` Justification Logic & Gettier Countermodels (`primitives/kripke` `v0.3.0`)**:
-   - Checks Standard Deontic Logic `KD` (**Chisholm's Contrary-to-Duty Paradox** without normative explosion) and Multi-Agent `S5` **Public Announcement Logic** (`Muddy Children` epistemic convergence).
-   - Implements **Artemov's Logic of Proofs (`LP`)** with explicit proof polynomials ($t : F$, application $s \cdot t : B$ from $s : (A \to B)$ and $t : A$, choice $s + t$, and proof-checker verification $!t : (t : F)$), realizing Gödel–McKinsey–Tarski `S4` constructively and solving the logical omniscience problem.
-   - Synthesizes and verifies **Gettier Epistemic Countermodels** separating *Justified True Belief* ($B_a \varphi \wedge (t : \varphi) \wedge \varphi$ holding at actual world $w_0$ via fallible evidence) from genuine infallible *Knowledge* ($\neg K_a \varphi$ due to epistemic accessibility to an indistinguishable $t$-consistent world $w_1$ where $\neg \varphi$), preventing AI agents from treating justified-by-lucky-coincidence RAG hits as certified knowledge.
+1. **Modal Deontic `KD`, Epistemic `S5`, Artemov `LP` Justification Logic & Gettier Countermodels (`primitives/kripke` `v0.3.0`–`v0.5.0`)**:
+   - Checks Standard Deontic Logic `KD` (**Chisholm's Contrary-to-Duty Paradox** without normative explosion), Multi-Agent `S5` **Public Announcement Logic**, **Artemov's Logic of Proofs (`LP`)** (`t : F` proof polynomials solving logical omniscience), **Gettier Stopped-Clock Countermodels** separating *Justified True Belief* from infallible *Knowledge*, **Baltag–Moss–Solecki `DEL`** (Section 6.7), and **Kooi–van Benthem Probabilistic DEL (`PDEL`)** (Section 6.8).
 2. **Grove-Sphere AGM 8-Postulate Belief Revision (`primitives/belief` `v0.2.0`) & Pearl Rung-3 Counterfactuals (`primitives/causal` `v0.2.0`)**:
-   - `SynthesizeConflictAwareAGMRAG` resolves contradictory policy corpora according to epistemic entrenchment while machine-verifying all 8 Alchourrón–Gärdenfors–Makinson (`K*1`–`K*8`) postulates, paired with twin-network **Abduction–Action–Prediction** structural counterfactuals $P(Y_{do(X=x)} \mid E=e)$.
-3. **Exact `math/big.Rat` Farkas / Gomory CEGAR Proof-Gate (`primitives/smt` `v0.2.0`)**:
-   - `EvaluateProofGuard` and `ProofGuardedMCPMiddleware` intercept proposed AI/MCP tool arguments (`treasury.allocate`) over `QF_LRA` / `QF_LIA` constraints and `KD` deontic norms. Violating proposals are blocked **before side effects** and return an exact machine-checked **Farkas dual infeasibility certificate** ($y^\top A = 0, y^\top b < 0, y \ge 0$) plus minimal deontic conflict witness so the agent deductively repairs its arguments on the next turn.
+   - `SynthesizeConflictAwareAGMRAG` resolves contradictory policy corpora while machine-verifying all 8 AGM (`K*1`–`K*8`) postulates, paired with twin-network **Abduction–Action–Prediction** counterfactuals $P(Y_{do(X=x)} \mid E=e)$.
+3. **Exact `big.Rat` Farkas, Bidirectional Nelson–Oppen `QF_UFLRA` & McCarthy Extensional Arrays (`primitives/smt` `v0.3.0`)**:
+   - **Linear CEGAR Gates (`v0.2.0`)**: `SolveLRA` (`21.6 µs/op`) and `SolveLIA` (`98.2 µs/op`) intercept proposed AI/MCP tool calls (`EvaluateProofGuard`, `ProofGuardedMCPMiddleware`), blocking policy violations before side effects with machine-checked **Farkas dual infeasibility certificates** ($y^\top A = 0, y^\top b < 0, y \ge 0$).
+   - **Bidirectional Nelson–Oppen `QF_UFLRA` & Extensional Arrays `QF_AUFLRA` (`v0.3.0` — `23,195,643 ns/op`, `23,543,088 B/op`, `525,421 allocs/op`)**:
+     - `SolveUFLRA` performs Oppen variable purification across arbitrarily nested linear arithmetic and uninterpreted function terms, discovers implied interface equalities $u = v$ via dual Farkas refutations of $u - v > 0$ and $v - u > 0$, propagates `EUF ⇄ LRA` congruence equalities to fixed point, and emits either a collision-free `(RatModel, FuncInterpretation)` checked by `VerifyUFLRAModel` or a step-checked `UFLRAUnsatCertificate` verified by `VerifyUFLRAUnsatCertificate`.
+     - `SolveArrayUFLRA` (`Select`, `Store`, `VerifyArrayUFLRAModel`, `VerifyArrayUFLRAUnsatCertificate`) lazily instantiates McCarthy's Read-Over-Write and Array Extensionality axioms to prove multi-account ledger map-update conservation and non-interference invariants.
 
 ```go
-// Intercept an autonomous MCP/AI tool call with exact Farkas + KD Deontic CEGAR verification
-verdict, err := aipack.EvaluateProofGuard("treasury.allocate", policy, map[string]any{
-	"amount_minor": 85000, // 85000 + 30000 existing exposure = 115000 > 100000 cap!
-	"approval":     "none",
+// Verify a multi-account ledger transfer invariant over McCarthy Arrays + Uninterpreted Fees (QF_AUFLRA)
+// bal1 = store(store(bal0, src, select(bal0, src) - amt - fee(amt)), dst, select(bal0, dst) + amt)
+res, err := smt.SolveArrayUFLRA([]smt.UFLRAConstraint{
+	smt.UGt(smt.UVar("amt"), smt.UInt(0)),
+	smt.UGe(smt.UApp("fee", smt.UVar("amt")), smt.UInt(0)),
+	smt.UNeq(smt.UVar("src"), smt.UVar("dst")),
+	smt.UEq(smt.UVar("bal1"), smt.Store(
+		smt.Store(smt.UVar("bal0"), smt.UVar("src"),
+			smt.USub(smt.USub(smt.Select(smt.UVar("bal0"), smt.UVar("src")), smt.UVar("amt")), smt.UApp("fee", smt.UVar("amt")))),
+		smt.UVar("dst"),
+		smt.UAdd(smt.Select(smt.UVar("bal0"), smt.UVar("dst")), smt.UVar("amt")),
+	)),
+	// Assert conservation violation (select(bal1,src)+select(bal1,dst)+fee(amt) != select(bal0,src)+select(bal0,dst)):
+	smt.UNeq(
+		smt.UAdd(smt.Select(smt.UVar("bal1"), smt.UVar("src")), smt.Select(smt.UVar("bal1"), smt.UVar("dst")), smt.UApp("fee", smt.UVar("amt"))),
+		smt.UAdd(smt.Select(smt.UVar("bal0"), smt.UVar("src")), smt.Select(smt.UVar("bal0"), smt.UVar("dst"))),
+	),
 })
-// verdict.Allowed == false
-// verdict.FarkasCertificate.Verified == true (exact math/big.Rat contradiction witness)
-// verdict.DeonticConflict != nil (missing prerequisite "approval:dual_officer")
+// res.Sat == false && smt.VerifyArrayUFLRAUnsatCertificate(res.UnsatCertificate) == nil!
+_ = err
 ```
 
 ---
 
-## 6.3 Continuous-Time Quant, Mean-Field Games, Rough Signatures, SDP/SOS, OT/TDA & DEC Hodge
+## 6.3 Continuous-Time & Rough-Path Quant, Moment–SOS, OT/Sheaves & 2D/3D DEC Hodge
 
 | Primitive & Version | Mathematical Engines & Quantitative Capabilities |
 | :--- | :--- |
-| **`primitives/sde` (`v0.3.0`)** | Fang–Oosterlee **Heston Fourier-Cosine (`COS`)**, Andersen QE, Merton jump-diffusion, Longstaff–Schwartz American LSM, coupled forward Fokker–Planck / backward HJB **Lasry–Lions Mean-Field Games (`MFG`)** crowd execution Nash equilibria, and **Chen Iterated-Integral Rough-Path Signatures** $\text{Sig}^{(N)}(X) \in T^{(N)}(\mathbb{R}^d)$ satisfying shuffle-product universality $\langle \ell_1, S(X) \rangle \langle \ell_2, S(X) \rangle = \langle \ell_1 \shuffle \ell_2, S(X) \rangle$. |
-| **`primitives/mehrotra` (`v0.3.0`)** | Esfahani–Kuhn **Type-1 Wasserstein DRO-CVaR** LP, Markowitz QP, Almgren–Chriss execution, **Primal-Dual Semidefinite Programming (`SDP`)** over the positive semidefinite cone $\mathbb{S}_+^n$ ($X, S \succeq 0$, trace duality gap $< 10^{-8}$), and **Sum-of-Squares (`SOS`) Positivstellensatz** non-negativity certificates $p(x) = z(x)^\top Q z(x)$ ($Q \succeq 0$) guaranteeing arbitrage-free volatility polynomials globally. |
-| **`primitives/ot` (`v0.2.0`) & `primitives/sinkhorn` (`v0.2.0`)** | Exact $\varepsilon=0$ Bipartite Network-Simplex Kantorovich OT (`1.62 µs/op`, zero duality gap), McCann geodesics, Sliced Wasserstein (`SWD`), Chizat–Peyré KL-Unbalanced OT, Feydy Debiased Sinkhorn Divergence $S_\varepsilon(a,a)=0$, and underflow-free pure log-domain (`logsumexp`) $W_2$ Frechet barycenters (`1.42 ms/op`). |
-| **`primitives/tda` (`v0.2.0`) & `primitives/infogeo` (`v0.2.0`)** | Vietoris–Rips 3-simplex simplicial homology **$H_0, H_1, H_2$** (enclosed $\mathbb{S}^2$ voids + Euler–Poincaré $\chi$), exact Hopcroft–Karp `BottleneckDistance` $d_B$ & Hungarian `DiagramWassersteinDistance` $W_p$ (`41.1 µs/op`), Bubenik Persistence Landscapes, and SPD Fisher–Rao geodesics $\Sigma_1 \#_t \Sigma_2$ + Amari Legendre duality (`4.94 µs/op`). |
-| **`primitives/fem` (`v0.2.0`)** | 2D P1 Lagrange FEM, Nodal Discontinuous Galerkin (DG), Chebyshev Spectral + **Discrete Exterior Calculus (`DEC`)** Simplicial Cochain Complex ($d_1 \circ d_0 = 0$) and **Discrete Hodge Decomposition** $\omega = d_0 \phi + \delta_1 \psi + h$ decomposing log-exchange-rate edge 1-forms $\omega_{ij} = \log(R_{ij})$ into exact consistent currency potentials ($d_0 \phi$), local triangular curl ($\delta_1 \psi$), and global topological arbitrage harmonics ($h \in \ker \Delta_1$). |
-| **`primitives/evt` (`v0.2.0`) & `primitives/copula` (`v0.2.0`)** | Generalized Pareto Peaks-Over-Threshold (`GPD POT`), Kupiec POF + Christoffersen independence + Basel Traffic-Light VaR backtesting, and Student-$t$ copula tail-dependence $\lambda_L$. |
+| **`primitives/sde` (`v0.4.0`)** | Fang–Oosterlee **Heston `COS`** (`0 allocs`), Andersen QE, Merton jump-diffusion, American LSM, **Lasry–Lions 1D Mean-Field Games**, **Chen Rough-Path Signatures** $S^{\le M}(X)$, **Lyons–Davie & Depth-3 Lie Log-ODE Rough Differential Equations (`SolveRDEDavie`, `SolveRDELogODE`)**, exact Cholesky fractional Brownian motion, and **Rough Bergomi (`PriceRoughBergomiCall`)**. |
+| **`primitives/mehrotra` (`v0.4.0`)** | Esfahani–Kuhn **Wasserstein DRO-CVaR** LP, Markowitz QP, Almgren–Chriss execution, **Primal-Dual SDP**, **SOS Positivstellensatz** certificates, and **Lasserre Moment–SOS Dual Hierarchies** with Curto–Fialkow flat-extension GNS global minimizer extraction. |
+| **`primitives/ot` (`v0.2.0`) & `primitives/sinkhorn` (`v0.3.0`)** | Exact $\varepsilon=0$ Bipartite Network-Simplex Kantorovich OT (`1.62 µs/op`), McCann geodesics, `SWD`, Chizat–Peyré KL-Unbalanced OT, Feydy Debiased Sinkhorn Divergence, log-domain $W_2$ barycenters, and **JKO Variational Wasserstein-2 Fokker–Planck / McKean–Vlasov Flows**. |
+| **`primitives/tda` (`v0.3.0`) & `primitives/infogeo` (`v0.2.0`)** | Vietoris–Rips 3-simplex **$H_0..H_2$**, exact Hopcroft–Karp `BottleneckDistance` $d_B$ & Hungarian $W_p$, Persistence Landscapes, **Hansen–Ghrist Cellular Sheaf Cohomology ($H^0/H^1$)**, and SPD Fisher–Rao geodesics $\Sigma_1 \#_t \Sigma_2$ + Amari Legendre duality. |
+| **`primitives/fem` (`v0.3.0`)** | 2D P1 Lagrange FEM, Nodal DG, Chebyshev Spectral + **2D & 3D Tetrahedral Discrete Exterior Calculus (`DEC`)** ($d_1 \circ d_0 = 0, d_2 \circ d_1 = 0$, $\star_0..\star_3$), Maxwell curl-div Hodge decompositions (`Decompose3D1Form`, `Decompose3D2Form`), and 3D `(FX × Tenor × Credit)` arbitrage cube analysis. |
+| **`primitives/evt` (`v0.2.0`) & `primitives/copula` (`v0.2.0`)** | Generalized Pareto Peaks-Over-Threshold (`GPD POT`), Kupiec POF + Christoffersen + Basel Traffic-Light VaR backtesting, and Student-$t$ copula tail-dependence $\lambda_L$. |
 
 ---
 
 ## 6.4 The Exact Monetary Boundary (`math/big.Rat` $\to$ `int64` Minor Units)
 
 > [!IMPORTANT]
-> **Hard FinTech Invariant**: IEEE-754 `float64` outputs from stochastic PDEs, interior-point SDP/LP solvers, Sinkhorn barycenters, or TDA diagrams **never** touch `primitives/ledger` account balances directly.
+> **Hard FinTech Invariant**: IEEE-754 `float64` outputs from stochastic/rough PDEs, interior-point SDP/Lasserre solvers, Sinkhorn JKO flows, TDA sheaves, or 3D DEC cubes **never** touch `primitives/ledger` account balances directly.
 
 `mvc/packs/commerce` enforces two exact rational conversion laws across the quant-to-ledger boundary:
-1. **Conservative Directional Ceiling for Risk & Margin Holds**: Continuous DRO-CVaR, Wasserstein barycenter, and TDA $d_B / W_p$ regime-shift multipliers convert to exact `math/big.Rat` and round toward $+\infty$ (`ceil`) into `int64` minor units—guaranteeing regulatory collateral reserves never under-collateralize by a fractional cent.
-2. **Zero-ULP Conservation for Order Slicing**: When slicing an odd prime parent order (e.g., $S_{\text{parent}} = 1{,}000{,}003$ minor units) across $N$ Almgren–Chriss or Lasry–Lions MFG execution buckets, legs $1..N-1$ apply exact `math/big.Rat` **banker's round-half-to-even** and leg $N$ absorbs the exact integer remainder so $\sum_{k=1}^N s_k \equiv S_{\text{parent}}$ identically (independently verified in the browser via ES2020 `BigInt`).
+1. **Conservative Directional Ceiling for Risk & Margin Holds**: Continuous DRO-CVaR, Rough Bergomi, Lasserre SOS, Wasserstein barycenter, Cellular Sheaf, and 3D DEC arbitrage metrics convert to exact `math/big.Rat` and round toward $+\infty$ (`ceil`) into `int64` minor units—guaranteeing regulatory collateral reserves never under-collateralize by a fractional cent.
+2. **Zero-ULP Conservation for Order Slicing**: When slicing an odd prime parent order ($S_{\text{parent}} = 1{,}000{,}003$ minor units) across $N$ execution buckets, legs $1..N-1$ apply exact `math/big.Rat` **banker's round-half-to-even** and leg $N$ absorbs the exact integer remainder so $\sum_{k=1}^N s_k \equiv S_{\text{parent}}$ identically (independently verified in the browser via ES2020 `BigInt`).
 
 ---
 
 ## 6.5 Girard `ILL` Linear Sagas, Symbolic IC3/PDR & Accountable HotStuff
 
-### Resource-Sensitive Settlement Sagas (`sessiontype`, `workflow`, `mtl` `v0.2.0`)
-Financial escrow tokens must neither leak (Weakening) nor double-spend (Contraction):
-- **`sessiontype.ProveLinearSequent`** proves settlement contracts in **Girard's Intuitionistic Linear Logic (`ILL`)** ($A \otimes B, A \multimap B, A \& B, A \oplus B, !A$), rejecting $A \otimes B \vdash A$ and $A \vdash A \otimes A$, while **`VerifyMultipartyChoreography`** checks Honda–Yoshida–Carbone multiparty projection and global deadlock-freedom.
-- **Fail-Closed `StatusQuarantined` Recovery (`workflow` `v0.2.0`)**: If a network timeout strikes *after* transmitting a settlement wire instruction, the linear resource token never auto-retries or auto-compensates blindly; it enters **`StatusQuarantined`** until an authoritative out-of-band oracle (`camt.053` statement or dual-officer operator) calls `ResolveQuarantinedToken`, certified under quantitative **Metric Temporal Logic (`mtl`)** SLA robustness $\rho(\varphi, w, 0)$.
-
-### Symbolic Protocol Verification (`pdr` `v0.2.0` & `bft` `v0.2.0`)
-- **`primitives/pdr`**: Compiles TLA+-style guarded-action protocols via hash-consed Tseitin encoding into Bradley's **IC3 / Property-Directed Reachability (`ProveProtocolPDR`, `22.05 ms/op`)**, extracts minimal irreducible inductive invariant cores, and verifies temporal $k$-induction.
-- **`primitives/bft`**: Proves general Byzantine quorum intersection ($2q - n \ge f+1$), exhaustively model-checks multi-view asynchronous **HotStuff `SafeNode` / `LockedQC` safety** (`2,623` states in `1.85 ms/op`), and extracts cryptographic slashable fork evidence (`ExtractAccountableForkEvidence` $\ge f+1$ double-signers).
+- **Resource-Sensitive Settlement Sagas (`sessiontype`, `workflow`, `mtl` `v0.2.0`)**: `sessiontype.ProveLinearSequent` proves settlement contracts in **Girard's Intuitionistic Linear Logic (`ILL`)** (forbidding Weakening leaks and Contraction double-spends) with Honda–Yoshida–Carbone MPST deadlock-freedom; post-send network ambiguity transitions tokens fail-closed into **`StatusQuarantined`** awaiting out-of-band oracle (`camt.053` / dual-officer) reconciliation under quantitative **Metric Temporal Logic (`mtl`)** SLA robustness.
+- **Symbolic Protocol Verification (`pdr` `v0.2.0` & `bft` `v0.2.0`)**: `ProveProtocolPDR` (`22.05 ms/op`) synthesizes minimal inductive invariants and $k$-induction proofs; `bft` proves Byzantine quorum intersection, model-checks multi-view **HotStuff `SafeNode` / `LockedQC` safety** (`2,623` states in `1.85 ms/op`), and extracts slashable fork culprits (`ExtractAccountableForkEvidence` $\ge f+1$ double-signers).
 
 ---
 
-## 6.6 Differentiable SciComp, NUTS, Symplectic Chaos & Viscosity HJB/Isaacs / $H_\infty$ Games
+## 6.6 Differentiable SciComp, NUTS, Symplectic Chaos & Viscosity HJB/Isaacs / Koopman Control
 
 | Engine | Capabilities & Measured Accuracy / Performance |
 | :--- | :--- |
-| **`primitives/tensor` (`v0.3.0`)** | Forward-mode `Dual`, step-size-free **Fike–Alonso `HyperDual` exact 2nd-order Hessians** (zero finite-difference cancellation error), reverse-mode Wengert tapes with implicit differentiation through `LinearSolve` ($\bar{A} = -\bar{X} X^\top$) and `CholeskyLogDet`, plus parallel `PrefactoredBatchSolve` (**`8.87x` speedup** at $128 \times 128$, `9.01 µs/op`). |
-| **`primitives/sim` (`v0.3.0`)** | **$O(\sqrt{N})$-Checkpointed Hager–Pontryagin Continuous-Time ODE Adjoints** (`98.1 µs/op` storing only 16 checkpoints for $N=256$ RK4 steps) and multi-chain **Hoffman–Gelman No-U-Turn Sampler (`NUTS`)** (`203.2 µs/op`) with Nesterov dual-averaging step-size adaptation, Welford mass matrix warmup, Gelman–Rubin split-$\hat{R}$, and bulk ESS. |
-| **`primitives/symplectic` (`v0.2.0`)** | Störmer–Verlet & 4th-order Yoshida symplectic integrators + variational tangent propagation $\dot{\Phi} = J_H(z)\Phi$ + two-pass DGKS **Benettin–QR Lyapunov Spectrum** (`1.20 ms/op` on chaotic Hénon–Heiles, preserving Hamiltonian symplectic pairing $\sum_i \lambda_i = 0$). |
-| **`primitives/eikonal` (`v0.2.0`) & `primitives/control` (`v0.2.0`)** | Crandall–Lions monotone 4-order Zhao fast-sweeping 2D **Viscosity Hamilton–Jacobi–Bellman (`HJB`)** & zero-sum **Hamilton–Jacobi–Isaacs (`HJI`) Reach-Avoid** PDEs (`15.35 ms/op`, saddle value $V^+ = V^-$), paired with continuous-time **$H_\infty$ Differential Game Generalized Algebraic Riccati Equations (`GARE`, `1.29 ms/op`)**, Bounded Real Lemma $\gamma^\star$ bisection, and RK4 minimax saddle verification. |
+| **`primitives/tensor` (`v0.3.0`)** | Forward-mode `Dual`, step-size-free **Fike–Alonso `HyperDual` exact 2nd-order Hessians**, reverse-mode Wengert tapes with implicit differentiation through `LinearSolve` ($\bar{A} = -\bar{X} X^\top$) and `CholeskyLogDet`, plus parallel `PrefactoredBatchSolve` (**`8.87x` speedup** at $128 \times 128$, `9.01 µs/op`). |
+| **`primitives/sim` (`v0.3.0`)** | **$O(\sqrt{N})$-Checkpointed Hager–Pontryagin Continuous-Time ODE Adjoints** (`98.1 µs/op` storing 16 checkpoints for $N=256$ RK4 steps) and multi-chain **Hoffman–Gelman `NUTS`** (`203.2 µs/op`) with split-$\hat{R}$ and bulk ESS. |
+| **`primitives/symplectic` (`v0.2.0`)** | Störmer–Verlet & 4th-order Yoshida symplectic integrators + variational tangent propagation + two-pass DGKS **Benettin–QR Lyapunov Spectrum** (`1.20 ms/op` on chaotic Hénon–Heiles, $\sum_i \lambda_i = 0$). |
+| **`primitives/eikonal` (`v0.2.0`) & `primitives/control` (`v0.3.0`)** | Crandall–Lions monotone 4-order Zhao fast-sweeping 2D **Viscosity `HJB` & `HJI` Reach-Avoid** PDEs (`15.35 ms/op`), continuous-time **$H_\infty$ Differential Game `GARE`** (`1.29 ms/op`), and **Spectral Koopman `EDMD`/`EDMDc` + Lifted Koopman–LQR** (`388.9 µs/op`). |
 
 ---
 
-## 6.7 Frontier Wave IV (`mvc/v1.4.0`): Crisp-Cohesive Modal HoTT, Dynamic Epistemic Logic (`DEL`), Cellular Sheaf Cohomology, JKO Wasserstein-2 Gradient Flows, Spectral Koopman Control & Lasserre Moment–SOS Global Hierarchies
+## 6.7 Frontier Wave IV (`mvc/v1.4.0`): Crisp-Cohesive Modal HoTT, `DEL`/`BMS`, Cellular Sheaves, JKO $W_2$ Flows, Koopman Control & Lasserre Moment–SOS
 
-Wave IV extends all three Part VI pillars with six synergistic pure-Go capabilities (`rawgo cohesive-inspect --self-test [--json]`):
-
-1. **Crisp-Cohesive Modal Homotopy Type Theory (`primitives/gentzen` `v0.5.0`, `5.99 ms/op`)**:
-   - Dual-context Pfenning–Davies / Shulman judgment $\Delta \mid \Gamma \vdash t : A$ separating **crisp/necessary** assumptions $\Delta$ from **cohesive** assumptions $\Gamma$.
-   - Necessity comonad $\Box A$ (`box`, `let box u := t in e`, Modal K $\Box(A \to B) \to \Box A \to \Box B$, Axiom T $\Box A \to A$, Axiom 4 $\Box A \to \Box\Box A$), Lax Possibility monad $\Diamond A$ (`dia`, modal-target-restricted `let dia x := t in e`), Non-Collapse Refutation (rejecting illicit $A \to \Box A$ and non-modal $\Diamond$-elimination), **Crisp Modal Univalence** ($\text{transp}(\text{box}(\text{ua}(\text{not})), \text{true}) \equiv \text{false}$), and **Modal Path Characterization** (`BoxPathEquiv` $\text{Path}(\Box A, \text{box } a_0, \text{box } a_1) \simeq \Box\,\text{Path}(A, a_0, a_1)$).
-2. **Dynamic Epistemic Logic & Action-Model Product Updates (`primitives/kripke` `v0.4.0`, `1.05 ms/op`)**:
-   - Plaza's **Public Announcement Logic (`PAL`)** (`[!φ]ψ`) with **Moore's Paradox** self-refuting announcement verification ($p \wedge \neg K_a p$ holds pre-announcement yet becomes false after $[!(p \wedge \neg K_a p)]$!).
-   - General $n$-agent, $k$-muddy **Muddy Children** convergence (`16 -> 15 -> 11 -> 5 -> 4` worlds to common knowledge in $k-1$ ignorance rounds), **Baltag–Moss–Solecki (`BMS`) Action Models** & pointed product update $M \otimes \mathcal{A}$ (private vs. wiretap announcements + ontic postconditions), **Paige–Tarjan $O(m \log n)$ Bisimulation Quotient** (`MinimizeBisimulation` preserving modal satisfaction), and **Dynamic Justification Announcements** ($[t!F]\psi$ combining Artemov `LP` evidence updates with domain restriction).
-3. **Hansen–Ghrist Cellular Sheaf Cohomology & Network Diffusion (`primitives/tda` `v0.3.0`, `226.5 µs/op`)**:
-   - Vector-stalk **Cellular Sheaves** $\mathcal{F}$ over 2-complexes with coboundaries $\delta^0, \delta^1$ ($\delta^1 \circ \delta^0 = 0$), Hodge Sheaf Laplacians $L_{\mathcal{F}}^0, L_{\mathcal{F}}^1$, harmonic sheaf cohomology $H^0(X;\mathcal{F})$ & $H^1(X;\mathcal{F})$ (twisted Möbius & $SO(2)$ holonomy bundles certifying $\dim H^0 = 0, \dim H^1 = 1$), harmonic extension, sheaf heat diffusion $\dot{x} = -L_{\mathcal{F}}^0 x$, and **Multi-Venue / Multi-Oracle Consensus Obstruction** diagnostics (`AnalyzeMultiOracleConsensusSheaf`).
-4. **Jordan–Kinderlehrer–Otto (`JKO`) Variational Wasserstein-2 Gradient Flows (`primitives/sinkhorn` `v0.3.0`, `184.61 ms/op`)**:
-   - Solves proximal Wasserstein-2 steps $\rho^{k+1} = \arg\min_{\rho \in \Delta_n} \{ \frac{1}{2\tau} W_{2,\varepsilon,\text{deb}}^2(\rho, \rho^k) + \mathcal{F}(\rho) \}$ via log-domain Sinkhorn scaling and Picard linearization for linear Fokker–Planck and nonlinear McKean–Vlasov interaction energies, certifying monotone free-energy dissipation $\mathcal{F}(\rho^{k+1}) \le \mathcal{F}(\rho^k)$ and convergence to the exact Gibbs–Boltzmann stationary distribution $\rho_\infty \propto \exp(-V/D)$.
-5. **Spectral Koopman Operator `EDMD` & Lifted Koopman–LQR Control (`primitives/control` `v0.3.0`, `388.9 µs/op`)**:
-   - Lifts nonlinear state dynamics $x_{t+1} = F(x_t)$ into observable dictionaries (`FitKoopmanEDMD`, achieving `2.00e-15` exact 24-step prediction on slow-manifold quadratic attractors) and synthesizes Krylov-controllable **Lifted Koopman–LQR** feedback (`FitKoopmanWithControl` + `SynthesizeKoopmanLQR`) stabilizing open-loop unstable nonlinear plants (`16.92` open-loop divergence $\to$ `1.61e-5` closed-loop convergence).
-6. **Lasserre Moment–SOS Dual Hierarchies & Global Minimizer Extraction (`primitives/mehrotra` `v0.4.0`, `1.13 ms/op`)**:
-   - Constructs dual order-$d$ **Lasserre Moment** ($\min_y \sum_\alpha p_\alpha y_\alpha$ s.t. $M_d(y) \succeq 0, M_{d-d_j}(g_j y) \succeq 0$) and **Putinar SOS** hierarchies via primal-dual interior-point SDP, checks the **Curto–Fialkow Flat Extension Theorem** ($\operatorname{rank} M_d(y^\star) = \operatorname{rank} M_{d-v}(y^\star) = r$), and extracts all $r$ global minimizer atoms $x^{(1)}, \dots, x^{(r)}$ via Henrion–Lasserre GNS multiplication operators (Rank-1, Rank-2, and Rank-4 Himmelblau benchmarks), bridged conservatively into exact `int64` `ledger` reserves via `math/big.Rat` ceiling rounding (`mvc/packs/commerce`).
+Wave IV (`rawgo cohesive-inspect --self-test [--json]`) delivers:
+1. **Crisp-Cohesive Modal HoTT (`gentzen` `v0.5.0`, `5.99 ms/op`)**: Dual-context $\Delta \mid \Gamma \vdash t : A$, necessity comonad $\Box A$ (Modal K/T/4), lax possibility $\Diamond A$, non-collapse refutation ($A \not\to \Box A$), crisp modal univalence ($\text{transp}(\text{box}(\text{ua}(\text{not})), \text{true}) \equiv \text{false}$), and `BoxPathEquiv`.
+2. **Dynamic Epistemic Logic & BMS Product Updates (`kripke` `v0.4.0`, `1.05 ms/op`)**: Plaza `PAL` + Moore's Paradox, $n$-agent $k$-muddy Muddy Children (`16 -> 15 -> 11 -> 5 -> 4`), Baltag–Moss–Solecki $M \otimes \mathcal{A}$ private/wiretap updates, Paige–Tarjan bisimulation quotient (`6 -> 2`), and dynamic justification $[t!F]\psi$.
+3. **Hansen–Ghrist Cellular Sheaf Cohomology (`tda` `v0.3.0`, `226.5 µs/op`)**: $\delta^1 \circ \delta^0 = 0$, Hodge sheaf Laplacians $L_{\mathcal{F}}^0, L_{\mathcal{F}}^1$, twisted Möbius & $SO(2)$ holonomy ($\dim H^0 = 0, \dim H^1 = 1$), sheaf heat diffusion, and multi-oracle consensus obstructions.
+4. **JKO Wasserstein-2 Flows (`sinkhorn` `v0.3.0`, `184.61 ms/op`), Koopman `EDMD`/LQR (`control` `v0.3.0`, `388.9 µs/op`) & Lasserre Moment–SOS (`mehrotra` `v0.4.0`, `1.13 ms/op`)**: Monotone free-energy Fokker–Planck/McKean–Vlasov flows, `2.00e-15` slow-manifold Koopman prediction + nonlinear stabilization, and Curto–Fialkow flat-extension Henrion–Lasserre GNS global minimizer extraction.
 
 ---
 
-## 6.8 Flagship Observatory (`examples/epistemic-quant-lab`) & Honest Scope Disclosures
+## 6.8 Frontier Wave V (`mvc/v1.5.0`): Real-Cohesive HoTT Adjoint Triple, Probabilistic DEL (`PDEL`), 3D Tetrahedral DEC Hodge & Rough Differential Equations / Rough Bergomi
 
-Run the complete dual-mode laboratory (proving bit-identical parity between `0`-MVC standalone Go and `mvc.App` over a single `rawgo-unified` HTTP/WS/TCP/UDP port, plus the 5-panel interactive WCAG 2.2 AA SVG/Canvas visual observatory at `/lab/observatory` with independent ES2020 `BigInt` conservation checks across both Wave III and Wave IV):
+Wave V (`rawgo real-cohesive-inspect --self-test [--json]`) elevates RawGo's mathematical foundations to smooth/discrete cohesion, Bayesian epistemic-market microstructure, 3D differential-form electromagnetism/arbitrage, and rough-path stochastic analysis:
+
+1. **Shulman's 3-Modality Real-Cohesive HoTT Adjoint Triple ($\Pi_{\text{shape}} \dashv \flat \dashv \sharp$, `primitives/gentzen` `v0.6.0` — `10,716,243 ns/op`, `17,604,050 B/op`, `92,336 allocs/op`)**:
+   - Extends the dual-context cubical univalent kernel with cohesive **Shape** (`ShapeType` $\Pi_{\text{shape}} A$), coreflective discrete **Flat** (`FlatType` $\flat A$), and codiscrete **Sharp** (`SharpType` $\sharp A$, crisp-only `Unsharp` / `LetSharpCrisp` rejecting illicit cohesive $\sharp A \to A$ with `ErrSharpCohesiveElimForbidden`).
+   - Machine-checks **Adjunction 1** $(\Pi_{\text{shape}} A \to \flat B) \simeq (A \to \flat B)$ (`ShapeFlatAdjunctionEquiv`), **Adjunction 2** $(\flat A \to B) \simeq_{\text{crisp}} (A \to \sharp B)$ (`FlatSharpCrispHomEquiv`), discrete preservation $\Pi_{\text{shape}}(\text{Bool}) \simeq \text{Bool}$ (`ShapeBoolEquiv`), **Real-Cohesion Interval Contraction** $\Pi_{\text{shape}}(\mathbb{I}) \simeq \mathbf{1}$ (`ShapeIntervalContractibleEquiv`), and no-retraction separation (`VerifyRealCohesiveSuite`).
+2. **Kooi–van Benthem Probabilistic Dynamic Epistemic Logic (`PDEL`, `primitives/kripke` `v0.5.0` — `90,469 ns/op`, `62,096 B/op`, `822 allocs/op`)**:
+   - Evaluates Fagin–Halpern–Megiddo / Kooi linear probability inequalities $\sum_k c_k P_a(\varphi_k) \ge b$ (`PDELLinearProb`), zero-division-free polynomial conditional probability operators (`PDELCondProbAtLeast` / `PDELCondProbEquals`), and van Benthem–Gerbrandy–Kooi three-factor Bayesian action-model product updates (`ProbabilisticProductUpdate`: $\mu'_{a,(w,e)}(u,f) \propto \mu_{a,w}(u)\cdot\text{preProb}(f,u)\cdot\Phi_{a,e}(f)$).
+   - Certifies **Monty Hall PDEL** (`VerifyMontyHallPDEL`: $P_{\text{player}}(\text{switch\_wins}) = 2/3$ vs. protocol-blind `Latecomer` $1/2$) and **Glosten–Milgrom (1985) Adverse-Selection Market Microstructure** (`VerifyGlostenMilgromPDEL`: monotone bid-ask spread widening with insider fraction $\alpha$ and Bayesian martingale conservation $\mathbb{E}[\mu_{\text{post}}] = \mu_{\text{prior}}$).
+3. **3D Tetrahedral Discrete Exterior Calculus (`DEC 3D`, `primitives/fem` `v0.3.0` — `501,937 ns/op`, `99,840 B/op`, `52 allocs/op`)**:
+   - Oriented 3D tetrahedral meshes (`SimplicialComplex3D`) with exact discrete exterior derivatives $\|d_1 \circ d_0\|_\infty = 0$ and $\|d_2 \circ d_1\|_\infty = 0$, strictly positive $\star_0..\star_3 > 0$ with entropic SPD calibration, 3D Maxwell curl-div Hodge decompositions (`Decompose3D1Form` isolating the $\beta_1 = 1$ harmonic handle circulation on `BuildSolidTorusComplex3D`, and `Decompose3D2Form` isolating the $\beta_2 = 1$ harmonic trapped cavity flux on `BuildHollowCavityShellComplex3D`), and `Analyze3DCrossTenorArbitrageCube` over 3D `(FX × Tenor × Credit-Tier)` tetrahedral lattices.
+4. **Lyons–Davie & Lie Log-ODE Rough Differential Equations & Rough Bergomi (`primitives/sde` `v0.4.0` — `4,934,749 ns/op`, `1,666,051 B/op`, `68,493 allocs/op`)**:
+   - Solves $dY_t = V_0(Y_t)\,dt + \sum_{i=1}^d V_i(Y_t)\,d\mathbf{X}_t^i$ via Step-2/3 `SolveRDEDavie` and Depth-3 Dynkin–Hall Lie-algebraic `SolveRDELogODE`, certifying `VerifyPureLevyAreaRDEConvergence` where pure Lévy-area oscillations drive nontrivial Lie-bracket $[V_1, V_2]$ drift while naive Euler–Maruyama remains stuck at zero!
+   - Adds exact Mandelbrot–Van Ness Cholesky fractional Brownian motion (`SimulateFractionalBrownianMotion`, $H \in (0,1)$) and Romano–Touzi variance-reduced **Rough Bergomi (`PriceRoughBergomiCall`)** capturing steep short-dated rough volatility smiles ($H \approx 0.14$).
+
+---
+
+## 6.9 Flagship 6-Panel Observatory (`examples/epistemic-quant-lab`) & Honest Scope Disclosures
+
+Run the complete dual-mode laboratory—verifying bit-identical parity between `0`-MVC standalone Go and `mvc.App` (`mvc/v1.5.0`) over a single `rawgo-unified` HTTP/WS/TCP/UDP port, plus the **6-panel interactive WCAG 2.2 AA SVG/Canvas visual observatory** at `/lab/observatory` (`POST /api/lab/frontier-v150` + Panel VI `"wave5-real-cohesive-dec3d"` with ES2020 `BigInt` conservation checks across Waves III, IV, and V):
 
 ```sh
 cd examples/epistemic-quant-lab
@@ -162,6 +176,6 @@ CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./
 ```
 
 ### Explicit Mathematical & Computational Scope Boundaries
-1. **Decidable Logic & Small-Trusted-Core Type Theory**: `smt` targets decidable quantifier-free linear rational/integer arithmetic (`QF_LRA`/`QF_LIA`) rather than undecidable non-linear integer arithmetic (`QF_NIA`). `gentzen` (`v0.5.0`) provides MLTT, CCHM De Morgan cubical paths, computational `Glue`/`ua` univalence, circle $S^1$, and Pfenning–Davies / Shulman crisp-cohesive $\Box/\Diamond$ modalities; full 3-modality real-cohesive $(\Pi \dashv \flat \dashv \sharp)$ shape/flat/sharp stacks, arbitrary user-declared higher inductive-recursive schemas, and Coq/Lean-scale tactic automation remain outside in-repo scope.
-2. **Bounded Finite-Domain Model Checking & Grid Dimensionality**: `pdr`, `bft`, and `kripke` (`v0.4.0` DEL BMS product updates & Paige–Tarjan bisimulation) verify bounded finite-domain protocol and Kripke-world instantiations (unbounded-$N$ cutoffs and infinite-branching epistemic models require caller-supplied abstraction reductions); `tda` (`v0.3.0`) computes simplicial homology up to $H_2$ over $\mathbb{Z}_2$ and finite-dimensional real vector-stalk cellular sheaf cohomology up to degree 1; `eikonal` solves 2D regular-grid viscosity HJB/Isaacs PDEs (avoiding $d \ge 4$ curse-of-dimensionality grids).
-3. **Pure-Go CPU Numerical Computing**: All `tensor`, `mehrotra` (`v0.4.0` dense SDP/SOS & moderate-degree Lasserre moment hierarchies up to $n \le 3, 2d \le 6$), `sinkhorn` (`v0.3.0` discrete-grid JKO $W_2$ flows), `control` (`v0.3.0` finite-dictionary Koopman EDMD/EDMDc), `sde` MFG/COS, `fem` DEC Hodge, and `sim` NUTS/Pontryagin solvers run in 100% portable `CGO_ENABLED=0` CPU Go; chordal-sparse industrial SDPs ($n \ge 50$) and hardware vendor GPU/CUDA/Metal kernels live outside RawGo's zero-third-party-dependency boundary.
+1. **Decidable SMT Combination & Small-Trusted-Core Real-Cohesive HoTT**: `smt` (`v0.3.0`) implements exact `math/big.Rat` `QF_LRA`/`QF_LIA`, bidirectional Nelson–Oppen `QF_UFLRA`, and lazy McCarthy extensional Arrays `QF_AX`/`QF_AUFLRA` targeted at moderate verification systems rather than industrial million-clause bit-vector/floating-point (`QF_BV`/`QF_FP`) or undecidable `QF_NIA` competition benchmarks. `gentzen` (`v0.6.0`) implements Shulman's 3-modality Real-Cohesive adjoint triple ($\Pi_{\text{shape}} \dashv \flat \dashv \sharp$) over MLTT + CCHM Cubical + `Glue`/`ua` + $S^1$; differential cohesion ($\Im$ infinitesimal modality), arbitrary user-declared higher inductive-recursive schemas, and Coq/Lean-scale tactic automation remain outside in-repo scope.
+2. **Bounded Finite-World `PDEL`, Model Checking & Simplicial Complexes**: `pdr`, `bft`, and `kripke` (`v0.5.0` finite-world `PDEL` Bayesian product updates & `DEL` bisimulation) operate over bounded finite-state models rather than continuous Borel measure-space epistemic models.
+3. **3D Tetrahedral DEC Calibration & Pure-Go CPU Numerics**: `fem` (`v0.3.0`) 3D DEC uses entropic positive-definite diagonal Hodge star calibration to guarantee SPD discrete inner products even on unstructured or non-well-centered Freudenthal/torus/shell tetrahedra where circumcenters exit simplex interiors; higher-order Whitney $k$-form polynomial finite elements and GPU/CUDA/Metal kernels remain outside RawGo's zero-dependency `CGO_ENABLED=0` stdlib boundary.

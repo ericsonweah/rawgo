@@ -688,9 +688,66 @@ func cmdRaftInspect(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		val, readIdx, ok, err := leader.LinearizableGet(ctx, "cluster/epoch")
-		cleanup()
 		if err != nil || !ok || string(val) != "v2" {
+			cleanup()
 			fmt.Fprintf(stderr, "raft-inspect self-test FAILED LinearizableGet: ok=%v val=%q err=%v\n", ok, string(val), err)
+			return 1
+		}
+
+		// v0.3.0: spin up 4th node n4, run 2-phase Joint-Consensus AddLearner + PromoteLearner, and verify lease-free ReadIndex.
+		n4, err := raft.OpenNode(raft.Config{
+			NodeID:           "n4",
+			Peers:            ids,
+			NonVoter:         true,
+			DataDir:          filepath.Join(tmpDir, "n4"),
+			WALOptions:       raft.WALOptions{SyncPolicy: raft.SyncAlways},
+			PreVote:          true,
+			LeaseReadEnabled: true,
+		})
+		if err != nil {
+			cleanup()
+			fmt.Fprintf(stderr, "raft-inspect self-test FAILED OpenNode(n4): %v\n", err)
+			return 1
+		}
+		nodes["n4"] = n4
+		tr4, err := raft.NewTCPTransport(n4, raft.TCPTransportConfig{
+			NodeID:        "n4",
+			ListenAddr:    "127.0.0.1:0",
+			ClusterSecret: secret,
+		})
+		if err != nil {
+			cleanup()
+			fmt.Fprintf(stderr, "raft-inspect self-test FAILED NewTCPTransport(n4): %v\n", err)
+			return 1
+		}
+		n4.SetTransport(tr4)
+		trs["n4"] = tr4
+		addr4 := tr4.Addr()
+		addrs["n4"] = addr4
+		for _, tr := range trs {
+			tr.SetPeers(addrs)
+		}
+		if _, err := leader.AddLearner(ctx, "n4", addr4); err != nil {
+			cleanup()
+			fmt.Fprintf(stderr, "raft-inspect self-test FAILED AddLearner(n4): %v\n", err)
+			return 1
+		}
+		if _, err := leader.PromoteLearner(ctx, "n4"); err != nil {
+			cleanup()
+			fmt.Fprintf(stderr, "raft-inspect self-test FAILED PromoteLearner(n4): %v\n", err)
+			return 1
+		}
+		votingMembers := leader.ClusterConfiguration().VotingMembers()
+		if len(votingMembers) != 4 {
+			cleanup()
+			fmt.Fprintf(stderr, "raft-inspect self-test FAILED expected 4 voting members, got %v\n", votingMembers)
+			return 1
+		}
+		valRI, readIdxLeaseFree, okRI, err := leader.LinearizableGetReadIndex(ctx, "cluster/epoch")
+		readRounds := leader.ReadIndexRounds()
+		cleanup()
+		if err != nil || !okRI || string(valRI) != "v2" || readRounds < 1 {
+			fmt.Fprintf(stderr, "raft-inspect self-test FAILED LinearizableGetReadIndex: ok=%v val=%q rounds=%d err=%v\n", okRI, string(valRI), readRounds, err)
 			return 1
 		}
 		insp, err := raft.InspectWALDir(filepath.Join(tmpDir, "n1"))
@@ -699,11 +756,14 @@ func cmdRaftInspect(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return writeInspectResult(stdout, *asJSON, map[string]any{
-			"self_test":   "PASS",
-			"transport":   "tcp+hmac-sha256",
-			"read_index":  readIdx,
-			"snapshot":    snap.Metadata,
-			"wal_inspect": insp,
+			"self_test":             "PASS",
+			"transport":             "tcp+hmac-sha256",
+			"read_index":            readIdx,
+			"read_index_lease_free": readIdxLeaseFree,
+			"read_index_rounds":     readRounds,
+			"voting_members":        votingMembers,
+			"snapshot":              snap.Metadata,
+			"wal_inspect":           insp,
 		})
 	}
 

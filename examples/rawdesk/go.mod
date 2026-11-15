@@ -15,14 +15,14 @@ require (
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0
 	github.com/ericsonweah/rawgo/primitives/session v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sql v0.3.0
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.11.0
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.12.0
 	github.com/ericsonweah/rawgo/primitives/vector v0.1.0
 )
 
 require (
 	github.com/ericsonweah/rawgo/primitives/access v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/assets v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/auth v0.10.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auth v0.11.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/belief v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/cache v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/causal v0.2.0 // indirect
@@ -30,18 +30,18 @@ require (
 	github.com/ericsonweah/rawgo/primitives/dotenv v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/egraph v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/event v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/gentzen v0.5.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.6.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/jwt v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/kripke v0.4.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/kripke v0.5.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lattice v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/observe v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/rpc v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/smt v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/smt v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/unified v0.10.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/unified v0.11.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ws v0.2.0 // indirect

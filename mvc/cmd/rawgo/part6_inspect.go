@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 
 	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
 	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
@@ -18,6 +21,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/causal"
 	"github.com/ericsonweah/rawgo/primitives/copula"
 	"github.com/ericsonweah/rawgo/primitives/evt"
+	"github.com/ericsonweah/rawgo/primitives/fem"
 	"github.com/ericsonweah/rawgo/primitives/gentzen"
 	"github.com/ericsonweah/rawgo/primitives/infogeo"
 	"github.com/ericsonweah/rawgo/primitives/kripke"
@@ -33,7 +37,10 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/smt"
 	"github.com/ericsonweah/rawgo/primitives/symplectic"
 	"github.com/ericsonweah/rawgo/primitives/tensor"
+	"github.com/ericsonweah/rawgo/primitives/wasi"
+	"github.com/ericsonweah/rawgo/primitives/wasm"
 	"github.com/ericsonweah/rawgo/primitives/workflow"
+	"github.com/ericsonweah/rawgo/primitives/zkp"
 )
 
 func cmdLogicInspect(args []string, stdout, stderr io.Writer) int {
@@ -913,6 +920,350 @@ func cmdCohesiveInspect(args []string, stdout, stderr io.Writer) int {
 			sljHold.LasserreMomentRank,
 			sljHold.RequiredMarginMinor,
 		)
+	}
+	return 0
+}
+
+func cmdZKPInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("zkp-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run v1.5.0 GKR layered circuit over F_{2^127-1} + NIST P-256 Confidential Solvency & Liability Inclusion self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "zkp-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	circ, err := zkp.NewLayeredCircuit(2)
+	if err != nil {
+		fmt.Fprintf(stderr, "zkp-inspect failed NewLayeredCircuit: %v\n", err)
+		return 1
+	}
+	if err := circ.AddLayer([]zkp.GKRGate{
+		{Op: zkp.GKRMul, Left: 0, Right: 1},
+		{Op: zkp.GKRAdd, Left: 2, Right: 3},
+	}); err != nil {
+		fmt.Fprintf(stderr, "zkp-inspect failed AddLayer(0): %v\n", err)
+		return 1
+	}
+	if err := circ.AddLayer([]zkp.GKRGate{
+		{Op: zkp.GKRMul, Left: 0, Right: 1},
+	}); err != nil {
+		fmt.Fprintf(stderr, "zkp-inspect failed AddLayer(1): %v\n", err)
+		return 1
+	}
+
+	inputs := []*big.Int{
+		zkp.F127FromInt64(3),
+		zkp.F127FromInt64(5),
+		zkp.F127FromInt64(7),
+		zkp.F127FromInt64(11),
+	}
+	_, outs, err := circ.Evaluate(inputs)
+	if err != nil || len(outs) != 1 || outs[0].Int64() != 270 {
+		fmt.Fprintf(stderr, "zkp-inspect failed circuit Evaluate: outs=%v err=%v\n", outs, err)
+		return 1
+	}
+	gkrProof, err := zkp.ProveGKR(circ, inputs)
+	if err != nil {
+		fmt.Fprintf(stderr, "zkp-inspect failed ProveGKR: %v\n", err)
+		return 1
+	}
+	if err := zkp.VerifyGKR(circ, inputs, outs, gkrProof); err != nil {
+		fmt.Fprintf(stderr, "zkp-inspect failed VerifyGKR: %v\n", err)
+		return 1
+	}
+	tamperedRejected := zkp.VerifyGKR(circ, inputs, []*big.Int{zkp.F127FromInt64(271)}, gkrProof) != nil
+	if !tamperedRejected {
+		fmt.Fprintln(stderr, "zkp-inspect failed to reject tampered GKR claimed output")
+		return 1
+	}
+
+	assets := []int64{12_500_000, 7_500_000}
+	liabilities := []int64{5_000_000, 6_000_000, 4_000_000}
+	minBuffer := int64(2_000_000)
+	solvProof, openings, err := zkp.ProveConfidentialSolvency(assets, liabilities, minBuffer, 32)
+	if err != nil {
+		fmt.Fprintf(stderr, "zkp-inspect failed ProveConfidentialSolvency: %v\n", err)
+		return 1
+	}
+	if err := zkp.VerifyConfidentialSolvency(solvProof); err != nil {
+		fmt.Fprintf(stderr, "zkp-inspect failed VerifyConfidentialSolvency: %v\n", err)
+		return 1
+	}
+	for i, op := range openings {
+		if err := zkp.VerifyCustomerLiabilityInclusion(solvProof.LiabilityMerkleRoot, op); err != nil {
+			fmt.Fprintf(stderr, "zkp-inspect failed VerifyCustomerLiabilityInclusion[%d]: %v\n", i, err)
+			return 1
+		}
+	}
+
+	report := map[string]any{
+		"status":                          "ok",
+		"field":                           "F_{2^127-1}",
+		"gkr_layers":                      len(circ.Layers),
+		"gkr_output":                      outs[0].Int64(),
+		"gkr_verified":                    true,
+		"gkr_tampered_output_rejected":    tamperedRejected,
+		"solvency_verified":               true,
+		"liability_inclusions_verified":   len(openings),
+		"liability_merkle_root_sha256":    hex.EncodeToString(solvProof.LiabilityMerkleRoot[:]),
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "zkp-inspect self-test: PASS (GKR out=%d verified, Solvency+Merkle=%d leaves verified)\n",
+			outs[0].Int64(), len(openings))
+	}
+	return 0
+}
+
+func cmdWasmInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("wasm-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run v1.5.0 WebAssembly 1.0 static validator + call_indirect + snapshot/restore + WASI quotas & Merkle StateDigest self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "wasm-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	mb := wasm.NewModuleBuilder().WithMemory(1, 2).WithTable(2, 4)
+	mutCounter := mb.AddGlobal(wasm.ValI32, true, 10)
+	targetFn := mb.AddFunction("scale_plus_counter", []wasm.ValType{wasm.ValI32}, []wasm.ValType{wasm.ValI32}, nil, []byte{
+		wasm.OpLocalGet, 0,
+		wasm.OpI32Const, 3,
+		wasm.OpI32Mul,
+		wasm.OpGlobalGet, byte(mutCounter),
+		wasm.OpI32Add,
+		wasm.OpEnd,
+	})
+	mb.AddElementSegment(0, []uint32{targetFn})
+	unaryType := mb.AddType([]wasm.ValType{wasm.ValI32}, []wasm.ValType{wasm.ValI32})
+
+	var invokeCode []byte
+	invokeCode = append(invokeCode,
+		wasm.OpGlobalGet, byte(mutCounter),
+		wasm.OpI32Const, 4,
+		wasm.OpI32Add,
+		wasm.OpGlobalSet, byte(mutCounter),
+	)
+	invokeCode = append(invokeCode, wasm.I32Const(32)...)
+	invokeCode = append(invokeCode, wasm.I32Const(0x42)...)
+	invokeCode = append(invokeCode, wasm.I32Const(16)...)
+	invokeCode = append(invokeCode, wasm.MemoryFill()...)
+	invokeCode = append(invokeCode, wasm.OpLocalGet, 0, wasm.OpI32Const, 0)
+	invokeCode = append(invokeCode, wasm.CallIndirect(unaryType)...)
+	invokeCode = append(invokeCode, wasm.OpEnd)
+	mb.AddFunction("dispatch", []wasm.ValType{wasm.ValI32}, []wasm.ValType{wasm.ValI32}, nil, invokeCode)
+
+	validMod, err := wasm.ParseAndValidateModule(mb.Build())
+	if err != nil {
+		fmt.Fprintf(stderr, "wasm-inspect failed ParseAndValidateModule: %v\n", err)
+		return 1
+	}
+
+	badMB := wasm.NewModuleBuilder()
+	badMB.AddFunction("stack_underflow", nil, []wasm.ValType{wasm.ValI32}, nil, []byte{wasm.OpI32Add, wasm.OpEnd})
+	_, badErr := wasm.ParseAndValidateModule(badMB.Build())
+	if !errors.Is(badErr, wasm.ErrValidation) {
+		fmt.Fprintf(stderr, "wasm-inspect expected ErrValidation on invalid stack bytecode, got %v\n", badErr)
+		return 1
+	}
+
+	inst, err := wasm.Instantiate(validMod)
+	if err != nil {
+		fmt.Fprintf(stderr, "wasm-inspect failed Instantiate: %v\n", err)
+		return 1
+	}
+	baseSnap, err := inst.CaptureSnapshot()
+	if err != nil || baseSnap.VerifyDigest() != nil {
+		fmt.Fprintf(stderr, "wasm-inspect failed CaptureSnapshot: %v\n", err)
+		return 1
+	}
+	exec1, err := inst.Call(context.Background(), "dispatch", 9)
+	if err != nil || len(exec1.Results) != 1 || exec1.Results[0] != 41 {
+		fmt.Fprintf(stderr, "wasm-inspect failed Call(dispatch) #1: res=%+v err=%v\n", exec1, err)
+		return 1
+	}
+	if err := inst.RestoreSnapshot(baseSnap); err != nil {
+		fmt.Fprintf(stderr, "wasm-inspect failed RestoreSnapshot: %v\n", err)
+		return 1
+	}
+	restoredSnap, err := inst.CaptureSnapshot()
+	if err != nil || restoredSnap.Digest != baseSnap.Digest {
+		fmt.Fprintf(stderr, "wasm-inspect snapshot digest mismatch after restore: err=%v\n", err)
+		return 1
+	}
+	exec2, err := inst.Call(context.Background(), "dispatch", 9)
+	if err != nil || len(exec2.Results) != 1 || exec2.Results[0] != 41 {
+		fmt.Fprintf(stderr, "wasm-inspect failed Call(dispatch) #2 post-restore: res=%+v err=%v\n", exec2, err)
+		return 1
+	}
+
+	runWASI := func() ([32]byte, bool, error) {
+		sb := wasi.NewSandbox(wasi.Config{
+			MaxVFSBytes:    96,
+			MaxOpenFDs:     8,
+			MaxStdoutBytes: 48,
+			Mounts: []wasi.PreopenMount{
+				{GuestPath: "/work", Rights: wasi.RightAll},
+			},
+		})
+		if errno := sb.PathCreateDirectory(3, "audit"); errno != wasi.ErrnoSuccess {
+			return [32]byte{}, false, fmt.Errorf("PathCreateDirectory errno=%d", errno)
+		}
+		fd, errno := sb.PathOpen(3, "audit/checkpoint.bin", wasi.RightFDRead|wasi.RightFDWrite, true)
+		if errno != wasi.ErrnoSuccess {
+			return [32]byte{}, false, fmt.Errorf("PathOpen errno=%d", errno)
+		}
+		msg := []byte("wasi-v020-state")
+		if _, errno := sb.FDPwrite(fd, msg, 0); errno != wasi.ErrnoSuccess {
+			return [32]byte{}, false, fmt.Errorf("FDPwrite errno=%d", errno)
+		}
+		got, errno := sb.FDPread(fd, len(msg), 0)
+		if errno != wasi.ErrnoSuccess || !bytes.Equal(got, msg) {
+			return [32]byte{}, false, fmt.Errorf("FDPread mismatch got=%q errno=%d", string(got), errno)
+		}
+		_, vfsQ := sb.FDPwrite(fd, make([]byte, 128), 32)
+		_, outQ := sb.FDWrite(1, make([]byte, 64))
+		quotaOK := vfsQ == wasi.ErrnoNospec && outQ == wasi.ErrnoNospec
+		return sb.StateDigest(), quotaOK, nil
+	}
+	d1, qOK1, err := runWASI()
+	if err != nil {
+		fmt.Fprintf(stderr, "wasm-inspect WASI run #1 failed: %v\n", err)
+		return 1
+	}
+	d2, qOK2, err := runWASI()
+	if err != nil || d1 != d2 || !qOK1 || !qOK2 {
+		fmt.Fprintf(stderr, "wasm-inspect WASI deterministic digest/quota failed: d1=%x d2=%x q=%v/%v err=%v\n", d1, d2, qOK1, qOK2, err)
+		return 1
+	}
+
+	report := map[string]any{
+		"status":                        "ok",
+		"wasm_validated":                true,
+		"invalid_bytecode_rejected":     true,
+		"call_indirect_result":          exec2.Results[0],
+		"snapshot_digest_sha256":        hex.EncodeToString(baseSnap.Digest[:]),
+		"snapshot_restored_exact":       true,
+		"wasi_quotas_enforced":          true,
+		"wasi_state_digest_sha256":      hex.EncodeToString(d1[:]),
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "wasm-inspect self-test: PASS (call_indirect=%d, snap=%s..., wasi_digest=%s...)\n",
+			exec2.Results[0], hex.EncodeToString(baseSnap.Digest[:8]), hex.EncodeToString(d1[:8]))
+	}
+	return 0
+}
+
+func cmdRealCohesiveInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("real-cohesive-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run v1.5.0 Shulman Real-Cohesive HoTT + Probabilistic DEL + 3D DEC Arbitrage Cube + Lyons RDE/rBergomi self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "real-cohesive-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	rcRep, err := gentzen.VerifyRealCohesiveSuite()
+	if err != nil || !rcRep.AllChecksPassed {
+		fmt.Fprintf(stderr, "real-cohesive-inspect failed VerifyRealCohesiveSuite: rep=%+v err=%v\n", rcRep, err)
+		return 1
+	}
+	pdelRep, err := kripke.VerifyProbabilisticDELSuite()
+	if err != nil || !pdelRep.AllChecksPassed {
+		fmt.Fprintf(stderr, "real-cohesive-inspect failed VerifyProbabilisticDELSuite: rep=%+v err=%v\n", pdelRep, err)
+		return 1
+	}
+
+	ccys := []string{"USD", "EUR", "JPY", "GBP"}
+	tenors := []float64{1.0, 5.0}
+	credits := []string{"IG", "HY"}
+	lattice3D, err := fem.BuildCrossTenorToroidalLattice3D(ccys, tenors, credits)
+	if err != nil {
+		fmt.Fprintf(stderr, "real-cohesive-inspect failed BuildCrossTenorToroidalLattice3D: %v\n", err)
+		return 1
+	}
+	azForm, err := fem.Azimuthal1Form3D(lattice3D)
+	if err != nil {
+		fmt.Fprintf(stderr, "real-cohesive-inspect failed Azimuthal1Form3D: %v\n", err)
+		return 1
+	}
+	edge1 := make([]float64, len(azForm))
+	for i, v := range azForm {
+		edge1[i] = 0.02 * v
+	}
+	if len(edge1) > 0 {
+		edge1[0] += 0.01
+	}
+	cubeRep, err := fem.Analyze3DCrossTenorArbitrageCube(fem.CrossTenorCubeConfig{
+		Currencies:  ccys,
+		Tenors:      tenors,
+		CreditTiers: credits,
+		Complex:     lattice3D,
+		Edge1Form:   edge1,
+	})
+	if err != nil || !cubeRep.Decomposition.CertifiedOrthogonal || !cubeRep.HasStructuralHarmonicArbitrage {
+		fmt.Fprintf(stderr, "real-cohesive-inspect failed Analyze3DCrossTenorArbitrageCube: rep=%+v err=%v\n", cubeRep, err)
+		return 1
+	}
+
+	rdeRep, err := sde.VerifyPureLevyAreaRDEConvergence()
+	if err != nil || !rdeRep.Certified {
+		fmt.Fprintf(stderr, "real-cohesive-inspect failed VerifyPureLevyAreaRDEConvergence: rep=%+v err=%v\n", rdeRep, err)
+		return 1
+	}
+	rbRes, err := sde.PriceRoughBergomiCall(sde.RoughBergomiParams{
+		Spot:     100.0,
+		Strike:   100.0,
+		Rate:     0.02,
+		Maturity: 0.25,
+		V0:       0.04,
+		Eta:      1.8,
+		Rho:      -0.7,
+		Hurst:    0.14,
+	}, 24, 256, 20261115)
+	if err != nil || rbRes.CallPrice <= 0 {
+		fmt.Fprintf(stderr, "real-cohesive-inspect failed PriceRoughBergomiCall: res=%+v err=%v\n", rbRes, err)
+		return 1
+	}
+
+	report := map[string]any{
+		"status":                           "ok",
+		"real_cohesive_hott_verified":      rcRep.AllChecksPassed,
+		"probabilistic_del_verified":       pdelRep.AllChecksPassed,
+		"arbitrage_3d_betti1":              cubeRep.Betti1,
+		"arbitrage_3d_hodge_orthogonal":    cubeRep.Decomposition.CertifiedOrthogonal,
+		"arbitrage_3d_structural_harmonic": cubeRep.HasStructuralHarmonicArbitrage,
+		"rde_pure_levy_area_certified":     rdeRep.Certified,
+		"rough_bergomi_call_price":         rbRes.CallPrice,
+		"rough_bergomi_atm_skew":           rbRes.ATMSkew,
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "real-cohesive-inspect self-test: PASS (RealCohesive+PDEL=verified, 3DCubeBetti1=%d, RDE=certified, rBergomi=%.4f)\n",
+			cubeRep.Betti1, rbRes.CallPrice)
 	}
 	return 0
 }

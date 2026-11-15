@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing/fstest"
 	"time"
 
@@ -48,13 +49,12 @@ func (app *App) newCompositeAssetsHandler(legacy *view.AssetManager) http.Handle
 	})
 }
 
-// configureAssetsIntegration wires rawgo-assets (github.com/ericsonweah/rawgo/primitives/assets) into mvc.App
-// through its public API while preserving backward compatibility with app.Assets (*view.AssetManager).
-func (app *App) configureAssetsIntegration() error {
-	if app == nil {
-		return nil
-	}
+type cachedBuiltinAssets struct {
+	prep        *assets.PrepareResult
+	preparedSrc *assets.Source
+}
 
+var getCachedBuiltinAssets = sync.OnceValues(func() (*cachedBuiltinAssets, error) {
 	builtinFS := fstest.MapFS{
 		"rawgo.css":         &fstest.MapFile{Data: []byte(view.BuiltinCSS)},
 		"rawgo.js":          &fstest.MapFile{Data: []byte(view.BuiltinJS)},
@@ -62,7 +62,7 @@ func (app *App) configureAssetsIntegration() error {
 	}
 	builtinSrc, err := assets.NewFSSource(builtinFS, assets.FSSourceOptions{Name: "mvc-builtin"})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	prep, err := assets.Prepare(context.Background(), assets.PrepareConfig{
@@ -75,7 +75,7 @@ func (app *App) configureAssetsIntegration() error {
 		MissingReferencePolicy: assets.MissingReferenceLeaveIntact,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	preparedFS := make(fstest.MapFS, len(prep.Files))
@@ -84,8 +84,24 @@ func (app *App) configureAssetsIntegration() error {
 	}
 	preparedSrc, err := assets.NewFSSource(preparedFS, assets.FSSourceOptions{Name: "mvc-prepared"})
 	if err != nil {
+		return nil, err
+	}
+	return &cachedBuiltinAssets{prep: prep, preparedSrc: preparedSrc}, nil
+})
+
+// configureAssetsIntegration wires rawgo-assets (github.com/ericsonweah/rawgo/primitives/assets) into mvc.App
+// through its public API while preserving backward compatibility with app.Assets (*view.AssetManager).
+func (app *App) configureAssetsIntegration() error {
+	if app == nil {
+		return nil
+	}
+
+	built, err := getCachedBuiltinAssets()
+	if err != nil {
 		return err
 	}
+	prep := built.prep
+	preparedSrc := built.preparedSrc
 
 	mode := assets.ModeProduction
 	if app.Config != nil && strings.EqualFold(app.Config.String("APP_ENV", ""), "development") {

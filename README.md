@@ -1,13 +1,14 @@
 # RawGo
 
-**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **300 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.9.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 7 opt-in domain packs (`ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc`) composed directly from those same primitives through their public APIs.
+**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **300 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.10.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 7 opt-in domain packs (`ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc` `v1.5.0`) composed directly from those same primitives through their public APIs.
 
 ---
 
 ## Durable Engineering Records, Handoff Guides & Documentation
 
-- **[Official 7-Volume RawGo Production Manual (`docs/manual/INDEX.md`)](docs/manual/INDEX.md)** — Complete 7-volume engineering reference covering [Part I: Foundations & Zero-Dependency Architecture](docs/manual/PART_I_FOUNDATIONS_AND_ZERO_DEPENDENCY_ARCHITECTURE.md), [Part II: Core Web, Isomorphic Views & Live UI](docs/manual/PART_II_CORE_WEB_ISOMORPHIC_VIEWS_AND_LIVE_UI.md), [Part III: Persistence, Pure-Go SQLite & Distributed Data](docs/manual/PART_III_PERSISTENCE_PURE_GO_SQLITE_AND_DISTRIBUTED_DATA.md), [Part IV: Enterprise Auth, Cryptography & Zero-Trust](docs/manual/PART_IV_ENTERPRISE_AUTH_CRYPTOGRAPHY_AND_ZERO_TRUST.md), [Part V: Multiprotocol Networking, Consensus & Cloud Ops](docs/manual/PART_V_MULTIPROTOCOL_NETWORKING_CONSENSUS_AND_CLOUD_OPS.md), and [Part VI: Philosophical, Quantitative & SciComp Frontiers](docs/manual/PART_VI_PHILOSOPHICAL_QUANTITATIVE_AND_SCICOMP_FRONTIERS.md).
-- **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory (**769 Go modules** + **2 ESM packages**), Go-strengths `v0.2.0` Waves 1–3 (`observe`, `raft`, `stream`, `gossip`, `actor`, `tsdb`, `lsm`, `discovery`, `servicemesh`, `crdt`), pure-Go `sqlite` `v0.4.0` (`WITHOUT ROWID`, JSON TVFs, 2D/ND `R-Tree`), BEFORE vs. AFTER & durable WAL / network transport benchmarks, verification evidence, limitations, and continuation state.
+- **[Official 7-Volume RawGo Production Manual (`docs/manual/INDEX.md`)](docs/manual/INDEX.md)** — Complete 7-volume engineering reference covering [Part I: Foundations & Boundaries](docs/manual/PART_I_FOUNDATIONS_AND_BOUNDARIES.md), [Part II: Core MVC & Domain Packs](docs/manual/PART_II_CORE_MVC_AND_DOMAIN_PACKS.md), [Part III: Isomorphic Blade, Live & Vanilla ESM](docs/manual/PART_III_ISOMORPHIC_BLADE_LIVE_AND_VANILLA_ESM.md), [Part IV: SQLite Persistence & Distributed Systems](docs/manual/PART_IV_SQLITE_PERSISTENCE_AND_DISTRIBUTED_SYSTEMS.md), [Part V: Zero-Trust Identity, Treasury & RawX Ops](docs/manual/PART_V_ZERO_TRUST_IDENTITY_TREASURY_AND_RAWX_OPS.md), and [Part VI: Philosophical, Quantitative & SciComp Frontiers](docs/manual/PART_VI_PHILOSOPHICAL_QUANTITATIVE_AND_SCICOMP_FRONTIERS.md).
+- **[System and MVC Upgrade Guide & Benchmark Evidence](docs/SYSTEM_AND_MVC_UPGRADE_GUIDE.md)** — Capability ownership matrix, standalone vs. MVC usage patterns, live server↔browser conformance, quiescent `-count=3` benchmark medians through `mvc/v1.5.0` & `@rawgo/frontend@1.10.0`, and explicit scope disclosures.
+- **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory (**772 Go modules** + **2 ESM packages**), Go-Strengths `v0.2.0` Waves 1–3, System & MVC Increments 1–10 (`sqlite` `v0.12.0`, `raft` `v0.3.0`, `auth` `v0.11.0`, `ledger` `v0.9.0`, `unified` `v0.11.0`, `zkp` `v0.2.0`, `wasm` & `wasi` `v0.2.0`, `smt` `v0.3.0`), Frontier Waves I–V (`gentzen` `v0.6.0`, `kripke` `v0.5.0`, `fem` `v0.3.0`, `sde` `v0.4.0`), matched `-count=3` benchmarks, verification evidence, limitations, and continuation state.
 - **[Go-Strengths Engineering Handoff Guide (Archived Nov 5 Cover Sheet)](docs/GO_STRENGTHS_HANDOFF_GUIDE.md)** — Verbatim archived `README.md` cover sheet from the 5 November 2026 Go-Strengths handoff (`SHA256SUMS.txt` SHA-256 `6b8bdd3b7029dcc780e3c326d94ae40072ddab73a8982f40c551ad2ab4b7ab58`).
 - **[Architecture & Module Boundaries](docs/ARCHITECTURE.md)** — Specification of standalone primitive independence, native Go contracts, distributed/durability & liveness/readiness semantics, `mvc`/`mvc/core` composition, and cross-tag AST boundary enforcement.
 - **[Verification & Qualification Guide](docs/VERIFICATION.md)** — Reproducible commands separating **canonical pure-Go (`CGO_ENABLED=0`) verification** from **supplemental (`-race` CGo, `node` ESM runtime, Linux kernel)** checks.
@@ -28,13 +29,13 @@
 
 ---
 
-## Repository Structure (`769 Go Modules + 2 Zero-Dependency ESM Packages`)
+## Repository Structure (`772 Go Modules + 2 Zero-Dependency ESM Packages`)
 
 ```text
 RawGo/
 ├── primitives/           # 300 independent zero-dependency Go modules (zero require/replace)
 │   ├── observe/          # v0.2.0: O(1) circular log ring, MaxRecordBytes, bounded MaxSeries metrics, rolling P50/P95/P99 Histogram, concurrent panic-safe HealthChecker (/livez, /readyz & SetDraining)
-│   ├── raft/             # v0.2.0: Pre-Vote Raft consensus, "RWFTWAL1" CRC32C WAL + atomic snapshots + single-writer LOCK, "RFT1" TCP & HTTP HMAC-SHA256 transports, concurrent majority quorum fan-out, MaxInFlightProposals, UncertainProposalError & session dedup
+│   ├── raft/             # v0.3.0: Ongaro §6 Joint-Consensus dynamic membership (C_old -> C_old,new -> C_new + Learners), §6.4 lease-free coalesced ReadIndex (2.23 µs/op, 0 WAL writes), Pre-Vote, "RWFTWAL1" CRC32C WAL, "RFT1" TCP/HTTP HMAC-SHA256 & UncertainProposalError
 │   ├── stream/           # v0.2.0: Partitioned commit-log broker, "RWSMWAL1" CRC32C WAL + crash-aborted txns, O(1)/O(log N) sparse offset index, MaxPartitionBytes/Records, circular producer sequence window, channel-woken PollContext & standalone HTTPHandler
 │   ├── gossip/           # v0.2.0: SWIM + Hayashibara Phi-accrual detector, "RGS1" UDP transport (indirect PING-REQ(k) rescue, MTU piggyback trimming, HMAC-SHA256), incremental dirty-bucket SHA-256 Merkle anti-entropy, LWW tombstones & "RGST1" TCP sync
 │   ├── actor/            # v0.2.0: GC-safe ring mailboxes, pooled epoch-guarded Ask, DirectiveEscalate + recursive child stop, deterministic Shutdown, idle grain passivation, bounded dead-letter ring & "RACT1" TCP remoting (UncertainDeliveryError)
@@ -43,14 +44,18 @@ RawGo/
 │   ├── discovery/        # v0.2.0: Zero-concat Rendezvous + locality-aware SelectZoneAwareRendezvous, TTL lease fencing, FileStore LOCK & InspectPersistenceDir
 │   ├── servicemesh/      # v0.2.0: 0-alloc lock-free RouteRequest, real L7 HTTP ProxyHandler (idempotent-only retries, MaxInFlight bulkhead, async shadow mirroring), /xds/v1/* control plane + LKG NACK preservation & active health prober
 │   ├── crdt/             # v0.2.0: O(log N + Delta) causal delta export, incremental dirty SHA-256 MerkleDigest, tombstone-free AWSet, RGAText DeleteText, "RCRD1" TCP/HTTP wire sync & durable "RWCRDWL1" DocumentStore
-│   ├── sqlite/           # v0.4.0: 100% pure-Go (zero-CGo) SQLite 3 B-Tree + WAL engine, WITHOUT ROWID clustered Index B-Trees, JSON/json_each/json_tree/->>, 2D/ND Guttman R-Tree spatial indexes, CTEs/window functions, FKs, triggers/views, FTS5 & ATTACH DATABASE
+│   ├── sqlite/           # v0.12.0: 100% pure-Go (zero-CGo) SQLite 3 B-Tree + WAL engine, STRICT & WITHOUT ROWID STRICT tables, Expression Indexes (0-lookup pushdown), PERCENTILE_CONT/DISC/MEDIAN/MODE WITHIN GROUP, RGW1 WAL streaming, R*-Tree +aux/k-NN, GROUPING SETS/CUBE, AES-256-GCM encryption, JSONB, MERGE JOIN, Bloom semi-joins, sqlite_stat4, FTS5 & ATTACH DATABASE
 │   ├── sql/              # v0.2.0: Pure-Go MySQL 8.4/MariaDB 12.3 & PostgreSQL v3 wire drivers (SCRAM-SHA-256-PLUS, binary protocol, LISTEN/NOTIFY, COPY), ORM & Migrator
-│   ├── unified/          # v0.3.0: Single-port HTTP/WS/TCP/UDP + QUIC demux, hitless FD/SCM_RIGHTS handoff & PROXY v1/v2
+│   ├── unified/          # v0.11.0: Single-port HTTP/WS/TCP/UDP + QUIC demux, tail-tolerant HedgedExecutor/HedgedRoundTripper + 10% HedgeBudgetBucket + AdaptiveCircuitBreaker, Virtual-Finish-Time TenantFairQueueScheduler, DeadlineBudgetController, SCM_RIGHTS hitless handoff & cgroup v2 pool
 │   ├── bridge/           # v0.2.0: Cross-language SSRF-guarded TCP/UDP/HTTP/FastCGI v1 & bidirectional "RBG1" wire bridge
 │   ├── quic/             # v0.2.0: RFC 9000/9001 TLS 1.3 QUIC, RFC 9114 HTTP/3, RFC 9204 QPACK & RFC 9297 WebTransport
 │   ├── mcp/              # Model Context Protocol (2025-03-26 / 2024-11-05) Stdio & Streamable HTTP+SSE server/client
 │   ├── lsp/              # Language Server Protocol (LSP 3.17) Go/Blade/.rawgo.html/.env/i18n analyzer & server
-│   ├── auth/             # v0.3.0: FIDO2/WebAuthn Passkeys, OAuth2+PKCE SSO, Argon2id/PBKDF2, TOTP MFA, API keys, OIDC & Gate
+│   ├── auth/             # v0.11.0: RFC 9635 GNAP + NIST FIPS 203 X25519MLKEM768 PQ-hybrid envelopes/tokens, OpenID4VCI 1.0, RFC 8693 Token Exchange, OpenID SSF/CAEP 1.0, ISO 18013-5 mso_mdoc, SD-JWT/OpenID4VP DCQL, RFC 9421 HTTP Signatures, FAPI 2.0 JAR/RAR/DPoP/mTLS/CIBA & WebAuthn Passkeys
+│   ├── zkp/              # v0.2.0: Multilinear LFKN Sumcheck & zero-trusted-setup GKR layered circuit proofs (F_{2^127-1}), NIST P-256 Pedersen commitments, Sigma-OR range proofs & confidential Proof-of-Solvency
+│   ├── ledger/           # v0.9.0: Exact math/big & int64 double-entry GL, Basel III MAR21 FRTB-SBM + CRE52 SA-CCR + MAR50 BA-CVA, ISO 20022 pacs.008/009/004 returns, camt.052/053/054/056/029, CLS PvP & UMR SIMM
+│   ├── wasm/             # v0.2.0: Static single-pass W3C Wasm 1.0 bytecode validator, Table/Element + signature-checked call_indirect, select, bulk memory (memory.copy/fill) & SHA-256 CaptureSnapshot/RestoreSnapshot
+│   ├── wasi/             # v0.2.0: Extended wasi_snapshot_preview1 (mkdir/unlink/rename/readdir/filestat/pread/pwrite), capability VFS, hard per-tenant byte/FD/stdout quotas & Merkle SHA-256 StateDigest()
 │   ├── access/           # v0.3.0: Scoped RBAC DAG, ABAC, ownership, ReBAC hierarchies, delegation & durable FileStore
 │   ├── security/         # BREACH CSRF, CSP nonces, CORS, 32-shard rate/concurrency limits, webhooks & SSRF guard
 │   ├── router/           # v0.2.0: Zero-alloc ServeMux/PathValue HTTP router, TrustedHostPolicy & zero-I/O Dispatcher[M]
@@ -59,13 +64,14 @@ RawGo/
 │   ├── reconcile/        # Per-key single-flight state convergence, incarnation fencing, uncertainty ledger & drift resync
 │   ├── queue/            # v0.3.0: Durable WAL background jobs, leases, tenant quotas, idempotency & online backup
 │   ├── pm/               # v0.2.0: OS process supervisor, DAG startup, PID recovery, resource limits & Linux namespaces/cgroupv2
-│   ├── deploy/           # v0.2.0: 9 rawx.profile/v1 ecosystems, Ed25519 artifacts, symlink cutover/rollback & OCI/Firecracker specs
+│   ├── deploy/           # v0.6.0: Multi-region failure-domain anti-affinity placement, Ed25519 fencing leases, multi-shard quorum rollouts, rolling canary SLO supervisor, zero-downtime TLS/mTLS rotation & signed ops bundles
 │   ├── vault/            # v0.2.0: Durable AES-256-GCM / HKDF-SHA256 KMS, Shamir quorum, scoped tokens & RAM zeroization
 │   ├── live/             # Heliosphere v1.2 server-driven Live Components, Sankey/Contour/Sparkline SVG & WCAG 2.2 AA UI
-│   ├── gentzen/          # v0.5.0: Martin-Lof MLTT + CCHM De Morgan Cubical + Computational Univalence (Glue, ua, S^1) + Crisp-Cohesive Modal HoTT (Box/Dia, Modal Univalence & BoxPathEquiv)
-│   ├── kripke/           # v0.4.0: Deontic KD / Epistemic S5 + Artemov Justification Logic LP + Dynamic Epistemic Logic (DEL: PAL, Moore's Paradox, BMS Product Update & Paige-Tarjan Bisimulation)
-│   ├── fem/              # v0.2.0: 2D P1 Galerkin FEM + Simplicial Discrete Exterior Calculus (DEC d_1∘d_0=0, Hodge stars, orthogonal Hodge-Helmholtz decomposition & FX harmonic arbitrage cohomology)
-│   ├── sde/              # v0.3.0: Heston COS / American LSM + 1D Lasry-Lions coupled HJB-FPK Mean-Field Games (MFG) & Lyons-Chen truncated Rough-Path Signatures (Chen identity & shuffle algebra)
+│   ├── smt/              # v0.3.0: Exact math/big.Rat QF_LRA Farkas duals, QF_LIA Gomory cuts, bidirectional Nelson-Oppen EUF <-> LRA convex combination & McCarthy extensional Theory of Arrays
+│   ├── gentzen/          # v0.6.0: MLTT + CCHM De Morgan Cubical + Univalence (Glue, ua, S^1) + Crisp-Cohesive (Box/Dia) + Shulman 3-modality Real-Cohesive HoTT adjoint triple (Pi_shape -| flat -| sharp)
+│   ├── kripke/           # v0.5.0: Deontic KD / Epistemic S5 + Artemov LP + BMS DEL + Kooi-van Benthem Probabilistic DEL (PDEL: Monty Hall 2/3 vs 1/2 & Glosten-Milgrom adverse selection)
+│   ├── fem/              # v0.3.0: 2D P1 Galerkin FEM + 2D & 3D Tetrahedral Simplicial DEC (d_2∘d_1=0, Maxwell 1-form/2-form Hodge decompositions & 3D Cross-Tenor FX-Swap Arbitrage Cube)
+│   ├── sde/              # v0.4.0: Heston COS / American LSM + 1D Lasry-Lions MFG + Rough-Path Signatures + Lyons-Davie & Depth-3 Lie Log-ODE RDEs, fractional Brownian motion & Rough Bergomi pricing
 │   ├── mehrotra/         # v0.4.0: Wasserstein DRO / Almgren-Chriss + Primal-Dual SDP/SOS + Lasserre Moment-SOS Dual Hierarchies & Curto-Fialkow GNS Global Minimizer Extraction
 │   ├── egraph/           # v0.2.0: Equality saturation + Typed SMC, Compact-Closed (Zorro Yank/Snake) & Special Commutative Frobenius string diagrams with verified proofs
 │   ├── tda/              # v0.3.0: Vietoris-Rips H_0..H_2 homology, exact Bottleneck d_B / W_p, Landscapes + Hansen-Ghrist Cellular Sheaf Cohomology (H^0/H^1, Mobius/SO(2) holonomy & oracle diffusion)
@@ -78,13 +84,13 @@ RawGo/
 │   ├── pdr/              # v0.2.0: TLA+-style guarded-action IC3/PDR symbolic safety, minimal inductive cores & SAT temporal k-induction
 │   ├── bft/              # v0.2.0: Quorum-Intersection prover, exhaustive HotStuff LockedQC safety model checker & Accountable fork forensics
 │   └── ...               # All 300 standalone full-stack, systems, networking, security, data & scientific primitives
-├── frontend/             # @rawgo/frontend v1.9.0 (zero-dependency ESM subsystems) & @rawgo/reactive v2.2.0 (0 npm deps)
-├── mvc/                  # Integrated 300-primitive MVC (v1.4.0 / v0.11.0), lean 20-primitive mvc/core, 7 mvc/packs/* & CLI (mvc/cmd/rawgo)
+├── frontend/             # @rawgo/frontend v1.10.0 (37 package entrypoints, 30 #imports aliases, 0 npm deps) & @rawgo/reactive v2.2.0
+├── mvc/                  # Integrated 300-primitive MVC (v1.5.0), lean 20-primitive mvc/core, 7 mvc/packs/* & CLI (mvc/cmd/rawgo)
 └── examples/             # 471 standalone showcases & full-stack reference applications
-    ├── epistemic-quant-lab/ # Dual-mode Part VI + Waves I–IV flagship & 5-panel /lab/observatory Zero-Dependency Visual Observatory (standalone 0-MVC + MVC over unified TCP/UDP/HTTP: Crisp-Cohesive HoTT, DEL BMS, Cellular Sheaf H^1, JKO W_2 flows, Koopman EDMD/LQR, Lasserre Moment-SOS, Univalence/S^1, Artemov LP/Gettier, DEC Hodge, MFG/Signatures & Girard ILL MPST)
-    ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury (SA-CCR & BA-CVA capital, camt.052 liquidity sweeps, UMR SIMM custodian IM, camt.056/029 recalls, FAPI 2.0 OpenID4VCI/RFC 8693/CAEP/SD-JWT/mso_mdoc/Step-Up, camt.053/054, colr.003/004, BCBS 248 & SQLite v0.11.0)
+    ├── epistemic-quant-lab/ # Dual-mode Part VI + Waves I–V flagship & 6-panel /lab/observatory Zero-Dependency Visual Observatory (standalone 0-MVC + MVC over unified TCP/UDP/HTTP: Real-Cohesive Pi/flat/sharp HoTT, PDEL Monty Hall/Glosten-Milgrom, 3D Tetrahedral DEC Hodge, Lyons-Davie/Log-ODE RDEs & Rough Bergomi, Crisp-Cohesive HoTT, DEL BMS, Cellular Sheaf H^1, JKO W_2 flows, Koopman EDMD/LQR, Lasserre Moment-SOS, Univalence/S^1 & Girard ILL MPST)
+    ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury (FRTB-SBM & SA-CCR/BA-CVA capital, pacs.004.001.09 payment returns, camt.052 sweeps, UMR SIMM, camt.056/029 recalls, RFC 9635 GNAP + FIPS 203 X25519MLKEM768, OpenID4VCI/RFC 8693/CAEP/SD-JWT/mso_mdoc, outbound hedging & SQLite v0.12.0)
     ├── observe-showcase/ # Standalone observe v0.2.0 HTTP service (/livez, /readyz, SetDraining, bounded metrics, P50/P95/P99 & redacting ring)
-    ├── raft-showcase/    # Standalone 3-node durable Raft cluster over real "RFT1" TCP sockets with HMAC-SHA256, WAL crash recovery & fencing locks
+    ├── raft-showcase/    # Standalone 3-node durable Raft cluster over real "RFT1" TCP sockets with HMAC-SHA256, Joint Consensus, ReadIndex & WAL crash recovery
     ├── stream-showcase/  # Standalone durable commit-log broker ("RWSMWAL1" WAL, crash-aborted txns, compaction, PollContext & HTTP handler)
     ├── gossip-showcase/  # Standalone 3-node "RGS1" UDP SWIM + indirect PING-REQ rescue + "RGST1" TCP Merkle anti-entropy cluster
     ├── actor-showcase/   # Standalone 2-node "RACT1" TCP actor cluster (supervision escalation, grain passivation, pooled Ask & backpressure)
@@ -92,18 +98,18 @@ RawGo/
     ├── lsm-showcase/     # Standalone durable "RGLSMWL2" LSM engine, MVCC snapshots, streaming k-way iterator, LOCK recovery & HTTP service
     ├── servicemesh-showcase/ # Standalone L7 SidecarProxy + /xds/v1/* control plane, idempotent retry, shadow mirror & active health prober
     ├── crdt-showcase/    # Standalone 3-node "RCRD1" TCP/HTTP CRDT cluster (AWSet, RGAText DeleteText, CompactOpLog & "RWCRDWL1" WAL recovery)
-    ├── sqlite-showcase/  # Standalone pure-Go SQLite 3 v0.4.0 (WAL, WITHOUT ROWID, json_each/json_tree/->>, 2D R-Tree, FTS5, triggers & ATTACH)
-    ├── mvc-core-showcase/# Lean 20-primitive mvc/core + 6 opt-in domain packs showcase
+    ├── sqlite-showcase/  # Standalone pure-Go SQLite 3 (WAL, STRICT, Expression Indexes, PERCENTILE_CONT, WITHOUT ROWID, JSONB, R*-Tree, FTS5 & ATTACH)
+    ├── mvc-core-showcase/# Lean 20-primitive mvc/core + 7 opt-in domain packs showcase
     ├── rawx-ops/         # Non-web standalone infrastructure CLI & durable worker (0 MVC imports)
     ├── rawx-forge/       # Multi-ecosystem deployment, TLS RawGo-RPC v1 host agent, zero-downtime cutover & rollback
     ├── rawx-cloud/       # Multi-tenant hosting, untrusted WASI/OCI sandboxes, noisy-neighbor quotas & micro-batched metering
     ├── rawx-console/     # Live WCAG 2.2 AA operator console uniting Forge, Cloud & SSE topology
     ├── rawgo-runtime/    # Multiprotocol polyglot runtime kernel uniting Go, PHP 8.4 & Python 3.12 on one TCP+UDP port
     ├── rawdesk/          # Full-stack mvc/core + packs AI issue & knowledge workspace (SQLite 3, HTTP/3, MCP, Hybrid RAG)
-    ├── rawcommerce/      # Full-stack mvc/core + packs multi-currency commerce, SQLite v0.3.0 FTS5/triggers & PDF 1.7 platform
-    ├── rawcloud/         # Full-stack mvc/core + all 6 packs zero-trust cloud control plane, Vault KMS, ACME & HTTP/3
+    ├── rawcommerce/      # Full-stack mvc/core + packs multi-currency commerce, SQLite FTS5/triggers & PDF 1.7 platform
+    ├── rawcloud/         # Full-stack mvc/core + packs zero-trust cloud control plane, Vault KMS, ACME & HTTP/3
     ├── opsboard/         # Full-stack MVC reference application (Incident & Project Operations)
-    └── ...               # All 468 standalone primitive showcases & 160 Sovereign Flagship applications
+    └── ...               # All 471 standalone primitive showcases & 160 Sovereign Flagship applications
 ```
 
 ---
@@ -113,14 +119,14 @@ RawGo/
 ### 1. Canonical Pure-Go Verification (`CGO_ENABLED=0`, Zero External Binaries)
 
 ```sh
-# Parallel dependency graph, cross-tag Go AST import/generate & pure-Go frontend zero-deps audit (769 Go modules)
+# Parallel dependency graph, cross-tag Go AST import/generate & pure-Go frontend zero-deps audit (772 Go modules)
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo verify-deps --root ..
 
 # Enterprise security headers, secret redaction, pure-Go frontend manifest & SHA-256 handoff integrity audit
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo audit --root ..
 
 # Isolated zero-sibling primitive build & test proof (no Node.js or CGo required)
-RAWGO_SKIP_NODE=1 sh scripts/verify_isolation.sh observe raft stream gossip actor tsdb lsm discovery servicemesh crdt sqlite
+RAWGO_SKIP_NODE=1 sh scripts/verify_isolation.sh sqlite raft auth ledger unified zkp wasm wasi smt gentzen kripke fem sde
 
 # Standalone ordinary-Go showcases & MVC / Core / CLI suites
 cd examples/observe-showcase     && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
@@ -133,9 +139,11 @@ cd examples/lsm-showcase         && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB
 cd examples/servicemesh-showcase && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
 cd examples/crdt-showcase        && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
 cd examples/sqlite-showcase      && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+cd examples/global-fx-treasury   && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
+cd examples/epistemic-quant-lab  && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test ./...
 
-# Operational WAL, cluster, broker, actor, gossip, TSDB, LSM, Mesh, CRDT, Discovery, SQLite & observability CLI inspectors
+# Operational WAL, cluster, sandbox, ZKP, SQLite, observability & formal frontier CLI inspectors
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo raft-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo stream-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo observe-inspect --self-test
@@ -147,6 +155,8 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo crdt-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo discovery-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo sqlite-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo zkp-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo wasm-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo logic-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo quant-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo scicomp-inspect --self-test
@@ -155,7 +165,8 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo homotopy-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo univalence-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo cohesive-inspect --self-test
-cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.4.0 --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo real-cohesive-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.5.0 --self-test
 ```
 
 ### 2. Supplemental Verification (`-race` Requires Host CGo; Frontend JS Runtime Tests Use `node`)
@@ -164,13 +175,14 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 # Go race-detector verification across concurrent primitives, showcases & MVC core/CLI
 cd primitives/observe && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 cd primitives/raft    && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+cd primitives/unified && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 cd primitives/stream  && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 cd primitives/gossip  && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 cd primitives/actor   && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 cd primitives/tsdb    && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
 cd mvc && CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./core/... ./cmd/rawgo/...
 
-# Zero-dependency ESM runtime verification (@rawgo/reactive v2.1.0 & @rawgo/frontend v1.2.0)
+# Zero-dependency ESM runtime verification (@rawgo/reactive v2.2.0 & @rawgo/frontend v1.10.0)
 cd frontend/reactive && node tools/check-zero-deps.js && node tools/check-exports.js
-cd frontend && node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-auth-passkeys.mjs && node tools/test-ai-stream.mjs && node tools/test-i18n.mjs && node tools/test-feature.mjs && node tools/test-nexos.mjs
+cd frontend && node tools/check-zero-deps.js && node tools/check-exports.js && node tools/test-auth-passkeys.mjs && node tools/test-gnap-pqhybrid.mjs && node tools/test-ai-stream.mjs && node tools/test-i18n.mjs && node tools/test-feature.mjs && node tools/test-nexos.mjs
 ```

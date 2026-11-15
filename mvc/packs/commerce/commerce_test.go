@@ -217,8 +217,8 @@ func TestRegimeWassersteinBarycenterMarginHoldAndDebiasedDivergence(t *testing.T
 	if _, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}}); err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
-	if len(pack.Primitives()) != 13 {
-		t.Fatalf("expected 13 primitives in commerce pack, got %d", len(pack.Primitives()))
+	if len(pack.Primitives()) != 14 {
+		t.Fatalf("expected 14 primitives in commerce pack, got %d", len(pack.Primitives()))
 	}
 	if _, err := pack.Ledger.Mint("mint-bary-cash", "acct_bary_cash", 8_000_000); err != nil {
 		t.Fatalf("Mint cash: %v", err)
@@ -292,5 +292,51 @@ func TestRegimeWassersteinBarycenterMarginHoldAndDebiasedDivergence(t *testing.T
 		sheafRes.RequiredMarginMinor <= 0 ||
 		sheafRes.PostHoldSourceBalance+sheafRes.PostHoldMarginBalance != 8_000_000 {
 		t.Fatalf("unexpected Sheaf/Lasserre/JKO margin hold result: %+v", sheafRes)
+	}
+}
+
+func TestEvaluateFRTBSolvencyAnd3DRDEMargin(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "FRTBSolvencyCommerceTest")
+	cfg.Set("APP_SECRET", "frtb-solvency-commerce-secret-2026")
+	cfg.Set("DATA_DIR", t.TempDir())
+	pack := commercepack.New()
+	if _, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}}); err != nil {
+		t.Fatalf("core.New: %v", err)
+	}
+	const seedMinor int64 = 10_000_000 // $100,000.00
+	if _, err := pack.Ledger.Mint("mint-frtb-cash", "acct_frtb_cash", seedMinor); err != nil {
+		t.Fatalf("Mint cash: %v", err)
+	}
+
+	res, err := commercepack.EvaluateFRTBSolvencyAnd3DRDEMargin(pack.Ledger, commercepack.FRTBSolvency3DRDERequest{
+		TxID:                   "tx-frtb-solvency-001",
+		IdempotencyKey:         "idem-frtb-solvency-001",
+		Currency:               "USD",
+		SourceAccountID:        "acct_frtb_cash",
+		PortfolioNotionalMinor: 2_000_000,
+		CustomerLiabilities:    []int64{3_000_000, 2_500_000, 1_500_000},
+		MinSolvencyBufferMinor: 1_000_000,
+		SolvencyRangeBits:      32,
+	})
+	if err != nil {
+		t.Fatalf("EvaluateFRTBSolvencyAnd3DRDEMargin failed: %v", err)
+	}
+	if res.FRTBTotalCapitalMinor <= 0 || res.FRTBPrecisionDigits != 30 || res.FRTBAuditHashHex == "" {
+		t.Fatalf("unexpected FRTB-SBM result: %+v", res)
+	}
+	if res.Arbitrage3DBetti1 != 1 || !res.Arbitrage3DHodgeCertified ||
+		!res.Arbitrage3DHasLocalButterfly || !res.Arbitrage3DHasStructuralHarmonic {
+		t.Fatalf("unexpected 3D DEC arbitrage cube result: %+v", res)
+	}
+	if !res.RDEPureLevyAreaCertified || res.RDEHeisenbergLogODEErr > 1e-12 ||
+		res.RoughBergomiCallPrice <= 0 || res.RoughBergomiATMSkew >= 0 {
+		t.Fatalf("unexpected RDE / Rough Bergomi result: %+v", res)
+	}
+	if res.PostHoldSourceBalance+res.PostHoldMarginBalance != seedMinor {
+		t.Fatalf("exact int64 conservation violated: %d + %d != %d", res.PostHoldSourceBalance, res.PostHoldMarginBalance, seedMinor)
+	}
+	if !res.ZKPSolvencyVerified || res.ZKPLiabilityInclusionsVerified != 3 || len(res.ZKPLiabilityMerkleRootHex) != 64 {
+		t.Fatalf("unexpected ZKP solvency proof result: %+v", res)
 	}
 }

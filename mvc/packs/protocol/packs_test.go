@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/config"
 	"github.com/ericsonweah/rawgo/primitives/mcp"
 	"github.com/ericsonweah/rawgo/primitives/quic"
+	"github.com/ericsonweah/rawgo/primitives/unified"
 )
 
 func testLoopbackTLS(t *testing.T) (*tls.Config, *tls.Config) {
@@ -151,5 +153,62 @@ func TestCoreKernelWithAIDataAndProtocolPacks(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.Proto != "HTTP/3.0" || !strings.Contains(string(body), `"rawgo-sqlite"`) {
 		t.Fatalf("unexpected HTTP/3 response proto=%s body=%s", resp.Proto, string(body))
+	}
+}
+
+func TestProtocolPackResilientOutboundTransportSlowTailHedging(t *testing.T) {
+	var attempt atomic.Int32
+	slowTailSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempt.Add(1)
+		if n == 1 {
+			// Simulate slow primary tail latency until request context cancels or timer elapses.
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(180 * time.Millisecond):
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("hedged-fast-ok"))
+	}))
+	defer slowTailSrv.Close()
+
+	resCli := protocolpack.NewResilientOutboundClient(
+		slowTailSrv.Client().Transport,
+		unified.HedgeConfig{
+			HedgeDelay:         15 * time.Millisecond,
+			MaxHedgeRatio:      1.0,
+			MaxBurstHedges:     4,
+			InitialHedgeTokens: 2,
+		},
+		unified.DefaultCircuitBreakerConfig(),
+		nil,
+	)
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, slowTailSrv.URL+"/quote", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	start := time.Now()
+	resp, err := resCli.Client.Do(req)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("resilient client Do: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(body) != "hedged-fast-ok" {
+		t.Fatalf("unexpected hedged response status=%d body=%q", resp.StatusCode, string(body))
+	}
+	if elapsed >= 150*time.Millisecond {
+		t.Fatalf("expected hedged request to beat 180ms slow primary, took %v", elapsed)
+	}
+	hStats := resCli.Hedged.Stats()
+	if hStats.HedgesLaunched < 1 || hStats.HedgeWins < 1 {
+		t.Fatalf("expected HedgeWins >= 1, got %+v", hStats)
+	}
+	cbSnap := resCli.CircuitBreaker.Snapshot()
+	if cbSnap.State != unified.CircuitClosed || cbSnap.TotalSuccesses < 1 {
+		t.Fatalf("expected healthy closed circuit breaker, got %+v", cbSnap)
 	}
 }

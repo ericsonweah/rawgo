@@ -16,9 +16,8 @@ type BaumWelchManager struct {
 	lastOutcome baumwelch.HMMResult
 }
 
-func (a *App) configureBaumWelchIntegration() error {
-	mgr := &BaumWelchManager{}
-	res, err := baumwelch.TrainAndDecodeHMM(baumwelch.HMMRequest{
+var cachedInitialBaumWelchOutcome = sync.OnceValues(func() (baumwelch.HMMResult, error) {
+	return baumwelch.TrainAndDecodeHMM(baumwelch.HMMRequest{
 		NumStates:  2,
 		NumSymbols: 2,
 		Observations: []int{
@@ -27,6 +26,11 @@ func (a *App) configureBaumWelchIntegration() error {
 		},
 		MaxIterations: 30,
 	})
+})
+
+func (a *App) configureBaumWelchIntegration() error {
+	mgr := &BaumWelchManager{}
+	res, err := cachedInitialBaumWelchOutcome()
 	if err != nil {
 		return err
 	}

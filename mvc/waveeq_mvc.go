@@ -16,9 +16,8 @@ type WaveEqManager struct {
 	lastOutcome waveeq.WaveSimulationResult
 }
 
-func (a *App) configureWaveEqIntegration() error {
-	mgr := &WaveEqManager{}
-	res, err := waveeq.SimulateHyperbolicWaveFDTD(waveeq.WaveSimulationRequest{
+var cachedInitialWaveEqOutcome = sync.OnceValues(func() (waveeq.WaveSimulationResult, error) {
+	return waveeq.SimulateHyperbolicWaveFDTD(waveeq.WaveSimulationRequest{
 		Nx:        41,
 		Ny:        41,
 		WaveSpeed: 1.0,
@@ -30,6 +29,11 @@ func (a *App) configureWaveEqIntegration() error {
 			Amplitude: 1.0,
 		},
 	})
+})
+
+func (a *App) configureWaveEqIntegration() error {
+	mgr := &WaveEqManager{}
+	res, err := cachedInitialWaveEqOutcome()
 	if err != nil {
 		return err
 	}

@@ -16,9 +16,8 @@ type MultigridManager struct {
 	lastOutcome multigrid.MultigridResult
 }
 
-func (a *App) configureMultigridIntegration() error {
-	mgr := &MultigridManager{}
-	res, err := multigrid.SolveEllipticMultigrid2D(multigrid.MultigridRequest{
+var cachedInitialMultigridOutcome = sync.OnceValues(func() (multigrid.MultigridResult, error) {
+	return multigrid.SolveEllipticMultigrid2D(multigrid.MultigridRequest{
 		Levels:     5,
 		CycleType:  "V",
 		MaxCycles:  10,
@@ -27,6 +26,11 @@ func (a *App) configureMultigridIntegration() error {
 		ModeX:      1,
 		ModeY:      1,
 	})
+})
+
+func (a *App) configureMultigridIntegration() error {
+	mgr := &MultigridManager{}
+	res, err := cachedInitialMultigridOutcome()
 	if err != nil {
 		return err
 	}

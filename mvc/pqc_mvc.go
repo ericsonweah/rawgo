@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"sync"
 
 	"github.com/ericsonweah/rawgo/primitives/crypto"
 	rawhttp "github.com/ericsonweah/rawgo/primitives/http"
@@ -18,15 +19,25 @@ type PQCManager struct {
 	sec pqc.SecretKey
 }
 
-func (a *App) configurePQCIntegration() error {
+type pqcSeededPair struct {
+	pub pqc.PublicKey
+	sec pqc.SecretKey
+}
+
+var cachedDefaultPQCKeyPair = sync.OnceValues(func() (pqcSeededPair, error) {
 	pub, sec, err := pqc.GenerateKeyPair([]byte("rawgo-mvc-pqc-node-identity-seed"))
+	return pqcSeededPair{pub: pub, sec: sec}, err
+})
+
+func (a *App) configurePQCIntegration() error {
+	kp, err := cachedDefaultPQCKeyPair()
 	if err != nil {
 		return err
 	}
 	mgr := &PQCManager{
 		app: a,
-		pub: pub,
-		sec: sec,
+		pub: kp.pub,
+		sec: kp.sec,
 	}
 	a.PQC = mgr
 	mgr.registerRoutes()

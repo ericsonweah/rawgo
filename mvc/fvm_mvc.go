@@ -18,8 +18,13 @@ type FVMManager struct {
 	lastSim     sim.FVMConservationReport
 }
 
-func (a *App) configureFVMIntegration() error {
-	mgr := &FVMManager{}
+type initialFVMSeed struct {
+	res    fvm.SimulationResult
+	simRep sim.FVMConservationReport
+	hasSim bool
+}
+
+var cachedInitialFVMSeed = sync.OnceValues(func() (initialFVMSeed, error) {
 	n := 40
 	initCells := make([]float64, n)
 	for i := 0; i < n; i++ {
@@ -37,12 +42,26 @@ func (a *App) configureFVMIntegration() error {
 		DT:           0.004,
 	})
 	if err != nil {
+		return initialFVMSeed{}, err
+	}
+	out := initialFVMSeed{res: res}
+	if rep, sErr := sim.SimulateTrafficShockwaveFVM1D(initCells, 1.0, 30, 0.004); sErr == nil {
+		out.simRep = rep
+		out.hasSim = true
+	}
+	return out, nil
+})
+
+func (a *App) configureFVMIntegration() error {
+	mgr := &FVMManager{}
+	seed, err := cachedInitialFVMSeed()
+	if err != nil {
 		return err
 	}
-	mgr.lastResult = res
+	mgr.lastResult = seed.res
 	mgr.simulations = 1
-	if rep, err := sim.SimulateTrafficShockwaveFVM1D(initCells, 1.0, 30, 0.004); err == nil {
-		mgr.lastSim = rep
+	if seed.hasSim {
+		mgr.lastSim = seed.simRep
 	}
 	a.FVM = mgr
 

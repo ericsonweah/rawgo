@@ -24,20 +24,37 @@ func (a *App) configureIPAIntegration() error {
 	return nil
 }
 
-func newIPAManager(app *App) *IPAManager {
+type initialIPASeed struct {
+	params   *ipa.IPAParams
+	proof    *ipa.IPAProof
+	rp       *ipa.RangeProof
+	verified bool
+}
+
+var cachedInitialIPASeed = sync.OnceValue(func() initialIPASeed {
 	params, _ := ipa.DefaultIPAParams(8)
 	a := []int64{3, 1, 4, 1, 5, 9, 2, 6}
 	b := []int64{2, 7, 1, 8, 2, 8, 1, 8}
 	proof, _ := ipa.ProveInnerProduct(params, a, b)
 	rp, _ := ipa.ProveRangeBitDecomposition(params, 173, 42)
 	verified := ipa.VerifyInnerProduct(params, proof) && ipa.VerifyRangeBitDecomposition(params, rp)
+	return initialIPASeed{
+		params:   params,
+		proof:    proof,
+		rp:       rp,
+		verified: verified,
+	}
+})
+
+func newIPAManager(app *App) *IPAManager {
+	seed := cachedInitialIPASeed()
 	m := &IPAManager{
 		app:          app,
-		params:       params,
-		lastProof:    proof,
-		lastRange:    rp,
+		params:       seed.params,
+		lastProof:    seed.proof,
+		lastRange:    seed.rp,
 		proofsRun:    1,
-		lastVerified: verified,
+		lastVerified: seed.verified,
 	}
 	m.registerRoutes()
 	return m

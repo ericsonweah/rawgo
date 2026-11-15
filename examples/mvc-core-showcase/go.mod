@@ -14,7 +14,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/acme v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ai v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/assets v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/auth v0.10.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auth v0.11.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/belief v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/bft v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/cache v0.1.0 // indirect
@@ -27,15 +27,15 @@ require (
 	github.com/ericsonweah/rawgo/primitives/egraph v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/event v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/evt v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/fem v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/gentzen v0.5.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/fem v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.6.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/http v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/i18n v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/jwt v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/kripke v0.4.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/kripke v0.5.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lattice v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/ledger v0.8.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ledger v0.9.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/mehrotra v0.4.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/monitor v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/mtl v0.2.0 // indirect
@@ -47,29 +47,33 @@ require (
 	github.com/ericsonweah/rawgo/primitives/pm v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/queue v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/quic v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/raft v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/rpc v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/sde v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sde v0.4.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/search v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/session v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sessiontype v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sinkhorn v0.3.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/smt v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/smt v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sql v0.3.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.11.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.12.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/tda v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/unified v0.10.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/unified v0.11.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/vault v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/vector v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/waf v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/wasi v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/wasm v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/workflow v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ws v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/zkp v0.2.0 // indirect
 )
 
 replace (
@@ -154,3 +158,11 @@ replace github.com/ericsonweah/rawgo/primitives/eikonal => ../../primitives/eiko
 replace github.com/ericsonweah/rawgo/primitives/control => ../../primitives/control
 
 replace github.com/ericsonweah/rawgo/primitives/fem => ../../primitives/fem
+
+replace github.com/ericsonweah/rawgo/primitives/zkp => ../../primitives/zkp
+
+replace github.com/ericsonweah/rawgo/primitives/raft => ../../primitives/raft
+
+replace github.com/ericsonweah/rawgo/primitives/wasm => ../../primitives/wasm
+
+replace github.com/ericsonweah/rawgo/primitives/wasi => ../../primitives/wasi

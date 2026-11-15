@@ -1,8 +1,11 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -353,5 +356,55 @@ func TestVerifyCohesiveModalAndDELPipeline(t *testing.T) {
 		!rep.DELSuite.BisimulationVerified ||
 		!rep.CustomMuddyChildren.Solved {
 		t.Fatalf("unexpected Cohesive Modal + DEL pipeline report: %+v", rep)
+	}
+}
+
+func TestVerifyRealCohesivePDELAndUFLRAGuard(t *testing.T) {
+	rep, err := VerifyRealCohesivePDELAndUFLRAGuard(RealCohesivePDELUFLRARequest{
+		ProposedSpendMinor: 3500,
+		BudgetCapMinor:     12000,
+		DepositMinor:       4200,
+	})
+	if err != nil {
+		t.Fatalf("VerifyRealCohesivePDELAndUFLRAGuard: %v", err)
+	}
+	if !rep.AllChecksPassed ||
+		!rep.RealCohesive.AllChecksPassed ||
+		!rep.RealCohesive.AdjunctionShapeFlatVerified ||
+		!rep.RealCohesive.AdjunctionFlatSharpCrispVerified ||
+		!rep.RealCohesive.ShapeBoolEquivVerified ||
+		!rep.RealCohesive.ShapeIntervalContractibleVerified ||
+		!rep.ProbabilisticDEL.AllChecksPassed ||
+		!rep.UFLRASatVerified ||
+		!rep.UFLRAUnsatNelsonOppenVerified ||
+		!rep.ArrayUFLRASatVerified ||
+		!rep.ArrayUFLRAUnsatVerified {
+		t.Fatalf("unexpected RealCohesive + PDEL + UFLRA report: %+v", rep)
+	}
+
+	// Verify HTTP route /api/ai/real-cohesive-pdel on core.App
+	cfg := config.New()
+	cfg.Set("APP_SECRET", "test-secret-0123456789abcdef")
+	cApp, err := core.New(core.Options{Config: cfg, DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("core.New: %v", err)
+	}
+	if err := cApp.Use(New()); err != nil {
+		t.Fatalf("cApp.Use(ai.New()): %v", err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/real-cohesive-pdel", bytes.NewReader([]byte(`{"proposed_spend_minor":2000,"budget_cap_minor":8000}`)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	cApp.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/ai/real-cohesive-pdel status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var httpRep RealCohesivePDELUFLRAReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &httpRep); err != nil {
+		t.Fatalf("decode HTTP response: %v", err)
+	}
+	if !httpRep.AllChecksPassed || !httpRep.UFLRAUnsatNelsonOppenVerified || !httpRep.ArrayUFLRAUnsatVerified {
+		t.Fatalf("HTTP response checks incomplete: %+v", httpRep)
 	}
 }

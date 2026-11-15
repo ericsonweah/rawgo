@@ -53,7 +53,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "quic", ModulePath: "github.com/ericsonweah/rawgo/primitives/quic", Version: "v0.2.0"},
 		{Name: "ws", ModulePath: "github.com/ericsonweah/rawgo/primitives/ws", Version: "v0.2.0"},
 		{Name: "rpc", ModulePath: "github.com/ericsonweah/rawgo/primitives/rpc", Version: "v0.2.0"},
-		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.10.0"},
+		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.11.0"},
 	}
 }
 
@@ -127,4 +127,39 @@ func (p *Pack) Shutdown(_ context.Context) error {
 		return srv.Close()
 	}
 	return nil
+}
+
+// ResilientOutboundClient bundles an *http.Client backed by unified.NewResilientOutboundTransport
+// (tail-latency HedgedRoundTripper + Google-SRE/Little's-Law AdaptiveCircuitBreaker).
+type ResilientOutboundClient struct {
+	Client         *http.Client
+	Hedged         *unified.HedgedRoundTripper
+	CircuitBreaker *unified.AdaptiveCircuitBreaker
+}
+
+// NewResilientOutboundTransport composes unified.NewResilientOutboundTransport (unified v0.11.0)
+// for outbound HTTP calls requiring bounded tail-latency hedging and adaptive circuit breaking.
+func NewResilientOutboundTransport(
+	base http.RoundTripper,
+	hedgeCfg unified.HedgeConfig,
+	cbCfg unified.CircuitBreakerConfig,
+	deadlineCtrl *unified.DeadlineBudgetController,
+) (*unified.HedgedRoundTripper, *unified.AdaptiveCircuitBreaker) {
+	return unified.NewResilientOutboundTransport(base, hedgeCfg, cbCfg, deadlineCtrl)
+}
+
+// NewResilientOutboundClient constructs a ready-to-use *http.Client wired with
+// unified.NewResilientOutboundTransport.
+func NewResilientOutboundClient(
+	base http.RoundTripper,
+	hedgeCfg unified.HedgeConfig,
+	cbCfg unified.CircuitBreakerConfig,
+	deadlineCtrl *unified.DeadlineBudgetController,
+) *ResilientOutboundClient {
+	hrt, cb := unified.NewResilientOutboundTransport(base, hedgeCfg, cbCfg, deadlineCtrl)
+	return &ResilientOutboundClient{
+		Client:         &http.Client{Transport: hrt},
+		Hedged:         hrt,
+		CircuitBreaker: cb,
+	}
 }

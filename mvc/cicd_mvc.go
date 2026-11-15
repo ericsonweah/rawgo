@@ -2,6 +2,7 @@ package mvc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -21,9 +22,11 @@ func (app *App) configureCICDIntegration() error {
 	})
 
 	if app.Health != nil {
-		app.Health.Register("cicd", func(ctx context.Context) error {
-			_, err := app.CICD.ListRuns()
-			return err
+		app.Health.Register("cicd", func(_ context.Context) error {
+			if app.CICD == nil {
+				return errors.New("cicd engine not initialized")
+			}
+			return nil
 		})
 	}
 

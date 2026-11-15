@@ -153,6 +153,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdUnivalenceInspect(args[1:], stdout, stderr)
 	case "cohesive-inspect":
 		return cmdCohesiveInspect(args[1:], stdout, stderr)
+	case "zkp-inspect":
+		return cmdZKPInspect(args[1:], stdout, stderr)
+	case "wasm-inspect":
+		return cmdWasmInspect(args[1:], stdout, stderr)
+	case "real-cohesive-inspect":
+		return cmdRealCohesiveInspect(args[1:], stdout, stderr)
 	case "lsp":
 		return cmdLSP(args[1:], stdout, stderr)
 	case "typegen":
@@ -240,6 +246,9 @@ Commands:
   homotopy-inspect Run v1.1.0 CCHM Cubical Homotopy + Categorical String Diagrams + TDA H2/Bottleneck + HJB/Isaacs/H_inf self-test (--self-test | --json)
   univalence-inspect Run v1.3.0 Computational Univalence/S1 + Artemov LP/Gettier + DEC Hodge + Mean-Field/Signatures + SDP/SOS self-test (--self-test | --json)
   cohesive-inspect Run v1.4.0 Cohesive Modal HoTT + DEL/BMS + Cellular Sheaf Cohomology + JKO Wasserstein + Koopman EDMD/LQR + Lasserre Moment-SOS self-test (--self-test | --json)
+  zkp-inspect     Run v1.5.0 GKR layered circuit over F_{2^127-1} + NIST P-256 Confidential Solvency & Merkle Liability self-test (--self-test | --json)
+  wasm-inspect    Run v1.5.0 WebAssembly 1.0 static validator + call_indirect + snapshot/restore + WASI quotas & StateDigest self-test (--self-test | --json)
+  real-cohesive-inspect Run v1.5.0 Shulman Real-Cohesive HoTT + Probabilistic DEL + 3D DEC Arbitrage Cube + Lyons RDE/rBergomi self-test (--self-test | --json)
   lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
   typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
   dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)
@@ -308,6 +317,9 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"homotopy-inspect", "Run v1.1.0 CCHM Cubical Homotopy + Categorical String Diagrams + TDA H2/Bottleneck + HJB/Isaacs/H_inf self-test"},
 		{"univalence-inspect", "Run v1.3.0 Computational Univalence/S1 + Artemov LP/Gettier + DEC Hodge + Mean-Field/Signatures + SDP/SOS self-test"},
 		{"cohesive-inspect", "Run v1.4.0 Cohesive Modal HoTT + DEL/BMS + Cellular Sheaf Cohomology + JKO Wasserstein + Koopman EDMD/LQR + Lasserre Moment-SOS self-test"},
+		{"zkp-inspect", "Run v1.5.0 GKR layered circuit over F_{2^127-1} + NIST P-256 Confidential Solvency & Merkle Liability self-test"},
+		{"wasm-inspect", "Run v1.5.0 WebAssembly 1.0 static validator + call_indirect + snapshot/restore + WASI quotas & StateDigest self-test"},
+		{"real-cohesive-inspect", "Run v1.5.0 Shulman Real-Cohesive HoTT + Probabilistic DEL + 3D DEC Arbitrage Cube + Lyons RDE/rBergomi self-test"},
 		{"lsp", "Start LSP 3.17 language server over stdio or run workspace template/.env diagnostics"},
 		{"typegen", "Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts"},
 		{"dev", "Run native OS watcher, incremental builder, and SSE/CSS live reload server"},

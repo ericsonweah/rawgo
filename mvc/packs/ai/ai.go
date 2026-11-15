@@ -46,11 +46,11 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "ai", ModulePath: "github.com/ericsonweah/rawgo/primitives/ai", Version: "v0.1.0"},
 		{Name: "mcp", ModulePath: "github.com/ericsonweah/rawgo/primitives/mcp", Version: "v0.1.0"},
 		{Name: "vector", ModulePath: "github.com/ericsonweah/rawgo/primitives/vector", Version: "v0.1.0"},
-		{Name: "smt", ModulePath: "github.com/ericsonweah/rawgo/primitives/smt", Version: "v0.2.0"},
-		{Name: "kripke", ModulePath: "github.com/ericsonweah/rawgo/primitives/kripke", Version: "v0.4.0"},
+		{Name: "smt", ModulePath: "github.com/ericsonweah/rawgo/primitives/smt", Version: "v0.3.0"},
+		{Name: "kripke", ModulePath: "github.com/ericsonweah/rawgo/primitives/kripke", Version: "v0.5.0"},
 		{Name: "belief", ModulePath: "github.com/ericsonweah/rawgo/primitives/belief", Version: "v0.2.0"},
 		{Name: "causal", ModulePath: "github.com/ericsonweah/rawgo/primitives/causal", Version: "v0.2.0"},
-		{Name: "gentzen", ModulePath: "github.com/ericsonweah/rawgo/primitives/gentzen", Version: "v0.5.0"},
+		{Name: "gentzen", ModulePath: "github.com/ericsonweah/rawgo/primitives/gentzen", Version: "v0.6.0"},
 		{Name: "lattice", ModulePath: "github.com/ericsonweah/rawgo/primitives/lattice", Version: "v0.2.0"},
 		{Name: "egraph", ModulePath: "github.com/ericsonweah/rawgo/primitives/egraph", Version: "v0.2.0"},
 	}
@@ -177,6 +177,36 @@ func (p *Pack) Attach(app *core.App) error {
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, rep)
 	}))
+	app.RegisterOperation("ai.real_cohesive_pdel", func(_ context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req RealCohesivePDELUFLRARequest
+		if len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+		}
+		return VerifyRealCohesivePDELAndUFLRAGuard(req)
+	})
+	realCohesiveHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req RealCohesivePDELUFLRARequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		rep, rcErr := VerifyRealCohesivePDELAndUFLRAGuard(req)
+		if rcErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": rcErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ai/real-cohesive-pdel", realCohesiveHandler)
+	app.Router.Handle(http.MethodPost, "/api/ai/real-cohesive-pdel", realCohesiveHandler)
 	app.Router.Handle(http.MethodGet, "/_packs/ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"pack":         "ai",

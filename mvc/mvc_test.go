@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -191,9 +192,14 @@ func TestFullSystemEventDrivenObservabilityOutboxAndRealTimeBroadcast(t *testing
 	})
 
 	// Subscribe to wildcard "*" on app.Events to verify full-system telemetry
-	var observedEvents []string
+	var (
+		obsMu          sync.Mutex
+		observedEvents []string
+	)
 	app.Events.Subscribe("*", func(ctx context.Context, ev event.Event) error {
+		obsMu.Lock()
 		observedEvents = append(observedEvents, ev.Name)
+		obsMu.Unlock()
 		return nil
 	})
 
@@ -219,7 +225,10 @@ func TestFullSystemEventDrivenObservabilityOutboxAndRealTimeBroadcast(t *testing
 		return errors.New("simulated rollback")
 	})
 
-	for _, name := range observedEvents {
+	obsMu.Lock()
+	abortedSnap := append([]string(nil), observedEvents...)
+	obsMu.Unlock()
+	for _, name := range abortedSnap {
 		if name == "incident.aborted" {
 			t.Fatal("incident.aborted should never be published when transaction rolls back")
 		}
@@ -262,7 +271,9 @@ func TestFullSystemEventDrivenObservabilityOutboxAndRealTimeBroadcast(t *testing
 	}
 
 	// Verify all subsystem events were captured in the Event Bus Flight Recorder
+	obsMu.Lock()
 	joined := strings.Join(observedEvents, ",")
+	obsMu.Unlock()
 	requiredEvents := []string{
 		"store.tx.rolled_back",
 		"store.record.inserted",

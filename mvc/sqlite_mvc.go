@@ -634,6 +634,8 @@ func (m *SQLiteManager) registerRoutes() {
 			"wal_stream_replication_supported":     true,
 			"rtree_aux_knn_geometry_supported":     true,
 			"grouping_sets_rollup_cube_supported":  true,
+			"strict_tables_supported":              true,
+			"ordered_set_percentiles_supported":    true,
 		})
 	})
 

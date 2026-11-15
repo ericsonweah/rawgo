@@ -3,26 +3,39 @@ package mvc
 import (
 	"context"
 	"strings"
+	"sync"
 
 	"github.com/ericsonweah/rawgo/primitives/css"
 )
 
+var (
+	cachedDefaultCSSBundle    = sync.OnceValue(css.DefaultBundle)
+	cachedScopedStylesheetCSS = sync.OnceValue(css.ScopedStylesheetBytes)
+	cachedDefaultCSSHandler   = sync.OnceValues(func() (*css.Handler, error) {
+		return css.NewHandler(css.HandlerOptions{
+			Prefix: "/assets/css",
+			Bundle: cachedDefaultCSSBundle(),
+		})
+	})
+)
+
 func (app *App) configureCSSIntegration(opts *css.BundleOptions) error {
 	var bundle *css.Bundle
+	var handler *css.Handler
 	var err error
 	if opts != nil {
 		bundle, err = css.BuildBundle(*opts)
 		if err != nil {
 			return err
 		}
+		handler, err = css.NewHandler(css.HandlerOptions{
+			Prefix: "/assets/css",
+			Bundle: bundle,
+		})
 	} else {
-		bundle = css.DefaultBundle()
+		bundle = cachedDefaultCSSBundle()
+		handler, err = cachedDefaultCSSHandler()
 	}
-
-	handler, err := css.NewHandler(css.HandlerOptions{
-		Prefix: "/assets/css",
-		Bundle: bundle,
-	})
 	if err != nil {
 		return err
 	}
@@ -35,7 +48,7 @@ func (app *App) configureCSSIntegration(opts *css.BundleOptions) error {
 		// so {{asset "rawgo.css"}} and {{asset "rawgo-scoped.css"}} serve the exact
 		// standalone github.com/ericsonweah/rawgo/primitives/css stylesheets.
 		app.Assets.Register("rawgo.css", "text/css; charset=utf-8", bundle.Bytes)
-		app.Assets.Register("rawgo-scoped.css", "text/css; charset=utf-8", css.ScopedStylesheetBytes())
+		app.Assets.Register("rawgo-scoped.css", "text/css; charset=utf-8", cachedScopedStylesheetCSS())
 	}
 
 	app.registerCSSOperations()

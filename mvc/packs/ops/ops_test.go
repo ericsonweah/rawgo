@@ -150,3 +150,26 @@ func TestVerifyKoopmanLQRAndLasserreGuard(t *testing.T) {
 		t.Fatalf("unexpected Koopman-LQR + Lasserre guard report: %+v", rep)
 	}
 }
+
+func TestVerifyDeterministicWasmPluginAndRaftReadIndex(t *testing.T) {
+	rep, err := opspack.VerifyDeterministicWasmPluginAndRaftReadIndex(context.Background(), opspack.WasmWASIRaftGuardRequest{
+		PluginInput: 30,
+		EpochValue:  "ops-pack-v030-epoch",
+	})
+	if err != nil {
+		t.Fatalf("VerifyDeterministicWasmPluginAndRaftReadIndex: %v", err)
+	}
+	if !rep.AllVerified ||
+		!rep.WasmValidated ||
+		!rep.WasmInvalidBytecodeRejected ||
+		rep.WasmCallIndirectResult != 75 ||
+		!rep.WasmSnapshotRestoredExact ||
+		!rep.WASIQuotaEnforced ||
+		len(rep.WASIDeterministicStateDigest) != 64 ||
+		len(rep.RaftVotingMembers) != 4 ||
+		!rep.RaftZeroWALWritesOnRead ||
+		rep.RaftReadIndexRounds < 1 ||
+		rep.RaftEpochValue != "ops-pack-v030-epoch" {
+		t.Fatalf("unexpected Wasm + WASI + Raft guard report: %+v", rep)
+	}
+}

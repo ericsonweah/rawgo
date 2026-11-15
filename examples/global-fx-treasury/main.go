@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -114,17 +115,26 @@ func materializeTreasuryViewsDir(baseDir string) (string, error) {
 	return targetDir, nil
 }
 
-// FXTreasuryMVCApp composes mvc.App (v0.9.0) over auth v0.8.0 (OpenID4VP DCQL + RFC 9421 HTTP Message Signatures + WebAuthn Attestation + JWS-in-JWE JAR/RAR/DPoP/SD-JWT),
-// ledger v0.6.0 (Multilateral Netting + ISDA/CSA Variation Margin & colr.003/colr.004 + atomic CLS PvP + camt.053/054 + BCBS 248 stress),
-// sqlite v0.9.0 (MERGE JOIN + Bloom semi/anti-joins + binary JSONB + incremental auto-vacuum + page checksums),
-// unified v0.8.0 (authenticated SCM_RIGHTS hitless socket handoff + Vegas AdaptiveConcurrencyLimiter), and deploy v0.4.0 (RollingCanarySupervisor).
+// FXTreasuryMVCApp composes mvc.App (v1.5.0) over auth v0.11.0 (RFC 9635 GNAP + NIST FIPS 203 X25519MLKEM768 post-quantum hybrid confidential envelopes/tokens + OpenID4VCI/VP + RFC 9421 + FAPI 2.0 JAR/RAR/DPoP/SD-JWT + mso_mdoc + RFC 9470 Step-Up),
+// ledger v0.9.0 (Basel III MAR21 FRTB-SBM 30-digit capital + ISO 20022 pacs.004.001.09 payment return + CRE52 SA-CCR / MAR50 BA-CVA + camt.052 sweeps + UMR SIMM + camt.056/029 + Multilateral Netting + CSA VM + CLS PvP),
+// sqlite v0.12.0 (STRICT tables + Expression Indexes + Ordered-Set Percentiles PERCENTILE_CONT/MEDIAN/MODE + RGW1 WAL streaming + R*-Tree k-NN + GROUP BY ROLLUP + MERGE/Bloom joins + JSONB + page checksums),
+// zkp v0.2.0 (Pedersen + Sumcheck/GKR Confidential Proof-of-Solvency),
+// unified v0.11.0 (HedgedRoundTripper + AdaptiveCircuitBreaker via NewResilientOutboundTransport + SCM_RIGHTS handoff + Vegas AdaptiveConcurrencyLimiter), and deploy.
 type FXTreasuryMVCApp struct {
-	App            *mvc.App
-	Book           *standalone.TreasuryBook
-	ViewsDir       string
-	SQLitePath     string
-	dealerKeysMu   sync.RWMutex
-	dealerSignKeys map[string]any
+	App             *mvc.App
+	Book            *standalone.TreasuryBook
+	ViewsDir        string
+	SQLitePath      string
+	GNAPServer      *auth.GNAPServer
+	PQHybridPub     *auth.X25519MLKEM768PublicKey
+	PQHybridPriv    *auth.X25519MLKEM768PrivateKey
+	PQSigner        ed25519.PrivateKey
+	PQVerifyPub     ed25519.PublicKey
+	HedgedTransport *unified.HedgedRoundTripper
+	OutboundBreaker *unified.AdaptiveCircuitBreaker
+	ResilientClient *http.Client
+	dealerKeysMu    sync.RWMutex
+	dealerSignKeys  map[string]any
 }
 
 // NewFXTreasuryMVCApp constructs a ready-to-serve FXTreasuryMVCApp.
@@ -200,11 +210,34 @@ func NewFXTreasuryMVCApp(ctx context.Context, dataDir string, issuerURL string) 
 	_ = mvcDesk.FundNostro("GBP", 8_000_000_00, "MVC-DESK-SEED-GBP", t0)
 	_ = mvcDesk.FundNostro("JPY", 1_500_000_000, "MVC-DESK-SEED-JPY", t0)
 
+	pqVerifyPub, pqSigner, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		_ = app.Shutdown(ctx)
+		return nil, fmt.Errorf("ed25519.GenerateKey: %w", err)
+	}
+	hedgedRT, breaker := unified.NewResilientOutboundTransport(
+		treasuryBufferedTransport{base: http.DefaultTransport},
+		unified.DefaultHedgeConfig(),
+		unified.DefaultCircuitBreakerConfig(),
+		nil,
+	)
+
 	tApp := &FXTreasuryMVCApp{
-		App:            app,
-		Book:           book,
-		ViewsDir:       viewsDir,
-		SQLitePath:     sqlitePath,
+		App:             app,
+		Book:            book,
+		ViewsDir:        viewsDir,
+		SQLitePath:      sqlitePath,
+		GNAPServer:      app.GNAP,
+		PQHybridPub:     app.PQHybridPubKey,
+		PQHybridPriv:    app.PQHybridPrivKey,
+		PQSigner:        pqSigner,
+		PQVerifyPub:     pqVerifyPub,
+		HedgedTransport: hedgedRT,
+		OutboundBreaker: breaker,
+		ResilientClient: &http.Client{
+			Transport: hedgedRT,
+			Timeout:   5 * time.Second,
+		},
 		dealerSignKeys: make(map[string]any),
 	}
 	tApp.registerRoutes()
@@ -216,6 +249,29 @@ func (t *FXTreasuryMVCApp) RegisterDealerHTTPSignatureKey(keyID string, verifyKe
 	t.dealerKeysMu.Lock()
 	t.dealerSignKeys[strings.TrimSpace(keyID)] = verifyKey
 	t.dealerKeysMu.Unlock()
+}
+
+type treasuryBufferedTransport struct {
+	base http.RoundTripper
+}
+
+func (b treasuryBufferedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt := b.base
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil || resp == nil || resp.Body == nil {
+		return resp, err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	resp.ContentLength = int64(len(raw))
+	return resp, nil
 }
 
 type pvpTradeExecutePayload struct {
@@ -279,6 +335,85 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(standalone.CapitalAndSweepPayload(t.Book))
 	}).Name("treasury.capital_and_sweep")
+
+	t.App.Router.Get("/treasury/frtb-and-returns", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(standalone.FRTBAndReturnsPayload(t.Book))
+	}).Name("treasury.frtb_and_returns")
+
+	// RFC 9635 key-bound GNAP resource route (backed by mvc.App.GNAP mounted on /gnap/*) issuing a NIST FIPS 203 X25519MLKEM768 post-quantum confidential FRTB attestation.
+	t.App.Router.Get("/api/treasury/gnap/frtb-attestation", func(w http.ResponseWriter, r *http.Request) {
+		gnapInfo, _ := auth.GNAPTokenFromContext(r.Context())
+		issuer := strings.TrimSpace(gnapInfo.Issuer)
+		if issuer == "" {
+			scheme := "http"
+			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+				scheme = "https"
+			}
+			if strings.TrimSpace(r.Host) != "" {
+				issuer = scheme + "://" + strings.TrimSpace(r.Host)
+			} else {
+				issuer = "https://treasury.rawgo.local"
+			}
+		}
+		pqToken, err := auth.IssuePQHybridConfidentialToken(auth.PQHybridTokenIssueOptions{
+			Issuer:       issuer,
+			Subject:      gnapInfo.Subject,
+			Audience:     "cls-fx-risk-committee",
+			Signer:       t.PQSigner,
+			SigningKeyID: "fx-pq-ed25519-1",
+			RecipientPub: t.PQHybridPub,
+			Access:       gnapInfo.Access,
+			ClientKeyJKT: gnapInfo.KeyJKT,
+			TTL:          10 * time.Minute,
+			ExtraClaims: map[string]any{
+				"desk_id":                  standalone.DeskID,
+				"frtb_total_capital_minor": t.Book.FRTBEvaluation.Capital.TotalCapitalMinor,
+				"frtb_audit_hash_hex":      t.Book.FRTBEvaluation.Capital.AuditHashHex,
+				"solvency_proof_verified":  t.Book.SolvencyProofVerified,
+			},
+		})
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+		sealedEnv, err := auth.SealHybridPQEnvelope(
+			t.PQHybridPub,
+			[]byte(t.Book.FRTBEvaluation.Capital.AuditHashHex),
+			[]byte(standalone.DeskID),
+		)
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+		compactEnv, err := sealedEnv.EncodeCompact()
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":                       true,
+			"desk_id":                  standalone.DeskID,
+			"subject":                  gnapInfo.Subject,
+			"key_jkt":                  gnapInfo.KeyJKT,
+			"access":                   gnapInfo.Access,
+			"frtb_total_capital_minor": t.Book.FRTBEvaluation.Capital.TotalCapitalMinor,
+			"frtb_binding_scenario":    t.Book.FRTBEvaluation.Capital.BindingScenario,
+			"frtb_audit_hash_hex":      t.Book.FRTBEvaluation.Capital.AuditHashHex,
+			"solvency_proof_verified":  t.Book.SolvencyProofVerified,
+			"solvency_min_buffer_minor": t.Book.SolvencyMinBufferMinor,
+			"pq_confidential_token":    pqToken,
+			"pq_sealed_audit_envelope": compactEnv,
+		})
+	}, t.GNAPServer.GNAPResourceMiddleware("fx_frtb_capital", "read")).Name("api.treasury.gnap.frtb_attestation")
 
 	// RFC 9470 Step-Up Authentication protected UMR SIMM release authorization route.
 	t.App.Router.Post("/api/treasury/umr/authorize-release", func(w http.ResponseWriter, r *http.Request) {
@@ -640,14 +775,68 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		standSrv.Book.WALStreamBatchBytes == 0 {
 		return errors.New("parity failure: Increment 9 SA-CCR / BA-CVA / camt.052 Sweep / SQLite v0.11.0 ROLLUP + R*-Tree k-NN + RGW1 WAL Stream diverged")
 	}
+	standFRTBJSON, _ := json.Marshal(standalone.FRTBAndReturnsPayload(standSrv.Book))
+	mvcFRTBJSON, _ := json.Marshal(standalone.FRTBAndReturnsPayload(mvcTreasury.Book))
+	if string(standFRTBJSON) != string(mvcFRTBJSON) ||
+		standSrv.Book.FRTBEvaluation == nil ||
+		standSrv.Book.FRTBEvaluation.Capital.TotalCapitalMinor <= 0 ||
+		standSrv.Book.FRTBEvaluation.Capital.PrecisionDigits != 30 ||
+		standSrv.Book.PaymentReturnPacs004 == nil ||
+		!standSrv.Book.PaymentReturnPacs004.TrialBalanceOK ||
+		!strings.Contains(standSrv.Book.StrictExprIndexStep, "idx_strict_spread_corridor_expr") ||
+		standSrv.Book.SpreadP95Bps != mvcTreasury.Book.SpreadP95Bps ||
+		standSrv.Book.SpreadMedianBps != mvcTreasury.Book.SpreadMedianBps ||
+		standSrv.Book.SpreadModeCorridor != "EUR/USD" ||
+		!standSrv.Book.SolvencyProofVerified ||
+		!standSrv.Book.SolvencyCustomerInclusionOK ||
+		standSrv.Book.SolvencyMinBufferMinor != standSrv.Book.FRTBEvaluation.Capital.TotalCapitalMinor {
+		return errors.New("parity failure: v1.5.0 FRTB-SBM / pacs.004.001.09 / SQLite v0.12.0 STRICT+ExprIdx+Percentiles / ZKP Solvency diverged")
+	}
 
-	// 2. Probe single-port HTTP, WebSocket, "FXTK " TCP, and "FXUDP:" UDP on standSrv.Addr().
-	resp, err := http.Get("http://" + standSrv.Addr() + "/healthz")
+	// Verify Auth v0.11.0 NIST FIPS 203 X25519MLKEM768 post-quantum hybrid confidential token & envelope round-trip.
+	demoPQTok, err := auth.IssuePQHybridConfidentialToken(auth.PQHybridTokenIssueOptions{
+		Issuer:       "https://treasury.rawgo.local",
+		Subject:      "elena.vance",
+		Audience:     "cls-fx-risk-committee",
+		Signer:       mvcTreasury.PQSigner,
+		SigningKeyID: "fx-pq-ed25519-1",
+		RecipientPub: mvcTreasury.PQHybridPub,
+		Access:       []auth.AccessRight{{Type: "fx_frtb_capital", Actions: []string{"read"}}},
+		TTL:          5 * time.Minute,
+	})
+	if err != nil {
+		return fmt.Errorf("IssuePQHybridConfidentialToken: %w", err)
+	}
+	verifiedPQ, err := auth.VerifyPQHybridConfidentialToken(demoPQTok, auth.PQHybridTokenVerifyOptions{
+		ExpectedIssuer:   "https://treasury.rawgo.local",
+		ExpectedAudience: "cls-fx-risk-committee",
+		VerifyKey:        mvcTreasury.PQVerifyPub,
+		RecipientPriv:    mvcTreasury.PQHybridPriv,
+	})
+	if err != nil || verifiedPQ.Subject != "elena.vance" {
+		return fmt.Errorf("VerifyPQHybridConfidentialToken: %w", err)
+	}
+
+	// 2. Probe single-port HTTP (via Unified v0.11.0 HedgedRoundTripper + AdaptiveCircuitBreaker), WebSocket, "FXTK " TCP, and "FXUDP:" UDP on standSrv.Addr().
+	resp, err := mvcTreasury.ResilientClient.Get("http://" + standSrv.Addr() + "/healthz")
 	if err != nil {
 		return fmt.Errorf("GET /healthz: %w", err)
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
+
+	frtbHTTPResp, err := mvcTreasury.ResilientClient.Get("http://" + standSrv.Addr() + "/treasury/frtb-and-returns")
+	if err != nil {
+		return fmt.Errorf("GET /treasury/frtb-and-returns: %w", err)
+	}
+	frtbHTTPRaw, _ := io.ReadAll(frtbHTTPResp.Body)
+	_ = frtbHTTPResp.Body.Close()
+	if frtbHTTPResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(frtbHTTPRaw), `"solvency_proof_verified":true`) ||
+		mvcTreasury.OutboundBreaker.State() != unified.CircuitClosed ||
+		mvcTreasury.HedgedTransport.Stats().TotalExecutions < 2 {
+		return fmt.Errorf("hedged HTTP /treasury/frtb-and-returns failed: status=%d breaker=%s", frtbHTTPResp.StatusCode, mvcTreasury.OutboundBreaker.State())
+	}
 
 	wsCli, err := unified.DialWS(ctx, "ws://"+standSrv.Addr()+"/ws", unified.DefaultWSClientConfig())
 	if err != nil {
@@ -657,9 +846,12 @@ func runDemo(ctx context.Context, out io.Writer) error {
 	if err == nil {
 		_, err = wsCli.Call(ctx, "treasury.netting", map[string]any{"probe": "demo"})
 	}
+	if err == nil {
+		_, err = wsCli.Call(ctx, "treasury.frtb_returns", map[string]any{"probe": "demo"})
+	}
 	_ = wsCli.Close(unified.CloseNormalClosure, "demo-ok")
 	if err != nil {
-		return fmt.Errorf("WS treasury.summary/netting: %w", err)
+		return fmt.Errorf("WS treasury.summary/netting/frtb_returns: %w", err)
 	}
 
 	tcpConn, err := net.DialTimeout("tcp", standSrv.Addr(), 3*time.Second)
@@ -667,14 +859,20 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("Dial TCP: %w", err)
 	}
 	tcpReader := bufio.NewReader(tcpConn)
-	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\nFXTK UMR\nFXTK CAPITAL\n"))
+	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\nFXTK UMR\nFXTK CAPITAL\nFXTK FRTB\n"))
 	line, err := tcpReader.ReadString('\n')
 	nettingLine, err2 := tcpReader.ReadString('\n')
 	umrLine, err3 := tcpReader.ReadString('\n')
 	capLine, err4 := tcpReader.ReadString('\n')
+	frtbLine, err5 := tcpReader.ReadString('\n')
 	_ = tcpConn.Close()
-	if err != nil || err2 != nil || err3 != nil || err4 != nil || !strings.Contains(line, `"wire_magic":"FXTK"`) || !strings.Contains(nettingLine, `"zero_sum_conserved":true`) || !strings.Contains(umrLine, `"vm_offset_applied_minor":0`) || !strings.Contains(capLine, `"sweep_trial_balance_ok":true`) {
-		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v/%v/%v line=%q netting=%q umr=%q cap=%q", err, err2, err3, err4, line, nettingLine, umrLine, capLine)
+	if err != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil ||
+		!strings.Contains(line, `"wire_magic":"FXTK"`) ||
+		!strings.Contains(nettingLine, `"zero_sum_conserved":true`) ||
+		!strings.Contains(umrLine, `"vm_offset_applied_minor":0`) ||
+		!strings.Contains(capLine, `"sweep_trial_balance_ok":true`) ||
+		!strings.Contains(frtbLine, `"solvency_proof_verified":true`) {
+		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v/%v/%v/%v line=%q netting=%q umr=%q cap=%q frtb=%q", err, err2, err3, err4, err5, line, nettingLine, umrLine, capLine, frtbLine)
 	}
 
 	udpConn, err := net.DialTimeout("udp", standSrv.Addr(), 3*time.Second)
@@ -728,12 +926,36 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		standSrv.Book.LiquiditySweep.Action,
 		float64(standSrv.Book.LiquiditySweep.SweepAmountMinor)/100.0,
 	)
+	fmt.Fprintf(out, "Basel III MAR21 FRTB & Return: FRTB Total Cap=USD %.2f (%s, %d-digit) | pacs.004.001.09 Return=GBP %.2f (Fee=GBP %.2f)\n",
+		float64(standSrv.Book.FRTBEvaluation.Capital.TotalCapitalMinor)/100.0,
+		standSrv.Book.FRTBEvaluation.Capital.BindingScenario,
+		standSrv.Book.FRTBEvaluation.Capital.PrecisionDigits,
+		float64(standSrv.Book.PaymentReturnPacs004.ReturnedInterbankAmtMinor)/100.0,
+		float64(standSrv.Book.PaymentReturnPacs004.ReturnChargeMinor)/100.0,
+	)
+	fmt.Fprintf(out, "ZKP Confidential Solvency    : Sumcheck+GKR Verified=%t | Inclusion=%t | Buffer>=USD %.2f (%d-bit)\n",
+		standSrv.Book.SolvencyProofVerified,
+		standSrv.Book.SolvencyCustomerInclusionOK,
+		float64(standSrv.Book.SolvencyMinBufferMinor)/100.0,
+		standSrv.Book.SolvencyRangeBits,
+	)
 	fmt.Fprintf(out, "SQLite v0.11.0 Blotter Engine: First Join Step=%q | Stat4=%d | Rollup=%d | kNN=%s | WALStream=%dB\n",
 		standSrv.Book.JoinExplainFirstStep,
 		standSrv.Book.Stat4SampleCount,
 		standSrv.Book.RollupGroupingRows,
 		standSrv.Book.RTreeKNNNearestHub,
 		standSrv.Book.WALStreamBatchBytes,
+	)
+	fmt.Fprintf(out, "SQLite v0.12.0 STRICT+Quant  : ExprIdx=%q | P95=%.2fbps | Median=%.2fbps | Mode=%s\n",
+		standSrv.Book.StrictExprIndexStep,
+		standSrv.Book.SpreadP95Bps,
+		standSrv.Book.SpreadMedianBps,
+		standSrv.Book.SpreadModeCorridor,
+	)
+	fmt.Fprintf(out, "Auth v0.11.0 & Unified Hedge : GNAP RFC 9635 Ready | PQ Suite=%s | Breaker=%s | Execs=%d\n",
+		auth.PQHybridSuiteX25519MLKEM768,
+		mvcTreasury.OutboundBreaker.State(),
+		mvcTreasury.HedgedTransport.Stats().TotalExecutions,
 	)
 	fmt.Fprintf(out, "Standalone <-> MVC Parity    : BIT-EXACT VERIFIED\n")
 	return nil

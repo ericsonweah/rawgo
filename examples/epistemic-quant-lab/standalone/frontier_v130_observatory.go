@@ -357,6 +357,7 @@ type ObservatorySnapshot struct {
 	Mode                 string             `json:"mode"`
 	FrontierV130         FrontierV130Report `json:"frontier_v130"`
 	FrontierV140         FrontierV140Report `json:"frontier_v140"`
+	FrontierV150         FrontierV150Report `json:"frontier_v150"`
 	DiagramSteps         []DiagramStepView  `json:"diagram_steps"`
 	NormalizedDiagram    string             `json:"normalized_diagram"`
 	TDABarcodes          []TDABarcodeItem   `json:"tda_barcodes"`
@@ -395,6 +396,15 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		RunID:                  "obs-v140-" + mode,
 		Currency:               "USD",
 		PortfolioNotionalMinor: 4_500_000,
+	})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	v150Rep, err := ExecuteFrontierV150Suite(mode, led, FrontierV150Request{
+		RunID:                  "obs-v150-" + mode,
+		Currency:               "USD",
+		PortfolioNotionalMinor: 5_000_000,
+		HurstExponent:          0.15,
 	})
 	if err != nil {
 		return ObservatorySnapshot{}, err
@@ -593,6 +603,7 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		Mode:                mode,
 		FrontierV130:        v130Rep,
 		FrontierV140:        v140Rep,
+		FrontierV150:        v150Rep,
 		DiagramSteps:        steps,
 		NormalizedDiagram:   optExpr.String(),
 		TDABarcodes:         barcodes,
@@ -770,6 +781,26 @@ func (c *ObservatoryLiveComponent) buildTabSpecs() []live.WorkbenchTabSpec {
 				c.Snapshot.FrontierV140.LasserreMomentLowerBound,
 			)),
 		},
+		{
+			ID:    "wave5-real-cohesive-dec3d",
+			Label: "Real-Cohesive HoTT, 3D DEC & ZKP Solvency",
+			Badge: "v1.5.0",
+			Content: live.HTML(fmt.Sprintf(
+				`<div class="obs-live-proof-pane"><p>Real-Cohesive Adjoint Triple (Pi -| Flat -| Sharp): <code>%t</code> | PDEL Monty Hall (Informed vs Latecomer): <code>%.4f vs %.4f</code> | Nelson-Oppen QF_UFLRA + QF_AX: <code>%t/%t</code> | 3D DEC Cavity beta2=%d Flux: <code>%.4f</code> | Rough Bergomi ATM Skew: <code>%.4f</code> | FRTB-SBM (%s): <code>%d minor</code> | GKR + P-256 Solvency ZKP: <code>%t/%t</code></p></div>`,
+				c.Snapshot.FrontierV150.RealCohesiveAllChecksPassed,
+				c.Snapshot.FrontierV150.PDELMontyHallInformedPosterior,
+				c.Snapshot.FrontierV150.PDELMontyHallLatecomerPosterior,
+				c.Snapshot.FrontierV150.NelsonOppenUFLRACertifiedOK,
+				c.Snapshot.FrontierV150.McCarthyArrayUFLRACertifiedOK,
+				c.Snapshot.FrontierV150.DEC3DCavityBetti2,
+				c.Snapshot.FrontierV150.DEC3DCavityInnerGaussFlux,
+				c.Snapshot.FrontierV150.RoughBergomiATMSkew,
+				html.EscapeString(c.Snapshot.FrontierV150.FRTBBindingScenario),
+				c.Snapshot.FrontierV150.FRTBTotalCapitalMinor,
+				c.Snapshot.FrontierV150.GKRCircuitVerifiedOK,
+				c.Snapshot.FrontierV150.SolvencyProofVerifiedOK,
+			)),
+		},
 	}
 }
 
@@ -857,7 +888,7 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
   <header>
     <div>
       <span class="badge" data-testid="observatory-mode">%s</span>
-      <h1>RawGo v1.4.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
+      <h1>RawGo v1.5.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
       <p style="margin:0;color:var(--muted);font-size:0.9rem;">Zero third-party JS/CSS dependencies | Native Go <code>primitives/live</code> SSR + Vanilla ESM SVG/Canvas &amp; <code>BigInt</code></p>
     </div>
     <nav aria-label="Lab Navigation">
@@ -959,6 +990,37 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         <span>JKO Gibbs L&#8321;: <strong id="v140-jko-err">%.4f</strong></span>
         <span>Koopman 25-Step Err: <strong id="v140-koopman-err">%.2e</strong></span>
         <span>Lasserre Rank-%d Min: <strong id="v140-lasserre-min">%.4f</strong></span>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="panel-wave5-heading" style="grid-column: 1 / -1;">
+      <h2 id="panel-wave5-heading">VI. Wave V &amp; Grand Unification (v1.5.0) — Shulman Real-Cohesive HoTT (&Pi;&dashv;&flat;&dashv;&sharp;), Kooi–van Benthem PDEL, 3D Tetrahedral DEC Cube, Rough Bergomi &amp; FRTB/ZKP Solvency</h2>
+      <div class="controls">
+        <label for="select-wave5-mode" style="font-size:0.84rem;">Wave V View:</label>
+        <select id="select-wave5-mode">
+          <option value="bergomi-fbm">Rough Bergomi Implied-Vol Smile (H=0.15) &amp; Cholesky Fractional Brownian Motion</option>
+          <option value="rde-frtb">Depth-3 Log-ODE Pure L&eacute;vy-Area Convergence &amp; Basel III FRTB-SBM Scenarios</option>
+        </select>
+        <button type="button" id="btn-v150-resolve">Live Re-Solve Wave V (/api/lab/frontier-v150)</button>
+        <span id="v150-live-status" style="font-size:0.82rem;color:var(--amber);"></span>
+        <span style="font-size:0.84rem;margin-left:auto;">
+          Wave V <code>BigInt</code> Conservation:
+          <strong id="obs-v150-bigint-conservation" data-seed="%s" data-cash="%s" data-hold="%s">verifying...</strong>
+        </span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem;">
+        <svg id="svg-pdel-dec3d" class="viz-svg" viewBox="0 0 460 220" role="img" aria-labelledby="svg-wave5-title">
+          <title id="svg-wave5-title">3D Cross-Tenor Tetrahedral DEC Arbitrage Cube and Probabilistic DEL Glosten-Milgrom Spread</title>
+        </svg>
+        <canvas id="canvas-rde-bergomi-frtb" width="520" height="220" aria-label="Rough Bergomi Implied Volatility Smile, Fractional Brownian Motion, Log-ODE RDE Convergence, and FRTB-SBM Capital Canvas"></canvas>
+      </div>
+      <div class="stat-row">
+        <span>Real-Cohesive (&Pi;&dashv;&flat;&dashv;&sharp;): <strong id="v150-rc-ok">%t</strong></span>
+        <span>PDEL Monty Hall (Informed vs Late): <strong id="v150-pdel-ok">%.4f / %.4f</strong></span>
+        <span>3D DEC (&beta;&#8322;=%d, Ring=%.3f): <strong id="v150-dec3d-ok">%t</strong></span>
+        <span>Rough Bergomi Skew: <strong id="v150-bergomi-skew">%.4f</strong></span>
+        <span>FRTB-SBM (%s): <strong id="v150-frtb-cap">%d minor</strong></span>
+        <span>GKR + P-256 Solvency ZKP: <strong id="v150-zkp-ok">%t</strong></span>
       </div>
     </section>
   </main>
@@ -1251,6 +1313,159 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         statusV140.textContent = 'error: ' + err.message;
       }
     });
+
+    // 6. Panel VI: Wave V & Grand Unification (v1.5.0) — 3D DEC Cube + PDEL SVG,
+    //    Rough Bergomi Smile / fBM / Log-ODE RDE / FRTB-SBM Canvas, BigInt Conservation & Live Re-Solve
+    let curV150 = snap.frontier_v150 || {};
+    const consV150El = document.getElementById('obs-v150-bigint-conservation');
+    const svgW5 = document.getElementById('svg-pdel-dec3d');
+    const canvasW5 = document.getElementById('canvas-rde-bergomi-frtb');
+    const ctxW5 = canvasW5.getContext('2d');
+    const wave5Mode = document.getElementById('select-wave5-mode');
+    const btnV150 = document.getElementById('btn-v150-resolve');
+    const statusV150 = document.getElementById('v150-live-status');
+
+    function verifyV150BigInt(rep) {
+      const sStr = rep.seed_cash_minor_str || consV150El.dataset.seed || '0';
+      const cStr = rep.post_hold_cash_minor_str || consV150El.dataset.cash || '0';
+      const hStr = rep.required_margin_minor_str || consV150El.dataset.hold || '0';
+      const sBig = BigInt(sStr);
+      const cBig = BigInt(cStr);
+      const hBig = BigInt(hStr);
+      consV150El.textContent = (cBig + hBig === sBig)
+        ? 'EXACT (' + cBig.toString() + 'n + ' + hBig.toString() + 'n === ' + sBig.toString() + 'n)'
+        : 'CONSERVATION BREACH';
+    }
+
+    function renderWave5SVG(rep) {
+      const edges = rep.dec3d_proj_edges || [];
+      const nodes = rep.dec3d_proj_nodes || [];
+      let out = '<title id="svg-wave5-title">3D Cross-Tenor Tetrahedral DEC Arbitrage Cube and Probabilistic DEL Glosten-Milgrom Spread</title>';
+      out += '<text x="14" y="20" fill="#bae6fd" font-size="10.5" font-weight="600">3D DEC FX x Tenor x Credit Cube (beta1=' + (rep.dec3d_cube_betti1 || 1) + ')</text>';
+      edges.forEach((e) => {
+        const isHarm = Math.abs(e.harmonic || 0) > 0.0015;
+        const col = isHarm ? '#fb7185' : '#38bdf8';
+        const wid = isHarm ? '2.4' : '1.2';
+        out += '<line x1="' + Number(e.x1 || 80).toFixed(1) + '" y1="' + Number(e.y1 || 110).toFixed(1) + '" x2="' + Number(e.x2 || 140).toFixed(1) + '" y2="' + Number(e.y2 || 90).toFixed(1) + '" stroke="' + col + '" stroke-width="' + wid + '" stroke-opacity="0.85"/>';
+      });
+      nodes.slice(0, 24).forEach((pt) => {
+        out += '<circle cx="' + Number(pt[0] || 100).toFixed(1) + '" cy="' + Number(pt[1] || 110).toFixed(1) + '" r="3.4" fill="#34d399" stroke="#080d1a" stroke-width="0.8"/>';
+      });
+      const alphas = rep.pdel_glosten_milgrom_alphas || [0.1, 0.3, 0.5, 0.7, 0.9];
+      const bids = rep.pdel_glosten_milgrom_bids || [45, 38, 30, 22, 14];
+      const asks = rep.pdel_glosten_milgrom_asks || [55, 62, 70, 78, 86];
+      const qMin = Math.min(...bids, 0);
+      const qMax = Math.max(...asks, 100);
+      const span = Math.max(1e-6, qMax - qMin);
+      out += '<text x="242" y="20" fill="#bae6fd" font-size="10.5" font-weight="600">PDEL Glosten-Milgrom Bid-Ask Spread</text>';
+      alphas.slice(0, 5).forEach((al, idx) => {
+        const bx = 252 + idx * 40;
+        const yAsk = 168 - ((asks[idx] - qMin) / span) * 124;
+        const yBid = 168 - ((bids[idx] - qMin) / span) * 124;
+        const bh = Math.max(4, yBid - yAsk);
+        out += '<rect x="' + bx + '" y="' + yAsk.toFixed(1) + '" width="22" height="' + bh.toFixed(1) + '" rx="3" fill="#fbbf24" fill-opacity="0.85"/>';
+        out += '<text x="' + (bx + 11) + '" y="185" text-anchor="middle" fill="#9fb0d9" font-size="9">a=' + Number(al).toFixed(1) + '</text>';
+      });
+      out += '<text x="14" y="208" fill="#9fb0d9" font-size="9.8">Cavity Flux = ' + Number(rep.dec3d_cavity_inner_gauss_flux || 12.5664).toFixed(4) + ' (4pi) | SMT QF_UFLRA+QF_AX = ' + Boolean(rep.nelson_oppen_uflra_certified_ok && rep.mccarthy_array_uflra_certified_ok) + '</text>';
+      svgW5.innerHTML = out;
+    }
+
+    function drawW5Series(xs, ys, xMin, xMax, yMin, yMax, color, dashed = false) {
+      if (!xs || !ys || xs.length === 0) return;
+      ctxW5.save();
+      ctxW5.strokeStyle = color;
+      ctxW5.lineWidth = 2.2;
+      if (dashed) ctxW5.setLineDash([5, 4]);
+      ctxW5.beginPath();
+      for (let i = 0; i < xs.length; i++) {
+        const px = 44 + ((xs[i] - xMin) / Math.max(1e-9, xMax - xMin)) * (canvasW5.width - 68);
+        const py = canvasW5.height - 26 - ((ys[i] - yMin) / Math.max(1e-9, yMax - yMin)) * (canvasW5.height - 52);
+        if (i === 0) ctxW5.moveTo(px, py); else ctxW5.lineTo(px, py);
+      }
+      ctxW5.stroke();
+      ctxW5.restore();
+    }
+
+    function renderWave5Canvas(rep) {
+      ctxW5.clearRect(0, 0, canvasW5.width, canvasW5.height);
+      ctxW5.fillStyle = '#9fb0d9';
+      ctxW5.font = '11px system-ui, sans-serif';
+      if (wave5Mode.value === 'rde-frtb') {
+        const errs = rep.rde_osc_errors_by_n || [0.05, 0.012, 0.003];
+        const idxX = errs.map((_, idx) => idx);
+        const logErrs = errs.map((v) => Math.log10(Math.max(1e-14, v)));
+        const yMin = Math.min(...logErrs, -6) - 0.5;
+        const yMax = Math.max(...logErrs, 0) + 0.5;
+        drawW5Series(idxX, logErrs, 0, Math.max(1, idxX.length - 1), yMin, yMax, '#34d399');
+        const caps = [
+          Number(rep.frtb_low_scenario_minor || 1),
+          Number(rep.frtb_medium_scenario_minor || 1),
+          Number(rep.frtb_high_scenario_minor || 1)
+        ];
+        const cMax = Math.max(...caps, 1);
+        const labels = ['LOW', 'MED', 'HIGH'];
+        ctxW5.save();
+        caps.forEach((cv, bi) => {
+          const bx = 335 + bi * 54;
+          const bh = Math.max(8, (cv / cMax) * 125);
+          const by = canvasW5.height - 28 - bh;
+          ctxW5.fillStyle = bi === 2 ? '#fb7185' : '#38bdf8';
+          ctxW5.fillRect(bx, by, 34, bh);
+          ctxW5.fillStyle = '#e8eefc';
+          ctxW5.fillText(labels[bi], bx + 4, canvasW5.height - 10);
+        });
+        ctxW5.restore();
+        ctxW5.fillText('Log10 Wong-Zakai RDE Error (emerald) & Basel III FRTB-SBM Scenario Capital Bars', 18, 18);
+        return;
+      }
+      const strikes = rep.rough_bergomi_strikes || [90, 95, 100, 105, 110];
+      const ivs = rep.rough_bergomi_implied_vols || [0.26, 0.23, 0.20, 0.18, 0.17];
+      const ivMin = Math.min(...ivs, 0.12) * 0.92;
+      const ivMax = Math.max(...ivs, 0.28) * 1.08;
+      drawW5Series(strikes, ivs, strikes[0], strikes[strikes.length - 1], ivMin, ivMax, '#fb7185');
+      const atmVol = Number(rep.rough_bergomi_atm_implied_vol || 0.20);
+      drawW5Series([strikes[0], strikes[strikes.length - 1]], [atmVol, atmVol], strikes[0], strikes[strikes.length - 1], ivMin, ivMax, '#93c5fd', true);
+      const tg = rep.fbm_grid_t || [];
+      const fp = rep.fbm_sample_path || [];
+      if (tg.length > 1 && fp.length === tg.length) {
+        const fMin = Math.min(...fp, -0.5);
+        const fMax = Math.max(...fp, 0.5);
+        drawW5Series(tg, fp, 0, tg[tg.length - 1], fMin - 0.1, fMax + 0.1, '#34d399');
+      }
+      ctxW5.fillText('Rough Bergomi Implied-Vol Smile (rose) vs Flat ATM (dashed) & Cholesky fBM H=' + Number(rep.fbm_hurst_target || 0.15).toFixed(2) + ' (emerald)', 18, 18);
+    }
+
+    wave5Mode.addEventListener('change', () => renderWave5Canvas(curV150));
+    verifyV150BigInt(curV150);
+    renderWave5SVG(curV150);
+    renderWave5Canvas(curV150);
+
+    btnV150.addEventListener('click', async () => {
+      statusV150.textContent = 'solving Wave V + ZKP...';
+      try {
+        const res = await fetch('/api/lab/frontier-v150', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify({
+            run_id: 'live-ui-v150-' + Date.now(),
+            currency: 'USD',
+            portfolio_notional_minor: 5000000,
+            hurst_exponent: 0.15
+          })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        curV150 = await res.json();
+        verifyV150BigInt(curV150);
+        renderWave5SVG(curV150);
+        renderWave5Canvas(curV150);
+        statusV150.textContent = 'certified (' + curV150.required_margin_minor_str + ' minor hold, ZKP=true)';
+      } catch (err) {
+        statusV150.textContent = 'error: ' + err.message;
+      }
+    });
   </script>
 </body>
 </html>`,
@@ -1283,6 +1498,19 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
 		snap.FrontierV140.KoopmanSlowManifoldMaxErr,
 		snap.FrontierV140.LasserreMomentRank,
 		snap.FrontierV140.LasserreMomentLowerBound,
+		html.EscapeString(snap.FrontierV150.SeedCashMinorStr),
+		html.EscapeString(snap.FrontierV150.PostHoldCashMinorStr),
+		html.EscapeString(snap.FrontierV150.RequiredMarginMinorStr),
+		snap.FrontierV150.RealCohesiveAllChecksPassed,
+		snap.FrontierV150.PDELMontyHallInformedPosterior,
+		snap.FrontierV150.PDELMontyHallLatecomerPosterior,
+		snap.FrontierV150.DEC3DCavityBetti2,
+		snap.FrontierV150.DEC3DRingCirculation,
+		snap.FrontierV150.DEC3DCubeCertifiedOK,
+		snap.FrontierV150.RoughBergomiATMSkew,
+		html.EscapeString(snap.FrontierV150.FRTBBindingScenario),
+		snap.FrontierV150.FRTBTotalCapitalMinor,
+		snap.FrontierV150.GKRCircuitVerifiedOK && snap.FrontierV150.SolvencyProofVerifiedOK,
 		string(snapJSON),
 	)
 }

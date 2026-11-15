@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -655,7 +656,67 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
-	// Re-snapshot after v0.6.0..v0.11.0 schema & data so snapshotPath includes all indexes, JSONB, R*-Tree +aux, stat1 & stat4 rows!
+	// Verify v0.12.0 STRICT table enforcement, Expression Index (EXPLAIN QUERY PLAN + 0 table lookups), and ordered-set PERCENTILE_CONT / MEDIAN / MODE
+	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE TABLE strict_audit_v0120 (
+			id INTEGER PRIMARY KEY,
+			email TEXT NOT NULL,
+			latency_ms REAL NOT NULL,
+			tier TEXT NOT NULL
+		) STRICT;
+		CREATE UNIQUE INDEX idx_strict_audit_lower_email ON strict_audit_v0120((LOWER(email)));
+		INSERT INTO strict_audit_v0120 VALUES
+			(1, 'Alice@RawGo.IO', 10.0, 'gold'),
+			(2, 'Bob@RawGo.IO', 20.0, 'gold'),
+			(3, 'Carol@RawGo.IO', 30.0, 'silver'),
+			(4, 'Dave@RawGo.IO', 40.0, 'gold');
+	`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.12.0 STRICT / Expression Index DDL FAILED: %v\n", err)
+		return 1
+	}
+	if _, strictErr := sqlDB.ExecContext(ctx, `INSERT INTO strict_audit_v0120 VALUES ('not-an-int', 'err@rawgo.io', 5.0, 'gold')`); strictErr == nil {
+		_ = sqlDB.Close()
+		fmt.Fprintln(stderr, "sqlite-inspect self-test v0.12.0 STRICT table failed to reject text in INTEGER column")
+		return 1
+	}
+	eqpRows, err := sqlDB.QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT id, LOWER(email) FROM strict_audit_v0120 WHERE LOWER(email) = 'alice@rawgo.io'`)
+	if err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.12.0 EXPLAIN QUERY PLAN FAILED: %v\n", err)
+		return 1
+	}
+	usedExprIdx := false
+	for eqpRows.Next() {
+		var idCol, parentCol, notUsedCol int
+		var detail string
+		if sErr := eqpRows.Scan(&idCol, &parentCol, &notUsedCol, &detail); sErr == nil {
+			if strings.Contains(detail, "idx_strict_audit_lower_email") {
+				usedExprIdx = true
+			}
+		}
+	}
+	_ = eqpRows.Close()
+	if !usedExprIdx {
+		_ = sqlDB.Close()
+		fmt.Fprintln(stderr, "sqlite-inspect self-test v0.12.0 EXPLAIN QUERY PLAN did not use idx_strict_audit_lower_email")
+		return 1
+	}
+	var p50Cont, medLatency float64
+	var modeTier string
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT
+			PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY latency_ms ASC),
+			MEDIAN(latency_ms),
+			MODE() WITHIN GROUP (ORDER BY tier ASC)
+		FROM strict_audit_v0120
+	`).Scan(&p50Cont, &medLatency, &modeTier); err != nil || math.Abs(p50Cont-25.0) > 1e-9 || math.Abs(medLatency-25.0) > 1e-9 || modeTier != "gold" {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.12.0 PERCENTILE_CONT/MEDIAN/MODE FAILED: p50=%v med=%v mode=%q err=%v\n", p50Cont, medLatency, modeTier, err)
+		return 1
+	}
+
+	// Re-snapshot after v0.6.0..v0.12.0 schema & data so snapshotPath includes all indexes, STRICT tables, expression indexes, JSONB, R*-Tree +aux, stat1 & stat4 rows!
 	_ = os.Remove(snapshotPath)
 	if _, err := sqlDB.ExecContext(ctx, `VACUUM INTO ?`, snapshotPath); err != nil {
 		_ = sqlDB.Close()
@@ -670,6 +731,20 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 	_ = sqlDB.Close()
+
+	// Verify 0 table lookups on covering expression index via Engine.TableLookupsLastQuery()
+	v120Eng, err := sqlite.OpenEngine(dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.12.0 OpenEngine(dbPath) FAILED: %v\n", err)
+		return 1
+	}
+	exprRes, err := v120Eng.Query(ctx, `SELECT id, LOWER(email) FROM strict_audit_v0120 WHERE LOWER(email) = ?`, "alice@rawgo.io")
+	lookups := v120Eng.TableLookupsLastQuery()
+	_ = v120Eng.Close()
+	if err != nil || len(exprRes.Rows) != 1 || exprRes.Rows[0][0].Int64() != 1 || lookups != 0 {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.12.0 covering expression index FAILED: rows=%+v lookups=%d err=%v\n", exprRes, lookups, err)
+		return 1
+	}
 
 	// Verify incremental auto-vacuum & VerifyPageChecksums on an on-disk database
 	incPath := filepath.Join(tmpDir, "incremental_vacuum_check.sqlite")
@@ -894,9 +969,10 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 			"triggers":          len(rep.Triggers),
 			"views":             len(rep.Views),
 			"virtual_tables":    len(rep.VirtualTables),
-			"stat4_samples":     len(rep.Stat4Entries),
-			"integrity_ok":      rep.IntegrityOK,
-			"system_sqlite3":    cliIntegrity,
+			"stat4_samples":                len(rep.Stat4Entries),
+			"integrity_ok":                 rep.IntegrityOK,
+			"system_sqlite3":               cliIntegrity,
+			"v0120_strict_expr_percentile": "PASS",
 		})
 		return 0
 	}

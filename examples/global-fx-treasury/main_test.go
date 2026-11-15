@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,6 +13,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,13 +22,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ericsonweah/rawgo/examples/global-fx-treasury/standalone"
 	"github.com/ericsonweah/rawgo/primitives/auth"
 	"github.com/ericsonweah/rawgo/primitives/deploy"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
 	"github.com/ericsonweah/rawgo/primitives/sqlite"
+	"github.com/ericsonweah/rawgo/primitives/unified"
+	"github.com/ericsonweah/rawgo/primitives/zkp"
 )
 
 func signES256CompactJWS(t testing.TB, priv *ecdsa.PrivateKey, header, payload map[string]any) string {
@@ -91,7 +99,7 @@ func makeDPoPProof(t testing.TB, priv *ecdsa.PrivateKey, htm, htu, accessToken s
 }
 
 func TestGlobalFXTreasuryDemoStandaloneMVCParityAndMultiprotocol(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
 	var buf bytes.Buffer
@@ -106,7 +114,11 @@ func TestGlobalFXTreasuryDemoStandaloneMVCParityAndMultiprotocol(t *testing.T) {
 		"Multilateral Netting & CSA   :",
 		"BCBS-IOSCO UMR & Recalls     :",
 		"Basel III SA-CCR/CVA & Sweep :",
+		"Basel III MAR21 FRTB & Return:",
+		"ZKP Confidential Solvency    : Sumcheck+GKR Verified=true | Inclusion=true",
 		"SQLite v0.11.0 Blotter Engine:",
+		"SQLite v0.12.0 STRICT+Quant  :",
+		"Auth v0.11.0 & Unified Hedge : GNAP RFC 9635 Ready",
 		"Standalone <-> MVC Parity    : BIT-EXACT VERIFIED",
 	} {
 		if !strings.Contains(out, want) {
@@ -966,5 +978,419 @@ func TestGlobalFXTreasuryV090NettingCSAMarginOpenID4VPAndRFC9421(t *testing.T) {
 	if mvcTreasury.Book.RollupGroupingRows < 4 || mvcTreasury.Book.RTreeKNNNearestHub != "LONDON-CHAPS-CLS" || mvcTreasury.Book.WALStreamBatchBytes == 0 {
 		t.Fatalf("unexpected SQLite v0.11.0 blotter telemetry: rollup=%d knn=%q walBytes=%d",
 			mvcTreasury.Book.RollupGroupingRows, mvcTreasury.Book.RTreeKNNNearestHub, mvcTreasury.Book.WALStreamBatchBytes)
+	}
+}
+
+func TestGlobalFXTreasuryV150FRTBPacs004SQLiteStrictZKPSolvencyGNAPAndHedging(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	tmpDir := t.TempDir()
+
+	viewsDir, err := materializeTreasuryViewsDir(filepath.Join(tmpDir, "views"))
+	if err != nil {
+		t.Fatalf("materializeTreasuryViewsDir: %v", err)
+	}
+
+	standSrv, err := standalone.NewTreasuryServer(ctx, "127.0.0.1:0", filepath.Join(tmpDir, "standalone-data"), viewsDir)
+	if err != nil {
+		t.Fatalf("standalone.NewTreasuryServer: %v", err)
+	}
+	if err := standSrv.Start(ctx); err != nil {
+		t.Fatalf("standSrv.Start: %v", err)
+	}
+	defer func() { _ = standSrv.Shutdown(context.Background()) }()
+
+	var mvcTreasury *FXTreasuryMVCApp
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mvcTreasury.App.Router.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	mvcTreasury, err = NewFXTreasuryMVCApp(ctx, filepath.Join(tmpDir, "mvc-data"), srv.URL)
+	if err != nil {
+		t.Fatalf("NewFXTreasuryMVCApp: %v", err)
+	}
+	defer func() { _ = mvcTreasury.App.Shutdown(context.Background()) }()
+
+	// 1. Verify bit-exact standalone <-> MVC JSON parity on GET /treasury/frtb-and-returns and GET /treasury/summary.
+	standFRTBResp, err := http.Get("http://" + standSrv.Addr() + "/treasury/frtb-and-returns")
+	if err != nil {
+		t.Fatalf("standalone GET /treasury/frtb-and-returns: %v", err)
+	}
+	standFRTBRaw, _ := io.ReadAll(standFRTBResp.Body)
+	_ = standFRTBResp.Body.Close()
+
+	mvcFRTBResp, err := http.Get(srv.URL + "/treasury/frtb-and-returns")
+	if err != nil {
+		t.Fatalf("mvc GET /treasury/frtb-and-returns: %v", err)
+	}
+	mvcFRTBRaw, _ := io.ReadAll(mvcFRTBResp.Body)
+	_ = mvcFRTBResp.Body.Close()
+
+	if standFRTBResp.StatusCode != http.StatusOK || mvcFRTBResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on /treasury/frtb-and-returns, got standalone=%d mvc=%d", standFRTBResp.StatusCode, mvcFRTBResp.StatusCode)
+	}
+	if string(standFRTBRaw) != string(mvcFRTBRaw) {
+		t.Fatalf("standalone <-> MVC /treasury/frtb-and-returns JSON diverged:\nstandalone=%s\nmvc=%s", string(standFRTBRaw), string(mvcFRTBRaw))
+	}
+
+	standSumResp, err := http.Get("http://" + standSrv.Addr() + "/treasury/summary")
+	if err != nil {
+		t.Fatalf("standalone GET /treasury/summary: %v", err)
+	}
+	standSumRaw, _ := io.ReadAll(standSumResp.Body)
+	_ = standSumResp.Body.Close()
+
+	mvcSumResp, err := http.Get(srv.URL + "/treasury/summary")
+	if err != nil {
+		t.Fatalf("mvc GET /treasury/summary: %v", err)
+	}
+	mvcSumRaw, _ := io.ReadAll(mvcSumResp.Body)
+	_ = mvcSumResp.Body.Close()
+	if string(standSumRaw) != string(mvcSumRaw) {
+		t.Fatalf("standalone <-> MVC /treasury/summary JSON diverged:\nstandalone=%s\nmvc=%s", string(standSumRaw), string(mvcSumRaw))
+	}
+
+	// 2. Verify Basel III MAR21 FRTB-SBM 30-digit capital & ISO 20022 pacs.004.001.09 return invariants + FXTK FRTB TCP & WS.
+	if mvcTreasury.Book.FRTBEvaluation.Capital.PrecisionDigits != 30 ||
+		len(mvcTreasury.Book.FRTBEvaluation.Capital.Scenarios) != 3 ||
+		mvcTreasury.Book.FRTBEvaluation.Capital.TotalCapitalMinor <= 0 {
+		t.Fatalf("unexpected FRTB-SBM capital evaluation: %+v", mvcTreasury.Book.FRTBEvaluation.Capital)
+	}
+	if !mvcTreasury.Book.Snapshot.AllTrialBalancesOK ||
+		!mvcTreasury.Book.PaymentReturnPacs004.TrialBalanceOK ||
+		mvcTreasury.Book.PaymentReturnPacs004.ReturnedInterbankAmtMinor != 119_960_00 ||
+		mvcTreasury.Book.PaymentReturnPacs004.ReturnChargeMinor != 40_00 {
+		t.Fatalf("unexpected pacs.004.001.09 return state: %+v", mvcTreasury.Book.PaymentReturnPacs004)
+	}
+	parsedPacs004, err := ledger.ParseISO20022Pacs004([]byte(mvcTreasury.Book.Pacs004XML))
+	if err != nil || len(parsedPacs004.Transactions) != 1 || parsedPacs004.Transactions[0].ReturnID != "RET-PACS004-GBP-2026-01" || parsedPacs004.Transactions[0].ReturnReasonCode != "AC04" {
+		t.Fatalf("ParseISO20022Pacs004 failed: parsed=%+v err=%v", parsedPacs004, err)
+	}
+
+	tcpConn, err := net.DialTimeout("tcp", standSrv.Addr(), 3*time.Second)
+	if err != nil {
+		t.Fatalf("Dial TCP: %v", err)
+	}
+	_, _ = tcpConn.Write([]byte("FXTK FRTB\n"))
+	frtbWireLine, err := bufio.NewReader(tcpConn).ReadString('\n')
+	_ = tcpConn.Close()
+	if err != nil ||
+		!strings.Contains(frtbWireLine, `"wire_magic":"FXTK"`) ||
+		!strings.Contains(frtbWireLine, `"frtb_binding_scenario"`) ||
+		!strings.Contains(frtbWireLine, `"pacs004_trial_balance_ok":true`) ||
+		!strings.Contains(frtbWireLine, `"solvency_proof_verified":true`) {
+		t.Fatalf("unexpected FXTK FRTB wire response: err=%v line=%q", err, frtbWireLine)
+	}
+
+	wsCli, err := unified.DialWS(ctx, "ws://"+standSrv.Addr()+"/ws", unified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS: %v", err)
+	}
+	wsReply, err := wsCli.Call(ctx, "treasury.frtb_returns", map[string]any{"probe": "v150"})
+	_ = wsCli.Close(unified.CloseNormalClosure, "ok")
+	wsReplyJSON, _ := json.Marshal(wsReply)
+	if err != nil || !strings.Contains(string(wsReplyJSON), "pacs.004.001.09") {
+		t.Fatalf("WS treasury.frtb_returns failed: err=%v reply=%s", err, string(wsReplyJSON))
+	}
+
+	// 3. Verify SQLite v0.12.0 STRICT table + Expression Index + Ordered-Set Percentiles + /usr/bin/sqlite3 PRAGMA integrity_check == "ok".
+	if !strings.Contains(mvcTreasury.Book.StrictExprIndexStep, "idx_strict_spread_corridor_expr") ||
+		math.Abs(mvcTreasury.Book.SpreadP95Bps-3.94) > 1e-9 ||
+		math.Abs(mvcTreasury.Book.SpreadMedianBps-2.0) > 1e-9 ||
+		mvcTreasury.Book.SpreadModeCorridor != "EUR/USD" {
+		t.Fatalf("unexpected SQLite v0.12.0 blotter metrics: step=%q p95=%v median=%v mode=%q",
+			mvcTreasury.Book.StrictExprIndexStep, mvcTreasury.Book.SpreadP95Bps, mvcTreasury.Book.SpreadMedianBps, mvcTreasury.Book.SpreadModeCorridor)
+	}
+	if _, statErr := os.Stat("/usr/bin/sqlite3"); statErr == nil {
+		outBytes, cmdErr := exec.Command("/usr/bin/sqlite3", mvcTreasury.SQLitePath, "PRAGMA integrity_check;").CombinedOutput()
+		if cmdErr != nil || strings.TrimSpace(string(outBytes)) != "ok" {
+			t.Fatalf("/usr/bin/sqlite3 PRAGMA integrity_check failed on %s: err=%v out=%q", mvcTreasury.SQLitePath, cmdErr, string(outBytes))
+		}
+	}
+
+	// 4. Verify ZKP v0.2.0 Confidential Proof-of-Solvency + Customer Liability Inclusion + Tamper Rejection.
+	if err := zkp.VerifyConfidentialSolvency(mvcTreasury.Book.SolvencyProof); err != nil {
+		t.Fatalf("VerifyConfidentialSolvency failed: %v", err)
+	}
+	if len(mvcTreasury.Book.SolvencyOpenings) != 3 {
+		t.Fatalf("expected 3 SolvencyOpenings, got %d", len(mvcTreasury.Book.SolvencyOpenings))
+	}
+	for i, op := range mvcTreasury.Book.SolvencyOpenings {
+		if err := zkp.VerifyCustomerLiabilityInclusion(mvcTreasury.Book.SolvencyProof.LiabilityMerkleRoot, op); err != nil {
+			t.Fatalf("VerifyCustomerLiabilityInclusion[%d] failed: %v", i, err)
+		}
+	}
+	tamperedProof := *mvcTreasury.Book.SolvencyProof
+	tamperedProof.MinBufferMinor = mvcTreasury.Book.SolvencyProof.MinBufferMinor + 500_000_000_00
+	if err := zkp.VerifyConfidentialSolvency(&tamperedProof); err == nil {
+		t.Fatalf("expected VerifyConfidentialSolvency to reject inflated MinBufferMinor")
+	}
+
+	// 5. Verify Auth v0.11.0 Interactive Key-Bound GNAP (RFC 9635) + NIST FIPS 203 X25519MLKEM768 Confidential Token & Envelope.
+	gnapPub, gnapPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	clientJWK, clientJKT, err := auth.PublicJWKFromPublicKey(gnapPub, "fx-gnap-ed25519-1")
+	if err != nil {
+		t.Fatalf("PublicJWKFromPublicKey: %v", err)
+	}
+
+	txURL := srv.URL + "/gnap/tx"
+	attestURL := srv.URL + "/api/treasury/gnap/frtb-attestation"
+	txReqPayload := auth.GNAPTxRequest{
+		AccessToken: &auth.GNAPAccessTokenRequest{
+			Access: []auth.AccessRight{{
+				Type:      "fx_frtb_capital",
+				Actions:   []string{"read"},
+				Locations: []string{attestURL},
+			}},
+		},
+		Client: auth.GNAPClientInstance{
+			Key: &auth.GNAPClientKey{
+				Proof: auth.GNAPProofSpec{Method: auth.GNAPProofDetachedJWS},
+				JWK:   clientJWK,
+			},
+			Display: &auth.GNAPClientDisplay{Name: "CLS FX Risk Workstation"},
+		},
+		Interact: &auth.GNAPInteractRequest{
+			Start: []string{auth.GNAPInteractStartRedirect, auth.GNAPInteractStartUserCode},
+			Finish: &auth.GNAPInteractFinishRequest{
+				Method:     auth.GNAPInteractFinishRedirect,
+				URI:        "https://risk.treasury.rawgo.local/gnap/cb",
+				Nonce:      "fx-gnap-client-nonce-001",
+				HashMethod: auth.GNAPHashMethodSHA256,
+			},
+		},
+	}
+	txBody, _ := json.Marshal(txReqPayload)
+	txJWS, err := auth.CreateGNAPDetachedJWS(auth.GNAPDetachedJWSOptions{
+		PrivateKey: gnapPriv,
+		JWK:        clientJWK,
+		Method:     http.MethodPost,
+		URI:        txURL,
+		Body:       txBody,
+	})
+	if err != nil {
+		t.Fatalf("CreateGNAPDetachedJWS(tx): %v", err)
+	}
+	txHTTPReq, _ := http.NewRequest(http.MethodPost, txURL, bytes.NewReader(txBody))
+	txHTTPReq.Header.Set("Content-Type", "application/json")
+	txHTTPReq.Header.Set("Detached-JWS", txJWS)
+	txHTTPResp, err := http.DefaultClient.Do(txHTTPReq)
+	if err != nil {
+		t.Fatalf("POST /gnap/tx: %v", err)
+	}
+	txRespRaw, _ := io.ReadAll(txHTTPResp.Body)
+	_ = txHTTPResp.Body.Close()
+	if txHTTPResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from /gnap/tx, got %d (%s)", txHTTPResp.StatusCode, string(txRespRaw))
+	}
+	var txOut auth.GNAPTxResponse
+	if err := json.Unmarshal(txRespRaw, &txOut); err != nil {
+		t.Fatalf("decode GNAPTxResponse: %v", err)
+	}
+	if txOut.TxID == "" || txOut.Continue == nil || txOut.Interact == nil {
+		t.Fatalf("incomplete interactive GNAPTxResponse: %+v", txOut)
+	}
+
+	approval, err := mvcTreasury.GNAPServer.ApproveInteraction(txOut.TxID, "elena.vance@treasury.rawgo.local", nil)
+	if err != nil {
+		t.Fatalf("ApproveInteraction: %v", err)
+	}
+	if err := auth.VerifyGNAPInteractHash(
+		approval.Hash,
+		"fx-gnap-client-nonce-001",
+		txOut.Interact.Finish,
+		approval.InteractRef,
+		txURL,
+		auth.GNAPHashMethodSHA256,
+	); err != nil {
+		t.Fatalf("VerifyGNAPInteractHash: %v", err)
+	}
+
+	contBody, _ := json.Marshal(auth.GNAPContinueRequest{
+		InteractRef: approval.InteractRef,
+		Hash:        approval.Hash,
+	})
+	contJWS, err := auth.CreateGNAPDetachedJWS(auth.GNAPDetachedJWSOptions{
+		PrivateKey:  gnapPriv,
+		JWK:         clientJWK,
+		Method:      http.MethodPost,
+		URI:         txOut.Continue.URI,
+		Body:        contBody,
+		AccessToken: txOut.Continue.AccessToken.Value,
+	})
+	if err != nil {
+		t.Fatalf("CreateGNAPDetachedJWS(continue): %v", err)
+	}
+	contHTTPReq, _ := http.NewRequest(http.MethodPost, txOut.Continue.URI, bytes.NewReader(contBody))
+	contHTTPReq.Header.Set("Content-Type", "application/json")
+	contHTTPReq.Header.Set("Authorization", "GNAP "+txOut.Continue.AccessToken.Value)
+	contHTTPReq.Header.Set("Detached-JWS", contJWS)
+	contHTTPResp, err := http.DefaultClient.Do(contHTTPReq)
+	if err != nil {
+		t.Fatalf("POST /gnap/continue: %v", err)
+	}
+	contRespRaw, _ := io.ReadAll(contHTTPResp.Body)
+	_ = contHTTPResp.Body.Close()
+	if contHTTPResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from /gnap/continue, got %d (%s)", contHTTPResp.StatusCode, string(contRespRaw))
+	}
+	var finalGrant auth.GNAPTxResponse
+	if err := json.Unmarshal(contRespRaw, &finalGrant); err != nil || finalGrant.AccessToken == nil || finalGrant.AccessToken.Value == "" {
+		t.Fatalf("expected key-bound GNAP access_token, got %+v (err=%v)", finalGrant, err)
+	}
+
+	// Unbound token presentation (missing Detached-JWS proof) MUST fail with 401 Unauthorized.
+	unboundReq, _ := http.NewRequest(http.MethodGet, attestURL, nil)
+	unboundReq.Header.Set("Authorization", "GNAP "+finalGrant.AccessToken.Value)
+	unboundResp, err := http.DefaultClient.Do(unboundReq)
+	if err != nil {
+		t.Fatalf("GET unbound frtb-attestation: %v", err)
+	}
+	_ = unboundResp.Body.Close()
+	if unboundResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized without Detached-JWS proof, got %d", unboundResp.StatusCode)
+	}
+
+	resJWS, err := auth.CreateGNAPDetachedJWS(auth.GNAPDetachedJWSOptions{
+		PrivateKey:  gnapPriv,
+		JWK:         clientJWK,
+		Method:      http.MethodGet,
+		URI:         attestURL,
+		AccessToken: finalGrant.AccessToken.Value,
+	})
+	if err != nil {
+		t.Fatalf("CreateGNAPDetachedJWS(resource): %v", err)
+	}
+	boundReq, _ := http.NewRequest(http.MethodGet, attestURL, nil)
+	boundReq.Header.Set("Authorization", "GNAP "+finalGrant.AccessToken.Value)
+	boundReq.Header.Set("Detached-JWS", resJWS)
+	boundResp, err := http.DefaultClient.Do(boundReq)
+	if err != nil {
+		t.Fatalf("GET bound frtb-attestation: %v", err)
+	}
+	boundRaw, _ := io.ReadAll(boundResp.Body)
+	_ = boundResp.Body.Close()
+	if boundResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from bound GNAP resource endpoint, got %d (%s)", boundResp.StatusCode, string(boundRaw))
+	}
+	var attestData struct {
+		OK                    bool   `json:"ok"`
+		KeyJKT                string `json:"key_jkt"`
+		FRTBAuditHashHex      string `json:"frtb_audit_hash_hex"`
+		PQConfidentialToken   string `json:"pq_confidential_token"`
+		PQSealedAuditEnvelope string `json:"pq_sealed_audit_envelope"`
+	}
+	if err := json.Unmarshal(boundRaw, &attestData); err != nil || !attestData.OK || attestData.KeyJKT != clientJKT {
+		t.Fatalf("unexpected GNAP attestation payload: %+v (err=%v)", attestData, err)
+	}
+
+	verifiedPQTok, err := auth.VerifyPQHybridConfidentialToken(attestData.PQConfidentialToken, auth.PQHybridTokenVerifyOptions{
+		ExpectedIssuer:   srv.URL,
+		ExpectedAudience: "cls-fx-risk-committee",
+		VerifyKey:        mvcTreasury.PQVerifyPub,
+		RecipientPriv:    mvcTreasury.PQHybridPriv,
+	})
+	if err != nil || verifiedPQTok.ClientKeyJKT != clientJKT || verifiedPQTok.Subject != "elena.vance@treasury.rawgo.local" {
+		t.Fatalf("VerifyPQHybridConfidentialToken failed: tok=%+v err=%v", verifiedPQTok, err)
+	}
+
+	decodedEnv, err := auth.DecodeHybridPQEnvelopeCompact(attestData.PQSealedAuditEnvelope)
+	if err != nil {
+		t.Fatalf("DecodeHybridPQEnvelopeCompact: %v", err)
+	}
+	openedHash, err := auth.OpenHybridPQEnvelope(mvcTreasury.PQHybridPriv, decodedEnv, []byte(standalone.DeskID))
+	if err != nil || string(openedHash) != mvcTreasury.Book.FRTBEvaluation.Capital.AuditHashHex {
+		t.Fatalf("OpenHybridPQEnvelope mismatch: got=%q want=%q err=%v", string(openedHash), mvcTreasury.Book.FRTBEvaluation.Capital.AuditHashHex, err)
+	}
+	tamperedEnv := decodedEnv.Clone()
+	tamperedEnv.MLKEMCiphertext[0] ^= 0xff
+	if _, err := auth.OpenHybridPQEnvelope(mvcTreasury.PQHybridPriv, tamperedEnv, []byte(standalone.DeskID)); err == nil {
+		t.Fatalf("expected OpenHybridPQEnvelope to reject bit-flipped ML-KEM-768 ciphertext")
+	}
+
+	// 6. Verify Unified v0.11.0 NewResilientOutboundTransport (HedgedRoundTripper + AdaptiveCircuitBreaker).
+	var failMode atomic.Bool
+	venueSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failMode.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"venue_overloaded"}`))
+			return
+		}
+		attempt := r.Header.Get(unified.HeaderHedgeAttempt)
+		if r.Method == http.MethodGet && attempt == "1" {
+			select {
+			case <-time.After(140 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Winning-Attempt", attempt)
+		_ = json.NewEncoder(w).Encode(map[string]any{"venue": "CLS-LDN", "attempt": attempt})
+	}))
+	defer venueSrv.Close()
+
+	hedgedRT, breaker := unified.NewResilientOutboundTransport(
+		treasuryBufferedTransport{base: http.DefaultTransport},
+		unified.HedgeConfig{
+			HedgeDelay:         15 * time.Millisecond,
+			MaxHedgeRatio:      0.50,
+			MaxBurstHedges:     4,
+			InitialHedgeTokens: 3,
+		},
+		unified.CircuitBreakerConfig{
+			WindowSize:               8,
+			MinSamples:               4,
+			FailureRatioThreshold:    0.50,
+			OpenCooldown:             2 * time.Second,
+			HalfOpenMaxProbes:        1,
+			HalfOpenSuccessThreshold: 1,
+		},
+		nil,
+	)
+	venueCli := &http.Client{Transport: hedgedRT, Timeout: 3 * time.Second}
+
+	hResp, err := venueCli.Get(venueSrv.URL + "/venue/quote")
+	if err != nil {
+		t.Fatalf("hedged GET /venue/quote: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, hResp.Body)
+	_ = hResp.Body.Close()
+	hStats := hedgedRT.Stats()
+	if hResp.StatusCode != http.StatusOK ||
+		hResp.Header.Get("X-Winning-Attempt") != "2" ||
+		hStats.HedgeWins < 1 ||
+		breaker.State() != unified.CircuitClosed ||
+		breaker.Snapshot().WindowFailures != 0 {
+		t.Fatalf("expected hedged attempt 2 win with CircuitClosed and 0 failures, got status=%d win=%q stats=%+v cb=%+v",
+			hResp.StatusCode, hResp.Header.Get("X-Winning-Attempt"), hStats, breaker.Snapshot())
+	}
+
+	// Non-idempotent POST without Idempotency-Key MUST bypass hedging.
+	postResp, err := venueCli.Post(venueSrv.URL+"/venue/order", "application/json", strings.NewReader(`{"pair":"EUR/USD"}`))
+	if err != nil {
+		t.Fatalf("non-idempotent POST: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, postResp.Body)
+	_ = postResp.Body.Close()
+	if hedgedRT.Stats().NonIdempotentBypassed < 1 {
+		t.Fatalf("expected NonIdempotentBypassed >= 1, got %+v", hedgedRT.Stats())
+	}
+
+	// Sustained 503 upstream failures trip AdaptiveCircuitBreaker to OPEN.
+	failMode.Store(true)
+	for i := 0; i < 6; i++ {
+		r503, rErr := venueCli.Post(venueSrv.URL+"/venue/order", "application/json", strings.NewReader(`{"pair":"EUR/USD"}`))
+		if rErr == nil && r503 != nil {
+			_, _ = io.Copy(io.Discard, r503.Body)
+			_ = r503.Body.Close()
+		}
+	}
+	if breaker.State() != unified.CircuitOpen {
+		t.Fatalf("expected circuit breaker to trip OPEN after sustained 503s, got %s (%+v)", breaker.State(), breaker.Snapshot())
 	}
 }

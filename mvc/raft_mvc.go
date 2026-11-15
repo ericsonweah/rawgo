@@ -66,11 +66,13 @@ func (app *App) configureRaftIntegration(opts Options) error {
 	}
 
 	persistentWAL := opts.EnablePersistentRaft || strings.EqualFold(app.Config.String("RAFT_PERSISTENT", ""), "true")
+	rc.mu.Lock()
 	var cluster *raft.Cluster
 	if persistentWAL && strings.TrimSpace(app.DataDir) != "" {
 		raftRoot := filepath.Join(app.DataDir, "raft")
 		opened, err := raft.OpenDurableCluster(raftRoot, []string{nodeID, "raft-peer-2", "raft-peer-3"}, baseCfg)
 		if err != nil {
+			rc.mu.Unlock()
 			return err
 		}
 		cluster = opened
@@ -80,6 +82,7 @@ func (app *App) configureRaftIntegration(opts Options) error {
 	}
 	rc.Cluster = cluster
 	rc.Node = cluster.Nodes[nodeID]
+	rc.mu.Unlock()
 
 	// Hydrate any prior durable state from store.DB when running without dedicated file WAL
 	if !persistentWAL && app.DB != nil {
@@ -125,17 +128,21 @@ func (app *App) configureRaftIntegration(opts Options) error {
 }
 
 func (rc *RaftCoordinator) persistCommittedEntry(ctx context.Context, nodeID string, entry raft.LogEntry, res raft.ApplyResult) {
-	if rc.app == nil || rc.app.DB == nil {
+	rc.mu.RLock()
+	node := rc.Node
+	app := rc.app
+	rc.mu.RUnlock()
+	if node == nil || app == nil || app.DB == nil {
 		return
 	}
-	hs := rc.Node.HardState()
-	_ = rc.app.DB.SaveRaftHardState(ctx, store.RaftHardStateRecord{
+	hs := node.HardState()
+	_ = app.DB.SaveRaftHardState(ctx, store.RaftHardStateRecord{
 		NodeID:      nodeID,
 		Term:        hs.Term,
 		VotedFor:    hs.VotedFor,
 		CommitIndex: hs.CommitIndex,
 	})
-	_ = rc.app.DB.AppendRaftLogEntry(ctx, store.RaftLogRecord{
+	_ = app.DB.AppendRaftLogEntry(ctx, store.RaftLogRecord{
 		NodeID:      nodeID,
 		Index:       entry.Index,
 		Term:        entry.Term,
@@ -144,7 +151,7 @@ func (rc *RaftCoordinator) persistCommittedEntry(ctx context.Context, nodeID str
 		CommandJSON: entry.Command,
 	})
 	if res.Lock != nil {
-		_ = rc.app.DB.SaveRaftLease(ctx, store.RaftLeaseRecord{
+		_ = app.DB.SaveRaftLease(ctx, store.RaftLeaseRecord{
 			Resource:          res.Lock.Resource,
 			Owner:             res.Lock.Owner,
 			FencingToken:      res.Lock.FencingToken,
@@ -156,14 +163,18 @@ func (rc *RaftCoordinator) persistCommittedEntry(ctx context.Context, nodeID str
 }
 
 func (rc *RaftCoordinator) broadcastLive(eventName string, payload map[string]any) {
-	if rc.app == nil {
+	rc.mu.RLock()
+	app := rc.app
+	node := rc.Node
+	rc.mu.RUnlock()
+	if node == nil || app == nil {
 		return
 	}
-	if rc.app.Live != nil {
-		_, _ = rc.app.PublishLiveEnvelope(context.Background(), "raft:events", eventName, "", payload)
+	if app.Live != nil {
+		_, _ = app.PublishLiveEnvelope(context.Background(), "raft:events", eventName, "", payload)
 	}
-	if rc.app.Events != nil {
-		_ = rc.app.Events.Publish(context.Background(), event.Event{
+	if app.Events != nil {
+		_ = app.Events.Publish(context.Background(), event.Event{
 			Name:    eventName,
 			Source:  "raft",
 			Payload: payload,
@@ -173,20 +184,30 @@ func (rc *RaftCoordinator) broadcastLive(eventName string, payload map[string]an
 
 // Close cleanly shuts down all Raft nodes and releases durable WAL locks.
 func (rc *RaftCoordinator) Close() error {
-	if rc == nil || rc.Cluster == nil {
+	if rc == nil {
 		return nil
 	}
-	return rc.Cluster.Close()
+	rc.mu.RLock()
+	cluster := rc.Cluster
+	rc.mu.RUnlock()
+	if cluster == nil {
+		return nil
+	}
+	return cluster.Close()
 }
 
 // ActiveLeader returns the current active leader Node in the Raft cluster.
 func (rc *RaftCoordinator) ActiveLeader() *raft.Node {
-	if rc.Cluster != nil {
-		if l := rc.Cluster.Leader(); l != nil {
+	rc.mu.RLock()
+	cluster := rc.Cluster
+	node := rc.Node
+	rc.mu.RUnlock()
+	if cluster != nil {
+		if l := cluster.Leader(); l != nil {
 			return l
 		}
 	}
-	return rc.Node
+	return node
 }
 
 // Status returns the Raft consensus status of the primary node and cluster leader.

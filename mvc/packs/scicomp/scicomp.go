@@ -65,14 +65,14 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "sim", ModulePath: "github.com/ericsonweah/rawgo/primitives/sim", Version: "v0.3.0"},
 		{Name: "symplectic", ModulePath: "github.com/ericsonweah/rawgo/primitives/symplectic", Version: "v0.2.0"},
 		{Name: "ode", ModulePath: "github.com/ericsonweah/rawgo/primitives/ode", Version: "v0.1.0"},
-		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.3.0"},
+		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.4.0"},
 		{Name: "infogeo", ModulePath: "github.com/ericsonweah/rawgo/primitives/infogeo", Version: "v0.2.0"},
 		{Name: "eikonal", ModulePath: "github.com/ericsonweah/rawgo/primitives/eikonal", Version: "v0.2.0"},
-		{Name: "fem", ModulePath: "github.com/ericsonweah/rawgo/primitives/fem", Version: "v0.2.0"},
+		{Name: "fem", ModulePath: "github.com/ericsonweah/rawgo/primitives/fem", Version: "v0.3.0"},
 		{Name: "tda", ModulePath: "github.com/ericsonweah/rawgo/primitives/tda", Version: "v0.3.0"},
 		{Name: "sinkhorn", ModulePath: "github.com/ericsonweah/rawgo/primitives/sinkhorn", Version: "v0.3.0"},
 		{Name: "control", ModulePath: "github.com/ericsonweah/rawgo/primitives/control", Version: "v0.3.0"},
-		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.10.0"},
+		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.11.0"},
 	}
 }
 
@@ -712,6 +712,38 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Post("/_packs/scicomp/sheaf-jko-koopman", sheafJKOKoopmanHandler)
 	app.Router.Post("/api/scicomp/sheaf-jko-koopman", sheafJKOKoopmanHandler)
+
+	app.RegisterOperation("scicomp.dec3d.rde", func(ctx context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req DEC3DRoughSDERequest
+		if len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+		}
+		return p.RunDEC3DRoughSDEPipeline(ctx, req)
+	})
+
+	dec3DRDEHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req DEC3DRoughSDERequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		res, err := p.RunDEC3DRoughSDEPipeline(r.Context(), req)
+		if err != nil {
+			writePackCPUError(w, err)
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Post("/_packs/scicomp/dec3d-rde", dec3DRDEHandler)
+	app.Router.Post("/api/scicomp/dec3d-rde", dec3DRDEHandler)
 
 	return nil
 }

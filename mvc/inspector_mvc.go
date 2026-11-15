@@ -346,7 +346,8 @@ func (app *App) configureInspectorIntegration() {
 	}
 
 	// 6. Stream all real-time InspectorEvents over /ws/live, SSE, and app.Events
-	_, ch := hub.Subscribe(256)
+	cancelInspectorSub, ch := hub.Subscribe(256)
+	app.inspectorCancel = cancelInspectorSub
 	go func() {
 		for ev := range ch {
 			if app.Live != nil {
