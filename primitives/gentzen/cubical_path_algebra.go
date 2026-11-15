@@ -597,6 +597,15 @@ func collectFreeTermVars(t *CubicalTerm, out map[string]bool) {
 		for k := range sub {
 			out[k] = true
 		}
+	case CubicalKindLetBox, CubicalKindLetDia:
+		collectFreeTermVars(t.T1, out)
+		collectFreeTermVars(t.T2, out)
+		sub := make(map[string]bool)
+		collectFreeTermVars(t.T3, sub)
+		delete(sub, t.Name)
+		for k := range sub {
+			out[k] = true
+		}
 	default:
 		collectFreeTermVars(t.T1, out)
 		collectFreeTermVars(t.T2, out)
@@ -685,6 +694,29 @@ func substTermInCubical(t CubicalTerm, x string, repl CubicalTerm) CubicalTerm {
 		}
 		newBody := substTermInCubical(body, x, repl)
 		return CubicalTerm{Kind: t.Kind, Name: name, T1: boxCubical(newDom), T2: boxCubical(newBody)}
+	case CubicalKindLetBox, CubicalKindLetDia:
+		newT1 := substTermInCubical(*t.T1, x, repl)
+		newT2 := substTermInCubical(*t.T2, x, repl)
+		if t.Name == x {
+			return CubicalTerm{Kind: t.Kind, Name: t.Name, T1: boxCubical(newT1), T2: boxCubical(newT2), T3: t.T3}
+		}
+		fvRepl := make(map[string]bool)
+		collectFreeTermVars(&repl, fvRepl)
+		name := t.Name
+		body := *t.T3
+		if fvRepl[name] {
+			avoid := make(map[string]bool)
+			for k := range fvRepl {
+				avoid[k] = true
+			}
+			collectFreeTermVars(&body, avoid)
+			avoid[x] = true
+			fresh := freshCubicalName(name, avoid)
+			body = substTermInCubical(body, name, CubicalVar(fresh))
+			name = fresh
+		}
+		newBody := substTermInCubical(body, x, repl)
+		return CubicalTerm{Kind: t.Kind, Name: name, T1: boxCubical(newT1), T2: boxCubical(newT2), T3: boxCubical(newBody)}
 	case CubicalKindPathP, CubicalKindPathLam, CubicalKindTransp:
 		fvI := make(map[string]bool)
 		collectFreeIntervalVars(&repl, fvI)
@@ -801,57 +833,89 @@ func substIntervalInCubical(t CubicalTerm, ivar string, repl IntervalExpr) Cubic
 	}
 }
 
-// CubicalContext stores variable types (Gamma) and active interval variables (Delta) for judgments Gamma ; Delta |- t : A.
+// CubicalContext stores contingent variable types (Gamma / Vars), optional crisp hypotheses (Delta / CrispVars),
+// and active interval variables (Intervals) for dual-context cubical judgments Delta ; Gamma ; Xi |- t : A.
 type CubicalContext struct {
-	Vars      map[string]CubicalTerm
-	Intervals map[string]bool
+	Vars        map[string]CubicalTerm
+	CrispVars   map[string]CubicalTerm
+	CrispDefs   map[string]CubicalTerm
+	Intervals   map[string]bool
+	clearedVars map[string]bool
 }
 
 // NewCubicalContext constructs an empty typing + interval context.
 func NewCubicalContext() CubicalContext {
 	return CubicalContext{
 		Vars:      make(map[string]CubicalTerm),
+		CrispVars: make(map[string]CubicalTerm),
+		CrispDefs: make(map[string]CubicalTerm),
 		Intervals: make(map[string]bool),
 	}
 }
 
-func (c CubicalContext) withVar(name string, ty CubicalTerm) CubicalContext {
-	nv := make(map[string]CubicalTerm, len(c.Vars)+1)
+func (c CubicalContext) cloneMaps() (
+	nv map[string]CubicalTerm,
+	nc map[string]CubicalTerm,
+	nd map[string]CubicalTerm,
+	ni map[string]bool,
+	ncl map[string]bool,
+) {
+	nv = make(map[string]CubicalTerm, len(c.Vars)+1)
 	for k, v := range c.Vars {
 		nv[k] = v
 	}
-	if name != "" && name != "_" {
-		nv[name] = ty
+	nc = make(map[string]CubicalTerm, len(c.CrispVars)+1)
+	for k, v := range c.CrispVars {
+		nc[k] = v
 	}
-	ni := make(map[string]bool, len(c.Intervals))
+	nd = make(map[string]CubicalTerm, len(c.CrispDefs)+1)
+	for k, v := range c.CrispDefs {
+		nd[k] = v
+	}
+	ni = make(map[string]bool, len(c.Intervals)+1)
 	for k, v := range c.Intervals {
 		ni[k] = v
 	}
-	return CubicalContext{Vars: nv, Intervals: ni}
+	if len(c.clearedVars) > 0 {
+		ncl = make(map[string]bool, len(c.clearedVars))
+		for k, v := range c.clearedVars {
+			ncl[k] = v
+		}
+	}
+	return
+}
+
+func (c CubicalContext) withVar(name string, ty CubicalTerm) CubicalContext {
+	nv, nc, nd, ni, ncl := c.cloneMaps()
+	if name != "" && name != "_" {
+		nv[name] = ty
+		delete(nc, name)
+		delete(nd, name)
+		if ncl != nil {
+			delete(ncl, name)
+		}
+	}
+	return CubicalContext{Vars: nv, CrispVars: nc, CrispDefs: nd, Intervals: ni, clearedVars: ncl}
 }
 
 func (c CubicalContext) withInterval(iname string) CubicalContext {
-	nv := make(map[string]CubicalTerm, len(c.Vars))
-	for k, v := range c.Vars {
-		nv[k] = v
-	}
-	ni := make(map[string]bool, len(c.Intervals)+1)
-	for k, v := range c.Intervals {
-		ni[k] = v
-	}
-	if iname != "" && !strings.HasPrefix(iname, "_") {
-		ni[iname] = true
-	} else if iname != "" {
+	nv, nc, nd, ni, ncl := c.cloneMaps()
+	if iname != "" {
 		ni[iname] = true
 	}
-	return CubicalContext{Vars: nv, Intervals: ni}
+	return CubicalContext{Vars: nv, CrispVars: nc, CrispDefs: nd, Intervals: ni, clearedVars: ncl}
 }
 
 // CubicalNormalize reduces a CubicalTerm to normal form under CCHM beta, eta, interval DNF,
 // neutral path endpoint evaluation (p @ 0 -> a0, p @ 1 -> a1), Kan transp, and Kan compPath rules.
 func CubicalNormalize(ctx CubicalContext, t CubicalTerm) CubicalTerm {
 	switch t.Kind {
-	case CubicalKindVar, CubicalKindUniverse, CubicalKindNat, CubicalKindZero, CubicalKindBool, CubicalKindTrue, CubicalKindFalse:
+	case CubicalKindVar:
+		if def, ok := ctx.CrispDefs[t.Name]; ok {
+			return CubicalNormalize(ctx, def)
+		}
+		return t
+	case CubicalKindUniverse, CubicalKindNat, CubicalKindZero, CubicalKindBool, CubicalKindTrue, CubicalKindFalse:
 		return t
 	case CubicalKindSucc:
 		return CubicalSucc(CubicalNormalize(ctx, *t.T1))
@@ -1101,6 +1165,18 @@ func alphaCubicalEquiv(a, b CubicalTerm, termEnv map[string]string, intEnv map[s
 		nextT[a.Name] = fresh
 		bRenamed := substTermInCubical(*b.T2, b.Name, CubicalVar(fresh))
 		return alphaCubicalEquiv(*a.T2, bRenamed, nextT, intEnv)
+	case CubicalKindLetBox, CubicalKindLetDia:
+		if !alphaCubicalEquiv(*a.T1, *b.T1, termEnv, intEnv) || !alphaCubicalEquiv(*a.T2, *b.T2, termEnv, intEnv) {
+			return false
+		}
+		nextT := make(map[string]string, len(termEnv)+1)
+		for k, v := range termEnv {
+			nextT[k] = v
+		}
+		fresh := fmt.Sprintf("__bv_%d", len(nextT)+1)
+		nextT[a.Name] = fresh
+		bRenamed := substTermInCubical(*b.T3, b.Name, CubicalVar(fresh))
+		return alphaCubicalEquiv(*a.T3, bRenamed, nextT, intEnv)
 	case CubicalKindPathP, CubicalKindPathLam, CubicalKindTransp:
 		nextI := make(map[string]string, len(intEnv)+1)
 		for k, v := range intEnv {
@@ -1203,6 +1279,9 @@ func CubicalCheck(ctx CubicalContext, term, wantTy CubicalTerm) error {
 		}
 		return nil
 	}
+	if handled, err := checkCohesiveModalIntro(ctx, term, wantNF); handled {
+		return err
+	}
 	got, err := CubicalInfer(ctx, term)
 	if err != nil {
 		return err
@@ -1223,11 +1302,16 @@ func CubicalCheck(ctx CubicalContext, term, wantTy CubicalTerm) error {
 func CubicalInfer(ctx CubicalContext, term CubicalTerm) (CubicalTerm, error) {
 	switch term.Kind {
 	case CubicalKindVar:
-		ty, ok := ctx.Vars[term.Name]
-		if !ok {
-			return CubicalTerm{}, fmt.Errorf("%w: %s", ErrCubicalUnboundVar, term.Name)
+		if ty, ok := ctx.Vars[term.Name]; ok {
+			return ty, nil
 		}
-		return ty, nil
+		if ty, ok := ctx.CrispVars[term.Name]; ok {
+			return ty, nil
+		}
+		if ctx.clearedVars != nil && ctx.clearedVars[term.Name] {
+			return CubicalTerm{}, fmt.Errorf("%w: contingent variable %q from Gamma cannot appear inside crisp Box modality", ErrModalContingentVarInBox, term.Name)
+		}
+		return CubicalTerm{}, fmt.Errorf("%w: %s", ErrCubicalUnboundVar, term.Name)
 	case CubicalKindUniverse:
 		if term.Level < 0 {
 			return CubicalTerm{}, ErrCubicalUniverseParadox

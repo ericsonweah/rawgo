@@ -679,7 +679,7 @@ func normalizeUnivalentTransp(ctx CubicalContext, ivar string, line CubicalTerm,
 			}
 		}
 	}
-	return CubicalTerm{}, false
+	return normalizeCohesiveModalTransp(ctx, ivar, line, phi, u0)
 }
 
 func normalizeUnivalenceAndHIT(ctx CubicalContext, t CubicalTerm) CubicalTerm {
@@ -779,7 +779,7 @@ func normalizeUnivalenceAndHIT(ctx CubicalContext, t CubicalTerm) CubicalTerm {
 		}
 		return CubicalS1Elim(motive, baseCase, loopPath, target)
 	default:
-		return t
+		return normalizeCohesiveModal(ctx, t)
 	}
 }
 
@@ -891,7 +891,7 @@ func inferUnivalenceAndHIT(ctx CubicalContext, term CubicalTerm) (CubicalTerm, e
 		}
 		return CubicalNormalize(ctx, CubicalApp(*term.T1, *term.T4)), nil
 	default:
-		return CubicalTerm{}, ErrCubicalTypeMismatch
+		return inferCohesiveModal(ctx, term)
 	}
 }
 

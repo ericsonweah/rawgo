@@ -1157,6 +1157,24 @@ func CheckEpistemicS5(req EpistemicCheckRequest) (EpistemicCheckResult, error) {
 				out[u] = !psi[u] || subPhi[u]
 			}
 			return out, nil
+		case "CAN_ANNOUNCE":
+			// Dual diamond public announcement <psi!>phi:
+			// M, u |= <psi!>phi  <=>  (M, u |= psi  &&  M|psi, u |= phi)
+			if f.Left == nil || f.Right == nil {
+				return nil, fmt.Errorf("kripke: CAN_ANNOUNCE requires Left (announcement) and Right (consequent)")
+			}
+			psi, err := evalMask(*f.Left, active)
+			if err != nil {
+				return nil, err
+			}
+			subPhi, err := evalMask(*f.Right, psi)
+			if err != nil {
+				return nil, err
+			}
+			for u := 0; u < n; u++ {
+				out[u] = active[u] && psi[u] && subPhi[u]
+			}
+			return out, nil
 		default:
 			return nil, fmt.Errorf("kripke: unsupported epistemic operator %q", f.Op)
 		}

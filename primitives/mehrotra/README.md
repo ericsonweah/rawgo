@@ -1,9 +1,12 @@
 # `github.com/ericsonweah/rawgo/primitives/mehrotra`
 
-Standalone zero-dependency Go primitive (`v0.3.0`) implementing **Sanjay Mehrotra's (1992) Predictor-Corrector Primal-Dual Path-Following Interior-Point Solvers** across the Linear, Convex Quadratic, and Symmetric Positive-Semidefinite (`SDP`) cones, together with **Parrilo–Lasserre Sum-of-Squares (`SOS`) Positivstellensatz Certificates**, **Wasserstein Distributionally Robust $\text{CVaR}_\alpha$ Optimization**, and **Almgren–Chriss (2000) Optimal Market-Impact Execution**.
+Standalone zero-dependency Go primitive (`v0.4.0`) implementing **Sanjay Mehrotra's (1992) Predictor-Corrector Primal-Dual Path-Following Interior-Point Solvers** across the Linear, Convex Quadratic, and Symmetric Positive-Semidefinite (`SDP`) cones, together with **Lasserre (2001) Moment–SOS Dual Hierarchies & Curto–Fialkow / Henrion–Lasserre (2005) Global Minimizer Extraction**, **Parrilo–Lasserre Sum-of-Squares (`SOS`) Positivstellensatz Certificates**, **Wasserstein Distributionally Robust $\text{CVaR}_\alpha$ Optimization**, and **Almgren–Chriss (2000) Optimal Market-Impact Execution**.
 
 ## Highlights
 
+- **Lasserre Moment–SOS Dual Hierarchies & Symmetric GNS Global Minimizer Extraction (`SolveLasserreMomentHierarchy`, `EvalMultivariatePoly`, `CanonicalizeMultivariatePoly`)**:
+  - Solves Jean-Bernard Lasserre's (2001) Order-$d$ Moment relaxation and Mihai Putinar's (1993) SOS Positivstellensatz dual over arbitrary $n$-variate basic closed semialgebraic sets $K = \{x \in \mathbb{R}^n : g_j(x) \ge 0\}$ simultaneously in a single primal-dual interior-point SDP call, certifying both pseudo-moment/localizing PSD matrices ($M_d(y^\star) \succeq 0,\; M_{d - d_j}(g_j y^\star) \succeq 0$) and Putinar SOS Gram decompositions ($p(x) - p_{\text{sos}}^{(d)} = v_d(x)^\top Q_0^\star v_d(x) + \sum_j g_j(x) v_{d - d_j}(x)^\top Q_j^\star v_{d - d_j}(x)$).
+  - Certifies Curto–Fialkow flat extension $\operatorname{rank} M_d(y^\star) = \operatorname{rank} M_{d - d_K}(y^\star) = r$ via `SymmetricJacobiEigen` and extracts all $r$ global minimizers $x^{(1)\star}, \dots, x^{(r)\star}$ (plus atomic probability weights $\lambda_k$) using Henrion–Lasserre (2005) symmetric Gelfand–Naimark–Segal (`GNS`) multiplication operators $N_{x_i} = \Sigma_r^{-1/2} U_r^\top M^{(x_i)}_{d-1}(y^\star) U_r \Sigma_r^{-1/2}$.
 - **Single- & Dual-Cholesky LP / Dense QP Predictor-Corrector (`Solve`)**: Factors symmetric positive-definite normal equations ($M = A \Theta A^\top$ for LP/diagonal QP and $H = Q + X^{-1} S,\; M = A H^{-1} A^\top$ for correlated dense PSD $Q \succeq 0$) once per iteration via exact Cholesky $L L^\top$, reusing factorizations across both the affine-scaling predictor and cubic-centered $-\Delta X_{\text{aff}} \Delta s_{\text{aff}} + \sigma \mu e$ corrector.
 - **Primal-Dual Semidefinite Programming (`SolveSDP`, `SolveGoemansWilliamsonMaxCutSDP`, `SymmetricJacobiEigen`)**: Implements the Helmberg–Rendl–Vanderbei–Wolkowicz / Kojima–Shindoh–Hara / Monteiro (`HRVW`/`HKM`) predictor-corrector path-following algorithm over $\mathbb{S}^n_+$ and direct-sum block-diagonal cones (`Blocks []int`, supporting $1 \times 1$ linear scalar slacks alongside PSD blocks), assembling sparse Schur complements $M_{ij} = \text{tr}(A_i X A_j Z^{-1})$ with Cholesky congruence step-to-boundary certificates ($X + \alpha_P \Delta X \succ 0,\; Z + \alpha_D \Delta Z \succ 0$).
 - **Parrilo–Lasserre SOS Global Polynomial Optimization & Nonlinear Lyapunov Certificates (`MinimizeUnivariatePolynomialSOS`, `VerifyBivariateSOS`, `VerifySOSLyapunovStability2D`)**:
@@ -14,7 +17,7 @@ Standalone zero-dependency Go primitive (`v0.3.0`) implementing **Sanjay Mehrotr
 ## Zero-Dependency Verification
 
 ```bash
-CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./...
-CGO_ENABLED=1 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -race -v ./...
+CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -bench=BenchmarkLasserreMomentHierarchyAndExtraction -benchmem -count=3 -run='^$' ./...
 CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -bench=BenchmarkPrimalDualSDPAndSOSCertificate -benchmem -count=3 -run='^$' ./...
 ```
