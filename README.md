@@ -62,26 +62,26 @@ RawGo/
 │   ├── deploy/           # v0.2.0: 9 rawx.profile/v1 ecosystems, Ed25519 artifacts, symlink cutover/rollback & OCI/Firecracker specs
 │   ├── vault/            # v0.2.0: Durable AES-256-GCM / HKDF-SHA256 KMS, Shamir quorum, scoped tokens & RAM zeroization
 │   ├── live/             # Heliosphere v1.2 server-driven Live Components, Sankey/Contour/Sparkline SVG & WCAG 2.2 AA UI
-│   ├── gentzen/          # v0.4.0: Martin-Lof MLTT + CCHM De Morgan Cubical Type Theory + Computational Univalence (Glue, ua, SIP) & Higher Inductive Circle S^1 (π_1(S^1) ≅ Z)
-│   ├── kripke/           # v0.3.0: Deontic KD / Epistemic S5 PAL + Artemov Justification Logic (LP proof polynomials, logical-omniscience refutation & Gettier/Russell stopped-clock separation)
+│   ├── gentzen/          # v0.5.0: Martin-Lof MLTT + CCHM De Morgan Cubical + Computational Univalence (Glue, ua, S^1) + Crisp-Cohesive Modal HoTT (Box/Dia, Modal Univalence & BoxPathEquiv)
+│   ├── kripke/           # v0.4.0: Deontic KD / Epistemic S5 + Artemov Justification Logic LP + Dynamic Epistemic Logic (DEL: PAL, Moore's Paradox, BMS Product Update & Paige-Tarjan Bisimulation)
 │   ├── fem/              # v0.2.0: 2D P1 Galerkin FEM + Simplicial Discrete Exterior Calculus (DEC d_1∘d_0=0, Hodge stars, orthogonal Hodge-Helmholtz decomposition & FX harmonic arbitrage cohomology)
 │   ├── sde/              # v0.3.0: Heston COS / American LSM + 1D Lasry-Lions coupled HJB-FPK Mean-Field Games (MFG) & Lyons-Chen truncated Rough-Path Signatures (Chen identity & shuffle algebra)
-│   ├── mehrotra/         # v0.3.0: Wasserstein DRO / Almgren-Chriss + Primal-Dual Semidefinite Programming (SDP, Max-Cut) & Sum-of-Squares (SOS) Positivstellensatz polynomial / nonlinear Lyapunov certificates
+│   ├── mehrotra/         # v0.4.0: Wasserstein DRO / Almgren-Chriss + Primal-Dual SDP/SOS + Lasserre Moment-SOS Dual Hierarchies & Curto-Fialkow GNS Global Minimizer Extraction
 │   ├── egraph/           # v0.2.0: Equality saturation + Typed SMC, Compact-Closed (Zorro Yank/Snake) & Special Commutative Frobenius string diagrams with verified proofs
-│   ├── tda/              # v0.2.0: Vietoris-Rips H_0..H_2 3-simplex homology, exact Hopcroft-Karp Bottleneck d_B, Hungarian W_p & Bubenik Persistence Landscapes
+│   ├── tda/              # v0.3.0: Vietoris-Rips H_0..H_2 homology, exact Bottleneck d_B / W_p, Landscapes + Hansen-Ghrist Cellular Sheaf Cohomology (H^0/H^1, Mobius/SO(2) holonomy & oracle diffusion)
 │   ├── eikonal/          # v0.2.0: Fast-sweeping Eikonal + Crandall-Lions viscosity 2D Hamilton-Jacobi-Bellman (HJB) & zero-sum Hamilton-Jacobi-Isaacs (HJI) Reach-Avoid PDEs
-│   ├── control/          # v0.2.0: LQR/MPC/CBF + continuous-time H_inf / zero-sum differential game GARE synthesis, Bounded Real Lemma gamma* & minimax RK4 saddle verification
+│   ├── control/          # v0.3.0: LQR/MPC/CBF + continuous-time H_inf GARE synthesis + Spectral Koopman Operator EDMD/EDMDc & Lifted Koopman-LQR nonlinear stabilization
 │   ├── lattice/          # v0.2.0: Complete Heyting Algebras (Kripke open-set non-LEM & Glivenko), Knaster-Tarski LFP/GFP & Galois (alpha,gamma)
 │   ├── ot/               # v0.2.0: Exact 1D W_p & McCann geodesics, exact Network-Simplex Kantorovich OT (0 gap) & Sliced Wasserstein (SWD)
-│   ├── sinkhorn/         # v0.2.0: Chizat-Peyre KL-Unbalanced OT, Feydy Debiased Sinkhorn Divergence & pure log-domain W_2 barycenters
+│   ├── sinkhorn/         # v0.3.0: Chizat-Peyre KL-Unbalanced OT, Feydy Debiased Sinkhorn Divergence, log-domain W_2 barycenters & JKO Variational Wasserstein-2 Fokker-Planck/McKean-Vlasov flows
 │   ├── infogeo/          # v0.2.0: Multivariate Gaussian SPD Fisher-Rao geodesics, Amari Legendre Pythagorean theorem & Natural Gradient
 │   ├── pdr/              # v0.2.0: TLA+-style guarded-action IC3/PDR symbolic safety, minimal inductive cores & SAT temporal k-induction
 │   ├── bft/              # v0.2.0: Quorum-Intersection prover, exhaustive HotStuff LockedQC safety model checker & Accountable fork forensics
 │   └── ...               # All 300 standalone full-stack, systems, networking, security, data & scientific primitives
 ├── frontend/             # @rawgo/frontend v1.9.0 (zero-dependency ESM subsystems) & @rawgo/reactive v2.2.0 (0 npm deps)
-├── mvc/                  # Integrated 300-primitive MVC (v1.3.0 / v0.11.0), lean 20-primitive mvc/core, 7 mvc/packs/* & CLI (mvc/cmd/rawgo)
+├── mvc/                  # Integrated 300-primitive MVC (v1.4.0 / v0.11.0), lean 20-primitive mvc/core, 7 mvc/packs/* & CLI (mvc/cmd/rawgo)
 └── examples/             # 471 standalone showcases & full-stack reference applications
-    ├── epistemic-quant-lab/ # Dual-mode Part VI + Waves I–III flagship & /lab/observatory Zero-Dependency Visual Observatory (standalone 0-MVC + MVC over unified TCP/UDP/HTTP: Univalence/S^1, Artemov LP/Gettier, DEC Hodge FX cohomology, MFG/Rough-Path signatures, SDP/SOS -> exact BigInt ledger, Cubical/SMC, TDA H_2, HJB/Isaacs & Girard ILL MPST)
+    ├── epistemic-quant-lab/ # Dual-mode Part VI + Waves I–IV flagship & 5-panel /lab/observatory Zero-Dependency Visual Observatory (standalone 0-MVC + MVC over unified TCP/UDP/HTTP: Crisp-Cohesive HoTT, DEL BMS, Cellular Sheaf H^1, JKO W_2 flows, Koopman EDMD/LQR, Lasserre Moment-SOS, Univalence/S^1, Artemov LP/Gettier, DEC Hodge, MFG/Signatures & Girard ILL MPST)
     ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury (SA-CCR & BA-CVA capital, camt.052 liquidity sweeps, UMR SIMM custodian IM, camt.056/029 recalls, FAPI 2.0 OpenID4VCI/RFC 8693/CAEP/SD-JWT/mso_mdoc/Step-Up, camt.053/054, colr.003/004, BCBS 248 & SQLite v0.11.0)
     ├── observe-showcase/ # Standalone observe v0.2.0 HTTP service (/livez, /readyz, SetDraining, bounded metrics, P50/P95/P99 & redacting ring)
     ├── raft-showcase/    # Standalone 3-node durable Raft cluster over real "RFT1" TCP sockets with HMAC-SHA256, WAL crash recovery & fencing locks
@@ -154,7 +154,8 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo proof-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo homotopy-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo univalence-inspect --self-test
-cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.3.0 --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo cohesive-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.4.0 --self-test
 ```
 
 ### 2. Supplemental Verification (`-race` Requires Host CGo; Frontend JS Runtime Tests Use `node`)

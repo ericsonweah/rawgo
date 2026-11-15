@@ -356,6 +356,7 @@ type FXEdgeFlow struct {
 type ObservatorySnapshot struct {
 	Mode                 string             `json:"mode"`
 	FrontierV130         FrontierV130Report `json:"frontier_v130"`
+	FrontierV140         FrontierV140Report `json:"frontier_v140"`
 	DiagramSteps         []DiagramStepView  `json:"diagram_steps"`
 	NormalizedDiagram    string             `json:"normalized_diagram"`
 	TDABarcodes          []TDABarcodeItem   `json:"tda_barcodes"`
@@ -386,6 +387,14 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		RunID:                  "obs-" + mode,
 		Currency:               "USD",
 		PortfolioNotionalMinor: 4_000_000,
+	})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	v140Rep, err := ExecuteFrontierV140Suite(mode, led, FrontierV140Request{
+		RunID:                  "obs-v140-" + mode,
+		Currency:               "USD",
+		PortfolioNotionalMinor: 4_500_000,
 	})
 	if err != nil {
 		return ObservatorySnapshot{}, err
@@ -583,6 +592,7 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 	return ObservatorySnapshot{
 		Mode:                mode,
 		FrontierV130:        v130Rep,
+		FrontierV140:        v140Rep,
 		DiagramSteps:        steps,
 		NormalizedDiagram:   optExpr.String(),
 		TDABarcodes:         barcodes,
@@ -742,6 +752,24 @@ func (c *ObservatoryLiveComponent) buildTabSpecs() []live.WorkbenchTabSpec {
 			Badge:   "HoTT+LP",
 			Content: live.HTML(`<div class="obs-live-proof-pane"><p>Normalized SMC/Frobenius Morphism: <code>` + html.EscapeString(c.Snapshot.NormalizedDiagram) + `</code></p>` + string(popoverHTML) + `</div>`),
 		},
+		{
+			ID:    "cohesive-sheaf",
+			Label: "Cohesive HoTT & Sheaf Cohomology",
+			Badge: "v1.4.0",
+			Content: live.HTML(fmt.Sprintf(
+				`<div class="obs-live-proof-pane"><p>Cohesive Modal HoTT (Box/Dia/Univalence): <code>%t</code> | DEL Muddy Children (%d,%d) Surviving Worlds: <code>%v</code> | BMS Bisimulation Quotient: <code>%d -&gt; %d worlds</code> | Twisted Sheaf H1: <code>%d</code> (Max Frustrated Pair: <code>%s</code>) | Lasserre Rank-%d Bound: <code>%.6f</code></p></div>`,
+				c.Snapshot.FrontierV140.CohesiveAllChecksPassed,
+				c.Snapshot.FrontierV140.DELMuddyAgents,
+				c.Snapshot.FrontierV140.DELMuddyCount,
+				c.Snapshot.FrontierV140.DELMuddySurvivingWorlds,
+				c.Snapshot.FrontierV140.DELBisimulationOriginalWorlds,
+				c.Snapshot.FrontierV140.DELBisimulationQuotientWorlds,
+				c.Snapshot.FrontierV140.SheafTwistedMobiusDimH1,
+				html.EscapeString(c.Snapshot.FrontierV140.SheafOracleMaxPair),
+				c.Snapshot.FrontierV140.LasserreMomentRank,
+				c.Snapshot.FrontierV140.LasserreMomentLowerBound,
+			)),
+		},
 	}
 }
 
@@ -829,7 +857,7 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
   <header>
     <div>
       <span class="badge" data-testid="observatory-mode">%s</span>
-      <h1>RawGo v1.3.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
+      <h1>RawGo v1.4.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
       <p style="margin:0;color:var(--muted);font-size:0.9rem;">Zero third-party JS/CSS dependencies | Native Go <code>primitives/live</code> SSR + Vanilla ESM SVG/Canvas &amp; <code>BigInt</code></p>
     </div>
     <nav aria-label="Lab Navigation">
@@ -900,6 +928,37 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         <span>SOS &gamma;* = <strong>%.6f</strong></span>
         <span>Max-Cut C&#8324; SDP = <strong>%.4f</strong></span>
         <span>Motzkin Non-SOS Refuted: <strong>%t</strong></span>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="panel-wave4-heading" style="grid-column: 1 / -1;">
+      <h2 id="panel-wave4-heading">V. Wave IV (v1.4.0) — Cohesive Modal HoTT &amp; DEL, Multi-Venue Cellular Sheaf Frustration, JKO Wasserstein-2 Flow, Koopman EDMD &amp; Lasserre Rank-2 Minimizers</h2>
+      <div class="controls">
+        <label for="select-wave4-mode" style="font-size:0.84rem;">Wave IV View:</label>
+        <select id="select-wave4-mode">
+          <option value="jko">JKO Wasserstein-2 Fokker–Planck Relaxation to Exact Gibbs Equilibrium</option>
+          <option value="koopman-lasserre">Koopman EDMD Slow-Manifold Rollout &amp; Lasserre Rank-2 Extracted Minimizers</option>
+        </select>
+        <button type="button" id="btn-v140-resolve">Live Re-Solve Wave IV (/api/lab/frontier-v140)</button>
+        <span id="v140-live-status" style="font-size:0.82rem;color:var(--amber);"></span>
+        <span style="font-size:0.84rem;margin-left:auto;">
+          Wave IV <code>BigInt</code> Conservation:
+          <strong id="obs-v140-bigint-conservation" data-seed="%s" data-cash="%s" data-hold="%s">verifying...</strong>
+        </span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem;">
+        <svg id="svg-sheaf-del" class="viz-svg" viewBox="0 0 460 220" role="img" aria-labelledby="svg-sheaf-title">
+          <title id="svg-sheaf-title">Multi-Venue Cellular Sheaf Frustration and DEL Muddy Children Announcement Elimination</title>
+        </svg>
+        <canvas id="canvas-jko-koopman-lasserre" width="520" height="220" aria-label="JKO Wasserstein Gradient Flow, Koopman Slow Manifold, and Lasserre Rank-2 Minimizers Canvas"></canvas>
+      </div>
+      <div class="stat-row">
+        <span>Cohesive HoTT + Univalence: <strong id="v140-cohesive-ok">%t</strong></span>
+        <span>DEL/BMS + Bisimulation (%d&rarr;%d): <strong id="v140-del-ok">%t</strong></span>
+        <span>Twisted Sheaf H&#8321;: <strong id="v140-sheaf-h1">%d</strong></span>
+        <span>JKO Gibbs L&#8321;: <strong id="v140-jko-err">%.4f</strong></span>
+        <span>Koopman 25-Step Err: <strong id="v140-koopman-err">%.2e</strong></span>
+        <span>Lasserre Rank-%d Min: <strong id="v140-lasserre-min">%.4f</strong></span>
       </div>
     </section>
   </main>
@@ -1050,6 +1109,148 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
     }
     canvasMode.addEventListener('change', renderCanvas);
     renderCanvas();
+
+    // 5. Panel V: Wave IV (v1.4.0) — Cellular Sheaf Frustration + DEL Muddy Children SVG,
+    //    JKO Wasserstein-2 / Koopman EDMD / Lasserre Rank-2 Canvas, BigInt Conservation & Live Re-Solve
+    let curV140 = snap.frontier_v140 || {};
+    const consV140El = document.getElementById('obs-v140-bigint-conservation');
+    const svgSheafDel = document.getElementById('svg-sheaf-del');
+    const canvasW4 = document.getElementById('canvas-jko-koopman-lasserre');
+    const ctxW4 = canvasW4.getContext('2d');
+    const wave4Mode = document.getElementById('select-wave4-mode');
+    const btnV140 = document.getElementById('btn-v140-resolve');
+    const statusV140 = document.getElementById('v140-live-status');
+
+    function verifyV140BigInt(rep) {
+      const sStr = rep.seed_cash_minor_str || consV140El.dataset.seed || '0';
+      const cStr = rep.post_hold_cash_minor_str || consV140El.dataset.cash || '0';
+      const hStr = rep.required_margin_minor_str || consV140El.dataset.hold || '0';
+      const sBig = BigInt(sStr);
+      const cBig = BigInt(cStr);
+      const hBig = BigInt(hStr);
+      consV140El.textContent = (cBig + hBig === sBig)
+        ? 'EXACT (' + cBig.toString() + 'n + ' + hBig.toString() + 'n === ' + sBig.toString() + 'n)'
+        : 'CONSERVATION BREACH';
+    }
+
+    function renderWave4SVG(rep) {
+      const venues = rep.sheaf_oracle_venues || ['CME', 'LSE', 'EUREX', 'SGX'];
+      const frust = rep.sheaf_oracle_edge_frustrations || [0.0001, 0.0001, 0.0001, 0.0002];
+      const maxFrust = Math.max(...frust, 1e-6);
+      const vPts = [[64, 58], [184, 58], [184, 166], [64, 166]];
+      let out = '<title id="svg-sheaf-title">Multi-Venue Cellular Sheaf Frustration and DEL Muddy Children Elimination</title>';
+      out += '<text x="16" y="22" fill="#bae6fd" font-size="11" font-weight="600">Cross-Venue Sheaf H1 Frustration (' + (rep.sheaf_oracle_max_pair || 'SGX->CME') + ')</text>';
+      for (let e = 0; e < 4; e++) {
+        const a = vPts[e], b = vPts[(e + 1) & 3];
+        const ratio = (frust[e] || 0) / maxFrust;
+        const col = ratio > 0.75 ? '#fb7185' : '#38bdf8';
+        const wid = (1.8 + 2.4 * ratio).toFixed(1);
+        out += '<line x1="' + a[0] + '" y1="' + a[1] + '" x2="' + b[0] + '" y2="' + b[1] + '" stroke="' + col + '" stroke-width="' + wid + '"/>';
+      }
+      venues.slice(0, 4).forEach((vn, idx) => {
+        const p = vPts[idx];
+        out += '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="17" fill="#13203d" stroke="#93c5fd" stroke-width="1.5"/>';
+        out += '<text x="' + p[0] + '" y="' + (p[1] + 4) + '" text-anchor="middle" fill="#e8eefc" font-size="9.5" font-weight="600">' + vn + '</text>';
+      });
+      const muddy = rep.del_muddy_surviving_worlds || [16, 15, 11, 5];
+      const maxW = Math.max(...muddy, 1);
+      out += '<text x="246" y="22" fill="#bae6fd" font-size="11" font-weight="600">DEL PAL Worlds (' + (rep.del_muddy_agents || 4) + ' agents, k=' + (rep.del_muddy_count || 3) + ')</text>';
+      muddy.forEach((wCount, rIdx) => {
+        const bx = 256 + rIdx * 46;
+        const bh = Math.max(8, (wCount / maxW) * 122);
+        const by = 172 - bh;
+        out += '<rect x="' + bx + '" y="' + by.toFixed(1) + '" width="28" height="' + bh.toFixed(1) + '" rx="4" fill="#34d399"/>';
+        out += '<text x="' + (bx + 14) + '" y="' + (by - 5).toFixed(1) + '" text-anchor="middle" fill="#fbbf24" font-size="10">' + wCount + '</text>';
+        out += '<text x="' + (bx + 14) + '" y="190" text-anchor="middle" fill="#9fb0d9" font-size="9.5">R' + rIdx + '</text>';
+      });
+      out += '<text x="16" y="208" fill="#9fb0d9" font-size="10">Sheaf Disagreement E = ' + Number(rep.sheaf_oracle_disagreement || 0).toExponential(3) + ' | Cohesive Non-Collapse = ' + Boolean(rep.cohesive_non_collapse_refuted_ok) + '</text>';
+      svgSheafDel.innerHTML = out;
+    }
+
+    function drawW4Series(xs, ys, xMin, xMax, yMin, yMax, color, dashed = false) {
+      if (!xs || !ys || xs.length === 0) return;
+      ctxW4.save();
+      ctxW4.strokeStyle = color;
+      ctxW4.lineWidth = 2.2;
+      if (dashed) ctxW4.setLineDash([5, 4]);
+      ctxW4.beginPath();
+      for (let i = 0; i < xs.length; i++) {
+        const px = 42 + ((xs[i] - xMin) / (xMax - xMin)) * (canvasW4.width - 66);
+        const py = canvasW4.height - 26 - ((ys[i] - yMin) / (yMax - yMin)) * (canvasW4.height - 50);
+        if (i === 0) ctxW4.moveTo(px, py); else ctxW4.lineTo(px, py);
+      }
+      ctxW4.stroke();
+      ctxW4.restore();
+    }
+
+    function renderWave4Canvas(rep) {
+      ctxW4.clearRect(0, 0, canvasW4.width, canvasW4.height);
+      ctxW4.fillStyle = '#9fb0d9';
+      ctxW4.font = '11px system-ui, sans-serif';
+      if (wave4Mode.value === 'koopman-lasserre') {
+        const traj = rep.koopman_predicted_trajectory || [];
+        const tx = traj.map((p) => p[0]);
+        const ty = traj.map((p) => p[1]);
+        drawW4Series(tx, ty, -1.3, 1.3, -0.8, 1.2, '#38bdf8');
+        const mins = rep.lasserre_extracted_minimizers || [];
+        ctxW4.save();
+        ctxW4.fillStyle = '#fb7185';
+        mins.forEach((pt) => {
+          const px = 42 + ((pt[0] - (-1.3)) / 2.6) * (canvasW4.width - 66);
+          const py = canvasW4.height - 26 - ((pt[1] - (-0.8)) / 2.0) * (canvasW4.height - 50);
+          ctxW4.beginPath();
+          ctxW4.arc(px, py, 5.5, 0, 2 * Math.PI);
+          ctxW4.fill();
+        });
+        ctxW4.restore();
+        ctxW4.fillText('Koopman EDMD Slow-Manifold Rollout (blue) & Lasserre Rank-2 Minimizers (-1,-0.5), (+1,+0.5) (rose)', 18, 18);
+        return;
+      }
+      const gx = rep.jko_support_grid_x || [];
+      const r0 = rep.jko_initial_density || [];
+      const rm = rep.jko_mid_density || [];
+      const rf = rep.jko_final_density || [];
+      const rg = rep.jko_gibbs_equilibrium || [];
+      const yMax = Math.max(...r0, ...rm, ...rf, ...rg, 0.25) * 1.1;
+      drawW4Series(gx, r0, -2.0, 2.0, 0, yMax, '#93c5fd', true);
+      drawW4Series(gx, rm, -2.0, 2.0, 0, yMax, '#fbbf24');
+      drawW4Series(gx, rf, -2.0, 2.0, 0, yMax, '#34d399');
+      drawW4Series(gx, rg, -2.0, 2.0, 0, yMax, '#fb7185', true);
+      ctxW4.fillText('JKO W2 Gradient Flow: rho_0 (blue) -> mid (amber) -> rho_T (emerald) vs Exact Gibbs (rose dashed)', 18, 18);
+    }
+
+    wave4Mode.addEventListener('change', () => renderWave4Canvas(curV140));
+    verifyV140BigInt(curV140);
+    renderWave4SVG(curV140);
+    renderWave4Canvas(curV140);
+
+    btnV140.addEventListener('click', async () => {
+      statusV140.textContent = 'solving Wave IV...';
+      try {
+        const res = await fetch('/api/lab/frontier-v140', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify({
+            run_id: 'live-ui-' + Date.now(),
+            currency: 'USD',
+            portfolio_notional_minor: 4500000,
+            muddy_agents: 4,
+            muddy_count: 3
+          })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        curV140 = await res.json();
+        verifyV140BigInt(curV140);
+        renderWave4SVG(curV140);
+        renderWave4Canvas(curV140);
+        statusV140.textContent = 'certified (' + curV140.required_margin_minor_str + ' minor hold)';
+      } catch (err) {
+        statusV140.textContent = 'error: ' + err.message;
+      }
+    });
   </script>
 </body>
 </html>`,
@@ -1070,6 +1271,18 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
 		snap.FrontierV130.SOSQuarticGlobalLowerBound,
 		snap.FrontierV130.MaxCutCycleC4SDPBound,
 		snap.FrontierV130.MotzkinNonSOSRefutedOK,
+		html.EscapeString(snap.FrontierV140.SeedCashMinorStr),
+		html.EscapeString(snap.FrontierV140.PostHoldCashMinorStr),
+		html.EscapeString(snap.FrontierV140.RequiredMarginMinorStr),
+		snap.FrontierV140.CohesiveAllChecksPassed,
+		snap.FrontierV140.DELBisimulationOriginalWorlds,
+		snap.FrontierV140.DELBisimulationQuotientWorlds,
+		snap.FrontierV140.DELAllChecksPassed,
+		snap.FrontierV140.SheafTwistedMobiusDimH1,
+		snap.FrontierV140.JKOStationaryGibbsL1Err,
+		snap.FrontierV140.KoopmanSlowManifoldMaxErr,
+		snap.FrontierV140.LasserreMomentRank,
+		snap.FrontierV140.LasserreMomentLowerBound,
 		string(snapJSON),
 	)
 }

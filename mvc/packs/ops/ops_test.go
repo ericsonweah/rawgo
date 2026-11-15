@@ -135,3 +135,18 @@ func TestVerifyDistributedConsensusInvariantsPDRAndHotStuffBFT(t *testing.T) {
 		t.Fatalf("expected split-brain falsification when actualFaults=2 > f=1, got %+v", splitRep)
 	}
 }
+
+func TestVerifyKoopmanLQRAndLasserreGuard(t *testing.T) {
+	rep, err := opspack.VerifyKoopmanLQRAndLasserreGuard(opspack.KoopmanLasserreGuardRequest{
+		ClosedLoopSteps: 40,
+		BallRadiusSq:    1.0,
+	})
+	if err != nil {
+		t.Fatalf("VerifyKoopmanLQRAndLasserreGuard: %v", err)
+	}
+	if !rep.AllCertified || !rep.KoopmanStabilized ||
+		rep.OpenLoopTerminalNorm <= 5.0 || rep.ClosedLoopTerminalNorm >= 1e-3 ||
+		!rep.ConstrainedLasserre.GlobalOptimalityCertified || rep.ConstrainedLasserre.RankMd != 1 {
+		t.Fatalf("unexpected Koopman-LQR + Lasserre guard report: %+v", rep)
+	}
+}

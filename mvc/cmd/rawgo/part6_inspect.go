@@ -820,3 +820,99 @@ func cmdUnivalenceInspect(args []string, stdout, stderr io.Writer) int {
 	}
 	return 0
 }
+
+func cmdCohesiveInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("cohesive-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run v1.4.0 Cohesive Modal HoTT + DEL/BMS + Cellular Sheaf Cohomology + JKO Wasserstein + Koopman EDMD/LQR + Lasserre Moment-SOS self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "cohesive-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	// Track A1 + A2: Cohesive Modal HoTT (Box/Dia/Non-Collapse/Modal Univalence) + DEL (PAL/Muddy/BMS/Bisimulation/LP-PAL)
+	cdRep, err := aipack.VerifyCohesiveModalAndDELPipeline(aipack.CohesiveDELRequest{
+		MuddyAgents: 4,
+		MuddyCount:  3,
+	})
+	if err != nil || !cdRep.AllVerified {
+		fmt.Fprintf(stderr, "cohesive-inspect failed Cohesive Modal / DEL pipeline: err=%v rep=%+v\n", err, cdRep)
+		return 1
+	}
+
+	// Track B + C1 + D (Quant Bridge): Multi-Venue Cellular Sheaf + Lasserre Rank-2 Moment-SOS + JKO Flow -> Exact int64 Ledger Hold
+	led := ledger.NewEngine()
+	if _, err := led.Mint("mint-cohesive", "acct_cohesive_cash", 10_000_000); err != nil {
+		fmt.Fprintf(stderr, "cohesive-inspect failed ledger mint: %v\n", err)
+		return 1
+	}
+	sljHold, err := commercepack.EvaluateSheafLasserreJKOMarginHold(led, commercepack.SheafLasserreJKOMarginRequest{
+		TxID:                   "cohesive-sheaf-lasserre-jko-hold",
+		IdempotencyKey:         "cohesive-sheaf-lasserre-jko-hold",
+		Currency:               "USD",
+		SourceAccountID:        "acct_cohesive_cash",
+		PortfolioNotionalMinor: 3_000_000,
+	})
+	if err != nil || sljHold.OracleGloballyConsistent || sljHold.TwistedMobiusDimH1 != 1 ||
+		!sljHold.LasserreFlatExtensionCertified || len(sljHold.LasserreExtractedMinimizers) != 2 || !sljHold.JKOFreeEnergyMonotone {
+		fmt.Fprintf(stderr, "cohesive-inspect failed Sheaf/Lasserre/JKO hold: err=%v hold=%+v\n", err, sljHold)
+		return 1
+	}
+
+	// Track B + C1 + C2: Cellular Sheaf Cohomology & Diffusion + JKO Wasserstein Flow + Koopman EDMD Slow Manifold
+	sp := scicomppack.New()
+	sjkRep, err := sp.RunSheafJKOKoopmanDiagnostics(context.Background(), scicomppack.SheafJKOKoopmanRequest{
+		SheafCycleNodes:     6,
+		JKOSupportGrid:      15,
+		JKOSteps:            12,
+		KoopmanHorizonSteps: 25,
+	})
+	if err != nil || !sjkRep.AllCertified {
+		fmt.Fprintf(stderr, "cohesive-inspect failed Sheaf/JKO/Koopman scicomp diagnostics: err=%v rep=%+v\n", err, sjkRep)
+		return 1
+	}
+
+	// Track C2 + D: Koopman-LQR Nonlinear Stabilization + Constrained Lasserre Moment-SOS Safety Guard
+	klRep, err := opspack.VerifyKoopmanLQRAndLasserreGuard(opspack.KoopmanLasserreGuardRequest{})
+	if err != nil || !klRep.AllCertified {
+		fmt.Fprintf(stderr, "cohesive-inspect failed Koopman-LQR / Lasserre guard: err=%v rep=%+v\n", err, klRep)
+		return 1
+	}
+
+	report := map[string]any{
+		"status":                                  "ok",
+		"cohesive_modal_hott_verified":            cdRep.CohesiveModalSuite.AllChecksPassed,
+		"cohesive_non_collapse_refuted":           cdRep.CohesiveModalSuite.NonCollapseRefuted,
+		"cohesive_modal_univalence_verified":      cdRep.CohesiveModalSuite.ModalUnivalenceVerified && cdRep.CohesiveModalSuite.BoxPathEquivVerified,
+		"del_pal_bms_bisimulation_verified":       cdRep.DELSuite.AllChecksPassed,
+		"del_muddy_4_3_surviving_worlds":          cdRep.CustomMuddyChildren.SurvivingWorldsPerRound,
+		"sheaf_twisted_mobius_dim_h1":             sljHold.TwistedMobiusDimH1,
+		"sheaf_oracle_disagreement_energy":        sljHold.OracleDisagreementEnergy,
+		"sheaf_diffusion_monotone_verified":       sjkRep.SheafDiffusion.MonotoneNonIncreasing,
+		"jko_wasserstein_free_energy_monotone":    sjkRep.JKOFlow.FreeEnergyMonotone,
+		"jko_stationary_gibbs_l1_error":           sjkRep.JKOFlow.StationaryGibbsL1Error,
+		"koopman_edmd_25step_max_err":             sjkRep.KoopmanMaxPredictionErr,
+		"koopman_lqr_closed_loop_terminal_norm":   klRep.ClosedLoopTerminalNorm,
+		"lasserre_rank2_extracted_minimizers":     sljHold.LasserreExtractedMinimizers,
+		"lasserre_constrained_disk_bound":         klRep.ConstrainedLasserre.MomentLowerBound,
+		"sheaf_lasserre_jko_margin_hold_usd_minor": sljHold.RequiredMarginMinor,
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "cohesive-inspect self-test: PASS (CohesiveHoTT+DEL=verified, SheafH1=%d, JKO-GibbsL1=%.4f, KoopmanErr=%.2e, LasserreRank=%d, Hold=%d)\n",
+			sljHold.TwistedMobiusDimH1,
+			sjkRep.JKOFlow.StationaryGibbsL1Error,
+			sjkRep.KoopmanMaxPredictionErr,
+			sljHold.LasserreMomentRank,
+			sljHold.RequiredMarginMinor,
+		)
+	}
+	return 0
+}

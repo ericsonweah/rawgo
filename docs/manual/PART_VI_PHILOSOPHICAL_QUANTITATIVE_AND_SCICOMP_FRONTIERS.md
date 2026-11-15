@@ -2,21 +2,21 @@
 
 [← Part V: Zero-Trust Identity, Treasury & RawX Ops](PART_V_ZERO_TRUST_IDENTITY_TREASURY_AND_RAWX_OPS.md) | [Back to Documentation Portal (`INDEX.md`) →](INDEX.md)
 
-Autonomous AI tool execution, algorithmic quantitative trading, distributed financial clearing, and physical simulation fail catastrophically when built on unverified heuristics or floating-point ledger mutations. Part VI documents RawGo's **Frontier Waves I–III (`mvc/v1.0.0` → `mvc/v1.3.0`)**: a cohesive suite of pure-Go (`CGO_ENABLED=0`) mathematical, logical, topological, control-theoretic, and differentiable primitives integrated across `mvc/packs/{ai,commerce,ops,scicomp}` and demonstrated end-to-end in [`examples/epistemic-quant-lab`](../../examples/epistemic-quant-lab).
+Autonomous AI tool execution, algorithmic quantitative trading, distributed financial clearing, and physical simulation fail catastrophically when built on unverified heuristics or floating-point ledger mutations. Part VI documents RawGo's **Frontier Waves I–IV (`mvc/v1.0.0` → `mvc/v1.4.0`)**: a cohesive suite of pure-Go (`CGO_ENABLED=0`) mathematical, logical, topological, control-theoretic, and differentiable primitives integrated across `mvc/packs/{ai,commerce,ops,scicomp}` and demonstrated end-to-end in [`examples/epistemic-quant-lab`](../../examples/epistemic-quant-lab).
 
 ```mermaid
 flowchart TD
-    subgraph LogicPillar["1. Constructive, Univalent & Epistemic AI Guardrails"]
-        Gentzen["gentzen v0.4.0: MLTT + CCHM Cubical + Univalence (Glue/ua) + Circle S^1"]
+    subgraph LogicPillar["1. Constructive, Cohesive Univalent & Dynamic Epistemic AI Guardrails"]
+        Gentzen["gentzen v0.5.0: MLTT + CCHM Cubical + Univalence (Glue/ua/S^1) + Crisp-Cohesive Modal HoTT (Box/Dia)"]
         EGraph["egraph v0.2.0: SMC, Compact-Closed Zorro & Frobenius String Diagrams"]
-        Epistemic["kripke v0.3.0 (KD, S5, Artemov LP & Gettier) + belief v0.2.0 (AGM-8) + causal v0.2.0 (Rung-3)"]
+        Epistemic["kripke v0.4.0 (KD, S5, Artemov LP/Gettier + DEL PAL/BMS Product Update/Bisimulation) + belief v0.2.0 + causal v0.2.0"]
         SMT["smt v0.2.0: Exact big.Rat QF_LRA Farkas & QF_LIA Gomory CEGAR Gate"]
     end
 
-    subgraph QuantPillar["2. Continuous-Time, Topological & Convex Quant Finance"]
+    subgraph QuantPillar["2. Continuous-Time, Sheaf-Topological & Moment-SOS Quant Finance"]
         Stoch["sde v0.3.0: Heston COS, Lasry-Lions Mean-Field Games & Chen Rough-Path Signatures"]
-        Convex["mehrotra v0.3.0: Wasserstein DRO-CVaR, Primal-Dual SDP & SOS Positivstellensatz"]
-        Transport["ot v0.2.0 + sinkhorn v0.2.0 + tda v0.2.0 (H_0..H_2, d_B, W_p) + infogeo v0.2.0"]
+        Convex["mehrotra v0.4.0: Wasserstein DRO-CVaR, Primal-Dual SDP/SOS & Lasserre Moment-SOS Global Hierarchies"]
+        Transport["ot v0.2.0 + sinkhorn v0.3.0 (Debiased Barycenters & JKO W_2 Flows) + tda v0.3.0 (H_0..H_2 & Cellular Sheaves) + infogeo v0.2.0"]
         DEC["fem v0.2.0: P1/DG/Spectral + DEC Simplicial Hodge Arbitrage Decomposition"]
     end
 
@@ -26,10 +26,10 @@ flowchart TD
         Consensus["pdr v0.2.0 (IC3/PDR + k-Induction) + bft v0.2.0 (HotStuff Safety & Slash Forensics)"]
     end
 
-    subgraph SciCompPillar["3. Differentiable SciComp, Optimal Control & Chaos"]
+    subgraph SciCompPillar["3. Differentiable SciComp, Spectral Koopman & Optimal Control"]
         AD["tensor v0.3.0 (Dual, HyperDual Hessians, Implicit LinearSolve/CholeskyLogDet)"]
         Bayes["sim v0.3.0 (O(sqrt(N)) Pontryagin ODE Adjoints & Multi-Chain Hoffman-Gelman NUTS)"]
-        Control["symplectic v0.2.0 (Lyapunov) + eikonal v0.2.0 (Viscosity HJB/Isaacs) + control v0.2.0 (H_inf GARE)"]
+        Control["symplectic v0.2.0 (Lyapunov) + eikonal v0.2.0 (Viscosity HJB/Isaacs) + control v0.3.0 (H_inf GARE & Koopman EDMD/LQR)"]
     end
 
     LogicPillar -->|"Proof-Checked Tool Clearances"| Bridge
@@ -130,9 +130,30 @@ Financial escrow tokens must neither leak (Weakening) nor double-spend (Contract
 
 ---
 
-## 6.7 Flagship Observatory (`examples/epistemic-quant-lab`) & Honest Scope Disclosures
+## 6.7 Frontier Wave IV (`mvc/v1.4.0`): Crisp-Cohesive Modal HoTT, Dynamic Epistemic Logic (`DEL`), Cellular Sheaf Cohomology, JKO Wasserstein-2 Gradient Flows, Spectral Koopman Control & Lasserre Moment–SOS Global Hierarchies
 
-Run the complete dual-mode laboratory (proving bit-identical parity between `0`-MVC standalone Go and `mvc.App` over a single `rawgo-unified` HTTP/WS/TCP/UDP port, plus the interactive WCAG 2.2 AA SVG/Canvas visual observatory):
+Wave IV extends all three Part VI pillars with six synergistic pure-Go capabilities (`rawgo cohesive-inspect --self-test [--json]`):
+
+1. **Crisp-Cohesive Modal Homotopy Type Theory (`primitives/gentzen` `v0.5.0`, `5.99 ms/op`)**:
+   - Dual-context Pfenning–Davies / Shulman judgment $\Delta \mid \Gamma \vdash t : A$ separating **crisp/necessary** assumptions $\Delta$ from **cohesive** assumptions $\Gamma$.
+   - Necessity comonad $\Box A$ (`box`, `let box u := t in e`, Modal K $\Box(A \to B) \to \Box A \to \Box B$, Axiom T $\Box A \to A$, Axiom 4 $\Box A \to \Box\Box A$), Lax Possibility monad $\Diamond A$ (`dia`, modal-target-restricted `let dia x := t in e`), Non-Collapse Refutation (rejecting illicit $A \to \Box A$ and non-modal $\Diamond$-elimination), **Crisp Modal Univalence** ($\text{transp}(\text{box}(\text{ua}(\text{not})), \text{true}) \equiv \text{false}$), and **Modal Path Characterization** (`BoxPathEquiv` $\text{Path}(\Box A, \text{box } a_0, \text{box } a_1) \simeq \Box\,\text{Path}(A, a_0, a_1)$).
+2. **Dynamic Epistemic Logic & Action-Model Product Updates (`primitives/kripke` `v0.4.0`, `1.05 ms/op`)**:
+   - Plaza's **Public Announcement Logic (`PAL`)** (`[!φ]ψ`) with **Moore's Paradox** self-refuting announcement verification ($p \wedge \neg K_a p$ holds pre-announcement yet becomes false after $[!(p \wedge \neg K_a p)]$!).
+   - General $n$-agent, $k$-muddy **Muddy Children** convergence (`16 -> 15 -> 11 -> 5 -> 4` worlds to common knowledge in $k-1$ ignorance rounds), **Baltag–Moss–Solecki (`BMS`) Action Models** & pointed product update $M \otimes \mathcal{A}$ (private vs. wiretap announcements + ontic postconditions), **Paige–Tarjan $O(m \log n)$ Bisimulation Quotient** (`MinimizeBisimulation` preserving modal satisfaction), and **Dynamic Justification Announcements** ($[t!F]\psi$ combining Artemov `LP` evidence updates with domain restriction).
+3. **Hansen–Ghrist Cellular Sheaf Cohomology & Network Diffusion (`primitives/tda` `v0.3.0`, `226.5 µs/op`)**:
+   - Vector-stalk **Cellular Sheaves** $\mathcal{F}$ over 2-complexes with coboundaries $\delta^0, \delta^1$ ($\delta^1 \circ \delta^0 = 0$), Hodge Sheaf Laplacians $L_{\mathcal{F}}^0, L_{\mathcal{F}}^1$, harmonic sheaf cohomology $H^0(X;\mathcal{F})$ & $H^1(X;\mathcal{F})$ (twisted Möbius & $SO(2)$ holonomy bundles certifying $\dim H^0 = 0, \dim H^1 = 1$), harmonic extension, sheaf heat diffusion $\dot{x} = -L_{\mathcal{F}}^0 x$, and **Multi-Venue / Multi-Oracle Consensus Obstruction** diagnostics (`AnalyzeMultiOracleConsensusSheaf`).
+4. **Jordan–Kinderlehrer–Otto (`JKO`) Variational Wasserstein-2 Gradient Flows (`primitives/sinkhorn` `v0.3.0`, `184.61 ms/op`)**:
+   - Solves proximal Wasserstein-2 steps $\rho^{k+1} = \arg\min_{\rho \in \Delta_n} \{ \frac{1}{2\tau} W_{2,\varepsilon,\text{deb}}^2(\rho, \rho^k) + \mathcal{F}(\rho) \}$ via log-domain Sinkhorn scaling and Picard linearization for linear Fokker–Planck and nonlinear McKean–Vlasov interaction energies, certifying monotone free-energy dissipation $\mathcal{F}(\rho^{k+1}) \le \mathcal{F}(\rho^k)$ and convergence to the exact Gibbs–Boltzmann stationary distribution $\rho_\infty \propto \exp(-V/D)$.
+5. **Spectral Koopman Operator `EDMD` & Lifted Koopman–LQR Control (`primitives/control` `v0.3.0`, `388.9 µs/op`)**:
+   - Lifts nonlinear state dynamics $x_{t+1} = F(x_t)$ into observable dictionaries (`FitKoopmanEDMD`, achieving `2.00e-15` exact 24-step prediction on slow-manifold quadratic attractors) and synthesizes Krylov-controllable **Lifted Koopman–LQR** feedback (`FitKoopmanWithControl` + `SynthesizeKoopmanLQR`) stabilizing open-loop unstable nonlinear plants (`16.92` open-loop divergence $\to$ `1.61e-5` closed-loop convergence).
+6. **Lasserre Moment–SOS Dual Hierarchies & Global Minimizer Extraction (`primitives/mehrotra` `v0.4.0`, `1.13 ms/op`)**:
+   - Constructs dual order-$d$ **Lasserre Moment** ($\min_y \sum_\alpha p_\alpha y_\alpha$ s.t. $M_d(y) \succeq 0, M_{d-d_j}(g_j y) \succeq 0$) and **Putinar SOS** hierarchies via primal-dual interior-point SDP, checks the **Curto–Fialkow Flat Extension Theorem** ($\operatorname{rank} M_d(y^\star) = \operatorname{rank} M_{d-v}(y^\star) = r$), and extracts all $r$ global minimizer atoms $x^{(1)}, \dots, x^{(r)}$ via Henrion–Lasserre GNS multiplication operators (Rank-1, Rank-2, and Rank-4 Himmelblau benchmarks), bridged conservatively into exact `int64` `ledger` reserves via `math/big.Rat` ceiling rounding (`mvc/packs/commerce`).
+
+---
+
+## 6.8 Flagship Observatory (`examples/epistemic-quant-lab`) & Honest Scope Disclosures
+
+Run the complete dual-mode laboratory (proving bit-identical parity between `0`-MVC standalone Go and `mvc.App` over a single `rawgo-unified` HTTP/WS/TCP/UDP port, plus the 5-panel interactive WCAG 2.2 AA SVG/Canvas visual observatory at `/lab/observatory` with independent ES2020 `BigInt` conservation checks across both Wave III and Wave IV):
 
 ```sh
 cd examples/epistemic-quant-lab
@@ -141,6 +162,6 @@ CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./
 ```
 
 ### Explicit Mathematical & Computational Scope Boundaries
-1. **Decidable Logic & Small-Trusted-Core Type Theory**: `smt` targets decidable quantifier-free linear rational/integer arithmetic (`QF_LRA`/`QF_LIA`) rather than undecidable non-linear integer arithmetic (`QF_NIA`). `gentzen` (`v0.4.0`) provides MLTT, CCHM De Morgan cubical paths, computational `Glue`/`ua` univalence, and circle $S^1$; arbitrary user-declared higher inductive-recursive schemas and Coq/Lean-scale tactic automation remain outside in-repo scope.
-2. **Bounded Finite-Domain Model Checking & Grid Dimensionality**: `pdr` and `bft` verify bounded finite-domain protocol instantiations (unbounded-$N$ cutoff theorems require caller-supplied abstraction reductions); `tda` computes homology up to $H_2$ over $\mathbb{Z}_2$; `eikonal` solves 2D regular-grid viscosity HJB/Isaacs PDEs (avoiding $d \ge 4$ curse-of-dimensionality grids).
-3. **Pure-Go CPU Numerical Computing**: All `tensor`, `mehrotra` SDP/SOS, `sde` MFG/COS, `fem` DEC Hodge, and `sim` NUTS/Pontryagin solvers run in 100% portable `CGO_ENABLED=0` CPU Go; hardware vendor GPU/CUDA/Metal kernels live outside RawGo's zero-third-party-dependency boundary.
+1. **Decidable Logic & Small-Trusted-Core Type Theory**: `smt` targets decidable quantifier-free linear rational/integer arithmetic (`QF_LRA`/`QF_LIA`) rather than undecidable non-linear integer arithmetic (`QF_NIA`). `gentzen` (`v0.5.0`) provides MLTT, CCHM De Morgan cubical paths, computational `Glue`/`ua` univalence, circle $S^1$, and Pfenning–Davies / Shulman crisp-cohesive $\Box/\Diamond$ modalities; full 3-modality real-cohesive $(\Pi \dashv \flat \dashv \sharp)$ shape/flat/sharp stacks, arbitrary user-declared higher inductive-recursive schemas, and Coq/Lean-scale tactic automation remain outside in-repo scope.
+2. **Bounded Finite-Domain Model Checking & Grid Dimensionality**: `pdr`, `bft`, and `kripke` (`v0.4.0` DEL BMS product updates & Paige–Tarjan bisimulation) verify bounded finite-domain protocol and Kripke-world instantiations (unbounded-$N$ cutoffs and infinite-branching epistemic models require caller-supplied abstraction reductions); `tda` (`v0.3.0`) computes simplicial homology up to $H_2$ over $\mathbb{Z}_2$ and finite-dimensional real vector-stalk cellular sheaf cohomology up to degree 1; `eikonal` solves 2D regular-grid viscosity HJB/Isaacs PDEs (avoiding $d \ge 4$ curse-of-dimensionality grids).
+3. **Pure-Go CPU Numerical Computing**: All `tensor`, `mehrotra` (`v0.4.0` dense SDP/SOS & moderate-degree Lasserre moment hierarchies up to $n \le 3, 2d \le 6$), `sinkhorn` (`v0.3.0` discrete-grid JKO $W_2$ flows), `control` (`v0.3.0` finite-dictionary Koopman EDMD/EDMDc), `sde` MFG/COS, `fem` DEC Hodge, and `sim` NUTS/Pontryagin solvers run in 100% portable `CGO_ENABLED=0` CPU Go; chordal-sparse industrial SDPs ($n \ge 50$) and hardware vendor GPU/CUDA/Metal kernels live outside RawGo's zero-third-party-dependency boundary.

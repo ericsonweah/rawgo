@@ -332,3 +332,26 @@ func mathMax0(x float64) float64 {
 	}
 	return x
 }
+
+func TestVerifyCohesiveModalAndDELPipeline(t *testing.T) {
+	rep, err := VerifyCohesiveModalAndDELPipeline(CohesiveDELRequest{
+		MuddyAgents: 4,
+		MuddyCount:  3,
+	})
+	if err != nil {
+		t.Fatalf("VerifyCohesiveModalAndDELPipeline: %v", err)
+	}
+	if !rep.AllVerified ||
+		!rep.CohesiveModalSuite.AllChecksPassed ||
+		!rep.CohesiveModalSuite.NonCollapseRefuted ||
+		!rep.CohesiveModalSuite.ModalUnivalenceVerified ||
+		!rep.CohesiveModalSuite.BoxPathEquivVerified ||
+		!rep.DELSuite.AllChecksPassed ||
+		!rep.DELSuite.MooreParadox.UnsuccessfulUpdateVerified ||
+		!rep.DELSuite.PrivateAnnouncementVerified ||
+		!rep.DELSuite.WiretapAnnouncementVerified ||
+		!rep.DELSuite.BisimulationVerified ||
+		!rep.CustomMuddyChildren.Solved {
+		t.Fatalf("unexpected Cohesive Modal + DEL pipeline report: %+v", rep)
+	}
+}

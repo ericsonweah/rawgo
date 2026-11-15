@@ -402,3 +402,89 @@ func TestPart6FrontierV130MVCEndToEnd(t *testing.T) {
 		t.Fatalf("VerifyNonlinearSOSLyapunovGuard failed: err=%v rep=%+v", err, sosRep)
 	}
 }
+
+func TestPart6FrontierV140MVCEndToEnd(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "RawGoPart6FrontierV140Test")
+	cfg.Set("APP_SECRET", "rawgo-part6-frontier-v140-secret-32b!")
+
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	// 1. Verify v1.4.0 status self-tests on all three root MVC frontier endpoints
+	for _, tc := range []struct {
+		path string
+		key  string
+	}{
+		{"/_rawgo/epistemic-ai/status", "cohesive_del_self_test_ok"},
+		{"/_rawgo/quant-risk/status", "sheaf_lasserre_jko_self_test_ok"},
+		{"/_rawgo/scicomp/status", "sheaf_jko_koopman_self_ok"},
+	} {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d (%s)", tc.path, rec.Code, rec.Body.String())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.path, err)
+		}
+		if m[tc.key] != true {
+			t.Fatalf("%s expected %s=true, got %+v", tc.path, tc.key, m)
+		}
+	}
+
+	// 2. Track A1 + A2: Cohesive Modal HoTT + Dynamic Epistemic Logic (PAL / BMS / Bisimulation / LP-PAL)
+	cdRep, err := app.EpistemicAI.VerifyCohesiveModalAndDELPipeline(aipack.CohesiveDELRequest{
+		MuddyAgents: 4,
+		MuddyCount:  3,
+	})
+	if err != nil || !cdRep.AllVerified {
+		t.Fatalf("VerifyCohesiveModalAndDELPipeline failed: err=%v rep=%+v", err, cdRep)
+	}
+
+	// 3. Track B + C1 + D: Cellular Sheaf Obstruction + Lasserre Moment-SOS Rank-2 Extraction + JKO Flow -> Exact int64 Ledger Hold
+	if _, err := app.Ledger.Engine.Mint("mint-v140-cash", "acct_v140_cash", 10_000_000); err != nil {
+		t.Fatalf("Mint cash: %v", err)
+	}
+	sljHold, err := app.QuantRisk.EvaluateSheafLasserreJKOMarginHold(commercepack.SheafLasserreJKOMarginRequest{
+		TxID:                   "v140-sheaf-lasserre-jko-hold-1",
+		IdempotencyKey:         "v140-sheaf-lasserre-jko-hold-1",
+		Currency:               "USD",
+		SourceAccountID:        "acct_v140_cash",
+		PortfolioNotionalMinor: 3_500_000,
+	})
+	if err != nil || sljHold.OracleGloballyConsistent || sljHold.TwistedMobiusDimH1 != 1 ||
+		!sljHold.LasserreFlatExtensionCertified || len(sljHold.LasserreExtractedMinimizers) != 2 ||
+		!sljHold.JKOFreeEnergyMonotone || sljHold.RequiredMarginMinor <= 0 ||
+		sljHold.PostHoldSourceBalance+sljHold.PostHoldMarginBalance != 10_000_000 {
+		t.Fatalf("EvaluateSheafLasserreJKOMarginHold failed: err=%v hold=%+v", err, sljHold)
+	}
+
+	// 4. Track B + C1 + C2: Cellular Sheaf Diffusion + JKO Wasserstein Flow + Koopman EDMD Slow Manifold
+	sjkRes, err := app.SciComp.RunSheafJKOKoopmanDiagnostics(ctx, scicomppack.SheafJKOKoopmanRequest{
+		SheafCycleNodes:     6,
+		JKOSupportGrid:      15,
+		JKOSteps:            12,
+		KoopmanHorizonSteps: 25,
+	})
+	if err != nil || !sjkRes.AllCertified || sjkRes.KoopmanMaxPredictionErr > 1e-10 {
+		t.Fatalf("RunSheafJKOKoopmanDiagnostics failed: err=%v res=%+v", err, sjkRes)
+	}
+
+	// 5. Track C2 + D: Data-Driven Koopman-LQR Nonlinear Stabilization + Constrained Lasserre Moment-SOS Guard
+	klRep, err := opspack.VerifyKoopmanLQRAndLasserreGuard(opspack.KoopmanLasserreGuardRequest{})
+	if err != nil || !klRep.AllCertified {
+		t.Fatalf("VerifyKoopmanLQRAndLasserreGuard failed: err=%v rep=%+v", err, klRep)
+	}
+}

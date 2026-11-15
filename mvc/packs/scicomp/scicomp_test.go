@@ -184,6 +184,20 @@ func TestSciCompPackNUTSAdjointLyapunovGPAndCPUBudget(t *testing.T) {
 		t.Fatalf("unexpected DEC Hodge + MFG response: status=%d out=%+v", decResp.StatusCode, decOut)
 	}
 
+	// 4d. Cellular Sheaf Cohomology + JKO Wasserstein-2 Gradient Flow + Koopman EDMD
+	sjkBody, _ := json.Marshal(scicomp.SheafJKOKoopmanRequest{SheafCycleNodes: 6, JKOSupportGrid: 15, JKOSteps: 12, KoopmanHorizonSteps: 25})
+	sjkResp, err := postJSON("/api/scicomp/sheaf-jko-koopman", sjkBody)
+	if err != nil {
+		t.Fatalf("POST /api/scicomp/sheaf-jko-koopman: %v", err)
+	}
+	var sjkOut scicomp.SheafJKOKoopmanResult
+	_ = json.NewDecoder(sjkResp.Body).Decode(&sjkOut)
+	sjkResp.Body.Close()
+	if sjkResp.StatusCode != http.StatusOK || !sjkOut.AllCertified ||
+		sjkOut.TwistedCycleCohomology.DimH1 != 1 || sjkOut.KoopmanMaxPredictionErr > 1e-10 {
+		t.Fatalf("unexpected Sheaf + JKO + Koopman response: status=%d out=%+v", sjkResp.StatusCode, sjkOut)
+	}
+
 	// 5. Verify CPUExecutionBudget fail-fast admission shedding (MaxConcurrent=1, MaxQueued=-1)
 	tightPack := scicomp.New(scicomp.Options{
 		CPUConfig: &unified.CPUExecutionConfig{

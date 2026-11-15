@@ -1,21 +1,21 @@
-# RawGo Official Production Documentation Suite (`mvc/v1.3.0`)
+# RawGo Official Production Documentation Suite (`mvc/v1.4.0`)
 
 **Go Extended: A Cohesive, 100% Zero-Third-Party-Dependency Full-Stack, Distributed Systems, Regulated FinTech & Formal Scientific Ecosystem**
 
-Welcome to the official production manual for **RawGo** (`mvc/v1.3.0`, `@rawgo/frontend` `v1.8.0`, `@rawgo/reactive` `v2.2.0`). RawGo pairs the explicit concurrency, single-binary compilation, and native `net/http` / `context.Context` composability of the Go `1.27.4` standard library with full-stack ergonomics, wire-native persistence, crash-durable consensus, zero-trust FAPI 2.0 / ISO 18013-5 identity, regulated multi-currency clearing, and constructive/quantitative formal verification—all built from first principles with **zero external runtime, build, test, CGo, or npm dependencies**.
+Welcome to the official production manual for **RawGo** (`mvc/v1.4.0`, `@rawgo/frontend` `v1.9.0`, `@rawgo/reactive` `v2.2.0`). RawGo pairs the explicit concurrency, single-binary compilation, and native `net/http` / `context.Context` composability of the Go `1.27.4` standard library with full-stack ergonomics, wire-native persistence, crash-durable consensus, zero-trust FAPI 2.0 / ISO 18013-5 identity, regulated multi-currency clearing, and constructive/quantitative formal verification—all built from first principles with **zero external runtime, build, test, CGo, or npm dependencies**.
 
 > [!IMPORTANT]
 > Every RawGo standalone primitive (`github.com/ericsonweah/rawgo/primitives/<name>`) is an isolated Go module with zero `require` and zero `replace` directives. Consuming applications can adopt a single primitive in an ordinary Go service, compose the 20-primitive `mvc/core` kernel with opt-in domain packs, or boot the complete 300-primitive `mvc.App` runtime—using the exact same underlying implementations and public APIs.
 
 ---
 
-## 1. Ecosystem Snapshot (`mvc/v1.3.0`)
+## 1. Ecosystem Snapshot (`mvc/v1.4.0`)
 
 | Ecosystem Layer | Module / Package Count | Canonical Namespace & Version | Dependency Footprint |
 | :--- | ---: | :--- | :--- |
 | **Standalone Go Primitives** | **300** Go modules | `github.com/ericsonweah/rawgo/primitives/<name>` (`v0.1.0` – `v1.0.0`) | `0` external deps, `0` sibling imports, `CGO_ENABLED=0` |
-| **MVC Kernel, 7 Domain Packs & CLI** | **1** Go module | `github.com/ericsonweah/rawgo/mvc` (`v1.3.0`), `mvc/core`, `mvc/packs/*`, `mvc/cmd/rawgo` | Go `1.27.4` stdlib + first-party `primitives/*` only |
-| **Browser Vanilla ESM Runtime** | **2** ESM packages | `@rawgo/frontend` (`v1.8.0`) & `@rawgo/reactive` (`v2.2.0`) | `0` npm packages, `0` `node_modules`, `0` bundlers, `0` `eval` |
+| **MVC Kernel, 7 Domain Packs & CLI** | **1** Go module | `github.com/ericsonweah/rawgo/mvc` (`v1.4.0`), `mvc/core`, `mvc/packs/*`, `mvc/cmd/rawgo` | Go `1.27.4` stdlib + first-party `primitives/*` only |
+| **Browser Vanilla ESM Runtime** | **2** ESM packages | `@rawgo/frontend` (`v1.9.0`) & `@rawgo/reactive` (`v2.2.0`) | `0` npm packages, `0` `node_modules`, `0` bundlers, `0` `eval` |
 | **Showcases & Sovereign Flagships** | **471** Go modules | `examples/*` (standalone ordinary-Go, `mvc/core` + packs, full `mvc.App`) | Go `1.27.4` stdlib + first-party RawGo modules only |
 | **Total Repository Roots** | **772** Go modules + **2** ESM | SPDX `MIT` License | Enforced across all `//go:build` tags via `rawgo verify-deps` |
 
@@ -24,27 +24,27 @@ flowchart TD
     subgraph Consumers["471 Reference Showcases & Production Applications"]
         OrdGo["Ordinary Go Services (0 MVC imports)"]
         CoreApps["Lean Web & API Apps (mvc/core + 1..7 Domain Packs)"]
-        FullMVC["Full-Stack Sovereign Flagships (mvc.App v1.3.0)"]
+        FullMVC["Full-Stack Sovereign Flagships (mvc.App v1.4.0)"]
     end
 
-    subgraph Composition["Composition & Tooling Layer (github.com/ericsonweah/rawgo/mvc v1.3.0)"]
+    subgraph Composition["Composition & Tooling Layer (github.com/ericsonweah/rawgo/mvc v1.4.0)"]
         CoreKernel["mvc/core (20 Foundational Web/App Primitives)"]
         Packs["7 Opt-In Packs: ai | commerce | data | observability | ops | protocol | scicomp"]
         RootMVC["mvc.App (All 300 Primitives Integrated)"]
-        CLI["mvc/cmd/rawgo (verify-deps, audit, release-prepare, deploy-bundle, 18+ --self-test inspectors)"]
+        CLI["mvc/cmd/rawgo (verify-deps, audit, release-prepare, deploy-bundle, 20+ --self-test inspectors)"]
     end
 
     subgraph Browser["Zero-Dependency Browser Runtime (frontend/)"]
-        FE["@rawgo/frontend v1.8.0 (17 ESM Subsystems, Import Maps, WebCrypto Auth, SDSPA, Live)"]
+        FE["@rawgo/frontend v1.9.0 (18 ESM Subsystems, Import Maps, WebCrypto Auth, SDSPA, Live)"]
         RX["@rawgo/reactive v2.2.0 (IsomorphicBladeEngine, 5-Tier State, PortableValues BigInt/Money)"]
     end
 
     subgraph Primitives["300 Independent Zero-Dependency Primitives (primitives/*)"]
-        PData["Persistence: sqlite v0.10.0, sql v0.3.0, store v0.2.0, rawmongo v0.2.0, lsm v0.2.0, tsdb v0.2.0"]
+        PData["Persistence: sqlite v0.11.0, sql v0.3.0, store v0.2.0, rawmongo v0.2.0, lsm v0.2.0, tsdb v0.2.0"]
         PDist["Distributed: raft v0.2.0, stream v0.2.0, gossip v0.2.0, actor v0.2.0, crdt v0.2.0, servicemesh v0.2.0"]
-        PSec["Identity & FinTech: auth v0.9.0, access v0.3.0, security v0.2.0, vault v0.2.0, ledger v0.7.0"]
-        POps["Networking & Ops: unified v0.9.0, quic v0.2.0, router v0.3.0, deploy v0.5.0, pm v0.2.0, observe v0.2.0"]
-        PFront["Formal, Quant & SciComp: gentzen v0.4.0, egraph v0.2.0, kripke v0.3.0, fem v0.2.0, sde v0.3.0, mehrotra v0.3.0, tda v0.2.0, tensor v0.3.0, sim v0.3.0"]
+        PSec["Identity & FinTech: auth v0.10.0, access v0.3.0, security v0.2.0, vault v0.2.0, ledger v0.8.0"]
+        POps["Networking & Ops: unified v0.10.0, quic v0.2.0, router v0.3.0, deploy v0.6.0, pm v0.2.0, observe v0.2.0"]
+        PFront["Formal, Quant & SciComp: gentzen v0.5.0, egraph v0.2.0, kripke v0.4.0, fem v0.2.0, sde v0.3.0, mehrotra v0.4.0, tda v0.3.0, sinkhorn v0.3.0, control v0.3.0, tensor v0.3.0, sim v0.3.0"]
     end
 
     OrdGo --> PData & PDist & PSec & POps & PFront
@@ -81,7 +81,7 @@ cd ../epistemic-quant-lab && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GO
 ```
 
 > [!TIP]
-> Need to inspect on-disk WAL files, SQLite B-Tree pages, Raft quorum logs, or formal proof witnesses in production? Run `go run ./cmd/rawgo <subsystem>-inspect --self-test` inside `mvc/` to execute any of RawGo's **18+ built-in operational inspectors** (`sqlite-inspect`, `raft-inspect`, `stream-inspect`, `lsm-inspect`, `tsdb-inspect`, `mesh-inspect`, `crdt-inspect`, `gossip-inspect`, `actor-inspect`, `discovery-inspect`, `observe-inspect`, `logic-inspect`, `quant-inspect`, `scicomp-inspect`, `saga-inspect`, `proof-inspect`, `homotopy-inspect`, `h3-inspect`, `mcp-inspect`).
+> Need to inspect on-disk WAL files, SQLite B-Tree pages, Raft quorum logs, or formal proof witnesses in production? Run `go run ./cmd/rawgo <subsystem>-inspect --self-test` inside `mvc/` to execute any of RawGo's **20+ built-in operational inspectors** (`sqlite-inspect`, `raft-inspect`, `stream-inspect`, `lsm-inspect`, `tsdb-inspect`, `mesh-inspect`, `crdt-inspect`, `gossip-inspect`, `actor-inspect`, `discovery-inspect`, `observe-inspect`, `logic-inspect`, `quant-inspect`, `scicomp-inspect`, `saga-inspect`, `proof-inspect`, `homotopy-inspect`, `univalence-inspect`, `cohesive-inspect`, `h3-inspect`, `mcp-inspect`).
 
 ---
 
@@ -150,12 +150,13 @@ cd ../epistemic-quant-lab && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GO
 - **5.4** Production Fleet Operations (`primitives/deploy` `v0.5.0`): Ed25519 Signed Ops Bundles (`systemd`/`launchd`), Zero-Downtime TLS/mTLS Rotation, `RollingCanarySupervisor` & Multi-Shard `QuorumRolloutCoordinator`
 
 ### [Part VI — Formal Philosophy, Epistemic/Univalent AI, Regulated Quant Risk, Linear Sagas & Differentiable SciComp](PART_VI_PHILOSOPHICAL_QUANTITATIVE_AND_SCICOMP_FRONTIERS.md)
-- **6.1** Constructive MLTT, CCHM De Morgan Cubical Type Theory, Voevodsky Univalence (`Glue`/`ua`), Circle $S^1$ (`gentzen` `v0.4.0`), Categorical String-Diagram E-Graphs (`egraph` `v0.2.0`) & Heyting/Galois Lattices (`lattice` `v0.2.0`)
-- **6.2** Modal Deontic/Epistemic Worlds, Artemov `LP` Explicit Justification Logic & Gettier Countermodels (`kripke` `v0.3.0`), AGM 8-Postulate Revision (`belief` `v0.2.0`), Pearl Rung-3 Counterfactuals (`causal` `v0.2.0`) & Exact `big.Rat` Farkas CEGAR Gates (`smt` `v0.2.0`)
-- **6.3** Continuous-Time Quant, Lasry–Lions Mean-Field Games & Chen Rough-Path Signatures (`sde` `v0.3.0`), Primal-Dual SDP & SOS Positivstellensatz (`mehrotra` `v0.3.0`), Optimal Transport / Sinkhorn / TDA $H_2$ Regime Risk (`ot`, `sinkhorn`, `tda`, `infogeo`) & DEC Hodge Arbitrage Decomposition (`fem` `v0.2.0`)
+- **6.1** Constructive MLTT, CCHM De Morgan Cubical Type Theory, Voevodsky Univalence (`Glue`/`ua`), Circle $S^1$ (`gentzen` `v0.5.0`), Categorical String-Diagram E-Graphs (`egraph` `v0.2.0`) & Heyting/Galois Lattices (`lattice` `v0.2.0`)
+- **6.2** Modal Deontic/Epistemic Worlds, Artemov `LP` Explicit Justification Logic & Gettier Countermodels (`kripke` `v0.4.0`), AGM 8-Postulate Revision (`belief` `v0.2.0`), Pearl Rung-3 Counterfactuals (`causal` `v0.2.0`) & Exact `big.Rat` Farkas CEGAR Gates (`smt` `v0.2.0`)
+- **6.3** Continuous-Time Quant, Lasry–Lions Mean-Field Games & Chen Rough-Path Signatures (`sde` `v0.3.0`), Primal-Dual SDP & SOS Positivstellensatz (`mehrotra` `v0.4.0`), Optimal Transport / Sinkhorn / TDA $H_2$ Regime Risk (`ot`, `sinkhorn`, `tda`, `infogeo`) & DEC Hodge Arbitrage Decomposition (`fem` `v0.2.0`)
 - **6.4** The Exact Monetary Boundary: Directional-Ceiling `math/big.Rat` $\to$ `int64` Minor-Unit Holds & Conservation-Exact Execution Slicing
 - **6.5** Girard `ILL` Multiparty Session-Typed Quarantine Sagas (`sessiontype`, `workflow`, `mtl`), Symbolic IC3/PDR (`pdr` `v0.2.0`) & Accountable HotStuff Safety (`bft` `v0.2.0`)
-- **6.6** Differentiable SciComp, Pontryagin ODE Adjoints, Pure-Go NUTS, Symplectic Lyapunov Chaos, Viscosity HJB/Isaacs PDEs & $H_\infty$ Differential Games (`tensor`, `sim`, `symplectic`, `eikonal`, `control`) + Dual-Mode `examples/epistemic-quant-lab` Observatory
+- **6.6** Differentiable SciComp, Pontryagin ODE Adjoints, Pure-Go NUTS, Symplectic Lyapunov Chaos, Viscosity HJB/Isaacs PDEs & $H_\infty$ Differential Games (`tensor`, `sim`, `symplectic`, `eikonal`, `control`)
+- **6.7** Frontier Wave IV (`mvc/v1.4.0`): Crisp-Cohesive Modal HoTT (`gentzen` `v0.5.0`), Dynamic Epistemic Logic & BMS Product Updates (`kripke` `v0.4.0`), Cellular Sheaf Cohomology (`tda` `v0.3.0`), JKO Wasserstein-2 Flows (`sinkhorn` `v0.3.0`), Spectral Koopman EDMD/LQR (`control` `v0.3.0`) & Lasserre Moment–SOS Global Hierarchies (`mehrotra` `v0.4.0`) + Dual-Mode 5-Panel `examples/epistemic-quant-lab` Observatory
 
 ---
 

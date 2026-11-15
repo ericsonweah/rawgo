@@ -21,6 +21,7 @@ type EpistemicAIManager struct {
 	constructiveChecks atomic.Uint64
 	cubicalChecks      atomic.Uint64
 	univalenceChecks   atomic.Uint64
+	cohesiveDELChecks  atomic.Uint64
 }
 
 // ProofGuardEvaluateRequest wraps a tool name, formal policy, and proposed argument map.
@@ -69,6 +70,14 @@ func (m *EpistemicAIManager) VerifyUnivalenceAndJustificationPipeline(req aipack
 	rep, err := aipack.VerifyUnivalenceAndJustificationPipeline(req)
 	if err == nil {
 		m.univalenceChecks.Add(1)
+	}
+	return rep, err
+}
+
+func (m *EpistemicAIManager) VerifyCohesiveModalAndDELPipeline(req aipack.CohesiveDELRequest) (aipack.CohesiveDELReport, error) {
+	rep, err := aipack.VerifyCohesiveModalAndDELPipeline(req)
+	if err == nil {
+		m.cohesiveDELChecks.Add(1)
 	}
 	return rep, err
 }
@@ -143,6 +152,23 @@ func (a *App) configureEpistemicAIIntegration() error {
 		_ = json.NewEncoder(w).Encode(res)
 	}))
 
+	a.Router.Post("/api/epistemic-ai/cohesive-del", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req aipack.CohesiveDELRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		res, err := mgr.VerifyCohesiveModalAndDELPipeline(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
 	a.Router.Get("/_rawgo/epistemic-ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		farkasCheck, fErr := smt.SolveLRA(smt.BuildFarkasPortfolioGuardUnsatBenchmark())
 		ctdCheck, cErr := kripke.CheckDeonticKD(kripke.BuildChisholmCTDBenchmark())
@@ -150,21 +176,24 @@ func (a *App) configureEpistemicAIIntegration() error {
 		mlttCheck, mErr := aipack.VerifyConstructivePolicyWitness(10, 6)
 		cubCheck, cubErr := aipack.VerifyCubicalAndCategoricalPipeline(aipack.CubicalCategoricalRequest{})
 		univCheck, univErr := aipack.VerifyUnivalenceAndJustificationPipeline(aipack.UnivalenceJustificationRequest{})
+		cdelCheck, cdelErr := aipack.VerifyCohesiveModalAndDELPipeline(aipack.CohesiveDELRequest{MuddyAgents: 3, MuddyCount: 2})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"subsystem":                             "epistemic_ai_cegar_mltt_cubical_univalence_lp_and_agm_rag",
+			"subsystem":                             "epistemic_ai_cegar_mltt_cubical_univalence_cohesive_del_and_agm_rag",
 			"guard_evaluations":                     mgr.guardEvaluations.Load(),
 			"guard_blocks":                          mgr.guardBlocks.Load(),
 			"agm_syntheses":                         mgr.agmSyntheses.Load(),
 			"constructive_witness_checks":           mgr.constructiveChecks.Load(),
 			"cubical_categorical_checks":            mgr.cubicalChecks.Load(),
 			"univalence_justification_checks":       mgr.univalenceChecks.Load(),
+			"cohesive_del_checks":                   mgr.cohesiveDELChecks.Load(),
 			"farkas_lra_self_test_ok":               fErr == nil && !farkasCheck.Satisfiable && farkasCheck.CertificateVerified,
 			"chisholm_ctd_self_test_ok":             cErr == nil && ctdCheck.AllPropertiesHold && ctdCheck.AxiomDSerialVerified,
 			"muddy_s5_pal_self_test_ok":             pErr == nil && palCheck.AllPropertiesHold && palCheck.S5EquivalenceVerified,
 			"mltt_heyting_self_test_ok":             mErr == nil && mlttCheck.Allowed && mlttCheck.HeytingIntuitionisticNonLEM && mlttCheck.HeytingGlivenkoVerified && mlttCheck.GaloisAbstractInterpSound,
 			"cubical_categorical_self_test_ok":      cubErr == nil && cubCheck.AllVerified,
 			"univalence_justification_self_test_ok": univErr == nil && univCheck.AllVerified,
+			"cohesive_del_self_test_ok":             cdelErr == nil && cdelCheck.AllVerified,
 		})
 	}))
 	return nil

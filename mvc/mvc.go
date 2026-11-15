@@ -110,12 +110,14 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "raft" || n == "stream" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "crdt" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "telemetry" || n == "view" || n == "smt" || n == "belief" || n == "causal" || n == "evt" || n == "copula" || n == "sessiontype" || n == "workflow" || n == "mtl" || n == "symplectic" || n == "lattice" || n == "ot" || n == "sinkhorn" || n == "infogeo" || n == "pdr" || n == "bft" || n == "egraph" || n == "tda" || n == "eikonal" || n == "control" || n == "fem" {
+		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "raft" || n == "stream" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "crdt" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "telemetry" || n == "view" || n == "smt" || n == "belief" || n == "causal" || n == "evt" || n == "copula" || n == "sessiontype" || n == "workflow" || n == "mtl" || n == "symplectic" || n == "lattice" || n == "ot" || n == "infogeo" || n == "pdr" || n == "bft" || n == "egraph" || n == "eikonal" || n == "fem" {
 			ver = "v0.2.0"
-		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" || n == "sim" || n == "tensor" || n == "kripke" || n == "sde" || n == "mehrotra" {
+		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" || n == "sim" || n == "tensor" || n == "sde" || n == "sinkhorn" || n == "tda" || n == "control" {
 			ver = "v0.3.0"
-		} else if n == "storage" || n == "gentzen" {
+		} else if n == "storage" || n == "kripke" || n == "mehrotra" {
 			ver = "v0.4.0"
+		} else if n == "gentzen" {
+			ver = "v0.5.0"
 		} else if n == "deploy" {
 			ver = "v0.6.0"
 		} else if n == "ledger" {

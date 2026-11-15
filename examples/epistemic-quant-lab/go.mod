@@ -3,24 +3,24 @@ module github.com/ericsonweah/rawgo/examples/epistemic-quant-lab
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/mvc v1.3.0
+	github.com/ericsonweah/rawgo/mvc v1.4.0
 	github.com/ericsonweah/rawgo/primitives/belief v0.2.0
 	github.com/ericsonweah/rawgo/primitives/bft v0.2.0
 	github.com/ericsonweah/rawgo/primitives/causal v0.2.0
 	github.com/ericsonweah/rawgo/primitives/config v0.1.0
-	github.com/ericsonweah/rawgo/primitives/control v0.2.0
+	github.com/ericsonweah/rawgo/primitives/control v0.3.0
 	github.com/ericsonweah/rawgo/primitives/copula v0.2.0
 	github.com/ericsonweah/rawgo/primitives/egraph v0.2.0
 	github.com/ericsonweah/rawgo/primitives/eikonal v0.2.0
 	github.com/ericsonweah/rawgo/primitives/evt v0.2.0
 	github.com/ericsonweah/rawgo/primitives/fem v0.2.0
-	github.com/ericsonweah/rawgo/primitives/gentzen v0.4.0
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.5.0
 	github.com/ericsonweah/rawgo/primitives/infogeo v0.2.0
-	github.com/ericsonweah/rawgo/primitives/kripke v0.3.0
+	github.com/ericsonweah/rawgo/primitives/kripke v0.4.0
 	github.com/ericsonweah/rawgo/primitives/lattice v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ledger v0.8.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
-	github.com/ericsonweah/rawgo/primitives/mehrotra v0.3.0
+	github.com/ericsonweah/rawgo/primitives/mehrotra v0.4.0
 	github.com/ericsonweah/rawgo/primitives/mtl v0.2.0
 	github.com/ericsonweah/rawgo/primitives/ot v0.2.0
 	github.com/ericsonweah/rawgo/primitives/pdr v0.2.0
@@ -28,10 +28,10 @@ require (
 	github.com/ericsonweah/rawgo/primitives/sde v0.3.0
 	github.com/ericsonweah/rawgo/primitives/sessiontype v0.2.0
 	github.com/ericsonweah/rawgo/primitives/sim v0.3.0
-	github.com/ericsonweah/rawgo/primitives/sinkhorn v0.2.0
+	github.com/ericsonweah/rawgo/primitives/sinkhorn v0.3.0
 	github.com/ericsonweah/rawgo/primitives/smt v0.2.0
 	github.com/ericsonweah/rawgo/primitives/symplectic v0.2.0
-	github.com/ericsonweah/rawgo/primitives/tda v0.2.0
+	github.com/ericsonweah/rawgo/primitives/tda v0.3.0
 	github.com/ericsonweah/rawgo/primitives/tensor v0.3.0
 	github.com/ericsonweah/rawgo/primitives/unified v0.10.0
 	github.com/ericsonweah/rawgo/primitives/workflow v0.2.0

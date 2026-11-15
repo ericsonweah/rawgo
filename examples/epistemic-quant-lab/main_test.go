@@ -372,6 +372,42 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 		t.Fatalf("standalone <-> MVC v1.3.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s130Rep, m130Rep)
 	}
 
+	// 5b. Execute v1.4.0 Frontier Wave IV Suite (Cohesive Modal HoTT + DEL/BMS + Cellular Sheaf + JKO + Koopman + Lasserre)
+	//     on BOTH standalone and MVC and assert bit-exact parity!
+	v140Payload := standalone.FrontierV140Request{
+		RunID:                  "v140-parity-666",
+		Currency:               "USD",
+		PortfolioNotionalMinor: 4_500_000,
+		MuddyAgents:            4,
+		MuddyCount:             3,
+	}
+	s140Resp, s140Body := postJSON(t, standURL, "/api/lab/frontier-v140", v140Payload)
+	m140Resp, m140Body := postJSON(t, mvcURL, "/api/lab/frontier-v140", v140Payload)
+	if s140Resp.StatusCode != http.StatusOK || m140Resp.StatusCode != http.StatusOK {
+		t.Fatalf("frontier-v140 HTTP failed: standalone=%d (%s) mvc=%d (%s)",
+			s140Resp.StatusCode, string(s140Body), m140Resp.StatusCode, string(m140Body))
+	}
+	var s140Rep, m140Rep standalone.FrontierV140Report
+	if err := json.Unmarshal(s140Body, &s140Rep); err != nil {
+		t.Fatalf("unmarshal standalone v140: %v", err)
+	}
+	if err := json.Unmarshal(m140Body, &m140Rep); err != nil {
+		t.Fatalf("unmarshal mvc v140: %v", err)
+	}
+	if !s140Rep.AllTracksCertifiedOK ||
+		!s140Rep.CohesiveAllChecksPassed || !s140Rep.DELAllChecksPassed ||
+		s140Rep.SheafTwistedMobiusDimH1 != 1 || !(s140Rep.SheafOracleDisagreement > 0) ||
+		!s140Rep.JKOFreeEnergyMonotoneOK || !s140Rep.KoopmanLQRStabilizedOK ||
+		!s140Rep.LasserreFlatExtensionCertifiedOK || s140Rep.LasserreMomentRank != 2 ||
+		len(s140Rep.LasserreExtractedMinimizers) != 2 || !s140Rep.LedgerConservationVerifiedOK {
+		t.Fatalf("v1.4.0 frontier check failed: %+v", s140Rep)
+	}
+	s140Rep.Mode = ""
+	m140Rep.Mode = ""
+	if !reflect.DeepEqual(s140Rep, m140Rep) {
+		t.Fatalf("standalone <-> MVC v1.4.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s140Rep, m140Rep)
+	}
+
 	// 6. Verify Interactive Visual Observatory (/lab/observatory & /api/lab/observatory-snapshot)
 	//    on BOTH standalone and MVC plus 100/100 WCAG 2.2 AA live.AuditComponentHTML score!
 	for _, tc := range []struct {
@@ -394,8 +430,9 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 		if err := json.Unmarshal(snapBody, &snap); err != nil {
 			t.Fatalf("%s unmarshal ObservatorySnapshot: %v", tc.mode, err)
 		}
-		if !snap.FrontierV130.AllTracksCertifiedOK || len(snap.FXEdges) != 6 || len(snap.IsaacsGrid) == 0 || len(snap.MFGXGrid) == 0 {
-			t.Fatalf("%s incomplete ObservatorySnapshot: %+v", tc.mode, snap.FrontierV130)
+		if !snap.FrontierV130.AllTracksCertifiedOK || !snap.FrontierV140.AllTracksCertifiedOK ||
+			len(snap.FXEdges) != 6 || len(snap.IsaacsGrid) == 0 || len(snap.MFGXGrid) == 0 {
+			t.Fatalf("%s incomplete ObservatorySnapshot: v130=%+v v140=%+v", tc.mode, snap.FrontierV130, snap.FrontierV140)
 		}
 
 		obsResp, err := http.Get(tc.url + "/lab/observatory")
@@ -415,6 +452,9 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 			"svg-string-univalence",
 			"svg-tda-hodge",
 			`id="canvas-mfg-sos"`,
+			"svg-sheaf-del",
+			`id="canvas-jko-koopman-lasserre"`,
+			"obs-v140-bigint-conservation",
 			"BigInt(consEl.dataset.seed)",
 		} {
 			if !strings.Contains(obsHTML, marker) {

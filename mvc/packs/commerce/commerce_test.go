@@ -269,4 +269,28 @@ func TestRegimeWassersteinBarycenterMarginHoldAndDebiasedDivergence(t *testing.T
 		hodgeRes.PostHoldSourceBalance+hodgeRes.PostHoldMarginBalance != 8_000_000 {
 		t.Fatalf("unexpected Hodge/SOS margin hold result: %+v", hodgeRes)
 	}
+
+	sheafRes, err := commercepack.EvaluateSheafLasserreJKOMarginHold(pack.Ledger, commercepack.SheafLasserreJKOMarginRequest{
+		TxID:                   "tx-sheaf-lasserre-jko-001",
+		IdempotencyKey:         "idem-sheaf-lasserre-jko-001",
+		Currency:               "USD",
+		SourceAccountID:        "acct_bary_cash",
+		PortfolioNotionalMinor: 2_000_000,
+	})
+	if err != nil {
+		t.Fatalf("EvaluateSheafLasserreJKOMarginHold failed: %v", err)
+	}
+	if sheafRes.OracleGloballyConsistent ||
+		sheafRes.OracleDisagreementEnergy <= 0 ||
+		sheafRes.TwistedMobiusDimH0 != 0 ||
+		sheafRes.TwistedMobiusDimH1 != 1 ||
+		!sheafRes.LasserreFlatExtensionCertified ||
+		sheafRes.LasserreMomentRank != 2 ||
+		len(sheafRes.LasserreExtractedMinimizers) != 2 ||
+		!sheafRes.JKOFreeEnergyMonotone ||
+		sheafRes.JKOMassConservationMaxErr > 1e-11 ||
+		sheafRes.RequiredMarginMinor <= 0 ||
+		sheafRes.PostHoldSourceBalance+sheafRes.PostHoldMarginBalance != 8_000_000 {
+		t.Fatalf("unexpected Sheaf/Lasserre/JKO margin hold result: %+v", sheafRes)
+	}
 }
