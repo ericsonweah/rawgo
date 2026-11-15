@@ -1,0 +1,136 @@
+package mvc
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/sqlite"
+)
+
+func TestSQLiteManagerV0140DPccpBloomAndAsofJoin(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	cfg := config.New()
+	cfg.Set("APP_SECRET", "sqlite-v0140-mvc-secret-0123456789")
+
+	app, err := New(Options{
+		Config:  cfg,
+		DataDir: filepath.Join(tmpDir, "data"),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	rec := httptest.NewRecorder()
+	app.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_rawgo/sqlite/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /_rawgo/sqlite/status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var status map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if status["primitive_version"] != "v0.14.0" ||
+		status["dpccp_join_optimizer_supported"] != true ||
+		status["bloom_hash_join_supported"] != true ||
+		status["asof_join_supported"] != true {
+		t.Fatalf("unexpected /_rawgo/sqlite/status payload: %+v", status)
+	}
+
+	// 1. PlanJoinOrderDP over a 4-relation star/chain graph
+	plan, err := app.SQLite.PlanJoinOrderDP(
+		[]sqlite.JoinRelationStats{
+			{Name: "trades", RowCount: 50000, HasPrimaryKey: true},
+			{Name: "accounts", RowCount: 2000, FilterSelectivity: 0.05, HasPrimaryKey: true},
+			{Name: "books", RowCount: 100, HasPrimaryKey: true},
+			{Name: "desks", RowCount: 20, HasPrimaryKey: true},
+		},
+		[]sqlite.JoinEdgeSpec{
+			{LeftRel: 0, RightRel: 1, LeftIndexed: true, RightIndexed: true},
+			{LeftRel: 1, RightRel: 2, LeftIndexed: true, RightIndexed: true},
+			{LeftRel: 2, RightRel: 3, LeftIndexed: true, RightIndexed: true},
+		},
+	)
+	if err != nil {
+		t.Fatalf("PlanJoinOrderDP: %v", err)
+	}
+	if plan == nil || len(plan.LeafOrder) != 4 || plan.ConnectedSubgraphsEvaluated < 4 {
+		t.Fatalf("unexpected DPccp plan: %+v", plan)
+	}
+
+	// 2. ExecuteVectorizedBloomHashJoin
+	eng, err := app.SQLite.OpenEngine("v0140_unit.sqlite")
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	if _, err := eng.Exec(ctx, `
+		CREATE TABLE dim_inst (inst_id INTEGER PRIMARY KEY, sym TEXT);
+		CREATE TABLE fact_fill (fill_id INTEGER PRIMARY KEY, inst_id INTEGER, qty INTEGER);
+		CREATE TABLE quotes (sym TEXT, ts INTEGER, mid REAL);
+		CREATE TABLE prints (sym TEXT, ts INTEGER, qty INTEGER);
+	`); err != nil {
+		t.Fatalf("DDL: %v", err)
+	}
+	if _, err := eng.Exec(ctx, `
+		INSERT INTO dim_inst VALUES (1, 'BTC'), (2, 'ETH');
+		INSERT INTO fact_fill VALUES (1, 1, 10), (2, 99, 5), (3, 2, 20), (4, 88, 7), (5, 77, 9);
+		INSERT INTO quotes VALUES ('BTC', 100, 65000.0), ('BTC', 200, 65100.0), ('ETH', 150, 3400.0);
+		INSERT INTO prints VALUES ('BTC', 150, 2), ('BTC', 250, 3), ('ETH', 120, 4);
+	`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	buildBatches, err := eng.ScanTableVectorized(ctx, "dim_inst", []string{"inst_id", "sym"}, 64)
+	if err != nil {
+		t.Fatalf("ScanTableVectorized(dim_inst): %v", err)
+	}
+	probeBatches, err := eng.ScanTableVectorized(ctx, "fact_fill", []string{"fill_id", "inst_id", "qty"}, 64)
+	if err != nil {
+		t.Fatalf("ScanTableVectorized(fact_fill): %v", err)
+	}
+	joined, bloomStats, err := app.SQLite.ExecuteVectorizedBloomHashJoin(
+		buildBatches, 0, probeBatches, 1, []int{1}, []int{2}, 64,
+	)
+	if err != nil {
+		t.Fatalf("ExecuteVectorizedBloomHashJoin: %v", err)
+	}
+	if len(joined) == 0 || bloomStats.MatchedRows != 2 || bloomStats.BloomFilteredRows == 0 {
+		t.Fatalf("unexpected BloomJoinStats: %+v", bloomStats)
+	}
+
+	// 3. SQL LEFT ASOF JOIN + ExecuteVectorizedAsofJoin
+	qr, err := app.SQLite.QueryAsofJoin(ctx, "v0140_unit.sqlite", `
+		SELECT p.sym, p.ts, q.mid
+		FROM prints p
+		LEFT ASOF JOIN quotes q ON p.sym = q.sym AND p.ts >= q.ts
+		ORDER BY p.sym, p.ts
+	`)
+	if err != nil {
+		t.Fatalf("QueryAsofJoin: %v", err)
+	}
+	if len(qr.Rows) != 3 || qr.Rows[0][2].Float64() != 65000.0 || qr.Rows[1][2].Float64() != 65100.0 || !qr.Rows[2][2].IsNull() {
+		t.Fatalf("unexpected LEFT ASOF JOIN rows: %+v", qr.Rows)
+	}
+
+	printBatches, err := eng.ScanTableVectorized(ctx, "prints", []string{"sym", "ts", "qty"}, 64)
+	if err != nil {
+		t.Fatalf("ScanTableVectorized(prints): %v", err)
+	}
+	quoteBatches, err := eng.ScanTableVectorized(ctx, "quotes", []string{"sym", "ts", "mid"}, 64)
+	if err != nil {
+		t.Fatalf("ScanTableVectorized(quotes): %v", err)
+	}
+	asofVec, err := app.SQLite.ExecuteVectorizedAsofJoin(printBatches, quoteBatches, 0, 1, 0, 1, true)
+	if err != nil {
+		t.Fatalf("ExecuteVectorizedAsofJoin: %v", err)
+	}
+	if asofVec.RowCount != 3 {
+		t.Fatalf("ExecuteVectorizedAsofJoin RowCount = %d, want 3", asofVec.RowCount)
+	}
+}

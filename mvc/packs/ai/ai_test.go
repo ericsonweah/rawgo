@@ -211,8 +211,8 @@ func TestProofGuardedMCPAndCEGARToolRepairLoop(t *testing.T) {
 	if err := pk.Attach(cApp); err != nil {
 		t.Fatalf("pk.Attach(cApp): %v", err)
 	}
-	if len(pk.Primitives()) != 12 {
-		t.Fatalf("expected 12 primitives in ai pack, got %d", len(pk.Primitives()))
+	if len(pk.Primitives()) != 13 {
+		t.Fatalf("expected 13 primitives in ai pack, got %d", len(pk.Primitives()))
 	}
 }
 

@@ -68,7 +68,7 @@ func (p *Pack) Name() string { return "commerce" }
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
 		{Name: "payment", ModulePath: "github.com/ericsonweah/rawgo/primitives/payment", Version: "v0.1.0"},
-		{Name: "ledger", ModulePath: "github.com/ericsonweah/rawgo/primitives/ledger", Version: "v0.10.0"},
+		{Name: "ledger", ModulePath: "github.com/ericsonweah/rawgo/primitives/ledger", Version: "v0.11.0"},
 		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.4.0"},
 		{Name: "mehrotra", ModulePath: "github.com/ericsonweah/rawgo/primitives/mehrotra", Version: "v0.4.0"},
 		{Name: "fem", ModulePath: "github.com/ericsonweah/rawgo/primitives/fem", Version: "v0.3.0"},
@@ -85,6 +85,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "mpc", ModulePath: "github.com/ericsonweah/rawgo/primitives/mpc", Version: "v0.2.0"},
 		{Name: "fhe", ModulePath: "github.com/ericsonweah/rawgo/primitives/fhe", Version: "v0.2.0"},
 		{Name: "ipa", ModulePath: "github.com/ericsonweah/rawgo/primitives/ipa", Version: "v0.2.0"},
+		{Name: "orderbook", ModulePath: "github.com/ericsonweah/rawgo/primitives/orderbook", Version: "v0.2.0"},
+		{Name: "auction", ModulePath: "github.com/ericsonweah/rawgo/primitives/auction", Version: "v0.2.0"},
+		{Name: "privacy", ModulePath: "github.com/ericsonweah/rawgo/primitives/privacy", Version: "v0.2.0"},
 	}
 }
 
@@ -392,6 +395,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/commerce/quant/pillar1-frost-fhe", pillar1FROSTFHEHandler)
 	app.Router.Handle(http.MethodPost, "/api/quant/pillar1-frost-fhe", pillar1FROSTFHEHandler)
+
+	app.RegisterOperation("commerce.wave7.orderbook_fba_irrbb_lcr", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return EvaluateOrderBookFBAIRRBBAndLCRSuite(opCtx)
+	})
+	orderBookFBAIRRBBHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, w7Err := EvaluateOrderBookFBAIRRBBAndLCRSuite(r.Context())
+		if w7Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w7Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/commerce/quant/orderbook-fba-irrbb-lcr", orderBookFBAIRRBBHandler)
+	app.Router.Handle(http.MethodPost, "/api/quant/orderbook-fba-irrbb-lcr", orderBookFBAIRRBBHandler)
 
 	return nil
 }

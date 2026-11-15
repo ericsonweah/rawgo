@@ -129,9 +129,9 @@ func loginSession(t *testing.T, baseURL string, cli *http.Client, email, passwor
 func TestRawCommerceCoreArchitectureModernWebAndRBAC(t *testing.T) {
 	app, _ := newTestCommerce(t)
 
-	// 1. Verify lean mvc/core + 4 domain packs = 33 active primitives (20 core + 3 data + 4 commerce + 3 observability + 3 ai).
-	if got := len(app.Core.ActivePrimitives()); got != 33 {
-		t.Fatalf("ActivePrimitives count = %d, want 33", got)
+	// 1. Verify lean mvc/core + 4 domain packs = 65 active primitives (20 core + 8 data + 21 commerce + 3 observability + 13 ai).
+	if got := len(app.Core.ActivePrimitives()); got != 65 {
+		t.Fatalf("ActivePrimitives count = %d, want 65", got)
 	}
 	if got := strings.Join(app.Core.ExtensionNames(), ","); got != "data,commerce,observability,ai" {
 		t.Fatalf("ExtensionNames = %q, want %q", got, "data,commerce,observability,ai")
@@ -803,7 +803,7 @@ func TestRawCommerceTypegenLSPDiagnosticsDefinitionAndCLI(t *testing.T) {
 	if code := runCLI([]string{"selfcheck", "--json"}, &out, &errBuf); code != 0 {
 		t.Fatalf("CLI selfcheck --json exit=%d stderr=%s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), `"status": "PASS"`) || !strings.Contains(out.String(), `"active_primitives": 33`) {
+	if !strings.Contains(out.String(), `"status": "PASS"`) || !strings.Contains(out.String(), `"active_primitives": 65`) {
 		t.Fatalf("unexpected CLI selfcheck output: %s", out.String())
 	}
 
@@ -837,7 +837,7 @@ func TestRawCommerceTypegenLSPDiagnosticsDefinitionAndCLI(t *testing.T) {
 	if code := runCLI([]string{"stats", "-data-dir", cliDataDir, "-json"}, &out, &errBuf); code != 0 {
 		t.Fatalf("CLI stats -json exit=%d stderr=%s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), `"paid_orders": 2`) || !strings.Contains(out.String(), `"active_primitives": 33`) {
+	if !strings.Contains(out.String(), `"paid_orders": 2`) || !strings.Contains(out.String(), `"active_primitives": 65`) {
 		t.Fatalf("unexpected CLI stats output: %s", out.String())
 	}
 }

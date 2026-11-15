@@ -89,8 +89,8 @@ func TestCoreKernelWithAIDataAndProtocolPacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("core.New with 3 packs: %v", err)
 	}
-	if got := len(app.ActivePrimitives()); got != 41 {
-		t.Fatalf("expected 20 core + 21 pack primitives = 41 active primitives, got %d", got)
+	if got := len(app.ActivePrimitives()); got != 45 {
+		t.Fatalf("expected 20 core + 25 pack primitives = 45 active primitives, got %d", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

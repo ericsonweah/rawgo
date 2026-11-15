@@ -74,6 +74,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "control", ModulePath: "github.com/ericsonweah/rawgo/primitives/control", Version: "v0.3.0"},
 		{Name: "dg", ModulePath: "github.com/ericsonweah/rawgo/primitives/dg", Version: "v0.2.0"},
 		{Name: "parareal", ModulePath: "github.com/ericsonweah/rawgo/primitives/parareal", Version: "v0.2.0"},
+		{Name: "fmm", ModulePath: "github.com/ericsonweah/rawgo/primitives/fmm", Version: "v0.2.0"},
+		{Name: "etdrk4", ModulePath: "github.com/ericsonweah/rawgo/primitives/etdrk4", Version: "v0.2.0"},
+		{Name: "tucker", ModulePath: "github.com/ericsonweah/rawgo/primitives/tucker", Version: "v0.2.0"},
 		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.11.0"},
 	}
 }
@@ -761,6 +764,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Post("/_packs/scicomp/nodal-dg-mgrit", nodalDGMGRITHandler)
 	app.Router.Post("/api/scicomp/nodal-dg-mgrit", nodalDGMGRITHandler)
+
+	app.RegisterOperation("scicomp.wave7.fmm3d_etdrk4_tt_als", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return p.RunFMM3DETDRK4AndTTALSPipeline(ctx)
+	})
+	wave7Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := p.RunFMM3DETDRK4AndTTALSPipeline(r.Context())
+		if err != nil {
+			writePackCPUError(w, err)
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Post("/_packs/scicomp/fmm3d-etdrk4-tt-als", wave7Handler)
+	app.Router.Post("/api/scicomp/fmm3d-etdrk4-tt-als", wave7Handler)
 
 	return nil
 }

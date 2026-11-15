@@ -55,8 +55,8 @@ func TestIncrement9WorkflowA_SQLiteV0110WALStreamRTreeKNNAndGroupingSetsMVC(t *t
 		integrated[p.Name] = p.Version
 	}
 	if integrated["sqlite"] != sqlite.Version ||
-		integrated["auth"] != "v0.12.0" ||
-		integrated["ledger"] != "v0.10.0" ||
+		integrated["auth"] != "v0.13.0" ||
+		integrated["ledger"] != "v0.11.0" ||
 		integrated["unified"] != "v"+rawunified.Version ||
 		integrated["deploy"] != "v"+deploy.Version {
 		t.Fatalf("unexpected IntegratedPrimitives versions: %+v", integrated)
@@ -71,7 +71,7 @@ func TestIncrement9WorkflowA_SQLiteV0110WALStreamRTreeKNNAndGroupingSetsMVC(t *t
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusBody); err != nil {
 		t.Fatalf("unmarshal /_rawgo/sqlite/status: %v", err)
 	}
-	if statusBody["primitive_version"] != "v0.13.0" ||
+	if statusBody["primitive_version"] != "v0.14.0" ||
 		statusBody["wal_stream_replication_supported"] != true ||
 		statusBody["rtree_aux_knn_geometry_supported"] != true ||
 		statusBody["grouping_sets_rollup_cube_supported"] != true {
@@ -639,7 +639,7 @@ import {
   CAEPClientSessionGuard,
 } from %q;
 
-assert.equal(RAWGO_FRONTEND_VERSION, '1.11.0');
+assert.equal(RAWGO_FRONTEND_VERSION, '1.12.0');
 
 const baseURL = %q;
 const batchOfferURI = %q;

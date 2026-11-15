@@ -165,6 +165,14 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdMCPVectorInspect(args[1:], stdout, stderr)
 	case "directed-dg-inspect":
 		return cmdDirectedDGInspect(args[1:], stdout, stderr)
+	case "pqc-oram-inspect":
+		return cmdPQCORAMInspect(args[1:], stdout, stderr)
+	case "egraph-datalog-inspect":
+		return cmdEGraphDatalogInspect(args[1:], stdout, stderr)
+	case "pushout-tt-inspect":
+		return cmdPushoutTTInspect(args[1:], stdout, stderr)
+	case "orderbook-irrbb-inspect":
+		return cmdOrderBookIRRBBInspect(args[1:], stdout, stderr)
 	case "lsp":
 		return cmdLSP(args[1:], stdout, stderr)
 	case "typegen":
@@ -258,6 +266,10 @@ Commands:
   frost-mpc-inspect Run v1.6.0 (3,5) FROST Schnorr + SPDZ MACCheck/ECDH-PSI + BFV SIMD FHE + Halo IPA folding self-test (--self-test | --json)
   mcp-vector-inspect Run v1.6.0 MCP capability/elicitation/structured-output + Vector IVF-PQ/RaBitQ/RRF + CRDT Peritext/MoveTree self-test (--self-test | --json)
   directed-dg-inspect Run v1.6.0 Directed HoTT + Octagon abstract domain + Buchi LTL lasso + Nodal LGL DG + MGRIT self-test (--self-test | --json)
+  pqc-oram-inspect Run v1.7.0 FIPS 204/205 PQC + MLDSA65-Ed25519/PQ-DPoP/HPKE + RecursivePathORAM + Rényi DP self-test (--self-test | --json)
+  egraph-datalog-inspect Run v1.7.0 Analyzed E-Graph DAG + Stratified Datalog/N[X]/Magic Sets + NexosJS nxrs1 + Cauchy/LRC Erasure self-test (--self-test | --json)
+  pushout-tt-inspect Run v1.7.0 Homotopy Pushout Torus + Timed Automata ExtraLUPlus + 3D FMM + ETDRK4 PIDE + 6D TT-ALS self-test (--self-test | --json)
+  orderbook-irrbb-inspect Run v1.7.0 L3 OrderBook + FBA/Treasury/VCG + Basel IRRBB/LCR/NSFR/pacs.009.001.10 + Parquet/Roaring64 self-test (--self-test | --json)
   lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
   typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
   dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)
@@ -332,6 +344,10 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"frost-mpc-inspect", "Run v1.6.0 (3,5) FROST Schnorr + SPDZ MACCheck/ECDH-PSI + BFV SIMD FHE + Halo IPA folding self-test"},
 		{"mcp-vector-inspect", "Run v1.6.0 MCP capability/elicitation/structured-output + Vector IVF-PQ/RaBitQ/RRF + CRDT Peritext/MoveTree self-test"},
 		{"directed-dg-inspect", "Run v1.6.0 Directed HoTT + Octagon abstract domain + Buchi LTL lasso + Nodal LGL DG + MGRIT self-test"},
+		{"pqc-oram-inspect", "Run v1.7.0 FIPS 204/205 PQC + MLDSA65-Ed25519/PQ-DPoP/HPKE + RecursivePathORAM + Rényi DP self-test"},
+		{"egraph-datalog-inspect", "Run v1.7.0 Analyzed E-Graph DAG + Stratified Datalog/N[X]/Magic Sets + NexosJS nxrs1 + Cauchy/LRC Erasure self-test"},
+		{"pushout-tt-inspect", "Run v1.7.0 Homotopy Pushout Torus + Timed Automata ExtraLUPlus + 3D FMM + ETDRK4 PIDE + 6D TT-ALS self-test"},
+		{"orderbook-irrbb-inspect", "Run v1.7.0 L3 OrderBook + FBA/Treasury/VCG + Basel IRRBB/LCR/NSFR/pacs.009.001.10 + Parquet/Roaring64 self-test"},
 		{"lsp", "Start LSP 3.17 language server over stdio or run workspace template/.env diagnostics"},
 		{"typegen", "Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts"},
 		{"dev", "Run native OS watcher, incremental builder, and SSE/CSS live reload server"},
@@ -667,13 +683,19 @@ func auditModuleDeps(modDir string, allowFirstPartyPrimitives bool) error {
 	cmd.Dir = modDir
 	cmd.Env = baseEnv
 	out, err := cmd.CombinedOutput()
-	if err != nil && strings.Contains(string(out), "updates to go.mod needed") {
+	if err != nil && (strings.Contains(string(out), "updates to go.mod needed") ||
+		(allowFirstPartyPrimitives && strings.Contains(string(out), "module lookup disabled by GOPROXY=off"))) {
 		if rawMod, rErr := os.ReadFile(goModPath); rErr == nil {
 			if tmpDir, tErr := os.MkdirTemp("", "rawgo-audit-mod-*"); tErr == nil {
 				defer os.RemoveAll(tmpDir)
 				var rewritten []string
+				replacedMods := make(map[string]bool)
 				for _, line := range strings.Split(string(rawMod), "\n") {
 					if lhs, rhs, ok := strings.Cut(line, "=>"); ok {
+						lhsFields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(lhs), "replace "))
+						if len(lhsFields) > 0 {
+							replacedMods[lhsFields[0]] = true
+						}
 						rhsTrim := strings.TrimSpace(rhs)
 						if strings.HasPrefix(rhsTrim, ".") {
 							rhsTrim = filepath.Clean(filepath.Join(modDir, rhsTrim))
@@ -681,6 +703,25 @@ func auditModuleDeps(modDir string, allowFirstPartyPrimitives bool) error {
 						}
 					}
 					rewritten = append(rewritten, line)
+				}
+				if allowFirstPartyPrimitives {
+					if repoRoot, rootErr := resolveRepoRoot(modDir); rootErr == nil {
+						if primEntries, dErr := os.ReadDir(filepath.Join(repoRoot, "primitives")); dErr == nil {
+							for _, ent := range primEntries {
+								if !ent.IsDir() {
+									continue
+								}
+								primDir := filepath.Join(repoRoot, "primitives", ent.Name())
+								if _, stErr := os.Stat(filepath.Join(primDir, "go.mod")); stErr != nil {
+									continue
+								}
+								modName := repoPrefix + "/primitives/" + ent.Name()
+								if !replacedMods[modName] {
+									rewritten = append(rewritten, fmt.Sprintf("replace %s => %s", modName, filepath.Clean(primDir)))
+								}
+							}
+						}
+					}
 				}
 				tmpModPath := filepath.Join(tmpDir, "go.mod")
 				if wErr := os.WriteFile(tmpModPath, []byte(strings.Join(rewritten, "\n")), 0o600); wErr == nil {

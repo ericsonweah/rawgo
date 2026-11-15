@@ -513,7 +513,7 @@ func (c *CloudApp) registerHTTPRoutes() error {
 					secretsCount = st.ManagedSecrets
 					eventsCount = st.ComplianceEvents
 				}
-				reply := fmt.Sprintf("rawcloud-wt:%s:primitives=41:secrets=%d:events=%d", string(msg), secretsCount, eventsCount)
+				reply := fmt.Sprintf("rawcloud-wt:%s:primitives=%d:secrets=%d:events=%d", string(msg), len(c.Core.ActivePrimitives()), secretsCount, eventsCount)
 				_ = sess.SendDatagram([]byte(reply))
 			}
 		}()

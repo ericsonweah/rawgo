@@ -74,6 +74,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "raft", ModulePath: "github.com/ericsonweah/rawgo/primitives/raft", Version: "v0.3.0"},
 		{Name: "wasm", ModulePath: "github.com/ericsonweah/rawgo/primitives/wasm", Version: "v0.2.0"},
 		{Name: "wasi", ModulePath: "github.com/ericsonweah/rawgo/primitives/wasi", Version: "v0.2.0"},
+		{Name: "pqc", ModulePath: "github.com/ericsonweah/rawgo/primitives/pqc", Version: "v0.2.0"},
+		{Name: "oram", ModulePath: "github.com/ericsonweah/rawgo/primitives/oram", Version: "v0.2.0"},
+		{Name: "timedauto", ModulePath: "github.com/ericsonweah/rawgo/primitives/timedauto", Version: "v0.2.0"},
 	}
 }
 
@@ -336,6 +339,37 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/ops/wasm-raft-guard", wasmRaftHandler)
 	app.Router.Handle(http.MethodPost, "/api/ops/wasm-raft-guard", wasmRaftHandler)
+
+	app.RegisterOperation("ops.wave7.pqc_oram_timedauto", func(ctx context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req PQCORAMTimedAutoRequest
+		if len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+		}
+		return VerifyPQCORAMAndTimedAutoSLA(ctx, req)
+	})
+	wave7Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req PQCORAMTimedAutoRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		rep, wErr := VerifyPQCORAMAndTimedAutoSLA(r.Context(), req)
+		if wErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": wErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ops/pqc-oram-timedauto", wave7Handler)
+	app.Router.Handle(http.MethodPost, "/api/ops/pqc-oram-timedauto", wave7Handler)
 	return nil
 }
 

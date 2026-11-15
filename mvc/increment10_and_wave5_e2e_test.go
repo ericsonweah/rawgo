@@ -59,16 +59,16 @@ func TestIncrement10AndWave5_FullEndToEndMVC(t *testing.T) {
 		integrated[p.Name] = p.Version
 	}
 	expectedVersions := map[string]string{
-		"sqlite":  "v0.13.0",
+		"sqlite":  "v0.14.0",
 		"raft":    "v0.3.0",
-		"auth":    "v0.12.0",
-		"ledger":  "v0.10.0",
+		"auth":    "v0.13.0",
+		"ledger":  "v0.11.0",
 		"unified": "v0.11.0",
 		"zkp":     "v0.2.0",
 		"wasm":    "v0.2.0",
 		"wasi":    "v0.2.0",
 		"smt":     "v0.3.0",
-		"gentzen": "v0.7.0",
+		"gentzen": "v0.8.0",
 		"kripke":  "v0.5.0",
 		"fem":     "v0.3.0",
 		"sde":     "v0.4.0",
@@ -119,7 +119,7 @@ func TestIncrement10AndWave5_FullEndToEndMVC(t *testing.T) {
 		if err := json.Unmarshal(statusBytes, &statusMap); err != nil {
 			t.Fatalf("unmarshal /_rawgo/sqlite/status: %v", err)
 		}
-		if statusMap["primitive_version"] != "v0.13.0" ||
+		if statusMap["primitive_version"] != "v0.14.0" ||
 			statusMap["expression_indexes_supported"] != true ||
 			statusMap["strict_tables_supported"] != true ||
 			statusMap["ordered_set_percentiles_supported"] != true {
@@ -798,7 +798,7 @@ func TestIncrement10AndWave5_FullEndToEndMVC(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve frontend/index.js: %v", err)
 		}
-		verCheck := fmt.Sprintf("import assert from 'node:assert/strict'; import { RAWGO_FRONTEND_VERSION } from %q; assert.equal(RAWGO_FRONTEND_VERSION, '1.11.0');", feIndex)
+		verCheck := fmt.Sprintf("import assert from 'node:assert/strict'; import { RAWGO_FRONTEND_VERSION } from %q; assert.equal(RAWGO_FRONTEND_VERSION, '1.12.0');", feIndex)
 		verOut, err := exec.CommandContext(ctx, nodeBin, "--input-type=module", "-e", verCheck).CombinedOutput()
 		if err != nil {
 			t.Fatalf("RAWGO_FRONTEND_VERSION check failed: %v\n%s", err, string(verOut))

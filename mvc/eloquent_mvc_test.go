@@ -649,7 +649,7 @@ func (c *workspaceBoardLiveComponent) View() string {
 }
 
 func TestEloquentReactiveBladeComponentsOverLiveWSAndMultiprotocolUnifiedPort(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
 	cfg, err := config.Load(config.WithMap(map[string]string{

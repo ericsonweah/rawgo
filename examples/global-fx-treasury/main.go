@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -117,12 +118,12 @@ func materializeTreasuryViewsDir(baseDir string) (string, error) {
 	return targetDir, nil
 }
 
-// FXTreasuryMVCApp composes mvc.App (v1.6.0) over auth v0.12.0 (RFC 7643/7644 SCIM 2.0 + OpenID SSF/RISC RFC 8417 secevent+jwt push/poll + RFC 9635 GNAP + NIST FIPS 203 X25519MLKEM768 post-quantum hybrid confidential envelopes/tokens + OpenID4VCI/VP + RFC 9421 + FAPI 2.0 JAR/RAR/DPoP/SD-JWT + mso_mdoc + RFC 9470 Step-Up),
-// ledger v0.10.0 (Unified Basel III Pillar-1 Capital: MAR21 FRTB-SBM + MAR22 FRTB-DRC + MAR23 FRTB-RRAO + ISO 20022 camt.054.001.08 intraday notifications + BCBS 248 Intraday Liquidity Ladder + pacs.004.001.09 + CRE52 SA-CCR / MAR50 BA-CVA + camt.052 sweeps + UMR SIMM + camt.056/029 + Multilateral Netting + CSA VM + CLS PvP),
-// sqlite v0.13.0 (Vectorized Group-By & Hash-Join + SQL:2011 Window EXCLUDE + Multi-Column Row-Value Composite B-Tree Seeks + STRICT tables + Expression Indexes + Percentiles + RGW1 WAL streaming + R*-Tree k-NN + GROUP BY ROLLUP),
-// dkg v0.2.0 (RFC 9591 FROST 3-of-5 Threshold Schnorr Custodian Settlement Authorization + Proactive Share Refresh),
-// mpc v0.2.0 (Maliciously-Secure SPDZ Confidential Net Exposure + ECDH Private Set Intersection),
-// zkp v0.2.0 (Pedersen + Sumcheck/GKR Confidential Proof-of-Solvency),
+// FXTreasuryMVCApp composes mvc.App (v1.7.0) over auth v0.13.0 (Composite Hybrid PQ JWT MLDSA65-Ed25519 + PQ-DPoP + RFC 9180 X-Wing MLKEM768X25519 HPKE token envelopes + RFC 7643/7644 SCIM 2.0 + OpenID SSF/RISC RFC 8417 secevent+jwt push/poll + RFC 9635 GNAP + NIST FIPS 203 X25519MLKEM768 + OpenID4VCI/VP + RFC 9421 + FAPI 2.0 JAR/RAR/DPoP/SD-JWT + mso_mdoc + RFC 9470 Step-Up),
+// ledger v0.11.0 (Basel III SRP31 IRRBB + BCP40 LCR + NSF30 NSFR + ISO 20022 pacs.009.001.10 COVE FI cover transfer + Unified Basel III Pillar-1 Capital: MAR21 FRTB-SBM + MAR22 FRTB-DRC + MAR23 FRTB-RRAO + camt.054.001.08 + BCBS 248 Intraday Liquidity Ladder + pacs.004.001.09 + CRE52 SA-CCR / MAR50 BA-CVA + camt.052 sweeps + UMR SIMM + camt.056/029 + Multilateral Netting + CSA VM + CLS PvP),
+// orderbook v0.2.0 + auction v0.2.0 (Institutional L3 CLOB with Iceberg, STP, microprice/OFI, VWAP sweep + Frequent Batch Auction + Uniform/Discriminatory Treasury Auction with 35% dealer cap + VCG truthfulness verification),
+// sqlite v0.14.0 + parquet v0.2.0 + roaring v0.2.0 + erasure v0.2.0 (DPccp Join Optimizer + Vectorized Bloom Hash Join + SQL ASOF JOIN + SplitBlockBloomFilter Columnar Parquet Lakehouse + Roaring64Bitmap + Locally Repairable Codes WAL stripes),
+// pqc v0.2.0 + oram v0.2.0 + privacy v0.2.0 (FIPS 204 ML-DSA-65 + RecursivePathORAM oblivious counterparty limit vault + Rényi DP accountant),
+// dkg v0.2.0 (RFC 9591 FROST 3-of-5 Threshold Schnorr Custody), mpc v0.2.0 (SPDZ + ECDH-PSI), zkp v0.2.0 (Pedersen + Sumcheck/GKR Proof-of-Solvency),
 // unified v0.11.0 (HedgedRoundTripper + AdaptiveCircuitBreaker via NewResilientOutboundTransport + SCM_RIGHTS handoff + Vegas AdaptiveConcurrencyLimiter), and deploy.
 type FXTreasuryMVCApp struct {
 	App                *mvc.App
@@ -633,6 +634,10 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(standalone.Pillar1AndIntradayPayload(t.Book))
 	}).Name("treasury.pillar1_and_intraday")
+
+	t.App.Router.Post("/api/treasury/v170-unification", standalone.HandleV170UnificationHTTP(t.Book, "mvc")).Name("api.treasury.v170_unification.post")
+	t.App.Router.Get("/api/treasury/v170-unification", standalone.HandleV170UnificationHTTP(t.Book, "mvc")).Name("api.treasury.v170_unification.get")
+	t.App.Router.Get("/treasury/v170-unification", standalone.HandleV170UnificationHTTP(t.Book, "mvc")).Name("treasury.v170_unification")
 
 	// Continuous Access Evaluation (SCIM 2.0 + OpenID SSF/RISC RFC 8417 secevent+jwt) dealer workstation session endpoint.
 	t.App.Router.Get("/api/treasury/dealer/session", func(w http.ResponseWriter, r *http.Request) {
@@ -1156,6 +1161,13 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("parity failure: v1.6.0 Pillar-1 (SBM+DRC+RRAO) / camt.054 / BCBS 248 Ladder / SQLite v0.13.0 / FROST / SPDZ+PSI diverged")
 	}
 
+	if standSrv.Book.V170Unification == nil ||
+		mvcTreasury.Book.V170Unification == nil ||
+		!standSrv.Book.V170Unification.AllInvariantsVerified ||
+		!reflect.DeepEqual(standalone.V170UnificationPayload(standSrv.Book, ""), standalone.V170UnificationPayload(mvcTreasury.Book, "")) {
+		return errors.New("parity failure: v1.7.0 Basel IRRBB/LCR/NSFR/pacs.009.001.10 / L3+FBA+UST+VCG / Lakehouse+ASOF+Parquet+Roaring64+LRC / PQ-Composite+HPKE+ORAM+RDP diverged")
+	}
+
 	// Verify Auth v0.11.0 NIST FIPS 203 X25519MLKEM768 post-quantum hybrid confidential token & envelope round-trip.
 	demoPQTok, err := auth.IssuePQHybridConfidentialToken(auth.PQHybridTokenIssueOptions{
 		Issuer:       "https://treasury.rawgo.local",
@@ -1274,6 +1286,31 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("HTTP /treasury/pillar1-and-intraday parity failed: status=%d", pil1HTTPResp.StatusCode)
 	}
 
+	v170StandHTTPResp, err := mvcTreasury.ResilientClient.Post("http://"+standSrv.Addr()+"/api/treasury/v170-unification", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		return fmt.Errorf("POST standalone /api/treasury/v170-unification: %w", err)
+	}
+	v170StandRaw, _ := io.ReadAll(v170StandHTTPResp.Body)
+	_ = v170StandHTTPResp.Body.Close()
+	v170MVCReq := httptest.NewRequest(http.MethodPost, "/api/treasury/v170-unification", strings.NewReader(`{}`))
+	v170MVCReq.Header.Set("Content-Type", "application/json")
+	v170MVCRec := httptest.NewRecorder()
+	mvcHandler.ServeHTTP(v170MVCRec, v170MVCReq)
+	var v170StandRep, v170MVCRep standalone.V170TreasuryUnificationReport
+	if v170StandHTTPResp.StatusCode != http.StatusOK ||
+		v170MVCRec.Code != http.StatusOK ||
+		json.Unmarshal(v170StandRaw, &v170StandRep) != nil ||
+		json.Unmarshal(v170MVCRec.Body.Bytes(), &v170MVCRep) != nil ||
+		v170StandRep.Mode != "standalone" ||
+		v170MVCRep.Mode != "mvc" ||
+		!v170StandRep.AllInvariantsVerified {
+		return fmt.Errorf("POST /api/treasury/v170-unification failed: stand=%d mvc=%d", v170StandHTTPResp.StatusCode, v170MVCRec.Code)
+	}
+	v170MVCRep.Mode = v170StandRep.Mode
+	if !reflect.DeepEqual(v170StandRep, v170MVCRep) {
+		return errors.New("POST /api/treasury/v170-unification standalone <-> MVC bit-exact JSON parity failed")
+	}
+
 	wsCli, err := unified.DialWS(ctx, "ws://"+standSrv.Addr()+"/ws", unified.DefaultWSClientConfig())
 	if err != nil {
 		return fmt.Errorf("DialWS: %w", err)
@@ -1288,9 +1325,12 @@ func runDemo(ctx context.Context, out io.Writer) error {
 	if err == nil {
 		_, err = wsCli.Call(ctx, "treasury.pillar1_intraday", map[string]any{"probe": "demo"})
 	}
+	if err == nil {
+		_, err = wsCli.Call(ctx, "treasury.v170_unification", map[string]any{"probe": "demo"})
+	}
 	_ = wsCli.Close(unified.CloseNormalClosure, "demo-ok")
 	if err != nil {
-		return fmt.Errorf("WS treasury.summary/netting/frtb_returns/pillar1_intraday: %w", err)
+		return fmt.Errorf("WS treasury.summary/netting/frtb_returns/pillar1_intraday/v170_unification: %w", err)
 	}
 
 	tcpConn, err := net.DialTimeout("tcp", standSrv.Addr(), 3*time.Second)
@@ -1298,23 +1338,25 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("Dial TCP: %w", err)
 	}
 	tcpReader := bufio.NewReader(tcpConn)
-	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\nFXTK UMR\nFXTK CAPITAL\nFXTK FRTB\nFXTK PIL1\n"))
+	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\nFXTK UMR\nFXTK CAPITAL\nFXTK FRTB\nFXTK PIL1\nFXTK V170\n"))
 	line, err := tcpReader.ReadString('\n')
 	nettingLine, err2 := tcpReader.ReadString('\n')
 	umrLine, err3 := tcpReader.ReadString('\n')
 	capLine, err4 := tcpReader.ReadString('\n')
 	frtbLine, err5 := tcpReader.ReadString('\n')
 	pil1Line, err6 := tcpReader.ReadString('\n')
+	v170Line, err7 := tcpReader.ReadString('\n')
 	_ = tcpConn.Close()
-	if err != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil ||
+	if err != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil || err7 != nil ||
 		!strings.Contains(line, `"wire_magic":"FXTK"`) ||
 		!strings.Contains(nettingLine, `"zero_sum_conserved":true`) ||
 		!strings.Contains(umrLine, `"vm_offset_applied_minor":0`) ||
 		!strings.Contains(capLine, `"sweep_trial_balance_ok":true`) ||
 		!strings.Contains(frtbLine, `"solvency_proof_verified":true`) ||
 		!strings.Contains(pil1Line, `"frost_custodian_quorum_ok":true`) ||
-		!strings.Contains(pil1Line, `"spdz_mac_verified_ok":true`) {
-		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v/%v/%v/%v/%v line=%q netting=%q umr=%q cap=%q frtb=%q pil1=%q", err, err2, err3, err4, err5, err6, line, nettingLine, umrLine, capLine, frtbLine, pil1Line)
+		!strings.Contains(pil1Line, `"spdz_mac_verified_ok":true`) ||
+		!strings.Contains(v170Line, `"all_invariants_verified":true`) {
+		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v/%v/%v/%v/%v/%v line=%q netting=%q umr=%q cap=%q frtb=%q pil1=%q v170=%q", err, err2, err3, err4, err5, err6, err7, line, nettingLine, umrLine, capLine, frtbLine, pil1Line, v170Line)
 	}
 
 	udpConn, err := net.DialTimeout("udp", standSrv.Addr(), 3*time.Second)
@@ -1426,6 +1468,43 @@ func runDemo(ctx context.Context, out io.Writer) error {
 	fmt.Fprintf(out, "Auth v0.12.0 SCIM+SSF/RISC   : SCIM PatchOp(active=false) -> SSF SETs=%d (LastJTI=%s) -> Session Denied=401\n",
 		revSetCount,
 		lastRevJTI,
+	)
+	v170 := standSrv.Book.V170Unification
+	fmt.Fprintf(out, "Basel III IRRBB/LCR/NSFR/COVE: IRRBB MaxEVE=USD %.2f (%s, Outlier=%t) | LCR=%dbps | NSFR=%dbps | pacs.009.001.10=USD %.2f\n",
+		float64(v170.BaselAndSettlement.IRRBB.MaxEVELossMinor)/100.0,
+		v170.BaselAndSettlement.IRRBB.MaxEVEShockScenario,
+		v170.BaselAndSettlement.IRRBB.OutlierBreached,
+		v170.BaselAndSettlement.LCR.LCRBps,
+		v170.BaselAndSettlement.NSFR.NSFRBps,
+		float64(v170.BaselAndSettlement.Pacs009V10.TotalSettledMinor)/100.0,
+	)
+	fmt.Fprintf(out, "L3 CLOB & FBA/UST/VCG Auction: Micro=%.2f (OFILevels=%d, Iceberg=%t, STP=%d) | FBA=%d | UST Stop=%dbps (CapTrim=%d, VCG=%t)\n",
+		v170.MicrostructureAndAuctions.Microstructure.MicropriceTicks,
+		len(v170.MicrostructureAndAuctions.Microstructure.LevelOFI),
+		v170.MicrostructureAndAuctions.IcebergReplenished,
+		v170.MicrostructureAndAuctions.STPTriggeredCount,
+		v170.MicrostructureAndAuctions.FrequentBatchAuction.ClearingPriceTicks,
+		v170.MicrostructureAndAuctions.TreasurySinglePrice.StopOutRateBps,
+		v170.MicrostructureAndAuctions.DealerCapTrimmedUnits,
+		v170.MicrostructureAndAuctions.VCGVerification.IncentiveCompatible,
+	)
+	fmt.Fprintf(out, "Lakehouse SQLite+Parquet+LRC : DPccp=%d subgraphs | ASOF=%d rows (Parity=%t) | ParquetPruned=%d/%d | Roaring64=%d | LRCScrub=%t\n",
+		v170.LakehouseAndAnalytics.DPccpConnectedSubgraphs,
+		len(v170.LakehouseAndAnalytics.AsofAlignedRows),
+		v170.LakehouseAndAnalytics.AsofVectorizedParityOK,
+		v170.LakehouseAndAnalytics.ParquetZoneMapPruned+v170.LakehouseAndAnalytics.ParquetBloomPruned,
+		v170.LakehouseAndAnalytics.ParquetTotalRowGroups,
+		v170.LakehouseAndAnalytics.Roaring64IntersectionCount,
+		v170.LakehouseAndAnalytics.WALPostRepairExactMatch,
+	)
+	fmt.Fprintf(out, "PQ Composite+HPKE+ORAM+RDP   : %s+PQ-DPoP=%t (HPKE enc=%dB) | ORAM Depth=%d (Leaks=%d) | RDP eps=%.4f (delta=%.0e)\n",
+		v170.ZeroTrustPQAndPrivacy.CompositeAlgorithm,
+		v170.ZeroTrustPQAndPrivacy.CompositeJWTAndDPoPOK,
+		v170.ZeroTrustPQAndPrivacy.HPKEEncapsulatedKeyBytes,
+		v170.ZeroTrustPQAndPrivacy.ORAMRecursionDepth,
+		v170.ZeroTrustPQAndPrivacy.ORAMPlaintextServerLeaks,
+		v170.ZeroTrustPQAndPrivacy.RDPApproxEpsilon,
+		v170.ZeroTrustPQAndPrivacy.RDPTargetDelta,
 	)
 	fmt.Fprintf(out, "Standalone <-> MVC Parity    : BIT-EXACT VERIFIED\n")
 	return nil

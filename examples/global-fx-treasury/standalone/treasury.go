@@ -179,6 +179,12 @@ type TreasuryBook struct {
 	SPDZHHIBps                    int64                            `json:"spdz_hhi_bps"`
 	PSIMatchedUETRCount           int                              `json:"psi_matched_uetr_count"`
 	PSIMatchedUETRs               []string                         `json:"psi_matched_uetrs"`
+
+	// Increment 12 (v1.7.0): Basel III SRP31 IRRBB + BCP40 LCR + NSF30 NSFR + pacs.009.001.10 COVE,
+	// L3 CLOB (Iceberg + STP + Microprice/OFI + VWAP) + FBA / UST / VCG Auctions,
+	// SQLite v0.14.0 (DPccp + Vectorized Bloom Hash Join + ASOF JOIN) + Parquet SBBF + Roaring64 + Erasure LRC,
+	// and Post-Quantum Composite MLDSA65-Ed25519 JWT/DPoP/HPKE + Recursive Path-ORAM + Rényi DP.
+	V170Unification *V170TreasuryUnificationReport `json:"v170_unification"`
 }
 
 // BuildDeterministicTreasuryBook constructs the canonical 4-currency (USD, EUR, GBP, JPY) Nostro book,
@@ -1448,6 +1454,17 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 	if err != nil {
 		return nil, err
 	}
+	v140CsumRoot, err := SeedSQLiteV0140TemporalTables(ctx, sqlitePath)
+	if err != nil {
+		return nil, err
+	}
+	if v140CsumRoot != "" {
+		csumRoot = v140CsumRoot
+	}
+	v170Rep, err := ExecuteV170TreasuryUnification(ctx, sqlitePath, "standalone", V170UnificationRequest{})
+	if err != nil {
+		return nil, err
+	}
 
 	return &TreasuryBook{
 		Desk:                        desk,
@@ -1539,6 +1556,7 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		SPDZHHIBps:                    spdzHHIBps,
 		PSIMatchedUETRCount:           psiMatchedCount,
 		PSIMatchedUETRs:               psiMatchedUETRs,
+		V170Unification:               v170Rep,
 	}, nil
 }
 
@@ -2532,6 +2550,24 @@ func SummaryPayload(book *TreasuryBook) map[string]any {
 		"frost_share_refresh_ok":         book.FROSTShareRefreshOK,
 		"spdz_mac_verified_ok":           book.SPDZMACVerifiedOK,
 		"psi_matched_uetr_count":         book.PSIMatchedUETRCount,
+		"irrbb_max_eve_loss_minor":       book.V170Unification.BaselAndSettlement.IRRBB.MaxEVELossMinor,
+		"irrbb_max_eve_scenario":         book.V170Unification.BaselAndSettlement.IRRBB.MaxEVEShockScenario,
+		"irrbb_outlier_breached":         book.V170Unification.BaselAndSettlement.IRRBB.OutlierBreached,
+		"basel_lcr_bps":                  book.V170Unification.BaselAndSettlement.LCR.LCRBps,
+		"basel_nsfr_bps":                 book.V170Unification.BaselAndSettlement.NSFR.NSFRBps,
+		"pacs009_v10_settled_minor":      book.V170Unification.BaselAndSettlement.Pacs009V10.TotalSettledMinor,
+		"l3_microprice_ticks":            book.V170Unification.MicrostructureAndAuctions.Microstructure.MicropriceTicks,
+		"fba_clearing_price_ticks":       book.V170Unification.MicrostructureAndAuctions.FrequentBatchAuction.ClearingPriceTicks,
+		"ust_single_stop_out_bps":        book.V170Unification.MicrostructureAndAuctions.TreasurySinglePrice.StopOutRateBps,
+		"asof_aligned_trade_count":       len(book.V170Unification.LakehouseAndAnalytics.AsofAlignedRows),
+		"parquet_bloom_pruned":           book.V170Unification.LakehouseAndAnalytics.ParquetBloomPruned,
+		"roaring64_jaccard":              book.V170Unification.LakehouseAndAnalytics.Roaring64JaccardIndex,
+		"wal_lrc_repaired":               book.V170Unification.LakehouseAndAnalytics.WALPostRepairExactMatch,
+		"pq_composite_jwt_dpop_ok":       book.V170Unification.ZeroTrustPQAndPrivacy.CompositeJWTAndDPoPOK,
+		"oram_oblivious_reads_ok":        book.V170Unification.ZeroTrustPQAndPrivacy.ORAMObliviousReadsOK,
+		"rdp_approx_epsilon":             book.V170Unification.ZeroTrustPQAndPrivacy.RDPApproxEpsilon,
+		"v170_all_invariants_verified":   book.V170Unification.AllInvariantsVerified,
+		"v170_audit_digest_sha256":       book.V170Unification.AuditDigestSHA256,
 	}
 }
 
@@ -2769,6 +2805,9 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(Pillar1AndIntradayPayload(book))
 	})
+	rt.Post("/api/treasury/v170-unification", HandleV170UnificationHTTP(book, "standalone"))
+	rt.Get("/api/treasury/v170-unification", HandleV170UnificationHTTP(book, "standalone"))
+	rt.Get("/treasury/v170-unification", HandleV170UnificationHTTP(book, "standalone"))
 	rt.Get("/treasury/search", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
 		hits, autoPlan, sErr := SearchDealCommentary(r.Context(), book.SQLitePath, q)
@@ -2823,6 +2862,9 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 	})
 	srv.WS().On("treasury.pillar1_intraday", func(c *unified.WSContext) error {
 		return c.Reply(200, Pillar1AndIntradayPayload(book))
+	})
+	srv.WS().On("treasury.v170_unification", func(c *unified.WSContext) error {
+		return c.Reply(200, V170UnificationPayload(book, "standalone"))
 	})
 
 	if err := srv.RegisterTCPService(unified.TCPService{
@@ -2912,6 +2954,8 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 						"spdz_mac_verified_ok":              book.SPDZMACVerifiedOK,
 						"psi_matched_uetr_count":            book.PSIMatchedUETRCount,
 					}
+				case "FXTK V170":
+					resp = V170TCPPayload(book)
 				default:
 					resp = map[string]any{"error": "unknown_command", "line": line}
 				}

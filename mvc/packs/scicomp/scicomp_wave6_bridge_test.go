@@ -16,8 +16,8 @@ func TestSciCompPackWave6NodalDGAndMGRITPipeline(t *testing.T) {
 	cfg := config.New()
 	cfg.Set("APP_SECRET", "scicomp-wave6-secret-key-0123456789")
 	pack := scicomppack.New()
-	if got := len(pack.Primitives()); got != 14 {
-		t.Fatalf("len(pack.Primitives()) = %d, want 14", got)
+	if got := len(pack.Primitives()); got != 17 {
+		t.Fatalf("len(pack.Primitives()) = %d, want 17", got)
 	}
 
 	app, err := core.New(core.Options{

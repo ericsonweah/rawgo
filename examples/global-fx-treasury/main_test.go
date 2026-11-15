@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -123,6 +124,10 @@ func TestGlobalFXTreasuryDemoStandaloneMVCParityAndMultiprotocol(t *testing.T) {
 		"SQLite v0.13.0 Vec+RowValue  :",
 		"Auth v0.11.0 & Unified Hedge : GNAP RFC 9635 Ready",
 		"Auth v0.12.0 SCIM+SSF/RISC   :",
+		"Basel III IRRBB/LCR/NSFR/COVE:",
+		"L3 CLOB & FBA/UST/VCG Auction:",
+		"Lakehouse SQLite+Parquet+LRC :",
+		"PQ Composite+HPKE+ORAM+RDP   : MLDSA65-Ed25519+PQ-DPoP=true",
 		"Standalone <-> MVC Parity    : BIT-EXACT VERIFIED",
 	} {
 		if !strings.Contains(out, want) {
@@ -1763,5 +1768,182 @@ func TestGlobalFXTreasuryV160Pillar1IntradaySQLiteVecFROSTMPCAndSCIMSSFRevocatio
 	if mCodeAfter, mWWWAfter, mBodyAfter := checkDealerSession(marcusToken); mCodeAfter != http.StatusUnauthorized || !strings.Contains(mWWWAfter, "caep_session_revoked") {
 		t.Fatalf("expected 401 Unauthorized (caep_session_revoked) for deactivated marcus.chen, got code=%d www=%q body=%s",
 			mCodeAfter, mWWWAfter, mBodyAfter)
+	}
+}
+
+func TestGlobalFXTreasuryV170UnificationStandaloneMVCParity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	tmpDir := t.TempDir()
+	standSrv, err := standalone.NewTreasuryServer(ctx, "127.0.0.1:0", filepath.Join(tmpDir, "standalone"), filepath.Join("resources", "views"))
+	if err != nil {
+		t.Fatalf("standalone.NewTreasuryServer: %v", err)
+	}
+	if err := standSrv.Start(ctx); err != nil {
+		t.Fatalf("standSrv.Start: %v", err)
+	}
+	defer func() { _ = standSrv.Shutdown(ctx) }()
+
+	var mvcTreasury *FXTreasuryMVCApp
+	mvcHTTPSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mvcTreasury.Handler().ServeHTTP(w, r)
+	}))
+	defer mvcHTTPSrv.Close()
+
+	mvcTreasury, err = NewFXTreasuryMVCApp(ctx, filepath.Join(tmpDir, "mvc"), mvcHTTPSrv.URL)
+	if err != nil {
+		t.Fatalf("NewFXTreasuryMVCApp: %v", err)
+	}
+	defer func() { _ = mvcTreasury.App.Shutdown(ctx) }()
+
+	assertPOSTParity := func(label string, body string) standalone.V170TreasuryUnificationReport {
+		t.Helper()
+		standResp, err := http.Post("http://"+standSrv.Addr()+"/api/treasury/v170-unification", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("%s POST standalone /api/treasury/v170-unification: %v", label, err)
+		}
+		standRaw, _ := io.ReadAll(standResp.Body)
+		_ = standResp.Body.Close()
+		if standResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s standalone status=%d body=%s", label, standResp.StatusCode, string(standRaw))
+		}
+
+		mvcResp, err := http.Post(mvcHTTPSrv.URL+"/api/treasury/v170-unification", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("%s POST mvc /api/treasury/v170-unification: %v", label, err)
+		}
+		mvcRaw, _ := io.ReadAll(mvcResp.Body)
+		_ = mvcResp.Body.Close()
+		if mvcResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s mvc status=%d body=%s", label, mvcResp.StatusCode, string(mvcRaw))
+		}
+
+		var standRep, mvcRep standalone.V170TreasuryUnificationReport
+		if err := json.Unmarshal(standRaw, &standRep); err != nil {
+			t.Fatalf("%s decode standalone typed report: %v", label, err)
+		}
+		if err := json.Unmarshal(mvcRaw, &mvcRep); err != nil {
+			t.Fatalf("%s decode mvc typed report: %v", label, err)
+		}
+		if standRep.Mode != "standalone" || mvcRep.Mode != "mvc" {
+			t.Fatalf("%s expected modes standalone vs mvc, got %q vs %q", label, standRep.Mode, mvcRep.Mode)
+		}
+		if !standRep.AllInvariantsVerified || standRep.AuditDigestSHA256 == "" || standRep.AuditDigestSHA256 != mvcRep.AuditDigestSHA256 {
+			t.Fatalf("%s invariants or audit digest failed: stand=%t/%s mvc=%t/%s",
+				label, standRep.AllInvariantsVerified, standRep.AuditDigestSHA256, mvcRep.AllInvariantsVerified, mvcRep.AuditDigestSHA256)
+		}
+		normMVC := mvcRep
+		normMVC.Mode = standRep.Mode
+		if !reflect.DeepEqual(standRep, normMVC) {
+			t.Fatalf("%s typed V170TreasuryUnificationReport diverged between standalone and MVC", label)
+		}
+
+		var standAST, mvcAST map[string]any
+		if err := json.Unmarshal(standRaw, &standAST); err != nil {
+			t.Fatalf("%s decode standalone JSON AST: %v", label, err)
+		}
+		if err := json.Unmarshal(mvcRaw, &mvcAST); err != nil {
+			t.Fatalf("%s decode mvc JSON AST: %v", label, err)
+		}
+		mvcAST["mode"] = standAST["mode"]
+		if !reflect.DeepEqual(standAST, mvcAST) {
+			t.Fatalf("%s raw JSON AST diverged between standalone and MVC", label)
+		}
+		return standRep
+	}
+
+	// 1. Default POST {} parity + key v1.7.0 subsystem checks across all 4 pillars.
+	defRep := assertPOSTParity("default-post", `{}`)
+	if len(defRep.BaselAndSettlement.IRRBB.Scenarios) != 6 ||
+		defRep.BaselAndSettlement.IRRBB.OutlierBreached ||
+		!defRep.BaselAndSettlement.LCR.Compliant ||
+		defRep.BaselAndSettlement.LCR.LCRBps < ledger.LCRMinimumComplianceBps ||
+		!defRep.BaselAndSettlement.NSFR.Compliant ||
+		defRep.BaselAndSettlement.NSFR.NSFRBps < ledger.NSFRMinimumComplianceBps ||
+		defRep.BaselAndSettlement.Pacs009V10.Namespace != ledger.ISO20022Pacs009V10Namespace ||
+		!defRep.BaselAndSettlement.Pacs009V10.TrialBalanceOK ||
+		!defRep.MicrostructureAndAuctions.IcebergReplenished ||
+		defRep.MicrostructureAndAuctions.STPTriggeredCount != 1 ||
+		defRep.MicrostructureAndAuctions.DealerCapTrimmedUnits <= 0 ||
+		!defRep.MicrostructureAndAuctions.VCGVerification.IncentiveCompatible ||
+		len(defRep.LakehouseAndAnalytics.AsofAlignedRows) != 4 ||
+		!defRep.LakehouseAndAnalytics.AsofVectorizedParityOK ||
+		defRep.LakehouseAndAnalytics.ParquetRowGroupsScanned != 1 ||
+		defRep.LakehouseAndAnalytics.Roaring64IntersectionCount != 1502 ||
+		!defRep.LakehouseAndAnalytics.WALPostRepairExactMatch ||
+		defRep.ZeroTrustPQAndPrivacy.CompositeAlgorithm != string(auth.AlgMLDSA65Ed25519) ||
+		!defRep.ZeroTrustPQAndPrivacy.CompositeJWTAndDPoPOK ||
+		defRep.ZeroTrustPQAndPrivacy.HPKEEncapsulatedKeyBytes != 1120 ||
+		!defRep.ZeroTrustPQAndPrivacy.ORAMObliviousReadsOK ||
+		!defRep.ZeroTrustPQAndPrivacy.RDPBudgetCompliant {
+		t.Fatalf("unexpected default v1.7.0 report metrics: %+v", defRep)
+	}
+
+	// 2. Parameterized POST body parity (exercising dynamic live execution on both standalone and MVC!).
+	customRep := assertPOSTParity("custom-post", `{"portfolio_id":"PARITY-V170-ALM","pacs009_cover_minor":3250000000,"target_sweep_qty":2200000,"parquet_target_tick_id":2051,"privacy_delta":0.000001}`)
+	if customRep.Request.PortfolioID != "PARITY-V170-ALM" ||
+		customRep.BaselAndSettlement.Pacs009V10.TotalSettledMinor != 32_500_000_00 ||
+		customRep.MicrostructureAndAuctions.VWAPSweep.FilledQty != 2_200_000 {
+		t.Fatalf("unexpected parameterized v1.7.0 report metrics: %+v", customRep)
+	}
+
+	// 3. GET /treasury/summary byte-for-byte JSON parity including all v1.7.0 summary fields.
+	standSumResp, err := http.Get("http://" + standSrv.Addr() + "/treasury/summary")
+	if err != nil {
+		t.Fatalf("GET standalone /treasury/summary: %v", err)
+	}
+	standSumRaw, _ := io.ReadAll(standSumResp.Body)
+	_ = standSumResp.Body.Close()
+
+	mvcSumResp, err := http.Get(mvcHTTPSrv.URL + "/treasury/summary")
+	if err != nil {
+		t.Fatalf("GET mvc /treasury/summary: %v", err)
+	}
+	mvcSumRaw, _ := io.ReadAll(mvcSumResp.Body)
+	_ = mvcSumResp.Body.Close()
+
+	if string(bytes.TrimSpace(standSumRaw)) != string(bytes.TrimSpace(mvcSumRaw)) ||
+		!strings.Contains(string(standSumRaw), `"v170_all_invariants_verified":true`) ||
+		!strings.Contains(string(standSumRaw), `"pq_composite_jwt_dpop_ok":true`) {
+		t.Fatalf("GET /treasury/summary parity failed:\nstand=%s\nmvc=%s", string(standSumRaw), string(mvcSumRaw))
+	}
+
+	// 4. WebSocket treasury.v170_unification & TCP FXTK V170 multiprotocol parity against MVC.
+	wsCli, err := unified.DialWS(ctx, "ws://"+standSrv.Addr()+"/ws", unified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS: %v", err)
+	}
+	wsEnv, err := wsCli.Call(ctx, "treasury.v170_unification", map[string]any{})
+	_ = wsCli.Close(unified.CloseNormalClosure, "ok")
+	if err != nil {
+		t.Fatalf("WS treasury.v170_unification: %v", err)
+	}
+	var wsRep standalone.V170TreasuryUnificationReport
+	if err := json.Unmarshal(wsEnv.Payload, &wsRep); err != nil || !reflect.DeepEqual(wsRep, defRep) {
+		t.Fatalf("WS treasury.v170_unification diverged from HTTP report: err=%v", err)
+	}
+
+	tcpConn, err := net.DialTimeout("tcp", standSrv.Addr(), 3*time.Second)
+	if err != nil {
+		t.Fatalf("Dial TCP: %v", err)
+	}
+	_, _ = tcpConn.Write([]byte("FXTK V170\n"))
+	tcpLine, err := bufio.NewReader(tcpConn).ReadBytes('\n')
+	_ = tcpConn.Close()
+	if err != nil {
+		t.Fatalf("Read FXTK V170 TCP line: %v", err)
+	}
+	wantTCP, _ := json.Marshal(standalone.V170TCPPayload(mvcTreasury.Book))
+	if string(bytes.TrimSpace(tcpLine)) != string(wantTCP) {
+		t.Fatalf("FXTK V170 TCP payload diverged:\ngot =%s\nwant=%s", string(bytes.TrimSpace(tcpLine)), string(wantTCP))
+	}
+
+	// 5. External /usr/bin/sqlite3 PRAGMA integrity_check compatibility on MVC blotter after v0.14.0 ASOF tables.
+	if sqliteBin, lookErr := exec.LookPath("sqlite3"); lookErr == nil {
+		out, cmdErr := exec.CommandContext(ctx, sqliteBin, mvcTreasury.SQLitePath, "PRAGMA integrity_check;").CombinedOutput()
+		if cmdErr != nil || strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("/usr/bin/sqlite3 PRAGMA integrity_check failed on MVC blotter: err=%v out=%q", cmdErr, string(out))
+		}
 	}
 }

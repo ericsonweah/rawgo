@@ -1060,6 +1060,107 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
+	// Verify v0.14.0 DPccp 10-Relation Snowflake Optimizer + Bloom-Filtered Hash Join + ASOF JOIN
+	snowflakeRels := []sqlite.JoinRelationStats{
+		{Name: "fills", RowCount: 500000, HasPrimaryKey: true},
+		{Name: "orders", RowCount: 200000, FilterSelectivity: 0.05, HasPrimaryKey: true},
+		{Name: "instruments", RowCount: 5000, HasPrimaryKey: true},
+		{Name: "accounts", RowCount: 10000, FilterSelectivity: 0.02, HasPrimaryKey: true},
+		{Name: "desks", RowCount: 80, HasPrimaryKey: true},
+		{Name: "books", RowCount: 400, HasPrimaryKey: true},
+		{Name: "regions", RowCount: 12, HasPrimaryKey: true},
+		{Name: "venues", RowCount: 25, HasPrimaryKey: true},
+		{Name: "issuers", RowCount: 1200, HasPrimaryKey: true},
+		{Name: "clearing_houses", RowCount: 8, HasPrimaryKey: true},
+	}
+	snowflakeEdges := []sqlite.JoinEdgeSpec{
+		{LeftRel: 0, RightRel: 1, LeftIndexed: true, RightIndexed: true},
+		{LeftRel: 0, RightRel: 2, LeftIndexed: true, RightIndexed: true},
+		{LeftRel: 1, RightRel: 3, LeftIndexed: true, RightIndexed: true},
+		{LeftRel: 3, RightRel: 4, LeftIndexed: true, RightIndexed: true},
+		{LeftRel: 3, RightRel: 5, LeftIndexed: true, RightIndexed: true},
+		{LeftRel: 4, RightRel: 6, LeftIndexed: true, RightIndexed: true},
+		{LeftRel: 0, RightRel: 7, LeftIndexed: true, RightIndexed: true},
+		{LeftRel: 2, RightRel: 8, LeftIndexed: true, RightIndexed: true},
+		{LeftRel: 7, RightRel: 9, LeftIndexed: true, RightIndexed: true},
+	}
+	dpPlan, err := sqlite.PlanJoinOrderDP(snowflakeRels, snowflakeEdges)
+	if err != nil || dpPlan == nil || len(dpPlan.LeafOrder) != 10 || dpPlan.ConnectedSubgraphsEvaluated < 10 {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.14.0 PlanJoinOrderDP(10-rel snowflake) FAILED: plan=%+v err=%v\n", dpPlan, err)
+		return 1
+	}
+
+	v0140Path := filepath.Join(tmpDir, "v0140_bloom_asof.sqlite")
+	v0140Eng, err := sqlite.OpenEngine(v0140Path)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.14.0 OpenEngine FAILED: %v\n", err)
+		return 1
+	}
+	v0140Eng.SetVectorizedExecutionEnabled(true)
+	if _, err := v0140Eng.Exec(ctx, `
+		CREATE TABLE v0140_dim (inst_id INTEGER PRIMARY KEY, sym TEXT NOT NULL) STRICT;
+		CREATE TABLE v0140_fact (fill_id INTEGER PRIMARY KEY, inst_id INTEGER NOT NULL, qty INTEGER NOT NULL) STRICT;
+		CREATE TABLE v0140_quotes (sym TEXT NOT NULL, ts INTEGER NOT NULL, mid REAL NOT NULL) STRICT;
+		CREATE TABLE v0140_prints (sym TEXT NOT NULL, ts INTEGER NOT NULL, qty INTEGER NOT NULL) STRICT;
+		INSERT INTO v0140_dim VALUES (1, 'BTC'), (2, 'ETH');
+		INSERT INTO v0140_fact VALUES (1, 1, 10), (2, 91, 5), (3, 2, 20), (4, 92, 7), (5, 93, 9), (6, 94, 11);
+		INSERT INTO v0140_quotes VALUES ('BTC', 100, 65000.0), ('BTC', 200, 65150.0), ('ETH', 150, 3400.0);
+		INSERT INTO v0140_prints VALUES ('BTC', 150, 3), ('BTC', 250, 4), ('ETH', 120, 6);
+	`); err != nil {
+		_ = v0140Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.14.0 DDL/seed FAILED: %v\n", err)
+		return 1
+	}
+	v0140Build, err := v0140Eng.ScanTableVectorized(ctx, "v0140_dim", []string{"inst_id", "sym"}, 64)
+	if err != nil {
+		_ = v0140Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.14.0 ScanTableVectorized(dim) FAILED: %v\n", err)
+		return 1
+	}
+	v0140Probe, err := v0140Eng.ScanTableVectorized(ctx, "v0140_fact", []string{"fill_id", "inst_id", "qty"}, 64)
+	if err != nil {
+		_ = v0140Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.14.0 ScanTableVectorized(fact) FAILED: %v\n", err)
+		return 1
+	}
+	_, bloomStats, err := sqlite.ExecuteVectorizedBloomHashJoin(v0140Build, 0, v0140Probe, 1, []int{1}, []int{2}, 64)
+	if err != nil || bloomStats.MatchedRows != 2 || bloomStats.BloomFilteredRows == 0 {
+		_ = v0140Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.14.0 ExecuteVectorizedBloomHashJoin FAILED: stats=%+v err=%v\n", bloomStats, err)
+		return 1
+	}
+	asofSQL, err := v0140Eng.Query(ctx, `
+		SELECT p.sym, p.ts, q.mid
+		FROM v0140_prints p
+		LEFT ASOF JOIN v0140_quotes q ON p.sym = q.sym AND p.ts >= q.ts
+		ORDER BY p.sym ASC, p.ts ASC
+	`)
+	if err != nil || len(asofSQL.Rows) != 3 ||
+		asofSQL.Rows[0][2].Float64() != 65000.0 ||
+		asofSQL.Rows[1][2].Float64() != 65150.0 ||
+		!asofSQL.Rows[2][2].IsNull() {
+		_ = v0140Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.14.0 SQL LEFT ASOF JOIN FAILED: res=%+v err=%v\n", asofSQL, err)
+		return 1
+	}
+	pBatches, err := v0140Eng.ScanTableVectorized(ctx, "v0140_prints", []string{"sym", "ts", "qty"}, 64)
+	if err != nil {
+		_ = v0140Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.14.0 ScanTableVectorized(prints) FAILED: %v\n", err)
+		return 1
+	}
+	qBatches, err := v0140Eng.ScanTableVectorized(ctx, "v0140_quotes", []string{"sym", "ts", "mid"}, 64)
+	_ = v0140Eng.Close()
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.14.0 ScanTableVectorized(quotes) FAILED: %v\n", err)
+		return 1
+	}
+	asofVec, err := sqlite.ExecuteVectorizedAsofJoin(pBatches, qBatches, 0, 1, 0, 1, true)
+	if err != nil || asofVec.RowCount != 3 {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.14.0 ExecuteVectorizedAsofJoin FAILED: batch=%+v err=%v\n", asofVec, err)
+		return 1
+	}
+
 	rep, err := sqlite.InspectFile(dbPath)
 	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 || len(rep.Stat1Entries) == 0 || len(rep.Stat4Entries) == 0 {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test InspectFile FAILED: %+v err=%v\n", rep, err)
@@ -1073,7 +1174,7 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 
 	cliIntegrity := "skipped"
 	if bin, berr := exec.LookPath("sqlite3"); berr == nil {
-		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath, v0130Path} {
+		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath, v0130Path, v0140Path} {
 			out, cerr := exec.Command(bin, p, "PRAGMA integrity_check;").CombinedOutput()
 			if cerr != nil || strings.TrimSpace(string(out)) != "ok" {
 				fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 integrity_check (%s) FAILED: %v (%s)\n", p, cerr, string(out))
@@ -1108,13 +1209,17 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 			"system_sqlite3":                 cliIntegrity,
 			"v0120_strict_expr_percentile":   "PASS",
 			"v0130_vectorized_window_rowval": "PASS",
+			"v0140_dpccp_bloom_asof":         "PASS",
 			"vectorized_batches":             v0130Batches,
 			"window_exclude_verified":        true,
 			"row_value_seek_indexed":         true,
+			"dpccp_10rel_subgraphs":          dpPlan.ConnectedSubgraphsEvaluated,
+			"bloom_hash_join_filtered_rows":  bloomStats.BloomFilteredRows,
+			"asof_join_verified":             true,
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d v0130=PASS integrity=%v system_sqlite3=%s\n",
+	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d v0130=PASS v0140=PASS integrity=%v system_sqlite3=%s\n",
 		sqlite.DriverName, sqlite.Version, rep.JournalMode, rep.PageCount, len(rep.Tables), len(rep.Indexes), len(rep.Triggers), len(rep.Views), len(rep.VirtualTables), rep.IntegrityOK, cliIntegrity)
 	return 0
 }

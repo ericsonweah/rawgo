@@ -114,4 +114,16 @@ replace (
 	if len(plan.Phases[1].Tags) != 1 || plan.Phases[1].Tags[0].GitTag != "mvc/v0.2.0" || plan.Phases[1].Tags[0].DependsOnPhase != 1 {
 		t.Fatalf("unexpected phase-2 mvc tag: %+v", plan.Phases[1])
 	}
+
+	rawManifest, err := os.ReadFile(filepath.Join(stageOut, "RELEASE_MANIFEST.json"))
+	if err != nil {
+		t.Fatalf("missing RELEASE_MANIFEST.json: %v", err)
+	}
+	var relManifest ReleaseManifest
+	if err := json.Unmarshal(rawManifest, &relManifest); err != nil {
+		t.Fatalf("invalid RELEASE_MANIFEST.json: %v", err)
+	}
+	if len(relManifest.FrontendPackages) == 0 || relManifest.FrontendPackages[0] != "@rawgo/frontend@1.12.0" {
+		t.Fatalf("expected @rawgo/frontend@1.12.0 in RELEASE_MANIFEST.json, got %+v", relManifest.FrontendPackages)
+	}
 }

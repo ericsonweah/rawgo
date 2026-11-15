@@ -16,8 +16,8 @@ func TestEvaluateFRTBPillar1FROSTSPDZAndBFVRisk(t *testing.T) {
 	ctx := context.Background()
 
 	pack := commercepack.New()
-	if got := len(pack.Primitives()); got != 18 {
-		t.Fatalf("len(commerce.Primitives()) = %d, want 18", got)
+	if got := len(pack.Primitives()); got != 21 {
+		t.Fatalf("len(commerce.Primitives()) = %d, want 21", got)
 	}
 
 	rep, err := commercepack.EvaluateFRTBPillar1FROSTSPDZAndBFVRisk(ctx)

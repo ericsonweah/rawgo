@@ -63,17 +63,17 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 		t.Fatalf("core.New with 6 packs: %v", err)
 	}
 
-	// 20 core + 5 data + 12 ai + 4 protocol + 14 ops (mehrotra shared with commerce) + 3 observability + 18 commerce = 75 active primitives
-	if got := len(app.ActivePrimitives()); got != 75 {
-		t.Fatalf("expected 75 active primitives across core + 6 domain packs, got %d", got)
+	// 20 core + 8 data + 13 ai + 4 protocol + 17 ops (mehrotra shared with commerce) + 3 observability + 21 commerce = 85 active primitives
+	if got := len(app.ActivePrimitives()); got != 85 {
+		t.Fatalf("expected 85 active primitives across core + 6 domain packs, got %d", got)
 	}
-	// Attach 7th domain pack (scicomp): +8 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal, dg, parareal; sde, fem, tda, sinkhorn, control & unified shared) = 83
+	// Attach 7th domain pack (scicomp): +11 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal, dg, parareal, fmm, etdrk4, tucker; sde, fem, tda, sinkhorn, control & unified shared) = 96
 	sp := scicomppack.New()
 	if err := app.Use(sp); err != nil {
 		t.Fatalf("app.Use(scicomp): %v", err)
 	}
-	if got := len(app.ActivePrimitives()); got != 83 {
-		t.Fatalf("expected 83 active primitives across core + all 7 domain packs, got %d", got)
+	if got := len(app.ActivePrimitives()); got != 96 {
+		t.Fatalf("expected 96 active primitives across core + all 7 domain packs, got %d", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -226,5 +226,22 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 	aiWave6Resp.Body.Close()
 	if aiWave6Resp.StatusCode != http.StatusOK || aiWave6["all_certified"] != true {
 		t.Fatalf("unexpected /api/ai/directed-octagon-buchi response: status=%d body=%v", aiWave6Resp.StatusCode, aiWave6)
+	}
+
+	// 5. Wave 7 domain-pack endpoint verification (Ops FIPS 204/205 PQC + Recursive Path ORAM + Timed Automata ExtraLUPlus)
+	opsWave7Req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/ops/pqc-oram-timedauto", nil)
+	if err != nil {
+		t.Fatalf("NewRequest /api/ops/pqc-oram-timedauto: %v", err)
+	}
+	opsWave7Req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	opsWave7Resp, err := http.DefaultClient.Do(opsWave7Req)
+	if err != nil {
+		t.Fatalf("POST /api/ops/pqc-oram-timedauto: %v", err)
+	}
+	var opsWave7 map[string]any
+	_ = json.NewDecoder(opsWave7Resp.Body).Decode(&opsWave7)
+	opsWave7Resp.Body.Close()
+	if opsWave7Resp.StatusCode != http.StatusOK || opsWave7["all_certified"] != true {
+		t.Fatalf("unexpected /api/ops/pqc-oram-timedauto response: status=%d body=%v", opsWave7Resp.StatusCode, opsWave7)
 	}
 }

@@ -15,7 +15,8 @@ require (
 	github.com/ericsonweah/rawgo/primitives/acme v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ai v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/assets v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/auth v0.12.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auction v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auth v0.13.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/belief v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/bft v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/buchi v0.2.0 // indirect
@@ -26,15 +27,17 @@ require (
 	github.com/ericsonweah/rawgo/primitives/control v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/copula v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/crdt v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/datalog v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/deploy v0.6.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/dkg v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/dotenv v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/egraph v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/egraph v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/erasure v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/event v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/evt v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/fem v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/fhe v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/gentzen v0.7.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.8.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/http v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/i18n v0.1.0 // indirect
@@ -42,20 +45,26 @@ require (
 	github.com/ericsonweah/rawgo/primitives/jwt v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/kripke v0.5.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lattice v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/ledger v0.10.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/ledger v0.11.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/mehrotra v0.4.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/monitor v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/mpc v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/mtl v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/observe v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/oram v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/orderbook v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ot v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/parquet v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/payment v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pdf v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pdr v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/pm v0.1.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/pqc v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/privacy v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/queue v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/quic v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/raft v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/roaring v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/rpc v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0 // indirect
@@ -67,10 +76,11 @@ require (
 	github.com/ericsonweah/rawgo/primitives/sinkhorn v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/smt v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/sql v0.3.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.13.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.14.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/tda v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/timedauto v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/unified v0.11.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/vault v0.1.0 // indirect
@@ -194,3 +204,29 @@ replace github.com/ericsonweah/rawgo/primitives/buchi => ../../primitives/buchi
 replace github.com/ericsonweah/rawgo/primitives/dg => ../../primitives/dg
 
 replace github.com/ericsonweah/rawgo/primitives/parareal => ../../primitives/parareal
+
+replace github.com/ericsonweah/rawgo/primitives/datalog => ../../primitives/datalog
+
+replace github.com/ericsonweah/rawgo/primitives/orderbook => ../../primitives/orderbook
+
+replace github.com/ericsonweah/rawgo/primitives/auction => ../../primitives/auction
+
+replace github.com/ericsonweah/rawgo/primitives/privacy => ../../primitives/privacy
+
+replace github.com/ericsonweah/rawgo/primitives/parquet => ../../primitives/parquet
+
+replace github.com/ericsonweah/rawgo/primitives/roaring => ../../primitives/roaring
+
+replace github.com/ericsonweah/rawgo/primitives/erasure => ../../primitives/erasure
+
+replace github.com/ericsonweah/rawgo/primitives/pqc => ../../primitives/pqc
+
+replace github.com/ericsonweah/rawgo/primitives/oram => ../../primitives/oram
+
+replace github.com/ericsonweah/rawgo/primitives/timedauto => ../../primitives/timedauto
+
+replace github.com/ericsonweah/rawgo/primitives/fmm => ../../primitives/fmm
+
+replace github.com/ericsonweah/rawgo/primitives/etdrk4 => ../../primitives/etdrk4
+
+replace github.com/ericsonweah/rawgo/primitives/tucker => ../../primitives/tucker

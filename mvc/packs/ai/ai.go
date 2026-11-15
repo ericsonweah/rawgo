@@ -50,11 +50,12 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "kripke", ModulePath: "github.com/ericsonweah/rawgo/primitives/kripke", Version: "v0.5.0"},
 		{Name: "belief", ModulePath: "github.com/ericsonweah/rawgo/primitives/belief", Version: "v0.2.0"},
 		{Name: "causal", ModulePath: "github.com/ericsonweah/rawgo/primitives/causal", Version: "v0.2.0"},
-		{Name: "gentzen", ModulePath: "github.com/ericsonweah/rawgo/primitives/gentzen", Version: "v0.7.0"},
+		{Name: "gentzen", ModulePath: "github.com/ericsonweah/rawgo/primitives/gentzen", Version: "v0.8.0"},
 		{Name: "lattice", ModulePath: "github.com/ericsonweah/rawgo/primitives/lattice", Version: "v0.2.0"},
-		{Name: "egraph", ModulePath: "github.com/ericsonweah/rawgo/primitives/egraph", Version: "v0.2.0"},
+		{Name: "egraph", ModulePath: "github.com/ericsonweah/rawgo/primitives/egraph", Version: "v0.3.0"},
 		{Name: "absinterp", ModulePath: "github.com/ericsonweah/rawgo/primitives/absinterp", Version: "v0.2.0"},
 		{Name: "buchi", ModulePath: "github.com/ericsonweah/rawgo/primitives/buchi", Version: "v0.2.0"},
+		{Name: "datalog", ModulePath: "github.com/ericsonweah/rawgo/primitives/datalog", Version: "v0.2.0"},
 	}
 }
 
@@ -223,6 +224,20 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/ai/directed-octagon-buchi", directedOctagonHandler)
 	app.Router.Handle(http.MethodPost, "/api/ai/directed-octagon-buchi", directedOctagonHandler)
+
+	app.RegisterOperation("ai.wave7.egraph_datalog_pushout", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyEGraphDatalogAndHomotopyPushout(opCtx)
+	})
+	wave7PushoutHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w7Err := VerifyEGraphDatalogAndHomotopyPushout(r.Context())
+		if w7Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w7Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ai/egraph-datalog-pushout", wave7PushoutHandler)
+	app.Router.Handle(http.MethodPost, "/api/ai/egraph-datalog-pushout", wave7PushoutHandler)
 
 	app.Router.Handle(http.MethodGet, "/_packs/ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{

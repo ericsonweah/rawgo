@@ -359,6 +359,7 @@ type ObservatorySnapshot struct {
 	FrontierV140         FrontierV140Report `json:"frontier_v140"`
 	FrontierV150         FrontierV150Report `json:"frontier_v150"`
 	FrontierV160         FrontierV160Report `json:"frontier_v160"`
+	FrontierV170         FrontierV170Report `json:"frontier_v170"`
 	DiagramSteps         []DiagramStepView  `json:"diagram_steps"`
 	NormalizedDiagram    string             `json:"normalized_diagram"`
 	TDABarcodes          []TDABarcodeItem   `json:"tda_barcodes"`
@@ -415,6 +416,15 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		Currency:               "USD",
 		PortfolioNotionalMinor: 5_000_000,
 		DGOrderP:               3,
+	})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	v170Rep, err := ExecuteFrontierV170Suite(mode, led, FrontierV170Request{
+		RunID:                  "obs-v170-" + mode,
+		Currency:               "USD",
+		PortfolioNotionalMinor: 5_000_000,
+		YukawaKappa:            0.65,
 	})
 	if err != nil {
 		return ObservatorySnapshot{}, err
@@ -615,6 +625,7 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		FrontierV140:        v140Rep,
 		FrontierV150:        v150Rep,
 		FrontierV160:        v160Rep,
+		FrontierV170:        v170Rep,
 		DiagramSteps:        steps,
 		NormalizedDiagram:   optExpr.String(),
 		TDABarcodes:         barcodes,
@@ -844,6 +855,38 @@ func (c *ObservatoryLiveComponent) buildTabSpecs() []live.WorkbenchTabSpec {
 				c.Snapshot.FrontierV160.TotalPillar1CapitalMinor,
 			)),
 		},
+		{
+			ID:    "wave7-torus-timed-tt-pqc-irrbb",
+			Label: "2-Torus HoTT, ExtraLU+, 6D TT-ALS & PQC/IRRBB",
+			Badge: "v1.7.0",
+			Content: live.HTML(fmt.Sprintf(
+				`<div class="obs-live-proof-pane"><p>2-Torus T&sup2; Pushout (&beta;=%v, Surf=%t) &amp; RP&sup2; Torsion: <code>%v</code> | Timed Extra<sub>LU</sub><sup>+</sup> vs K: <code>%d &lt; %d zones</code> (301ms Replay=<code>%t</code>) | E-Graph DAG vs Tree: <code>%.1f &lt; %.1f</code> | Datalog N[X]: <code>%s</code> (Magic IDB <code>%d &lt; %d</code>) | 3D Yukawa FMM L2=<code>%.2e</code> | Merton PIDE Err=<code>%.2e</code> | 6D 16<sup>6</sup> TT-ALS: <code>%.0fx</code> (res=<code>%.2e</code>) | ML-DSA-65 + SLH-DSA-128f: <code>%t/%t</code> | Basel III IRRBB (%s=%d) + LCR (%d bps) + NSFR (%d bps): <code>%t/%t/%t</code></p></div>`,
+				c.Snapshot.FrontierV170.MayerVietorisTorusBetti,
+				c.Snapshot.FrontierV170.TorusSurfCommutativityOK,
+				c.Snapshot.FrontierV170.MayerVietorisRP2H1Torsion,
+				c.Snapshot.FrontierV170.TimedExtraLUPlusZones,
+				c.Snapshot.FrontierV170.TimedNormalizeKZones,
+				c.Snapshot.FrontierV170.TimedWitness301MsReplayOK,
+				c.Snapshot.FrontierV170.EGraphTotalDAGCost,
+				c.Snapshot.FrontierV170.EGraphEquivalentTreeCost,
+				html.EscapeString(c.Snapshot.FrontierV170.DatalogWhyProvenancePoly),
+				c.Snapshot.FrontierV170.DatalogMagicDerivedIDBFacts,
+				c.Snapshot.FrontierV170.DatalogFullDerivedIDBFacts,
+				c.Snapshot.FrontierV170.FMM3DPotentialRelL2Err,
+				c.Snapshot.FrontierV170.MertonMaxAbsErr,
+				c.Snapshot.FrontierV170.TT6DCompressionRatio,
+				c.Snapshot.FrontierV170.TT6DRelativeResidual,
+				c.Snapshot.FrontierV170.MLDSA65VerifiedOK,
+				c.Snapshot.FrontierV170.SLHDSA128fVerifiedOK,
+				html.EscapeString(c.Snapshot.FrontierV170.IRRBBMaxEVEScenario),
+				c.Snapshot.FrontierV170.IRRBBMaxEVELossMinor,
+				c.Snapshot.FrontierV170.LCRRatioBps,
+				c.Snapshot.FrontierV170.NSFRRatioBps,
+				c.Snapshot.FrontierV170.IRRBBOutlierCompliantOK,
+				c.Snapshot.FrontierV170.LCRCompliantOK,
+				c.Snapshot.FrontierV170.NSFRCompliantOK,
+			)),
+		},
 	}
 }
 
@@ -931,7 +974,7 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
   <header>
     <div>
       <span class="badge" data-testid="observatory-mode">%s</span>
-      <h1>RawGo v1.6.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
+      <h1>RawGo v1.7.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
       <p style="margin:0;color:var(--muted);font-size:0.9rem;">Zero third-party JS/CSS dependencies | Native Go <code>primitives/live</code> SSR + Vanilla ESM SVG/Canvas &amp; <code>BigInt</code></p>
     </div>
     <nav aria-label="Lab Navigation">
@@ -1095,6 +1138,38 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         <span>Nodal DG P=%d + MGRIT(%d/%d): <strong id="v160-dg-pint-ok">%t</strong></span>
         <span>FROST+SPDZ+BFV+Halo: <strong id="v160-crypto-ok">%t</strong></span>
         <span>FRTB Pillar-1 (SBM+DRC+RRAO): <strong id="v160-pillar1-cap">%d minor</strong></span>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="panel-wave7-heading" style="grid-column: 1 / -1;">
+      <h2 id="panel-wave7-heading">VIII. Wave VII &amp; Grand Unification III (v1.7.0) — 2-Torus T&sup2; Homotopy Pushout, Alur–Dill Extra<sub>LU</sub><sup>+</sup> Clock-Zone Polytope, 6D 16&#8310; TT-ALS Basket PDE, Merton PIDE, FIPS 204/205 PQC &amp; Basel III IRRBB/LCR/NSFR</h2>
+      <div class="controls">
+        <label for="select-wave7-mode" style="font-size:0.84rem;">Wave VII View:</label>
+        <select id="select-wave7-mode">
+          <option value="tt6d-merton-irrbb">6D 16&#8310; TT-ALS Basket Slice + Merton Jump-Diffusion PIDE + Basel III IRRBB 6-Shock &Delta;EVE Waterfall</option>
+          <option value="tt6d-cross-irrbb-loss">6D Cross-Asset Diagonal Slice + Exact Merton Series Overlay + IRRBB Regulatory EVE Loss</option>
+        </select>
+        <button type="button" id="btn-v170-resolve">Live Re-Solve Wave VII (/api/lab/frontier-v170)</button>
+        <span id="v170-live-status" style="font-size:0.82rem;color:var(--amber);"></span>
+        <span style="font-size:0.84rem;margin-left:auto;">
+          Wave VII <code>BigInt</code> Conservation:
+          <strong id="obs-v170-bigint-conservation" data-seed="%s" data-cash="%s" data-hold="%s">verifying...</strong>
+        </span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem;">
+        <svg id="svg-torus-timedauto" class="viz-svg" viewBox="0 0 460 220" role="img" aria-labelledby="svg-wave7-title">
+          <title id="svg-wave7-title">2-Torus T2 Homotopy Pushout Square and Alur-Dill ExtraLUPlus Clock-Zone Polytope</title>
+        </svg>
+        <canvas id="canvas-tt6d-merton-irrbb" width="520" height="220" aria-label="6D 16^6 Tensor-Train TT-ALS Basket Value Slice, Merton Jump-Diffusion PIDE Curve, and Basel III IRRBB 6-Shock Delta EVE Waterfall Canvas"></canvas>
+      </div>
+      <div class="stat-row">
+        <span>2-Torus T&sup2; (&beta;=%v) + RP&sup2; Torsion: <strong id="v170-torus-ok">%t</strong></span>
+        <span>Extra<sub>LU</sub><sup>+</sup> (%d&lt;%d) + 301ms Replay: <strong id="v170-timed-ok">%t</strong></span>
+        <span>E-Graph DAG + Datalog N[X]: <strong id="v170-eg-dl-ok">%t</strong></span>
+        <span>3D Yukawa FMM + Merton PIDE: <strong id="v170-fmm-merton-ok">%t</strong></span>
+        <span>6D 16&#8310; TT-ALS (%.0fx): <strong id="v170-tt6d-ok">%t</strong></span>
+        <span>ML-DSA-65 + SLH-DSA-128f: <strong id="v170-pqc-ok">%t</strong></span>
+        <span>IRRBB Max &Delta;EVE + LCR/NSFR: <strong id="v170-irrbb-cap">%d minor (%d/%d bps)</strong></span>
       </div>
     </section>
   </main>
@@ -1725,6 +1800,199 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         statusV160.textContent = 'error: ' + err.message;
       }
     });
+
+    // 8. Panel VIII: Wave VII & Grand Unification III (v1.7.0) — 2-Torus T^2 Homotopy Pushout Square +
+    //    Alur-Dill ExtraLUPlus DBM Clock-Zone Polytope SVG, High-DPI 6D 16^6 TT-ALS Basket Slice +
+    //    Merton Jump-Diffusion PIDE Curve + Basel III IRRBB 6-Shock DeltaEVE Waterfall Canvas & BigInt Check
+    let curV170 = snap.frontier_v170 || {};
+    const consV170El = document.getElementById('obs-v170-bigint-conservation');
+    const svgW7 = document.getElementById('svg-torus-timedauto');
+    const canvasW7 = document.getElementById('canvas-tt6d-merton-irrbb');
+    const ctxW7 = canvasW7.getContext('2d');
+    const wave7Mode = document.getElementById('select-wave7-mode');
+    const btnV170 = document.getElementById('btn-v170-resolve');
+    const statusV170 = document.getElementById('v170-live-status');
+    const w7LogicalW = 520;
+    const w7LogicalH = 220;
+    const w7DPR = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1, 2);
+    canvasW7.width = Math.round(w7LogicalW * w7DPR);
+    canvasW7.height = Math.round(w7LogicalH * w7DPR);
+    if (typeof ctxW7.setTransform === 'function') {
+      ctxW7.setTransform(w7DPR, 0, 0, w7DPR, 0, 0);
+    }
+
+    function verifyV170BigInt(rawRep) {
+      const rep = {
+        seed_cash_minor_str: (rawRep && rawRep.seed_cash_minor_str) ? rawRep.seed_cash_minor_str : (consV170El.dataset.seed || '0'),
+        required_margin_minor_str: (rawRep && rawRep.required_margin_minor_str) ? rawRep.required_margin_minor_str : (consV170El.dataset.hold || '0'),
+        post_hold_cash_minor_str: (rawRep && rawRep.post_hold_cash_minor_str) ? rawRep.post_hold_cash_minor_str : (consV170El.dataset.cash || '0')
+      };
+      const exactOK = BigInt(rep.seed_cash_minor_str) - BigInt(rep.required_margin_minor_str) === BigInt(rep.post_hold_cash_minor_str);
+      consV170El.textContent = exactOK
+        ? 'EXACT (' + rep.seed_cash_minor_str + 'n - ' + rep.required_margin_minor_str + 'n === ' + rep.post_hold_cash_minor_str + 'n)'
+        : 'CONSERVATION BREACH';
+    }
+
+    function renderWave7SVG(rep) {
+      const betti = rep.mayer_vietoris_torus_betti || [1, 2, 1];
+      const rp2Tor = rep.mayer_vietoris_rp2_h1_torsion || [2];
+      const pqWind = rep.torus_pq_winding || [1, 1];
+      const luZones = Number(rep.timed_extra_lu_plus_zones || 3);
+      const kZones = Number(rep.timed_normalize_k_zones || 15);
+      const slaMs = Number(rep.timed_sla_deadline_ms || 300);
+      const replayOK = Boolean(rep.timed_witness_301ms_replay_ok);
+      let out = '<title id="svg-wave7-title">2-Torus T2 Homotopy Pushout Square and Alur-Dill ExtraLUPlus Clock-Zone Polytope</title>';
+
+      // Left half: 2-Torus T^2 Homotopy Pushout Square (loopP, loopQ, 2-cell TorusSurf, beta=(1,2,1))
+      out += '<text x="14" y="19" fill="#bae6fd" font-size="10.2" font-weight="600">2-Torus T&sup2; Pushout Square (&beta;=(' + betti.join(',') + '))</text>';
+      out += '<rect x="34" y="34" width="144" height="114" rx="4" fill="rgba(56,189,248,0.12)" stroke="none"/>';
+      out += '<path d="M 52 132 Q 106 90 160 48" fill="none" stroke="#a78bfa" stroke-width="1.8" stroke-dasharray="4,3"/>';
+      out += '<text x="106" y="88" text-anchor="middle" fill="#ddd6fe" font-size="8.6" font-weight="600">2-cell TorusSurf</text>';
+      out += '<text x="106" y="102" text-anchor="middle" fill="#c4b5fd" font-size="8">loopP &middot; loopQ = loopQ &middot; loopP</text>';
+      // Horizontal loopP edges (top & bottom identified)
+      out += '<line x1="34" y1="34" x2="178" y2="34" stroke="#38bdf8" stroke-width="2.3"/>';
+      out += '<line x1="34" y1="148" x2="178" y2="148" stroke="#38bdf8" stroke-width="2.3"/>';
+      out += '<text x="106" y="29" text-anchor="middle" fill="#38bdf8" font-size="8.5" font-weight="600">loopP &rarr;</text>';
+      out += '<text x="106" y="160" text-anchor="middle" fill="#38bdf8" font-size="8.5" font-weight="600">loopP &rarr; (w=' + pqWind.join(',') + ')</text>';
+      // Vertical loopQ edges (left & right identified)
+      out += '<line x1="34" y1="148" x2="34" y2="34" stroke="#34d399" stroke-width="2.3"/>';
+      out += '<line x1="178" y1="148" x2="178" y2="34" stroke="#34d399" stroke-width="2.3"/>';
+      out += '<text x="20" y="94" text-anchor="middle" fill="#34d399" font-size="8.5" font-weight="600">loopQ</text>';
+      out += '<text x="196" y="94" text-anchor="middle" fill="#34d399" font-size="8.5" font-weight="600">loopQ</text>';
+      [[34, 34], [178, 34], [34, 148], [178, 148]].forEach((pt) => {
+        out += '<circle cx="' + pt[0] + '" cy="' + pt[1] + '" r="4.5" fill="#fbbf24" stroke="#080d1a" stroke-width="1.2"/>';
+      });
+      out += '<text x="14" y="176" fill="#9fb0d9" font-size="8.8">&Sigma;2&#8771;S&sup1; wind=1 | S&sup1;&or;S&sup1; non-abelian | RP&sup2; tor=[' + rp2Tor.join(',') + ']</text>';
+
+      // Right half: Alur-Dill ExtraLUPlus DBM Clock-Zone Polytope (300ms CLS SLA vs 301ms witness trajectory)
+      out += '<text x="234" y="19" fill="#bae6fd" font-size="10.2" font-weight="600">Alur–Dill ExtraLU+ DBM Polytope (' + luZones + '&lt;' + kZones + ' zones)</text>';
+      // Axes x_fund (248..438 => 0..340ms) and x_sla (152..34 => 0..340ms)
+      out += '<line x1="248" y1="152" x2="442" y2="152" stroke="#64748b" stroke-width="1.2"/>';
+      out += '<line x1="248" y1="152" x2="248" y2="30" stroke="#64748b" stroke-width="1.2"/>';
+      // Compliant SLA zone polytope (0 <= x_fund <= 240ms, x_sla <= 300ms)
+      out += '<polygon points="248,152 382,152 382,48 248,48" fill="rgba(52,211,153,0.16)" stroke="#34d399" stroke-width="1.5"/>';
+      // 300ms CLS SLA deadline boundary (x_sla = 300ms => x=415, y=48)
+      out += '<line x1="248" y1="48" x2="440" y2="48" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="4,3"/>';
+      out += '<text x="342" y="43" text-anchor="middle" fill="#fbbf24" font-size="8.4" font-weight="600">CLS SLA = ' + slaMs + 'ms</text>';
+      // Diagonal synchronized clock trajectory (0,0) -> (301ms, 301ms) breaching 300ms SLA
+      out += '<polyline points="248,152 416,47 434,47" fill="none" stroke="#fb7185" stroke-width="2.4"/>';
+      out += '<circle cx="416" cy="47" r="4.5" fill="#fb7185" stroke="#080d1a" stroke-width="1.1"/>';
+      out += '<text x="394" y="64" fill="#fb7185" font-size="8.5" font-weight="600">301ms witness</text>';
+      out += '<text x="248" y="166" fill="#9fb0d9" font-size="8.3">x_fund (0..340ms) | Replay301ms=' + replayOK + '</text>';
+
+      out += '<text x="14" y="205" fill="#9fb0d9" font-size="9.1">PQC ML-DSA-65 (' + Number(rep.mldsa65_signature_bytes || 3309) + 'B)=' + Boolean(rep.mldsa65_verified_ok) + ' | SLH-DSA-128f (' + Number(rep.slhdsa128f_signature_bytes || 17088) + 'B)=' + Boolean(rep.slhdsa128f_verified_ok) + ' | Datalog Magic=' + Number(rep.datalog_magic_derived_idb_facts || 0) + '/' + Number(rep.datalog_full_derived_idb_facts || 0) + '</text>';
+      svgW7.innerHTML = out;
+    }
+
+    function drawW7SeriesRegion(xs, ys, xMin, xMax, yMin, yMax, leftPx, widthPx, color, dashed = false) {
+      if (!xs || !ys || xs.length === 0) return;
+      ctxW7.save();
+      ctxW7.strokeStyle = color;
+      ctxW7.lineWidth = 2.1;
+      if (dashed) ctxW7.setLineDash([5, 4]);
+      ctxW7.beginPath();
+      for (let i = 0; i < xs.length; i++) {
+        const px = leftPx + ((xs[i] - xMin) / Math.max(1e-9, xMax - xMin)) * widthPx;
+        const py = w7LogicalH - 28 - ((ys[i] - yMin) / Math.max(1e-9, yMax - yMin)) * (w7LogicalH - 56);
+        if (i === 0) ctxW7.moveTo(px, py); else ctxW7.lineTo(px, py);
+      }
+      ctxW7.stroke();
+      ctxW7.restore();
+    }
+
+    function renderWave7Canvas(rep) {
+      ctxW7.clearRect(0, 0, w7LogicalW, w7LogicalH);
+      ctxW7.fillStyle = '#9fb0d9';
+      ctxW7.font = '10.5px system-ui, sans-serif';
+
+      // Left pane (x: 24..164): 6D 16^6 Tensor-Train TT-ALS Basket Value Slice
+      const ttX = rep.tt6d_slice_grid_x || [0.1, 0.5, 0.9];
+      const ttMain = rep.tt6d_slice_values || [0.2, 1.1, 0.2];
+      const ttCross = rep.tt6d_cross_slice_values || [0.2, 1.0, 0.2];
+      const ttMax = Math.max(...ttMain, ...ttCross, 0.5) * 1.08;
+      drawW7SeriesRegion(ttX, ttMain, 0.0, 1.0, 0.0, ttMax, 24, 138, '#34d399');
+      if (wave7Mode.value === 'tt6d-cross-irrbb-loss') {
+        drawW7SeriesRegion(ttX, ttCross, 0.0, 1.0, 0.0, ttMax, 24, 138, '#a78bfa', true);
+      }
+
+      // Middle pane (x: 180..312): Merton Jump-Diffusion PIDE Curve vs Exact Series
+      const mStrikes = rep.merton_strikes || [85, 95, 100, 105, 115];
+      const mPIDE = rep.merton_pide_prices || [18, 10, 7, 4.5, 1.8];
+      const mExact = rep.merton_exact_prices || mPIDE;
+      const mMax = Math.max(...mPIDE, ...mExact, 5.0) * 1.08;
+      const k0 = mStrikes[0] !== undefined ? mStrikes[0] : 85;
+      const k1 = mStrikes[mStrikes.length - 1] !== undefined ? mStrikes[mStrikes.length - 1] : 115;
+      drawW7SeriesRegion(mStrikes, mExact, k0, k1, 0.0, mMax, 180, 130, '#fb7185', true);
+      drawW7SeriesRegion(mStrikes, mPIDE, k0, k1, 0.0, mMax, 180, 130, '#38bdf8');
+
+      // Right pane (x: 330..506): Basel III IRRBB 6-Shock DeltaEVE Waterfall
+      const deltaEVE = rep.irrbb_scenario_delta_eve_minor || [-12000000, 11000000, -6500000, 4200000, -3100000, 2900000];
+      const eveLoss = rep.irrbb_scenario_eve_loss_minor || [12000000, 0, 6500000, 0, 3100000, 0];
+      const shortLabels = ['P+', 'P-', 'ST', 'FL', 'S+', 'S-'];
+      const series = (wave7Mode.value === 'tt6d-cross-irrbb-loss') ? eveLoss : deltaEVE;
+      const absMax = Math.max(...series.map((v) => Math.abs(Number(v))), 1);
+      const zeroY = (wave7Mode.value === 'tt6d-cross-irrbb-loss') ? (w7LogicalH - 28) : Math.round(w7LogicalH * 0.54);
+      ctxW7.save();
+      ctxW7.strokeStyle = '#334155';
+      ctxW7.beginPath();
+      ctxW7.moveTo(328, zeroY);
+      ctxW7.lineTo(508, zeroY);
+      ctxW7.stroke();
+      series.slice(0, 6).forEach((rawVal, bi) => {
+        const val = Number(rawVal || 0);
+        const bx = 332 + bi * 29;
+        if (wave7Mode.value === 'tt6d-cross-irrbb-loss') {
+          const bh = Math.max(3, (val / absMax) * 124);
+          ctxW7.fillStyle = val > 0 ? '#fb7185' : '#38bdf8';
+          ctxW7.fillRect(bx, zeroY - bh, 20, bh);
+        } else {
+          const halfSpan = 64;
+          const bh = Math.max(3, (Math.abs(val) / absMax) * halfSpan);
+          const by = val >= 0 ? (zeroY - bh) : zeroY;
+          ctxW7.fillStyle = val < 0 ? '#fb7185' : '#34d399';
+          ctxW7.fillRect(bx, by, 20, bh);
+        }
+        ctxW7.fillStyle = '#e8eefc';
+        ctxW7.fillText(shortLabels[bi] || ('S' + bi), bx + 2, w7LogicalH - 10);
+      });
+      ctxW7.restore();
+
+      ctxW7.fillText('6D 16^6 TT-ALS Slice (emerald) | Merton PIDE (blue/rose) | IRRBB 6-Shock DeltaEVE Waterfall', 14, 17);
+      ctxW7.fillText('TT-ALS ' + Number(rep.tt6d_compression_ratio || 14563).toFixed(0) + 'x', 26, w7LogicalH - 10);
+      ctxW7.fillText('Merton K=85..115', 186, w7LogicalH - 10);
+    }
+
+    wave7Mode.addEventListener('change', () => renderWave7Canvas(curV170));
+    verifyV170BigInt(curV170);
+    renderWave7SVG(curV170);
+    renderWave7Canvas(curV170);
+
+    btnV170.addEventListener('click', async () => {
+      statusV170.textContent = 'solving Wave VII + PQC + IRRBB...';
+      try {
+        const res = await fetch('/api/lab/frontier-v170', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify({
+            run_id: 'live-ui-v170-' + Date.now(),
+            currency: 'USD',
+            portfolio_notional_minor: 5000000,
+            yukawa_kappa: 0.65
+          })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        curV170 = await res.json();
+        verifyV170BigInt(curV170);
+        renderWave7SVG(curV170);
+        renderWave7Canvas(curV170);
+        statusV170.textContent = 'certified (' + curV170.required_margin_minor_str + ' minor hold, IRRBB=' + curV170.irrbb_max_eve_loss_minor + ')';
+      } catch (err) {
+        statusV170.textContent = 'error: ' + err.message;
+      }
+    });
   </script>
 </body>
 </html>`,
@@ -1783,6 +2051,22 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
 		snap.FrontierV160.DGPositivityVerifiedOK && snap.FrontierV160.PinTAllMatchSerialFineOK,
 		snap.FrontierV160.FROSTRefreshedSignVerifiedOK && snap.FrontierV160.SPDZMACCheckVerifiedOK && snap.FrontierV160.BFVAllSIMDSlotsExactOK && snap.FrontierV160.HaloAccumulatedVerifiedOK,
 		snap.FrontierV160.TotalPillar1CapitalMinor,
+		html.EscapeString(snap.FrontierV170.SeedCashMinorStr),
+		html.EscapeString(snap.FrontierV170.PostHoldCashMinorStr),
+		html.EscapeString(snap.FrontierV170.RequiredMarginMinorStr),
+		snap.FrontierV170.MayerVietorisTorusBetti,
+		snap.FrontierV170.HomotopyPushoutTorusSuiteOK,
+		snap.FrontierV170.TimedExtraLUPlusZones,
+		snap.FrontierV170.TimedNormalizeKZones,
+		snap.FrontierV170.TimedCompliantWindowSafeOK && snap.FrontierV170.TimedWitness301MsReplayOK,
+		snap.FrontierV170.EGraphDAGBeatsTreeOK && snap.FrontierV170.DatalogMagicSetsExactParityOK,
+		snap.FrontierV170.FMM3DAccuracyUnder1e6OK && snap.FrontierV170.MertonAgreementUnder1e4OK,
+		snap.FrontierV170.TT6DCompressionRatio,
+		snap.FrontierV170.TT6DCompressedAndAccurateOK,
+		snap.FrontierV170.MLDSA65VerifiedOK && snap.FrontierV170.SLHDSA128fVerifiedOK,
+		snap.FrontierV170.IRRBBMaxEVELossMinor,
+		snap.FrontierV170.LCRRatioBps,
+		snap.FrontierV170.NSFRRatioBps,
 		string(snapJSON),
 	)
 }

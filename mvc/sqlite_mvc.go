@@ -319,6 +319,65 @@ func (m *SQLiteManager) QueryRTreeKNN(ctx context.Context, nameOrDSN, table stri
 	return hits, eng.LastRTreeScanStats(), nil
 }
 
+// PlanJoinOrderDP runs SQLite v0.14.0 Moerkotte-Neumann DPccp bitmask dynamic programming
+// over k in [1, 10] relations to compute the minimum-cost physical join tree.
+func (m *SQLiteManager) PlanJoinOrderDP(relations []sqlite.JoinRelationStats, edges []sqlite.JoinEdgeSpec) (*sqlite.JoinPlanNode, error) {
+	return sqlite.PlanJoinOrderDP(relations, edges)
+}
+
+// ExecuteVectorizedBloomHashJoin executes SQLite v0.14.0 cache-line Split-Block RuntimeBloomFilter
+// vectorized hash join between buildBatches and probeBatches.
+func (m *SQLiteManager) ExecuteVectorizedBloomHashJoin(
+	buildBatches []*sqlite.VectorizedBatch,
+	buildKeyCol int,
+	probeBatches []*sqlite.VectorizedBatch,
+	probeKeyCol int,
+	projectBuildCols []int,
+	projectProbeCols []int,
+	batchSize int,
+) ([]*sqlite.VectorizedBatch, sqlite.BloomJoinStats, error) {
+	return sqlite.ExecuteVectorizedBloomHashJoin(
+		buildBatches,
+		buildKeyCol,
+		probeBatches,
+		probeKeyCol,
+		projectBuildCols,
+		projectProbeCols,
+		batchSize,
+	)
+}
+
+// ExecuteVectorizedAsofJoin executes SQLite v0.14.0 columnar point-in-time ASOF join
+// aligning each left row on equality key with the latest right row satisfying leftTs >= rightTs.
+func (m *SQLiteManager) ExecuteVectorizedAsofJoin(
+	leftBatches, rightBatches []*sqlite.VectorizedBatch,
+	leftKeyCol, leftTsCol, rightKeyCol, rightTsCol int,
+	leftJoin bool,
+) (*sqlite.VectorizedBatch, error) {
+	return sqlite.ExecuteVectorizedAsofJoin(leftBatches, rightBatches, leftKeyCol, leftTsCol, rightKeyCol, rightTsCol, leftJoin)
+}
+
+// QueryAsofJoin executes a SQL ASOF JOIN / LEFT ASOF JOIN query directly on the managed *sqlite.Engine.
+func (m *SQLiteManager) QueryAsofJoin(ctx context.Context, nameOrDSN, sqlQuery string) (*sqlite.QueryResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return nil, err
+	}
+	return eng.Query(ctx, sqlQuery)
+}
+
+// LastBloomJoinStats returns the BloomJoinStats recorded by the most recent vectorized Bloom hash join on nameOrDSN.
+func (m *SQLiteManager) LastBloomJoinStats(nameOrDSN string) (sqlite.BloomJoinStats, error) {
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return sqlite.BloomJoinStats{}, err
+	}
+	return eng.LastBloomJoinStats(), nil
+}
+
 // RegisterRTreeGeometry registers a custom spatial geometry callback usable via `MATCH <geomName>(...)`.
 func (m *SQLiteManager) RegisterRTreeGeometry(nameOrDSN, geomName string, cb sqlite.RTreeGeometryCallback) error {
 	eng, err := m.OpenEngine(nameOrDSN)
@@ -639,6 +698,9 @@ func (m *SQLiteManager) registerRoutes() {
 			"vectorized_batch_supported":           true,
 			"window_exclude_supported":             true,
 			"row_value_seek_supported":             true,
+			"dpccp_join_optimizer_supported":       true,
+			"bloom_hash_join_supported":            true,
+			"asof_join_supported":                  true,
 		})
 	})
 
