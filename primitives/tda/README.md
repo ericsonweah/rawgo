@@ -1,3 +1,7 @@
 # `github.com/ericsonweah/rawgo/primitives/tda`
 
-Zero-dependency Topological Data Analysis (`Persistent Homology`), Vietoris-Rips simplicial filtration, $\mathbb{Z}_2$ boundary matrix reduction, Betti number curves, persistence entropy, and Takens time-delay phase-space embedding for RawGo.
+Zero-dependency Topological Data Analysis (`Persistent Homology`), Higher-Dimensional Simplicial Homology ($H_0, H_1, H_2$), Exact Bottleneck & Hungarian Wasserstein Diagram Metrics, and Bubenik Persistence Landscapes (`v0.2.0`):
+
+- **Higher-Dimensional Vietoris–Rips Filtration & $\mathbb{Z}_2$ Homology (`v0.2.0`)**: Clique filtration up to 3-simplices (tetrahedra) computing $(\beta_0, \beta_1, \beta_2)$ (`ComputePersistentHomologyUpToDim`), detecting enclosed 2D voids ($\mathbb{S}^2$ / $\mathbb{T}^2$) and runtime-verifying the topological **Euler–Poincaré Characteristic Theorem** $\sum_k (-1)^k f_k(\varepsilon) \equiv \sum_k (-1)^k \beta_k(\varepsilon)$.
+- **Exact Bottleneck Distance $d_B$ & Exact Diagram $p$-Wasserstein Distance $W_p$ (`v0.2.0`)**: Exact $(m+n) \times (m+n)$ skew-diagonal bipartite graph reduction solved via Hopcroft–Karp thresholded matching (`ExactBottleneckDistance`) and $O(N^3)$ Kuhn–Munkres Hungarian potentials (`ExactDiagramWassersteinDistance`), with Cohen-Steiner–Edelsbrunner–Harer Lipschitz stability verification (`VerifyBottleneckStability`).
+- **Bubenik Persistence Landscapes & Takens Delay Embedding**: Piecewise-linear Hilbert/Banach embeddings $\lambda_k(t)$ (`ComputePersistenceLandscape`, `LandscapeL2DistanceAndInnerProduct`), persistence Shannon entropy, and Takens time-delay phase-space reconstruction.
