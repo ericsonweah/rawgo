@@ -223,6 +223,16 @@ func TestVerifyCubicalAndCategoricalPipeline(t *testing.T) {
 	}
 }
 
+func TestVerifyUnivalenceAndJustificationPipeline(t *testing.T) {
+	rep, err := VerifyUnivalenceAndJustificationPipeline(UnivalenceJustificationRequest{ModusPonensSteps: 6})
+	if err != nil {
+		t.Fatalf("VerifyUnivalenceAndJustificationPipeline: %v", err)
+	}
+	if !rep.AllVerified || !rep.UnivalenceSuite.AllChecksPassed || !rep.JustificationSuite.AllChecksPassed || rep.UnivalenceSuite.WindingLoop3 != 3 {
+		t.Fatalf("expected all univalence + justification LP invariants verified, got %+v", rep)
+	}
+}
+
 func TestVerifyConstructivePolicyWitnessMLTTAndHeytingGalois(t *testing.T) {
 	okRep, err := VerifyConstructivePolicyWitness(18, 13)
 	if err != nil {

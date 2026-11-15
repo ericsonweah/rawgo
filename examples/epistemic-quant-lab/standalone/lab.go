@@ -820,6 +820,7 @@ func RenderLabDashboardHTML(mode string, report DeskCycleReport) string {
     <span class="badge" data-testid="lab-mode">%s</span>
     <h1>RawGo Part VI — Epistemic &amp; Regulated Quantitative Lab</h1>
     <p>Desk <code>%s</code> | State Root <code>%s</code></p>
+    <p><a href="/lab/observatory" style="color:#38bdf8;font-weight:600;text-decoration:none;">Open Interactive Visual Observatory (/lab/observatory) &rarr;</a></p>
   </header>
   <main class="grid">
     <section class="card" aria-labelledby="p1-heading">
@@ -1102,6 +1103,59 @@ func NewLabServer(listenAddr string) (*LabServer, error) {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(rep)
+	})
+
+	rt.Post("/api/lab/frontier-v130", func(w http.ResponseWriter, r *http.Request) {
+		var req FrontierV130Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ls.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ls.seq++
+			req.RunID = fmt.Sprintf("v130-api-%d", ls.seq)
+		}
+		ls.mu.Unlock()
+		rep, err := ExecuteFrontierV130Suite("standalone", ls.Ledger, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	})
+
+	rt.Get("/api/lab/observatory-snapshot", func(w http.ResponseWriter, _ *http.Request) {
+		snap, err := BuildObservatorySnapshot("standalone", ls.Ledger)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(snap)
+	})
+
+	rt.Get("/lab/observatory", func(w http.ResponseWriter, r *http.Request) {
+		snap, err := BuildObservatorySnapshot("standalone", ls.Ledger)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		comp := &ObservatoryLiveComponent{Mode: "standalone", Snapshot: snap}
+		if err := comp.Mount(r.Context(), nil); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		liveFrag, err := comp.Render(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, RenderObservatoryPageHTML("standalone", snap, liveFrag))
 	})
 
 	if err := srv.SetHTTPHandler(rt); err != nil {

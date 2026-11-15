@@ -70,6 +70,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "pdr", ModulePath: "github.com/ericsonweah/rawgo/primitives/pdr", Version: "v0.2.0"},
 		{Name: "bft", ModulePath: "github.com/ericsonweah/rawgo/primitives/bft", Version: "v0.2.0"},
 		{Name: "control", ModulePath: "github.com/ericsonweah/rawgo/primitives/control", Version: "v0.2.0"},
+		{Name: "mehrotra", ModulePath: "github.com/ericsonweah/rawgo/primitives/mehrotra", Version: "v0.3.0"},
 	}
 }
 
@@ -259,6 +260,25 @@ func (p *Pack) Attach(app *core.App) error {
 		rep, cErr := VerifyHInfinityDifferentialGameController(req)
 		if cErr != nil {
 			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": cErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	}))
+
+	app.RegisterOperation("ops.control.sos_lyapunov", func(_ context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyNonlinearSOSLyapunovGuard(SOSLyapunovGuardRequest{})
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ops/control/sos-lyapunov", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req SOSLyapunovGuardRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		rep, sErr := VerifyNonlinearSOSLyapunovGuard(req)
+		if sErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": sErr.Error()})
 			return
 		}
 		_ = rawhttp.JSON(w, http.StatusOK, rep)

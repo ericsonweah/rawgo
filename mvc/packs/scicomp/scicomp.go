@@ -65,9 +65,10 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "sim", ModulePath: "github.com/ericsonweah/rawgo/primitives/sim", Version: "v0.3.0"},
 		{Name: "symplectic", ModulePath: "github.com/ericsonweah/rawgo/primitives/symplectic", Version: "v0.2.0"},
 		{Name: "ode", ModulePath: "github.com/ericsonweah/rawgo/primitives/ode", Version: "v0.1.0"},
-		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.2.0"},
+		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.3.0"},
 		{Name: "infogeo", ModulePath: "github.com/ericsonweah/rawgo/primitives/infogeo", Version: "v0.2.0"},
 		{Name: "eikonal", ModulePath: "github.com/ericsonweah/rawgo/primitives/eikonal", Version: "v0.2.0"},
+		{Name: "fem", ModulePath: "github.com/ericsonweah/rawgo/primitives/fem", Version: "v0.2.0"},
 		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.10.0"},
 	}
 }
@@ -648,6 +649,36 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Post("/_packs/scicomp/hjb-isaacs", hjbHandler)
 	app.Router.Post("/api/scicomp/hjb-isaacs", hjbHandler)
+
+	app.RegisterOperation("scicomp.dec.hodge_mfg", func(ctx context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req DECHodgeAndMFGRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		return p.RunDECHodgeAndMeanFieldDiagnostics(ctx, req)
+	})
+
+	decMFGHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req DECHodgeAndMFGRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		res, err := p.RunDECHodgeAndMeanFieldDiagnostics(r.Context(), req)
+		if err != nil {
+			writePackCPUError(w, err)
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Post("/_packs/scicomp/dec-hodge-mfg", decMFGHandler)
+	app.Router.Post("/api/scicomp/dec-hodge-mfg", decMFGHandler)
 
 	return nil
 }

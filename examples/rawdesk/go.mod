@@ -30,10 +30,10 @@ require (
 	github.com/ericsonweah/rawgo/primitives/dotenv v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/egraph v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/event v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/gentzen v0.3.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.4.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/hash v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/jwt v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/kripke v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/kripke v0.3.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/lattice v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/observe v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0 // indirect
@@ -112,3 +112,5 @@ replace github.com/ericsonweah/rawgo/primitives/tda => ../../primitives/tda
 replace github.com/ericsonweah/rawgo/primitives/eikonal => ../../primitives/eikonal
 
 replace github.com/ericsonweah/rawgo/primitives/control => ../../primitives/control
+
+replace github.com/ericsonweah/rawgo/primitives/fem => ../../primitives/fem

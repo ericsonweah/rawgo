@@ -1,0 +1,1075 @@
+package standalone
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"html"
+	"math"
+	"math/big"
+	"strconv"
+	"strings"
+
+	"github.com/ericsonweah/rawgo/primitives/egraph"
+	"github.com/ericsonweah/rawgo/primitives/eikonal"
+	"github.com/ericsonweah/rawgo/primitives/fem"
+	"github.com/ericsonweah/rawgo/primitives/gentzen"
+	"github.com/ericsonweah/rawgo/primitives/kripke"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
+	"github.com/ericsonweah/rawgo/primitives/live"
+	"github.com/ericsonweah/rawgo/primitives/mehrotra"
+	"github.com/ericsonweah/rawgo/primitives/sde"
+	"github.com/ericsonweah/rawgo/primitives/tda"
+)
+
+// FrontierV130Request configures an end-to-end standalone <-> MVC parity run across all 5
+// RawGo v1.3.0 Frontier Wave III primitives (gentzen v0.4.0 Univalence/S1, kripke v0.3.0 Artemov LP/Gettier,
+// fem v0.2.0 Simplicial DEC Hodge, sde v0.3.0 Mean-Field Games & Rough-Path Signatures, and
+// mehrotra v0.3.0 Primal-Dual SDP & SOS Positivstellensatz -> Exact int64 Ledger Hold).
+type FrontierV130Request struct {
+	RunID                  string `json:"run_id"`
+	Currency               string `json:"currency"`
+	PortfolioNotionalMinor int64  `json:"portfolio_notional_minor"`
+}
+
+// FrontierV130Report captures bit-exact deterministic outputs across all Frontier Wave III tracks.
+type FrontierV130Report struct {
+	Mode                                 string    `json:"mode"`
+	RunID                                string    `json:"run_id"`
+	Currency                             string    `json:"currency"`
+	// Track A1: Computational Univalence (Glue / ua / SIP) & Higher Inductive Circle S^1 (gentzen v0.4.0)
+	UnivalenceGlueBoundariesOK           bool      `json:"univalence_glue_boundaries_ok"`
+	UnivalenceTransportBoolNotTrue       bool      `json:"univalence_transport_bool_not_true"`
+	UnivalenceStructureIdentitySIPOK     bool      `json:"univalence_structure_identity_sip_ok"`
+	CircleS1WindingNumbers               []int     `json:"circle_s1_winding_numbers"`
+	UnivalenceAllChecksPassed            bool      `json:"univalence_all_checks_passed"`
+	// Track A2: Artemov Logic of Proofs (LP), Logical Omniscience & Russell/Gettier Separation (kripke v0.3.0)
+	LPBlocksPrematureOmniscienceOK       bool      `json:"lp_blocks_premature_omniscience_ok"`
+	LPSynthesizedChainPolynomial         string    `json:"lp_synthesized_chain_polynomial"`
+	LPSynthesizedChainDepth              int       `json:"lp_synthesized_chain_depth"`
+	GettierStoppedClockLocalJTBHolds     bool      `json:"gettier_stopped_clock_local_jtb_holds"`
+	GettierStoppedClockFactiveKnowsFails bool      `json:"gettier_stopped_clock_factive_knows_fails"`
+	LPInternalizationAndRealizationOK    bool      `json:"lp_internalization_and_realization_ok"`
+	// Track B: Simplicial Discrete Exterior Calculus & Hodge FX Arbitrage Cohomology (fem v0.2.0)
+	DECCochainD1D0ExactZeroOK            bool      `json:"dec_cochain_d1d0_exact_zero_ok"`
+	FXBetti1                             int       `json:"fx_betti1"`
+	FXLocalTriangularCurlL2              float64   `json:"fx_local_triangular_curl_l2"`
+	FXGlobalHarmonicArbitrageL2          float64   `json:"fx_global_harmonic_arbitrage_l2"`
+	DECHodgeOrthogonalCertified          bool      `json:"dec_hodge_orthogonal_certified"`
+	// Track C: 1D Lasry-Lions Mean-Field Games & Lyons-Chen Rough-Path Signatures (sde v0.3.0)
+	MFGConvergedOK                       bool      `json:"mfg_converged_ok"`
+	MFGMassConservationMaxErr            float64   `json:"mfg_mass_conservation_max_err"`
+	MFGNashDeviationSuboptimalOK         bool      `json:"mfg_nash_deviation_suboptimal_ok"`
+	RoughPathChenAndShuffleVerifiedOK    bool      `json:"rough_path_chen_and_shuffle_verified_ok"`
+	RoughPathLevyLeadLagArea             float64   `json:"rough_path_levy_lead_lag_area"`
+	// Track D: Primal-Dual SDP, SOS Positivstellensatz & Exact int64 Ledger Hold (mehrotra v0.3.0 + ledger v0.7.0)
+	MaxCutCycleC4SDPBound                float64   `json:"maxcut_cycle_c4_sdp_bound"`
+	SOSQuarticGlobalLowerBound           float64   `json:"sos_quartic_global_lower_bound"`
+	SOSQuarticCertificateVerifiedOK      bool      `json:"sos_quartic_certificate_verified_ok"`
+	SOSNonlinearLyapunovStableOK         bool      `json:"sos_nonlinear_lyapunov_stable_ok"`
+	MotzkinNonSOSRefutedOK               bool      `json:"motzkin_non_sos_refuted_ok"`
+	HodgeSOSMarginRational               string    `json:"hodge_sos_margin_rational"`
+	RequiredMarginMinor                  int64     `json:"required_margin_minor"`
+	RequiredMarginMinorStr               string    `json:"required_margin_minor_str"`
+	SeedCashMinor                        int64     `json:"seed_cash_minor"`
+	SeedCashMinorStr                     string    `json:"seed_cash_minor_str"`
+	PostHoldCashMinor                    int64     `json:"post_hold_cash_minor"`
+	PostHoldCashMinorStr                 string    `json:"post_hold_cash_minor_str"`
+	LedgerConservationVerifiedOK         bool      `json:"ledger_conservation_verified_ok"`
+	AllTracksCertifiedOK                 bool      `json:"all_tracks_certified_ok"`
+}
+
+// ExecuteFrontierV130Suite executes all 5 Wave III standalone primitives and posts an exact
+// rational-ceiling int64 minor-unit collateral hold onto ledger.Engine with ZERO mvc imports.
+func ExecuteFrontierV130Suite(mode string, led *ledger.Engine, req FrontierV130Request) (FrontierV130Report, error) {
+	runID := strings.TrimSpace(req.RunID)
+	if runID == "" {
+		runID = "v130-run-1"
+	}
+	ccy := strings.ToUpper(strings.TrimSpace(req.Currency))
+	if ccy == "" {
+		ccy = "USD"
+	}
+	notional := req.PortfolioNotionalMinor
+	if notional <= 0 {
+		notional = 4_000_000 // $40,000.00
+	}
+
+	// 1. Track A1: Computational Univalence (Glue/ua/SIP) & Circle S^1 Winding Numbers
+	uRep, err := gentzen.VerifyUnivalenceAndS1Suite()
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+
+	// 2. Track A2: Artemov Logic of Proofs (LP), Omniscience Refutation & Russell/Gettier Countermodel
+	jRep, err := kripke.VerifyGettierAndOmniscienceSuite()
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+
+	// 3. Track B: Simplicial DEC & Orthogonal Hodge FX Arbitrage Decomposition
+	currencies := []string{"USD", "EUR", "GBP", "JPY", "CHF"}
+	coords := [][2]float64{
+		{0.0, 0.0},
+		{1.0, 0.0},
+		{0.5, 0.8660254037844386},
+		{0.0, -1.0},
+		{1.0, -1.0},
+	}
+	basePot := []float64{0.0, 0.08, -0.14, 4.98, -0.11}
+	const harmShift = 0.065
+	logRates := map[[2]int]float64{
+		{0, 1}: (basePot[1] - basePot[0]) + 0.005,
+		{1, 2}: (basePot[2] - basePot[1]) + 0.005,
+		{2, 0}: (basePot[0] - basePot[2]) + 0.005,
+		{0, 3}: (basePot[3] - basePot[0]) + 0.25*harmShift,
+		{3, 4}: (basePot[4] - basePot[3]) + 0.25*harmShift,
+		{4, 1}: (basePot[1] - basePot[4]) + 0.50*harmShift,
+	}
+	fxRep, err := fem.AnalyzeFXTopologicalArbitrage(currencies, coords, logRates, [][3]int{{0, 1, 2}})
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	d1d0Zero := fxRep.Complex.MatrixD1D0MaxAbs() == 0
+
+	// 4. Track C: 1D Lasry-Lions Mean-Field Game & Lyons-Chen Rough-Path Signatures
+	mfgRes, err := sde.SolveMeanFieldGame1D(sde.MeanFieldGame1DConfig{
+		XMin:               -1.0,
+		XMax:               1.0,
+		Nx:                 24,
+		HorizonT:           0.8,
+		Nt:                 20,
+		Sigma:              0.25,
+		Kappa:              1.0,
+		StateCostWeight:    1.2,
+		TerminalCostWeight: 2.0,
+		TargetX:            0.25,
+		CrowdAversion:      0.85,
+		Damping:            0.45,
+		Tolerance:          1e-6,
+		MaxIterations:      200,
+	})
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+
+	leg1 := [][]float64{{0.0, 0.0}, {0.35, 0.05}, {0.75, 0.32}}
+	leg2 := [][]float64{{0.75, 0.32}, {0.40, 0.68}, {0.10, 0.55}}
+	fullPath, err := sde.ConcatenatePaths(leg1, leg2)
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	sig, err := sde.ComputePathSignature(fullPath, 3)
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	_, chenOK, err := sde.VerifyChenIdentity(leg1, leg2, 3)
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	_, revOK, err := sde.VerifyTreeLikeReversalCancellation(leg1, 3)
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	_, shufOK, err := sde.VerifyShuffleProduct(fullPath, 3)
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	levyArea := 0.0
+	if len(sig.LevyArea) >= 2 && len(sig.LevyArea[0]) >= 2 {
+		levyArea = sig.LevyArea[0][1]
+	}
+
+	// 5. Track D: Primal-Dual SDP Max-Cut, SOS Positivstellensatz Quartic & Nonlinear SOS Lyapunov
+	c4Res, err := mehrotra.SolveGoemansWilliamsonMaxCutSDP(4, []mehrotra.MaxCutEdge{
+		{U: 0, V: 1, Weight: 1},
+		{U: 1, V: 2, Weight: 1},
+		{U: 2, V: 3, Weight: 1},
+		{U: 3, V: 0, Weight: 1},
+	}, 1e-9)
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	sosQuartic, err := mehrotra.MinimizeUnivariatePolynomialSOS(mehrotra.UnivariateSOSRequest{
+		Coeffs:    []float64{5.0, 2.0, -3.0, 0.0, 1.0},
+		Tolerance: 1e-9,
+	})
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	sosLyap, err := mehrotra.VerifySOSLyapunovStability2D(mehrotra.SOSLyapunovRequest2D{
+		F1:              []mehrotra.BivariateTerm{{DegX1: 1, DegX2: 0, Coeff: -1.0}, {DegX1: 0, DegX2: 2, Coeff: 1.0}},
+		F2:              []mehrotra.BivariateTerm{{DegX1: 0, DegX2: 1, Coeff: -1.0}, {DegX1: 1, DegX2: 1, Coeff: -1.0}},
+		SynthesisDegree: 2,
+		Epsilon:         0.2,
+		Tolerance:       1e-9,
+	})
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	motzkinRes, err := mehrotra.VerifyBivariateSOS(mehrotra.BivariateSOSRequest{
+		Polynomial: []mehrotra.BivariateTerm{
+			{DegX1: 4, DegX2: 2, Coeff: 1.0},
+			{DegX1: 2, DegX2: 4, Coeff: 1.0},
+			{DegX1: 2, DegX2: 2, Coeff: -3.0},
+			{DegX1: 0, DegX2: 0, Coeff: 1.0},
+		},
+		Tolerance: 1e-9,
+	})
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	motzkinRefuted := !motzkinRes.IsSOS && motzkinRes.MinEigenvalueMargin < -1e-3
+
+	// 6. Exact math/big.Rat -> int64 Minor-Unit Reserve Hold on ledger.Engine
+	sosBuffer := 0.015 / (1.0 + math.Max(0.0, sosQuartic.GlobalLowerBound))
+	effectiveRisk := 0.04 + 0.40*fxRep.GlobalHarmonicArbitrageL2 + 0.20*fxRep.LocalTriangularCurlL2 + 0.03*math.Abs(levyArea) + sosBuffer
+
+	ratMinor := new(big.Rat).Mul(big.NewRat(notional, 1), new(big.Rat).SetFloat64(effectiveRisk))
+	holdMinor, err := CeilingMinorFromBigRat(ratMinor)
+	if err != nil {
+		return FrontierV130Report{}, err
+	}
+	if holdMinor <= 0 {
+		holdMinor = 1
+	}
+
+	const seedCashMinor int64 = 10_000_000
+	cashAcct := "acct_v130_cash_" + runID
+	holdAcct := "acct_v130_hold_" + runID
+	if led.Balance(cashAcct)+led.Balance(holdAcct) == 0 {
+		if _, err := led.Mint("mint-v130-"+runID, cashAcct, seedCashMinor); err != nil {
+			return FrontierV130Report{}, err
+		}
+	}
+	if _, err := led.CommitTransaction(ledger.Transaction{
+		TxID:           "tx-v130-hold-" + runID,
+		IdempotencyKey: "idem-v130-hold-" + runID,
+		Description:    "v130-dec-hodge-sos-margin-hold",
+		Postings: []ledger.Posting{
+			{AccountID: cashAcct, Type: ledger.EntryDebit, AmountCents: holdMinor, Currency: ccy},
+			{AccountID: holdAcct, Type: ledger.EntryCredit, AmountCents: holdMinor, Currency: ccy},
+		},
+	}); err != nil {
+		return FrontierV130Report{}, err
+	}
+	postCash := led.Balance(cashAcct)
+	postHold := led.Balance(holdAcct)
+	conserved := (postCash+postHold == seedCashMinor) && (postHold == holdMinor)
+
+	windings := []int{
+		uRep.WindingRefl,
+		uRep.WindingLoop,
+		uRep.WindingSymLoop,
+		uRep.WindingLoop2,
+		uRep.WindingLoop3,
+		uRep.WindingLoopCancelSym,
+	}
+
+	allOK := uRep.AllChecksPassed &&
+		jRep.AllChecksPassed &&
+		d1d0Zero &&
+		fxRep.Betti1 == 1 &&
+		fxRep.HasGlobalTopologicalArbitrage &&
+		fxRep.Decomposition.CertifiedOrthogonal &&
+		mfgRes.Converged &&
+		mfgRes.MassConservationMaxErr < 1e-10 &&
+		mfgRes.NashSingleAgentDeviationSuboptimalOK &&
+		chenOK && revOK && shufOK &&
+		math.Abs(c4Res.SDPBound-4.0) < 1e-5 &&
+		sosQuartic.SOSCertificateVerified &&
+		sosLyap.GloballyAsymptoticallyStable &&
+		motzkinRefuted &&
+		conserved
+
+	return FrontierV130Report{
+		Mode:                                 mode,
+		RunID:                                runID,
+		Currency:                             ccy,
+		UnivalenceGlueBoundariesOK:           uRep.GlueBoundaryReductionsVerified,
+		UnivalenceTransportBoolNotTrue:       uRep.UnivalentTransportBoolTrueResult,
+		UnivalenceStructureIdentitySIPOK:     uRep.StructureIdentitySIPVerified,
+		CircleS1WindingNumbers:               windings,
+		UnivalenceAllChecksPassed:            uRep.AllChecksPassed,
+		LPBlocksPrematureOmniscienceOK:       jRep.ExplicitLPBlocksPrematureOmniscience,
+		LPSynthesizedChainPolynomial:         jRep.SynthesizedChainPolynomial,
+		LPSynthesizedChainDepth:              jRep.SynthesizedChainDepth,
+		GettierStoppedClockLocalJTBHolds:     jRep.GettierStoppedClockLocalJTBHolds,
+		GettierStoppedClockFactiveKnowsFails: jRep.GettierStoppedClockFactiveKnowsFails,
+		LPInternalizationAndRealizationOK:    jRep.InternalizationLemmaVerified && jRep.ModalRealizationPrinciplesVerified,
+		DECCochainD1D0ExactZeroOK:            d1d0Zero,
+		FXBetti1:                             fxRep.Betti1,
+		FXLocalTriangularCurlL2:              fxRep.LocalTriangularCurlL2,
+		FXGlobalHarmonicArbitrageL2:          fxRep.GlobalHarmonicArbitrageL2,
+		DECHodgeOrthogonalCertified:          fxRep.Decomposition.CertifiedOrthogonal,
+		MFGConvergedOK:                       mfgRes.Converged,
+		MFGMassConservationMaxErr:            mfgRes.MassConservationMaxErr,
+		MFGNashDeviationSuboptimalOK:         mfgRes.NashSingleAgentDeviationSuboptimalOK,
+		RoughPathChenAndShuffleVerifiedOK:    chenOK && revOK && shufOK,
+		RoughPathLevyLeadLagArea:             levyArea,
+		MaxCutCycleC4SDPBound:                c4Res.SDPBound,
+		SOSQuarticGlobalLowerBound:           sosQuartic.GlobalLowerBound,
+		SOSQuarticCertificateVerifiedOK:      sosQuartic.SOSCertificateVerified,
+		SOSNonlinearLyapunovStableOK:         sosLyap.GloballyAsymptoticallyStable,
+		MotzkinNonSOSRefutedOK:               motzkinRefuted,
+		HodgeSOSMarginRational:               ratMinor.RatString(),
+		RequiredMarginMinor:                  holdMinor,
+		RequiredMarginMinorStr:               strconv.FormatInt(holdMinor, 10),
+		SeedCashMinor:                        seedCashMinor,
+		SeedCashMinorStr:                     strconv.FormatInt(seedCashMinor, 10),
+		PostHoldCashMinor:                    postCash,
+		PostHoldCashMinorStr:                 strconv.FormatInt(postCash, 10),
+		LedgerConservationVerifiedOK:         conserved,
+		AllTracksCertifiedOK:                 allOK,
+	}, nil
+}
+
+// DiagramStepView represents one equational step in a categorical string-diagram rewrite certificate.
+type DiagramStepView struct {
+	Index    int    `json:"index"`
+	RuleName string `json:"rule_name"`
+	FromExpr string `json:"from_expr"`
+	ToExpr   string `json:"to_expr"`
+}
+
+// TDABarcodeItem represents a persistent homology interval [Birth, Death) in dimension Dim.
+type TDABarcodeItem struct {
+	Dim         int     `json:"dim"`
+	Birth       float64 `json:"birth"`
+	Death       float64 `json:"death"`
+	Persistence float64 `json:"persistence"`
+}
+
+// FXEdgeFlow captures the exact, coexact curl, and harmonic arbitrage components on a directed FX edge.
+type FXEdgeFlow struct {
+	U        int     `json:"u"`
+	V        int     `json:"v"`
+	Pair     string  `json:"pair"`
+	Omega    float64 `json:"omega"`
+	Exact    float64 `json:"exact"`
+	Coexact  float64 `json:"coexact"`
+	Harmonic float64 `json:"harmonic"`
+}
+
+// ObservatorySnapshot aggregates full geometric, homotopical, topological, and PDE arrays for
+// the Interactive Zero-Dependency Visual Observatory (/lab/observatory).
+type ObservatorySnapshot struct {
+	Mode                 string             `json:"mode"`
+	FrontierV130         FrontierV130Report `json:"frontier_v130"`
+	DiagramSteps         []DiagramStepView  `json:"diagram_steps"`
+	NormalizedDiagram    string             `json:"normalized_diagram"`
+	TDABarcodes          []TDABarcodeItem   `json:"tda_barcodes"`
+	TDALandscapeT        []float64          `json:"tda_landscape_t"`
+	TDALandscapeLambda1  []float64          `json:"tda_landscape_lambda1"`
+	FXCurrencies         []string           `json:"fx_currencies"`
+	FXCoords             [][2]float64       `json:"fx_coords"`
+	FXEdges              []FXEdgeFlow       `json:"fx_edges"`
+	HodgeEnergyExact     float64            `json:"hodge_energy_exact"`
+	HodgeEnergyCoexact   float64            `json:"hodge_energy_coexact"`
+	HodgeEnergyHarmonic  float64            `json:"hodge_energy_harmonic"`
+	IsaacsGrid           [][]float64        `json:"isaacs_grid"`
+	IsaacsTrajectory     [][2]float64       `json:"isaacs_trajectory"`
+	MFGXGrid             []float64          `json:"mfg_x_grid"`
+	MFGDensityInitial    []float64          `json:"mfg_density_initial"`
+	MFGDensityMid        []float64          `json:"mfg_density_mid"`
+	MFGDensityTerminal   []float64          `json:"mfg_density_terminal"`
+	SOSQuarticX          []float64          `json:"sos_quartic_x"`
+	SOSQuarticY          []float64          `json:"sos_quartic_y"`
+	SOSMinimizerX        float64            `json:"sos_minimizer_x"`
+	SOSGlobalLowerBound  float64            `json:"sos_global_lower_bound"`
+}
+
+// BuildObservatorySnapshot computes the deterministic multi-domain dataset backing /lab/observatory
+// and /api/lab/observatory-snapshot using ONLY standalone primitives.
+func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnapshot, error) {
+	v130Rep, err := ExecuteFrontierV130Suite(mode, led, FrontierV130Request{
+		RunID:                  "obs-" + mode,
+		Currency:               "USD",
+		PortfolioNotionalMinor: 4_000_000,
+	})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+
+	// 1. Categorical SMC / Compact-Closed / Frobenius String-Diagram Rewrite Certificate
+	const wire = "WireQ"
+	aObj := egraph.ObjWire(wire)
+	snake := egraph.DiagSeq(
+		egraph.DiagTensor(egraph.DiagId(aObj), egraph.DiagCup(wire)),
+		egraph.DiagTensor(egraph.DiagCap(wire), egraph.DiagId(aObj)),
+	)
+	frobSpecial := egraph.DiagSeq(egraph.DiagFrobComul(wire), egraph.DiagFrobMul(wire))
+	fullDiag := egraph.DiagSeq(snake, frobSpecial)
+	optExpr, _, _, cert, err := egraph.OptimizeAndProveStringDiagram(fullDiag, 16, 4000)
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	steps := make([]DiagramStepView, 0, len(cert.Steps))
+	for i, st := range cert.Steps {
+		steps = append(steps, DiagramStepView{
+			Index:    i + 1,
+			RuleName: st.RuleName,
+			FromExpr: st.FromExpr,
+			ToExpr:   st.ToExpr,
+		})
+	}
+
+	// 2. Higher-Dimensional TDA H0/H1/H2 on Perturbed 3D Octahedron + H1 Persistence Landscape
+	octaPts := [][]float64{
+		{1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0},
+		{0.0, 1.02, 0.0}, {0.0, -0.98, 0.0},
+		{0.0, 0.0, 1.04}, {0.0, 0.0, -0.96},
+	}
+	ph, err := tda.ComputePersistentHomologyUpToDim(octaPts, 2, 2.15, 1.65)
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	var barcodes []TDABarcodeItem
+	for _, iv := range ph.Intervals {
+		death := iv.Death
+		if math.IsInf(death, 1) || death > 2.15 {
+			death = 2.15
+		}
+		barcodes = append(barcodes, TDABarcodeItem{
+			Dim:         iv.Dimension,
+			Birth:       iv.Birth,
+			Death:       death,
+			Persistence: death - iv.Birth,
+		})
+	}
+	// Build a clean 2D noisy circle for H1 landscape visualization
+	ringPts := make([][]float64, 16)
+	for i := 0; i < 16; i++ {
+		ang := 2.0 * math.Pi * float64(i) / 16.0
+		r := 1.0 + 0.06*math.Cos(3*ang)
+		ringPts[i] = []float64{r * math.Cos(ang), r * math.Sin(ang)}
+	}
+	ringPH, err := tda.ComputePersistentHomologyUpToDim(ringPts, 1, 2.1, 1.2)
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	land := tda.ComputePersistenceLandscape(ringPH.Intervals, 1, 1, 32, 0.0, 2.0)
+	var lam1 []float64
+	if len(land.Layers) > 0 {
+		lam1 = land.Layers[0]
+	}
+
+	// 3. Simplicial DEC Hodge FX Arbitrage Edge Flows
+	currencies := []string{"USD", "EUR", "GBP", "JPY", "CHF"}
+	coords := [][2]float64{
+		{0.0, 0.0},
+		{1.0, 0.0},
+		{0.5, 0.8660254037844386},
+		{0.0, -1.0},
+		{1.0, -1.0},
+	}
+	basePot := []float64{0.0, 0.08, -0.14, 4.98, -0.11}
+	logRates := map[[2]int]float64{
+		{0, 1}: (basePot[1] - basePot[0]) + 0.005,
+		{1, 2}: (basePot[2] - basePot[1]) + 0.005,
+		{2, 0}: (basePot[0] - basePot[2]) + 0.005,
+		{0, 3}: (basePot[3] - basePot[0]) + 0.01625,
+		{3, 4}: (basePot[4] - basePot[3]) + 0.01625,
+		{4, 1}: (basePot[1] - basePot[4]) + 0.03250,
+	}
+	fxRep, err := fem.AnalyzeFXTopologicalArbitrage(currencies, coords, logRates, [][3]int{{0, 1, 2}})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	fxEdges := make([]FXEdgeFlow, len(fxRep.Complex.Edges))
+	for i, e := range fxRep.Complex.Edges {
+		fxEdges[i] = FXEdgeFlow{
+			U:        e[0],
+			V:        e[1],
+			Pair:     currencies[e[0]] + "/" + currencies[e[1]],
+			Omega:    fxRep.Input1Form[i],
+			Exact:    fxRep.Decomposition.Exact[i],
+			Coexact:  fxRep.Decomposition.Coexact[i],
+			Harmonic: fxRep.Decomposition.Harmonic[i],
+		}
+	}
+
+	// 4. 2D Zero-Sum Isaacs Reach-Avoid Viscosity Value Grid & Trajectory
+	const gridN = 17
+	driftX := make([][]float64, gridN)
+	driftY := make([][]float64, gridN)
+	ctrlSpd := make([][]float64, gridN)
+	distBnd := make([][]float64, gridN)
+	obs := make([][]bool, gridN)
+	mid := gridN / 2
+	for y := 0; y < gridN; y++ {
+		driftX[y] = make([]float64, gridN)
+		driftY[y] = make([]float64, gridN)
+		ctrlSpd[y] = make([]float64, gridN)
+		distBnd[y] = make([]float64, gridN)
+		obs[y] = make([]bool, gridN)
+		for x := 0; x < gridN; x++ {
+			driftX[y][x] = 0.12 * math.Sin(float64(y)/4.0)
+			driftY[y][x] = 0.10 * math.Cos(float64(x)/4.0)
+			ctrlSpd[y][x] = 1.20
+			distBnd[y][x] = 0.28
+		}
+	}
+	for y := gridN / 3; y <= (2*gridN)/3; y++ {
+		obs[y][mid] = true
+	}
+	isaacsRes, err := eikonal.SolveIsaacsReachAvoid2D(eikonal.IsaacsReachAvoidSpec{
+		Width:            gridN,
+		Height:           gridN,
+		H:                0.25,
+		ControlSpeed:     ctrlSpd,
+		DisturbanceBound: distBnd,
+		DriftX:           driftX,
+		DriftY:           driftY,
+		Obstacles:        obs,
+		TargetCells:      [][2]int{{gridN - 3, mid}},
+		GameAngles:       24,
+		Start:            [2]float64{2, float64(mid)},
+	})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	contourGrid := make([][]float64, len(isaacsRes.GameValueField))
+	for y, row := range isaacsRes.GameValueField {
+		contourGrid[y] = make([]float64, len(row))
+		for x, val := range row {
+			if math.IsInf(val, 0) || math.IsNaN(val) || val > 8.0 {
+				val = 8.0
+			}
+			contourGrid[y][x] = val
+		}
+	}
+
+	// 5. 1D Lasry-Lions Mean-Field Game Density Evolution
+	mfgRes, err := sde.SolveMeanFieldGame1D(sde.MeanFieldGame1DConfig{
+		XMin:               -1.0,
+		XMax:               1.0,
+		Nx:                 29,
+		HorizonT:           0.8,
+		Nt:                 20,
+		Sigma:              0.25,
+		Kappa:              1.0,
+		StateCostWeight:    1.2,
+		TerminalCostWeight: 2.0,
+		TargetX:            0.25,
+		CrowdAversion:      0.90,
+		Damping:            0.45,
+		Tolerance:          1e-6,
+		MaxIterations:      200,
+	})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	midIdx := len(mfgRes.DensityGrid) / 2
+	lastIdx := len(mfgRes.DensityGrid) - 1
+
+	// 6. SOS Quartic Curve Samples p(x) = 5 + 2x - 3x^2 + x^4
+	sosRes, err := mehrotra.MinimizeUnivariatePolynomialSOS(mehrotra.UnivariateSOSRequest{
+		Coeffs:    []float64{5.0, 2.0, -3.0, 0.0, 1.0},
+		Tolerance: 1e-9,
+	})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	const nPoly = 49
+	qx := make([]float64, nPoly)
+	qy := make([]float64, nPoly)
+	for i := 0; i < nPoly; i++ {
+		x := -2.2 + 4.4*float64(i)/float64(nPoly-1)
+		qx[i] = x
+		qy[i] = 5.0 + 2.0*x - 3.0*x*x + x*x*x*x
+	}
+
+	return ObservatorySnapshot{
+		Mode:                mode,
+		FrontierV130:        v130Rep,
+		DiagramSteps:        steps,
+		NormalizedDiagram:   optExpr.String(),
+		TDABarcodes:         barcodes,
+		TDALandscapeT:       land.Grid,
+		TDALandscapeLambda1: lam1,
+		FXCurrencies:        currencies,
+		FXCoords:            coords,
+		FXEdges:             fxEdges,
+		HodgeEnergyExact:    fxRep.Decomposition.EnergyExactSq,
+		HodgeEnergyCoexact:  fxRep.Decomposition.EnergyCoexactSq,
+		HodgeEnergyHarmonic: fxRep.Decomposition.EnergyHarmonicSq,
+		IsaacsGrid:          contourGrid,
+		IsaacsTrajectory:    isaacsRes.RobustTrajectory,
+		MFGXGrid:            mfgRes.GridX,
+		MFGDensityInitial:   mfgRes.DensityGrid[0],
+		MFGDensityMid:       mfgRes.DensityGrid[midIdx],
+		MFGDensityTerminal:  mfgRes.DensityGrid[lastIdx],
+		SOSQuarticX:         qx,
+		SOSQuarticY:         qy,
+		SOSMinimizerX:       sosRes.ExtractedMinimizerX,
+		SOSGlobalLowerBound: sosRes.GlobalLowerBound,
+	}, nil
+}
+
+// ObservatoryLiveComponent is a server-authoritative WCAG 2.2 AA (100/100 live.AuditComponentHTML)
+// component composing live.WorkbenchTabs, live.RenderContourSVG (Marching-Squares 2D Isaacs isolines),
+// live.RenderSankeySVG (Hodge Pythagorean energy split), and live.RenderInspectorPopoverHTML.
+type ObservatoryLiveComponent struct {
+	Mode       string              `json:"mode"`
+	ActiveStep int                 `json:"active_step"`
+	Tabs       *live.WorkbenchTabs `json:"-"`
+	Snapshot   ObservatorySnapshot `json:"-"`
+}
+
+func (c *ObservatoryLiveComponent) Name() string { return "epistemic-quant-observatory" }
+
+func (c *ObservatoryLiveComponent) ensureInitialized() error {
+	if c.Mode == "" {
+		c.Mode = "mvc"
+	}
+	if c.Snapshot.FrontierV130.RunID == "" {
+		led := ledger.NewEngine()
+		snap, err := BuildObservatorySnapshot(c.Mode, led)
+		if err != nil {
+			return err
+		}
+		c.Snapshot = snap
+	}
+	if c.Tabs == nil {
+		c.Tabs = live.NewWorkbenchTabs(live.WorkbenchTabsSpec{
+			ID:         "obs-workbench-tabs",
+			Label:      "RawGo Frontier Observatory Domains",
+			SelectedID: "isaacs-contour",
+			Tabs:       c.buildTabSpecs(),
+		})
+	} else {
+		c.Tabs.SetTabs(c.buildTabSpecs())
+	}
+	return nil
+}
+
+func (c *ObservatoryLiveComponent) buildTabSpecs() []live.WorkbenchTabSpec {
+	contourSVG := live.RenderContourSVG(live.ContourSpec{
+		ID:           "obs-isaacs-contour-svg",
+		Title:        "2D Zero-Sum Isaacs Reach-Avoid Viscosity Value Function V(x,y)",
+		Description:  "Marching-Squares isolines of robust reach-avoid game value around central obstacle penalty",
+		Width:        420,
+		Height:       220,
+		Palette:      "viridis",
+		Grid:         c.Snapshot.IsaacsGrid,
+		XMin:         -1.0,
+		XMax:         1.0,
+		YMin:         -1.0,
+		YMax:         1.0,
+		NumLevels:    6,
+		ShowGridFill: true,
+		ShowLegend:   true,
+	})
+
+	// Scale Hodge energies by 10,000 bps^2 for readable Sankey conservation ribbon units
+	eExact := math.Max(0.01, c.Snapshot.HodgeEnergyExact*10000.0)
+	eCoexact := math.Max(0.01, c.Snapshot.HodgeEnergyCoexact*10000.0)
+	eHarm := math.Max(0.01, c.Snapshot.HodgeEnergyHarmonic*10000.0)
+	sankeyHTML := live.RenderSankeySVG(live.SankeySpec{
+		ID:          "obs-hodge-sankey",
+		Title:       "Hodge-Helmholtz FX 1-Form Energy Decomposition",
+		Description: "Orthogonal star_1 inner-product split into exact potential, local triangular curl, and global harmonic cohomology",
+		Caption:     "Pythagorean DEC Hodge Energy Split (scaled 10^4)",
+		Width:       460,
+		Height:      210,
+		Palette:     "ocean",
+		Unit:        "e-4",
+		AutoLayer:   true,
+		Nodes: []live.SankeyNode{
+			{ID: "omega", Label: "Quoted FX 1-Form omega"},
+			{ID: "exact", Label: "Exact Potential d0(alpha)"},
+			{ID: "coexact", Label: "Local Triangular Curl delta2(beta)"},
+			{ID: "harmonic", Label: "Global Harmonic Cycle ker(Delta1)"},
+		},
+		Links: []live.SankeyLink{
+			{Key: "k-exact", Source: "omega", Target: "exact", Value: eExact, Label: "Consistent Fair-Value Potential"},
+			{Key: "k-coexact", Source: "omega", Target: "coexact", Value: eCoexact, Label: "3-Currency Surface Curl"},
+			{Key: "k-harm", Source: "omega", Target: "harmonic", Value: eHarm, Label: "Topological Hole Arbitrage"},
+		},
+	})
+
+	stepIdx := c.ActiveStep
+	if stepIdx < 0 || stepIdx >= len(c.Snapshot.DiagramSteps) {
+		stepIdx = 0
+	}
+	curRule := "id(WireQ)"
+	if len(c.Snapshot.DiagramSteps) > 0 {
+		curRule = fmt.Sprintf("Step %d/%d (%s): %s -> %s",
+			stepIdx+1,
+			len(c.Snapshot.DiagramSteps),
+			c.Snapshot.DiagramSteps[stepIdx].RuleName,
+			c.Snapshot.DiagramSteps[stepIdx].FromExpr,
+			c.Snapshot.DiagramSteps[stepIdx].ToExpr,
+		)
+	}
+	popoverHTML := live.RenderInspectorPopoverHTML(live.InspectorPopoverSpec{
+		ID:           "obs-proof-popover",
+		TriggerLabel: "Inspect Formal Proof Certificates",
+		Title:        "Wave III Machine-Checked Certificates",
+		Subtitle:     "Zero-axiom kernel & primal-dual KKT witnesses",
+		Mode:         "auto",
+		CloseLabel:   "Close",
+		Fields: []live.InspectorPopoverField{
+			{Label: "Univalence transp(ua(not), true)", Value: fmt.Sprintf("%t (SIP=%t)", c.Snapshot.FrontierV130.UnivalenceTransportBoolNotTrue, c.Snapshot.FrontierV130.UnivalenceStructureIdentitySIPOK)},
+			{Label: "Circle S^1 Winding [refl, loop, loop^-1, loop^3]", Value: fmt.Sprintf("%v", c.Snapshot.FrontierV130.CircleS1WindingNumbers)},
+			{Label: "Artemov LP Synthesized Proof Term", Value: c.Snapshot.FrontierV130.LPSynthesizedChainPolynomial},
+			{Label: "Gettier Stopped-Clock (Local JTB vs Factive)", Value: fmt.Sprintf("JTB=%t / Knows=%t", c.Snapshot.FrontierV130.GettierStoppedClockLocalJTBHolds, !c.Snapshot.FrontierV130.GettierStoppedClockFactiveKnowsFails)},
+			{Label: "SOS Quartic Global Minimum gamma*", Value: fmt.Sprintf("%.6f (at x*=%.4f)", c.Snapshot.SOSGlobalLowerBound, c.Snapshot.SOSMinimizerX)},
+			{Label: "Categorical Rewrite Trace", Value: curRule},
+		},
+		Actions: []live.InspectorPopoverAction{
+			{ID: "next-step", Label: "Advance Rewrite Step", Action: "StepDiagram"},
+		},
+	})
+
+	return []live.WorkbenchTabSpec{
+		{
+			ID:      "isaacs-contour",
+			Label:   "Isaacs Viscosity Contours",
+			Badge:   "PDE",
+			Content: contourSVG,
+		},
+		{
+			ID:      "hodge-sankey",
+			Label:   "DEC Hodge Energy Split",
+			Badge:   "beta1=1",
+			Content: sankeyHTML,
+		},
+		{
+			ID:      "formal-proofs",
+			Label:   "Univalence & LP Inspector",
+			Badge:   "HoTT+LP",
+			Content: live.HTML(`<div class="obs-live-proof-pane"><p>Normalized SMC/Frobenius Morphism: <code>` + html.EscapeString(c.Snapshot.NormalizedDiagram) + `</code></p>` + string(popoverHTML) + `</div>`),
+		},
+	}
+}
+
+func (c *ObservatoryLiveComponent) Mount(_ context.Context, params live.Params) error {
+	if m, ok := params["mode"].(string); ok && strings.TrimSpace(m) != "" {
+		c.Mode = strings.TrimSpace(m)
+	}
+	return c.ensureInitialized()
+}
+
+func (c *ObservatoryLiveComponent) SelectTab(_ context.Context, params live.Params) error {
+	if err := c.ensureInitialized(); err != nil {
+		return err
+	}
+	if tabID, ok := params["tab"].(string); ok && tabID != "" {
+		c.Tabs.SelectTab(tabID)
+	}
+	return nil
+}
+
+func (c *ObservatoryLiveComponent) StepDiagram(_ context.Context) error {
+	if err := c.ensureInitialized(); err != nil {
+		return err
+	}
+	if n := len(c.Snapshot.DiagramSteps); n > 0 {
+		c.ActiveStep = (c.ActiveStep + 1) % n
+	}
+	c.Tabs.SetTabs(c.buildTabSpecs())
+	return nil
+}
+
+func (c *ObservatoryLiveComponent) Render(_ context.Context) (live.HTML, error) {
+	if err := c.ensureInitialized(); err != nil {
+		return "", err
+	}
+	tabsHTML := c.Tabs.RenderWorkbenchTabsHTML("SelectTab")
+	return live.HTML(`<section class="obs-live-workbench" aria-label="Server-Driven Formal Observatory Workbench">` + string(tabsHTML) + `</section>`), nil
+}
+
+// RenderObservatoryPageHTML renders the complete server-rendered HTML5 + Zero-Dependency Vanilla ESM
+// Visual Observatory (/lab/observatory) combining server-driven primitives/live SVG fragments with
+// interactive client-side SVG/Canvas scientific & formal-methods panels.
+func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragment live.HTML) string {
+	snapJSON, _ := json.Marshal(snap)
+	return fmt.Sprintf(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RawGo Frontier Visual Observatory (%s)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080d1a;
+      --panel: #10192e;
+      --border: #23345c;
+      --text: #e8eefc;
+      --muted: #9fb0d9;
+      --accent: #38bdf8;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --live-muted: #9fb0d9;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    body { margin: 0; padding: 1.5rem 2rem 3rem; background: var(--bg); color: var(--text); line-height: 1.5; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 1rem; border-bottom: 1px solid var(--border); padding-bottom: 1rem; }
+    .badge { display: inline-block; padding: 0.2rem 0.65rem; border-radius: 999px; background: #0f3d3e; color: #99f6e4; font-size: 0.8rem; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 1.25rem; margin-top: 1.25rem; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 1.15rem 1.25rem; }
+    h1 { margin: 0.25rem 0; font-size: 1.55rem; }
+    h2 { margin: 0 0 0.6rem 0; font-size: 1.08rem; color: #bae6fd; }
+    code { color: #93c5fd; font-size: 0.88em; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: 0.6rem 0; }
+    button, select { background: #172544; color: var(--text); border: 1px solid #354d82; border-radius: 6px; padding: 0.35rem 0.7rem; cursor: pointer; font-size: 0.85rem; }
+    button:hover, select:hover { border-color: var(--accent); }
+    .viz-svg { width: 100%%; height: auto; background: #0a1122; border: 1px solid #1d2b4d; border-radius: 8px; display: block; }
+    canvas { width: 100%%; height: 230px; background: #0a1122; border: 1px solid #1d2b4d; border-radius: 8px; display: block; }
+    .stat-row { display: flex; flex-wrap: wrap; gap: 0.75rem; font-size: 0.84rem; color: var(--muted); margin-top: 0.55rem; }
+    .stat-row strong { color: var(--emerald); }
+    nav a { color: var(--accent); text-decoration: none; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <span class="badge" data-testid="observatory-mode">%s</span>
+      <h1>RawGo v1.3.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
+      <p style="margin:0;color:var(--muted);font-size:0.9rem;">Zero third-party JS/CSS dependencies | Native Go <code>primitives/live</code> SSR + Vanilla ESM SVG/Canvas &amp; <code>BigInt</code></p>
+    </div>
+    <nav aria-label="Lab Navigation">
+      <a href="/">&larr; Four-Pillar Desk Dashboard</a>
+    </nav>
+  </header>
+
+  <section class="card" style="margin-top:1.25rem;" aria-labelledby="live-wb-heading">
+    <h2 id="live-wb-heading">I. Server-Driven <code>primitives/live</code> Workbench (Marching-Squares Contours, Hodge Sankey &amp; Non-Modal Proof Popover)</h2>
+    %s
+  </section>
+
+  <main class="grid">
+    <section class="card" aria-labelledby="panel-cat-heading">
+      <h2 id="panel-cat-heading">II. Categorical String-Diagram Rewriting &amp; Univalence Circle S&sup1; Winding</h2>
+      <div class="controls">
+        <button type="button" id="btn-step-prev">Prev Step</button>
+        <button type="button" id="btn-step-next">Next Step</button>
+        <label for="step-slider" style="font-size:0.84rem;">Step:</label>
+        <input type="range" id="step-slider" min="0" max="1" value="0" aria-label="Categorical Rewrite Step">
+        <span id="step-badge" style="font-size:0.82rem;color:var(--amber);"></span>
+      </div>
+      <svg id="svg-string-univalence" class="viz-svg" viewBox="0 0 460 210" role="img" aria-labelledby="svg-cat-title">
+        <title id="svg-cat-title">Categorical String-Diagram Rewrite and Circle S1 Helix Winding</title>
+      </svg>
+      <div class="stat-row">
+        <span>Artemov LP: <code id="lp-poly">%s</code></span>
+        <span>Gettier Stopped-Clock: <strong>JTB=%t / Knows=%t</strong></span>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="panel-tda-heading">
+      <h2 id="panel-tda-heading">III. TDA H&#8320;/H&#8321;/H&#8322; Persistence Barcodes &amp; DEC Hodge FX Harmonic Cycle (&beta;&#8321; = 1)</h2>
+      <div class="controls">
+        <label for="select-topo-mode" style="font-size:0.84rem;">Layer:</label>
+        <select id="select-topo-mode">
+          <option value="hodge">FX Simplicial Complex (Exact vs Curl vs Harmonic ker &Delta;&#8321;)</option>
+          <option value="barcode">Octahedron H&#8320;/H&#8321;/H&#8322; Barcodes &amp; H&#8321; Landscape</option>
+        </select>
+      </div>
+      <svg id="svg-tda-hodge" class="viz-svg" viewBox="0 0 460 210" role="img" aria-labelledby="svg-topo-title">
+        <title id="svg-topo-title">Topological Persistence Barcodes and FX Hodge Cohomology Graph</title>
+      </svg>
+      <div class="stat-row">
+        <span>d&#8321;&compfn;d&#8320; = 0: <strong>%t</strong></span>
+        <span>Harmonic ||&gamma;||<sub>L2</sub>: <strong>%.4f</strong></span>
+        <span>Hodge Orthogonal: <strong>%t</strong></span>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="panel-mfg-heading" style="grid-column: 1 / -1;">
+      <h2 id="panel-mfg-heading">IV. Lasry–Lions Mean-Field Game Density Evolution, SOS Positivstellensatz Quartic &amp; Exact <code>BigInt</code> Ledger</h2>
+      <div class="controls">
+        <label for="select-canvas-mode" style="font-size:0.84rem;">Plot:</label>
+        <select id="select-canvas-mode">
+          <option value="mfg">1D Coupled HJB–Fokker–Planck Density m(t, x) (t = 0, T/2, T)</option>
+          <option value="sos">Non-Convex Quartic p(x) = x&#8308; - 3x&sup2; + 2x + 5 &amp; Certified SOS Global Bound &gamma;*</option>
+        </select>
+        <span style="font-size:0.84rem;margin-left:auto;">
+          Exact <code>BigInt</code> Reserve Conservation:
+          <strong id="obs-bigint-conservation" data-seed="%s" data-cash="%s" data-hold="%s">verifying...</strong>
+        </span>
+      </div>
+      <canvas id="canvas-mfg-sos" width="880" height="230" aria-label="Mean-Field Game Density and SOS Polynomial Lower Bound Canvas"></canvas>
+      <div class="stat-row">
+        <span>MFG Nash Deviation Suboptimal: <strong>%t</strong></span>
+        <span>Rough-Path Chen &amp; Shuffle: <strong>%t</strong></span>
+        <span>SOS &gamma;* = <strong>%.6f</strong></span>
+        <span>Max-Cut C&#8324; SDP = <strong>%.4f</strong></span>
+        <span>Motzkin Non-SOS Refuted: <strong>%t</strong></span>
+      </div>
+    </section>
+  </main>
+
+  <script id="observatory-snapshot-data" type="application/json">%s</script>
+  <script type="module">
+    const snap = JSON.parse(document.getElementById('observatory-snapshot-data').textContent);
+
+    // 1. Exact Browser BigInt Minor-Unit Ledger Conservation Check (0 IEEE-754 float money)
+    const consEl = document.getElementById('obs-bigint-conservation');
+    const seedMinor = BigInt(consEl.dataset.seed);
+    const cashMinor = BigInt(consEl.dataset.cash);
+    const holdMinor = BigInt(consEl.dataset.hold);
+    consEl.textContent = (cashMinor + holdMinor === seedMinor)
+      ? 'EXACT (' + cashMinor.toString() + 'n + ' + holdMinor.toString() + 'n === ' + seedMinor.toString() + 'n)'
+      : 'CONSERVATION BREACH';
+
+    // 2. Panel II: Categorical String Diagram Rewrite Stepper + Circle S^1 Winding Visualizer
+    const svgCat = document.getElementById('svg-string-univalence');
+    const slider = document.getElementById('step-slider');
+    const badge = document.getElementById('step-badge');
+    const steps = snap.diagram_steps || [];
+    slider.max = String(Math.max(0, steps.length - 1));
+    let curStep = 0;
+
+    function renderCatSVG() {
+      const st = steps[curStep] || { index: 1, rule_name: 'canonical', from_expr: 'snake;frob', to_expr: snap.normalized_diagram };
+      slider.value = String(curStep);
+      badge.textContent = 'Step ' + st.index + '/' + Math.max(1, steps.length) + ' [' + st.rule_name + ']';
+      const windings = snap.frontier_v130.circle_s1_winding_numbers || [0, 1, -1, 2, 3, 0];
+      const wVal = windings[curStep %% windings.length];
+      let helixPath = '';
+      for (let k = 0; k <= 48; k++) {
+        const t = k / 48;
+        const ang = 2 * Math.PI * (wVal === 0 ? 1 : Math.abs(wVal)) * t;
+        const x = 355 + 42 * Math.cos(ang);
+        const y = 155 - 95 * t;
+        helixPath += (k === 0 ? 'M' : 'L') + x.toFixed(1) + ',' + y.toFixed(1) + ' ';
+      }
+      svgCat.innerHTML =
+        '<title id="svg-cat-title">Categorical String-Diagram Rewrite and Circle S1 Helix Winding</title>' +
+        '<rect x="14" y="18" width="250" height="76" rx="8" fill="#13203d" stroke="#38bdf8" stroke-width="1.2"/>' +
+        '<text x="24" y="38" fill="#9fb0d9" font-size="11">Rewrite Rule: ' + st.rule_name + '</text>' +
+        '<text x="24" y="58" fill="#e8eefc" font-size="11" font-family="monospace">from: ' + st.from_expr.slice(0, 32) + '</text>' +
+        '<text x="24" y="78" fill="#34d399" font-size="11" font-family="monospace">to  : ' + st.to_expr.slice(0, 32) + '</text>' +
+        '<line x1="28" y1="145" x2="96" y2="145" stroke="#38bdf8" stroke-width="2.5"/>' +
+        '<path d="M 96 145 C 128 95, 148 195, 180 145" fill="none" stroke="#fbbf24" stroke-width="2.5"/>' +
+        '<line x1="180" y1="145" x2="252" y2="145" stroke="#34d399" stroke-width="2.5"/>' +
+        '<text x="30" y="182" fill="#9fb0d9" font-size="11">Canonical Normal Form: ' + snap.normalized_diagram + '</text>' +
+        '<ellipse cx="355" cy="172" rx="42" ry="14" fill="none" stroke="#93c5fd" stroke-width="1.8"/>' +
+        '<path d="' + helixPath + '" fill="none" stroke="#fb7185" stroke-width="2"/>' +
+        '<text x="296" y="30" fill="#bae6fd" font-size="11">S1 -> Helix Winding: ' + wVal + '</text>';
+    }
+    document.getElementById('btn-step-prev').addEventListener('click', () => { curStep = Math.max(0, curStep - 1); renderCatSVG(); });
+    document.getElementById('btn-step-next').addEventListener('click', () => { curStep = Math.min(Math.max(0, steps.length - 1), curStep + 1); renderCatSVG(); });
+    slider.addEventListener('input', () => { curStep = Number(slider.value) || 0; renderCatSVG(); });
+    renderCatSVG();
+
+    // 3. Panel III: DEC Hodge FX Arbitrage Simplicial Complex & TDA H0/H1/H2 Persistence Barcodes
+    const svgTopo = document.getElementById('svg-tda-hodge');
+    const topoSelect = document.getElementById('select-topo-mode');
+    function renderTopoSVG() {
+      if (topoSelect.value === 'barcode') {
+        const bars = snap.tda_barcodes || [];
+        const colors = ['#38bdf8', '#fbbf24', '#fb7185'];
+        let out = '<title id="svg-topo-title">Octahedron H0 H1 H2 Persistence Barcodes</title>';
+        bars.slice(0, 10).forEach((b, idx) => {
+          const y = 22 + idx * 17;
+          const x0 = 55 + (b.birth / 2.2) * 370;
+          const x1 = Math.max(x0 + 3, 55 + (b.death / 2.2) * 370);
+          out += '<text x="14" y="' + (y + 4) + '" fill="#9fb0d9" font-size="10">H' + b.dim + '</text>';
+          out += '<line x1="' + x0.toFixed(1) + '" y1="' + y + '" x2="' + x1.toFixed(1) + '" y2="' + y + '" stroke="' + colors[b.dim %% 3] + '" stroke-width="5" stroke-linecap="round"/>';
+        });
+        svgTopo.innerHTML = out;
+        return;
+      }
+      const coords = snap.fx_coords || [];
+      const ccy = snap.fx_currencies || [];
+      const edges = snap.fx_edges || [];
+      const mapPt = (pt) => [115 + pt[0] * 170, 96 - pt[1] * 68];
+      let out = '<title id="svg-topo-title">FX Simplicial Complex and Harmonic Arbitrage</title>';
+      if (coords.length >= 3) {
+        const p0 = mapPt(coords[0]), p1 = mapPt(coords[1]), p2 = mapPt(coords[2]);
+        out += '<polygon points="' + p0.join(',') + ' ' + p1.join(',') + ' ' + p2.join(',') + '" fill="rgba(56,189,248,0.13)" stroke="none"/>';
+      }
+      edges.forEach((e) => {
+        const a = mapPt(coords[e.u]), b = mapPt(coords[e.v]);
+        const isHarm = Math.abs(e.harmonic) > 0.004;
+        const col = isHarm ? '#fb7185' : '#34d399';
+        out += '<line x1="' + a[0].toFixed(1) + '" y1="' + a[1].toFixed(1) + '" x2="' + b[0].toFixed(1) + '" y2="' + b[1].toFixed(1) + '" stroke="' + col + '" stroke-width="' + (isHarm ? '3.2' : '2') + '"/>';
+      });
+      coords.forEach((pt, i) => {
+        const p = mapPt(pt);
+        out += '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="15" fill="#13203d" stroke="#bae6fd" stroke-width="1.5"/>';
+        out += '<text x="' + p[0].toFixed(1) + '" y="' + (p[1] + 4).toFixed(1) + '" text-anchor="middle" fill="#e8eefc" font-size="10" font-weight="600">' + ccy[i] + '</text>';
+      });
+      out += '<text x="315" y="48" fill="#fb7185" font-size="11">Rose = Harmonic ker(Delta1)</text>';
+      out += '<text x="315" y="68" fill="#34d399" font-size="11">Teal = Liquid Triangle</text>';
+      out += '<text x="315" y="92" fill="#9fb0d9" font-size="11">Unquoted Hole: Betti_1 = 1</text>';
+      svgTopo.innerHTML = out;
+    }
+    topoSelect.addEventListener('change', renderTopoSVG);
+    renderTopoSVG();
+
+    // 4. Panel IV: Canvas 2D — Lasry-Lions Mean-Field Game Density & SOS Quartic Lower Bound
+    const canvas = document.getElementById('canvas-mfg-sos');
+    const ctx = canvas.getContext('2d');
+    const canvasMode = document.getElementById('select-canvas-mode');
+
+    function drawSeries(xs, ys, xMin, xMax, yMin, yMax, color, dashed = false) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.3;
+      if (dashed) ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      for (let i = 0; i < xs.length; i++) {
+        const px = 48 + ((xs[i] - xMin) / (xMax - xMin)) * (canvas.width - 76);
+        const py = canvas.height - 28 - ((ys[i] - yMin) / (yMax - yMin)) * (canvas.height - 52);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function renderCanvas() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#9fb0d9';
+      ctx.font = '12px system-ui, sans-serif';
+      if (canvasMode.value === 'sos') {
+        const xs = snap.sos_quartic_x || [];
+        const ys = snap.sos_quartic_y || [];
+        const yMax = Math.max(...ys, 10);
+        const yMin = -0.5;
+        drawSeries(xs, ys, -2.2, 2.2, yMin, yMax, '#38bdf8');
+        drawSeries([-2.2, 2.2], [snap.sos_global_lower_bound, snap.sos_global_lower_bound], -2.2, 2.2, yMin, yMax, '#34d399', true);
+        ctx.fillText('p(x) = x^4 - 3x^2 + 2x + 5 (blue) | Certified SOS Global Lower Bound gamma* = ' + snap.sos_global_lower_bound.toFixed(6) + ' (emerald dashed)', 52, 20);
+        return;
+      }
+      const xg = snap.mfg_x_grid || [];
+      const m0 = snap.mfg_density_initial || [];
+      const mm = snap.mfg_density_mid || [];
+      const mT = snap.mfg_density_terminal || [];
+      const yMax = Math.max(...m0, ...mm, ...mT, 1.2) * 1.08;
+      drawSeries(xg, m0, -1.0, 1.0, 0, yMax, '#93c5fd', true);
+      drawSeries(xg, mm, -1.0, 1.0, 0, yMax, '#fbbf24');
+      drawSeries(xg, mT, -1.0, 1.0, 0, yMax, '#34d399');
+      ctx.fillText('Lasry-Lions 1D MFG Density: m(0,x) dashed blue -> m(T/2,x) amber -> m(T,x) emerald (target x*=0.25 with crowd aversion)', 52, 20);
+    }
+    canvasMode.addEventListener('change', renderCanvas);
+    renderCanvas();
+  </script>
+</body>
+</html>`,
+		html.EscapeString(mode),
+		html.EscapeString(mode),
+		string(liveFragment),
+		html.EscapeString(snap.FrontierV130.LPSynthesizedChainPolynomial),
+		snap.FrontierV130.GettierStoppedClockLocalJTBHolds,
+		!snap.FrontierV130.GettierStoppedClockFactiveKnowsFails,
+		snap.FrontierV130.DECCochainD1D0ExactZeroOK,
+		snap.FrontierV130.FXGlobalHarmonicArbitrageL2,
+		snap.FrontierV130.DECHodgeOrthogonalCertified,
+		html.EscapeString(snap.FrontierV130.SeedCashMinorStr),
+		html.EscapeString(snap.FrontierV130.PostHoldCashMinorStr),
+		html.EscapeString(snap.FrontierV130.RequiredMarginMinorStr),
+		snap.FrontierV130.MFGNashDeviationSuboptimalOK,
+		snap.FrontierV130.RoughPathChenAndShuffleVerifiedOK,
+		snap.FrontierV130.SOSQuarticGlobalLowerBound,
+		snap.FrontierV130.MaxCutCycleC4SDPBound,
+		snap.FrontierV130.MotzkinNonSOSRefutedOK,
+		string(snapJSON),
+	)
+}

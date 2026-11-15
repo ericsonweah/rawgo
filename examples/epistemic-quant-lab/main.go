@@ -115,6 +115,12 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 		"epistemic-quant-watch",
 		func() live.Component { return &EpistemicQuantLiveComponent{} },
 	)
+	app.RegisterLiveComponentRoute(
+		"/lab/live-observatory",
+		"lab.live.observatory",
+		"epistemic-quant-observatory",
+		func() live.Component { return &standalone.ObservatoryLiveComponent{Mode: "mvc"} },
+	)
 
 	srvCfg := unified.DefaultServerConfig()
 	srvCfg.Addr = listenAddr
@@ -266,6 +272,59 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 		_ = json.NewEncoder(w).Encode(rep)
 	}))
 
+	app.Router.Post("/api/lab/frontier-v130", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req standalone.FrontierV130Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ms.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ms.seq++
+			req.RunID = fmt.Sprintf("mvc-v130-%d", ms.seq)
+		}
+		ms.mu.Unlock()
+		rep, err := standalone.ExecuteFrontierV130Suite("mvc", app.Ledger.Engine, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}))
+
+	app.Router.Get("/api/lab/observatory-snapshot", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		snap, err := standalone.BuildObservatorySnapshot("mvc", app.Ledger.Engine)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(snap)
+	}))
+
+	app.Router.Get("/lab/observatory", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		snap, err := standalone.BuildObservatorySnapshot("mvc", app.Ledger.Engine)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		comp := &standalone.ObservatoryLiveComponent{Mode: "mvc", Snapshot: snap}
+		if err := comp.Mount(r.Context(), nil); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		liveFrag, err := comp.Render(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, standalone.RenderObservatoryPageHTML("mvc", snap, liveFrag))
+	}))
+
 	if err := srv.SetHTTPHandler(app); err != nil {
 		return nil, err
 	}
@@ -382,6 +441,20 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("standalone <-> mvc v1.1.0 frontier parity diverged")
 	}
 
+	v130Stand, err := standalone.ExecuteFrontierV130Suite("standalone", standSrv.Ledger, standalone.FrontierV130Request{RunID: "demo-v130"})
+	if err != nil {
+		return err
+	}
+	v130MVC, err := standalone.ExecuteFrontierV130Suite("mvc", mvcSrv.App.Ledger.Engine, standalone.FrontierV130Request{RunID: "demo-v130"})
+	if err != nil {
+		return err
+	}
+	if !v130Stand.AllTracksCertifiedOK || !v130MVC.AllTracksCertifiedOK ||
+		v130Stand.RequiredMarginMinor != v130MVC.RequiredMarginMinor ||
+		v130Stand.LPSynthesizedChainPolynomial != v130MVC.LPSynthesizedChainPolynomial {
+		return errors.New("standalone <-> mvc v1.3.0 frontier parity diverged")
+	}
+
 	fmt.Fprintf(out, "Epistemic & Regulated Quantitative Lab Demo: PASS\n")
 	fmt.Fprintf(out, "  Pillar 1 (AGM-8 / Rung-3 / CEGAR) : AGM=%t | Rung3=%.0f bps | CEGARBlock=%t\n",
 		standRep.AGM8PostulatesVerified, standRep.Rung3CounterfactualLossBps, standRep.CEGARViolatingBlocked)
@@ -396,6 +469,9 @@ func runDemo(ctx context.Context, out io.Writer) error {
 	fmt.Fprintf(out, "  Frontier v1.1.0 (Cubical/TDA/HJI) : FunExt=%d | SMC=%s (%d steps) | TDA-H2=%d Hold=%d | H_inf gamma*=%.4f\n",
 		v110Stand.CubicalFunExtEvalNat, v110Stand.CategoricalNormalizedExpr, v110Stand.CategoricalProofSteps,
 		v110Stand.TDAOctahedronH2Betti2, v110Stand.TDATopologicalHoldMinor, v110Stand.HInfinityBoundedRealGammaStar)
+	fmt.Fprintf(out, "  Frontier v1.3.0 (HoTT/LP/DEC/SOS) : S1=%v | LP=%s | DEC beta1=%d | SOS gamma*=%.4f | Hold=%d minor\n",
+		v130Stand.CircleS1WindingNumbers, v130Stand.LPSynthesizedChainPolynomial, v130Stand.FXBetti1,
+		v130Stand.SOSQuarticGlobalLowerBound, v130Stand.RequiredMarginMinor)
 	fmt.Fprintf(out, "  Standalone <-> MVC Exact Parity   : BIT-EXACT VERIFIED\n")
 	return nil
 }

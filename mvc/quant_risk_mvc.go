@@ -7,6 +7,7 @@ import (
 
 	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
 	"github.com/ericsonweah/rawgo/primitives/copula"
+	"github.com/ericsonweah/rawgo/primitives/fem"
 	"github.com/ericsonweah/rawgo/primitives/mehrotra"
 	"github.com/ericsonweah/rawgo/primitives/ot"
 	"github.com/ericsonweah/rawgo/primitives/sde"
@@ -24,6 +25,7 @@ type QuantRiskManager struct {
 	acExecutions     atomic.Uint64
 	barycenterHolds  atomic.Uint64
 	topologicalHolds atomic.Uint64
+	hodgeSOSHolds    atomic.Uint64
 }
 
 func (m *QuantRiskManager) EvaluateMarginAndPostHold(req commercepack.QuantMarginHoldRequest) (commercepack.QuantMarginHoldResult, error) {
@@ -54,6 +56,14 @@ func (m *QuantRiskManager) EvaluateTopologicalRegimeHold(req commercepack.Topolo
 	res, err := commercepack.EvaluateTopologicalCrashRegimeMarginHold(m.app.Ledger.Engine, req)
 	if err == nil {
 		m.topologicalHolds.Add(1)
+	}
+	return res, err
+}
+
+func (m *QuantRiskManager) EvaluateHodgeSOSMarginHold(req commercepack.HodgeSOSMarginRequest) (commercepack.HodgeSOSMarginResult, error) {
+	res, err := commercepack.EvaluateHodgeArbitrageAndSOSMarginHold(m.app.Ledger.Engine, req)
+	if err == nil {
+		m.hodgeSOSHolds.Add(1)
 	}
 	return res, err
 }
@@ -122,6 +132,21 @@ func (a *App) configureQuantRiskIntegration() error {
 		_ = json.NewEncoder(w).Encode(res)
 	}))
 
+	a.Router.Post("/api/quant-risk/hodge-sos-margin-hold", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req commercepack.HodgeSOSMarginRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		res, err := mgr.EvaluateHodgeSOSMarginHold(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
 	a.Router.Get("/_rawgo/quant-risk/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hRes, hErr := sde.PriceHestonCOS(sde.HestonParams{
 			Spot: 100, Strike: 100, Rate: 0.03, Maturity: 1.0,
@@ -145,18 +170,29 @@ func (a *App) configureQuantRiskIntegration() error {
 			2.1,
 			1.6,
 		)
+		fxRep, fxErr := fem.AnalyzeFXTopologicalArbitrage(
+			[]string{"USD", "EUR", "JPY", "CHF"},
+			nil,
+			map[[2]int]float64{{0, 1}: 0.02, {1, 2}: 0.02, {2, 3}: 0.02, {3, 0}: 0.02},
+			nil,
+		)
+		sosCheck, sosErr := mehrotra.MinimizeUnivariatePolynomialSOS(mehrotra.UnivariateSOSRequest{
+			Coeffs: []float64{5.0, 2.0, -3.0, 0.0, 1.0},
+		})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"subsystem":                              "quant_risk_dro_barycenter_tda_evt_copula_ledger_bridge",
+			"subsystem":                              "quant_risk_dro_barycenter_tda_hodge_sos_evt_copula_ledger_bridge",
 			"margin_holds_posted":                    mgr.marginHolds.Load(),
 			"almgren_chriss_executions":              mgr.acExecutions.Load(),
 			"regime_barycenter_holds":                mgr.barycenterHolds.Load(),
 			"topological_regime_holds":               mgr.topologicalHolds.Load(),
+			"hodge_sos_holds":                        mgr.hodgeSOSHolds.Load(),
 			"heston_cos_self_test_ok":                hErr == nil && hRes.CallPrice > 5.0 && hRes.PutCallParityError < 1e-10,
 			"markowitz_qp_self_test_ok":              mErr == nil && mRes.SolverCertificate.StrongDualityZeroGapVerified,
 			"student_t_tail_self_test_ok":            cErr == nil && lam > 0.30,
 			"wasserstein_barycenter_self_test_ok":    bErr == nil && bRes.UnderflowFreeVerified && kErr == nil && kRes.ZeroDualityGapVerified,
 			"topological_h2_bottleneck_self_test_ok": tdaErr == nil && octaPH.EulerPoincareVerified && octaPH.BettiAtProbeScale[2] == 1,
+			"hodge_sos_arbitrage_self_test_ok":       fxErr == nil && fxRep.Betti1 == 1 && fxRep.HasGlobalTopologicalArbitrage && sosErr == nil && sosCheck.SOSCertificateVerified,
 		})
 	}))
 	return nil

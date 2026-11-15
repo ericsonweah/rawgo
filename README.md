@@ -6,6 +6,7 @@
 
 ## Durable Engineering Records, Handoff Guides & Documentation
 
+- **[Official 7-Volume RawGo Production Manual (`docs/manual/INDEX.md`)](docs/manual/INDEX.md)** — Complete 7-volume engineering reference covering [Part I: Foundations & Zero-Dependency Architecture](docs/manual/PART_I_FOUNDATIONS_AND_ZERO_DEPENDENCY_ARCHITECTURE.md), [Part II: Core Web, Isomorphic Views & Live UI](docs/manual/PART_II_CORE_WEB_ISOMORPHIC_VIEWS_AND_LIVE_UI.md), [Part III: Persistence, Pure-Go SQLite & Distributed Data](docs/manual/PART_III_PERSISTENCE_PURE_GO_SQLITE_AND_DISTRIBUTED_DATA.md), [Part IV: Enterprise Auth, Cryptography & Zero-Trust](docs/manual/PART_IV_ENTERPRISE_AUTH_CRYPTOGRAPHY_AND_ZERO_TRUST.md), [Part V: Multiprotocol Networking, Consensus & Cloud Ops](docs/manual/PART_V_MULTIPROTOCOL_NETWORKING_CONSENSUS_AND_CLOUD_OPS.md), and [Part VI: Philosophical, Quantitative & SciComp Frontiers](docs/manual/PART_VI_PHILOSOPHICAL_QUANTITATIVE_AND_SCICOMP_FRONTIERS.md).
 - **[Engineering Progress Record & Capability Ledger](docs/PROGRESS_RECORD.md)** — Canonical record of architecture decisions, module inventory (**769 Go modules** + **2 ESM packages**), Go-strengths `v0.2.0` Waves 1–3 (`observe`, `raft`, `stream`, `gossip`, `actor`, `tsdb`, `lsm`, `discovery`, `servicemesh`, `crdt`), pure-Go `sqlite` `v0.4.0` (`WITHOUT ROWID`, JSON TVFs, 2D/ND `R-Tree`), BEFORE vs. AFTER & durable WAL / network transport benchmarks, verification evidence, limitations, and continuation state.
 - **[Go-Strengths Engineering Handoff Guide (Archived Nov 5 Cover Sheet)](docs/GO_STRENGTHS_HANDOFF_GUIDE.md)** — Verbatim archived `README.md` cover sheet from the 5 November 2026 Go-Strengths handoff (`SHA256SUMS.txt` SHA-256 `6b8bdd3b7029dcc780e3c326d94ae40072ddab73a8982f40c551ad2ab4b7ab58`).
 - **[Architecture & Module Boundaries](docs/ARCHITECTURE.md)** — Specification of standalone primitive independence, native Go contracts, distributed/durability & liveness/readiness semantics, `mvc`/`mvc/core` composition, and cross-tag AST boundary enforcement.
@@ -61,7 +62,11 @@ RawGo/
 │   ├── deploy/           # v0.2.0: 9 rawx.profile/v1 ecosystems, Ed25519 artifacts, symlink cutover/rollback & OCI/Firecracker specs
 │   ├── vault/            # v0.2.0: Durable AES-256-GCM / HKDF-SHA256 KMS, Shamir quorum, scoped tokens & RAM zeroization
 │   ├── live/             # Heliosphere v1.2 server-driven Live Components, Sankey/Contour/Sparkline SVG & WCAG 2.2 AA UI
-│   ├── gentzen/          # v0.3.0: Martin-Lof MLTT + CCHM De Morgan Cubical Type Theory (PathP/Path, computational funext, strict sym^2=id, singleton i/\j & Kan compPath)
+│   ├── gentzen/          # v0.4.0: Martin-Lof MLTT + CCHM De Morgan Cubical Type Theory + Computational Univalence (Glue, ua, SIP) & Higher Inductive Circle S^1 (π_1(S^1) ≅ Z)
+│   ├── kripke/           # v0.3.0: Deontic KD / Epistemic S5 PAL + Artemov Justification Logic (LP proof polynomials, logical-omniscience refutation & Gettier/Russell stopped-clock separation)
+│   ├── fem/              # v0.2.0: 2D P1 Galerkin FEM + Simplicial Discrete Exterior Calculus (DEC d_1∘d_0=0, Hodge stars, orthogonal Hodge-Helmholtz decomposition & FX harmonic arbitrage cohomology)
+│   ├── sde/              # v0.3.0: Heston COS / American LSM + 1D Lasry-Lions coupled HJB-FPK Mean-Field Games (MFG) & Lyons-Chen truncated Rough-Path Signatures (Chen identity & shuffle algebra)
+│   ├── mehrotra/         # v0.3.0: Wasserstein DRO / Almgren-Chriss + Primal-Dual Semidefinite Programming (SDP, Max-Cut) & Sum-of-Squares (SOS) Positivstellensatz polynomial / nonlinear Lyapunov certificates
 │   ├── egraph/           # v0.2.0: Equality saturation + Typed SMC, Compact-Closed (Zorro Yank/Snake) & Special Commutative Frobenius string diagrams with verified proofs
 │   ├── tda/              # v0.2.0: Vietoris-Rips H_0..H_2 3-simplex homology, exact Hopcroft-Karp Bottleneck d_B, Hungarian W_p & Bubenik Persistence Landscapes
 │   ├── eikonal/          # v0.2.0: Fast-sweeping Eikonal + Crandall-Lions viscosity 2D Hamilton-Jacobi-Bellman (HJB) & zero-sum Hamilton-Jacobi-Isaacs (HJI) Reach-Avoid PDEs
@@ -76,7 +81,7 @@ RawGo/
 ├── frontend/             # @rawgo/frontend v1.9.0 (zero-dependency ESM subsystems) & @rawgo/reactive v2.2.0 (0 npm deps)
 ├── mvc/                  # Integrated 300-primitive MVC (v1.3.0 / v0.11.0), lean 20-primitive mvc/core, 7 mvc/packs/* & CLI (mvc/cmd/rawgo)
 └── examples/             # 471 standalone showcases & full-stack reference applications
-    ├── epistemic-quant-lab/ # Dual-mode Part VI + v1.0.0 + v1.1.0 flagship (standalone 0-MVC + MVC over unified TCP/UDP/HTTP: CCHM Cubical/MLTT, SMC/Frobenius e-graphs, AGM-8/Rung-3/CEGAR, TDA H_2/Bottleneck & Wasserstein DRO/Barycenters -> int64 ledger, HJB/Isaacs PDEs, H_inf GARE, Girard ILL MPST, HotStuff/PDR & NUTS/Lyapunov)
+    ├── epistemic-quant-lab/ # Dual-mode Part VI + Waves I–III flagship & /lab/observatory Zero-Dependency Visual Observatory (standalone 0-MVC + MVC over unified TCP/UDP/HTTP: Univalence/S^1, Artemov LP/Gettier, DEC Hodge FX cohomology, MFG/Rough-Path signatures, SDP/SOS -> exact BigInt ledger, Cubical/SMC, TDA H_2, HJB/Isaacs & Girard ILL MPST)
     ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury (SA-CCR & BA-CVA capital, camt.052 liquidity sweeps, UMR SIMM custodian IM, camt.056/029 recalls, FAPI 2.0 OpenID4VCI/RFC 8693/CAEP/SD-JWT/mso_mdoc/Step-Up, camt.053/054, colr.003/004, BCBS 248 & SQLite v0.11.0)
     ├── observe-showcase/ # Standalone observe v0.2.0 HTTP service (/livez, /readyz, SetDraining, bounded metrics, P50/P95/P99 & redacting ring)
     ├── raft-showcase/    # Standalone 3-node durable Raft cluster over real "RFT1" TCP sockets with HMAC-SHA256, WAL crash recovery & fencing locks
@@ -148,7 +153,8 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo saga-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo proof-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo homotopy-inspect --self-test
-cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.1.0 --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo univalence-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.3.0 --self-test
 ```
 
 ### 2. Supplemental Verification (`-race` Requires Host CGo; Frontend JS Runtime Tests Use `node`)

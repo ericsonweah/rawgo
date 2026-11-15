@@ -69,8 +69,9 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
 		{Name: "payment", ModulePath: "github.com/ericsonweah/rawgo/primitives/payment", Version: "v0.1.0"},
 		{Name: "ledger", ModulePath: "github.com/ericsonweah/rawgo/primitives/ledger", Version: "v0.8.0"},
-		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.2.0"},
-		{Name: "mehrotra", ModulePath: "github.com/ericsonweah/rawgo/primitives/mehrotra", Version: "v0.2.0"},
+		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.3.0"},
+		{Name: "mehrotra", ModulePath: "github.com/ericsonweah/rawgo/primitives/mehrotra", Version: "v0.3.0"},
+		{Name: "fem", ModulePath: "github.com/ericsonweah/rawgo/primitives/fem", Version: "v0.2.0"},
 		{Name: "evt", ModulePath: "github.com/ericsonweah/rawgo/primitives/evt", Version: "v0.2.0"},
 		{Name: "copula", ModulePath: "github.com/ericsonweah/rawgo/primitives/copula", Version: "v0.2.0"},
 		{Name: "ot", ModulePath: "github.com/ericsonweah/rawgo/primitives/ot", Version: "v0.2.0"},
@@ -320,6 +321,20 @@ func (p *Pack) Attach(app *core.App) error {
 			return
 		}
 		res, qErr := EvaluateTopologicalCrashRegimeMarginHold(p.Ledger, req)
+		if qErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": qErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	}))
+
+	app.Router.Handle(http.MethodPost, "/_packs/commerce/quant/hodge-sos-margin-hold", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req HodgeSOSMarginRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		res, qErr := EvaluateHodgeArbitrageAndSOSMarginHold(p.Ledger, req)
 		if qErr != nil {
 			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": qErr.Error()})
 			return

@@ -171,6 +171,19 @@ func TestSciCompPackNUTSAdjointLyapunovGPAndCPUBudget(t *testing.T) {
 		t.Fatalf("unexpected InfoGeo response: status=%d out=%+v", igResp.StatusCode, igOut)
 	}
 
+	// 4c. Simplicial DEC Hodge-Helmholtz cohomology + 1D Lasry-Lions MFG + Lyons-Chen Signatures
+	decBody, _ := json.Marshal(scicomp.DECHodgeAndMFGRequest{AnnulusRadial: 3, AnnulusAngular: 10, MFGGridNx: 24, MFGStepsNt: 20})
+	decResp, err := postJSON("/api/scicomp/dec-hodge-mfg", decBody)
+	if err != nil {
+		t.Fatalf("POST /api/scicomp/dec-hodge-mfg: %v", err)
+	}
+	var decOut scicomp.DECHodgeAndMFGResult
+	_ = json.NewDecoder(decResp.Body).Decode(&decOut)
+	decResp.Body.Close()
+	if decResp.StatusCode != http.StatusOK || !decOut.AllCertified || decOut.AnnulusBetti1 != 1 {
+		t.Fatalf("unexpected DEC Hodge + MFG response: status=%d out=%+v", decResp.StatusCode, decOut)
+	}
+
 	// 5. Verify CPUExecutionBudget fail-fast admission shedding (MaxConcurrent=1, MaxQueued=-1)
 	tightPack := scicomp.New(scicomp.Options{
 		CPUConfig: &unified.CPUExecutionConfig{

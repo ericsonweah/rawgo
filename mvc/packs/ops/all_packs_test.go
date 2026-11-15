@@ -63,17 +63,17 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 		t.Fatalf("core.New with 6 packs: %v", err)
 	}
 
-	// 20 core + 3 data + 10 ai + 4 protocol + 10 ops + 3 observability + 12 commerce = 62 active primitives
-	if got := len(app.ActivePrimitives()); got != 62 {
-		t.Fatalf("expected 62 active primitives across core + 6 domain packs, got %d", got)
+	// 20 core + 3 data + 10 ai + 4 protocol + 11 ops (mehrotra shared with commerce) + 3 observability + 13 commerce = 63 active primitives
+	if got := len(app.ActivePrimitives()); got != 63 {
+		t.Fatalf("expected 63 active primitives across core + 6 domain packs, got %d", got)
 	}
-	// Attach 7th domain pack (scicomp): +6 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal; sde & unified shared) = 68
+	// Attach 7th domain pack (scicomp): +6 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal; sde, fem & unified shared) = 69
 	sp := scicomppack.New()
 	if err := app.Use(sp); err != nil {
 		t.Fatalf("app.Use(scicomp): %v", err)
 	}
-	if got := len(app.ActivePrimitives()); got != 68 {
-		t.Fatalf("expected 68 active primitives across core + all 7 domain packs, got %d", got)
+	if got := len(app.ActivePrimitives()); got != 69 {
+		t.Fatalf("expected 69 active primitives across core + all 7 domain packs, got %d", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

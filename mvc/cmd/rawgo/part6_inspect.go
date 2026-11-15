@@ -729,3 +729,94 @@ func cmdHomotopyInspect(args []string, stdout, stderr io.Writer) int {
 	}
 	return 0
 }
+
+func cmdUnivalenceInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("univalence-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run v1.3.0 Computational Univalence/S1 + Artemov LP/Gettier + DEC Hodge + Mean-Field/Signatures + SDP/SOS self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "univalence-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	// Track A1 + A2: Computational Univalence (Glue/ua/S^1) + Artemov LP Justification Logic & Russell/Gettier Separation
+	ujRep, err := aipack.VerifyUnivalenceAndJustificationPipeline(aipack.UnivalenceJustificationRequest{ModusPonensSteps: 5})
+	if err != nil || !ujRep.AllVerified {
+		fmt.Fprintf(stderr, "univalence-inspect failed Univalence/LP pipeline: err=%v rep=%+v\n", err, ujRep)
+		return 1
+	}
+
+	// Track B + D (Quant Bridge): DEC Hodge FX Arbitrage Cohomology + SOS Quartic Lower Bound + Lyons-Chen Signature -> Exact int64 Ledger Hold
+	led := ledger.NewEngine()
+	if _, err := led.Mint("mint-univ", "acct_univ_cash", 10_000_000); err != nil {
+		fmt.Fprintf(stderr, "univalence-inspect failed ledger mint: %v\n", err)
+		return 1
+	}
+	hodgeHold, err := commercepack.EvaluateHodgeArbitrageAndSOSMarginHold(led, commercepack.HodgeSOSMarginRequest{
+		TxID:                   "univ-hodge-sos-hold",
+		IdempotencyKey:         "univ-hodge-sos-hold",
+		Currency:               "USD",
+		SourceAccountID:        "acct_univ_cash",
+		PortfolioNotionalMinor: 3_000_000,
+	})
+	if err != nil || hodgeHold.FXBetti1 != 1 || !hodgeHold.HasGlobalTopologicalArbitrage || !hodgeHold.SOSCertificateVerified || !hodgeHold.ChenIdentityVerified {
+		fmt.Fprintf(stderr, "univalence-inspect failed DEC Hodge / SOS margin hold: err=%v hold=%+v\n", err, hodgeHold)
+		return 1
+	}
+
+	// Track B + C: DEC Annulus Hodge + 1D Lasry-Lions Mean-Field Game + Lyons-Chen Rough-Path Signatures
+	sp := scicomppack.New()
+	decRep, err := sp.RunDECHodgeAndMeanFieldDiagnostics(context.Background(), scicomppack.DECHodgeAndMFGRequest{
+		AnnulusRadial:  3,
+		AnnulusAngular: 10,
+		MFGGridNx:      24,
+		MFGStepsNt:     20,
+	})
+	if err != nil || !decRep.AllCertified {
+		fmt.Fprintf(stderr, "univalence-inspect failed DEC Hodge / Mean-Field Game check: err=%v rep=%+v\n", err, decRep)
+		return 1
+	}
+
+	// Track D: Primal-Dual SDP + SOS Nonlinear Lyapunov Stability Synthesis + Motzkin Refutation + Max-Cut
+	sosRep, err := opspack.VerifyNonlinearSOSLyapunovGuard(opspack.SOSLyapunovGuardRequest{})
+	if err != nil || !sosRep.AllCertified {
+		fmt.Fprintf(stderr, "univalence-inspect failed SOS Lyapunov / SDP guard: err=%v rep=%+v\n", err, sosRep)
+		return 1
+	}
+
+	report := map[string]any{
+		"status":                                 "ok",
+		"univalence_glue_ua_sip_verified":        ujRep.UnivalenceSuite.AllChecksPassed,
+		"s1_winding_loop3":                       ujRep.UnivalenceSuite.WindingLoop3,
+		"artemov_lp_and_gettier_verified":        ujRep.JustificationSuite.AllChecksPassed,
+		"lp_synthesized_polynomial":              ujRep.JustificationSuite.SynthesizedChainPolynomial,
+		"dec_fx_betti1":                          hodgeHold.FXBetti1,
+		"dec_fx_global_harmonic_arbitrage_l2":    hodgeHold.GlobalHarmonicArbitrageL2,
+		"dec_hodge_orthogonal_verified":          decRep.HodgeDecomposition.CertifiedOrthogonal,
+		"mfg_equilibrium_converged":              decRep.MFGEquilibrium.Converged,
+		"mfg_nash_deviation_suboptimal_ok":       decRep.MFGEquilibrium.NashSingleAgentDeviationSuboptimalOK,
+		"rough_path_chen_and_shuffle_verified":   decRep.ChenIdentityOK && decRep.ShuffleProductOK && decRep.ReversalCancelOK,
+		"sos_quartic_global_lower_bound":         hodgeHold.SOSGlobalLowerBound,
+		"sos_lyapunov_nonlinear_certified":       sosRep.SynthesizedQuadraticPlant.GloballyAsymptoticallyStable && sosRep.CubicDampingPlant.GloballyAsymptoticallyStable,
+		"motzkin_non_sos_refuted":                sosRep.MotzkinNonSOSRefuted,
+		"maxcut_c4_and_k3_sdp_bounds":            []float64{sosRep.MaxCutCycleC4.SDPBound, sosRep.MaxCutTriangleK3.SDPBound},
+		"hodge_sos_regime_margin_hold_usd_minor": hodgeHold.RequiredMarginMinor,
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "univalence-inspect self-test: PASS (Glue/ua/S1=winding %d, ArtemovLP/Gettier=verified, DEC-Hodge beta1=%d, MFG+Chen=verified, SOS gamma*=%.4f, Hold=%d)\n",
+			ujRep.UnivalenceSuite.WindingLoop3,
+			hodgeHold.FXBetti1,
+			hodgeHold.SOSGlobalLowerBound,
+			hodgeHold.RequiredMarginMinor,
+		)
+	}
+	return 0
+}

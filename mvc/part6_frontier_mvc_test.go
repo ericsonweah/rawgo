@@ -320,3 +320,85 @@ func TestPart6FrontierV110MVCEndToEnd(t *testing.T) {
 		t.Fatalf("VerifyHInfinityDifferentialGameController failed: err=%v rep=%+v", err, hinfRep)
 	}
 }
+
+func TestPart6FrontierV130MVCEndToEnd(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "RawGoPart6FrontierV130Test")
+	cfg.Set("APP_SECRET", "rawgo-part6-frontier-v130-secret-32b!")
+
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	// 1. Verify v1.3.0 status self-tests on all three root MVC frontier endpoints
+	for _, tc := range []struct {
+		path string
+		key  string
+	}{
+		{"/_rawgo/epistemic-ai/status", "univalence_justification_self_test_ok"},
+		{"/_rawgo/quant-risk/status", "hodge_sos_arbitrage_self_test_ok"},
+		{"/_rawgo/scicomp/status", "dec_hodge_mfg_self_ok"},
+	} {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d (%s)", tc.path, rec.Code, rec.Body.String())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.path, err)
+		}
+		if m[tc.key] != true {
+			t.Fatalf("%s expected %s=true, got %+v", tc.path, tc.key, m)
+		}
+	}
+
+	// 2. Track A1 + A2: Computational Univalence (Glue/ua/S^1) + Artemov LP Justification Logic & Gettier separation
+	ujRep, err := app.EpistemicAI.VerifyUnivalenceAndJustificationPipeline(aipack.UnivalenceJustificationRequest{ModusPonensSteps: 5})
+	if err != nil || !ujRep.AllVerified {
+		t.Fatalf("VerifyUnivalenceAndJustificationPipeline failed: err=%v rep=%+v", err, ujRep)
+	}
+
+	// 3. Track B + D: DEC Hodge FX Cohomology + SOS Positivstellensatz + Lyons-Chen Signature -> Exact int64 Ledger Hold
+	if _, err := app.Ledger.Engine.Mint("mint-v130-cash", "acct_v130_cash", 9_000_000); err != nil {
+		t.Fatalf("Mint cash: %v", err)
+	}
+	hodgeHold, err := app.QuantRisk.EvaluateHodgeSOSMarginHold(commercepack.HodgeSOSMarginRequest{
+		TxID:                   "v130-hodge-sos-hold-1",
+		IdempotencyKey:         "v130-hodge-sos-hold-1",
+		Currency:               "USD",
+		SourceAccountID:        "acct_v130_cash",
+		PortfolioNotionalMinor: 3_500_000,
+	})
+	if err != nil || hodgeHold.FXBetti1 != 1 || !hodgeHold.HasGlobalTopologicalArbitrage || !hodgeHold.SOSCertificateVerified ||
+		!hodgeHold.ChenIdentityVerified || hodgeHold.RequiredMarginMinor <= 0 ||
+		hodgeHold.PostHoldSourceBalance+hodgeHold.PostHoldMarginBalance != 9_000_000 {
+		t.Fatalf("EvaluateHodgeSOSMarginHold failed: err=%v hold=%+v", err, hodgeHold)
+	}
+
+	// 4. Track B + C: DEC Annulus Hodge + 1D Lasry-Lions Mean-Field Game + Lyons-Chen Rough-Path Signatures
+	decRes, err := app.SciComp.RunDECHodgeAndMeanFieldDiagnostics(ctx, scicomppack.DECHodgeAndMFGRequest{
+		AnnulusRadial:  3,
+		AnnulusAngular: 10,
+		MFGGridNx:      24,
+		MFGStepsNt:     20,
+	})
+	if err != nil || !decRes.AllCertified {
+		t.Fatalf("RunDECHodgeAndMeanFieldDiagnostics failed: err=%v res=%+v", err, decRes)
+	}
+
+	// 5. Track D: Nonlinear SOS Positivstellensatz Lyapunov synthesis + Motzkin refutation + Max-Cut SDP
+	sosRep, err := opspack.VerifyNonlinearSOSLyapunovGuard(opspack.SOSLyapunovGuardRequest{})
+	if err != nil || !sosRep.AllCertified {
+		t.Fatalf("VerifyNonlinearSOSLyapunovGuard failed: err=%v rep=%+v", err, sosRep)
+	}
+}

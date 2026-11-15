@@ -217,8 +217,8 @@ func TestRegimeWassersteinBarycenterMarginHoldAndDebiasedDivergence(t *testing.T
 	if _, err := core.New(core.Options{Config: cfg, Extensions: []core.Extension{pack}}); err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
-	if len(pack.Primitives()) != 12 {
-		t.Fatalf("expected 12 primitives in commerce pack, got %d", len(pack.Primitives()))
+	if len(pack.Primitives()) != 13 {
+		t.Fatalf("expected 13 primitives in commerce pack, got %d", len(pack.Primitives()))
 	}
 	if _, err := pack.Ledger.Mint("mint-bary-cash", "acct_bary_cash", 8_000_000); err != nil {
 		t.Fatalf("Mint cash: %v", err)
@@ -252,5 +252,21 @@ func TestRegimeWassersteinBarycenterMarginHoldAndDebiasedDivergence(t *testing.T
 	}
 	if res.RequiredMarginMinor <= 0 || res.PostHoldSourceBalance+res.PostHoldMarginBalance != 8_000_000 {
 		t.Fatalf("conservation or margin hold failure: %+v", res)
+	}
+
+	hodgeRes, err := commercepack.EvaluateHodgeArbitrageAndSOSMarginHold(pack.Ledger, commercepack.HodgeSOSMarginRequest{
+		TxID:                   "tx-hodge-sos-001",
+		IdempotencyKey:         "idem-hodge-sos-001",
+		Currency:               "USD",
+		SourceAccountID:        "acct_bary_cash",
+		PortfolioNotionalMinor: 2_500_000,
+	})
+	if err != nil {
+		t.Fatalf("EvaluateHodgeArbitrageAndSOSMarginHold failed: %v", err)
+	}
+	if hodgeRes.FXBetti1 != 1 || !hodgeRes.HasGlobalTopologicalArbitrage || !hodgeRes.HodgeOrthogonalCertified ||
+		!hodgeRes.SOSCertificateVerified || !hodgeRes.ChenIdentityVerified || hodgeRes.RequiredMarginMinor <= 0 ||
+		hodgeRes.PostHoldSourceBalance+hodgeRes.PostHoldMarginBalance != 8_000_000 {
+		t.Fatalf("unexpected Hodge/SOS margin hold result: %+v", hodgeRes)
 	}
 }

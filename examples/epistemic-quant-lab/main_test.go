@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ericsonweah/rawgo/examples/epistemic-quant-lab/standalone"
+	"github.com/ericsonweah/rawgo/primitives/live"
 	"github.com/ericsonweah/rawgo/primitives/workflow"
 )
 
@@ -334,6 +335,108 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 	m110Rep.Mode = ""
 	if !reflect.DeepEqual(s110Rep, m110Rep) {
 		t.Fatalf("standalone <-> MVC v1.1.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s110Rep, m110Rep)
+	}
+
+	// 5. Execute v1.3.0 Frontier Wave III Suite (Univalence/S1 + Artemov LP/Gettier + DEC Hodge + MFG/Rough-Paths + SDP/SOS)
+	//    on BOTH standalone and MVC and assert bit-exact parity!
+	v130Payload := standalone.FrontierV130Request{
+		RunID:                  "v130-parity-777",
+		Currency:               "USD",
+		PortfolioNotionalMinor: 4_000_000,
+	}
+	s130Resp, s130Body := postJSON(t, standURL, "/api/lab/frontier-v130", v130Payload)
+	m130Resp, m130Body := postJSON(t, mvcURL, "/api/lab/frontier-v130", v130Payload)
+	if s130Resp.StatusCode != http.StatusOK || m130Resp.StatusCode != http.StatusOK {
+		t.Fatalf("frontier-v130 HTTP failed: standalone=%d (%s) mvc=%d (%s)",
+			s130Resp.StatusCode, string(s130Body), m130Resp.StatusCode, string(m130Body))
+	}
+	var s130Rep, m130Rep standalone.FrontierV130Report
+	if err := json.Unmarshal(s130Body, &s130Rep); err != nil {
+		t.Fatalf("unmarshal standalone v130: %v", err)
+	}
+	if err := json.Unmarshal(m130Body, &m130Rep); err != nil {
+		t.Fatalf("unmarshal mvc v130: %v", err)
+	}
+	if !s130Rep.AllTracksCertifiedOK ||
+		!s130Rep.UnivalenceAllChecksPassed || s130Rep.UnivalenceTransportBoolNotTrue ||
+		!s130Rep.LPBlocksPrematureOmniscienceOK || !s130Rep.GettierStoppedClockLocalJTBHolds || !s130Rep.GettierStoppedClockFactiveKnowsFails ||
+		!s130Rep.DECCochainD1D0ExactZeroOK || s130Rep.FXBetti1 != 1 || !s130Rep.DECHodgeOrthogonalCertified ||
+		!s130Rep.MFGConvergedOK || !s130Rep.MFGNashDeviationSuboptimalOK || !s130Rep.RoughPathChenAndShuffleVerifiedOK ||
+		!s130Rep.SOSQuarticCertificateVerifiedOK || !s130Rep.SOSNonlinearLyapunovStableOK || !s130Rep.MotzkinNonSOSRefutedOK ||
+		!s130Rep.LedgerConservationVerifiedOK || s130Rep.RequiredMarginMinor <= 0 {
+		t.Fatalf("v1.3.0 frontier check failed: %+v", s130Rep)
+	}
+	s130Rep.Mode = ""
+	m130Rep.Mode = ""
+	if !reflect.DeepEqual(s130Rep, m130Rep) {
+		t.Fatalf("standalone <-> MVC v1.3.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s130Rep, m130Rep)
+	}
+
+	// 6. Verify Interactive Visual Observatory (/lab/observatory & /api/lab/observatory-snapshot)
+	//    on BOTH standalone and MVC plus 100/100 WCAG 2.2 AA live.AuditComponentHTML score!
+	for _, tc := range []struct {
+		mode string
+		url  string
+	}{
+		{"standalone", standURL},
+		{"mvc", mvcURL},
+	} {
+		snapResp, err := http.Get(tc.url + "/api/lab/observatory-snapshot")
+		if err != nil {
+			t.Fatalf("%s GET /api/lab/observatory-snapshot: %v", tc.mode, err)
+		}
+		snapBody, _ := io.ReadAll(snapResp.Body)
+		snapResp.Body.Close()
+		if snapResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s observatory-snapshot status=%d: %s", tc.mode, snapResp.StatusCode, string(snapBody))
+		}
+		var snap standalone.ObservatorySnapshot
+		if err := json.Unmarshal(snapBody, &snap); err != nil {
+			t.Fatalf("%s unmarshal ObservatorySnapshot: %v", tc.mode, err)
+		}
+		if !snap.FrontierV130.AllTracksCertifiedOK || len(snap.FXEdges) != 6 || len(snap.IsaacsGrid) == 0 || len(snap.MFGXGrid) == 0 {
+			t.Fatalf("%s incomplete ObservatorySnapshot: %+v", tc.mode, snap.FrontierV130)
+		}
+
+		obsResp, err := http.Get(tc.url + "/lab/observatory")
+		if err != nil {
+			t.Fatalf("%s GET /lab/observatory: %v", tc.mode, err)
+		}
+		obsHTMLBytes, _ := io.ReadAll(obsResp.Body)
+		obsResp.Body.Close()
+		obsHTML := string(obsHTMLBytes)
+		if obsResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s /lab/observatory status=%d", tc.mode, obsResp.StatusCode)
+		}
+		for _, marker := range []string{
+			"obs-isaacs-contour-svg",
+			"obs-hodge-sankey",
+			"obs-proof-popover",
+			"svg-string-univalence",
+			"svg-tda-hodge",
+			`id="canvas-mfg-sos"`,
+			"BigInt(consEl.dataset.seed)",
+		} {
+			if !strings.Contains(obsHTML, marker) {
+				t.Fatalf("%s /lab/observatory HTML missing expected marker %q", tc.mode, marker)
+			}
+		}
+
+		comp := &standalone.ObservatoryLiveComponent{Mode: tc.mode, Snapshot: snap}
+		if err := comp.Mount(ctx, nil); err != nil {
+			t.Fatalf("%s ObservatoryLiveComponent.Mount: %v", tc.mode, err)
+		}
+		if err := comp.StepDiagram(ctx); err != nil {
+			t.Fatalf("%s ObservatoryLiveComponent.StepDiagram: %v", tc.mode, err)
+		}
+		liveFrag, err := comp.Render(ctx)
+		if err != nil {
+			t.Fatalf("%s ObservatoryLiveComponent.Render: %v", tc.mode, err)
+		}
+		a11yRep := live.AuditComponentHTML("obs-audit-"+tc.mode, comp.Name(), string(liveFrag))
+		if !a11yRep.Passed || a11yRep.Score != 100 {
+			t.Fatalf("%s ObservatoryLiveComponent failed WCAG 2.2 AA audit: %+v", tc.mode, a11yRep)
+		}
 	}
 }
 

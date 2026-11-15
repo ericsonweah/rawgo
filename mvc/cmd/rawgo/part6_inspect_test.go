@@ -7,7 +7,7 @@ import (
 )
 
 func TestPart6InspectorsSelfTestAndJSON(t *testing.T) {
-	for _, cmd := range []string{"logic-inspect", "quant-inspect", "scicomp-inspect", "saga-inspect", "proof-inspect", "homotopy-inspect"} {
+	for _, cmd := range []string{"logic-inspect", "quant-inspect", "scicomp-inspect", "saga-inspect", "proof-inspect", "homotopy-inspect", "univalence-inspect"} {
 		var out, errBuf bytes.Buffer
 		code := Run([]string{cmd, "--self-test", "--json"}, &out, &errBuf)
 		if code != 0 {

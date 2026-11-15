@@ -20,6 +20,7 @@ type EpistemicAIManager struct {
 	agmSyntheses       atomic.Uint64
 	constructiveChecks atomic.Uint64
 	cubicalChecks      atomic.Uint64
+	univalenceChecks   atomic.Uint64
 }
 
 // ProofGuardEvaluateRequest wraps a tool name, formal policy, and proposed argument map.
@@ -60,6 +61,14 @@ func (m *EpistemicAIManager) VerifyCubicalAndCategoricalPipeline(req aipack.Cubi
 	rep, err := aipack.VerifyCubicalAndCategoricalPipeline(req)
 	if err == nil {
 		m.cubicalChecks.Add(1)
+	}
+	return rep, err
+}
+
+func (m *EpistemicAIManager) VerifyUnivalenceAndJustificationPipeline(req aipack.UnivalenceJustificationRequest) (aipack.UnivalenceJustificationReport, error) {
+	rep, err := aipack.VerifyUnivalenceAndJustificationPipeline(req)
+	if err == nil {
+		m.univalenceChecks.Add(1)
 	}
 	return rep, err
 }
@@ -117,25 +126,45 @@ func (a *App) configureEpistemicAIIntegration() error {
 		_ = json.NewEncoder(w).Encode(res)
 	}))
 
+	a.Router.Post("/api/epistemic-ai/univalence-justification", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req aipack.UnivalenceJustificationRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		res, err := mgr.VerifyUnivalenceAndJustificationPipeline(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
 	a.Router.Get("/_rawgo/epistemic-ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		farkasCheck, fErr := smt.SolveLRA(smt.BuildFarkasPortfolioGuardUnsatBenchmark())
 		ctdCheck, cErr := kripke.CheckDeonticKD(kripke.BuildChisholmCTDBenchmark())
 		palCheck, pErr := kripke.CheckEpistemicS5(kripke.BuildMuddyChildrenPALBenchmark(3, 2))
 		mlttCheck, mErr := aipack.VerifyConstructivePolicyWitness(10, 6)
 		cubCheck, cubErr := aipack.VerifyCubicalAndCategoricalPipeline(aipack.CubicalCategoricalRequest{})
+		univCheck, univErr := aipack.VerifyUnivalenceAndJustificationPipeline(aipack.UnivalenceJustificationRequest{})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"subsystem":                        "epistemic_ai_cegar_mltt_cubical_categorical_and_agm_rag",
-			"guard_evaluations":                mgr.guardEvaluations.Load(),
-			"guard_blocks":                     mgr.guardBlocks.Load(),
-			"agm_syntheses":                    mgr.agmSyntheses.Load(),
-			"constructive_witness_checks":      mgr.constructiveChecks.Load(),
-			"cubical_categorical_checks":       mgr.cubicalChecks.Load(),
-			"farkas_lra_self_test_ok":          fErr == nil && !farkasCheck.Satisfiable && farkasCheck.CertificateVerified,
-			"chisholm_ctd_self_test_ok":        cErr == nil && ctdCheck.AllPropertiesHold && ctdCheck.AxiomDSerialVerified,
-			"muddy_s5_pal_self_test_ok":        pErr == nil && palCheck.AllPropertiesHold && palCheck.S5EquivalenceVerified,
-			"mltt_heyting_self_test_ok":        mErr == nil && mlttCheck.Allowed && mlttCheck.HeytingIntuitionisticNonLEM && mlttCheck.HeytingGlivenkoVerified && mlttCheck.GaloisAbstractInterpSound,
-			"cubical_categorical_self_test_ok": cubErr == nil && cubCheck.AllVerified,
+			"subsystem":                             "epistemic_ai_cegar_mltt_cubical_univalence_lp_and_agm_rag",
+			"guard_evaluations":                     mgr.guardEvaluations.Load(),
+			"guard_blocks":                          mgr.guardBlocks.Load(),
+			"agm_syntheses":                         mgr.agmSyntheses.Load(),
+			"constructive_witness_checks":           mgr.constructiveChecks.Load(),
+			"cubical_categorical_checks":            mgr.cubicalChecks.Load(),
+			"univalence_justification_checks":       mgr.univalenceChecks.Load(),
+			"farkas_lra_self_test_ok":               fErr == nil && !farkasCheck.Satisfiable && farkasCheck.CertificateVerified,
+			"chisholm_ctd_self_test_ok":             cErr == nil && ctdCheck.AllPropertiesHold && ctdCheck.AxiomDSerialVerified,
+			"muddy_s5_pal_self_test_ok":             pErr == nil && palCheck.AllPropertiesHold && palCheck.S5EquivalenceVerified,
+			"mltt_heyting_self_test_ok":             mErr == nil && mlttCheck.Allowed && mlttCheck.HeytingIntuitionisticNonLEM && mlttCheck.HeytingGlivenkoVerified && mlttCheck.GaloisAbstractInterpSound,
+			"cubical_categorical_self_test_ok":      cubErr == nil && cubCheck.AllVerified,
+			"univalence_justification_self_test_ok": univErr == nil && univCheck.AllVerified,
 		})
 	}))
 	return nil
