@@ -47,9 +47,11 @@ func (p *Pack) Name() string { return "data" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.12.0"},
+		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.13.0"},
 		{Name: "sql", ModulePath: "github.com/ericsonweah/rawgo/primitives/sql", Version: "v0.3.0"},
 		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.1.0"},
+		{Name: "cdc", ModulePath: "github.com/ericsonweah/rawgo/primitives/cdc", Version: "v0.2.0"},
+		{Name: "crdt", ModulePath: "github.com/ericsonweah/rawgo/primitives/crdt", Version: "v0.3.0"},
 	}
 }
 
@@ -95,8 +97,26 @@ func (p *Pack) Attach(app *core.App) error {
 			"expression_indexes_supported":      true,
 			"strict_tables_supported":           true,
 			"ordered_set_percentiles_supported": true,
+			"vectorized_batch_supported":        true,
+			"window_exclude_supported":          true,
+			"row_value_seek_supported":          true,
 		})
 	}))
+
+	app.RegisterOperation("data.sqlite_v013_cdc_crdt", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return ProbeSQLiteV013VectorizedCDCAndPeritext(ctx, nil)
+	})
+
+	wave6Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := ProbeSQLiteV013VectorizedCDCAndPeritext(r.Context(), nil)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/data/sqlite-v013-cdc-crdt", wave6Handler)
+	app.Router.Handle(http.MethodPost, "/api/data/sqlite-v013-cdc-crdt", wave6Handler)
 	return nil
 }
 

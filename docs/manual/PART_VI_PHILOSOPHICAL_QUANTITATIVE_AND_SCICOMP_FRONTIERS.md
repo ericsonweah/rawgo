@@ -1,16 +1,16 @@
-# Part VI — Formal Philosophy, Real-Cohesive HoTT, Nelson–Oppen SMT, Rough-Path Quant, 3D DEC & Differentiable SciComp
+# Part VI — Formal Philosophy, Directed & Real-Cohesive HoTT, Nelson–Oppen SMT, Octagon/Büchi Model Checking, Shock-Capturing DG & PinT SciComp
 
-[← Part V: Zero-Trust Identity, ZK Solvency, Treasury & RawX Ops](PART_V_ZERO_TRUST_IDENTITY_TREASURY_AND_RAWX_OPS.md) | [Back to Documentation Portal (`INDEX.md`) →](INDEX.md)
+[← Part V: Zero-Trust Identity, Threshold Custody, Treasury & RawX Ops](PART_V_ZERO_TRUST_IDENTITY_TREASURY_AND_RAWX_OPS.md) | [Back to Documentation Portal (`INDEX.md`) →](INDEX.md)
 
-Autonomous AI tool execution, algorithmic quantitative trading, distributed financial clearing, and physical simulation fail catastrophically when built on unverified heuristics or floating-point ledger mutations. Part VI documents RawGo's **Frontier Waves I–V (`mvc/v1.0.0` → `mvc/v1.5.0`)**: a cohesive suite of pure-Go (`CGO_ENABLED=0`) mathematical, logical, topological, rough-analytic, control-theoretic, and differentiable primitives integrated across `mvc/packs/{ai,commerce,ops,scicomp}` and demonstrated end-to-end in [`examples/epistemic-quant-lab`](../../examples/epistemic-quant-lab).
+Autonomous AI tool execution, algorithmic quantitative trading, distributed financial clearing, and physical simulation fail catastrophically when built on unverified heuristics or floating-point ledger mutations. Part VI documents RawGo's **Frontier Waves I–VI (`mvc/v1.0.0` → `mvc/v1.6.0`)**: a cohesive suite of pure-Go (`CGO_ENABLED=0`) mathematical, logical, topological, rough-analytic, shock-capturing, parallel-in-time, control-theoretic, and differentiable primitives integrated across `mvc/packs/{ai,commerce,ops,scicomp}` and demonstrated end-to-end in [`examples/epistemic-quant-lab`](../../examples/epistemic-quant-lab).
 
 ```mermaid
 flowchart TD
-    subgraph LogicPillar["1. Constructive, Real-Cohesive Univalent & Probabilistic Epistemic AI Guardrails"]
-        Gentzen["gentzen v0.6.0: MLTT + CCHM Cubical + Univalence (Glue/ua/S^1) + Crisp-Cohesive + Real-Cohesive Triple (Shape ⊣ Flat ⊣ Sharp)"]
+    subgraph LogicPillar["1. Constructive, Directed & Real-Cohesive HoTT, Agentic MCP & SMT Guardrails"]
+        Gentzen["gentzen v0.7.0: MLTT + CCHM Cubical + Univalence (Glue/ua/S^1) + Crisp/Real-Cohesive + Riehl-Shulman Directed Simplicial HoTT"]
         EGraph["egraph v0.2.0: SMC, Compact-Closed Zorro & Frobenius String Diagrams"]
         Epistemic["kripke v0.5.0 (KD, S5, Artemov LP/Gettier, DEL/BMS + Kooi-van Benthem PDEL) + belief v0.2.0 + causal v0.2.0"]
-        SMT["smt v0.3.0: Exact big.Rat QF_LRA/QF_LIA + Bidirectional Nelson-Oppen QF_UFLRA + McCarthy Arrays QF_AUFLRA"]
+        SMT["smt v0.3.0 (QF_LRA/QF_LIA, Nelson-Oppen QF_UFLRA, McCarthy QF_AUFLRA) + mcp v0.2.0 (2025-06-18) + vector v0.2.0 (IVF-PQ/RaBitQ)"]
     end
 
     subgraph QuantPillar["2. Rough-Volatility, 3D DEC Hodge, Sheaf-Topological & Moment-SOS Quant Finance"]
@@ -20,35 +20,36 @@ flowchart TD
         DEC["fem v0.3.0: P1/DG/Spectral + 2D & 3D Tetrahedral DEC Maxwell Hodge & Cross-Tenor Arbitrage Cube"]
     end
 
-    subgraph Bridge["Exact Monetary, ZK Solvency & Linear Saga Boundary"]
+    subgraph Bridge["Exact Monetary, Threshold/ZK Solvency & Verified Liveness Boundary"]
         RatBridge["mvc/packs/commerce: Conservative Ceiling big.Rat -> int64 Holds & 0-ULP Execution Slicing"]
-        LinearSaga["sessiontype v0.2.0 (Girard ILL + MPST) + workflow v0.2.0 (StatusQuarantined) + mtl v0.2.0 + zkp v0.2.0 (GKR/Solvency)"]
-        Consensus["pdr v0.2.0 (IC3/PDR + k-Induction) + bft v0.2.0 (HotStuff Safety & Slash Forensics)"]
+        LinearSaga["sessiontype v0.2.0 (Girard ILL + MPST) + workflow v0.2.0 + mtl v0.2.0 + zkp/dkg/mpc/fhe/ipa v0.2.0"]
+        Consensus["pdr v0.2.0 + bft v0.2.0 + absinterp v0.2.0 (Miné Octagons) + buchi v0.2.0 (LTL -> Büchi NDFS Lasso)"]
     end
 
-    subgraph SciCompPillar["3. Differentiable SciComp, Spectral Koopman & Optimal Control"]
+    subgraph SciCompPillar["3. Differentiable, Shock-Capturing DG, Parallel-in-Time & Optimal Control"]
         AD["tensor v0.3.0 (Dual, HyperDual Hessians, Implicit LinearSolve/CholeskyLogDet)"]
         Bayes["sim v0.3.0 (O(sqrt(N)) Pontryagin ODE Adjoints & Multi-Chain Hoffman-Gelman NUTS)"]
+        DGPinT["dg v0.2.0 (Nodal LGL + HLLC/TVB + Positivity SSPRK3, 0 allocs) + parareal v0.2.0 (Concurrent Parareal + FAS MGRIT)"]
         Control["symplectic v0.2.0 (Lyapunov) + eikonal v0.2.0 (Viscosity HJB/Isaacs) + control v0.3.0 (H_inf GARE & Koopman EDMD/LQR)"]
     end
 
     LogicPillar -->|"Proof-Checked Tool Clearances"| Bridge
     QuantPillar --> RatBridge
-    SciCompPillar -->|"Calibrated Posterior Parameters"| QuantPillar
+    SciCompPillar -->|"Calibrated Posterior & Shock Fields"| QuantPillar
     RatBridge --> LinearSaga --> Consensus
 ```
 
 ---
 
-## 6.1 Constructive MLTT, Univalent Cubical HoTT, String-Diagram E-Graphs & Heyting Lattices
+## 6.1 Constructive MLTT, Univalent Cubical, Cohesive & Directed HoTT, String-Diagram E-Graphs & Heyting Lattices
 
-### `primitives/gentzen` (`v0.6.0`): MLTT, CCHM Cubical, Univalence (`Glue`/`ua`), Circle $S^1$ & Cohesive Modalities
-`primitives/gentzen` provides a small-trusted-core bidirectional kernel (`Infer` / `Check` + Normalization-by-Evaluation `NbE`) spanning five constructive layers:
+### `primitives/gentzen` (`v0.7.0`): MLTT, CCHM Cubical, Univalence (`Glue`/`ua`), Circle $S^1$, Cohesive & Directed Simplicial HoTT
+`primitives/gentzen` provides a small-trusted-core bidirectional kernel (`Infer` / `Check` + Normalization-by-Evaluation `NbE`) spanning six constructive layers:
 1. **Intensional Martin-Löf Dependent Type Theory (`MLTT`)**: Dependent products $\Pi(x:A).B(x)$, dependent pairs $\Sigma(x:A).B(x)$, intensional identity $\text{Id}_A(x,y)$ (`refl` + Paulin-Mohring `J`), coproducts $A+B$, $\bot/\top/\mathbb{N}$ (`natRec`), and cumulative Russell-paradox-free universes $\mathcal{U}_0 : \mathcal{U}_1 : \mathcal{U}_2$ (`169.8 µs/op`).
 2. **CCHM De Morgan Cubical Type Theory (`v0.3.0`)**: Free De Morgan interval algebra $\mathbb{I}$ (`0`, `1`, $1-r$, $r \wedge s$, $r \vee s$) normalized via canonical antichain DNF preserving non-Boolean $i \wedge (1-i) \neq 0$, dependent path types `PathP(i.A, a_0, a_1)`, computational function extensionality (`CubicalFunExt`), strict involutive symmetry $\text{sym}(\text{sym}(p)) \equiv p$, 1-line singleton contractibility $p @ (i \wedge j)$, generalized `Transp`, and Kan open-box composition `CompPath` (`800.4 µs/op`).
 3. **Computational Univalence (`Glue` / `ua`) & Higher Inductive Circle $S^1$ (`v0.4.0`)**:
    - Implements Voevodsky's `Glue` types and equivalence-to-path constructor $\text{ua}(e) : \text{Path}_{\mathcal{U}_0}(A, B)$ so transporting along $\text{ua}(e)$ computes directly by applying $e.f(a)$ (`transp (i. ua(notEquiv) @ i) 0 true` $\leadsto$ `false` **without stuck axioms**!), plus Circle $S^1$ (`base`, `loop`) computing winding numbers $\pi_1(S^1) \cong \mathbb{Z}$ purely by reduction (`33.25 ms/op`).
-4. **Crisp-Cohesive (`v0.5.0`) & Real-Cohesive Adjoint Triple ($\Pi_{\text{shape}} \dashv \flat \dashv \sharp$, `v0.6.0`)**: Detailed in Sections 6.7 and 6.8 below.
+4. **Crisp-Cohesive (`v0.5.0`), Real-Cohesive Adjoint Triple ($\Pi_{\text{shape}} \dashv \flat \dashv \sharp$, `v0.6.0`) & Riehl–Shulman Directed Simplicial HoTT (`v0.7.0`)**: Detailed in Sections 6.7, 6.8, and 6.9 below.
 
 ### `primitives/egraph` (`v0.2.0`) & `primitives/lattice` (`v0.2.0`)
 - **Typed Categorical String Diagrams (`egraph` `v0.2.0`)**: Enforces $(\text{Dom} \to \text{Cod})$ boundary-signature preservation across Symmetric Monoidal Categories (`seq`, `tensor`, `braid`), Compact-Closed dual wires (`cup`, `cap` Zorro Yank/Snake wire straightening), and Special Commutative Frobenius Algebras (spider fusion), emitting step-verified `EquationalProofCertificate` chains (`3.02 ms/op`).
@@ -69,6 +70,9 @@ Autonomous agents wired via `mvc/packs/ai` never execute high-impact tool calls 
    - **Bidirectional Nelson–Oppen `QF_UFLRA` & Extensional Arrays `QF_AUFLRA` (`v0.3.0` — `23,195,643 ns/op`, `23,543,088 B/op`, `525,421 allocs/op`)**:
      - `SolveUFLRA` performs Oppen variable purification across arbitrarily nested linear arithmetic and uninterpreted function terms, discovers implied interface equalities $u = v$ via dual Farkas refutations of $u - v > 0$ and $v - u > 0$, propagates `EUF ⇄ LRA` congruence equalities to fixed point, and emits either a collision-free `(RatModel, FuncInterpretation)` checked by `VerifyUFLRAModel` or a step-checked `UFLRAUnsatCertificate` verified by `VerifyUFLRAUnsatCertificate`.
      - `SolveArrayUFLRA` (`Select`, `Store`, `VerifyArrayUFLRAModel`, `VerifyArrayUFLRAUnsatCertificate`) lazily instantiates McCarthy's Read-Over-Write and Array Extensionality axioms to prove multi-account ledger map-update conservation and non-interference invariants.
+4. **Sovereign Agentic `MCP` (`2025-06-18`) & Quantized Vector Retrieval (`primitives/mcp` `v0.2.0` & `primitives/vector` `v0.2.0`, `rawgo mcp-vector-inspect --self-test`)**:
+   - **`primitives/mcp` (`v0.2.0`)**: Upgrades Model Context Protocol (`2025-06-18` / `2025-03-26`) with typed `OutputSchema` + `StructuredContent` (`RegisterTypedTool[In, Out]`, `ValidateStructuredOutput`), bidirectional `elicitation/create` (`CallContext.Elicit`, `109.8 µs/op`) + `sampling/createMessage` + `roots/list`, live `SubscriptionRegistry` (`resources/subscribe`), and HMAC-SHA256 `CapabilityToken` (`AttenuateCapabilityToken`, `WithCapabilityGuard`: **`6.80 µs/op`**, `38 allocs`) enforcing monotonic tool/URI attenuation across sub-agents.
+   - **`primitives/vector` (`v0.2.0`)**: Pairs HNSW with `IVFPQIndex` (**`32x` compression** on `128-D` `float32`, zero-mul $O(M)$ `SearchADC`: `280.6 µs/op`), `RaBitQIndex` (`bits.OnesCount64` POPCNT `100.2 µs/op` + two-stage exact rescore `158.8 µs/op` achieving **`0.9567` Recall@10** and **`4.45x`–`7.06x` speedup** vs. float32 scan), inline HNSW predicate pushdown `SearchFiltered` (`167.0 µs/op`), and `FuseReciprocalRank` (`RRF`) hybrid BM25+Vector ranking.
 
 ```go
 // Verify a multi-account ledger transfer invariant over McCarthy Arrays + Uninterpreted Fees (QF_AUFLRA)
@@ -119,18 +123,19 @@ _ = err
 
 ---
 
-## 6.5 Girard `ILL` Linear Sagas, Symbolic IC3/PDR & Accountable HotStuff
+## 6.5 Girard `ILL` Linear Sagas, Octagon Abstract Interpretation, LTL Büchi Lasso Checking & Accountable HotStuff
 
 - **Resource-Sensitive Settlement Sagas (`sessiontype`, `workflow`, `mtl` `v0.2.0`)**: `sessiontype.ProveLinearSequent` proves settlement contracts in **Girard's Intuitionistic Linear Logic (`ILL`)** (forbidding Weakening leaks and Contraction double-spends) with Honda–Yoshida–Carbone MPST deadlock-freedom; post-send network ambiguity transitions tokens fail-closed into **`StatusQuarantined`** awaiting out-of-band oracle (`camt.053` / dual-officer) reconciliation under quantitative **Metric Temporal Logic (`mtl`)** SLA robustness.
-- **Symbolic Protocol Verification (`pdr` `v0.2.0` & `bft` `v0.2.0`)**: `ProveProtocolPDR` (`22.05 ms/op`) synthesizes minimal inductive invariants and $k$-induction proofs; `bft` proves Byzantine quorum intersection, model-checks multi-view **HotStuff `SafeNode` / `LockedQC` safety** (`2,623` states in `1.85 ms/op`), and extracts slashable fork culprits (`ExtractAccountableForkEvidence` $\ge f+1$ double-signers).
+- **Symbolic Protocol Verification, Relational Octagons & LTL Büchi Model Checking (`pdr`, `bft`, `absinterp`, `buchi` `v0.2.0`)**: `ProveProtocolPDR` (`22.05 ms/op`) synthesizes minimal inductive invariants and $k$-induction proofs; `bft` model-checks multi-view **HotStuff `SafeNode` / `LockedQC` safety** (`2,623` states in `1.85 ms/op`) and extracts slashable fork culprits (`ExtractAccountableForkEvidence` $\ge f+1$ double-signers); `absinterp` (`v0.2.0`) proves two-variable conservation and non-negativity invariants via Miné's Relational Octagon domain ($\pm x_i \pm x_j \le c$, `StrongClosure` `2.27 µs/op`); and `buchi` (`v0.2.0`) compiles arbitrary LTL (`U`, `R`, `G`, `F`, `X`) to Büchi automata and runs two-color Nested DFS (`ModelCheckLTL` `238.7 µs/op`) synthesizing verified **prefix + lasso** starvation counterexamples.
 
 ---
 
-## 6.6 Differentiable SciComp, NUTS, Symplectic Chaos & Viscosity HJB/Isaacs / Koopman Control
+## 6.6 Differentiable SciComp, Shock-Capturing Nodal `DG`, Parallel-in-Time `MGRIT`, NUTS & Optimal Control
 
 | Engine | Capabilities & Measured Accuracy / Performance |
 | :--- | :--- |
 | **`primitives/tensor` (`v0.3.0`)** | Forward-mode `Dual`, step-size-free **Fike–Alonso `HyperDual` exact 2nd-order Hessians**, reverse-mode Wengert tapes with implicit differentiation through `LinearSolve` ($\bar{A} = -\bar{X} X^\top$) and `CholeskyLogDet`, plus parallel `PrefactoredBatchSolve` (**`8.87x` speedup** at $128 \times 128$, `9.01 µs/op`). |
+| **`primitives/dg` (`v0.2.0`) & `primitives/parareal` (`v0.2.0`)** | Hesthaven–Warburton **Nodal LGL Discontinuous Galerkin** ($P \in [1,6]$, Toro `HLLC` + Cockburn–Shu `TVB` + Zhang–Shu positivity `SSPRK3`: **`70.1 µs/op`, `0 B/op`, `0 allocs/op`** per step; `SimulateLiquidityShockWaveDG`) + concurrent **Parareal** (`14.30 ms/op`, bit-exact across worker counts) and multi-level **`FAS` `MGRIT`** (`F`/`FCF`-relaxation, `28.70 ms/op`). |
 | **`primitives/sim` (`v0.3.0`)** | **$O(\sqrt{N})$-Checkpointed Hager–Pontryagin Continuous-Time ODE Adjoints** (`98.1 µs/op` storing 16 checkpoints for $N=256$ RK4 steps) and multi-chain **Hoffman–Gelman `NUTS`** (`203.2 µs/op`) with split-$\hat{R}$ and bulk ESS. |
 | **`primitives/symplectic` (`v0.2.0`)** | Störmer–Verlet & 4th-order Yoshida symplectic integrators + variational tangent propagation + two-pass DGKS **Benettin–QR Lyapunov Spectrum** (`1.20 ms/op` on chaotic Hénon–Heiles, $\sum_i \lambda_i = 0$). |
 | **`primitives/eikonal` (`v0.2.0`) & `primitives/control` (`v0.3.0`)** | Crandall–Lions monotone 4-order Zhao fast-sweeping 2D **Viscosity `HJB` & `HJI` Reach-Avoid** PDEs (`15.35 ms/op`), continuous-time **$H_\infty$ Differential Game `GARE`** (`1.29 ms/op`), and **Spectral Koopman `EDMD`/`EDMDc` + Lifted Koopman–LQR** (`388.9 µs/op`). |
@@ -165,9 +170,26 @@ Wave V (`rawgo real-cohesive-inspect --self-test [--json]`) elevates RawGo's mat
 
 ---
 
-## 6.9 Flagship 6-Panel Observatory (`examples/epistemic-quant-lab`) & Honest Scope Disclosures
+## 6.9 Frontier Wave VI (`mvc/v1.6.0`): Riehl–Shulman Directed Simplicial HoTT, Miné Relational Octagons, LTL Büchi Lasso Checking, Shock-Capturing Nodal `DG` & Parallel-in-Time `MGRIT`
 
-Run the complete dual-mode laboratory—verifying bit-identical parity between `0`-MVC standalone Go and `mvc.App` (`mvc/v1.5.0`) over a single `rawgo-unified` HTTP/WS/TCP/UDP port, plus the **6-panel interactive WCAG 2.2 AA SVG/Canvas visual observatory** at `/lab/observatory` (`POST /api/lab/frontier-v150` + Panel VI `"wave5-real-cohesive-dec3d"` with ES2020 `BigInt` conservation checks across Waves III, IV, and V):
+Wave VI (`rawgo directed-dg-inspect --self-test [--json]`) extends RawGo to irreversible causal state transitions, relational static loop analysis, $\omega$-regular liveness counterexample synthesis, shock-capturing hyperbolic conservation laws, and parallel-in-time PDE integration:
+
+1. **Riehl–Shulman Simplicial / Directed Type Theory (`primitives/gentzen` `v0.7.0` — `4,931,574 ns/op`, `756,409 B/op`, `3,635 allocs/op`)**:
+   - Introduces the strict bounded distributive lattice **directed interval** $\mathbb{2}$ (`0 <= 1` with **no** involution $1-i$, rejecting time-reversal maps via `ErrNonMonotoneDirectedMap`), simplices $\Delta^1, \Delta^2, \Delta^3$ (`VerifyCosimplicialIdentities` $\delta^j \circ \delta^i = \delta^i \circ \delta^{j-1}$), inner-horn **Segal composition** $\Lambda^2_1(A) \to \Delta^2(A)$ (`ComposeDirected`, `VerifySegalCondition`, associative 3-simplex `ComposeDirected3`), maximal reversible groupoid core $A^\simeq \subseteq A$ (`ExtractReversibleCore` isolating unidirectional settlement finality from reversible holds), and `CovariantFibration` + `VerifyDirectedYoneda` (`46.1 µs/op`).
+2. **Miné's Relational Octagon Abstract Interpretation (`primitives/absinterp` `v0.2.0` — `2,274 ns/op` closure / `49,641 ns/op` conservation loop)**:
+   - Tracks two-variable invariants $\pm x_i \pm x_j \le c$ over $2n \times 2n$ coherent DBMs (`OctagonState`), enforcing exact integer tightening $\lfloor m_{i,\bar{i}}/2 \rfloor + \lfloor m_{\bar{j},j}/2 \rfloor$ (`StrongClosure`), Miné Theorem 5 pre-closure widening $\nabla$ (`WidenOctagon` preventing non-terminating oscillation) & narrowing $\Delta$ (`NarrowOctagon`), and `VerifyConservationLoopOctagon` certifying $a + b = C \wedge a \ge 0 \wedge b \ge 0$ across unbounded transfer loops where non-relational intervals lose conservation completely.
+3. **LTL-to-Büchi Tableau & Two-Color Nested DFS Lasso Synthesis (`primitives/buchi` `v0.2.0` — `90,440 ns/op` tableau / `238,670 ns/op` settlement suite)**:
+   - Compiles arbitrary LTL (`U`, `R`, `G`, `F`, `X`) via Gerth–Peled–Vardi–Wolper on-the-fly tableau (`BuildGPVWTableau` + counting `DegeneralizeGBA` $\to$ `LTLToBuchi`) and checks synchronous product $K \otimes \mathcal{A}_{\neg\varphi}$ using Courcoubetis–Vardi–Wolper–Yannakakis Blue/Red **Nested DFS** (`ModelCheckLTL`), synthesizing machine-verified **prefix + cyclic lasso** counterexamples (`VerifyLassoCounterexample`) on unscheduled settlement queues (`VerifySettlementLivenessSuite`).
+4. **Hesthaven–Warburton Nodal LGL Discontinuous Galerkin (`primitives/dg` `v0.2.0` — `70,119 ns/op`, `0 B/op`, `0 allocs/op` per step)**:
+   - High-order $P \in [1,6]$ Legendre–Gauss–Lobatto nodal basis (`BuildReferenceElement`, Vandermonde $\mathcal{V}$, $D_r = \mathcal{V}_r \mathcal{V}^{-1}$, `LIFT`), Toro two-shock **`HLLC`** contact-preserving Riemann flux, Cockburn–Shu **`TVB` `minmod`** slope limiter, Zhang–Shu **positivity-preserving** limiter + 3-stage **`SSPRK3`**, and `SimulateLiquidityShockWaveDG` benchmarked against exact Stoker dam-break Riemann solutions with exact mass conservation ($10^{-15}$).
+5. **Concurrent Parareal & Multi-Level `FAS` `MGRIT` (`primitives/parareal` `v0.2.0` — `14,299,134 ns/op` Parareal / `28,701,338 ns/op` `MGRIT`)**:
+   - Bounded-worker `SolvePararealConcurrent` (bit-exact deterministic slice updates independent of worker count, converging to machine precision in $\le K$ iterations at $k=N_t$) and nonlinear **Full Approximation Scheme (`FAS`) `MGRIT`** (`SolveMGRITTwoLevel`, `SolveMGRITMultiLevel` with `F`- and `FCF`-relaxation, `VerifyPinTContractionSuite` demonstrating strict `FCF < F` residual contraction).
+
+---
+
+## 6.10 Flagship 7-Panel Observatory (`examples/epistemic-quant-lab`) & Honest Scope Disclosures
+
+Run the complete dual-mode laboratory—verifying bit-identical parity between `0`-MVC standalone Go and `mvc.App` (`mvc/v1.6.0`) over a single `rawgo-unified` HTTP/WS/TCP/UDP port, plus the **7-panel interactive WCAG 2.2 AA SVG/Canvas visual observatory** at `/lab/observatory` (`POST /api/lab/frontier-v160` + Panel VII Directed Simplicial HoTT / Büchi Lasso / Nodal LGL `DG` Liquidity Shock-Waves / `MGRIT` PinT with ES2020 `BigInt` conservation checks across Waves III–VI):
 
 ```sh
 cd examples/epistemic-quant-lab
@@ -176,6 +198,6 @@ CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test -v ./
 ```
 
 ### Explicit Mathematical & Computational Scope Boundaries
-1. **Decidable SMT Combination & Small-Trusted-Core Real-Cohesive HoTT**: `smt` (`v0.3.0`) implements exact `math/big.Rat` `QF_LRA`/`QF_LIA`, bidirectional Nelson–Oppen `QF_UFLRA`, and lazy McCarthy extensional Arrays `QF_AX`/`QF_AUFLRA` targeted at moderate verification systems rather than industrial million-clause bit-vector/floating-point (`QF_BV`/`QF_FP`) or undecidable `QF_NIA` competition benchmarks. `gentzen` (`v0.6.0`) implements Shulman's 3-modality Real-Cohesive adjoint triple ($\Pi_{\text{shape}} \dashv \flat \dashv \sharp$) over MLTT + CCHM Cubical + `Glue`/`ua` + $S^1$; differential cohesion ($\Im$ infinitesimal modality), arbitrary user-declared higher inductive-recursive schemas, and Coq/Lean-scale tactic automation remain outside in-repo scope.
-2. **Bounded Finite-World `PDEL`, Model Checking & Simplicial Complexes**: `pdr`, `bft`, and `kripke` (`v0.5.0` finite-world `PDEL` Bayesian product updates & `DEL` bisimulation) operate over bounded finite-state models rather than continuous Borel measure-space epistemic models.
-3. **3D Tetrahedral DEC Calibration & Pure-Go CPU Numerics**: `fem` (`v0.3.0`) 3D DEC uses entropic positive-definite diagonal Hodge star calibration to guarantee SPD discrete inner products even on unstructured or non-well-centered Freudenthal/torus/shell tetrahedra where circumcenters exit simplex interiors; higher-order Whitney $k$-form polynomial finite elements and GPU/CUDA/Metal kernels remain outside RawGo's zero-dependency `CGO_ENABLED=0` stdlib boundary.
+1. **Decidable SMT Combination & Small-Trusted-Core Directed / Real-Cohesive HoTT**: `smt` (`v0.3.0`) implements exact `math/big.Rat` `QF_LRA`/`QF_LIA`, bidirectional Nelson–Oppen `QF_UFLRA`, and lazy McCarthy extensional Arrays `QF_AX`/`QF_AUFLRA` targeted at moderate verification systems rather than industrial million-clause `QF_BV`/`QF_FP` or undecidable `QF_NIA` competition benchmarks. `gentzen` (`v0.7.0`) implements Shulman's Real-Cohesive adjoint triple ($\Pi_{\text{shape}} \dashv \flat \dashv \sharp$) and Riehl–Shulman finite simplicial/directed Segal & covariant Yoneda witnesses ($\Delta^1..\Delta^3$) over MLTT + CCHM Cubical + `Glue`/`ua` + $S^1$; differential cohesion ($\Im$), infinite $(\infty,1)$-categorical Kan horn towers beyond 3-simplices, and Coq/Lean-scale tactic automation remain outside in-repo scope.
+2. **Bounded Finite-World `PDEL`, Octagons & Explicit-State LTL Model Checking**: `pdr`, `bft`, `buchi` (`v0.2.0` explicit-state GPVW tableau + Blue/Red Nested DFS), and `kripke` (`v0.5.0` finite-world `PDEL` & `DEL`) operate over bounded finite-state models rather than unbounded symbolic BDD/SAT $\omega$-automata or continuous Borel measure-space epistemic models; `absinterp` (`v0.2.0`) implements $O(n^3)$ two-variable Relational Octagons ($\pm x_i \pm x_j \le c$) rather than exponential general convex polyhedra.
+3. **3D Tetrahedral DEC, 1D Shock-Capturing Nodal `DG`, `MGRIT` & Pure-Go CPU Numerics**: `fem` (`v0.3.0`) 3D DEC uses entropic SPD diagonal Hodge star calibration; `dg` (`v0.2.0`) implements high-order 1D hyperbolic conservation-law Nodal LGL `DG` (`HLLC` + `TVB` + Zhang–Shu positivity `SSPRK3`) and `parareal` (`v0.2.0`) implements shared-memory multi-core Parareal/`FAS` `MGRIT` rather than multi-node MPI/RDMA or GPU/CUDA/Metal kernels, remaining strictly within RawGo's zero-dependency `CGO_ENABLED=0` stdlib boundary.

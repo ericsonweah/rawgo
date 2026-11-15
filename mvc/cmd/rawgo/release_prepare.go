@@ -573,7 +573,7 @@ func stageDistributables(rootDir, outDir string, opts releaseStageOptions) (*Rel
 	if err != nil {
 		return nil, fmt.Errorf("staging frontend: %w", err)
 	}
-	feVer := "1.10.0"
+	feVer := "1.11.0"
 	if rawPkg, pErr := os.ReadFile(filepath.Join(rootDir, "frontend", "package.json")); pErr == nil {
 		var pkgMeta struct {
 			Version string `json:"version"`

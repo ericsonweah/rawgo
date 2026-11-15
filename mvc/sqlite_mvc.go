@@ -636,6 +636,9 @@ func (m *SQLiteManager) registerRoutes() {
 			"grouping_sets_rollup_cube_supported":  true,
 			"strict_tables_supported":              true,
 			"ordered_set_percentiles_supported":    true,
+			"vectorized_batch_supported":           true,
+			"window_exclude_supported":             true,
+			"row_value_seek_supported":             true,
 		})
 	})
 

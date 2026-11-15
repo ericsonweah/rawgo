@@ -1,6 +1,6 @@
 module github.com/ericsonweah/rawgo/examples/dkg-showcase
 
-go 1.25.0
+go 1.27
 
 require github.com/ericsonweah/rawgo/primitives/dkg v0.1.0
 

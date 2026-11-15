@@ -926,6 +926,140 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
+	// Verify v0.13.0 Columnar Vectorized Group-By/Hash-Join, SQL:2011 Window EXCLUDE, & Composite Row-Value Index Seek
+	v0130Path := filepath.Join(tmpDir, "v0130_vectorized_window_rowval.sqlite")
+	v0130Eng, err := sqlite.OpenEngine(v0130Path)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 OpenEngine FAILED: %v\n", err)
+		return 1
+	}
+	v0130Eng.SetVectorizedExecutionEnabled(true)
+	if _, err := v0130Eng.Exec(ctx, `
+		CREATE TABLE v0130_dim (acct_id INTEGER PRIMARY KEY, tier TEXT NOT NULL);
+		CREATE TABLE v0130_fact (id INTEGER PRIMARY KEY, acct_id INTEGER NOT NULL, region TEXT NOT NULL, amount INTEGER NOT NULL);
+		INSERT INTO v0130_dim VALUES (1, 'prime'), (2, 'sovereign'), (3, 'institutional');
+	`); err != nil {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 DDL FAILED: %v\n", err)
+		return 1
+	}
+	var v0130Rows strings.Builder
+	regions := []string{"amer", "emea", "apac"}
+	var wantJoinSum int64
+	for i := 1; i <= 300; i++ {
+		if i > 1 {
+			v0130Rows.WriteString(",")
+		}
+		amt := int64((i%11)+1) * 10
+		wantJoinSum += amt
+		fmt.Fprintf(&v0130Rows, "(%d, %d, '%s', %d)", i, ((i-1)%3)+1, regions[(i-1)%3], amt)
+	}
+	if _, err := v0130Eng.Exec(ctx, "INSERT INTO v0130_fact VALUES "+v0130Rows.String()); err != nil {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 seed fact FAILED: %v\n", err)
+		return 1
+	}
+	grpSQLRes, err := v0130Eng.Query(ctx, `SELECT region, COUNT(*), SUM(amount) FROM v0130_fact GROUP BY region ORDER BY region ASC`)
+	v0130Batches := v0130Eng.VectorizedBatchesLastQuery()
+	if err != nil || len(grpSQLRes.Rows) != 3 || v0130Batches <= 0 {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 vectorized SQL GROUP BY FAILED: batches=%d err=%v\n", v0130Batches, err)
+		return 1
+	}
+	factBatches, err := v0130Eng.ScanTableVectorized(ctx, "v0130_fact", []string{"acct_id", "region", "amount"}, 128)
+	if err != nil {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 ScanTableVectorized(fact) FAILED: %v\n", err)
+		return 1
+	}
+	dimBatches, err := v0130Eng.ScanTableVectorized(ctx, "v0130_dim", []string{"acct_id", "tier"}, 128)
+	if err != nil {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 ScanTableVectorized(dim) FAILED: %v\n", err)
+		return 1
+	}
+	vecGrp, err := sqlite.ExecuteVectorizedGroupBy(factBatches, []int{1}, []sqlite.VectorAggSpec{
+		{Op: sqlite.VectorAggCountStar, Alias: "cnt"},
+		{Op: sqlite.VectorAggSum, ColIdx: 2, Alias: "sum_amt"},
+	})
+	if err != nil || vecGrp.RowCount != 3 {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 ExecuteVectorizedGroupBy FAILED: err=%v\n", err)
+		return 1
+	}
+	joinedBatches, err := sqlite.ExecuteVectorizedHashJoin(dimBatches, 0, factBatches, 0, []int{1}, []int{2}, 128)
+	if err != nil {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 ExecuteVectorizedHashJoin FAILED: %v\n", err)
+		return 1
+	}
+	v0130JoinedCount := 0
+	var gotJoinSum int64
+	for _, jb := range joinedBatches {
+		v0130JoinedCount += jb.RowCount
+		for r := 0; r < jb.RowCount; r++ {
+			gotJoinSum += jb.Columns[1].Int64s[r]
+		}
+	}
+	if v0130JoinedCount != 300 || gotJoinSum != wantJoinSum {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 hash-join mismatch count=%d sum=%d/%d\n", v0130JoinedCount, gotJoinSum, wantJoinSum)
+		return 1
+	}
+
+	// SQL:2011 Window EXCLUDE & Composite Row-Value (a, b) > (x, y) B-Tree Seek
+	if _, err := v0130Eng.Exec(ctx, `
+		CREATE TABLE v0130_win (id INTEGER PRIMARY KEY, grp INTEGER NOT NULL, v INTEGER NOT NULL);
+		INSERT INTO v0130_win VALUES (1, 10, 100), (2, 10, 200), (3, 20, 300), (4, 20, 400);
+		CREATE TABLE v0130_rv (a INTEGER NOT NULL, b INTEGER NOT NULL, tag TEXT NOT NULL);
+		CREATE INDEX idx_v0130_rv_ab ON v0130_rv(a, b);
+		INSERT INTO v0130_rv VALUES (1, 10, 'r1'), (1, 30, 'r2'), (2, 10, 'r3'), (2, 20, 'r4'), (2, 30, 'r5'), (3, 5, 'r6');
+	`); err != nil {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 window/row-value DDL FAILED: %v\n", err)
+		return 1
+	}
+	winExcludeRes, err := v0130Eng.Query(ctx, `
+		SELECT
+			COALESCE(SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW), 0),
+			COALESCE(SUM(v) OVER (ORDER BY grp GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE GROUP), 0),
+			COALESCE(SUM(v) OVER (ORDER BY grp RANGE BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE TIES), 0)
+		FROM v0130_win ORDER BY id ASC
+	`)
+	if err != nil || len(winExcludeRes.Rows) != 4 ||
+		winExcludeRes.Rows[0][0].Int64() != 200 ||
+		winExcludeRes.Rows[0][1].Int64() != 700 ||
+		winExcludeRes.Rows[0][2].Int64() != 100 {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 window EXCLUDE FAILED: res=%+v err=%v\n", winExcludeRes, err)
+		return 1
+	}
+	eqpRV, err := v0130Eng.Query(ctx, `EXPLAIN QUERY PLAN SELECT a, b FROM v0130_rv WHERE (a, b) > (2, 20) ORDER BY a, b`)
+	if err != nil {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 EXPLAIN QUERY PLAN row-value FAILED: %v\n", err)
+		return 1
+	}
+	var eqpText strings.Builder
+	for _, r := range eqpRV.Rows {
+		for _, c := range r {
+			eqpText.WriteString(c.Text() + " ")
+		}
+	}
+	if !strings.Contains(strings.ToUpper(eqpText.String()), "SEARCH") || !strings.Contains(eqpText.String(), "idx_v0130_rv_ab") {
+		_ = v0130Eng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 expected composite index seek, got plan=%q\n", eqpText.String())
+		return 1
+	}
+	rvRes, err := v0130Eng.Query(ctx, `SELECT a, b, tag FROM v0130_rv WHERE (a, b) > (2, 20) ORDER BY a, b`)
+	_ = v0130Eng.Close()
+	if err != nil || len(rvRes.Rows) != 2 ||
+		rvRes.Rows[0][0].Int64() != 2 || rvRes.Rows[0][1].Int64() != 30 || rvRes.Rows[0][2].Text() != "r5" ||
+		rvRes.Rows[1][0].Int64() != 3 || rvRes.Rows[1][1].Int64() != 5 || rvRes.Rows[1][2].Text() != "r6" {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.13.0 row-value seek query mismatch: res=%+v err=%v\n", rvRes, err)
+		return 1
+	}
+
 	rep, err := sqlite.InspectFile(dbPath)
 	if err != nil || !rep.IntegrityOK || len(rep.Tables) == 0 || len(rep.Triggers) == 0 || len(rep.VirtualTables) == 0 || len(rep.Stat1Entries) == 0 || len(rep.Stat4Entries) == 0 {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test InspectFile FAILED: %+v err=%v\n", rep, err)
@@ -939,7 +1073,7 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 
 	cliIntegrity := "skipped"
 	if bin, berr := exec.LookPath("sqlite3"); berr == nil {
-		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath} {
+		for _, p := range []string{dbPath, archivePath, snapshotPath, incPath, walRepPath, v0130Path} {
 			out, cerr := exec.Command(bin, p, "PRAGMA integrity_check;").CombinedOutput()
 			if cerr != nil || strings.TrimSpace(string(out)) != "ok" {
 				fmt.Fprintf(stderr, "sqlite-inspect self-test /usr/bin/sqlite3 integrity_check (%s) FAILED: %v (%s)\n", p, cerr, string(out))
@@ -958,25 +1092,29 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(map[string]any{
-			"status":            "ok",
-			"driver":            sqlite.DriverName,
-			"primitive_version": sqlite.Version,
-			"journal_mode":      rep.JournalMode,
-			"page_count":        rep.PageCount,
-			"page_size":         rep.Header.PageSize,
-			"tables":            len(rep.Tables),
-			"indexes":           len(rep.Indexes),
-			"triggers":          len(rep.Triggers),
-			"views":             len(rep.Views),
-			"virtual_tables":    len(rep.VirtualTables),
-			"stat4_samples":                len(rep.Stat4Entries),
-			"integrity_ok":                 rep.IntegrityOK,
-			"system_sqlite3":               cliIntegrity,
-			"v0120_strict_expr_percentile": "PASS",
+			"status":                         "ok",
+			"driver":                         sqlite.DriverName,
+			"primitive_version":              sqlite.Version,
+			"journal_mode":                   rep.JournalMode,
+			"page_count":                     rep.PageCount,
+			"page_size":                      rep.Header.PageSize,
+			"tables":                         len(rep.Tables),
+			"indexes":                        len(rep.Indexes),
+			"triggers":                       len(rep.Triggers),
+			"views":                          len(rep.Views),
+			"virtual_tables":                 len(rep.VirtualTables),
+			"stat4_samples":                  len(rep.Stat4Entries),
+			"integrity_ok":                   rep.IntegrityOK,
+			"system_sqlite3":                 cliIntegrity,
+			"v0120_strict_expr_percentile":   "PASS",
+			"v0130_vectorized_window_rowval": "PASS",
+			"vectorized_batches":             v0130Batches,
+			"window_exclude_verified":        true,
+			"row_value_seek_indexed":         true,
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d integrity=%v system_sqlite3=%s\n",
+	fmt.Fprintf(stdout, "sqlite-inspect self-test OK: driver=%s version=%s journal_mode=%s pages=%d tables=%d indexes=%d triggers=%d views=%d virtual_tables=%d v0130=PASS integrity=%v system_sqlite3=%s\n",
 		sqlite.DriverName, sqlite.Version, rep.JournalMode, rep.PageCount, len(rep.Tables), len(rep.Indexes), len(rep.Triggers), len(rep.Views), len(rep.VirtualTables), rep.IntegrityOK, cliIntegrity)
 	return 0
 }

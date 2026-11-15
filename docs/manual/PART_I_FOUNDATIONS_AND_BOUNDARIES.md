@@ -15,10 +15,10 @@ Every RawGo-owned Go package, CLI tool, code generator, benchmark, fuzz target, 
 3. **First-Party RawGo Implementations** authored and maintained within this repository.
 
 What is strictly excluded from RawGo's dependency graph:
-- **Zero external Go modules**, including `golang.org/x/...` packages (`x/crypto`, `x/net`, `x/sys`, `x/sync`, `x/text`). Where protocols or cryptographic constructions such as Argon2id, BLAKE2b, ChaCha20-Poly1305, SCRAM-SHA-256-PLUS, QUIC (RFC 9000), HTTP/3 + QPACK (RFC 9114/9204), or CBOR (RFC 8949) are needed, RawGo implements them directly atop Go standard library primitives (`crypto/*`, `math/big`, `encoding/binary`, `net`).
-- **Zero CGo (`import "C"`)** in any RawGo source or test file across any OS/architecture `//go:build` tag. Even `primitives/sqlite` (`v0.10.0`) is 100% pure Go.
+- **Zero external Go modules**, including `golang.org/x/...` packages (`x/crypto`, `x/net`, `x/sys`, `x/sync`, `x/text`). Where protocols or cryptographic constructions such as Argon2id, BLAKE2b, ChaCha20-Poly1305, SCRAM-SHA-256-PLUS, QUIC (RFC 9000/9001/9221), HTTP/3 + QPACK (RFC 9114/9204), FROST (RFC 9591), Ring-LWE BFV, or CBOR (RFC 8949) are needed, RawGo implements them directly atop Go standard library primitives (`crypto/*`, `math/big`, `math/bits`, `encoding/binary`, `net`).
+- **Zero CGo (`import "C"`)** in any RawGo source or test file across any OS/architecture `//go:build` tag. Even `primitives/sqlite` (`v0.13.0`) is 100% pure Go.
 - **Zero vendored, copied, renamed, or relabelled third-party source trees**.
-- **Zero npm packages, `node_modules`, bundlers (`webpack`, `vite`, `esbuild`, `rollup`), CSS preprocessors, or CDN runtime scripts**. Both `frontend/package.json` (`@rawgo/frontend` `v1.8.0`) and `frontend/reactive/package.json` (`@rawgo/reactive` `v2.2.0`) maintain empty `{}` maps for `dependencies`, `optionalDependencies`, and `peerDependencies`, with `devDependencies` omitted altogether.
+- **Zero npm packages, `node_modules`, bundlers (`webpack`, `vite`, `esbuild`, `rollup`), CSS preprocessors, or CDN runtime scripts**. Both `frontend/package.json` (`@rawgo/frontend` `v1.11.0`, `42` entrypoints, `31` `#imports`) and `frontend/reactive/package.json` (`@rawgo/reactive` `v2.2.0`) maintain empty `{}` maps for `dependencies`, `optionalDependencies`, and `peerDependencies`, with `devDependencies` omitted altogether.
 
 > [!NOTE]
 > **Consuming Application Freedom**: RawGo's zero-dependency rule governs RawGo's own 772 Go modules and 2 ESM packages. External applications that import RawGo primitives or `mvc` remain completely free to combine RawGo with third-party libraries, cloud SDKs, or operational SaaS accounts in their own `go.mod` files.
@@ -45,7 +45,7 @@ flowchart LR
         Std["Go 1.27.4 Standard Library (net/http, context, database/sql, crypto/*, io/fs)"]
         PrimA["primitives/discovery v0.2.0 (0 require, 0 replace)"]
         PrimB["primitives/servicemesh v0.2.0 (0 require, 0 replace)"]
-        Composer["mvc v1.3.0 / mvc/packs/* / Ordinary Go App"]
+        Composer["mvc v1.6.0 / mvc/packs/* / Ordinary Go App"]
         PrimA --> Std
         PrimB --> Std
         Composer -->|"Coordinates via Public APIs (e.g. SyncClusterFromDiscovery)"| PrimA
@@ -58,9 +58,9 @@ flowchart LR
 ## 1.2 Native First-Party Code Incorporation & Provenance Tracking
 
 Occasionally, a standalone primitive benefits from first-party wire framing or codec logic that also exists elsewhere in RawGo—for example:
-- `primitives/unified` (`v0.9.0`) owns internal `uhttp`, `utcp`, `uws`, and `uudp` protocol handlers so a single-port multiplexer works standalone without importing `primitives/http`, `primitives/tcp`, `primitives/ws`, or `primitives/udp`.
+- `primitives/unified` (`v0.11.0`) owns internal `uhttp`, `utcp`, `uws`, and `uudp` protocol handlers so a single-port multiplexer works standalone without importing `primitives/http`, `primitives/tcp`, `primitives/ws`, or `primitives/udp`.
 - `primitives/rawmongo` (`v0.2.0`) owns native BSON 1.1 encoding/decoding internally so MongoDB wire `OP_MSG` drivers work standalone without importing `primitives/bson`.
-- `primitives/auth` (`v0.9.0`) owns pure-Go Argon2id/BLAKE2b, CBOR Tag 24 (`mso_mdoc`), COSE_Sign1, JOSE/JWE (`ECDH-ES+A256KW`), and X.509 attestation verifiers internally without importing `primitives/hash`, `primitives/crypto`, or `primitives/jwt`.
+- `primitives/auth` (`v0.12.0`) owns pure-Go Argon2id/BLAKE2b, CBOR Tag 24 (`mso_mdoc`), COSE_Sign1, JOSE/JWE (`ECDH-ES+A256KW`), NIST FIPS 203 `X25519MLKEM768` envelopes, SCIM 2.0 recursive-descent filter evaluation, and X.509 attestation verifiers internally without importing `primitives/hash`, `primitives/crypto`, or `primitives/jwt`.
 
 When RawGo-owned code is incorporated into a standalone primitive:
 1. All import references to the origin module are removed; the code lives inside the receiving primitive's module (typically in internal packages or dedicated files).
@@ -172,7 +172,7 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
 ### Gate 2: `scripts/verify_isolation.sh` (Physical Directory Isolation)
 ```sh
 # Test targeted primitives or omit arguments to isolate all 300 primitives sequentially
-RAWGO_SKIP_NODE=1 sh scripts/verify_isolation.sh sqlite auth ledger unified deploy gentzen sde mehrotra fem
+RAWGO_SKIP_NODE=1 sh scripts/verify_isolation.sh sqlite quic cdc ledger auth dkg mpc fhe ipa mcp vector crdt gentzen absinterp buchi dg parareal
 ```
 Copies each primitive out of the repository into an isolated `mktemp -d` directory with **no sibling `primitives/`**, **no `mvc/`**, an **empty `GOMODCACHE`**, `GOWORK=off`, `GOPROXY=off`, `GOSUMDB=off`, and `CGO_ENABLED=0`, then executes `go vet ./...` and `go test ./...`.
 
@@ -196,13 +196,13 @@ sequenceDiagram
     participant Git as Git Remote / Tags
     participant Proxy as Go Module Proxy (or file:// Rehearsal)
 
-    Dev->>Tool: Phase 1: --root .. --out /tmp/stage-p1 --mvc-version v1.3.0
+    Dev->>Tool: Phase 1: --root .. --out /tmp/stage-p1 --mvc-version v1.6.0
     Tool-->>Dev: Validates 300 primitives, emits topological tag manifest
     Dev->>Git: Push Phase 1 tags: primitives/<name>/vX.Y.Z (all 300 modules)
     Git->>Proxy: Proxy indexes primitives/<name>@vX.Y.Z
-    Dev->>Tool: Phase 2: --root .. --out /tmp/stage-p2 --mvc-version v1.3.0 --strip-local-replaces --verify
+    Dev->>Tool: Phase 2: --root .. --out /tmp/stage-p2 --mvc-version v1.6.0 --strip-local-replaces --verify
     Tool->>Proxy: Verifies staged mvc/go.mod & starter templates compile with 0 local replaces
-    Dev->>Git: Commit stripped go.mod on release tag & push mvc/v1.3.0
+    Dev->>Git: Commit stripped go.mod on release tag & push mvc/v1.6.0
 ```
 
 ### Key `release-prepare` Commands
@@ -211,16 +211,16 @@ sequenceDiagram
 # 1. Self-contained end-to-end offline rehearsal (synthesizes local GOPROXY=file:// module zip archive,
 #    strips local replace directives, and proves post-tag compilation completely offline)
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
-  go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.3.0 --self-test
+  go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.6.0 --self-test
 
 # 2. Ephemeral dry-run staging manifest preview (never writes to --root)
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
-  go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.3.0 --dry-run
+  go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.6.0 --dry-run
 
 # 3. Stage Phase 2 proxy-ready tree into an external directory with replace directives stripped
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
-  go run ./cmd/rawgo release-prepare --root .. --out /tmp/rawgo-v1.3.0-stage \
-  --mvc-version v1.3.0 --strip-local-replaces --verify
+  go run ./cmd/rawgo release-prepare --root .. --out /tmp/rawgo-v1.6.0-stage \
+  --mvc-version v1.6.0 --strip-local-replaces --verify
 ```
 
 > [!WARNING]

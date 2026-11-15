@@ -89,8 +89,8 @@ func TestCoreKernelWithAIDataAndProtocolPacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("core.New with 3 packs: %v", err)
 	}
-	if got := len(app.ActivePrimitives()); got != 37 {
-		t.Fatalf("expected 20 core + 17 pack primitives = 37 active primitives, got %d", got)
+	if got := len(app.ActivePrimitives()); got != 41 {
+		t.Fatalf("expected 20 core + 21 pack primitives = 41 active primitives, got %d", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -153,6 +153,16 @@ func TestCoreKernelWithAIDataAndProtocolPacks(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.Proto != "HTTP/3.0" || !strings.Contains(string(body), `"rawgo-sqlite"`) {
 		t.Fatalf("unexpected HTTP/3 response proto=%s body=%s", resp.Proto, string(body))
+	}
+
+	pResp, err := h3Client.Get("https://" + h3Addr + "/_packs/protocol/status")
+	if err != nil {
+		t.Fatalf("HTTP/3 GET /_packs/protocol/status: %v", err)
+	}
+	defer pResp.Body.Close()
+	pBody, _ := io.ReadAll(pResp.Body)
+	if !strings.Contains(string(pBody), `"quic_version":"v0.3.0"`) || !strings.Contains(string(pBody), `"connection_migration_supported":true`) {
+		t.Fatalf("unexpected /_packs/protocol/status body: %s", string(pBody))
 	}
 }
 

@@ -1,6 +1,6 @@
 module github.com/ericsonweah/rawgo/examples/crdt-showcase
 
-go 1.26.2
+go 1.27
 
 require github.com/ericsonweah/rawgo/primitives/crdt v0.2.0
 

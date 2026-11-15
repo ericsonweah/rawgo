@@ -341,6 +341,29 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 		_ = json.NewEncoder(w).Encode(rep)
 	}))
 
+	app.Router.Post("/api/lab/frontier-v160", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req standalone.FrontierV160Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ms.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ms.seq++
+			req.RunID = fmt.Sprintf("mvc-v160-%d", ms.seq)
+		}
+		ms.mu.Unlock()
+		rep, err := standalone.ExecuteFrontierV160Suite("mvc", app.Ledger.Engine, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}))
+
 	app.Router.Get("/api/lab/observatory-snapshot", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		snap, err := standalone.BuildObservatorySnapshot("mvc", app.Ledger.Engine)
 		if err != nil {
@@ -530,6 +553,22 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("standalone <-> mvc v1.5.0 frontier parity diverged")
 	}
 
+	v160Stand, err := standalone.ExecuteFrontierV160Suite("standalone", standSrv.Ledger, standalone.FrontierV160Request{RunID: "demo-v160"})
+	if err != nil {
+		return err
+	}
+	v160MVC, err := standalone.ExecuteFrontierV160Suite("mvc", mvcSrv.App.Ledger.Engine, standalone.FrontierV160Request{RunID: "demo-v160"})
+	if err != nil {
+		return err
+	}
+	if !v160Stand.AllTracksCertifiedOK || !v160MVC.AllTracksCertifiedOK ||
+		v160Stand.RequiredMarginMinor != v160MVC.RequiredMarginMinor ||
+		v160Stand.TotalPillar1CapitalMinor != v160MVC.TotalPillar1CapitalMinor ||
+		v160Stand.BFVDecryptedInnerProductModT != v160MVC.BFVDecryptedInnerProductModT ||
+		v160Stand.HaloAlphaChallengeHex != v160MVC.HaloAlphaChallengeHex {
+		return errors.New("standalone <-> mvc v1.6.0 frontier parity diverged")
+	}
+
 	fmt.Fprintf(out, "Epistemic & Regulated Quantitative Lab Demo: PASS\n")
 	fmt.Fprintf(out, "  Pillar 1 (AGM-8 / Rung-3 / CEGAR) : AGM=%t | Rung3=%.0f bps | CEGARBlock=%t\n",
 		standRep.AGM8PostulatesVerified, standRep.Rung3CounterfactualLossBps, standRep.CEGARViolatingBlocked)
@@ -554,6 +593,12 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		v150Stand.PDELMontyHallInformedPosterior, v150Stand.PDELMontyHallLatecomerPosterior, v150Stand.DEC3DCavityInnerGaussFlux,
 		v150Stand.RoughBergomiATMSkew, v150Stand.FRTBTotalCapitalMinor, v150Stand.FRTBBindingScenario,
 		v150Stand.SolvencyProofVerifiedOK, v150Stand.RequiredMarginMinor)
+	fmt.Fprintf(out, "  Frontier v1.6.0 (DirHoTT/DG/FHE)  : Segal=%s | Octagon=%t | DG-P%d=%.2e | MGRIT=%d/%d | BFV=%d | Pillar1=%d | Hold=%d minor\n",
+		v160Stand.DirectedSegalCompositeID, v160Stand.OctagonConservationCertifiedOK,
+		v160Stand.DGShockOrderP, v160Stand.DGMassDriftAbs,
+		v160Stand.PinTMGRITFCF2LIterations, v160Stand.PinTMGRITFCF3LIterations,
+		v160Stand.BFVDecryptedInnerProductModT, v160Stand.TotalPillar1CapitalMinor,
+		v160Stand.RequiredMarginMinor)
 	fmt.Fprintf(out, "  Standalone <-> MVC Exact Parity   : BIT-EXACT VERIFIED\n")
 	return nil
 }

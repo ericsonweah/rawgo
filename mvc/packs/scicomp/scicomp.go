@@ -72,6 +72,8 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "tda", ModulePath: "github.com/ericsonweah/rawgo/primitives/tda", Version: "v0.3.0"},
 		{Name: "sinkhorn", ModulePath: "github.com/ericsonweah/rawgo/primitives/sinkhorn", Version: "v0.3.0"},
 		{Name: "control", ModulePath: "github.com/ericsonweah/rawgo/primitives/control", Version: "v0.3.0"},
+		{Name: "dg", ModulePath: "github.com/ericsonweah/rawgo/primitives/dg", Version: "v0.2.0"},
+		{Name: "parareal", ModulePath: "github.com/ericsonweah/rawgo/primitives/parareal", Version: "v0.2.0"},
 		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.11.0"},
 	}
 }
@@ -744,6 +746,21 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Post("/_packs/scicomp/dec3d-rde", dec3DRDEHandler)
 	app.Router.Post("/api/scicomp/dec3d-rde", dec3DRDEHandler)
+
+	app.RegisterOperation("scicomp.nodal_dg_mgrit", func(ctx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return p.RunNodalDGAndMGRITPipeline(ctx)
+	})
+
+	nodalDGMGRITHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res, err := p.RunNodalDGAndMGRITPipeline(r.Context())
+		if err != nil {
+			writePackCPUError(w, err)
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Post("/_packs/scicomp/nodal-dg-mgrit", nodalDGMGRITHandler)
+	app.Router.Post("/api/scicomp/nodal-dg-mgrit", nodalDGMGRITHandler)
 
 	return nil
 }

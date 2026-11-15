@@ -4,22 +4,23 @@
 
 Modern web applications often suffer from a costly false dichotomy: either ship megabytes of third-party npm bundler output that duplicates server templates and silently truncates 64-bit financial integers into IEEE-754 `Number`s, or settle for full-page reloads without rich client interactivity.
 
-RawGo resolves both problems from first principles with **`@rawgo/frontend` (`v1.8.0`)** and **`@rawgo/reactive` (`v2.2.0`)**—a bundler-free, `eval`-free vanilla ES module runtime paired with Go's `primitives/view`, `primitives/sdspa`, and `primitives/live`.
+RawGo resolves both problems from first principles with **`@rawgo/frontend` (`v1.11.0`)** and **`@rawgo/reactive` (`v2.2.0`)**—a bundler-free, `eval`-free vanilla ES module runtime paired with Go's `primitives/view`, `primitives/sdspa`, `primitives/live`, `primitives/auth` (`v0.12.0`), and `primitives/crdt` (`v0.3.0`).
 
 ---
 
 ## 3.1 Bundler-Free ESM Architecture & Import Maps
 
-Both `frontend/package.json` (`@rawgo/frontend` `v1.8.0`) and `frontend/reactive/package.json` (`@rawgo/reactive` `v2.2.0`) ship directly to evergreen browsers as native ES modules (`<script type="module">`) with **zero `dependencies`**, **zero `node_modules`**, **zero build-step transpilers**, and **strict CSP compatibility** (zero `eval()` and zero `new Function()`).
+Both `frontend/package.json` (`@rawgo/frontend` `v1.11.0` — `42` exact package entrypoints and `31` `#imports` aliases) and `frontend/reactive/package.json` (`@rawgo/reactive` `v2.2.0`) ship directly to evergreen browsers as native ES modules (`<script type="module">`) with **zero `dependencies`**, **zero `node_modules`**, **zero build-step transpilers**, and **strict CSP compatibility** (zero `eval()` and zero `new Function()`).
 
-### 17 Subsystems in `@rawgo/frontend` (`v1.8.0`)
+### 18 Subsystems in `@rawgo/frontend` (`v1.11.0`)
 | Subsystem Export | Responsibility |
 | :--- | :--- |
 | `./reactive` (`@rawgo/reactive` `v2.2.0`) | Fine-grained signals, computed memos, keyed DOM morphing, `IsomorphicBladeEngine`, `PortableValues`, `StatePrecedence`. |
 | `./view` & `./view/studio` | Universal view manifest client (`/_view/manifest`, `/_view/artifacts`) and interactive template inspector. |
 | `./live` & `./live/studio` | Heliosphere server-authoritative LiveProtocol v2 client, `LiveReactiveAdapter`, `LiveTabCoordinator`, and devtools. |
 | `./sdspa` | Epoch-scoped Server-Driven Single-Page Application router (`SdspaRuntime`), prefetching, and stream/tunnel bypass. |
-| `./auth` (`dpop`, `ciba`, `rar_jar`, `jwe-sdjwt-passkey`, `openid4vp`, `httpsig`, `mdoc`, `stepup`) | WebCrypto Passkeys + `prf` + X.509 attestation, RFC 9449 `DPoP`, `JWS-in-JWE` `JAR`, `SD-JWT`, OpenID4VP `DCQL`, ISO 18013-5 `mso_mdoc`, `statuslist+jwt`, RFC 9470 Step-Up, and RFC 9421 HTTP Signatures. |
+| `./auth` (`dpop`, `ciba`, `rar_jar`, `jwe-sdjwt-passkey`, `openid4vp`, `httpsig`, `mdoc`, `stepup`, `openid4vci`, `tokenexchange`, `caep`, `gnap`, `pqhybrid`, `scim`, `ssf`) | WebCrypto Passkeys + `prf` + X.509 attestation, RFC 9449 `DPoP`, `JWS-in-JWE` `JAR`, `SD-JWT`, OpenID4VP `DCQL`, ISO 18013-5 `mso_mdoc`, `statuslist+jwt`, RFC 9470 Step-Up, RFC 9421 HTTP Signatures, OpenID4VCI 1.0, RFC 8693, CAEP 1.0, RFC 9635 `GNAP` + `pqh1.*` PQ-Hybrid, RFC 7643/7644 `SCIM 2.0` (`SCIMDirectoryClient`, `SCIMFilterBuilder`, `SCIMPatchBuilder`, weak `ETag` `If-Match`), and OpenID `SSF`/`RISC` (`SSFReceiverClient`, `signSecurityEventToken`, `verifySecurityEventToken`). |
+| `./crdt` & `./crdt/peritext_movetree.js` (`#crdt`) | Local-first `PeritextDoc` (Fugue non-interleaving character tree + boundary-anchored Peritext rich-text inline mark spans `toAnnotatedRuns()`) and Kleppmann cycle-free `MoveTree` (`moveNode` undo-do-redo causal hierarchy) verified for deterministic cross-engine parity with Go `primitives/crdt` `v0.3.0`. |
 | `./events`, `./ws-client`, `./pwa`, `./push` | Cross-tab event fabric, auto-reconnecting WebSocket MVC client, Service Worker PWA cache, and RFC 8291 Web Push. |
 | `./editor`, `./highlighter`, `./components`, `./ai`, `./i18n`, `./feature`, `./nexos`, `./helpers` | Rich collaborative block/code editor, syntax highlighter, WCAG 2.2 AA UI primitives, SSE AI stream reader, BCP 47 `i18n`, feature flags, and NexosJS utilities. |
 
@@ -36,6 +37,8 @@ Both `frontend/package.json` (`@rawgo/frontend` `v1.8.0`) and `frontend/reactive
 | `StatePrecedence.js` | `5,586 B` | `1.98 KB` (`1.93 KiB`) | `171,881 ops/s` (`p50 = 4.23 µs` w/ `PortableValues`) |
 | `PortableValues.js` | `6,853 B` | `1.88 KB` (`1.83 KiB`) | Lossless `BigInt` & `PortableMoney` revival |
 | **Total Isomorphic Core (6 Modules)** | **`250,993 B`** | **`54,458 B` (`53.18 KiB`)** | **Zero external dependencies** |
+| `frontend/auth/scim_ssf.js` (`v1.11.0` Opt-In) | `38,455 B` | `8.69 KB` (`8.49 KiB`) | RFC 7643/7644 `SCIM 2.0` directory/filter/patch + `SSF`/`RISC` SET client |
+| `frontend/crdt/peritext_movetree.js` (`v1.11.0` Opt-In) | `29,484 B` | `7.83 KB` (`7.65 KiB`) | Fugue + Peritext rich-text spans & Kleppmann cycle-free `MoveTree` |
 
 ---
 
@@ -152,4 +155,4 @@ Accessibility is verified directly inside pure-Go unit tests without headless br
 For operational telemetry, quantitative risk desks, and mathematical laboratories, `primitives/live` renders deterministic, zero-JS-dependency server SVG visualizations hydrated cleanly on the client:
 - **Flow & Topology**: `live.RenderSankeySVG(spec)` conservation-checked multi-stage flow diagrams (e.g., multilateral FX netting compression and cash-in-transit clearing).
 - **Scalar Fields & PDEs**: Marching-Squares 2D contour/isoline SVG plots (`live/magnetosphere_v11.go`) for Crandall–Lions viscosity HJB/Isaacs value surfaces $V(x,y)$ and Gaussian Process uncertainty surfaces, paired with high-density sparklines and `WorkbenchTabs` / `InspectorPopover` workbenches.
-- **Interactive Frontier Observatory (`examples/epistemic-quant-lab`)**: Combines `EpistemicQuantLiveComponent` (`rawgo-live`), interactive SVG/Canvas phase portraits (CCHM/Univalence circle $S^1$ homotopy transport, TDA $H_0..H_2$ persistence barcodes & landscapes, DEC Hodge arbitrage curl-flow graphs, Lasry–Lions Mean-Field Game crowd densities, and Hénon–Heiles symplectic Poincaré/Lyapunov spectra), and client-side ES2020 `BigInt` conservation verifiers—all with zero external JS libraries.
+- **Interactive 7-Panel Frontier Observatory (`examples/epistemic-quant-lab`, `mvc/v1.6.0`)**: Combines `EpistemicQuantLiveComponent` (`rawgo-live`), **7 interactive SVG/Canvas panels** at `/lab/observatory` (`POST /api/lab/frontier-v160` — CCHM/Univalence circle $S^1$ homotopy transport, TDA $H_0..H_2$ persistence barcodes & cellular sheaves, 2D/3D Tetrahedral DEC Hodge arbitrage curl-flow graphs, Lasry–Lions Mean-Field Game & JKO $W_2$ crowd densities, Hénon–Heiles symplectic Poincaré/Lyapunov spectra, Real-Cohesive HoTT / `PDEL` / Rough Bergomi, and **Panel VII** Riehl–Shulman Directed Simplicial HoTT $\Delta^2/\Delta^3$, Büchi LTL lasso counterexamples, Hesthaven–Warburton Nodal LGL `DG` liquidity shock-waves, and multi-level `MGRIT` Parallel-in-Time PDE trajectories), plus client-side ES2020 `BigInt` conservation verifiers—all with zero external JS libraries.

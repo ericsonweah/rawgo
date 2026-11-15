@@ -13,6 +13,8 @@ package standalone
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,10 +23,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/ericsonweah/rawgo/primitives/dkg"
 	"github.com/ericsonweah/rawgo/primitives/ledger"
+	"github.com/ericsonweah/rawgo/primitives/mpc"
 	"github.com/ericsonweah/rawgo/primitives/router"
 	"github.com/ericsonweah/rawgo/primitives/sqlite"
 	"github.com/ericsonweah/rawgo/primitives/unified"
@@ -144,6 +149,36 @@ type TreasuryBook struct {
 	SolvencyRangeBits           int                                         `json:"solvency_range_bits"`
 	SolvencyAssetCount          int                                         `json:"solvency_asset_count"`
 	SolvencyLiabilityCount      int                                         `json:"solvency_liability_count"`
+
+	// Increment 11 (v1.6.0): Unified Pillar-1 Capital (FRTB SBM + DRC + RRAO), camt.054.001.08 & BCBS 248 Intraday Ladder,
+	// SQLite v0.13.0 Vectorized / Window EXCLUDE / Composite Row-Value Seek, DKG v0.2.0 FROST (3,5) Custody, and MPC v0.2.0 SPDZ + ECDH-PSI.
+	Pillar1Capital                *ledger.FRTBPillar1Report        `json:"pillar1_capital"`
+	TotalPillar1CapitalMinor      int64                            `json:"total_pillar1_capital_minor"`
+	DRCCapitalChargeMinor         int64                            `json:"drc_capital_charge_minor"`
+	RRAOCapitalChargeMinor        int64                            `json:"rrao_capital_charge_minor"`
+	Camt054CreditXML              string                           `json:"camt054_credit_xml"`
+	Camt054DebitXML               string                           `json:"camt054_debit_xml"`
+	IntradayLiquidityLadder       *ledger.BCBS248IntradayLadderReport `json:"intraday_liquidity_ladder"`
+	ClosingAvailableMinor         int64                            `json:"closing_available_minor"`
+	PeakIntradayUsageMinor        int64                            `json:"peak_intraday_usage_minor"`
+	MaxNetNegativeCumulativeMinor int64                            `json:"max_net_negative_cumulative_minor"`
+	VectorizedGroupByRowCount     int                              `json:"vectorized_group_by_row_count"`
+	VectorizedHashJoinRowCount    int                              `json:"vectorized_hash_join_row_count"`
+	VectorizedSQLParityOK         bool                             `json:"vectorized_sql_parity_ok"`
+	WindowExcludePeerSumBps       int64                            `json:"window_exclude_peer_sum_bps"`
+	RowValueSeekExplainStep       string                           `json:"row_value_seek_explain_step"`
+	RowValueSeekDealCount         int                              `json:"row_value_seek_deal_count"`
+	FROSTThreshold                int                              `json:"frost_threshold"`
+	FROSTParticipants             int                              `json:"frost_participants"`
+	FROSTSettlementDigestHex      string                           `json:"frost_settlement_digest_hex"`
+	FROSTCustodianQuorumOK        bool                             `json:"frost_custodian_quorum_ok"`
+	FROSTShareRefreshOK           bool                             `json:"frost_share_refresh_ok"`
+	SPDZMACVerifiedOK             bool                             `json:"spdz_mac_verified_ok"`
+	SPDZNetExposuresMinor         []int64                          `json:"spdz_net_exposures_minor"`
+	SPDZGrossExposureMinor        int64                            `json:"spdz_gross_exposure_minor"`
+	SPDZHHIBps                    int64                            `json:"spdz_hhi_bps"`
+	PSIMatchedUETRCount           int                              `json:"psi_matched_uetr_count"`
+	PSIMatchedUETRs               []string                         `json:"psi_matched_uetrs"`
 }
 
 // BuildDeterministicTreasuryBook constructs the canonical 4-currency (USD, EUR, GBP, JPY) Nostro book,
@@ -856,143 +891,429 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		"GBP": 127_400_000, // 1.27400000 USD per GBP
 		"JPY": 652_000,     // 0.00652000 USD per JPY
 	}
+	frtbLiquidFXPairs := map[string]bool{
+		"EURUSD": true,
+		"GBPUSD": true,
+		"USDJPY": true,
+	}
+	frtbLiquidGIRR := map[string]bool{
+		"USD": true,
+		"EUR": true,
+		"GBP": true,
+		"JPY": true,
+	}
+	frtbAdditionalSensitivities := []ledger.FRTBSensitivity{
+		{
+			InstrumentID:     "OPT-EURUSD-1Y-VEGA",
+			RiskClass:        ledger.FRTBRiskClassFX,
+			RiskMeasure:      ledger.FRTBMeasureVega,
+			Bucket:           "EUR",
+			RiskFactor:       "EURUSD",
+			OptionMaturity:   "1Y",
+			SensitivityMinor: 420_000_00,
+		},
+		{
+			InstrumentID:     "OPT-USDJPY-6M-VEGA",
+			RiskClass:        ledger.FRTBRiskClassFX,
+			RiskMeasure:      ledger.FRTBMeasureVega,
+			Bucket:           "JPY",
+			RiskFactor:       "USDJPY",
+			OptionMaturity:   "0.5Y",
+			SensitivityMinor: 310_000_00,
+		},
+		{
+			InstrumentID:          "BARRIER-EURUSD-CURV",
+			RiskClass:             ledger.FRTBRiskClassFX,
+			RiskMeasure:           ledger.FRTBMeasureCurvature,
+			Bucket:                "EUR",
+			RiskFactor:            "EURUSD",
+			SensitivityMinor:      1_500_000_00,
+			UpwardShockPnLMinor:   110_000_00,
+			DownwardShockPnLMinor: -245_000_00,
+		},
+		{
+			InstrumentID:     "IRS-USD-SOFR-2Y",
+			RiskClass:        ledger.FRTBRiskClassGIRR,
+			RiskMeasure:      ledger.FRTBMeasureDelta,
+			Bucket:           "USD",
+			Curve:            "SOFR-OIS",
+			Tenor:            "2Y",
+			SensitivityMinor: 85_000_00,
+		},
+		{
+			InstrumentID:     "IRS-USD-SOFR-5Y",
+			RiskClass:        ledger.FRTBRiskClassGIRR,
+			RiskMeasure:      ledger.FRTBMeasureDelta,
+			Bucket:           "USD",
+			Curve:            "SOFR-OIS",
+			Tenor:            "5Y",
+			SensitivityMinor: -120_000_00,
+		},
+		{
+			InstrumentID:     "IRS-EUR-ESTR-5Y",
+			RiskClass:        ledger.FRTBRiskClassGIRR,
+			RiskMeasure:      ledger.FRTBMeasureDelta,
+			Bucket:           "EUR",
+			Curve:            "ESTR-OIS",
+			Tenor:            "5Y",
+			SensitivityMinor: 95_000_00,
+		},
+		{
+			InstrumentID:     "SWPT-USD-1Yx5Y-VEGA",
+			RiskClass:        ledger.FRTBRiskClassGIRR,
+			RiskMeasure:      ledger.FRTBMeasureVega,
+			Bucket:           "USD",
+			Curve:            "SOFR-OIS",
+			Tenor:            "5Y",
+			OptionMaturity:   "1Y",
+			SensitivityMinor: 65_000_00,
+		},
+		{
+			InstrumentID:          "SWPT-USD-5Y-CURV",
+			RiskClass:             ledger.FRTBRiskClassGIRR,
+			RiskMeasure:           ledger.FRTBMeasureCurvature,
+			Bucket:                "USD",
+			Curve:                 "SOFR-OIS",
+			Tenor:                 "5Y",
+			SensitivityMinor:      -120_000_00,
+			UpwardShockPnLMinor:   -42_000_00,
+			DownwardShockPnLMinor: 18_000_00,
+		},
+		{
+			InstrumentID:     "CDS-DEUT-SNR-5Y",
+			RiskClass:        ledger.FRTBRiskClassCSR,
+			RiskMeasure:      ledger.FRTBMeasureDelta,
+			Bucket:           "IG_FIN",
+			RiskFactor:       "DEUT_SNR_5Y",
+			Curve:            "CDS",
+			Tenor:            "5Y",
+			SensitivityMinor: 75_000_00,
+		},
+		{
+			InstrumentID:     "BOND-CORP-IG-5Y",
+			RiskClass:        ledger.FRTBRiskClassCSR,
+			RiskMeasure:      ledger.FRTBMeasureDelta,
+			Bucket:           "IG_CORP",
+			RiskFactor:       "CDX_IG_5Y",
+			Curve:            "BOND",
+			Tenor:            "5Y",
+			SensitivityMinor: -50_000_00,
+		},
+		{
+			InstrumentID:     "CDSOPT-ITRAXX-FIN-1Y",
+			RiskClass:        ledger.FRTBRiskClassCSR,
+			RiskMeasure:      ledger.FRTBMeasureVega,
+			Bucket:           "IG_FIN",
+			RiskFactor:       "ITRAXX_FIN_OPT",
+			Tenor:            "5Y",
+			OptionMaturity:   "1Y",
+			SensitivityMinor: 35_000_00,
+		},
+		{
+			InstrumentID:          "CDS-HY-FIN-5Y-CURV",
+			RiskClass:             ledger.FRTBRiskClassCSR,
+			RiskMeasure:           ledger.FRTBMeasureCurvature,
+			Bucket:                "HY_FIN",
+			RiskFactor:            "EU_SUB_FIN_5Y",
+			Tenor:                 "5Y",
+			SensitivityMinor:      40_000_00,
+			UpwardShockPnLMinor:   5_000_00,
+			DownwardShockPnLMinor: -38_000_00,
+		},
+	}
 	frtbEval, err := desk.EvaluateDeskFRTBCapital(ledger.DeskFRTBEvaluationRequest{
-		PortfolioID:           "FX-G10-CLS-FRTB-MAR21-2026",
-		RatesToReporting:      spotRatesUSD,
-		IncludeNostroReserves: false,
-		LiquidFXPairs: map[string]bool{
-			"EURUSD": true,
-			"GBPUSD": true,
-			"USDJPY": true,
+		PortfolioID:             "FX-G10-CLS-FRTB-MAR21-2026",
+		RatesToReporting:        spotRatesUSD,
+		IncludeNostroReserves:   false,
+		LiquidFXPairs:           frtbLiquidFXPairs,
+		LiquidGIRRCurrencies:    frtbLiquidGIRR,
+		AdditionalSensitivities: frtbAdditionalSensitivities,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("EvaluateDeskFRTBCapital: %w", err)
+	}
+
+	// 7g. Evaluate Unified Basel III Pillar-1 Market Risk Capital (FRTB-SBM MAR21 + FRTB-DRC MAR22 + FRTB-RRAO MAR23)
+	// via ComputeFRTBPillar1Capital, plus deterministic ISO 20022 camt.054.001.08 credit/debit intraday notifications
+	// and BCBS 248 hourly settlement-window intraday liquidity ladder (ledger v0.10.0).
+	liveFXCurrencies := make([]string, 0, len(frtbEval.LiveFXSensitivityReportingMinor))
+	for ccy := range frtbEval.LiveFXSensitivityReportingMinor {
+		liveFXCurrencies = append(liveFXCurrencies, ccy)
+	}
+	sort.Strings(liveFXCurrencies)
+	pillar1Sens := make([]ledger.FRTBSensitivity, 0, len(liveFXCurrencies)+len(frtbAdditionalSensitivities))
+	for _, ccy := range liveFXCurrencies {
+		sensMinor := frtbEval.LiveFXSensitivityReportingMinor[ccy]
+		if sensMinor == 0 {
+			continue
+		}
+		pillar1Sens = append(pillar1Sens, ledger.FRTBSensitivity{
+			InstrumentID:     "LIVE-FX-POS-" + ccy,
+			RiskClass:        ledger.FRTBRiskClassFX,
+			RiskMeasure:      ledger.FRTBMeasureDelta,
+			Bucket:           ccy,
+			RiskFactor:       ccy + "USD",
+			SensitivityMinor: sensMinor,
+		})
+	}
+	pillar1Sens = append(pillar1Sens, frtbAdditionalSensitivities...)
+
+	sovCDSMtM := int64(15_000_00)
+	bankCDSMtM := int64(10_000_00)
+	pillar1Rep, err := ledger.ComputeFRTBPillar1Capital(ledger.FRTBPillar1Portfolio{
+		PortfolioID:          "FX-G10-CLS-PILLAR1-MAR20-2026",
+		ReportingCurrency:    "USD",
+		Sensitivities:        pillar1Sens,
+		LiquidFXPairs:        frtbLiquidFXPairs,
+		LiquidGIRRCurrencies: frtbLiquidGIRR,
+		DRCPositions: []ledger.FRTBDRCPosition{
+			{
+				PositionID:       "DRC-SOV-DE-BUND-LONG",
+				ObligorID:        "DE-SOVEREIGN-BUND",
+				Bucket:           ledger.FRTBDRCBucketSovereign,
+				CreditRating:     ledger.FRTBRatingAAA,
+				Seniority:        ledger.FRTBDRCSenioritySenior,
+				Direction:        ledger.FRTBDRCLong,
+				Currency:         "USD",
+				NotionalMinor:    8_000_000_00,
+				MarketValueMinor: 8_120_000_00,
+				MaturityYears:    1.0,
+			},
+			{
+				PositionID:    "DRC-SOV-DE-CDS-SHORT",
+				ObligorID:     "DE-SOVEREIGN-BUND",
+				Bucket:        ledger.FRTBDRCBucketSovereign,
+				CreditRating:  ledger.FRTBRatingAAA,
+				Seniority:     ledger.FRTBDRCSenioritySenior,
+				Direction:     ledger.FRTBDRCShort,
+				Currency:      "USD",
+				NotionalMinor: 3_000_000_00,
+				MtMPnLMinor:   &sovCDSMtM,
+				IsDerivative:  true,
+				MaturityYears: 0.75,
+			},
+			{
+				PositionID:       "DRC-SOV-GB-GILT-LONG",
+				ObligorID:        "GB-SOVEREIGN-GILT",
+				Bucket:           ledger.FRTBDRCBucketSovereign,
+				CreditRating:     ledger.FRTBRatingAA,
+				Seniority:        ledger.FRTBDRCSenioritySenior,
+				Direction:        ledger.FRTBDRCLong,
+				Currency:         "USD",
+				NotionalMinor:    5_000_000_00,
+				MarketValueMinor: 5_040_000_00,
+				MaturityYears:    1.0,
+			},
+			{
+				PositionID:       "DRC-BANK-DEUT-SNR-LONG",
+				ObligorID:        "DEUTDEFFXXX",
+				Bucket:           ledger.FRTBDRCBucketCorporate,
+				CreditRating:     ledger.FRTBRatingA,
+				Seniority:        ledger.FRTBDRCSenioritySenior,
+				Direction:        ledger.FRTBDRCLong,
+				Currency:         "USD",
+				NotionalMinor:    6_000_000_00,
+				MarketValueMinor: 6_090_000_00,
+				MaturityYears:    1.0,
+			},
+			{
+				PositionID:       "DRC-BANK-BARC-SNR-LONG",
+				ObligorID:        "BARCGB22XXX",
+				Bucket:           ledger.FRTBDRCBucketCorporate,
+				CreditRating:     ledger.FRTBRatingA,
+				Seniority:        ledger.FRTBDRCSenioritySenior,
+				Direction:        ledger.FRTBDRCLong,
+				Currency:         "USD",
+				NotionalMinor:    4_500_000_00,
+				MarketValueMinor: 4_530_000_00,
+				MaturityYears:    1.0,
+			},
+			{
+				PositionID:    "DRC-BANK-BOTK-CDS-SHORT",
+				ObligorID:     "BOTKJPJTXXX",
+				Bucket:        ledger.FRTBDRCBucketCorporate,
+				CreditRating:  ledger.FRTBRatingA,
+				Seniority:     ledger.FRTBDRCSenioritySenior,
+				Direction:     ledger.FRTBDRCShort,
+				Currency:      "USD",
+				NotionalMinor: 2_000_000_00,
+				MtMPnLMinor:   &bankCDSMtM,
+				IsDerivative:  true,
+				MaturityYears: 0.5,
+			},
 		},
-		LiquidGIRRCurrencies: map[string]bool{
-			"USD": true,
-			"EUR": true,
-			"GBP": true,
-			"JPY": true,
-		},
-		AdditionalSensitivities: []ledger.FRTBSensitivity{
+		RRAOPositions: []ledger.FRTBRRAOPosition{
 			{
-				InstrumentID:     "OPT-EURUSD-1Y-VEGA",
-				RiskClass:        ledger.FRTBRiskClassFX,
-				RiskMeasure:      ledger.FRTBMeasureVega,
-				Bucket:           "EUR",
-				RiskFactor:       "EURUSD",
-				OptionMaturity:   "1Y",
-				SensitivityMinor: 420_000_00,
+				PositionID:    "RRAO-FX-EURUSD-DNT-01",
+				Category:      ledger.FRTBRRAOExoticUnderlying,
+				Description:   "EUR/USD Double-No-Touch Digital (MAR23 exotic path-dependent)",
+				Currency:      "USD",
+				NotionalMinor: 10_000_000_00,
 			},
 			{
-				InstrumentID:     "OPT-USDJPY-6M-VEGA",
-				RiskClass:        ledger.FRTBRiskClassFX,
-				RiskMeasure:      ledger.FRTBMeasureVega,
-				Bucket:           "JPY",
-				RiskFactor:       "USDJPY",
-				OptionMaturity:   "0.5Y",
-				SensitivityMinor: 310_000_00,
+				PositionID:    "RRAO-FX-USDJPY-KIKO-02",
+				Category:      ledger.FRTBRRAOOtherResidual,
+				Description:   "USD/JPY Reverse Knock-In Barrier Option (MAR23 residual gap risk)",
+				Currency:      "USD",
+				NotionalMinor: 15_000_000_00,
 			},
 			{
-				InstrumentID:          "BARRIER-EURUSD-CURV",
-				RiskClass:             ledger.FRTBRiskClassFX,
-				RiskMeasure:           ledger.FRTBMeasureCurvature,
-				Bucket:                "EUR",
-				RiskFactor:            "EURUSD",
-				SensitivityMinor:      1_500_000_00,
-				UpwardShockPnLMinor:   110_000_00,
-				DownwardShockPnLMinor: -245_000_00,
-			},
-			{
-				InstrumentID:     "IRS-USD-SOFR-2Y",
-				RiskClass:        ledger.FRTBRiskClassGIRR,
-				RiskMeasure:      ledger.FRTBMeasureDelta,
-				Bucket:           "USD",
-				Curve:            "SOFR-OIS",
-				Tenor:            "2Y",
-				SensitivityMinor: 85_000_00,
-			},
-			{
-				InstrumentID:     "IRS-USD-SOFR-5Y",
-				RiskClass:        ledger.FRTBRiskClassGIRR,
-				RiskMeasure:      ledger.FRTBMeasureDelta,
-				Bucket:           "USD",
-				Curve:            "SOFR-OIS",
-				Tenor:            "5Y",
-				SensitivityMinor: -120_000_00,
-			},
-			{
-				InstrumentID:     "IRS-EUR-ESTR-5Y",
-				RiskClass:        ledger.FRTBRiskClassGIRR,
-				RiskMeasure:      ledger.FRTBMeasureDelta,
-				Bucket:           "EUR",
-				Curve:            "ESTR-OIS",
-				Tenor:            "5Y",
-				SensitivityMinor: 95_000_00,
-			},
-			{
-				InstrumentID:     "SWPT-USD-1Yx5Y-VEGA",
-				RiskClass:        ledger.FRTBRiskClassGIRR,
-				RiskMeasure:      ledger.FRTBMeasureVega,
-				Bucket:           "USD",
-				Curve:            "SOFR-OIS",
-				Tenor:            "5Y",
-				OptionMaturity:   "1Y",
-				SensitivityMinor: 65_000_00,
-			},
-			{
-				InstrumentID:          "SWPT-USD-5Y-CURV",
-				RiskClass:             ledger.FRTBRiskClassGIRR,
-				RiskMeasure:           ledger.FRTBMeasureCurvature,
-				Bucket:                "USD",
-				Curve:                 "SOFR-OIS",
-				Tenor:                 "5Y",
-				SensitivityMinor:      -120_000_00,
-				UpwardShockPnLMinor:   -42_000_00,
-				DownwardShockPnLMinor: 18_000_00,
-			},
-			{
-				InstrumentID:     "CDS-DEUT-SNR-5Y",
-				RiskClass:        ledger.FRTBRiskClassCSR,
-				RiskMeasure:      ledger.FRTBMeasureDelta,
-				Bucket:           "IG_FIN",
-				RiskFactor:       "DEUT_SNR_5Y",
-				Curve:            "CDS",
-				Tenor:            "5Y",
-				SensitivityMinor: 75_000_00,
-			},
-			{
-				InstrumentID:     "BOND-CORP-IG-5Y",
-				RiskClass:        ledger.FRTBRiskClassCSR,
-				RiskMeasure:      ledger.FRTBMeasureDelta,
-				Bucket:           "IG_CORP",
-				RiskFactor:       "CDX_IG_5Y",
-				Curve:            "BOND",
-				Tenor:            "5Y",
-				SensitivityMinor: -50_000_00,
-			},
-			{
-				InstrumentID:     "CDSOPT-ITRAXX-FIN-1Y",
-				RiskClass:        ledger.FRTBRiskClassCSR,
-				RiskMeasure:      ledger.FRTBMeasureVega,
-				Bucket:           "IG_FIN",
-				RiskFactor:       "ITRAXX_FIN_OPT",
-				Tenor:            "5Y",
-				OptionMaturity:   "1Y",
-				SensitivityMinor: 35_000_00,
-			},
-			{
-				InstrumentID:          "CDS-HY-FIN-5Y-CURV",
-				RiskClass:             ledger.FRTBRiskClassCSR,
-				RiskMeasure:           ledger.FRTBMeasureCurvature,
-				Bucket:                "HY_FIN",
-				RiskFactor:            "EU_SUB_FIN_5Y",
-				Tenor:                 "5Y",
-				SensitivityMinor:      40_000_00,
-				UpwardShockPnLMinor:   5_000_00,
-				DownwardShockPnLMinor: -38_000_00,
+				PositionID:            "RRAO-FX-GBPUSD-BTB-EXEMPT",
+				Category:              ledger.FRTBRRAOOtherResidual,
+				Description:           "GBP/USD Digital Back-to-Back Client Hedge (MAR23.8 exempt)",
+				Currency:              "USD",
+				NotionalMinor:         5_000_000_00,
+				ExemptBackToBackHedge: true,
 			},
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("EvaluateDeskFRTBCapital: %w", err)
+		return nil, fmt.Errorf("ComputeFRTBPillar1Capital: %w", err)
+	}
+	if pillar1Rep.SBMCapitalMinor != frtbEval.Capital.TotalCapitalMinor {
+		return nil, fmt.Errorf("Pillar-1 SBM (%d) != Desk FRTB-SBM (%d)", pillar1Rep.SBMCapitalMinor, frtbEval.Capital.TotalCapitalMinor)
+	}
+
+	intradayDay := time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)
+	camt054CreAt := intradayDay.Add(16*time.Hour + 15*time.Minute)
+	camt054DebitDoc := &ledger.BankToCustomerDebitCreditNotificationV08{
+		MessageID:        "MSG-CAMT054-CLS-DBIT-20261114-01",
+		CreationDateTime: camt054CreAt,
+		Notifications: []ledger.Camt054V08NotificationBlock{{
+			NotificationID:   "NTF-CLS-USD-DBIT-01",
+			CreationDateTime: camt054CreAt,
+			AccountOtherID:   "CLS-USD-NOSTRO-RAWGUS33",
+			Currency:         "USD",
+			ServicerBIC:      "CLSBUS33XXX",
+			Entries: []ledger.Camt054IntradayEntry{
+				{
+					EntryRef:               "CLS-DBIT-0830-01",
+					Currency:               "USD",
+					AmountMinor:            6_500_000_00,
+					CreditDebitInd:         "DBIT",
+					Status:                 "BOOK",
+					BookingDate:            intradayDay.Add(8*time.Hour + 30*time.Minute),
+					ValueDate:              intradayDay.Add(8*time.Hour + 30*time.Minute),
+					EndToEndID:             "E2E-CLS-PAYIN-W1",
+					UETR:                   eurusdRes.UETR,
+					DebtorAgentBIC:         InstitutionBIC,
+					CreditorAgentBIC:       "CLSBUS33XXX",
+					TimeSpecificObligation: true,
+					RemittanceInfo:         "CLS Pay-In Window 1 Time-Specific Obligation",
+				},
+				{
+					EntryRef:               "CLS-DBIT-0945-02",
+					Currency:               "USD",
+					AmountMinor:            4_200_000_00,
+					CreditDebitInd:         "DBIT",
+					Status:                 "BOOK",
+					BookingDate:            intradayDay.Add(9*time.Hour + 45*time.Minute),
+					ValueDate:              intradayDay.Add(9*time.Hour + 45*time.Minute),
+					EndToEndID:             "E2E-CLS-PAYIN-W2",
+					UETR:                   gbpusdRes.UETR,
+					DebtorAgentBIC:         InstitutionBIC,
+					CreditorAgentBIC:       "CLSBUS33XXX",
+					TimeSpecificObligation: true,
+					RemittanceInfo:         "CLS Pay-In Window 2 Time-Specific Obligation",
+				},
+				{
+					EntryRef:               "CLS-DBIT-1520-03",
+					Currency:               "USD",
+					AmountMinor:            3_000_000_00,
+					CreditDebitInd:         "DBIT",
+					Status:                 "BOOK",
+					BookingDate:            intradayDay.Add(15*time.Hour + 20*time.Minute),
+					ValueDate:              intradayDay.Add(15*time.Hour + 20*time.Minute),
+					EndToEndID:             "E2E-FEDNOW-OUT-03",
+					UETR:                   usdjpyRes.UETR,
+					DebtorAgentBIC:         InstitutionBIC,
+					CreditorAgentBIC:       "DEUTDEFFXXX",
+					TimeSpecificObligation: false,
+					RemittanceInfo:         "FedNow Afternoon Correspondent Outbound Settlement",
+				},
+			},
+		}},
+	}
+	camt054DebitBytes, err := ledger.MarshalCamt054V08XML(camt054DebitDoc)
+	if err != nil {
+		return nil, fmt.Errorf("MarshalCamt054V08XML(debit): %w", err)
+	}
+	parsedCamt054Debit, err := ledger.ParseCamt054V08XML(camt054DebitBytes)
+	if err != nil {
+		return nil, fmt.Errorf("ParseCamt054V08XML(debit): %w", err)
+	}
+
+	camt054CreditDoc := &ledger.BankToCustomerDebitCreditNotificationV08{
+		MessageID:        "MSG-CAMT054-CLS-CRDT-20261114-01",
+		CreationDateTime: camt054CreAt,
+		Notifications: []ledger.Camt054V08NotificationBlock{{
+			NotificationID:   "NTF-CLS-USD-CRDT-01",
+			CreationDateTime: camt054CreAt,
+			AccountOtherID:   "CLS-USD-NOSTRO-RAWGUS33",
+			Currency:         "USD",
+			ServicerBIC:      "CLSBUS33XXX",
+			Entries: []ledger.Camt054IntradayEntry{
+				{
+					EntryRef:         "CLS-CRDT-1115-01",
+					Currency:         "USD",
+					AmountMinor:      8_400_000_00,
+					CreditDebitInd:   "CRDT",
+					Status:           "BOOK",
+					BookingDate:      intradayDay.Add(11*time.Hour + 15*time.Minute),
+					ValueDate:        intradayDay.Add(11*time.Hour + 15*time.Minute),
+					EndToEndID:       "E2E-CLS-PAYOUT-A",
+					UETR:             "11111111-2222-4333-8444-555555555501",
+					DebtorAgentBIC:   "CLSBUS33XXX",
+					CreditorAgentBIC: InstitutionBIC,
+					RemittanceInfo:   "CLS Pay-Out Distribution Tranche A",
+				},
+				{
+					EntryRef:         "CLS-CRDT-1410-02",
+					Currency:         "USD",
+					AmountMinor:      7_100_000_00,
+					CreditDebitInd:   "CRDT",
+					Status:           "BOOK",
+					BookingDate:      intradayDay.Add(14*time.Hour + 10*time.Minute),
+					ValueDate:        intradayDay.Add(14*time.Hour + 10*time.Minute),
+					EndToEndID:       "E2E-CLS-PAYOUT-B",
+					UETR:             "11111111-2222-4333-8444-555555555502",
+					DebtorAgentBIC:   "CLSBUS33XXX",
+					CreditorAgentBIC: InstitutionBIC,
+					RemittanceInfo:   "CLS Pay-Out Distribution Tranche B",
+				},
+			},
+		}},
+	}
+	camt054CreditBytes, err := ledger.MarshalCamt054V08XML(camt054CreditDoc)
+	if err != nil {
+		return nil, fmt.Errorf("MarshalCamt054V08XML(credit): %w", err)
+	}
+	parsedCamt054Credit, err := ledger.ParseCamt054V08XML(camt054CreditBytes)
+	if err != nil {
+		return nil, fmt.Errorf("ParseCamt054V08XML(credit): %w", err)
+	}
+
+	ladderEntries := append(parsedCamt054Debit.FlattenIntradayEntries(), parsedCamt054Credit.FlattenIntradayEntries()...)
+	intradayLadder, err := ledger.ComputeBCBS248IntradayLadder(20_000_000_00, ladderEntries)
+	if err != nil {
+		return nil, fmt.Errorf("ComputeBCBS248IntradayLadder: %w", err)
+	}
+	maxNetNegativeCumulativeMinor := -intradayLadder.MaxIntradayLiquidityUsageMinor
+
+	// 7h. Certify (3, 5) FROST Threshold Schnorr custodian settlement authorization + proactive share refresh (dkg v0.2.0),
+	// and execute maliciously-secure SPDZ confidential net exposure + ECDH-PSI bilateral CLS UETR matching (mpc v0.2.0).
+	frostQuorumOK, frostRefreshOK, frostDigestHex, err := certifyFROSTCustodianSettlement(pillar1Rep, intradayLadder)
+	if err != nil {
+		return nil, err
+	}
+	spdzMACOK, spdzNetMinor, spdzGrossMinor, spdzHHIBps, psiMatchedCount, psiMatchedUETRs, err := evaluateMPCConfidentialNettingAndPSI(
+		eurusdRes.UETR,
+		gbpusdRes.UETR,
+		usdjpyRes.UETR,
+		abortRes.UETR,
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	// 8. Mark-to-market revaluation in USD reporting currency.
@@ -1123,6 +1444,10 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 	if finalCsumRoot != "" {
 		csumRoot = finalCsumRoot
 	}
+	vecGroupRows, vecJoinRows, vecParityOK, winExcludeBps, rvSeekStep, rvSeekCount, err := verifySQLiteV0130BlotterExtensions(ctx, sqlitePath)
+	if err != nil {
+		return nil, err
+	}
 
 	return &TreasuryBook{
 		Desk:                        desk,
@@ -1186,6 +1511,34 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		SolvencyRangeBits:           solvencyRangeBits,
 		SolvencyAssetCount:          len(solvencyAssetsMinor),
 		SolvencyLiabilityCount:      len(solvencyLiabilitiesMinor),
+
+		Pillar1Capital:                pillar1Rep,
+		TotalPillar1CapitalMinor:      pillar1Rep.TotalPillar1CapitalMinor,
+		DRCCapitalChargeMinor:         pillar1Rep.DRCCapitalMinor,
+		RRAOCapitalChargeMinor:        pillar1Rep.RRAOCapitalMinor,
+		Camt054CreditXML:              string(camt054CreditBytes),
+		Camt054DebitXML:               string(camt054DebitBytes),
+		IntradayLiquidityLadder:       intradayLadder,
+		ClosingAvailableMinor:         intradayLadder.ClosingAvailableMinor,
+		PeakIntradayUsageMinor:        intradayLadder.MaxIntradayLiquidityUsageMinor,
+		MaxNetNegativeCumulativeMinor: maxNetNegativeCumulativeMinor,
+		VectorizedGroupByRowCount:     vecGroupRows,
+		VectorizedHashJoinRowCount:    vecJoinRows,
+		VectorizedSQLParityOK:         vecParityOK,
+		WindowExcludePeerSumBps:       winExcludeBps,
+		RowValueSeekExplainStep:       rvSeekStep,
+		RowValueSeekDealCount:         rvSeekCount,
+		FROSTThreshold:                3,
+		FROSTParticipants:             5,
+		FROSTSettlementDigestHex:      frostDigestHex,
+		FROSTCustodianQuorumOK:        frostQuorumOK,
+		FROSTShareRefreshOK:           frostRefreshOK,
+		SPDZMACVerifiedOK:             spdzMACOK,
+		SPDZNetExposuresMinor:         spdzNetMinor,
+		SPDZGrossExposureMinor:        spdzGrossMinor,
+		SPDZHHIBps:                    spdzHHIBps,
+		PSIMatchedUETRCount:           psiMatchedCount,
+		PSIMatchedUETRs:               psiMatchedUETRs,
 	}, nil
 }
 
@@ -1718,6 +2071,266 @@ func verifySQLiteV0120BlotterExtensions(ctx context.Context, sqlitePath string) 
 	return strictExprStep, spreadP95, spreadMedian, spreadMode, csumRep.MerkleRootSHA256, nil
 }
 
+func certifyFROSTCustodianSettlement(pillar1 *ledger.FRTBPillar1Report, ladder *ledger.BCBS248IntradayLadderReport) (bool, bool, string, error) {
+	msgDigest := sha256.Sum256([]byte(fmt.Sprintf(
+		"CLS-PILLAR1-SETTLE|%s|CAP=%d|CLOSE=%d|PEAK=%d",
+		pillar1.AuditHashHex,
+		pillar1.TotalPillar1CapitalMinor,
+		ladder.ClosingAvailableMinor,
+		ladder.MaxIntradayLiquidityUsageMinor,
+	)))
+	digestHex := hex.EncodeToString(msgDigest[:])
+
+	keyGen, err := dkg.RunFROSTKeyGen(3, 5)
+	if err != nil {
+		return false, false, "", fmt.Errorf("dkg.RunFROSTKeyGen(3, 5): %w", err)
+	}
+
+	signWithQuorum := func(kg *dkg.FROSTKeyGenOutput, indices []int) (*dkg.FROSTSignature, error) {
+		nonces := make([]*dkg.FROSTSigningNonces, len(indices))
+		commitments := make([]dkg.FROSTCommitment, len(indices))
+		for k, idx := range indices {
+			n, c, cErr := dkg.FROSTRound1Commit(kg.SignerShares[idx])
+			if cErr != nil {
+				return nil, fmt.Errorf("FROSTRound1Commit[%d]: %w", idx, cErr)
+			}
+			nonces[k] = n
+			commitments[k] = c
+		}
+		sigShares := make([]dkg.FROSTSignatureShare, len(indices))
+		for k, idx := range indices {
+			sh, sErr := dkg.FROSTRound2SignShare(
+				kg.SignerShares[idx],
+				nonces[k],
+				msgDigest[:],
+				commitments,
+				kg.GroupPublic.GroupPublicKey,
+				3,
+			)
+			if sErr != nil {
+				return nil, fmt.Errorf("FROSTRound2SignShare[%d]: %w", idx, sErr)
+			}
+			sigShares[k] = sh
+		}
+		sig, cheaters, aErr := dkg.FROSTAggregate(kg.GroupPublic, msgDigest[:], commitments, sigShares)
+		if aErr != nil || len(cheaters) != 0 {
+			return nil, fmt.Errorf("FROSTAggregate: err=%v cheaters=%v", aErr, cheaters)
+		}
+		return sig, nil
+	}
+
+	sigInitial, err := signWithQuorum(keyGen, []int{0, 2, 4})
+	if err != nil {
+		return false, false, "", err
+	}
+	quorumOK := dkg.FROSTVerify(keyGen.GroupPublic.GroupPublicKey, msgDigest[:], sigInitial)
+	if !quorumOK {
+		return false, false, "", errors.New("initial FROST (3, 5) custodian signature verification failed")
+	}
+
+	refreshed, err := dkg.FROSTRefreshShares(keyGen)
+	if err != nil {
+		return false, false, "", fmt.Errorf("dkg.FROSTRefreshShares: %w", err)
+	}
+	if !refreshed.GroupPublic.GroupPublicKey.Equal(keyGen.GroupPublic.GroupPublicKey) {
+		return false, false, "", errors.New("FROSTRefreshShares altered group public key")
+	}
+	sigRefreshed, err := signWithQuorum(refreshed, []int{1, 3, 4})
+	if err != nil {
+		return false, false, "", err
+	}
+	// Verify refreshed quorum signature against the preserved ORIGINAL group public key.
+	refreshOK := dkg.FROSTVerify(keyGen.GroupPublic.GroupPublicKey, msgDigest[:], sigRefreshed)
+	if !refreshOK {
+		return false, false, "", errors.New("refreshed FROST (3, 5) custodian signature verification failed")
+	}
+	return quorumOK, refreshOK, digestHex, nil
+}
+
+func evaluateMPCConfidentialNettingAndPSI(eurusdUETR, gbpusdUETR, usdjpyUETR, abortUETR string) (bool, []int64, int64, int64, int, []string, error) {
+	// 4 correspondent FX desks submitting confidential signed currency bucket positions [EUR, GBP, JPY] in USD minor units.
+	correspondentDeskBooks := [][]int64{
+		{4_200_000_00, -1_800_000_00, 2_500_000_00},  // Desk 1: RAWGUS33XXX New York
+		{-3_100_000_00, 2_400_000_00, -900_000_00},   // Desk 2: DEUTDEFFXXX Frankfurt
+		{1_500_000_00, -1_900_000_00, -2_100_000_00}, // Desk 3: BARCGB22XXX London
+		{-1_400_000_00, 800_000_00, 1_300_000_00},    // Desk 4: BOTKJPJTXXX Tokyo
+	}
+	spdzRep, err := mpc.ComputeConfidentialNetExposureSPDZ(correspondentDeskBooks)
+	if err != nil {
+		return false, nil, 0, 0, 0, nil, fmt.Errorf("mpc.ComputeConfidentialNetExposureSPDZ: %w", err)
+	}
+	macOK := spdzRep.MACTranscript != nil && spdzRep.MACTranscript.TotalSigma.IsZero()
+	if !macOK {
+		return false, nil, 0, 0, 0, nil, errors.New("SPDZ MAC check transcript failed")
+	}
+
+	localUETRs := []string{
+		eurusdUETR,
+		gbpusdUETR,
+		usdjpyUETR,
+		abortUETR,
+		"f91a0c11-7b22-4d33-8e44-001122334455",
+	}
+	counterpartyUETRs := []string{
+		usdjpyUETR,
+		"e82b1d22-8c33-4e44-9f55-6677889900aa",
+		eurusdUETR,
+		gbpusdUETR,
+		"d73c2e33-9d44-4f55-8a66-bbccddeeff00",
+	}
+	psiRes, err := mpc.RunECDHPrivateSetIntersection(localUETRs, counterpartyUETRs)
+	if err != nil {
+		return false, nil, 0, 0, 0, nil, fmt.Errorf("mpc.RunECDHPrivateSetIntersection: %w", err)
+	}
+	if psiRes.Cardinality != 3 || len(psiRes.Intersection) != 3 {
+		return false, nil, 0, 0, 0, nil, fmt.Errorf("expected 3 matched CLS UETRs from ECDH-PSI, got %d (%v)", psiRes.Cardinality, psiRes.Intersection)
+	}
+	matched := append([]string(nil), psiRes.Intersection...)
+	sort.Strings(matched)
+	return macOK, append([]int64(nil), spdzRep.NetPositions...), spdzRep.GrossNetExposure, spdzRep.HHIConcentrationBps, psiRes.Cardinality, matched, nil
+}
+
+func verifySQLiteV0130BlotterExtensions(ctx context.Context, sqlitePath string) (int, int, bool, int64, string, int, error) {
+	eng, err := sqlite.OpenEngine(sqlitePath)
+	if err != nil {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("verifySQLiteV0130 OpenEngine: %w", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// 1. Vectorized table scan, ExecuteVectorizedGroupBy & ExecuteVectorizedHashJoin with exact SQL parity verification.
+	dealBatches, err := eng.ScanTableVectorized(ctx, "fx_deals", []string{"id", "corridor", "status", "spread_pnl_bps"}, 32)
+	if err != nil {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("ScanTableVectorized(fx_deals): %w", err)
+	}
+	auditBatches, err := eng.ScanTableVectorized(ctx, "deal_audit_log", []string{"deal_id", "uetr"}, 32)
+	if err != nil {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("ScanTableVectorized(deal_audit_log): %w", err)
+	}
+
+	vecGroup, err := sqlite.ExecuteVectorizedGroupBy(dealBatches, []int{1}, []sqlite.VectorAggSpec{
+		{Op: sqlite.VectorAggCountStar, Alias: "deal_count"},
+		{Op: sqlite.VectorAggSum, ColIdx: 3, Alias: "sum_bps"},
+	})
+	if err != nil {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("ExecuteVectorizedGroupBy: %w", err)
+	}
+	sqlGroupQR, err := eng.Query(ctx, `SELECT corridor, COUNT(*), SUM(spread_pnl_bps) FROM fx_deals GROUP BY corridor ORDER BY corridor ASC`)
+	if err != nil {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("SQL GROUP BY fx_deals: %w", err)
+	}
+	vecByCorridor := make(map[string][2]int64, vecGroup.RowCount)
+	for r := 0; r < vecGroup.RowCount; r++ {
+		corr := vecGroup.Columns[0].Strings[r]
+		cnt := vecGroup.Columns[1].Int64s[r]
+		sumBps := vecGroup.Columns[2].Int64s[r]
+		vecByCorridor[corr] = [2]int64{cnt, sumBps}
+	}
+	parityOK := vecGroup.RowCount == len(sqlGroupQR.Rows) && vecGroup.RowCount == 3
+	for _, row := range sqlGroupQR.Rows {
+		got, exists := vecByCorridor[row[0].AsString()]
+		if !exists || got[0] != row[1].Int64() || got[1] != row[2].Int64() {
+			parityOK = false
+			break
+		}
+	}
+
+	vecJoinBatches, err := sqlite.ExecuteVectorizedHashJoin(dealBatches, 0, auditBatches, 0, []int{0, 1, 3}, []int{1}, 32)
+	if err != nil {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("ExecuteVectorizedHashJoin: %w", err)
+	}
+	vecJoinRows := 0
+	var vecJoinSumBps int64
+	for _, jb := range vecJoinBatches {
+		vecJoinRows += jb.RowCount
+		for r := 0; r < jb.RowCount; r++ {
+			bps := jb.Columns[2].Int64s[r]
+			vecJoinSumBps += bps
+		}
+	}
+	sqlJoinQR, err := eng.Query(ctx, `SELECT COUNT(*), SUM(d.spread_pnl_bps) FROM fx_deals d INNER JOIN deal_audit_log a ON a.deal_id = d.id`)
+	if err != nil || len(sqlJoinQR.Rows) != 1 {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("SQL INNER JOIN parity query: %w", err)
+	}
+	if int64(vecJoinRows) != sqlJoinQR.Rows[0][0].Int64() || vecJoinSumBps != sqlJoinQR.Rows[0][1].Int64() {
+		parityOK = false
+	}
+	if !parityOK {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("vectorized group-by/hash-join parity mismatch: groupRows=%d joinRows=%d joinSum=%d", vecGroup.RowCount, vecJoinRows, vecJoinSumBps)
+	}
+
+	// 2. SQL:2011 Window Frame EXCLUDE CURRENT ROW & EXCLUDE GROUP over settled FX deals.
+	winQR, err := eng.Query(ctx, `
+		SELECT
+			id,
+			SUM(spread_pnl_bps) OVER (
+				ORDER BY id ASC
+				ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+				EXCLUDE CURRENT ROW
+			) AS peer_exclude_row_bps,
+			SUM(spread_pnl_bps) OVER (
+				ORDER BY corridor ASC
+				GROUPS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+				EXCLUDE GROUP
+			) AS peer_exclude_group_bps
+		FROM fx_deals
+		WHERE status = 'SETTLED'
+		ORDER BY id ASC
+	`)
+	if err != nil || len(winQR.Rows) != 3 {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("window EXCLUDE query failed: rows=%+v err=%v", winQR, err)
+	}
+	// Settled deals: id=1 EUR/USD (14 bps), id=2 GBP/USD (18 bps), id=3 USD/JPY (11 bps); total = 43 bps.
+	// For id=1 (EUR/USD), peer sum excluding current row / corridor group = 18 + 11 = 29 bps; sum across all 3 rows = (29 + 25 + 32) = 86 bps.
+	var peerExcludeRowTotal int64
+	for _, r := range winQR.Rows {
+		if r[1].Int64() != r[2].Int64() {
+			return 0, 0, false, 0, "", 0, fmt.Errorf("expected EXCLUDE CURRENT ROW == EXCLUDE GROUP on distinct settled corridors, got %+v", winQR.Rows)
+		}
+		peerExcludeRowTotal += r[1].Int64()
+	}
+	if winQR.Rows[0][1].Int64() != 29 || peerExcludeRowTotal != 86 {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("unexpected window EXCLUDE sums: first=%d total=%d", winQR.Rows[0][1].Int64(), peerExcludeRowTotal)
+	}
+
+	// 3. Multi-column row-value keyset cursor `(status, corridor) > ('ARCHIVED_BATCH_159', 'EUR/USD')` + `(status, corridor) IN (...)` composite B-Tree seeks.
+	rvSQL := `
+		SELECT id, status, corridor
+		FROM fx_deals
+		WHERE (status, corridor) > ('ARCHIVED_BATCH_159', 'EUR/USD')
+		ORDER BY status ASC, corridor ASC
+	`
+	rvEQP, err := eng.Query(ctx, "EXPLAIN QUERY PLAN "+rvSQL)
+	if err != nil {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("EXPLAIN QUERY PLAN row-value seek: %w", err)
+	}
+	var rvSeekStep string
+	for _, r := range rvEQP.Rows {
+		step := r[3].AsString()
+		if strings.Contains(step, "idx_fx_deals_status_corridor") {
+			rvSeekStep = step
+			break
+		}
+	}
+	if rvSeekStep == "" {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("expected idx_fx_deals_status_corridor composite B-Tree seek in EQP, got %+v", rvEQP.Rows)
+	}
+	rvQR, err := eng.Query(ctx, rvSQL)
+	if err != nil || len(rvQR.Rows) != 3 {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("row-value keyset seek expected 3 settled deals, got rows=%+v err=%v", rvQR, err)
+	}
+	rvInQR, err := eng.Query(ctx, `
+		SELECT id
+		FROM fx_deals
+		WHERE (status, corridor) IN (('SETTLED', 'EUR/USD'), ('SETTLED', 'USD/JPY'))
+		ORDER BY id ASC
+	`)
+	if err != nil || len(rvInQR.Rows) != 2 || rvInQR.Rows[0][0].Int64() != 1 || rvInQR.Rows[1][0].Int64() != 3 {
+		return 0, 0, false, 0, "", 0, fmt.Errorf("row-value IN composite seek mismatch: rows=%+v err=%v", rvInQR, err)
+	}
+
+	return vecGroup.RowCount, vecJoinRows, parityOK, peerExcludeRowTotal, rvSeekStep, len(rvQR.Rows), nil
+}
+
 // SearchDealCommentary executes a SQLite v0.8.0 FTS5 MATCH query (supporting NEAR(...) proximity
 // and '^' initial-token anchors while keeping UNINDEXED audit tags non-searchable) joined against
 // correspondent_directory via an AUTOMATIC COVERING INDEX.
@@ -1908,6 +2521,56 @@ func SummaryPayload(book *TreasuryBook) map[string]any {
 		"solvency_proof_verified":        book.SolvencyProofVerified,
 		"solvency_customer_inclusion_ok": book.SolvencyCustomerInclusionOK,
 		"solvency_min_buffer_minor":      book.SolvencyMinBufferMinor,
+		"total_pillar1_capital_minor":    book.TotalPillar1CapitalMinor,
+		"drc_capital_charge_minor":       book.DRCCapitalChargeMinor,
+		"rrao_capital_charge_minor":      book.RRAOCapitalChargeMinor,
+		"closing_available_minor":        book.ClosingAvailableMinor,
+		"peak_intraday_usage_minor":      book.PeakIntradayUsageMinor,
+		"row_value_seek_explain_step":    book.RowValueSeekExplainStep,
+		"window_exclude_peer_sum_bps":    book.WindowExcludePeerSumBps,
+		"frost_custodian_quorum_ok":      book.FROSTCustodianQuorumOK,
+		"frost_share_refresh_ok":         book.FROSTShareRefreshOK,
+		"spdz_mac_verified_ok":           book.SPDZMACVerifiedOK,
+		"psi_matched_uetr_count":         book.PSIMatchedUETRCount,
+	}
+}
+
+// Pillar1AndIntradayPayload returns the canonical Increment 11 (v1.6.0) Unified Basel III Pillar-1 Capital
+// (FRTB SBM + DRC + RRAO), ISO 20022 camt.054.001.08 intraday notifications & BCBS 248 intraday liquidity ladder,
+// SQLite v0.13.0 vectorized/window-EXCLUDE/row-value-seek telemetry, DKG v0.2.0 FROST (3, 5) custody attestation,
+// and MPC v0.2.0 SPDZ + ECDH-PSI bilateral clearing payload.
+func Pillar1AndIntradayPayload(book *TreasuryBook) map[string]any {
+	return map[string]any{
+		"desk_id":                           DeskID,
+		"pillar1_capital":                   book.Pillar1Capital,
+		"total_pillar1_capital_minor":       book.TotalPillar1CapitalMinor,
+		"sbm_capital_charge_minor":          book.Pillar1Capital.SBMCapitalMinor,
+		"drc_capital_charge_minor":          book.DRCCapitalChargeMinor,
+		"rrao_capital_charge_minor":         book.RRAOCapitalChargeMinor,
+		"pillar1_audit_hash_hex":            book.Pillar1Capital.AuditHashHex,
+		"camt054_credit_xml":                book.Camt054CreditXML,
+		"camt054_debit_xml":                 book.Camt054DebitXML,
+		"intraday_liquidity_ladder":         book.IntradayLiquidityLadder,
+		"closing_available_minor":           book.ClosingAvailableMinor,
+		"peak_intraday_usage_minor":         book.PeakIntradayUsageMinor,
+		"max_net_negative_cumulative_minor": book.MaxNetNegativeCumulativeMinor,
+		"vectorized_group_by_row_count":     book.VectorizedGroupByRowCount,
+		"vectorized_hash_join_row_count":    book.VectorizedHashJoinRowCount,
+		"vectorized_sql_parity_ok":          book.VectorizedSQLParityOK,
+		"window_exclude_peer_sum_bps":       book.WindowExcludePeerSumBps,
+		"row_value_seek_explain_step":       book.RowValueSeekExplainStep,
+		"row_value_seek_deal_count":         book.RowValueSeekDealCount,
+		"frost_threshold":                   book.FROSTThreshold,
+		"frost_participants":                book.FROSTParticipants,
+		"frost_settlement_digest_hex":       book.FROSTSettlementDigestHex,
+		"frost_custodian_quorum_ok":         book.FROSTCustodianQuorumOK,
+		"frost_share_refresh_ok":            book.FROSTShareRefreshOK,
+		"spdz_mac_verified_ok":              book.SPDZMACVerifiedOK,
+		"spdz_net_exposures_minor":          book.SPDZNetExposuresMinor,
+		"spdz_gross_exposure_minor":         book.SPDZGrossExposureMinor,
+		"spdz_hhi_bps":                      book.SPDZHHIBps,
+		"psi_matched_uetr_count":            book.PSIMatchedUETRCount,
+		"psi_matched_uetrs":                 book.PSIMatchedUETRs,
 	}
 }
 
@@ -2102,6 +2765,10 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(FRTBAndReturnsPayload(book))
 	})
+	rt.Get("/treasury/pillar1-and-intraday", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(Pillar1AndIntradayPayload(book))
+	})
 	rt.Get("/treasury/search", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
 		hits, autoPlan, sErr := SearchDealCommentary(r.Context(), book.SQLitePath, q)
@@ -2153,6 +2820,9 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 	})
 	srv.WS().On("treasury.frtb_returns", func(c *unified.WSContext) error {
 		return c.Reply(200, FRTBAndReturnsPayload(book))
+	})
+	srv.WS().On("treasury.pillar1_intraday", func(c *unified.WSContext) error {
+		return c.Reply(200, Pillar1AndIntradayPayload(book))
 	})
 
 	if err := srv.RegisterTCPService(unified.TCPService{
@@ -2222,6 +2892,25 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 						"pacs004_trial_balance_ok":       book.PaymentReturnPacs004.TrialBalanceOK,
 						"solvency_proof_verified":        book.SolvencyProofVerified,
 						"solvency_customer_inclusion_ok": book.SolvencyCustomerInclusionOK,
+					}
+				case "FXTK PIL1":
+					resp = map[string]any{
+						"desk_id":                           DeskID,
+						"wire_magic":                        CustomTCPMagic4,
+						"total_pillar1_capital_minor":       book.TotalPillar1CapitalMinor,
+						"sbm_capital_charge_minor":          book.Pillar1Capital.SBMCapitalMinor,
+						"drc_capital_charge_minor":          book.DRCCapitalChargeMinor,
+						"rrao_capital_charge_minor":         book.RRAOCapitalChargeMinor,
+						"pillar1_audit_hash_hex":            book.Pillar1Capital.AuditHashHex,
+						"closing_available_minor":           book.ClosingAvailableMinor,
+						"peak_intraday_usage_minor":         book.PeakIntradayUsageMinor,
+						"max_net_negative_cumulative_minor": book.MaxNetNegativeCumulativeMinor,
+						"row_value_seek_deal_count":         book.RowValueSeekDealCount,
+						"window_exclude_peer_sum_bps":       book.WindowExcludePeerSumBps,
+						"frost_custodian_quorum_ok":         book.FROSTCustodianQuorumOK,
+						"frost_share_refresh_ok":            book.FROSTShareRefreshOK,
+						"spdz_mac_verified_ok":              book.SPDZMACVerifiedOK,
+						"psi_matched_uetr_count":            book.PSIMatchedUETRCount,
 					}
 				default:
 					resp = map[string]any{"error": "unknown_command", "line": line}

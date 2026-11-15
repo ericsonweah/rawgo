@@ -358,6 +358,7 @@ type ObservatorySnapshot struct {
 	FrontierV130         FrontierV130Report `json:"frontier_v130"`
 	FrontierV140         FrontierV140Report `json:"frontier_v140"`
 	FrontierV150         FrontierV150Report `json:"frontier_v150"`
+	FrontierV160         FrontierV160Report `json:"frontier_v160"`
 	DiagramSteps         []DiagramStepView  `json:"diagram_steps"`
 	NormalizedDiagram    string             `json:"normalized_diagram"`
 	TDABarcodes          []TDABarcodeItem   `json:"tda_barcodes"`
@@ -405,6 +406,15 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		Currency:               "USD",
 		PortfolioNotionalMinor: 5_000_000,
 		HurstExponent:          0.15,
+	})
+	if err != nil {
+		return ObservatorySnapshot{}, err
+	}
+	v160Rep, err := ExecuteFrontierV160Suite(mode, led, FrontierV160Request{
+		RunID:                  "obs-v160-" + mode,
+		Currency:               "USD",
+		PortfolioNotionalMinor: 5_000_000,
+		DGOrderP:               3,
 	})
 	if err != nil {
 		return ObservatorySnapshot{}, err
@@ -604,6 +614,7 @@ func BuildObservatorySnapshot(mode string, led *ledger.Engine) (ObservatorySnaps
 		FrontierV130:        v130Rep,
 		FrontierV140:        v140Rep,
 		FrontierV150:        v150Rep,
+		FrontierV160:        v160Rep,
 		DiagramSteps:        steps,
 		NormalizedDiagram:   optExpr.String(),
 		TDABarcodes:         barcodes,
@@ -801,6 +812,38 @@ func (c *ObservatoryLiveComponent) buildTabSpecs() []live.WorkbenchTabSpec {
 				c.Snapshot.FrontierV150.SolvencyProofVerifiedOK,
 			)),
 		},
+		{
+			ID:    "wave6-directed-dg-pint-fhe",
+			Label: "Directed HoTT, DG/MGRIT & FHE/Pillar-1",
+			Badge: "v1.6.0",
+			Content: live.HTML(fmt.Sprintf(
+				`<div class="obs-live-proof-pane"><p>Directed HoTT Segal &amp; Yoneda: <code>%t</code> (Core A^~=: <code>%d morphisms</code>) | Octagon vs Interval Conservation: <code>%t vs %t</code> | B&uuml;chi Lasso: <code>%v -&gt; (%v)^w</code> | Nodal DG P=%d Shock Positivity: <code>%t</code> (|dM|=<code>%.2e</code>) | PinT Parareal vs 2L/3L-MGRIT(FCF): <code>%d vs %d/%d iters</code> | FROST(3,5)+SPDZ(HHI=%d bps)+BFV(N=%d, dot=%d)+Halo(%d): <code>%t/%t/%t/%t</code> | FRTB Pillar-1 (SBM+DRC+RRAO): <code>%d+%d+%d = %d minor</code></p></div>`,
+				c.Snapshot.FrontierV160.DirectedHoTTAllChecksPassed,
+				c.Snapshot.FrontierV160.DirectedReversibleCoreMorphisms,
+				c.Snapshot.FrontierV160.OctagonConservationCertifiedOK,
+				!c.Snapshot.FrontierV160.IntervalLosesConservationOK,
+				c.Snapshot.FrontierV160.BuchiStarvationLassoPrefix,
+				c.Snapshot.FrontierV160.BuchiStarvationLassoCycle,
+				c.Snapshot.FrontierV160.DGShockOrderP,
+				c.Snapshot.FrontierV160.DGPositivityVerifiedOK,
+				c.Snapshot.FrontierV160.DGMassDriftAbs,
+				c.Snapshot.FrontierV160.PinTPararealIterations,
+				c.Snapshot.FrontierV160.PinTMGRITFCF2LIterations,
+				c.Snapshot.FrontierV160.PinTMGRITFCF3LIterations,
+				c.Snapshot.FrontierV160.SPDZHHIConcentrationBps,
+				c.Snapshot.FrontierV160.BFVRingDegreeN,
+				c.Snapshot.FrontierV160.BFVDecryptedInnerProductModT,
+				c.Snapshot.FrontierV160.HaloNumClaimsFolded,
+				c.Snapshot.FrontierV160.FROSTRefreshedSignVerifiedOK,
+				c.Snapshot.FrontierV160.SPDZMACCheckVerifiedOK,
+				c.Snapshot.FrontierV160.BFVAllSIMDSlotsExactOK,
+				c.Snapshot.FrontierV160.HaloAccumulatedVerifiedOK,
+				c.Snapshot.FrontierV160.SBMCapitalChargeMinor,
+				c.Snapshot.FrontierV160.DRCCapitalChargeMinor,
+				c.Snapshot.FrontierV160.RRAOCapitalChargeMinor,
+				c.Snapshot.FrontierV160.TotalPillar1CapitalMinor,
+			)),
+		},
 	}
 }
 
@@ -888,7 +931,7 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
   <header>
     <div>
       <span class="badge" data-testid="observatory-mode">%s</span>
-      <h1>RawGo v1.5.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
+      <h1>RawGo v1.6.0 — Philosophical, Topological &amp; Quantitative Visual Observatory</h1>
       <p style="margin:0;color:var(--muted);font-size:0.9rem;">Zero third-party JS/CSS dependencies | Native Go <code>primitives/live</code> SSR + Vanilla ESM SVG/Canvas &amp; <code>BigInt</code></p>
     </div>
     <nav aria-label="Lab Navigation">
@@ -1021,6 +1064,37 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         <span>Rough Bergomi Skew: <strong id="v150-bergomi-skew">%.4f</strong></span>
         <span>FRTB-SBM (%s): <strong id="v150-frtb-cap">%d minor</strong></span>
         <span>GKR + P-256 Solvency ZKP: <strong id="v150-zkp-ok">%t</strong></span>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="panel-wave6-heading" style="grid-column: 1 / -1;">
+      <h2 id="panel-wave6-heading">VII. Wave VI &amp; Grand Unification II (v1.6.0) — Riehl–Shulman Directed HoTT, Octagon/B&uuml;chi Lasso, Nodal DG Shock Wave, MGRIT PinT, FROST/SPDZ/BFV/Halo &amp; Basel III Pillar-1</h2>
+      <div class="controls">
+        <label for="select-wave6-mode" style="font-size:0.84rem;">Wave VI View:</label>
+        <select id="select-wave6-mode">
+          <option value="dg-shock">Nodal DG HLLC+TVB Liquidity Dam-Break Depth h(x,T) vs Exact Stoker Riemann Solution</option>
+          <option value="mgrit-pillar1">Log10 Space-Time Contraction (Parareal vs 2L/3L-MGRIT FCF) &amp; Basel III Pillar-1 (SBM/DRC/RRAO)</option>
+        </select>
+        <button type="button" id="btn-v160-resolve">Live Re-Solve Wave VI (/api/lab/frontier-v160)</button>
+        <span id="v160-live-status" style="font-size:0.82rem;color:var(--amber);"></span>
+        <span style="font-size:0.84rem;margin-left:auto;">
+          Wave VI <code>BigInt</code> Conservation:
+          <strong id="obs-v160-bigint-conservation" data-seed="%s" data-cash="%s" data-hold="%s">verifying...</strong>
+        </span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem;">
+        <svg id="svg-directed-buchi-octagon" class="viz-svg" viewBox="0 0 460 220" role="img" aria-labelledby="svg-wave6-title">
+          <title id="svg-wave6-title">Directed HoTT Segal 2-Simplex, LTL-to-Buchi Starvation Lasso, and Octagon Relational Invariant</title>
+        </svg>
+        <canvas id="canvas-dg-mgrit-pillar1" width="520" height="220" aria-label="Nodal DG Liquidity Dam-Break vs Stoker Solution, MGRIT Space-Time Residual Contraction, and Basel III Pillar-1 Capital Canvas"></canvas>
+      </div>
+      <div class="stat-row">
+        <span>Directed HoTT + Yoneda: <strong id="v160-dhott-ok">%t</strong></span>
+        <span>Octagon vs Interval: <strong id="v160-octagon-ok">%t / %t</strong></span>
+        <span>B&uuml;chi Lasso + Compassion: <strong id="v160-buchi-ok">%t</strong></span>
+        <span>Nodal DG P=%d + MGRIT(%d/%d): <strong id="v160-dg-pint-ok">%t</strong></span>
+        <span>FROST+SPDZ+BFV+Halo: <strong id="v160-crypto-ok">%t</strong></span>
+        <span>FRTB Pillar-1 (SBM+DRC+RRAO): <strong id="v160-pillar1-cap">%d minor</strong></span>
       </div>
     </section>
   </main>
@@ -1466,6 +1540,191 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
         statusV150.textContent = 'error: ' + err.message;
       }
     });
+
+    // 7. Panel VII: Wave VI & Grand Unification II (v1.6.0) — Directed HoTT Segal 2-Simplex +
+    //    LTL-to-Buchi Starvation Lasso + Octagon DBM Invariant SVG, Nodal DG Liquidity Shock /
+    //    MGRIT Space-Time Contraction + FRTB Pillar-1 Canvas, BigInt Conservation & Live Re-Solve
+    let curV160 = snap.frontier_v160 || {};
+    const consV160El = document.getElementById('obs-v160-bigint-conservation');
+    const svgW6 = document.getElementById('svg-directed-buchi-octagon');
+    const canvasW6 = document.getElementById('canvas-dg-mgrit-pillar1');
+    const ctxW6 = canvasW6.getContext('2d');
+    const wave6Mode = document.getElementById('select-wave6-mode');
+    const btnV160 = document.getElementById('btn-v160-resolve');
+    const statusV160 = document.getElementById('v160-live-status');
+
+    function verifyV160BigInt(rep) {
+      const sStr = rep.seed_cash_minor_str || consV160El.dataset.seed || '0';
+      const cStr = rep.post_hold_cash_minor_str || consV160El.dataset.cash || '0';
+      const hStr = rep.required_margin_minor_str || consV160El.dataset.hold || '0';
+      const sBig = BigInt(sStr);
+      const cBig = BigInt(cStr);
+      const hBig = BigInt(hStr);
+      consV160El.textContent = (cBig + hBig === sBig)
+        ? 'EXACT (' + cBig.toString() + 'n + ' + hBig.toString() + 'n === ' + sBig.toString() + 'n)'
+        : 'CONSERVATION BREACH';
+    }
+
+    function renderWave6SVG(rep) {
+      const prefix = rep.buchi_starvation_lasso_prefix || ['idle', 'submitted'];
+      const cycle = rep.buchi_starvation_lasso_cycle || ['retry_1', 'retry_backoff'];
+      const compId = rep.directed_segal_composite_id || 'settle_and_archive';
+      const coreCount = Number(rep.directed_reversible_core_morphisms || 6);
+      const s0 = Number(rep.octagon_total_supply || 1000000);
+      const octOK = Boolean(rep.octagon_conservation_certified_ok);
+      let out = '<title id="svg-wave6-title">Directed HoTT Segal 2-Simplex, LTL-to-Buchi Starvation Lasso, and Octagon Relational Invariant</title>';
+
+      // Left half: Directed HoTT Segal 2-Simplex (Pending -> Settled -> Archived) + Reversible Core A^~= (OnHold <-> Pending)
+      out += '<text x="14" y="20" fill="#bae6fd" font-size="10.5" font-weight="600">Directed HoTT Segal 2-Simplex &amp; Core A^~=</text>';
+      out += '<polygon points="88,128 154,54 216,128" fill="rgba(52,211,153,0.12)" stroke="none"/>';
+      // Reversible core OnHold <-> Pending
+      out += '<line x1="34" y1="128" x2="88" y2="128" stroke="#38bdf8" stroke-width="2.2"/>';
+      out += '<text x="61" y="118" text-anchor="middle" fill="#38bdf8" font-size="8.5">hold &lt;-&gt; rel</text>';
+      // Non-invertible directed edges Pending -> Settled -> Archived and composite Pending -> Archived
+      out += '<line x1="88" y1="128" x2="154" y2="54" stroke="#fbbf24" stroke-width="2.2"/>';
+      out += '<line x1="154" y1="54" x2="216" y2="128" stroke="#fbbf24" stroke-width="2.2"/>';
+      out += '<line x1="88" y1="128" x2="216" y2="128" stroke="#34d399" stroke-width="2.4" stroke-dasharray="5,3"/>';
+      out += '<text x="152" y="143" text-anchor="middle" fill="#34d399" font-size="8.5">' + compId + '</text>';
+      [
+        [34, 128, 'OnHold', '#38bdf8'],
+        [88, 128, 'Pending', '#bae6fd'],
+        [154, 54, 'Settled', '#fbbf24'],
+        [216, 128, 'Archived', '#34d399']
+      ].forEach((nd) => {
+        out += '<circle cx="' + nd[0] + '" cy="' + nd[1] + '" r="13" fill="#13203d" stroke="' + nd[3] + '" stroke-width="1.5"/>';
+        out += '<text x="' + nd[0] + '" y="' + (nd[1] + 3) + '" text-anchor="middle" fill="#e8eefc" font-size="7.5" font-weight="600">' + nd[2] + '</text>';
+      });
+      out += '<text x="14" y="164" fill="#9fb0d9" font-size="9">Core A^~= morphisms: ' + coreCount + ' | Yoneda: ' + Boolean(rep.directed_yoneda_bijection_ok) + '</text>';
+
+      // Right half: LTL-to-Buchi Starvation Lasso (Prefix -> Cycle^omega) + Octagon Relational Invariant Badge
+      out += '<text x="242" y="20" fill="#bae6fd" font-size="10.5" font-weight="600">LTL-to-Buchi Starvation Lasso (&omega;-Cycle)</text>';
+      const p0 = prefix[0] || 'idle';
+      const p1 = prefix[1] || 'submitted';
+      const c0 = cycle[0] || 'retry_1';
+      const c1 = cycle[1] || 'retry_backoff';
+      out += '<line x1="264" y1="68" x2="324" y2="68" stroke="#93c5fd" stroke-width="2"/>';
+      out += '<line x1="324" y1="68" x2="380" y2="68" stroke="#fbbf24" stroke-width="2"/>';
+      out += '<path d="M 380 56 C 402 34, 428 34, 436 68 C 428 102, 402 102, 380 80" fill="none" stroke="#fb7185" stroke-width="2.3"/>';
+      [
+        [264, 68, p0, '#93c5fd'],
+        [324, 68, p1, '#fbbf24'],
+        [380, 68, c0, '#fb7185'],
+        [434, 68, c1, '#fb7185']
+      ].forEach((nd) => {
+        out += '<circle cx="' + nd[0] + '" cy="' + nd[1] + '" r="14" fill="#13203d" stroke="' + nd[3] + '" stroke-width="1.5"/>';
+        out += '<text x="' + nd[0] + '" y="' + (nd[1] + 3) + '" text-anchor="middle" fill="#e8eefc" font-size="7.2" font-weight="600">' + String(nd[2]).slice(0, 7) + '</text>';
+      });
+      out += '<rect x="242" y="114" width="204" height="52" rx="7" fill="#13203d" stroke="#34d399" stroke-width="1.2"/>';
+      out += '<text x="252" y="133" fill="#34d399" font-size="9.5" font-weight="600">Octagon DBM: a + b == ' + s0 + ' (' + octOK + ')</text>';
+      out += '<text x="252" y="152" fill="#fb7185" font-size="9">Non-Relational Interval: LOST (wide bounds)</text>';
+
+      out += '<text x="14" y="206" fill="#9fb0d9" font-size="9.5">FROST(3,5) Refresh=' + Boolean(rep.frost_refreshed_sign_verified_ok) + ' | SPDZ HHI=' + Number(rep.spdz_hhi_concentration_bps || 0) + ' bps | BFV Dot=' + Number(rep.bfv_decrypted_inner_product_mod_t || 0) + ' | Halo Fold=' + Number(rep.halo_num_claims_folded || 4) + '</text>';
+      svgW6.innerHTML = out;
+    }
+
+    function drawW6SeriesRegion(xs, ys, xMin, xMax, yMin, yMax, leftPx, widthPx, color, dashed = false) {
+      if (!xs || !ys || xs.length === 0) return;
+      ctxW6.save();
+      ctxW6.strokeStyle = color;
+      ctxW6.lineWidth = 2.2;
+      if (dashed) ctxW6.setLineDash([5, 4]);
+      ctxW6.beginPath();
+      for (let i = 0; i < xs.length; i++) {
+        const px = leftPx + ((xs[i] - xMin) / Math.max(1e-9, xMax - xMin)) * widthPx;
+        const py = canvasW6.height - 28 - ((ys[i] - yMin) / Math.max(1e-9, yMax - yMin)) * (canvasW6.height - 54);
+        if (i === 0) ctxW6.moveTo(px, py); else ctxW6.lineTo(px, py);
+      }
+      ctxW6.stroke();
+      ctxW6.restore();
+    }
+
+    function renderWave6Canvas(rep) {
+      ctxW6.clearRect(0, 0, canvasW6.width, canvasW6.height);
+      ctxW6.fillStyle = '#9fb0d9';
+      ctxW6.font = '11px system-ui, sans-serif';
+      if (wave6Mode.value === 'mgrit-pillar1') {
+        const rPar = rep.pint_parareal_residuals || [1e-1, 1e-4, 1e-11];
+        const r2L = rep.pint_mgrit_fcf_2l_residuals || [1e-1, 1e-6, 1e-11];
+        const r3L = rep.pint_mgrit_fcf_3l_residuals || [1e-1, 1e-5, 1e-11];
+        const toLog = (arr) => arr.map((v) => Math.log10(Math.max(1e-15, v)));
+        const lPar = toLog(rPar);
+        const l2L = toLog(r2L);
+        const l3L = toLog(r3L);
+        const maxIter = Math.max(lPar.length, l2L.length, l3L.length, 2) - 1;
+        const yMin = Math.min(...lPar, ...l2L, ...l3L, -12) - 0.5;
+        const yMax = Math.max(...lPar, ...l2L, ...l3L, 0) + 0.5;
+        drawW6SeriesRegion(lPar.map((_, i) => i), lPar, 0, maxIter, yMin, yMax, 42, 260, '#fbbf24', true);
+        drawW6SeriesRegion(l2L.map((_, i) => i), l2L, 0, maxIter, yMin, yMax, 42, 260, '#38bdf8');
+        drawW6SeriesRegion(l3L.map((_, i) => i), l3L, 0, maxIter, yMin, yMax, 42, 260, '#34d399');
+
+        const sbmCap = Number(rep.sbm_capital_charge_minor || 1);
+        const drcCap = Number(rep.drc_capital_charge_minor || 1);
+        const rraoCap = Number(rep.rrao_capital_charge_minor || 1);
+        const totCap = Number(rep.total_pillar1_capital_minor || (sbmCap + drcCap + rraoCap));
+        const caps = [sbmCap, drcCap, rraoCap, totCap];
+        const barColors = ['#38bdf8', '#fbbf24', '#a78bfa', '#34d399'];
+        const labels = ['SBM', 'DRC', 'RRAO', 'TOT'];
+        const cMax = Math.max(...caps, 1);
+        ctxW6.save();
+        caps.forEach((cv, bi) => {
+          const bx = 326 + bi * 44;
+          const bh = Math.max(6, (cv / cMax) * 128);
+          const by = canvasW6.height - 28 - bh;
+          ctxW6.fillStyle = barColors[bi];
+          ctxW6.fillRect(bx, by, 28, bh);
+          ctxW6.fillStyle = '#e8eefc';
+          ctxW6.fillText(labels[bi], bx + 1, canvasW6.height - 10);
+        });
+        ctxW6.restore();
+        ctxW6.fillText('Log10 PinT Residual: Parareal (amber) vs 2L/3L-MGRIT FCF (blue/emerald) & FRTB Pillar-1 Bars', 16, 18);
+        return;
+      }
+
+      const gx = rep.dg_grid_x || [-0.8, 0, 0.8];
+      const gh = rep.dg_depth_h || [2.0, 1.1, 0.5];
+      const gq = rep.dg_momentum_q || [0.0, 0.7, 0.0];
+      const gs = rep.dg_exact_stoker_h || [2.0, 1.1, 0.5];
+      const xMin = gx[0] !== undefined ? gx[0] : -1.0;
+      const xMax = gx[gx.length - 1] !== undefined ? gx[gx.length - 1] : 1.0;
+      const yMin = Math.min(...gh, ...gq, ...gs, 0.0) - 0.1;
+      const yMax = Math.max(...gh, ...gq, ...gs, 2.1) + 0.15;
+      drawW6SeriesRegion(gx, gs, xMin, xMax, yMin, yMax, 42, canvasW6.width - 66, '#fb7185', true);
+      drawW6SeriesRegion(gx, gh, xMin, xMax, yMin, yMax, 42, canvasW6.width - 66, '#34d399');
+      drawW6SeriesRegion(gx, gq, xMin, xMax, yMin, yMax, 42, canvasW6.width - 66, '#38bdf8');
+      ctxW6.fillText('Nodal DG P=' + Number(rep.dg_shock_order_p || 3) + ' HLLC+TVB Depth h(x,T) (emerald) vs Exact Stoker (rose dashed) & Momentum q (blue)', 16, 18);
+    }
+
+    wave6Mode.addEventListener('change', () => renderWave6Canvas(curV160));
+    verifyV160BigInt(curV160);
+    renderWave6SVG(curV160);
+    renderWave6Canvas(curV160);
+
+    btnV160.addEventListener('click', async () => {
+      statusV160.textContent = 'solving Wave VI + Crypto + Pillar-1...';
+      try {
+        const res = await fetch('/api/lab/frontier-v160', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify({
+            run_id: 'live-ui-v160-' + Date.now(),
+            currency: 'USD',
+            portfolio_notional_minor: 5000000,
+            dg_order_p: 3
+          })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        curV160 = await res.json();
+        verifyV160BigInt(curV160);
+        renderWave6SVG(curV160);
+        renderWave6Canvas(curV160);
+        statusV160.textContent = 'certified (' + curV160.required_margin_minor_str + ' minor hold, Pillar1=' + curV160.total_pillar1_capital_minor + ')';
+      } catch (err) {
+        statusV160.textContent = 'error: ' + err.message;
+      }
+    });
   </script>
 </body>
 </html>`,
@@ -1511,6 +1770,19 @@ func RenderObservatoryPageHTML(mode string, snap ObservatorySnapshot, liveFragme
 		html.EscapeString(snap.FrontierV150.FRTBBindingScenario),
 		snap.FrontierV150.FRTBTotalCapitalMinor,
 		snap.FrontierV150.GKRCircuitVerifiedOK && snap.FrontierV150.SolvencyProofVerifiedOK,
+		html.EscapeString(snap.FrontierV160.SeedCashMinorStr),
+		html.EscapeString(snap.FrontierV160.PostHoldCashMinorStr),
+		html.EscapeString(snap.FrontierV160.RequiredMarginMinorStr),
+		snap.FrontierV160.DirectedHoTTAllChecksPassed,
+		snap.FrontierV160.OctagonConservationCertifiedOK,
+		!snap.FrontierV160.IntervalLosesConservationOK,
+		snap.FrontierV160.BuchiAllChecksPassed,
+		snap.FrontierV160.DGShockOrderP,
+		snap.FrontierV160.PinTMGRITFCF2LIterations,
+		snap.FrontierV160.PinTMGRITFCF3LIterations,
+		snap.FrontierV160.DGPositivityVerifiedOK && snap.FrontierV160.PinTAllMatchSerialFineOK,
+		snap.FrontierV160.FROSTRefreshedSignVerifiedOK && snap.FrontierV160.SPDZMACCheckVerifiedOK && snap.FrontierV160.BFVAllSIMDSlotsExactOK && snap.FrontierV160.HaloAccumulatedVerifiedOK,
+		snap.FrontierV160.TotalPillar1CapitalMinor,
 		string(snapJSON),
 	)
 }

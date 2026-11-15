@@ -110,22 +110,26 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "stream" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "quic" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "crdt" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "telemetry" || n == "view" || n == "belief" || n == "causal" || n == "evt" || n == "copula" || n == "sessiontype" || n == "workflow" || n == "mtl" || n == "symplectic" || n == "lattice" || n == "ot" || n == "infogeo" || n == "pdr" || n == "bft" || n == "egraph" || n == "eikonal" || n == "zkp" || n == "wasm" || n == "wasi" {
+		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "stream" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "telemetry" || n == "view" || n == "belief" || n == "causal" || n == "evt" || n == "copula" || n == "sessiontype" || n == "workflow" || n == "mtl" || n == "symplectic" || n == "lattice" || n == "ot" || n == "infogeo" || n == "pdr" || n == "bft" || n == "egraph" || n == "eikonal" || n == "zkp" || n == "wasm" || n == "wasi" || n == "cdc" || n == "dkg" || n == "mpc" || n == "fhe" || n == "ipa" || n == "mcp" || n == "vector" || n == "absinterp" || n == "buchi" || n == "dg" || n == "parareal" {
 			ver = "v0.2.0"
-		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" || n == "sim" || n == "tensor" || n == "sinkhorn" || n == "tda" || n == "control" || n == "raft" || n == "smt" || n == "fem" {
+		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" || n == "sim" || n == "tensor" || n == "sinkhorn" || n == "tda" || n == "control" || n == "raft" || n == "smt" || n == "fem" || n == "quic" || n == "crdt" {
 			ver = "v0.3.0"
 		} else if n == "storage" || n == "mehrotra" || n == "sde" {
 			ver = "v0.4.0"
 		} else if n == "kripke" {
 			ver = "v0.5.0"
-		} else if n == "deploy" || n == "gentzen" {
+		} else if n == "deploy" {
 			ver = "v0.6.0"
+		} else if n == "gentzen" {
+			ver = "v0.7.0"
 		} else if n == "ledger" {
-			ver = "v0.9.0"
-		} else if n == "auth" || n == "unified" {
+			ver = "v0.10.0"
+		} else if n == "unified" {
 			ver = "v0.11.0"
-		} else if n == "sqlite" {
+		} else if n == "auth" {
 			ver = "v0.12.0"
+		} else if n == "sqlite" {
+			ver = "v0.13.0"
 		} else if n == "js" {
 			ver = "v1.0.0"
 		}
@@ -615,6 +619,8 @@ type App struct {
 	GNAP                    *auth.GNAPServer
 	PQHybridPubKey          *auth.X25519MLKEM768PublicKey
 	PQHybridPrivKey         *auth.X25519MLKEM768PrivateKey
+	SCIM                    *auth.SCIMServer
+	SSF                     *auth.SSFStreamServer
 	AdminResources          *AdminResourceRegistry
 	MailSuppressions        *mail.SuppressionList
 	NotificationInbox       notify.InboxStore
@@ -3043,6 +3049,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureIncrement11AndWave6Integration(secretBytes); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	notifier.RegisterChannel(notify.ChannelFunc{
 		ChannelName: "mail",
 		Fn: func(ctx context.Context, n notify.Notification) error {
@@ -3101,7 +3111,7 @@ func New(opts Options) (*App, error) {
 	rt.Use(func(next http.Handler) http.Handler {
 		csrfHandler := csrf.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || strings.HasPrefix(r.URL.Path, "/gnap/") || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/introspect" || r.URL.Path == "/oauth/par" || r.URL.Path == "/oauth/device_authorization" || r.URL.Path == "/oauth/bc-authorize" || r.URL.Path == "/oauth/register" || r.URL.Path == "/oauth/nonce" || r.URL.Path == "/oauth/credential" || r.URL.Path == "/oauth/batch_credential" || r.URL.Path == "/oauth/deferred_credential" || strings.HasPrefix(r.URL.Path, "/oauth/vci/") || strings.HasPrefix(r.URL.Path, "/oauth/ssf/") || r.URL.Path == "/oauth/vp/request" || r.URL.Path == "/oauth/vp/response" || r.URL.Path == "/oauth/vp/result" || r.URL.Path == "/oauth/userinfo" || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
+			if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || strings.HasPrefix(r.URL.Path, "/gnap/") || r.URL.Path == "/scim/v2" || strings.HasPrefix(r.URL.Path, "/scim/v2/") || r.URL.Path == "/ssf" || strings.HasPrefix(r.URL.Path, "/ssf/") || r.URL.Path == "/.well-known/ssf-configuration" || r.URL.Path == "/.well-known/sse-configuration" || r.URL.Path == "/api/treasury/frtb-pillar1" || r.URL.Path == "/api/treasury/camt054-intraday" || r.URL.Path == "/api/ai/directed-octagon-buchi" || r.URL.Path == "/api/quant/pillar1-frost-fhe" || r.URL.Path == "/api/scicomp/nodal-dg-mgrit" || r.URL.Path == "/api/data/sqlite-v013-cdc-crdt" || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/introspect" || r.URL.Path == "/oauth/par" || r.URL.Path == "/oauth/device_authorization" || r.URL.Path == "/oauth/bc-authorize" || r.URL.Path == "/oauth/register" || r.URL.Path == "/oauth/nonce" || r.URL.Path == "/oauth/credential" || r.URL.Path == "/oauth/batch_credential" || r.URL.Path == "/oauth/deferred_credential" || strings.HasPrefix(r.URL.Path, "/oauth/vci/") || strings.HasPrefix(r.URL.Path, "/oauth/ssf/") || r.URL.Path == "/oauth/vp/request" || r.URL.Path == "/oauth/vp/response" || r.URL.Path == "/oauth/vp/result" || r.URL.Path == "/oauth/userinfo" || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
 				next.ServeHTTP(w, r)
 				return
 			}

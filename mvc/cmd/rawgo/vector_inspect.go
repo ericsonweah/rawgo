@@ -53,7 +53,7 @@ func cmdVectorInspect(args []string, stdout, stderr io.Writer) int {
 
 	report := map[string]any{
 		"primitive": "github.com/ericsonweah/rawgo/primitives/vector",
-		"version":   "v0.1.0",
+		"version":   "v0.2.0",
 		"stats":     stats,
 		"top_hit":   hits[0],
 		"self_test": "PASS",

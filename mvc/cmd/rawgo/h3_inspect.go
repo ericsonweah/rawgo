@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	protocolpack "github.com/ericsonweah/rawgo/mvc/packs/protocol"
 	"github.com/ericsonweah/rawgo/primitives/quic"
 )
 
@@ -147,18 +148,32 @@ func cmdH3Inspect(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	// 3. Verify QUIC v0.3.0 RFC 9000 §9 PATH_CHALLENGE/PATH_RESPONSE migration,
+	// RFC 9001 0-RTT AntiReplayStrikeRegister, and RFC 9221/9297 DATAGRAM frames.
+	v030Rep, err := protocolpack.ProbeQUICV030MigrationZeroRTTAndDatagram()
+	if err != nil || !v030Rep.AllVerified {
+		fmt.Fprintf(stderr, "h3-inspect FAILED QUIC v0.3.0 migration/0-RTT/datagram check: %v\n", err)
+		return 1
+	}
+
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(map[string]any{
-			"status":        "ok",
-			"rfc9001_iv":    "verified",
-			"http3_proto":   resp.Proto,
-			"webtransport":  string(wtOut),
-			"qpack_enabled": true,
+			"status":                             "ok",
+			"quic_version":                       quic.Version,
+			"rfc9001_iv":                         "verified",
+			"http3_proto":                        resp.Proto,
+			"webtransport":                       string(wtOut),
+			"qpack_enabled":                      true,
+			"v030_migration_verified":            v030Rep.PathChallengeResponseVerified && v030Rep.AntiAmplificationEnforced,
+			"v030_zero_rtt_anti_replay_verified": v030Rep.ZeroRTTFirstAccepted && v030Rep.ZeroRTTReplayRejected && v030Rep.ZeroRTTUnsafeMethodRejected,
+			"v030_datagram_verified":             v030Rep.DatagramRoundTripVerified,
+			"negotiated_max_datagram_size":       v030Rep.NegotiatedMaxDatagramSize,
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "h3-inspect self-test OK: rfc9001=PASS proto=%s webtransport=%s\n", resp.Proto, string(wtOut))
+	fmt.Fprintf(stdout, "h3-inspect self-test OK: version=%s rfc9001=PASS proto=%s webtransport=%s migration=PASS zero_rtt=PASS datagram=PASS\n",
+		quic.Version, resp.Proto, string(wtOut))
 	return 0
 }

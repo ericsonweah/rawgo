@@ -445,6 +445,65 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 		t.Fatalf("standalone <-> MVC v1.5.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s150Rep, m150Rep)
 	}
 
+	// 5d. Execute v1.6.0 Frontier Wave VI & Grand Unification II Suite (Directed HoTT + Octagon/Buchi +
+	//     Nodal DG Shock Wave + Parareal/MGRIT + FROST/SPDZ/BFV/Halo + Basel III FRTB Pillar-1):
+	//     first assert MVC CSRF 403 without X-Requested-With, then assert 200 + bit-exact standalone <-> MVC parity!
+	csrfReq, err := http.NewRequest(http.MethodPost, mvcURL+"/api/lab/frontier-v160", strings.NewReader(`{"run_id":"csrf-v160","currency":"USD","portfolio_notional_minor":5000000}`))
+	if err != nil {
+		t.Fatalf("NewRequest csrf v160: %v", err)
+	}
+	csrfReq.Header.Set("Content-Type", "application/json")
+	csrfResp, err := http.DefaultClient.Do(csrfReq)
+	if err != nil {
+		t.Fatalf("MVC CSRF POST /api/lab/frontier-v160: %v", err)
+	}
+	csrfResp.Body.Close()
+	if csrfResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden on MVC POST /api/lab/frontier-v160 without X-Requested-With, got %d", csrfResp.StatusCode)
+	}
+
+	v160Payload := standalone.FrontierV160Request{
+		RunID:                  "v160-parity-888",
+		Currency:               "USD",
+		PortfolioNotionalMinor: 5_000_000,
+		DGOrderP:               3,
+	}
+	s160Resp, s160Body := postJSON(t, standURL, "/api/lab/frontier-v160", v160Payload)
+	m160Resp, m160Body := postJSON(t, mvcURL, "/api/lab/frontier-v160", v160Payload)
+	if s160Resp.StatusCode != http.StatusOK || m160Resp.StatusCode != http.StatusOK {
+		t.Fatalf("frontier-v160 HTTP failed: standalone=%d (%s) mvc=%d (%s)",
+			s160Resp.StatusCode, string(s160Body), m160Resp.StatusCode, string(m160Body))
+	}
+	var s160Rep, m160Rep standalone.FrontierV160Report
+	if err := json.Unmarshal(s160Body, &s160Rep); err != nil {
+		t.Fatalf("unmarshal standalone v160: %v", err)
+	}
+	if err := json.Unmarshal(m160Body, &m160Rep); err != nil {
+		t.Fatalf("unmarshal mvc v160: %v", err)
+	}
+	if !s160Rep.AllTracksCertifiedOK ||
+		!s160Rep.DirectedHoTTAllChecksPassed || !s160Rep.DirectedYonedaBijectionOK ||
+		!s160Rep.OctagonConservationCertifiedOK || !s160Rep.IntervalLosesConservationOK ||
+		!s160Rep.BuchiAllChecksPassed || len(s160Rep.BuchiStarvationLassoCycle) == 0 ||
+		!s160Rep.DGSpectralOrderVerifiedOK || !s160Rep.DGPositivityVerifiedOK || !s160Rep.DGMassConservationOK ||
+		!s160Rep.PinTFCFFasterThanParareal || !s160Rep.PinTAllMatchSerialFineOK ||
+		!s160Rep.FROSTInitialSignVerifiedOK || !s160Rep.FROSTRefreshPreservedPubKeyOK || !s160Rep.FROSTRefreshedSignVerifiedOK ||
+		!s160Rep.SPDZMACCheckVerifiedOK || s160Rep.SPDZHHIConcentrationBps <= 0 ||
+		!s160Rep.BFVAllSIMDSlotsExactOK || s160Rep.BFVDecryptedInnerProductModT != s160Rep.BFVExpectedInnerProductModT ||
+		!s160Rep.HaloAccumulatedVerifiedOK ||
+		s160Rep.SBMCapitalChargeMinor <= 0 || s160Rep.DRCCapitalChargeMinor <= 0 || s160Rep.RRAOCapitalChargeMinor <= 0 ||
+		s160Rep.TotalPillar1CapitalMinor != s160Rep.SBMCapitalChargeMinor+s160Rep.DRCCapitalChargeMinor+s160Rep.RRAOCapitalChargeMinor ||
+		s160Rep.SeedCashMinor != 17_500_000 ||
+		s160Rep.PostHoldCashMinor+s160Rep.RequiredMarginMinor != s160Rep.SeedCashMinor ||
+		!s160Rep.LedgerConservationVerifiedOK {
+		t.Fatalf("v1.6.0 frontier check failed: %+v", s160Rep)
+	}
+	s160Rep.Mode = ""
+	m160Rep.Mode = ""
+	if !reflect.DeepEqual(s160Rep, m160Rep) {
+		t.Fatalf("standalone <-> MVC v1.6.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s160Rep, m160Rep)
+	}
+
 	// 6. Verify Interactive Visual Observatory (/lab/observatory & /api/lab/observatory-snapshot)
 	//    on BOTH standalone and MVC plus 100/100 WCAG 2.2 AA live.AuditComponentHTML score!
 	for _, tc := range []struct {
@@ -468,9 +527,9 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 			t.Fatalf("%s unmarshal ObservatorySnapshot: %v", tc.mode, err)
 		}
 		if !snap.FrontierV130.AllTracksCertifiedOK || !snap.FrontierV140.AllTracksCertifiedOK ||
-			!snap.FrontierV150.AllTracksCertifiedOK ||
+			!snap.FrontierV150.AllTracksCertifiedOK || !snap.FrontierV160.AllTracksCertifiedOK ||
 			len(snap.FXEdges) != 6 || len(snap.IsaacsGrid) == 0 || len(snap.MFGXGrid) == 0 {
-			t.Fatalf("%s incomplete ObservatorySnapshot: v130=%+v v140=%+v v150=%+v", tc.mode, snap.FrontierV130, snap.FrontierV140, snap.FrontierV150)
+			t.Fatalf("%s incomplete ObservatorySnapshot: v130=%+v v140=%+v v150=%+v v160=%+v", tc.mode, snap.FrontierV130, snap.FrontierV140, snap.FrontierV150, snap.FrontierV160)
 		}
 
 		obsResp, err := http.Get(tc.url + "/lab/observatory")
@@ -487,6 +546,7 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 			"obs-isaacs-contour-svg",
 			"obs-hodge-sankey",
 			"obs-proof-popover",
+			"wave6-directed-dg-pint-fhe",
 			"svg-string-univalence",
 			"svg-tda-hodge",
 			`id="canvas-mfg-sos"`,
@@ -496,6 +556,12 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 			"svg-pdel-dec3d",
 			`id="canvas-rde-bergomi-frtb"`,
 			"obs-v150-bigint-conservation",
+			"panel-wave6-heading",
+			"svg-directed-buchi-octagon",
+			`id="canvas-dg-mgrit-pillar1"`,
+			"select-wave6-mode",
+			"btn-v160-resolve",
+			"obs-v160-bigint-conservation",
 			"BigInt(consEl.dataset.seed)",
 		} {
 			if !strings.Contains(obsHTML, marker) {

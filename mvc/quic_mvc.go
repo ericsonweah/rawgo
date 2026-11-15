@@ -186,11 +186,14 @@ func (m *QUICManager) registerRoutes() {
 
 	m.app.Router.Get("/_rawgo/quic/status", func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"engine":      "rawgo-quic-http3-tls13",
-			"version":     "v0.2.0",
-			"http3_addr":  m.HTTP3Addr(),
-			"congestion":  m.mux.Congestion().Stats(),
-			"rfc_support": []string{"RFC 9000", "RFC 9001", "RFC 9002", "RFC 9114", "RFC 9204", "RFC 9297"},
+			"engine":                         "rawgo-quic-http3-tls13",
+			"version":                        quic.Version,
+			"connection_migration_supported": true,
+			"zero_rtt_anti_replay_supported": true,
+			"datagrams_supported":            true,
+			"http3_addr":                     m.HTTP3Addr(),
+			"congestion":                     m.mux.Congestion().Stats(),
+			"rfc_support":                    []string{"RFC 9000", "RFC 9001", "RFC 9002", "RFC 9114", "RFC 9204", "RFC 9221", "RFC 9297"},
 		})
 	})
 }

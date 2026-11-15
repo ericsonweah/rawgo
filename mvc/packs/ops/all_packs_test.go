@@ -63,17 +63,17 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 		t.Fatalf("core.New with 6 packs: %v", err)
 	}
 
-	// 20 core + 3 data + 10 ai + 4 protocol + 14 ops (mehrotra shared with commerce) + 3 observability + 14 commerce = 67 active primitives
-	if got := len(app.ActivePrimitives()); got != 67 {
-		t.Fatalf("expected 67 active primitives across core + 6 domain packs, got %d", got)
+	// 20 core + 5 data + 12 ai + 4 protocol + 14 ops (mehrotra shared with commerce) + 3 observability + 18 commerce = 75 active primitives
+	if got := len(app.ActivePrimitives()); got != 75 {
+		t.Fatalf("expected 75 active primitives across core + 6 domain packs, got %d", got)
 	}
-	// Attach 7th domain pack (scicomp): +6 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal; sde, fem & unified shared) = 73
+	// Attach 7th domain pack (scicomp): +8 unique primitives (tensor, sim, symplectic, ode, infogeo, eikonal, dg, parareal; sde, fem, tda, sinkhorn, control & unified shared) = 83
 	sp := scicomppack.New()
 	if err := app.Use(sp); err != nil {
 		t.Fatalf("app.Use(scicomp): %v", err)
 	}
-	if got := len(app.ActivePrimitives()); got != 73 {
-		t.Fatalf("expected 73 active primitives across core + all 7 domain packs, got %d", got)
+	if got := len(app.ActivePrimitives()); got != 83 {
+		t.Fatalf("expected 83 active primitives across core + all 7 domain packs, got %d", got)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -209,5 +209,22 @@ func TestCoreKernelWithAllSixDomainPacksEndToEnd(t *testing.T) {
 	}
 	if !bytes.HasPrefix(pdfRes.Bytes, []byte("%PDF-1.7")) || pdfRes.PageCount < 1 {
 		t.Fatalf("expected valid PDF 1.7 document, got pages=%d prefix=%q", pdfRes.PageCount, pdfRes.Bytes[:8])
+	}
+
+	// 4. Wave 6 domain-pack endpoint verification (AI Directed HoTT + Octagon + Büchi + MCP/Vector)
+	aiWave6Req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/ai/directed-octagon-buchi", nil)
+	if err != nil {
+		t.Fatalf("NewRequest /api/ai/directed-octagon-buchi: %v", err)
+	}
+	aiWave6Req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	aiWave6Resp, err := http.DefaultClient.Do(aiWave6Req)
+	if err != nil {
+		t.Fatalf("POST /api/ai/directed-octagon-buchi: %v", err)
+	}
+	var aiWave6 map[string]any
+	_ = json.NewDecoder(aiWave6Resp.Body).Decode(&aiWave6)
+	aiWave6Resp.Body.Close()
+	if aiWave6Resp.StatusCode != http.StatusOK || aiWave6["all_certified"] != true {
+		t.Fatalf("unexpected /api/ai/directed-octagon-buchi response: status=%d body=%v", aiWave6Resp.StatusCode, aiWave6)
 	}
 }

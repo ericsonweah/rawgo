@@ -1,6 +1,6 @@
 module github.com/ericsonweah/rawgo/examples/absinterp-showcase
 
-go 1.25.0
+go 1.27
 
 require github.com/ericsonweah/rawgo/primitives/absinterp v0.1.0
 

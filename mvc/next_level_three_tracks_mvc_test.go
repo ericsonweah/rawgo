@@ -78,10 +78,10 @@ func TestNextLevelThreeTracksEndToEndMVCIntegration(t *testing.T) {
 		byName[p.Name] = p.Version
 	}
 	for wantName, wantVer := range map[string]string{
-		"sqlite": "v0.12.0",
-		"mcp":    "v0.1.0",
+		"sqlite": "v0.13.0",
+		"mcp":    "v0.2.0",
 		"lsp":    "v0.1.0",
-		"quic":   "v0.2.0",
+		"quic":   "v0.3.0",
 	} {
 		if got := byName[wantName]; got != wantVer {
 			t.Fatalf("primitive %s version = %q, want %q", wantName, got, wantVer)

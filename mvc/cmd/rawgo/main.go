@@ -159,6 +159,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdWasmInspect(args[1:], stdout, stderr)
 	case "real-cohesive-inspect":
 		return cmdRealCohesiveInspect(args[1:], stdout, stderr)
+	case "frost-mpc-inspect":
+		return cmdFROSTMPCInspect(args[1:], stdout, stderr)
+	case "mcp-vector-inspect":
+		return cmdMCPVectorInspect(args[1:], stdout, stderr)
+	case "directed-dg-inspect":
+		return cmdDirectedDGInspect(args[1:], stdout, stderr)
 	case "lsp":
 		return cmdLSP(args[1:], stdout, stderr)
 	case "typegen":
@@ -249,6 +255,9 @@ Commands:
   zkp-inspect     Run v1.5.0 GKR layered circuit over F_{2^127-1} + NIST P-256 Confidential Solvency & Merkle Liability self-test (--self-test | --json)
   wasm-inspect    Run v1.5.0 WebAssembly 1.0 static validator + call_indirect + snapshot/restore + WASI quotas & StateDigest self-test (--self-test | --json)
   real-cohesive-inspect Run v1.5.0 Shulman Real-Cohesive HoTT + Probabilistic DEL + 3D DEC Arbitrage Cube + Lyons RDE/rBergomi self-test (--self-test | --json)
+  frost-mpc-inspect Run v1.6.0 (3,5) FROST Schnorr + SPDZ MACCheck/ECDH-PSI + BFV SIMD FHE + Halo IPA folding self-test (--self-test | --json)
+  mcp-vector-inspect Run v1.6.0 MCP capability/elicitation/structured-output + Vector IVF-PQ/RaBitQ/RRF + CRDT Peritext/MoveTree self-test (--self-test | --json)
+  directed-dg-inspect Run v1.6.0 Directed HoTT + Octagon abstract domain + Buchi LTL lasso + Nodal LGL DG + MGRIT self-test (--self-test | --json)
   lsp             Start LSP 3.17 language server over stdio, check workspace templates/.env, or self-test (--stdio | --check <dir> | --self-test)
   typegen         Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts (--dir <path> | --self-test)
   dev             Run native OS file watcher (kqueue/stat), incremental builder, and SSE/CSS live reload server (--dir <path> | --self-test)
@@ -320,6 +329,9 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"zkp-inspect", "Run v1.5.0 GKR layered circuit over F_{2^127-1} + NIST P-256 Confidential Solvency & Merkle Liability self-test"},
 		{"wasm-inspect", "Run v1.5.0 WebAssembly 1.0 static validator + call_indirect + snapshot/restore + WASI quotas & StateDigest self-test"},
 		{"real-cohesive-inspect", "Run v1.5.0 Shulman Real-Cohesive HoTT + Probabilistic DEL + 3D DEC Arbitrage Cube + Lyons RDE/rBergomi self-test"},
+		{"frost-mpc-inspect", "Run v1.6.0 (3,5) FROST Schnorr + SPDZ MACCheck/ECDH-PSI + BFV SIMD FHE + Halo IPA folding self-test"},
+		{"mcp-vector-inspect", "Run v1.6.0 MCP capability/elicitation/structured-output + Vector IVF-PQ/RaBitQ/RRF + CRDT Peritext/MoveTree self-test"},
+		{"directed-dg-inspect", "Run v1.6.0 Directed HoTT + Octagon abstract domain + Buchi LTL lasso + Nodal LGL DG + MGRIT self-test"},
 		{"lsp", "Start LSP 3.17 language server over stdio or run workspace template/.env diagnostics"},
 		{"typegen", "Generate AOT typed Go route/operation/view helpers & Vanilla JS JSDoc contracts"},
 		{"dev", "Run native OS watcher, incremental builder, and SSE/CSS live reload server"},
@@ -646,13 +658,43 @@ func detectRepoModulePrefix(dir string) string {
 }
 
 func auditModuleDeps(modDir string, allowFirstPartyPrimitives bool) error {
-	declaredMod := readGoModModulePath(filepath.Join(modDir, "go.mod"))
+	goModPath := filepath.Join(modDir, "go.mod")
+	declaredMod := readGoModModulePath(goModPath)
 	repoPrefix := detectRepoModulePrefix(modDir)
 
+	baseEnv := append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOMAXPROCS=2")
 	cmd := exec.Command("go", "list", "-deps", "-test", "-json", "./...")
 	cmd.Dir = modDir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOMAXPROCS=2")
+	cmd.Env = baseEnv
 	out, err := cmd.CombinedOutput()
+	if err != nil && strings.Contains(string(out), "updates to go.mod needed") {
+		if rawMod, rErr := os.ReadFile(goModPath); rErr == nil {
+			if tmpDir, tErr := os.MkdirTemp("", "rawgo-audit-mod-*"); tErr == nil {
+				defer os.RemoveAll(tmpDir)
+				var rewritten []string
+				for _, line := range strings.Split(string(rawMod), "\n") {
+					if lhs, rhs, ok := strings.Cut(line, "=>"); ok {
+						rhsTrim := strings.TrimSpace(rhs)
+						if strings.HasPrefix(rhsTrim, ".") {
+							rhsTrim = filepath.Clean(filepath.Join(modDir, rhsTrim))
+							line = lhs + "=> " + rhsTrim
+						}
+					}
+					rewritten = append(rewritten, line)
+				}
+				tmpModPath := filepath.Join(tmpDir, "go.mod")
+				if wErr := os.WriteFile(tmpModPath, []byte(strings.Join(rewritten, "\n")), 0o600); wErr == nil {
+					if rawSum, sErr := os.ReadFile(filepath.Join(modDir, "go.sum")); sErr == nil {
+						_ = os.WriteFile(filepath.Join(tmpDir, "go.sum"), rawSum, 0o600)
+					}
+					retryCmd := exec.Command("go", "list", "-mod=mod", "-modfile="+tmpModPath, "-deps", "-test", "-json", "./...")
+					retryCmd.Dir = modDir
+					retryCmd.Env = baseEnv
+					out, err = retryCmd.CombinedOutput()
+				}
+			}
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("go list failed: %v (%s)", err, strings.TrimSpace(string(out)))
 	}

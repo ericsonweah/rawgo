@@ -50,7 +50,7 @@ func (p *Pack) Name() string { return "protocol" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "quic", ModulePath: "github.com/ericsonweah/rawgo/primitives/quic", Version: "v0.2.0"},
+		{Name: "quic", ModulePath: "github.com/ericsonweah/rawgo/primitives/quic", Version: "v0.3.0"},
 		{Name: "ws", ModulePath: "github.com/ericsonweah/rawgo/primitives/ws", Version: "v0.2.0"},
 		{Name: "rpc", ModulePath: "github.com/ericsonweah/rawgo/primitives/rpc", Version: "v0.2.0"},
 		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.11.0"},
@@ -77,9 +77,13 @@ func (p *Pack) Attach(app *core.App) error {
 	app.Router.Mount("/_rpc", p.RPCServer)
 	app.Router.Handle(http.MethodGet, "/_packs/protocol/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"pack":       "protocol",
-			"http3_addr": p.HTTP3Addr(),
-			"rpc_mount":  "/_rpc",
+			"pack":                           "protocol",
+			"quic_version":                   quic.Version,
+			"connection_migration_supported": true,
+			"zero_rtt_anti_replay_supported": true,
+			"datagrams_supported":            true,
+			"http3_addr":                     p.HTTP3Addr(),
+			"rpc_mount":                      "/_rpc",
 		})
 	}))
 	return nil

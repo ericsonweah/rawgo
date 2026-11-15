@@ -1,6 +1,6 @@
 module github.com/ericsonweah/rawgo/examples/fhe-showcase
 
-go 1.24.0
+go 1.27
 
 require github.com/ericsonweah/rawgo/primitives/fhe v0.1.0
 

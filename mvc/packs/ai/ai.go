@@ -44,15 +44,17 @@ func (p *Pack) Name() string { return "ai" }
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
 		{Name: "ai", ModulePath: "github.com/ericsonweah/rawgo/primitives/ai", Version: "v0.1.0"},
-		{Name: "mcp", ModulePath: "github.com/ericsonweah/rawgo/primitives/mcp", Version: "v0.1.0"},
-		{Name: "vector", ModulePath: "github.com/ericsonweah/rawgo/primitives/vector", Version: "v0.1.0"},
+		{Name: "mcp", ModulePath: "github.com/ericsonweah/rawgo/primitives/mcp", Version: "v0.2.0"},
+		{Name: "vector", ModulePath: "github.com/ericsonweah/rawgo/primitives/vector", Version: "v0.2.0"},
 		{Name: "smt", ModulePath: "github.com/ericsonweah/rawgo/primitives/smt", Version: "v0.3.0"},
 		{Name: "kripke", ModulePath: "github.com/ericsonweah/rawgo/primitives/kripke", Version: "v0.5.0"},
 		{Name: "belief", ModulePath: "github.com/ericsonweah/rawgo/primitives/belief", Version: "v0.2.0"},
 		{Name: "causal", ModulePath: "github.com/ericsonweah/rawgo/primitives/causal", Version: "v0.2.0"},
-		{Name: "gentzen", ModulePath: "github.com/ericsonweah/rawgo/primitives/gentzen", Version: "v0.6.0"},
+		{Name: "gentzen", ModulePath: "github.com/ericsonweah/rawgo/primitives/gentzen", Version: "v0.7.0"},
 		{Name: "lattice", ModulePath: "github.com/ericsonweah/rawgo/primitives/lattice", Version: "v0.2.0"},
 		{Name: "egraph", ModulePath: "github.com/ericsonweah/rawgo/primitives/egraph", Version: "v0.2.0"},
+		{Name: "absinterp", ModulePath: "github.com/ericsonweah/rawgo/primitives/absinterp", Version: "v0.2.0"},
+		{Name: "buchi", ModulePath: "github.com/ericsonweah/rawgo/primitives/buchi", Version: "v0.2.0"},
 	}
 }
 
@@ -207,6 +209,21 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Handle(http.MethodPost, "/_packs/ai/real-cohesive-pdel", realCohesiveHandler)
 	app.Router.Handle(http.MethodPost, "/api/ai/real-cohesive-pdel", realCohesiveHandler)
+
+	app.RegisterOperation("ai.directed_octagon_buchi", func(opCtx context.Context, _ *core.App, _ map[string]any) (any, error) {
+		return VerifyDirectedHoTTOctagonBuchiAndRAG(opCtx)
+	})
+	directedOctagonHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep, w6Err := VerifyDirectedHoTTOctagonBuchiAndRAG(r.Context())
+		if w6Err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": w6Err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, rep)
+	})
+	app.Router.Handle(http.MethodPost, "/_packs/ai/directed-octagon-buchi", directedOctagonHandler)
+	app.Router.Handle(http.MethodPost, "/api/ai/directed-octagon-buchi", directedOctagonHandler)
+
 	app.Router.Handle(http.MethodGet, "/_packs/ai/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
 			"pack":         "ai",

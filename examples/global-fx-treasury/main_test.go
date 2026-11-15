@@ -115,10 +115,14 @@ func TestGlobalFXTreasuryDemoStandaloneMVCParityAndMultiprotocol(t *testing.T) {
 		"BCBS-IOSCO UMR & Recalls     :",
 		"Basel III SA-CCR/CVA & Sweep :",
 		"Basel III MAR21 FRTB & Return:",
+		"Unified Pillar-1 & camt.054  :",
 		"ZKP Confidential Solvency    : Sumcheck+GKR Verified=true | Inclusion=true",
+		"FROST Custody & MPC Clearing : FROST(3,5) Quorum=true (Refresh=true) | SPDZ MAC=true",
 		"SQLite v0.11.0 Blotter Engine:",
 		"SQLite v0.12.0 STRICT+Quant  :",
+		"SQLite v0.13.0 Vec+RowValue  :",
 		"Auth v0.11.0 & Unified Hedge : GNAP RFC 9635 Ready",
+		"Auth v0.12.0 SCIM+SSF/RISC   :",
 		"Standalone <-> MVC Parity    : BIT-EXACT VERIFIED",
 	} {
 		if !strings.Contains(out, want) {
@@ -1392,5 +1396,372 @@ func TestGlobalFXTreasuryV150FRTBPacs004SQLiteStrictZKPSolvencyGNAPAndHedging(t 
 	}
 	if breaker.State() != unified.CircuitOpen {
 		t.Fatalf("expected circuit breaker to trip OPEN after sustained 503s, got %s (%+v)", breaker.State(), breaker.Snapshot())
+	}
+}
+
+func TestGlobalFXTreasuryV160Pillar1IntradaySQLiteVecFROSTMPCAndSCIMSSFRevocation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	tmpDir := t.TempDir()
+	viewsDir, err := materializeTreasuryViewsDir(filepath.Join(tmpDir, "standalone-views"))
+	if err != nil {
+		t.Fatalf("materializeTreasuryViewsDir: %v", err)
+	}
+
+	standSrv, err := standalone.NewTreasuryServer(ctx, "127.0.0.1:0", filepath.Join(tmpDir, "standalone-data"), viewsDir)
+	if err != nil {
+		t.Fatalf("standalone.NewTreasuryServer: %v", err)
+	}
+	if err := standSrv.Start(ctx); err != nil {
+		t.Fatalf("standSrv.Start: %v", err)
+	}
+	defer func() { _ = standSrv.Shutdown(context.Background()) }()
+
+	var mvcTreasury *FXTreasuryMVCApp
+	mvcHTTPSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mvcTreasury.Handler().ServeHTTP(w, r)
+	}))
+	defer mvcHTTPSrv.Close()
+
+	mvcTreasury, err = NewFXTreasuryMVCApp(ctx, filepath.Join(tmpDir, "mvc-data"), mvcHTTPSrv.URL)
+	if err != nil {
+		t.Fatalf("NewFXTreasuryMVCApp: %v", err)
+	}
+	defer func() { _ = mvcTreasury.App.Shutdown(context.Background()) }()
+
+	// 1. Assert bit-exact standalone <-> MVC JSON parity for Pillar1AndIntradayPayload and SummaryPayload.
+	standPil1Map := standalone.Pillar1AndIntradayPayload(standSrv.Book)
+	mvcPil1Map := standalone.Pillar1AndIntradayPayload(mvcTreasury.Book)
+	standPil1JSON, err := json.Marshal(standPil1Map)
+	if err != nil {
+		t.Fatalf("json.Marshal(standPil1Map): %v", err)
+	}
+	mvcPil1JSON, err := json.Marshal(mvcPil1Map)
+	if err != nil {
+		t.Fatalf("json.Marshal(mvcPil1Map): %v", err)
+	}
+	if string(standPil1JSON) != string(mvcPil1JSON) {
+		t.Fatalf("Pillar1AndIntradayPayload diverged between standalone and MVC:\nstand=%s\nmvc=%s", string(standPil1JSON), string(mvcPil1JSON))
+	}
+
+	standSumJSON, _ := json.Marshal(standalone.SummaryPayload(standSrv.Book))
+	mvcSumJSON, _ := json.Marshal(standalone.SummaryPayload(mvcTreasury.Book))
+	if string(standSumJSON) != string(mvcSumJSON) {
+		t.Fatalf("SummaryPayload diverged between standalone and MVC:\nstand=%s\nmvc=%s", string(standSumJSON), string(mvcSumJSON))
+	}
+
+	b := standSrv.Book
+	if b.Pillar1Capital == nil ||
+		b.TotalPillar1CapitalMinor != b.Pillar1Capital.SBMCapitalMinor+b.DRCCapitalChargeMinor+b.RRAOCapitalChargeMinor ||
+		b.DRCCapitalChargeMinor <= 0 ||
+		b.RRAOCapitalChargeMinor != 115_000_00 ||
+		b.TotalPillar1CapitalMinor != mvcTreasury.Book.TotalPillar1CapitalMinor {
+		t.Fatalf("unexpected Unified Pillar-1 capital metrics: total=%d sbm=%d drc=%d rrao=%d",
+			b.TotalPillar1CapitalMinor, b.Pillar1Capital.SBMCapitalMinor, b.DRCCapitalChargeMinor, b.RRAOCapitalChargeMinor)
+	}
+	parsedCredit, err := ledger.ParseCamt054V08XML([]byte(b.Camt054CreditXML))
+	if err != nil || len(parsedCredit.Notifications) != 1 || len(parsedCredit.Notifications[0].Entries) != 2 {
+		t.Fatalf("ParseCamt054V08XML(credit) failed: doc=%+v err=%v", parsedCredit, err)
+	}
+	parsedDebit, err := ledger.ParseCamt054V08XML([]byte(b.Camt054DebitXML))
+	if err != nil || len(parsedDebit.Notifications) != 1 || len(parsedDebit.Notifications[0].Entries) != 3 {
+		t.Fatalf("ParseCamt054V08XML(debit) failed: doc=%+v err=%v", parsedDebit, err)
+	}
+	if b.IntradayLiquidityLadder == nil ||
+		b.ClosingAvailableMinor != 21_800_000_00 ||
+		b.PeakIntradayUsageMinor != 10_700_000_00 ||
+		b.MaxNetNegativeCumulativeMinor != -10_700_000_00 {
+		t.Fatalf("unexpected BCBS 248 intraday liquidity ladder: closing=%d peak=%d maxNeg=%d",
+			b.ClosingAvailableMinor, b.PeakIntradayUsageMinor, b.MaxNetNegativeCumulativeMinor)
+	}
+	if !b.VectorizedSQLParityOK ||
+		b.VectorizedGroupByRowCount != 3 ||
+		b.VectorizedHashJoinRowCount != 63 ||
+		b.WindowExcludePeerSumBps != 86 ||
+		!strings.Contains(b.RowValueSeekExplainStep, "idx_fx_deals_status_corridor") ||
+		b.RowValueSeekDealCount != 3 {
+		t.Fatalf("unexpected SQLite v0.13.0 metrics: parity=%t grp=%d join=%d win=%d seek=%q (%d)",
+			b.VectorizedSQLParityOK, b.VectorizedGroupByRowCount, b.VectorizedHashJoinRowCount,
+			b.WindowExcludePeerSumBps, b.RowValueSeekExplainStep, b.RowValueSeekDealCount)
+	}
+	if !b.FROSTCustodianQuorumOK || !b.FROSTShareRefreshOK ||
+		!b.SPDZMACVerifiedOK || b.SPDZGrossExposureMinor != 2_500_000_00 || b.SPDZHHIBps != 3728 ||
+		b.PSIMatchedUETRCount != 3 || len(b.PSIMatchedUETRs) != 3 {
+		t.Fatalf("unexpected FROST / SPDZ / ECDH-PSI metrics: frost=(%t,%t) spdz=(%t,%d,%d) psi=%v",
+			b.FROSTCustodianQuorumOK, b.FROSTShareRefreshOK,
+			b.SPDZMACVerifiedOK, b.SPDZGrossExposureMinor, b.SPDZHHIBps, b.PSIMatchedUETRs)
+	}
+
+	// 2. Probe HTTP GET /treasury/pillar1-and-intraday on both standalone & MVC, WS treasury.pillar1_intraday, and TCP FXTK PIL1.
+	standHTTPResp, err := http.Get("http://" + standSrv.Addr() + "/treasury/pillar1-and-intraday")
+	if err != nil {
+		t.Fatalf("standalone GET /treasury/pillar1-and-intraday: %v", err)
+	}
+	standHTTPBytes, _ := io.ReadAll(standHTTPResp.Body)
+	_ = standHTTPResp.Body.Close()
+
+	mvcHTTPResp, err := http.Get(mvcHTTPSrv.URL + "/treasury/pillar1-and-intraday")
+	if err != nil {
+		t.Fatalf("mvc GET /treasury/pillar1-and-intraday: %v", err)
+	}
+	mvcHTTPBytes, _ := io.ReadAll(mvcHTTPResp.Body)
+	_ = mvcHTTPResp.Body.Close()
+
+	if standHTTPResp.StatusCode != http.StatusOK || mvcHTTPResp.StatusCode != http.StatusOK ||
+		string(bytes.TrimSpace(standHTTPBytes)) != string(bytes.TrimSpace(mvcHTTPBytes)) {
+		t.Fatalf("HTTP /treasury/pillar1-and-intraday mismatch: stand=%d mvc=%d", standHTTPResp.StatusCode, mvcHTTPResp.StatusCode)
+	}
+
+	wsCli, err := unified.DialWS(ctx, "ws://"+standSrv.Addr()+"/ws", unified.DefaultWSClientConfig())
+	if err != nil {
+		t.Fatalf("DialWS: %v", err)
+	}
+	wsReply, err := wsCli.Call(ctx, "treasury.pillar1_intraday", map[string]any{"probe": "v160"})
+	_ = wsCli.Close(unified.CloseNormalClosure, "ok")
+	wsReplyJSON, _ := json.Marshal(wsReply)
+	if err != nil ||
+		!strings.Contains(string(wsReplyJSON), `"frost_custodian_quorum_ok":true`) ||
+		!strings.Contains(string(wsReplyJSON), `"spdz_mac_verified_ok":true`) ||
+		!strings.Contains(string(wsReplyJSON), `"psi_matched_uetr_count":3`) {
+		t.Fatalf("WS treasury.pillar1_intraday mismatch: err=%v raw=%s", err, string(wsReplyJSON))
+	}
+
+	tcpConn, err := net.DialTimeout("tcp", standSrv.Addr(), 3*time.Second)
+	if err != nil {
+		t.Fatalf("Dial TCP: %v", err)
+	}
+	_, _ = tcpConn.Write([]byte("FXTK PIL1\n"))
+	tcpLine, err := bufio.NewReader(tcpConn).ReadString('\n')
+	_ = tcpConn.Close()
+	if err != nil ||
+		!strings.Contains(tcpLine, `"wire_magic":"FXTK"`) ||
+		!strings.Contains(tcpLine, `"total_pillar1_capital_minor":169215955`) ||
+		!strings.Contains(tcpLine, `"frost_custodian_quorum_ok":true`) ||
+		!strings.Contains(tcpLine, `"spdz_mac_verified_ok":true`) ||
+		!strings.Contains(tcpLine, `"psi_matched_uetr_count":3`) {
+		t.Fatalf("TCP FXTK PIL1 failed: err=%v line=%q", err, tcpLine)
+	}
+
+	// 3. End-to-End Auth v0.12.0 SCIM 2.0 Provisioning + RFC 7644 Filter + PatchOp(active:false) -> SSF/RISC session-revoked SET -> immediate 401 denial!
+	spcResp, err := http.Get(mvcHTTPSrv.URL + "/scim/v2/ServiceProviderConfig")
+	if err != nil {
+		t.Fatalf("GET /scim/v2/ServiceProviderConfig: %v", err)
+	}
+	spcRaw, _ := io.ReadAll(spcResp.Body)
+	_ = spcResp.Body.Close()
+	if spcResp.StatusCode != http.StatusOK || !strings.Contains(string(spcRaw), `"patch":{"supported":true}`) {
+		t.Fatalf("unexpected ServiceProviderConfig: %d %s", spcResp.StatusCode, string(spcRaw))
+	}
+
+	// Provision a second spot FX dealer (marcus.chen) via POST /scim/v2/Users and add to a Spot Desk SCIM Group via POST /scim/v2/Groups.
+	marcusBody := `{
+		"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User", "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"],
+		"userName": "marcus.chen",
+		"displayName": "Marcus Chen",
+		"active": true,
+		"emails": [{"value": "marcus.chen@treasury.rawgo.local", "type": "work", "primary": true}],
+		"roles": [{"value": "spot_fx_dealer", "primary": true}],
+		"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {
+			"employeeNumber": "FX-0104",
+			"department": "G10-FX-Treasury",
+			"organization": "RawGo Global Bank N.A."
+		}
+	}`
+	createUserReq, _ := http.NewRequest(http.MethodPost, mvcHTTPSrv.URL+"/scim/v2/Users", strings.NewReader(marcusBody))
+	createUserReq.Header.Set("Content-Type", auth.SCIMMediaType)
+	createUserResp, err := http.DefaultClient.Do(createUserReq)
+	if err != nil {
+		t.Fatalf("POST /scim/v2/Users (marcus.chen): %v", err)
+	}
+	createUserRaw, _ := io.ReadAll(createUserResp.Body)
+	_ = createUserResp.Body.Close()
+	if createUserResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 Created from POST /scim/v2/Users, got %d (%s)", createUserResp.StatusCode, string(createUserRaw))
+	}
+	var marcusUser auth.SCIMUser
+	if err := json.Unmarshal(createUserRaw, &marcusUser); err != nil || marcusUser.ID == "" {
+		t.Fatalf("decode marcus SCIMUser: %v (%s)", err, string(createUserRaw))
+	}
+	marcusETag := createUserResp.Header.Get("ETag")
+
+	spotGrpBody := fmt.Sprintf(`{"schemas":[%q],"displayName":"G10-FX-Spot-Dealers","members":[{"value":%q,"display":"Marcus Chen"}]}`,
+		auth.SCIMSchemaGroup, marcusUser.ID)
+	createGrpReq, _ := http.NewRequest(http.MethodPost, mvcHTTPSrv.URL+"/scim/v2/Groups", strings.NewReader(spotGrpBody))
+	createGrpReq.Header.Set("Content-Type", auth.SCIMMediaType)
+	createGrpResp, err := http.DefaultClient.Do(createGrpReq)
+	if err != nil {
+		t.Fatalf("POST /scim/v2/Groups: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, createGrpResp.Body)
+	_ = createGrpResp.Body.Close()
+	if createGrpResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 Created from POST /scim/v2/Groups, got %d", createGrpResp.StatusCode)
+	}
+
+	// RFC 7644 §3.4.2.2 Filter AST query for active treasury dealers with complex valuePath + EnterpriseUser extension!
+	scimFilter := `active eq true and emails[type eq "work" and value ew "@treasury.rawgo.local"] and urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department eq "G10-FX-Treasury"`
+	filterResp, err := http.Get(mvcHTTPSrv.URL + "/scim/v2/Users?filter=" + url.QueryEscape(scimFilter) + "&sortBy=userName&sortOrder=ascending")
+	if err != nil {
+		t.Fatalf("GET /scim/v2/Users?filter=...: %v", err)
+	}
+	filterRaw, _ := io.ReadAll(filterResp.Body)
+	_ = filterResp.Body.Close()
+	var listOut auth.SCIMListResponse
+	if filterResp.StatusCode != http.StatusOK || json.Unmarshal(filterRaw, &listOut) != nil || listOut.TotalResults != 2 {
+		t.Fatalf("expected 2 active G10-FX-Treasury dealers from SCIM filter, got status=%d total=%d body=%s",
+			filterResp.StatusCode, listOut.TotalResults, string(filterRaw))
+	}
+
+	// Mint active OAuth Bearer tokens for both SCIM-provisioned dealers (elena.vance and marcus.chen) and verify 200 OK continuous access!
+	elenaToken, err := mvcTreasury.IssueDealerSessionToken(ctx, "elena.vance@treasury.rawgo.local")
+	if err != nil {
+		t.Fatalf("IssueDealerSessionToken(elena): %v", err)
+	}
+	marcusToken, err := mvcTreasury.IssueDealerSessionToken(ctx, "marcus.chen@treasury.rawgo.local")
+	if err != nil {
+		t.Fatalf("IssueDealerSessionToken(marcus): %v", err)
+	}
+
+	checkDealerSession := func(bearer string) (int, string, string) {
+		req, _ := http.NewRequest(http.MethodGet, mvcHTTPSrv.URL+"/api/treasury/dealer/session", nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		res, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			t.Fatalf("GET /api/treasury/dealer/session: %v", dErr)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		return res.StatusCode, res.Header.Get("WWW-Authenticate"), string(raw)
+	}
+
+	if code, _, body := checkDealerSession(elenaToken); code != http.StatusOK || !strings.Contains(body, `"subject":"elena.vance"`) {
+		t.Fatalf("expected 200 OK for active elena.vance session, got %d (%s)", code, body)
+	}
+	if code, _, body := checkDealerSession(marcusToken); code != http.StatusOK || !strings.Contains(body, `"subject":"marcus.chen"`) {
+		t.Fatalf("expected 200 OK for active marcus.chen session, got %d (%s)", code, body)
+	}
+
+	// Stale ETag on SCIM PatchOp MUST be rejected with 412 Precondition Failed.
+	patchDeactivate := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"active","value":false}]}`
+	staleReq, _ := http.NewRequest(http.MethodPatch, mvcHTTPSrv.URL+"/scim/v2/Users/"+mvcTreasury.ElenaSCIMUserID, strings.NewReader(patchDeactivate))
+	staleReq.Header.Set("Content-Type", auth.SCIMMediaType)
+	staleReq.Header.Set("If-Match", `W/"stale-etag"`)
+	staleResp, err := http.DefaultClient.Do(staleReq)
+	if err != nil {
+		t.Fatalf("stale PATCH /scim/v2/Users: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, staleResp.Body)
+	_ = staleResp.Body.Close()
+	if staleResp.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("expected 412 Precondition Failed on stale ETag, got %d", staleResp.StatusCode)
+	}
+
+	// Valid RFC 7644 SCIM PatchOp deactivating elena.vance -> automatically emits signed RFC 8417 session-revoked SET!
+	deactReq, _ := http.NewRequest(http.MethodPatch, mvcHTTPSrv.URL+"/scim/v2/Users/"+mvcTreasury.ElenaSCIMUserID, strings.NewReader(patchDeactivate))
+	deactReq.Header.Set("Content-Type", auth.SCIMMediaType)
+	deactReq.Header.Set("If-Match", mvcTreasury.ElenaSCIMETag)
+	deactResp, err := http.DefaultClient.Do(deactReq)
+	if err != nil {
+		t.Fatalf("PATCH /scim/v2/Users (elena active=false): %v", err)
+	}
+	deactRaw, _ := io.ReadAll(deactResp.Body)
+	_ = deactResp.Body.Close()
+	var patchedElena auth.SCIMUser
+	if deactResp.StatusCode != http.StatusOK || json.Unmarshal(deactRaw, &patchedElena) != nil || patchedElena.Active {
+		t.Fatalf("expected 200 OK with active=false from SCIM PatchOp, got %d (%s)", deactResp.StatusCode, string(deactRaw))
+	}
+
+	// Fetch SSF transmitter public JWK from /ssf/jwks.json and poll RFC 8936 /ssf/poll to cryptographically verify the emitted secevent+jwt!
+	jwksResp, err := http.Get(mvcHTTPSrv.URL + "/ssf/jwks.json")
+	if err != nil {
+		t.Fatalf("GET /ssf/jwks.json: %v", err)
+	}
+	jwksRaw, _ := io.ReadAll(jwksResp.Body)
+	_ = jwksResp.Body.Close()
+	var jwksDoc struct {
+		Keys []map[string]any `json:"keys"`
+	}
+	if jwksResp.StatusCode != http.StatusOK || json.Unmarshal(jwksRaw, &jwksDoc) != nil || len(jwksDoc.Keys) == 0 {
+		t.Fatalf("unexpected /ssf/jwks.json: %d %s", jwksResp.StatusCode, string(jwksRaw))
+	}
+
+	pollResp, err := http.Post(mvcHTTPSrv.URL+"/ssf/poll", "application/json", strings.NewReader(`{"returnImmediately":true}`))
+	if err != nil {
+		t.Fatalf("POST /ssf/poll: %v", err)
+	}
+	pollRaw, _ := io.ReadAll(pollResp.Body)
+	_ = pollResp.Body.Close()
+	var pollOut auth.SSFPollResponse
+	if pollResp.StatusCode != http.StatusOK || json.Unmarshal(pollRaw, &pollOut) != nil || len(pollOut.Sets) == 0 {
+		t.Fatalf("expected emitted SETs in /ssf/poll, got %d (%s)", pollResp.StatusCode, string(pollRaw))
+	}
+
+	var ackJTIs []string
+	foundElenaSessionRevoked := false
+	for jti, rawSET := range pollOut.Sets {
+		ackJTIs = append(ackJTIs, jti)
+		verifiedSET, vErr := auth.VerifySecurityEventToken(rawSET, auth.SETVerifyOptions{
+			VerificationKey:  jwksDoc.Keys[0],
+			ExpectedIssuer:   mvcHTTPSrv.URL,
+			ExpectedAudience: mvcHTTPSrv.URL,
+			AllowExpClaim:    false,
+		})
+		if vErr != nil {
+			t.Fatalf("VerifySecurityEventToken(%s) failed: %v", jti, vErr)
+		}
+		if revPayload, ok := verifiedSET.Events[auth.CAEPEventSessionRevoked]; ok {
+			if uName, _ := revPayload["userName"].(string); uName == "elena.vance" {
+				foundElenaSessionRevoked = true
+			}
+		}
+		if _, hasDisabled := verifiedSET.Events[auth.RISCEventAccountDisabled]; !hasDisabled {
+			t.Fatalf("expected RISC account-disabled alongside session-revoked in SET %+v", verifiedSET.Events)
+		}
+	}
+	if !foundElenaSessionRevoked {
+		t.Fatalf("expected session-revoked SET for elena.vance, got %+v", pollOut.Sets)
+	}
+
+	// Acknowledge polled SETs and verify queue drains cleanly.
+	ackBody, _ := json.Marshal(map[string]any{"ack": ackJTIs, "returnImmediately": true})
+	ackResp, err := http.Post(mvcHTTPSrv.URL+"/ssf/poll", "application/json", bytes.NewReader(ackBody))
+	if err != nil {
+		t.Fatalf("POST /ssf/poll (ack): %v", err)
+	}
+	ackRaw, _ := io.ReadAll(ackResp.Body)
+	_ = ackResp.Body.Close()
+	var ackOut auth.SSFPollResponse
+	if ackResp.StatusCode != http.StatusOK || json.Unmarshal(ackRaw, &ackOut) != nil || len(ackOut.Sets) != 0 {
+		t.Fatalf("expected 0 remaining SETs after ack, got %d (%s)", ackResp.StatusCode, string(ackRaw))
+	}
+
+	// Immediately after SCIM PatchOp(active:false), elena.vance's unexpired Bearer token MUST be denied with 401 Unauthorized,
+	// while marcus.chen's active Bearer token continues to succeed with 200 OK!
+	elenaCode, elenaWWWAuth, elenaBody := checkDealerSession(elenaToken)
+	if elenaCode != http.StatusUnauthorized || !strings.Contains(elenaWWWAuth, "caep_session_revoked") {
+		t.Fatalf("expected 401 Unauthorized (caep_session_revoked) for deactivated elena.vance, got code=%d www=%q body=%s",
+			elenaCode, elenaWWWAuth, elenaBody)
+	}
+	if mCode, _, mBody := checkDealerSession(marcusToken); mCode != http.StatusOK {
+		t.Fatalf("expected unaffected dealer marcus.chen to remain 200 OK, got %d (%s)", mCode, mBody)
+	}
+
+	// Deactivating marcus.chen via SCIM PatchOp immediately revokes his session as well!
+	deactMarcusReq, _ := http.NewRequest(http.MethodPatch, mvcHTTPSrv.URL+"/scim/v2/Users/"+marcusUser.ID, strings.NewReader(patchDeactivate))
+	deactMarcusReq.Header.Set("Content-Type", auth.SCIMMediaType)
+	deactMarcusReq.Header.Set("If-Match", marcusETag)
+	deactMarcusResp, err := http.DefaultClient.Do(deactMarcusReq)
+	if err != nil {
+		t.Fatalf("PATCH /scim/v2/Users (marcus active=false): %v", err)
+	}
+	_, _ = io.Copy(io.Discard, deactMarcusResp.Body)
+	_ = deactMarcusResp.Body.Close()
+	if deactMarcusResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from marcus SCIM PatchOp, got %d", deactMarcusResp.StatusCode)
+	}
+	if mCodeAfter, mWWWAfter, mBodyAfter := checkDealerSession(marcusToken); mCodeAfter != http.StatusUnauthorized || !strings.Contains(mWWWAfter, "caep_session_revoked") {
+		t.Fatalf("expected 401 Unauthorized (caep_session_revoked) for deactivated marcus.chen, got code=%d www=%q body=%s",
+			mCodeAfter, mWWWAfter, mBodyAfter)
 	}
 }

@@ -1174,6 +1174,29 @@ func NewLabServer(listenAddr string) (*LabServer, error) {
 		_ = json.NewEncoder(w).Encode(rep)
 	})
 
+	rt.Post("/api/lab/frontier-v160", func(w http.ResponseWriter, r *http.Request) {
+		var req FrontierV160Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ls.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ls.seq++
+			req.RunID = fmt.Sprintf("v160-api-%d", ls.seq)
+		}
+		ls.mu.Unlock()
+		rep, err := ExecuteFrontierV160Suite("standalone", ls.Ledger, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	})
+
 	rt.Get("/api/lab/observatory-snapshot", func(w http.ResponseWriter, _ *http.Request) {
 		snap, err := BuildObservatorySnapshot("standalone", ls.Ledger)
 		if err != nil {

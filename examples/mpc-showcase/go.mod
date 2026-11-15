@@ -1,6 +1,6 @@
 module github.com/ericsonweah/rawgo/examples/mpc-showcase
 
-go 1.24.0
+go 1.27
 
 require github.com/ericsonweah/rawgo/primitives/mpc v0.1.0
 

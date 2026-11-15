@@ -82,23 +82,11 @@ func (m *IAMManager) registerRoutesAndOperations() {
 	if m.app == nil || m.app.Router == nil {
 		return
 	}
-	rawSCIMHandler := m.Directory.Handler()
-	scimHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !m.app.requireSystemAdminIfConfigured(w, r, "iam.scim.manage") {
-			return
-		}
-		rawSCIMHandler.ServeHTTP(w, r)
-	})
-
-	// Mount RFC 7644 SCIM 2.0 endpoints
-	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete} {
-		m.app.Router.Handle(method, "/scim/v2/ServiceProviderConfig", scimHandler)
-		m.app.Router.Handle(method, "/scim/v2/Users", scimHandler)
-		m.app.Router.Handle(method, "/scim/v2/Users/:id", scimHandler)
-		m.app.Router.Handle(method, "/scim/v2/Groups", scimHandler)
-		m.app.Router.Handle(method, "/scim/v2/Groups/:id", scimHandler)
-		m.app.Router.Handle(method, "/scim/v2/Bulk", scimHandler)
-	}
+	// Note: RFC 7643 / RFC 7644 `/scim/v2/*` (`Users`, `Groups`, `Bulk`, `ServiceProviderConfig`,
+	// `Schemas`, `ResourceTypes`) is authoritatively mounted via `app.SCIM` (`*auth.SCIMServer`)
+	// in `configureIncrement11AndWave6Integration`, which enforces weak SHA-256 ETags (`412`),
+	// emits OpenID SSF/RISC Security Event Tokens into `app.SSF`, and synchronizes user lifecycle
+	// mutations into `m.Directory` (evaluating `AddRoleMappingRule` + JIT provisioning into `app.Auth`).
 
 	// Mount SAML 2.0 Assertion Consumer Service (ACS) with JIT provisioning into App.Auth
 	m.app.Router.Post("/api/iam/saml/acs", func(w http.ResponseWriter, r *http.Request) {
