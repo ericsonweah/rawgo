@@ -75,6 +75,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "copula", ModulePath: "github.com/ericsonweah/rawgo/primitives/copula", Version: "v0.2.0"},
 		{Name: "ot", ModulePath: "github.com/ericsonweah/rawgo/primitives/ot", Version: "v0.2.0"},
 		{Name: "sinkhorn", ModulePath: "github.com/ericsonweah/rawgo/primitives/sinkhorn", Version: "v0.2.0"},
+		{Name: "tda", ModulePath: "github.com/ericsonweah/rawgo/primitives/tda", Version: "v0.2.0"},
 		{Name: "pdf", ModulePath: "github.com/ericsonweah/rawgo/primitives/pdf", Version: "v0.1.0"},
 		{Name: "i18n", ModulePath: "github.com/ericsonweah/rawgo/primitives/i18n", Version: "v0.1.0"},
 		{Name: "feature", ModulePath: "github.com/ericsonweah/rawgo/primitives/feature", Version: "v0.1.0"},
@@ -305,6 +306,20 @@ func (p *Pack) Attach(app *core.App) error {
 			return
 		}
 		res, qErr := EvaluateRegimeWassersteinBarycenterMarginHold(p.Ledger, req)
+		if qErr != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": qErr.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	}))
+
+	app.Router.Handle(http.MethodPost, "/_packs/commerce/quant/topological-regime-hold", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req TopologicalRegimeMarginRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		res, qErr := EvaluateTopologicalCrashRegimeMarginHold(p.Ledger, req)
 		if qErr != nil {
 			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": qErr.Error()})
 			return

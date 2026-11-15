@@ -67,6 +67,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "ode", ModulePath: "github.com/ericsonweah/rawgo/primitives/ode", Version: "v0.1.0"},
 		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.2.0"},
 		{Name: "infogeo", ModulePath: "github.com/ericsonweah/rawgo/primitives/infogeo", Version: "v0.2.0"},
+		{Name: "eikonal", ModulePath: "github.com/ericsonweah/rawgo/primitives/eikonal", Version: "v0.2.0"},
 		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.8.0"},
 	}
 }
@@ -617,6 +618,36 @@ func (p *Pack) Attach(app *core.App) error {
 	})
 	app.Router.Post("/_packs/scicomp/infogeo", infoGeoHandler)
 	app.Router.Post("/api/scicomp/infogeo", infoGeoHandler)
+
+	app.RegisterOperation("scicomp.eikonal.hjb_isaacs", func(ctx context.Context, _ *core.App, input map[string]any) (any, error) {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		var req HJBIsaacsDiagnosticsRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		return p.RunViscosityHJBAndIsaacsDiagnostics(ctx, req)
+	})
+
+	hjbHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req HJBIsaacsDiagnosticsRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		res, err := p.RunViscosityHJBAndIsaacsDiagnostics(r.Context(), req)
+		if err != nil {
+			writePackCPUError(w, err)
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, res)
+	})
+	app.Router.Post("/_packs/scicomp/hjb-isaacs", hjbHandler)
+	app.Router.Post("/api/scicomp/hjb-isaacs", hjbHandler)
 
 	return nil
 }

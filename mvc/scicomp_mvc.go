@@ -20,12 +20,13 @@ import (
 // Pure-Go Hoffman-Gelman NUTS/HMC Bayesian Calibration, Benettin QR Symplectic Lyapunov Chaos
 // Diagnostics, and Riemannian Information Geometry under App.CPUBudget admission control in RawGo MVC.
 type SciCompManager struct {
-	app         *App
-	pack        *scicomppack.Pack
-	nutsRuns    atomic.Uint64
-	adjointRun  atomic.Uint64
-	lyapRuns    atomic.Uint64
-	infoGeoRuns atomic.Uint64
+	app           *App
+	pack          *scicomppack.Pack
+	nutsRuns      atomic.Uint64
+	adjointRun    atomic.Uint64
+	lyapRuns      atomic.Uint64
+	infoGeoRuns   atomic.Uint64
+	hjbIsaacsRuns atomic.Uint64
 }
 
 func (m *SciCompManager) RunBayesianLinearNUTS(ctx context.Context, req scicomppack.BayesianLinearNUTSRequest) (*sim.MCMCResult, error) {
@@ -60,6 +61,14 @@ func (m *SciCompManager) RunInformationGeometryDiagnostics(ctx context.Context, 
 	res, err := m.pack.RunInformationGeometryDiagnostics(ctx, req)
 	if err == nil {
 		m.infoGeoRuns.Add(1)
+	}
+	return res, err
+}
+
+func (m *SciCompManager) RunViscosityHJBAndIsaacsDiagnostics(ctx context.Context, req scicomppack.HJBIsaacsDiagnosticsRequest) (*scicomppack.HJBIsaacsDiagnosticsResult, error) {
+	res, err := m.pack.RunViscosityHJBAndIsaacsDiagnostics(ctx, req)
+	if err == nil {
+		m.hjbIsaacsRuns.Add(1)
 	}
 	return res, err
 }
@@ -157,7 +166,24 @@ func (a *App) configureSciCompIntegration() error {
 		_ = json.NewEncoder(w).Encode(res)
 	}))
 
-	a.Router.Get("/_rawgo/scicomp/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	a.Router.Post("/api/scicomp/hjb-isaacs", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req scicomppack.HJBIsaacsDiagnosticsRequest
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		res, err := mgr.RunViscosityHJBAndIsaacsDiagnostics(r.Context(), req)
+		if err != nil {
+			writeMVCSciCompErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
+	a.Router.Get("/_rawgo/scicomp/status", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _, hess, hdErr := tensor.HyperDualHessian(func(v []tensor.HyperDual) tensor.HyperDual {
 			return v[0].Exp().Mul(v[1].Cos())
 		}, []float64{0.5, 0.3})
@@ -170,16 +196,19 @@ func (a *App) configureSciCompIntegration() error {
 			[]float64{0.20, 0.35, 0.45},
 			[]float64{1.0, 2.0, 4.0},
 		)
+		hjbCheck, hjbErr := p.RunViscosityHJBAndIsaacsDiagnostics(r.Context(), scicomppack.HJBIsaacsDiagnosticsRequest{GridSize: 13, ControlAngles: 16})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"subsystem":                  "differentiable_scicomp_pontryagin_nuts_symplectic_infogeo",
-			"nuts_runs":                  mgr.nutsRuns.Load(),
-			"adjoint_runs":               mgr.adjointRun.Load(),
-			"lyapunov_runs":              mgr.lyapRuns.Load(),
-			"infogeo_runs":               mgr.infoGeoRuns.Load(),
-			"hyperdual_hessian_self_ok":  hdErr == nil && len(hess) == 2,
-			"variational_symplectic_ok":  vErr == nil && vRes.SymplecticityVerified && vRes.LiouvilleVerified,
+			"subsystem":                   "differentiable_scicomp_pontryagin_nuts_symplectic_infogeo_hjb",
+			"nuts_runs":                   mgr.nutsRuns.Load(),
+			"adjoint_runs":                mgr.adjointRun.Load(),
+			"lyapunov_runs":               mgr.lyapRuns.Load(),
+			"infogeo_runs":                mgr.infoGeoRuns.Load(),
+			"hjb_isaacs_runs":             mgr.hjbIsaacsRuns.Load(),
+			"hyperdual_hessian_self_ok":   hdErr == nil && len(hess) == 2,
+			"variational_symplectic_ok":   vErr == nil && vRes.SymplecticityVerified && vRes.LiouvilleVerified,
 			"infogeo_pythagorean_self_ok": pErr == nil && pyth.PythagoreanTheoremHolds,
+			"hjb_isaacs_saddle_self_ok":   hjbErr == nil && hjbCheck.AllCertified,
 		})
 	}))
 	return nil

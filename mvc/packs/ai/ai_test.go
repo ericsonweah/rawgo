@@ -208,8 +208,18 @@ func TestProofGuardedMCPAndCEGARToolRepairLoop(t *testing.T) {
 	if err := pk.Attach(cApp); err != nil {
 		t.Fatalf("pk.Attach(cApp): %v", err)
 	}
-	if len(pk.Primitives()) != 9 {
-		t.Fatalf("expected 9 primitives in ai pack, got %d", len(pk.Primitives()))
+	if len(pk.Primitives()) != 10 {
+		t.Fatalf("expected 10 primitives in ai pack, got %d", len(pk.Primitives()))
+	}
+}
+
+func TestVerifyCubicalAndCategoricalPipeline(t *testing.T) {
+	rep, err := VerifyCubicalAndCategoricalPipeline(CubicalCategoricalRequest{WireLabel: "Qubit", TestInputNat: 7})
+	if err != nil {
+		t.Fatalf("VerifyCubicalAndCategoricalPipeline: %v", err)
+	}
+	if !rep.AllVerified || !rep.ProofCertificate.Verified || !rep.ProofCertificate.SignaturePreserved || rep.OptimizedDiagramCost >= rep.OriginalDiagramCost {
+		t.Fatalf("expected all cubical + categorical pipeline invariants verified, got %+v", rep)
 	}
 }
 

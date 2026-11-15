@@ -243,6 +243,29 @@ func NewMVCLabServer(listenAddr, dataDir string) (*MVCLabServer, error) {
 		_ = json.NewEncoder(w).Encode(rep)
 	}))
 
+	app.Router.Post("/api/lab/frontier-v110", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req standalone.FrontierV110Request
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		ms.mu.Lock()
+		if strings.TrimSpace(req.RunID) == "" {
+			ms.seq++
+			req.RunID = fmt.Sprintf("mvc-v110-%d", ms.seq)
+		}
+		ms.mu.Unlock()
+		rep, err := standalone.ExecuteFrontierV110Suite("mvc", app.Ledger.Engine, req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rep)
+	}))
+
 	if err := srv.SetHTTPHandler(app); err != nil {
 		return nil, err
 	}
@@ -347,6 +370,18 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return errors.New("standalone <-> mvc v1.0.0 frontier parity diverged")
 	}
 
+	v110Stand, err := standalone.ExecuteFrontierV110Suite("standalone", standSrv.Ledger, standalone.FrontierV110Request{RunID: "demo-v110"})
+	if err != nil {
+		return err
+	}
+	v110MVC, err := standalone.ExecuteFrontierV110Suite("mvc", mvcSrv.App.Ledger.Engine, standalone.FrontierV110Request{RunID: "demo-v110"})
+	if err != nil {
+		return err
+	}
+	if v110Stand.TDATopologicalHoldMinor != v110MVC.TDATopologicalHoldMinor || v110Stand.CategoricalNormalizedExpr != v110MVC.CategoricalNormalizedExpr {
+		return errors.New("standalone <-> mvc v1.1.0 frontier parity diverged")
+	}
+
 	fmt.Fprintf(out, "Epistemic & Regulated Quantitative Lab Demo: PASS\n")
 	fmt.Fprintf(out, "  Pillar 1 (AGM-8 / Rung-3 / CEGAR) : AGM=%t | Rung3=%.0f bps | CEGARBlock=%t\n",
 		standRep.AGM8PostulatesVerified, standRep.Rung3CounterfactualLossBps, standRep.CEGARViolatingBlocked)
@@ -358,6 +393,9 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		standRep.PontryaginCheckpoints, standRep.NUTSSplitRHatMax, standRep.HenonHeilesMaxLyapunov)
 	fmt.Fprintf(out, "  Frontier v1.0.0 (MLTT/OT/BFT/PDR) : MLTT=%s | BaryHold=%d minor | HotStuff=%d states | Culprits=%v\n",
 		v100Stand.MLTTSigmaProofNormalized, v100Stand.BarycenterMarginHoldMinor, v100Stand.HotStuffReachableStates, v100Stand.AccountableForkCulprits)
+	fmt.Fprintf(out, "  Frontier v1.1.0 (Cubical/TDA/HJI) : FunExt=%d | SMC=%s (%d steps) | TDA-H2=%d Hold=%d | H_inf gamma*=%.4f\n",
+		v110Stand.CubicalFunExtEvalNat, v110Stand.CategoricalNormalizedExpr, v110Stand.CategoricalProofSteps,
+		v110Stand.TDAOctahedronH2Betti2, v110Stand.TDATopologicalHoldMinor, v110Stand.HInfinityBoundedRealGammaStar)
 	fmt.Fprintf(out, "  Standalone <-> MVC Exact Parity   : BIT-EXACT VERIFIED\n")
 	return nil
 }

@@ -3,14 +3,17 @@ module github.com/ericsonweah/rawgo/examples/epistemic-quant-lab
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/mvc v1.0.0
+	github.com/ericsonweah/rawgo/mvc v1.1.0
 	github.com/ericsonweah/rawgo/primitives/belief v0.2.0
 	github.com/ericsonweah/rawgo/primitives/bft v0.2.0
 	github.com/ericsonweah/rawgo/primitives/causal v0.2.0
 	github.com/ericsonweah/rawgo/primitives/config v0.1.0
+	github.com/ericsonweah/rawgo/primitives/control v0.2.0
 	github.com/ericsonweah/rawgo/primitives/copula v0.2.0
+	github.com/ericsonweah/rawgo/primitives/egraph v0.2.0
+	github.com/ericsonweah/rawgo/primitives/eikonal v0.2.0
 	github.com/ericsonweah/rawgo/primitives/evt v0.2.0
-	github.com/ericsonweah/rawgo/primitives/gentzen v0.2.0
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.3.0
 	github.com/ericsonweah/rawgo/primitives/infogeo v0.2.0
 	github.com/ericsonweah/rawgo/primitives/kripke v0.2.0
 	github.com/ericsonweah/rawgo/primitives/lattice v0.2.0
@@ -27,6 +30,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/sinkhorn v0.2.0
 	github.com/ericsonweah/rawgo/primitives/smt v0.2.0
 	github.com/ericsonweah/rawgo/primitives/symplectic v0.2.0
+	github.com/ericsonweah/rawgo/primitives/tda v0.2.0
 	github.com/ericsonweah/rawgo/primitives/tensor v0.3.0
 	github.com/ericsonweah/rawgo/primitives/unified v0.8.0
 	github.com/ericsonweah/rawgo/primitives/workflow v0.2.0
@@ -82,7 +86,6 @@ require (
 	github.com/ericsonweah/rawgo/primitives/compliance v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/concurrency v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/console v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/control v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/crdt v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/crypto v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/csa v0.1.0 // indirect
@@ -104,8 +107,6 @@ require (
 	github.com/ericsonweah/rawgo/primitives/dsp v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/earley v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/editor v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/egraph v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/eikonal v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/entropy v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/erasure v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ergodic v0.1.0 // indirect
@@ -274,7 +275,6 @@ require (
 	github.com/ericsonweah/rawgo/primitives/sylvester v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/tarjan v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/tcp v0.3.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/tda v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/test v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/timedauto v0.1.0 // indirect

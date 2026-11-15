@@ -299,6 +299,42 @@ func TestStandaloneAndMVCFullParityOverUnifiedPort(t *testing.T) {
 	if !reflect.DeepEqual(svRep, mvRep) {
 		t.Fatalf("standalone <-> MVC v1.0.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", svRep, mvRep)
 	}
+
+	// 4. Execute v1.1.0 Frontier Wave II Suite (CCHM Cubical + SMC/Frobenius + TDA H2/Bottleneck + Viscosity HJB/Isaacs/H_inf)
+	//    on BOTH standalone and MVC and assert bit-exact parity!
+	v110Payload := standalone.FrontierV110Request{
+		RunID:                  "v110-parity-888",
+		Currency:               "USD",
+		FunExtTestNat:          11,
+		PortfolioNotionalMinor: 3_500_000,
+	}
+	s110Resp, s110Body := postJSON(t, standURL, "/api/lab/frontier-v110", v110Payload)
+	m110Resp, m110Body := postJSON(t, mvcURL, "/api/lab/frontier-v110", v110Payload)
+	if s110Resp.StatusCode != http.StatusOK || m110Resp.StatusCode != http.StatusOK {
+		t.Fatalf("frontier-v110 HTTP failed: standalone=%d (%s) mvc=%d (%s)",
+			s110Resp.StatusCode, string(s110Body), m110Resp.StatusCode, string(m110Body))
+	}
+	var s110Rep, m110Rep standalone.FrontierV110Report
+	if err := json.Unmarshal(s110Body, &s110Rep); err != nil {
+		t.Fatalf("unmarshal standalone v110: %v", err)
+	}
+	if err := json.Unmarshal(m110Body, &m110Rep); err != nil {
+		t.Fatalf("unmarshal mvc v110: %v", err)
+	}
+	if !s110Rep.CubicalDeMorganNonBooleanOK || !s110Rep.CubicalFunExtCanonicOK || s110Rep.CubicalFunExtEvalNat != 11 ||
+		!s110Rep.CubicalStrictSymInvolutiveOK || !s110Rep.CubicalSingletonContractibleOK || !s110Rep.CubicalKanCompPathBoundariesOK ||
+		!s110Rep.CategoricalProofVerifiedOK || !s110Rep.CategoricalBoundaryPreservedOK || s110Rep.CategoricalProofSteps == 0 ||
+		s110Rep.TDAOctahedronH2Betti2 != 1 || !s110Rep.TDAEulerPoincareVerifiedOK || !s110Rep.TDAStabilityBoundVerifiedOK ||
+		!s110Rep.TDALedgerConservedOK || s110Rep.TDATopologicalHoldMinor <= 0 ||
+		!s110Rep.ViscosityHJBRolloutReachedOK || !s110Rep.IsaacsSaddleConditionVerifiedOK || !s110Rep.IsaacsRobustDominatesNominalOK ||
+		!s110Rep.HInfinityGAREResidualVerifiedOK || !s110Rep.HInfinitySaddleInequalityOK || !(s110Rep.HInfinityBoundedRealGammaStar > 0.4) {
+		t.Fatalf("v1.1.0 frontier check failed: %+v", s110Rep)
+	}
+	s110Rep.Mode = ""
+	m110Rep.Mode = ""
+	if !reflect.DeepEqual(s110Rep, m110Rep) {
+		t.Fatalf("standalone <-> MVC v1.1.0 frontier parity mismatch:\nstandalone=%+v\nmvc=%+v", s110Rep, m110Rep)
+	}
 }
 
 func TestModularCorePlusPartVIPacksComposition(t *testing.T) {

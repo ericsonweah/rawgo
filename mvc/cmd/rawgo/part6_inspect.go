@@ -12,6 +12,7 @@ import (
 	aipack "github.com/ericsonweah/rawgo/mvc/packs/ai"
 	commercepack "github.com/ericsonweah/rawgo/mvc/packs/commerce"
 	opspack "github.com/ericsonweah/rawgo/mvc/packs/ops"
+	scicomppack "github.com/ericsonweah/rawgo/mvc/packs/scicomp"
 	"github.com/ericsonweah/rawgo/primitives/belief"
 	"github.com/ericsonweah/rawgo/primitives/bft"
 	"github.com/ericsonweah/rawgo/primitives/causal"
@@ -21,6 +22,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/infogeo"
 	"github.com/ericsonweah/rawgo/primitives/kripke"
 	"github.com/ericsonweah/rawgo/primitives/lattice"
+	"github.com/ericsonweah/rawgo/primitives/ledger"
 	"github.com/ericsonweah/rawgo/primitives/mehrotra"
 	"github.com/ericsonweah/rawgo/primitives/mtl"
 	"github.com/ericsonweah/rawgo/primitives/ot"
@@ -636,6 +638,94 @@ func cmdProofInspect(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(stdout, "proof-inspect self-test: PASS (MLTT/Heyting/Galois=verified, ExactOT/UnbalancedSinkhorn=zero-gap, AmariPythagorean=%.2e, HotStuff+PDR=%d states, AccountableCulprits=%v)\n",
 			pyth.PythagoreanResidual, consRep.HotStuffModelCheck.ReachableStatesExplored, forkEv.CulpritValidators)
+	}
+	return 0
+}
+
+func cmdHomotopyInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("homotopy-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	selfTest := fs.Bool("self-test", false, "Run v1.1.0 CCHM Cubical Homotopy + Categorical String Diagrams + TDA H2/Bottleneck/Landscapes + Viscosity HJB/Isaacs + H_infinity Differential Game self-test")
+	jsonOut := fs.Bool("json", false, "Emit structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*selfTest {
+		fmt.Fprintln(stderr, "homotopy-inspect: pass --self-test [--json]")
+		return 2
+	}
+
+	// Track A + B: CCHM Cubical Homotopy + Categorical SMC / Compact-Closed / Frobenius String Diagrams
+	ccRep, err := aipack.VerifyCubicalAndCategoricalPipeline(aipack.CubicalCategoricalRequest{WireLabel: "HomotopyWire"})
+	if err != nil || !ccRep.AllVerified {
+		fmt.Fprintf(stderr, "homotopy-inspect failed cubical/categorical pipeline: err=%v rep=%+v\n", err, ccRep)
+		return 1
+	}
+
+	// Track C: Higher-Dimensional TDA H2 + Exact Bottleneck/Hungarian W2 + Persistence Landscapes -> Exact Ledger Hold
+	led := ledger.NewEngine()
+	if _, err := led.Mint("mint-homotopy", "acct_homotopy_cash", 10_000_000); err != nil {
+		fmt.Fprintf(stderr, "homotopy-inspect failed ledger mint: %v\n", err)
+		return 1
+	}
+	topoRep, err := commercepack.EvaluateTopologicalCrashRegimeMarginHold(led, commercepack.TopologicalRegimeMarginRequest{
+		TxID:                   "homotopy-topo-hold",
+		IdempotencyKey:         "homotopy-topo-hold",
+		Currency:               "USD",
+		SourceAccountID:        "acct_homotopy_cash",
+		PortfolioNotionalMinor: 2_500_000,
+	})
+	if err != nil || !topoRep.EulerPoincareVerified || !topoRep.StabilityTheoremVerified || topoRep.OctahedronH2VoidBetti2 != 1 {
+		fmt.Fprintf(stderr, "homotopy-inspect failed TDA H2/Bottleneck check: err=%v rep=%+v\n", err, topoRep)
+		return 1
+	}
+
+	// Track D1: Viscosity HJB Optimal Control & 2-Player Zero-Sum Isaacs Reach-Avoid PDEs
+	sp := scicomppack.New()
+	hjbRep, err := sp.RunViscosityHJBAndIsaacsDiagnostics(context.Background(), scicomppack.HJBIsaacsDiagnosticsRequest{
+		GridSize:      19,
+		ControlAngles: 24,
+	})
+	if err != nil || !hjbRep.AllCertified {
+		fmt.Fprintf(stderr, "homotopy-inspect failed Viscosity HJB / Isaacs PDE check: err=%v rep=%+v\n", err, hjbRep)
+		return 1
+	}
+
+	// Track D2: Continuous-Time H_infinity / Zero-Sum Differential Game GARE & Bounded Real gamma* Bisection
+	hinfRep, err := opspack.VerifyHInfinityDifferentialGameController(opspack.HInfinityGameControlRequest{})
+	if err != nil || !hinfRep.AllCertified {
+		fmt.Fprintf(stderr, "homotopy-inspect failed H_infinity differential game check: err=%v rep=%+v\n", err, hinfRep)
+		return 1
+	}
+
+	report := map[string]any{
+		"status":                              "ok",
+		"cubical_de_morgan_non_boolean_ok":    ccRep.CubicalHomotopy.DeMorganNonBooleanVerified,
+		"cubical_funext_sym_kan_verified":     ccRep.AllVerified,
+		"categorical_diagram_proof_steps":     len(ccRep.ProofCertificate.Steps),
+		"categorical_boundary_preserved":      ccRep.ProofCertificate.SignaturePreserved && ccRep.ProofCertificate.Verified,
+		"tda_octahedron_h2_betti2":            topoRep.OctahedronH2VoidBetti2,
+		"tda_bottleneck_distance_h1":          topoRep.BottleneckDistanceH1,
+		"tda_wasserstein2_distance_h1":        topoRep.Wasserstein2DistanceH1,
+		"tda_euler_poincare_and_stability_ok": topoRep.EulerPoincareVerified && topoRep.StabilityTheoremVerified,
+		"tda_regime_margin_hold_minor":        topoRep.RequiredMarginMinor,
+		"viscosity_hjb_upwind_residual":       hjbRep.ViscosityHJB.MaxUpwindResidual,
+		"isaacs_saddle_condition_verified":    hjbRep.IsaacsGame.IsaacsConditionVerified,
+		"hinf_differential_game_saddle_ok":    hinfRep.NominalGammaGame.SaddlePointInequalityVerified,
+		"hinf_bounded_real_gamma_star":        hinfRep.OptimalGammaBisect.GammaStar,
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		fmt.Fprintf(stdout, "homotopy-inspect self-test: PASS (CCHM-Cubical=verified, SMC-Frobenius=%d steps, TDA-H2=1 dB=%.4f Hold=%d, IsaacsSaddle=%.2e, H_inf gamma*=%.4f)\n",
+			len(ccRep.ProofCertificate.Steps),
+			topoRep.BottleneckDistanceH1,
+			topoRep.RequiredMarginMinor,
+			hjbRep.IsaacsGame.MaxIsaacsSaddleGap,
+			hinfRep.OptimalGammaBisect.GammaStar,
+		)
 	}
 	return 0
 }

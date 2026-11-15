@@ -241,3 +241,82 @@ func TestPart6FrontierV100MVCEndToEnd(t *testing.T) {
 		t.Fatalf("VerifyDistributedConsensusInvariants failed: err=%v rep=%+v", err, consRep)
 	}
 }
+
+func TestPart6FrontierV110MVCEndToEnd(t *testing.T) {
+	cfg := config.New()
+	cfg.Set("APP_NAME", "RawGoPart6FrontierV110Test")
+	cfg.Set("APP_SECRET", "rawgo-part6-frontier-v110-secret-32b!")
+
+	app, err := mvc.New(mvc.Options{
+		Config:  cfg,
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	// 1. Verify v1.1.0 status self-tests on all three root MVC frontier endpoints
+	for _, tc := range []struct {
+		path string
+		key  string
+	}{
+		{"/_rawgo/epistemic-ai/status", "cubical_categorical_self_test_ok"},
+		{"/_rawgo/quant-risk/status", "topological_h2_bottleneck_self_test_ok"},
+		{"/_rawgo/scicomp/status", "hjb_isaacs_saddle_self_ok"},
+	} {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d (%s)", tc.path, rec.Code, rec.Body.String())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.path, err)
+		}
+		if m[tc.key] != true {
+			t.Fatalf("%s expected %s=true, got %+v", tc.path, tc.key, m)
+		}
+	}
+
+	// 2. Track A + B: CCHM Cubical Homotopy + Categorical SMC/Compact-Closed/Frobenius pipeline
+	ccRep, err := app.EpistemicAI.VerifyCubicalAndCategoricalPipeline(aipack.CubicalCategoricalRequest{WireLabel: "WireQ"})
+	if err != nil || !ccRep.AllVerified {
+		t.Fatalf("VerifyCubicalAndCategoricalPipeline failed: err=%v rep=%+v", err, ccRep)
+	}
+
+	// 3. Track C: Topological Data Analysis (H2 void + Bottleneck + Hungarian W2 + Landscapes) -> exact int64 Ledger Hold
+	if _, err := app.Ledger.Engine.Mint("mint-v110-cash", "acct_v110_cash", 8_000_000); err != nil {
+		t.Fatalf("Mint cash: %v", err)
+	}
+	topoHold, err := app.QuantRisk.EvaluateTopologicalRegimeHold(commercepack.TopologicalRegimeMarginRequest{
+		TxID:                   "v110-topo-hold-1",
+		IdempotencyKey:         "v110-topo-hold-1",
+		Currency:               "USD",
+		SourceAccountID:        "acct_v110_cash",
+		PortfolioNotionalMinor: 3_000_000,
+	})
+	if err != nil || !topoHold.EulerPoincareVerified || !topoHold.StabilityTheoremVerified || topoHold.OctahedronH2VoidBetti2 != 1 ||
+		topoHold.RequiredMarginMinor <= 0 || topoHold.PostHoldSourceBalance+topoHold.PostHoldMarginBalance != 8_000_000 {
+		t.Fatalf("EvaluateTopologicalRegimeHold failed: err=%v hold=%+v", err, topoHold)
+	}
+
+	// 4. Track D1: Viscosity HJB optimal control & 2-player zero-sum Isaacs reach-avoid PDEs
+	hjbRes, err := app.SciComp.RunViscosityHJBAndIsaacsDiagnostics(ctx, scicomppack.HJBIsaacsDiagnosticsRequest{
+		GridSize:      19,
+		ControlAngles: 24,
+	})
+	if err != nil || !hjbRes.AllCertified {
+		t.Fatalf("RunViscosityHJBAndIsaacsDiagnostics failed: err=%v res=%+v", err, hjbRes)
+	}
+
+	// 5. Track D2: Continuous-time H_infinity / Zero-Sum Differential Game GARE & Bounded Real gamma* bisection
+	hinfRep, err := opspack.VerifyHInfinityDifferentialGameController(opspack.HInfinityGameControlRequest{})
+	if err != nil || !hinfRep.AllCertified {
+		t.Fatalf("VerifyHInfinityDifferentialGameController failed: err=%v rep=%+v", err, hinfRep)
+	}
+}

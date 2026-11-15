@@ -61,7 +61,11 @@ RawGo/
 │   ├── deploy/           # v0.2.0: 9 rawx.profile/v1 ecosystems, Ed25519 artifacts, symlink cutover/rollback & OCI/Firecracker specs
 │   ├── vault/            # v0.2.0: Durable AES-256-GCM / HKDF-SHA256 KMS, Shamir quorum, scoped tokens & RAM zeroization
 │   ├── live/             # Heliosphere v1.2 server-driven Live Components, Sankey/Contour/Sparkline SVG & WCAG 2.2 AA UI
-│   ├── gentzen/          # v0.2.0: Martin-Lof Dependent Type Theory (MLTT) bidirectional kernel, NbE beta-eta, Pi/Sigma/Id (J)/U0:U1:U2
+│   ├── gentzen/          # v0.3.0: Martin-Lof MLTT + CCHM De Morgan Cubical Type Theory (PathP/Path, computational funext, strict sym^2=id, singleton i/\j & Kan compPath)
+│   ├── egraph/           # v0.2.0: Equality saturation + Typed SMC, Compact-Closed (Zorro Yank/Snake) & Special Commutative Frobenius string diagrams with verified proofs
+│   ├── tda/              # v0.2.0: Vietoris-Rips H_0..H_2 3-simplex homology, exact Hopcroft-Karp Bottleneck d_B, Hungarian W_p & Bubenik Persistence Landscapes
+│   ├── eikonal/          # v0.2.0: Fast-sweeping Eikonal + Crandall-Lions viscosity 2D Hamilton-Jacobi-Bellman (HJB) & zero-sum Hamilton-Jacobi-Isaacs (HJI) Reach-Avoid PDEs
+│   ├── control/          # v0.2.0: LQR/MPC/CBF + continuous-time H_inf / zero-sum differential game GARE synthesis, Bounded Real Lemma gamma* & minimax RK4 saddle verification
 │   ├── lattice/          # v0.2.0: Complete Heyting Algebras (Kripke open-set non-LEM & Glivenko), Knaster-Tarski LFP/GFP & Galois (alpha,gamma)
 │   ├── ot/               # v0.2.0: Exact 1D W_p & McCann geodesics, exact Network-Simplex Kantorovich OT (0 gap) & Sliced Wasserstein (SWD)
 │   ├── sinkhorn/         # v0.2.0: Chizat-Peyre KL-Unbalanced OT, Feydy Debiased Sinkhorn Divergence & pure log-domain W_2 barycenters
@@ -70,9 +74,9 @@ RawGo/
 │   ├── bft/              # v0.2.0: Quorum-Intersection prover, exhaustive HotStuff LockedQC safety model checker & Accountable fork forensics
 │   └── ...               # All 300 standalone full-stack, systems, networking, security, data & scientific primitives
 ├── frontend/             # @rawgo/frontend v1.7.0 (zero-dependency ESM subsystems) & @rawgo/reactive v2.2.0 (0 npm deps)
-├── mvc/                  # Integrated 300-primitive MVC (v1.0.0), lean 20-primitive mvc/core, 7 mvc/packs/* & CLI (mvc/cmd/rawgo)
+├── mvc/                  # Integrated 300-primitive MVC (v1.1.0), lean 20-primitive mvc/core, 7 mvc/packs/* & CLI (mvc/cmd/rawgo)
 └── examples/             # 471 standalone showcases & full-stack reference applications
-    ├── epistemic-quant-lab/ # Dual-mode Part VI + v1.0.0 flagship (standalone 0-MVC + MVC over unified TCP/UDP/HTTP: MLTT/Heyting, AGM-8, Rung-3 SCM, CEGAR Farkas/KD, Heston COS, Wasserstein DRO/Barycenters -> int64 ledger, InfoGeo, Girard ILL MPST sagas, HotStuff/PDR & NUTS/Lyapunov)
+    ├── epistemic-quant-lab/ # Dual-mode Part VI + v1.0.0 + v1.1.0 flagship (standalone 0-MVC + MVC over unified TCP/UDP/HTTP: CCHM Cubical/MLTT, SMC/Frobenius e-graphs, AGM-8/Rung-3/CEGAR, TDA H_2/Bottleneck & Wasserstein DRO/Barycenters -> int64 ledger, HJB/Isaacs PDEs, H_inf GARE, Girard ILL MPST, HotStuff/PDR & NUTS/Lyapunov)
     ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury (FAPI 2.0 JAR/RAR/DPoP/SD-JWT, camt.053/054, colr.003/004, BCBS 248 & SQLite v0.9.0)
     ├── observe-showcase/ # Standalone observe v0.2.0 HTTP service (/livez, /readyz, SetDraining, bounded metrics, P50/P95/P99 & redacting ring)
     ├── raft-showcase/    # Standalone 3-node durable Raft cluster over real "RFT1" TCP sockets with HMAC-SHA256, WAL crash recovery & fencing locks
@@ -143,7 +147,8 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo scicomp-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo saga-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo proof-inspect --self-test
-cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.0.0 --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo homotopy-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.1.0 --self-test
 ```
 
 ### 2. Supplemental Verification (`-race` Requires Host CGo; Frontend JS Runtime Tests Use `node`)

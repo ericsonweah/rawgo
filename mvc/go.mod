@@ -56,7 +56,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/concurrency v0.1.0
 	github.com/ericsonweah/rawgo/primitives/config v0.1.0
 	github.com/ericsonweah/rawgo/primitives/console v0.1.0
-	github.com/ericsonweah/rawgo/primitives/control v0.1.0
+	github.com/ericsonweah/rawgo/primitives/control v0.2.0
 	github.com/ericsonweah/rawgo/primitives/copula v0.2.0
 	github.com/ericsonweah/rawgo/primitives/crdt v0.2.0
 	github.com/ericsonweah/rawgo/primitives/crypto v0.1.0
@@ -79,8 +79,8 @@ require (
 	github.com/ericsonweah/rawgo/primitives/dsp v0.1.0
 	github.com/ericsonweah/rawgo/primitives/earley v0.1.0
 	github.com/ericsonweah/rawgo/primitives/editor v0.1.0
-	github.com/ericsonweah/rawgo/primitives/egraph v0.1.0
-	github.com/ericsonweah/rawgo/primitives/eikonal v0.1.0
+	github.com/ericsonweah/rawgo/primitives/egraph v0.2.0
+	github.com/ericsonweah/rawgo/primitives/eikonal v0.2.0
 	github.com/ericsonweah/rawgo/primitives/entropy v0.1.0
 	github.com/ericsonweah/rawgo/primitives/erasure v0.1.0
 	github.com/ericsonweah/rawgo/primitives/ergodic v0.1.0
@@ -103,7 +103,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/fvm v0.1.0
 	github.com/ericsonweah/rawgo/primitives/gametheory v0.1.0
 	github.com/ericsonweah/rawgo/primitives/gaussquad v0.2.0
-	github.com/ericsonweah/rawgo/primitives/gentzen v0.2.0
+	github.com/ericsonweah/rawgo/primitives/gentzen v0.3.0
 	github.com/ericsonweah/rawgo/primitives/geo v0.1.0
 	github.com/ericsonweah/rawgo/primitives/geodb v0.1.0
 	github.com/ericsonweah/rawgo/primitives/glushkov v0.1.0
@@ -267,7 +267,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/symplectic v0.2.0
 	github.com/ericsonweah/rawgo/primitives/tarjan v0.1.0
 	github.com/ericsonweah/rawgo/primitives/tcp v0.3.0
-	github.com/ericsonweah/rawgo/primitives/tda v0.1.0
+	github.com/ericsonweah/rawgo/primitives/tda v0.2.0
 	github.com/ericsonweah/rawgo/primitives/telemetry v0.2.0
 	github.com/ericsonweah/rawgo/primitives/tensor v0.3.0
 	github.com/ericsonweah/rawgo/primitives/test v0.1.0

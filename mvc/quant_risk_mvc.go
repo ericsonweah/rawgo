@@ -11,6 +11,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/ot"
 	"github.com/ericsonweah/rawgo/primitives/sde"
 	"github.com/ericsonweah/rawgo/primitives/sinkhorn"
+	"github.com/ericsonweah/rawgo/primitives/tda"
 )
 
 // QuantRiskManager coordinates Continuous-Time Quantitative Finance (Heston COS / QE / Merton / LSM),
@@ -18,10 +19,11 @@ import (
 // Simplex + pure log-domain Sinkhorn), EVT + Kupiec/Christoffersen Regulatory Backtesting,
 // Student-t Copulas, and Exact math/big.Rat -> int64 Minor-Unit Ledger Collateral Holds in RawGo MVC.
 type QuantRiskManager struct {
-	app             *App
-	marginHolds     atomic.Uint64
-	acExecutions    atomic.Uint64
-	barycenterHolds atomic.Uint64
+	app              *App
+	marginHolds      atomic.Uint64
+	acExecutions     atomic.Uint64
+	barycenterHolds  atomic.Uint64
+	topologicalHolds atomic.Uint64
 }
 
 func (m *QuantRiskManager) EvaluateMarginAndPostHold(req commercepack.QuantMarginHoldRequest) (commercepack.QuantMarginHoldResult, error) {
@@ -44,6 +46,14 @@ func (m *QuantRiskManager) EvaluateRegimeBarycenterHold(req commercepack.RegimeB
 	res, err := commercepack.EvaluateRegimeWassersteinBarycenterMarginHold(m.app.Ledger.Engine, req)
 	if err == nil {
 		m.barycenterHolds.Add(1)
+	}
+	return res, err
+}
+
+func (m *QuantRiskManager) EvaluateTopologicalRegimeHold(req commercepack.TopologicalRegimeMarginRequest) (commercepack.TopologicalRegimeMarginResult, error) {
+	res, err := commercepack.EvaluateTopologicalCrashRegimeMarginHold(m.app.Ledger.Engine, req)
+	if err == nil {
+		m.topologicalHolds.Add(1)
 	}
 	return res, err
 }
@@ -97,6 +107,21 @@ func (a *App) configureQuantRiskIntegration() error {
 		_ = json.NewEncoder(w).Encode(res)
 	}))
 
+	a.Router.Post("/api/quant-risk/topological-regime-hold", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req commercepack.TopologicalRegimeMarginRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		res, err := mgr.EvaluateTopologicalRegimeHold(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
 	a.Router.Get("/_rawgo/quant-risk/status", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hRes, hErr := sde.PriceHestonCOS(sde.HestonParams{
 			Spot: 100, Strike: 100, Rate: 0.03, Maturity: 1.0,
@@ -114,16 +139,24 @@ func (a *App) configureQuantRiskIntegration() error {
 			1e-9,
 		)
 		kRes, kErr := ot.SolveExactKantorovichOT([]float64{0.8, 0.15, 0.05}, []float64{0.05, 0.15, 0.8}, cost3)
+		octaPH, tdaErr := tda.ComputePersistentHomologyUpToDim(
+			[][]float64{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}},
+			2,
+			2.1,
+			1.6,
+		)
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"subsystem":                           "quant_risk_dro_barycenter_evt_copula_ledger_bridge",
-			"margin_holds_posted":                 mgr.marginHolds.Load(),
-			"almgren_chriss_executions":           mgr.acExecutions.Load(),
-			"regime_barycenter_holds":             mgr.barycenterHolds.Load(),
-			"heston_cos_self_test_ok":             hErr == nil && hRes.CallPrice > 5.0 && hRes.PutCallParityError < 1e-10,
-			"markowitz_qp_self_test_ok":           mErr == nil && mRes.SolverCertificate.StrongDualityZeroGapVerified,
-			"student_t_tail_self_test_ok":         cErr == nil && lam > 0.30,
-			"wasserstein_barycenter_self_test_ok": bErr == nil && bRes.UnderflowFreeVerified && kErr == nil && kRes.ZeroDualityGapVerified,
+			"subsystem":                              "quant_risk_dro_barycenter_tda_evt_copula_ledger_bridge",
+			"margin_holds_posted":                    mgr.marginHolds.Load(),
+			"almgren_chriss_executions":              mgr.acExecutions.Load(),
+			"regime_barycenter_holds":                mgr.barycenterHolds.Load(),
+			"topological_regime_holds":               mgr.topologicalHolds.Load(),
+			"heston_cos_self_test_ok":                hErr == nil && hRes.CallPrice > 5.0 && hRes.PutCallParityError < 1e-10,
+			"markowitz_qp_self_test_ok":              mErr == nil && mRes.SolverCertificate.StrongDualityZeroGapVerified,
+			"student_t_tail_self_test_ok":            cErr == nil && lam > 0.30,
+			"wasserstein_barycenter_self_test_ok":    bErr == nil && bRes.UnderflowFreeVerified && kErr == nil && kRes.ZeroDualityGapVerified,
+			"topological_h2_bottleneck_self_test_ok": tdaErr == nil && octaPH.EulerPoincareVerified && octaPH.BettiAtProbeScale[2] == 1,
 		})
 	}))
 	return nil
