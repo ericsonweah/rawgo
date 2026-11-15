@@ -1,3 +1,10 @@
-# `primitives/fem` — Zero-Dependency 2D Finite Element Method (`P1` Galerkin Triangular Mesh) & Elliptic PDE Solver
+# `primitives/fem` (`v0.2.0`) — Zero-Dependency 2D Finite Element Method, Spectral/DG Companion Solvers & Simplicial Discrete Exterior Calculus (`DEC`)
 
-`primitives/fem` provides a 100% zero-dependency 2D piecewise-linear Courant `P1` Galerkin Finite Element Method solver for elliptic reaction-diffusion / Poisson-Helmholtz equations $-\nabla \cdot (\alpha \nabla u) + \kappa u = f$ with Dirichlet boundary enforcement, stiffness/mass matrix assembly, energy norm computation, and $L^2$/$L^\infty$ convergence verification.
+`primitives/fem` provides a 100% zero-dependency standalone Go numerical PDE and differential-geometric solver suite:
+
+- **2D Courant `P1` Galerkin Finite Element Solver (`SolveEllipticP12D`)**: Elliptic reaction-diffusion / Poisson–Helmholtz equations $-\nabla \cdot (\alpha \nabla u) + \kappa u = f$ on triangular meshes with Dirichlet boundary enforcement, energy norm computation, and $L^2$/$L^\infty$ manufactured convergence verification.
+- **Spectral Collocation, Nodal DG & Adaptive Quadrature Companions**: Tensor-product Chebyshev–Gauss–Lobatto pseudospectral Helmholtz solver (`SolveHelmholtzChebyshevSpectral2D`), Legendre–Gauss–Lobatto Nodal Discontinuous Galerkin conservation solver (`SolveNodalDiscontinuousGalerkin1D`), and embedded G7–K15 adaptive quadrature (`IntegrateGaussKronrodG7K15`).
+- **Simplicial Discrete Exterior Calculus (`DEC`) & Hodge–Helmholtz–Jiang Arbitrage Decomposition (`v0.2.0`)**:
+  - Oriented 2D simplicial complexes (`SimplicialComplex2D`, `NewSimplicialComplex2D`, `BuildPlanarGridComplex2D`, `BuildPuncturedAnnulusComplex2D`) with Betti numbers $(\beta_0, \beta_1)$ and Euler characteristic $\chi$.
+  - Exact coboundary operators $d_0 : \Omega^0 \to \Omega^1$ (`ApplyD0`) and $d_1 : \Omega^1 \to \Omega^2$ (`ApplyD1`) satisfying $d_1 \circ d_0 \equiv 0$, strictly positive-definite Hodge stars $(\star_0, \star_1, \star_2)$, discrete codifferentials $(\delta_1, \delta_2)$, and Hodge 1-Laplacian $\Delta_1 = d_0 \delta_1 + \delta_2 d_1$ (`ApplyHodge1Laplacian`).
+  - Orthogonal Hodge–Helmholtz–Jiang 1-form decomposition (`DecomposeHodge1Form`) $\omega = d_0 \alpha + \delta_2 \beta + \gamma$ certifying $\star_1$-orthogonality, Pythagorean energy conservation, and harmonic cohomology $\gamma \in \ker(d_1) \cap \ker(\delta_1)$, plus topological FX market arbitrage decomposition (`AnalyzeFXTopologicalArbitrage`).

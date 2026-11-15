@@ -1,7 +1,10 @@
-# `primitives/sde` (`v0.2.0`) — Stochastic Differential Equations, Heston COS/QE, Merton Jumps, CIR Rates, Sobol QMC & American LSM
+# `primitives/sde` (`v0.3.0`) — Stochastic Differential Equations, Heston COS/QE, Merton Jumps, CIR Rates, Sobol QMC, American LSM, Lasry–Lions Mean-Field Games & Lyons–Chen Rough-Path Signatures
 
-Zero-dependency standalone Go quantitative stochastic calculus primitive providing:
+Zero-dependency standalone Go quantitative stochastic calculus, strategic crowd PDE, and rough-path algebra primitive providing:
+
 - **Itô SDE Integrators**: Euler–Maruyama (strong order $0.5$), Milstein (strong order $1.0$), exact Ornstein–Uhlenbeck transition simulation, and analytical Black–Scholes–Merton Greeks.
 - **Heston (1993) Stochastic Volatility (`PriceHestonCOS`, `SimulateHestonQE`)**: Fang–Oosterlee (2008) Fourier–Cosine (`COS`) option pricing with Albrecher's branch-cut-free characteristic function, plus Andersen's (2008) positivity-preserving Quadratic–Exponential (`QE`) path simulator.
 - **Merton (1976) Jump-Diffusion & CIR Affine Term Structure**: Exact convergent Poisson-weighted Black–Scholes jump series (`PriceMertonJumpAnalytical`) and exact Riccati Cox–Ingersoll–Ross zero-coupon bond pricing (`CIRZeroCouponBondPrice`).
 - **Joe–Kuo Sobol Quasi-Monte Carlo & Longstaff–Schwartz American Options**: Gray-code low-discrepancy Sobol generator up to dimension 8 (`NewSobolGenerator`, `PriceEuropeanOptionSobolQMC`) and Laguerre-basis Least-Squares Monte Carlo (`PriceAmericanOptionLSM`).
+- **Lasry–Lions 1D Mean-Field Games (`SolveMeanFieldGame1D`, `EvaluateSingleAgentCostMFG1D`, `v0.3.0`)**: Coupled backward Hamilton–Jacobi–Bellman (`HJB`) and forward Fokker–Planck–Kolmogorov (`FPK`) solver in Achdou–Capuzzo-Dolcetta discrete adjoint duality with conservative M-matrix finite-volume fluxes (exact mass conservation $< 10^{-12}$ and unconditional density positivity $m \ge 0$), zero-flux Neumann and periodic boundary conditions, and unilateral Nash best-response optimality verification.
+- **Lyons–Chen Truncated Rough-Path Signatures (`ComputePathSignature`, `VerifyChenIdentity`, `VerifyShuffleProduct`, `v0.3.0`)**: Exact piecewise-linear iterated-integral signatures $S^{\le M}(X) \in T^{\le M}(\mathbb{R}^d)$, Lévy stochastic area matrices, Chen's multiplicative group homomorphism, time-reparameterization invariance, Hambly–Lyons tree-like reversal cancellation, and Ree's universal shuffle product identity.

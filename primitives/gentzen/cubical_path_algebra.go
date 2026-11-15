@@ -886,6 +886,13 @@ func CubicalNormalize(ctx CubicalContext, t CubicalTerm) CubicalTerm {
 		fst := CubicalNormalize(ctx, *t.T1)
 		snd := CubicalNormalize(ctx, *t.T2)
 		sty := CubicalNormalize(ctx, *t.T3)
+		// Surjective pairing eta-contraction: <fst p, snd p> -> p when p : sty
+		if fst.Kind == CubicalKindFst && snd.Kind == CubicalKindSnd &&
+			alphaCubicalEquiv(*fst.T1, *snd.T1, map[string]string{}, map[string]string{}) {
+			if pTy, err := CubicalInfer(ctx, *fst.T1); err == nil && CubicalEqual(ctx, pTy, sty) {
+				return *fst.T1
+			}
+		}
 		return CubicalPair(fst, snd, sty)
 	case CubicalKindFst:
 		p := CubicalNormalize(ctx, *t.T1)
@@ -981,9 +988,14 @@ func CubicalNormalize(ctx CubicalContext, t CubicalTerm) CubicalTerm {
 		line := CubicalNormalize(ctx.withInterval(t.Name), *t.T1)
 		fvI := make(map[string]bool)
 		collectFreeIntervalVars(&line, fvI)
-		// Constant type family (ivar not free in A), or closed ground base types Nat / Bool / Universe:
-		if !fvI[t.Name] || line.Kind == CubicalKindNat || line.Kind == CubicalKindBool || line.Kind == CubicalKindUniverse {
+		// Constant type family (ivar not free in A), or closed ground base types Nat / Bool / Int / S1 / Universe:
+		if !fvI[t.Name] || line.Kind == CubicalKindNat || line.Kind == CubicalKindBool ||
+			line.Kind == CubicalKindInt || line.Kind == CubicalKindS1 || line.Kind == CubicalKindUniverse {
 			return u0
+		}
+		// Computational univalence & composite universe path transport (Glue / ua / compPath):
+		if red, ok := normalizeUnivalentTransp(ctx, t.Name, line, phi, u0); ok {
+			return red
 		}
 		// Structural Kan transport across Pi: transp (\i. Pi x:A(i). B(i,x)) phi f
 		// -> \x:A(1). transp (\i. B(i, transp (\j. A(1 - j \/ i)) i x)) phi (f (transp (\j. A(1-j)) phi x))
@@ -1031,7 +1043,7 @@ func CubicalNormalize(ctx CubicalContext, t CubicalTerm) CubicalTerm {
 		}
 		return CubicalCompPath(ty, a, b, c, p, q)
 	default:
-		return t
+		return normalizeUnivalenceAndHIT(ctx, t)
 	}
 }
 
@@ -1153,6 +1165,26 @@ func cubicalSubtype(ctx CubicalContext, got, want CubicalTerm) bool {
 // CubicalCheck checks Gamma ; Delta |- term : wantTy in CCHM De Morgan Cubical Type Theory.
 func CubicalCheck(ctx CubicalContext, term, wantTy CubicalTerm) error {
 	wantNF := CubicalNormalize(ctx, wantTy)
+	if term.Kind == CubicalKindLam && wantNF.Kind == CubicalKindPi {
+		if _, err := inferUniverseLevel(ctx, *term.T1); err != nil {
+			return err
+		}
+		if !CubicalEqual(ctx, *term.T1, *wantNF.T1) {
+			return fmt.Errorf("%w: lambda domain mismatch", ErrCubicalTypeMismatch)
+		}
+		bName := term.Name
+		if bName == "_" || bName == "" {
+			avoid := make(map[string]bool)
+			for v := range ctx.Vars {
+				avoid[v] = true
+			}
+			collectFreeTermVars(wantNF.T2, avoid)
+			collectFreeTermVars(term.T2, avoid)
+			bName = freshCubicalName("x_chk", avoid)
+		}
+		codAtX := substTermInCubical(*wantNF.T2, wantNF.Name, CubicalVar(bName))
+		return CubicalCheck(ctx.withVar(bName, *term.T1), *term.T2, codAtX)
+	}
 	if term.Kind == CubicalKindPathLam && wantNF.Kind == CubicalKindPathP {
 		// Check <i> body : PathP (<j> A(j)) a0 a1
 		// 1. Gamma, i:I |- body : A[i/j]
@@ -1397,7 +1429,7 @@ func CubicalInfer(ctx CubicalContext, term CubicalTerm) (CubicalTerm, error) {
 		}
 		return CubicalPath(*term.T1, *term.T2, *term.T4), nil
 	default:
-		return CubicalTerm{}, ErrCubicalTypeMismatch
+		return inferUnivalenceAndHIT(ctx, term)
 	}
 }
 
