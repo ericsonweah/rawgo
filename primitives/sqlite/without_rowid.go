@@ -1505,6 +1505,7 @@ func (e *Engine) execInsertWithoutRowID(ctx context.Context, ts *tableSchema, st
 			return nil, err
 		}
 
+		e.recordSessionBaselineInsert(ts, logicalVals)
 		clusteredRec := encodeClusteredRow(ts, logicalVals)
 		if err := e.pager.insertIndexKeyCount(ts.RootPage, clusteredRec, len(ts.PKColIndices), ts.PKDesc); err != nil {
 			return nil, err
@@ -1571,6 +1572,8 @@ func (e *Engine) updateWithoutRowIDSingleRowWithDepth(
 		return err
 	}
 
+	e.recordSessionBaselineUpdate(ts, oldVals, newVals)
+
 	for _, idx := range ts.Indexes {
 		if err := withoutRowIDSecondaryDelete(e.pager, ts, idx, oldVals); err != nil {
 			return err
@@ -1607,6 +1610,7 @@ func (e *Engine) deleteWithoutRowIDSingleRowWithDepth(
 	params []NamedParam,
 	depth int,
 ) error {
+	e.recordSessionBaselineDelete(ts, oldVals)
 	for _, idx := range ts.Indexes {
 		if err := withoutRowIDSecondaryDelete(e.pager, ts, idx, oldVals); err != nil {
 			return err

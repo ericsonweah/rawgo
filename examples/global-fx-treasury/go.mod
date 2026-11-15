@@ -3,15 +3,15 @@ module github.com/ericsonweah/rawgo/examples/global-fx-treasury
 go 1.27
 
 require (
-	github.com/ericsonweah/rawgo/mvc v0.9.0
-	github.com/ericsonweah/rawgo/primitives/auth v0.8.0
+	github.com/ericsonweah/rawgo/mvc v1.2.0
+	github.com/ericsonweah/rawgo/primitives/auth v0.9.0
 	github.com/ericsonweah/rawgo/primitives/config v0.1.0
-	github.com/ericsonweah/rawgo/primitives/deploy v0.4.0
-	github.com/ericsonweah/rawgo/primitives/ledger v0.6.0
+	github.com/ericsonweah/rawgo/primitives/deploy v0.5.0
+	github.com/ericsonweah/rawgo/primitives/ledger v0.7.0
 	github.com/ericsonweah/rawgo/primitives/live v0.2.0
 	github.com/ericsonweah/rawgo/primitives/router v0.3.0
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.9.0
-	github.com/ericsonweah/rawgo/primitives/unified v0.8.0
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.10.0
+	github.com/ericsonweah/rawgo/primitives/unified v0.9.0
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0
 )
 

@@ -27,6 +27,7 @@ type dsnConfig struct {
 	readOnly         bool
 	foreignKeys      bool
 	memoryOnlyAttach bool
+	hexKey           string
 }
 
 func parseDSN(dsn string) dsnConfig {
@@ -68,6 +69,13 @@ func parseDSN(dsn string) dsnConfig {
 			if mo == "1" || mo == "ON" || mo == "TRUE" {
 				cfg.memoryOnlyAttach = true
 			}
+			hk := vals.Get("_hexkey")
+			if hk == "" {
+				hk = vals.Get("hexkey")
+			}
+			if hk != "" {
+				cfg.hexKey = hk
+			}
 		}
 	} else if isURI {
 		if unesc, err := url.PathUnescape(raw); err == nil {
@@ -89,6 +97,11 @@ type engineShared struct {
 	wal       *walManager
 	dbFile    *os.File
 	baseStore *basePageStore
+	cipher    *pageCipher
+
+	sessionsMu         sync.Mutex
+	sessions           []*Session
+	activeSessionCount atomic.Int32
 
 	catMu         sync.RWMutex
 	committedCat  *catalog
@@ -130,7 +143,19 @@ const directCallerID uint64 = 1
 // OpenEngine opens or creates a SQLite3 database file at path (or ":memory:" for an in-memory database).
 func OpenEngine(path string) (*Engine, error) {
 	cfg := parseDSN(path)
-	p, err := openPager(cfg.path, cfg.readOnly)
+	var rawKey []byte
+	if cfg.hexKey != "" {
+		var err error
+		rawKey, err = decodeHexKeyString(cfg.hexKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return openEngineWithConfig(cfg, rawKey)
+}
+
+func openEngineWithConfig(cfg dsnConfig, rawKey []byte) (*Engine, error) {
+	p, err := openPagerWithKey(cfg.path, cfg.readOnly, rawKey)
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +170,7 @@ func OpenEngine(path string) (*Engine, error) {
 		wal:           p.wal,
 		dbFile:        p.file,
 		baseStore:     p.baseStore,
+		cipher:        p.cipher,
 		committedCat:  cat,
 		committedCook: p.header.SchemaCookie,
 		readTxs:       make(map[uint64]*readTxSession),
@@ -261,6 +287,7 @@ func (e *Engine) switchJournalMode(reqMode string) (string, error) {
 	e.shared.wal = e.pager.wal
 	e.shared.dbFile = e.pager.file
 	e.shared.baseStore = e.pager.baseStore
+	e.shared.cipher = e.pager.cipher
 	return newMode, err
 }
 
@@ -294,6 +321,7 @@ func (e *Engine) Close() error {
 	if e.pager.inTx {
 		e.pager.rollbackTx()
 	}
+	e.detachAllSessionsOnClose()
 	e.explicitTx = false
 	e.savepoints = nil
 	err := e.pager.close()
@@ -343,6 +371,7 @@ func (e *Engine) tryAcquireWALReadSnapshot() (*Engine, func(), bool, error) {
 		pageCount:    dbPages,
 		baseStore:    sh.baseStore,
 		wal:          wal,
+		cipher:       sh.cipher,
 		isSnapshot:   true,
 		snapWALFrame: maxF,
 	}
@@ -438,7 +467,7 @@ func isReadOnlyStatement(stmt Statement) bool {
 				return false
 			}
 		}
-		if up == "WAL_CHECKPOINT" || up == "INCREMENTAL_VACUUM" {
+		if up == "WAL_CHECKPOINT" || up == "INCREMENTAL_VACUUM" || up == "HEXKEY" || up == "REKEY" {
 			return false
 		}
 		return true
@@ -1120,6 +1149,9 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 		})
 
 	case *UpdateStmt:
+		if s.From != nil || s.With != nil {
+			return e.execUpdateFromStmt(ctx, s, params)
+		}
 		target, _, err := e.resolveRelationEngine(s.Schema, s.Table)
 		if err != nil {
 			return nil, err

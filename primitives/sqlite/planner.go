@@ -882,6 +882,7 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 		}
 
 		// Write to table B-Tree and secondary/auto indexes
+		e.recordSessionBaselineInsert(ts, logicalVals)
 		if _, err := e.pager.tableInsert(ts.RootPage, rowid, encodeTableRow(ts, logicalVals), false); err != nil {
 			return nil, err
 		}
@@ -1019,6 +1020,8 @@ func (e *Engine) updateSingleRowWithDepth(
 		return err
 	}
 
+	e.recordSessionBaselineUpdate(ts, oldVals, newVals)
+
 	// Remove old index entries
 	for _, idx := range ts.Indexes {
 		oldMatched, err := indexRowMatchesWhere(ts, idx, oldRowID, true, oldVals)
@@ -1092,6 +1095,7 @@ func (e *Engine) deleteSingleRowWithDepth(
 	params []NamedParam,
 	depth int,
 ) error {
+	e.recordSessionBaselineDelete(ts, oldVals)
 	for _, idx := range ts.Indexes {
 		oldMatched, err := indexRowMatchesWhere(ts, idx, rowid, true, oldVals)
 		if err != nil {
@@ -3004,6 +3008,17 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 			Columns: []string{strings.ToLower(stmt.Name)},
 			Rows:    [][]Value{{IntValue(flag)}},
 		}, false, nil
+
+	case "HEXKEY":
+		res, err := e.execPragmaHexKey(ec, stmt)
+		return res, false, err
+
+	case "REKEY":
+		res, err := e.execPragmaRekey(ec, stmt)
+		return res, false, err
+
+	case "CIPHER_STATUS":
+		return e.execPragmaCipherStatus(), false, nil
 
 	default:
 		// SQLite ignores unknown PRAGMAs gracefully without error.

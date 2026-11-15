@@ -60,7 +60,7 @@ func (p *Pack) Name() string { return "ops" }
 
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
-		{Name: "deploy", ModulePath: "github.com/ericsonweah/rawgo/primitives/deploy", Version: "v0.4.0"},
+		{Name: "deploy", ModulePath: "github.com/ericsonweah/rawgo/primitives/deploy", Version: "v0.5.0"},
 		{Name: "pm", ModulePath: "github.com/ericsonweah/rawgo/primitives/pm", Version: "v0.2.0"},
 		{Name: "vault", ModulePath: "github.com/ericsonweah/rawgo/primitives/vault", Version: "v0.2.0"},
 		{Name: "acme", ModulePath: "github.com/ericsonweah/rawgo/primitives/acme", Version: "v0.1.0"},

@@ -961,6 +961,7 @@ type AuthorizationRequestClaims struct {
 	ClientNotificationToken string                `json:"client_notification_token,omitempty"`
 	RequestedExpiry         int64                 `json:"requested_expiry,omitempty"`
 	ACRValues               string                `json:"acr_values,omitempty"`
+	MaxAge                  int64                 `json:"max_age,omitempty"`
 	DPoPJKT                 string                `json:"dpop_jkt,omitempty"`
 	JTI                     string                `json:"jti,omitempty"`
 	IssuedAt                int64                 `json:"iat,omitempty"`
@@ -968,6 +969,12 @@ type AuthorizationRequestClaims struct {
 
 	resourceAudience   string
 	hasRequestedExpiry bool
+	hasMaxAge          bool
+}
+
+// MaxAgeValue returns the validated `max_age` seconds claim and whether it was explicitly present in the JAR JWT.
+func (c AuthorizationRequestClaims) MaxAgeValue() (int64, bool) {
+	return c.MaxAge, c.hasMaxAge
 }
 
 // String redacts sensitive hints and notification tokens when formatting AuthorizationRequestClaims.
@@ -1191,6 +1198,15 @@ func (s *OAuth2Server) VerifyAuthorizationRequestObject(rawJWT string, expectedC
 		}
 		out.RequestedExpiry = reqExp
 		out.hasRequestedExpiry = true
+	}
+
+	if rawMaxAge, exists := rawClaims["max_age"]; exists && rawMaxAge != nil {
+		maxAgeSec, ok := jsonInt64(rawMaxAge)
+		if !ok || maxAgeSec < 0 {
+			return nil, ErrInvalidRequestObject
+		}
+		out.MaxAge = maxAgeSec
+		out.hasMaxAge = true
 	}
 
 	if rawAD, exists := rawClaims["authorization_details"]; exists && rawAD != nil {

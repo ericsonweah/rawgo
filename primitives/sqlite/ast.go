@@ -201,6 +201,8 @@ const (
 	ConflictNone ConflictAction = iota
 	ConflictIgnore
 	ConflictReplace
+	ConflictOmit
+	ConflictAbort
 )
 
 type Assignment struct {
@@ -345,12 +347,15 @@ type AlterTableStmt struct {
 func (*AlterTableStmt) stmtNode() {}
 
 type UpdateStmt struct {
+	With        *WithClause
 	Schema      string
 	Table       string
 	Alias       string
 	IndexedBy   string
 	NotIndexed  bool
 	Assignments []Assignment
+	From        *TableRef
+	Joins       []JoinClause
 	Where       Expr
 	Returning   []SelectItem
 }

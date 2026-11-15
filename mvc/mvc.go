@@ -6,6 +6,7 @@ package mvc
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/x509"
 	"database/sql"
@@ -113,14 +114,16 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 			ver = "v0.2.0"
 		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" || n == "sim" || n == "tensor" || n == "gentzen" {
 			ver = "v0.3.0"
-		} else if n == "storage" || n == "deploy" {
+		} else if n == "storage" {
 			ver = "v0.4.0"
+		} else if n == "deploy" {
+			ver = "v0.5.0"
 		} else if n == "ledger" {
-			ver = "v0.6.0"
+			ver = "v0.7.0"
 		} else if n == "auth" || n == "unified" {
-			ver = "v0.8.0"
-		} else if n == "sqlite" {
 			ver = "v0.9.0"
+		} else if n == "sqlite" {
+			ver = "v0.10.0"
 		} else if n == "js" {
 			ver = "v1.0.0"
 		}
@@ -618,6 +621,9 @@ type App struct {
 	adaptiveLimiters        map[string]*rawunified.AdaptiveConcurrencyLimiter
 	hitlessCoordsMu         sync.RWMutex
 	hitlessCoords           map[string]*rawunified.HitlessHandoffCoordinator
+	drainControllersMu      sync.RWMutex
+	drainControllers        map[string]*rawunified.DrainController
+	oauthCredSigKey         *ecdsa.PrivateKey
 	httpSigNonceCache       *auth.HTTPSignatureNonceCache
 	eventMetricLimiter      *event.TopicMetricsLimiter
 	logWriter               io.Writer

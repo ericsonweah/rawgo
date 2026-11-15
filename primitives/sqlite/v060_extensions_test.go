@@ -62,8 +62,8 @@ func TestV060PartialIndexes_UniqueDMLImplicationAndSQLite3Parity(t *testing.T) {
 	}
 	defer eng.Close()
 
-	if Version != "v0.9.0" {
-		t.Fatalf("Version = %q, want v0.9.0", Version)
+	if Version != "v0.10.0" {
+		t.Fatalf("Version = %q, want v0.10.0", Version)
 	}
 
 	mustExecSQL(t, eng, `

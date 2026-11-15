@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -357,6 +358,61 @@ func runDeployBundleSelfTest(asJSON bool, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	// Verify v0.5.0 QuorumRolloutCoordinator multi-shard wave rollout with Ed25519 SignedReleaseBundle
+	_, qPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		fmt.Fprintf(stderr, "deploy-bundle self-test quorum keygen failed: %v\n", err)
+		return 1
+	}
+	qBundle, err := deploy.BuildSignedReleaseBundle(
+		"fx-treasury-v050",
+		"fx-treasury",
+		2,
+		map[string][]byte{"bin/fx-treasury": []byte("rawgo-quorum-binary-v2")},
+		qPriv,
+	)
+	if err != nil {
+		fmt.Fprintf(stderr, "deploy-bundle self-test BuildSignedReleaseBundle failed: %v\n", err)
+		return 1
+	}
+	healthySamples := func(_ context.Context, _ string, _ deploy.ProcessHandle) ([]deploy.CanaryRequestSample, error) {
+		return []deploy.CanaryRequestSample{
+			{StatusCode: 200, Latency: 1100 * time.Microsecond},
+			{StatusCode: 200, Latency: 1500 * time.Microsecond},
+			{StatusCode: 200, Latency: 1900 * time.Microsecond},
+		}, nil
+	}
+	qPolicy := deploy.DefaultQuorumRolloutPolicy(3)
+	qPolicy.SLOPolicy = deploy.CanarySLOPolicy{
+		MinObservationSamples: 3,
+		MaxErrorRateBps:       100,
+		MaxP95Latency:         10 * time.Millisecond,
+		MaxP99Latency:         20 * time.Millisecond,
+	}
+	newShardSup := func() *deploy.RollingCanarySupervisor {
+		return deploy.NewRollingCanarySupervisor(1, deploy.CanaryDriver{
+			StartCandidate: func(context.Context, uint64) error { return nil },
+			ProbeReadiness: func(context.Context, uint64) error { return nil },
+			CommitCutover:  func(context.Context, uint64) error { return nil },
+			DrainPrevious:  func(context.Context, uint64) error { return nil },
+			AbortCandidate: func(context.Context, uint64, string) error { return nil },
+		})
+	}
+	qCoord, err := deploy.NewQuorumRolloutCoordinator([]deploy.ShardTarget{
+		{ShardID: "shard-0", Wave: 1, Weight: 1, Supervisor: newShardSup(), SampleProvider: healthySamples},
+		{ShardID: "shard-1", Wave: 2, Weight: 1, Supervisor: newShardSup(), SampleProvider: healthySamples},
+		{ShardID: "shard-2", Wave: 3, Weight: 1, Supervisor: newShardSup(), SampleProvider: healthySamples},
+	}, qPolicy)
+	if err != nil {
+		fmt.Fprintf(stderr, "deploy-bundle self-test NewQuorumRolloutCoordinator failed: %v\n", err)
+		return 1
+	}
+	qReport, err := qCoord.ExecuteRollout(context.Background(), qBundle)
+	if err != nil || qReport == nil || qReport.FleetState != deploy.FleetStatePromoted || qReport.PromotedShards != 3 || qReport.MinObservedAvailableShards < 2 {
+		fmt.Fprintf(stderr, "deploy-bundle self-test QuorumRolloutCoordinator failed: rep=%+v err=%v\n", qReport, err)
+		return 1
+	}
+
 	if asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -369,10 +425,12 @@ func runDeployBundleSelfTest(asJSON bool, stdout, stderr io.Writer) int {
 			"cert_rotation_count":  snap2.RotationCount,
 			"cert_leaf_thumbprint": snap2.LeafThumbprintSHA256,
 			"canary_slo_passed":    canaryVerdict.Passed,
+			"quorum_fleet_state":   qReport.FleetState,
+			"quorum_min_available": qReport.MinObservedAvailableShards,
 		})
 		return 0
 	}
-	fmt.Fprintf(stdout, "deploy-bundle self-test PASSED (v%s): %d signed bundles verified (%s), snapshot prune kept=%d removed=%d, DynamicCertRotator rotations=%d thumbprint=%s, canarySLOPassed=%v\n",
-		deploy.Version, len(verifiedBundles), strings.Join(verifiedBundles, ", "), len(pruneRes.Retained), len(pruneRes.Removed), snap2.RotationCount, snap2.LeafThumbprintSHA256, canaryVerdict.Passed)
+	fmt.Fprintf(stdout, "deploy-bundle self-test PASSED (v%s): %d signed bundles verified (%s), snapshot prune kept=%d removed=%d, DynamicCertRotator rotations=%d thumbprint=%s, canarySLOPassed=%v, quorumState=%s (minAvail=%d/3)\n",
+		deploy.Version, len(verifiedBundles), strings.Join(verifiedBundles, ", "), len(pruneRes.Retained), len(pruneRes.Removed), snap2.RotationCount, snap2.LeafThumbprintSHA256, canaryVerdict.Passed, qReport.FleetState, qReport.MinObservedAvailableShards)
 	return 0
 }

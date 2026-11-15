@@ -1,6 +1,6 @@
 {
   "name": "@rawgo/frontend",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "RawGo Unified Zero-Dependency Isomorphic Frontend Suite (Reactive, Universal View, Live Control Plane, Event Fabric, Editor Studio, Highlighter, WebSocket MVC, PWA, Push, Helpers, Auth, AI, I18n, Feature, NexosJS)",
   "type": "module",
   "main": "./index.js",
@@ -30,6 +30,8 @@
     "./auth/jwe-sdjwt-passkey": "./auth/jwe_sdjwt_passkey.js",
     "./auth/openid4vp": "./auth/openid4vp_httpsig_attestation.js",
     "./auth/httpsig": "./auth/openid4vp_httpsig_attestation.js",
+    "./auth/mdoc": "./auth/mdoc_statuslist_stepup.js",
+    "./auth/stepup": "./auth/mdoc_statuslist_stepup.js",
     "./ai": "./ai/index.js",
     "./i18n": "./i18n/index.js",
     "./feature": "./feature/index.js",

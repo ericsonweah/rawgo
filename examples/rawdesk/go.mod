@@ -15,14 +15,14 @@ require (
 	github.com/ericsonweah/rawgo/primitives/security v0.2.0
 	github.com/ericsonweah/rawgo/primitives/session v0.1.0
 	github.com/ericsonweah/rawgo/primitives/sql v0.3.0
-	github.com/ericsonweah/rawgo/primitives/sqlite v0.9.0
+	github.com/ericsonweah/rawgo/primitives/sqlite v0.10.0
 	github.com/ericsonweah/rawgo/primitives/vector v0.1.0
 )
 
 require (
 	github.com/ericsonweah/rawgo/primitives/access v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/assets v0.1.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/auth v0.8.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/auth v0.9.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/belief v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/cache v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/causal v0.2.0 // indirect
@@ -41,7 +41,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/scheduler v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/smt v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/store v0.2.0 // indirect
-	github.com/ericsonweah/rawgo/primitives/unified v0.8.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/unified v0.9.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/validation v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/view v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ws v0.2.0 // indirect

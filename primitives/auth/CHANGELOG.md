@@ -2,6 +2,25 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/auth` are documented in this file.
 
+## `v0.9.0` — ISO/IEC 18013-5 `mso_mdoc` Credentials & OpenID4VP DCQL, IETF OAuth Status List (`statuslist+jwt`), and RFC 9470 Step-Up Authentication
+
+### Added
+- **RFC 8949 CBOR Tag Support (`webauthn_cbor.go`)**:
+  - `CBORTag`, `CBORTagDateTimeString` (`0`), `CBORTagEncodedCBORBytes` (`24` / `0xd8 0x18 <bstr>`), and `CBORTagFullDate` (`1004`), preserving full backward compatibility and depth/size limits across `EncodeCBOR` and `DecodeCBOR`.
+- **ISO/IEC 18013-5 `mso_mdoc` Credentials & OpenID4VP 1.0 Integration (`mdoc_18013.go`, `oauth2_openid4vp.go`)**:
+  - `CredentialFormatMSOMDoc` (`"mso_mdoc"`), `MDOCDefaultDocTypeMDL` (`"org.iso.18013.5.1.mDL"`), `MDOCDefaultNamespaceMDL` (`"org.iso.18013.5.1"`), `MDOCDocument`, `MDOCIssuerSignedItem`, `MobileSecurityObject`, `MDOCValidityInfo`, `IssueMDOC`, `ParseMDOC`, `SelectMDOCDisclosures`, `ComputeMDOCSessionTranscript`, `CreateMDOCDevicePresentation`, and `VerifyMDOCPresentation` over RFC 8949 CBOR and RFC 9052 `COSE_Sign1` (`ES256` `-7` and `EdDSA` `-8`).
+  - Selective disclosure over `Tag 24` (`IssuerSignedItemBytes`) preserving `MSO.valueDigests` SHA-256 bindings, OpenID4VP `SessionTranscript` (`OID4VPHandover`) binding `(clientID, nonce, jwkThumbprint, responseURI)`, holder `DeviceAuthentication` `COSE_Sign1` verification against `MSO.deviceKeyInfo.deviceKey`, and `DCQLQuery` / `OAuth2Server.SubmitVPResponse` (`POST /oauth/vp/response`) support for `format: "mso_mdoc"`, `DCQLCredentialMeta.DoctypeValue`, and two-segment `[namespace, elementIdentifier]` DCQL claim paths.
+- **IETF OAuth Status List (`statuslist+jwt`, `draft-ietf-oauth-status-list`) (`status_list_and_stepup.go`, `oauth2_jwe_sdjwt.go`, `mdoc_18013.go`, `oauth2_server.go`)**:
+  - `StatusListJWTTyp` (`"statuslist+jwt"`), `StatusListMediaType` (`"application/statuslist+jwt"`), `StatusValid` (`0`), `StatusInvalid` (`1`), `StatusSuspended` (`2`), `ErrCredentialRevoked`, and `ErrCredentialSuspended`.
+  - `StatusList`, `NewStatusList` (`bits: 1` and `bits: 2`), `Set`, `Get`, `EncodeCompressed` (`compress/zlib` + `base64.RawURLEncoding`), `DecodeCompressedStatusList` (strictly bounded via `io.LimitReader` at `MaxStatusListDecompressedBytes = 1 MiB` to defeat zip-bomb DoS), `IssueStatusListToken`, `VerifyStatusListToken`, and `CheckCredentialStatusRef`.
+  - End-to-end live revocation and suspension checks across `IssueSDJWT` / `VerifySDJWTPresentation`, `IssueMDOC` / `VerifyMDOCPresentation`, and `OAuth2Server` (`RegisterStatusList`, `UpdateCredentialStatus`, `StatusListResolver`, `StatusListHandler`, `GET /oauth/statuslist/{id}` with `Cache-Control`).
+- **RFC 9470 OAuth 2.0 Step-Up Authentication Challenge Protocol (`status_list_and_stepup.go`, `oauth2_server.go`, `oauth2_dpop_par_device.go`, `oauth2_jar_rar.go`)**:
+  - `ErrCodeInsufficientUserAuthentication` (`"insufficient_user_authentication"`), `ErrUnmetAuthenticationRequirements` (`"unmet_authentication_requirements"`), `ACRPhishingResistantHardware` (`"urn:rawgo:acr:fido2-hardware"`), `ACRMultiFactor` (`"urn:rawgo:acr:mfa"`), and `ACRPassword` (`"urn:rawgo:acr:pwd"`).
+  - `acr_values` and `max_age` support across `/oauth/par`, `/oauth/authorize`, and signed/encrypted JAR request objects, binding `acr` and `auth_time` into auth codes, `at+jwt` access tokens, OIDC `id_token`s, rotated refresh tokens, and RFC 7662 `/oauth/introspect` responses, plus OIDC Discovery `acr_values_supported`.
+  - Resource-server enforcement via `StepUpPolicy`, `StepUpTokenInspector`, `StepUpAuthMiddleware` (emitting RFC 9470 `401 WWW-Authenticate: Bearer realm="...", error="insufficient_user_authentication", acr_values="...", max_age=...`), `StepUpTokenFromContext`, and `ParseWWWAuthenticateStepUp`.
+- **Companion Browser/Node Vanilla ESM (`@rawgo/frontend@1.8.0`, `frontend/auth/mdoc_statuslist_stepup.js`)**:
+  - Zero-dependency WebCrypto + `DecompressionStream('deflate')` `CBORTag`, `encodeCBOR`, `decodeCBOR`, `issueMDOC`, `parseMDOC`, `selectMDOCDisclosures`, `computeMDOCSessionTranscript`, `createMDOCDevicePresentation`, `decodeStatusListJWT`, `getStatusAtIndex`, `parseStepUpWWWAuthenticate`, and `fetchWithStepUpAuth`, plus `mso_mdoc` DCQL support in `evaluateDCQLQuery` and `buildVPAuthorizationResponse`.
+
 ## `v0.8.0` — OpenID4VP 1.0 & DCQL, RFC 9421 HTTP Message Signatures + RFC 9530 `Content-Digest`, and FIDO2 Hardware Attestation
 
 ### Added

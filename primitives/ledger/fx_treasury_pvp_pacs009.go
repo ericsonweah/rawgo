@@ -912,18 +912,24 @@ type FXRevaluationReport struct {
 
 // FXCurrencyBalance summarizes native minor-unit account balances and TrialBalance conservation for one currency subledger.
 type FXCurrencyBalance struct {
-	Currency                  string `json:"currency"`
-	MinorDigits               int    `json:"minor_digits"`
-	NostroReserveMinor        int64  `json:"nostro_reserve_minor"`
-	NostroPvPHoldMinor        int64  `json:"nostro_pvp_hold_minor"`
-	CounterpartyClearingMinor int64  `json:"counterparty_clearing_minor"`
-	FXPositionMinor           int64  `json:"fx_position_minor"`
-	CSAMarginPostedMinor      int64  `json:"csa_margin_posted_minor"`
-	CSAMarginHeldMinor        int64  `json:"csa_margin_held_minor"`
-	CSACustodyMinor           int64  `json:"csa_custody_minor"`
-	TotalDebitsMinor          int64  `json:"total_debits_minor"`
-	TotalCreditsMinor         int64  `json:"total_credits_minor"`
-	TrialBalanceOK            bool   `json:"trial_balance_ok"`
+	Currency                      string `json:"currency"`
+	MinorDigits                   int    `json:"minor_digits"`
+	NostroReserveMinor            int64  `json:"nostro_reserve_minor"`
+	NostroPvPHoldMinor            int64  `json:"nostro_pvp_hold_minor"`
+	CounterpartyClearingMinor     int64  `json:"counterparty_clearing_minor"`
+	FXPositionMinor               int64  `json:"fx_position_minor"`
+	CSAMarginPostedMinor          int64  `json:"csa_margin_posted_minor"`
+	CSAMarginHeldMinor            int64  `json:"csa_margin_held_minor"`
+	CSACustodyMinor               int64  `json:"csa_custody_minor"`
+	SIMMCustodianPostedMinor      int64  `json:"simm_custodian_posted_minor"`
+	SIMMPledgedReserveMinor       int64  `json:"simm_pledged_reserve_minor"`
+	SIMMThirdPartyCustodyMinor    int64  `json:"simm_thirdparty_custody_minor"`
+	SIMMSegregatedObligationMinor int64  `json:"simm_segregated_obligation_minor"`
+	RecallClaimPendingMinor       int64  `json:"recall_claim_pending_minor"`
+	RecallReturnFeeMinor          int64  `json:"recall_return_fee_minor"`
+	TotalDebitsMinor              int64  `json:"total_debits_minor"`
+	TotalCreditsMinor             int64  `json:"total_credits_minor"`
+	TrialBalanceOK                bool   `json:"trial_balance_ok"`
 }
 
 // FXTreasurySnapshot captures live Nostro/Hold/Position balances, PvP settlement counters, and TrialBalance health.
@@ -942,7 +948,8 @@ type FXTreasurySnapshot struct {
 
 // FXTreasuryDesk coordinates isolated per-currency double-entry Ledgers, single-use FX quotes,
 // atomic CLS-style Payment-versus-Payment (PvP) settlements with ISO 20022 pacs.009.001.08 messaging,
-// multilateral FX netting compression, segregated ISDA/CSA collateral accounting, and mark-to-market revaluation.
+// multilateral FX netting compression, segregated ISDA/CSA & UMR/SIMM collateral accounting,
+// ISO 20022 camt.056 / camt.029 payment recalls, and mark-to-market revaluation.
 type FXTreasuryDesk struct {
 	mu                       sync.RWMutex
 	cfg                      FXTreasuryConfig
@@ -964,6 +971,16 @@ type FXTreasuryDesk struct {
 	csaTransfers             map[string]*csaTransferIdemEntry
 	csaBalances              map[string]int64
 	csaAccountBuckets        map[string]map[string]int64
+	umrAgreements            map[string]*UMRCustodianAgreement
+	simmPositions            map[string]*SIMMCollateralPosition
+	simmTransfers            map[string]*simmTransferIdemEntry
+	simmAccountBuckets       map[string]map[string]int64
+	wiresBySettlementID      map[string]*correspondentWireEntry
+	wiresByUETR              map[string]*correspondentWireEntry
+	recallsByID              map[string]*paymentRecallEntry
+	activeRecallByUETR       map[string]string
+	returnedWireUETRs        map[string]string
+	recallOrder              []string
 	fundSeq                  uint64
 	custodyFundSeq           uint64
 	settledPvPCount          int
@@ -1098,6 +1115,48 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 				Currency:           ccy,
 				EnforceNonNegative: true,
 			},
+			{
+				ID:                 FXSIMMCustodianPostedAccountID(ccy),
+				Name:               ccy + " Segregated UMR SIMM Custodian Posted IM",
+				Type:               AccountAsset,
+				Currency:           ccy,
+				EnforceNonNegative: true,
+			},
+			{
+				ID:                 FXSIMMPledgedNostroReserveAccountID(ccy),
+				Name:               ccy + " Segregated UMR SIMM Pledged Nostro Reserve",
+				Type:               AccountAsset,
+				Currency:           ccy,
+				EnforceNonNegative: true,
+			},
+			{
+				ID:                 FXSIMMThirdPartyCustodyAccountID(ccy),
+				Name:               ccy + " Segregated UMR SIMM Third-Party Custody Held IM",
+				Type:               AccountAsset,
+				Currency:           ccy,
+				EnforceNonNegative: true,
+			},
+			{
+				ID:                 FXSIMMSegregatedObligationAccountID(ccy),
+				Name:               ccy + " Segregated UMR SIMM Custodian Return Obligation",
+				Type:               AccountLiability,
+				Currency:           ccy,
+				EnforceNonNegative: true,
+			},
+			{
+				ID:                 FXRecallClaimPendingAccountID(ccy),
+				Name:               ccy + " Pending Payment Recall Claim Suspense",
+				Type:               AccountAsset,
+				Currency:           ccy,
+				EnforceNonNegative: true,
+			},
+			{
+				ID:                 FXRecallReturnFeeAccountID(ccy),
+				Name:               ccy + " Payment Recall Correspondent Return Fee Expense",
+				Type:               AccountExpense,
+				Currency:           ccy,
+				EnforceNonNegative: false,
+			},
 		}
 		for _, sp := range specs {
 			if err := sub.RegisterAccount(sp); err != nil {
@@ -1109,6 +1168,7 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 		sub.SetAllowOverdraft(FXNostroSuspenseAccountID(ccy), true)
 		sub.SetAllowOverdraft(FXCorrespondentFeeAccountID(ccy), true)
 		sub.SetAllowOverdraft(FXCorrespondentInterestAccountID(ccy), true)
+		sub.SetAllowOverdraft(FXRecallReturnFeeAccountID(ccy), true)
 		subLedgers[ccy] = sub
 	}
 
@@ -1140,6 +1200,15 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 		csaTransfers:             make(map[string]*csaTransferIdemEntry),
 		csaBalances:              make(map[string]int64),
 		csaAccountBuckets:        make(map[string]map[string]int64),
+		umrAgreements:            make(map[string]*UMRCustodianAgreement),
+		simmPositions:            make(map[string]*SIMMCollateralPosition),
+		simmTransfers:            make(map[string]*simmTransferIdemEntry),
+		simmAccountBuckets:       make(map[string]map[string]int64),
+		wiresBySettlementID:      make(map[string]*correspondentWireEntry),
+		wiresByUETR:              make(map[string]*correspondentWireEntry),
+		recallsByID:              make(map[string]*paymentRecallEntry),
+		activeRecallByUETR:       make(map[string]string),
+		returnedWireUETRs:        make(map[string]string),
 	}, nil
 }
 
@@ -2058,18 +2127,24 @@ func (d *FXTreasuryDesk) Snapshot() FXTreasurySnapshot {
 			allOK = false
 		}
 		balances[ccy] = FXCurrencyBalance{
-			Currency:                  ccy,
-			MinorDigits:               digits,
-			NostroReserveMinor:        sub.Balance(FXNostroReserveAccountID(ccy)),
-			NostroPvPHoldMinor:        holdBal,
-			CounterpartyClearingMinor: sub.Balance(FXCounterpartyClearingAccountID(ccy)),
-			FXPositionMinor:           sub.Balance(FXPositionAccountID(ccy)),
-			CSAMarginPostedMinor:      sub.Balance(FXCSAMarginPostedAccountID(ccy)),
-			CSAMarginHeldMinor:        sub.Balance(FXCSAMarginHeldAccountID(ccy)),
-			CSACustodyMinor:           sub.Balance(FXCSACustodyAccountID(ccy)),
-			TotalDebitsMinor:          totDeb,
-			TotalCreditsMinor:         totCred,
-			TrialBalanceOK:            tbOK,
+			Currency:                      ccy,
+			MinorDigits:                   digits,
+			NostroReserveMinor:            sub.Balance(FXNostroReserveAccountID(ccy)),
+			NostroPvPHoldMinor:            holdBal,
+			CounterpartyClearingMinor:     sub.Balance(FXCounterpartyClearingAccountID(ccy)),
+			FXPositionMinor:               sub.Balance(FXPositionAccountID(ccy)),
+			CSAMarginPostedMinor:          sub.Balance(FXCSAMarginPostedAccountID(ccy)),
+			CSAMarginHeldMinor:            sub.Balance(FXCSAMarginHeldAccountID(ccy)),
+			CSACustodyMinor:               sub.Balance(FXCSACustodyAccountID(ccy)),
+			SIMMCustodianPostedMinor:      sub.Balance(FXSIMMCustodianPostedAccountID(ccy)),
+			SIMMPledgedReserveMinor:       sub.Balance(FXSIMMPledgedNostroReserveAccountID(ccy)),
+			SIMMThirdPartyCustodyMinor:    sub.Balance(FXSIMMThirdPartyCustodyAccountID(ccy)),
+			SIMMSegregatedObligationMinor: sub.Balance(FXSIMMSegregatedObligationAccountID(ccy)),
+			RecallClaimPendingMinor:       sub.Balance(FXRecallClaimPendingAccountID(ccy)),
+			RecallReturnFeeMinor:          sub.Balance(FXRecallReturnFeeAccountID(ccy)),
+			TotalDebitsMinor:              totDeb,
+			TotalCreditsMinor:             totCred,
+			TrialBalanceOK:                tbOK,
 		}
 	}
 

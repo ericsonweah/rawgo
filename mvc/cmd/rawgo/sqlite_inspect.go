@@ -579,7 +579,46 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 		return 1
 	}
 
-	// Re-snapshot after v0.6.0..v0.9.0 schema & data so snapshotPath includes all indexes, JSONB, stat1 & stat4 rows!
+	// Verify v0.10.0 PostgreSQL / SQLite 3.33+ UPDATE ... FROM ... RETURNING on sqlDB
+	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE TABLE umr_im_rates (asset_class TEXT PRIMARY KEY, simm_bps INTEGER NOT NULL);
+		INSERT INTO umr_im_rates (asset_class, simm_bps) VALUES ('FX', 400), ('IR', 150);
+		CREATE TABLE umr_im_positions (id INTEGER PRIMARY KEY, asset_class TEXT NOT NULL, notional_minor INTEGER NOT NULL, im_minor INTEGER NOT NULL DEFAULT 0);
+		INSERT INTO umr_im_positions (id, asset_class, notional_minor) VALUES (1, 'FX', 1000000), (2, 'IR', 2000000);
+	`); err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 UPDATE FROM DDL FAILED: %v\n", err)
+		return 1
+	}
+	updRows, err := sqlDB.QueryContext(ctx, `
+		UPDATE umr_im_positions AS p
+		SET im_minor = (p.notional_minor * r.simm_bps) / 10000
+		FROM umr_im_rates AS r
+		WHERE r.asset_class = p.asset_class
+		RETURNING p.id, p.im_minor
+	`)
+	if err != nil {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 UPDATE FROM RETURNING FAILED: %v\n", err)
+		return 1
+	}
+	var totalReturningIM int64
+	var returningCount int
+	for updRows.Next() {
+		var pid, pim int64
+		if sErr := updRows.Scan(&pid, &pim); sErr == nil {
+			returningCount++
+			totalReturningIM += pim
+		}
+	}
+	_ = updRows.Close()
+	if returningCount != 2 || totalReturningIM != 70000 {
+		_ = sqlDB.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 UPDATE FROM RETURNING mismatch: rows=%d im=%d\n", returningCount, totalReturningIM)
+		return 1
+	}
+
+	// Re-snapshot after v0.6.0..v0.10.0 schema & data so snapshotPath includes all indexes, JSONB, stat1 & stat4 rows!
 	_ = os.Remove(snapshotPath)
 	if _, err := sqlDB.ExecContext(ctx, `VACUUM INTO ?`, snapshotPath); err != nil {
 		_ = sqlDB.Close()
@@ -633,6 +672,93 @@ func runSQLiteInspectSelfTest(stdout, stderr io.Writer, asJSON bool) int {
 	stAfter, _ := os.Stat(incPath)
 	if stBefore == nil || stAfter == nil || stAfter.Size() >= stBefore.Size() {
 		fmt.Fprintf(stderr, "sqlite-inspect self-test expected incremental_vacuum to shrink file (%v -> %v)\n", stBefore, stAfter)
+		return 1
+	}
+
+	// Verify v0.10.0 Binary Session Changeset / Patchset Replication & AES-256-GCM + HKDF-SHA-256 Encrypted Pages
+	replSrc, err := sqlite.OpenEngine(":memory:")
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 replSrc OpenEngine FAILED: %v\n", err)
+		return 1
+	}
+	replDst, err := sqlite.OpenEngine(":memory:")
+	if err != nil {
+		_ = replSrc.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 replDst OpenEngine FAILED: %v\n", err)
+		return 1
+	}
+	const replSchema = `CREATE TABLE ledger_balances (acct TEXT PRIMARY KEY, minor INTEGER NOT NULL); INSERT INTO ledger_balances VALUES ('USD-VOSTRO', 500000);`
+	if _, err := replSrc.Exec(ctx, replSchema); err != nil {
+		_ = replSrc.Close()
+		_ = replDst.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 replSrc seed FAILED: %v\n", err)
+		return 1
+	}
+	if _, err := replDst.Exec(ctx, replSchema); err != nil {
+		_ = replSrc.Close()
+		_ = replDst.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 replDst seed FAILED: %v\n", err)
+		return 1
+	}
+	sess, err := replSrc.StartSession("ledger_balances")
+	if err != nil {
+		_ = replSrc.Close()
+		_ = replDst.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 StartSession FAILED: %v\n", err)
+		return 1
+	}
+	if _, err := replSrc.Exec(ctx, `UPDATE ledger_balances SET minor = 750000 WHERE acct = 'USD-VOSTRO'; INSERT INTO ledger_balances VALUES ('EUR-CUSTODY', 320000);`); err != nil {
+		_ = sess.Close()
+		_ = replSrc.Close()
+		_ = replDst.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 replSrc DML FAILED: %v\n", err)
+		return 1
+	}
+	patchBytes, err := sess.Patchset()
+	_ = sess.Close()
+	_ = replSrc.Close()
+	if err != nil || len(patchBytes) == 0 {
+		_ = replDst.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 Patchset FAILED: len=%d err=%v\n", len(patchBytes), err)
+		return 1
+	}
+	applyStats, err := replDst.ApplyChangeset(ctx, patchBytes, func(_ sqlite.ConflictInfo) sqlite.ConflictAction {
+		return sqlite.ConflictReplace
+	})
+	_ = replDst.Close()
+	if err != nil || !applyStats.IsPatchset || applyStats.Applied != 2 {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 ApplyChangeset FAILED: stats=%+v err=%v\n", applyStats, err)
+		return 1
+	}
+
+	encPath := filepath.Join(tmpDir, "encrypted_vault_v0100.sqlite")
+	encKey1 := []byte("0123456789abcdef0123456789abcdef")
+	encKey2Hex := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	encEng, err := sqlite.OpenEncrypted(encPath, encKey1)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 OpenEncrypted FAILED: %v\n", err)
+		return 1
+	}
+	if _, err := encEng.Exec(ctx, `PRAGMA journal_mode = WAL; CREATE TABLE custody_secrets (k TEXT PRIMARY KEY, v TEXT NOT NULL); INSERT INTO custody_secrets VALUES ('umr-custodian', 'SEGREGATED-SIMM-OK');`); err != nil {
+		_ = encEng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 encrypted write FAILED: %v\n", err)
+		return 1
+	}
+	if _, err := encEng.Exec(ctx, fmt.Sprintf(`PRAGMA rekey = '%s'`, encKey2Hex)); err != nil {
+		_ = encEng.Close()
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 PRAGMA rekey FAILED: %v\n", err)
+		return 1
+	}
+	_ = encEng.Close()
+	reopenedEnc, err := sqlite.OpenEngine(encPath + "?_hexkey=" + encKey2Hex)
+	if err != nil {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 reopen rotated encrypted DB FAILED: %v\n", err)
+		return 1
+	}
+	secRes, err := reopenedEnc.Query(ctx, `SELECT v FROM custody_secrets WHERE k = 'umr-custodian'`)
+	_ = reopenedEnc.Close()
+	if err != nil || len(secRes.Rows) != 1 || secRes.Rows[0][0].Text() != "SEGREGATED-SIMM-OK" {
+		fmt.Fprintf(stderr, "sqlite-inspect self-test v0.10.0 rotated encrypted query FAILED: res=%+v err=%v\n", secRes, err)
 		return 1
 	}
 

@@ -390,11 +390,17 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 		RequireCredentialRAR:               requireCredentialRAR,
 		VPSessionTTL:                       vpSessionTTL,
 		VPResponseEncryptionKeys:           jarEncKeys,
+		ACRValuesSupported: []string{
+			auth.ACRPhishingResistantHardware,
+			auth.ACRMultiFactor,
+			auth.ACRPassword,
+		},
 	})
 	if err != nil {
 		return err
 	}
 	app.OAuth2Server = oauthSrv
+	app.oauthCredSigKey = credSigKey
 	app.httpSigNonceCache = auth.NewHTTPSignatureNonceCache(8192, 10*time.Minute)
 
 	app.AdminResources = NewAdminResourceRegistry(app)
@@ -445,6 +451,13 @@ func (app *App) configureAuthOAuthAdminIntegration(secretBytes []byte) error {
 func (app *App) wrapWithAuthPrincipalFromRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := auth.PrincipalFromContext(r.Context()); !ok {
+			if app != nil && app.AuthBridge != nil {
+				if p, err := app.AuthBridge.LoadPrincipal(r); err == nil && p != nil {
+					r = r.WithContext(auth.WithPrincipal(r.Context(), p))
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
 			uid, tenantID, roles, _ := app.extractRealtimeIdentity(r.Context())
 			if uid != "" {
 				ap := &auth.Principal{
@@ -685,6 +698,9 @@ func (app *App) VerifySDJWTPresentation(presentation string, opts auth.SDJWTVeri
 	if strings.TrimSpace(opts.ExpectedIssuer) == "" {
 		opts.ExpectedIssuer = app.OAuth2Server.CredentialIssuerMetadata().CredentialIssuer
 	}
+	if opts.StatusListResolver == nil {
+		opts.StatusListResolver = app.OAuth2Server.StatusListResolver()
+	}
 	return auth.VerifySDJWTPresentation(presentation, app.OAuth2Server.JWKS(), opts)
 }
 
@@ -879,6 +895,7 @@ func (app *App) mountOAuth2Routes(_ string) {
 	app.Router.Get("/oauth/vp/request", app.OAuth2Server.VPRequestObjectHandler().ServeHTTP).Name("oauth.openid4vp.request.object")
 	app.Router.Post("/oauth/vp/response", app.OAuth2Server.VPResponseHandler().ServeHTTP).Name("oauth.openid4vp.response")
 	app.Router.Get("/oauth/vp/result", app.OAuth2Server.VPResultHandler().ServeHTTP).Name("oauth.openid4vp.result")
+	app.Router.Get("/oauth/statuslist/:id", app.OAuth2Server.StatusListHandler().ServeHTTP).Name("oauth.statuslist.get")
 
 	userInfoHandler := app.OAuth2Server.UserInfoHandler()
 	app.Router.Get("/oauth/userinfo", userInfoHandler.ServeHTTP).Name("oauth.userinfo")

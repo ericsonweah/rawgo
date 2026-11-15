@@ -21,12 +21,17 @@ import (
 )
 
 const (
-	// MaxCBORBytes bounds untrusted WebAuthn CBOR payloads to prevent memory-exhaustion DoS.
+	// MaxCBORBytes bounds untrusted WebAuthn and ISO/IEC 18013-5 CBOR payloads to prevent memory-exhaustion DoS.
 	MaxCBORBytes = 64 * 1024
-	// MaxCBORDepth bounds nested CBOR arrays/maps.
-	MaxCBORDepth = 8
+	// MaxCBORDepth bounds nested CBOR arrays, maps, and semantic tags.
+	MaxCBORDepth = 16
 	// MaxCBORItems bounds elements in any single CBOR array or map.
 	MaxCBORItems = 256
+
+	// RFC 8949 / RFC 8943 CBOR semantic tag numbers used by ISO/IEC 18013-5 mdoc credentials.
+	CBORTagDateTimeString   uint64 = 0    // RFC 8949 §3.4.1 standard date/time string (RFC 3339)
+	CBORTagEncodedCBORBytes uint64 = 24   // RFC 8949 §3.4.5.1 embedded CBOR data item (0xd8 0x18 <bstr>)
+	CBORTagFullDate         uint64 = 1004 // RFC 8943 full-date string ("YYYY-MM-DD")
 
 	// COSE algorithm identifiers per IANA COSE Algorithms registry.
 	COSEAlgES256 int64 = -7
@@ -41,6 +46,13 @@ const (
 	AuthDataFlagAT byte = 0x40 // Attested Credential Data Included
 	AuthDataFlagED byte = 0x80 // Extension Data Included
 )
+
+// CBORTag represents an RFC 8949 Major Type 6 tagged data item (for example,
+// Tag 24 EncodedCBORBytes `0xd8 0x18 <bstr>`, Tag 0 tdate, or Tag 1004 full-date).
+type CBORTag struct {
+	Number  uint64
+	Content any
+}
 
 // CBORMapEntry stores a single key/value pair from a decoded RFC 8949 CBOR map.
 // Storing entries in a slice avoids Go runtime panics when adversarial inputs supply
@@ -193,7 +205,7 @@ func (r *cborReader) readItem(depth int) (any, error) {
 		return nil, ErrPasskeyInvalidAttestation
 	}
 	r.totalItems++
-	if r.totalItems > MaxCBORItems*4 {
+	if r.totalItems > MaxCBORItems*8 {
 		return nil, ErrPasskeyInvalidAttestation
 	}
 
@@ -282,6 +294,17 @@ func (r *cborReader) readItem(depth int) (any, error) {
 		}
 		return &CBORMap{Entries: entries}, nil
 
+	case 6: // Semantic tag (RFC 8949 §3.4)
+		tagNum, err := r.readUintArg(addInfo)
+		if err != nil {
+			return nil, err
+		}
+		content, err := r.readItem(depth + 1)
+		if err != nil {
+			return nil, err
+		}
+		return CBORTag{Number: tagNum, Content: content}, nil
+
 	case 7: // Simple values & booleans
 		switch addInfo {
 		case 20:
@@ -322,7 +345,7 @@ func cborKeysEqual(a, b any) bool {
 }
 
 // EncodeCBOR encodes basic Go values (integers, strings, []byte, bool, nil, slices,
-// map[string]any, map[int64]any, and *CBORMap) into canonical RFC 8949 deterministic CBOR.
+// CBORTag, map[string]any, map[int64]any, and *CBORMap) into canonical RFC 8949 deterministic CBOR.
 func EncodeCBOR(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := encodeCBORValue(&buf, v); err != nil {
@@ -369,8 +392,22 @@ func encodeCBORValue(buf *bytes.Buffer, v any) error {
 		}
 	case int:
 		return encodeCBORInt64(buf, int64(val))
+	case int8:
+		return encodeCBORInt64(buf, int64(val))
+	case int16:
+		return encodeCBORInt64(buf, int64(val))
+	case int32:
+		return encodeCBORInt64(buf, int64(val))
 	case int64:
 		return encodeCBORInt64(buf, val)
+	case uint:
+		writeCBORHeader(buf, 0, uint64(val))
+	case uint8:
+		writeCBORHeader(buf, 0, uint64(val))
+	case uint16:
+		writeCBORHeader(buf, 0, uint64(val))
+	case uint32:
+		writeCBORHeader(buf, 0, uint64(val))
 	case uint64:
 		writeCBORHeader(buf, 0, val)
 	case []byte:
@@ -379,6 +416,12 @@ func encodeCBORValue(buf *bytes.Buffer, v any) error {
 	case string:
 		writeCBORHeader(buf, 3, uint64(len(val)))
 		buf.WriteString(val)
+	case []string:
+		writeCBORHeader(buf, 4, uint64(len(val)))
+		for _, elem := range val {
+			writeCBORHeader(buf, 3, uint64(len(elem)))
+			buf.WriteString(elem)
+		}
 	case []any:
 		writeCBORHeader(buf, 4, uint64(len(val)))
 		for _, elem := range val {
@@ -392,6 +435,16 @@ func encodeCBORValue(buf *bytes.Buffer, v any) error {
 			writeCBORHeader(buf, 2, uint64(len(elem)))
 			buf.Write(elem)
 		}
+	case CBORTag:
+		writeCBORHeader(buf, 6, val.Number)
+		return encodeCBORValue(buf, val.Content)
+	case *CBORTag:
+		if val == nil {
+			buf.WriteByte(0xf6)
+			return nil
+		}
+		writeCBORHeader(buf, 6, val.Number)
+		return encodeCBORValue(buf, val.Content)
 	case *CBORMap:
 		if val == nil {
 			writeCBORHeader(buf, 5, 0)

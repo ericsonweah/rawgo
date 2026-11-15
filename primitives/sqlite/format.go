@@ -286,18 +286,21 @@ const (
 
 // Value represents a dynamically typed SQLite storage value.
 type Value struct {
-	kind   ValueKind
-	i64    int64
-	f64    float64
-	str    string
-	blob   []byte
-	isJSON bool
+	kind      ValueKind
+	i64       int64
+	f64       float64
+	str       string
+	blob      []byte
+	isJSON    bool
+	undefined bool
 }
 
 func jsonTextValue(s string) Value {
 	return Value{kind: KindText, str: s, isJSON: true}
 }
 
+// UndefinedValue returns a sentinel Value marking an unchanged/omitted column in a session changeset or patchset.
+func UndefinedValue() Value  { return Value{kind: KindNull, undefined: true} }
 func NullValue() Value       { return Value{kind: KindNull} }
 func IntValue(v int64) Value { return Value{kind: KindInt64, i64: v} }
 func FloatValue(v float64) Value {
@@ -314,8 +317,9 @@ func BlobValue(b []byte) Value {
 	return Value{kind: KindBlob, blob: cp}
 }
 
-func (v Value) Kind() ValueKind { return v.kind }
-func (v Value) IsNull() bool    { return v.kind == KindNull }
+func (v Value) Kind() ValueKind   { return v.kind }
+func (v Value) IsUndefined() bool { return v.undefined }
+func (v Value) IsNull() bool      { return !v.undefined && v.kind == KindNull }
 func (v Value) Int64() int64    { return v.i64 }
 func (v Value) Float64() float64 {
 	if v.kind == KindInt64 {

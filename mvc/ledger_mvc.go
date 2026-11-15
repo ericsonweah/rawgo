@@ -1632,4 +1632,353 @@ func (m *LedgerManager) registerRoutes() {
 			"snapshot": desk.Snapshot(),
 		})
 	}).Name("ledger.fx_treasury.csa.release")
+
+	// ISO 20022 camt.056.001.08 FIToFIPaymentCancellationRequestV08 & camt.029.001.09 ResolutionOfInvestigationV09 Codecs
+	m.app.Router.Post("/api/ledger/settlement/iso20022/camt056", func(w http.ResponseWriter, r *http.Request) {
+		mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if mode == "parse" || strings.Contains(ct, "xml") {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			xmlBytes := raw
+			if strings.Contains(ct, "json") {
+				var wrap struct {
+					XML string `json:"xml"`
+				}
+				if jErr := json.Unmarshal(raw, &wrap); jErr == nil && strings.TrimSpace(wrap.XML) != "" {
+					xmlBytes = []byte(wrap.XML)
+				}
+			}
+			parsed, err := ledger.ParseISO20022Camt056(xmlBytes)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, parsed)
+			return
+		}
+		var msg ledger.FIToFIPaymentCancellationRequestV08
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		xmlOut, err := ledger.EncodeISO20022Camt056(msg)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.EqualFold(r.URL.Query().Get("format"), "json") {
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "camt056_xml": string(xmlOut)})
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(xmlOut)
+	}).Name("ledger.settlement.camt056")
+
+	m.app.Router.Post("/api/ledger/settlement/iso20022/camt029", func(w http.ResponseWriter, r *http.Request) {
+		mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if mode == "parse" || strings.Contains(ct, "xml") {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			xmlBytes := raw
+			if strings.Contains(ct, "json") {
+				var wrap struct {
+					XML string `json:"xml"`
+				}
+				if jErr := json.Unmarshal(raw, &wrap); jErr == nil && strings.TrimSpace(wrap.XML) != "" {
+					xmlBytes = []byte(wrap.XML)
+				}
+			}
+			parsed, err := ledger.ParseISO20022Camt029(xmlBytes)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, parsed)
+			return
+		}
+		var msg ledger.ResolutionOfInvestigationV09
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		xmlOut, err := ledger.EncodeISO20022Camt029(msg)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.EqualFold(r.URL.Query().Get("format"), "json") {
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "camt029_xml": string(xmlOut)})
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(xmlOut)
+	}).Name("ledger.settlement.camt029")
+
+	// BCBS-IOSCO UMR Segregated Initial Margin (ISDA SIMM) Endpoints
+	m.app.Router.Post("/api/ledger/fx-treasury/umr/agreements", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk      string                       `json:"desk"`
+			Agreement ledger.UMRCustodianAgreement `json:"agreement"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		if err := desk.RegisterUMRCustodianAgreement(req.Agreement); err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrDuplicateUMRAgreement) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		saved, _ := desk.GetUMRCustodianAgreement(req.Agreement.AgreementID)
+		_ = rawhttp.JSON(w, http.StatusCreated, map[string]any{
+			"ok":        true,
+			"agreement": saved,
+		})
+	}).Name("ledger.fx_treasury.umr.register")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/umr/simm/evaluate", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk        string                             `json:"desk,omitempty"`
+			Evaluation  *ledger.UMRMarginEvaluationRequest `json:"evaluation,omitempty"`
+			Calculation *ledger.SIMMCalculationRequest     `json:"calculation,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.Desk) != "" && req.Evaluation != nil {
+			desk, ok := m.FXTreasuryDesk(req.Desk)
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+				return
+			}
+			res, err := desk.EvaluateUMRInitialMargin(*req.Evaluation)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+				"ok":     true,
+				"result": res,
+			})
+			return
+		}
+		if req.Calculation == nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": "either (desk + evaluation) or calculation is required"})
+			return
+		}
+		res, err := ledger.ComputeSIMMInitialMargin(*req.Calculation)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"result": res,
+		})
+	}).Name("ledger.fx_treasury.umr.simm.evaluate")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/umr/simm/post", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk                    string                               `json:"desk"`
+			FundPledgedReserveMinor int64                                `json:"fund_pledged_reserve_minor,omitempty"`
+			FundPledgedReserveRef   string                               `json:"fund_pledged_reserve_ref,omitempty"`
+			Transfer                ledger.SIMMCollateralTransferRequest `json:"transfer"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		if req.FundPledgedReserveMinor > 0 {
+			ref := strings.TrimSpace(req.FundPledgedReserveRef)
+			if ref == "" {
+				ref = "SIMM-RESERVE-FUND-" + req.Transfer.TransferID
+			}
+			if fErr := desk.FundSIMMPledgedReserve(req.Transfer.Currency, req.FundPledgedReserveMinor, ref, req.Transfer.TransferredAt); fErr != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": fErr.Error()})
+				return
+			}
+		}
+		pos, err := desk.PostInitialMarginSIMM(req.Transfer)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrSIMMTransferConflict) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"position": pos,
+			"snapshot": desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.umr.simm.post")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/umr/simm/release", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk     string                               `json:"desk"`
+			Transfer ledger.SIMMCollateralTransferRequest `json:"transfer"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		pos, err := desk.ReleaseInitialMarginSIMM(req.Transfer)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrSIMMTransferConflict) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"position": pos,
+			"snapshot": desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.umr.simm.release")
+
+	// Correspondent pacs.009 Wire & Stateful ISO 20022 camt.056 / camt.029 Payment Recall Endpoints
+	m.app.Router.Post("/api/ledger/fx-treasury/correspondent/pacs009", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk string                          `json:"desk"`
+			Wire ledger.CorrespondentWireRequest `json:"wire"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		res, err := desk.SettleCorrespondentPacs009(req.Wire)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"wire":     res,
+			"snapshot": desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.correspondent.pacs009")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/recalls/camt056", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk   string                      `json:"desk"`
+			Recall ledger.PaymentRecallRequest `json:"recall"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		rec, xmlOut, err := desk.InitiatePaymentRecallCamt056(req.Recall)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrRecallConflict) || errors.Is(err, ledger.ErrDuplicateActiveRecall) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusCreated, map[string]any{
+			"ok":          true,
+			"recall":      rec,
+			"camt056_xml": string(xmlOut),
+			"snapshot":    desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.recalls.camt056")
+
+	m.app.Router.Post("/api/ledger/fx-treasury/recalls/camt029", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Desk       string                                `json:"desk"`
+			Resolution ledger.PaymentRecallResolutionRequest `json:"resolution"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		desk, ok := m.FXTreasuryDesk(req.Desk)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		rec, xmlOut, err := desk.ResolvePaymentRecallCamt029(req.Resolution)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, ledger.ErrRecallStateConflict) || errors.Is(err, ledger.ErrRecallConflict) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"recall":      rec,
+			"camt029_xml": string(xmlOut),
+			"snapshot":    desk.Snapshot(),
+		})
+	}).Name("ledger.fx_treasury.recalls.camt029")
+
+	m.app.Router.Get("/api/ledger/fx-treasury/recalls", func(w http.ResponseWriter, r *http.Request) {
+		deskName := strings.TrimSpace(r.URL.Query().Get("desk"))
+		desk, ok := m.FXTreasuryDesk(deskName)
+		if !ok {
+			_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "fx treasury desk not registered"})
+			return
+		}
+		recallID := strings.TrimSpace(r.URL.Query().Get("recall_id"))
+		if recallID != "" {
+			rec, found := desk.GetPaymentRecall(recallID)
+			if !found {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"error": "payment recall not found"})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "recall": rec})
+			return
+		}
+		recalls := desk.ListPaymentRecalls()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"count":   len(recalls),
+			"recalls": recalls,
+		})
+	}).Name("ledger.fx_treasury.recalls.list")
 }

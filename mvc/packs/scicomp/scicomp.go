@@ -68,7 +68,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "sde", ModulePath: "github.com/ericsonweah/rawgo/primitives/sde", Version: "v0.2.0"},
 		{Name: "infogeo", ModulePath: "github.com/ericsonweah/rawgo/primitives/infogeo", Version: "v0.2.0"},
 		{Name: "eikonal", ModulePath: "github.com/ericsonweah/rawgo/primitives/eikonal", Version: "v0.2.0"},
-		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.8.0"},
+		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.9.0"},
 	}
 }
 

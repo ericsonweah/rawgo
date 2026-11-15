@@ -2,7 +2,7 @@
 
 **Complete, Independent, Zero-Dependency Multiprotocol Server & Client System for Go**
 
-`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.8.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
+`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.9.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
 
 - **100% Zero Third-Party or Sibling Dependencies**: `go.mod` contains zero `require` or `replace` directives. Built exclusively on Go's standard library (`net`, `net/http`, `crypto/tls`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`, `compress/flate`) and RawGo-owned code.
 - **Coordinated Single-Address Architecture**: Binds one TCP listener (`net.Listener`) and one UDP packet endpoint (`net.PacketConn`) to the identical local IP and port (including coordinated `:0` ephemeral port discovery and atomic rollback).Accepted TCP connections create per-connection OS sockets as normal.
@@ -251,6 +251,25 @@ srv.HandleHTTP("/api/orders", limiter.WrapHTTP(ordersHandler))
   - `sess.StartServer(ctx, srv2)` reconstructs the inherited TCP `net.Listener` and UDP `net.PacketConn` on the exact same `host:port` and releases intermediate `*os.File` handles so zero FDs leak.
   - `sess.SignalReady()` sends `"READY\n"`, receives `"DRAINING\n"`, increments `CompletedHandoffs`, and (when `AutoDrainOnReadyAck: true`) triggers graceful `srv1.Drain(drainCtx)` so in-flight HTTP, WebSocket, and framed TCP requests complete with zero dropped connections.
   - `sess.Abort(reason)` (or successor crash/timeout before `"READY\n"`) closes inherited FDs, increments `AbortedHandoffs`, and leaves the predecessor generation running undisturbed.
+
+### 6. Drain-Aware Backpressure & Hitless Keep-Alive Load-Shedding (`v0.9.0` `DrainController`)
+- **`srv.EnableDrainBackpressure(DrainBackpressurePolicy)` & `NewDrainController(policy)`**: Coordinates lock-free steady-state admission (`DrainPhaseNormal`), bounded drain-window load shedding (`DrainPhaseDraining`), terminal rejection (`DrainPhaseClosed`), and predecessor HTTP/1.1 keep-alive connection cycling with **zero steady-state heap allocations** (`0 B/op`, `0 allocs/op` in `NORMAL`).
+- **Keep-Alive Cycling & Bounded Drain Shedding**:
+  - When `EmitDrainHeaders: true` (default via `DefaultDrainBackpressurePolicy()`), every HTTP response served during `DRAINING` emits `Connection: close` and `X-RawGo-Drain-State: draining` so upstream load balancers and HTTP/1.1 keep-alive pools immediately cycle connections to the `SCM_RIGHTS` successor generation.
+  - When `MaxInFlightDuringDrain == 0`, all newly arriving HTTP requests after `BeginDrain()` shed immediately with `503 Service Unavailable`, `Retry-After: <sec>`, `Connection: close`, `X-RawGo-Drain-State: draining`, and JSON body `{"error":"server_draining","retry_after_seconds":...}` while already-admitted in-flight requests complete cleanly. When `MaxInFlightDuringDrain > 0`, up to `MaxInFlightDuringDrain` concurrent requests are admitted during `DRAINING`.
+- **Event-Driven Zero-In-Flight Completion & Automatic `SCM_RIGHTS` Wiring**:
+  - `dc.WaitZeroInFlight(ctx)` blocks via event-driven channel wakeup (zero polling loops) until `InFlight` reaches `0` or `GracePeriod` / `ctx` expires.
+  - `srv.Drain(ctx)`, `srv.Shutdown(ctx)`, and `HitlessHandoffCoordinator` (`AutoDrainOnReadyAck: true`) automatically transition the attached `DrainController` to `DRAINING` before waiting on active connections, exposing live counters via `srv.DrainSnapshot()`.
+
+```go
+dc := srv.EnableDrainBackpressure(unified.DrainBackpressurePolicy{
+	MaxInFlightDuringDrain: 0,
+	RetryAfterSeconds:      1,
+	GracePeriod:            10 * time.Second,
+	EmitDrainHeaders:       true,
+})
+_ = dc // Snapshot available via srv.DrainSnapshot() or dc.Snapshot()
+```
 
 ---
 

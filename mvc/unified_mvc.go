@@ -2339,6 +2339,16 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	}).Name("unified.hitless_handoff.status")
 
+	app.Router.Get("/_rawgo/unified/drain-status", func(w http.ResponseWriter, _ *http.Request) {
+		snaps := app.DrainControllersSnapshot()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"version":     rawunified.Version,
+			"count":       len(snaps),
+			"controllers": snaps,
+		})
+	}).Name("unified.drain_backpressure.status")
+
 	return nil
 }
 
@@ -2600,4 +2610,74 @@ func (app *App) MountStandaloneTCPServerOnUnified(name string, prefix []byte, st
 			return standalone.HandleConn(ctx, conn)
 		},
 	})
+}
+
+// EnableDrainBackpressure enables lock-free drain-aware load shedding on srv (defaulting to app.UnifiedServer
+// when srv is nil) and registers the resulting *rawunified.DrainController under name for /_rawgo/unified/drain-status.
+func (app *App) EnableDrainBackpressure(name string, srv *rawunified.Server, policy rawunified.DrainBackpressurePolicy) *rawunified.DrainController {
+	target := srv
+	if target == nil && app != nil {
+		target = app.UnifiedServer
+	}
+	var dc *rawunified.DrainController
+	if target != nil {
+		dc = target.EnableDrainBackpressure(policy)
+	} else {
+		dc = rawunified.NewDrainController(policy)
+	}
+	app.RegisterDrainController(name, dc)
+	return dc
+}
+
+// RegisterDrainController registers an existing *rawunified.DrainController under name for
+// observability on /_rawgo/unified/drain-status.
+func (app *App) RegisterDrainController(name string, dc *rawunified.DrainController) {
+	if app == nil || dc == nil {
+		return
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "default"
+	}
+	app.drainControllersMu.Lock()
+	if app.drainControllers == nil {
+		app.drainControllers = make(map[string]*rawunified.DrainController)
+	}
+	app.drainControllers[clean] = dc
+	app.drainControllersMu.Unlock()
+}
+
+// DrainLoadShedMiddleware wraps a router route or group with dc.WrapHTTP (emitting `Connection: close` and
+// `X-RawGo-Drain-State: draining` during graceful drain and shedding excess arrivals with `503` + `Retry-After`).
+func (app *App) DrainLoadShedMiddleware(name string, dc *rawunified.DrainController) router.Middleware {
+	if dc == nil {
+		dc = rawunified.NewDrainController(rawunified.DefaultDrainBackpressurePolicy())
+	}
+	if app != nil && strings.TrimSpace(name) != "" {
+		app.RegisterDrainController(name, dc)
+	}
+	return func(next http.Handler) http.Handler {
+		return dc.WrapHTTP(next)
+	}
+}
+
+// DrainControllersSnapshot returns lock-free point-in-time snapshots of all registered DrainController instances.
+func (app *App) DrainControllersSnapshot() map[string]rawunified.DrainSnapshot {
+	out := make(map[string]rawunified.DrainSnapshot)
+	if app == nil {
+		return out
+	}
+	app.drainControllersMu.RLock()
+	for name, dc := range app.drainControllers {
+		if dc != nil {
+			out[name] = dc.Snapshot()
+		}
+	}
+	app.drainControllersMu.RUnlock()
+	if app.UnifiedServer != nil && app.UnifiedServer.DrainController() != nil {
+		if _, exists := out["unified_server"]; !exists {
+			out["unified_server"] = app.UnifiedServer.DrainSnapshot()
+		}
+	}
+	return out
 }

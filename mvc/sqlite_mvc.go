@@ -3,6 +3,8 @@ package mvc
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,6 +138,112 @@ func (m *SQLiteManager) OpenEngine(nameOrDSN string) (*sqlite.Engine, error) {
 	}
 	m.engines[dsn] = eng
 	return eng, nil
+}
+
+// OpenEncryptedEngine opens (or returns a cached) AES-256-GCM + HKDF-SHA-256 encrypted *sqlite.Engine
+// handle managed by m, binding every B-Tree page and WAL frame with page-number AAD.
+func (m *SQLiteManager) OpenEncryptedEngine(nameOrDSN string, key []byte) (*sqlite.Engine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, errors.New("mvc/sqlite: manager is closed")
+	}
+	dsn := m.resolvePath(nameOrDSN)
+	if existing, ok := m.engines[dsn]; ok {
+		return existing, nil
+	}
+	if dsn != ":memory:" && !strings.HasPrefix(dsn, "file::memory:") {
+		if err := os.MkdirAll(filepath.Dir(dsn), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	eng, err := sqlite.OpenEncrypted(dsn, key)
+	if err != nil {
+		return nil, err
+	}
+	m.engines[dsn] = eng
+	return eng, nil
+}
+
+// StartSession attaches a deterministic binary changeset/patchset replication session to nameOrDSN.
+func (m *SQLiteManager) StartSession(nameOrDSN string, tables ...string) (*sqlite.Session, error) {
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return nil, err
+	}
+	return eng.StartSession(tables...)
+}
+
+// ApplyChangeset atomically applies a binary RGC1 changeset or RGP1 patchset to nameOrDSN under
+// conflictPolicy ("omit", "replace", or "abort").
+func (m *SQLiteManager) ApplyChangeset(ctx context.Context, nameOrDSN string, data []byte, conflictPolicy string) (sqlite.ChangesetApplyStats, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return sqlite.ChangesetApplyStats{}, err
+	}
+	var action sqlite.ConflictAction
+	switch strings.ToLower(strings.TrimSpace(conflictPolicy)) {
+	case "omit":
+		action = sqlite.ConflictOmit
+	case "replace":
+		action = sqlite.ConflictReplace
+	case "", "abort":
+		action = sqlite.ConflictAbort
+	default:
+		return sqlite.ChangesetApplyStats{}, fmt.Errorf("mvc/sqlite: unsupported conflict_policy %q (expected omit, replace, or abort)", conflictPolicy)
+	}
+	return eng.ApplyChangeset(ctx, data, func(_ sqlite.ConflictInfo) sqlite.ConflictAction {
+		return action
+	})
+}
+
+// CipherStatus queries PRAGMA cipher_status on nameOrDSN and returns its encryption telemetry.
+func (m *SQLiteManager) CipherStatus(ctx context.Context, nameOrDSN string) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return nil, err
+	}
+	qr, err := eng.Query(ctx, "PRAGMA cipher_status")
+	if err != nil {
+		return nil, err
+	}
+	if len(qr.Rows) == 0 || len(qr.Rows[0]) < 4 {
+		return nil, errors.New("mvc/sqlite: empty PRAGMA cipher_status response")
+	}
+	row := qr.Rows[0]
+	return map[string]any{
+		"encrypted":    row[0].Int64(),
+		"cipher":       row[1].Text(),
+		"kdf_salt_hex": row[2].Text(),
+		"page_size":    row[3].Int64(),
+	}, nil
+}
+
+// Rekey rotates or toggles online at-rest page encryption on nameOrDSN (`newHexKey == ""` decrypts back to standard SQLite3 format).
+func (m *SQLiteManager) Rekey(ctx context.Context, nameOrDSN string, newHexKey string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleanHex := strings.TrimSpace(newHexKey)
+	if cleanHex != "" {
+		raw, err := hex.DecodeString(cleanHex)
+		if err != nil || len(raw) != sqlite.CipherKeySize {
+			return sqlite.ErrInvalidCipherKey
+		}
+		cleanHex = hex.EncodeToString(raw)
+	}
+	eng, err := m.OpenEngine(nameOrDSN)
+	if err != nil {
+		return err
+	}
+	_, err = eng.Exec(ctx, fmt.Sprintf("PRAGMA rekey = '%s'", cleanHex))
+	return err
 }
 
 func isValidSQLiteAnalyzeTarget(target string) bool {
@@ -438,6 +546,9 @@ func (m *SQLiteManager) registerRoutes() {
 			"incremental_vacuum_supported":         true,
 			"page_checksums_supported":             true,
 			"jsonb_supported":                      true,
+			"session_changeset_supported":          true,
+			"aes256gcm_page_encryption_supported":  true,
+			"update_from_supported":                true,
 		})
 	})
 
@@ -559,4 +670,118 @@ func (m *SQLiteManager) registerRoutes() {
 			"report": rep,
 		})
 	}).Name("sqlite.incremental_vacuum")
+
+	m.app.Router.Post("/api/sqlite/changeset/inspect", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			ChangesetB64 string `json:"changeset_b64"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.ChangesetB64))
+		if err != nil {
+			raw, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(req.ChangesetB64), "="))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": "invalid base64 changeset_b64"})
+				return
+			}
+		}
+		entries, err := sqlite.InspectChangeset(raw)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		isPatchset := len(entries) > 0 && entries[0].IsPatchset
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"is_patchset": isPatchset,
+			"entry_count": len(entries),
+			"byte_length": len(raw),
+		})
+	}).Name("sqlite.changeset.inspect")
+
+	m.app.Router.Post("/api/sqlite/changeset/apply", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database       string `json:"database"`
+			ChangesetB64   string `json:"changeset_b64"`
+			ConflictPolicy string `json:"conflict_policy,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.ChangesetB64))
+		if err != nil {
+			raw, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(req.ChangesetB64), "="))
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": "invalid base64 changeset_b64"})
+				return
+			}
+		}
+		stats, err := m.ApplyChangeset(r.Context(), req.Database, raw, req.ConflictPolicy)
+		if err != nil {
+			status := http.StatusUnprocessableEntity
+			if errors.Is(err, sqlite.ErrChangesetAborted) {
+				status = http.StatusConflict
+			}
+			_ = rawhttp.JSON(w, status, map[string]any{"error": err.Error(), "stats": stats})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"stats": stats,
+		})
+	}).Name("sqlite.changeset.apply")
+
+	m.app.Router.Post("/api/sqlite/cipher/status", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database string `json:"database"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		st, err := m.CipherStatus(r.Context(), req.Database)
+		if err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"status": st,
+		})
+	}).Name("sqlite.cipher.status")
+
+	m.app.Router.Post("/api/sqlite/cipher/rekey", func(w http.ResponseWriter, r *http.Request) {
+		if !m.app.requireSystemAdminIfConfigured(w, r, "admin.sqlite") {
+			return
+		}
+		var req struct {
+			Database string `json:"database"`
+			HexKey   string `json:"hex_key"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := m.Rekey(r.Context(), req.Database, req.HexKey); err != nil {
+			_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+			return
+		}
+		st, _ := m.CipherStatus(r.Context(), req.Database)
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"status": st,
+		})
+	}).Name("sqlite.cipher.rekey")
 }

@@ -223,6 +223,13 @@ func walFrameFileOffset(frameNo uint32, pageSize uint32) int64 {
 	return int64(WALHeaderSize) + int64(frameNo-1)*int64(WALFrameHeaderSize+pageSize)
 }
 
+func walFrameFileOffsetWithCipher(frameNo uint32, pageSize uint32, c *pageCipher) int64 {
+	if c != nil {
+		return int64(WALHeaderSize) + int64(frameNo-1)*int64(WALFrameHeaderSize+pageSize+CipherWALPayloadOverhead)
+	}
+	return walFrameFileOffset(frameNo, pageSize)
+}
+
 // basePageStore is a concurrency-safe cache of committed pages residing in the main .sqlite file.
 type basePageStore struct {
 	mu    sync.RWMutex
@@ -283,6 +290,7 @@ type walManager struct {
 	dbPath    string
 	walPath   string
 	baseStore *basePageStore
+	cipher    *pageCipher
 
 	writeMu sync.Mutex // serializes WAL writers and checkpoints
 
@@ -319,12 +327,20 @@ func canonicalDBKey(dbPath string) string {
 }
 
 func acquireSharedWAL(dbPath string, readOnly bool, baseHdr Header, mainFilePages uint32) (*walManager, error) {
+	return acquireSharedWALWithCipher(dbPath, readOnly, baseHdr, mainFilePages, nil)
+}
+
+func acquireSharedWALWithCipher(dbPath string, readOnly bool, baseHdr Header, mainFilePages uint32, c *pageCipher) (*walManager, error) {
 	key := canonicalDBKey(dbPath)
 	sharedWALRegistry.mu.Lock()
 	defer sharedWALRegistry.mu.Unlock()
 
 	if existing, ok := sharedWALRegistry.items[key]; ok {
 		existing.mu.Lock()
+		if !samePageCipherKey(existing.cipher, c) {
+			existing.mu.Unlock()
+			return nil, ErrInvalidCipherKey
+		}
 		// Upgrade file handle from read-only to read-write if a writable Engine opens after a read-only handle.
 		if existing.readOnly && !readOnly {
 			f, err := os.OpenFile(existing.walPath, os.O_RDWR|os.O_CREATE, 0o644)
@@ -347,6 +363,7 @@ func acquireSharedWAL(dbPath string, readOnly bool, baseHdr Header, mainFilePage
 		dbPath:            dbPath,
 		walPath:           dbPath + "-wal",
 		baseStore:         newBasePageStore(),
+		cipher:            c,
 		refCount:          1,
 		readOnly:          readOnly,
 		pageFrames:        make(map[uint32][]uint32),
@@ -437,6 +454,9 @@ func (w *walManager) openAndRecoverLocked(readOnly bool, baseHdr Header, mainFil
 }
 
 func (w *walManager) scanDiskWALLocked(baseHdr Header, mainFilePages uint32) error {
+	if w.cipher != nil {
+		return w.scanEncryptedDiskWALLocked(baseHdr, mainFilePages)
+	}
 	w.pageFrames = make(map[uint32][]uint32)
 	w.framePageNos = nil
 	w.maxCommittedFrame = 0
@@ -639,10 +659,23 @@ func (w *walManager) lookupPage(pgno uint32, maxFrame uint32) ([]byte, bool, err
 	targetFrame := frames[idx-1]
 	ps := w.hdr.PageSize
 	f := w.file
+	c := w.cipher
 	w.mu.RUnlock()
 
 	if f == nil {
 		return nil, false, errors.New("sqlite: wal file is closed")
+	}
+	if c != nil {
+		encBuf := make([]byte, ps+CipherWALPayloadOverhead)
+		off := walFrameFileOffsetWithCipher(targetFrame, ps, c) + WALFrameHeaderSize
+		if _, err := f.ReadAt(encBuf, off); err != nil {
+			return nil, false, err
+		}
+		plain, err := c.decryptWALPage(targetFrame, pgno, encBuf)
+		if err != nil {
+			return nil, false, err
+		}
+		return plain, true, nil
 	}
 	buf := make([]byte, ps)
 	off := walFrameFileOffset(targetFrame, ps) + WALFrameHeaderSize
@@ -737,14 +770,25 @@ func (w *walManager) appendUncommittedFrames(pages map[uint32][]byte, pageSize u
 	startFrame := w.maxCommittedFrame + w.uncommittedFrames + 1
 	s0, s1 := w.writeCksum0, w.writeCksum1
 	f := w.file
+	c := w.cipher
 	w.mu.RUnlock()
 
 	for i, pgno := range pgnos {
-		frameBytes, ns0, ns1, err := EncodeWALFrame(walHdr, s0, s1, pgno, 0, pages[pgno])
+		fno := startFrame + uint32(i)
+		var (
+			frameBytes []byte
+			ns0, ns1   uint32
+			err        error
+		)
+		if c != nil {
+			frameBytes, ns0, ns1, err = encodeEncryptedWALFrame(c, walHdr, s0, s1, fno, pgno, 0, pages[pgno])
+		} else {
+			frameBytes, ns0, ns1, err = EncodeWALFrame(walHdr, s0, s1, pgno, 0, pages[pgno])
+		}
 		if err != nil {
 			return err
 		}
-		off := walFrameFileOffset(startFrame+uint32(i), walHdr.PageSize)
+		off := walFrameFileOffsetWithCipher(fno, walHdr.PageSize, c)
 		if _, err := f.WriteAt(frameBytes, off); err != nil {
 			return err
 		}
@@ -801,23 +845,37 @@ func (w *walManager) commitTransaction(
 	prevUncommitted := w.uncommittedFrames
 	s0, s1 := w.committedCksum0, w.committedCksum1
 	f := w.file
+	c := w.cipher
 	w.mu.RUnlock()
 
 	frameSize := WALFrameHeaderSize + int(walHdr.PageSize)
+	if c != nil {
+		frameSize += CipherWALPayloadOverhead
+	}
 
 	// Write intermediate frames (0 .. len-2) with DBSizeAfterCommit = 0 first.
 	if len(pgnos) > 1 {
 		batch := make([]byte, 0, (len(pgnos)-1)*frameSize)
 		for i := 0; i < len(pgnos)-1; i++ {
 			pgno := pgnos[i]
-			fb, ns0, ns1, err := EncodeWALFrame(walHdr, s0, s1, pgno, 0, dirty[pgno])
+			fno := baseFrame + uint32(i) + 1
+			var (
+				fb       []byte
+				ns0, ns1 uint32
+				err      error
+			)
+			if c != nil {
+				fb, ns0, ns1, err = encodeEncryptedWALFrame(c, walHdr, s0, s1, fno, pgno, 0, dirty[pgno])
+			} else {
+				fb, ns0, ns1, err = EncodeWALFrame(walHdr, s0, s1, pgno, 0, dirty[pgno])
+			}
 			if err != nil {
 				return err
 			}
 			batch = append(batch, fb...)
 			s0, s1 = ns0, ns1
 		}
-		if _, err := f.WriteAt(batch, walFrameFileOffset(baseFrame+1, walHdr.PageSize)); err != nil {
+		if _, err := f.WriteAt(batch, walFrameFileOffsetWithCipher(baseFrame+1, walHdr.PageSize, c)); err != nil {
 			return err
 		}
 	}
@@ -832,16 +890,25 @@ func (w *walManager) commitTransaction(
 	// Write final commit frame (len-1) with DBSizeAfterCommit = newPageCount > 0.
 	lastIdx := len(pgnos) - 1
 	lastPgno := pgnos[lastIdx]
-	commitFrameBytes, finalS0, finalS1, err := EncodeWALFrame(walHdr, s0, s1, lastPgno, newPageCount, dirty[lastPgno])
+	commitFrameNo := baseFrame + uint32(len(pgnos))
+	var (
+		commitFrameBytes []byte
+		finalS0, finalS1 uint32
+		err              error
+	)
+	if c != nil {
+		commitFrameBytes, finalS0, finalS1, err = encodeEncryptedWALFrame(c, walHdr, s0, s1, commitFrameNo, lastPgno, newPageCount, dirty[lastPgno])
+	} else {
+		commitFrameBytes, finalS0, finalS1, err = EncodeWALFrame(walHdr, s0, s1, lastPgno, newPageCount, dirty[lastPgno])
+	}
 	if err != nil {
 		return err
 	}
-	commitFrameNo := baseFrame + uint32(len(pgnos))
-	if _, err := f.WriteAt(commitFrameBytes, walFrameFileOffset(commitFrameNo, walHdr.PageSize)); err != nil {
+	if _, err := f.WriteAt(commitFrameBytes, walFrameFileOffsetWithCipher(commitFrameNo, walHdr.PageSize, c)); err != nil {
 		return err
 	}
 	if prevUncommitted > uint32(len(pgnos)) {
-		if err := f.Truncate(walFrameFileOffset(commitFrameNo+1, walHdr.PageSize)); err != nil {
+		if err := f.Truncate(walFrameFileOffsetWithCipher(commitFrameNo+1, walHdr.PageSize, c)); err != nil {
 			return err
 		}
 	}
@@ -864,7 +931,7 @@ func (w *walManager) commitTransaction(
 	w.writeCksum1 = finalS1
 	w.committedDBPages = newPageCount
 	w.committedDBHeader = newHeader
-	w.lastScannedFileLen = walFrameFileOffset(commitFrameNo+1, walHdr.PageSize)
+	w.lastScannedFileLen = walFrameFileOffsetWithCipher(commitFrameNo+1, walHdr.PageSize, c)
 	w.mu.Unlock()
 	return nil
 }
@@ -896,6 +963,7 @@ func (w *walManager) checkpoint(mode WALCheckpointMode, dbFile *os.File) (int, i
 		copy(framePgnos, w.framePageNos[:safeMaxFrame])
 	}
 	walFile := w.file
+	c := w.cipher
 	w.mu.RUnlock()
 
 	if !hasHdr || maxFrame == 0 {
@@ -931,12 +999,25 @@ func (w *walManager) checkpoint(mode WALCheckpointMode, dbFile *os.File) (int, i
 
 		for _, pgno := range sortedPgnos {
 			fno := latestFrameForPage[pgno]
-			buf := make([]byte, ps)
-			off := walFrameFileOffset(fno, ps) + WALFrameHeaderSize
-			if _, err := walFile.ReadAt(buf, off); err != nil {
-				return 0, int(maxFrame), int(alreadyCkpt), curHdr, curPages, err
+			if c != nil {
+				encBuf := make([]byte, ps+CipherWALPayloadOverhead)
+				off := walFrameFileOffsetWithCipher(fno, ps, c) + WALFrameHeaderSize
+				if _, err := walFile.ReadAt(encBuf, off); err != nil {
+					return 0, int(maxFrame), int(alreadyCkpt), curHdr, curPages, err
+				}
+				plain, err := c.decryptWALPage(fno, pgno, encBuf)
+				if err != nil {
+					return 0, int(maxFrame), int(alreadyCkpt), curHdr, curPages, err
+				}
+				writtenPages[pgno] = plain
+			} else {
+				buf := make([]byte, ps)
+				off := walFrameFileOffset(fno, ps) + WALFrameHeaderSize
+				if _, err := walFile.ReadAt(buf, off); err != nil {
+					return 0, int(maxFrame), int(alreadyCkpt), curHdr, curPages, err
+				}
+				writtenPages[pgno] = buf
 			}
-			writtenPages[pgno] = buf
 		}
 
 		// When checkpointing all the way to maxFrame with no pinned readers, bump FileChangeCounter
@@ -945,6 +1026,12 @@ func (w *walManager) checkpoint(mode WALCheckpointMode, dbFile *os.File) (int, i
 			var pg1 []byte
 			if b, ok := writtenPages[1]; ok {
 				pg1 = b
+			} else if c != nil {
+				var err error
+				pg1, err = c.readEncryptedPage(dbFile, 1, int(ps), false)
+				if err != nil {
+					return 0, int(maxFrame), int(alreadyCkpt), curHdr, curPages, err
+				}
 			} else {
 				pg1 = make([]byte, ps)
 				if _, err := dbFile.ReadAt(pg1, 0); err != nil {
@@ -971,13 +1058,22 @@ func (w *walManager) checkpoint(mode WALCheckpointMode, dbFile *os.File) (int, i
 		sort.Slice(writeOrder, func(i, j int) bool { return writeOrder[i] < writeOrder[j] })
 
 		for _, pgno := range writeOrder {
-			if _, err := dbFile.WriteAt(writtenPages[pgno], int64(pgno-1)*int64(ps)); err != nil {
-				return 0, int(maxFrame), int(alreadyCkpt), curHdr, curPages, err
+			if c != nil {
+				if err := c.writeEncryptedPage(dbFile, pgno, writtenPages[pgno]); err != nil {
+					return 0, int(maxFrame), int(alreadyCkpt), curHdr, curPages, err
+				}
+			} else {
+				if _, err := dbFile.WriteAt(writtenPages[pgno], int64(pgno-1)*int64(ps)); err != nil {
+					return 0, int(maxFrame), int(alreadyCkpt), curHdr, curPages, err
+				}
 			}
 		}
 		if safeMaxFrame == maxFrame {
 			if st, err := dbFile.Stat(); err == nil {
 				wantBytes := int64(curPages) * int64(ps)
+				if c != nil {
+					wantBytes = c.encryptedFileSize(curPages, ps)
+				}
 				if st.Size() > wantBytes {
 					if err := dbFile.Truncate(wantBytes); err != nil {
 						return 0, int(maxFrame), int(alreadyCkpt), curHdr, curPages, err

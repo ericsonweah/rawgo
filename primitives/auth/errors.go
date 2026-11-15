@@ -369,6 +369,27 @@ var (
 		msg:   "auth: RFC 9421 signature omitted or failed to resolve a required component",
 		cause: ErrInvalidHTTPSignature,
 	}
+
+	// ErrInvalidMDOC indicates an ISO/IEC 18013-5 mso_mdoc document or DeviceResponse is malformed, expired,
+	// untrusted, tampered, or failed COSE_Sign1 issuer/device signature verification.
+	ErrInvalidMDOC = errors.New("auth: invalid, expired, or tampered ISO/IEC 18013-5 mdoc credential")
+
+	// ErrInvalidStatusList indicates an IETF OAuth Status List (statuslist+jwt) token or compressed bitstring
+	// is malformed, expired, out of bounds, or failed verification.
+	ErrInvalidStatusList = errors.New("auth: invalid or expired OAuth status list")
+
+	// ErrCredentialRevoked indicates a credential's status list entry has status INVALID (1).
+	ErrCredentialRevoked = errors.New("auth: credential has been revoked")
+
+	// ErrCredentialSuspended indicates a credential's status list entry has status SUSPENDED (2).
+	ErrCredentialSuspended = errors.New("auth: credential is suspended")
+
+	// ErrInsufficientUserAuthentication indicates an access token failed RFC 9470 step-up ACR or max_age policy checks.
+	ErrInsufficientUserAuthentication = errors.New("auth: insufficient user authentication level or freshness")
+
+	// ErrUnmetAuthenticationRequirements indicates an authorization request's acr_values or max_age requirements
+	// were not satisfied by the authenticated session ("unmet_authentication_requirements", RFC 9470 §5).
+	ErrUnmetAuthenticationRequirements = errors.New("auth: unmet authentication requirements")
 )
 
 type wrappedSentinelError struct {

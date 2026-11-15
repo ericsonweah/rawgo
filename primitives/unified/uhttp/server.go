@@ -485,11 +485,13 @@ func ServerFromContext(ctx context.Context) (*Server, bool) {
 // integrated routing, admission control, connection limits, stream draining,
 // request cleanup, and bounded-cardinality metrics.
 type Server struct {
-	cfg        ServerConfig
-	router     *Router
-	handler    http.Handler
-	httpServer *http.Server
-	metrics    *MetricsCollector
+	cfg          ServerConfig
+	router       *Router
+	handler      http.Handler
+	coreHandler  http.Handler
+	outerHandler atomic.Pointer[http.Handler]
+	httpServer   *http.Server
+	metrics      *MetricsCollector
 
 	activeSlots chan struct{}
 	queueSlots  chan struct{}
@@ -538,6 +540,7 @@ func NewServer(cfg ServerConfig, handler http.Handler) (*Server, error) {
 		metrics:    NewMetricsCollector(1024),
 		shutdownCh: make(chan struct{}),
 	}
+	s.coreHandler = http.HandlerFunc(s.serveHTTPInner)
 
 	if cfg.MaxConcurrentRequests > 0 {
 		s.activeSlots = make(chan struct{}, cfg.MaxConcurrentRequests)
@@ -619,9 +622,31 @@ func (s *Server) ShutdownChan() <-chan struct{} {
 	return s.shutdownCh
 }
 
+// SetOuterMiddleware installs (or clears when mw == nil) a lock-free outer HTTP middleware
+// executed ahead of Server admission and routing on every ServeHTTP call.
+func (s *Server) SetOuterMiddleware(mw Middleware) {
+	if s == nil {
+		return
+	}
+	if mw == nil {
+		s.outerHandler.Store(nil)
+		return
+	}
+	wrapped := mw(s.coreHandler)
+	s.outerHandler.Store(&wrapped)
+}
+
 // ServeHTTP implements http.Handler, making Server directly usable as a handler component
 // inside existing Go applications or test harnesses as well as a standalone network server.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h := s.outerHandler.Load(); h != nil {
+		(*h).ServeHTTP(w, r)
+		return
+	}
+	s.serveHTTPInner(w, r)
+}
+
+func (s *Server) serveHTTPInner(w http.ResponseWriter, r *http.Request) {
 	if s.closed.Load() {
 		w.Header().Set("Connection", "close")
 		w.Header().Set("Retry-After", "5")

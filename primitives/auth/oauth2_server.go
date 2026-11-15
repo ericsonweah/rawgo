@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -302,6 +303,10 @@ type OAuth2ServerConfig struct {
 	VPSigningKey                          any
 	VPSigningKID                          string
 	VPSigningAlg                          string
+	StatusListTTL                         time.Duration
+	StatusListResolver                    StatusListResolver
+	ACRValuesSupported                    []string
+	AllowBestEffortACR                    bool
 	Clients                               []OAuthClientConfig
 	Clock                                 func() time.Time
 }
@@ -320,6 +325,8 @@ type authCodeRecord struct {
 	CodeChallengeMethod  string
 	Nonce                string
 	DPoPJKT              string
+	ACR                  string
+	AuthTime             int64
 	SecurityEpoch        int64
 	IssuedAt             time.Time
 	ExpiresAt            time.Time
@@ -342,6 +349,8 @@ type accessTokenRecord struct {
 	AuthorizationDetails []AuthorizationDetail
 	DPoPJKT              string
 	CertThumbprint       string
+	ACR                  string
+	AuthTime             int64
 	SecurityEpoch        int64
 	IssuedAt             time.Time
 	ExpiresAt            time.Time
@@ -361,6 +370,8 @@ type refreshTokenRecord struct {
 	AuthorizationDetails []AuthorizationDetail
 	DPoPJKT              string
 	CertThumbprint       string
+	ACR                  string
+	AuthTime             int64
 	SecurityEpoch        int64
 	IssuedAt             time.Time
 	ExpiresAt            time.Time
@@ -387,6 +398,10 @@ type AuthorizeCodeRequest struct {
 	RequestObject        string
 	AuthorizationDetails []AuthorizationDetail
 	DPoPJKT              string
+	ACRValues            string
+	MaxAge               *int64
+	ACR                  string
+	AuthTime             time.Time
 }
 
 // AuthorizeCodeResponse holds the issued single-use authorization code and safe redirect target.
@@ -471,13 +486,15 @@ type AccessTokenClaims struct {
 	JWTID                string                   `json:"jti"`
 	FamilyID             string                   `json:"fid,omitempty"`
 	SecurityEpoch        int64                    `json:"epoch,omitempty"`
+	ACR                  string                   `json:"acr,omitempty"`
+	AuthTime             int64                    `json:"auth_time,omitempty"`
 	Confirmation         *AccessTokenConfirmation `json:"cnf,omitempty"`
 	IssuedAt             int64                    `json:"iat"`
 	NotBefore            int64                    `json:"nbf"`
 	ExpiresAt            int64                    `json:"exp"`
 }
 
-// IntrospectionResponse represents an RFC 7662 §2.2 / RFC 9449 §6.2 / RFC 9396 §9.2 OAuth 2.0 Token Introspection response.
+// IntrospectionResponse represents an RFC 7662 §2.2 / RFC 9449 §6.2 / RFC 9396 §9.2 / RFC 9470 OAuth 2.0 Token Introspection response.
 type IntrospectionResponse struct {
 	Active               bool                     `json:"active"`
 	Scope                string                   `json:"scope,omitempty"`
@@ -493,6 +510,8 @@ type IntrospectionResponse struct {
 	Jti                  string                   `json:"jti,omitempty"`
 	TenantID             string                   `json:"tenant_id,omitempty"`
 	SecurityEpoch        int64                    `json:"security_epoch,omitempty"`
+	ACR                  string                   `json:"acr,omitempty"`
+	AuthTime             int64                    `json:"auth_time,omitempty"`
 	Confirmation         *AccessTokenConfirmation `json:"cnf,omitempty"`
 	AuthorizationDetails []AuthorizationDetail    `json:"authorization_details,omitempty"`
 }
@@ -536,6 +555,7 @@ type OAuth2Server struct {
 	vpByID               map[string]*vpSessionRecord
 	vpIDByStateHash      map[string]string
 	vpOrder              []string
+	statusLists          map[string]*registeredStatusList
 	accessByJTI          map[string]*accessTokenRecord
 	accessByHash         map[string]string // sha256(rawToken) -> JTI
 	refreshByHash        map[string]*refreshTokenRecord
@@ -722,6 +742,7 @@ func NewOAuth2Server(cfg OAuth2ServerConfig) (*OAuth2Server, error) {
 		cNonces:               make(map[string]time.Time),
 		vpByID:                make(map[string]*vpSessionRecord),
 		vpIDByStateHash:       make(map[string]string),
+		statusLists:           make(map[string]*registeredStatusList),
 		accessByJTI:           make(map[string]*accessTokenRecord),
 		accessByHash:          make(map[string]string),
 		refreshByHash:         make(map[string]*refreshTokenRecord),
@@ -743,6 +764,13 @@ func NewOAuth2Server(cfg OAuth2ServerConfig) (*OAuth2Server, error) {
 
 func (s *OAuth2Server) now() time.Time {
 	return s.cfg.Clock().UTC()
+}
+
+func (s *OAuth2Server) supportedACRValues() []string {
+	if len(s.cfg.ACRValuesSupported) > 0 {
+		return slices.Clone(s.cfg.ACRValuesSupported)
+	}
+	return []string{ACRPhishingResistantHardware, ACRMultiFactor, ACRPassword}
 }
 
 // Issuer returns the server's configured issuer identifier.
@@ -897,14 +925,16 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 
 	now := s.now()
 	var (
-		redirectURI string
-		scopes      []string
-		audiences   []string
-		authDetails []AuthorizationDetail
-		challenge   string
-		state       string
-		nonce       string
-		dpopJKT     string
+		redirectURI   string
+		scopes        []string
+		audiences     []string
+		authDetails   []AuthorizationDetail
+		challenge     string
+		state         string
+		nonce         string
+		dpopJKT       string
+		effACRValues  string
+		effMaxAge     *int64
 	)
 
 	if rawRequestURI != "" {
@@ -948,6 +978,17 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 			}
 			dpopJKT = strings.TrimSpace(req.DPoPJKT)
 		}
+		effACRValues = parTicket.ACRValues
+		if effACRValues == "" && !requireSigned {
+			effACRValues = req.ACRValues
+		}
+		if parTicket.MaxAge != nil {
+			v := *parTicket.MaxAge
+			effMaxAge = &v
+		} else if req.MaxAge != nil && !requireSigned {
+			v := *req.MaxAge
+			effMaxAge = &v
+		}
 	} else {
 		if cl.RequirePAR {
 			return nil, ErrPARRequired
@@ -966,6 +1007,11 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 		effChallengeMethod := req.CodeChallengeMethod
 		effDPoPJKT := req.DPoPJKT
 		effAuthDetails := req.AuthorizationDetails
+		effACRValues = req.ACRValues
+		if req.MaxAge != nil {
+			v := *req.MaxAge
+			effMaxAge = &v
+		}
 
 		if jarClaims != nil {
 			if requireSigned {
@@ -982,6 +1028,13 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 				effChallengeMethod = jarClaims.CodeChallengeMethod
 				effDPoPJKT = jarClaims.DPoPJKT
 				effAuthDetails = jarClaims.AuthorizationDetails
+				effACRValues = jarClaims.ACRValues
+				if jarClaims.hasMaxAge {
+					v := jarClaims.MaxAge
+					effMaxAge = &v
+				} else {
+					effMaxAge = nil
+				}
 			} else {
 				if jarClaims.RedirectURI != "" {
 					effRedirectURI = jarClaims.RedirectURI
@@ -1012,6 +1065,13 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 				}
 				if len(jarClaims.AuthorizationDetails) > 0 {
 					effAuthDetails = jarClaims.AuthorizationDetails
+				}
+				if jarClaims.ACRValues != "" {
+					effACRValues = jarClaims.ACRValues
+				}
+				if jarClaims.hasMaxAge {
+					v := jarClaims.MaxAge
+					effMaxAge = &v
 				}
 			}
 		}
@@ -1064,6 +1124,31 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 		nonce = effNonce
 	}
 
+	// RFC 9470 §4-5 / OpenID Connect Core §3.1.2.1: Enforce max_age and acr_values step-up requirements.
+	if effMaxAge != nil && *effMaxAge < 0 {
+		return nil, ErrInvalidBackchannelRequest
+	}
+	sessionACR := strings.TrimSpace(req.ACR)
+	sessionAuthTime := now
+	if !req.AuthTime.IsZero() {
+		sessionAuthTime = req.AuthTime.UTC()
+	} else if effMaxAge != nil {
+		return nil, ErrUnmetAuthenticationRequirements
+	}
+	if effMaxAge != nil {
+		maxAgeDur := time.Duration(*effMaxAge) * time.Second
+		if now.Sub(sessionAuthTime) > maxAgeDur {
+			return nil, ErrUnmetAuthenticationRequirements
+		}
+	}
+	if requestedACRs := strings.Fields(effACRValues); len(requestedACRs) > 0 {
+		if sessionACR == "" || !slices.Contains(requestedACRs, sessionACR) {
+			if !s.cfg.AllowBestEffortACR {
+				return nil, ErrUnmetAuthenticationRequirements
+			}
+		}
+	}
+
 	tenantID := NormalizeTenant(req.TenantID)
 	var epoch int64 = 1
 	if s.cfg.Store != nil {
@@ -1109,6 +1194,8 @@ func (s *OAuth2Server) Authorize(ctx context.Context, req AuthorizeCodeRequest) 
 		CodeChallengeMethod:  "S256",
 		Nonce:                nonce,
 		DPoPJKT:              dpopJKT,
+		ACR:                  sessionACR,
+		AuthTime:             sessionAuthTime.Unix(),
 		SecurityEpoch:        epoch,
 		IssuedAt:             now,
 		ExpiresAt:            exp,
@@ -1301,7 +1388,7 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 		epoch = liveEpoch
 	}
 
-	rawAccess, err := s.mintAccessTokenWithConfirmationsAndRARLocked(
+	rawAccess, err := s.mintAccessTokenWithAuthContextLocked(
 		GrantTypeAuthorizationCode,
 		rec.FamilyID,
 		cl.ClientID,
@@ -1314,6 +1401,8 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 		epoch,
 		effectiveJKT,
 		effectiveCertThumb,
+		rec.ACR,
+		rec.AuthTime,
 		now,
 	)
 	if err != nil {
@@ -1322,7 +1411,7 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 
 	var rawRefresh string
 	if slices.Contains(cl.AllowedGrantTypes, GrantTypeRefreshToken) {
-		rawRefresh, err = s.mintRefreshTokenWithConfirmationsAndRARLocked(
+		rawRefresh, err = s.mintRefreshTokenWithAuthContextLocked(
 			rec.FamilyID,
 			cl.ClientID,
 			rec.AccountID,
@@ -1333,6 +1422,8 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 			epoch,
 			effectiveJKT,
 			effectiveCertThumb,
+			rec.ACR,
+			rec.AuthTime,
 			now,
 		)
 		if err != nil {
@@ -1354,6 +1445,8 @@ func (s *OAuth2Server) exchangeAuthorizationCode(ctx context.Context, req TokenE
 			oidcIDTokenOptions{
 				CertThumbprint: effectiveCertThumb,
 				DPoPJKT:        effectiveJKT,
+				ACR:            rec.ACR,
+				AuthTime:       rec.AuthTime,
 			},
 		)
 		if err != nil {
@@ -1517,7 +1610,7 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 	rtRec.Rotated = true
 	rtRec.RotatedAt = now
 
-	rawAccess, err := s.mintAccessTokenWithConfirmationsAndRARLocked(
+	rawAccess, err := s.mintAccessTokenWithAuthContextLocked(
 		GrantTypeRefreshToken,
 		rtRec.FamilyID,
 		cl.ClientID,
@@ -1530,13 +1623,15 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 		rtRec.SecurityEpoch,
 		effectiveJKT,
 		effectiveCertThumb,
+		rtRec.ACR,
+		rtRec.AuthTime,
 		now,
 	)
 	if err != nil {
 		return nil, err
 	}
 
-	newRefresh, err := s.mintRefreshTokenWithConfirmationsAndRARLocked(
+	newRefresh, err := s.mintRefreshTokenWithAuthContextLocked(
 		rtRec.FamilyID,
 		cl.ClientID,
 		rtRec.AccountID,
@@ -1547,6 +1642,8 @@ func (s *OAuth2Server) exchangeRefreshToken(ctx context.Context, req TokenExchan
 		rtRec.SecurityEpoch,
 		effectiveJKT,
 		effectiveCertThumb,
+		rtRec.ACR,
+		rtRec.AuthTime,
 		now,
 	)
 	if err != nil {
@@ -1697,6 +1794,23 @@ func (s *OAuth2Server) mintAccessTokenWithConfirmationsAndRARLocked(
 	certThumbprint string,
 	now time.Time,
 ) (string, error) {
+	return s.mintAccessTokenWithAuthContextLocked(
+		grantType, familyID, clientID, accountID, username, tenantID,
+		audiences, scopes, authDetails, epoch, dpopJKT, certThumbprint, "", 0, now,
+	)
+}
+
+func (s *OAuth2Server) mintAccessTokenWithAuthContextLocked(
+	grantType, familyID, clientID, accountID, username, tenantID string,
+	audiences, scopes []string,
+	authDetails []AuthorizationDetail,
+	epoch int64,
+	dpopJKT string,
+	certThumbprint string,
+	acr string,
+	authTime int64,
+	now time.Time,
+) (string, error) {
 	jtiHex, err := randomHexID(16)
 	if err != nil {
 		return "", err
@@ -1731,6 +1845,8 @@ func (s *OAuth2Server) mintAccessTokenWithConfirmationsAndRARLocked(
 		JWTID:                jti,
 		FamilyID:             familyID,
 		SecurityEpoch:        epoch,
+		ACR:                  acr,
+		AuthTime:             authTime,
 		Confirmation:         cnf,
 		IssuedAt:             now.Unix(),
 		NotBefore:            now.Unix(),
@@ -1758,6 +1874,8 @@ func (s *OAuth2Server) mintAccessTokenWithConfirmationsAndRARLocked(
 		AuthorizationDetails: cloneAuthorizationDetails(clonedAD),
 		DPoPJKT:              dpopJKT,
 		CertThumbprint:       certThumbprint,
+		ACR:                  acr,
+		AuthTime:             authTime,
 		SecurityEpoch:        epoch,
 		IssuedAt:             now,
 		ExpiresAt:            exp,
@@ -1812,6 +1930,23 @@ func (s *OAuth2Server) mintRefreshTokenWithConfirmationsAndRARLocked(
 	certThumbprint string,
 	now time.Time,
 ) (string, error) {
+	return s.mintRefreshTokenWithAuthContextLocked(
+		familyID, clientID, accountID, tenantID,
+		audiences, scopes, authDetails, epoch, dpopJKT, certThumbprint, "", 0, now,
+	)
+}
+
+func (s *OAuth2Server) mintRefreshTokenWithAuthContextLocked(
+	familyID, clientID, accountID, tenantID string,
+	audiences, scopes []string,
+	authDetails []AuthorizationDetail,
+	epoch int64,
+	dpopJKT string,
+	certThumbprint string,
+	acr string,
+	authTime int64,
+	now time.Time,
+) (string, error) {
 	rawRand, err := randomBase64URL(32)
 	if err != nil {
 		return "", err
@@ -1835,6 +1970,8 @@ func (s *OAuth2Server) mintRefreshTokenWithConfirmationsAndRARLocked(
 		AuthorizationDetails: cloneAuthorizationDetails(authDetails),
 		DPoPJKT:              dpopJKT,
 		CertThumbprint:       certThumbprint,
+		ACR:                  acr,
+		AuthTime:             authTime,
 		SecurityEpoch:        epoch,
 		IssuedAt:             now,
 		ExpiresAt:            now.Add(s.cfg.RefreshTokenTTL),
@@ -1866,6 +2003,8 @@ type oidcIDTokenOptions struct {
 	DPoPJKT         string
 	AuthReqID       string
 	RawRefreshToken string
+	ACR             string
+	AuthTime        int64
 }
 
 func (s *OAuth2Server) signOIDCIDToken(
@@ -1920,6 +2059,12 @@ func (s *OAuth2Server) signOIDCIDTokenExt(
 	}
 	if nonce != "" {
 		claims["nonce"] = nonce
+	}
+	if opts.ACR != "" {
+		claims["acr"] = opts.ACR
+	}
+	if opts.AuthTime > 0 {
+		claims["auth_time"] = opts.AuthTime
 	}
 	if acct != nil {
 		if slices.Contains(scopes, "email") && acct.Email != "" {
@@ -2261,6 +2406,8 @@ func (s *OAuth2Server) IntrospectToken(ctx context.Context, rawToken string) (*I
 			Jti:                  claims.JWTID,
 			TenantID:             claims.TenantID,
 			SecurityEpoch:        claims.SecurityEpoch,
+			ACR:                  claims.ACR,
+			AuthTime:             claims.AuthTime,
 			Confirmation:         cnf,
 			AuthorizationDetails: cloneAuthorizationDetails(claims.AuthorizationDetails),
 		}, nil
@@ -2328,6 +2475,8 @@ func (s *OAuth2Server) IntrospectToken(ctx context.Context, rawToken string) (*I
 		Jti:                  rtCopy.ID,
 		TenantID:             rtCopy.TenantID,
 		SecurityEpoch:        rtCopy.SecurityEpoch,
+		ACR:                  rtCopy.ACR,
+		AuthTime:             rtCopy.AuthTime,
 		Confirmation:         rtCnf,
 		AuthorizationDetails: rtCopy.AuthorizationDetails,
 	}, nil
@@ -2402,6 +2551,8 @@ func writeOAuthTokenError(w http.ResponseWriter, err error) {
 		code = "request_not_supported"
 	case errors.Is(err, ErrInvalidAuthorizationDetails):
 		code = "invalid_authorization_details"
+	case errors.Is(err, ErrUnmetAuthenticationRequirements):
+		code = "unmet_authentication_requirements"
 	case errors.Is(err, ErrAuthorizationPending):
 		code = "authorization_pending"
 	case errors.Is(err, ErrSlowDown):
@@ -2483,6 +2634,23 @@ func (s *OAuth2Server) AuthorizeHandler() http.Handler {
 		if rawScope := strings.TrimSpace(r.Form.Get("scope")); rawScope != "" {
 			scopes = strings.Fields(rawScope)
 		}
+
+		var maxAgePtr *int64
+		if rawMaxAgeVals, hasMaxAge := r.Form["max_age"]; hasMaxAge {
+			if len(rawMaxAgeVals) > 1 {
+				writeOAuthTokenError(w, ErrInvalidBackchannelRequest)
+				return
+			}
+			if trimmedMaxAge := strings.TrimSpace(rawMaxAgeVals[0]); trimmedMaxAge != "" {
+				parsedMaxAge, maErr := strconv.ParseInt(trimmedMaxAge, 10, 64)
+				if maErr != nil || parsedMaxAge < 0 {
+					writeOAuthTokenError(w, ErrInvalidBackchannelRequest)
+					return
+				}
+				maxAgePtr = &parsedMaxAge
+			}
+		}
+
 		resp, err := s.Authorize(r.Context(), AuthorizeCodeRequest{
 			ClientID:             rawClientID,
 			AccountID:            p.AccountID,
@@ -2499,6 +2667,10 @@ func (s *OAuth2Server) AuthorizeHandler() http.Handler {
 			RequestObject:        rawRequest,
 			AuthorizationDetails: authDetails,
 			DPoPJKT:              r.Form.Get("dpop_jkt"),
+			ACRValues:            r.Form.Get("acr_values"),
+			MaxAge:               maxAgePtr,
+			ACR:                  principalSessionACR(p),
+			AuthTime:             principalSessionAuthTime(p, s.now()),
 		})
 		if err != nil {
 			// RFC 9700 §4.1.2: NEVER redirect to an unvalidated or unregistered redirect_uri!
@@ -2689,7 +2861,44 @@ func (s *OAuth2Server) Handler() http.Handler {
 	mux.Handle("/oauth/vp/request", s.vpRequestDispatchHandler())
 	mux.Handle("/oauth/vp/response", s.VPResponseHandler())
 	mux.Handle("/oauth/vp/result", s.VPResultHandler())
+	mux.Handle("/oauth/statuslist/", s.StatusListHandler())
 	return mux
+}
+
+func principalSessionACR(p *Principal) string {
+	if p == nil {
+		return ""
+	}
+	if p.Attributes != nil {
+		if acr := strings.TrimSpace(p.Attributes["acr"]); acr != "" {
+			return acr
+		}
+	}
+	switch p.Method {
+	case MethodPasskey:
+		return ACRPhishingResistantHardware
+	case MethodMFA:
+		return ACRMultiFactor
+	}
+	if strings.EqualFold(string(p.Assurance), "aal3") {
+		return ACRPhishingResistantHardware
+	}
+	if p.Assurance == AssuranceAAL2 {
+		return ACRMultiFactor
+	}
+	return ACRPassword
+}
+
+func principalSessionAuthTime(p *Principal, fallback time.Time) time.Time {
+	if p != nil {
+		if !p.StepUpAt.IsZero() {
+			return p.StepUpAt.UTC()
+		}
+		if !p.AuthenticatedAt.IsZero() {
+			return p.AuthenticatedAt.UTC()
+		}
+	}
+	return fallback.UTC()
 }
 
 // CSRFVerifier validates that a stateful cookie-authenticated HTTP request carries a valid anti-CSRF token.

@@ -33,6 +33,7 @@ type pager struct {
 	pageCount   uint32
 	baseStore   *basePageStore
 	wal         *walManager
+	cipher      *pageCipher
 
 	// Read-only WAL snapshot fields (used by concurrent snapshot readers).
 	isSnapshot   bool
@@ -59,6 +60,10 @@ type pager struct {
 }
 
 func openPager(path string, readOnly bool) (*pager, error) {
+	return openPagerWithKey(path, readOnly, nil)
+}
+
+func openPagerWithKey(path string, readOnly bool, rawKey []byte) (*pager, error) {
 	inMem := path == "" || path == ":memory:"
 	p := &pager{
 		path:        path,
@@ -68,13 +73,20 @@ func openPager(path string, readOnly bool) (*pager, error) {
 		baseStore:   newBasePageStore(),
 	}
 	if inMem {
+		if len(rawKey) > 0 {
+			c, err := newPageCipherWithRandomSalt(rawKey, DefaultPageSize)
+			if err != nil {
+				return nil, err
+			}
+			p.cipher = c
+		}
 		p.journalMode = "memory"
 		p.initFreshMemory()
 		return p, nil
 	}
 
 	if !readOnly {
-		if err := recoverHotJournal(path); err != nil {
+		if err := recoverHotJournalWithKey(path, rawKey); err != nil {
 			return nil, err
 		}
 	}
@@ -100,11 +112,30 @@ func openPager(path string, readOnly bool) (*pager, error) {
 			_ = f.Close()
 			return nil, fmt.Errorf("%w: empty database file", ErrInvalidHeader)
 		}
+		if len(rawKey) > 0 {
+			c, err := newPageCipherWithRandomSalt(rawKey, DefaultPageSize)
+			if err != nil {
+				_ = f.Close()
+				return nil, err
+			}
+			p.cipher = c
+		}
 		if err := p.initFreshFile(); err != nil {
 			_ = f.Close()
 			return nil, err
 		}
 		return p, nil
+	}
+
+	if info.Size() >= CipherEnvelopeMagicLen {
+		var magicProbe [CipherEnvelopeMagicLen]byte
+		if _, err := f.ReadAt(magicProbe[:], 0); err == nil && isEncryptedEnvelopeMagic(magicProbe[:]) {
+			return openEncryptedExistingPager(p, f, info.Size(), rawKey, readOnly)
+		}
+	}
+	if len(rawKey) > 0 {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: database file is not encrypted", ErrInvalidCipherKey)
 	}
 
 	var hdrBuf [HeaderSize]byte
@@ -188,6 +219,7 @@ func (p *pager) newSnapshotPager() (*pager, func()) {
 			pageCount:    dbPages,
 			baseStore:    p.baseStore,
 			wal:          p.wal,
+			cipher:       p.cipher,
 			isSnapshot:   true,
 			snapWALFrame: maxF,
 		}
@@ -204,6 +236,7 @@ func (p *pager) newSnapshotPager() (*pager, func()) {
 		header:      p.header,
 		pageCount:   p.pageCount,
 		baseStore:   p.baseStore,
+		cipher:      p.cipher,
 		isSnapshot:  true,
 	}
 	return snap, func() {}
@@ -243,6 +276,9 @@ func (p *pager) initFreshFile() error {
 	page1, err := makeEmptyLeafTablePage1(hdr)
 	if err != nil {
 		return err
+	}
+	if p.cipher != nil {
+		return p.writeEncryptedFreshFile(hdr, page1)
 	}
 	if _, err := p.file.WriteAt(page1, 0); err != nil {
 		return err
@@ -436,6 +472,9 @@ func (p *pager) refreshFromDiskIfChanged() error {
 	if p.inMemory || p.file == nil || p.isSnapshot {
 		return nil
 	}
+	if p.cipher != nil {
+		return p.refreshEncryptedFromDiskIfChanged()
+	}
 	info, err := p.file.Stat()
 	if err != nil {
 		return err
@@ -562,6 +601,14 @@ func (p *pager) getBasePage(pgno uint32) ([]byte, error) {
 		return nil, fmt.Errorf("%w: missing in-memory page %d", ErrCorruptPage, pgno)
 	}
 	ps := p.pageSize()
+	if p.cipher != nil {
+		buf, err := p.cipher.readEncryptedPage(p.file, pgno, ps, p.wal != nil)
+		if err != nil {
+			return nil, err
+		}
+		p.baseStore.put(pgno, buf)
+		return buf, nil
+	}
 	buf := make([]byte, ps)
 	offset := int64(pgno-1) * int64(ps)
 	if _, err := p.file.ReadAt(buf, offset); err != nil {
@@ -721,22 +768,28 @@ func (p *pager) commitTx() error {
 	}
 
 	ps := int64(p.txHeader.PageSize)
-	for pgno := uint32(1); pgno <= p.txPageCount; pgno++ {
-		data, ok := p.txDirty[pgno]
-		if !ok {
-			continue
-		}
-		if _, err := p.file.WriteAt(data, int64(pgno-1)*ps); err != nil {
+	if p.cipher != nil {
+		if err := p.writeEncryptedCommitPages(uint32(ps)); err != nil {
 			return err
 		}
-	}
-	if p.txPageCount < p.pageCount {
-		if err := p.file.Truncate(int64(p.txPageCount) * ps); err != nil {
+	} else {
+		for pgno := uint32(1); pgno <= p.txPageCount; pgno++ {
+			data, ok := p.txDirty[pgno]
+			if !ok {
+				continue
+			}
+			if _, err := p.file.WriteAt(data, int64(pgno-1)*ps); err != nil {
+				return err
+			}
+		}
+		if p.txPageCount < p.pageCount {
+			if err := p.file.Truncate(int64(p.txPageCount) * ps); err != nil {
+				return err
+			}
+		}
+		if err := p.file.Sync(); err != nil {
 			return err
 		}
-	}
-	if err := p.file.Sync(); err != nil {
-		return err
 	}
 	if p.journalMode == "truncate" {
 		if err := os.Truncate(jPath, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -802,14 +855,20 @@ func (p *pager) setJournalMode(requested string) (string, error) {
 			return p.journalMode, err
 		}
 		copy(cp1[0:HeaderSize], hb[:])
-		if _, err := p.file.WriteAt(cp1, 0); err != nil {
-			return p.journalMode, err
+		if p.cipher != nil {
+			if err := p.cipher.writeEncryptedPage(p.file, 1, cp1); err != nil {
+				return p.journalMode, err
+			}
+		} else {
+			if _, err := p.file.WriteAt(cp1, 0); err != nil {
+				return p.journalMode, err
+			}
 		}
 		if err := p.file.Sync(); err != nil {
 			return p.journalMode, err
 		}
 
-		wal, err := acquireSharedWAL(p.path, false, newHdr, p.pageCount)
+		wal, err := acquireSharedWALWithCipher(p.path, false, newHdr, p.pageCount, p.cipher)
 		if err != nil {
 			return p.journalMode, err
 		}
@@ -842,9 +901,17 @@ func (p *pager) setJournalMode(requested string) (string, error) {
 		p.baseStore = newBasePageStore()
 
 		ps := int(newHdr.PageSize)
-		pg1 := make([]byte, ps)
-		if _, err := p.file.ReadAt(pg1, 0); err != nil {
-			return p.journalMode, err
+		var pg1 []byte
+		if p.cipher != nil {
+			pg1, err = p.cipher.readEncryptedPage(p.file, 1, ps, false)
+			if err != nil {
+				return p.journalMode, err
+			}
+		} else {
+			pg1 = make([]byte, ps)
+			if _, err := p.file.ReadAt(pg1, 0); err != nil {
+				return p.journalMode, err
+			}
 		}
 		newHdr.WriteVersion = 1
 		newHdr.ReadVersion = 1
@@ -857,8 +924,14 @@ func (p *pager) setJournalMode(requested string) (string, error) {
 			return p.journalMode, err
 		}
 		copy(pg1[0:HeaderSize], hb[:])
-		if _, err := p.file.WriteAt(pg1, 0); err != nil {
-			return p.journalMode, err
+		if p.cipher != nil {
+			if err := p.cipher.writeEncryptedPage(p.file, 1, pg1); err != nil {
+				return p.journalMode, err
+			}
+		} else {
+			if _, err := p.file.WriteAt(pg1, 0); err != nil {
+				return p.journalMode, err
+			}
 		}
 		if err := p.file.Sync(); err != nil {
 			return p.journalMode, err
@@ -912,6 +985,9 @@ func (p *pager) walCheckpoint(modeStr string) (busy int, logFrames int, ckptFram
 }
 
 func (p *pager) writeAndSyncJournal(jPath string) error {
+	if p.cipher != nil {
+		return p.writeAndSyncEncryptedJournal(jPath)
+	}
 	var nonceBytes [4]byte
 	_, _ = rand.Read(nonceBytes[:])
 	nonce := binary.BigEndian.Uint32(nonceBytes[:])

@@ -166,8 +166,10 @@ func (p *parser) parseStatement() (Statement, error) {
 		return p.parseDrop()
 	case "INSERT", "REPLACE":
 		return p.parseInsert()
-	case "SELECT", "WITH", "VALUES":
+	case "SELECT", "VALUES":
 		return p.parseSelect()
+	case "WITH":
+		return p.parseWithStatement()
 	case "UPDATE":
 		return p.parseUpdate()
 	case "DELETE":
@@ -1770,6 +1772,22 @@ func (p *parser) parseWithClause() (*WithClause, error) {
 	return wc, nil
 }
 
+func (p *parser) parseWithStatement() (Statement, error) {
+	wc, err := p.parseWithClause()
+	if err != nil {
+		return nil, err
+	}
+	if p.isKeyword("UPDATE") {
+		upd, err := p.parseUpdate()
+		if err != nil {
+			return nil, err
+		}
+		upd.With = wc
+		return upd, nil
+	}
+	return p.parseSelectAfterWith(wc)
+}
+
 func (p *parser) parseSelect() (*SelectStmt, error) {
 	var wc *WithClause
 	if p.isKeyword("WITH") {
@@ -1779,7 +1797,10 @@ func (p *parser) parseSelect() (*SelectStmt, error) {
 			return nil, err
 		}
 	}
+	return p.parseSelectAfterWith(wc)
+}
 
+func (p *parser) parseSelectAfterWith(wc *WithClause) (*SelectStmt, error) {
 	stmt, err := p.parseSelectCore()
 	if err != nil {
 		return nil, err
@@ -1899,46 +1920,12 @@ func (p *parser) parseSelectCore() (*SelectStmt, error) {
 	stmt.Items = items
 
 	if p.matchKeyword("FROM") {
-		first, err := p.parseTableRef()
+		fromRef, joins, err := p.parseFromAndJoinClauses()
 		if err != nil {
 			return nil, err
 		}
-		stmt.From = &first
-
-		for {
-			if p.matchKind(tokComma) {
-				right, err := p.parseTableRef()
-				if err != nil {
-					return nil, err
-				}
-				stmt.Joins = append(stmt.Joins, JoinClause{Type: JoinInner, Right: right})
-				continue
-			}
-			jt, ok, err := p.matchJoinType()
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				break
-			}
-			right, err := p.parseTableRef()
-			if err != nil {
-				return nil, err
-			}
-			var onExpr Expr
-			if p.matchKeyword("ON") {
-				onExpr, err = p.parseExpr()
-				if err != nil {
-					return nil, err
-				}
-			}
-			stmt.Joins = append(stmt.Joins, JoinClause{
-				Type:        jt,
-				PinnedOrder: jt == JoinCross,
-				Right:       right,
-				On:          onExpr,
-			})
-		}
+		stmt.From = fromRef
+		stmt.Joins = joins
 	}
 
 	if p.matchKeyword("WHERE") {
@@ -2185,6 +2172,49 @@ func (p *parser) parseSelectItems() ([]SelectItem, error) {
 	return items, nil
 }
 
+func (p *parser) parseFromAndJoinClauses() (*TableRef, []JoinClause, error) {
+	first, err := p.parseTableRef()
+	if err != nil {
+		return nil, nil, err
+	}
+	var joins []JoinClause
+	for {
+		if p.matchKind(tokComma) {
+			right, err := p.parseTableRef()
+			if err != nil {
+				return nil, nil, err
+			}
+			joins = append(joins, JoinClause{Type: JoinInner, Right: right})
+			continue
+		}
+		jt, ok, err := p.matchJoinType()
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ok {
+			break
+		}
+		right, err := p.parseTableRef()
+		if err != nil {
+			return nil, nil, err
+		}
+		var onExpr Expr
+		if p.matchKeyword("ON") {
+			onExpr, err = p.parseExpr()
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		joins = append(joins, JoinClause{
+			Type:        jt,
+			PinnedOrder: jt == JoinCross,
+			Right:       right,
+			On:          onExpr,
+		})
+	}
+	return &first, joins, nil
+}
+
 func (p *parser) parseUpdate() (*UpdateStmt, error) {
 	p.next() // UPDATE
 	schema, tbl, err := p.parseQualifiedName()
@@ -2210,6 +2240,14 @@ func (p *parser) parseUpdate() (*UpdateStmt, error) {
 		IndexedBy:   indexedBy,
 		NotIndexed:  notIndexed,
 		Assignments: assigns,
+	}
+	if p.matchKeyword("FROM") {
+		fromRef, joins, err := p.parseFromAndJoinClauses()
+		if err != nil {
+			return nil, err
+		}
+		stmt.From = fromRef
+		stmt.Joins = joins
 	}
 	if p.matchKeyword("WHERE") {
 		w, err := p.parseExpr()

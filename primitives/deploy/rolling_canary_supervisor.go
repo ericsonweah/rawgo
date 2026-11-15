@@ -262,14 +262,15 @@ type CanaryDriver struct {
 
 // CanaryRolloutSpec specifies a single candidate generation rollout executed by RollingCanarySupervisor.
 type CanaryRolloutSpec struct {
-	CandidateGeneration uint64                `json:"candidate_generation"`
-	BundleDir           string                `json:"bundle_dir,omitempty"`
-	TrustedPublicKey    ed25519.PublicKey     `json:"-"`
-	SLOPolicy           CanarySLOPolicy       `json:"slo_policy"`
-	ReadinessProbe      ReadinessProbeFunc    `json:"-"`
-	HTTPReadinessURL    string                `json:"http_readiness_url,omitempty"`
-	TCPReadinessAddr    string                `json:"tcp_readiness_addr,omitempty"`
-	Samples             []CanaryRequestSample `json:"samples,omitempty"`
+	CandidateGeneration uint64                                                                        `json:"candidate_generation"`
+	BundleDir           string                                                                        `json:"bundle_dir,omitempty"`
+	TrustedPublicKey    ed25519.PublicKey                                                             `json:"-"`
+	SLOPolicy           CanarySLOPolicy                                                               `json:"slo_policy"`
+	ReadinessProbe      ReadinessProbeFunc                                                            `json:"-"`
+	HTTPReadinessURL    string                                                                        `json:"http_readiness_url,omitempty"`
+	TCPReadinessAddr    string                                                                        `json:"tcp_readiness_addr,omitempty"`
+	CollectSamples      func(ctx context.Context, candidateGen uint64) ([]CanaryRequestSample, error) `json:"-"`
+	Samples             []CanaryRequestSample                                                         `json:"samples,omitempty"`
 }
 
 // CanaryTransitionEvent records an auditable state transition within RollingCanarySupervisor.
@@ -325,11 +326,57 @@ func NewRollingCanarySupervisor(initialGeneration uint64, driver CanaryDriver) *
 	}
 }
 
+const maxCanaryTransitionHistory = 256
+
+func (s *RollingCanarySupervisor) appendTransitionLocked(ev CanaryTransitionEvent) {
+	if len(s.transitions) >= maxCanaryTransitionHistory {
+		copy(s.transitions, s.transitions[1:])
+		s.transitions[len(s.transitions)-1] = ev
+		return
+	}
+	s.transitions = append(s.transitions, ev)
+}
+
+// ActiveGeneration returns the currently active serving generation without allocating a full snapshot.
+func (s *RollingCanarySupervisor) ActiveGeneration() uint64 {
+	s.stateMu.RLock()
+	gen := s.activeGeneration
+	s.stateMu.RUnlock()
+	return gen
+}
+
 // Snapshot returns a thread-safe deep copy of the supervisor's current state, counters,
 // last SLO verdict, and transition audit trail.
 func (s *RollingCanarySupervisor) Snapshot() CanarySupervisorSnapshot {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
+	return s.snapshotLocked()
+}
+
+// RollbackToGeneration transitions an already-promoted RollingCanarySupervisor back to
+// restoredGeneration in CanaryStateRolledBack, recording an auditable transition event.
+func (s *RollingCanarySupervisor) RollbackToGeneration(restoredGeneration uint64, reason string) CanarySupervisorSnapshot {
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+
+	now := time.Now().UTC()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+
+	prevState := s.state
+	s.activeGeneration = restoredGeneration
+	s.state = CanaryStateRolledBack
+	s.appendTransitionLocked(CanaryTransitionEvent{
+		From:                prevState,
+		To:                  CanaryStateRolledBack,
+		ActiveGeneration:    restoredGeneration,
+		CandidateGeneration: s.candidateGeneration,
+		Reason:              reason,
+		At:                  now,
+	})
+	s.rollbackCount++
+	s.lastRollbackReason = reason
+	s.updatedAt = now
 	return s.snapshotLocked()
 }
 
@@ -368,7 +415,7 @@ func (s *RollingCanarySupervisor) transition(to CanaryState, reason string) {
 		At:                  now,
 	}
 	s.state = to
-	s.transitions = append(s.transitions, ev)
+	s.appendTransitionLocked(ev)
 	s.updatedAt = now
 	s.stateMu.Unlock()
 }
@@ -391,7 +438,7 @@ func (s *RollingCanarySupervisor) abortAndRollback(ctx context.Context, candidat
 		At:                  now,
 	}
 	s.state = CanaryStateRolledBack
-	s.transitions = append(s.transitions, ev)
+	s.appendTransitionLocked(ev)
 	s.rollbackCount++
 	s.lastRollbackReason = reason
 	s.updatedAt = now
@@ -485,7 +532,14 @@ func (s *RollingCanarySupervisor) ExecuteRollout(ctx context.Context, spec Canar
 	// 4. Canary Observation & Statistical SLO Gate.
 	s.transition(CanaryStateObservingSLO, "evaluating canary traffic SLO window")
 	var samples []CanaryRequestSample
-	if s.driver.CollectSamples != nil {
+	if spec.CollectSamples != nil {
+		collected, err := spec.CollectSamples(ctx, spec.CandidateGeneration)
+		if err != nil {
+			reason := fmt.Sprintf("canary sample collection failed: %v", err)
+			return s.abortAndRollback(ctx, spec.CandidateGeneration, reason, err)
+		}
+		samples = collected
+	} else if s.driver.CollectSamples != nil {
 		collected, err := s.driver.CollectSamples(ctx, spec.CandidateGeneration)
 		if err != nil {
 			reason := fmt.Sprintf("canary sample collection failed: %v", err)
@@ -535,7 +589,7 @@ func (s *RollingCanarySupervisor) ExecuteRollout(ctx context.Context, spec Canar
 		At:                  now,
 	}
 	s.state = CanaryStatePromoted
-	s.transitions = append(s.transitions, ev)
+	s.appendTransitionLocked(ev)
 	s.promotedCount++
 	s.updatedAt = now
 	snap := s.snapshotLocked()

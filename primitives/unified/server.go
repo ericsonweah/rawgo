@@ -292,6 +292,7 @@ type Server struct {
 	ready          atomic.Bool
 	draining       atomic.Bool
 	closed         atomic.Bool
+	drainCtrl      atomic.Pointer[DrainController]
 	readyCh        chan struct{}
 	readyOnce      sync.Once
 	drainCh        chan struct{}
@@ -459,6 +460,9 @@ func (s *Server) SetHTTPHandler(handler http.Handler) error {
 	newHTTPSrv, err := uhttp.NewServer(httpSubCfg, combined)
 	if err != nil {
 		return err
+	}
+	if dc := s.drainCtrl.Load(); dc != nil {
+		newHTTPSrv.SetOuterMiddleware(dc.WrapHTTP)
 	}
 	s.httpServer = newHTTPSrv
 	return nil
@@ -2378,15 +2382,25 @@ func (s *Server) dispatchCustomTCPService(ctx context.Context, connID uint64, re
 // (sending MsgGoAway), custom TCP services, and UDP datagram workers within ctx's deadline.
 // Calling Shutdown multiple times is safe and idempotent.
 func (s *Server) Shutdown(ctx context.Context) error {
+	dc := s.drainCtrl.Load()
 	if !s.started.Load() {
 		s.closed.Store(true)
+		if dc != nil {
+			dc.MarkClosed()
+		}
 		s.drainOnce.Do(func() {
 			close(s.drainCh)
 		})
 		return nil
 	}
+	if dc != nil {
+		dc.BeginDrain()
+	}
 	if !s.draining.CompareAndSwap(false, true) {
 		// Already shutting down or stopped; wait for completion or ctx expiry.
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		select {
 		case <-s.serveDoneCh:
 			return nil
@@ -2404,13 +2418,17 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.httpServer.BeginDrain()
 	}
 
+	defaultTimeout := s.cfg.ShutdownTimeout
+	if dc != nil && dc.Policy().GracePeriod > 0 {
+		defaultTimeout = dc.Policy().GracePeriod
+	}
 	if ctx == nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
+		ctx, cancel = context.WithTimeout(context.Background(), defaultTimeout)
 		defer cancel()
-	} else if _, hasDeadline := ctx.Deadline(); !hasDeadline && s.cfg.ShutdownTimeout > 0 {
+	} else if _, hasDeadline := ctx.Deadline(); !hasDeadline && defaultTimeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, s.cfg.ShutdownTimeout)
+		ctx, cancel = context.WithTimeout(ctx, defaultTimeout)
 		defer cancel()
 	}
 
@@ -2503,6 +2521,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		drainWG.Add(1)
 		go func() {
 			defer drainWG.Done()
+			if dc != nil {
+				_ = dc.WaitZeroInFlight(ctx)
+			}
 			if err := s.httpServer.Shutdown(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				errCh <- err
 			}
@@ -2622,6 +2643,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 
 	s.closed.Store(true)
+	if dc != nil {
+		dc.MarkClosed()
+	}
 	s.serveDoneOnce.Do(func() {
 		close(s.serveDoneCh)
 	})

@@ -947,29 +947,32 @@ type SDJWTIssueOptions struct {
 	SelectiveClaims          map[string]any
 	DecoyCount               int
 	HolderPublicJWK          map[string]any
+	Status                   *StatusListReference
 }
 
 // SDJWTVerifyOptions configures RFC 9901 SD-JWT and `kb+jwt` presentation verification.
 type SDJWTVerifyOptions struct {
-	ExpectedIssuer    string
-	ExpectedVCT       string
-	RequireKeyBinding bool
-	ExpectedAudience  string
-	ExpectedNonce     string
-	MaxKeyBindingAge  time.Duration
-	MaxClockSkew      time.Duration
-	Now               func() time.Time
+	ExpectedIssuer     string
+	ExpectedVCT        string
+	RequireKeyBinding  bool
+	ExpectedAudience   string
+	ExpectedNonce      string
+	MaxKeyBindingAge   time.Duration
+	MaxClockSkew       time.Duration
+	StatusListResolver StatusListResolver
+	Now                func() time.Time
 }
 
 // VerifiedSDJWTResult contains the reconstructed claims and holder proof metadata of a verified SD-JWT presentation.
 type VerifiedSDJWTResult struct {
-	Issuer                   string         `json:"iss,omitempty"`
-	Subject                  string         `json:"sub,omitempty"`
-	VerifiableCredentialType string         `json:"vct,omitempty"`
-	Claims                   map[string]any `json:"claims"`
-	DisclosedClaimNames      []string       `json:"disclosed_claim_names,omitempty"`
-	ConfirmationJWK          map[string]any `json:"cnf_jwk,omitempty"`
-	KeyBindingVerified       bool           `json:"key_binding_verified"`
+	Issuer                   string               `json:"iss,omitempty"`
+	Subject                  string               `json:"sub,omitempty"`
+	VerifiableCredentialType string               `json:"vct,omitempty"`
+	Claims                   map[string]any       `json:"claims"`
+	DisclosedClaimNames      []string             `json:"disclosed_claim_names,omitempty"`
+	ConfirmationJWK          map[string]any       `json:"cnf_jwk,omitempty"`
+	Status                   *StatusListReference `json:"status,omitempty"`
+	KeyBindingVerified       bool                 `json:"key_binding_verified"`
 	KeyBindingAudience       string         `json:"kb_aud,omitempty"`
 	KeyBindingNonce          string         `json:"kb_nonce,omitempty"`
 	KeyBindingIssuedAt       int64          `json:"kb_iat,omitempty"`
@@ -1127,6 +1130,18 @@ func IssueSDJWT(signer any, opts SDJWTIssueOptions) (string, error) {
 		}
 		payload["cnf"] = map[string]any{
 			"jwk": sanitizedHolderJWK,
+		}
+	}
+
+	if opts.Status != nil {
+		if opts.Status.Idx < 0 || strings.TrimSpace(opts.Status.URI) == "" {
+			return "", ErrInvalidStatusList
+		}
+		payload["status"] = map[string]any{
+			"status_list": map[string]any{
+				"idx": opts.Status.Idx,
+				"uri": strings.TrimSpace(opts.Status.URI),
+			},
 		}
 	}
 
@@ -1547,6 +1562,19 @@ func VerifySDJWTPresentation(presentation string, issuerKeys any, opts SDJWTVeri
 	}
 	if subStr, ok := reconstructed["sub"].(string); ok {
 		res.Subject = subStr
+	}
+
+	if rawStatus, hasStatus := rawPayload["status"]; hasStatus && rawStatus != nil {
+		statusRef, stErr := parseStatusListClaimMap(rawStatus)
+		if stErr != nil {
+			return nil, stErr
+		}
+		res.Status = statusRef
+		if statusRef != nil && opts.StatusListResolver != nil {
+			if _, stErr := CheckCredentialStatusRef(*statusRef, opts.StatusListResolver); stErr != nil {
+				return nil, stErr
+			}
+		}
 	}
 
 	if mustVerifyKB {

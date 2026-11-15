@@ -24,6 +24,10 @@ import {
   parseSDJWT,
   createSDJWTPresentation,
 } from './jwe_sdjwt_passkey.js';
+import {
+  CREDENTIAL_FORMAT_MSO_MDOC,
+  createMDOCDevicePresentation,
+} from './mdoc_statuslist_stepup.js';
 
 export const OPENID4VP_RESPONSE_TYPE = 'vp_token';
 export const OPENID4VP_MODE_DIRECT_POST = 'direct_post';
@@ -216,10 +220,19 @@ function normalizeCandidateCredential(cred) {
   }
   const format = String(cred.format || cred.header?.typ || SDJWT_TYP).trim();
   const vct = String(cred.vct || claims.vct || '').trim();
+  const doctype = String(cred.doctype || cred.docType || claims.doctype || '').trim();
+  if (cred.claimsByNamespace && typeof cred.claimsByNamespace === 'object') {
+    for (const [ns, nsMap] of Object.entries(cred.claimsByNamespace)) {
+      if (!(ns in claims)) {
+        claims[ns] = nsMap;
+      }
+    }
+  }
   return {
     ...cred,
     format,
     vct,
+    doctype,
     claims,
   };
 }
@@ -235,14 +248,24 @@ function validateDCQLQueryStructure(dcqlQuery) {
     if (!id || seenIds.has(id)) {
       throw new Error(`Invalid or duplicate DCQL credential query id "${id}"`);
     }
-    if (fmt !== SDJWT_TYP && fmt !== SDJWT_VC_TYP) {
+    if (fmt !== SDJWT_TYP && fmt !== SDJWT_VC_TYP && fmt !== CREDENTIAL_FORMAT_MSO_MDOC) {
       throw new Error(`Unsupported DCQL credential format "${fmt}"`);
+    }
+    if (fmt === CREDENTIAL_FORMAT_MSO_MDOC && cq.meta?.doctype_value !== undefined) {
+      if (typeof cq.meta.doctype_value !== 'string' || !cq.meta.doctype_value.trim()) {
+        throw new Error(`DCQL mso_mdoc query "${id}" has invalid meta.doctype_value`);
+      }
     }
     seenIds.add(id);
     if (Array.isArray(cq.claims)) {
       for (const cl of cq.claims) {
         if (!Array.isArray(cl?.path) || cl.path.length === 0) {
           throw new Error(`DCQL claim query in "${id}" must have a non-empty path array`);
+        }
+        if (fmt === CREDENTIAL_FORMAT_MSO_MDOC) {
+          if (cl.path.length !== 2 || typeof cl.path[0] !== 'string' || !cl.path[0].trim() || typeof cl.path[1] !== 'string' || !cl.path[1].trim()) {
+            throw new Error(`DCQL mso_mdoc claim query in "${id}" must use a 2-segment [namespace, elementIdentifier] path`);
+          }
         }
         for (const seg of cl.path) {
           const validStr = typeof seg === 'string' && seg.length > 0;
@@ -276,6 +299,12 @@ function validateDCQLQueryStructure(dcqlQuery) {
 function matchSingleCredentialQuery(cq, normalizedCred) {
   if (normalizedCred.format !== cq.format) {
     return null;
+  }
+  if (cq.format === CREDENTIAL_FORMAT_MSO_MDOC) {
+    const reqDoctype = cq.meta?.doctype_value ? String(cq.meta.doctype_value).trim() : '';
+    if (reqDoctype && normalizedCred.doctype !== reqDoctype) {
+      return null;
+    }
   }
   const vctValues = cq.meta?.vct_values;
   if (Array.isArray(vctValues) && vctValues.length > 0) {
@@ -630,17 +659,36 @@ export async function buildVPAuthorizationResponse(options = {}) {
     throw new Error('buildVPAuthorizationResponse requires credentialsByQueryId');
   }
 
-  // Map DCQL requested top-level claim names per queryId when available.
+  // Map DCQL requested claim names / mdoc namespace claim maps per queryId when available.
   const queryClaimNames = {};
+  const queryMDOCNamespaceClaims = {};
   if (req.dcql_query && Array.isArray(req.dcql_query.credentials)) {
     for (const cq of req.dcql_query.credentials) {
       if (cq?.id && Array.isArray(cq.claims) && cq.claims.length > 0) {
-        queryClaimNames[cq.id] = cq.claims
-          .map((cl) => (Array.isArray(cl.path) && typeof cl.path[0] === 'string' ? cl.path[0] : ''))
-          .filter(Boolean);
+        if (cq.format === CREDENTIAL_FORMAT_MSO_MDOC) {
+          const nsMap = {};
+          for (const cl of cq.claims) {
+            if (Array.isArray(cl.path) && cl.path.length === 2) {
+              const [ns, elemId] = cl.path;
+              if (!nsMap[ns]) nsMap[ns] = [];
+              if (!nsMap[ns].includes(elemId)) nsMap[ns].push(elemId);
+            }
+          }
+          queryMDOCNamespaceClaims[cq.id] = nsMap;
+        } else {
+          queryClaimNames[cq.id] = cq.claims
+            .map((cl) => (Array.isArray(cl.path) && typeof cl.path[0] === 'string' ? cl.path[0] : ''))
+            .filter(Boolean);
+        }
       }
     }
   }
+
+  const state = req.state ? String(req.state) : undefined;
+  const responseUri = req.response_uri ? String(req.response_uri) : undefined;
+  const encJWK = responseMode === OPENID4VP_MODE_DIRECT_POST_JWT
+    ? (options.serverEncryptionJWK || req.client_metadata?.jwks?.keys?.[0])
+    : null;
 
   const vpTokenMap = {};
   const entries = Object.entries(options.credentialsByQueryId);
@@ -650,8 +698,37 @@ export async function buildVPAuthorizationResponse(options = {}) {
 
   for (const [queryId, rawEntry] of entries) {
     const entryObj = typeof rawEntry === 'string' ? { sdjwt: rawEntry } : rawEntry;
+    if (entryObj && typeof entryObj.vpToken === 'string' && entryObj.vpToken.trim()) {
+      vpTokenMap[queryId] = entryObj.vpToken.trim();
+      continue;
+    }
+    if (entryObj && entryObj.mdoc) {
+      const devPrivKey = entryObj.devicePrivateKey || entryObj.holderPrivateKey || options.holderPrivateKey;
+      const devAlg = String(entryObj.alg || entryObj.holderAlg || options.holderAlg || 'ES256').trim();
+      if (!devPrivKey) {
+        throw new Error(`devicePrivateKey is required to sign mdoc DeviceResponse for "${queryId}"`);
+      }
+      if (!responseUri) {
+        throw new Error(`request.response_uri is required for mdoc SessionTranscript ("${queryId}")`);
+      }
+      const selectedClaims = entryObj.selectedClaims || queryMDOCNamespaceClaims[queryId];
+      vpTokenMap[queryId] = await createMDOCDevicePresentation({
+        mdoc: entryObj.mdoc,
+        selectedClaims,
+        devicePrivateKey: devPrivKey,
+        devicePublicJwk: entryObj.devicePublicJwk,
+        alg: devAlg,
+        clientId,
+        responseUri,
+        nonce,
+        jwkThumbprint: entryObj.jwkThumbprint,
+        serverEncryptionJwk: encJWK || undefined,
+        crypto: cryptoObj,
+      });
+      continue;
+    }
     if (!entryObj || typeof entryObj.sdjwt !== 'string' || !entryObj.sdjwt.trim()) {
-      throw new Error(`Missing sdjwt string for credential query "${queryId}"`);
+      throw new Error(`Missing sdjwt or mdoc for credential query "${queryId}"`);
     }
     const parsed = await parseSDJWT(entryObj.sdjwt, { crypto: cryptoObj });
     if (parsed.kbJWT) {
@@ -679,11 +756,7 @@ export async function buildVPAuthorizationResponse(options = {}) {
     });
   }
 
-  const state = req.state ? String(req.state) : undefined;
-  const responseUri = req.response_uri ? String(req.response_uri) : undefined;
-
   if (responseMode === OPENID4VP_MODE_DIRECT_POST_JWT) {
-    const encJWK = options.serverEncryptionJWK || req.client_metadata?.jwks?.keys?.[0];
     if (!encJWK) {
       throw new Error('direct_post.jwt requires serverEncryptionJWK or request.client_metadata.jwks.keys[0]');
     }

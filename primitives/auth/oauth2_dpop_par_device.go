@@ -994,13 +994,15 @@ type parTicketRecord struct {
 	CodeChallenge        string
 	CodeChallengeMethod  string
 	DPoPJKT              string
+	ACRValues            string
+	MaxAge               *int64
 	FromSignedRequest    bool
 	IssuedAt             time.Time
 	ExpiresAt            time.Time
 	Consumed             bool
 }
 
-// PushedAuthorizationRequest holds parameters for RFC 9126 POST /oauth/par (including RFC 9101 JAR & RFC 9396 RAR).
+// PushedAuthorizationRequest holds parameters for RFC 9126 POST /oauth/par (including RFC 9101 JAR, RFC 9396 RAR, and RFC 9470 Step-Up).
 type PushedAuthorizationRequest struct {
 	ClientID             string
 	ClientSecret         string
@@ -1014,6 +1016,8 @@ type PushedAuthorizationRequest struct {
 	CodeChallenge        string
 	CodeChallengeMethod  string
 	DPoPJKT              string
+	ACRValues            string
+	MaxAge               *int64
 	RequestObject        string
 	AuthorizationDetails []AuthorizationDetail
 	RequestURI           string // Forbidden inside PAR per RFC 9126 §2.1
@@ -1071,6 +1075,12 @@ func (s *OAuth2Server) PushAuthorizationRequest(ctx context.Context, req PushedA
 	effChallenge := req.CodeChallenge
 	effChallengeMethod := req.CodeChallengeMethod
 	effDPoPJKT := req.DPoPJKT
+	effACRValues := req.ACRValues
+	var effMaxAge *int64
+	if req.MaxAge != nil {
+		v := *req.MaxAge
+		effMaxAge = &v
+	}
 	effAuthDetails := req.AuthorizationDetails
 	fromSignedRequest := false
 
@@ -1103,6 +1113,13 @@ func (s *OAuth2Server) PushAuthorizationRequest(ctx context.Context, req PushedA
 			} else if fromHTTP && !req.dpopFromHeader {
 				effDPoPJKT = ""
 			}
+			effACRValues = jarClaims.ACRValues
+			if jarClaims.hasMaxAge {
+				v := jarClaims.MaxAge
+				effMaxAge = &v
+			} else {
+				effMaxAge = nil
+			}
 			effAuthDetails = jarClaims.AuthorizationDetails
 		} else {
 			if jarClaims.RedirectURI != "" {
@@ -1132,12 +1149,23 @@ func (s *OAuth2Server) PushAuthorizationRequest(ctx context.Context, req PushedA
 			if jarClaims.DPoPJKT != "" {
 				effDPoPJKT = jarClaims.DPoPJKT
 			}
+			if jarClaims.ACRValues != "" {
+				effACRValues = jarClaims.ACRValues
+			}
+			if jarClaims.hasMaxAge {
+				v := jarClaims.MaxAge
+				effMaxAge = &v
+			}
 			if len(jarClaims.AuthorizationDetails) > 0 {
 				effAuthDetails = jarClaims.AuthorizationDetails
 			}
 		}
 	} else if requireSigned {
 		return nil, ErrInvalidRequestObject
+	}
+
+	if effMaxAge != nil && *effMaxAge < 0 {
+		return nil, ErrInvalidBackchannelRequest
 	}
 
 	// RFC 9101 §6.2: inside a JAR request object response_type should be "code" (or default when PAR + JAR supplies code flow).
@@ -1204,6 +1232,8 @@ func (s *OAuth2Server) PushAuthorizationRequest(ctx context.Context, req PushedA
 		CodeChallenge:        challenge,
 		CodeChallengeMethod:  "S256",
 		DPoPJKT:              dpopJKT,
+		ACRValues:            strings.TrimSpace(effACRValues),
+		MaxAge:               effMaxAge,
 		FromSignedRequest:    fromSignedRequest,
 		IssuedAt:             now,
 		ExpiresAt:            exp,
@@ -1344,6 +1374,22 @@ func (s *OAuth2Server) PARHandler() http.Handler {
 			scopes = strings.Fields(rawScope)
 		}
 
+		var maxAgePtr *int64
+		if rawMaxAgeVals, hasMaxAge := r.PostForm["max_age"]; hasMaxAge {
+			if len(rawMaxAgeVals) > 1 {
+				writeOAuthTokenError(w, ErrInvalidBackchannelRequest)
+				return
+			}
+			if trimmedMaxAge := strings.TrimSpace(rawMaxAgeVals[0]); trimmedMaxAge != "" {
+				parsedMaxAge, maErr := strconv.ParseInt(trimmedMaxAge, 10, 64)
+				if maErr != nil || parsedMaxAge < 0 {
+					writeOAuthTokenError(w, ErrInvalidBackchannelRequest)
+					return
+				}
+				maxAgePtr = &parsedMaxAge
+			}
+		}
+
 		res, err := s.PushAuthorizationRequest(ctx, PushedAuthorizationRequest{
 			ClientID:             clientID,
 			ClientSecret:         clientSecret,
@@ -1357,6 +1403,8 @@ func (s *OAuth2Server) PARHandler() http.Handler {
 			CodeChallenge:        r.PostForm.Get("code_challenge"),
 			CodeChallengeMethod:  r.PostForm.Get("code_challenge_method"),
 			DPoPJKT:              dpopJKT,
+			ACRValues:            r.PostForm.Get("acr_values"),
+			MaxAge:               maxAgePtr,
 			RequestObject:        r.PostForm.Get("request"),
 			AuthorizationDetails: authDetails,
 			RequestURI:           r.PostForm.Get("request_uri"),
@@ -2381,6 +2429,7 @@ type OIDCDiscoveryDocument struct {
 	RequestObjectEncryptionAlgValuesSupported []string `json:"request_object_encryption_alg_values_supported,omitempty"`
 	RequestObjectEncryptionEncValuesSupported []string `json:"request_object_encryption_enc_values_supported,omitempty"`
 	AuthorizationDetailsTypesSupported        []string `json:"authorization_details_types_supported,omitempty"`
+	ACRValuesSupported                        []string `json:"acr_values_supported,omitempty"`
 	ScopesSupported                           []string `json:"scopes_supported"`
 }
 
@@ -2424,6 +2473,7 @@ func (s *OAuth2Server) DiscoveryMetadata() OIDCDiscoveryDocument {
 		RequestURIParameterSupported:           true,
 		RequireSignedRequestObject:             s.cfg.RequireSignedRequestObject || s.cfg.RequireEncryptedRequestObject,
 		AuthorizationDetailsTypesSupported:     slices.Clone(s.cfg.AuthorizationDetailsTypesSupported),
+		ACRValuesSupported:                     s.supportedACRValues(),
 		ScopesSupported:                        []string{"openid", "profile", "email", "offline_access"},
 	}
 	if !s.cfg.DisableRequestObject {

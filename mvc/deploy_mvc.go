@@ -34,6 +34,7 @@ type DeployManager struct {
 
 	canaryMu          sync.RWMutex
 	canarySupervisors map[string]*deploy.RollingCanarySupervisor
+	quorumReports     map[string]*deploy.QuorumRolloutReport
 }
 
 func (app *App) configureDeployIntegration() error {
@@ -288,6 +289,72 @@ func (dm *DeployManager) EvaluateCanaryWindow(samples []deploy.CanaryRequestSamp
 	return deploy.EvaluateCanaryWindow(samples, policy)
 }
 
+// NewQuorumRolloutCoordinator constructs a multi-shard wave-based *deploy.QuorumRolloutCoordinator
+// enforcing MinAvailableQuorum, MaxUnavailable, and fleet-wide rollback on canary SLO breach.
+func (dm *DeployManager) NewQuorumRolloutCoordinator(shards []deploy.ShardTarget, policy deploy.QuorumRolloutPolicy) (*deploy.QuorumRolloutCoordinator, error) {
+	return deploy.NewQuorumRolloutCoordinator(shards, policy)
+}
+
+// ExecuteQuorumRollout runs coord.ExecuteRollout(ctx, bundle), records the resulting *deploy.QuorumRolloutReport
+// under serviceName for operational inspection on /api/deploy/quorum/status, and publishes an audit event on app.Events.
+func (dm *DeployManager) ExecuteQuorumRollout(
+	ctx context.Context,
+	serviceName string,
+	coord *deploy.QuorumRolloutCoordinator,
+	bundle deploy.SignedReleaseBundle,
+) (*deploy.QuorumRolloutReport, error) {
+	if coord == nil {
+		return nil, deploy.ErrInvalidQuorumPolicy
+	}
+	rep, err := coord.ExecuteRollout(ctx, bundle)
+	if dm != nil && rep != nil {
+		clean := strings.TrimSpace(serviceName)
+		if clean == "" {
+			clean = strings.TrimSpace(bundle.ServiceName)
+		}
+		if clean == "" {
+			clean = "default"
+		}
+		dm.canaryMu.Lock()
+		if dm.quorumReports == nil {
+			dm.quorumReports = make(map[string]*deploy.QuorumRolloutReport)
+		}
+		dm.quorumReports[clean] = rep
+		dm.canaryMu.Unlock()
+		if dm.app != nil && dm.app.Events != nil {
+			_ = dm.app.Events.Publish(ctx, event.Event{
+				Name: "deploy.quorum_rollout.completed",
+				Payload: map[string]any{
+					"service_name":                  clean,
+					"release_id":                    rep.ReleaseID,
+					"candidate_generation":          rep.CandidateGeneration,
+					"fleet_state":                   rep.FleetState,
+					"promoted_shards":               rep.PromotedShards,
+					"rolled_back_shards":            rep.RolledBackShards,
+					"min_observed_available_shards": rep.MinObservedAvailableShards,
+				},
+			})
+		}
+	}
+	return rep, err
+}
+
+// QuorumRolloutReports returns the latest QuorumRolloutReport per registered serviceName.
+func (dm *DeployManager) QuorumRolloutReports() map[string]*deploy.QuorumRolloutReport {
+	out := make(map[string]*deploy.QuorumRolloutReport)
+	if dm == nil {
+		return out
+	}
+	dm.canaryMu.RLock()
+	defer dm.canaryMu.RUnlock()
+	for k, rep := range dm.quorumReports {
+		if rep != nil {
+			out[k] = rep
+		}
+	}
+	return out
+}
+
 func (app *App) registerDeployRoutes() {
 	if app == nil || app.Router == nil || app.Deploy == nil {
 		return
@@ -427,6 +494,30 @@ func (app *App) registerDeployRoutes() {
 		})
 	}
 
+	quorumStatusHandler := func(w http.ResponseWriter, r *http.Request) {
+		svc := strings.TrimSpace(r.URL.Query().Get("service_name"))
+		reports := app.Deploy.QuorumRolloutReports()
+		if svc != "" {
+			rep, ok := reports[svc]
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "quorum rollout report not found"})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"version": "v" + deploy.Version,
+				"report":  rep,
+			})
+			return
+		}
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"version": "v" + deploy.Version,
+			"count":   len(reports),
+			"reports": reports,
+		})
+	}
+
 	for _, prefix := range []string{"/_rawgo/deploy", "/api/deploy"} {
 		app.Router.Post(prefix+"/start", startHandler)
 		app.Router.Post(prefix+"/advance", advanceHandler)
@@ -434,6 +525,7 @@ func (app *App) registerDeployRoutes() {
 		app.Router.Get(prefix+"/cert-rotator", certRotatorHandler)
 		app.Router.Post(prefix+"/canary/evaluate", canaryEvaluateHandler)
 		app.Router.Get(prefix+"/canary/supervisor", canarySupervisorHandler)
+		app.Router.Get(prefix+"/quorum/status", quorumStatusHandler)
 		app.Router.Post(prefix+"/ops-bundle", opsBundleHandler)
 	}
 

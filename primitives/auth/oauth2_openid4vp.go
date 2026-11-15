@@ -2,9 +2,12 @@ package auth
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -50,15 +53,18 @@ const (
 // Digital Credentials Query Language (DCQL — OpenID4VP 1.0 §6)
 // ============================================================================
 
-// DCQLCredentialMeta constrains format-specific credential metadata such as SD-JWT VC `vct_values`.
+// DCQLCredentialMeta constrains format-specific credential metadata such as SD-JWT VC `vct_values`
+// or ISO/IEC 18013-5 `mso_mdoc` `doctype_value`.
 type DCQLCredentialMeta struct {
-	VCTValues []string `json:"vct_values,omitempty"`
+	VCTValues    []string `json:"vct_values,omitempty"`
+	DoctypeValue string   `json:"doctype_value,omitempty"`
 }
 
 // Clone returns a deep copy of DCQLCredentialMeta.
 func (m DCQLCredentialMeta) Clone() DCQLCredentialMeta {
 	return DCQLCredentialMeta{
-		VCTValues: slices.Clone(m.VCTValues),
+		VCTValues:    slices.Clone(m.VCTValues),
+		DoctypeValue: m.DoctypeValue,
 	}
 }
 
@@ -172,21 +178,29 @@ func (q DCQLQuery) Clone() DCQLQuery {
 	return cp
 }
 
+// Validate validates the DCQLQuery schema, supported credential formats (`dc+sd-jwt`, `vc+sd-jwt`, `mso_mdoc`),
+// metadata (`vct_values`, `doctype_value`), claim paths, `claim_sets`, and `credential_sets`.
+func (q DCQLQuery) Validate() error {
+	return ValidateDCQLQuery(q)
+}
+
 // DCQLCredential represents a verified (or candidate) credential evaluated against a DCQLQuery.
 type DCQLCredential struct {
-	ID     string         `json:"id,omitempty"`
-	Format string         `json:"format"`
-	VCT    string         `json:"vct,omitempty"`
-	Claims map[string]any `json:"claims"`
+	ID      string         `json:"id,omitempty"`
+	Format  string         `json:"format"`
+	VCT     string         `json:"vct,omitempty"`
+	Doctype string         `json:"doctype,omitempty"`
+	Claims  map[string]any `json:"claims"`
 }
 
 // Clone returns a deep copy of DCQLCredential.
 func (c DCQLCredential) Clone() DCQLCredential {
 	return DCQLCredential{
-		ID:     c.ID,
-		Format: c.Format,
-		VCT:    c.VCT,
-		Claims: cloneRARMap(c.Claims),
+		ID:      c.ID,
+		Format:  c.Format,
+		VCT:     c.VCT,
+		Doctype: c.Doctype,
+		Claims:  cloneRARMap(c.Claims),
 	}
 }
 
@@ -220,6 +234,17 @@ func normalizeDCQLSDJWTFormat(raw string) (string, bool) {
 		return f, true
 	}
 	return "", false
+}
+
+func normalizeDCQLCredentialFormat(raw string) (norm string, isMDOC bool, ok bool) {
+	if sdFmt, isSD := normalizeDCQLSDJWTFormat(raw); isSD {
+		return sdFmt, false, true
+	}
+	f := strings.TrimSpace(raw)
+	if f == CredentialFormatMSOMDoc {
+		return CredentialFormatMSOMDoc, true, true
+	}
+	return "", false, false
 }
 
 type dcqlPathSegKind uint8
@@ -302,7 +327,7 @@ func isValidDCQLAllowedValue(v any) bool {
 	}
 }
 
-// ValidateDCQLQuery validates a DCQLQuery schema, checking credential IDs, formats (`dc+sd-jwt` / `vc+sd-jwt`),
+// ValidateDCQLQuery validates a DCQLQuery schema, checking credential IDs, formats (`dc+sd-jwt`, `vc+sd-jwt`, `mso_mdoc`),
 // claim paths, allowed values, `claim_sets`, and `credential_sets`.
 func ValidateDCQLQuery(query DCQLQuery) error {
 	if len(query.Credentials) == 0 || len(query.Credentials) > maxDCQLCredentials {
@@ -317,12 +342,25 @@ func ValidateDCQLQuery(query DCQLQuery) error {
 		if !isValidDCQLIdentifier(cq.ID) || credIDs[cq.ID] {
 			return ErrInvalidDCQLQuery
 		}
-		if _, ok := normalizeDCQLSDJWTFormat(cq.Format); !ok {
+		_, isMDOC, ok := normalizeDCQLCredentialFormat(cq.Format)
+		if !ok {
 			return ErrInvalidDCQLQuery
 		}
-		for _, vct := range cq.Meta.VCTValues {
-			if strings.TrimSpace(vct) == "" {
+		if isMDOC {
+			if len(cq.Meta.VCTValues) > 0 {
 				return ErrInvalidDCQLQuery
+			}
+			if cq.Meta.DoctypeValue != "" && strings.TrimSpace(cq.Meta.DoctypeValue) == "" {
+				return ErrInvalidDCQLQuery
+			}
+		} else {
+			if cq.Meta.DoctypeValue != "" {
+				return ErrInvalidDCQLQuery
+			}
+			for _, vct := range cq.Meta.VCTValues {
+				if strings.TrimSpace(vct) == "" {
+					return ErrInvalidDCQLQuery
+				}
 			}
 		}
 		if len(cq.Claims) > maxDCQLClaims {
@@ -449,6 +487,11 @@ func EvaluateDCQLQuery(query DCQLQuery, presented map[string]DCQLCredential) (*D
 	}, nil
 }
 
+// EvaluateDCQLPresentation aliases EvaluateDCQLQuery for OpenID4VP presentation evaluation callers.
+func EvaluateDCQLPresentation(query DCQLQuery, presented map[string]DCQLCredential) (*DCQLEvaluationResult, error) {
+	return EvaluateDCQLQuery(query, presented)
+}
+
 // MatchDCQLCredentials selects matching credentials from an unordered wallet candidate list for each
 // DCQLCredentialQuery in query, then verifies combinational satisfaction via EvaluateDCQLQuery.
 func MatchDCQLCredentials(query DCQLQuery, candidates []DCQLCredential) (map[string]DCQLCredential, error) {
@@ -474,28 +517,42 @@ func MatchDCQLCredentials(query DCQLQuery, candidates []DCQLCredential) (map[str
 }
 
 func evaluateSingleCredentialQuery(cq DCQLCredentialQuery, cred DCQLCredential) (map[string]any, bool) {
-	wantFmt, ok1 := normalizeDCQLSDJWTFormat(cq.Format)
-	gotFmt, ok2 := normalizeDCQLSDJWTFormat(cred.Format)
-	if !ok1 || !ok2 || wantFmt != gotFmt {
+	wantFmt, wantMDOC, ok1 := normalizeDCQLCredentialFormat(cq.Format)
+	gotFmt, gotMDOC, ok2 := normalizeDCQLCredentialFormat(cred.Format)
+	if !ok1 || !ok2 || wantFmt != gotFmt || wantMDOC != gotMDOC {
 		return nil, false
 	}
 
-	vct := strings.TrimSpace(cred.VCT)
-	if vct == "" && cred.Claims != nil {
-		if rawVCT, ok := cred.Claims["vct"].(string); ok {
-			vct = strings.TrimSpace(rawVCT)
-		}
-	}
-	if len(cq.Meta.VCTValues) > 0 {
-		matchedVCT := false
-		for _, allowedVCT := range cq.Meta.VCTValues {
-			if strings.TrimSpace(allowedVCT) == vct && vct != "" {
-				matchedVCT = true
-				break
+	if wantMDOC {
+		doctype := strings.TrimSpace(cred.Doctype)
+		if doctype == "" && cred.Claims != nil {
+			if rawDT, ok := cred.Claims["doctype"].(string); ok {
+				doctype = strings.TrimSpace(rawDT)
 			}
 		}
-		if !matchedVCT {
-			return nil, false
+		if wantDT := strings.TrimSpace(cq.Meta.DoctypeValue); wantDT != "" {
+			if doctype == "" || doctype != wantDT {
+				return nil, false
+			}
+		}
+	} else {
+		vct := strings.TrimSpace(cred.VCT)
+		if vct == "" && cred.Claims != nil {
+			if rawVCT, ok := cred.Claims["vct"].(string); ok {
+				vct = strings.TrimSpace(rawVCT)
+			}
+		}
+		if len(cq.Meta.VCTValues) > 0 {
+			matchedVCT := false
+			for _, allowedVCT := range cq.Meta.VCTValues {
+				if strings.TrimSpace(allowedVCT) == vct && vct != "" {
+					matchedVCT = true
+					break
+				}
+			}
+			if !matchedVCT {
+				return nil, false
+			}
 		}
 	}
 
@@ -569,6 +626,9 @@ func evaluateSingleCredentialQuery(cq DCQLCredentialQuery, cred DCQLCredential) 
 		for _, entry := range claimExtractedByID {
 			extracted[entry.key] = entry.val
 		}
+		if wantMDOC {
+			mergeMDOCNamespaceClaims(extracted, cq.Claims, claimSatisfiedByID, claimExtractedByID)
+		}
 		return extracted, true
 	}
 
@@ -585,10 +645,47 @@ func evaluateSingleCredentialQuery(cq DCQLCredentialQuery, cred DCQLCredential) 
 				entry := claimExtractedByID[cid]
 				extracted[entry.key] = entry.val
 			}
+			if wantMDOC {
+				mergeMDOCNamespaceClaims(extracted, cq.Claims, claimSatisfiedByID, claimExtractedByID)
+			}
 			return extracted, true
 		}
 	}
 	return nil, false
+}
+
+func mergeMDOCNamespaceClaims(
+	dst map[string]any,
+	claims []DCQLClaimQuery,
+	satisfied map[string]bool,
+	extractedByID map[string]struct {
+		key string
+		val any
+	},
+) {
+	for i, cl := range claims {
+		if len(cl.Path) != 2 {
+			continue
+		}
+		ns, ok1 := cl.Path[0].(string)
+		elemID, ok2 := cl.Path[1].(string)
+		if !ok1 || !ok2 || ns == "" || elemID == "" {
+			continue
+		}
+		idKey := cl.ID
+		if idKey == "" {
+			idKey = fmt.Sprintf("#%d", i)
+		}
+		if !satisfied[idKey] {
+			continue
+		}
+		nsMap, ok := dst[ns].(map[string]any)
+		if !ok {
+			nsMap = make(map[string]any)
+			dst[ns] = nsMap
+		}
+		nsMap[elemID] = cloneRARValue(extractedByID[idKey].val)
+	}
 }
 
 func hasWildcardSegment(segs []normalizedDCQLPathSeg) bool {
@@ -896,6 +993,9 @@ func CreateVPAuthorizationRequest(opts VPAuthorizationRequestOptions) (*VPAuthor
 					"sd-jwt_alg_values": []string{"ES256", "RS256", "EdDSA"},
 					"kb-jwt_alg_values": []string{"ES256", "RS256", "EdDSA"},
 				},
+				CredentialFormatMSOMDoc: map[string]any{
+					"alg": []string{"ES256", "EdDSA"},
+				},
 			},
 		}
 	}
@@ -1159,32 +1259,40 @@ func DecryptVPAuthorizationResponseJWE(
 	compactJWE string,
 	serverKeys []JWEKeyMaterial,
 ) (*VPAuthorizationResponsePayload, JWEHeader, error) {
+	payload, hdr, _, err := decryptVPAuthorizationResponseJWEWithThumbprint(compactJWE, serverKeys)
+	return payload, hdr, err
+}
+
+func decryptVPAuthorizationResponseJWEWithThumbprint(
+	compactJWE string,
+	serverKeys []JWEKeyMaterial,
+) (*VPAuthorizationResponsePayload, JWEHeader, []byte, error) {
 	var zeroHdr JWEHeader
 	trimmed := strings.TrimSpace(compactJWE)
 	if trimmed == "" || len(trimmed) > MaxCompactJWEBytes || strings.ContainsAny(trimmed, " \t\r\n") {
-		return nil, zeroHdr, ErrInvalidJWE
+		return nil, zeroHdr, nil, ErrInvalidJWE
 	}
 	if len(serverKeys) == 0 {
-		return nil, zeroHdr, ErrInvalidJWE
+		return nil, zeroHdr, nil, ErrInvalidJWE
 	}
 
 	parts := strings.Split(trimmed, ".")
 	if len(parts) != 5 || parts[0] == "" || parts[2] == "" || parts[3] == "" || parts[4] == "" {
-		return nil, zeroHdr, ErrInvalidJWE
+		return nil, zeroHdr, nil, ErrInvalidJWE
 	}
 
 	protectedBytes, err := decodeStrictBase64URL(parts[0])
 	if err != nil {
-		return nil, zeroHdr, ErrInvalidJWE
+		return nil, zeroHdr, nil, ErrInvalidJWE
 	}
 	hdr, err := parseStrictJWEHeader(protectedBytes)
 	if err != nil || len(hdr.Crit) > 0 || hdr.Enc != JWEEncA256GCM {
-		return nil, zeroHdr, ErrInvalidJWE
+		return nil, zeroHdr, nil, ErrInvalidJWE
 	}
 	if hdr.Typ != "" {
 		normTyp := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(hdr.Typ)), "application/")
 		if normTyp != VPResponseJWETyp && normTyp != "jwt" && normTyp != "jwe" {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 	}
 
@@ -1192,62 +1300,62 @@ func DecryptVPAuthorizationResponseJWE(
 	if parts[1] != "" {
 		encryptedKey, err = decodeStrictBase64URL(parts[1])
 		if err != nil {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 	}
 	iv, err := decodeStrictBase64URL(parts[2])
 	if err != nil || len(iv) != 12 {
-		return nil, zeroHdr, ErrInvalidJWE
+		return nil, zeroHdr, nil, ErrInvalidJWE
 	}
 	ciphertext, err := decodeStrictBase64URL(parts[3])
 	if err != nil || len(ciphertext) == 0 {
-		return nil, zeroHdr, ErrInvalidJWE
+		return nil, zeroHdr, nil, ErrInvalidJWE
 	}
 	tag, err := decodeStrictBase64URL(parts[4])
 	if err != nil || len(tag) != 16 {
-		return nil, zeroHdr, ErrInvalidJWE
+		return nil, zeroHdr, nil, ErrInvalidJWE
 	}
 
 	var apuBytes, apvBytes []byte
 	if hdr.APU != "" {
 		apuBytes, err = decodeStrictBase64URL(hdr.APU)
 		if err != nil {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 	}
 	if hdr.APV != "" {
 		apvBytes, err = decodeStrictBase64URL(hdr.APV)
 		if err != nil {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 	}
 
 	switch hdr.Alg {
 	case JWEAlgRSAOAEP256:
 		if len(encryptedKey) < 256 || len(encryptedKey) > 1024 || len(hdr.EPK) > 0 {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 	case JWEAlgECDHES:
 		if len(encryptedKey) != 0 || len(hdr.EPK) == 0 {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 	case JWEAlgECDHESA256KW:
 		if len(encryptedKey) != 40 || len(hdr.EPK) == 0 {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 	case "dir":
 		if len(encryptedKey) != 0 || len(hdr.EPK) > 0 {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 	default:
-		return nil, zeroHdr, ErrInvalidJWE
+		return nil, zeroHdr, nil, ErrInvalidJWE
 	}
 
 	var ephemPub *ecdh.PublicKey
 	if hdr.Alg == JWEAlgECDHES || hdr.Alg == JWEAlgECDHESA256KW {
 		ephemPub, err = parseECDHPublicKeyFromJWK(hdr.EPK)
 		if err != nil {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 	}
 
@@ -1278,10 +1386,10 @@ func DecryptVPAuthorizationResponseJWE(
 		dec.UseNumber()
 		obj, objErr := decodeStrictRARObject(dec, 1)
 		if objErr != nil {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 		if _, eofErr := dec.Token(); eofErr != io.EOF {
-			return nil, zeroHdr, ErrInvalidJWE
+			return nil, zeroHdr, nil, ErrInvalidJWE
 		}
 		out := &VPAuthorizationResponsePayload{
 			VPToken: obj["vp_token"],
@@ -1295,10 +1403,16 @@ func DecryptVPAuthorizationResponseJWE(
 		if ed, ok := obj["error_description"].(string); ok {
 			out.ErrorDescription = ed
 		}
-		return out, hdr, nil
+		var jwkThumbBytes []byte
+		if pubJWK, jwkErr := keyMat.PublicJWK(); jwkErr == nil {
+			if thumbB64, tErr := ComputeJWKThumbprintSHA256(pubJWK); tErr == nil {
+				jwkThumbBytes, _ = base64.RawURLEncoding.DecodeString(thumbB64)
+			}
+		}
+		return out, hdr, jwkThumbBytes, nil
 	}
 
-	return nil, zeroHdr, ErrInvalidJWE
+	return nil, zeroHdr, nil, ErrInvalidJWE
 }
 
 // ============================================================================
@@ -1328,17 +1442,18 @@ type VPResponseSubmission struct {
 
 // VPVerificationResult stores the lifecycle status and verified credential claims of an OpenID4VP session.
 type VPVerificationResult struct {
-	RequestID       string                         `json:"request_id"`
-	Status          string                         `json:"status"`
-	ClientID        string                         `json:"client_id,omitempty"`
-	State           string                         `json:"state,omitempty"`
-	ResponseMode    string                         `json:"response_mode,omitempty"`
-	VerifiedAt      *time.Time                     `json:"verified_at,omitempty"`
-	ExpiresAt       time.Time                      `json:"expires_at"`
+	RequestID       string                          `json:"request_id"`
+	Status          string                          `json:"status"`
+	ClientID        string                          `json:"client_id,omitempty"`
+	State           string                          `json:"state,omitempty"`
+	ResponseMode    string                          `json:"response_mode,omitempty"`
+	VerifiedAt      *time.Time                      `json:"verified_at,omitempty"`
+	ExpiresAt       time.Time                       `json:"expires_at"`
 	Credentials     map[string]*VerifiedSDJWTResult `json:"credentials,omitempty"`
-	DisclosedClaims map[string]map[string]any      `json:"disclosed_claims,omitempty"`
-	SatisfiedSets   [][]string                     `json:"satisfied_sets,omitempty"`
-	Error           string                         `json:"error,omitempty"`
+	MDOCCredentials map[string]*VerifiedMDOC        `json:"mdoc_credentials,omitempty"`
+	DisclosedClaims map[string]map[string]any       `json:"disclosed_claims,omitempty"`
+	SatisfiedSets   [][]string                      `json:"satisfied_sets,omitempty"`
+	Error           string                          `json:"error,omitempty"`
 }
 
 // Clone returns a deep copy of VPVerificationResult.
@@ -1359,7 +1474,37 @@ func (r *VPVerificationResult) Clone() *VPVerificationResult {
 				vc.Claims = cloneRARMap(v.Claims)
 				vc.DisclosedClaimNames = slices.Clone(v.DisclosedClaimNames)
 				vc.ConfirmationJWK = maps.Clone(v.ConfirmationJWK)
+				if v.Status != nil {
+					st := *v.Status
+					vc.Status = &st
+				}
 				cp.Credentials[k] = &vc
+			}
+		}
+	}
+	if len(r.MDOCCredentials) > 0 {
+		cp.MDOCCredentials = make(map[string]*VerifiedMDOC, len(r.MDOCCredentials))
+		for k, v := range r.MDOCCredentials {
+			if v != nil {
+				mc := *v
+				if len(v.NameSpaces) > 0 {
+					mc.NameSpaces = make(map[string]map[string]any, len(v.NameSpaces))
+					for ns, elems := range v.NameSpaces {
+						mc.NameSpaces[ns] = cloneRARMap(elems)
+					}
+				}
+				if len(v.DeviceNameSpaces) > 0 {
+					mc.DeviceNameSpaces = make(map[string]map[string]any, len(v.DeviceNameSpaces))
+					for ns, elems := range v.DeviceNameSpaces {
+						mc.DeviceNameSpaces[ns] = cloneRARMap(elems)
+					}
+				}
+				mc.DeviceKeyJWK = maps.Clone(v.DeviceKeyJWK)
+				if v.Status != nil {
+					st := *v.Status
+					mc.Status = &st
+				}
+				cp.MDOCCredentials[k] = &mc
 			}
 		}
 	}
@@ -1626,18 +1771,20 @@ func (s *OAuth2Server) SubmitVPResponse(in VPResponseSubmission) (*VPVerificatio
 
 	var rawVPToken any
 	var state string
+	var jweThumbprintBytes []byte
 	usedJWE := false
 
 	if strings.TrimSpace(in.Response) != "" {
 		if in.VPToken != nil {
 			return nil, fmt.Errorf("%w: conflicting response JWE and plaintext vp_token", ErrInvalidVPRequest)
 		}
-		decPayload, _, err := DecryptVPAuthorizationResponseJWE(in.Response, s.vpEncryptionKeys)
+		decPayload, _, thumbBytes, err := decryptVPAuthorizationResponseJWEWithThumbprint(in.Response, s.vpEncryptionKeys)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidVPRequest, err)
 		}
 		rawVPToken = decPayload.VPToken
 		state = strings.TrimSpace(decPayload.State)
+		jweThumbprintBytes = thumbBytes
 		usedJWE = true
 	} else {
 		rawVPToken = in.VPToken
@@ -1717,13 +1864,55 @@ func (s *OAuth2Server) SubmitVPResponse(in VPResponseSubmission) (*VPVerificatio
 	}
 
 	verifiedSDJWTs := make(map[string]*VerifiedSDJWTResult, len(presByQueryID))
+	verifiedMDOCs := make(map[string]*VerifiedMDOC)
 	dcqlCreds := make(map[string]DCQLCredential, len(presByQueryID))
 	maxSkew := s.cfg.DPoPMaxClockSkew
 	if maxSkew <= 0 {
 		maxSkew = 60 * time.Second
 	}
 
+	queryByID := make(map[string]DCQLCredentialQuery, len(reqSnapshot.DCQLQuery.Credentials))
+	for _, cq := range reqSnapshot.DCQLQuery.Credentials {
+		queryByID[cq.ID] = cq
+	}
+	slResolver := s.StatusListResolver()
+
 	for queryID, rawPres := range presByQueryID {
+		cq, hasCQ := queryByID[queryID]
+		isMDOCQuery := hasCQ && strings.TrimSpace(cq.Format) == CredentialFormatMSOMDoc
+		if isMDOCQuery || (!hasCQ && !strings.Contains(rawPres, "~")) {
+			mdocIssuerKeys := s.resolveVPMDOCIssuerPublicKeys()
+			if len(mdocIssuerKeys) == 0 {
+				return recordRejection(fmt.Errorf("%w: no trusted mdoc issuer keys configured", ErrInvalidVPToken))
+			}
+			vMDOC, mErr := VerifyMDOCPresentation(rawPres, MDOCVerifyOptions{
+				TrustedIssuerKeys:  mdocIssuerKeys,
+				ExpectedDocType:    strings.TrimSpace(cq.Meta.DoctypeValue),
+				ClientID:           reqSnapshot.ClientID,
+				ResponseURI:        reqSnapshot.ResponseURI,
+				Nonce:              reqSnapshot.Nonce,
+				JWKThumbprint:      jweThumbprintBytes,
+				StatusListResolver: slResolver,
+				ClockSkew:          maxSkew,
+				Now:                func() time.Time { return now },
+			})
+			if mErr != nil {
+				return recordRejection(fmt.Errorf("%w: %w", ErrInvalidVPToken, mErr))
+			}
+			verifiedMDOCs[queryID] = vMDOC
+			claimsMap := make(map[string]any, len(vMDOC.NameSpaces))
+			for ns, elems := range vMDOC.NameSpaces {
+				claimsMap[ns] = cloneRARMap(elems)
+			}
+			dcqlCreds[queryID] = DCQLCredential{
+				ID:      queryID,
+				Format:  CredentialFormatMSOMDoc,
+				Doctype: vMDOC.DocType,
+				Claims:  claimsMap,
+			}
+			continue
+		}
+
 		sdjwtFmt, fmtErr := extractSDJWTHeaderTyp(rawPres)
 		if fmtErr != nil {
 			return recordRejection(fmt.Errorf("%w: %w", ErrInvalidVPToken, fmtErr))
@@ -1734,12 +1923,13 @@ func (s *OAuth2Server) SubmitVPResponse(in VPResponseSubmission) (*VPVerificatio
 		}
 
 		verified, vErr := VerifySDJWTPresentation(rawPres, issKeys, SDJWTVerifyOptions{
-			ExpectedIssuer:    expectedIss,
-			RequireKeyBinding: true,
-			ExpectedAudience:  reqSnapshot.ClientID,
-			ExpectedNonce:     reqSnapshot.Nonce,
-			MaxClockSkew:      maxSkew,
-			Now:               func() time.Time { return now },
+			ExpectedIssuer:     expectedIss,
+			RequireKeyBinding:  true,
+			ExpectedAudience:   reqSnapshot.ClientID,
+			ExpectedNonce:      reqSnapshot.Nonce,
+			MaxClockSkew:       maxSkew,
+			StatusListResolver: slResolver,
+			Now:                func() time.Time { return now },
 		})
 		if vErr != nil {
 			return recordRejection(fmt.Errorf("%w: %w", ErrInvalidVPToken, vErr))
@@ -1768,6 +1958,7 @@ func (s *OAuth2Server) SubmitVPResponse(in VPResponseSubmission) (*VPVerificatio
 		VerifiedAt:      &verifiedAt,
 		ExpiresAt:       expAt,
 		Credentials:     verifiedSDJWTs,
+		MDOCCredentials: verifiedMDOCs,
 		DisclosedClaims: dcqlRes.DisclosedClaimsByID,
 		SatisfiedSets:   dcqlRes.SatisfiedSets,
 	}
@@ -2122,15 +2313,87 @@ func (s *OAuth2Server) VPResultHandler() http.Handler {
 	})
 }
 
+func (s *OAuth2Server) resolveVPMDOCIssuerPublicKeys() []crypto.PublicKey {
+	var out []crypto.PublicKey
+	appendMaterial := func(mat any) {
+		if mat == nil {
+			return
+		}
+		switch k := mat.(type) {
+		case *ecdsa.PublicKey:
+			if k != nil {
+				out = append(out, k)
+			}
+		case *ecdsa.PrivateKey:
+			if k != nil {
+				out = append(out, &k.PublicKey)
+			}
+		case ed25519.PublicKey:
+			if len(k) == ed25519.PublicKeySize {
+				out = append(out, k)
+			}
+		case ed25519.PrivateKey:
+			if len(k) == ed25519.PrivateKeySize {
+				if pub, ok := k.Public().(ed25519.PublicKey); ok {
+					out = append(out, pub)
+				}
+			}
+		case []crypto.PublicKey:
+			for _, pk := range k {
+				if pk != nil {
+					out = append(out, pk)
+				}
+			}
+		case map[string]any:
+			if pub, err := parseJWKToPublicKey(k); err == nil && pub != nil {
+				out = append(out, pub)
+			}
+		case []map[string]any:
+			for _, jwk := range k {
+				if pub, err := parseJWKToPublicKey(jwk); err == nil && pub != nil {
+					out = append(out, pub)
+				}
+			}
+		case JWKSet:
+			for _, jwk := range k.Keys {
+				if pub, err := parseJWKToPublicKey(jwk); err == nil && pub != nil {
+					out = append(out, pub)
+				}
+			}
+		case *JWKSet:
+			if k != nil {
+				for _, jwk := range k.Keys {
+					if pub, err := parseJWKToPublicKey(jwk); err == nil && pub != nil {
+						out = append(out, pub)
+					}
+				}
+			}
+		}
+	}
+
+	appendMaterial(s.cfg.VPTrustedIssuerKeys)
+	for _, km := range s.cfg.VPTrustedIssuers {
+		appendMaterial(km)
+	}
+	if len(out) == 0 || s.cfg.VPTrustedIssuers == nil {
+		appendMaterial(s.credentialSigner)
+		appendMaterial(s.credentialPubJWK)
+	}
+	return out
+}
+
 func writeOpenID4VPError(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
 	code := "invalid_request"
 	switch {
 	case errors.Is(err, ErrInvalidDCQLQuery):
 		code = "invalid_dcql_query"
-	case errors.Is(err, ErrDCQLNotSatisfied), errors.Is(err, ErrInvalidVPToken), errors.Is(err, ErrInvalidSDJWT), errors.Is(err, ErrInvalidKeyBinding):
+	case errors.Is(err, ErrDCQLNotSatisfied), errors.Is(err, ErrInvalidVPToken), errors.Is(err, ErrInvalidSDJWT),
+		errors.Is(err, ErrInvalidKeyBinding), errors.Is(err, ErrInvalidMDOC),
+		errors.Is(err, ErrCredentialRevoked), errors.Is(err, ErrCredentialSuspended):
 		code = "vp_formats_not_supported_or_invalid_vp_token"
-		if errors.Is(err, ErrDCQLNotSatisfied) || errors.Is(err, ErrInvalidVPToken) {
+		if errors.Is(err, ErrDCQLNotSatisfied) || errors.Is(err, ErrInvalidVPToken) ||
+			errors.Is(err, ErrCredentialRevoked) || errors.Is(err, ErrCredentialSuspended) {
 			code = "invalid_vp_token"
 		}
 	case errors.Is(err, ErrVPSessionExpired):

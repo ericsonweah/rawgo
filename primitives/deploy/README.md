@@ -1,6 +1,6 @@
-# `github.com/ericsonweah/rawgo/primitives/deploy` (`v0.4.0`)
+# `github.com/ericsonweah/rawgo/primitives/deploy` (`v0.5.0`)
 
-Zero-dependency content-addressable OCI layer store, sandbox rootfs assembler, Blue-Green / Canary rollout controller with automatic SLO rollback, health-gated rolling canary generation supervisor (`RollingCanarySupervisor`), zero-downtime TLS/mTLS certificate rotator, online snapshot retention pruner, and containerless production ops bundle synthesizer for Go.
+Zero-dependency content-addressable OCI layer store, sandbox rootfs assembler, Blue-Green / Canary rollout controller with automatic SLO rollback, health-gated rolling canary generation supervisor (`RollingCanarySupervisor`), multi-shard quorum rollout coordinator (`QuorumRolloutCoordinator`), zero-downtime TLS/mTLS certificate rotator, online snapshot retention pruner, and containerless production ops bundle synthesizer for Go.
 
 ## Capabilities
 
@@ -26,3 +26,7 @@ Zero-dependency content-addressable OCI layer store, sandbox rootfs assembler, B
 - **Health-Gated Rolling Canary Supervisor (`RollingCanarySupervisor`, `CanaryDriver`, `EvaluateCanaryWindow`)** (`v0.4.0`):
   - Drives in-process or out-of-process `SCM_RIGHTS` generation rollouts (`ExecuteRollout`) across explicit auditable states (`IDLE`, `VERIFYING_BUNDLE`, `STARTING_CANDIDATE`, `PROBING_READINESS`, `OBSERVING_SLO`, `CUTTING_OVER`, `DRAINING_PREVIOUS`, `PROMOTED`, `ROLLED_BACK`) using pure stdlib functional hooks (`CanaryDriver`) and built-in HTTP/TCP readiness probes (`NewHTTPReadinessProbe`, `NewTCPReadinessProbe`).
   - Performs optional pre-flight Ed25519 bundle verification (`VerifyProductionBundle`) before candidate startup, enforces statistical basis-point error rate and nearest-rank `P50`/`P95`/`P99` latency SLO bounds (`CanarySLOPolicy`, `EvaluateCanaryWindow`), automatically invokes `AbortCandidate` into `ROLLED_BACK` with active generation unchanged on any breach, and exposes lock-safe transition audit snapshots (`Snapshot`).
+- **Multi-Shard Quorum Rollout Coordinator (`QuorumRolloutCoordinator`, `SignedReleaseBundle`, `QuorumRolloutPolicy`)** (`v0.5.0`):
+  - Orchestrates wave-ordered (`Wave 0 -> Wave 1 -> ...`), quorum-bounded (`availableShards >= MinAvailableQuorum`, enforced via `MaxUnavailable <= N - MinAvailableQuorum`) rollouts across an `N`-shard stateful or stateless worker fleet (`ShardTarget`).
+  - Performs fail-closed pre-flight Ed25519 signature and SHA-256 manifest/artifact digest verification (`SignedReleaseBundle.Verify()`, `NewSignedReleaseBundleFromDir`, `BuildSignedReleaseBundle`) before touching any shard.
+  - On any readiness probe failure (`ErrCanaryReadinessFailed`) or `CanarySLOPolicy` breach (`ErrCanarySLOBreach`), immediately cancels in-flight sibling shards in the current wave, marks all subsequent waves `SKIPPED_HALTED`, and (when `RollbackPromotedWavesOnBreach: true`) invokes `ShardRollbackFunc` + `RollingCanarySupervisor.RollbackToGeneration` across already-promoted earlier-wave shards so the entire `N`-shard fleet converges atomically back to the prior known-good generation (`ErrQuorumRolloutAborted`, `QuorumRolloutReport`).

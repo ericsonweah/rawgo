@@ -84,6 +84,9 @@ func (e *Engine) explainStatementInto(
 		return e.explainSelectInto(ctx, b, parentID, s, params, cteNames)
 
 	case *UpdateStmt:
+		if s.From != nil || s.With != nil {
+			return e.explainUpdateFromInto(ctx, b, parentID, s, params, cteNames)
+		}
 		relEng, _, err := e.resolveRelationEngine(s.Schema, s.Table)
 		if err != nil {
 			return err

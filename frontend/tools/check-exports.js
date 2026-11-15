@@ -113,6 +113,19 @@ for (const authSymbol of [
   'signHTTPMessageRFC9421',
   'verifyHTTPMessageRFC9421',
   'inspectWebAuthnAttestation',
+  'CBORTag',
+  'cborTag',
+  'encodeCBOR',
+  'decodeCBOR',
+  'parseMDOC',
+  'selectMDOCDisclosures',
+  'computeMDOCSessionTranscript',
+  'issueMDOC',
+  'createMDOCDevicePresentation',
+  'decodeStatusListJWT',
+  'getStatusAtIndex',
+  'parseStepUpWWWAuthenticate',
+  'fetchWithStepUpAuth',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);

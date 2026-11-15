@@ -113,6 +113,14 @@ type TreasuryBook struct {
 	CSACollateralPost     *ledger.CSACollateralTransferResult         `json:"csa_collateral_post"`
 	Colr003XML            string                                      `json:"colr003_xml"`
 	Colr004XML            string                                      `json:"colr004_xml"`
+	UMRInitialMargin      *ledger.SIMMCalculationResult               `json:"umr_initial_margin"`
+	UMRCustodianPosition  *ledger.SIMMCollateralPosition              `json:"umr_custodian_position"`
+	CorrespondentWire     *ledger.CorrespondentWireResult             `json:"correspondent_wire"`
+	PaymentRecall         *ledger.PaymentRecallRecord                 `json:"payment_recall"`
+	Camt056XML            string                                      `json:"camt056_xml"`
+	Camt029XML            string                                      `json:"camt029_xml"`
+	UpdateFromRows        int                                         `json:"update_from_rows"`
+	ReplicaPatchsetBytes  int                                         `json:"replica_patchset_bytes"`
 }
 
 // BuildDeterministicTreasuryBook constructs the canonical 4-currency (USD, EUR, GBP, JPY) Nostro book,
@@ -559,13 +567,104 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		return nil, fmt.Errorf("PostCSACollateral: %w", err)
 	}
 
+	// 7b. Register BCBS-IOSCO UMR Segregated Custodian Agreement, evaluate ISDA SIMM Initial Margin
+	//     (proving 0 CSA Variation Margin offset), and post segregated IM to bankruptcy-remote custody (v0.7.0).
+	umrAgreement := ledger.UMRCustodianAgreement{
+		AgreementID:               "UMR-BNYM-DEUT-2026-USD",
+		CounterpartyID:            "Deutsche Bank AG Frankfurt",
+		CounterpartyBIC:           "DEUTDEFFXXX",
+		CustodianBIC:              "IRVTUS3NXXX",
+		CustodianName:             "BNY Mellon Tri-Party Segregated Custody",
+		CustodianAccountRef:       "BNYM-UMR-SEG-RAWG-DEUT-001",
+		BaseCurrency:              "USD",
+		EligibleCurrencies:        []string{"USD", "EUR"},
+		UMRThresholdMinor:         5_000_000_00, // USD 5,000,000.00 contractual UMR IM threshold
+		MTAMinor:                  250_000_00,   // USD 250,000.00 minimum transfer amount
+		RoundingMinor:             50_000_00,    // USD 50,000.00 integral multiple
+		RehypothecationProhibited: true,
+	}
+	if err := desk.RegisterUMRCustodianAgreement(umrAgreement); err != nil {
+		return nil, fmt.Errorf("RegisterUMRCustodianAgreement: %w", err)
+	}
+	umrIM, err := desk.EvaluateUMRInitialMargin(ledger.UMRMarginEvaluationRequest{
+		AgreementID: umrAgreement.AgreementID,
+		PortfolioID: "G10-FX-NDF-SWAP-BOOK",
+		Direction:   ledger.CollateralPosted,
+		Sensitivities: []ledger.SIMMSensitivity{
+			{SensitivityID: "S-FX-EURUSD-D", RiskClass: ledger.SIMMRiskClassFX, Bucket: "FX_LIQUID", RiskFactor: "EURUSD", Currency: "EUR", AmountBaseMinor: 65_000_000_00, Kind: ledger.SIMMSensitivityDelta},
+			{SensitivityID: "S-FX-USDJPY-V", RiskClass: ledger.SIMMRiskClassFX, Bucket: "FX_LIQUID", RiskFactor: "USDJPY", Currency: "JPY", AmountBaseMinor: 12_000_000_00, Kind: ledger.SIMMSensitivityVega},
+			{SensitivityID: "S-GIRR-USD-5Y", RiskClass: ledger.SIMMRiskClassGIRR, Bucket: "USD", RiskFactor: "USD_OIS", Tenor: "5Y", Currency: "USD", AmountBaseMinor: 45_000_000_00, Kind: ledger.SIMMSensitivityDelta},
+			{SensitivityID: "S-CRQ-IG-5Y", RiskClass: ledger.SIMMRiskClassCreditQualifying, Bucket: "IG_CORP", RiskFactor: "CDX_IG_S45", Tenor: "5Y", Currency: "USD", AmountBaseMinor: 18_000_000_00, Kind: ledger.SIMMSensitivityCurvature},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("EvaluateUMRInitialMargin: %w", err)
+	}
+	if err := desk.FundSIMMPledgedReserve("USD", umrIM.RequiredTransferMinor, "UMR-SIMM-RESERVE-SEED-USD", t0.Add(5*time.Minute)); err != nil {
+		return nil, fmt.Errorf("FundSIMMPledgedReserve: %w", err)
+	}
+	umrPos, err := desk.PostInitialMarginSIMM(ledger.SIMMCollateralTransferRequest{
+		TransferID:    "UMR-SIMM-POST-20261114-01",
+		AgreementID:   umrAgreement.AgreementID,
+		Direction:     ledger.CollateralPosted,
+		Currency:      "USD",
+		AmountMinor:   umrIM.RequiredTransferMinor,
+		TransferredAt: t0.Add(5*time.Minute + 2*time.Second),
+		Reference:     "ISDA-SIMM-PHASE6-SEGREGATED-IM",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("PostInitialMarginSIMM: %w", err)
+	}
+
+	// 7c. Settle Correspondent pacs.009 EUR wire and execute stateful ISO 20022 camt.056 / camt.029 recall (PDCR) (v0.7.0).
+	corrWire, err := desk.SettleCorrespondentPacs009(ledger.CorrespondentWireRequest{
+		SettlementID:     "CORR-PACS009-EUR-2026-01",
+		UETR:             "f62c9a17-8c64-4b8e-9e66-2657bd6f9006",
+		Direction:        "OUTBOUND",
+		Currency:         "EUR",
+		AmountMinor:      150_000_00, // EUR 150,000.00 duplicate correspondent cover wire
+		CounterpartyBIC:  "DEUTDEFFXXX",
+		CounterpartyName: "Deutsche Bank AG Frankfurt",
+		SettlementMethod: "CLRG",
+		ClearingSystem:   "TGT",
+		RemittanceInfo:   "Correspondent EUR Liquidity Cover Sweep",
+		SettledAt:        t0.Add(5*time.Minute + 5*time.Second),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("SettleCorrespondentPacs009: %w", err)
+	}
+	_, camt056Bytes, err := desk.InitiatePaymentRecallCamt056(ledger.PaymentRecallRequest{
+		RecallID:             "RECALL-CAMT056-EUR-2026-01",
+		CaseID:               "CASE-EUR-DUPL-20261114",
+		OriginalSettlementID: corrWire.SettlementID,
+		OriginalUETR:         corrWire.UETR,
+		ReasonCode:           ledger.RecallReasonDuplicate,
+		AdditionalInfo:       "Duplicate TARGET2 correspondent cover wire recall",
+		RequestedAt:          t0.Add(5*time.Minute + 10*time.Second),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("InitiatePaymentRecallCamt056: %w", err)
+	}
+	resolvedRecall, camt029Bytes, err := desk.ResolvePaymentRecallCamt029(ledger.PaymentRecallResolutionRequest{
+		RecallID:            "RECALL-CAMT056-EUR-2026-01",
+		ResolutionID:        "RES-CAMT029-EUR-2026-01",
+		ConfirmationStatus:  ledger.Camt029StatusPartialReturn,
+		ReturnedAmountMinor: 149_950_00, // EUR 149,950.00 returned net of EUR 50.00 recall fee
+		ReturnFeeMinor:      50_00,
+		AdditionalInfo:      "Returned net of EUR 50.00 TARGET2 recall investigation fee",
+		ResolvedAt:          t0.Add(5*time.Minute + 20*time.Second),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ResolvePaymentRecallCamt029: %w", err)
+	}
+
 	// 8. Mark-to-market revaluation in USD reporting currency.
 	reval, err := desk.RevaluePositions(map[string]int64{
 		"USD": ledger.FXRateScale,
 		"EUR": 109_150_000, // 1.09150000 USD per EUR
 		"GBP": 127_400_000, // 1.27400000 USD per GBP
 		"JPY": 652_000,     // 0.00652000 USD per JPY
-	}, t0.Add(5*time.Minute))
+	}, t0.Add(6*time.Minute))
 	if err != nil {
 		return nil, fmt.Errorf("RevaluePositions: %w", err)
 	}
@@ -575,6 +674,10 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		nettingReport.ZeroSumConserved &&
 		nettingSettle.AllTrialBalancesOK &&
 		csaPostRes.TrialBalanceOK &&
+		umrIM.UMRSegregatedFromVM &&
+		umrIM.VMOffsetAppliedMinor == 0 &&
+		!umrIM.RehypothecationAllowed &&
+		resolvedRecall.TrialBalanceOK &&
 		eurRecon.ClosingReconciled &&
 		eurRecon.TrialBalanceOK &&
 		eurStress.HerstattExposureMinor == 0 &&
@@ -630,8 +733,8 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		},
 	}
 
-	// 9. Persist & analyze FX blotter in pure-Go SQLite v0.9.0 (WAL + sqlite_stat4 + AUTOMATIC COVERING INDEX + MERGE JOIN + Bloom semi-join + JSONB + VerifyPageChecksums).
-	analyticsRows, firstEQP, autoEQP, mergeEQP, bloomEQP, jsonbCount, csumRoot, stat4Count, err := populateAndQuerySQLiteAnalytics(ctx, sqlitePath)
+	// 9. Persist & analyze FX blotter in pure-Go SQLite v0.10.0 (WAL + sqlite_stat4 + AUTOMATIC COVERING INDEX + MERGE JOIN + Bloom semi-join + JSONB + UPDATE...FROM...RETURNING + Session Patchset + VerifyPageChecksums).
+	analyticsRows, firstEQP, autoEQP, mergeEQP, bloomEQP, jsonbCount, csumRoot, stat4Count, updFromRows, patchBytesLen, err := populateAndQuerySQLiteAnalytics(ctx, sqlitePath)
 	if err != nil {
 		return nil, err
 	}
@@ -652,7 +755,7 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		USDCamt054Ingest:      usdCamt054Res,
 		EURIntradayStress:     eurStress,
 		ZeroHerstattVerified:  zeroHerstatt,
-		LedgerSequence:        int64(snap.SettledPvPCount + snap.AbortedPvPCount + 9),
+		LedgerSequence:        int64(snap.SettledPvPCount + snap.AbortedPvPCount + 12),
 		Tickets:               tickets,
 		AnalyticsRows:         analyticsRows,
 		JoinExplainFirstStep:  firstEQP,
@@ -668,18 +771,26 @@ func BuildDeterministicTreasuryBook(ctx context.Context, sqlitePath string) (*Tr
 		CSACollateralPost:     csaPostRes,
 		Colr003XML:            string(colr003Bytes),
 		Colr004XML:            string(colr004Bytes),
+		UMRInitialMargin:      umrIM,
+		UMRCustodianPosition:  umrPos,
+		CorrespondentWire:     corrWire,
+		PaymentRecall:         resolvedRecall,
+		Camt056XML:            string(camt056Bytes),
+		Camt029XML:            string(camt029Bytes),
+		UpdateFromRows:        updFromRows,
+		ReplicaPatchsetBytes:  patchBytesLen,
 	}, nil
 }
 
-func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]CorridorAnalyticsRow, string, string, string, string, int, string, int, error) {
+func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]CorridorAnalyticsRow, string, string, string, string, int, string, int, int, int, error) {
 	if sqlitePath != "" && sqlitePath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(sqlitePath), 0o755); err != nil {
-			return nil, "", "", "", "", 0, "", 0, fmt.Errorf("mkdir sqlite dir: %w", err)
+			return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("mkdir sqlite dir: %w", err)
 		}
 	}
 	eng, err := sqlite.OpenEngine(sqlitePath)
 	if err != nil {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("sqlite.OpenEngine: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("sqlite.OpenEngine: %w", err)
 	}
 	defer func() { _ = eng.Close() }()
 
@@ -737,7 +848,7 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 			internal_audit_tag UNINDEXED
 		);
 	`); err != nil {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("sqlite schema setup: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("sqlite schema setup: %w", err)
 	}
 
 	if _, err := eng.Exec(ctx, `
@@ -758,7 +869,7 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 			('BOTKJPJTXXX', 'BOJ-NET-TOKYO-PVP', '06:00Z'),
 			('BNPAFRPPXXX', 'TARGET2-PARIS-CLM', '16:00Z');
 	`); err != nil {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("seed counterparties/corridors: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("seed counterparties/corridors: %w", err)
 	}
 
 	for i := 1; i <= 68; i++ {
@@ -767,20 +878,20 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 				`INSERT INTO counterparties (bic, legal_name, tier_band) VALUES (?, ?, 40)`,
 				fmt.Sprintf("REGIONAL%02dXX", i), fmt.Sprintf("Regional Correspondent Bank %02d", i),
 			); err != nil {
-				return nil, "", "", "", "", 0, "", 0, err
+				return nil, "", "", "", "", 0, "", 0, 0, 0, err
 			}
 			if _, err := eng.Exec(ctx,
 				`INSERT INTO nostro_corridors (corridor, clearing_rail) VALUES (?, 'SWIFT_PACS009')`,
 				fmt.Sprintf("CCY%02d/USD", i),
 			); err != nil {
-				return nil, "", "", "", "", 0, "", 0, err
+				return nil, "", "", "", "", 0, "", 0, 0, 0, err
 			}
 		}
 		if _, err := eng.Exec(ctx,
 			`INSERT INTO correspondent_directory (bic, nostro_agent, settlement_cutoff_utc) VALUES (?, ?, '17:00Z')`,
 			fmt.Sprintf("REGIONAL%02dXX", i), fmt.Sprintf("REGIONAL-RTGS-%02d", i),
 		); err != nil {
-			return nil, "", "", "", "", 0, "", 0, err
+			return nil, "", "", "", "", 0, "", 0, 0, 0, err
 		}
 	}
 
@@ -791,14 +902,14 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 			`INSERT INTO fx_deals (id, corridor, counterparty_bic, status, spread_pnl_bps) VALUES (?, 'EUR/USD', 'DEUTDEFFXXX', ?, 4)`,
 			i, fmt.Sprintf("ARCHIVED_BATCH_%03d", i),
 		); err != nil {
-			return nil, "", "", "", "", 0, "", 0, err
+			return nil, "", "", "", "", 0, "", 0, 0, 0, err
 		}
 		if _, err := eng.Exec(ctx,
 			`INSERT INTO deal_audit_log (id, deal_id, uetr, audit_jsonb) VALUES (?, ?, ?, jsonb(?))`,
 			i, i, fmt.Sprintf("00000000-0000-4000-8000-%012d", i),
 			fmt.Sprintf(`{"batch":%d,"rail":"ARCHIVE","herstatt":0}`, i),
 		); err != nil {
-			return nil, "", "", "", "", 0, "", 0, err
+			return nil, "", "", "", "", 0, "", 0, 0, 0, err
 		}
 	}
 
@@ -820,20 +931,20 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 			`INSERT INTO fx_deals (id, corridor, counterparty_bic, status, spread_pnl_bps) VALUES (?, ?, ?, 'SETTLED', ?)`,
 			d.id, d.corr, d.bic, d.bps,
 		); err != nil {
-			return nil, "", "", "", "", 0, "", 0, err
+			return nil, "", "", "", "", 0, "", 0, 0, 0, err
 		}
 		if _, err := eng.Exec(ctx,
 			`INSERT INTO deal_audit_log (id, deal_id, uetr, audit_jsonb) VALUES (?, ?, ?, jsonb(?))`,
 			d.id, d.id, d.uetr,
 			fmt.Sprintf(`{"deal_id":%d,"corridor":%q,"rail":"CLS_PVP","herstatt":0}`, d.id, d.corr),
 		); err != nil {
-			return nil, "", "", "", "", 0, "", 0, err
+			return nil, "", "", "", "", 0, "", 0, 0, 0, err
 		}
 		if _, err := eng.Exec(ctx,
 			`INSERT INTO deal_commentary_fts (rowid, corridor, bic, commentary, internal_audit_tag) VALUES (?, ?, ?, ?, ?)`,
 			d.id, d.corr, d.bic, d.comment, d.audit,
 		); err != nil {
-			return nil, "", "", "", "", 0, "", 0, err
+			return nil, "", "", "", "", 0, "", 0, 0, 0, err
 		}
 	}
 	if _, err := eng.Exec(ctx, `
@@ -843,12 +954,12 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 		INSERT INTO deal_commentary_fts(deal_commentary_fts) VALUES ('optimize');
 		ANALYZE;
 	`); err != nil {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("FTS5 control + ANALYZE: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("FTS5 control + ANALYZE: %w", err)
 	}
 
 	stat4QR, err := eng.Query(ctx, `SELECT COUNT(*) FROM sqlite_stat4`)
 	if err != nil || len(stat4QR.Rows) == 0 {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("query sqlite_stat4 count: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("query sqlite_stat4 count: %w", err)
 	}
 	stat4Count := int(stat4QR.Rows[0][0].Int64())
 
@@ -864,7 +975,7 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 		WHERE d.status = 'SETTLED'
 	`)
 	if err != nil || len(eqp.Rows) == 0 {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("EXPLAIN QUERY PLAN join failed: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("EXPLAIN QUERY PLAN join failed: %w", err)
 	}
 	firstStep := eqp.Rows[0][3].AsString()
 	var autoStep string
@@ -886,7 +997,7 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 	`)
 	_, _ = eng.Exec(ctx, `PRAGMA prefer_merge_join = OFF`)
 	if err != nil {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("EXPLAIN MERGE JOIN failed: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("EXPLAIN MERGE JOIN failed: %w", err)
 	}
 	var mergeStep string
 	for _, r := range mergeEQP.Rows {
@@ -901,7 +1012,7 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 		SELECT id FROM fx_deals WHERE corridor IN (SELECT corridor FROM nostro_corridors WHERE clearing_rail = 'CLS_PVP_PACS009')
 	`)
 	if err != nil {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("EXPLAIN BLOOM SEMI JOIN failed: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("EXPLAIN BLOOM SEMI JOIN failed: %w", err)
 	}
 	var bloomStep string
 	for _, r := range bloomEQP.Rows {
@@ -916,7 +1027,7 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 		WHERE json_valid(audit_jsonb, 8) = 1 AND jsonb_extract(audit_jsonb, '$.rail') = 'CLS_PVP'
 	`)
 	if err != nil || len(jsonbQR.Rows) == 0 {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("JSONB audit query failed: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("JSONB audit query failed: %w", err)
 	}
 	jsonbCount := int(jsonbQR.Rows[0][0].Int64())
 
@@ -955,7 +1066,7 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 		ORDER BY deal_id
 	`)
 	if err != nil {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("SQLite v0.9.0 join + GROUPS window query: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("SQLite v0.10.0 join + GROUPS window query: %w", err)
 	}
 
 	rows := make([]CorridorAnalyticsRow, 0, len(qr.Rows))
@@ -972,14 +1083,59 @@ func populateAndQuerySQLiteAnalytics(ctx context.Context, sqlitePath string) ([]
 		})
 	}
 
+	// Verify SQLite v0.10.0 PostgreSQL / SQLite 3.33+ UPDATE ... FROM ... RETURNING + Session Patchset Replication!
+	if _, err := eng.Exec(ctx, `
+		DROP TABLE IF EXISTS umr_corridor_margins;
+		CREATE TABLE umr_corridor_margins (
+			deal_id INTEGER PRIMARY KEY,
+			corridor TEXT NOT NULL,
+			tier_weight_bps INTEGER NOT NULL DEFAULT 0
+		);
+		INSERT INTO umr_corridor_margins (deal_id, corridor) VALUES (1, 'EUR/USD'), (2, 'GBP/USD'), (3, 'USD/JPY');
+	`); err != nil {
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("umr_corridor_margins DDL: %w", err)
+	}
+	sess, err := eng.StartSession("umr_corridor_margins")
+	if err != nil {
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("StartSession: %w", err)
+	}
+	updQR, err := eng.Query(ctx, `
+		UPDATE umr_corridor_margins AS m
+		SET tier_weight_bps = d.spread_pnl_bps * 10
+		FROM fx_deals AS d
+		WHERE d.id = m.deal_id AND d.status = 'SETTLED'
+		RETURNING m.deal_id, m.tier_weight_bps
+	`)
+	if err != nil {
+		_ = sess.Close()
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("UPDATE ... FROM ... RETURNING: %w", err)
+	}
+	patchBytes, err := sess.Patchset()
+	_ = sess.Close()
+	if err != nil || len(patchBytes) == 0 {
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("Session.Patchset: len=%d err=%v", len(patchBytes), err)
+	}
+	replicaEng, err := sqlite.OpenEngine(":memory:")
+	if err != nil {
+		return nil, "", "", "", "", 0, "", 0, 0, 0, err
+	}
+	_, _ = replicaEng.Exec(ctx, `CREATE TABLE umr_corridor_margins (deal_id INTEGER PRIMARY KEY, corridor TEXT NOT NULL, tier_weight_bps INTEGER NOT NULL DEFAULT 0); INSERT INTO umr_corridor_margins (deal_id, corridor) VALUES (1, 'EUR/USD'), (2, 'GBP/USD'), (3, 'USD/JPY');`)
+	repStats, err := replicaEng.ApplyChangeset(ctx, patchBytes, func(_ sqlite.ConflictInfo) sqlite.ConflictAction {
+		return sqlite.ConflictReplace
+	})
+	_ = replicaEng.Close()
+	if err != nil || repStats.Updated != 3 {
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("replica ApplyChangeset: stats=%+v err=%v", repStats, err)
+	}
+
 	if _, err := eng.Exec(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("wal_checkpoint: %w", err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("wal_checkpoint: %w", err)
 	}
 	csumRep, err := eng.VerifyPageChecksums(ctx)
 	if err != nil || !csumRep.IntegrityOK {
-		return nil, "", "", "", "", 0, "", 0, fmt.Errorf("VerifyPageChecksums: rep=%+v err=%v", csumRep, err)
+		return nil, "", "", "", "", 0, "", 0, 0, 0, fmt.Errorf("VerifyPageChecksums: rep=%+v err=%v", csumRep, err)
 	}
-	return rows, firstStep, autoStep, mergeStep, bloomStep, jsonbCount, csumRep.MerkleRootSHA256, stat4Count, nil
+	return rows, firstStep, autoStep, mergeStep, bloomStep, jsonbCount, csumRep.MerkleRootSHA256, stat4Count, len(updQR.Rows), len(patchBytes), nil
 }
 
 // SearchDealCommentary executes a SQLite v0.8.0 FTS5 MATCH query (supporting NEAR(...) proximity
@@ -1151,6 +1307,34 @@ func SummaryPayload(book *TreasuryBook) map[string]any {
 		"stat4_sample_count":       book.Stat4SampleCount,
 		"netting_compression_bps":  book.MultilateralNetting.CompressionEfficiencyBps,
 		"csa_required_margin_usd":  book.CSAVariationMargin.RequiredTransferMinor,
+		"umr_simm_posted_usd":      book.UMRInitialMargin.RequiredTransferMinor,
+		"umr_vm_offset_usd":        book.UMRInitialMargin.VMOffsetAppliedMinor,
+		"recall_status":            book.PaymentRecall.Status,
+		"update_from_rows":         book.UpdateFromRows,
+		"replica_patchset_bytes":   book.ReplicaPatchsetBytes,
+	}
+}
+
+// UMRSIMMPayload returns the canonical BCBS-IOSCO UMR Segregated Initial Margin (ISDA SIMM) & Custodian Position payload.
+func UMRSIMMPayload(book *TreasuryBook) map[string]any {
+	return map[string]any{
+		"desk_id":                  DeskID,
+		"simm":                     book.UMRInitialMargin,
+		"custodian_position":       book.UMRCustodianPosition,
+		"umr_segregated_from_vm":   book.UMRInitialMargin.UMRSegregatedFromVM,
+		"vm_offset_applied_minor":  book.UMRInitialMargin.VMOffsetAppliedMinor,
+		"rehypothecation_allowed":  book.UMRInitialMargin.RehypothecationAllowed,
+	}
+}
+
+// RecallsPayload returns the canonical Correspondent pacs.009 wire & ISO 20022 camt.056 / camt.029 payment recall payload.
+func RecallsPayload(book *TreasuryBook) map[string]any {
+	return map[string]any{
+		"desk_id":            DeskID,
+		"correspondent_wire": book.CorrespondentWire,
+		"recall":             book.PaymentRecall,
+		"camt056_xml":        book.Camt056XML,
+		"camt029_xml":        book.Camt029XML,
 	}
 }
 
@@ -1273,6 +1457,14 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(CSAMarginPayload(book))
 	})
+	rt.Get("/treasury/umr-simm", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(UMRSIMMPayload(book))
+	})
+	rt.Get("/treasury/recalls", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(RecallsPayload(book))
+	})
 	rt.Get("/treasury/search", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
 		hits, autoPlan, sErr := SearchDealCommentary(r.Context(), book.SQLitePath, q)
@@ -1313,6 +1505,12 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 	srv.WS().On("treasury.netting", func(c *unified.WSContext) error {
 		return c.Reply(200, NettingPayload(book))
 	})
+	srv.WS().On("treasury.umr_simm", func(c *unified.WSContext) error {
+		return c.Reply(200, UMRSIMMPayload(book))
+	})
+	srv.WS().On("treasury.recalls", func(c *unified.WSContext) error {
+		return c.Reply(200, RecallsPayload(book))
+	})
 
 	if err := srv.RegisterTCPService(unified.TCPService{
 		Name:        "fxtk-wire",
@@ -1347,6 +1545,15 @@ func NewTreasuryServer(ctx context.Context, listenAddr, dataDir, viewsDir string
 						"compression_bps":         book.MultilateralNetting.CompressionEfficiencyBps,
 						"zero_sum_conserved":      book.MultilateralNetting.ZeroSumConserved,
 						"csa_required_margin_usd": book.CSAVariationMargin.RequiredTransferMinor,
+					}
+				case "FXTK UMR":
+					resp = map[string]any{
+						"desk_id":                 DeskID,
+						"wire_magic":              CustomTCPMagic4,
+						"umr_posted_im_usd":       book.UMRCustodianPosition.PostedIMMinor,
+						"vm_offset_applied_minor": book.UMRInitialMargin.VMOffsetAppliedMinor,
+						"rehypothecation_allowed": book.UMRInitialMargin.RehypothecationAllowed,
+						"recall_status":           book.PaymentRecall.Status,
 					}
 				default:
 					resp = map[string]any{"error": "unknown_command", "line": line}

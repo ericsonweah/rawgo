@@ -265,6 +265,51 @@ func (t *FXTreasuryMVCApp) registerRoutes() {
 		_ = json.NewEncoder(w).Encode(standalone.CSAMarginPayload(t.Book))
 	}).Name("treasury.csa_margin")
 
+	t.App.Router.Get("/treasury/umr-simm", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(standalone.UMRSIMMPayload(t.Book))
+	}).Name("treasury.umr_simm")
+
+	t.App.Router.Get("/treasury/recalls", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(standalone.RecallsPayload(t.Book))
+	}).Name("treasury.recalls")
+
+	// RFC 9470 Step-Up Authentication protected UMR SIMM release authorization route.
+	t.App.Router.Post("/api/treasury/umr/authorize-release", func(w http.ResponseWriter, r *http.Request) {
+		stepUpInfo, _ := mvc.StepUpTokenFromContext(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"desk_id":     standalone.DeskID,
+			"subject":     stepUpInfo.Subject,
+			"acr":         stepUpInfo.ACR,
+			"auth_time":   stepUpInfo.AuthTime.Unix(),
+			"umr_im_held": t.Book.UMRCustodianPosition.PostedIMMinor,
+		})
+	}, t.App.RequireStepUpAuth(auth.StepUpPolicy{
+		RequiredACRValues: []string{"urn:mace:incommon:iap:silver"},
+		MaxAge:            5 * time.Minute,
+		Scope:             "openid fx:settle",
+	})).Name("api.treasury.umr.authorize_release")
+
+	// ISO/IEC 18013-5 mso_mdoc Selective Disclosure dealer hardware credential route.
+	t.App.Router.Get("/api/treasury/dealer-mdoc", func(w http.ResponseWriter, r *http.Request) {
+		verifiedMDOC, _ := mvc.MDOCResultFromContext(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":               true,
+			"desk_id":          standalone.DeskID,
+			"doctype":          verifiedMDOC.DocType,
+			"disclosed_claims": verifiedMDOC.NameSpaces[auth.MDOCDefaultNamespaceMDL],
+		})
+	}, t.App.RequireMDOCClaims("X-MDOC-Presentation", auth.MDOCVerifyOptions{
+		ExpectedDocType: auth.MDOCDefaultDocTypeMDL,
+		ClientID:        "cls-fx-workstation",
+		ResponseURI:     "https://treasury.rawgo.local/api/treasury/dealer-mdoc",
+		Nonce:           "fx-mdoc-nonce-001",
+	}, auth.MDOCDefaultNamespaceMDL, "family_name", "driving_privileges")).Name("api.treasury.dealer_mdoc")
+
 	t.App.Router.Post("/api/treasury/signed-order", func(w http.ResponseWriter, r *http.Request) {
 		verifiedSig, _ := mvc.HTTPSignatureFromContext(r.Context())
 		var order map[string]any
@@ -569,6 +614,17 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		standSrv.Book.Colr003XML != mvcTreasury.Book.Colr003XML {
 		return errors.New("parity failure: Ledger v0.6.0 Multilateral Netting / ISDA CSA Variation Margin / colr.003 diverged")
 	}
+	if !standSrv.Book.UMRInitialMargin.UMRSegregatedFromVM ||
+		standSrv.Book.UMRInitialMargin.VMOffsetAppliedMinor != 0 ||
+		standSrv.Book.UMRInitialMargin.RequiredTransferMinor != mvcTreasury.Book.UMRInitialMargin.RequiredTransferMinor ||
+		standSrv.Book.UMRCustodianPosition.PostedIMMinor != mvcTreasury.Book.UMRCustodianPosition.PostedIMMinor ||
+		standSrv.Book.PaymentRecall.Status != ledger.RecallStatusResolvedReturned ||
+		standSrv.Book.PaymentRecall.ReturnedAmountMinor != mvcTreasury.Book.PaymentRecall.ReturnedAmountMinor ||
+		standSrv.Book.UpdateFromRows != 3 ||
+		standSrv.Book.ReplicaPatchsetBytes == 0 ||
+		standSrv.Book.ReplicaPatchsetBytes != mvcTreasury.Book.ReplicaPatchsetBytes {
+		return errors.New("parity failure: Increment 8 UMR SIMM / camt.056-camt.029 Recall / SQLite v0.10.0 UPDATE FROM & Patchset diverged")
+	}
 
 	// 2. Probe single-port HTTP, WebSocket, "FXTK " TCP, and "FXUDP:" UDP on standSrv.Addr().
 	resp, err := http.Get("http://" + standSrv.Addr() + "/healthz")
@@ -596,12 +652,13 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("Dial TCP: %w", err)
 	}
 	tcpReader := bufio.NewReader(tcpConn)
-	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\n"))
+	_, _ = tcpConn.Write([]byte("FXTK QUOTES\nFXTK NETTING\nFXTK UMR\n"))
 	line, err := tcpReader.ReadString('\n')
 	nettingLine, err2 := tcpReader.ReadString('\n')
+	umrLine, err3 := tcpReader.ReadString('\n')
 	_ = tcpConn.Close()
-	if err != nil || err2 != nil || !strings.Contains(line, `"wire_magic":"FXTK"`) || !strings.Contains(nettingLine, `"zero_sum_conserved":true`) {
-		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v line=%q netting=%q", err, err2, line, nettingLine)
+	if err != nil || err2 != nil || err3 != nil || !strings.Contains(line, `"wire_magic":"FXTK"`) || !strings.Contains(nettingLine, `"zero_sum_conserved":true`) || !strings.Contains(umrLine, `"vm_offset_applied_minor":0`) {
+		return fmt.Errorf("FXTK TCP probe failed: err=%v/%v/%v line=%q netting=%q umr=%q", err, err2, err3, line, nettingLine, umrLine)
 	}
 
 	udpConn, err := net.DialTimeout("udp", standSrv.Addr(), 3*time.Second)
@@ -646,12 +703,16 @@ func runDemo(ctx context.Context, out io.Writer) error {
 		standSrv.Book.MultilateralNetting.CompressionEfficiencyBps,
 		float64(standSrv.Book.CSAVariationMargin.RequiredTransferMinor)/100.0,
 	)
-	fmt.Fprintf(out, "SQLite v0.9.0 Blotter Engine : First Join Step=%q | Stat4=%d | MergeJoin=%t | Bloom=%t | JSONB=%d\n",
+	fmt.Fprintf(out, "BCBS-IOSCO UMR & Recalls     : Segregated IM=USD %.2f (VMOffset=0, Rehypothecation=false) | camt.056/029=%s\n",
+		float64(standSrv.Book.UMRCustodianPosition.PostedIMMinor)/100.0,
+		standSrv.Book.PaymentRecall.Status,
+	)
+	fmt.Fprintf(out, "SQLite v0.10.0 Blotter Engine: First Join Step=%q | Stat4=%d | MergeJoin=%t | UpdateFrom=%d | Patchset=%dB\n",
 		standSrv.Book.JoinExplainFirstStep,
 		standSrv.Book.Stat4SampleCount,
 		strings.Contains(standSrv.Book.MergeJoinExplainStep, "MERGE JOIN"),
-		strings.Contains(standSrv.Book.BloomJoinExplainStep, "BLOOM"),
-		standSrv.Book.JSONBAuditCount,
+		standSrv.Book.UpdateFromRows,
+		standSrv.Book.ReplicaPatchsetBytes,
 	)
 	fmt.Fprintf(out, "Standalone <-> MVC Parity    : BIT-EXACT VERIFIED\n")
 	return nil

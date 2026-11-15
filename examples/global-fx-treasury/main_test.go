@@ -104,7 +104,8 @@ func TestGlobalFXTreasuryDemoStandaloneMVCParityAndMultiprotocol(t *testing.T) {
 		"HTTP + WS + FXTK TCP + FXUDP",
 		"CLS Atomic PvP Clearing      : Settled=3 | Guardrailed Abort=1 | Herstatt Exposure=0 | TrialBalances=true",
 		"Multilateral Netting & CSA   :",
-		"SQLite v0.9.0 Blotter Engine :",
+		"BCBS-IOSCO UMR & Recalls     :",
+		"SQLite v0.10.0 Blotter Engine:",
 		"Standalone <-> MVC Parity    : BIT-EXACT VERIFIED",
 	} {
 		if !strings.Contains(out, want) {
@@ -832,5 +833,119 @@ func TestGlobalFXTreasuryV090NettingCSAMarginOpenID4VPAndRFC9421(t *testing.T) {
 	_ = tamperedResp.Body.Close()
 	if tamperedResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 Unauthorized on tampered Content-Digest body, got %d", tamperedResp.StatusCode)
+	}
+
+	// 3. Verify Increment 8 (/treasury/umr-simm, /treasury/recalls, ISO 18013-5 mso_mdoc & RFC 9470 Step-Up Challenge)!
+	umrResp, err := http.Get(srv.URL + "/treasury/umr-simm")
+	if err != nil {
+		t.Fatalf("GET /treasury/umr-simm: %v", err)
+	}
+	umrRaw, _ := io.ReadAll(umrResp.Body)
+	_ = umrResp.Body.Close()
+	if umrResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(umrRaw), `"umr_segregated_from_vm":true`) ||
+		!strings.Contains(string(umrRaw), `"vm_offset_applied_minor":0`) ||
+		!strings.Contains(string(umrRaw), `"rehypothecation_allowed":false`) {
+		t.Fatalf("unexpected /treasury/umr-simm response: %d %s", umrResp.StatusCode, string(umrRaw))
+	}
+
+	recResp, err := http.Get(srv.URL + "/treasury/recalls")
+	if err != nil {
+		t.Fatalf("GET /treasury/recalls: %v", err)
+	}
+	recRaw, _ := io.ReadAll(recResp.Body)
+	_ = recResp.Body.Close()
+	if recResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(recRaw), "camt.056.001.08") ||
+		!strings.Contains(string(recRaw), "camt.029.001.09") ||
+		!strings.Contains(string(recRaw), `"RESOLVED_RETURNED"`) {
+		t.Fatalf("unexpected /treasury/recalls response: %d %s", recResp.StatusCode, string(recRaw))
+	}
+
+	// Valid low-ACR access token to POST /api/treasury/umr/authorize-release returns RFC 9470 insufficient_user_authentication + acr_values challenge!
+	if err := mvcTreasury.App.OAuth2Server.RegisterClient(auth.OAuthClientConfig{
+		ClientID:          "umr-ops-client",
+		ClientSecretHash:  auth.HashClientSecretSHA256("umr-ops-client-secret-32bytes-ok"),
+		AllowedGrantTypes: []string{auth.GrantTypeClientCredentials},
+		AllowedScopes:     []string{"openid", "fx:settle"},
+	}); err != nil {
+		t.Fatalf("RegisterClient(umr-ops-client): %v", err)
+	}
+	ccForm := url.Values{
+		"grant_type":    {auth.GrantTypeClientCredentials},
+		"client_id":     {"umr-ops-client"},
+		"client_secret": {"umr-ops-client-secret-32bytes-ok"},
+		"scope":         {"openid fx:settle"},
+	}
+	ccResp, err := http.PostForm(srv.URL+"/oauth/token", ccForm)
+	if err != nil {
+		t.Fatalf("POST /oauth/token (client_credentials): %v", err)
+	}
+	var ccTok struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.NewDecoder(ccResp.Body).Decode(&ccTok)
+	_ = ccResp.Body.Close()
+	if ccTok.AccessToken == "" {
+		t.Fatalf("expected non-empty client_credentials access_token")
+	}
+
+	lowACRReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/treasury/umr/authorize-release", strings.NewReader(`{}`))
+	lowACRReq.Header.Set("Authorization", "Bearer "+ccTok.AccessToken)
+	lowACRReq.Header.Set("Content-Type", "application/json")
+	lowACRResp, err := http.DefaultClient.Do(lowACRReq)
+	if err != nil {
+		t.Fatalf("POST /api/treasury/umr/authorize-release: %v", err)
+	}
+	_ = lowACRResp.Body.Close()
+	wwwAuth := lowACRResp.Header.Get("WWW-Authenticate")
+	if lowACRResp.StatusCode != http.StatusUnauthorized ||
+		!strings.Contains(wwwAuth, "insufficient_user_authentication") ||
+		!strings.Contains(wwwAuth, "urn:mace:incommon:iap:silver") {
+		t.Fatalf("expected 401 RFC 9470 WWW-Authenticate challenge, got %d (%q)", lowACRResp.StatusCode, wwwAuth)
+	}
+
+	// Issue ISO/IEC 18013-5 mso_mdoc dealer credential and selectively disclose only family_name + driving_privileges (withholding portrait_hash)!
+	devKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	mdocDoc, _, err := mvcTreasury.App.IssueMDOC(auth.MDOCIssueOptions{
+		DocType:         auth.MDOCDefaultDocTypeMDL,
+		DevicePublicKey: &devKey.PublicKey,
+		NameSpaces: map[string]map[string]any{
+			auth.MDOCDefaultNamespaceMDL: {
+				"family_name":        "Vance",
+				"given_name":         "Elena",
+				"driving_privileges": "G10_CHIEF_DEALER",
+				"portrait_hash":      "SENSITIVE_PORTRAIT_SHA256",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("IssueMDOC: %v", err)
+	}
+	vpTokenB64, err := auth.CreateMDOCDevicePresentation(auth.MDOCPresentationOptions{
+		Document:     mdocDoc,
+		DeviceSigner: devKey,
+		ClientID:     "cls-fx-workstation",
+		ResponseURI:  "https://treasury.rawgo.local/api/treasury/dealer-mdoc",
+		Nonce:        "fx-mdoc-nonce-001",
+		SelectiveClaims: map[string][]string{
+			auth.MDOCDefaultNamespaceMDL: {"family_name", "driving_privileges"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateMDOCDevicePresentation: %v", err)
+	}
+	mdocReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/treasury/dealer-mdoc", nil)
+	mdocReq.Header.Set("X-MDOC-Presentation", vpTokenB64)
+	mdocResp, err := http.DefaultClient.Do(mdocReq)
+	if err != nil {
+		t.Fatalf("GET /api/treasury/dealer-mdoc: %v", err)
+	}
+	mdocBody, _ := io.ReadAll(mdocResp.Body)
+	_ = mdocResp.Body.Close()
+	if mdocResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(mdocBody), `"Vance"`) ||
+		strings.Contains(string(mdocBody), "SENSITIVE_PORTRAIT_SHA256") {
+		t.Fatalf("unexpected /api/treasury/dealer-mdoc response: %d %s", mdocResp.StatusCode, string(mdocBody))
 	}
 }

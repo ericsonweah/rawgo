@@ -30,9 +30,15 @@ const (
 	hitlessMaxControlFrameLen = 4096
 )
 
-// Drain gracefully stops accepting new connections/datagrams on s and waits within ctx for
-// all active HTTP, WebSocket, custom TCP, and UDP in-flight work to finish cleanly.
+// Drain transitions any attached DrainController to DRAINING, gracefully stops accepting new
+// connections/datagrams on s, and waits within ctx for all active HTTP, WebSocket, custom TCP,
+// and UDP in-flight work to finish cleanly.
 func (s *Server) Drain(ctx context.Context) error {
+	if s != nil {
+		if dc := s.drainCtrl.Load(); dc != nil {
+			dc.BeginDrain()
+		}
+	}
 	return s.Shutdown(ctx)
 }
 
@@ -492,13 +498,20 @@ func (c *HitlessHandoffCoordinator) handleUnixConn(unixConn *net.UnixConn) {
 
 	if verdictLine == "READY" {
 		c.completedHandoffs.Add(1)
-		_ = unixConn.SetWriteDeadline(time.Now().Add(c.handshakeTimeout))
-		_, _ = unixConn.Write([]byte("DRAINING\n"))
-
-		if c.autoDrainOnReadyAck && c.drainingTriggered.CompareAndSwap(false, true) {
+		triggerDrain := c.autoDrainOnReadyAck && c.drainingTriggered.CompareAndSwap(false, true)
+		if triggerDrain {
+			if dc := c.srv.drainCtrl.Load(); dc != nil {
+				dc.BeginDrain()
+			}
 			c.drainTrigOnce.Do(func() {
 				close(c.drainTriggered)
 			})
+		}
+
+		_ = unixConn.SetWriteDeadline(time.Now().Add(c.handshakeTimeout))
+		_, _ = unixConn.Write([]byte("DRAINING\n"))
+
+		if triggerDrain {
 			c.drainWG.Add(1)
 			go func() {
 				defer c.drainWG.Done()
