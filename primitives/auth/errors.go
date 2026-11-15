@@ -437,6 +437,39 @@ var (
 
 	// ErrInvalidPQHybridEnvelope indicates an X25519MLKEM768 hybrid post-quantum envelope or confidential token failed decapsulation or AES-256-GCM authentication.
 	ErrInvalidPQHybridEnvelope = errors.New("auth: invalid, tampered, or undecryptable X25519MLKEM768 hybrid post-quantum envelope")
+
+	// ErrSCIMNotFound indicates a requested RFC 7643/7644 SCIM 2.0 User, Group, Schema, or ResourceType does not exist.
+	ErrSCIMNotFound = errors.New("auth: SCIM resource not found")
+
+	// ErrSCIMUniqueness indicates a SCIM User or Group violates a uniqueness constraint (e.g., duplicate userName or displayName).
+	ErrSCIMUniqueness = errors.New("auth: SCIM resource violates uniqueness constraint")
+
+	// ErrSCIMInvalidFilter indicates an RFC 7644 §3.4.2.2 SCIM filter expression failed lexical or syntactic validation.
+	ErrSCIMInvalidFilter = errors.New("auth: invalid RFC 7644 SCIM filter expression")
+
+	// ErrSCIMInvalidPatch indicates an RFC 7644 §3.5.2 SCIM PatchOp payload or operation is malformed or has no target.
+	ErrSCIMInvalidPatch = errors.New("auth: invalid RFC 7644 SCIM PatchOp request")
+
+	// ErrSCIMInvalidSyntax indicates a SCIM request body or schema list is syntactically invalid.
+	ErrSCIMInvalidSyntax = errors.New("auth: invalid RFC 7643/7644 SCIM payload syntax")
+
+	// ErrSCIMInvalidPath indicates a SCIM PatchOp or filter attribute path is malformed or unsupported.
+	ErrSCIMInvalidPath = errors.New("auth: invalid or unsupported RFC 7644 SCIM attribute path")
+
+	// ErrSCIMMutability indicates an attempt to modify a readOnly or immutable SCIM attribute (e.g., id or meta).
+	ErrSCIMMutability = errors.New("auth: attempted modification of readOnly or immutable SCIM attribute")
+
+	// ErrSCIMPreconditionFailed indicates an HTTP If-Match weak/strong ETag optimistic concurrency check failed (412 Precondition Failed).
+	ErrSCIMPreconditionFailed = errors.New("auth: SCIM If-Match ETag precondition failed")
+
+	// ErrSCIMTooMany indicates a SCIM BulkRequest exceeded maxOperations or maxPayloadSize.
+	ErrSCIMTooMany = errors.New("auth: SCIM bulk request exceeded configured limits")
+
+	// ErrSSFStreamNotFound indicates a requested OpenID Shared Signals Framework (SSF) stream does not exist.
+	ErrSSFStreamNotFound = errors.New("auth: SSF stream not found")
+
+	// ErrSSFDeliveryFailed indicates an OpenID SSF RFC 8935 Push or RFC 8936 Poll delivery failed.
+	ErrSSFDeliveryFailed = errors.New("auth: SSF event delivery failed")
 )
 
 type wrappedSentinelError struct {

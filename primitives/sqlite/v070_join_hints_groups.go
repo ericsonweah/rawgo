@@ -213,6 +213,11 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 
 	// INDEXED BY <idx_name>: must use forcedIdx (SEARCH if seek bounds match, else SCAN USING INDEX).
 	if forcedIdx != nil {
+		if exprHasRowValuePredicate(filterWhere) {
+			if out, handled, err := e.tryExecRowIDCompositeTupleSeek(ctx, ts, alias, filterWhere, preds, params, covSpec, forcedIdx, matchesFilter); handled || err != nil {
+				return out, err
+			}
+		}
 		useCovering := isCoveringRowIDOrExprIndex(ts, forcedIdx, covSpec)
 		eqCount, useRange, prefix, rng := matchForcedIndexBounds(ts, forcedIdx, preds)
 		if eqCount > 0 && !useRange {
@@ -325,6 +330,12 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 
 	if preds.hasRowIDIn {
 		return e.execRowIDMultiGetByIDs(ctx, ts, preds.rowIDInVals, matchesFilter)
+	}
+
+	if exprHasRowValuePredicate(filterWhere) {
+		if out, handled, err := e.tryExecRowIDCompositeTupleSeek(ctx, ts, alias, filterWhere, preds, params, covSpec, nil, matchesFilter); handled || err != nil {
+			return out, err
+		}
 	}
 
 	bestIdx, bestPrefix, bestRange := chooseBestRowIDIndex(ts, preds, alias, filterWhere, covSpec)
@@ -554,6 +565,11 @@ func (e *Engine) execWithoutRowIDTableAccessWithPreds(
 	}
 
 	if forcedIdx != nil {
+		if exprHasRowValuePredicate(filterWhere) {
+			if out, handled, err := e.tryExecWithoutRowIDCompositeTupleSeek(ctx, ts, alias, filterWhere, preds, params, nil, forcedIdx, matchesFilter); handled || err != nil {
+				return out, err
+			}
+		}
 		eqCount, useRange, prefix, rng := matchForcedIndexBounds(ts, forcedIdx, preds)
 		if eqCount > 0 || useRange {
 			_, fullDesc, _ := withoutRowIDSecondaryLayout(ts, forcedIdx)
@@ -783,6 +799,11 @@ func (e *Engine) explainRowIDTableWithHint(
 	}
 
 	if forcedIdx != nil {
+		if exprHasRowValuePredicate(where) {
+			if covered, handled := e.tryExplainRowIDCompositeTupleSeek(ctx, b, parentID, ts, alias, where, orderBy, canCoverOrder, nil, covSpec, forcedIdx); handled {
+				return covered, nil
+			}
+		}
 		eqCount, rf := matchForcedExplainIndexBounds(ts, forcedIdx, eqCols, rangeCols, eqExprs, rangeExprs)
 		useCovering := isCoveringRowIDIndex(ts, forcedIdx, covSpec)
 		if eqCount > 0 || rf != nil {
@@ -811,6 +832,12 @@ func (e *Engine) explainRowIDTableWithHint(
 	if hasRowIDEq {
 		b.add(parentID, fmt.Sprintf("SEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", tblLabel))
 		return canCoverOrder, nil
+	}
+
+	if exprHasRowValuePredicate(where) {
+		if covered, handled := e.tryExplainRowIDCompositeTupleSeek(ctx, b, parentID, ts, alias, where, orderBy, canCoverOrder, nil, covSpec, nil); handled {
+			return covered, nil
+		}
 	}
 
 	bestIdx, bestEqCount, bestRange := chooseBestExplainRowIDIndexWithStat4(ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, covSpec, concretePreds)
@@ -901,6 +928,11 @@ func (e *Engine) explainWithoutRowIDTableWithHint(
 	}
 
 	if forcedIdx != nil {
+		if exprHasRowValuePredicate(where) {
+			if covered, handled := e.tryExplainWithoutRowIDCompositeTupleSeek(ctx, b, parentID, ts, alias, where, orderBy, canCoverOrder, nil, forcedIdx); handled {
+				return covered, nil
+			}
+		}
 		eqCount, rf := matchForcedExplainIndexBounds(ts, forcedIdx, eqCols, rangeCols, eqExprs, rangeExprs)
 		if eqCount > 0 || rf != nil {
 			var conds []string
@@ -915,6 +947,12 @@ func (e *Engine) explainWithoutRowIDTableWithHint(
 		}
 		b.add(parentID, fmt.Sprintf("SCAN %s USING INDEX %s", tblLabel, forcedIdx.Name))
 		return canCoverOrder && isOrderByCoveredByIndexSchema(ts, alias, orderBy, forcedIdx, 0), nil
+	}
+
+	if exprHasRowValuePredicate(where) {
+		if covered, handled := e.tryExplainWithoutRowIDCompositeTupleSeek(ctx, b, parentID, ts, alias, where, orderBy, canCoverOrder, nil, nil); handled {
+			return covered, nil
+		}
 	}
 
 	pkEqCount := 0
@@ -1637,6 +1675,10 @@ func analyzeExprTableRefs(ctx context.Context, bindings []tableBinding, ex Expr)
 			}
 			for _, it := range n.List {
 				walk(it)
+			}
+		case *RowValueExpr:
+			for _, el := range n.Elems {
+				walk(el)
 			}
 		case *LikeExpr:
 			walk(n.Expr)
@@ -3684,6 +3726,10 @@ func (e *Engine) explainSelectFromAndJoins(
 					}
 				}
 				remainingOrder = rem
+			} else if len(seg.physOrder) == 2 && e.tryEmitVectorizedHashJoinExplain(ctx, b, parentID, stmt, metas, bindings, seg.physOrder[0], seg.physOrder[1], pool, params) {
+				boundMask[seg.physOrder[0]] = true
+				boundMask[seg.physOrder[1]] = true
+				remainingOrder = nil
 			}
 		}
 

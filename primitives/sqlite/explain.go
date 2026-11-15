@@ -356,7 +356,11 @@ func (e *Engine) explainSelectIntoWithCols(
 	if stmt.HasGroupingSets {
 		b.add(parentID, fmt.Sprintf("USE TEMP B-TREE FOR GROUPING SETS (%d sets)", len(stmt.GroupingSets)))
 	} else if len(stmt.GroupBy) > 0 {
-		b.add(parentID, "USE TEMP B-TREE FOR GROUP BY")
+		if e.canExplainVectorizedGroupBy(ctx, stmt, cteScope) {
+			b.add(parentID, "USE VECTORIZED COLUMNAR HASH AGGREGATE FOR GROUP BY")
+		} else {
+			b.add(parentID, "USE TEMP B-TREE FOR GROUP BY")
+		}
 	}
 	if stmt.Distinct {
 		b.add(parentID, "USE TEMP B-TREE FOR DISTINCT")
@@ -511,6 +515,13 @@ func exprContainsPlaceholder(ex Expr) bool {
 			}
 		}
 		return exprContainsPlaceholder(n.Filter)
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if exprContainsPlaceholder(el) {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}
@@ -786,6 +797,12 @@ func (e *Engine) explainRowIDTableWithOrder(
 		return canCoverOrder // at most 1 row returned
 	}
 
+	if exprHasRowValuePredicate(where) {
+		if covered, handled := e.tryExplainRowIDCompositeTupleSeek(ctx, b, parentID, ts, alias, where, orderBy, canCoverOrder, params, covSpec, nil); handled {
+			return covered
+		}
+	}
+
 	bestIdx, bestEqCount, bestRange := chooseBestExplainRowIDIndexWithStat4(ts, eqCols, rangeCols, eqExprs, rangeExprs, alias, where, covSpec, concretePreds)
 
 	if bestIdx != nil {
@@ -876,6 +893,12 @@ func (e *Engine) explainWithoutRowIDTableWithOrder(
 	tblLabel := formatExplainTableLabel(ts.Name, alias)
 	_, eqCols, rangeCols, eqExprs, rangeExprs := e.extractExplainTablePredicates(ctx, ts, alias, where, params)
 	concretePreds := e.extractConcreteConstantPredicates(ctx, ts, alias, where, params)
+
+	if exprHasRowValuePredicate(where) {
+		if covered, handled := e.tryExplainWithoutRowIDCompositeTupleSeek(ctx, b, parentID, ts, alias, where, orderBy, canCoverOrder, params, nil); handled {
+			return covered
+		}
+	}
 
 	pkEqCount := 0
 	for _, pkCol := range ts.PKColIndices {
@@ -1245,6 +1268,12 @@ func (e *Engine) explainExprSubqueries(
 		}
 		for _, item := range n.List {
 			if err := e.explainExprSubqueries(ctx, b, parentID, item, params, cteScope); err != nil {
+				return err
+			}
+		}
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if err := e.explainExprSubqueries(ctx, b, parentID, el, params, cteScope); err != nil {
 				return err
 			}
 		}

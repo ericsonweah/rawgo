@@ -1034,6 +1034,12 @@ func (e *Engine) scanWithoutRowIDTableWithFilterOrder(
 			return nil, nil
 		}
 
+		if exprHasRowValuePredicate(where) {
+			if out, handled, err := e.tryExecWithoutRowIDCompositeTupleSeek(ctx, ts, alias, where, preds, params, covSpec, nil, matchesFilter); handled || err != nil {
+				return out, err
+			}
+		}
+
 		// 1. Check clustered PRIMARY KEY prefix & range usability.
 		var pkPrefix []Value
 		for _, pkCol := range ts.PKColIndices {

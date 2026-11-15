@@ -53,7 +53,7 @@ async function signTestJWT(header, payload, privateKey, alg = 'ES256') {
   return `${input}.${bytesToBase64URL(new Uint8Array(sig))}`;
 }
 
-assert.equal(RAWGO_FRONTEND_VERSION, '1.9.0', '@rawgo/frontend version must be 1.9.0');
+assert.equal(RAWGO_FRONTEND_VERSION, '1.11.0', '@rawgo/frontend version must be 1.11.0');
 
 // ============================================================================
 // 1. RFC 9101 JWE-Encrypted Request Objects (RSA-OAEP-256, ECDH-ES, ECDH-ES+A256KW)

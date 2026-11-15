@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the semantic version of RawGo's standalone SQLite3 engine primitive.
-const Version = "v0.12.0"
+const Version = "v0.13.0"
 
 type savepointFrame struct {
 	name     string
@@ -115,13 +115,16 @@ type engineShared struct {
 	writeOwner uint64                    // callerID owning active write tx (0 when none)
 	readTxs    map[uint64]*readTxSession // callerID -> active concurrent WAL read-only tx
 
-	foreignKeys           atomic.Bool
-	recursiveTriggers     atomic.Bool
-	preferMergeJoin       atomic.Bool
-	disableBloomJoin      atomic.Bool
-	lastInsertID          atomic.Int64
-	lastChanges           atomic.Int64
-	lastQueryTableLookups atomic.Int64
+	foreignKeys                atomic.Bool
+	recursiveTriggers          atomic.Bool
+	preferMergeJoin            atomic.Bool
+	disableBloomJoin           atomic.Bool
+	disableVectorizedExec      atomic.Bool
+	lastInsertID               atomic.Int64
+	lastChanges                atomic.Int64
+	lastQueryTableLookups      atomic.Int64
+	vectorizedBatchCounter     atomic.Int64
+	lastQueryVectorizedBatches atomic.Int64
 
 	attachMu   sync.RWMutex
 	tempEngine *Engine
@@ -936,14 +939,21 @@ func (e *Engine) execSingleStatement(ctx context.Context, stmt Statement, params
 
 	case *SelectStmt:
 		beforeLookups := e.sumManagedTableLookups()
+		beforeVec := e.sumManagedVectorizedBatches()
 		res, err := e.execSelectInternal(ctx, s, params)
 		delta := e.sumManagedTableLookups() - beforeLookups
 		if delta < 0 {
 			delta = 0
 		}
+		vecDelta := e.sumManagedVectorizedBatches() - beforeVec
+		if vecDelta < 0 {
+			vecDelta = 0
+		}
 		e.rootCoordinator().shared.lastQueryTableLookups.Store(delta)
+		e.rootCoordinator().shared.lastQueryVectorizedBatches.Store(vecDelta)
 		if e.shared != nil {
 			e.shared.lastQueryTableLookups.Store(delta)
+			e.shared.lastQueryVectorizedBatches.Store(vecDelta)
 		}
 		return res, err
 

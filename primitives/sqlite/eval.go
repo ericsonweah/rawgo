@@ -52,23 +52,24 @@ type materializedCTE struct {
 }
 
 type evalContext struct {
-	ctx        context.Context
-	engine     *Engine
-	params     []NamedParam
-	bindings   []tableBinding
-	row        *evalRow
-	groupRows  []*evalRow
-	excluded   map[string]Value            // lowercase col -> Value for ON CONFLICT DO UPDATE
-	aliases    map[string]Value            // lowercase SELECT alias -> Value for HAVING / ORDER BY
-	cteScope   map[string]*materializedCTE // lowercase CTE name -> materialized rows
-	windowVals map[*WindowExpr]Value       // precomputed window function values for current row
-	grouping   *groupingEvalState          // active & masked grouping expressions for GROUPING SETS / ROLLUP / CUBE
+	ctx            context.Context
+	engine         *Engine
+	params         []NamedParam
+	bindings       []tableBinding
+	row            *evalRow
+	groupRows      []*evalRow
+	excluded       map[string]Value            // lowercase col -> Value for ON CONFLICT DO UPDATE
+	aliases        map[string]Value            // lowercase SELECT alias -> Value for HAVING / ORDER BY
+	cteScope       map[string]*materializedCTE // lowercase CTE name -> materialized rows
+	windowVals     map[*WindowExpr]Value       // precomputed window function values for current row
+	grouping       *groupingEvalState          // active & masked grouping expressions for GROUPING SETS / ROLLUP / CUBE
+	uncorrSubCache map[*SelectStmt]*QueryResult
 }
 
 func isAggregateFuncName(up string) bool {
 	switch up {
-	case "COUNT", "SUM", "TOTAL", "AVG", "MIN", "MAX", "GROUP_CONCAT",
-		"JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT",
+	case "COUNT", "SUM", "TOTAL", "AVG", "MIN", "MAX", "GROUP_CONCAT", "STRING_AGG",
+		"JSON_GROUP_ARRAY", "ARRAY_AGG", "JSON_GROUP_OBJECT",
 		"PERCENTILE_CONT", "PERCENTILE_DISC", "MEDIAN", "MODE":
 		return true
 	default:
@@ -141,6 +142,13 @@ func exprContainsAggregate(e Expr) bool {
 			}
 		}
 		return false
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if exprContainsAggregate(el) {
+				return true
+			}
+		}
+		return false
 	case *LikeExpr:
 		return exprContainsAggregate(n.Expr) || exprContainsAggregate(n.Pattern) || exprContainsAggregate(n.Escape)
 	case *CaseExpr:
@@ -186,6 +194,10 @@ func collectWindowExprs(e Expr, out *[]*WindowExpr) {
 		collectWindowExprs(n.Expr, out)
 		for _, it := range n.List {
 			collectWindowExprs(it, out)
+		}
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			collectWindowExprs(el, out)
 		}
 	case *LikeExpr:
 		collectWindowExprs(n.Expr, out)
@@ -468,6 +480,9 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 		return IntValue(0), nil
 
 	case *BetweenExpr:
+		if isRowValueExprNode(n.Expr) || isRowValueExprNode(n.Low) || isRowValueExprNode(n.High) {
+			return evalRowValueBetweenExpr(ec, n)
+		}
 		val, err := evalExpr(ec, n.Expr)
 		if err != nil {
 			return Value{}, err
@@ -497,6 +512,9 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 		return combined, nil
 
 	case *InExpr:
+		if isRowValueExprNode(n.Expr) {
+			return evalRowValueInExpr(ec, n)
+		}
 		lhs, err := evalExpr(ec, n.Expr)
 		if err != nil {
 			return Value{}, err
@@ -689,6 +707,9 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 		}
 		return qr.Rows[0][0], nil
 
+	case *RowValueExpr:
+		return NullValue(), fmt.Errorf("%w: row value misused", ErrSyntax)
+
 	default:
 		return NullValue(), fmt.Errorf("sqlite: unsupported expression %T", e)
 	}
@@ -732,6 +753,10 @@ func evalBinaryExpr(ec *evalContext, n *BinaryExpr) (Value, error) {
 			return NullValue(), nil
 		}
 		return IntValue(0), nil
+	}
+
+	if isRowValueExprNode(n.Left) || isRowValueExprNode(n.Right) {
+		return evalRowValueBinaryExpr(ec, n)
 	}
 
 	if n.Op == OpEq {
@@ -1187,6 +1212,24 @@ func evalScalarFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		pow := math.Pow(10, float64(digits))
 		return FloatValue(math.Round(f*pow) / pow), nil
 
+	case "PRINTF", "FORMAT":
+		if len(fc.Args) < 1 {
+			return Value{}, fmt.Errorf("%w: %s expects at least 1 argument", ErrSyntax, fc.Name)
+		}
+		fmtVal, err := evalExpr(ec, fc.Args[0])
+		if err != nil || fmtVal.IsNull() {
+			return NullValue(), err
+		}
+		argVals := make([]Value, len(fc.Args)-1)
+		for i := 1; i < len(fc.Args); i++ {
+			av, err := evalExpr(ec, fc.Args[i])
+			if err != nil {
+				return Value{}, err
+			}
+			argVals[i-1] = av
+		}
+		return TextValue(evalSQLitePrintf(fmtVal.AsString(), argVals)), nil
+
 	case "TRIM", "LTRIM", "RTRIM":
 		if len(fc.Args) < 1 || len(fc.Args) > 2 {
 			return Value{}, fmt.Errorf("%w: %s expects 1 or 2 arguments", ErrSyntax, fc.Name)
@@ -1410,7 +1453,7 @@ func evalAggregateFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 	if fc.Name == "COUNT" && fc.Star {
 		return IntValue(int64(len(rows))), nil
 	}
-	if fc.Name == "JSON_GROUP_ARRAY" {
+	if fc.Name == "JSON_GROUP_ARRAY" || fc.Name == "ARRAY_AGG" {
 		return evalJSONGroupArray(&subEC, fc, rows)
 	}
 	if fc.Name == "JSON_GROUP_OBJECT" {
@@ -1511,7 +1554,7 @@ func evalAggregateFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 		}
 		return best, nil
 
-	case "GROUP_CONCAT":
+	case "GROUP_CONCAT", "STRING_AGG":
 		if len(vals) == 0 {
 			return NullValue(), nil
 		}

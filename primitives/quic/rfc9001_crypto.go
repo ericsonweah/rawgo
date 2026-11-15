@@ -27,6 +27,8 @@ const (
 	wireFrameAck             uint64 = 0x02
 	wireFrameCrypto          uint64 = 0x06
 	wireFrameStreamBase      uint64 = 0x08
+	wireFramePathChallenge   uint64 = 0x1a
+	wireFramePathResponse    uint64 = 0x1b
 	wireFrameConnectionClose uint64 = 0x1c
 	wireFrameAppClose        uint64 = 0x1d
 	wireFrameDatagram        uint64 = 0x30
@@ -232,6 +234,7 @@ type WireFrame struct {
 	Stream     *StreamFrame
 	Ack        *AckFrame
 	Datagram   []byte
+	PathData   [8]byte
 	CloseCode  uint64
 	CloseFrame uint64
 	CloseMsg   string
@@ -277,7 +280,13 @@ func EncodeWireFrame(dst []byte, f WireFrame) []byte {
 		dst = EncodeVarInt(dst, 0) // Ack Range Count = 0 (single contiguous range)
 		dst = EncodeVarInt(dst, firstRange)
 		return dst
-	case wireFrameDatagramLen, wireFrameDatagram:
+	case wireFramePathChallenge, wireFramePathResponse:
+		dst = EncodeVarInt(dst, f.Type)
+		return append(dst, f.PathData[:]...)
+	case wireFrameDatagram:
+		dst = EncodeVarInt(dst, wireFrameDatagram)
+		return append(dst, f.Datagram...)
+	case wireFrameDatagramLen:
 		dst = EncodeVarInt(dst, wireFrameDatagramLen)
 		dst = EncodeVarInt(dst, uint64(len(f.Datagram)))
 		return append(dst, f.Datagram...)
@@ -444,7 +453,7 @@ func DecodeWireFrames(plaintext []byte) ([]WireFrame, error) {
 			buf := make([]byte, len(plaintext)-off)
 			copy(buf, plaintext[off:])
 			off = len(plaintext)
-			out = append(out, WireFrame{Type: wireFrameDatagramLen, Datagram: buf})
+			out = append(out, WireFrame{Type: wireFrameDatagram, Datagram: buf})
 
 		case ft == wireFrameDatagramLen:
 			dLen, n, err := DecodeVarInt(plaintext[off:])
@@ -459,6 +468,15 @@ func DecodeWireFrames(plaintext []byte) ([]WireFrame, error) {
 			copy(buf, plaintext[off:off+int(dLen)])
 			off += int(dLen)
 			out = append(out, WireFrame{Type: wireFrameDatagramLen, Datagram: buf})
+
+		case ft == wireFramePathChallenge || ft == wireFramePathResponse:
+			if off+8 > len(plaintext) {
+				return nil, ErrTruncatedPacket
+			}
+			var pd [8]byte
+			copy(pd[:], plaintext[off:off+8])
+			off += 8
+			out = append(out, WireFrame{Type: ft, PathData: pd})
 
 		case ft == wireFrameConnectionClose || ft == wireFrameAppClose:
 			code, n, err := DecodeVarInt(plaintext[off:])
@@ -596,8 +614,14 @@ func SealShortHeaderPacket(dcid []byte, pn uint64, frames []WireFrame, keys *Pac
 	for _, f := range frames {
 		plain = EncodeWireFrame(plain, f)
 	}
-	for len(plain) < 4 {
-		plain = append(plain, 0x00)
+	if len(plain) < 4 {
+		pad := make([]byte, 4-len(plain))
+		if len(frames) > 0 && frames[len(frames)-1].Type == wireFrameDatagram {
+			// Prepend PADDING (0x00) frames so terminal 0x30 DATAGRAM payload is not altered.
+			plain = append(pad, plain...)
+		} else {
+			plain = append(plain, pad...)
+		}
 	}
 
 	hdr := make([]byte, 0, 1+len(dcid)+4)

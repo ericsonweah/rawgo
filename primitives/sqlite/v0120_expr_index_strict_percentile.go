@@ -1682,6 +1682,10 @@ func selectCoveredByExprIndex(
 			if n.Subquery != nil {
 				walkSelect(n.Subquery, false)
 			}
+		case *RowValueExpr:
+			for _, el := range n.Elems {
+				walkExpr(el, inTopScope)
+			}
 		case *LikeExpr:
 			walkExpr(n.Expr, inTopScope)
 			walkExpr(n.Pattern, inTopScope)

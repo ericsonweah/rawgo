@@ -4376,6 +4376,9 @@ func (e *Engine) tryBuildBloomSemiAntiPlan(
 ) *bloomSemiAntiPlan {
 	// Case 1: `outerExpr [NOT] IN (SELECT subExpr FROM ...)`
 	if inEx, ok := conj.(*InExpr); ok && inEx.Subquery != nil {
+		if isRowValueExprNode(inEx.Expr) {
+			return nil
+		}
 		sub := inEx.Subquery
 		outerInfo := analyzeExprTableRefs(ctx, outerBindings, inEx.Expr)
 		if outerInfo.volatile {
@@ -4619,6 +4622,10 @@ func exprScopeUsage(
 			walk(n.Expr)
 			for _, it := range n.List {
 				walk(it)
+			}
+		case *RowValueExpr:
+			for _, el := range n.Elems {
+				walk(el)
 			}
 		case *BinaryExpr:
 			walk(n.Left)

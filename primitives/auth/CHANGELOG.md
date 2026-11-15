@@ -2,6 +2,19 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/auth` are documented in this file.
 
+## `v0.12.0` — RFC 7643 / RFC 7644 `SCIM 2.0` Enterprise Provisioning Server & OpenID `SSF` / `RISC` Transmitter/Receiver
+
+### Added
+- **RFC 7643 / RFC 7644 `SCIM 2.0` Enterprise Provisioning Server (`scim2_and_ssf_risc.go`, `errors.go`)**:
+  - `Version = "v0.12.0"`, `SCIMServer` (`NewSCIMServer`, `Handler()`, `ServeHTTP`) serving `application/scim+json` across `/scim/v2/ServiceProviderConfig`, `/scim/v2/Schemas`, `/scim/v2/ResourceTypes`, `/scim/v2/Users` (`GET` list/filter/sort/paginate `startIndex`/`count`, `POST` `201`, `GET /{id}`, `PUT /{id}`, `PATCH /{id}`, `DELETE /{id}` `204`), `/scim/v2/Groups`, and `/scim/v2/Bulk` (`BulkRequest` with `bulkId:` path & payload cross-reference resolution and `failOnErrors` threshold).
+  - Recursive-descent RFC 7644 §3.4.2.2 Filter AST parser & evaluator (`ParseSCIMFilter`, `EvaluateSCIMFilter`) supporting `eq`, `ne`, `co`, `sw`, `ew`, `pr`, `gt`, `ge`, `lt`, `le`, boolean `and`/`or`/`not` precedence, parenthesized grouping, case-insensitive attribute paths, Enterprise User schema URNs, and multi-valued `valuePath` filters (`emails[type eq "work" and value ew "@rawgo.dev"]`).
+  - Atomic RFC 7644 §3.5.2 `PatchOp` engine (`ApplySCIMPatchOp`) with transactional rollback and SHA-256 weak `ETag` (`W/"..."`) + `If-Match` `412 Precondition Failed` optimistic concurrency control (`ErrSCIMNotFound`, `ErrSCIMUniqueness`, `ErrSCIMInvalidFilter`, `ErrSCIMInvalidPatch`, `ErrSCIMInvalidSyntax`, `ErrSCIMInvalidPath`, `ErrSCIMMutability`, `ErrSCIMPreconditionFailed`, `ErrSCIMTooMany`).
+- **OpenID Shared Signals Framework (`SSF`) & `RISC` Transmitter/Receiver (`scim2_and_ssf_risc.go`, `openid4vci_tokenexchange_caep.go`)**:
+  - `SSFStreamServer` (`NewSSFStreamServer`, `IssueSET`, `VerifySET`, `PublishEvent`, `PollEvents`, `Handler()`) supporting `email`, `iss_sub`, `opaque`, and `scim`/`uri` `SETSubjectID` subjects (`typ: "secevent+jwt"`, explicitly rejecting `exp` confusion so SETs cannot be replayed as OAuth access tokens) across CAEP & RISC event URIs (`CAEPEventSessionRevoked`, `CAEPEventTokenClaimsChange`, `CAEPEventCredentialChange`, `RISCEventAccountDisabled`, `RISCEventAccountPurged`, `RISCEventCredentialCompromise`, `RISCEventAccountEnabled`, `RISCEventSessionsRevoked`).
+  - Supports both RFC 8935 Push Delivery (`POST /ssf/events` -> `202 Accepted` or `400` `SSFDeliveryErr`) and RFC 8936 Poll Delivery (`POST /ssf/poll` with deterministic `ack`, `setErrs`, `maxEvents` including `0` ack-only requests, and `returnImmediately`), plus automatic `SCIMServer` -> `SSFStreamServer` emission of `account-disabled` / `session-revoked` / `account-purged` SETs when a SCIM User is patched `active: false` or deleted.
+- **Companion Browser/Node Vanilla ESM (`@rawgo/frontend@1.11.0`, `frontend/auth/scim_ssf.js`)**:
+  - Zero-dependency `SCIMFilterBuilder`, `SCIMPatchBuilder`, `SCIMDirectoryClient`, and `SSFReceiverClient` (`verifySecurityEventToken` over WebCrypto Ed25519/ECDSA P-256, `pollEvents` with automatic `ack` queue, and reactive event listeners).
+
 ## `v0.11.0` — RFC 9635 Grant Negotiation and Authorization Protocol (`GNAP`) & NIST FIPS 203 Post-Quantum Hybrid Key Encapsulation (`X25519MLKEM768`)
 
 ### Added

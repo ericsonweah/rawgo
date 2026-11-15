@@ -1019,6 +1019,12 @@ func formatExprSQL(e Expr) string {
 			parts = append(parts, formatExprSQL(it))
 		}
 		return "(" + formatExprSQL(n.Expr) + " " + notStr + "IN (" + strings.Join(parts, ", ") + "))"
+	case *RowValueExpr:
+		var parts []string
+		for _, el := range n.Elems {
+			parts = append(parts, formatExprSQL(el))
+		}
+		return "(" + strings.Join(parts, ", ") + ")"
 	case *LikeExpr:
 		notStr := ""
 		if n.Not {
@@ -1129,6 +1135,13 @@ func exprReferencesColumnName(e Expr, colName string) bool {
 			}
 		}
 		return false
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if exprReferencesColumnName(el, colName) {
+				return true
+			}
+		}
+		return false
 	case *LikeExpr:
 		return exprReferencesColumnName(n.Expr, colName) || exprReferencesColumnName(n.Pattern, colName) || exprReferencesColumnName(n.Escape, colName)
 	case *MatchExpr:
@@ -1187,6 +1200,10 @@ func renameColumnInExpr(e Expr, oldCol, newCol string) {
 		renameColumnInExpr(n.Expr, oldCol, newCol)
 		for _, it := range n.List {
 			renameColumnInExpr(it, oldCol, newCol)
+		}
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			renameColumnInExpr(el, oldCol, newCol)
 		}
 	case *LikeExpr:
 		renameColumnInExpr(n.Expr, oldCol, newCol)

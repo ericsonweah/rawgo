@@ -143,6 +143,12 @@ func renameTableQualifierInExpr(e Expr, oldTbl, newTbl string) bool {
 				changed = true
 			}
 		}
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if renameTableQualifierInExpr(el, oldTbl, newTbl) {
+				changed = true
+			}
+		}
 	case *LikeExpr:
 		if renameTableQualifierInExpr(n.Expr, oldTbl, newTbl) {
 			changed = true
@@ -297,6 +303,14 @@ func validateIndexExpr(ts *tableSchema, ex Expr, isWhere bool) error {
 		}
 		for _, it := range n.List {
 			if err := validateIndexExpr(ts, it, isWhere); err != nil {
+				return err
+			}
+		}
+		return nil
+
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if err := validateIndexExpr(ts, el, isWhere); err != nil {
 				return err
 			}
 		}
@@ -654,6 +668,10 @@ func exprReferencesOnlyTable(ts *tableSchema, alias string, ex Expr) bool {
 			for _, it := range n.List {
 				walk(it)
 			}
+		case *RowValueExpr:
+			for _, el := range n.Elems {
+				walk(el)
+			}
 		case *LikeExpr:
 			walk(n.Expr)
 			walk(n.Pattern)
@@ -775,6 +793,13 @@ func normalizeIndexExpr(ts *tableSchema, alias string, ex Expr) string {
 			parts[i] = normalizeIndexExpr(ts, alias, it)
 		}
 		return fmt.Sprintf("in(%t:%s:[%s])", n.Not, normalizeIndexExpr(ts, alias, n.Expr), strings.Join(parts, ","))
+
+	case *RowValueExpr:
+		parts := make([]string, len(n.Elems))
+		for i, el := range n.Elems {
+			parts[i] = normalizeIndexExpr(ts, alias, el)
+		}
+		return fmt.Sprintf("tuple([%s])", strings.Join(parts, ","))
 
 	case *LikeExpr:
 		return fmt.Sprintf("like(%t:%s,%s,%s)",
@@ -1376,6 +1401,10 @@ func buildSelectTableCoveringSpec(stmt *SelectStmt, schName string, ts *tableSch
 			}
 			if n.Subquery != nil {
 				walkSelect(n.Subquery)
+			}
+		case *RowValueExpr:
+			for _, el := range n.Elems {
+				walkExpr(el)
 			}
 		case *LikeExpr:
 			walkExpr(n.Expr)

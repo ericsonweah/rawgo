@@ -785,6 +785,10 @@ function validateSubjectId(subId) {
     case 'session_id':
       if (!subId.session_id && !subId.id) throw new Error('sub_id session_id requires session_id or id');
       break;
+    case 'scim':
+    case 'uri':
+      if (!subId.uri && !subId.id) throw new Error(`sub_id ${subId.format} requires uri or id`);
+      break;
     default:
       throw new Error(`Unsupported SET sub_id format "${subId.format}"`);
   }
@@ -1094,6 +1098,18 @@ export class CAEPClientSessionGuard {
           const sid = subId.session_id || subId.id;
           return sid === sc.sid || sid === sc.fid || sid === sc.jti;
         }
+        case 'scim':
+        case 'uri': {
+          const rawUri = String(subId.uri || subId.id || '').trim();
+          if (!rawUri) return false;
+          const tail = rawUri.includes('/') ? rawUri.slice(rawUri.lastIndexOf('/') + 1) : rawUri;
+          return (
+            rawUri === sc.scim_uri ||
+            rawUri === sc.sub ||
+            tail === sc.sub ||
+            tail === sc.account_id
+          );
+        }
         default:
           return false;
       }
@@ -1134,9 +1150,16 @@ export class CAEPClientSessionGuard {
           ? payload.event_timestamp
           : defaultEvtTs;
 
-      if (evtType === CAEP_EVENT_SESSION_REVOKED && evtTs >= anchorTs) {
+      if (
+        (evtType === CAEP_EVENT_SESSION_REVOKED ||
+          evtType === 'https://schemas.openid.net/secevent/risc/event-type/sessions-revoked' ||
+          evtType === 'https://schemas.openid.net/secevent/risc/event-type/account-disabled' ||
+          evtType === 'https://schemas.openid.net/secevent/risc/event-type/account-purged' ||
+          evtType === 'https://schemas.openid.net/secevent/risc/event-type/credential-compromise') &&
+        evtTs >= anchorTs
+      ) {
         this.revoked = true;
-        this.revocationReason = 'caep_session_revoked';
+        this.revocationReason = evtType.includes('/risc/') ? 'risc_account_terminated' : 'caep_session_revoked';
         if (this.onSessionRevoked) this.onSessionRevoked({ reason: this.revocationReason, event: payload, set: verifiedSet });
       } else if (evtType === CAEP_EVENT_CREDENTIAL_CHANGE && evtTs >= anchorTs) {
         const changeType = String(payload.change_type || 'revoke').toLowerCase();

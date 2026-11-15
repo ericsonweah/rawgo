@@ -2784,6 +2784,23 @@ func (p *parser) parsePrimary() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
+		if p.matchKind(tokComma) {
+			elems := []Expr{inner}
+			for {
+				elem, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				elems = append(elems, elem)
+				if !p.matchKind(tokComma) {
+					break
+				}
+			}
+			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return nil, err
+			}
+			return &RowValueExpr{Elems: elems}, nil
+		}
 		if _, err := p.expectKind(tokRParen, ")"); err != nil {
 			return nil, err
 		}

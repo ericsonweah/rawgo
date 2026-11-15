@@ -18,7 +18,9 @@ type ClientConfig struct {
 	ClientInfo         Implementation
 	ProtocolVersion    string
 	SamplingHandler    SamplingHandler
+	ElicitationHandler ElicitationHandler
 	Roots              []Root
+	CapabilityToken    string
 	OnProgress         func(ProgressNotification)
 	OnToolsChanged     func()
 	OnResourcesChanged func()
@@ -30,10 +32,11 @@ type ClientConfig struct {
 
 // CallToolOptions supplies advanced per-call options such as progress callbacks or raw arguments.
 type CallToolOptions struct {
-	Name          string
-	Arguments     any
-	ProgressToken any
-	OnProgress    func(ProgressNotification)
+	Name            string
+	Arguments       any
+	ProgressToken   any
+	CapabilityToken string
+	OnProgress      func(ProgressNotification)
 }
 
 type clientTransport interface {
@@ -105,6 +108,9 @@ func (c *Client) capabilities() ClientCapabilities {
 	var caps ClientCapabilities
 	if c.cfg.SamplingHandler != nil {
 		caps.Sampling = &SamplingCapability{}
+	}
+	if c.cfg.ElicitationHandler != nil {
+		caps.Elicitation = &ElicitationCapability{}
 	}
 	c.mu.RLock()
 	hasRoots := c.cfg.Roots != nil || len(c.roots) > 0
@@ -259,8 +265,11 @@ func (c *Client) CallToolWithOptions(ctx context.Context, opts CallToolOptions) 
 		Name:      opts.Name,
 		Arguments: rawArgs,
 	}
-	if token != nil {
-		params.Meta = &RequestMeta{ProgressToken: token}
+	if token != nil || opts.CapabilityToken != "" {
+		params.Meta = &RequestMeta{
+			ProgressToken:   token,
+			CapabilityToken: opts.CapabilityToken,
+		}
 	}
 
 	var res CallToolResult
@@ -478,6 +487,18 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 	default:
 	}
 
+	if method != MethodInitialize && method != MethodPing {
+		capTok := capabilityTokenFromContext(ctx)
+		if capTok == "" {
+			capTok = c.cfg.CapabilityToken
+		}
+		if capTok != "" {
+			if merged, err := attachCapabilityTokenToParams(params, capTok); err == nil {
+				params = merged
+			}
+		}
+	}
+
 	reqID := IntID(c.nextID.Add(1))
 	req, err := NewRequest(reqID, method, params)
 	if err != nil {
@@ -690,6 +711,9 @@ func (c *Client) executeServerRequest(ctx context.Context, req *Request) *Respon
 			return NewErrorResponse(req.ID, NewError(CodeInternalError, err.Error()))
 		}
 		return r
+
+	case MethodElicitationCreate:
+		return c.executeElicitationRequest(ctx, req)
 
 	default:
 		return NewErrorResponse(req.ID, NewError(CodeMethodNotFound, fmt.Sprintf("client method not found: %s", req.Method)))

@@ -750,7 +750,9 @@ type HTTPClientConfig struct {
 	ClientInfo         Implementation
 	ProtocolVersion    string
 	SamplingHandler    SamplingHandler
+	ElicitationHandler ElicitationHandler
 	Roots              []Root
+	CapabilityToken    string
 	OnProgress         func(ProgressNotification)
 	OnToolsChanged     func()
 	OnResourcesChanged func()
@@ -830,7 +832,9 @@ func DialHTTP(ctx context.Context, endpointURL string, cfg HTTPClientConfig) (*C
 		ClientInfo:         cfg.ClientInfo,
 		ProtocolVersion:    cfg.ProtocolVersion,
 		SamplingHandler:    cfg.SamplingHandler,
+		ElicitationHandler: cfg.ElicitationHandler,
 		Roots:              cfg.Roots,
+		CapabilityToken:    cfg.CapabilityToken,
 		OnProgress:         cfg.OnProgress,
 		OnToolsChanged:     cfg.OnToolsChanged,
 		OnResourcesChanged: cfg.OnResourcesChanged,

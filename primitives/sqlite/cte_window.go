@@ -103,6 +103,13 @@ func exprReferencesTable(e Expr, targetName string) bool {
 			}
 		}
 		return false
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if exprReferencesTable(el, targetName) {
+				return true
+			}
+		}
+		return false
 	case *UnaryExpr:
 		return exprReferencesTable(n.Expr, targetName)
 	case *BinaryExpr:
@@ -982,8 +989,9 @@ func (e *Engine) evaluateWindowFunctions(
 				}
 
 			case "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE",
-				"SUM", "TOTAL", "COUNT", "AVG", "MIN", "MAX", "GROUP_CONCAT",
-				"JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT":
+				"SUM", "TOTAL", "COUNT", "AVG", "MIN", "MAX", "GROUP_CONCAT", "STRING_AGG",
+				"JSON_GROUP_ARRAY", "ARRAY_AGG", "JSON_GROUP_OBJECT",
+				"PERCENTILE_CONT", "PERCENTILE_DISC", "MEDIAN", "MODE":
 				// Default SQLite window frame:
 				// - RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW when ORDER BY is present
 				// - RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING when ORDER BY is omitted

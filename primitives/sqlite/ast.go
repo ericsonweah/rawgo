@@ -538,6 +538,13 @@ type InExpr struct {
 
 func (*InExpr) exprNode() {}
 
+// RowValueExpr represents a multi-column SQLite row-value tuple `(e1, e2, ...)`.
+type RowValueExpr struct {
+	Elems []Expr
+}
+
+func (*RowValueExpr) exprNode() {}
+
 type LikeExpr struct {
 	Expr    Expr
 	Pattern Expr

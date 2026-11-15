@@ -28,14 +28,15 @@ type AuthInfo struct {
 }
 
 // CallContext provides request-scoped metadata and bidirectional server-to-client
-// operations (`CreateMessage`, `ListRoots`, `ReportProgress`) to tool, resource,
-// template, and prompt handlers.
+// operations (`CreateMessage`, `CreateSamplingMessage`, `Elicit`, `ListRoots`,
+// `ReportProgress`) to tool, resource, template, and prompt handlers.
 type CallContext struct {
-	session       *serverSession
-	requestID     ID
-	progressToken any
-	auth          *AuthInfo
-	rawArgs       json.RawMessage
+	session         *serverSession
+	requestID       ID
+	progressToken   any
+	capabilityToken string
+	auth            *AuthInfo
+	rawArgs         json.RawMessage
 }
 
 // SessionID returns the session's identifier.
@@ -178,12 +179,13 @@ type PromptHandler func(ctx context.Context, cc *CallContext, args map[string]st
 
 // ServerConfig configures an MCP Server instance.
 type ServerConfig struct {
-	Name               string
-	Version            string
-	Instructions       string
-	PageSize           int
-	MaxMessageBytes    int
-	AllowUninitialized bool
+	Name                 string
+	Version              string
+	Instructions         string
+	PageSize             int
+	MaxMessageBytes      int
+	SubscriberBufferSize int
+	AllowUninitialized   bool
 }
 
 type registeredTool struct {
@@ -224,6 +226,10 @@ type Server struct {
 	sessMu   sync.RWMutex
 	sessions map[string]*serverSession
 	sessSeq  atomic.Uint64
+
+	subReg   *SubscriptionRegistry
+	capMu    sync.RWMutex
+	capGuard *CapabilityGuard
 }
 
 // NewServer creates a new MCP Server from cfg without starting any goroutines or listeners.
@@ -243,6 +249,7 @@ func NewServer(cfg ServerConfig) *Server {
 		resources: make(map[string]registeredResource),
 		prompts:   make(map[string]registeredPrompt),
 		sessions:  make(map[string]*serverSession),
+		subReg:    newSubscriptionRegistry(cfg.SubscriberBufferSize),
 	}
 }
 
@@ -322,15 +329,19 @@ func RegisterTypedTool[In, Out any](srv *Server, spec ToolSpec, handler TypedToo
 	}
 
 	var outputSchema *Schema
-	outType := reflect.TypeFor[Out]()
-	baseOut := outType
-	for baseOut.Kind() == reflect.Pointer {
-		baseOut = baseOut.Elem()
-	}
-	callResType := reflect.TypeFor[CallToolResult]()
-	if baseOut != callResType && baseOut.Kind() == reflect.Struct {
-		if os, err := SchemaFromType(outType); err == nil {
-			outputSchema = os
+	if spec.OutputSchema != nil {
+		outputSchema = spec.OutputSchema
+	} else {
+		outType := reflect.TypeFor[Out]()
+		baseOut := outType
+		for baseOut.Kind() == reflect.Pointer {
+			baseOut = baseOut.Elem()
+		}
+		callResType := reflect.TypeFor[CallToolResult]()
+		if baseOut != callResType && baseOut.Kind() == reflect.Struct {
+			if os, err := SchemaFromType(outType); err == nil {
+				outputSchema = os
+			}
 		}
 	}
 
@@ -475,28 +486,10 @@ func (s *Server) NotifyPromptsChanged() {
 }
 
 // NotifyResourceUpdated sends `notifications/resources/updated` to every initialized
-// session currently subscribed to uri via `resources/subscribe`.
+// session currently subscribed to uri via `resources/subscribe`, using bounded
+// non-blocking subscriber delivery.
 func (s *Server) NotifyResourceUpdated(uri string) {
-	notif, err := NewNotification(NotificationResourceUpdated, ResourceUpdatedNotification{URI: uri})
-	if err != nil {
-		return
-	}
-	raw, err := json.Marshal(notif)
-	if err != nil {
-		return
-	}
-	s.sessMu.RLock()
-	sessions := make([]*serverSession, 0, len(s.sessions))
-	for _, sess := range s.sessions {
-		if sess.isInitialized() && sess.isSubscribed(uri) {
-			sessions = append(sessions, sess)
-		}
-	}
-	s.sessMu.RUnlock()
-
-	for _, sess := range sessions {
-		_ = sess.sendOutbound(ID{}, raw)
-	}
+	s.publishResourceUpdated(uri)
 }
 
 func (s *Server) broadcastNotification(method string, params any) {
@@ -508,6 +501,9 @@ func (s *Server) broadcastNotification(method string, params any) {
 	if err != nil {
 		return
 	}
+	if method == NotificationResourcesChanged && s.subReg != nil {
+		s.subReg.notifyListChanged()
+	}
 	s.sessMu.RLock()
 	sessions := make([]*serverSession, 0, len(s.sessions))
 	for _, sess := range s.sessions {
@@ -518,7 +514,7 @@ func (s *Server) broadcastNotification(method string, params any) {
 	s.sessMu.RUnlock()
 
 	for _, sess := range sessions {
-		_ = sess.sendOutbound(ID{}, raw)
+		sess.enqueueNotification(raw)
 	}
 }
 
@@ -545,6 +541,9 @@ func (s *Server) registerSession(sess *serverSession) {
 }
 
 func (s *Server) unregisterSession(id string) {
+	if s.subReg != nil {
+		s.subReg.removeSession(id)
+	}
 	s.sessMu.Lock()
 	sess, ok := s.sessions[id]
 	if ok {
@@ -581,6 +580,12 @@ type serverSession struct {
 	pending   map[string]chan *Response
 	nextSeq   atomic.Uint64
 
+	notifMu      sync.Mutex
+	notifStarted bool
+	notifClosed  bool
+	notifQueue   chan []byte
+	notifWG      sync.WaitGroup
+
 	closeOnce sync.Once
 	done      chan struct{}
 }
@@ -588,6 +593,10 @@ type serverSession struct {
 func newServerSession(srv *Server, id string, sendFn outboundSender) *serverSession {
 	if id == "" {
 		id = fmt.Sprintf("sess-%d", srv.sessSeq.Add(1))
+	}
+	bufCap := defaultSubscriberBufferSize
+	if srv != nil && srv.cfg.SubscriberBufferSize > 0 {
+		bufCap = srv.cfg.SubscriberBufferSize
 	}
 	return &serverSession{
 		id:            id,
@@ -597,13 +606,23 @@ func newServerSession(srv *Server, id string, sendFn outboundSender) *serverSess
 		inflight:      make(map[string]context.CancelCauseFunc),
 		preCancelled:  make(map[string]string),
 		pending:       make(map[string]chan *Response),
+		notifQueue:    make(chan []byte, bufCap),
 		done:          make(chan struct{}),
 	}
 }
 
 func (ss *serverSession) close() {
 	ss.closeOnce.Do(func() {
+		ss.notifMu.Lock()
+		ss.notifClosed = true
 		close(ss.done)
+		ss.notifMu.Unlock()
+
+		ss.mu.Lock()
+		for k := range ss.subscriptions {
+			delete(ss.subscriptions, k)
+		}
+		ss.mu.Unlock()
 
 		ss.inflightMu.Lock()
 		cancels := make([]context.CancelCauseFunc, 0, len(ss.inflight))
@@ -621,6 +640,8 @@ func (ss *serverSession) close() {
 			delete(ss.pending, k)
 		}
 		ss.pendingMu.Unlock()
+
+		ss.notifWG.Wait()
 	})
 }
 
@@ -854,13 +875,15 @@ func (ss *serverSession) handleRequest(ctx context.Context, req *Request, reqAut
 		return NewErrorResponse(req.ID, NewError(CodeNotInitialized, "mcp: server session is not initialized; call initialize first")), false
 	}
 
-	progressToken := extractProgressToken(req.Params)
+	progressToken, capToken := extractRequestMeta(req.Params)
 	cc := &CallContext{
-		session:       ss,
-		requestID:     req.ID,
-		progressToken: progressToken,
-		auth:          auth,
+		session:         ss,
+		requestID:       req.ID,
+		progressToken:   progressToken,
+		capabilityToken: capToken,
+		auth:            auth,
 	}
+	reqCtx = withCallContext(reqCtx, cc)
 
 	result, rpcErr := ss.dispatchMethod(reqCtx, cc, req)
 	if errors.Is(context.Cause(reqCtx), ErrRequestCancelled) {
@@ -876,17 +899,17 @@ func (ss *serverSession) handleRequest(ctx context.Context, req *Request, reqAut
 	return r, false
 }
 
-func extractProgressToken(rawParams json.RawMessage) any {
+func extractRequestMeta(rawParams json.RawMessage) (any, string) {
 	if len(rawParams) == 0 {
-		return nil
+		return nil, ""
 	}
 	var probe struct {
 		Meta *RequestMeta `json:"_meta"`
 	}
 	if err := json.Unmarshal(rawParams, &probe); err != nil || probe.Meta == nil {
-		return nil
+		return nil, ""
 	}
-	return probe.Meta.ProgressToken
+	return probe.Meta.ProgressToken, probe.Meta.CapabilityToken
 }
 
 func negotiateProtocolVersion(requested string) string {
@@ -949,10 +972,21 @@ func (ss *serverSession) dispatchMethod(ctx context.Context, cc *CallContext, re
 				return nil, NewError(CodeInvalidParams, "invalid tools/list params: "+err.Error())
 			}
 		}
+		var capTok *CapabilityToken
+		if guard := srv.capabilityGuard(); guard != nil {
+			tok, gErr := guard.verifyContextToken(cc)
+			if gErr != nil {
+				return nil, gErr
+			}
+			capTok = tok
+		}
 		srv.mu.RLock()
 		all := make([]Tool, 0, len(srv.toolOrder))
 		for _, name := range srv.toolOrder {
 			if rt, ok := srv.tools[name]; ok {
+				if capTok != nil && !capTok.AllowsTool(name) {
+					continue
+				}
 				all = append(all, rt.tool)
 			}
 		}
@@ -974,6 +1008,11 @@ func (ss *serverSession) dispatchMethod(ctx context.Context, cc *CallContext, re
 		}
 		if params.Name == "" {
 			return nil, NewError(CodeInvalidParams, "tools/call requires non-empty tool name")
+		}
+		if guard := srv.capabilityGuard(); guard != nil {
+			if gErr := guard.authorizeToolCall(cc, params.Name); gErr != nil {
+				return nil, gErr
+			}
 		}
 
 		srv.mu.RLock()
@@ -1012,6 +1051,9 @@ func (ss *serverSession) dispatchMethod(ctx context.Context, cc *CallContext, re
 		if res == nil {
 			res = NewTextResult("")
 		}
+		if vErr := finalizeStructuredToolResult(params.Name, rt.tool.OutputSchema, res); vErr != nil {
+			return nil, vErr
+		}
 		return res, nil
 
 	case MethodResourcesList:
@@ -1021,10 +1063,21 @@ func (ss *serverSession) dispatchMethod(ctx context.Context, cc *CallContext, re
 				return nil, NewError(CodeInvalidParams, "invalid resources/list params: "+err.Error())
 			}
 		}
+		var capTok *CapabilityToken
+		if guard := srv.capabilityGuard(); guard != nil {
+			tok, gErr := guard.verifyContextToken(cc)
+			if gErr != nil {
+				return nil, gErr
+			}
+			capTok = tok
+		}
 		srv.mu.RLock()
 		all := make([]Resource, 0, len(srv.resourceOrder))
 		for _, uri := range srv.resourceOrder {
 			if rr, ok := srv.resources[uri]; ok {
+				if capTok != nil && !capTok.AllowsResourceURI(uri) {
+					continue
+				}
 				all = append(all, rr.resource)
 			}
 		}
@@ -1041,6 +1094,11 @@ func (ss *serverSession) dispatchMethod(ctx context.Context, cc *CallContext, re
 		if len(req.Params) > 0 {
 			if err := json.Unmarshal(req.Params, &params); err != nil {
 				return nil, NewError(CodeInvalidParams, "invalid resources/templates/list params: "+err.Error())
+			}
+		}
+		if guard := srv.capabilityGuard(); guard != nil {
+			if _, gErr := guard.verifyContextToken(cc); gErr != nil {
+				return nil, gErr
 			}
 		}
 		srv.mu.RLock()
@@ -1066,6 +1124,11 @@ func (ss *serverSession) dispatchMethod(ctx context.Context, cc *CallContext, re
 		}
 		if params.URI == "" {
 			return nil, NewError(CodeInvalidParams, "resources/read requires non-empty uri")
+		}
+		if guard := srv.capabilityGuard(); guard != nil {
+			if gErr := guard.authorizeResourceURI(cc, params.URI); gErr != nil {
+				return nil, gErr
+			}
 		}
 
 		srv.mu.RLock()
@@ -1117,9 +1180,17 @@ func (ss *serverSession) dispatchMethod(ctx context.Context, cc *CallContext, re
 		if err := json.Unmarshal(req.Params, &params); err != nil || params.URI == "" {
 			return nil, NewError(CodeInvalidParams, "resources/subscribe requires valid uri")
 		}
+		if guard := srv.capabilityGuard(); guard != nil {
+			if gErr := guard.authorizeResourceURI(cc, params.URI); gErr != nil {
+				return nil, gErr
+			}
+		}
 		ss.mu.Lock()
 		ss.subscriptions[params.URI] = struct{}{}
 		ss.mu.Unlock()
+		if srv.subReg != nil {
+			srv.subReg.subscribeSession(ss, params.URI)
+		}
 		return struct{}{}, nil
 
 	case MethodResourcesUnsubscribe:
@@ -1133,6 +1204,9 @@ func (ss *serverSession) dispatchMethod(ctx context.Context, cc *CallContext, re
 		ss.mu.Lock()
 		delete(ss.subscriptions, params.URI)
 		ss.mu.Unlock()
+		if srv.subReg != nil {
+			srv.subReg.unsubscribeSession(ss.id, params.URI)
+		}
 		return struct{}{}, nil
 
 	case MethodPromptsList:

@@ -1,3 +1,3 @@
 module github.com/ericsonweah/rawgo/primitives/fhe
 
-go 1.24.0
+go 1.27

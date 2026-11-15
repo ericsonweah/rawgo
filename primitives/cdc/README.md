@@ -1,9 +1,21 @@
-# `primitives/cdc` — Zero-Dependency Content-Defined Chunking (FastCDC / Gear Rolling Hash) & Delta-Compression Deduplication Engine
+# `primitives/cdc` (`v0.2.0`) — Zero-Dependency Change Data Capture, Watermark Catchup, Schema Evolution, Outbox & FastCDC Engine
 
-`primitives/cdc` provides a 100% pure-Go, zero-dependency Content-Defined Chunking (`FastCDC`) and binary delta-compression engine using a 64-bit Gear rolling hash with normalized two-mask cut-point detection (`MaskS` / `MaskL`), a content-addressable deduplication store, and rsync/zstd-style binary delta patching (`BuildDeltaPatch` / `ApplyDeltaPatch`).
+`primitives/cdc` (`v0.2.0`) is a 100% pure-Go, zero-dependency Change Data Capture (CDC) and Content-Defined Chunking (`FastCDC`) primitive built exclusively on the Go `1.27` standard library.
 
-## Highlights
+## `v0.2.0` Highlights
 
-- **Normalized FastCDC (`Chunker.Split`)**: 64-bit Gear rolling hash (`fp = (fp << 1) + gearTable[b]`) with normalized small/large masks (`MaskS`, `MaskL`) that resist boundary-shift cascades when bytes are inserted or deleted in the middle of a stream.
-- **Content-Addressable Deduplication (`DedupStore`)**: Deduplicates versioned blobs, tarballs, and asset bundles across shared content-defined chunks while tracking logical vs. physical byte savings.
-- **Binary Delta Compression (`BuildDeltaPatch`, `ApplyDeltaPatch`)**: Emits compact `COPY_CHUNK` + `LITERAL_CHUNK` delta patches between base and target payloads with cryptographic SHA-256 verification.
+- **DBLog-Style Watermark-Consistent `Snapshot → Log-Tail` Incremental Capture (`WatermarkChunkedCatchup`, `IncrementalCDCPipeline`, `LiveMemoryTable`, `MaterializedSink`)**:
+  - Splits primary-key space into bounded cursor-stepped chunks without table locks (`ScanChunk`).
+  - Brackets each chunk scan with WAL timeline markers `[LowWatermark, ChunkRows, HighWatermark]`, reconciling concurrent `INSERT` / `UPDATE` / `DELETE` WAL mutations inside `(LowWatermark, HighWatermark)` (`ReconcileChunkWindow`) so downstream materialized sinks converge **100% bit-identically** (`CanonicalTableDigest`) with **zero lost updates and zero duplicate anomalies**, then transitions cleanly to bounded-memory `Log-Tail` streaming.
+- **Schema-Version Evolution Registry (`SchemaEvolutionRegistry`)**:
+  - Tracks monotonic per-table schema versions (`ADD COLUMN` with default backfill, `RENAME COLUMN` preserving internal `ColumnID` lineage across renames, `DROP COLUMN`) with `NONE` / `BACKWARD` / `FORWARD` / `FULL` compatibility enforcement (`ValidateCompatibility`) and bidirectional event payload projection (`ProjectEvent`).
+- **Transactional Outbox Deduplicator & Deterministic Sink Replay (`TransactionalOutboxRouter`)**:
+  - Bounded sliding-window + per-producer contiguous floor deduplication across `(producer_id, sequence_lsn)` and `event_id`.
+  - Poison-event classification (`ErrPoisonEvent`) and retry-exhaustion routing into an inspectable Dead-Letter Quarantine (`DeadLetters`, `RequeueDeadLetter`) without head-of-line stream blocking.
+  - Monotonic `CommitLSN` retention and checkpointed deterministic replay (`ReplayFromLSN`, `ReplayConsumerGroup`, `SaveCheckpoint`, `LoadCheckpoint`).
+
+## `v0.1.0` FastCDC & Binary Delta Capabilities
+
+- **Normalized FastCDC (`Chunker.Split`)**: 64-bit Gear rolling hash with normalized two-mask cut-point detection (`MaskS`, `MaskL`) resistant to boundary-shift cascades.
+- **Content-Addressable Deduplication (`DedupStore`)**: SHA-256 chunk deduplication with logical vs. physical byte ratio tracking.
+- **Binary Delta Compression (`BuildDeltaPatch`, `ApplyDeltaPatch`)**: Emits compact `COPY_CHUNK` + `LITERAL_CHUNK` patches verified via SHA-256 digests.

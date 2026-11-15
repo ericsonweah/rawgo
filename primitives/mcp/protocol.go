@@ -6,16 +6,21 @@ import (
 	"fmt"
 )
 
+// Version is the semantic version of the RawGo primitives/mcp module.
+const Version = "0.2.0"
+
 // Supported Model Context Protocol specification revisions.
 const (
+	ProtocolVersion20250618 = "2025-06-18"
 	ProtocolVersion20250326 = "2025-03-26"
 	ProtocolVersion20241105 = "2024-11-05"
-	LatestProtocolVersion   = ProtocolVersion20250326
+	LatestProtocolVersion   = ProtocolVersion20250618
 )
 
 // SupportedProtocolVersions lists the MCP wire versions negotiated by Server and Client,
 // ordered from newest to oldest.
 var SupportedProtocolVersions = []string{
+	ProtocolVersion20250618,
 	ProtocolVersion20250326,
 	ProtocolVersion20241105,
 }
@@ -41,6 +46,7 @@ const (
 	MethodPromptsGet               = "prompts/get"
 	NotificationPromptsListChanged = "notifications/prompts/list_changed"
 	MethodSamplingCreateMessage    = "sampling/createMessage"
+	MethodElicitationCreate        = "elicitation/create"
 	MethodRootsList                = "roots/list"
 	NotificationRootsListChanged   = "notifications/roots/list_changed"
 	MethodLoggingSetLevel          = "logging/setLevel"
@@ -103,16 +109,21 @@ type RootsCapability struct {
 // SamplingCapability describes client LLM sampling support.
 type SamplingCapability struct{}
 
+// ElicitationCapability describes client interactive user-input elicitation support (MCP 2025-06-18).
+type ElicitationCapability struct{}
+
 // ClientCapabilities advertises features supported by an MCP client.
 type ClientCapabilities struct {
-	Roots        *RootsCapability    `json:"roots,omitempty"`
-	Sampling     *SamplingCapability `json:"sampling,omitempty"`
-	Experimental map[string]any      `json:"experimental,omitempty"`
+	Roots        *RootsCapability       `json:"roots,omitempty"`
+	Sampling     *SamplingCapability    `json:"sampling,omitempty"`
+	Elicitation  *ElicitationCapability `json:"elicitation,omitempty"`
+	Experimental map[string]any         `json:"experimental,omitempty"`
 }
 
-// RequestMeta carries request-scoped metadata (`_meta`), such as a progress token.
+// RequestMeta carries request-scoped metadata (`_meta`), such as a progress token or capability token.
 type RequestMeta struct {
-	ProgressToken any `json:"progressToken,omitempty"`
+	ProgressToken   any    `json:"progressToken,omitempty"`
+	CapabilityToken string `json:"capabilityToken,omitempty"`
 }
 
 // InitializeParams are sent by the client in `initialize`.
@@ -319,9 +330,10 @@ func (a ToolAnnotations) IsOpenWorld() bool {
 
 // ToolSpec defines metadata supplied to RegisterTypedTool.
 type ToolSpec struct {
-	Name        string
-	Description string
-	Annotations *ToolAnnotations
+	Name         string
+	Description  string
+	OutputSchema *Schema
+	Annotations  *ToolAnnotations
 }
 
 // Tool describes a callable MCP tool advertised via `tools/list`.

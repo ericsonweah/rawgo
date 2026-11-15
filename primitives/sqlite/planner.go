@@ -1481,6 +1481,13 @@ func exprReferencesIdentCtx(ctx context.Context, e Expr) bool {
 		return exprReferencesIdentCtx(ctx, n.Filter)
 	case *CastExpr:
 		return exprReferencesIdentCtx(ctx, n.Expr)
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if exprReferencesIdentCtx(ctx, el) {
+				return true
+			}
+		}
+		return false
 	default:
 		return true
 	}
@@ -1511,7 +1518,7 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 	covSpec *coveringScanSpec,
 ) ([]rowSlice, error) {
 	if ts.WithoutRowID {
-		return e.scanWithoutRowIDTableWithFilterCTE(ctx, ts, alias, where, params, cteScope)
+		return e.scanWithoutRowIDTableWithFilterOrder(ctx, ts, alias, where, params, cteScope, covSpec)
 	}
 	bindings := singleTableBinding(ts, alias)
 	ec := &evalContext{
@@ -1561,6 +1568,12 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 
 		if preds.hasRowIDIn {
 			return e.execRowIDMultiGetByIDs(ctx, ts, preds.rowIDInVals, matchesFilter)
+		}
+
+		if exprHasRowValuePredicate(where) {
+			if out, handled, err := e.tryExecRowIDCompositeTupleSeek(ctx, ts, alias, where, preds, params, covSpec, nil, matchesFilter); handled || err != nil {
+				return out, err
+			}
 		}
 
 		bestIdx, bestPrefix, bestRange := chooseBestRowIDIndex(ts, preds, alias, where, covSpec)
@@ -1733,6 +1746,13 @@ func validateSelectExprIdents(ec *evalContext, e Expr) error {
 		}
 		for _, it := range n.List {
 			if err := validateSelectExprIdents(ec, it); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if err := validateSelectExprIdents(ec, el); err != nil {
 				return err
 			}
 		}
@@ -2087,6 +2107,10 @@ func (e *Engine) execSingleSelectQuery(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+	}
+
+	if vres, handled, verr := e.tryExecVectorizedSelect(ctx, stmt, params, cteScope); handled || verr != nil {
+		return vres, verr
 	}
 
 	var bindings []tableBinding
@@ -3025,6 +3049,9 @@ func (e *Engine) execPragma(ctx context.Context, stmt *PragmaStmt, params []Name
 
 	case "CIPHER_STATUS":
 		return e.execPragmaCipherStatus(), false, nil
+
+	case "VECTORIZED_EXECUTION":
+		return e.execPragmaVectorizedExecution(ec, stmt), false, nil
 
 	default:
 		// SQLite ignores unknown PRAGMAs gracefully without error.

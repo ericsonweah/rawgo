@@ -24,8 +24,19 @@ import * as AI from './ai/index.js';
 import * as I18n from './i18n/index.js';
 import * as Feature from './feature/index.js';
 import * as Nexos from './nexos/index.js';
+import * as CRDT from './crdt/index.js';
+import {
+  SCIMFilterBuilder,
+  SCIMPatchBuilder,
+  SCIMDirectoryClient,
+  SSFReceiverClient,
+} from './auth/scim_ssf.js';
+import {
+  PeritextDoc,
+  MoveTree,
+} from './crdt/index.js';
 
-export const RAWGO_FRONTEND_VERSION = '1.10.0';
+export const RAWGO_FRONTEND_VERSION = '1.11.0';
 export const FRONTEND_VERSION = RAWGO_FRONTEND_VERSION;
 
 export {
@@ -53,6 +64,13 @@ export {
   I18n,
   Feature,
   Nexos,
+  CRDT,
+  SCIMFilterBuilder,
+  SCIMPatchBuilder,
+  SCIMDirectoryClient,
+  SSFReceiverClient,
+  PeritextDoc,
+  MoveTree,
 };
 
 export function installRawGoFrontendGlobals(target = globalThis) {
@@ -83,6 +101,7 @@ export function installRawGoFrontendGlobals(target = globalThis) {
     I18n,
     Feature,
     Nexos,
+    CRDT,
     ...(target.RawGo || {}),
     ...(target.RawNode || {}),
   };
@@ -121,5 +140,6 @@ export default {
   I18n,
   Feature,
   Nexos,
+  CRDT,
   installRawGoFrontendGlobals,
 };

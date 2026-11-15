@@ -980,12 +980,29 @@ func DialWebTransport(ctx context.Context, urlStr string, tlsCfg *tls.Config) (*
 		return nil, err
 	}
 	_ = sendControlSettings(conn)
-	router := newWTSessionRouter(conn)
+	sess, err := DialWebTransportOnConn(ctx, conn, urlStr)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return sess, nil
+}
+
+// DialWebTransportOnConn opens a multiplexed RFC 9297 WebTransport session on an existing HTTP/3 QUIC connection,
+// enabling multiple Quarter-Stream-ID WebTransport sessions to share one underlying QUIC UDP connection.
+func DialWebTransportOnConn(ctx context.Context, conn *Conn, urlStr string) (*WebTransportSession, error) {
+	if conn == nil {
+		return nil, errors.New("quic/webtransport: nil QUIC connection")
+	}
+	u, err := url.Parse(urlStr)
+	if err != nil {
+		return nil, err
+	}
+	router := conn.ensureWTClientRouter()
 
 	// Open Session CONNECT bidirectional stream
 	connectSt, err := conn.OpenStream()
 	if err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 	pathVal := u.RequestURI()
@@ -1000,18 +1017,18 @@ func DialWebTransport(ctx context.Context, urlStr string, tlsCfg *tls.Config) (*
 		{Name: ":path", Value: pathVal},
 	}
 	if err := writeH3Frame(connectSt, h3FrameHeaders, EncodeQPACKFieldSection(fields)); err != nil {
-		_ = conn.Close()
+		_ = connectSt.Close()
 		return nil, err
 	}
 
 	ft, payload, err := readH3Frame(connectSt)
 	if err != nil || ft != h3FrameHeaders {
-		_ = conn.Close()
+		_ = connectSt.Close()
 		return nil, fmt.Errorf("quic/webtransport: CONNECT handshake failed: %w", err)
 	}
 	respFields, err := DecodeQPACKFieldSection(payload)
 	if err != nil {
-		_ = conn.Close()
+		_ = connectSt.Close()
 		return nil, err
 	}
 	status := 0
@@ -1021,7 +1038,7 @@ func DialWebTransport(ctx context.Context, urlStr string, tlsCfg *tls.Config) (*
 		}
 	}
 	if status != http.StatusOK {
-		_ = conn.Close()
+		_ = connectSt.Close()
 		return nil, fmt.Errorf("quic/webtransport: server rejected WebTransport with status %d", status)
 	}
 
@@ -1034,30 +1051,6 @@ func DialWebTransport(ctx context.Context, urlStr string, tlsCfg *tls.Config) (*
 		closedCh:      make(chan struct{}),
 	}
 	router.register(sess)
-
-	// Route incoming server-initiated WebTransport bidi streams to sess
-	go func() {
-		for {
-			st, aErr := conn.AcceptStream(context.Background())
-			if aErr != nil {
-				return
-			}
-			go func(s *Stream) {
-				sig, rErr := readVarIntFromReader(s)
-				if rErr != nil || sig != wtBidiStreamSignal {
-					_ = s.Close()
-					return
-				}
-				sid, rErr := readVarIntFromReader(s)
-				if rErr != nil {
-					_ = s.Close()
-					return
-				}
-				router.deliverBidi(sid, s)
-			}(st)
-		}
-	}()
-
 	return sess, nil
 }
 

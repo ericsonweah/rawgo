@@ -174,3 +174,27 @@ export {
   sealClientHybridEnvelope,
   openClientHybridEnvelope,
 } from './gnap_pqhybrid.js';
+
+export {
+  SCIM_MEDIA_TYPE,
+  SCIM_SCHEMA_USER,
+  SCIM_SCHEMA_ENTERPRISE_USER,
+  SCIM_SCHEMA_GROUP,
+  SCIM_SCHEMA_LIST_RESPONSE,
+  SCIM_SCHEMA_PATCH_OP,
+  SCIM_SCHEMA_BULK_REQUEST,
+  SCIM_SCHEMA_BULK_RESPONSE,
+  SCIM_SCHEMA_ERROR,
+  RISC_EVENT_ACCOUNT_DISABLED,
+  RISC_EVENT_ACCOUNT_ENABLED,
+  RISC_EVENT_ACCOUNT_PURGED,
+  RISC_EVENT_CREDENTIAL_COMPROMISE,
+  RISC_EVENT_SESSIONS_REVOKED,
+  SCIMRequestError,
+  SCIMPreconditionError,
+  SCIMFilterBuilder,
+  SCIMPatchBuilder,
+  SCIMDirectoryClient,
+  signSecurityEventToken,
+  SSFReceiverClient,
+} from './scim_ssf.js';

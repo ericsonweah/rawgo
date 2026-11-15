@@ -91,6 +91,7 @@ const (
 	opAnd
 	opOr
 	opImplies // pre-NNF only
+	opIff     // pre-NNF only
 	opNext
 	opUntil
 	opRelease
@@ -123,6 +124,8 @@ func mkNode(op ltlOp, atom string, l, r *LTLNode) *LTLNode {
 		c = "(" + l.canon + " | " + r.canon + ")"
 	case opImplies:
 		c = "(" + l.canon + " -> " + r.canon + ")"
+	case opIff:
+		c = "(" + l.canon + " <-> " + r.canon + ")"
 	case opNext:
 		c = "X(" + l.canon + ")"
 	case opUntil:
@@ -145,6 +148,7 @@ const (
 	tkAnd
 	tkOr
 	tkImplies
+	tkIff
 	tkNext
 	tkFuture
 	tkGlobal
@@ -191,6 +195,9 @@ func tokenizeLTL(src string) ([]token, error) {
 		case src[i] == '|':
 			toks = append(toks, token{kind: tkOr, lit: "|"})
 			i++
+		case strings.HasPrefix(src[i:], "<->"):
+			toks = append(toks, token{kind: tkIff, lit: "<->"})
+			i += 3
 		case strings.HasPrefix(src[i:], "->"):
 			toks = append(toks, token{kind: tkImplies, lit: "->"})
 			i += 2
@@ -239,6 +246,22 @@ func (p *ltlParser) next() token {
 		p.pos++
 	}
 	return t
+}
+
+func (p *ltlParser) parseIff() (*LTLNode, error) {
+	left, err := p.parseImplies()
+	if err != nil {
+		return nil, err
+	}
+	if p.peek().kind == tkIff {
+		p.next()
+		right, err := p.parseIff() // right-associative
+		if err != nil {
+			return nil, err
+		}
+		return mkNode(opIff, "", left, right), nil
+	}
+	return left, nil
 }
 
 func (p *ltlParser) parseImplies() (*LTLNode, error) {
@@ -341,7 +364,7 @@ func (p *ltlParser) parseUnary() (*LTLNode, error) {
 		return mkNode(opRelease, "", mkNode(opFalse, "", nil, nil), sub), nil
 	case tkLParen:
 		p.next()
-		inner, err := p.parseImplies()
+		inner, err := p.parseIff()
 		if err != nil {
 			return nil, err
 		}
@@ -371,7 +394,7 @@ func ParseLTL(formula string) (*LTLNode, error) {
 		return nil, err
 	}
 	p := &ltlParser{toks: toks}
-	root, err := p.parseImplies()
+	root, err := p.parseIff()
 	if err != nil {
 		return nil, err
 	}
@@ -391,6 +414,11 @@ func ToNNF(n *LTLNode, negated bool) *LTLNode {
 			return ToNNF(n.left, true)
 		case opImplies:
 			return mkNode(opOr, "", ToNNF(n.left, true), ToNNF(n.right, false))
+		case opIff:
+			return mkNode(opOr, "",
+				mkNode(opAnd, "", ToNNF(n.left, false), ToNNF(n.right, false)),
+				mkNode(opAnd, "", ToNNF(n.left, true), ToNNF(n.right, true)),
+			)
 		case opAnd:
 			return mkNode(opAnd, "", ToNNF(n.left, false), ToNNF(n.right, false))
 		case opOr:
@@ -416,6 +444,11 @@ func ToNNF(n *LTLNode, negated bool) *LTLNode {
 		return ToNNF(n.left, false)
 	case opImplies:
 		return mkNode(opAnd, "", ToNNF(n.left, false), ToNNF(n.right, true))
+	case opIff:
+		return mkNode(opOr, "",
+			mkNode(opAnd, "", ToNNF(n.left, false), ToNNF(n.right, true)),
+			mkNode(opAnd, "", ToNNF(n.left, true), ToNNF(n.right, false)),
+		)
 	case opAnd:
 		return mkNode(opOr, "", ToNNF(n.left, true), ToNNF(n.right, true))
 	case opOr:
@@ -815,6 +848,11 @@ func EvaluateLTLOnLasso(ast *LTLNode, stateLabels map[string]map[string]bool, pr
 			l, rgt := eval(n.left), eval(n.right)
 			for i := 0; i < total; i++ {
 				res[i] = !l[i] || rgt[i]
+			}
+		case opIff:
+			l, rgt := eval(n.left), eval(n.right)
+			for i := 0; i < total; i++ {
+				res[i] = l[i] == rgt[i]
 			}
 		case opNext:
 			sub := eval(n.left)

@@ -183,6 +183,14 @@ func collectAndValidateGeneratedExprDeps(ts *tableSchema, selfIdx int, ex Expr, 
 		}
 		return nil
 
+	case *RowValueExpr:
+		for _, el := range n.Elems {
+			if err := collectAndValidateGeneratedExprDeps(ts, selfIdx, el, refCols); err != nil {
+				return err
+			}
+		}
+		return nil
+
 	case *LikeExpr:
 		if err := collectAndValidateGeneratedExprDeps(ts, selfIdx, n.Expr, refCols); err != nil {
 			return err
@@ -989,6 +997,10 @@ func collectWhereReferencedCols(ts *tableSchema, alias string, where Expr) map[i
 				for _, it := range n.List {
 					walk(it)
 				}
+			}
+		case *RowValueExpr:
+			for _, el := range n.Elems {
+				walk(el)
 			}
 		case *LikeExpr:
 			walk(n.Expr)

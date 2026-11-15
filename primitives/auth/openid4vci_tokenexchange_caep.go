@@ -2543,12 +2543,18 @@ const (
 	CAEPEventAssuranceLevelChange   = "https://schemas.openid.net/secevent/caep/event-type/assurance-level-change"
 	CAEPEventDeviceComplianceChange = "https://schemas.openid.net/secevent/caep/event-type/device-compliance-change"
 
+	RISCEventAccountDisabled      = "https://schemas.openid.net/secevent/risc/event-type/account-disabled"
+	RISCEventAccountEnabled       = "https://schemas.openid.net/secevent/risc/event-type/account-enabled"
+	RISCEventAccountPurged        = "https://schemas.openid.net/secevent/risc/event-type/account-purged"
+	RISCEventCredentialCompromise = "https://schemas.openid.net/secevent/risc/event-type/credential-compromise"
+	RISCEventSessionsRevoked      = "https://schemas.openid.net/secevent/risc/event-type/sessions-revoked"
+
 	SSFDeliveryMethodPush = "https://schemas.openid.net/secevent/risc/delivery-method/push"
 	SSFDeliveryMethodPoll = "https://schemas.openid.net/secevent/risc/delivery-method/poll"
 )
 
 // SETSubjectID represents an RFC 9493 / OpenID SSF `sub_id` Subject Identifier claim.
-// Supported `Format` values: `"iss_sub"`, `"opaque"`, `"email"`, `"session_id"`.
+// Supported `Format` values: `"iss_sub"`, `"opaque"`, `"email"`, `"session_id"`, `"scim"`, `"uri"`.
 type SETSubjectID struct {
 	Format    string `json:"format"`
 	Iss       string `json:"iss,omitempty"`
@@ -2556,6 +2562,7 @@ type SETSubjectID struct {
 	ID        string `json:"id,omitempty"`
 	Email     string `json:"email,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
+	URI       string `json:"uri,omitempty"`
 }
 
 // SETIssueOptions configures IssueSecurityEventToken (RFC 8417 `secevent+jwt`).
@@ -2943,6 +2950,33 @@ func normalizeAndValidateSETSubjectID(s SETSubjectID) (map[string]any, error) {
 			out["sub"] = sub
 		}
 		return out, nil
+	case "scim":
+		uriVal := strings.TrimSpace(s.URI)
+		idVal := strings.TrimSpace(s.ID)
+		if uriVal == "" && idVal != "" {
+			if strings.HasPrefix(idVal, "/") || strings.Contains(idVal, "://") {
+				uriVal = idVal
+			} else {
+				uriVal = "/scim/v2/Users/" + idVal
+			}
+		}
+		if uriVal == "" {
+			return nil, fmt.Errorf("%w: sub_id scim requires uri or id", ErrInvalidSecurityEventToken)
+		}
+		out := map[string]any{"format": "scim", "uri": uriVal}
+		if idVal != "" {
+			out["id"] = idVal
+		}
+		return out, nil
+	case "uri":
+		uriVal := strings.TrimSpace(s.URI)
+		if uriVal == "" {
+			uriVal = strings.TrimSpace(s.ID)
+		}
+		if uriVal == "" {
+			return nil, fmt.Errorf("%w: sub_id uri requires uri", ErrInvalidSecurityEventToken)
+		}
+		return map[string]any{"format": "uri", "uri": uriVal}, nil
 	default:
 		return nil, fmt.Errorf("%w: unsupported sub_id.format %q", ErrInvalidSecurityEventToken, format)
 	}
@@ -2955,6 +2989,7 @@ func parseSETSubjectIDMap(m map[string]any) (SETSubjectID, error) {
 	id, _ := m["id"].(string)
 	email, _ := m["email"].(string)
 	sessionID, _ := m["session_id"].(string)
+	uriVal, _ := m["uri"].(string)
 	if sessionID == "" && format == "session_id" {
 		sessionID = id
 	}
@@ -2965,6 +3000,7 @@ func parseSETSubjectIDMap(m map[string]any) (SETSubjectID, error) {
 		ID:        strings.TrimSpace(id),
 		Email:     strings.TrimSpace(email),
 		SessionID: strings.TrimSpace(sessionID),
+		URI:       strings.TrimSpace(uriVal),
 	}
 	if _, err := normalizeAndValidateSETSubjectID(res); err != nil {
 		return SETSubjectID{}, err
@@ -3087,6 +3123,11 @@ var defaultSupportedCAEPEvents = []string{
 	CAEPEventCredentialChange,
 	CAEPEventAssuranceLevelChange,
 	CAEPEventDeviceComplianceChange,
+	RISCEventAccountDisabled,
+	RISCEventAccountEnabled,
+	RISCEventAccountPurged,
+	RISCEventCredentialCompromise,
+	RISCEventSessionsRevoked,
 }
 
 // NewCAEPStreamHub constructs a ready-to-use OpenID SSF / CAEP 1.0 stream hub.
@@ -3668,9 +3709,12 @@ func cloneStreamConfig(c CAEPStreamConfig) CAEPStreamConfig {
 // Real-Time Continuous Access Evaluation Enforcer (`CAEPStateCache` + `CAEPMiddleware`)
 // ============================================================================
 
-// SubjectCAEPState tracks real-time OpenID CAEP 1.0 session, credential, device, and assurance state.
+// SubjectCAEPState tracks real-time OpenID CAEP 1.0 & RISC 1.0 session, account, credential, device, and assurance state.
 type SubjectCAEPState struct {
 	RevokedSince           int64          `json:"revoked_since,omitempty"`
+	AccountDisabled        bool           `json:"account_disabled,omitempty"`
+	AccountDisabledSince   int64          `json:"account_disabled_since,omitempty"`
+	AccountPurged          bool           `json:"account_purged,omitempty"`
 	CompromisedCredential  bool           `json:"compromised_credential,omitempty"`
 	CredentialRevokedSince int64          `json:"credential_revoked_since,omitempty"`
 	CurrentACR             string         `json:"current_acr,omitempty"`
@@ -3739,7 +3783,41 @@ func (c *CAEPStateCache) IngestVerifiedSET(set *VerifiedSecurityEventToken) {
 				evtTS = rawTS
 			}
 			switch evtType {
-			case CAEPEventSessionRevoked:
+			case CAEPEventSessionRevoked, RISCEventSessionsRevoked:
+				if evtTS > st.RevokedSince {
+					st.RevokedSince = evtTS
+				}
+
+			case RISCEventAccountDisabled:
+				if evtTS >= st.AccountDisabledSince {
+					st.AccountDisabled = true
+					st.AccountDisabledSince = evtTS
+				}
+				if evtTS > st.RevokedSince {
+					st.RevokedSince = evtTS
+				}
+
+			case RISCEventAccountEnabled:
+				if evtTS >= st.AccountDisabledSince && !st.AccountPurged {
+					st.AccountDisabled = false
+					st.AccountDisabledSince = evtTS
+				}
+
+			case RISCEventAccountPurged:
+				st.AccountPurged = true
+				st.AccountDisabled = true
+				if evtTS > st.AccountDisabledSince {
+					st.AccountDisabledSince = evtTS
+				}
+				if evtTS > st.RevokedSince {
+					st.RevokedSince = evtTS
+				}
+
+			case RISCEventCredentialCompromise:
+				st.CompromisedCredential = true
+				if evtTS > st.CredentialRevokedSince {
+					st.CredentialRevokedSince = evtTS
+				}
 				if evtTS > st.RevokedSince {
 					st.RevokedSince = evtTS
 				}
@@ -3851,6 +3929,20 @@ func deriveCAEPIndexKeys(subID SETSubjectID, topSub string) []string {
 		if subID.Sub != "" {
 			add("sub:" + subID.Sub)
 		}
+	case "scim", "uri":
+		if subID.URI != "" {
+			add("uri:" + subID.URI)
+			add("sub:" + subID.URI)
+			if idx := strings.LastIndex(strings.TrimRight(subID.URI, "/"), "/"); idx >= 0 {
+				tail := strings.TrimSpace(strings.TrimRight(subID.URI, "/")[idx+1:])
+				if tail != "" {
+					add("sub:" + tail)
+				}
+			}
+		}
+		if subID.ID != "" {
+			add("sub:" + subID.ID)
+		}
 	}
 	if topSub != "" {
 		add("sub:" + topSub)
@@ -3907,6 +3999,14 @@ func (c *CAEPStateCache) mergeLookupStatesLocked(keys []string) (SubjectCAEPStat
 		if st.RevokedSince > merged.RevokedSince {
 			merged.RevokedSince = st.RevokedSince
 		}
+		if st.AccountPurged {
+			merged.AccountPurged = true
+			merged.AccountDisabled = true
+		}
+		if st.AccountDisabledSince >= merged.AccountDisabledSince && !merged.AccountPurged {
+			merged.AccountDisabled = st.AccountDisabled
+			merged.AccountDisabledSince = st.AccountDisabledSince
+		}
 		if st.CompromisedCredential && st.CredentialRevokedSince >= merged.CredentialRevokedSince {
 			merged.CompromisedCredential = true
 			merged.CredentialRevokedSince = st.CredentialRevokedSince
@@ -3954,6 +4054,9 @@ func (c *CAEPStateCache) CheckAccessTokenClaims(claims *AccessTokenClaims) error
 		return nil
 	}
 
+	if st.AccountDisabled || st.AccountPurged {
+		return ErrCAEPSessionRevoked
+	}
 	if st.RevokedSince > 0 && st.RevokedSince >= anchorTS {
 		return ErrCAEPSessionRevoked
 	}
@@ -4040,7 +4143,8 @@ func CAEPMiddleware(
 			enforcer.mu.RUnlock()
 
 			if found {
-				if (st.RevokedSince > 0 && st.RevokedSince >= anchorTS) ||
+				if st.AccountDisabled || st.AccountPurged ||
+					(st.RevokedSince > 0 && st.RevokedSince >= anchorTS) ||
 					(st.CompromisedCredential && st.CredentialRevokedSince >= anchorTS) ||
 					(st.DeviceCompliant != nil && !*st.DeviceCompliant && st.DeviceStatusSince >= anchorTS) {
 					writeCAEPSessionRevoked(w, minPolicy.Realm)

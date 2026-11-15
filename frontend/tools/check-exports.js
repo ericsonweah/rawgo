@@ -73,11 +73,22 @@ for (const symbol of [
   'I18n',
   'Feature',
   'Nexos',
+  'CRDT',
+  'SCIMFilterBuilder',
+  'SCIMPatchBuilder',
+  'SCIMDirectoryClient',
+  'SSFReceiverClient',
+  'PeritextDoc',
+  'MoveTree',
   'installRawGoFrontendGlobals',
 ]) {
   if (!(symbol in rootMod)) {
     failures.push(`@rawgo/frontend root export missing: ${symbol}`);
   }
+}
+
+if (rootMod.RAWGO_FRONTEND_VERSION !== '1.11.0') {
+  failures.push(`Expected RAWGO_FRONTEND_VERSION === "1.11.0", got "${rootMod.RAWGO_FRONTEND_VERSION}"`);
 }
 
 for (const authSymbol of [
@@ -152,10 +163,32 @@ for (const authSymbol of [
   'generateClientEnvelopeKeyPair',
   'sealClientHybridEnvelope',
   'openClientHybridEnvelope',
+  'SCIMRequestError',
+  'SCIMPreconditionError',
+  'SCIMFilterBuilder',
+  'SCIMPatchBuilder',
+  'SCIMDirectoryClient',
+  'signSecurityEventToken',
+  'SSFReceiverClient',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);
   }
+}
+
+for (const crdtSymbol of ['PeritextDoc', 'MoveTree', 'parseCRDTOpId', 'compareCRDTOpId']) {
+  if (!rootMod.CRDT || typeof rootMod.CRDT[crdtSymbol] !== 'function') {
+    failures.push(`@rawgo/frontend/crdt export missing: ${crdtSymbol}`);
+  }
+}
+
+try {
+  const crdtAliasMod = await import('#crdt');
+  if (typeof crdtAliasMod.PeritextDoc !== 'function' || typeof crdtAliasMod.MoveTree !== 'function') {
+    failures.push('#crdt import alias did not expose PeritextDoc and MoveTree');
+  }
+} catch (error) {
+  failures.push(`#crdt dynamic import failed: ${error?.stack || error}`);
 }
 
 if (failures.length) {

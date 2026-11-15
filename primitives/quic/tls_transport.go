@@ -231,6 +231,13 @@ type Conn struct {
 	acceptUniCh   chan *Stream
 	datagramCh    chan []byte
 
+	pathMgr           *PathValidationManager
+	localTransportP   TransportParameters
+	peerTransportP    TransportParameters
+	hasPeerTransportP bool
+	maxDatagramMTU    int
+	wtClientRouter    *wtSessionRouter
+
 	closedCh chan struct{}
 	closed   atomic.Bool
 }
@@ -247,7 +254,9 @@ func newQUICConn(isClient bool, pc net.PacketConn, ownsPC bool, remoteAddr net.A
 	} else {
 		qconn = tls.QUICServer(qc)
 	}
-	qconn.SetTransportParameters(MarshalTransportParameters(localCID, origDCID, true))
+	rawTP := MarshalTransportParameters(localCID, origDCID, true)
+	qconn.SetTransportParameters(rawTP)
+	localTP, _ := ParseTransportParameters(rawTP)
 
 	initDCID := origDCID
 	if isClient {
@@ -259,24 +268,27 @@ func newQUICConn(isClient bool, pc net.PacketConn, ownsPC bool, remoteAddr net.A
 	}
 
 	c := &Conn{
-		isClient:     isClient,
-		pc:           pc,
-		ownsPC:       ownsPC,
-		remoteAddr:   remoteAddr,
-		localCID:     append([]byte(nil), localCID...),
-		remoteCID:    append([]byte(nil), remoteCID...),
-		origDCID:     append([]byte(nil), origDCID...),
-		qconn:        qconn,
-		readKeys:     make(map[tls.QUICEncryptionLevel]*PacketProtectionKeys),
-		writeKeys:    make(map[tls.QUICEncryptionLevel]*PacketProtectionKeys),
-		cryptoSend:   make(map[tls.QUICEncryptionLevel]uint64),
-		cryptoRecv:   make(map[tls.QUICEncryptionLevel]*StreamBuffer),
-		handshakeCh:  make(chan struct{}),
-		streams:      make(map[uint64]*Stream),
-		acceptBidiCh: make(chan *Stream, 128),
-		acceptUniCh:  make(chan *Stream, 64),
-		datagramCh:   make(chan []byte, 256),
-		closedCh:     make(chan struct{}),
+		isClient:        isClient,
+		pc:              pc,
+		ownsPC:          ownsPC,
+		remoteAddr:      remoteAddr,
+		localCID:        append([]byte(nil), localCID...),
+		remoteCID:       append([]byte(nil), remoteCID...),
+		origDCID:        append([]byte(nil), origDCID...),
+		qconn:           qconn,
+		readKeys:        make(map[tls.QUICEncryptionLevel]*PacketProtectionKeys),
+		writeKeys:       make(map[tls.QUICEncryptionLevel]*PacketProtectionKeys),
+		cryptoSend:      make(map[tls.QUICEncryptionLevel]uint64),
+		cryptoRecv:      make(map[tls.QUICEncryptionLevel]*StreamBuffer),
+		handshakeCh:     make(chan struct{}),
+		streams:         make(map[uint64]*Stream),
+		acceptBidiCh:    make(chan *Stream, 128),
+		acceptUniCh:     make(chan *Stream, 64),
+		datagramCh:      make(chan []byte, 256),
+		pathMgr:         NewPathValidationManager(remoteAddr, isClient),
+		localTransportP: localTP,
+		maxDatagramMTU:  1400,
+		closedCh:        make(chan struct{}),
 	}
 	if isClient {
 		c.writeKeys[tls.QUICEncryptionLevelInitial] = cInit
@@ -353,7 +365,15 @@ func (c *Conn) drainTLSEventsLocked() error {
 				off += uint64(len(chunk))
 				dataCopy = dataCopy[len(chunk):]
 			}
+		case tls.QUICTransportParameters:
+			if tp, err := ParseTransportParameters(ev.Data); err == nil {
+				c.peerTransportP = tp
+				c.hasPeerTransportP = true
+			}
 		case tls.QUICHandshakeDone:
+			if c.pathMgr != nil && c.remoteAddr != nil {
+				c.pathMgr.MarkValidated(c.remoteAddr)
+			}
 			if !c.handshakeDone {
 				c.handshakeDone = true
 				close(c.handshakeCh)
@@ -391,6 +411,11 @@ func (c *Conn) sendPacketAtLevelLocked(lvl tls.QUICEncryptionLevel, frames []Wir
 	if err != nil {
 		return err
 	}
+	if c.pathMgr != nil && c.remoteAddr != nil {
+		if err := c.pathMgr.ConsumeSendBudget(c.remoteAddr, len(raw)); err != nil {
+			return err
+		}
+	}
 	if trackAck {
 		c.unacked[sp] = append(c.unacked[sp], unackedPacket{
 			pn:     pn,
@@ -427,10 +452,7 @@ func (c *Conn) handleDatagram(raw []byte, from net.Addr) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if from != nil {
-		c.remoteAddr = from
-	}
-
+	recordedDatagram := false
 	rem := raw
 	for len(rem) > 0 {
 		isLong, longType, _, scid, err := PeekWireHeader(rem, len(c.localCID))
@@ -458,6 +480,21 @@ func (c *Conn) handleDatagram(raw []byte, from net.Addr) {
 		if err != nil {
 			return
 		}
+		if !recordedDatagram && from != nil {
+			recordedDatagram = true
+			var migrated bool
+			var probeToken [8]byte
+			if c.pathMgr != nil {
+				migrated, probeToken = c.pathMgr.OnAuthenticatedDatagram(from, len(raw))
+			}
+			c.remoteAddr = from
+			if migrated && !c.isClient && c.writeKeys[tls.QUICEncryptionLevelApplication] != nil {
+				_ = c.sendPacketAtLevelLocked(tls.QUICEncryptionLevelApplication, []WireFrame{{
+					Type:     wireFramePathChallenge,
+					PathData: probeToken,
+				}}, false)
+			}
+		}
 		if c.isClient && isLong && len(scid) > 0 && longType == 0x00 {
 			// Adopt server's chosen Source Connection ID per RFC 9000 Section 7.2
 			c.remoteCID = append([]byte(nil), scid...)
@@ -474,6 +511,19 @@ func (c *Conn) handleDatagram(raw []byte, from net.Addr) {
 			switch f.Type {
 			case wireFramePing:
 				ackEliciting = true
+			case wireFramePathChallenge:
+				ackEliciting = true
+				if c.writeKeys[lvl] != nil {
+					_ = c.sendPacketAtLevelLocked(lvl, []WireFrame{{
+						Type:     wireFramePathResponse,
+						PathData: f.PathData,
+					}}, false)
+				}
+			case wireFramePathResponse:
+				ackEliciting = true
+				if c.pathMgr != nil {
+					c.pathMgr.OnPathResponse(from, f.PathData)
+				}
 			case wireFrameCrypto:
 				ackEliciting = true
 				sb := c.cryptoRecv[lvl]
@@ -644,7 +694,13 @@ func (c *Conn) RemoteAddr() net.Addr {
 
 // LocalAddr returns the local UDP socket address.
 func (c *Conn) LocalAddr() net.Addr {
-	return c.pc.LocalAddr()
+	c.mu.Lock()
+	pc := c.pc
+	c.mu.Unlock()
+	if pc == nil {
+		return nil
+	}
+	return pc.LocalAddr()
 }
 
 // OpenStream opens a new locally-initiated bidirectional QUIC stream.
@@ -715,13 +771,10 @@ func (c *Conn) AcceptUniStream(ctx context.Context) (*Stream, error) {
 	}
 }
 
-// SendDatagram transmits an unreliable RFC 9221 QUIC DATAGRAM frame encrypted under 1-RTT keys.
+// SendDatagram transmits an unreliable RFC 9221 QUIC DATAGRAM frame (0x31) encrypted under 1-RTT keys,
+// enforcing negotiated max_datagram_frame_size and local path MTU limits without head-of-line stream blocking.
 func (c *Conn) SendDatagram(payload []byte) error {
-	cp := append([]byte(nil), payload...)
-	return c.sendAppFrames([]WireFrame{{
-		Type:     wireFrameDatagramLen,
-		Datagram: cp,
-	}}, false)
+	return c.sendDatagramWithType(wireFrameDatagramLen, payload)
 }
 
 // ReceiveDatagram waits for the next unreliable RFC 9221 QUIC DATAGRAM frame.
@@ -945,22 +998,7 @@ func DialAddr(ctx context.Context, addr string, tlsCfg *tls.Config) (*Conn, erro
 		return nil, err
 	}
 
-	go func() {
-		buf := make([]byte, 65535)
-		for {
-			n, from, rErr := pc.ReadFrom(buf)
-			if rErr != nil {
-				if !conn.closed.Load() {
-					conn.mu.Lock()
-					conn.abortAllLocked(rErr)
-					conn.mu.Unlock()
-				}
-				return
-			}
-			cp := append([]byte(nil), buf[:n]...)
-			conn.handleDatagram(cp, from)
-		}
-	}()
+	conn.startClientReadLoop(pc)
 
 	if err := conn.startTLS(ctx); err != nil {
 		_ = conn.Close()
