@@ -597,7 +597,7 @@ func collectFreeTermVars(t *CubicalTerm, out map[string]bool) {
 		for k := range sub {
 			out[k] = true
 		}
-	case CubicalKindLetBox, CubicalKindLetDia:
+	case CubicalKindLetBox, CubicalKindLetDia, CubicalKindShapeElim:
 		collectFreeTermVars(t.T1, out)
 		collectFreeTermVars(t.T2, out)
 		sub := make(map[string]bool)
@@ -694,7 +694,7 @@ func substTermInCubical(t CubicalTerm, x string, repl CubicalTerm) CubicalTerm {
 		}
 		newBody := substTermInCubical(body, x, repl)
 		return CubicalTerm{Kind: t.Kind, Name: name, T1: boxCubical(newDom), T2: boxCubical(newBody)}
-	case CubicalKindLetBox, CubicalKindLetDia:
+	case CubicalKindLetBox, CubicalKindLetDia, CubicalKindShapeElim:
 		newT1 := substTermInCubical(*t.T1, x, repl)
 		newT2 := substTermInCubical(*t.T2, x, repl)
 		if t.Name == x {
@@ -1165,7 +1165,7 @@ func alphaCubicalEquiv(a, b CubicalTerm, termEnv map[string]string, intEnv map[s
 		nextT[a.Name] = fresh
 		bRenamed := substTermInCubical(*b.T2, b.Name, CubicalVar(fresh))
 		return alphaCubicalEquiv(*a.T2, bRenamed, nextT, intEnv)
-	case CubicalKindLetBox, CubicalKindLetDia:
+	case CubicalKindLetBox, CubicalKindLetDia, CubicalKindShapeElim:
 		if !alphaCubicalEquiv(*a.T1, *b.T1, termEnv, intEnv) || !alphaCubicalEquiv(*a.T2, *b.T2, termEnv, intEnv) {
 			return false
 		}

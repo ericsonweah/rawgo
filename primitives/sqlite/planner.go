@@ -410,6 +410,9 @@ func singleTableBinding(ts *tableSchema, alias string) []tableBinding {
 }
 
 func (e *Engine) validateRowConstraints(ctx context.Context, ts *tableSchema, rowid int64, logicalVals []Value, params []NamedParam) error {
+	if err := validateStrictRowTypes(ts, logicalVals); err != nil {
+		return err
+	}
 	for i, col := range ts.Columns {
 		if col.NotNull && logicalVals[i].IsNull() {
 			return fmt.Errorf("%w: NOT NULL constraint failed: %s.%s", ErrConstraint, ts.Name, col.Name)
@@ -684,7 +687,7 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 		if hasExplicitPseudoRowID && !explicitPseudoRowID.IsNull() {
 			coerced := ApplyAffinity(explicitPseudoRowID, AffinityInteger)
 			if coerced.Kind() != KindInt64 {
-				return nil, fmt.Errorf("%w: rowid must be integer", ErrTypeMismatch)
+				return nil, strictRowIDMismatchErr(ts, ts.RowIDColIdx, explicitPseudoRowID, "rowid must be integer")
 			}
 			rowid = coerced.Int64()
 			if ts.RowIDColIdx >= 0 {
@@ -694,7 +697,7 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 		} else if ts.RowIDColIdx >= 0 && !logicalVals[ts.RowIDColIdx].IsNull() {
 			coerced := ApplyAffinity(logicalVals[ts.RowIDColIdx], AffinityInteger)
 			if coerced.Kind() != KindInt64 {
-				return nil, fmt.Errorf("%w: INTEGER PRIMARY KEY must be integer", ErrTypeMismatch)
+				return nil, strictRowIDMismatchErr(ts, ts.RowIDColIdx, logicalVals[ts.RowIDColIdx], "INTEGER PRIMARY KEY must be integer")
 			}
 			rowid = coerced.Int64()
 			logicalVals[ts.RowIDColIdx] = IntValue(rowid)
@@ -715,7 +718,7 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 			if i == ts.RowIDColIdx || col.IsGenerated {
 				continue
 			}
-			logicalVals[i] = ApplyAffinity(logicalVals[i], col.Affinity)
+			logicalVals[i] = applyColumnValueAffinity(col, logicalVals[i])
 		}
 		if err := e.computeAllGeneratedColumns(ctx, ts, rowid, true, logicalVals); err != nil {
 			return nil, err
@@ -750,6 +753,10 @@ func (e *Engine) execInsert(ctx context.Context, stmt *InsertStmt, params []Name
 					}
 				}
 			}
+		}
+
+		if err := validateStrictRowTypes(ts, logicalVals); err != nil {
+			return nil, err
 		}
 
 		// Check uniqueness conflicts first so ON CONFLICT can intercept them cleanly.
@@ -969,17 +976,17 @@ func (e *Engine) evalRowAssignments(ec *evalContext, ts *tableSchema, oldRowID i
 			if ci == ts.RowIDColIdx {
 				coerced := ApplyAffinity(val, AffinityInteger)
 				if coerced.Kind() != KindInt64 {
-					return 0, nil, fmt.Errorf("%w: INTEGER PRIMARY KEY must be integer", ErrTypeMismatch)
+					return 0, nil, strictRowIDMismatchErr(ts, ci, val, "INTEGER PRIMARY KEY must be integer")
 				}
 				newRowID = coerced.Int64()
 				newVals[ci] = IntValue(newRowID)
 			} else {
-				newVals[ci] = ApplyAffinity(val, ts.Columns[ci].Affinity)
+				newVals[ci] = applyColumnValueAffinity(ts.Columns[ci], val)
 			}
 		} else if isRowIDPseudoCol(colLow) {
 			coerced := ApplyAffinity(val, AffinityInteger)
 			if coerced.Kind() != KindInt64 {
-				return 0, nil, fmt.Errorf("%w: rowid must be integer", ErrTypeMismatch)
+				return 0, nil, strictRowIDMismatchErr(ts, ts.RowIDColIdx, val, "rowid must be integer")
 			}
 			newRowID = coerced.Int64()
 			if ts.RowIDColIdx >= 0 {
@@ -1466,6 +1473,11 @@ func exprReferencesIdentCtx(ctx context.Context, e Expr) bool {
 				return true
 			}
 		}
+		for _, wg := range n.WithinGroup {
+			if exprReferencesIdentCtx(ctx, wg.Expr) {
+				return true
+			}
+		}
 		return exprReferencesIdentCtx(ctx, n.Filter)
 	case *CastExpr:
 		return exprReferencesIdentCtx(ctx, n.Expr)
@@ -1547,34 +1559,24 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 			return []rowSlice{rs}, nil
 		}
 
+		if preds.hasRowIDIn {
+			return e.execRowIDMultiGetByIDs(ctx, ts, preds.rowIDInVals, matchesFilter)
+		}
+
 		bestIdx, bestPrefix, bestRange := chooseBestRowIDIndex(ts, preds, alias, where, covSpec)
 
 		if bestIdx != nil {
-			useCovering := isCoveringRowIDIndex(ts, bestIdx, covSpec)
+			useCovering := isCoveringRowIDOrExprIndex(ts, bestIdx, covSpec)
 			if bestRange == nil && len(bestPrefix) > 0 {
 				var out []rowSlice
 				err := e.pager.indexLookupEqual(bestIdx.RootPage, bestPrefix, bestIdx.Desc, func(entryKeys []Value, rowid int64) (bool, error) {
 					if err := ctx.Err(); err != nil {
 						return false, err
 					}
-					var vals []Value
-					var err error
-					if useCovering {
-						vals, err = reconstructRowFromCoveringIndex(ts, bestIdx, entryKeys, rowid)
-						if err != nil {
-							return false, err
-						}
-					} else {
-						payload, exists, err := e.pager.tableGet(ts.RootPage, rowid)
-						if err != nil || !exists {
-							return true, err
-						}
-						vals, err = decodeTableRow(ts, rowid, payload)
-						if err != nil {
-							return false, err
-						}
+					rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, bestIdx, entryKeys, rowid, useCovering)
+					if err != nil || !exists {
+						return true, err
 					}
-					rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 					ok, err := matchesFilter(rs)
 					if err != nil {
 						return false, err
@@ -1604,24 +1606,10 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 						return true, nil
 					}
 					rowid := entryKeys[len(entryKeys)-1].Int64()
-					var vals []Value
-					var err error
-					if useCovering {
-						vals, err = reconstructRowFromCoveringIndex(ts, bestIdx, entryKeys, rowid)
-						if err != nil {
-							return false, err
-						}
-					} else {
-						payload, exists, err := e.pager.tableGet(ts.RootPage, rowid)
-						if err != nil || !exists {
-							return true, err
-						}
-						vals, err = decodeTableRow(ts, rowid, payload)
-						if err != nil {
-							return false, err
-						}
+					rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, bestIdx, entryKeys, rowid, useCovering)
+					if err != nil || !exists {
+						return true, err
 					}
-					rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 					ok, err := matchesFilter(rs)
 					if err != nil {
 						return false, err
@@ -1634,6 +1622,15 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 			)
 			return out, err
 		}
+
+		if inIdx, inPrefix, inVals := chooseBestRowIDIndexInPlan(ts, preds, alias, where, covSpec); inIdx != nil {
+			useCovering := isCoveringRowIDOrExprIndex(ts, inIdx, covSpec)
+			return e.execRowIDIndexMultiSeekIn(ctx, ts, inIdx, inPrefix, inVals, useCovering, matchesFilter)
+		}
+	}
+
+	if orderIdx, orderRev := chooseBestOrderByScanIndex(ts, alias, where, covSpec); orderIdx != nil {
+		return e.execRowIDOrderByIndexScan(ctx, ts, orderIdx, orderRev, covSpec, matchesFilter)
 	}
 
 	// Full covering index-only scan (`SCAN <table> USING COVERING INDEX <idx>`) when no SEARCH seek applies
@@ -1648,11 +1645,10 @@ func (e *Engine) scanSingleTableWithFilterCovering(
 				return true, nil
 			}
 			rowid := entryKeys[len(entryKeys)-1].Int64()
-			vals, err := reconstructRowFromCoveringIndex(ts, scanIdx, entryKeys, rowid)
+			rs, err := buildCoveringRowSlice(ts, scanIdx, entryKeys, rowid)
 			if err != nil {
 				return false, err
 			}
-			rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 			ok, err := matchesFilter(rs)
 			if err != nil {
 				return false, err
@@ -1744,6 +1740,11 @@ func validateSelectExprIdents(ec *evalContext, e Expr) error {
 	case *FuncCallExpr:
 		for _, a := range n.Args {
 			if err := validateSelectExprIdents(ec, a); err != nil {
+				return err
+			}
+		}
+		for _, wg := range n.WithinGroup {
+			if err := validateSelectExprIdents(ec, wg.Expr); err != nil {
 				return err
 			}
 		}
@@ -1995,6 +1996,9 @@ func (e *Engine) loadTableRef(
 		colIndex:   ts.ColIndex,
 	}
 	covSpec := buildSelectTableCoveringSpec(parentSelect, schName, ts, ref.Alias)
+	if covSpec != nil && len(covSpec.orderBy) > 0 && parentSelect != nil && singleWhere == parentSelect.Where {
+		covSpec.stopLimit = computeOrderScanStopLimit(ctx, relEng, parentSelect, params)
+	}
 	slices, err := relEng.scanSingleTableWithFilterHinted(ctx, ts, ref.Alias, singleWhere, params, cteScope, covSpec, hint)
 	if err != nil {
 		return tableBinding{}, nil, err

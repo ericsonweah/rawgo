@@ -66,6 +66,7 @@ type CreateTableStmt struct {
 	Temp         bool
 	IfNotExists  bool
 	WithoutRowID bool
+	Strict       bool
 	Schema       string
 	Name         string
 	Columns      []ColumnDef
@@ -571,11 +572,12 @@ type RaiseExpr struct {
 func (*RaiseExpr) exprNode() {}
 
 type FuncCallExpr struct {
-	Name     string
-	Star     bool
-	Distinct bool
-	Args     []Expr
-	Filter   Expr
+	Name        string
+	Star        bool
+	Distinct    bool
+	Args        []Expr
+	WithinGroup []OrderByItem
+	Filter      Expr
 }
 
 func (*FuncCallExpr) exprNode() {}

@@ -132,6 +132,9 @@ func (e *Engine) scanSingleTableWithFilterHinted(
 	hint indexHintSpec,
 ) ([]rowSlice, error) {
 	if ts.WithoutRowID {
+		if !hint.hasHint() && covSpec != nil && len(covSpec.orderBy) > 0 {
+			return e.scanWithoutRowIDTableWithFilterOrder(ctx, ts, alias, where, params, cteScope, covSpec)
+		}
 		return e.scanWithoutRowIDTableWithFilterHinted(ctx, ts, alias, where, params, cteScope, hint)
 	}
 	if !hint.hasHint() {
@@ -210,7 +213,7 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 
 	// INDEXED BY <idx_name>: must use forcedIdx (SEARCH if seek bounds match, else SCAN USING INDEX).
 	if forcedIdx != nil {
-		useCovering := isCoveringRowIDIndex(ts, forcedIdx, covSpec)
+		useCovering := isCoveringRowIDOrExprIndex(ts, forcedIdx, covSpec)
 		eqCount, useRange, prefix, rng := matchForcedIndexBounds(ts, forcedIdx, preds)
 		if eqCount > 0 && !useRange {
 			var out []rowSlice
@@ -220,11 +223,10 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 						return false, err
 					}
 				}
-				vals, exists, err := e.fetchRowFromRowIDIndexEntry(ts, forcedIdx, entryKeys, rowid, useCovering)
+				rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, forcedIdx, entryKeys, rowid, useCovering)
 				if err != nil || !exists {
 					return true, err
 				}
-				rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 				ok, err := matchesFilter(rs)
 				if err != nil {
 					return false, err
@@ -257,11 +259,10 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 						return true, nil
 					}
 					rowid := entryKeys[len(entryKeys)-1].Int64()
-					vals, exists, err := e.fetchRowFromRowIDIndexEntry(ts, forcedIdx, entryKeys, rowid, useCovering)
+					rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, forcedIdx, entryKeys, rowid, useCovering)
 					if err != nil || !exists {
 						return true, err
 					}
-					rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 					ok, err := matchesFilter(rs)
 					if err != nil {
 						return false, err
@@ -287,11 +288,10 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 				return true, nil
 			}
 			rowid := entryKeys[len(entryKeys)-1].Int64()
-			vals, exists, err := e.fetchRowFromRowIDIndexEntry(ts, forcedIdx, entryKeys, rowid, useCovering)
+			rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, forcedIdx, entryKeys, rowid, useCovering)
 			if err != nil || !exists {
 				return true, err
 			}
-			rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 			ok, err := matchesFilter(rs)
 			if err != nil {
 				return false, err
@@ -323,9 +323,13 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 		return []rowSlice{rs}, nil
 	}
 
+	if preds.hasRowIDIn {
+		return e.execRowIDMultiGetByIDs(ctx, ts, preds.rowIDInVals, matchesFilter)
+	}
+
 	bestIdx, bestPrefix, bestRange := chooseBestRowIDIndex(ts, preds, alias, filterWhere, covSpec)
 	if bestIdx != nil {
-		useCovering := isCoveringRowIDIndex(ts, bestIdx, covSpec)
+		useCovering := isCoveringRowIDOrExprIndex(ts, bestIdx, covSpec)
 		if bestRange == nil && len(bestPrefix) > 0 {
 			var out []rowSlice
 			err := e.pager.indexLookupEqual(bestIdx.RootPage, bestPrefix, bestIdx.Desc, func(entryKeys []Value, rowid int64) (bool, error) {
@@ -334,11 +338,10 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 						return false, err
 					}
 				}
-				vals, exists, err := e.fetchRowFromRowIDIndexEntry(ts, bestIdx, entryKeys, rowid, useCovering)
+				rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, bestIdx, entryKeys, rowid, useCovering)
 				if err != nil || !exists {
 					return true, err
 				}
-				rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 				ok, err := matchesFilter(rs)
 				if err != nil {
 					return false, err
@@ -370,11 +373,10 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 					return true, nil
 				}
 				rowid := entryKeys[len(entryKeys)-1].Int64()
-				vals, exists, err := e.fetchRowFromRowIDIndexEntry(ts, bestIdx, entryKeys, rowid, useCovering)
+				rs, exists, err := e.fetchRowSliceFromRowIDIndexEntry(ts, bestIdx, entryKeys, rowid, useCovering)
 				if err != nil || !exists {
 					return true, err
 				}
-				rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 				ok, err := matchesFilter(rs)
 				if err != nil {
 					return false, err
@@ -386,6 +388,15 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 			},
 		)
 		return out, err
+	}
+
+	if inIdx, inPrefix, inVals := chooseBestRowIDIndexInPlan(ts, preds, alias, filterWhere, covSpec); inIdx != nil {
+		useCovering := isCoveringRowIDOrExprIndex(ts, inIdx, covSpec)
+		return e.execRowIDIndexMultiSeekIn(ctx, ts, inIdx, inPrefix, inVals, useCovering, matchesFilter)
+	}
+
+	if orderIdx, orderRev := chooseBestOrderByScanIndex(ts, alias, filterWhere, covSpec); orderIdx != nil {
+		return e.execRowIDOrderByIndexScan(ctx, ts, orderIdx, orderRev, covSpec, matchesFilter)
 	}
 
 	if scanIdx := chooseBestCoveringScanIndex(ts, alias, filterWhere, covSpec); scanIdx != nil {
@@ -400,11 +411,10 @@ func (e *Engine) execRowIDTableAccessWithPreds(
 				return true, nil
 			}
 			rowid := entryKeys[len(entryKeys)-1].Int64()
-			vals, err := reconstructRowFromCoveringIndex(ts, scanIdx, entryKeys, rowid)
+			rs, err := buildCoveringRowSlice(ts, scanIdx, entryKeys, rowid)
 			if err != nil {
 				return false, err
 			}
-			rs := rowSlice{rowid: rowid, hasRowID: true, values: vals}
 			ok, err := matchesFilter(rs)
 			if err != nil {
 				return false, err
@@ -704,6 +714,13 @@ func (e *Engine) execWithoutRowIDTableAccessWithPreds(
 		return out, err
 	}
 
+	if usePKIn, pkInVals, inIdx, inPrefix, inVals := chooseBestWithoutRowIDInPlan(ts, pkPrefix, preds, alias, filterWhere); usePKIn || inIdx != nil {
+		if usePKIn {
+			return e.execWithoutRowIDPKMultiSeekIn(ctx, ts, pkPrefix, pkInVals, matchesFilter)
+		}
+		return e.execWithoutRowIDIndexMultiSeekIn(ctx, ts, inIdx, inPrefix, inVals, matchesFilter)
+	}
+
 	var out []rowSlice
 	err = e.pager.clusteredScan(ts.RootPage, ts, func(_ []Value, vals []Value) (bool, error) {
 		if ctx != nil {
@@ -813,6 +830,32 @@ func (e *Engine) explainRowIDTableWithHint(
 		return canCoverOrder && isOrderByCoveredByIndexSchema(ts, alias, orderBy, bestIdx, bestEqCount), nil
 	}
 
+	if hasRowIDIn, inIdx, inEqLen := e.chooseExplainRowIDInPlan(ctx, ts, alias, where, nil, eqCols, eqExprs, covSpec); hasRowIDIn || inIdx != nil {
+		if hasRowIDIn {
+			b.add(parentID, fmt.Sprintf("SEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", tblLabel))
+			return false, nil
+		}
+		var conds []string
+		for i := 0; i <= inEqLen; i++ {
+			conds = append(conds, formatExplainIndexSlotName(ts, inIdx, i)+"=?")
+		}
+		if isCoveringRowIDIndex(ts, inIdx, covSpec) {
+			b.add(parentID, fmt.Sprintf("SEARCH %s USING COVERING INDEX %s (%s)", tblLabel, inIdx.Name, strings.Join(conds, " AND ")))
+		} else {
+			b.add(parentID, fmt.Sprintf("SEARCH %s USING INDEX %s (%s)", tblLabel, inIdx.Name, strings.Join(conds, " AND ")))
+		}
+		return false, nil
+	}
+
+	if orderIdx, _ := chooseBestOrderByScanIndex(ts, alias, where, covSpec); orderIdx != nil {
+		if isCoveringRowIDIndex(ts, orderIdx, covSpec) {
+			b.add(parentID, fmt.Sprintf("SCAN %s USING COVERING INDEX %s", tblLabel, orderIdx.Name))
+		} else {
+			b.add(parentID, fmt.Sprintf("SCAN %s USING INDEX %s", tblLabel, orderIdx.Name))
+		}
+		return canCoverOrder, nil
+	}
+
 	if scanIdx := chooseBestCoveringScanIndex(ts, alias, where, covSpec); scanIdx != nil {
 		b.add(parentID, fmt.Sprintf("SCAN %s USING COVERING INDEX %s", tblLabel, scanIdx.Name))
 		return canCoverOrder && isOrderByCoveredByIndexSchema(ts, alias, orderBy, scanIdx, 0), nil
@@ -913,6 +956,30 @@ func (e *Engine) explainWithoutRowIDTableWithHint(
 		}
 		b.add(parentID, fmt.Sprintf("SEARCH %s USING INDEX %s (%s)", tblLabel, bestIdx.Name, strings.Join(conds, " AND ")))
 		return canCoverOrder && isOrderByCoveredByIndexSchema(ts, alias, orderBy, bestIdx, bestIdxEqCount), nil
+	}
+
+	if usePKIn, inIdx, inEqLen := e.chooseExplainWithoutRowIDInPlan(ctx, ts, alias, where, nil, pkEqCount, eqCols, eqExprs); usePKIn || inIdx != nil {
+		if usePKIn {
+			var conds []string
+			for i := 0; i <= pkEqCount && i < len(ts.PKColIndices); i++ {
+				conds = append(conds, ts.Columns[ts.PKColIndices[i]].Name+"=?")
+			}
+			b.add(parentID, fmt.Sprintf("SEARCH %s USING PRIMARY KEY (%s)", tblLabel, strings.Join(conds, " AND ")))
+			return false, nil
+		}
+		var conds []string
+		for i := 0; i <= inEqLen; i++ {
+			conds = append(conds, formatExplainIndexSlotName(ts, inIdx, i)+"=?")
+		}
+		b.add(parentID, fmt.Sprintf("SEARCH %s USING INDEX %s (%s)", tblLabel, inIdx.Name, strings.Join(conds, " AND ")))
+		return false, nil
+	}
+
+	if canCoverOrder && len(orderBy) > 0 {
+		if orderIdx, _ := chooseBestOrderByScanIndex(ts, alias, where, &coveringScanSpec{orderBy: orderBy}); orderIdx != nil {
+			b.add(parentID, fmt.Sprintf("SCAN %s USING INDEX %s", tblLabel, orderIdx.Name))
+			return true, nil
+		}
 	}
 
 	b.add(parentID, fmt.Sprintf("SCAN %s", tblLabel))

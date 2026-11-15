@@ -21,6 +21,7 @@ type SchemaObject struct {
 type columnSchema struct {
 	Name              string
 	TypeName          string
+	StrictType        string
 	Collation         string
 	Affinity          ColumnAffinity
 	PrimaryKeyOrd     int // 0 = not PK, 1..N = 1-based position in PK
@@ -73,6 +74,7 @@ type tableSchema struct {
 	RootPage            uint32
 	SQL                 string
 	WithoutRowID        bool
+	Strict              bool
 	Columns             []columnSchema
 	ColIndex            map[string]int // lowercase column name -> index
 	RowIDColIdx         int            // -1 if no INTEGER PRIMARY KEY alias
@@ -161,6 +163,7 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 		RootPage:     rootPage,
 		SQL:          rawSQL,
 		WithoutRowID: stmt.WithoutRowID,
+		Strict:       stmt.Strict,
 		Columns:      make([]columnSchema, len(stmt.Columns)),
 		ColIndex:     make(map[string]int, len(stmt.Columns)),
 		RowIDColIdx:  -1,
@@ -179,11 +182,21 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 		if stmt.WithoutRowID && cd.AutoIncrement {
 			return nil, nil, fmt.Errorf("%w: AUTOINCREMENT not allowed on WITHOUT ROWID tables", ErrSyntax)
 		}
+		strictType := ""
+		aff := DetermineAffinity(cd.TypeName)
+		if stmt.Strict {
+			var err error
+			strictType, aff, err = parseStrictColumnType(stmt.Name, cd.Name, cd.TypeName)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		cs := columnSchema{
 			Name:            cd.Name,
 			TypeName:        cd.TypeName,
+			StrictType:      strictType,
 			Collation:       cd.Collation,
-			Affinity:        DetermineAffinity(cd.TypeName),
+			Affinity:        aff,
 			AutoIncrement:   cd.AutoIncrement,
 			NotNull:         cd.NotNull,
 			HasDefault:      cd.HasDefault,
@@ -197,9 +210,9 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 			GeneratedRaw:    cd.GeneratedRaw,
 		}
 		if cd.HasDefault && cd.DefaultExpr != nil {
-			if dv, ok := evalStaticLiteralDefault(cd.DefaultExpr, cs.Affinity); ok {
+			if dv, ok := evalStaticLiteralDefault(cd.DefaultExpr, AffinityBlob); ok {
 				cs.HasLiteralDefault = true
-				cs.DefaultVal = dv
+				cs.DefaultVal = applyColumnValueAffinity(cs, dv)
 			}
 		}
 		if cd.PrimaryKey {
@@ -224,6 +237,9 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 			} else {
 				if cd.AutoIncrement {
 					return nil, nil, fmt.Errorf("%w: AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY", ErrSyntax)
+				}
+				if stmt.Strict {
+					cs.NotNull = true
 				}
 				autoIdxSeq++
 				autoSpecs = append(autoSpecs, autoIndexSpec{
@@ -301,6 +317,11 @@ func buildTableSchemaFromAST(schemaRowID int64, rootPage uint32, rawSQL string, 
 					ts.Columns[ci].IsRowIDAlias = true
 					ts.RowIDColIdx = ci
 					continue
+				}
+			}
+			if stmt.Strict {
+				for _, ci := range pkIndices {
+					ts.Columns[ci].NotNull = true
 				}
 			}
 			autoIdxSeq++
@@ -851,8 +872,12 @@ func formatCreateTableSQL(ct *CreateTableStmt) string {
 		b.WriteString(formatTableConstraintSQL(tc))
 	}
 	b.WriteByte(')')
-	if ct.WithoutRowID {
+	if ct.WithoutRowID && ct.Strict {
+		b.WriteString(" WITHOUT ROWID, STRICT")
+	} else if ct.WithoutRowID {
 		b.WriteString(" WITHOUT ROWID")
+	} else if ct.Strict {
+		b.WriteString(" STRICT")
 	}
 	return b.String()
 }
@@ -873,11 +898,7 @@ func formatCreateIndexSQL(ci *CreateIndexStmt) string {
 			b.WriteString(", ")
 		}
 		if col.Expr != nil {
-			if col.RawExpr != "" {
-				b.WriteString(col.RawExpr)
-			} else {
-				b.WriteString(formatExprSQL(col.Expr))
-			}
+			b.WriteString(formatIndexedColumnExprSQL(col))
 		} else {
 			b.WriteString(formatSQLIdent(col.Name))
 		}
@@ -1025,7 +1046,22 @@ func formatExprSQL(e Expr) string {
 		if n.Distinct {
 			dist = "DISTINCT "
 		}
-		return n.Name + "(" + dist + strings.Join(args, ", ") + ")"
+		out := n.Name + "(" + dist + strings.Join(args, ", ") + ")"
+		if len(n.WithinGroup) > 0 {
+			var wgParts []string
+			for _, wg := range n.WithinGroup {
+				part := formatExprSQL(wg.Expr)
+				if wg.Desc {
+					part += " DESC"
+				}
+				wgParts = append(wgParts, part)
+			}
+			out += " WITHIN GROUP (ORDER BY " + strings.Join(wgParts, ", ") + ")"
+		}
+		if n.Filter != nil {
+			out += " FILTER (WHERE " + formatExprSQL(n.Filter) + ")"
+		}
+		return out
 	case *CaseExpr:
 		var b strings.Builder
 		b.WriteString("CASE")
@@ -1105,6 +1141,11 @@ func exprReferencesColumnName(e Expr, colName string) bool {
 				return true
 			}
 		}
+		for _, wg := range n.WithinGroup {
+			if exprReferencesColumnName(wg.Expr, colName) {
+				return true
+			}
+		}
 		return exprReferencesColumnName(n.Filter, colName)
 	case *CaseExpr:
 		if exprReferencesColumnName(n.Operand, colName) || exprReferencesColumnName(n.Else, colName) {
@@ -1159,6 +1200,9 @@ func renameColumnInExpr(e Expr, oldCol, newCol string) {
 	case *FuncCallExpr:
 		for _, a := range n.Args {
 			renameColumnInExpr(a, oldCol, newCol)
+		}
+		for i := range n.WithinGroup {
+			renameColumnInExpr(n.WithinGroup[i].Expr, oldCol, newCol)
 		}
 		renameColumnInExpr(n.Filter, oldCol, newCol)
 	case *CaseExpr:
@@ -1362,7 +1406,7 @@ func (p *pager) runIntegrityCheck() ([]string, error) {
 			tableRows[rowid] = logicalVals
 		}
 
-		// Verify NOT NULL constraints on decoded rows
+		// Verify NOT NULL & STRICT constraints on decoded rows
 		for rowid, vals := range tableRows {
 			for ci, col := range ts.Columns {
 				v := vals[ci]
@@ -1370,6 +1414,7 @@ func (p *pager) runIntegrityCheck() ([]string, error) {
 					addIssue("table %s row %d violates NOT NULL on column %s", ts.Name, rowid, col.Name)
 				}
 			}
+			checkStrictTableRowIntegrity(ts, fmt.Sprintf("row %d", rowid), vals, addIssue)
 		}
 
 		// Verify all indexes on ts

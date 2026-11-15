@@ -67,6 +67,7 @@ const (
 	ReasonCustomerReturnRequest          = "MD06" // RefundRequestByEndCustomer
 	ReasonFraudulentOrigin               = "FRAD" // FraudulentOrigin
 	ReasonDuplicatePayment               = "DUPL" // DuplicatePayment
+	ReasonFollowingCancellationRequest   = "FOCR" // FollowingCancellationRequest (return following camt.056 recall)
 )
 
 // InstantTransferState tracks the lifecycle state of a UETR on InstantPaymentRail.
@@ -1276,34 +1277,54 @@ func ParseISO20022Pacs002(xmlData []byte) (*Pacs002StatusReport, error) {
 // 6. pacs.004.001.09 — PaymentReturn (Post-Settlement Return / Recall)
 // ============================================================================
 
+// Pacs004OriginalGroupInfo represents an ISO 20022 OriginalGroupHeader18 / OriginalGroupInformation29 element in pacs.004.001.09.
+type Pacs004OriginalGroupInfo struct {
+	OriginalMessageID        string    `json:"original_message_id"`
+	OriginalMessageName      string    `json:"original_message_name"` // e.g. "pacs.009.001.08", "pacs.008.001.08"
+	OriginalCreationDateTime time.Time `json:"original_creation_date_time,omitempty"`
+}
+
+// Pacs004ChargeInfo represents a ChrgsInf compensation/return-deduction charge element in ISO 20022 pacs.004.001.09.
+type Pacs004ChargeInfo struct {
+	AmountMinor int64     `json:"amount_minor"`
+	Currency    string    `json:"currency"`
+	Agent       PacsAgent `json:"agent"`
+}
+
 // Pacs004ReturnTx represents one TxInf element inside an ISO 20022 pacs.004.001.09 PaymentReturn message.
 type Pacs004ReturnTx struct {
-	ReturnID                  string    `json:"return_id"`
-	OriginalMessageID         string    `json:"original_message_id,omitempty"`
-	OriginalMessageName       string    `json:"original_message_name,omitempty"` // defaults to "pacs.008.001.08"
-	OriginalInstructionID     string    `json:"original_instruction_id,omitempty"`
-	OriginalEndToEndID        string    `json:"original_end_to_end_id"`
-	OriginalUETR              string    `json:"original_uetr"`
-	Currency                  string    `json:"currency"`
-	OriginalInterbankAmtMinor int64     `json:"original_interbank_amt_minor,omitempty"`
-	ReturnedInterbankAmtMinor int64     `json:"returned_interbank_amt_minor"`
-	ReturnReasonCode          string    `json:"return_reason_code"` // e.g. "AC04", "MD06", "FRAD", "DUPL"
-	AdditionalInfo            string    `json:"additional_info,omitempty"`
-	InstructingAgent          PacsAgent `json:"instructing_agent"`
-	InstructedAgent           PacsAgent `json:"instructed_agent"`
+	ReturnID                  string              `json:"return_id"`
+	OriginalMessageID         string              `json:"original_message_id,omitempty"`
+	OriginalMessageName       string              `json:"original_message_name,omitempty"` // defaults to "pacs.008.001.08"
+	OriginalCreationDateTime  time.Time           `json:"original_creation_date_time,omitempty"`
+	OriginalInstructionID     string              `json:"original_instruction_id,omitempty"`
+	OriginalEndToEndID        string              `json:"original_end_to_end_id"`
+	OriginalTxID              string              `json:"original_tx_id,omitempty"`
+	OriginalUETR              string              `json:"original_uetr"`
+	Currency                  string              `json:"currency"`
+	OriginalInterbankAmtMinor int64               `json:"original_interbank_amt_minor,omitempty"`
+	OriginalSettlementDate    string              `json:"original_settlement_date,omitempty"`
+	ReturnedInterbankAmtMinor int64               `json:"returned_interbank_amt_minor"`
+	ChargeBearer              string              `json:"charge_bearer,omitempty"`
+	ChargesInfo               []Pacs004ChargeInfo `json:"charges_info,omitempty"`
+	ReturnReasonCode          string              `json:"return_reason_code"` // e.g. "AC04", "AM04", "RR04", "FOCR", "MD06", "FRAD", "DUPL"
+	AdditionalInfo            string              `json:"additional_info,omitempty"`
+	InstructingAgent          PacsAgent           `json:"instructing_agent"`
+	InstructedAgent           PacsAgent           `json:"instructed_agent"`
 }
 
 // Pacs004PaymentReturn represents an ISO 20022 pacs.004.001.09 PaymentReturn message.
 type Pacs004PaymentReturn struct {
-	MessageID                   string                 `json:"message_id"`
-	CreationDateTime            time.Time              `json:"creation_date_time"`
-	NumberOfTransactions        int                    `json:"number_of_transactions,omitempty"`
-	TotalReturnedInterbankMinor int64                  `json:"total_returned_interbank_minor,omitempty"`
-	Currency                    string                 `json:"currency"`
-	InterbankSettlementDate     string                 `json:"interbank_settlement_date"`   // YYYY-MM-DD
-	SettlementMethod            string                 `json:"settlement_method,omitempty"` // defaults to "CLRG"
-	ClearingSystem              InstantClearingNetwork `json:"clearing_system"`             // "FDW" or "RTP"
-	Transactions                []Pacs004ReturnTx      `json:"transactions"`
+	MessageID                   string                    `json:"message_id"`
+	CreationDateTime            time.Time                 `json:"creation_date_time"`
+	NumberOfTransactions        int                       `json:"number_of_transactions,omitempty"`
+	TotalReturnedInterbankMinor int64                     `json:"total_returned_interbank_minor,omitempty"`
+	Currency                    string                    `json:"currency"`
+	InterbankSettlementDate     string                    `json:"interbank_settlement_date"`   // YYYY-MM-DD
+	SettlementMethod            string                    `json:"settlement_method,omitempty"` // defaults to "CLRG"
+	ClearingSystem              InstantClearingNetwork    `json:"clearing_system"`             // "FDW", "RTP", RTGS code, or "" for bilateral INDA/INGA
+	OriginalGroupInfo           *Pacs004OriginalGroupInfo `json:"original_group_info,omitempty"`
+	Transactions                []Pacs004ReturnTx         `json:"transactions"`
 }
 
 type xmlPacs004Document struct {
@@ -1313,8 +1334,9 @@ type xmlPacs004Document struct {
 }
 
 type xmlPacs004Root struct {
-	GrpHdr xmlPacs004GrpHdr  `xml:"GrpHdr"`
-	TxInf  []xmlPacs004TxInf `xml:"TxInf"`
+	GrpHdr      xmlPacs004GrpHdr       `xml:"GrpHdr"`
+	OrgnlGrpInf *xmlPacs004OrgnlGrpInf `xml:"OrgnlGrpInf,omitempty"`
+	TxInf       []xmlPacs004TxInf      `xml:"TxInf"`
 }
 
 type xmlPacs004GrpHdr struct {
@@ -1329,6 +1351,12 @@ type xmlPacs004GrpHdr struct {
 type xmlPacs004OrgnlGrpInf struct {
 	OrgnlMsgId   string `xml:"OrgnlMsgId"`
 	OrgnlMsgNmId string `xml:"OrgnlMsgNmId"`
+	OrgnlCreDtTm string `xml:"OrgnlCreDtTm,omitempty"`
+}
+
+type xmlPacs004ChrgsInf struct {
+	Amt xmlActiveCurrencyAndAmt `xml:"Amt"`
+	Agt xmlPacsAgent            `xml:"Agt"`
 }
 
 type xmlPacs004TxInf struct {
@@ -1336,22 +1364,54 @@ type xmlPacs004TxInf struct {
 	OrgnlGrpInf         *xmlPacs004OrgnlGrpInf   `xml:"OrgnlGrpInf,omitempty"`
 	OrgnlInstrId        string                   `xml:"OrgnlInstrId,omitempty"`
 	OrgnlEndToEndId     string                   `xml:"OrgnlEndToEndId"`
+	OrgnlTxId           string                   `xml:"OrgnlTxId,omitempty"`
 	OrgnlUETR           string                   `xml:"OrgnlUETR"`
 	OrgnlIntrBkSttlmAmt *xmlActiveCurrencyAndAmt `xml:"OrgnlIntrBkSttlmAmt,omitempty"`
+	OrgnlIntrBkSttlmDt  string                   `xml:"OrgnlIntrBkSttlmDt,omitempty"`
 	RtrdIntrBkSttlmAmt  xmlActiveCurrencyAndAmt  `xml:"RtrdIntrBkSttlmAmt"`
+	ChrgBr              string                   `xml:"ChrgBr,omitempty"`
+	ChrgsInf            []xmlPacs004ChrgsInf     `xml:"ChrgsInf,omitempty"`
 	RtrRsnInf           xmlPacsStsRsnInf         `xml:"RtrRsnInf"`
 	InstgAgt            xmlPacsAgent             `xml:"InstgAgt"`
 	InstdAgt            xmlPacsAgent             `xml:"InstdAgt"`
 }
 
+func validatePacs004ClearingSystem(raw InstantClearingNetwork, settlementMethod string) (InstantClearingNetwork, error) {
+	s := strings.ToUpper(strings.TrimSpace(string(raw)))
+	if s == "" {
+		if settlementMethod == "CLRG" {
+			return "", fmt.Errorf("%w: pacs.004 SttlmMtd CLRG requires ClearingSystem", ErrInvalidISO20022)
+		}
+		return "", nil
+	}
+	switch s {
+	case string(ClearingFedNow), string(ClearingRTP),
+		"TGT", "T2", "BOJ", "CLS", "CHPS", "CHIPS", "CHAP", "CHAPS", "FED", "FEDWIRE", "USABA", "EURO1", "STEP2":
+		return InstantClearingNetwork(s), nil
+	default:
+		return "", fmt.Errorf("%w: unsupported pacs.004 clearing network %q", ErrInvalidISO20022, raw)
+	}
+}
+
 // EncodeISO20022Pacs004 validates return identifiers, UETRs, agents, 0 < RtrdIntrBkSttlmAmt <= OrgnlIntrBkSttlmAmt,
-// and exact header control sums, and emits canonical ISO 20022 pacs.004.001.09 UTF-8 XML.
+// charges, and exact header control sums, and emits canonical ISO 20022 pacs.004.001.09 UTF-8 XML.
 func EncodeISO20022Pacs004(ret Pacs004PaymentReturn) ([]byte, error) {
 	msgID := strings.TrimSpace(ret.MessageID)
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: pacs.004 GrpHdr.MsgId is required", ErrInvalidISO20022)
 	}
-	net, err := validateClearingNetwork(ret.ClearingSystem)
+	sttlmMtd := strings.ToUpper(strings.TrimSpace(ret.SettlementMethod))
+	if sttlmMtd == "" {
+		if strings.TrimSpace(string(ret.ClearingSystem)) == "" {
+			sttlmMtd = "INDA"
+		} else {
+			sttlmMtd = "CLRG"
+		}
+	}
+	if !isValidSettlementMethod(sttlmMtd) {
+		return nil, fmt.Errorf("%w: invalid pacs.004 SttlmMtd %q", ErrInvalidISO20022, sttlmMtd)
+	}
+	net, err := validatePacs004ClearingSystem(ret.ClearingSystem, sttlmMtd)
 	if err != nil {
 		return nil, err
 	}
@@ -1379,12 +1439,26 @@ func EncodeISO20022Pacs004(ret Pacs004PaymentReturn) ([]byte, error) {
 			return nil, err
 		}
 	}
-	sttlmMtd := strings.ToUpper(strings.TrimSpace(ret.SettlementMethod))
-	if sttlmMtd == "" {
-		sttlmMtd = "CLRG"
-	}
-	if !isValidSettlementMethod(sttlmMtd) {
-		return nil, fmt.Errorf("%w: invalid pacs.004 SttlmMtd %q", ErrInvalidISO20022, sttlmMtd)
+
+	var rootOrigGrp *xmlPacs004OrgnlGrpInf
+	if ret.OriginalGroupInfo != nil {
+		omID := strings.TrimSpace(ret.OriginalGroupInfo.OriginalMessageID)
+		if omID == "" {
+			return nil, fmt.Errorf("%w: pacs.004 OrgnlGrpInf.OrgnlMsgId is required when OriginalGroupInfo is set", ErrInvalidISO20022)
+		}
+		omNm := strings.TrimSpace(ret.OriginalGroupInfo.OriginalMessageName)
+		if omNm == "" {
+			omNm = "pacs.009.001.08"
+		}
+		var omCre string
+		if !ret.OriginalGroupInfo.OriginalCreationDateTime.IsZero() {
+			omCre = formatRFC3339UTC(ret.OriginalGroupInfo.OriginalCreationDateTime)
+		}
+		rootOrigGrp = &xmlPacs004OrgnlGrpInf{
+			OrgnlMsgId:   omID,
+			OrgnlMsgNmId: omNm,
+			OrgnlCreDtTm: omCre,
+		}
 	}
 
 	hdrCur := strings.ToUpper(strings.TrimSpace(ret.Currency))
@@ -1436,6 +1510,46 @@ func EncodeISO20022Pacs004(ret Pacs004PaymentReturn) ([]byte, error) {
 				ErrInvalidISO20022, i, tx.ReturnedInterbankAmtMinor, tx.OriginalInterbankAmtMinor)
 		}
 
+		var origSttlmDt string
+		if strings.TrimSpace(tx.OriginalSettlementDate) != "" {
+			origSttlmDt, err = parseISODateStrict(tx.OriginalSettlementDate, fmt.Sprintf("pacs.004.TxInf[%d].OrgnlIntrBkSttlmDt", i))
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		chrgBr := strings.ToUpper(strings.TrimSpace(tx.ChargeBearer))
+		if chrgBr != "" && !isValidChargeBearer(chrgBr) {
+			return nil, fmt.Errorf("%w: invalid pacs.004 TxInf[%d] ChrgBr %q", ErrInvalidISO20022, i, tx.ChargeBearer)
+		}
+
+		var xmlCharges []xmlPacs004ChrgsInf
+		for cIdx, ch := range tx.ChargesInfo {
+			if ch.AmountMinor <= 0 {
+				return nil, fmt.Errorf("%w: pacs.004 TxInf[%d].ChrgsInf[%d] amount (%d) must be > 0",
+					ErrInvalidISO20022, i, cIdx, ch.AmountMinor)
+			}
+			chCur := strings.ToUpper(strings.TrimSpace(ch.Currency))
+			if chCur == "" {
+				chCur = txCur
+			}
+			if _, err := CurrencyScale(chCur); err != nil {
+				return nil, fmt.Errorf("%w: pacs.004 TxInf[%d].ChrgsInf[%d]: %w", ErrInvalidISO20022, i, cIdx, err)
+			}
+			chStr, err := FormatMinorAmount(ch.AmountMinor, chCur)
+			if err != nil {
+				return nil, err
+			}
+			chAgt, err := normalizeAndValidatePacsAgent(ch.Agent, fmt.Sprintf("pacs.004.TxInf[%d].ChrgsInf[%d].Agt", i, cIdx))
+			if err != nil {
+				return nil, err
+			}
+			xmlCharges = append(xmlCharges, xmlPacs004ChrgsInf{
+				Amt: xmlActiveCurrencyAndAmt{Ccy: chCur, Value: chStr},
+				Agt: toXMLPacsAgent(chAgt),
+			})
+		}
+
 		rsnCd := strings.ToUpper(strings.TrimSpace(tx.ReturnReasonCode))
 		if rsnCd == "" {
 			return nil, fmt.Errorf("%w: pacs.004 TxInf[%d] RtrRsnInf/Rsn/Cd is required", ErrInvalidISO20022, i)
@@ -1461,9 +1575,14 @@ func EncodeISO20022Pacs004(ret Pacs004PaymentReturn) ([]byte, error) {
 			if nm == "" {
 				nm = "pacs.008.001.08"
 			}
+			var oCre string
+			if !tx.OriginalCreationDateTime.IsZero() {
+				oCre = formatRFC3339UTC(tx.OriginalCreationDateTime)
+			}
 			origGrp = &xmlPacs004OrgnlGrpInf{
 				OrgnlMsgId:   strings.TrimSpace(tx.OriginalMessageID),
 				OrgnlMsgNmId: nm,
+				OrgnlCreDtTm: oCre,
 			}
 		}
 
@@ -1484,16 +1603,20 @@ func EncodeISO20022Pacs004(ret Pacs004PaymentReturn) ([]byte, error) {
 		}
 
 		xmlTxs = append(xmlTxs, xmlPacs004TxInf{
-			RtrId:           rtrID,
-			OrgnlGrpInf:     origGrp,
-			OrgnlInstrId:    strings.TrimSpace(tx.OriginalInstructionID),
-			OrgnlEndToEndId: origE2E,
-			OrgnlUETR:       tx.OriginalUETR,
+			RtrId:               rtrID,
+			OrgnlGrpInf:         origGrp,
+			OrgnlInstrId:        strings.TrimSpace(tx.OriginalInstructionID),
+			OrgnlEndToEndId:     origE2E,
+			OrgnlTxId:           strings.TrimSpace(tx.OriginalTxID),
+			OrgnlUETR:           tx.OriginalUETR,
 			OrgnlIntrBkSttlmAmt: origAmt,
+			OrgnlIntrBkSttlmDt:  origSttlmDt,
 			RtrdIntrBkSttlmAmt: xmlActiveCurrencyAndAmt{
 				Ccy:   txCur,
 				Value: rtrStr,
 			},
+			ChrgBr:   chrgBr,
+			ChrgsInf: xmlCharges,
 			RtrRsnInf: xmlPacsStsRsnInf{
 				Rsn:      xmlPacsRsn{Cd: rsnCd},
 				AddtlInf: strings.TrimSpace(tx.AdditionalInfo),
@@ -1512,6 +1635,11 @@ func EncodeISO20022Pacs004(ret Pacs004PaymentReturn) ([]byte, error) {
 		return nil, err
 	}
 
+	var xmlClrSys *xmlClrSysID
+	if net != "" {
+		xmlClrSys = &xmlClrSysID{Cd: string(net)}
+	}
+
 	doc := xmlPacs004Document{
 		Xmlns: ISO20022Pacs004Namespace,
 		PmtRtr: xmlPacs004Root{
@@ -1526,10 +1654,11 @@ func EncodeISO20022Pacs004(ret Pacs004PaymentReturn) ([]byte, error) {
 				IntrBkSttlmDt: sttlmDt,
 				SttlmInf: xmlPacsSttlmInf{
 					SttlmMtd: sttlmMtd,
-					ClrSys:   &xmlClrSysID{Cd: string(net)},
+					ClrSys:   xmlClrSys,
 				},
 			},
-			TxInf: xmlTxs,
+			OrgnlGrpInf: rootOrigGrp,
+			TxInf:       xmlTxs,
 		},
 	}
 
@@ -1544,7 +1673,7 @@ func EncodeISO20022Pacs004(ret Pacs004PaymentReturn) ([]byte, error) {
 }
 
 // ParseISO20022Pacs004 parses and strictly validates an ISO 20022 pacs.004.001.09 PaymentReturn XML document,
-// verifying UETRs, ABA/BIC agents, 0 < RtrdIntrBkSttlmAmt <= OrgnlIntrBkSttlmAmt, and exact header control sum.
+// verifying UETRs, ABA/BIC agents, charges, 0 < RtrdIntrBkSttlmAmt <= OrgnlIntrBkSttlmAmt, and exact header control sum.
 func ParseISO20022Pacs004(xmlData []byte) (*Pacs004PaymentReturn, error) {
 	var doc xmlPacs004Document
 	if err := xml.Unmarshal(xmlData, &doc); err != nil {
@@ -1594,9 +1723,30 @@ func ParseISO20022Pacs004(xmlData []byte) (*Pacs004PaymentReturn, error) {
 	if hdr.SttlmInf.ClrSys != nil {
 		clrCd = hdr.SttlmInf.ClrSys.Cd
 	}
-	net, err := validateClearingNetwork(InstantClearingNetwork(clrCd))
+	net, err := validatePacs004ClearingSystem(InstantClearingNetwork(clrCd), sttlmMtd)
 	if err != nil {
 		return nil, err
+	}
+
+	var rootOrigGrp *Pacs004OriginalGroupInfo
+	if doc.PmtRtr.OrgnlGrpInf != nil {
+		omID := strings.TrimSpace(doc.PmtRtr.OrgnlGrpInf.OrgnlMsgId)
+		omNm := strings.TrimSpace(doc.PmtRtr.OrgnlGrpInf.OrgnlMsgNmId)
+		if omID == "" {
+			return nil, fmt.Errorf("%w: pacs.004 OrgnlGrpInf missing OrgnlMsgId", ErrInvalidISO20022)
+		}
+		var omCre time.Time
+		if strings.TrimSpace(doc.PmtRtr.OrgnlGrpInf.OrgnlCreDtTm) != "" {
+			omCre, err = parseRFC3339Strict(doc.PmtRtr.OrgnlGrpInf.OrgnlCreDtTm, "pacs.004.OrgnlGrpInf.OrgnlCreDtTm")
+			if err != nil {
+				return nil, err
+			}
+		}
+		rootOrigGrp = &Pacs004OriginalGroupInfo{
+			OriginalMessageID:        omID,
+			OriginalMessageName:      omNm,
+			OriginalCreationDateTime: omCre,
+		}
 	}
 
 	seenRtrID := make(map[string]struct{}, len(rawTxs))
@@ -1649,6 +1799,40 @@ func ParseISO20022Pacs004(xmlData []byte) (*Pacs004PaymentReturn, error) {
 			}
 		}
 
+		var origSttlmDt string
+		if strings.TrimSpace(rtx.OrgnlIntrBkSttlmDt) != "" {
+			origSttlmDt, err = parseISODateStrict(rtx.OrgnlIntrBkSttlmDt, fmt.Sprintf("TxInf[%d].OrgnlIntrBkSttlmDt", i))
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		chrgBr := strings.ToUpper(strings.TrimSpace(rtx.ChrgBr))
+		if chrgBr != "" && !isValidChargeBearer(chrgBr) {
+			return nil, fmt.Errorf("%w: pacs.004 TxInf[%d] invalid ChrgBr %q", ErrInvalidISO20022, i, rtx.ChrgBr)
+		}
+
+		var charges []Pacs004ChargeInfo
+		for cIdx, xch := range rtx.ChrgsInf {
+			chCur := strings.ToUpper(strings.TrimSpace(xch.Amt.Ccy))
+			if _, err := CurrencyScale(chCur); err != nil {
+				return nil, fmt.Errorf("%w: pacs.004 TxInf[%d].ChrgsInf[%d].Ccy: %w", ErrInvalidISO20022, i, cIdx, err)
+			}
+			chMinor, err := parsePositiveISO20022Amount(xch.Amt.Value, chCur, fmt.Sprintf("TxInf[%d].ChrgsInf[%d].Amt", i, cIdx))
+			if err != nil {
+				return nil, err
+			}
+			chAgt, err := fromXMLPacsAgent(xch.Agt, fmt.Sprintf("pacs.004.TxInf[%d].ChrgsInf[%d].Agt", i, cIdx))
+			if err != nil {
+				return nil, err
+			}
+			charges = append(charges, Pacs004ChargeInfo{
+				AmountMinor: chMinor,
+				Currency:    chCur,
+				Agent:       chAgt,
+			})
+		}
+
 		rsnCd := strings.ToUpper(strings.TrimSpace(rtx.RtrRsnInf.Rsn.Cd))
 		if rsnCd == "" {
 			rsnCd = strings.ToUpper(strings.TrimSpace(rtx.RtrRsnInf.Rsn.Prtry))
@@ -1673,21 +1857,33 @@ func ParseISO20022Pacs004(xmlData []byte) (*Pacs004PaymentReturn, error) {
 		sumMinor = nextSum
 
 		var origMsgID, origMsgNm string
+		var origCreDt time.Time
 		if rtx.OrgnlGrpInf != nil {
 			origMsgID = strings.TrimSpace(rtx.OrgnlGrpInf.OrgnlMsgId)
 			origMsgNm = strings.TrimSpace(rtx.OrgnlGrpInf.OrgnlMsgNmId)
+			if strings.TrimSpace(rtx.OrgnlGrpInf.OrgnlCreDtTm) != "" {
+				origCreDt, err = parseRFC3339Strict(rtx.OrgnlGrpInf.OrgnlCreDtTm, fmt.Sprintf("TxInf[%d].OrgnlGrpInf.OrgnlCreDtTm", i))
+				if err != nil {
+					return nil, err
+				}
+			}
 		}
 
 		txs = append(txs, Pacs004ReturnTx{
 			ReturnID:                  rtrID,
 			OriginalMessageID:         origMsgID,
 			OriginalMessageName:       origMsgNm,
+			OriginalCreationDateTime:  origCreDt,
 			OriginalInstructionID:     strings.TrimSpace(rtx.OrgnlInstrId),
 			OriginalEndToEndID:        origE2E,
+			OriginalTxID:              strings.TrimSpace(rtx.OrgnlTxId),
 			OriginalUETR:              uetr,
 			Currency:                  txCur,
 			OriginalInterbankAmtMinor: origMinor,
+			OriginalSettlementDate:    origSttlmDt,
 			ReturnedInterbankAmtMinor: rtrMinor,
+			ChargeBearer:              chrgBr,
+			ChargesInfo:               charges,
 			ReturnReasonCode:          rsnCd,
 			AdditionalInfo:            strings.TrimSpace(rtx.RtrRsnInf.AddtlInf),
 			InstructingAgent:          instg,
@@ -1709,6 +1905,7 @@ func ParseISO20022Pacs004(xmlData []byte) (*Pacs004PaymentReturn, error) {
 		InterbankSettlementDate:     sttlmDt,
 		SettlementMethod:            sttlmMtd,
 		ClearingSystem:              net,
+		OriginalGroupInfo:           rootOrigGrp,
 		Transactions:                txs,
 	}, nil
 }

@@ -2,6 +2,19 @@
 
 All notable changes to `github.com/ericsonweah/rawgo/primitives/auth` are documented in this file.
 
+## `v0.11.0` — RFC 9635 Grant Negotiation and Authorization Protocol (`GNAP`) & NIST FIPS 203 Post-Quantum Hybrid Key Encapsulation (`X25519MLKEM768`)
+
+### Added
+- **RFC 9635 Grant Negotiation and Authorization Protocol (`gnap_and_pqhybrid.go`, `errors.go`)**:
+  - `GNAPServer` + `http.Handler` routes (`POST /gnap/tx`, `POST /gnap/continue/{id}`, `POST /gnap/token/rotate`, `POST /gnap/token/revoke`, `POST /gnap/introspect`), `AccessRight` (`type`, `actions`, `locations`, `datatypes`, `identifier`, `privileges`), `ErrInvalidGNAPRequest`, `ErrGNAPKeyProofInvalid`, `ErrGNAPContinuationConsumed`, `ErrGNAPInteractHashMismatch`, and `ErrGNAPTransactionDenied`.
+  - Asymmetric client instance key proofing supporting RFC 9421 `httpsig` (`SignGNAPRequestHTTPSig`, `ecdsa-p256-sha256` & `ed25519`) and RFC 9635 §7.3.3 `Detached-JWS` (`CreateGNAPDetachedJWS` over `ES256` P-256 and `EdDSA` Ed25519 with `htm`, `uri`, `created`, `nonce` replay cache, `ath`, and body SHA-256 digest).
+  - Interactive `interact` start (`redirect` + `user_code`) and finish (`ApproveInteraction`, `ApproveByUserCode`, `DenyInteraction`, `ComputeGNAPInteractHash`, `VerifyGNAPInteractHash` per RFC 9635 §4.2.3), single-use rotated `continue` access tokens (presenting a consumed continuation token immediately revokes the grant transaction and all issued access tokens!), key-bound GNAP access token rotation & revocation, and `GNAPResourceMiddleware` / `VerifyGNAPBoundResourceRequest`.
+- **NIST FIPS 203 Post-Quantum Hybrid Key Encapsulation (`X25519MLKEM768`) Envelopes & Confidential Tokens (`gnap_and_pqhybrid.go`, `errors.go`)**:
+  - `GenerateX25519MLKEM768KeyPair`, `ParseX25519MLKEM768PublicKey`, `ParseX25519MLKEM768PrivateKey` (with redacted `String()` / `GoString()`), `SealHybridPQEnvelope`, and `OpenHybridPQEnvelope` over Go 1.27 stdlib `crypto/mlkem` (`ML-KEM-768`), `crypto/ecdh` (`X25519`), `crypto/hkdf` (`SHA-256` over `ss_mlkem || ss_x25519 || ek_x25519 || pk_x25519 || sha256(ek_mlkem)` domain-separated `"RawGo-X25519MLKEM768-AES256GCM-v1"`), and `AES-256-GCM`, rejecting bit-flips in ML-KEM-768 ciphertexts, X25519 ephemeral shares, AAD, nonces, ciphertexts, or GCM tags (`ErrInvalidPQHybridKey`, `ErrInvalidPQHybridEnvelope`).
+  - `IssuePQHybridConfidentialToken` and `VerifyPQHybridConfidentialToken` wrapping `ES256`/`EdDSA`-signed JWT/GNAP claims inside compact `pqh1...` quantum-resistant confidential envelopes.
+- **Companion Browser/Node Vanilla ESM (`@rawgo/frontend@1.10.0`, `frontend/auth/gnap_pqhybrid.js`)**:
+  - Zero-dependency WebCrypto ES256 key-bound GNAP client (`generateGNAPClientKeyPair`, `createGNAPDetachedJWS`, `requestGNAPGrant`, `computeGNAPInteractHash`, `verifyGNAPInteractCallback`, `continueGNAPGrant`, `rotateGNAPToken`, `revokeGNAPToken`, `fetchWithGNAPBoundToken`) and classical/hybrid envelope client helpers (`deriveHybridEnvelopeKey`, `generateClientEnvelopeKeyPair`, `sealClientHybridEnvelope`, `openClientHybridEnvelope`).
+
 ## `v0.10.0` — OpenID4VCI 1.0 Verifiable Credential Issuance, RFC 8693 OAuth 2.0 Token Exchange, and OpenID Shared Signals / CAEP 1.0 Continuous Access Evaluation
 
 ### Added

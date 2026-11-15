@@ -414,6 +414,7 @@ func (p *parser) parseCreateTable(startPos int, temp bool) (*CreateTableStmt, er
 			stmt.WithoutRowID = true
 			endPos = p.prev().end
 		} else if p.matchKeyword("STRICT") {
+			stmt.Strict = true
 			endPos = p.prev().end
 		} else {
 			break
@@ -1429,7 +1430,7 @@ func (p *parser) parseCreateIndex(startPos int, unique bool) (*CreateIndexStmt, 
 		stmt.Where = w
 	}
 	endPos := p.prev().end
-	if stmt.Schema != "" {
+	if indexStmtNeedsCanonicalSQL(stmt) {
 		stmt.RawSQL = formatCreateIndexSQL(stmt)
 	} else {
 		stmt.RawSQL = normalizeSchemaSQL(p.input[startPos:endPos], stmt.IfNotExists)
@@ -2851,6 +2852,9 @@ func (p *parser) parsePrimary() (Expr, error) {
 				}
 			}
 			if _, err := p.expectKind(tokRParen, ")"); err != nil {
+				return nil, err
+			}
+			if err := p.parseOptionalWithinGroupClause(fc); err != nil {
 				return nil, err
 			}
 			if p.matchKeyword("FILTER") {

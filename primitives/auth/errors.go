@@ -412,6 +412,31 @@ var (
 		msg:   "auth: caep_session_revoked: session, credential, or device compliance invalidated by CAEP security event",
 		cause: ErrInvalidToken,
 	}
+
+	// ErrInvalidGNAPRequest indicates an RFC 9635 GNAP grant, continuation, rotation, or introspection request is malformed or invalid.
+	ErrInvalidGNAPRequest = errors.New("auth: invalid RFC 9635 GNAP request")
+
+	// ErrGNAPKeyProofInvalid indicates a GNAP client instance key proof (httpsig or detached JWS) is missing, invalid, expired, replayed, or key-mismatched.
+	ErrGNAPKeyProofInvalid = errors.New("auth: invalid, replayed, or unbound RFC 9635 GNAP client key proof")
+
+	// ErrGNAPContinuationConsumed indicates a single-use GNAP continuation access token was replayed after consumption, revoking the grant.
+	// Unwraps to ErrInvalidToken.
+	ErrGNAPContinuationConsumed error = &wrappedSentinelError{
+		msg:   "auth: GNAP single-use continuation access token already consumed; grant transaction revoked",
+		cause: ErrInvalidToken,
+	}
+
+	// ErrGNAPInteractHashMismatch indicates an RFC 9635 §4.2 interaction finish hash or interact_ref failed verification.
+	ErrGNAPInteractHashMismatch = errors.New("auth: RFC 9635 §4.2 GNAP interaction hash or interact_ref mismatch")
+
+	// ErrGNAPTransactionDenied indicates a GNAP grant transaction was denied, expired, or revoked.
+	ErrGNAPTransactionDenied = errors.New("auth: GNAP grant transaction denied, expired, or revoked")
+
+	// ErrInvalidPQHybridKey indicates an X25519MLKEM768 hybrid post-quantum public or private key is nil, truncated, or malformed.
+	ErrInvalidPQHybridKey = errors.New("auth: invalid X25519MLKEM768 hybrid post-quantum key")
+
+	// ErrInvalidPQHybridEnvelope indicates an X25519MLKEM768 hybrid post-quantum envelope or confidential token failed decapsulation or AES-256-GCM authentication.
+	ErrInvalidPQHybridEnvelope = errors.New("auth: invalid, tampered, or undecryptable X25519MLKEM768 hybrid post-quantum envelope")
 )
 
 type wrappedSentinelError struct {

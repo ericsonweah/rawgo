@@ -31,11 +31,13 @@ type tableBinding struct {
 }
 
 type rowSlice struct {
-	rowid     int64
-	hasRowID  bool
-	isNullRow bool
-	values    []Value
-	fts       *ftsRowMeta
+	rowid        int64
+	hasRowID     bool
+	isNullRow    bool
+	values       []Value
+	fts          *ftsRowMeta
+	coveredTS    *tableSchema
+	coveredExprs map[string]Value
 }
 
 type evalRow struct {
@@ -66,7 +68,8 @@ type evalContext struct {
 func isAggregateFuncName(up string) bool {
 	switch up {
 	case "COUNT", "SUM", "TOTAL", "AVG", "MIN", "MAX", "GROUP_CONCAT",
-		"JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT":
+		"JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT",
+		"PERCENTILE_CONT", "PERCENTILE_DISC", "MEDIAN", "MODE":
 		return true
 	default:
 		return false
@@ -84,6 +87,11 @@ func exprContainsAggregate(e Expr) bool {
 		}
 		for _, a := range n.Args {
 			if exprContainsAggregate(a) {
+				return true
+			}
+		}
+		for _, wg := range n.WithinGroup {
+			if exprContainsAggregate(wg.Expr) {
 				return true
 			}
 		}
@@ -191,6 +199,9 @@ func collectWindowExprs(e Expr, out *[]*WindowExpr) {
 	case *FuncCallExpr:
 		for _, a := range n.Args {
 			collectWindowExprs(a, out)
+		}
+		for _, wg := range n.WithinGroup {
+			collectWindowExprs(wg.Expr, out)
 		}
 		collectWindowExprs(n.Filter, out)
 	case *CaseExpr:
@@ -393,6 +404,9 @@ func evalExpr(ec *evalContext, e Expr) (Value, error) {
 	}
 	if ec.grouping != nil && !ec.grouping.inAggArg && ec.grouping.isMaskedSuperAggregateExpr(e, ec.aliases != nil) {
 		return NullValue(), nil
+	}
+	if covV, ok := lookupCoveredExprValue(ec, e); ok {
+		return covV, nil
 	}
 
 	switch n := e.(type) {
@@ -1401,6 +1415,9 @@ func evalAggregateFunc(ec *evalContext, fc *FuncCallExpr) (Value, error) {
 	}
 	if fc.Name == "JSON_GROUP_OBJECT" {
 		return evalJSONGroupObject(&subEC, fc, rows)
+	}
+	if isOrderedSetQuantileFuncName(fc.Name) {
+		return evalOrderedSetQuantileAggregate(&subEC, fc, rows)
 	}
 	if len(fc.Args) < 1 {
 		return Value{}, fmt.Errorf("%w: aggregate %s requires an argument", ErrSyntax, fc.Name)

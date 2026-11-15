@@ -104,10 +104,11 @@ type HardState struct {
 
 // SnapshotMetadata describes a compacted point-in-time state machine snapshot.
 type SnapshotMetadata struct {
-	LastIncludedIndex uint64   `json:"last_included_index"`
-	LastIncludedTerm  uint64   `json:"last_included_term"`
-	Peers             []string `json:"peers"`
-	CreatedAtUnixNano int64    `json:"created_at_unix_nano"`
+	LastIncludedIndex uint64         `json:"last_included_index"`
+	LastIncludedTerm  uint64         `json:"last_included_term"`
+	Peers             []string       `json:"peers"`
+	ClusterConfig     *ClusterConfig `json:"cluster_config,omitempty"`
+	CreatedAtUnixNano int64          `json:"created_at_unix_nano"`
 }
 
 // Snapshot holds a compacted state machine image and its Raft log boundary metadata.
@@ -159,12 +160,13 @@ type AppendEntriesResponse struct {
 
 // InstallSnapshotRequest transfers a compacted state machine snapshot to a lagging follower.
 type InstallSnapshotRequest struct {
-	Term              uint64   `json:"term"`
-	LeaderID          string   `json:"leader_id"`
-	LastIncludedIndex uint64   `json:"last_included_index"`
-	LastIncludedTerm  uint64   `json:"last_included_term"`
-	Peers             []string `json:"peers,omitempty"`
-	Data              []byte   `json:"data"`
+	Term              uint64         `json:"term"`
+	LeaderID          string         `json:"leader_id"`
+	LastIncludedIndex uint64         `json:"last_included_index"`
+	LastIncludedTerm  uint64         `json:"last_included_term"`
+	Peers             []string       `json:"peers,omitempty"`
+	ClusterConfig     *ClusterConfig `json:"cluster_config,omitempty"`
+	Data              []byte         `json:"data"`
 }
 
 // InstallSnapshotResponse acknowledges snapshot installation on a follower.
@@ -283,6 +285,10 @@ func (sm *ReplicatedStateMachine) Apply(entry LogEntry) ApplyResult {
 	}
 	if entry.Type == EntryNoop || len(entry.Command) == 0 {
 		res.Op = "noop"
+		return res
+	}
+	if entry.Type == EntryConfigChange {
+		res.Op = "config_change"
 		return res
 	}
 
@@ -600,25 +606,29 @@ type Transport interface {
 
 // Config configures a Raft Node.
 type Config struct {
-	NodeID                 string
-	Peers                  []string
-	DataDir                string
-	Storage                Storage
-	WALOptions             WALOptions
-	ElectionTick           int
-	HeartbeatTick          int
-	PreVote                bool
-	LeaseReadEnabled       bool
-	LeaseDuration          time.Duration
-	RPCTimeout             time.Duration
-	MaxInFlightProposals   int
-	MaxApplyHistory        int
-	SnapshotThreshold      int
-	TrailingLogsOnSnapshot int
-	StateMachine           StateMachine
-	Transport              Transport
-	OnStateChange          func(nodeID string, role Role, term uint64, leaderID string)
-	OnCommit               func(nodeID string, entry LogEntry, result ApplyResult)
+	NodeID                  string
+	Peers                   []string
+	Learners                []string
+	PeerAddresses           map[string]string
+	NonVoter                bool
+	DataDir                 string
+	Storage                 Storage
+	WALOptions              WALOptions
+	ElectionTick            int
+	HeartbeatTick           int
+	PreVote                 bool
+	LeaseReadEnabled        bool
+	LeaseDuration           time.Duration
+	ReadIndexCoalesceWindow time.Duration
+	RPCTimeout              time.Duration
+	MaxInFlightProposals    int
+	MaxApplyHistory         int
+	SnapshotThreshold       int
+	TrailingLogsOnSnapshot  int
+	StateMachine            StateMachine
+	Transport               Transport
+	OnStateChange           func(nodeID string, role Role, term uint64, leaderID string)
+	OnCommit                func(nodeID string, entry LogEntry, result ApplyResult)
 }
 
 func (c Config) withDefaults() Config {
@@ -633,6 +643,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.LeaseDuration <= 0 {
 		c.LeaseDuration = 2 * time.Second
+	}
+	if c.ReadIndexCoalesceWindow == 0 {
+		c.ReadIndexCoalesceWindow = 150 * time.Microsecond
 	}
 	if c.RPCTimeout <= 0 {
 		c.RPCTimeout = 500 * time.Millisecond
@@ -654,62 +667,72 @@ func (c Config) withDefaults() Config {
 
 // NodeStatus summarizes the live state of a Raft Node.
 type NodeStatus struct {
-	NodeID            string   `json:"node_id"`
-	Role              Role     `json:"role"`
-	Term              uint64   `json:"term"`
-	LeaderID          string   `json:"leader_id"`
-	VotedFor          string   `json:"voted_for"`
-	CommitIndex       uint64   `json:"commit_index"`
-	LastApplied       uint64   `json:"last_applied"`
-	LastLogIndex      uint64   `json:"last_log_index"`
-	LastLogTerm       uint64   `json:"last_log_term"`
-	SnapshotIndex     uint64   `json:"snapshot_index"`
-	SnapshotTerm      uint64   `json:"snapshot_term"`
-	LogLength         int      `json:"log_length"`
-	Peers             []string `json:"peers"`
-	Durable           bool     `json:"durable"`
-	InFlightProposals int      `json:"in_flight_proposals"`
-	DroppedCallbacks  int64    `json:"dropped_callbacks,omitempty"`
-	StorageError      string   `json:"storage_error,omitempty"`
-	HasValidLease     bool     `json:"has_valid_lease"`
-	LeaseExpiresUnix  int64    `json:"lease_expires_unix_nano,omitempty"`
+	NodeID            string         `json:"node_id"`
+	Role              Role           `json:"role"`
+	Term              uint64         `json:"term"`
+	LeaderID          string         `json:"leader_id"`
+	VotedFor          string         `json:"voted_for"`
+	CommitIndex       uint64         `json:"commit_index"`
+	LastApplied       uint64         `json:"last_applied"`
+	LastLogIndex      uint64         `json:"last_log_index"`
+	LastLogTerm       uint64         `json:"last_log_term"`
+	SnapshotIndex     uint64         `json:"snapshot_index"`
+	SnapshotTerm      uint64         `json:"snapshot_term"`
+	LogLength         int            `json:"log_length"`
+	Peers             []string       `json:"peers"`
+	Learners          []string       `json:"learners,omitempty"`
+	ClusterConfig     *ClusterConfig `json:"cluster_config,omitempty"`
+	Durable           bool           `json:"durable"`
+	InFlightProposals int            `json:"in_flight_proposals"`
+	DroppedCallbacks  int64          `json:"dropped_callbacks,omitempty"`
+	StorageError      string         `json:"storage_error,omitempty"`
+	HasValidLease     bool           `json:"has_valid_lease"`
+	LeaseExpiresUnix  int64          `json:"lease_expires_unix_nano,omitempty"`
+	ReadIndexRounds   uint64         `json:"read_index_rounds,omitempty"`
 }
 
 // Node is a concurrency-safe Raft consensus state machine and log replicator.
 type Node struct {
-	mu                sync.Mutex
-	closed            bool
-	cfg               Config
-	role              Role
-	term              uint64
-	votedFor          string
-	leaderID          string
-	peers             []string
-	log               []LogEntry // entries after snapshot.Metadata.LastIncludedIndex
-	snapshot          Snapshot
-	commitIndex       uint64
-	lastApplied       uint64
-	nextIndex         map[string]uint64
-	matchIndex        map[string]uint64
-	peerLeaseAckUnix  map[string]int64
-	peerSem           map[string]chan struct{}
-	leaseUntilUnix    int64
-	electionElapsed   int
-	heartbeatElapsed  int
-	readIndexSeq      uint64
-	inFlightProposals int
-	sm                StateMachine
-	defaultSM         *ReplicatedStateMachine
-	applyHistory      map[uint64]ApplyResult
-	storage           Storage
-	ownedStorage      bool
-	storageErr        error
-	closeCh           chan struct{}
-	bgWG              sync.WaitGroup
-	cbStarted         bool
-	cbCh              chan func()
-	cbWG              sync.WaitGroup
-	droppedCallbacks  atomic.Int64
+	mu                 sync.Mutex
+	closed             bool
+	cfg                Config
+	role               Role
+	term               uint64
+	votedFor           string
+	leaderID           string
+	peers              []string
+	bootstrapCfg       ClusterConfig
+	clusterCfg         ClusterConfig
+	reconfigInProgress bool
+	pendingReadBatch   *readIndexBatch
+	readHeartbeatMu    sync.Mutex
+	readRoundCount     atomic.Uint64
+	applyNotifyCh      chan struct{}
+	log                []LogEntry // entries after snapshot.Metadata.LastIncludedIndex
+	snapshot           Snapshot
+	commitIndex        uint64
+	lastApplied        uint64
+	nextIndex          map[string]uint64
+	matchIndex         map[string]uint64
+	peerLeaseAckUnix   map[string]int64
+	peerSem            map[string]chan struct{}
+	leaseUntilUnix     int64
+	electionElapsed    int
+	heartbeatElapsed   int
+	readIndexSeq       uint64
+	inFlightProposals  int
+	sm                 StateMachine
+	defaultSM          *ReplicatedStateMachine
+	applyHistory       map[uint64]ApplyResult
+	storage            Storage
+	ownedStorage       bool
+	storageErr         error
+	closeCh            chan struct{}
+	bgWG               sync.WaitGroup
+	cbStarted          bool
+	cbCh               chan func()
+	cbWG               sync.WaitGroup
+	droppedCallbacks   atomic.Int64
 }
 
 // OpenNode constructs a Raft Node and, when Config.Storage or Config.DataDir is provided,
@@ -724,25 +747,39 @@ func OpenNode(cfg Config) (*Node, error) {
 		defaultSM = rsm
 	}
 	peerSet := make(map[string]struct{}, len(cfg.Peers)+1)
-	peerSet[cfg.NodeID] = struct{}{}
+	if !cfg.NonVoter {
+		peerSet[cfg.NodeID] = struct{}{}
+	}
 	for _, p := range cfg.Peers {
 		p = strings.TrimSpace(p)
 		if p != "" {
 			peerSet[p] = struct{}{}
 		}
 	}
+	if cfg.NonVoter {
+		delete(peerSet, cfg.NodeID)
+	}
 	peers := make([]string, 0, len(peerSet))
-	peerSem := make(map[string]chan struct{}, len(peerSet))
+	peerSem := make(map[string]chan struct{}, len(peerSet)+len(cfg.Learners)+1)
 	for p := range peerSet {
 		peers = append(peers, p)
 		peerSem[p] = make(chan struct{}, 1)
 	}
 	sort.Strings(peers)
+	bootstrapCfg := buildBootstrapClusterConfig(cfg, peers)
+	for _, m := range bootstrapCfg.AllMembers() {
+		if _, ok := peerSem[m]; !ok {
+			peerSem[m] = make(chan struct{}, 1)
+		}
+	}
 
 	n := &Node{
 		cfg:              cfg,
 		role:             RoleFollower,
-		peers:            peers,
+		peers:            bootstrapCfg.VotingMembers(),
+		bootstrapCfg:     bootstrapCfg,
+		clusterCfg:       bootstrapCfg.Clone(),
+		applyNotifyCh:    make(chan struct{}),
 		nextIndex:        make(map[string]uint64),
 		matchIndex:       make(map[string]uint64),
 		peerLeaseAckUnix: make(map[string]int64),
@@ -752,6 +789,7 @@ func OpenNode(cfg Config) (*Node, error) {
 		applyHistory:     make(map[uint64]ApplyResult),
 		closeCh:          make(chan struct{}),
 	}
+	n.syncTransportPeersLocked()
 
 	st := cfg.Storage
 	owned := false
@@ -815,6 +853,7 @@ func (n *Node) SetTransport(tr Transport) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.cfg.Transport = tr
+	n.syncTransportPeersLocked()
 }
 
 // Status returns an atomic snapshot of the Node's Raft consensus state.
@@ -840,12 +879,15 @@ func (n *Node) Status() NodeStatus {
 		SnapshotTerm:      n.snapshot.Metadata.LastIncludedTerm,
 		LogLength:         len(n.log),
 		Peers:             append([]string(nil), n.peers...),
+		Learners:          append([]string(nil), n.clusterCfg.Learners...),
+		ClusterConfig:     n.clusterCfg.ClonePtr(),
 		Durable:           n.storage != nil,
 		InFlightProposals: n.inFlightProposals,
 		DroppedCallbacks:  n.droppedCallbacks.Load(),
 		StorageError:      stErr,
 		HasValidLease:     n.hasValidLeaseLocked(now),
 		LeaseExpiresUnix:  n.leaseUntilUnix,
+		ReadIndexRounds:   n.readRoundCount.Load(),
 	}
 }
 
@@ -1010,7 +1052,7 @@ func (n *Node) becomeLeaderLocked() LogEntry {
 	n.transitionLocked(RoleLeader, n.term, n.cfg.NodeID)
 	lastIdx := n.lastLogIndexLocked()
 	nowNano := time.Now().UnixNano()
-	for _, p := range n.peers {
+	for _, p := range n.clusterCfg.AllMembers() {
 		n.nextIndex[p] = lastIdx + 1
 		if p == n.cfg.NodeID {
 			n.matchIndex[p] = lastIdx
@@ -1029,7 +1071,7 @@ func (n *Node) becomeLeaderLocked() LogEntry {
 	n.log = append(n.log, noop)
 	n.matchIndex[n.cfg.NodeID] = noop.Index
 	n.nextIndex[n.cfg.NodeID] = noop.Index + 1
-	if len(n.peers) == 1 {
+	if n.clusterCfg.HasQuorum(func(id string) bool { return id == n.cfg.NodeID }) {
 		n.leaseUntilUnix = nowNano + int64(n.cfg.LeaseDuration)
 		n.advanceCommitIndexLocked()
 	}
@@ -1038,19 +1080,26 @@ func (n *Node) becomeLeaderLocked() LogEntry {
 
 func (n *Node) advanceCommitIndexLocked() {
 	if n.role == RoleLeader {
-		matches := make([]uint64, 0, len(n.peers))
-		for _, p := range n.peers {
-			if p == n.cfg.NodeID {
-				matches = append(matches, n.lastLogIndexLocked())
-			} else {
-				matches = append(matches, n.matchIndex[p])
+		lastIdx := n.lastLogIndexLocked()
+		for idx := lastIdx; idx > n.commitIndex; idx-- {
+			termAt, ok := n.termAtLocked(idx)
+			if !ok {
+				continue
 			}
-		}
-		sort.Slice(matches, func(i, j int) bool { return matches[i] > matches[j] })
-		quorumIdx := matches[n.quorumSizeLocked()-1]
-		if quorumIdx > n.commitIndex {
-			if termAt, ok := n.termAtLocked(quorumIdx); ok && termAt == n.term {
-				n.commitIndex = quorumIdx
+			if termAt < n.term {
+				break
+			}
+			if termAt != n.term {
+				continue
+			}
+			if n.clusterCfg.HasQuorum(func(id string) bool {
+				if id == n.cfg.NodeID {
+					return lastIdx >= idx
+				}
+				return n.matchIndex[id] >= idx
+			}) {
+				n.commitIndex = idx
+				break
 			}
 		}
 	}
@@ -1058,6 +1107,7 @@ func (n *Node) advanceCommitIndexLocked() {
 }
 
 func (n *Node) applyCommittedLocked() {
+	prevApplied := n.lastApplied
 	maxHist := uint64(n.cfg.MaxApplyHistory)
 	for n.lastApplied < n.commitIndex {
 		nextIdx := n.lastApplied + 1
@@ -1084,6 +1134,10 @@ func (n *Node) applyCommittedLocked() {
 				cb(nodeID, entCopy, resCopy)
 			})
 		}
+	}
+	if n.lastApplied != prevApplied && n.applyNotifyCh != nil {
+		close(n.applyNotifyCh)
+		n.applyNotifyCh = make(chan struct{})
 	}
 }
 
@@ -1115,8 +1169,14 @@ func (n *Node) Tick(ctx context.Context) error {
 			n.heartbeatElapsed = 0
 			n.mu.Unlock()
 			_, _ = n.BroadcastAppendEntries(ctx)
+			n.completeCommittedJointConfigIfNeeded(ctx)
 			return nil
 		}
+		n.mu.Unlock()
+		return nil
+	}
+	if !n.clusterCfg.IsVoter(n.cfg.NodeID) {
+		n.electionElapsed = 0
 		n.mu.Unlock()
 		return nil
 	}
@@ -1142,7 +1202,11 @@ func (n *Node) Campaign(ctx context.Context) error {
 		n.mu.Unlock()
 		return err
 	}
-	if len(n.peers) == 1 {
+	if !n.clusterCfg.IsVoter(n.cfg.NodeID) {
+		n.mu.Unlock()
+		return ErrLearnerCannotCampaign
+	}
+	if n.clusterCfg.HasQuorum(func(id string) bool { return id == n.cfg.NodeID }) {
 		n.term++
 		n.votedFor = n.cfg.NodeID
 		noop := n.becomeLeaderLocked()
@@ -1150,7 +1214,13 @@ func (n *Node) Campaign(ctx context.Context) error {
 			n.mu.Unlock()
 			return err
 		}
+		hasRemotes := len(n.clusterCfg.AllMembers()) > 1
+		tr := n.cfg.Transport
 		n.mu.Unlock()
+		if hasRemotes && tr != nil {
+			_, _ = n.BroadcastAppendEntries(ctx)
+		}
+		n.completeCommittedJointConfigIfNeeded(ctx)
 		return nil
 	}
 	preVote := n.cfg.PreVote
@@ -1181,6 +1251,10 @@ func (n *Node) runElectionRound(ctx context.Context, preVote bool) (bool, error)
 		n.mu.Unlock()
 		return false, err
 	}
+	if !n.clusterCfg.IsVoter(n.cfg.NodeID) {
+		n.mu.Unlock()
+		return false, ErrLearnerCannotCampaign
+	}
 	var reqTerm uint64
 	if preVote {
 		reqTerm = n.term + 1
@@ -1202,14 +1276,15 @@ func (n *Node) runElectionRound(ctx context.Context, preVote bool) (bool, error)
 		LastLogTerm:  n.lastLogTermLocked(),
 		PreVote:      preVote,
 	}
-	peers := append([]string(nil), n.peers...)
-	quorum := n.quorumSizeLocked()
+	cfgSnap := n.clusterCfg.Clone()
+	peers := cfgSnap.VotingMembers()
 	tr := n.cfg.Transport
 	rpcTimeout := n.cfg.RPCTimeout
 	n.mu.Unlock()
 
-	votes := 1 // vote for self
-	if votes >= quorum {
+	grantedVoters := make(map[string]bool, len(peers))
+	grantedVoters[req.CandidateID] = true
+	if cfgSnap.HasQuorum(func(id string) bool { return grantedVoters[id] }) {
 		if !preVote {
 			n.mu.Lock()
 			if n.role == RoleCandidate && n.term == reqTerm {
@@ -1220,6 +1295,7 @@ func (n *Node) runElectionRound(ctx context.Context, preVote bool) (bool, error)
 				}
 			}
 			n.mu.Unlock()
+			n.completeCommittedJointConfigIfNeeded(ctx)
 		}
 		return true, nil
 	}
@@ -1228,6 +1304,7 @@ func (n *Node) runElectionRound(ctx context.Context, preVote bool) (bool, error)
 	}
 
 	type voteRes struct {
+		peer string
 		resp RequestVoteResponse
 		err  error
 	}
@@ -1250,7 +1327,7 @@ func (n *Node) runElectionRound(ctx context.Context, preVote bool) (bool, error)
 			pCtx, pCancel := context.WithTimeout(roundCtx, rpcTimeout)
 			defer pCancel()
 			resp, err := tr.SendRequestVote(pCtx, peer, req)
-			resCh <- voteRes{resp: resp, err: err}
+			resCh <- voteRes{peer: peer, resp: resp, err: err}
 		}()
 	}
 
@@ -1270,8 +1347,12 @@ func (n *Node) runElectionRound(ctx context.Context, preVote bool) (bool, error)
 				return false, nil
 			}
 			if vr.resp.VoteGranted && vr.resp.Term == reqTerm {
-				votes++
-				if votes >= quorum {
+				voterID := vr.resp.From
+				if voterID == "" {
+					voterID = vr.peer
+				}
+				grantedVoters[voterID] = true
+				if n.clusterCfg.HasQuorum(func(id string) bool { return grantedVoters[id] }) {
 					if !preVote && n.role == RoleCandidate && n.term == reqTerm {
 						noop := n.becomeLeaderLocked()
 						if err := n.persistLocked(true, []LogEntry{noop}, 0); err != nil {
@@ -1282,6 +1363,7 @@ func (n *Node) runElectionRound(ctx context.Context, preVote bool) (bool, error)
 						cancelRound()
 						// Replicate initial leader noop entry immediately
 						_, _ = n.BroadcastAppendEntries(ctx)
+						n.completeCommittedJointConfigIfNeeded(ctx)
 						return true, nil
 					}
 					n.mu.Unlock()
@@ -1293,7 +1375,10 @@ func (n *Node) runElectionRound(ctx context.Context, preVote bool) (bool, error)
 		}
 	}
 
-	return votes >= quorum, nil
+	n.mu.Lock()
+	won := n.clusterCfg.HasQuorum(func(id string) bool { return grantedVoters[id] })
+	n.mu.Unlock()
+	return won, nil
 }
 
 // HandleRequestVote processes an incoming RequestVote or PreVote RPC.
@@ -1307,6 +1392,9 @@ func (n *Node) HandleRequestVote(req RequestVoteRequest) RequestVoteResponse {
 		From:    n.cfg.NodeID,
 	}
 	if n.closed || n.storageErr != nil {
+		return resp
+	}
+	if n.clusterCfg.Index > 0 && n.clusterCfg.IsLearner(n.cfg.NodeID) {
 		return resp
 	}
 	if req.Term < n.term {
@@ -1454,6 +1542,10 @@ func (n *Node) HandleAppendEntries(req AppendEntriesRequest) AppendEntriesRespon
 		}
 	}
 
+	if len(appended) > 0 || truncateFrom > 0 {
+		n.recomputeClusterConfigLocked()
+	}
+
 	newCommit := n.commitIndex
 	if req.LeaderCommit > newCommit {
 		lastNew := n.lastLogIndexLocked()
@@ -1531,15 +1623,10 @@ func (n *Node) HandleInstallSnapshot(req InstallSnapshotRequest) InstallSnapshot
 			LastIncludedIndex: req.LastIncludedIndex,
 			LastIncludedTerm:  req.LastIncludedTerm,
 			Peers:             append([]string(nil), req.Peers...),
+			ClusterConfig:     req.ClusterConfig.ClonePtr(),
 			CreatedAtUnixNano: time.Now().UnixNano(),
 		},
 		Data: append([]byte(nil), req.Data...),
-	}
-	if len(req.Peers) > 0 {
-		n.peers = append([]string(nil), req.Peers...)
-		for _, p := range n.peers {
-			n.ensurePeerSemLocked(p)
-		}
 	}
 	if n.commitIndex < req.LastIncludedIndex {
 		n.commitIndex = req.LastIncludedIndex
@@ -1555,7 +1642,12 @@ func (n *Node) HandleInstallSnapshot(req InstallSnapshotRequest) InstallSnapshot
 	}
 	n.log = retained
 	n.snapshot = newSnap
+	n.recomputeClusterConfigLocked()
 	n.pruneApplyHistoryLocked(req.LastIncludedIndex)
+	if n.applyNotifyCh != nil {
+		close(n.applyNotifyCh)
+		n.applyNotifyCh = make(chan struct{})
+	}
 
 	resp.Success = true
 	resp.MatchIndex = n.lastLogIndexLocked()
@@ -1569,29 +1661,38 @@ func (n *Node) BroadcastAppendEntries(ctx context.Context) (bool, error) {
 }
 
 func (n *Node) replicateToSinglePeer(ctx context.Context, tr Transport, selfID, peer string, readSeq uint64, leaseDur time.Duration, sentAt int64) (acked bool, higherTerm uint64) {
-	n.mu.Lock()
-	if n.closed || n.role != RoleLeader {
-		n.mu.Unlock()
-		return false, 0
-	}
-	nextIdx := n.nextIndex[peer]
-	if nextIdx == 0 {
-		nextIdx = n.lastLogIndexLocked() + 1
-	}
-	snapIdx := n.snapshot.Metadata.LastIncludedIndex
-	if nextIdx <= snapIdx {
+	sendSnapshotIfNeeded := func() (done bool, ht uint64) {
+		n.mu.Lock()
+		if n.closed || n.role != RoleLeader {
+			n.mu.Unlock()
+			return true, 0
+		}
+		nextIdx := n.nextIndex[peer]
+		if nextIdx == 0 {
+			nextIdx = n.lastLogIndexLocked() + 1
+		}
+		snapIdx := n.snapshot.Metadata.LastIncludedIndex
+		if nextIdx > snapIdx {
+			n.mu.Unlock()
+			return false, 0
+		}
 		snapReq := InstallSnapshotRequest{
 			Term:              n.term,
 			LeaderID:          selfID,
 			LastIncludedIndex: n.snapshot.Metadata.LastIncludedIndex,
 			LastIncludedTerm:  n.snapshot.Metadata.LastIncludedTerm,
-			Peers:             append([]string(nil), n.peers...),
+			Peers:             append([]string(nil), n.snapshot.Metadata.Peers...),
+			ClusterConfig:     n.snapshot.Metadata.ClusterConfig.ClonePtr(),
 			Data:              append([]byte(nil), n.snapshot.Data...),
 		}
+		if len(snapReq.Peers) == 0 {
+			snapReq.Peers = append([]string(nil), n.peers...)
+		}
 		n.mu.Unlock()
+
 		snapResp, err := tr.SendInstallSnapshot(ctx, peer, snapReq)
 		if err != nil {
-			return false, 0
+			return true, 0
 		}
 		n.mu.Lock()
 		if snapResp.Term > n.term {
@@ -1599,7 +1700,7 @@ func (n *Node) replicateToSinglePeer(ctx context.Context, tr Transport, selfID, 
 			n.transitionLocked(RoleFollower, ht, "")
 			_ = n.persistLocked(true, nil, 0)
 			n.mu.Unlock()
-			return false, ht
+			return true, ht
 		}
 		if snapResp.Success {
 			if snapResp.MatchIndex > n.matchIndex[peer] {
@@ -1610,8 +1711,11 @@ func (n *Node) replicateToSinglePeer(ctx context.Context, tr Transport, selfID, 
 			acked = true
 		}
 		n.mu.Unlock()
-	} else {
-		n.mu.Unlock()
+		return false, 0
+	}
+
+	if done, ht := sendSnapshotIfNeeded(); done || ht > 0 {
+		return acked, ht
 	}
 
 	for attempt := 0; attempt < 3; attempt++ {
@@ -1620,9 +1724,25 @@ func (n *Node) replicateToSinglePeer(ctx context.Context, tr Transport, selfID, 
 			n.mu.Unlock()
 			return acked, 0
 		}
-		nextIdx = n.nextIndex[peer]
-		if nextIdx <= n.snapshot.Metadata.LastIncludedIndex {
-			nextIdx = n.snapshot.Metadata.LastIncludedIndex + 1
+		nextIdx := n.nextIndex[peer]
+		if nextIdx == 0 {
+			nextIdx = n.lastLogIndexLocked() + 1
+		}
+		needSnap := nextIdx <= n.snapshot.Metadata.LastIncludedIndex
+		if needSnap {
+			n.mu.Unlock()
+			if done, ht := sendSnapshotIfNeeded(); done || ht > 0 {
+				return acked, ht
+			}
+			n.mu.Lock()
+			if n.closed || n.role != RoleLeader {
+				n.mu.Unlock()
+				return acked, 0
+			}
+			nextIdx = n.nextIndex[peer]
+			if nextIdx <= n.snapshot.Metadata.LastIncludedIndex {
+				nextIdx = n.snapshot.Metadata.LastIncludedIndex + 1
+			}
 		}
 		prevIdx := nextIdx - 1
 		prevTerm, _ := n.termAtLocked(prevIdx)
@@ -1675,6 +1795,7 @@ func (n *Node) replicateToSinglePeer(ctx context.Context, tr Transport, selfID, 
 func (n *Node) newNodeBoundContext(timeout time.Duration) (context.Context, context.CancelFunc) {
 	pCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	stopWatch := make(chan struct{})
+	var once sync.Once
 	go func() {
 		select {
 		case <-n.closeCh:
@@ -1684,7 +1805,7 @@ func (n *Node) newNodeBoundContext(timeout time.Duration) (context.Context, cont
 		}
 	}()
 	return pCtx, func() {
-		close(stopWatch)
+		once.Do(func() { close(stopWatch) })
 		cancel()
 	}
 }
@@ -1707,8 +1828,8 @@ func (n *Node) broadcastRound(ctx context.Context, readSeq uint64, waitAll bool)
 		n.mu.Unlock()
 		return false, ErrNotLeader
 	}
-	peers := append([]string(nil), n.peers...)
-	quorum := n.quorumSizeLocked()
+	cfgSnap := n.clusterCfg.Clone()
+	allMembers := cfgSnap.AllMembers()
 	selfID := n.cfg.NodeID
 	tr := n.cfg.Transport
 	leaseDur := n.cfg.LeaseDuration
@@ -1716,7 +1837,7 @@ func (n *Node) broadcastRound(ctx context.Context, readSeq uint64, waitAll bool)
 	sentAt := time.Now().UnixNano()
 	n.peerLeaseAckUnix[selfID] = sentAt
 
-	if len(peers) == 1 {
+	if len(allMembers) == 1 && allMembers[0] == selfID && cfgSnap.HasQuorum(func(id string) bool { return id == selfID }) {
 		prevCommit := n.commitIndex
 		n.leaseUntilUnix = sentAt + int64(leaseDur)
 		n.advanceCommitIndexLocked()
@@ -1738,9 +1859,9 @@ func (n *Node) broadcastRound(ctx context.Context, readSeq uint64, waitAll bool)
 		sem   chan struct{}
 		fresh bool
 	}
-	dispatches := make([]peerDispatch, 0, len(peers)-1)
+	dispatches := make([]peerDispatch, 0, len(allMembers))
 	freshCount := 0
-	for _, peer := range peers {
+	for _, peer := range allMembers {
 		if peer == selfID {
 			continue
 		}
@@ -1763,6 +1884,9 @@ func (n *Node) broadcastRound(ctx context.Context, readSeq uint64, waitAll bool)
 				<-d.sem
 			}
 			n.bgWG.Done()
+		}
+		if cfgSnap.HasQuorum(func(id string) bool { return id == selfID }) {
+			return true, nil
 		}
 		return false, ErrQuorumUnreachable
 	}
@@ -1805,7 +1929,11 @@ func (n *Node) broadcastRound(ctx context.Context, readSeq uint64, waitAll bool)
 		}()
 	}
 
-	acks := 1 // self
+	ackedSet := make(map[string]bool, len(allMembers)+1)
+	ackedSet[selfID] = true
+	hasQuorum := func() bool {
+		return cfgSnap.HasQuorum(func(id string) bool { return ackedSet[id] })
+	}
 	ackedPeers := make([]string, 0, len(dispatches))
 	received := 0
 	freshDone := 0
@@ -1818,16 +1946,17 @@ func (n *Node) broadcastRound(ctx context.Context, readSeq uint64, waitAll bool)
 	}()
 
 	for received < len(dispatches) {
-		if !waitAll && acks >= quorum && freshDone >= freshCount {
+		quorumMet := hasQuorum()
+		if !waitAll && quorumMet && freshDone >= freshCount {
 			break
 		}
-		if !waitAll && acks >= quorum && coalesceTimer == nil {
+		if !waitAll && quorumMet && coalesceTimer == nil {
 			coalesceTimer = time.NewTimer(150 * time.Microsecond)
 			coalesceCh = coalesceTimer.C
 		}
 		select {
 		case <-ctx.Done():
-			if acks >= quorum {
+			if hasQuorum() {
 				goto commitPhase
 			}
 			return false, ctx.Err()
@@ -1844,7 +1973,7 @@ func (n *Node) broadcastRound(ctx context.Context, readSeq uint64, waitAll bool)
 				return false, ErrNotLeader
 			}
 			if r.acked {
-				acks++
+				ackedSet[r.peer] = true
 				ackedPeers = append(ackedPeers, r.peer)
 			}
 		}
@@ -1860,7 +1989,7 @@ commitPhase:
 				return false, ErrNotLeader
 			}
 			if r.acked {
-				acks++
+				ackedSet[r.peer] = true
 				ackedPeers = append(ackedPeers, r.peer)
 			}
 		default:
@@ -1880,13 +2009,17 @@ finalizePhase:
 		n.mu.Unlock()
 		return false, ErrNotLeader
 	}
-	if acks < quorum {
+	if !n.clusterCfg.HasQuorum(func(id string) bool { return ackedSet[id] }) {
 		n.mu.Unlock()
 		return false, ErrQuorumUnreachable
 	}
 
 	prevCommit := n.commitIndex
-	n.leaseUntilUnix = sentAt + int64(leaseDur)
+	if n.clusterCfg.IsVoter(selfID) {
+		n.leaseUntilUnix = sentAt + int64(leaseDur)
+	} else {
+		n.leaseUntilUnix = 0
+	}
 	n.advanceCommitIndexLocked()
 	commitChanged := n.commitIndex != prevCommit
 	if commitChanged {
@@ -2110,48 +2243,11 @@ func (n *Node) ReleaseLock(ctx context.Context, resource, owner string, fencingT
 }
 
 // ReadIndex implements Raft Section 6.4 linearizable read-only queries:
-// If a valid leader lease is active (and LeaseReadEnabled is true), it returns commitIndex immediately
-// without a network round-trip; otherwise it confirms leadership with a quorum heartbeat round.
+// It ensures the leader has committed an entry in its current term, confirms leadership via a
+// coalesced quorum heartbeat round (or active lease when LeaseReadEnabled is explicitly set),
+// waits until lastApplied >= readIndex, and returns readIndex with 0 WAL disk writes.
 func (n *Node) ReadIndex(ctx context.Context) (uint64, error) {
-	n.mu.Lock()
-	if n.closed {
-		n.mu.Unlock()
-		return 0, ErrNodeClosed
-	}
-	if n.storageErr != nil {
-		err := n.storageErr
-		n.mu.Unlock()
-		return 0, err
-	}
-	if n.role != RoleLeader {
-		n.mu.Unlock()
-		return 0, ErrNotLeader
-	}
-	if n.hasValidLeaseLocked(time.Now()) {
-		n.applyCommittedLocked()
-		readIdx := n.commitIndex
-		n.mu.Unlock()
-		return readIdx, nil
-	}
-	n.readIndexSeq++
-	seq := n.readIndexSeq
-	n.mu.Unlock()
-
-	ok, err := n.broadcastRound(ctx, seq, false)
-	if err != nil {
-		return 0, err
-	}
-	if !ok {
-		return 0, ErrQuorumUnreachable
-	}
-
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.role != RoleLeader {
-		return 0, ErrNotLeader
-	}
-	n.applyCommittedLocked()
-	return n.commitIndex, nil
+	return n.readIndexImpl(ctx, false)
 }
 
 // LinearizableGet performs a linearizable read via ReadIndex (or leader lease) and returns the value and readIndex.
@@ -2197,6 +2293,7 @@ func (n *Node) takeSnapshotLocked(trailingLogs int) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	cfgAtSnap := n.clusterConfigAtOrBeforeLocked(targetIdx)
 	var remaining []LogEntry
 	for _, entry := range n.log {
 		if entry.Index > targetIdx {
@@ -2207,7 +2304,8 @@ func (n *Node) takeSnapshotLocked(trailingLogs int) (Snapshot, error) {
 		Metadata: SnapshotMetadata{
 			LastIncludedIndex: targetIdx,
 			LastIncludedTerm:  targetTerm,
-			Peers:             append([]string(nil), n.peers...),
+			Peers:             cfgAtSnap.VotingMembers(),
+			ClusterConfig:     cfgAtSnap.ClonePtr(),
 			CreatedAtUnixNano: time.Now().UnixNano(),
 		},
 		Data: data,
@@ -2220,6 +2318,7 @@ func (n *Node) takeSnapshotLocked(trailingLogs int) (Snapshot, error) {
 	}
 	n.log = remaining
 	n.snapshot = newSnap
+	n.recomputeClusterConfigLocked()
 	n.pruneApplyHistoryLocked(targetIdx)
 	return n.snapshot, nil
 }
@@ -2233,6 +2332,7 @@ func (n *Node) Snapshot() Snapshot {
 			LastIncludedIndex: n.snapshot.Metadata.LastIncludedIndex,
 			LastIncludedTerm:  n.snapshot.Metadata.LastIncludedTerm,
 			Peers:             append([]string(nil), n.snapshot.Metadata.Peers...),
+			ClusterConfig:     n.snapshot.Metadata.ClusterConfig.ClonePtr(),
 			CreatedAtUnixNano: n.snapshot.Metadata.CreatedAtUnixNano,
 		},
 		Data: append([]byte(nil), n.snapshot.Data...),
@@ -2265,19 +2365,22 @@ func (n *Node) HardState() HardState {
 func (n *Node) RestoreFromDurableState(hs HardState, snap Snapshot, entries []LogEntry) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if snap.Metadata.LastIncludedIndex > 0 || len(snap.Data) > 0 {
+	if snap.Metadata.LastIncludedIndex > 0 || len(snap.Data) > 0 || snap.Metadata.ClusterConfig != nil {
 		if err := n.sm.Restore(snap.Data); err != nil {
 			return err
 		}
-		n.snapshot = snap
+		n.snapshot = Snapshot{
+			Metadata: SnapshotMetadata{
+				LastIncludedIndex: snap.Metadata.LastIncludedIndex,
+				LastIncludedTerm:  snap.Metadata.LastIncludedTerm,
+				Peers:             append([]string(nil), snap.Metadata.Peers...),
+				ClusterConfig:     snap.Metadata.ClusterConfig.ClonePtr(),
+				CreatedAtUnixNano: snap.Metadata.CreatedAtUnixNano,
+			},
+			Data: append([]byte(nil), snap.Data...),
+		}
 		n.lastApplied = snap.Metadata.LastIncludedIndex
 		n.commitIndex = snap.Metadata.LastIncludedIndex
-		if len(snap.Metadata.Peers) > 0 {
-			n.peers = append([]string(nil), snap.Metadata.Peers...)
-			for _, p := range n.peers {
-				n.ensurePeerSemLocked(p)
-			}
-		}
 	}
 	n.term = hs.Term
 	n.votedFor = hs.VotedFor
@@ -2290,6 +2393,7 @@ func (n *Node) RestoreFromDurableState(hs HardState, snap Snapshot, entries []Lo
 			n.log = append(n.log, cloneLogEntry(e))
 		}
 	}
+	n.recomputeClusterConfigLocked()
 	n.applyCommittedLocked()
 	return nil
 }

@@ -2,7 +2,7 @@
 
 **Complete, Independent, Zero-Dependency Multiprotocol Server & Client System for Go**
 
-`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.10.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
+`rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`, `v0.11.0`) enables a single Go application to serve **HTTP**, **WebSocket**, **Custom TCP**, and **UDP** concurrently on the **exact same configured local IP address and numeric port** (`host:port`).
 
 - **100% Zero Third-Party or Sibling Dependencies**: `go.mod` contains zero `require` or `replace` directives. Built exclusively on Go's standard library (`net`, `net/http`, `crypto/tls`, `crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`, `compress/flate`) and RawGo-owned code.
 - **Coordinated Single-Address Architecture**: Binds one TCP listener (`net.Listener`) and one UDP packet endpoint (`net.PacketConn`) to the identical local IP and port (including coordinated `:0` ephemeral port discovery and atomic rollback).Accepted TCP connections create per-connection OS sockets as normal.
@@ -290,6 +290,25 @@ srv.EnableTenantFairQueue(unified.TenantFairQueueConfig{
 	TenantWeights:        map[string]int{"enterprise": 4, "standard": 1},
 })
 srv.EnableDeadlineBudget(unified.DefaultDeadlineBudgetPolicy())
+```
+
+### 8. Tail-Tolerant Outbound Hedging & Concurrency-Aware Adaptive Circuit Breaker (`v0.11.0`)
+- **`HedgedExecutor[T]` & `HedgedRoundTripper`** (`hedged_client_circuit_breaker.go`):
+  - **Zero Idle Goroutines**: Spawns zero background goroutines at construction or idle time.
+  - **Idempotency Guard**: Automatically hedges `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`, `TRACE`, and `POST`/`PATCH` carrying `Idempotency-Key` or `X-Idempotency-Key` (with replayable `GetBody != nil` when a body is present); unkeyed non-idempotent `POST` never hedges unless explicitly opted in.
+  - **Lock-Free `HedgeBudgetBucket` & Rolling `P95` Estimator**: Enforces a lock-free token-bucket hedge ratio (default `10%` max hedge ratio) so brownouts never trigger retry storms, supports fixed `HedgeDelay` or rolling `P95` quantile estimation (`RollingLatencyTracker`), stamps secondary attempts with `X-RawGo-Hedge-Attempt: 2`, cancels the losing attempt's `context.Context` immediately on winner selection, drains/closes losing `*http.Response` bodies with zero FD/goroutine leaks, and exposes `HedgedStats` (`PrimaryWins`, `HedgeWins`, `BudgetSuppressed`, `TailP99Ns`).
+- **`AdaptiveCircuitBreaker`, `CircuitBreakerRoundTripper` & `NewResilientOutboundTransport`**:
+  - Concurrency-aware `CLOSED -> OPEN -> HALF_OPEN` state machine with ring-buffer sliding failure ratio + `MinSamples`, bounded/single-flight `HalfOpenMaxProbes` gating, fast-fail `ErrCircuitOpen` (`503 Service Unavailable` via `WrapHTTP` with `X-RawGo-Circuit-State: OPEN`), neutral handling of local hedge cancellations (`context.Canceled`), and seamless composition with `DeadlineBudgetController`.
+
+```go
+transport, breaker := unified.NewResilientOutboundTransport(
+	http.DefaultTransport,
+	unified.DefaultHedgeConfig(),          // 10% max hedge budget + dynamic rolling P95 delay
+	unified.DefaultCircuitBreakerConfig(), // Closed -> Open -> single-flight Half-Open
+	unified.NewDeadlineBudgetController(unified.DefaultDeadlineBudgetPolicy()),
+)
+httpClient := &http.Client{Transport: transport}
+_, _ = httpClient, breaker
 ```
 
 ---

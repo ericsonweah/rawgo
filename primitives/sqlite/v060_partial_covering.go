@@ -159,6 +159,11 @@ func renameTableQualifierInExpr(e Expr, oldTbl, newTbl string) bool {
 				changed = true
 			}
 		}
+		for i := range n.WithinGroup {
+			if renameTableQualifierInExpr(n.WithinGroup[i].Expr, oldTbl, newTbl) {
+				changed = true
+			}
+		}
 		if renameTableQualifierInExpr(n.Filter, oldTbl, newTbl) {
 			changed = true
 		}
@@ -317,6 +322,9 @@ func validateIndexExpr(ts *tableSchema, ex Expr, isWhere bool) error {
 		}
 		if n.Filter != nil {
 			return fmt.Errorf("%w: FILTER prohibited in %s", ErrSyntax, ctxDesc)
+		}
+		if len(n.WithinGroup) > 0 {
+			return fmt.Errorf("%w: WITHIN GROUP prohibited in %s", ErrSyntax, ctxDesc)
 		}
 		for _, a := range n.Args {
 			if err := validateIndexExpr(ts, a, isWhere); err != nil {
@@ -651,7 +659,7 @@ func exprReferencesOnlyTable(ts *tableSchema, alias string, ex Expr) bool {
 			walk(n.Pattern)
 			walk(n.Escape)
 		case *FuncCallExpr:
-			if isAggregateFuncName(n.Name) || n.Filter != nil {
+			if isAggregateFuncName(n.Name) || n.Filter != nil || len(n.WithinGroup) > 0 {
 				valid = false
 				return
 			}
@@ -781,11 +789,16 @@ func normalizeIndexExpr(ts *tableSchema, alias string, ex Expr) string {
 		for i, a := range n.Args {
 			parts[i] = normalizeIndexExpr(ts, alias, a)
 		}
-		return fmt.Sprintf("fn:%s(%t,%t,[%s],%s)",
+		var wgParts []string
+		for _, wg := range n.WithinGroup {
+			wgParts = append(wgParts, fmt.Sprintf("%s:%t", normalizeIndexExpr(ts, alias, wg.Expr), wg.Desc))
+		}
+		return fmt.Sprintf("fn:%s(%t,%t,[%s],[%s],%s)",
 			strings.ToUpper(n.Name),
 			n.Distinct,
 			n.Star,
 			strings.Join(parts, ","),
+			strings.Join(wgParts, ","),
 			normalizeIndexExpr(ts, alias, n.Filter),
 		)
 
@@ -1016,9 +1029,13 @@ func conjunctListImplies(ts *tableSchema, alias string, qConjs []Expr, ic Expr) 
 type tableIndexPredicates struct {
 	hasRowIDEq  bool
 	rowIDVal    int64
+	hasRowIDIn  bool
+	rowIDInVals []int64
 	eqByCol     map[int]Value
+	inByCol     map[int][]Value
 	rangeByCol  map[int]*sqlColRangeBound
 	eqByExpr    map[string]Value
+	inByExpr    map[string][]Value
 	rangeByExpr map[string]*sqlColRangeBound
 	impossible  bool
 }
@@ -1118,7 +1135,7 @@ func (e *Engine) extractTableIndexPredicates(
 			}
 			return true
 		}
-		coerced := ApplyAffinity(rawVal, ts.Columns[ci].Affinity)
+		coerced := applyColumnValueAffinity(ts.Columns[ci], rawVal)
 		switch op {
 		case OpEq:
 			if prev, exists := res.eqByCol[ci]; exists && CompareValues(prev, coerced) != 0 {
@@ -1216,15 +1233,25 @@ func (e *Engine) extractTableIndexPredicates(
 				return res
 			}
 			if ci, isRID, okCol := resolvePlainCol(n.Expr); okCol && !isRID {
-				aff := ts.Columns[ci].Affinity
-				getColBound(ci).addLower(ApplyAffinity(lv, aff), true)
-				getColBound(ci).addUpper(ApplyAffinity(hv, aff), true)
+				col := ts.Columns[ci]
+				getColBound(ci).addLower(applyColumnValueAffinity(col, lv), true)
+				getColBound(ci).addUpper(applyColumnValueAffinity(col, hv), true)
 			} else if exprReferencesOnlyTable(ts, alias, n.Expr) {
 				sig := normalizeIndexExpr(ts, alias, n.Expr)
 				getExprBound(sig).addLower(lv, true)
 				getExprBound(sig).addUpper(hv, true)
 			}
+
+		case *InExpr:
+			if !extractInConjunctPredicate(ts, alias, n, evalConst, resolvePlainCol, recordPlainOp, recordExprOp, &res) {
+				return res
+			}
 		}
+	}
+
+	reconcileEqAndInPredicates(&res)
+	if res.impossible {
+		return res
 	}
 
 	for _, rb := range res.rangeByCol {
@@ -1255,13 +1282,32 @@ func (e *Engine) extractTableIndexPredicates(
 type coveringScanSpec struct {
 	allowCovering bool
 	neededCols    map[int]bool
+	stmt          *SelectStmt
+	schName       string
+	alias         string
+	orderBy       []OrderByItem
+	stopLimit     int
 }
 
 // buildSelectTableCoveringSpec analyzes all clauses of a single-core SELECT statement
 // to determine the exact set of columns of (schName, ts, alias) needed to evaluate the query.
 func buildSelectTableCoveringSpec(stmt *SelectStmt, schName string, ts *tableSchema, alias string) *coveringScanSpec {
-	if stmt == nil || ts == nil || ts.WithoutRowID || ts.RootPage <= 1 {
+	if stmt == nil || ts == nil || ts.RootPage <= 1 {
 		return nil
+	}
+	if ts.WithoutRowID {
+		orderItems, _ := resolveSingleTableOrderByItems(stmt, ts, alias)
+		if len(orderItems) == 0 {
+			return nil
+		}
+		return &coveringScanSpec{
+			allowCovering: false,
+			stmt:          stmt,
+			schName:       schName,
+			alias:         alias,
+			orderBy:       orderItems,
+			stopLimit:     -1,
+		}
 	}
 	needed := make(map[int]bool)
 	allNeeded := false
@@ -1341,6 +1387,9 @@ func buildSelectTableCoveringSpec(stmt *SelectStmt, schName string, ts *tableSch
 		case *FuncCallExpr:
 			for _, a := range n.Args {
 				walkExpr(a)
+			}
+			for _, wg := range n.WithinGroup {
+				walkExpr(wg.Expr)
 			}
 			walkExpr(n.Filter)
 		case *WindowExpr:
@@ -1428,9 +1477,15 @@ func buildSelectTableCoveringSpec(stmt *SelectStmt, schName string, ts *tableSch
 	}
 
 	walkSelect(stmt)
+	orderItems, _ := resolveSingleTableOrderByItems(stmt, ts, alias)
 	return &coveringScanSpec{
 		allowCovering: true,
 		neededCols:    needed,
+		stmt:          stmt,
+		schName:       schName,
+		alias:         alias,
+		orderBy:       orderItems,
+		stopLimit:     -1,
 	}
 }
 

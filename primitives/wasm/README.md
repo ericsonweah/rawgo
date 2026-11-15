@@ -1,12 +1,11 @@
-# `github.com/ericsonweah/rawgo/primitives/wasm`
+# `github.com/ericsonweah/rawgo/primitives/wasm` (`v0.2.0`)
 
-Zero-dependency WebAssembly (Wasm 1.0 MVP + WASI subset) binary bytecode parser, assembler, stack-machine interpreter, and hot-swappable sandboxed plugin runtime for Go.
+Zero-dependency WebAssembly (Wasm 1.0 + Bulk Memory + WASI subset) binary bytecode parser, W3C Appendix A static validator, assembler, stack-machine interpreter, instant snapshot/restore engine, and hot-swappable sandboxed plugin runtime for Go.
 
 ## Capabilities
 
-- **Pure-Go Wasm 1.0 Binary Decoder & Validator**: Parses standard `\x00asm\x01\x00\x00\x00` binary modules (`Type`, `Import`, `Function`, `Memory`, `Global`, `Export`, `Code`, and `Data` sections) with LEB128 encoding/decoding.
-- **Deterministic Fuel & Instruction Metering**: Every executed Wasm instruction consumes fuel from a per-invocation `MaxFuel` budget, returning `ErrFuelExhausted` deterministically when exceeded.
-- **Linear Memory Sandboxing**: Bounds-checked 64 KiB page allocation (`MaxMemoryPages`), `i32`/`i64` loads and stores, and active data segments.
-- **Host Capability Imports & WASI Subset**: Built-in host bindings for `env.log`, `env.kv_get`, `env.kv_set`, `env.http_fetch`, and `wasi_snapshot_preview1.fd_write`, with capability allowlists (`AllowLog`, `AllowKV`, `AllowHTTP`).
-- **Hot-Swappable Plugin Registry (`Runtime`)**: Atomic hot-reloading of Wasm modules for HTTP middleware, webhook payload transformations, CEP user-defined functions (UDFs), and edge functions.
-- **Zero-Dependency Programmatic `ModuleBuilder`**: Assemble spec-compliant `.wasm` binary bytecode directly in Go without external toolchains.
+- **Static W3C WebAssembly 1.0 Bytecode Validator (`ValidateModule`, `ParseAndValidateModule`)**: Full abstract operand-stack and structured control-frame typechecker handling polymorphic unreachable states (`unreachable`, `br`, `br_table`, `return`), local/global bounds, global mutability enforcement (`global.set` on immutable globals rejected), natural memory alignment (`2^align <= memop_width`), direct & indirect call signatures, and exact function return arities before execution.
+- **Tables, Element Segments, Type-Checked `call_indirect`, `select` & Bulk Memory**: Parses and assembles (`ModuleBuilder.WithTable`, `AddElementSegment`) `funcref` tables (`0x04`) and active element segments (`0x09`); executes `call_indirect` (`0x11`) with runtime bounds/null checks (`ErrIndirectCallOOB`) and dynamic `FuncType` structural verification (`ErrIndirectCallTypeMismatch`), `select` (`0x1b`), and overlap-safe fuel-metered `memory.copy` (`0xfc 0x0a`) / `memory.fill` (`0xfc 0x0b`).
+- **Instant Deterministic Sandbox Snapshots (`CaptureSnapshot`, `RestoreSnapshot`)**: Captures linear memory, mutable globals, and `funcref` table state with a canonical SHA-256 digest (`VerifyDigest`) for sub-microsecond, zero-allocation sandbox reset between untrusted tenant invocations.
+- **Deterministic Fuel & Linear Memory Sandboxing**: Every executed instruction and bulk-memory byte consumes fuel from `MaxFuel` (`ErrFuelExhausted`), with bounds-checked 64 KiB pages (`MaxMemoryPages`).
+- **Host Capability Imports & Hot-Swappable `Runtime`**: Built-in capability-gated bindings (`env.log`, `env.kv_get`, `env.kv_set`, `env.http_fetch`, `wasi_snapshot_preview1.fd_write`) and atomic plugin hot-swapping.

@@ -138,6 +138,20 @@ for (const authSymbol of [
   'verifySecurityEventToken',
   'pollCAEPStream',
   'CAEPClientSessionGuard',
+  'generateGNAPClientKeyPair',
+  'computeGNAPAccessTokenHash',
+  'computeGNAPInteractHash',
+  'verifyGNAPInteractCallback',
+  'createGNAPDetachedJWS',
+  'requestGNAPGrant',
+  'continueGNAPGrant',
+  'rotateGNAPToken',
+  'revokeGNAPToken',
+  'fetchWithGNAPBoundToken',
+  'deriveHybridEnvelopeKey',
+  'generateClientEnvelopeKeyPair',
+  'sealClientHybridEnvelope',
+  'openClientHybridEnvelope',
 ]) {
   if (!rootMod.Auth || typeof rootMod.Auth[authSymbol] !== 'function') {
     failures.push(`@rawgo/frontend/auth export missing: ${authSymbol}`);

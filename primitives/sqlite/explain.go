@@ -480,10 +480,14 @@ func (e *Engine) explainTableRefInto(
 
 	hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs := relEng.extractExplainTablePredicates(ctx, ts, ref.Alias, singleWhere, params)
 	concretePreds := relEng.extractConcreteConstantPredicates(ctx, ts, ref.Alias, singleWhere, params)
-	if ts.WithoutRowID {
-		return relEng.explainWithoutRowIDTableWithHint(ctx, b, parentID, ts, ref.Alias, singleWhere, eqCols, rangeCols, eqExprs, rangeExprs, concretePreds, orderBy, canCoverOrder, hint)
-	}
 	covSpec := buildSelectTableCoveringSpec(parentSelect, schName, ts, ref.Alias)
+	if ts.WithoutRowID {
+		effOB := orderBy
+		if covSpec != nil && len(covSpec.orderBy) > 0 {
+			effOB = covSpec.orderBy
+		}
+		return relEng.explainWithoutRowIDTableWithHint(ctx, b, parentID, ts, ref.Alias, singleWhere, eqCols, rangeCols, eqExprs, rangeExprs, concretePreds, effOB, canCoverOrder, hint)
+	}
 	return relEng.explainRowIDTableWithHint(ctx, b, parentID, ts, ref.Alias, singleWhere, hasRowIDEq, eqCols, rangeCols, eqExprs, rangeExprs, concretePreds, orderBy, canCoverOrder, covSpec, hint)
 }
 
@@ -801,6 +805,32 @@ func (e *Engine) explainRowIDTableWithOrder(
 		}
 		covered := canCoverOrder && isOrderByCoveredByIndexSchema(ts, alias, orderBy, bestIdx, bestEqCount)
 		return covered
+	}
+
+	if hasRowIDIn, inIdx, inEqLen := e.chooseExplainRowIDInPlan(ctx, ts, alias, where, params, eqCols, eqExprs, covSpec); hasRowIDIn || inIdx != nil {
+		if hasRowIDIn {
+			b.add(parentID, fmt.Sprintf("SEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", tblLabel))
+			return false
+		}
+		var conds []string
+		for i := 0; i <= inEqLen; i++ {
+			conds = append(conds, formatExplainIndexSlotName(ts, inIdx, i)+"=?")
+		}
+		if isCoveringRowIDIndex(ts, inIdx, covSpec) {
+			b.add(parentID, fmt.Sprintf("SEARCH %s USING COVERING INDEX %s (%s)", tblLabel, inIdx.Name, strings.Join(conds, " AND ")))
+		} else {
+			b.add(parentID, fmt.Sprintf("SEARCH %s USING INDEX %s (%s)", tblLabel, inIdx.Name, strings.Join(conds, " AND ")))
+		}
+		return false
+	}
+
+	if orderIdx, _ := chooseBestOrderByScanIndex(ts, alias, where, covSpec); orderIdx != nil {
+		if isCoveringRowIDIndex(ts, orderIdx, covSpec) {
+			b.add(parentID, fmt.Sprintf("SCAN %s USING COVERING INDEX %s", tblLabel, orderIdx.Name))
+		} else {
+			b.add(parentID, fmt.Sprintf("SCAN %s USING INDEX %s", tblLabel, orderIdx.Name))
+		}
+		return canCoverOrder
 	}
 
 	if scanIdx := chooseBestCoveringScanIndex(ts, alias, where, covSpec); scanIdx != nil {
@@ -1251,6 +1281,11 @@ func (e *Engine) explainExprSubqueries(
 	case *FuncCallExpr:
 		for _, a := range n.Args {
 			if err := e.explainExprSubqueries(ctx, b, parentID, a, params, cteScope); err != nil {
+				return err
+			}
+		}
+		for _, wg := range n.WithinGroup {
+			if err := e.explainExprSubqueries(ctx, b, parentID, wg.Expr, params, cteScope); err != nil {
 				return err
 			}
 		}

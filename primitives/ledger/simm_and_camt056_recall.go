@@ -3749,6 +3749,9 @@ func (d *FXTreasuryDesk) InitiatePaymentRecallCamt056(req PaymentRecallRequest) 
 	if prevRetID, alreadyRet := d.returnedWireUETRs[uetr]; alreadyRet {
 		return nil, nil, fmt.Errorf("%w: uetr=%s was already returned under recall_id=%q", ErrRecallStateConflict, uetr, prevRetID)
 	}
+	if retAmt := d.returnedPrincipalByUETR[uetr]; retAmt > 0 {
+		return nil, nil, fmt.Errorf("%w: uetr=%s already has %d returned principal via pacs.004", ErrRecallStateConflict, uetr, retAmt)
+	}
 
 	sub, ok := d.subLedgers[ccy]
 	if !ok {
@@ -4204,6 +4207,7 @@ func (d *FXTreasuryDesk) ResolvePaymentRecallCamt029(req PaymentRecallResolution
 	delete(d.activeRecallByUETR, rec.OriginalUETR)
 	if nextStatus == RecallStatusResolvedReturned {
 		d.returnedWireUETRs[rec.OriginalUETR] = recallID
+		d.returnedPrincipalByUETR[rec.OriginalUETR] += retMinor + feeMinor
 	}
 
 	tb, tbErr := sub.TrialBalance(ccy)

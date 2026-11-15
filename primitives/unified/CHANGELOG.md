@@ -2,6 +2,15 @@
 
 All notable changes to `rawgo-unified` (`module github.com/ericsonweah/rawgo/primitives/unified`) are documented in this file.
 
+## [v0.11.0] — 2026-11-15
+
+### Added
+- **Tail-Tolerant Outbound Hedging (`HedgedExecutor[T]` & `HedgedRoundTripper`)**:
+  - Zero-idle-goroutine generic `HedgedExecutor[T]` and HTTP `HedgedRoundTripper` hedging idempotent requests (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`, `TRACE`, and `POST`/`PATCH` carrying `Idempotency-Key` / `X-Idempotency-Key` with replayable bodies) while never hedging unkeyed `POST` by default.
+  - Lock-free `HedgeBudgetBucket` (default `10%` max hedge ratio) preventing brownout retry amplification storms, `RollingLatencyTracker` P95/P99 quantile estimator, `X-RawGo-Hedge-Attempt: 2` tagging, immediate loser `context.Context` cancellation, leak-free losing `*http.Response.Body` draining/closing, and `HedgedStats` (`PrimaryWins`, `HedgeWins`, `BudgetSuppressed`, `TailP99Ns`).
+- **Concurrency-Aware `AdaptiveCircuitBreaker` & `CircuitBreakerRoundTripper`**:
+  - `CLOSED -> OPEN -> HALF_OPEN` sliding-window failure-ratio state machine with `MinSamples`, bounded/single-flight `HalfOpenMaxProbes` trial gating, `ErrCircuitOpen` fast-fail before network I/O (`503 Service Unavailable` via `WrapHTTP`), neutral classification of cancelled hedged losers, and `NewResilientOutboundTransport` composing `HedgedRoundTripper`, `CircuitBreakerRoundTripper`, and `DeadlineBudgetController`.
+
 ## [v0.3.0] — 2026-11-11
 
 ### Added

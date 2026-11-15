@@ -205,18 +205,24 @@ type DataSegment struct {
 
 // Module is a parsed, validated WebAssembly 1.0 binary module.
 type Module struct {
-	SHA256       string                `json:"sha256"`
-	SizeBytes    int                   `json:"size_bytes"`
-	Types        []FuncType            `json:"types"`
-	Imports      []ImportDesc          `json:"imports"`
-	FuncTypeIdxs []uint32              `json:"func_type_idxs"`
-	MemoryMin    uint32                `json:"memory_min"`
-	MemoryMax    uint32                `json:"memory_max"`
-	HasMemory    bool                  `json:"has_memory"`
-	Globals      []GlobalDecl          `json:"globals"`
-	Exports      map[string]ExportDesc `json:"exports"`
-	Codes        []CodeBody            `json:"codes"`
-	DataSegments []DataSegment         `json:"data_segments"`
+	SHA256          string                `json:"sha256"`
+	SizeBytes       int                   `json:"size_bytes"`
+	Types           []FuncType            `json:"types"`
+	Imports         []ImportDesc          `json:"imports"`
+	FuncTypeIdxs    []uint32              `json:"func_type_idxs"`
+	HasTable        bool                  `json:"has_table"`
+	TableMin        uint32                `json:"table_min"`
+	TableMax        uint32                `json:"table_max"`
+	TableHasMax     bool                  `json:"table_has_max"`
+	MemoryMin       uint32                `json:"memory_min"`
+	MemoryMax       uint32                `json:"memory_max"`
+	MemoryHasMax    bool                  `json:"memory_has_max"`
+	HasMemory       bool                  `json:"has_memory"`
+	Globals         []GlobalDecl          `json:"globals"`
+	Exports         map[string]ExportDesc `json:"exports"`
+	ElementSegments []ElementSegment      `json:"element_segments,omitempty"`
+	Codes           []CodeBody            `json:"codes"`
+	DataSegments    []DataSegment         `json:"data_segments"`
 }
 
 // ParseModule decodes and validates a standard WebAssembly 1.0 binary module (\x00asm\x01\x00\x00\x00).
@@ -333,6 +339,38 @@ func ParseModule(raw []byte) (*Module, error) {
 				mod.FuncTypeIdxs = append(mod.FuncTypeIdxs, tIdx)
 			}
 
+		case 4: // Table section
+			count, err := readULEB128(sr)
+			if err != nil || count > 1 {
+				return nil, ErrMalformedModule
+			}
+			for i := uint32(0); i < count; i++ {
+				elemType, err := sr.ReadByte()
+				if err != nil || elemType != ElemFuncRef {
+					return nil, ErrMalformedModule
+				}
+				flags, err := readULEB128(sr)
+				if err != nil {
+					return nil, ErrMalformedModule
+				}
+				minEntries, err := readULEB128(sr)
+				if err != nil {
+					return nil, ErrMalformedModule
+				}
+				var maxEntries uint32
+				hasMax := (flags & 0x01) != 0
+				if hasMax {
+					maxEntries, err = readULEB128(sr)
+					if err != nil {
+						return nil, ErrMalformedModule
+					}
+				}
+				mod.HasTable = true
+				mod.TableMin = minEntries
+				mod.TableMax = maxEntries
+				mod.TableHasMax = hasMax
+			}
+
 		case 5: // Memory section
 			count, err := readULEB128(sr)
 			if err != nil {
@@ -348,7 +386,8 @@ func ParseModule(raw []byte) (*Module, error) {
 					return nil, ErrMalformedModule
 				}
 				var maxPages uint32
-				if (flags & 0x01) != 0 {
+				hasMax := (flags & 0x01) != 0
+				if hasMax {
 					maxPages, err = readULEB128(sr)
 					if err != nil {
 						return nil, ErrMalformedModule
@@ -357,6 +396,7 @@ func ParseModule(raw []byte) (*Module, error) {
 				mod.HasMemory = true
 				mod.MemoryMin = minPages
 				mod.MemoryMax = maxPages
+				mod.MemoryHasMax = hasMax
 			}
 
 		case 6: // Global section
@@ -407,6 +447,39 @@ func ParseModule(raw []byte) (*Module, error) {
 					Kind:  ExportKind(kind),
 					Index: idx,
 				}
+			}
+
+		case 9: // Element section
+			count, err := readULEB128(sr)
+			if err != nil {
+				return nil, ErrMalformedModule
+			}
+			for i := uint32(0); i < count; i++ {
+				tblIdx, err := readULEB128(sr)
+				if err != nil || tblIdx != 0 {
+					return nil, ErrMalformedModule
+				}
+				offsetVal, err := evalConstExpr(sr)
+				if err != nil {
+					return nil, err
+				}
+				fnCount, err := readULEB128(sr)
+				if err != nil {
+					return nil, ErrMalformedModule
+				}
+				funcIdxs := make([]uint32, fnCount)
+				for j := uint32(0); j < fnCount; j++ {
+					fnIdx, err := readULEB128(sr)
+					if err != nil {
+						return nil, ErrMalformedModule
+					}
+					funcIdxs[j] = fnIdx
+				}
+				mod.ElementSegments = append(mod.ElementSegments, ElementSegment{
+					TableIdx: tblIdx,
+					Offset:   uint32(offsetVal),
+					FuncIdxs: funcIdxs,
+				})
 			}
 
 		case 10: // Code section
@@ -576,6 +649,7 @@ type Instance struct {
 	cfg         SandboxConfig
 	memory      []byte
 	globals     []uint64
+	table       []int32
 	fuelUsed    uint64
 	logs        []string
 	stdout      bytes.Buffer
@@ -619,6 +693,28 @@ func Instantiate(mod *Module, cfg ...SandboxConfig) (*Instance, error) {
 	}
 	for i, g := range mod.Globals {
 		inst.globals[i] = g.InitVal
+	}
+	if mod.HasTable {
+		if mod.TableHasMax && mod.TableMin > mod.TableMax {
+			return nil, ErrMalformedModule
+		}
+		inst.table = make([]int32, int(mod.TableMin))
+		for i := range inst.table {
+			inst.table[i] = -1
+		}
+		totalFuncs := len(mod.Imports) + len(mod.Codes)
+		for _, seg := range mod.ElementSegments {
+			end := uint64(seg.Offset) + uint64(len(seg.FuncIdxs))
+			if end > uint64(len(inst.table)) {
+				return nil, ErrIndirectCallOOB
+			}
+			for j, fnIdx := range seg.FuncIdxs {
+				if int(fnIdx) >= totalFuncs {
+					return nil, ErrMalformedModule
+				}
+				inst.table[int(seg.Offset)+j] = int32(fnIdx)
+			}
+		}
 	}
 	for _, seg := range mod.DataSegments {
 		end := int(seg.Offset) + len(seg.Bytes)
@@ -1116,6 +1212,54 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 				pc = target.endPC + 1
 			}
 
+		case OpBrTable:
+			vecLen, n0, err := decodeULEB128Slice(code[pc:])
+			if err != nil {
+				return nil, err
+			}
+			pc += n0
+			labels := make([]uint32, vecLen+1)
+			for i := uint32(0); i <= vecLen; i++ {
+				lbl, nl, err := decodeULEB128Slice(code[pc:])
+				if err != nil {
+					return nil, err
+				}
+				pc += nl
+				labels[i] = lbl
+			}
+			idxVal, err := pop()
+			if err != nil {
+				return nil, err
+			}
+			idx32 := uint32(idxVal)
+			chosen := labels[vecLen]
+			if idx32 < vecLen {
+				chosen = labels[idx32]
+			}
+			if int(chosen) >= len(ctrl) {
+				pc = len(code)
+				break
+			}
+			targetIdx := len(ctrl) - 1 - int(chosen)
+			target := ctrl[targetIdx]
+			if target.opcode == OpLoop {
+				stack = stack[:target.stackDepth]
+				ctrl = ctrl[:targetIdx+1]
+				pc = target.startPC
+			} else {
+				var resVal uint64
+				hasRes := target.blockType != BlockEmptyType
+				if hasRes && len(stack) > target.stackDepth {
+					resVal = stack[len(stack)-1]
+				}
+				stack = stack[:target.stackDepth]
+				if hasRes {
+					push(resVal)
+				}
+				ctrl = ctrl[:targetIdx]
+				pc = target.endPC + 1
+			}
+
 		case OpReturn:
 			pc = len(code)
 
@@ -1137,6 +1281,53 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 			}
 			cArgs := make([]uint64, len(calleeSig.Params))
 			for i := len(calleeSig.Params) - 1; i >= 0; i-- {
+				v, err := pop()
+				if err != nil {
+					return nil, err
+				}
+				cArgs[i] = v
+			}
+			cRes, err := inst.execFuncLocked(ctx, calleeIdx, cArgs)
+			if err != nil {
+				return nil, err
+			}
+			for _, rv := range cRes {
+				push(rv)
+			}
+
+		case OpCallIndirect:
+			typeIdx, n, err := decodeULEB128Slice(code[pc:])
+			if err != nil || int(typeIdx) >= len(inst.mod.Types) {
+				return nil, ErrMalformedModule
+			}
+			pc += n
+			if pc >= len(code) {
+				return nil, ErrMalformedModule
+			}
+			tableIdx := code[pc]
+			pc++
+			if tableIdx != 0 || !inst.mod.HasTable {
+				return nil, ErrMalformedModule
+			}
+			elemIdx64, err := pop()
+			if err != nil {
+				return nil, err
+			}
+			elemIdx := uint32(elemIdx64)
+			if uint64(elemIdx) >= uint64(len(inst.table)) || inst.table[elemIdx] < 0 {
+				return nil, ErrIndirectCallOOB
+			}
+			calleeIdx := uint32(inst.table[elemIdx])
+			expectedSig := inst.mod.Types[typeIdx]
+			actualSig, ok := inst.mod.funcSignature(calleeIdx)
+			if !ok {
+				return nil, ErrMalformedModule
+			}
+			if !funcTypesEqual(expectedSig, actualSig) {
+				return nil, ErrIndirectCallTypeMismatch
+			}
+			cArgs := make([]uint64, len(expectedSig.Params))
+			for i := len(expectedSig.Params) - 1; i >= 0; i-- {
 				v, err := pop()
 				if err != nil {
 					return nil, err
@@ -1635,6 +1826,87 @@ func (inst *Instance) execFuncLocked(ctx context.Context, funcIdx uint32, args [
 			}
 			push(uint64(uint32(int32(math.Trunc(math.Float64frombits(v))))))
 
+		case OpPrefixFC:
+			subOp, nSub, err := decodeULEB128Slice(code[pc:])
+			if err != nil {
+				return nil, err
+			}
+			pc += nSub
+			switch subOp {
+			case BulkOpMemoryCopy:
+				if pc+2 > len(code) {
+					return nil, ErrMalformedModule
+				}
+				dstMem, srcMem := code[pc], code[pc+1]
+				pc += 2
+				if dstMem != 0 || srcMem != 0 {
+					return nil, ErrMalformedModule
+				}
+				n64, err := pop()
+				if err != nil {
+					return nil, err
+				}
+				src64, err := pop()
+				if err != nil {
+					return nil, err
+				}
+				dst64, err := pop()
+				if err != nil {
+					return nil, err
+				}
+				nLen := uint64(uint32(n64))
+				src := uint64(uint32(src64))
+				dst := uint64(uint32(dst64))
+				if dst+nLen > uint64(len(inst.memory)) || src+nLen > uint64(len(inst.memory)) {
+					return nil, ErrMemoryOutOfBounds
+				}
+				if err := inst.consumeFuel(nLen); err != nil {
+					return nil, err
+				}
+				if nLen > 0 {
+					// Go's built-in copy handles overlapping ranges identically to memmove.
+					copy(inst.memory[dst:dst+nLen], inst.memory[src:src+nLen])
+				}
+
+			case BulkOpMemoryFill:
+				if pc+1 > len(code) {
+					return nil, ErrMalformedModule
+				}
+				memIdx := code[pc]
+				pc++
+				if memIdx != 0 {
+					return nil, ErrMalformedModule
+				}
+				n64, err := pop()
+				if err != nil {
+					return nil, err
+				}
+				val64, err := pop()
+				if err != nil {
+					return nil, err
+				}
+				dst64, err := pop()
+				if err != nil {
+					return nil, err
+				}
+				nLen := uint64(uint32(n64))
+				dst := uint64(uint32(dst64))
+				if dst+nLen > uint64(len(inst.memory)) {
+					return nil, ErrMemoryOutOfBounds
+				}
+				if err := inst.consumeFuel(nLen); err != nil {
+					return nil, err
+				}
+				fillByte := byte(val64)
+				sub := inst.memory[dst : dst+nLen]
+				for i := range sub {
+					sub[i] = fillByte
+				}
+
+			default:
+				return nil, fmt.Errorf("%w: unsupported 0xfc sub-opcode 0x%x", ErrMalformedModule, subOp)
+			}
+
 		default:
 			return nil, fmt.Errorf("%w: unsupported opcode 0x%02x", ErrMalformedModule, op)
 		}
@@ -1686,6 +1958,43 @@ func precomputeBlockTargets(code []byte) (map[int]int, map[int]int, error) {
 				return nil, nil, err
 			}
 			pc += n
+		case OpBrTable:
+			vecLen, n0, err := decodeULEB128Slice(code[pc:])
+			if err != nil {
+				return nil, nil, err
+			}
+			pc += n0
+			for i := uint32(0); i <= vecLen; i++ {
+				_, nl, err := decodeULEB128Slice(code[pc:])
+				if err != nil {
+					return nil, nil, err
+				}
+				pc += nl
+			}
+		case OpCallIndirect:
+			_, n, err := decodeULEB128Slice(code[pc:])
+			if err != nil {
+				return nil, nil, err
+			}
+			pc += n
+			if pc >= len(code) {
+				return nil, nil, ErrMalformedModule
+			}
+			pc++
+		case OpPrefixFC:
+			subOp, n, err := decodeULEB128Slice(code[pc:])
+			if err != nil {
+				return nil, nil, err
+			}
+			pc += n
+			switch subOp {
+			case BulkOpMemoryCopy:
+				pc += 2
+			case BulkOpMemoryFill:
+				pc += 1
+			default:
+				return nil, nil, ErrMalformedModule
+			}
 		case OpI32Load, OpI64Load, OpI32Load8S, OpI32Load8U, OpI32Store, OpI64Store, OpI32Store8:
 			_, n1, err := decodeULEB128Slice(code[pc:])
 			if err != nil {
@@ -2038,16 +2347,21 @@ func (rt *Runtime) Stats() map[string]any {
 
 // ModuleBuilder programmatically constructs spec-compliant WebAssembly 1.0 binary modules (.wasm).
 type ModuleBuilder struct {
-	types        []FuncType
-	imports      []ImportDesc
-	funcTypes    []uint32
-	codes        []CodeBody
-	exports      []ExportDesc
-	globals      []GlobalDecl
-	dataSegments []DataSegment
-	hasMemory    bool
-	memMin       uint32
-	memMax       uint32
+	types           []FuncType
+	imports         []ImportDesc
+	funcTypes       []uint32
+	codes           []CodeBody
+	exports         []ExportDesc
+	globals         []GlobalDecl
+	elementSegments []ElementSegment
+	dataSegments    []DataSegment
+	hasTable        bool
+	tableMin        uint32
+	tableMax        uint32
+	tableHasMax     bool
+	hasMemory       bool
+	memMin          uint32
+	memMax          uint32
 }
 
 // NewModuleBuilder creates a new programmatic Wasm binary assembler.
@@ -2173,6 +2487,22 @@ func (b *ModuleBuilder) Build() []byte {
 		writeSection(&out, 3, sec.Bytes())
 	}
 
+	// Section 4: Table
+	if b.hasTable {
+		var sec bytes.Buffer
+		writeULEB128(&sec, 1)
+		sec.WriteByte(ElemFuncRef)
+		if b.tableHasMax {
+			writeULEB128(&sec, 1)
+			writeULEB128(&sec, b.tableMin)
+			writeULEB128(&sec, b.tableMax)
+		} else {
+			writeULEB128(&sec, 0)
+			writeULEB128(&sec, b.tableMin)
+		}
+		writeSection(&out, 4, sec.Bytes())
+	}
+
 	// Section 5: Memory
 	if b.hasMemory {
 		var sec bytes.Buffer
@@ -2222,6 +2552,23 @@ func (b *ModuleBuilder) Build() []byte {
 			writeULEB128(&sec, exp.Index)
 		}
 		writeSection(&out, 7, sec.Bytes())
+	}
+
+	// Section 9: Element
+	if len(b.elementSegments) > 0 {
+		var sec bytes.Buffer
+		writeULEB128(&sec, uint32(len(b.elementSegments)))
+		for _, es := range b.elementSegments {
+			writeULEB128(&sec, es.TableIdx)
+			sec.WriteByte(OpI32Const)
+			writeSLEB128(&sec, int64(es.Offset))
+			sec.WriteByte(OpEnd)
+			writeULEB128(&sec, uint32(len(es.FuncIdxs)))
+			for _, fnIdx := range es.FuncIdxs {
+				writeULEB128(&sec, fnIdx)
+			}
+		}
+		writeSection(&out, 9, sec.Bytes())
 	}
 
 	// Section 10: Code

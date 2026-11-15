@@ -65,7 +65,21 @@ func (e *Engine) execAlterAddColumn(ctx context.Context, ts *tableSchema, newCol
 		return fmt.Errorf("%w: Cannot add a UNIQUE column", ErrSyntax)
 	}
 
+	strictType := ""
 	aff := DetermineAffinity(newCol.TypeName)
+	if ts.Strict {
+		var err error
+		strictType, aff, err = parseStrictColumnType(ts.Name, newCol.Name, newCol.TypeName)
+		if err != nil {
+			return err
+		}
+	}
+	tmpCol := columnSchema{
+		Name:       newCol.Name,
+		TypeName:   newCol.TypeName,
+		StrictType: strictType,
+		Affinity:   aff,
+	}
 	defaultVal := NullValue()
 	if newCol.HasDefault && newCol.DefaultExpr != nil {
 		if exprReferencesIdent(newCol.DefaultExpr) {
@@ -80,7 +94,7 @@ func (e *Engine) execAlterAddColumn(ctx context.Context, ts *tableSchema, newCol
 			return err
 		}
 		if !dv.IsNull() {
-			defaultVal = ApplyAffinity(dv, aff)
+			defaultVal = applyColumnValueAffinity(tmpCol, dv)
 		}
 	}
 
@@ -92,6 +106,7 @@ func (e *Engine) execAlterAddColumn(ctx context.Context, ts *tableSchema, newCol
 	if err != nil {
 		return err
 	}
+	ct.Strict = ts.Strict
 	if ts.WithoutRowID {
 		return e.execAlterAddColumnWithoutRowID(ctx, ts, ct, newCol, defaultVal, params)
 	}

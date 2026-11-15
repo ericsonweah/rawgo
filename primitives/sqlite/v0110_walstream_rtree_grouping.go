@@ -2703,7 +2703,11 @@ func canonicalGroupingExprKey(bindings []tableBinding, expItems []expandedItem, 
 		for _, a := range n.Args {
 			parts = append(parts, canonicalGroupingExprKey(bindings, expItems, a))
 		}
-		return fmt.Sprintf("fn:%s:%t:%t:(%s)", n.Name, n.Distinct, n.Star, strings.Join(parts, ","))
+		var wgParts []string
+		for _, wg := range n.WithinGroup {
+			wgParts = append(wgParts, fmt.Sprintf("%s:%t", canonicalGroupingExprKey(bindings, expItems, wg.Expr), wg.Desc))
+		}
+		return fmt.Sprintf("fn:%s:%t:%t:(%s):[%s]", n.Name, n.Distinct, n.Star, strings.Join(parts, ","), strings.Join(wgParts, ","))
 	case *CaseExpr:
 		var sb strings.Builder
 		sb.WriteString("case:(")
@@ -2826,6 +2830,7 @@ func cloneRepRowWithMaskedCols(rep *evalRow, maskedCols map[boundColCoord]bool) 
 				copy(cpVals, oldVals)
 				cpVals[coord.colIdx] = NullValue()
 				newSlices[coord.bindIdx].values = cpVals
+				newSlices[coord.bindIdx].coveredExprs = nil
 			}
 		}
 	}

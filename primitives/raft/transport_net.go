@@ -234,6 +234,26 @@ func (t *HTTPTransport) SetPeer(peerID, baseURL string) {
 	t.mu.Unlock()
 }
 
+// SetPeerAddress implements PeerAddressRegistrar for dynamic membership reconfiguration.
+func (t *HTTPTransport) SetPeerAddress(peerID, addr string) {
+	if strings.TrimSpace(peerID) == "" || strings.TrimSpace(addr) == "" {
+		return
+	}
+	t.SetPeer(peerID, addr)
+}
+
+// RemovePeer removes a peer URL mapping from the HTTPTransport.
+func (t *HTTPTransport) RemovePeer(peerID string) {
+	t.mu.Lock()
+	delete(t.peers, peerID)
+	t.mu.Unlock()
+}
+
+// RemovePeerAddress implements PeerAddressRegistrar for dynamic membership reconfiguration.
+func (t *HTTPTransport) RemovePeerAddress(peerID string) {
+	t.RemovePeer(peerID)
+}
+
 func (t *HTTPTransport) callJSON(ctx context.Context, target, path string, rpcTag byte, reqBody any, respBody any) error {
 	t.mu.RLock()
 	if t.closed {
@@ -421,11 +441,64 @@ func (t *TCPTransport) Addr() string {
 
 // SetPeers replaces or populates the peerID -> host:port address map.
 func (t *TCPTransport) SetPeers(peers map[string]string) {
-	t.mu.Lock()
 	for k, v := range peers {
-		t.peers[k] = strings.TrimSpace(v)
+		t.SetPeer(k, v)
 	}
+}
+
+// SetPeer registers or updates a single peerID -> host:port address mapping.
+func (t *TCPTransport) SetPeer(peerID, addr string) {
+	peerID = strings.TrimSpace(peerID)
+	addr = strings.TrimSpace(addr)
+	if peerID == "" {
+		return
+	}
+	var oldSlot *pooledTCPPeerConn
+	t.mu.Lock()
+	if prev, ok := t.peers[peerID]; ok && prev != addr {
+		oldSlot = t.pool[peerID]
+		delete(t.pool, peerID)
+	}
+	t.peers[peerID] = addr
 	t.mu.Unlock()
+	if oldSlot != nil {
+		oldSlot.mu.Lock()
+		if oldSlot.conn != nil {
+			_ = oldSlot.conn.Close()
+			oldSlot.conn = nil
+		}
+		oldSlot.mu.Unlock()
+	}
+}
+
+// SetPeerAddress implements PeerAddressRegistrar for dynamic membership reconfiguration.
+func (t *TCPTransport) SetPeerAddress(peerID, addr string) {
+	if strings.TrimSpace(peerID) == "" || strings.TrimSpace(addr) == "" {
+		return
+	}
+	t.SetPeer(peerID, addr)
+}
+
+// RemovePeer removes a peerID address mapping and closes any pooled outbound socket.
+func (t *TCPTransport) RemovePeer(peerID string) {
+	t.mu.Lock()
+	delete(t.peers, peerID)
+	oldSlot := t.pool[peerID]
+	delete(t.pool, peerID)
+	t.mu.Unlock()
+	if oldSlot != nil {
+		oldSlot.mu.Lock()
+		if oldSlot.conn != nil {
+			_ = oldSlot.conn.Close()
+			oldSlot.conn = nil
+		}
+		oldSlot.mu.Unlock()
+	}
+}
+
+// RemovePeerAddress implements PeerAddressRegistrar for dynamic membership reconfiguration.
+func (t *TCPTransport) RemovePeerAddress(peerID string) {
+	t.RemovePeer(peerID)
 }
 
 func (t *TCPTransport) acceptLoop() {

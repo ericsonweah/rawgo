@@ -995,6 +995,18 @@ func (e *Engine) scanWithoutRowIDTableWithFilterCTE(
 	params []NamedParam,
 	cteScope map[string]*materializedCTE,
 ) ([]rowSlice, error) {
+	return e.scanWithoutRowIDTableWithFilterOrder(ctx, ts, alias, where, params, cteScope, nil)
+}
+
+func (e *Engine) scanWithoutRowIDTableWithFilterOrder(
+	ctx context.Context,
+	ts *tableSchema,
+	alias string,
+	where Expr,
+	params []NamedParam,
+	cteScope map[string]*materializedCTE,
+	covSpec *coveringScanSpec,
+) ([]rowSlice, error) {
 	bindings := singleTableBinding(ts, alias)
 	ec := &evalContext{
 		ctx:      ctx,
@@ -1117,6 +1129,17 @@ func (e *Engine) scanWithoutRowIDTableWithFilterCTE(
 			)
 			return out, err
 		}
+
+		if usePKIn, pkInVals, inIdx, inPrefix, inVals := chooseBestWithoutRowIDInPlan(ts, pkPrefix, preds, alias, where); usePKIn || inIdx != nil {
+			if usePKIn {
+				return e.execWithoutRowIDPKMultiSeekIn(ctx, ts, pkPrefix, pkInVals, matchesFilter)
+			}
+			return e.execWithoutRowIDIndexMultiSeekIn(ctx, ts, inIdx, inPrefix, inVals, matchesFilter)
+		}
+	}
+
+	if orderIdx, orderRev := chooseBestOrderByScanIndex(ts, alias, where, covSpec); orderIdx != nil {
+		return e.execWithoutRowIDOrderByIndexScan(ctx, ts, orderIdx, orderRev, covSpec, matchesFilter)
 	}
 
 	// Full clustered Index B-Tree scan
@@ -1251,7 +1274,7 @@ func (e *Engine) evalWithoutRowIDAssignments(ec *evalContext, ts *tableSchema, o
 		if err != nil {
 			return nil, err
 		}
-		newVals[ci] = ApplyAffinity(val, ts.Columns[ci].Affinity)
+		newVals[ci] = applyColumnValueAffinity(ts.Columns[ci], val)
 	}
 	if err := e.computeAllGeneratedColumns(ec.ctx, ts, 0, false, newVals); err != nil {
 		return nil, err
@@ -1369,7 +1392,7 @@ func (e *Engine) execInsertWithoutRowID(ctx context.Context, ts *tableSchema, st
 					logicalVals[i] = NullValue()
 				}
 			}
-			logicalVals[i] = ApplyAffinity(logicalVals[i], col.Affinity)
+			logicalVals[i] = applyColumnValueAffinity(col, logicalVals[i])
 		}
 		if err := e.computeAllGeneratedColumns(ctx, ts, 0, false, logicalVals); err != nil {
 			return nil, err
@@ -1386,6 +1409,10 @@ func (e *Engine) execInsertWithoutRowID(ctx context.Context, ts *tableSchema, st
 		}
 		if skippedBefore {
 			continue
+		}
+
+		if err := validateStrictRowTypes(ts, logicalVals); err != nil {
+			return nil, err
 		}
 
 		if err := validateWithoutRowIDPKNotNull(ts, logicalVals); err != nil {
@@ -1975,6 +2002,7 @@ func (p *pager) checkWithoutRowIDTableAndIndexes(
 					addIssue("WITHOUT ROWID table %s violates NOT NULL on column %s", ts.Name, col.Name)
 				}
 			}
+			checkStrictTableRowIntegrity(ts, "clustered row", logicalVals, addIssue)
 			pk := extractPKFromClustered(ts, ic.keys)
 			clusteredRows[canonicalRowKey(pk)] = logicalVals
 		}

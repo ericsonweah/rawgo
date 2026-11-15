@@ -316,7 +316,7 @@ func normalizeCohesiveModalTransp(ctx CubicalContext, ivar string, line CubicalT
 		innerTransp := CubicalTransp(ivar, *line.T1, phi, *u0.T1)
 		return CubicalNormalize(ctx, DiaIntro(innerTransp)), true
 	}
-	return CubicalTerm{}, false
+	return normalizeRealCohesiveTransp(ctx, ivar, line, phi, u0)
 }
 
 func normalizeCohesiveModal(ctx CubicalContext, t CubicalTerm) CubicalTerm {
@@ -358,6 +358,9 @@ func normalizeCohesiveModal(ctx CubicalContext, t CubicalTerm) CubicalTerm {
 			body.T1.T1.T1 != nil && body.T1.T1.T1.Kind == CubicalKindVar &&
 			body.T1.T1.T1.Name == t.Name {
 			return CubicalNormalize(ctx, CubicalPathLam(body.Name, CubicalPathApp(*boxed.T4, *body.T1.T1.Interval)))
+		}
+		if etaRed, ok := tryLetBoxComonadicEta(ctx, t.Name, boxed, body); ok {
+			return CubicalNormalize(ctx, etaRed)
 		}
 		return LetBox(t.Name, boxed, motive, body)
 	case CubicalKindModalDia:
@@ -420,7 +423,7 @@ func normalizeCohesiveModal(ctx CubicalContext, t CubicalTerm) CubicalTerm {
 		}
 		return BoxPathDecode(A, a0, a1, q)
 	default:
-		return t
+		return normalizeRealCohesive(ctx, t)
 	}
 }
 
@@ -445,7 +448,7 @@ func checkCohesiveModalIntro(ctx CubicalContext, term, wantNF CubicalTerm) (bool
 		}
 		return true, CubicalCheck(ctx, *term.T1, *wantNF.T1)
 	}
-	return false, nil
+	return checkRealCohesiveIntro(ctx, term, wantNF)
 }
 
 func freshModalBoundVar(ctx CubicalContext, base string, terms ...*CubicalTerm) string {
@@ -620,7 +623,7 @@ func inferCohesiveModal(ctx CubicalContext, term CubicalTerm) (CubicalTerm, erro
 		return ModalBox(CubicalPath(*term.T1, *term.T2, *term.T3)), nil
 
 	default:
-		return CubicalTerm{}, ErrCubicalTypeMismatch
+		return inferRealCohesive(ctx, term)
 	}
 }
 

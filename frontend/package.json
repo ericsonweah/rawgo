@@ -1,6 +1,6 @@
 {
   "name": "@rawgo/frontend",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "RawGo Unified Zero-Dependency Isomorphic Frontend Suite (Reactive, Universal View, Live Control Plane, Event Fabric, Editor Studio, Highlighter, WebSocket MVC, PWA, Push, Helpers, Auth, AI, I18n, Feature, NexosJS)",
   "type": "module",
   "main": "./index.js",
@@ -36,6 +36,9 @@
     "./auth/openid4vci": "./auth/openid4vci_tokenexchange_caep.js",
     "./auth/token-exchange": "./auth/openid4vci_tokenexchange_caep.js",
     "./auth/caep": "./auth/openid4vci_tokenexchange_caep.js",
+    "./auth/gnap_pqhybrid.js": "./auth/gnap_pqhybrid.js",
+    "./auth/gnap": "./auth/gnap_pqhybrid.js",
+    "./auth/pqhybrid": "./auth/gnap_pqhybrid.js",
     "./ai": "./ai/index.js",
     "./i18n": "./i18n/index.js",
     "./feature": "./feature/index.js",

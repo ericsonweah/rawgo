@@ -983,6 +983,9 @@ type FXTreasuryDesk struct {
 	activeRecallByUETR       map[string]string
 	returnedWireUETRs        map[string]string
 	recallOrder              []string
+	pacs004ReturnsByID       map[string]*correspondentPacs004ReturnEntry
+	pacs004ReturnOrder       []string
+	returnedPrincipalByUETR  map[string]int64
 	sweepPolicies            map[string]*LiquiditySweepPolicy
 	sweepRuns                map[string]*liquiditySweepIdemEntry
 	camt052Seq               map[string]int64
@@ -1228,6 +1231,8 @@ func NewFXTreasuryDesk(cfg FXTreasuryConfig) (*FXTreasuryDesk, error) {
 		recallsByID:              make(map[string]*paymentRecallEntry),
 		activeRecallByUETR:       make(map[string]string),
 		returnedWireUETRs:        make(map[string]string),
+		pacs004ReturnsByID:       make(map[string]*correspondentPacs004ReturnEntry),
+		returnedPrincipalByUETR:  make(map[string]int64),
 		sweepPolicies:            make(map[string]*LiquiditySweepPolicy, len(currencies)),
 		sweepRuns:                make(map[string]*liquiditySweepIdemEntry),
 		camt052Seq:               make(map[string]int64, len(currencies)),

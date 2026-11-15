@@ -20,7 +20,7 @@ import (
 )
 
 // Version is the semantic version of the standalone rawgo-unified primitive.
-const Version = "0.10.0"
+const Version = "0.11.0"
 
 // ErrorCode classifies unified server startup, binding, classification, security, and lifecycle errors.
 type ErrorCode string
@@ -61,6 +61,7 @@ const (
 	ErrCodeHandoffAuthFailed             ErrorCode = "HANDOFF_AUTH_FAILED"
 	ErrCodeTenantFairQueueOverloaded     ErrorCode = "TENANT_FAIR_QUEUE_OVERLOADED"
 	ErrCodeDeadlineBudgetExceeded        ErrorCode = "DEADLINE_BUDGET_EXCEEDED"
+	ErrCodeCircuitOpen                   ErrorCode = "CIRCUIT_OPEN"
 )
 
 // UnifiedError is an inspectable, structured error returned by rawgo-unified.
@@ -118,7 +119,7 @@ func (e *UnifiedError) Is(target error) bool {
 		if t.Code != "" && e.Code == t.Code {
 			return true
 		}
-		if t.Code == ErrCodeOverloaded && (e.Code == ErrCodeCPUExecutionOverloaded || e.Code == ErrCodeSubprocessOverloaded || e.Code == ErrCodeAdaptiveConcurrencyOverloaded || e.Code == ErrCodeTenantFairQueueOverloaded) {
+		if t.Code == ErrCodeOverloaded && (e.Code == ErrCodeCPUExecutionOverloaded || e.Code == ErrCodeSubprocessOverloaded || e.Code == ErrCodeAdaptiveConcurrencyOverloaded || e.Code == ErrCodeTenantFairQueueOverloaded || e.Code == ErrCodeCircuitOpen) {
 			return true
 		}
 	}
@@ -158,6 +159,7 @@ var (
 	ErrMalformedProxyProtocol        = &UnifiedError{Code: ErrCodeMalformedProxyProtocol, Transport: "tcp", Message: "malformed or truncated PROXY protocol header"}
 	ErrAdaptiveConcurrencyOverloaded = errors.New("unified: adaptive concurrency limit exceeded")
 	ErrCgroupV2Unavailable           = errors.New("unified: linux cgroup v2 hierarchy unavailable")
+	ErrCircuitOpen                   = &UnifiedError{Code: ErrCodeCircuitOpen, Transport: "http", Message: "circuit breaker is open; fast-failing request", Temporary: true}
 	ErrHandoffAuthFailed             = &UnifiedError{Code: ErrCodeHandoffAuthFailed, Transport: "unix", Message: "hitless handoff HMAC-SHA256 authentication failed"}
 	ErrTenantFairQueueOverloaded     = &UnifiedError{Code: ErrCodeTenantFairQueueOverloaded, Transport: "http", Message: "tenant weighted fair-queue capacity or timeout exceeded", Temporary: true}
 	ErrDeadlineBudgetExceeded        = &UnifiedError{Code: ErrCodeDeadlineBudgetExceeded, Transport: "http", Message: "inbound request deadline budget expired or below minimum execution budget", Timeout: true, Temporary: true}
