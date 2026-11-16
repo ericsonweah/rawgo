@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/ericsonweah/rawgo/primitives/access"
+	rawadmin "github.com/ericsonweah/rawgo/primitives/admin"
 	"github.com/ericsonweah/rawgo/primitives/ai"
 	"github.com/ericsonweah/rawgo/primitives/analytics"
 	rawassets "github.com/ericsonweah/rawgo/primitives/assets"
@@ -105,7 +106,7 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 		"dotenv", "config", "console", "colors", "concurrency", "resilience", "assets", "css", "discovery", "bson", "hash", "jwt", "auth", "access", "faker", "observe", "monitor", "validation", "support", "helpers", "cicd", "highlight", "html", "editor", "mime", "http", "tcp", "udp", "ws", "unified", "security", "session",
 		"router", "store", "sql", "rawmongo", "cache", "redis", "view", "js", "sdspa", "queue", "scheduler",
 		"event", "realtime", "live", "mail", "notify", "push", "pwa", "storage", "microservice", "phone", "payment", "pm", "journal", "logger", "rpc", "proxy", "bridge", "reconcile", "test", "ai", "search",
-		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry", "crypto", "analytics", "geo", "workflow", "wasm", "raft", "lsm", "stream", "policy", "mesh", "graph", "crdt", "waf", "deploy", "tsdb", "actor", "vcs", "vault", "olap", "servicemesh", "eventsource", "solver", "tensor", "webrtc", "ledger", "analyzer", "roaring", "quic", "privacy", "formula", "pqc", "sketch", "twopc", "wire", "parquet", "stm", "zkp", "sharding", "erasure", "bft", "cdc", "petri", "fhe", "datalog", "anomaly", "wasi", "mpc", "spatial", "sim", "fmindex", "bdd", "dsp", "automata", "gossip", "pgm", "opt", "wavelet", "oram", "tda", "mechanism", "entropy", "pareto", "cas", "quantum", "sessiontype", "causal", "absinterp", "ode", "netcalc", "succinct", "ot", "fountain", "egraph", "dkg", "processmine", "sde", "gametheory", "csa", "control", "ipa", "spectral", "mtl", "infogeo", "vass", "reedsolomon", "orderbook", "lattice", "provenance", "queueing", "delaunay", "fca", "evt", "tucker", "timedauto", "gp", "matroid", "ukkonen", "shapley", "copula", "treewidth", "matching", "tropical", "ergodic", "chordal", "kalmansmooth", "kolmogorov", "lbm", "tutte", "particlefilter", "aho", "fem", "auction", "changepoint", "hypergraph", "grobner", "belief", "mincostflow", "waveeq", "cdcl", "baumwelch", "multigrid", "lyapunov", "pushrelabel", "ica", "earley", "fvm", "christofides", "nystrom", "kripke", "bem", "gomoryhu", "cca", "cyk", "sph", "stoerwagner", "nmf", "lr1", "eikonal", "hopcroft", "admm", "dominator", "vortex", "angluin", "sinkhorn", "pegger", "dmd", "karger", "rpca", "glushkov", "rk45", "blossom", "frankwolfe", "bwt", "symplectic", "tarjan", "lbfgs", "lz77", "chebyshev", "dinic", "lanczos", "knuthbendix", "weno", "johnson", "arnoldi", "arithcode", "bdf", "voronoi", "riccati", "chowliu", "mcts", "nexosjs", "iam", "compliance", "sbom", "disruptor", "schemareg", "geodb", "chuliu", "mehrotra", "buchi", "ldpc", "suurballe", "bicgstab", "myersdiff", "radau", "hopcroftkarp", "fista", "sais", "rosenbrock", "yen", "cmaes", "manacher", "dirk", "networksimplex", "trustregion", "lyndon", "imex", "gomory", "sqp", "bitap", "rkc", "vf2", "pade", "pdr", "polar", "dlx", "broyden", "smt", "ntt", "benders", "lobpcg", "repair", "etdrk4", "planarity", "sdp", "fst", "dg", "acme", "sqlite", "mcp", "lsp", "bronkerbosch", "pdhg", "bch", "fmm", "sylvester", "gentzen", "gaussquad", "parareal",
+		"i18n", "feature", "vector", "pdf", "image", "graphql", "telemetry", "crypto", "analytics", "geo", "workflow", "wasm", "raft", "lsm", "stream", "policy", "mesh", "graph", "crdt", "waf", "deploy", "tsdb", "actor", "vcs", "vault", "olap", "servicemesh", "eventsource", "solver", "tensor", "webrtc", "ledger", "analyzer", "roaring", "quic", "privacy", "formula", "pqc", "sketch", "twopc", "wire", "parquet", "stm", "zkp", "sharding", "erasure", "bft", "cdc", "petri", "fhe", "datalog", "anomaly", "wasi", "mpc", "spatial", "sim", "fmindex", "bdd", "dsp", "automata", "gossip", "pgm", "opt", "wavelet", "oram", "tda", "mechanism", "entropy", "pareto", "cas", "quantum", "sessiontype", "causal", "absinterp", "ode", "netcalc", "succinct", "ot", "fountain", "egraph", "dkg", "processmine", "sde", "gametheory", "csa", "control", "ipa", "spectral", "mtl", "infogeo", "vass", "reedsolomon", "orderbook", "lattice", "provenance", "queueing", "delaunay", "fca", "evt", "tucker", "timedauto", "gp", "matroid", "ukkonen", "shapley", "copula", "treewidth", "matching", "tropical", "ergodic", "chordal", "kalmansmooth", "kolmogorov", "lbm", "tutte", "particlefilter", "aho", "fem", "auction", "changepoint", "hypergraph", "grobner", "belief", "mincostflow", "waveeq", "cdcl", "baumwelch", "multigrid", "lyapunov", "pushrelabel", "ica", "earley", "fvm", "christofides", "nystrom", "kripke", "bem", "gomoryhu", "cca", "cyk", "sph", "stoerwagner", "nmf", "lr1", "eikonal", "hopcroft", "admm", "dominator", "vortex", "angluin", "sinkhorn", "pegger", "dmd", "karger", "rpca", "glushkov", "rk45", "blossom", "frankwolfe", "bwt", "symplectic", "tarjan", "lbfgs", "lz77", "chebyshev", "dinic", "lanczos", "knuthbendix", "weno", "johnson", "arnoldi", "arithcode", "bdf", "voronoi", "riccati", "chowliu", "mcts", "nexosjs", "iam", "compliance", "sbom", "disruptor", "schemareg", "geodb", "chuliu", "mehrotra", "buchi", "ldpc", "suurballe", "bicgstab", "myersdiff", "radau", "hopcroftkarp", "fista", "sais", "rosenbrock", "yen", "cmaes", "manacher", "dirk", "networksimplex", "trustregion", "lyndon", "imex", "gomory", "sqp", "bitap", "rkc", "vf2", "pade", "pdr", "polar", "dlx", "broyden", "smt", "ntt", "benders", "lobpcg", "repair", "etdrk4", "planarity", "sdp", "fst", "dg", "acme", "sqlite", "mcp", "lsp", "bronkerbosch", "pdhg", "bch", "fmm", "sylvester", "gentzen", "gaussquad", "parareal", "admin",
 	}
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
@@ -620,6 +621,7 @@ type App struct {
 	SCIM                    *auth.SCIMServer
 	SSF                     *auth.SSFStreamServer
 	AdminResources          *AdminResourceRegistry
+	AdminPanel              *rawadmin.Panel
 	MailSuppressions        *mail.SuppressionList
 	NotificationInbox       notify.InboxStore
 	HybridOutbox            *HybridOutboxManager
@@ -3043,6 +3045,10 @@ func New(opts Options) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := app.configureAdminPanelIntegration(secretBytes); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := app.configureIncrement10AndWave5Integration(secretBytes); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -3150,6 +3156,10 @@ func New(opts Options) (*App, error) {
 					return
 				}
 				http.Error(w, "invalid webhook signature", http.StatusUnauthorized)
+				return
+			}
+			if (r.URL.Path == "/admin" || (strings.HasPrefix(r.URL.Path, "/admin/") && !strings.HasPrefix(r.URL.Path, "/admin/api/resources"))) && app.AdminPanel != nil {
+				next.ServeHTTP(w, r)
 				return
 			}
 			csrfHandler.ServeHTTP(w, r)

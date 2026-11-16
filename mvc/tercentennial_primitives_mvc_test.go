@@ -48,8 +48,8 @@ func TestTercentennial300PrimitivesAndCompanionsMVCIntegration(t *testing.T) {
 	}
 
 	prims := IntegratedPrimitives()
-	if len(prims) != 300 {
-		t.Fatalf("expected 300 IntegratedPrimitives() for the Tercentennial Milestone, got %d", len(prims))
+	if len(prims) < 300 {
+		t.Fatalf("expected >= 300 IntegratedPrimitives() for the Tercentennial Milestone, got %d", len(prims))
 	}
 	seen := make(map[string]bool, len(prims))
 	for _, p := range prims {

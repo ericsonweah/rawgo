@@ -97,6 +97,9 @@ func (r *AdminResourceRegistry) Register(spec AdminResourceSpec) error {
 	r.mu.Lock()
 	r.resources[slug] = spec
 	r.mu.Unlock()
+	if r.app != nil {
+		r.app.syncAdminResourceToPanel(spec)
+	}
 	return nil
 }
 
@@ -2077,6 +2080,10 @@ func (app *App) mountAdminResourceRoutes() {
 
 	// Server-rendered accessible HTML administration table view enhanced with SDSPA outlet support.
 	app.Router.Get("/admin/resources/:resource", func(w http.ResponseWriter, r *http.Request) {
+		if app.AdminPanel != nil {
+			app.AdminPanel.ServeHTTP(w, r)
+			return
+		}
 		slug := router.Param(r, "resource")
 		spec, exists := app.AdminResources.Lookup(slug)
 		if !exists {

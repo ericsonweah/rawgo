@@ -184,9 +184,10 @@ type App struct {
 	operationsMu sync.RWMutex
 	operations   map[string]OperationFunc
 
-	extMu      sync.RWMutex
-	extensions []Extension
-	extByName  map[string]Extension
+	extMu                 sync.RWMutex
+	extensions            []Extension
+	extByName             map[string]Extension
+	csrfDelegatedPrefixes []string
 
 	lifecycleMu sync.Mutex
 	started     bool
@@ -576,7 +577,7 @@ func New(opts Options) (*App, error) {
 		func(next http.Handler) http.Handler {
 			csrfHandler := csrf.Middleware(next)
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || r.URL.Path == "/_rpc" || strings.HasPrefix(r.URL.Path, "/_rpc/") || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
+				if r.URL.Path == "/_mcp" || strings.HasPrefix(r.URL.Path, "/_mcp/") || r.URL.Path == "/_rpc" || strings.HasPrefix(r.URL.Path, "/_rpc/") || app.isCSRFDelegatedPath(r.URL.Path) || (r.Method == http.MethodConnect && r.ProtoMajor == 3) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -773,6 +774,29 @@ func (app *App) ExtensionNames() []string {
 		out[i] = e.Name()
 	}
 	return out
+}
+
+// DelegateCSRFForPrefix delegates CSRF verification under prefix to an attached subsystem
+// that enforces its own sender-constrained or HMAC-bound CSRF tokens (such as mvc/packs/admin).
+func (app *App) DelegateCSRFForPrefix(prefix string) {
+	clean := "/" + strings.Trim(strings.TrimSpace(prefix), "/")
+	if clean == "/" {
+		return
+	}
+	app.extMu.Lock()
+	app.csrfDelegatedPrefixes = append(app.csrfDelegatedPrefixes, clean)
+	app.extMu.Unlock()
+}
+
+func (app *App) isCSRFDelegatedPath(urlPath string) bool {
+	app.extMu.RLock()
+	defer app.extMu.RUnlock()
+	for _, pfx := range app.csrfDelegatedPrefixes {
+		if urlPath == pfx || strings.HasPrefix(urlPath, pfx+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // ActivePrimitives returns the deduplicated list of CorePrimitives plus any attached Extension pack primitives.

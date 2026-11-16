@@ -227,3 +227,5 @@ replace github.com/ericsonweah/rawgo/primitives/fmm => ../../primitives/fmm
 replace github.com/ericsonweah/rawgo/primitives/etdrk4 => ../../primitives/etdrk4
 
 replace github.com/ericsonweah/rawgo/primitives/tucker => ../../primitives/tucker
+
+replace github.com/ericsonweah/rawgo/primitives/admin => ../../primitives/admin

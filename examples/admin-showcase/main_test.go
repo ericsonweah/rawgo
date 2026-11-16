@@ -1,0 +1,105 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericsonweah/rawgo/primitives/admin"
+)
+
+func TestStandaloneAdminShowcaseEndToEndWithoutMVC(t *testing.T) {
+	mux, panel, err := BuildShowcaseMux(t.TempDir())
+	if err != nil {
+		t.Fatalf("BuildShowcaseMux: %v", err)
+	}
+
+	// 1. Unauthenticated browser request redirects cleanly to /login, and POST /login sets signed session cookie!
+	unauthRec := httptest.NewRecorder()
+	mux.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/admin", nil))
+	if unauthRec.Code != http.StatusSeeOther || unauthRec.Header().Get("Location") != "/login" {
+		t.Fatalf("expected 303 redirect to /login, got %d", unauthRec.Code)
+	}
+
+	loginPost := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("role=admin"))
+	loginPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginRec := httptest.NewRecorder()
+	mux.ServeHTTP(loginRec, loginPost)
+	if loginRec.Code != http.StatusSeeOther || len(loginRec.Result().Cookies()) == 0 {
+		t.Fatalf("expected 303 + session cookie from POST /login, got %d", loginRec.Code)
+	}
+	dashWithCookie := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	dashWithCookie.AddCookie(loginRec.Result().Cookies()[0])
+	dashCookieRec := httptest.NewRecorder()
+	mux.ServeHTTP(dashCookieRec, dashWithCookie)
+	if dashCookieRec.Code != http.StatusOK || !strings.Contains(dashCookieRec.Body.String(), "Control Plane Dashboard") {
+		t.Fatalf("expected authenticated /admin 200 via browser cookie, got %d", dashCookieRec.Code)
+	}
+
+	// 2. Editor role lacks subscribers.manage -> 403 Forbidden on Back-Office Subscribers resource
+	editorPr := &admin.Principal{ID: "usr_editor", TenantID: "tenant_studio", Permissions: []string{"cms.publish"}}
+	editorCSRF := panel.IssueCSRFToken(editorPr)
+	deniedReq := httptest.NewRequest(http.MethodPost, "/admin/api/resources/subscribers", strings.NewReader(`{"email":"reader@example.org","plan":"pro"}`))
+	deniedReq.Header.Set("X-Demo-User", "editor")
+	deniedReq.Header.Set("X-CSRF-Token", editorCSRF)
+	deniedRec := httptest.NewRecorder()
+	mux.ServeHTTP(deniedRec, deniedReq)
+	if deniedRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for editor creating subscriber, got %d", deniedRec.Code)
+	}
+
+	// 3. SuperAdmin creates subscriber, composes custom "changelog" & "post", schedules & publishes, and public "/" storefront renders it!
+	superPr := &admin.Principal{ID: "usr_admin", TenantID: "tenant_studio", IsSuperAdmin: true}
+	superCSRF := panel.IssueCSRFToken(superPr)
+
+	subReq := httptest.NewRequest(http.MethodPost, "/admin/api/resources/subscribers", strings.NewReader(`{"email":"vip@example.org","plan":"pro","verified":true}`))
+	subReq.Header.Set("X-Demo-User", "admin")
+	subReq.Header.Set("X-CSRF-Token", superCSRF)
+	subRec := httptest.NewRecorder()
+	mux.ServeHTTP(subRec, subReq)
+	if subRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating subscriber, got %d: %s", subRec.Code, subRec.Body.String())
+	}
+
+	ctx := context.Background()
+	clItem, err := panel.SaveContent(ctx, superPr, "changelog", "", admin.ContentInput{
+		Title: "Admin Primitive v0.1.0",
+		Fields: map[string]any{
+			"semver": "v0.1.0",
+		},
+		Blocks: []admin.ContentBlock{
+			{Type: "paragraph", Text: "Initial standalone release."},
+		},
+	})
+	if err != nil || clItem.Fields["semver"] != "v0.1.0" {
+		t.Fatalf("custom changelog content type failed: err=%v item=%+v", err, clItem)
+	}
+
+	postItem, err := panel.SaveContent(ctx, superPr, "post", "", admin.ContentInput{
+		Title: "Why Single-Binary Admin Matters",
+		Blocks: []admin.ContentBlock{
+			{Type: "heading", Level: 2, Text: "Zero Node Modules"},
+			{Type: "paragraph", Text: "Fast, accessible, and audited."},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveContent post: %v", err)
+	}
+
+	past := time.Now().UTC().Add(-time.Minute)
+	if _, err := panel.TransitionContent(ctx, superPr, "post", postItem.ID, admin.StatusScheduled, &past); err != nil {
+		t.Fatalf("TransitionContent: %v", err)
+	}
+	if _, err := panel.PublishDueScheduled(ctx, superPr, time.Now().UTC()); err != nil {
+		t.Fatalf("PublishDueScheduled: %v", err)
+	}
+
+	frontRec := httptest.NewRecorder()
+	mux.ServeHTTP(frontRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if frontRec.Code != http.StatusOK || !strings.Contains(frontRec.Body.String(), "Why Single-Binary Admin Matters") || !strings.Contains(frontRec.Body.String(), "Zero Node Modules") {
+		t.Fatalf("public storefront did not render published CMS post: %s", frontRec.Body.String())
+	}
+}

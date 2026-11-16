@@ -1,6 +1,6 @@
 # RawGo
 
-**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **300 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.12.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 7 opt-in domain packs (`ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp` — `96` active primitives across `mvc/core` + all 7 packs), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc` `v1.7.0`) composed directly from those same primitives through their public APIs.
+**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **301 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.12.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 8 opt-in domain packs (`admin`, `ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc` `v1.7.0`) composed directly from those same primitives through their public APIs.
 
 ---
 
@@ -29,11 +29,12 @@
 
 ---
 
-## Repository Structure (`772 Go Modules + 2 Zero-Dependency ESM Packages`)
+## Repository Structure (`774 Go Modules + 2 Zero-Dependency ESM Packages`)
 
 ```text
 RawGo/
-├── primitives/           # 300 independent zero-dependency Go modules (zero require/replace)
+├── primitives/           # 301 independent zero-dependency Go modules (zero require/replace)
+│   ├── admin/            # v0.1.0: Unified Back-Office CRUD (Memory/File/SQLDataStore, CSV formula guard) & Structured CMS Block Studio (revisions, diffs, rollback, scheduled publish, taxonomies, menus, MIME/SHA-256 media, HMAC CSRF, WCAG 2.2 AA UI & fail-closed CRC32 audit)
 │   ├── observe/          # v0.2.0: O(1) circular log ring, MaxRecordBytes, bounded MaxSeries metrics, rolling P50/P95/P99 Histogram, concurrent panic-safe HealthChecker (/livez, /readyz & SetDraining)
 │   ├── raft/             # v0.3.0: Ongaro §6 Joint-Consensus dynamic membership (C_old -> C_old,new -> C_new + Learners), §6.4 lease-free coalesced ReadIndex (2.23 µs/op, 0 WAL writes), Pre-Vote, "RWFTWAL1" CRC32C WAL, "RFT1" TCP/HTTP HMAC-SHA256 & UncertainProposalError
 │   ├── stream/           # v0.2.0: Partitioned commit-log broker, "RWSMWAL1" CRC32C WAL + crash-aborted txns, O(1)/O(log N) sparse offset index, MaxPartitionBytes/Records, circular producer sequence window, channel-woken PollContext & standalone HTTPHandler
@@ -107,10 +108,11 @@ RawGo/
 │   ├── infogeo/          # v0.2.0: Multivariate Gaussian SPD Fisher-Rao geodesics, Amari Legendre Pythagorean theorem & Natural Gradient
 │   ├── pdr/              # v0.2.0: TLA+-style guarded-action IC3/PDR symbolic safety, minimal inductive cores & SAT temporal k-induction
 │   ├── bft/              # v0.2.0: Quorum-Intersection prover, exhaustive HotStuff LockedQC safety model checker & Accountable fork forensics
-│   └── ...               # All 300 standalone full-stack, systems, networking, security, data & scientific primitives
-├── frontend/             # @rawgo/frontend v1.12.0 (46 package entrypoints, 33 #imports aliases, 0 npm deps) & @rawgo/reactive v2.2.0
-├── mvc/                  # Integrated 300-primitive MVC (v1.7.0), lean 20-primitive mvc/core, 7 mvc/packs/* (96 active primitives across core + 7 packs) & CLI (mvc/cmd/rawgo)
-└── examples/             # 471 standalone showcases & full-stack reference applications
+│   └── ...               # All 301 standalone full-stack, systems, networking, security, data & scientific primitives
+├── frontend/             # @rawgo/frontend v1.12.0 (47 package entrypoints, 34 #imports aliases, 0 npm deps) & @rawgo/reactive v2.2.0
+├── mvc/                  # Integrated 301-primitive MVC (v1.7.0), lean 20-primitive mvc/core, 8 mvc/packs/* & CLI (mvc/cmd/rawgo)
+└── examples/             # 472 standalone showcases & full-stack reference applications
+    ├── admin-showcase/   # Standalone 0-MVC Back-Office & Structured CMS Block Studio over stdlib net/http
     ├── epistemic-quant-lab/ # Dual-mode Part VI + Waves I–VII flagship & 8-panel /lab/observatory Zero-Dependency Visual Observatory (standalone 0-MVC + MVC v1.7.0 over unified TCP/UDP/HTTP: Homotopy Pushouts/Torus/Mayer-Vietoris, Timed Automata ExtraLUPlus, 3D Octree FMM, Merton Jump-PIDE ETDRK4, 6D/10D Tensor-Train PDEs, Directed/Real-Cohesive HoTT, Octagons/Büchi, Nodal DG & MGRIT)
     ├── global-fx-treasury/ # Dual-mode CLS Atomic PvP FX Treasury v1.7.0 (Basel III SRP31 IRRBB + BCP40 LCR + NSF30 NSFR, pacs.009.001.10 FI Cover Transfers, L3 CLOB + Frequent Batch/Treasury Auctions, Composite PQ MLDSA65-Ed25519 + RFC 9180 HPKE, FRTB Pillar-1 SBM+DRC+RRAO, BCBS 248 Intraday Ladder, FROST/SPDZ/BFV & SQLite v0.14.0)
     ├── observe-showcase/ # Standalone observe v0.2.0 HTTP service (/livez, /readyz, SetDraining, bounded metrics, P50/P95/P99 & redacting ring)
@@ -197,6 +199,7 @@ cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go 
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo egraph-datalog-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo pushout-tt-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo orderbook-irrbb-inspect --self-test
+cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo admin-inspect --self-test
 cd mvc && CGO_ENABLED=0 GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go run ./cmd/rawgo release-prepare --root .. --mvc-version v1.7.0 --self-test
 ```
 

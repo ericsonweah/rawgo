@@ -1,0 +1,201 @@
+package mvc_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericsonweah/rawgo/mvc"
+	"github.com/ericsonweah/rawgo/primitives/access"
+	rawadmin "github.com/ericsonweah/rawgo/primitives/admin"
+	"github.com/ericsonweah/rawgo/primitives/config"
+	"github.com/ericsonweah/rawgo/primitives/security"
+)
+
+func TestMVCAdminPanelUnifiedBackOfficeAndCMSStudioEndToEnd(t *testing.T) {
+	// 1. Verify "admin" v0.1.0 is listed in mvc.IntegratedPrimitives().
+	foundAdmin := false
+	for _, p := range mvc.IntegratedPrimitives() {
+		if p.Name == "admin" && p.ModulePath == "github.com/ericsonweah/rawgo/primitives/admin" && p.Version == "v0.1.0" {
+			foundAdmin = true
+			break
+		}
+	}
+	if !foundAdmin {
+		t.Fatalf("expected github.com/ericsonweah/rawgo/primitives/admin v0.1.0 in mvc.IntegratedPrimitives()")
+	}
+
+	cfg := config.New()
+	cfg.Set("APP_NAME", "MVCUnifiedAdmin")
+	cfg.Set("APP_ENV", "production")
+	cfg.Set("APP_SECRET", "mvc-unified-admin-secret-key-2026-test")
+	cfg.Set("DATA_DIR", t.TempDir())
+
+	principals := map[string]*security.Principal{
+		"u_chief": {
+			ID:    "u_chief",
+			Roles: []string{"admin"},
+			Attributes: map[string]string{
+				"tenant_id": "tenant_mvc",
+			},
+		},
+	}
+
+	app, err := mvc.New(mvc.Options{
+		Config: cfg,
+		PrincipalResolver: func(_ context.Context, userID string) (*security.Principal, error) {
+			return principals[userID], nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("mvc.New: %v", err)
+	}
+	ctx := context.Background()
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() { _ = app.Shutdown(ctx) }()
+
+	if app.AdminPanel == nil {
+		t.Fatalf("expected app.AdminPanel initialized on mvc.App")
+	}
+
+	// 2. Register an AdminResourceSpec on app.AdminResources and verify it automatically mirrors to app.AdminPanel!
+	err = app.AdminResources.Register(mvc.AdminResourceSpec{
+		Slug:               "customers",
+		Title:              "Enterprise Customers",
+		Collection:         "customers",
+		AllowedFields:      []string{"company", "contact_email", "tier"},
+		SearchableFields:   []string{"company", "contact_email"},
+		SortableFields:     []string{"company", "tier"},
+		RequiredPermission: "admin.customers",
+		TenantScoped:       true,
+		ConfirmDelete:      true,
+	})
+	if err != nil {
+		t.Fatalf("AdminResources.Register: %v", err)
+	}
+	if _, ok := app.AdminPanel.LookupResource("customers"); !ok {
+		t.Fatalf("expected AdminResources.Register to sync 'customers' resource onto app.AdminPanel")
+	}
+
+	_ = app.Access.DefineRole(ctx, access.RoleDefinition{
+		Name:        "admin",
+		TenantID:    "tenant_mvc",
+		Permissions: []string{"*"},
+	})
+	_ = app.Access.AssignRole(ctx, access.RoleAssignment{
+		ID:        "ra_chief",
+		TenantID:  "tenant_mvc",
+		SubjectID: "u_chief",
+		Role:      "admin",
+	})
+
+	tok, err := app.TokenSigner.Sign("u_chief", time.Hour, nil)
+	if err != nil {
+		t.Fatalf("TokenSigner.Sign: %v", err)
+	}
+
+	// Create record via legacy /admin/api/resources/customers and verify upgraded HTML shell at /admin/resources/customers renders it!
+	createBody := `{"company":"Initech Systems","contact_email":"ops@initech.example","tier":"enterprise"}`
+	cReq := httptest.NewRequest(http.MethodPost, "/admin/api/resources/customers", strings.NewReader(createBody))
+	cReq.Header.Set("Authorization", "Bearer "+tok)
+	cReq.Header.Set("Content-Type", "application/json")
+	cRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(cRec, cReq)
+	if cRec.Code != http.StatusCreated {
+		t.Fatalf("POST /admin/api/resources/customers failed (%d): %s", cRec.Code, cRec.Body.String())
+	}
+
+	htmlReq := httptest.NewRequest(http.MethodGet, "/admin/resources/customers", nil)
+	htmlReq.Header.Set("Authorization", "Bearer "+tok)
+	htmlRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(htmlRec, htmlReq)
+	if htmlRec.Code != http.StatusOK || !strings.Contains(htmlRec.Body.String(), "Initech Systems") || !strings.Contains(htmlRec.Body.String(), "Command Palette") {
+		t.Fatalf("GET /admin/resources/customers did not render upgraded AdminPanel shell (%d): %s", htmlRec.Code, htmlRec.Body.String())
+	}
+
+	// 3. CMS Block Publishing, Revisions, Rollback & Scheduled Publishing via MVC Operation
+	cmsCreate := `{
+		"id": "post_mvc_1",
+		"title": "Full-Stack Go Without Dependencies",
+		"excerpt": "Composed from 301 independent primitives.",
+		"blocks": [
+			{"id": "b1", "type": "heading", "level": 2, "text": "Architecture"},
+			{"id": "b2", "type": "paragraph", "text": "Server-rendered baseline with progressive ESM."}
+		]
+	}`
+	cmsReq := httptest.NewRequest(http.MethodPost, "/admin/api/cms/post", strings.NewReader(cmsCreate))
+	cmsReq.Header.Set("Authorization", "Bearer "+tok)
+	cmsReq.Header.Set("Content-Type", "application/json")
+	cmsRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(cmsRec, cmsReq)
+	if cmsRec.Code != http.StatusCreated {
+		t.Fatalf("POST /admin/api/cms/post failed (%d): %s", cmsRec.Code, cmsRec.Body.String())
+	}
+
+	past := time.Now().UTC().Add(-30 * time.Second).Format(time.RFC3339)
+	trReq := httptest.NewRequest(http.MethodPost, "/admin/api/cms/post/post_mvc_1/transition", strings.NewReader(`{"status":"scheduled","publish_at":"`+past+`"}`))
+	trReq.Header.Set("Authorization", "Bearer "+tok)
+	trReq.Header.Set("Content-Type", "application/json")
+	trRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(trRec, trReq)
+	if trRec.Code != http.StatusOK {
+		t.Fatalf("transition scheduled failed (%d): %s", trRec.Code, trRec.Body.String())
+	}
+
+	pubOut, err := app.ExecuteOperation(ctx, "admin.cms.publish_scheduled", nil)
+	if err != nil {
+		t.Fatalf("ExecuteOperation admin.cms.publish_scheduled: %v", err)
+	}
+	if m, _ := pubOut.(map[string]any); m["published_count"] != 1 {
+		t.Fatalf("expected published_count=1, got %+v", pubOut)
+	}
+
+	// 4. Media Library upload with automatic app.Images + app.Storage thumbnail derivative
+	img := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	img.Set(10, 10, color.RGBA{R: 10, G: 120, B: 220, A: 255})
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, img)
+
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	_ = mw.WriteField("alt_text", "Hero banner")
+	fw, _ := mw.CreateFormFile("file", "hero.png")
+	_, _ = fw.Write(pngBuf.Bytes())
+	_ = mw.Close()
+
+	mReq := httptest.NewRequest(http.MethodPost, "/admin/api/media", &mpBuf)
+	mReq.Header.Set("Authorization", "Bearer "+tok)
+	mReq.Header.Set("Content-Type", mw.FormDataContentType())
+	mRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(mRec, mReq)
+	if mRec.Code != http.StatusCreated {
+		t.Fatalf("POST /admin/api/media failed (%d): %s", mRec.Code, mRec.Body.String())
+	}
+	var mRes struct {
+		Item rawadmin.MediaItem `json:"item"`
+	}
+	_ = json.Unmarshal(mRec.Body.Bytes(), &mRes)
+	if !strings.HasPrefix(mRes.Item.ThumbURL, "/_rawgo/admin/thumbs/") {
+		t.Fatalf("expected MVC thumbnail URL, got %+v", mRes.Item)
+	}
+
+	// 5. Verify GET /admin Dashboard renders KPIs & Audit Trail
+	dashReq := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	dashReq.Header.Set("Authorization", "Bearer "+tok)
+	dashRec := httptest.NewRecorder()
+	app.Router.ServeHTTP(dashRec, dashReq)
+	if dashRec.Code != http.StatusOK || !strings.Contains(dashRec.Body.String(), "Integrated Primitives") {
+		t.Fatalf("GET /admin failed (%d)", dashRec.Code)
+	}
+}

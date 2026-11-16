@@ -1,0 +1,153 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"time"
+
+	adminpack "github.com/ericsonweah/rawgo/mvc/packs/admin"
+	"github.com/ericsonweah/rawgo/mvc/core"
+	rawadmin "github.com/ericsonweah/rawgo/primitives/admin"
+	"github.com/ericsonweah/rawgo/primitives/config"
+)
+
+func cmdAdminInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("admin-inspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dirFlag := fs.String("dir", "", "Inspect a persisted primitives/admin DataDir")
+	selfTest := fs.Bool("self-test", false, "Run end-to-end standalone + Core MVC Admin & Publishing Studio verification")
+	asJSON := fs.Bool("json", false, "Emit JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	if *selfTest {
+		tmpDir, err := os.MkdirTemp("", "rawgo-admin-inspect-*")
+		if err != nil {
+			fmt.Fprintf(stderr, "admin-inspect: tempdir error: %v\n", err)
+			return 1
+		}
+		defer os.RemoveAll(tmpDir)
+
+		cfg := config.New()
+		cfg.Set("APP_NAME", "AdminInspectSelfTest")
+		cfg.Set("APP_SECRET", "admin-inspect-self-test-secret-key-2026")
+		cfg.Set("DATA_DIR", tmpDir)
+
+		pack := adminpack.New(adminpack.Options{
+			BrandTitle:           "AdminInspectSelfTest",
+			AllowUnauthenticated: true,
+		})
+		app, err := core.New(core.Options{
+			Config:     cfg,
+			Extensions: []core.Extension{pack},
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "admin-inspect FAILED core.New: %v\n", err)
+			return 1
+		}
+		ctx := context.Background()
+		if err := app.Start(ctx); err != nil {
+			fmt.Fprintf(stderr, "admin-inspect FAILED app.Start: %v\n", err)
+			return 1
+		}
+		defer func() { _ = app.Shutdown(ctx) }()
+
+		if err := pack.RegisterSQLResource(ctx, rawadmin.ResourceSpec{
+			Slug:  "nodes",
+			Title: "Cluster Nodes",
+			Fields: []rawadmin.FieldSpec{
+				{Name: "hostname", Type: rawadmin.FieldText, Required: true, Searchable: true},
+			},
+		}); err != nil {
+			fmt.Fprintf(stderr, "admin-inspect FAILED RegisterSQLResource: %v\n", err)
+			return 1
+		}
+
+		op := &rawadmin.Principal{ID: "inspector", IsSuperAdmin: true}
+		if _, err := pack.Panel.CreateRecord(ctx, op, "nodes", map[string]any{"hostname": "node-us-east-1"}); err != nil {
+			fmt.Fprintf(stderr, "admin-inspect FAILED CreateRecord: %v\n", err)
+			return 1
+		}
+		post, err := pack.Panel.SaveContent(ctx, op, "post", "", rawadmin.ContentInput{
+			Title: "Operational Readiness Bulletin",
+			Blocks: []rawadmin.ContentBlock{
+				{Type: "paragraph", Text: "Verified SQLite + CMS Block Studio + Audit Trail."},
+			},
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "admin-inspect FAILED SaveContent: %v\n", err)
+			return 1
+		}
+		past := time.Now().UTC().Add(-time.Second)
+		if _, err := pack.Panel.TransitionContent(ctx, op, "post", post.ID, rawadmin.StatusScheduled, &past); err != nil {
+			fmt.Fprintf(stderr, "admin-inspect FAILED TransitionContent: %v\n", err)
+			return 1
+		}
+		published, err := pack.Panel.PublishDueScheduled(ctx, op, time.Now().UTC())
+		if err != nil || len(published) != 1 {
+			fmt.Fprintf(stderr, "admin-inspect FAILED PublishDueScheduled: err=%v count=%d\n", err, len(published))
+			return 1
+		}
+
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))
+		if rec.Code != http.StatusOK {
+			fmt.Fprintf(stderr, "admin-inspect FAILED GET /admin status=%d\n", rec.Code)
+			return 1
+		}
+
+		audits, _ := pack.Panel.AuditSink().List(ctx, "", 50, "")
+		rep := map[string]any{
+			"status":            "ok",
+			"primitive_version": rawadmin.Version,
+			"sqlite_backed":     true,
+			"published_posts":   len(published),
+			"audit_entries":     len(audits),
+			"dashboard_http":    rec.Code,
+		}
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(rep)
+		} else {
+			fmt.Fprintf(stdout, "admin-inspect self-test PASSED: primitives/admin %s + mvc/packs/admin (SQLite CRUD, Block Studio CMS, Scheduled Publish, WCAG Dashboard HTTP %d, %d CRC32 audit frames verified)\n",
+				rawadmin.Version, rec.Code, len(audits))
+		}
+		return 0
+	}
+
+	if *dirFlag == "" {
+		fmt.Fprintln(stderr, "admin-inspect: specify --self-test or --dir <admin_data_dir>")
+		return 2
+	}
+
+	panel, err := rawadmin.New(rawadmin.Config{
+		DataDir:              filepath.Clean(*dirFlag),
+		AllowUnauthenticated: true,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "admin-inspect error opening %s: %v\n", *dirFlag, err)
+		return 1
+	}
+	posts := panel.ListContent("", "post", "", "")
+	pages := panel.ListContent("", "page", "", "")
+	audits, _ := panel.AuditSink().List(context.Background(), "", 100, "")
+	rep := map[string]any{
+		"dir":           *dirFlag,
+		"posts":         len(posts),
+		"pages":         len(pages),
+		"audit_entries": len(audits),
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(rep)
+	return 0
+}

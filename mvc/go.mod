@@ -7,6 +7,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/access v0.2.0
 	github.com/ericsonweah/rawgo/primitives/acme v0.1.0
 	github.com/ericsonweah/rawgo/primitives/actor v0.2.0
+	github.com/ericsonweah/rawgo/primitives/admin v0.1.0
 	github.com/ericsonweah/rawgo/primitives/admm v0.1.0
 	github.com/ericsonweah/rawgo/primitives/aho v0.1.0
 	github.com/ericsonweah/rawgo/primitives/ai v0.1.0
@@ -310,6 +311,7 @@ replace (
 	github.com/ericsonweah/rawgo/primitives/access => ../primitives/access
 	github.com/ericsonweah/rawgo/primitives/acme => ../primitives/acme
 	github.com/ericsonweah/rawgo/primitives/actor => ../primitives/actor
+	github.com/ericsonweah/rawgo/primitives/admin => ../primitives/admin
 	github.com/ericsonweah/rawgo/primitives/admm => ../primitives/admm
 	github.com/ericsonweah/rawgo/primitives/aho => ../primitives/aho
 	github.com/ericsonweah/rawgo/primitives/ai => ../primitives/ai

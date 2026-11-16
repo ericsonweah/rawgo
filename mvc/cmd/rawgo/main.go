@@ -199,6 +199,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdDeployBundle(args[1:], stdout, stderr)
 	case "staging-check":
 		return cmdStagingCheck(args[1:], stdout, stderr)
+	case "admin-inspect":
+		return cmdAdminInspect(args[1:], stdout, stderr)
 	case "completion", "__complete":
 		return buildRawGoCompletionMetaApp().Run(context.Background(), args, stdout, stderr)
 	default:
@@ -782,6 +784,7 @@ type scaffoldBuildOptions struct {
 }
 
 var supportedCorePackPrimitives = map[string][]string{
+	"admin":         {"admin", "sqlite", "search", "editor", "image", "storage"},
 	"ai":            {"ai", "vector", "search"},
 	"commerce":      {"payment", "pdf", "i18n", "feature"},
 	"data":          {"sql", "sqlite", "rawmongo", "bson"},

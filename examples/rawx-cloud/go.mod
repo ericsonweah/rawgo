@@ -25,6 +25,7 @@ require (
 	github.com/ericsonweah/rawgo/primitives/absinterp v0.2.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/acme v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/actor v0.2.0 // indirect
+	github.com/ericsonweah/rawgo/primitives/admin v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/admm v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/aho v0.1.0 // indirect
 	github.com/ericsonweah/rawgo/primitives/ai v0.1.0 // indirect
@@ -625,3 +626,5 @@ replace github.com/ericsonweah/rawgo/primitives/gentzen => ../../primitives/gent
 replace github.com/ericsonweah/rawgo/primitives/gaussquad => ../../primitives/gaussquad
 
 replace github.com/ericsonweah/rawgo/primitives/parareal => ../../primitives/parareal
+
+replace github.com/ericsonweah/rawgo/primitives/admin => ../../primitives/admin
