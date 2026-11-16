@@ -45,8 +45,8 @@ func TestIncrement13AndWave8MVCEndToEnd(t *testing.T) {
 		"multigrid":   "v0.2.0",
 		"weno":        "v0.2.0",
 		"grobner":     "v0.2.0",
-		"admin":       "v0.2.1",
-		"unified":     "v0.11.0",
+		"admin":       "v0.4.0",
+		"unified":     "v0.12.0",
 	}
 	allPrims := IntegratedPrimitives()
 	if len(allPrims) != 301 {
@@ -65,8 +65,8 @@ func TestIncrement13AndWave8MVCEndToEnd(t *testing.T) {
 			t.Fatalf("IntegratedPrimitives()[%q] = %q, want %q", name, got, want)
 		}
 	}
-	if pastV010 != 120 {
-		t.Fatalf("expected 120 primitives past v0.1.0 in IntegratedPrimitives(), got %d", pastV010)
+	if pastV010 != 121 {
+		t.Fatalf("expected 121 primitives past v0.1.0 in IntegratedPrimitives(), got %d", pastV010)
 	}
 
 	// 2. Warm cached sync.OnceValues dev keys and prove configureIncrement13AndWave8Integration

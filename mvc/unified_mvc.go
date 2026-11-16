@@ -2369,6 +2369,26 @@ func (app *App) configureUnifiedIntegration() error {
 		})
 	}).Name("unified.deadline_budget.status")
 
+	app.Router.Get("/_rawgo/unified/codel-status", func(w http.ResponseWriter, _ *http.Request) {
+		snaps := app.CoDelLifoSnapshots()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"version":     rawunified.Version,
+			"count":       len(snaps),
+			"controllers": snaps,
+		})
+	}).Name("unified.codel_lifo.status")
+
+	app.Router.Get("/_rawgo/unified/cost-limiter-status", func(w http.ResponseWriter, _ *http.Request) {
+		snaps := app.CostWeightedLimiterSnapshots()
+		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"version":  rawunified.Version,
+			"count":    len(snaps),
+			"limiters": snaps,
+		})
+	}).Name("unified.cost_limiter.status")
+
 	return nil
 }
 
@@ -2842,3 +2862,111 @@ func (app *App) DeadlineBudgetSnapshots() map[string]rawunified.DeadlineBudgetSn
 	}
 	return out
 }
+
+// NewCoDelLifoAdmission creates and registers a Nichols-Jacobson CoDel adaptive FIFO/LIFO admission controller.
+func (app *App) NewCoDelLifoAdmission(name string, cfg rawunified.CoDelLifoConfig) *rawunified.CoDelLifoAdmissionController {
+	ctrl := rawunified.NewCoDelLifoAdmissionController(cfg)
+	app.RegisterCoDelLifoAdmission(name, ctrl)
+	return ctrl
+}
+
+// RegisterCoDelLifoAdmission registers a *rawunified.CoDelLifoAdmissionController under name for /_rawgo/unified/codel-status.
+func (app *App) RegisterCoDelLifoAdmission(name string, ctrl *rawunified.CoDelLifoAdmissionController) {
+	if app == nil || ctrl == nil {
+		return
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "default"
+	}
+	app.codelControllersMu.Lock()
+	if app.codelControllers == nil {
+		app.codelControllers = make(map[string]*rawunified.CoDelLifoAdmissionController)
+	}
+	app.codelControllers[clean] = ctrl
+	app.codelControllersMu.Unlock()
+}
+
+// CoDelLifoMiddleware wraps a router route or group with ctrl.Middleware.
+func (app *App) CoDelLifoMiddleware(name string, ctrl *rawunified.CoDelLifoAdmissionController) router.Middleware {
+	if ctrl == nil {
+		ctrl = rawunified.NewCoDelLifoAdmissionController(rawunified.DefaultCoDelLifoConfig())
+	}
+	if app != nil && strings.TrimSpace(name) != "" {
+		app.RegisterCoDelLifoAdmission(name, ctrl)
+	}
+	return func(next http.Handler) http.Handler {
+		return ctrl.Middleware(next)
+	}
+}
+
+// CoDelLifoSnapshots returns point-in-time snapshots of all registered CoDelLifoAdmissionController instances.
+func (app *App) CoDelLifoSnapshots() map[string]rawunified.CoDelLifoSnapshot {
+	out := make(map[string]rawunified.CoDelLifoSnapshot)
+	if app == nil {
+		return out
+	}
+	app.codelControllersMu.RLock()
+	for name, ctrl := range app.codelControllers {
+		if ctrl != nil {
+			out[name] = ctrl.Snapshot()
+		}
+	}
+	app.codelControllersMu.RUnlock()
+	return out
+}
+
+// NewCostWeightedLimiter creates and registers a multi-dimensional CostWeightedTokenLimiter.
+func (app *App) NewCostWeightedLimiter(name string, cfg rawunified.CostWeightedLimiterConfig) *rawunified.CostWeightedTokenLimiter {
+	lim := rawunified.NewCostWeightedTokenLimiter(cfg)
+	app.RegisterCostWeightedLimiter(name, lim)
+	return lim
+}
+
+// RegisterCostWeightedLimiter registers a *rawunified.CostWeightedTokenLimiter under name for /_rawgo/unified/cost-limiter-status.
+func (app *App) RegisterCostWeightedLimiter(name string, lim *rawunified.CostWeightedTokenLimiter) {
+	if app == nil || lim == nil {
+		return
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "default"
+	}
+	app.costLimitersMu.Lock()
+	if app.costLimiters == nil {
+		app.costLimiters = make(map[string]*rawunified.CostWeightedTokenLimiter)
+	}
+	app.costLimiters[clean] = lim
+	app.costLimitersMu.Unlock()
+}
+
+// CostWeightedMiddleware wraps a router route or group with lim.Middleware(costClassifier).
+func (app *App) CostWeightedMiddleware(name string, lim *rawunified.CostWeightedTokenLimiter, costClassifier func(*http.Request) int) router.Middleware {
+	if lim == nil {
+		lim = rawunified.NewCostWeightedTokenLimiter(rawunified.DefaultCostWeightedLimiterConfig())
+	}
+	if app != nil && strings.TrimSpace(name) != "" {
+		app.RegisterCostWeightedLimiter(name, lim)
+	}
+	mw := lim.Middleware(costClassifier)
+	return func(next http.Handler) http.Handler {
+		return mw(next)
+	}
+}
+
+// CostWeightedLimiterSnapshots returns point-in-time snapshots of all registered CostWeightedTokenLimiter instances.
+func (app *App) CostWeightedLimiterSnapshots() map[string]rawunified.CostWeightedLimiterSnapshot {
+	out := make(map[string]rawunified.CostWeightedLimiterSnapshot)
+	if app == nil {
+		return out
+	}
+	app.costLimitersMu.RLock()
+	for name, lim := range app.costLimiters {
+		if lim != nil {
+			out[name] = lim.Snapshot()
+		}
+	}
+	app.costLimitersMu.RUnlock()
+	return out
+}
+

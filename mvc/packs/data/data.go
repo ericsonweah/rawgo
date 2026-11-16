@@ -48,7 +48,7 @@ func (p *Pack) Name() string { return "data" }
 func (p *Pack) Primitives() []core.PrimitiveRef {
 	return []core.PrimitiveRef{
 		{Name: "sqlite", ModulePath: "github.com/ericsonweah/rawgo/primitives/sqlite", Version: "v0.15.0"},
-		{Name: "sql", ModulePath: "github.com/ericsonweah/rawgo/primitives/sql", Version: "v0.3.0"},
+		{Name: "sql", ModulePath: "github.com/ericsonweah/rawgo/primitives/sql", Version: "v0.4.0"},
 		{Name: "search", ModulePath: "github.com/ericsonweah/rawgo/primitives/search", Version: "v0.1.0"},
 		{Name: "cdc", ModulePath: "github.com/ericsonweah/rawgo/primitives/cdc", Version: "v0.2.0"},
 		{Name: "crdt", ModulePath: "github.com/ericsonweah/rawgo/primitives/crdt", Version: "v0.3.0"},
@@ -112,6 +112,9 @@ func (p *Pack) Attach(app *core.App) error {
 			"merge_into_supported":              true,
 			"morsel_parallel_agg_supported":     true,
 			"sql_pgq_graph_path_supported":      true,
+			"pg_pipeline_mode_supported":        true,
+			"pgoutput_codec_supported":          true,
+			"causal_replica_router_supported":   true,
 		})
 	}))
 

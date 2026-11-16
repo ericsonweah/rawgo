@@ -13,7 +13,7 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/event"
 	rawsql "github.com/ericsonweah/rawgo/primitives/sql"
 	_ "github.com/ericsonweah/rawgo/primitives/sql/mysql"
-	_ "github.com/ericsonweah/rawgo/primitives/sql/postgres"
+	rawpg "github.com/ericsonweah/rawgo/primitives/sql/postgres"
 )
 
 // ErrSQLNotConfigured is returned when a rawgo-sql helper is invoked on an MVC App
@@ -407,4 +407,35 @@ func ObserveSQLModel[T any](app *App, obs rawsql.ModelObserver[T]) error {
 	rawsql.RegisterModelObserver[T](app.SQL, obs)
 	return nil
 }
+
+// NewSQLReplicaRouter constructs a causal Read-Your-Writes *rawsql.ReplicaRouter wrapping Primary
+// (defaulting to app.SQL when cfg.Primary is nil) and 1..N read-replica pools through rawgo-sql's public API.
+func (app *App) NewSQLReplicaRouter(cfg rawsql.ReplicaRouterConfig) (*rawsql.ReplicaRouter, error) {
+	if cfg.Primary == nil && app != nil {
+		cfg.Primary = app.SQL
+	}
+	if cfg.Primary == nil {
+		return nil, ErrSQLNotConfigured
+	}
+	return rawsql.NewReplicaRouter(cfg)
+}
+
+// DialPGPipeline opens a dedicated PostgreSQL 14+ Wire Protocol v3 Extended-Query Pipeline connection.
+func (app *App) DialPGPipeline(ctx context.Context, dsn string) (*rawpg.Pipeline, error) {
+	return rawpg.DialPipeline(ctx, dsn)
+}
+
+// ExecutePGPipeline queues and executes a PostgreSQL v3 Extended-Query Pipeline batch in a single Sync round-trip.
+func (app *App) ExecutePGPipeline(ctx context.Context, dbOrConn any, build func(p *rawpg.Pipeline)) ([]rawpg.PipelineResult, error) {
+	if dbOrConn == nil && app != nil {
+		dbOrConn = app.SQL
+	}
+	return rawpg.ExecutePipeline(ctx, dbOrConn, build)
+}
+
+// NewPGOutputStreamDecoder constructs a stateful PostgreSQL logical replication pgoutput v1/v2 stream decoder.
+func (app *App) NewPGOutputStreamDecoder(cfg rawpg.PGOutputDecoderConfig) *rawpg.PGOutputStreamDecoder {
+	return rawpg.NewPGOutputStreamDecoder(cfg)
+}
+
 

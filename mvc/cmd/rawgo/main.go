@@ -209,6 +209,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdStagingCheck(args[1:], stdout, stderr)
 	case "admin-inspect":
 		return cmdAdminInspect(args[1:], stdout, stderr)
+	case "federation-canary-inspect":
+		return cmdFederationCanaryInspect(args[1:], stdout, stderr)
 	case "completion", "__complete":
 		return buildRawGoCompletionMetaApp().Run(context.Background(), args, stdout, stderr)
 	default:
@@ -378,6 +380,7 @@ func buildRawGoCompletionMetaApp() *console.App {
 		{"studio", "Run or verify the RawGo Isomorphic Studio inspector"},
 		{"release-prepare", "Stage clean distributables, rehearse namespace rewrites & emit RELEASE_MANIFEST.json"},
 		{"deploy-bundle", "Synthesize & Ed25519-verify containerless systemd/launchd/.env production ops bundles"},
+		{"federation-canary-inspect", "Run SQL v0.4.0 + IAM v0.2.0 + Access v0.3.0 + Deploy v0.7.0 + Unified v0.12.0 + Queue v0.3.0 self-test"},
 		{"staging-check", "Qualify external staging endpoints (Let's Encrypt v2, OIDC/JWKS, AI, ESMTP, billing)"},
 	} {
 		cmd := console.NewCommand(spec.name, spec.desc)

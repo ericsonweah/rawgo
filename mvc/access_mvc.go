@@ -157,3 +157,51 @@ func (app *App) ExecuteAuthorizedOperation(ctx context.Context, name, action str
 	}
 	return out, nil
 }
+
+// RegisterAccessCaveat registers a typed parameterized Zanzibar CaveatDefinition on app.Access.
+func (app *App) RegisterAccessCaveat(def access.CaveatDefinition) error {
+	if app == nil || app.Access == nil {
+		return access.ErrInvalidInput
+	}
+	return app.Access.RegisterCaveat(def)
+}
+
+// EvaluateAccessWithEnv evaluates whether the Subject in ctx is permitted to perform action on res
+// under the supplied runtime caveat environment attributes.
+func (app *App) EvaluateAccessWithEnv(ctx context.Context, action string, res access.Resource, env map[string]any) access.Decision {
+	subj, _ := AccessSubjectFromContext(ctx)
+	return app.Access.Evaluate(ctx, access.Request{
+		Subject:     subj,
+		Action:      action,
+		Resource:    res,
+		TenantID:    res.TenantID,
+		Scope:       res.Scope,
+		Environment: env,
+	})
+}
+
+// LookupAccessibleResources executes a reverse Zanzibar LookupResources query for the Subject in ctx.
+func (app *App) LookupAccessibleResources(ctx context.Context, action, resourceType string, env map[string]any, limit int, cursor string) (access.LookupResourcesPage, error) {
+	subj, _ := AccessSubjectFromContext(ctx)
+	return app.Access.LookupResources(ctx, access.LookupResourcesRequest{
+		TenantID:     subj.TenantID,
+		Subject:      subj,
+		Action:       action,
+		ResourceType: resourceType,
+		Context:      env,
+		Limit:        limit,
+		Cursor:       cursor,
+	})
+}
+
+// LookupResourceSubjects executes a reverse Zanzibar LookupSubjects query for res and relation.
+func (app *App) LookupResourceSubjects(ctx context.Context, res access.Resource, relation, subjectType string, env map[string]any) (access.LookupSubjectsResult, error) {
+	return app.Access.LookupSubjects(ctx, access.LookupSubjectsRequest{
+		TenantID:    res.TenantID,
+		Resource:    res,
+		Relation:    relation,
+		SubjectType: subjectType,
+		Context:     env,
+	})
+}
+

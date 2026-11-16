@@ -41,6 +41,9 @@ type DeployManager struct {
 	fencingMu           sync.RWMutex
 	fencingCoordinators map[string]*deploy.FencingLeaseCoordinator
 	fencingGuards       map[string]*deploy.FencedResourceGuard
+
+	trafficCanaryMu sync.RWMutex
+	trafficCanaries map[string]*deploy.TrafficSplitCanaryController
 }
 
 func (app *App) configureDeployIntegration() error {
@@ -715,4 +718,122 @@ func (app *App) registerDeployRoutes() {
 			return c.Reply(200, map[string]any{"ok": ok, "rollout": st})
 		})
 	}
+
+	app.registerTrafficSplitCanaryRoutes()
 }
+
+// NewTrafficSplitCanary creates and registers a Multi-Window Multi-Burn-Rate TrafficSplitCanaryController under name.
+func (dm *DeployManager) NewTrafficSplitCanary(name string, policy deploy.MultiWindowBurnRatePolicy, nowFn ...func() time.Time) (*deploy.TrafficSplitCanaryController, error) {
+	ctrl, err := deploy.NewTrafficSplitCanaryController(policy, nowFn...)
+	if err != nil {
+		return nil, err
+	}
+	if dm != nil {
+		clean := strings.TrimSpace(name)
+		if clean == "" {
+			clean = "default"
+		}
+		dm.trafficCanaryMu.Lock()
+		if dm.trafficCanaries == nil {
+			dm.trafficCanaries = make(map[string]*deploy.TrafficSplitCanaryController)
+		}
+		dm.trafficCanaries[clean] = ctrl
+		dm.trafficCanaryMu.Unlock()
+	}
+	return ctrl, nil
+}
+
+// TrafficSplitCanary looks up a registered *deploy.TrafficSplitCanaryController by name.
+func (dm *DeployManager) TrafficSplitCanary(name string) (*deploy.TrafficSplitCanaryController, bool) {
+	if dm == nil {
+		return nil, false
+	}
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		clean = "default"
+	}
+	dm.trafficCanaryMu.RLock()
+	ctrl, ok := dm.trafficCanaries[clean]
+	dm.trafficCanaryMu.RUnlock()
+	return ctrl, ok && ctrl != nil
+}
+
+// NewCanaryTrafficRouter constructs a zero-allocation FNV-1a sticky basis-point L7 CanaryTrafficRouter.
+func (dm *DeployManager) NewCanaryTrafficRouter(ctrl *deploy.TrafficSplitCanaryController, cfg ...deploy.CanaryRouterConfig) *deploy.CanaryTrafficRouter {
+	return deploy.NewCanaryTrafficRouter(ctrl, cfg...)
+}
+
+// TrafficSplitCanarySnapshots returns point-in-time snapshots of all registered TrafficSplitCanaryController instances.
+func (dm *DeployManager) TrafficSplitCanarySnapshots() map[string]deploy.TrafficSplitCanarySnapshot {
+	out := make(map[string]deploy.TrafficSplitCanarySnapshot)
+	if dm == nil {
+		return out
+	}
+	dm.trafficCanaryMu.RLock()
+	for name, ctrl := range dm.trafficCanaries {
+		if ctrl != nil {
+			out[name] = ctrl.Snapshot()
+		}
+	}
+	dm.trafficCanaryMu.RUnlock()
+	return out
+}
+
+func (app *App) registerTrafficSplitCanaryRoutes() {
+	if app == nil || app.Router == nil || app.Deploy == nil {
+		return
+	}
+	for _, prefix := range []string{"/_rawgo/deploy", "/api/deploy"} {
+		app.Router.Post(prefix+"/traffic-canary/create", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Name   string                           `json:"name"`
+				Policy deploy.MultiWindowBurnRatePolicy `json:"policy"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				_ = rawhttp.JSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			ctrl, err := app.Deploy.NewTrafficSplitCanary(req.Name, req.Policy)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+				"ok":       true,
+				"version":  "v" + deploy.Version,
+				"snapshot": ctrl.Snapshot(),
+			})
+		})
+		app.Router.Post(prefix+"/traffic-canary/evaluate", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			ctrl, ok := app.Deploy.TrafficSplitCanary(req.Name)
+			if !ok {
+				_ = rawhttp.JSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "traffic canary controller not found"})
+				return
+			}
+			dec, err := ctrl.Evaluate()
+			if err != nil {
+				status := http.StatusUnprocessableEntity
+				if errors.Is(err, deploy.ErrStaleFencingToken) {
+					status = http.StatusConflict
+				}
+				_ = rawhttp.JSON(w, status, map[string]any{"ok": false, "error": err.Error(), "decision": dec, "snapshot": ctrl.Snapshot()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "decision": dec, "snapshot": ctrl.Snapshot()})
+		})
+		app.Router.Get(prefix+"/traffic-canary/status", func(w http.ResponseWriter, _ *http.Request) {
+			snaps := app.Deploy.TrafficSplitCanarySnapshots()
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
+				"ok":          true,
+				"version":     "v" + deploy.Version,
+				"count":       len(snaps),
+				"controllers": snaps,
+			})
+		})
+	}
+}
+

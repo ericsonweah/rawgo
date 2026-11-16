@@ -79,7 +79,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "tucker", ModulePath: "github.com/ericsonweah/rawgo/primitives/tucker", Version: "v0.2.0"},
 		{Name: "multigrid", ModulePath: "github.com/ericsonweah/rawgo/primitives/multigrid", Version: "v0.2.0"},
 		{Name: "weno", ModulePath: "github.com/ericsonweah/rawgo/primitives/weno", Version: "v0.2.0"},
-		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.11.0"},
+		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.12.0"},
 	}
 }
 

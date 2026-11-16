@@ -53,7 +53,7 @@ func (p *Pack) Primitives() []core.PrimitiveRef {
 		{Name: "quic", ModulePath: "github.com/ericsonweah/rawgo/primitives/quic", Version: "v0.3.0"},
 		{Name: "ws", ModulePath: "github.com/ericsonweah/rawgo/primitives/ws", Version: "v0.2.0"},
 		{Name: "rpc", ModulePath: "github.com/ericsonweah/rawgo/primitives/rpc", Version: "v0.2.0"},
-		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.11.0"},
+		{Name: "unified", ModulePath: "github.com/ericsonweah/rawgo/primitives/unified", Version: "v0.12.0"},
 		{Name: "fountain", ModulePath: "github.com/ericsonweah/rawgo/primitives/fountain", Version: "v0.2.0"},
 		{Name: "disruptor", ModulePath: "github.com/ericsonweah/rawgo/primitives/disruptor", Version: "v0.2.0"},
 		{Name: "stm", ModulePath: "github.com/ericsonweah/rawgo/primitives/stm", Version: "v0.2.0"},
@@ -88,6 +88,8 @@ func (p *Pack) Attach(app *core.App) error {
 			"raptor_gf256_fec_supported":     true,
 			"disruptor_diamond_supported":    true,
 			"stm_tl2_opacity_supported":      true,
+			"codel_lifo_admission_supported": true,
+			"cost_weighted_limiter_supported": true,
 			"http3_addr":                     p.HTTP3Addr(),
 			"rpc_mount":                      "/_rpc",
 		})

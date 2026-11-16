@@ -1,6 +1,6 @@
 # RawGo
 
-**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **301 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>` — `120` upgraded past `v0.1.0`, `181` at `v0.1.0`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.13.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 8 opt-in domain packs (`admin`, `ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp` — `99` active primitives across `mvc/core` + 6 core domain packs, `112` across `mvc/core` + 7 packs, and `113` with `admin`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc` `v1.11.0`) composed directly from those same primitives through their public APIs.
+**RawGo** is a cohesive, 100% zero-third-party-dependency, batteries-included full-stack ecosystem for Go. It provides **301 self-contained standalone primitives** (`github.com/ericsonweah/rawgo/primitives/<name>` — `121` upgraded past `v0.1.0`, `180` at `v0.1.0`), a zero-dependency vanilla ES module browser runtime (`@rawgo/frontend` `v1.13.0` + `@rawgo/reactive` `v2.2.0`), a lean 20-primitive Core MVC Kernel (`github.com/ericsonweah/rawgo/mvc/core`) with 8 opt-in domain packs (`admin`, `ai`, `commerce`, `data`, `observability`, `ops`, `protocol`, `scicomp` — `99` active primitives across `mvc/core` + 6 core domain packs, `112` across `mvc/core` + 7 packs, and `113` with `admin`), and an opinionated full-stack MVC framework (`github.com/ericsonweah/rawgo/mvc` `v1.12.0`) composed directly from those same primitives through their public APIs.
 
 ---
 
@@ -55,8 +55,8 @@ RawGo/
 │   ├── fountain/         # v0.2.0: SystematicRaptorCodec (LDPC + HDPC pre-code + peeling + permanent-inactivation GF(256) Gaussian elimination recovering K symbols from any K+2 packets)
 │   ├── cdc/              # v0.2.0: DBLog watermark-consistent Snapshot -> Log-Tail incremental Change Data Capture, SchemaEvolutionRegistry & TransactionalOutboxRouter
 │   ├── vector/           # v0.2.0: IVFPQIndex (32x compression, O(M) SearchADC), RaBitQIndex (POPCNT + rescore 0.9567 Recall@10), HNSW SearchFiltered pushdown & FuseReciprocalRank
-│   ├── sql/              # v0.3.0: Pure-Go MySQL 8.4/MariaDB 12.3 & PostgreSQL v3 wire drivers (SCRAM-SHA-256-PLUS, binary protocol, LISTEN/NOTIFY, COPY), ORM & Migrator
-│   ├── unified/          # v0.11.0: Single-port HTTP/WS/TCP/UDP + QUIC demux, tail-tolerant HedgedExecutor/HedgedRoundTripper + 10% HedgeBudgetBucket + AdaptiveCircuitBreaker, Virtual-Finish-Time TenantFairQueueScheduler, DeadlineBudgetController, SCM_RIGHTS hitless handoff & cgroup v2 pool
+│   ├── sql/              # v0.4.0: Pure-Go MySQL 8.4/MariaDB 12.3 & PostgreSQL v3 wire drivers (Pipeline Mode, pgoutput v1/v2 logical replication codec, SCRAM-SHA-256-PLUS, binary protocol, LISTEN/NOTIFY, COPY), Causal Read-Your-Writes ReplicaRouter, ORM & Migrator
+│   ├── unified/          # v0.12.0: Single-port HTTP/WS/TCP/UDP + QUIC demux, CoDel adaptive FIFO/LIFO burst admission, multi-dimensional CostWeightedTokenLimiter, tail-tolerant HedgedExecutor/HedgedRoundTripper + AdaptiveCircuitBreaker, TenantFairQueueScheduler, DeadlineBudgetController, SCM_RIGHTS hitless handoff & cgroup v2 pool
 │   ├── disruptor/        # v0.2.0: Zero-alloc PublishBatch (72 ns/op, 0 allocs/op), LMAX-style DiamondPipeline (177 ns/op, 0 allocs/op) & lock-free WorkPool[T]
 │   ├── stm/              # v0.2.0: TL2 global version-clock opacity validation, TVar wait-queue blocking Retry(), AlwaysInvariant, bounded composable TChan[T] & 64-way striped TMap[K,V]
 │   ├── bridge/           # v0.2.0: Cross-language SSRF-guarded TCP/UDP/HTTP/FastCGI v1 & bidirectional "RBG1" wire bridge
@@ -82,15 +82,16 @@ RawGo/
 │   ├── auction/          # v0.2.0: Budish-Cramton-Shim Frequent Batch Auctions, ClearMultiUnitTreasuryAuction (Uniform/Dutch & Discriminatory + 35% dealer cap) & VerifyVCGProperties (IR + DSIC)
 │   ├── wasm/             # v0.2.0: Static single-pass W3C Wasm 1.0 bytecode validator, Table/Element + signature-checked call_indirect, select, bulk memory (memory.copy/fill) & SHA-256 CaptureSnapshot/RestoreSnapshot
 │   ├── wasi/             # v0.2.0: Extended wasi_snapshot_preview1 (mkdir/unlink/rename/readdir/filestat/pread/pwrite), capability VFS, hard per-tenant byte/FD/stdout quotas & Merkle SHA-256 StateDigest()
-│   ├── access/           # v0.3.0: Scoped RBAC DAG, ABAC, ownership, ReBAC hierarchies, delegation & durable FileStore
+│   ├── access/           # v0.3.0: Parameterized contextual caveats, LeopardGroupIndex bitset reachability, reverse LookupResources/LookupSubjects, scoped RBAC DAG, ABAC, ownership, ReBAC & durable FileStore
+│   ├── iam/              # v0.2.0: OpenID Federation 1.0 (entity-statement+jwt, Trust Chain verifier, 7-operator Metadata Policy, trust-mark+jwt), OAuth 2.0 Client Attestation + PoP, SCIM 2.0 & SAML 2.0
 │   ├── security/         # BREACH CSRF, CSP nonces, CORS, 32-shard rate/concurrency limits, webhooks & SSRF guard
 │   ├── router/           # v0.2.0: Zero-alloc ServeMux/PathValue HTTP router, TrustedHostPolicy & zero-I/O Dispatcher[M]
 │   ├── concurrency/      # Bounded task execution, task groups, pipelines, cancellation & admission budgets
 │   ├── resilience/       # Context-aware retries, uncertain-outcome refusal, circuit breakers, bulkheads & rate limiters
 │   ├── reconcile/        # Per-key single-flight state convergence, incarnation fencing, uncertainty ledger & drift resync
-│   ├── queue/            # v0.3.0: Durable WAL background jobs, leases, tenant quotas, idempotency & online backup
+│   ├── queue/            # v0.3.0: Durable WAL background jobs, topological Diamond/DAG dependencies (EnqueueDAG), per-queue rate pacing, leases, tenant quotas, idempotency & online backup
 │   ├── pm/               # v0.2.0: OS process supervisor, DAG startup, PID recovery, resource limits & Linux namespaces/cgroupv2
-│   ├── deploy/           # v0.6.0: Multi-region failure-domain anti-affinity placement, Ed25519 fencing leases, multi-shard quorum rollouts, rolling canary SLO supervisor, zero-downtime TLS/mTLS rotation & signed ops bundles
+│   ├── deploy/           # v0.7.0: Multi-window multi-burn-rate progressive traffic-split canary & 0-alloc sticky L7 router, failure-domain placement, Ed25519 fencing leases, multi-shard quorum rollouts, TLS/mTLS rotation & signed ops bundles
 │   ├── live/             # Heliosphere v1.2 server-driven Live Components, Sankey/Contour/Sparkline SVG & WCAG 2.2 AA UI
 │   ├── nexosjs/          # v0.2.0: ResumableSnapshotCodec (nxrs1 HMAC-SHA256 closure sealing), PlanSelectiveHydration (eager/visible/idle/interaction/media) & BuildViewTransitionManifest + ESM resumable_transitions.js
 │   ├── cdcl/             # v0.2.0: Two-Watched-Literals (2WL) + 1-UIP + VSIDS + Luby restarts (SolveCDCL2WL) & machine-checked DRAT RUP/RAT unsatisfiability proof verification (VerifyDRATProof)

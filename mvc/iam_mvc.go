@@ -14,14 +14,17 @@ import (
 	"github.com/ericsonweah/rawgo/primitives/iam"
 )
 
-// IAMManager integrates `github.com/ericsonweah/rawgo/primitives/iam` (SCIM 2.0 Provisioning, SAML 2.0 Federation & JIT Role Mapping)
-// with `App.Auth` (`auth.JITProvisioner`) and `App.Router`.
+// IAMManager integrates `github.com/ericsonweah/rawgo/primitives/iam` (SCIM 2.0 Provisioning, SAML 2.0 Federation,
+// OpenID Federation 1.0, OAuth 2.0 Client Attestation & JIT Role Mapping) with `App.Auth` (`auth.JITProvisioner`) and `App.Router`.
 type IAMManager struct {
-	app            *App
-	Directory      *iam.SCIMDirectory
-	SAMLProvider   *iam.SAMLServiceProvider
-	JITProvisioner *auth.JITProvisioner
-	SAMLSigningKey ed25519.PrivateKey
+	app                 *App
+	Directory           *iam.SCIMDirectory
+	SAMLProvider        *iam.SAMLServiceProvider
+	FederationServer    *iam.FederationAuthorityServer
+	FederationPublicJWK iam.FederationJWK
+	AttestationVerifier *iam.ClientAttestationVerifier
+	JITProvisioner      *auth.JITProvisioner
+	SAMLSigningKey      ed25519.PrivateKey
 }
 
 func (a *App) configureIAMIntegration(secretBytes []byte) error {
@@ -66,12 +69,28 @@ func (a *App) configureIAMIntegration(secretBytes []byte) error {
 		edPub,
 	)
 
+	fedEntityID := strings.TrimSpace(a.Config.String("FEDERATION_ENTITY_ID", "https://rawgo.local"))
+	fedJWK, err := iam.NewFederationJWKFromEd25519("rawgo-fed-root-1", edPub)
+	if err != nil {
+		return err
+	}
+	fedSrv, err := iam.NewFederationAuthorityServer(fedEntityID, "rawgo-fed-root-1", edPriv, fedJWK, nil)
+	if err != nil {
+		return err
+	}
+	attestVerifier := iam.NewClientAttestationVerifier(iam.ClientAttestationVerifierConfig{
+		AuthorizationServerIssuer: fedEntityID,
+	})
+
 	mgr := &IAMManager{
-		app:            a,
-		Directory:      dir,
-		SAMLProvider:   sp,
-		JITProvisioner: jit,
-		SAMLSigningKey: edPriv,
+		app:                 a,
+		Directory:           dir,
+		SAMLProvider:        sp,
+		FederationServer:    fedSrv,
+		FederationPublicJWK: fedJWK,
+		AttestationVerifier: attestVerifier,
+		JITProvisioner:      jit,
+		SAMLSigningKey:      edPriv,
 	}
 	a.IAM = mgr
 	mgr.registerRoutesAndOperations()
@@ -148,12 +167,45 @@ func (m *IAMManager) registerRoutesAndOperations() {
 		users, _ := m.Directory.QueryUsers("", 1, 1000)
 		groups, _ := m.Directory.QueryGroups("", 1, 1000)
 		_ = rawhttp.JSON(w, http.StatusOK, map[string]any{
-			"engine":      "rawgo-iam-scim2-saml2-jit",
-			"scim_users":  users.TotalResults,
-			"scim_groups": groups.TotalResults,
-			"saml_entity": m.SAMLProvider.EntityID,
+			"engine":                          "rawgo-iam-v0.2.0-scim2-saml2-oidfed1-attestation",
+			"scim_users":                      users.TotalResults,
+			"scim_groups":                     groups.TotalResults,
+			"saml_entity":                     m.SAMLProvider.EntityID,
+			"openid_federation_supported":     true,
+			"oauth_client_attestation_ready":  m.AttestationVerifier != nil,
 		})
 	})
+
+	if m.FederationServer != nil {
+		fedHandler := m.FederationServer.Handler()
+		for _, fedPath := range []string{
+			"/.well-known/openid-federation",
+			"/federation/fetch",
+			"/federation/list",
+			"/federation/resolve",
+			"/federation/trust_mark_status",
+		} {
+			m.app.Router.Get(fedPath, func(w http.ResponseWriter, r *http.Request) {
+				fedHandler.ServeHTTP(w, r)
+			})
+		}
+	}
+
+	if m.AttestationVerifier != nil {
+		m.app.Router.Get("/api/iam/attestation/challenge", func(w http.ResponseWriter, _ *http.Request) {
+			chal := m.AttestationVerifier.IssueChallenge()
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "challenge": chal})
+		})
+		m.app.Router.Post("/api/iam/attestation/verify", func(w http.ResponseWriter, r *http.Request) {
+			chal := strings.TrimSpace(r.URL.Query().Get("challenge"))
+			verified, err := m.AttestationVerifier.VerifyHeaders(r.Header, chal)
+			if err != nil {
+				_ = rawhttp.JSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			_ = rawhttp.JSON(w, http.StatusOK, map[string]any{"ok": true, "verified": verified})
+		})
+	}
 
 	m.app.RegisterOperation("iam.directory.reconcile", func(_ context.Context, _ *App, inMap map[string]any) (any, error) {
 		rawSnap, _ := json.Marshal(inMap["snapshot"])

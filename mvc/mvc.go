@@ -111,21 +111,19 @@ func IntegratedPrimitives() []IntegratedPrimitive {
 	out := make([]IntegratedPrimitive, len(names))
 	for i, n := range names {
 		ver := "v0.1.0"
-		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "stream" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "telemetry" || n == "view" || n == "belief" || n == "causal" || n == "evt" || n == "copula" || n == "sessiontype" || n == "workflow" || n == "mtl" || n == "symplectic" || n == "lattice" || n == "ot" || n == "infogeo" || n == "pdr" || n == "bft" || n == "eikonal" || n == "zkp" || n == "wasm" || n == "wasi" || n == "cdc" || n == "dkg" || n == "mpc" || n == "fhe" || n == "ipa" || n == "mcp" || n == "vector" || n == "absinterp" || n == "buchi" || n == "dg" || n == "parareal" || n == "parquet" || n == "roaring" || n == "orderbook" || n == "auction" || n == "pqc" || n == "oram" || n == "privacy" || n == "datalog" || n == "nexosjs" || n == "erasure" || n == "timedauto" || n == "fmm" || n == "etdrk4" || n == "tucker" || n == "olap" || n == "fmindex" || n == "succinct" || n == "mincostflow" || n == "policy" || n == "bdd" || n == "sbom" || n == "disruptor" || n == "stm" || n == "fountain" || n == "cdcl" || n == "lsp" || n == "petri" || n == "multigrid" || n == "weno" || n == "grobner" {
+		if n == "faker" || n == "notify" || n == "microservice" || n == "phone" || n == "observe" || n == "monitor" || n == "validation" || n == "support" || n == "helpers" || n == "cicd" || n == "http" || n == "ws" || n == "security" || n == "pm" || n == "stream" || n == "vault" || n == "rpc" || n == "store" || n == "bridge" || n == "actor" || n == "gossip" || n == "tsdb" || n == "lsm" || n == "discovery" || n == "servicemesh" || n == "event" || n == "formula" || n == "gaussquad" || n == "live" || n == "rawmongo" || n == "sdspa" || n == "telemetry" || n == "view" || n == "belief" || n == "causal" || n == "evt" || n == "copula" || n == "sessiontype" || n == "workflow" || n == "mtl" || n == "symplectic" || n == "lattice" || n == "ot" || n == "infogeo" || n == "pdr" || n == "bft" || n == "eikonal" || n == "zkp" || n == "wasm" || n == "wasi" || n == "cdc" || n == "dkg" || n == "mpc" || n == "fhe" || n == "ipa" || n == "mcp" || n == "vector" || n == "absinterp" || n == "buchi" || n == "dg" || n == "parareal" || n == "parquet" || n == "roaring" || n == "orderbook" || n == "auction" || n == "pqc" || n == "oram" || n == "privacy" || n == "datalog" || n == "nexosjs" || n == "erasure" || n == "timedauto" || n == "fmm" || n == "etdrk4" || n == "tucker" || n == "olap" || n == "fmindex" || n == "succinct" || n == "mincostflow" || n == "policy" || n == "bdd" || n == "sbom" || n == "disruptor" || n == "stm" || n == "fountain" || n == "cdcl" || n == "lsp" || n == "petri" || n == "multigrid" || n == "weno" || n == "grobner" || n == "iam" {
 			ver = "v0.2.0"
-		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sql" || n == "sim" || n == "tensor" || n == "sinkhorn" || n == "tda" || n == "control" || n == "raft" || n == "smt" || n == "fem" || n == "quic" || n == "crdt" || n == "egraph" {
+		} else if n == "tcp" || n == "access" || n == "queue" || n == "mail" || n == "router" || n == "sim" || n == "tensor" || n == "sinkhorn" || n == "tda" || n == "control" || n == "raft" || n == "smt" || n == "fem" || n == "quic" || n == "crdt" || n == "egraph" {
 			ver = "v0.3.0"
-		} else if n == "storage" || n == "mehrotra" || n == "sde" || n == "admin" {
+		} else if n == "storage" || n == "mehrotra" || n == "sde" || n == "admin" || n == "sql" {
 			ver = "v0.4.0"
 		} else if n == "kripke" {
 			ver = "v0.5.0"
 		} else if n == "deploy" {
-			ver = "v0.6.0"
+			ver = "v0.7.0"
 		} else if n == "gentzen" {
 			ver = "v0.9.0"
-		} else if n == "unified" {
-			ver = "v0.11.0"
-		} else if n == "ledger" {
+		} else if n == "ledger" || n == "unified" {
 			ver = "v0.12.0"
 		} else if n == "auth" {
 			ver = "v0.14.0"
@@ -640,6 +638,10 @@ type App struct {
 	fairQueueSchedulers     map[string]*rawunified.TenantFairQueueScheduler
 	deadlineControllersMu   sync.RWMutex
 	deadlineControllers     map[string]*rawunified.DeadlineBudgetController
+	codelControllersMu      sync.RWMutex
+	codelControllers        map[string]*rawunified.CoDelLifoAdmissionController
+	costLimitersMu          sync.RWMutex
+	costLimiters            map[string]*rawunified.CostWeightedTokenLimiter
 	oauthCredSigKey         *ecdsa.PrivateKey
 	httpSigNonceCache       *auth.HTTPSignatureNonceCache
 	eventMetricLimiter      *event.TopicMetricsLimiter
@@ -3131,6 +3133,11 @@ func New(opts Options) (*App, error) {
 			}
 			authHdrLower := strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization")))
 			hasRFC9421Sig := strings.TrimSpace(r.Header.Get("Signature")) != "" && strings.TrimSpace(r.Header.Get("Signature-Input")) != ""
+			hasClientAttest := strings.TrimSpace(r.Header.Get("OAuth-Client-Attestation")) != "" && strings.TrimSpace(r.Header.Get("OAuth-Client-Attestation-PoP")) != ""
+			if r.URL.Path == "/.well-known/openid-federation" || strings.HasPrefix(r.URL.Path, "/federation/") || hasClientAttest {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/_rawgo/") || strings.HasPrefix(r.URL.Path, "/admin/api/") || strings.HasPrefix(r.URL.Path, "/auth/") || strings.HasPrefix(r.URL.Path, "/treasury/") || r.URL.Path == "/oauth/authorize" || r.URL.Path == "/oauth/device/verify" || r.URL.Path == "/oauth/ciba/verify") && (strings.HasPrefix(authHdrLower, "bearer ") || strings.HasPrefix(authHdrLower, "dpop ") || strings.HasPrefix(authHdrLower, "gnap ") || strings.HasPrefix(authHdrLower, "sd-jwt ") || strings.TrimSpace(r.Header.Get("X-SD-JWT-Presentation")) != "" || hasRFC9421Sig || strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" || strings.TrimSpace(r.Header.Get("X-RawGo-RPC-Version")) != "") {
 				next.ServeHTTP(w, r)
 				return
@@ -4203,3 +4210,20 @@ func (app *App) ListenAndServeGraceful(ctx context.Context, addr string) error {
 	}
 	return srv.ListenAndServe(ctx)
 }
+
+// EnqueueJobDAG validates and enqueues a multi-stage topological job DAG on app.Queue via queue.Queue.EnqueueDAG.
+func (app *App) EnqueueJobDAG(ctx context.Context, specs []queue.DAGNodeSpec) ([]queue.Job, error) {
+	if app == nil || app.Queue == nil {
+		return nil, errors.New("mvc: queue is not initialized")
+	}
+	return app.Queue.EnqueueDAG(ctx, specs)
+}
+
+// SetQueueRateLimit configures per-queue token-bucket outbound dispatch pacing on app.Queue.
+func (app *App) SetQueueRateLimit(queueName string, ratePerSec float64, burst int) {
+	if app == nil || app.Queue == nil {
+		return
+	}
+	app.Queue.SetQueueRateLimit(queueName, ratePerSec, burst)
+}
+
